@@ -311,4 +311,330 @@ theorem judge_relaxed {syncs : Nat} {whole : Bool} {c : Claim} {p : Pair}
 
 end Relaxed
 
+/-! ## Scoped memory model & all-`rf` conservative over-approximation
+
+MSL §6.16.1 scopes (`thread_scope_threadgroup` vs `thread_scope_device`):
+* A synchronization edge (`ScopedSw`) between a release `p` (at scope `sw`) and an acquire `q`
+  (at scope `sr`) requires mutual scope inclusion (`sw.includes gw gr ∧ sr.includes gw gr`).
+* Crucially, to avoid false positives from checking only a single replay's `Rf` (another
+  interleaving could produce a different `rf'` creating a `ScopedSw` edge), we quantify over
+  **all** valid reads-from relations `rf` (`ValidRf u rf`) and define a conservative
+  `rf`-independent over-approximation `OverSw` / `OverHb`:
+  - `scopedHb_le_overHb`: for every `ValidRf u rf`, `ScopedHb u rf i k → OverHb u i k`.
+  - `overHb_same_tg` / `scopedHb_same_tg`: when `NoDevSync u` holds (every fence and non-relaxed
+    atomic has `.threadgroup` scope), every `OverHb` (hence every `ScopedHb` under every `rf`)
+    stays within a single threadgroup (`x.tg = y.tg`).
+  - `judgeScoped_relaxed`: every pair confirmed by `Race.judgeScoped` is a `ScopedDataRace` under
+    **every** valid reads-from relation `rf`.
+-/
+
+/-- Synchronization scope of an atomic or fence: `scope ≤ 1` (`thread`/`threadgroup`) vs
+`scope ≥ 2` (`device`/system/LLVM/unknown). -/
+inductive Scope where
+  | threadgroup
+  | device
+  deriving DecidableEq, BEq, Repr
+
+def Scope.fromMetal (sc : Nat) : Scope :=
+  if sc ≤ 1 then .threadgroup else .device
+
+/-- Does scope `s` include communication between threadgroups `g1` and `g2`? -/
+def Scope.includes : Scope → Nat → Nat → Bool
+  | .device, _, _ => true
+  | .threadgroup, g1, g2 => g1 == g2
+
+/-- A scoped item of the run. -/
+inductive SItem where
+  | acc (a : Acc) (ord : IR.Ordering) (sc : Scope)
+  | fence (tg th : Nat) (ord : IR.Ordering) (sc : Scope)
+  | bar (tg : Nat)
+
+def SItem.tg : SItem → Nat
+  | .acc a _ _ => a.tg
+  | .fence g _ _ _ => g
+  | .bar g => g
+
+def SItem.thread? : SItem → Option (Nat × Nat)
+  | .acc a _ _ => some (a.tg, a.th)
+  | .fence g j _ _ => some (g, j)
+  | .bar _ => none
+
+def SItem.erase? : SItem → Option Item
+  | .acc a _ _ => some (.acc a)
+  | .bar g => some (.bar g)
+  | .fence .. => none
+
+section Scoped
+variable (u : Array SItem)
+
+def SWrites (i : Nat) (x : Loc) : Prop :=
+  ∃ a o sc, u[i]? = some (.acc a o sc) ∧ a.write = true ∧ a.covers x = true
+
+def SReads (i : Nat) (x : Loc) : Prop :=
+  ∃ a o sc, u[i]? = some (.acc a o sc) ∧ (a.write = false ∨ a.atomic = true) ∧ a.covers x = true
+
+/-- Any valid reads-from relation `rf` relates a write of byte `x` to a read of byte `x`. -/
+def ValidRf (rf : Nat → Nat → Loc → Prop) : Prop :=
+  ∀ w r x, rf w r x → SWrites u w x ∧ SReads u r x
+
+/-- Program order on scoped items. -/
+def SPo (i k : Nat) : Prop :=
+  i < k ∧ ∃ p, (u[i]?.bind SItem.thread?) = some p ∧ (u[k]?.bind SItem.thread?) = some p
+
+/-- `p` releases atomic write `w` at scope `sc`. -/
+def ScopedRelease (p w : Nat) (sc : Scope) : Prop :=
+  ∃ a o s0, u[w]? = some (.acc a o s0) ∧ a.atomic = true ∧
+    ((p = w ∧ isRel o = true ∧ sc = s0) ∨
+      (SPo u p w ∧ ∃ g j o', u[p]? = some (.fence g j o' sc) ∧ isRel o' = true))
+
+/-- `q` acquires at atomic read `r` at scope `sc`. -/
+def ScopedAcquire (r q : Nat) (sc : Scope) : Prop :=
+  ∃ a o s0, u[r]? = some (.acc a o s0) ∧ a.atomic = true ∧
+    ((q = r ∧ isAcq o = true ∧ sc = s0) ∨
+      (SPo u r q ∧ ∃ g j o', u[q]? = some (.fence g j o' sc) ∧ isAcq o' = true))
+
+/-- Scoped synchronises-with under a given reads-from relation `rf` (mutual scope inclusion). -/
+def ScopedSw (rf : Nat → Nat → Loc → Prop) (p q : Nat) : Prop :=
+  ∃ w r x sw sr gw gr,
+    rf w r x ∧ ScopedRelease u p w sw ∧ ScopedAcquire u r q sr ∧
+    (u[w]?.map SItem.tg) = some gw ∧ (u[r]?.map SItem.tg) = some gr ∧
+    sw.includes gw gr = true ∧ sr.includes gw gr = true
+
+/-- Scoped happens-before parameterized by an arbitrary `rf`. -/
+inductive ScopedHb (rf : Nat → Nat → Loc → Prop) : Nat → Nat → Prop
+  | po {i k : Nat} : SPo u i k → ScopedHb rf i k
+  | bar {i b k : Nat} {x y : SItem} : i < b → b < k → u[i]? = some x → u[k]? = some y →
+      x.tg = y.tg → u[b]? = some (.bar x.tg) → ScopedHb rf i k
+  | sw {i k : Nat} : ScopedSw u rf i k → ScopedHb rf i k
+  | trans {i j k : Nat} : ScopedHb rf i j → ScopedHb rf j k → ScopedHb rf i k
+
+/-- Conservative `rf`-independent over-approximation of `ScopedSw` across all valid `rf`. -/
+def OverSw (p q : Nat) : Prop :=
+  ∃ w r x sw sr gw gr,
+    SWrites u w x ∧ SReads u r x ∧ ScopedRelease u p w sw ∧ ScopedAcquire u r q sr ∧
+    (u[w]?.map SItem.tg) = some gw ∧ (u[r]?.map SItem.tg) = some gr ∧
+    sw.includes gw gr = true ∧ sr.includes gw gr = true
+
+/-- Conservative `rf`-independent over-approximation of `ScopedHb` across all valid `rf`. -/
+inductive OverHb : Nat → Nat → Prop
+  | po {i k : Nat} : SPo u i k → OverHb i k
+  | bar {i b k : Nat} {x y : SItem} : i < b → b < k → u[i]? = some x → u[k]? = some y →
+      x.tg = y.tg → u[b]? = some (.bar x.tg) → OverHb i k
+  | sw {i k : Nat} : OverSw u i k → OverHb i k
+  | trans {i j k : Nat} : OverHb i j → OverHb j k → OverHb i k
+
+/-- No device-scope fence or non-relaxed atomic occurs in `u`. -/
+def NoDevSync : Prop :=
+  (∀ (i g j : Nat) (o : IR.Ordering) (sc : Scope), u[i]? = some (SItem.fence g j o sc) → sc = Scope.threadgroup) ∧
+  (∀ (i : Nat) (a : Acc) (o : IR.Ordering) (sc : Scope), u[i]? = some (SItem.acc a o sc) → a.atomic = true → o ≠ .monotonic → sc = Scope.threadgroup)
+
+/-- No fence occurs in `u` (scoped variant). -/
+def SNoFence : Prop :=
+  ∀ (i g j : Nat) (o : IR.Ordering) (sc : Scope), u[i]? ≠ some (SItem.fence g j o sc)
+
+/-- Every atomic in `u` is relaxed (`monotonic`). -/
+def SRelaxedOnly : Prop :=
+  ∀ (i : Nat) (a : Acc) (o : IR.Ordering) (sc : Scope), u[i]? = some (SItem.acc a o sc) → a.atomic = true → o = .monotonic
+
+/-- A scoped data race under reads-from `rf`: two accesses of `x`, one writing, not both atomic,
+neither happening before the other under `ScopedHb u rf`. -/
+def ScopedDataRace (rf : Nat → Nat → Loc → Prop) (i k : Nat) (x : Loc) : Prop :=
+  ∃ a b o o' sc sc', u[i]? = some (.acc a o sc) ∧ u[k]? = some (.acc b o' sc') ∧
+    a.covers x = true ∧ b.covers x = true ∧ (a.write = true ∨ b.write = true) ∧
+    ¬ (a.atomic = true ∧ b.atomic = true) ∧
+    ¬ ScopedHb u rf i k ∧ ¬ ScopedHb u rf k i
+
+end Scoped
+
+section ScopedProofs
+variable {u : Array SItem} {t : Array Item}
+
+/-- **All-`rf` soundness**: for every valid `rf`, `ScopedHb u rf` is contained in `OverHb u`. -/
+theorem scopedHb_le_overHb {rf : Nat → Nat → Loc → Prop} (hrf : ValidRf u rf) {i k : Nat}
+    (h : ScopedHb u rf i k) : OverHb u i k := by
+  induction h with
+  | po h => exact .po h
+  | bar h1 h2 hx hy htg hb => exact .bar h1 h2 hx hy htg hb
+  | sw h =>
+    obtain ⟨w, r, x, sw, sr, gw, gr, hwr, hrel, hacq, hwg, hrg, hisw, hisr⟩ := h
+    obtain ⟨hw, hr⟩ := hrf w r x hwr
+    exact .sw ⟨w, r, x, sw, sr, gw, gr, hw, hr, hrel, hacq, hwg, hrg, hisw, hisr⟩
+  | trans _ _ ih1 ih2 => exact .trans ih1 ih2
+
+private theorem spo_same_tg {i k : Nat} (h : SPo u i k) :
+    ∃ x y, u[i]? = some x ∧ u[k]? = some y ∧ x.tg = y.tg := by
+  obtain ⟨_, ⟨g, j⟩, hi, hk⟩ := h
+  cases hxi : u[i]? with
+  | none => simp [hxi] at hi
+  | some x =>
+    cases hyk : u[k]? with
+    | none => simp [hyk] at hk
+    | some y =>
+      rw [hxi] at hi; rw [hyk] at hk
+      cases x <;> cases y <;> simp [SItem.thread?, SItem.tg] at hi hk ⊢
+      all_goals (obtain ⟨h1, _⟩ := hi; obtain ⟨h2, _⟩ := hk; exact h1.trans h2.symm)
+
+private theorem rel_same_tg {p w : Nat} {sc : Scope} (h : ScopedRelease u p w sc) :
+    ∃ x y, u[p]? = some x ∧ u[w]? = some y ∧ x.tg = y.tg := by
+  obtain ⟨a, o, s0, hw, _, ⟨rfl, _, _⟩ | ⟨hpo, _⟩⟩ := h
+  · exact ⟨_, _, hw, hw, rfl⟩
+  · exact spo_same_tg hpo
+
+private theorem acq_same_tg {r q : Nat} {sc : Scope} (h : ScopedAcquire u r q sc) :
+    ∃ x y, u[r]? = some x ∧ u[q]? = some y ∧ x.tg = y.tg := by
+  obtain ⟨a, o, s0, hr, _, ⟨rfl, _, _⟩ | ⟨hpo, _⟩⟩ := h
+  · exact ⟨_, _, hr, hr, rfl⟩
+  · exact spo_same_tg hpo
+
+private theorem rel_tg_scope (hnd : NoDevSync u) {p w : Nat} {sc : Scope}
+    (h : ScopedRelease u p w sc) : sc = .threadgroup := by
+  obtain ⟨a, o, s0, hw, hat, ⟨_, hrel, hsc⟩ | ⟨_, g, j, o', hp, _⟩⟩ := h
+  · subst hsc
+    apply hnd.2 w a o sc hw hat
+    intro hm; subst hm; simp [isRel] at hrel
+  · exact hnd.1 p g j o' sc hp
+
+/-- **Threadgroup-scope isolation**: with no device-scope sync (`NoDevSync u`), every `OverHb`
+edge stays inside one threadgroup. -/
+theorem overHb_same_tg (hnd : NoDevSync u) {i k : Nat} (h : OverHb u i k) :
+    ∃ x y, u[i]? = some x ∧ u[k]? = some y ∧ x.tg = y.tg := by
+  induction h with
+  | po h => exact spo_same_tg h
+  | bar _ _ hx hy htg _ => exact ⟨_, _, hx, hy, htg⟩
+  | sw h =>
+    obtain ⟨w, r, _, sw, _, gw, gr, _, _, hrel, hacq, hwg, hrg, hisw, _⟩ := h
+    have hsw : sw = .threadgroup := rel_tg_scope hnd hrel
+    subst hsw
+    simp only [Scope.includes, beq_iff_eq] at hisw
+    obtain ⟨xp, xw, hxp, hxw, hpw⟩ := rel_same_tg hrel
+    obtain ⟨xr, xq, hxr, hxq, hrq⟩ := acq_same_tg hacq
+    rw [hxw] at hwg; rw [hxr] at hrg
+    simp only [Option.map_some, Option.some.injEq] at hwg hrg
+    exact ⟨xp, xq, hxp, hxq, by rw [hpw, hwg, hisw, ← hrg, hrq]⟩
+  | trans _ _ ih1 ih2 =>
+    obtain ⟨x, y, hx, hy, hxy⟩ := ih1
+    obtain ⟨y', z, hy', hz, hyz⟩ := ih2
+    rw [hy] at hy'; cases hy'
+    exact ⟨x, z, hx, hz, hxy.trans hyz⟩
+
+/-- **Cross-threadgroup isolation across ALL valid `rf`**: when `NoDevSync u`, no execution's
+`rf` can create a cross-threadgroup `ScopedHb` edge. -/
+theorem scopedHb_same_tg {rf : Nat → Nat → Loc → Prop} (hrf : ValidRf u rf) (hnd : NoDevSync u)
+    {i k : Nat} (h : ScopedHb u rf i k) :
+    ∃ x y, u[i]? = some x ∧ u[k]? = some y ∧ x.tg = y.tg :=
+  overHb_same_tg hnd (scopedHb_le_overHb hrf h)
+
+private theorem serase_tg {m : SItem} {it : Item} (h : m.erase? = some it) : it.tg = m.tg := by
+  cases m <;> simp [SItem.erase?] at h <;> subst h <;> rfl
+
+private theorem serase_at (hf : SNoFence u) (ht : ∀ i : Nat, t[i]? = (u[i]?).bind SItem.erase?)
+    {i : Nat} {m : SItem} (hm : u[i]? = some m) : ∃ it, m.erase? = some it ∧ t[i]? = some it := by
+  cases m with
+  | acc a o sc => exact ⟨_, rfl, by rw [ht, hm]; rfl⟩
+  | bar g => exact ⟨_, rfl, by rw [ht, hm]; rfl⟩
+  | fence g j o sc => exact absurd hm (hf i g j o sc)
+
+private theorem no_srelease (hf : SNoFence u) (hr : SRelaxedOnly u) {p w : Nat} {sc : Scope} :
+    ¬ ScopedRelease u p w sc := by
+  rintro ⟨a, o, s0, hw, ha, ⟨_, ho, _⟩ | ⟨_, g, j, o', hp, _⟩⟩
+  · rw [hr w a o s0 hw ha] at ho; cases ho
+  · exact hf p g j o' sc hp
+
+/-- With no fences and relaxed atomics only, `ScopedHb u rf` collapses to `Race.HB t` for every `rf`. -/
+theorem scopedHb_relaxed {rf : Nat → Nat → Loc → Prop} (hf : SNoFence u) (hr : SRelaxedOnly u)
+    (ht : ∀ i : Nat, t[i]? = (u[i]?).bind SItem.erase?) {i k : Nat} (h : ScopedHb u rf i k) :
+    HB t i k := by
+  induction h with
+  | @po i k hpo =>
+    obtain ⟨hik, ⟨g, j⟩, hi, hk⟩ := hpo
+    cases hmi : u[i]? with
+    | none => rw [hmi] at hi; cases hi
+    | some mi =>
+    cases hmk : u[k]? with
+    | none => rw [hmk] at hk; cases hk
+    | some mk =>
+    rw [hmi] at hi; rw [hmk] at hk
+    cases mi with
+    | fence g' j' o sc => exact absurd hmi (hf i g' j' o sc)
+    | bar _ => cases hi
+    | acc a o sc =>
+    cases mk with
+    | fence g' j' o' sc' => exact absurd hmk (hf k g' j' o' sc')
+    | bar _ => cases hk
+    | acc b o' sc' =>
+    simp only [Option.bind_some, SItem.thread?, Option.some.injEq, Prod.mk.injEq] at hi hk
+    exact .po hik (by rw [ht, hmi]; rfl) (by rw [ht, hmk]; rfl) (hi.1.trans hk.1.symm)
+      (hi.2.trans hk.2.symm)
+  | @bar i b k x y hib hbk hx hy hxy hb =>
+    obtain ⟨x', hex, htx⟩ := serase_at hf ht hx
+    obtain ⟨y', hey, hty⟩ := serase_at hf ht hy
+    refine .bar hib hbk htx hty (by rw [serase_tg hex, serase_tg hey, hxy]) ?_
+    rw [ht, hb, serase_tg hex]
+    simp [SItem.erase?, Item.isBarOf]
+  | sw h =>
+    obtain ⟨_, _, _, _, _, _, _, _, hrel, _⟩ := h
+    exact absurd hrel (no_srelease hf hr)
+  | trans _ _ ih1 ih2 => exact .trans ih1 ih2
+
+/-- **All-`rf` scoped race soundness**: if `Race.judgeScoped` confirms a pair `p`, then for every
+scoped trace `u` erasing to `t` matching the run's sync counters (`orders = 0 → SNoFence ∧ SRelaxedOnly`,
+`devOrders = 0 → NoDevSync`) and for **every** valid reads-from relation `rf`, `p` is a
+`ScopedDataRace u rf`. -/
+theorem judgeScoped_relaxed {orders devOrders : Nat} {whole : Bool} {c : Claim} {p : Pair}
+    {rf : Nat → Nat → Loc → Prop}
+    (h : judgeScoped t orders devOrders whole c = .confirmed p)
+    (hrf : ValidRf u rf)
+    (hord : orders = 0 → SNoFence u ∧ SRelaxedOnly u)
+    (hdev : devOrders = 0 → NoDevSync u)
+    (ht : ∀ i : Nat, t[i]? = (u[i]?).bind SItem.erase?) :
+    ScopedDataRace u rf p.i p.k p.x := by
+  obtain ⟨hmode, hracy, _, _, _, hnik, hnki⟩ := judgeScoped_confirmed h
+  have hrc := hracy
+  unfold racyB at hrc
+  split at hrc
+  · rename_i a b hi hk
+    simp only [Bool.and_eq_true, decide_eq_true_eq, Bool.or_eq_true, Bool.not_eq_true',
+      Bool.and_eq_false_iff] at hrc
+    obtain ⟨⟨⟨⟨⟨_, hax⟩, hbx⟩, hw⟩, hat⟩, _⟩ := hrc
+    have lift : ∀ {j : Nat} {d : Acc}, t[j]? = some (.acc d) →
+        ∃ o sc, u[j]? = some (.acc d o sc) := by
+      intro j d hj
+      rw [ht] at hj
+      cases hm : u[j]? with
+      | none => rw [hm] at hj; cases hj
+      | some m =>
+        rw [hm] at hj
+        cases m with
+        | acc d' o sc =>
+          simp only [Option.bind_some, SItem.erase?, Option.some.injEq, Item.acc.injEq] at hj
+          subst hj; exact ⟨o, sc, rfl⟩
+        | fence _ _ _ _ => simp [SItem.erase?] at hj
+        | bar _ => simp [SItem.erase?] at hj
+    obtain ⟨o, sc, ho⟩ := lift hi
+    obtain ⟨o', sc', ho'⟩ := lift hk
+    have hnotAt : ¬ (a.atomic = true ∧ b.atomic = true) := by
+      rintro ⟨h1, h2⟩; rcases hat with h | h <;> simp_all
+    rcases hmode with h0 | ⟨hd0, hct⟩
+    · obtain ⟨hf, hr⟩ := hord h0
+      exact ⟨a, b, o, o', sc, sc', ho, ho', hax, hbx, hw, hnotAt,
+        fun h => hnik (scopedHb_relaxed hf hr ht h),
+        fun h => hnki (scopedHb_relaxed hf hr ht h)⟩
+    · have hnd := hdev hd0
+      unfold isCrossTg at hct
+      rw [hi, hk] at hct
+      simp only [Bool.and_eq_true, bne_iff_ne, ne_eq, beq_iff_eq] at hct
+      have htgne : a.tg ≠ b.tg := hct.1
+      refine ⟨a, b, o, o', sc, sc', ho, ho', hax, hbx, hw, hnotAt, ?_, ?_⟩
+      · intro hhb
+        obtain ⟨x, y, hx, hy, hxy⟩ := scopedHb_same_tg hrf hnd hhb
+        rw [ho] at hx; cases hx; rw [ho'] at hy; cases hy
+        exact htgne hxy
+      · intro hhb
+        obtain ⟨x, y, hx, hy, hxy⟩ := scopedHb_same_tg hrf hnd hhb
+        rw [ho'] at hx; cases hx; rw [ho] at hy; cases hy
+        exact htgne hxy.symm
+  · simp at hrc
+
+end ScopedProofs
+
 end AIRLean.Check.Relaxed

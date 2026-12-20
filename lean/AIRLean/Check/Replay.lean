@@ -1216,9 +1216,12 @@ structure RTh (P : Type) where
   marks : Nat := 0
   /-- Spec-ULP enclosing intervals for registers holding approximate math results (`Sem.SpecUlp`). -/
   ivs : Std.HashMap Nat SpecUlp.Interval := {}
-  /-- Fences and atomics whose order is not relaxed it requested (`liftY`): the race judge
-  models relaxed atomics only (`Check/Relaxed.lean`). -/
+  /-- Fences and atomics whose order is not relaxed it requested (`liftY`). -/
   orders : Nat := 0
+  /-- Device/system/unknown-scope (`scope ≥ 2`) fences and non-relaxed atomics it requested
+  (`liftY`): threadgroup-scoped sync (`scope ≤ 1`) cannot order distinct threadgroups under any `rf`
+  (`Check/Relaxed.lean`, `scopedHb_same_tg`, `judgeScoped_relaxed`). -/
+  devOrders : Nat := 0
   /-- Pending Metal 4 tensor operation call (`tensorCallOf`). -/
   tens : Option TensorWait := none
   /-- Tensor-op execution-scope mismatch seen by this thread: (line, scopeSgs, launchSgs). -/
@@ -1579,9 +1582,14 @@ def liftY {P M : Type} (hk : Hooks) (rt : RTh P) : Group.Yield (GroupEval.Th P) 
     { r with th := k r.th (hk.loadAt r.idx line l n bs), chose := r.chose || u }
   | .store l b line s => .store l b line { rt with th := s }
   | .atomic l n u o sc line s k =>
-    let rt := if o == .monotonic then rt else { rt with orders := rt.orders + 1 }
+    let rt :=
+      if o == .monotonic then rt
+      else { rt with orders := rt.orders + 1,
+                     devOrders := if sc ≤ 1 then rt.devOrders else rt.devOrders + 1 }
     .atomic l n u o sc line { rt with th := s } fun r bs => { r with th := k r.th bs }
-  | .fence fl o sc s => .fence fl o sc { rt with th := s, orders := rt.orders + 1 }
+  | .fence fl o sc s =>
+    .fence fl o sc { rt with th := s, orders := rt.orders + 1,
+                             devOrders := if sc ≤ 1 then rt.devOrders else rt.devOrders + 1 }
   | .coll site prio c args s k =>
     .coll site prio c args { rt with th := s } fun r o =>
       if hk.unknownAt site then { r with th := k r.th (hk.coll r.idx site (mmaUnknown o)), chose := true }
@@ -2536,6 +2544,89 @@ def everyText {P M : Type} (st : Group.St (RTh P) M) (aliased : Bool) : Option S
   else if !Group.tableExclB st.log then
     some "a byte one thread writes is accessed by another thread in one barrier interval"
   else none
+
+/-- Scoped race verdict on the items of the replayed run (`Race.judgeScoped`): extends `judgeRace`
+by confirming cross-threadgroup device races even when threadgroup-scoped fences or ordered atomics
+ran (`devOrders = 0`, `Relaxed.judgeScoped_relaxed`). -/
+def judgeRaceScoped (t : Array Race.Item) (orders devOrders : Nat) (rc : Race.Claim)
+    (exact : Option String) (complete : Bool) (every : Unit → Option String) : Outcome :=
+  match exact with
+  | some why => .unsupported s!"{why} in a replayed threadgroup"
+  | none =>
+    match Race.judgeScoped t orders devOrders complete rc with
+    | .confirmed p => .confirmed (raceText t orders p)
+    | .none why =>
+      if !complete then .unsupported s!"{why} in the part of the run replayed" else
+      match every () with
+      | some w => .unsupported s!"{why} in the schedule replayed; other schedules are not covered: {w}"
+      | none => .refuted why
+    | .noAccess why | .benign why | .unsupported why => .unsupported why
+where
+  raceText (t : Array Race.Item) (orders : Nat) (p : Race.Pair) : String :=
+    let one (i : Nat) : String := match t[i]? with
+      | some (.acc a) =>
+        s!"thread {a.th} of threadgroup {a.tg} {if a.write then "writes" else "reads"} at line {a.line}"
+      | _ => "?"
+    let syncNote :=
+      if orders == 0 then "the run has no fence and relaxed atomics only"
+      else "the run has threadgroup-scoped sync only, which cannot order distinct threadgroups"
+    s!"{one p.i} and {one p.k}, byte {p.x.off} of allocation {p.x.alloc}, with no barrier between ({syncNote})"
+
+theorem judgeRaceScoped_confirmed {t : Array Race.Item} {orders devOrders : Nat} {rc : Race.Claim}
+    {exact : Option String} {complete : Bool} {every : Unit → Option String} {w : String}
+    (h : judgeRaceScoped t orders devOrders rc exact complete every = .confirmed w) :
+    exact = none ∧ ∃ p, Race.judgeScoped t orders devOrders complete rc = .confirmed p := by
+  unfold judgeRaceScoped at h
+  split at h
+  · cases h
+  · split at h
+    · exact ⟨rfl, _, by assumption⟩
+    · split at h
+      · cases h
+      · split at h <;> cases h
+    all_goals cases h
+
+theorem judgeRaceScoped_refuted {t : Array Race.Item} {orders devOrders : Nat} {rc : Race.Claim}
+    {exact : Option String} {complete : Bool} {every : Unit → Option String} {w : String}
+    (h : judgeRaceScoped t orders devOrders rc exact complete every = .refuted w) :
+    exact = none ∧ complete = true ∧ every () = none ∧
+      Race.judgeScoped t orders devOrders complete rc = .none w := by
+  unfold judgeRaceScoped at h
+  split at h
+  · cases h
+  · rename_i hex
+    split at h
+    · cases h
+    · rename_i why hj
+      split at h
+      · cases h
+      · rename_i hc
+        split at h
+        · cases h
+        · rename_i he
+          cases h
+          exact ⟨rfl, by simpa using hc, he, hj⟩
+    all_goals cases h
+
+/-- Deterministic PCT / ICB priority-inversion thread schedules (`k = 1, 2`) for `n` threads.
+Used as supplemental race-witness schedules when a threadgroup has synchronization (`syncs > 0`)
+and the default thread-index schedule did not confirm a race. -/
+def pctSchedules (n : Nat) : List (List Group.Choice) :=
+  if n < 2 then []
+  else
+    let m := min n 64
+    let mid := m / 2
+    let t1 := max 1 (m / 3)
+    let t2 := max (t1 + 1) ((2 * m) / 3)
+    let rev := (List.range m).reverse.map Group.Choice.run
+    let rot := ((List.range (m - mid)).map (· + mid) ++ List.range mid).map Group.Choice.run
+    let k1 := (List.range mid ++ [m - 1] ++ (List.range (m - 1 - mid)).map (· + mid)).map Group.Choice.run
+    let k2 :=
+      if t2 < m then
+        (List.range t1 ++ [m - 1] ++ (List.range (t2 - t1)).map (· + t1) ++
+          [t2] ++ (List.range (m - 1 - t2)).map (· + t2 + 1)).map Group.Choice.run
+      else k1
+    [rev, rot, k1, k2]
 
 /-- The race verdict on the items of the replayed run (`Race.judge`); `orders`: the run's fences
 and atomics that are not relaxed; `exact`: why the run is no evidence for every choice, if it
@@ -3496,9 +3587,16 @@ def stepTexBar {P M : Type} (ths : Array (Group.Yield (RTh P) M)) :
 
 def replayLoop {P M : Type} [Inhabited P] [Inhabited M] (next : RTh P → Group.Yield (RTh P) M)
     (bytes : Group.Mem M) (port : Tensor.Port (TensorSt P M)) (poisonOf : Ty → Option Val) :
-    Nat → Group.St (RTh P) M → Except (Group.Stopped (RTh P) M) (Group.St (RTh P) M × Bool)
-  | 0, st => .error (.fault st.tg none 0 .budget, st)
-  | fuel + 1, st =>
+    Nat → Group.St (RTh P) M → (sch : List Group.Choice := []) →
+    Except (Group.Stopped (RTh P) M) (Group.St (RTh P) M × Bool)
+  | 0, st, _ => .error (.fault st.tg none 0 .budget, st)
+  | fuel + 1, st, sch =>
+    let stepWith (st : Group.St (RTh P) M) (sch : List Group.Choice) :
+        Except (Group.Stopped (RTh P) M) (Group.Move (RTh P) M) :=
+      if sch.isEmpty then Group.move next bytes st []
+      else match Group.move next bytes st sch with
+        | .error (.badChoice .., st') => Group.move next bytes st' []
+        | r => r
     let runCall (st : Group.St (RTh P) M) (j : Nat) (rt : RTh P) (tw : TensorWait) :
         Except (Group.Stopped (RTh P) M) (Group.St (RTh P) M) :=
       let ctx := rt.th.t.ctx
@@ -3581,21 +3679,21 @@ def replayLoop {P M : Type} [Inhabited P] [Inhabited M] (next : RTh P → Group.
         match rt.tens with
         | some tw =>
           match runCall st j rt tw with
-          | .ok st' => replayLoop next bytes port poisonOf fuel st'
+          | .ok st' => replayLoop next bytes port poisonOf fuel st' sch
           | .error e => .error e
         | none =>
-          match Group.move next bytes st [] with
+          match stepWith st sch with
           | .error e => .error e
           | .ok (.stop st' b) => .ok (st', b)
-          | .ok (.step st' _) => replayLoop next bytes port poisonOf fuel st'
+          | .ok (.step st' sch') => replayLoop next bytes port poisonOf fuel st' sch'
       | _ =>
-        match Group.move next bytes st [] with
+        match stepWith st sch with
         | .error e => .error e
         | .ok (.stop st' b) => .ok (st', b)
-        | .ok (.step st' _) => replayLoop next bytes port poisonOf fuel st'
+        | .ok (.step st' sch') => replayLoop next bytes port poisonOf fuel st' sch'
     | none =>
       match Group.wake next bytes st with
-      | some st' => replayLoop next bytes port poisonOf fuel st'
+      | some st' => replayLoop next bytes port poisonOf fuel st' sch
       | none =>
       if st.ths.any (fun y => y.isColl && y.state.tens.isSome) then
         let n := st.ths.size
@@ -3615,7 +3713,7 @@ def replayLoop {P M : Type} [Inhabited P] [Inhabited M] (next : RTh P → Group.
             | some err => .error err
             | none =>
               match runGroup st js site with
-              | .ok st' => replayLoop next bytes port poisonOf fuel st'
+              | .ok st' => replayLoop next bytes port poisonOf fuel st' sch
               | .error e => .error e
         else
           let stepSgs : Except (Group.Stopped (RTh P) M) (Option (Group.St (RTh P) M)) := do
@@ -3637,21 +3735,21 @@ def replayLoop {P M : Type} [Inhabited P] [Inhabited M] (next : RTh P → Group.
             pure (if any then some st else none)
           match stepSgs with
           | .error e => .error e
-          | .ok (some st') => replayLoop next bytes port poisonOf fuel st'
+          | .ok (some st') => replayLoop next bytes port poisonOf fuel st' sch
           | .ok none =>
             let st := if st.ths.any (·.isColl) then { st with ths := checkSimdBar st.ths }
               else { st with ths := stepTexBar st.ths }
-            match Group.move next bytes st [] with
+            match stepWith st sch with
             | .error e => .error e
             | .ok (.stop st' b) => .ok (st', b)
-            | .ok (.step st' _) => replayLoop next bytes port poisonOf fuel st'
+            | .ok (.step st' sch') => replayLoop next bytes port poisonOf fuel st' sch'
       else
         let st := if st.ths.any (·.isColl) then { st with ths := checkSimdBar st.ths }
           else { st with ths := stepTexBar st.ths }
-        match Group.move next bytes st [] with
+        match stepWith st sch with
         | .error e => .error e
         | .ok (.stop st' b) => .ok (st', b)
-        | .ok (.step st' _) => replayLoop next bytes port poisonOf fuel st'
+        | .ok (.step st' sch') => replayLoop next bytes port poisonOf fuel st' sch'
 
 section
 variable {P M : Type} [Inhabited P] [Inhabited M] (mach : Machine P M) (mod : IR.Module)
@@ -3763,16 +3861,17 @@ def replay (fill : String) (d : Dispatch) (line : Json) (bytesOf : Binding → B
       | .ok t => ths := ths.push { th := { t, pm := mach.priv j }, idx := j }
       | .error e => throw s!"the kernel cannot start: {faultText e}"
     pure ths
-  -- threadgroup `tg` from memory `m`, under the default schedule
+  -- threadgroup `tg` from memory `m`, under schedule `sch` (default `[]`: thread-index order)
   let runOnce (ops : Ops P) (nanExact : Bool) (bytes : Group.Mem M) (want : Nat → Nat → Fault → Bool)
-      (unk : Nat → Bool) (hk : Hooks) (cap : Nat) (tg : Array Nat) (m : M) :
+      (unk : Nat → Bool) (hk : Hooks) (cap : Nat) (tg : Array Nat) (m : M)
+      (sch : List Group.Choice := []) :
       Except String (Except (Group.Stopped (RTh P) M) (Group.St (RTh P) M × Bool)) := do
     let bytes := roCheck bytes
     let ths := (← threadsOf tg).map ({ · with nanExact })
     let nx := go ops probe want unk hk
     let port := replayPort ops cd bytes poisonOf probe want unk la.slots mach.isPrivate la.allocs hk
     let st := Group.start nx (fun j => ths.getD j default) ths.size (tgLinOf tg) m
-    pure (replayLoop nx bytes port poisonOf lim.moveCap { st with traceCap := cap })
+    pure (replayLoop nx bytes port poisonOf lim.moveCap { st with traceCap := cap } sch)
   -- a threadgroup that parks on a spin-wait runs again after the threadgroups launched before
   -- it, each alone to its end (`releaseCap`, "Spin-waits on other threadgroups")
   let tgAllocs := (la.allocs.filter (·.1 == 3)).map (·.2.1)
@@ -3830,52 +3929,72 @@ def replay (fill : String) (d : Dispatch) (line : Json) (bytesOf : Binding → B
     let order := match other with
       | some (g, _, _) => if g != c.tg then [g, c.tg] else [c.tg]
       | none => [c.tg]
-    let mut m := mem
-    let mut items : Array Race.Item := #[]
-    let mut orders := 0
-    let mut exact : Option String := none
-    -- the run of the witness threadgroup, when it is the only one replayed (`everyText`)
-    let mut alone : Option (Group.St (RTh P) M) := none
-    -- with no partner named, accesses of threadgroups not replayed may conflict: never refuted
-    let mut complete := other.isSome
-    let mut first := true
-    -- a read of bytes never written gives poison: no address or branch depends on it
-    let hk : Hooks := { load := fun _ _ n bs => uninitPoison n bs }
-    for tg in order do
-      if !first then
-        m := (la.allocs.filter (·.1 == 3)).foldl (fun m (_, a, _) => mach.fresh m a) m
-      first := false
-      -- a parked threadgroup is not released by running earlier ones again (`runTg`): `m`
-      -- already holds the partner's writes; the part of the run before it parked is judged
-      let r ← match runOnce ops false mach.lax never known hk lim.traceCap tg m with
-        | .ok r => pure r
-        | .error w => return un w
-      let (st, done) := match r with
-        | .ok (st, fin) => (st, fin)
-        | .error (_, st) => (st, false)
-      if !done then complete := false
-      if st.trace.size ≥ lim.traceCap then complete := false
-      let fin := st.ths.map (·.state)
-      if exact.isNone then
-        exact := (knownValues fin).orElse fun _ =>
-          if fin.any (!·.past.isEmpty) then some "a thread went past a fault"
-          else if st.notes.any isDivergence then some "the threads diverged at barriers"
-          else none
-      orders := fin.foldl (· + ·.orders) orders
-      if order.length == 1 then alone := some st
-      let some its := Race.items st.trace st.log | return un "the trace and the access log of the run differ"
-      items := items ++ its.map (aliasItem la.alias)
-      match r with
-      | .ok (_, true) => m := st.mem
-      | _ => break
     let rc : Race.Claim :=
       { tg := tgLinOf c.tg, th := wit, line := c.line,
         alloc := fun a => la.names.any fun (id, nm) => id == a && nameIs alloc nm,
         other := other.map fun (g, l, ol) => (idxOf g l, tgLinOf g, ol) }
-    let every (_ : Unit) : Option String := match alone with
-      | some st => everyText st !la.alias.isEmpty
-      | none => some "the race is claimed between two threadgroups"
-    return (judgeRace items orders rc exact complete every, la.gen)
+    -- a read of bytes never written gives poison: no address or branch depends on it
+    let hk : Hooks := { load := fun _ _ n bs => uninitPoison n bs }
+    let evalOrder (ord : List (Array Nat)) (sch : List Group.Choice) :
+        Except String (Outcome × Nat × Nat) := do
+      let mut m := mem
+      let mut items : Array Race.Item := #[]
+      let mut orders := 0
+      let mut devOrders := 0
+      let mut syncs := 0
+      let mut nTh := 0
+      let mut exact : Option String := none
+      let mut alone : Option (Group.St (RTh P) M) := none
+      let mut complete := other.isSome
+      let mut first := true
+      for tg in ord do
+        if !first then
+          m := (la.allocs.filter (·.1 == 3)).foldl (fun m (_, a, _) => mach.fresh m a) m
+        first := false
+        let r ← runOnce ops false mach.lax never known hk lim.traceCap tg m sch
+        let (st, done) := match r with
+          | .ok (st, fin) => (st, fin)
+          | .error (_, st) => (st, false)
+        if !done then complete := false
+        if st.trace.size ≥ lim.traceCap then complete := false
+        let fin := st.ths.map (·.state)
+        nTh := max nTh fin.size
+        syncs := syncs + st.syncs
+        if exact.isNone then
+          exact := (knownValues fin).orElse fun _ =>
+            if fin.any (!·.past.isEmpty) then some "a thread went past a fault"
+            else if st.notes.any isDivergence then some "the threads diverged at barriers"
+            else none
+        orders := fin.foldl (· + ·.orders) orders
+        devOrders := fin.foldl (· + ·.devOrders) devOrders
+        if ord.length == 1 then alone := some st
+        let some its := Race.items st.trace st.log
+          | throw "the trace and the access log of the run differ"
+        items := items ++ its.map (aliasItem la.alias)
+        match r with
+        | .ok (_, true) => m := st.mem
+        | _ => break
+      let every (_ : Unit) : Option String := match alone with
+        | some st => everyText st !la.alias.isEmpty
+        | none => some "the race is claimed between two threadgroups"
+      pure (judgeRaceScoped items orders devOrders rc exact complete every, syncs, nTh)
+    let (primary, syncs, nTh) ← match evalOrder order [] with
+      | .ok res => pure res
+      | .error w => return un w
+    if primary matches .confirmed _ then
+      return (primary, la.gen)
+    -- If two-threadgroup forward order [g, c.tg] did not confirm, try reverse order [c.tg, g]
+    if let [g, tgW] := order then
+      if let .ok (revRes, _, _) := evalOrder [tgW, g] [] then
+        if revRes matches .confirmed _ then
+          return (revRes, la.gen)
+    -- For single-threadgroup runs with atomics/fences/spins (syncs > 0), try deterministic PCT/ICB schedules (k = 1, 2)
+    if order.length == 1 && syncs > 0 then
+      for sch in pctSchedules nTh do
+        if let .ok (altRes, _, _) := evalOrder order sch then
+          if altRes matches .confirmed _ then
+            return (altRes, la.gen)
+    return (primary, la.gen)
   | .texRace texIdx coord lod slice =>
     match runTg mach.lax never known { uninitUnknown := true } 0 c.tg mem with
     | .error w => return un w

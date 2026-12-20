@@ -325,6 +325,60 @@ theorem judge_confirmed {t : Array Item} {orders : Nat} {whole : Bool} {c : Clai
         · cases h
       · split at h <;> cases h
 
+/-- Candidate pair `p` is a cross-threadgroup device-memory pair (`a.tg ≠ b.tg ∧ x.space = 1`). -/
+def isCrossTg (t : Array Item) (p : Pair) : Bool :=
+  match t[p.i]?, t[p.k]? with
+  | some (.acc a), some (.acc b) => a.tg != b.tg && p.x.space == 1
+  | _, _ => false
+
+/-- Scoped race verdict on run `t` (`orders`: all fences and non-relaxed atomics; `devOrders`:
+device/system/unknown-scope fences and non-relaxed atomics; `whole`: `t` is the whole run).
+When `orders == 0`, coincides with `judge`; when `orders > 0` and `devOrders == 0`, threadgroup-scoped
+synchronization cannot order distinct threadgroups under any `rf`, so cross-threadgroup device
+races (`isCrossTg`) are still soundly confirmed while intra-threadgroup races stay `.unsupported`. -/
+def judgeScoped (t : Array Item) (orders devOrders : Nat) (whole : Bool) (c : Claim) : Outcome :=
+  if orders == 0 then judge t 0 whole c
+  else if devOrders != 0 then
+    .unsupported "the run has device-scope fences or atomics that are not relaxed (the judge models relaxed and threadgroup-scoped sync only)"
+  else
+    match search t c with
+    | none => .unsupported "the run has threadgroup-scoped fences or atomics that are not relaxed (no cross-threadgroup race found)"
+    | some (cands, _) =>
+      match cands.find? (fun p => isCrossTg t p && checkB t whole c p) with
+      | some p => if devOrders == 0 && isCrossTg t p && checkB t whole c p then .confirmed p else .none "unreachable"
+      | none => .unsupported "the run has threadgroup-scoped fences or atomics that are not relaxed (only cross-threadgroup races are judged beside them)"
+
+/-- **What a scoped confirmation means.** Either no fence/ordered atomic ran (`orders = 0`), or
+no device-scope fence/ordered atomic ran (`devOrders = 0`) and the confirmed pair is strictly
+cross-threadgroup in device memory (`isCrossTg`). In both cases `racyB`, `wwOK`, `atClaim`, and
+`¬ HB` hold. -/
+theorem judgeScoped_confirmed {t : Array Item} {orders devOrders : Nat} {whole : Bool} {c : Claim}
+    {p : Pair} (h : judgeScoped t orders devOrders whole c = .confirmed p) :
+    (orders = 0 ∨ (devOrders = 0 ∧ isCrossTg t p = true)) ∧
+      racyB t p.i p.k p.x = true ∧ wwOK t whole p.i p.k p.x = true ∧
+      (p.mine = p.i ∨ p.mine = p.k) ∧ atClaim t c p.mine = true ∧
+      ¬ HB t p.i p.k ∧ ¬ HB t p.k p.i := by
+  unfold judgeScoped at h
+  split at h
+  · rename_i ho
+    have h0 : orders = 0 := by simpa using ho
+    obtain ⟨_, hr, hw, hm, ha, hnik, hnki⟩ := judge_confirmed h
+    exact ⟨.inl h0, hr, hw, hm, ha, hnik, hnki⟩
+  · split at h
+    · cases h
+    · split at h
+      · cases h
+      · split at h
+        · rename_i q _
+          split at h
+          · rename_i hc
+            cases h
+            simp only [checkB, Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at hc
+            obtain ⟨⟨hd0, hct⟩, ⟨⟨⟨hr, hw⟩, hm⟩, ha⟩⟩ := hc
+            exact ⟨.inr ⟨hd0, hct⟩, hr, hw, hm, ha, racy_unordered hr⟩
+          · cases h
+        · cases h
+
 /-! ## The run as items -/
 
 open AIRLean.Sem.Group in
