@@ -134,6 +134,7 @@
 #define MTLREC_FORMAT_VERSION "2.5"
 
 static pthread_mutex_t g_lock;
+static pthread_mutex_t g_commit_lock = PTHREAD_MUTEX_INITIALIZER;
 static FILE *g_out, *g_after, *g_meta, *g_events, *g_gpu, *g_blobs;
 static atomic_bool g_recording;       // true after mtlrec_init opens g_out (read locklessly)
 static BOOL g_meta_on, g_events_on, g_gpu_on, g_blobs_on; // immutable feature flags set once in mtlrec_init
@@ -378,6 +379,7 @@ static GuardPage g_guard_pages[GUARD_MAX_PAGES];
 static int g_guard_npages;
 static GuardTrap g_guard_traps[GUARD_MAX_TRAPS];
 static _Atomic int g_guard_trap_w;
+static _Atomic int g_guard_traps_dropped;
 static int g_guard_trap_r;
 static struct sigaction g_old_sigbus, g_old_sigsegv;
 static __thread int t_in_guard;
@@ -444,7 +446,11 @@ static void guard_handler(int sig, siginfo_t *si, void *uap) {
             if (!r->active || addr < r->start || addr >= r->end) continue;
             int dup = 0;
             for (int k = 0; k < nseen; k++) if (seen_uids[k] == r->uid) { dup = 1; break; }
-            if (dup || nseen >= 16) continue;
+            if (dup) continue;
+            if (nseen >= 16) {
+                atomic_fetch_add_explicit(&g_guard_traps_dropped, 1, memory_order_relaxed);
+                continue;
+            }
             seen_uids[nseen++] = r->uid;
             int tslot = atomic_fetch_add_explicit(&g_guard_trap_w, 1, memory_order_acq_rel);
             if (tslot >= 0 && tslot < GUARD_MAX_TRAPS) {
@@ -467,6 +473,8 @@ static void guard_handler(int sig, siginfo_t *si, void *uap) {
                 }
                 tr->ncbs = nc;
                 atomic_store_explicit(&tr->ready, 1, memory_order_release);
+            } else {
+                atomic_fetch_add_explicit(&g_guard_traps_dropped, 1, memory_order_relaxed);
             }
         }
     }
@@ -479,12 +487,21 @@ static void guard_install(void) {
     struct sigaction sa;
     memset(&sa, 0, sizeof sa);
     sa.sa_sigaction = guard_handler;
-    sa.sa_flags = SA_SIGINFO | SA_NODEFER;
+    sigemptyset(&sa.sa_mask);
+    sigaddset(&sa.sa_mask, SIGBUS);
+    sigaddset(&sa.sa_mask, SIGSEGV);
+    sa.sa_flags = SA_SIGINFO;
     sigaction(SIGBUS, &sa, &g_old_sigbus);
     sigaction(SIGSEGV, &sa, &g_old_sigsegv);
 }
 static void guard_drain_traps(void) {
     if (!g_guard || !g_events_on) return;
+    int dropped = atomic_exchange_explicit(&g_guard_traps_dropped, 0, memory_order_acq_rel);
+    if (dropped > 0) {
+        write_line(&g_meta, @{@"phase": @"note", @"what": @"write-failed",
+                              @"file": @"events", @"why": @"guard trap ring overflow",
+                              @"dropped": @(dropped)});
+    }
     int w = atomic_load_explicit(&g_guard_trap_w, memory_order_acquire);
     if (w > GUARD_MAX_TRAPS) w = GUARD_MAX_TRAPS;
     if (g_guard_trap_r >= w) return;
@@ -530,6 +547,7 @@ static void guard_protect_cb(RecCB *s) {
             len = (size_t)b.length;
         } @catch (NSException *ex) { continue; }
         if (!start || !len || !uid) continue;
+        if (len > UINTPTR_MAX - start || start + len > UINTPTR_MAX - (g_pagesize - 1)) continue;
         uintptr_t pstart = start & ~(g_pagesize - 1);
         uintptr_t pend = (start + len + g_pagesize - 1) & ~(g_pagesize - 1);
         guard_spin_lock();
@@ -614,6 +632,7 @@ static void guard_reset_child(void) {
     g_guard_nrange = 0;
     g_guard_npages = 0;
     atomic_store_explicit(&g_guard_trap_w, 0, memory_order_release);
+    atomic_store_explicit(&g_guard_traps_dropped, 0, memory_order_release);
     g_guard_trap_r = 0;
 }
 
@@ -845,6 +864,8 @@ static NSData *private_snapshot(id<MTLBuffer> b, NSUInteger off, NSUInteger len)
 // crashed prior writer left a torn non-newline-terminated line at EOF, truncate back to the last
 // complete '\n' so this line is never fused onto it. A failed write is cut off again so the file
 // stays well-formed. Returns 0 or the errno of the failure.
+static atomic_bool g_meta_lost;
+
 static int append_locked(FILE *f, const void *p, size_t n, BOOL line) {
     int fd = fileno(f);
     off_t end = lseek(fd, 0, SEEK_END);
@@ -867,7 +888,10 @@ static int append_locked(FILE *f, const void *p, size_t n, BOOL line) {
                     }
                 }
             }
-            if (ftruncate(fd, cut) == 0) end = lseek(fd, 0, SEEK_END);
+            if (ftruncate(fd, cut) == 0) {
+                end = lseek(fd, 0, SEEK_END);
+                if (f == g_meta) atomic_store(&g_meta_lost, true);
+            }
         }
     }
     int err = 0;
@@ -891,9 +915,9 @@ static int append(FILE *f, const void *p, size_t n, BOOL line) {
 }
 
 static _Atomic long g_gen;            // recording file generation (mtlrec_rotate)
-// A meta line could not be written: no note can say so in the meta file now. The exit line
-// writes it first, and is left out when that fails too (write_meta), so the image reads as cut.
-static atomic_bool g_meta_lost;
+// A meta line could not be written (or a torn prior meta tail was truncated in append_locked):
+// no note can say so in the meta file now. The exit line writes it first, and is left out when
+// that fails too (write_meta), so the image reads as cut.
 static void lost_line(FILE **fp, NSDictionary *obj, const char *why) {
     static atomic_bool warned;
     const char *file = fp == &g_out ? "dispatches" : fp == &g_after ? "after" : fp == &g_events ? "events" :
@@ -4430,15 +4454,15 @@ static void hook_residency_set_class(Class c) {
     });
     HOOK(c, "commit", ^void(id self) {
         ENTER(_n);
+        BOOL doRemoveAll = NO;
+        NSArray *removes = nil;
         if (outer) {
             RecRSet *s = rset_state(self);
             BOOL added = NO;
             LOCK;
-            if (s->pendingRemoveAll) {
-                [s->committed removeAllObjects];
-                s->pendingRemoveAll = NO;
-            }
-            for (id x in s->pendingRemove.allObjects) [s->committed removeObject:x];
+            doRemoveAll = s->pendingRemoveAll;
+            s->pendingRemoveAll = NO;
+            removes = s->pendingRemove.allObjects;
             [s->pendingRemove removeAllObjects];
             NSArray *adds = s->pendingAdd.allObjects;
             if (adds.count) {
@@ -4450,6 +4474,13 @@ static void hook_residency_set_class(Class c) {
             if (added) global_residency_late();
         }
         ((void (*)(id, SEL))_o)(self, _s);
+        if (outer && (doRemoveAll || removes.count)) {
+            RecRSet *s = rset_state(self);
+            LOCK;
+            if (doRemoveAll) [s->committed removeAllObjects];
+            for (id x in removes) [s->committed removeObject:x];
+            UNLOCK;
+        }
         LEAVE;
     });
     HOOK(c, "requestResidency", ^void(id self) {
@@ -4464,11 +4495,11 @@ static void hook_residency_set_class(Class c) {
     });
     HOOK(c, "endResidency", ^void(id self) {
         ENTER(_n);
+        ((void (*)(id, SEL))_o)(self, _s);
         if (outer) {
             RecRSet *s = rset_state(self);
             LOCK; s->requested = NO; UNLOCK;
         }
-        ((void (*)(id, SEL))_o)(self, _s);
         LEAVE;
     });
 }
@@ -4541,14 +4572,14 @@ static void hook_queue_class(Class c) {
     });
     HOOK(c, "removeResidencySet:", ^void(id self, id rs) {
         ENTER(_n);
-        if (outer && rs) queue_remove_rset(self, rs);
         ((void (*)(id, SEL, id))_o)(self, _s, rs);
+        if (outer && rs) queue_remove_rset(self, rs);
         LEAVE;
     });
     HOOK(c, "removeResidencySets:count:", ^void(id self, const __unsafe_unretained id *rss, NSUInteger n) {
         ENTER(_n);
-        if (outer && rss) for (NSUInteger i = 0; i < n; i++) if (rss[i]) queue_remove_rset(self, rss[i]);
         ((void (*)(id, SEL, const __unsafe_unretained id *, NSUInteger))_o)(self, _s, rss, n);
+        if (outer && rss) for (NSUInteger i = 0; i < n; i++) if (rss[i]) queue_remove_rset(self, rss[i]);
         LEAVE;
     });
     HOOK(c, "updateBufferMappings:heap:operations:count:", ^void(id self, id buf, id heap, const void *ops, NSUInteger n) {
@@ -4642,11 +4673,13 @@ static void recheck_snapshots(RecCB *s) {
             if (cpu_visible(b)) {
                 t_guard_suppress++;
                 const uint8_t *p = b.contents;
-                BOOL mismatch = (!p || b.length < start + len || snap_hash(p + start, len) != want);
+                NSUInteger blen = b.length;
+                BOOL mismatch = (!p || start > blen || len > blen - start || snap_hash(p + start, len) != want);
                 t_guard_suppress--;
                 if (mismatch) why = @"changed before commit";
             } else if (b.storageMode == MTLStorageModePrivate && g_snap_private) {
-                NSData *now = (b.length >= start + len) ? private_snapshot(b, start, len) : nil;
+                NSUInteger blen = b.length;
+                NSData *now = (start <= blen && len <= blen - start) ? private_snapshot(b, start, len) : nil;
                 if (!now || now.length != len || snap_hash(now.bytes, len) != want)
                     why = @"changed before commit";
             }
@@ -4802,15 +4835,18 @@ static void hook_cb_class(Class c) {
         ENTER(_n);
         if (outer) {
             RecCB *s = cb_state(self);
+            pthread_mutex_lock(&g_commit_lock);
             LOCK;
             if (s && !s->enq && !s->committed) { s->enq = s->pos = ++g_enqn; [g_enq addObject:s]; }
             UNLOCK;
             emit(@{@"ev": @"enqueue", @"cb": @(s ? s->cbid : 0)});
+            ((void (*)(id, SEL))_o)(self, _s);
+            pthread_mutex_unlock(&g_commit_lock);
+        } else {
+            ((void (*)(id, SEL))_o)(self, _s);
         }
-        ((void (*)(id, SEL))_o)(self, _s);
         LEAVE;
     });
-    static pthread_mutex_t g_commit_lock = PTHREAD_MUTEX_INITIALIZER;
     HOOK(c, "commit", ^void(id self) {
         ENTER(_n);
         RecCB *cs = nil;
@@ -4856,6 +4892,7 @@ static void hook_cb_class(Class c) {
             // Serialize recorded commit event with the real [cb commit] so concurrent threads
             // cannot invert trace order relative to Metal's queue commit order.
             pthread_mutex_lock(&g_commit_lock);
+            if (cs) { LOCK; if (!cs->pos) cs->pos = ++g_enqn; UNLOCK; }
             emit(@{@"ev": @"commit", @"cb": @(cs ? cs->cbid : 0)});
             ((void (*)(id, SEL))_o)(self, _s);
             pthread_mutex_unlock(&g_commit_lock);
@@ -5526,6 +5563,7 @@ static void execute_icb_pending(id enc, id icb, id<MTLBuffer> ib, NSUInteger off
     }
     LOCK;
     long call = ++g_icb_calls;
+    uint64_t snapGen = s->gen;
     NSMutableArray *group = e->concurrent ? e->group : [NSMutableArray array];
     NSArray *before = e->concurrent ? [e->group copy] : @[];
     NSMutableIndexSet *known = [NSMutableIndexSet indexSet];
@@ -5548,6 +5586,7 @@ static void execute_icb_pending(id enc, id icb, id<MTLBuffer> ib, NSUInteger off
         enc_event(enc, @"barrier", b);
     };
     NSMutableArray *cmds = [NSMutableArray array];          // @[index, seq]
+    NSMutableArray *icbSeqs = [NSMutableArray array];
     NSUInteger u = 0;
     for (NSUInteger i = known.firstIndex; i != NSNotFound; i = [known indexGreaterThanIndex:i]) {
         for (; u < unseen.count && [unseen[u][0] unsignedLongValue] < i; u++)
@@ -5558,7 +5597,12 @@ static void execute_icb_pending(id enc, id icb, id<MTLBuffer> ib, NSUInteger off
         UNLOCK;
         if (b) bar(i, i + 1);
         if (!run) continue;
-        [cmds addObject:@[@(i), @(icb_record(enc, e, s, cm, i, call, group, @"gpu-range", YES))]];
+        long seq = icb_record(enc, e, s, cm, i, call, group, @"gpu-range", YES);
+        [cmds addObject:@[@(i), @(seq)]];
+        [icbSeqs addObject:@(seq)];
+    }
+    if (icbSeqs.count && e->cb) {
+        LOCK; [e->cb->icbChecks addObject:@[icb, @(snapGen), icbSeqs]]; UNLOCK;
     }
     for (; u < unseen.count; u++) bar([unseen[u][0] unsignedLongValue], [unseen[u][1] unsignedLongValue]);
     touch(e->cb, ib);
@@ -7043,14 +7087,14 @@ static void hook_mtl4_queue_class(Class c) {
     });
     HOOK(c, "removeResidencySet:", ^void(id self, id rs) {
         ENTER(_n);
-        if (outer && rs) queue_remove_rset(self, rs);
         ((void (*)(id, SEL, id))_o)(self, _s, rs);
+        if (outer && rs) queue_remove_rset(self, rs);
         LEAVE;
     });
     HOOK(c, "removeResidencySets:count:", ^void(id self, const __unsafe_unretained id *rss, NSUInteger n) {
         ENTER(_n);
-        if (outer && rss) for (NSUInteger i = 0; i < n; i++) if (rss[i]) queue_remove_rset(self, rss[i]);
         ((void (*)(id, SEL, const __unsafe_unretained id *, NSUInteger))_o)(self, _s, rss, n);
+        if (outer && rss) for (NSUInteger i = 0; i < n; i++) if (rss[i]) queue_remove_rset(self, rss[i]);
         LEAVE;
     });
     HOOK(c, "updateBufferMappings:heap:operations:count:", ^void(id self, id buf, id heap, const void *ops, NSUInteger n) {
@@ -7865,16 +7909,14 @@ static void hook_event_class(Class c) {
                 }
                 UNLOCK;
             }
-            BOOL shouldEmit = NO;
+            uint64_t ev_uid = obj_uid(self);
             os_unfair_lock_lock(&seen->lock);
             if (!seen->init || seen->val < v) {
                 seen->init = YES;
                 seen->val = v;
-                shouldEmit = YES;
+                emit(@{@"ev": @"host_event", @"event": @(ev_uid), @"value": @(v)});
             }
             os_unfair_lock_unlock(&seen->lock);
-            if (shouldEmit)
-                emit(@{@"ev": @"host_event", @"event": @(obj_uid(self)), @"value": @(v)});
         }
         LEAVE; return v;
     });
@@ -8597,6 +8639,7 @@ static void init_lock(void) {
     pthread_mutexattr_init(&a);
     pthread_mutexattr_settype(&a, PTHREAD_MUTEX_RECURSIVE);
     pthread_mutex_init(&g_lock, &a);
+    pthread_mutex_init(&g_commit_lock, NULL);
     pthread_mutex_init(&g_blob_lock, NULL);
     pthread_mutex_init(&g_stage_lock, NULL);
 }
@@ -8607,11 +8650,22 @@ static void new_epoch(void) {
 }
 
 // fork(): the lock is held across it, so no other thread is half-way through a line or a map.
+// Lock order: g_commit_lock -> g_stage_lock -> g_blob_lock -> g_lock.
 // The child has only the forking thread: it gets a fresh lock, a new epoch, and its own open
 // file descriptions (shared ones would make flock() order nothing between parent and child).
 // Its counters continue the parent's. Metal itself does not work in a fork child.
-static void fork_prepare(void) { pthread_mutex_lock(&g_stage_lock); pthread_mutex_lock(&g_blob_lock); LOCK; }
-static void fork_parent(void) { UNLOCK; pthread_mutex_unlock(&g_blob_lock); pthread_mutex_unlock(&g_stage_lock); }
+static void fork_prepare(void) {
+    pthread_mutex_lock(&g_commit_lock);
+    pthread_mutex_lock(&g_stage_lock);
+    pthread_mutex_lock(&g_blob_lock);
+    LOCK;
+}
+static void fork_parent(void) {
+    UNLOCK;
+    pthread_mutex_unlock(&g_blob_lock);
+    pthread_mutex_unlock(&g_stage_lock);
+    pthread_mutex_unlock(&g_commit_lock);
+}
 static void fork_child(void) {
     init_lock();
     guard_reset_child();

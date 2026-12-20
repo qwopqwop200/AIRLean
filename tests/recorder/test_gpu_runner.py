@@ -191,3 +191,27 @@ def test_compile_error_and_missing_constants():
     d.function_constants = {}
     r = run_on_gpu(d, isolate=False)   # must not abort the process
     assert r.status == "error" and "function constants" in r.error
+
+
+def test_validation_error_classifier_and_fixup_bounds():
+    """Generic 'invalid argument' errors must stay 'error' (not 'validation'), and out-of-bounds
+    pointer_fixups return status='error' cleanly instead of corrupting or raising."""
+    from airlean.gpu.runner import _is_validation_error
+
+    assert not _is_validation_error("invalid argument")
+    assert not _is_validation_error("invalid resource handle")
+    assert _is_validation_error("shader validation failed")
+    assert _is_validation_error("invalid store in 'device' address space")
+
+    d = Dispatch(
+        kernel="deref", source=SRC, dispatch_kind="threads", grid=(4, 1, 1),
+        threads_per_threadgroup=(4, 1, 1),
+        buffers=[BufferBinding(1, 16)],
+        bytes_args=[BytesBinding(0, struct.pack("<Q", 0xDEAD0000))],
+        resources=[BufferBinding(-1, 32, buffer_id="0xR", alloc_length=32,
+                                 data=f32(*range(8)), data_valid=True)],
+        pointer_fixups=[{"in": "bytes", "index": 0, "offset": 4, "target": "0xR",
+                         "target_offset": 0}],
+    )
+    r = run_on_gpu(d, isolate=False)
+    assert r.status == "error" and "out of range" in r.error, r
