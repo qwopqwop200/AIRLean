@@ -24,10 +24,11 @@ def scalar (w : Nat) (t : String) : Option Val :=
   | "u" => some (.undef (.int w))
   | _ => t.toNat?.map fun n => .int w n.toUInt64
 
-def arg (w : Nat) (t : String) : Option Val :=
-  let (w, t) := match t.splitOn ":" with
-    | [v, ww] => (ww.toNat?.getD w, v)
-    | _ => (w, t)
+def arg (w : Nat) (t : String) : Option Val := do
+  let (w, t) ← match t.splitOn ":" with
+    | [v] => some (w, v)
+    | [v, ww] => ww.toNat?.map fun w' => (w', v)
+    | _ => none
   match t.splitOn "," with
   | [s] => scalar w s
   | ls => (ls.mapM (scalar w)).map fun xs => .vec xs.toArray

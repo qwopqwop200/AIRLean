@@ -534,6 +534,7 @@ def collLine (line : String) : String := Id.run do
   let mut act : Array (Option (Array Val)) := Array.replicate SIMD none
   for l in [0:SIMD] do
     if (msk >>> l) % 2 == 1 then
+      if vals.length < nargs then return "err parse"
       act := act.set! l (some ((vals.take nargs).toArray.map fun v => .int w v.toUInt64))
       vals := vals.drop nargs
   match collAll { kind := k, quad := quad == 1 } act with
@@ -550,7 +551,8 @@ poison); or `mma fmt ftz` and 32 lanes of `a0 a1 b0 b1 c0 c1`. Per lane the resu
 def fcollLine (line : String) : String := Id.run do
   let ws := (line.trimAscii.toString.splitOn " ").filter (· ≠ "")
   let some head := ws[0]? | return "err parse"
-  let fmt (n : String) : FKind := match n with | "1" => .half | "2" => .bfloat | _ => .float
+  let fmt? (n : String) : Option FKind := match n with
+    | "0" => some .float | "1" => some .half | "2" => some .bfloat | _ => none
   let leaf? (k : FKind) (x : String) : Option Val :=
     if x == "p" then some (.poison (.float k))
     else x.toNat?.map fun n => .flt k n.toUInt64
@@ -561,7 +563,7 @@ def fcollLine (line : String) : String := Id.run do
   if head == "mma" then
     let some fStr := ws[1]? | return "err parse"
     let some ftzStr := ws[2]? | return "err parse"
-    let k := fmt fStr
+    let some k := fmt? fStr | return "err parse"
     let vals := (ws.drop 3).toArray
     if vals.size < 6 * SIMD then return "err parse"
     let mut act : Array (Option (Array Val)) := #[]
@@ -580,11 +582,15 @@ def fcollLine (line : String) : String := Id.run do
         | _, _ => "?"
       | _ => "?"
   let [kd, quad, f, ftz, incl, mskStr] := ws.take 6 | return "err parse"
-  let k := fmt f
+  let some k := fmt? f | return "err parse"
   let some msk := mskStr.toNat? | return "err parse"
-  let op : RedOp := match kd with
-    | "sum" | "prefix_sum" => .sum | "product" | "prefix_product" => .product
-    | "min" => .min | _ => .max
+  let op? : Option RedOp := match kd with
+    | "sum" | "prefix_sum" => some .sum
+    | "product" | "prefix_product" => some .product
+    | "min" | "prefix_min" => some .min
+    | "max" | "prefix_max" => some .max
+    | _ => none
+  let some op := op? | return "err kind"
   let kind := if kd.startsWith "prefix_" then CollKind.scan op false (incl == "1")
     else .reduce op false
   let mut vals := ws.drop 6

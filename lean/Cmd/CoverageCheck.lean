@@ -168,11 +168,12 @@ def answerIO (j : Json) : IO Json := do
       ("incomplete", .bool inc)]
   if let .str path := j.getObjValD "data_dep" then
     let kernel ← IO.ofExcept ((j.getObjValD "kernel").getStr?)
-    let m ← match AIRLean.IR.Kernel.parseKernel (← IO.FS.readBinFile path) kernel with
-      | .ok m => pure m
-      | .error e => throw (IO.userError s!"{e.line}: {e.msg}")
-    let bufs := AIRLean.IR.DataDep.dataDepBuffers m kernel
-    return Json.mkObj [("buffers", .arr (bufs.map toJson).toArray)]
+    match AIRLean.IR.Kernel.parseKernel (← IO.FS.readBinFile path) kernel with
+    | .ok m =>
+      let bufs := AIRLean.IR.DataDep.dataDepBuffers m kernel
+      return Json.mkObj [("buffers", .arr (bufs.map toJson).toArray)]
+    | .error e =>
+      return Json.mkObj [("parse_error", .str s!"{e.line}: {e.msg}")]
   if let .str path := j.getObjValD "support" then
     let only ← IO.ofExcept (match j.getObjValD "kernels" with
       | .null => pure none

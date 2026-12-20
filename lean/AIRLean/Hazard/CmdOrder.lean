@@ -510,12 +510,14 @@ def GE (bv : Bool) : Node → Node → Prop
   | _, _ => False
 
 /-- `done_at` (`Order._build`): the times the program saw command buffer `c` complete
-(`host_wait`), or saw a shared event reach a value `c` (or its queue after `c`'s commit) signalled. -/
+(`host_wait`), or saw a shared event reach a value `c` (committed before the host read) or its
+queue after `c`'s commit signalled. -/
 def hostTimes (c : Nat) : List Nat :=
   ((t.cb c).bind CBInfo.host).toList ++
     (t.hostEv.filter fun h =>
       (t.signals.any fun g =>
-        g.cb == c && g.ev == h.ev && decide (g.v ≤ h.v) && decide (g.n < h.n)) ||
+        g.cb == c && ((t.cb c).any fun ci => ci.commit.any (· < h.n)) &&
+        g.ev == h.ev && decide (g.v ≤ h.v) && decide (g.n < h.n)) ||
       (t.qSignals.any fun g =>
         match t.cb c with
         | some ci => ci.q != 0 && ci.q == g.q && ci.commit.any (· < g.n) &&
@@ -619,9 +621,11 @@ stage-annotated Metal 4 fence); `false` on all Metal 3 traces (O(1) fast path). 
 def hasM4Cross : Bool :=
   !t.qBarriers.isEmpty || t.fenceUpd.any (·.stages.isSome) || t.fenceWait.any (·.stages.isSome)
 
-/-- A Metal 4 fence update/wait match (at least one side carries Metal 4 `stages`). -/
+/-- A Metal 4 fence update/wait match (at least one side carries Metal 4 `stages`, on the same
+or unknown command queue). -/
 def m4FencePair (u w : FenceEv) : Bool :=
-  (u.stages.isSome || w.stages.isSome) && u.enc != w.enc && u.fence == w.fence &&
+  (u.stages.isSome || w.stages.isSome) && u.enc != w.enc && sameQueueEnc t u.enc w.enc &&
+    u.fence == w.fence &&
     (decide (u.n < w.n) ||
       match encQueued t u.enc, encQueued t w.enc with
       | some k1, some k2 => decide (k1 < k2)
@@ -674,37 +678,127 @@ def m4Direct (a b : Op) : Bool :=
           m4StageBridge t w.enc w.n (w.stages.getD stageCompute) qb.n qb.after &&
           (qb.before &&& b.stage) != 0))))
 
+/-- Compute, blit, and ML stages that can carry GPU operations in our trace model. -/
+def stageAllOps : Nat := stageCompute ||| stageML
+
+/-- Whether stage mask `st` at position `pos` (or encoder start when `pos = none`) in `em`
+orders before operation `o` in `em` (directly or through intra-encoder Metal 4 barriers). -/
+def m4CoversOpOut (em : Nat) (pos : Option Nat) (st : Nat) (o : Op) : Bool :=
+  match pos with
+  | some p => m4StageBridge t em p st o.n o.stage
+  | none =>
+    ((st ||| ((m4BarsEnc t em).filter fun br => decide (br.n < o.n)).foldl (m4StageStep st) 0) &&&
+      o.stage) != 0
+
+/-- Whether stage mask `st` at position `pos` (or encoder start when `pos = none`) in `em`
+covers every operation, Metal 3 fence update, and MLX fence op in `em` (for chaining into
+encoder-wide `GE` edges out of `em`). -/
+def m4CoversEncOut (em : Nat) (pos : Option Nat) (st : Nat) : Bool :=
+  let emOps := t.ops.filter (·.enc == em)
+  let emUpds := t.fenceUpd.filter fun u => u.enc == em && u.stages.isNone
+  let opsOk :=
+    if emOps.isEmpty then (st &&& stageAllOps) != 0
+    else emOps.all (m4CoversOpOut t em pos st)
+  let updsOk := match pos with
+    | some p => emUpds.all fun u => decide (p < u.n)
+    | none => true
+  let mlxOk := !t.mlx.any (·.enc == em) || (st &&& stageDispatch) != 0
+  opsOk && updsOk && mlxOk
+
+/-- Whether stage mask `st` at position `pos` (or encoder start when `pos = none`) in `em`
+stalls at least one operation in `em` (or covers a compute/blit/ML stage when `em` has no ops),
+sufficient for `em`'s command buffer completion (`HopR`). -/
+def m4CoversEncHop (em : Nat) (pos : Option Nat) (st : Nat) : Bool :=
+  let emOps := t.ops.filter (·.enc == em)
+  if emOps.isEmpty then (st &&& stageAllOps) != 0
+  else emOps.any (m4CoversOpOut t em pos st)
+
+/-- Whether stage mask `st` at position `pos` (or encoder end when `pos = none`) in `em`
+covers every operation, Metal 3 fence wait, and MLX fence op in `em` (for chaining after
+encoder-wide `GE` edges into `em`). -/
+def m4CoversEncIn (em : Nat) (pos : Option Nat) (st : Nat) : Bool :=
+  let emOps := t.ops.filter (·.enc == em)
+  let emWaits := t.fenceWait.filter fun w => w.enc == em && w.stages.isNone
+  let opsOk :=
+    if emOps.isEmpty then (st &&& stageAllOps) != 0
+    else emOps.all fun o =>
+      match pos with
+      | some p => m4StageBridge t em o.n o.stage p st
+      | none =>
+        ((o.stage ||| ((m4BarsEnc t em).filter fun br => decide (o.n < br.n)).foldl
+          (m4StageStep o.stage) 0) &&& st) != 0
+  let waitsOk := match pos with
+    | some p => emWaits.all fun w => decide (w.n < p)
+    | none => true
+  let mlxOk := !t.mlx.any (·.enc == em) || (st &&& stageDispatch) != 0
+  opsOk && waitsOk && mlxOk
+
 /-- Operation `a` is ordered before encoder `em` (`a.enc ≠ em`) by a stage/position/visibility-exact
-Metal 4 queue barrier or fence chain (for chaining into encoder-wide `GE`/host sync). -/
+Metal 4 queue barrier or fence chain covering all work/outgoing edges of `em` (for chaining into
+encoder-wide `GE` reachability). -/
 def m4Out (a : Op) (em : Nat) : Bool :=
   a.enc != em && (
     t.qBarriers.any (fun qb =>
-      qb.visOk && (qb.after &&& a.stage) != 0 && qb.before != 0 &&
-      if !qb.isProducer then qb.enc == em && decide (PriorEnc t a.enc em)
-      else (qb.enc == a.enc && decide (a.n < qb.n) && decide (PriorEnc t a.enc em)) ||
-           (decide (PriorEnc t a.enc qb.enc) && decide (PriorEnc t qb.enc em))) ||
+      qb.visOk && (qb.after &&& a.stage) != 0 &&
+      if !qb.isProducer then
+        qb.enc == em && decide (PriorEnc t a.enc em) && m4CoversEncOut t em (some qb.n) qb.before
+      else
+        ((qb.enc == a.enc && decide (a.n < qb.n) && decide (PriorEnc t a.enc em)) ||
+         (decide (PriorEnc t a.enc qb.enc) && decide (PriorEnc t qb.enc em))) &&
+        m4CoversEncOut t em none qb.before) ||
     (m4FenceReach t a).any (fun u => t.fenceWait.any fun w =>
-      w.enc == em && m4FencePair t u w && (w.stages.getD stageCompute) != 0))
+      w.enc == em && m4FencePair t u w &&
+      match w.stages with
+      | none => true
+      | some ws => m4CoversEncOut t em (some w.n) ws))
+
+/-- Operation `a` is ordered before `em`'s completion (`a.enc ≠ em`) by a stage/position/visibility-exact
+Metal 4 queue barrier or fence chain stalling at least one operation in `em` (for chaining into
+command-buffer completion `HopR`). -/
+def m4OutHop (a : Op) (em : Nat) : Bool :=
+  a.enc != em && (
+    t.qBarriers.any (fun qb =>
+      qb.visOk && (qb.after &&& a.stage) != 0 &&
+      if !qb.isProducer then
+        qb.enc == em && decide (PriorEnc t a.enc em) && m4CoversEncHop t em (some qb.n) qb.before
+      else
+        ((qb.enc == a.enc && decide (a.n < qb.n) && decide (PriorEnc t a.enc em)) ||
+         (decide (PriorEnc t a.enc qb.enc) && decide (PriorEnc t qb.enc em))) &&
+        m4CoversEncHop t em none qb.before) ||
+    (m4FenceReach t a).any (fun u => t.fenceWait.any fun w =>
+      w.enc == em && m4FencePair t u w &&
+      match w.stages with
+      | none => true
+      | some ws => m4CoversEncHop t em (some w.n) ws))
 
 /-- Encoder `em` is ordered before operation `b` (`em ≠ b.enc`) by a stage/position/visibility-exact
-Metal 4 queue barrier or fence (for chaining after encoder-wide `GE`/host sync). -/
+Metal 4 queue barrier or fence covering all work/incoming edges of `em` (for chaining after
+encoder-wide `GE` reachability). -/
 def m4In (em : Nat) (b : Op) : Bool :=
   em != b.enc && (
     t.qBarriers.any (fun qb =>
-      qb.visOk && qb.after != 0 && (qb.before &&& b.stage) != 0 &&
-      if !qb.isProducer then qb.enc == b.enc && decide (qb.n < b.n) && decide (PriorEnc t em b.enc)
-      else (qb.enc == em && decide (PriorEnc t em b.enc)) ||
-           (decide (PriorEnc t em qb.enc) && decide (PriorEnc t qb.enc b.enc))) ||
-    t.fenceUpd.any (fun u => u.enc == em && (u.stages.getD stageCompute) != 0 &&
+      qb.visOk && (qb.before &&& b.stage) != 0 &&
+      if !qb.isProducer then
+        qb.enc == b.enc && decide (qb.n < b.n) && decide (PriorEnc t em b.enc) &&
+          m4CoversEncIn t em none qb.after
+      else
+        (qb.enc == em && decide (PriorEnc t em b.enc) && m4CoversEncIn t em (some qb.n) qb.after) ||
+        (decide (PriorEnc t em qb.enc) && decide (PriorEnc t qb.enc b.enc) &&
+          m4CoversEncIn t em none qb.after)) ||
+    t.fenceUpd.any (fun u => u.enc == em &&
+      (match u.stages with
+       | none => true
+       | some us => m4CoversEncIn t em (some u.n) us) &&
       t.fenceWait.any fun w => w.enc == b.enc && m4FencePair t u w && w.coversWait b))
 
-/-- Metal 4 cross-encoder ordering from `a` to `b`, combining `m4Direct` with `m4Out` → `GE`/host
-reachability and `GE` reachability → `m4In`. -/
+/-- Metal 4 cross-encoder ordering from `a` to `b`, combining `m4Direct` with `m4Out` → `GE`
+reachability, `m4OutHop` → CB completion (`HopR`), and `GE` reachability → `m4In`. -/
 def M4Ord (R : Node → Node → Prop) (bv : Bool) (tm : Nat → List Nat) (a b : Op) : Prop :=
   hasM4Cross t = true ∧ a.enc ≠ b.enc ∧ (
     m4Direct t a b = true ∨
-    (∃ em ∈ t.encs.map Prod.fst, em ≠ b.enc ∧ m4Out t a em = true ∧
-      (R (.enc em) (.enc b.enc) ∨ HopR t R tm em b)) ∨
+    (∃ em ∈ t.encs.map Prod.fst, em ≠ b.enc ∧
+      ((m4Out t a em = true ∧ R (.enc em) (.enc b.enc)) ∨
+       (m4OutHop t a em = true ∧ HopR t R tm em b))) ∨
     (∃ em ∈ t.encs.map Prod.fst, em ≠ a.enc ∧
       (∃ z ∈ nodes t, GE t mw bv (.enc a.enc) z ∧ R z (.enc em)) ∧
       m4In t em b = true))
@@ -907,16 +1001,22 @@ def CommittedAfter (o : Op) : Prop := ∃ c ∈ (t.cb o.cb).toList, ∃ k ∈ c.
 def Acyclic (tm : Nat → List Nat) : Prop := ∀ e, ¬ Plus (SpecE t mwR tm false) e e
 
 /-- Whether recorded event signals are monotonic: no host `setSignaledValue:` lowers an event
-below an earlier host or GPU signal on that event, and no two GPU signals on the same command
-buffer or same known queue decrease an event's value. -/
+below an earlier host or GPU signal, no later GPU signal lowers an event below an earlier host
+signal, and no two GPU signals (`signals` or `qSignals`, including cross-queue or unknown queue)
+decrease an event's value. -/
 def eventsMonotonicB : Bool :=
   let hostOk := t.hostSig.all fun h2 =>
     t.hostSig.all (fun h1 => !(h1.ev == h2.ev && h1.n < h2.n) || decide (h1.v ≤ h2.v)) &&
     t.signals.all (fun g => !(g.ev == h2.ev && g.n < h2.n) || decide (g.v ≤ h2.v)) &&
     t.qSignals.all (fun g => !(g.ev == h2.ev && g.n < h2.n) || decide (g.v ≤ h2.v))
+  let afterHostOk := t.hostSig.all fun h1 =>
+    t.signals.all (fun g =>
+      !(h1.ev == g.ev && (h1.n < g.n || ((t.cb g.cb).any fun c => c.commit.any (h1.n < ·)))) ||
+        decide (h1.v ≤ g.v)) &&
+    t.qSignals.all (fun g => !(h1.ev == g.ev && h1.n < g.n) || decide (h1.v ≤ g.v))
   let qSigOk := t.qSignals.all fun g2 =>
     t.qSignals.all fun g1 =>
-      !(g1.ev == g2.ev && g1.q != 0 && g1.q == g2.q && g1.n < g2.n) || decide (g1.v ≤ g2.v)
+      !(g1.ev == g2.ev && g1.n < g2.n) || decide (g1.v ≤ g2.v)
   let cbSigOk := t.signals.all fun g2 =>
     t.signals.all fun g1 =>
       if g1.ev != g2.ev then true
@@ -926,10 +1026,25 @@ def eventsMonotonicB : Bool :=
           if c1.q != 0 && c1.q == c2.q then
             match c1.queued, c2.queued with
             | some k1, some k2 => !(k1 < k2) || decide (g1.v ≤ g2.v)
-            | _, _ => true
-          else true
-        | _, _ => true
-  hostOk && qSigOk && cbSigOk
+            | _, _ => !(g1.n < g2.n) || decide (g1.v ≤ g2.v)
+          else !(g1.n < g2.n) || decide (g1.v ≤ g2.v)
+        | _, _ => !(g1.n < g2.n) || decide (g1.v ≤ g2.v)
+  let crossSigOk := t.signals.all fun g1 =>
+    t.qSignals.all fun g2 =>
+      if g1.ev != g2.ev then true
+      else match t.cb g1.cb with
+        | some c1 =>
+          if c1.q != 0 && c1.q == g2.q then
+            match c1.commit with
+            | some k1 =>
+              (!(k1 < g2.n) || decide (g1.v ≤ g2.v)) && (!(g2.n < k1) || decide (g2.v ≤ g1.v))
+            | none =>
+              (!(g1.n < g2.n) || decide (g1.v ≤ g2.v)) && (!(g2.n < g1.n) || decide (g2.v ≤ g1.v))
+          else
+            (!(g1.n < g2.n) || decide (g1.v ≤ g2.v)) && (!(g2.n < g1.n) || decide (g2.v ≤ g1.v))
+        | none =>
+          (!(g1.n < g2.n) || decide (g1.v ≤ g2.v)) && (!(g2.n < g1.n) || decide (g2.v ≤ g1.v))
+  hostOk && afterHostOk && qSigOk && cbSigOk && crossSigOk
 
 theorem eventsMonotonicB_host {h1 h2 : HostEv} (hm : eventsMonotonicB t = true)
     (h1m : h1 ∈ t.hostSig) (h2m : h2 ∈ t.hostSig) (hev : h1.ev = h2.ev) (hlt : h1.n < h2.n) :
@@ -937,7 +1052,7 @@ theorem eventsMonotonicB_host {h1 h2 : HostEv} (hm : eventsMonotonicB t = true)
   unfold eventsMonotonicB at hm
   simp only [Bool.and_eq_true, List.all_eq_true, Bool.or_eq_true, Bool.not_eq_true',
     Bool.and_eq_false_iff, beq_eq_false_iff_ne, decide_eq_false_iff_not, decide_eq_true_eq] at hm
-  have h := ((hm.1.1 h2 h2m).1.1 h1 h1m)
+  have h := ((hm.1.1.1.1 h2 h2m).1.1 h1 h1m)
   rcases h with (hne | hnl) | hle
   · exact absurd hev hne
   · exact absurd hlt hnl

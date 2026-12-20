@@ -430,29 +430,33 @@ structure Trap where
 section Host
 variable (t : Trace)
 
-/-- The command buffer, or one committed after it to the same queue,
+/-- The command buffer, or one queued after it on the same queue,
 completed or was waited for before `n`. -/
 def DoneBefore (c n : Nat) : Prop :=
   ∃ ci ∈ (t.cb c).toList, ∃ p ∈ t.cbs,
-    (p.1 = c ∨ (ci.q ≠ 0 ∧ p.2.q = ci.q ∧ ∃ k ∈ p.2.commit.toList, ∃ k0 ∈ ci.commit.toList, k0 < k)) ∧
+    (p.1 = c ∨ (ci.q ≠ 0 ∧ p.2.q = ci.q ∧
+      ∃ k ∈ (queuedOf t p.1).toList, ∃ k0 ∈ (queuedOf t c).toList, k0 < k)) ∧
     ((∃ x ∈ p.2.complete.toList, x < n) ∨ ∃ x ∈ p.2.host.toList, x < n)
 
 /-- The program saw, before `n`, an event value that `o`'s command buffer
-signals after `o`. -/
+signals after `o` (and after its command buffer was committed). -/
 def SeenByHost (o : Op) (n : Nat) : Prop :=
-  (∃ g ∈ t.signals, g.cb = o.cb ∧ o.n < g.n ∧ ∃ h ∈ t.hostEv, h.n < n ∧ h.ev = g.ev ∧ g.v ≤ h.v) ∨
+  (∃ ci ∈ (t.cb o.cb).toList, ∃ k ∈ ci.commit.toList,
+    ∃ g ∈ t.signals, g.cb = o.cb ∧ o.n < g.n ∧
+      ∃ h ∈ t.hostEv, k < h.n ∧ g.n < h.n ∧ h.n < n ∧ h.ev = g.ev ∧ g.v ≤ h.v) ∨
   (∃ ci ∈ (t.cb o.cb).toList, ci.q ≠ 0 ∧ ∃ k ∈ ci.commit.toList,
-    ∃ g ∈ t.qSignals, g.q = ci.q ∧ k < g.n ∧ ∃ h ∈ t.hostEv, h.n < n ∧ h.ev = g.ev ∧ g.v ≤ h.v)
+    ∃ g ∈ t.qSignals, g.q = ci.q ∧ k < g.n ∧
+      ∃ h ∈ t.hostEv, g.n < h.n ∧ h.n < n ∧ h.ev = g.ev ∧ g.v ≤ h.v)
 
 /-- The command buffer signals or waits for an event, or one ahead of it in
 its queue (or of unknown queue) waits for one (including Metal 4 queue-level
-`qSignals` / `qWaits` on its queue). -/
+`qSignals` / `qWaits` on its queue or when a queue is unknown). -/
 def EventSync (c : Nat) : Prop :=
   (∃ g ∈ t.signals, g.cb = c) ∨ (∃ w ∈ t.waits, w.cb = c) ∨
     (∃ w ∈ t.waits, w.cb ≠ c ∧ ∃ kx ∈ (queuedOf t w.cb).toList, ∃ k ∈ (queuedOf t c).toList, kx < k ∧
       ∀ cx ∈ (t.cb w.cb).toList, ∀ ci ∈ (t.cb c).toList, cx.q = 0 ∨ ci.q = 0 ∨ cx.q = ci.q) ∨
-    (∃ ci ∈ (t.cb c).toList, ci.q ≠ 0 ∧
-      ((∃ g ∈ t.qSignals, g.q = ci.q) ∨ (∃ w ∈ t.qWaits, w.q = ci.q)))
+    ((∃ g ∈ t.qSignals, ∀ ci ∈ (t.cb c).toList, ci.q = 0 ∨ g.q = 0 ∨ g.q = ci.q) ∨
+     (∃ w ∈ t.qWaits, ∀ ci ∈ (t.cb c).toList, ci.q = 0 ∨ w.q = 0 ∨ w.q = ci.q))
 
 /-- The command buffer was committed before the trap. -/
 def CommittedBefore (c n : Nat) : Prop := ∃ ci ∈ (t.cb c).toList, ∃ k ∈ ci.commit.toList, k ≤ n

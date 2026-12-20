@@ -645,8 +645,10 @@ def _model_record(m: dict, rounded_loads: int) -> dict:
 
 
 def _mc_runs(ll, d, A: InterpRun, sd: _StageD, name: str, opts: DiffOptions, misaligned_round: int = 0):
-    """`opts.mc_runs` perturbed runs over A's threadgroups, written for verdictcheck; None if one
-    failed."""
+    """`opts.mc_runs` perturbed runs over A's threadgroups, written for verdictcheck; None if
+    `opts.mc_runs <= 0` or one failed."""
+    if opts.mc_runs <= 0:
+        return None
     out = []
     for j in range(opts.mc_runs):
         C = lean_run(ll, d, "mc", tg_sample=list(A.tgs_run), opts=opts, mc_seed=1000 + j,

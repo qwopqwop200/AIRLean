@@ -112,7 +112,7 @@ MUTANTS: tuple[Mutant, ...] = (
         group="verdict",
         rel_path="lean/AIRLean/Verdict/Guards.lean",
         target_exe="verdictcheck",
-        old='else if pyEq (f.d "scope_simdgroups") (f.d "launch_simdgroups") then',
+        old="else if sc == lc then",
         new="else if false then",
         tests=("tests/core/test_findings.py",),
         why="accepts tensor-op-scope launch-limit when scope matches launch SIMD-groups",

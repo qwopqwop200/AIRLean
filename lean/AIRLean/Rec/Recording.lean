@@ -195,21 +195,79 @@ def untrustedAllowedPath (libs path : System.FilePath) : IO (Except String Syste
     return .ok rpath
   return .error s!"{path} lies outside the recording's libs/ folder (refused with --untrusted)"
 
+/-- Under `AIRLEAN_UNTRUSTED`, whether shared blob store `bp` resolves to a regular file inside
+`rec`'s (non-symlink) parent directory. -/
+def untrustedAllowedBlobs (rec bp : String) : IO (Option System.FilePath) := do
+  let parent := (System.FilePath.mk rec).parent.getD (System.FilePath.mk ".")
+  let pmd ← try parent.symlinkMetadata catch _ => return none
+  if pmd.type == .symlink then return none
+  let rparent ← try IO.FS.realPath parent catch _ => return none
+  let rpath ← try IO.FS.realPath bp catch _ => return none
+  let ls := rparent.toString
+  let ps := rpath.toString
+  let inside := if ls == "/" then ps.startsWith "/" else ps.startsWith (ls ++ "/")
+  if !inside then return none
+  let fmd ← try rpath.metadata catch _ => return none
+  if fmd.type != .file then return none
+  return some rpath
+
+/-- Read `blobs_path` from `<rec>.meta.jsonl`'s `start` line when present. -/
+def readBlobsPath (rec : String) (notes : IO.Ref (Array String)) : IO (Option String) := do
+  let p := rec ++ ".meta.jsonl"
+  if !(← System.FilePath.pathExists p) then return none
+  forLines p notes none fun acc _ _ _ m => do
+    match get? m "phase" with
+    | some (.str "start") =>
+      match get? m "blobs_path" with
+      | some (.str s) => if s.isEmpty then return acc else return some s
+      | _ => return acc
+    | _ => return acc
+
+/-- Open `<rec>.blobs` or (when absent) shared `blobsPath`, enforcing `AIRLEAN_UNTRUSTED`
+confinement against `rec`'s parent directory. -/
+def openSharedStore (rec : String) (blobsPath : Option String) (notes : IO.Ref (Array String)) :
+    IO (Option Store) := do
+  let bp := rec ++ ".blobs"
+  if ← System.FilePath.pathExists bp then
+    return some (← Store.open bp notes)
+  let some sp := blobsPath | return none
+  let untrusted := ((← IO.getEnv "AIRLEAN_UNTRUSTED").map (!·.isEmpty)).getD false
+  if untrusted then
+    match ← untrustedAllowedBlobs rec sp with
+    | some rp => return some (← Store.open rp.toString notes)
+    | none => return none
+  else if ← System.FilePath.pathExists sp then
+    return some (← Store.open sp notes)
+  else
+    return none
+
+/-- Resolve a recording-relative library path (e.g. `libs/...`) against `rec`'s folder. -/
+def resolveLibraryPath (rawPath : String) (rec : String) : System.FilePath :=
+  let p : System.FilePath := rawPath
+  if rawPath.isEmpty || p.isAbsolute then p
+  else
+    let dir := (System.FilePath.mk rec).parent.getD (System.FilePath.mk ".")
+    dir / p
+
 /-- Refuse a library file whose contents are not the recorded ones (`airlean/record/reader.py` `check_library`);
 a file that is gone is only noted. Under `AIRLEAN_UNTRUSTED`, paths outside `libs/` are never
 opened or hashed; non-regular files (e.g. `/dev/zero`) are always refused. -/
-def checkLibrary (m : Json) (where_ : String) (notes : IO.Ref (Array String)) : IO Unit := do
+def checkLibrary (m : Json) (where_ : String) (notes : IO.Ref (Array String))
+    (rec : Option String := none) : IO Unit := do
   let (path, size, want) ← lift (do
     return (← asStr where_ "path" ((get? m "path").getD .null), ← asNat where_ "size" ((get? m "size").getD .null),
       ← asStr where_ "sha256" ((get? m "sha256").getD .null)) : Except String _)
+  let resolved : System.FilePath := match rec with
+    | some r => resolveLibraryPath path r
+    | none => System.FilePath.mk path
   let untrusted ← IO.getEnv "AIRLEAN_UNTRUSTED"
-  let mut checkPath : System.FilePath := path
+  let mut checkPath : System.FilePath := resolved
   if let some libs := untrusted then
     if !libs.isEmpty then
-      if !(← System.FilePath.pathExists path) then
+      if !(← resolved.pathExists) then
         notes.modify (·.push s!"{path}, a library of the recorded program, is gone ({where_})")
         return
-      match ← untrustedAllowedPath libs path with
+      match ← untrustedAllowedPath libs resolved with
       | .error msg =>
         notes.modify (·.push s!"{msg} ({where_})")
         return
@@ -326,9 +384,18 @@ def readMeta (rec : String) (notes : IO.Ref (Array String)) : IO Meta := do
       return ({ md with exits := md.exits.insert image exitDisp,
                           exited := md.exited.insert image,
                           execd := md.execd.insert image }, libs)
-    | some (.str "crash") =>
-      let sig := match get? m "signal" with | some (.str s) => s | _ => "signal"
-      return ({ md with crashed := md.crashed.insert image sig }, libs)
+    | some (.str "exec-failed") =>
+      return ({ md with exited := md.exited.erase image,
+                          exits := md.exits.erase image }, libs)
+    | some (.str "crashed") =>
+      let sig := match get? m "signal" with
+        | some (.str s) => if s.isEmpty then "signal" else s
+        | _ => "signal"
+      let exitDisp := match get? m "dispatches" with
+        | some (.num n) => if n.exponent == 0 && n.mantissa ≥ 0 then some n.mantissa.toNat else none
+        | _ => none
+      return ({ md with crashed := md.crashed.insert image sig,
+                          exits := md.exits.insert image exitDisp }, libs)
     | some (.str "note") =>
       match get? m "what" with
       | some (.str "write-failed") =>
@@ -375,7 +442,7 @@ def readMeta (rec : String) (notes : IO.Ref (Array String)) : IO Meta := do
     | some (.str "library") =>
       let k := ((get? m "path").getD .null |>.compress, (get? m "sha256").getD .null |>.compress)
       if libs.contains k then return (md, libs)
-      checkLibrary m p notes
+      checkLibrary m p notes (some rec)
       return (md, libs.insert k)
     | some (.str "mark") =>
       match get? m "label" with
@@ -468,6 +535,8 @@ structure Dispatch where
   buffers : Array Binding
   resources : Array Binding
   bytesArgs : Array (Int × ByteArray)
+  /-- Optional `attribute_stride` per `bytesArgs` entry (aligned by index). -/
+  bytesArgStrides : Array (Option Nat) := #[]
   /-- `target` buffer ids of the pointer fixups. -/
   fixupTargets : Array String
   /-- Every pointer fixup; `none` for one the reader cannot read (`Dispatch.pointer_fixups` keeps
@@ -574,13 +643,16 @@ def parseDispatch (w : String) (store : Option Store) (o : Json) : IO Dispatch :
       | some v => asStr w "kernel" v | none => throw s!"{w}: not a dispatch: no kernel"
     let nats k := do (← arrD w o k).mapM (asNat w k)
     let bind k := do (← arrD w o k).mapM (parseBinding w store.isSome)
-    let bytesArgs ← (← arrD w o "bytes_args").mapM fun b => do
+    let bytesPairs ← (← arrD w o "bytes_args").mapM fun b => do
       let i ← asInt w "bytes_args index" ((get? b "index").getD .null)
       let some d ← b64Field w "bytes_args data" ((get? b "data").getD .null)
         | throw s!"{w}: bytes_args data is null"
+      let stride ← optNat w b "attribute_stride"
       match d with
-      | .bytes x => pure (i, x)
-      | _ => pure (i, .empty)
+      | .bytes x => pure ((i, x), stride)
+      | _ => pure ((i, .empty), stride)
+    let bytesArgs := bytesPairs.map (·.1)
+    let bytesArgStrides := bytesPairs.map (·.2)
     let targets := (← arrD w o "pointer_fixups").filterMap fun f =>
       match get? f "target" with | some (.str t) => some t | _ => none
     let fixups := (← arrD w o "pointer_fixups").map fun f => do
@@ -617,7 +689,7 @@ def parseDispatch (w : String) (store : Option Store) (o : Json) : IO Dispatch :
       tpt := ← if (get? o "threads_per_threadgroup").isSome then nats "threads_per_threadgroup" else pure #[1, 1, 1],
       commandBuffer := ← natD w o "command_buffer" 0,
       buffers := ← bind "buffers", resources := ← bind "resources",
-      bytesArgs, fixupTargets := targets, fixups, indirectArgs := indirect, tables,
+      bytesArgs, bytesArgStrides, fixupTargets := targets, fixups, indirectArgs := indirect, tables,
       nilBuffers := ← (← arrD w o "nil_buffers").mapM (asInt w "nil_buffers") }
 
 /-! ## Validity and GPU copies -/
@@ -712,21 +784,34 @@ known and misses it. -/
 /-- (pid, epoch, call) → the commands `[lo, hi)` the call ran (none: not known). -/
 abbrev IcbRanges := HashMap (Nat × Nat × Nat) (Option (Nat × Nat))
 
-/-- The `icb_call` lines of `REC.gpu.jsonl` (`airlean/record/reader.py` `icb_ranges`), and the keys of the
-commands recorded for them that did not run (`IcbRange.gone`); `store`: the recording's blob
-store if open (else opened when a range is read). -/
-def readIcbCalls (rec : String) (store : Option Store) (notes : IO.Ref (Array String)) :
-    IO (IcbRanges × HashSet (Nat × Nat × Nat)) := do
+/-- Full metadata of an `executeCommandsInBuffer` call whose range the GPU wrote (`reader.IcbRange`). -/
+structure IcbCall where
+  range : Option (Nat × Nat)
+  why : String
+  cmds : Array (Nat × Nat)
+  unseen : Array (Nat × Nat)
+  deriving Inhabited
+
+/-- The `icb_call` lines of `REC.gpu.jsonl` (`airlean/record/reader.py` `icb_ranges`), the keys of
+commands recorded for them that did not run (`IcbRange.gone`), and full `IcbCall` metadata;
+`store`: the recording's blob store if open (else opened via `<rec>.blobs` or meta `blobs_path`). -/
+def readIcbCallDetails (rec : String) (store : Option Store) (notes : IO.Ref (Array String)) :
+    IO (IcbRanges × HashSet (Nat × Nat × Nat) × HashMap (Nat × Nat × Nat) IcbCall) := do
   let p := rec ++ ".gpu.jsonl"
-  if !(← System.FilePath.pathExists p) then return ({}, {})
-  let (out, gone, _) ← forLines p notes (({} : IcbRanges), ({} : HashSet (Nat × Nat × Nat)), store) fun (acc, gone, st) no _ _ g => do
-    if (get? g "icb_call").isNone then return (acc, gone, st)
+  if !(← System.FilePath.pathExists p) then return ({}, {}, {})
+  let (out, gone, details, _) ← forLines p notes
+      (({} : IcbRanges), ({} : HashSet (Nat × Nat × Nat)), ({} : HashMap (Nat × Nat × Nat) IcbCall), store)
+      fun (acc, gone, det, st) no _ _ g => do
+    if (get? g "icb_call").isNone then return (acc, gone, det, st)
     let w := s!"{p}:{no}"
     let bad {α} : IO α := corrupt s!"{w}: not the range copy of an indirect command buffer call"
     let nat k := asNat w k ((get? g k).getD .null)
-    let run (r : Json) : Except String Unit := do
+    let run (r : Json) : Except String (Nat × Nat) := do
       let .arr #[a, b] := r | throw "run"
-      if (← asNat w "unseen" a) ≥ (← asNat w "unseen" b) then throw "run"
+      let lo ← asNat w "unseen" a
+      let hi ← asNat w "unseen" b
+      if lo ≥ hi then throw "run"
+      return (lo, hi)
     let cmd (c : Json) : Except String (Nat × Nat) := do
       let .arr #[i, q] := c | throw "cmds"
       return (← asNat w "cmds" i, ← asNat w "cmds" q)
@@ -737,34 +822,51 @@ def readIcbCalls (rec : String) (store : Option Store) (notes : IO.Ref (Array St
       let _ ← asStr w "buffer" ((get? g "buffer").getD .null)
       let image ← imageOf w g
       let .arr us := (get? g "unseen").getD .null | throw "unseen"
-      us.forM run
+      let unseen ← us.mapM run
       let .arr cs := (get? g "cmds").getD .null | throw "cmds"
       let cmds ← cs.mapM cmd
       let unordered ← (← arrD w g "unordered").mapM (asInt w "unordered")
       let blob ← match get? g "blob" with
         | none | some .null => pure none
         | some v => pure (some (← blobId w v, ← nat "len"))
-      return (call, count, image, unordered, blob, cmds)
-    let .ok (call, count, image, unordered, blob, cmds) := fields | bad
+      return (call, count, image, unordered, blob, cmds, unseen)
+    let .ok (call, count, image, unordered, blob, cmds, unseen) := fields | bad
     let key := (image.1, image.2, call)
     if acc.contains key then corrupt s!"{w}: a second range copy of call {call}"
     match blob with
     | some (id, 8) =>
-      if get? g "status" != some (.num 4) || !unordered.isEmpty then return (acc.insert key none, gone, st)
+      if get? g "status" != some (.num 4) then
+        let why := "the GPU copy of its range is missing (its command buffer did not complete)"
+        return (acc.insert key none, gone, det.insert key { range := none, why, cmds, unseen }, st)
+      if !unordered.isEmpty then
+        let why := "dispatches that ran unordered with the GPU copy of its range may have changed it"
+        return (acc.insert key none, gone, det.insert key { range := none, why, cmds, unseen }, st)
       let s ← match st with
         | some s => pure s
         | none =>
-          let bp := rec ++ ".blobs"
-          if !(← System.FilePath.pathExists bp) then
-            corrupt s!"the range copy of call {call} is in the blob store, which is missing"
-          Store.open bp notes
+          let sp ← readBlobsPath rec notes
+          match ← openSharedStore rec sp notes with
+          | some s => pure s
+          | none => corrupt s!"the range copy of call {call} is in the blob store, which is missing"
       let b ← s.read id 0 8
       let lo := Codec.le32 b 0
       let hi := lo + Codec.le32 b 4
-      if hi > count then return (acc.insert key none, gone, some s)
+      if hi > count then
+        let why := s!"its range [{lo}, {hi}) is past the {count} commands of the buffer"
+        return (acc.insert key none, gone, det.insert key { range := none, why, cmds, unseen }, some s)
       let gone := cmds.foldl (fun gs (i, q) => if lo ≤ i && i < hi then gs else gs.insert (image.1, image.2, q)) gone
-      return (acc.insert key (some (lo, hi)), gone, some s)
-    | _ => return (acc.insert key none, gone, st)
+      return (acc.insert key (some (lo, hi)), gone,
+              det.insert key { range := some (lo, hi), why := "", cmds, unseen }, some s)
+    | _ =>
+      let why := "the GPU copy of its range is missing (its command buffer did not complete)"
+      return (acc.insert key none, gone, det.insert key { range := none, why, cmds, unseen }, st)
+  return (out, gone, details)
+
+/-- The `icb_call` lines of `REC.gpu.jsonl` (`airlean/record/reader.py` `icb_ranges`), and the keys of
+commands recorded for them that did not run (`IcbRange.gone`). -/
+def readIcbCalls (rec : String) (store : Option Store) (notes : IO.Ref (Array String)) :
+    IO (IcbRanges × HashSet (Nat × Nat × Nat)) := do
+  let (out, gone, _) ← readIcbCallDetails rec store notes
   return (out, gone)
 
 def readIcbRanges (rec : String) (store : Option Store) (notes : IO.Ref (Array String)) : IO IcbRanges :=
@@ -814,6 +916,8 @@ structure Recording where
   launches : IO.Ref (Option Launches)
   /-- The calls whose range the GPU wrote (`readIcbRanges`). -/
   ranges : IcbRanges := {}
+  /-- Full ICB call range metadata (`readIcbCallDetails`), used by `Recording.gaps`. -/
+  icbCalls : HashMap (Nat × Nat × Nat) IcbCall := {}
 
 /-- The usable copies of `REC.gpu.jsonl` (`airlean/record/reader.py` `gpu_snapshot_lines`, `_gpu_copy`). -/
 def readCopies (rec : String) (store : Option Store) (notes : IO.Ref (Array String)) :
@@ -1005,19 +1109,14 @@ def countLaunches (rec : String) (ranges : IcbRanges) : IO Launches := do
 def Recording.open (rec : String) : IO Recording := do
   let notes ← IO.mkRef #[]
   let md ← readMeta rec notes
-  let bp := rec ++ ".blobs"
-  let store ←
-    if ← System.FilePath.pathExists bp then some <$> Store.open bp notes
-    else match md.blobsPath with
-      | some sp => if ← System.FilePath.pathExists sp then some <$> Store.open sp notes else pure none
-      | none => pure none
-  let (ranges, gone) ← readIcbCalls rec store notes
+  let store ← openSharedStore rec md.blobsPath notes
+  let (ranges, gone, icbCalls) ← readIcbCallDetails rec store notes
   -- commands that did not run ran unordered with no copy
   let copies := (← readCopies rec store notes).map fun (p, e, _) cs => if gone.isEmpty then cs else
     cs.map fun c => { c with unordered := c.unordered.filter fun q => q < 0 || !gone.contains (p, e, q.toNat) }
   let gp := rec ++ ".gpu.jsonl"
   let gpu ← if ← System.FilePath.pathExists gp then some <$> Reader.open gp else pure none
-  return { path := rec, md, store, copies, gpu, notes, launches := ← IO.mkRef none, ranges }
+  return { path := rec, md, store, copies, gpu, notes, launches := ← IO.mkRef none, ranges, icbCalls }
 
 /-- The bytes a `Src` names. -/
 def Recording.bytes (r : Recording) : Src → IO ByteArray
@@ -1240,6 +1339,33 @@ def Recording.gaps (r : Recording) : IO (Array Gap) := do
       kind := "write-failed", file, pid := some img.1, epoch := some img.2,
       runs := match idx? with | some q => #[(q, q)] | none => #[],
       count := 1, detail := s!"recorder write-failed in {file}" }
+  -- 5b. GPU-written ICB ranges: fold recorded candidate seqs into `dispByImg` and report unknown/unseen ranges.
+  let sortedIcb := r.icbCalls.toList.mergeSort fun a b =>
+    a.1.1 < b.1.1 || (a.1.1 == b.1.1 && (a.1.2.1 < b.1.2.1 || (a.1.2.1 == b.1.2.1 && a.1.2.2 ≤ b.1.2.2)))
+  for ((pid, ep, call), ic) in sortedIcb do
+    for (_, q) in ic.cmds do
+      dispByImg := dispByImg.alter (pid, ep) fun xs =>
+        let arr := xs.getD #[]
+        some (if arr.contains q then arr else arr.push q)
+    let who := s!"executeCommandsInBuffer call {call} of process {pid} (epoch {ep})"
+    match ic.range with
+    | none =>
+      if !ic.cmds.isEmpty || !ic.unseen.isEmpty then
+        let uRuns := ic.unseen.map fun (lo, hi) => (lo, hi - 1)
+        let cnt := if ic.cmds.isEmpty then ic.unseen.foldl (fun acc (lo, hi) => acc + (hi - lo)) 0
+                   else ic.cmds.size
+        out := out.push {
+          kind := "icb-range-unknown", file := r.path ++ ".gpu.jsonl",
+          pid := some pid, epoch := some ep, runs := uRuns, count := cnt,
+          detail := s!"the commands of {who} were not analysed: the GPU wrote its range, and {ic.why}" }
+    | some (rl, rh) =>
+      let hitRuns := ic.unseen.filterMap fun (lo, hi) =>
+        if lo < rh && rl < hi then some (max lo rl, min hi rh - 1) else none
+      if !hitRuns.isEmpty then
+        out := out.push {
+          kind := "icb-unseen-commands", file := r.path ++ ".gpu.jsonl",
+          pid := some pid, epoch := some ep, runs := hitRuns, count := sumRuns hitRuns.toList,
+          detail := s!"{who} ran indirect commands the recorder did not see encoded (GPU-encoded, changed by a blit, or never set): their GPU work was not recorded" }
   -- 6. Per-image dispatch seq holes, late dispatches, crashes, and missing exits.
   let mut allImgs : HashSet Image := {}
   for (k, _) in dispByImg.toList do allImgs := allImgs.insert k
@@ -1249,8 +1375,9 @@ def Recording.gaps (r : Recording) : IO (Array Gap) := do
   let sortedImgs := allImgs.toList.mergeSort fun a b => a.1 < b.1 || (a.1 == b.1 && a.2 ≤ b.2)
   for k in sortedImgs do
     let seenArr := dispByImg.getD k #[]
-    let start? := r.md.startSeq.getD k none
-    let exit? := r.md.exits.getD k none
+    let multiStart := r.md.starts.getD k 0 > 1
+    let start? := if multiStart then none else r.md.startSeq.getD k none
+    let exit? := if multiStart then none else r.md.exits.getD k none
     let lost := lostDisp.getD k []
     if !seenArr.isEmpty || (start?.isSome && exit?.isSome) then
       let seen := (seenArr.toList ++ lost).mergeSort (· ≤ ·)

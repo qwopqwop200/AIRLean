@@ -322,12 +322,14 @@ def test_seal_hardening_one_to_one_triage_fill_and_env_binding(tmp_path):
     }) + "\n")
     assert check([lint_f])["ok"] is False
 
-    # 3. Triage and neighbour-fill CONFIRMED promotions require matching `observed` tags
+    # 3. Triage and neighbour-fill CONFIRMED promotions require matching `observed`, `line`, and `rule`
     log.write_text(
         json.dumps({"decider": "verdictcheck", "source": "triage", "kind": "oob-read",
-                    "tier": CONFIRMED, "kernel": "k", "line": None, "observed": "gpu-validation"}) + "\n"
+                    "tier": CONFIRMED, "kernel": "k", "line": 5, "rule": "out-of-bounds",
+                    "observed": "gpu-validation"}) + "\n"
         + json.dumps({"decider": "verdictcheck", "source": "triage", "kind": "oob-write",
-                      "tier": CONFIRMED, "kernel": "k", "line": None, "observed": "neighbour-fill"}) + "\n"
+                      "tier": CONFIRMED, "kernel": "k", "line": 8, "rule": "out-of-bounds",
+                      "observed": "neighbour-fill"}) + "\n"
     )
     triaged = Finding(
         "oob-read", CONFIRMED, "k", "triaged", line=5, thread=((0, 0, 0), (0, 0, 0)),
@@ -339,15 +341,30 @@ def test_seal_hardening_one_to_one_triage_fill_and_env_binding(tmp_path):
     )
     assert check([triaged, filled])["ok"] is True
 
-    # Cross-matching triage vs neighbour-fill or omitting observed fails closed
+    # Missing line or mismatched rule on triage/fill seal fails closed (BUG160)
     log.write_text(json.dumps({
         "decider": "verdictcheck", "source": "triage", "kind": "oob-read",
-        "tier": CONFIRMED, "kernel": "k", "line": None, "observed": "neighbour-fill",
+        "tier": CONFIRMED, "kernel": "k", "line": None, "rule": "out-of-bounds",
+        "observed": "gpu-validation",
     }) + "\n")
     assert check([triaged])["ok"] is False
     log.write_text(json.dumps({
         "decider": "verdictcheck", "source": "triage", "kind": "oob-read",
-        "tier": CONFIRMED, "kernel": "k", "line": None,
+        "tier": CONFIRMED, "kernel": "k", "line": 5, "rule": "constant-write",
+        "observed": "gpu-validation",
+    }) + "\n")
+    assert check([triaged])["ok"] is False
+
+    # Cross-matching triage vs neighbour-fill or omitting observed fails closed
+    log.write_text(json.dumps({
+        "decider": "verdictcheck", "source": "triage", "kind": "oob-read",
+        "tier": CONFIRMED, "kernel": "k", "line": 5, "rule": "out-of-bounds",
+        "observed": "neighbour-fill",
+    }) + "\n")
+    assert check([triaged])["ok"] is False
+    log.write_text(json.dumps({
+        "decider": "verdictcheck", "source": "triage", "kind": "oob-read",
+        "tier": CONFIRMED, "kernel": "k", "line": 5, "rule": "out-of-bounds",
     }) + "\n")
     assert check([triaged])["ok"] is False
 

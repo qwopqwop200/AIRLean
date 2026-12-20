@@ -1874,7 +1874,8 @@ def confirm_by_fill(out: Analysis, ds: list, reps: dict, *, deadline: float | No
         if not a["applies"] or not fill_applies(d, a["binding"], det["offset"], nbytes):
             continue
         rem_t = 60.0 if deadline is None else min(60.0, max(0.5, deadline - time.monotonic()))
-        fill = neighbour_fill(d, a["binding"], det["offset"], nbytes, f.kind == "oob-write", timeout_s=rem_t)
+        fill = neighbour_fill(d, a["binding"], det["offset"], nbytes, f.kind == "oob-write",
+                              timeout_s=rem_t, line=f.line, rule=str(det.get("rule") or ""))
         n += 1
         out.stats["fill:" + ("observed" if fill and fill["observed"] else "not-observed")] += 1
         if fill and fill["observed"]:
@@ -1895,6 +1896,7 @@ def _triage_request(f, d: Dispatch) -> dict:
         return [b.index, b.offset, b.length, b.alloc_length or 0, b.buffer_id or "", b.exact()]
     return {"op": "triage", "kind": f.kind, "alloc": str(det.get("alloc", "")), "offset": det.get("offset"),
             "bytes": det.get("bytes"), "size": det.get("size"), "kernel": d.kernel,
+            "line": f.line, "rule": str(det.get("rule") or ""),
             "buffers": [buf(b) for b in d.buffers], "targets": [buf(b) for b in d.pointer_targets()],
             "textures": [[t.get("type"), t.get("buffer")] for t in (d.extra or {}).get("textures") or ()],
             "status": "", "messages": [], "sure": False}

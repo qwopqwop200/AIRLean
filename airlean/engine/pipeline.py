@@ -424,17 +424,43 @@ def launch_signature(d: Dispatch) -> tuple:
             return None
         return alias_map.setdefault(bid, len(alias_map))
 
+    def _opt_int_key(v: int | None) -> tuple[int, int]:
+        return (0, 0) if v is None else (1, int(v))
+
+    bufs_sig = tuple((b.index, b.length, b.offset, b.alloc_length, b.logical_length, _alias_id(b.buffer_id))
+                     for b in sorted_bufs)
+    sorted_res = sorted(
+        getattr(d, "resources", None) or (),
+        key=lambda r: (r.length, r.offset, _opt_int_key(r.alloc_length), _opt_int_key(r.logical_length)),
+    )
+    res_sig = tuple(sorted(
+        ((r.length, r.offset, r.alloc_length, r.logical_length, _alias_id(r.buffer_id)) for r in sorted_res),
+        key=lambda t: (t[0], t[1], _opt_int_key(t[2]), _opt_int_key(t[3]), _opt_int_key(t[4])),
+    ))
+    fix_list = []
+    for f in (getattr(d, "pointer_fixups", None) or ()):
+        buf_aid = _alias_id(f.get("buffer"))
+        tgt_aid = _alias_id(f.get("target"))
+        fix_list.append((
+            f.get("in") or "",
+            -1 if f.get("index") is None else int(f["index"]),
+            buf_aid,
+            0 if f.get("offset") is None else int(f["offset"]),
+            tgt_aid,
+            0 if f.get("target_offset") is None else int(f["target_offset"]),
+        ))
+    fix_sig = tuple(sorted(
+        fix_list,
+        key=lambda t: (t[0], t[1], _opt_int_key(t[2]), t[3], _opt_int_key(t[4]), t[5]),
+    ))
     return (d.kernel, code_id(d), d.dispatch_kind, tuple(d.grid), tuple(d.threads_per_threadgroup),
             tuple(sorted((k, v) for k, v in d.threadgroup_memory.items())),
-            tuple((b.index, b.data) for b in sorted(d.bytes_args, key=lambda b: b.index)),
-            tuple((b.index, b.length, b.offset, b.alloc_length, b.logical_length, _alias_id(b.buffer_id))
-                  for b in sorted_bufs),
+            tuple((b.index, b.data, b.attribute_stride) for b in sorted(d.bytes_args, key=lambda b: b.index)),
+            bufs_sig,
             tuple(sorted(d.nil_buffers)),
             # buffers reached through pointers stored in memory, and where those pointers point
-            tuple(sorted({(r.length, r.offset) for r in (getattr(d, "resources", None) or ())})),
-            tuple(sorted((f.get("in") or "", -1 if f.get("index") is None else int(f["index"]),
-                          int(f.get("offset", 0)), int(f.get("target_offset", 0)))
-                         for f in (getattr(d, "pointer_fixups", None) or ()))),
+            res_sig,
+            fix_sig,
             # tensor extents (PyTorch storages): the same launch over a smaller tensor in the
             # same-size MTLBuffer has more slack after it
             tuple((b.index, tuple(b.extent), b.extent_src)

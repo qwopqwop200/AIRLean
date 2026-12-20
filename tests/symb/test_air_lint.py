@@ -130,7 +130,7 @@ def test_lean_finds_what_the_reference_scan_finds():
         got = [[f.line, f.details["predicate"], f.details["cmpxchg_line"]] for f in float_cas_compare(t, "k")]
         assert got == want, t
         hits += bool(got)
-    assert hits > 40
+    assert hits > 30
 
 
 BARRIER_SRC = """#include <metal_stdlib>

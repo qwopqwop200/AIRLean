@@ -126,8 +126,9 @@ def fill (write : Bool) (offset nbytes length bindingOffset allocLength : Nat) (
     (sentinels : Nat × Nat) (runs : List FillRun) : Option (Bool × Bool × Bool) :=
   let same (a b : List (Int × ByteArray)) : Bool :=
     a.length == b.length && (a.zip b).all fun ((i, x), (j, y)) => i == j && x.data == y.data
-  let lost (r : FillRun) (s : Nat) := r.claimed.size != nbytes || r.claimed.data.any (·.toNat != s)
-  if !fillApplies offset nbytes length bindingOffset allocLength exact then none
+  let lost (r : FillRun) (s : Nat) := r.claimed.data.any (·.toNat != s)
+  if !fillApplies offset nbytes length bindingOffset allocLength exact ||
+      !runs.all (·.claimed.size == nbytes) then none
   else match runs with
     | [r0, r1, r2, r3] =>
       if write then some (lost r0 sentinels.1 || lost r1 sentinels.2, false, false)
@@ -203,11 +204,12 @@ theorem fill_observed {write : Bool} {offset nbytes length bo al : Nat} {exact :
   · cases h
   · rename_i hc
     have hc' : fillApplies offset nbytes length bo al exact = true := by
-      simpa using hc
+      cases hfa : fillApplies offset nbytes length bo al exact
+      · simp [hfa] at hc
+      · rfl
     simp only [fillApplies, Bool.and_eq_true, decide_eq_true_eq] at hc'
-    have hc := hc' 
     split at h
-    · exact ⟨hc.1.1.1, hc.1.1.2, hc.1.2, rfl⟩
+    · exact ⟨hc'.1.1.1, hc'.1.1.2, hc'.1.2, rfl⟩
     · cases h
 
 theorem live_confirmed {order : Nat} {r : Report} {apple : Bool} {codes : List String}

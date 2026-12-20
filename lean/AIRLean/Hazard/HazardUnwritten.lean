@@ -175,9 +175,10 @@ def post (p q : Side) (lo hi : Nat) (ty : String) (x : Pre) (uses : Array Json)
     (generated saturated : Bool) : Post :=
   let hold := !anyUpTo x.gap.size fun i => bit x.gap i && !bit x.both i
   let seen := sees p lo hi ty x.qd x.qv
-  let rw := match q.w with
+  let rwMask (om : Option ByteArray) : Bool := match om with
     | some m => anyUpTo (min m.size x.qgap.size) fun i => bit x.qgap i && gb m i > 0
     | none => false
+  let rw := rwMask q.w || rwMask q.x
   let clean := uses.findIdx? (!tainted? ·)
   let why := (if hold then [] else ["the snapshots do not hold every unwritten byte as both launches saw it"]) ++
     (match seen with

@@ -36,17 +36,32 @@ def lineLaunch (w : String) (o : Json) : Except String (Bool × Launch) := do
   let nats k := do if (get? o k).isSome then (← arrD w o k).mapM (asNat w k) else pure #[1, 1, 1]
   let kind ← strD w o "dispatch_kind" "threadgroups"
   let key := (← natD w o "pid" (pidOfOrigin origin), ← natD w o "epoch" 0, ← natD w o "seq" 0)
-  let needsFull := kind == "indirect" || (origin.splitOn "indirect(").length > 1
+  let needsFull := kind == "indirect" || (origin.splitOn "indirect(").length > 1 ||
+    (origin.splitOn "indirect-range").length > 1
   return (needsFull, key, tgTotal kind (← nats "grid") (← nats "threads_per_threadgroup"),
     truthy (field o "skipped"))
 
 /-- The launches of recording `rec`, in file order. -/
 def launches (rec : String) : IO (Array Launch) := do
   let notes ← IO.mkRef #[]
+  let mut hasIndirectInvalid := false
+  let mp := rec ++ ".meta.jsonl"
+  if ← System.FilePath.pathExists mp then
+    hasIndirectInvalid ← forLines mp notes false fun ind no _ _ m => do
+      let w := s!"{mp}:{no}"
+      match get? m "phase" with
+      | some (.str "start") =>
+        checkFormat m w
+        return ind
+      | some (.str "invalid") =>
+        return ind || get? m "buffer" == some (.str "*indirect*")
+      | _ => return ind
   let ranges ← readIcbRanges rec none notes
-  let (ls, indirect) ← forLines rec notes (#[], false) fun (ls, ind) no _ _ o => do
-    if !(← lift (icbRan ranges s!"{rec}:{no}" o)) then return (ls, ind)
-    let (needsFull, l) ← lift (lineLaunch s!"{rec}:{no}" o)
+  let (ls, indirect) ← forLines rec notes (#[], hasIndirectInvalid) fun (ls, ind) no _ _ o => do
+    let w := s!"{rec}:{no}"
+    if !(← lift (icbRan ranges w o)) then return (ls, ind)
+    if let some v := get? o "fmt" then checkFormat (Json.mkObj [("format_version", v)]) w
+    let (needsFull, l) ← lift (lineLaunch w o)
     return (ls.push l, ind || needsFull)
   if !indirect then return ls
   let r ← Recording.open rec

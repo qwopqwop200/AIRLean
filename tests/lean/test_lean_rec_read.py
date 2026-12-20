@@ -72,8 +72,7 @@ def py_traces(rec) -> dict:
         out = {}
         for k, t in load_traces(events_path(rec), imgs=meta_images(rec)).items():
             r = lean.lean_trace(t)
-            r["ops"] = [o[:4] + [(1 << 27) if (o[4] or op.kind in INDIRECT_READ_KINDS) else (1 << 28)]
-                        for o, op in zip(r["ops"], t.ops)]  # stage matches Rec/Trace.lean
+            r["ops"] = [o[:4] + [o[8]] for o in r["ops"]]  # stage from lean_trace matches Rec/Trace.lean
             if any(_null(c[:2]) for c in r["cbs"]) or any(_null(v) for x, v in r.items() if x != "cbs"):
                 return {"error": "a null where hazardcheck reads a number"}
             out[k] = dict(r, blits=[op.n for op in t.ops

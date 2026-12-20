@@ -56,9 +56,9 @@ def main (args : List String) : IO UInt32 := do
       | _ => out.putStrLn "error"
       out.flush
     return 0
-  let rcp? ← match args with
-    | ["--rcp", f] => some <$> table f
-    | ["--fdiv", f] => do
+  let rcp? ← match math?, args with
+    | _, ["--rcp", f] => some <$> table f
+    | none, ["--fdiv", f] => do
       let t ← table f
       repeat
         let line ← stdin.getLine
@@ -70,8 +70,10 @@ def main (args : List String) : IO UInt32 := do
         | _ => out.putStrLn "error"
         out.flush
       return 0
-    | [] => pure none
-    | _ => throw (IO.userError "usage: monitorcheck [--math FILE] [--rcp FILE] < CASES | monitorcheck --case | monitorcheck --fdiv FILE | monitorcheck --math FILE --eval")
+    | _, [] => pure none
+    | _, _ =>
+      IO.eprintln "usage: monitorcheck [--math FILE] [--rcp FILE] < CASES | monitorcheck --case | monitorcheck --fdiv FILE | monitorcheck --math FILE --eval"
+      return 2
   repeat
     let line ← stdin.getLine
     if line.isEmpty then break

@@ -612,10 +612,10 @@ theorem m4Ord_of_m4OrdF {bv : Bool} {tm : Nat → List Nat} {tm' : HashMap Nat (
   simp only [Bool.and_eq_true, bne_iff_ne, ne_eq, Bool.or_eq_true, List.any_eq_true] at h
   obtain ⟨⟨hc, hne⟩, hbody⟩ := h
   refine ⟨hc, hne, ?_⟩
-  rcases hbody with (hd | ⟨em, hem, ⟨hneb, hout⟩, hr | hop⟩) | ⟨em, hem, ⟨hnea, hfe⟩, hin⟩
+  rcases hbody with (hd | ⟨em, hem, hneb, ⟨hout, hr⟩ | ⟨hout, hop⟩⟩) | ⟨em, hem, ⟨hnea, hfe⟩, hin⟩
   · exact Or.inl hd
-  · exact Or.inr (Or.inl ⟨em, hem, hneb, hout, Or.inl (hB _ hr)⟩)
-  · refine Or.inr (Or.inl ⟨em, hem, hneb, hout, Or.inr ?_⟩)
+  · exact Or.inr (Or.inl ⟨em, hem, hneb, Or.inl ⟨hout, hB _ hr⟩⟩)
+  · refine Or.inr (Or.inl ⟨em, hem, hneb, Or.inr ⟨hout, ?_⟩⟩)
     unfold hopF at hop
     rw [index_enc] at hop
     split at hop
@@ -684,9 +684,10 @@ theorem hostTimes_of_hostList (hk : KeysUnique t) {c x : Nat} (h : (c, x) ∈ ho
       simp only [Prod.mk.injEq] at hge
       obtain ⟨hev, rfl⟩ := hge
       simp only [Bool.and_eq_true, decide_eq_true_eq] at hc
+      rw [table_get] at hc
       simp only [List.mem_map, List.mem_filter, Bool.or_eq_true, List.any_eq_true, Bool.and_eq_true,
         beq_iff_eq, decide_eq_true_eq]
-      exact ⟨hv, ⟨hm, Or.inl ⟨g', hg', ⟨⟨⟨rfl, hev⟩, hc.1⟩, hc.2⟩⟩⟩, rfl⟩
+      exact ⟨hv, ⟨hm, Or.inl ⟨g', hg', ⟨⟨⟨⟨rfl, hc.1.1⟩, hev⟩, hc.1.2⟩, hc.2⟩⟩⟩, rfl⟩
   · apply List.mem_append_right
     obtain ⟨hv, hm, h1⟩ := List.mem_flatMap.mp h
     obtain ⟨g, hg, h2⟩ := List.mem_flatMap.mp h1

@@ -372,9 +372,10 @@ def devirtualize (text kernel : String) (tables : List Table) :
     let g := body[gi]!
     body := body.set! gi (sub g 0 ((find? g #['=']).getD g.size) ++ chars "= bitcast i8* null to i8*")
     let sorted := calls.toArray.qsort (fun a b => a.1 > b.1 || (a.1 == b.1 && decide (ofA a.2 > ofA b.2)))
+    let castLines : List (A × A) := casts.map fun (y, castAt) => (y, body[castAt]!)
     for (ci, y) in sorted do
-      let castAt := ((casts.find? (·.1 == y)).map (·.2)).getD 0
-      let cl := body[castAt]!
+      let some (_, cl) := castLines.find? (·.1 == y)
+        | throw "a function table call the rewrite cannot read"
       let some to := find? cl (chars " to ") | throw "a function table call the rewrite cannot read"
       let (ret, pts) ← fnType (sub cl (to + 4) cl.size)
       body ← direct body ci y idx entries ret n entry
@@ -421,7 +422,8 @@ def checkCalled (text : String) (called : List (String × String × List String)
     let got := params l
     let paramOk (t g : A) : Bool :=
       at? g t 0 && (g.size == t.size ||
-        (g[t.size]! == ' ' && !at? g (chars "addrspace") (t.size + 1) && g[t.size + 1]? != some '*'))
+        (g[t.size]! == ' ' && !at? g (chars "addrspace") (t.size + 1) &&
+          g[t.size + 1]? != some '*' && g[t.size + 1]? != some '('))
     if !retOk || got.length != pts.length || (pts.zip got).any (fun (t, g) => !paramOk (chars t) g) then
       throw s!"function table entry {n} has another type than the call's"
 

@@ -164,10 +164,13 @@ theorem index_host_sub (hwf : wfB t = true) {c x : Nat} (h : x ∈ (index t).hos
       obtain ⟨hge, rfl⟩ := he'
       apply List.mem_append_right
       simp only [Bool.and_eq_true, decide_eq_true_eq] at hg2
+      rw [table_get] at hg2
       refine List.mem_map.mpr ⟨hv, List.mem_filter.mpr ⟨hm, ?_⟩, rfl⟩
       rw [Bool.or_eq_true]; left
       rw [List.any_eq_true]
-      exact ⟨g', hg', by simp [hg2.1, hg2.2, hge]⟩
+      refine ⟨g', hg', ?_⟩
+      simp only [beq_self_eq_true, Bool.true_and, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq]
+      exact ⟨⟨⟨hg2.1.1, hge⟩, hg2.1.2⟩, hg2.2⟩
   · obtain ⟨hv, hm, hx⟩ := List.mem_flatMap.mp h'
     obtain ⟨g, hg, hpl⟩ := List.mem_flatMap.mp hx
     obtain ⟨hg1, hg2⟩ := List.mem_filter.mp hg
@@ -658,10 +661,10 @@ theorem m4Ord_of {bv : Bool} {F B : HashSet Node} {a b : Op}
   simp only [Bool.and_eq_true, bne_iff_ne, ne_eq, Bool.or_eq_true, List.any_eq_true] at h
   obtain ⟨⟨hc, hne⟩, hbody⟩ := h
   refine ⟨hc, hne, ?_⟩
-  rcases hbody with (hd | ⟨em, hem, ⟨hneb, hout⟩, hr | hop⟩) | ⟨em, hem, ⟨hnea, hfe⟩, hin⟩
+  rcases hbody with (hd | ⟨em, hem, hneb, ⟨hout, hr⟩ | ⟨hout, hop⟩⟩) | ⟨em, hem, ⟨hnea, hfe⟩, hin⟩
   · exact Or.inl hd
-  · exact Or.inr (Or.inl ⟨em, hem, hneb, hout, Or.inl (hB _ hr)⟩)
-  · refine Or.inr (Or.inl ⟨em, hem, hneb, hout, Or.inr ?_⟩)
+  · exact Or.inr (Or.inl ⟨em, hem, hneb, Or.inl ⟨hout, hB _ hr⟩⟩)
+  · refine Or.inr (Or.inl ⟨em, hem, hneb, Or.inr ⟨hout, ?_⟩⟩)
     unfold hopF at hop
     rw [index_enc] at hop
     split at hop

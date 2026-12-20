@@ -99,7 +99,7 @@ def rmw : String → M RmwOp
   | "xchg" => pure .xchg | "add" => pure .add | "sub" => pure .sub | "and" => pure .and
   | "nand" => pure .nand | "or" => pure .or | "xor" => pure .xor | "max" => pure .max
   | "min" => pure .min | "umax" => pure .umax | "umin" => pure .umin | "fadd" => pure .fadd
-  | "fsub" => pure .fsub | o => throw s!"atomicrmw {o}"
+  | "fsub" => pure .fsub | "fmax" => pure .fmax | "fmin" => pure .fmin | o => throw s!"atomicrmw {o}"
 
 def ordering (j : Option Json) : M Ordering := do
   match j with

@@ -235,27 +235,31 @@ def sealAnswer (req ans : Json) : IO Unit := do
   | .str "stage_d" =>
     let kernel := str req "kernel"
     if ans.getObjValD "confirmed" == .bool true then
-      emit "diffexec" "misaligned" Seal.CONFIRMED kernel
+      emit "diffexec" "misaligned" Seal.CONFIRMED kernel (rule := "misaligned-merged-load")
     for f in (ans.getObjValD "found").getArr?.toOption.getD #[] do
-      emit "diffexec" "gpu-interp-mismatch" (str f "tier") kernel
+      emit "diffexec" "gpu-interp-mismatch" (str f "tier") kernel (rule := str f "rule")
   | .str "mismatch" =>
-    emit "diffexec" "gpu-interp-mismatch" (str ans "tier") (str req "kernel")
+    emit "diffexec" "gpu-interp-mismatch" (str ans "tier") (str req "kernel") (rule := str ans "rule")
   | .str "misaligned" =>
     if ans.getObjValD "confirmed" == .bool true then
-      emit "diffexec" "misaligned" Seal.CONFIRMED (str req "kernel")
+      emit "diffexec" "misaligned" Seal.CONFIRMED (str req "kernel") (rule := "misaligned-merged-load")
   | .str "triage" =>
     if str ans "verdict" == Seal.CONFIRMED then
-      emit "triage" (str req "kind") Seal.CONFIRMED (str req "kernel") (observed := "gpu-validation")
+      emit "triage" (str req "kind") Seal.CONFIRMED (str req "kernel")
+        (line := Seal.optNat (req.getObjValD "line")) (rule := str req "rule")
+        (observed := "gpu-validation")
   | .str "fill" =>
     if ans.getObjValD "observed" == .bool true then
-      emit "triage" (str req "kind") Seal.CONFIRMED (str req "kernel") (observed := "neighbour-fill")
+      emit "triage" (str req "kind") Seal.CONFIRMED (str req "kernel")
+        (line := Seal.optNat (req.getObjValD "line")) (rule := str req "rule")
+        (observed := "neighbour-fill")
   | .str "live" =>
     for grp in (ans.getObjValD "reports").getArr?.toOption.getD #[] do
       for r in grp.getArr?.toOption.getD #[] do
         emit "live-validation" (str r "kind") (str r "tier") (str r "function")
   | .str "launch" =>
     for _ in (ans.getObjValD "losses").getArr?.toOption.getD #[] do
-      emit "launch" "launch-limit" Seal.DEFINITE (str req "kernel")
+      emit "launch" "launch-limit" Seal.DEFINITE (str req "kernel") (rule := "grid-axis-wrap")
   | .str "observed" =>
     if ans.getObjValD "confirmed" == .bool true then
       let p := str req "path"
@@ -266,7 +270,7 @@ def sealAnswer (req ans : Json) : IO Unit := do
       else if p == "layout-replay" then
         emit "layout-replay" "layout-mismatch" Seal.CONFIRMED k
       else if p == "fuzz" && k != "" then
-        emit "op-cpu-check" "numeric" Seal.CONFIRMED k
+        emit "op-cpu-check" "numeric" Seal.CONFIRMED k (rule := "fuzz")
       else if p == "fuzz" then
         emit "observed" "fuzz" Seal.CONFIRMED k
       else

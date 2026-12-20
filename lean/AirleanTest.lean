@@ -16,18 +16,25 @@ import Cmd.Drtest
 private def expectedCmds : String :=
   "accesscheck, evaltest, memcheck, recread, intcheck, boundsgen, airparse, grouptest, floatcheck, shadowcheck, symbenum, drtest"
 
+private def rejectArgs (cmd : String) : IO UInt32 := do
+  IO.eprintln s!"airlean-test: {cmd} takes no arguments"
+  pure 2
+
 def main (args : List String) : IO UInt32 := do
   match args with
   | "accesscheck" :: rest => AIRLean.Cmd.AccessCheck.main rest
   | "evaltest" :: rest => AIRLean.Cmd.EvalTest.main rest
-  | "memcheck" :: _ => AIRLean.Cmd.MemCheck.main
+  | ["memcheck"] => AIRLean.Cmd.MemCheck.main
+  | "memcheck" :: _ => rejectArgs "memcheck"
   | "recread" :: rest => AIRLean.Cmd.RecRead.main rest
-  | "intcheck" :: _ => do AIRLean.Cmd.IntCheck.main; pure 0
+  | ["intcheck"] => do AIRLean.Cmd.IntCheck.main; pure 0
+  | "intcheck" :: _ => rejectArgs "intcheck"
   | "boundsgen" :: rest => AIRLean.Cmd.BoundsGen.main rest
   | "airparse" :: rest => AIRLean.Cmd.AirParse.main rest
   | "grouptest" :: rest => AIRLean.Cmd.GroupTest.main rest
   | "floatcheck" :: rest => AIRLean.Cmd.FloatCheck.main rest
-  | "shadowcheck" :: _ => AIRLean.Cmd.ShadowCheck.main
+  | ["shadowcheck"] => AIRLean.Cmd.ShadowCheck.main
+  | "shadowcheck" :: _ => rejectArgs "shadowcheck"
   | "symbenum" :: rest => AIRLean.Cmd.SymbEnum.main rest
   | "drtest" :: rest => AIRLean.Cmd.Drtest.main rest
   | cmd :: _ => do IO.eprintln s!"airlean-test: unknown subcommand '{cmd}' (expected one of: {expectedCmds})"; pure 2

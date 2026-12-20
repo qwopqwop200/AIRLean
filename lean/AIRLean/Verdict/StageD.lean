@@ -210,6 +210,7 @@ structure ApproxBad where
 perturbed runs `mcs` (this binding's view in each, `none` when a run has none) give. -/
 def mcJudge (o : Tol) (k : Fk) (a : View) (g : ByteArray) (mcs : List (Option View)) (cand : List Nat) :
     List ApproxBad := Id.run do
+  if mcs.isEmpty then return []
   let esz := k.size
   let inf : Float := 1.0 / 0.0
   let mut out : Array ApproxBad := #[]
@@ -533,10 +534,13 @@ def modelStats (L : Launch) (a : Run) (cl : Classified) (approxBad : List (Nat �
   if !cand.isEmpty && bad == 0 then
     match m.mcs with
     | some mcs =>
-      for (i, cs) in cand do
-        if let some k := cl.kinds.lookup i then
-          if let some v := x.views i then
-            bad := bad + (mcJudge L.tol k v (gpu0 L i) (mcs.map (·.views i)) cs).length
+      if mcs.isEmpty then
+        needMc := true; bad := bad + 1
+      else
+        for (i, cs) in cand do
+          if let some k := cl.kinds.lookup i then
+            if let some v := x.views i then
+              bad := bad + (mcJudge L.tol k v (gpu0 L i) (mcs.map (·.views i)) cs).length
     | none => needMc := true; bad := bad + 1
   return { roundTo := m.roundTo, why := none, exactBytes := nExact, approxElems := nApprox,
            mismatches := some bad, covered, needMc }
@@ -598,7 +602,7 @@ def run (inp : Input) : Output := Id.run do
     | some b => approx L a cl b
     | none => (0, [])
   let approxBad := match inp.mcs with
-    | some mcs => judge L a cl cands mcs
+    | some mcs => if mcs.isEmpty then [] else judge L a cl cands mcs
     | none => []
   let misaligned := (!cl.exact.isEmpty || !approxBad.isEmpty) && a.facts.findings.any RunFinding.elemAligned
   let bl := if misaligned then blocked L a cl else []
