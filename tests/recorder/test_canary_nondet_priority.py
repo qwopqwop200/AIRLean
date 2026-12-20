@@ -121,13 +121,14 @@ def test_stage_a_nondet_detects_buffers_before_and_linked_pipelines(monkeypatch)
 
 @pytest.mark.gpu
 def test_expanded_gpu_validation_canaries_cover_read_write_and_tg(monkeypatch):
-    """Live M4 Pro GPU test: all three OOB canaries (device write, device read, threadgroup write)
-    pass under validation and all three report misses when validation is disabled."""
+    """Live M4 Pro GPU test: all four OOB canaries (device write, device read, threadgroup write,
+    threadgroup read) pass under validation and all four report misses when validation is disabled."""
     assert canary.validation_failures() == []
     monkeypatch.setenv(canary.BREAK_ENV, "validation")
     msgs = canary.validation_failures()
-    assert len(msgs) == 3, msgs
+    assert len(msgs) == 4, msgs
     joined = "\n".join(msgs)
     assert "out-of-bounds write" in joined
     assert "out-of-bounds read" in joined
     assert "threadgroup out-of-bounds write" in joined
+    assert "threadgroup out-of-bounds read" in joined

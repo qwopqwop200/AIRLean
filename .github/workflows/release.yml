@@ -120,6 +120,7 @@ jobs:
             --artifacts-dir dist \
             --output "release-meta/airlean-${ver}.cdx.json" \
             --checksums release-meta/SHA256SUMS.txt
+          (cd dist && shasum -a 256 -c ../release-meta/SHA256SUMS.txt)
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: dist
@@ -172,6 +173,8 @@ jobs:
         with:
           name: release-meta
           path: release-meta/
+      - name: Verify SHA-256 checksums after artifact transfer
+        run: (cd dist && sha256sum -c ../release-meta/SHA256SUMS.txt)
       - name: Attest build provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # v4.2.2
         with:

@@ -530,16 +530,19 @@ def dispatch(p: Program, source: bool = False):
                     function_constants=fc, **(dict(library_kind="source", source=p.src) if source else {}))
 
 
-def check(p: Program, out_dir, gpu: bool = True) -> dict:
-    """Oracle 1 (stage B, every threadgroup: no finding of any tier) and, with `gpu`, oracle 2
-    (stage D: no gpu-interp-mismatch). Returns what each saw."""
-    from air_ref.parse import load_kernel
-    from sem_ref import run_dispatch
-
+def check(p: Program, out_dir, gpu: bool = True, *, use_lean: bool = True) -> dict:
+    """Oracle 1 (stage B via Lean `leaneval` by default, every threadgroup: no finding of any
+    tier) and, with `gpu`, oracle 2 (stage D: no gpu-interp-mismatch). Returns what each saw."""
     from airlean.air.compile import compile_metal
     ll = compile_metal(text=p.src, out_dir=out_dir)
     d = dispatch(p)
-    res = run_dispatch(load_kernel(str(ll), "k"), d, tg_sample="all")
+    if use_lean:
+        from airlean.lean import stageb as leanstageb
+        res = leanstageb.run_dispatch(str(ll), d, tg_sample="all")
+    else:
+        from air_ref.parse import load_kernel
+        from sem_ref import run_dispatch
+        res = run_dispatch(load_kernel(str(ll), "k"), d, tg_sample="all")
     out = {"seed": p.seed, "unsupported": res.unsupported,
            "sem": [(f.tier, f.kind, f.line, f.message[:200]) for f in res.findings if f.kind not in IGNORED]}
     if gpu:
@@ -548,6 +551,48 @@ def check(p: Program, out_dir, gpu: bool = True) -> dict:
         out.update(diff=r.status, reason=r.reason,
                    mismatch=[(f.tier, f.message[:300]) for f in r.findings])
     return out
+
+
+def megakernel_source(programs: list[Program]) -> tuple[str, list[str]]:
+    """Combine multiple non-function-constant airsmith `Program`s into one MSL translation unit
+    (`k_0`, `k_1`, ...) so a single `metal` + `metal-opt` compile produces AIR for the whole batch."""
+    if not programs:
+        raise ValueError("programs must be non-empty")
+    header = ["#include <metal_stdlib>", "using namespace metal;"]
+    bodies: list[str] = []
+    names: list[str] = []
+    for idx, p in enumerate(programs):
+        kname = f"k_{idx}"
+        names.append(kname)
+        lines = [
+            ln for ln in p.src.splitlines()
+            if ln.strip() not in ("#include <metal_stdlib>", "using namespace metal;")
+        ]
+        body = "\n".join(lines).replace("kernel void k(", f"kernel void {kname}(", 1)
+        bodies.append(body)
+    return "\n".join(header + bodies) + "\n", names
+
+
+def check_batch_megakernel(programs: list[Program], out_dir) -> list[dict]:
+    """Compile `programs` as a single megakernel `.ll` and run each kernel directly through
+    Lean `leaneval` (stage B oracle, every threadgroup)."""
+    from airlean.air.compile import compile_metal
+    from airlean.lean import stageb as leanstageb
+
+    src, names = megakernel_source(programs)
+    ll = compile_metal(text=src, out_dir=out_dir)
+    results: list[dict] = []
+    for p, kname in zip(programs, names):
+        d = dispatch(p)
+        d.kernel = kname
+        res = leanstageb.run_dispatch(str(ll), d, tg_sample="all")
+        results.append({
+            "seed": p.seed,
+            "kernel": kname,
+            "unsupported": res.unsupported,
+            "sem": [(f.tier, f.kind, f.line, f.message[:200]) for f in res.findings if f.kind not in IGNORED],
+        })
+    return results
 
 
 def _body(lines: list) -> tuple:

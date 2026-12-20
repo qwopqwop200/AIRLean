@@ -252,6 +252,8 @@ def probes() -> list:
              "use --no-gpu and report it"),
             ("probe: ordering checker", canary.ordering_checks,
              "a bug in AIRLean: use --no-hazard and report it"),
+            ("probe: Stage B evaluator", canary.stageb_failures,
+             "a bug in AIRLean or its Lean binaries: rebuild with `airlean setup --lean`"),
             ("probe: Metal 4.1 packed FP8", _packed_numeric_probe,
              "run `eval/research/run_probes.py --compare packed` to inspect packed numeric drift")):
         detail = ""

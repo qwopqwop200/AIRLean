@@ -314,3 +314,74 @@ def check_mutations(ms):
     assert set(got.items()) <= set(want.items()), "a CONFIRMED/DEFINITE appeared"
     if got != want:
         assert notes, f"a CONFIRMED/DEFINITE disappeared without a note: {sorted(set(want) - set(got))}"
+
+
+# --------------------------------------------------------------------------- V61b-xs: synthetic CB-error / eviction & binary sidecar fuzz
+
+def test_synthetic_cb_error_and_eviction_trace_cpu_ci(tmp_path):
+    """CPU-CI synthetic trace covering MTLCommandBufferStatusError (status=5) and buffer eviction
+    (non-resident use after residency end): verifies deterministic findings without GPU."""
+    rec = tmp_path / "evict.jsonl"
+    ev = []
+
+    def e(**kw):
+        ev.append(dict(kw, n=len(ev), pid=PID, epoch=EPOCH))
+
+    ds = [
+        Dispatch(kernel="k_err", seq=0, command_buffer=1, pid=PID, epoch=EPOCH, origin=f"rec:pid={PID}",
+                 grid=(4, 1, 1), threads_per_threadgroup=(4, 1, 1),
+                 buffers=[BufferBinding(index=0, length=64, buffer_id="A", alloc_length=64,
+                                        data=bytes(64), data_valid=True)]),
+        Dispatch(kernel="k_after", seq=1, command_buffer=2, pid=PID, epoch=EPOCH, origin=f"rec:pid={PID}",
+                 grid=(4, 1, 1), threads_per_threadgroup=(4, 1, 1),
+                 buffers=[BufferBinding(index=0, length=64, buffer_id="A", alloc_length=64,
+                                        data=bytes(64), data_valid=True)]),
+    ]
+    e(ev="buffer", buf="A", uid=1, len=64, storage=0, heap=False, hazard="untracked")
+    e(ev="cb", cb=1, q=100, unretained=1)
+    e(ev="enc", enc=10, cb=1, kind="compute", concurrent=False)
+    e(ev="dispatch", seq=0, enc=10, cb=1, bufs=[["A", 1]],
+      pso={"max_threads": 1024, "exec_width": 32, "static_tg": 0})
+    e(ev="end", enc=10, cb=1)
+    e(ev="commit", cb=1)
+    e(ev="complete", cb=1, status=5, code=3, error="GPU page fault (synthetic)")
+    # Buffer A freed/evicted while unretained CB 2 is still in flight
+    e(ev="cb", cb=2, q=100, unretained=1)
+    e(ev="enc", enc=20, cb=2, kind="compute", concurrent=False)
+    e(ev="dispatch", seq=1, enc=20, cb=2, bufs=[["A", 1]],
+      pso={"max_threads": 1024, "exec_width": 32, "static_tg": 0})
+    e(ev="end", enc=20, cb=2)
+    e(ev="commit", cb=2)
+    e(ev="release", uid=1, how="free", pending=[[2, 2, True]])
+    e(ev="complete", cb=2, status=4)
+    meta = [
+        dict(phase="start", pid=PID, epoch=EPOCH, dispatches=0, format="airlean-recording",
+             format_version="1.2", requires=["snapshot-validity"]),
+        dict(phase="exit", pid=PID, epoch=EPOCH, dispatches=len(ds)),
+    ]
+    files = {"": [d.to_json() for d in ds], ".events.jsonl": [json.dumps(x) for x in ev],
+             ".meta.jsonl": [json.dumps(m) for m in meta]}
+    code, bugs, notes = analyze(write(rec, files))
+    assert code == FINDINGS and notes == []
+    assert any(k[0] == "gpu-error" for k in bugs), bugs
+    doc = json.loads(rec.with_suffix(".out.json").read_text())
+    assert any(f["kind"] == "use-after-free" for f in doc["findings"]), doc["findings"]
+
+
+@settings(max_examples=25, deadline=None, database=None, suppress_health_check=[HealthCheck.too_slow])
+@given(
+    sidecar=st.sampled_from((".gpu.jsonl", ".blobs", ".after.jsonl")),
+    payload=st.binary(min_size=1, max_size=128),
+)
+def test_binary_sidecar_corruption_never_crashes_or_fabricates(sidecar, payload):
+    """Binary garbage / NUL bytes / non-UTF8 in `.gpu.jsonl`, `.blobs`, or `.after.jsonl`
+    never causes an unhandled exception or fabricates a CONFIRMED/DEFINITE finding."""
+    want = dict(_unmutated())
+    with tempfile.TemporaryDirectory() as tmp, definite_races():
+        rec = write(Path(tmp) / "r.jsonl", recording())
+        Path(str(rec) + sidecar).write_bytes(payload)
+        code, got, _notes = analyze(rec)
+    if code == TOOL:
+        return
+    assert got is not None
+    assert set(got.items()) <= set(want.items()), f"fabricated finding from {sidecar}: {got}"

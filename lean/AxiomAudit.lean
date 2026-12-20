@@ -801,3 +801,7 @@ end AxiomAudit
   AIRLean.Prove.prove_sound_grid
   AIRLean.Prove.proveOKSym_of_parts
   AIRLean.Prove.proveOKSliced_of_parts
+  AIRLean.IR.WF.wfCFG_terminators_sound
+  AIRLean.IR.WF.isWF_sound
+  AIRLean.Fuzz.evalDagNodeRaw_alg_mem
+  AIRLean.Verdict.Observed.fused_dag_confirmed

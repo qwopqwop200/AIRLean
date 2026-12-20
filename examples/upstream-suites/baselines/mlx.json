@@ -2,35 +2,62 @@
   "schema": "airlean-findings",
   "schema_version": 1,
   "airlean_version": "1.0.0",
+  "kernels": [
+    {
+      "kernel": "s_copyfloat32float32",
+      "code": "5871f53317992c3c325c9079cecb9554"
+    },
+    {
+      "kernel": "vv_Addfloat32",
+      "code": "5871f53317992c3c325c9079cecb9554"
+    }
+  ],
+  "skipped": [],
   "environment": {
-    "python": "3.12",
-    "macos": null,
-    "macos_build": null,
+    "python": "3.12.7",
+    "macos": "27.2",
+    "macos_build": "26B123",
     "machine": "arm64",
-    "gpu": null,
-    "metal_compiler": null,
-    "xcode": null,
+    "gpu": "Apple M4 Pro",
+    "metal_compiler": "Apple metal version 32023.922 (metalfe-32023.922.4)",
+    "xcode": "27.2",
     "airlean_commit": null,
-    "libraries": ["mlx"],
+    "libraries": [
+      "mlx 0.32.5"
+    ],
     "recorded": []
   },
   "cwd": ".",
   "exit_code": 0,
   "notes": [],
-  "stats": {},
+  "stats": {
+    "sem:analyzed": 2
+  },
   "coverage": {
-    "launches": 0,
-    "full": 0,
+    "launches": 2,
+    "full": 2,
     "sampled": [],
     "time_limited": [],
     "generated_inputs": 0,
     "represented": 0,
+    "from_cache": 0,
+    "apple_replayed": 0,
     "not_analysed": {},
-    "inter_dispatch": "not run",
-    "gpu_validation": "not run",
+    "apple_not_replayed": {},
+    "replay_failed": {},
+    "lean_cannot_check": {},
+    "lean_no_checker": {},
+    "inter_dispatch": "checked",
+    "gpu_validation": "not run (--no-gpu)",
     "recording": [],
     "recorder": [],
-    "recorder_counts": {}
+    "recorder_counts": {
+      "dedupe": 0,
+      "budget": 0,
+      "budget_at": [],
+      "invalid": 0,
+      "late_load": 0
+    }
   },
   "findings": [],
   "not_analysed": []

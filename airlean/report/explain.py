@@ -220,7 +220,7 @@ def resolve_fingerprint(rec, fp: str, *, pid: int | None = None, need_thread: bo
 
 
 def resolve_fingerprint_finding(rec, fp: str, *, pid: int | None = None, need_thread: bool = False,
-                                allow_gpu: bool = False) -> tuple:
+                                allow_gpu: bool = False, preview: bool = False) -> tuple:
     """Resolve finding fingerprint (or unique hex prefix) `fp` in recording `rec` to `(Finding, seq_or_None, pid)`."""
     import re
 
@@ -260,11 +260,13 @@ def resolve_fingerprint_finding(rec, fp: str, *, pid: int | None = None, need_th
 
     workers = 1 if len(ds) <= 4 else 4
     res = analyze.run_pipeline(ds, str(rec), analyze.Options(gpu=False, sem=True, hazard=not need_thread,
-                                                             cache=True, workers=workers, canaries=False))
+                                                             cache=True, workers=workers, canaries=False,
+                                                             preview=preview))
     hits = _matches(res.findings)
     if not hits and allow_gpu:
         res = analyze.run_pipeline(ds, str(rec), analyze.Options(gpu=True, sem=False, hazard=False,
-                                                                 cache=True, workers=1, canaries=False))
+                                                                 cache=True, workers=1, canaries=False,
+                                                                 preview=preview))
         hits = _matches(res.findings)
     if not hits:
         raise UsageError(f"no finding matching fingerprint {want} in {rec}")
@@ -274,7 +276,7 @@ def resolve_fingerprint_finding(rec, fp: str, *, pid: int | None = None, need_th
     return next(iter(hits.values()))
 
 
-def _finalize_explain(rep, d: Dispatch, rec) -> None:
+def _finalize_explain(rep, d: Dispatch, rec, *, preview: bool = False) -> None:
     """Apply Lean witness replay and tier caps (Apple code, untested hardware, preview, guards)
     so `explain` matches `analyze` and never reports a SUSPECT finding as DEFINITE."""
     if not rep.findings:
@@ -298,12 +300,12 @@ def _finalize_explain(rep, d: Dispatch, rec) -> None:
     if why:
         cap_apple(rep.findings, {d.key(): why})
     _cap_untested_builds(rep.findings, _run_builds(rec, gpu=False))
-    gate_preview(rep.findings, preview=False)
+    gate_preview(rep.findings, preview=preview)
     rep.findings = guard_tiers(rep.findings)
 
 
 def explain(rec, seq: int, *, pid: int | None = None, finding: int = 1, last: int = TRACE,
-            patch: bool = False, fingerprint: str | None = None) -> list:
+            patch: bool = False, fingerprint: str | None = None, preview: bool = False) -> list:
     """The text of `airlean explain`: finding number `finding` (1-based, among the dispatch's
     stage B findings that name a witness thread) — or the one matching `fingerprint` — and its
     witness thread's last `last` instructions; with `patch`, an advisory AIR patch for it
@@ -320,7 +322,7 @@ def explain(rec, seq: int, *, pid: int | None = None, finding: int = 1, last: in
     rep = analyze_dispatch(d, None)
     if rep.ll is None or rep.unsupported or rep.error:
         raise ToolError(f"seq {seq} ({d.kernel}) was not analysed: {rep.unsupported or rep.error}")
-    _finalize_explain(rep, d, rec)
+    _finalize_explain(rep, d, rec, preview=preview)
     fs = [f for f in rep.findings if f.thread]
     if not fs:
         if rep.findings:
@@ -392,7 +394,8 @@ def patch_lines(ll, d: Dispatch, f, place) -> list:
 
 
 def explain_data(rec, seq: int, *, pid: int | None = None, finding: int = 1,
-                 last: int = TRACE, patch: bool = False, fingerprint: str | None = None) -> dict:
+                 last: int = TRACE, patch: bool = False, fingerprint: str | None = None,
+                 preview: bool = False) -> dict:
     """Structured explanation document (docs/schema/explain-v1.json) for one stage B finding."""
     from airlean import __version__
     from airlean.analyze import anchor
@@ -408,7 +411,7 @@ def explain_data(rec, seq: int, *, pid: int | None = None, finding: int = 1,
     rep = analyze_dispatch(d, None)
     if rep.ll is None or rep.unsupported or rep.error:
         raise ToolError(f"seq {seq} ({d.kernel}) was not analysed: {rep.unsupported or rep.error}")
-    _finalize_explain(rep, d, rec)
+    _finalize_explain(rep, d, rec, preview=preview)
     fs = [f for f in rep.findings if f.thread]
     if not fs:
         if rep.findings:
@@ -595,10 +598,12 @@ def cmd_explain(a) -> int:
     if a.last < 1:
         raise UsageError("--last must be at least 1")
     seq, pid = a.seq, a.pid
+    preview = bool(getattr(a, "preview", False))
     resolved_f = None
     if a.fingerprint:
         if seq is None:
-            resolved_f, seq, pid = resolve_fingerprint_finding(rec, a.fingerprint, pid=pid, need_thread=False)
+            resolved_f, seq, pid = resolve_fingerprint_finding(rec, a.fingerprint, pid=pid,
+                                                               need_thread=False, preview=preview)
     elif seq is None:
         raise UsageError("give --seq N or --fingerprint ID")
     if resolved_f is not None and not resolved_f.thread:
@@ -620,7 +625,7 @@ def cmd_explain(a) -> int:
         return 0
     if getattr(a, "json", None):
         doc = explain_data(rec, seq, pid=pid, finding=a.finding, last=a.last, patch=a.patch,
-                           fingerprint=a.fingerprint)
+                           fingerprint=a.fingerprint, preview=preview)
         payload = json.dumps(doc, indent=1) + "\n"
         if a.json == "-":
             out = getattr(a, "json_to", sys.stdout)
@@ -632,6 +637,6 @@ def cmd_explain(a) -> int:
         return 0
     from airlean.cli import tidy
     for line in explain(rec, seq, pid=pid, finding=a.finding, last=a.last, patch=a.patch,
-                        fingerprint=a.fingerprint):
+                        fingerprint=a.fingerprint, preview=preview):
         print(tidy(line))
     return 0

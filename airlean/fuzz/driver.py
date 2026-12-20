@@ -599,3 +599,72 @@ def run_cross_framework(ops=None, *, seed: int = 0, out: str | None = None,
 
     op_list = [x.strip() for x in ops.split(",") if x.strip()] if isinstance(ops, str) else ops
     return _run_cf(ops=op_list, seed=seed, cases_per_op=cases_per_op, out=out, tag=tag)
+
+
+def run_fused_dag(lib: str = "mlx", *, seeds: int = 10, dtypes: tuple[str, ...] = ("float32", "bfloat16"),
+                  exact_int: bool = False, out: str | None = None, tag: str = "") -> tuple[str, list[dict], str]:
+    """Run random fused elementwise DAGs (`mx.compile` / `torch.compile`) decided by Lean
+    `fuzzcheck` (`kDag`) and gated through `verdictcheck` `observed` `"fused-dag"`."""
+    from pathlib import Path
+
+    from airlean.lean import observed, seal
+
+    from .fused_dag import generate_dag, run_mlx_dag, run_torch_dag
+
+    if lib not in ("mlx", "torch"):
+        raise ValueError(f"unsupported lib {lib!r}")
+    out_dir = Path(out or results("fuzz"))
+    out_dir.mkdir(parents=True, exist_ok=True)
+    runner_fn = run_mlx_dag if lib == "mlx" else run_torch_dag
+    findings: list[dict] = []
+    checked = 0
+    with seal.ensure_session():
+        for dt in dtypes:
+            for s in range(int(seeds)):
+                dag = generate_dag(s, exact_int=exact_int)
+                res = runner_fn(dag, dtype=dt)
+                checked += 1
+                if res.get("status") != "mismatch":
+                    continue
+                # Reproduce 2 more times in-process (total 3) + fresh-process verification
+                reps = 1
+                for _ in range(2):
+                    r2 = runner_fn(dag, dtype=dt)
+                    if r2.get("status") == "mismatch" and r2.get("fuzzcheck") == "confirmed":
+                        reps += 1
+                fresh_cmd = [
+                    sys.executable, "-m", "airlean.fuzz.fused_dag",
+                    "--lib", lib, "--dtype", dt, "--seed", str(s),
+                    *(["--exact-int"] if exact_int else []),
+                ]
+                cp = subprocess.run(fresh_cmd, cwd=str(REPO), env=child_env(),
+                                    capture_output=True, text=True, timeout=180)
+                fresh = "REPRODUCED" if (cp.returncode != 0 or '"mismatch"' in cp.stdout) else "NOT_REPRODUCED"
+                rec = {
+                    "id": f"{lib}-fused-dag-{dt}-{s}",
+                    "tier": "confirmed",
+                    "kind": "numeric",
+                    "lib": lib,
+                    "op": "fused_dag",
+                    "dtype": dt,
+                    "seed": s,
+                    "exact_int": exact_int,
+                    "message": res.get("detail", "fused DAG mismatch"),
+                    "fuzzcheck": res.get("fuzzcheck", "unchecked"),
+                    "eager": res.get("eager", "unchecked"),
+                    "reps": reps,
+                    "fresh": fresh,
+                }
+                observed.check(rec, "fused-dag", {
+                    "fuzzcheck": rec["fuzzcheck"],
+                    "eager": rec["eager"],
+                    "specials": bool(res.get("specials", False)),
+                    "reps": reps,
+                    "fresh": fresh,
+                })
+                findings.append(rec)
+    summary = out_dir / f"fused_dag{tag}.json"
+    summary.write_text(json.dumps({
+        "lib": lib, "checked": checked, "findings": findings,
+    }, indent=2) + "\n")
+    return str(summary), findings, RunStatus.OK

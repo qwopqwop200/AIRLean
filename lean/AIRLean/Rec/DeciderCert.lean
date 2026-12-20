@@ -873,7 +873,7 @@ Lean decision (never copying arbitrary untrusted `finding.*` fields into `AIRLEA
 private def observedSources : List String :=
   ["observed", "fuzz", "non-interference", "layout-replay", "op-cpu-check",
    "gpu-error", "worker-crash", "metamorphic", "boundary-rows", "large-stride",
-   "large-tensor", "ggml", "harness", "call-order", "random-invariant", "ggml-exact"]
+   "large-tensor", "ggml", "harness", "call-order", "random-invariant", "ggml-exact", "fused-dag"]
 
 private def validationKernel (msg : String) : String :=
   match msg.splitOn "Compute Function(" with

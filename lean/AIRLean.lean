@@ -74,6 +74,7 @@ import AIRLean.IR.Parse
 import AIRLean.IR.ParseJson
 import AIRLean.IR.Print
 import AIRLean.IR.Syntax
+import AIRLean.IR.WF
 
 -- Model
 import AIRLean.Model.Atomics

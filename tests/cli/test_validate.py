@@ -260,3 +260,18 @@ def test_validate_commit_recheck_and_cb_checked(tmp_path):
     r2 = validate(rec)
     assert any("commit_recheck" in x for x in r2.problems)
     assert any("cb-checked line: cb" in x for x in r2.problems)
+
+
+@settings(max_examples=25, deadline=None, database=None, suppress_health_check=[HealthCheck.too_slow])
+@given(
+    sidecar=st.sampled_from((".gpu.jsonl", ".blobs", ".after.jsonl")),
+    payload=st.binary(min_size=1, max_size=128),
+)
+def test_validate_binary_safe_on_sidecars(sidecar, payload):
+    """`validate()` handles arbitrary raw bytes in `.gpu.jsonl`, `.blobs`, and `.after.jsonl`
+    without unhandled exceptions (returns a valid exit code in {OK, UNTRUSTED, TOOL})."""
+    with tempfile.TemporaryDirectory() as tmp:
+        rec = write(Path(tmp) / "r.jsonl", recording())
+        Path(str(rec) + sidecar).write_bytes(payload)
+        r = validate(rec)
+        assert r.exit_code() in (OK, UNTRUSTED, TOOL)

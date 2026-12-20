@@ -9,11 +9,12 @@ import Cmd.GroupTest
 import Cmd.FloatCheck
 import Cmd.ShadowCheck
 import Cmd.SymbEnum
+import Cmd.Drtest
 
 /-! Multicall Lean executable `airlean-test`: dispatches `accesscheck` .. `symbenum` by first argument. -/
 
 private def expectedCmds : String :=
-  "accesscheck, evaltest, memcheck, recread, intcheck, boundsgen, airparse, grouptest, floatcheck, shadowcheck, symbenum"
+  "accesscheck, evaltest, memcheck, recread, intcheck, boundsgen, airparse, grouptest, floatcheck, shadowcheck, symbenum, drtest"
 
 def main (args : List String) : IO UInt32 := do
   match args with
@@ -28,5 +29,6 @@ def main (args : List String) : IO UInt32 := do
   | "floatcheck" :: rest => AIRLean.Cmd.FloatCheck.main rest
   | "shadowcheck" :: _ => AIRLean.Cmd.ShadowCheck.main
   | "symbenum" :: rest => AIRLean.Cmd.SymbEnum.main rest
+  | "drtest" :: rest => AIRLean.Cmd.Drtest.main rest
   | cmd :: _ => do IO.eprintln s!"airlean-test: unknown subcommand '{cmd}' (expected one of: {expectedCmds})"; pure 2
   | [] => do IO.eprintln s!"airlean-test: missing subcommand (expected one of: {expectedCmds})"; pure 2
