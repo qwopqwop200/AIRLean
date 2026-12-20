@@ -123,12 +123,18 @@ def test_b6_out_corpus_archives_and_real_repo_enforced(tmp_path, capsys):
 
 
 def test_ci_test_shards_cover_every_test_directory():
-    """The sharded test matrix in .github/workflows/ci.yml covers every directory under tests/
-    that contains test_*.py files, with no overlap or omission."""
+    """The test job in .github/workflows/ci.yml covers every directory under tests/ that
+    contains test_*.py files (either unsharded via full discovery or via explicit shards)."""
     import yaml
 
     doc = yaml.safe_load((REPO / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))
-    shards = doc["jobs"]["tests"]["strategy"]["matrix"]["shard"]
+    tests_job = doc["jobs"]["tests"]
+    shards = tests_job.get("strategy", {}).get("matrix", {}).get("shard")
+    if shards is None:
+        runs = "\n".join(s.get("run", "") for s in tests_job.get("steps", []))
+        assert "preflight.sh --only tests" in runs
+        assert "--paths" not in runs, "unsharded CI test job must not filter --paths"
+        return
     listed = [p for s in shards for p in s["paths"].split()]
     assert len(listed) == len(set(listed)), f"overlapping CI test shards: {listed}"
     actual = sorted({str(p.parent.relative_to(REPO)) for p in (REPO / "tests").rglob("test_*.py")})
