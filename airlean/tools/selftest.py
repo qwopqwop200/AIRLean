@@ -30,13 +30,27 @@ BUNDLED_EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 
 def run_gate(cases: list) -> tuple:
     """The gate on `cases` (all when empty), its output shown as it comes: (exit status, lines)."""
-    p = subprocess.Popen([sys.executable, str(GATE), *cases], stdout=subprocess.PIPE,
-                         stderr=subprocess.STDOUT, text=True)
-    lines = []
-    for line in p.stdout:
-        print(line, end="", flush=True)
-        lines.append(line.rstrip("\n"))
-    return p.wait(), lines
+    lines: list[str] = []
+    with subprocess.Popen(
+        [sys.executable, str(GATE), *cases],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    ) as p:
+        try:
+            assert p.stdout is not None
+            for line in p.stdout:
+                print(line, end="", flush=True)
+                lines.append(line.rstrip("\n"))
+            return p.wait(), lines
+        except BaseException:
+            p.terminate()
+            try:
+                p.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                p.kill()
+                p.wait()
+            raise
 
 
 def outcomes(lines: list) -> dict:
@@ -74,10 +88,20 @@ def _wheel_cases() -> list[tuple[str, Path, bool]]:
     return out
 
 
-def _run_wheel_case(prog: Path, expect_bug: bool) -> tuple[str, str]:
+WHEEL_CASE_TIMEOUT = 300
+
+
+def _run_wheel_case(prog: Path, expect_bug: bool, *, timeout: float = WHEEL_CASE_TIMEOUT) -> tuple[str, str]:
     """Run `airlean check` on a bundled example; return (outcome, detail)."""
-    r = subprocess.run([sys.executable, "-m", "airlean.cli", "check", "-q", "--", sys.executable, str(prog)],
-                       capture_output=True, text=True)
+    try:
+        r = subprocess.run(
+            [sys.executable, "-m", "airlean.cli", "check", "-q", "--", sys.executable, str(prog)],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
+    except subprocess.TimeoutExpired:
+        return "could not run", f"timed out after {timeout:.0f}s"
     if expect_bug:
         if r.returncode == FINDINGS and "[CONFIRMED] oob-read" in r.stdout and "[DEFINITE] oob-read" in r.stdout:
             return "pass", ""
@@ -145,9 +169,13 @@ def run_conformance(*, run_gpu: bool = True) -> int:
     """Run the WGSL/MSL conformance suite (`airlean.fuzz.conformance`) and report pass/fail."""
     try:
         from airlean.fuzz.conformance import run_conformance_suite
-    except ModuleNotFoundError:
-        from airlean.errors import UsageError
-        raise UsageError("`selftest --conformance` requires a source checkout (dev fuzzer packages are not bundled in the wheel)")
+    except ModuleNotFoundError as exc:
+        if exc.name in ("airlean.fuzz", "airlean.fuzz.conformance"):
+            from airlean.errors import UsageError
+            raise UsageError(
+                "`selftest --conformance` requires a source checkout (dev fuzzer packages are not bundled in the wheel)"
+            ) from None
+        raise
     results = run_conformance_suite(run_gpu=run_gpu)
     failed = 0
     for r in results:

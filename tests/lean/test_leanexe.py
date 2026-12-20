@@ -100,7 +100,7 @@ def test_doctor_names_who_decides(tree, monkeypatch):
     monkeypatch.setattr(leanexe, "EXES", {"x": "this", "y": "that"})
     head, y = doctor.lean()
     assert head.lines() == [
-        f"ok    Lean deciders: 1 of 2 built and current (sources sha256:{leanexe.sources_hash()[:12]}) (x)"
+        f"fail  Lean deciders: 1 of 2 built and current (sources sha256:{leanexe.sources_hash()[:12]}) (x)"
     ]
     assert y.status == doctor.FAIL and y.lines() == [
         "fail  Lean decider y: no y: runs that need it (that) stop with exit 4",

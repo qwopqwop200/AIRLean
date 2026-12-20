@@ -48,6 +48,7 @@ PREFIX = b"airlean:"
 _tracing = threading.local()
 _installed = False
 _MAX_SOURCE_BYTES = 1 << 18      # 256 KiB inline; larger sources emit hash + prefix metadata
+_MAX_MARK_STR = 1 << 19          # matches airlean.record.validate.MAX_MARK_STR
 _PREFIX_BYTES = 4096
 
 _FACTORY_ARGS = ("name", "input_names", "output_names", "source", "header", "ensure_row_contiguous")
@@ -68,20 +69,27 @@ def _write(mark, kind: str, obj: dict) -> None:
         pass
 
 
+def _serialized_fits(kind: str, obj: dict) -> bool:
+    payload = json.dumps(obj, separators=(",", ":"))
+    return len(PREFIX) + len(kind) + 1 + len(payload) <= _MAX_MARK_STR
+
+
 def made(mark, source) -> None:
     """Write the `airlean:kernel` mark of a kernel made from `source` by the caller's caller."""
     try:
         f = sys._getframe(2).f_code.co_filename
         if isinstance(source, str) and source and os.path.isfile(f):
-            if len(source) <= _MAX_SOURCE_BYTES:
-                _write(mark, "kernel", {"source": source, "file": os.path.abspath(f)})
+            abs_f = os.path.abspath(f)
+            inline = {"source": source, "file": abs_f}
+            if len(source) <= _MAX_SOURCE_BYTES and _serialized_fits("kernel", inline):
+                _write(mark, "kernel", inline)
             else:
                 _write(mark, "kernel", {
                     "source_sha256": hashlib.sha256(source.encode("utf-8", errors="replace")).hexdigest(),
                     "source_prefix": source[:_PREFIX_BYTES],
                     "source_len": len(source),
                     "truncated": True,
-                    "file": os.path.abspath(f),
+                    "file": abs_f,
                 })
     except Exception:  # noqa: BLE001
         pass
@@ -237,10 +245,14 @@ def install() -> bool:
                     "lazy": True,
                     "traced": bool(getattr(_tracing, "depth", 0)),
                 }
-                if info.get("truncated"):
+                if info.get("truncated") or not _serialized_fits("kcall", kcall):
+                    src_full = info["source"]
+                    kcall["source"] = src_full[:_PREFIX_BYTES]
                     kcall["truncated"] = True
-                    kcall["source_sha256"] = info["source_sha256"]
-                    kcall["source_len"] = info["source_len"]
+                    kcall["source_sha256"] = info.get("source_sha256") or hashlib.sha256(
+                        src_full.encode("utf-8", errors="replace")
+                    ).hexdigest()
+                    kcall["source_len"] = info.get("source_len") or len(src_full)
                 _write(mark, "kcall", kcall)
             return kernel(*args, **kwargs)
         return call

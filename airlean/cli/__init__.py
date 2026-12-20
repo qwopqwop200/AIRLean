@@ -7,9 +7,9 @@ Commands:
   kernel   FILE.metal --kernel NAME --grid ...     check one kernel with given buffers, no program
   export   REC.jsonl --seq N [--out DIR]           a standalone, redacted repro bundle of one launch
   setup                                            build the recorder, check the toolchain
-  doctor   [--probes]                              can AIRLean run here, and be trusted here?
+  doctor   [--probes] [--json [FILE]]              can AIRLean run here, and be trusted here?
   demo                                             check a bundled buggy kernel and explain the output
-  selftest [--full] [--share]                      AIRLean's verdicts here against the committed ones
+  selftest [--full] [--share] [--conformance]      AIRLean's verdicts here against the committed ones
   clean    [--recordings] [--cache] [--results]    list disposable data in out/; --yes deletes it
            [--older-than DAYS] [--yes]
   rec      info|validate|rotate|pack|unpack ...    describe, check, rotate, or pack a recording
@@ -26,8 +26,8 @@ Commands:
   nan-origin REC.jsonl | -- PYTHON SCRIPT.py ...   the first launch that made NaN/Inf [--instr]
   explain  REC.jsonl --seq N [--finding K] [--patch] a finding's witness thread, instruction by instruction
   env      [--out REC.jsonl]                       shell lines that record what the shell runs next
-  perf     REC.jsonl [--no-gpu]                    performance facts (GPU time per launch), not findings
-  diagnose REC.jsonl [--json]                      non-tier operational diagnostics (leaks, allocator pressure)
+  perf     REC.jsonl | diff OLD NEW [--no-gpu]     performance facts (GPU time per launch), not findings
+  diagnose REC.jsonl [--compare REC2] [--json]     non-tiered operational diagnostics (GPU timeouts, growth)
   prove    FILE.metal SPEC [--cert DIR] [--gpu]    prove a kernel meets a spec, or refute it (docs/analyses.md#prove-mode-airlean-prove)
   completion bash|zsh|fish                         print shell completion script for bash, zsh, or fish
 
@@ -92,12 +92,6 @@ from ..errors import (
 )
 
 
-def version() -> str:
-    """airlean.__version__, looked up on first use: the lookup is a third of the start-up time."""
-    from .. import __version__
-    return __version__
-
-
 class _Version(argparse.Action):
     """--version, with the version looked up only when it is asked for."""
 
@@ -157,6 +151,7 @@ from .formatting import (  # noqa: E402, F401
     summary_line,
     suppressed,
     tidy,
+    version,
     write_json,
     write_report,
     xcode_version,
@@ -539,6 +534,8 @@ def existing_recording(path: str) -> str:
 
 
 def cmd_record(a) -> int:
+    if Path(a.out).suffix != ".jsonl":
+        raise UsageError(f"{a.out}: recording path must end in .jsonl")
     cmd = a.code if a.code is not None else a.cmd
     if not cmd:
         raise UsageError("nothing to record: give -c CODE or -- COMMAND")
@@ -593,7 +590,7 @@ def cmd_merge(a) -> int:
     except (OSError, ValueError, json.JSONDecodeError) as e:
         raise UsageError(f"merge: {e}") from e
     if a.output is None:
-        print(json.dumps(merged, indent=2))
+        write_json("-", merged, indent=2)
     else:
         print(f"merged {len(a.inputs)} shard report(s) into {a.output}")
     return int(merged["exit_code"])
@@ -615,6 +612,7 @@ def cmd_stream(a) -> int:
         max_per_kernel=(2 if getattr(a, "quick", False) else 0)
         if getattr(a, "max_per_kernel", None) is None else a.max_per_kernel,
         threadgroups=getattr(a, "threadgroups", None),
+        budget=getattr(a, "budget", None),
     )
     res = analyze_stream(
         a.directory,
@@ -662,6 +660,8 @@ def cmd_perf(a) -> int:
         return 0
     if a.rest:
         raise UsageError(f"unexpected arguments to `airlean perf`: {' '.join(a.rest)}")
+    if a.json is not None:
+        raise UsageError("--json is only supported with `airlean perf diff`")
     perf.run(existing_recording(a.input), gpu=not a.no_gpu)
     return 0
 
@@ -946,15 +946,24 @@ def cmd_kernel(a) -> int:
                 specs.append(json.loads(s))
             except ValueError as exc:
                 raise UsageError(f"{a.batch}:{lineno}: invalid JSON ({exc})") from None
+        sem_limit = a.sem_time_limit if a.sem_time_limit is not None else (10.0 if a.quick else 30.0)
+        max_pk = (2 if a.quick else 0) if a.max_per_kernel is None else a.max_per_kernel
         res = kernel.check_batch(
             specs,
             no_gpu=a.no_gpu,
+            sem=not a.no_sem,
+            repeats=a.repeats,
             workers=a.workers,
-            sem_time_limit=a.sem_time_limit,
+            sem_time_limit=sem_limit,
+            threadgroups=a.threadgroups or "all",
+            max_per_kernel=max_pk,
+            budget=getattr(a, "budget", None),
+            preview=bool(getattr(a, "preview", False)),
+            fail_on=a.fail_on,
         )
         codes = {r["exit_code"] for r in res}
         rc = OK
-        for code in (FINDINGS, TOOL, USAGE, UNTRUSTED):
+        for code in (USAGE, FINDINGS, TOOL, UNTRUSTED):
             if code in codes:
                 rc = code
                 break
@@ -966,11 +975,8 @@ def cmd_kernel(a) -> int:
         if a.json or not a.format:
             write_json(a.json or "-", doc, stream=getattr(a, "json_to", None) if a.json == "-" else sys.stdout, indent=1)
         return rc
-    if getattr(a, "list_kernels", False):
-        sp = kernel.load_spec(a.spec) if a.spec else {}
-        fp = a.file or sp.get("file")
-        if not fp:
-            raise UsageError("give FILE.metal / FILE.metallib for --list-kernels")
+
+    def _resolve_compile_flags(fp, sp):
         proj = kernel.discover_project_flags(
             fp,
             compile_commands=getattr(a, "compile_commands", None),
@@ -993,6 +999,14 @@ def cmd_kernel(a) -> int:
         std = a.std if a.std is not None else (sp.get("std") or proj["std"])
         math_mode = a.math_mode if a.math_mode is not None else (sp.get("math_mode") or proj["math_mode"])
         fp32_math = a.fp32_math if a.fp32_math is not None else (sp.get("fp32_math") or proj["fp32_math"])
+        return includes, defines, compile_flags, std, math_mode, fp32_math
+
+    if getattr(a, "list_kernels", False):
+        sp = kernel.load_spec(a.spec) if a.spec else {}
+        fp = a.file or sp.get("file")
+        if not fp:
+            raise UsageError("give FILE.metal / FILE.metallib for --list-kernels")
+        includes, defines, compile_flags, std, math_mode, fp32_math = _resolve_compile_flags(fp, sp)
         items = kernel.list_kernels(
             fp, include_dirs=includes, defines=defines, std=std,
             math_mode=math_mode, fp32_math=fp32_math, compile_flags=compile_flags,
@@ -1025,26 +1039,8 @@ def cmd_kernel(a) -> int:
                 return t
             return kernel.dims(str(v))
 
-        proj = kernel.discover_project_flags(
-            fp,
-            compile_commands=getattr(a, "compile_commands", None),
-            xcconfigs=getattr(a, "xcconfigs", None) or (),
-        )
         buf_specs = list(sp.get("buffers") or ()) + list(a.bufs or ())
-        includes = list(proj["include_dirs"]) + list(sp.get("include") or ()) + list(a.includes or ())
-
-        defines = dict(proj["defines"])
-        spec_defs = sp.get("define") or ()
-        if isinstance(spec_defs, dict):
-            for k, v in spec_defs.items():
-                defines[str(k)] = None if v is None else str(v)
-        else:
-            for item in spec_defs:
-                k, v = kernel.parse_define(str(item))
-                defines[k] = v
-        for item in a.defines or ():
-            k, v = kernel.parse_define(item)
-            defines[k] = v
+        includes, defines, compile_flags, std, math_mode, fp32_math = _resolve_compile_flags(fp, sp)
 
         fcs = {}
         spec_fcs = sp.get("function_constants") or ()
@@ -1085,10 +1081,6 @@ def cmd_kernel(a) -> int:
             t = kernel.parse_tex(item)
             tex_by_idx[int(t["index"])] = t
 
-        compile_flags = list(proj["compile_flags"]) + list(sp.get("compile_flags") or ()) + list(a.compile_flags or ())
-        std = a.std if a.std is not None else (sp.get("std") or proj["std"])
-        math_mode = a.math_mode if a.math_mode is not None else (sp.get("math_mode") or proj["math_mode"])
-        fp32_math = a.fp32_math if a.fp32_math is not None else (sp.get("fp32_math") or proj["fp32_math"])
         dispatch_kind = a.dispatch_kind or sp.get("dispatch_kind") or "threads"
 
         d = kernel.build_dispatch(
@@ -1311,19 +1303,28 @@ def cmd_rec(a) -> int:
             raise UsageError(f"invalid PID: {a.pid}")
         if a.to and not a.recording:
             raise UsageError("--to requires --recording BASE.jsonl (the server's initial MTLREC_OUT)")
+        ctl: Path | None = None
         if a.to:
             base = Path(a.recording)
             target = Path(a.to).resolve()
             target.parent.mkdir(parents=True, exist_ok=True)
             ctl = Path(f"{base}.rotate-target")
             tmp = Path(f"{base}.rotate-target.{os.getpid()}.tmp")
-            tmp.write_text(f"{target}\n", encoding="utf-8")
-            os.replace(tmp, ctl)
+            try:
+                tmp.write_text(f"{target}\n", encoding="utf-8")
+                os.replace(tmp, ctl)
+            except BaseException:
+                tmp.unlink(missing_ok=True)
+                raise
         try:
             os.kill(a.pid, signal.SIGUSR1)
         except ProcessLookupError:
+            if ctl is not None:
+                ctl.unlink(missing_ok=True)
             raise UsageError(f"no process with PID {a.pid}") from None
         except PermissionError as exc:
+            if ctl is not None:
+                ctl.unlink(missing_ok=True)
             raise UsageError(f"cannot signal PID {a.pid}: {exc}") from None
         dest = f" -> {a.to}" if a.to else ""
         print(f"sent SIGUSR1 to PID {a.pid} to rotate recording{dest}")
@@ -1372,7 +1373,7 @@ def cmd_osv_export(a) -> int:
         print(what)
     else:
         bundle = {"schema_version": osv.OSV_SCHEMA_VERSION, "vulnerabilities": recs}
-        print(json.dumps(bundle, indent=2))
+        write_json("-", bundle, indent=2)
     return OK
 
 
@@ -1451,7 +1452,12 @@ def main(argv=None) -> int:
                 with contextlib.redirect_stdout(sys.stderr):
                     return a.fn(a)
             except ModuleNotFoundError as e:
-                if getattr(a, "sub", None) == "dev":
+                mod = e.name or ""
+                is_dev_pkg = any(
+                    mod == pkg or mod.startswith(pkg + ".")
+                    for pkg in ("airlean.dev", "airlean.fuzz", "airlean.hunt")
+                )
+                if getattr(a, "sub", None) == "dev" and is_dev_pkg:
                     raise UsageError(
                         f"`airlean dev {getattr(a, 'dev_cmd', '')}` requires a source checkout "
                         f"(dev packages are not bundled in the wheel: {e})"

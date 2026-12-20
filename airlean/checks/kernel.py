@@ -33,7 +33,7 @@ import threading
 from pathlib import Path
 
 from airlean.dispatch import BufferBinding, Dispatch
-from airlean.errors import ToolError, UsageError
+from airlean.errors import FAIL_ON, ToolError, UsageError
 from airlean.lean.exe import Mismatch
 
 # numpy dtype of each --buf dtype; bfloat16 is kept as the top half of a float32
@@ -820,8 +820,15 @@ def check_batch(
     specs: list[dict | str | Path],
     *,
     no_gpu: bool = True,
+    sem: bool = True,
+    repeats: int = 3,
     workers: int = 4,
     sem_time_limit: float = 30.0,
+    threadgroups: str | None = "all",
+    max_per_kernel: int = 0,
+    budget: float | None = None,
+    preview: bool = False,
+    fail_on: frozenset[str] | tuple[str, ...] | None = None,
 ) -> list[dict]:
     """Batch-check multiple kernel launch specs in-process for generate-and-check loops.
 
@@ -834,7 +841,6 @@ def check_batch(
       `{"index", "kernel", "exit_code", "ok", "compile_error", "findings", "not_analysed"}`.
     """
     from airlean.analyze import Options, run_pipeline
-    from airlean.dispatch import CONFIRMED, DEFINITE
     from airlean.report.output import finding_fingerprint
 
     results: list[dict] = []
@@ -922,11 +928,16 @@ def check_batch(
                     None,
                     Options(
                         gpu=not no_gpu,
+                        sem=sem,
+                        repeats=repeats,
                         hazard=False,
                         diffexec=False,
                         workers=workers,
                         sem_time_limit=sem_time_limit,
-                        threadgroups="all",
+                        threadgroups=threadgroups,
+                        max_per_kernel=max_per_kernel,
+                        budget=budget,
+                        preview=preview,
                     ),
                 )
                 fs = [
@@ -946,7 +957,8 @@ def check_batch(
                     }
                     for f in ana.findings
                 ]
-                has_bug = any(f["tier"] in (CONFIRMED, DEFINITE) for f in fs)
+                fail_tiers = fail_on if fail_on is not None else FAIL_ON
+                has_bug = any(f["tier"] in fail_tiers for f in fs)
                 if has_bug:
                     ec = 1
                 elif ana.status.tool_failures:

@@ -27,6 +27,7 @@ from __future__ import annotations
 import base64
 import json
 import plistlib
+import re
 import shutil
 import subprocess
 import sys
@@ -87,10 +88,21 @@ def launch(ds: list, seq: int, pid: int | None) -> Dispatch:
     return hits[0]
 
 
+def _safe_name(kernel: str, limit: int = 60) -> str:
+    return re.sub(r"[^\w.-]", "_", str(kernel))[:limit] or "kernel"
+
+
+def _has_atomics(ll) -> bool:
+    if ll is None:
+        return True
+    from airlean.lean import verdict
+    return verdict.decide("the atomics of the kernel's AIR", {"op": "atomics", "ll": str(ll)})["atomics"] is not False
+
+
 def exact_inputs(ds: list, full, d: Dispatch, rec) -> Dispatch:
     """`d` with every input exact: its snapshots, or the bytes stage A's chained replay gives
     them (GPU); ToolError when some input stays unknown. ds: the recording's dispatches without
-    snapshots, full(x): x with them (recording.read_without_snapshots)."""
+    snapshots, full(x): x with them (airlean.record.reader.read_without_snapshots)."""
     from airlean.analyze import _inputs_exact, chain_sources, recording_events
     if _inputs_exact(d):
         return d
@@ -177,7 +189,9 @@ def allocations(d: Dispatch) -> tuple:
                 n = min(len(b.data_before), b.offset)
                 data[:n] = b.data_before[:n]
         for b in bs:
-            data[b.offset:b.offset + b.length] = b.data[:b.length]
+            if b.data:
+                n = min(len(b.data), b.length)
+                data[b.offset:b.offset + n] = b.data[:n]
             bindings.append({"index": b.index, "buffer": name, "offset": b.offset, "length": b.length,
                              **({"extent": list(b.extent), "extent_src": b.extent_src} if b.extent else {})})
         allocs[name] = bytes(data)
@@ -424,7 +438,7 @@ def export(rec, seq: int, out=None, *, pid: int | None = None, air=None, minimis
     d = full(launch(ds, seq, pid))
     if out is None:
         from airlean.paths import results
-        out = results("bundles", f"{d.kernel[:60]}-{d.seq}")
+        out = results("bundles", f"{_safe_name(d.kernel, 60)}-{d.seq}")
     out = Path(out).absolute()
     if out.exists() and any(out.iterdir()):
         raise UsageError(f"{out} exists and is not empty")
@@ -440,7 +454,7 @@ def export(rec, seq: int, out=None, *, pid: int | None = None, air=None, minimis
     d = exact_inputs(ds, full, d, rec)
     del ds
     allocs, bindings, resources, pointer_fixups = allocations_full(d)
-    atomics = ll is None or "@air.atomic." in Path(ll).read_text()
+    atomics = _has_atomics(ll)
     b = Bundle(d=d, code=code, code_file=code_file, ll=ll, allocs=allocs, bindings=bindings,
                resources=resources, pointer_fixups=pointer_fixups,
                grid=tuple(d.grid), checks=["validation", "neighbour"] + ([] if atomics else ["repeat"]),
@@ -472,20 +486,39 @@ def export_pair(
 
     if relation not in ("concurrent-encoder", "same-encoder", "cross-cb"):
         raise UsageError(f"unknown inter-dispatch relation {relation!r}")
+    if air_a is not None and not Path(air_a).is_file():
+        raise UsageError(f"no AIR file at {air_a}")
+    if air_b is not None and not Path(air_b).is_file():
+        raise UsageError(f"no AIR file at {air_b}")
     ds, full = read_without_snapshots(rec)
-    da = exact_inputs(ds, full, full(launch(ds, seq_a, pid)), rec)
-    db = exact_inputs(ds, full, full(launch(ds, seq_b, pid)), rec)
-    del ds
+    da = full(launch(ds, seq_a, pid))
+    db = full(launch(ds, seq_b, pid))
 
     if out is None:
         from airlean.paths import results
-        out = results("bundles", f"{da.kernel[:30]}-{da.seq}-{db.kernel[:30]}-{db.seq}")
+        out = results("bundles", f"{_safe_name(da.kernel, 30)}-{da.seq}-{_safe_name(db.kernel, 30)}-{db.seq}")
     out = Path(out).absolute()
     if out.exists() and any(out.iterdir()):
         raise UsageError(f"{out} exists and is not empty")
 
-    code_a, file_a, _ = code_of(da, air_a)
-    code_b, file_b, _ = code_of(db, air_b)
+    for seq_i, di in ((seq_a, da), (seq_b, db)):
+        if di.dispatch_kind not in ("threads", "threadgroups", "indirect", "non-uniform"):
+            raise ToolError(f"launch {seq_i} has unsupported dispatch_kind {di.dispatch_kind!r}")
+        if any(int(x) <= 0 for x in di.grid) or any(int(x) <= 0 for x in di.threads_per_threadgroup):
+            raise ToolError(
+                f"launch {seq_i} has empty grid {list(di.grid)} or threadgroup {list(di.threads_per_threadgroup)}"
+            )
+    code_a, file_a, ll_a = code_of(da, air_a)
+    code_b, file_b, ll_b = code_of(db, air_b)
+    for seq_i, di in ((seq_a, da), (seq_b, db)):
+        if unknown := unknown_prefix(di):
+            raise ToolError(
+                f"the bytes before the offset of buffer(s) {unknown} of launch {seq_i} are not "
+                f"known (no valid snapshot): a bundle would replay other bytes there"
+            )
+    da = exact_inputs(ds, full, da, rec)
+    db = exact_inputs(ds, full, db, rec)
+    del ds
     if code_a.get("file"):
         ext_a = Path(code_a["file"]).suffix
         code_a = {**code_a, "file": f"kernel_a{ext_a}"}
@@ -494,41 +527,49 @@ def export_pair(
         code_b = {**code_b, "file": f"kernel_b{ext_b}"}
 
     # Merge buffers across launch A and launch B by buffer_id so shared MTLBuffers stay shared.
-    shared_allocs: dict[str, bytes] = {}
+    shared_allocs: dict[str, bytearray] = {}
     id_to_name: dict[str, str] = {}
     next_id = 0
 
-    def _spec_for(d: Dispatch, code: dict, tag: str) -> dict:
+    def _merge_buf(key: str, buf_obj) -> str:
         nonlocal next_id
+        need = max(buf_obj.offset + buf_obj.length, buf_obj.alloc_length or 0)
+        if key not in id_to_name:
+            name = f"b{next_id}"
+            next_id += 1
+            id_to_name[key] = name
+            buf = bytearray(need)
+            if buf_obj.data_before:
+                n = min(len(buf_obj.data_before), buf_obj.offset)
+                buf[:n] = buf_obj.data_before[:n]
+            if buf_obj.data:
+                n = min(len(buf_obj.data), buf_obj.length)
+                buf[buf_obj.offset:buf_obj.offset + n] = buf_obj.data[:n]
+            shared_allocs[name] = buf
+            return name
+        name = id_to_name[key]
+        buf = shared_allocs[name]
+        if need > len(buf):
+            buf.extend(b"\0" * (need - len(buf)))
+        return name
+
+    def _spec_for(d: Dispatch, code: dict, tag: str) -> dict:
         bindings = []
         for b in sorted(d.buffers, key=lambda x: x.index):
             key = b.buffer_id or f"{tag}#{b.index}"
-            if key not in id_to_name:
-                name = f"b{next_id}"
-                next_id += 1
-                id_to_name[key] = name
-                size = max(b.offset + b.length, b.alloc_length or 0)
-                buf = bytearray(size)
-                if b.data_before:
-                    n = min(len(b.data_before), b.offset)
-                    buf[:n] = b.data_before[:n]
-                if b.data:
-                    buf[b.offset:b.offset + min(len(b.data), b.length)] = b.data[:b.length]
-                shared_allocs[name] = bytes(buf)
-            bindings.append({"index": b.index, "buffer": id_to_name[key], "offset": b.offset, "length": b.length})
+            name = _merge_buf(key, b)
+            bindings.append({
+                "index": b.index,
+                "buffer": name,
+                "offset": b.offset,
+                "length": b.length,
+                **({"extent": list(b.extent), "extent_src": b.extent_src} if b.extent else {}),
+            })
         resources = []
         for r in (d.resources or []):
             key = r.buffer_id or f"{tag}#res{next_id}"
-            if key not in id_to_name:
-                name = f"b{next_id}"
-                next_id += 1
-                id_to_name[key] = name
-                size = max(r.offset + r.length, r.alloc_length or 0)
-                buf = bytearray(size)
-                if r.data:
-                    buf[r.offset:r.offset + min(len(r.data), r.length)] = r.data[:r.length]
-                shared_allocs[name] = bytes(buf)
-            resources.append({"buffer": id_to_name[key], "usage": "rw"})
+            name = _merge_buf(key, r)
+            resources.append({"buffer": name, "usage": "rw"})
         fixups = []
         for fx in (d.pointer_fixups or []):
             tgt = str(fx["target"])
@@ -572,6 +613,7 @@ def export_pair(
     spec_a = _spec_for(da, code_a, "a")
     spec_b = _spec_for(db, code_b, "b")
     env = environment(da, rec, apple_origin(da) is not None or apple_origin(db) is not None)
+    atomics = _has_atomics(ll_a) or _has_atomics(ll_b)
 
     try:
         out.mkdir(parents=True, exist_ok=True)
@@ -583,7 +625,8 @@ def export_pair(
                 shutil.copyfile(cf, out / code["file"])
         (out / "buffers").mkdir(exist_ok=True)
         buf_entries = []
-        for name, data in shared_allocs.items():
+        for name, raw_buf in shared_allocs.items():
+            data = bytes(raw_buf)
             if data.strip(b"\0"):
                 (out / "buffers" / f"{name}.bin").write_bytes(data)
                 buf_entries.append({"name": name, "size": len(data), "file": f"buffers/{name}.bin"})
@@ -596,7 +639,7 @@ def export_pair(
             "relation": relation,
             "pair": [spec_a, spec_b],
             "buffers": buf_entries,
-            "checks": ["validation", "repeat", "neighbour"],
+            "checks": ["validation", "neighbour"] + ([] if atomics else ["repeat"]),
             "expect": [],
             "interpreter": [],
             "environment": env,
@@ -607,7 +650,13 @@ def export_pair(
                            capture_output=True, text=True, timeout=RUN_TIMEOUT)
         if r.returncode != 0:
             raise ToolError(f"run.py of the pair bundle cannot run: {(r.stdout + r.stderr).strip()[-1500:]}")
-        seen = json.loads(r.stdout.strip().splitlines()[-1])
+        out_lines = r.stdout.strip().splitlines()
+        if not out_lines:
+            raise ToolError(f"run.py of the pair bundle produced no output: {r.stderr.strip()[-1000:]}")
+        try:
+            seen = json.loads(out_lines[-1])
+        except ValueError as exc:
+            raise ToolError(f"run.py of the pair bundle emitted invalid JSON: {exc}") from exc
         keys = sorted({(s["check"], s["kind"], s["where"]) for s in seen})
         launch_json["expect"] = [list(k) for k in keys]
         (out / "launch.json").write_text(json.dumps(launch_json, indent=1) + "\n", encoding="utf-8")
@@ -706,7 +755,8 @@ def readme(b: Bundle, seen: list, found: list) -> str:
         lines.append(f"- `{b.code['file']}`: the kernel's code")
     for name, data in b.allocs.items():
         idx = ", ".join(str(x["index"]) for x in b.bindings if x["buffer"] == name)
-        lines.append(f"- buffer {name} (bound at {idx}, {len(data)} bytes): " +
+        where_desc = f"bound at {idx}" if idx else "resource (useResource)"
+        lines.append(f"- buffer {name} ({where_desc}, {len(data)} bytes): " +
                      ("left out; run.py fills it with zeros" if name in b.redacted
                       else f"`buffers/{name}.bin`"))
     lines += ["", "Recorded on: " + ("; ".join(", ".join(f"{k} {v}" for k, v in e.items() if v)

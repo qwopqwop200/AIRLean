@@ -20,7 +20,7 @@ from airlean.report.output import _fp, _suppressed, _where, groups
 _SRC_LINE = re.compile(r"^(?P<path>[^:\n]+):(?P<line>\d+)$")
 
 #: One-line remediation hints per `not_analysed` category (lean/AIRLean/Coverage/Rules.lean;
-#: docs/usage.md#troubleshooting). Shared by `airlean/cli/` and `htmlreport.py`.
+#: docs/usage.md#troubleshooting). Shared by `airlean/cli/` and `airlean/report/html.py`.
 COVERAGE_HINTS: dict[str, str] = {
     APPLE_CODE: "check --live-validation checks it in a second run, --apple-air evaluates it (findings stay SUSPECT)",
     TENSOR_OPS: "outside the evaluator's preview models; GPU validation does not check tensor ops; airlean dev fuzz covers them",
@@ -106,12 +106,18 @@ def _fmt_sampled(xs: Any) -> str:
     return f"{len(xs)} ({', '.join(ex)}{more})" if ex else str(len(xs))
 
 
+def _md_cell(val: Any) -> str:
+    """Escape text for a single-line Markdown table cell."""
+    return str(val).replace("\r", " ").replace("\n", " ").replace("|", "\\|")
+
+
 def _anchor_ids(gs: list[list[dict[str, Any]]]) -> list[str]:
     """Stable unique DOM/Markdown anchor ids (`finding-<fp>`) for each finding group."""
     seen: dict[str, int] = {}
     ids: list[str] = []
     for g in gs:
-        base = f"finding-{_fp(g[0])}"
+        raw_fp = re.sub(r"[^A-Za-z0-9_-]", "-", str(_fp(g[0]))) or "x"
+        base = f"finding-{raw_fp}"
         n = seen.get(base, 0) + 1
         seen[base] = n
         ids.append(base if n == 1 else f"{base}-{n}")
@@ -213,8 +219,8 @@ def markdown_report(
             tier = f["tier"].upper() + (" (suppressed)" if _suppressed(f) else "")
             where = _where(f)
             fp = _fp(f)
-            link = f"[`{f['kind']}` in `{f['kernel']}`](#{anchor})"
-            lines.append(f"| {tier} | {link} | {where} | `{fp}` | {len(g)} |")
+            link = f"[`{_md_cell(f['kind'])}` in `{_md_cell(f['kernel'])}`](#{anchor})"
+            lines.append(f"| {_md_cell(tier)} | {link} | {_md_cell(where)} | `{_md_cell(fp)}` | {len(g)} |")
 
     lines += ["", "## Findings", ""]
     if not gs:
@@ -227,7 +233,7 @@ def markdown_report(
         where = _where(f)
         fp = _fp(f)
         cwe = f.get("cwe")
-        lines.append(f'<a id="{anchor}"></a>')
+        lines.append(f'<a id="{_e(anchor)}"></a>')
         lines.append(f"### [{badge}] `{f['kind']}` in `{f['kernel']}`")
         lines.append("")
         meta = [f"fingerprint `{fp}`"]
@@ -287,12 +293,12 @@ def markdown_report(
         "|---|---|---|",
     ]
     for label, val, hint in _coverage_rows(c):
-        lines.append(f"| {label} | {val} | {hint} |")
+        lines.append(f"| {_md_cell(label)} | {_md_cell(val)} | {_md_cell(hint)} |")
     na_rows = _not_analysed_rows(c)
     if na_rows:
         lines += ["", "### Not analysed", "", "| Reason | Launches | What to do |", "|---|---:|---|"]
         for reason, count, hint in na_rows:
-            lines.append(f"| `{reason}` | {count} | {hint} |")
+            lines.append(f"| `{_md_cell(reason)}` | {count} | {_md_cell(hint)} |")
     if c.get("recording"):
         lines += ["", "### Recording gaps", ""]
         for gap in c["recording"]:
@@ -337,7 +343,7 @@ def markdown_report(
                     for n in times[:20]:
                         q = n.get("quantity") or {}
                         lines.append(
-                            f"| `{n.get('kernel', '')}` | {int(q.get('launches', 0))} | "
+                            f"| `{_md_cell(n.get('kernel', ''))}` | {int(q.get('launches', 0))} | "
                             f"{float(q.get('median_s', 0.0)) * 1e6:.1f} | "
                             f"{float(q.get('total_s', 0.0)) * 1e3:.3f} |"
                         )
@@ -483,7 +489,7 @@ def _timeline_tier_rank(tier: str) -> int:
 
 
 def render_timeline_svg(doc: dict[str, Any], *, width: int = 920) -> str:
-    """Render an offline inline SVG dispatch timeline from an `airlean-findings` document (`V63e`).
+    """Render an offline inline SVG dispatch timeline from an `airlean-findings` document.
 
     Plots dispatches/findings ordered by sequence number along the horizontal axis with tier-coded
     bars, clickable anchor links to finding cards, and hazard arcs for inter-dispatch pairs
@@ -541,7 +547,8 @@ def render_timeline_svg(doc: dict[str, Any], *, width: int = 920) -> str:
             except (TypeError, ValueError):
                 pass
         else:
-            seqs.append((len(entries), kernel))
+            synth = max(seq_to_idx, default=-1) + 1
+            seqs.append((synth, kernel))
 
         for seq_i, kname in seqs:
             if seq_i in seq_to_idx:

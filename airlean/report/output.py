@@ -335,6 +335,21 @@ def _sarif_coverage_summary(cov: dict) -> str:
     parts = [f"Coverage: every threadgroup analysed with exact inputs in {full} of {launches} launches"]
     if cov.get("gpu_validation"):
         parts.append(f"GPU validation: {cov['gpu_validation']}")
+    not_analysed = cov.get("not_analysed") or {}
+    if isinstance(not_analysed, dict) and not_analysed:
+        na_s = ", ".join(f"{k}: {v}" for k, v in sorted(not_analysed.items()))
+        parts.append(f"not analysed ({na_s})")
+    rec_gaps = cov.get("recording") or []
+    if isinstance(rec_gaps, list) and rec_gaps:
+        parts.append(f"recording gaps: {len(rec_gaps)}")
+    for key, label in (
+        ("generated_inputs", "generated inputs"),
+        ("represented", "represented by dedup"),
+        ("replay_failed", "replay failed"),
+    ):
+        val = cov.get(key)
+        if isinstance(val, int) and val > 0:
+            parts.append(f"{label}: {val}")
     gaps = cov.get("gaps") or {}
     if isinstance(gaps, dict) and gaps:
         gap_s = ", ".join(f"{k}: {v}" for k, v in sorted(gaps.items()))

@@ -58,7 +58,7 @@ class PerfNote:
 
 
 def path_of(rec) -> Path:
-    """`<rec>.perf.jsonl`, named like the recording's side files (recording.SIDE_FILES)."""
+    """`<rec>.perf.jsonl`, named like the recording's side files (airlean.record.reader.SIDE_FILES)."""
     return Path(f"{rec}.perf.jsonl")
 
 
@@ -307,10 +307,11 @@ def section(notes: list, skipped: list) -> list:
                   and n.quantity["unshared_segments_64B"] > n.quantity["minimum_segments_64B"]),
                  key=lambda n: n.quantity["minimum_segments_64B"] - n.quantity["unshared_segments_64B"])
     for n in dev[:10]:
-        q, x, k = n.quantity, n.extra, n.quantity["simd_accesses"]
+        q, x = n.quantity, n.extra
+        k = max(1, int(q.get("simd_accesses") or 0))
         out.append(f"  {_where(n)}, device {x['access']}: {q['segments_64B'] / k:.1f} segments of 64 "
                    f"bytes per SIMD access ({q['unshared_segments_64B'] / k:.1f} that no other access of "
-                   f"its SIMD group touches), minimum {q['minimum_segments_64B'] / k:.1f} ({k} SIMD "
+                   f"its SIMD group touches), minimum {q['minimum_segments_64B'] / k:.1f} ({q.get('simd_accesses', 0)} SIMD "
                    f"accesses; {n.coverage})")
     for n in [n for n in acc if n.extra["space"] == "threadgroup" and n.quantity["same_word_mod_32"]][:10]:
         q, x = n.quantity, n.extra
@@ -356,7 +357,7 @@ def _job(d: Dispatch, blob_dir: Path | None = None, subdir: str | None = None) -
 
 def timing(ds: list, full, log=print) -> tuple:
     """Timing: (perf-time notes, largest total first; why some signatures were not timed). ds: the
-    recording's launches without snapshots, full(d): d with them (recording.read_without_snapshots)."""
+    recording's launches without snapshots, full(d): d with them (airlean.record.reader.read_without_snapshots)."""
     from airlean.analyze import _inputs_exact
     from airlean.engine.pipeline import launch_signature
     groups: dict = {}
@@ -422,7 +423,7 @@ def gputrace(rec, seq: int, out=None, *, pid: int | None = None, log=print) -> P
     from airlean.errors import UsageError
     from airlean.gpu.runner import run_worker, worker_env
     from airlean.record.reader import read_without_snapshots
-    from airlean.report.export import exact_inputs, launch
+    from airlean.report.export import _safe_name, exact_inputs, launch
     ds, full = read_without_snapshots(rec)
     d = full(launch(ds, seq, pid))
     if "(unsupported)" in (d.origin or ""):
@@ -431,7 +432,7 @@ def gputrace(rec, seq: int, out=None, *, pid: int | None = None, log=print) -> P
     del ds
     if out is None:
         from airlean.paths import results
-        out = results("gputrace", f"{d.kernel[:60]}-{d.seq}.gputrace")
+        out = results("gputrace", f"{_safe_name(d.kernel, 60)}-{d.seq}.gputrace")
     out = Path(out).absolute()
     if out.suffix != ".gputrace":
         raise UsageError(f"{out}: the name of a GPU trace ends in .gputrace")

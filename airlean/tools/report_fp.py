@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import re
 import tarfile
+import tempfile
 import zipfile
 from pathlib import Path
 
@@ -42,17 +43,19 @@ def environment_summary() -> str:
 
 def suppression_snippet(launch: dict, fingerprint: str | None = None) -> str:
     """Draft `.airlean-suppress.toml` snippet for temporarily suppressing this finding."""
-    kernel = launch.get("kernel", "unknown")
+    kernel = str(launch.get("kernel", "unknown"))
     expect = launch.get("expect") or []
-    kind = expect[0][1] if expect and len(expect[0]) >= 2 else ""
+    kind = str(expect[0][1]) if expect and len(expect[0]) >= 2 else ""
     lines = ["# Temporary suppression snippet (add to .airlean-suppress.toml until fixed):", "[[suppress]]"]
     if fingerprint:
-        lines.append(f'fingerprint = "{fingerprint}"')
+        lines.append(f"fingerprint = {json.dumps(fingerprint)}")
     elif kind:
-        lines.append(f'kind = "{kind}"')
-        lines.append(f'kernel = "{kernel}"')
+        lines.append(f"kind = {json.dumps(kind)}")
+        lines.append(f"kernel = {json.dumps('^' + re.escape(kernel) + '$')}")
     else:
-        lines.append(f'kernel = "{kernel}"')
+        lines.append('# Add `fingerprint = "..."` or `kind = "..."` (kernel alone is not a valid rule)')
+        lines.append('kind = "TODO"')
+        lines.append(f"kernel = {json.dumps('^' + re.escape(kernel) + '$')}")
     lines.append('reason = "TODO: false positive reported upstream"')
     return "\n".join(lines) + "\n"
 
@@ -113,28 +116,39 @@ def issue_markdown(launch: dict, env_block: str, bundle_rel: str,
 
 def pack_archive(src_dir: Path, archive_path: Path) -> Path:
     """Pack `src_dir` into a single reproducible `.tar.gz` or `.zip` archive with relative paths."""
+    import os
     archive_path.parent.mkdir(parents=True, exist_ok=True)
     root_name = src_dir.name
-    files = sorted(p for p in src_dir.rglob("*") if p.is_file())
-    if archive_path.suffix == ".zip":
-        with zipfile.ZipFile(archive_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-            for p in files:
-                rel = f"{root_name}/{p.relative_to(src_dir).as_posix()}"
-                zi = zipfile.ZipInfo(rel, date_time=(2026, 1, 1, 0, 0, 0))
-                zi.compress_type = zipfile.ZIP_DEFLATED
-                zf.writestr(zi, p.read_bytes())
-    else:
-        with tarfile.open(archive_path, "w:gz", compresslevel=6) as tf:
-            for p in files:
-                rel = f"{root_name}/{p.relative_to(src_dir).as_posix()}"
-                info = tf.gettarinfo(str(p), arcname=rel)
-                info.uid = 0
-                info.gid = 0
-                info.uname = ""
-                info.gname = ""
-                info.mtime = 0
-                with p.open("rb") as fh:
-                    tf.addfile(info, fh)
+    files = sorted(p for p in src_dir.rglob("*") if p.is_file() and not p.is_symlink())
+    tmp_fd, tmp_name = tempfile.mkstemp(
+        dir=str(archive_path.parent), prefix=f".{archive_path.name}.", suffix=".tmp"
+    )
+    os.close(tmp_fd)
+    tmp_path = Path(tmp_name)
+    try:
+        if archive_path.suffix.lower() == ".zip":
+            with zipfile.ZipFile(tmp_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                for p in files:
+                    rel = f"{root_name}/{p.relative_to(src_dir).as_posix()}"
+                    zi = zipfile.ZipInfo(rel, date_time=(2026, 1, 1, 0, 0, 0))
+                    zi.compress_type = zipfile.ZIP_DEFLATED
+                    zf.writestr(zi, p.read_bytes())
+        else:
+            with tarfile.open(tmp_path, "w:gz", compresslevel=6) as tf:
+                for p in files:
+                    rel = f"{root_name}/{p.relative_to(src_dir).as_posix()}"
+                    info = tf.gettarinfo(str(p), arcname=rel)
+                    info.uid = 0
+                    info.gid = 0
+                    info.uname = ""
+                    info.gname = ""
+                    info.mtime = 0
+                    with p.open("rb") as fh:
+                        tf.addfile(info, fh)
+        os.replace(tmp_path, archive_path)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
     return archive_path
 
 
@@ -153,39 +167,50 @@ def run(rec, seq: int | None, *, fingerprint: str | None = None, pid: int | None
     """Write `<out>/bundle`, `<out>/environment.txt`, `<out>/suppress.toml`, and `<out>/ISSUE.md`;
     with `archive`, also pack them into a single attachable `.tar.gz` or `.zip` file. Return
     `<out>` (or the archive path when `archive` is given)."""
-    from airlean.report.explain import resolve_fingerprint
+    import shutil
+
+    from airlean.report.explain import resolve_fingerprint_finding
     from airlean.report.export import export
+    from airlean.report.output import finding_fingerprint
 
     from ..cli.formatting import shown_path
+    full_fp = fingerprint
     if fingerprint:
         if seq is not None:
             raise UsageError("give either --seq or --fingerprint, not both")
-        seq, pid = resolve_fingerprint(rec, fingerprint, pid=pid, allow_gpu=True)
+        hit, seq, pid = resolve_fingerprint_finding(rec, fingerprint, pid=pid, allow_gpu=True)
+        full_fp = finding_fingerprint(hit)
     elif seq is None:
         raise UsageError("give --seq N or --fingerprint ID")
 
     dest = Path(out) if out else _default_out(rec, seq, pid)
     if dest.exists() and any(dest.iterdir()):
         raise UsageError(f"{dest} exists and is not empty")
+    existed = dest.exists()
     bundle_dir = dest / "bundle"
     dest.mkdir(parents=True, exist_ok=True)
-    export(rec, seq, str(bundle_dir), pid=pid, air=air, minimise=minimise)
-    launch_path = bundle_dir / "launch.json"
-    launch_doc = json.loads(launch_path.read_text()) if launch_path.is_file() else {}
-    env_block = environment_summary()
-    sup_text = suppression_snippet(launch_doc, fingerprint=fingerprint)
-    (dest / "environment.txt").write_text(env_block + "\n")
-    (dest / "suppress.toml").write_text(sup_text)
-    (dest / "ISSUE.md").write_text(issue_markdown(launch_doc, env_block, "bundle/", sup_text))
-    print(f"false-positive report bundle: {shown_path(dest)}")
-    if archive:
-        arch_path = Path(f"{dest}.tar.gz") if archive is True else Path(archive)
-        pack_archive(dest, arch_path)
-        print(f"  archive: {shown_path(arch_path)}")
-        print(f"  1. Review {shown_path(dest / 'bundle/buffers')} to confirm no private data remains")
-        print(f"  2. Fill in 'Why it is not a bug' in {shown_path(dest / 'ISSUE.md')}")
-        print(f"  3. Open {REPO_URL}/issues/new?template=false_positive.yml and attach {shown_path(arch_path)}")
-        return arch_path
+    try:
+        export(rec, seq, str(bundle_dir), pid=pid, air=air, minimise=minimise)
+        launch_path = bundle_dir / "launch.json"
+        launch_doc = json.loads(launch_path.read_text()) if launch_path.is_file() else {}
+        env_block = environment_summary()
+        sup_text = suppression_snippet(launch_doc, fingerprint=full_fp)
+        (dest / "environment.txt").write_text(env_block + "\n")
+        (dest / "suppress.toml").write_text(sup_text)
+        (dest / "ISSUE.md").write_text(issue_markdown(launch_doc, env_block, "bundle/", sup_text))
+        print(f"false-positive report bundle: {shown_path(dest)}")
+        if archive:
+            arch_path = Path(f"{dest}.tar.gz") if archive is True else Path(archive)
+            pack_archive(dest, arch_path)
+            print(f"  archive: {shown_path(arch_path)}")
+            print(f"  1. Review {shown_path(dest / 'bundle/buffers')} to confirm no private data remains")
+            print(f"  2. Fill in 'Why it is not a bug' in {shown_path(dest / 'ISSUE.md')}")
+            print(f"  3. Open {REPO_URL}/issues/new?template=false_positive.yml and attach {shown_path(arch_path)}")
+            return arch_path
+    except BaseException:
+        if not existed:
+            shutil.rmtree(dest, ignore_errors=True)
+        raise
     print(f"  1. Review {shown_path(dest / 'bundle/buffers')} to confirm no private data remains")
     print(f"  2. Fill in 'Why it is not a bug' in {shown_path(dest / 'ISSUE.md')}")
     print(f"  3. Open {REPO_URL}/issues/new?template=false_positive.yml and attach the bundle")

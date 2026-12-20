@@ -43,7 +43,7 @@ def _ssa_def_uses(instr: str) -> tuple[str | None, list[str]]:
 def causal_slice(steps: list[dict], fault_instruction: str, *,
                  fault_line: int | None = None) -> list[dict]:
     """Compute a minimal backward data/sync causal slice from `steps` leading to
-    `fault_instruction` (`V62b`).
+    `fault_instruction`.
 
     Walks `steps` in reverse execution order from the SSA registers referenced by
     `fault_instruction`, keeping instructions that define a needed register (`role="def"`),
@@ -380,6 +380,22 @@ def _finalize_explain(rep, d: Dispatch, rec, *, preview: bool = False) -> None:
     rep.findings = guard_tiers(rep.findings)
 
 
+def _select_finding(items: list, *, seq: int, finding: int, fingerprint: str | None,
+                    label: str, finding_fingerprint) -> object:
+    if fingerprint:
+        want = fingerprint.strip().lower()
+        hits = [x for x in items if finding_fingerprint(x).startswith(want)]
+        if not hits:
+            raise UsageError(f"--fingerprint {fingerprint}: no matching {label} in seq {seq}")
+        if len({finding_fingerprint(x) for x in hits}) > 1:
+            fps = ", ".join(sorted({finding_fingerprint(x) for x in hits}))
+            raise UsageError(f"--fingerprint {fingerprint} matches multiple findings in seq {seq}: {fps}")
+        return hits[0]
+    if not 1 <= finding <= len(items):
+        raise UsageError(f"--finding {finding}: seq {seq} has {len(items)} {label}s")
+    return items[finding - 1]
+
+
 def explain(rec, seq: int, *, pid: int | None = None, finding: int = 1, last: int = TRACE,
             patch: bool = False, fingerprint: str | None = None, preview: bool = False,
             causal_slice: bool = False) -> list:
@@ -403,24 +419,19 @@ def explain(rec, seq: int, *, pid: int | None = None, finding: int = 1, last: in
     fs = [f for f in rep.findings if f.thread]
     if not fs:
         if rep.findings:
-            non_th = rep.findings[finding - 1] if 1 <= finding <= len(rep.findings) else rep.findings[0]
+            anchor(rep.findings, lambda _: rep.ll)
+            non_th = _select_finding(
+                rep.findings, seq=seq, finding=finding, fingerprint=fingerprint,
+                label="stage B finding", finding_fingerprint=finding_fingerprint,
+            )
             lines_nt, _ = explain_non_thread(non_th, rec=rec, ll=Path(rep.ll), d=d)
             return lines_nt
         return [f"seq {seq} ({d.kernel}): no stage B finding with a witness thread"]
     anchor(fs, lambda _: rep.ll)
-    if fingerprint:
-        want = fingerprint.strip().lower()
-        hits = [x for x in fs if finding_fingerprint(x).startswith(want)]
-        if not hits:
-            raise UsageError(f"--fingerprint {fingerprint}: no matching stage B finding in seq {seq}")
-        if len({finding_fingerprint(x) for x in hits}) > 1:
-            fps = ", ".join(sorted({finding_fingerprint(x) for x in hits}))
-            raise UsageError(f"--fingerprint {fingerprint} matches multiple findings in seq {seq}: {fps}")
-        f = hits[0]
-    else:
-        if not 1 <= finding <= len(fs):
-            raise UsageError(f"--finding {finding}: seq {seq} has {len(fs)} findings with a witness thread")
-        f = fs[finding - 1]
+    f = _select_finding(
+        fs, seq=seq, finding=finding, fingerprint=fingerprint,
+        label="finding with a witness thread", finding_fingerprint=finding_fingerprint,
+    )
     ll = Path(rep.ll)                   # the AIR the finding's line numbers refer to
     wit = (tuple(f.thread[0]), tuple(f.thread[1]))
     trace, hit, notes = lean_trace(ll, d, f, last)
@@ -508,8 +519,11 @@ def explain_data(rec, seq: int, *, pid: int | None = None, finding: int = 1,
     fs = [f for f in rep.findings if f.thread]
     if not fs:
         if rep.findings:
-            non_th = rep.findings[finding - 1] if 1 <= finding <= len(rep.findings) else rep.findings[0]
-            anchor([non_th], lambda _: rep.ll)
+            anchor(rep.findings, lambda _: rep.ll)
+            non_th = _select_finding(
+                rep.findings, seq=seq, finding=finding, fingerprint=fingerprint,
+                label="stage B finding", finding_fingerprint=finding_fingerprint,
+            )
             _, kd = explain_non_thread(non_th, rec=rec, ll=Path(rep.ll), d=d)
             return {
                 "schema": "airlean-explain",
@@ -555,19 +569,10 @@ def explain_data(rec, seq: int, *, pid: int | None = None, finding: int = 1,
             "air_path": tidy(str(rep.ll)),
         }
     anchor(fs, lambda _: rep.ll)
-    if fingerprint:
-        want = fingerprint.strip().lower()
-        hits = [x for x in fs if finding_fingerprint(x).startswith(want)]
-        if not hits:
-            raise UsageError(f"--fingerprint {fingerprint}: no matching stage B finding in seq {seq}")
-        if len({finding_fingerprint(x) for x in hits}) > 1:
-            fps = ", ".join(sorted({finding_fingerprint(x) for x in hits}))
-            raise UsageError(f"--fingerprint {fingerprint} matches multiple findings in seq {seq}: {fps}")
-        f = hits[0]
-    else:
-        if not 1 <= finding <= len(fs):
-            raise UsageError(f"--finding {finding}: seq {seq} has {len(fs)} findings with a witness thread")
-        f = fs[finding - 1]
+    f = _select_finding(
+        fs, seq=seq, finding=finding, fingerprint=fingerprint,
+        label="finding with a witness thread", finding_fingerprint=finding_fingerprint,
+    )
     ll = Path(rep.ll)
     trace, hit, notes = lean_trace(ll, d, f, last)
     place = source_place(d, ll) or (lambda n: None)
@@ -697,6 +702,8 @@ def cmd_explain(a) -> int:
         raise UsageError(f"no recording {rec}")
     if a.last < 1:
         raise UsageError("--last must be at least 1")
+    if getattr(a, "finding", 1) < 1:
+        raise UsageError("--finding must be at least 1")
     seq, pid = a.seq, a.pid
     preview = bool(getattr(a, "preview", False))
     resolved_f = None

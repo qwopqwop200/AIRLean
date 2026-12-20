@@ -127,7 +127,7 @@
 
 #define MAXB 32
 
-// Recording format written here (airlean/recording.py reads it; its FORMAT_VERSION must be the
+// Recording format written here (airlean/record/reader.py reads it; its FORMAT_VERSION must be the
 // same, tests/recorder/test_recording.py checks): in the meta start line, and its major as "fmt" on every
 // dispatch line, because a dispatch file can travel without its meta file.
 #define MTLREC_FORMAT "airlean-recording"
@@ -378,9 +378,9 @@ static int g_guard_nrange;
 static GuardPage g_guard_pages[GUARD_MAX_PAGES];
 static int g_guard_npages;
 static GuardTrap g_guard_traps[GUARD_MAX_TRAPS];
-static _Atomic int g_guard_trap_w;
+static _Atomic uint64_t g_guard_trap_w;
 static _Atomic int g_guard_traps_dropped;
-static int g_guard_trap_r;
+static _Atomic uint64_t g_guard_trap_r;
 static struct sigaction g_old_sigbus, g_old_sigsegv;
 static __thread int t_in_guard;
 static __thread int t_guard_suppress;
@@ -426,7 +426,12 @@ static void guard_handler(int sig, siginfo_t *si, void *uap) {
         guard_chain_signal(sig, si, uap);
         return;
     }
-    mprotect((void *)pg, g_pagesize, PROT_READ | PROT_WRITE);
+    if (mprotect((void *)pg, g_pagesize, PROT_READ | PROT_WRITE) != 0) {
+        guard_spin_unlock();
+        t_in_guard = 0;
+        guard_chain_signal(sig, si, uap);
+        return;
+    }
     g_guard_pages[pslot].tripped = 1;
     if (!t_guard_suppress) {
         int is_write = 0;
@@ -452,9 +457,10 @@ static void guard_handler(int sig, siginfo_t *si, void *uap) {
                 continue;
             }
             seen_uids[nseen++] = r->uid;
-            int tslot = atomic_fetch_add_explicit(&g_guard_trap_w, 1, memory_order_acq_rel);
-            if (tslot >= 0 && tslot < GUARD_MAX_TRAPS) {
-                GuardTrap *tr = &g_guard_traps[tslot];
+            uint64_t w = atomic_load_explicit(&g_guard_trap_w, memory_order_relaxed);
+            uint64_t rd = atomic_load_explicit(&g_guard_trap_r, memory_order_acquire);
+            if ((w - rd) < GUARD_MAX_TRAPS) {
+                GuardTrap *tr = &g_guard_traps[w & (GUARD_MAX_TRAPS - 1)];
                 tr->n = atomic_fetch_add_explicit(&g_evn, 1, memory_order_acq_rel);
                 tr->uid = r->uid;
                 tr->off = (uint64_t)(addr - r->start);
@@ -473,6 +479,7 @@ static void guard_handler(int sig, siginfo_t *si, void *uap) {
                 }
                 tr->ncbs = nc;
                 atomic_store_explicit(&tr->ready, 1, memory_order_release);
+                atomic_store_explicit(&g_guard_trap_w, w + 1, memory_order_release);
             } else {
                 atomic_fetch_add_explicit(&g_guard_traps_dropped, 1, memory_order_relaxed);
             }
@@ -494,6 +501,12 @@ static void guard_install(void) {
     sigaction(SIGBUS, &sa, &g_old_sigbus);
     sigaction(SIGSEGV, &sa, &g_old_sigsegv);
 }
+static void guard_uninstall(void) {
+    if (!g_guard) return;
+    g_guard = NO;
+    sigaction(SIGBUS, &g_old_sigbus, NULL);
+    sigaction(SIGSEGV, &g_old_sigsegv, NULL);
+}
 static void guard_drain_traps(void) {
     if (!g_guard || !g_events_on) return;
     int dropped = atomic_exchange_explicit(&g_guard_traps_dropped, 0, memory_order_acq_rel);
@@ -502,13 +515,15 @@ static void guard_drain_traps(void) {
                               @"file": @"events", @"why": @"guard trap ring overflow",
                               @"dropped": @(dropped)});
     }
-    int w = atomic_load_explicit(&g_guard_trap_w, memory_order_acquire);
-    if (w > GUARD_MAX_TRAPS) w = GUARD_MAX_TRAPS;
-    if (g_guard_trap_r >= w) return;
+    uint64_t w = atomic_load_explicit(&g_guard_trap_w, memory_order_acquire);
+    uint64_t rd = atomic_load_explicit(&g_guard_trap_r, memory_order_acquire);
+    if (rd >= w) return;
     LOCK;
     if (!g_events) { UNLOCK; return; }
-    while (g_guard_trap_r < w) {
-        GuardTrap *tr = &g_guard_traps[g_guard_trap_r];
+    rd = atomic_load_explicit(&g_guard_trap_r, memory_order_acquire);
+    w = atomic_load_explicit(&g_guard_trap_w, memory_order_acquire);
+    while (rd < w) {
+        GuardTrap *tr = &g_guard_traps[rd & (GUARD_MAX_TRAPS - 1)];
         if (!atomic_load_explicit(&tr->ready, memory_order_acquire)) break;
         NSMutableArray *cbs = [NSMutableArray arrayWithCapacity:(NSUInteger)tr->ncbs];
         for (int i = 0; i < tr->ncbs; i++)
@@ -523,7 +538,9 @@ static void guard_drain_traps(void) {
             @"cbs": cbs,
         };
         write_line(&g_events, ev);
-        g_guard_trap_r++;
+        atomic_store_explicit(&tr->ready, 0, memory_order_release);
+        rd++;
+        atomic_store_explicit(&g_guard_trap_r, rd, memory_order_release);
     }
     UNLOCK;
 }
@@ -557,7 +574,8 @@ static void guard_protect_cb(RecCB *s) {
         }
         if (rslot < 0 && g_guard_nrange < GUARD_MAX_RANGES) rslot = g_guard_nrange++;
         if (rslot >= 0) {
-            g_guard_ranges[rslot] = (GuardRange){start, start + len, pstart, pend, uid, cbid, 2, 1};
+            BOOL ok = YES;
+            uintptr_t done_end = pstart;
             for (uintptr_t p = pstart; p < pend; p += g_pagesize) {
                 int pslot = -1;
                 for (int j = 0; j < g_guard_npages; j++) {
@@ -567,12 +585,33 @@ static void guard_protect_cb(RecCB *s) {
                     pslot = g_guard_npages++;
                     g_guard_pages[pslot] = (GuardPage){p, 0, 0};
                 }
-                if (pslot >= 0) {
-                    if (g_guard_pages[pslot].refcount == 0) {
-                        g_guard_pages[pslot].tripped = 0;
-                        mprotect((void *)p, g_pagesize, PROT_NONE);
+                if (pslot < 0) { ok = NO; break; }
+                if (g_guard_pages[pslot].refcount == 0) {
+                    g_guard_pages[pslot].tripped = 0;
+                    if (mprotect((void *)p, g_pagesize, PROT_NONE) != 0) {
+                        g_guard_pages[pslot] = g_guard_pages[--g_guard_npages];
+                        ok = NO;
+                        break;
                     }
-                    g_guard_pages[pslot].refcount++;
+                }
+                g_guard_pages[pslot].refcount++;
+                done_end = p + g_pagesize;
+            }
+            if (ok) {
+                g_guard_ranges[rslot] = (GuardRange){start, start + len, pstart, pend, uid, cbid, 2, 1};
+            } else {
+                for (uintptr_t p = pstart; p < done_end; p += g_pagesize) {
+                    for (int j = 0; j < g_guard_npages; j++) {
+                        if (g_guard_pages[j].page == p) {
+                            if (g_guard_pages[j].refcount > 0) g_guard_pages[j].refcount--;
+                            if (g_guard_pages[j].refcount == 0) {
+                                if (!g_guard_pages[j].tripped)
+                                    (void)mprotect((void *)p, g_pagesize, PROT_READ | PROT_WRITE);
+                                g_guard_pages[j] = g_guard_pages[--g_guard_npages];
+                            }
+                            break;
+                        }
+                    }
                 }
             }
         }
@@ -590,6 +629,8 @@ static void guard_set_cb_status(long cbid, int status) {
 }
 static void guard_unprotect_cb(long cbid, int status) {
     if (!g_guard || !cbid) return;
+    int mprot_fails = 0;
+    int last_err = 0;
     guard_spin_lock();
     for (int i = 0; i < g_guard_nrange; i++) {
         GuardRange *r = &g_guard_ranges[i];
@@ -601,8 +642,11 @@ static void guard_unprotect_cb(long cbid, int status) {
                 if (g_guard_pages[j].page == p) {
                     if (g_guard_pages[j].refcount > 0) g_guard_pages[j].refcount--;
                     if (g_guard_pages[j].refcount == 0) {
-                        if (!g_guard_pages[j].tripped)
-                            mprotect((void *)p, g_pagesize, PROT_READ | PROT_WRITE);
+                        if (!g_guard_pages[j].tripped &&
+                            mprotect((void *)p, g_pagesize, PROT_READ | PROT_WRITE) != 0) {
+                            mprot_fails++;
+                            last_err = errno;
+                        }
                         g_guard_pages[j] = g_guard_pages[--g_guard_npages];
                     }
                     break;
@@ -611,19 +655,34 @@ static void guard_unprotect_cb(long cbid, int status) {
         }
     }
     guard_spin_unlock();
+    if (mprot_fails > 0) {
+        fprintf(stderr, "[mtlrec] guard_unprotect_cb: mprotect(RW) failed for %d page(s) (errno=%d)\n",
+                mprot_fails, last_err);
+        write_line(&g_meta, @{@"phase": @"note", @"what": @"guard-unprotect-failed",
+                              @"pages": @(mprot_fails), @"errno": @(last_err)});
+    }
     guard_drain_traps();
 }
 static void guard_unprotect_all(void) {
     if (!g_guard) return;
+    int mprot_fails = 0;
+    int last_err = 0;
     guard_spin_lock();
     for (int i = 0; i < g_guard_nrange; i++) g_guard_ranges[i].active = 0;
     g_guard_nrange = 0;
     for (int j = 0; j < g_guard_npages; j++) {
-        if (g_guard_pages[j].refcount > 0 && !g_guard_pages[j].tripped)
-            mprotect((void *)g_guard_pages[j].page, g_pagesize, PROT_READ | PROT_WRITE);
+        if (g_guard_pages[j].refcount > 0 && !g_guard_pages[j].tripped &&
+            mprotect((void *)g_guard_pages[j].page, g_pagesize, PROT_READ | PROT_WRITE) != 0) {
+            mprot_fails++;
+            last_err = errno;
+        }
     }
     g_guard_npages = 0;
     guard_spin_unlock();
+    if (mprot_fails > 0) {
+        fprintf(stderr, "[mtlrec] guard_unprotect_all: mprotect(RW) failed for %d page(s) (errno=%d)\n",
+                mprot_fails, last_err);
+    }
     guard_drain_traps();
 }
 static void guard_reset_child(void) {
@@ -633,7 +692,7 @@ static void guard_reset_child(void) {
     g_guard_npages = 0;
     atomic_store_explicit(&g_guard_trap_w, 0, memory_order_release);
     atomic_store_explicit(&g_guard_traps_dropped, 0, memory_order_release);
-    g_guard_trap_r = 0;
+    atomic_store_explicit(&g_guard_trap_r, 0, memory_order_release);
 }
 
 static BOOL cpu_visible(id<MTLBuffer> b) {
@@ -834,24 +893,32 @@ static void stage_release(id<MTLBuffer> buf) {
 // when no incomplete command buffer touches the buffer, so its contents are final.
 static NSData *private_snapshot(id<MTLBuffer> b, NSUInteger off, NSUInteger len) {
     if (!len) return [NSData data];
+    BOOL prev_ours = t_ours;
+    t_ours = YES;
+    t_depth++;
     id<MTLDevice> dev = b.device;
     LOCK;
     if (!g_snapq) g_snapq = [dev newCommandQueue];
     id<MTLCommandQueue> q = g_snapq;
     UNLOCK;
-    t_depth++;
     id<MTLBuffer> st = stage_acquire(dev, len);
-    t_depth--;
     id<MTLCommandBuffer> cb = st ? [q commandBuffer] : nil;
     id<MTLBlitCommandEncoder> be = [cb blitCommandEncoder];
-    if (!be) { stage_release(st); return nil; }
+    if (!be) {
+        if (st) stage_release(st);
+        t_ours = prev_ours;
+        t_depth--;
+        return nil;
+    }
     [be copyFromBuffer:b sourceOffset:off toBuffer:st destinationOffset:0 size:len];
     [be endEncoding];
     [cb commit];
     [cb waitUntilCompleted];
-    if (cb.status != MTLCommandBufferStatusCompleted) return nil;
-    NSData *out = [NSData dataWithBytes:st.contents length:len];
+    NSData *out = (cb.status == MTLCommandBufferStatusCompleted)
+        ? [NSData dataWithBytes:st.contents length:len] : nil;
     stage_release(st);
+    t_ours = prev_ours;
+    t_depth--;
     return out;
 }
 
@@ -1484,18 +1551,18 @@ static id decode_scalar(const DTInfo *t, const uint8_t *p) {
     switch (t->kind) {
     case 'f': { float v; memcpy(&v, p, 4); return float_value(v); }
     case 'h': { __fp16 v; memcpy(&v, p, 2); return float_value((float)v); }
-    case 'B': { uint32_t u = (uint32_t)(*(const uint16_t *)p) << 16; float v; memcpy(&v, &u, 4); return float_value(v); }
+    case 'B': { uint16_t raw; memcpy(&raw, p, 2); uint32_t u = (uint32_t)raw << 16; float v; memcpy(&v, &u, 4); return float_value(v); }
     case 'b': return @((BOOL)(p[0] != 0));
     case 'i':
-        if (t->esize == 1) return @(*(const int8_t *)p);
-        if (t->esize == 2) return @(*(const int16_t *)p);
-        if (t->esize == 4) return @(*(const int32_t *)p);
-        return @(*(const int64_t *)p);
+        if (t->esize == 1) { int8_t v; memcpy(&v, p, 1); return @(v); }
+        if (t->esize == 2) { int16_t v; memcpy(&v, p, 2); return @(v); }
+        if (t->esize == 4) { int32_t v; memcpy(&v, p, 4); return @(v); }
+        { int64_t v; memcpy(&v, p, 8); return @(v); }
     case 'u':
-        if (t->esize == 1) return @(*(const uint8_t *)p);
-        if (t->esize == 2) return @(*(const uint16_t *)p);
-        if (t->esize == 4) return @(*(const uint32_t *)p);
-        return @(*(const uint64_t *)p);
+        if (t->esize == 1) { uint8_t v; memcpy(&v, p, 1); return @(v); }
+        if (t->esize == 2) { uint16_t v; memcpy(&v, p, 2); return @(v); }
+        if (t->esize == 4) { uint32_t v; memcpy(&v, p, 4); return @(v); }
+        { uint64_t v; memcpy(&v, p, 8); return @(v); }
     }
     return [NSNull null];
 }
@@ -1803,7 +1870,7 @@ static NSString *save_lib_data(NSData *data) {
 
 // Library manifest: {"phase": "library", "path", "size", "mtime_ns", "sha256"} in the meta file,
 // once per metallib file per process, so that the analysis can refuse a file that changed since
-// (airlean/recording.py). Libraries passed as data are saved by hash instead (save_lib_data);
+// (airlean/record/reader.py). Libraries passed as data are saved by hash instead (save_lib_data);
 // libraries without a regular file (the dyld shared cache) get no line. MEASURED: hashing
 // MLX's 214 MB mlx.metallib takes 0.15 s on M4, once per process.
 static NSMutableSet *g_libfiles;      // paths that have a manifest line (or are being hashed)
@@ -1881,7 +1948,7 @@ static void fn_created(id fn, id lib, NSString *name, NSDictionary *constsByKey)
 }
 
 // The code a pipeline runs, for dedupe_signature: a hash of its source or else its library
-// file (airlean.pipeline.code_id), and its function constants (index, type, raw bytes); its
+// file (airlean.engine.pipeline.code_id), and its function constants (index, type, raw bytes); its
 // linked functions are added by pso_desc_created. nil when unknown: its launches are never
 // skipped. Once per pipeline, only with MTLREC_DEDUPE_N.
 static BOOL kernel_is_kept(NSString *k) {
@@ -1946,7 +2013,7 @@ static NSString *code_key(NSDictionary *p) {
 
 // The image that called a hooked library or pipeline method, when it lies under /System/ and is
 // not Metal itself: Apple code that creates its own libraries and pipelines
-// (airlean.pipeline.apple_origin). `ra` is the hook's __builtin_return_address(0): objc_msgSend
+// (airlean.engine.pipeline.apple_origin). `ra` is the hook's __builtin_return_address(0): objc_msgSend
 // and the block trampoline jump to the hook, so it is the caller's return address.
 static NSString *system_caller(void *ra) {
     Dl_info info;
@@ -1957,7 +2024,7 @@ static NSString *system_caller(void *ra) {
 }
 #define CALLER NSString *_img = outer ? system_caller(__builtin_return_address(0)) : nil
 // The image outside /System/ that called a hooked method (libtorch passing its metallib as data):
-// airlean.pipeline.owner names the Python package that installed it. nil for /System/ callers.
+// airlean.engine.pipeline.owner names the Python package that installed it. nil for /System/ callers.
 static NSString *loader_image(void *ra) {
     Dl_info info;
     if (!ra || !dladdr(ra, &info) || !info.dli_fname || !strncmp(info.dli_fname, "/System/", 8)) return nil;
@@ -2026,9 +2093,9 @@ static void pso_created(id pso, id fn, NSString *img) {
 }
 
 // Linked and stitched functions: enough to rebuild the pipeline for a
-// replay (airlean/gpu/runner.py) and to link the functions' AIR (airlean/pipeline.py). An entry
+// replay (airlean/gpu/runner.py) and to link the functions' AIR (airlean/engine/pipeline.py). An entry
 // is the function's name plus its library's provenance; `libs` collects the libraries (path, or
-// the /System/ image that created them), for airlean.pipeline.apple_origin. *complete is
+// the /System/ image that created them), for airlean.engine.pipeline.apple_origin. *complete is
 // cleared when a function cannot be rebuilt: its library has no source, no path, no graphs.
 static NSDictionary *fn_entry(id fn, BOOL *complete, NSMutableOrderedSet *libs) {
     NSDictionary *fp = get_prov(fn);
@@ -2169,7 +2236,7 @@ static void pso_desc_created(id pso, MTLComputePipelineDescriptor *desc, NSStrin
         NSString *bid = j ? store_blob(j.bytes, j.length) : nil;
         if (bid) p[@"linked_blob"] = bid;
         else [p addEntriesFromDictionary:spec];
-        // the same function linked with other functions is other code (airlean.pipeline.code_id)
+        // the same function linked with other functions is other code (airlean.engine.pipeline.code_id)
         if (p[@"code_key"]) {
             NSString *lh = bid ?: json_sha256(spec);
             p[@"code_key"] = lh && [p[@"code_key"] isKindOfClass:[NSString class]]
@@ -2289,7 +2356,7 @@ static void put_function_tables(NSMutableDictionary *d, RecEnc *e, long seq) {
         if (!v || v->unknown || v->pso != e->pso || !e->cb) { complete = NO; break; }
         [out addObject:@{@"index": k, @"size": @(v->entries.count), @"entries": [v->entries copy]}];
         if (v->uses.count >= 64)   // forget the dispatches that completed
-            [v->uses filterUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(RecVftUse *u, NSDictionary *_b) {
+            [v->uses filterUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(RecVftUse *u, NSDictionary * __unused _b) {
                 RecCB *cb = u->cb; return cb && !cb->finished; }]];
         RecVftUse *u = [RecVftUse new];
         u->cb = e->cb; u->seq = seq; u->index = k.unsignedIntegerValue;
@@ -2484,6 +2551,7 @@ static RecCB *cb_state_q(id cb, id qobj, long qid, int unretained) {
             const void *ptr = NULL;
             size_t len = 0;
             size_t align_off = off;
+            BOOL suppressed = NO;
             if (a[4] != [NSNull null]) {          // private buffer, copied by our trailing blit
                 id<MTLBuffer> sb = a[4];
                 if (done.status == MTLCommandBufferStatusCompleted && sb.contents) {
@@ -2491,15 +2559,19 @@ static RecCB *cb_state_q(id cb, id qobj, long qid, int unretained) {
                     len = sb.length;
                 }
             } else if (cpu_visible(b) && b.length >= off && b.length - off <= g_snap_max && b.contents) {
+                t_guard_suppress++;
+                suppressed = YES;
                 ptr = (const uint8_t *)b.contents + off;
                 len = b.length - off;
             }
             if (ptr && g_blobs_on) {
                 NSString *blob = store_blob_aligned(ptr, len, align_off);
+                if (suppressed) t_guard_suppress--;
                 write_line(&g_after, @{@"seq": a[0], @"index": a[1], @"blob": blob ?: [NSNull null],
                                        @"status": @((NSInteger)done.status)});
             } else {
                 id data = ptr ? [[NSData dataWithBytes:ptr length:len] base64EncodedStringWithOptions:0] : [NSNull null];
+                if (suppressed) t_guard_suppress--;
                 write_line(&g_after, @{@"seq": a[0], @"index": a[1], @"data": data,
                                        @"status": @((NSInteger)done.status)});
             }
@@ -2518,7 +2590,7 @@ static void host_saw_via(id cb, NSString *via) {
     RecCB *s = objc_getAssociatedObject(cb, kState);
     if (!s || atomic_load(&s->hostSaw)) return;
     NSInteger st = (NSInteger)[(id<MTLCommandBuffer>)cb status];
-    if (st < MTLCommandBufferStatusCompleted) return;
+    if (st < (NSInteger)MTLCommandBufferStatusCompleted) return;
     if (g_guard) guard_unprotect_cb(s->cbid, (int)st);
     if (atomic_exchange(&s->hostSaw, YES)) return;
     LOCK;
@@ -3270,7 +3342,7 @@ static NSMutableDictionary *binding_dict(id<MTLBuffer> b, NSInteger index, NSUIn
 }
 
 // The dedupe signature of a launch: two launches with the same one have the same
-// airlean.pipeline.launch_signature, so the analysis takes a skipped launch as represented by
+// airlean.engine.pipeline.launch_signature, so the analysis takes a skipped launch as represented by
 // a recorded one (tests/recorder/test_record.py compares the two). Its parts: kernel, code (code_key:
 // source or library, function constants, linked functions), dispatch kind, grid and
 // threadgroup size, threadgroup memory, setBytes data, each buffer binding's length, offset and
@@ -3518,7 +3590,7 @@ static void record_dispatch_state(RecEnc *e, NSString *kind, MTLSize grid, MTLSi
     put_source(d, prov[@"source"]);
     d[@"compile_options"] = prov[@"compile_options"] ?: @{};
     d[@"function_constants"] = prov[@"function_constants"] ?: @{};
-    // Apple code and linked functions (airlean.pipeline.apple_origin)
+    // Apple code and linked functions (airlean.engine.pipeline.apple_origin)
     for (NSString *k in @[@"caller_image", @"loader_image", @"linked_libraries", @"linked_blob", @"linked_functions", @"linked_groups",
                           @"binary_archives", @"preloaded_libraries", @"pipeline_options"])
         if (prov[k]) d[k] = prov[k];
@@ -3653,7 +3725,7 @@ static void record_dispatch_state(RecEnc *e, NSString *kind, MTLSize grid, MTLSi
     }
     for (NSUInteger qi = 0; qi < queue.count; qi++) {
         NSArray *sc = queue[qi];
-        NSString *kind = sc[0];
+        NSString *skind = sc[0];
         id holder = sc[1];
         NSData *raw = sc[2];
         int depth = [sc[3] intValue];
@@ -3687,11 +3759,11 @@ static void record_dispatch_state(RecEnc *e, NSString *kind, MTLSize grid, MTLSi
             uint64_t base = bases[best];
             NSString *tid = buf_id(t);
             NSMutableDictionary *fx;
-            if ([kind isEqualToString:@"resource"]) {
+            if ([skind isEqualToString:@"resource"]) {
                 fx = [@{@"in": @"resource", @"buffer": holder, @"offset": @(off),
                         @"target": tid, @"target_offset": @(v - base)} mutableCopy];
             } else {
-                fx = [@{@"in": kind, @"index": holder, @"offset": @(off),
+                fx = [@{@"in": skind, @"index": holder, @"offset": @(off),
                         @"target": tid, @"target_offset": @(v - base)} mutableCopy];
             }
             if (nm > 1) {
@@ -3749,9 +3821,9 @@ static void record_dispatch_state(RecEnc *e, NSString *kind, MTLSize grid, MTLSi
     for (NSNumber *k in [e->texBufs.allKeys sortedArrayUsingSelector:@selector(compare:)]) {
         id<MTLBuffer> tb = e->texBufs[k];
         if (!tb) continue;
-        BOOL seen = NO;
-        for (NSArray *a in bound) if (a[1] == tb) { seen = YES; break; }
-        if (!seen) {
+        BOOL tseen = NO;
+        for (NSArray *a in bound) if (a[1] == tb) { tseen = YES; break; }
+        if (!tseen) {
             NSMutableDictionary *bd = binding_dict(tb, -1, 0, NULL, cb, seq);
             bd[@"resident"] = @"texture";
             [res addObject:bd];
@@ -4629,7 +4701,7 @@ static void hook_queue_class(Class c) {
 // runs first and writes the buffer. A valid CPU snapshot whose bytes changed by commit, or whose
 // memory such a command buffer touched (pending, or any with an opaque_encoder), gets a meta line
 // {"phase": "invalid", "seq", "buffer", "why"} (the dispatch line is already written;
-// airlean/recording.py applies it).
+// airlean/record/reader.py applies it).
 static BOOL pending_in(NSData *ps, id<MTLBuffer> b) {
     uint64_t r[4];
     mem_ranges(b, r);
@@ -4798,7 +4870,7 @@ static void hook_cb_class(Class c) {
     HOOK(c, "status", ^NSInteger(id self) {
         ENTER(_n);
         NSInteger r = ((NSInteger (*)(id, SEL))_o)(self, _s);
-        if (outer && r >= MTLCommandBufferStatusCompleted) host_saw(self);
+        if (outer && r >= (NSInteger)MTLCommandBufferStatusCompleted) host_saw(self);
         LEAVE; return r;
     });
     HOOK(c, "addCompletedHandler:", ^void(id self, MTLCommandBufferHandler block) {
@@ -4995,8 +5067,10 @@ static void hook_iocb_class(Class c) {
     HOOK(c, "loadBytes:size:sourceHandle:sourceHandleOffset:", ^void(id self, void *p, NSUInteger size, id h, NSUInteger hoff) {
         ENTER(_n);
         if (outer && p) {
-            uint64_t r[4] = {0, 0, (uintptr_t)p, (uintptr_t)p + size};
-            touch_mem(io_state(self), (uintptr_t)p, r);
+            uintptr_t base = (uintptr_t)p;
+            uint64_t end = size <= UINTPTR_MAX - base ? (uint64_t)(base + size) : (uint64_t)UINTPTR_MAX;
+            uint64_t r[4] = {0, 0, base, end};
+            touch_mem(io_state(self), base, r);
         }
         ((void (*)(id, SEL, void *, NSUInteger, id, NSUInteger))_o)(self, _s, p, size, h, hoff);
         LEAVE;
@@ -5339,7 +5413,8 @@ static void hook_icb_class(Class c) {
             RecICB *s = icb_state(self);
             if (s) {
                 LOCK; s->gen++; UNLOCK;
-                for (NSUInteger i = rg.location; i < rg.location + rg.length; i++) {
+                for (NSUInteger k = 0; k < rg.length && rg.location <= NSUIntegerMax - k; k++) {
+                    NSUInteger i = rg.location + k;
                     LOCK; RecICmd *cm = s->cmds[@(i)]; UNLOCK;
                     icmd_reset(cm);
                 }
@@ -5501,7 +5576,8 @@ static void execute_icb(id enc, id icb, NSRange rg, NSString *how) {
     UNLOCK;
     NSMutableArray *icbSeqs = [NSMutableArray array];
     BOOL unseen = NO, fenced = NO;   // fenced: no dispatch since the last barrier event
-    for (NSUInteger i = rg.location; i < rg.location + rg.length; i++) {
+    for (NSUInteger k = 0; k < rg.length && rg.location <= NSUIntegerMax - k; k++) {
+        NSUInteger i = rg.location + k;
         LOCK;
         RecICmd *cm = [s->gpuChanged containsIndex:i] ? nil : s->cmds[@(i)];
         BOOL bar = !cm || cm->barrier;
@@ -5549,7 +5625,7 @@ static void execute_icb_pending(id enc, id icb, id<MTLBuffer> ib, NSUInteger off
     NSMutableArray *rc = [NSMutableArray array];
     BOOL planned = NO;
     if (e->mtl4) {
-        planned = g_gpu_on && g_snapshot && e->cb && e->cb->obj && ib && ib.gpuAddress && off + 8 <= ib.length;
+        planned = g_gpu_on && g_snapshot && e->cb && e->cb->obj && ib && ib.gpuAddress && ib.length >= 8 && off <= ib.length - 8;
     } else {
         t_enc = enc;
         t_copies = rc;
@@ -5572,7 +5648,7 @@ static void execute_icb_pending(id enc, id icb, id<MTLBuffer> ib, NSUInteger off
     UNLOCK;
     NSMutableArray *unseen = [NSMutableArray array];          // @[lo, hi]
     __block NSUInteger at = 0;
-    [known enumerateRangesUsingBlock:^(NSRange r, BOOL *stop) {
+    [known enumerateRangesUsingBlock:^(NSRange r, BOOL * __unused stop) {
         if (r.location > at) [unseen addObject:@[@(at), @(r.location)]];
         at = NSMaxRange(r);
     }];
@@ -5807,7 +5883,7 @@ static BOOL put_textures(NSMutableDictionary *d, RecEnc *e) {
     }
     if (e->samplers.count) {
         NSMutableArray *ss = [NSMutableArray array];
-        [e->samplers enumerateIndexesUsingBlock:^(NSUInteger i, BOOL *stop) { [ss addObject:@(i)]; }];
+        [e->samplers enumerateIndexesUsingBlock:^(NSUInteger i, BOOL * __unused stop) { [ss addObject:@(i)]; }];
         d[@"samplers"] = ss;
     }
     return mem;
@@ -6233,14 +6309,17 @@ static void hook_compute_encoder_class(Class c) {
             // Resolve the grid from the indirect buffer when its contents are already final.
             RecEnc *e = enc_state(self);
             BOOL dirty = is_dirty(ib) || waits_pending() || enqueued_ahead(e ? e->cb : nil);
-            if (!dirty && cpu_visible(ib) && ib.length >= off + 12) {
-                const uint32_t *g = (const uint32_t *)((const uint8_t *)ib.contents + off);
+            if (!dirty && cpu_visible(ib) && ib.length >= 12 && off <= ib.length - 12) {
+                uint32_t g[3];
+                t_guard_suppress++;
+                memcpy(g, (const uint8_t *)ib.contents + off, 12);
+                t_guard_suppress--;
                 uint64_t h = snap_hash((const uint8_t *)g, 12);
                 t_seq_out = -1;
                 record_dispatch(self, @"threadgroups", MTLSizeMake(g[0], g[1], g[2]), t, @"indirect(resolved-at-encode)");
                 if (e && e->cb && t_seq_out >= 0) {
-                    NSArray *c = @[@(t_seq_out), ib, @(off), @(12), @(h), @"*indirect*"];
-                    LOCK; [e->cb->checks addObject:c]; UNLOCK;
+                    NSArray *chk = @[@(t_seq_out), ib, @(off), @(12), @(h), @"*indirect*"];
+                    LOCK; [e->cb->checks addObject:chk]; UNLOCK;
                 }
             } else {
                 t_ind = ib;
@@ -6266,11 +6345,14 @@ static void hook_compute_encoder_class(Class c) {
             // the range (location, length as uint32) comes from a GPU buffer: usable when final
             RecEnc *e = enc_state(self);
             if (ib && !is_dirty(ib) && !waits_pending() && !enqueued_ahead(e ? e->cb : nil)
-                && cpu_visible(ib) && ib.length >= off + 8) {
-                const uint32_t *r = (const uint32_t *)((const uint8_t *)ib.contents + off);
-                uint64_t h = snap_hash((const uint8_t *)r, 8);
+                && cpu_visible(ib) && ib.length >= 8 && off <= ib.length - 8) {
+                uint32_t rv[2];
+                t_guard_suppress++;
+                memcpy(rv, (const uint8_t *)ib.contents + off, 8);
+                t_guard_suppress--;
+                uint64_t h = snap_hash((const uint8_t *)rv, 8);
                 long seq0 = atomic_load_explicit(&g_seq, memory_order_seq_cst);
-                execute_icb(self, icb, NSMakeRange(r[0], r[1]), @"indirect-range");
+                execute_icb(self, icb, NSMakeRange(rv[0], rv[1]), @"indirect-range");
                 long seq1 = atomic_load_explicit(&g_seq, memory_order_seq_cst);
                 if (e && e->cb && seq1 > seq0) {
                     LOCK;
@@ -6601,7 +6683,7 @@ static void mtl4_committed(id q, RecQ *rq, NSArray *cbs) {
     uint64_t v = ++rq->value;
     t_ours = YES;
     [(id<MTL4CommandQueue>)q signalEvent:rq->ev value:v];
-    [rq->ev notifyListener:g_m4lis atValue:v block:^(id<MTLSharedEvent> ev, uint64_t value) {
+    [rq->ev notifyListener:g_m4lis atValue:v block:^(id<MTLSharedEvent> __unused ev, uint64_t __unused value) {
         atomic_fetch_add(&g_handlers, 1);
         t_depth++;
         for (RecCB *s in cbs) {
@@ -6688,8 +6770,10 @@ static void mtl4_blit_op(RecEnc *e) {
 // barrierAfterEncoderStages:beforeEncoderStages: from Dispatch (and Blit after a copy or fill)
 // to Dispatch: the encoder's earlier commands run before its later dispatches.
 static void mtl4_barrier(RecEnc *e, NSUInteger after, NSUInteger before) {
-    if (!e || !(before & MTLStageDispatch) || !(after & MTLStageDispatch) || (e->m4blit && !(after & MTLStageBlit))) return;
-    LOCK; e->group = [NSMutableArray array]; e->m4blit = NO; UNLOCK;
+    if (@available(macOS 26.0, *)) {
+        if (!e || !(before & MTLStageDispatch) || !(after & MTLStageDispatch) || (e->m4blit && !(after & MTLStageBlit))) return;
+        LOCK; e->group = [NSMutableArray array]; e->m4blit = NO; UNLOCK;
+    }
 }
 // May GPU work the recorder cannot order with encoder e's commands write bytes [lo, hi) of
 // `b`? Pending work of another command buffer or of an earlier encoder of e's command buffer
@@ -6726,7 +6810,7 @@ static BOOL mtl4_copy(id enc, RecEnc *e, uint64_t addr, NSUInteger words, id seq
     id<MTLBuffer> b = lookup_gpu_address(addr, &base);
     id cbo = e && e->cb ? e->cb->obj : nil;
     NSUInteger n = 4 * words, off = (NSUInteger)(addr - base);
-    if (!g_gpu_on || !e || !b || !cbo || words > 8 || off + n > b.length) return NO;
+    if (!g_gpu_on || !e || !b || !cbo || words > 8 || n > b.length || off > b.length - n) return NO;
     if (!extra && (!table || !e->pso)) return NO;
     id<MTLDevice> dev = [(id<MTLComputeCommandEncoder>)enc device];
     id<MTLComputePipelineState> pso = copy_pipeline_named(dev, @"mtlrec_copy4");
@@ -6742,31 +6826,33 @@ static BOOL mtl4_copy(id enc, RecEnc *e, uint64_t addr, NSUInteger words, id seq
     t_ours = YES;
     BOOL done = NO;
     @try {
-        id<MTLBuffer> st = [dev newBufferWithLength:36 options:MTLResourceStorageModeShared];
-        MTL4ArgumentTableDescriptor *ad = [MTL4ArgumentTableDescriptor new];
-        ad.maxBufferBindCount = 2;
-        id<MTL4ArgumentTable> at = [dev newArgumentTableWithDescriptor:ad error:nil];
-        id<MTLResidencySet> rs = [dev newResidencySetWithDescriptor:[MTLResidencySetDescriptor new] error:nil];
-        if (st && at && rs) {
-            ((uint32_t *)st.contents)[8] = (uint32_t)words;
-            [rs addAllocation:st];
-            [rs commit];
-            [(id<MTL4CommandBuffer>)cbo useResidencySet:rs];
-            [at setAddress:addr atIndex:0];
-            [at setAddress:st.gpuAddress atIndex:1];
-            id<MTL4ComputeCommandEncoder> m = enc;
-            [m setArgumentTable:at];
-            [m setComputePipelineState:pso];
-            [m dispatchThreads:MTLSizeMake(words, 1, 1) threadsPerThreadgroup:MTLSizeMake(words, 1, 1)];
-            [m barrierAfterEncoderStages:MTLStageDispatch
-                     beforeEncoderStages:MTLStageDispatch
-                       visibilityOptions:MTL4VisibilityOptionDevice];
-            if (table) [m setArgumentTable:table];
-            if (e->pso) [m setComputePipelineState:e->pso];
-            LOCK;
-            [e->cb->gsnaps addObject:@[seq, buf_id(b), @(off), st, @(n), group, extra ?: (id)[NSNull null], @[at, rs]]];
-            UNLOCK;
-            done = YES;
+        if (@available(macOS 26.0, *)) {
+            id<MTLBuffer> st = [dev newBufferWithLength:36 options:MTLResourceStorageModeShared];
+            MTL4ArgumentTableDescriptor *ad = [MTL4ArgumentTableDescriptor new];
+            ad.maxBufferBindCount = 2;
+            id<MTL4ArgumentTable> at = [dev newArgumentTableWithDescriptor:ad error:nil];
+            id<MTLResidencySet> rs = [dev newResidencySetWithDescriptor:[MTLResidencySetDescriptor new] error:nil];
+            if (st && at && rs) {
+                ((uint32_t *)st.contents)[8] = (uint32_t)words;
+                [rs addAllocation:st];
+                [rs commit];
+                [(id<MTL4CommandBuffer>)cbo useResidencySet:rs];
+                [at setAddress:addr atIndex:0];
+                [at setAddress:st.gpuAddress atIndex:1];
+                id<MTL4ComputeCommandEncoder> m = enc;
+                [m setArgumentTable:at];
+                [m setComputePipelineState:pso];
+                [m dispatchThreads:MTLSizeMake(words, 1, 1) threadsPerThreadgroup:MTLSizeMake(words, 1, 1)];
+                [m barrierAfterEncoderStages:MTLStageDispatch
+                         beforeEncoderStages:MTLStageDispatch
+                           visibilityOptions:MTL4VisibilityOptionDevice];
+                if (table) [m setArgumentTable:table];
+                if (e->pso) [m setComputePipelineState:e->pso];
+                LOCK;
+                [e->cb->gsnaps addObject:@[seq, buf_id(b), @(off), st, @(n), group, extra ?: (id)[NSNull null], @[at, rs]]];
+                UNLOCK;
+                done = YES;
+            }
         }
     } @catch (NSException *ex) {
         fprintf(stderr, "[mtlrec] a Metal 4 GPU copy could not be encoded: %s\n", ex.reason.UTF8String ?: "?");
@@ -6799,53 +6885,55 @@ static void encode_mtl4_gpu_snapshots(id enc, RecEnc *e, id seq, NSDictionary *e
         id<MTLBuffer> metaBuf = pso ? [dev newBufferWithLength:plans.count * 16 options:MTLResourceStorageModeShared] : nil;
         id<MTLResidencySet> rs = metaBuf ? [dev newResidencySetWithDescriptor:[MTLResidencySetDescriptor new] error:nil] : nil;
         if (pso && metaBuf && rs) {
-            id<MTL4ComputeCommandEncoder> m = enc;
-            NSUInteger tg = MIN((NSUInteger)256, pso.maxTotalThreadsPerThreadgroup);
-            NSMutableArray *keep = [NSMutableArray arrayWithObjects:rs, metaBuf, nil];
-            [rs addAllocation:metaBuf];
-            NSMutableArray *encoded = [NSMutableArray array];
-            for (NSUInteger ci = 0; ci < plans.count; ci++) {
-                NSArray *p = plans[ci];
-                id<MTLBuffer> b = p[0];
-                NSUInteger start = [p[1] unsignedLongValue], n = [p[2] unsignedLongValue];
-                uint64_t ga = 0;
-                @try { ga = b.gpuAddress; } @catch (NSException *ex) {}
-                if (!ga || start + n > b.length) continue;
-                id<MTLBuffer> st = stage_acquire(dev, n);
-                if (!st) continue;
-                MTL4ArgumentTableDescriptor *ad = [MTL4ArgumentTableDescriptor new];
-                ad.maxBufferBindCount = 3;
-                id<MTL4ArgumentTable> at = [dev newArgumentTableWithDescriptor:ad error:nil];
-                if (!at) continue;
-                uint32_t *mp = (uint32_t *)((uint8_t *)metaBuf.contents + ci * 16);
-                mp[0] = (uint32_t)n;
-                mp[1] = (uint32_t)((ga + start) % 16 == 0);
-                [rs addAllocation:st];
-                [at setAddress:ga + start atIndex:0];
-                [at setAddress:st.gpuAddress atIndex:1];
-                [at setAddress:metaBuf.gpuAddress + ci * 16 atIndex:2];
-                [keep addObject:at];
-                [encoded addObject:@[b, @(start), @(n), st, at]];
-            }
-            if (encoded.count) {
-                [rs commit];
-                [(id<MTL4CommandBuffer>)cbo useResidencySet:rs];
-                [m setComputePipelineState:pso];
-                for (NSArray *item in encoded) {
-                    id<MTLBuffer> b = item[0];
-                    NSUInteger start = [item[1] unsignedLongValue], n = [item[2] unsignedLongValue];
-                    id<MTLBuffer> st = item[3];
-                    id<MTL4ArgumentTable> at = item[4];
-                    [m setArgumentTable:at];
-                    [m dispatchThreadgroups:MTLSizeMake(((n + 15) / 16 + tg - 1) / tg, 1, 1)
-                      threadsPerThreadgroup:MTLSizeMake(tg, 1, 1)];
-                    NSArray *group = mtl4_outside(e, b, start, start + n) ? @[@(-1)] : (t_icb_group ?: e->group);
-                    [done addObject:@[seq, buf_id(b), @(start), st, @(n), group ?: (id)[NSNull null],
-                                      extra ?: (id)[NSNull null], keep]];
+            if (@available(macOS 26.0, *)) {
+                id<MTL4ComputeCommandEncoder> m = enc;
+                NSUInteger tg = MIN((NSUInteger)256, pso.maxTotalThreadsPerThreadgroup);
+                NSMutableArray *keep = [NSMutableArray arrayWithObjects:rs, metaBuf, nil];
+                [rs addAllocation:metaBuf];
+                NSMutableArray *encoded = [NSMutableArray array];
+                for (NSUInteger ci = 0; ci < plans.count; ci++) {
+                    NSArray *p = plans[ci];
+                    id<MTLBuffer> b = p[0];
+                    NSUInteger start = [p[1] unsignedLongValue], n = [p[2] unsignedLongValue];
+                    uint64_t ga = 0;
+                    @try { ga = b.gpuAddress; } @catch (NSException *ex) {}
+                    if (!ga || n > b.length || start > b.length - n) continue;
+                    id<MTLBuffer> st = stage_acquire(dev, n);
+                    if (!st) continue;
+                    MTL4ArgumentTableDescriptor *ad = [MTL4ArgumentTableDescriptor new];
+                    ad.maxBufferBindCount = 3;
+                    id<MTL4ArgumentTable> at = [dev newArgumentTableWithDescriptor:ad error:nil];
+                    if (!at) continue;
+                    uint32_t *mp = (uint32_t *)((uint8_t *)metaBuf.contents + ci * 16);
+                    mp[0] = (uint32_t)n;
+                    mp[1] = (uint32_t)((ga + start) % 16 == 0);
+                    [rs addAllocation:st];
+                    [at setAddress:ga + start atIndex:0];
+                    [at setAddress:st.gpuAddress atIndex:1];
+                    [at setAddress:metaBuf.gpuAddress + ci * 16 atIndex:2];
+                    [keep addObject:at];
+                    [encoded addObject:@[b, @(start), @(n), st, at]];
                 }
-                [m barrierAfterEncoderStages:MTLStageDispatch
-                         beforeEncoderStages:MTLStageDispatch
-                           visibilityOptions:MTL4VisibilityOptionDevice];
+                if (encoded.count) {
+                    [rs commit];
+                    [(id<MTL4CommandBuffer>)cbo useResidencySet:rs];
+                    [m setComputePipelineState:pso];
+                    for (NSArray *item in encoded) {
+                        id<MTLBuffer> b = item[0];
+                        NSUInteger start = [item[1] unsignedLongValue], n = [item[2] unsignedLongValue];
+                        id<MTLBuffer> st = item[3];
+                        id<MTL4ArgumentTable> at = item[4];
+                        [m setArgumentTable:at];
+                        [m dispatchThreadgroups:MTLSizeMake(((n + 15) / 16 + tg - 1) / tg, 1, 1)
+                          threadsPerThreadgroup:MTLSizeMake(tg, 1, 1)];
+                        NSArray *group = mtl4_outside(e, b, start, start + n) ? @[@(-1)] : (t_icb_group ?: e->group);
+                        [done addObject:@[seq, buf_id(b), @(start), st, @(n), group ?: (id)[NSNull null],
+                                          extra ?: (id)[NSNull null], keep]];
+                    }
+                    [m barrierAfterEncoderStages:MTLStageDispatch
+                             beforeEncoderStages:MTLStageDispatch
+                               visibilityOptions:MTL4VisibilityOptionDevice];
+                }
             }
         }
     } @catch (NSException *ex) {
@@ -6872,7 +6960,7 @@ static const uint32_t *mtl4_args_info(id enc, uint64_t addr, NSUInteger n, id<MT
     if (!b) return NULL;
     RecEnc *e = enc_state(enc);
     BOOL final = !is_dirty(b) && !waits_pending() && !enqueued_ahead(e ? e->cb : nil)
-                 && cpu_visible(b) && b.length >= addr - base + 4 * n;
+                 && cpu_visible(b) && n <= b.length / 4 && (addr - base) <= b.length - 4 * n;
     if (e) touch(e->cb, b);       // after the check: this command's own read is not pending work
     if (!final) return NULL;
     if (outBuf) *outBuf = b;
@@ -6893,10 +6981,14 @@ static void mtl4_indirect(id enc, uint64_t addr, MTLSize tpt, BOOL threads) {
         mtl4_dispatch(enc, @"indirect", MTLSizeMake(0, 0, 0), tpt, @"indirect(unresolved)");
         t_ind4 = 0;
     } else {
-        uint64_t h = snap_hash((const uint8_t *)g, 4 * n);
+        uint32_t gv[6] = {0};
+        t_guard_suppress++;
+        memcpy(gv, g, 4 * n);
+        t_guard_suppress--;
+        uint64_t h = snap_hash((const uint8_t *)gv, 4 * n);
         t_seq_out = -1;
-        mtl4_dispatch(enc, threads ? @"threads" : @"threadgroups", MTLSizeMake(g[0], g[1], g[2]),
-                      threads ? MTLSizeMake(g[3], g[4], g[5]) : tpt, @"indirect(resolved-at-encode)");
+        mtl4_dispatch(enc, threads ? @"threads" : @"threadgroups", MTLSizeMake(gv[0], gv[1], gv[2]),
+                      threads ? MTLSizeMake(gv[3], gv[4], gv[5]) : tpt, @"indirect(resolved-at-encode)");
         RecEnc *e = enc_state(enc);
         if (e && e->cb && ib && t_seq_out >= 0) {
             NSArray *c = @[@(t_seq_out), ib, @(ioff), @(4 * n), @(h), @"*indirect*"];
@@ -7482,9 +7574,13 @@ static void hook_mtl4_encoder_class(Class c) {
             NSUInteger ioff = 0;
             const uint32_t *r = mtl4_args_info(self, a, 2, &ib, &ioff);     // location, length
             if (r) {
-                uint64_t h = snap_hash((const uint8_t *)r, 8);
+                uint32_t rv[2];
+                t_guard_suppress++;
+                memcpy(rv, r, 8);
+                t_guard_suppress--;
+                uint64_t h = snap_hash((const uint8_t *)rv, 8);
                 long seq0 = atomic_load_explicit(&g_seq, memory_order_seq_cst);
-                mtl4_execute(self, icb, NSMakeRange(r[0], r[1]), @"indirect-range");
+                mtl4_execute(self, icb, NSMakeRange(rv[0], rv[1]), @"indirect-range");
                 long seq1 = atomic_load_explicit(&g_seq, memory_order_seq_cst);
                 RecEnc *e = enc_state(self);
                 if (e && e->cb && ib && seq1 > seq0) {
@@ -7552,10 +7648,16 @@ static void hook_mtl4_encoder_class(Class c) {
 }
 
 // ---- MTL4Compiler: library and pipeline provenance
-static NSDictionary *mtl4_lib_prov(MTL4LibraryDescriptor *desc) {
+static NSDictionary *mtl4_lib_prov(id desc) {
     NSString *src = nil;
     MTLCompileOptions *o = nil;
-    @try { src = [desc source]; o = [desc options]; } @catch (NSException *ex) {}
+    if (@available(macOS 26.0, *)) {
+        @try {
+            MTL4LibraryDescriptor *ld = (MTL4LibraryDescriptor *)desc;
+            src = [ld source];
+            o = [ld options];
+        } @catch (NSException *ex) {}
+    }
     return @{@"library_kind": @"source", @"source": src ?: @"", @"compile_options": compile_options_dict(o)};
 }
 // Extract provenance for one MTL4 function descriptor (LibraryFunctionDescriptor or SpecializedFunctionDescriptor).
@@ -7563,17 +7665,19 @@ static NSDictionary *mtl4_fn_desc_entry(id fd, BOOL isPrivate, BOOL *complete, N
     id lib = nil;
     NSString *name = nil, *specName = nil;
     MTLFunctionConstantValues *cv = nil;
-    @try {
-        if ([fd isKindOfClass:NSClassFromString(@"MTL4SpecializedFunctionDescriptor")]) {
-            cv = [(MTL4SpecializedFunctionDescriptor *)fd constantValues];
-            if ([fd respondsToSelector:@selector(specializedName)]) specName = [fd specializedName];
-            fd = [(MTL4SpecializedFunctionDescriptor *)fd functionDescriptor];
-        }
-        if ([fd isKindOfClass:NSClassFromString(@"MTL4LibraryFunctionDescriptor")]) {
-            lib = [(MTL4LibraryFunctionDescriptor *)fd library];
-            name = [(MTL4LibraryFunctionDescriptor *)fd name];
-        }
-    } @catch (NSException *ex) { lib = nil; }
+    if (@available(macOS 26.0, *)) {
+        @try {
+            if ([fd isKindOfClass:NSClassFromString(@"MTL4SpecializedFunctionDescriptor")]) {
+                cv = [(MTL4SpecializedFunctionDescriptor *)fd constantValues];
+                if ([fd respondsToSelector:@selector(specializedName)]) specName = [fd specializedName];
+                fd = [(MTL4SpecializedFunctionDescriptor *)fd functionDescriptor];
+            }
+            if ([fd isKindOfClass:NSClassFromString(@"MTL4LibraryFunctionDescriptor")]) {
+                lib = [(MTL4LibraryFunctionDescriptor *)fd library];
+                name = [(MTL4LibraryFunctionDescriptor *)fd name];
+            }
+        } @catch (NSException *ex) { lib = nil; }
+    }
     if (!lib || !name) { *complete = NO; return nil; }
     NSDictionary *lp = get_prov(lib);
     NSMutableDictionary *e = [NSMutableDictionary dictionary];
@@ -7600,54 +7704,56 @@ static NSArray *mtl4_pso_source(id desc, BOOL dynamic) {
     NSMutableOrderedSet *linkedLibs = [NSMutableOrderedSet orderedSet];
     NSMutableDictionary *popts = [NSMutableDictionary dictionary];
     BOOL hasStaticLink = NO, staticComplete = YES;
-    @try {
-        MTL4ComputePipelineDescriptor *cd = (MTL4ComputePipelineDescriptor *)desc;
-        fd = [cd computeFunctionDescriptor];
-        MTL4StaticLinkingDescriptor *link = [cd staticLinkingDescriptor];
-        if ([fd isKindOfClass:NSClassFromString(@"MTL4SpecializedFunctionDescriptor")]) {
-            cv = [(MTL4SpecializedFunctionDescriptor *)fd constantValues];
-            fd = [(MTL4SpecializedFunctionDescriptor *)fd functionDescriptor];
-        }
-        if ([fd isKindOfClass:NSClassFromString(@"MTL4LibraryFunctionDescriptor")]) {
-            lib = [(MTL4LibraryFunctionDescriptor *)fd library];
-            name = [(MTL4LibraryFunctionDescriptor *)fd name];
-        }
-        if (link) {
-            if (link.functionDescriptors.count || link.privateFunctionDescriptors.count || link.groups.count)
-                hasStaticLink = YES;
-            for (id lfd in link.functionDescriptors) {
-                NSDictionary *ent = mtl4_fn_desc_entry(lfd, NO, &staticComplete, linkedLibs);
-                if (ent) [linkedFns addObject:ent];
+    if (@available(macOS 26.0, *)) {
+        @try {
+            MTL4ComputePipelineDescriptor *cd = (MTL4ComputePipelineDescriptor *)desc;
+            fd = [cd computeFunctionDescriptor];
+            MTL4StaticLinkingDescriptor *link = [cd staticLinkingDescriptor];
+            if ([fd isKindOfClass:NSClassFromString(@"MTL4SpecializedFunctionDescriptor")]) {
+                cv = [(MTL4SpecializedFunctionDescriptor *)fd constantValues];
+                fd = [(MTL4SpecializedFunctionDescriptor *)fd functionDescriptor];
             }
-            for (id lfd in link.privateFunctionDescriptors) {
-                NSDictionary *ent = mtl4_fn_desc_entry(lfd, YES, &staticComplete, linkedLibs);
-                if (ent) [linkedFns addObject:ent];
+            if ([fd isKindOfClass:NSClassFromString(@"MTL4LibraryFunctionDescriptor")]) {
+                lib = [(MTL4LibraryFunctionDescriptor *)fd library];
+                name = [(MTL4LibraryFunctionDescriptor *)fd name];
             }
-            for (NSString *gk in link.groups) {
-                NSMutableArray *gnames = [NSMutableArray array];
-                for (id gfd in link.groups[gk]) {
-                    id cur = gfd;
-                    NSString *gn = nil;
-                    if ([cur isKindOfClass:NSClassFromString(@"MTL4SpecializedFunctionDescriptor")]) {
-                        if ([cur respondsToSelector:@selector(specializedName)]) gn = [cur specializedName];
-                        if (!gn.length) cur = [(MTL4SpecializedFunctionDescriptor *)cur functionDescriptor];
-                    }
-                    if (!gn.length && [cur respondsToSelector:@selector(name)]) gn = [cur name];
-                    [gnames addObject:gn ?: @""];
+            if (link) {
+                if (link.functionDescriptors.count || link.privateFunctionDescriptors.count || link.groups.count)
+                    hasStaticLink = YES;
+                for (id lfd in link.functionDescriptors) {
+                    NSDictionary *ent = mtl4_fn_desc_entry(lfd, NO, &staticComplete, linkedLibs);
+                    if (ent) [linkedFns addObject:ent];
                 }
-                linkedGroups[gk] = gnames;
+                for (id lfd in link.privateFunctionDescriptors) {
+                    NSDictionary *ent = mtl4_fn_desc_entry(lfd, YES, &staticComplete, linkedLibs);
+                    if (ent) [linkedFns addObject:ent];
+                }
+                for (NSString *gk in link.groups) {
+                    NSMutableArray *gnames = [NSMutableArray array];
+                    for (id gfd in link.groups[gk]) {
+                        id cur = gfd;
+                        NSString *gn = nil;
+                        if ([cur isKindOfClass:NSClassFromString(@"MTL4SpecializedFunctionDescriptor")]) {
+                            if ([cur respondsToSelector:@selector(specializedName)]) gn = [cur specializedName];
+                            if (!gn.length) cur = [(MTL4SpecializedFunctionDescriptor *)cur functionDescriptor];
+                        }
+                        if (!gn.length && [cur respondsToSelector:@selector(name)]) gn = [cur name];
+                        [gnames addObject:gn ?: @""];
+                    }
+                    linkedGroups[gk] = gnames;
+                }
             }
-        }
-        if ([cd respondsToSelector:@selector(maxTotalThreadsPerThreadgroup)] && cd.maxTotalThreadsPerThreadgroup > 0)
-            popts[@"maxTotalThreadsPerThreadgroup"] = @(cd.maxTotalThreadsPerThreadgroup);
-        if ([cd respondsToSelector:@selector(threadGroupSizeIsMultipleOfThreadExecutionWidth)] &&
-            cd.threadGroupSizeIsMultipleOfThreadExecutionWidth)
-            popts[@"threadGroupSizeIsMultipleOfThreadExecutionWidth"] = @YES;
-        if ([cd respondsToSelector:@selector(maxCallStackDepth)]) {
-            NSUInteger mcs = ((NSUInteger (*)(id, SEL))objc_msgSend)(cd, @selector(maxCallStackDepth));
-            if (mcs > 1) popts[@"maxCallStackDepth"] = @(mcs);
-        }
-    } @catch (NSException *ex) { lib = nil; }
+            if ([cd respondsToSelector:@selector(maxTotalThreadsPerThreadgroup)] && cd.maxTotalThreadsPerThreadgroup > 0)
+                popts[@"maxTotalThreadsPerThreadgroup"] = @(cd.maxTotalThreadsPerThreadgroup);
+            if ([cd respondsToSelector:@selector(threadGroupSizeIsMultipleOfThreadExecutionWidth)] &&
+                cd.threadGroupSizeIsMultipleOfThreadExecutionWidth)
+                popts[@"threadGroupSizeIsMultipleOfThreadExecutionWidth"] = @YES;
+            if ([cd respondsToSelector:@selector(maxCallStackDepth)]) {
+                NSUInteger mcs = ((NSUInteger (*)(id, SEL))objc_msgSend)(cd, @selector(maxCallStackDepth));
+                if (mcs > 1) popts[@"maxCallStackDepth"] = @(mcs);
+            }
+        } @catch (NSException *ex) { lib = nil; }
+    }
     if (!lib || !name) return nil;
     NSDictionary *consts = cv ? objc_getAssociatedObject(cv, kConst) : nil;
     NSDictionary *linkInfo = hasStaticLink ? @{
@@ -7706,12 +7812,14 @@ static void mtl4_binfn_created(id bfn, id desc, NSString *archPath, NSString *im
     if (name.length) p[@"name"] = name;
     if (fd) {
         id lib = nil;
-        @try {
-            if ([fd isKindOfClass:NSClassFromString(@"MTL4SpecializedFunctionDescriptor")])
-                fd = [(MTL4SpecializedFunctionDescriptor *)fd functionDescriptor];
-            if ([fd isKindOfClass:NSClassFromString(@"MTL4LibraryFunctionDescriptor")])
-                lib = [(MTL4LibraryFunctionDescriptor *)fd library];
-        } @catch (NSException *ex) {}
+        if (@available(macOS 26.0, *)) {
+            @try {
+                if ([fd isKindOfClass:NSClassFromString(@"MTL4SpecializedFunctionDescriptor")])
+                    fd = [(MTL4SpecializedFunctionDescriptor *)fd functionDescriptor];
+                if ([fd isKindOfClass:NSClassFromString(@"MTL4LibraryFunctionDescriptor")])
+                    lib = [(MTL4LibraryFunctionDescriptor *)fd library];
+            } @catch (NSException *ex) {}
+        }
         NSDictionary *lp = lib ? get_prov(lib) : nil;
         if (lp) [p addEntriesFromDictionary:lp];
     }
@@ -7735,12 +7843,14 @@ static void mtl4_archive_pso_created(id pso, id arch, id desc, BOOL dynamic, NSS
     }
     NSString *archPath = objc_getAssociatedObject(arch, kArchPath);
     NSString *name = nil;
-    @try {
-        id fd = [(MTL4ComputePipelineDescriptor *)desc computeFunctionDescriptor];
-        if ([fd isKindOfClass:NSClassFromString(@"MTL4SpecializedFunctionDescriptor")])
-            fd = [(MTL4SpecializedFunctionDescriptor *)fd functionDescriptor];
-        if ([fd respondsToSelector:@selector(name)]) name = [fd name];
-    } @catch (NSException *ex) {}
+    if (@available(macOS 26.0, *)) {
+        @try {
+            id fd = [(MTL4ComputePipelineDescriptor *)desc computeFunctionDescriptor];
+            if ([fd isKindOfClass:NSClassFromString(@"MTL4SpecializedFunctionDescriptor")])
+                fd = [(MTL4SpecializedFunctionDescriptor *)fd functionDescriptor];
+            if ([fd respondsToSelector:@selector(name)]) name = [fd name];
+        } @catch (NSException *ex) {}
+    }
     NSMutableDictionary *p = [NSMutableDictionary dictionary];
     p[@"kernel"] = name ?: @"";
     p[@"binary_archives"] = @1;
@@ -8087,7 +8197,7 @@ __attribute__((visibility("default"))) void mtlrec_extent_out(unsigned long long
 // ------------------------------------------------------------------- process start, end, children
 // The analysis trusts a recording only when it saw every process that did GPU work end (an
 // "exit" or "exec" meta line from each image with a start line), no child was started where the
-// recorder cannot follow, and the recorder was loaded before the program ran (recording.py).
+// recorder cannot follow, and the recorder was loaded before the program ran (airlean/record/reader.py).
 static atomic_bool g_started, g_ended; // this image wrote its start line / its exit or exec line
 static char *g_self_path;              // the path dyld loaded this dylib from
 static dispatch_source_t g_sigusr1_src; // GCD signal source triggering mtlrec_rotate on SIGUSR1
@@ -8345,19 +8455,19 @@ static BOOL hardened_binary(const char *path) {
         uint32_t idx[2];   // type, offset (big-endian)
         if (pread(fd, idx, sizeof idx, slice_off + (off_t)sig_off + 12 + (off_t)(i * 8)) != (ssize_t)sizeof idx) break;
         uint32_t btype = ntohl(idx[0]), boff = ntohl(idx[1]);
-        if (btype == 0 && boff + 16 <= sig_sz) {   // CSSLOT_CODEDIRECTORY
+        if (btype == 0 && sig_sz >= 16 && boff <= sig_sz - 16) {   // CSSLOT_CODEDIRECTORY
             uint32_t cd[4];   // magic, length, version, flags
             if (pread(fd, cd, sizeof cd, slice_off + (off_t)sig_off + (off_t)boff) == (ssize_t)sizeof cd &&
                 ntohl(cd[0]) == 0xfade0c02u) {
                 uint32_t flags = ntohl(cd[3]);
                 if (flags & (0x00010000u | 0x00000800u)) restricted = YES;   // CS_RUNTIME | CS_RESTRICT
             }
-        } else if (btype == 5 && boff + 8 <= sig_sz) {   // CSSLOT_ENTITLEMENTS
+        } else if (btype == 5 && sig_sz >= 8 && boff <= sig_sz - 8) {   // CSSLOT_ENTITLEMENTS
             uint32_t eh[2];   // magic, length
             if (pread(fd, eh, sizeof eh, slice_off + (off_t)sig_off + (off_t)boff) == (ssize_t)sizeof eh &&
                 ntohl(eh[0]) == 0xfade7171u) {
                 uint32_t elen = ntohl(eh[1]);
-                if (elen > 8 && elen <= 16384 && boff + elen <= sig_sz) {
+                if (elen > 8 && elen <= 16384 && elen <= sig_sz && boff <= sig_sz - elen) {
                     char ent[16385];
                     size_t nread = elen - 8;
                     if (pread(fd, ent, nread, slice_off + (off_t)sig_off + (off_t)boff + 8) == (ssize_t)nread) {
@@ -8503,13 +8613,15 @@ static BOOL spawn_execs(const posix_spawnattr_t *attr) {
     short f = 0;
     return attr && posix_spawnattr_getflags(attr, &f) == 0 && (f & POSIX_SPAWN_SETEXEC);
 }
-static int mtlrec_posix_spawn(pid_t *pid, const char *path, const posix_spawn_file_actions_t *fa,
-                              const posix_spawnattr_t *attr, char *const argv[], char *const envp[]) {
+static int mtlrec_spawn_common(BOOL use_path, pid_t *pid, const char *file, const char *note_path,
+                               const posix_spawn_file_actions_t *fa, const posix_spawnattr_t *attr,
+                               char *const argv[], char *const envp[]) {
+    int saved_errno = errno;
     char *env[CHILD_ENV_MAX], dyld[CHILD_DYLD_MAX];
     BOOL exec = spawn_execs(attr), excluded = NO;
     envp = envp ?: *_NSGetEnviron();
-    if (!exec || in_child()) envp = child_env(path, envp, env, dyld, &excluded);
-    BOOL ended = exec && child_note(path, argv, envp, YES, excluded);
+    if (!exec || in_child()) envp = child_env(note_path, envp, env, dyld, &excluded);
+    BOOL ended = exec && child_note(note_path, argv, envp, YES, excluded);
     BOOL restore_usr1 = exec && g_sigusr1_installed;
     if (restore_usr1) signal(SIGUSR1, SIG_DFL);
     posix_spawnattr_t local_attr;
@@ -8527,16 +8639,25 @@ static int mtlrec_posix_spawn(pid_t *pid, const char *path, const posix_spawn_fi
             posix_spawnattr_destroy(&local_attr);
         }
     }
-    int r = posix_spawn(pid, path, fa, use_attr, argv, envp);
+    errno = saved_errno;
+    int r = use_path ? posix_spawnp(pid, file, fa, use_attr, argv, envp)
+                     : posix_spawn(pid, file, fa, use_attr, argv, envp);
+    int call_errno = errno;
     if (has_local_attr) posix_spawnattr_destroy(&local_attr);
     if (restore_usr1) signal(SIGUSR1, SIG_IGN);
     if (exec) exec_failed(ended);
-    else if (r == 0) child_note(path, argv, envp, NO, excluded);
+    else if (r == 0) child_note(note_path, argv, envp, NO, excluded);
+    errno = call_errno;
     return r;
+}
+static int mtlrec_posix_spawn(pid_t *pid, const char *path, const posix_spawn_file_actions_t *fa,
+                              const posix_spawnattr_t *attr, char *const argv[], char *const envp[]) {
+    return mtlrec_spawn_common(NO, pid, path, path, fa, attr, argv, envp);
 }
 // posix_spawnp searches PATH for a name without '/'; the note names the program found.
 static int mtlrec_posix_spawnp(pid_t *pid, const char *file, const posix_spawn_file_actions_t *fa,
                                const posix_spawnattr_t *attr, char *const argv[], char *const envp[]) {
+    int saved_errno = errno;
     char found[PATH_MAX];
     const char *path = file;
     const char *dirs = getenv("PATH");
@@ -8551,34 +8672,8 @@ static int mtlrec_posix_spawnp(pid_t *pid, const char *file, const posix_spawn_f
         if (!e) break;
         d = e + 1;
     }
-    char *env[CHILD_ENV_MAX], dyld[CHILD_DYLD_MAX];
-    BOOL exec = spawn_execs(attr), excluded = NO;
-    envp = envp ?: *_NSGetEnviron();
-    if (!exec || in_child()) envp = child_env(path, envp, env, dyld, &excluded);
-    BOOL ended = exec && child_note(path, argv, envp, YES, excluded);
-    BOOL restore_usr1 = exec && g_sigusr1_installed;
-    if (restore_usr1) signal(SIGUSR1, SIG_DFL);
-    posix_spawnattr_t local_attr;
-    BOOL has_local_attr = NO;
-    const posix_spawnattr_t *use_attr = attr;
-    if (!exec && g_sigusr1_installed && attr == NULL && posix_spawnattr_init(&local_attr) == 0) {
-        sigset_t sd;
-        sigemptyset(&sd);
-        sigaddset(&sd, SIGUSR1);
-        if (posix_spawnattr_setsigdefault(&local_attr, &sd) == 0 &&
-            posix_spawnattr_setflags(&local_attr, POSIX_SPAWN_SETSIGDEF) == 0) {
-            use_attr = &local_attr;
-            has_local_attr = YES;
-        } else {
-            posix_spawnattr_destroy(&local_attr);
-        }
-    }
-    int r = posix_spawnp(pid, file, fa, use_attr, argv, envp);
-    if (has_local_attr) posix_spawnattr_destroy(&local_attr);
-    if (restore_usr1) signal(SIGUSR1, SIG_IGN);
-    if (exec) exec_failed(ended);
-    else if (r == 0) child_note(path, argv, envp, NO, excluded);
-    return r;
+    errno = saved_errno;
+    return mtlrec_spawn_common(YES, pid, file, path, fa, attr, argv, envp);
 }
 #define DYLD_INTERPOSE(NEW, OLD) \
     __attribute__((used)) static const struct { const void *replacement, *replacee; } interpose_##OLD \
@@ -9033,7 +9128,17 @@ __attribute__((constructor)) static void mtlrec_init(void) {
 
         // Discover the concrete classes by creating dummy objects (before hooking).
         id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
-        if (!dev) { fprintf(stderr, "[mtlrec] no Metal device\n"); return; }
+        if (!dev) {
+            fprintf(stderr, "[mtlrec] no Metal device\n");
+            atomic_store_explicit(&g_recording, false, memory_order_release);
+            guard_uninstall();
+            FILE **to_close[] = {&g_out, &g_meta, &g_events, &g_after, &g_gpu, &g_blobs};
+            for (size_t ci = 0; ci < sizeof(to_close) / sizeof(to_close[0]); ci++) {
+                if (*to_close[ci]) { fclose(*to_close[ci]); *to_close[ci] = NULL; }
+            }
+            g_events_on = NO; g_after_on = NO; g_gpu_on = NO; g_blobs_on = NO;
+            return;
+        }
         id<MTLCommandQueue> q = [dev newCommandQueue];
         id<MTLCommandBuffer> cb = [q commandBuffer];
         id<MTLComputeCommandEncoder> ce = [cb computeCommandEncoder];

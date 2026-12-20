@@ -1,7 +1,7 @@
 """Advisory AIR patches (after GPURepair).
 
 For one stage B finding, try a minimal change to the kernel's AIR and check the patched kernel
-again on stage B's engine (the Lean finder, `leanstageb.run_dispatch`), with the same launch
+again on stage B's engine (the Lean finder, `airlean.lean.stageb.run_dispatch`), with the same launch
 and options:
 
 - a race between two threads of one threadgroup: a threadgroup barrier (or simdgroup barrier,

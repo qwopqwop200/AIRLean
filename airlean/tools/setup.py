@@ -138,7 +138,11 @@ def check_python(cl: Checklist, py: str) -> bool:
 
 def check_libraries(cl: Checklist, python: str) -> None:
     for lib, mod in (("mlx", "mlx.core"), ("torch", "torch")):
-        r = _run([python, "-c", f"import {mod} as m; print(m.__version__)"])
+        try:
+            r = _run([python, "-c", f"import {mod} as m; print(m.__version__)"], timeout=30)
+        except subprocess.TimeoutExpired:
+            cl.add(None, f"{lib} importable", "timed out (optional)")
+            continue
         if r.returncode == 0:
             cl.add(True, f"{lib} importable", r.stdout.strip())
         else:
@@ -151,17 +155,26 @@ def ensure_mlx_checkout(root: Path) -> Path:
     """Blobless sparse clone of MLX (kernels + python tests) at `root`, reused if present."""
     if not (root / ".git").exists():
         root.parent.mkdir(parents=True, exist_ok=True)
-        r = _run(["git", "clone", "--filter=blob:none", "--sparse", "--no-checkout", MLX_URL, str(root)])
-        if r.returncode != 0:
-            raise RuntimeError(f"git clone {MLX_URL} failed:\n{r.stderr}")
-        r = _run(["git", "-C", str(root), "sparse-checkout", "set", *MLX_SPARSE])
-        if r.returncode != 0:
-            raise RuntimeError(f"git sparse-checkout failed:\n{r.stderr}")
+        existed = root.exists()
+        try:
+            r = _run(
+                ["git", "clone", "--filter=blob:none", "--sparse", "--no-checkout", MLX_URL, str(root)],
+                timeout=300,
+            )
+            if r.returncode != 0:
+                raise RuntimeError(f"git clone {MLX_URL} failed:\n{r.stderr}")
+            r = _run(["git", "-C", str(root), "sparse-checkout", "set", *MLX_SPARSE], timeout=120)
+            if r.returncode != 0:
+                raise RuntimeError(f"git sparse-checkout failed:\n{r.stderr}")
+        except BaseException:
+            if not existed:
+                shutil.rmtree(root, ignore_errors=True)
+            raise
     return root
 
 
-def _git(root: Path, *args, check=True):
-    r = _run(["git", "-C", str(root), *args])
+def _git(root: Path, *args, check=True, timeout: float = 120):
+    r = _run(["git", "-C", str(root), *args], timeout=timeout)
     if check and r.returncode != 0:
         raise RuntimeError(f"git {' '.join(args)} failed:\n{r.stderr}")
     return r.stdout.strip()
@@ -189,7 +202,11 @@ def compile_kernels(src_root: Path, out: Path, jobs: int = 8) -> tuple[int, int]
         name = src[len(KERNELS) + 1:-len(".metal")].replace("/", "__")
         cmd = ["xcrun", "-sdk", "macosx", "metal", *MLX_FLAGS, "-S", "-emit-llvm", "-c", src,
                f"-I{src_root}", "-o", str(out / "ll" / f"{name}.ll")]
-        r = subprocess.run(cmd, cwd=str(src_root), capture_output=True, text=True)
+        try:
+            r = subprocess.run(cmd, cwd=str(src_root), capture_output=True, text=True, timeout=120)
+        except subprocess.TimeoutExpired:
+            (out / "log" / f"{name}.err").write_text("timed out after 120s\n")
+            return name, False
         (out / "log" / f"{name}.err").write_text(r.stderr)
         return name, r.returncode == 0
 
@@ -242,8 +259,8 @@ def build_lean(cl: Checklist) -> bool:
                 False,
                 "Lean executables",
                 "installed without bundled Lean executables (sdist or unsupported platform); "
-                "install the macOS 15+ Apple silicon wheel (macosx_15_0_arm64) or clone the "
-                "source checkout and run `airlean setup --lean`",
+                "install the macOS 15+ Apple silicon wheel (`pip install --only-binary airlean airlean`) "
+                "or clone the source checkout and run `airlean setup --lean`",
             )
             return False
         bad = [why for name in leanexe.EXES if (why := leanexe.stale(name))]
