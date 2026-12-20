@@ -2118,8 +2118,8 @@ def rgo (q : Eval.Prog) (hasSpecUlp : Bool := false) : Nat → RTh P → Group.Y
         match (poisonStore cd e).orElse fun _ => matrixPoisonStore cd rt.th e with
         | some ss =>
           match GroupEval.storesY (M := M) rt.th line ss with
-          | .inl y => liftY hk { rt with chose := true, texChose := true } y
-          | .inr th => rgo q hasSpecUlp k { rt with th, chose := true, texChose := true }
+          | .inl y => liftY hk { rt with chose := true } y
+          | .inr th => rgo q hasSpecUlp k { rt with th, chose := true }
         | none =>
           match GroupEval.request (M := M) ops cd rt.th e with
           | .inl y =>
