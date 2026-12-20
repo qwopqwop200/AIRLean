@@ -122,6 +122,7 @@ def test_hw_profile_derive_from_results_full_and_partial():
     full = hp.derive_profile(
         baseline,
         mathtab_sha256="cf56e8762301c7f3c630c91642a60b276870920e49381f64aad1a7f70acb8032",
+        canaries_ok=True,
     )
     assert full.is_full
     assert set(full.verified_rules) == set(registry.MEASURED_RULES)

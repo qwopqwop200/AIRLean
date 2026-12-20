@@ -247,9 +247,8 @@ def _fc_values(d, info):
 
 
 def _code_group_key(d) -> tuple:
-    import hashlib
-    src_h = hashlib.sha256((d.source or "").encode()).hexdigest() if d.source else ""
-    return (d.kernel, d.library_path, src_h, json.dumps(d.function_constants, sort_keys=True))
+    from airlean.engine.pipeline import code_id
+    return (d.kernel, code_id(d), json.dumps(d.function_constants, sort_keys=True, default=str))
 
 
 def _grouped_dispatches(jsonl, kernel_re=None) -> list[list]:
@@ -306,13 +305,13 @@ def analyze_recording(jsonl, index_dirs=(), kernel_re=None, sample=None, *,
             out.append(KernelResult(d0.kernel, str(ll), error=f"parse: {e}"))
             continue
         fcv = _fc_values(d0, info)
-        # Deduplicate distinct launches by (grid, tptg, recorded constant values); keep first
-        # dispatch and prioritize largest grids within `max_launches`.
+        # Deduplicate distinct launches by (dispatch_kind, grid, tptg, recorded constant values);
+        # keep first dispatch and prioritize largest grids within `max_launches`.
         distinct: list[tuple] = []
         seen_launch: set = set()
         for d in grp:
             rec = _recorded_values(d, info)
-            lkey = (tuple(d.grid), tuple(d.threads_per_threadgroup), tuple(sorted(rec.items())))
+            lkey = (d.dispatch_kind, tuple(d.grid), tuple(d.threads_per_threadgroup), tuple(sorted(rec.items())))
             if lkey in seen_launch:
                 continue
             seen_launch.add(lkey)
@@ -345,6 +344,12 @@ def analyze_recording(jsonl, index_dirs=(), kernel_re=None, sample=None, *,
             for d_i, ans in zip(extra_ds, lean_run(extra_reqs)):
                 if "tool_error" in ans:
                     raise ToolError(f"overflowcheck failed: {ans['tool_error']}")
+                if "error" in ans or "accesses" not in ans:
+                    err = ans.get("error") or ans.get("lean_error") or "malformed answer"
+                    kr.lean_error = kr.lean_error or str(err)
+                    if not kr.error:
+                        kr.error = f"overflowcheck: {err}"
+                    continue
                 for item in lean_definite(ans):
                     dk = (item.get("line"), item.get("kind"))
                     if dk in seen_def:
@@ -540,7 +545,12 @@ def _main(a, rx) -> int:
         with open(a.json, "w", encoding="utf-8") as fh:
             for kr in results:
                 fh.write(json.dumps({"kernel": kr.kernel, "ll": kr.ll, "error": kr.error,
-                                     "accesses": kr.accesses, "unknown": kr.unknown,
+                                     "accesses": kr.accesses,
+                                     "narrow_accesses": kr.narrow_accesses,
+                                     "unknown": kr.unknown,
+                                     "lean_clean": kr.lean_clean,
+                                     "lean_definite": kr.lean_definite,
+                                     "lean_error": kr.lean_error,
                                      "seconds": round(kr.seconds, 3),
                                      "reports": [dict(r, sibling64=sibling64(kr.kernel, names))
                                                  for r in kr.reports]}) + "\n")

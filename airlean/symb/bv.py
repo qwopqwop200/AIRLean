@@ -672,6 +672,7 @@ def umul_ovf(x, y):
 
 def smul_ovf(x, y):
     w = x.w if x.__class__ is T else y.w
+    x, y = _coerce(x, w), _coerce(y, w)
     lo = 1 << (w - 1)
     return And(x != 0, Or((x * y) / x != y, And(x == mask(w), y == lo)))
 

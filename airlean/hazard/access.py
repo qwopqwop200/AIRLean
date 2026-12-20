@@ -158,22 +158,26 @@ def _masks(path, r: dict) -> tuple:
     """(reads, writes, atomics, final) of a Lean access-set run from the files leaneval wrote
     (`LeanEval.hzOut`), in MTLBuffer offsets and ending at the last byte accessed: the masks of
     the allocations of one MTLBuffer merged (a tainted access wins), the final bytes and byte
-    states (the interpreter's: 1 exact) of the one that wrote, as far as its writes mask."""
+    states (the interpreter's: 1 exact) composited across every allocation that wrote (bytes
+    written by more than one allocation marked non-exact)."""
     import numpy as np
     out: tuple = ({}, {}, {}, {})
-    writer = {}
+    writers: dict = {}
     for k, *lens in r.get("access") or ():
         a = r["setup"]["allocs"][k]
         bid = a["store"]
         if not bid or bid.startswith("#"):  # an MTLBuffer without a recorded id: in no other op
             continue
         shift = a["abase"]                  # case allocation offset -> MTLBuffer offset
+        w_mask = None
         for dst, tag, n in zip(out, "rwx", lens):
             if not n:
                 continue
             # bit 0: an exact access, bit 1: a tainted one, which wins
             cur = _mtl(np.minimum(np.fromfile(path / f"hz{k}{tag}.bin", np.uint8), 2), shift,
                        n + shift)
+            if tag == "w":
+                w_mask = cur > 0
             prev = dst.get(bid)
             if prev is not None:            # another binding of the MTLBuffer: 2 wins over 1
                 if len(prev) > len(cur):
@@ -181,12 +185,34 @@ def _masks(path, r: dict) -> tuple:
                 cur[:len(prev)] = np.maximum(cur[:len(prev)], prev)
             dst[bid] = cur
         if lens[1]:
-            writer[bid] = (k, shift)
+            writers.setdefault(bid, []).append((k, shift, w_mask))
     for bid, w in out[1].items():
-        k, shift = writer[bid]
-        data = np.fromfile(path / f"hz{k}d.bin", np.uint8)
-        st = np.fromfile(path / f"hz{k}s.bin", np.uint8)
-        out[3][bid] = (_mtl(data, shift, len(w)), _mtl(_state(st), shift, len(w)))
+        ws = writers[bid]
+        if len(ws) == 1:
+            k, shift, _ = ws[0]
+            data = np.fromfile(path / f"hz{k}d.bin", np.uint8)
+            st = np.fromfile(path / f"hz{k}s.bin", np.uint8)
+            out[3][bid] = (_mtl(data, shift, len(w)), _mtl(_state(st), shift, len(w)))
+        else:
+            n = len(w)
+            fd = np.zeros(n, np.uint8)
+            fs = np.zeros(n, np.uint8)
+            seen = np.zeros(n, bool)
+            multi = np.zeros(n, bool)
+            for k, shift, wm in ws:
+                data = _mtl(np.fromfile(path / f"hz{k}d.bin", np.uint8), shift, n)
+                st = _mtl(_state(np.fromfile(path / f"hz{k}s.bin", np.uint8)), shift, n)
+                m = np.zeros(n, bool)
+                m[:len(wm)] = wm
+                multi |= seen & m
+                first = m & ~seen
+                fd[first] = data[first]
+                fs[first] = st[first]
+                seen |= m
+            if multi.any():
+                fd[multi] = 0
+                fs[multi] = 2
+            out[3][bid] = (fd, fs)
     return out
 
 

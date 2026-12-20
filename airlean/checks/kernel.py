@@ -34,7 +34,6 @@ from pathlib import Path
 
 from airlean.dispatch import BufferBinding, Dispatch
 from airlean.errors import FAIL_ON, ToolError, UsageError
-from airlean.lean.exe import Mismatch
 
 # numpy dtype of each --buf dtype; bfloat16 is kept as the top half of a float32
 DTYPES = ("float32", "float16", "bfloat16", "int8", "uint8", "int16", "uint16", "int32", "uint32",
@@ -89,6 +88,7 @@ def _build_pixel_formats() -> dict[str, int]:
 
 PIXEL_FORMATS = _build_pixel_formats()
 _LOCAL_INCLUDE_RE = re.compile(r'^\s*#\s*include\s*"([^"]+)"', re.M)
+_ANGLE_INCLUDE_RE = re.compile(r'^\s*#\s*include\s*<([^>]+)>', re.M)
 
 
 def dims(s: str) -> tuple:
@@ -243,10 +243,12 @@ def parse_tex(spec: str) -> dict:
 
 
 def _collect_local_includes(path: Path, include_dirs: tuple[Path, ...]) -> list[tuple[str, bytes]]:
-    """Collect transitively included local headers (`#include "..."`) for cache invalidation."""
+    """Collect transitively included local headers (`#include "..."` and `#include <...>`
+    resolved via `include_dirs` / source parent) for cache invalidation."""
     seen: set[Path] = set()
     out: list[tuple[str, bytes]] = []
-    search = [path.parent, *include_dirs]
+    src = path.resolve()
+    search = [src.parent, *include_dirs]
 
     def walk(cur: Path) -> None:
         if cur in seen or not cur.is_file():
@@ -261,8 +263,14 @@ def _collect_local_includes(path: Path, include_dirs: tuple[Path, ...]) -> list[
                 if cand.is_file():
                     walk(cand)
                     break
+        for inc in _ANGLE_INCLUDE_RE.findall(text):
+            for base in search:
+                cand = (base / inc).resolve()
+                if cand.is_file():
+                    walk(cand)
+                    break
 
-    walk(path.resolve())
+    walk(src)
     return out
 
 
@@ -309,14 +317,7 @@ def compile_to_metallib(path: Path, *, include_dirs: tuple[Path, ...] = (),
     return out
 
 
-def kernel_slots(ll, kernel: str) -> tuple[dict, dict, dict, list[int]]:
-    """Return `(buffers, tg_slots, tex_slots, sampler_slots)` of `kernel`'s used arguments in `ll`."""
-    from airlean.errors import Unsupported
-    from airlean.lean import airinfo
-    try:
-        info = airinfo.kernel(ll, kernel)
-    except Unsupported as e:
-        raise UsageError(f"no kernel {kernel!r} in the source ({e})") from None
+def _slots_from_info(info: dict, kernel: str) -> tuple[dict, dict, dict, list[int]]:
     bufs, tgs, texs, samps = {}, {}, {}, []
     for a in info["args"]:
         if a["unused"] or a["kind"] == "builtin":
@@ -336,6 +337,17 @@ def kernel_slots(ll, kernel: str) -> tuple[dict, dict, dict, list[int]]:
             raise UsageError(f"argument {a['name']!r} of {kernel} is a {kind} argument; "
                              f"`airlean kernel` binds buffers, threadgroup memory, textures, and samplers")
     return bufs, tgs, texs, sorted(set(samps))
+
+
+def kernel_slots(ll, kernel: str) -> tuple[dict, dict, dict, list[int]]:
+    """Return `(buffers, tg_slots, tex_slots, sampler_slots)` of `kernel`'s used arguments in `ll`."""
+    from airlean.errors import Unsupported
+    from airlean.lean import airinfo
+    try:
+        info = airinfo.kernel(ll, kernel)
+    except Unsupported as e:
+        raise UsageError(f"no kernel {kernel!r} in the source ({e})") from None
+    return _slots_from_info(info, kernel)
 
 
 def load_spec(path: str | Path) -> dict:
@@ -606,10 +618,10 @@ def watch_loop(run_once, get_paths, *, interval: float = 0.3, max_runs: int | No
     prev: list | None = None
     last_rc = 0
     runs = 0
-    stamp = _files_stamp(get_paths())
 
     try:
         while True:
+            stamp = _files_stamp(get_paths())
             runs += 1
             try:
                 findings, rc = run_once()
@@ -639,17 +651,15 @@ def watch_loop(run_once, get_paths, *, interval: float = 0.3, max_runs: int | No
             if max_runs is not None and runs >= max_runs:
                 return last_rc
 
-            stamp = _files_stamp(get_paths())
             while True:
-                do_sleep(interval)
                 cur_paths = get_paths()
                 cur_stamp = _files_stamp(cur_paths)
                 if cur_stamp != stamp:
                     changed = sorted(Path(k).name for k in set(stamp) | set(cur_stamp)
                                      if stamp.get(k) != cur_stamp.get(k))
                     print(f"--- changed: {', '.join(changed)} ---", file=out, flush=True)
-                    stamp = cur_stamp
                     break
+                do_sleep(interval)
     except KeyboardInterrupt:
         return last_rc
 
@@ -1396,22 +1406,40 @@ def list_kernels(
         raise UsageError(f"cannot read {path}: file not found")
 
     if p.suffix == ".metallib":
-        fn_map = list_metallib_functions(p)
+        from airlean.errors import Unsupported
+        try:
+            fn_map = list_metallib_functions(p)
+        except CompileError as e:
+            tool = missing_tool(e)
+            if tool:
+                raise ToolError(f"the Metal toolchain is missing: `{tool}` cannot be run") from e
+            raise UsageError(f"cannot read metallib {path}: {e}") from None
         out = []
-        for name in sorted(fn_map):
-            entry: dict = {"name": name, "buffers": [], "threadgroup_memory": [], "textures": [], "samplers": []}
+        for name, fe in sorted(fn_map.items()):
+            if fe.type not in (None, 2):
+                continue
             try:
                 ll = ll_from_metallib(p, name)
-                bufs, tgs, texs, samps = kernel_slots(ll, name)
-                entry["buffers"] = [{"name": n, "slot": i} for n, i in sorted(bufs.items(), key=lambda kv: kv[1])]
-                entry["threadgroup_memory"] = [{"name": n, "slot": i} for n, i in sorted(tgs.items(), key=lambda kv: kv[1])]
-                entry["textures"] = [{"name": n, "slot": i} for n, i in sorted(texs.items(), key=lambda kv: kv[1])]
-                entry["samplers"] = samps
-            except (ToolError, Mismatch):
-                raise
-            except Exception:  # noqa: BLE001 - non-compute functions (vertex/fragment) may not be in !air.kernel
-                pass
-            out.append(entry)
+            except CompileError as e:
+                tool = missing_tool(e)
+                if tool:
+                    raise ToolError(f"the Metal toolchain is missing: `{tool}` cannot be run") from e
+                raise UsageError(f"cannot extract kernel {name!r} from {path}: {e}") from None
+            try:
+                info = airinfo.kernel(ll, name)
+            except Unsupported:
+                if fe.type is None:
+                    continue
+                out.append({"name": name, "buffers": [], "threadgroup_memory": [], "textures": [], "samplers": []})
+                continue
+            bufs, tgs, texs, samps = _slots_from_info(info, name)
+            out.append({
+                "name": name,
+                "buffers": [{"name": n, "slot": i} for n, i in sorted(bufs.items(), key=lambda kv: kv[1])],
+                "threadgroup_memory": [{"name": n, "slot": i} for n, i in sorted(tgs.items(), key=lambda kv: kv[1])],
+                "textures": [{"name": n, "slot": i} for n, i in sorted(texs.items(), key=lambda kv: kv[1])],
+                "samplers": samps,
+            })
         return out
 
     def_map, opts = _build_compile_options(defines, std, math_mode, fp32_math)

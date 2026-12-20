@@ -244,7 +244,8 @@ def compile_metal(path: str | Path | None = None, *, text: str | None = None,
         flags.append(f"-I{Path(d).resolve()}")
     if isinstance(defines, dict):
         for k, v in sorted(defines.items()):
-            flags.append(f"-D{k}" if v is None else f"-D{k}={v}")
+            val = int(v) if isinstance(v, bool) else v
+            flags.append(f"-D{k}" if val is None else f"-D{k}={val}")
     else:
         flags.extend(f"-D{d}" for d in (defines or ()))
     flags.extend(extra_flags)
@@ -275,7 +276,15 @@ def compile_metal(path: str | Path | None = None, *, text: str | None = None,
         return out
     if src_path is None:
         src_file = dst_dir / f"{stem}.metal"       # next to its output: out_dir keeps out/ clean
-        src_file.write_text(text)
+        fd, tmp_src_s = tempfile.mkstemp(prefix=f".{stem}.", suffix=".metal.tmp", dir=dst_dir)
+        tmp_src = Path(tmp_src_s)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(text)
+            os.replace(tmp_src, src_file)
+        except BaseException:
+            tmp_src.unlink(missing_ok=True)
+            raise
     else:
         src_file = src_path
     tmp = out.with_suffix(f".tmp{os.getpid()}.ll")
@@ -426,21 +435,19 @@ def compile_ll_to_metallib(ll_path: str | Path, out_path: str | Path, *,
     """
     ll_path, out_path = Path(ll_path), Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    air = out_path.with_suffix(".air")
-    try:
-        # metal-as is a plain assembler: disassembling its output gives back the input IR
-        # exactly.  (`metal -c x.ll` also works; it only permutes use-lists.)
-        _run("metal-as", [str(ll_path), "-o", str(air)], reads=[ll_path.parent], writes=[air.parent])
-    except CompileError as e:
+    with tempfile.TemporaryDirectory(prefix=".airlean_air_", dir=out_path.parent) as td:
+        td_path = Path(td)
+        air = td_path / "module.air"
         try:
-            _run("metal", ["-c", str(ll_path), "-o", str(air)], reads=[ll_path.parent], writes=[air.parent])
-        except CompileError:
-            raise e from None
-    try:
-        _run("metallib", [str(air), "-o", str(out_path)], writes=[out_path.parent])
-    finally:
-        if air.exists():
-            air.unlink()
+            # metal-as is a plain assembler: disassembling its output gives back the input IR
+            # exactly.  (`metal -c x.ll` also works; it only permutes use-lists.)
+            _run("metal-as", [str(ll_path), "-o", str(air)], reads=[ll_path.parent], writes=[td_path])
+        except CompileError as e:
+            try:
+                _run("metal", ["-c", str(ll_path), "-o", str(air)], reads=[ll_path.parent], writes=[td_path])
+            except CompileError:
+                raise e from None
+        _run("metallib", [str(air), "-o", str(out_path)], reads=[td_path], writes=[out_path.parent])
     if verify_load:
         text = ll_path.read_text()
         kernels = _kernel_names_in_ll(text)

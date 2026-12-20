@@ -43,6 +43,8 @@ from __future__ import annotations
 
 import base64
 import json
+import math
+import numbers
 from collections.abc import Callable
 from pathlib import Path
 
@@ -307,8 +309,10 @@ def _after_valid_for_region(timeline: list, start_pos: int, cb, bid: str, lo: in
                 return False
         else:
             _, _op, _sbid, _soff, dbid, doff, size, bcb = item
-            if bcb != cb or not bid or not dbid or size <= 0:
+            if bcb != cb or size <= 0:
                 continue
+            if not bid or not dbid:
+                return False
             if dbid == bid and _overlaps(lo, hi, doff, doff + size):
                 return False
     return True
@@ -1033,8 +1037,19 @@ def _all_finite(xs) -> bool:
     """Every element of every array in xs is finite, with one host sync."""
     if not xs:
         return True
-    if type(xs[0]).__module__.startswith("torch"):
+    rest = []
+    for x in xs:
+        if isinstance(x, numbers.Integral):
+            continue
+        if isinstance(x, numbers.Real):
+            if not math.isfinite(x):
+                return False
+        else:
+            rest.append(x)
+    if not rest:
+        return True
+    if type(rest[0]).__module__.startswith("torch"):
         import torch
-        return bool(torch.stack([torch.isfinite(x).all() for x in xs]).all())
+        return bool(torch.stack([torch.isfinite(x).all() for x in rest]).all())
     import mlx.core as mx
-    return bool(mx.all(mx.stack([mx.isfinite(x).all() for x in xs])).item())
+    return bool(mx.all(mx.stack([mx.isfinite(x).all() for x in rest])).item())

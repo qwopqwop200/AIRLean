@@ -35,14 +35,33 @@ class SymbResult:
 def _data_sig(d) -> str | None:
     """Content digest for the stage C result cache, or None when an exact buffer exceeds
     `LIGHT_LIMIT` (skipping the cache instead of colliding on unhashed bytes)."""
+    from airlean.dispatch import LazyBytes, stored
     h = hashlib.blake2b(digest_size=12)
-    for b in sorted(d.buffers, key=lambda b: b.index):
+
+    def _feed(tag: bytes, b) -> bool:
+        h.update(tag)
         h.update(repr((b.index, b.length, b.offset, b.alloc_length, b.buffer_id, b.data_valid,
-                       b.logical_length)).encode())
-        if b.data is not None and b.data_valid:
-            if len(b.data) > LIGHT_LIMIT:
-                return None
-            h.update(b.data)
+                       b.logical_length, getattr(b, "extent", None),
+                       getattr(b, "extent_src", None))).encode())
+        if b.data_valid:
+            for field_name, ftag in (("data", b"\x01D"), ("data_before", b"\x01B")):
+                v = stored(b, field_name)
+                if v is None and field_name in getattr(b, "__dict__", ()):
+                    v = getattr(b, field_name)
+                if v is not None:
+                    if len(v) > LIGHT_LIMIT:
+                        return False
+                    raw = v.get() if isinstance(v, LazyBytes) else v
+                    h.update(ftag + len(raw).to_bytes(8, "little"))
+                    h.update(raw)
+        return True
+
+    for b in sorted(d.buffers, key=lambda b: b.index):
+        if not _feed(b"\x00BUF", b):
+            return None
+    for r in sorted(getattr(d, "resources", ()), key=lambda r: (r.buffer_id, r.offset, r.length, r.index)):
+        if not _feed(b"\x00RES", r):
+            return None
     return h.hexdigest()
 
 
