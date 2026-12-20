@@ -152,7 +152,7 @@ def _want(t, dmap, modes) -> dict:
     fences = ref.fence_kernels(t, dmap)
     enc = {op.n: op.enc for op in t.ops}
     return {"may_write": sorted([op.n, u] for op in t.ops for u in op.bufs if ref.may_write(op, u, dsp(op), modes)),
-            "mlx": [[enc[n], k == "fence_update", u, v] for n, (k, u, v) in fences.items()],
+            "mlx": [[enc[n], k == "fence_update", u, v, n] for n, (k, u, v) in fences.items()],
             "fence_ops": [[n, u] for n, (_k, u, _v) in fences.items() if u is not None],
             "modes": sorted([op.n, u, m] for op in t.ops for u in op.bufs
                             if (m := ref.race_mode(op, u, dsp(op), modes)) != 3)}
@@ -375,3 +375,102 @@ def test_kernel_extents_are_the_pythons(tmp_path, monkeypatch, cases=300):
             seen["subset"] += 1
         seen["some"] += any(s == "kernel-arg" for x in got for _e, s in x)
     assert all(seen.values()), seen
+
+
+def test_pointer_target_on_readonly_binding_may_write(kernels):
+    """A pointer-forming kernel binding a buffer read-only while also targeting it via a pointer
+    fixup must be marked may_write (raceMode != 1) so read-before-write races are not dropped."""
+    kernels["ptr_k"] = kernel_text("ptr_k", [(0, "read", 1, False), (1, "read", 1, False)], forms=True)
+    t = Trace(pid=1)
+    t.cbs[1] = dict(q=100, commit=10, encs=[])
+    t.encs[10] = dict(cb=1, kind="compute", n=0, concurrent=False, barriers=[])
+    op = Op(1, 1, 10, 1, "dispatch", seq=1)
+    op.bufs = {1: "0xa", 2: "0xb"}
+    t.ops.append(op)
+    d = Dispatch(
+        kernel="ptr_k", seq=1, pid=1, origin="rec:pid=1",
+        buffers=[
+            BufferBinding(0, 64, buffer_id="0xa", alloc_length=64),
+            BufferBinding(1, 64, buffer_id="0xb", alloc_length=64),
+        ],
+        pointer_fixups=[{"in": "buffer", "index": 1, "offset": 0, "target": "0xa", "target_offset": 0}],
+        source="src",
+    )
+    rows = _rows(t, {(1, 0, 1): d})
+    assert [1, 1] in rows["may_write"]
+    # code 3 (may access + may write, not only-reads) is omitted from sparse modes
+    assert all(r[:2] != [1, 1] for r in rows["modes"])
+
+
+def test_missing_buffer_id_does_not_claim_no_access(kernels):
+    """An op whose buffer binding has no buffer_id (None / sentinel) must never get raceMode 0."""
+    kernels["k_ro"] = kernel_text("k_ro", [(0, "read", 1, False)], forms=False)
+    t = Trace(pid=1)
+    t.cbs[1] = dict(q=100, commit=10, encs=[])
+    t.encs[10] = dict(cb=1, kind="compute", n=0, concurrent=False, barriers=[])
+    op = Op(1, 1, 10, 1, "dispatch", seq=1)
+    op.bufs = {1: None}
+    t.ops.append(op)
+    d = Dispatch(
+        kernel="k_ro", seq=1, pid=1, origin="rec:pid=1",
+        buffers=[BufferBinding(0, 64, buffer_id="0xa", alloc_length=64)],
+        source="src",
+    )
+    rows = _rows(t, {(1, 0, 1): d})
+    assert all(not (r[0] == 1 and r[1] == 1 and r[2] == 0) for r in rows["modes"])
+
+
+def test_cyclic_type_alias_terminates_in_hazard_air():
+    """Cyclic named struct types must terminate in HazardAir.hasPtr instead of diverging."""
+    ll = (
+        DL
+        + "%A = type { %B }\n%B = type { %A }\n"
+        + "define void @cyc(i32 addrspace(1)* %a0, %A addrspace(1)* %a1) {\n"
+        + "  %v = load %A, %A addrspace(1)* %a1, align 4\n"
+        + "  ret void\n}\n"
+        + DECLS
+        + "\n!air.kernel = !{!0}\n"
+        + "!0 = !{void (i32 addrspace(1)*, %A addrspace(1)*)* @cyc, !1, !2}\n"
+        + "!1 = !{}\n!2 = !{!3}\n"
+        + '!3 = !{i32 0, !"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read_write", '
+        + '!"air.address_space", i32 1, !"air.arg_type_size", i32 4, !"air.arg_type_align_size", '
+        + 'i32 4, !"air.arg_type_name", !"int", !"air.arg_name", !"a0"}\n'
+    )
+    ans = lean._run({"air": [[ll, "cyc", {}]]})["air"][0]
+    assert isinstance(ans, dict) and ans["forms_pointers"] is True
+
+
+def test_partial_mtl4_intermediate_producer_qbarrier_caps_to_suspect():
+    """A vis=0 producer q_barrier in an intermediate Metal 4 encoder between x and y must cap the
+    race tier to SUSPECT (matching CmdOrder.m4Direct's intermediate-encoder rule)."""
+    m4_disp = 1 << 27
+    diff_byte = [0, 1, 0, 1, 0, 0, True, True, 7, 1, 0, 1, 0, 1, 0, 1]
+    trace = {
+        "cbs": [[1, 100, 30, None, None, None, True]],
+        "encs": [
+            [10, 1, 1, True, True, True],
+            [20, 1, 5, True, True, True],
+            [30, 1, 10, True, True, True],
+        ],
+        "ops": [[2, 10, 1, [1], m4_disp], [12, 30, 1, [1], m4_disp]],
+        "untracked": [1],
+        "may_write": [[2, 1], [12, 1]],
+        "barriers": [],
+        "q_barriers": [[20, 1, 6, True, m4_disp, m4_disp, 0]],
+        "fence_updates": [],
+        "fence_waits": [],
+        "signals": [],
+        "waits": [],
+        "q_signals": [],
+        "q_waits": [],
+        "host_events": [],
+        "host_signals": [],
+        "mlx": [],
+        "icb_calls": [],
+    }
+    ans = lean._run({
+        "trace": trace,
+        "ctx": {"blits": [], "icb": [], "mtl4": True, "efault": False},
+        "race": [[2, 12, 1, [diff_byte]]],
+    })
+    assert ans["race"][0] == ["u", "cross-encoder-mtl4", "suspect"], ans

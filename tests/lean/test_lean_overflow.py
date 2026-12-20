@@ -229,3 +229,231 @@ def test_unparsable_air_is_not_checked(exe):
     a, b = overflow.lean_run([bad, good])
     assert a["error"].startswith("parse error at line 2") and "checked" not in a, a
     assert b.get("error") is None and b["checked"], b
+
+
+def _kmeta(kname: str, arg1_type: str = "int", arg1_space: int = 2) -> str:
+    return (
+        "\n!air.kernel = !{!0}\n"
+        f"!0 = !{{void (float addrspace(1)*, i32 addrspace({arg1_space})*, i32)* @{kname}, !1, !2}}\n"
+        "!1 = !{}\n"
+        "!2 = !{!3, !4, !5}\n"
+        '!3 = !{i32 0, !"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read_write", '
+        '!"air.address_space", i32 1, !"air.arg_type_size", i32 4, !"air.arg_type_align_size", '
+        'i32 4, !"air.arg_type_name", !"float", !"air.arg_name", !"out"}\n'
+        f'!4 = !{{i32 1, !"air.buffer", !"air.location_index", i32 1, i32 1, !"air.read", '
+        f'!"air.address_space", i32 {arg1_space}, !"air.arg_type_size", i32 4, '
+        f'!"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"{arg1_type}", '
+        '!"air.arg_name", !"arg1"}\n'
+        '!5 = !{i32 2, !"air.thread_position_in_grid", !"air.arg_type_name", !"uint", '
+        '!"air.arg_name", !"tid"}\n'
+    )
+
+
+def test_malformed_request_fields_return_error(exe):
+    """LBUG056: malformed or negative request fields return an error rather than coercing."""
+    from test_sem_ir import DL
+
+    ir = (
+        DL
+        + "define void @k_ok(float addrspace(1)* %out, i32 addrspace(2)* %arg1, i32 %tid) {\n"
+        + "  ret void\n}\n"
+        + _kmeta("k_ok")
+    )
+    base = {"kernel": "k_ok", "text": ir}
+    bad_reqs = [
+        {**base, "tptg": [1, 2]},
+        {**base, "tptg": [-1, 1, 1]},
+        {**base, "rec": [[1, 0, 32]]},
+        {**base, "rec": [["bad", 0, 32, 1]]},
+        {**base, "fc": [["g"]]},
+        {**base, "fc": [["g", "bad"]]},
+        {**base, "cap": -1},
+        {**base, "fuel": -5},
+        {**base, "search": {"launch": {"tptg": [-1, 1, 1]}}},
+    ]
+    good_null_opt = {
+        **base,
+        "cap": None,
+        "fuel": None,
+        "tptg": None,
+        "fc": [["g", None]],
+    }
+    answers = overflow.lean_run(bad_reqs + [good_null_opt])
+    for req, ans in zip(bad_reqs, answers[:-1]):
+        assert "error" in ans and "checked" not in ans, (req, ans)
+    ok = answers[-1]
+    assert ok.get("error") is None and ok["checked"], ok
+
+
+def test_unknown_ptr_icmp_null_not_folded_constant(exe):
+    """LBUG065: icmp eq/ne on unknown-root pointer and null must not fold to a constant."""
+    from test_sem_ir import DL
+
+    ir = (
+        DL
+        + """
+define void @k_ptr_null(float addrspace(1)* %out, i64 %raw, i32 %tid) {
+entry:
+  %p = inttoptr i64 %raw to float addrspace(1)*
+  %isnull = icmp eq float addrspace(1)* %p, null
+  br i1 %isnull, label %then, label %exit
+then:
+  %m = mul i32 %tid, 65536
+  %z = zext i32 %m to i64
+  %q = getelementptr inbounds float, float addrspace(1)* %out, i64 %z
+  store float 1.0, float addrspace(1)* %q, align 4
+  br label %exit
+exit:
+  ret void
+}
+!air.kernel = !{!0}
+!0 = !{void (float addrspace(1)*, i64, i32)* @k_ptr_null, !1, !2}
+!1 = !{}
+!2 = !{!3, !4, !5}
+!3 = !{i32 0, !"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read_write", !"air.address_space", i32 1, !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"float", !"air.arg_name", !"out"}
+!4 = !{i32 1, !"air.arg_type_size", i32 8, !"air.arg_type_align_size", i32 8, !"air.arg_type_name", !"ulong", !"air.arg_name", !"raw"}
+!5 = !{i32 2, !"air.thread_position_in_grid", !"air.arg_type_name", !"uint", !"air.arg_name", !"tid"}
+"""
+    )
+    req = {
+        "kernel": "k_ptr_null",
+        "text": ir,
+        "recorded": True,
+        "rec": [],
+        "tptg": [1, 1, 1],
+        "tgpg": [65537, 1, 1],
+        "tpg": [65537, 1, 1],
+    }
+    (ans,) = overflow.lean_run([req])
+    assert ans.get("error") is None and ans["checked"], ans
+    assert overflow.lean_definite(ans) == [], ans
+
+
+def test_struct_typename_prefix_not_trusted_for_sign(exe):
+    """LBUG066: struct typeName starting with 'int' (e.g. 'int_params') must not bypass sign guard."""
+    from test_sem_ir import DL
+
+    body = """
+define void @k_sign(float addrspace(1)* %out, i32 addrspace(2)* %arg1, i32 %tid) {
+entry:
+  %v = load i32, i32 addrspace(2)* %arg1, align 4
+  %m = sub i32 0, %v
+  %idx = sext i32 %m to i64
+  %p = getelementptr inbounds float, float addrspace(1)* %out, i64 %idx
+  store float 1.0, float addrspace(1)* %p, align 4
+  ret void
+}
+"""
+    struct_req = {
+        "kernel": "k_sign",
+        "text": DL + body + _kmeta("k_sign", arg1_type="int_params"),
+        "recorded": True,
+        "rec": [[1, 0, 32, 1 << 31]],
+        "tptg": [1, 1, 1],
+        "tgpg": [1, 1, 1],
+        "tpg": [1, 1, 1],
+    }
+    scalar_req = {
+        **struct_req,
+        "text": DL + body + _kmeta("k_sign", arg1_type="int"),
+    }
+    a_struct, a_scalar = overflow.lean_run([struct_req, scalar_req])
+    assert a_struct.get("error") is None and a_struct["checked"], a_struct
+    assert overflow.lean_definite(a_struct) == [], a_struct
+    assert a_scalar.get("error") is None and a_scalar["checked"], a_scalar
+    assert len(overflow.lean_definite(a_scalar)) == 1, a_scalar
+
+
+def test_alloca_select_not_forwarded_stale(exe):
+    """LBUG067: alloca address flowing through select must not forward stale constants."""
+    from test_sem_ir import DL
+
+    ir = (
+        DL
+        + """
+define void @k_alloca_sel(float addrspace(1)* %out, i32 addrspace(2)* %arg1, i32 %tid) {
+entry:
+  %a = alloca i32, align 4
+  %b = alloca i32, align 4
+  store i32 0, i32* %a, align 4
+  %s = load i32, i32 addrspace(2)* %arg1, align 4
+  %mul = mul i32 %tid, %s
+  %cond = icmp eq i32 %tid, 0
+  %p = select i1 %cond, i32* %a, i32* %b
+  store i32 %mul, i32* %p, align 4
+  %idx32 = load i32, i32* %a, align 4
+  %idx64 = sext i32 %idx32 to i64
+  %q = getelementptr inbounds float, float addrspace(1)* %out, i64 %idx64
+  store float 1.0, float addrspace(1)* %q, align 4
+  ret void
+}
+"""
+        + _kmeta("k_alloca_sel")
+    )
+    (ans,) = overflow.lean_run([{"kernel": "k_alloca_sel", "text": ir}])
+    assert ans.get("error") is None and ans["checked"], ans
+    stores = [x for x in ans["accesses"] if x["kind"] == "store"]
+    assert len(stores) == 1 and stores[0]["verdict"] == "maywrap", ans
+    assert overflow.lean_definite(ans) == [], ans
+
+
+def test_inline_budget_precheck_and_reject_cache(exe):
+    """LBUG068: repeated calls to an over-budget helper skip redundant recursive inlining."""
+    from test_sem_ir import DL
+
+    helper_blks = ["h0:\n  br label %h1\n"] + [
+        f"h{i}:\n  br label %h{i + 1}\n" for i in range(1, 260)
+    ]
+    helper_blks.append("h260:\n  ret i32 %x\n")
+    calls = "\n".join(f"  %r{i} = call i32 @big(i32 %tid)" for i in range(16))
+    ir = (
+        DL
+        + "define internal i32 @big(i32 %x) {\n"
+        + "".join(helper_blks)
+        + "}\n"
+        + "define void @k_bigcalls(float addrspace(1)* %out, i32 addrspace(2)* %arg1, i32 %tid) {\n"
+        + "entry:\n"
+        + calls
+        + "\n  %idx = sext i32 %r15 to i64\n"
+        + "  %p = getelementptr inbounds float, float addrspace(1)* %out, i64 %idx\n"
+        + "  store float 1.0, float addrspace(1)* %p, align 4\n"
+        + "  ret void\n}\n"
+        + _kmeta("k_bigcalls")
+    )
+    (ans,) = overflow.lean_run([{"kernel": "k_bigcalls", "text": ir}])
+    assert ans.get("error") is None and ans["checked"], ans
+    stores = [x for x in ans["accesses"] if x["kind"] == "store"]
+    assert len(stores) == 1 and stores[0]["verdict"] == "maywrap", ans
+
+
+def test_sdiv_int_min_minus_one_is_tainted_ub(exe):
+    """LBUG074: sdiv/srem (INT_MIN, -1) is immediate UB and must not produce DEFINITE overflow."""
+    from test_sem_ir import DL
+
+    ir = (
+        DL
+        + """
+define void @k_sdiv_ovf(float addrspace(1)* %out, i32 addrspace(2)* %arg1, i32 %tid) {
+entry:
+  %x = load i32, i32 addrspace(2)* %arg1, align 4
+  %q = sdiv i32 %x, -1
+  %idx = sext i32 %q to i64
+  %p = getelementptr inbounds float, float addrspace(1)* %out, i64 %idx
+  store float 1.0, float addrspace(1)* %p, align 4
+  ret void
+}
+"""
+        + _kmeta("k_sdiv_ovf", arg1_type="int")
+    )
+    req = {
+        "kernel": "k_sdiv_ovf",
+        "text": ir,
+        "recorded": True,
+        "rec": [[1, 0, 32, 1 << 31]],
+        "tptg": [1, 1, 1],
+        "tgpg": [1, 1, 1],
+        "tpg": [1, 1, 1],
+    }
+    (ans,) = overflow.lean_run([req])
+    assert ans.get("error") is None and ans["checked"], ans
+    assert overflow.lean_definite(ans) == [], ans

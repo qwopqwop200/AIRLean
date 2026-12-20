@@ -1348,7 +1348,7 @@ def amemStore (m : AMem) (off : SV) (t : Ty) (v : SV) (p : Poi) (align : Option 
         match c, L.resolve lt with
         | some cl, .int w =>
           if cl.n == n && (cl.lt matches .int _) then
-            let nv ← tm (ite (.s ⟨cond, 1, 0, 1, false⟩) x cl.v w)
+            let nv ← tm (ite (.s ⟨cond, 1, 0, 1, ox.dd⟩) x cl.v w)
             let np ← pmerge (← pguard p cond) (← pguard cl.p (← tm (notT cond)))
             m := { m with cells := m.cells.insert o { n, lt, v := nv, p := np, stamp := ← newStamp } }
           else
@@ -1433,7 +1433,7 @@ def gepValue (base : SV) (srcTy : Ty) (idx : Array (Ty × SV × Poi)) : EM (SV �
     k := k + 1
     match L.resolve ity with
     | .int bits =>
-      let x ← if bits < 64 then tm (sextV iv bits 64) else pure iv
+      let x ← tm (resize iv bits 64 true)
       off ← tm do binop .add off (← binop .mul x (.i (scale % 2 ^ 64)) 64) 64
     | _ => abort "vector GEP index"
   return (.p uid off, poi)

@@ -143,7 +143,7 @@ inductive AOp where
   | udiv | urem | sdiv | srem | lshr | ashr | shl | and | or | xor | umin | umax | smin | smax
   deriving Repr, Inhabited, BEq
 
-/-- `h` is the value a poison result takes (division by zero, a shift by `w` or more). -/
+/-- `h` is the value a poison/UB result takes (division by zero, signed division overflow, a shift by `w` or more). -/
 def AOp.f (op : AOp) (w : Nat) (x y h : Int) : Int :=
   let a := canonU w x
   let b := canonU w y
@@ -152,8 +152,8 @@ def AOp.f (op : AOp) (w : Nat) (x y h : Int) : Int :=
   match op with
   | .udiv => canonU w (if b = 0 then h else a / b)
   | .urem => canonU w (if b = 0 then h else a % b)
-  | .sdiv => canonS w (if sb = 0 then h else sa.tdiv sb)
-  | .srem => canonS w (if sb = 0 then h else sa.tmod sb)
+  | .sdiv => canonS w (if sb = 0 ∨ (0 < w ∧ sa = -pw (w - 1) ∧ sb = -1) then h else sa.tdiv sb)
+  | .srem => canonS w (if sb = 0 ∨ (0 < w ∧ sa = -pw (w - 1) ∧ sb = -1) then h else sa.tmod sb)
   | .lshr => canonU w (if b < w then a / 2 ^ b.toNat else h)
   | .ashr => canonS w (if b < w then sa / 2 ^ b.toNat else h)
   | .shl => canonU w (if b < w then a * 2 ^ b.toNat else h)
@@ -177,8 +177,8 @@ def AOp.fx (op : AOp) (w : Nat) (x y h : Int) : Int :=
     let a := if x < 0 then canonU w x else x
     let b := if y < 0 then canonU w y else y
     if b = 0 then canonU w h else a % b
-  | .sdiv => if y = 0 then canonS w h else x.tdiv y
-  | .srem => if y = 0 then canonS w h else x.tmod y
+  | .sdiv => if y = 0 ∨ (0 < w ∧ x = -pw (w - 1) ∧ y = -1) then canonS w h else x.tdiv y
+  | .srem => if y = 0 ∨ (0 < w ∧ x = -pw (w - 1) ∧ y = -1) then canonS w h else x.tmod y
   | .lshr =>
     let a := if x < 0 then canonU w x else x
     if 0 ≤ y ∧ y < w then a / 2 ^ y.toNat else canonU w h

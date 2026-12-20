@@ -38,10 +38,11 @@ def Cond.taint (t : Array Bool) : Cond → Bool
   | .lit _ => false
   | .rng a _ _ => a.taint t
 
-def AOp.poison (op : AOp) (w : Nat) (y : Int) : Bool :=
+def AOp.poison (op : AOp) (w : Nat) (x y : Int) : Bool :=
   match op with
   | .udiv | .urem => canonU w y == 0
-  | .sdiv | .srem => canonS w y == 0
+  | .sdiv | .srem =>
+    canonS w y == 0 || (w > 0 && canonS w x == -pw (w - 1) && canonS w y == -1)
   | .lshr | .ashr | .shl => decide (w ≤ canonU w y)
   | _ => false
 
@@ -50,7 +51,7 @@ def taintIns (data : Nat → Bool) (s : Regs) (t : Array Bool) : Ins → Array B
   | .ring _ d a b => t.setIfInBounds d (a.taint t || b.taint t)
   | .sext d _ a | .zext d _ a | .copy d a => t.setIfInBounds d (a.taint t)
   | .anch op d w a b =>
-    t.setIfInBounds d (a.taint t || b.taint t || op.poison w (b.ir s))
+    t.setIfInBounds d (a.taint t || b.taint t || op.poison w (a.ir s) (b.ir s))
   | .setc d c => t.setIfInBounds d (c.taint t)
   | .select d c a b => t.setIfInBounds d (c.taint t || a.taint t || b.taint t)
   | .havoc d _ _ => t.setIfInBounds d (data d)

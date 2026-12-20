@@ -320,14 +320,16 @@ def sees_output_ref(acc, bid: str, lo: int, hi: int, ty: str | None, qd, qv) -> 
     if w is None or fin is None:
         return None
     es, dt = _ELEMS.get((ty or "").strip(), (1, None))
-    k = (min(hi, len(w), len(qd)) - lo) // es
+    k = (min(hi, len(w), len(qd), len(qv), len(fin[0]), len(fin[1])) - lo) // es
     if k <= 0:
         return None
 
     def rows(a):
         return np.asarray(a)[lo:lo + k * es].reshape(k, es)
-    exact = (rows(fin[1]) == 1).all(1)
-    sel = (rows(w) == 1).all(1) & (rows(qv) == 1).all(1) & (exact | (dt is not None))
+    fs = rows(fin[1])
+    exact = (fs == 1).all(1)
+    known = ((fs == 1) | (fs == 2)).all(1)
+    sel = (rows(w) == 1).all(1) & (rows(qv) == 1).all(1) & (exact | (known if dt is not None else False))
     if not sel.any():
         return None
     pb, qb = rows(fin[0]), rows(qd)

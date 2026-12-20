@@ -58,7 +58,8 @@ the formula is built from the AIR by the symbolic evaluator (`AIRLean.Symb.SymEv
     kind, line, fuel           the fault (oob-read, oob-write, div-by-zero or int-overflow), its line, steps
 
 The answer is that of the formula (`valid` means: for every value of the unknown data the thread
-reaches the fault, `AIRLean.Symb.SymEval.concrete_sound_of_check`), or `unsupported REASON`
+reaches the fault, `AIRLean.Symb.SymEval.concrete_sound_of_check_opt` /
+`AIRLean.Symb.SymEval.concrete_sound_of_opt_imm`), or `unsupported REASON`
 when the evaluator cannot build it.
 -/
 

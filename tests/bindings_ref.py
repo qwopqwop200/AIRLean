@@ -85,7 +85,7 @@ def only_reads(d, bid: str, modes) -> bool:
 
 
 def no_access(d, bid: str, modes) -> bool:
-    if d is None or bid in pointer_targets(d, modes):
+    if d is None or not bid or bid == "\x00" or bid in pointer_targets(d, modes):
         return False
     m = modes(d)
     if m is None:
@@ -105,6 +105,8 @@ def may_write(op, uid: int, d, modes) -> bool:
     if m is None:
         return True
     bid = op.bufs.get(uid)
+    if bid in pointer_targets(d, modes):
+        return True
     idx = [b.index for b in d.buffers if b.buffer_id == bid]
     tidx = _tex_idx(d, bid)
     return (not idx and not tidx) or not all(i in m[4] for i in idx) or not all(j in m[9] for j in tidx)
@@ -211,7 +213,7 @@ def trace_rows(t, mw, fences: dict) -> dict:
     from airlean.hazard.lean import lean_trace
     enc_of = {op.n: op.enc for op in t.ops}
     return dict(lean_trace(t), may_write=[[op.n, u] for op in t.ops for u in op.bufs if mw(op, u)],
-                mlx=[[enc_of[n], k == "fence_update", u, v] for n, (k, u, v) in fences.items()])
+                mlx=[[enc_of[n], k == "fence_update", u, v, n] for n, (k, u, v) in fences.items()])
 
 
 def fence_ops(fences: dict) -> list:

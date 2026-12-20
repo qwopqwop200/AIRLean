@@ -429,9 +429,9 @@ def encodeChannel (f : Format) (s : Shader) (v : Val) : Option Nat :=
     let clamped : Int := max (-h) (min (h - 1) sv)
     some (Int.toNat (clamped % (2 ^ f.bits : Int)))
   | .float, .float, .flt .float b =>
-    if f.bits == 32 then some b.toNat else none
+    if f.bits == 32 && !Sem.Float.isNaN .float b then some b.toNat else none
   | .float, .half, .flt .half b =>
-    if f.bits == 16 then some b.toNat else none
+    if f.bits == 16 && !Sem.Float.isNaN .half b then some b.toNat else none
   | _, _, _ => none
 
 /-- Encode a `<4 x T>` texel value into `f.bpp` little-endian bytes for an aliased buffer texture write. -/
@@ -572,8 +572,10 @@ private def f16rtzTex (a : UInt64) : UInt64 :=
     if Sem.Float.cvtR .half .float (Sem.Float.roundE .float) b &&& 0x7FFFFFFF > a &&& 0x7FFFFFFF then b - 1
     else b
 
-/-- Encode a single channel value for any modelled pixel format (matching `Sem.Texture.store`). -/
+/-- Encode a single channel value for any modelled pixel format (matching `Sem.Texture.store`).
+Returns `none` for sRGB formats (whose nonlinear transfer function is not modelled). -/
 def encodeChannelFull (f : Format) (s : Shader) (v : Val) : Option Nat :=
+  if f.srgb then none else
   let mask := 2 ^ f.bits - 1
   match f.kind with
   | .unorm | .snorm =>
@@ -629,9 +631,10 @@ def encodeLanesFull (f : Format) (s : Shader) : Val → Option ByteArray
 
 /-- Extract the concrete in-bounds texture access metadata from event `e` for `race-texture`
 replay: `none` when `e` is not a texture read/write/sample/atomic (or is provably out of range);
-`some none` when a texture access has an unknown coordinate/lod/slice/offset or is a sample/gather
-(preventing false refutation); `some (some (texIdx, coord, lod, slice, write, encodedVal?))` for a
-concrete in-bounds read, write, or atomic write. -/
+`some none` when a texture access has an unknown coordinate/lod/slice/offset, an unencodable write
+value (NaN/poison/undef/sRGB), an atomic write, or is a sample/gather (preventing false refutation);
+`some (some (texIdx, coord, lod, slice, write, encodedVal?))` for a concrete in-bounds read or
+encoded write. -/
 def event? (texs : Array Tex) (e : ThreadEvent) :
     Option (Option (Nat × Array Nat × Nat × Nat × Bool × Option ByteArray)) :=
   match e with
@@ -672,9 +675,12 @@ def event? (texs : Array Tex) (e : ThreadEvent) :
               let inb := lod < t.mips && sl < t.slices &&
                 (coord.toList.zip (List.range 3)).all fun (c, i) => c < t.extent lod i
               if !inb then none
+              else if isRead then
+                some (some (t.idx, coord, lod, sl, false, none))
               else
-                let wVal := if isRead then none else (arg "value").bind (encodeLanesFull f s)
-                some (some (t.idx, coord, lod, sl, !isRead, wVal))
+                match (arg "value").bind (encodeLanesFull f s) with
+                | some bs => some (some (t.idx, coord, lod, sl, true, some bs))
+                | none => some none
           | _, _, _, _ => some none
       else if let some aop := texAtomicOp? op then
         if aop == "load" then none
@@ -695,7 +701,7 @@ def event? (texs : Array Tex) (e : ThreadEvent) :
             | some coord =>
               let inb := sl < t.slices &&
                 (coord.toList.zip (List.range 3)).all fun (c, i) => c < t.extent 0 i
-              if !inb then none else some (some (t.idx, coord, 0, sl, true, none))
+              if !inb then none else some none
           | _, _, _ => some none
       else some none
   | _ => none

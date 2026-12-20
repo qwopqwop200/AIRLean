@@ -46,12 +46,82 @@ def avJson : AV → Json
   | some I => Json.arr #[jint I.lo, jint I.hi]
   | none => Json.null
 
-def getI (j : Json) (k : String) : Option Int := (j.getObjVal? k).toOption.bind (·.getInt?.toOption)
 def getA (j : Json) (k : String) : Array Json := ((j.getObjVal? k).toOption.bind (·.getArr?.toOption)).getD #[]
 
-def natArr (j : Json) (k : String) (d : Array Nat) : Array Nat :=
-  let a := getA j k
-  if a.size == 3 then a.map fun x => (x.getNat?.toOption).getD 1 else d
+def natOf (ctx : String) (v : Json) : Except String Nat :=
+  match v.getInt? with
+  | .ok i => if i < 0 then throw s!"{ctx}: expected non-negative integer, got {i}" else pure i.toNat
+  | .error e => throw s!"{ctx}: {e}"
+
+def optNat (j : Json) (k : String) (d : Nat) : Except String Nat :=
+  match j.getObjVal? k with
+  | .error _ | .ok .null => pure d
+  | .ok v => natOf k v
+
+def optBool (j : Json) (k : String) (d : Bool) : Except String Bool :=
+  match j.getObjVal? k with
+  | .error _ | .ok .null => pure d
+  | .ok v => match v.getBool? with
+    | .ok b => pure b
+    | .error e => throw s!"{k}: {e}"
+
+def natArr (j : Json) (k : String) (d : Array Nat) : Except String (Array Nat) := do
+  match j.getObjVal? k with
+  | .error _ | .ok .null => return d
+  | .ok v =>
+    let a ← match v.getArr? with
+      | .ok a => pure a
+      | .error e => throw s!"{k}: {e}"
+    if a.size != 3 then throw s!"{k}: expected array of length 3, got {a.size}"
+    a.mapM (natOf k)
+
+def parseRec (j : Json) (k : String := "rec") : Except String (Std.HashMap (Nat × Nat × Nat) Int) := do
+  match j.getObjVal? k with
+  | .error _ | .ok .null => return {}
+  | .ok v =>
+    let arr ← match v.getArr? with
+      | .ok a => pure a
+      | .error e => throw s!"{k}: {e}"
+    let mut recv : Std.HashMap (Nat × Nat × Nat) Int := {}
+    for r in arr do
+      let es ← match r.getArr? with
+        | .ok a => pure a
+        | .error e => throw s!"{k} entry: {e}"
+      if es.size != 4 then
+        throw s!"{k} entry: expected 4 elements [param, offset, bits, value], got {es.size}"
+      let p ← natOf s!"{k}[0]" es[0]!
+      let o ← natOf s!"{k}[1]" es[1]!
+      let b ← natOf s!"{k}[2]" es[2]!
+      let val ← match es[3]!.getInt? with
+        | .ok i => pure i
+        | .error e => throw s!"{k}[3]: {e}"
+      recv := recv.insert (p, o, b) val
+    return recv
+
+def parseFc (j : Json) (k : String := "fc") : Except String (Std.HashMap String (Option Int)) := do
+  match j.getObjVal? k with
+  | .error _ | .ok .null => return {}
+  | .ok v =>
+    let arr ← match v.getArr? with
+      | .ok a => pure a
+      | .error e => throw s!"{k}: {e}"
+    let mut fc : Std.HashMap String (Option Int) := {}
+    for r in arr do
+      let es ← match r.getArr? with
+        | .ok a => pure a
+        | .error e => throw s!"{k} entry: {e}"
+      if es.size != 2 then
+        throw s!"{k} entry: expected 2 elements [global, value], got {es.size}"
+      let g ← match es[0]!.getStr? with
+        | .ok s => pure s
+        | .error e => throw s!"{k}[0]: {e}"
+      let val ← match es[1]! with
+        | .null => pure none
+        | x => match x.getInt? with
+          | .ok i => pure (some i)
+          | .error e => throw s!"{k}[1]: {e}"
+      fc := fc.insert g val
+    return fc
 
 /-- Builtin values a partial witness leaves out, consistent with `freeAssumes`. -/
 def complete (w : Std.HashMap String Int) : Std.HashMap String Int := Id.run do
@@ -101,24 +171,16 @@ def airBytes (j : Json) : IO (Except String ByteArray) := do
 
 def handleCore (j : Json) (m : Module) : Except String Json := do
   let kname ← (← j.getObjVal? "kernel").getStr?
-  let recorded := ((j.getObjVal? "recorded").toOption.bind (·.getBool?.toOption)).getD false
-  let mut recv : Std.HashMap (Nat × Nat × Nat) Int := {}
-  for r in getA j "rec" do
-    match (r.getArrVal? 0).toOption.bind (·.getNat?.toOption),
-          (r.getArrVal? 1).toOption.bind (·.getNat?.toOption),
-          (r.getArrVal? 2).toOption.bind (·.getNat?.toOption),
-          (r.getArrVal? 3).toOption.bind (·.getInt?.toOption) with
-    | some p, some o, some b, some v => recv := recv.insert (p, o, b) v
-    | _, _, _, _ => pure ()
-  let mut fc : Std.HashMap String (Option Int) := {}
-  for r in getA j "fc" do
-    if let some g := (r.getArrVal? 0).toOption.bind (·.getStr?.toOption) then
-      fc := fc.insert g ((r.getArrVal? 1).toOption.bind (·.getInt?.toOption))
-  let tptg := natArr j "tptg" #[1, 1, 1]
-  let tgpg := natArr j "tgpg" #[1, 1, 1]
-  let ctx : Ctx := { recorded, recv, fc, tptg, tgpg, tpg := natArr j "tpg" #[1, 1, 1] }
-  let cap := (getI j "cap").getD (2 ^ 36)
-  let fuel := ((getI j "fuel").getD 300000).toNat
+  let recorded ← optBool j "recorded" false
+  let recv ← parseRec j
+  let fc ← parseFc j
+  let tptg ← natArr j "tptg" #[1, 1, 1]
+  let tgpg ← natArr j "tgpg" #[1, 1, 1]
+  let tpg ← natArr j "tpg" #[1, 1, 1]
+  let ctx : Ctx := { recorded, recv, fc, tptg, tgpg, tpg }
+  let capNat ← optNat j "cap" (2 ^ 36)
+  let cap : Int := capNat
+  let fuel ← optNat j "fuel" 300000
   let l ← lowerKernel m kname ctx
   let r := verdicts l
   let dataArr := l.data.foldl (fun (a : Array Bool) d => a.setIfInBounds d true)
@@ -162,7 +224,7 @@ def handleCore (j : Json) (m : Module) : Except String Json := do
       ("definite", Json.bool (recorded && match best.get? v.info.id with
         | some (fnd, _) => definiteWrap cap v.info.size v.flags fnd
         | none => false))]
-  let dump := ((j.getObjVal? "dump").toOption.bind (·.getBool?.toOption)).getD false
+  let dump ← optBool j "dump" false
   let prog := if dump then (l.prog.blocks.zipIdx.map fun (b, bi) =>
       Json.mkObj [("ins", Json.arr ((b.ins.zip ((l.lines.getD bi #[]).zip (l.flags.getD bi #[]))).map
         fun (i, ln, fl) => Json.str s!"{ln} {fl} {repr i}")),
@@ -191,11 +253,33 @@ private def defaultCadical : IO String := do
 /-- The whole analysis of one kernel (`search` requests). -/
 def searchKernel (j : Json) (m : Module) (sj : Json) : IO Json := do
   let t0 ← IO.monoMsNow
-  let num (k : String) (d : Nat) : Nat := ((getI sj k).map Int.toNat).getD d
-  let kname := ((j.getObjVal? "kernel").toOption.bind (·.getStr?.toOption)).getD ""
+  let _ ← IO.ofExcept sj.getObj?
+  let kname ← IO.ofExcept ((j.getObjVal? "kernel").bind (·.getStr?))
+  let cap ← IO.ofExcept (optNat j "cap" (2 ^ 36))
+  let _ ← IO.ofExcept (optNat j "fuel" 300000)
+  let conflicts ← IO.ofExcept (optNat sj "conflicts" 50000)
+  let kernelWork ← IO.ofExcept (optNat sj "kernel_work" 150000000000)
+  let minWork ← IO.ofExcept (optNat sj "min_work" 20000000000)
+  let budgetMs ← IO.ofExcept (optNat sj "budget_ms" 600000)
+  let retries ← IO.ofExcept (optNat sj "retries" 2)
+  let recv ← IO.ofExcept (parseRec sj)
+  let fcMap ← IO.ofExcept (parseFc j)
+  let fcv : Std.HashMap String Int := fcMap.fold (fun acc g ov =>
+    match ov with
+    | some v => acc.insert g v
+    | none => acc) {}
+  let leanFirst ← IO.ofExcept (optBool sj "lean_clean" true)
+  let launch ← match sj.getObjVal? "launch" with
+    | .error _ | .ok .null => pure none
+    | .ok l =>
+      let _ ← IO.ofExcept l.getObj?
+      let _ ← IO.ofExcept (parseRec l)
+      let _ ← IO.ofExcept (natArr l "tptg" #[1, 1, 1])
+      let _ ← IO.ofExcept (natArr l "tgpg" #[1, 1, 1])
+      let _ ← IO.ofExcept (natArr l "tpg" #[1, 1, 1])
+      pure (some l)
   let m := inlineCalls m kname
   -- Lean first: accesses it proves clean need no search
-  let leanFirst := ((sj.getObjVal? "lean_clean").toOption.bind (·.getBool?.toOption)).getD true
   let (leanErr, clean) := if !leanFirst then (some "not asked", {}) else match handleCore j m with
     | .error e => (some e, ({} : Std.HashSet (Nat × String)))
     | .ok a =>
@@ -212,44 +296,35 @@ def searchKernel (j : Json) (m : Module) (sj : Json) : IO Json := do
       (err, accs.foldl (fun s x => if verdict x == "clean" && !bad.contains (key x) then
         s.insert (key x) else s) {})
   -- with a recorded launch: a wrap in one of its threads is DEFINITE
-  let launch := (sj.getObjVal? "launch").toOption.filter (· != Json.null)
   let mut definite : Array Json := #[]
-  let mut recv : Std.HashMap (Nat × Nat × Nat) Int := {}
+  let mut leanErr := leanErr
   if let some l := launch then
     let rj := ["rec", "tptg", "tgpg", "tpg"].foldl (fun r k =>
       match l.getObjVal? k with
       | .ok v => r.setObjVal! k v
       | .error _ => r) (j.setObjVal! "recorded" (Json.bool true))
-    if let .ok a := handleCore rj m then
+    match handleCore rj m with
+    | .ok a =>
       definite := (getA a "accesses").filter fun x =>
         ((x.getObjVal? "definite").toOption.bind (·.getBool?.toOption)).getD false
-  -- recorded constant-buffer values, shown beside the trigger values
-  for r in getA sj "rec" do
-    match (r.getArrVal? 0).toOption.bind (·.getNat?.toOption),
-          (r.getArrVal? 1).toOption.bind (·.getNat?.toOption),
-          (r.getArrVal? 2).toOption.bind (·.getNat?.toOption),
-          (r.getArrVal? 3).toOption.bind (·.getInt?.toOption) with
-    | some p, some o, some b, some v => recv := recv.insert (p, o, b) v
-    | _, _, _, _ => pure ()
+    | .error e =>
+      leanErr := match leanErr with
+        | none | some "not asked" => some e
+        | some prev => if prev == e then some prev else some s!"{prev}; launch: {e}"
   let defSet : Std.HashSet (Nat × String) := definite.foldl (fun s x =>
     s.insert (((x.getObjVal? "line").toOption.bind (·.getNat?.toOption)).getD 0,
               ((x.getObjVal? "kind").toOption.bind (·.getStr?.toOption)).getD "")) {}
-  let mut fcv : Std.HashMap String Int := {}
-  for r in getA j "fc" do
-    if let (some g, some v) := ((r.getArrVal? 0).toOption.bind (·.getStr?.toOption),
-        (r.getArrVal? 1).toOption.bind (·.getInt?.toOption)) then
-      fcv := fcv.insert g v
   let trace ← match (sj.getObjVal? "trace").toOption.bind (·.getStr?.toOption) with
     | some p => some <$> IO.FS.Handle.mk p .append
     | none => pure none
   let defaultCad ← defaultCadical
   let cfg : AIRLean.OvfSearch.Cfg' := {
-    cap := ((getI j "cap").map Int.toNat).getD (2 ^ 36)
-    conflicts := num "conflicts" 50000
-    kernelWork := num "kernel_work" 150000000000
-    minWork := num "min_work" 20000000000
-    budgetMs := num "budget_ms" 600000
-    retries := num "retries" 2
+    cap := cap
+    conflicts := conflicts
+    kernelWork := kernelWork
+    minWork := minWork
+    budgetMs := budgetMs
+    retries := retries
     cadical := ((sj.getObjVal? "cadical").toOption.bind (·.getStr?.toOption)).getD defaultCad
     trace := trace
     recorded := recv
@@ -271,7 +346,8 @@ def answer (last : IO.Ref (Option (ByteArray × Module))) (line : String) : IO J
       | some (b', m) => if b' == b then pure m else parse b
       | none => parse b
     if let .ok sj := j.getObjVal? "search" then
-      return ← searchKernel j m sj
+      if sj != .null then
+        return ← searchKernel j m sj
     return match handle j m with
       | .ok a => a
       | .error e => err e

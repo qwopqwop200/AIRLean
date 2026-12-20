@@ -307,13 +307,13 @@ theorem selectRV_int {c : Cond} {w w' : Nat} {x y : Opnd} {xv yv : BitVec w} {b 
   all_goals exact gen
 
 /-- `select` of two pointers into the same buffer: the offset the IR's condition picks. -/
-theorem selectRV_ptr {c : Cond} {r : Option Nat} {x y : Opnd} {xv yv : BitVec 64} {b : Bool}
+theorem selectRV_ptr {c : Cond} {r : Nat} {x y : Opnd} {xv yv : BitVec 64} {b : Bool}
     {st : LS} (hcur : st.cur < st.blocks.size) :
-    Spec (selectRV c (.ptr r x) (.ptr r y)) st
+    Spec (selectRV c (.ptr (some r) x) (.ptr (some r) y)) st
       (fun s => Rep 64 s x xv ∧ Rep 64 s y yv ∧ c.eval s = b)
-      fun rv s => ∃ o, rv = .ptr r o ∧ Rep 64 s o (if b then xv else yv) := by
+      fun rv s => ∃ o, rv = .ptr (some r) o ∧ Rep 64 s o (if b then xv else yv) := by
   dsimp only [selectRV]
-  simp only [beq_self_eq_true, ite_true]
+  simp only [Option.isSome_some, beq_self_eq_true, Bool.true_and, ite_true]
   intro o st' h
   simp_lm at h
   obtain ⟨rfl, rfl⟩ := h

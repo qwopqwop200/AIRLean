@@ -292,7 +292,7 @@ def confirm_races(findings: list, dmap: dict, *, runs: int = 64, budget: int = 8
         diff_bufs = r.get("buffers") or []
         differs = int(r.get("differs") or 0) if (not target_buf or target_buf in diff_bufs) else 0
         tier = lean.confirm(["race", f.tier, r.get("status") == "ok", bool(r.get("ref_stable")),
-                             differs])
+                             differs, det.get("rule") or "dispatch-race"])
         if tier != f.tier:
             f.tier = tier
             f.message += (f"; CONFIRMED: replaying the pair without a barrier gave a different result "
