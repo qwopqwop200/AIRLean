@@ -1,0 +1,46 @@
+# AIRLean
+
+> Formal-verification-backed bug finder for Apple Metal GPU compute kernels (MLX, PyTorch MPS, llama.cpp/ggml, and custom Metal shaders). Records real Metal launches from unmodified programs and replays them on the GPU and in a Lean 4 evaluator of compiled AIR.
+
+## Core Design Rule
+
+- **Zero false positives**: Every `CONFIRMED` or `DEFINITE` finding must be a real bug.
+- **Python searches, Lean decides**: Python (`airlean/`) records programs, proposes candidates, runs GPU replays, and formats reports. Every tier decision, witness replay, coverage verdict, and hazard/API/overflow/prove rule lives in Lean 4 (`lean/AIRLean/`), built into `airlean-bin`.
+- **Fail closed**: Never add Python fallbacks for Lean decisions; a missing or stale Lean binary exits `4`.
+
+## Finding Tiers & Exit Codes
+
+- `CONFIRMED`: Observed directly on the GPU or proven by GPU differential replay + Lean verdict.
+- `DEFINITE`: Replayed and independently confirmed by a Lean 4 decider (`airlean-check`, `monitorcheck`, `hazardcheck`, `apicheck`, `overflowcheck`, `symbcheck`).
+- `SUSPECT`: Potential issue or unconfirmed lead; never causes a non-zero bug exit by itself.
+- Exit codes:
+  - `0`: No `CONFIRMED` or `DEFINITE` findings and recording complete.
+  - `1`: One or more `CONFIRMED` or `DEFINITE` findings reported.
+  - `2`: Usage or argument error.
+  - `3`: Incomplete or untrustworthy recording (gaps, missing exits, torn records, coverage below threshold).
+  - `4`: Tool failure (missing/stale Lean binary, corrupt recording, Lean refutation).
+
+## CLI Quick Reference
+
+- `airlean doctor` — Check Xcode, Metal toolchain, Lean binaries, and CaDiCaL availability.
+- `airlean setup --lean` — Build `airlean-bin` and verify Lean shims.
+- `airlean check -- <cmd>` — Record and analyze a program in one step.
+- `airlean record -o REC.jsonl -- <cmd>` — Record Metal launches to `REC.jsonl` (+ sidecars).
+- `airlean analyze REC.jsonl [--json out.json] [--witness DIR] [--symbolic]` — Analyze a recording across GPU, Lean stage-B evaluator, inter-dispatch hazards, and Metal API rules.
+- `airlean explain REC.jsonl --seq N [--causal-slice] [--patch] [--json -]` — Inspect the witness thread's AIR instruction trace and optional minimal causal slice.
+- `airlean verify CERT.json [--recording REC.jsonl]` — Independently re-check a witness certificate in Lean (`airlean-check`).
+- `airlean report FINDINGS.json --format html:report.html --format markdown:report.md` — Render offline HTML (with SVG dispatch timeline) and Markdown reports.
+- `airlean prove KERNEL.metal --kernel NAME` — Formally prove kernel properties via Lean + CaDiCaL LRAT proofs.
+
+## Documentation
+
+- [docs/README.md](docs/README.md): Documentation index.
+- [docs/usage.md](docs/usage.md): Full CLI usage, flags, environment variables, and troubleshooting.
+- [docs/findings.md](docs/findings.md): Finding kinds, tier semantics, witness certificates, and SUSPECT-by-design table.
+- [docs/architecture.md](docs/architecture.md): Pipeline stages (record, stage A GPU, stage B Lean evaluator, stage C symbolic, stage D diffexec, hazards, verdict sealing).
+- [docs/lean.md](docs/lean.md): Lean 4 deciders, trust base, headline theorems, and axiom audit.
+- [docs/analyses.md](docs/analyses.md): Specialized analyses (prove mode, 32-bit index overflow, NaN origin, precision).
+- [docs/recording-format.md](docs/recording-format.md): Format 2.x JSONL, blob store, and sidecar specification.
+- [docs/compat.md](docs/compat.md): Stability and schema compatibility policy.
+- [BUGS.md](BUGS.md): Public upstream Metal/MLX/PyTorch/ggml bugs found by AIRLean.
+- [skills/airlean/SKILL.md](skills/airlean/SKILL.md): Agent skill guide for running AIRLean end-to-end.

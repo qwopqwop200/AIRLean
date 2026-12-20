@@ -98,6 +98,20 @@
         }
       }
     },
-    "kind_details": {"type": ["object", "null"]}
+    "kind_details": {"type": ["object", "null"]},
+    "causal_slice": {
+      "type": ["array", "null"],
+      "items": {
+        "type": "object",
+        "required": ["line", "instruction", "role"],
+        "properties": {
+          "line": {"type": "integer"},
+          "instruction": {"type": "string"},
+          "value": {"type": ["string", "null"]},
+          "src": {"type": ["string", "null"]},
+          "role": {"type": "string"}
+        }
+      }
+    }
   }
 }

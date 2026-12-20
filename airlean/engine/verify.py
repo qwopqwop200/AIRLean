@@ -293,10 +293,70 @@ def _limit_args(limits: dict | None = None) -> list[str]:
     return out
 
 
-def lean_check(cert_path, rec=None, *, limits: dict | None = None) -> tuple:
+def _limit_dict(limits: dict | None = None) -> dict[str, int]:
+    import os
+    out: dict[str, int] = {}
+    cfg = limits or {}
+    for key, _flag, env in _REPLAY_LIMIT_FLAGS:
+        val = cfg.get(key)
+        if val is None and (ev := os.environ.get(env)):
+            val = int(ev)
+        if val is not None:
+            out[key] = int(val)
+    return out
+
+
+def lean_check_serve(cert_path=None, rec=None, *, cert_json: dict | None = None,
+                     limits: dict | None = None, retries: int = 1) -> tuple:
+    """(verdict, reason) using `airlean-check --serve` persistent JSONL server mode (`V29a`).
+
+    Reuses one `airlean-check --serve` worker process per `(argv, seal_log, untrusted)` via
+    `airlean.lean.exe.run` and automatically restarts on transient process error.
+    """
+    from airlean.errors import ToolError
+    from airlean.gpu import mathtab
+    from airlean.lean import exe as leanexe
+    leanexe.require("airlean-check", "the witness replay")
+    math = mathtab.table_file(measure_missing=False)
+    server_args: list[str] = ["--serve"]
+    if math:
+        server_args.extend(["--math", str(math)])
+    req: dict = {}
+    if cert_json is not None:
+        req["cert_json"] = cert_json
+    elif cert_path is not None:
+        req["cert"] = str(cert_path)
+    else:
+        raise ValueError("lean_check_serve requires cert_path or cert_json")
+    if rec is not None:
+        req["recording"] = str(rec)
+    req.update(_limit_dict(limits))
+    payload = json.dumps(req)
+    last_err: Exception | None = None
+    for attempt in range(retries + 1):
+        try:
+            raw = leanexe.run("airlean-check", [payload], args=tuple(server_args), timeout=3600)[0]
+            ans = json.loads(raw)
+            verdict = ans.get("verdict")
+            exit_code = ans.get("exit")
+            why = str(ans.get("reason", ""))
+            if verdict not in _LEAN_VERDICTS or exit_code != {"verified": 0, "refuted": 1}.get(verdict, 3):
+                raise ToolError(f"airlean-check --serve bad response: {raw[-300:]}")
+            return _LEAN_VERDICTS[verdict], why
+        except (OSError, leanexe.LeanError, ValueError) as exc:
+            last_err = exc
+            if attempt >= retries:
+                break
+    raise ToolError(f"airlean-check --serve failed ({type(last_err).__name__}: {last_err})") from None
+
+
+def lean_check(cert_path, rec=None, *, limits: dict | None = None, serve: bool = False) -> tuple:
     """(verdict, reason) of `airlean-check` (lean/Cmd/AirCheck.lean) on a certificate file. Its
     output is one line `VERDICT: REASON`; anything else, or an executable that is not built or
-    is stale (leanexe.require), is a tool failure (ToolError)."""
+    is stale (leanexe.require), is a tool failure (ToolError). When `serve=True`, delegates to
+    persistent `airlean-check --serve` mode (`lean_check_serve`) with exact verdict parity."""
+    if serve:
+        return lean_check_serve(cert_path, rec, limits=limits)
     from airlean.engine import sandbox
     from airlean.errors import ToolError
     from airlean.gpu import mathtab

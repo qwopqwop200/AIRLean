@@ -13,6 +13,7 @@ again.
 from __future__ import annotations
 
 import linecache
+import re
 import struct
 from pathlib import Path
 
@@ -22,6 +23,81 @@ from airlean.errors import ToolError, UsageError
 TRACE = 30          # instructions shown by default
 TIME_LIMIT = 60.0   # seconds of the Lean finder's run
 ASK_SLACK = 60.0    # seconds leaneval may take past it (setup, the answer)
+
+_SSA_DEF_RE = re.compile(r'^\s*(%(?:[A-Za-z_$.][\w.$.-]*|\d+|"[^"]+"))\s*=\s*(.*)$')
+_SSA_USE_RE = re.compile(r'(?<![\w.$])(%(?:[A-Za-z_$.][\w.$.-]*|\d+|"[^"]+"))')
+_SYNC_TOKENS = ("air.wg.barrier", "air.simdgroup.barrier", "fence ", "atomicrmw ", "cmpxchg ")
+
+
+def _ssa_def_uses(instr: str) -> tuple[str | None, list[str]]:
+    """Return `(defined_reg_or_None, used_regs)` parsed from an AIR/LLVM IR instruction line."""
+    text = (instr or "").split(";", 1)[0].strip()
+    if not text:
+        return None, []
+    m = _SSA_DEF_RE.match(text)
+    if m:
+        return m.group(1), _SSA_USE_RE.findall(m.group(2))
+    return None, _SSA_USE_RE.findall(text)
+
+
+def causal_slice(steps: list[dict], fault_instruction: str, *,
+                 fault_line: int | None = None) -> list[dict]:
+    """Compute a minimal backward data/sync causal slice from `steps` leading to
+    `fault_instruction` (`V62b`).
+
+    Walks `steps` in reverse execution order from the SSA registers referenced by
+    `fault_instruction`, keeping instructions that define a needed register (`role="def"`),
+    store into a needed pointer (`role="store"`), or act as threadgroup/atomic synchronization
+    on the path (`role="sync"`). Returns the selected steps in original chronological order.
+    """
+    _, fault_uses = _ssa_def_uses(fault_instruction)
+    needed: set[str] = set(fault_uses)
+    picked: list[tuple[int, dict]] = []
+    for idx in range(len(steps) - 1, -1, -1):
+        st = steps[idx]
+        instr = str(st.get("instruction") or "")
+        lhs, uses = _ssa_def_uses(instr)
+        role: str | None = None
+        if lhs is not None and lhs in needed:
+            role = "def"
+            needed.discard(lhs)
+            needed.update(uses)
+        elif instr.lstrip().startswith("store ") and any(u in needed for u in uses[1:]):
+            role = "store"
+            needed.update(uses)
+        elif any(tok in instr for tok in _SYNC_TOKENS):
+            role = "sync"
+            needed.update(uses)
+        if role is not None:
+            picked.append((idx, {**st, "role": role}))
+    picked.reverse()
+    if not picked and steps:
+        # Fallback when the fault references only constants/globals or has no in-window SSA defs:
+        # keep the immediately preceding step so the slice is never misleadingly empty on non-empty traces.
+        picked.append((len(steps) - 1, {**steps[-1], "role": "context"}))
+    out = [item for _, item in picked]
+    if fault_line is not None and fault_instruction:
+        out.append({
+            "line": int(fault_line),
+            "instruction": fault_instruction,
+            "value": None,
+            "src": None,
+            "role": "fault",
+        })
+    return out
+
+
+def format_causal_slice(slice_steps: list[dict], total_steps: int) -> list[str]:
+    """Render human-readable lines for a `causal_slice` summary."""
+    non_fault = [s for s in slice_steps if s.get("role") != "fault"]
+    out = [f"causal slice ({len(non_fault)} of {total_steps} trace instructions leading to the finding):"]
+    for s in slice_steps:
+        role = s.get("role", "def")
+        val = "" if s.get("value") is None else f"  = {s['value']}"
+        src = f"  [{s['src']}]" if s.get("src") else ""
+        tag = "<- fault" if role == "fault" else f"[{role}]"
+        out.append(f"  {tag:8s} AIR line {s['line']}: {s['instruction']}{val}{src}")
+    return out
 
 
 def fmt_value(v, limit: int = 4) -> str:
@@ -305,7 +381,8 @@ def _finalize_explain(rep, d: Dispatch, rec, *, preview: bool = False) -> None:
 
 
 def explain(rec, seq: int, *, pid: int | None = None, finding: int = 1, last: int = TRACE,
-            patch: bool = False, fingerprint: str | None = None, preview: bool = False) -> list:
+            patch: bool = False, fingerprint: str | None = None, preview: bool = False,
+            causal_slice: bool = False) -> list:
     """The text of `airlean explain`: finding number `finding` (1-based, among the dispatch's
     stage B findings that name a witness thread) — or the one matching `fingerprint` — and its
     witness thread's last `last` instructions; with `patch`, an advisory AIR patch for it
@@ -357,6 +434,22 @@ def explain(rec, seq: int, *, pid: int | None = None, finding: int = 1, last: in
     if hit:
         src = place(f.line)
         out.append(f"  AIR line {f.line}: {ll_text(ll, f.line)}  <- {f.kind}" + (f"  [{src}]" if src else ""))
+    if causal_slice:
+        trace_dicts = [
+            {
+                "line": int(line),
+                "instruction": ll_text(ll, line),
+                "value": None if v is None else fmt_value(v),
+                "src": place(line),
+            }
+            for line, v in trace
+        ]
+        cslice = globals()["causal_slice"](
+            trace_dicts,
+            ll_text(ll, f.line),
+            fault_line=int(f.line) if hit else None,
+        )
+        out += format_causal_slice(cslice, len(trace_dicts))
     fsrc = place(f.line) or f.src
     src_ctx = source_context(fsrc, source_text=d.source if isinstance(d.source, str) else None)
     if src_ctx:
@@ -395,7 +488,7 @@ def patch_lines(ll, d: Dispatch, f, place) -> list:
 
 def explain_data(rec, seq: int, *, pid: int | None = None, finding: int = 1,
                  last: int = TRACE, patch: bool = False, fingerprint: str | None = None,
-                 preview: bool = False) -> dict:
+                 preview: bool = False, causal_slice: bool = False) -> dict:
     """Structured explanation document (docs/schema/explain-v1.json) for one stage B finding."""
     from airlean import __version__
     from airlean.analyze import anchor
@@ -525,7 +618,7 @@ def explain_data(rec, seq: int, *, pid: int | None = None, finding: int = 1,
                 "verified_by_stage_b": True,
             }
     src_ctx = source_context(place(f.line) or f.src, source_text=d.source if isinstance(d.source, str) else None)
-    return {
+    doc = {
         "schema": "airlean-explain",
         "schema_version": 1,
         "airlean_version": __version__,
@@ -551,6 +644,13 @@ def explain_data(rec, seq: int, *, pid: int | None = None, finding: int = 1,
         "air_path": tidy(str(ll)),
         "source_context": src_ctx,
     }
+    if causal_slice:
+        doc["causal_slice"] = globals()["causal_slice"](
+            steps,
+            ll_text(ll, f.line),
+            fault_line=int(f.line) if hit else None,
+        )
+    return doc
 
 
 def explain_non_thread_data(rec, f, *, seq: int | None = None) -> dict:
@@ -623,9 +723,10 @@ def cmd_explain(a) -> int:
         for line in lines_nt:
             print(tidy(line))
         return 0
+    want_slice = bool(getattr(a, "causal_slice", False))
     if getattr(a, "json", None):
         doc = explain_data(rec, seq, pid=pid, finding=a.finding, last=a.last, patch=a.patch,
-                           fingerprint=a.fingerprint, preview=preview)
+                           fingerprint=a.fingerprint, preview=preview, causal_slice=want_slice)
         payload = json.dumps(doc, indent=1) + "\n"
         if a.json == "-":
             out = getattr(a, "json_to", sys.stdout)
@@ -637,6 +738,6 @@ def cmd_explain(a) -> int:
         return 0
     from airlean.cli import tidy
     for line in explain(rec, seq, pid=pid, finding=a.finding, last=a.last, patch=a.patch,
-                        fingerprint=a.fingerprint, preview=preview):
+                        fingerprint=a.fingerprint, preview=preview, causal_slice=want_slice):
         print(tidy(line))
     return 0

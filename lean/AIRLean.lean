@@ -61,6 +61,7 @@ import AIRLean.Hazard.HazardUnwritten
 import AIRLean.Hazard.HazardWalk
 import AIRLean.Hazard.HazardWhy
 import AIRLean.Hazard.HeapAlias
+import AIRLean.Hazard.Ivs
 
 -- IR
 import AIRLean.IR.CFG
@@ -105,6 +106,7 @@ import AIRLean.Nan.ShadowRun
 import AIRLean.Overflow.Analyze
 import AIRLean.Overflow.Check
 import AIRLean.Overflow.Inline
+import AIRLean.Overflow.KnownBits
 import AIRLean.Overflow.Lower
 import AIRLean.Overflow.LowerProof
 import AIRLean.Overflow.LowerSpec
@@ -126,6 +128,9 @@ import AIRLean.Prove.EquivSound
 import AIRLean.Prove.Exec
 import AIRLean.Prove.ExecSem
 import AIRLean.Prove.ExecSemAux
+import AIRLean.Prove.ExecSemCore
+import AIRLean.Prove.ExecSemExt
+import AIRLean.Prove.ExecSemOps
 import AIRLean.Prove.FloatBV
 import AIRLean.Prove.FloatBVSem
 import AIRLean.Prove.FloatBounds
@@ -224,6 +229,7 @@ import AIRLean.Sem.ShadowSound
 import AIRLean.Sem.Sparse
 import AIRLean.Sem.SpecUlp
 import AIRLean.Sem.Tensor
+import AIRLean.Sem.TensorProof
 import AIRLean.Sem.Texture
 import AIRLean.Sem.Value
 import AIRLean.Sem.WitTrace
@@ -236,6 +242,7 @@ import AIRLean.Symb.Enum
 import AIRLean.Symb.Exec
 import AIRLean.Symb.Formula
 import AIRLean.Symb.Intr
+import AIRLean.Symb.KnownBits
 import AIRLean.Symb.Narrow
 import AIRLean.Symb.Poly
 import AIRLean.Symb.SVal

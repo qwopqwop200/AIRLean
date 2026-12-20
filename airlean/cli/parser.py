@@ -836,6 +836,8 @@ def build_parser() -> argparse.ArgumentParser:
                     help="also try an advisory AIR patch (a barrier for a race, a bounds guard for "
                          "an out-of-bounds access) and show it if the finding is gone when the "
                          "patched kernel is checked again; advice only")
+    ex.add_argument("--causal-slice", action="store_true",
+                    help="highlight the minimal backward SSA/sync causal chain leading to the finding")
     ex.add_argument("--json", nargs="?", const="-", metavar="FILE",
                     help="write the explanation as JSON (docs/schema/explain-v1.json); default stdout (-)")
     _preview(ex)

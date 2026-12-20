@@ -1769,6 +1769,20 @@ def gaps(rec: str | Path, ds: list, imgs: dict | None = None) -> list[str]:
     return out
 
 
+def lean_gaps(rec: str | Path) -> dict:
+    """Structured recording gap metadata decided by Lean (`AIRLean.Rec.recordingGaps` via
+    `coveragecheck`), without hard-rejecting incomplete recordings (`V05-meta`).
+
+    Returns `{"gaps": [{"kind", "file", "pid", "epoch", "runs", "count", "detail"}, ...],
+    "incomplete": bool}`.
+    """
+    from airlean.lean import exe as leanexe
+    ans = leanexe.ask_json("coveragecheck", "structured recording gaps", [{"gaps": str(rec)}])[0]
+    if "error" in ans:
+        raise ToolError(f"coveragecheck gaps failed: {ans['error']}")
+    return {"gaps": list(ans.get("gaps") or []), "incomplete": bool(ans.get("incomplete", False))}
+
+
 def recorder_counts(ds: list, imgs: dict) -> dict:
     """The recorder's counters for the coverage block, from the dispatch lines
     `ds` and meta_images `imgs`: launches recorded without snapshots because their signature was

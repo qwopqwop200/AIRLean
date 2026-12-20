@@ -1,4 +1,5 @@
 import AIRLean.Overflow.Model
+import AIRLean.Overflow.KnownBits
 
 /-!
 # Interval invariants and the overflow checker
@@ -188,6 +189,112 @@ theorem srange_mem (w : Nat) (x : Int) : AV.mem (canonS w x) (srange w) := by
 
 def abase (op : AOp) (w : Nat) : AV := if op.signedRes then srange w else urange w
 
+/-- Lift an unsigned-fitting interval `AV` to `KnownBits w` (`V44b`/`V45`). -/
+def avToKB (w : Nat) : AV → AIRLean.KnownBits w
+  | some I =>
+    if 0 ≤ I.lo ∧ I.lo ≤ I.hi ∧ I.hi < pw w then
+      AIRLean.KnownBits.ofRange w I.lo.toNat I.hi.toNat
+    else AIRLean.KnownBits.top w
+  | none => AIRLean.KnownBits.top w
+
+/-- Project `KnownBits w` back to a sound unsigned interval `[uMin, uMax]`. -/
+def kbToAV {w : Nat} (kb : AIRLean.KnownBits w) : AV :=
+  some ⟨Int.ofNat kb.uMin, Int.ofNat kb.uMax⟩
+
+private theorem pw_eq_natCast (w : Nat) : pw w = ((2 ^ w : Nat) : Int) := by
+  unfold pw
+  induction w with
+  | zero => rfl
+  | succ n ih =>
+    rw [Int.pow_succ, Nat.pow_succ, ih]
+    rfl
+
+private theorem canonU_ofNat_lt (w n : Nat) (h : n < 2 ^ w) : canonU w (Int.ofNat n) = Int.ofNat n := by
+  change canonU w (n : Int) = (n : Int)
+  apply canonU_eq (Int.natCast_nonneg n)
+  rw [pw_eq_natCast]
+  exact Int.ofNat_lt.mpr h
+
+theorem avToKB_sound (w : Nat) {x : Int} {a : AV} (hx : AV.mem x a) :
+    (avToKB w a).Sound (BitVec.ofNat w (canonU w x).toNat) := by
+  cases a with
+  | none => exact AIRLean.KnownBits.sound_top _
+  | some I =>
+    simp only [avToKB]
+    split
+    · next hc =>
+      obtain ⟨hI0, hIle, hIhi⟩ := hc
+      obtain ⟨hx1, hx2⟩ := hx
+      have hx0 : 0 ≤ x := Int.le_trans hI0 hx1
+      have hxp : x < pw w := Int.lt_of_le_of_lt hx2 hIhi
+      have hcu : canonU w x = x := canonU_eq hx0 hxp
+      have hpw := pw_eq_natCast w
+      have hhi : I.hi.toNat < 2 ^ w := by
+        have hlt : (I.hi.toNat : Int) < ((2 ^ w : Nat) : Int) := by
+          rw [Int.toNat_of_nonneg (Int.le_trans hI0 hIle), ← hpw]; exact hIhi
+        exact Int.ofNat_lt.mp hlt
+      have hxlt : x.toNat < 2 ^ w := by
+        have hlt : (x.toNat : Int) < ((2 ^ w : Nat) : Int) := by
+          rw [Int.toNat_of_nonneg hx0, ← hpw]; exact hxp
+        exact Int.ofNat_lt.mp hlt
+      have hbv : (BitVec.ofNat w (canonU w x).toNat).toNat = x.toNat := by
+        rw [BitVec.toNat_ofNat, hcu, Nat.mod_eq_of_lt hxlt]
+      exact AIRLean.KnownBits.sound_ofRange hhi (by rw [hbv]; omega) (by rw [hbv]; omega)
+    · exact AIRLean.KnownBits.sound_top _
+
+theorem kbToAV_mem {w : Nat} {kb : AIRLean.KnownBits w} {bv : BitVec w}
+    (h : kb.Sound bv) : AV.mem (Int.ofNat bv.toNat) (kbToAV kb) :=
+  ⟨Int.ofNat_le.mpr (AIRLean.KnownBits.sound_uMin h),
+   Int.ofNat_le.mpr (AIRLean.KnownBits.sound_uMax h)⟩
+
+private theorem canonU_bitvec_eq (w : Nat) (x : Int) :
+    (BitVec.ofNat w (canonU w x).toNat).toNat = (canonU w x).toNat := by
+  have hr := canonU_range w x
+  have hlt : (canonU w x).toNat < 2 ^ w := by
+    have h1 : ((canonU w x).toNat : Int) < ((2 ^ w : Nat) : Int) := by
+      rw [Int.toNat_of_nonneg hr.1, ← pw_eq_natCast]; exact hr.2
+    exact Int.ofNat_lt.mp h1
+  rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt hlt]
+
+theorem kb_and_mem (w : Nat) {x y h : Int} {a b : AV} (hx : AV.mem x a) (hy : AV.mem y b) :
+    AV.mem (AOp.and.f w x y h) (kbToAV (AIRLean.KnownBits.and (avToKB w a) (avToKB w b))) := by
+  have hs := AIRLean.KnownBits.sound_and (avToKB_sound w hx) (avToKB_sound w hy)
+  have hm := kbToAV_mem hs
+  have hbv : (BitVec.ofNat w (canonU w x).toNat &&& BitVec.ofNat w (canonU w y).toNat).toNat =
+      (canonU w x).toNat &&& (canonU w y).toNat := by
+    rw [BitVec.toNat_and, canonU_bitvec_eq, canonU_bitvec_eq]
+  have hlt : (canonU w x).toNat &&& (canonU w y).toNat < 2 ^ w := by
+    rw [← hbv]; exact BitVec.isLt _
+  simp only [AOp.f]
+  rw [canonU_ofNat_lt w _ hlt, ← hbv]
+  exact hm
+
+theorem kb_or_mem (w : Nat) {x y h : Int} {a b : AV} (hx : AV.mem x a) (hy : AV.mem y b) :
+    AV.mem (AOp.or.f w x y h) (kbToAV (AIRLean.KnownBits.or (avToKB w a) (avToKB w b))) := by
+  have hs := AIRLean.KnownBits.sound_or (avToKB_sound w hx) (avToKB_sound w hy)
+  have hm := kbToAV_mem hs
+  have hbv : (BitVec.ofNat w (canonU w x).toNat ||| BitVec.ofNat w (canonU w y).toNat).toNat =
+      (canonU w x).toNat ||| (canonU w y).toNat := by
+    rw [BitVec.toNat_or, canonU_bitvec_eq, canonU_bitvec_eq]
+  have hlt : (canonU w x).toNat ||| (canonU w y).toNat < 2 ^ w := by
+    rw [← hbv]; exact BitVec.isLt _
+  simp only [AOp.f]
+  rw [canonU_ofNat_lt w _ hlt, ← hbv]
+  exact hm
+
+theorem kb_xor_mem (w : Nat) {x y h : Int} {a b : AV} (hx : AV.mem x a) (hy : AV.mem y b) :
+    AV.mem (AOp.xor.f w x y h) (kbToAV (AIRLean.KnownBits.xor (avToKB w a) (avToKB w b))) := by
+  have hs := AIRLean.KnownBits.sound_xor (avToKB_sound w hx) (avToKB_sound w hy)
+  have hm := kbToAV_mem hs
+  have hbv : (BitVec.ofNat w (canonU w x).toNat ^^^ BitVec.ofNat w (canonU w y).toNat).toNat =
+      (canonU w x).toNat ^^^ (canonU w y).toNat := by
+    rw [BitVec.toNat_xor, canonU_bitvec_eq, canonU_bitvec_eq]
+  have hlt : (canonU w x).toNat ^^^ (canonU w y).toNat < 2 ^ w := by
+    rw [← hbv]; exact BitVec.isLt _
+  simp only [AOp.f]
+  rw [canonU_ofNat_lt w _ hlt, ← hbv]
+  exact hm
+
 def aav (op : AOp) (w : Nat) (a b : AV) : AV :=
   match op, a, b with
   | .urem, _, some J =>
@@ -195,8 +302,13 @@ def aav (op : AOp) (w : Nat) (a b : AV) : AV :=
   | .udiv, some I, some J =>
     if J.lo = J.hi ∧ 0 < J.lo ∧ J.lo < pw w ∧ fitsU w (some I) = true
     then some ⟨I.lo / J.lo, I.hi / J.lo⟩ else abase .udiv w
-  | .and, _, some J =>
-    if J.lo = J.hi ∧ 0 ≤ J.lo ∧ J.lo < pw w then some ⟨0, J.lo⟩ else abase .and w
+  | .and, a, b => kbToAV (AIRLean.KnownBits.and (avToKB w a) (avToKB w b))
+  | .or, a, b => kbToAV (AIRLean.KnownBits.or (avToKB w a) (avToKB w b))
+  | .xor, a, b => kbToAV (AIRLean.KnownBits.xor (avToKB w a) (avToKB w b))
+  | .lshr, a, some J =>
+    if J.lo = J.hi ∧ 0 ≤ J.lo ∧ J.lo < (w : Int)
+    then kbToAV (AIRLean.KnownBits.lshr (avToKB w a) J.lo.toNat)
+    else abase .lshr w
   | .umin, some I, some J =>
     if fitsU w (some I) = true ∧ fitsU w (some J) = true
     then some ⟨min I.lo J.lo, min I.hi J.hi⟩ else abase .umin w
@@ -327,20 +439,50 @@ theorem shl_c {w : Nat} {x y h : Int} {I J : Itv} (hx : AV.mem x (some I))
   rw [hpow, canonU_eq (Int.mul_nonneg (by omega) hp0) (by omega)]
   exact ⟨hlo, hhi⟩
 
+theorem kb_lshr_mem {w : Nat} {x y h : Int} {a : AV} {J : Itv}
+    (hx : AV.mem x a) (hy : AV.mem y (some J))
+    (hc : J.lo = J.hi ∧ 0 ≤ J.lo ∧ J.lo < (w : Int)) :
+    AV.mem (AOp.lshr.f w x y h) (kbToAV (AIRLean.KnownBits.lshr (avToKB w a) J.lo.toNat)) := by
+  have hs := AIRLean.KnownBits.sound_lshr J.lo.toNat (avToKB_sound w hx)
+  have hm := kbToAV_mem hs
+  have hy' : y = J.lo := by have := hy.1; have := hy.2; omega
+  have hw_pw : (w : Int) < pw w := nat_lt_pw_self w
+  have hb : canonU w y = J.lo := by rw [hy']; exact canonU_eq hc.2.1 (by omega)
+  have hbv : (BitVec.ofNat w (canonU w x).toNat >>> J.lo.toNat).toNat =
+      (canonU w x).toNat / 2 ^ J.lo.toNat := by
+    rw [BitVec.toNat_ushiftRight, canonU_bitvec_eq, Nat.shiftRight_eq_div_pow]
+  have hr := canonU_range w x
+  have hdiv : canonU w x / (2 : Int) ^ J.lo.toNat = Int.ofNat ((canonU w x).toNat / 2 ^ J.lo.toNat) := by
+    have hnn : 0 ≤ canonU w x := hr.1
+    have hpow : ((2 : Int) ^ J.lo.toNat) = Int.ofNat (2 ^ J.lo.toNat) := rfl
+    rw [hpow, ← Int.toNat_of_nonneg hnn]
+    rfl
+  have hlt : (canonU w x).toNat / 2 ^ J.lo.toNat < 2 ^ w := by
+    rw [← hbv]; exact BitVec.isLt _
+  simp only [AOp.f, hb, hc.2.2, ite_true]
+  rw [hdiv, canonU_ofNat_lt w _ hlt, ← hbv]
+  exact hm
+
 theorem aav_mem (op : AOp) (w : Nat) {x y : Int} {a b : AV} (h : Int) (hx : AV.mem x a)
     (hy : AV.mem y b) : AV.mem (op.f w x y h) (aav op w a b) := by
   have base := aop_base op w x y h
-  cases op <;> cases a <;> cases b <;> simp only [aav] <;> (try exact base) <;> split <;>
+  cases op <;> cases a <;> cases b <;> simp only [aav] <;>
     first
     | exact base
-    | exact urem_c hy (by assumption)
-    | exact udiv_c hx hy (by assumption)
-    | exact and_c hy (by assumption)
-    | exact (uminmax_c hx hy (by assumption)).1
-    | exact (uminmax_c hx hy (by assumption)).2
-    | exact (sminmax_c hx hy (by assumption)).1
-    | exact (sminmax_c hx hy (by assumption)).2
-    | exact shl_c hx hy (by assumption)
+    | exact kb_and_mem w hx hy
+    | exact kb_or_mem w hx hy
+    | exact kb_xor_mem w hx hy
+    | (split <;>
+        first
+        | exact base
+        | exact urem_c hy (by assumption)
+        | exact udiv_c hx hy (by assumption)
+        | exact kb_lshr_mem hx hy (by assumption)
+        | exact (uminmax_c hx hy (by assumption)).1
+        | exact (uminmax_c hx hy (by assumption)).2
+        | exact (sminmax_c hx hy (by assumption)).1
+        | exact (sminmax_c hx hy (by assumption)).2
+        | exact shl_c hx hy (by assumption))
 
 /-! ### Conditions -/
 

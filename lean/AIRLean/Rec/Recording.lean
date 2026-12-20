@@ -136,8 +136,26 @@ abbrev Launches := HashMap (Nat × Nat × String) Nat
 
 
 structure Meta where
+  /-- Whether `REC.meta.jsonl` existed when opened. -/
+  hasMeta : Bool := false
   /-- Start lines per image. -/
   starts : HashMap Image Nat := {}
+  /-- Starting dispatch count declared on `start` line per image (`V05-meta`). -/
+  startSeq : HashMap Image (Option Nat) := {}
+  /-- Exit/exec dispatch count per image (`V05-meta`). -/
+  exits : HashMap Image (Option Nat) := {}
+  /-- Images that recorded an `exit` or `exec` line (`V05-meta`). -/
+  exited : HashSet Image := {}
+  /-- Images that recorded a `exec` line (`V05-meta`). -/
+  execd : HashSet Image := {}
+  /-- Images that recorded a crash (`V05-meta`): image -> signal/reason. -/
+  crashed : HashMap Image String := {}
+  /-- Recorder `write-failed` notes: `(file, image, seq_or_n)` (`V05-meta`). -/
+  writeFailed : Array (String × Image × Option Nat) := #[]
+  /-- GPU features the recorder saw but did not record (`V05-meta`). -/
+  unrecorded : Array String := #[]
+  /-- PIDs where the recorder was loaded after program start (`V05-meta`). -/
+  lateLoad : Array Nat := #[]
   /-- Images whose start line requires snapshot validity. -/
   checked : HashSet Image := {}
   /-- Images whose start line sets `commit_recheck: true` (format 2.5+). -/
@@ -257,10 +275,14 @@ def kernelCalls (marks : Array (Image × Nat × Json)) : HashMap Image (Array Ca
                           | none => args) }
       some (match i with | some i => cs.set! i c | none => cs.push c)
 
+/-- Whether a recorder `unsupported` string describes unrecorded GPU work (`reader.UNRECORDED`). -/
+def isUnrecordedFeature (s : String) : Bool :=
+  (s.splitOn "not recorded").length > 1 || (s.splitOn "outside the hooked").length > 1
+
 def readMeta (rec : String) (notes : IO.Ref (Array String)) : IO Meta := do
   let p := rec ++ ".meta.jsonl"
   if !(← System.FilePath.pathExists p) then return {}
-  let (md, _) ← forLines p notes (({} : Meta), ({} : HashSet (String × String))) fun (md, libs) no _ _ m => do
+  let (md, _) ← forLines p notes (({ hasMeta := true } : Meta), ({} : HashSet (String × String))) fun (md, libs) no _ _ m => do
     let w := s!"{p}:{no}"
     let image ← lift (imageOf w m)
     match get? m "phase" with
@@ -272,10 +294,54 @@ def readMeta (rec : String) (notes : IO.Ref (Array String)) : IO Meta := do
       let bp := match get? m "blobs_path" with
         | some (.str s) => if s.isEmpty then md.blobsPath else some s
         | _ => md.blobsPath
-      return ({ md with starts := md.starts.alter image (some <| ·.getD 0 + 1),
+      let startDisp := match get? m "dispatches" with
+        | some (.num n) => if n.exponent == 0 && n.mantissa ≥ 0 then some n.mantissa.toNat else none
+        | _ => none
+      let prevStarts := md.starts.getD image 0
+      let startSeq := if prevStarts == 0 then md.startSeq.insert image startDisp
+                      else md.startSeq.insert image none
+      let lateLoad := if get? m "late_load" == some (.bool true) && !md.lateLoad.contains image.1 then
+          md.lateLoad.push image.1 else md.lateLoad
+      return ({ md with starts := md.starts.insert image (prevStarts + 1),
+                          startSeq, lateLoad,
                           checked := if checked then md.checked.insert image else md.checked,
                           commitRecheck := if cr then md.commitRecheck.insert image else md.commitRecheck,
                           blobsPath := bp }, libs)
+    | some (.str "exit") =>
+      let exitDisp := match get? m "dispatches" with
+        | some (.num n) => if n.exponent == 0 && n.mantissa ≥ 0 then some n.mantissa.toNat else none
+        | _ => none
+      let unrec := match get? m "unsupported" with
+        | some (.arr xs) => xs.foldl (init := md.unrecorded) fun acc v => match v with
+            | .str s => if isUnrecordedFeature s && !acc.contains s then acc.push s else acc
+            | _ => acc
+        | _ => md.unrecorded
+      return ({ md with exits := md.exits.insert image exitDisp,
+                          exited := md.exited.insert image,
+                          unrecorded := unrec }, libs)
+    | some (.str "exec") =>
+      let exitDisp := match get? m "dispatches" with
+        | some (.num n) => if n.exponent == 0 && n.mantissa ≥ 0 then some n.mantissa.toNat else none
+        | _ => none
+      return ({ md with exits := md.exits.insert image exitDisp,
+                          exited := md.exited.insert image,
+                          execd := md.execd.insert image }, libs)
+    | some (.str "crash") =>
+      let sig := match get? m "signal" with | some (.str s) => s | _ => "signal"
+      return ({ md with crashed := md.crashed.insert image sig }, libs)
+    | some (.str "note") =>
+      match get? m "what" with
+      | some (.str "write-failed") =>
+        let f := match get? m "file" with | some (.str s) => s | _ => "unknown"
+        let idx := match get? m "seq", get? m "n" with
+          | some (.num n), _ => if n.exponent == 0 && n.mantissa ≥ 0 then some n.mantissa.toNat else none
+          | _, some (.num n) => if n.exponent == 0 && n.mantissa ≥ 0 then some n.mantissa.toNat else none
+          | _, _ => none
+        return ({ md with writeFailed := md.writeFailed.push (f, image, idx) }, libs)
+      | some (.str "late-load") =>
+        let lateLoad := if md.lateLoad.contains image.1 then md.lateLoad else md.lateLoad.push image.1
+        return ({ md with lateLoad }, libs)
+      | _ => return (md, libs)
     | some (.str "cb-checked") =>
       match get? m "cb" with
       | some (.num cb) =>
@@ -1011,5 +1077,233 @@ def forEvents {σ} (rec : String) (notes : IO.Ref (Array String)) (init : σ) (f
   let p := rec ++ ".events.jsonl"
   if !(← System.FilePath.pathExists p) then return init
   forLines p notes init fun acc _ _ _ e => f acc e
+
+/-! ## Structured recording gaps metadata (`V05-meta`)
+
+Collects structured incompleteness metadata (`Gap`) without hard-rejecting incomplete recordings
+(preserving the exit-3 incomplete-recording contract). -/
+
+/-- A structured recording gap or truncation record. -/
+structure Gap where
+  kind : String
+  file : String := ""
+  pid : Option Nat := none
+  epoch : Option Nat := none
+  runs : Array (Nat × Nat) := #[]
+  count : Nat := 0
+  detail : String := ""
+  deriving Inhabited, BEq, Repr
+
+def Gap.toJson (g : Gap) : Json :=
+  let optN : Option Nat → Json | some n => (n : Json) | none => .null
+  Json.mkObj [
+    ("kind", .str g.kind),
+    ("file", .str g.file),
+    ("pid", optN g.pid),
+    ("epoch", optN g.epoch),
+    ("runs", .arr (g.runs.map fun (a, b) => .arr #[(a : Json), (b : Json)])),
+    ("count", (g.count : Json)),
+    ("detail", .str g.detail)]
+
+/-- Missing `[a, b]` runs in a sorted list of sequence numbers (`missingSeqRuns`). -/
+def missingSeqRunsAux : List Nat → Option Nat → List (Nat × Nat) → List (Nat × Nat)
+  | [], _, acc => acc.reverse
+  | v :: vs, nxt, acc =>
+    let acc := match nxt with | some x => if v > x then (x, v - 1) :: acc else acc | none => acc
+    missingSeqRunsAux vs (some (match nxt with | some x => max x (v + 1) | none => v + 1)) acc
+
+/-- Missing inclusive `[a, b]` runs in sorted `seen`, optionally bounded by `[lo, hi)`. -/
+def missingSeqRuns (seen : List Nat) (lo hi : Option Nat := none) : List (Nat × Nat) :=
+  let base := missingSeqRunsAux seen lo []
+  match hi with
+  | none => base
+  | some h =>
+    let nxt := match seen.getLast?, lo with
+      | some last, some l => some (max l (last + 1))
+      | some last, none => some (last + 1)
+      | none, some l => some l
+      | none, none => none
+    match nxt with
+    | some x => if h > x then base ++ [(x, h - 1)] else base
+    | none => base
+
+private theorem missingSeqRunsAux_valid (seen : List Nat) (nxt : Option Nat) (acc : List (Nat × Nat))
+    (hacc : ∀ p ∈ acc, p.1 ≤ p.2) :
+    ∀ p ∈ missingSeqRunsAux seen nxt acc, p.1 ≤ p.2 := by
+  induction seen generalizing nxt acc with
+  | nil =>
+    intro p hp
+    simp only [missingSeqRunsAux, List.mem_reverse] at hp
+    exact hacc p hp
+  | cons v vs ih =>
+    simp only [missingSeqRunsAux]
+    apply ih
+    intro p hp
+    cases nxt with
+    | none => exact hacc p hp
+    | some x =>
+      by_cases hvx : v > x
+      · simp only [hvx, ↓reduceIte, List.mem_cons] at hp
+        rcases hp with rfl | hp'
+        · omega
+        · exact hacc p hp'
+      · simp only [hvx, ↓reduceIte] at hp
+        exact hacc p hp
+
+/-- Every inclusive run `(a, b)` returned by `missingSeqRuns` is non-empty (`a ≤ b`). -/
+theorem missingSeqRuns_valid (seen : List Nat) (lo hi : Option Nat) :
+    ∀ p ∈ missingSeqRuns seen lo hi, p.1 ≤ p.2 := by
+  unfold missingSeqRuns
+  have hbase := missingSeqRunsAux_valid seen lo [] (fun _ h => nomatch h)
+  cases hi with
+  | none => exact hbase
+  | some h =>
+    dsimp only
+    cases seen.getLast? <;> cases lo <;> dsimp only
+    · exact hbase
+    · split
+      · intro p hp
+        rcases List.mem_append.mp hp with hp1 | hp2
+        · exact hbase p hp1
+        · simp only [List.mem_singleton] at hp2; subst hp2; omega
+      · exact hbase
+    · split
+      · intro p hp
+        rcases List.mem_append.mp hp with hp1 | hp2
+        · exact hbase p hp1
+        · simp only [List.mem_singleton] at hp2; subst hp2; omega
+      · exact hbase
+    · split
+      · intro p hp
+        rcases List.mem_append.mp hp with hp1 | hp2
+        · exact hbase p hp1
+        · simp only [List.mem_singleton] at hp2; subst hp2; omega
+      · exact hbase
+
+/-- Group a sorted list of natural numbers into inclusive `[a, b]` runs. -/
+def runsOfSorted : List Nat → List (Nat × Nat)
+  | [] => []
+  | x :: xs => go x x xs []
+where
+  go (lo hi : Nat) : List Nat → List (Nat × Nat) → List (Nat × Nat)
+    | [], acc => ((lo, hi) :: acc).reverse
+    | v :: vs, acc =>
+      if v ≤ hi + 1 then go lo (max hi v) vs acc
+      else go v v vs ((lo, hi) :: acc)
+
+private def sumRuns (rs : List (Nat × Nat)) : Nat :=
+  rs.foldl (fun acc (a, b) => acc + (b + 1 - a)) 0
+
+/-- Compute structured recording gaps for `r` without rejecting incomplete recordings (`V05-meta`). -/
+def Recording.gaps (r : Recording) : IO (Array Gap) := do
+  let mut out : Array Gap := #[]
+  -- 1. Collect dispatch seqs per image (non-rejecting: torn last line goes into `r.notes`).
+  let mut dispByImg : HashMap Image (Array Nat) := {}
+  if ← System.FilePath.pathExists r.path then
+    dispByImg ← forLines r.path r.notes {} fun acc no _ _ o => do
+      let w := s!"{r.path}:{no}"
+      let origin := match get? o "origin" with | some (.str s) => s | _ => ""
+      let pid ← lift (natD w o "pid" (pidOfOrigin origin))
+      let ep ← lift (natD w o "epoch" 0)
+      let seq ← lift (natD w o "seq" 0)
+      return acc.alter (pid, ep) fun xs => some ((xs.getD #[]).push seq)
+  -- 2. Collect event `n` counters per image if `.events.jsonl` exists.
+  let mut evByImg : HashMap Image (Array Nat) := {}
+  let evPath := r.path ++ ".events.jsonl"
+  if ← System.FilePath.pathExists evPath then
+    evByImg ← forLines evPath r.notes {} fun acc no _ _ e => do
+      let w := s!"{evPath}:{no}"
+      let img ← lift (imageOf w e)
+      let n ← lift (natD w e "n" 0)
+      return acc.alter img fun xs => some ((xs.getD #[]).push n)
+  -- 3. Torn lines / torn blob records captured in `r.notes`.
+  let notes ← r.notes.get
+  for note in notes do
+    if (note.splitOn "torn last").length > 1 then
+      out := out.push { kind := "torn-record", file := r.path, count := 1, detail := note }
+  -- 4. Meta file without any start line.
+  if r.md.hasMeta && r.md.starts.isEmpty then
+    out := out.push {
+      kind := "missing-start", file := r.path ++ ".meta.jsonl", count := 1,
+      detail := "the meta file has no start line (it was cut or damaged)" }
+  -- 5. Recorder write-failed notes.
+  let mut lostDisp : HashMap Image (List Nat) := {}
+  let mut lostEv : HashMap Image (List Nat) := {}
+  for (file, img, idx?) in r.md.writeFailed do
+    if file == "dispatches" then
+      if let some q := idx? then
+        lostDisp := lostDisp.insert img (q :: lostDisp.getD img [])
+    else if file == "events" then
+      if let some q := idx? then
+        lostEv := lostEv.insert img (q :: lostEv.getD img [])
+    out := out.push {
+      kind := "write-failed", file, pid := some img.1, epoch := some img.2,
+      runs := match idx? with | some q => #[(q, q)] | none => #[],
+      count := 1, detail := s!"recorder write-failed in {file}" }
+  -- 6. Per-image dispatch seq holes, late dispatches, crashes, and missing exits.
+  let mut allImgs : HashSet Image := {}
+  for (k, _) in dispByImg.toList do allImgs := allImgs.insert k
+  for (k, _) in r.md.starts.toList do allImgs := allImgs.insert k
+  for (k, _) in r.md.exits.toList do allImgs := allImgs.insert k
+  for (k, _) in r.md.crashed.toList do allImgs := allImgs.insert k
+  let sortedImgs := allImgs.toList.mergeSort fun a b => a.1 < b.1 || (a.1 == b.1 && a.2 ≤ b.2)
+  for k in sortedImgs do
+    let seenArr := dispByImg.getD k #[]
+    let start? := r.md.startSeq.getD k none
+    let exit? := r.md.exits.getD k none
+    let lost := lostDisp.getD k []
+    if !seenArr.isEmpty || (start?.isSome && exit?.isSome) then
+      let seen := (seenArr.toList ++ lost).mergeSort (· ≤ ·)
+      let holes := missingSeqRuns seen start? exit?
+      if !holes.isEmpty then
+        out := out.push {
+          kind := "missing-dispatches", file := r.path, pid := some k.1, epoch := some k.2,
+          runs := holes.toArray, count := sumRuns holes,
+          detail := s!"{sumRuns holes} dispatch line(s) missing" }
+    if let some ex := exit? then
+      let late := (seenArr.toList.filter (· ≥ ex)).mergeSort (· ≤ ·)
+      if !late.isEmpty then
+        let lrs := runsOfSorted late
+        out := out.push {
+          kind := "late-dispatches", file := r.path, pid := some k.1, epoch := some k.2,
+          runs := lrs.toArray, count := late.length,
+          detail := s!"{late.length} dispatch line(s) after exit" }
+    let execdLater := !r.md.execd.contains k && sortedImgs.any fun (p, e) => p == k.1 && e > k.2
+    if let some sig := r.md.crashed.get? k then
+      out := out.push {
+        kind := "crashed", file := r.path ++ ".meta.jsonl", pid := some k.1, epoch := some k.2,
+        count := 1, detail := s!"process crashed ({sig})" }
+    else if (!seenArr.isEmpty || r.md.starts.getD k 0 > 0) && r.md.hasMeta &&
+        !r.md.exited.contains k && !execdLater then
+      out := out.push {
+        kind := "missing-exit", file := r.path ++ ".meta.jsonl", pid := some k.1, epoch := some k.2,
+        count := 1, detail := "process has no exit line" }
+  -- 7. Per-image events `n` holes.
+  let sortedEvImgs := evByImg.toList.mergeSort fun a b => a.1.1 < b.1.1 || (a.1.1 == b.1.1 && a.1.2 ≤ b.1.2)
+  for (k, ns) in sortedEvImgs do
+    let seen := (ns.toList ++ lostEv.getD k []).mergeSort (· ≤ ·)
+    let lo := if r.md.starts.getD k 0 == 1 then some 0 else none
+    let holes := missingSeqRuns seen lo none
+    if !holes.isEmpty then
+      out := out.push {
+        kind := "missing-events", file := evPath, pid := some k.1, epoch := some k.2,
+        runs := holes.toArray, count := sumRuns holes,
+        detail := s!"{sumRuns holes} events line(s) missing" }
+  -- 8. Late load and unrecorded GPU features.
+  for pid in r.md.lateLoad do
+    out := out.push {
+      kind := "late-load", file := r.path ++ ".meta.jsonl", pid := some pid, count := 1,
+      detail := "recorder loaded after program start" }
+  for feat in r.md.unrecorded do
+    out := out.push {
+      kind := "unrecorded-feature", file := r.path ++ ".meta.jsonl", count := 1,
+      detail := feat }
+  return out
+
+/-- Open recording `rec` and return `(gaps, incomplete)` without rejecting incomplete recordings. -/
+def recordingGaps (rec : String) : IO (Array Gap × Bool) := do
+  let r ← Recording.open rec
+  let gs ← r.gaps
+  return (gs, !gs.isEmpty)
 
 end AIRLean.Rec

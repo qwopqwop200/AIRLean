@@ -640,12 +640,12 @@ MUTANTS: tuple[Mutant, ...] = (
         rel_path="lean/Cmd/AirCheck.lean",
         target_exe="airlean-check",
         old=(
-            '                some { decider := "airlean-check", source, kind,\n'
-            "                       tier := AIRLean.Verdict.Seal.DEFINITE, kernel, line, rule }"
+            '          some { decider := "airlean-check", source, kind,\n'
+            "                 tier := AIRLean.Verdict.Seal.DEFINITE, kernel, line, rule }"
         ),
         new=(
-            '                some { decider := "airlean-check", source, kind,\n'
-            '                       tier := (f.getObjValAs? String "tier").toOption.getD'
+            '          some { decider := "airlean-check", source, kind,\n'
+            '                 tier := (f.getObjValAs? String "tier").toOption.getD'
             " AIRLean.Verdict.Seal.DEFINITE, kernel, line, rule }"
         ),
         tests=("tests/core/test_seal.py",),

@@ -1,5 +1,6 @@
 import Lean.Data.Json
 import AIRLean.Hazard.HazardConflict
+import AIRLean.Hazard.Ivs
 import AIRLean.Sem.Float
 
 /-!
@@ -57,13 +58,22 @@ def runs (m : ByteArray) : Array (Nat × Nat) := Id.run do
   return out
 
 def ofRuns (n : Nat) (rs : Array (Nat × Nat)) : ByteArray :=
-  mask n fun i => rs.any fun (lo, hi) => lo ≤ i && i < hi
+  let ivs := AIRLean.Hazard.Ivs.ofRuns rs
+  mask n fun i => AIRLean.Hazard.Ivs.contains ivs i
+
+/-- Interval-set computation of the bytes in `[lo, hi)` that producer `p` wrote neither plainly
+nor atomically (`V53a`), backed by canonical sorted disjoint intervals (`AIRLean.Hazard.Ivs`). -/
+def gapIvs (p : Side) (lo hi : Nat) : Option AIRLean.Hazard.Ivs.Ivs :=
+  if !p.complete || anyTwo p.w || anyTwo p.x then none else
+  let subMask (acc : AIRLean.Hazard.Ivs.Ivs) : Option ByteArray → AIRLean.Hazard.Ivs.Ivs
+    | none => acc
+    | some m => (runs m).foldl (fun a (s, e) => AIRLean.Hazard.Ivs.subtract a s e) acc
+  some (subMask (subMask (AIRLean.Hazard.Ivs.singleton lo hi) p.w) p.x)
 
 /-- `hazard_ref.unwritten_ref`: the bytes of `[lo, hi)` the producer's complete access set wrote
 neither plainly nor atomically, as a mask over `[0, hi)`. -/
 def gap (p : Side) (lo hi : Nat) : Option ByteArray :=
-  if !p.complete || anyTwo p.w || anyTwo p.x then none else
-  some (mask hi fun i => lo ≤ i && at? p.w i == 0 && at? p.x i == 0)
+  (gapIvs p lo hi).map fun ivs => mask hi fun i => AIRLean.Hazard.Ivs.contains ivs i
 
 /-- What the comparisons before the reader's run give: the unwritten bytes the reader can see
 (in the producer's offsets), the reader's snapshot in those offsets, the bytes both snapshots
@@ -198,8 +208,8 @@ def gapRow (r : Json) : IO Json := do
   let some p ← readSide (← IO.ofExcept (r.getArrVal? 0)) | return .null
   let lo ← IO.ofExcept ((r.getArrVal? 1) >>= (·.getNat?))
   let hi ← IO.ofExcept ((r.getArrVal? 2) >>= (·.getNat?))
-  return match gap p lo hi with
-    | some g => rangesJson (runs g)
+  return match gapIvs p lo hi with
+    | some ivs => rangesJson (AIRLean.Hazard.Ivs.toRuns ivs)
     | none => .null
 
 /-- `unwritten_read` row `{"p", "q", "gap", "lo", "hi", "ty", "via", "run"}`: the producer's
