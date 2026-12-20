@@ -632,11 +632,11 @@ become initialised with an unknown value, poison-like bytes stay, tainted. -/
 def MemSh.taint (m : MemSh) (off n : Nat) : MemSh :=
   let off := min off m.size
   let n := min n (m.size - off)
-  let bads := if m.anyIn off n fBad then
-      m.bads.fold (fun h k b => if off ≤ k && k < off + n then h.insert k { b with taint := true }
-        else h) m.bads
-    else m.bads
-  let m := { m with bads := {} }
+  let hasBad := m.anyIn off n fBad
+  let (bads, m) := (m.bads, { m with bads := {} })
+  let bads := if hasBad then
+      bads.fold (fun h k b => h.insert k (if off ≤ k && k < off + n then { b with taint := true } else b)) {}
+    else bads
   { m.setRange off (off + n) fBad (fInit ||| fGen ||| fApx) with bads }
 
 def MemSh.taintAll (m : MemSh) : MemSh := m.taint 0 m.size

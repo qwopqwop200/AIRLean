@@ -815,6 +815,8 @@ def _race(L, line, r):
     msg = msg.format(what=what, name=a.name)
     suffix = r["suffix"]
     det = {"other_line": r["other_line"], "word_offset": r["word_offset"]}
+    if r.get("access_kind"):
+        det["access_kind"] = r["access_kind"]
     if t in ("tg_hb", "dev_hb"):
         det["hb"] = "weak"
     if r["relaxed"]:

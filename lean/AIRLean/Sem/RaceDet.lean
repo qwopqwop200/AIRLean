@@ -401,8 +401,9 @@ def St.syncFence (S : St) (th : Nat) (sem : Sem) : St :=
       let h := if acq && !h.tgPW.isEmpty then { h with tgW := vcJoin h.tgW h.tgPW } else h
       if rel then { h with tgFW := vcJoin h.tgW (S.own th 1) } else h
     else h
-  -- Cross-threadgroup clocks (`vc0`/`vc1`) are never updated by threadgroup-scope fences (`scope == 1`).
-  let h := if scope == 1 && !llvm then h else
+  -- Cross-threadgroup clocks (`vc0`/`vc1`) are updated only by device/system-scope or LLVM fences
+  -- (`scope == 2 || scope == 3 || llvm`), never by thread-scope (`scope == 0`) or threadgroup-scope (`scope == 1`).
+  let h := if !(scope == 2 || scope == 3 || llvm) then h else
     let h := if strong then
         let h := if acq && !h.pacq0.isEmpty then { h with vc0 := vcJoin h.vc0 h.pacq0 } else h
         if rel then { h with fvc0 := vcJoin h.vc0 (S.own th 0) } else h
@@ -509,9 +510,10 @@ def conflict (C : Cfg) (S : St) (space alloc w : Nat) (r : Rec) (a : Access) (ma
   if r.tg == S.tg then
     let S := if space == 3 && r.epoch == S.epoch then { S with raced := S.raced.insert k } else S
     if r.epoch != S.epoch then
-      -- `strict_memflags`: a barrier whose flags do not cover the space
+      -- `strict_memflags`: a barrier whose flags do not cover the space, unless strong atomic/fence
+      -- happens-before (`hb == some 0`) already orders the two accesses.
       let mep := if space == 3 then S.mep3 else if space == 1 then S.mep1 else 0
-      if C.strict && r.mep == mep then
+      if C.strict && r.mep == mep && hb != some 0 then
         return (S, some { info := info .memflags, definite := false })
       return (S, none)
     let ww := a.write && r.write && !a.atomic && !r.atomic

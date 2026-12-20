@@ -403,9 +403,11 @@ def taintWhole (ms : MemShs) (id : Nat) : MemShs × UInt8 :=
     else (ms.modify id fun (s, as) => (s.taintAll, as), 1)
   | none => (ms, 0)
 
-/-- A write anywhere (`Machine._taint_all`): every writable allocation. -/
+/-- A write anywhere (`Machine._taint_all`): every writable allocation. Collects writable ids first
+so `ms.modify` updates each `MemSh` linearly (RC=1) without retaining a second reference to `ms`. -/
 def taintEverything (ms : MemShs) : MemShs :=
-  ms.fold (fun acc id (s, as) => if as == 2 then acc else acc.insert id (s.taintAll, as)) ms
+  let ids := ms.fold (fun acc id (_, as) => if as == 2 then acc else acc.push id) #[]
+  ids.foldl (fun acc id => acc.modify id fun (s, as) => (s.taintAll, as)) ms
 
 def taintRange (ms : MemShs) (id off n : Nat) : MemShs :=
   match ms.get? id with
@@ -770,17 +772,19 @@ def matrixSh (line : Nat) (name : String) (s : Shd) (res : Val) : Shd :=
   else resSh line #[s] res true
 
 /-- `n` byte shadows of `src` at `o1` copied to `dst` at `o2` (`Machine.memcpy`; `src` is read
-as it was before, so overlapping ranges of one allocation copy right). -/
+as it was before, so overlapping ranges of one allocation copy right). Extracts `dst.bads` first
+so both `bads` and `d.st` update in place (RC=1). -/
 def copyBytes (src : MemSh) (o1 : Nat) (dst : MemSh) (o2 n : Nat) : MemSh := Id.run do
-  let mut d := dst
+  let mut bads := dst.bads
+  let mut d := { dst with bads := {} }
   for i in [0:n] do
     let (a, b) := (o1 + i, o2 + i)
     let x := src.byte a
-    let bads := match src.bads.get? a with
-      | some y => if x &&& fBad != 0 then d.bads.insert b y else d.bads.erase b
-      | none => d.bads.erase b
-    d := { d.setRange b (b + 1) 0 x with bads }
-  return d
+    bads := match src.bads.get? a with
+      | some y => if x &&& fBad != 0 then bads.insert b y else bads.erase b
+      | none => bads.erase b
+    d := d.setRange b (b + 1) 0 x
+  return { d with bads }
 
 /-- `air.sincos`, `air.fast_sincos`, `air.precise_sincos`. -/
 def isSincos (name : String) : Bool :=
@@ -1467,19 +1471,22 @@ structure Races where
   deriving Inhabited
 
 def Races.access (r : Races) (th id off n : Nat) (w : Bool) : Races := Id.run do
-  let mut r := r
+  let ⟨cur, raced⟩ := r
+  let mut cur := cur
+  let mut raced := raced
   for wd in [off / 4 : (off + n - 1) / 4 + 1] do
     let lo := max off (wd * 4)
     let hi := min (off + n) (wd * 4 + 4)
     let m := (2 ^ (hi - lo) - 1) * 2 ^ (lo - wd * 4)
-    let es := r.cur.getD (id, wd) #[]
+    let es := cur.getD (id, wd) #[]
+    cur := cur.erase (id, wd)
     if es.any fun (t, m', w') => t != th && m &&& m' != 0 && (w || w') then
-      r := { r with raced := r.raced.insert (id, wd) }
+      raced := raced.insert (id, wd)
     let es := match es.findIdx? fun (t, _, w') => t == th && w' == w with
       | some i => es.modify i fun (t, m', w') => (t, m' ||| m, w')
       | none => es.push (th, m, w)
-    r := { r with cur := r.cur.insert (id, wd) es }
-  return r
+    cur := cur.insert (id, wd) es
+  return ⟨cur, raced⟩
 
 /-- A barrier ends the interval. -/
 def Races.barrier (r : Races) : Races := { r with cur := {} }

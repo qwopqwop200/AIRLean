@@ -337,7 +337,8 @@ def fcmpIv (p : FCmp) (a b : Interval) : Option Bool :=
 finite floats, if both endpoints convert without overflow to the exact same `w`-bit integer `v`,
 every float in `[a.lo, a.hi]` converts to `v`. -/
 def fptoiIv (signed : Bool) (w : Nat) (a : Interval) : Option UInt64 :=
-  if ordKey a.k a.lo > ordKey a.k a.hi then none else
+  if w == 0 || w > 64 || (widthBits a.k).isNone || !isFiniteBits a.k a.lo || !isFiniteBits a.k a.hi ||
+      ordKey a.k a.lo > ordKey a.k a.hi then none else
   match Float.fptoi signed w a.k a.lo, Float.fptoi signed w a.k a.hi with
   | some v1, some v2 => if v1 == v2 then some v1 else none
   | _, _ => none
@@ -471,5 +472,629 @@ theorem fcmpIv_overlap_none {a b : Interval}
   · intro h
     have := fcmpIv_ogt_sound h ha hb
     omega
+
+/-! ### Interval arithmetic and conversion soundness (`fnegIv`, `fbinIv`, `fptoiIv`) -/
+
+private theorem xor_pow2_mod_div (x n : Nat) :
+    (x ^^^ 2 ^ n) % 2 ^ n = x % 2 ^ n ∧
+    ((x ^^^ 2 ^ n) / 2 ^ n) % 2 = 1 - (x / 2 ^ n) % 2 := by
+  constructor
+  · apply Nat.eq_of_testBit_eq
+    intro i
+    rw [Nat.testBit_mod_two_pow, Nat.testBit_mod_two_pow, Nat.testBit_xor, Nat.testBit_two_pow]
+    by_cases h : i < n
+    · have hne : n ≠ i := by omega
+      simp [h, hne]
+    · simp [h]
+  · have htb : ((x ^^^ 2 ^ n) / 2 ^ n) % 2 = if (x ^^^ 2 ^ n).testBit n then 1 else 0 := by
+      rw [Nat.testBit_eq_decide_div_mod_eq]
+      have hlt : ((x ^^^ 2 ^ n) / 2 ^ n) % 2 < 2 := Nat.mod_lt _ (by omega)
+      by_cases hc : ((x ^^^ 2 ^ n) / 2 ^ n) % 2 = 1
+      · simp [hc]
+      · simp [hc]; omega
+    have htbx : (x / 2 ^ n) % 2 = if x.testBit n then 1 else 0 := by
+      rw [Nat.testBit_eq_decide_div_mod_eq]
+      have hlt : (x / 2 ^ n) % 2 < 2 := Nat.mod_lt _ (by omega)
+      by_cases hc : (x / 2 ^ n) % 2 = 1
+      · simp [hc]
+      · simp [hc]; omega
+    rw [htb, htbx, Nat.testBit_xor, Nat.testBit_two_pow]
+    cases x.testBit n <;> simp
+
+private theorem isFiniteBits_xor_sign {k : FKind} (hk : (widthBits k).isSome) (x : UInt64) :
+    isFiniteBits k (x ^^^ UInt64.ofNat (signMask k)) = isFiniteBits k x := by
+  cases k with
+  | double => simp [widthBits] at hk
+  | half | bfloat =>
+    have h := (xor_pow2_mod_div x.toNat 15).1
+    simp only [isFiniteBits, widthBits, signMask, maxFinMag, UInt64.toNat_xor, UInt64.toNat_ofNat',
+      show (0x8000 : Nat) % 2 ^ 64 = 2 ^ 15 by decide, show (0x8000 : Nat) = 2 ^ 15 by decide, h]
+  | float =>
+    have h := (xor_pow2_mod_div x.toNat 31).1
+    simp only [isFiniteBits, widthBits, signMask, maxFinMag, UInt64.toNat_xor, UInt64.toNat_ofNat',
+      show (0x80000000 : Nat) % 2 ^ 64 = 2 ^ 31 by decide, show (0x80000000 : Nat) = 2 ^ 31 by decide, h]
+
+theorem ordKey_neg {k : FKind} (hk : (widthBits k).isSome) {x : UInt64}
+    (hfin : isFiniteBits k x = true) :
+    ordKey k (x ^^^ UInt64.ofNat (signMask k)) = 2 * maxFinMag k - ordKey k x := by
+  cases k with
+  | double => simp [widthBits] at hk
+  | half | bfloat =>
+    have h := xor_pow2_mod_div x.toNat 15
+    simp only [isFiniteBits, widthBits, signMask, maxFinMag] at hfin
+    have hfin' := of_decide_eq_true hfin
+    simp only [ordKey, signMask, maxFinMag, UInt64.toNat_xor, UInt64.toNat_ofNat']
+    have hm : (x.toNat ^^^ 0x8000 % 2 ^ 64) % 0x8000 = x.toNat % 0x8000 := by
+      simpa [show (0x8000 : Nat) % 2 ^ 64 = 2 ^ 15 by decide, show (0x8000 : Nat) = 2 ^ 15 by decide] using h.1
+    have hd : ((x.toNat ^^^ 0x8000 % 2 ^ 64) / 0x8000) % 2 = 1 - (x.toNat / 0x8000) % 2 := by
+      simpa [show (0x8000 : Nat) % 2 ^ 64 = 2 ^ 15 by decide, show (0x8000 : Nat) = 2 ^ 15 by decide] using h.2
+    rw [hm, hd, Nat.min_eq_left hfin']
+    have hlt : (x.toNat / 0x8000) % 2 < 2 := Nat.mod_lt _ (by omega)
+    by_cases h0 : (x.toNat / 0x8000) % 2 = 0
+    · simp [h0]; omega
+    · have h1 : (x.toNat / 0x8000) % 2 = 1 := by omega
+      simp [h1]; omega
+  | float =>
+    have h := xor_pow2_mod_div x.toNat 31
+    simp only [isFiniteBits, widthBits, signMask, maxFinMag] at hfin
+    have hfin' : x.toNat % 0x80000000 ≤ 0x7F7FFFFF := of_decide_eq_true hfin
+    simp only [ordKey, signMask, maxFinMag, UInt64.toNat_xor, UInt64.toNat_ofNat']
+    have hm : (x.toNat ^^^ 0x80000000 % 2 ^ 64) % 0x80000000 = x.toNat % 0x80000000 := by
+      simpa [show (0x80000000 : Nat) % 2 ^ 64 = 2 ^ 31 by decide, show (0x80000000 : Nat) = 2 ^ 31 by decide] using h.1
+    have hd : ((x.toNat ^^^ 0x80000000 % 2 ^ 64) / 0x80000000) % 2 = 1 - (x.toNat / 0x80000000) % 2 := by
+      simpa [show (0x80000000 : Nat) % 2 ^ 64 = 2 ^ 31 by decide, show (0x80000000 : Nat) = 2 ^ 31 by decide] using h.2
+    rw [hm, hd, Nat.min_eq_left hfin']
+    have hlt : (x.toNat / 0x80000000) % 2 < 2 := Nat.mod_lt _ (by omega)
+    by_cases h0 : (x.toNat / 0x80000000) % 2 = 0
+    · simp [h0]; omega
+    · have h1 : (x.toNat / 0x80000000) % 2 = 1 := by omega
+      simp [h1]; omega
+
+/-- `fnegIv` soundly encloses exact IEEE negation of every finite float in `a`. -/
+theorem fnegIv_sound {a iv : Interval} (h : fnegIv a = some iv) {x : UInt64}
+    (hfin : isFiniteBits a.k x = true) (hx : mem a x) :
+    mem iv (x ^^^ UInt64.ofNat (signMask a.k)) := by
+  unfold fnegIv at h
+  dsimp only at h
+  split at h
+  · cases h
+  · rename_i hne
+    have hk : (widthBits a.k).isSome = true := by
+      cases hw : widthBits a.k <;> simp_all
+    split at h
+    · rename_i hok
+      cases h
+      simp only [Bool.and_eq_true] at hok
+      have hhi : isFiniteBits a.k a.hi = true := by
+        have := isFiniteBits_xor_sign hk a.hi; simpa [this] using hok.1
+      have hlo : isFiniteBits a.k a.lo = true := by
+        have := isFiniteBits_xor_sign hk a.lo; simpa [this] using hok.2
+      unfold mem at hx ⊢
+      dsimp only
+      rw [ordKey_neg hk hhi, ordKey_neg hk hlo, ordKey_neg hk hfin]
+      have h1 := ordKey_le_top a.k a.lo
+      have h2 := ordKey_le_top a.k x
+      have h3 := ordKey_le_top a.k a.hi
+      omega
+    · cases h
+
+private theorem foldl_min_le : ∀ (l : List Nat) (acc : Nat),
+    l.foldl min acc ≤ acc ∧ ∀ x ∈ l, l.foldl min acc ≤ x
+  | [], acc => ⟨Nat.le_refl _, fun _ h => nomatch h⟩
+  | a :: t, acc => by
+    simp only [List.foldl_cons]
+    obtain ⟨hacc, hmem⟩ := foldl_min_le t (min acc a)
+    refine ⟨Nat.le_trans hacc (Nat.min_le_left _ _), fun x hx => ?_⟩
+    rcases List.mem_cons.mp hx with rfl | ht
+    · exact Nat.le_trans hacc (Nat.min_le_right _ _)
+    · exact hmem x ht
+
+private theorem foldl_max_ge : ∀ (l : List Nat) (acc : Nat),
+    acc ≤ l.foldl max acc ∧ ∀ x ∈ l, x ≤ l.foldl max acc
+  | [], acc => ⟨Nat.le_refl _, fun _ h => nomatch h⟩
+  | a :: t, acc => by
+    simp only [List.foldl_cons]
+    obtain ⟨hacc, hmem⟩ := foldl_max_ge t (max acc a)
+    refine ⟨Nat.le_trans (Nat.le_max_left _ _) hacc, fun x hx => ?_⟩
+    rcases List.mem_cons.mp hx with rfl | ht
+    · exact Nat.le_trans (Nat.le_max_right _ _) hacc
+    · exact hmem x ht
+
+/-- `combineCorners` encloses every corner value in `cs`. -/
+theorem combineCorners_mem {k : FKind} {cs : List UInt64} {iv : Interval}
+    (h : combineCorners k cs = some iv) {c : UInt64} (hc : c ∈ cs) : mem iv c := by
+  unfold combineCorners at h
+  dsimp only [bind, Option.bind] at h
+  split at h
+  · cases h
+  · rename_i hne
+    simp only [Bool.or_eq_true, not_or] at hne
+    have hk : (widthBits k).isSome = true := by
+      cases hw : widthBits k <;> simp_all
+    split at h
+    · cases h
+    · split at h
+      · cases h
+      · rename_i hbd
+        cases h
+        simp only [Bool.or_eq_true, decide_eq_true_eq, not_or, Nat.not_lt] at hbd
+        have hmem : ordKey k c ∈ cs.map (ordKey k) := List.mem_map.mpr ⟨c, hc, rfl⟩
+        have hlo_le : (cs.map (ordKey k)).foldl min ((cs.map (ordKey k)).head!) ≤ ordKey k c :=
+          (foldl_min_le _ _).2 _ hmem
+        have hhi_ge : ordKey k c ≤ (cs.map (ordKey k)).foldl max ((cs.map (ordKey k)).head!) :=
+          (foldl_max_ge _ _).2 _ hmem
+        unfold mem
+        dsimp only
+        have hlo_top : (cs.map (ordKey k)).foldl min ((cs.map (ordKey k)).head!) - 2 ≤ 2 * maxFinMag k := by
+          have := ordKey_le_top k c; omega
+        have hhi_top : (cs.map (ordKey k)).foldl max ((cs.map (ordKey k)).head!) + 2 ≤ 2 * maxFinMag k := hbd.2
+        rw [ordKey_ofOrdKey k hk _ hlo_top, ordKey_ofOrdKey k hk _ hhi_top]
+        omega
+
+/-- Every corner result of `fbinIv` lies inside its returned interval. -/
+theorem fbinIv_corners_sound {op : BinOp} {ftz : Bool} {a b iv : Interval} {fl : Flags}
+    (h : fbinIv op ftz a b fl = some iv) :
+    ∃ fop : Float.FBin,
+      mem iv (Float.binop fop a.k ftz a.lo b.lo).bits ∧
+      mem iv (Float.binop fop a.k ftz a.lo b.hi).bits ∧
+      mem iv (Float.binop fop a.k ftz a.hi b.lo).bits ∧
+      mem iv (Float.binop fop a.k ftz a.hi b.hi).bits := by
+  unfold fbinIv at h
+  dsimp only [bind, Option.bind] at h
+  split at h; · cases h
+  split at h; · cases h
+  split at h; · cases h
+  split at h; · cases h
+  have finish : ∀ fop : Float.FBin,
+      (Option.bind (combineCorners a.k [
+        (Float.binop fop a.k ftz a.lo b.lo).bits,
+        (Float.binop fop a.k ftz a.lo b.hi).bits,
+        (Float.binop fop a.k ftz a.hi b.lo).bits,
+        (Float.binop fop a.k ftz a.hi b.hi).bits])
+        (fun iv0 =>
+          if (ftz && (isSubnormalBits a.k iv0.lo || isSubnormalBits a.k iv0.hi)) = true then none
+          else some iv0)) = some iv →
+      ∃ fop : Float.FBin,
+        mem iv (Float.binop fop a.k ftz a.lo b.lo).bits ∧
+        mem iv (Float.binop fop a.k ftz a.lo b.hi).bits ∧
+        mem iv (Float.binop fop a.k ftz a.hi b.lo).bits ∧
+        mem iv (Float.binop fop a.k ftz a.hi b.hi).bits := by
+    intro fop hm
+    cases hc : combineCorners a.k [
+      (Float.binop fop a.k ftz a.lo b.lo).bits,
+      (Float.binop fop a.k ftz a.lo b.hi).bits,
+      (Float.binop fop a.k ftz a.hi b.lo).bits,
+      (Float.binop fop a.k ftz a.hi b.hi).bits] with
+    | none => rw [hc] at hm; cases hm
+    | some iv0 =>
+      rw [hc] at hm
+      dsimp only [Option.bind] at hm
+      split at hm
+      · cases hm
+      · cases hm
+        exact ⟨fop,
+          combineCorners_mem hc (by simp),
+          combineCorners_mem hc (by simp),
+          combineCorners_mem hc (by simp),
+          combineCorners_mem hc (by simp)⟩
+  cases op with
+  | fadd => dsimp only at h; exact finish .add h
+  | fsub => dsimp only at h; exact finish .sub h
+  | fmul => dsimp only at h; exact finish .mul h
+  | fdiv =>
+    dsimp only at h
+    split at h
+    · cases h
+    · exact finish .div h
+  | _ => cases h
+
+/-- `fbinIv` refuses `reassoc`/`afn` fast-math flags and `arcp`/`fast` on `fdiv`. -/
+theorem fbinIv_rejects_fast {op : BinOp} {ftz : Bool} {a b : Interval} {fl : Flags}
+    (h : fl.contains "reassoc" = true ∨ fl.contains "afn" = true ∨
+         (op == .fdiv && (fl.contains "arcp" || fl.contains "fast")) = true) :
+    fbinIv op ftz a b fl = none := by
+  unfold fbinIv
+  dsimp only [bind, Option.bind]
+  split
+  · rfl
+  · split
+    · rfl
+    · split
+      · rfl
+      · rename_i h1 h2 h3
+        rcases h with hr | ha | hd
+        · exact absurd (List.contains_iff_mem.mp hr) (by simp_all)
+        · exact absurd (List.contains_iff_mem.mp ha) (by simp_all)
+        · exact absurd hd h3
+
+private def magTrunc (p : Nat) (em : Int) (mag : Nat) : Nat :=
+  let f := mag / 2 ^ (p - 1)
+  let frac := mag % 2 ^ (p - 1)
+  let m := if f == 0 then frac else frac + 2 ^ (p - 1)
+  let e : Int := if f == 0 then em else (f - 1 : Int) + em
+  if e ≥ 0 then m <<< e.toNat else m >>> (-e).toNat
+
+private theorem magTrunc_mono (p : Nat) (hp : 2 ≤ p) (em : Int) {a b : Nat} (hab : a ≤ b) :
+    magTrunc p em a ≤ magTrunc p em b := by
+  unfold magTrunc
+  dsimp only
+  have hP : 0 < 2 ^ (p - 1) := Nat.pow_pos (by omega)
+  have hfa_le : a / 2 ^ (p - 1) ≤ b / 2 ^ (p - 1) := Nat.div_le_div_right hab
+  have hfrA_lt : a % 2 ^ (p - 1) < 2 ^ (p - 1) := Nat.mod_lt _ hP
+  have hfrB_lt : b % 2 ^ (p - 1) < 2 ^ (p - 1) := Nat.mod_lt _ hP
+  have hmul_div : ∀ (m k : Nat), m <<< k = m * 2 ^ k := fun m k => Nat.shiftLeft_eq m k
+  have hshr_div : ∀ (m k : Nat), m >>> k = m / 2 ^ k := fun m k => Nat.shiftRight_eq_div_pow m k
+  by_cases hfeq : a / 2 ^ (p - 1) = b / 2 ^ (p - 1)
+  · have hfr_le : a % 2 ^ (p - 1) ≤ b % 2 ^ (p - 1) := by
+      have ha_eq := Nat.div_add_mod a (2 ^ (p - 1))
+      have hb_eq := Nat.div_add_mod b (2 ^ (p - 1))
+      rw [hfeq] at ha_eq
+      omega
+    rw [hfeq]
+    split
+    · split
+      · rw [hmul_div, hmul_div]; exact Nat.mul_le_mul_right _ (by omega)
+      · rw [hshr_div, hshr_div]; exact Nat.div_le_div_right (by omega)
+    · split
+      · rw [hmul_div, hmul_div]; exact Nat.mul_le_mul_right _ (by omega)
+      · rw [hshr_div, hshr_div]; exact Nat.div_le_div_right (by omega)
+  · have hflt : a / 2 ^ (p - 1) < b / 2 ^ (p - 1) := by omega
+    have hfb0 : ((b / 2 ^ (p - 1)) == 0) = false := by
+      have hpos : 0 < b / 2 ^ (p - 1) := Nat.lt_of_le_of_lt (Nat.zero_le _) hflt
+      simp only [beq_eq_false_iff_ne]; omega
+    simp only [hfb0, Bool.false_eq_true, ↓reduceIte]
+    let mA := if a / 2 ^ (p - 1) == 0 then a % 2 ^ (p - 1) else a % 2 ^ (p - 1) + 2 ^ (p - 1)
+    let mB := b % 2 ^ (p - 1) + 2 ^ (p - 1)
+    let eA : Int := if a / 2 ^ (p - 1) == 0 then em else ((a / 2 ^ (p - 1) : Nat) : Int) - 1 + em
+    let eB : Int := ((b / 2 ^ (p - 1) : Nat) : Int) - 1 + em
+    change (if eA ≥ 0 then mA <<< eA.toNat else mA >>> (-eA).toNat) ≤
+           (if eB ≥ 0 then mB <<< eB.toNat else mB >>> (-eB).toNat)
+    have hmA_le : mA ≤ 2 * 2 ^ (p - 1) := by
+      dsimp only [mA]; split <;> omega
+    have hmB_ge : 2 ^ (p - 1) ≤ mB := by
+      dsimp only [mB]; omega
+    have hstep : mA ≤ mB ∧ eA ≤ eB ∨ mA ≤ 2 * mB ∧ eA + 1 ≤ eB := by
+      by_cases hfa0 : a / 2 ^ (p - 1) = 0
+      · left; refine ⟨?_, ?_⟩
+        · dsimp only [mA, mB]; simp only [hfa0, beq_self_eq_true, ↓reduceIte]; omega
+        · dsimp only [eA, eB]; simp only [hfa0, beq_self_eq_true, ↓reduceIte]; omega
+      · right; refine ⟨by omega, ?_⟩
+        have hf : ((a / 2 ^ (p - 1)) == 0) = false := by simp only [beq_eq_false_iff_ne]; omega
+        dsimp only [eA, eB]; simp only [hf, Bool.false_eq_true, ↓reduceIte]; omega
+    rcases hstep with ⟨hm, he⟩ | ⟨hm, he⟩
+    · split
+      · next ha_pos =>
+        have hb_pos : eB ≥ 0 := by omega
+        rw [if_pos hb_pos, hmul_div, hmul_div]
+        have hp_le : 2 ^ eA.toNat ≤ 2 ^ eB.toNat := Nat.pow_le_pow_right (by omega) (by omega)
+        exact Nat.mul_le_mul hm hp_le
+      · next ha_neg =>
+        split
+        · next hb_pos =>
+          rw [hshr_div, hmul_div]
+          calc mA / 2 ^ (-eA).toNat ≤ mA := Nat.div_le_self _ _
+            _ ≤ mB := hm
+            _ ≤ mB * 2 ^ eB.toNat := Nat.le_mul_of_pos_right _ (Nat.pow_pos (by omega))
+        · next hb_neg =>
+          rw [hshr_div, hshr_div]
+          have hp_le : 2 ^ (-eB).toNat ≤ 2 ^ (-eA).toNat := Nat.pow_le_pow_right (by omega) (by omega)
+          calc mA / 2 ^ (-eA).toNat ≤ mA / 2 ^ (-eB).toNat := Nat.div_le_div_left hp_le (Nat.pow_pos (by omega))
+            _ ≤ mB / 2 ^ (-eB).toNat := Nat.div_le_div_right hm
+    · split
+      · next ha_pos =>
+        have hb_pos : eB ≥ 0 := by omega
+        rw [if_pos hb_pos, hmul_div, hmul_div]
+        calc mA * 2 ^ eA.toNat ≤ (2 * mB) * 2 ^ eA.toNat := Nat.mul_le_mul_right _ hm
+          _ = mB * (2 ^ eA.toNat * 2) := by rw [Nat.mul_comm 2 mB, Nat.mul_assoc, Nat.mul_comm 2 (2 ^ eA.toNat)]
+          _ = mB * 2 ^ (eA.toNat + 1) := by rw [Nat.pow_succ]
+          _ ≤ mB * 2 ^ eB.toNat := Nat.mul_le_mul_left _ (Nat.pow_le_pow_right (by omega) (by omega))
+      · next ha_neg =>
+        split
+        · next hb_pos =>
+          rw [hshr_div, hmul_div]
+          have h1 : 1 ≤ (-eA).toNat := by omega
+          have h2 : 2 ≤ 2 ^ (-eA).toNat := by
+            calc 2 = 2 ^ 1 := by decide
+              _ ≤ 2 ^ (-eA).toNat := Nat.pow_le_pow_right (by omega) h1
+          calc mA / 2 ^ (-eA).toNat ≤ mA / 2 := Nat.div_le_div_left h2 (by omega)
+            _ ≤ mB := by omega
+            _ ≤ mB * 2 ^ eB.toNat := Nat.le_mul_of_pos_right _ (Nat.pow_pos (by omega))
+        · next hb_neg =>
+          rw [hshr_div, hshr_div]
+          have hpow : 2 * 2 ^ (-eB).toNat ≤ 2 ^ (-eA).toNat := by
+            calc 2 * 2 ^ (-eB).toNat = 2 ^ ((-eB).toNat + 1) := by rw [Nat.pow_succ, Nat.mul_comm]
+              _ ≤ 2 ^ (-eA).toNat := Nat.pow_le_pow_right (by omega) (by omega)
+          calc mA / 2 ^ (-eA).toNat
+              ≤ mA / (2 * 2 ^ (-eB).toNat) := Nat.div_le_div_left hpow (Nat.mul_pos (by omega) (Nat.pow_pos (by omega)))
+            _ = (mA / 2) / 2 ^ (-eB).toNat := by rw [Nat.div_div_eq_div_mul]
+            _ ≤ mB / 2 ^ (-eB).toNat := Nat.div_le_div_right (by omega)
+
+private theorem and_pow2_ne_zero_iff (n k : Nat) :
+    (n &&& 2 ^ k ≠ 0) ↔ ((n / 2 ^ k) % 2 ≠ 0) := by
+  have h1 : (n &&& 2 ^ k ≠ 0) ↔ n.testBit k = true := by
+    constructor
+    · intro h
+      apply Classical.byContradiction
+      intro hc
+      apply h
+      apply Nat.eq_of_testBit_eq
+      intro i
+      rw [Nat.testBit_and, Nat.testBit_two_pow, Nat.zero_testBit]
+      by_cases hi : k = i
+      · subst hi; simp_all
+      · simp [hi]
+    · intro h heq
+      have := congrArg (fun z => z.testBit k) heq
+      rw [Nat.testBit_and, Nat.testBit_two_pow, Nat.zero_testBit] at this
+      simp [h] at this
+  rw [h1, Nat.testBit_eq_decide_div_mod_eq]
+  have : (n / 2 ^ k) % 2 < 2 := Nat.mod_lt _ (by omega)
+  simp only [decide_eq_true_eq]
+  omega
+
+private theorem band_exp_mask (n f e : Nat) :
+    n &&& ((2 ^ e - 1) * 2 ^ f) = ((n % 2 ^ (f + e)) / 2 ^ f) * 2 ^ f := by
+  apply Nat.eq_of_testBit_eq
+  intro i
+  rw [Nat.testBit_and, ← Nat.shiftLeft_eq (2 ^ e - 1) f, Nat.testBit_shiftLeft]
+  rw [← Nat.shiftLeft_eq _ f, ← Nat.shiftRight_eq_div_pow _ f, Nat.testBit_shiftLeft,
+    Nat.testBit_shiftRight, Nat.testBit_mod_two_pow]
+  by_cases h1 : f ≤ i
+  · have hadd : f + (i - f) = i := by omega
+    rw [Nat.testBit_two_pow_sub_one, hadd]
+    by_cases h2 : i < f + e
+    · have h3 : i - f < e := by omega
+      simp [h1, h2, h3]
+    · have h3 : ¬(i - f < e) := by omega
+      simp [h1, h2, h3]
+  · simp [h1]
+
+private theorem truncI_eq_magTrunc_fmt (k : FKind) (f e : Nat)
+    (he : 1 ≤ e) (hfe : f + e < 64)
+    (hprec : Float.prec k = f + 1)
+    (hsign : signMask k = 2 ^ (f + e))
+    (hsb : (Float.signBit k).toNat = 2 ^ (f + e))
+    (habs : (Float.absMask k).toNat = 2 ^ (f + e) - 1)
+    (hfrac : (Float.fracMask k).toNat = 2 ^ f - 1)
+    (hinf : (Float.infBits k).toNat = (2 ^ e - 1) * 2 ^ f)
+    (hmax : maxFinMag k < (Float.infBits k).toNat)
+    (x : UInt64) (hmag : x.toNat % signMask k ≤ maxFinMag k) :
+    Float.truncI k x =
+      some (if (x.toNat / signMask k) % 2 != 0
+            then -(magTrunc (Float.prec k) (Float.emin k) (x.toNat % signMask k) : Int)
+            else (magTrunc (Float.prec k) (Float.emin k) (x.toNat % signMask k) : Int)) := by
+  have h2f : 0 < 2 ^ f := Nat.pow_pos (by omega)
+  have h2fe : 2 ^ f ∣ 2 ^ (f + e) := ⟨2 ^ e, by rw [Nat.pow_add]⟩
+  have h_abs : (x &&& Float.absMask k).toNat = x.toNat % 2 ^ (f + e) := by
+    rw [UInt64.toNat_and, habs, Nat.and_two_pow_sub_one_eq_mod]
+  have h_not_nan : Float.isNaN k x = false := by
+    unfold Float.isNaN
+    simp only [decide_eq_false_iff_not, UInt64.lt_iff_toNat_lt, h_abs]
+    rw [hsign] at hmag; omega
+  have h_not_inf : Float.isInf k x = false := by
+    unfold Float.isInf
+    simp only [beq_eq_false_iff_ne]
+    intro heq
+    have := congrArg UInt64.toNat heq
+    rw [h_abs] at this; rw [hsign] at hmag; omega
+  have h_neg : Float.neg k x = ((x.toNat / signMask k) % 2 != 0) := by
+    unfold Float.neg
+    rw [hsign]
+    apply Bool.eq_iff_iff.mpr
+    simp only [bne_iff_ne]
+    have h0 : ((x &&& Float.signBit k) ≠ 0) ↔ ((x &&& Float.signBit k).toNat ≠ 0) := by
+      constructor
+      · intro h heq; apply h; exact UInt64.toNat_inj.mp heq
+      · intro h heq; apply h; exact congrArg UInt64.toNat heq
+    rw [h0, UInt64.toNat_and, hsb, and_pow2_ne_zero_iff]
+  have h_exp_band : (x &&& Float.infBits k).toNat = ((x.toNat % 2 ^ (f + e)) / 2 ^ f) * 2 ^ f := by
+    rw [UInt64.toNat_and, hinf, band_exp_mask]
+  have h_exp : (((x &&& Float.infBits k) >>> (Float.prec k - 1).toUInt64).toNat) =
+      (x.toNat % 2 ^ (f + e)) / 2 ^ f := by
+    have hsh : ((Float.prec k - 1).toUInt64.toNat % 64) = f := by
+      rw [hprec, Nat.add_sub_cancel, UInt64.toNat_ofNat']
+      have : f < 2 ^ 64 := by
+        have : f < 64 := by omega
+        omega
+      rw [Nat.mod_eq_of_lt this, Nat.mod_eq_of_lt (by omega)]
+    rw [UInt64.toNat_shiftRight, hsh, Nat.shiftRight_eq_div_pow, h_exp_band, Nat.mul_div_cancel _ h2f]
+  have h_exp0 : (x &&& Float.infBits k == 0) = ((x.toNat % 2 ^ (f + e)) / 2 ^ f == 0) := by
+    apply Bool.eq_iff_iff.mpr
+    simp only [beq_iff_eq]
+    constructor
+    · intro h
+      have := congrArg UInt64.toNat h
+      rw [h_exp_band] at this
+      exact (Nat.mul_eq_zero.mp this).resolve_right (by omega)
+    · intro h
+      apply UInt64.toNat_inj.mp
+      rw [h_exp_band, h, Nat.zero_mul]; rfl
+  have h_frac : (x &&& Float.fracMask k).toNat = (x.toNat % 2 ^ (f + e)) % 2 ^ f := by
+    rw [UInt64.toNat_and, hfrac, Nat.and_two_pow_sub_one_eq_mod]
+    obtain ⟨m, hm⟩ := h2fe
+    rw [hm, Nat.mod_mul_right_mod]
+  have h_mant : (Float.mant k x).toNat =
+      if (x.toNat % 2 ^ (f + e)) / 2 ^ f == 0 then (x.toNat % 2 ^ (f + e)) % 2 ^ f
+      else (x.toNat % 2 ^ (f + e)) % 2 ^ f + 2 ^ f := by
+    unfold Float.mant
+    rw [h_exp0]
+    split
+    · exact h_frac
+    · have hlt_f : (x.toNat % 2 ^ (f + e)) % 2 ^ f < 2 ^ f := Nat.mod_lt _ h2f
+      have h2f_64 : 2 * 2 ^ f < 2 ^ 64 := by
+        have : f + 1 ≤ 63 := by omega
+        calc 2 * 2 ^ f = 2 ^ (f + 1) := by rw [Nat.pow_succ, Nat.mul_comm]
+          _ ≤ 2 ^ 63 := Nat.pow_le_pow_right (by omega) this
+          _ < 2 ^ 64 := by decide
+      rw [UInt64.toNat_add, UInt64.toNat_add, h_frac, hfrac]
+      have h1 : (1 : UInt64).toNat = 1 := rfl
+      rw [h1, Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt (by omega)]
+      omega
+  unfold Float.truncI
+  rw [h_not_nan, h_not_inf]
+  simp only [Bool.false_or, Bool.false_eq_true, ↓reduceIte, h_neg, Float.expo, h_exp, h_mant]
+  simp only [magTrunc, hsign, hprec, Nat.add_sub_cancel]
+
+private theorem truncI_eq_magTrunc (k : FKind) (hk : (widthBits k).isSome) (x : UInt64)
+    (hfin : isFiniteBits k x = true) :
+    Float.truncI k x =
+      some (if (x.toNat / signMask k) % 2 != 0 then -(magTrunc (Float.prec k) (Float.emin k) (x.toNat % signMask k) : Int)
+            else (magTrunc (Float.prec k) (Float.emin k) (x.toNat % signMask k) : Int)) := by
+  have hmag : x.toNat % signMask k ≤ maxFinMag k := by
+    unfold isFiniteBits at hfin; cases hw : widthBits k <;> simp_all
+  cases k with
+  | double => simp [widthBits] at hk
+  | half =>
+    exact truncI_eq_magTrunc_fmt .half 10 5 (by decide) (by decide) (by decide) (by decide) (by decide)
+      (by decide) (by decide) (by decide) (by decide) x hmag
+  | bfloat =>
+    exact truncI_eq_magTrunc_fmt .bfloat 7 8 (by decide) (by decide) (by decide) (by decide) (by decide)
+      (by decide) (by decide) (by decide) (by decide) x hmag
+  | float =>
+    exact truncI_eq_magTrunc_fmt .float 23 8 (by decide) (by decide) (by decide) (by decide) (by decide)
+      (by decide) (by decide) (by decide) (by decide) x hmag
+
+/-- `Float.truncI` is monotone with respect to `ordKey` on finite floats of format `k`. -/
+theorem truncI_mono {k : FKind} (hk : (widthBits k).isSome) {x y : UInt64}
+    (hx : isFiniteBits k x = true) (hy : isFiniteBits k y = true)
+    (hle : ordKey k x ≤ ordKey k y) :
+    ∃ vx vy, Float.truncI k x = some vx ∧ Float.truncI k y = some vy ∧ vx ≤ vy := by
+  have hp : 2 ≤ Float.prec k := by cases k <;> simp [Float.prec] at hk ⊢
+  rw [truncI_eq_magTrunc k hk x hx, truncI_eq_magTrunc k hk y hy]
+  refine ⟨_, _, rfl, rfl, ?_⟩
+  have hxm : x.toNat % signMask k ≤ maxFinMag k := by
+    unfold isFiniteBits at hx; cases hw : widthBits k <;> simp_all
+  have hym : y.toNat % signMask k ≤ maxFinMag k := by
+    unfold isFiniteBits at hy; cases hw : widthBits k <;> simp_all
+  unfold ordKey at hle
+  dsimp only at hle
+  rw [Nat.min_eq_left hxm, Nat.min_eq_left hym] at hle
+  by_cases hnx : (x.toNat / signMask k) % 2 = 0 <;> by_cases hny : (y.toNat / signMask k) % 2 = 0
+  · simp only [hnx, hny, bne_self_eq_false, Bool.false_eq_true, ↓reduceIte] at hle ⊢
+    have hmt := magTrunc_mono (Float.prec k) hp (Float.emin k) (show x.toNat % signMask k ≤ y.toNat % signMask k by omega)
+    omega
+  · have hny' : ((y.toNat / signMask k) % 2 != 0) = true := bne_iff_ne.mpr hny
+    simp only [hnx, hny', bne_self_eq_false, Bool.false_eq_true, ↓reduceIte] at hle ⊢
+    have hx0 : x.toNat % signMask k = 0 := by omega
+    have hy0 : y.toNat % signMask k = 0 := by omega
+    have hm0 : magTrunc (Float.prec k) (Float.emin k) 0 = 0 := by simp [magTrunc]
+    rw [hx0, hy0, hm0]; omega
+  · have hnx' : ((x.toNat / signMask k) % 2 != 0) = true := bne_iff_ne.mpr hnx
+    simp only [hnx', hny, bne_self_eq_false, Bool.false_eq_true, ↓reduceIte] at hle ⊢
+    omega
+  · have hnx' : ((x.toNat / signMask k) % 2 != 0) = true := bne_iff_ne.mpr hnx
+    have hny' : ((y.toNat / signMask k) % 2 != 0) = true := bne_iff_ne.mpr hny
+    simp only [hnx', hny', ↓reduceIte] at hle ⊢
+    have hmt := magTrunc_mono (Float.prec k) hp (Float.emin k) (show y.toNat % signMask k ≤ x.toNat % signMask k by omega)
+    omega
+
+private theorem intBits_inj {signed : Bool} {w : Nat} (hw1 : 1 ≤ w) (hw2 : w ≤ 64) {v1 v2 : Int}
+    (h1 : (if signed then -(2 ^ (w - 1) : Int) ≤ v1 ∧ v1 < 2 ^ (w - 1) else 0 ≤ v1 ∧ v1 < 2 ^ w))
+    (h2 : (if signed then -(2 ^ (w - 1) : Int) ≤ v2 ∧ v2 < 2 ^ (w - 1) else 0 ≤ v2 ∧ v2 < 2 ^ w))
+    (heq : Float.intBits w v1 = Float.intBits w v2) : v1 = v2 := by
+  have hpow : (2 ^ w : Nat) ≤ 2 ^ 64 := Nat.pow_le_pow_right (by omega) hw2
+  have heqN := congrArg UInt64.toNat heq
+  simp only [Float.intBits, UInt64.toNat_ofNat'] at heqN
+  have h2w_cast : ((2 ^ w : Nat) : Int) = (2 ^ w : Int) := by simp
+  have h2w_nat : 0 < 2 ^ w := Nat.pow_pos (by omega)
+  have h2w_pos : (0 : Int) < (2 ^ w : Int) := by omega
+  have hm1_lt : (v1 % (2 ^ w : Int)).toNat < 2 ^ w := by
+    have hnn : 0 ≤ v1 % (2 ^ w : Int) := Int.emod_nonneg _ (by omega)
+    have hlt : v1 % (2 ^ w : Int) < (2 ^ w : Int) := Int.emod_lt_of_pos _ h2w_pos
+    omega
+  have hm2_lt : (v2 % (2 ^ w : Int)).toNat < 2 ^ w := by
+    have hnn : 0 ≤ v2 % (2 ^ w : Int) := Int.emod_nonneg _ (by omega)
+    have hlt : v2 % (2 ^ w : Int) < (2 ^ w : Int) := Int.emod_lt_of_pos _ h2w_pos
+    omega
+  rw [Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt (by omega)] at heqN
+  have hmod : v1 % (2 ^ w : Int) = v2 % (2 ^ w : Int) := by
+    have hp1 : 0 ≤ v1 % (2 ^ w : Int) := Int.emod_nonneg _ (by omega)
+    have hp2 : 0 ≤ v2 % (2 ^ w : Int) := Int.emod_nonneg _ (by omega)
+    omega
+  cases signed
+  · simp only [Bool.false_eq_true, ↓reduceIte] at h1 h2
+    rw [Int.emod_eq_of_lt h1.1 h1.2, Int.emod_eq_of_lt h2.1 h2.2] at hmod
+    exact hmod
+  · simp only [↓reduceIte] at h1 h2
+    have h2w_n : 2 ^ w = 2 * 2 ^ (w - 1) := by
+      cases w with
+      | zero => omega
+      | succ m => simp [Nat.pow_succ, Nat.mul_comm]
+    have h2w : (2 ^ w : Int) = 2 * (2 ^ (w - 1) : Int) := by
+      have := congrArg Int.ofNat h2w_n
+      simpa using this
+    have hshift : ∀ z : Int, -(2 ^ w : Int) ≤ z → z < 0 → z % (2 ^ w : Int) = z + (2 ^ w : Int) := by
+      intro z hz1 hz2
+      have h1 : (z + (2 ^ w : Int)) % (2 ^ w : Int) = z % (2 ^ w : Int) := by
+        rw [Int.add_emod, Int.emod_self, Int.add_zero, Int.emod_emod]
+      rw [← h1, Int.emod_eq_of_lt (by omega) (by omega)]
+    by_cases hv1 : 0 ≤ v1 <;> by_cases hv2 : 0 ≤ v2
+    · rw [Int.emod_eq_of_lt hv1 (by omega), Int.emod_eq_of_lt hv2 (by omega)] at hmod; exact hmod
+    · have hm1 : v1 % (2 ^ w : Int) = v1 := Int.emod_eq_of_lt hv1 (by omega)
+      have hm2 := hshift v2 (by omega) (by omega)
+      omega
+    · have hm1 := hshift v1 (by omega) (by omega)
+      have hm2 : v2 % (2 ^ w : Int) = v2 := Int.emod_eq_of_lt hv2 (by omega)
+      omega
+    · have hm1 := hshift v1 (by omega) (by omega)
+      have hm2 := hshift v2 (by omega) (by omega)
+      omega
+
+/-- `fptoiIv` soundness: if both endpoints of finite interval `a` convert without overflow to `v`,
+then EVERY finite float `x ∈ a` converts without overflow to the exact same `w`-bit integer `v`. -/
+theorem fptoiIv_sound {signed : Bool} {w : Nat} {a : Interval} {v : UInt64}
+    (h : fptoiIv signed w a = some v) {x : UInt64}
+    (hxfin : isFiniteBits a.k x = true) (hx : mem a x) :
+    Float.fptoi signed w a.k x = some v := by
+  unfold fptoiIv at h
+  split at h
+  · simp at h
+  · rename_i hne
+    simp only [Bool.or_eq_true, beq_iff_eq, decide_eq_true_eq, Bool.not_eq_true', not_or] at hne
+    have hw1 : 1 ≤ w := by omega
+    have hw2 : w ≤ 64 := by omega
+    have hk : (widthBits a.k).isSome = true := by
+      cases hw : widthBits a.k <;> simp_all
+    have hlo_fin : isFiniteBits a.k a.lo = true := by
+      cases hf : isFiniteBits a.k a.lo <;> simp_all
+    have hhi_fin : isFiniteBits a.k a.hi = true := by
+      cases hf : isFiniteBits a.k a.hi <;> simp_all
+    cases h1 : Float.fptoi signed w a.k a.lo with
+    | none => rw [h1] at h; simp at h
+    | some v1 =>
+      cases h2 : Float.fptoi signed w a.k a.hi with
+      | none => rw [h1, h2] at h; simp at h
+      | some v2 =>
+        rw [h1, h2] at h
+        dsimp only at h
+        by_cases hv12 : (v1 == v2) = true
+        · rw [if_pos hv12] at h
+          injection h with hv1_v; subst hv1_v
+          have hv_eq : v1 = v2 := beq_iff_eq.mp hv12
+          obtain ⟨tlo, tx, htlo, htx, hle1⟩ := truncI_mono hk hlo_fin hxfin hx.1
+          obtain ⟨tx', thi, htx', hthi, hle2⟩ := truncI_mono hk hxfin hhi_fin hx.2
+          rw [htx] at htx'; injection htx' with htx_eq; subst htx_eq
+          unfold Float.fptoi at h1 h2 ⊢
+          rw [htlo] at h1; rw [hthi] at h2; rw [htx]
+          dsimp only at h1 h2 ⊢
+          cases hok1 : (if signed then decide (-(2 ^ (w - 1) : Int) ≤ tlo) && decide (tlo < 2 ^ (w - 1))
+                        else decide (0 ≤ tlo) && decide (tlo < 2 ^ w)) with
+          | false => rw [hok1] at h1; simp at h1
+          | true =>
+            cases hok2 : (if signed then decide (-(2 ^ (w - 1) : Int) ≤ thi) && decide (thi < 2 ^ (w - 1))
+                          else decide (0 ≤ thi) && decide (thi < 2 ^ w)) with
+            | false => rw [hok2] at h2; simp at h2
+            | true =>
+              rw [hok1] at h1; rw [hok2] at h2
+              simp only [↓reduceIte, Option.some.injEq] at h1 h2
+              have hok1' : (if signed then -(2 ^ (w - 1) : Int) ≤ tlo ∧ tlo < 2 ^ (w - 1) else 0 ≤ tlo ∧ tlo < 2 ^ w) := by
+                cases signed <;> simp_all
+              have hok2' : (if signed then -(2 ^ (w - 1) : Int) ≤ thi ∧ thi < 2 ^ (w - 1) else 0 ≤ thi ∧ thi < 2 ^ w) := by
+                cases signed <;> simp_all
+              have hinj := intBits_inj hw1 hw2 hok1' hok2' (by rw [h1, h2, hv_eq])
+              have htx_eq : tx = tlo := by omega
+              subst htx_eq
+              rw [hok1]; simp [h1]
+        · rw [if_neg hv12] at h; cases h
 
 end AIRLean.Sem.SpecUlp

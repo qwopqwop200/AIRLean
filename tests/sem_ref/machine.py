@@ -2528,7 +2528,8 @@ class Machine:
             if a.space == 3 and r[1] == epoch:
                 th.tgs.raced.add((a.uid, w))
             if r[1] != epoch:
-                if self.opt.strict_memflags and r[2] == mep:
+                hb_m = self.hb_level(r, th) if (self.has_sync and a.space == 1) else None
+                if self.opt.strict_memflags and r[2] == mep and hb_m != 0:
                     self._race(SUSPECT, "{what}: separated by a barrier whose mem_flags do not "
                                         "cover {name}", a, w, r, th, write, atomic, line)
                 return
