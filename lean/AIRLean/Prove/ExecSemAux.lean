@@ -1,4 +1,4 @@
-import AIRLean.Prove.DagSem
+import AIRLean.Prove.FloatBVSem
 import AIRLean.Prove.Exec
 import AIRLean.Prove.IntObl
 
@@ -191,7 +191,7 @@ theorem wp_opq {o : Opq} {a b c : Arg}
       (Good e s' → (r.val e.V o.width).toNat = (o.evalA e.V a b c).toNat % 2 ^ o.width) →
       Q r s') :
     Wp (opq o a b c) s Q :=
-  wp_dag e (fun _ _ h => let ⟨h1, h2⟩ := opaque_val h; ⟨h1, h2 e.V e.m0 e.mf⟩) k
+  wp_dag e (fun _ _ h => let ⟨h1, h2⟩ := FloatBV.opq_val h; ⟨h1, h2 e.V e.m0 e.mf⟩) k
 
 theorem holds_imm1 : holds e.V (.imm 1) := by simp [holds, Arg.val]
 

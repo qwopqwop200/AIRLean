@@ -805,6 +805,12 @@ def build_parser() -> argparse.ArgumentParser:
     pv.add_argument("--check-cert", metavar="DIR", help="check a saved certificate instead of solving")
     pv.add_argument("--gpu", action="store_true", help="replay a counterexample on the GPU")
     pv.add_argument("--timeout", type=int, default=60, metavar="S", help="SAT time limit (default 60)")
+    pv.add_argument("--conflicts", type=int, default=None, metavar="N",
+                    help="CaDiCaL conflict limit per goal/slice (`-c N`)")
+    pv.add_argument("--only", action="append", default=[], metavar="PATTERN",
+                    help="check only slices whose label matches PATTERN (repeatable; partial result, never PROVED)")
+    pv.add_argument("--max-unroll", type=int, default=None, metavar="K",
+                    help="symbolic loop unroll bound per branch PC before emitting an exit obligation (default 32)")
     pv.add_argument("--samples", type=int, default=16, metavar="N",
                     help="random inputs run before solving (default 16)")
     pv.add_argument("--seed", type=int, default=1, help="seed of the random inputs")

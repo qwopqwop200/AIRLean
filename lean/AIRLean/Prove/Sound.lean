@@ -161,12 +161,14 @@ theorem launch_runs_fp {c : Ctx} {res : GRes} {d d' : Dag} (M : Type) [Inhabited
           (by rwa [getElem!_pos c.groups 0 (by omega)] at hi)
         simp only [List.take_zero, List.sum_nil, Nat.zero_add] at this
         rw [this]; rfl)
+      have hInB : InB { sizes := c.sizes, cap := c.cap, maxVisits := c.maxUnroll } =
+          InB { sizes := c.sizes, cap := c.cap } := funext fun _ => rfl
       refine ⟨fun g => if g = 0 then m0 else fin0.2, fun _ => FpR res.fp, fun _ => FpW res.fp,
         rfl, by simpa [hG] using hmem0, fun g h hg hh hne => by omega, fun g hg => ?_,
         fun g hg tm => ?_⟩
       · have hg0 : g = 0 := by omega
         subst hg0
-        refine ⟨fin0', by simp [h20], by simpa [Ctx.kernelOf] using hr0', fun j hj => ?_⟩
+        refine ⟨fin0', by simp [h20], by simpa [Ctx.kernelOf, hInB] using hr0', fun j hj => ?_⟩
         rw [h10 j (by simpa [kernel] using hj)]
         exact hdone0 j hj
       · have hg0 : g = 0 := by omega
@@ -184,7 +186,7 @@ theorem launch_runs_fp {c : Ctx} {res : GRes} {d d' : Dag} (M : Type) [Inhabited
             (by rwa [getElem!_pos c.groups 0 (by omega)] at hi)
           simp only [List.take_zero, List.sum_nil, Nat.zero_add] at this
           rw [this]; rfl)
-        refine ⟨fin', fun a hnt => ?_, by simpa [Ctx.kernelOf] using hr', fun j hj => ?_⟩
+        refine ⟨fin', fun a hnt => ?_, by simpa [Ctx.kernelOf, hInB] using hr', fun j hj => ?_⟩
         · simp; rw [h2]; exact memOK_dev_eq hmem hmem0 hnt
         · rw [h1 j (by simpa [kernel] using hj)]
           exact hdone j hj

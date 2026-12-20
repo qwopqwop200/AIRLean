@@ -113,6 +113,8 @@ structure Sym where
   goal : Arg
   /-- Per-obligation and per-ensure goals (`requires → g_k`), for parallel per-goal slicing. -/
   sliceGoals : Array Arg
+  /-- Human-readable label for each slice (`"obligation[k]: ..."` or `"ensure[k]: ..."`). -/
+  sliceLabels : Array String := #[]
   /-- The DAG after the spec, and its size after the `require`s. -/
   specDag : Dag
   nReq : Nat
@@ -132,7 +134,10 @@ def symGoalM (c : Ctx) : DM Sym := do
   let concl ← dm (·.and1 obl post)
   let goal ← dm (·.imp pre concl)
   let sliceGoals ← (oblList ++ ensList).mapM (fun g => dm (·.imp pre g))
-  pure { dag := default, res, reqs, ens, goal, sliceGoals := sliceGoals.toArray, specDag, nReq }
+  let oblLabels := (List.range res.obls.size).map fun i => s!"obligation[{i}]: {res.obls[i]!.2}"
+  let ensLabels := (List.range c.spec.ensures.size).map fun i => s!"ensure[{i}]: {c.spec.ensures[i]!.text}"
+  pure { dag := default, res, reqs, ens, goal, sliceGoals := sliceGoals.toArray,
+         sliceLabels := (oblLabels ++ ensLabels).toArray, specDag, nReq }
 
 /-- The symbolic evaluation of the launch and the goal. -/
 def symGoal (c : Ctx) : Except String Sym :=

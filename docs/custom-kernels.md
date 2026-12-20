@@ -332,3 +332,30 @@ xcrun -sdk macosx metallib kernel.air -o default.metallib
 airlean kernel default.metallib --kernel vec_add --grid 64 --threadgroup 32 \
   --buf a=64:float32:arange --buf b=64:float32:0 --no-gpu
 ```
+
+## Proof harnesses from Python (`SpecBuilder`)
+
+To formally prove a custom kernel meets a functional specification for all inputs and schedules
+([analyses.md](analyses.md#prove-mode-airlean-prove)), build a `.spec` harness inline with
+`airlean.checks.prove.SpecBuilder`:
+
+```python
+from airlean.checks.prove import SpecBuilder
+
+res = (
+    SpecBuilder("vec_add")
+    .grid(8)
+    .threadgroup(8)
+    .buf("a", 0, "u32", 8)
+    .buf("b", 1, "u32", 8)
+    .buf("out", 2, "u32", 8)
+    .ensure("for i in 0..8: out[i] == a[i] + b[i]")
+    .prove("vec_add.metal", conflicts=50000)
+)
+assert res["status"] == "proved", res
+```
+
+Use `--only PATTERN` (or `only=[...]`) to inspect individual obligation/ensure slices while
+iterating; filtered runs return `"partial"` (exit 3) and never claim `PROVED`. Use
+`--conflicts N` to cap CaDiCaL conflicts per slice and `--max-unroll K` to tune the per-branch
+symbolic loop unroll bound.

@@ -678,7 +678,7 @@ def GEndOK {M : Type} (V : Nat → PBV) (e : PEnd) (th : STh)
         | some r => ∀ sv', SVOK V sv' o.val →
             GThOK V { th with regs := th.regs.setIfInBounds r sv' } (k th' o)
         | none => GThOK V th (k th' o)
-  | .fault _ => False
+  | .fault _ | .join .. => False
 
 /-- The recorded histories of threads `0 ..< n` are bounded by `sums[base + i]!` and in bounds `L`. -/
 def HistOK {σ T C R : Type} (V : Nat → PBV) (L : Launch) (K : Kernel σ Loc UInt8 Nat T C R Nat)
@@ -1126,7 +1126,7 @@ theorem groupCollSpec_ok {sums : Array TSum} {base lim : Nat}
       obtain ⟨sp', d', h1, h2⟩ := run_bind_ok hf
       obtain ⟨hd2, hn2, hs2⟩ := ih sp' sp1 d' db h2
       cases he : sums[base + l]!.endAt with
-      | done | barrier _ _ _ | fault _ =>
+      | done | barrier _ _ _ | fault _ | join _ _ _ =>
         rw [he] at h1
         obtain ⟨rfl, rfl⟩ := DM.pure_ok h1
         refine ⟨hd2, fun h0 => ?_, fun s0 c0 hs => ?_⟩
@@ -1185,6 +1185,7 @@ theorem groupCollSpec_ok {sums : Array TSum} {base lim : Nat}
           exact .inr ⟨prio, args, dst, pc, rfl⟩
         | barrier _ _ _ => rw [he] at hokl; cases hokl
         | fault _ => rw [he] at hokl; cases hokl
+        | join _ _ _ => rw [he] at hokl; cases hokl
     · exact (DM.throw_ok hrest).elim
 
 /-- Folding `Group.slots`'s step over a list with distinct lane indices (`j % SIMD`). -/
@@ -1279,7 +1280,7 @@ private theorem resumed_foldl_spec (sums : Array TSum) (outs : Array SV) (base :
     obtain ⟨hlt, hpw'⟩ := hpw
     simp only [List.foldl_cons]
     cases he : sums[base + l]!.endAt with
-    | done | barrier _ _ _ | fault _ =>
+    | done | barrier _ _ _ | fault _ | join _ _ _ =>
       obtain ⟨hnd', hmem'⟩ := resumed_foldl_spec sums outs base ls acc hpw'
         (fun p hp => (hdisj p hp).imp id (fun h l' hl' => h l' (List.mem_cons_of_mem _ hl'))) hnd
       refine ⟨hnd', fun p => ?_⟩

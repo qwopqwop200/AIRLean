@@ -20,8 +20,8 @@ from pathlib import Path
 from airlean.errors import ToolError, UsageError
 from airlean.lean import exe as leanexe
 
-# exit status of `airlean prove`
-EXIT = {"proved": 0, "refuted": 1, "unknown": 3}
+# exit status of `airlean prove` (partial is never 0 / proved)
+EXIT = {"proved": 0, "refuted": 1, "unknown": 3, "partial": 3}
 CERT_MANIFEST_SCHEMA = "airlean.checks.prove.cert/v1"
 
 
@@ -172,7 +172,9 @@ def prove(source, spec, *, timeout: int = 60, samples: int = 16, seed: int = 1,
           cert: str | None = None, check_cert: str | None = None,
           defines: Sequence[str] | None = None, fcs: Sequence[str] | None = None,
           jobs: int | None = None, slice_goals: bool | None = None,
-          use_cache: bool = True, cache_dir: str | Path | None = None) -> dict:
+          use_cache: bool = True, cache_dir: str | Path | None = None,
+          conflicts: int | None = None, only: Sequence[str] | None = None,
+          max_unroll: int | None = None) -> dict:
     """proveCheck's result for the kernel of `source` (.metal or AIR .ll) and the spec file."""
     exe = require()
     src_path = Path(source)
@@ -188,6 +190,12 @@ def prove(source, spec, *, timeout: int = 60, samples: int = 16, seed: int = 1,
     n_jobs = max(1, int(jobs)) if jobs is not None else min(4, os.cpu_count() or 1)
     args = [exe, str(spec_path), str(ll), "--cadical", leanexe.cadical(), "--timeout", str(timeout),
             "--samples", str(samples), "--seed", str(seed), "--jobs", str(n_jobs)]
+    if conflicts is not None:
+        args += ["--conflicts", str(int(conflicts))]
+    if max_unroll is not None:
+        args += ["--max-unroll", str(int(max_unroll))]
+    for pat in (only or ()):
+        args += ["--only", str(pat)]
     if slice_goals is True:
         args.append("--slice")
     elif slice_goals is False:
@@ -330,8 +338,13 @@ def render(source, spec, r: dict) -> str:
     """A short text report of a result."""
     st = r.get("status", "error")
     lines = [f"{st.upper()}: {r.get('kernel', '')} ({source}, {spec})"]
-    if st in ("unknown", "error"):
-        lines.append(f"  reason: {r.get('reason', '')}")
+    if st in ("unknown", "error", "partial"):
+        if r.get("reason"):
+            lines.append(f"  reason: {r.get('reason', '')}")
+        if st == "partial":
+            sel = r.get("selected_slices", 0)
+            tot = r.get("total_slices", 0)
+            lines.append(f"  slices: {sel}/{tot} checked (--only filter; not a full proof)")
     if st == "proved":
         c = r.get("certificate")
         lines.append(f"  certificate: {c}" if c else "  certificate: checked, not saved (--cert DIR)")
@@ -365,12 +378,15 @@ def render(source, spec, r: dict) -> str:
 
 
 def cmd_prove(a) -> int:
-    """`airlean prove SOURCE SPEC`: exit 0 proved, 1 refuted, 3 unknown (2 usage, 4 tool)."""
+    """`airlean prove SOURCE SPEC`: exit 0 proved, 1 refuted, 3 unknown/partial (2 usage, 4 tool)."""
     slice_goals = True if getattr(a, "slice", False) else (False if getattr(a, "no_slice", False) else None)
     r = prove(a.source, a.spec, timeout=a.timeout, samples=a.samples, seed=a.seed, cert=a.cert,
               check_cert=a.check_cert, defines=getattr(a, "defines", None),
               fcs=getattr(a, "fcs", None), jobs=getattr(a, "jobs", 4), slice_goals=slice_goals,
-              use_cache=not getattr(a, "no_cache", False))
+              use_cache=not getattr(a, "no_cache", False),
+              conflicts=getattr(a, "conflicts", None),
+              only=getattr(a, "only", None),
+              max_unroll=getattr(a, "max_unroll", None))
     if r.get("status") == "error":
         raise UsageError(r.get("reason", "proveCheck failed"))
     if a.gpu and r.get("status") == "refuted":
@@ -383,3 +399,121 @@ def cmd_prove(a) -> int:
         Path(a.json).write_text(json.dumps(r, indent=1) + "\n")
     print(render(a.source, a.spec, r))
     return EXIT.get(r.get("status"), 3)
+
+
+class SpecBuilder:
+    """Fluent Kani-style builder for `airlean prove` `.spec` files (`V38`).
+
+    Example::
+
+        res = (
+            SpecBuilder("add_u32")
+            .grid(8)
+            .threadgroup(8)
+            .buf("a", 0, "u32", 8)
+            .buf("b", 1, "u32", 8)
+            .buf("out", 2, "u32", 8)
+            .ensure("for i in 0..8: out[i] == a[i] + b[i]")
+            .prove("add.metal")
+        )
+    """
+
+    def __init__(self, kernel: str) -> None:
+        if not kernel or any(ch.isspace() for ch in kernel):
+            raise UsageError(f"SpecBuilder: invalid kernel name {kernel!r}")
+        self._kernel = kernel
+        self._grid: tuple[int, ...] = (1,)
+        self._tg: tuple[int, ...] = (1,)
+        self._consts: list[tuple[str, int]] = []
+        self._buffers: list[tuple[int, str, str, int | None, object | None]] = []
+        self._tgmem: list[tuple[int, int]] = []
+        self._requires: list[str] = []
+        self._ensures: list[str] = []
+
+    def grid(self, x: int, y: int | None = None, z: int | None = None) -> SpecBuilder:
+        dims = [int(x)]
+        if y is not None:
+            dims.append(int(y))
+        if z is not None:
+            dims.append(int(z))
+        if any(d <= 0 for d in dims):
+            raise UsageError(f"SpecBuilder.grid: dimensions must be positive, got {dims}")
+        self._grid = tuple(dims)
+        return self
+
+    def threadgroup(self, x: int, y: int | None = None, z: int | None = None) -> SpecBuilder:
+        dims = [int(x)]
+        if y is not None:
+            dims.append(int(y))
+        if z is not None:
+            dims.append(int(z))
+        if any(d <= 0 for d in dims):
+            raise UsageError(f"SpecBuilder.threadgroup: dimensions must be positive, got {dims}")
+        self._tg = tuple(dims)
+        return self
+
+    def const(self, name: str, value: int) -> SpecBuilder:
+        self._consts.append((name, int(value)))
+        return self
+
+    def buf(self, name: str, slot: int, ty: str, count: int | None = None, *,
+            fixed: object | None = None) -> SpecBuilder:
+        if count is not None and int(count) <= 0:
+            raise UsageError(f"SpecBuilder.buf: count must be positive, got {count}")
+        self._buffers.append((int(slot), name, ty, None if count is None else int(count), fixed))
+        return self
+
+    def tgmem(self, slot: int, nbytes: int) -> SpecBuilder:
+        if int(nbytes) <= 0:
+            raise UsageError(f"SpecBuilder.tgmem: nbytes must be positive, got {nbytes}")
+        self._tgmem.append((int(slot), int(nbytes)))
+        return self
+
+    def require(self, expr: str) -> SpecBuilder:
+        self._requires.append(expr.strip())
+        return self
+
+    def ensure(self, expr: str) -> SpecBuilder:
+        self._ensures.append(expr.strip())
+        return self
+
+    @staticmethod
+    def _fmt_fixed(val: object) -> str:
+        if isinstance(val, (list, tuple)):
+            return "[" + ", ".join(str(v) for v in val) + "]"
+        return str(val)
+
+    def render(self) -> str:
+        lines = [
+            f"kernel {self._kernel}",
+            "grid " + " ".join(str(d) for d in self._grid),
+            "threadgroup " + " ".join(str(d) for d in self._tg),
+        ]
+        for slot, name, ty, count, fixed in self._buffers:
+            ty_spec = f"{ty}[{count}]" if count is not None else ty
+            line = f"buffer {slot} {name} {ty_spec}"
+            if fixed is not None:
+                line += f" = {self._fmt_fixed(fixed)}"
+            lines.append(line)
+        for slot, nbytes in self._tgmem:
+            lines.append(f"threadgroup_memory {slot} {nbytes}")
+        for name, val in self._consts:
+            lines.append(f"const {name} = {val}")
+        for req in self._requires:
+            lines.append(f"require {req}")
+        for ens in self._ensures:
+            lines.append(f"ensure {ens}")
+        return "\n".join(lines) + "\n"
+
+    def write(self, path: str | Path) -> Path:
+        p = Path(path)
+        p.write_text(self.render())
+        return p
+
+    def prove(self, source: str | Path, **kwargs) -> dict:
+        """Write the spec to a temporary file and invoke `airlean.checks.prove.prove(...)`."""
+        import tempfile
+        with tempfile.TemporaryDirectory(prefix="airlean_spec_") as td:
+            sp = Path(td) / f"{self._kernel}.spec"
+            self.write(sp)
+            return prove(source, sp, **kwargs)

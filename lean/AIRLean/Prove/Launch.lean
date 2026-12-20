@@ -136,6 +136,8 @@ structure Ctx where
   tpg : Dim3
   /-- The spec's environment with its constants. -/
   env : Env
+  /-- Per-`(fn, pc)` symbolic loop unroll bound (`V39-unroll`). -/
+  maxUnroll : Nat := 32
 
 /-- An environment of the spec with its constants, without memory. -/
 def baseEnv (sp : Spec) (ftz : Bool) : Except String Env := do
@@ -232,7 +234,7 @@ def hasApproxUdiv (prog : Eval.Prog) : Bool :=
         | _ => false
 
 def mkCtx (sp : Spec) (mod : Module) (cap : Nat)
-    (fcs : Std.HashMap Nat ByteArray := {}) : Except String Ctx := do
+    (fcs : Std.HashMap Nat ByteArray := {}) (maxUnroll : Nat := 32) : Except String Ctx := do
   let ftz := mod.compileOptions.contains "air.compile.denorms_disable"
   let L := Layout.ofModule mod
   let ops := Concrete.ops L ftz
@@ -259,7 +261,7 @@ def mkCtx (sp : Spec) (mod : Module) (cap : Nat)
         let c : Dim3 := ⟨x, y, z⟩
         let tsz : Dim3 := ⟨min T.x (G.x - x * T.x), min T.y (G.y - y * T.y), min T.z (G.z - z * T.z)⟩
         groups := groups.push (c, tsz)
-  pure { spec := sp, mod, L, ftz, prog, kfi, setup := s, args, cap, groups, tpg, env := E }
+  pure { spec := sp, mod, L, ftz, prog, kfi, setup := s, args, cap, groups, tpg, env := E, maxUnroll }
 
 def Ctx.threadCtx (c : Ctx) (g : Dim3 × Dim3) (t : Nat) : ThreadCtx :=
   let (tg, tsz) := g
@@ -409,7 +411,7 @@ another one writes (`crossRace`). -/
 def symLaunch (c : Ctx) : DM GRes := do
   if c.cap = 0 then throw "no step budget"
   unless c.sizes.toList.all (·.2 ≤ 2 ^ 63) do throw "an allocation of 2^63 bytes or more"
-  let L : Launch := { sizes := c.sizes, cap := c.cap }
+  let L : Launch := { sizes := c.sizes, cap := c.cap, maxVisits := c.maxUnroll }
   if c.groups.size > 1 && (c.hasBarrier || !c.setup.tgAllocs.isEmpty) then
     let (res, fps) ← c.groupsFrom L c.groups.size 0 { mem := {}, obls := #[], intervals := 0 } #[]
     if let some (l, g, h) := c.crossRace fps then

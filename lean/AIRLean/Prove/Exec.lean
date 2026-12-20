@@ -1,4 +1,4 @@
-import AIRLean.Prove.Dag
+import AIRLean.Prove.FloatBV
 import AIRLean.Sem.Concrete
 import AIRLean.Sem.GroupEval
 
@@ -209,7 +209,7 @@ def sext (aw w : Nat) (a : Arg) : SM Arg := liftD (·.sext aw w a)
 def extract (aw lo w : Nat) (a : Arg) : SM Arg := liftD (·.extract aw lo w a)
 def ite (w : Nat) (c a b : Arg) : SM Arg := liftD (·.ite w c a b)
 def opq (o : Opq) (a : Arg) (b : Arg := .imm 0) (c : Arg := .imm 0) : SM Arg :=
-  liftD (·.opaque o a b c)
+  liftD (FloatBV.opq · o a b c)
 
 /-! ## Integer operations -/
 

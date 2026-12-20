@@ -113,7 +113,7 @@ theorem cond' {c : Prop} [Decidable c] {α : Type} {a b : SM α} {Q : α → Pro
   by_cases h : c <;> simp [h, ha, hb]
 
 theorem opq' {o : Opq} {a b c : Arg} : SPres (opq o a b c) (fun _ => True) :=
-  liftD' fun _ _ _ e => (opaque_val e).1
+  liftD' fun _ _ _ e => (FloatBV.opq_val e).1
 
 end SPres
 
