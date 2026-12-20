@@ -320,7 +320,9 @@ def leanCheck (inp : Input) (cand : Cand) (tg lid : Array Nat) (symVals : Array 
     if let some (ok, text) ← checkAir inp cand.kind airLine tg lid hyps claim then
       return (ok, text, "air")
   let (ok, text) ← checkFault hyps claim
-  return (ok, text, "to_query")
+  if ok then
+    return (false, s!"proved --air check did not complete (to_query fallback capped to SUSPECT: {text})", "to_query")
+  return (false, text, "to_query")
 
 /-! ## Confirmation (`check._confirm`) -/
 

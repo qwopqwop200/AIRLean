@@ -94,6 +94,22 @@ def test_air_claims_agree_with_the_search(monkeypatch):
     assert r.definite() and {f.details["symbcheck_path"] for f in r.definite()} == {"to_query"}
 
 
+def test_lean_to_query_fallback_is_capped_to_suspect():
+    """Production Stage C (`leaneval --symb`) never promotes an unproved `to_query` fallback to
+    DEFINITE: a construct unsupported by `SymEval.formula` (such as `unreachable`) stays SUSPECT."""
+    import test_symb as ts
+
+    from airlean.dispatch import SUSPECT
+
+    unreach = """entry:
+  unreachable"""
+    r = ts.ir_check(unreach)
+    assert not r.definite(), r.findings
+    susp = [f for f in r.findings if f.tier == SUSPECT and f.kind == "undef-use"]
+    assert susp, r.findings
+    assert any("to_query fallback capped to SUSPECT" in f.details.get("reason", "") for f in susp), susp
+
+
 def _term(rng, vs, w, depth):
     """A random term of width w."""
     if depth == 0 or rng.random() < 0.2:

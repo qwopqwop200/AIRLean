@@ -1,7 +1,7 @@
 import AIRLean.Prove.DagSem
 import AIRLean.Prove.FloatBounds
 import AIRLean.Prove.ExecSemAux
-import AIRLean.Symb.SymEvalProof
+import AIRLean.Symb.SymEvalAux
 import AIRLean.Prove.GroupLink
 import AIRLean.Prove.Exec
 import AIRLean.Prove.IntObl
