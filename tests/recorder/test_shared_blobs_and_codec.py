@@ -88,7 +88,7 @@ def test_shared_blob_store_deduplicates_across_processes_and_packs(tmp_path):
 
     # Verify Lean recread reads identical bytes from the shared blob store!
     r_lean = subprocess.run([str(leanexe.path("recread")), "dump", str(r2)],
-                            capture_output=True, text=True, check=True)
+                            capture_output=True, text=True, check=True, timeout=120)
     lines = [json.loads(ln) for ln in r_lean.stdout.splitlines() if ln.strip()]
     disps = [x for x in lines if "kernel" in x]
     assert len(disps) == 1, lines
@@ -136,7 +136,7 @@ def test_shuffle4_zlib_codec_beats_zlib_and_matches_lean(tmp_path):
 
     # Verify Lean recread decodes codec-2 blobs identically to Python!
     r_lean = subprocess.run([str(leanexe.path("recread")), "dump", str(r_shuf)],
-                            capture_output=True, text=True, check=True)
+                            capture_output=True, text=True, check=True, timeout=120)
     lines = [json.loads(ln) for ln in r_lean.stdout.splitlines() if ln.strip()]
     disps = [x for x in lines if "kernel" in x]
     assert len(disps) == 1, lines

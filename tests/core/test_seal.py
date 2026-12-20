@@ -132,6 +132,7 @@ def test_verify_seals_rejects_tampering(tmp_path):
     assert check([unknown])["ok"] is False
 
 
+@pytest.mark.toolchain
 def test_real_launch_limit_passes_sealing(monkeypatch):
     """A real grid-axis-wrap DEFINITE decided by verdictcheck is sealed and passes run_pipeline."""
     from airlean.tools import doctor
@@ -150,6 +151,7 @@ def test_real_launch_limit_passes_sealing(monkeypatch):
     assert len(defs) == 1
 
 
+@pytest.mark.toolchain
 def test_real_stageb_oob_passes_sealing():
     """A real stage-B DEFINITE OOB replayed by airlean-check is sealed and passes run_pipeline."""
     d = Dispatch(
@@ -198,6 +200,7 @@ def test_real_apicheck_and_hazardcheck_seal_records():
         assert {"apicheck", "hazardcheck"} <= deciders
 
 
+@pytest.mark.toolchain
 def test_c2_aircheck_never_seals_confirmed_and_apicheck_binds_validation_kernel(tmp_path):
     """C2:
     1. airlean-check always seals DEFINITE even if certificate JSON claims tier='confirmed'.
@@ -258,7 +261,7 @@ def test_c2_aircheck_never_seals_confirmed_and_apicheck_binds_validation_kernel(
     seal_log = tmp_path / "c2_seal.jsonl"
     env = {**os.environ, "AIRLEAN_SEAL_LOG": str(seal_log)}
     exe = leanexe.require("airlean-check", "c2 test")
-    r = subprocess.run([str(exe), str(tampered), "--recording", str(rec)], capture_output=True, text=True, env=env)
+    r = subprocess.run([str(exe), str(tampered), "--recording", str(rec)], capture_output=True, text=True, env=env, timeout=120)
     assert r.returncode == 0, r.stdout + r.stderr
     recs = [json.loads(x) for x in seal_log.read_text().splitlines() if x.strip()]
     assert recs and all(rec_item["tier"] == DEFINITE for rec_item in recs), recs
@@ -376,8 +379,9 @@ def test_non_pipeline_dict_seal_and_hw_gate(tmp_path, monkeypatch):
         )
 
     # 2. cap_untested_dict caps measured dict records on untested hardware and leaves tested builds untouched
+    from airlean.tools import doctor
     rec = {"tier": "CONFIRMED", "confirmed": True, "reason": "measured"}
-    FD.cap_untested_dict(rec, source="ggml", measured=True, build=("Apple9", "27.2", "26B123", "Apple M4 Pro"))
+    FD.cap_untested_dict(rec, source="ggml", measured=True, build=sorted(doctor.TESTED)[0])
     assert rec["tier"] == "CONFIRMED" and rec["confirmed"] is True
 
     FD.cap_untested_dict(rec, source="ggml", measured=True, build=("Apple7", "15.0", "24A335", "Apple M1"))

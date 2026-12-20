@@ -41,8 +41,8 @@ The bytes of each binding are in the blob store: its dispatch line names them (`
 for a binding the recorder copied on the GPU, its line in `REC.gpu.jsonl` does, and when
 `MTLREC_AFTER=1` its line in `REC.after.jsonl` does too (`blob`, falling back to inline `data`
 base64 only when no blob store is open). `setBytes` arguments stay base64 in their lines. The
-reader loads snapshot bytes only when the analysis uses them (`recording.Blob`), and keeps at
-most 256 MiB of them loaded. It reads the dispatch file as a stream (`recording.iter_dispatches`,
+reader loads snapshot bytes only when the analysis uses them (`airlean.record.reader.Blob`), and keeps at
+most 256 MiB of them loaded. It reads the dispatch file as a stream (`airlean.record.reader.iter_dispatches`,
 1024 dispatches completed at a time); what a reader keeps is the dispatches' lines without
 their snapshots, the meta file's marks and an index of the GPU lines.
 
@@ -185,7 +185,7 @@ Each has `phase`, `pid` and `epoch`.
 |---|---|---|
 | `start` | `format` (`airlean-recording`), `format_version` (`"2.5"`), `requires` (`["snapshot-validity", "blob-store", "icb-range", "mtl4-order", "aligned-chunks"]`), `classes`, `counts`, `unsupported`, `dispatches`, `command_buffers`, `commit_recheck` (optional bool), `blobs_path` (optional string, when `MTLREC_BLOB_FILE` is set), `env` (optional, see below) | first, when the recorder starts in an image |
 | `exit` | `classes`, `counts` (calls per hooked selector), `unsupported` (API the recorder saw but does not record, e.g. Metal 4 render and machine-learning encoders), `dispatches` (the image's dispatch count), `command_buffers`; with `MTLREC_CENSUS=1`, `census` (below) | at `exit` and `_exit`, after waiting up to 2 s for the completion handlers of committed command buffers; on SIGTERM (when the program left its default action) only `unsupported` (empty), `dispatches`, `command_buffers` and `signal: "SIGTERM"`, and only when no recorded command buffer has work open, `unsupported` would be empty and the census is off: otherwise the image has no exit line |
-| `crashed` | `signal` (`SIGABRT`, `SIGSEGV`, `SIGBUS`, `SIGINT`, `SIGHUP`), `dispatches`, `command_buffers`, `active_cbs` (uncompleted recorded command buffers) | async-signal-safe record written on a crash or interrupt signal before re-raising with `SIG_DFL`; analysis trusts only completed command buffers of that image and marks the run untrusted (`coverage.crashed: true`) |
+| `crashed` | `signal` (`SIGABRT`, `SIGSEGV`, `SIGBUS`), `dispatches`, `command_buffers`, `active_cbs` (uncompleted recorded command buffers) | async-signal-safe record written on a crash signal before re-raising with `SIG_DFL`; analysis trusts only completed command buffers of that image and marks the run untrusted (`coverage.crashed: true`) |
 | `exec` | `path`, `dispatches` | before an `exec` replaces the image |
 | `exec-failed` | | the `exec` returned: the image goes on, its `exit` line comes later |
 | `note` | `what`: `write-failed` (`file`: dispatches / events / after / gpu / blobs, and the lost line's `seq` or `n`, or `bytes` and `error` for `blobs`; `meta` for lost meta lines, written just before the exit line, which is left out when this note fails too), `unrecorded-child` (`path`, `why`: `protected` for a SIP-protected binary that drops `DYLD_INSERT_LIBRARIES`, `hardened` for a hardened-runtime / restricted binary without `allow-dyld-environment-variables`, `environment` for a child started without the recorder in its environment, `excluded` for a child `MTLREC_CHILDREN` left out; a protected `PROGRAM -c CMD` also has `cmd`, CMD cut to fit, and `cmd_len`, its length in bytes), `late-load` (the recorder was loaded after the program started), `api-validation` (`message`: a Metal API-validation message of the curated list, written after the run by `record(..., api_validation=True)`), `unwaited` (`command_buffers`: committed command buffers whose completion handlers had not run 2 s after exit began; their GPU-side and after snapshots are missing), `late-residency` (`seqs`: launches with a `none` resource whose encoder then called `useResource` or `useHeap`), `rotated` (`path`: the next segment written by `mtlrec_rotate`), `rotate-failed` (`path`, `why`: a `SIGUSR1`-triggered rotation failed with the given return code), `guard-unprotect-failed` (`pages`, `errno`: `mprotect(RW)` failed while unprotecting guarded buffer pages) | when it happens |
@@ -359,7 +359,7 @@ serial encoder the copy runs after the encoder's earlier work and before the cal
 (measured; see [apple-gpu.md](apple-gpu.md), section 6), so it holds the range the call read; in a concurrent encoder
 `unordered` lists the dispatches since the encoder's last barrier. Every command the call may
 run is recorded as a candidate (`icb_range_pending` on its dispatch line, `icb_pending` on its
-events). The readers (`recording.icb_ranges`; `lean/AIRLean/Rec/Recording.lean`, `icbRan`) keep
+events). The readers (`airlean.record.reader.icb_ranges`; `lean/AIRLean/Rec/Recording.lean`, `icbRan`) keep
 a candidate only when the copy's command buffer completed, the copy has no `unordered`, its
 range lies within `count` and holds the command; a candidate that did not run is also taken out
 of the `unordered` of other copies. Otherwise none of the call's commands is analysed and
@@ -486,7 +486,7 @@ The same for every file:
   exit or exec line; a meta file without a start line; a dispatch without its events line or
   the reverse; `unrecorded-child` notes (except `excluded`, `protected`/`hardened`
   `/System/Library/.../MTLCompilerService`, and a shell whose complete `cmd`
-  runs only compilers, `sysctl` or `uname`: recording.NO_GPU_PROGRAMS) and `late-load` notes;
+  runs only compilers, `sysctl` or `uname`: `airlean.record.reader.NO_GPU_PROGRAMS`) and `late-load` notes;
   operations of never-committed command buffers in an image without an exit line. No ordering
   verdict is drawn across a gap in an image's events. The meta and after files have no counter: a line deleted from their middle
   is not seen.

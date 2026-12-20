@@ -161,6 +161,7 @@ def test_a_launch_stage_a_left_as_duplicate_is_validated_next_time(stub_stages, 
                 out.append(GpuCheck(d, "duplicate" if dup else "ok", True))
         return out
     monkeypatch.setattr("airlean.gpu.check.check_dispatches", check)
+    monkeypatch.setattr(analyze, "_data_dep_for_repeated", lambda groups: {})
     run([launch(1), launch(2, data=b"\1" * 16)])        # one signature, two keys
     assert validated == [(101, 0, 1)]
     run([launch(3, data=b"\1" * 16)])                    # the duplicate alone
@@ -239,7 +240,7 @@ def test_changed_since_skips_unchanged_kernels_and_says_so(check, tmp_path, caps
 
 def test_git_ref_finds_the_document_check_saved_there(check, tmp_path, monkeypatch):
     def git(*a):
-        subprocess.run(["git", *a], cwd=tmp_path, check=True, capture_output=True)
+        subprocess.run(["git", *a], cwd=tmp_path, check=True, capture_output=True, timeout=120)
     stamps = iter(range(100))       # a saved document's name has the time in seconds
     monkeypatch.setattr(cli.time, "strftime", lambda fmt, *a: f"t{next(stamps)}")
     git("init", "-q")

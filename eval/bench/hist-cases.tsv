@@ -1,4 +1,4 @@
-# Held-out historical set (airlean/bench_hist.py), frozen 2026-12-13. Source: upstream Metal GPU
+# Held-out historical set (airlean/dev/bench_hist.py), frozen 2026-12-13. Source: upstream Metal GPU
 # bug-fix PRs sampled on 2026-12-12 (before AIRLean ran on any of them): every sampled
 # llama.cpp/ggml and MLX fix PR, plus 27 sampled PyTorch MPS fix PRs.
 # llama.cpp: parent = the fix commit's parent (bug present), fix = the squash-merged fix commit.

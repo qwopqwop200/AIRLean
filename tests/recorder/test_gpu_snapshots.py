@@ -62,7 +62,7 @@ cb.commit()
 cb.waitUntilCompleted()
 print(words(x)[:2], words(y)[:2])
 '''
-    plain = subprocess.run([sys.executable, "-c", GPRE + body], capture_output=True, text=True, check=True)
+    plain = subprocess.run([sys.executable, "-c", GPRE + body], capture_output=True, text=True, check=True, timeout=120)
     ds, out = _rec("serial", body)
     assert record.last_stdout == plain.stdout == "(8, 8) (8, 8)\n"
     assert [d.kernel for d in ds] == ["put", "inc", "copy"]
@@ -128,7 +128,7 @@ cb.commit()
 cb.waitUntilCompleted()
 print(words(x)[:2], words(y)[:2], words(z)[:2])
 '''
-    plain = subprocess.run([sys.executable, "-c", GPRE + body], capture_output=True, text=True, check=True)
+    plain = subprocess.run([sys.executable, "-c", GPRE + body], capture_output=True, text=True, check=True, timeout=120)
     ds, out = _rec("concurrent", body)
     assert record.last_stdout == plain.stdout == "(8, 8) (8, 8) (8, 8)\n"
     inc, c1, c2 = (d.buffer(0) for d in ds[1:])
@@ -180,7 +180,7 @@ def test_icb_command_bindings_get_gpu_snapshots():
     copy names the other until their AIR shows neither writes x (nor z, which the second command
     binds after the first made it resident); y, which the first writes, stays inexact for the
     second. Results are those of a run without the recorder."""
-    plain = subprocess.run([sys.executable, "-c", GPRE + ICB], capture_output=True, text=True, check=True)
+    plain = subprocess.run([sys.executable, "-c", GPRE + ICB], capture_output=True, text=True, check=True, timeout=120)
     ds, out = _rec("icb", ICB)
     assert record.last_stdout == plain.stdout == "(7, 7) (7, 7) (7, 7)\n"
     assert [d.kernel for d in ds] == ["put", "copy", "copy"]

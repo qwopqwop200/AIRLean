@@ -87,6 +87,7 @@ int main(void) {
         ["clang", "-fobjc-arc", "-framework", "Foundation", "-framework", "Metal",
          str(harness_m), "-o", str(bin_path)],
         check=True,
+        timeout=120,
     )
     root = tmp_path / "out"
     rec = openmm.record_binary(bin_path, root)

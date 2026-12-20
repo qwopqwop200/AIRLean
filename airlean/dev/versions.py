@@ -62,7 +62,10 @@ def find_repro(arg: str, rows: dict | None = None) -> Path:
     rows = bug_rows() if rows is None else rows
     if arg not in rows:
         raise UsageError(f"{arg}: not a repro.py, a triage folder or a BUGS.md id")
-    triage_root = Path(os.environ["AIRLEAN_BUGS_REPO"]) if os.environ.get("AIRLEAN_BUGS_REPO") else REPO / "triage"
+    bugs_repo = os.environ.get("AIRLEAN_BUGS_REPO")
+    if not bugs_repo:
+        raise UsageError(f"{arg}: set AIRLEAN_BUGS_REPO to your clone of qwopqwop200/AIRLean-bugs")
+    triage_root = Path(bugs_repo)
     found = [triage_root / t / "repro.py" for t in rows[arg]["triage"]]
     found = [f for f in found if f.is_file()]
     if not found:
@@ -98,7 +101,10 @@ def run(repro: Path, venv: Path, timeout: float) -> dict:
     Inductor's are deleted with it). The result: exit status, its meaning, the reason line."""
     python = venv / "bin" / "python"
     with tempfile.TemporaryDirectory(prefix="airlean-versions-") as tmp:
-        p = subprocess.Popen([str(python), str(repro)], cwd=tmp, env=dict(os.environ, TMPDIR=tmp),
+        env = dict(os.environ, TMPDIR=tmp)
+        prev_pp = env.get("PYTHONPATH", "")
+        env["PYTHONPATH"] = f"{REPO}{os.pathsep}{prev_pp}" if prev_pp else str(REPO)
+        p = subprocess.Popen([str(python), str(repro)], cwd=tmp, env=env,
                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                              errors="replace", start_new_session=True)
         try:

@@ -1095,8 +1095,15 @@ def results(exe: str, cases: list, timeout: float = 3600):
                 yield c, {"status": "error"}, f"bad result: {type(e).__name__}: {e}"
     finally:
         timer.cancel()
-        p.kill()
-        p.wait()
+        if p.poll() is None:
+            with contextlib.suppress(OSError):
+                p.kill()
+        with contextlib.suppress(OSError):
+            p.wait(timeout=10)
+        for pipe in (p.stdout, p.stdin):
+            if pipe is not None:
+                with contextlib.suppress(OSError, ValueError):
+                    pipe.close()
 
 
 def compare(exe: str, paths, timeout: float = 3600, out=sys.stdout) -> int:
@@ -1159,7 +1166,7 @@ def collect(out: Path, tests: bool = True, airsmith: int = 0, pytest_args=()) ->
         subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-m",
                         "not gpu and not corpus and not slow", *files, "--deselect", GC_TEST,
                         *pytest_args],
-                       cwd=REPO, env=env)
+                       cwd=REPO, env=env, timeout=120)
     if airsmith:
         _airsmith(out, airsmith)
     for c, _, why in results(f"{sys.executable} {Path(__file__).resolve()} eval", case_dirs([out])):

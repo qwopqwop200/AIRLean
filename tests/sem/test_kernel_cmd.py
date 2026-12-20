@@ -123,7 +123,7 @@ def test_torch_helper_checks_one_call():
     import torch
 
     from airlean.checks.kernel import compile_shader
-    lib = compile_shader(open(REPO / K).read())
+    lib = compile_shader((REPO / K).read_text())
     x = torch.arange(4096, dtype=torch.float32, device="mps")
     y = torch.empty(4096, dtype=torch.float32, device="mps")
     doc = lib.check("diff", x, y)

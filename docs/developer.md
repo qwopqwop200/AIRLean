@@ -323,10 +323,15 @@ with `--directed-shapes` or direct-finding oracles (`random-ops`, `layout-mismat
 findings in the summary and exit 0.
 
 Developer tools that remain scripts: `scripts/fuzz_versions.py` (re-run repros under several
-interpreters), `scripts/make_regression_fixtures.py`, `scripts/parse_crosscheck.py` (the Lean AIR
+interpreters), `scripts/hw_profile.py` and `scripts/sync_hw_profiles.py` (measure hardware probes,
+write declarative profiles under `airlean/hw/profiles/`, and sync `HwProfiles.lean` + `docs/compat.md`),
+`scripts/make_regression_fixtures.py`, `scripts/parse_crosscheck.py` (the Lean AIR
 parser `airparse --json` by default, or `--parser ref`, against llvmlite on a folder of `.ll`
-files) and `scripts/prepublish_audit.py` (local paths, private names, secrets and e-mail addresses
-in a tree before it is published).
+files), and `scripts/prepublish_audit.py` (local paths, private names, secrets and e-mail addresses
+in a tree before it is published). CI workflows live in `.github/workflows/ci.yml` (`Checks,
+recorder & fuzzer (no GPU)` and `Tests (py3.13)` on `macos-26`), `.github/workflows/lean.yml`
+(`lean_forbidden`, `lake build`, `leanchecker`, `lean_interp_crosscheck.py`, `lean_mutants.py`,
+`AxiomAudit.lean`), and `.github/workflows/release.yml`.
 
 ## Tests
 
@@ -396,10 +401,9 @@ Checklist before pushing a `vX.Y.Z` tag:
    ```bash
    git tag -a vX.Y.Z -m "AIRLean vX.Y.Z"
    git push origin vX.Y.Z
-   # For stable v1.Y.Z releases, also move the floating @v1 GitHub Action tag:
-   git tag -fa v1 -m "AIRLean v1 (v1.Y.Z)" v1.Y.Z
-   git push --force origin v1
    ```
+   For stable `v1.Y.Z` releases, move the floating `@v1` GitHub Action tag in the separate
+   `qwopqwop200/airlean-action` repository (not in `AIRLean`).
    `release.yml` builds the reproducible `py3-none-macosx_15_0_arm64` wheel (wheel-only on PyPI so
    unsupported platforms fail at resolution time), runs `preflight` + `leanchecker` +
    `lean_interp_crosscheck.py`, generates CycloneDX 1.5 SBOM + `SHA256SUMS.txt`, and publishes to
@@ -429,7 +433,7 @@ python tests/leandiff.py refresh out/leandiff-extracted               # record t
 
 `compare` prints, per case, the first difference, then counts of agreeing, diverging, inexact,
 unsupported and failed cases; it exits 1 when a case diverges or fails. `leaneval` takes
-`--rcp FILE`, the GPU's reciprocal table (`monitorlean.rcp_file()`), for fast fp32 divisions,
+`--rcp FILE`, the GPU's reciprocal table (`airlean.lean.monitor.rcp_file()`), for fast fp32 divisions,
 and `--math FILE` for measured transcendental math tables.
 
 ### Tests
@@ -438,7 +442,7 @@ and `--math FILE` for measured transcendental math tables.
   `leaneval` on `tests/data/leandiff.tar.gz` (extracted on demand by `leandiff.corpus_dir()`; always skipping `idx_fast_exp-7d2223629c`, which is
   checked separately via `leaneval --finder` for its line-70 DEFINITE `oob-write` under `SpecUlp`
   interval soundness): no case may diverge or fail, and findings must be compared with 0 undecided;
-  when the GPU's reciprocal table (`monitorlean.rcp_file()`) is present at least 92 cases must
+  when the GPU's reciprocal table (`airlean.lean.monitor.rcp_file()`) is present at least 92 cases must
   agree (0 unsupported), and without it at least 91 must agree (at most 1 unsupported). Run it
   with `pytest -m lean tests/lean/test_leandiff.py`.
 - `test_committed_cases_replay_in_the_interpreter` checks that the interpreter still gives each

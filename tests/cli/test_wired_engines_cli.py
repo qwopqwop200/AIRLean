@@ -107,5 +107,5 @@ def test_7_random_ops_cli(tmp_path):
 
 def test_gpu_gate_accepts_conformance_flag():
     import subprocess
-    r = subprocess.run([sys.executable, "scripts/gpu_gate.py", "--help"], capture_output=True, text=True)
+    r = subprocess.run([sys.executable, "scripts/gpu_gate.py", "--help"], capture_output=True, text=True, timeout=120)
     assert r.returncode == 0 and "--conformance" in r.stdout

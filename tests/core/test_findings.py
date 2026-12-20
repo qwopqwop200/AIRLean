@@ -389,19 +389,21 @@ def test_untested_hardware_caps_measured_rules_only(monkeypatch, tmp_path):
         F("gpu-error", CONFIRMED, "hazard-gpu-error", rule="gpu-error", cb=1, code=3,
           lean="hazardcheck"),
     ]
-    cap_untested(measured + spec, build=("Apple9", "27.2", "26B123", "Apple M4 Pro"))
+    tested = sorted(doctor.TESTED)[0]
+    fam, macos, os_build, chip = tested
+    cap_untested(measured + spec, build=tested)
     want_tiers = [DEFINITE, DEFINITE, CONFIRMED, DEFINITE, CONFIRMED, CONFIRMED, CONFIRMED, CONFIRMED, DEFINITE]
     assert [f.tier for f in measured] == want_tiers
     assert all("untested_hardware" not in f.details for f in measured + spec)
-    cap_untested(measured + spec, build=("apple9", "27.2.1", "26b123", "Apple M4 Pro"))
+    cap_untested(measured + spec, build=(fam.lower(), f"{macos}.1", os_build.lower(), chip))
     assert [f.tier for f in measured] == want_tiers
 
     # Different OS build or chip on the same family/macOS minor caps MEASURED rules.
     diff_build = [F("dispatch-race", DEFINITE, "hazard", rule="dispatch-race", **RACE, lean="hazardcheck")]
-    cap_untested(diff_build, build=("Apple9", "27.2", "26B999", "Apple M4 Pro"))
+    cap_untested(diff_build, build=(fam, macos, f"{os_build}X", chip))
     assert diff_build[0].tier == SUSPECT and diff_build[0].details["untested_hardware"] is True
     diff_chip = [F("dispatch-race", DEFINITE, "hazard", rule="dispatch-race", **RACE, lean="hazardcheck")]
-    cap_untested(diff_chip, build=("Apple9", "27.2", "26B123", "Apple M4 Max"))
+    cap_untested(diff_chip, build=(fam, macos, os_build, f"{chip} Ultra"))
     assert diff_chip[0].tier == SUSPECT and diff_chip[0].details["untested_hardware"] is True
 
     cap_untested(measured + spec, build=("Apple8", "26.1", "25A100", "Apple M2"))
@@ -420,7 +422,7 @@ def test_untested_hardware_caps_measured_rules_only(monkeypatch, tmp_path):
                directions=["RAW"], bytes=4, seq_a=0, seq_b=1, lean="hazardcheck")
     s_oob = F("oob-read", DEFINITE, "sem", rule="out-of-bounds", offset=16, size=16, bytes=4,
               lean="verified: replay", thread=((0, 0, 0), (0, 0, 0)))
-    monkeypatch.setattr(doctor, "current_build", lambda: ("Apple9", "27.2", "26B123", "Apple M4 Pro"))
+    monkeypatch.setattr(doctor, "current_build", lambda: tested)
     monkeypatch.setattr(analyze, "analyze_dispatches", lambda ds, **kw: analyze.Analysis(findings=[m_race, s_oob]))
     from forged import allow_forged
     allow_forged(monkeypatch)

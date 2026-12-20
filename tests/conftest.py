@@ -16,11 +16,12 @@ With AIRLEAN_REQUIRE_TOOLCHAIN=1 (set by scripts/preflight.sh) a missing toolcha
 Lean decides every verdict, so every test needs the Lean executables: the session builds them
 (`_lean_built`); without `lake` the tests that reach a decider fail with its ToolError, which
 names `airlean setup --lean`. No test is skipped for want of Lean.
-CI (scripts/preflight.sh, after `lake build` in lean/) runs:  pytest -m "not gpu and not corpus and not slow"
+CI (scripts/preflight.sh, after `lake build` in lean/) runs:  AIRLEAN_REQUIRE_TOOLCHAIN=1 AIRLEAN_SKIP_LOG=... pytest -m "not gpu and not corpus and not slow" -k "not test_lean_eval_speed" (see scripts/preflight.sh)
 """
 from __future__ import annotations
 
 import functools
+import glob
 import os
 import subprocess
 import sys
@@ -99,6 +100,7 @@ def pytest_configure(config):
         from airlean.lean import exe as leanexe
         if c := leanexe.cadical():
             os.environ["AIRLEAN_CADICAL"] = c
+    os.environ.setdefault("AIRLEAN_PRIVATE_BUGS", "")
     if config.args_source == pytest.Config.ArgsSource.TESTPATHS:
         from airlean.engine import bugdb
         config.args += [str(p) for p in bugdb.paths("tests")]
@@ -160,7 +162,7 @@ def _lean_built():
     if os.environ.get("AIRLEAN_MUTANT_TARGET"):
         return
     if not leanexe.stale(leanexe.PROD_BIN):
-        leanexe.ensure_shims(leanexe.BIN, leanexe._PROD_TOOLS)
+        leanexe.ensure_shims(leanexe.BIN, leanexe.EXES)
         return
     if leanexe.lake() is None:
         return
@@ -239,7 +241,7 @@ def pytest_sessionfinish(session, exitstatus):
         os.replace(tmp, wp)
         return
     merged = dict(_SKIPPED)
-    for wp in sorted(p.parent.glob(f"{p.name}.*.json")):
+    for wp in sorted(p.parent.glob(f"{glob.escape(p.name)}.*.json")):
         try:
             merged.update(json.loads(wp.read_text()))
         except (OSError, json.JSONDecodeError):

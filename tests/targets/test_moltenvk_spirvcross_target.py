@@ -187,6 +187,7 @@ int main(void) {
         ["clang", "-fobjc-arc", "-framework", "Foundation", "-framework", "Metal",
          str(harness_m), "-o", str(bin_path)],
         check=True,
+        timeout=120,
     )
     rec = tmp_path / "mvk.jsonl"
     ds = moltenvk.record_binary(bin_path, rec, argument_buffers=True)

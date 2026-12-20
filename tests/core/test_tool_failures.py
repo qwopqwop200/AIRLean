@@ -218,7 +218,7 @@ def test_served_rejects_deleted_ll_and_airindex_recovers_corrupt_json(tmp_path):
 
 
 def test_controllability_and_patch_propagate_mismatch_and_arch_lint_clean(monkeypatch, tmp_path):
-    """Lean `Mismatch` and `ToolError` propagate from controllability/patch; scripts/arch_lint passes."""
+    """Lean `Mismatch` propagates from controllability, patch binds `ToolError`/`Mismatch`, and arch_lint passes."""
     import importlib.util
 
     from airlean.checks import controllability

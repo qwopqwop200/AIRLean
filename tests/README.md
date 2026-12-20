@@ -65,5 +65,6 @@ Registered in `pyproject.toml`; tests whose requirement is missing are skipped a
 A bug kept in a bug folder (`airlean/engine/bugdb.py`: `bugdb/<ID>/` of the checkout, then the private
 root `AIRLEAN_PRIVATE_BUGS`) may carry its own tests in `<ID>/tests/`. A run over the default
 test paths (plain `pytest`, with or without `-m`) collects them too (`conftest.py`
-`pytest_configure`); a run that names files collects only those. Without a private root the
-suite runs on the public folders alone, and tests that compare against private data skip.
+`pytest_configure`); a run that names files collects only those. `pytest_configure` defaults
+`AIRLEAN_PRIVATE_BUGS` to empty unless explicitly set in the environment, so local runs ignore
+untracked `upstream/bugdb/` and run on public folders alone (tests comparing against private data skip).

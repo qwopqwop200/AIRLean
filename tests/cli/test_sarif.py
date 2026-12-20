@@ -11,7 +11,7 @@ from airlean.report import output
 def _doc(findings: list[dict], *, coverage: dict | None = None, notes: list[str] | None = None,
          exit_code: int = 1) -> dict:
     d: dict = {
-        "airlean_version": "0.1.0b1",
+        "airlean_version": "1.0.0",
         "exit_code": exit_code,
         "notes": notes or [],
         "findings": findings,

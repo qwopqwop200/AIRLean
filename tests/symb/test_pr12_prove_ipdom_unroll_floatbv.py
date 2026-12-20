@@ -107,6 +107,7 @@ kernel void add_u32(
         capture_output=True,
         text=True,
         check=False,
+        timeout=120,
     )
     assert proc.returncode == 3, (proc.returncode, proc.stdout, proc.stderr)
     data = json.loads(proc.stdout)

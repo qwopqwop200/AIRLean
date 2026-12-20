@@ -7,6 +7,7 @@ import json
 import math
 import os
 import sys
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -461,7 +462,7 @@ def test_summary_lists_known_separately(tmp_path):
     with open(tmp_path / "findings_t.jsonl", "w") as f:
         for r in recs:
             f.write(json.dumps(r) + "\n")
-    text = open(write_summary(str(tmp_path), "_t", "mlx")).read()
+    text = Path(write_summary(str(tmp_path), "_t", "mlx")).read_text()
     assert "## CONFIRMED (1 new)" in text and "| known: mlx#4966 | a |" in text
 
 

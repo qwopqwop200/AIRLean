@@ -14,11 +14,12 @@ from airlean.gpu.runner import run_on_gpu
 from airlean.hazard.access import access_sets
 from airlean.lean.stageb import run_dispatch
 
-_GPU_METAL41 = [
-    pytest.mark.gpu,
-    pytest.mark.skipif(not std_supported("metal4.1"), reason="Metal 4.1 toolchain required"),
-]
 _FIXTURE_LL_GZ = Path(__file__).parents[1] / "fixtures" / "air" / "fp8_mx_buggy_fixed.ll.gz"
+
+
+def _require_metal41() -> None:
+    if not std_supported("metal4.1"):
+        pytest.skip("Metal 4.1 toolchain required")
 
 
 @pytest.mark.lean
@@ -84,8 +85,8 @@ def _compile_both(tmp_path: Path, name: str, src: str) -> tuple[Path, Path]:
     ll = compile_metal(src_p, std="metal4.1")
     air = tmp_path / f"{name}.air"
     lib = tmp_path / f"{name}.metallib"
-    subprocess.run(["xcrun", "-sdk", "macosx", "metal", "-std=metal4.1", "-c", str(src_p), "-o", str(air)], check=True)
-    subprocess.run(["xcrun", "-sdk", "macosx", "metallib", str(air), "-o", str(lib)], check=True)
+    subprocess.run(["xcrun", "-sdk", "macosx", "metal", "-std=metal4.1", "-c", str(src_p), "-o", str(air)], check=True, timeout=120)
+    subprocess.run(["xcrun", "-sdk", "macosx", "metallib", str(air), "-o", str(lib)], check=True, timeout=120)
     return ll, lib
 
 
@@ -108,9 +109,9 @@ def _dispatch(
 
 
 @pytest.mark.gpu
-@pytest.mark.skipif(not std_supported("metal4.1"), reason="Metal 4.1 toolchain required")
 def test_fp8_fp4_unpack_and_pack_match_gpu_bit_for_bit(tmp_path: Path) -> None:
     """Lean evaluator matches M4 Pro Metal 4.1 hardware bit-for-bit on FP8 E4M3, FP8 E5M2, and FP4 E2M1."""
+    _require_metal41()
     src = """
 #include <metal_stdlib>
 #include <metal_packed_numeric>
@@ -168,9 +169,9 @@ kernel void fp8_fp4_roundtrip(
 
 
 @pytest.mark.gpu
-@pytest.mark.skipif(not std_supported("metal4.1"), reason="Metal 4.1 toolchain required")
 def test_multiplane_mx_tensor_scale_oob_buggy_and_fixed(tmp_path: Path) -> None:
     """Multi-plane MX tensor catches scale-plane OOB read (DEFINITE) and clears the fixed launch."""
+    _require_metal41()
     src = """
 #include <metal_stdlib>
 #include <metal_tensor>
@@ -216,9 +217,9 @@ kernel void mx_read(
 
 
 @pytest.mark.gpu
-@pytest.mark.skipif(not std_supported("metal4.1"), reason="Metal 4.1 toolchain required")
 def test_multiplane_mx_tensor_slice_and_data_oob_write(tmp_path: Path) -> None:
     """Multi-plane slice advances both data and scale planes and catches data-plane OOB writes."""
+    _require_metal41()
     src = """
 #include <metal_stdlib>
 #include <metal_tensor>
@@ -266,9 +267,9 @@ kernel void mx_slice_store(
 
 
 @pytest.mark.gpu
-@pytest.mark.skipif(not std_supported("metal4.1"), reason="Metal 4.1 toolchain required")
 def test_fp4_multiplane_tensor_matches_gpu(tmp_path: Path) -> None:
     """Sub-byte packed FP4 E2M1 multi-plane tensor loads match M4 Pro GPU bit-for-bit."""
+    _require_metal41()
     src = """
 #include <metal_stdlib>
 #include <metal_tensor>

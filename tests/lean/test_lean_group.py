@@ -49,7 +49,7 @@ def test_evaluator_threads(built):
 def test_tables_through_accesscheck(built, tmp_path, name, flagged):
     t = tmp_path / f"{name}.tbl"
     t.write_text(subprocess.run([built / "grouptest", "table", name], capture_output=True,
-                                text=True, check=True).stdout)
+                                text=True, check=True, timeout=120).stdout)
     r = subprocess.run([built / "accesscheck", t], capture_output=True, text=True, timeout=60)
     assert r.returncode == 0, r.stderr
     kinds = {ln.split()[0] for ln in r.stdout.splitlines()} - {"addresses"}

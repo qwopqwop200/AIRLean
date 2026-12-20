@@ -25,6 +25,12 @@ mod tests {
         let n = 32usize;
         let a = dev.new_buffer((n * 4) as u64, MTLResourceOptions::StorageModeShared);
         let b = dev.new_buffer((n * 4) as u64, MTLResourceOptions::StorageModeShared);
+        unsafe {
+            let ap = a.contents() as *mut f32;
+            for i in 0..n {
+                *ap.add(i) = i as f32;
+            }
+        }
         let q = dev.new_command_queue();
         let cb = q.new_command_buffer();
         let enc = cb.new_compute_command_encoder();
@@ -35,5 +41,11 @@ mod tests {
         enc.end_encoding();
         cb.commit();
         cb.wait_until_completed();
+        unsafe {
+            let bp = b.contents() as *const f32;
+            for i in 0..n {
+                assert_eq!(*bp.add(i), (i as f32) + 1.0);
+            }
+        }
     }
 }

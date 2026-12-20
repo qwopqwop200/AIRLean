@@ -23,7 +23,8 @@ when neither is installed):
 airlean demo
 ```
 
-Check any example directly:
+Check any example directly (from a source checkout; from an installed wheel use `airlean demo`
+or run your own script):
 
 ```bash
 airlean check -- python examples/mlx_oob.py          # exits 1 (reports CONFIRMED / DEFINITE)

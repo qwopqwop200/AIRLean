@@ -4,6 +4,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from airlean import analyze, cli
 from airlean.dispatch import BufferBinding, Dispatch
 from airlean.engine.journal import RunJournal
@@ -65,6 +67,7 @@ def test_journal_invalidates_on_context_or_recording_change(tmp_path: Path):
     assert j3.resumed_count == 0
 
 
+@pytest.mark.toolchain
 def test_interrupted_and_resumed_analysis_matches_clean_run(tmp_path: Path, monkeypatch):
     rec = _make_multi_kernel_recording(tmp_path)
     clean_json = tmp_path / "clean.json"

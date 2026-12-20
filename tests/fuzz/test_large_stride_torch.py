@@ -3,6 +3,8 @@ landing construction, the rows probes of the quantized matmuls, labels and tieri
 CPU only (no torch needed)."""
 from __future__ import annotations
 
+from pathlib import Path
+
 import numpy as np
 import pytest
 
@@ -125,7 +127,7 @@ def test_driver_accepts_torch_for_the_large_stride_oracle(monkeypatch, tmp_path)
     path, status = driver.run_large_stride("torch", ops="int4mm_rows", out=str(tmp_path), python="py")
     assert not status.tool_failures
     assert seen["pattern"] == "int4mm_rows"
-    assert "torch 2.15.0" in open(path).read()
+    assert "torch 2.15.0" in Path(path).read_text()
     assert (tmp_path / "findings_torch_largestride.jsonl").read_text().count("int4mm_rows") == 1
     with pytest.raises(SystemExit):
         driver.run_large_stride("jax", out=str(tmp_path))

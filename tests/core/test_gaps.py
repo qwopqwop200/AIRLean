@@ -9,7 +9,6 @@ import functools
 import io
 import json
 import tempfile
-import warnings
 from pathlib import Path
 
 import pytest
@@ -82,7 +81,7 @@ def definite_races():
     sets); the dispatches' snapshots hold the bytes before them (Lean reads them there)."""
     from airlean.tools import doctor
     with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(doctor, "current_build", lambda: ("Apple9", "27.2", "26B123", "Apple M4 Pro"))
+        mp.setattr(doctor, "current_build", lambda: sorted(doctor.TESTED)[0])
         mp.setattr(hazard.races, "decide", lambda *a, **k: hazard.Verdict(
             DEFINITE, "write/read", [(0, 4)], directions=["RAW"],
             witness=[[0, 1, 0, 1, 0, 0, True, True, 1, 1, 0, 0, 0, 1, 0, 1, 0]]))
@@ -95,9 +94,7 @@ def analyze(rec: Path) -> tuple:
     finding is named by its kind and dispatches (seq) or command buffer."""
     js = rec.with_suffix(".out.json")
     js.unlink(missing_ok=True)
-    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()), \
-            warnings.catch_warnings():
-        warnings.simplefilter("ignore")
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
         code = cli.main(["analyze", str(rec), "--no-gpu", "--no-sem", "--json", str(js)])
     if not js.exists():
         return code, None, None
@@ -256,6 +253,7 @@ def test_chaining_does_not_cross_a_missing_dispatch(monkeypatch):
                             index=0, length=8, buffer_id="B", data=b"\1" * 8, data_valid=valid)])
     monkeypatch.setattr("airlean.gpu.runner.run_on_gpu", lambda d, **kw: GpuResult(
         buffers_out={b.index: b"\7" * b.length for b in d.buffers}))
+    monkeypatch.setattr(gpucheck, "_producer_uses_atomics", lambda *a, **k: False)
     from airlean.hazard import Op, Trace
     for later, exact in ((1, True), (2, False)):
         events = {(PID, EPOCH): Trace(PID, EPOCH, ops=[Op(n, PID, 0, 1, "dispatch", seq=s)

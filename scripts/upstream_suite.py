@@ -155,16 +155,19 @@ def main(argv: list[str] | None = None) -> int:
 
     out_json.parent.mkdir(parents=True, exist_ok=True)
     rc = cli.main(check_argv)
-    if args.update_baseline and out_json.is_file():
+
+    final_rc = rc
+    if baseline is not None and baseline.is_file() and out_json.is_file():
+        diff_rc = cli.main(["diff", str(baseline), str(out_json), "--json", str(diff_json)])
+        final_rc = rc if rc in (2, 3, 4) else diff_rc
+
+    if args.update_baseline and out_json.is_file() and rc not in (2, 3, 4):
         dst = Path(args.update_baseline)
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(out_json, dst)
         print(f"updated baseline -> {dst}")
 
-    if baseline is not None and baseline.is_file() and out_json.is_file():
-        diff_rc = cli.main(["diff", str(baseline), str(out_json), "--json", str(diff_json)])
-        return rc if rc in (2, 3, 4) else diff_rc
-    return rc
+    return final_rc
 
 
 if __name__ == "__main__":

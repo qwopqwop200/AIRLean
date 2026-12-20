@@ -1,3 +1,6 @@
+// Minimal SwiftPM Metal compute executable for recording under AIRLean:
+//   swift build --package-path examples/native/swift_metal
+//   airlean check -- examples/native/swift_metal/.build/debug/MetalCheck
 import Foundation
 import Metal
 
@@ -35,3 +38,8 @@ enc.dispatchThreads(MTLSize(width: n, height: 1, depth: 1),
 enc.endEncoding()
 cb.commit()
 cb.waitUntilCompleted()
+
+let bp = b.contents().bindMemory(to: Float.self, capacity: n)
+for i in 0..<n {
+    precondition(bp[i] == Float(i) * 2.0, "unexpected output at \(i): \(bp[i])")
+}

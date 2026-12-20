@@ -35,8 +35,8 @@ def _make_synthetic_metallib_recording(tmp_path: Path) -> tuple[Path, Path]:
     src.write_text(_OOB_METAL, encoding="utf-8")
     air = src.parent / "packed_oob.air"
     lib = src.parent / "secret.metallib"
-    subprocess.run(["xcrun", "-sdk", "macosx", "metal", "-c", str(src), "-o", str(air)], check=True)
-    subprocess.run(["xcrun", "-sdk", "macosx", "metallib", str(air), "-o", str(lib)], check=True)
+    subprocess.run(["xcrun", "-sdk", "macosx", "metal", "-c", str(src), "-o", str(air)], check=True, timeout=120)
+    subprocess.run(["xcrun", "-sdk", "macosx", "metallib", str(air), "-o", str(lib)], check=True, timeout=120)
 
     rec = tmp_path / "orig" / "run.jsonl"
     rec.parent.mkdir(parents=True)

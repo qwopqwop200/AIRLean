@@ -28,7 +28,7 @@ def anchors(text: str) -> set:
 
 def test_relative_links_resolve():
     files = subprocess.run(["git", "-C", str(REPO), "ls-files", "*.md"], capture_output=True,
-                           text=True, check=True).stdout.split()
+                           text=True, check=True, timeout=120).stdout.split()
     assert files
     broken, cache = [], {}
     for name in files:

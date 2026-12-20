@@ -4,6 +4,8 @@ updates:
     directory: /
     schedule:
       interval: monthly
+    open-pull-requests-limit: 5
+    labels: ["dependencies", "ci"]
     groups:
       actions:
         patterns: ["*"]
@@ -11,6 +13,12 @@ updates:
     directory: /
     schedule:
       interval: monthly
+    open-pull-requests-limit: 5
+    labels: ["dependencies", "python"]
+    ignore:
+      # llvmlite>=0.44 drops LLVM 14 typed pointers needed to parse AIR IR
+      - dependency-name: "llvmlite"
+        versions: [">=0.44"]
     groups:
       python-dependencies:
         patterns: ["*"]

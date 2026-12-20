@@ -162,6 +162,7 @@ int main(void) {
         ["clang", "-fobjc-arc", "-framework", "Foundation", "-framework", "Metal",
          str(harness_m), "-o", str(bin_path)],
         check=True,
+        timeout=120,
     )
     rec = tmp_path / "dawn.jsonl"
     ds = webgpu.record_binary(bin_path, rec)

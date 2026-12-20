@@ -72,7 +72,7 @@ def test_next_command_from_analyze_runs_explain(tmp_path, capsys):
     nxt = next(line.split("next: ", 1)[1] for line in out if line.startswith("  next: "))
     assert "explain" in nxt and "--fingerprint" in nxt
     # Execute the exact copied `next:` command as a subprocess
-    r = subprocess.run(shlex.split(nxt), capture_output=True, text=True, check=False)
+    r = subprocess.run(shlex.split(nxt), capture_output=True, text=True, check=False, timeout=120)
     assert r.returncode == 0, r.stderr
     assert r.stdout.splitlines()[0].startswith("[DEFINITE] oob-read in shift")
     assert "<- oob-read" in r.stdout

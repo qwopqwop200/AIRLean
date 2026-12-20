@@ -323,6 +323,8 @@ gave an answer AIRLean cannot read. Compiling a `.metal` file needs the Metal to
 | Option | Meaning |
 |---|---|
 | `--timeout S` | CaDiCaL's time limit in seconds (default 60); reaching it gives `UNKNOWN` |
+| `--only PATTERN` | Check only matching obligation/ensure slices while iterating (repeatable; returns `PARTIAL`, exit 3, never claims `PROVED`) |
+| `--max-unroll K` | Per-branch symbolic loop unroll bound |
 | `--samples N` | Random inputs run through the concrete evaluator before solving (default 16; step 4 of "How it works") |
 | `--seed SEED` | Seed of those random inputs (default 1) |
 | `-D`, `--define NAME[=VAL]` | Preprocessor macro passed when compiling a `.metal` file (repeatable) |

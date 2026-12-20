@@ -6,3 +6,6 @@ contact_links:
   - name: Bug in MLX, PyTorch, llama.cpp or Apple's frameworks
     url: https://github.com/qwopqwop200/AIRLean/blob/main/.github/SECURITY.md#bugs-that-airlean-finds-in-other-projects
     about: Report library bugs to the library, through the channel listed in .github/SECURITY.md.
+  - name: Known upstream bugs found by AIRLean
+    url: https://github.com/qwopqwop200/AIRLean/blob/main/BUGS.md
+    about: Check BUGS.md and AIRLean-bugs before reporting a known library bug.

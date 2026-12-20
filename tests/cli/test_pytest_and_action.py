@@ -9,8 +9,6 @@ import subprocess
 import sys
 from pathlib import Path
 
-import pytest
-
 from airlean import pytest_plugin as pp
 from airlean.analyze import Analysis, Coverage
 from airlean.dispatch import DEFINITE, Finding
@@ -97,7 +95,6 @@ def test_pytest_plugin_exports_serial_and_xdist_nodeid_attribution(tmp_path: Pat
 def test_pytest_plugin_cli_xdist_e2e_exports(tmp_path: Path):
     """Real `pytest -n 2 --airlean --airlean-sarif ... --airlean-json ... --airlean-html ...`
     runs cleanly across 2 xdist workers and writes all three structured report files."""
-    pytest.importorskip("xdist")
     test_file = tmp_path / "test_mini.py"
     test_file.write_text(
         "def test_first():\n    assert 1 + 1 == 2\n\n"
@@ -121,6 +118,7 @@ def test_pytest_plugin_cli_xdist_e2e_exports(tmp_path: Path):
         text=True,
         env=env,
         check=False,
+        timeout=120,
     )
     assert proc.returncode == 0, proc.stdout + proc.stderr
     doc = json.loads(j_out.read_text())

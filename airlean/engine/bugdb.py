@@ -4,7 +4,7 @@ Most known bugs live inline in their registries (bench cases in ``bench.py``, fu
 ``fuzz/triage.py``, ...). A bug can instead keep all of its code-level material in one folder,
 ``<root>/<ID>/`` (``ID`` as in BUGS.md, e.g. ``N11``), with one optional file per kind:
 
-    bench.py          CASES = [...]        bench cases (``airlean.bench``): (after, Case) pairs, each case
+    bench.py          CASES = [...]        bench cases (``airlean.dev.bench``): (after, Case) pairs, each case
                                            put after the case id ``after`` ("" = first); optional
                                            ATTRS, VENVS, LIBVER entries
     bench_results.jsonl                    the committed bench run's result lines of those cases

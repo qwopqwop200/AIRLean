@@ -20,7 +20,7 @@ def _sample_findings_doc():
     return {
         "schema": "airlean-findings",
         "schema_version": 1,
-        "airlean_version": "0.1.0b1",
+        "airlean_version": "1.0.0",
         "exit_code": 0,
         "cwd": ".",
         "environment": {"gpu": "Apple M4 Pro", "macos": "27.2", "macos_build": "27B1", "python": "3.12"},

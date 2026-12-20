@@ -3,6 +3,7 @@ contents through the former Python re-check (tests/verify_ref.py)."""
 import copy
 import json
 import struct
+from pathlib import Path
 
 import pytest
 from verify_ref import verify
@@ -105,7 +106,7 @@ def test_certificate_v2_names_the_line_air_bytes_and_witness(run):
         f.seek(line["offset"])
         assert _sha(f.readline().rstrip(b"\n")) == line["sha256"]
     assert cert["dispatch"]["source_sha256"] == _sha(SRC.encode()) and cert["dispatch"]["library_path"] is None
-    assert _sha(open(cert["air_path"], "rb").read()) == cert["air_sha256"]
+    assert _sha(Path(cert["air_path"]).read_bytes()) == cert["air_sha256"]
     assert [(x["bytes"], x["before_bytes"]) for x in cert["inputs"]] == [(256, None), (256, None)]
     assert cert["witness"] == {"threadgroups": [[1, 0, 0]], "fill": ["zero", "ones", "max"]}
     assert cert["schedule"] == {"barrier_phase_order": None, "simd_lane_order": None}

@@ -24,10 +24,12 @@ each launch both **on the real GPU** and **in a Lean 4 evaluator of the compiled
   verdict rules and witness/evaluator checks are proved with zero `sorry` and only standard axioms
   ([docs/lean.md](docs/lean.md)).
 - **Explicit trust boundary:** The recorder, Metal compiler, AIR parser, and hardware measurements
-  remain part of the empirical trust base. Hardware facts and bit-exact GPU agreement are currently
-  validated on **Apple M4 Pro / macOS 27.2** only; on untested Apple Silicon chips or macOS builds,
-  `hwGate` caps findings resting on hardware-measured rules or models at `SUSPECT`, and no launch is
-  ever skipped silently.
+  remain part of the empirical trust base. Hardware-measured rules and bit-exact GPU agreement are
+  gated by declarative profiles under `airlean/hw/profiles/*.json` (currently **Apple M4 Pro /
+  macOS 27.2**; contributors can submit full or partial profiles via
+  `scripts/hw_profile.py --write`, see [docs/compat.md](docs/compat.md)). On untested Apple Silicon
+  chips or macOS builds, `hwGate` caps findings resting on hardware-measured rules or models at
+  `SUSPECT`, and no launch is ever skipped silently.
 
 ## How it works
 
@@ -56,7 +58,8 @@ the coverage block.
 
 ## What it has found
 
-AIRLean has found 49 public bugs across 6 libraries — 35 fixed upstream, including 8 discovered
+AIRLean has found 49 public bugs across 6 libraries — 35 fixed upstream (including `B-torch200736`,
+where `expm1` remains xfailed in `#200952`), including 8 discovered
 before any upstream report existed — with 0 false positives on the current benchmark suite and 61
 documented false-positive and regression rules
 ([BUGS.md](BUGS.md#c-false-positives-found-and-removed-kept-here-so-they-stay-removed)).
@@ -64,11 +67,11 @@ documented false-positive and regression rules
 | Library | Representative bug | Found by (tier) | Upstream |
 |---|---|---|---|
 | **PyTorch** (MPS) ★ | `scatter_reduce` / `index_reduce` float-CAS drops updates on signed zero & subnormals | `fuzz` (`CONFIRMED`), `lint` (`DEFINITE`) | [pytorch#202890](https://github.com/pytorch/pytorch/pull/202890) (fixed on main) |
-| **MLX** ★ | nvfp4 `quantized_matmul` / `gather_qmm` column OOB read in partial 32-wide tiles | `gpu` (`CONFIRMED`) | [mlx#5107](https://github.com/ml-explore/mlx/pull/5107) (reported) |
+| **MLX** ★ | nvfp4 `quantized_matmul` / `gather_qmm` column OOB read in partial 32-wide tiles | `gpu` (`CONFIRMED`) | [mlx#5107](https://github.com/ml-explore/mlx/pull/5107) (PR, closed unmerged) |
 | **mlx-lm** | Fused `kl_div_loss` / `js_div_loss` missing barrier corrupts 17–25% of rows | `sem` race (`DEFINITE`) | [mlx-lm#2010](https://github.com/ml-explore/mlx-lm/pull/2010) (fixed on main) |
 | **llama.cpp / ggml** | Metal `SOLVE_TRI` exceeds 64 KiB threadgroup memory (`inf`/`NaN` outputs) | `launch-limit` (`DEFINITE`) | [llama.cpp#32621](https://github.com/ggml-org/llama.cpp/issues/32621) (reported) |
 | **candle** | K-quant `mul_mv` (`q5_K`, `q6_K`) reads past `src0` | `gpu` (`CONFIRMED`) | [candle#3863](https://github.com/huggingface/candle/issues/3863) (reported) |
-| **tinygrad** | In-place padded shift scheduled with intra-kernel race | `sem` race (`DEFINITE`) | [840de9f](https://github.com/tinygrad/tinygrad/commit/840de9f) (fixed on main) |
+| **tinygrad** | In-place padded shift scheduled with intra-kernel race | `sem` race (`DEFINITE`) | fixed on main (verified on [840de9f](https://github.com/tinygrad/tinygrad/commit/840de9f)) |
 
 <sub>★ Discovered before any upstream issue or PR existed (8 total in [BUGS.md section A](BUGS.md#a-found-by-airlean-while-no-upstream-report-described-them)), alongside kernel catches such as `mx.fast.layer_norm` thread-local OOB ([mlx#4772](https://github.com/ml-explore/mlx/pull/4772)), multi-block sort races ([mlx#4807](https://github.com/ml-explore/mlx/pull/4807)), and PyTorch `_weight_int8pack_mm` missing barriers ([pytorch#207900](https://github.com/pytorch/pytorch/pull/207900)). Full ledger in [BUGS.md](BUGS.md); verification instructions in [docs/benchmark.md](docs/benchmark.md#reproducing-the-results).</sub>
 
@@ -101,8 +104,8 @@ It bundles `airlean-bin` (12 Lean 4 runtime subcommands with shell shims) and Ca
    Without uv: `python3.12 -m venv .venv && source .venv/bin/activate && pip install airlean`.
 
    To install from a source checkout instead (needs [elan](https://github.com/leanprover/elan),
-   `brew install elan-init`; first `airlean setup --lean` builds ~175k lines of Lean and uses
-   ~1.3 GB in `lean/.lake`):
+   `brew install elan-init`; first `airlean setup --lean` builds ~189k lines of Lean and uses
+   ~1.4 GB in `lean/.lake`):
 
    ```bash
    git clone https://github.com/qwopqwop200/AIRLean && cd AIRLean
@@ -171,7 +174,7 @@ airlean analyze run.jsonl --report report.md
   degrade to `--no-gpu`, while full GPU replay runs locally on an Apple Silicon Mac).
 - **Exit codes & output:** `0` no finding at the `--fail-on` tiers (check the coverage block), `1` finding, `2` usage error, `3` untrusted
   run, `4` tool/Lean error ([docs/usage.md#exit-codes](docs/usage.md#exit-codes)). Outputs go under `out/` in
-  the checkout ([docs/usage.md](docs/usage.md#output-directory)); clean them with `airlean clean`.
+  a checkout or `~/.cache/airlean` for wheel installs ([docs/usage.md](docs/usage.md#output-directory)); clean them with `airlean clean`.
 
 <details>
 <summary><strong>Reproducing a known MLX 0.32.4 bug (<code>ml-explore/mlx#4772</code>)</strong></summary>
@@ -263,10 +266,12 @@ options, and the public `mtlrec_*` C exports stay backward-compatible across `1.
 false-positive demotions ship in patch releases), and the 15 `--preview` checkers stay capped at
 `SUSPECT` by default until graduated in a `1.x` minor release.
 
-- **Single validated hardware build:** hardware-measured rules and bit-exact GPU agreement have
-  only been validated on **Apple M4 Pro / macOS 27.2**. On other Apple Silicon chips (M1–M3, M5)
-  or macOS builds, `hwGate` caps findings resting on measured rules at `SUSPECT` while
-  specification-only rules stay `DEFINITE`/`CONFIRMED`. To help expand the tested matrix, run
+- **Hardware-validated profiles:** hardware-measured rules and bit-exact GPU agreement are
+  unlocked per build by declarative profiles in `airlean/hw/profiles/*.json` (currently **Apple M4
+  Pro / macOS 27.2**; see [docs/compat.md](docs/compat.md)). On other Apple Silicon chips
+  (M1–M3, M5) or macOS builds, `hwGate` caps findings resting on unverified measured rules at
+  `SUSPECT` while specification-only rules stay `DEFINITE`/`CONFIRMED`. To expand the tested matrix,
+  submit a full or partial profile with `scripts/hw_profile.py --write` or run
   `airlean selftest --share` and open a hardware validation report.
 - **Recorded executions only:** findings apply to the shapes and launch configs that actually ran
   (the differential fuzzer explores unseen shapes).
@@ -322,6 +327,7 @@ Contributions, bug reports, and false-positive reports are welcome — see
 issues or unreported upstream library bugs, follow [SECURITY.md](.github/SECURITY.md).
 
 Licensed under Apache-2.0 ([LICENSE](LICENSE), [NOTICE](NOTICE)). The initial design borrowed
-ideas from TensorLean; no TensorLean code is included. Apple and Metal are trademarks of Apple
-Inc.; PyTorch is a trademark of The Linux Foundation. This project is not affiliated with or
-endorsed by Apple Inc., the MLX project, or the PyTorch Foundation.
+ideas from TensorLean; no TensorLean code is included. Apple, Metal, and macOS are trademarks of
+Apple Inc.; PyTorch is a trademark of The Linux Foundation; Lean is a trademark of Lean FRO, LLC.
+This project is not affiliated with or endorsed by Apple Inc., the MLX project, the PyTorch
+Foundation, or Lean FRO.

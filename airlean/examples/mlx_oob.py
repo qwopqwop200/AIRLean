@@ -3,7 +3,7 @@ end of `inp`. `airlean check -- python examples/mlx_oob.py` finds it; mlx_oob_fi
 fixed twin."""
 import mlx.core as mx
 
-# out[i] = inp[i + 1] - inp[i], the forward difference; out has one element fewer than inp
+# out[i] = inp[i + 1] - inp[i], the forward difference (4095 valid outputs, but launched with 4096)
 source = """
     uint i = thread_position_in_grid.x;
     out[i] = inp[i + 1] - inp[i];

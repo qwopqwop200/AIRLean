@@ -251,7 +251,7 @@ def test_e1_recread_and_trace_agree_on_opaque_and_ml_fences(tmp_path: Path) -> N
     assert tr.fence_updates[88] == [(6, 20, 1073741824)]
 
     recread = lean_bin("recread") / "recread"
-    out = subprocess.run([str(recread), "trace", str(rec)], capture_output=True, text=True, check=True)
+    out = subprocess.run([str(recread), "trace", str(rec)], capture_output=True, text=True, check=True, timeout=120)
     rows = [json.loads(line) for line in out.stdout.splitlines() if line.strip()]
     trace_row = next(r["trace"] for r in rows if "trace" in r)
     assert trace_row["opaque"] is True
@@ -360,7 +360,7 @@ def test_a5_nested_resource_fixups_schema_signature_export_cache_and_recread(tmp
     rec = tmp_path / "a5.jsonl"
     rec.write_text(json.dumps(line1) + "\n" + json.dumps({**line2, "seq": 1}) + "\n")
     recread = lean_bin("recread") / "recread"
-    out = subprocess.run([str(recread), "sigs", str(rec)], capture_output=True, text=True, check=True)
+    out = subprocess.run([str(recread), "sigs", str(rec)], capture_output=True, text=True, check=True, timeout=120)
     sigs = json.loads(out.stdout.strip())["sigs"]
     assert sigs == [[0, False], [0, False]], sigs
 

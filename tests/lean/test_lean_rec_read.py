@@ -780,11 +780,9 @@ def test_residency_rows(tmp_path):
     assert seen == {"complete", "late", "unhooked", "incomplete", "no-census"}
 
 
-@pytest.mark.corpus
+@pytest.mark.corpus(OUT)
 def test_out_recordings_corpus(bins):
     """L7: compare Lean vs Python readers on any local recordings under out/ (corpus-only)."""
-    if not OUT.is_dir():
-        pytest.skip("no local out/ directory")
     ev_recs = sorted(str(p)[:-len(".events.jsonl")] for p in OUT.rglob("*.events.jsonl"))
     if ev_recs:
         same_as_python(bins, ev_recs)

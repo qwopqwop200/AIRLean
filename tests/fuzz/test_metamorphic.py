@@ -2,6 +2,8 @@
 the relation table and repro generation. CPU only."""
 from __future__ import annotations
 
+from pathlib import Path
+
 import numpy as np
 import pytest
 
@@ -196,7 +198,7 @@ def test_write_meta_repro_is_valid_python(tmp_path):
     M.compare_outputs(mc, outs)       # fills mc.compares
     from airlean.fuzz.repro import write_meta_repro
     p = write_meta_repro(str(tmp_path / "r.py"), mc, {"id": "t", "tier": "confirmed", "message": "m"})
-    src = open(p).read()
+    src = Path(p).read_text()
     compile(src, p, "exec")
     assert "def run_v0" in src and "def run_v1" in src and "COMPARES" in src
 
@@ -236,5 +238,5 @@ def test_meta_repro_flushes_like_compare_outputs(tmp_path):
                         compares=[M.Compare((0, 0, []), (1, 0, []))])
         assert (M.compare_outputs(mc, [[A], [B]]) is not None) == bool(nbad)
         ns = {"__name__": "repro"}
-        exec(open(write_meta_repro(str(tmp_path / f"{case_dt}.py"), mc, {"id": "t", "tier": "c", "message": "m"})).read(), ns)
+        exec(Path(write_meta_repro(str(tmp_path / f"{case_dt}.py"), mc, {"id": "t", "tier": "c", "message": "m"})).read_text(), ns)
         assert ns["violations"]([[A], [B]])[0] == nbad

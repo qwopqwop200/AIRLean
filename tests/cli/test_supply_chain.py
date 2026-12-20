@@ -40,9 +40,9 @@ def test_generate_sbom_and_checksums_deterministic(tmp_path):
 
     cmd = [sys.executable, str(REPO / "scripts" / "generate_sbom.py"),
            "--artifacts-dir", str(art_dir), "--output", str(out1), "--checksums", str(sums)]
-    subprocess.run(cmd, check=True)
+    subprocess.run(cmd, check=True, timeout=120)
     subprocess.run([sys.executable, str(REPO / "scripts" / "generate_sbom.py"),
-                    "--artifacts-dir", str(art_dir), "--output", str(out2)], check=True)
+                    "--artifacts-dir", str(art_dir), "--output", str(out2)], check=True, timeout=120)
 
     assert out1.read_text(encoding="utf-8") == out2.read_text(encoding="utf-8")
     sbom = json.loads(out1.read_text(encoding="utf-8"))

@@ -118,9 +118,9 @@ def test_metallib_and_ll(tmp_path):
     air = tmp_path / "k.air"
     lib = tmp_path / "k.metallib"
     ll = tmp_path / "k.ll"
-    subprocess.run(["xcrun", "metal", "-c", str(metal), "-o", str(air)], check=True)
-    subprocess.run(["xcrun", "metallib", str(air), "-o", str(lib)], check=True)
-    subprocess.run(["xcrun", "metal", "-S", "-emit-llvm", str(metal), "-o", str(ll)], check=True)
+    subprocess.run(["xcrun", "metal", "-c", str(metal), "-o", str(air)], check=True, timeout=120)
+    subprocess.run(["xcrun", "metallib", str(air), "-o", str(lib)], check=True, timeout=120)
+    subprocess.run(["xcrun", "metal", "-S", "-emit-llvm", str(metal), "-o", str(ll)], check=True, timeout=120)
     d = _axpk()
     d.source = None
     for code in (lib, ll, metal):

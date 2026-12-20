@@ -338,7 +338,7 @@ def main(argv: list[str] | None = None) -> int:
             return rc
         print(
             "hw_profile: next steps:\n"
-            "  1. cd lean && lake build airlean-bin && lake env lean AxiomAudit.lean\n"
+            "  1. cd lean && lake build && lake env lean AxiomAudit.lean\n"
             "  2. .venv/bin/python -m pytest -m 'not gpu and not corpus and not slow' "
             "tests/cli/test_hw_profiles.py tests/cli/test_doctor.py\n"
             "  3. Open a pull request with the new profile JSON, synced HwProfiles.lean, and docs/compat.md"

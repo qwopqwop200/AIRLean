@@ -4,7 +4,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from airlean.air.compile import compile_metal
+from airlean.air.compile import compile_metal, std_supported
 from airlean.dispatch import DEFINITE, BufferBinding, Dispatch
 from airlean.hazard.access import access_sets
 from airlean.lean.stageb import run_dispatch
@@ -66,6 +66,8 @@ kernel void mm_exact(device {ta}* a [[buffer(0)]], device {tb}* b [[buffer(1)]],
     B = _mk(rt, (K, N))
     C = np.zeros((M, N), dtype=np.int32 if dt == "i32" else np.float32)
 
+    if not std_supported("metal4.0"):
+        pytest.skip("Metal 4.0 toolchain required")
     g = gpu()
     r_gpu = g.run(src, "mm_exact", (1,), (32,), [A, B, C], kind="threadgroups", std="4.0")
     assert r_gpu.ok, r_gpu.error
@@ -124,6 +126,8 @@ kernel void cv_exact(device {ta}* a [[buffer(0)]], device {tw}* w [[buffer(1)]],
     Wt = rng.integers(0, 128, (O, KH, KW, C), dtype=np.uint8)
     D = np.zeros((1, H, W, O), dtype=np.int32)
 
+    if not std_supported("metal4.0"):
+        pytest.skip("Metal 4.0 toolchain required")
     g = gpu()
     r_gpu = g.run(src, "cv_exact", (1,), (32,), [A, Wt, D], kind="threadgroups", std="4.0")
     assert r_gpu.ok, r_gpu.error
@@ -223,8 +227,6 @@ declare void @air.wg.barrier(i32, i32)
 
 def test_exact_matmul2d_u8_u8_i32_downstream_oob_is_definite_and_fixed_is_clean(tmp_path):
     """Verify exact (non-APPROX) taint on newly exact `u8 x u8 -> i32` produces DEFINITE OOB on bug and 0 on fix."""
-    from airlean.air.compile import std_supported
-
     A = np.ones((16, 16), dtype=np.uint8)
     B = np.ones((16, 16), dtype=np.uint8)
     C = np.zeros((16, 16), dtype=np.int32)
@@ -254,8 +256,16 @@ def test_exact_matmul2d_u8_u8_i32_downstream_oob_is_definite_and_fixed_is_clean(
     assert not r_ir_ok.unsupported, r_ir_ok.unsupported
     assert r_ir_ok.findings == [], r_ir_ok.findings
 
+
+def test_exact_matmul2d_u8_u8_i32_downstream_oob_metal41_compile():
+    """Compile the `u8 x u8 -> i32` matmul2d downstream-OOB pair on Metal 4.1+ toolchains."""
     if not std_supported("metal4.1"):
-        return
+        pytest.skip("Metal 4.1 toolchain required")
+
+    A = np.ones((16, 16), dtype=np.uint8)
+    B = np.ones((16, 16), dtype=np.uint8)
+    C = np.zeros((16, 16), dtype=np.int32)
+    out = np.zeros(4, dtype=np.uint32)
 
     src = """
 #include <metal_stdlib>

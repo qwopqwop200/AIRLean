@@ -1,8 +1,9 @@
 # Finding tiers and false-positive rules
 
-AIRLean's first rule is **no false positives by design** (validated on Apple M4 Pro / macOS 27.2;
-verdicts still rest on the trust base: recorder, AIR parser, Lean runtime, and measured hardware
-facts). When it cannot be sure that a finding is a bug, it reports it as SUSPECT. This page says
+AIRLean's first rule is **no false positives by design** (hardware-measured rules are unlocked per
+build via declarative profiles in `airlean/hw/profiles/*.json`, currently Apple M4 Pro / macOS
+27.2; verdicts still rest on the trust base: recorder, AIR parser, Lean runtime, and measured
+hardware facts). When it cannot be sure that a finding is a bug, it reports it as SUSPECT. This page says
 what each tier means, what to do with a finding, which rules decide the tiers, and how to report
 a false positive.
 
@@ -133,7 +134,7 @@ current `verdictcheck` (`airlean setup --lean`), or when it fails, the run stops
 A finding that passes says `details.verdict = "lean"`, carries a trust record from `verdictcheck`
 (`details.trust`), is verified against the per-run Lean seal log (`AIRLEAN_SEAL_LOG`) by
 `seal.verify_seals` (exiting 4 if any CONFIRMED or DEFINITE finding lacks a matching seal record),
-and on chips without measured hardware facts for M4-measured rules (`hwGate` / `measuredRules`) is
+and on chips without a matching hardware profile in `airlean/hw/profiles/` (`hwGate` / `measuredRules`) is
 capped at SUSPECT by `cap_untested` (`details.untested_hardware`, `details.untested_tier`). The
 preview gate, the known-bug labels and the tiers of stages A and D are decided by `verdictcheck`
 too.
@@ -194,10 +195,10 @@ when a Lean checker decided it (`findings.LEAN`):
   from the grid;
 - a finding CONFIRMED from a GPU observation (`gpu-validation`, `gpu-nondeterminism`, `diffexec`,
   `live-validation`, `non-interference`, `layout-replay`, `op-cpu-check`, plus validation and
-  neighbour-fill promotions): `verdictcheck` decided its rule. The 14 observation-based CONFIRMED
+  neighbour-fill promotions): `verdictcheck` decided its rule. The 15 observation-based CONFIRMED
   paths in `Observed.lean` (`gpu-error`, `worker-crash`, `metamorphic`, `boundary-rows`,
   `large-stride`, `large-tensor`, `ggml`, `fuzz`, `harness`, `call-order`, `non-interference`,
-  `layout-replay`, `random-invariant`, and `ggml-exact`) are decided by `verdictcheck` from those
+  `layout-replay`, `random-invariant`, `ggml-exact`, and `fused-dag`) are decided by `verdictcheck` from those
   observations (`airlean/lean/observed.py`).
 
 Finding kinds (`airlean/dispatch.py` `KINDS`) also include `inactive-lane-read`, `int-overflow`,
@@ -378,7 +379,7 @@ state how many threadgroups the GPU actually executes, `ceil((N mod 2^32) / T)`.
 
 `host-race` reads the trap events of the recorder's guard mode (`MTLREC_GUARD=1`,
 [recording-format.md](recording-format.md), "Guard mode events"), which installs `mprotect`
-read-only page guards and a `SIGBUS`/`SIGSEGV` handler in `interpose.m` to log CPU accesses
+`PROT_NONE` page guards and a `SIGBUS`/`SIGSEGV` handler in `interpose.m` to log CPU accesses
 to in-flight GPU buffers. A trap is not a race when the command buffer, or one committed after
 it to the same queue, completed or was waited for before it, when the program saw a shared event
 that the command buffer signals after the operation, or when the trapped byte is outside a
@@ -503,7 +504,7 @@ are not reported). With the GPU on, each DEFINITE `oob-read` / `oob-write` of st
 end of a device buffer, in a launch whose inputs are all exact, is replayed with the buffer
 extended past its end (at most 16 MiB): the claimed bytes hold a sentinel, every other new byte
 0, and the launch runs four times without validation, with sentinels A, B, A, B
-(`gpucheck.neighbour_fill`). A read is observed when the outputs differ between A and B and the
+(`airlean.gpu.check.neighbour_fill`). A read is observed when the outputs differ between A and B and the
 two runs of each sentinel agree; a write when the claimed bytes no longer hold the sentinel.
 Observed: CONFIRMED (`observed` = `neighbour-fill`, `fill`), in preview; without `--preview` the
 finding stays DEFINITE and its message says what the GPU showed. As in the validation triage,
@@ -562,7 +563,7 @@ internal contract of Apple's code (padding it allocates, buffers it sub-allocate
 Validation may not instrument every Apple pipeline (binary archives) and does not see every
 access, so stage A also replays each launch of Apple code whose inputs are all exact four times
 without validation, every bound MTLBuffer followed by 16 KiB of sentinel A, B, A, B
-(`gpucheck.guard_findings`, the neighbour fill's method). A write past a buffer is observed when
+(`airlean.gpu.check.guard_findings`, the neighbour fill's method). A write past a buffer is observed when
 its guard no longer holds the sentinel (`oob-write`, with the binding and offset); a read when
 the bound bytes differ between A and B while the two runs of each sentinel agree (`oob-read`; a
 nondeterministic launch gives none). Source `sentinel-guard`, always SUSPECT (it has no tier

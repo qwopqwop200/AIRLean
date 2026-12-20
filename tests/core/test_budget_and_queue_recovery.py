@@ -50,6 +50,7 @@ def test_deadline_clamps_stage_a_timeouts_and_stops_phase2_drain(monkeypatch):
         stop_val.set()
 
     monkeypatch.setattr(runner, "run_on_gpu", fake_run_on_gpu)
+    monkeypatch.setattr("airlean.gpu.check._producer_uses_atomics", lambda *a, **k: False)
     monkeypatch.setattr(ValidationWorker, "run", fake_val_run)
     monkeypatch.setattr(ValidationWorker, "close", fake_close)
 

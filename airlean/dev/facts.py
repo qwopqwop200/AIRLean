@@ -48,7 +48,11 @@ def sheet(ids: list, rows: dict, env: dict, runs: dict) -> str:
         out += [f"| {k} | {v} |" for k, v in row["fields"].items() if k != "#"]
         names = sorted(set(re.findall(r"`([^`]+)`", row["fields"].get("What", ""))))
         out += ["", "Names in the row: " + (", ".join(f"`{n}`" for n in names) or "none")]
-        triage_root = Path(os.environ["AIRLEAN_BUGS_REPO"]) if os.environ.get("AIRLEAN_BUGS_REPO") else REPO / "triage"
+        bugs_repo = os.environ.get("AIRLEAN_BUGS_REPO")
+        if row["triage"] and not bugs_repo:
+            from airlean.errors import UsageError
+            raise UsageError(f"{bug}: set AIRLEAN_BUGS_REPO to your clone of qwopqwop200/AIRLean-bugs")
+        triage_root = Path(bugs_repo) if bugs_repo else REPO
         for t in row["triage"]:
             files = sorted(f.name for f in (triage_root / t).glob("*") if f.is_file())
             folder = triage_root / t

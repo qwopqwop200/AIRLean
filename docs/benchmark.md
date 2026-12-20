@@ -288,8 +288,9 @@ Of the 12 bugs not re-detected in the 2026-12-16 snapshot:
 
 - 8 had no detection path (`path: none`) in that snapshot (`N80`, `B-torch187089`,
   `B-torch175190`, `B-torch201745`, `B-tinygrad18701`, and the three candle bugs); since then
-  `B-torch201745` gained `sentinel_variant` and `B-tinygrad18701` plus the three candle bugs
-  gained `target`, leaving **3** without a detection path (`N80`, `B-torch187089`, `B-torch175190`).
+  `N80` gained a `fuzz (CONFIRMED)` path (`BUGS.md`), `B-torch201745` gained `sentinel_variant`,
+  and `B-tinygrad18701` plus the three candle bugs gained `target`, leaving **2** without a
+  benchmark detection path (`B-torch187089`, `B-torch175190`).
 - 2 were untiered functional candidates in that snapshot (`B-inductor-argtie`, `B-inductor-misc`);
   since then `airlean/targets/triage.py` routes them through `verdictcheck` (`observed` `harness`
   and `gpu-error`) to `CONFIRMED` in the GPU gate.
@@ -486,10 +487,10 @@ From the re-detection run above:
   Non-exact float mismatches stay `SUSPECT` unless stage D or `fuzzcheck` confirms them;
   B-inductor-argtie (exact index mismatch) and B-inductor-misc (deterministic Metal compile
   error with CPU passing) both reach `CONFIRMED` in the GPU gate.
-- **No detection path (3 bugs on `main`; 8 in the 2026-12-16 snapshot):** `N80`, `B-torch187089`, and
-  `B-torch175190` (`B-torch201745` uses `sentinel_variant`; `B-tinygrad18701` and the three
-  candle bugs use `target`). They were found by hand-written sweeps or unsupported rejection
-  paths.
+- **No benchmark detection path (2 bugs on `main`; 8 in the 2026-12-16 snapshot):** `B-torch187089` and
+  `B-torch175190` (`N80` is detected via `fuzz (CONFIRMED)` per `BUGS.md`; `B-torch201745` uses
+  `sentinel_variant`; `B-tinygrad18701` and the three candle bugs use `target`). They were found
+  by hand-written sweeps or unsupported rejection paths.
 
 ## Validation
 

@@ -44,6 +44,7 @@ def fake_gpu(monkeypatch):
     monkeypatch.setattr("airlean.gpu.runner.run_on_gpu", run)
     monkeypatch.setattr(analyze, "recording_events", lambda rec: {(PID, EPOCH): Trace(
         PID, EPOCH, ops=[Op(n, PID, 0, 1, "dispatch", seq=n) for n in range(3)])})
+    monkeypatch.setattr("airlean.gpu.check._producer_uses_atomics", lambda *a, **k: False)
     monkeypatch.delenv("AIRLEAN_NO_GPU", raising=False)
     return validated
 

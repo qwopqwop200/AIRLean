@@ -27,6 +27,7 @@ Start with the [README's quick start](../README.md#quick-start), then [usage.md]
 - [schema/osv-v1.json](schema/osv-v1.json): JSON schema for `airlean osv export` / `osv check --json`
 - [schema/stream-v1.json](schema/stream-v1.json): JSON schema for `airlean stream --json`
 - [schema/recording-v2.json](schema/recording-v2.json): JSON schema for format 2.x recording lines
+- [schema/hw-profile-v1.json](schema/hw-profile-v1.json): JSON schema for declarative hardware profiles (`airlean/hw/profiles/*.json`)
 
 ## Architecture & formal verification
 

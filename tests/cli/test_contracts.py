@@ -59,6 +59,7 @@ AUX_SCHEMAS = (
     "osv-v1.json",
     "diagnostics-v1.json",
     "recording-v2.json",
+    "hw-profile-v1.json",
 )
 
 
