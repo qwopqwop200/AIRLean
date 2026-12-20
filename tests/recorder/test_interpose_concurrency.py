@@ -190,3 +190,25 @@ def test_rotate_failure_preserves_recording_and_concurrent_events(tmp_path: Path
         assert seen_by_ev, f"expected host_event entries in {rec}"
         for ev_id, vals in seen_by_ev.items():
             assert vals == sorted(set(vals)), f"non-monotonic or duplicate host_event values for {ev_id}: {vals}"
+
+
+@pytest.mark.gpu
+def test_torn_meta_tail_truncation_emits_meta_write_failed(tmp_path: Path):
+    """When append_locked truncates a torn non-newline meta.jsonl tail left by a crashed writer,
+    g_meta_lost is flagged so the exit sequence emits a `write-failed` note for `meta`."""
+    dylib = ensure_built()
+    rec = tmp_path / "torn_meta.jsonl"
+    meta = Path(str(rec) + ".meta.jsonl")
+    meta.write_text('{"phase":"table-changed","truncated":true')  # no trailing newline
+
+    env = recorder_env(rec, os.environ.copy(), dylib=dylib, snapshot=True)
+    res = subprocess.run(
+        [sys.executable, "-c", "import Metal; Metal.MTLCreateSystemDefaultDevice()"],
+        env=env, capture_output=True, text=True, timeout=60,
+    )
+    assert res.returncode == 0, (res.stdout, res.stderr)
+    lines = [json.loads(ln) for ln in meta.read_text().splitlines() if ln.strip()]
+    assert any(
+        ln.get("phase") == "note" and ln.get("what") == "write-failed" and ln.get("file") == "meta"
+        for ln in lines
+    ), lines

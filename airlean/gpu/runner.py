@@ -732,17 +732,37 @@ def _execute_mtl4(st, pso, d: Dispatch, groups: dict, mtlbufs: dict, timeout_s: 
         return GpuResult(status="timeout", error=f"Metal 4 command buffer not complete after {timeout_s}s")
     if not fb_done.wait(min(1.0, max(0.05, float(timeout_s)))):
         return GpuResult(status="error", error="Metal 4 commit feedback did not report command buffer status")
+    msgs: list[str] = []
+    if hasattr(cb, "logs"):
+        try:
+            logs = cb.logs()
+            if logs is not None:
+                msgs = [str(lg) for lg in logs]
+        except Exception:  # noqa: BLE001 - best-effort log extraction on Metal 4
+            msgs = []
     err = fb_err[0] if fb_err else None
+    errtxt = str(err.localizedDescription()) if err is not None else ""
+    if msgs:
+        return GpuResult(status="validation", error=errtxt, validation_messages=msgs)
     if err is not None:
-        errtxt = str(err.localizedDescription())
         low = errtxt.lower()
         if "timeout" in low or "timed out" in low:
             _reset_mtl4_queue(st)
             return GpuResult(status="timeout", error=errtxt)
-        if "validation" in low or "invalid" in low:
+        if _is_validation_error(low):
             return GpuResult(status="validation", error=errtxt)
         return GpuResult(status="error", error=errtxt)
     return GpuResult(status="ok")
+
+
+def _is_validation_error(low: str) -> bool:
+    """True only for Metal shader-validation error text, never generic 'invalid argument' errors."""
+    return (
+        "validation" in low
+        or "invalid load" in low
+        or "invalid store" in low
+        or "invalid atomic" in low
+    )
 
 
 def _wait_completed(cb, Metal, timeout_s: float) -> bool:
@@ -855,18 +875,32 @@ def _execute_in_pool(st, d: Dispatch, pso, groups: dict, preloaded: dict, timeou
                 tgt = mtlbufs.get(f["target"])
                 if tgt is None:
                     return GpuResult(status="error", error=f"pointer fixup target {f['target']} not recorded")
-                addr = struct.pack("<Q", int(tgt[0].gpuAddress()) + int(f["target_offset"]))
+                toff = int(f["target_offset"])
+                if toff < 0 or toff > len(tgt[1]):
+                    return GpuResult(status="error", error=f"pointer fixup target_offset {toff} out of range")
+                addr = struct.pack("<Q", int(tgt[0].gpuAddress()) + toff)
                 o = int(f["offset"])
                 if f["in"] == "bytes":
-                    bytes_args[int(f["index"])][o:o + 8] = addr
+                    bidx = int(f["index"])
+                    ba = bytes_args.get(bidx)
+                    if ba is None or o < 0 or o + 8 > len(ba):
+                        return GpuResult(status="error", error=f"pointer fixup bytes({bidx})+{o} out of range")
+                    ba[o:o + 8] = addr
                 elif f["in"] == "resource":
                     holder = mtlbufs.get(f["buffer"])
                     if holder is None:
                         return GpuResult(status="error", error=f"pointer fixup holder {f['buffer']} not recorded")
+                    if o < 0 or o + 8 > len(holder[1]):
+                        return GpuResult(status="error", error=f"pointer fixup resource+{o} out of range")
                     holder[1][o:o + 8] = addr
                 else:
-                    mv = mtlbufs[key_of[int(f["index"])]][1]
-                    base = off_of[int(f["index"])] + o
+                    bidx = int(f["index"])
+                    if bidx not in key_of:
+                        return GpuResult(status="error", error=f"pointer fixup buffer({bidx}) not bound")
+                    mv = mtlbufs[key_of[bidx]][1]
+                    base = off_of[bidx] + o
+                    if o < 0 or base < 0 or base + 8 > len(mv):
+                        return GpuResult(status="error", error=f"pointer fixup buffer({bidx})+{o} out of range")
                     mv[base:base + 8] = addr
 
         # Native Metal 4 replay via MTL4ArgumentTable when the dispatch came from Metal 4.
@@ -971,7 +1005,7 @@ def _execute_in_pool(st, d: Dispatch, pso, groups: dict, preloaded: dict, timeou
             if "timeout" in low or "timed out" in low:
                 status = "timeout"
                 _reset_queue(st)
-            elif "validation" in low or "invalid" in low:
+            elif _is_validation_error(low):
                 status = "validation"
         else:
             status = "ok"
