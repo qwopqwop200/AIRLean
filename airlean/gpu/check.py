@@ -153,12 +153,13 @@ def _ll_of(d: Dispatch) -> str | None:
     None when there is none (verdictcheck then takes its atomics as not known)."""
     from airlean.engine.pipeline import linked_ll_for_dispatch, ll_for_dispatch
     from airlean.errors import ToolError
+    from airlean.lean.exe import Mismatch
     try:
         if (d.extra or {}).get("linked_functions"):
             p, _ = linked_ll_for_dispatch(d, None)
         else:
             p, _ = ll_for_dispatch(d, None)
-    except ToolError:
+    except (ToolError, Mismatch):
         raise
     except Exception:  # noqa: BLE001
         return None
@@ -567,10 +568,11 @@ def _writable_indices(d: Dispatch, code=None) -> set[int] | None:
         return None
     from airlean.errors import ToolError
     from airlean.hazard.bindings import _binding_modes
+    from airlean.lean.exe import Mismatch
     try:
         with _MODES_LOCK:
             m = _binding_modes(d)
-    except ToolError:
+    except (ToolError, Mismatch):
         raise
     except Exception:  # noqa: BLE001 - conservative fallback
         return None
@@ -918,6 +920,7 @@ def check_dispatches(dispatches: list, *, timeout_s: float = 120, repeats: int =
 
     from airlean.errors import ToolError
     from airlean.gpu.runner import GpuResult
+    from airlean.lean.exe import Mismatch
     stage_cb = getattr(progress, "stage", None) if progress is not None else None
     ordered = sorted(dispatches, key=lambda x: x.key())
     total_a = len(ordered)
@@ -969,7 +972,7 @@ def check_dispatches(dispatches: list, *, timeout_s: float = 120, repeats: int =
                 batch = pending.pop(f)
                 try:
                     vals = f.result()
-                except ToolError:       # a corrupt or changed recording stops the run, as serially
+                except (ToolError, Mismatch):  # a corrupt/changed recording or Lean mismatch stops the run
                     raise
                 except Exception as e:  # noqa: BLE001  one launch's failure, not the stage's
                     vals = [GpuResult(status="error", error=f"{type(e).__name__}: {e}")] * len(batch)

@@ -263,7 +263,7 @@ def _data_dep_for_repeated(groups: dict) -> dict:
                 ll, _ = linked_ll_for_dispatch(d0, None)
             except Unsupported:
                 ll, _ = ll_for_dispatch(d0, None)
-            except ToolError:
+            except (ToolError, Mismatch):
                 raise
             except Exception:  # noqa: BLE001 - stage B reports compile errors per launch
                 ll = None
@@ -576,6 +576,8 @@ def _stored(r) -> dict:
 def _served(e: dict | None, d: Dispatch):
     """The interpreter report of launch `d` from a result cache entry (_stored); None without."""
     if not e:
+        return None
+    if e.get("ll") and not Path(e["ll"]).is_file():
         return None
     from airlean.engine.cache import finding
     from airlean.engine.pipeline import DispatchReport
@@ -1043,7 +1045,7 @@ def _replay_late_findings(res: Analysis, ds: list, rec, *, witness: bool = False
                     from airlean.engine.pipeline import linked_ll_for_dispatch
                     p_ll, _ = linked_ll_for_dispatch(d, None)
                     ll = str(p_ll) if p_ll else None
-                except ToolError:
+                except (ToolError, Mismatch):
                     raise
                 except Exception:  # noqa: BLE001
                     ll = None

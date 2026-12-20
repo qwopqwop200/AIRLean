@@ -191,3 +191,62 @@ def test_export_interpreter_verifies_seals(monkeypatch, tmp_path):
     monkeypatch.setattr("airlean.engine.findings.guard_tiers", lambda fs: fs)
     with pytest.raises(ToolError, match="seal"):
         export.interpreter(SimpleNamespace(ll=ll))
+
+
+def test_served_rejects_deleted_ll_and_airindex_recovers_corrupt_json(tmp_path):
+    """`_served` misses when cached `.ll` is gone, and `AirIndex` recovers from corrupt index.json."""
+    from airlean import analyze
+    from airlean.engine.pipeline import AirIndex
+
+    ll = tmp_path / "k.ll"
+    ll.write_text("define void @k() {\n  ret void\n}\n")
+    d = Dispatch(kernel="k", grid=(1, 1, 1), threads_per_threadgroup=(1, 1, 1))
+    entry = {
+        "ll": str(ll), "how": "source", "unsupported": None, "steps": 1,
+        "tgs": [[0, 0, 0]], "time_limited": False, "findings": [], "symb_findings": [],
+    }
+    assert analyze._served(entry, d) is not None
+    ll.unlink()
+    assert analyze._served(entry, d) is None
+
+    ll_dir = tmp_path / "ll"
+    ll_dir.mkdir()
+    (ll_dir / "a.ll").write_text("define void @kern_a() {\n  ret void\n}\n")
+    (ll_dir / "index.json").write_text("{corrupt json")
+    idx = AirIndex([ll_dir])
+    assert idx.find("kern_a") == (ll_dir / "a.ll").resolve()
+
+
+def test_controllability_and_patch_propagate_mismatch_and_arch_lint_clean(monkeypatch, tmp_path):
+    """Lean `Mismatch` and `ToolError` propagate from controllability/patch; scripts/arch_lint passes."""
+    import importlib.util
+
+    from airlean.checks import controllability
+    from airlean.dispatch import DEFINITE, BufferBinding, Finding
+    from airlean.lean.exe import Mismatch
+    from airlean.paths import REPO
+    from airlean.report import patch
+
+    ll = tmp_path / "k.ll"
+    ll.write_text("define void @k(i32 addrspace(1)* %a) {\n  ret void\n}\n")
+    d = Dispatch(
+        kernel="k", grid=(1, 1, 1), threads_per_threadgroup=(1, 1, 1),
+        buffers=[BufferBinding(0, 4, data=b"\x01\x00\x00\x00", data_valid=True)],
+    )
+    f = Finding(
+        kind="oob-write", tier=DEFINITE, kernel="k", message="oob", line=2,
+        address="buffer(0) offset 4", thread=((0, 0, 0), (0, 0, 0)),
+        details={"rule": "out-of-bounds", "alloc": "buffer(0)", "offset": 4, "bytes": 4, "size": 4},
+    )
+    monkeypatch.setattr(
+        controllability.leanstageb, "run_dispatch",
+        lambda *a, **kw: (_ for _ in ()).throw(Mismatch("lean refuted")),
+    )
+    with pytest.raises(Mismatch, match="lean refuted"):
+        controllability.check_finding(f, d, str(ll))
+
+    spec = importlib.util.spec_from_file_location("arch_lint", REPO / "scripts" / "arch_lint.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    assert mod.check_all(REPO) == []
+    assert patch.ToolError is ToolError and patch.Mismatch is Mismatch

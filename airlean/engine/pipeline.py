@@ -69,16 +69,24 @@ class AirIndex:
             sig = hashlib.sha1((f"{d}\0" + "".join(f"{f.name}:{f.stat().st_size}:{f.stat().st_mtime_ns}"
                                                    for f in files)).encode()).hexdigest()
             if cache.exists():
-                c = json.loads(cache.read_text())
-                if c.get("sig") == sig:
-                    self.map.update({k: Path(v) for k, v in c["map"].items()})
-                    continue
+                try:
+                    c = json.loads(cache.read_text())
+                    if isinstance(c, dict) and c.get("sig") == sig and isinstance(c.get("map"), dict):
+                        self.map.update({k: Path(v) for k, v in c["map"].items()})
+                        continue
+                except (OSError, json.JSONDecodeError, TypeError, ValueError):
+                    pass
             m: dict[str, str] = {}
             for f in files:
                 data = f.read_bytes()
                 for name in _DEFINE_RE.findall(data):
                     m.setdefault(name.decode(), str(f))
-            cache.write_text(json.dumps({"sig": sig, "map": m}))
+            tmp = d / f".index.{os.getpid()}.tmp"
+            try:
+                tmp.write_text(json.dumps({"sig": sig, "map": m}))
+                os.replace(tmp, cache)
+            except OSError:
+                tmp.unlink(missing_ok=True)
             self.map.update({k: Path(v) for k, v in m.items()})
 
     def find(self, kernel: str) -> Path | None:

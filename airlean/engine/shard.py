@@ -108,10 +108,13 @@ def _guard_merged_findings(findings: list[dict], lean_no_checker: Counter[str]) 
 
 
 def _merge_findings_dicts(all_findings: list[dict], lean_no_checker: Counter[str]) -> list[dict]:
-    """Deduplicate JSON findings keeping the strongest Lean-approved tier for each key."""
+    """Guard all candidate findings in Lean first, then deduplicate keeping the strongest
+    Lean-approved tier for each original key (so an invalid CONFIRMED cannot shadow a valid
+    DEFINITE or leave a demoted duplicate alongside it)."""
+    guarded = _guard_merged_findings(all_findings, lean_no_checker)
     best: dict[tuple, dict] = {}
-    for f in all_findings:
-        k = _finding_key(f)
+    for orig, f in zip(all_findings, guarded):
+        k = _finding_key(orig)
         cur = best.get(k)
         if cur is None or _TIER_RANK.get(f.get("tier", SUSPECT), 9) < _TIER_RANK.get(cur.get("tier", SUSPECT), 9):
             best[k] = dict(f)
@@ -122,7 +125,6 @@ def _merge_findings_dicts(all_findings: list[dict], lean_no_checker: Counter[str
         f.get("kernel", ""),
         int(f.get("line") or 0),
     ))
-    out = _guard_merged_findings(out, lean_no_checker)
     return [_normalize_finding(f, idx) for idx, f in enumerate(out, 1)]
 
 

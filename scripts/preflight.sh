@@ -75,6 +75,11 @@ if want checks; then
   else
     fail "prepublish audit"
   fi
+  if run arch-lint python3 scripts/arch_lint.py; then
+    pass "arch lint"
+  else
+    fail "arch lint"
+  fi
 fi
 
 markers="not gpu and not corpus and not slow"

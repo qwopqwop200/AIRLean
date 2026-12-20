@@ -28,6 +28,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from airlean.dispatch import BufferBinding, Dispatch
+from airlean.errors import ToolError
+from airlean.lean.exe import Mismatch
 
 P = "airlean.report.patch"     # prefix of the names a patch adds
 
@@ -293,6 +295,8 @@ def suggest(ll, d: Dispatch, f, **sem_kw) -> Patch | None:
             p.write_text("\n".join(new))
             try:
                 res = run_dispatch(str(p), d, **sem_kw)
+            except (ToolError, Mismatch):
+                raise
             except Exception:  # noqa: BLE001 - a patch that does not load or run is no patch
                 continue
             after = {(g.kind, orig[g.line - 1] if 0 < g.line <= len(orig) else g.line or None)

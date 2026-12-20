@@ -171,12 +171,13 @@ def _types(d: Dispatch, cache: dict) -> dict | None:
     from airlean.engine.pipeline import code_id, linked_ll_for_dispatch
     from airlean.errors import ToolError
     from airlean.lean import airinfo
+    from airlean.lean.exe import Mismatch
     k = (code_id(d), d.kernel)
     if k not in cache:
         try:
             ll, _how = linked_ll_for_dispatch(d, None)
             cache[k] = binding_kinds(airinfo.kernel(ll, d.kernel)) if ll else None
-        except ToolError:
+        except (ToolError, Mismatch):
             raise
         except Exception:  # noqa: BLE001 - this kernel is not judged
             cache[k] = None

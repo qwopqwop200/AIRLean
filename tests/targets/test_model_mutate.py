@@ -101,6 +101,11 @@ def test_build_safetensors_and_mutations():
     cases = mutate_safetensors_cases()
     assert any(not c.malformed and c.name == "st_odd_tail_33_f32" for c in cases)
     assert any(c.malformed and c.name == "st_malformed_offset_oob" for c in cases)
+    # Valid safetensors payloads carry numeric edge patterns (non-zero: subnormals, -0.0, Inf, NaN)
+    f16_case = next(c for c in cases if c.name == "st_aligned_base_f16")
+    hlen = struct.unpack("<Q", f16_case.payload[:8])[0]
+    tdata = f16_case.payload[8 + hlen:]
+    assert any(b != 0 for b in tdata) and struct.pack("<H", 0x7E00) in tdata and struct.pack("<H", 0x7C00) in tdata
 
 
 def test_build_gguf_and_mutations():

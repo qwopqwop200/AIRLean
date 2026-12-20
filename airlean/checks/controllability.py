@@ -21,7 +21,9 @@ import re
 
 from airlean.dispatch import DEFINITE, BytesBinding, Dispatch, Finding
 from airlean.engine.runopts import SemOptions
+from airlean.errors import ToolError
 from airlean.lean import stageb as leanstageb
+from airlean.lean.exe import Mismatch
 
 OOB_KINDS = ("oob-read", "oob-write", "oob-tensor", "oob-annotated")
 _BUF_RE = re.compile(r"\bbuffer\((\d+)\)")
@@ -173,6 +175,8 @@ def check_finding(f: Finding, d: Dispatch, ll: str, *, max_probes: int = 20,
             try:
                 res = leanstageb.run_dispatch(str(ll), d2, tg_sample=[tg],
                                               max_steps_per_thread=max_steps, options=opt)
+            except (ToolError, Mismatch):
+                raise
             except Exception:  # noqa: BLE001 - best-effort advisory label only
                 if cache_key is not None:
                     _probe_cache[cache_key] = None
