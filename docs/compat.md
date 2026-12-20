@@ -13,9 +13,44 @@ Only the latest `1.x` release / `main` is supported (see [Support windows](#supp
 
 | Tier | Builds | Notes |
 |---|---|---|
-| tested | Apple9 GPU family (Apple M4 Pro) on macOS 27.2 (26B123) | `airlean.tools.doctor.TESTED` holds this list (GPU family, macOS major.minor, OS build, chip) |
-| expected | other Apple-silicon GPU families (M1-M3, M5) and other macOS versions or builds, including macOS 26 | undefined behaviour (out-of-bounds values, races, uninitialised memory) may look different there ([apple-gpu.md](apple-gpu.md) "Open questions"), and the evaluator's bit-exact agreement with the GPU was checked on the tested build only. Findings resting on MEASURED hardware rules (`verdictcheck` `hwGate`) are capped at SUSPECT on untested builds; specification-only rules stay DEFINITE/CONFIRMED |
+| tested | Builds with a committed profile under `airlean/hw/profiles/*.json` (table below) | Single source of truth synced into `lean/AIRLean/Verdict/HwProfiles.lean`, `airlean.tools.doctor.TESTED`, `airlean.gpu.mathtab.KNOWN`, and this table via `scripts/sync_hw_profiles.py` |
+| expected | other Apple-silicon GPU families (M1-M3, M5) and other macOS versions or builds, including macOS 26 | undefined behaviour (out-of-bounds values, races, uninitialised memory) may look different there ([apple-gpu.md](apple-gpu.md) "Open questions"), and the evaluator's bit-exact agreement with the GPU was checked on the tested builds only. Findings resting on unverified MEASURED hardware rules (`verdictcheck` `hwGate`) are capped at SUSPECT; specification-only rules stay DEFINITE/CONFIRMED |
 | unsupported | Intel Macs and other non-Apple GPUs, Linux, hosted macOS CI runners (a paravirtual Metal device) | `airlean doctor` fails the GPU check when there is no Metal device or it is not an Apple GPU family |
+
+### Tested hardware profiles
+
+<!-- hw-profiles:start -->
+| Chip | GPU family | macOS (build) | Metal toolchain | Coverage | Profile |
+|---|---|---|---|---|---|
+| Apple M4 Pro | Apple9 GPU family | macOS 27.2 (26B123) | 32023.922 | full (9/9 rules) + math tables | `airlean/hw/profiles/apple-m4-pro-macos-27.2-26b123.json` |
+<!-- hw-profiles:end -->
+
+### Adding a new Apple Silicon chip or macOS build
+
+Any contributor with another Apple Silicon Mac (M1–M3, M4 Max/Ultra, M5, or a newer/older macOS
+build) can add a profile in one PR without editing Lean or docs by hand:
+
+```bash
+# 1. Inspect your chip/macOS and measure hardware probes (or add --fast for a quick partial profile)
+.venv/bin/python scripts/hw_profile.py --detect
+.venv/bin/python scripts/hw_profile.py --write
+
+# 2. Rebuild the Lean decider and verify the axiom audit & profile sync tests
+cd lean && lake build airlean-bin && lake env lean AxiomAudit.lean && cd ..
+.venv/bin/python scripts/sync_hw_profiles.py --check
+.venv/bin/python -m pytest tests/cli/test_hw_profiles.py tests/cli/test_doctor.py
+```
+
+`scripts/hw_profile.py --write` runs isolated GPU probes, derives `verified_rules` /
+`verified_sources` conservatively (any skipped or failing probe stays omitted so Lean's `hwGate`
+keeps that rule safely capped at `SUSPECT`), writes `airlean/hw/profiles/<slug>.json` with no
+machine-local paths, and runs `scripts/sync_hw_profiles.py` to regenerate
+`lean/AIRLean/Verdict/HwProfiles.lean` and the table above. Partial profiles (e.g. from `--fast`
+or chips without Metal 4.1) are supported first-class: `hwGate` unlocks only the rules verified on
+that build and keeps the rest at `SUSPECT`.
+
+If you prefer not to open a PR, run `airlean doctor --probes` and `airlean selftest --share` and
+open a **Hardware validation report** issue on GitHub.
 
 On a build that is not tested, `airlean doctor` warns and `airlean check` prints one line:
 

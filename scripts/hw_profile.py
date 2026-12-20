@@ -1,0 +1,350 @@
+#!/usr/bin/env python3
+"""Measure an Apple Silicon Mac and generate a hardware validation profile JSON.
+
+Designed for contributors adding a new Apple Silicon chip (M1–M5+) or macOS build in a PR:
+
+    .venv/bin/python scripts/hw_profile.py --detect              # inspect this Mac
+    .venv/bin/python scripts/hw_profile.py --write               # full probes + profile + sync
+    .venv/bin/python scripts/hw_profile.py --fast --write        # quick deterministic partial profile
+    .venv/bin/python scripts/hw_profile.py --from-results FILE   # derive profile from saved results.json
+
+Only rules whose hardware probes actually pass are added to `verified_rules`; any skipped or
+failed probe stays unverified so Lean's `hwGate` keeps those rules safely capped at SUSPECT.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import re
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from airlean.hw.registry import (  # noqa: E402
+    MEASURED_RULES,
+    PROFILES_DIR,
+    HardwareLimits,
+    HardwareProfile,
+    norm_build,
+    norm_chip,
+    norm_family,
+    norm_macos,
+    profile_for,
+    slug_for,
+    validate_profile,
+)
+
+# Minimum probe set needed to verify each MEASURED rule (or hardware-dependent source).
+# Every listed probe must be present in `results` with no `_error` for that rule to unlock.
+RULE_PROBES: dict[str, tuple[str, ...]] = {
+    "race-relaxed-flag": ("memory.message_passing",),
+    "grid-axis-wrap": ("limits",),
+    "launch-threads": ("limits", "hazards.limits"),
+    "launch-tg-memory": ("limits", "hazards.limits"),
+    "dispatch-race": ("hazards.ordering",),
+    "dispatch-race-war-waw": ("hazards.ordering_war", "hazards.ordering_waw"),
+    "gpu-interp-mismatch": (
+        "fp.denormals",
+        "fp.nan",
+        "fp.arithmetic",
+        "fp.math_ulp",
+        "fp.conversions",
+        "fp.fract_mix_sign",
+        "intrinsics",
+    ),
+    "format-signature": ("anomalies",),
+    "misaligned-merged-load": ("oob.no_validation",),
+}
+
+FAST_PROFILE_PROBES: tuple[str, ...] = (
+    "limits",
+    "hazards.limits",
+    "fp.denormals",
+    "fp.nan",
+    "fp.fract_mix_sign",
+    "intrinsics",
+    "anomalies",
+    "oob.no_validation",
+)
+
+FULL_PROFILE_PROBES: tuple[str, ...] = tuple(
+    dict.fromkeys(p for ps in RULE_PROBES.values() for p in ps)
+)
+
+_TC_VER_RE = re.compile(r"Apple metal version\s+([0-9]+(?:\.[0-9]+)*)")
+
+
+def _probe_ok(results: dict, key: str) -> bool:
+    val = results.get(key)
+    if not isinstance(val, dict):
+        return False
+    return "_error" not in val and "error" not in val
+
+
+def _extract_toolchain(raw: str) -> str:
+    m = _TC_VER_RE.search(raw or "")
+    if m:
+        return m.group(1)
+    s = (raw or "").strip()
+    return s.splitlines()[0] if s else "unknown"
+
+
+def _extract_family_from_results(results: dict) -> str:
+    dev = (results.get("limits") or {}).get("device") or {}
+    fams = dev.get("families") or []
+    apple_nums = [int(f) - 1000 for f in fams if isinstance(f, int) and 1001 <= f <= 1099]
+    if apple_nums:
+        return f"Apple{max(apple_nums)}"
+    return ""
+
+
+def _extract_limits(results: dict) -> HardwareLimits:
+    dev = (results.get("limits") or {}).get("device") or {}
+    simd = int(dev.get("pso_threadExecutionWidth") or 32)
+    max_t = int(dev.get("pso_maxTotalThreadsPerThreadgroup") or 1024)
+    tg_api = int(dev.get("maxThreadgroupMemoryLength") or 32768)
+
+    # Measure highest working dynamic threadgroup memory size from hazards.limits (default 65536).
+    hlim = results.get("hazards.limits") or {}
+    tg_works = 65536
+    working_sizes: list[int] = []
+    for k, v in hlim.items():
+        if isinstance(k, str) and k.startswith("tg_fill/dynamic_") and k.endswith("B/1tg"):
+            if isinstance(v, dict) and v.get("completed") and v.get("mismatches") == 0:
+                m = re.search(r"dynamic_(\d+)B", k)
+                if m:
+                    working_sizes.append(int(m.group(1)))
+    if working_sizes:
+        tg_works = max(working_sizes)
+
+    return HardwareLimits(
+        simd_width=simd,
+        max_threads_per_threadgroup=max_t,
+        tg_memory_api_limit=tg_api,
+        tg_memory_works=tg_works,
+        grid_axis_wrap=1 << 32,
+    )
+
+
+def derive_profile(
+    results: dict,
+    *,
+    chip: str = "",
+    family: str = "",
+    macos: str = "",
+    os_build: str = "",
+    metal_toolchain: str = "",
+    mathtab_sha256: str | None = None,
+    canaries_ok: bool = True,
+    notes: str = "",
+) -> HardwareProfile:
+    """Conservatively derive a `HardwareProfile` from probe `results`.
+
+    Only rules whose probes ran cleanly (and match AIRLean's checked invariants) are added to
+    `verified_rules`; anything unmeasured or failing stays omitted so Lean caps it at SUSPECT.
+    """
+    mach = results.get("_machine") or {}
+    chip_val = norm_chip(chip or mach.get("chip") or "")
+    fam_val = norm_family(family or _extract_family_from_results(results))
+    mac_val = norm_macos(macos or mach.get("macos") or "")
+    bld_val = norm_build(os_build or mach.get("macos_build") or "")
+    tc_val = _extract_toolchain(metal_toolchain or mach.get("metal_compiler") or "")
+
+    limits = _extract_limits(results)
+
+    verified_rules: list[str] = []
+    for rule in MEASURED_RULES:
+        req = RULE_PROBES.get(rule, ())
+        if not req or not all(_probe_ok(results, k) for k in req):
+            continue
+        if rule == "gpu-interp-mismatch" and not mathtab_sha256:
+            continue
+        if rule == "launch-threads":
+            # Verify silent-skip behaviour above maxTotalThreadsPerThreadgroup
+            hlim = results.get("hazards.limits") or {}
+            over = hlim.get("pso_default/tpt(1025,1,1)")
+            if not (isinstance(over, dict) and over.get("completed") and over.get("threads_ran") == 0):
+                continue
+        if rule == "launch-tg-memory":
+            hlim = results.get("hazards.limits") or {}
+            ok_64k = hlim.get("tg_fill/dynamic_65536B/1tg")
+            if not (isinstance(ok_64k, dict) and ok_64k.get("completed") and ok_64k.get("mismatches") == 0):
+                continue
+        if rule == "race-relaxed-flag":
+            mp = results.get("memory.message_passing") or {}
+            weak = mp.get("plain_data+relaxed_atomic_flag")
+            if not (isinstance(weak, dict) and weak.get("status") == "ok" and weak.get("weak_flag1_data0", 0) > 0):
+                continue
+        if rule == "dispatch-race" and not canaries_ok:
+            continue
+        verified_rules.append(rule)
+
+    verified_sources: list[str] = []
+    if "gpu-interp-mismatch" in verified_rules and mathtab_sha256 and canaries_ok:
+        verified_sources.append("diffexec")
+    if all(_probe_ok(results, k) for k in ("fp.denormals", "fp.nan", "fp.math_ulp")):
+        verified_sources.extend(["fuzz", "op-cpu-check"])
+
+    allows_measured_tags = (
+        set(verified_rules) == set(MEASURED_RULES)
+        and "diffexec" in verified_sources
+        and canaries_ok
+    )
+
+    pid = slug_for(chip_val, mac_val, bld_val)
+    prof = HardwareProfile(
+        id=pid,
+        chip=chip_val,
+        family=fam_val,
+        macos=mac_val,
+        os_build=bld_val,
+        metal_toolchain=tc_val,
+        limits=limits,
+        mathtab_sha256=mathtab_sha256,
+        verified_rules=tuple(verified_rules),
+        verified_sources=tuple(verified_sources),
+        allows_measured_tags=allows_measured_tags,
+        notes=notes,
+    )
+    errs = validate_profile(prof.to_dict())
+    if errs:
+        raise ValueError(f"derived profile failed validation: {'; '.join(errs)}")
+    return prof
+
+
+def detect_host() -> dict[str, str]:
+    from airlean.tools import doctor
+
+    fam, mac, bld, chip = doctor.current_build()
+    tc = doctor.toolchain()
+    return {
+        "chip": chip,
+        "family": fam,
+        "macos": mac,
+        "os_build": bld,
+        "metal_toolchain": _extract_toolchain(tc.detail if tc.status == doctor.OK else ""),
+        "slug": slug_for(chip, mac, bld) if (chip and mac and bld) else "",
+    }
+
+
+def _run_live_probes(fast: bool) -> tuple[dict, str | None, bool]:
+    from airlean.gpu import mathtab
+    from airlean.tools import doctor
+    from eval.research.harness import run_isolated
+    from eval.research.run_probes import PROBES
+
+    probe_checks = doctor.probes()
+    canaries_ok = all(c.status == doctor.OK for c in probe_checks)
+    for c in probe_checks:
+        for ln in c.lines():
+            print(ln, flush=True)
+
+    wanted = set(FAST_PROFILE_PROBES if fast else FULL_PROFILE_PROBES)
+    results: dict = {}
+    for key, mod, fn, kw, val, timeout in PROBES:
+        if key not in wanted:
+            continue
+        print(f"hw_profile: running probe {key} ...", flush=True)
+        try:
+            results[key] = run_isolated(mod, fn, kw, validation=val, timeout=timeout)
+        except Exception as exc:  # noqa: BLE001 - isolate probe failures to keep partial profile safe
+            print(f"hw_profile: probe {key} failed: {exc}", file=sys.stderr)
+            results[key] = {"_error": str(exc)}
+
+    mathtab_sha: str | None = None
+    try:
+        print("hw_profile: measuring GPU math tables ...", flush=True)
+        mathtab_sha = hashlib.sha256(mathtab.measure()).hexdigest()
+        print(f"hw_profile: mathtab sha256 = {mathtab_sha}", flush=True)
+    except Exception as exc:  # noqa: BLE001
+        print(f"hw_profile: math tables skipped/unfit ({exc}); keeping mathtab_sha256=null", file=sys.stderr)
+
+    return results, mathtab_sha, canaries_ok
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--detect", action="store_true", help="Print detected host chip/OS/profile status and exit.")
+    ap.add_argument("--fast", action="store_true", help="Run fast deterministic probes only (partial profile).")
+    ap.add_argument("--from-results", type=Path, help="Derive profile offline from a saved results.json file.")
+    ap.add_argument("--chip", default="", help="Override chip name (with --from-results).")
+    ap.add_argument("--family", default="", help="Override GPU family, e.g. Apple8 (with --from-results).")
+    ap.add_argument("--macos", default="", help="Override macOS major.minor (with --from-results).")
+    ap.add_argument("--os-build", default="", help="Override macOS build string (with --from-results).")
+    ap.add_argument("--metal-toolchain", default="", help="Override Metal toolchain version.")
+    ap.add_argument("--mathtab-sha256", default=None, help="Verified mathtab SHA-256 (with --from-results).")
+    ap.add_argument("--notes", default="", help="Short provenance note (no machine-local paths).")
+    ap.add_argument("--write", action="store_true", help="Write airlean/hw/profiles/<id>.json and sync Lean/docs.")
+    ap.add_argument("--out-dir", type=Path, default=PROFILES_DIR, help="Output directory for --write.")
+    args = ap.parse_args(argv)
+
+    if args.detect:
+        info = detect_host()
+        existing = profile_for(info["family"], info["macos"], info["os_build"], info["chip"])
+        info["profile_status"] = (
+            "untested"
+            if existing is None
+            else ("full" if existing.is_full else f"partial ({len(existing.verified_rules)}/{len(MEASURED_RULES)})")
+        )
+        print(json.dumps(info, indent=2))
+        return 0
+
+    if args.from_results:
+        results = json.loads(args.from_results.read_text(encoding="utf-8"))
+        prof = derive_profile(
+            results,
+            chip=args.chip,
+            family=args.family,
+            macos=args.macos,
+            os_build=args.os_build,
+            metal_toolchain=args.metal_toolchain,
+            mathtab_sha256=args.mathtab_sha256,
+            notes=args.notes,
+        )
+    else:
+        host = detect_host()
+        results, mt_sha, canaries_ok = _run_live_probes(fast=args.fast)
+        prof = derive_profile(
+            results,
+            chip=args.chip or host["chip"],
+            family=args.family or host["family"],
+            macos=args.macos or host["macos"],
+            os_build=args.os_build or host["os_build"],
+            metal_toolchain=args.metal_toolchain or host["metal_toolchain"],
+            mathtab_sha256=args.mathtab_sha256 or mt_sha,
+            canaries_ok=canaries_ok,
+            notes=args.notes or f"Measured via scripts/hw_profile.py{' --fast' if args.fast else ''}.",
+        )
+
+    rendered = json.dumps(prof.to_dict(), indent=2) + "\n"
+    if not args.write:
+        print(rendered, end="")
+        return 0
+
+    args.out_dir.mkdir(parents=True, exist_ok=True)
+    out_path = args.out_dir / f"{prof.id}.json"
+    out_path.write_text(rendered, encoding="utf-8")
+    print(f"hw_profile: wrote {out_path}")
+
+    if args.out_dir.resolve() == PROFILES_DIR.resolve():
+        from scripts import sync_hw_profiles
+
+        rc = sync_hw_profiles.sync(check=False)
+        if rc != 0:
+            return rc
+        print(
+            "hw_profile: next steps:\n"
+            "  1. cd lean && lake build airlean-bin && lake env lean AxiomAudit.lean\n"
+            "  2. .venv/bin/python -m pytest -m 'not gpu and not corpus and not slow' "
+            "tests/cli/test_hw_profiles.py tests/cli/test_doctor.py\n"
+            "  3. Open a pull request with the new profile JSON, synced HwProfiles.lean, and docs/compat.md"
+        )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

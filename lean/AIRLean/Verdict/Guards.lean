@@ -1,5 +1,6 @@
 import AIRLean.Verdict.Py
 import AIRLean.Verdict.RuleIds
+import AIRLean.Verdict.HwProfiles
 import AIRLean.Api.ApiRules
 
 /-!
@@ -522,44 +523,10 @@ def gate (f : Finding) (preview : Bool) : Bool × String :=
 
 /-! ## Untested-hardware cap (`findings.cap_untested`) -/
 
-/-- Builds `(GPU family, macOS major.minor, OS build, chip)` on which MEASURED rules were validated
-(`airlean.tools.doctor.TESTED`). -/
-def testedBuilds : List (String × String × String × String) :=
-  [("Apple9", "27.2", "26B123", "Apple M4 Pro")]
-
-def normFamily (s : String) : String :=
-  match s.toList with
-  | [] => ""
-  | c :: cs => String.ofList (c.toUpper :: cs.map Char.toLower)
-
-def normMacos (s : String) : String :=
-  match s.splitOn "." with
-  | a :: b :: _ => s!"{a}.{b}"
-  | _ => s
-
-def normBuild (s : String) : String :=
-  s.trimAscii.toString.toUpper
-
-def normChip (s : String) : String :=
-  s.trimAscii.toString
-
-def buildTested (family macos osBuild chip : String) : Bool :=
-  let fam := normFamily family
-  let mac := normMacos macos
-  let bld := normBuild osBuild
-  let ch := normChip chip
-  testedBuilds.any fun (tf, tm, tb, tc) =>
-    tf == fam && tm == mac && tb == bld && tc == ch
-
 def usesMeasuredRule (f : Finding) : Bool :=
   match f.d "rule" with
   | .str r => measuredRules.contains r
   | _ => false
-
-/-- Producers whose verdicts depend on M4-measured floating-point, rounding, flush, math-table, or
-ULP bounds (`diffexec`, `fuzz`, `op-cpu-check`), or findings explicitly tagged with hardware
-measurements (`details.measured` or `details.math_tables`). -/
-def measuredSources : List String := ["diffexec", "fuzz", "op-cpu-check"]
 
 def usesMeasuredSource (f : Finding) : Bool :=
   (match f.d "source" with
@@ -572,12 +539,33 @@ def usesMeasuredSource (f : Finding) : Bool :=
 def usesMeasuredEvidence (f : Finding) : Bool :=
   usesMeasuredRule f || usesMeasuredSource f
 
-/-- On a build outside `testedBuilds`, CONFIRMED/DEFINITE findings resting on a MEASURED rule or
-hardware-measured source/assumption are capped at SUSPECT. Returns `(capped, tier)`. -/
+/-- Whether hardware profile `p` has verified every MEASURED rule, hardware-dependent source,
+and measurement tag that finding `f` relies on. Specification-only findings are always supported. -/
+def HardwareProfile.supports (p : HardwareProfile) (f : Finding) : Bool :=
+  let ruleOk := match f.d "rule" with
+    | .str r => !measuredRules.contains r || p.verifiedRules.contains r
+    | _ => true
+  let srcOk := match f.d "source" with
+    | .str s => !measuredSources.contains s || p.verifiedSources.contains s
+    | _ => true
+  let tagOk := !(truthy (f.d "measured") || truthy (f.d "math_tables")) || p.allowsMeasuredTags
+  ruleOk && srcOk && tagOk
+
+/-- Hardware build gate over an explicit optional profile (total over all profiles and findings). -/
+def hwGateWith (f : Finding) (prof : Option HardwareProfile) : Bool × String :=
+  match prof with
+  | some p =>
+    if p.supports f then (false, f.tier)
+    else if f.tier == CONFIRMED || f.tier == DEFINITE then (true, SUSPECT)
+    else (false, f.tier)
+  | none =>
+    if usesMeasuredEvidence f && (f.tier == CONFIRMED || f.tier == DEFINITE) then (true, SUSPECT)
+    else (false, f.tier)
+
+/-- On a build outside `testedProfiles`, or on a partial profile that has not verified the
+measured evidence `f` rests on, CONFIRMED/DEFINITE findings are capped at SUSPECT. -/
 def hwGate (f : Finding) (family macos osBuild chip : String) : Bool × String :=
-  if buildTested family macos osBuild chip then (false, f.tier)
-  else if usesMeasuredEvidence f && (f.tier == CONFIRMED || f.tier == DEFINITE) then (true, SUSPECT)
-  else (false, f.tier)
+  hwGateWith f (profileFor family macos osBuild chip)
 
 /-! ## Known-bug labels (`findings.label_known`)
 
@@ -1070,32 +1058,73 @@ theorem hazard_pass (f : Finding) (hs : source f = .str "hazard") (ha : appleCod
     · simp [hazardRule, h1, h2] at h
   · simp [hazardRule, h1] at h
 
+/-- Any specification-only finding (`usesMeasuredEvidence = false`) is supported by every profile. -/
+theorem HardwareProfile.supports_unmeasured (p : HardwareProfile) (f : Finding)
+    (hm : usesMeasuredEvidence f = false) : p.supports f = true := by
+  simp only [usesMeasuredEvidence, usesMeasuredRule, usesMeasuredSource,
+    Bool.or_eq_false_iff] at hm
+  rcases hm with ⟨hrule, ⟨hsrc, hmtag⟩, hmtab⟩
+  unfold HardwareProfile.supports
+  have hr : (match f.d "rule" with
+      | .str r => !measuredRules.contains r || p.verifiedRules.contains r
+      | _ => true) = true := by
+    cases h : f.d "rule" <;> simp only [h] at hrule ⊢
+    rw [hrule]; rfl
+  have hs : (match f.d "source" with
+      | .str s => !measuredSources.contains s || p.verifiedSources.contains s
+      | _ => true) = true := by
+    cases h : f.d "source" <;> simp only [h] at hsrc ⊢
+    rw [hsrc]; rfl
+  simp only [hr, hs, hmtag, hmtab, Bool.or_self, Bool.not_false, Bool.true_or, Bool.and_self]
+
 /-- The hardware build gate never makes a verdict stronger. -/
 theorem hwGate_rank (f : Finding) (fam mac bld chip : String) :
     rank f.tier ≤ rank (hwGate f fam mac bld chip).2 := by
-  unfold hwGate
-  split
-  · exact Nat.le_refl _
-  · split
+  unfold hwGate hwGateWith
+  cases profileFor fam mac bld chip with
+  | none =>
+    dsimp only
+    split
     · rename_i h
       simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at h
       rcases h.2 with ht | ht <;> simp [ht, rank, CONFIRMED, DEFINITE, SUSPECT]
     · exact Nat.le_refl _
+  | some p =>
+    dsimp only
+    split
+    · exact Nat.le_refl _
+    · split
+      · rename_i h
+        simp only [Bool.or_eq_true, beq_iff_eq] at h
+        rcases h with ht | ht <;> simp [ht, rank, CONFIRMED, DEFINITE, SUSPECT]
+      · exact Nat.le_refl _
 
-/-- On a tested build the hardware build gate leaves every finding unchanged. -/
-theorem hwGate_tested (f : Finding) (fam mac bld chip : String)
-    (h : buildTested fam mac bld chip = true) :
+/-- On a tested build whose profile supports `f`, the hardware build gate leaves `f` unchanged. -/
+theorem hwGate_tested (f : Finding) (fam mac bld chip : String) (p : HardwareProfile)
+    (hp : profileFor fam mac bld chip = some p) (hs : p.supports f = true) :
     hwGate f fam mac bld chip = (false, f.tier) := by
-  simp [hwGate, h]
+  simp [hwGate, hwGateWith, hp, hs]
+
+/-- On a partial profile that does not support `f`, CONFIRMED/DEFINITE findings are capped at SUSPECT. -/
+theorem hwGate_partial_caps_unverified (f : Finding) (fam mac bld chip : String) (p : HardwareProfile)
+    (hp : profileFor fam mac bld chip = some p) (hs : p.supports f = false)
+    (ht : f.tier = CONFIRMED ∨ f.tier = DEFINITE) :
+    hwGate f fam mac bld chip = (true, SUSPECT) := by
+  have htier : (f.tier == CONFIRMED || f.tier == DEFINITE) = true := by
+    rcases ht with h | h <;> simp [h]
+  simp [hwGate, hwGateWith, hp, hs, htier]
 
 /-- On an untested build every CONFIRMED/DEFINITE finding resting on a MEASURED rule becomes SUSPECT. -/
 theorem hwGate_untested_measured (f : Finding) (fam mac bld chip : String)
     (hu : buildTested fam mac bld chip = false) (hm : usesMeasuredRule f = true)
     (ht : f.tier = CONFIRMED ∨ f.tier = DEFINITE) :
     hwGate f fam mac bld chip = (true, SUSPECT) := by
+  have hnone : profileFor fam mac bld chip = none := by
+    unfold buildTested at hu
+    cases h : profileFor fam mac bld chip <;> simp [h] at hu ⊢
   have htier : (f.tier == CONFIRMED || f.tier == DEFINITE) = true := by
     rcases ht with h | h <;> simp [h]
-  simp [hwGate, usesMeasuredEvidence, hu, hm, htier]
+  simp [hwGate, hwGateWith, usesMeasuredEvidence, hnone, hm, htier]
 
 /-- On an untested build every CONFIRMED/DEFINITE finding resting on measured hardware evidence
 (rule, source, or measurement tag) becomes SUSPECT. -/
@@ -1103,17 +1132,20 @@ theorem hwGate_untested_measured_evidence (f : Finding) (fam mac bld chip : Stri
     (hu : buildTested fam mac bld chip = false) (hm : usesMeasuredEvidence f = true)
     (ht : f.tier = CONFIRMED ∨ f.tier = DEFINITE) :
     hwGate f fam mac bld chip = (true, SUSPECT) := by
+  have hnone : profileFor fam mac bld chip = none := by
+    unfold buildTested at hu
+    cases h : profileFor fam mac bld chip <;> simp [h] at hu ⊢
   have htier : (f.tier == CONFIRMED || f.tier == DEFINITE) = true := by
     rcases ht with h | h <;> simp [h]
-  simp [hwGate, hu, hm, htier]
+  simp [hwGate, hwGateWith, hnone, hm, htier]
 
 /-- Findings that do not rest on measured hardware evidence are untouched by the hardware build gate. -/
 theorem hwGate_unmeasured (f : Finding) (fam mac bld chip : String)
     (hm : usesMeasuredEvidence f = false) :
     hwGate f fam mac bld chip = (false, f.tier) := by
-  unfold hwGate
-  split
-  · rfl
-  · simp [hm]
+  unfold hwGate hwGateWith
+  cases profileFor fam mac bld chip with
+  | none => simp [hm]
+  | some p => simp [HardwareProfile.supports_unmeasured p f hm]
 
 end AIRLean.Verdict

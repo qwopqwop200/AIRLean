@@ -62,6 +62,7 @@ exclude = ["airlean.dev*", "airlean.fuzz*", "airlean.hunt*", "airlean.targets*"]
 # Lean executables and their sources (_lean/, only in the macOS arm64 wheel: scripts/build_wheel.py)
 "airlean" = ["py.typed", "examples/*.py", "_lean/**/*"]
 "airlean.gpu" = ["canary.metal"]
+"airlean.hw" = ["profiles/*.json"]
 "airlean.record" = ["interpose.m", "build.sh", "pyhook/*.py"]
 
 [tool.pytest.ini_options]

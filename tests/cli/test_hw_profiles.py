@@ -1,0 +1,184 @@
+"""Tests for declarative hardware validation profiles (`airlean/hw/profiles/*.json`),
+`scripts/sync_hw_profiles.py`, `scripts/hw_profile.py`, and Lean `HwProfiles`/`hwGate` parity."""
+from __future__ import annotations
+
+import importlib.util
+import json
+import subprocess
+from pathlib import Path
+
+import jsonschema
+import pytest
+
+from airlean.gpu import mathtab
+from airlean.hw import registry
+from airlean.lean import verdict
+from airlean.paths import REPO
+from airlean.tools import doctor
+
+SCHEMA_PATH = REPO / "docs" / "schema" / "hw-profile-v1.json"
+
+
+def _load_script(name: str):
+    spec = importlib.util.spec_from_file_location(name, REPO / "scripts" / f"{name}.py")
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_committed_profiles_match_schema_and_validator():
+    schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
+    validator = jsonschema.Draft202012Validator(schema)
+    files = sorted(registry.PROFILES_DIR.glob("*.json"))
+    assert files, "at least one hardware profile must be committed"
+    for path in files:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        schema_errs = [e.message for e in validator.iter_errors(data)]
+        assert not schema_errs, f"{path.name}: {schema_errs}"
+        assert registry.validate_profile(data, filename=path.name) == []
+
+
+def test_sync_hw_profiles_is_up_to_date():
+    sync_mod = _load_script("sync_hw_profiles")
+    assert sync_mod.sync(check=True) == 0
+
+
+def test_registry_matches_doctor_mathtab_and_lean_tables():
+    profiles = registry.load_profiles()
+    assert doctor.TESTED == {p.build_key for p in profiles}
+    assert mathtab.KNOWN == {p.chip: p.mathtab_sha256 for p in profiles if p.mathtab_sha256}
+
+    tables = verdict.decide("tables", {"op": "tables"})
+    assert set(tables["measured_rules"]) == set(registry.MEASURED_RULES)
+    assert set(tables["measured_sources"]) == set(registry.MEASURED_SOURCES)
+    assert {tuple(b) for b in tables["tested_builds"]} == doctor.TESTED
+
+    lean_profs = {p["id"]: p for p in tables["tested_profiles"]}
+    assert set(lean_profs) == {p.id for p in profiles}
+    for p in profiles:
+        lp = lean_profs[p.id]
+        assert (lp["family"], lp["macos"], lp["os_build"], lp["chip"]) == p.build_key
+        assert lp["verified_rules"] == list(p.verified_rules)
+        assert lp["verified_sources"] == list(p.verified_sources)
+        assert lp["allows_measured_tags"] is p.allows_measured_tags
+        assert lp["limits"]["max_threads_per_threadgroup"] == p.limits.max_threads_per_threadgroup
+        assert lp["limits"]["tg_memory_works"] == p.limits.tg_memory_works
+        assert lp["limits"]["grid_axis_wrap"] == p.limits.grid_axis_wrap
+
+
+def test_multi_chip_and_partial_profile_sync_roundtrip(tmp_path: Path):
+    """Adding a second Apple Silicon chip (even a partial profile with no math tables) works
+    with zero manual edits to Lean or docs."""
+    sync_mod = _load_script("sync_hw_profiles")
+    pdir = tmp_path / "profiles"
+    pdir.mkdir()
+    for src in registry.PROFILES_DIR.glob("*.json"):
+        (pdir / src.name).write_text(src.read_text(encoding="utf-8"), encoding="utf-8")
+
+    m2 = {
+        "schema_version": 1,
+        "id": "apple-m2-max-macos-26.2-25c56",
+        "chip": "Apple M2 Max",
+        "family": "Apple8",
+        "macos": "26.2",
+        "os_build": "25C56",
+        "metal_toolchain": "32023.850",
+        "limits": {
+            "simd_width": 32,
+            "max_threads_per_threadgroup": 1024,
+            "tg_memory_api_limit": 32768,
+            "tg_memory_works": 65536,
+            "grid_axis_wrap": 4294967296,
+        },
+        "mathtab_sha256": None,
+        "verified_rules": ["grid-axis-wrap", "launch-threads", "launch-tg-memory"],
+        "verified_sources": [],
+        "allows_measured_tags": False,
+        "notes": "Partial fast profile on M2 Max.",
+    }
+    (pdir / f"{m2['id']}.json").write_text(json.dumps(m2, indent=2) + "\n", encoding="utf-8")
+
+    profiles = registry.load_profiles(pdir)
+    assert len(profiles) >= 2
+    got = registry.profile_for("apple8", "26.2.1", "25c56", "Apple M2 Max", profiles_dir=pdir)
+    assert got is not None and not got.is_full and got.mathtab_sha256 is None
+
+    lean_out = tmp_path / "HwProfiles.lean"
+    compat_out = tmp_path / "compat.md"
+    compat_out.write_text((REPO / "docs" / "compat.md").read_text(encoding="utf-8"), encoding="utf-8")
+    assert sync_mod.sync(profiles_dir=pdir, lean_out=lean_out, compat_doc=compat_out, check=False) == 0
+    assert sync_mod.sync(profiles_dir=pdir, lean_out=lean_out, compat_doc=compat_out, check=True) == 0
+
+    lean_src = lean_out.read_text(encoding="utf-8")
+    assert '"Apple M2 Max"' in lean_src and "allowsMeasuredTags := false" in lean_src
+    doc_src = compat_out.read_text(encoding="utf-8")
+    assert "Apple M2 Max" in doc_src and "partial (3/9 rules)" in doc_src
+
+
+def test_hw_profile_derive_from_results_full_and_partial():
+    hp = _load_script("hw_profile")
+    baseline = json.loads((REPO / "eval" / "research" / "results.json").read_text(encoding="utf-8"))
+    full = hp.derive_profile(
+        baseline,
+        mathtab_sha256="cf56e8762301c7f3c630c91642a60b276870920e49381f64aad1a7f70acb8032",
+    )
+    assert full.is_full
+    assert set(full.verified_rules) == set(registry.MEASURED_RULES)
+    assert set(full.verified_sources) == set(registry.MEASURED_SOURCES)
+    assert full.allows_measured_tags is True
+
+    # Missing mathtab + failed ordering probe conservatively drops dependent rules (no false positives)
+    partial_res = dict(baseline)
+    partial_res["hazards.ordering"] = {"_error": "timeout"}
+    partial_res.pop("memory.message_passing", None)
+    partial = hp.derive_profile(
+        partial_res,
+        chip="Apple M3 Pro",
+        family="Apple9",
+        macos="26.2",
+        os_build="25C56",
+        mathtab_sha256=None,
+    )
+    assert not partial.is_full
+    assert "gpu-interp-mismatch" not in partial.verified_rules
+    assert "dispatch-race" not in partial.verified_rules
+    assert "race-relaxed-flag" not in partial.verified_rules
+    assert "diffexec" not in partial.verified_sources
+    assert partial.allows_measured_tags is False
+    assert "launch-threads" in partial.verified_rules
+    assert "launch-tg-memory" in partial.verified_rules
+    assert partial.id == "apple-m3-pro-macos-26.2-25c56"
+
+
+@pytest.mark.lean
+def test_lean_partial_profile_caps_unverified_rules_and_passes_verified():
+    """Verify Lean's `hwGateWith` directly on a partial profile: verified rule passes,
+    unverified measured rule/source/tag caps to SUSPECT, spec-only rule stays DEFINITE."""
+    code = """
+import AIRLean.Verdict.Guards
+open AIRLean.Verdict Lean
+def mkF (tier : String) (det : List (String × Json)) : Finding :=
+  { kind := "launch-limit", tier, kernel := "k", message := "m", origin := "",
+    address := .null, thread := .null, otherThread := .null, details := Json.mkObj det }
+def partialProf : HardwareProfile :=
+  { id := "test-m2", family := "Apple8", macos := "26.2", osBuild := "25C56", chip := "Apple M2",
+    verifiedRules := ["launch-threads"], verifiedSources := [], allowsMeasuredTags := false }
+#eval
+  let okVerified := hwGateWith (mkF DEFINITE [("rule", .str "launch-threads")]) (some partialProf) == (false, DEFINITE)
+  let capUnverifiedRule := hwGateWith (mkF DEFINITE [("rule", .str "dispatch-race")]) (some partialProf) == (true, SUSPECT)
+  let capUnverifiedSrc := hwGateWith (mkF CONFIRMED [("source", .str "diffexec")]) (some partialProf) == (true, SUSPECT)
+  let capTag := hwGateWith (mkF DEFINITE [("measured", .bool true)]) (some partialProf) == (true, SUSPECT)
+  let okSpecOnly := hwGateWith (mkF DEFINITE [("rule", .str "out-of-bounds")]) (some partialProf) == (false, DEFINITE)
+  if okVerified && capUnverifiedRule && capUnverifiedSrc && capTag && okSpecOnly then "OK" else "FAIL"
+"""
+    r = subprocess.run(
+        ["lake", "env", "lean", "--stdin"],
+        cwd=REPO / "lean",
+        input=code,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert r.returncode == 0, r.stderr
+    assert '"OK"' in r.stdout, r.stdout
