@@ -2,7 +2,7 @@
 
 Translates a base `airsmith` kernel (`ext=False, more=False`) into the body format accepted by
 `mx.fast.metal_kernel`, runs the same kernel and inputs through both `torch.mps.compile_shader`
-and `mx.fast.metal_kernel`, and compares outputs.
+and `mx.fast.metal_kernel`, and compares outputs. (Dev-only module, excluded from shipped wheels.)
 """
 from __future__ import annotations
 

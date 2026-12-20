@@ -7,9 +7,10 @@ import Std.Data.HashSet
 
 `dataDepBuffers m kernel` computes the sorted list of `[[buffer(k)]]` slots whose loaded data
 can flow into a memory address (`gep` index, `inttoptr`, indirect pointer) or control flow
-(`condbr`, `switch`) of `kernel`. Used by stage B (`airlean/analyze.py`) and the recorder's
-keep-list (`MTLREC_KEEP_KERNELS` -> `g_keepsigs`) so data-dependent kernels (gather, scatter,
-embedding, ...) are not collapsed into one "represented" launch when their index data differs.
+(`condbr`, `switch`) of `kernel`. Used by stage B (`airlean/analyze.py`), controllability
+(`airlean/checks/controllability.py`), and recorder deduplication (`MTLREC_KEEP_KERNELS` /
+`g_keepsigs`) so data-dependent kernels (gather, scatter, embedding, ...) are not collapsed into
+one "represented" launch when their index data differs.
 -/
 
 namespace AIRLean.IR.DataDep

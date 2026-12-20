@@ -21,7 +21,9 @@ def main (args : List String) : IO UInt32 := do
     repeat
       let line ← stdin.getLine
       if line.isEmpty then break
-      let dir : System.FilePath := line.trimAscii.toString
+      let raw := line.trimAscii.toString
+      if raw.isEmpty then continue
+      let dir : System.FilePath := raw
       let r ← (do
         let (c, file, _) ← MonitorCheck.loadCase dir
         IO.FS.createDirAll (dir / "case")
@@ -45,11 +47,14 @@ def main (args : List String) : IO UInt32 := do
     repeat
       let line ← stdin.getLine
       if line.isEmpty then break
-      match line.trimAscii.toString.splitOn " " with
+      let raw := line.trimAscii.toString
+      if raw.isEmpty then continue
+      match raw.splitOn " " with
       | [n, x] => match AIRLean.Sem.MathTab.fn? t true n, x.toNat? with
         | some (_, g), some b => out.putStrLn (toString (g b.toUInt64))
         | _, _ => out.putStrLn "none"
       | _ => out.putStrLn "error"
+      out.flush
     return 0
   let rcp? ← match args with
     | ["--rcp", f] => some <$> table f
@@ -58,12 +63,15 @@ def main (args : List String) : IO UInt32 := do
       repeat
         let line ← stdin.getLine
         if line.isEmpty then break
-        match line.trimAscii.toString.splitOn " " |>.map String.toNat? with
+        let raw := line.trimAscii.toString
+        if raw.isEmpty then continue
+        match raw.splitOn " " |>.map String.toNat? with
         | [some x, some y] => out.putStrLn (toString (AIRLean.Sem.FastDiv.fdiv t x.toUInt64 y.toUInt64))
         | _ => out.putStrLn "error"
+        out.flush
       return 0
     | [] => pure none
-    | _ => throw (IO.userError "usage: monitorcheck [--math FILE] [--rcp FILE] < CASES | monitorcheck --fdiv FILE | monitorcheck --math FILE --eval")
+    | _ => throw (IO.userError "usage: monitorcheck [--math FILE] [--rcp FILE] < CASES | monitorcheck --case | monitorcheck --fdiv FILE | monitorcheck --math FILE --eval")
   repeat
     let line ← stdin.getLine
     if line.isEmpty then break

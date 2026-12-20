@@ -12,7 +12,7 @@ from registers only (`pureOp`; a call of a declared function with no pointer ope
 taking both edges. The thread then goes on at `j` with each register the paths write joined
 (`join`): kept where every path gives it the same value, poison (or undef) where they differ.
 
-Why this is sound (docs/lean.md, "A branch on poison"): on the GPU the condition is some bit,
+Why this is sound (docs/lean.md, "Witness replay"): on the GPU the condition is some bit,
 so the thread takes one of the paths `merge` ran (a known condition is the GPU's, as everywhere
 in the replay). No path accesses memory, waits at a barrier, joins a collective or faults
 (`step_pure`: such a step changes neither the memory nor makes an event, and a path that faults

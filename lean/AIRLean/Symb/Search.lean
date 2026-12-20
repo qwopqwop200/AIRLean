@@ -5,10 +5,10 @@ import AIRLean.Rec.Codec
 import AIRLean.Verdict.Seal
 
 /-!
-# Stage C's all-threads check (`airlean/symb/check.py` `check_all_threads`, `lean.py`)
+# Stage C's all-threads check (`airlean/symb/check.py` `check_all_threads`, `airlean/symb/lean.py`)
 
 `checkAllThreads` explores the kernel for one symbolic thread of the launch (`Search.run`), then
-confirms each candidate as `check._confirm` does: a model of its formula gives a witness
+confirms each candidate as the reference `tests/symb_ref/check.py` `_confirm` does: a model of its formula gives a witness
 threadgroup (at most `attempts` per candidate, excluding the threadgroups already tried); the
 case's finder runs on that one threadgroup and must report a DEFINITE finding of the same kind
 and line; and Lean must prove that the fault happens for every value of the unknown data: from
@@ -24,7 +24,7 @@ namespace AIRLean.Symb.Search
 open AIRLean.IR AIRLean.Sem AIRLean.Sem.Eval
 open Lean (Json)
 
-/-- A tool bug (a mismatch between the search and Lean, `lean._mismatch`): status `error`. -/
+/-- A tool bug (a mismatch between the search and Lean, `airlean/symb/lean.py` `_mismatch`): status `error`. -/
 def mismatch {α : Type} (why : String) : IO α :=
   throw (IO.userError s!"tool bug, please report: {why}")
 
@@ -308,7 +308,7 @@ def checkAir (inp : Input) (kind : String) (line : Nat) (tg lid : Array Nat) (hy
     return some (false, s!"the fault does not happen for every value of the unknown data (Lean, from the AIR: {text})")
   | .unknown .. => return none
 
-/-- `check._lean_check`: (may the finding be DEFINITE, symbcheck's answer, path); `inp`: the
+/-- Mirrors `tests/symb_ref/check.py` `_lean_check`: (may the finding be DEFINITE, symbcheck's answer, path); `inp`: the
 launch of the witness (in size mode the concrete one, `concretize`). -/
 def leanCheck (inp : Input) (cand : Cand) (tg lid : Array Nat) (symVals : Array (String × Nat))
     (loopVals : Array (Nat × Nat) := #[]) :

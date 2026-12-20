@@ -13,8 +13,6 @@ under `V`, `Sem.Group.collAll c actC` succeeds with `outsC` where every active l
 namespace AIRLean.Prove
 open AIRLean.Symb AIRLean.IR AIRLean.Sem AIRLean.Sem.Group
 
-set_option linter.unusedSimpArgs false
-
 /-! ## `SM` run lemmas & `Range.forIn` helpers -/
 
 section SMRun
@@ -1299,15 +1297,6 @@ private theorem forIn_list_except {α β : Type} (l : List α) (f : α → β �
     cases f x b with
     | error e => rfl
     | ok b' => exact ih b'
-
-private theorem forIn_list_id {α β : Type} (l : List α) (f : α → β → β) (b : β) :
-    (forIn (m := Id) l b fun x acc => (pure (.yield (f x acc)) : Id (ForInStep β))).run =
-      l.foldl (fun acc x => f x acc) b := by
-  induction l generalizing b with
-  | nil => rfl
-  | cons x l ih =>
-    simp only [List.forIn_cons, List.foldl_cons, pure, bind, Id.run]
-    exact ih (f x b)
 
 /-- Lane-wise relation between optional symbolic and concrete values. -/
 def OptSVOK (V : Nat → PBV) : Option SV → Option Val → Prop
@@ -2595,16 +2584,6 @@ private def collSubgroupC (c : Coll) (act : Array (Option (Array Val))) (g W : N
 private theorem bind_ite_eq {α β : Type} (p : Prop) [Decidable p] (t e : R α) (f : α → R β) :
     ((if p then t else e) >>= f) = if p then (t >>= f) else (e >>= f) := by
   split <;> rfl
-
-private theorem bind_match_opt_eq {α β γ : Type} (o : Option α) (n : R β) (s : α → R β) (f : β → R γ) :
-    ((match o with | none => n | some a => s a) >>= f) =
-      match o with | none => (n >>= f) | some a => (s a >>= f) := by
-  cases o <;> rfl
-
-private theorem bind_match_opt_pair_eq {α β γ δ : Type} (o : Option (α × β)) (n : R γ) (s : α → β → R γ) (f : γ → R δ) :
-    ((match o with | none => n | some (a, b) => s a b) >>= f) =
-      match o with | none => (n >>= f) | some (a, b) => (s a b >>= f) := by
-  cases o with | none => rfl | some p => cases p; rfl
 
 private theorem match_src_yield_eq {g W l : Nat} {o : Array Out} {own : Val} {cf : Bool}
     (onF : Nat → Bool) (argAt : Nat → Nat → R Val) (argOwn : R Val) (src : Option (Int × Bool)) :

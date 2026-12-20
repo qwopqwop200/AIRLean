@@ -11,7 +11,7 @@ import Cmd.ShadowCheck
 import Cmd.SymbEnum
 import Cmd.Drtest
 
-/-! Multicall Lean executable `airlean-test`: dispatches `accesscheck` .. `symbenum` by first argument. -/
+/-! Multicall Lean executable `airlean-test`: dispatches 12 test/reference subcommands (`accesscheck` .. `drtest`) by first argument. -/
 
 private def expectedCmds : String :=
   "accesscheck, evaltest, memcheck, recread, intcheck, boundsgen, airparse, grouptest, floatcheck, shadowcheck, symbenum, drtest"

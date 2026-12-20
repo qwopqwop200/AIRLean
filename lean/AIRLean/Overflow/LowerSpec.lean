@@ -13,7 +13,7 @@ the registers it allocated).
 
 * `dataVal_spec`, `value_undef`: an opaque value (loaded data, a call result, `undef`, `poison`)
   is a havoc that can take the IR's value; for a value wider than 40 bits the realism range
-  `±2^40` (`srcRange`, as `overflow.py`'s leaves) is a hypothesis (`DataFits`).
+  `±2^40` (`srcRange`, matching the former Python analysis's leaves) is a hypothesis (`DataFits`).
 * `value_int`: an integer constant represents its two's complement value.
 * `castRV_spec`: `zext`, `sext`, `trunc` and a same-width `bitcast` represent `Sem.IntSpec`'s
   `resize`/`sext`; other casts are opaque values.
@@ -33,7 +33,7 @@ registers of the instruction that defined the value (SSA dominance), the CFG sim
 (branches, phi edges, loop-counter ranges), and that `lowerKernel` assembles the emitted
 instructions into the `Prog` (the prelude in block 0, one block per IR block). These compose
 the lemmas above into one theorem about a whole kernel; they stay tested
-(`tests/lean/test_lean_overflow.py`, the differential against `airlean/checks/overflow.py`).
+(`tests/lean/test_lean_overflow.py`, checking the Lean analysis directly against frozen answers).
 -/
 
 namespace AIRLean.Overflow
@@ -93,7 +93,7 @@ def Below {α : Type} (m : LM α) (st : LS) (B : α → Nat → Prop) : Prop :=
 /-! ### Opaque values -/
 
 /-- An IR value an opaque `w`-bit source may take: any, except that a value wider than 40 bits
-is below `2^40` in magnitude (the realism range of `overflow.py`'s leaves, `srcRange`). -/
+is below `2^40` in magnitude (the realism range of `srcRange`). -/
 def DataFits (w : Nat) (v : BitVec w) : Prop :=
   w ≤ 40 ∨ (-2 ^ 40 ≤ v.toInt ∧ v.toInt ≤ 2 ^ 40 - 1)
 

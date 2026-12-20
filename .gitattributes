@@ -1,0 +1,14 @@
+* text=auto eol=lf
+
+*.png binary
+*.jpg binary
+*.pdf binary
+*.metallib binary
+*.air binary
+*.bin binary
+*.zst binary
+
+# Keep golden snapshots and contract schemas untouched by line-ending conversion
+tests/golden/** text eol=lf
+tests/contracts/** text eol=lf
+docs/schema/** text eol=lf

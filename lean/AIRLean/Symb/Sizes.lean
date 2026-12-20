@@ -6,9 +6,9 @@ import AIRLean.Symb.Search
 The host parameters named in the case key `symb.sizes.sym` (`setBytes` fields, buffer lengths,
 grid and threadgroup size: `SymDesc`) are symbolic, constrained only by the host contract
 `symb.sizes.pre` (a symbcheck query whose goal is the contract's negation, `bv.to_query`); buffer
-contents are unknown. As `SymSpec.narrowed`, each 64-bit parameter the contract bounds below
+contents are unknown. As `tests/symb_ref/check.py` (`SymSpec.narrowed`), each 64-bit parameter the contract bounds below
 `2 ^ k` becomes a zero-extended `k`-bit input once the solver proves the bound. As
-`_launch_shapes`, the feasible threadgroup sizes (at most `max_splits`) are explored one by one,
+`tests/symb_ref/check.py` (`_launch_shapes`), the feasible threadgroup sizes (at most `max_splits`) are explored one by one,
 sharing the work budget. A candidate's witness model gives the parameters' values: the concrete
 launch (`concretize`, written and loaded by the caller's `Reload`) must reproduce it in the
 finder on the witness threadgroup, and Lean must prove it (`leanCheck`), as in all-threads mode.

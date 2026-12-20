@@ -5,7 +5,7 @@ import AIRLean.Check.GpuAddr
 /-!
 # Raw GPU addresses and `simdgroup_matrix` elements in the taint monitor
 
-What `MonitorCheck` (the taint monitor's run, docs/lean.md "Taint monitor in the evaluator") needs
+What `MonitorCheck` (the taint monitor's run, docs/lean.md "Taint monitor and stage B finder") needs
 to follow the recorded GPU addresses as the replay does (`Check/GpuAddr.lean`), to run
 `simdgroup_matrix` loads and stores element by element with the interpreter's address shadow, and
 to keep a product it does not compute tainted; with the theorems their soundness rests on

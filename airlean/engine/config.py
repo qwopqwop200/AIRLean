@@ -35,7 +35,7 @@ def _toml(path: Path) -> dict:
     try:
         return tomllib.loads(path.read_text())
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as e:
-        raise UsageError(f"{path}: {e}")
+        raise UsageError(f"{path}: {e}") from e
 
 
 def load_file(path: Path) -> tuple[Path, dict]:
@@ -200,7 +200,7 @@ def apply(parser: argparse.ArgumentParser, argv: list):
                 values[own.dest] = (key, _value(own, v))
             except (ValueError, TypeError, argparse.ArgumentTypeError) as e:
                 pfx = f"[{section}] " if section else ""
-                raise UsageError(f"{path}: {pfx}{key}: {e}")
+                raise UsageError(f"{path}: {pfx}{key}: {e}") from e
 
     # Validate unknown sub-tables early
     for key, v in table.items():
@@ -221,7 +221,7 @@ def apply(parser: argparse.ArgumentParser, argv: list):
                 try:
                     values[own.dest] = (key, _value(own, v))
                 except (ValueError, TypeError, argparse.ArgumentTypeError) as e:
-                    raise UsageError(f"{path}: {key}: {e}")
+                    raise UsageError(f"{path}: {key}: {e}") from e
     sec_tbl = table.get(canon)
     if isinstance(sec_tbl, dict):
         _apply_entries(sec_tbl, section=canon)
@@ -298,7 +298,7 @@ def load_suppressions(path: Path) -> list:
             re.compile(non_exp.get("kernel", ""))
             in_range("0", non_exp.get("versions"))
         except (re.error, ValueError) as e:
-            raise UsageError(f"{where}: {e}")
+            raise UsageError(f"{where}: {e}") from e
         rules.append(Rule(where=where, expires=expires, **non_exp))
     return rules
 

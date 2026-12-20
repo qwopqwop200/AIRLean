@@ -191,12 +191,6 @@ def ofString (s : String) : MT :=
     return w
   initByArray (if key.isEmpty then #[0] else key)
 
-/-- `random()` as the 53-bit integer `k` of `k / 2^53`. -/
-@[inline] def MT.res53 (g : MT) : UInt64 × MT :=
-  let (a, g) := g.next
-  let (b, g) := g.next
-  (((a >>> 5).toUInt64 <<< 26) ||| (b >>> 6).toUInt64, g)
-
 /-- `randint(0, n - 1)` for `0 < n ≤ 2^31`. -/
 partial def MT.below (g : MT) (n : Nat) : Nat × MT :=
   let k := n.log2 + 1

@@ -296,9 +296,6 @@ theorem priv_lifetime_ok {V : Nat → PBV} {sp : SPriv} {pm : Concrete.Priv} (hp
 
 /-! ## Pointer `icmp` (`ptrAddr` and `Concrete.pcmp`) -/
 
-private theorem holds_imm1_priv (V : Nat → PBV) : holds V (.imm 1) := by
-  simp [holds, Arg.val]
-
 private theorem ult_of_holds {V : Nat → PBV} {a : Arg} {k : Nat} (hk : k < 2 ^ 64)
     (h : ((({ op := .ult, w := 1, aw := 64, a, b := .imm k } : Node).sem 0 (fun _ => 0) V).getLsbD 0) = true) :
     (a.val V 64).toNat < k := by

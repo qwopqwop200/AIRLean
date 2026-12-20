@@ -15,11 +15,11 @@ events (`forEvents`). Streaming: one line at a time, plus the meta file's validi
 index of the GPU lines, as in Python.
 
 Tensor extents: a binding's `extent` / `extent_src` from its line, and the
-`extent` lines of the meta file attached as `recording.attach_output_extents` does
+`extent` lines of the meta file attached as `airlean/record/reader.py` `attach_output_extents` does
 ("torch-output"), and the custom-kernel call marks for the extents of a custom kernel's arrays
 ("kernel-arg", `attachKernelExtents`). Not read here (the checker does not need them yet): Python
 sites, linked functions (`linked_blob`; the certificate's line hash pins them), the gap and
-counter checks (`recording.gaps`) and after snapshots. Which GPU copies taken with unordered
+counter checks (`airlean/record/reader.py` `gaps`) and after snapshots. Which GPU copies taken with unordered
 dispatches are exact needs the AIR too: `HazardBind.untaint` (`hazardcheck` `untaint`).
 Numbers must be non-negative integers and fields have their documented JSON types; Python also
 accepts some values of other types (a bool as an integer, non-strict base64). Such a recording
@@ -95,7 +95,7 @@ def majorOf : Json → Option Nat
               else (toString n |>.splitOn ".").head!.toNat?
   | _ => none
 
-/-- Refuse a recording this reader cannot read correctly (`recording.check_format`). -/
+/-- Refuse a recording this reader cannot read correctly (`airlean/record/reader.py` `check_format`). -/
 def checkFormat (m : Json) (where_ : String) : IO Unit := do
   let cannot := s!"AIRLean cannot use this recording: {where_}"
   match get? m "format" with
@@ -121,7 +121,7 @@ def checkFormat (m : Json) (where_ : String) : IO Unit := do
 /-- The parameter sizes ({param: nbytes}) of a custom-kernel call. -/
 abbrev Sizes := Array (String × Int)
 
-/-- The custom-kernel calls of one name and grid in one image (`recording_ref.kernel_calls`): their
+/-- The custom-kernel calls of one name and grid in one image (`tests/recording_ref.py` `kernel_calls`): their
 sequence numbers in order and, for each, the sizes every call up to it agrees on (`none`: none at
 all). `name` none: a record without a name (any kernel); `grid` none: any grid. -/
 structure Calls where
@@ -195,7 +195,7 @@ def untrustedAllowedPath (libs path : System.FilePath) : IO (Except String Syste
     return .ok rpath
   return .error s!"{path} lies outside the recording's libs/ folder (refused with --untrusted)"
 
-/-- Refuse a library file whose contents are not the recorded ones (`recording.check_library`);
+/-- Refuse a library file whose contents are not the recorded ones (`airlean/record/reader.py` `check_library`);
 a file that is gone is only noted. Under `AIRLEAN_UNTRUSTED`, paths outside `libs/` are never
 opened or hashed; non-regular files (e.g. `/dev/zero`) are always refused. -/
 def checkLibrary (m : Json) (where_ : String) (notes : IO.Ref (Array String)) : IO Unit := do
@@ -232,13 +232,13 @@ def checkLibrary (m : Json) (where_ : String) (notes : IO.Ref (Array String)) : 
 /-- A custom-kernel call mark (`airlean/record/pyhook/_airlean_mlx_kernels.py`). -/
 def ARGS_MARK : String := "airlean:args "
 
-/-- `recording_ref._agree`: the sizes two calls agree on. -/
+/-- `tests/recording_ref.py` `_agree`: the sizes two calls agree on. -/
 def agree : Option Sizes → Option Sizes → Option Sizes
   | some a, some b => some (a.filter fun (p, n) => b.any (· == (p, n)))
   | _, _ => none
 
 /-- The name, grid and sizes of a call record; grid and sizes none for one that cannot be read
-(`recording_ref.kernel_calls`). A grid entry that is not a non-negative integer makes the record
+(`tests/recording_ref.py` `kernel_calls`). A grid entry that is not a non-negative integer makes the record
 unreadable (Python compares it by value: a record standing for any grid and agreeing on no size
 is the safe side). -/
 def callOf (r : Json) : Option String × Option (Array Nat) × Option Sizes :=
@@ -260,7 +260,7 @@ def callOf (r : Json) : Option String × Option (Array Nat) × Option Sizes :=
   | some (g, a) => (name, some g, some a)
   | none => (name, none, none)
 
-/-- `recording_ref.kernel_calls`: image -> the calls by (name, grid), from (image, seq, record) of
+/-- `tests/recording_ref.py` `kernel_calls`: image -> the calls by (name, grid), from (image, seq, record) of
 their marks in file order (sorted by seq, stably). -/
 def kernelCalls (marks : Array (Image × Nat × Json)) : HashMap Image (Array Calls) :=
   (marks.toList.mergeSort (fun a b => a.2.1 ≤ b.2.1)).foldl (init := {}) fun out (image, seq, r) =>
@@ -365,7 +365,7 @@ def readMeta (rec : String) (notes : IO.Ref (Array String)) : IO Meta := do
         else return (md, libs)
       | _, _ => return (md, libs)
     | some (.str "extent") =>
-      -- `recording._read_meta`: a bad extent line is corruption
+      -- `airlean/record/reader.py` `_read_meta`: a bad extent line is corruption
       let e ← lift (do
         let n k := match get? m k with | some v => asNat w k v | none => throw s!"{w}: bad extent line"
         let some (.str b) := get? m "buffer" | throw s!"{w}: bad extent line"
@@ -405,7 +405,7 @@ def Src.size : Src → Nat
   | .bytes b => b.size
   | .blob _ _ n | .gpuLine _ _ n => n
 
-/-- Bytes `[lo, lo + n)` of these, cut at their end (`recording.sub`). -/
+/-- Bytes `[lo, lo + n)` of these, cut at their end (`airlean/record/reader.py` `sub`). -/
 def Src.sub (s : Src) (lo n : Nat) : Src :=
   match s with
   | .bytes b => .bytes (b.extract lo (lo + n))
@@ -556,7 +556,7 @@ def parseBinding (w : String) (hasStore : Bool) (b : Json) : Except String Bindi
                   before := if start == 0 && offset > 0 then some (src.sub 0 offset) else none }
   return x
 
-/-- The dispatch of a recorder line (`Dispatch.from_json` and `recording._dispatch`), its
+/-- The dispatch of a recorder line (`Dispatch.from_json` and `airlean/record/reader.py` `_dispatch`), its
 source read from the blob store, without validity or GPU copies yet. -/
 def parseDispatch (w : String) (store : Option Store) (o : Json) : IO Dispatch := do
   let src ← match get? o "source_blob" with
@@ -622,7 +622,7 @@ def parseDispatch (w : String) (store : Option Store) (o : Json) : IO Dispatch :
 
 /-! ## Validity and GPU copies -/
 
-/-- Snapshot validity (`recording.apply_validity`); `fmt`: the line was written by the recorder. -/
+/-- Snapshot validity (`airlean/record/reader.py` `apply_validity`); `fmt`: the line was written by the recorder. -/
 def applyValidity (m : Meta) (fmt : Bool) (d : Dispatch) : Dispatch :=
   let image := (d.pid, d.epoch)
   let uncommitted :=
@@ -645,7 +645,7 @@ def applyValidity (m : Meta) (fmt : Bool) (d : Dispatch) : Dispatch :=
   let f (b : Binding) := if inexact b then { b with valid := false } else b
   { d with buffers := d.buffers.map f, resources := d.resources.map f }
 
-/-- The recorded visible function tables are taken (`recording.apply_function_tables`): in an
+/-- The recorded visible function tables are taken (`airlean/record/reader.py` `apply_function_tables`): in an
 image that requires snapshot validity, with no `table-changed` line for one of them, the origin
 word `function-table(unsupported)` becomes `function-table`. -/
 def applyTables (m : Meta) (d : Dispatch) : Dispatch :=
@@ -656,7 +656,7 @@ def applyTables (m : Meta) (d : Dispatch) : Dispatch :=
     else d
   | none => d
 
-/-- Give binding `b` the GPU copy of bytes `[start, ...)` of its MTLBuffer (`recording._overlay`);
+/-- Give binding `b` the GPU copy of bytes `[start, ...)` of its MTLBuffer (`airlean/record/reader.py` `_overlay`);
 none when the copy does not reach its offset. -/
 def overlay (b : Binding) (c : Copy) : Option Binding :=
   if b.offset < c.start || b.offset - c.start > c.src.size then none
@@ -667,7 +667,7 @@ def overlay (b : Binding) (c : Copy) : Option Binding :=
                   valid := c.unordered.isEmpty,
                   unordered := if c.unordered.isEmpty then none else some c.unordered }
 
-/-- `recording.apply_gpu_snapshots` for one dispatch and its copies in GPU-file order; `read`
+/-- `airlean/record/reader.py` `apply_gpu_snapshots` for one dispatch and its copies in GPU-file order; `read`
 gives the bytes of a copy (for an indirect grid). -/
 def applyGpu (m : Meta) (read : Src → IO ByteArray) (copies : Array Copy) (d : Dispatch) : IO Dispatch := do
   let image := (d.pid, d.epoch)
@@ -701,7 +701,7 @@ def applyGpu (m : Meta) (read : Src → IO ByteArray) (copies : Array Copy) (d :
 
 /-! ## Indirect command buffer calls whose range the GPU wrote (format 2.3)
 
-`recording.icb_ranges`, `icb_ran` and `icb_event_kept`: the commands of such a call are recorded
+`airlean/record/reader.py` (`icb_ranges`, `icb_ran`, `icb_event_kept`): the commands of such a call are recorded
 as candidates (`icb_range_pending` {call, cmd} on their dispatch lines, `icb_pending` [lo, hi) on
 their events), and a `gpu.jsonl` line with `icb_call` holds the GPU copy of the range (location,
 length as uint32). A candidate is kept only when that copy is usable (its command buffer
@@ -712,7 +712,7 @@ known and misses it. -/
 /-- (pid, epoch, call) → the commands `[lo, hi)` the call ran (none: not known). -/
 abbrev IcbRanges := HashMap (Nat × Nat × Nat) (Option (Nat × Nat))
 
-/-- The `icb_call` lines of `REC.gpu.jsonl` (`recording.icb_ranges`), and the keys of the
+/-- The `icb_call` lines of `REC.gpu.jsonl` (`airlean/record/reader.py` `icb_ranges`), and the keys of the
 commands recorded for them that did not run (`IcbRange.gone`); `store`: the recording's blob
 store if open (else opened when a range is read). -/
 def readIcbCalls (rec : String) (store : Option Store) (notes : IO.Ref (Array String)) :
@@ -770,7 +770,7 @@ def readIcbCalls (rec : String) (store : Option Store) (notes : IO.Ref (Array St
 def readIcbRanges (rec : String) (store : Option Store) (notes : IO.Ref (Array String)) : IO IcbRanges :=
   (·.1) <$> readIcbCalls rec store notes
 
-/-- Whether dispatch line `o` ran (`recording.ran`): not a candidate, or a candidate whose call's
+/-- Whether dispatch line `o` ran (`airlean/record/reader.py` `ran`): not a candidate, or a candidate whose call's
 range holds it. -/
 def icbRan (ranges : IcbRanges) (w : String) (o : Json) : Except String Bool := do
   match get? o "icb_range_pending" with
@@ -785,7 +785,7 @@ def icbRan (ranges : IcbRanges) (w : String) (o : Json) : Except String Bool := 
     | some (lo, hi) => pure (lo ≤ cmd && cmd < hi)
     | none => pure false
 
-/-- Whether event `e` is kept (`recording.icb_event_kept`). -/
+/-- Whether event `e` is kept (`airlean/record/reader.py` `icb_event_kept`). -/
 def icbEventKept (ranges : IcbRanges) (w : String) (e : Json) : Except String Bool := do
   match get? e "icb_pending" with
   | none | some .null => pure true
@@ -815,7 +815,7 @@ structure Recording where
   /-- The calls whose range the GPU wrote (`readIcbRanges`). -/
   ranges : IcbRanges := {}
 
-/-- The usable copies of `REC.gpu.jsonl` (`recording.gpu_snapshot_lines`, `_gpu_copy`). -/
+/-- The usable copies of `REC.gpu.jsonl` (`airlean/record/reader.py` `gpu_snapshot_lines`, `_gpu_copy`). -/
 def readCopies (rec : String) (store : Option Store) (notes : IO.Ref (Array String)) :
     IO (HashMap (Nat × Nat × Nat) (Array Copy)) := do
   let p := rec ++ ".gpu.jsonl"
@@ -861,7 +861,7 @@ def readCopies (rec : String) (store : Option Store) (notes : IO.Ref (Array Stri
     return acc.alter key fun l => some ((l.getD #[]).push { buffer, start, src, unordered })
 
 /-- Bindings without an extent get the extent of the op result that occupied their MTLBuffer when
-the dispatch was encoded ("torch-output", `recording.attach_output_extents`); an image with two
+the dispatch was encoded ("torch-output", `airlean/record/reader.py` `attach_output_extents`); an image with two
 start lines gets none. -/
 def attachOutputExtents (m : Meta) (d : Dispatch) : Dispatch :=
   if m.extents.isEmpty || m.starts.getD (d.pid, d.epoch) 0 > 1 then d else
@@ -874,7 +874,7 @@ def attachOutputExtents (m : Meta) (d : Dispatch) : Dispatch :=
 
 /-! ## Extents of custom-kernel arrays
 
-`recording_ref.attach_kernel_extents` (formerly Python's rule; `hazardcheck`
+`tests/recording_ref.py` `attach_kernel_extents` (formerly Python's rule; `hazardcheck`
 `kernel_extents` now gives these to Python, `Bounds/KernelExtent.lean`): a binding of an
 `mx.fast.metal_kernel` launch gets the extent
 of the array passed for its parameter ("kernel-arg"), `[offset, offset + nbytes)` of the
@@ -913,7 +913,7 @@ def bufferAt (s : Array Char) (i : Nat) : Option (Option (Nat × Nat)) :=
   if e == k then some none else
   some (some ((s.extract k e).foldl (fun n c => n * 10 + (c.toNat - '0'.toNat)) 0, e))
 
-/-- `recording_ref._buffer_params`: (name, index) of the `NAME [[buffer(i)]]` parameters, in order of
+/-- `tests/recording_ref.py` `_buffer_params`: (name, index) of the `NAME [[buffer(i)]]` parameters, in order of
 first appearance, without a name declared at two indices; none when a match is ambiguous. -/
 def bufferParams (s : Array Char) : Option (Array (String × Nat)) := do
   let mut seen : Array (String × Nat) := #[]
@@ -945,7 +945,7 @@ def namedIndices (s : Array Char) : Option (List Nat) :=
 def ofKernel (kernel name : String) : Bool :=
   kernel == "custom_kernel_" ++ name || kernel.startsWith ("custom_kernel_" ++ name ++ "_")
 
-/-- `recording_ref.attach_kernel_extents` for one dispatch; `launches` of the whole recording. -/
+/-- `tests/recording_ref.py` `attach_kernel_extents` for one dispatch; `launches` of the whole recording. -/
 def attachKernelExtents (m : Meta) (launches : Launches) (d : Dispatch) : Dispatch := Id.run do
   let some cs := m.calls.get? (d.pid, d.epoch) | return d
   let src := d.source.getD ""
@@ -1036,7 +1036,7 @@ def Recording.bytes (r : Recording) : Src → IO ByteArray
       | _ => pure .empty
     return raw.extract lo (lo + n)
 
-/-- The dispatch of a dispatch-file line, as `recording.iter_dispatches` gives it (validity and
+/-- The dispatch of a dispatch-file line, as `airlean/record/reader.py` `iter_dispatches` gives it (validity and
 GPU copies applied). -/
 def Recording.dispatch (r : Recording) (w : String) (o : Json) : IO Dispatch := do
   let fmt := (get? o "fmt").isSome

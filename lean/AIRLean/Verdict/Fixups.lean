@@ -9,7 +9,7 @@ also two `uint32` indices that happen to form one. Stage B's setup applies a fix
 type of the binding or `setBytes` argument holding it (`Rec.Case.pointerHolder` of
 `Rec.Case.holderType`): not at all in a holder of numbers narrower than a pointer, as a tainted
 pointer in a byte buffer, as the raw number in an 8-byte integer, as a pointer otherwise. Stage A's
-replay (`gpucheck.replay_view`) and stage D's GPU run (`diffexec.gpu_view_of_dispatch`) rewrite
+replay (`airlean/gpu/check.py` `replay_view`) and stage D's GPU run (`airlean/gpu/diffexec.py` `gpu_view_of_dispatch`) rewrite
 only the fixups the setup applies, so the GPU runs on the bytes the analysis saw.
 
 `fixups` `{text, kernel, indices}` -> `{how}`: for each fixup's binding index (null when it has

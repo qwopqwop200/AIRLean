@@ -23,6 +23,8 @@ from typing import Any
 
 END = ":end"        # suffix of the closing mark of a region
 
+__all__ = ["END", "extent", "mark", "paused", "region", "rotate", "running", "seq"]
+
 
 @functools.cache
 def _lib():

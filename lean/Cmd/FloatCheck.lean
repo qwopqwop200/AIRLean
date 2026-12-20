@@ -53,12 +53,12 @@ def answer (ws : List String) : Option String := do
     return hex (fptrunc (← fkind? k) (← fkind? ko) (z == "1") (← parseHex a))
   | ["cvtff", k, ko, z, a] =>
     return res (convertF (← fkind? k) (← fkind? ko) (z == "1") (← parseHex a))
-  | ["itof", s, w, ko, a] => return res (itof (s == "s") w.toNat! (← fkind? ko) (← parseHex a))
+  | ["itof", s, w, ko, a] => return res (itof (s == "s") (← w.toNat?) (← fkind? ko) (← parseHex a))
   | ["fptoi", s, w, k, a] =>
-    return match fptoi (s == "s") w.toNat! (← fkind? k) (← parseHex a) with
+    return match fptoi (s == "s") (← w.toNat?) (← fkind? k) (← parseHex a) with
       | some v => hex v
       | none => "P"
-  | ["fsat", s, w, k, z, a] => return hex (fsat (s == "s") w.toNat! (← fkind? k) (z == "1") (← parseHex a))
+  | ["fsat", s, w, k, z, a] => return hex (fsat (s == "s") (← w.toNat?) (← fkind? k) (z == "1") (← parseHex a))
   | ["class", "air", fam, k] => return b01 (exactAir fam (← fkind? k))
   | ["class", "llvm", base] => return b01 (exactLlvm base)
   | ["class", "rcp", op, flags, k] =>
@@ -182,8 +182,13 @@ def selfCheck (n : Nat) (seed : UInt64) : IO Nat := do
 def main (args : List String) : IO UInt32 := do
   match args with
   | ["--self", n, seed] =>
-    let bad ← selfCheck n.toNat! (seed.toNat!.toUInt64)
-    return if bad == 0 then 0 else 1
+    match n.toNat?, seed.toNat? with
+    | some nVal, some sVal =>
+      let bad ← selfCheck nVal sVal.toUInt64
+      return if bad == 0 then 0 else 1
+    | _, _ =>
+      IO.eprintln "usage: floatcheck --self N SEED"
+      return 2
   | [] =>
     let stdin ← IO.getStdin
     let stdout ← IO.getStdout

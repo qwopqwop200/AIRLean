@@ -21,7 +21,7 @@ shadows of every allocation (`MemShs`, private and shared) live in the run loop 
 to the one thread that runs at a time (`fnext`).
 
 **Only DEFINITE, or nothing.** The monitor is at least as tainted as the interpreter
-(`docs/lean.md`, "Taint monitor in the evaluator"), so a DEFINITE finding here is DEFINITE
+(`docs/lean.md`, "Taint monitor and stage B finder"), so a DEFINITE finding here is DEFINITE
 there, while a SUSPECT one may be DEFINITE there. So a run that reaches a SUSPECT finding, or
 anything else this module does not decide the way the interpreter does, stops with
 `Fault.unsupported` and the caller falls back to the interpreter for the launch: a non-exact
@@ -2795,7 +2795,7 @@ end
 /-! ## The run loop -/
 
 /-- What the inter-dispatch checker (`airlean/hazard/access.py`, docs/lean.md "Inter-dispatch
-rules") takes from a run: for each tracked allocation (by id, with its size) and kind of access
+ordering and the Metal API") takes from a run: for each tracked allocation (by id, with its size) and kind of access
 (0 read, 1 write, 2 atomic), one byte per byte of the allocation, bit 0 set by an access through
 an exact address on an exact path, bit 1 by any other (the interpreter's `AccessMachine.rec`);
 and the uses of uninitialised bytes of the `seeded` allocations (`unwritten.py`'s reader run),

@@ -24,6 +24,6 @@ stages and writes the results to `out/targets/<target>/`:
 `moltenvk` translates SPIR-V/GLSL via `spirv-cross --msl` and records MoltenVK compute executables on Metal;
 `mnn` discovers and records Alibaba MNN Metal (`-DMNN_METAL=ON`) test and benchmark binaries;
 `core_ai` records and analyses Core AI / custom Apple Silicon Metal kernel harnesses, separating custom kernels from Apple framework dispatches;
-`models` defines the model-level targets (including fp16/bf16 and MLX VLM/audio) that scripts/model_targets.py checks;
+`models` defines the model-level targets (including fp16/bf16 and MLX VLM/audio) that `airlean/targets/models.py` runs;
 `mlx_multimodal` records and analyses MLX vision-language (`mlx-vlm`) and audio/Kokoro (`mlx-audio`) workloads.
 """

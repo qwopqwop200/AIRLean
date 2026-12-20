@@ -26,10 +26,11 @@ import sys
 import tempfile
 import time
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from fnmatch import fnmatchcase
 from pathlib import Path
+from typing import Any
 
 from airlean.engine.findings import (
     cap_strong,
@@ -62,6 +63,19 @@ from airlean.record.reader import meta_images, recorder_counts, recorder_notes, 
 
 from .dispatch import CONFIRMED, DEFINITE, SUSPECT, Dispatch, finding_order
 from .errors import Interrupted, RunStatus, ToolError, check_names
+
+__all__ = [
+    "Analysis",
+    "Coverage",
+    "FILTERED",
+    "Options",
+    "TENSOR_OPS",
+    "UNCHANGED",
+    "analyze_dispatches",
+    "coverage",
+    "run_pipeline",
+    "selected",
+]
 
 
 @dataclass
@@ -1199,7 +1213,7 @@ def _run_pipeline(ds: list, rec, opts: Options | None, seal_log) -> Analysis:
     from airlean.engine.cache import code_hash
     code = {d.key(): (d.kernel, code_hash(d)) for d in ds if only is None or d.key() in only}
     skipped = Counter(c for c in code.values() if c[1] and c in o.unchanged)
-    unchanged = frozenset()
+    unchanged: frozenset[Any] = frozenset()
     if skipped:
         unchanged = frozenset(k for k, c in code.items() if c in skipped)
         only = {k for k, c in code.items() if c not in skipped}
@@ -1646,8 +1660,9 @@ def _tensor_ops(r) -> bool:
     return "tensor" in (r.unsupported or r.error or "")
 
 
-def coverage(ds: list, reps: list | None, only: set | None = None, replays: list = (),
-             unchanged: frozenset = frozenset(), rec=None) -> Coverage:
+def coverage(ds: list[Dispatch], reps: list[Any] | None, only: set[Any] | None = None,
+             replays: Sequence[Any] = (), unchanged: frozenset[Any] = frozenset(),
+             rec: Any = None) -> Coverage:
     """The coverage of recorded launches `ds` by the interpreter reports `reps` (one per launch
     signature, _sem_parallel); reps None: the interpreter did not run. only: the launches the
     filters chose (None: all); unchanged: those --changed-since left out. replays: the stage A

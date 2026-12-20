@@ -391,8 +391,8 @@ def load_metallib_functions(metallib_path: str | Path, names: Sequence[str]) -> 
     """Load a .metallib with Metal (PyObjC) and instantiate the named functions.
     Returns {name: MTLFunction}; raises CompileError if anything fails."""
     try:
-        import Metal  # type: ignore
-        from Foundation import NSURL  # type: ignore
+        import Metal  # type: ignore[import-not-found]
+        from Foundation import NSURL  # type: ignore[import-not-found]
     except ImportError as e:  # pragma: no cover
         raise CompileError(f"PyObjC Metal bindings are not available: {e}") from e
     dev = Metal.MTLCreateSystemDefaultDevice()
@@ -435,7 +435,7 @@ def compile_ll_to_metallib(ll_path: str | Path, out_path: str | Path, *,
         try:
             _run("metal", ["-c", str(ll_path), "-o", str(air)], reads=[ll_path.parent], writes=[air.parent])
         except CompileError:
-            raise e
+            raise e from None
     try:
         _run("metallib", [str(air), "-o", str(out_path)], writes=[out_path.parent])
     finally:

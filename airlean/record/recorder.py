@@ -391,7 +391,7 @@ def hook_pythonpath(current: str | None) -> str:
     return os.pathsep.join([str(PYHOOK)] + ([current] if current else []))
 
 
-DEFAULT_MAX_BYTES = int(os.environ.get("AIRLEAN_RECORD_MAX_BYTES", 1 << 30))
+DEFAULT_MAX_BYTES = int(os.environ.get("AIRLEAN_RECORD_MAX_BYTES", str(1 << 30)))
 
 
 def recorder_env(out_path: str | Path, base: dict, *, dylib: Path | None = None, snapshot: bool = True,

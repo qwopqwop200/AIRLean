@@ -1,7 +1,7 @@
 """AIRLean: a bug finder for Apple Metal GPU compute kernels (docs/usage.md)."""
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from .analyze import Analysis as Analysis
@@ -49,10 +49,26 @@ _PUBLIC = {
     "load_jsonl": "dispatch", "Dispatch": "dispatch", "BufferBinding": "dispatch", "Finding": "dispatch",
     "KINDS": "dispatch", "CONFIRMED": "dispatch", "DEFINITE": "dispatch", "SUSPECT": "dispatch",
 }
-__all__ = sorted(_PUBLIC)
+__all__ = [
+    "Analysis",
+    "BufferBinding",
+    "CONFIRMED",
+    "Capture",
+    "DEFINITE",
+    "Dispatch",
+    "Finding",
+    "KINDS",
+    "NotRecordedError",
+    "Options",
+    "SUSPECT",
+    "capture",
+    "check",
+    "load_jsonl",
+    "run_pipeline",
+]
 
 
-def __getattr__(name):
+def __getattr__(name: str) -> Any:
     if name == "__version__":       # computed on first use: interpreter workers never need it
         global __version__
         __version__ = _version()
@@ -65,5 +81,5 @@ def __getattr__(name):
     raise AttributeError(f"module 'airlean' has no attribute {name!r}")
 
 
-def __dir__():
+def __dir__() -> list[str]:
     return sorted(set(globals()) | set(_PUBLIC) | {"__version__"})

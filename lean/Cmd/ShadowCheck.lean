@@ -37,9 +37,14 @@ partial def loop (h : IO.FS.Stream) (out : IO.FS.Stream) (mem : MemSh) : IO Unit
   let line ← h.getLine
   if line.isEmpty then return
   let ws := (line.trimAscii.toString.splitOn " ").filter (· ≠ "")
+  let reqNat (s : String) : IO Nat :=
+    match s.toNat? with
+    | some n => pure n
+    | none => throw (IO.userError s!"bad nat: {s}")
   match ws with
+  | [] => loop h out mem
   | ["cfg", n] =>
-    let n := n.toNat!
+    let n ← reqNat n
     let mut g : CFG.Graph := #[]
     for _ in [0:n] do
       g := g.push (nats (← h.getLine).trimAscii.toString).toArray
@@ -52,27 +57,37 @@ partial def loop (h : IO.FS.Stream) (out : IO.FS.Stream) (mem : MemSh) : IO Unit
       if g[b]!.size ≥ 2 then
         let (r, J) := rs[b]!
         out.putStrLn s!"region {b} {String.ofList (r.toList.map fun x => if x then '1' else '0')} {match J with | some j => toString j | none => "-"}"
+    out.flush
     loop h out mem
   | ["mem", size, init, lo, hi] =>
-    let size := size.toNat!
-    let init := init.toNat!
+    let size ← reqNat size
+    let init ← reqNat init
     let m := MemSh.new size (init ≥ 1) (init == 2)
     let m := match lo.toNat?, hi.toNat? with
       | some l, some u => m.withExtent l u
       | _, _ => m
     loop h out m
   | ["store", off, n, lvl, kind, taint] =>
-    let s : Sh := { lvl := lvlOfNum lvl.toNat!,
+    let off ← reqNat off
+    let n ← reqNat n
+    let lvl ← reqNat lvl
+    let s : Sh := { lvl := lvlOfNum lvl,
                     bad := (kindOfName? kind).map fun k => { kind := k, line := 1, taint := taint == "1" } }
-    loop h out (mem.store off.toNat! n.toNat! s)
-  | ["taint", off, n] => loop h out (mem.taint off.toNat! n.toNat!)
+    loop h out (mem.store off n s)
+  | ["taint", off, n] =>
+    let off ← reqNat off
+    let n ← reqNat n
+    loop h out (mem.taint off n)
   | ["load", off, n] =>
-    let s := mem.load off.toNat! n.toNat! 7 (int := true)
+    let off ← reqNat off
+    let n ← reqNat n
+    let s := mem.load off n 7 (int := true)
     let (k, t, p) := match s.bad with
       | some b => (kindName b.kind, if b.taint then "1" else "0",
                    match b.part with | some (u, t) => s!"{u},{t}" | none => "-")
       | none => ("-", "0", "-")
     out.putStrLn s!"load {lvlNum s.lvl} {k} {t} {p}"
+    out.flush
     loop h out mem
   | _ => throw (IO.userError s!"bad line: {line}")
 

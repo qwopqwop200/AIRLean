@@ -523,6 +523,7 @@ def sealAnswer (req out : Json) : IO Unit := do
 partial def loop (c : AIRLean.HazardBindRead.Cache) (h : IO.FS.Stream) (o : IO.FS.Stream) : IO Unit := do
   let line ← h.getLine
   if line.isEmpty then return
+  if line.trimAscii.isEmpty then return ← loop c h o
   let out ← try
       match Json.parse line with
       | .ok j =>

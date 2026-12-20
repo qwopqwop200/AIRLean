@@ -195,11 +195,11 @@ def _start(config, tiers) -> None:
         )
         return
     folder = os.environ.pop(REEXEC, None)      # not for pytest runs the tests start
-    sess = Path(xdir) if xdir else (Path(folder) if folder else None)
-    if _is_xdist_controller(config) and sess is None:
+    sess_opt: Path | None = Path(xdir) if xdir else (Path(folder) if folder else None)
+    if _is_xdist_controller(config) and sess_opt is None:
         from . import api
-        sess = api.new_folder("pytest")
-        os.environ[XDIST_DIR] = str(sess)
+        sess_opt = api.new_folder("pytest")
+        os.environ[XDIST_DIR] = str(sess_opt)
     config.stash[STATE] = _State(
         Path(folder) if folder else None,
         os.environ["MTLREC_OUT"],
@@ -207,7 +207,7 @@ def _start(config, tiers) -> None:
         tiers,
         config.getoption("airlean_keep"),
         worker_id=None,
-        session_dir=sess if _is_xdist_controller(config) else None,
+        session_dir=sess_opt if _is_xdist_controller(config) else None,
         **opts,
     )
 
@@ -449,6 +449,7 @@ def _finish(item, st: _State, rec: Path, failed: bool, *, test_s: float = 0.0, b
     from .analyze import Options
     from .errors import ToolError
     t_an0 = time.perf_counter()
+    assert st.folder is not None
     scratch = st.folder / "scratch.jsonl"
     res, err = None, ""
     try:
@@ -484,7 +485,16 @@ def _finish(item, st: _State, rec: Path, failed: bool, *, test_s: float = 0.0, b
     _record_worker_summary(st, item.nodeid, res, err, test_s, analyse_s)
     text = _text(res, err)
     # a finding at the fail-on tiers (unless suppressed), or an analysis AIRLean could not finish, fails the test
-    bad = err or [f for f in res.findings if f.tier in st.fail_on and not _suppressed({"details": f.details})] or res.status.tool_failures
+    bad = (
+        err
+        or (
+            res is not None
+            and (
+                [f for f in res.findings if f.tier in st.fail_on and not _suppressed({"details": f.details})]
+                or res.status.tool_failures
+            )
+        )
+    )
     if bad and not failed:
         pytest.fail(text, pytrace=False)
     if text:

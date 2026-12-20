@@ -50,13 +50,20 @@ def main (args : List String) : IO UInt32 := do
         | some m => LeanEval.observe path m rcp? math?
         | none => LeanEval.run path trace rcp? math?).run catch e => pure (.error
       (Json.mkObj [("status", "error"), ("reason", toString e)]).compress)
+    let outJson : Json := match r with
+      | .ok j@(.obj _) => j.setObjVal! "case" (Json.str path)
+      | .ok j => Json.mkObj [("case", Json.str path), ("value", j)]
+      | .error s =>
+        match Json.parse s with
+        | .ok j@(.obj _) =>
+          j.setObjVal! "case" (Json.str path)
+        | _ => Json.mkObj [("case", Json.str path), ("status", "error"), ("reason", s)]
     if let .error s := r then
-      if (Json.parse s).toOption.any (fun j => (j.getObjValAs? String "status").toOption == some "error") then
-        failed := true
-    let body := match r with
-      | .ok j => j.compress
-      | .error s => s
-    out.putStrLn s!"\{\"case\":{(Json.str path).compress},{body.drop 1}"
+      let isErr := match Json.parse s with
+        | .ok j => (j.getObjValAs? String "status").toOption == some "error"
+        | .error _ => true
+      if isErr then failed := true
+    out.putStrLn outJson.compress
     out.flush
   return if failed then 4 else 0
 

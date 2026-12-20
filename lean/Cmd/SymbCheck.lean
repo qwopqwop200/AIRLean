@@ -7,7 +7,7 @@ import Lean.Data.Json
 namespace AIRLean.Cmd.SymbCheck
 
 /-!
-`lake exe airlean-bin symbcheck [--cadical PATH] [--timeout SECONDS] [--conflicts N] [--plain] [--no-trim]`:
+`lake exe airlean-bin symbcheck [--air] [--cadical PATH] [--timeout SECONDS] [--conflicts N] [--plain] [--no-trim]`:
 decides
 bit-vector formulas (`AIRLean.Symb.Formula`) read from stdin, one query after another, one
 answer line per query.
@@ -333,16 +333,21 @@ partial def airLoop (o : Opts) (stdin stdout : IO.FS.Stream) : IO Unit := do
 
 def main (args : List String) : IO UInt32 := do
   let sysroot ← IO.getEnv "LEAN_SYSROOT"
-  let rec opts : List String → Opts → Opts
-    | "--cadical" :: p :: r, o => opts r { o with cadical := p }
-    | "--timeout" :: t :: r, o => opts r { o with timeout := t.toNat?.getD o.timeout }
-    | "--conflicts" :: n :: r, o => opts r { o with conflicts := n.toNat? }
-    | "--plain" :: r, o => opts r { o with plain := true }
-    | "--no-trim" :: r, o => opts r { o with trim := false }
-    | _ :: r, o => opts r o
-    | [], o => o
-  let o := opts args { cadical := (sysroot.map (· ++ "/bin/cadical")).getD "cadical", timeout := 60 }
-  if args.contains "--air" then airLoop o (← IO.getStdin) (← IO.getStdout)
+  let rec opts : List String → Opts → Bool → Except String (Opts × Bool)
+    | "--cadical" :: p :: r, o, air => opts r { o with cadical := p } air
+    | "--timeout" :: t :: r, o, air => opts r { o with timeout := t.toNat?.getD o.timeout } air
+    | "--conflicts" :: n :: r, o, air => opts r { o with conflicts := n.toNat? } air
+    | "--plain" :: r, o, air => opts r { o with plain := true } air
+    | "--no-trim" :: r, o, air => opts r { o with trim := false } air
+    | "--air" :: r, o, _ => opts r o true
+    | a :: _, _, _ => .error s!"unknown or incomplete option: {a}"
+    | [], o, air => .ok (o, air)
+  let (o, useAir) ← match opts args { cadical := (sysroot.map (· ++ "/bin/cadical")).getD "cadical", timeout := 60 } false with
+    | .ok p => pure p
+    | .error e =>
+      IO.eprintln s!"symbcheck: {e}\nusage: symbcheck [--air] [--cadical PATH] [--timeout SECONDS] [--conflicts N] [--plain] [--no-trim]"
+      return 2
+  if useAir then airLoop o (← IO.getStdin) (← IO.getStdout)
   else loop o (← IO.getStdin) (← IO.getStdout) (.ok {})
   return 0
 

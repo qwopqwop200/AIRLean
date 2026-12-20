@@ -1300,8 +1300,6 @@ def kAstype (r : Req) : M Outcome := do
 
 /-! ## Complex ops (`c_*`, `cu_*`, `polar`, `complex_abs`) -/
 
-private def cIvAdd (z w : Iv × Iv) : Iv × Iv := (z.1.plus w.1, z.2.plus w.2)
-private def cIvSub (z w : Iv × Iv) : Iv × Iv := (z.1.sub w.1, z.2.sub w.2)
 private def cIvMul (z w : Iv × Iv) : Iv × Iv :=
   ((ivMul z.1 w.1).sub (ivMul z.2 w.2), (ivMul z.1 w.2).plus (ivMul z.2 w.1))
 private def cIvDiv (z w : Iv × Iv) : Option (Iv × Iv) := do

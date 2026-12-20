@@ -11,8 +11,6 @@ Runs of `DM` computations taken apart (`DM.bind_ok`, ...), and the values of the
 namespace AIRLean.Prove
 open AIRLean.Symb AIRLean.IR AIRLean.Sem AIRLean.Sem.Eval
 
-set_option linter.unusedSimpArgs false
-
 /-! ## Runs of `DM` computations -/
 
 section DMRun

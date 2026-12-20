@@ -566,14 +566,14 @@ partial def analyze (f : PFn) : Array ARule × (Opnd → Bool) := Id.run do
       else .none
     | .fbin op fl k a b => fbinRule op fl k a b
     | .fneg _ k a =>
-      -- Apple GPU back end (docs/apple-gpu.md 4.4, matching DiffExec.lean:184):
+      -- Apple GPU back end (docs/apple-gpu.md 4.4, matching `DiffExec.mark`):
       -- half negation of a NaN may flip/canonicalize the sign bit differently.
       if k == .half then .when #[.lane a .nan] false else .none
     | .fcmp _ fl _ a b =>
       -- Mesa KK_WORKAROUND_14 (measured on M4 Pro / macOS 27.2, docs/apple-gpu.md 12):
       -- under MTLMathModeRelaxed (reassoc/nsz/arcp/contract/afn, without nnan) Apple's back end
       -- folds `0.0 < abs(NaN)` to `true`; under `fast`/`ninf`, ±Inf and NaN operands are also
-      -- approximate (matching DiffExec.lean:139,142).
+      -- approximate (matching `DiffExec.fpInexact`).
       if fl.any (fun x => ["fast", "ninf"].contains x) then
         .when #[.lane a .nonfinite, .lane b .nonfinite] false
       else if fl.any (fun x => ["nnan", "reassoc", "nsz", "arcp", "contract", "afn"].contains x) then

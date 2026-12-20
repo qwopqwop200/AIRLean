@@ -16,10 +16,12 @@ import AIRLean.Nan.BirthRun
 import AIRLean.Symb.Sizes
 
 /-!
+# Lean evaluator driver (`leaneval`)
+
 `lake exe airlean-bin leaneval`: the Lean evaluator as a `leandiff` evaluator (docs/developer.md):
 reads case directories from stdin, one per line, and prints one JSON line per case. It is
-stage B's default engine (`airlean/lean/stageb.py`; `AIRLEAN_ENGINE=interpreter` selects the
-Python interpreter instead), and `tests/leandiff.py` compares it with the interpreter.
+stage B's engine (`airlean/lean/stageb.py`), and `tests/leandiff.py` compares it with the
+reference interpreter (`tests/sem_ref/`).
 
 A case is run from its own files: its AIR (`air`, `kernel.ll` in a committed case, the `.ll`
 file itself in a launch directory) parsed by the Lean parser (`IR.Kernel.parseKernel`), the
@@ -51,7 +53,7 @@ facts of a module instead (`layoutFacts`, the advisory patch's element sizes).
 An access-set case (key `access`, `hazard.access.run_access`) also writes the access masks
 (`hzOut`); with `access.simd`, the SIMD access counts of `airlean perf` (`Sem.PerfFacts`).
 
-Findings come from `Sem.Finder` (docs/lean.md, "The evaluator as a stage B finder"): a run it
+Findings come from `Sem.Finder` (docs/lean.md, "Taint monitor and stage B finder"): a run it
 decides as the interpreter does gives `findings`; else the evaluator's run above with the
 reason in `findings_unsupported`, or, for a case with `findings_only`, `unsupported`. A case
 with `trace` (`airlean explain`) also gives one thread's last steps up to a finding
@@ -975,13 +977,6 @@ def flatGeps (L : Layout) (prog : Prog) : Prog :=
       | some op => { i with op }
       | none => i
     | _ => i } }
-
-/-- Read and set up case `dir`; `rcp?`: the GPU's reciprocal table (`FastDiv`), with which fast
-fp32 divisions on an index path give the GPU's quotient, as in the interpreter. -/
-def parseAirText (air : ByteArray) : E Module :=
-  match Parse.parseModule air with
-  | .ok m => pure m
-  | .error e => unsupported s!"parse error at line {e.line}: {e.msg}"
 
 private def lruCap : Nat := 256
 

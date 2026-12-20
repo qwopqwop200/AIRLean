@@ -19,6 +19,30 @@ import tempfile
 import threading
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
+from typing import Any
+
+__all__ = [
+    "BufferBinding",
+    "BytesBinding",
+    "CONFIRMED",
+    "ContentStore",
+    "DEFINITE",
+    "DiskBytes",
+    "Dispatch",
+    "Finding",
+    "KINDS",
+    "LazyBytes",
+    "SUSPECT",
+    "SharedBytes",
+    "active_content_store",
+    "finding_order",
+    "load_jsonl",
+    "not_interpreted",
+    "pid_of_origin",
+    "stored",
+    "tier_rank",
+    "use_content_store",
+]
 
 
 class LazyBytes:
@@ -227,7 +251,7 @@ class BufferBinding:
                                     # with `data` (same validity). Negative-stride kernels bind
                                     # the last element and read backwards into this range.
                                     # None = not captured (offset 0, or over the snapshot cap).
-    extent: list | None = None   # [record] [start, end) bytes of the MTLBuffer that hold the
+    extent: list[int] | None = None  # [record] [start, end) bytes of the MTLBuffer that hold the
                                     # host-side tensor bound here (PyTorch: its storage), when the
                                     # host told the recorder; None = unknown. Not the view: a view
                                     # may legitimately address any byte of its storage.
@@ -237,7 +261,7 @@ class BufferBinding:
                                     # only after the op returned; used for destinations only),
                                     # "kernel-arg" (an mx.fast.metal_kernel array) or "annotation"
                                     # (a range the program declared, airlean.client.extent)
-    extra: dict = field(default_factory=dict)  # keys of the recording this version does not
+    extra: dict[str, Any] = field(default_factory=dict)  # keys of the recording this version does not
                                     # know: kept, and written back by Dispatch.to_json
 
     def exact(self) -> bool:
@@ -266,7 +290,7 @@ def pid_of_origin(origin: str) -> int:
     return 0
 
 
-def not_interpreted(origin: str) -> list:
+def not_interpreted(origin: str) -> list[str]:
     """The words of a dispatch origin for what the recorder could not capture ("...(unsupported)")
     that also stop stage B. Bound textures ("textures-bound") do not: stage B's Lean finder
     models them (lean/AIRLean/Sem/Texture.lean); every other stage still skips such a launch."""
@@ -281,16 +305,16 @@ class Dispatch:
     library_kind: str = "unknown"   # 'metallib' | 'source' | 'unknown'
     library_path: str | None = None     # .metallib path when known
     source: str | None = None           # MSL source when compiled at runtime
-    compile_options: dict = field(default_factory=dict)  # languageVersion, mathMode, macros...
-    function_constants: dict = field(default_factory=dict)  # index(str) -> {"type": .., "value": ..,
+    compile_options: dict[str, Any] = field(default_factory=dict)  # languageVersion, mathMode, macros...
+    function_constants: dict[str, Any] = field(default_factory=dict)  # index(str) -> {"type": .., "value": ..,
                                     # "raw": base64 bytes}; non-finite float values: inf / nan
     # launch configuration:
     dispatch_kind: str = "threadgroups"    # 'threadgroups' (dispatchThreadgroups) | 'threads' (dispatchThreads)
-    grid: tuple = (1, 1, 1)                # threadgroups_per_grid if kind=='threadgroups', else threads_per_grid
-    threads_per_threadgroup: tuple = (1, 1, 1)
-    threadgroup_memory: dict = field(default_factory=dict)  # index(str) -> length (bytes)
-    buffers: list = field(default_factory=list)              # list[BufferBinding]
-    bytes_args: list = field(default_factory=list)           # list[BytesBinding]
+    grid: tuple[int, int, int] = (1, 1, 1)  # threadgroups_per_grid if kind=='threadgroups', else threads_per_grid
+    threads_per_threadgroup: tuple[int, int, int] = (1, 1, 1)
+    threadgroup_memory: dict[str, int] = field(default_factory=dict)  # index(str) -> length (bytes)
+    buffers: list[BufferBinding] = field(default_factory=list)        # list[BufferBinding]
+    bytes_args: list[BytesBinding] = field(default_factory=list)      # list[BytesBinding]
     # provenance:
     origin: str = ""                # e.g. 'mlx:softmax shape=(3,4097)'
     seq: int = 0                    # order within the process image (restarts at every exec)
@@ -301,9 +325,9 @@ class Dispatch:
                                     # per (pid, epoch), so per-dispatch maps use key(). 0: a
                                     # recording older than the field (format 1.0)
     # GPU pointers passed by value (argument-buffer style, e.g. PyTorch's IndexAB):
-    resources: list = field(default_factory=list)      # list[BufferBinding], index=-1: buffers not
+    resources: list[BufferBinding] = field(default_factory=list)      # list[BufferBinding], index=-1: buffers not
                                     # bound at any [[buffer(i)]] but reachable through a pointer
-    pointer_fixups: list = field(default_factory=list)  # list[dict]: {"in": "bytes"|"buffer",
+    pointer_fixups: list[dict[str, Any]] = field(default_factory=list)  # list[dict]: {"in": "bytes"|"buffer",
                                     # "index": i, "offset": byte offset of the 8-byte pointer
                                     # inside bytes_args[i] / the visible bytes of buffer i,
                                     # "target": buffer_id, "target_offset": bytes from the
@@ -533,24 +557,24 @@ class Finding:
     message: str
     line: int = 0                   # .ll line
     src: str = ""                   # source location if debug info known ("file.metal:123")
-    thread: tuple | None = None  # (tg_xyz, tid_xyz) of a witness thread
-    other_thread: tuple | None = None
+    thread: tuple[Any, ...] | None = None  # (tg_xyz, tid_xyz) of a witness thread
+    other_thread: tuple[Any, ...] | None = None
     address: str | None = None   # e.g. "buffer(2)+0x1000 (len 4096)"
     dispatch_origin: str = ""
-    details: dict = field(default_factory=dict)
+    details: dict[str, Any] = field(default_factory=dict)
     # Dispatch.key() of the launch that showed this finding (set by pipeline.tag_code); picks the
     # witness when findings merge. Not written to reports.
-    witness: tuple | None = field(default=None, compare=False, repr=False)
+    witness: tuple[Any, ...] | None = field(default=None, compare=False, repr=False)
     # what a Lean rule decides an inter-dispatch finding's tier from (airlean.hazard.lean); not
     # written to reports
-    obs: dict | None = field(default=None, compare=False, repr=False)
+    obs: dict[str, Any] | None = field(default=None, compare=False, repr=False)
 
-    def key(self) -> tuple:
+    def key(self) -> tuple[Any, ...]:
         """Identity of a finding, used wherever findings merge: same kind at the same IR line in
         the same kernel (same code)."""
         return (self.kind, self.kernel, self.line, (self.details or {}).get("code"))
 
-    def to_dict(self) -> dict:
+    def to_dict(self) -> dict[str, Any]:
         d = asdict(self)
         del d["witness"], d["obs"]
         return d
@@ -564,7 +588,7 @@ def tier_rank(tier: str) -> int:
     return _TIER_RANK.get(tier, 3)
 
 
-def finding_order(f: Finding) -> tuple:
+def finding_order(f: Finding) -> tuple[Any, ...]:
     """Report order that does not depend on the order findings arrive in (worker completion
     order): strongest tier first, then the witness with the smallest dispatch key, findings
     without a witness last, then the message."""

@@ -359,13 +359,17 @@ class DispatchReport:
     dispatch: Dispatch
     ll: str | None
     how: str
-    findings: list = field(default_factory=list)
+    findings: list[Finding] = field(default_factory=list)
     unsupported: str | None = None
     error: str | None = None
     steps: int = 0
-    tgs: tuple = (0, 0)             # (threadgroups the interpreter ran, threadgroups in the grid)
+    tgs: tuple[int, int] = (0, 0)   # (threadgroups the interpreter ran, threadgroups in the grid)
     time_limited: bool = False      # the time limit or a thread's step budget stopped the run
                                     # before every threadgroup
+    symb_findings: list[Finding] = field(default_factory=list)
+    symb_error: str | None = None
+    elapsed: float = 0.0
+    cached: bool = False
 
 
 def code_id(d: Dispatch) -> str:

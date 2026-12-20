@@ -118,8 +118,6 @@ def wholeElements (v : View) (esz : Nat) : Bool :=
 
 /-! ## Floats (binary64, as Python's `float`) -/
 
-def f64 (bits : UInt64) : Float := Float.ofBits bits
-
 def pow2 (e : Int) : Float := Float.scaleB 1.0 e
 
 /-- `diffexec._decode`. -/

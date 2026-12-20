@@ -14,10 +14,7 @@ float-to-int) never loses bits modulo `2 ^ o.width` (`Opq.evalA_lt`, `u64_opq_eq
 namespace AIRLean.Prove
 open AIRLean.Symb AIRLean.IR AIRLean.Sem AIRLean.Sem.Float
 
-private theorem fkind_bits_le (k : FKind) : k.bits ≤ 64 := by cases k <;> decide
-
 private theorem signBit_lt (k : FKind) : (signBit k).toNat < 2 ^ k.bits := by cases k <;> decide
-private theorem infBits_lt (k : FKind) : (infBits k).toNat < 2 ^ k.bits := by cases k <;> decide
 private theorem absMask_lt (k : FKind) : (absMask k).toNat < 2 ^ k.bits := by cases k <;> decide
 private theorem qnan_lt (k : FKind) : (qnan k).toNat < 2 ^ k.bits := by cases k <;> decide
 private theorem one_lt (k : FKind) : (one k).toNat < 2 ^ k.bits := by cases k <;> decide
