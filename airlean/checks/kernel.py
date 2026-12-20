@@ -33,7 +33,7 @@ import threading
 from pathlib import Path
 
 from airlean.dispatch import BufferBinding, Dispatch
-from airlean.errors import ToolError, UsageError
+from airlean.errors import FAIL_ON, ToolError, UsageError
 from airlean.lean.exe import Mismatch
 
 # numpy dtype of each --buf dtype; bfloat16 is kept as the top half of a float32
@@ -841,7 +841,6 @@ def check_batch(
       `{"index", "kernel", "exit_code", "ok", "compile_error", "findings", "not_analysed"}`.
     """
     from airlean.analyze import Options, run_pipeline
-    from airlean.dispatch import CONFIRMED, DEFINITE
     from airlean.report.output import finding_fingerprint
 
     results: list[dict] = []
@@ -958,7 +957,7 @@ def check_batch(
                     }
                     for f in ana.findings
                 ]
-                fail_tiers = fail_on if fail_on is not None else (CONFIRMED, DEFINITE)
+                fail_tiers = fail_on if fail_on is not None else FAIL_ON
                 has_bug = any(f["tier"] in fail_tiers for f in fs)
                 if has_bug:
                     ec = 1
