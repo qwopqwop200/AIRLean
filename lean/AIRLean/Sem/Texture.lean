@@ -114,11 +114,13 @@ def rne (m : Nat) (e : Int) : Nat :=
   if 2 * r > d || (2 * r == d && q % 2 == 1) then q + 1 else q
 
 /-- The channel value a write of register lane `v` (shader type `s`) stores, or none for a lane
-of another kind or a NaN whose bits the interpreter's host float would not keep. -/
+of another kind, an sRGB format (nonlinear transfer function not modelled), or a NaN whose bits
+the interpreter's host float would not keep. -/
 def store (f : Format) (s : Shader) (v : Val) : Option Nat := do
   let mask := 2 ^ f.bits - 1
   match f.kind with
   | .unorm | .snorm =>
+    if f.srgb then none
     let .flt k b := v | none
     -- NaN → 0, clamped to [0 or -1, 1], then `round(x * top)` (exact), ties to even
     let top : Nat := if f.kind == .unorm then mask else 2 ^ (f.bits - 1) - 1
@@ -150,8 +152,10 @@ def store (f : Format) (s : Shader) (v : Val) : Option Nat := do
     let h : Int := 2 ^ (f.bits - 1)
     pure ((max (-h) (min (h - 1) sv)) % (2 ^ f.bits : Int)).toNat
 
-/-- The texel bytes a write of register lanes `vals` stores (`texture.encode`). -/
+/-- The texel bytes a write of register lanes `vals` stores (`texture.encode`), or none for an
+sRGB format (nonlinear transfer function not modelled). -/
 def encode (f : Format) (s : Shader) (vals : Array Val) : Option ByteArray := do
+  if f.srgb then none
   let w := f.bits / 8
   if vals.size < f.n then none
   let ordered := if f.bgra && f.kind == .unorm && vals.size ≥ 4 then

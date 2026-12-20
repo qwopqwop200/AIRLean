@@ -66,9 +66,24 @@ def test_cpu_read_of_an_in_flight_write_is_definite(tmp_path, writer):
     lambda tb: tb.e(ev="complete", cb=1, status=4),             # had completed
     lambda tb: (tb.e(ev="cb", cb=2, q=100, unretained=0), tb.e(ev="commit", cb=2),
                 tb.e(ev="host_wait", cb=2, status=4)),          # a later one of the queue waited
-], ids=["host-wait", "completed", "later-in-queue"])
+    lambda tb: (tb.e(ev="cb", cb=2, q=100, unretained=0),
+                tb.e(ev="signal", cb=2, event=66, value=1),
+                tb.e(ev="commit", cb=2),
+                tb.e(ev="host_event", event=66, value=1)),      # later CB on same queue signalled event seen by host
+], ids=["host-wait", "completed", "later-in-queue", "later-cb-signal"])
 def test_clean_twins_are_not_races(tmp_path, writer, before):
     assert _program(tmp_path, before=before) == []
+
+
+def test_later_cb_signal_without_host_event_is_suspect(tmp_path, writer):
+    """A later CB on the same queue signalling an event (without a recorded host_event) caps
+    host-race to SUSPECT via EventSync / HostWhy.laterEvent."""
+    def later_sig(tb):
+        tb.e(ev="cb", cb=2, q=100, unretained=0)
+        tb.e(ev="signal", cb=2, event=66, value=1)
+        tb.e(ev="commit", cb=2)
+    (f,) = _program(tmp_path, before=later_sig)
+    assert f.tier == SUSPECT and "behind it in its queue signals an event" in f.message
 
 
 def test_completed_status_and_neighbour_bytes_are_not_races(tmp_path, writer):

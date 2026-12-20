@@ -587,13 +587,13 @@ partial def trySummarizeAffineLoop (h : Nat) (cv : Value) (t f : String) (ce : T
   if nphi == 0 then return false
   -- Shape 1: single-block rotated loop (`h -> h`); Shape 2: header-tested (`h -> b -> h`)
   let isRotated := body.size == 1 && stayBlkIdx == h
-  let (backSrc, bodyIns, loopDefs) : String × Array Instr × Std.HashSet String ←
+  let (backSrc, hBody, bodyIns, loopDefs) : String × Array Instr × Array Instr × Std.HashSet String ←
     if isRotated then
       let bIns := hdrBlk.instrs.extract nphi (hdrBlk.instrs.size - 1)
       let mut defs : Std.HashSet String := {}
       for ins in hdrBlk.instrs do
         if let some r := ins.res then defs := defs.insert r
-      pure (hdrBlk.label, bIns, defs)
+      pure (hdrBlk.label, #[], bIns, defs)
     else if body.size == 2 && stayBlkIdx != h && body.contains stayBlkIdx then
       let bBlk := fi.fn.blocks[stayBlkIdx]!
       if fi.nphi[stayBlkIdx]! != 0 || bBlk.instrs.isEmpty then return false
@@ -608,7 +608,7 @@ partial def trySummarizeAffineLoop (h : Nat) (cv : Value) (t f : String) (ce : T
         if let some r := ins.res then defs := defs.insert r
       for ins in bBlk.instrs do
         if let some r := ins.res then defs := defs.insert r
-      pure (bBlk.label, bIns, defs)
+      pure (bBlk.label, hBody, bIns, defs)
     else return false
   if !bodyIns.all (safeLoopInstr c) then return false
   for ins in bodyIns do
@@ -790,6 +790,8 @@ partial def trySummarizeAffineLoop (h : Nat) (cv : Value) (t f : String) (ce : T
     assume kCond none
     assume ivBoundCond none
     modFrame fun fr => { fr with regs := bodyRegs.foldl (fun r (n, v) => r.insert n v) fr.regs }
+    for ins in hBody do
+      let _ ← step ins
     for ins in bodyIns do
       let _ ← step ins
   -- 2. Advance the main path past the loop to `exLabel`.
@@ -803,6 +805,8 @@ partial def trySummarizeAffineLoop (h : Nat) (cv : Value) (t f : String) (ce : T
   else
     let exitRegs ← mkPhiRegs trips true
     modFrame fun fr => { fr with regs := exitRegs.foldl (fun r (n, v) => r.insert n v) fr.regs }
+    for ins in hBody do
+      let _ ← step ins
     goto exLabel
   stat "affine-loops"
   return true

@@ -1,5 +1,6 @@
 import AIRLean.Symb.SymEvalAux
 import AIRLean.Symb.Simp
+import AIRLean.Symb.Solve
 import AIRLean.Sem.IntVProof
 
 /-!
@@ -287,48 +288,56 @@ private theorem RegOK.mkAgg {V : Nat → PBV} {ses : Array SV} {ces : Array Val}
 private theorem RegOK.mkConc {V : Nat → PBV} (u : Val) : RegOK V (.conc u) u := by
   simp [RegOK]
 
-private theorem havocS_stack (ins : PI) (s : SThread) : (havocS ins s).stack = s.stack := by
-  unfold havocS SThread.withRegs; split <;> (try split) <;> rfl
+private theorem havocS_stack {ins : PI} {s s' : SThread} (h : havocS ins s = some s') :
+    s'.stack = s.stack := by
+  unfold havocS SThread.withRegs at h
+  split at h
+  · split at h <;> cases h <;> rfl
+  · cases h; rfl
 
-private theorem havocS_sm (ins : PI) (s : SThread) : (havocS ins s).sm = s.sm := by
-  unfold havocS SThread.withRegs; split <;> (try split) <;> rfl
+private theorem havocS_sm {ins : PI} {s s' : SThread} (h : havocS ins s = some s') :
+    s'.sm = s.sm := by
+  unfold havocS SThread.withRegs at h
+  split at h
+  · split at h <;> cases h <;> rfl
+  · cases h; rfl
 
-theorem havoc_ok {V : Nat → PBV} {s : SThread} {regs : Array Val} {st : List Frame}
-    (h : RegsOK V s.regs regs) (ins : PI) (x : UInt64) :
-    ∃ regs', havoc ins x (s.th regs st) = (havocS ins s).th regs' st ∧
-      RegsOK V (havocS ins s).regs regs' := by
-  unfold havoc havocS
+theorem havoc_ok {V : Nat → PBV} {s s' : SThread} {regs : Array Val} {st : List Frame}
+    {ins : PI} (h : RegsOK V s.regs regs) (hh : havocS ins s = some s') (x : UInt64) :
+    ∃ regs', havoc ins x (s.th regs st) = some (s'.th regs' st) ∧
+      RegsOK V s'.regs regs' := by
+  unfold havoc
+  unfold havocS at hh
   by_cases ha : approxIns ins = true
-  · simp only [ha, ite_true]
+  · simp only [ha, ite_true] at hh ⊢
     by_cases hd : ins.dst < s.regs.size
     · have hd' : ins.dst < regs.size := h.1 ▸ hd
       have hr := h.2 _ hd hd'
-      simp only [SThread.th, Array.getElem?_eq_getElem hd, Array.getElem?_eq_getElem hd']
-      revert hr
+      simp only [SThread.th, Array.getElem?_eq_getElem hd, Array.getElem?_eq_getElem hd'] at hh ⊢
+      revert hr hh
       generalize s.regs[ins.dst] = sv
       generalize regs[ins.dst] = v
-      intro hr
+      intro hr hh
       cases sv with
       | conc u =>
         simp only [RegOK] at hr; subst hr
         cases v with
-        | flt k b => exact ⟨_, rfl, h.set (RegOK.mkFlt x) _⟩
-        | _ => exact ⟨regs, rfl, h⟩
-      | int w a => simp only [RegOK] at hr; subst hr; exact ⟨regs, rfl, h⟩
+        | flt k b =>
+          dsimp only at hh; cases hh
+          exact ⟨_, rfl, h.set (RegOK.mkFlt x) _⟩
+        | _ => dsimp only at hh; cases hh
       | flt k =>
         simp only [RegOK] at hr; obtain ⟨b, rfl⟩ := hr
+        dsimp only at hh; cases hh
         exact ⟨_, rfl, h.set (RegOK.mkFlt x) _⟩
-      | ptr as alloc baseOff off =>
-        simp only [RegOK] at hr; subst hr; exact ⟨regs, rfl, h⟩
-      | vec es =>
-        simp only [RegOK] at hr; obtain ⟨_, rfl, _⟩ := hr; exact ⟨regs, rfl, h⟩
-      | agg es =>
-        simp only [RegOK] at hr; obtain ⟨_, rfl, _⟩ := hr; exact ⟨regs, rfl, h⟩
-    · have hd' : ¬ ins.dst < regs.size := h.1 ▸ hd
-      simp only [SThread.th, Array.getElem?_eq_none (Nat.le_of_not_lt hd),
-        Array.getElem?_eq_none (Nat.le_of_not_lt hd')]
-      exact ⟨regs, rfl, h⟩
-  · simp only [ha, Bool.false_eq_true, ite_false]
+      | int _ _ => dsimp only at hh; cases hh
+      | ptr _ _ _ _ => dsimp only at hh; cases hh
+      | vec _ => dsimp only at hh; cases hh
+      | agg _ => dsimp only at hh; cases hh
+    · simp only [Array.getElem?_eq_none (Nat.le_of_not_lt hd)] at hh
+      cases hh
+  · simp only [ha, Bool.false_eq_true, ite_false] at hh ⊢
+    cases hh
     exact ⟨regs, rfl, h⟩
 
 section Sim
@@ -352,17 +361,37 @@ def StepOK (hP : PrivOK ops E.layout) (s : SThread) (m : σ) (b : B) : SOut σ �
 
 variable {ops p E tgt ans fa V bF}
 
-theorem cstep_next {s s1 : SThread} {regs r1 : Array Val} {st st1 : List Frame} {cm cm' : σ} {j : Nat}
+theorem cstep_next {s s1 s2 : SThread} {regs r1 : Array Val} {st st1 : List Frame} {cm cm' : σ} {j : Nat}
     (hstep : step ops p nh (s.th regs st) cm () = .next (s1.th r1 st1) cm' ())
-    (hr : RegsOK V s1.regs r1) :
+    (hr : RegsOK V s1.regs r1) (hh : havocS (insAt p s.fn s.pc) s1 = some s2) :
     ∃ regs', cstep ops p E tgt ans fa (s.th regs st) cm j =
-        .cont ((havocS (insAt p s.fn s.pc) s1).th regs' st1) cm' j ∧
-      RegsOK V (havocS (insAt p s.fn s.pc) s1).regs regs' := by
-  obtain ⟨r', h1, h2⟩ := havoc_ok hr (insAt p s.fn s.pc) (fa s.steps)
+        .cont (s2.th regs' st1) cm' j ∧
+      RegsOK V s2.regs regs' := by
+  obtain ⟨r', h1, h2⟩ := havoc_ok hr hh (fa s.steps)
   refine ⟨r', ?_, h2⟩
   unfold cstep
   rw [hstep]
-  exact congrArg (CS.cont · cm' j) h1
+  dsimp only
+  have h1' : havoc (insAt p (s.th regs st).fn (s.th regs st).pc) (fa (s.th regs st).steps) (s1.th r1 st1) =
+      some (s2.th r' st1) := h1
+  rw [h1']
+
+theorem snext_ok {hP : PrivOK ops E.layout} {s s1 : SThread} {m m' : σ} {b0 b : B}
+    (hb : b0.le b) (hj : b.vars = b0.vars)
+    (hstep : b.le bF → ∀ regs st cm, RegsOK V s.regs regs → StackOK V s.stack st → hP.rel V m s.sm cm →
+      ∃ r1 st1 cm',
+        step ops p nh (s.th regs st) cm () = .next (s1.th r1 st1) cm' () ∧
+        RegsOK V s1.regs r1 ∧ StackOK V s1.stack st1 ∧ hP.rel V m' s1.sm cm') :
+    StepOK ops p E tgt ans fa V bF hP s m b0 (snext (insAt p s.fn s.pc) s1 m' b) := by
+  unfold snext
+  cases hh : havocS (insAt p s.fn s.pc) s1 with
+  | none => trivial
+  | some s2 =>
+    refine ⟨hb, fun hle regs st cm hr hst hm => ?_⟩
+    obtain ⟨r1, st1, cm', hs, hr1, hst1, hm'⟩ := hstep hle regs st cm hr hst hm
+    obtain ⟨r', h1, h2⟩ := cstep_next (E := E) (tgt := tgt) (ans := ans) (fa := fa)
+      (j := b0.vars.size) hs hr1 hh
+    exact ⟨r', st1, cm', by rw [h1, hj], h2, by rw [havocS_stack hh]; exact hst1, by rw [havocS_sm hh]; exact hm'⟩
 
 theorem cstep_stop {s : SThread} {regs : Array Val} {st : List Frame} {cm cm' : σ} {j : Nat}
     {e : ThreadEvent} {t' : Thread}
@@ -380,13 +409,9 @@ theorem sput_ok {hP : PrivOK ops E.layout} {s : SThread} {m : σ} {b0 b : B} {sv
   unfold sput
   split
   · trivial
-  · refine ⟨hb, fun hle regs st cm hr hst hm => ?_⟩
-    obtain ⟨v, hv, hs⟩ := hstep hle regs st cm hr hst hm
-    obtain ⟨r', h1, h2⟩ := cstep_next (E := E) (tgt := tgt) (ans := ans) (fa := fa)
-      (j := b0.vars.size) (s1 := { s with
-        pc := s.pc + 1, regs := s.regs.setIfInBounds (insAt p s.fn s.pc).dst sv, steps := s.steps + 1,
-        notes := s.notes ||| (n ||| (insAt p s.fn s.pc).note) }) hs (hr.set hv _)
-    exact ⟨r', st, cm, by rw [h1, hj], h2, by rw [havocS_stack]; exact hst, by rw [havocS_sm]; exact hm⟩
+  · exact snext_ok hb hj fun hle regs st cm hr hst hm =>
+      let ⟨v, hv, hs⟩ := hstep hle regs st cm hr hst hm
+      ⟨_, st, cm, hs, hr.set hv _, hst, hm⟩
 
 theorem sfault_ok {hP : PrivOK ops E.layout} {s : SThread} {m : σ} {b0 b : B} {f : Fault}
     (hb : b0.le b)
@@ -406,12 +431,9 @@ theorem sjump_ok {hP : PrivOK ops E.layout} {s : SThread} {m : σ} {b0 b : B} {e
     (hstep : b.le bF → ∀ regs st cm, RegsOK V s.regs regs → StackOK V s.stack st → hP.rel V m s.sm cm →
       step ops p nh (s.th regs st) cm () = .next (jth s regs st e) cm ()) :
     StepOK ops p E tgt ans fa V bF hP s m b0 (sjump (insAt p s.fn s.pc) s m b e) := by
-  refine ⟨hb, fun hle regs st cm hr hst hm => ?_⟩
-  obtain ⟨r', h1, h2⟩ := cstep_next (E := E) (tgt := tgt) (ans := ans) (fa := fa)
-    (j := b0.vars.size) (s1 := { s with
-      pc := e.pc, regs := sApplyMoves s.regs e.moves, steps := s.steps + 1 })
-    (hstep hle regs st cm hr hst hm) (hr.moves e.moves)
-  exact ⟨r', st, cm, by rw [h1, hj], h2, by rw [havocS_stack]; exact hst, by rw [havocS_sm]; exact hm⟩
+  unfold sjump
+  exact snext_ok hb hj fun hle regs st cm hr hst hm =>
+    ⟨_, st, cm, hstep hle regs st cm hr hst hm, hr.moves e.moves, hst, hm⟩
 
 theorem sresume_ok {hP : PrivOK ops E.layout} {s : SThread} {m : σ} {b0 b : B} {ov : Option SV}
     (hb : b0.le b)
@@ -4000,19 +4022,10 @@ private theorem sstorePriv_ok {hP : PrivOK ops E.layout} (s : SThread) (m : σ) 
       cases hst : ops.store m ty xv (.ptr as q) al with
       | ok m' =>
         simp only [hst]
-        refine ⟨hle0, fun hle regs st cm hr hstk hm => ?_⟩
-        obtain ⟨cm', hcs, hm'⟩ := hP.store_conc_ok V m s.sm cm ty xv as q al info m' hm hinfo hst
-        have hfv := fetch_conc hsv hr
-        have h1 : step ops p nh (s.th regs st) cm () =
-            .next ({ s with pc := s.pc + 1, steps := s.steps + 1, notes := s.notes ||| 0 }.th regs st) cm' () := by
-          rw [hstep regs st cm hr hle, hfv, hcs]
-        let s' : SThread := { s with
-          pc := s.pc + 1, steps := s.steps + 1, notes := s.notes ||| 0,
-          sm := updateSlots q.alloc q.off info.size s.sm }
-        obtain ⟨regs', hhv, hr'⟩ := cstep_next (E := E) (tgt := tgt) (ans := ans) (fa := fa)
-          (j := b0.vars.size) (s1 := s') h1 hr
-        exact ⟨regs', st, cm', by rw [hhv, hv0], hr',
-          by rw [havocS_stack]; exact hstk, by rw [havocS_sm]; exact hm'⟩
+        exact snext_ok hle0 hv0 fun hle regs st cm hr hstk hm => by
+          obtain ⟨cm', hcs, hm'⟩ := hP.store_conc_ok V m s.sm cm ty xv as q al info m' hm hinfo hst
+          have hfv := fetch_conc hsv hr
+          exact ⟨regs, st, cm', by rw [hstep regs st cm hr hle, hfv, hcs]; rfl, hr, hstk, hm'⟩
       | error f =>
         simp only [hst]
         exact sfault_ok hle0 fun hle regs st cm hr _ hm => by
@@ -4026,17 +4039,11 @@ private theorem sstorePriv_ok {hP : PrivOK ops E.layout} (s : SThread) (m : σ) 
         cases hst : ops.store m ty xv (.ptr as q) al with
         | ok m' =>
           simp only [hst]
-          refine ⟨hle0, fun hle regs st cm hr hstk hm => ?_⟩
-          have hcmEq : cm = m := hP.empty_eq V m cm (hsmNil ▸ hm)
-          subst cm
-          have h1 : step ops p nh (s.th regs st) m () =
-              .next ({ s with pc := s.pc + 1, steps := s.steps + 1, notes := s.notes ||| 0 }.th regs st) m' () := by
-            rw [hstep regs st m hr hle, fetch_conc hsv hr, hst]
-          let s' : SThread := { s with pc := s.pc + 1, steps := s.steps + 1, notes := s.notes ||| 0 }
-          obtain ⟨regs', hhv, hr'⟩ := cstep_next (E := E) (tgt := tgt) (ans := ans) (fa := fa)
-            (j := b0.vars.size) (s1 := s') h1 hr
-          exact ⟨regs', st, m', by rw [hhv, hv0], hr',
-            by rw [havocS_stack]; exact hstk, by rw [havocS_sm]; exact hsmNil.symm ▸ hP.refl V m'⟩
+          exact snext_ok hle0 hv0 fun hle regs st cm hr hstk hm => by
+            have hcmEq : cm = m := hP.empty_eq V m cm (hsmNil ▸ hm)
+            subst cm
+            exact ⟨regs, st, m', by rw [hstep regs st m hr hle, fetch_conc hsv hr, hst],
+              hr, hstk, hsmNil.symm ▸ hP.refl V m'⟩
         | error f =>
           simp only [hst]
           exact sfault_ok hle0 fun hle regs st cm hr _ hm => by
@@ -4057,21 +4064,11 @@ private theorem sstorePriv_ok {hP : PrivOK ops E.layout} (s : SThread) (m : σ) 
         subst w'
         cases hst : ops.store m (.int w) (.int w 0) (.ptr as q) al with
         | ok m' =>
-          refine ⟨hle0, fun hle regs st cm hr hstk hm => ?_⟩
-          have hfv : fetch regs v = .int w (u64 (ia.val V w)) := by
-            have := hr.fetch v; rw [hsv] at this; simpa [RegOK] using this
-          obtain ⟨cm', hcs, hm'⟩ := hP.store_sym_int_ok V m s.sm cm w ia as q al m' hm hw0 hw64 hst
-          have h1 : step ops p nh (s.th regs st) cm () =
-              .next ({ s with pc := s.pc + 1, steps := s.steps + 1, notes := s.notes ||| 0 }.th regs st) cm' () := by
-            rw [hstep regs st cm hr hle, hfv, hcs]
-          let s' : SThread := { s with
-            pc := s.pc + 1, steps := s.steps + 1, notes := s.notes ||| 0,
-            sm := ⟨q.alloc, q.off, (w + 7) / 8, .int w, some (.int w ia)⟩ ::
-              updateSlots q.alloc q.off ((w + 7) / 8) s.sm }
-          obtain ⟨regs', hhv, hr'⟩ := cstep_next (E := E) (tgt := tgt) (ans := ans) (fa := fa)
-            (j := b0.vars.size) (s1 := s') h1 hr
-          exact ⟨regs', st, cm', by rw [hhv, hv0], hr',
-            by rw [havocS_stack]; exact hstk, by rw [havocS_sm]; exact hm'⟩
+          exact snext_ok hle0 hv0 fun hle regs st cm hr hstk hm => by
+            have hfv : fetch regs v = .int w (u64 (ia.val V w)) := by
+              have := hr.fetch v; rw [hsv] at this; simpa [RegOK] using this
+            obtain ⟨cm', hcs, hm'⟩ := hP.store_sym_int_ok V m s.sm cm w ia as q al m' hm hw0 hw64 hst
+            exact ⟨regs, st, cm', by rw [hstep regs st cm hr hle, hfv, hcs]; rfl, hr, hstk, hm'⟩
         | error f =>
           exact sfault_ok hle0 fun hle regs st cm hr _ hm => by
             have hfv : fetch regs v = .int w (u64 (ia.val V w)) := by
@@ -4091,22 +4088,12 @@ private theorem sstorePriv_ok {hP : PrivOK ops E.layout} (s : SThread) (m : σ) 
         subst k'
         cases hst : ops.store m (.float k) (.flt k 0) (.ptr as q) al with
         | ok m' =>
-          refine ⟨hle0, fun hle regs st cm hr hstk hm => ?_⟩
-          have hfv : ∃ bits, fetch regs v = .flt k bits := by
-            have := hr.fetch v; rw [hsv] at this; simpa [RegOK] using this
-          obtain ⟨bits, hfv⟩ := hfv
-          obtain ⟨cm', hcs, hm'⟩ := hP.store_sym_flt_ok V m s.sm cm k bits as q al m' hm hst
-          have h1 : step ops p nh (s.th regs st) cm () =
-              .next ({ s with pc := s.pc + 1, steps := s.steps + 1, notes := s.notes ||| 0 }.th regs st) cm' () := by
-            rw [hstep regs st cm hr hle, hfv, hcs]
-          let s' : SThread := { s with
-            pc := s.pc + 1, steps := s.steps + 1, notes := s.notes ||| 0,
-            sm := ⟨q.alloc, q.off, k.bits / 8, .float k, some (.flt k)⟩ ::
-              updateSlots q.alloc q.off (k.bits / 8) s.sm }
-          obtain ⟨regs', hhv, hr'⟩ := cstep_next (E := E) (tgt := tgt) (ans := ans) (fa := fa)
-            (j := b0.vars.size) (s1 := s') h1 hr
-          exact ⟨regs', st, cm', by rw [hhv, hv0], hr',
-            by rw [havocS_stack]; exact hstk, by rw [havocS_sm]; exact hm'⟩
+          exact snext_ok hle0 hv0 fun hle regs st cm hr hstk hm => by
+            have hfv : ∃ bits, fetch regs v = .flt k bits := by
+              have := hr.fetch v; rw [hsv] at this; simpa [RegOK] using this
+            obtain ⟨bits, hfv⟩ := hfv
+            obtain ⟨cm', hcs, hm'⟩ := hP.store_sym_flt_ok V m s.sm cm k bits as q al m' hm hst
+            exact ⟨regs, st, cm', by rw [hstep regs st cm hr hle, hfv, hcs]; rfl, hr, hstk, hm'⟩
         | error f =>
           exact sfault_ok hle0 fun hle regs st cm hr _ hm => by
             have hfv : ∃ bits, fetch regs v = .flt k bits := by
@@ -4282,9 +4269,9 @@ theorem salloca_ok {hP : PrivOK ops E.layout} (s : SThread) (m : σ) (b : B)
       | .error e => sfault E tgt (insAt p s.fn s.pc) b e
       | .ok n => match ops.alloca m ty n al with
         | .ok (m', ptr) =>
-          .next (havocS (insAt p s.fn s.pc) { s with
+          snext (insAt p s.fn s.pc) { s with
             pc := s.pc + 1, regs := s.regs.setIfInBounds (insAt p s.fn s.pc).dst (.conc ptr),
-            allocs := ptr :: s.allocs, steps := s.steps + 1 }) m' b
+            allocs := ptr :: s.allocs, steps := s.steps + 1 } m' b
         | .error e => sfault E tgt (insAt p s.fn s.pc) b e) := by
   have hcnt : ∀ n, scount s.regs cnt = .ok n → ∀ regs, RegsOK V s.regs regs → cntOf regs cnt = .ok n := by
     intro n h regs hr
@@ -4319,21 +4306,14 @@ theorem salloca_ok {hP : PrivOK ops E.layout} (s : SThread) (m : σ) (b : B)
     | ok mp =>
       obtain ⟨m', ptr⟩ := mp
       simp only [hal]
-      refine ⟨B.le_refl _, fun _ regs st cm hr hstk hm => ?_⟩
-      obtain ⟨cm', hca, hm'⟩ := hP.alloca_ok V m s.sm cm ty n al m' ptr hm hal
-      have hst : step ops p nh (s.th regs st) cm () =
-          .next ({ s with pc := s.pc + 1, allocs := ptr :: s.allocs, steps := s.steps + 1 }.th
-            (regs.setIfInBounds (insAt p s.fn s.pc).dst ptr) st) cm' () := by
-        rw [step_alloca ops p s regs st cm hop, hcnt n hsc regs hr]
-        dsimp only; rw [hca]
-      let s' : SThread := { s with
-        pc := s.pc + 1,
-        regs := s.regs.setIfInBounds (insAt p s.fn s.pc).dst (.conc ptr),
-        allocs := ptr :: s.allocs, steps := s.steps + 1 }
-      obtain ⟨regs', hhv, hr'⟩ := cstep_next (E := E) (tgt := tgt) (ans := ans) (fa := fa)
-        (j := b.vars.size) (s1 := s') hst (hr.set (RegOK.mkConc ptr) _)
-      exact ⟨regs', st, cm', hhv, hr',
-        by rw [havocS_stack]; exact hstk, by rw [havocS_sm]; exact hm'⟩
+      exact snext_ok (B.le_refl _) rfl fun _ regs st cm hr hstk hm => by
+        obtain ⟨cm', hca, hm'⟩ := hP.alloca_ok V m s.sm cm ty n al m' ptr hm hal
+        have hst : step ops p nh (s.th regs st) cm () =
+            .next ({ s with pc := s.pc + 1, allocs := ptr :: s.allocs, steps := s.steps + 1 }.th
+              (regs.setIfInBounds (insAt p s.fn s.pc).dst ptr) st) cm' () := by
+          rw [step_alloca ops p s regs st cm hop, hcnt n hsc regs hr]
+          dsimp only; rw [hca]
+        exact ⟨_, st, cm', hst, hr.set (RegOK.mkConc ptr) _, hstk, hm'⟩
     | error f =>
       simp only [hal]
       exact sfault_ok (B.le_refl _) fun _ regs st cm hr _ hm => by
@@ -4381,27 +4361,28 @@ theorem sext_ok {hP : PrivOK ops E.layout} (s : SThread) (m : σ) (b : B)
        if vs.any isUnset then
          sfault E tgt (insAt p s.fn s.pc) b (.unsupported "use of a local before its definition") else
        if p.yieldShared && vs.any p.shared then .stop "call on shared memory" else
+       if Monitor.isSincos name then .stop "approximate sincos output to private memory" else
        if s.sm.isEmpty || isNoopExt name then
          match ops.call s.ctx name rty vs m with
          | .ok (some v, m') =>
-           .next (havocS (insAt p s.fn s.pc) { s with
+           snext (insAt p s.fn s.pc) { s with
              pc := s.pc + 1, regs := s.regs.setIfInBounds (insAt p s.fn s.pc).dst (.conc v),
-             steps := s.steps + 1, notes := s.notes ||| (insAt p s.fn s.pc).note }) m' b
-         | .ok (none, m') => .next (havocS (insAt p s.fn s.pc) { s with
-             pc := s.pc + 1, steps := s.steps + 1, notes := s.notes ||| 0 }) m' b
+             steps := s.steps + 1, notes := s.notes ||| (insAt p s.fn s.pc).note } m' b
+         | .ok (none, m') => snext (insAt p s.fn s.pc) { s with
+             pc := s.pc + 1, steps := s.steps + 1, notes := s.notes ||| 0 } m' b
          | .error e => sfault E tgt (insAt p s.fn s.pc) b e
        else match lifetimeDir name, (vs[1]? : Option Val) with
        | some false, some (.ptr _ _) =>
          match ops.call s.ctx name rty vs m with
-         | .ok (none, m') => .next (havocS (insAt p s.fn s.pc) { s with
-             pc := s.pc + 1, steps := s.steps + 1, notes := s.notes ||| 0 }) m' b
+         | .ok (none, m') => snext (insAt p s.fn s.pc) { s with
+             pc := s.pc + 1, steps := s.steps + 1, notes := s.notes ||| 0 } m' b
          | .error e => sfault E tgt (insAt p s.fn s.pc) b e
          | _ => .stop "lifetime.end returned value"
        | some true, some (.ptr 0 q) =>
          if s.sm.all (·.alloc != q.alloc) then
            match ops.call s.ctx name rty vs m with
-           | .ok (none, m') => .next (havocS (insAt p s.fn s.pc) { s with
-               pc := s.pc + 1, steps := s.steps + 1, notes := s.notes ||| 0 }) m' b
+           | .ok (none, m') => snext (insAt p s.fn s.pc) { s with
+               pc := s.pc + 1, steps := s.steps + 1, notes := s.notes ||| 0 } m' b
            | .error e => sfault E tgt (insAt p s.fn s.pc) b e
            | _ => .stop "lifetime.start returned value"
          else .stop "lifetime.start on allocation with symbolic slots"
@@ -4430,172 +4411,145 @@ theorem sext_ok {hP : PrivOK ops E.layout} (s : SThread) (m : σ) (b : B)
         · simp only [vs] at hsh; simp only [hsh, ↓reduceIte]; trivial
         · have hshF : (p.yieldShared && vs.any p.shared) = false := Bool.eq_false_iff.mpr hsh
           simp only [vs] at hsh; simp only [hsh, Bool.false_eq_true, ↓reduceIte]
-          have hstepCall : ∀ regs st cm, RegsOK V s.regs regs →
-              step ops p nh (s.th regs st) cm () =
-                match ops.call s.ctx name rty vs cm with
-                | .ok (some v, cm') => .next ({ s with
-                    pc := s.pc + 1, steps := s.steps + 1, notes := s.notes ||| (insAt p s.fn s.pc).note }.th
-                      (regs.setIfInBounds (insAt p s.fn s.pc).dst v) st) cm' ()
-                | .ok (none, cm') => .next ({ s with
-                    pc := s.pc + 1, steps := s.steps + 1, notes := s.notes ||| 0 }.th regs st) cm' ()
-                | .error f => cfault s regs st (insAt p s.fn s.pc) cm f := by
-            intro regs st cm hr
-            have hm := map_val hconc hr
-            rw [step_ext ops p s regs st cm hop (by rw [hm]; exact hudF), hm]
-            simp only [vs] at hunF hshF
-            simp only [hunF, hshF, Bool.false_eq_true, ↓reduceIte]; rfl
-          by_cases hok1 : (s.sm.isEmpty || isNoopExt name) = true
-          · simp only [hok1, ↓reduceIte]
-            rcases Bool.or_eq_true_iff.mp hok1 with hemp | hnoop
-            · have hsmNil : s.sm = [] := List.isEmpty_iff.mp hemp
-              cases hcl : ops.call s.ctx name rty vs m with
-              | error f =>
-                exact sfault_ok (B.le_refl _) fun _ regs st cm hr _ hm => by
-                  have hcmEq : cm = m := hP.empty_eq V m cm (hsmNil ▸ hm)
-                  subst cm
-                  rw [hstepCall regs st m hr, hcl]
-              | ok rm =>
-                obtain ⟨r, m'⟩ := rm
-                cases r with
-                | some v =>
-                  refine ⟨B.le_refl _, fun _ regs st cm hr hstk hm => ?_⟩
-                  have hcmEq : cm = m := hP.empty_eq V m cm (hsmNil ▸ hm)
-                  subst cm
-                  have h1 : step ops p nh (s.th regs st) m () =
-                      .next ({ s with
-                        pc := s.pc + 1, steps := s.steps + 1,
-                        notes := s.notes ||| (insAt p s.fn s.pc).note }.th
-                          (regs.setIfInBounds (insAt p s.fn s.pc).dst v) st) m' () := by
+          by_cases hsc : Monitor.isSincos name = true
+          · simp only [hsc, ↓reduceIte]; trivial
+          · simp only [hsc, Bool.false_eq_true, ↓reduceIte]
+            have hstepCall : ∀ regs st cm, RegsOK V s.regs regs →
+                step ops p nh (s.th regs st) cm () =
+                  match ops.call s.ctx name rty vs cm with
+                  | .ok (some v, cm') => .next ({ s with
+                      pc := s.pc + 1, steps := s.steps + 1, notes := s.notes ||| (insAt p s.fn s.pc).note }.th
+                        (regs.setIfInBounds (insAt p s.fn s.pc).dst v) st) cm' ()
+                  | .ok (none, cm') => .next ({ s with
+                      pc := s.pc + 1, steps := s.steps + 1, notes := s.notes ||| 0 }.th regs st) cm' ()
+                  | .error f => cfault s regs st (insAt p s.fn s.pc) cm f := by
+              intro regs st cm hr
+              have hm := map_val hconc hr
+              rw [step_ext ops p s regs st cm hop (by rw [hm]; exact hudF), hm]
+              simp only [vs] at hunF hshF
+              simp only [hunF, hshF, Bool.false_eq_true, ↓reduceIte]; rfl
+            by_cases hok1 : (s.sm.isEmpty || isNoopExt name) = true
+            · simp only [hok1, ↓reduceIte]
+              rcases Bool.or_eq_true_iff.mp hok1 with hemp | hnoop
+              · have hsmNil : s.sm = [] := List.isEmpty_iff.mp hemp
+                cases hcl : ops.call s.ctx name rty vs m with
+                | error f =>
+                  exact sfault_ok (B.le_refl _) fun _ regs st cm hr _ hm => by
+                    have hcmEq : cm = m := hP.empty_eq V m cm (hsmNil ▸ hm)
+                    subst cm
                     rw [hstepCall regs st m hr, hcl]
-                  let s' : SThread := { s with
-                    pc := s.pc + 1,
-                    regs := s.regs.setIfInBounds (insAt p s.fn s.pc).dst (.conc v),
-                    steps := s.steps + 1, notes := s.notes ||| (insAt p s.fn s.pc).note }
-                  obtain ⟨regs', hhv, hr'⟩ := cstep_next (E := E) (tgt := tgt) (ans := ans) (fa := fa)
-                    (j := b.vars.size) (s1 := s') h1 (hr.set (RegOK.mkConc v) _)
-                  exact ⟨regs', st, m', hhv, hr',
-                    by rw [havocS_stack]; exact hstk, by rw [havocS_sm]; exact hsmNil.symm ▸ hP.refl V m'⟩
-                | none =>
-                  refine ⟨B.le_refl _, fun _ regs st cm hr hstk hm => ?_⟩
-                  have hcmEq : cm = m := hP.empty_eq V m cm (hsmNil ▸ hm)
-                  subst cm
-                  have h1 : step ops p nh (s.th regs st) m () =
-                      .next ({ s with
-                        pc := s.pc + 1, steps := s.steps + 1,
-                        notes := s.notes ||| 0 }.th regs st) m' () := by
-                    rw [hstepCall regs st m hr, hcl]
-                  let s' : SThread := { s with pc := s.pc + 1, steps := s.steps + 1, notes := s.notes ||| 0 }
-                  obtain ⟨regs', hhv, hr'⟩ := cstep_next (E := E) (tgt := tgt) (ans := ans) (fa := fa)
-                    (j := b.vars.size) (s1 := s') h1 hr
-                  exact ⟨regs', st, m', hhv, hr',
-                    by rw [havocS_stack]; exact hstk, by rw [havocS_sm]; exact hsmNil.symm ▸ hP.refl V m'⟩
-            · cases hcl : ops.call s.ctx name rty vs m with
-              | error f =>
-                exact sfault_ok (B.le_refl _) fun _ regs st cm hr _ hm => by
-                  rw [hstepCall regs st cm hr, (hP.call_noop V m s.sm cm s.ctx name rty vs hm hnoop).2 f hcl]
-              | ok rm =>
-                obtain ⟨r, m'⟩ := rm
-                cases r with
-                | some v =>
-                  refine ⟨B.le_refl _, fun _ regs st cm hr hstk hm => ?_⟩
-                  obtain ⟨hmEq, hcc⟩ := (hP.call_noop V m s.sm cm s.ctx name rty vs hm hnoop).1 (some v) m' hcl
-                  subst hmEq
-                  have h1 : step ops p nh (s.th regs st) cm () =
-                      .next ({ s with
-                        pc := s.pc + 1, steps := s.steps + 1,
-                        notes := s.notes ||| (insAt p s.fn s.pc).note }.th
-                          (regs.setIfInBounds (insAt p s.fn s.pc).dst v) st) cm () := by
-                    rw [hstepCall regs st cm hr, hcc]
-                  let s' : SThread := { s with
-                    pc := s.pc + 1,
-                    regs := s.regs.setIfInBounds (insAt p s.fn s.pc).dst (.conc v),
-                    steps := s.steps + 1, notes := s.notes ||| (insAt p s.fn s.pc).note }
-                  obtain ⟨regs', hhv, hr'⟩ := cstep_next (E := E) (tgt := tgt) (ans := ans) (fa := fa)
-                    (j := b.vars.size) (s1 := s') h1 (hr.set (RegOK.mkConc v) _)
-                  exact ⟨regs', st, cm, hhv, hr',
-                    by rw [havocS_stack]; exact hstk, by rw [havocS_sm]; exact hm⟩
-                | none =>
-                  refine ⟨B.le_refl _, fun _ regs st cm hr hstk hm => ?_⟩
-                  obtain ⟨hmEq, hcc⟩ := (hP.call_noop V m s.sm cm s.ctx name rty vs hm hnoop).1 none m' hcl
-                  subst hmEq
-                  have h1 : step ops p nh (s.th regs st) cm () =
-                      .next ({ s with
-                        pc := s.pc + 1, steps := s.steps + 1,
-                        notes := s.notes ||| 0 }.th regs st) cm () := by
-                    rw [hstepCall regs st cm hr, hcc]
-                  let s' : SThread := { s with pc := s.pc + 1, steps := s.steps + 1, notes := s.notes ||| 0 }
-                  obtain ⟨regs', hhv, hr'⟩ := cstep_next (E := E) (tgt := tgt) (ans := ans) (fa := fa)
-                    (j := b.vars.size) (s1 := s') h1 hr
-                  exact ⟨regs', st, cm, hhv, hr',
-                    by rw [havocS_stack]; exact hstk, by rw [havocS_sm]; exact hm⟩
-          · simp only [hok1, Bool.false_eq_true, ↓reduceIte]
-            cases hld : lifetimeDir name with
-            | none => trivial
-            | some isStart =>
-              cases hv1 : (vs[1]? : Option Val) with
-              | none => simp only [hv1]; trivial
-              | some v1 =>
-                cases isStart with
-                | false =>
-                  cases v1 with
-                  | ptr as q =>
-                    cases hcl : ops.call s.ctx name rty vs m with
-                    | error f =>
-                      exact sfault_ok (B.le_refl _) fun _ regs st cm hr _ hm => by
-                        rw [hstepCall regs st cm hr,
-                          (hP.call_lifetime_end V m s.sm cm s.ctx name rty vs as q hm hld hv1).2 f hcl]
-                    | ok rm =>
-                      obtain ⟨r, m'⟩ := rm
-                      cases r with
-                      | some _ => trivial
-                      | none =>
-                        refine ⟨B.le_refl _, fun _ regs st cm hr hstk hm => ?_⟩
-                        obtain ⟨cm', hcc, hm'⟩ :=
-                          (hP.call_lifetime_end V m s.sm cm s.ctx name rty vs as q hm hld hv1).1 m' hcl
-                        have h1 : step ops p nh (s.th regs st) cm () =
-                            .next ({ s with
-                              pc := s.pc + 1, steps := s.steps + 1,
-                              notes := s.notes ||| 0 }.th regs st) cm' () := by
-                          rw [hstepCall regs st cm hr, hcc]
-                        let s' : SThread := { s with pc := s.pc + 1, steps := s.steps + 1, notes := s.notes ||| 0 }
-                        obtain ⟨regs', hhv, hr'⟩ := cstep_next (E := E) (tgt := tgt) (ans := ans) (fa := fa)
-                          (j := b.vars.size) (s1 := s') h1 hr
-                        exact ⟨regs', st, cm', hhv, hr',
-                          by rw [havocS_stack]; exact hstk, by rw [havocS_sm]; exact hm'⟩
-                  | _ => trivial
-                | true =>
-                  cases v1 with
-                  | ptr as q =>
-                    cases as with
-                    | succ _ => trivial
-                    | zero =>
-                      by_cases halloc : s.sm.all (·.alloc != q.alloc) = true
-                      · simp only [halloc, ↓reduceIte]
-                        cases hcl : ops.call s.ctx name rty vs m with
-                        | error f =>
-                          exact sfault_ok (B.le_refl _) fun _ regs st cm hr _ hm => by
-                            rw [hstepCall regs st cm hr,
-                              (hP.call_lifetime_start V m s.sm cm s.ctx name rty vs q hm hld hv1 halloc).2 f hcl]
-                        | ok rm =>
-                          obtain ⟨r, m'⟩ := rm
-                          cases r with
-                          | some _ => trivial
-                          | none =>
-                            refine ⟨B.le_refl _, fun _ regs st cm hr hstk hm => ?_⟩
+                | ok rm =>
+                  obtain ⟨r, m'⟩ := rm
+                  cases r with
+                  | some v =>
+                    exact snext_ok (B.le_refl _) rfl fun _ regs st cm hr hstk hm => by
+                      have hcmEq : cm = m := hP.empty_eq V m cm (hsmNil ▸ hm)
+                      subst cm
+                      have h1 : step ops p nh (s.th regs st) m () =
+                          .next ({ s with
+                            pc := s.pc + 1, steps := s.steps + 1,
+                            notes := s.notes ||| (insAt p s.fn s.pc).note }.th
+                              (regs.setIfInBounds (insAt p s.fn s.pc).dst v) st) m' () := by
+                        rw [hstepCall regs st m hr, hcl]
+                      exact ⟨_, st, m', h1, hr.set (RegOK.mkConc v) _, hstk, hsmNil.symm ▸ hP.refl V m'⟩
+                  | none =>
+                    exact snext_ok (B.le_refl _) rfl fun _ regs st cm hr hstk hm => by
+                      have hcmEq : cm = m := hP.empty_eq V m cm (hsmNil ▸ hm)
+                      subst cm
+                      have h1 : step ops p nh (s.th regs st) m () =
+                          .next ({ s with
+                            pc := s.pc + 1, steps := s.steps + 1,
+                            notes := s.notes ||| 0 }.th regs st) m' () := by
+                        rw [hstepCall regs st m hr, hcl]
+                      exact ⟨regs, st, m', h1, hr, hstk, hsmNil.symm ▸ hP.refl V m'⟩
+              · cases hcl : ops.call s.ctx name rty vs m with
+                | error f =>
+                  exact sfault_ok (B.le_refl _) fun _ regs st cm hr _ hm => by
+                    rw [hstepCall regs st cm hr, (hP.call_noop V m s.sm cm s.ctx name rty vs hm hnoop).2 f hcl]
+                | ok rm =>
+                  obtain ⟨r, m'⟩ := rm
+                  cases r with
+                  | some v =>
+                    exact snext_ok (B.le_refl _) rfl fun _ regs st cm hr hstk hm => by
+                      obtain ⟨hmEq, hcc⟩ := (hP.call_noop V m s.sm cm s.ctx name rty vs hm hnoop).1 (some v) m' hcl
+                      subst hmEq
+                      have h1 : step ops p nh (s.th regs st) cm () =
+                          .next ({ s with
+                            pc := s.pc + 1, steps := s.steps + 1,
+                            notes := s.notes ||| (insAt p s.fn s.pc).note }.th
+                              (regs.setIfInBounds (insAt p s.fn s.pc).dst v) st) cm () := by
+                        rw [hstepCall regs st cm hr, hcc]
+                      exact ⟨_, st, cm, h1, hr.set (RegOK.mkConc v) _, hstk, hm⟩
+                  | none =>
+                    exact snext_ok (B.le_refl _) rfl fun _ regs st cm hr hstk hm => by
+                      obtain ⟨hmEq, hcc⟩ := (hP.call_noop V m s.sm cm s.ctx name rty vs hm hnoop).1 none m' hcl
+                      subst hmEq
+                      have h1 : step ops p nh (s.th regs st) cm () =
+                          .next ({ s with
+                            pc := s.pc + 1, steps := s.steps + 1,
+                            notes := s.notes ||| 0 }.th regs st) cm () := by
+                        rw [hstepCall regs st cm hr, hcc]
+                      exact ⟨regs, st, cm, h1, hr, hstk, hm⟩
+            · simp only [hok1, Bool.false_eq_true, ↓reduceIte]
+              cases hld : lifetimeDir name with
+              | none => trivial
+              | some isStart =>
+                cases hv1 : (vs[1]? : Option Val) with
+                | none => simp only [hv1]; trivial
+                | some v1 =>
+                  cases isStart with
+                  | false =>
+                    cases v1 with
+                    | ptr as q =>
+                      cases hcl : ops.call s.ctx name rty vs m with
+                      | error f =>
+                        exact sfault_ok (B.le_refl _) fun _ regs st cm hr _ hm => by
+                          rw [hstepCall regs st cm hr,
+                            (hP.call_lifetime_end V m s.sm cm s.ctx name rty vs as q hm hld hv1).2 f hcl]
+                      | ok rm =>
+                        obtain ⟨r, m'⟩ := rm
+                        cases r with
+                        | some _ => trivial
+                        | none =>
+                          exact snext_ok (B.le_refl _) rfl fun _ regs st cm hr hstk hm => by
                             obtain ⟨cm', hcc, hm'⟩ :=
-                              (hP.call_lifetime_start V m s.sm cm s.ctx name rty vs q hm hld hv1 halloc).1 m' hcl
+                              (hP.call_lifetime_end V m s.sm cm s.ctx name rty vs as q hm hld hv1).1 m' hcl
                             have h1 : step ops p nh (s.th regs st) cm () =
                                 .next ({ s with
                                   pc := s.pc + 1, steps := s.steps + 1,
                                   notes := s.notes ||| 0 }.th regs st) cm' () := by
                               rw [hstepCall regs st cm hr, hcc]
-                            let s' : SThread := { s with pc := s.pc + 1, steps := s.steps + 1, notes := s.notes ||| 0 }
-                            obtain ⟨regs', hhv, hr'⟩ := cstep_next (E := E) (tgt := tgt) (ans := ans) (fa := fa)
-                              (j := b.vars.size) (s1 := s') h1 hr
-                            exact ⟨regs', st, cm', hhv, hr',
-                              by rw [havocS_stack]; exact hstk, by rw [havocS_sm]; exact hm'⟩
-                      · simp only [halloc, Bool.false_eq_true, ↓reduceIte]; trivial
-                  | _ => trivial
+                            exact ⟨regs, st, cm', h1, hr, hstk, hm'⟩
+                    | _ => trivial
+                  | true =>
+                    cases v1 with
+                    | ptr as q =>
+                      cases as with
+                      | succ _ => trivial
+                      | zero =>
+                        by_cases halloc : s.sm.all (·.alloc != q.alloc) = true
+                        · simp only [halloc, ↓reduceIte]
+                          cases hcl : ops.call s.ctx name rty vs m with
+                          | error f =>
+                            exact sfault_ok (B.le_refl _) fun _ regs st cm hr _ hm => by
+                              rw [hstepCall regs st cm hr,
+                                (hP.call_lifetime_start V m s.sm cm s.ctx name rty vs q hm hld hv1 halloc).2 f hcl]
+                          | ok rm =>
+                            obtain ⟨r, m'⟩ := rm
+                            cases r with
+                            | some _ => trivial
+                            | none =>
+                              exact snext_ok (B.le_refl _) rfl fun _ regs st cm hr hstk hm => by
+                                obtain ⟨cm', hcc, hm'⟩ :=
+                                  (hP.call_lifetime_start V m s.sm cm s.ctx name rty vs q hm hld hv1 halloc).1 m' hcl
+                                have h1 : step ops p nh (s.th regs st) cm () =
+                                    .next ({ s with
+                                      pc := s.pc + 1, steps := s.steps + 1,
+                                      notes := s.notes ||| 0 }.th regs st) cm' () := by
+                                  rw [hstepCall regs st cm hr, hcc]
+                                exact ⟨regs, st, cm', h1, hr, hstk, hm'⟩
+                        · simp only [halloc, Bool.false_eq_true, ↓reduceIte]; trivial
+                    | _ => trivial
 
 theorem ssync_ok {hP : PrivOK ops E.layout} {env : Nat → Nat} (G : Good env V bF ans)
     (s : SThread) (m : σ) (b : B) {k : Sync} {rty : Ty} {args : Array Opnd} {prio : Nat}
@@ -4801,41 +4755,36 @@ theorem scall_ok {hP : PrivOK ops E.layout} (s : SThread) (m : σ) (b : B)
     exact sfault_ok (B.le_refl _) fun _ regs st cm _ _ _ => by
       rw [step_call ops p s regs st cm hop, ite_eq_left hd]
   · simp only [hd, ↓reduceIte]
-    refine ⟨B.le_refl _, fun _ regs st cm hr hstk hm => ?_⟩
-    have hinit : RegsOK V (Array.replicate (p.fns.getD g default).nregs (.conc unset))
-        (Array.replicate (p.fns.getD g default).nregs unset) :=
-      ⟨by simp, fun _ _ _ => by simp [RegOK]⟩
-    have hfold : ∀ (l : List Nat) (sr : Array SV) (cr : Array Val), RegsOK V sr cr →
-        RegsOK V
-          (l.foldl (fun r i => r.setIfInBounds (i + 1) (sfetch s.regs args[i]!)) sr)
-          (l.foldl (fun r i => r.setIfInBounds (i + 1) (fetch regs args[i]!)) cr) := by
-      intro l
-      induction l with
-      | nil => intro _ _ h; exact h
-      | cons i l ih =>
-        intro sr cr h
-        exact ih _ _ (h.set (hr.fetch args[i]!) (i + 1))
-    have hfregs := hfold (List.range args.size) _ _ hinit
-    let s' : SThread := { s with
-      fn := g, pc := 0,
-      regs := (List.range args.size).foldl (fun r i => r.setIfInBounds (i + 1) (sfetch s.regs args[i]!))
-        (Array.replicate (p.fns.getD g default).nregs (.conc unset)),
-      allocs := [], dst := (insAt p s.fn s.pc).dst,
-      stack := ⟨s.fn, s.pc + 1, s.regs, s.allocs, s.dst⟩ :: s.stack,
-      depth := s.depth + 1, steps := s.steps + 1 }
-    let st' := (⟨s.fn, s.pc + 1, regs, s.allocs, s.dst⟩ : Frame) :: st
-    have hst : step ops p nh (s.th regs st) cm () =
-        .next (s'.th
-          ((List.range args.size).foldl (fun r i => r.setIfInBounds (i + 1) (fetch regs args[i]!))
-            (Array.replicate (p.fns.getD g default).nregs unset))
-          st') cm () := by
-      rw [step_call ops p s regs st cm hop]
-      simp only [hd, ↓reduceIte]; rfl
-    obtain ⟨regs', hhv, hr'⟩ := cstep_next (E := E) (tgt := tgt) (ans := ans) (fa := fa)
-      (j := b.vars.size) (s1 := s') hst hfregs
-    exact ⟨regs', st', cm, hhv, hr',
-      by rw [havocS_stack]; exact ⟨⟨rfl, rfl, hr, rfl, rfl⟩, hstk⟩,
-      by rw [havocS_sm]; exact hm⟩
+    exact snext_ok (B.le_refl _) rfl fun _ regs st cm hr hstk hm => by
+      have hinit : RegsOK V (Array.replicate (p.fns.getD g default).nregs (.conc unset))
+          (Array.replicate (p.fns.getD g default).nregs unset) :=
+        ⟨by simp, fun _ _ _ => by simp [RegOK]⟩
+      have hfold : ∀ (l : List Nat) (sr : Array SV) (cr : Array Val), RegsOK V sr cr →
+          RegsOK V
+            (l.foldl (fun r i => r.setIfInBounds (i + 1) (sfetch s.regs args[i]!)) sr)
+            (l.foldl (fun r i => r.setIfInBounds (i + 1) (fetch regs args[i]!)) cr) := by
+        intro l
+        induction l with
+        | nil => intro _ _ h; exact h
+        | cons i l ih =>
+          intro sr cr h
+          exact ih _ _ (h.set (hr.fetch args[i]!) (i + 1))
+      have hfregs := hfold (List.range args.size) _ _ hinit
+      let st' := (⟨s.fn, s.pc + 1, regs, s.allocs, s.dst⟩ : Frame) :: st
+      have hst : step ops p nh (s.th regs st) cm () =
+          .next ({ s with
+            fn := g, pc := 0,
+            regs := (List.range args.size).foldl (fun r i => r.setIfInBounds (i + 1) (sfetch s.regs args[i]!))
+              (Array.replicate (p.fns.getD g default).nregs (.conc unset)),
+            allocs := [], dst := (insAt p s.fn s.pc).dst,
+            stack := ⟨s.fn, s.pc + 1, s.regs, s.allocs, s.dst⟩ :: s.stack,
+            depth := s.depth + 1, steps := s.steps + 1 }.th
+            ((List.range args.size).foldl (fun r i => r.setIfInBounds (i + 1) (fetch regs args[i]!))
+              (Array.replicate (p.fns.getD g default).nregs unset))
+            st') cm () := by
+        rw [step_call ops p s regs st cm hop]
+        simp only [hd, ↓reduceIte]; rfl
+      exact ⟨_, st', cm, hst, hfregs, ⟨⟨rfl, rfl, hr, rfl, rfl⟩, hstk⟩, hm⟩
 
 theorem sret_ok {hP : PrivOK ops E.layout} (s : SThread) (m : σ) (b : B)
     {v : Option Opnd} (hop : (insAt p s.fn s.pc).op = .ret v) :
@@ -4859,43 +4808,39 @@ theorem sret_ok {hP : PrivOK ops E.layout} (s : SThread) (m : σ) (b : B)
     | nil => trivial
     | cons sfr srest =>
       obtain ⟨cf, cpc, scregs, calloc, cdst⟩ := sfr
-      refine ⟨B.le_refl _, fun _ regs st cm hr hstk hm => ?_⟩
-      cases st with
-      | nil => rw [hstS] at hstk; cases hstk
-      | cons cfr crest =>
-        rw [hstS] at hstk
-        obtain ⟨⟨hfn, hpc, hcregs, hal, hdst⟩, hrestOK⟩ := hstk
-        obtain ⟨cf', cpc', cregs, calloc', cdst'⟩ := cfr
-        simp only at hfn hpc hcregs hal hdst
-        subst hfn; subst hpc; subst hal; subst hdst
-        have hfree : ∀ (als : List Val) (m0 cm0 : σ), hP.rel V m0 s.sm cm0 →
-            hP.rel V (als.foldl ops.free m0) s.sm (als.foldl ops.free cm0) := by
-          intro als
-          induction als with
-          | nil => intro _ _ h; exact h
-          | cons ptr als ih => intro _ _ h; exact ih _ _ (hP.free_ok V _ s.sm _ ptr h)
-        have hm' := hfree s.allocs m cm hm
-        have hcregs' : RegsOK V
-            (match v.map (sfetch s.regs) with | some x => scregs.setIfInBounds s.dst x | none => scregs)
-            (match v.map (fetch regs) with | some x => cregs.setIfInBounds s.dst x | none => cregs) := by
-          cases v with
-          | none => exact hcregs
-          | some o => exact hcregs.set (hr.fetch o) s.dst
-        let s' : SThread := { s with
-          fn := cf, pc := cpc,
-          regs := match v.map (sfetch s.regs) with | some x => scregs.setIfInBounds s.dst x | none => scregs,
-          allocs := calloc, dst := cdst, stack := srest,
-          depth := s.depth - 1, steps := s.steps + 1 }
-        have hstep : step ops p nh (s.th regs (⟨cf, cpc, cregs, calloc, cdst⟩ :: crest)) cm () =
-            .next (s'.th
-              (match v.map (fetch regs) with | some x => cregs.setIfInBounds s.dst x | none => cregs)
-              crest) (s.allocs.foldl ops.free cm) () := by
-          rw [step_ret ops p s regs _ cm hop]
-          dsimp only; rw [hrvAny regs hr, huF]; simp only [Bool.false_eq_true, ↓reduceIte]; rfl
-        obtain ⟨regs', hhv, hr'⟩ := cstep_next (E := E) (tgt := tgt) (ans := ans) (fa := fa)
-          (j := b.vars.size) (s1 := s') hstep hcregs'
-        exact ⟨regs', crest, s.allocs.foldl ops.free cm, hhv, hr',
-          by rw [havocS_stack]; exact hrestOK, by rw [havocS_sm]; exact hm'⟩
+      exact snext_ok (B.le_refl _) rfl fun _ regs st cm hr hstk hm => by
+        cases st with
+        | nil => rw [hstS] at hstk; cases hstk
+        | cons cfr crest =>
+          rw [hstS] at hstk
+          obtain ⟨⟨hfn, hpc, hcregs, hal, hdst⟩, hrestOK⟩ := hstk
+          obtain ⟨cf', cpc', cregs, calloc', cdst'⟩ := cfr
+          simp only at hfn hpc hcregs hal hdst
+          subst hfn; subst hpc; subst hal; subst hdst
+          have hfree : ∀ (als : List Val) (m0 cm0 : σ), hP.rel V m0 s.sm cm0 →
+              hP.rel V (als.foldl ops.free m0) s.sm (als.foldl ops.free cm0) := by
+            intro als
+            induction als with
+            | nil => intro _ _ h; exact h
+            | cons ptr als ih => intro _ _ h; exact ih _ _ (hP.free_ok V _ s.sm _ ptr h)
+          have hm' := hfree s.allocs m cm hm
+          have hcregs' : RegsOK V
+              (match v.map (sfetch s.regs) with | some x => scregs.setIfInBounds s.dst x | none => scregs)
+              (match v.map (fetch regs) with | some x => cregs.setIfInBounds s.dst x | none => cregs) := by
+            cases v with
+            | none => exact hcregs
+            | some o => exact hcregs.set (hr.fetch o) s.dst
+          have hstep : step ops p nh (s.th regs (⟨cf, cpc, cregs, calloc, cdst⟩ :: crest)) cm () =
+              .next ({ s with
+                fn := cf, pc := cpc,
+                regs := match v.map (sfetch s.regs) with | some x => scregs.setIfInBounds s.dst x | none => scregs,
+                allocs := calloc, dst := cdst, stack := srest,
+                depth := s.depth - 1, steps := s.steps + 1 }.th
+                (match v.map (fetch regs) with | some x => cregs.setIfInBounds s.dst x | none => cregs)
+                crest) (s.allocs.foldl ops.free cm) () := by
+            rw [step_ret ops p s regs _ cm hop]
+            dsimp only; rw [hrvAny regs hr, huF]; simp only [Bool.false_eq_true, ↓reduceIte]; rfl
+          exact ⟨_, crest, s.allocs.foldl ops.free cm, hstep, hcregs', hrestOK, hm'⟩
 
 theorem sstep_ok {hP : PrivOK ops E.layout} (hI : IntOK ops) (hF : FltOK ops) (hG : GepOK ops E.layout)
     {env : Nat → Nat} (G : Good env V bF ans) (s : SThread) (m : σ) (b : B) :
@@ -5057,6 +5002,30 @@ theorem concrete_sound_of_check (L : Layout) (ftz : Bool) (hL : E.layout = L)
     drive (Concrete.ops L ftz) p E tgt ans fa n t m 0 = true :=
   formula_sound_of_check (intOK_concrete L ftz) (fltOK_concrete L ftz)
     (hL ▸ gepOK_concrete L ftz) (hL ▸ privOK_concrete L ftz) h hwf proof hchk ans fa
+
+/-- Concrete soundness matching `Symb.solve`'s LRAT check on `F.optProg`
+(simplify → COI prune → `withDivFacts` → simplify → bit-blast). -/
+theorem concrete_sound_of_check_opt (L : Layout) (ftz : Bool) (hL : E.layout = L)
+    {n : Nat} {t : Thread} {m : Concrete.Priv} {F : Symb.Prog} {vars : Array Nat}
+    (h : formula (Concrete.ops L ftz) p E tgt n t m = .ok (F, vars))
+    (hwf : F.wf = true) (proof : Array Std.Tactic.BVDecide.LRAT.IntAction)
+    (hchk : Std.Tactic.BVDecide.LRAT.check proof F.optProg.1.cnfS = true) (ans fa : Nat → UInt64) :
+    drive (Concrete.ops L ftz) p E tgt ans fa n t m 0 = true :=
+  formula_sound (intOK_concrete L ftz) (fltOK_concrete L ftz)
+    (hL ▸ gepOK_concrete L ftz) (hL ▸ privOK_concrete L ftz) h hwf
+    (F.holds_of_check_opt hwf proof hchk) ans fa
+
+/-- Concrete soundness matching `Symb.solve`'s constant-true short-circuit on `F.optProg`. -/
+theorem concrete_sound_of_opt_imm (L : Layout) (ftz : Bool) (hL : E.layout = L)
+    {n : Nat} {t : Thread} {m : Concrete.Priv} {F : Symb.Prog} {vars : Array Nat}
+    (h : formula (Concrete.ops L ftz) p E tgt n t m = .ok (F, vars))
+    (hwf : F.wf = true) {v : Nat}
+    (hrep : F.optProg.1.goal.rep F.optProg.1.simp.reps = .imm v)
+    (hv : (v % 2 == 1) = true) (ans fa : Nat → UInt64) :
+    drive (Concrete.ops L ftz) p E tgt ans fa n t m 0 = true :=
+  formula_sound (intOK_concrete L ftz) (fltOK_concrete L ftz)
+    (hL ▸ gepOK_concrete L ftz) (hL ▸ privOK_concrete L ftz) h hwf
+    (F.holds_of_opt_imm hwf hrep hv) ans fa
 
 end Run
 

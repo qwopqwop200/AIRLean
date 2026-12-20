@@ -160,15 +160,17 @@ def icbAfterDirect (cx : Ctx) (a b : Op) : Bool :=
   !cx.icb.contains x.n &&
     cx.icb.any fun n => x.n < n && n ≤ y.n && t.ops.any fun o => o.n == n && o.enc == x.enc
 
-/-- A Metal 4 queue barrier on the earlier operation's encoder (as producer) or the later
-operation's encoder (as consumer) that did not order them (e.g. `MTL4VisibilityOptionNone`,
-wrong stage mask, or encoded on the wrong side of an op). On Apple M4 (`hazards.ordering_mtl4`)
-`vis = 0` and mispositioned queue barriers never overlapped (0 of 20–50 runs), so such pairs
-stay SUSPECT. -/
+/-- A Metal 4 queue barrier on the earlier operation's encoder (as producer), on an intermediate
+encoder between the two (as producer), or on the later operation's encoder (as consumer) that did
+not order them (e.g. `MTL4VisibilityOptionNone`, wrong stage mask, or encoded on the wrong side
+of an op). On Apple M4 (`hazards.ordering_mtl4`) `vis = 0` and mispositioned queue barriers never
+overlapped (0 of 20–50 runs), so such pairs stay SUSPECT. -/
 def partialMtl4QBarrier (a b : Op) : Bool :=
   let (x, y) := if a.n ≤ b.n then (a, b) else (b, a)
   t.qBarriers.any fun qb =>
-    (qb.isProducer && qb.enc == x.enc) || (!qb.isProducer && qb.enc == y.enc)
+    (qb.isProducer &&
+      (qb.enc == x.enc || (decide (PriorEnc t x.enc qb.enc) && decide (PriorEnc t qb.enc y.enc)))) ||
+    (!qb.isProducer && qb.enc == y.enc)
 
 /-- A Metal 4 stage-annotated fence on the earlier operation's encoder (update) or the later
 operation's encoder (wait) that did not order them (wrong stage mask or mispositioned relative
@@ -438,23 +440,45 @@ def DoneBefore (c n : Nat) : Prop :=
       ∃ k ∈ (queuedOf t p.1).toList, ∃ k0 ∈ (queuedOf t c).toList, k0 < k)) ∧
     ((∃ x ∈ p.2.complete.toList, x < n) ∨ ∃ x ∈ p.2.host.toList, x < n)
 
-/-- The program saw, before `n`, an event value that `o`'s command buffer
+/-- Helper for `SeenByHost`: host observed an event value `≥ g.v` after `cm` and `g.n` and before `n`. -/
+def HostObservedEv (cm : Nat) (g : EvCmd) (n : Nat) : Prop :=
+  ∃ h ∈ t.hostEv, cm < h.n ∧ g.n < h.n ∧ h.n < n ∧ h.ev = g.ev ∧ g.v ≤ h.v
+
+instance (cm : Nat) (g : EvCmd) (n : Nat) : Decidable (HostObservedEv t cm g n) := by
+  unfold HostObservedEv; infer_instance
+
+/-- Helper for `SeenByHost`: a later Metal 3 command buffer queued after `o.cb` on the same queue
+signalled a shared event that the host observed before `n`. -/
+def SeenByHostLater (o : Op) (n : Nat) : Prop :=
+  ∃ ci ∈ (t.cb o.cb).toList, ci.mtl4 = false ∧ ci.q ≠ 0 ∧ ∃ k0 ∈ (queuedOf t o.cb).toList,
+    ∃ g ∈ t.signals, g.cb ≠ o.cb ∧
+      ∃ cg ∈ (t.cb g.cb).toList, cg.mtl4 = false ∧ cg.q = ci.q ∧
+        ∃ kg ∈ (queuedOf t g.cb).toList, k0 < kg ∧
+        ∃ cm ∈ cg.commit.toList, HostObservedEv t cm g n
+
+instance (o : Op) (n : Nat) : Decidable (SeenByHostLater t o n) := by
+  unfold SeenByHostLater; infer_instance
+
+/-- The program saw, before `n`, an event value that `o`'s command buffer (or a later command
+buffer queued after it on the same Metal 3 queue, or its queue via `qSignals` after its commit)
 signals after `o` (and after its command buffer was committed). -/
 def SeenByHost (o : Op) (n : Nat) : Prop :=
   (∃ ci ∈ (t.cb o.cb).toList, ∃ k ∈ ci.commit.toList,
-    ∃ g ∈ t.signals, g.cb = o.cb ∧ o.n < g.n ∧
-      ∃ h ∈ t.hostEv, k < h.n ∧ g.n < h.n ∧ h.n < n ∧ h.ev = g.ev ∧ g.v ≤ h.v) ∨
+    ∃ g ∈ t.signals, g.cb = o.cb ∧ o.n < g.n ∧ HostObservedEv t k g n) ∨
+  SeenByHostLater t o n ∨
   (∃ ci ∈ (t.cb o.cb).toList, ci.q ≠ 0 ∧ ∃ k ∈ ci.commit.toList,
     ∃ g ∈ t.qSignals, g.q = ci.q ∧ k < g.n ∧
       ∃ h ∈ t.hostEv, g.n < h.n ∧ h.n < n ∧ h.ev = g.ev ∧ g.v ≤ h.v)
 
-/-- The command buffer signals or waits for an event, or one ahead of it in
-its queue (or of unknown queue) waits for one (including Metal 4 queue-level
-`qSignals` / `qWaits` on its queue or when a queue is unknown). -/
+/-- The command buffer signals or waits for an event, one ahead of it in its queue (or of unknown
+queue) waits for one, or one behind it in its queue (or of unknown queue) signals one (including
+Metal 4 queue-level `qSignals` / `qWaits` on its queue or when a queue is unknown). -/
 def EventSync (c : Nat) : Prop :=
   (∃ g ∈ t.signals, g.cb = c) ∨ (∃ w ∈ t.waits, w.cb = c) ∨
     (∃ w ∈ t.waits, w.cb ≠ c ∧ ∃ kx ∈ (queuedOf t w.cb).toList, ∃ k ∈ (queuedOf t c).toList, kx < k ∧
       ∀ cx ∈ (t.cb w.cb).toList, ∀ ci ∈ (t.cb c).toList, cx.q = 0 ∨ ci.q = 0 ∨ cx.q = ci.q) ∨
+    (∃ g ∈ t.signals, g.cb ≠ c ∧ ∃ k ∈ (queuedOf t c).toList, ∃ kg ∈ (queuedOf t g.cb).toList, k < kg ∧
+      ∀ cg ∈ (t.cb g.cb).toList, ∀ ci ∈ (t.cb c).toList, cg.q = 0 ∨ ci.q = 0 ∨ cg.q = ci.q) ∨
     ((∃ g ∈ t.qSignals, ∀ ci ∈ (t.cb c).toList, ci.q = 0 ∨ g.q = 0 ∨ g.q = ci.q) ∨
      (∃ w ∈ t.qWaits, ∀ ci ∈ (t.cb c).toList, ci.q = 0 ∨ w.q = 0 ∨ w.q = ci.q))
 

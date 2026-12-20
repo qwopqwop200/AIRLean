@@ -68,6 +68,7 @@ def parsePre (text : String) : TM (Except String Tm) := do
     | ["goal", g] =>
       let some i := g.toNat? | return .error s!"goal {g}"
       let some t := nodes[i]? | return .error s!"goal {g}"
+      unless t.w == 1 do return .error s!"goal of width other than 1: {t.w}"
       match ops[i]? with
       | some ("not", [x]) =>
         match x.toNat?.bind (nodes[·]?) with
@@ -76,32 +77,47 @@ def parsePre (text : String) : TM (Except String Tm) := do
       | _ => return .ok (← notT t)
     | k :: ws :: args =>
       let some w := ws.toNat? | return .error s!"malformed line: {line}"
-      let opnd (s : String) (w : Nat) : Option Tm :=
-        if s.startsWith "#" then (s.drop 1).toString.toNat?.map (Tm.c · w) else s.toNat?.bind (nodes[·]?)
+      unless 0 < w do return .error s!"width 0: {line}"
+      let nodeArg (s : String) : Option Tm :=
+        if s.startsWith "#" then none else s.toNat?.bind (nodes[·]?)
+      let expectArg (s : String) (ew : Nat) : Option Tm :=
+        if s.startsWith "#" then
+          match (s.drop 1).toString.toNat? with
+          | some v => if v < 2 ^ ew then some (Tm.c v ew) else none
+          | none => none
+        else
+          match s.toNat?.bind (nodes[·]?) with
+          | some t => if t.w == ew then some t else none
+          | none => none
       let r : Option Tm ← match k, args with
         | "var", [name] => some <$> var name w
-        | "const", [v] => pure (v.toNat?.map (Tm.c · w))
-        | "neg", [x] => match opnd x w with
+        | "const", [v] => pure (match v.toNat? with
+          | some n => if n < 2 ^ w then some (Tm.c n w) else none
+          | none => none)
+        | "neg", [x] => match expectArg x w with
           | some x => some <$> bin .sub (Tm.c 0 w) x
           | none => pure none
-        | "not", [x] => match opnd x w with
-          | some x => some <$> notT x
+        | "not", [x] => match expectArg x w with
+          | some x => some <$> (if w == 1 then notT x else bin .xor x (Tm.c (mask w) w))
           | none => pure none
-        | "zext", [x] => match opnd x w with
-          | some x => some <$> zextT (w - x.w) x
+        | "zext", [x] => match nodeArg x with
+          | some x => if x.w ≤ w then some <$> zextT (w - x.w) x else pure none
           | none => pure none
-        | "sext", [x] => match opnd x w with
-          | some x => some <$> sextT (w - x.w) x
+        | "sext", [x] => match nodeArg x with
+          | some x => if x.w ≤ w then some <$> sextT (w - x.w) x else pure none
           | none => pure none
-        | "extract", [lo, x] => match lo.toNat?, opnd x 1 with
-          | some lo, some x => some <$> extractT (lo + w - 1) lo x
+        | "extract", [lo, x] => match lo.toNat?, nodeArg x with
+          | some lo, some x => if lo + w ≤ x.w then some <$> extractT (lo + w - 1) lo x else pure none
           | _, _ => pure none
-        | "concat", [x, y] => match opnd x 1 with
-          | some x => match opnd y (w - x.w) with
-            | some y => some <$> concatT x y
-            | none => pure none
+        | "concat", [x, y] => match nodeArg x with
+          | some x =>
+            if x.w < w then
+              match expectArg y (w - x.w) with
+              | some y => some <$> concatT x y
+              | none => pure none
+            else pure none
           | none => pure none
-        | "ite", [c, x, y] => match opnd c 1, opnd x w, opnd y w with
+        | "ite", [c, x, y] => match expectArg c 1, expectArg x w, expectArg y w with
           | some c, some x, some y => some <$> iteT c x y
           | _, _, _ => pure none
         | cmp, [x, y] =>
@@ -116,14 +132,19 @@ def parsePre (text : String) : TM (Except String Tm) := do
           | none => pure none
           | some op =>
             let isCmp := op matches .eq | .ult | .ule | .slt | .sle
-            -- an immediate is read at the other operand's width (comparisons) or at `w`
-            let ow := if isCmp then
-                ((if x.startsWith "#" then none else opnd x 1).orElse fun _ =>
-                  if y.startsWith "#" then none else opnd y 1).map (·.w) |>.getD w
-              else w
-            match opnd x ow, opnd y ow with
-            | some x, some y => some <$> bin op x y
-            | _, _ => pure none
+            if isCmp then
+              if w != 1 then pure none
+              else
+                match (nodeArg x).orElse (fun _ => nodeArg y) with
+                | none => pure none
+                | some n =>
+                  match expectArg x n.w, expectArg y n.w with
+                  | some x, some y => some <$> bin op x y
+                  | _, _ => pure none
+            else
+              match expectArg x w, expectArg y w with
+              | some x, some y => some <$> bin op x y
+              | _, _ => pure none
         | _, _ => pure none
       let some r := r | return .error s!"cannot read the contract's line: {line}"
       nodes := nodes.push r

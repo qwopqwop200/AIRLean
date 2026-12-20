@@ -214,7 +214,7 @@ def anch (op : AOp) (w : Nat) (a b : Opnd) : LM Opnd := do
   let a := normK op.signedRes w a
   let b := normK op.signedRes w b
   match a, b with
-  | .k x, .k y => if poisonK op w y then pure () else return .k (op.f w x y 0)
+  | .k x, .k y => if poisonK op w x y then pure () else return .k (op.f w x y 0)
   | _, _ => pure ()
   if (← isData a) || (← isData b) then
     let full : Int × Int := if op.signedRes then (-2 ^ (w - 1), 2 ^ (w - 1) - 1) else (0, 2 ^ w - 1)
@@ -228,9 +228,11 @@ def anch (op : AOp) (w : Nat) (a b : Opnd) : LM Opnd := do
   emit (.anch op d w a b)
   return .r d
 where
-  poisonK (op : AOp) (w : Nat) (y : Int) : Bool :=
+  poisonK (op : AOp) (w : Nat) (x y : Int) : Bool :=
     match op with
-    | .udiv | .urem | .sdiv | .srem => y == 0
+    | .udiv | .urem => y == 0
+    | .sdiv | .srem =>
+      canonS w y == 0 || (w > 0 && canonS w x == -pw (w - 1) && canonS w y == -1)
     | .lshr | .ashr | .shl => decide (w ≤ canonU w y)
     | _ => false
 
@@ -756,7 +758,7 @@ def rematDef (e : Env) (again : Value → LM RV) (v : Value) (n : String) (t : T
           | .int w x, .int _ y => do
             let d ← newReg; emit (.select d cd x y); return .int w (.r d)
           | .ptr r1 x, .ptr r2 y =>
-            if r1 == r2 then do
+            if r1.isSome && r1 == r2 then do
               let d ← newReg; emit (.select d cd x y); return .ptr r1 (.r d)
             else value e v
           | _, _ => value e v
@@ -792,12 +794,27 @@ def access (e : Env) (kind : String) (ptr : Value) (t : Ty) : LM Unit := do
     modify fun s => { s with accs := s.accs.push ⟨id, s.line, kind, idx, size, off⟩ }
   | _ => pure ()
 
-/-- Whether a constant-buffer argument's declared `typeName` directly identifies a scalar integer
-type (rather than a struct or opaque pointer whose field signedness is unknown). -/
+/-- Known Metal scalar and vector integer `air.arg_type_name` spellings whose signedness is
+directly determined by the type name (excluding structs such as `int_params` or `bool_flags`). -/
+private def knownScalarIntTypes : List String :=
+  ["char", "short", "int", "long", "long long",
+   "signed char", "signed short", "signed int", "signed long", "signed long long",
+   "int8", "int16", "int32", "int64", "int8_t", "int16_t", "int32_t", "int64_t",
+   "ptrdiff_t", "intptr_t",
+   "uchar", "ushort", "uint", "ulong",
+   "unsigned char", "unsigned short", "unsigned int", "unsigned long", "unsigned long long",
+   "uint8", "uint16", "uint32", "uint64", "uint8_t", "uint16_t", "uint32_t", "uint64_t",
+   "size_t", "uintptr_t", "bool",
+   "char2", "char3", "char4", "short2", "short3", "short4",
+   "int2", "int3", "int4", "long2", "long3", "long4",
+   "uchar2", "uchar3", "uchar4", "ushort2", "ushort3", "ushort4",
+   "uint2", "uint3", "uint4", "ulong2", "ulong3", "ulong4",
+   "bool2", "bool3", "bool4"]
+
+/-- Whether a constant-buffer argument's declared `typeName` directly identifies a scalar or vector
+integer type (rather than a struct or opaque pointer whose field signedness is unknown). -/
 private def isKnownScalarIntType (tn : String) : Bool :=
-  ["char", "short", "int", "long", "int8", "int16", "int32", "int64",
-   "uchar", "ushort", "uint", "ulong", "uint8", "uint16", "uint32", "uint64",
-   "unsigned", "size_t", "ptrdiff_t", "bool"].any (tn.startsWith ·)
+  knownScalarIntTypes.contains tn.trimAscii.toString
 
 /-- A scalar read from a constant buffer at a constant offset (`c:` leaves). -/
 def constLoad (e : Env) (idx off w : Nat) : LM Opnd := do
@@ -805,7 +822,7 @@ def constLoad (e : Env) (idx off w : Nat) : LM Opnd := do
   let nm := match ka with
     | some a => if a.name.isEmpty then s!"buffer{idx}" else a.name
     | none => s!"buffer{idx}"
-  let tn := (ka.map (·.typeName)).getD ""
+  let tn := ((ka.map (·.typeName)).getD "").trimAscii.toString
   let signed := !(["u", "unsigned", "size_t", "bool"].any (tn.startsWith ·))
   let knownSign := off == 0 && isKnownScalarIntType tn
   let key := s!"c:{nm}+{off}:{w}"
@@ -849,7 +866,8 @@ def unprovenOf (e : Env) (t : Ty) : LM RV := unprovenOfF e 6 t
 
 def invalidateSlot (s : String) : LM Unit := modify fun st =>
   let m := st.slotMem.fold (fun acc k v => if k.1 == s then acc else acc.insert k v) {}
-  { st with slotMem := m }
+  let sm := st.singleSlotMem.fold (fun acc k v => if k.1 == s then acc else acc.insert k v) {}
+  { st with slotMem := m, singleSlotMem := sm }
 
 /-- A scalar read from a constant buffer at a dynamic offset (e.g. `shape[dim]` or
 `strides[dim]`). Free-size analysis emits a non-data havoc in the parameter's realism range so
@@ -960,7 +978,7 @@ def selectRV (c : Cond) : RV → RV → LM RV
     | _, _ => pure ()
     let d ← newReg; emit (.select d c x y); return .int w (.r d)
   | .ptr r1 x, .ptr r2 y => do
-    if r1 == r2 then
+    if r1.isSome && r1 == r2 then
       let d ← newReg; emit (.select d c x y); return .ptr r1 (.r d)
     else return .ptr none (.k 0)
   | _, _ => return .none
@@ -1006,7 +1024,7 @@ def instr (e : Env) (i : Instr) : LM Unit := do
     | .int _ _, .int _ _ => do
       let d ← newReg; emit (.setc d (← cond e 1 (.local res i.ty))); defn (.int 1 (.r d))
     | .ptr r1 x, .ptr r2 y =>
-      if r1 == r2 then do
+      if r1.isSome && r1 == r2 then do
         let pr := predOf p
         let d ← newReg; emit (.setc d (.cmp pr 64 x y)); defn (.int 1 (.r d))
       else defn (.int 1 (← dataVal 1))
@@ -1550,8 +1568,9 @@ def analyzeAllocas (m : Module) (f : Function) (L : AIRLean.Sem.Layout)
           curTy := et
         | _ => return none
       return some off
-  -- Propagate slot provenance through GEP / bitcast / addrspacecast
-  for _ in [0:4] do
+  -- Propagate slot provenance through GEP / bitcast / addrspacecast / freeze to fixpoint
+  let totalIns : Nat := f.blocks.foldl (fun acc b => acc + b.instrs.size) 0
+  for _ in [0:totalIns + 1] do
     let mut changed := false
     for b in f.blocks do
       for i in b.instrs do
@@ -1562,7 +1581,8 @@ def analyzeAllocas (m : Module) (f : Function) (L : AIRLean.Sem.Layout)
                 match bo, gepConstOff src idx with
                 | some b0, some d0 => (s, some (b0 + d0))
                 | _, _ => (s, none)
-            | .cast .bitcast (.local bn _) _ | .cast .addrspacecast (.local bn _) _ =>
+            | .cast .bitcast (.local bn _) _ | .cast .addrspacecast (.local bn _) _
+            | .freeze (.local bn _) =>
               slotOf.get? bn
             | _ => none
           if let some x := derived then
@@ -1578,6 +1598,18 @@ def analyzeAllocas (m : Module) (f : Function) (L : AIRLean.Sem.Layout)
     let b := f.blocks[bi]
     for i in b.instrs do
       match i.op with
+      | .select _ a b' =>
+        for v in [a, b'] do
+          if let .local vn _ := v then
+            if let some (s, _) := slotOf.get? vn then
+              escaping := escaping.insert s
+              written := written.insert s
+      | .phi inc =>
+        for (v, _) in inc do
+          if let .local vn _ := v then
+            if let some (s, _) := slotOf.get? vn then
+              escaping := escaping.insert s
+              written := written.insert s
       | .store v p _ =>
         if let .local vn _ := v then
           if let some (s, _) := slotOf.get? vn then

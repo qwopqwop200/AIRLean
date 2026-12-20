@@ -103,19 +103,42 @@ end Tables
 
 /-! ## The trace's tables -/
 
+/-- Fast table-backed check matching `hostEvSafe`. -/
+def hostEvSafeF (cbs : HashMap Nat CBInfo) (sigs : HashMap Nat (List EvCmd))
+    (qsigs : HashMap Nat (List QEvCmd)) (hsigs : HashMap Nat (List HostEv))
+    (c : Nat) (ci : CBInfo) (ev v hn : Nat) : Bool :=
+  (hsigs.getD ev []).all (fun hs => !decide (v ≤ hs.v) || decide (hn < hs.n)) &&
+  (qsigs.getD ev []).all (fun qs =>
+    !decide (v ≤ qs.v) || decide (hn < qs.n) ||
+      (ci.q != 0 && qs.q == ci.q && ci.commit.any (· < qs.n))) &&
+  (sigs.getD ev []).all (fun g' =>
+    !(g'.cb != c && decide (v ≤ g'.v)) || decide (hn < g'.n) ||
+      match cbs[g'.cb]? with
+      | some c' =>
+        c'.commit.any (hn < ·) ||
+        (!ci.mtl4 && !c'.mtl4 && ci.q != 0 && c'.q == ci.q &&
+          match ci.queued, c'.queued with
+          | some k1, some k2 => decide (k1 < k2)
+          | _, _ => false)
+      | none => false)
+
 /-- The times `hostTimes` lists, by command buffer (`index`). -/
 def hostList (t : Trace) : List (Nat × Nat) :=
   let cbs := table t.cbs
   let sigs := group (t.signals.map fun g => (g.ev, g))
   let qsigs := group (t.qSignals.map fun g => (g.ev, g))
+  let hsigs := group (t.hostSig.map fun hs => (hs.ev, hs))
   let cbsQ := group (t.cbs.filterMap fun p => if p.2.q == 0 then none else some (p.2.q, p))
   t.cbs.filterMap (fun p => p.2.host.map (p.1, ·)) ++
     (t.hostEv.flatMap fun h => ((sigs.getD h.ev []).filter fun g =>
-      ((cbs[g.cb]?).any fun ci => ci.commit.any (· < h.n)) &&
+      ((cbs[g.cb]?).any fun ci =>
+        ci.commit.any (· < h.n) && hostEvSafeF cbs sigs qsigs hsigs g.cb ci g.ev g.v h.n) &&
       decide (g.v ≤ h.v) && decide (g.n < h.n)).map fun g => (g.cb, h.n)) ++
     (t.hostEv.flatMap fun h => ((qsigs.getD h.ev []).filter fun g =>
       decide (g.v ≤ h.v) && decide (g.n < h.n)).flatMap fun g =>
-        ((cbsQ.getD g.q []).filter fun p => p.2.commit.any (· < g.n)).map fun p => (p.1, h.n))
+        ((cbsQ.getD g.q []).filter fun p =>
+          p.2.commit.any (· < g.n) &&
+          hostEvSafeF cbs sigs qsigs hsigs p.1 p.2 g.ev g.v h.n).map fun p => (p.1, h.n))
 
 /-- Hash tables of a trace, built once. -/
 structure Index where
@@ -150,6 +173,17 @@ def Index.sameQEnc (ix : Index) (e1 e2 : Nat) : Bool :=
   match (ix.enc[e1]?).bind fun i => ix.cb[i.cb]?, (ix.enc[e2]?).bind fun i => ix.cb[i.cb]? with
   | some c1, some c2 => c1.q == 0 || c2.q == 0 || c1.q == c2.q
   | _, _ => true
+
+/-- `fenceOrder`. -/
+def Index.fenceOrd (ix : Index) (u w : FenceEv) : Bool :=
+  match ix.enc[u.enc]?, ix.enc[w.enc]? with
+  | some i1, some i2 =>
+    if i1.cb != i2.cb then
+      match (ix.cb[i1.cb]?).bind CBInfo.queued, (ix.cb[i2.cb]?).bind CBInfo.queued with
+      | some k1, some k2 => decide (k1 < k2)
+      | _, _ => decide (u.n < w.n)
+    else decide (u.n < w.n)
+  | _, _ => decide (u.n < w.n)
 
 /-- `useQ`. -/
 def Index.useQ (ix : Index) (t : Trace) (o : Op) (u : Nat) : List Nat :=
@@ -189,8 +223,7 @@ variable (t : Trace) (mw : Op → Nat → Bool) (ix : Index)
 def fenceEdges : List (Node × Node) :=
   let waits := group ((t.fenceWait.filter (·.stages.isNone)).map fun w => (w.fence, w))
   (t.fenceUpd.filter (·.stages.isNone)).flatMap fun u => ((waits.getD u.fence []).filter fun w =>
-    decide (u.enc ≠ w.enc ∧ ix.sameQEnc u.enc w.enc = true ∧ (u.n < w.n ∨
-      ∃ k1 ∈ (ix.encQ u.enc).toList, ∃ k2 ∈ (ix.encQ w.enc).toList, k1 < k2))).map
+    decide (u.enc ≠ w.enc ∧ ix.sameQEnc u.enc w.enc = true ∧ ix.fenceOrd u w = true)).map
     fun w => (Node.enc u.enc, Node.enc w.enc)
 
 /-- The operations of each (queue, buffer) that `_tracked_edges` looks at, in `tkey` order. -/
@@ -479,6 +512,9 @@ theorem index_encQ (e : Nat) : (index t).encQ e = encQueued t e := by
 theorem index_sameQEnc (e1 e2 : Nat) : (index t).sameQEnc e1 e2 = sameQueueEnc t e1 e2 := by
   simp only [Index.sameQEnc, sameQueueEnc, index_enc, index_cb]; rfl
 
+theorem index_fenceOrd (u w : FenceEv) : (index t).fenceOrd u w = fenceOrder t u w := by
+  simp only [Index.fenceOrd, fenceOrder, index_enc, index_cb, queuedOf]; rfl
+
 theorem index_useQ (o : Op) (u : Nat) : (index t).useQ t o u = useQ t o u := by
   unfold Index.useQ useQ; rw [index_cb, index_enc]; rfl
 
@@ -538,6 +574,56 @@ theorem enc_mem {e : Nat} {i : EncInfo} (h : i ∈ (t.enc e).toList) : (e, i) �
 theorem cb_mem {c : Nat} {ci : CBInfo} (h : ci ∈ (t.cb c).toList) : (c, ci) ∈ t.cbs :=
   lookup_mem _ _ _ (by simpa [Trace.cb] using h)
 
+theorem hostEvSafeF_eq (c : Nat) (ci : CBInfo) (ev v hn : Nat) :
+    hostEvSafeF (table t.cbs) (group (t.signals.map fun g => (g.ev, g)))
+      (group (t.qSignals.map fun g => (g.ev, g)))
+      (group (t.hostSig.map fun hs => (hs.ev, hs))) c ci ev v hn =
+    hostEvSafe t c ci ev v hn := by
+  have hmem : ∀ {α : Type} (l : List α) (f : α → Nat) (k : Nat) (x : α),
+      x ∈ (group (l.map fun y => (f y, y))).getD k [] ↔ x ∈ l ∧ f x = k := by
+    intro α l f k x
+    rw [mem_group, List.mem_map]
+    constructor
+    · rintro ⟨y, hy, he⟩
+      simp only [Prod.mk.injEq] at he
+      obtain ⟨hf, rfl⟩ := he
+      exact ⟨hy, hf⟩
+    · rintro ⟨hx, hf⟩
+      exact ⟨x, hx, by simp [hf]⟩
+  have hiff : hostEvSafeF (table t.cbs) (group (t.signals.map fun g => (g.ev, g)))
+      (group (t.qSignals.map fun g => (g.ev, g)))
+      (group (t.hostSig.map fun hs => (hs.ev, hs))) c ci ev v hn = true ↔
+      hostEvSafe t c ci ev v hn = true := by
+    simp only [hostEvSafeF, hostEvSafe, Bool.and_eq_true, List.all_eq_true, hmem, table_get,
+      Trace.cb]
+    constructor
+    · rintro ⟨⟨h1, h2⟩, h3⟩
+      refine ⟨⟨fun hs hsm => ?_, fun qs qsm => ?_⟩, fun g' gm => ?_⟩
+      · by_cases he : hs.ev = ev
+        · simpa [he] using h1 hs ⟨hsm, he⟩
+        · simp [he]
+      · by_cases he : qs.ev = ev
+        · simpa [he] using h2 qs ⟨qsm, he⟩
+        · simp [he]
+      · by_cases he : g'.ev = ev
+        · have h := h3 g' ⟨gm, he⟩
+          cases hlu : List.lookup g'.cb t.cbs with
+          | none => simpa [he, hlu] using h
+          | some c' => cases hq1 : ci.queued <;> cases hq2 : c'.queued <;> simpa [he, hlu, hq1, hq2] using h
+        · simp [he]
+    · rintro ⟨⟨h1, h2⟩, h3⟩
+      refine ⟨⟨fun hs ⟨hsm, he⟩ => ?_, fun qs ⟨qsm, he⟩ => ?_⟩, fun g' ⟨gm, he⟩ => ?_⟩
+      · simpa [he] using h1 hs hsm
+      · simpa [he] using h2 qs qsm
+      · have h := h3 g' gm
+        cases hlu : List.lookup g'.cb t.cbs with
+        | none => simpa [he, hlu] using h
+        | some c' => cases hq1 : ci.queued <;> cases hq2 : c'.queued <;> simpa [he, hlu, hq1, hq2] using h
+  cases hL : hostEvSafeF (table t.cbs) (group (t.signals.map fun g => (g.ev, g)))
+      (group (t.qSignals.map fun g => (g.ev, g)))
+      (group (t.hostSig.map fun hs => (hs.ev, hs))) c ci ev v hn <;>
+    cases hR : hostEvSafe t c ci ev v hn <;> simp_all
+
 theorem hostList_mem {c x : Nat} (h : x ∈ hostTimes t c) : (c, x) ∈ hostList t := by
   unfold hostTimes at h
   unfold hostList
@@ -559,7 +645,7 @@ theorem hostList_mem {c x : Nat} (h : x ∈ hostTimes t c) : (c, x) ∈ hostList
     · apply List.mem_append_left; apply List.mem_append_right
       refine List.mem_flatMap.mpr ⟨hv, hm, List.mem_map.mpr ⟨g, List.mem_filter.mpr ⟨?_, ?_⟩, ?_⟩⟩
       · rw [mem_group, ← hge]; exact List.mem_map.mpr ⟨g, hg, rfl⟩
-      · simp only [Bool.and_eq_true, decide_eq_true_eq]
+      · simp only [Bool.and_eq_true, decide_eq_true_eq, hostEvSafeF_eq]
         rw [table_get, hgc]
         exact ⟨⟨hcm, hgv⟩, hgn⟩
       · rw [hgc]
@@ -569,14 +655,16 @@ theorem hostList_mem {c x : Nat} (h : x ∈ hostTimes t c) : (c, x) ∈ hostList
       | some ci =>
         rw [hc] at hq
         simp only [Bool.and_eq_true, bne_iff_ne, ne_eq, beq_iff_eq, decide_eq_true_eq] at hq
-        obtain ⟨⟨⟨⟨⟨hq0, hqg⟩, hcm⟩, hge⟩, hgv⟩, hgn⟩ := hq
+        obtain ⟨⟨⟨⟨⟨⟨hq0, hqg⟩, hcm⟩, hsafe⟩, hge⟩, hgv⟩, hgn⟩ := hq
         have hci := cb_mem t (c := c) (ci := ci) (by rw [hc]; simp)
         refine List.mem_flatMap.mpr ⟨hv, hm, List.mem_flatMap.mpr ⟨g, List.mem_filter.mpr ⟨?_, ?_⟩,
-          List.mem_map.mpr ⟨(c, ci), List.mem_filter.mpr ⟨?_, hcm⟩, rfl⟩⟩⟩
+          List.mem_map.mpr ⟨(c, ci), List.mem_filter.mpr ⟨?_, ?_⟩, rfl⟩⟩⟩
         · rw [mem_group, ← hge]; exact List.mem_map.mpr ⟨g, hg, rfl⟩
         · simp [hgv, hgn]
         · rw [mem_group, ← hqg]
           exact List.mem_filterMap.mpr ⟨(c, ci), hci, by simp [hq0]⟩
+        · simp only [Bool.and_eq_true, hostEvSafeF_eq]
+          exact ⟨hcm, hsafe⟩
 
 theorem host_index {c x : Nat} (h : x ∈ hostTimes t c) : x ∈ (index t).host.getD c [] := by
   show _ ∈ (group _).getD _ []
@@ -733,7 +821,7 @@ theorem fence_mem {e1 e2 : Nat} (h : FenceE t e1 e2) :
     (Node.enc e1, Node.enc e2) ∈ fenceEdges t (index t) := by
   obtain ⟨hne, hsq, u, hu, w, hw, hus, hws, rfl, rfl, hf, hc⟩ := h
   unfold fenceEdges
-  simp only [List.mem_flatMap, List.mem_map, List.mem_filter, decide_eq_true_eq, index_encQ,
+  simp only [List.mem_flatMap, List.mem_map, List.mem_filter, decide_eq_true_eq, index_fenceOrd,
     index_sameQEnc]
   refine ⟨u, ⟨hu, by simp [hus]⟩, w, ⟨?_, hne, hsq, hc⟩, rfl⟩
   rw [mem_group, hf]

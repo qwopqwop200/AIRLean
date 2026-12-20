@@ -163,7 +163,7 @@ theorem index_host_sub (hwf : wfB t = true) {c x : Nat} (h : x ∈ (index t).hos
       simp only [Prod.mk.injEq] at he'
       obtain ⟨hge, rfl⟩ := he'
       apply List.mem_append_right
-      simp only [Bool.and_eq_true, decide_eq_true_eq] at hg2
+      simp only [Bool.and_eq_true, decide_eq_true_eq, hostEvSafeF_eq] at hg2
       rw [table_get] at hg2
       refine List.mem_map.mpr ⟨hv, List.mem_filter.mpr ⟨hm, ?_⟩, rfl⟩
       rw [Bool.or_eq_true]; left
@@ -189,13 +189,15 @@ theorem index_host_sub (hwf : wfB t = true) {c x : Nat} (h : x ∈ (index t).hos
       obtain ⟨hqq, rfl⟩ := hpf
       apply List.mem_append_right
       simp only [Bool.and_eq_true, decide_eq_true_eq] at hg2
+      simp only [Bool.and_eq_true, hostEvSafeF_eq] at hp2
       refine List.mem_map.mpr ⟨hv, List.mem_filter.mpr ⟨hm, ?_⟩, rfl⟩
       rw [Bool.or_eq_true]; right
       rw [List.any_eq_true]
       refine ⟨g', hg', ?_⟩
       rw [cb_of_mem t hwf hp'']
       have hgq0 : g'.q ≠ 0 := hqq ▸ hq0
-      simp [hqq, hgq0, hp2, hge, hg2.1, hg2.2]
+      rw [hge] at hp2
+      simp [hqq, hgq0, hp2.1, hp2.2, hge, hg2.1, hg2.2]
 
 theorem step_mem_steps {s : Nat} (h : Node.step s ∈ nodes t) : s ∈ stepTimes t := by
   unfold nodes at h
@@ -374,7 +376,7 @@ theorem edge_ge (hok : trackedOk t (index t) = true) {bv : Bool} {x y : Node}
     simp only [Prod.mk.injEq] at he'
     obtain ⟨hf, rfl⟩ := he'
     obtain ⟨hw'', hws⟩ := List.mem_filter.mp hw'
-    simp only [decide_eq_true_eq, index_encQ, index_sameQEnc] at hw2
+    simp only [decide_eq_true_eq, index_fenceOrd, index_sameQEnc] at hw2
     exact Or.inl ⟨hw2.1, hw2.2.1, u, hu, w', hw'', Option.isNone_iff_eq_none.mp hus,
       Option.isNone_iff_eq_none.mp hws, rfl, rfl, hf.symm, hw2.2.2⟩
   · -- tracked resources

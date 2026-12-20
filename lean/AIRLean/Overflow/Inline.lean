@@ -1,4 +1,5 @@
 import Std.Data.HashMap
+import Std.Data.HashSet
 import AIRLean.IR.Syntax
 
 /-!
@@ -138,6 +139,8 @@ def inlineFn (fns : Std.HashMap String Function) (maxCalls maxBlocks : Nat) :
         let mut callsDone : Nat := 0
         let mut addedBlocks : Nat := 0
         let mut anyInlined : Bool := false
+        let mut rejected : Std.HashSet (String × Nat × Bool) := {}
+        let mut cache : Std.HashMap String Function := {}
 
         for origBlk in f.blocks do
           let mut curLabel := origBlk.label
@@ -145,16 +148,24 @@ def inlineFn (fns : Std.HashMap String Function) (maxCalls maxBlocks : Nat) :
           for i in origBlk.instrs do
             let mut inlinedHere := false
             if let .call callee _ args _ := i.op then
-              if callsDone < maxCalls && !active.contains callee then
+              let needsVal := i.res.isSome
+              if callsDone < maxCalls && !active.contains callee &&
+                 !rejected.contains (callee, depth, needsVal) then
                 if let some rawCallee := fns.get? callee then
-                  if !rawCallee.blocks.isEmpty &&
-                     rawCallee.params.length == args.length &&
-                     !hasEntryPhi rawCallee &&
-                     (i.res.isNone || rawCallee.ret == i.ty) &&
-                     returnsCompatible rawCallee i.res.isSome then
-                    let gInl := inlineFn fns maxCalls maxBlocks depth (callee :: active) rawCallee
+                  if rawCallee.blocks.isEmpty ||
+                     hasEntryPhi rawCallee ||
+                     !returnsCompatible rawCallee needsVal ||
+                     !(addedBlocks + rawCallee.blocks.size + 1 ≤ maxBlocks) then
+                    rejected := rejected.insert (callee, depth, needsVal)
+                  else if rawCallee.params.length == args.length &&
+                          (i.res.isNone || rawCallee.ret == i.ty) then
+                    let gInl := match cache.get? callee with
+                      | some cached => cached
+                      | none => inlineFn fns maxCalls maxBlocks depth (callee :: active) rawCallee
+                    if !cache.contains callee then
+                      cache := cache.insert callee gInl
                     if addedBlocks + gInl.blocks.size + 1 ≤ maxBlocks &&
-                       returnsCompatible gInl i.res.isSome then
+                       returnsCompatible gInl needsVal then
                       let pfx := s!"__inl_{depth + 1}_{callsDone}_"
                       let contLbl := s!"{pfx}cont"
                       let entryLbl := renameLabel pfx gInl.blocks[0]!.label
@@ -173,6 +184,8 @@ def inlineFn (fns : Std.HashMap String Function) (maxCalls maxBlocks : Nat) :
                       addedBlocks := addedBlocks + gInl.blocks.size + 1
                       anyInlined := true
                       inlinedHere := true
+                    else
+                      rejected := rejected.insert (callee, depth, needsVal)
             if !inlinedHere then
               curIns := curIns.push i
           newBlocks := newBlocks.push { label := curLabel, instrs := curIns }

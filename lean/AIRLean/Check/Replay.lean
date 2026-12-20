@@ -143,13 +143,16 @@ def claimOf (f : Json) : Except String Claim := do
   let fact := (get? f "fact").getD (.obj {})
   let fs k : Option String := match get? fact k with | some (.str x) => some x | _ => none
   let fn k : Option Nat := (get? fact k).bind natOf
+  let natsOf (j : Json) : Option (Array Nat) := match j with
+    | .arr a => a.mapM natOf
+    | _ => none
   let some kind := s "kind" | throw "the finding has no kind"
   let some line := (get? f "line").bind natOf | throw "the finding has no line"
   let some #[tgJ, lidJ] := (match get? f "thread" with | some (.arr a) => some a | _ => none)
     | throw "the finding has no witness thread"
-  let (some tg, some lid) := (ints tgJ, ints lidJ) | throw "the witness thread is malformed"
-  let tg := pad3 (tg.map Int.toNat)
-  let lid := pad3 (lid.map Int.toNat)
+  let (some tg, some lid) := (natsOf tgJ, natsOf lidJ) | throw "the witness thread is malformed"
+  let tg := pad3 tg
+  let lid := pad3 lid
   let rule := (fs "rule").getD ""
   let oob := kind == "oob-read" || kind == "oob-write"
   let write := kind == "oob-write"
@@ -181,15 +184,15 @@ def claimOf (f : Json) : Except String Claim := do
     let some addr := s "address" | throw "the race names no address"
     let alloc := ((addr.splitOn " (size ").head?).getD addr
     let other ← match get? f "other_thread", fn "other_line" with
-      | some (.arr #[g, l]), some ol => match ints g, ints l with
-        | some g, some l => pure (some (pad3 (g.map Int.toNat), pad3 (l.map Int.toNat), ol))
+      | some (.arr #[g, l]), some ol => match natsOf g, natsOf l with
+        | some g, some l => pure (some (pad3 g, pad3 l, ol))
         | _, _ => throw "the other thread is malformed"
       | _, _ => pure none
     mk (.race alloc other)
   | "race-texture" =>
     if kind != "race" then throw s!"{kind} with rule {rule}"
-    match fn "texture", (get? fact "coord").bind ints, fn "lod", fn "slice" with
-    | some idx, some cs, some lod, some sl => mk (.texRace idx (cs.map Int.toNat) lod sl)
+    match fn "texture", (get? fact "coord").bind natsOf, fn "lod", fn "slice" with
+    | some idx, some cs, some lod, some sl => mk (.texRace idx cs lod sl)
     | _, _, _, _ => throw "the race-texture fact is incomplete"
   | "barrier-divergence" =>
     if kind == "barrier-divergence" then mk .barrier else throw s!"{kind} with rule {rule}"
@@ -988,7 +991,7 @@ def valueApprox (op : Eval.POp) : Bool :=
   | .cast .ptrtoint .. => true
   | .icmp _ lane .. => (laneOf lane matches .ptr ..)
   | .ext name _ _ => hasSub name "mad_sat" || hasSub name "popcount" || hasSub name "ctpop" ||
-      Monitor.isFrexp name
+      Monitor.isFrexp name || Monitor.isSincos name
   | _ => false
 
 /-- Is the instruction approximate whatever its operands' values: `rules` says `.always` (`r`),
@@ -1085,6 +1088,12 @@ def approxOps {P : Type} (o : Ops P) (poisonOf : Ty → Option Val) (nanStores :
           | some p@(.ptr 0 _), some pz => o.store m' ety pz p none
           | _, _ => pure m'
         pure (some (← unknown rty), m'')
+      else if r.isSome && Monitor.isSincos name then
+        let pz ← unknown rty
+        let m'' ← match (args[1]? : Option Val) with
+          | some (.ptr as q) => if as == 0 || as == 4 then o.store m' rty pz (.ptr as q) none else pure m'
+          | _ => pure m'
+        pure (some pz, m'')
       else pure (r, m') }
 
 /-- Event `e` with the NaN of a store's value poison, and whether it had any. -/
@@ -1147,14 +1156,20 @@ def droppedAt {P : Type} (p : Eval.Prog) (th : GroupEval.Th P) (e : ThreadEvent)
   | .fault .. => (((p.fns.getD th.t.fn default).code.getD th.t.pc default).op matches .store ..)
   | _ => false
 
-/-- Primitives `o` whose private loads, where they do not fault, give poison of their type: the
-rerun after a dropped store. -/
+/-- Primitives `o` whose private loads, where they do not fault, give poison of their type (and
+whose memory-reading calls fail closed): the rerun after a dropped store. -/
 def unknownLoads {P : Type} (o : Ops P) (poisonOf : Ty → Option Val) : Ops P :=
-  { o with load := fun pm ty v al => do
+  { o with
+    load := fun pm ty v al => do
       let _ ← o.load pm ty v al
       match poisonOf ty with
       | some u => pure u
-      | none => throw (.unsupported "a load of memory a dropped store may have written") }
+      | none => throw (.unsupported "a load of memory a dropped store may have written")
+    call := fun ctx name rty args m =>
+      if name.startsWith "llvm.memcpy" || name.startsWith "llvm.memmove" ||
+          name.startsWith "air.simdgroup_matrix_8x8_load" then
+        throw (.unsupported "a call reading memory a dropped store may have written")
+      else o.call ctx name rty args m }
 
 theorem unknownLoads_load {P : Type} (o : Ops P) (poisonOf : Ty → Option Val) (pm : P) (ty : Ty)
     (v x u : Val) (al : Option Nat) (h : o.load pm ty v al = .ok x) (hu : poisonOf ty = some u) :
@@ -1240,6 +1255,9 @@ structure RTh (P : Type) where
   texEvs : Array Texture.TexEvent := #[]
   /-- True if this thread made a texture access with unknown coordinates/lod/slice or sample/gather. -/
   texUnknown : Bool := false
+  /-- True if a non-`tex.read` unknown choice occurred (e.g., `PoisonBranch`, fault continuation,
+  uninit shared load, approx op) that could alter control flow or texture events. -/
+  texChose : Bool := false
 
 instance {P : Type} [Inhabited P] : Inhabited (RTh P) := ⟨{ th := default, idx := 0 }⟩
 
@@ -1580,7 +1598,7 @@ def liftY {P M : Type} (hk : Hooks) (rt : RTh P) : Group.Yield (GroupEval.Th P) 
     let bs := hk.load r.idx line n bs
     let u := hk.uninitUnknown && n < bs.size && anyEq bs n stUninit n
     let bs := if u then uninitPoison n bs else bs
-    { r with th := k r.th (hk.loadAt r.idx line l n bs), chose := r.chose || u }
+    { r with th := k r.th (hk.loadAt r.idx line l n bs), chose := r.chose || u, texChose := r.texChose || u }
   | .store l b line s => .store l b line { rt with th := s }
   | .atomic l n u o sc line s k =>
     let rt :=
@@ -1593,7 +1611,7 @@ def liftY {P M : Type} (hk : Hooks) (rt : RTh P) : Group.Yield (GroupEval.Th P) 
                              devOrders := if sc ≤ 1 then rt.devOrders else rt.devOrders + 1 }
   | .coll site prio c args s k =>
     .coll site prio c args { rt with th := s } fun r o =>
-      if hk.unknownAt site then { r with th := k r.th (hk.coll r.idx site (mmaUnknown o)), chose := true }
+      if hk.unknownAt site then { r with th := k r.th (hk.coll r.idx site (mmaUnknown o)), chose := true, texChose := true }
       else { r with th := k r.th (hk.coll r.idx site o) }
   | .barrier site prio fl s => .barrier site prio fl { rt with th := s }
   | .spin l v line s => .spin l v line { rt with th := s }
@@ -1988,7 +2006,7 @@ def rgo (q : Eval.Prog) (hasSpecUlp : Bool := false) : Nat → RTh P → Group.Y
             let (e, t, pm, u) := Eval.runEvent ops q unknownHook (lim - rt.th.t.steps) rt.th.t rt.th.pm false
             (e, t, pm, u, rt.ivs, 0, 0)
       let e := gaEvent ga e
-      let rt := { rt with th := { rt.th with t, pm }, chose := rt.chose || u, ivs := ivs',
+      let rt := { rt with th := { rt.th with t, pm }, chose := rt.chose || u, texChose := rt.texChose || u, ivs := ivs',
                           seen := rt.seen + pSeen, hits := rt.hits + pHits }
       let rt := watchRTh hk rt e
       let line := evLine e
@@ -2035,9 +2053,9 @@ def rgo (q : Eval.Prog) (hasSpecUlp : Bool := false) : Nat → RTh P → Group.Y
         match a with
         | .cont th c =>
           let dropped := rt.dropped || droppedAt p rt.th e
-          rgo q hasSpecUlp k { rt with th, past := gone, chose := rt.chose || c, dropped }
+          rgo q hasSpecUlp k { rt with th, past := gone, chose := rt.chose || c, texChose := rt.texChose || c, dropped }
         | .exit => .done { rt with past := gone }
-        | .select th => rgo q hasSpecUlp k { rt with th, chose := true, ivs := {} }
+        | .select th => rgo q hasSpecUlp k { rt with th, chose := true, texChose := true, ivs := {} }
         | .stop => .fault f line rt
       | none =>
         match hk.tex e with
@@ -2061,14 +2079,14 @@ def rgo (q : Eval.Prog) (hasSpecUlp : Bool := false) : Nat → RTh P → Group.Y
         | none =>
         if let some r := (unknownMemAt unknownMem poisonOf e).orElse fun _ => slotAt cd poisonOf slots e then
           match r with
-          | .ok u => rgo q hasSpecUlp k { rt with th := GroupEval.resumed rt.th (some u), chose := rt.chose || deepPoison u }
+          | .ok u => rgo q hasSpecUlp k { rt with th := GroupEval.resumed rt.th (some u), chose := rt.chose || deepPoison u, texChose := rt.texChose || deepPoison u }
           | .error w => .fault (.unsupported w) line rt
         else
         let (e, uk) := storeUndefPoison e
         let (e, ck) := copyUndefPoison ops rt.th e
-        let rt := if uk || ck then { rt with chose := true } else rt
+        let rt := if uk || ck then { rt with chose := true, texChose := true } else rt
         let (e, nk) := if rt.nanExact then (e, false) else storeNanPoison e
-        let rt := if nk then { rt with chose := true } else rt
+        let rt := if nk then { rt with chose := true, texChose := true } else rt
         let rt := if storesUndef ops rt.th e then { rt with undefShared := true } else rt
         let (e, fk) := match e with
           | .call name _ args line =>
@@ -2076,7 +2094,27 @@ def rgo (q : Eval.Prog) (hasSpecUlp : Bool := false) : Nat → RTh P → Group.Y
               (ThreadEvent.fault (.unsupported "frexp of an infinity, NaN or denormal") line, true)
             else (e, false)
           | _ => (e, false)
-        let rt := if fk then { rt with chose := true } else rt
+        let rt := if fk then { rt with chose := true, texChose := true } else rt
+        let sincosRes : Option (Except Fault (List (Group.Loc × ByteArray) × Val)) :=
+          match e with
+          | .call name rty args _ =>
+            if !Monitor.isSincos name then none else
+            let okTy : Bool := match rty with | .float _ | .vec _ (.float _) => true | _ => false
+            some (do
+              if !okTy || args.size < 2 then throw (.unsupported s!"{name}: operands") else
+              let some pz := poisonOf rty
+                | throw (.unsupported s!"{name}: approximate result of type without poison")
+              let l ← GroupEval.locAt cd (args.getD 1 default) (cd.size rty) true
+              let bs ← cd.enc rty pz
+              pure (GroupEval.storesOf l (cd.size rty) bs, pz))
+          | _ => none
+        match sincosRes with
+        | some (.error f) => .fault f line rt
+        | some (.ok (ss, pz)) =>
+          match GroupEval.storesYRet (M := M) rt.th line (some pz) ss with
+          | .inl y => liftY hk { rt with chose := true, texChose := true } y
+          | .inr th => rgo q hasSpecUlp k { rt with th, chose := true, texChose := true }
+        | none =>
         match (poisonStore cd e).orElse fun _ => matrixPoisonStore cd rt.th e with
         | some ss =>
           match GroupEval.storesY (M := M) rt.th line ss with
@@ -2088,8 +2126,8 @@ def rgo (q : Eval.Prog) (hasSpecUlp : Bool := false) : Nat → RTh P → Group.Y
             match atomicAccess probe e y, pastAtomic p poisonOf rt.th with
             | some f, some th =>
               if want rt.idx line f then .fault f line rt
-              else rgo q hasSpecUlp k { rt with th, past := rt.past.push (f, line), chose := true, dropped := true }
-            | none, some th => if unknownAtomic unknownMem e then rgo q hasSpecUlp k { rt with th, chose := true }
+              else rgo q hasSpecUlp k { rt with th, past := rt.past.push (f, line), chose := true, texChose := true, dropped := true }
+            | none, some th => if unknownAtomic unknownMem e then rgo q hasSpecUlp k { rt with th, chose := true, texChose := true }
               else liftY hk rt (if atomicStore e then y else notedAtomic y)
             | _, _ => liftY hk rt (if atomicStore e then y else notedAtomic y)
           | .inr th => rgo q hasSpecUlp k { rt with th }
@@ -2326,15 +2364,17 @@ def texConflict (a b : Texture.TexEvent) : Bool :=
   else true
 
 /-- Intra-threadgroup texture data race (`race-texture`): confirmed when `knownValues ths = none`,
-no fences/atomics/spins/`simdgroup_barrier` ran in the witness threadgroup, and two recorded
-in-bounds texture accesses conflict on the claimed texel in the same `mem_texture` barrier epoch
-with one being the witness thread's access at `c.line`. -/
+the threads did not diverge at barriers, no fences/atomics/spins/`simdgroup_barrier` ran in the
+witness threadgroup, and two recorded in-bounds texture accesses conflict on the claimed texel in
+the same `mem_texture` barrier epoch with one being the witness thread's access at `c.line`. -/
 def judgeTexRace {P : Type} (c : Claim) (wit texIdx : Nat) (coord : Array Nat) (lod slice : Nat)
-    (ths : Array (RTh P)) (syncs : Nat) (finished : Bool) : Outcome :=
+    (ths : Array (RTh P)) (notes : Array Group.Note) (syncs : Nat) (finished : Bool) : Outcome :=
   match knownValues ths with
   | some why => .unsupported s!"{why} in the witness threadgroup"
   | none =>
-    if syncs != 0 || ths.any (fun r => r.orders != 0 || r.sgSync) then
+    if notes.any isDivergence then
+      .unsupported "the threads diverged at barriers in the witness threadgroup"
+    else if syncs != 0 || ths.any (fun r => r.orders != 0 || r.sgSync) then
       .unsupported "the witness threadgroup has atomics, fences, spin-waits or simdgroup_barrier"
     else
       let evs := ths.foldl (fun acc r => acc ++ r.texEvs) #[]
@@ -2343,14 +2383,15 @@ def judgeTexRace {P : Type} (c : Claim) (wit texIdx : Nat) (coord : Array Nat) (
         e.coord == coord && e.lod == lod && e.slice == slice
       if evs.any (fun a => hasWit a && evs.any (texConflict a)) then
         .confirmed s!"thread {c.lid.toList} of threadgroup {c.tg.toList} races on texture({texIdx}) at coord {coord.toList}, mip {lod}, slice {slice} at line {c.line} without threadgroup_barrier(mem_texture)"
-      else if finished && !ths.any (·.texUnknown) then
+      else if finished && !ths.any (fun r => r.texUnknown || r.texChose) then
         .refuted s!"no unsynchronized texture race on texture({texIdx}) at coord {coord.toList}, mip {lod}, slice {slice} at line {c.line}"
       else .unsupported s!"no texture race at line {c.line} in the part of the run replayed"
 
 theorem judgeTexRace_confirmed {P : Type} {c : Claim} {wit texIdx : Nat} {coord : Array Nat}
-    {lod slice : Nat} {ths : Array (RTh P)} {syncs : Nat} {finished : Bool} {w : String}
-    (h : judgeTexRace c wit texIdx coord lod slice ths syncs finished = .confirmed w) :
-    knownValues ths = none ∧ syncs = 0 ∧
+    {lod slice : Nat} {ths : Array (RTh P)} {notes : Array Group.Note} {syncs : Nat}
+    {finished : Bool} {w : String}
+    (h : judgeTexRace c wit texIdx coord lod slice ths notes syncs finished = .confirmed w) :
+    knownValues ths = none ∧ notes.any isDivergence = false ∧ syncs = 0 ∧
     (∀ r ∈ ths, r.orders = 0 ∧ r.sgSync = false) ∧
     ∃ a ∈ ths.foldl (fun acc r => acc ++ r.texEvs) #[],
       ∃ b ∈ ths.foldl (fun acc r => acc ++ r.texEvs) #[],
@@ -2363,26 +2404,30 @@ theorem judgeTexRace_confirmed {P : Type} {c : Claim} {wit texIdx : Nat} {coord 
   · rename_i hv
     split at h
     · cases h
-    · rename_i hns
-      simp only [Bool.or_eq_true, bne_iff_ne, ne_eq, not_or, Decidable.not_not,
-        Array.any_eq_true, not_exists] at hns
-      have hsync0 : syncs = 0 := hns.1
-      have hord : ∀ r ∈ ths, r.orders = 0 ∧ r.sgSync = false := by
-        intro r hr
-        obtain ⟨i, hi, rfl⟩ := Array.getElem_of_mem hr
-        have := hns.2 i hi
-        simp only [Bool.not_eq_true] at this
-        exact this
-      dsimp only at h
+    · rename_i hndiv
+      simp only [Bool.not_eq_true] at hndiv
       split at h
-      · rename_i ha
-        obtain ⟨i, hi, hp⟩ := Array.any_eq_true.mp ha
-        simp only [Bool.and_eq_true, beq_iff_eq] at hp
-        obtain ⟨⟨⟨⟨⟨⟨ht, hl⟩, hti⟩, hco⟩, hlo⟩, hsl⟩, hb⟩ := hp
-        obtain ⟨j, hj, hcb⟩ := Array.any_eq_true.mp hb
-        exact ⟨hv, hsync0, hord, _, Array.getElem_mem hi, _, Array.getElem_mem hj,
-          ht, hl, hti, hco, hlo, hsl, hcb⟩
-      · split at h <;> cases h
+      · cases h
+      · rename_i hns
+        simp only [Bool.or_eq_true, bne_iff_ne, ne_eq, not_or, Decidable.not_not,
+          Array.any_eq_true, not_exists] at hns
+        have hsync0 : syncs = 0 := hns.1
+        have hord : ∀ r ∈ ths, r.orders = 0 ∧ r.sgSync = false := by
+          intro r hr
+          obtain ⟨i, hi, rfl⟩ := Array.getElem_of_mem hr
+          have := hns.2 i hi
+          simp only [Bool.not_eq_true] at this
+          exact this
+        dsimp only at h
+        split at h
+        · rename_i ha
+          obtain ⟨i, hi, hp⟩ := Array.any_eq_true.mp ha
+          simp only [Bool.and_eq_true, beq_iff_eq] at hp
+          obtain ⟨⟨⟨⟨⟨⟨ht, hl⟩, hti⟩, hco⟩, hlo⟩, hsl⟩, hb⟩ := hp
+          obtain ⟨j, hj, hcb⟩ := Array.any_eq_true.mp hb
+          exact ⟨hv, hndiv, hsync0, hord, _, Array.getElem_mem hi, _, Array.getElem_mem hj,
+            ht, hl, hti, hco, hlo, hsl, hcb⟩
+        · split at h <;> cases h
 
 /-- Misalignment: the replay counts (`RTh.hits`) the witness's accesses of shared memory at the
 claimed line whose address (its offset plus its allocation's place in its `MTLBuffer`,
@@ -3467,7 +3512,7 @@ def replayPort {P M : Type} (ops : Ops P) (cd : GroupEval.Codec) (bytes : Group.
         else if deepPoison v then
           match ty, Eval.zeroLeaf ty with
           | .float _, some z =>
-            set { s with rts := s.rts.insert j { rt with chose := true } }
+            set { s with rts := s.rts.insert j { rt with chose := true, texChose := true } }
             pure (z, apx)
           | _, _ => Tensor.fb s!"a tensor read of an unknown value at line {line}"
         else pure (v, {})
@@ -3491,7 +3536,7 @@ def replayPort {P M : Type} (ops : Ops P) (cd : GroupEval.Codec) (bytes : Group.
           else if accessFault f && (as != 2 || (ty matches .float _)) then
             match Eval.zeroLeaf ty with
             | some z =>
-              let rt := { rt with past := rt.past.push (f, line), chose := true }
+              let rt := { rt with past := rt.past.push (f, line), chose := true, texChose := true }
               set { s with rts := s.rts.insert j rt }
               pure (z, apx)
             | none => Tensor.fb s!"a tensor read fault at line {line}: {faultText f}"
@@ -3517,11 +3562,11 @@ def replayPort {P M : Type} (ops : Ops P) (cd : GroupEval.Codec) (bytes : Group.
               else if deepPoison v then
                 match ty, Eval.zeroLeaf ty with
                 | .float _, some z =>
-                  set { s with st, rts := s.rts.insert j { rt with chose := true } }
+                  set { s with st, rts := s.rts.insert j { rt with chose := true, texChose := true } }
                   pure (z, apx)
                 | _, _ => Tensor.fb s!"a tensor load of an unknown value at line {line}"
               else
-                let rt := if u then { rt with chose := true } else rt
+                let rt := if u then { rt with chose := true, texChose := true } else rt
                 set { s with st, rts := s.rts.insert j rt }
                 pure (v, if u then apx else {})
   st j line p sp ty v sv := do
@@ -3538,7 +3583,7 @@ def replayPort {P M : Type} (ops : Ops P) (cd : GroupEval.Codec) (bytes : Group.
       else if !rt.nanExact && anyLane arithNaN v then
         pure (nanPoison v, true)
       else pure (v, false)
-    let rt := { rt with chose := rt.chose || ch }
+    let rt := { rt with chose := rt.chose || ch, texChose := rt.texChose || ch }
     if isPrivate q.alloc then
       match ops.store rt.th.pm ty v' (.ptr 0 q) none with
       | .ok pm =>
@@ -3655,7 +3700,7 @@ def replayLoop {P M : Type} [Inhabited P] [Inhabited M] (next : RTh P → Group.
           if Tensor.isSet sv then
             match poisonOf tw.rty with
             | some pz =>
-              let rt' := { rt' with th := GroupEval.resumed rt'.th (some pz), tens := none, chose := true }
+              let rt' := { rt' with th := GroupEval.resumed rt'.th (some pz), tens := none, chose := true, texChose := true }
               .ok { ts.st with ths := ts.st.ths.set! j (next rt'), cur := j }
             | none =>
               .error (.fault ts.st.tg (some j) tw.line (.unsupported "an approximate tensor result of a type without poison"),
@@ -4040,9 +4085,9 @@ def replay (fill : String) (d : Dispatch) (line : Json) (bytesOf : Binding → B
     | .error w => return un w
     | .ok (.ok (st, fin)) =>
       if !fin then return un parkedText
-      return (judgeTexRace c wit texIdx coord lod slice (st.ths.map (·.state)) st.syncs true, la.gen)
+      return (judgeTexRace c wit texIdx coord lod slice (st.ths.map (·.state)) st.notes st.syncs true, la.gen)
     | .ok (.error (_, st)) =>
-      return (judgeTexRace c wit texIdx coord lod slice (st.ths.map (·.state)) st.syncs false, la.gen)
+      return (judgeTexRace c wit texIdx coord lod slice (st.ths.map (·.state)) st.notes st.syncs false, la.gen)
   | .barrier =>
     match runTg mach.bytes never known {} 0 c.tg mem with
     | .error w => return un w

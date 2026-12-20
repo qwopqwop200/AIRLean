@@ -134,8 +134,11 @@ def _f16_rtz(x: float) -> int:
     return b - 1 if abs(f16_from_bits(b)) > abs(x) else b
 
 
-def encode(fmt: int, vals, kind: str) -> bytes:
-    """The texel bytes a write of register values `vals` (shader type `kind`) stores."""
+def encode(fmt: int, vals, kind: str) -> bytes | None:
+    """The texel bytes a write of register values `vals` (shader type `kind`) stores, or None for
+    sRGB formats (nonlinear transfer function not modelled)."""
+    if fmt in _SRGB_FMTS:
+        return None
     n, k, bits = FORMATS[fmt]
     out = bytearray()
     ordered = (vals[2], vals[1], vals[0], vals[3]) if (fmt in _BGRA_FMTS and k == "unorm" and len(vals) >= 4) else vals[:n]

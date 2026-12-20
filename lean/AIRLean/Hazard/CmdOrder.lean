@@ -206,12 +206,13 @@ structure HostEv where
   deriving DecidableEq
 
 /-- An MLX fast-synch fence kernel (`fence_kernels`): its encoder, `fence_update` or
-`fence_wait`, the fence buffer and the value (`none`: unknown). -/
+`fence_wait`, the fence buffer, the value (`none`: unknown), and optional event position `n`. -/
 structure Mlx where
   enc : Nat
   upd : Bool
   fence : Option Nat
   v : Option Nat
+  n : Option Nat := none
   deriving DecidableEq
 
 /-- One `executeCommandsInBuffer` call: its encoder and the positions of its first and last
@@ -370,14 +371,28 @@ def sameQueueEnc (e1 e2 : Nat) : Bool :=
   | some c1, some c2 => c1.q == 0 || c2.q == 0 || c1.q == c2.q
   | _, _ => true
 
+/-- Ordering check for a fence update `u` and wait `w`: when `u.enc` and `w.enc` belong to
+different command buffers with known queue positions (`queuedOf`), require `k1 < k2` (so a
+cross-CB fence cannot order a later-queued CB before an earlier-queued CB even if encoded
+earlier); otherwise fall back to call order `u.n < w.n`. -/
+def fenceOrder (u w : FenceEv) : Bool :=
+  match t.enc u.enc, t.enc w.enc with
+  | some i1, some i2 =>
+    if i1.cb != i2.cb then
+      match queuedOf t i1.cb, queuedOf t i2.cb with
+      | some k1, some k2 => decide (k1 < k2)
+      | _, _ => decide (u.n < w.n)
+    else decide (u.n < w.n)
+  | _, _ => decide (u.n < w.n)
+
 /-- `Order._build`, Metal 3 fences: an encoder-wide update of `f` anywhere in `e1`
 (`stages = none`), a wait for `f` in `e2` (`stages = none`) on the same (or unknown) command
-queue, after it in call order or with `e2`'s command buffer behind `e1`'s in the queue. Metal 4
-stage/position-exact fences (`stages = some _`) are handled by `M4Ord`. -/
+queue, ordered by `fenceOrder`. Metal 4 stage/position-exact fences (`stages = some _`) are
+handled by `M4Ord`. -/
 def FenceE (e1 e2 : Nat) : Prop :=
   e1 ≠ e2 ∧ sameQueueEnc t e1 e2 = true ∧ ∃ u ∈ t.fenceUpd, ∃ w ∈ t.fenceWait,
     u.stages = none ∧ w.stages = none ∧ u.enc = e1 ∧ w.enc = e2 ∧ u.fence = w.fence ∧
-    (u.n < w.n ∨ ∃ k1 ∈ (encQueued t e1).toList, ∃ k2 ∈ (encQueued t e2).toList, k1 < k2)
+    fenceOrder t u w = true
 
 /-- `vals` in `Order._build`: the values event `ev` is signalled or set to. -/
 def vals (ev : Nat) : List Nat :=
@@ -509,18 +524,41 @@ def GE (bv : Bool) : Node → Node → Prop
   | .step s, .ev ev v => StepEv t s ev v
   | _, _ => False
 
+/-- Whether no other signal on event `ev` (`hostSig`, `qSignals`, or a distinct CB's `signals`)
+could have raised `ev ≥ v` without being guaranteed ordered after command buffer `c` (or
+submitted strictly after the host read at `hn`). -/
+def hostEvSafe (c : Nat) (ci : CBInfo) (ev v hn : Nat) : Bool :=
+  t.hostSig.all (fun hs =>
+    !(hs.ev == ev && decide (v ≤ hs.v)) || decide (hn < hs.n)) &&
+  t.qSignals.all (fun qs =>
+    !(qs.ev == ev && decide (v ≤ qs.v)) || decide (hn < qs.n) ||
+      (ci.q != 0 && qs.q == ci.q && ci.commit.any (· < qs.n))) &&
+  t.signals.all (fun g' =>
+    !(g'.ev == ev && (g'.cb != c && decide (v ≤ g'.v))) || decide (hn < g'.n) ||
+      match t.cb g'.cb with
+      | some c' =>
+        c'.commit.any (hn < ·) ||
+        (!ci.mtl4 && !c'.mtl4 && ci.q != 0 && c'.q == ci.q &&
+          match ci.queued, c'.queued with
+          | some k1, some k2 => decide (k1 < k2)
+          | _, _ => false)
+      | none => false)
+
 /-- `done_at` (`Order._build`): the times the program saw command buffer `c` complete
 (`host_wait`), or saw a shared event reach a value `c` (committed before the host read) or its
-queue after `c`'s commit signalled. -/
+queue after `c`'s commit signalled, when no other unordered signal on that event could have
+raised it to that value first (`hostEvSafe`). -/
 def hostTimes (c : Nat) : List Nat :=
   ((t.cb c).bind CBInfo.host).toList ++
     (t.hostEv.filter fun h =>
       (t.signals.any fun g =>
-        g.cb == c && ((t.cb c).any fun ci => ci.commit.any (· < h.n)) &&
+        g.cb == c &&
+        ((t.cb c).any fun ci => ci.commit.any (· < h.n) && hostEvSafe t c ci g.ev g.v h.n) &&
         g.ev == h.ev && decide (g.v ≤ h.v) && decide (g.n < h.n)) ||
       (t.qSignals.any fun g =>
         match t.cb c with
         | some ci => ci.q != 0 && ci.q == g.q && ci.commit.any (· < g.n) &&
+            hostEvSafe t c ci g.ev g.v h.n &&
             g.ev == h.ev && decide (g.v ≤ h.v) && decide (g.n < h.n)
         | none => false)).map (·.n)
 
@@ -625,11 +663,7 @@ def hasM4Cross : Bool :=
 or unknown command queue). -/
 def m4FencePair (u w : FenceEv) : Bool :=
   (u.stages.isSome || w.stages.isSome) && u.enc != w.enc && sameQueueEnc t u.enc w.enc &&
-    u.fence == w.fence &&
-    (decide (u.n < w.n) ||
-      match encQueued t u.enc, encQueued t w.enc with
-      | some k1, some k2 => decide (k1 < k2)
-      | _, _ => false)
+    u.fence == w.fence && fenceOrder t u w
 
 /-- Inside one encoder, stage mask `st1` at `n1` reaches `st2` at `n2` (`n1 < n2`) either by
 direct stage overlap or through visibility-effective Metal 4 intra-encoder barriers. -/
@@ -696,13 +730,21 @@ encoder-wide `GE` edges out of `em`). -/
 def m4CoversEncOut (em : Nat) (pos : Option Nat) (st : Nat) : Bool :=
   let emOps := t.ops.filter (·.enc == em)
   let emUpds := t.fenceUpd.filter fun u => u.enc == em && u.stages.isNone
+  let emMlx := t.mlx.filter (·.enc == em)
   let opsOk :=
     if emOps.isEmpty then (st &&& stageAllOps) != 0
     else emOps.all (m4CoversOpOut t em pos st)
   let updsOk := match pos with
     | some p => emUpds.all fun u => decide (p < u.n)
     | none => true
-  let mlxOk := !t.mlx.any (·.enc == em) || (st &&& stageDispatch) != 0
+  let mlxOk := emMlx.all fun m =>
+    match pos, m.n with
+    | some p, some mn => m4StageBridge t em p st mn stageDispatch
+    | some _, none => false
+    | none, some mn =>
+      ((st ||| ((m4BarsEnc t em).filter fun br => decide (br.n < mn)).foldl
+        (m4StageStep st) 0) &&& stageDispatch) != 0
+    | none, none => (st &&& stageDispatch) != 0
   opsOk && updsOk && mlxOk
 
 /-- Whether stage mask `st` at position `pos` (or encoder start when `pos = none`) in `em`
@@ -719,6 +761,7 @@ encoder-wide `GE` edges into `em`). -/
 def m4CoversEncIn (em : Nat) (pos : Option Nat) (st : Nat) : Bool :=
   let emOps := t.ops.filter (·.enc == em)
   let emWaits := t.fenceWait.filter fun w => w.enc == em && w.stages.isNone
+  let emMlx := t.mlx.filter (·.enc == em)
   let opsOk :=
     if emOps.isEmpty then (st &&& stageAllOps) != 0
     else emOps.all fun o =>
@@ -730,7 +773,14 @@ def m4CoversEncIn (em : Nat) (pos : Option Nat) (st : Nat) : Bool :=
   let waitsOk := match pos with
     | some p => emWaits.all fun w => decide (w.n < p)
     | none => true
-  let mlxOk := !t.mlx.any (·.enc == em) || (st &&& stageDispatch) != 0
+  let mlxOk := emMlx.all fun m =>
+    match pos, m.n with
+    | some p, some mn => m4StageBridge t em mn stageDispatch p st
+    | some _, none => false
+    | none, some mn =>
+      ((stageDispatch ||| ((m4BarsEnc t em).filter fun br => decide (mn < br.n)).foldl
+        (m4StageStep stageDispatch) 0) &&& st) != 0
+    | none, none => (st &&& stageDispatch) != 0
   opsOk && waitsOk && mlxOk
 
 /-- Operation `a` is ordered before encoder `em` (`a.enc ≠ em`) by a stage/position/visibility-exact

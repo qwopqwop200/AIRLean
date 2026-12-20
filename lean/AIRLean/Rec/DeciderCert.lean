@@ -427,7 +427,11 @@ private def parseHzTrace (j : Json) :
     waits := ← hzRows j "waits" evc
     hostEv := ← hzRows j "host_events" hev
     hostSig := ← hzRows j "host_signals" hev
-    mlx := ← hzRows j "mlx" fun r => do pure ⟨← natAt r 0, ← boolAt r 1, ← optAt r 2, ← optAt r 3⟩
+    mlx := ← hzRows j "mlx" fun r => do
+      let mn ← match r.getArrVal? 4 with
+        | .ok .null | .error _ => pure none
+        | .ok v => some <$> v.getNat?
+      pure ⟨← natAt r 0, ← boolAt r 1, ← optAt r 2, ← optAt r 3, mn⟩
     calls := ← match j.getObjValD "icb_calls" with
       | .null => pure []
       | _ => hzRows j "icb_calls" fun r => do pure ⟨← natAt r 0, ← natAt r 1, ← natAt r 2⟩

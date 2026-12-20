@@ -138,7 +138,7 @@ def sees (p : Side) (lo hi : Nat) (ty : String) (qd qv : ByteArray) : Option Boo
   let w ← p.w
   let (fd, fs) ← p.final
   let (es, fk) := elem ty
-  let top := min hi (min w.size qd.size)
+  let top := min hi (min w.size (min qd.size (min qv.size (min fd.size fs.size))))
   let k := if top ≤ lo then 0 else (top - lo) / es
   if k == 0 then none
   let row (m : ByteArray) (j : Nat) (f : UInt8 → Bool) : Bool :=
@@ -148,7 +148,9 @@ def sees (p : Side) (lo hi : Nat) (ty : String) (qd qv : ByteArray) : Option Boo
   let sel : Array Nat := Id.run do
     let mut out := #[]
     for j in [0:k] do
-      if row w j (· == 1) && row qv j (· == 1) && (row fs j (· == 1) || fk.isSome) then out := out.push j
+      if row w j (· == 1) && row qv j (· == 1) &&
+          (row fs j (· == 1) || (fk.isSome && row fs j (fun b => b == 1 || b == 2))) then
+        out := out.push j
     return out
   if sel.isEmpty then none
   let ok := sel.all fun j =>
@@ -231,7 +233,10 @@ def readRow (r : Json) : IO Json := do
     | .null => pure none
     | v => do
       let a ← IO.ofExcept (fromJson? (α := Array Nat) v)
-      pure (some (a[0]!, a[1]!, a[2]!))
+      if h : a.size = 3 then
+        pure (some (a[0]'(by omega), a[1]'(by omega), a[2]'(by omega)))
+      else
+        throw (IO.userError s!"via must have 3 elements, got {a.size}")
   let none' := (ByteArray.empty, ByteArray.empty)
   let some x := pre g0 (p.input.getD none') (q.input.getD none') via | return Json.mkObj [("drop", true)]
   match r.getObjValD "run" with

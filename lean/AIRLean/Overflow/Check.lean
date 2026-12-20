@@ -969,7 +969,8 @@ theorem fx_eq {op : AOp} {w : Nat} {x y h : Int} {X Y : AV} (hf : anchFits op w 
             exact canonS_eq hw (by have := Int.ediv_nonneg rx.1 ry.1; omega)
               (Int.lt_of_le_of_lt (Int.ediv_le_self y rx.1) rx.2))
          | (rw [Int.tmod_eq_emod_of_nonneg rx.1]
-            have := Int.emod_nonneg x hy0
+            have hyne : y ≠ 0 := fun h => hy0 (.inl h)
+            have := Int.emod_nonneg x hyne
             have := Int.emod_lt_of_pos x (show 0 < y by omega)
             exact canonS_eq hw (by omega) (by omega)))
     | (by_cases hlt : y < (w : Int)

@@ -235,22 +235,26 @@ def oj : Option Nat → Json
   | none => .null
 
 /-- The trace rows and questions of request `j` with the facts of its operations `ops` (image
-`pid`, `epoch`) filled in, and the pair codes. -/
+`pid`, `epoch`) filled in, plus `may_write` (including pointer-forming targets) and the pair codes. -/
 def fill (j : Json) (ops : List BOp) (lines : HashMap Key Line) (airs : HashMap Key (Option Air))
-    (pid epoch : Nat) : Json × Json := Id.run do
+    (pid epoch : Nat) : Json × Json × Json := Id.run do
   let ks := ops.map fun o => (o, kindOf lines airs pid epoch o)
-  let mw := ks.flatMap fun (o, k, _) => o.bufs.filterMap fun (u, b) =>
+  -- `trace.may_write` feeds `CmdOrderFast.trackedEdges`: stay conservative for Metal's automatic
+  -- hazard tracking (do not invent tracked edges for pointer-fixup-only writes).
+  let mwTracked := ks.flatMap fun (o, k, _) => o.bufs.filterMap fun (u, b) =>
+    if opTrackedMayWrite k u b then some (Json.arr #[nj o.n, nj u]) else none
+  let mwAll := ks.flatMap fun (o, k, _) => o.bufs.filterMap fun (u, b) =>
     if opMayWrite k u b then some (Json.arr #[nj o.n, nj u]) else none
   let fences := ks.filterMap fun (o, _, l) => do
     let l ← l
     let (upd, f, v) ← fenceOf l o.bufs
     pure (o, upd, f, v)
-  let mlx := fences.map fun (o, upd, f, v) => Json.arr #[nj o.enc, .bool upd, oj f, oj v]
+  let mlx := fences.map fun (o, upd, f, v) => Json.arr #[nj o.enc, .bool upd, oj f, oj v, nj o.n]
   let fops := fences.filterMap fun (o, _, f, _) => f.map fun u => Json.arr #[nj o.n, nj u]
   let modes := ks.flatMap fun (o, k, _) => o.bufs.filterMap fun (u, b) =>
     let c := raceMode k u b
     if c != 3 then some (Json.arr #[nj o.n, nj u, nj c]) else none
-  let trace := ((j.getObjValD "trace").setObjVal! "may_write" (.arr mw.toArray)).setObjVal! "mlx" (.arr mlx.toArray)
+  let trace := ((j.getObjValD "trace").setObjVal! "may_write" (.arr mwTracked.toArray)).setObjVal! "mlx" (.arr mlx.toArray)
   let mut j := (j.setObjVal! "trace" trace).setObjVal! "fence_ops" (.arr fops.toArray)
   if let .obj _ := j.getObjValD "pairs" then
     j := j.setObjVal! "pairs" ((j.getObjValD "pairs").setObjVal! "modes" (.arr modes.toArray))
@@ -278,7 +282,7 @@ def fill (j : Json) (ops : List BOp) (lines : HashMap Key Line) (airs : HashMap 
         return .arr ((a.set! 2 kind).set! 3 (.arr binds))
       return w.setObjVal! "ops" (.arr rows)
     j := j.setObjVal! "unwritten_walk" (.arr ws)
-  return (j, .arr modes.toArray)
+  return (j, .arr mwAll.toArray, .arr modes.toArray)
 
 /-- Is the command buffer of `o` known and never committed (`order._uncommitted`)? -/
 def uncommitted (trace : Json) (cb : Nat) : Bool :=
@@ -338,11 +342,11 @@ def request (c : Cache) (j : Json) (ev : Option (String × TraceAcc × Nat × Na
         pure (some (← IO.ofExcept (opsOfRows (j.getObjValD "trace")), given, pid, epoch))
       else pure none
   if let some (ops, lines, pid, epoch) := tr then
-    let (j', modes) := fill j ops lines airs pid epoch
+    let (j', mwAll, modes) := fill j ops lines airs pid epoch
     j := j'
     if asked j "binding_rows" then
       let tr := j.getObjValD "trace"
-      out := out ++ [("binding_rows", Json.mkObj [("may_write", tr.getObjValD "may_write"),
+      out := out ++ [("binding_rows", Json.mkObj [("may_write", mwAll),
         ("mlx", tr.getObjValD "mlx"), ("fence_ops", j.getObjValD "fence_ops"),
         ("modes", modes)])]
     if asked j "unwritten_outputs" then

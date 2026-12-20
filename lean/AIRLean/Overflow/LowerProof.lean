@@ -176,14 +176,14 @@ theorem canonU_mul (w : Nat) (x y : Int) :
 /-! ### The operations that read their operands -/
 
 /-- `v` is the defined (neither poison nor undefined) IR result of the operation `op` on `x`,
-`y` (LLVM semantics as in `Sem.IntSpec`; `sdiv`/`srem` overflow is undefined there, any value
-here). -/
+`y` (LLVM semantics as in `Sem.IntSpec`, excluding division by zero and signed division
+overflow). -/
 def AOp.Res {w : Nat} (op : AOp) (x y v : BitVec w) : Prop :=
   match op with
   | .udiv => y ≠ 0 ∧ v = x / y
   | .urem => y ≠ 0 ∧ v = x % y
-  | .sdiv => y ≠ 0 ∧ v = x.sdiv y
-  | .srem => y ≠ 0 ∧ v = x.srem y
+  | .sdiv => y ≠ 0 ∧ ¬ (x = BitVec.intMin w ∧ y = BitVec.allOnes w) ∧ v = x.sdiv y
+  | .srem => y ≠ 0 ∧ ¬ (x = BitVec.intMin w ∧ y = BitVec.allOnes w) ∧ v = x.srem y
   | .lshr => y.toNat < w ∧ v = x >>> y
   | .ashr => y.toNat < w ∧ v = x.sshiftRight y.toNat
   | .shl => y.toNat < w ∧ v = x <<< y
@@ -200,6 +200,39 @@ theorem toNat_ne_zero {w : Nat} {y : BitVec w} (h : y ≠ 0) : (y.toNat : Int) �
 
 theorem toInt_ne_zero {w : Nat} {y : BitVec w} (h : y ≠ 0) : y.toInt ≠ 0 := by
   intro e; apply h; apply BitVec.toInt_inj.mp; rw [e]; simp
+
+theorem not_sdiv_ovf {w : Nat} {x y : BitVec w}
+    (h : ¬ (x = BitVec.intMin w ∧ y = BitVec.allOnes w)) :
+    ¬ (0 < w ∧ x.toInt = -pw (w - 1) ∧ y.toInt = -1) := by
+  rintro ⟨hw, hx, hy⟩
+  apply h
+  obtain ⟨u, rfl⟩ : ∃ u, w = u + 1 := ⟨w - 1, by omega⟩
+  have hp : pw u = ((2 ^ u : Nat) : Int) := pw_nat u
+  have hp1 : pw (u + 1) = ((2 ^ (u + 1) : Nat) : Int) := pw_nat (u + 1)
+  have hs : pw (u + 1) = 2 * pw u := pw_succ u
+  have hpos : 0 < pw u := pw_pos u
+  simp only [Nat.add_sub_cancel] at hx
+  have hx_nat : x.toNat = 2 ^ u := by
+    have h1 := canonU_toInt x
+    rw [hx] at h1
+    unfold canonU at h1
+    have h2 : (-pw u) % pw (u + 1) = pw u := by
+      rw [← Int.add_emod_right, Int.emod_eq_of_lt (by omega) (by omega)]
+      omega
+    rw [h2, hp] at h1
+    omega
+  have hy_nat : y.toNat = 2 ^ (u + 1) - 1 := by
+    have h1 := canonU_toInt y
+    rw [hy] at h1
+    unfold canonU at h1
+    have h2 : (-1 : Int) % pw (u + 1) = pw (u + 1) - 1 := by
+      rw [← Int.add_emod_right, Int.emod_eq_of_lt (by omega) (by omega)]
+      omega
+    rw [h2, hp1] at h1
+    have hpow : 0 < 2 ^ (u + 1) := Nat.two_pow_pos (u + 1)
+    omega
+  exact ⟨BitVec.eq_of_toNat_eq (by rw [hx_nat, BitVec.toNat_intMin_of_pos hw, Nat.add_sub_cancel]),
+         BitVec.eq_of_toNat_eq (by rw [hy_nat, BitVec.toNat_allOnes])⟩
 
 /-- The model's anchored operation computes the IR's result modulo `2^w`, from any
 representatives of the operands and whatever value it gives a poison result. -/
@@ -218,11 +251,15 @@ theorem aop_rep {w : Nat} {op : AOp} {xv yv v : BitVec w} (hr : op.Res xv yv v) 
     simp only [toNat_ne_zero hr.1, ite_false]
     rw [hr.2, canonU_canonU, ← Int.natCast_emod, ← BitVec.toNat_umod, canonU_nat]
   case sdiv =>
-    simp only [toInt_ne_zero hr.1, ite_false]
-    rw [hr.2, canonU_canonS, ← canonU_toInt, BitVec.toInt_sdiv, canonU_bmod]
+    have hcond : ¬ (yv.toInt = 0 ∨ (0 < w ∧ xv.toInt = -pw (w - 1) ∧ yv.toInt = -1)) :=
+      not_or.mpr ⟨toInt_ne_zero hr.1, not_sdiv_ovf hr.2.1⟩
+    simp only [hcond, ite_false]
+    rw [hr.2.2, canonU_canonS, ← canonU_toInt, BitVec.toInt_sdiv, canonU_bmod]
   case srem =>
-    simp only [toInt_ne_zero hr.1, ite_false]
-    rw [hr.2, canonU_canonS, ← canonU_toInt, BitVec.toInt_srem]
+    have hcond : ¬ (yv.toInt = 0 ∨ (0 < w ∧ xv.toInt = -pw (w - 1) ∧ yv.toInt = -1)) :=
+      not_or.mpr ⟨toInt_ne_zero hr.1, not_sdiv_ovf hr.2.1⟩
+    simp only [hcond, ite_false]
+    rw [hr.2.2, canonU_canonS, ← canonU_toInt, BitVec.toInt_srem]
   case lshr =>
     have hl : (yv.toNat : Int) < w := by have := hr.1; omega
     simp only [hl, ite_true, Int.toNat_natCast]
@@ -787,7 +824,8 @@ theorem res_div {w : Nat} {f : IntSpec.IntFlags} {x y v : BitVec w} :
     repeat' (split at h)
   all_goals first
     | (cases h; done)
-    | (simp only [pure, Except.pure, Except.ok.injEq] at h; cases h; exact ⟨by assumption, rfl⟩)
+    | (simp only [pure, Except.pure, Except.ok.injEq] at h; cases h;
+       first | exact ⟨by assumption, rfl⟩ | exact ⟨by assumption, by assumption, rfl⟩)
 
 theorem res_shift {w : Nat} {f : IntSpec.IntFlags} {x y v : BitVec w} :
     (IntSpec.shl f x y = .value v → AOp.shl.Res x y v) ∧

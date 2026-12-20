@@ -131,7 +131,8 @@ def convert (parts : List String) (args : Array SV) (rt : Ty) : EM SV := do
         match x with
         | .f _ b =>
           let sk' := (fkindOf stt).getD .float
-          return .f k (Sem.Float.convertF sk' k ftz (Sem.Float.fz32 sk' ftz b)).bits
+          let r := Sem.Float.convertF sk' k ftz (Sem.Float.fz32 sk' ftz b)
+          return if r.approx then .fs true else .f k r.bits
         | x => return x
       match x with
       | .s sx => return .fs sx.dd
@@ -389,7 +390,7 @@ def airInt (name fam : String) (parts : List String) (args : Array SV) (tys : Ar
       mn (← mx (a3 xs 0) (a3 xs 1)) (a3 xs 2)
   | "abs" => some <$> lift L rt (args.extract 0 1) fun xs => tm do
       let x := a3 xs 0
-      ite (← icmp .slt x (.i 0) w) (← binop .sub (.i 0) x w) x w
+      if signed then ite (← icmp .slt x (.i 0) w) (← binop .sub (.i 0) x w) x w else pure x
   | "abs_diff" => some <$> lift L rt (args.extract 0 2) fun xs => tm do
       let (a, b) := (a3 xs 0, a3 xs 1)
       ite (← lt a b) (← binop .sub b a w) (← binop .sub a b w) w
@@ -407,7 +408,7 @@ def airInt (name fam : String) (parts : List String) (args : Array SV) (tys : Ar
         return .s ⟨e, w, 0, mask w, ddOf #[a, b]⟩
   | "add_sat" | "sub_sat" => some <$> lift L rt (args.extract 0 2) fun xs => tm do
       let (a, b) := (a3 xs 0, a3 xs 1)
-      let ww := w + 1
+      let ww := w + 2
       let ae ← resize a w ww signed
       let be ← resize b w ww signed
       let raw ← binop (if fam == "add_sat" then .add else .sub) ae be ww
@@ -584,7 +585,7 @@ def llvmCall (ins : Instr) (name : String) (parts : List String) (tys : Array Ty
       let isAdd := base.endsWith "add"
       let r ← lift L rt (args.extract 0 2) fun xs => tm do
         let (a, b) := (xs.getD 0 .none, xs.getD 1 .none)
-        let ww := w + 1
+        let ww := w + 2
         let ae ← resize a w ww signed
         let be ← resize b w ww signed
         let raw ← binop (if isAdd then .add else .sub) ae be ww
@@ -803,7 +804,11 @@ def callIntrinsic (ins : Instr) (fi : FnInfo) (name : String) (tys : Array Ty)
   if rt matches .void then return ← unknownCall name args rt
   match elemTy L rt with
   | .int w =>
-    if let some r ← airInt name fam parts args tys rt w then return some (r, poi)
+    if let some r ← airInt name fam parts args tys rt w then
+      let poi ← if (fam == "clz" || fam == "ctz") && args.size > 1 then
+          zeroPoison line s!"air.{fam} of 0" args[0]! args[1]! w poi
+        else pure poi
+      return some (r, poi)
     if args.any isPtrLike then abort s!"unmodelled intrinsic {name} with pointer argument"
     stat s!"unmodelled:{name}"
     return some (← fresh rt true "intr", #[])

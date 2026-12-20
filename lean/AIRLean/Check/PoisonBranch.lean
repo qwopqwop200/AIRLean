@@ -110,17 +110,19 @@ def explore : Nat → List Thread → Array Thread → List Nat → Option (Arra
 end
 
 /-- Two values of one register joined: the value where they are equal, poison of its type
-where scalars differ (lane by lane in a vector), undef if either is undef (a register a path
-left unset stays unset); none for values of different shapes or aggregates. -/
+where scalars differ (lane by lane in a vector) or either scalar/undef is poison (LLVM 14
+poison-over-undef precedence), undef if either is undef and neither is poison (a register a
+path left unset stays unset); none for values of different shapes or aggregates. -/
 def joinLeaf : Val → Val → Option Val
   | .int w a, .int w' b => if w = w' then some (if a = b then .int w a else .poison (.int w)) else none
   | .flt k a, .flt k' b => if k = k' then some (if a = b then .flt k a else .poison (.float k)) else none
   | .ptr as a, .ptr as' b =>
     if as = as' then some (if a = b then .ptr as a else .poison (.ptr .void as)) else none
+  | .poison t, .int .. | .poison t, .flt .. | .poison t, .ptr .. | .poison t, .poison _ | .poison t, .undef _ =>
+    some (.poison t)
+  | .int .., .poison t | .flt .., .poison t | .ptr .., .poison t | .undef _, .poison t => some (.poison t)
   | .undef t, _ => some (.undef t)
   | _, .undef t => some (.undef t)
-  | .poison t, .int .. | .poison t, .flt .. | .poison t, .ptr .. | .poison t, .poison _ => some (.poison t)
-  | .int .., .poison t | .flt .., .poison t | .ptr .., .poison t => some (.poison t)
   | _, _ => none
 
 /-- `joinLeaf` lane by lane. -/

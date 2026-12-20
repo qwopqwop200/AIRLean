@@ -137,14 +137,17 @@ def onlyReads (d : Line) (a : Option Air) (bid : String) : Bool :=
 
 /-- `bindings_ref.no_access`. -/
 def noAccess (d : Line) (a : Option Air) (bid : String) : Bool :=
-  !(pointerTargets d a).contains bid && match modesOf d a with
+  bid != "\x00" && bid != "" && !(pointerTargets d a).contains bid && match modesOf d a with
     | some m =>
       (idx d bid).all (fun i => !has m.declared i || has m.unused i) &&
       (texIdx d bid).all (fun j => !m.texDeclared.contains j || m.texUnused.contains j)
     | none => false
 
-/-- `bindings_ref.may_write` of a dispatch (none: it has no line). -/
-def mayWrite (d : Option Line) (a : Option Air) (bid : String) : Bool :=
+/-- Whether Metal's automatic hazard tracking treats a dispatch's binding of `bid` as
+writable: declared non-read-only at some bound buffer or buffer-backed texture index (or
+unknown line/AIR, or not directly bound). Does not include pointer-fixup-only targets on a
+read-only binding, keeping `CmdOrderFast.trackedEdges` conservative. -/
+def trackedMayWrite (d : Option Line) (a : Option Air) (bid : String) : Bool :=
   match d with
   | none => true
   | some l => match modesOf l a with
@@ -154,11 +157,26 @@ def mayWrite (d : Option Line) (a : Option Air) (bid : String) : Bool :=
       !(idx l bid).all (has m.declaredRo) ||
       !(texIdx l bid).all (m.texDeclaredRo.contains ·)
 
+/-- `bindings_ref.may_write` of a dispatch (none: it has no line): true when Metal's declared
+bindings may write `bid` or `bid` is a pointer-fixup/resource target of a pointer-forming
+kernel. -/
+def mayWrite (d : Option Line) (a : Option Air) (bid : String) : Bool :=
+  match d with
+  | none => true
+  | some l => (pointerTargets l a).contains bid || trackedMayWrite (some l) a bid
+
 /-- An operation of the trace: a dispatch (its line, if one, and its kernel's AIR facts) or a
 blit (the uid it writes). -/
 inductive OpK where
   | dispatch (d : Option Line) (a : Option Air)
   | blit (dst : Option Nat)
+
+/-- Whether Metal's automatic hazard tracking treats operation `k` as writing uid `u`
+(MTLBuffer `bid`), for `CmdOrderFast.trackedEdges`. -/
+def opTrackedMayWrite (k : OpK) (u : Nat) (bid : String) : Bool :=
+  match k with
+  | .dispatch d a => trackedMayWrite d a bid
+  | .blit dst => dst == some u
 
 /-- `bindings_ref.may_write` of operation `k` on uid `u` (MTLBuffer `bid`). -/
 def opMayWrite (k : OpK) (u : Nat) (bid : String) : Bool :=
@@ -418,15 +436,17 @@ theorem untaint_disjoint {b : Bind} {peer : Int → Option (Line × Option Air)}
 
 /-! ## May-write and no-access -/
 
-/-- **A binding read as never written is declared read-only at every buffer and buffer-backed
-texture index.** `mayWrite` is false only for a dispatch with a line whose AIR facts are known,
-that binds the buffer at least once (as a raw buffer or buffer-backed texture), each time at an
-argument the AIR declares read-only (`read`, `sample`, or `constant` address space). -/
+/-- **A binding read as never written is no pointer target and is declared read-only at every
+buffer and buffer-backed texture index.** `mayWrite` is false only for a dispatch with a line
+whose AIR facts are known, where the buffer is not a pointer target and is bound at least once
+(as a raw buffer or buffer-backed texture), each time at an argument the AIR declares read-only
+(`read`, `sample`, or `constant` address space). -/
 theorem mayWrite_false {d : Option Line} {a : Option Air} {bid : String} (h : mayWrite d a bid = false) :
-    ∃ l m, d = some l ∧ modesOf l a = some m ∧ (idx l bid ≠ [] ∨ texIdx l bid ≠ []) ∧
+    ∃ l m, d = some l ∧ modesOf l a = some m ∧ bid ∉ pointerTargets l a ∧
+      (idx l bid ≠ [] ∨ texIdx l bid ≠ []) ∧
       (∀ i ∈ idx l bid, has m.declaredRo i = true) ∧
       (∀ j ∈ texIdx l bid, m.texDeclaredRo.contains j = true) := by
-  unfold mayWrite at h
+  unfold mayWrite trackedMayWrite at h
   cases d with
   | none => simp at h
   | some l =>
@@ -435,13 +455,15 @@ theorem mayWrite_false {d : Option Line} {a : Option Air} {bid : String} (h : ma
     | some m =>
       simp only [hm, Bool.or_eq_false_iff, Bool.and_eq_false_iff, List.isEmpty_eq_false_iff,
         Bool.not_eq_false', List.all_eq_true] at h
-      exact ⟨l, m, rfl, hm, h.1.1, h.1.2, h.2⟩
+      exact ⟨l, m, rfl, hm, by simpa using h.1, h.2.1.1, h.2.1.2, h.2.2⟩
 
 /-- **An operation read as not accessing a buffer.** `raceMode` is 0 only for a dispatch with a
-line whose AIR facts are known, where the buffer is no target of a stored pointer and every
-buffer and buffer-backed texture binding of it is undeclared or unused. -/
+line whose AIR facts are known, a known non-empty buffer id (`bid ≠ "\x00"` and `bid ≠ ""`),
+where the buffer is no target of a stored pointer and every buffer and buffer-backed texture
+binding of it is undeclared or unused. -/
 theorem raceMode_zero {k : OpK} {u : Nat} {bid : String} (h : raceMode k u bid = 0) :
-    ∃ l a m, k = .dispatch (some l) a ∧ modesOf l a = some m ∧ bid ∉ pointerTargets l a ∧
+    ∃ l a m, k = .dispatch (some l) a ∧ modesOf l a = some m ∧ bid ≠ "\x00" ∧ bid ≠ "" ∧
+      bid ∉ pointerTargets l a ∧
       (∀ i ∈ idx l bid, has m.declared i = false ∨ has m.unused i = true) ∧
       (∀ j ∈ texIdx l bid, m.texDeclared.contains j = false ∨ m.texUnused.contains j = true) := by
   cases k with
@@ -453,12 +475,13 @@ theorem raceMode_zero {k : OpK} {u : Nat} {bid : String} (h : raceMode k u bid =
       cases d with
       | none => simp at hn
       | some l =>
-        simp only [Option.map_some, Option.getD_some, noAccess, Bool.and_eq_true, Bool.not_eq_true'] at hn
+        simp only [Option.map_some, Option.getD_some, noAccess, Bool.and_eq_true, Bool.not_eq_true',
+          bne_iff_ne, ne_eq] at hn
         cases hm : modesOf l a with
         | none => simp [hm] at hn
         | some m =>
           simp only [hm, Bool.and_eq_true, List.all_eq_true, Bool.or_eq_true, Bool.not_eq_true'] at hn
-          refine ⟨l, a, m, rfl, hm, by simpa using hn.1, hn.2.1, hn.2.2⟩
+          refine ⟨l, a, m, rfl, hm, hn.1.1.1, hn.1.1.2, by simpa using hn.1.2, hn.2.1, hn.2.2⟩
     · omega
 
 end AIRLean.HazardBind

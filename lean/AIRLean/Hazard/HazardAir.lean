@@ -36,7 +36,7 @@ partial def hasPtr (m : IR.Module) (depth : Nat) : Ty → Bool
   | t => if depth > 8 then true else match t with
     | .named n => if m.opaqueTypes.contains n then false else
         match m.types.lookup n with
-        | some t' => hasPtr m depth t'
+        | some t' => hasPtr m (depth + 1) t'
         | none => true
     | .ptr .. => true
     | .vec _ e | .arr _ e => hasPtr m (depth + 1) e

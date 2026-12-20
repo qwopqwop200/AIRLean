@@ -109,7 +109,7 @@ theorem mem_encsOf {c : Nat} {p : Nat × EncInfo} :
 theorem fence_ge {bv : Bool} {x y : Node} (h : (x, y) ∈ fenceEdges t (index t)) :
     GE t mw bv x y := by
   unfold fenceEdges at h
-  simp only [List.mem_flatMap, List.mem_map, List.mem_filter, decide_eq_true_eq, index_encQ,
+  simp only [List.mem_flatMap, List.mem_map, List.mem_filter, decide_eq_true_eq, index_fenceOrd,
     index_sameQEnc, Prod.mk.injEq] at h
   obtain ⟨u, ⟨hu, hus⟩, w, ⟨hw, hne, hsq, hc⟩, rfl, rfl⟩ := h
   rw [mem_group] at hw
@@ -683,7 +683,7 @@ theorem hostTimes_of_hostList (hk : KeysUnique t) {c x : Nat} (h : (c, x) ∈ ho
       obtain ⟨g', hg', hge⟩ := List.mem_map.mp (mem_group.mp hg)
       simp only [Prod.mk.injEq] at hge
       obtain ⟨hev, rfl⟩ := hge
-      simp only [Bool.and_eq_true, decide_eq_true_eq] at hc
+      simp only [Bool.and_eq_true, decide_eq_true_eq, hostEvSafeF_eq] at hc
       rw [table_get] at hc
       simp only [List.mem_map, List.mem_filter, Bool.or_eq_true, List.any_eq_true, Bool.and_eq_true,
         beq_iff_eq, decide_eq_true_eq]
@@ -706,11 +706,13 @@ theorem hostTimes_of_hostList (hk : KeysUnique t) {c x : Nat} (h : (c, x) ∈ ho
         Option.some.injEq, Prod.mk.injEq] at hpf
       obtain ⟨hqq, rfl⟩ := hpf
       simp only [Bool.and_eq_true, decide_eq_true_eq] at hc
+      simp only [Bool.and_eq_true, hostEvSafeF_eq] at hcm
       simp only [List.mem_map, List.mem_filter, Bool.or_eq_true, List.any_eq_true]
       refine ⟨hv, ⟨hm, Or.inr ⟨g', hg', ?_⟩⟩, rfl⟩
       rw [cb_of t hk hp']
       have hgq0 : g'.q ≠ 0 := hqq ▸ hq0
-      simp [hqq, hgq0, hcm, hev, hc.1, hc.2]
+      rw [hev] at hcm
+      simp [hqq, hgq0, hcm.1, hcm.2, hev, hc.1, hc.2]
 
 theorem index_host (hk : KeysUnique t) {c x : Nat} (h : x ∈ (index t).host.getD c []) :
     x ∈ hostTimes t c := by

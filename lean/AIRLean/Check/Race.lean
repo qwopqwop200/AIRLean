@@ -178,14 +178,14 @@ termination_by t.size - j
 /-- The byte of `x` a write stored. -/
 def Acc.byteAt (a : Acc) (x : Loc) : Option UInt8 := a.val[x.off - a.loc.off]?
 
-/-- Two writes form a race only when each is its thread's last write of `x` (in the barrier
+/-- Two plain writes form a race only when each is its thread's last write of `x` (in the barrier
 interval for one threadgroup, in the run for two; `whole`: `t` is the whole run) and they store
 different bytes there; and no byte states of poison were stored anywhere (`space ≥ 4`), so the
-stored bytes are the values. -/
+stored bytes are the values. An atomic write vs plain write is always a race (not benign). -/
 def wwOK (t : Array Item) (whole : Bool) (i k : Nat) (x : Loc) : Bool :=
   match t[i]?, t[k]? with
   | some (.acc a), some (.acc b) =>
-    if a.write && b.write then
+    if a.write && b.write && !a.atomic && !b.atomic then
       let iv := a.tg == b.tg
       lastB t a x iv whole (i + 1) && lastB t b x iv whole (k + 1) &&
         (match a.byteAt x, b.byteAt x with

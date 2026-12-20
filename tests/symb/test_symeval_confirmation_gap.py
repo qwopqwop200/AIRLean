@@ -257,7 +257,7 @@ f:
     ll_sometimes.write_text(sometimes_ovf)
     ll_never_guide.write_text(never_guide_ovf)
 
-    def claim(path):
+    def claim(path, line: int = 11):
         def ptr_addr(alloc_id: int) -> int:
             return (alloc_id << 40) + (1 << 39)
 
@@ -278,11 +278,53 @@ f:
             "tg": [0, 0, 0],
             "lid": [0, 0, 0],
             "kind": "int-overflow",
-            "line": 0,
+            "line": line,
             "fuel": 10000,
         })
 
-    out = symb_lean.run([claim(ll_always), claim(ll_sometimes), claim(ll_never_guide)], exe=exe, args=("--air",))
+    out = symb_lean.run(
+        [claim(ll_always, 11), claim(ll_sometimes, 11), claim(ll_never_guide, 11), claim(ll_always, 0)],
+        exe=exe,
+        args=("--air",),
+    )
     assert out[0].startswith("valid"), out
     assert out[1].startswith("invalid"), out
     assert out[2].startswith("unsupported"), out
+    # LBUG096: line=0 is no longer a wildcard matching a fault on line 11.
+    assert out[3].startswith("unsupported"), out
+
+
+def test_symeval_stops_on_approx_non_scalar_float_and_private_sincos(tmp_path):
+    """LBUG094 + LBUG095: approximate int/vector ops (e.g. air.pack.unorm2x16) and private-memory
+    air.sincos must never yield `valid` (false DEFINITE) in symbcheck --air."""
+    lean_bin("symbcheck")
+    exe = symb_lean.EXE
+
+    def ptr_addr(alloc_id: int) -> int:
+        return (alloc_id << 40) + (1 << 39)
+
+    pack_div = (
+        'target datalayout = "e-p:64:64:64-i1:8:8-i8:8:8-i16:16:16-i32:32:32-i64:64:64-f32:32:32"\n'
+        'target triple = "air64-apple-macosx14.0.0"\n'
+        "declare i32 @air.pack.f.unorm2x16.v2f32(<2 x float>)\n"
+        "define void @k(i32 addrspace(1)* %out, i32 %tid) {\n"
+        "entry:\n"
+        "  %p = call i32 @air.pack.f.unorm2x16.v2f32(<2 x float> <float 1.000000e+00, float 1.000000e+00>)\n"
+        "  %q = udiv i32 1, %p\n"
+        "  store i32 %q, i32 addrspace(1)* %out, align 4\n"
+        "  ret void\n"
+        "}\n"
+    )
+    ll = tmp_path / "pack_div.ll"
+    ll.write_text(pack_div)
+    req = json.dumps({
+        "air": str(ll), "kernel": "k", "ftz": False,
+        "allocs": [{"id": 256, "size": 16, "file": None, "known": []}],
+        "globals": {}, "args": [ptr_addr(256), "thread_position_in_grid"],
+        "dispatch": "threads", "grid": [1, 1, 1], "threadgroup_size": [1, 1, 1],
+        "threadgroups_per_grid": [1, 1, 1], "tg": [0, 0, 0], "lid": [0, 0, 0],
+        "kind": "div-by-zero", "line": 7, "fuel": 10000,
+    })
+    out = symb_lean.run([req], exe=exe, args=("--air",))
+    assert out[0].startswith("unsupported"), out
+

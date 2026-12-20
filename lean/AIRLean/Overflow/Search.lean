@@ -793,10 +793,23 @@ def binopInt (op : String) (a b : IntV) (w : Nat) (ins : Instr) : M IntV := do
       -- no wrap upstream: the exact result is the IR result
       let E' ← if unsigned then zxE W w else sxE W w
       return IntV.mk' W E' w mt (w + 1) true (some (if unsigned then 'z' else 's'))
-    let c ← eq (T b.E) (I 0)
+    let mut c ← eq (T b.E) (I 0)
+    let mut ovf? : Option Nat := none
+    if !unsigned && w > 0 then
+      let minW : Int := -(2 ^ (w - 1) : Int)
+      let ovfW ← andT #[← eq (T a.W) (I minW), ← eq (T b.W) (I (-1))]
+      let ovf ← if w ≤ EXW then do
+        let ovfE ← andT #[← eq (T a.E) (I minW), ← eq (T b.E) (I (-1))]
+        orT #[ovfW, ovfE]
+      else pure ovfW
+      ovf? := some ovf
+      c ← orT #[c, ovf]
     let z ← const 0 EXW
     let q ← bin top (T a.E) (T b.E)
     E ← ite c z q
+    if let some ovf := ovf? then
+      let sw ← sxE W w
+      E ← ite ovf sw E
     if unsigned then
       let n1 ← lt (T a.E) (I 0)
       let n2 ← lt (T b.E) (I 0)

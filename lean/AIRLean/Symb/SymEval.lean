@@ -1,5 +1,6 @@
 import AIRLean.Symb.Formula
 import AIRLean.Sem.Concrete
+import AIRLean.Sem.Monitor
 
 /-!
 # Symbolic evaluation of one thread
@@ -35,8 +36,9 @@ computed from unknown values beyond `fadd`..`frem`, `fneg` and copies, an undef 
 the run: `unsupported`.
 
 `SymEvalProof`'s `formula_sound`: if the formula holds for every input, `drive` hits the fault
-for every oracle; `concrete_sound_of_check` for the interpreter's primitives and a proof that
-Lean's LRAT checker accepts.
+for every oracle; `concrete_sound_of_check_opt` / `concrete_sound_of_opt_imm` (and
+`concrete_sound_of_check`) for the interpreter's primitives and `Symb.solve`'s checked proof or
+constant-true short-circuit.
 -/
 
 namespace AIRLean.Symb.SymEval
@@ -92,7 +94,6 @@ def kindOf : Fault → Option Kind
 def Target.hit (tgt : Target) (E : Env) : ThreadEvent → Bool
   | .fault f l =>
     match kindOf f with
-    | some .ovf => tgt.kind == .ovf && (tgt.line == 0 || l == tgt.line)
     | some k => l == tgt.line && k == tgt.kind
     | none => false
   | .load ty (.ptr _ q) _ l => l == tgt.line && tgt.kind == .read && E.oob ty q
@@ -154,13 +155,14 @@ def insAt (p : Eval.Prog) (fn pc : Nat) : PI := (p.fns.getD fn default).code.get
 
 def approxIns (ins : PI) : Bool := ins.note &&& noteApprox != 0
 
-/-- An approximate instruction's float result is `.flt k x`, any `x`. -/
-def havoc (ins : PI) (x : UInt64) (t : Thread) : Thread :=
+/-- An approximate instruction's scalar float result is `.flt k x`, any `x`.
+Non-scalar-float approximate results fail closed (`none`). -/
+def havoc (ins : PI) (x : UInt64) (t : Thread) : Option Thread :=
   if approxIns ins then
     match t.regs[ins.dst]? with
-    | some (.flt k _) => { t with regs := t.regs.setIfInBounds ins.dst (.flt k x) }
-    | _ => t
-  else t
+    | some (.flt k _) => some { t with regs := t.regs.setIfInBounds ins.dst (.flt k x) }
+    | _ => none
+  else some t
 
 inductive CS (σ : Type) where
   | cont (t : Thread) (m : σ) (j : Nat)
@@ -191,7 +193,10 @@ def react (e : ThreadEvent) (t : Thread) (m : σ) (j : Nat) : CS σ :=
 
 def cstep (t : Thread) (m : σ) (j : Nat) : CS σ :=
   match step ops p nh t m () with
-  | .next t' m' _ => .cont (havoc (insAt p t.fn t.pc) (fa t.steps) t') m' j
+  | .next t' m' _ =>
+    match havoc (insAt p t.fn t.pc) (fa t.steps) t' with
+    | some t'' => .cont t'' m' j
+    | none => .stop false
   | .stop e t' m' _ => react E tgt ans e t' m' j
 
 /-- Does the thread reach the fault within `n` steps? -/
@@ -465,13 +470,19 @@ inductive SOut (σ : Type) where
 
 def SThread.withRegs (s : SThread) (regs : Array SV) : SThread := { s with regs }
 
-/-- `havoc` on symbolic registers. -/
-def havocS (ins : PI) (s : SThread) : SThread :=
+/-- `havoc` on symbolic registers, failing closed (`none`) on non-scalar-float approximate results. -/
+def havocS (ins : PI) (s : SThread) : Option SThread :=
   if approxIns ins then
     match s.regs[ins.dst]? with
-    | some (.conc (.flt k _)) | some (.flt k) => s.withRegs (s.regs.setIfInBounds ins.dst (.flt k))
-    | _ => s
-  else s
+    | some (.conc (.flt k _)) | some (.flt k) => some (s.withRegs (s.regs.setIfInBounds ins.dst (.flt k)))
+    | _ => none
+  else some s
+
+/-- Apply `havocS` to the next state, failing closed on non-scalar-float approximate results. -/
+def snext {σ : Type} (ins : PI) (s : SThread) (m : σ) (b : B) : SOut σ :=
+  match havocS ins s with
+  | some s' => .next s' m b
+  | none => .stop "approximate non-scalar-float result"
 
 def swriteAll (regs : Array SV) (vs : List (Nat × SV)) : Array SV :=
   vs.foldl (fun r dv => r.setIfInBounds dv.1 dv.2) regs
@@ -493,14 +504,14 @@ def sfault (ins : PI) (b : B) (f : Fault) : SOut σ :=
 /-- After a value instruction: `v` in the result register (`Eval.step`'s `put`). -/
 def sput (ins : PI) (s : SThread) (m : σ) (b : B) (v : SV) (n : UInt8) : SOut σ :=
   if (n ||| ins.note) &&& noteUndef != 0 then .stop "undef operand" else
-  .next (havocS ins { s with
+  snext ins { s with
     pc := s.pc + 1, regs := s.regs.setIfInBounds ins.dst v, steps := s.steps + 1,
-    notes := s.notes ||| (n ||| ins.note) }) m b
+    notes := s.notes ||| (n ||| ins.note) } m b
 
 /-- A jump along edge `e`. -/
 def sjump (ins : PI) (s : SThread) (m : σ) (b : B) (e : Edge) : SOut σ :=
-  .next (havocS ins { s with
-    pc := e.pc, regs := sApplyMoves s.regs e.moves, steps := s.steps + 1 }) m b
+  snext ins { s with
+    pc := e.pc, regs := sApplyMoves s.regs e.moves, steps := s.steps + 1 } m b
 
 /-- Continue after an event the launch answers with `v` (`none`: no answer). -/
 def sresume (s : SThread) (m : σ) (b : B) (ins : PI) (v : Option SV) : SOut σ :=
@@ -1309,14 +1320,14 @@ def sstorePriv (ins : PI) (s : SThread) (m : σ) (b : B) (ty : Ty) (x : SV) (as 
       match ops.store m ty xv ptr al with
       | .ok m' =>
         let sm' := updateSlots q.alloc q.off info.size s.sm
-        .next (havocS ins { s with
-          pc := s.pc + 1, steps := s.steps + 1, notes := s.notes ||| 0, sm := sm' }) m' b
+        snext ins { s with
+          pc := s.pc + 1, steps := s.steps + 1, notes := s.notes ||| 0, sm := sm' } m' b
       | .error f => sfault E tgt ins b f
     | .error _ =>
       if s.sm.isEmpty then
         match ops.store m ty xv ptr al with
-        | .ok m' => .next (havocS ins { s with
-            pc := s.pc + 1, steps := s.steps + 1, notes := s.notes ||| 0 }) m' b
+        | .ok m' => snext ins { s with
+            pc := s.pc + 1, steps := s.steps + 1, notes := s.notes ||| 0 } m' b
         | .error f => sfault E tgt ins b f
       else .stop "layout of private store"
   | .int w a =>
@@ -1328,8 +1339,8 @@ def sstorePriv (ins : PI) (s : SThread) (m : σ) (b : B) (ty : Ty) (x : SV) (as 
         let sz := (w + 7) / 8
         let sm' := ⟨q.alloc, q.off, sz, .int w, some (.int w a)⟩ ::
           updateSlots q.alloc q.off sz s.sm
-        .next (havocS ins { s with
-          pc := s.pc + 1, steps := s.steps + 1, notes := s.notes ||| 0, sm := sm' }) m' b
+        snext ins { s with
+          pc := s.pc + 1, steps := s.steps + 1, notes := s.notes ||| 0, sm := sm' } m' b
       | .error f => sfault E tgt ins b f
     | _ => .stop "private int store type mismatch"
   | .flt k =>
@@ -1341,8 +1352,8 @@ def sstorePriv (ins : PI) (s : SThread) (m : σ) (b : B) (ty : Ty) (x : SV) (as 
         let sz := k.bits / 8
         let sm' := ⟨q.alloc, q.off, sz, .float k, some (.flt k)⟩ ::
           updateSlots q.alloc q.off sz s.sm
-        .next (havocS ins { s with
-          pc := s.pc + 1, steps := s.steps + 1, notes := s.notes ||| 0, sm := sm' }) m' b
+        snext ins { s with
+          pc := s.pc + 1, steps := s.steps + 1, notes := s.notes ||| 0, sm := sm' } m' b
       | .error f => sfault E tgt ins b f
     | _ => .stop "private float store type mismatch"
   | _ => .stop "unknown value stored to private memory"
@@ -1435,10 +1446,10 @@ def scall (ins : PI) (s : SThread) (m : σ) (b : B) (g : Nat) (args : Array Opnd
     let init := Array.replicate callee.nregs (.conc unset)
     let fregs := (List.range args.size).foldl
       (fun r i => r.setIfInBounds (i + 1) (sfetch s.regs args[i]!)) init
-    .next (havocS ins { s with
+    snext ins { s with
       fn := g, pc := 0, regs := fregs, allocs := [], dst := ins.dst,
       stack := ⟨s.fn, s.pc + 1, s.regs, s.allocs, s.dst⟩ :: s.stack,
-      depth := s.depth + 1, steps := s.steps + 1 }) m b
+      depth := s.depth + 1, steps := s.steps + 1 } m b
 
 /-- Return from a defined function (or stop if returning from the kernel). -/
 def sret (ins : PI) (s : SThread) (m : σ) (b : B) (v : Option Opnd) : SOut σ :=
@@ -1452,9 +1463,9 @@ def sret (ins : PI) (s : SThread) (m : σ) (b : B) (v : Option Opnd) : SOut σ :
       let cregs := match rv with
         | some x => cregs.setIfInBounds s.dst x
         | none => cregs
-      .next (havocS ins { s with
+      snext ins { s with
         fn := cf, pc := cpc, regs := cregs, allocs := calloc, dst := cdst,
-        stack := rest, depth := s.depth - 1, steps := s.steps + 1 }) m' b
+        stack := rest, depth := s.depth - 1, steps := s.steps + 1 } m' b
 
 /-- Execute the instruction at `s`'s pc. -/
 def sstep (s : SThread) (m : σ) (b : B) : SOut σ :=
@@ -1476,9 +1487,9 @@ def sstep (s : SThread) (m : σ) (b : B) : SOut σ :=
       | .error e => sfault E tgt ins b e
       | .ok n => match ops.alloca m ty n al with
         | .ok (m', ptr) =>
-          .next (havocS ins { s with
+          snext ins { s with
             pc := s.pc + 1, regs := s.regs.setIfInBounds ins.dst (.conc ptr),
-            allocs := ptr :: s.allocs, steps := s.steps + 1 }) m' b
+            allocs := ptr :: s.allocs, steps := s.steps + 1 } m' b
         | .error e => sfault E tgt ins b e
     | .call g args => scall p E tgt ins s m b g args
     | .ext name rty args =>
@@ -1489,27 +1500,28 @@ def sstep (s : SThread) (m : σ) (b : B) : SOut σ :=
       if vs.any isUnset then
         sfault E tgt ins b (.unsupported "use of a local before its definition") else
       if p.yieldShared && vs.any p.shared then .stop "call on shared memory" else
+      if Monitor.isSincos name then .stop "approximate sincos output to private memory" else
       if s.sm.isEmpty || isNoopExt name then
         match ops.call s.ctx name rty vs m with
         | .ok (some v, m') =>
-          .next (havocS ins { s with
+          snext ins { s with
             pc := s.pc + 1, regs := s.regs.setIfInBounds ins.dst (.conc v),
-            steps := s.steps + 1, notes := s.notes ||| ins.note }) m' b
-        | .ok (none, m') => .next (havocS ins { s with
-            pc := s.pc + 1, steps := s.steps + 1, notes := s.notes ||| 0 }) m' b
+            steps := s.steps + 1, notes := s.notes ||| ins.note } m' b
+        | .ok (none, m') => snext ins { s with
+            pc := s.pc + 1, steps := s.steps + 1, notes := s.notes ||| 0 } m' b
         | .error e => sfault E tgt ins b e
       else match lifetimeDir name, (vs[1]? : Option Val) with
       | some false, some (.ptr _ _) =>
         match ops.call s.ctx name rty vs m with
-        | .ok (none, m') => .next (havocS ins { s with
-            pc := s.pc + 1, steps := s.steps + 1, notes := s.notes ||| 0 }) m' b
+        | .ok (none, m') => snext ins { s with
+            pc := s.pc + 1, steps := s.steps + 1, notes := s.notes ||| 0 } m' b
         | .error e => sfault E tgt ins b e
         | _ => .stop "lifetime.end returned value"
       | some true, some (.ptr 0 q) =>
         if s.sm.all (·.alloc != q.alloc) then
           match ops.call s.ctx name rty vs m with
-          | .ok (none, m') => .next (havocS ins { s with
-              pc := s.pc + 1, steps := s.steps + 1, notes := s.notes ||| 0 }) m' b
+          | .ok (none, m') => snext ins { s with
+              pc := s.pc + 1, steps := s.steps + 1, notes := s.notes ||| 0 } m' b
           | .error e => sfault E tgt ins b e
           | _ => .stop "lifetime.start returned value"
         else .stop "lifetime.start on allocation with symbolic slots"

@@ -44,6 +44,16 @@ def at? : Option ByteArray → Nat → Nat
   | some b, i => if h : i < b.size then b[i].toNat else 0
   | none, _ => 0
 
+/-- Byte `i` of a state/valid array paired with its data array `d`; 0 past either end so a
+short data array never fabricates data byte `0`. -/
+@[inline] def gbs (d s : ByteArray) (i : Nat) : Nat :=
+  if i < d.size then if h : i < s.size then s[i].toNat else 0 else 0
+
+/-- `gbs` lifted to an optional `(data, state)` pair. -/
+def pairS? : Option (ByteArray × ByteArray) → Nat → Nat
+  | some (d, s), i => gbs d s i
+  | none, _ => 0
+
 /-- The final bytes, only of a run that covered every threadgroup (`hazard_ref._final`): a
 threadgroup it skipped may overwrite what the others wrote. -/
 def fin (s : Side) : Option (ByteArray × ByteArray) := if s.complete then s.final else none
@@ -53,9 +63,9 @@ def byteAt (a b : Side) (i : Nat) : Byte :=
   let fa := fin a
   let fb := fin b
   ⟨at? a.r i, at? a.w i, at? a.x i, at? b.r i, at? b.w i, at? b.x i, fa.isSome, fb.isSome,
-    at? (fa.map (·.1)) i, at? (fa.map (·.2)) i, at? (fb.map (·.1)) i, at? (fb.map (·.2)) i,
-    at? (a.input.map (·.1)) i, at? (a.input.map (·.2)) i, at? (b.input.map (·.1)) i,
-    at? (b.input.map (·.2)) i⟩
+    at? (fa.map (·.1)) i, pairS? fa i, at? (fb.map (·.1)) i, pairS? fb i,
+    at? (a.input.map (·.1)) i, pairS? a.input i, at? (b.input.map (·.1)) i,
+    pairS? b.input i⟩
 
 /-- The kinds of exact conflict at a byte, one bit per pair of `decide` in its order. -/
 def kindBits (x : Byte) : Nat :=
@@ -124,7 +134,8 @@ def view (a b : Side) : View :=
 /-- `byteAt a b i` read from `view a b` (`byteV_eq`). -/
 @[inline] def byteV (v : View) (i : Nat) : Byte :=
   ⟨gb v.ar i, gb v.aw i, gb v.ax i, gb v.br i, gb v.bw i, gb v.bx i, v.fa, v.fb,
-    gb v.fad i, gb v.fas i, gb v.fbd i, gb v.fbs i, gb v.aid i, gb v.aiv i, gb v.bid i, gb v.biv i⟩
+    gb v.fad i, gbs v.fad v.fas i, gb v.fbd i, gbs v.fbd v.fbs i,
+    gb v.aid i, gbs v.aid v.aiv i, gb v.bid i, gbs v.bid v.biv i⟩
 
 theorem gb_getD (o : Option ByteArray) (i : Nat) : gb (o.getD .empty) i = at? o i := by
   cases o with
@@ -135,8 +146,18 @@ theorem gb_getD (o : Option ByteArray) (i : Nat) : gb (o.getD .empty) i = at? o 
     · rfl
   | some b => rfl
 
+theorem gbs_getD (o : Option (ByteArray × ByteArray)) (i : Nat) :
+    gbs ((o.map (·.1)).getD .empty) ((o.map (·.2)).getD .empty) i = pairS? o i := by
+  cases o with
+  | none =>
+    unfold gbs pairS?
+    split
+    · rename_i h; exact absurd h (Nat.not_lt_zero _)
+    · rfl
+  | some p => rfl
+
 theorem byteV_eq (a b : Side) (i : Nat) : byteV (view a b) i = byteAt a b i := by
-  simp only [byteV, view, byteAt, gb_getD]
+  simp only [byteV, view, byteAt, gb_getD, gbs_getD]
 
 /-- One byte of `scan`, from byte `i` of `view a b`. -/
 @[inline] def step (v : View) (s : Scan) (i : Nat) : Scan :=
@@ -219,8 +240,9 @@ def table : Array Cls := Array.ofFn (n := 729) fun c =>
   else
     let s := if !s.anyc && e.anc then { s with anyc := true } else s
     if e.hit then
-      let kn := e.kbase && (!e.nfa || (v.fa && gb v.fas i == 1)) && (!e.nfb || (v.fb && gb v.fbs i == 1)) &&
-        (!e.nai || gb v.aiv i == 1) && (!e.nbi || gb v.biv i == 1)
+      let kn := e.kbase && (!e.nfa || (v.fa && gbs v.fad v.fas i == 1)) &&
+        (!e.nfb || (v.fb && gbs v.fbd v.fbs i == 1)) &&
+        (!e.nai || gbs v.aid v.aiv i == 1) && (!e.nbi || gbs v.bid v.biv i == 1)
       let (t, f) := seenV v e.dir i
       let d := e.wr && t != f
       let s := if s.kinds ||| e.kinds != s.kinds then { s with kinds := s.kinds ||| e.kinds } else s
@@ -265,9 +287,9 @@ theorem stepC_eq (v : View) (s : Scan) (i : Nat)
       (gb v.br i == 0 && gb v.bw i == 0 && gb v.bx i == 0)) = false) :
     stepC v (clsOf (gb v.ar i) (gb v.aw i) (gb v.ax i) (gb v.br i) (gb v.bw i) (gb v.bx i)) s i =
       step v s i := by
-  have hk : (gb v.aw i != 2 && gb v.bw i != 2 && (!(gb v.aw i != 0) || (v.fa && gb v.fas i == 1)) &&
-      (!(gb v.bw i != 0) || (v.fb && gb v.fbs i == 1)) && (!(gb v.aw i != 0 && gb v.bw i == 0) ||
-        gb v.aiv i == 1) && (!(gb v.bw i != 0 && gb v.aw i == 0) || gb v.biv i == 1)) =
+  have hk : (gb v.aw i != 2 && gb v.bw i != 2 && (!(gb v.aw i != 0) || (v.fa && gbs v.fad v.fas i == 1)) &&
+      (!(gb v.bw i != 0) || (v.fb && gbs v.fbd v.fbs i == 1)) && (!(gb v.aw i != 0 && gb v.bw i == 0) ||
+        gbs v.aid v.aiv i == 1) && (!(gb v.bw i != 0 && gb v.aw i == 0) || gbs v.bid v.biv i == 1)) =
       (byteV v i).known := by
     simp only [Byte.known, byteV, bne, Bool.not_not]
   have hd : ((byteV v i).writes && (seenV v (byteV v i).dir i).1 != (seenV v (byteV v i).dir i).2) =
@@ -469,16 +491,31 @@ def readSide (j : Json) : IO (Option Side) := do
   let file (f : String) : IO ByteArray := IO.FS.readBinFile (dir / f)
   let opt (b : Bool) (f : String) : IO (Option ByteArray) := if b then some <$> file f else pure none
   let pair (b : Bool) (f g : String) : IO (Option (ByteArray × ByteArray)) :=
-    if b then do pure (some (← file f, ← file g)) else pure none
+    if b then do
+      let d ← file f
+      let s ← file g
+      if d.size != s.size then
+        throw (IO.userError s!"{f} ({d.size} bytes) and {g} ({s.size} bytes) have different sizes")
+      pure (some (d, s))
+    else pure none
   let masks ← get (α := Array Bool) "masks"
   let tgs ← get (α := Array Nat) "tgs"
-  let mw := match j.getObjValD "may_write" with
-    | .bool v => some v
-    | _ => none
-  return some { complete := ← get "complete", error := ← get "error", tgs := (tgs[0]!, tgs[1]!),
-                mayWrite := mw, r := ← opt masks[0]! "r.bin", w := ← opt masks[1]! "w.bin",
-                x := ← opt masks[2]! "x.bin", final := ← pair (← get "final") "d.bin" "s.bin",
-                input := ← pair (← get "input") "i.bin" "v.bin" }
+  if h_tgs : 2 ≤ tgs.size then
+    if h_masks : 3 ≤ masks.size then
+      let mw := match j.getObjValD "may_write" with
+        | .bool v => some v
+        | _ => none
+      return some { complete := ← get "complete", error := ← get "error",
+                    tgs := (tgs[0]'(by omega), tgs[1]'(by omega)),
+                    mayWrite := mw, r := ← opt (masks[0]'(by omega)) "r.bin",
+                    w := ← opt (masks[1]'(by omega)) "w.bin",
+                    x := ← opt (masks[2]'(by omega)) "x.bin",
+                    final := ← pair (← get "final") "d.bin" "s.bin",
+                    input := ← pair (← get "input") "i.bin" "v.bin" }
+    else
+      throw (IO.userError s!"masks must have at least 3 elements, got {masks.size}")
+  else
+    throw (IO.userError s!"tgs must have at least 2 elements, got {tgs.size}")
 
 def tierName : Tier → String
   | .none => "none" | .suspect => "suspect" | .definite => "definite" | .confirmed => "confirmed"
@@ -520,7 +557,7 @@ def hostObs (s : Side) (off : Nat) (write : Bool) : Option Json := do
   let r := at? s.r off
   let w := max (at? s.w off) (at? s.x off)
   let (c, fd) := match fin s with
-    | some (d, st) => if at? (some st) off == 1 then (true, at? (some d) off) else (false, 0)
+    | some (d, st) => if gbs d st off == 1 then (true, at? (some d) off) else (false, 0)
     | none => (false, 0)
   let hit : Nat := if write then max r w else w
   return Json.mkObj [("hit", hit), ("w", w), ("exact_set", s.complete && !tainted s),

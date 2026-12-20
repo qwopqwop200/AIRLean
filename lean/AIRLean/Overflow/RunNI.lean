@@ -68,8 +68,10 @@ theorem taintIns_eq {t : Array Bool} {s₁ s₂ : Regs} (h : Agree t s₁ s₂) 
   cases i with
   | anch op d w a b =>
     simp only [taintIns]
-    cases hb : b.taint t
-    · rw [(opnd_eq h hb).1]
+    cases ha : a.taint t
+    · cases hb : b.taint t
+      · rw [(opnd_eq h ha).1, (opnd_eq h hb).1]
+      · simp
     · simp
   | _ => rfl
 

@@ -196,7 +196,7 @@ def cap(rows: list) -> list:
 
 def confirm(row: list):
     """hazardcheck's answer to a `confirm` row (HazardCaps `raceConfirm`, `launchConfirm`): a
-    tier for ["race", tier, ok, stable, differs], [tier, skipped] for ["launch", tier, ok,
+    tier for ["race", tier, ok, stable, differs[, rule]], [tier, skipped] for ["launch", tier, ok,
     unchanged, control changed]."""
     ans = _one("confirm", row)
     return TIERS[ans] if isinstance(ans, str) else (TIERS[ans[0]], ans[1])
