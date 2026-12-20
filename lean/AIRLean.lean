@@ -272,6 +272,7 @@ import AIRLean.Verdict.Fixups
 import AIRLean.Verdict.FuzzGate
 import AIRLean.Verdict.Ggml
 import AIRLean.Verdict.Guards
+import AIRLean.Verdict.HwProfiles
 import AIRLean.Verdict.JsonLax
 import AIRLean.Verdict.KernelIdentity
 import AIRLean.Verdict.Lint

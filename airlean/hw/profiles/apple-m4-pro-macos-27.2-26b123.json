@@ -1,0 +1,35 @@
+{
+  "schema_version": 1,
+  "id": "apple-m4-pro-macos-27.2-26b123",
+  "chip": "Apple M4 Pro",
+  "family": "Apple9",
+  "macos": "27.2",
+  "os_build": "26B123",
+  "metal_toolchain": "32023.922",
+  "limits": {
+    "simd_width": 32,
+    "max_threads_per_threadgroup": 1024,
+    "tg_memory_api_limit": 32768,
+    "tg_memory_works": 65536,
+    "grid_axis_wrap": 4294967296
+  },
+  "mathtab_sha256": "cf56e8762301c7f3c630c91642a60b276870920e49381f64aad1a7f70acb8032",
+  "verified_rules": [
+    "race-relaxed-flag",
+    "grid-axis-wrap",
+    "launch-threads",
+    "launch-tg-memory",
+    "dispatch-race",
+    "dispatch-race-war-waw",
+    "gpu-interp-mismatch",
+    "format-signature",
+    "misaligned-merged-load"
+  ],
+  "verified_sources": [
+    "diffexec",
+    "fuzz",
+    "op-cpu-check"
+  ],
+  "allows_measured_tags": true,
+  "notes": "Baseline measurement build (eval/research/results.json, docs/apple-gpu.md)."
+}

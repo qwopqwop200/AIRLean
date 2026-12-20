@@ -118,7 +118,20 @@ def tables (extra : List KnownBug) : Json :=
     ("preview", Json.mkObj (previewTable.map fun (k, v) => (k, .str v))),
     ("tested_builds", .arr (testedBuilds.map fun (f, m, b, c) =>
       .arr #[.str f, .str m, .str b, .str c]).toArray),
+    ("tested_profiles", .arr (testedProfiles.map fun p => Json.mkObj [
+      ("id", .str p.id), ("family", .str p.family), ("macos", .str p.macos),
+      ("os_build", .str p.osBuild), ("chip", .str p.chip),
+      ("limits", Json.mkObj [
+        ("simd_width", .num p.simdWidth),
+        ("max_threads_per_threadgroup", .num p.maxThreads),
+        ("tg_memory_api_limit", .num p.tgMemoryApiLimit),
+        ("tg_memory_works", .num p.tgMemoryWorks),
+        ("grid_axis_wrap", .num p.gridAxisWrap)]),
+      ("verified_rules", .arr (p.verifiedRules.map .str).toArray),
+      ("verified_sources", .arr (p.verifiedSources.map .str).toArray),
+      ("allows_measured_tags", .bool p.allowsMeasuredTags)]).toArray),
     ("measured_rules", .arr (measuredRules.map .str).toArray),
+    ("measured_sources", .arr (measuredSources.map .str).toArray),
     ("rules", .arr (rules.map fun p => .str p.1).toArray),
     ("rule_ids", .arr (ruleIds.map fun (k, v) => .arr #[.str k, .str v]).toArray),
     ("observed_unordered", .arr (overlapRelations.map .str).toArray),

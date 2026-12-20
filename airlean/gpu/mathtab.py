@@ -32,6 +32,8 @@ import hashlib
 import os
 from pathlib import Path
 
+from airlean.hw.registry import known_mathtabs, known_mathtabs_by_build
+
 HALF_FNS = ("exp", "exp2", "exp10", "log", "log2", "log10", "sin", "cos", "tan", "asin", "acos",
             "atan", "sinh", "cosh", "tanh", "asinh", "acosh", "atanh", "sinpi", "cospi", "tanpi")
 F32_FNS = ("fast_rsqrt", "fast_sqrt", "exp2", "fast_exp2", "fast_exp", "fast_exp10")
@@ -43,10 +45,8 @@ EXP2_AT = RSQ_AT + 2 * N23 // 4          # 2^23 steps T[i] - T[i - 1], four per 
 SIZE = EXP2_AT + N23 // 4
 LOG2E, LOG2_10 = 0x3FB8AA3B, 0x40549A78   # fp32 log2(e), log2(10)
 
-#: sha256 of the table file per GPU the models were checked on (tests/sem/test_mathtab_hw.py)
-KNOWN = {
-    "Apple M4 Pro": "cf56e8762301c7f3c630c91642a60b276870920e49381f64aad1a7f70acb8032",
-}
+#: sha256 of the table file per GPU loaded from `airlean/hw/profiles/*.json`
+KNOWN = known_mathtabs()
 
 _SRC = r"""
 #include <metal_stdlib>
@@ -116,14 +116,16 @@ def _want() -> tuple[Path, str] | None:
     if os.environ.get("AIRLEAN_NO_GPU"):
         return None
     from airlean.paths import CACHE
-    from airlean.tools.doctor import device
+    from airlean.tools.doctor import device, macos_build
     key = _key()
     if key is None:
         return None
     try:
-        want = KNOWN.get(device()[0])
+        chip = device()[0]
     except RuntimeError:
         return None
+    by_build = known_mathtabs_by_build()
+    want = by_build.get((chip, macos_build().upper())) or KNOWN.get(chip)
     return (CACHE / "mathtab" / f"{key}.bin", want) if want else None
 
 

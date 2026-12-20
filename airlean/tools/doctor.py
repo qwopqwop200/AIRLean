@@ -15,13 +15,14 @@ from dataclasses import dataclass
 
 from airlean.errors import OK as EXIT_OK
 from airlean.errors import TOOL
+from airlean.hw.registry import MEASURED_RULES, profile_for, tested_builds
 
 OK, WARN, FAIL = "ok", "warn", "fail"
 
-# The builds (GPU family, macOS major.minor, OS build, chip) AIRLean's MEASURED hardware rules
-# were measured on (docs/apple-gpu.md, eval/research/results.json) and its test suite runs on.
-# docs/compat.md lists the same builds (tests/cli/test_doctor.py checks it).
-TESTED = {("Apple9", "27.2", "26B123", "Apple M4 Pro")}
+# The builds (GPU family, macOS major.minor, OS build, chip) with committed hardware profiles
+# under `airlean/hw/profiles/*.json` (synced into `lean/AIRLean/Verdict/HwProfiles.lean` and
+# `docs/compat.md` by `scripts/sync_hw_profiles.py`).
+TESTED = tested_builds()
 
 TOOLS = ("metal", "metal-as", "metal-opt", "metallib")    # what airlean.air.compile runs
 
@@ -135,6 +136,12 @@ def tested_build() -> Check:
     mac, bld = macos(), macos_build()
     here = _fmt_build(family, mac, bld, name)
     if (family, mac, bld, name) in TESTED:
+        prof = profile_for(family or "", mac, bld, name)
+        if prof is not None and not prof.is_full:
+            return Check(
+                OK, what,
+                f"{here} (partial profile: {len(prof.verified_rules)}/{len(MEASURED_RULES)} measured rules)",
+            )
         return Check(OK, what, here)
     tested = ", ".join(_fmt_build(f, v, b, c) for f, v, b, c in sorted(TESTED))
     return Check(WARN, what, f"{here} is not a build AIRLean was tested on ({tested})",

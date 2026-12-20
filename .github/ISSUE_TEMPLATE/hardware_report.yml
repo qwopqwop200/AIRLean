@@ -5,11 +5,17 @@ body:
   - type: markdown
     attributes:
       value: |
-        Hardware-measured rules in AIRLean are validated on builds listed in `airlean.tools.doctor.TESTED`
-        (currently Apple M4 Pro / macOS 27.2). Reports from other Apple Silicon chips (M1–M3, M5) or
-        macOS versions help expand the tested matrix.
+        Hardware-measured rules in AIRLean are validated on builds with a committed profile under
+        `airlean/hw/profiles/*.json` (listed in `docs/compat.md`). Reports or PRs from other Apple
+        Silicon chips (M1–M3, M4 Max/Ultra, M5) or macOS versions help expand the tested matrix.
 
-        Run these two commands on your Mac and paste their output below (neither sends telemetry or
+        **Option A — submit a PR directly** (from a source checkout):
+        ```bash
+        .venv/bin/python scripts/hw_profile.py --write
+        cd lean && lake build airlean-bin && lake env lean AxiomAudit.lean
+        ```
+
+        **Option B — paste probe output in this issue** (neither command sends telemetry or
         touches private code):
         ```bash
         airlean doctor --probes

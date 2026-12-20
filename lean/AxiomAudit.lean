@@ -279,8 +279,12 @@ end AxiomAudit
   AIRLean.Verdict.violation_rule
   AIRLean.Verdict.gate_rank
   AIRLean.Verdict.measuredRules_subset
+  AIRLean.Verdict.testedProfiles_rules_subset
+  AIRLean.Verdict.testedProfiles_sources_subset
+  AIRLean.Verdict.HardwareProfile.supports_unmeasured
   AIRLean.Verdict.hwGate_rank
   AIRLean.Verdict.hwGate_tested
+  AIRLean.Verdict.hwGate_partial_caps_unverified
   AIRLean.Verdict.hwGate_untested_measured
   AIRLean.Verdict.hwGate_untested_measured_evidence
   AIRLean.Verdict.hwGate_unmeasured

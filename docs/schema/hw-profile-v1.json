@@ -1,0 +1,100 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/qwopqwop200/AIRLean/blob/main/docs/schema/hw-profile-v1.json",
+  "title": "AIRLean Hardware Profile (v1)",
+  "description": "Declarative hardware validation profile for an Apple Silicon chip and macOS build. Committed under airlean/hw/profiles/<id>.json and synced into lean/AIRLean/Verdict/HwProfiles.lean and docs/compat.md by scripts/sync_hw_profiles.py.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "id",
+    "chip",
+    "family",
+    "macos",
+    "os_build",
+    "metal_toolchain",
+    "limits",
+    "mathtab_sha256",
+    "verified_rules",
+    "verified_sources",
+    "allows_measured_tags"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9]+(?:-[a-z0-9.]+)*$",
+      "description": "Canonical filename stem (without .json), e.g. apple-m4-pro-macos-27.2-26B123 (lowercase)."
+    },
+    "chip": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Metal device name from MTLDevice.name(), e.g. 'Apple M4 Pro'."
+    },
+    "family": {
+      "type": "string",
+      "pattern": "^Apple[1-9][0-9]*$",
+      "description": "Highest supported MTLGPUFamilyAppleN, e.g. 'Apple7', 'Apple8', 'Apple9', 'Apple10'."
+    },
+    "macos": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+$",
+      "description": "macOS major.minor version, e.g. '27.2' or '15.4'."
+    },
+    "os_build": {
+      "type": "string",
+      "pattern": "^[A-Z0-9]+$",
+      "description": "Uppercase macOS build string from `sysctl -n kern.osversion`, e.g. '26B123'."
+    },
+    "metal_toolchain": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Metal toolchain version string, e.g. '32023.922'."
+    },
+    "limits": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "simd_width",
+        "max_threads_per_threadgroup",
+        "tg_memory_api_limit",
+        "tg_memory_works",
+        "grid_axis_wrap"
+      ],
+      "properties": {
+        "simd_width": { "type": "integer", "minimum": 1 },
+        "max_threads_per_threadgroup": { "type": "integer", "minimum": 1 },
+        "tg_memory_api_limit": { "type": "integer", "minimum": 1 },
+        "tg_memory_works": { "type": "integer", "minimum": 1 },
+        "grid_axis_wrap": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "mathtab_sha256": {
+      "type": ["string", "null"],
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "SHA-256 of airlean.gpu.mathtab.measure() output on this build, or null if unverified."
+    },
+    "verified_rules": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "type": "string", "minLength": 1 },
+      "description": "Subset of Lean `measuredRules` verified by GPU probes on this build."
+    },
+    "verified_sources": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "type": "string", "minLength": 1 },
+      "description": "Subset of Lean `measuredSources` (`diffexec`, `fuzz`, `op-cpu-check`) verified on this build."
+    },
+    "allows_measured_tags": {
+      "type": "boolean",
+      "description": "Whether findings carrying `details.measured` or `details.math_tables` are unlocked on this build."
+    },
+    "notes": {
+      "type": "string",
+      "description": "Short provenance note (no machine-local paths or usernames)."
+    }
+  }
+}

@@ -9,6 +9,7 @@
 - [ ] If `lean/` changed: `cd lean && lake build && lake env lean AxiomAudit.lean` and `python3 scripts/lean_forbidden.py lean` pass (and any new theorem listed in `docs/lean.md` is added to `lean/AxiomAudit.lean`)
 - [ ] If recording, replay, GPU runner, or verdicts changed: GPU tests (`.venv/bin/python -m pytest -m gpu`) and `scripts/gpu_gate.sh` pass (and `scripts/sanitize_recorder.sh` passes if `airlean/record/interpose.m` changed)
 - [ ] If any `.md` file changed: `.venv/bin/python -m pytest tests/cli/test_doc_links.py` passes
+- [ ] If adding/updating a hardware profile under `airlean/hw/profiles/`: `python3 scripts/sync_hw_profiles.py --check` and `.venv/bin/python -m pytest tests/cli/test_hw_profiles.py` pass
 - [ ] If any verdict or golden snapshot changed: refreshed via `scripts/golden_update.py` (or `scripts/gpu_gate.sh CASE --update`) and documented in the PR / GitHub Release notes
 
 ## Policy & Hygiene
