@@ -146,6 +146,9 @@ import AIRLean.Prove.Rewrite
 import AIRLean.Prove.Run
 import AIRLean.Prove.RunSem
 import AIRLean.Prove.RunSemAux
+import AIRLean.Prove.RunSemCore
+import AIRLean.Prove.RunSemMem
+import AIRLean.Prove.RunSemMerge
 import AIRLean.Prove.RunSemVal
 import AIRLean.Prove.Simd
 import AIRLean.Prove.SimdSem

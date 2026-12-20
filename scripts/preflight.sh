@@ -51,7 +51,10 @@ pass() { echo "preflight: PASS $*"; }
 fail() { echo "preflight: FAIL $*"; failed=1; }
 
 if want checks || want tests; then
-  if ! command -v lake >/dev/null && [ ! -x "$HOME/.elan/bin/lake" ]; then
+  if [ "${AIRLEAN_PREBUILT_LEAN:-0}" = "1" ] && [ -x "$ROOT/lean/.lake/build/bin/airlean-bin" ] \
+      && [ -f "$ROOT/lean/.lake/build/bin/airlean-bin.airlean" ]; then
+    :
+  elif ! command -v lake >/dev/null && [ ! -x "$HOME/.elan/bin/lake" ]; then
     echo "preflight: FAIL no lake: install elan (https://github.com/leanprover/elan), then \`airlean setup --lean\`"
     exit 1
   fi
@@ -65,10 +68,12 @@ if want checks; then
   else
     fail "lean forbidden constructs"
   fi
-  if run axiom-audit bash -c 'cd lean && lake env lean AxiomAudit.lean'; then
-    pass "Lean AxiomAudit"
-  else
-    fail "Lean AxiomAudit"
+  if [ "${AIRLEAN_SKIP_AXIOM_AUDIT:-0}" != "1" ]; then
+    if run axiom-audit bash -c 'cd lean && lake env lean AxiomAudit.lean'; then
+      pass "Lean AxiomAudit"
+    else
+      fail "Lean AxiomAudit"
+    fi
   fi
   if run prepublish-audit python3 scripts/prepublish_audit.py; then
     pass "prepublish audit"

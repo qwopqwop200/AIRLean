@@ -364,3 +364,36 @@ def test_tool_error_and_mismatch_propagate_in_opcheck(tmp_path, monkeypatch):
     with pytest.raises(leanexe.Mismatch, match="disagree"):
         opcheck.findings(rec, ds, fresh_replay=False)
 
+
+def test_stamp_prebuilt_sha256_verified_without_lake(tree, monkeypatch):
+    """`stamp_prebuilt` writes a portable `sha256` stamp checked without `lake` or mtime match,
+    and rejects any source edit or binary tamper."""
+    leanexe.stamp_prebuilt(("x",))
+    stamp = tree / ".lake" / "build" / "bin" / "x.airlean"
+    parts = stamp.read_text().strip().split()
+    assert parts[0] == "sha256" and len(parts) == 3 and all(len(h) == 64 for h in parts[1:])
+
+    # Accepted without lake even after touching mtime (as artifact archive extraction does).
+    exe = tree / ".lake" / "build" / "bin" / "x"
+    st = exe.stat()
+    import os
+    os.utime(exe, ns=(st.st_atime_ns, st.st_mtime_ns + 5_000_000_000))
+    monkeypatch.setattr(leanexe, "lake", lambda: None)
+    new_process(monkeypatch)
+    assert leanexe.stale("x") == ""
+
+    # Tampering with the executable invalidates the stamp immediately.
+    orig = exe.read_bytes()
+    exe.write_bytes(orig + b"\n# tamper\n")
+    new_process(monkeypatch)
+    assert leanexe.stale("x") == "x not checked against its sources (no `lake`)"
+    exe.write_bytes(orig)
+    new_process(monkeypatch)
+    assert leanexe.stale("x") == ""
+
+    # Editing any Lean source invalidates the stamp immediately.
+    (tree / "lakefile.toml").write_text('name = "edited"\n')
+    new_process(monkeypatch)
+    assert leanexe.stale("x") == "x not checked against its sources (no `lake`)"
+
+

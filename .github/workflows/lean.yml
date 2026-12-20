@@ -28,14 +28,26 @@ jobs:
           persist-credentials: false
       - name: No sorry, admit, native_decide, axiom, bv_decide, implemented_by, extern, unsafe or debug options
         run: python3 scripts/lean_forbidden.py lean
-      - uses: leanprover/lean-action@ba3fdfe5c4476c925da13bf11a005ddb47e47aee  # v1.7.1
+      - name: Install Lean toolchain
+        uses: leanprover/lean-action@ba3fdfe5c4476c925da13bf11a005ddb47e47aee  # v1.7.1
         with:
           lake-package-directory: lean
           auto-config: false
-          build: true
+          build: false
           test: false
           lint: false
           use-mathlib-cache: false
+          use-github-cache: false
+      - name: Cache Linux Lean proof build
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: lean/.lake/build
+          key: lean-full-linux-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain', 'lean/lakefile.toml', 'lean/lake-manifest.json') }}-${{ hashFiles('lean/**/*.lean') }}
+          restore-keys: |
+            lean-full-linux-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain', 'lean/lakefile.toml', 'lean/lake-manifest.json') }}-
+      - name: Build AIRLean proofs and airlean-bin
+        working-directory: lean
+        run: lake build
       - name: Axiom audit (every library constant, the listed theorems)
         working-directory: lean
         run: lake env lean AxiomAudit.lean
@@ -68,16 +80,28 @@ jobs:
           enable-cache: false
       - name: Metal toolchain
         run: xcrun -sdk macosx metal --version || xcodebuild -downloadComponent MetalToolchain
-      - uses: leanprover/lean-action@ba3fdfe5c4476c925da13bf11a005ddb47e47aee  # v1.7.1
-        env:
-          LEAN_NUM_THREADS: "2"
+      - name: Install Lean toolchain
+        uses: leanprover/lean-action@ba3fdfe5c4476c925da13bf11a005ddb47e47aee  # v1.7.1
         with:
           lake-package-directory: lean
           auto-config: false
-          build: true
+          build: false
           test: false
           lint: false
           use-mathlib-cache: false
+          use-github-cache: false
+      - name: Restore macOS Lean build cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: lean/.lake/build
+          key: lean-bins-macos-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain', 'lean/lakefile.toml', 'lean/lake-manifest.json') }}-${{ hashFiles('lean/**/*.lean') }}
+          restore-keys: |
+            lean-bins-macos-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain', 'lean/lakefile.toml', 'lean/lake-manifest.json') }}-
+      - name: Build Lean binaries
+        working-directory: lean
+        env:
+          LEAN_NUM_THREADS: "2"
+        run: lake build airlean-bin airlean-test
       - name: Install Python test environment
         run: uv sync --frozen --python 3.12 --extra test
       - name: Run full 60-mutant campaign

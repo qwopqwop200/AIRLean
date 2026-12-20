@@ -339,11 +339,16 @@ def _read(p: Path) -> str:
 
 
 def _stale(name: str, exe: Path, key: str) -> str:
-    """stale(): the stamp next to the executable when it holds `key`, else lake (a yes is
-    stamped)."""
+    """stale(): the stamp next to the executable when it holds `key` (or a matching `sha256`
+    content+binary stamp written by `stamp_prebuilt`), else lake (a yes is stamped)."""
     stamp = exe.with_name(name + ".airlean")
-    if _read(stamp) == key:
+    saved = _read(stamp)
+    if saved == key:
         return ""
+    if saved.startswith("sha256 "):
+        exe_sha = file_sha256(exe)
+        if exe_sha and saved == f"sha256 {sources_hash()} {exe_sha}\n":
+            return ""
     lk = lake()
     if lk is None:
         return f"{name} not checked against its sources (no `lake`)"
@@ -360,6 +365,32 @@ def _stale(name: str, exe: Path, key: str) -> str:
     except OSError:
         pass
     return ""
+
+
+def stamp_prebuilt(targets=(PROD_BIN, TEST_BIN)) -> None:
+    """Verify each built host binary with `lake build --no-build` and write a portable
+    `sha256 <sources_hash> <exe_sha>` stamp next to it plus deterministic shims (used by CI to
+    share prebuilt Lean binaries across macOS jobs without rebuilding or trusting mtimes)."""
+    lk = lake()
+    if lk is None:
+        raise ToolError("`lake` not found; cannot stamp prebuilt Lean binaries")
+    sh = sources_hash()
+    for name in targets:
+        host = host_bin(name)
+        exe = path(host)
+        if not exe.is_file():
+            raise ToolError(f"{host}: missing executable at {exe}")
+        r = subprocess.run([lk, "build", "--no-build", host], cwd=LEAN, capture_output=True, text=True, timeout=600)
+        if r.returncode != 0:
+            raise ToolError(f"{host}: `lake build --no-build` failed: {r.stderr or r.stdout}")
+        exe_sha = file_sha256(exe)
+        if not exe_sha:
+            raise ToolError(f"{host}: cannot hash {exe}")
+        stamp = exe.with_name(host + ".airlean")
+        tmp = stamp.with_name(f"{stamp.name}.{os.getpid()}")
+        tmp.write_text(f"sha256 {sh} {exe_sha}\n", encoding="utf-8")
+        tmp.replace(stamp)
+    ensure_shims(BIN)
 
 
 def require(name: str, what: str) -> Path:
@@ -464,6 +495,15 @@ class _Proc:
             self.p.wait(timeout=5)
         except (OSError, subprocess.TimeoutExpired):
             self.p.kill()
+            try:
+                self.p.wait(timeout=5)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+        if self.p.stdout is not None:
+            try:
+                self.p.stdout.close()
+            except OSError:
+                pass
         self.err.close()
 
 

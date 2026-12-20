@@ -87,7 +87,8 @@ def logical_inputs(case: Case, flush=False) -> dict:
         a = case.logical(n)
         d = case.dt(n)
         if d in D.FLOATS:
-            a = a.astype(np.float64)
+            with np.errstate(invalid="ignore"):
+                a = a.astype(np.float64)
             if flush:
                 a = D.flush_subnormals(a, d)
         x[n] = a
@@ -98,15 +99,17 @@ NAN_SOFT = ("special", "exact", "index", "value", "tie")   # value kinds a NaN i
 
 
 def has_nan(case: Case) -> bool:
-    return any(case.dt(n) in D.FLOATS and bool(np.isnan(np.asarray(case.logical(n), np.float64)).any())
-               for n in case.inputs)
+    with np.errstate(invalid="ignore"):
+        return any(case.dt(n) in D.FLOATS and bool(np.isnan(np.asarray(case.logical(n), np.float64)).any())
+                   for n in case.inputs)
 
 
 def has_subnormals(case: Case) -> bool:
     for n, a in case.inputs.items():
         d = case.dt(n)
         if d in ("float32", "bfloat16") and a.size:
-            b = np.abs(a.astype(np.float64))
+            with np.errstate(invalid="ignore"):
+                b = np.abs(a.astype(np.float64))
             if np.any((b > 0) & (b < D.min_normal(d))):
                 return True
     return False

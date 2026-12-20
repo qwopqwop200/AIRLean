@@ -26,7 +26,7 @@ def snapshots(request):
     names = [it.callspec.params["name"] for it in request.session.items
              if it.module is request.module and hasattr(it, "callspec")
              and not any(m.name == "skip" for m in it.iter_markers())]
-    max_w = 1 if os.environ.get("PYTEST_XDIST_WORKER") else min(8, os.cpu_count() or 1)
+    max_w = min(4, os.cpu_count() or 1) if os.environ.get("PYTEST_XDIST_WORKER") else min(8, os.cpu_count() or 1)
     return G.compute_many(names, workers=max_w)
 
 

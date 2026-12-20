@@ -502,11 +502,11 @@ theorem sim_extractelement {s : STh} {t : Thread} (ht : ThOK e.V s t pm) {v idx 
             · have hct : (eqc.val e.V 1).getLsbD 0 = true := heq_iff.mpr hkeq
               have hge : n - 1 - (m + 1) ≤ (ia.val e.V w).toNat := by omega
               rw [hct] at hr2'
-              simp only [cond_true] at hr2'
+              simp only [Bool.cond_true] at hr2'
               simp only [hge, ↓reduceIte]; rw [hkeq]; exact hr2'
             · have hcf : (eqc.val e.V 1).getLsbD 0 = false := Bool.eq_false_iff.mpr (mt heq_iff.mp hkeq)
               rw [hcf] at hr2'
-              simp only [cond_false] at hr2'
+              simp only [Bool.cond_false] at hr2'
               by_cases hge : n - 1 - (m + 1) ≤ (ia.val e.V w).toNat
               · have hge' : n - 1 - m ≤ (ia.val e.V w).toNat := by omega
                 simp only [hge', ↓reduceIte] at hr2'
@@ -655,11 +655,11 @@ theorem sim_insertelement {s : STh} {t : Thread} (ht : ThOK e.V s t pm) {v ev id
                     rw [himm, he]
                 by_cases hjeq : (ia.val e.V w).toNat = j
                 · rw [heq_iff.mpr hjeq] at hr3'
-                  simp only [cond_true] at hr3'
+                  simp only [Bool.cond_true] at hr3'
                   simp only [hjeq, ↓reduceIte]; exact hr3'
                 · have hcf : (eqc.val e.V 1).getLsbD 0 = false := Bool.eq_false_iff.mpr (mt heq_iff.mp hjeq)
                   rw [hcf] at hr3'
-                  simp only [cond_false] at hr3'
+                  simp only [Bool.cond_false] at hr3'
                   simp only [hjeq, ↓reduceIte]; exact hr3'
               · intro r s3 hrun
                 have hle : SLe s2 s3 := (iteSV_sle e eqc sev es[j]! r s3 hrun).1

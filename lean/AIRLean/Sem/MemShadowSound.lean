@@ -222,7 +222,7 @@ private theorem setGo_spec (st : ByteArray) (i stop : USize) (keep set : UInt8)
       if i.toNat ≤ j ∧ j < stop.toNat then (byteAt st j &&& keep) ||| set else byteAt st j := by
   unfold setGo
   by_cases h : i < stop ∧ i.toNat < st.size
-  · rw [dite_cond_eq_true (eq_true h)]
+  · rw [dite_eq_left_of_eq_true (eq_true h)]
     have hlt : i.toNat < stop.toNat := USize.lt_iff_toNat_lt.1 h.1
     have hsucc := usize_succ_toNat h.1
     have hnext := setGo_spec (st.uset i (((st.uget i h.2) &&& keep) ||| set) h.2)
@@ -237,7 +237,7 @@ private theorem setGo_spec (st : ByteArray) (i stop : USize) (keep set : UInt8)
       simp [h1, h2, huget]; intro; omega
     · have hiff : (i.toNat + 1 ≤ j ∧ j < stop.toNat) ↔ (i.toNat ≤ j ∧ j < stop.toNat) := by omega
       simp only [hiff, e, ite_false]
-  · rw [dite_cond_eq_false (eq_false h)]
+  · rw [dite_eq_right_of_eq_false (eq_false h)]
     have hge : stop.toNat ≤ i.toNat := by
       cases Nat.lt_or_ge i.toNat stop.toNat with
       | inl hlt => exfalso; exact h ⟨USize.lt_iff_toNat_lt.2 hlt, by omega⟩
@@ -307,14 +307,14 @@ private theorem setBlocks_spec (st : ByteArray) (i stop : Nat) (keep set px : UI
         rw [hcj]
         by_cases hr : i ≤ j ∧ j < i + 4096
         · simp only [hr, and_self, ite_true]
-          rw [hfill', byteAt_fillBytes, ite_cond_eq_true _ _ (eq_true (by omega : 0 + (j - i) < 4096))]
+          rw [hfill', byteAt_fillBytes, ite_eq_left_of_eq_true _ _ (eq_true (by omega : 0 + (j - i) < 4096))]
           have heq' : st.extract i (i + 4096) = pat' := byteArray_beq_eq heq
           have hxj : byteAt st j = px' := by
             have he := (byteAt_extract st i (i + 4096) (j - i) (by omega) (by omega)).2
-            rw [ite_cond_eq_true _ _ (eq_true (by omega : j - i < i + 4096 - i)),
+            rw [ite_eq_left_of_eq_true _ _ (eq_true (by omega : j - i < i + 4096 - i)),
               show i + (j - i) = j by omega] at he
             rw [← he, heq', hpat', byteAt_fillBytes,
-              ite_cond_eq_true _ _ (eq_true (by omega : j - i < 4096))]
+              ite_eq_left_of_eq_true _ _ (eq_true (by omega : j - i < 4096))]
           rw [hxj]
         · simp [hr]
       · simp only [heq, Bool.false_eq_true, ite_false]
@@ -491,7 +491,7 @@ private theorem scanGo_spec (st : ByteArray) (i stop : USize) (acc : UInt32)
       ((acc >>> 8).toUInt8 &&& m = m) ∧ ∀ j, i.toNat ≤ j → j < stop.toNat → (byteAt st j &&& m = m)) := by
   unfold scanGo
   by_cases h : i < stop ∧ i.toNat < st.size
-  · rw [dite_cond_eq_true (eq_true h)]
+  · rw [dite_eq_left_of_eq_true (eq_true h)]
     have hlt : i.toNat < stop.toNat := USize.lt_iff_toNat_lt.1 h.1
     have hsucc := usize_succ_toNat h.1
     have hx : st.uget i h.2 = byteAt st i.toNat := by rw [byteAt_eq]; simp [h.2]; rfl
@@ -518,7 +518,7 @@ private theorem scanGo_spec (st : ByteArray) (i stop : USize) (acc : UInt32)
         · exact hrest j (by omega) hj2
       · rintro ⟨ha, hall⟩
         exact ⟨⟨ha, hall i.toNat (Nat.le_refl _) hlt⟩, fun j hj1 hj2 => hall j (by omega) hj2⟩
-  · rw [dite_cond_eq_false (eq_false h)]
+  · rw [dite_eq_right_of_eq_false (eq_false h)]
     have hge : stop.toNat ≤ i.toNat := by
       cases Nat.lt_or_ge i.toNat stop.toNat with
       | inl hlt => exfalso; exact h ⟨USize.lt_iff_toNat_lt.2 hlt, by omega⟩
@@ -685,7 +685,7 @@ theorem pagedScan_spec (p : Paged) (lo hi : Nat) (acc : UInt32)
         rw [Nat.mul_comm, Nat.mul_add_div hwf.1, Nat.div_eq_of_lt (by omega)]; omega
       have hmod : (k * p.page + o) % p.page = o := by
         rw [Nat.mul_comm, Nat.mul_add_mod, Nat.mod_eq_of_lt (by omega)]
-      rw [Paged.get, if_pos hj_lt, hdiv, hmod, byteAt_eq_get!]
+      rw [Paged.get, ite_eq_left hj_lt, hdiv, hmod, byteAt_eq_get!]
     constructor
     · intro m
       rw [hfold.1 m]
@@ -1187,7 +1187,7 @@ theorem memSh_taint_inexact {m : MemSh} (hf : m.Flat) {off n lo len line : Nat} 
   · exfalso
     have hga := (memSh_load_bitsExact hft hbe).1 j h5 h6
     simp only [beq_iff_eq] at hga
-    rw [htb j, if_pos (by omega)] at hga
+    rw [htb j, ite_eq_left (by omega)] at hga
     have hbit := congrArg (fun x : UInt8 => x.toBitVec.getLsbD 1) hga
     simp [fGen, fApx, fInit, fBad] at hbit
 
@@ -1200,7 +1200,7 @@ theorem memSh_store_load_bitsExact {m : MemSh} (hf : m.Flat) {off n line : Nat} 
   obtain ⟨hfs, _, _, hsb⟩ := memSh_store_byte hf off n s
   have hga := (memSh_load_bitsExact hfs h).1 off (Nat.le_refl _) (by omega)
   simp only [beq_iff_eq] at hga
-  rw [hsb off, if_pos (by omega)] at hga
+  rw [hsb off, ite_eq_left (by omega)] at hga
   have hlvl : s.lvl = .exact := by
     cases hl : s.lvl with
     | exact => rfl
@@ -1217,7 +1217,7 @@ theorem memSh_store_load_bitsExact {m : MemSh} (hf : m.Flat) {off n line : Nat} 
   | none => simp [Sh.bitsExact, hlvl, hbd]
   | some b =>
     have hbyte0 : (m.store off n s).byte off &&& fBad = fBad := by
-      rw [hsb off, ite_cond_eq_true _ _ (eq_true (by omega))]
+      rw [hsb off, ite_eq_left_of_eq_true _ _ (eq_true (by omega))]
       simp only [storeMask, hbd, hlvl, Option.isSome_some, Lvl.isGen, Lvl.isApx, fInit, fGen, fApx, fBad,
         ite_true, ite_false, Bool.false_eq_true]
       decide
@@ -1234,7 +1234,7 @@ theorem memSh_store_load_bitsExact {m : MemSh} (hf : m.Flat) {off n line : Nat} 
     obtain ⟨r, hr⟩ := hrange
     unfold MemSh.load at h
     dsimp only at h
-    rw [ite_cond_eq_true _ _ (eq_true hany_bad), hr, List.findSome?_cons] at h
+    rw [ite_eq_left_of_eq_true _ _ (eq_true hany_bad), hr, List.findSome?_cons] at h
     have hb0_ne : ((m.store off n s).byte (off + 0) &&& fBad != 0) = true := by
       rw [Nat.add_zero, hbyte0]; decide
     simp only [hb0_ne, ite_true, hbad0, Option.map_some, Sh.bitsExact, Bool.and_eq_true,
@@ -1282,7 +1282,7 @@ theorem leafFast_eq_load {ms : MemSh} (hf : ms.Flat) {off n line : Nat} {int : B
           | some x =>
             rw [hg] at h
             simp only [Option.some.injEq] at h
-            rw [← h, ite_cond_eq_true _ _ (eq_true hbad')]
+            rw [← h, ite_eq_left_of_eq_true _ _ (eq_true hbad')]
             have hb0 : ms.byte (off + 0) &&& fBad = fBad :=
               (scan_init_all hf off n fBad).1 ((u8_and_fBad_iff _).1 hall_bad)
                 (off + 0) (by omega) (by omega)
@@ -2199,39 +2199,39 @@ private theorem taintWhole_sound {ms : MemShs} (hf : ms.AllFlat) (id : Nat) :
       · intro k c' sp' hk
         rw [memShs_get?_modify] at hk
         by_cases e : k = id
-        · subst e; rw [if_pos rfl, hg] at hk
+        · subst e; rw [ite_eq_left rfl, hg] at hk
           injection hk with h'; injection h' with hc _; subst hc; exact hft
-        · rw [if_neg e] at hk; exact hf k c' sp' hk
+        · rw [ite_eq_right e] at hk; exact hf k c' sp' hk
       · intro k c sp c' sp' h1 h2
         rw [memShs_get?_modify] at h2
         by_cases e : k = id
-        · subst e; rw [if_pos rfl, h1] at h2
+        · subst e; rw [ite_eq_left rfl, h1] at h2
           injection h2 with h'; injection h' with hc _; subst hc
           rw [hg] at h1; injection h1 with h1'; injection h1' with hc0 _; subst hc0
           refine ⟨hszt, fun j hj hne => ?_⟩
           rw [MemSh.taintAll, hbt j] at hne ⊢
           split at hne
-          · next hr => rw [if_pos hr]; exact u8_taint_has_ga _
+          · next hr => rw [ite_eq_left hr]; exact u8_taint_has_ga _
           · exact absurd rfl hne
-        · rw [if_neg e, h1] at h2
+        · rw [ite_eq_right e, h1] at h2
           injection h2 with h'; injection h' with hc _; subst hc
           exact ⟨rfl, fun _ _ hne => absurd rfl hne⟩
       · intro k c sp hk
         rw [memShs_get?_modify]
         by_cases e : k = id
-        · subst e; rw [if_pos rfl, hk]; exact ⟨c.taintAll, sp, rfl⟩
-        · rw [if_neg e]; exact ⟨c, sp, hk⟩
+        · subst e; rw [ite_eq_left rfl, hk]; exact ⟨c.taintAll, sp, rfl⟩
+        · rw [ite_eq_right e]; exact ⟨c, sp, hk⟩
       · intro k c sp c' sp' j h1 h2 hb
         rw [memShs_get?_modify] at h2
         by_cases e : k = id
-        · subst e; rw [if_pos rfl, h1] at h2
+        · subst e; rw [ite_eq_left rfl, h1] at h2
           injection h2 with h'; injection h' with hc _; subst hc
           rw [hg] at h1; injection h1 with h1'; injection h1' with hc0 _; subst hc0
           rw [MemSh.taintAll, hbt j]
           split
           · exact u8_taint_has_ga _
           · exact hb
-        · rw [if_neg e, h1] at h2
+        · rw [ite_eq_right e, h1] at h2
           injection h2 with h'; injection h' with hc _; subst hc; exact hb
 
 private theorem taintEverything_sound {ms : MemShs} (hf : ms.AllFlat) :
@@ -2264,17 +2264,17 @@ private theorem taintEverything_sound {ms : MemShs} (hf : ms.AllFlat) :
     · intro k c' sp' hk
       rw [memShs_get?_modify] at hk
       by_cases e : k = id0
-      · subst e; rw [if_pos rfl] at hk
+      · subst e; rw [ite_eq_left rfl] at hk
         cases hm : acc.get? k with
         | none => rw [hm] at hk; cases hk
         | some p =>
           rw [hm] at hk; injection hk with h'; injection h' with hc _; subst hc
           exact (memSh_taint_byte (h1 k p.1 p.2 hm) 0 p.1.size).1
-      · rw [if_neg e] at hk; exact h1 k c' sp' hk
+      · rw [ite_eq_right e] at hk; exact h1 k c' sp' hk
     · intro k c sp c' sp' ha hb
       rw [memShs_get?_modify] at hb
       by_cases e : k = id0
-      · subst e; rw [if_pos rfl] at hb
+      · subst e; rw [ite_eq_left rfl] at hb
         cases hm : acc.get? k with
         | none => rw [hm] at hb; cases hb
         | some p =>
@@ -2284,22 +2284,22 @@ private theorem taintEverything_sound {ms : MemShs} (hf : ms.AllFlat) :
           refine ⟨hszt.trans hsz1, fun j hj hne => ?_⟩
           rw [MemSh.taintAll, hbt j] at hne ⊢
           split at hne
-          · next hr => rw [if_pos hr]; exact u8_taint_has_ga _
+          · next hr => rw [ite_eq_left hr]; exact u8_taint_has_ga _
           · next hr =>
-            rw [if_neg hr]
+            rw [ite_eq_right hr]
             exact htd1 j hj hne
-      · rw [if_neg e] at hb; exact h2 k c sp c' sp' ha hb
+      · rw [ite_eq_right e] at hb; exact h2 k c sp c' sp' ha hb
     · intro k c sp hk
       rw [memShs_get?_modify]
       by_cases e : k = id0
-      · subst e; rw [if_pos rfl]
+      · subst e; rw [ite_eq_left rfl]
         obtain ⟨c', sp', hm⟩ := h3 k c sp hk
         rw [hm]; exact ⟨c'.taintAll, sp', rfl⟩
-      · rw [if_neg e]; exact h3 k c sp hk
+      · rw [ite_eq_right e]; exact h3 k c sp hk
     · intro k c sp c' sp' j ha hb hga
       rw [memShs_get?_modify] at hb
       by_cases e : k = id0
-      · subst e; rw [if_pos rfl] at hb
+      · subst e; rw [ite_eq_left rfl] at hb
         cases hm : acc.get? k with
         | none => rw [hm] at hb; cases hb
         | some p =>
@@ -2309,7 +2309,7 @@ private theorem taintEverything_sound {ms : MemShs} (hf : ms.AllFlat) :
           split
           · exact u8_taint_has_ga _
           · exact h4 k c sp p.1 p.2 j ha hm hga
-      · rw [if_neg e] at hb; exact h4 k c sp c' sp' j ha hb hga
+      · rw [ite_eq_right e] at hb; exact h4 k c sp c' sp' j ha hb hga
 
 private theorem taintRoots_sound {σ : Type} (env : Env σ) (regs : Array Val) (sh : Array Shd)
     {ms : MemShs} (hf : ms.AllFlat) (roots : Option (Array Root)) :
@@ -2463,14 +2463,14 @@ private theorem copyBytes_sound (src : MemSh) (o1 : Nat) (dst : MemSh) (o2 n : N
     rw [hrec.2.2.2 j (by omega)]
     have hb := hsr.2.2.2.2 j
     simp only [step, MemSh.byte, hsr.1.1, hsr.1.2.1, hd.1, hd.2.1] at hb ⊢
-    rw [hb, ite_cond_eq_false _ _ (eq_false (by omega))]
+    rw [hb, ite_eq_right_of_eq_false _ _ (eq_false (by omega))]
 
 private theorem modify_store_taint_diff {ms : MemShs} (hf : ms.AllFlat) (id off n : Nat) (s : Sh) :
     TaintedDiff ms (ms.modify id fun (c, sp) => ((c.store off n s).taint off n, sp)) := by
   intro k c sp c' sp' h1 h2
   rw [memShs_get?_modify] at h2
   by_cases e : k = id
-  · subst e; rw [if_pos rfl, h1] at h2
+  · subst e; rw [ite_eq_left rfl, h1] at h2
     injection h2 with h'; injection h' with hc _; subst hc
     have hfc := hf k c sp h1
     obtain ⟨hfs, hszs, hsts, hbs⟩ := memSh_store_byte hfc off n s
@@ -2480,14 +2480,14 @@ private theorem modify_store_taint_diff {ms : MemShs} (hf : ms.AllFlat) (id off 
     by_cases hr : off ≤ j ∧ j < off + n
     · by_cases hjs : j < c.st.size
       · have hcond : min off c.size ≤ j ∧ j < min (min off c.size + min n (c.size - min off c.size)) c.st.size := by omega
-        rw [if_pos hcond]; exact u8_taint_has_ga _
+        rw [ite_eq_left hcond]; exact u8_taint_has_ga _
       · have hcond1 : ¬ (min off c.size ≤ j ∧ j < min (min off c.size + min n (c.size - min off c.size)) c.st.size) := by omega
-        rw [if_neg hcond1, hbs j, if_neg (by omega)] at hne
+        rw [ite_eq_right hcond1, hbs j, ite_eq_right (by omega)] at hne
         exact absurd rfl hne
     · have hcond1 : ¬ (min off c.size ≤ j ∧ j < min (min off c.size + min n (c.size - min off c.size)) c.st.size) := by omega
-      rw [if_neg hcond1, hbs j, if_neg (by omega)] at hne
+      rw [ite_eq_right hcond1, hbs j, ite_eq_right (by omega)] at hne
       exact absurd rfl hne
-  · rw [if_neg e, h1] at h2
+  · rw [ite_eq_right e, h1] at h2
     injection h2 with h'; injection h' with hc _; subst hc
     exact ⟨rfl, fun _ _ hne => absurd rfl hne⟩
 
@@ -3053,7 +3053,7 @@ theorem collShs_mma_bitsExact (c : Group.Coll) (line : Nat) (vlen : Option Nat)
     have hany : (List.range Group.SIMD).any (!laneOn act ·) = true := by
       rw [List.any_eq_true]
       exact ⟨k0, List.mem_range.2 hk0, by simp [hoff0]⟩
-    rw [hdef]; dsimp only; rw [ite_cond_eq_true _ _ (eq_true hany)]
+    rw [hdef]; dsimp only; rw [ite_eq_left_of_eq_true _ _ (eq_true hany)]
     let s : Shd := .many (Array.replicate (vlen.getD 2) (.one { bad := some { kind := .inactive, line } }))
     suffices ∀ (ls : List Nat) (o : Array Shd) (ho : o.size = Group.SIMD),
         ∃ hsz : (ls.foldl (fun o m => if laneOn act m then o.set! m s else o) o).size = Group.SIMD,
@@ -3080,7 +3080,7 @@ theorem collShs_mma_bitsExact (c : Group.Coll) (line : Nat) (vlen : Option Nat)
       by_cases hms : l ∈ ms ∧ laneOn act l = true
       · simp [hms.1, hms.2]
       · have hn1 : ¬ (l ∈ ms ∧ laneOn act l = true) := hms
-        rw [ite_cond_eq_false _ _ (eq_false hn1)]
+        rw [ite_eq_right_of_eq_false _ _ (eq_false hn1)]
         by_cases e : l = m
         · subst e
           by_cases hm : laneOn act l = true
@@ -3091,7 +3091,7 @@ theorem collShs_mma_bitsExact (c : Group.Coll) (line : Nat) (vlen : Option Nat)
             rintro ⟨rfl | h1, h2⟩
             · exact e rfl
             · exact hms ⟨h1, h2⟩
-          rw [ite_cond_eq_false _ _ (eq_false hn2)]
+          rw [ite_eq_right_of_eq_false _ _ (eq_false hn2)]
           split
           · have h1 : (o.set! m s)[l]'(by simp [ho, hl]) = (o.setIfInBounds m s)[l]'(by simp [ho, hl]) := by
               simp only [Array.set!_eq_setIfInBounds]
@@ -3101,7 +3101,7 @@ theorem collShs_mma_bitsExact (c : Group.Coll) (line : Nat) (vlen : Option Nat)
     have hnany : (List.range Group.SIMD).any (!laneOn act ·) = false := by
       rw [List.any_eq_false]
       intro m hm; simp [hall_on m (List.mem_range.1 hm)]
-    rw [hdef]; dsimp only; rw [ite_cond_eq_false _ _ (eq_false (by simp [hnany]))]
+    rw [hdef]; dsimp only; rw [ite_eq_right_of_eq_false _ _ (eq_false (by simp [hnany]))]
     let x := (List.range Group.SIMD).foldl (fun a l =>
       (List.range 3).foldl (fun a i =>
         let s := laneOpnd act l i

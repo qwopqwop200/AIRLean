@@ -224,6 +224,7 @@ CASES = {
 }
 
 
+@pytest.mark.filterwarnings("ignore:.*torn last line dropped:airlean.record.reader.RecordingWarning")
 def test_reader_rules(bins, tmp_path):
     recs = []
     for i, (name, evs) in enumerate(CASES.items()):
@@ -299,6 +300,7 @@ def _recordings(tmp_path, *, include_out: bool = False) -> list:
     return recs
 
 
+@pytest.mark.filterwarnings("ignore:.*is gone:airlean.record.reader.RecordingWarning")
 def test_launches(bins, tmp_path):
     """The recordings of _recordings and the grid rules (threads, indirect, missing axes,
     skipped)."""
@@ -368,6 +370,7 @@ SIG_CHANGES = [
 ]
 
 
+@pytest.mark.filterwarnings("ignore:.*is gone:airlean.record.reader.RecordingWarning")
 def test_launch_signatures(bins, tmp_path):
     """coveragecheck's launch signatures and Apple flags (lean/AIRLean/Rec/Signature.lean) equal
     Python's on the recordings of _recordings and on lines that differ in one part each: the

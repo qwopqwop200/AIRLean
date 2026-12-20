@@ -24,7 +24,8 @@ def test_all_fp16_covers_all_65536_bit_patterns():
 def test_special_grid_covers_cartesian_special_pairs(dt):
     x, y = exhaustive.special_grid_fp16(dt)
     assert x.ndim == 2 and x.shape == y.shape and x.shape[0] == x.shape[1] >= 40
-    row = x[:, 0].astype(np.float64)
+    with np.errstate(invalid="ignore"):
+        row = x[:, 0].astype(np.float64)
     assert np.isnan(row).any()
     assert np.isposinf(row).any() and np.isneginf(row).any()
     assert np.any((row == 0.0) & ~np.signbit(row))

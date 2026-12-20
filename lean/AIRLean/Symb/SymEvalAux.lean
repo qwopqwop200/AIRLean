@@ -2042,7 +2042,7 @@ private theorem PrivRel.kill_ok {L V} {m cm : Concrete.Priv} {sm : List SSlot}
         simp only [hge', ↓reduceIte]
         have hlt : sl.alloc - cm.base < cm.mem.allocs.size := by rw [h.base, h.size]; omega
         rw [Array.getElem?_eq_getElem (by rw [hszc]; exact hlt), Array.getElem_modify,
-          if_neg (Ne.symm hne)] at ha
+          ite_eq_right (Ne.symm hne)] at ha
         rw [Array.getElem?_eq_getElem hlt]; exact ha
     obtain ⟨v, hv, hrok⟩ := hld sv hsv a ha0 hlive
     refine ⟨v, ?_, hrok⟩
@@ -2112,7 +2112,7 @@ private theorem PrivRel.setBytes_same_alloc {L V} {m cm : Concrete.Priv} {sm : L
       split
       · rfl
       · rename_i hne
-        rw [Array.getElem_setIfInBounds hi, if_neg hne]
+        rw [Array.getElem_setIfInBounds hi, ite_eq_right hne]
     have hidx2 : ∀ i (hi : i < cm.mem.allocs.size),
         ((cm.mem.allocs.set! k default).set! k a')[i]'(by rw [hsz2]; exact hi) =
           if k = i then a' else cm.mem.allocs[i] := by
@@ -2122,7 +2122,7 @@ private theorem PrivRel.setBytes_same_alloc {L V} {m cm : Concrete.Priv} {sm : L
       split
       · rfl
       · rename_i hne
-        rw [Array.getElem_setIfInBounds hi, if_neg hne]
+        rw [Array.getElem_setIfInBounds hi, ite_eq_right hne]
     refine ⟨h.base, by rw [hsz2, hsz1, h.size], ?_, ?_, ?_⟩
     · intro i h1 h2
       have hi1 : i < m.mem.allocs.size := hsz1 ▸ h1
@@ -2150,7 +2150,7 @@ private theorem PrivRel.setBytes_same_alloc {L V} {m cm : Concrete.Priv} {sm : L
         · cases ha'
         · rename_i hge
           simp only [hge, ↓reduceIte]
-          rw [Array.getElem?_eq_getElem (by rw [hsz2]; exact hlt), hidx2 _ hlt, if_neg (Ne.symm hne)] at ha'
+          rw [Array.getElem?_eq_getElem (by rw [hsz2]; exact hlt), hidx2 _ hlt, ite_eq_right (Ne.symm hne)] at ha'
           rw [Array.getElem?_eq_getElem hlt]; exact ha'
       obtain ⟨v, hv, hrok⟩ := hld sv hsv a ha0 hlive
       refine ⟨v, ?_, hrok⟩
