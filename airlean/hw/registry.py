@@ -136,11 +136,12 @@ def validate_profile(
     errors: list[str] = []
     if not isinstance(data, dict):
         return ["profile root must be a JSON object"]
-    if data.get("schema_version") != 1:
-        errors.append(f"schema_version must be 1, got {data.get('schema_version')!r}")
+    sv = data.get("schema_version")
+    if type(sv) is not int or sv != 1:
+        errors.append(f"schema_version must be 1, got {sv!r}")
 
     pid = data.get("id")
-    if not isinstance(pid, str) or not _SLUG_RE.match(pid):
+    if not isinstance(pid, str) or not _SLUG_RE.fullmatch(pid):
         errors.append(f"invalid id: {pid!r}")
     elif filename is not None and Path(filename).stem != pid:
         errors.append(f"filename stem {Path(filename).stem!r} != profile id {pid!r}")
@@ -149,13 +150,13 @@ def validate_profile(
     if not isinstance(chip, str) or not chip.strip():
         errors.append("chip must be a non-empty string")
     family = data.get("family")
-    if not isinstance(family, str) or not _FAMILY_RE.match(family):
+    if not isinstance(family, str) or not _FAMILY_RE.fullmatch(family):
         errors.append(f"family must match Apple<N>, got {family!r}")
     macos = data.get("macos")
-    if not isinstance(macos, str) or not _MACOS_RE.match(macos):
+    if not isinstance(macos, str) or not _MACOS_RE.fullmatch(macos):
         errors.append(f"macos must match major.minor, got {macos!r}")
     os_build = data.get("os_build")
-    if not isinstance(os_build, str) or not _BUILD_RE.match(os_build):
+    if not isinstance(os_build, str) or not _BUILD_RE.fullmatch(os_build):
         errors.append(f"os_build must be uppercase alphanumeric, got {os_build!r}")
     if (isinstance(pid, str) and pid and isinstance(chip, str) and chip
             and isinstance(macos, str) and macos and isinstance(os_build, str) and os_build):
@@ -178,7 +179,7 @@ def validate_profile(
                 errors.append(f"limits.{k} must be a positive integer, got {v!r}")
 
     mt = data.get("mathtab_sha256")
-    if mt is not None and (not isinstance(mt, str) or not _SHA256_RE.match(mt)):
+    if mt is not None and (not isinstance(mt, str) or not _SHA256_RE.fullmatch(mt)):
         errors.append(f"mathtab_sha256 must be null or 64 lowercase hex chars, got {mt!r}")
 
     vr = data.get("verified_rules")

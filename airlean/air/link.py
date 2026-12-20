@@ -67,6 +67,16 @@ def linked_ll_for_dispatch(d: Dispatch, index: Any | None = None,
     return ll, how
 
 
+def _fresh_symbol(prefix: str, used: set[str]) -> str:
+    cand = prefix
+    idx = 1
+    while cand in used:
+        cand = f"{prefix}_{idx}"
+        idx += 1
+    used.add(cand)
+    return cand
+
+
 def link_visible(d: Dispatch, ll: Path) -> Path:
     """The kernel's AIR `ll` joined with the linked functions it calls:
     each external declaration `@X.<marker>` is bound to the definition of X from the AIR of X's
@@ -105,17 +115,11 @@ def link_visible(d: Dispatch, ll: Path) -> Path:
             continue
         if e.get("library_origin") == "dag" or "dag_functions" in e:
             continue
-        if e.get("stitched") is not None or e.get("library_origin") == "stitched":
-            continue
+        is_stitched = e.get("stitched") is not None or e.get("library_origin") == "stitched"
         orig_name = str(e.get("function") or n)
         fc = e.get("function_constants") or {}
-        if orig_name != n or fc or not _same_library(d, e):
-            cand = f"__airlean_linked_{n}"
-            idx = 1
-            while cand in used_names:
-                cand = f"__airlean_linked_{n}_{idx}"
-                idx += 1
-            used_names.add(cand)
+        if is_stitched or orig_name != n or fc or not _same_library(d, e):
+            cand = _fresh_symbol(f"__airlean_linked_{n}", used_names)
             rename[n] = cand
             rev_rename[cand] = n
 
@@ -150,7 +154,10 @@ def link_visible(d: Dispatch, ll: Path) -> Path:
         if e.get("library_origin") == "dag" or "dag_functions" in e:
             raise Unsupported(f"{n} comes from a dag library")
         if e.get("stitched") is not None or e.get("library_origin") == "stitched":
-            parts.extend(_stitched_ll(e, n, text, ll_from_metallib, out_dir))
+            target = rename.get(n, n)
+            parts.extend(_stitched_ll(e, n, text, ll_from_metallib, out_dir,
+                                      target_name=target, dispatch=d,
+                                      own_defs=own, used_names=used_names))
             continue
         orig_name = str(e.get("function") or n)
         fc = e.get("function_constants") or {}
@@ -359,7 +366,10 @@ def _fc_scalar_const(llvm_ty: str, val, raw: bytes | None) -> str:
             bbits = struct.unpack("<H", raw[:2])[0]
         elif isinstance(val, (int, float)):
             fbits = struct.unpack("<I", struct.pack("<f", float(val)))[0]
-            bbits = (fbits >> 16) & 0xFFFF
+            if (fbits & 0x7FFFFFFF) > 0x7F800000:
+                bbits = 0x7FC0
+            else:
+                bbits = ((fbits + 0x7FFF + ((fbits >> 16) & 1)) >> 16) & 0xFFFF
         else:
             raise Unsupported(f"unsupported function constant value for {ty}")
         return f"0xR{bbits:04X}"
@@ -415,7 +425,7 @@ def _specialize_linked_ll(ll_path: Path, linked_name: str, orig_name: str, fc: d
                 re.M,
             )
             def_call_re = re.compile(
-                rf"(?:tail\s+)?call\s+i1\s+@air\.is_function_constant_defined\([^\n]*@{re.escape(gname)}\b[^\n]*\)(?:\s*#\d+)?"
+                rf"(?:tail\s+)?call\s+i1\s+@air\.is_function_constant_defined\([^\n]*@{re.escape(gname)}(?![\w.$])[^\n]*\)(?:\s*#\d+)?"
             )
             if spec is not None:
                 lit = _fc_llvm_const(llvm_ty, spec)
@@ -434,7 +444,7 @@ def _specialize_linked_ll(ll_path: Path, linked_name: str, orig_name: str, fc: d
                 text = def_call_re.sub("or i1 true, false", text)
             else:
                 has_guard = bool(def_call_re.search(text))
-                is_loaded = bool(re.search(rf"\bload\b[^\n]*@{re.escape(gname)}\b", text))
+                is_loaded = bool(re.search(rf"\bload\b[^\n]*@{re.escape(gname)}(?![\w.$])", text))
                 if is_loaded and not has_guard:
                     raise Unsupported(f"{linked_name} requires function constant {fc_name} ({idx})")
                 text = def_call_re.sub("and i1 false, false", text)
@@ -466,8 +476,42 @@ def _specialize_linked_ll(ll_path: Path, linked_name: str, orig_name: str, fc: d
     return out
 
 
+_TYPE_DEF_RE = re.compile(r'^(%(?:"[^"]+"|[\w.$]+))\s*=\s*type\b.*$', re.M)
+_NAMED_TYPE_RE = re.compile(r'%(?:"[^"]+"|[\w.$]+)')
+
+
+def _collect_type_defs(used_types: list[str], source_texts: list[str]) -> list[str]:
+    """Collect module-level `%name = type ...` definitions transitively referenced by `used_types`."""
+    defs: dict[str, str] = {}
+    order: list[str] = []
+    for txt in source_texts:
+        for m in _TYPE_DEF_RE.finditer(txt):
+            tname = m.group(1)
+            if tname not in defs:
+                defs[tname] = m.group(0)
+                order.append(tname)
+    needed: set[str] = set()
+    queue: list[str] = []
+    for ty in used_types:
+        for tname in _NAMED_TYPE_RE.findall(ty):
+            if tname in defs and tname not in needed:
+                needed.add(tname)
+                queue.append(tname)
+    while queue:
+        cur = queue.pop(0)
+        rhs = defs[cur].split("=", 1)[1]
+        for tname in _NAMED_TYPE_RE.findall(rhs):
+            if tname in defs and tname not in needed:
+                needed.add(tname)
+                queue.append(tname)
+    return [defs[tname] for tname in order if tname in needed]
+
+
 def _stitched_ll(e: dict, n: str, kernel_text: str, ll_from_metallib, out_dir: Path,
-                 depth: int = 0) -> list[Path]:
+                 depth: int = 0, *, target_name: str | None = None,
+                 dispatch: Dispatch | None = None,
+                 own_defs: set[str] | None = None,
+                 used_names: set[str] | None = None) -> list[Path]:
     """Synthesise an AIR wrapper for stitched function `n` plus its component `.ll` files."""
     from ..errors import Unsupported
     from .compile import CompileError
@@ -489,9 +533,16 @@ def _stitched_ll(e: dict, n: str, kernel_text: str, ll_from_metallib, out_dir: P
         raise Unsupported(f"{n} comes from a stitched library with an empty graph")
     fn_entries = {fe.get("name"): fe for fe in (s.get("functions") or ()) if isinstance(fe, dict)}
 
+    emit_name = target_name or n
+    own = set(_DEFINED.findall(kernel_text)) if own_defs is None else own_defs
+    used = (set(own) | {emit_name}) if used_names is None else used_names
+    used.add(emit_name)
+
     # Resolve every unique component function referenced by the graph.
     comp_parts: list[Path] = []
+    comp_texts: list[str] = []
     comp_sigs: dict[str, tuple[str, list[str]]] = {}
+    comp_syms: dict[str, str] = {}
     for nd in nodes:
         cn = nd.get("name")
         if not cn or cn in comp_sigs:
@@ -502,22 +553,47 @@ def _stitched_ll(e: dict, n: str, kernel_text: str, ll_from_metallib, out_dir: P
         if fe.get("library_origin") == "dag" or "dag_functions" in fe:
             raise Unsupported(f"{n}: stitched component {cn} comes from a dag library")
         if fe.get("stitched") is not None or fe.get("library_origin") == "stitched":
-            sub = _stitched_ll(fe, cn, kernel_text, ll_from_metallib, out_dir, depth + 1)
+            collides = cn in own or cn == emit_name
+            sym = _fresh_symbol(f"__airlean_stitched_{cn}", used) if collides else cn
+            used.add(sym)
+            sub = _stitched_ll(fe, cn, kernel_text, ll_from_metallib, out_dir, depth + 1,
+                               target_name=sym, dispatch=dispatch, own_defs=own, used_names=used)
+            sub_txt = sub[0].read_text()
             comp_parts.extend(sub)
-            comp_sigs[cn] = _parse_define_sig(sub[0].read_text(), cn)
+            comp_texts.append(sub_txt)
+            comp_sigs[cn] = _parse_define_sig(sub_txt, sym)
+            comp_syms[cn] = sym
         else:
             orig = str(fe.get("function") or cn)
             fc = fe.get("function_constants") or {}
+            same_own = (
+                cn in own
+                and cn != emit_name
+                and dispatch is not None
+                and orig == cn
+                and not fc
+                and _same_library(dispatch, fe)
+                and not re.search(rf"^define\s+(?:internal|private)\b[^@\n]*@{re.escape(cn)}\(", kernel_text, re.M)
+            )
+            if same_own:
+                comp_sigs[cn] = _parse_define_sig(kernel_text, cn)
+                comp_syms[cn] = cn
+                continue
+            collides = cn in own or cn == emit_name
+            sym = _fresh_symbol(f"__airlean_stitched_{cn}", used) if collides else cn
+            used.add(sym)
             try:
                 p = _library_ll(fe, orig, ll_from_metallib)
             except (CompileError, KeyError) as ex:
                 raise Unsupported(f"{n}: stitched component {cn}: {ex}") from None
             ll_txt = Path(p).read_text()
-            if orig != cn or fc or "!air.function_constants" in ll_txt:
-                p = _specialize_linked_ll(Path(p), cn, orig, fc, out_dir)
+            if orig != sym or fc or "!air.function_constants" in ll_txt:
+                p = _specialize_linked_ll(Path(p), sym, orig, fc, out_dir)
                 ll_txt = p.read_text()
             comp_parts.append(p)
-            comp_sigs[cn] = _parse_define_sig(ll_txt, cn)
+            comp_texts.append(ll_txt)
+            comp_sigs[cn] = _parse_define_sig(ll_txt, sym)
+            comp_syms[cn] = sym
 
     # Topological sort respecting both data args and control dependencies.
     n_count = len(nodes)
@@ -582,16 +658,22 @@ def _stitched_ll(e: dict, n: str, kernel_text: str, ll_from_metallib, out_dir: P
         ret_ty = "void"
 
     header = [ln for ln in kernel_text.splitlines() if ln.startswith(("target datalayout =", "target triple ="))]
-    lines = list(header)
+    used_types = [ret_ty, *(input_tys[k] for k in range(n_inputs))]
+    for rty, ptys in comp_sigs.values():
+        used_types.append(rty)
+        used_types.extend(ptys)
+    type_defs = _collect_type_defs(used_types, [kernel_text, *comp_texts])
+    lines = [*header, *type_defs]
     for cn, (rty, ptys) in sorted(comp_sigs.items()):
-        lines.append(f"declare {rty} @{cn}({', '.join(ptys)})")
+        lines.append(f"declare {rty} @{comp_syms[cn]}({', '.join(ptys)})")
     sig_params = ", ".join(f"{input_tys[k]} %in{k}" for k in range(n_inputs))
-    lines.append(f"define {ret_ty} @{n}({sig_params}) {{")
+    lines.append(f"define {ret_ty} @{emit_name}({sig_params}) {{")
     lines.append("entry:")
     for i in order:
         nd = nodes[i]
         cn = nd["name"]
         rty, ptys = comp_sigs[cn]
+        sym = comp_syms[cn]
         call_args = []
         for pos, a in enumerate(nd.get("args") or ()):
             if "input" in a:
@@ -603,9 +685,9 @@ def _stitched_ll(e: dict, n: str, kernel_text: str, ll_from_metallib, out_dir: P
                     raise Unsupported(f"{n}: stitched edge type mismatch {src_rty} -> {ptys[pos]}")
                 call_args.append(f"{ptys[pos]} %n{src}")
         if rty == "void":
-            lines.append(f"  call void @{cn}({', '.join(call_args)})")
+            lines.append(f"  call void @{sym}({', '.join(call_args)})")
         else:
-            lines.append(f"  %n{i} = call {rty} @{cn}({', '.join(call_args)})")
+            lines.append(f"  %n{i} = call {rty} @{sym}({', '.join(call_args)})")
     if out_idx is None or ret_ty == "void":
         lines.append("  ret void")
     else:
@@ -673,6 +755,23 @@ def dynamic_libraries(d: Dispatch) -> list:
     return out
 
 
+def _dylib_confirmed_missing(lib: dict, n: str) -> bool:
+    """True when `lib` is an Apple system metallib (skipped because --apple-air is off) whose
+    function table is readable and confirms `n` is not defined there."""
+    from ..errors import Unsupported
+    from .compile import CompileError, list_metallib_functions
+    path = lib.get("library_path")
+    if not (isinstance(path, str) and path.endswith(".metallib") and _under_system(path) and not apple_air()):
+        return False
+    if not Path(path).exists():
+        return False
+    try:
+        mpath = _dylib_metallib(path) if lib.get("library_origin") == "newDynamicLibraryWithURL" else Path(path)
+        return n not in list_metallib_functions(mpath)
+    except (CompileError, Unsupported, OSError):
+        return False
+
+
 def _dylib_parts(d: Dispatch, text: str, linked: list) -> list:
     """The AIR files of the dynamic libraries that define the functions the module `text` (and
     the `linked` AIR files) declare but do not define, transitively. A function two of them
@@ -703,17 +802,25 @@ def _dylib_parts(d: Dispatch, text: str, linked: list) -> list:
     while want - done:
         n = min(want - done)
         done.add(n)
+        unresolved_err: str | None = None
         for k, lib in enumerate(libs):
             if (k, None) not in lls:    # a dynamic library loaded from its file: function by function
                 try:
                     p = _library_ll(lib, n, ll_from_metallib)
                     lls[k, n] = (p, p.read_text())
-                except (CompileError, KeyError, Unsupported):
+                except KeyError:
                     pass
+                except (CompileError, Unsupported) as ex:
+                    if _dylib_confirmed_missing(lib, n):
+                        continue
+                    if unresolved_err is None:
+                        unresolved_err = str(ex)
         hits = [key for key, (_p, t) in lls.items() if key[1] in (None, n)
                 and re.search(rf"^define [^@\n]*@{re.escape(n)}\(", t, re.M)]
         if len(hits) > 1:
             raise Unsupported(f"{n} is defined in more than one dynamic library")
+        if unresolved_err is not None:
+            raise Unsupported(f"could not inspect dynamic library for {n}: {unresolved_err}")
         if hits and lls[hits[0]][0] not in parts:
             parts.append(lls[hits[0]][0])
             want |= {m for m in needed(lls[hits[0]][1]) if not m.startswith(("air.", "llvm.", "airlean."))}

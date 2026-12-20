@@ -113,7 +113,7 @@ def check_unwritten(t: Trace, dmap: dict, *, time_limit: float = 60.0, full=None
     full = _lru(load, 4)
     shapes: dict = {}
     skipped: dict = {}              # shape -> readers the PER_SHAPE cap skipped
-    written: set = set()            # launch signatures that wrote all of their outputs
+    written: set = set()            # (launch_signature, output_index) pairs known fully written
     runs = over = 0
     out = []
     # the producers and their outputs (Lean's, hazardcheck unwritten_outputs); Lean walks to
@@ -132,7 +132,8 @@ def check_unwritten(t: Trace, dmap: dict, *, time_limit: float = 60.0, full=None
     walks = walk(t, dmap, [(i, uids[bid]) for i, _op, _d, uids, outs in prods for bid in outs])
     for i, _op, d, uids, outs in prods:
         sig = launch_signature(d)
-        if sig in written:
+        outs = {bid: v for bid, v in outs.items() if (sig, v[0]) not in written}
+        if not outs:
             continue
         if runs >= MAX_RUNS:
             over += 1
@@ -151,8 +152,9 @@ def check_unwritten(t: Trace, dmap: dict, *, time_limit: float = 60.0, full=None
         runs += 1
         acc = access_sets(full(d), time_limit=time_limit)
         gaps = {bid: _unwritten(acc, bid, *outs[bid][1:3]) for bid in readers}
-        if all(g is not None and not g for g in gaps.values()):
-            written.add(sig)
+        for bid, g in gaps.items():
+            if g is not None and not g:
+                written.add((sig, outs[bid][0]))
         for bid, rs in readers.items():
             gap = gaps[bid]
             if not gap:

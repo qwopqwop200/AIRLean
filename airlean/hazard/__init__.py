@@ -193,16 +193,19 @@ def check_recording(rec: str | Path, ds: list | None = None, *, sem: bool = True
             fs += check_unwritten(t, dmap, time_limit=time_limit, full=full, notes=notes)
         fs += check_launch_limits(t, dmap) + check_gpu_errors(t, dmap)
         fs = lean.decide(t, dmap, fs, lean_notes)
+        api_fs = apicheck.check(t, dmap, imgs.get((t.pid, t.epoch)))
         # Lean's cap (HazardCaps.capTier): no ordering verdict across a gap in the events
-        capped = lean.cap([(f.kind, f.tier, False, True) for f in fs]) if t.lost else ()
-        for f, tier in zip(fs, capped):
+        # (api-lifetime rests on complete/host_wait/signal events; api-concurrent and
+        # api-validation are direct observations and are not capped).
+        to_cap = list(fs) + [f for f in api_fs if (f.details or {}).get("source") == "api-lifetime"]
+        capped = lean.cap([(f.kind, f.tier, False, True) for f in to_cap]) if t.lost else ()
+        for f, tier in zip(to_cap, capped):
             if tier != f.tier:
                 f.tier = tier
                 f.details["events_gap"] = fmt_runs(t.lost)
                 f.message += (f" [events of this process are missing (n {fmt_runs(t.lost)}): "
                               f"no ordering verdict across them]")
-        out += fs
-        out += apicheck.check(t, dmap, imgs.get((t.pid, t.epoch)))
+        out += fs + api_fs
     if notes is not None:
         notes += lean_notes + trace_notes(traces, dmap, imgs)
     if gpu:

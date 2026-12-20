@@ -125,7 +125,7 @@ def compile_flags_for_options(opts: dict) -> tuple[str | None, bool, list]:
     lv = opts.get("languageVersionStr")
     if not lv:
         raw = opts.get("languageVersion") or opts.get("language_version")
-        if isinstance(raw, int) and raw > 0xffff:
+        if isinstance(raw, int) and not isinstance(raw, bool) and raw > 0xffff:
             lv = f"{raw >> 16}.{raw & 0xffff}"
         elif raw:
             lv = str(raw).replace("v", "").replace("_", ".")
@@ -136,18 +136,26 @@ def compile_flags_for_options(opts: dict) -> tuple[str | None, bool, list]:
     mode = opts.get("mathMode")
     if isinstance(mode, str) and mode.lower() in ("safe", "relaxed", "fast"):
         mode = {"safe": 0, "relaxed": 1, "fast": 2}[mode.lower()]
-    if isinstance(mode, int) and mode in _MATH_MODES:
+    has_mode = isinstance(mode, int) and not isinstance(mode, bool) and mode in _MATH_MODES
+    if has_mode:
         fast = mode == 2
         extra.append(f"-fmetal-math-mode={_MATH_MODES[mode]}")
     else:
         # Metal's default MTLCompileOptions (and options:nil) enables fast math.
         fast = bool(opts.get("fastMathEnabled", True))
     fp = opts.get("mathFloatingPointFunctions")
-    if isinstance(fp, int) and fp in _FP32_FUNCS:
+    if isinstance(fp, str) and fp.lower() in ("fast", "precise"):
+        fp = {"fast": 0, "precise": 1}[fp.lower()]
+    if isinstance(fp, int) and not isinstance(fp, bool) and fp in _FP32_FUNCS:
         extra.append(f"-fmetal-math-fp32-functions={_FP32_FUNCS[fp]}")
+    elif has_mode:
+        # Metal defaults mathFloatingPointFunctions to fast (0); -fno-fast-math alone would
+        # otherwise switch fp32 functions to precise.
+        extra.append("-fmetal-math-fp32-functions=fast")
     if opts.get("preserveInvariance"):
         extra.append("-fpreserve-invariance")
-    if opts.get("optimizationLevel") == 1:
+    opt_lvl = opts.get("optimizationLevel")
+    if isinstance(opt_lvl, int) and not isinstance(opt_lvl, bool) and opt_lvl == 1:
         extra.append("-Os")
     return std, fast, extra
 

@@ -57,7 +57,7 @@ RULE_PROBES: dict[str, tuple[str, ...]] = {
         "intrinsics",
     ),
     "format-signature": ("anomalies",),
-    "misaligned-merged-load": ("oob.no_validation",),
+    "misaligned-merged-load": ("atomics.misaligned_validation",),
 }
 
 FAST_PROFILE_PROBES: tuple[str, ...] = (
@@ -68,7 +68,7 @@ FAST_PROFILE_PROBES: tuple[str, ...] = (
     "fp.fract_mix_sign",
     "intrinsics",
     "anomalies",
-    "oob.no_validation",
+    "atomics.misaligned_validation",
 )
 
 FULL_PROFILE_PROBES: tuple[str, ...] = tuple(
@@ -78,11 +78,199 @@ FULL_PROFILE_PROBES: tuple[str, ...] = tuple(
 _TC_VER_RE = re.compile(r"Apple metal version\s+([0-9]+(?:\.[0-9]+)*)")
 
 
+def _is_exact_int(val: object) -> bool:
+    return type(val) is int
+
+
 def _probe_ok(results: dict, key: str) -> bool:
     val = results.get(key)
     if not isinstance(val, dict):
         return False
     return "_error" not in val and "error" not in val
+
+
+def _grid_wrap_ok(results: dict) -> bool:
+    grid = (results.get("limits") or {}).get("grid")
+    if not isinstance(grid, dict):
+        return False
+    checks = (
+        ("67108867x64", 3),
+        ("4194305x1024", 1),
+        ("dispatchThreads_2^32+64", 1),
+    )
+    for key, expected_tgs in checks:
+        ent = grid.get(key)
+        if not (
+            isinstance(ent, dict)
+            and ent.get("status") == "ok"
+            and _is_exact_int(ent.get("threadgroups_executed"))
+            and ent["threadgroups_executed"] == expected_tgs
+        ):
+            return False
+    return True
+
+
+def _launch_threads_ok(results: dict) -> bool:
+    hlim = results.get("hazards.limits") or {}
+    over = hlim.get("pso_default/tpt(1025,1,1)")
+    return (
+        isinstance(over, dict)
+        and over.get("completed") is True
+        and _is_exact_int(over.get("threads_ran"))
+        and over["threads_ran"] == 0
+    )
+
+
+def _launch_tg_memory_ok(results: dict, limits: HardwareLimits) -> bool:
+    hlim = results.get("hazards.limits") or {}
+    ok_64k = hlim.get("tg_fill/dynamic_65536B/1tg")
+    if not (
+        isinstance(ok_64k, dict)
+        and ok_64k.get("completed") is True
+        and _is_exact_int(ok_64k.get("mismatches"))
+        and ok_64k["mismatches"] == 0
+        and limits.tg_memory_works == 65536
+    ):
+        return False
+    over_entries: list[dict] = []
+    for k, v in hlim.items():
+        if not isinstance(k, str):
+            continue
+        m = re.fullmatch(r"tg_fill/dynamic_(\d+)B/\d+tg", k)
+        if m and int(m.group(1)) > 65536:
+            if not isinstance(v, dict):
+                return False
+            over_entries.append(v)
+    if not over_entries:
+        return False
+    # Lean's `launch-tg-memory` rule asserts threadgroup memory past 64 KiB is not kept;
+    # every probed dynamic size > 65536B must fail (either did not complete or had mismatches).
+    return all(
+        v.get("completed") is not True or (_is_exact_int(v.get("mismatches")) and v["mismatches"] > 0)
+        for v in over_entries
+    )
+
+
+def _race_relaxed_flag_ok(results: dict) -> bool:
+    mp = results.get("memory.message_passing") or {}
+    weak = mp.get("plain_data+relaxed_atomic_flag")
+    return (
+        isinstance(weak, dict)
+        and weak.get("status") == "ok"
+        and _is_exact_int(weak.get("weak_flag1_data0"))
+        and weak["weak_flag1_data0"] > 0
+    )
+
+
+def _ordering_probe_ok(probe: object) -> bool:
+    if not isinstance(probe, dict):
+        return False
+    conc = probe.get("concurrent/tracked")
+    bar = probe.get("concurrent+barrier/tracked")
+    ser = probe.get("serial/tracked")
+    return (
+        isinstance(conc, dict)
+        and _is_exact_int(conc.get("stale_runs"))
+        and conc["stale_runs"] > 0
+        and _is_exact_int(conc.get("timeouts"))
+        and conc["timeouts"] == 0
+        and isinstance(bar, dict)
+        and _is_exact_int(bar.get("stale_runs"))
+        and bar["stale_runs"] == 0
+        and _is_exact_int(bar.get("timeouts"))
+        and bar["timeouts"] == 0
+        and isinstance(ser, dict)
+        and _is_exact_int(ser.get("stale_runs"))
+        and ser["stale_runs"] == 0
+        and _is_exact_int(ser.get("timeouts"))
+        and ser["timeouts"] == 0
+    )
+
+
+def _format_signature_ok(results: dict) -> bool:
+    anom = results.get("anomalies") or {}
+    bf16 = anom.get("bf16_uniform_conversion")
+    return isinstance(bf16, dict) and bf16.get("reproduced") is True
+
+
+def _misaligned_merged_load_ok(results: dict) -> bool:
+    mis = results.get("atomics.misaligned_validation") or {}
+    for key in ("plain_load_offset_1", "plain_load_offset_2", "plain_load_offset_6"):
+        ent = mis.get(key)
+        if not (
+            isinstance(ent, dict)
+            and isinstance(ent.get("uint"), str)
+            and ent.get("uint") == ent.get("aligned_down_uint")
+            and ent.get("uint") != ent.get("unaligned_expected_uint")
+        ):
+            return False
+    return True
+
+
+def _fp_core_ok(results: dict) -> bool:
+    den = results.get("fp.denormals") or {}
+    f32_safe = den.get("f32_safe")
+    f32_fast = den.get("f32_fast")
+    if not (
+        isinstance(f32_safe, dict)
+        and f32_safe.get("x+0") == "0"
+        and isinstance(f32_fast, dict)
+        and f32_fast.get("x+0") == "0"
+    ):
+        return False
+    nan = results.get("fp.nan") or {}
+    nan_safe = nan.get("safe")
+    if not (
+        isinstance(nan_safe, dict)
+        and nan_safe.get("p+1") == "0x7fc00000"
+        and nan_safe.get("(half)p") == "0x7e00"
+    ):
+        return False
+    ulp = results.get("fp.math_ulp") or {}
+    return all(
+        isinstance(ulp.get(fn), dict)
+        and isinstance(ulp[fn].get("precise"), dict)
+        and isinstance(ulp[fn].get("fast"), dict)
+        for fn in ("sin", "cos", "exp", "log")
+    )
+
+
+def _gpu_interp_mismatch_ok(results: dict) -> bool:
+    if not _fp_core_ok(results):
+        return False
+    arith = (results.get("fp.arithmetic") or {}).get("f32_safe")
+    add = arith.get("add") if isinstance(arith, dict) else None
+    if not (
+        isinstance(add, dict)
+        and _is_exact_int(add.get("normal_inputs_max_ulp_vs_cr"))
+        and add["normal_inputs_max_ulp_vs_cr"] == 0
+    ):
+        return False
+    conv = (results.get("fp.conversions") or {}).get("safe")
+    if not (
+        isinstance(conv, dict)
+        and conv.get("half_eq_rne_ftz_input") == 1.0
+        and conv.get("bf16_eq_rne_ftz_input") == 1.0
+    ):
+        return False
+    fms = (results.get("fp.fract_mix_sign") or {}).get("safe")
+    if not (
+        isinstance(fms, dict)
+        and _is_exact_int(fms.get("sign_f32_mismatches"))
+        and fms["sign_f32_mismatches"] == 0
+        and _is_exact_int(fms.get("precise_fract_f32_mismatches"))
+        and fms["precise_fract_f32_mismatches"] == 0
+    ):
+        return False
+    intr = results.get("intrinsics") or {}
+    idiv = intr.get("int_div_zero")
+    nxt = intr.get("nextafter_bits")
+    return (
+        isinstance(idiv, dict)
+        and idiv.get("status") == "ok"
+        and isinstance(nxt, dict)
+        and nxt.get("f32_all_exact") is True
+    )
 
 
 def _extract_toolchain(raw: str) -> str:
@@ -108,13 +296,19 @@ def _extract_limits(results: dict) -> HardwareLimits:
     max_t = int(dev.get("pso_maxTotalThreadsPerThreadgroup") or 1024)
     tg_api = int(dev.get("maxThreadgroupMemoryLength") or 32768)
 
-    # Measure highest working dynamic threadgroup memory size from hazards.limits (default 65536).
+    # Measure highest working dynamic threadgroup memory size from hazards.limits
+    # (fall back to the conservative API limit when unmeasured, never fabricating 65536).
     hlim = results.get("hazards.limits") or {}
-    tg_works = 65536
+    tg_works = tg_api
     working_sizes: list[int] = []
     for k, v in hlim.items():
         if isinstance(k, str) and k.startswith("tg_fill/dynamic_") and k.endswith("B/1tg"):
-            if isinstance(v, dict) and v.get("completed") and v.get("mismatches") == 0:
+            if (
+                isinstance(v, dict)
+                and v.get("completed") is True
+                and _is_exact_int(v.get("mismatches"))
+                and v["mismatches"] == 0
+            ):
                 m = re.search(r"dynamic_(\d+)B", k)
                 if m:
                     working_sizes.append(int(m.group(1)))
@@ -139,7 +333,7 @@ def derive_profile(
     os_build: str = "",
     metal_toolchain: str = "",
     mathtab_sha256: str | None = None,
-    canaries_ok: bool = True,
+    canaries_ok: bool = False,
     notes: str = "",
 ) -> HardwareProfile:
     """Conservatively derive a `HardwareProfile` from probe `results`.
@@ -161,32 +355,42 @@ def derive_profile(
         req = RULE_PROBES.get(rule, ())
         if not req or not all(_probe_ok(results, k) for k in req):
             continue
-        if rule == "gpu-interp-mismatch" and not mathtab_sha256:
+        if rule == "grid-axis-wrap" and not _grid_wrap_ok(results):
             continue
-        if rule == "launch-threads":
-            # Verify silent-skip behaviour above maxTotalThreadsPerThreadgroup
-            hlim = results.get("hazards.limits") or {}
-            over = hlim.get("pso_default/tpt(1025,1,1)")
-            if not (isinstance(over, dict) and over.get("completed") and over.get("threads_ran") == 0):
-                continue
-        if rule == "launch-tg-memory":
-            hlim = results.get("hazards.limits") or {}
-            ok_64k = hlim.get("tg_fill/dynamic_65536B/1tg")
-            if not (isinstance(ok_64k, dict) and ok_64k.get("completed") and ok_64k.get("mismatches") == 0):
-                continue
-        if rule == "race-relaxed-flag":
-            mp = results.get("memory.message_passing") or {}
-            weak = mp.get("plain_data+relaxed_atomic_flag")
-            if not (isinstance(weak, dict) and weak.get("status") == "ok" and weak.get("weak_flag1_data0", 0) > 0):
-                continue
-        if rule == "dispatch-race" and not canaries_ok:
+        if rule == "launch-threads" and not _launch_threads_ok(results):
+            continue
+        if rule == "launch-tg-memory" and not _launch_tg_memory_ok(results, limits):
+            continue
+        if rule == "race-relaxed-flag" and not _race_relaxed_flag_ok(results):
+            continue
+        if rule == "dispatch-race" and not (
+            canaries_ok and _ordering_probe_ok(results.get("hazards.ordering"))
+        ):
+            continue
+        if rule == "dispatch-race-war-waw" and not (
+            canaries_ok
+            and _ordering_probe_ok(results.get("hazards.ordering_war"))
+            and _ordering_probe_ok(results.get("hazards.ordering_waw"))
+        ):
+            continue
+        if rule == "gpu-interp-mismatch" and not (
+            mathtab_sha256 and canaries_ok and _gpu_interp_mismatch_ok(results)
+        ):
+            continue
+        if rule == "format-signature" and not _format_signature_ok(results):
+            continue
+        if rule == "misaligned-merged-load" and not _misaligned_merged_load_ok(results):
             continue
         verified_rules.append(rule)
 
     verified_sources: list[str] = []
     if "gpu-interp-mismatch" in verified_rules and mathtab_sha256 and canaries_ok:
         verified_sources.append("diffexec")
-    if all(_probe_ok(results, k) for k in ("fp.denormals", "fp.nan", "fp.math_ulp")):
+    if (
+        canaries_ok
+        and all(_probe_ok(results, k) for k in ("fp.denormals", "fp.nan", "fp.math_ulp"))
+        and _fp_core_ok(results)
+    ):
         verified_sources.extend(["fuzz", "op-cpu-check"])
 
     allows_measured_tags = (
@@ -277,6 +481,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--os-build", default="", help="Override macOS build string (with --from-results).")
     ap.add_argument("--metal-toolchain", default="", help="Override Metal toolchain version.")
     ap.add_argument("--mathtab-sha256", default=None, help="Verified mathtab SHA-256 (with --from-results).")
+    ap.add_argument(
+        "--canaries-ok",
+        action="store_true",
+        help="Attest that live GPU validation/ordering/FP8 canaries passed (with --from-results).",
+    )
     ap.add_argument("--notes", default="", help="Short provenance note (no machine-local paths).")
     ap.add_argument("--write", action="store_true", help="Write airlean/hw/profiles/<id>.json and sync Lean/docs.")
     ap.add_argument("--out-dir", type=Path, default=PROFILES_DIR, help="Output directory for --write.")
@@ -303,6 +512,7 @@ def main(argv: list[str] | None = None) -> int:
             os_build=args.os_build,
             metal_toolchain=args.metal_toolchain,
             mathtab_sha256=args.mathtab_sha256,
+            canaries_ok=args.canaries_ok,
             notes=args.notes,
         )
     else:

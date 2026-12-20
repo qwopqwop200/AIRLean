@@ -137,8 +137,16 @@ def _load_traces(path: str | Path, notes: list | None, imgs: dict | None) -> dic
                 t.encs[e["enc"]]["end"] = n
         elif ev == "buffer":
             prev = t.buffers.get(e["uid"])
-            if prev and prev.get("aliasable") and not e.get("aliasable"):
-                e = dict(e, aliasable=True)
+            if prev:
+                merged = dict(e)
+                if prev.get("aliasable") and not merged.get("aliasable"):
+                    merged["aliasable"] = True
+                if prev.get("tex") and not merged.get("tex"):
+                    merged["tex"] = True
+                if not merged.get("heap_uid") and prev.get("heap_uid"):
+                    for fk in ("heap_uid", "heap_type", "gpu_addr", "heap_offset", "len"):
+                        merged[fk] = 0 if prev.get(fk) is None else prev[fk]
+                e = merged
             t.buffers[e["uid"]] = e
         elif ev == "aliasable":
             uid = e.get("uid")
