@@ -485,7 +485,7 @@ partial def elabE (E : Env) (e : Ex) : DM TV := do
     let v ← elabE E x
     match op, v.ty with
     | "-", .int w _ => pure ⟨v.ty, ← dm (·.un .neg w v.a)⟩
-    | "-", .flt k => pure ⟨v.ty, ← dm (·.opaque (.fneg k) v.a)⟩
+    | "-", .flt k => pure ⟨v.ty, ← dm (FloatBV.opq · (.fneg k) v.a)⟩
     | "~", .int w _ => pure ⟨v.ty, ← dm (·.un .not w v.a)⟩
     | "!", .bool => pure ⟨.bool, ← dm (·.not1 v.a)⟩
     | _, _ => fail s!"operator {op} on {v.ty.name}"
@@ -507,7 +507,7 @@ partial def elabE (E : Env) (e : Ex) : DM TV := do
           | ">" => (if s then Symb.Op.slt else .ult, b.a, a.a)
           | _ => (if s then Symb.Op.sle else .ule, b.a, a.a)
         pure ⟨.bool, ← dm (·.cmp o w l r)⟩
-      | .flt k => pure ⟨.bool, ← dm (·.opaque (.fcmp (fltCmp op).get! k E.ftz) a.a b.a)⟩
+      | .flt k => pure ⟨.bool, ← dm (FloatBV.opq · (.fcmp (fltCmp op).get! k E.ftz) a.a b.a)⟩
       | .bool => fail s!"{op} on truth values"
     | _ =>
       match a.ty with
@@ -554,11 +554,11 @@ partial def elabE (E : Env) (e : Ex) : DM TV := do
     | "fabs", [x] =>
       let a ← elabE E x
       let .flt k := a.ty | fail "fabs of a non-float"
-      pure ⟨a.ty, ← dm (·.opaque (.fabs k) a.a)⟩
+      pure ⟨a.ty, ← dm (FloatBV.opq · (.fabs k) a.a)⟩
     | "fmin", [x, y] | "fmax", [x, y] =>
       let (a, b) ← pair E x y
       let .flt k := a.ty | fail s!"{f} of non-floats"
-      pure ⟨a.ty, ← dm (·.opaque (.fminmax (f == "fmax") k E.ftz) a.a b.a)⟩
+      pure ⟨a.ty, ← dm (FloatBV.opq · (.fminmax (f == "fmax") k E.ftz) a.a b.a)⟩
     | "floor", [x] | "ceil", [x] | "trunc", [x] | "rint", [x] | "round", [x] =>
       let a ← elabE E x
       let .flt k := a.ty | fail s!"{f} of a non-float"
@@ -566,7 +566,7 @@ partial def elabE (E : Env) (e : Ex) : DM TV := do
     | "saturate", [x] =>
       let a ← elabE E x
       let .flt k := a.ty | fail "saturate of a non-float"
-      pure ⟨a.ty, ← dm (·.opaque (.fsat k E.ftz) a.a)⟩
+      pure ⟨a.ty, ← dm (FloatBV.opq · (.fsat k E.ftz) a.a)⟩
     | "sqrt", [x] =>
       let a ← elabE E x
       let .flt k := a.ty | fail "sqrt of a non-float"

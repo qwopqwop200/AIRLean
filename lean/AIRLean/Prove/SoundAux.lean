@@ -167,10 +167,10 @@ theorem symGoal_parts {c : Ctx} {s : Sym} (hs : symGoal c = .ok s) :
 theorem symLaunch_parts {c : Ctx} {d d' : Dag} {res : GRes} (h : (symLaunch c).run d = .ok (res, d')) :
     0 < c.cap ∧ (∀ k S, c.sizes.get? k = some S → S ≤ 2 ^ 63) ∧
     ((∃ th0, c.symThreads = .ok th0 ∧
-      (runGroup c.code { sizes := c.sizes, cap := c.cap } c.initByte th0).run d = .ok (res, d') ∧
+      (runGroup c.code { sizes := c.sizes, cap := c.cap, maxVisits := c.maxUnroll } c.initByte th0).run d = .ok (res, d') ∧
       (c.groups.size ≠ 1 → res.intervals = 1 ∧ res.usedColl = false) ∧
       (c.groups.size > 1 → c.setup.tgAllocs.isEmpty = true)) ∨
-     ∃ fps, (c.groupsFrom { sizes := c.sizes, cap := c.cap } c.groups.size 0
+     ∃ fps, (c.groupsFrom { sizes := c.sizes, cap := c.cap, maxVisits := c.maxUnroll } c.groups.size 0
        { mem := {}, obls := #[], intervals := 0 } #[]).run d = .ok ((res, fps), d') ∧
        c.crossRace fps = none) := by
   unfold symLaunch at h

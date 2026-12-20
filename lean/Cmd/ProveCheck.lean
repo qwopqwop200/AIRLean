@@ -44,13 +44,16 @@ structure Opts where
   air : String := ""
   cadical : String := "cadical"
   timeout : Nat := 60
+  conflicts : Option Nat := none
   samples : Nat := 16
   seed : Nat := 1
   cert : Option String := none
   checkCert : Option String := none
   maxSteps : Nat := 100000
+  maxUnroll : Nat := 32
   jobs : Nat := 4
   slice : Option Bool := none
+  only : List String := []
   fcs : List String := []
   cacheDir : Option String := none
 
@@ -300,8 +303,11 @@ def solve (o : Opts) (p : Prog) : IO Sat := do
   h2.flush
   try
     let tS0 ← IO.monoMsNow
-    let out ← IO.Process.output { cmd := o.cadical, args := #[cnfPath.toString,
-      lratPath.toString, "--lrat", "--binary=true", "-q", "-t", toString o.timeout, "--shrink=0"] }
+    let mut cadArgs : Array String := #[cnfPath.toString,
+      lratPath.toString, "--lrat", "--binary=true", "-q", "-t", toString o.timeout, "--shrink=0"]
+    if let some cLim := o.conflicts then
+      cadArgs := cadArgs ++ #["-c", toString cLim]
+    let out ← IO.Process.output { cmd := o.cadical, args := cadArgs }
     let tS1 ← IO.monoMsNow
     match out.exitCode with
     | 20 =>
@@ -320,58 +326,103 @@ def solve (o : Opts) (p : Prog) : IO Sat := do
          ("clauses", (cnf.clauses.size : Json)), ("proof_bytes", (proof.size : Json)),
          ("cache_hits", (0 : Json))]
     | 10 => return .model (modelVars pf.nodes bb (parseModel out.stdout))
-    | 0 => return .unknown "solver time limit"
+    | 0 =>
+      let msg := if o.conflicts.isSome then "solver conflict or time limit" else "solver time limit"
+      return .unknown msg
     | c => return .unknown s!"cadical exit {c}: {out.stderr.take 200}"
   finally
     IO.FS.removeFile cnfPath
     IO.FS.removeFile lratPath
 
 inductive SliceOut where
-  | constTrue
+  | constTrue (ms : Nat)
   | valid (cnf : String) (proof : ByteArray) (steps : Array LRAT.IntAction)
-      (clauses : Nat) (proofBytes : Nat) (cached : Bool)
-  | model (old : Array Nat) (env : Nat → Nat)
-  | unknown (why : String)
+      (clauses : Nat) (proofBytes : Nat) (cached : Bool) (ms : Nat)
+  | model (old : Array Nat) (env : Nat → Nat) (ms : Nat)
+  | unknown (why : String) (ms : Nat)
 
 /-- Solve and verify one pruned slice goal once (with `withDivFacts`, `simp` `.imm 1` short-circuit,
 and optional untrusted LRAT cache), returning a checked LRAT step array or a counterexample model. -/
 def solveOneSlice (o : Opts) (nodes : Array Node) (g : Arg) : IO SliceOut := do
+  let t0 ← IO.monoMsNow
   let (pk, oldk) := prune nodes g
-  unless pk.wf do return .unknown "internal: a sliced formula is not well formed"
+  unless pk.wf do
+    let t1 ← IO.monoMsNow
+    return .unknown "internal: a sliced formula is not well formed" (t1 - t0)
   if let .imm v := pk.goal then
-    if v % 2 == 1 then return .constTrue
-    else return .model oldk (fun _ => 0)
+    let t1 ← IO.monoMsNow
+    if v % 2 == 1 then return .constTrue (t1 - t0)
+    else return .model oldk (fun _ => 0) (t1 - t0)
   match ← solve o pk with
-  | .constTrue _ => return .constTrue
+  | .constTrue _ =>
+    let t1 ← IO.monoMsNow
+    return .constTrue (t1 - t0)
   | .valid cnf proof steps clauses cached _ =>
-    return .valid cnf proof steps clauses proof.size cached
-  | .model env => return .model oldk env
-  | .unknown why => return .unknown why
+    let t1 ← IO.monoMsNow
+    return .valid cnf proof steps clauses proof.size cached (t1 - t0)
+  | .model env =>
+    let t1 ← IO.monoMsNow
+    return .model oldk env (t1 - t0)
+  | .unknown why =>
+    let t1 ← IO.monoMsNow
+    return .unknown why (t1 - t0)
 
-/-- Solve all `s.sliceGoals` in parallel batches of `max 1 o.jobs` using `IO.asTask`. -/
-def solveAllSlices (o : Opts) (s : Sym) : IO (Array SliceOut) := do
-  let n := s.sliceGoals.size
+/-- Solve the selected slice indices `idxs` in parallel batches of `max 1 o.jobs` using `IO.asTask`. -/
+def solveSliceIndices (o : Opts) (s : Sym) (idxs : Array Nat) : IO (Array (Nat × SliceOut)) := do
+  let n := idxs.size
   let batch := max 1 o.jobs
-  let mut outs : Array SliceOut := Array.mkEmpty n
+  let mut outs : Array (Nat × SliceOut) := Array.mkEmpty n
   let mut i := 0
   while i < n do
     let hi := min n (i + batch)
-    let mut tasks : Array (Task (Except IO.Error SliceOut)) := Array.mkEmpty (hi - i)
-    for k in [i:hi] do
+    let mut tasks : Array (Nat × Task (Except IO.Error SliceOut)) := Array.mkEmpty (hi - i)
+    for j in [i:hi] do
+      let k := idxs[j]!
       let g := s.sliceGoals[k]!
-      tasks := tasks.push (← IO.asTask (solveOneSlice o s.dag.nodes g))
+      tasks := tasks.push (k, ← IO.asTask (solveOneSlice o s.dag.nodes g))
     let mut stop := false
-    for t in tasks do
+    for (k, t) in tasks do
       let r ← match t.get with
         | .ok v => pure v
-        | .error e => pure (.unknown (toString e))
-      outs := outs.push r
+        | .error e => pure (.unknown (toString e) 0)
+      outs := outs.push (k, r)
       match r with
       | .model .. | .unknown .. => stop := true
       | _ => pure ()
     if stop then break
     i := hi
   pure outs
+
+def sliceLabel (s : Sym) (k : Nat) : String :=
+  s.sliceLabels.getD k s!"slice[{k}]"
+
+def sliceDetailJson (s : Sym) (k : Nat) (out : SliceOut) : Json :=
+  let lbl := sliceLabel s k
+  match out with
+  | .constTrue ms =>
+    Json.mkObj [("index", (k : Json)), ("label", Json.str lbl), ("status", Json.str "trivial"),
+      ("ms", (ms : Json)), ("cached", Json.bool false), ("clauses", (0 : Json))]
+  | .valid _ _ _ clauses _ cached ms =>
+    Json.mkObj [("index", (k : Json)), ("label", Json.str lbl), ("status", Json.str "valid"),
+      ("ms", (ms : Json)), ("cached", Json.bool cached), ("clauses", (clauses : Json))]
+  | .model _ _ ms =>
+    Json.mkObj [("index", (k : Json)), ("label", Json.str lbl), ("status", Json.str "counterexample"),
+      ("ms", (ms : Json)), ("cached", Json.bool false), ("clauses", (0 : Json))]
+  | .unknown why ms =>
+    Json.mkObj [("index", (k : Json)), ("label", Json.str lbl), ("status", Json.str "unknown"),
+      ("reason", Json.str why), ("ms", (ms : Json)), ("cached", Json.bool false), ("clauses", (0 : Json))]
+
+def containsSubstr (s pat : String) : Bool :=
+  (s.splitOn pat).length > 1
+
+def matchOnly (o : Opts) (s : Sym) : Array Nat := Id.run do
+  let mut idxs : Array Nat := #[]
+  for k in [0:s.sliceGoals.size] do
+    let lbl := sliceLabel s k
+    let kStr := toString k
+    if o.only.any fun pat => !pat.isEmpty && (pat == kStr || containsSubstr lbl pat) then
+      idxs := idxs.push k
+  idxs
 
 def modelCheck (c : Ctx) (s : Sym) (old : Array Nat) (env : Nat → Nat)
     (base : List (String × Json)) (times : List (String × Json) → Json) : M Json := do
@@ -421,7 +472,7 @@ def run (o : Opts) : M Json := do
   let mod ← match Parse.parseModule (← IO.FS.readBinFile o.air) with
     | .ok m => pure m
     | .error e => unknown s!"parse error at line {e.line}: {e.msg}"
-  let c ← match mkCtx sp mod o.maxSteps fcs with
+  let c ← match mkCtx sp mod o.maxSteps fcs o.maxUnroll with
     | .ok c => pure c
     | .error e => throw (result "error" [("reason", Json.str e)])
   let s ← if hasApproxUdiv c.prog then
@@ -516,6 +567,37 @@ def run (o : Opts) : M Json := do
   -- combined with each goal's `solve` LRAT check, equivalent to `proveOKSym` / `proveOKSliced`).
   unless proveHeaderOK s do
     unknown "internal: symbolic DAG or spec typing check failed" base
+  -- Filtered `--only` mode: solve only matching slices and NEVER return `"proved"` when partial
+  -- (or write a full certificate).
+  if !o.only.isEmpty then
+    if o.cert.isSome || o.checkCert.isSome then
+      throw (result "error" [("reason", Json.str "--only cannot be combined with --cert or --check-cert")])
+    let sel := matchOnly o s
+    if sel.isEmpty then
+      unknown "no slices matched --only" (base ++ [("total_slices", (s.sliceGoals.size : Json)),
+        ("slice_labels", Json.arr (s.sliceLabels.map Json.str))])
+    unless proveHeaderOK s do
+      unknown "internal: symbolic DAG or spec typing check failed" base
+    let tS0 ← IO.monoMsNow
+    let outs ← solveSliceIndices o s sel
+    let tS1 ← IO.monoMsNow
+    let details := Json.arr (outs.map fun (k, out) => sliceDetailJson s k out)
+    let withDet := base ++ [("slice_details", details), ("selected_slices", (sel.size : Json)),
+      ("total_slices", (s.sliceGoals.size : Json)), ("partial", Json.bool true)]
+    for (_, out) in outs do
+      match out with
+      | .model oldk env _ => return ← modelCheck c s oldk env withDet times
+      | .unknown why _ => unknown why withDet
+      | _ => pure ()
+    let totalClauses : Nat := outs.foldl (fun (acc : Nat) (_, x) => match x with | .valid _ _ _ cl _ _ _ => acc + cl | _ => acc) 0
+    let totalBytes : Nat := outs.foldl (fun (acc : Nat) (_, x) => match x with | .valid _ _ _ _ pb _ _ => acc + pb | _ => acc) 0
+    let cacheHits : Nat := outs.foldl (fun (acc : Nat) (_, x) => match x with | .valid _ _ _ _ _ true _ => acc + 1 | _ => acc) 0
+    return result "partial" (withDet ++ [("mode", Json.str "only"),
+      ("reason", Json.str s!"checked {sel.size} of {s.sliceGoals.size} slices (--only); not a full proof"),
+      ("times", times [("sat_ms", ((tS1 - tS0 : Nat) : Json)),
+        ("check_ms", (0 : Json)),
+        ("clauses", (totalClauses : Json)), ("proof_bytes", (totalBytes : Json)),
+        ("cache_hits", (cacheHits : Json))])])
   -- Decide whether to use per-goal parallel slicing:
   -- explicit --slice / --no-slice overrides; default uses slicing when no --cert and >1 goal.
   let useSlice := match o.slice with
@@ -523,33 +605,34 @@ def run (o : Opts) : M Json := do
     | none => o.cert.isNone && s.sliceGoals.size > 1
   if useSlice then
     let tS0 ← IO.monoMsNow
-    let outs ← solveAllSlices o s
+    let allIdxs := Array.range s.sliceGoals.size
+    let outs ← solveSliceIndices o s allIdxs
     let tS1 ← IO.monoMsNow
-    for out in outs do
+    let details := Json.arr (outs.map fun (k, out) => sliceDetailJson s k out)
+    let withDet := base ++ [("slice_details", details)]
+    for (_, out) in outs do
       match out with
-      | .model oldk env => return ← modelCheck c s oldk env base times
-      | .unknown why => unknown why base
+      | .model oldk env _ => return ← modelCheck c s oldk env withDet times
+      | .unknown why _ => unknown why withDet
       | _ => pure ()
     if outs.size != s.sliceGoals.size then
-      unknown "internal: incomplete slice results" base
+      unknown "internal: incomplete slice results" withDet
     let cert ← match o.cert with
       | some dir =>
         IO.FS.createDirAll (dir ++ "/slices")
-        let mut k := 0
-        for out in outs do
+        for (k, out) in outs do
           match out with
-          | .valid cnf proof _ _ _ _ =>
+          | .valid cnf proof _ _ _ _ _ =>
             IO.FS.writeFile s!"{dir}/slices/{k}.cnf" cnf
             IO.FS.writeBinFile s!"{dir}/slices/{k}.lrat" proof
           | _ => pure ()
-          k := k + 1
         pure (Json.str dir)
       | none => pure Json.null
-    let totalClauses : Nat := outs.foldl (fun (acc : Nat) x => match x with | .valid _ _ _ cl _ _ => acc + cl | _ => acc) 0
-    let totalBytes : Nat := outs.foldl (fun (acc : Nat) x => match x with | .valid _ _ _ _ pb _ => acc + pb | _ => acc) 0
-    let cacheHits : Nat := outs.foldl (fun (acc : Nat) x => match x with | .valid _ _ _ _ _ true => acc + 1 | _ => acc) 0
+    let totalClauses : Nat := outs.foldl (fun (acc : Nat) (_, x) => match x with | .valid _ _ _ cl _ _ _ => acc + cl | _ => acc) 0
+    let totalBytes : Nat := outs.foldl (fun (acc : Nat) (_, x) => match x with | .valid _ _ _ _ pb _ _ => acc + pb | _ => acc) 0
+    let cacheHits : Nat := outs.foldl (fun (acc : Nat) (_, x) => match x with | .valid _ _ _ _ _ true _ => acc + 1 | _ => acc) 0
     let vac ← vacuityFields o s samplesPassedReq
-    return result "proved" (base ++ vac ++ [("mode", Json.str "sliced"),
+    return result "proved" (withDet ++ vac ++ [("mode", Json.str "sliced"),
       ("slices", (s.sliceGoals.size : Json)), ("certificate", cert),
       ("times", times [("sat_ms", ((tS1 - tS0 : Nat) : Json)),
         ("check_ms", (0 : Json)),
@@ -588,12 +671,15 @@ def main (args : List String) : IO UInt32 := do
   let rec opts : List String → ProveCheck.Opts → ProveCheck.Opts
     | "--cadical" :: p :: r, o => opts r { o with cadical := p }
     | "--timeout" :: t :: r, o => opts r { o with timeout := t.toNat?.getD o.timeout }
+    | "--conflicts" :: t :: r, o => opts r { o with conflicts := t.toNat? }
     | "--samples" :: t :: r, o => opts r { o with samples := t.toNat?.getD o.samples }
     | "--seed" :: t :: r, o => opts r { o with seed := t.toNat?.getD o.seed }
     | "--max-steps" :: t :: r, o => opts r { o with maxSteps := t.toNat?.getD o.maxSteps }
+    | "--max-unroll" :: t :: r, o => opts r { o with maxUnroll := t.toNat?.getD o.maxUnroll }
     | "--jobs" :: t :: r, o => opts r { o with jobs := t.toNat?.getD o.jobs }
     | "--slice" :: r, o => opts r { o with slice := some true }
     | "--no-slice" :: r, o => opts r { o with slice := some false }
+    | "--only" :: pat :: r, o => opts r { o with only := o.only ++ [pat] }
     | "--fc" :: fc :: r, o => opts r { o with fcs := o.fcs ++ [fc] }
     | "--cert" :: d :: r, o => opts r { o with cert := some d }
     | "--check-cert" :: d :: r, o => opts r { o with checkCert := some d }

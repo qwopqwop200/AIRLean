@@ -95,7 +95,7 @@ theorem groupsFrom_runs_fp (M : Type) [Inhabited M] {c : Ctx} (hcap : 0 < c.cap)
     (hS : ∀ k S, c.sizes.get? k = some S → S ≤ 2 ^ 63) {m0 : Loc → UInt8}
     (hinit : InitOK c.initByte c.isTg m0) :
     ∀ (n g : Nat) (r : GRes) (fps : Array Fp) (d : Dag) (res : GRes) (fps' : Array Fp) (d' : Dag),
-    (c.groupsFrom { sizes := c.sizes, cap := c.cap } n g r fps).run d = .ok ((res, fps'), d') →
+    (c.groupsFrom { sizes := c.sizes, cap := c.cap, maxVisits := c.maxUnroll } n g r fps).run d = .ok ((res, fps'), d') →
     d.Sub d' ∧ (∀ o ∈ r.obls, o ∈ res.obls) ∧ fps'.size = fps.size + n ∧
     (∀ i, i < fps.size → fps'[i]! = fps[i]!) ∧
     ∀ V mf, d'.Cons V m0 mf → (∀ o ∈ res.obls, holds V o.1) →
@@ -195,7 +195,7 @@ theorem groupsFrom_runs (M : Type) [Inhabited M] {c : Ctx} (hcap : 0 < c.cap)
     (hS : ∀ k S, c.sizes.get? k = some S → S ≤ 2 ^ 63) {m0 : Loc → UInt8}
     (hinit : InitOK c.initByte c.isTg m0) :
     ∀ (n g : Nat) (r : GRes) (fps : Array Fp) (d : Dag) (res : GRes) (fps' : Array Fp) (d' : Dag),
-    (c.groupsFrom { sizes := c.sizes, cap := c.cap } n g r fps).run d = .ok ((res, fps'), d') →
+    (c.groupsFrom { sizes := c.sizes, cap := c.cap, maxVisits := c.maxUnroll } n g r fps).run d = .ok ((res, fps'), d') →
     d.Sub d' ∧ (∀ o ∈ r.obls, o ∈ res.obls) ∧
     ∀ V mf, d'.Cons V m0 mf → (∀ o ∈ res.obls, holds V o.1) →
     ∀ Mm, MemOK V m0 c.isTg r.mem.get? Mm →

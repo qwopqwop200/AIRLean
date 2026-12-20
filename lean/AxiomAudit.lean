@@ -812,3 +812,11 @@ end AxiomAudit
   AIRLean.Check.Relaxed.judgeScoped_relaxed
   AIRLean.Check.Replay.judgeRaceScoped_confirmed
   AIRLean.Check.Replay.judgeRaceScoped_refuted
+  AIRLean.Prove.FloatBV.fneg_val
+  AIRLean.Prove.FloatBV.fabs_val
+  AIRLean.Prove.FloatBV.fcmp_val
+  AIRLean.Prove.FloatBV.fminmax_val
+  AIRLean.Prove.FloatBV.fsat_val
+  AIRLean.Prove.FloatBV.opq_val
+  AIRLean.Prove.exploreUntil_sim
+  AIRLean.Prove.exploreUntil_noJoin
