@@ -239,7 +239,9 @@ def Prog.encodeS (p : Prog) (st : SState) : L :=
     (conj (fun k => if st.reps.getD k (.node k) = .node k then (st.mapped.getD k default).constraint k
                     else .const true) 0 p.nodes.size)
 
-def Prog.cnfS (p : Prog) : CNF Nat := AIG.toCNF (p.encodeS p.simp).bitblast.relabelNat
+def Prog.cnfOf (p : Prog) (st : SState) : CNF Nat := AIG.toCNF (p.encodeS st).bitblast.relabelNat
+
+def Prog.cnfS (p : Prog) : CNF Nat := p.cnfOf p.simp
 
 /-! ## Soundness -/
 
@@ -661,6 +663,20 @@ theorem holds_of_unsat_simp (p : Prog) (hwf : p.wf = true) (h : (p.encodeS p.sim
     BVLogicalExpr.eval_literal, BVPred.eval_getLsbD, hgoalv, eval_conj ρ _ 0 _ hcons, Gate.eval,
     Bool.and_true, Bool.not_eq_false'] at this
   exact this
+
+/-- If simplification reduces the goal representative directly to a constant `1` (odd immediate),
+the goal holds for every environment without invoking a SAT solver or LRAT proof. -/
+theorem holds_of_simp_imm (p : Prog) (hwf : p.wf = true) {v : Nat}
+    (hrep : p.goal.rep p.simp.reps = .imm v) (hv : (v % 2 == 1) = true) : ∀ env, p.holds env := by
+  intro env
+  have hgoal := p.wf_goal hwf
+  obtain ⟨hgv, _⟩ := Inv.rep (p.simp_inv hwf env) p.goal hgoal
+  have h1 := hgv 1
+  rw [hrep] at h1
+  unfold Prog.holds Prog.goalBit
+  rw [← h1]
+  simp only [Arg.val, BitVec.getLsbD_ofNat, Nat.zero_lt_one, Nat.testBit_zero]
+  simpa using hv
 
 /-- `symbcheck`'s `valid`: Lean's LRAT checker accepted a proof for the CNF of the simplified
 encoding, so the goal holds for every environment. -/

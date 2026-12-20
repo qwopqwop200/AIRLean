@@ -144,14 +144,25 @@ def symGoal (c : Ctx) : Except String Sym :=
 least 1 (or a constant): what makes the copies of its nodes (`copySpec`) have their values. -/
 def specTyped (s : Sym) : Bool := s.specDag.typedB && s.ens.all (fun e => s.specDag.rdOK e 1)
 
-/-- Check one pruned goal argument `g` using `Prog.withDivFacts` and Lean's verified LRAT checker
-(or constant true). -/
+/-- Check one pruned goal argument `g` using `Prog.withDivFacts`, `Prog.simp` constant
+short-circuiting, and Lean's verified LRAT checker (or constant true). -/
 def checkGoalArg (nodes : Array Node) (g : Arg)
     (proof : Array Std.Tactic.BVDecide.LRAT.IntAction) : Bool :=
   let (p, _) := prune nodes g
   p.wf && match p.goal with
     | .imm v => v % 2 == 1
-    | .node _ => Std.Tactic.BVDecide.LRAT.check proof p.withDivFacts.cnfS
+    | .node _ =>
+      let pf := p.withDivFacts
+      let st := pf.simp
+      match pf.goal.rep st.reps with
+      | .imm v =>
+        if proof.isEmpty then v % 2 == 1
+        else Std.Tactic.BVDecide.LRAT.check proof (pf.cnfOf st)
+      | .node _ => Std.Tactic.BVDecide.LRAT.check proof (pf.cnfOf st)
+
+/-- Cheap structural checks shared by single-goal and sliced proofs (run once per `Sym`). -/
+def proveHeaderOK (s : Sym) : Bool :=
+  s.dag.wfB && s.dag.outputs.toList.all (fun (k, _) => s.nReq ≤ k) && specTyped s
 
 /-- The DAG's checks, no output node among the `require`s' nodes, and the pruned formula valid (a
 constant true goal, or an LRAT proof the verified checker accepts for its `withDivFacts` CNF). -/

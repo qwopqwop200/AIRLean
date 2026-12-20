@@ -229,6 +229,7 @@ end AxiomAudit
   AIRLean.Symb.holds_of_verify
   AIRLean.Symb.holds_of_unsat_simp
   AIRLean.Symb.holds_of_check_simp
+  AIRLean.Symb.holds_of_simp_imm
   AIRLean.Symb.Narrow.narrow_add
   AIRLean.Symb.Narrow.narrow_mul
   AIRLean.Symb.Narrow.narrow_shl
@@ -772,3 +773,5 @@ end AxiomAudit
   AIRLean.Prove.prove_sound_sliced
   AIRLean.Prove.prove_sound_order_indep
   AIRLean.Prove.prove_sound_grid
+  AIRLean.Prove.proveOKSym_of_parts
+  AIRLean.Prove.proveOKSliced_of_parts
