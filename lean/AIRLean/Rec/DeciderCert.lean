@@ -7,6 +7,7 @@ import AIRLean.Verdict.Observed
 import AIRLean.Verdict.BuildFail
 import AIRLean.Verdict.KernelIdentity
 import AIRLean.Verdict.Guards
+import AIRLean.Verdict.Seal
 import AIRLean.Hazard.HazardRules
 import AIRLean.Hazard.CmdOrderFastComplete
 import AIRLean.IR.Parse
@@ -735,20 +736,28 @@ private def ovfCorners (tptg tgpg : Array Nat) : List (Std.HashMap String Int) :
       (m.insert s!"tgid.{a}" g).insert s!"lid.{a}" l
   return out
 
+/-- Pure witness evaluation over `witnesses` for `checkOverflowPure`: returns `(wrapped, defWrap, defLine)`. -/
+def ovfEvalWitnessesWithLine (l : AIRLean.Overflow.Lowered) (r : AIRLean.Overflow.Result)
+    (data : Nat → Bool) (recorded : Bool) (cap : Int) (fuel : Nat) (wantLine : Option Nat)
+    (witnesses : List (Std.HashMap String Int)) : Bool × Bool × Option Nat :=
+  witnesses.foldl (fun (acc : Bool × Bool × Option Nat) w =>
+    let (found, _) := AIRLean.Overflow.run l.prog (ovfPicker l w) data fuel l.prog.init
+      (Array.replicate l.prog.nregs false) #[]
+    found.foldl (fun (wr, dw, dl) fnd =>
+      match r.accs.find? (·.info.id == fnd.id) with
+      | some v =>
+        if wantLine.isNone || wantLine == some v.info.line then
+          let isDef := recorded && AIRLean.Overflow.definiteWrap cap v.info.size v.flags fnd
+          (true, dw || isDef, dl.orElse fun () => if isDef then some v.info.line else none)
+        else (wr, dw, dl)
+      | none => (wr, dw, dl)) acc) (false, false, none)
+
 /-- Pure witness evaluation over `witnesses` for `checkOverflowPure`: returns `(wrapped, defWrap)`. -/
 def ovfEvalWitnesses (l : AIRLean.Overflow.Lowered) (r : AIRLean.Overflow.Result)
     (data : Nat → Bool) (recorded : Bool) (cap : Int) (fuel : Nat) (wantLine : Option Nat)
     (witnesses : List (Std.HashMap String Int)) : Bool × Bool :=
-  witnesses.foldl (fun (acc : Bool × Bool) w =>
-    let (found, _) := AIRLean.Overflow.run l.prog (ovfPicker l w) data fuel l.prog.init
-      (Array.replicate l.prog.nregs false) #[]
-    found.foldl (fun (wr, dw) fnd =>
-      match r.accs.find? (·.info.id == fnd.id) with
-      | some v =>
-        if wantLine.isNone || wantLine == some v.info.line then
-          (true, dw || (recorded && AIRLean.Overflow.definiteWrap cap v.info.size v.flags fnd))
-        else (wr, dw)
-      | none => (wr, dw)) acc) (false, false)
+  let (wr, dw, _) := ovfEvalWitnessesWithLine l r data recorded cap fuel wantLine witnesses
+  (wr, dw)
 
 /-- Pure core of `checkOverflow` after reading `airBytes`: requires `cert.air_sha256` to match
 `Sha256.hash airBytes`, checks `finding.kernel` consistency, parses and lowers `payload.kernel`,
@@ -855,20 +864,394 @@ def checkOverflow (cert finding payload : Json) : IO Outcome := do
   | Except.error e => return (.cannotCheck, e)
   | Except.ok airBytes => return checkOverflowPure airBytes cert finding payload
 
+/-! ## Seal-bound decider certificate checks (`checkWithSeal`)
+
+Every decider binds the certificate's `finding` fields (`source`, `kind`, `tier`, `kernel`) to
+the verified payload/request and derives its own `AIRLean.Verdict.Seal.Record` directly from the
+Lean decision (never copying arbitrary untrusted `finding.*` fields into `AIRLEAN_SEAL_LOG`). -/
+
+private def observedSources : List String :=
+  ["observed", "fuzz", "non-interference", "layout-replay", "op-cpu-check",
+   "gpu-error", "worker-crash", "metamorphic", "boundary-rows", "large-stride",
+   "large-tensor", "ggml", "harness", "call-order", "random-invariant", "ggml-exact"]
+
+private def validationKernel (msg : String) : String :=
+  match msg.splitOn "Compute Function(" with
+  | _ :: rest :: _ => (rest.splitOn ")").headD ""
+  | _ => ""
+
+/-- Check a `fuzzcheck` certificate, binding `finding.source`/`finding.kind` and deriving its seal. -/
+def checkFuzzWithSeal (finding payload : Json) : Outcome × Option AIRLean.Verdict.Seal.Record :=
+  let src := strOf finding "source"
+  let kind := strOf finding "kind"
+  if !src.isEmpty && src != "fuzz" then
+    ((.cannotCheck, s!"fuzzcheck certificate has incompatible finding.source '{src}'"), none)
+  else if !kind.isEmpty && kind != "numeric" then
+    ((.cannotCheck, s!"fuzzcheck certificate has incompatible finding.kind '{kind}'"), none)
+  else
+    let res := checkFuzz payload
+    let seal? := if res.1 == .verified then
+        some { decider := "fuzzcheck", source := "fuzz", kind := "numeric",
+               tier := AIRLean.Verdict.Seal.CONFIRMED }
+      else none
+    (res, seal?)
+
+/-- Check an `observed` (`verdictcheck`) certificate, binding `finding` to `payload.request` and
+deriving its `verdictcheck` seal. `op = "guard"` never mints a seal record. -/
+def checkObservedWithSeal (finding payload : Json) : Outcome × Option AIRLean.Verdict.Seal.Record :=
+  let src := strOf finding "source"
+  let kind := strOf finding "kind"
+  let tier := strOf finding "tier"
+  let fKern := strOf finding "kernel"
+  let op := match get? payload "op" with
+    | some (.str s) => s
+    | _ => "observed"
+  let req := (get? payload "request").getD payload
+  match op with
+  | "observed" =>
+    if !src.isEmpty && !observedSources.contains src then
+      ((.cannotCheck, s!"observed certificate has incompatible finding.source '{src}'"), none)
+    else
+      let reqK := strOf req "kernel"
+      if !reqK.isEmpty && !fKern.isEmpty && fKern != reqK then
+        ((.cannotCheck, s!"observed certificate finding.kernel '{fKern}' differs from request.kernel '{reqK}'"), none)
+      else
+        let p := strOf req "path"
+        let (sealSrc, sealKind) :=
+          if p == "non-interference" then ("non-interference", "outside-view-read")
+          else if p == "layout-replay" then ("layout-replay", "layout-mismatch")
+          else if p == "fuzz" && !reqK.isEmpty then ("op-cpu-check", "numeric")
+          else if p == "fuzz" then ("observed", "fuzz")
+          else
+            let rk := strOf req "kind"
+            ("observed", if rk.isEmpty then p else rk)
+        if !kind.isEmpty && kind != sealKind && !(p == "fuzz" && kind == "numeric") then
+          ((.cannotCheck, s!"observed certificate finding.kind '{kind}' does not match path '{p}'"), none)
+        else
+          let res := checkObserved finding payload
+          let seal? := if res.1 == .verified then
+              some { decider := "verdictcheck", source := sealSrc, kind := sealKind,
+                     tier := AIRLean.Verdict.Seal.CONFIRMED, kernel := reqK }
+            else none
+          (res, seal?)
+  | "build-fail" =>
+    let reqName := strOf req "name"
+    if !src.isEmpty && src != "build-fail" then
+      ((.cannotCheck, s!"build-fail certificate has incompatible finding.source '{src}'"), none)
+    else if !kind.isEmpty && kind != "kernel-build-failed" then
+      ((.cannotCheck, s!"build-fail certificate has incompatible finding.kind '{kind}'"), none)
+    else if tier != AIRLean.Verdict.Seal.DEFINITE then
+      ((.cannotCheck, s!"build-fail certificate tier must be definite, not '{tier}'"), none)
+    else if !reqName.isEmpty && !fKern.isEmpty && fKern != reqName then
+      ((.cannotCheck, s!"build-fail certificate finding.kernel '{fKern}' differs from request.name '{reqName}'"), none)
+    else
+      let res := checkObserved finding payload
+      let seal? := if res.1 == .verified then
+          some { decider := "verdictcheck", source := "build-fail", kind := "kernel-build-failed",
+                 tier := AIRLean.Verdict.Seal.DEFINITE, kernel := reqName }
+        else none
+      (res, seal?)
+  | "kernel-identity" =>
+    let reqK := strOf req "kernel"
+    if !src.isEmpty && src != "kernel-identity" then
+      ((.cannotCheck, s!"kernel-identity certificate has incompatible finding.source '{src}'"), none)
+    else if !kind.isEmpty && kind != "kernel-identity-mismatch" then
+      ((.cannotCheck, s!"kernel-identity certificate has incompatible finding.kind '{kind}'"), none)
+    else if tier != AIRLean.Verdict.Seal.DEFINITE then
+      ((.cannotCheck, s!"kernel-identity certificate tier must be definite, not '{tier}'"), none)
+    else if !reqK.isEmpty && !fKern.isEmpty && fKern != reqK then
+      ((.cannotCheck, s!"kernel-identity certificate finding.kernel '{fKern}' differs from request.kernel '{reqK}'"), none)
+    else
+      let res := checkObserved finding payload
+      let seal? := if res.1 == .verified then
+          some { decider := "verdictcheck", source := "kernel-identity",
+                 kind := "kernel-identity-mismatch", tier := AIRLean.Verdict.Seal.DEFINITE,
+                 kernel := reqK }
+        else none
+      (res, seal?)
+  | "guard" =>
+    -- Guards check report invariants, not independent Lean evidence: never mint a seal record.
+    (checkObserved finding payload, none)
+  | other => ((.cannotCheck, s!"unsupported observed certificate op '{other}'"), none)
+
+private def checkApiPureWithSeal (finding : Json) (table : Json) (trusted : Bool) :
+    Outcome × Option AIRLean.Verdict.Seal.Record :=
+  let src := strOf finding "source"
+  let kind := strOf finding "kind"
+  let tier := strOf finding "tier"
+  let fKern := strOf finding "kernel"
+  if tier != AIRLean.Verdict.Seal.DEFINITE then
+    ((.cannotCheck, s!"apicheck certificate tier must be definite, not '{tier}'"), none)
+  else match src with
+  | "api-lifetime" =>
+    if !kind.isEmpty && kind != "use-after-free" then
+      ((.cannotCheck, s!"api-lifetime certificate has incompatible finding.kind '{kind}'"), none)
+    else
+      let res := checkApiPure src "use-after-free" table trusted
+      let seal? := if res.1 == .verified then
+          some { decider := "apicheck", source := "api-lifetime", kind := "use-after-free",
+                 tier := AIRLean.Verdict.Seal.DEFINITE }
+        else none
+      (res, seal?)
+  | "api-concurrent" =>
+    if !kind.isEmpty && kind != "api-concurrent-use" then
+      ((.cannotCheck, s!"api-concurrent certificate has incompatible finding.kind '{kind}'"), none)
+    else
+      let res := checkApiPure src "api-concurrent-use" table trusted
+      let seal? := if res.1 == .verified then
+          some { decider := "apicheck", source := "api-concurrent", kind := "api-concurrent-use",
+                 tier := AIRLean.Verdict.Seal.DEFINITE }
+        else none
+      (res, seal?)
+  | "api-validation" =>
+    match (do (← apiRows table "validation").mapM Json.getStr? : Except String _) with
+    | .error e => ((.cannotCheck, s!"malformed apicheck validation table: {e}"), none)
+    | .ok msgs =>
+      let rows := AIRLean.ApiRules.validationRows msgs
+      let matching := rows.filter fun (idx, k) =>
+        let msg := msgs.getD idx ""
+        k == kind &&
+        (fKern.isEmpty || (validationKernel msg).isEmpty || validationKernel msg == fKern)
+      match matching with
+      | (idx, k) :: _ =>
+        let msg := msgs.getD idx ""
+        ((.verified, s!"apicheck confirmed DEFINITE {k}"),
+         some { decider := "apicheck", source := "api-validation", kind := k,
+                tier := AIRLean.Verdict.Seal.DEFINITE, kernel := validationKernel msg })
+      | [] =>
+        if rows.any (fun (_, k) => k == kind) then
+          ((.cannotCheck, s!"apicheck validation message kernel does not match finding.kernel '{fKern}'"), none)
+        else
+          ((.refuted, s!"apicheck found no validation message matching {kind}"), none)
+  | other => ((.cannotCheck, s!"unknown apicheck source '{other}'"), none)
+
+private def checkApiWithSeal (finding payload : Json) (recArg : Option String) :
+    IO (Outcome × Option AIRLean.Verdict.Seal.Record) := do
+  let (table, trusted) ← match get? payload "events" with
+    | some ev =>
+      match (do
+          let recPath := recArg.getD (← (← ev.getArrVal? 0).getStr?)
+          let pid ← natAt ev 1
+          let epoch ← natAt ev 2
+          let quiet ← (← apiRows payload "quiet").mapM Json.getNat?
+          let uses ← (← apiRows payload "uses").mapM fun r => do pure (← natAt r 0, ← natAt r 1)
+          pure (recPath, pid, epoch, quiet, uses) : Except String _) with
+      | .error e => return ((.cannotCheck, s!"malformed apicheck events: {e}"), none)
+      | .ok (recPath, pid, epoch, quiet, uses) =>
+        if !(← System.FilePath.pathExists recPath) then
+          return ((.cannotCheck, s!"recording not found: {recPath}"), none)
+        let ims ← AIRLean.Rec.readImages recPath (← IO.mkRef #[])
+        let some (_, im) := ims.find? (·.1 == (pid, epoch))
+          | return ((.cannotCheck, s!"no events for process {pid} epoch {epoch}"), none)
+        match AIRLean.Rec.apiTable s!"{recPath}.events.jsonl" im.acc im.validation
+            (Std.HashSet.ofList quiet) (Std.HashSet.ofList uses) with
+        | .error e => return ((.cannotCheck, s!"cannot build apiTable: {e}"), none)
+        | .ok tb => pure (payload.mergeObj tb, im.acc.cbsUnique)
+    | none => pure (payload, true)
+  return checkApiPureWithSeal finding table trusted
+
+private def checkHazardWithSeal (finding payload : Json) :
+    Outcome × Option AIRLean.Verdict.Seal.Record :=
+  let src := strOf finding "source"
+  let kind := strOf finding "kind"
+  let tier := strOf finding "tier"
+  let mode := match get? payload "kind" with
+    | some (.str s) => s
+    | _ =>
+      match src with
+      | "hazard-launch" => "launch"
+      | "hazard-gpu-error" => "gpu_error"
+      | "hazard-host" => "host"
+      | "hazard-unwritten" => "unwritten"
+      | _ => "race"
+  if !hzSourceOk src mode then
+    ((.cannotCheck, s!"hazardcheck certificate source '{src}' does not match kind '{mode}'"), none)
+  else match mode with
+  | "launch" =>
+    if !kind.isEmpty && kind != "launch-limit" then
+      ((.cannotCheck, s!"hazardcheck launch certificate has incompatible finding.kind '{kind}'"), none)
+    else if tier != AIRLean.Verdict.Seal.DEFINITE then
+      ((.cannotCheck, s!"hazardcheck launch certificate tier must be definite, not '{tier}'"), none)
+    else
+      let res := checkHazard finding payload
+      let seal? := if res.1 == .verified then
+          some { decider := "hazardcheck", source := "hazard-launch", kind := "launch-limit",
+                 tier := AIRLean.Verdict.Seal.DEFINITE }
+        else none
+      (res, seal?)
+  | "unwritten" =>
+    if !kind.isEmpty && kind != "unwritten-read" then
+      ((.cannotCheck, s!"hazardcheck unwritten certificate has incompatible finding.kind '{kind}'"), none)
+    else if tier != AIRLean.Verdict.Seal.DEFINITE then
+      ((.cannotCheck, s!"hazardcheck unwritten certificate tier must be definite, not '{tier}'"), none)
+    else
+      let res := checkHazard finding payload
+      let seal? := if res.1 == .verified then
+          some { decider := "hazardcheck", source := "hazard-unwritten", kind := "unwritten-read",
+                 tier := AIRLean.Verdict.Seal.DEFINITE }
+        else none
+      (res, seal?)
+  | "gpu_error" =>
+    if !kind.isEmpty && kind != "gpu-error" then
+      ((.cannotCheck, s!"hazardcheck gpu_error certificate has incompatible finding.kind '{kind}'"), none)
+    else
+      let res := checkHazard finding payload
+      let seal? := if res.1 == .verified then
+          some { decider := "hazardcheck", source := "hazard-gpu-error", kind := "gpu-error",
+                 tier := AIRLean.Verdict.Seal.CONFIRMED }
+        else none
+      (res, seal?)
+  | "host" =>
+    if !kind.isEmpty && kind != "host-race" then
+      ((.cannotCheck, s!"hazardcheck host certificate has incompatible finding.kind '{kind}'"), none)
+    else if tier != AIRLean.Verdict.Seal.DEFINITE then
+      ((.cannotCheck, s!"hazardcheck host certificate tier must be definite, not '{tier}'"), none)
+    else
+      let res := checkHazard finding payload
+      let seal? := if res.1 == .verified then
+          some { decider := "hazardcheck", source := "hazard-host", kind := "host-race",
+                 tier := AIRLean.Verdict.Seal.DEFINITE }
+        else none
+      (res, seal?)
+  | "race" =>
+    if !kind.isEmpty && kind != "dispatch-race" then
+      ((.cannotCheck, s!"hazardcheck race certificate has incompatible finding.kind '{kind}'"), none)
+    else
+      let res := checkHazard finding payload
+      if res.1 != .verified then (res, none)
+      else
+        let isConf := res.2 == "hazardcheck confirmed CONFIRMED dispatch-race"
+        let sealTier := if isConf then AIRLean.Verdict.Seal.CONFIRMED else AIRLean.Verdict.Seal.DEFINITE
+        if tier == AIRLean.Verdict.Seal.CONFIRMED && !isConf then
+          ((.refuted, "hazardcheck evaluated race to DEFINITE, not CONFIRMED"), none)
+        else
+          (res, some { decider := "hazardcheck", source := "hazard", kind := "dispatch-race",
+                       tier := sealTier })
+  | other => ((.cannotCheck, s!"unknown hazardcheck certificate kind '{other}'"), none)
+
+private def checkOverflowPureWithSeal (airBytes : ByteArray) (cert finding payload : Json) :
+    Outcome × Option AIRLean.Verdict.Seal.Record :=
+  let src := strOf finding "source"
+  let kind := strOf finding "kind"
+  let tier := strOf finding "tier"
+  if !src.isEmpty && src != "overflow" then
+    ((.cannotCheck, s!"overflowcheck certificate has incompatible finding.source '{src}'"), none)
+  else if !kind.isEmpty && kind != "integer-overflow" && kind != "index-overflow" then
+    ((.cannotCheck, s!"overflowcheck certificate has incompatible finding.kind '{kind}'"), none)
+  else if tier != AIRLean.Verdict.Seal.DEFINITE then
+    ((.cannotCheck, s!"overflowcheck certificate tier must be definite, not '{tier}'"), none)
+  else
+    let res := checkOverflowPure airBytes cert finding payload
+    if res.1 != .verified then (res, none)
+    else
+      -- Re-extract the verified line only when recorded DEFINITE overflow was confirmed.
+      let kname := strOf payload "kernel"
+      let recorded := boolOf payload "recorded" false
+      if !recorded then (res, none)
+      else match AIRLean.IR.Parse.parseModule airBytes with
+      | .error _ => (res, none)
+      | .ok mod =>
+        let recv : Std.HashMap (Nat × Nat × Nat) Int :=
+          (((payload.getObjVal? "rec").toOption.bind (·.getArr?.toOption)).getD #[]).foldl
+            (fun m r =>
+              match (r.getArrVal? 0).toOption.bind (·.getNat?.toOption),
+                    (r.getArrVal? 1).toOption.bind (·.getNat?.toOption),
+                    (r.getArrVal? 2).toOption.bind (·.getNat?.toOption),
+                    (r.getArrVal? 3).toOption.bind (·.getInt?.toOption) with
+              | some p, some o, some b, some v => m.insert (p, o, b) v
+              | _, _, _, _ => m) {}
+        let fc : Std.HashMap String (Option Int) :=
+          (((payload.getObjVal? "fc").toOption.bind (·.getArr?.toOption)).getD #[]).foldl
+            (fun m r =>
+              match (r.getArrVal? 0).toOption.bind (·.getStr?.toOption) with
+              | some g => m.insert g ((r.getArrVal? 1).toOption.bind (·.getInt?.toOption))
+              | none => m) {}
+        let tptg := ovfNatArr payload "tptg" #[1, 1, 1]
+        let tgpg := ovfNatArr payload "tgpg" #[1, 1, 1]
+        let ctx : AIRLean.Overflow.Ctx :=
+          { recorded, recv, fc, tptg, tgpg, tpg := ovfNatArr payload "tpg" #[1, 1, 1] }
+        let cap := ((get? payload "cap").bind intOf).getD (2 ^ 36)
+        let fuel := (((get? payload "fuel").bind intOf).getD 300000).toNat
+        match AIRLean.Overflow.lowerKernel mod kname ctx with
+        | .error _ => (res, none)
+        | .ok l =>
+          let r := AIRLean.Overflow.verdicts l
+          let dataArr := l.data.foldl (fun (a : Array Bool) d => a.setIfInBounds d true)
+            (Array.replicate l.prog.nregs false)
+          let data := fun d => dataArr.getD d false
+          let witnesses : List (Std.HashMap String Int) :=
+            let ws := ((payload.getObjVal? "witness").toOption.bind (·.getArr?.toOption)).getD #[]
+            if !ws.isEmpty then
+              ws.toList.map fun w => ovfComplete (match w.getObj? with
+                | .ok kv => kv.toArray.foldl (fun (m : Std.HashMap String Int) (k, v) =>
+                    match v.getInt? with | .ok i => m.insert k i | .error _ => m) {}
+                | .error _ => {})
+            else ovfCorners tptg tgpg
+          let wantLine := (get? finding "line").bind natOf
+          let (_, defWrap, defLine) := ovfEvalWitnessesWithLine l r data recorded cap fuel wantLine witnesses
+          let seal? := if defWrap then
+              some { decider := "overflowcheck", source := "overflow", kind := "integer-overflow",
+                     tier := AIRLean.Verdict.Seal.DEFINITE, kernel := kname, line := defLine }
+            else none
+          (res, seal?)
+
+private def checkOverflowWithSeal (cert finding payload : Json) :
+    IO (Outcome × Option AIRLean.Verdict.Seal.Record) := do
+  let airBytes? : Except String ByteArray ← match get? payload "text", get? cert "air_path" with
+    | some (.str t), _ => pure (Except.ok t.toUTF8)
+    | _, some (.str p) =>
+      if !(← System.FilePath.pathExists p) then
+        pure (Except.error s!"the AIR file is gone: {p}")
+      else
+        pure (Except.ok (← IO.FS.readBinFile p))
+    | _, _ => pure (Except.error "overflowcheck certificate has neither air_path nor payload.text")
+  match airBytes? with
+  | Except.error e => return ((.cannotCheck, e), none)
+  | Except.ok airBytes => return checkOverflowPureWithSeal airBytes cert finding payload
+
+theorem checkFuzzWithSeal_sound {finding payload : Json} {msg : String}
+    {rec : AIRLean.Verdict.Seal.Record}
+    (h : checkFuzzWithSeal finding payload = ((.verified, msg), some rec)) :
+    rec.decider = "fuzzcheck" ∧ rec.source = "fuzz" ∧
+    rec.kind = "numeric" ∧ rec.tier = AIRLean.Verdict.Seal.CONFIRMED ∧
+    ∃ req id rest, field? payload "request" = some (.str req) ∧
+      (AIRLean.Fuzz.answerAll req).splitOn " " = id :: "confirmed" :: rest := by
+  unfold checkFuzzWithSeal at h
+  dsimp only at h
+  split at h
+  · cases h
+  · split at h
+    · cases h
+    · cases hcf : checkFuzz payload with
+      | mk st m =>
+        rw [hcf] at h
+        cases st with
+        | verified =>
+          simp only [show (Status.verified == Status.verified) = true from rfl, ↓reduceIte,
+            Prod.mk.injEq, Option.some.injEq] at h
+          rcases h with ⟨⟨_, _⟩, rfl⟩
+          exact ⟨rfl, rfl, rfl, rfl, checkFuzz_verified hcf⟩
+        | refuted => simp at h
+        | cannotCheck => simp at h
+
 /-! ## Top-level decider certificate dispatch -/
 
-def check (cert : Json) (recArg : Option String) : IO Outcome := do
+def checkWithSeal (cert : Json) (recArg : Option String) :
+    IO (Outcome × Option AIRLean.Verdict.Seal.Record) := do
   let decider := strOf cert "decider"
   let finding := (get? cert "finding").getD .null
   let payload := (get? cert "payload").getD .null
   if !tierAllowed finding then
-    return (.cannotCheck, "only DEFINITE and CONFIRMED findings are certified")
+    return ((.cannotCheck, "only DEFINITE and CONFIRMED findings are certified"), none)
   match decider with
-  | "fuzzcheck" => pure (checkFuzz payload)
-  | "observed" => pure (checkObserved finding payload)
-  | "apicheck" => checkApi finding payload recArg
-  | "hazardcheck" => pure (checkHazard finding payload)
-  | "overflowcheck" => checkOverflow cert finding payload
-  | other => pure (.cannotCheck, s!"unknown certificate decider '{other}'")
+  | "fuzzcheck" => pure (checkFuzzWithSeal finding payload)
+  | "observed" => pure (checkObservedWithSeal finding payload)
+  | "apicheck" => checkApiWithSeal finding payload recArg
+  | "hazardcheck" => pure (checkHazardWithSeal finding payload)
+  | "overflowcheck" => checkOverflowWithSeal cert finding payload
+  | other => pure ((.cannotCheck, s!"unknown certificate decider '{other}'"), none)
+
+def check (cert : Json) (recArg : Option String) : IO Outcome := do
+  return (← checkWithSeal cert recArg).1
 
 end AIRLean.Rec.DeciderCert

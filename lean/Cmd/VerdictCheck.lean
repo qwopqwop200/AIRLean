@@ -207,9 +207,10 @@ def answer (j : Json) : Except String Json := do
 def sealAnswer (req ans : Json) : IO Unit := do
   let str (j : Json) (k : String) : String :=
     match get j k with | .str s => s | _ => ""
-  let emit (source kind tier kernel : String) (line : Option Nat := none) : IO Unit :=
+  let emit (source kind tier kernel : String) (line : Option Nat := none)
+      (rule : String := "") (observed : String := "") : IO Unit :=
     if Seal.isStrong tier then
-      Seal.appendRecord { decider := "verdictcheck", source, kind, tier, kernel, line }
+      Seal.appendRecord { decider := "verdictcheck", source, kind, tier, kernel, line, rule, observed }
     else pure ()
   match get req "op" with
   | .str "validation" =>
@@ -231,10 +232,10 @@ def sealAnswer (req ans : Json) : IO Unit := do
       emit "diffexec" "misaligned" Seal.CONFIRMED (str req "kernel")
   | .str "triage" =>
     if str ans "verdict" == Seal.CONFIRMED then
-      emit "triage" (str req "kind") Seal.CONFIRMED (str req "kernel")
+      emit "triage" (str req "kind") Seal.CONFIRMED (str req "kernel") (observed := "gpu-validation")
   | .str "fill" =>
     if ans.getObjValD "observed" == .bool true then
-      emit "triage" (str req "kind") Seal.CONFIRMED (str req "kernel")
+      emit "triage" (str req "kind") Seal.CONFIRMED (str req "kernel") (observed := "neighbour-fill")
   | .str "live" =>
     for grp in (ans.getObjValD "reports").getArr?.toOption.getD #[] do
       for r in grp.getArr?.toOption.getD #[] do

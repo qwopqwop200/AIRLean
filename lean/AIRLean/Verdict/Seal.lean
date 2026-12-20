@@ -52,6 +52,8 @@ structure Record where
   tier : String
   kernel : String := ""
   line : Option Nat := none
+  rule : String := ""
+  observed : String := ""
   deriving BEq, DecidableEq, Repr
 
 /-- The fields of a report finding checked against the seal log. -/
@@ -117,6 +119,22 @@ def kernelOptional (source : String) : Bool :=
    "metamorphic", "boundary-rows", "large-stride", "large-tensor", "ggml", "harness",
    "call-order", "random-invariant", "ggml-exact"].contains source
 
+/-- Deciders/sources that always know an AIR line and must never wildcard-match `line = none`. -/
+def lineRequired (decider source : String) : Bool :=
+  decider == "airlean-check" || decider == "overflowcheck" ||
+  decider == "leaneval" || decider == "symbcheck" ||
+  (decider == "verdictcheck" && source == "lint")
+
+/-- Deciders that verify a concrete rule and must bind `rule` explicitly on the seal record. -/
+def ruleRequired (decider : String) : Bool :=
+  decider == "airlean-check"
+
+/-- Does `r.observed` witness `c.observed`? Triage records (`source = "triage"`) must carry an
+explicit non-empty observation tag (`"gpu-validation"` or `"neighbour-fill"`). -/
+def observedMatches (r : Record) (c : Claim) : Bool :=
+  if r.observed.isEmpty then r.source != "triage"
+  else r.observed == c.observed || (r.observed == "neighbour-fill" && c.observed == "fill")
+
 /-- Does seal record `r` witness claim `c`? -/
 def Record.matches (r : Record) (c : Claim) : Bool :=
   (allowed c).contains (r.decider, r.source) &&
@@ -124,7 +142,9 @@ def Record.matches (r : Record) (c : Claim) : Bool :=
   isStrong r.tier &&
   decide (tierRank r.tier ≤ tierRank c.tier) &&
   (r.kernel == c.kernel || (r.kernel.isEmpty && kernelOptional c.source)) &&
-  (r.line == c.line || (r.line.isNone && r.decider != "airlean-check" && r.decider != "overflowcheck"))
+  (r.line == c.line || (r.line.isNone && !lineRequired r.decider r.source)) &&
+  (r.rule == c.rule || (r.rule.isEmpty && !ruleRequired r.decider)) &&
+  observedMatches r c
 
 /-- Consume the first record in `recs` satisfying `p`, returning the remaining records. -/
 def consumeFirst (p : Record → Bool) : List Record → Option (List Record)
@@ -154,17 +174,22 @@ theorem record_matches_spec {r : Record} {c : Claim} (h : r.matches c = true) :
     isStrong r.tier = true ∧
     tierRank r.tier ≤ tierRank c.tier ∧
     (r.kernel = "" ∨ r.kernel = c.kernel) ∧
-    (r.line = none ∨ r.line = c.line) := by
+    (r.line = none ∨ r.line = c.line) ∧
+    (r.rule = "" ∨ r.rule = c.rule) ∧
+    observedMatches r c = true := by
   unfold Record.matches at h
   simp only [Bool.and_eq_true, List.contains_eq_mem, decide_eq_true_eq, Bool.or_eq_true,
     beq_iff_eq, String.isEmpty_iff, Option.isNone_iff_eq_none] at h
-  refine ⟨h.1.1.1.1.1, h.1.1.1.1.2, h.1.1.1.2, h.1.1.2, ?_, ?_⟩
-  · cases h.1.2 with
+  refine ⟨h.1.1.1.1.1.1.1, h.1.1.1.1.1.1.2, h.1.1.1.1.1.2, h.1.1.1.1.2, ?_, ?_, ?_, h.2⟩
+  · cases h.1.1.1.2 with
     | inl hk => exact .inr hk
     | inr hk => exact .inl hk.1
-  · cases h.2 with
+  · cases h.1.1.2 with
     | inl hl => exact .inr hl
-    | inr hl => exact .inl hl.1.1
+    | inr hl => exact .inl hl.1
+  · cases h.1.2 with
+    | inl hr => exact .inr hr
+    | inr hr => exact .inl hr.1
 
 theorem consumeFirst_spec {p : Record → Bool} :
     ∀ {recs rest : List Record}, consumeFirst p recs = some rest →
@@ -220,7 +245,8 @@ theorem verifySeals_ok {records : List Record} {claims : List Claim}
     ∀ c ∈ claims, isStrong c.tier = true →
       ∃ r ∈ records, (r.decider, r.source) ∈ allowed c ∧ r.kind = c.kind ∧
         isStrong r.tier = true ∧ tierRank r.tier ≤ tierRank c.tier ∧
-        (r.kernel = "" ∨ r.kernel = c.kernel) ∧ (r.line = none ∨ r.line = c.line) := by
+        (r.kernel = "" ∨ r.kernel = c.kernel) ∧ (r.line = none ∨ r.line = c.line) ∧
+        (r.rule = "" ∨ r.rule = c.rule) ∧ observedMatches r c = true := by
   intro c hc hs
   obtain ⟨r, hr, hm⟩ := verifySealsAux_ok h c hc hs
   exact ⟨r, hr, record_matches_spec hm⟩
@@ -238,7 +264,7 @@ theorem verifySeals_confirmed_needs_confirmed {records : List Record} {claims : 
     (h : verifySeals records claims = []) {c : Claim} (hc : c ∈ claims) (ht : c.tier = CONFIRMED) :
     ∃ r ∈ records, r.tier = CONFIRMED ∧ (r.decider, r.source) ∈ allowed c ∧ r.kind = c.kind := by
   have hs : isStrong c.tier = true := by simp [isStrong, ht]
-  obtain ⟨r, hr, hall, hkind, _, hrank, _, _⟩ := verifySeals_ok h c hc hs
+  obtain ⟨r, hr, hall, hkind, _, hrank, _, _, _, _⟩ := verifySeals_ok h c hc hs
   have hr0 : tierRank r.tier = 0 := by
     rw [ht] at hrank
     have hc0 : tierRank CONFIRMED = 0 := by decide
@@ -253,7 +279,7 @@ theorem verifySeals_confirmed_needs_confirmed {records : List Record} {claims : 
 /-! ## JSON codec and log I/O -/
 
 def Record.toJson (r : Record) : Json :=
-  Json.mkObj [
+  let base : List (String × Json) := [
     ("decider", .str r.decider),
     ("source", .str r.source),
     ("kind", .str r.kind),
@@ -261,6 +287,9 @@ def Record.toJson (r : Record) : Json :=
     ("kernel", .str r.kernel),
     ("line", match r.line with | some n => .num n | none => .null)
   ]
+  let base := if r.rule.isEmpty then base else base ++ [("rule", .str r.rule)]
+  let base := if r.observed.isEmpty then base else base ++ [("observed", .str r.observed)]
+  Json.mkObj base
 
 def optNat (j : Json) : Option Nat :=
   match j with
@@ -274,7 +303,9 @@ def Record.ofJson? (j : Json) : Option Record := do
   let tier ← (j.getObjValAs? String "tier").toOption
   let kernel := (j.getObjValAs? String "kernel").toOption.getD ""
   let line := optNat (j.getObjValD "line")
-  pure { decider, source, kind, tier, kernel, line }
+  let rule := (j.getObjValAs? String "rule").toOption.getD ""
+  let observed := (j.getObjValAs? String "observed").toOption.getD ""
+  pure { decider, source, kind, tier, kernel, line, rule, observed }
 
 def Claim.ofJson (j : Json) : Claim :=
   let det := j.getObjValD "details"

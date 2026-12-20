@@ -90,11 +90,27 @@ def test_verify_seals_rejects_tampering(tmp_path):
     # Correct airlean-check seal passes exact match
     log.write_text(json.dumps({
         "decider": "airlean-check", "source": "sem", "kind": "oob-read",
-        "tier": DEFINITE, "kernel": "k", "line": 5,
+        "tier": DEFINITE, "kernel": "k", "line": 5, "rule": "out-of-bounds",
     }) + "\n")
     assert check([f_def])["ok"] is True
 
+    # Missing or mismatched rule on airlean-check seal fails closed
+    log.write_text(json.dumps({
+        "decider": "airlean-check", "source": "sem", "kind": "oob-read",
+        "tier": DEFINITE, "kernel": "k", "line": 5,
+    }) + "\n")
+    assert check([f_def])["ok"] is False
+    log.write_text(json.dumps({
+        "decider": "airlean-check", "source": "sem", "kind": "oob-read",
+        "tier": DEFINITE, "kernel": "k", "line": 5, "rule": "dead-object",
+    }) + "\n")
+    assert check([f_def])["ok"] is False
+
     # Tampered kernel, line, kind, or escalated tier (DEFINITE -> CONFIRMED) all fail
+    log.write_text(json.dumps({
+        "decider": "airlean-check", "source": "sem", "kind": "oob-read",
+        "tier": DEFINITE, "kernel": "k", "line": 5, "rule": "out-of-bounds",
+    }) + "\n")
     assert check([fault("oob-read", DEFINITE, "other_k", "oob", line=5)])["ok"] is False
     assert check([fault("oob-read", DEFINITE, "k", "oob", line=6)])["ok"] is False
     assert check([fault("oob-write", DEFINITE, "k", "oob", line=5)])["ok"] is False
@@ -103,7 +119,7 @@ def test_verify_seals_rejects_tampering(tmp_path):
     # CONFIRMED seal satisfies DEFINITE (preview gate demotion via promoted_from)
     log.write_text(json.dumps({
         "decider": "airlean-check", "source": "sem", "kind": "oob-read",
-        "tier": CONFIRMED, "kernel": "k", "line": 5,
+        "tier": CONFIRMED, "kernel": "k", "line": 5, "rule": "out-of-bounds",
     }) + "\n")
     assert check([f_def])["ok"] is True
 
@@ -272,7 +288,7 @@ def test_seal_hardening_one_to_one_triage_fill_and_env_binding(tmp_path):
     # 1. One seal record covers one finding, NOT two
     log.write_text(json.dumps({
         "decider": "airlean-check", "source": "sem", "kind": "oob-read",
-        "tier": DEFINITE, "kernel": "k", "line": 5,
+        "tier": DEFINITE, "kernel": "k", "line": 5, "rule": "out-of-bounds",
     }) + "\n")
     assert check([f1])["ok"] is True
     assert check([f1, f2])["ok"] is False
@@ -280,21 +296,35 @@ def test_seal_hardening_one_to_one_triage_fill_and_env_binding(tmp_path):
     # 2. Empty kernel or missing line does not wildcard-match a kernel-bound `airlean-check` claim
     log.write_text(json.dumps({
         "decider": "airlean-check", "source": "sem", "kind": "oob-read",
-        "tier": DEFINITE, "kernel": "", "line": 5,
+        "tier": DEFINITE, "kernel": "", "line": 5, "rule": "out-of-bounds",
     }) + "\n")
     assert check([f1])["ok"] is False
     log.write_text(json.dumps({
         "decider": "airlean-check", "source": "sem", "kind": "oob-read",
-        "tier": DEFINITE, "kernel": "k", "line": None,
+        "tier": DEFINITE, "kernel": "k", "line": None, "rule": "out-of-bounds",
     }) + "\n")
     assert check([f1])["ok"] is False
 
-    # 3. Triage and neighbour-fill CONFIRMED promotions on replayed rules (out-of-bounds) pass sealing
+    # 2b. Missing line on symb/lint seals also fails closed
+    symb_f = Finding("oob-read", DEFINITE, "k", "symb", line=9, details={"source": "symb"})
+    log.write_text(json.dumps({
+        "decider": "leaneval", "source": "symb", "kind": "oob-read",
+        "tier": DEFINITE, "kernel": "k", "line": None,
+    }) + "\n")
+    assert check([symb_f])["ok"] is False
+    lint_f = Finding("float-cas-compare", DEFINITE, "k", "lint", line=4, details={"source": "lint"})
+    log.write_text(json.dumps({
+        "decider": "verdictcheck", "source": "lint", "kind": "float-cas-compare",
+        "tier": DEFINITE, "kernel": "k", "line": None,
+    }) + "\n")
+    assert check([lint_f])["ok"] is False
+
+    # 3. Triage and neighbour-fill CONFIRMED promotions require matching `observed` tags
     log.write_text(
         json.dumps({"decider": "verdictcheck", "source": "triage", "kind": "oob-read",
-                    "tier": CONFIRMED, "kernel": "k", "line": None}) + "\n"
+                    "tier": CONFIRMED, "kernel": "k", "line": None, "observed": "gpu-validation"}) + "\n"
         + json.dumps({"decider": "verdictcheck", "source": "triage", "kind": "oob-write",
-                      "tier": CONFIRMED, "kernel": "k", "line": None}) + "\n"
+                      "tier": CONFIRMED, "kernel": "k", "line": None, "observed": "neighbour-fill"}) + "\n"
     )
     triaged = Finding(
         "oob-read", CONFIRMED, "k", "triaged", line=5, thread=((0, 0, 0), (0, 0, 0)),
@@ -306,11 +336,23 @@ def test_seal_hardening_one_to_one_triage_fill_and_env_binding(tmp_path):
     )
     assert check([triaged, filled])["ok"] is True
 
+    # Cross-matching triage vs neighbour-fill or omitting observed fails closed
+    log.write_text(json.dumps({
+        "decider": "verdictcheck", "source": "triage", "kind": "oob-read",
+        "tier": CONFIRMED, "kernel": "k", "line": None, "observed": "neighbour-fill",
+    }) + "\n")
+    assert check([triaged])["ok"] is False
+    log.write_text(json.dumps({
+        "decider": "verdictcheck", "source": "triage", "kind": "oob-read",
+        "tier": CONFIRMED, "kernel": "k", "line": None,
+    }) + "\n")
+    assert check([triaged])["ok"] is False
+
     # 4. Inside seal.session(), AIRLEAN_SEAL_LOG overrides a forged request `seal_log`
     forged_log = tmp_path / "forged.jsonl"
     forged_log.write_text(json.dumps({
         "decider": "airlean-check", "source": "sem", "kind": "oob-read",
-        "tier": DEFINITE, "kernel": "k", "line": 5,
+        "tier": DEFINITE, "kernel": "k", "line": 5, "rule": "out-of-bounds",
     }) + "\n")
     with seal.session():
         assert check([f1], log_path=forged_log)["ok"] is False
