@@ -91,7 +91,7 @@ def test_report_fp_single_archive_tar_gz_and_zip_with_suppress(tmp_path, monkeyp
     tar_path = tmp_path / "fp_tar.tar.gz"
     assert tar_path.is_file()
     assert (dest1 / "suppress.toml").is_file()
-    assert f'fingerprint = "{fp[:8]}"' in (dest1 / "suppress.toml").read_text()
+    assert f'fingerprint = "{fp}"' in (dest1 / "suppress.toml").read_text()
     assert "Temporary suppression snippet" in (dest1 / "ISSUE.md").read_text()
     with tarfile.open(tar_path, "r:gz") as tf:
         names = sorted(tf.getnames())

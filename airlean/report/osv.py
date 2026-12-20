@@ -28,7 +28,8 @@ ECOSYSTEMS: dict[str, tuple[str, str, str | None]] = {
     "apple": ("macOS", "Metal", None),
 }
 
-_GH_ISSUE_RE = re.compile(r"([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)(?:\s+PR\s*#|#)(\d+)")
+_GH_ISSUE_RE = re.compile(r"([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)(\s+PR\s*#|#)(\d+)")
+_GH_PARENS_PR_RE = re.compile(r"\(\s*PR\s*#(\d+)\s*\)")
 
 
 def _sanitize_osv_id(raw_id: str) -> str:
@@ -91,11 +92,21 @@ def _is_affected_version(version: str, *, lib: str, fixed: list[str], last_affec
 def _references(upstream: str) -> list[dict[str, str]]:
     refs: list[dict[str, str]] = [{"type": "ADVISORY", "url": BUGS_MD_URL}]
     seen = {BUGS_MD_URL}
-    for repo, num in _GH_ISSUE_RE.findall(upstream or ""):
-        url = f"https://github.com/{repo}/issues/{num}"
+    text = upstream or ""
+    last_repo: str | None = None
+    for repo, sep, num in _GH_ISSUE_RE.findall(text):
+        last_repo = repo
+        kind_path = "pull" if "PR" in sep else "issues"
+        url = f"https://github.com/{repo}/{kind_path}/{num}"
         if url not in seen:
             seen.add(url)
-            refs.append({"type": "REPORT", "url": url})
+            refs.append({"type": "FIX" if kind_path == "pull" else "REPORT", "url": url})
+    if last_repo:
+        for pr_num in _GH_PARENS_PR_RE.findall(text):
+            url = f"https://github.com/{last_repo}/pull/{pr_num}"
+            if url not in seen:
+                seen.add(url)
+                refs.append({"type": "FIX", "url": url})
     return refs
 
 
@@ -139,8 +150,15 @@ def to_osv_records(bugs: list[dict[str, Any]] | None = None) -> list[dict[str, A
                     g["fixed"].append(f)
 
     records: list[dict[str, Any]] = []
-    for (_bid, lib), g in sorted(grouped.items(), key=lambda kv: _sanitize_osv_id(kv[0][0])):
+    seen_osv_ids: dict[str, tuple[str, str]] = {}
+    for (_bid, lib), g in sorted(grouped.items(), key=lambda kv: (_sanitize_osv_id(kv[0][0]), kv[0][1])):
         osv_id = _sanitize_osv_id(g["id"])
+        if osv_id in seen_osv_ids:
+            prev_id, prev_lib = seen_osv_ids[osv_id]
+            raise ValueError(
+                f"OSV ID collision {osv_id!r} between ({prev_id!r}, {prev_lib!r}) and ({g['id']!r}, {lib!r})"
+            )
+        seen_osv_ids[osv_id] = (g["id"], lib)
         eco, pkg_name, purl = ECOSYSTEMS.get(lib, ("Custom", lib, None))
         pkg_obj: dict[str, Any] = {"ecosystem": eco, "name": pkg_name}
         if purl:

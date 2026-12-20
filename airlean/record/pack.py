@@ -19,7 +19,14 @@ from pathlib import Path
 from typing import Any
 
 from airlean.errors import ToolError, UsageError
-from airlean.record.reader import _RECORD, _decompress_lz4_raw, _unshuffle4, file_sha256, files
+from airlean.record.reader import (
+    _RECORD,
+    MAX_BLOB_RECORD_BYTES,
+    _decompress_lz4_raw,
+    _unshuffle4,
+    file_sha256,
+    files,
+)
 
 PACK_SCHEMA = "airlean-rec-pack"
 PACK_SCHEMA_VERSION = 1
@@ -82,10 +89,23 @@ def _collect_referenced_blobs(stage: Path) -> tuple[set[bytes], set[bytes]]:
     return keep, linked
 
 
+def _max_blob_record_bytes() -> int:
+    env = os.environ.get("AIRLEAN_MAX_BLOB_RECORD_BYTES")
+    if env:
+        try:
+            v = int(env)
+            if v > 0:
+                return v
+        except ValueError:
+            pass
+    return MAX_BLOB_RECORD_BYTES
+
+
 def _prune_blobs(src: Path, dst: Path, initial_keep: set[bytes], linked_ids: set[bytes]) -> int:
     """Stream only records reachable from `initial_keep` (expanding manifests and linked-function
     JSON specs) from `src` into `dst`. Returns the number of kept records."""
     size = src.stat().st_size
+    max_record_bytes = _max_blob_record_bytes()
     index: dict[bytes, tuple[int, int, int, int, int]] = {}  # bid -> (rec_pos, n, sn, kind, codec)
     with src.open("rb") as fh:
         pos = 0
@@ -93,7 +113,7 @@ def _prune_blobs(src: Path, dst: Path, initial_keep: set[bytes], linked_ids: set
             fh.seek(pos)
             bid, n, sn, kind, codec = _RECORD.unpack(fh.read(_RECORD.size))
             if kind > 1 or codec > 3 or pos + _RECORD.size + sn > size:
-                break
+                raise ToolError(f"{src}: malformed blob record header at offset {pos}")
             index.setdefault(bid, (pos, n, sn, kind, codec))
             pos += _RECORD.size + sn
 
@@ -102,14 +122,27 @@ def _prune_blobs(src: Path, dst: Path, initial_keep: set[bytes], linked_ids: set
             if rec is None:
                 return None
             rpos, n, sn, kind, codec = rec
+            if n > max_record_bytes:
+                raise ToolError(
+                    f"{src}: blob {bid.hex()} uncompressed size {n} exceeds cap of {max_record_bytes}"
+                )
             fh.seek(rpos + _RECORD.size)
             raw = fh.read(sn)
-            if codec == 1:
-                raw = zlib.decompressobj().decompress(raw, n + 1)
-            elif codec == 2:
-                raw = _unshuffle4(zlib.decompressobj().decompress(raw, n + 1))
-            elif codec == 3:
-                raw = _decompress_lz4_raw(raw, n)
+            if len(raw) != sn:
+                raise ToolError(f"{src}: truncated blob {bid.hex()} at offset {rpos}")
+            try:
+                if codec == 1:
+                    raw = zlib.decompressobj().decompress(raw, n + 1)
+                elif codec == 2:
+                    raw = _unshuffle4(zlib.decompressobj().decompress(raw, n + 1))
+                elif codec == 3:
+                    raw = _decompress_lz4_raw(raw, n)
+            except zlib.error as exc:
+                raise ToolError(f"{src}: corrupt compressed blob {bid.hex()}: {exc}") from exc
+            if len(raw) != n:
+                raise ToolError(
+                    f"{src}: blob {bid.hex()} decoded to {len(raw)} bytes, expected {n}"
+                )
             return kind, raw
 
         keep: set[bytes] = set()
@@ -455,11 +488,14 @@ def pack_recording(
         dst_rec = stage / "recording.jsonl"
         n_dispatches = 0
         with rec.open("r", encoding="utf-8", errors="replace") as fin, dst_rec.open("w", encoding="utf-8") as fout:
-            for line in fin:
+            for lineno, line in enumerate(fin, 1):
                 s = line.strip()
                 if not s:
                     continue
-                obj = json.loads(s)
+                try:
+                    obj = json.loads(s)
+                except ValueError as exc:
+                    raise ToolError(f"{rec}:{lineno}: invalid JSON: {exc}") from exc
                 red = _redact_dispatch_obj(
                     obj,
                     rec_parent,
@@ -477,11 +513,14 @@ def pack_recording(
         if meta_src.is_file():
             meta_dst = stage / "recording.jsonl.meta.jsonl"
             with meta_src.open("r", encoding="utf-8", errors="replace") as fin, meta_dst.open("w", encoding="utf-8") as fout:
-                for line in fin:
+                for lineno, line in enumerate(fin, 1):
                     s = line.strip()
                     if not s:
                         continue
-                    obj = json.loads(s)
+                    try:
+                        obj = json.loads(s)
+                    except ValueError as exc:
+                        raise ToolError(f"{meta_src}:{lineno}: invalid JSON: {exc}") from exc
                     if isinstance(obj, dict) and obj.get("phase") == "start":
                         bp = obj.get("blobs_path")
                         if isinstance(bp, str) and bp and shared_blobs_src is None:
@@ -499,14 +538,18 @@ def pack_recording(
             dst = stage / f"recording.jsonl{suffix}"
             if suffix == ".blobs":
                 blobs_src = p
-            elif suffix in (".gpu.jsonl", ".after.jsonl") and redact_weights:
+            elif suffix in (".gpu.jsonl", ".after.jsonl", ".events.jsonl"):
+                strip_weights = redact_weights and suffix in (".gpu.jsonl", ".after.jsonl")
                 with p.open("r", encoding="utf-8", errors="replace") as fin, dst.open("w", encoding="utf-8") as fout:
-                    for line in fin:
+                    for lineno, line in enumerate(fin, 1):
                         s = line.strip()
                         if not s:
                             continue
-                        obj = json.loads(s)
-                        if isinstance(obj, dict):
+                        try:
+                            obj = json.loads(s)
+                        except ValueError as exc:
+                            raise ToolError(f"{p}:{lineno}: invalid JSON: {exc}") from exc
+                        if strip_weights and isinstance(obj, dict):
                             blob_len = obj["blob"].get("len", 0) if isinstance(obj.get("blob"), dict) else 0
                             length = int(obj.get("length") or obj.get("len") or blob_len or 0)
                             if length >= weight_min_bytes and any(
@@ -515,6 +558,7 @@ def pack_recording(
                                 for k in ("data", "data_before", "data_b64", "blob", "blob_before"):
                                     obj.pop(k, None)
                                 obj["data_valid"] = False
+                        obj = _redact_tree(obj)
                         fout.write(json.dumps(obj, separators=(",", ":")) + "\n")
             else:
                 shutil.copy2(p, dst)
@@ -542,20 +586,30 @@ def pack_recording(
         }
         (stage / "pack-manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
 
-        with tarfile.open(out_archive, "w:gz") as tf:
-            for item in sorted(stage.rglob("*")):
-                rel = item.relative_to(stage)
-                info = tf.gettarinfo(str(item), arcname=rel.as_posix())
-                info.uid = 0
-                info.gid = 0
-                info.uname = ""
-                info.gname = ""
-                info.mtime = 0
-                if item.is_file():
-                    with item.open("rb") as fh:
-                        tf.addfile(info, fh)
-                else:
-                    tf.addfile(info)
+        tmp_fd, tmp_name = tempfile.mkstemp(
+            dir=str(out_archive.parent), prefix=f".{out_archive.name}.", suffix=".tmp"
+        )
+        os.close(tmp_fd)
+        tmp_archive = Path(tmp_name)
+        try:
+            with tarfile.open(tmp_archive, "w:gz") as tf:
+                for item in sorted(stage.rglob("*")):
+                    rel = item.relative_to(stage)
+                    info = tf.gettarinfo(str(item), arcname=rel.as_posix())
+                    info.uid = 0
+                    info.gid = 0
+                    info.uname = ""
+                    info.gname = ""
+                    info.mtime = 0
+                    if item.is_file():
+                        with item.open("rb") as fh:
+                            tf.addfile(info, fh)
+                    else:
+                        tf.addfile(info)
+            os.replace(tmp_archive, out_archive)
+        except BaseException:
+            tmp_archive.unlink(missing_ok=True)
+            raise
 
     manifest["archive"] = str(out_archive)
     manifest["archive_sha256"] = hashlib.sha256(out_archive.read_bytes()).hexdigest()
@@ -638,30 +692,41 @@ def unpack_recording(
                 return str(cand)
         return path_val
 
-    def _read_json_dicts(path: Path) -> list[dict[str, Any]]:
-        objs: list[dict[str, Any]] = []
-        with path.open("r", encoding="utf-8", errors="replace") as fh:
-            for lineno, line in enumerate(fh, 1):
-                if len(line.encode("utf-8", errors="replace")) > MAX_UNPACK_LINE_BYTES:
-                    raise ToolError(
-                        f"{archive_path}: {path.name}:{lineno} exceeds line cap of {MAX_UNPACK_LINE_BYTES} bytes"
-                    )
-                s = line.strip()
-                if not s:
-                    continue
-                try:
-                    obj = json.loads(s)
-                except ValueError as exc:
-                    raise ToolError(f"{archive_path}: {path.name}:{lineno} is not valid JSON: {exc}") from exc
-                if not isinstance(obj, dict):
-                    raise ToolError(
-                        f"{archive_path}: {path.name}:{lineno} must be a JSON object, got {type(obj).__name__}"
-                    )
-                objs.append(obj)
-        return objs
+    def _rewrite_jsonl(path: Path, transform) -> None:
+        tmp_fd, tmp_name = tempfile.mkstemp(dir=str(dst), prefix=f".{path.name}.", suffix=".tmp")
+        os.close(tmp_fd)
+        tmp_path = Path(tmp_name)
+        try:
+            with path.open("rb") as fin, tmp_path.open("w", encoding="utf-8") as fout:
+                lineno = 0
+                while True:
+                    raw = fin.readline(MAX_UNPACK_LINE_BYTES + 1)
+                    if not raw:
+                        break
+                    lineno += 1
+                    if len(raw) > MAX_UNPACK_LINE_BYTES:
+                        raise ToolError(
+                            f"{archive_path}: {path.name}:{lineno} exceeds line cap of {MAX_UNPACK_LINE_BYTES} bytes"
+                        )
+                    s = raw.decode("utf-8", errors="replace").strip()
+                    if not s:
+                        continue
+                    try:
+                        obj = json.loads(s)
+                    except ValueError as exc:
+                        raise ToolError(f"{archive_path}: {path.name}:{lineno} is not valid JSON: {exc}") from exc
+                    if not isinstance(obj, dict):
+                        raise ToolError(
+                            f"{archive_path}: {path.name}:{lineno} must be a JSON object, got {type(obj).__name__}"
+                        )
+                    transform(obj)
+                    fout.write(json.dumps(obj, separators=(",", ":")) + "\n")
+            os.replace(tmp_path, path)
+        except BaseException:
+            tmp_path.unlink(missing_ok=True)
+            raise
 
-    rec_lines = []
-    for obj in _read_json_dicts(rec):
+    def _transform_rec(obj: dict[str, Any]) -> None:
         if isinstance(obj.get("library_path"), str):
             obj["library_path"] = _materialize(obj["library_path"])
         if isinstance(obj.get("linked_libraries"), list):
@@ -672,13 +737,12 @@ def unpack_recording(
             for fn in obj["linked_functions"]:
                 if isinstance(fn, dict) and isinstance(fn.get("library_path"), str):
                     fn["library_path"] = _materialize(fn["library_path"])
-        rec_lines.append(json.dumps(obj, separators=(",", ":")))
-    rec.write_text("\n".join(rec_lines) + ("\n" if rec_lines else ""), encoding="utf-8")
+
+    _rewrite_jsonl(rec, _transform_rec)
 
     meta = dst / "recording.jsonl.meta.jsonl"
     if meta.is_file():
-        meta_lines = []
-        for obj in _read_json_dicts(meta):
+        def _transform_meta(obj: dict[str, Any]) -> None:
             if obj.get("phase") == "library" and isinstance(obj.get("path"), str):
                 obj["path"] = _materialize(obj["path"])
             elif obj.get("phase") == "build-failed" and isinstance(obj.get("library_path"), str):
@@ -697,7 +761,7 @@ def unpack_recording(
                     else:
                         new_pre.append(item)
                 obj["preloaded_libraries"] = new_pre
-            meta_lines.append(json.dumps(obj, separators=(",", ":")))
-        meta.write_text("\n".join(meta_lines) + ("\n" if meta_lines else ""), encoding="utf-8")
+
+        _rewrite_jsonl(meta, _transform_meta)
 
     return rec

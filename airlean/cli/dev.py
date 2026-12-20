@@ -174,8 +174,19 @@ def cmd_hunt(a) -> int:
 
 
 def cmd_repro(a) -> int:
+    import importlib.util
+
     from ..paths import REPO
     mod = {"known": "airlean.dev.repro_known", "candidates": "airlean.dev.repro_candidates"}[a.which]
+    try:
+        spec = importlib.util.find_spec(mod)
+    except ModuleNotFoundError:
+        spec = None
+    if spec is None:
+        raise UsageError(
+            f"`airlean dev repro {a.which}` requires a source checkout "
+            f"(dev packages are not bundled in the wheel: {mod})"
+        )
     args = list(a.args)
     if args and args[0] == "--":
         args = args[1:]

@@ -95,10 +95,25 @@ def run(*, recordings: bool = False, cache: bool = False, results: bool = False,
         print(f"\n{len(items)} entr{'y' if len(items) == 1 else 'ies'}, {size_text(total)}. "
               f"Dry run: re-run with --yes to delete.")
         return 0
+    from airlean.errors import OK, TOOL
+    deleted = 0
+    deleted_bytes = 0
+    errors: list[tuple[Path, str]] = []
     for p in items:
-        if p.is_dir() and not p.is_symlink():
-            shutil.rmtree(p, ignore_errors=True)
-        else:
-            p.unlink(missing_ok=True)
-    print(f"\ndeleted {len(items)} entr{'y' if len(items) == 1 else 'ies'}, {size_text(total)}")
-    return 0
+        n = _size(p)
+        try:
+            if p.is_dir() and not p.is_symlink():
+                shutil.rmtree(p)
+            else:
+                p.unlink(missing_ok=True)
+            deleted += 1
+            deleted_bytes += n
+        except OSError as exc:
+            errors.append((p, str(exc)))
+    print(f"\ndeleted {deleted} entr{'y' if deleted == 1 else 'ies'}, {size_text(deleted_bytes)}")
+    if errors:
+        import sys
+        for p, msg in errors:
+            print(f"airlean clean: could not delete {p}: {msg}", file=sys.stderr)
+        return TOOL
+    return OK

@@ -41,6 +41,7 @@ import os
 import plistlib
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -110,14 +111,29 @@ def ensure_built(force: bool = False) -> Path:
     return dylib
 
 
+def _open_append_nofollow(path: Path):
+    flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(path, flags, 0o600)
+    return os.fdopen(fd, "a", encoding="utf-8")
+
+
 def _build(dylib: Path) -> None:
     dylib.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     try:
         st_dir = os.lstat(dylib.parent)
-        if not hasattr(os, "getuid") or st_dir.st_uid == os.getuid():
-            os.chmod(dylib.parent, 0o700)
-    except OSError:
-        pass
+    except OSError as exc:
+        raise RecorderError(f"cannot stat recorder cache directory {dylib.parent}: {exc}") from exc
+    if stat.S_ISLNK(st_dir.st_mode) or not stat.S_ISDIR(st_dir.st_mode):
+        raise RecorderError(f"refusing non-directory or symlink recorder cache directory: {dylib.parent}")
+    if hasattr(os, "getuid") and st_dir.st_uid != os.getuid():
+        raise RecorderError(f"refusing recorder cache directory owned by uid {st_dir.st_uid}: {dylib.parent}")
+    try:
+        os.chmod(dylib.parent, 0o700)
+        st_dir = os.lstat(dylib.parent)
+    except OSError as exc:
+        raise RecorderError(f"cannot secure recorder cache directory {dylib.parent}: {exc}") from exc
+    if st_dir.st_mode & 0o022:
+        raise RecorderError(f"refusing group/world-writable recorder cache directory: {dylib.parent}")
     tmp = dylib.with_name(f"{dylib.name}.{os.getpid()}-{threading.get_ident()}.tmp")
     dsym = Path(str(tmp) + ".dSYM")         # clang -g also runs dsymutil
     r = subprocess.run(["sh", str(BUILD_SH), str(tmp)], capture_output=True, text=True)
@@ -166,9 +182,16 @@ def _resolve_bundle_executable(path: str) -> tuple[str, Path | None]:
         except Exception as exc:  # noqa: BLE001
             raise RecorderError(f"{real}: cannot read Contents/Info.plist ({exc})") from None
         exe_name = info.get("CFBundleExecutable")
-        if not exe_name:
-            raise RecorderError(f"{real}: Info.plist has no CFBundleExecutable")
-        exe_path = real / "Contents" / "MacOS" / str(exe_name)
+        if not isinstance(exe_name, str) or not exe_name or "\x00" in exe_name:
+            raise RecorderError(f"{real}: Info.plist has no valid CFBundleExecutable")
+        if Path(exe_name).is_absolute():
+            raise RecorderError(f"{real}: refusing absolute CFBundleExecutable {exe_name!r}")
+        macos_dir = (real / "Contents" / "MacOS").resolve()
+        if not macos_dir.is_relative_to(real):
+            raise RecorderError(f"{real}: Contents/MacOS escapes bundle root")
+        exe_path = (macos_dir / exe_name).resolve()
+        if not exe_path.is_relative_to(macos_dir):
+            raise RecorderError(f"{real}: CFBundleExecutable {exe_name!r} escapes Contents/MacOS")
         if not exe_path.is_file():
             raise RecorderError(f"{real}: bundle executable not found at {exe_path}")
         return str(exe_path), real
@@ -488,7 +511,7 @@ def record(cmd: list[str] | str, out_path: str | Path, *, snapshot: bool = True,
         err_part = last_stderr or st.stderr_tail or ""
         out_part = last_stdout or st.stdout_tail or ""
         combined = "\n".join(x for x in (err_part, out_part) if x)
-        with open(meta, "a") as fh:
+        with _open_append_nofollow(meta) as fh:
             fh.write(json.dumps({
                 "phase": "program-exit",
                 "returncode": int(st.returncode),
@@ -518,7 +541,7 @@ def _validation_notes(meta: Path, stderr: str) -> None:
                          "epoch": images[pid]})
              for pid, msg in validation_messages(stderr) if pid in images]
     if lines:
-        with open(meta, "a") as f:
+        with _open_append_nofollow(meta) as f:
             f.write("".join(x + "\n" for x in lines))
 
 

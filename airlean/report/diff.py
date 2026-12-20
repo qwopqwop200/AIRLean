@@ -375,7 +375,7 @@ def format_diff(result: dict[str, Any], old_label: str = "A", new_label: str = "
 
 
 def _md_esc(text: Any) -> str:
-    return str(text).replace("|", "\\|").replace("\n", " ")
+    return str(text).replace("|", "\\|").replace("\r", " ").replace("\n", " ")
 
 
 def format_diff_markdown(result: dict[str, Any], old_label: str = "baseline", new_label: str = "current") -> str:
@@ -399,7 +399,7 @@ def format_diff_markdown(result: dict[str, Any], old_label: str = "baseline", ne
     if warnings:
         lines += ["", "> [!WARNING]"]
         for w in warnings:
-            lines.append(f"> - Stale/mismatched baseline: {w}")
+            lines.append(f"> - Stale/mismatched baseline: {_md_esc(w)}")
 
     if cov["dropped"]:
         fr = cov["full_ratio"]
@@ -409,7 +409,7 @@ def format_diff_markdown(result: dict[str, Any], old_label: str = "baseline", ne
             "",
             "> [!CAUTION]",
             f"> Coverage regressed (`full_ratio`: {old_s} → {new_s}"
-            + (f"; new recording gaps: {', '.join(cov['recording_gaps']['added'])}"
+            + (f"; new recording gaps: {', '.join(_md_esc(g) for g in cov['recording_gaps']['added'])}"
                if cov["recording_gaps"]["added"] else "")
             + ("; current run crashed" if cov["crashed"]["new"] and not cov["crashed"]["old"] else "")
             + ").",
@@ -464,7 +464,7 @@ def format_diff_markdown(result: dict[str, Any], old_label: str = "baseline", ne
         lines += ["", "### Coverage changes", "", "| Metric | Baseline | Current | Delta |", "|---|---:|---:|---:|"]
         for name, entry in cov["counters"].items():
             if entry["delta"] != 0:
-                lines.append(f"| `{name}` | {entry['old']} | {entry['new']} | {_signed(entry['delta'])} |")
+                lines.append(f"| `{_md_esc(name)}` | {entry['old']} | {entry['new']} | {_signed(entry['delta'])} |")
         fr = cov["full_ratio"]
         if fr["old"] != fr["new"]:
             old_s = "n/a" if fr["old"] is None else f"{fr['old'] * 100:.1f}%"

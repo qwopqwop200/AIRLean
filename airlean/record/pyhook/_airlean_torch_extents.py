@@ -108,6 +108,7 @@ def _op_exit(gen0: int, was_concurrent: bool) -> bool:
             _op_active -= 1
         return overlapped
 _MAX_SOURCE_BYTES = 1 << 18      # 256 KiB inline; larger sources emit hash + prefix metadata
+_MAX_MARK_STR = 1 << 19          # matches airlean.record.validate.MAX_MARK_STR
 _PREFIX_BYTES = 4096
 
 
@@ -468,15 +469,19 @@ def _wrap_compile_shader(torch) -> None:
         try:
             f = sys._getframe(1).f_code.co_filename
             if isinstance(source, str) and source and os.path.isfile(f):
+                abs_f = os.path.abspath(f)
+                rec = None
                 if len(source) <= _MAX_SOURCE_BYTES:
-                    rec = json.dumps({"source": source, "file": os.path.abspath(f)}, separators=(",", ":"))
-                else:
+                    cand = json.dumps({"source": source, "file": abs_f}, separators=(",", ":"))
+                    if len("airlean:kernel ") + len(cand) <= _MAX_MARK_STR:
+                        rec = cand
+                if rec is None:
                     rec = json.dumps({
                         "source_sha256": hashlib.sha256(source.encode("utf-8", errors="replace")).hexdigest(),
                         "source_prefix": source[:_PREFIX_BYTES],
                         "source_len": len(source),
                         "truncated": True,
-                        "file": os.path.abspath(f),
+                        "file": abs_f,
                     }, separators=(",", ":"))
                 mark(b"airlean:kernel " + rec.encode())
         except Exception:  # noqa: BLE001 - never change the program's behaviour
@@ -538,11 +543,24 @@ def _wrap_shader_kernels(torch, push, pop, seq, mark, site) -> None:
                     kinfo = _shader_kern_info.get(self)
                     if kinfo is not None and mark is not None:
                         kname, ksrc = kinfo
-                        krec = json.dumps(
-                            {"api": "compile_shader", "name": kname, "source": ksrc,
-                             "s0": int(s0), "s1": int(s1), "lazy": False,
-                             **({"concurrent": True} if overlapped else {})},
-                            separators=(",", ":"))
+                        kpayload = {
+                            "api": "compile_shader",
+                            "name": kname,
+                            "source": ksrc,
+                            "s0": int(s0),
+                            "s1": int(s1),
+                            "lazy": False,
+                            **({"concurrent": True} if overlapped else {}),
+                        }
+                        krec = json.dumps(kpayload, separators=(",", ":"))
+                        if len("airlean:kcall ") + len(krec) > _MAX_MARK_STR and isinstance(ksrc, str):
+                            kpayload["source"] = ksrc[:_PREFIX_BYTES]
+                            kpayload["truncated"] = True
+                            kpayload["source_sha256"] = hashlib.sha256(
+                                ksrc.encode("utf-8", errors="replace")
+                            ).hexdigest()
+                            kpayload["source_len"] = len(ksrc)
+                            krec = json.dumps(kpayload, separators=(",", ":"))
                         mark(b"airlean:kcall " + krec.encode())
             except Exception:  # noqa: BLE001
                 pass

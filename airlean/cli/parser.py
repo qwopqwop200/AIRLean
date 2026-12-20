@@ -17,28 +17,30 @@ def _cli():
 def _rec_parser(sub) -> None:
     rc = sub.add_parser("rec", description="describe, check, or rotate a recording (docs/recording-format.md)")
     rsub = rc.add_subparsers(dest="rec_cmd", required=True, metavar="ACTION")
-    for name, desc in (("info", "what a recording holds: format, size, processes, dispatches, kernels, "
-                                "snapshot validity, libraries, notes"),
-                       ("validate", "check every line of every file of a recording; exit 0 valid, "
-                                    "4 corrupt, 3 incomplete (lines or processes missing)")):
-        q = rsub.add_parser(name, description=desc)
+    for name, htxt, desc in (
+        ("info", "summarise a recording's metadata, dispatches, and kernels",
+         "what a recording holds: format, size, processes, dispatches, kernels, "
+         "snapshot validity, libraries, notes"),
+        ("validate", "validate every file and line of a recording",
+         "check every line of every file of a recording; exit 0 valid, "
+         "4 corrupt, 3 incomplete (lines or processes missing)"),
+    ):
+        q = rsub.add_parser(name, help=htxt, description=desc)
         q.add_argument("input", metavar="REC.jsonl")
-        q.add_argument("--debug", action="store_true", default=argparse.SUPPRESS,
-                       help="print the traceback of an AIRLean error")
-        q.set_defaults(fn=_cli().cmd_rec, usage_parser=q)
-    rot = rsub.add_parser("rotate", description="trigger mtlrec_rotate in a running recorded server via SIGUSR1 "
-                                                "(captures one request interval without stopping the server)")
+        q.set_defaults(fn=_cli().cmd_rec)
+    rot = rsub.add_parser("rotate", help="rotate a running recorded server's output file via SIGUSR1",
+                          description="trigger mtlrec_rotate in a running recorded server via SIGUSR1 "
+                                      "(captures one request interval without stopping the server)")
     rot.add_argument("pid", type=int, metavar="PID", help="PID of the recorded server process")
     rot.add_argument("--recording", metavar="BASE.jsonl",
                      help="the server's initial MTLREC_OUT path (required with --to)")
     rot.add_argument("--to", metavar="NEXT.jsonl",
                      help="path for the next recording segment (default: auto-numbered BASE.segN.jsonl)")
-    rot.add_argument("--debug", action="store_true", default=argparse.SUPPRESS,
-                     help="print the traceback of an AIRLean error")
-    rot.set_defaults(fn=_cli().cmd_rec, usage_parser=rot)
+    rot.set_defaults(fn=_cli().cmd_rec)
 
-    pk = rsub.add_parser("pack", description="pack a recording and its metallibs into a portable, "
-                                             "path-redacted .tar.gz archive for `analyze --untrusted`")
+    pk = rsub.add_parser("pack", help="pack a recording into a portable, redacted .tar.gz archive",
+                         description="pack a recording and its metallibs into a portable, "
+                                     "path-redacted .tar.gz archive for `analyze --untrusted`")
     pk.add_argument("input", metavar="REC.jsonl")
     pk.add_argument("--out", metavar="PACK.tar.gz",
                     help="output archive path (default: REC.jsonl.pack.tar.gz)")
@@ -46,16 +48,13 @@ def _rec_parser(sub) -> None:
                     help="strip buffer snapshots of at least --weight-min-bytes and mark them inexact")
     pk.add_argument("--weight-min-bytes", type=_count, default=65536, metavar="BYTES",
                     help="minimum buffer size redacted by --redact-weights (default: 65536)")
-    pk.add_argument("--debug", action="store_true", default=argparse.SUPPRESS,
-                    help="print the traceback of an AIRLean error")
-    pk.set_defaults(fn=_cli().cmd_rec, usage_parser=pk)
+    pk.set_defaults(fn=_cli().cmd_rec)
 
-    upk = rsub.add_parser("unpack", description="safely extract a packed recording archive")
+    upk = rsub.add_parser("unpack", help="safely extract a packed recording archive",
+                          description="safely extract a packed recording archive")
     upk.add_argument("archive", metavar="PACK.tar.gz")
     upk.add_argument("--out", required=True, metavar="DIR", help="destination folder")
-    upk.add_argument("--debug", action="store_true", default=argparse.SUPPRESS,
-                     help="print the traceback of an AIRLean error")
-    upk.set_defaults(fn=_cli().cmd_rec, usage_parser=upk)
+    upk.set_defaults(fn=_cli().cmd_rec)
 
 
 
@@ -152,6 +151,21 @@ def _count(s: str) -> int:
     x = int(s)
     if x < 0:
         raise argparse.ArgumentTypeError(f"{s} is not a count (0 or more)")
+    return x
+
+
+def _pos_int(s: str) -> int:
+    x = int(s)
+    if x < 1:
+        raise argparse.ArgumentTypeError(f"{s} must be a positive integer (1 or more)")
+    return x
+
+
+def _nonneg_seconds(s: str) -> float:
+    import math
+    x = float(s)
+    if not math.isfinite(x) or x < 0:
+        raise argparse.ArgumentTypeError(f"{s} is not a non-negative number of seconds")
     return x
 
 
@@ -294,10 +308,21 @@ def _options_after_out(a) -> None:
     """`record OUT -c CODE`: argparse gives everything after OUT to the command; the options
     that come before the command's first word are record's own."""
     if a.cmd and a.cmd[0].startswith("-") and a.cmd[0] != "--":
+        import difflib
         q = argparse.ArgumentParser(prog="airlean record")
         _record_opts(q)
         q.add_argument("--debug", action="store_true", default=argparse.SUPPRESS)
-        q.parse_args(a.cmd, namespace=a)    # sets only the options given; cmd is the rest
+        _, extra = q.parse_known_args(a.cmd, namespace=a)    # sets only the options given; cmd is the rest
+        if extra:
+            near = difflib.get_close_matches(
+                extra[0].split("=")[0],
+                [o for x in q._actions for o in x.option_strings],
+                n=1,
+            )
+            q.error(
+                f"unrecognized arguments: {' '.join(extra)}"
+                + (f"; did you mean {near[0]}?" if near else "")
+            )
 
 
 
@@ -314,41 +339,80 @@ def generate_completion(shell: str, parser: argparse.ArgumentParser | None = Non
     p = parser or build_parser()
     sub_action = next(x for x in p._actions if isinstance(x, argparse._SubParsersAction))
     sub_names = sorted(k for k in sub_action.choices if k not in ("analyse", "dev"))
-    sub_opts: dict[str, list[str]] = {}
+    sub_nested: dict[str, list[str]] = {}
+    sub_flags: dict[str, list[str]] = {}
+    sub_choices: dict[str, dict[str, list[str]]] = {}
     for name in sub_names:
         sp = sub_action.choices[name]
         nested = next((x for x in sp._actions if isinstance(x, argparse._SubParsersAction)), None)
         nested_names = sorted(nested.choices) if nested else []
+        all_acts = list(sp._actions)
+        if nested:
+            for nsp in nested.choices.values():
+                all_acts.extend(nsp._actions)
         opts = sorted({
-            opt for act in sp._actions for opt in act.option_strings
-            if opt.startswith("--") and opt != "--help"
-        } | {
-            opt for nsp in (nested.choices.values() if nested else ())
-            for act in nsp._actions for opt in act.option_strings
+            opt for act in all_acts for opt in act.option_strings
             if opt.startswith("--") and opt != "--help"
         })
-        sub_opts[name] = nested_names + opts
+        choices_map: dict[str, list[str]] = {}
+        for act in all_acts:
+            if act.choices and act.option_strings:
+                vals = [str(c) for c in act.choices if str(c)]
+                if vals:
+                    for opt in act.option_strings:
+                        if opt.startswith("--"):
+                            choices_map[opt] = vals
+        sub_nested[name] = nested_names
+        sub_flags[name] = opts
+        sub_choices[name] = choices_map
     top_opts = sorted({
         opt for act in p._actions for opt in act.option_strings
         if opt.startswith("--")
     })
+    top_value_opts = sorted({
+        opt for act in p._actions for opt in act.option_strings
+        if opt.startswith("--") and act.nargs != 0
+    })
 
     if shell == "bash":
+        skip_pat = "|".join(top_value_opts) or "--config"
         cases = []
         for name in sub_names:
-            opts_str = " ".join(sub_opts[name])
-            cases.append(f'    {name})\n      COMPREPLY=( $(compgen -W "{opts_str}" -- "$cur") )\n      return 0\n      ;;')
+            opts_str = " ".join(sub_nested[name] + sub_flags[name])
+            choice_cases = []
+            for opt, vals in sorted(sub_choices[name].items()):
+                choice_cases.append(
+                    f'        {opt})\n'
+                    f'          COMPREPLY=( $(compgen -W "{" ".join(vals)}" -- "$cur") )\n'
+                    f'          return 0\n'
+                    f'          ;;'
+                )
+            body = []
+            if choice_cases:
+                body.append('      case "$prev" in')
+                body.extend(choice_cases)
+                body.append('      esac')
+            body.append(f'      COMPREPLY=( $(compgen -W "{opts_str}" -- "$cur") )')
+            body.append('      return 0')
+            cases.append(f'    {name})\n' + "\n".join(body) + '\n      ;;')
         return "\n".join([
             "# bash completion for airlean (generated by `airlean completion bash`)",
             "_airlean_complete() {",
             '  local cur="${COMP_WORDS[COMP_CWORD]}"',
+            '  local prev="${COMP_WORDS[COMP_CWORD-1]}"',
             '  local cmd=""',
-            "  local i",
-            '  for ((i=1; i<COMP_CWORD; i++)); do',
-            '    if [[ "${COMP_WORDS[i]}" != -* ]]; then',
-            '      cmd="${COMP_WORDS[i]}"',
+            "  local i=1",
+            '  while (( i < COMP_CWORD )); do',
+            '    local w="${COMP_WORDS[i]}"',
+            f'    if [[ "$w" == @({skip_pat}) ]]; then',
+            "      (( i += 2 ))",
+            "      continue",
+            "    fi",
+            '    if [[ "$w" != -* ]]; then',
+            '      cmd="$w"',
             "      break",
             "    fi",
+            "    (( i++ ))",
             "  done",
             '  if [[ -z "$cmd" ]]; then',
             f'    COMPREPLY=( $(compgen -W "{" ".join(sub_names + top_opts)}" -- "$cur") )',
@@ -363,22 +427,39 @@ def generate_completion(shell: str, parser: argparse.ArgumentParser | None = Non
         ])
 
     if shell == "zsh":
-        sub_list = " ".join(f"'{n}'" for n in sub_names)
+        sub_list = " ".join(f"'{n}'" for n in sub_names + top_opts)
+        skip_pat = "|".join(top_value_opts) or "--config"
         cases = []
         for name in sub_names:
-            opts_args = " ".join(f"'{o}'" for o in sub_opts[name])
-            cases.append(f"    {name})\n      _arguments {opts_args} '*:file:_files'\n      ;;")
+            specs = [f"'{n}'" for n in sub_nested[name]]
+            for opt in sub_flags[name]:
+                if opt in sub_choices[name]:
+                    vals = " ".join(sub_choices[name][opt])
+                    specs.append(f"'{opt}:value:({vals})'")
+                else:
+                    specs.append(f"'{opt}'")
+            cases.append(f"    {name})\n      _arguments {' '.join(specs)} '*:file:_files'\n      ;;")
         return "\n".join([
             "#compdef airlean",
             "# zsh completion for airlean (generated by `airlean completion zsh`)",
             "_airlean() {",
             "  local -a commands",
             f"  commands=({sub_list})",
-            "  if (( CURRENT == 2 )); then",
+            '  local cmd=""',
+            "  local i=2",
+            "  while (( i < CURRENT )); do",
+            '    local w="$words[i]"',
+            '    case "$w" in',
+            f'      {skip_pat}) (( i += 2 )); continue ;;',
+            '      -*) (( i++ )); continue ;;',
+            '      *) cmd="$w"; break ;;',
+            "    esac",
+            "  done",
+            '  if [[ -z "$cmd" ]]; then',
             "    _describe 'command' commands",
             "    return",
             "  fi",
-            '  case "$words[2]" in',
+            '  case "$cmd" in',
             *cases,
             "  esac",
             "}",
@@ -391,12 +472,31 @@ def generate_completion(shell: str, parser: argparse.ArgumentParser | None = Non
             "# fish completion for airlean (generated by `airlean completion fish`)",
             f'set -l __airlean_cmds {" ".join(sub_names)}',
         ]
+        for opt in top_opts:
+            lines.append(
+                f'complete -c airlean -n "not __fish_seen_subcommand_from $__airlean_cmds" -l "{opt.lstrip("-")}"'
+            )
         for name in sub_names:
             lines.append(f'complete -c airlean -n "not __fish_seen_subcommand_from $__airlean_cmds" -a "{name}"')
         for name in sub_names:
-            for opt in sub_opts[name]:
+            nested = sub_nested[name]
+            if nested:
+                nested_str = " ".join(nested)
+                for act_name in nested:
+                    lines.append(
+                        f'complete -c airlean -n "__fish_seen_subcommand_from {name}; '
+                        f'and not __fish_seen_subcommand_from {nested_str}" -a "{act_name}"'
+                    )
+            for opt in sub_flags[name]:
                 long_name = opt.lstrip("-")
-                lines.append(f'complete -c airlean -n "__fish_seen_subcommand_from {name}" -l "{long_name}"')
+                if opt in sub_choices[name]:
+                    vals = " ".join(sub_choices[name][opt])
+                    lines.append(
+                        f'complete -c airlean -n "__fish_seen_subcommand_from {name}" '
+                        f'-l "{long_name}" -x -a "{vals}"'
+                    )
+                else:
+                    lines.append(f'complete -c airlean -n "__fish_seen_subcommand_from {name}" -l "{long_name}"')
         return "\n".join(lines) + "\n"
 
     raise UsageError(f"unsupported shell {shell!r}: expected bash, zsh, or fish")
@@ -422,29 +522,32 @@ def build_parser() -> argparse.ArgumentParser:
     an = sub.add_parser("analyze", aliases=["analyse"], description="analyse a recording")
     an.add_argument("input")
     _config_opts(an)
-    _common(an)
-    _incremental(an)
-    _stage_opts(an)
-    _time_opts(an)
-    _diffexec_opts(an)
-    an.add_argument("--precision", action="store_true",
-                    help="[preview] also run the shadow-precision mode on launches with exact inputs: "
-                         "SUSPECT precision-loss findings (docs/findings.md)")
-    an.add_argument("--resume", nargs="?", const=True, default=None, metavar="JOURNAL.jsonl",
-                    help="write completed launch results incrementally to a per-run journal and "
-                         "resume from it after an interruption (default path under out/cache/journals/)")
-    an.add_argument("--shard", metavar="I/N", default=None,
-                    help="analyse deterministic shard I of N (1-based, e.g. 1/4); merge with `airlean merge`")
-    _filter_opts(an)
-    _preview(an)
-    _report_opts(an)
-    _untrusted(an)
-    an.add_argument("--perf", action="store_true",
-                    help="then run the performance channel (as `airlean perf`): facts, not "
-                         "findings, never in the exit status")
-    an.add_argument("--diagnostics", action="store_true",
-                    help="then run non-tiered operational diagnostics (as `airlean diagnose`): "
-                         "never affects findings or exit status")
+    an_stages = an.add_argument_group("Analysis stages")
+    _common(an_stages)
+    _stage_opts(an_stages)
+    _diffexec_opts(an_stages)
+    an_stages.add_argument("--precision", action="store_true",
+                           help="[preview] also run the shadow-precision mode on launches with exact inputs: "
+                                "SUSPECT precision-loss findings (docs/findings.md)")
+    an_stages.add_argument("--perf", action="store_true",
+                           help="then run the performance channel (as `airlean perf`): facts, not "
+                                "findings, never in the exit status")
+    an_stages.add_argument("--diagnostics", action="store_true",
+                           help="then run non-tiered operational diagnostics (as `airlean diagnose`): "
+                                "never affects findings or exit status")
+    an_scope = an.add_argument_group("Scope, caching, and budgets")
+    _incremental(an_scope)
+    _time_opts(an_scope)
+    an_scope.add_argument("--resume", nargs="?", const=True, default=None, metavar="JOURNAL.jsonl",
+                          help="write completed launch results incrementally to a per-run journal and "
+                               "resume from it after an interruption (default path under out/cache/journals/)")
+    an_scope.add_argument("--shard", metavar="I/N", default=None,
+                          help="analyse deterministic shard I of N (1-based, e.g. 1/4); merge with `airlean merge`")
+    _filter_opts(an_scope)
+    an_out = an.add_argument_group("Output, policy, and safety")
+    _preview(an_out)
+    _report_opts(an_out)
+    _untrusted(an_out)
     an.set_defaults(fn=_cli().cmd_analyze)
 
     dg = sub.add_parser("diagnose", description="non-tiered operational diagnostics on a recording "
@@ -478,13 +581,13 @@ def build_parser() -> argparse.ArgumentParser:
     st.add_argument("directory", metavar="DIR")
     _config_opts(st)
     st.add_argument("--pattern", default="*.jsonl", help="segment filename glob (default: *.jsonl)")
-    st.add_argument("--max-pending", type=int, default=8,
+    st.add_argument("--max-pending", type=_pos_int, default=8,
                     help="max queued closed segments before dropping oldest as not analysed (default: 8)")
-    st.add_argument("--settle", type=float, default=0.25,
+    st.add_argument("--settle", type=_nonneg_seconds, default=0.25,
                     help="seconds a segment without an exit meta line must be idle before analysis")
-    st.add_argument("--poll-interval", type=float, default=0.1,
+    st.add_argument("--poll-interval", type=_seconds, default=0.1,
                     help="seconds between directory polls when streaming continuously (default: 0.1)")
-    st.add_argument("--duration", type=float, default=None, help="stop polling after N seconds")
+    st.add_argument("--duration", type=_seconds, default=None, help="stop polling after N seconds")
     st.add_argument("--once", action="store_true", help="analyse currently present segments and exit")
     st.add_argument("--json", nargs="?", const="-", default=None, metavar="FILE",
                     help="write JSON summary to FILE (or stdout when omitted or '-')")
@@ -503,7 +606,7 @@ def build_parser() -> argparse.ArgumentParser:
                     help="the recording (default: the path the certificate names)")
     vf.add_argument("--max-bytes", type=int, default=None, metavar="N",
                     help="override airlean-check's memory limit in bytes (default 256 MiB)")
-    vf.add_argument("--max-steps", type=int, default=None, metavar="N",
+    vf.add_argument("--max-steps", type=_pos_int, default=None, metavar="N",
                     help="override airlean-check's per-thread step budget (default 2000000)")
     vf.add_argument("--max-moves", type=int, default=None, metavar="N",
                     help="override airlean-check's threadgroup move budget")
@@ -515,31 +618,35 @@ def build_parser() -> argparse.ArgumentParser:
 
     ck = sub.add_parser("check", description="record a program and analyse it")
     _config_opts(ck)
-    ck.add_argument("-c", "--code", default=None, help="Python code to run")
-    ck.add_argument("--out", metavar="REC.jsonl",
-                    help="where to write the recording (default: a new folder "
-                         "out/recordings/check/<program>-<time>-<pid>/)")
-    ck.add_argument("--keep", action="store_true",
-                    help="keep the recording after the analysis (default: delete it; the "
-                         "findings are always saved under out/results/check/)")
-    _quiet(ck)
-    _torch_mode(ck)
-    ck.add_argument("--resign-copy", action="store_true",
-                    help="copy a hardened-runtime binary or .app bundle to a temporary folder, "
-                         "ad-hoc re-sign the copy without hardened runtime, and record that copy")
-    _timeout(ck)
-    _common(ck)
-    _incremental(ck)
-    _stage_opts(ck)
-    _time_opts(ck)
-    _diffexec_opts(ck)
-    _filter_opts(ck)
-    _preview(ck)
-    _report_opts(ck)
-    ck.add_argument("--live-validation", action="store_true",
-                    help="[preview] run the program a second time under Metal's shader and API validation, "
-                         "which also checks launches stage A cannot replay (MPS, MPSGraph, Core ML); "
-                         "slower, and its findings stay gated under --preview (docs/findings.md)")
+    ck_rec = ck.add_argument_group("Recording options")
+    ck_rec.add_argument("-c", "--code", default=None, help="Python code to run")
+    ck_rec.add_argument("--out", metavar="REC.jsonl",
+                        help="where to write the recording (default: a new folder "
+                             "out/recordings/check/<program>-<time>-<pid>/)")
+    ck_rec.add_argument("--keep", action="store_true",
+                        help="keep the recording after the analysis (default: delete it; the "
+                             "findings are always saved under out/results/check/)")
+    _quiet(ck_rec)
+    _torch_mode(ck_rec)
+    ck_rec.add_argument("--resign-copy", action="store_true",
+                        help="copy a hardened-runtime binary or .app bundle to a temporary folder, "
+                             "ad-hoc re-sign the copy without hardened runtime, and record that copy")
+    _timeout(ck_rec)
+    ck_stages = ck.add_argument_group("Analysis stages")
+    _common(ck_stages)
+    _stage_opts(ck_stages)
+    _diffexec_opts(ck_stages)
+    ck_stages.add_argument("--live-validation", action="store_true",
+                           help="[preview] run the program a second time under Metal's shader and API validation, "
+                                "which also checks launches stage A cannot replay (MPS, MPSGraph, Core ML); "
+                                "slower, and its findings stay gated under --preview (docs/findings.md)")
+    ck_scope = ck.add_argument_group("Scope, caching, and budgets")
+    _incremental(ck_scope)
+    _time_opts(ck_scope)
+    _filter_opts(ck_scope)
+    ck_out = ck.add_argument_group("Output and policy")
+    _preview(ck_out)
+    _report_opts(ck_out)
     ck.add_argument("cmd", nargs=argparse.REMAINDER, metavar="-- COMMAND ...",
                     help="the program to run, after --: `-- .venv/bin/python script.py ARGS`")
     ck.set_defaults(fn=_cli().cmd_check)
@@ -550,64 +657,67 @@ def build_parser() -> argparse.ArgumentParser:
     _config_opts(kn)
     kn.add_argument("file", nargs="?", metavar="FILE.metal|FILE.metallib",
                     help="Metal source file or compiled .metallib (optional when set in --spec)")
-    kn.add_argument("--spec", metavar="LAUNCH.json",
-                    help="JSON launch-spec file (CLI flags override spec values)")
-    kn.add_argument("--batch", metavar="SPECS.jsonl",
-                    help="check a JSONL stream of launch specs (inline 'source' or 'file') in one run")
-    kn.add_argument("--findings-v1", action="store_true",
-                    help="with --batch, emit a standard findings-v1 JSON document (docs/schema/findings-v1.json)")
-    kn.add_argument("--msl-matrix", action="store_true",
-                    help="compile FILE.metal across local MSL standards/fast-math targets (airlean.air.matrix)")
-    kn.add_argument("--matrix-stds", default="", metavar="STD,...",
-                    help="comma-separated MSL standards for --msl-matrix (default: all locally supported)")
-    kn.add_argument("--matrix-fast-math", action="store_true",
-                    help="compile both strict and fast-math cells in --msl-matrix")
-    kn.add_argument("--matrix-verify", action="store_true",
-                    help="run AIR IR verification on each compiled --msl-matrix cell")
-    kn.add_argument("--matrix-lean-parse", action="store_true",
-                    help="check Lean AIR parsing on each compiled --msl-matrix cell")
-    kn.add_argument("--kernel", dest="name", metavar="NAME", help="the kernel function")
-    kn.add_argument("--grid", metavar="X[,Y,Z]",
-                    help="threads in the grid (or threadgroups with --dispatch-kind threadgroups)")
-    kn.add_argument("--threadgroup", metavar="X[,Y,Z]", help="threads per threadgroup")
-    kn.add_argument("--dispatch-kind", choices=("threads", "threadgroups"), default=None,
-                    help="whether --grid counts threads (default) or threadgroups")
-    kn.add_argument("--buf", action="append", dest="bufs", metavar="NAME=SHAPE:DTYPE[:FILL]",
-                    help="a buffer argument, by name or [[buffer(i)]] number: SHAPE like 64x64, "
-                         "DTYPE like float32, FILL a number (default 0), arange or rand; or "
-                         "NAME=FILE.npy (repeat for every buffer argument)")
-    kn.add_argument("-I", "--include", action="append", dest="includes", metavar="DIR",
-                    help="header search directory for #include (repeatable)")
-    kn.add_argument("-D", "--define", action="append", dest="defines", metavar="NAME[=VALUE]",
-                    help="preprocessor macro definition (repeatable)")
-    kn.add_argument("--std", metavar="VER", help="Metal language version, e.g. metal3.2 or 4.0")
-    kn.add_argument("--math-mode", choices=("safe", "relaxed", "fast"), default=None,
-                    help="Metal math mode (default: fast)")
-    kn.add_argument("--fp32-math", choices=("fast", "precise"), default=None,
-                    help="Metal fp32 math function precision")
-    kn.add_argument("--compile-flag", action="append", dest="compile_flags", metavar="FLAG",
-                    help="extra flag passed to the Metal compiler (repeatable)")
-    kn.add_argument("--compile-commands", metavar="FILE|DIR", default=None,
-                    help="path to compile_commands.json (or build dir); auto-discovered upward by default")
-    kn.add_argument("--xcconfig", action="append", dest="xcconfigs", metavar="FILE.xcconfig",
-                    help="Xcode .xcconfig file to extract Metal -I/-D/std/math flags from (repeatable)")
-    kn.add_argument("--list-kernels", action="store_true",
-                    help="list compute kernels and argument slots in FILE.metal or FILE.metallib and exit")
-    kn.add_argument("--fc", action="append", dest="fcs", metavar="INDEX=TYPE:VALUE",
-                    help="function constant binding, e.g. 0=bool:true or 1=uint32:16 (repeatable)")
-    kn.add_argument("--tgmem", action="append", dest="tgmems", metavar="INDEX=BYTES",
-                    help="threadgroup memory binding length in bytes, e.g. 0=1024 (repeatable)")
-    kn.add_argument("--tex", action="append", dest="textures", metavar="INDEX=WxH[xD][:FMT[:TYPE]]",
-                    help="texture argument descriptor, e.g. 0=64x64:rgba32float:2d (repeatable)")
-    kn.add_argument("--watch", action="store_true",
-                    help="re-run whenever the shader, its local #include headers, or --spec change, "
-                         "printing only findings that changed")
-    kn.add_argument("--watch-interval", type=float, default=0.3, metavar="SEC",
-                    help="poll interval in seconds for --watch (default: 0.3)")
-    _common(kn)
-    _time_opts(kn)
-    _preview(kn)
-    _report_opts(kn)
+    kn_launch = kn.add_argument_group("Launch specification")
+    kn_launch.add_argument("--spec", metavar="LAUNCH.json",
+                           help="JSON launch-spec file (CLI flags override spec values)")
+    kn_launch.add_argument("--batch", metavar="SPECS.jsonl",
+                           help="check a JSONL stream of launch specs (inline 'source' or 'file') in one run")
+    kn_launch.add_argument("--findings-v1", action="store_true",
+                           help="with --batch, emit a standard findings-v1 JSON document (docs/schema/findings-v1.json)")
+    kn_launch.add_argument("--list-kernels", action="store_true",
+                           help="list compute kernels and argument slots in FILE.metal or FILE.metallib and exit")
+    kn_launch.add_argument("--kernel", dest="name", metavar="NAME", help="the kernel function")
+    kn_launch.add_argument("--grid", metavar="X[,Y,Z]",
+                           help="threads in the grid (or threadgroups with --dispatch-kind threadgroups)")
+    kn_launch.add_argument("--threadgroup", metavar="X[,Y,Z]", help="threads per threadgroup")
+    kn_launch.add_argument("--dispatch-kind", choices=("threads", "threadgroups"), default=None,
+                           help="whether --grid counts threads (default) or threadgroups")
+    kn_launch.add_argument("--buf", action="append", dest="bufs", metavar="NAME=SHAPE:DTYPE[:FILL]",
+                           help="a buffer argument, by name or [[buffer(i)]] number: SHAPE like 64x64, "
+                                "DTYPE like float32, FILL a number (default 0), arange or rand; or "
+                                "NAME=FILE.npy (repeat for every buffer argument)")
+    kn_launch.add_argument("--fc", action="append", dest="fcs", metavar="INDEX=TYPE:VALUE",
+                           help="function constant binding, e.g. 0=bool:true or 1=uint32:16 (repeatable)")
+    kn_launch.add_argument("--tgmem", action="append", dest="tgmems", metavar="INDEX=BYTES",
+                           help="threadgroup memory binding length in bytes, e.g. 0=1024 (repeatable)")
+    kn_launch.add_argument("--tex", action="append", dest="textures", metavar="INDEX=WxH[xD][:FMT[:TYPE]]",
+                           help="texture argument descriptor, e.g. 0=64x64:rgba32float:2d (repeatable)")
+    kn_comp = kn.add_argument_group("Compilation and MSL matrix")
+    kn_comp.add_argument("--msl-matrix", action="store_true",
+                         help="compile FILE.metal across local MSL standards/fast-math targets (airlean.air.matrix)")
+    kn_comp.add_argument("--matrix-stds", default="", metavar="STD,...",
+                         help="comma-separated MSL standards for --msl-matrix (default: all locally supported)")
+    kn_comp.add_argument("--matrix-fast-math", action="store_true",
+                         help="compile both strict and fast-math cells in --msl-matrix")
+    kn_comp.add_argument("--matrix-verify", action="store_true",
+                         help="run AIR IR verification on each compiled --msl-matrix cell")
+    kn_comp.add_argument("--matrix-lean-parse", action="store_true",
+                         help="check Lean AIR parsing on each compiled --msl-matrix cell")
+    kn_comp.add_argument("-I", "--include", action="append", dest="includes", metavar="DIR",
+                         help="header search directory for #include (repeatable)")
+    kn_comp.add_argument("-D", "--define", action="append", dest="defines", metavar="NAME[=VALUE]",
+                         help="preprocessor macro definition (repeatable)")
+    kn_comp.add_argument("--std", metavar="VER", help="Metal language version, e.g. metal3.2 or 4.0")
+    kn_comp.add_argument("--math-mode", choices=("safe", "relaxed", "fast"), default=None,
+                         help="Metal math mode (default: fast)")
+    kn_comp.add_argument("--fp32-math", choices=("fast", "precise"), default=None,
+                         help="Metal fp32 math function precision")
+    kn_comp.add_argument("--compile-flag", action="append", dest="compile_flags", metavar="FLAG",
+                         help="extra flag passed to the Metal compiler (repeatable)")
+    kn_comp.add_argument("--compile-commands", metavar="FILE|DIR", default=None,
+                         help="path to compile_commands.json (or build dir); auto-discovered upward by default")
+    kn_comp.add_argument("--xcconfig", action="append", dest="xcconfigs", metavar="FILE.xcconfig",
+                         help="Xcode .xcconfig file to extract Metal -I/-D/std/math flags from (repeatable)")
+    kn_run = kn.add_argument_group("Analysis, watch, and output")
+    kn_run.add_argument("--watch", action="store_true",
+                        help="re-run whenever the shader, its local #include headers, or --spec change, "
+                             "printing only findings that changed")
+    kn_run.add_argument("--watch-interval", type=_seconds, default=0.3, metavar="SEC",
+                        help="poll interval in seconds for --watch (default: 0.3)")
+    _common(kn_run)
+    _time_opts(kn_run)
+    _preview(kn_run)
+    _report_opts(kn_run)
     kn.set_defaults(fn=_cli().cmd_kernel, no_hazard=True, symbolic=False, triage=False, diffexec=False,
                     no_diffexec=True, diffexec_max=0, diffexec_time_limit=0.0, kernels=None,
                     skip_kernels=None, after_mark=None, before_mark=None)
@@ -725,7 +835,7 @@ def build_parser() -> argparse.ArgumentParser:
                     help="stdout format: plain text (default) or PR-comment Markdown")
     df.add_argument("--markdown", metavar="FILE",
                     help="also write a PR-comment Markdown summary to FILE")
-    df.add_argument("--max-baseline-age", type=int, default=30, metavar="DAYS",
+    df.add_argument("--max-baseline-age", type=_count, default=30, metavar="DAYS",
                     help="warn when A.json is older than DAYS days (default 30; 0 disables)")
     df.add_argument("--json", nargs="?", const="-", default=None, metavar="FILE",
                     help="write the diff as JSON to FILE (or stdout when omitted or '-')")
@@ -733,14 +843,16 @@ def build_parser() -> argparse.ArgumentParser:
 
     ov = sub.add_parser("osv", description="public known-bug feed in OSV 1.6.0 schema and offline version check")
     ovsub = ov.add_subparsers(dest="osv_cmd", required=True, metavar="ACTION")
-    ove = ovsub.add_parser("export", description="export public known bugs in OSV 1.6.0 JSON format")
+    ove = ovsub.add_parser("export", help="export public known bugs in OSV 1.6.0 JSON format",
+                           description="export public known bugs in OSV 1.6.0 JSON format")
     ove.add_argument("-o", "--out", metavar="PATH",
                      help="output file (JSON bundle) or directory (with --dir); default stdout")
     ove.add_argument("--dir", action="store_true",
                      help="write one <ID>.json advisory file per bug into --out directory")
     ove.set_defaults(fn=_cli().cmd_osv_export)
-    ovc = ovsub.add_parser("check", description="check installed (or specified) library versions against "
-                                                "public known bugs without running GPU workloads")
+    ovc = ovsub.add_parser("check", help="check library versions offline against public known bugs",
+                           description="check installed (or specified) library versions against "
+                                       "public known bugs without running GPU workloads")
     ovc.add_argument("--version", action="append", metavar="LIB=VER",
                      help="library version to check (repeatable, e.g. --version mlx=0.32.4); "
                           "default: inspect installed packages")
@@ -804,7 +916,7 @@ def build_parser() -> argparse.ArgumentParser:
                     help="save the checked certificate (DIR/formula.cnf, proof.lrat, manifest.json)")
     pv.add_argument("--check-cert", metavar="DIR", help="check a saved certificate instead of solving")
     pv.add_argument("--gpu", action="store_true", help="replay a counterexample on the GPU")
-    pv.add_argument("--timeout", type=int, default=60, metavar="S", help="SAT time limit (default 60)")
+    pv.add_argument("--timeout", type=_pos_int, default=60, metavar="S", help="SAT time limit (default 60)")
     pv.add_argument("--conflicts", type=int, default=None, metavar="N",
                     help="CaDiCaL conflict limit per goal/slice (`-c N`)")
     pv.add_argument("--only", action="append", default=[], metavar="PATTERN",
@@ -846,9 +958,11 @@ def build_parser() -> argparse.ArgumentParser:
     dv = sub.add_parser("dev", description="developer and bug-hunting commands (source checkout only)")
     dvsub = dv.add_subparsers(dest="dev_cmd", required=True, metavar="COMMAND")
 
-    su = dvsub.add_parser("suite", description="record / analyse a library's own test suite")
+    su = dvsub.add_parser("suite", help="record or analyse a library's own test suite",
+                          description="record / analyse a library's own test suite")
     ssub = su.add_subparsers(dest="suite_cmd", required=True, metavar="ACTION")
-    sr = ssub.add_parser("record", description="record test files (one process each)")
+    sr = ssub.add_parser("record", help="record test files (one process each)",
+                         description="record test files (one process each)")
     sr.add_argument("lib", choices=["mlx", "torch"])
     sr.add_argument("tests", nargs="+", help="test file names, e.g. test_fft test_fast")
     sr.add_argument("--python", help="interpreter of the library under test (default: this one)")
@@ -858,17 +972,19 @@ def build_parser() -> argparse.ArgumentParser:
     sr.add_argument("-k", default=None, help="pytest -k expression")
     sr.add_argument("--snapshot-max", type=int, default=8 << 20,
                     help="max bytes snapshotted per buffer (default 8 MiB)")
-    sr.add_argument("--timeout", type=float, default=3600)
+    sr.add_argument("--timeout", type=_seconds, default=3600)
     sr.set_defaults(fn=_cli().cmd_suite_record)
-    sa = ssub.add_parser("analyze", help="analyse suite recordings")
+    sa = ssub.add_parser("analyze", help="analyse suite recordings",
+                         description="analyse recorded library test-suite runs")
     sa.add_argument("files", nargs="+")
     _common(sa)
     _stage_opts(sa)
     sa.add_argument("--sem-time-limit", type=float, default=60)
     sa.set_defaults(fn=_cli().cmd_suite_analyze)
 
-    rg = dvsub.add_parser("regress", description="known-bug regression: record and analyse workloads with "
-                                        "bugs fixed upstream")
+    rg = dvsub.add_parser("regress", help="run known-bug regression workloads",
+                          description="known-bug regression: record and analyse workloads with "
+                                      "bugs fixed upstream")
     rg.add_argument("--lib", default="all", choices=["mlx", "torch", "all"])
     rg.add_argument("--only", action="append", metavar="NAME", help="workload name (repeatable)")
     rg.add_argument("--no-controls", action="store_true", help="skip the negative controls")
@@ -880,7 +996,8 @@ def build_parser() -> argparse.ArgumentParser:
     rg.add_argument("--sem-time-limit", type=float, default=180)
     rg.set_defaults(fn=_cli().cmd_regress)
 
-    fz = dvsub.add_parser("fuzz", description="API-level differential fuzzer (GPU vs float64 reference)")
+    fz = dvsub.add_parser("fuzz", help="API-level differential fuzzer (GPU vs float64 reference)",
+                          description="API-level differential fuzzer (GPU vs float64 reference)")
     fz.add_argument("--lib", required=False, default=None, choices=["mlx", "torch", "candle"])
     fz.add_argument("--ops", default="", help="comma-separated op names or families")
     fz.add_argument("--budget-minutes", type=float, default=10)
@@ -911,17 +1028,19 @@ def build_parser() -> argparse.ArgumentParser:
     _preview(fz)
     fz.set_defaults(fn=_cli().cmd_fuzz)
 
-    fm = dvsub.add_parser("fuzz-model", description="generate and test mutated SafeTensors / GGUF model "
-                                                  "headers against a loader (airlean.fuzz.model_mutate)")
+    fm = dvsub.add_parser("fuzz-model", help="test mutated SafeTensors / GGUF headers against a loader",
+                          description="generate and test mutated SafeTensors / GGUF model "
+                                      "headers against a loader (airlean.fuzz.model_mutate)")
     fm.add_argument("--format", dest="model_format", choices=("safetensors", "gguf", "both"), default="both")
     fm.add_argument("--out", default=None, help="output directory for mutated models and recordings")
-    fm.add_argument("--timeout", type=float, default=60.0, help="per-case loader timeout (s)")
+    fm.add_argument("--timeout", type=_seconds, default=60.0, help="per-case loader timeout (s)")
     fm.add_argument("--json", action="store_true", help="emit JSON summary")
     fm.add_argument("cmd", nargs=argparse.REMAINDER, metavar="-- LOADER_CMD ...",
                     help="optional loader command (uses {model} placeholder or appends model path)")
     fm.set_defaults(fn=_cli().cmd_fuzz_model)
 
-    fs = dvsub.add_parser("fuzzsan", description="fuzzer edge cases recorded and analysed by both stages")
+    fs = dvsub.add_parser("fuzzsan", help="record and analyse fuzzer edge cases",
+                          description="fuzzer edge cases recorded and analysed by both stages")
     fs.add_argument("--lib", required=True, choices=["mlx", "torch"])
     fs.add_argument("--python", default=None)
     fs.add_argument("--ops", default="")
@@ -932,23 +1051,26 @@ def build_parser() -> argparse.ArgumentParser:
     _stage_opts(fs)
     fs.set_defaults(fn=_cli().cmd_fuzzsan)
 
-    uc = dvsub.add_parser("upstream-check", description="replay a snippet's MLX dispatches with the installed "
-                                               "and HEAD kernels and compare outputs")
+    uc = dvsub.add_parser("upstream-check", help="compare installed vs HEAD MLX kernels on a snippet",
+                          description="replay a snippet's MLX dispatches with the installed "
+                                      "and HEAD kernels and compare outputs")
     uc.add_argument("snippet")
     uc.add_argument("--head-air", default=None, help="HEAD AIR folder (default out/cache/air/mlx-head/ll)")
     uc.add_argument("--python", default=None)
     uc.set_defaults(fn=_cli().cmd_upstream_check)
 
-    rp = dvsub.add_parser("repro", description="user-level reproductions of found bugs (fresh processes)")
+    rp = dvsub.add_parser("repro", help="run user-level reproductions of known/candidate bugs",
+                          description="user-level reproductions of found bugs (fresh processes)")
     rp.add_argument("which", choices=["known", "candidates"],
                     help="known: BUGS.md section B; candidates: section A (--mlx PY --torch PY)")
     rp.add_argument("args", nargs=argparse.REMAINDER)
     rp.set_defaults(fn=_cli().cmd_repro)
 
-    vr = dvsub.add_parser("versions", description="run a triage repro under several venvs, one at a time, "
-                                                "and print whether each reproduced the bug, did not or "
-                                                "could not run; exit 4 when a run timed out or exited "
-                                                "outside the repro contract, else 0")
+    vr = dvsub.add_parser("versions", help="run a triage repro across multiple venvs",
+                          description="run a triage repro under several venvs, one at a time, "
+                                      "and print whether each reproduced the bug, did not or "
+                                      "could not run; exit 4 when a run timed out or exited "
+                                      "outside the repro contract, else 0")
     vr.add_argument("repro", help="a repro.py path, its folder (e.g. under AIRLEAN_BUGS_REPO), or a BUGS.md id such as N80")
     vr.add_argument("--venvs", nargs="+", metavar="DIR",
                     help="venv folders (default: .venv and out/venvs/*)")
@@ -956,30 +1078,36 @@ def build_parser() -> argparse.ArgumentParser:
                     help="stop a run after SECONDS (default 1800)")
     vr.set_defaults(fn=_cli().cmd_versions)
 
-    fa = dvsub.add_parser("facts", description="write a facts sheet for one report group of BUGS.md rows: "
-                                             "the machine, each row's fields, its repro and the runs saved "
-                                             "by `airlean dev versions` (Markdown, facts only)")
+    fa = dvsub.add_parser("facts", help="write a Markdown facts sheet for BUGS.md ids",
+                          description="write a facts sheet for one report group of BUGS.md rows: "
+                                      "the machine, each row's fields, its repro and the runs saved "
+                                      "by `airlean dev versions` (Markdown, facts only)")
     fa.add_argument("ids", nargs="+", metavar="ID", help="BUGS.md ids of the group, such as N80 N81")
     fa.add_argument("--out", metavar="FILE", help="write the sheet to FILE (default: stdout)")
     fa.set_defaults(fn=_cli().cmd_facts)
 
-    hu = dvsub.add_parser("hunt", description="AIRLean on new library releases (docs/developer.md): "
-                                            "immutable builds, fix verification, bisection, version differential")
-    hsub = hu.add_subparsers(dest="hunt_cmd", required=True)
-    h = hsub.add_parser("fetch", description="install one immutable venv (or native ggml build) per "
-                                             "(library, version, commit) under out/venvs/hunt/, within $AIRLEAN_HUNT_GB")
+    hu = dvsub.add_parser("hunt", help="fetch builds, verify fixes, bisect, and diff releases",
+                          description="AIRLean on new library releases (docs/developer.md): "
+                                      "immutable builds, fix verification, bisection, version differential")
+    hsub = hu.add_subparsers(dest="hunt_cmd", required=True, metavar="ACTION")
+    h = hsub.add_parser("fetch", help="install an immutable venv or ggml build under out/venvs/hunt/",
+                        description="install one immutable venv (or native ggml build) per "
+                                    "(library, version, commit) under out/venvs/hunt/, within $AIRLEAN_HUNT_GB")
     h.add_argument("lib", choices=["mlx", "torch", "tinygrad", "ggml"])
     h.add_argument("version", help="a release (e.g. 0.32.5, b13115), 'latest', 'nightly' (PyTorch), "
                                    "a git commit (MLX/tinygrad/ggml), or a local ggml build directory")
     h.add_argument("--python", default=None, help="base interpreter of the venv (default: this one)")
-    hsub.add_parser("list", description="the fetched builds, their size and whether they are intact")
-    h = hsub.add_parser("verify", description="run the repro of every BUGS.md section A row of LIB on each build")
+    hsub.add_parser("list", help="list fetched builds and check integrity",
+                    description="the fetched builds, their size and whether they are intact")
+    h = hsub.add_parser("verify", help="run BUGS.md section A repros against builds",
+                        description="run the repro of every BUGS.md section A row of LIB on each build")
     h.add_argument("lib", choices=["mlx", "torch", "tinygrad", "ggml"])
     h.add_argument("--builds", nargs="+", metavar="ID", help="build ids (default: every build of LIB)")
     h.add_argument("--ids", nargs="+", metavar="ID", help="BUGS.md ids (default: every section A row of LIB)")
     h.add_argument("--timeout", type=_seconds, default=1800.0, metavar="SECONDS")
-    h = hsub.add_parser("bisect", description="find the adjacent nightlies (PyTorch) or git commits "
-                                              "(MLX/tinygrad/ggml with --repo) between which a repro changes")
+    h = hsub.add_parser("bisect", help="bisect a repro between two nightlies or git commits",
+                        description="find the adjacent nightlies (PyTorch) or git commits "
+                                    "(MLX/tinygrad/ggml with --repo) between which a repro changes")
     h.add_argument("repro", help="a repro.py path, its folder, or a BUGS.md id")
     h.add_argument("good", help="older nightly version or git ref")
     h.add_argument("bad", help="newer nightly version or git ref")
@@ -987,8 +1115,9 @@ def build_parser() -> argparse.ArgumentParser:
     h.add_argument("--repo", default=None, metavar="DIR", help="local git checkout for git-commit bisection")
     h.add_argument("--repeat", type=int, default=1, help="runs per build (any reproduced counts)")
     h.add_argument("--timeout", type=_seconds, default=1800.0, metavar="SECONDS")
-    h = hsub.add_parser("diff", description="replay the fuzz corpus (or a target harness via --target) on two builds; "
-                                            "report load failures, verdict changes and value regressions")
+    h = hsub.add_parser("diff", help="replay fuzz corpus or target harness across two builds",
+                        description="replay the fuzz corpus (or a target harness via --target) on two builds; "
+                                    "report load failures, verdict changes and value regressions")
     h.add_argument("old", help="a hunt build id, a bench venv name (mlx0325), a venv folder, or a ggml build dir")
     h.add_argument("new")
     h.add_argument("--lib", choices=["mlx", "torch", "tinygrad", "ggml"], default=None)
@@ -1000,14 +1129,16 @@ def build_parser() -> argparse.ArgumentParser:
     h.add_argument("--seeds", type=int, default=2, help="seeds 0..N-1 per op (default 2)")
     h.add_argument("--findings", nargs="+", metavar="JSONL", help="also replay the cases of these findings files")
     h.add_argument("--bench", default="", metavar="PATTERN", help="also run the bench cases matching PATTERN")
-    h = hsub.add_parser("run", description="one time-boxed pass: fetch the newest builds, verify, diff, report")
+    h = hsub.add_parser("run", help="run one time-boxed fetch, verify, diff, and report pass",
+                        description="one time-boxed pass: fetch the newest builds, verify, diff, report")
     h.add_argument("--libs", nargs="+", default=["mlx"], choices=["mlx", "torch", "tinygrad", "ggml"])
     h.add_argument("--nightly", action="store_true", help="also the newest PyTorch nightly")
     h.add_argument("--dry-run", action="store_true", help="print planned hunt actions without fetching or running GPU jobs")
     h.add_argument("--hours", type=float, default=8.0, help="start no step after this many hours")
     h.add_argument("--timeout", type=_seconds, default=1800.0, metavar="SECONDS", help="per repro run")
     h.add_argument("--seeds", type=int, default=2)
-    hsub.add_parser("report", description="write the private HTML report out/results/hunt/index.html")
+    hsub.add_parser("report", help="write the hunt HTML report",
+                    description="write the private HTML report out/results/hunt/index.html")
     hu.set_defaults(fn=_cli().cmd_hunt)
     comp = sub.add_parser("completion", description="print shell completion script for bash, zsh, or fish")
     comp.add_argument("shell", choices=("bash", "zsh", "fish"), help="target shell")
@@ -1039,7 +1170,20 @@ def _typos(p, argv: list) -> argparse.Namespace:
     """Parse `argv`; a mistyped command or option is a usage error (exit 2) that names the
     closest valid one, and an unknown option shows the usage of its command, not airlean's."""
     import difflib
-    word = next((w for w in argv if not w.startswith("-")), None)
+    word = None
+    i = 0
+    while i < len(argv):
+        tok = argv[i]
+        if tok == "--":
+            break
+        if tok == "--config":
+            i += 2
+            continue
+        if tok.startswith("-"):
+            i += 1
+            continue
+        word = tok
+        break
     if word is not None and word not in p.commands:
         near = difflib.get_close_matches(word, p.commands, n=1)
         p.error(f"unknown command '{word}'" + (f"; did you mean '{near[0]}'?" if near else "")

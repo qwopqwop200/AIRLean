@@ -176,13 +176,14 @@ def lean() -> list:
     if not leanexe.LEAN.is_dir():
         return [Check(FAIL, what, f"no {leanexe.LEAN}: this installation was built from sdist without "
                                   "the bundled Lean executables (only the macOS arm64 wheel carries them)",
-                      "install the macOS arm64 wheel (`pip install --only-binary airlean airlean`), "
-                      "or clone the repo, install elan (https://elan.lean-lang.org), and run "
+                      "install the macOS 15+ Apple silicon wheel (`pip install --only-binary airlean airlean`), "
+                      "or clone the repo, install elan (https://github.com/leanprover/elan), and run "
                       "`airlean setup --lean`")]
     whys = {name: leanexe.stale(name) for name in leanexe.EXES}
     ok = [n for n, why in whys.items() if not why]
     src_hash = leanexe.sources_hash()[:12]
-    out = [Check(OK, what, f"{len(ok)} of {len(whys)} built and current (sources sha256:{src_hash})"
+    summary_status = OK if len(ok) == len(whys) else FAIL
+    out = [Check(summary_status, what, f"{len(ok)} of {len(whys)} built and current (sources sha256:{src_hash})"
                  + (f" ({', '.join(ok)})" if ok else ""))]
     for name, why in whys.items():
         if why:
@@ -231,7 +232,7 @@ def _packed_numeric_probe() -> tuple[list[str], str]:
 
         from eval.research.harness import gpu
         from eval.research.probes.packed import PACKED_SRC, _ref_e4m3_bits
-    except Exception:  # noqa: BLE001 - eval/research/ not bundled in wheel installs
+    except ImportError:  # eval/research/ not bundled in wheel installs
         return [], "skipped (source checkout only)"
     g = gpu()
     r = g.run(PACKED_SRC, "unpack_e4m3", (64,), (64,),
@@ -262,7 +263,7 @@ def probes() -> list:
             ("probe: Stage B evaluator", canary.stageb_failures,
              "a bug in AIRLean or its Lean binaries: rebuild with `airlean setup --lean`"),
             ("probe: Metal 4.1 packed FP8", _packed_numeric_probe,
-             "run `eval/research/run_probes.py --compare packed` to inspect packed numeric drift")):
+             "run `python3 eval/research/run_probes.py --compare packed` to inspect packed numeric drift")):
         detail = ""
         try:
             res = run()

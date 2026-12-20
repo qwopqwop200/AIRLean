@@ -7,7 +7,7 @@ This module reports diagnostic signals that sit outside AIRLean's tiered bug ver
   (`MTLCommandBufferErrorTimeout`, code 2) or left committed command buffers uncompleted.
 - `resource-growth`: live Metal buffer count or bytes grow without bound across
   dispatches in a recording (missing releases / allocator retention).
-- `zero-work-dispatch`, `threadgroup-underutilization`, `command-buffer-fragmentation`):
+- `zero-work-dispatch`, `threadgroup-underutilization`, `command-buffer-fragmentation`:
   factual operational observations about empty launches, SIMD-unaligned threadgroups, and
   highly fragmented command buffers.
 
@@ -124,51 +124,56 @@ def kernel_selection_nondeterminism(
 
 # --------------------------------------------------------------------------- gpu-timeout
 
+def _iter_jsonl_dicts(path: Path):
+    with path.open("r", encoding="utf-8", errors="replace") as fh:
+        for line in fh:
+            s = line.strip()
+            if not s:
+                continue
+            try:
+                obj = json.loads(s)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(obj, dict):
+                yield obj
+
+
 def _load_meta_rows(rec_path: Path) -> list[dict]:
     meta = Path(str(rec_path) + ".meta.jsonl")
     if not meta.exists():
         return []
-    rows: list[dict] = []
-    for line in meta.read_text(errors="replace").splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            obj = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if isinstance(obj, dict):
-            rows.append(obj)
-    return rows
+    return list(_iter_jsonl_dicts(meta))
 
 
-def gpu_timeout_diagnostics(rec_path: Path | str) -> list[Diagnostic]:
+def gpu_timeout_diagnostics(
+    rec_path: Path | str,
+    *,
+    dispatches: list | None = None,
+    raw_cb_kernels: dict[tuple[int, int], list[str]] | None = None,
+) -> list[Diagnostic]:
     """Attribute program-induced GPU command-buffer timeouts from events and meta logs."""
     rec = Path(rec_path)
     evp = events_path(rec)
     diags: list[Diagnostic] = []
 
     seq_kernel: dict[tuple[int, int], str] = {}
-    if rec.exists() and rec.stat().st_size > 0:
-        for d in load_jsonl(rec):
-            if d.seq is not None:
-                seq_kernel[(int(d.pid or 0), int(d.seq))] = d.kernel
+    ds_list = dispatches
+    if ds_list is None and rec.exists() and rec.stat().st_size > 0:
+        ds_list = load_jsonl(rec)
+    for d in (ds_list or ()):
+        if d.seq is not None:
+            seq_kernel[(int(d.pid or 0), int(d.seq))] = d.kernel
 
     # Also read optional inline "kernel" labels from raw dispatch event lines.
-    raw_cb_kernels: dict[tuple[int, int], list[str]] = {}
     if evp.exists():
-        for line in evp.read_text(errors="replace").splitlines():
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                ev = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if isinstance(ev, dict) and ev.get("ev") == "dispatch" and ev.get("cb") is not None:
-                kname = ev.get("kernel")
-                if kname:
-                    raw_cb_kernels.setdefault((int(ev.get("pid", 0)), int(ev["cb"])), []).append(str(kname))
+        cb_inline = raw_cb_kernels
+        if cb_inline is None:
+            cb_inline = {}
+            for ev in _iter_jsonl_dicts(evp):
+                if ev.get("ev") == "dispatch" and ev.get("cb") is not None:
+                    kname = ev.get("kernel")
+                    if kname:
+                        cb_inline.setdefault((int(ev.get("pid", 0) or 0), int(ev["cb"])), []).append(str(kname))
 
         traces = load_traces(evp)
         for tr in traces.values():
@@ -189,7 +194,7 @@ def gpu_timeout_diagnostics(rec_path: Path | str) -> list[Diagnostic]:
                     or "timed out" in low_err
                     or "hung" in low_err
                 )
-                kernels = cb_kernels.get(cb_id) or raw_cb_kernels.get((tr.pid, cb_id), [])
+                kernels = cb_kernels.get(cb_id) or cb_inline.get((tr.pid, cb_id), [])
                 if is_timeout:
                     diags.append(Diagnostic(
                         channel="gpu-timeout",
@@ -235,69 +240,77 @@ def gpu_timeout_diagnostics(rec_path: Path | str) -> list[Diagnostic]:
 
 # --------------------------------------------------------------------------- resource-growth
 
-def resource_growth_diagnostics(
-    rec_path: Path | str,
+def _scan_events_stream(evp: Path) -> tuple[dict[tuple[int, int], list[str]], dict[int, dict]]:
+    """Single streaming pass over `.events.jsonl` collecting inline dispatch kernels and
+    incremental per-pid buffer-growth state (O(1) per event, no full-file buffering)."""
+    raw_cb_kernels: dict[tuple[int, int], list[str]] = {}
+    states: dict[int, dict] = {}
+    for ev in _iter_jsonl_dicts(evp):
+        pid = int(ev.get("pid", 0) or 0)
+        kind = ev.get("ev")
+        st = states.get(pid)
+        if st is None:
+            st = {
+                "live": {},
+                "live_bytes": 0,
+                "created": 0,
+                "released": 0,
+                "peak_count": 0,
+                "peak_bytes": 0,
+                "samples_count": [],
+                "samples_bytes": [],
+            }
+            states[pid] = st
+        if kind == "buffer":
+            uid = ev.get("uid")
+            if uid is not None:
+                length = int(ev.get("len", ev.get("size", 0)) or 0)
+                live = st["live"]
+                prev = live.get(uid)
+                if prev is None:
+                    st["created"] += 1
+                    st["live_bytes"] += length
+                else:
+                    st["live_bytes"] += length - prev
+                live[uid] = length
+                if len(live) > st["peak_count"]:
+                    st["peak_count"] = len(live)
+                if st["live_bytes"] > st["peak_bytes"]:
+                    st["peak_bytes"] = st["live_bytes"]
+        elif kind == "buffer_free" or (kind == "release" and ev.get("how", "free") == "free"):
+            uid = ev.get("uid")
+            live = st["live"]
+            if uid in live:
+                st["live_bytes"] -= live.pop(uid)
+                st["released"] += 1
+        elif kind == "dispatch":
+            st["samples_count"].append(len(st["live"]))
+            st["samples_bytes"].append(st["live_bytes"])
+            if ev.get("cb") is not None and ev.get("kernel"):
+                raw_cb_kernels.setdefault((pid, int(ev["cb"])), []).append(str(ev["kernel"]))
+    return raw_cb_kernels, states
+
+
+def _resource_growth_from_states(
+    states: dict[int, dict],
     *,
-    min_dispatches: int = 8,
-    min_net_buffers: int = 8,
-    min_growth_ratio: float = 1.5,
+    min_dispatches: int,
+    min_net_buffers: int,
+    min_growth_ratio: float,
 ) -> list[Diagnostic]:
-    """Detect unbounded Metal buffer growth across dispatches from `.events.jsonl`."""
-    rec = Path(rec_path)
-    evp = events_path(rec)
-    if not evp.exists():
-        return []
-
     diags: list[Diagnostic] = []
-    # Group raw events by pid (default 0) so multi-process recordings are tracked cleanly.
-    by_pid: dict[int, list[dict]] = {}
-    for line in evp.read_text(errors="replace").splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            ev = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if isinstance(ev, dict):
-            pid = int(ev.get("pid", 0))
-            by_pid.setdefault(pid, []).append(ev)
-
-    for pid, events in sorted(by_pid.items()):
-        live: dict[int, int] = {}  # uid -> byte length
-        created = 0
-        released = 0
-        peak_count = 0
-        peak_bytes = 0
-        samples_count: list[int] = []
-        samples_bytes: list[int] = []
-
-        for ev in events:
-            kind = ev.get("ev")
-            if kind == "buffer":
-                uid = ev.get("uid")
-                if uid is not None:
-                    length = int(ev.get("len", ev.get("size", 0)) or 0)
-                    if uid not in live:
-                        created += 1
-                    live[uid] = length
-                    if len(live) > peak_count:
-                        peak_count = len(live)
-                    cur_bytes = sum(live.values())
-                    if cur_bytes > peak_bytes:
-                        peak_bytes = cur_bytes
-            elif kind == "buffer_free" or (kind == "release" and ev.get("how", "free") == "free"):
-                uid = ev.get("uid")
-                if uid in live:
-                    del live[uid]
-                    released += 1
-            elif kind == "dispatch":
-                samples_count.append(len(live))
-                samples_bytes.append(sum(live.values()))
+    for pid, st in sorted(states.items()):
+        live = st["live"]
+        created = st["created"]
+        released = st["released"]
+        peak_count = st["peak_count"]
+        peak_bytes = st["peak_bytes"]
+        samples_count = st["samples_count"]
+        samples_bytes = st["samples_bytes"]
 
         n_disp = len(samples_count)
         final_count = len(live)
-        final_bytes = sum(live.values())
+        final_bytes = st["live_bytes"]
         if n_disp < min_dispatches or final_count < min_net_buffers:
             continue
 
@@ -335,6 +348,27 @@ def resource_growth_diagnostics(
                 },
             ))
     return diags
+
+
+def resource_growth_diagnostics(
+    rec_path: Path | str,
+    *,
+    min_dispatches: int = 8,
+    min_net_buffers: int = 8,
+    min_growth_ratio: float = 1.5,
+) -> list[Diagnostic]:
+    """Detect unbounded Metal buffer growth across dispatches from `.events.jsonl`."""
+    rec = Path(rec_path)
+    evp = events_path(rec)
+    if not evp.exists():
+        return []
+    _, states = _scan_events_stream(evp)
+    return _resource_growth_from_states(
+        states,
+        min_dispatches=min_dispatches,
+        min_net_buffers=min_net_buffers,
+        min_growth_ratio=min_growth_ratio,
+    )
 
 
 # --------------------------------------------------------------------------- operational diagnostics
@@ -437,11 +471,19 @@ def diagnose_recording(
 ) -> list[Diagnostic]:
     """Run all non-tiered diagnostics on `rec_path` (and optional `compare_to` recording)."""
     diags: list[Diagnostic] = []
-    diags.extend(gpu_timeout_diagnostics(rec_path))
-    diags.extend(resource_growth_diagnostics(rec_path))
     rec = Path(rec_path)
-    if rec.exists() and rec.stat().st_size > 0:
-        ds = load_jsonl(rec)
+    ds = load_jsonl(rec) if (rec.exists() and rec.stat().st_size > 0) else []
+    evp = events_path(rec)
+    raw_cb_kernels: dict[tuple[int, int], list[str]] | None = None
+    growth_states: dict[int, dict] | None = None
+    if evp.exists():
+        raw_cb_kernels, growth_states = _scan_events_stream(evp)
+    diags.extend(gpu_timeout_diagnostics(rec_path, dispatches=ds, raw_cb_kernels=raw_cb_kernels))
+    if growth_states is not None:
+        diags.extend(_resource_growth_from_states(
+            growth_states, min_dispatches=8, min_net_buffers=8, min_growth_ratio=1.5
+        ))
+    if ds:
         diags.extend(zero_work_dispatch_diagnostics(ds))
         diags.extend(threadgroup_underutilization_diagnostics(ds))
         diags.extend(command_buffer_fragmentation_diagnostics(ds))
@@ -461,7 +503,7 @@ def format_diagnostics(diags: list[Diagnostic]) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="Run non-tiered diagnostics (B14, B10, B11) on a recording.")
+    ap = argparse.ArgumentParser(description="Run non-tiered diagnostics on a recording.")
     ap.add_argument("recording", type=Path, help="Primary recording JSONL path")
     ap.add_argument("--compare", type=Path, help="Second recording JSONL to check kernel-selection nondeterminism")
     ap.add_argument("--json", action="store_true", help="Emit JSON output")
