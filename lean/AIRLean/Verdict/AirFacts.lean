@@ -186,27 +186,73 @@ def devPtr (v : Value) : Bool :=
   | .ptr _ 1 => true
   | _ => false
 
+/-- Local pointer names in `f` proven to originate exclusively from local `alloca` instructions
+(through `getelementptr`, `bitcast`, `addrspacecast`, `select`, `phi`, `freeze`). -/
+def allocaPtrs (f : Function) : Std.HashSet String := Id.run do
+  let mut deps : Array (String × List Value) := #[]
+  let mut cand : Std.HashSet String := {}
+  for b in f.blocks do
+    for i in b.instrs do
+      if let some r := i.res then
+        let ds? : Option (List Value) := match i.op with
+          | .alloca .. => some []
+          | .gep _ base _ => some [base]
+          | .cast .bitcast v _ | .cast .addrspacecast v _ | .freeze v => some [v]
+          | .select _ t e => some [t, e]
+          | .phi inc => if inc.isEmpty then none else some (inc.map (·.1))
+          | _ => none
+        if let some ds := ds? then
+          deps := deps.push (r, ds)
+          cand := cand.insert r
+  for _ in [0:deps.size] do
+    let mut changed := false
+    for (r, ds) in deps do
+      if cand.contains r then
+        let ok := ds.all fun
+          | .local n _ => cand.contains n
+          | _ => false
+        if !ok then
+          cand := cand.erase r
+          changed := true
+    if !changed then break
+  return cand
+
+def isAllocaPtr (allocas : Std.HashSet String) : Value → Bool
+  | .local n _ => allocas.contains n
+  | _ => false
+
+/-- A pointer in address space 0 or 4 not proven to originate from a local `alloca` may alias
+device memory. -/
+def ambiguousDevPtr (allocas : Std.HashSet String) (v : Value) : Bool :=
+  match Dump.valTy v with
+  | .ptr _ 0 | .ptr _ 4 => !isAllocaPtr allocas v
+  | _ => false
+
 /-- `stage_d_ref._READ_ONLY_CALL`. -/
 def readOnlyCall (c : String) : Bool :=
   ["llvm.lifetime", "llvm.prefetch", "llvm.assume", "llvm.dbg"].any (startsWith c ·) ||
     (startsWith c "air." && contains c ".load" && !contains c "atomic")
 
 /-- What a device write of one instruction stores: `some (some k)` a store of float type `k`
-(scalar or vector), `some none` any other device write, `none` no device write. -/
-def deviceWrite (defined : String → Bool) (i : Instr) : Option (Option Fk) :=
+(scalar or vector), `some none` any other device write (including stores/calls through address
+space 0/4 pointers not proven to come from a local `alloca`), `none` no device write. -/
+def deviceWrite (defined : String → Bool) (allocas : Std.HashSet String) (i : Instr) : Option (Option Fk) :=
   match i.op with
   | .store v p _ =>
-    if !devPtr p then none
-    else
+    if devPtr p then
       let t := match Dump.valTy v with
         | .vec _ e => e
         | t => t
       match t with
       | .float k => some (Fk.ofIR? k)
       | _ => some none
+    else if ambiguousDevPtr allocas p then some none
+    else none
   | .atomicrmw .. | .cmpxchg .. => some none
   | .call c _ args _ =>
-    if !defined c && args.any devPtr && !readOnlyCall c then some none else none
+    if !defined c && args.any (fun a => devPtr a || ambiguousDevPtr allocas a) && !readOnlyCall c then
+      some none
+    else none
   | _ => none
 
 /-- `stage_d_ref.device_store_kind` (formerly in `diffexec`): the
@@ -216,9 +262,10 @@ def deviceStoreKind (fs : List Function) : Option Fk := Id.run do
     fs.foldl (fun acc f => if f.isDecl then acc else acc.insert f.name) {}
   let mut kinds : List Fk := []
   for f in fs do
+    let allocas := allocaPtrs f
     for b in f.blocks do
       for i in b.instrs do
-        match deviceWrite defined.contains i with
+        match deviceWrite defined.contains allocas i with
         | some (some k) => if !kinds.contains k then kinds := k :: kinds
         | some none => return none
         | none => pure ()
@@ -246,8 +293,15 @@ def tensorPrefixes : List String :=
    "air.get_data_pointer_private_tensor", "air.load_private_tensor",
    "air.store_private_tensor", "air.pack.f.pn", "air.unpack.f.pn"]
 
+def isTensorName (n : String) : Bool :=
+  tensorPrefixes.any (startsWith n ·)
+
 def tensorOps (fs : List Function) : Bool :=
-  fs.any fun f => tensorPrefixes.any (startsWith f.name ·)
+  fs.any fun f => isTensorName f.name ||
+    f.blocks.any fun b => b.instrs.any fun i =>
+      match i.op with
+      | .call c .. => isTensorName c
+      | _ => false
 
 /-! ## Theorems -/
 

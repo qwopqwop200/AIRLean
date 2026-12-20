@@ -1574,17 +1574,26 @@ def parse_module(text: str, path: str = "") -> Module:
     return mod
 
 
+def _ctor_globals(v) -> list:
+    if isinstance(v, GlobalRef):
+        return [v.name]
+    if isinstance(v, ConstExpr):
+        if v.op in ("getelementptr", "bitcast", "addrspacecast") and v.args:
+            return _ctor_globals(v.args[0])
+        if v.op == "select" and len(v.args) >= 3:
+            return _ctor_globals(v.args[1]) + _ctor_globals(v.args[2])
+    return []
+
+
 def _static_inits(mod: Module) -> list:
     out = [f.name for f in mod.functions.values() if f.section == "air.static_init"]
     g = mod.globals.get("llvm.global_ctors")
     if g is not None and isinstance(g.init, ConstAgg):
         for e in g.init.elems:
             if isinstance(e, ConstAgg) and len(e.elems) >= 2:
-                fn = e.elems[1]
-                while isinstance(fn, ConstExpr):
-                    fn = fn.args[0]
-                if isinstance(fn, GlobalRef) and fn.name not in out:
-                    out.append(fn.name)
+                for nm in _ctor_globals(e.elems[1]):
+                    if nm not in out:
+                        out.append(nm)
     return out
 
 

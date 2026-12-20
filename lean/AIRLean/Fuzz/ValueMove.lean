@@ -502,13 +502,17 @@ def kOrder (r : Req) (kind : String) : M Outcome := do
       let a := xs[p[n / 2 - 1]!]!
       let b := xs[p[n / 2]!]!
       if eqv a b then
+        match a, f with
+        | .fin qa, some fmt =>
+          if fmt.mx ≤ ab (qa + qa) * (1 + fmt.u) then throw "median may overflow"
+        | _, _ => pure ()
         judgeExactAs r dt [xvToFV a] "the even-length median (equal middle pair)"
       else
         match a, b, f with
         | .fin qa, .fin qb, some fmt =>
           let mid := (qa + qb) / 2
           let B := 2 * fmt.ulp mid + fmt.tau
-          if fmt.mx < ab mid + B then throw "median may overflow"
+          if fmt.mx ≤ ab (qa + qb) * (1 + fmt.u) ∨ fmt.mx < ab mid + B then throw "median may overflow"
           let m := ptModel fmt mid B
           let ref ← if r.has "ref" then some <$> r.fv "ref" else pure none
           if ¬ refOk m ref then throw "the fuzzer's float64 reference differs from the median"

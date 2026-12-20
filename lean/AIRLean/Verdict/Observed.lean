@@ -181,7 +181,7 @@ starts with `{` (stripped) is a JSON object (as Python's `json.loads` reads it,
 `JsonLax.parse`) whose `error` is null or absent. (`\r\n` is one boundary in Python and two
 here: the empty line between them changes nothing.) -/
 def cpuReplayClean (rc tail : Json) : Bool :=
-  pyEq rc (.num 0) &&
+  strictInt rc == some (0 : Int) &&
     match ((str tail).split lineBreak).toList.reverse.map (pyStrip ·.toString) |>.find? (startsWith · "{") with
     | some l => match JsonLax.parse l with
       | .ok (.obj o) => get (.obj o) "error" == .null
@@ -194,7 +194,7 @@ def workerCrash (j : Json) : List (String × Bool) :=
   let gpu := arr j "gpu"
   let cls := gpu.map deathClass
   let died := gpu.filter fun g => match g with
-    | .arr #[rc, _] => !pyEq rc (.num 0)
+    | .arr #[rc, _] => strictInt rc != some (0 : Int)
     | _ => true
   let tok := (cls.headD (UNKNOWN, "")).2
   [("3/3", died.length == 3 && cls.all fun c => c.1 == INTERNAL && c.2 == tok),
@@ -260,7 +260,7 @@ def largeTensor (j : Json) : List (String × Bool) :=
 
 /-- `a < b` on JSON numbers, exactly. -/
 def numLt (a b : JsonNumber) : Bool :=
-  a.mantissa * (10 ^ b.exponent : Nat) < b.mantissa * (10 ^ a.exponent : Nat)
+  cmpJsonNumber a b == .lt
 
 /-- `classify._differs`: test-backend-ops' verdict on one comparison: a size, NaN or Inf
 mismatch, or an NMSE above the tolerance (a string NMSE is NaN or infinite). -/

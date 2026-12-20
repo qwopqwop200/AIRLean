@@ -458,6 +458,11 @@ def test_gpu_written_icb_ranges(tmp_path):
         q = icb_rec(tmp_path / f"bad{len(bad)}", {1: {**bad}})
         with pytest.raises(ToolError, match="not the range copy"):
             read_dispatches(q)
+    # LBUG044: zero-length GPU-written ICB range (5, 0) must not match commands or emit inverted runs.
+    empty = icb_rec(tmp_path / "empty_range", {1: {"range": (5, 0)}})
+    ds_empty = read_dispatches(empty)
+    assert [d.kernel for d in ds_empty] == ["w"]
+    assert not any("commands 5..4" in w for w in gaps(empty, ds_empty))
 
 
 def test_gpu_snapshots_are_applied(tmp_path):

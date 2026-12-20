@@ -742,21 +742,30 @@ def caseOf (mod : IR.Module) (kname : String) (d : Rec.Dispatch) (o : Json) (s :
     header mod kname d o run ++ [("allocs", Json.arr allocs), ("bindings", bindingsJson d s)]
   return (c, files)
 
+private def safeRelPath (label s : String) : IO System.FilePath := do
+  let p : System.FilePath := s
+  if s.isEmpty || p.isAbsolute || (s.splitOn "/").any (· == "..") || (s.splitOn "\\").any (· == "..") then
+    throw (IO.userError s!"launch.json: unsafe {label} path {s}")
+  return p
+
 /-- The run's launch: launch.json in `dir`, its dispatch line and the dispatch read from it. -/
 def readLaunch (dir : System.FilePath) : IO (Json × Json × Rec.Dispatch) := do
   let run ← IO.ofExcept ((Json.parse (← IO.FS.readFile (dir / "launch.json"))).mapError (s!"launch.json: " ++ ·))
   let some (.str dfile) := Rec.get? run "dispatch" | throw (IO.userError "launch.json: no dispatch")
-  let o ← IO.ofExcept ((Rec.parseLine (← IO.FS.readBinFile (dir / dfile))).mapError (s!"{dfile}: " ++ ·))
+  let dpath ← safeRelPath "dispatch" dfile
+  let o ← IO.ofExcept ((Rec.parseLine (← IO.FS.readBinFile (dir / dpath))).mapError (s!"{dfile}: " ++ ·))
   let mut d ← Rec.parseDispatch dfile none o
   -- the snapshots the line leaves out, in files: [buffers or resources, position, field, file]
   for e in ((Rec.get? run "snapshots").bind (·.getArr?.toOption)).getD #[] do
     let .arr #[.str kind, .num i, .str k, .str f] := e
       | throw (IO.userError s!"launch.json: bad snapshot entry {e.compress}")
-    let src := some (Rec.Src.bytes (← IO.FS.readBinFile (dir / f)))
+    unless (kind == "buffers" || kind == "resources") && (k == "data" || k == "data_before") &&
+        i.exponent == 0 && i.mantissa ≥ 0 do
+      throw (IO.userError s!"launch.json: bad snapshot entry {e.compress}")
+    let fpath ← safeRelPath "snapshot" f
+    let src := some (Rec.Src.bytes (← IO.FS.readBinFile (dir / fpath)))
     let set (bs : Array Rec.Binding) : Array Rec.Binding :=
       bs.modify i.mantissa.toNat fun b => if k == "data" then { b with data := src } else { b with before := src }
-    unless (kind == "buffers" || kind == "resources") && (k == "data" || k == "data_before") do
-      throw (IO.userError s!"launch.json: bad snapshot entry {e.compress}")
     d := if kind == "buffers" then { d with buffers := set d.buffers } else { d with resources := set d.resources }
   return (run, o, d)
 

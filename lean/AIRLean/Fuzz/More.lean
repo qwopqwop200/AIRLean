@@ -147,7 +147,20 @@ def reduceFV (dt red : String) (f : Option Fmt) (vs : List FV) : M FV := do
     match intBits dt, f with
     | some (bits, signed), _ => return .num (wrap bits signed p.floor)
     | none, some f =>
-      if ¬ (p = 0 ∨ ab p = pow2 (flog2 (ab p))) then throw "a product that is not a power of two"
+      let mut hiMag : Rat := 1
+      let mut loMag : Rat := 1
+      let mut hasZero : Bool := false
+      for q in qs do
+        if q = 0 then
+          hasZero := true
+        else
+          let aq := ab q
+          if aq ≠ pow2 (flog2 aq) then throw "a product factor that is not a power of two"
+          if aq > 1 then hiMag := hiMag * aq
+          else if aq < 1 then loMag := loMag * aq
+      if hasZero && decide (hiMag > f.mx) then throw "intermediate product may overflow with zero"
+      if hiMag > f.mx ∧ ab p ≤ f.mx then throw "intermediate product may overflow"
+      if loMag < f.mn then throw "intermediate product may underflow"
       return if f.mx < ab p then .inf (p < 0) else .num p
     | none, none => throw "unknown dtype"
   | _ => throw s!"reduction {red} not modelled"
@@ -447,51 +460,70 @@ def kSdpa (r : Req) : M Outcome := do
         | _ => throw "NaN or +inf in the mask"
       pure (p.map (·.1), p.map (·.2), true)
     else pure (Array.replicate T true, Array.replicate T (0 : Rat), false)
-  let dot (k : Nat) : Rat := (List.range Dh).foldl (fun a d => a + q[d]! * kk[k * Dh + d]!) 0
-  let s := (Array.range T).map fun k => sc * dot k + am[k]!
+  let hasSub :=
+    q.any (fun x => f.flush x != x) || kk.any (fun x => f.flush x != x) ||
+    v.any (fun x => f.flush x != x) || (f.flush sc != sc) || am.any (fun x => f.flush x != x)
+  let varList :=
+    if hasSub then
+      [(q, kk, v, sc, am), (q.map f.flush, kk.map f.flush, v.map f.flush, f.flush sc, am.map f.flush)]
+    else
+      [(q, kk, v, sc, am)]
   if ¬ use.any id then
     -- every key hidden
     if r.has "ref" then
       unless isNaN (← r.fv "ref") do throw "a fully masked row, and the fuzzer's reference is not NaN"
-    let vm := rsum v / T
-    let P0 ← softW s (Array.replicate T true)
-    let o0 := wsum P0 v
+    let maskedVars ← varList.mapM fun (qv, kkv, vv, scv, amv) => do
+      let dot (k : Nat) : Rat := (List.range Dh).foldl (fun a d => a + qv[d]! * kkv[k * Dh + d]!) 0
+      let s := (Array.range T).map fun k => scv * dot k + amv[k]!
+      let vm := rsum vv / T
+      let P0 ← softW s (Array.replicate T true)
+      let o0 := wsum P0 vv
+      return (vm, o0)
+    let o0First := match maskedVars with
+      | (_, o0) :: _ => o0
+      | [] => Iv.pt 0
     let near (g c tol : Rat) : Bool := ab (g - c) ≤ tol * (ab c + tol)
     let o : Outcome := { verdict := .within, why := "a fully masked row: an accepted convention" }
     match ← r.fv "gpu" with
     | .nan => return o
     | .num g =>
       let tol : Rat := 2 / 100
-      let w := tol * (o0.mag + tol)
-      if g = 0 ∨ near g vm (1 / 100) ∨ (o0.lo - w ≤ g ∧ g ≤ o0.hi + w) then return o
-      return { o with verdict := .confirmed, lo := o0.lo, hi := o0.hi,
+      let okVar := maskedVars.any fun (vm, o0) =>
+        let w := tol * (o0.mag + tol)
+        near g vm (1 / 100) || decide (o0.lo - w ≤ g ∧ g ≤ o0.hi + w)
+      if decide (g = 0) || okVar then return o
+      return { o with verdict := .confirmed, lo := o0First.lo, hi := o0First.hi,
                       why := "a fully masked row: neither NaN, 0, the mean of v nor the unmasked row" }
     | .inf _ => return { o with verdict := .confirmed, why := "a fully masked row: infinity" }
-  let P ← softW s use
-  let O := wsum P v
   let u := f.u
-  let dotAbs (k : Nat) : Rat := (List.range Dh).foldl (fun a d => a + ab q[d]! * ab kk[k * Dh + d]!) 0
-  let A (k : Nat) : Rat := ab sc * dotAbs k
   let allowedKs := (List.range T).filter (use[·]!)
-  -- When every allowed key has an identically zero dot product (every `q_d * k_{k,d} = 0`) and
-  -- carries the same finite non-subnormal additive mask `am0`, every score `0 + am0 = am0` and
-  -- every shifted score `am0 - am0 = 0` are exact in every IEEE rounding mode and reduction order.
-  let exactUniform : Bool := add &&
-    match allowedKs with
-    | [] => false
-    | k0 :: _ =>
-      let am0 := am[k0]!
-      f.flush am0 == am0 && allowedKs.all fun k => dotAbs k == 0 && am[k]! == am0
-  let ds := if exactUniform then [0] else allowedKs.map fun k =>
-    Bounds.sdpaDs (Dh : Nat) u (A k) (ab s[k]!) (if add then ab am[k]! else 0)
-  let e := 2 * ds.foldl max 0
-  let em1 ← if e ≤ 1 then pure (e + e * e) else do
-    match expHalve prec (min e 700) with
-    | some I => pure (I.hi - 1)
-    | none => throw "exp enclosure failed"
-  -- `(1 + 2^-30)`: the fuzzer forms the weights in float64
-  let Pv := (Array.range T).foldl (fun a k => a + P[k]!.hi * ab v[k]!) 0 * (1 + pow2 (-30))
-  viaModel r fun f => numModel f [O] (Bounds.sdpaBound em1 (T : Nat) u Pv (f.ulp O.mag) + f.tau)
+  let ms ← varList.mapM fun (qv, kkv, vv, scv, amv) => do
+    let dot (k : Nat) : Rat := (List.range Dh).foldl (fun a d => a + qv[d]! * kkv[k * Dh + d]!) 0
+    let s := (Array.range T).map fun k => scv * dot k + amv[k]!
+    let P ← softW s use
+    let O := wsum P vv
+    let dotAbs (k : Nat) : Rat := (List.range Dh).foldl (fun a d => a + ab qv[d]! * ab kkv[k * Dh + d]!) 0
+    let A (k : Nat) : Rat := ab scv * dotAbs k
+    -- When every allowed key has an identically zero dot product (every `q_d * k_{k,d} = 0`) and
+    -- carries the same finite non-subnormal additive mask `am0`, every score `0 + am0 = am0` and
+    -- every shifted score `am0 - am0 = 0` are exact in every IEEE rounding mode and reduction order.
+    let exactUniform : Bool := add &&
+      match allowedKs with
+      | [] => false
+      | k0 :: _ =>
+        let am0 := amv[k0]!
+        f.flush am0 == am0 && allowedKs.all fun k => dotAbs k == 0 && amv[k]! == am0
+    let ds := if exactUniform then [0] else allowedKs.map fun k =>
+      Bounds.sdpaDs (Dh : Nat) u (A k) (ab s[k]!) (if add then ab amv[k]! else 0)
+    let e := 2 * ds.foldl max 0
+    let em1 ← if e ≤ 1 then pure (e + e * e) else do
+      match expHalve prec (min e 700) with
+      | some I => pure (I.hi - 1)
+      | none => throw "exp enclosure failed"
+    -- `(1 + 2^-30)`: the fuzzer forms the weights in float64
+    let Pv := (Array.range T).foldl (fun a k => a + P[k]!.hi * ab vv[k]!) 0 * (1 + pow2 (-30))
+    return (O, Bounds.sdpaBound em1 (T : Nat) u Pv (f.ulp O.mag) + f.tau)
+  viaModel r fun f => numModel f (ms.map (·.1)) (ms.foldl (fun m p => max m p.2) 0)
 
 /-! ## expm1 and logaddexp (`ops_elem`) -/
 

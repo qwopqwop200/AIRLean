@@ -1140,14 +1140,15 @@ def kVarStd (r : Req) (isStd : Bool) : M Outcome :=
       let mxi := v.foldl (fun m x => max m (ab x)) 0
       let kappa ← if s2 > 0 then extSqrtHi (1 + (n : Rat) * mean * mean / s2) else pure 1
       let bv := max (Bounds.varBound n u A s2 N vr) (Bounds.varUpdating n u kappa s2 mxi N)
+      let flSq := (n : Rat) * f.tau / N
       if isStd then
         let sd ← extOpt "sqrt" (sqrtEncl prec vr)
-        let sMin ← extSqrtHi f.mn
+        let sMin ← extSqrtHi (f.mn + flSq)
         let sb ← extSqrtHi bv
         let bb := if sd.lo > 0 then min (bv / sd.lo) sb else sb
         pure (sd, bb + 4 * f.ulp sd.mag + sMin + f.tau)
       else
-        pure (Iv.pt vr, bv + 4 * f.ulp vr + f.tau)
+        pure (Iv.pt vr, bv + flSq + 4 * f.ulp vr + f.tau)
     extNumModel f (res.map (·.1)) (res.foldl (fun m p => max m p.2) 0)
 
 def kNorm (r : Req) : M Outcome :=
@@ -1268,7 +1269,7 @@ def kAvgPool (r : Req) : M Outcome :=
     -- Match ops_torch_extra avg_pool linear bound + MPSGraph 1e-30 noise floor
     let mx := xs.foldl (fun m x => max m (ab x)) 0
     let noise := (1 + mx) / 10 ^ 30
-    let B := (((n + 4 : Nat) : Rat) * u * A + fl) / denom + 4 * f.ulp (ab q) + noise + f.tau
+    let B := ((n + 4 : Nat) : Rat) * u * A / denom + max fl (fl / denom) + 4 * f.ulp (ab q) + noise + f.tau
     extNumModel f [Iv.pt q] B
 
 def kAstype (r : Req) : M Outcome := do
@@ -1288,7 +1289,9 @@ def kAstype (r : Req) : M Outcome := do
     let a ← r.int "x"
     let q : Rat := (a : Rat)
     -- Double-rounding allowance (<= 1 ulp, ops_mlx_extra2.cast)
-    let m ← extNumModel f [Iv.pt q] (2 * f.ulp (ab q) + f.tau)
+    let B := 2 * f.ulp (ab q) + f.tau
+    let m ← extNumModel f [Iv.pt q] B
+    let m := { m with refTol := max (B / 16) (f.ulp (ab q) + f.tau) }
     let ref ← if r.has "ref" then some <$> r.fv "ref" else pure none
     if ¬ refOk m ref then throw "the fuzzer's float64 reference is farther than B/16 from the exact value"
     return judge m (← r.fv "gpu")
@@ -1316,7 +1319,9 @@ def kAstype (r : Req) : M Outcome := do
     let vs := extVariants sf #[x]
     let encl := vs.map fun v => Iv.pt v[0]!
     let mag := encl.foldl (fun m I => max m I.mag) 0
-    let m ← extNumModel df encl (df.ulp mag + df.tau)
+    let B := df.ulp mag + df.tau
+    let m ← extNumModel df encl B
+    let m := { m with refTol := max (B / 16) (df.ulp mag + df.tau) }
     let ref ← if r.has "ref" then some <$> r.fv "ref" else pure none
     if ¬ refOk m ref then throw "the fuzzer's float64 reference is farther than B/16 from the exact value"
     return judge m (← r.fv "gpu")
@@ -1427,28 +1432,48 @@ def kComplexMlx (r : Req) (op : String) : M Outcome :=
       let part ← r.int "part"
       if re.size ≠ im.size ∨ re.isEmpty then throw "bad c_sum lengths"
       let n := re.size
-      let s := rsum (if part = 0 then re else im)
-      let mut A : Rat := 0
-      for k in [:n] do
-        A := A + (← extSqrtHi (re[k]! * re[k]! + im[k]! * im[k]!))
-      if f.mx / 4 < A then throw "c_sum may overflow"
-      extNumModel f [Iv.pt s] (((n + 2 : Nat) : Rat) * u * A + 4 * f.ulp (ab s) + f.tau)
+      let res ← (extVariants f (re ++ im)).mapM fun v => do
+        let re' := v.extract 0 n
+        let im' := v.extract n (2 * n)
+        let xs := if part = 0 then re' else im'
+        let s := rsum xs
+        let mut A : Rat := 0
+        for k in [:n] do
+          A := A + (← extSqrtHi (re'[k]! * re'[k]! + im'[k]! * im'[k]!))
+        if f.mx / 4 < A then throw "c_sum may overflow"
+        let fl := flushB f xs (xs.map fun x => [x]) false
+        pure (Iv.pt s, ((n + 2 : Nat) : Rat) * u * A + fl + 4 * f.ulp (ab s) + f.tau)
+      extNumModel f (res.map (·.1)) (res.foldl (fun m p => max m p.2) 0)
     | "c_matmul" =>
       -- z @ swapaxes(z2, -1, -2): dot product of rows (re, im) and (re2, im2)
       let re ← r.nums "re"; let im ← r.nums "im"; let re2 ← r.nums "re2"; let im2 ← r.nums "im2"
       let part ← r.int "part"
       let n := re.size
       if im.size ≠ n ∨ re2.size ≠ n ∨ im2.size ≠ n ∨ n = 0 then throw "bad c_matmul lengths"
-      let mut s : Rat := 0
-      let mut A : Rat := 0
-      for k in [:n] do
-        let p := if part = 0 then re[k]! * re2[k]! - im[k]! * im2[k]! else re[k]! * im2[k]! + im[k]! * re2[k]!
-        s := s + p
-        let az ← extSqrtHi (re[k]! * re[k]! + im[k]! * im[k]!)
-        let az2 ← extSqrtHi (re2[k]! * re2[k]! + im2[k]! * im2[k]!)
-        A := A + az * az2
-      if f.mx / 4 < A then throw "c_matmul may overflow"
-      extNumModel f [Iv.pt s] (((n + 4 : Nat) : Rat) * u * A + 4 * f.ulp (ab s) + f.tau)
+      let res ← (extVariants f (re ++ im ++ re2 ++ im2)).mapM fun v => do
+        let re' := v.extract 0 n
+        let im' := v.extract n (2 * n)
+        let re2' := v.extract (2 * n) (3 * n)
+        let im2' := v.extract (3 * n) (4 * n)
+        let mut s : Rat := 0
+        let mut A : Rat := 0
+        let mut terms : Array Rat := #[]
+        let mut fs : Array (List Rat) := #[]
+        for k in [:n] do
+          let (t1, f1, t2, f2) : Rat × List Rat × Rat × List Rat := if part = 0 then
+              (re'[k]! * re2'[k]!, [re'[k]!, re2'[k]!], -(im'[k]! * im2'[k]!), [im'[k]!, im2'[k]!])
+            else
+              (re'[k]! * im2'[k]!, [re'[k]!, im2'[k]!], im'[k]! * re2'[k]!, [im'[k]!, re2'[k]!])
+          s := s + t1 + t2
+          terms := (terms.push t1).push t2
+          fs := (fs.push f1).push f2
+          let az ← extSqrtHi (re'[k]! * re'[k]! + im'[k]! * im'[k]!)
+          let az2 ← extSqrtHi (re2'[k]! * re2'[k]! + im2'[k]! * im2'[k]!)
+          A := A + az * az2
+        if f.mx / 4 < A then throw "c_matmul may overflow"
+        let fl := flushB f terms fs true
+        pure (Iv.pt s, ((n + 4 : Nat) : Rat) * u * A + fl + 4 * f.ulp (ab s) + f.tau)
+      extNumModel f (res.map (·.1)) (res.foldl (fun m p => max m p.2) 0)
     | _ =>
       -- MLX `cu_*` unary complex ops (part = 0 real, 1 imag)
       let a ← r.num "re"; let b ← r.num "im"; let part ← r.int "part"
@@ -1563,44 +1588,74 @@ def kComplexTorch (r : Req) (op : String) : M Outcome := do
     let a ← r.nums "a"; let b ← r.nums "b"
     if a.size ≠ b.size ∨ a.isEmpty then throw "bad complex sum"
     let K := a.size
-    let sr := rsum a; let si := rsum b
     let denom : Rat := if op == "c_mean" then K else 1
-    let mut S : Rat := 0
-    for k in [:K] do
-      S := S + (← extSqrtHi (a[k]! * a[k]! + b[k]! * b[k]!))
-    if f.mx / 8 < S then throw "complex sum may overflow"
-    S := S / denom
-    let B := (((K + 8 : Nat) : Rat) * 2 * u * S + 1 / 10 ^ 30 + f.tau)
-    extJudgeC r [(Iv.pt (sr / denom), Iv.pt (si / denom))] B
+    let res ← (extVariants f (a ++ b)).mapM fun v => do
+      let a' := v.extract 0 K
+      let b' := v.extract K (2 * K)
+      let sr := rsum a'; let si := rsum b'
+      let mut S : Rat := 0
+      for k in [:K] do
+        S := S + (← extSqrtHi (a'[k]! * a'[k]! + b'[k]! * b'[k]!))
+      if f.mx / 8 < S then throw "complex sum may overflow"
+      let fl := flushB f a' (a'.map fun x => [x]) false + flushB f b' (b'.map fun x => [x]) false
+      let B := ((K + 8 : Nat) : Rat) * 2 * u * (S / denom) + fl / denom + 1 / 10 ^ 30 + f.tau
+      pure ((Iv.pt (sr / denom), Iv.pt (si / denom)), B)
+    extJudgeC r (res.map (·.1)) (res.foldl (fun m p => max m p.2) 0)
   | "c_matmul" =>
     let a ← r.nums "a"; let b ← r.nums "b"; let c ← r.nums "c"; let e ← r.nums "e"
     let K := a.size
     if b.size ≠ K ∨ c.size ≠ K ∨ e.size ≠ K ∨ K = 0 then throw "bad complex matmul"
-    let mut sr : Rat := 0; let mut si : Rat := 0; let mut S : Rat := 0
-    for k in [:K] do
-      sr := sr + a[k]! * c[k]! - b[k]! * e[k]!
-      si := si + a[k]! * e[k]! + b[k]! * c[k]!
-      S := S + (← extSqrtHi (a[k]! * a[k]! + b[k]! * b[k]!)) * (← extSqrtHi (c[k]! * c[k]! + e[k]! * e[k]!))
-    if f.mx / 8 < S then throw "complex matmul may overflow"
-    let B := ((K + 8 : Nat) : Rat) * 2 * u * S + 1 / 10 ^ 30 + f.tau
-    extJudgeC r [(Iv.pt sr, Iv.pt si)] B
+    let res ← (extVariants f (a ++ b ++ c ++ e)).mapM fun v => do
+      let a' := v.extract 0 K
+      let b' := v.extract K (2 * K)
+      let c' := v.extract (2 * K) (3 * K)
+      let e' := v.extract (3 * K) (4 * K)
+      let mut sr : Rat := 0; let mut si : Rat := 0; let mut S : Rat := 0
+      let mut tr : Array Rat := #[]; let mut fr : Array (List Rat) := #[]
+      let mut ti : Array Rat := #[]; let mut fi : Array (List Rat) := #[]
+      for k in [:K] do
+        let p1 : Rat := a'[k]! * c'[k]!
+        let p2 : Rat := -(b'[k]! * e'[k]!)
+        let p3 : Rat := a'[k]! * e'[k]!
+        let p4 : Rat := b'[k]! * c'[k]!
+        sr := sr + p1 + p2
+        si := si + p3 + p4
+        tr := (tr.push p1).push p2
+        fr := (fr.push [a'[k]!, c'[k]!]).push [b'[k]!, e'[k]!]
+        ti := (ti.push p3).push p4
+        fi := (fi.push [a'[k]!, e'[k]!]).push [b'[k]!, c'[k]!]
+        S := S + (← extSqrtHi (a'[k]! * a'[k]! + b'[k]! * b'[k]!)) * (← extSqrtHi (c'[k]! * c'[k]! + e'[k]! * e'[k]!))
+      if f.mx / 8 < S then throw "complex matmul may overflow"
+      let fl := flushB f tr fr true + flushB f ti fi true
+      let B := ((K + 8 : Nat) : Rat) * 2 * u * S + fl + 1 / 10 ^ 30 + f.tau
+      pure ((Iv.pt sr, Iv.pt si), B)
+    extJudgeC r (res.map (·.1)) (res.foldl (fun m p => max m p.2) 0)
   | "c_prod" =>
     let a ← r.nums "a"; let b ← r.nums "b"
     if a.size ≠ b.size ∨ a.isEmpty ∨ a.size > 1024 then throw "bad complex prod"
     let K := a.size
-    let mut pr : Rat := 1; let mut pi : Rat := 0; let mut S : Rat := 1; let mut worst : Rat := 1
-    for k in [:K] do
-      let ak := ← extSqrtHi (a[k]! * a[k]! + b[k]! * b[k]!)
-      S := S * ak
-      worst := worst * max ak 1
-      if worst > f.mx / 8 then throw "complex partial product may overflow"
-      let nr := pr * a[k]! - pi * b[k]!
-      let ni := pr * b[k]! + pi * a[k]!
-      pr := nr; pi := ni
     let rel := max (((K + 8 : Nat) : Rat) * 2 * u) (powUp (1 + 2 * u) K - 1)
-    if worst * (1 + rel) > f.mx / 2 then throw "complex partial product may overflow"
-    let B := rel * S + 1 / 10 ^ 30 + f.tau
-    extJudgeC r [(Iv.pt pr, Iv.pt pi)] B
+    let res ← (extVariants f (a ++ b)).mapM fun v => do
+      let a' := v.extract 0 K
+      let b' := v.extract K (2 * K)
+      let mut pr : Rat := 1; let mut pi : Rat := 0; let mut S : Rat := 1
+      let mut worst : Rat := 1; let mut loMag : Rat := 1
+      for k in [:K] do
+        let ak ← extSqrtHi (a'[k]! * a'[k]! + b'[k]! * b'[k]!)
+        let zLo := max (ab a'[k]!) (ab b'[k]!)
+        S := S * ak
+        if ak > 1 then worst := worst * ak
+        if 0 < zLo ∧ zLo < 1 then loMag := loMag * zLo
+        if worst > f.mx / 8 ∨ loMag < f.mn * 2 then
+          throw "complex partial product may overflow or underflow"
+        let nr := pr * a'[k]! - pi * b'[k]!
+        let ni := pr * b'[k]! + pi * a'[k]!
+        pr := nr; pi := ni
+      if worst * (1 + rel) > f.mx / 2 ∨ loMag < f.mn * (1 + rel) then
+        throw "complex partial product may overflow or underflow"
+      let B := rel * S + 1 / 10 ^ 30 + f.tau
+      pure ((Iv.pt pr, Iv.pt pi), B)
+    extJudgeC r (res.map (·.1)) (res.foldl (fun m p => max m p.2) 0)
   | "c_mul" | "c_conj_mul" | "c_div" =>
     let a ← r.num "a"; let b ← r.num "b"; let c ← r.num "c"; let e ← r.num "e"
     let boxes ← (extVariants f #[a, b, c, e]).mapM fun v => do
@@ -2036,7 +2091,9 @@ def checkExt (r : Req) : M Outcome := do
     | "astype" => kAstype r
     | "fp_dequantize" => viaModel r fun f => do
         let v ← r.num "x"
-        extNumModel f [Iv.pt v] (f.ulp (ab v) + f.tau)
+        let B := f.ulp (ab v) + f.tau
+        let m ← extNumModel f [Iv.pt v] B
+        pure { m with refTol := max (B / 16) (f.ulp (ab v) + f.tau) }
     | "embedding" => kMove r
     | "avg_pool1d" | "avg_pool2d" | "avg_pool3d"
     | "adaptive_avg_pool1d" | "adaptive_avg_pool2d" | "adaptive_avg_pool3d" => kAvgPool r

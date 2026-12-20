@@ -70,12 +70,6 @@ def OOB : List String := ["oob-read", "oob-write"]
 (Python would compare or fail on it; the guard fails closed, `malformed`). -/
 def detInt (f : Finding) (k : String) : Option Int := int? (get f.details k)
 
-/-- A JSON integer as Python's `type(x) is int` sees it: a number written without a fraction
-or exponent (`json.dumps` of an `int`); bools and floats are not. -/
-def strictInt : Json → Option Int
-  | .num ⟨m, 0⟩ => some m
-  | _ => none
-
 def malformed (what : String) : Option String := some s!"malformed details: {what}"
 
 /-! ## The allow-rules, per producer (formerly Python's findings.RULES) -/
@@ -191,8 +185,13 @@ def deviceMaxThreads : Int := 1024
 /-- `hazard.M4_TG_MEMORY_WORKS` (`assumptions.TG_MEMORY_WORKS`). -/
 def tgMemoryWorks : Int := 65536
 
-/-- `int(x or 0)`. -/
-def intOr0 (j : Json) : Option Int := if truthy j then int? j else some 0
+/-- A strict non-negative integer, or 0 when absent (`null`); rejects booleans, floats, strings,
+and negative integers. -/
+def strictNatOr0 : Json → Option Int
+  | .null => some 0
+  | j => match strictInt j with
+    | some n => if n ≥ 0 then some n else none
+    | none => none
 
 def hazardLaunchRule (f : Finding) : Option String :=
   let what := f.d "what"
@@ -201,9 +200,10 @@ def hazardLaunchRule (f : Finding) : Option String :=
       some "threads-per-threadgroup launch-limit must name rule launch-threads"
     else
       let tpt := match f.d "tpt" with
-        | .arr a => a.toList.mapM int?
-        | j => if truthy j then none else some []
-      match tpt, intOr0 (f.d "max_threads") with
+        | .arr a => a.toList.mapM strictInt
+        | .null => some []
+        | _ => none
+      match tpt, strictNatOr0 (f.d "max_threads") with
       | some xs, some mx =>
         if !xs.all (· > 0) || mx < 0 then
           malformed "tpt must be positive integers and max_threads non-negative"
@@ -219,12 +219,12 @@ def hazardLaunchRule (f : Finding) : Option String :=
     if !pyEq (f.d "rule") (.str "launch-tg-memory") then
       some "threadgroup-memory launch-limit must name rule launch-tg-memory"
     else
-      match intOr0 (f.d "static"), intOr0 (f.d "dynamic") with
+      match strictNatOr0 (f.d "static"), strictNatOr0 (f.d "dynamic") with
       | some s, some y =>
         if s + y ≤ tgMemoryWorks then
           some s!"threadgroup memory {s + y} bytes is not above the measured 64 KiB"
         else none
-      | _, _ => malformed "static or dynamic is not an integer"
+      | _, _ => malformed "static or dynamic must be non-negative integers"
   else some s!"no launch-limit rule for {f.tier} {pyStr what}"
 
 /-- `hazard.OBSERVED_UNORDERED`: the relations seen to overlap on M4, in every direction
@@ -367,7 +367,7 @@ def diffexecRule (f : Finding) : Option String :=
           | some sigs => strs.length == caps.length && sigConfirms (pyEq path (.str "approx")) sigs strs
           | none => false
         if sig then none
-        else if truthy (get (f.d "misaligned_models") "confirmed") then none
+        else if isTrue (get (f.d "misaligned_models") "confirmed") then none
         else some s!"GPU/interpreter mismatch CONFIRMED under caps {pyStr (.arr caps.toArray)}"
 
 /-- `recording.COMPLETED`: `MTLCommandBufferStatusCompleted`. -/
@@ -386,7 +386,7 @@ def apiLifetimeRule (f : Finding) : Option String :=
   else if !pyEq (f.d "how") (.str "free") || !isTrue (f.d "unretained") then
     some "not a free under an unretained command buffer"
   else
-    let status := match get? f.details "status" with | none => some (-1) | some j => int? j
+    let status := match get? f.details "status" with | none => some (-1) | some j => strictInt j
     match status with
     | none => malformed "status is not an integer"
     | some st =>
@@ -453,10 +453,10 @@ def opCpuCheckRule (f : Finding) : Option String :=
   if f.tier != CONFIRMED || f.kind != "numeric" then
     some s!"op-cpu-check gives no {f.tier} {f.kind}"
   else if truthy (f.d "apple_code") then some "Apple code is capped at SUSPECT"
-  else if !pyEq (f.d "dispatches_in_call") (.num 1) then some "op did not bracket a single dispatch"
-  else if !pyEq (f.d "reps") (.num 3) then some "not reproduced 3/3 on GPU"
-  else if !truthy (f.d "cpu_within") then some "CPU value not within Lean bound"
-  else if !truthy (f.d "lean_confirmed") then some "GPU value not confirmed by fuzzcheck"
+  else if strictInt (f.d "dispatches_in_call") != some (1 : Int) then some "op did not bracket a single dispatch"
+  else if strictInt (f.d "reps") != some (3 : Int) then some "not reproduced 3/3 on GPU"
+  else if !isTrue (f.d "cpu_within") then some "CPU value not within Lean bound"
+  else if !isTrue (f.d "lean_confirmed") then some "GPU value not confirmed by fuzzcheck"
   else if !pyEq (f.d "fresh") (.str "REPRODUCED") then some "not reproduced in a fresh process"
   else none
 
@@ -466,7 +466,7 @@ def kernelIdentityRule (f : Finding) : Option String :=
   else if truthy (f.d "apple_code") then some "Apple code is capped at SUSPECT"
   else if truthy (f.d "lazy") then some "lazy evaluation is capped at SUSPECT"
   else if truthy (f.d "ambiguous") then some "ambiguous mark bracket is capped at SUSPECT"
-  else if !pyEq (f.d "dispatches_in_call") (.num 1) then some "call did not bracket a single dispatch"
+  else if strictInt (f.d "dispatches_in_call") != some (1 : Int) then some "call did not bracket a single dispatch"
   else none
 
 /-- The allow-rule of each producer (`details.source`; formerly Python's findings.RULES). -/
@@ -981,7 +981,7 @@ theorem diffexec_pass (f : Finding) (hs : source f = .str "diffexec") (ha : appl
     (h : violation f = none) :
     f.tier = CONFIRMED ∧
       ((pyEq (f.d "path") (.str "exact") = true ∧ capList f.details = some []) ∨
-       truthy (f.d "signature") = true ∨ truthy (get (f.d "misaligned_models") "confirmed") = true) := by
+       truthy (f.d "signature") = true ∨ isTrue (get (f.d "misaligned_models") "confirmed") = true) := by
   rw [violation_rule f "diffexec" diffexecRule ht ha hs (by simp [rules])] at h
   by_cases hc : f.tier = CONFIRMED
   · refine ⟨hc, ?_⟩
@@ -997,7 +997,7 @@ theorem diffexec_pass (f : Finding) (hs : source f = .str "diffexec") (ha : appl
       · simp only [he, Bool.false_eq_true, ite_false] at h
         by_cases hsig : truthy (f.d "signature") = true
         · exact .inr (.inl hsig)
-        · by_cases hm : truthy (get (f.d "misaligned_models") "confirmed") = true
+        · by_cases hm : isTrue (get (f.d "misaligned_models") "confirmed") = true
           · exact .inr (.inr hm)
           · simp [hsig, hm] at h
   · simp [diffexecRule, hc] at h

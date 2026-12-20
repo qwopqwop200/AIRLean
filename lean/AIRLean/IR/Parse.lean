@@ -1389,6 +1389,18 @@ def scan (b : ByteArray) (lazy : Bool) : Except Err (Top × OMap Function × OMa
   pure (⟨L, tys, types, globals, metadata, attrGroups, mdRaw, namedMd, triple, datalayout⟩, fns,
     lines)
 
+/-- Global function names referenced by an `llvm.global_ctors` entry, unwrapping only
+pointer-preserving casts/GEPs and collecting both arms of `select`. -/
+private def ctorGlobals : Value → List String
+  | .global nm _ => [nm]
+  | .cexpr _ e =>
+    match e with
+    | .gep _ _ v _ => ctorGlobals v
+    | .cast op v => if op == "bitcast" || op == "addrspacecast" then ctorGlobals v else []
+    | .select _ a b => ctorGlobals a ++ ctorGlobals b
+    | _ => []
+  | _ => []
+
 /-- The module of `t` and the functions `fns`, with the kernels the `!air.kernel` nodes
 `kernelRefs` describe: module metadata (`_fill_module_md`), kernels (`_kernel_info`) and static
 initialisers. -/
@@ -1437,7 +1449,7 @@ def assemble (t : Top) (fns : OMap Function) (kernelRefs : Array Nat) : Except E
           match ← liftE (kernelArg xs) with
           | some ka => args := args.push ka
           | none =>
-            if fn.isNone then throw ⟨0, s!"kernel {kname}: argument without a position"⟩
+            throw ⟨0, s!"kernel {kname}: argument without a position"⟩
     let mut mwg := none
     for x in node.extract 3 node.size do
       let x ← match x with
@@ -1458,13 +1470,7 @@ def assemble (t : Top) (fns : OMap Function) (kernelRefs : Array Nat) : Except E
     if let some (.agg _ es) := g.init then
       for e in es do
         if let .agg _ (_ :: fn :: _) := e then
-          let mut fn := fn
-          repeat
-            match fn with
-            | .cexpr _ (.gep _ _ v _) | .cexpr _ (.cast _ v) | .cexpr _ (.bin _ _ v _)
-            | .cexpr _ (.icmp _ v _) | .cexpr _ (.fcmp _ v _) | .cexpr _ (.select v _ _) => fn := v
-            | _ => break
-          if let .global nm _ := fn then
+          for nm in ctorGlobals fn do
             if !inits.contains nm then inits := inits.push nm
   pure {
     triple, datalayout

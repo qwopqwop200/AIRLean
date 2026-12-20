@@ -203,9 +203,9 @@ private def atomicMemInfo (g : G) (name : String) (rty : Ty) (vals : Array Val) 
     let n := match GroupEval.fkindOf tyS, GroupEval.vecAtomicTy? tyS with
       | some k, _ => k.bits / 8
       | _, some (vn, .float k) => vn * (k.bits / 8)
-      | _, some (vn, .int w) => vn * (w / 8)
+      | _, some (vn, .int w) => vn * ((w + 7) / 8)
       | _, _ =>
-        if tyS.startsWith "i" then ((tyS.drop 1).toString.toNat?.map (· / 8)).getD (g.size rty)
+        if tyS.startsWith "i" then ((tyS.drop 1).toString.toNat?.map (fun w => (w + 7) / 8)).getD (g.size rty)
         else g.size rty
     (op != "load", op == "store", vals.getD 0 default, n)
 
@@ -266,7 +266,7 @@ def obs : Obs T G where
         if name.startsWith "llvm.memcpy" || name.startsWith "llvm.memmove" then
           ((intOf (v 2)).elim g (g.copy (v 0) (v 1)), th, none)
         else if name.startsWith "llvm.memset" then
-          ((intOf (v 2)).elim g fun n => g.mark (v 0) n ((ops[1]?.map tOf).getD false), th, none)
+          ((intOf (v 2)).elim g fun n => g.mark (v 0) n (anyT || s.vals.any hasUndef), th, none)
         else (g, th, tag plain)
       | .atomicrmw _ _ ty _ _ | .cmpxchg _ _ _ ty _ _ _ =>
         let g := if anyT then g.mark (v 0) (g.size ty) true else g

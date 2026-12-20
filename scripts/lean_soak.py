@@ -825,6 +825,11 @@ def _build_verified_seeds(tmp: Path) -> tuple[Path, dict, list[dict]]:
     lines = verify.dispatch_lines(rec, {d.key()})
     stageb_cert = verify.certificate(f, d, d, str(ll), rec, lines[d.key()])
 
+    api_rec = tmp / "api_seed.jsonl"
+    api_rec.write_text("")
+    Path(f"{api_rec}.events.jsonl").write_text(
+        json.dumps({"pid": 1, "epoch": 0, "n": 0, "ev": "concurrent", "tid": 1, "other_tid": 2}) + "\n"
+    )
     dec_certs = [
         verify.decider_certificate(
             "observed",
@@ -842,7 +847,7 @@ def _build_verified_seeds(tmp: Path) -> tuple[Path, dict, list[dict]]:
         verify.decider_certificate(
             "apicheck",
             {"kind": "api-concurrent-use", "tier": DEFINITE, "kernel": "k", "source": "api-concurrent"},
-            {"concurrent": [[1, 2]]},
+            {"events": [str(api_rec), 1, 0]},
         ),
     ]
     return rec, stageb_cert, dec_certs
@@ -858,8 +863,8 @@ def _tamper_cert(cert: dict, rng: random.Random) -> bytes:
                 c["payload"]["request"]["exact_diff"] = 0
             elif "request" in c["payload"]:
                 c["payload"]["request"] = "id=0 op=torch.right_shift dt=int32 odt=int32 gpu=-1 ref=-1 x=-12 y=32"
-            elif "concurrent" in c["payload"]:
-                c["payload"]["concurrent"] = [[1, 1]]
+            elif "events" in c["payload"]:
+                c["payload"]["events"] = [c["payload"]["events"][0], 999, 0]
         elif "finding" in c and isinstance(c["finding"], dict):
             fact = c["finding"].get("fact")
             if isinstance(fact, dict) and "offset" in fact:

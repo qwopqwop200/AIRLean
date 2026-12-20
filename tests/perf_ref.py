@@ -348,8 +348,17 @@ def dead_writes_ref(n: int, accs: list, bid: str, ordered) -> list:
             pend &= ~r
             hit = pend & w1
             if hit.any():
+                for k in range(j + 1, len(accs)):
+                    if not ordered(j, k):
+                        if S[k] is None:
+                            hit[:] = False
+                            break
+                        hit &= ~S[k][0]
+                        if not hit.any():
+                            break
+            if hit.any():
                 out.append((i, j, int(hit.sum()), written))
-                pend &= ~w1
+                pend &= ~hit
             if not pend.any():
                 break
     return out

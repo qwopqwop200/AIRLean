@@ -284,3 +284,19 @@ def test_compile_shader_expanded_include_and_uniquify_are_clean_while_body_misma
     fs = kernelid.findings(rec, ds_bad)
     assert len(fs) == 2
     assert all(f.kind == "kernel-identity-mismatch" and f.tier == DEFINITE for f in fs)
+
+
+def test_include_only_expected_source_does_not_match_arbitrary_pipeline(tmp_path):
+    """LBUG025: expected source containing only #include directives must not match any pipeline."""
+    rec = tmp_path / "inc_only.jsonl"
+    _write_meta(rec, [{
+        "phase": "mark", "pid": 400, "seq": 1,
+        "label": "airlean:kcall " + json.dumps({
+            "api": "compile_shader", "name": "k",
+            "source": "#include <metal_stdlib>\n", "lazy": False, "s0": 0, "s1": 1,
+        }),
+    }])
+    ds = [_mk_dispatch("k", 0, "kernel void k() {}", pid=400)]
+    fs = kernelid.findings(rec, ds)
+    assert len(fs) == 1 and fs[0].kind == "kernel-identity-mismatch" and fs[0].tier == DEFINITE
+

@@ -131,8 +131,51 @@ def test_verify_observed_certificates(tmp_path: Path):
     assert _check(tmp_path, "ki_lazy", ki_lazy)[1][0] == REFUTED
 
 
+def _write_api_recording(
+    tmp_path: Path, name: str, events: list[dict], meta: list[dict] | None = None
+) -> Path:
+    rec = tmp_path / name
+    rec.write_text("")
+    Path(f"{rec}.events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in events))
+    if meta is not None:
+        Path(f"{rec}.meta.jsonl").write_text("".join(json.dumps(m) + "\n" for m in meta))
+    return rec
+
+
 def test_verify_apicheck_certificates(tmp_path: Path):
+    uaf_ok_rec = _write_api_recording(tmp_path, "rec_uaf_ok", [
+        {"pid": 1, "epoch": 0, "n": 0, "ev": "cb", "cb": 1, "q": 10, "unretained": 1},
+        {"pid": 1, "epoch": 0, "n": 1, "ev": "enc", "enc": 100, "cb": 1, "kind": "blit"},
+        {"pid": 1, "epoch": 0, "n": 2, "ev": "blit", "cb": 1, "enc": 100, "dst": ["b1", 99], "size": 64},
+        {"pid": 1, "epoch": 0, "n": 3, "ev": "commit", "cb": 1},
+        {"pid": 1, "epoch": 0, "n": 5, "ev": "release", "uid": 99, "how": "free", "pending": [[1, 2, True]]},
+    ])
+    uaf_bad_rec = _write_api_recording(tmp_path, "rec_uaf_bad", [
+        {"pid": 1, "epoch": 0, "n": 0, "ev": "cb", "cb": 1, "q": 10, "unretained": 1},
+        {"pid": 1, "epoch": 0, "n": 1, "ev": "enc", "enc": 100, "cb": 1, "kind": "blit"},
+        {"pid": 1, "epoch": 0, "n": 2, "ev": "blit", "cb": 1, "enc": 100, "dst": ["b1", 99], "size": 64},
+        {"pid": 1, "epoch": 0, "n": 3, "ev": "commit", "cb": 1},
+        {"pid": 1, "epoch": 0, "n": 4, "ev": "complete", "cb": 1, "status": 4},
+        {"pid": 1, "epoch": 0, "n": 5, "ev": "release", "uid": 99, "how": "free", "pending": [[1, 4, True]]},
+    ])
+    uaf_disp_rec = _write_api_recording(tmp_path, "rec_uaf_disp", [
+        {"pid": 1, "epoch": 0, "n": 0, "ev": "cb", "cb": 1, "q": 10, "unretained": 1},
+        {"pid": 1, "epoch": 0, "n": 1, "ev": "enc", "enc": 100, "cb": 1, "kind": "compute"},
+        {"pid": 1, "epoch": 0, "n": 2, "ev": "dispatch", "cb": 1, "enc": 100, "bufs": [["b1", 99]]},
+        {"pid": 1, "epoch": 0, "n": 3, "ev": "commit", "cb": 1},
+        {"pid": 1, "epoch": 0, "n": 5, "ev": "release", "uid": 99, "how": "free", "pending": [[1, 2, True]]},
+    ])
     uaf_ok = decider_certificate(
+        "apicheck",
+        {"kind": "use-after-free", "tier": DEFINITE, "source": "api-lifetime", "kernel": "k"},
+        {"events": [str(uaf_ok_rec), 1, 0]},
+    )
+    uaf_bad = decider_certificate(
+        "apicheck",
+        {"kind": "use-after-free", "tier": DEFINITE, "source": "api-lifetime", "kernel": "k"},
+        {"events": [str(uaf_bad_rec), 1, 0]},
+    )
+    uaf_inline = decider_certificate(
         "apicheck",
         {"kind": "use-after-free", "tier": DEFINITE, "source": "api-lifetime", "kernel": "k"},
         {
@@ -140,39 +183,56 @@ def test_verify_apicheck_certificates(tmp_path: Path):
             "releases": [[5, 99, "free", [[1, 2, True, True]]]],
         },
     )
-    uaf_bad = decider_certificate(
+    uaf_forged_air = decider_certificate(
         "apicheck",
         {"kind": "use-after-free", "tier": DEFINITE, "source": "api-lifetime", "kernel": "k"},
-        {
-            "cbs": [[1, 10, True, 1, None, None, 3, False]],
-            "releases": [[5, 99, "free", [[1, 4, True, True]]]],
-        },
+        {"events": [str(uaf_disp_rec), 1, 0], "quiet": [2], "uses": [[2, 99]]},
     )
     assert _check(tmp_path, "uaf_ok", uaf_ok)[1][0] == VERIFIED
     assert _check(tmp_path, "uaf_bad", uaf_bad)[1][0] == REFUTED
+    assert _check(tmp_path, "uaf_inline", uaf_inline)[1][0] == UNCHECKED
+    assert _check(tmp_path, "uaf_forged_air", uaf_forged_air)[1][0] == REFUTED
 
+    conc_ok_rec = _write_api_recording(tmp_path, "rec_conc_ok", [
+        {"pid": 1, "epoch": 0, "n": 0, "ev": "concurrent", "tid": 101, "other_tid": 202},
+    ])
+    conc_bad_rec = _write_api_recording(tmp_path, "rec_conc_bad", [
+        {"pid": 1, "epoch": 0, "n": 0, "ev": "concurrent", "tid": 101, "other_tid": 101},
+    ])
     conc_ok = decider_certificate(
         "apicheck",
         {"kind": "api-concurrent-use", "tier": DEFINITE, "source": "api-concurrent", "kernel": "k"},
-        {"concurrent": [[101, 202]]},
+        {"events": [str(conc_ok_rec), 1, 0]},
     )
     conc_bad = decider_certificate(
         "apicheck",
         {"kind": "api-concurrent-use", "tier": DEFINITE, "source": "api-concurrent", "kernel": "k"},
-        {"concurrent": [[101, 101]]},
+        {"events": [str(conc_bad_rec), 1, 0]},
     )
     assert _check(tmp_path, "conc_ok", conc_ok)[1][0] == VERIFIED
     assert _check(tmp_path, "conc_bad", conc_bad)[1][0] == REFUTED
 
+    val_ok_rec = _write_api_recording(
+        tmp_path, "rec_val_ok",
+        [{"pid": 1, "epoch": 0, "n": 0, "ev": "cb", "cb": 1}],
+        [{"pid": 1, "epoch": 0, "phase": "note", "what": "api-validation",
+          "message": "Compute Function(k): missing Buffer binding at index 0"}],
+    )
+    val_bad_rec = _write_api_recording(
+        tmp_path, "rec_val_bad",
+        [{"pid": 1, "epoch": 0, "n": 0, "ev": "cb", "cb": 1}],
+        [{"pid": 1, "epoch": 0, "phase": "note", "what": "api-validation",
+          "message": "unrelated benign log line"}],
+    )
     val_ok = decider_certificate(
         "apicheck",
         {"kind": "gpu-validation", "tier": DEFINITE, "source": "api-validation", "kernel": "k"},
-        {"validation": ["Compute Function(k): missing Buffer binding at index 0"]},
+        {"events": [str(val_ok_rec), 1, 0]},
     )
     val_bad = decider_certificate(
         "apicheck",
         {"kind": "gpu-validation", "tier": DEFINITE, "source": "api-validation", "kernel": "k"},
-        {"validation": ["unrelated benign log line"]},
+        {"events": [str(val_bad_rec), 1, 0]},
     )
     assert _check(tmp_path, "val_ok", val_ok)[1][0] == VERIFIED
     assert _check(tmp_path, "val_bad", val_bad)[1][0] == REFUTED
@@ -189,8 +249,14 @@ def test_verify_hazardcheck_certificates(tmp_path: Path):
         {"kind": "launch-limit", "tier": DEFINITE, "source": "hazard-launch", "kernel": "k"},
         {"kind": "launch", "row": [[256, 1, 1], 1024, True, 0, 0]},
     )
+    launch_short = decider_certificate(
+        "hazardcheck",
+        {"kind": "launch-limit", "tier": DEFINITE, "source": "hazard-launch", "kernel": "k"},
+        {"kind": "launch", "row": [[2048, 1, 1], 1024, True, 0]},
+    )
     assert _check(tmp_path, "hz_launch_ok", launch_ok)[1][0] == VERIFIED
     assert _check(tmp_path, "hz_launch_bad", launch_bad)[1][0] == REFUTED
+    assert _check(tmp_path, "hz_launch_short", launch_short)[1][0] == UNCHECKED
 
     unw_ok = decider_certificate(
         "hazardcheck",
@@ -454,10 +520,30 @@ def test_decider_cert_seals_under_own_decider_not_airlean_check_sem(tmp_path, mo
         assert v_g == VERIFIED
         assert Path(log).read_text().strip() == ""
 
+    # apicheck without recording events fails closed and mints no seal
+    inline_api = decider_certificate(
+        "apicheck",
+        {"kind": "use-after-free", "tier": DEFINITE, "source": "api-lifetime", "kernel": "k"},
+        {
+            "cbs": [[1, 10, True, 1, None, None, None, False]],
+            "releases": [[5, 99, "free", [[1, 2, True, True]]]],
+        },
+    )
+    with seal.session() as log:
+        v_ia, _ = _check(tmp_path, "inline_api", inline_api)[1]
+        assert v_ia == UNCHECKED
+        assert Path(log).read_text().strip() == ""
+
     # apicheck api-validation rejects kernel mismatch
+    bad_api_k_rec = _write_api_recording(
+        tmp_path, "rec_bad_api_k",
+        [{"pid": 1, "epoch": 0, "n": 0, "ev": "cb", "cb": 1}],
+        [{"pid": 1, "epoch": 0, "phase": "note", "what": "api-validation",
+          "message": "Compute Function(real_k): missing Buffer binding at index 0"}],
+    )
     bad_api_k = decider_certificate(
         "apicheck",
         {"kind": "gpu-validation", "tier": DEFINITE, "source": "api-validation", "kernel": "other_k"},
-        {"validation": ["Compute Function(real_k): missing Buffer binding at index 0"]},
+        {"events": [str(bad_api_k_rec), 1, 0]},
     )
     assert _check(tmp_path, "bad_api_k", bad_api_k)[1][0] == UNCHECKED

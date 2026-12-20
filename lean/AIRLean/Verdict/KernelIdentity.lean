@@ -71,7 +71,7 @@ def matchesSource (pipeline expected : String) : Bool :=
   if containsSubstr pipeline expected then true
   else
     let p := nonIncludeChunks expected
-    p.1 && containsOrdered pipeline p.2
+    p.1 && !p.2.isEmpty && containsOrdered pipeline p.2
 
 /-- Verdict rule for custom / JIT kernel identity. -/
 def decide (expected pipeline : String) (lazy ambiguous apple : Bool) (dispatchesInCall : Nat) :

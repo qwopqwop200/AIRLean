@@ -103,10 +103,12 @@ def valMatches (m : String) : List ValMatch :=
       | none => go f rest
   go (m.length + 1) m.toList
 
-/-- `_FUNCTION_RE.search`: the compute function a message names. -/
+/-- `_FUNCTION_RE.search` / `live._KERNEL`: the compute or kernel function a message names
+(`(?:executing|used in) (?:compute|kernel) function:? "([^"]+)"`). -/
 def functionOf (m : String) : Option String :=
   let at? (cs : List Char) : Option String := do
-    let cs ← lit "executing compute function" cs
+    let cs ← (lit "executing " cs).orElse fun _ => lit "used in " cs
+    let cs ← (lit "compute function" cs).orElse fun _ => lit "kernel function" cs
     let cs := (lit ":" cs).getD cs
     let cs ← lit " \"" cs
     let (name, cs) ← plus (· != '"') cs

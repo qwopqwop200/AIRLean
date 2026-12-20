@@ -52,10 +52,20 @@ def deadWrites (n : Nat) (sides : Array (Option Side)) (ord : Nat → Nat → Bo
       let some (r, w1) := S[j]! | break
       if !ord i j then break
       pend := pend.zipWith (fun p x => p && !x) r
-      let hit := pend.zipWith (· && ·) w1
+      let mut hit := pend.zipWith (· && ·) w1
+      if hit.any id then
+        for k in [j + 1:S.size] do
+          if !ord j k then
+            match S[k]! with
+            | none =>
+              hit := Array.replicate hit.size false
+              break
+            | some (rk, _) =>
+              hit := hit.zipWith (fun h x => h && !x) rk
+              if !hit.any id then break
       if hit.any id then
         out := out ++ [(i, j, count hit, written)]
-        pend := pend.zipWith (fun p x => p && !x) w1
+        pend := pend.zipWith (fun p x => p && !x) hit
       if !pend.any id then break
   return out
 

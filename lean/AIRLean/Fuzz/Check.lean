@@ -644,8 +644,8 @@ def intRef (r : Req) (op : String) (bits : Nat) (signed : Bool) : M Int := do
   | "maximum" => return max a b
   | "bitwise_and" => return bitop bits (· &&& ·) a b
   | "bitwise_xor" => return bitop bits (· ^^^ ·) a b
-  | "left_shift" => return if b ≥ bits then 0 else a * 2 ^ b.toNat
-  | "right_shift" => return if b ≥ bits then (if signed ∧ a < 0 then -1 else 0) else a.fdiv (2 ^ b.toNat)
+  | "left_shift" => if b < 0 then throw "negative shift" else return if b ≥ bits then 0 else a * 2 ^ b.toNat
+  | "right_shift" => if b < 0 then throw "negative shift" else return if b ≥ bits then (if signed ∧ a < 0 then -1 else 0) else a.fdiv (2 ^ b.toNat)
   | _ => throw s!"integer op {op} not modelled"
 where rsumI (xs : Array Int) : Int := xs.foldl (· + ·) 0
 

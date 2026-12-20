@@ -41,17 +41,52 @@ def get (d : Json) (k : String) : Json :=
 /-- `x is True`. -/
 def isTrue (j : Json) : Bool := j == .bool true
 
+/-- A JSON integer as Python's `type(x) is int` sees it: a number written without a fraction
+or exponent (`json.dumps` of an `int`); bools and floats are not. -/
+def strictInt : Json → Option Int
+  | .num ⟨m, 0⟩ => some m
+  | _ => none
+
 /-- The integer a JSON number or a bool stands for (Python: `bool` is an `int`); `none` for
-anything else, a fraction included. -/
+anything else, a fraction included. Short-circuits zero and exponents larger than the digit
+count of `m` to avoid unbounded `10 ^ e` allocation. -/
 def int? : Json → Option Int
-  | .num ⟨m, e⟩ => if m % (10 ^ e : Nat) == 0 then some (m / (10 ^ e : Nat)) else none
+  | .num ⟨m, 0⟩ => some m
+  | .num ⟨0, _⟩ => some 0
+  | .num ⟨m, e⟩ =>
+    if e ≥ (toString m.natAbs).length then none
+    else if m % (10 ^ e : Nat) == 0 then some (m / (10 ^ e : Nat)) else none
   | .bool b => some (if b then 1 else 0)
   | _ => none
+
+/-- Exact ordering on JSON numbers (`mantissa * 10^(-exponent)`) without computing `10 ^ exponent`. -/
+def cmpJsonNumber (a b : JsonNumber) : Ordering :=
+  let sa : Int := if a.mantissa < 0 then -1 else if a.mantissa > 0 then 1 else 0
+  let sb : Int := if b.mantissa < 0 then -1 else if b.mantissa > 0 then 1 else 0
+  if sa != sb then compare sa sb
+  else if sa == 0 then .eq
+  else
+    let da := toString a.mantissa.natAbs
+    let db := toString b.mantissa.natAbs
+    let ea : Int := (da.length : Int) - (a.exponent : Int)
+    let eb : Int := (db.length : Int) - (b.exponent : Int)
+    let magOrd :=
+      if ea != eb then compare ea eb
+      else
+        let na := String.ofList (da.toList.reverse.dropWhile (· == '0')).reverse
+        let nb := String.ofList (db.toList.reverse.dropWhile (· == '0')).reverse
+        compare na nb
+    if sa < 0 then
+      match magOrd with
+      | .lt => .gt
+      | .eq => .eq
+      | .gt => .lt
+    else magOrd
 
 /-- Python `==` on JSON values: numbers (and bools) by value, lists element-wise, objects by
 their key-value sets. -/
 partial def pyEq : Json → Json → Bool
-  | .num a, .num b => a.mantissa * (10 ^ b.exponent : Nat) == b.mantissa * (10 ^ a.exponent : Nat)
+  | .num a, .num b => cmpJsonNumber a b == .eq
   | .num a, .bool b => pyEq (.num a) (.num ⟨if b then 1 else 0, 0⟩)
   | .bool a, .num b => pyEq (.num ⟨if a then 1 else 0, 0⟩) (.num b)
   | .bool a, .bool b => a == b

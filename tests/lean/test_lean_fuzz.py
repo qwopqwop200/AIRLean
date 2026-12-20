@@ -415,3 +415,126 @@ def test_triage_lean_failure_is_a_tool_failure(fuzzcheck, monkeypatch, tmp_path)
     monkeypatch.setattr(leanexe, "BIN", tmp_path / "missing")
     with pytest.raises(ToolError, match="fuzz CONFIRMED needs `lake exe fuzzcheck`: no fuzzcheck"):
         run(1.0)
+
+
+def test_fuzzcheck_soundness_regressions(fuzzcheck):
+    """Regression tests for LBUG011–LBUG019 (zero false positives on FTZ, underflow, overflow,
+    addmm alpha=0, destination-rounded cast refs, and negative integer shifts)."""
+    hx = LF.hx
+    sub32 = 2.0 ** -127
+    z, one, nan, inf = hx(0.0), hx(1.0), hx(np.nan), hx(np.inf)
+
+    # LBUG011: complex reductions under FTZ & c_prod intermediate underflow
+    sub16 = ",".join([hx(sub32)] * 16)
+    z16 = ",".join([z] * 16)
+    a16 = ",".join([hx(2.0 ** -100)] * 16)
+    c16 = ",".join([hx(2.0 ** -27)] * 16)
+    p100, m100 = hx(2.0 ** 100), hx(2.0 ** -100)
+    r16 = hx(16 * sub32)
+    c_lines = [
+        f"op=mlx.c_sum dt=float32 part=0 re={sub16} im={z16} ref={r16} gpu={z}",
+        f"op=mlx.c_sum dt=float32 part=0 re={sub16} im={z16} ref={r16} gpu={one}",
+        f"op=mlx.c_matmul dt=float32 part=0 re={a16} im={z16} re2={c16} im2={z16} ref={r16} gpu={z}",
+        f"op=mlx.c_matmul dt=float32 part=0 re={a16} im={z16} re2={c16} im2={z16} ref={r16} gpu={one}",
+        f"op=torch.c_sum dt=float32 a={sub16} b={z16} ref={r16} ref_im={z} gpu={z} gpu_im={z}",
+        f"op=torch.c_mean dt=float32 a={sub16} b={z16} ref={hx(sub32)} ref_im={z} gpu={z} gpu_im={z}",
+        f"op=torch.c_sum dt=float32 a={sub16} b={z16} ref={r16} ref_im={z} gpu={one} gpu_im={z}",
+        f"op=torch.c_matmul dt=float32 a={a16} b={z16} c={c16} e={z16} ref={r16} ref_im={z} gpu={z} gpu_im={z}",
+        f"op=torch.c_prod dt=float32 a={m100},{m100},{p100} b={z},{z},{z} gpu={z} gpu_im={z}",
+        f"op=torch.c_prod dt=float32 a={hx(2.0)},{hx(3.0)} b={z},{z} gpu={hx(6.0)} gpu_im={z}",
+        f"op=torch.c_prod dt=float32 a={hx(2.0)},{hx(3.0)} b={z},{z} gpu={hx(9.0)} gpu_im={z}",
+    ]
+    assert [a["verdict"] for a in fuzzcheck(c_lines)] == [
+        "within", "confirmed", "within", "confirmed",
+        "within", "within", "confirmed", "within",
+        "unchecked", "within", "confirmed",
+    ]
+
+    # LBUG012: scatter_reduce prod intermediate overflow/underflow vs intentional +-2 overflow
+    twos = ",".join([hx(2.0)] * 130)
+    idx130 = ",".join(["0"] * 130)
+    sr_base = "op=torch.scatter_reduce dt=float32"
+    sr_lines = [
+        f"{sr_base} self={p100} t=0 n=1 i=0,0 v={p100},{z} red=prod inc=1 gpu={nan}",
+        f"{sr_base} self={m100} t=0 n=1 i=0,0 v={m100},{p100} red=prod inc=1 gpu={z}",
+        f"{sr_base} self={p100} t=0 n=1 i=0,0 v={p100},{m100} red=prod inc=1 gpu={inf}",
+        f"{sr_base} self={hx(2.0)} t=0 n=1 i={idx130} v={twos} red=prod inc=1 gpu={inf}",
+        f"{sr_base} self={hx(2.0)} t=0 n=1 i={idx130} v={twos} red=prod inc=1 gpu={z}",
+    ]
+    assert [a["verdict"] for a in fuzzcheck(sr_lines)] == ["unchecked", "unchecked", "unchecked", "within", "confirmed"]
+
+    # LBUG013: sdpa FTZ subnormals (normal path and fully masked o0 path)
+    sdpa_ref = hx(math.exp(1.0) / (math.exp(1.0) + math.exp(-1.0)))
+    o0_ftz = hx(math.exp(1.0) / (math.exp(1.0) + 1.0))
+    p127, n127 = hx(2.0 ** 127), hx(-(2.0 ** 127))
+    s32, f5 = hx(sub32), hx(5.0)
+    sdpa_lines = [
+        f"op=mlx.sdpa dt=float32 q={s32} k={p127},{n127} v={one},{z} scale={one} ref={sdpa_ref} gpu={hx(0.5)}",
+        f"op=mlx.sdpa dt=float32 q={s32} k={p127},{n127} v={one},{z} scale={one} ref={sdpa_ref} gpu={z}",
+        f"op=mlx.sdpa dt=float32 q={s32},{one} k={p127},{one},{n127},{z} v={one},{z} scale={one} keep=0,0 gpu={o0_ftz}",
+        f"op=mlx.sdpa dt=float32 q={s32},{one} k={p127},{one},{n127},{z} v={one},{z} scale={one} keep=0,0 gpu={f5}",
+    ]
+    assert [a["verdict"] for a in fuzzcheck(sdpa_lines)] == ["within", "confirmed", "within", "confirmed"]
+
+    # LBUG014: var/std FTZ squared deviation underflow with ddof > 0
+    d = 3.0 * (2.0 ** -65)
+    vx = ",".join(hx(v) for v in (d, -d, d, -d))
+    var_lines = [
+        f"op=torch.var dt=float32 ddof=3 x={vx} gpu={z}",
+        f"op=torch.std dt=float32 ddof=3 x={vx} gpu={z}",
+        f"op=torch.var dt=float32 ddof=3 x={vx} gpu={one}",
+        f"op=torch.std dt=float32 ddof=3 x={vx} gpu={one}",
+    ]
+    assert [a["verdict"] for a in fuzzcheck(var_lines)] == ["within", "within", "confirmed", "confirmed"]
+
+    # LBUG015: mlx.median even-length intermediate sum overflow
+    med_lines = [
+        f"op=mlx.median dt=float32 x={hx(2.0 ** 127)},{hx(2.0 ** 127 + 2.0 ** 104)} gpu={inf}",
+        f"op=mlx.median dt=float32 x={hx(2.0 ** 127)},{hx(2.0 ** 127)} gpu={inf}",
+        f"op=mlx.median dt=float32 x={one},{hx(3.0)} gpu={hx(2.0)}",
+        f"op=mlx.median dt=float32 x={one},{hx(3.0)} gpu={hx(5.0)}",
+    ]
+    assert [a["verdict"] for a in fuzzcheck(med_lines)] == ["unchecked", "unchecked", "within", "confirmed"]
+
+    # LBUG016: addmm NaN in a/b with alpha=0, subnormal FTZ, non-finite, or absent
+    addmm_base = f"op=torch.addmm dt=float32 a={nan},{one} b={one},{one} beta={one} c={hx(2.0)} gpu={hx(2.0)}"
+    addmm_lines = [
+        f"{addmm_base} alpha={z}",
+        f"{addmm_base} alpha={hx(sub32)}",
+        f"{addmm_base} alpha={inf}",
+        addmm_base,
+        f"{addmm_base} alpha={one}",
+    ]
+    assert [a["verdict"] for a in fuzzcheck(addmm_lines)] == [
+        "unchecked", "unchecked", "unchecked", "unchecked", "confirmed",
+    ]
+
+    # LBUG017: avg_pool float16 gradual underflow (fl not divided by denom)
+    apx = ",".join([hx(7.0 * (2.0 ** -24))] * 16)
+    ap_lines = [
+        f"op=torch.avg_pool2d dt=float16 denom={hx(16.0)} x={apx} gpu={z}",
+        f"op=torch.avg_pool2d dt=float16 denom={hx(16.0)} x={apx} gpu={one}",
+    ]
+    assert [a["verdict"] for a in fuzzcheck(ap_lines)] == ["within", "confirmed"]
+
+    # LBUG018: astype & fp_dequantize accept destination-rounded float16 reference (0.5 ulp)
+    cast_lines = [
+        f"op=mlx.astype dt=int32 odt=float16 x=2049 ref={hx(2048.0)} gpu={hx(2048.0)}",
+        f"op=mlx.astype dt=int32 odt=float16 x=2049 ref={hx(2048.0)} gpu={hx(2060.0)}",
+        f"op=mlx.astype dt=float32 odt=float16 x={hx(2049.0)} ref={hx(2048.0)} gpu={hx(2048.0)}",
+        f"op=mlx.astype dt=float32 odt=float16 x={hx(2049.0)} ref={hx(2048.0)} gpu={hx(2060.0)}",
+        f"op=mlx.fp_dequantize dt=float16 x={hx(2049.0)} ref={hx(2048.0)} gpu={hx(2048.0)}",
+        f"op=mlx.fp_dequantize dt=float16 x={hx(2049.0)} ref={hx(2048.0)} gpu={hx(2060.0)}",
+    ]
+    assert [a["verdict"] for a in fuzzcheck(cast_lines)] == [
+        "within", "confirmed", "within", "confirmed", "within", "confirmed",
+    ]
+
+    # LBUG019: negative shifts in Check.intRef are unchecked (not confirmed)
+    shift_lines = [
+        "op=mlx.left_shift dt=int32 odt=int32 x=5 y=-1 gpu=0",
+        "op=mlx.right_shift dt=int32 odt=int32 x=5 y=-1 gpu=0",
+        "op=mlx.left_shift dt=int32 odt=int32 x=5 y=2 gpu=20",
+        "op=mlx.left_shift dt=int32 odt=int32 x=5 y=2 gpu=21",
+    ]
+    assert [a["verdict"] for a in fuzzcheck(shift_lines)] == ["unchecked", "unchecked", "within", "confirmed"]

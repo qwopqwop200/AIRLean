@@ -82,7 +82,8 @@ of its launch with status `status` and messages `msgs`. -/
 def triage (kind alloc : String) (offset bytes size : Option Int) (kernel : String)
     (bufs targets : List Buf) (textures : List (Nat × Option String)) (status : String)
     (msgs : List String) (sure : Bool) : Option String :=
-  match allocIndex alloc with
+  if !(kind == "oob-read" || kind == "oob-write") then none
+  else match allocIndex alloc with
   | none => none
   | some idx =>
     match bufs.find? (·.index == (idx : Int)) with
@@ -128,6 +129,7 @@ def fill (write : Bool) (offset nbytes length bindingOffset allocLength : Nat) (
     a.length == b.length && (a.zip b).all fun ((i, x), (j, y)) => i == j && x.data == y.data
   let lost (r : FillRun) (s : Nat) := r.claimed.data.any (·.toNat != s)
   if !fillApplies offset nbytes length bindingOffset allocLength exact ||
+      !(decide (sentinels.1 < 256) && decide (sentinels.2 < 256) && sentinels.1 != sentinels.2) ||
       !runs.all (·.claimed.size == nbytes) then none
   else match runs with
     | [r0, r1, r2, r3] =>
@@ -154,62 +156,75 @@ def liveTier (order : Nat) (r : Report) (apple : Bool) (codes : List String) : S
 theorem triage_confirmed {kind alloc kernel status : String} {offset bytes size : Option Int}
     {bufs targets : List Buf} {tex : List (Nat × Option String)} {msgs : List String} {sure : Bool}
     (h : triage kind alloc offset bytes size kernel bufs targets tex status msgs sure = some "confirmed") :
+    (kind = "oob-read" ∨ kind = "oob-write") ∧
     inputsExact bufs targets tex = true ∧ status = "validation" ∧ sure = true ∧
       ∃ idx b off, allocIndex alloc = some idx ∧ bufs.find? (·.index == (idx : Int)) = some b ∧
         offset = some off ∧ ∃ r ∈ parseValidation msgs, r.op = wantOp kind ∧
           about r kernel = true ∧ ∃ v : Nat, r.offset = some v ∧ ((v : Int) = off ∨ (v : Int) = off + b.offset) := by
   unfold triage at h
-  cases hi : allocIndex alloc with
-  | none => simp [hi] at h
-  | some idx =>
-    cases hb : bufs.find? (·.index == (idx : Int)) with
-    | none => simp [hi, hb] at h
-    | some b =>
-      simp only [hi, hb] at h
-      by_cases he : inputsExact bufs targets tex = true
-      · by_cases hv : (status == "validation" && sure) = true
-        · cases ho : offset with
-          | none => simp [he, hv, ho] at h
-          | some off =>
-            simp only [he, hv, ho, Bool.not_true, Bool.false_eq_true, ite_false, ite_true] at h
+  by_cases hk : (kind == "oob-read" || kind == "oob-write") = true
+  · simp only [hk, Bool.not_true, Bool.false_eq_true, ite_false] at h
+    have hk' : kind = "oob-read" ∨ kind = "oob-write" := by
+      simpa [Bool.or_eq_true, beq_iff_eq] using hk
+    cases hi : allocIndex alloc with
+    | none => simp [hi] at h
+    | some idx =>
+      cases hb : bufs.find? (·.index == (idx : Int)) with
+      | none => simp [hi, hb] at h
+      | some b =>
+        simp only [hi, hb] at h
+        by_cases he : inputsExact bufs targets tex = true
+        · by_cases hv : (status == "validation" && sure) = true
+          · cases ho : offset with
+            | none => simp [he, hv, ho] at h
+            | some off =>
+              simp only [he, hv, ho, Bool.not_true, Bool.false_eq_true, ite_false, ite_true] at h
+              split at h
+              · rename_i hit
+                simp only [List.any_eq_true] at hit
+                obtain ⟨r, hr, hc⟩ := hit
+                simp only [reportMatches, Bool.and_eq_true, beq_iff_eq] at hc hv
+                refine ⟨hk', he, hv.1, hv.2, idx, b, off, rfl, hb, rfl, r, hr, hc.1.1.1, hc.1.2, ?_⟩
+                have h2 := hc.2
+                revert h2
+                cases r.offset with
+                | none => simp
+                | some v =>
+                  intro h2
+                  simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at h2
+                  exact ⟨v, rfl, h2.1⟩
+              · cases h
+          · simp only [he, hv, Bool.not_true, Bool.false_eq_true, ite_false] at h
             split at h
-            · rename_i hit
-              simp only [List.any_eq_true] at hit
-              obtain ⟨r, hr, hc⟩ := hit
-              simp only [reportMatches, Bool.and_eq_true, beq_iff_eq] at hc hv
-              refine ⟨he, hv.1, hv.2, idx, b, off, rfl, hb, rfl, r, hr, hc.1.1.1, hc.1.2, ?_⟩
-              have h2 := hc.2
-              revert h2
-              cases r.offset with
-              | none => simp
-              | some v =>
-                intro h2
-                simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at h2
-                exact ⟨v, rfl, h2.1⟩
+            · split at h
+              · split at h <;> simp at h
+              · cases h
             · cases h
-        · simp only [he, hv, Bool.not_true, Bool.false_eq_true, ite_false] at h
-          split at h
-          · split at h
-            · split at h <;> simp at h
-            · cases h
-          · cases h
-      · simp [he] at h
+        · simp [he] at h
+  · have hkf : (kind == "oob-read" || kind == "oob-write") = false := Bool.eq_false_iff.mpr hk
+    simp [hkf] at h
 
 theorem fill_observed {write : Bool} {offset nbytes length bo al : Nat} {exact : Bool}
     {s : Nat × Nat} {runs : List FillRun} {st df : Bool}
     (h : fill write offset nbytes length bo al exact s runs = some (true, st, df)) :
-    exact = true ∧ al ≤ bo + length ∧ length ≤ offset ∧ runs.length = 4 := by
+    exact = true ∧ al ≤ bo + length ∧ length ≤ offset ∧ runs.length = 4 ∧
+      s.1 < 256 ∧ s.2 < 256 ∧ s.1 ≠ s.2 := by
   unfold fill at h
   split at h
   · cases h
   · rename_i hc
-    have hc' : fillApplies offset nbytes length bo al exact = true := by
-      cases hfa : fillApplies offset nbytes length bo al exact
-      · simp [hfa] at hc
+    have hfa : fillApplies offset nbytes length bo al exact = true := by
+      cases hf : fillApplies offset nbytes length bo al exact
+      · simp [hf] at hc
       · rfl
-    simp only [fillApplies, Bool.and_eq_true, decide_eq_true_eq] at hc'
+    have hvs : (decide (s.1 < 256) && decide (s.2 < 256) && s.1 != s.2) = true := by
+      cases hv : (decide (s.1 < 256) && decide (s.2 < 256) && s.1 != s.2)
+      · simp [hv] at hc
+      · rfl
+    simp only [fillApplies, Bool.and_eq_true, decide_eq_true_eq] at hfa
+    simp only [Bool.and_eq_true, decide_eq_true_eq, bne_iff_ne, ne_eq] at hvs
     split at h
-    · exact ⟨hc'.1.1.1, hc'.1.1.2, hc'.1.2, rfl⟩
+    · exact ⟨hfa.1.1.1, hfa.1.1.2, hfa.1.2, rfl, hvs.1.1, hvs.1.2, hvs.2⟩
     · cases h
 
 theorem live_confirmed {order : Nat} {r : Report} {apple : Bool} {codes : List String}

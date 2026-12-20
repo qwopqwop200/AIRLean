@@ -45,7 +45,8 @@ def floatLit (k : FKind) (b : Nat) : String :=
 
 mutual
 /-- A value without its type. -/
-partial def bare : Value → String
+partial def bare (v : Value) (resolve : Ty → Ty := id) : String :=
+  match v with
   | .local n _ => "%" ++ q n
   | .global n _ => "@" ++ q n
   | .int _ v => toString v
@@ -56,32 +57,33 @@ partial def bare : Value → String
   | .poison _ => "poison"
   | .zero _ => "zeroinitializer"
   | .agg t es =>
-    let inner := ", ".intercalate (es.map typed)
-    match t with
+    let inner := ", ".intercalate (es.map (typed · resolve))
+    match resolve t with
     | .vec .. => "<" ++ inner ++ ">"
     | .arr .. => "[" ++ inner ++ "]"
     | .struct _ true => "<{ " ++ inner ++ " }>"
     | _ => "{ " ++ inner ++ " }"
-  | .cexpr t e => cexpr t e
+  | .cexpr t e => cexpr t e resolve
   | .md s => s
 
-partial def typed (v : Value) : String :=
+partial def typed (v : Value) (resolve : Ty → Ty := id) : String :=
   match v with
   | .md s => "metadata " ++ s
   | .local _ t | .global _ t | .int t _ | .float t _ | .null t | .undef t | .poison t
-  | .zero t | .agg t _ | .cexpr t _ => ty t ++ " " ++ bare v
+  | .zero t | .agg t _ | .cexpr t _ => ty t ++ " " ++ bare v resolve
 
 /-- A constant expression of type `t`. -/
-partial def cexpr (t : Ty) : ConstExpr → String
+partial def cexpr (t : Ty) (e : ConstExpr) (resolve : Ty → Ty := id) : String :=
+  match e with
   | .gep src inb base idx =>
     "getelementptr" ++ (if inb then " inbounds" else "") ++ " (" ++ ty src ++ ", "
-      ++ ", ".intercalate ((base :: idx).map typed) ++ ")"
-  | .cast op v => op ++ " (" ++ typed v ++ " to " ++ ty t ++ ")"
+      ++ ", ".intercalate ((base :: idx).map (typed · resolve)) ++ ")"
+  | .cast op v => op ++ " (" ++ typed v resolve ++ " to " ++ ty t ++ ")"
   | .bin op fl a b =>
-    Dump.binop op ++ String.join (fl.map (" " ++ ·)) ++ " (" ++ typed a ++ ", " ++ typed b ++ ")"
-  | .icmp p a b => "icmp " ++ Dump.icmp p ++ " (" ++ typed a ++ ", " ++ typed b ++ ")"
-  | .fcmp p a b => "fcmp " ++ Dump.fcmp p ++ " (" ++ typed a ++ ", " ++ typed b ++ ")"
-  | .select c a b => "select (" ++ typed c ++ ", " ++ typed a ++ ", " ++ typed b ++ ")"
+    Dump.binop op ++ String.join (fl.map (" " ++ ·)) ++ " (" ++ typed a resolve ++ ", " ++ typed b resolve ++ ")"
+  | .icmp p a b => "icmp " ++ Dump.icmp p ++ " (" ++ typed a resolve ++ ", " ++ typed b resolve ++ ")"
+  | .fcmp p a b => "fcmp " ++ Dump.fcmp p ++ " (" ++ typed a resolve ++ ", " ++ typed b resolve ++ ")"
+  | .select c a b => "select (" ++ typed c resolve ++ ", " ++ typed a resolve ++ ", " ++ typed b resolve ++ ")"
 end
 
 def flags (fl : Flags) : String := String.join (fl.map (" " ++ ·))
@@ -90,58 +92,59 @@ def align : Option Nat → String
   | some a => s!", align {a}"
   | none => ""
 
-def vals (vs : List Value) : String := ", ".intercalate (vs.map typed)
+def vals (vs : List Value) (resolve : Ty → Ty := id) : String :=
+  ", ".intercalate (vs.map (typed · resolve))
 
 /-- The text after `%res = ` (or the whole instruction). -/
-def op (i : Instr) : String :=
+def op (i : Instr) (resolve : Ty → Ty := id) : String :=
   let fl := flags i.flags
   match i.op with
-  | .bin o a b => Dump.binop o ++ fl ++ " " ++ ty i.ty ++ " " ++ bare a ++ ", " ++ bare b
-  | .fneg a => "fneg" ++ fl ++ " " ++ typed a
-  | .freeze a => "freeze " ++ typed a
-  | .icmp p a b => "icmp " ++ Dump.icmp p ++ " " ++ typed a ++ ", " ++ bare b
-  | .fcmp p a b => "fcmp" ++ fl ++ " " ++ Dump.fcmp p ++ " " ++ typed a ++ ", " ++ bare b
-  | .select c a b => "select" ++ fl ++ " " ++ vals [c, a, b]
-  | .cast o v t => Dump.castop o ++ " " ++ typed v ++ " to " ++ ty t
+  | .bin o a b => Dump.binop o ++ fl ++ " " ++ ty i.ty ++ " " ++ bare a resolve ++ ", " ++ bare b resolve
+  | .fneg a => "fneg" ++ fl ++ " " ++ typed a resolve
+  | .freeze a => "freeze " ++ typed a resolve
+  | .icmp p a b => "icmp " ++ Dump.icmp p ++ " " ++ typed a resolve ++ ", " ++ bare b resolve
+  | .fcmp p a b => "fcmp" ++ fl ++ " " ++ Dump.fcmp p ++ " " ++ typed a resolve ++ ", " ++ bare b resolve
+  | .select c a b => "select" ++ fl ++ " " ++ vals [c, a, b] resolve
+  | .cast o v t => Dump.castop o ++ " " ++ typed v resolve ++ " to " ++ ty t
   | .phi inc =>
     "phi" ++ fl ++ " " ++ ty i.ty ++ " "
-      ++ ", ".intercalate (inc.map fun (v, l) => "[ " ++ bare v ++ ", " ++ lab l ++ " ]")
-  | .gep src base idx => "getelementptr" ++ fl ++ " " ++ ty src ++ ", " ++ vals (base :: idx)
-  | .load t p al => "load" ++ fl ++ " " ++ ty t ++ ", " ++ typed p ++ align al
-  | .store v p al => "store" ++ fl ++ " " ++ vals [v, p] ++ align al
+      ++ ", ".intercalate (inc.map fun (v, l) => "[ " ++ bare v resolve ++ ", " ++ lab l ++ " ]")
+  | .gep src base idx => "getelementptr" ++ fl ++ " " ++ ty src ++ ", " ++ vals (base :: idx) resolve
+  | .load t p al => "load" ++ fl ++ " " ++ ty t ++ ", " ++ typed p resolve ++ align al
+  | .store v p al => "store" ++ fl ++ " " ++ vals [v, p] resolve ++ align al
   | .alloca t n al =>
     let asp := match i.ty with | .ptr _ a => if a == 0 then "" else s!", addrspace({a})" | _ => ""
-    "alloca" ++ fl ++ " " ++ ty t ++ (match n with | some c => ", " ++ typed c | none => "")
+    "alloca" ++ fl ++ " " ++ ty t ++ (match n with | some c => ", " ++ typed c resolve | none => "")
       ++ align al ++ asp
   | .call f fty args attrs =>
-    "call" ++ fl ++ " " ++ ty fty ++ " @" ++ q f ++ "(" ++ vals args ++ ")"
+    "call" ++ fl ++ " " ++ ty fty ++ " @" ++ q f ++ "(" ++ vals args resolve ++ ")"
       ++ String.join (attrs.map (" " ++ ·))
   | .br t => "br label " ++ lab t
-  | .condbr c t f => "br " ++ typed c ++ ", label " ++ lab t ++ ", label " ++ lab f
+  | .condbr c t f => "br " ++ typed c resolve ++ ", label " ++ lab t ++ ", label " ++ lab f
   | .switch c d cases =>
-    "switch " ++ typed c ++ ", label " ++ lab d ++ " ["
+    "switch " ++ typed c resolve ++ ", label " ++ lab d ++ " ["
       ++ String.join (cases.map fun (v, l) => " " ++ ty (Dump.valTy c) ++ s!" {v}, label " ++ lab l)
       ++ " ]"
-  | .ret v => "ret " ++ (match v with | some v => typed v | none => "void")
+  | .ret v => "ret " ++ (match v with | some v => typed v resolve | none => "void")
   | .unreachable => "unreachable"
-  | .extractelement v k => "extractelement " ++ vals [v, k]
-  | .insertelement v e k => "insertelement " ++ vals [v, e, k]
+  | .extractelement v k => "extractelement " ++ vals [v, k] resolve
+  | .insertelement v e k => "insertelement " ++ vals [v, e, k] resolve
   | .shufflevector a b m =>
-    "shufflevector " ++ vals [a, b] ++ s!", <{m.length} x i32> <"
+    "shufflevector " ++ vals [a, b] resolve ++ s!", <{m.length} x i32> <"
       ++ ", ".intercalate (m.map fun | some k => s!"i32 {k}" | none => "i32 undef") ++ ">"
-  | .extractvalue a idx => "extractvalue " ++ typed a ++ String.join (idx.map (s!", {·}"))
-  | .insertvalue a e idx => "insertvalue " ++ vals [a, e] ++ String.join (idx.map (s!", {·}"))
+  | .extractvalue a idx => "extractvalue " ++ typed a resolve ++ String.join (idx.map (s!", {·}"))
+  | .insertvalue a e idx => "insertvalue " ++ vals [a, e] resolve ++ String.join (idx.map (s!", {·}"))
   | .atomicrmw o p v ord =>
-    "atomicrmw" ++ fl ++ " " ++ Dump.rmw o ++ " " ++ vals [p, v] ++ " " ++ Dump.ordering ord
+    "atomicrmw" ++ fl ++ " " ++ Dump.rmw o ++ " " ++ vals [p, v] resolve ++ " " ++ Dump.ordering ord
   | .cmpxchg p c n s f _ =>
-    "cmpxchg" ++ fl ++ " " ++ vals [p, c, n] ++ " " ++ Dump.ordering s ++ " " ++ Dump.ordering f
+    "cmpxchg" ++ fl ++ " " ++ vals [p, c, n] resolve ++ " " ++ Dump.ordering s ++ " " ++ Dump.ordering f
   | .fence ord => "fence " ++ Dump.ordering ord
 
-def instr (i : Instr) : String :=
-  "  " ++ (match i.res with | some r => "%" ++ q r ++ " = " | none => "") ++ op i
+def instr (i : Instr) (resolve : Ty → Ty := id) : String :=
+  "  " ++ (match i.res with | some r => "%" ++ q r ++ " = " | none => "") ++ op i resolve
     ++ String.join (i.md.map fun (k, v) => ", !" ++ k ++ " " ++ v)
 
-def function (f : Function) : Array String := Id.run do
+def function (f : Function) (resolve : Ty → Ty := id) : Array String := Id.run do
   let va := f.attrs.head? == some "..."
   let attrs := if va then f.attrs.tail else f.attrs
   let ps := f.params.map (fun p => ty p.ty ++ String.join (p.attrs.map (" " ++ ·)) ++ " %" ++ q p.name)
@@ -153,26 +156,27 @@ def function (f : Function) : Array String := Id.run do
   let mut out := #[head ++ " {"]
   for b in f.blocks do
     out := out.push (q b.label ++ ":")
-    for i in b.instrs do out := out.push (instr i)
+    for i in b.instrs do out := out.push (instr i resolve)
   return out.push "}"
 
-def global (g : GlobalVar) : String :=
+def global (g : GlobalVar) (resolve : Ty → Ty := id) : String :=
   "@" ++ q g.name ++ " = " ++ (if g.linkage.isEmpty then "" else g.linkage ++ " ")
     ++ (if g.as == 0 then "" else s!"addrspace({g.as}) ")
     ++ (if g.externallyInitialized then "externally_initialized " else "")
     ++ (if g.isConst then "constant " else "global ") ++ ty g.ty
-    ++ (match g.init with | some v => " " ++ bare v | none => "")
+    ++ (match g.init with | some v => " " ++ bare v resolve | none => "")
     ++ (match g.sect with | some s => ", section " ++ qq s | none => "")
     ++ align g.align
 
 /-- The module as `.ll` text, a few lines at a time. -/
 def module {m : Type → Type} [Monad m] (md : Module) (emit : Array String → m Unit) : m Unit := do
+  let resolve := md.resolve
   emit #["target datalayout = \"" ++ md.datalayout ++ "\"",
          "target triple = \"" ++ md.triple ++ "\""]
   emit (md.types.toArray.map fun (n, t) => "%" ++ q n ++ " = type " ++ ty t)
   emit (md.opaqueTypes.toArray.map fun n => "%" ++ q n ++ " = type opaque")
-  emit (md.globals.toArray.map global)
-  for f in md.functions do emit (function f)
+  emit (md.globals.toArray.map (global · resolve))
+  for f in md.functions do emit (function f resolve)
   emit (md.attrGroups.toArray.map fun (k, v) => "attributes " ++ k ++ " = { " ++ v ++ " }")
   emit (md.metadata.map fun (k, v) => k ++ " = " ++ v)
 

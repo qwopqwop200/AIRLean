@@ -65,25 +65,44 @@ def isVar (vs : Std.HashSet String) : Value → Bool
   | _ => false
 
 /-- Whether calling `name` reaches a barrier, memoized per kernel: `fuel` is 9 minus the call
-depth (a function past depth 8 counts as none; a call back into a function being scanned too). -/
+depth (a function past depth 8 counts as inexact `false`; a call back into a function in
+`active` counts as inexact `false`). Returns `(hit, exact)`: `true` results are cached
+immediately, while `false` results are cached only when `exact = true`. -/
 def barrierIn (fns : Std.HashMap String Function) :
-    Nat → String → StateM (Std.HashMap String Bool) Bool
-  | fuel, name => do
-    if isBarrierName name then return true
-    match fns.get? name, fuel with
-    | none, _ | _, 0 => return false
-    | some f, fuel' + 1 =>
-      if f.blocks.isEmpty then return false
-      if let some b := (← getThe (Std.HashMap String Bool))[name]? then return b
-      modify (·.insert name false)
+    Nat → Std.HashSet String → String → StateM (Std.HashMap String Bool) (Bool × Bool)
+  | 0, _, name => do
+    if isBarrierName name then return (true, true)
+    match fns.get? name with
+    | none => return (false, true)
+    | some f =>
+      if f.blocks.isEmpty then return (false, true)
+      if let some b := (← getThe (Std.HashMap String Bool))[name]? then return (b, true)
+      return (false, false)
+  | fuel' + 1, active, name => do
+    if isBarrierName name then return (true, true)
+    match fns.get? name with
+    | none => return (false, true)
+    | some f =>
+      if f.blocks.isEmpty then return (false, true)
+      if let some b := (← getThe (Std.HashMap String Bool))[name]? then return (b, true)
+      if active.contains name then return (false, false)
+      let active' := active.insert name
       let mut hit := false
+      let mut exact := true
       for blk in f.blocks do
         for i in blk.instrs do
           if !hit then
             if let .call c _ _ _ := i.op then
-              hit ← barrierIn fns fuel' c
-      modify (·.insert name hit)
-      return hit
+              let (h, ex) ← barrierIn fns fuel' active' c
+              if h then hit := true
+              else if !ex then exact := false
+      if hit then
+        modify (·.insert name true)
+        return (true, true)
+      else
+        if exact then
+          modify (·.insert name false)
+        return (false, exact)
 
 /-- One lead: the branch's line and the lines of the barriers its successors reach first. -/
 structure Lead where
@@ -145,7 +164,7 @@ def leads (m : Module) (kernel : String) : List Lead := Id.run do
     for i in blk.instrs do
       if hit.isNone then
         if let .call c _ _ _ := i.op then
-          let (b, memo') := (barrierIn fns 9 c).run memo
+          let ((b, _), memo') := (barrierIn fns 9 {} c).run memo
           memo := memo'
           if b then hit := some i.line
     hits := hits.push hit
