@@ -264,10 +264,10 @@ bytes, and `AIRLean.Symb.SymEval.concrete_sound_of_check` says a valid formula m
 faults for every value of them. Lean refuting a claim whose query the search proved is a tool
 bug; the reverse is not, since Lean's evaluator reads bytes the search treats as unknown.
 `details.symbcheck_path` is `air` (supporting `oob-read`, `oob-write`, `div-by-zero`, and
-`int-overflow`), or `to_query` when the evaluator does not support the kernel or the finding
-kind (`undef-use`): then the formula is translated from the search's terms (`Tab.query`), and
-that translation is not proved. [lean.md](lean.md) (`Symb/SymEval.lean`)
-has the theorems.
+`int-overflow`). When `SymEval.formula` does not support the kernel or finding kind
+(e.g. `undef-use`), Stage C falls back to `to_query` (`Tab.query`), which is not proved and
+is therefore capped to SUSPECT rather than promoted to DEFINITE. [lean.md](lean.md)
+(`Symb/SymEval.lean`) has the theorems.
 
 `AIRLEAN_SYMB_DUMP=DIR` writes every query of `Engine.query` to `DIR` as a symbcheck input file
 (`.q`) whose first line is the search's answer and time; `lake exe airlean-bin symbcheck`

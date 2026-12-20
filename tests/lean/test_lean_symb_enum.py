@@ -205,6 +205,56 @@ def test_edge_cases_agree(monkeypatch, tmp_path):
     assert n == 11 and 0 < enum < n
 
 
+def test_klee_independent_component_slicing_and_cache():
+    """With --ext (useSatCache), Solver.solve slices independent variable components and caches
+    each component separately so changing an unrelated component reuses cached component results."""
+    from conftest import lean_bin
+
+    from airlean.lean import exe as leanexe
+
+    # Two independent nonlinear components: (a, b) and (c, d).
+    # First check solves both components (symb=2); second check changes only (c, d) and reuses
+    # the cached (a, b) component (symb=1); third check adds a contradicting (e, f) component -> unsat.
+    script = "\n".join([
+        "conflicts 50000",
+        "var 16 65535 a",      # 0
+        "var 16 65535 b",      # 1
+        "mul 16 0 1",          # 2: a * b
+        "const 16 12345",      # 3
+        "eq 1 2 3",            # 4: a * b == 12345
+        "var 16 65535 c",      # 5
+        "var 16 65535 d",      # 6
+        "mul 16 5 6",          # 7: c * d
+        "const 16 6789",       # 8
+        "eq 1 7 8",            # 9: c * d == 6789
+        "const 16 54321",      # 10
+        "eq 1 7 10",           # 11: c * d == 54321
+        "push 4",
+        "check 9",
+        "check 11",
+        "const 1 0",           # 12: false
+        "check 12",
+    ]) + "\n"
+    exe = lean_bin("symbenum") / "symbenum"
+    out = subprocess.run(
+        [str(exe), "--cadical", leanexe.cadical(), "--ext"],
+        input=script, text=True, capture_output=True, timeout=60,
+        env={**os.environ, "LEAN_ABORT_ON_PANIC": "1"},
+    )
+    assert out.returncode == 0, out.stderr
+    lines = out.stdout.splitlines()
+    assert len(lines) == 3, lines
+    v1, f1, m1 = _fields(lines[0])
+    v2, f2, m2 = _fields(lines[1])
+    v3, f3, _m3 = _fields(lines[2])
+    assert v1 == "sat" and ((m1.get(0, 0) * m1.get(1, 0)) & 0xFFFF) == 12345
+    assert ((m1.get(5, 0) * m1.get(6, 0)) & 0xFFFF) == 6789
+    assert v2 == "sat" and ((m2.get(0, 0) * m2.get(1, 0)) & 0xFFFF) == 12345
+    assert ((m2.get(5, 0) * m2.get(6, 0)) & 0xFFFF) == 54321
+    assert f1["symb"] == 2 and f2["symb"] == 1, (f1, f2)
+    assert v3 == "unsat" and f3["symb"] == 0, (v3, f3)
+
+
 # ---------------------------------------------------------------------------- the fixture
 
 def _trace(d, setattr=setattr):

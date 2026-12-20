@@ -194,6 +194,8 @@ structure Eng where
   stamps : Nat := 0
   paths : Nat := 0
   narrow : Std.HashMap String (Std.HashSet String) := {}
+  /-- Bounded pool of recent satisfying models for fast concrete SAT checks across sibling paths. -/
+  modelPool : Array Model := #[]
 
 structure Ctx where
   inp : Input
@@ -718,7 +720,9 @@ def query (pc : Array Tm) (extra : Option Tm) : EM (Res × Option Model) := do
 
 def tabValue (m : Model) (c : Tm) : EM Nat := do return (← get).tab.value (m.getD · 0) c
 
-/-- `(verdict, model)` for the path condition and `c`, from the path's facts and model first. -/
+def MODEL_POOL_CAP : Nat := 16
+
+/-- `(verdict, model)` for the path condition and `c`, from the path's facts and model pool first. -/
 def satModel (c : Tm) : EM (Res × Option Model) := do
   let st ← getSt
   match st.known.get? c with
@@ -729,9 +733,25 @@ def satModel (c : Tm) : EM (Res × Option Model) := do
     if (← tabValue m c) == 1 then
       stat "model-hits"
       return (.sat, some m)
+  let pool := (← get).modelPool
+  for m in pool do
+    if (← tabValue m c) == 1 then
+      let mut allOk := true
+      for p in st.pc do
+        if (← tabValue m p) != 1 then
+          allOk := false
+          break
+      if allOk then
+        stat "model-hits"
+        return (.sat, some m)
   let (r, m2) ← query st.pc (some c)
   if r == .unsat then modSt fun s => { s with known := s.known.insert c false }
-  else if r == .sat && st.model.isNone then modSt fun s => { s with model := m2 }
+  else if r == .sat then
+    if st.model.isNone then modSt fun s => { s with model := m2 }
+    if let some m := m2 then
+      modify fun e =>
+        let p := if e.modelPool.size ≥ MODEL_POOL_CAP then e.modelPool.extract 1 e.modelPool.size else e.modelPool
+        { e with modelPool := p.push m }
   return (r, m2)
 
 def feasible (c : Tm) : EM Bool := do

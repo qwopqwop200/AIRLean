@@ -1324,10 +1324,50 @@ def Solver.levelRows (s : Solver) (t : Tab) (i : Nat) : Option (Rows × Nat) × 
       return (some (r, id), s)
   | _ => return (none, { s with rows := s.rows.set! i .fail })
 
-/-- symbcheck's answer to the conjunction of `cs`; a model that does not satisfy it, or an
-`error` answer, is a tool bug (an IO error). -/
-def Solver.solve (s : Solver) (t : Tab) (cs : Array Tm) : IO (Result × Model × Solver) := do
-  let cacheKey? := if s.useSatCache then some (t.canonKey cs) else none
+/-- Partition canonical conjuncts `cs` into variable-independent connected components using
+`Tab.freeVars`. Constant constraints (0 free variables) are evaluated immediately: returns `none`
+when any constant conjunct evaluates to 0 (trivially UNSAT), else `some components`. -/
+def Tab.independentComponents (t : Tab) (cs : Array Tm) : Option (Array (Array Tm)) := Id.run do
+  let mut active : Array (Tm × Array Nat) := #[]
+  for c in cs do
+    let fvs := t.freeVars c
+    if fvs.isEmpty then
+      if t.value (fun _ => 0) c == 0 then
+        return none
+    else
+      active := active.push (c, fvs)
+  let n := active.size
+  if n ≤ 1 then
+    return some (if n == 0 then #[] else #[#[active[0]!.1]])
+  -- Map each free variable to the list of constraint indices mentioning it.
+  let mut varToCs : Std.HashMap Nat (Array Nat) := {}
+  for i in [0:n] do
+    for v in active[i]!.2 do
+      varToCs := varToCs.insert v ((varToCs.getD v #[]).push i)
+  let mut visited : Array Bool := Array.replicate n false
+  let mut comps : Array (Array Tm) := #[]
+  for start in [0:n] do
+    if !visited[start]! then
+      let mut queue : Array Nat := #[start]
+      visited := visited.set! start true
+      let mut head : Nat := 0
+      let mut comp : Array Tm := #[]
+      while head < queue.size do
+        let idx := queue[head]!
+        head := head + 1
+        let (c, fvs) := active[idx]!
+        comp := comp.push c
+        for v in fvs do
+          for nb in varToCs.getD v #[] do
+            if !visited[nb]! then
+              visited := visited.set! nb true
+              queue := queue.push nb
+      comps := comps.push (t.canonKey comp)
+  return some comps
+
+/-- Single-query symbcheck call with optional canonical cache lookup/storage. -/
+private def Solver.solveRaw (s : Solver) (t : Tab) (cs : Array Tm) (cacheKey? : Option (Array Tm)) :
+    IO (Result × Model × Solver) := do
   if let some key := cacheKey? then
     if let some (res, m) := s.satCache.get? key then
       return (res, m, { s with satCacheHits := s.satCacheHits + 1 })
@@ -1354,6 +1394,47 @@ def Solver.solve (s : Solver) (t : Tab) (cs : Array Tm) : IO (Result × Model ×
     return (.unknown, {}, { s with work := s.work + w, symbWork := s.symbWork + w })
   | .error e =>
     throw (IO.userError s!"tool bug, please report: symbcheck rejects a query of the symbolic engine: {e}")
+
+/-- symbcheck's answer to the conjunction of `cs`; a model that does not satisfy it, or an
+`error` answer, is a tool bug (an IO error). When `useSatCache` is enabled, partitions `cs` into
+variable-independent connected components (KLEE constraint independence) and caches per component. -/
+def Solver.solve (s : Solver) (t : Tab) (cs : Array Tm) : IO (Result × Model × Solver) := do
+  if !s.useSatCache then
+    return ← s.solveRaw t cs none
+  let flat := t.canonKey cs
+  if let some (res, m) := s.satCache.get? flat then
+    return (res, m, { s with satCacheHits := s.satCacheHits + 1 })
+  match t.independentComponents flat with
+  | none =>
+    let cache := if s.satCache.size ≥ SAT_CACHE_CAP then {} else s.satCache
+    return (.unsat, {}, { s with satCache := cache.insert flat (.unsat, {}) })
+  | some comps =>
+    if comps.isEmpty then
+      return (.sat, {}, s)
+    if comps.size == 1 then
+      let (res, m, s) ← s.solveRaw t comps[0]! (some comps[0]!)
+      if comps[0]! != flat && (res == .sat || res == .unsat) then
+        let cache := if s.satCache.size ≥ SAT_CACHE_CAP then {} else s.satCache
+        return (res, m, { s with satCache := cache.insert flat (res, m) })
+      return (res, m, s)
+    let mut s := s
+    let mut merged : Model := {}
+    for comp in comps do
+      let (res, m, s') ← s.solveRaw t comp (some comp)
+      s := s'
+      match res with
+      | .unsat =>
+        let cache := if s.satCache.size ≥ SAT_CACHE_CAP then {} else s.satCache
+        return (.unsat, {}, { s with satCache := cache.insert flat (.unsat, {}) })
+      | .unknown =>
+        return (.unknown, {}, s)
+      | .sat =>
+        for (k, v) in m.toList do
+          merged := merged.insert k v
+    unless cs.all (t.value (merged.getD · 0) · == 1) do
+      throw (IO.userError s!"tool bug, please report: sliced symbcheck model does not satisfy the query")
+    let cache := if s.satCache.size ≥ SAT_CACHE_CAP then {} else s.satCache
+    return (.sat, merged, { s with satCache := cache.insert flat (.sat, merged) })
 
 /-- `sat` with a model, `unsat` or `unknown` for the stack and `extra` (`Solver.check`). -/
 def Solver.check (s : Solver) (t : Tab) (extra : Option Tm := none) :

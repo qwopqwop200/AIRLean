@@ -1,5 +1,5 @@
 import AIRLean.Symb.Solve
-import AIRLean.Symb.SymEvalProof
+import AIRLean.Symb.SymEval
 import AIRLean.IR.Parse
 import AIRLean.Verdict.Seal
 import Lean.Data.Json
