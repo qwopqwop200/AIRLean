@@ -384,8 +384,8 @@ def test_c5_decider_cert_tampered_and_missing_provenance_rejected(tmp_path: Path
 
 
 def test_decider_cert_seals_under_own_decider_not_airlean_check_sem(tmp_path, monkeypatch):
-    """Verifying a decider certificate must append a seal under that decider's name/source,
-    never forging an `airlean-check` / `sem` seal."""
+    """Verifying a decider certificate must derive its seal strictly from the verified Lean
+    decision (never copying untrusted finding.* fields or forging airlean-check/sem seals)."""
     from airlean.lean import seal
 
     cert = decider_certificate(
@@ -404,4 +404,60 @@ def test_decider_cert_seals_under_own_decider_not_airlean_check_sem(tmp_path, mo
         v, _ = _check(tmp_path, "seal_dec", cert)[1]
         assert v == VERIFIED
         recs = [json.loads(ln) for ln in Path(log).read_text().splitlines() if ln.strip()]
-        assert recs and all(r["decider"] == "observed" and r["source"] == "build-fail" for r in recs)
+        assert recs and all(
+            r["decider"] == "verdictcheck" and r["source"] == "build-fail"
+            and r["kind"] == "kernel-build-failed" and r["tier"] == DEFINITE
+            and r["kernel"] == "missing_k"
+            for r in recs
+        ), recs
+
+    # Tampering fuzzcheck finding.source/kind to forge a sem oob-write seal fails closed
+    forged_fuzz = decider_certificate(
+        "fuzzcheck",
+        {"kind": "oob-write", "tier": CONFIRMED, "source": "sem", "kernel": "victim"},
+        {"request": "id=0 op=torch.right_shift dt=int32 odt=int32 gpu=-12 ref=-1 x=-12 y=32"},
+    )
+    with seal.session() as log:
+        v_f, _ = _check(tmp_path, "forged_fuzz", forged_fuzz)[1]
+        assert v_f == UNCHECKED
+        assert Path(log).read_text().strip() == ""
+
+    # Escalating build-fail finding.tier to confirmed or changing kernel fails closed
+    bad_bf_tier = decider_certificate(
+        "observed",
+        {"kind": "kernel-build-failed", "tier": CONFIRMED, "source": "build-fail", "kernel": "missing_k"},
+        cert["payload"],
+    )
+    assert _check(tmp_path, "bad_bf_tier", bad_bf_tier)[1][0] == UNCHECKED
+    bad_bf_kern = decider_certificate(
+        "observed",
+        {"kind": "kernel-build-failed", "tier": DEFINITE, "source": "build-fail", "kernel": "other_k"},
+        cert["payload"],
+    )
+    assert _check(tmp_path, "bad_bf_kern", bad_bf_kern)[1][0] == UNCHECKED
+
+    # Guard certificates verify report invariants only and must never mint a seal record
+    guard_cert = decider_certificate(
+        "observed",
+        {"kind": "launch-limit", "tier": DEFINITE, "source": "launch", "kernel": "big_grid"},
+        {"op": "guard", "finding": {
+            "kind": "launch-limit", "tier": DEFINITE, "kernel": "big_grid", "line": None,
+            "details": {
+                "source": "launch", "rule": "grid-axis-wrap", "kind": "threadgroups",
+                "grid": [(1 << 26) + 3, 1, 1], "tpt": [64, 1, 1],
+                "threadgroups_launched": (1 << 26) + 3, "threadgroups_executed": 3,
+            },
+        }},
+    )
+    with seal.session() as log:
+        v_g, _ = _check(tmp_path, "guard_cert", guard_cert)[1]
+        assert v_g == VERIFIED
+        assert Path(log).read_text().strip() == ""
+
+    # apicheck api-validation rejects kernel mismatch
+    bad_api_k = decider_certificate(
+        "apicheck",
+        {"kind": "gpu-validation", "tier": DEFINITE, "source": "api-validation", "kernel": "other_k"},
+        {"validation": ["Compute Function(real_k): missing Buffer binding at index 0"]},
+    )
+    assert _check(tmp_path, "bad_api_k", bad_api_k)[1][0] == UNCHECKED

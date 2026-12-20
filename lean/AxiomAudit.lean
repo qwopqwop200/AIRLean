@@ -626,6 +626,7 @@ end AxiomAudit
   AIRLean.Rec.DeciderCert.observedVerdict_verified_iff
   AIRLean.Rec.DeciderCert.tierAllowed_iff
   AIRLean.Rec.DeciderCert.checkFuzz_verified
+  AIRLean.Rec.DeciderCert.checkFuzzWithSeal_sound
   AIRLean.Rec.DeciderCert.checkObserved_verified
   AIRLean.Rec.DeciderCert.checkApiPure_verified
   AIRLean.Rec.DeciderCert.checkHazard_verified

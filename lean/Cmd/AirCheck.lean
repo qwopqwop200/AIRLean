@@ -67,40 +67,45 @@ def main (args : List String) : IO UInt32 := do
       let ftz := mod.compileOptions.contains "air.compile.denorms_disable"
       { m with ops := AIRLean.Sem.MathTab.ops t ftz m.ops, measured := true }
   let replay cert r d raw air := Replay.hook mach cert r d raw air lim
-  let (v, why, cert?) ← try
+  let (v, why, seal?) ← try
       match Json.parse (← IO.FS.readFile certPath) with
       | .ok cert =>
-        let (v, why) ← run cert recArg replay
-        pure (v, why, some cert)
+        let version := (cert.getObjVal? "schema_version").toOption.bind AIRLean.Rec.Cert.intOf
+        let schemaOk := (cert.getObjVal? "schema").toOption == some (.str AIRLean.Rec.Cert.SCHEMA) &&
+          (version == some 1 || version == some 2)
+        let dec := (cert.getObjValAs? String "decider").toOption.getD ""
+        if schemaOk && !dec.isEmpty then
+          let ((st, why), s?) ← AIRLean.Rec.DeciderCert.checkWithSeal cert recArg
+          let v : Verdict := match st with
+            | .verified => .verified | .refuted => .refuted | .cannotCheck => .cannotCheck
+          pure (v, why, if v == .verified then s? else none)
+        else
+          let (v, why) ← run cert recArg replay
+          let s? : Option AIRLean.Verdict.Seal.Record :=
+            if v == Verdict.verified then
+              let f := cert.getObjValD "finding"
+              let d := cert.getObjValD "dispatch"
+              let rawSource := (f.getObjValAs? String "source").toOption.getD "sem"
+              let kind := (f.getObjValAs? String "kind").toOption.getD ""
+              if kind == "launch-limit" && rawSource == "launch" then none
+              else
+                let source := if ["sem", "tensor-op", "hazard-sem", "api-residency"].contains rawSource
+                  then rawSource else "sem"
+                let kernel := (d.getObjValAs? String "renamed_to").toOption.getD
+                  ((d.getObjValAs? String "kernel").toOption.getD "")
+                let line := AIRLean.Verdict.Seal.optNat (f.getObjValD "line")
+                let rule := ((f.getObjValD "fact").getObjValAs? String "rule").toOption.getD ""
+                -- airlean-check replays witness certificates without GPU execution: never copy an
+                -- untrusted `tier` (e.g. "confirmed") from input JSON.
+                some { decider := "airlean-check", source, kind,
+                       tier := AIRLean.Verdict.Seal.DEFINITE, kernel, line, rule }
+            else none
+          pure (v, why, s?)
       | .error e => pure (Verdict.cannotCheck, s!"the certificate is not JSON: {e}", none)
     catch e => pure (Verdict.cannotCheck, s!"cannot read the certificate: {e}", none)
   if v == Verdict.verified then
-    if let some cert := cert? then
-      let f := cert.getObjValD "finding"
-      let d := cert.getObjValD "dispatch"
-      let dec := (cert.getObjValAs? String "decider").toOption.getD ""
-      if !dec.isEmpty then
-        let source := (f.getObjValAs? String "source").toOption.getD ""
-        let kind := (f.getObjValAs? String "kind").toOption.getD ""
-        let tier := (f.getObjValAs? String "tier").toOption.getD ""
-        let kernel := (f.getObjValAs? String "kernel").toOption.getD
-          ((d.getObjValAs? String "kernel").toOption.getD "")
-        let line := AIRLean.Verdict.Seal.optNat (f.getObjValD "line")
-        if !source.isEmpty && (tier == AIRLean.Verdict.Seal.DEFINITE || tier == AIRLean.Verdict.Seal.CONFIRMED) then
-          AIRLean.Verdict.Seal.appendRecord
-            { decider := dec, source, kind, tier, kernel, line }
-      else
-        let rawSource := (f.getObjValAs? String "source").toOption.getD "sem"
-        let source := if ["sem", "tensor-op", "hazard-sem", "api-residency"].contains rawSource then rawSource else "sem"
-        let kind := (f.getObjValAs? String "kind").toOption.getD ""
-        -- airlean-check replays witness certificates without GPU execution: never copy an
-        -- untrusted `tier` (e.g. "confirmed") from input JSON.
-        let tier := AIRLean.Verdict.Seal.DEFINITE
-        let kernel := (d.getObjValAs? String "renamed_to").toOption.getD
-          ((d.getObjValAs? String "kernel").toOption.getD "")
-        let line := AIRLean.Verdict.Seal.optNat (f.getObjValD "line")
-        AIRLean.Verdict.Seal.appendRecord
-          { decider := "airlean-check", source, kind, tier, kernel, line }
+    if let some rec := seal? then
+      AIRLean.Verdict.Seal.appendRecord rec
   IO.println s!"{v.text}: {why}"
   return v.exit
 

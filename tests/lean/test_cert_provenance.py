@@ -138,3 +138,89 @@ kernel void k_two(device const uint* a [[buffer(0)]], device uint* out [[buffer(
     (no_man / "manifest.json").unlink()
     r_nom = prove.prove(src, spec1, check_cert=no_man, fcs=["0=uint32:3"])
     assert r_nom["status"] == "unknown" and "missing manifest.json" in r_nom["reason"]
+
+
+def _craft_metallib(entries: list[tuple[bytes, int, int]], *, fl_off: int = 0x58, bc_off: int | None = None) -> bytes:
+    """Build a minimal synthetic MTLB container for testing Metallib.findBitcodeRange."""
+    body = bytearray()
+    for name_bytes, rel, mdsz in entries:
+        tags = bytearray()
+        tags += b"NAME" + struct.pack("<H", len(name_bytes)) + name_bytes
+        tags += b"MDSZ" + struct.pack("<H", 8) + struct.pack("<Q", mdsz)
+        tags += b"OFFT" + struct.pack("<H", 24) + struct.pack("<QQQ", 0, 0, rel)
+        tags += b"ENDT"
+        body += struct.pack("<I", 4 + len(tags)) + tags
+    fl_size = len(body)
+    fl_table = struct.pack("<I", len(entries)) + body
+    if bc_off is None:
+        bc_off = fl_off + len(fl_table)
+    hdr = bytearray(0x58)
+    hdr[0:4] = b"MTLB"
+    struct.pack_into("<Q", hdr, 0x18, fl_off)
+    struct.pack_into("<Q", hdr, 0x20, fl_size)
+    struct.pack_into("<Q", hdr, 0x48, bc_off)
+    buf = bytearray(max(bc_off + 32, fl_off + len(fl_table)))
+    buf[0:0x58] = hdr
+    buf[fl_off:fl_off + len(fl_table)] = fl_table
+    if bc_off >= fl_off + len(fl_table) and bc_off + 4 <= len(buf):
+        buf[bc_off:bc_off + 4] = b"\xde\xc0\x17\x0b"
+    return bytes(buf)
+
+
+def test_metallib_malformed_utf8_overlap_and_duplicate_fail_closed(tmp_path: Path):
+    """Malformed MTLB containers (invalid UTF-8 NAME, overlapping bitcode/table, duplicate entry)
+    return 'cannot check' cleanly without panicking."""
+    src = tmp_path / "oob_mlib2.metal"
+    src.write_text(
+        """#include <metal_stdlib>
+using namespace metal;
+kernel void oob_mlib2(device const float* inp [[buffer(0)]],
+                      device float* out [[buffer(1)]],
+                      uint tid [[thread_position_in_grid]]) {
+    out[tid] = inp[tid + 1];
+}
+"""
+    )
+    mlib = kernel.compile_to_metallib(src)
+    local_mlib = tmp_path / "oob_mlib2.metallib"
+    shutil.copy2(mlib, local_mlib)
+    rec = tmp_path / "rec2.jsonl"
+    d = Dispatch(
+        kernel="oob_mlib2",
+        library_kind="metallib",
+        library_path=str(local_mlib),
+        dispatch_kind="threads",
+        grid=(16, 1, 1),
+        threads_per_threadgroup=(16, 1, 1),
+        pid=1,
+        seq=0,
+        buffers=[
+            BufferBinding(
+                0, 64, buffer_id="0xa", alloc_length=64,
+                data=struct.pack("<16f", *range(16)), data_valid=True,
+            ),
+            BufferBinding(1, 64, buffer_id="0xb", alloc_length=64, data=bytes(64), data_valid=True),
+        ],
+    )
+    rec.write_text(d.to_json() + "\n")
+    res = run_pipeline(
+        [d], str(rec), Options(gpu=False, hazard=False, diffexec=False, workers=1, cache=False, witness=True)
+    )
+    assert res.certificates
+    cert_path = tmp_path / "cert2.json"
+    cert_path.write_text(json.dumps(res.certificates[0][1]))
+
+    # 1. Invalid UTF-8 in NAME tag must not panic (returns cannot check)
+    local_mlib.write_bytes(_craft_metallib([(b"\xff\xfe\x00", 0, 16)]))
+    st1, why1 = verify.lean_check(cert_path, rec)
+    assert st1 == verify.UNCHECKED and "UTF-8" in why1, (st1, why1)
+
+    # 2. Bitcode range overlapping function table fails closed
+    local_mlib.write_bytes(_craft_metallib([(b"oob_mlib2\x00", 0, 16)], fl_off=0x58, bc_off=0x58))
+    st2, why2 = verify.lean_check(cert_path, rec)
+    assert st2 == verify.UNCHECKED and "overlaps" in why2, (st2, why2)
+
+    # 3. Duplicate function entries for the same kernel fail closed
+    local_mlib.write_bytes(_craft_metallib([(b"oob_mlib2\x00", 0, 8), (b"oob_mlib2\x00", 8, 8)]))
+    st3, why3 = verify.lean_check(cert_path, rec)
+    assert st3 == verify.UNCHECKED and "duplicate" in why3, (st3, why3)

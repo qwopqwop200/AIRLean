@@ -28,11 +28,11 @@ private def asciiEq (b : ByteArray) (o : Nat) (s : String) : Bool :=
   o + want.size ≤ b.size &&
   (List.range want.size).all fun i => b.get! (o + i) == want.get! i
 
-private def cstr (b : ByteArray) (lo hi : Nat) : String := Id.run do
+private def cstr? (b : ByteArray) (lo hi : Nat) : Option String := Id.run do
   let mut stop := lo
   while stop < hi && b.get! stop != 0 do
     stop := stop + 1
-  return String.fromUTF8! (b.extract lo stop)
+  return String.fromUTF8? (b.extract lo stop)
 
 /-- Locate `(bitcode_offset, bitcode_size)` for `kernel` in raw `MTLB` bytes `data`. -/
 def findBitcodeRange (data : ByteArray) (kernel : String) : Except String (Nat × Nat) := Id.run do
@@ -43,11 +43,16 @@ def findBitcodeRange (data : ByteArray) (kernel : String) : Except String (Nat �
   let flOff := u64le data 0x18
   let flSize := u64le data 0x20
   let bcOff := u64le data 0x48
+  if flOff < 0x58 || bcOff < 0x58 then
+    return .error "metallib section offset overlaps 0x58-byte header"
   if flOff + flSize + 4 > data.size then
     return .error "metallib function table lies past end of file"
   let count := u32le data flOff
+  if count * 4 > flSize then
+    return .error "metallib function count exceeds table size"
   let mut p := flOff + 4
   let flEnd := flOff + flSize + 4
+  let mut found? : Option (Nat × Nat) := none
   for _ in [0:count] do
     if p + 4 > flEnd then
       return .error "truncated metallib function entry"
@@ -70,7 +75,9 @@ def findBitcodeRange (data : ByteArray) (kernel : String) : Except String (Nat �
       if valEnd > entryEnd then
         return .error "metallib tag extends past entry"
       if asciiEq data q "NAME" then
-        name? := some (cstr data valStart valEnd)
+        match cstr? data valStart valEnd with
+        | some s => name? := some s
+        | none => return .error "metallib NAME tag contains invalid UTF-8"
       else if asciiEq data q "MDSZ" && ln ≥ 8 then
         mdsz? := some (u64le data valStart)
       else if asciiEq data q "OFFT" && ln ≥ 24 then
@@ -82,10 +89,16 @@ def findBitcodeRange (data : ByteArray) (kernel : String) : Except String (Nat �
         let off := bcOff + rel
         if off + mdsz > data.size then
           return .error s!"bitcode range [{off}, +{mdsz}) lies past end of metallib"
-        return .ok (off, mdsz)
+        if !(off + mdsz ≤ flOff || flEnd ≤ off) then
+          return .error s!"bitcode range [{off}, +{mdsz}) overlaps metallib function table"
+        if found?.isSome then
+          return .error s!"duplicate metallib function entry for '{kernel}'"
+        found? := some (off, mdsz)
       | _, _ => return .error s!"metallib entry for {kernel} lacks OFFT or MDSZ"
     p := entryEnd
-  return .error s!"function '{kernel}' not found in metallib"
+  match found? with
+  | some range => return .ok range
+  | none => return .error s!"function '{kernel}' not found in metallib"
 
 private def maxUntrustedLibrary : Nat := 256 * 1024 * 1024
 
