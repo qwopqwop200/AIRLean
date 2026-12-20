@@ -93,9 +93,9 @@ def observe(ll, d, mode: str, tgs="auto", *, bits: int | None = None,
                 (["--math", math] if math not in (None, ...) else [])
             try:
                 (line,) = leanexe.run("leaneval", [str(path)], args=args, timeout=time_limit + 60.0)
+            except leanexe.LeanTimeout as e:
+                raise NotRun(str(e)) from None
             except leanexe.LeanError as e:
-                if "no answer" in str(e):
-                    raise NotRun(str(e)) from None
                 raise ToolError(f"leaneval failed ({e})") from None
             try:
                 r = json.loads(line)
@@ -107,6 +107,8 @@ def observe(ll, d, mode: str, tgs="auto", *, bits: int | None = None,
             if not (again and not os.environ.get("AIRLEAN_NO_GPU")
                     and leanstageb.measure_rcp(r.get("reason", ""))):
                 break
+    if r.get("status") == "error":
+        raise ToolError(f"leaneval failed: {r.get('reason', 'error')}")
     if r.get("status") != "ok":
         raise NotRun(r.get("reason", "no answer"))
     if r.get("stopped") == FULL:

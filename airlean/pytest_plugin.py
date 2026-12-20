@@ -75,6 +75,7 @@ class _State:
     n: int = 0
     results: list = field(default_factory=list)     # (nodeid, Analysis or None, error text)
     timings: list = field(default_factory=list)     # (nodeid, test_s, analyse_s)
+    suppress_warnings: list[str] = field(default_factory=list)  # deduplicated expired-rule warnings
     start_s: float = field(default_factory=time.perf_counter)
 
 
@@ -111,6 +112,15 @@ def pytest_configure(config):
     if tiers - set(TIERS):
         raise pytest.UsageError(f"--airlean-fail-on: unknown tier(s) {', '.join(sorted(tiers - set(TIERS)))} "
                                 f"(tiers: {', '.join(TIERS)})")
+    suppress_file = config.getoption("airlean_suppress")
+    if suppress_file:
+        from airlean.engine import config as cfgmod
+
+        from .errors import UsageError
+        try:
+            cfgmod.suppression(suppress_file)
+        except UsageError as e:
+            raise pytest.UsageError(f"--airlean-suppress: {e}") from None
     if config.getoption("airlean") and not client.running() and _runs_tests(config):
         _restart(config)
     if client.running():
@@ -146,22 +156,29 @@ def _restart(config) -> None:
     except RecorderError as e:
         raise pytest.UsageError(f"airlean: {e}") from None
     folder = new_folder("pytest")
-    xdist_ctrl = _is_xdist_controller(config)
-    env = recorder_env(
-        folder / "idle.jsonl",
-        dict(os.environ),
-        shared_blobs=(folder / "shared.blobs") if xdist_ctrl else None,
-    )
-    env[REEXEC] = str(folder)
-    if xdist_ctrl:
-        env[XDIST_DIR] = str(folder)
-    capman = config.pluginmanager.getplugin("capturemanager")
-    if capman is not None:
-        capman.stop_global_capturing()      # give the new image the real stdout / stderr
-    print("airlean: starting pytest again under AIRLean's recorder", file=sys.stderr, flush=True)
-    sys.stdout.flush()
-    os.chdir(config.invocation_params.dir)
-    os.execve(sys.executable, [sys.executable, "-m", "pytest", *config.invocation_params.args], env)
+    try:
+        xdist_ctrl = _is_xdist_controller(config)
+        env = recorder_env(
+            folder / "idle.jsonl",
+            dict(os.environ),
+            shared_blobs=(folder / "shared.blobs") if xdist_ctrl else None,
+        )
+        env[REEXEC] = str(folder)
+        if xdist_ctrl:
+            env[XDIST_DIR] = str(folder)
+        capman = config.pluginmanager.getplugin("capturemanager")
+        if capman is not None:
+            capman.stop_global_capturing()      # give the new image the real stdout / stderr
+        print("airlean: starting pytest again under AIRLean's recorder", file=sys.stderr, flush=True)
+        sys.stdout.flush()
+        os.chdir(config.invocation_params.dir)
+        os.execve(sys.executable, [sys.executable, "-m", "pytest", *config.invocation_params.args], env)
+    except RecorderError as e:
+        shutil.rmtree(folder, ignore_errors=True)
+        raise pytest.UsageError(f"airlean: {e}") from None
+    except BaseException:
+        shutil.rmtree(folder, ignore_errors=True)
+        raise
 
 
 def _state_opts(config) -> dict:
@@ -229,7 +246,17 @@ def pytest_runtest_call(item):
     prefix = f"{st.worker_id}-" if st.worker_id else ""
     rec = st.folder / f"{prefix}test-{st.n}.jsonl"
     t_begin = time.perf_counter()
-    api.begin(rec)
+    try:
+        api.begin(rec)
+    except BaseException:
+        if os.environ.get("MTLREC_OUT") == str(rec):
+            try:
+                api.move(st.main)
+            except Exception:  # noqa: BLE001 - best-effort restore; do not mask original begin() error
+                pass
+            if not st.keep and os.environ.get("MTLREC_OUT") == st.main:
+                _remove(rec)
+        raise
     t_call0 = time.perf_counter()
     try:
         result = yield
@@ -265,7 +292,15 @@ def _serialize_finding(f, nodeid: str, group_id: int) -> dict:
     return item
 
 
-def _record_worker_summary(st: _State, nodeid: str, res, err: str, test_s: float, analyse_s: float) -> None:
+def _record_worker_summary(
+    st: _State,
+    nodeid: str,
+    res,
+    err: str,
+    test_s: float,
+    analyse_s: float,
+    suppress_warnings: list[str] | None = None,
+) -> None:
     """Append a compact per-test summary row (including serialized findings) to this xdist worker's file."""
     if not st.worker_id or st.session_dir is None:
         return
@@ -277,6 +312,8 @@ def _record_worker_summary(st: _State, nodeid: str, res, err: str, test_s: float
         "analyse_s": round(analyse_s, 6),
         "findings": [],
     }
+    if suppress_warnings:
+        row["suppress_warnings"] = list(suppress_warnings)
     if res is not None:
         row.update(
             confirmed=sum(f.tier == "confirmed" for f in res.findings),
@@ -347,6 +384,9 @@ def _build_session_doc(st: _State, worker_rows: list[dict]) -> dict:
                 tests_meta.append({"nodeid": nodeid, "launches": 0, "full": 0, "findings": 0,
                                    "test_s": round(ts, 6), "analyse_s": round(ans, 6)})
                 continue
+            if err:
+                has_tool_failure = True
+                notes.append(f"{nodeid}: {err}")
             if res.status.tool_failures:
                 has_tool_failure = True
             launches += int(res.coverage.launches)
@@ -452,8 +492,11 @@ def _finish(item, st: _State, rec: Path, failed: bool, *, test_s: float = 0.0, b
     assert st.folder is not None
     scratch = st.folder / "scratch.jsonl"
     res, err = None, ""
+    ended = False
+    sup_expired: list[str] = []
     try:
         api.end(scratch)
+        ended = True
         opts = Options(
             workers=1,
             gpu=not st.no_gpu,
@@ -468,21 +511,35 @@ def _finish(item, st: _State, rec: Path, failed: bool, *, test_s: float = 0.0, b
             for f in res.findings:
                 f.details = {**(f.details or {}), "test_nodeid": item.nodeid}
             if st.suppress_file:
-                cfgmod.suppress(res.findings, st.suppress_file)
+                _, _, sup_warnings = cfgmod.suppress(res.findings, st.suppress_file)
+                for w in sup_warnings:
+                    if w.startswith("suppression rule expired"):
+                        sup_expired.append(w)
+                        if w not in st.suppress_warnings:
+                            st.suppress_warnings.append(w)
     except Exception as e:  # noqa: BLE001 - a crash of AIRLean is its failure (exit 4), not the test's error
         why = e if isinstance(e, ToolError) else f"{type(e).__name__}: {e}"
         err = f"AIRLean could not analyse this test's GPU work: {why}"
     finally:
-        if st.owned:
-            _remove(Path(st.main))      # the GPU work between checked tests is not kept
-        api.move(st.main)
-        _remove(scratch)
-        if not st.keep:
+        moved = False
+        try:
+            if st.owned and ended:
+                _remove(Path(st.main))      # the GPU work between checked tests is not kept
+            api.move(st.main)
+            moved = True
+        except Exception as e:  # noqa: BLE001 - do not mask test failure or drop summary/cleanup
+            why = e if isinstance(e, ToolError) else f"{type(e).__name__}: {e}"
+            move_err = f"AIRLean could not restore the main recording: {why}"
+            err = f"{err}; {move_err}" if err else move_err
+        cur_out = os.environ.get("MTLREC_OUT")
+        if moved or cur_out != str(scratch):
+            _remove(scratch)
+        if not st.keep and (moved or cur_out != str(rec)):
             _remove(rec)
     analyse_s = begin_s + (time.perf_counter() - t_an0)
     st.results.append((item.nodeid, res, err))
     st.timings.append((item.nodeid, test_s, analyse_s))
-    _record_worker_summary(st, item.nodeid, res, err, test_s, analyse_s)
+    _record_worker_summary(st, item.nodeid, res, err, test_s, analyse_s, suppress_warnings=sup_expired)
     text = _text(res, err)
     # a finding at the fail-on tiers (unless suppressed), or an analysis AIRLean could not finish, fails the test
     bad = (
@@ -511,7 +568,9 @@ def _text(res, err: str) -> str:
     lines = [line for g in group_findings(res.findings) for line in format_group(g)]
     head = (f"AIRLean: {len(res.findings)} finding(s) in this test's GPU work; {c.full} of "
             f"{c.launches} launches fully analysed")
-    notes = res.status.notes()
+    notes = list(res.status.notes())
+    if err:
+        notes.append(err)
     return "\n".join([head, *lines, *notes]) if lines or notes else ""
 
 
@@ -542,6 +601,13 @@ def pytest_terminal_summary(terminalreporter, config):
                 tr.write_line(f"{nodeid}: {c_n} confirmed, {d_n} definite, "
                               f"{s_n} suspect; {full} of {launches} launches fully analysed"
                               + "".join(f"; {r}" for r in notes))
+        seen_sup: list[str] = []
+        for row in worker_rows:
+            for w in row.get("suppress_warnings") or ():
+                if w not in seen_sup:
+                    seen_sup.append(w)
+        for w in seen_sup:
+            tr.write_line(f"warning: {w}")
         total_test = sum(float(r.get("test_s", 0.0)) for r in worker_rows)
         total_an = sum(float(r.get("analyse_s", 0.0)) for r in worker_rows)
         workers = sorted({str(r.get("worker", "")) for r in worker_rows if r.get("worker")})
@@ -559,10 +625,15 @@ def pytest_terminal_summary(terminalreporter, config):
             continue
         n = {t: sum(f.tier == t for f in res.findings) for t in TIERS}
         c = res.coverage
-        if res.findings or res.status.notes() or c.full < c.launches:
+        notes = list(res.status.notes())
+        if err:
+            notes.append(err)
+        if res.findings or notes or c.full < c.launches:
             tr.write_line(f"{nodeid}: {n['confirmed']} confirmed, {n['definite']} definite, "
                           f"{n['suspect']} suspect; {c.full} of {c.launches} launches fully analysed"
-                          + "".join(f"; {r}" for r in res.status.notes()))
+                          + "".join(f"; {r}" for r in notes))
+    for w in st.suppress_warnings:
+        tr.write_line(f"warning: {w}")
     total_test = sum(ts for _, ts, _ in st.timings)
     total_an = sum(ans for _, _, ans in st.timings)
     tr.write_line(f"{len(st.results)} test(s) checked; recordings "

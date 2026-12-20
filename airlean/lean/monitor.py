@@ -128,7 +128,25 @@ def no_case(ll, d) -> str | None:
     if 0 in d.threads_per_threadgroup or 0 in d.threads_per_grid():
         return "no threads"
     from airlean.dispatch import stored
-    inb = (sum(max(b.alloc_length or 0, b.offset + b.length, len(stored(b) or b"")) for b in d.buffers)
+
+    def _slen(v) -> int:
+        return 0 if v is None else len(v)
+
+    def _snap_bytes(b) -> int:
+        return _slen(stored(b, "data")) + _slen(stored(b, "data_before"))
+
+    def _buf_bytes(b) -> int:
+        dlen = _slen(stored(b, "data"))
+        blen = _slen(stored(b, "data_before"))
+        return max(b.alloc_length or 0, b.offset + max(b.length, dlen), dlen + blen)
+
+    ref_targets = {id(r) for r in d.pointer_targets()}
+    tex_bids = {t.get("buffer") for t in ((d.extra or {}).get("textures") or ()) if t.get("buffer")}
+    inb = (sum(_buf_bytes(b) for b in d.buffers)
+           + sum(_buf_bytes(r) if (id(r) in ref_targets
+                                   or (r.buffer_id and r.buffer_id in tex_bids
+                                       and (r.extra or {}).get("resident") == "texture"))
+                 else _snap_bytes(r) for r in d.resources)
            + sum(len(b.data) for b in d.bytes_args))
     return f"inputs of {inb} bytes" if inb > MAX_BYTES else None
 

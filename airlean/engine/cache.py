@@ -275,6 +275,7 @@ def launch_key(d: Dispatch, ctx: str) -> str | None:
     launch = [d.kernel, d.library_kind, code, d.function_constants, d.dispatch_kind,
               list(d.grid), list(d.threads_per_threadgroup), sorted(d.threadgroup_memory.items()),
               [binding(b) for b in sorted(d.buffers, key=lambda b: b.index)],
+              sorted(d.nil_buffers),
               sorted(((b.index, _data_hash(b.data), b.attribute_stride) for b in d.bytes_args),
                      key=lambda t: (t[0], t[1], -1 if t[2] is None else t[2])),
               [binding(r) for r in d.resources or ()],

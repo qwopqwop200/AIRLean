@@ -288,16 +288,24 @@ def _limit_dict(limits: dict | None = None) -> dict[str, int]:
     cfg = limits or {}
     for key, _flag, env in _REPLAY_LIMIT_FLAGS:
         val = cfg.get(key)
+        from_env = False
         if val is None and (ev := os.environ.get(env)):
+            from_env = True
             try:
                 val = int(ev)
             except ValueError as exc:
                 raise UsageError(f"{env} must be an integer, got {ev!r}") from exc
         if val is not None:
+            if isinstance(val, bool):
+                raise UsageError(f"replay limit {key!r} must be a non-negative integer, got {val!r}")
             try:
-                out[key] = int(val)
+                n = int(val)
             except (TypeError, ValueError) as exc:
                 raise UsageError(f"replay limit {key!r} must be an integer, got {val!r}") from exc
+            if n < 0:
+                what = env if from_env else f"replay limit {key!r}"
+                raise UsageError(f"{what} must be >= 0, got {n}")
+            out[key] = n
     return out
 
 
@@ -367,11 +375,23 @@ def lean_check(cert_path, rec=None, *, limits: dict | None = None, serve: bool =
     from airlean.lean import exe as leanexe
     leanexe.require("airlean-check", "the witness replay")
     math = mathtab.table_file(measure_missing=False)     # as stage B's finder measured them
+    untrusted = sandbox.untrusted()
+    timeout = min(3600, sandbox.TIMEOUT) if untrusted else 3600
+    preexec = (
+        sandbox.rlimit_preexec(
+            cpu_seconds=sandbox.UNTRUSTED_CPU_LIMIT,
+            fsize_bytes=sandbox.UNTRUSTED_FSIZE_LIMIT,
+            as_bytes=sandbox.UNTRUSTED_AS_LIMIT,
+        )
+        if untrusted
+        else None
+    )
     try:
         r = subprocess.run([*leanexe.cmd("airlean-check"), str(cert_path), *(["--recording", str(rec)] if rec else []),
                             *(["--math", str(math)] if math else []), *_limit_args(limits)],
-                           capture_output=True, text=True, timeout=3600,
-                           env=sandbox.scrub_env({"LEAN_ABORT_ON_PANIC": "1"}, allow_airlean=True))
+                           capture_output=True, text=True, timeout=timeout,
+                           env=sandbox.scrub_env({"LEAN_ABORT_ON_PANIC": "1"}, allow_airlean=True),
+                           preexec_fn=preexec)
     except (subprocess.TimeoutExpired, OSError) as exc:
         raise ToolError(f"airlean-check failed ({type(exc).__name__}: {exc})") from exc
     verdict, _, why = r.stdout.strip().partition(": ")

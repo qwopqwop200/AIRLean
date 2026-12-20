@@ -12,6 +12,7 @@ from __future__ import annotations
 import atexit
 import base64
 import contextlib
+import contextvars
 import hashlib
 import json
 import os
@@ -120,9 +121,16 @@ class ContentStore:
         if not dst.exists():
             raw = blob.get()
             tmp = self.root / f".{key}.{os.getpid()}.{threading.get_ident()}.tmp"
-            with open(tmp, "wb") as out:
-                out.write(raw)
-            os.replace(tmp, dst)
+            try:
+                with open(tmp, "wb") as out:
+                    out.write(raw)
+                os.replace(tmp, dst)
+            except BaseException:
+                try:
+                    tmp.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                raise
         ref = DiskBytes(str(dst), len(blob), digest=f"pack:{bid.hex()}:{blob.lo}:{blob.n}")
         with self._lock:
             return self._seen.setdefault(key, ref)
@@ -144,9 +152,16 @@ class ContentStore:
         dst = self.root / f"{key}.bin"
         if not dst.exists():
             tmp = self.root / f".{key}.{os.getpid()}.{threading.get_ident()}.tmp"
-            with open(tmp, "wb") as fh:
-                fh.write(mv)
-            os.replace(tmp, dst)
+            try:
+                with open(tmp, "wb") as fh:
+                    fh.write(mv)
+                os.replace(tmp, dst)
+            except BaseException:
+                try:
+                    tmp.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                raise
         ref = DiskBytes(str(dst), n, digest=f"b2b:{key}:{n}")
         with self._lock:
             return self._seen.setdefault(key, ref)
@@ -154,6 +169,11 @@ class ContentStore:
 
 _STORE_LOCK = threading.Lock()
 _ACTIVE_STORE: ContentStore | None = None
+_ACTIVE_STACK: list[tuple[object, ContentStore]] = []
+_BASE_ENV: str | None = None
+_THREAD_STORE: contextvars.ContextVar[ContentStore | None] = contextvars.ContextVar(
+    "airlean_content_store", default=None
+)
 _ENV_STORE: tuple[str, ContentStore] | None = None
 _DEFAULT_TMP: tempfile.TemporaryDirectory | None = None
 _DEFAULT_STORE: ContentStore | None = None
@@ -177,6 +197,9 @@ def active_content_store() -> ContentStore:
     """Return the active run's `ContentStore` (explicit, inherited via AIRLEAN_CONTENT_STORE in
     spawn workers, or a process-scoped temporary store)."""
     global _ENV_STORE, _DEFAULT_TMP, _DEFAULT_STORE
+    local = _THREAD_STORE.get()
+    if local is not None:
+        return local
     with _STORE_LOCK:
         if _ACTIVE_STORE is not None:
             return _ACTIVE_STORE
@@ -194,21 +217,35 @@ def active_content_store() -> ContentStore:
 @contextlib.contextmanager
 def use_content_store(store: ContentStore):
     """Bind `store` as the active `ContentStore` for this process and any spawned child workers."""
-    global _ACTIVE_STORE
+    global _ACTIVE_STORE, _BASE_ENV
+    entry_token = object()
+    ctx_token = _THREAD_STORE.set(store)
     with _STORE_LOCK:
-        prev_store = _ACTIVE_STORE
-        prev_env = os.environ.get("AIRLEAN_CONTENT_STORE")
+        if not _ACTIVE_STACK:
+            _BASE_ENV = os.environ.get("AIRLEAN_CONTENT_STORE")
+        _ACTIVE_STACK.append((entry_token, store))
         _ACTIVE_STORE = store
         os.environ["AIRLEAN_CONTENT_STORE"] = str(store.root)
     try:
         yield store
     finally:
+        _THREAD_STORE.reset(ctx_token)
         with _STORE_LOCK:
-            _ACTIVE_STORE = prev_store
-            if prev_env is None:
-                os.environ.pop("AIRLEAN_CONTENT_STORE", None)
+            for i in range(len(_ACTIVE_STACK) - 1, -1, -1):
+                if _ACTIVE_STACK[i][0] is entry_token:
+                    _ACTIVE_STACK.pop(i)
+                    break
+            if _ACTIVE_STACK:
+                top = _ACTIVE_STACK[-1][1]
+                _ACTIVE_STORE = top
+                os.environ["AIRLEAN_CONTENT_STORE"] = str(top.root)
             else:
-                os.environ["AIRLEAN_CONTENT_STORE"] = prev_env
+                _ACTIVE_STORE = None
+                if _BASE_ENV is None:
+                    os.environ.pop("AIRLEAN_CONTENT_STORE", None)
+                else:
+                    os.environ["AIRLEAN_CONTENT_STORE"] = _BASE_ENV
+                _BASE_ENV = None
 
 
 class _Snapshot:

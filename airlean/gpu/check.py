@@ -90,6 +90,15 @@ def _parse_validation(msgs: list) -> list:
     return out
 
 
+def _has_unclassified_validation(msgs: list) -> bool:
+    """Whether `msgs` contains a non-empty validation message not matched by `_VAL_RE`/`_STACK_RE`."""
+    return any(
+        isinstance(m, str) and m.strip() and not m.startswith("* frame #")
+        and not _STACK_RE.search(m) and not _VAL_RE.search(m)
+        for m in msgs
+    )
+
+
 def frame_src(d: Dispatch, frame: str | None) -> str:
     """Finding.src of a GPU stack frame ("* frame #0: k() - utils.h:545:14"): for runtime
     source, the line of the recorded source it names (MLX pastes headers in with `#line`
@@ -379,6 +388,20 @@ def resolve_indirect_from_chain(state: dict, d: Dispatch) -> Dispatch:
     )
 
 
+def _tex_bids(d: Dispatch) -> set[str]:
+    """Non-empty buffer_ids backing `d.extra["textures"]`."""
+    texs = (d.extra or {}).get("textures") or ()
+    return {t["buffer"] for t in texs if isinstance(t, dict) and t.get("buffer")}
+
+
+def _tex_resources(d: Dispatch) -> list:
+    """Resource entries in `d.resources` that back `d.extra["textures"]`."""
+    tex_bids = _tex_bids(d)
+    if not tex_bids:
+        return []
+    return [r for r in (getattr(d, "resources", None) or ()) if r.buffer_id and r.buffer_id in tex_bids]
+
+
 def chained_inputs(state: dict, d: Dispatch) -> tuple:
     """(inputs, exact): the visible bytes of d's bindings without an exact snapshot in the
     chained state, by binding index (buffers reached through stored pointers: by buffer_id),
@@ -386,18 +409,17 @@ def chained_inputs(state: dict, d: Dispatch) -> tuple:
     get memoryviews into them: llama.cpp binds one large buffer at several offsets of a launch,
     each binding reaching the buffer's end."""
     def chained(bid):
-        return state.get((d.pid, d.epoch, d.command_buffer, bid))
+        return state.get((d.pid, d.epoch, d.command_buffer, bid)) if bid else None
     want = [(b.index, b) for b in d.buffers if not b.exact()]
     want += [(r.buffer_id, r) for r in d.pointer_targets() if not r.exact()]
     texs = (d.extra or {}).get("textures") or ()
-    tex_bids = {t.get("buffer") for t in texs if isinstance(t, dict) and t.get("buffer")}
     want_ids = {k for k, _ in want}
-    for r in (getattr(d, "resources", None) or ()):
-        if r.buffer_id in tex_bids and r.buffer_id not in want_ids and not r.exact():
+    for r in _tex_resources(d):
+        if r.buffer_id not in want_ids and not r.exact():
             want.append((r.buffer_id, r))
             want_ids.add(r.buffer_id)
     known = [(k, b) for k, b in want
-             if (st := chained(b.buffer_id)) is not None and st.has(b.offset, b.offset + b.length)]
+             if b.buffer_id and (st := chained(b.buffer_id)) is not None and st.has(b.offset, b.offset + b.length)]
     # Pre-offset bytes `[0, b.offset)` for bindings with `b.offset > 0`:
     # exact if the binding's own exact snapshot carries `data_before`, or another exact binding /
     # resource on the same `buffer_id` covers `[0, b.offset)`, or chained state covers `[0, b.offset)`.
@@ -441,16 +463,22 @@ def chained_inputs(state: dict, d: Dispatch) -> tuple:
     for b in want_before:
         lo, v = views[b.buffer_id]
         inputs[("before", b.index)] = v[0 - lo:b.offset - lo]
-    exact_bids = ({b.buffer_id for b in d.buffers if b.exact() or b.index in inputs}
+    exact_bids = ({b.buffer_id for b in d.buffers if b.buffer_id and (b.exact() or b.index in inputs)}
                   | {r.buffer_id for r in (getattr(d, "resources", None) or ())
-                     if r.exact() or r.buffer_id in inputs})
-    tex_exact = all(
-        isinstance(t, dict) and int(t.get("type", 2)) == 2
-        and t.get("buffer") in exact_bids
-        and t.get("bytes_per_row") is not None
-        and t.get("base_level", 0) == 0 and t.get("base_slice", 0) == 0
-        for t in texs
-    )
+                     if r.buffer_id and (r.exact() or r.buffer_id in inputs)})
+    if texs:
+        from airlean.gpu.runner import _DEPTH_FORMATS
+        tex_exact = all(
+            isinstance(t, dict) and int(t.get("type", 2)) == 2
+            and t.get("pixel_format") is not None
+            and int(t["pixel_format"]) not in _DEPTH_FORMATS
+            and t.get("buffer") in exact_bids
+            and t.get("bytes_per_row") is not None
+            and t.get("base_level", 0) == 0 and t.get("base_slice", 0) == 0
+            for t in texs
+        )
+    else:
+        tex_exact = True
     # Sampler descriptors are not captured in full (only indices); default sampler replay is inexact.
     samplers_exact = not bool((d.extra or {}).get("samplers"))
     return inputs, len(known) == len(want) and before_exact and tex_exact and samplers_exact
@@ -601,7 +629,9 @@ def _producer_uses_atomics(d: Dispatch, code=None) -> bool:
     ex = d.extra or {}
     if ex.get("dynamic_libraries"):
         return True
-    ll = str(code) if code is not None and str(code).endswith(".ll") else None if code is not None else _ll_of(d)
+    if code is not None and not str(code).endswith(".ll"):
+        return True
+    ll = str(code) if code is not None else _ll_of(d)
     if ll:
         return _atomics(ll) is not False
     if ex.get("linked_functions") or d.library_path:
@@ -617,6 +647,8 @@ def _update_chained_after_plain(state: dict, d: Dispatch, plain, writable: set[i
     skipped GPU readback keep their existing chained entry or store a copy-on-write snapshot ref."""
     out_before = getattr(plain, "buffers_before", None) or {}
     for b in d.buffers:
+        if not b.buffer_id:
+            continue
         key = (d.pid, d.epoch, d.command_buffer, b.buffer_id)
         size = max(b.alloc_length or 0, b.offset + b.length)
         if writable is not None and b.index not in writable and b.index not in plain.buffers_out:
@@ -899,7 +931,7 @@ def check_dispatches(dispatches: list, *, timeout_s: float = 120, repeats: int =
         chk = GpuCheck(d, val.status, exact, messages=[] if val.late else list(val.validation_messages),
                        error=val.error, inputs=inputs)
         chk.findings = validation_findings(d, val, exact, plain_status)
-        if val.status == "validation" and any(
+        if val.status == "validation" and not val.late and any(
             f.kind in ("oob-write", "oob-read") for f in chk.findings
         ):
             if sig is not None:
@@ -1048,11 +1080,13 @@ def check_dispatches(dispatches: list, *, timeout_s: float = 120, repeats: int =
 
             def wforget(bs):
                 for b in bs:
-                    wstate.pop((d.pid, d.epoch, d.command_buffer, b.buffer_id), None)
+                    bid = b if isinstance(b, str) else b.buffer_id
+                    if bid:
+                        wstate.pop((d.pid, d.epoch, d.command_buffer, bid), None)
 
             why = not_replayable(d)
             if why:
-                wforget([*d.buffers, *d.pointer_targets()])
+                wforget([*d.buffers, *d.pointer_targets(), *_tex_resources(d), *_tex_bids(d)])
                 out.append((d, None, None, inputs, exact, None, why, None))
                 continue
 
@@ -1061,11 +1095,13 @@ def check_dispatches(dispatches: list, *, timeout_s: float = 120, repeats: int =
             out_spec, writable = _plain_outputs(d, code, exact)
             plain = run_on_gpu(rd, code=code, inputs=inputs, timeout_s=_rem_timeout(),
                                isolate=plain_isolate, outputs=out_spec)
+            bound_bids = {b.buffer_id for b in d.buffers if b.buffer_id}
             if plain.status == "ok" and exact and not _producer_uses_atomics(d, code):
                 _update_chained_after_plain(wstate, d, plain, writable)
+                wforget([*d.pointer_targets(), *_tex_resources(d),
+                         *(bid for bid in _tex_bids(d) if bid not in bound_bids)])
             else:
-                wforget(d.buffers)
-            wforget(d.pointer_targets())
+                wforget([*d.buffers, *d.pointer_targets(), *_tex_resources(d), *_tex_bids(d)])
             out.append((d, rd, code, inputs, exact, plain, None, out_spec))
         return out
 
@@ -1151,11 +1187,18 @@ def check_dispatches(dispatches: list, *, timeout_s: float = 120, repeats: int =
                                          pointer_fixups=fixed)))
                         break
         if exact and plain.status == "ok" and apple_origin(d) and not _expired():
-            nondet += guard_findings(rd, inputs, _rem_timeout(), plain_isolate)
+            if code is not None:
+                nondet += guard_findings(rd, inputs, _rem_timeout(), plain_isolate, code=code)
+            else:
+                nondet += guard_findings(rd, inputs, _rem_timeout(), plain_isolate)
         if exact and plain.status == "ok" and (d.extra or {}).get("views") and not _expired():
             from airlean.gpu.noninterference import check_dispatch_noninterference
-            nondet += check_dispatch_noninterference(
-                d, inputs, plain.buffers_out, inputs_exact=exact, timeout_s=_rem_timeout())
+            if code is not None:
+                nondet += check_dispatch_noninterference(
+                    d, inputs, plain.buffers_out, inputs_exact=exact, timeout_s=_rem_timeout(), code=code)
+            else:
+                nondet += check_dispatch_noninterference(
+                    d, inputs, plain.buffers_out, inputs_exact=exact, timeout_s=_rem_timeout())
         if _expired():
             return
         slots.append(None)
@@ -1217,18 +1260,20 @@ def check_dispatches(dispatches: list, *, timeout_s: float = 120, repeats: int =
 
                 def forget(bs):
                     for b in bs:
-                        state.pop((d.pid, d.epoch, d.command_buffer, b.buffer_id), None)
+                        bid = b if isinstance(b, str) else b.buffer_id
+                        if bid:
+                            state.pop((d.pid, d.epoch, d.command_buffer, bid), None)
 
                 why = not_replayable(d)
                 if why:
-                    forget([*d.buffers, *d.pointer_targets()])
+                    forget([*d.buffers, *d.pointer_targets(), *_tex_resources(d), *_tex_bids(d)])
                     _finish_phase1_item(d, None, None, inputs, exact, None, why, None, lambda: None)
                     continue
 
                 sig = launch_signature(d) if dedupe else None
                 if (validate and dedupe and not exact and not keep_outputs
                         and (only is None or d.key() in only) and sig in seen_exact):
-                    forget([*d.buffers, *d.pointer_targets()])
+                    forget([*d.buffers, *d.pointer_targets(), *_tex_resources(d), *_tex_bids(d)])
                     done_a += 1
                     if stage_cb is not None:
                         stage_cb("stage A", done_a, total_a, "launches")
@@ -1240,11 +1285,13 @@ def check_dispatches(dispatches: list, *, timeout_s: float = 120, repeats: int =
                 out_spec, writable = _plain_outputs(d, code, exact)
                 plain = run_on_gpu(rd, code=code, inputs=inputs, timeout_s=_rem_timeout(),
                                    isolate=plain_isolate, outputs=out_spec)
+                bound_bids = {b.buffer_id for b in d.buffers if b.buffer_id}
                 if plain.status == "ok" and exact and not _producer_uses_atomics(d, code):
                     _update_chained_after_plain(state, d, plain, writable)
+                    forget([*d.pointer_targets(), *_tex_resources(d),
+                            *(bid for bid in _tex_bids(d) if bid not in bound_bids)])
                 else:
-                    forget(d.buffers)
-                forget(d.pointer_targets())
+                    forget([*d.buffers, *d.pointer_targets(), *_tex_resources(d), *_tex_bids(d)])
                 _finish_phase1_item(d, rd, code, inputs, exact, plain, None, out_spec, lambda: None)
 
         if _expired():
@@ -1310,10 +1357,27 @@ def _fill_request(d: Dispatch, index: int, offset: int, nbytes: int, write: bool
             "sentinels": [FILL_A, FILL_B], "runs": []}
 
 
+def _has_sibling_past_end(d: Dispatch, b, end: int) -> bool:
+    """Whether any sibling binding or resource shares `b`'s MTLBuffer and extends past `b.offset + end`."""
+    if b is None or not b.buffer_id:
+        return False
+    b_end = b.offset + end
+    for o in (*d.buffers, *(getattr(d, "resources", None) or ())):
+        if o is b or o.buffer_id != b.buffer_id:
+            continue
+        if max(o.offset + o.length, o.alloc_length or 0) > b_end:
+            return True
+    return False
+
+
 def fill_applies(d: Dispatch, index: int, offset: int, nbytes: int) -> bool:
     """Whether the neighbour fill can check bytes [offset, offset + nbytes) after the start of
     binding `index` of d (verdictcheck, Verdict.fillApplies)."""
-    req = _fill_request(replay_view(d)[0], index, offset, nbytes, False)
+    rd = replay_view(d)[0]
+    b = rd.buffer(index)
+    if b is None or _has_sibling_past_end(rd, b, b.length):
+        return False
+    req = _fill_request(rd, index, offset, nbytes, False)
     return req is not None and verdict.decide("the neighbour fill", req)["applies"]
 
 
@@ -1330,7 +1394,8 @@ def neighbour_fill(d: Dispatch, index: int, offset: int, nbytes: int, write: boo
     req = _fill_request(d, index, offset, nbytes, write, line=line, rule=rule)
     b = d.buffer(index)
     end = b.length if b is not None else 0      # first byte past the MTLBuffer, from the binding start
-    if req is None or not verdict.decide("the neighbour fill", req)["applies"] \
+    if req is None or _has_sibling_past_end(d, b, end) \
+            or not verdict.decide("the neighbour fill", req)["applies"] \
             or offset + nbytes - end > FILL_MAX_PAD:
         return None
 
@@ -1384,7 +1449,8 @@ GUARD_MAX = 1 << 28         # no guarded replay of a launch that binds more byte
 GUARD_SOURCE = "sentinel-guard"
 
 
-def guard_findings(d: Dispatch, inputs: dict, timeout_s: float = 60, isolate: bool = False) -> list:
+def guard_findings(d: Dispatch, inputs: dict, timeout_s: float = 60, isolate: bool = False,
+                   *, code=None) -> list:
     """The SUSPECT oob-write (one per buffer) and oob-read findings of the guarded replays of
     launch d (above), each run in a worker process with `isolate`; inputs: its reconstructed
     inputs (check_dispatches), all exact. [] when
@@ -1416,7 +1482,7 @@ def guard_findings(d: Dispatch, inputs: dict, timeout_s: float = 60, isolate: bo
 
     def run(fill: int):
         pad = bytes([fill]) * GUARD
-        r = run_on_gpu(d2, inputs={**inputs, **{i: x + pad for i, x in base.items()}},
+        r = run_on_gpu(d2, code=code, inputs={**inputs, **{i: x + pad for i, x in base.items()}},
                        timeout_s=timeout_s, isolate=isolate)
         if r.status != "ok":
             return None
@@ -1489,7 +1555,7 @@ def with_reconstructed_inputs(d: Dispatch, chk: GpuCheck) -> Dispatch:
     for r in d.resources:
         # buffers reached through stored pointers: reconstructed by buffer_id
         r2 = copy.copy(r)
-        if r.buffer_id in chk.inputs and not r.exact():
+        if r.buffer_id and r.buffer_id in chk.inputs and not r.exact():
             v = chk.inputs[r.buffer_id]
             r2.data = v if isinstance(v, LazyBytes) else SharedBytes(memoryview(v))
             r2.data_valid = True
@@ -1788,6 +1854,11 @@ class ValidationWorker:
             # At least one validation message appeared in this batch or its tail drain: re-verify
             # every potentially matching launch in a fresh process for exact attribution.
             parsed_all = _parse_validation(all_extra_msgs)
+            tail_msgs = _add_stderr(GpuResult(), tail_stderr).validation_messages
+            unclassified_batch = (
+                _has_unclassified_validation(all_extra_msgs)
+                or (bool(tail_stderr.strip()) and not _parse_validation(tail_msgs))
+            )
             seen_kernels = set(earlier_before)
             for idx, d, code, norm_in, timeout_s, r, from_w in batch_res:
                 if not from_w:
@@ -1797,9 +1868,11 @@ class ValidationWorker:
                 own_parsed = _parse_validation(r.validation_messages)
                 # Re-verify if:
                 # 1. this launch has reports that could be late/cross-attributed, OR
-                # 2. another report in this batch / tail_stderr matches this launch's kernel (or None).
+                # 2. another report in this batch / tail_stderr matches this launch's kernel (or None), OR
+                # 3. this batch or tail_stderr had unclassified validation messages / stderr.
                 needs_fresh = (
-                    (r.status == "validation" and bool(seen_kernels) and any(
+                    unclassified_batch
+                    or (r.status == "validation" and bool(seen_kernels) and any(
                         about(v, d) and (v["function"] is None or d.kernel in seen_kernels)
                         for v in own_parsed
                     ))
@@ -1829,7 +1902,7 @@ def _val_worker_main() -> int:
     import threading
     import time
 
-    from airlean.gpu.runner import _execute_request, _metal
+    from airlean.gpu.runner import _execute_request, _flush_validation_queues, _metal
     # capture our own fd 2 (where the validation layer writes)
     rfd, wfd = os.pipe()
     os.dup2(wfd, 2)
@@ -1850,10 +1923,7 @@ def _val_worker_main() -> int:
 
     def _flush_cb():
         try:                       # let the layer flush: one more (empty) command buffer
-            st = _metal()
-            cb = st["queue"].commandBuffer()
-            cb.commit()
-            cb.waitUntilCompleted()
+            _flush_validation_queues(_metal())
         except Exception:  # noqa: BLE001
             pass
 

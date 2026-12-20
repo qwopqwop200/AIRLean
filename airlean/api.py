@@ -26,6 +26,7 @@ import os
 import shutil
 import sys
 import tempfile
+import warnings
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -102,17 +103,24 @@ def move(path: str | Path) -> None:
 
 
 def begin(rec: Path) -> str:
-    """Move the recorder to `rec` (move); return the recording it leaves, which gets a mark
-    naming `rec`."""
+    """Move the recorder to `rec` (move); return the recording it leaves."""
     if not client.running():
         raise NotRecordedError(NOT_RECORDED)
     main = os.environ.get("MTLREC_OUT")
     if not main:
         raise NotRecordedError("MTLREC_OUT is not set in os.environ: the recording to return to is unknown")
-    from airlean.record.reader import ROTATED_MARK
-    client.mark(ROTATED_MARK + str(rec))
     move(rec)
     return main
+
+
+def _inside(path_str: str | None, folder: Path) -> bool:
+    """Whether `path_str` points inside `folder` (resolved for symlinks)."""
+    if not path_str:
+        return False
+    try:
+        return Path(path_str).resolve().is_relative_to(folder.resolve())
+    except OSError:
+        return False
 
 
 def end(scratch: Path) -> None:
@@ -163,26 +171,54 @@ def capture(options: Options | None = None, keep: bool = False) -> Iterator[Capt
     (`cap.recording`)."""
     if not client.running():
         raise NotRecordedError(NOT_RECORDED)
+    main_before = os.environ.get("MTLREC_OUT")
     folder = new_folder("api")
     cap = Capture(folder / "capture.jsonl")
     try:
         main = begin(cap.recording)
     except BaseException:
-        shutil.rmtree(folder, ignore_errors=True)
+        if main_before and _inside(os.environ.get("MTLREC_OUT"), folder):
+            try:
+                move(main_before)
+            except Exception as e:  # noqa: BLE001 - best-effort restore; do not mask original begin() error
+                warnings.warn(
+                    f"airlean: failed to restore main recording {main_before} after begin() error: {e}",
+                    RuntimeWarning,
+                    stacklevel=2,
+                )
+        if not _inside(os.environ.get("MTLREC_OUT"), folder):
+            shutil.rmtree(folder, ignore_errors=True)
         raise
     ok = False
+    primary_exc: BaseException | None = None
     try:
         yield cap
         ok = True
+    except BaseException as exc:
+        primary_exc = exc
+        raise
     finally:
         try:
-            end(folder / "analysis.jsonl")
             if ok:
+                end(folder / "analysis.jsonl")
                 cap.analysis = analyse(cap.recording, options)
+        except BaseException as exc:
+            primary_exc = exc
+            raise
         finally:
-            move(main)
-            if not keep:
-                shutil.rmtree(folder, ignore_errors=True)
+            try:
+                move(main)
+            except Exception as e:  # noqa: BLE001 - do not mask primary body/analysis exception
+                if primary_exc is None:
+                    raise
+                warnings.warn(
+                    f"airlean: failed to restore main recording {main} during cleanup: {e}",
+                    RuntimeWarning,
+                    stacklevel=2,
+                )
+            finally:
+                if not keep and not _inside(os.environ.get("MTLREC_OUT"), folder):
+                    shutil.rmtree(folder, ignore_errors=True)
 
 
 def check(
