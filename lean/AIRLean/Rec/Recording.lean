@@ -750,7 +750,7 @@ def applyGpu (m : Meta) (read : Src → IO ByteArray) (copies : Array Copy) (d :
   let marked (b : Binding) := m.checked.contains image && !uncommitted && !icbChanged && b.snapGpu &&
     !m.invalid.contains (d.pid, d.epoch, d.seq, b.bufferId)
   let mut d := d
-  if d.dispatchKind == "indirect" && m.checked.contains image then
+  if d.dispatchKind == "indirect" && m.checked.contains image && !uncommitted && !icbChanged then
     if let some (buf, off, n) := d.indirectArgs then
       for c in copies do
         if c.buffer == buf && c.start == off && c.src.size == n && c.unordered.isEmpty then

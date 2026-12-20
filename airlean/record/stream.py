@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import time
 from collections import Counter
 from collections.abc import Callable
@@ -25,6 +26,12 @@ from airlean.errors import RunStatus
 SIDE_SUFFIXES = (".meta.jsonl", ".events.jsonl", ".after.jsonl", ".gpu.jsonl", ".blobs")
 DROPPED_CATEGORY = "streaming segment dropped"
 _MAX_STREAM_LINE_BYTES = 128 << 20
+_NUM_RE = re.compile(r"(\d+)")
+
+
+def _natural_name_key(name: str) -> tuple:
+    stem = name[:-6] if name.endswith(".jsonl") else name
+    return tuple((0, int(part)) if part.isdigit() else (1, part) for part in _NUM_RE.split(stem))
 
 
 @dataclass
@@ -111,29 +118,32 @@ def is_segment_file(p: Path) -> bool:
 
 def _segment_closed(p: Path, all_segments: list[Path], settle_s: float, now: float) -> bool:
     """Return True if segment `p` is ready to analyse (has an exit/crashed meta line,
-    a newer segment already exists, or mtime is older than `settle_s`). Streams line-by-line
-    and ignores truncated/half-written meta JSON lines."""
+    a newer segment already exists, or—when no `.meta.jsonl` file exists—mtime is older
+    than `settle_s`). Streams line-by-line and ignores truncated/half-written meta JSON lines."""
     meta = Path(str(p) + ".meta.jsonl")
-    if meta.exists():
-        try:
-            with open(meta, encoding="utf-8", errors="ignore") as fh:
-                while True:
-                    line = fh.readline(_MAX_STREAM_LINE_BYTES)
-                    if not line:
-                        break
-                    s = line.strip()
-                    if not s:
-                        continue
-                    try:
-                        obj = json.loads(s)
-                    except (json.JSONDecodeError, ValueError):
-                        continue
-                    if isinstance(obj, dict) and obj.get("phase") in ("exit", "crashed"):
-                        return True
-        except OSError:
-            pass
+    has_meta = False
+    try:
+        with open(meta, encoding="utf-8", errors="ignore") as fh:
+            has_meta = True
+            while True:
+                line = fh.readline(_MAX_STREAM_LINE_BYTES)
+                if not line:
+                    break
+                s = line.strip()
+                if not s:
+                    continue
+                try:
+                    obj = json.loads(s)
+                except (json.JSONDecodeError, ValueError):
+                    continue
+                if isinstance(obj, dict) and obj.get("phase") in ("exit", "crashed"):
+                    return True
+    except OSError:
+        pass
     if all_segments and p != all_segments[-1]:
         return True
+    if has_meta:
+        return False
     try:
         return (now - p.stat().st_mtime) >= settle_s
     except OSError:
@@ -218,9 +228,23 @@ class StreamAnalyzer:
     def discover(self) -> list[Path]:
         if not self.directory.exists():
             return []
-        segs = [p for p in self.directory.glob(self.pattern) if p.is_file() and is_segment_file(p)]
-        segs.sort(key=lambda p: (p.stat().st_mtime, p.name))
-        return segs
+        try:
+            candidates = list(self.directory.glob(self.pattern))
+        except OSError:
+            return []
+        entries: list[tuple[float, tuple, Path]] = []
+        for p in candidates:
+            if not is_segment_file(p):
+                continue
+            try:
+                if not p.is_file():
+                    continue
+                mtime = p.stat().st_mtime
+            except OSError:
+                continue
+            entries.append((mtime, _natural_name_key(p.name), p))
+        entries.sort(key=lambda item: (item[0], item[1]))
+        return [p for _, _, p in entries]
 
     def _record_drop(self, seg: Path, reason: str, count: int | None = None) -> SegmentResult:
         n = count if count is not None else _count_segment_launches(seg)

@@ -123,6 +123,8 @@
 #include <mach-o/dyld.h>
 #include <mach-o/fat.h>
 #include <mach-o/getsect.h>
+#include <mach/mach.h>
+#include <mach/mach_vm.h>
 #include <arpa/inet.h>
 
 #define MAXB 32
@@ -221,7 +223,8 @@ static void note_unsupported(NSString *what) {
     long qid;                  // queue serial (0: unknown)
     long enq;                  // order of an explicit enqueue (0: not enqueued)
     long pos;                  // its place in queue order: enq, else its commit's (0: neither yet)
-    NSMutableSet *touched;     // NSNumber(buffer ptr) bound/written earlier in this CB
+    NSMutableSet *touched;     // NSData(PendingKey) bound/written earlier in this CB
+    NSMutableSet *touchedUids; // NSNumber(buffer uid) bound/written earlier in this CB (buffer_released)
     NSMutableArray *afters;    // @[seq, index, buffer, offset, staging buffer | NSNull]
     NSMutableArray *checks;    // @[seq, buffer, start, length, hash] of valid CPU/private snapshots
     NSMutableArray *icbChecks; // @[icb, @(gen), @[seq, ...]] of recorded ICB dispatches
@@ -358,7 +361,22 @@ typedef struct {
     uintptr_t page;
     int refcount;
     int tripped;
+    int orig_prot;
+    int temp_unprot;
 } GuardPage;
+
+typedef struct {
+    uintptr_t page;
+    int credits;
+} GuardRecentPage;
+
+#define GUARD_MAX_THREADS 256
+#define GUARD_RECENT_PAGES 1024
+
+typedef struct {
+    _Atomic uint64_t tid;
+    _Atomic int depth;
+} GuardSuppressSlot;
 
 typedef struct {
     long n;
@@ -377,19 +395,140 @@ static GuardRange g_guard_ranges[GUARD_MAX_RANGES];
 static int g_guard_nrange;
 static GuardPage g_guard_pages[GUARD_MAX_PAGES];
 static int g_guard_npages;
+static GuardRecentPage g_guard_recent[GUARD_RECENT_PAGES];
+static uint32_t g_guard_recent_pos;
 static GuardTrap g_guard_traps[GUARD_MAX_TRAPS];
 static _Atomic uint64_t g_guard_trap_w;
 static _Atomic int g_guard_traps_dropped;
 static _Atomic uint64_t g_guard_trap_r;
 static struct sigaction g_old_sigbus, g_old_sigsegv;
-static __thread int t_in_guard;
-static __thread int t_guard_suppress;
+static _Atomic uint64_t g_in_guard_tids[GUARD_MAX_THREADS];
+static GuardSuppressSlot g_guard_suppress_slots[GUARD_MAX_THREADS];
+static _Atomic int g_guard_suppress_active;
+static _Atomic int g_guard_temp_unprot_cnt;
 
+static inline uint64_t guard_self_tid(void) {
+    uint64_t tid = 0;
+    if (pthread_threadid_np(NULL, &tid) != 0 || tid == 0)
+        tid = (uint64_t)(uintptr_t)pthread_self();
+    return tid ? tid : 1;
+}
 static inline void guard_spin_lock(void) {
     while (atomic_flag_test_and_set_explicit(&g_guard_spin, memory_order_acquire)) {}
 }
 static inline void guard_spin_unlock(void) {
     atomic_flag_clear_explicit(&g_guard_spin, memory_order_release);
+}
+static inline void guard_spin_lock_nosig(sigset_t *oldmask) {
+    sigset_t block;
+    sigemptyset(&block);
+    sigaddset(&block, SIGBUS);
+    sigaddset(&block, SIGSEGV);
+    pthread_sigmask(SIG_BLOCK, &block, oldmask);
+    guard_spin_lock();
+}
+static inline void guard_spin_unlock_nosig(const sigset_t *oldmask) {
+    guard_spin_unlock();
+    pthread_sigmask(SIG_SETMASK, oldmask, NULL);
+}
+static inline int guard_enter_handler(uint64_t tid) {
+    for (int i = 0; i < GUARD_MAX_THREADS; i++) {
+        if (atomic_load_explicit(&g_in_guard_tids[i], memory_order_acquire) == tid) return -1;
+    }
+    for (int i = 0; i < GUARD_MAX_THREADS; i++) {
+        uint64_t zero = 0;
+        if (atomic_compare_exchange_strong_explicit(&g_in_guard_tids[i], &zero, tid,
+                                                    memory_order_acq_rel, memory_order_relaxed)) {
+            return i;
+        }
+    }
+    return -1;
+}
+static inline void guard_leave_handler(int slot) {
+    if (slot >= 0 && slot < GUARD_MAX_THREADS) {
+        atomic_store_explicit(&g_in_guard_tids[slot], 0, memory_order_release);
+    }
+}
+static inline BOOL guard_is_suppressed(uint64_t tid) {
+    if (atomic_load_explicit(&g_guard_suppress_active, memory_order_acquire) <= 0) return NO;
+    for (int i = 0; i < GUARD_MAX_THREADS; i++) {
+        if (atomic_load_explicit(&g_guard_suppress_slots[i].tid, memory_order_acquire) == tid &&
+            atomic_load_explicit(&g_guard_suppress_slots[i].depth, memory_order_acquire) > 0) {
+            return YES;
+        }
+    }
+    return NO;
+}
+static void guard_rearm_suppressed(void) {
+    if (!g_guard) return;
+    if (atomic_load_explicit(&g_guard_temp_unprot_cnt, memory_order_acquire) <= 0) return;
+    sigset_t oldmask;
+    guard_spin_lock_nosig(&oldmask);
+    for (int i = 0; i < g_guard_npages; i++) {
+        if (g_guard_pages[i].temp_unprot) {
+            if (g_guard_pages[i].refcount > 0 && !g_guard_pages[i].tripped) {
+                (void)mprotect((void *)g_guard_pages[i].page, g_pagesize, PROT_NONE);
+            }
+            g_guard_pages[i].temp_unprot = 0;
+        }
+    }
+    atomic_store_explicit(&g_guard_temp_unprot_cnt, 0, memory_order_release);
+    guard_spin_unlock_nosig(&oldmask);
+}
+static int guard_suppress_push(void) {
+    if (!g_guard) return -1;
+    uint64_t tid = guard_self_tid();
+    for (int i = 0; i < GUARD_MAX_THREADS; i++) {
+        if (atomic_load_explicit(&g_guard_suppress_slots[i].tid, memory_order_acquire) == tid) {
+            atomic_fetch_add_explicit(&g_guard_suppress_slots[i].depth, 1, memory_order_acq_rel);
+            return i;
+        }
+    }
+    for (int i = 0; i < GUARD_MAX_THREADS; i++) {
+        uint64_t zero = 0;
+        if (atomic_compare_exchange_strong_explicit(&g_guard_suppress_slots[i].tid, &zero, tid,
+                                                    memory_order_acq_rel, memory_order_relaxed)) {
+            atomic_store_explicit(&g_guard_suppress_slots[i].depth, 1, memory_order_release);
+            atomic_fetch_add_explicit(&g_guard_suppress_active, 1, memory_order_acq_rel);
+            return i;
+        }
+    }
+    return -1;
+}
+static void guard_suppress_pop(int slot) {
+    if (slot < 0 || slot >= GUARD_MAX_THREADS) return;
+    int prev = atomic_fetch_sub_explicit(&g_guard_suppress_slots[slot].depth, 1, memory_order_acq_rel);
+    if (prev <= 1) {
+        atomic_store_explicit(&g_guard_suppress_slots[slot].tid, 0, memory_order_release);
+        atomic_fetch_sub_explicit(&g_guard_suppress_active, 1, memory_order_acq_rel);
+        guard_rearm_suppressed();
+    }
+}
+static inline void guard_recent_record_locked(uintptr_t page) {
+    uint32_t idx = g_guard_recent_pos++ & (GUARD_RECENT_PAGES - 1);
+    g_guard_recent[idx].page = page;
+    g_guard_recent[idx].credits = 4;
+}
+static int vm_prot_to_posix(vm_prot_t vp) {
+    int p = PROT_NONE;
+    if (vp & VM_PROT_READ) p |= PROT_READ;
+    if (vp & VM_PROT_WRITE) p |= PROT_WRITE;
+    if (vp & VM_PROT_EXECUTE) p |= PROT_EXEC;
+    return p;
+}
+static BOOL query_page_prot(uintptr_t page, int *out_prot) {
+    mach_vm_address_t addr = (mach_vm_address_t)page;
+    mach_vm_size_t size = 0;
+    vm_region_basic_info_data_64_t info;
+    mach_msg_type_number_t cnt = VM_REGION_BASIC_INFO_COUNT_64;
+    mach_port_t obj = MACH_PORT_NULL;
+    kern_return_t kr = mach_vm_region(mach_task_self(), &addr, &size,
+                                      VM_REGION_BASIC_INFO_64,
+                                      (vm_region_info_t)&info, &cnt, &obj);
+    if (obj != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), obj);
+    if (kr != KERN_SUCCESS || addr > (mach_vm_address_t)page) return NO;
+    if (out_prot) *out_prot = vm_prot_to_posix(info.protection);
+    return YES;
 }
 static void guard_chain_signal(int sig, siginfo_t *si, void *uap) {
     struct sigaction *old = (sig == SIGBUS) ? &g_old_sigbus : &g_old_sigsegv;
@@ -405,13 +544,26 @@ static void guard_chain_signal(int sig, siginfo_t *si, void *uap) {
     raise(sig);
 }
 static void guard_handler(int sig, siginfo_t *si, void *uap) {
-    if (!g_guard || t_in_guard || !si) {
+    if (!g_guard || !si) {
         guard_chain_signal(sig, si, uap);
         return;
     }
-    t_in_guard = 1;
+    uint64_t tid = guard_self_tid();
+    int in_slot = guard_enter_handler(tid);
+    if (in_slot < 0) {
+        guard_chain_signal(sig, si, uap);
+        return;
+    }
     uintptr_t addr = (uintptr_t)si->si_addr;
     uintptr_t pg = addr & ~(g_pagesize - 1);
+    int is_write = 0;
+#if defined(__aarch64__)
+    if (uap) {
+        ucontext_t *uc = (ucontext_t *)uap;
+        uint32_t esr = uc->uc_mcontext ? uc->uc_mcontext->__es.__esr : 0;
+        is_write = (esr & (1u << 6)) != 0;   // ARM64 ISS.WnR bit 6
+    }
+#endif
     guard_spin_lock();
     int pslot = -1;
     for (int i = 0; i < g_guard_npages; i++) {
@@ -421,29 +573,53 @@ static void guard_handler(int sig, siginfo_t *si, void *uap) {
         }
     }
     if (pslot < 0) {
+        BOOL recent = NO;
+        for (int i = 0; i < GUARD_RECENT_PAGES; i++) {
+            if (g_guard_recent[i].page == pg && g_guard_recent[i].credits > 0) {
+                g_guard_recent[i].credits--;
+                if (g_guard_recent[i].credits == 0) g_guard_recent[i].page = 0;
+                recent = YES;
+                break;
+            }
+        }
         guard_spin_unlock();
-        t_in_guard = 0;
+        guard_leave_handler(in_slot);
+        if (recent) return;
         guard_chain_signal(sig, si, uap);
         return;
     }
-    if (mprotect((void *)pg, g_pagesize, PROT_READ | PROT_WRITE) != 0) {
+    int orig_prot = g_guard_pages[pslot].orig_prot;
+    // Already tripped to orig_prot: allow a small bounded number of retries for threads that
+    // faulted concurrently before mprotect completed, but chain genuine faults (e.g. write to RO).
+    if (g_guard_pages[pslot].tripped > 0) {
+        BOOL retry_ok = !(is_write && !(orig_prot & PROT_WRITE)) && g_guard_pages[pslot].tripped < 8;
+        if (retry_ok) g_guard_pages[pslot].tripped++;
         guard_spin_unlock();
-        t_in_guard = 0;
+        guard_leave_handler(in_slot);
+        if (retry_ok) return;
         guard_chain_signal(sig, si, uap);
+        return;
+    }
+    if (mprotect((void *)pg, g_pagesize, orig_prot) != 0) {
+        guard_spin_unlock();
+        guard_leave_handler(in_slot);
+        guard_chain_signal(sig, si, uap);
+        return;
+    }
+    if (guard_is_suppressed(tid)) {
+        // Recorder-internal read: temporarily unprotect without marking tripped so
+        // guard_suppress_pop() can re-arm PROT_NONE for remaining in-flight CBs.
+        if (!g_guard_pages[pslot].temp_unprot) {
+            g_guard_pages[pslot].temp_unprot = 1;
+            atomic_fetch_add_explicit(&g_guard_temp_unprot_cnt, 1, memory_order_acq_rel);
+        }
+        guard_spin_unlock();
+        guard_leave_handler(in_slot);
         return;
     }
     g_guard_pages[pslot].tripped = 1;
-    if (!t_guard_suppress) {
-        int is_write = 0;
-#if defined(__aarch64__)
-        if (uap) {
-            ucontext_t *uc = (ucontext_t *)uap;
-            uint32_t esr = uc->uc_mcontext ? uc->uc_mcontext->__es.__esr : 0;
-            is_write = (esr & (1u << 6)) != 0;   // ARM64 ISS.WnR bit 6
-        }
-#endif
-        uint64_t tid = 0;
-        pthread_threadid_np(NULL, &tid);
+    g_guard_pages[pslot].temp_unprot = 0;
+    {
         uint64_t seen_uids[16];
         int nseen = 0;
         for (int i = 0; i < g_guard_nrange; i++) {
@@ -486,7 +662,7 @@ static void guard_handler(int sig, siginfo_t *si, void *uap) {
         }
     }
     guard_spin_unlock();
-    t_in_guard = 0;
+    guard_leave_handler(in_slot);
 }
 static void guard_install(void) {
     long ps = sysconf(_SC_PAGESIZE);
@@ -567,7 +743,8 @@ static void guard_protect_cb(RecCB *s) {
         if (len > UINTPTR_MAX - start || start + len > UINTPTR_MAX - (g_pagesize - 1)) continue;
         uintptr_t pstart = start & ~(g_pagesize - 1);
         uintptr_t pend = (start + len + g_pagesize - 1) & ~(g_pagesize - 1);
-        guard_spin_lock();
+        sigset_t oldmask;
+        guard_spin_lock_nosig(&oldmask);
         int rslot = -1;
         for (int i = 0; i < g_guard_nrange; i++) {
             if (!g_guard_ranges[i].active) { rslot = i; break; }
@@ -583,11 +760,19 @@ static void guard_protect_cb(RecCB *s) {
                 }
                 if (pslot < 0 && g_guard_npages < GUARD_MAX_PAGES) {
                     pslot = g_guard_npages++;
-                    g_guard_pages[pslot] = (GuardPage){p, 0, 0};
+                    g_guard_pages[pslot] = (GuardPage){p, 0, 0, PROT_READ | PROT_WRITE, 0};
                 }
                 if (pslot < 0) { ok = NO; break; }
                 if (g_guard_pages[pslot].refcount == 0) {
+                    int orig_prot = PROT_NONE;
+                    if (!query_page_prot(p, &orig_prot) || orig_prot == PROT_NONE) {
+                        g_guard_pages[pslot] = g_guard_pages[--g_guard_npages];
+                        ok = NO;
+                        break;
+                    }
                     g_guard_pages[pslot].tripped = 0;
+                    g_guard_pages[pslot].orig_prot = orig_prot;
+                    g_guard_pages[pslot].temp_unprot = 0;
                     if (mprotect((void *)p, g_pagesize, PROT_NONE) != 0) {
                         g_guard_pages[pslot] = g_guard_pages[--g_guard_npages];
                         ok = NO;
@@ -606,7 +791,8 @@ static void guard_protect_cb(RecCB *s) {
                             if (g_guard_pages[j].refcount > 0) g_guard_pages[j].refcount--;
                             if (g_guard_pages[j].refcount == 0) {
                                 if (!g_guard_pages[j].tripped)
-                                    (void)mprotect((void *)p, g_pagesize, PROT_READ | PROT_WRITE);
+                                    (void)mprotect((void *)p, g_pagesize, g_guard_pages[j].orig_prot);
+                                guard_recent_record_locked(p);
                                 g_guard_pages[j] = g_guard_pages[--g_guard_npages];
                             }
                             break;
@@ -615,23 +801,25 @@ static void guard_protect_cb(RecCB *s) {
                 }
             }
         }
-        guard_spin_unlock();
+        guard_spin_unlock_nosig(&oldmask);
     }
 }
 static void guard_set_cb_status(long cbid, int status) {
     if (!g_guard || !cbid) return;
-    guard_spin_lock();
+    sigset_t oldmask;
+    guard_spin_lock_nosig(&oldmask);
     for (int i = 0; i < g_guard_nrange; i++) {
         if (g_guard_ranges[i].active && g_guard_ranges[i].cb_id == cbid && g_guard_ranges[i].status < status)
             g_guard_ranges[i].status = status;
     }
-    guard_spin_unlock();
+    guard_spin_unlock_nosig(&oldmask);
 }
 static void guard_unprotect_cb(long cbid, int status) {
     if (!g_guard || !cbid) return;
     int mprot_fails = 0;
     int last_err = 0;
-    guard_spin_lock();
+    sigset_t oldmask;
+    guard_spin_lock_nosig(&oldmask);
     for (int i = 0; i < g_guard_nrange; i++) {
         GuardRange *r = &g_guard_ranges[i];
         if (!r->active || r->cb_id != cbid) continue;
@@ -643,10 +831,11 @@ static void guard_unprotect_cb(long cbid, int status) {
                     if (g_guard_pages[j].refcount > 0) g_guard_pages[j].refcount--;
                     if (g_guard_pages[j].refcount == 0) {
                         if (!g_guard_pages[j].tripped &&
-                            mprotect((void *)p, g_pagesize, PROT_READ | PROT_WRITE) != 0) {
+                            mprotect((void *)p, g_pagesize, g_guard_pages[j].orig_prot) != 0) {
                             mprot_fails++;
                             last_err = errno;
                         }
+                        guard_recent_record_locked(p);
                         g_guard_pages[j] = g_guard_pages[--g_guard_npages];
                     }
                     break;
@@ -654,9 +843,9 @@ static void guard_unprotect_cb(long cbid, int status) {
             }
         }
     }
-    guard_spin_unlock();
+    guard_spin_unlock_nosig(&oldmask);
     if (mprot_fails > 0) {
-        fprintf(stderr, "[mtlrec] guard_unprotect_cb: mprotect(RW) failed for %d page(s) (errno=%d)\n",
+        fprintf(stderr, "[mtlrec] guard_unprotect_cb: mprotect failed for %d page(s) (errno=%d)\n",
                 mprot_fails, last_err);
         write_line(&g_meta, @{@"phase": @"note", @"what": @"guard-unprotect-failed",
                               @"pages": @(mprot_fails), @"errno": @(last_err)});
@@ -667,20 +856,24 @@ static void guard_unprotect_all(void) {
     if (!g_guard) return;
     int mprot_fails = 0;
     int last_err = 0;
-    guard_spin_lock();
+    sigset_t oldmask;
+    guard_spin_lock_nosig(&oldmask);
     for (int i = 0; i < g_guard_nrange; i++) g_guard_ranges[i].active = 0;
     g_guard_nrange = 0;
     for (int j = 0; j < g_guard_npages; j++) {
-        if (g_guard_pages[j].refcount > 0 && !g_guard_pages[j].tripped &&
-            mprotect((void *)g_guard_pages[j].page, g_pagesize, PROT_READ | PROT_WRITE) != 0) {
-            mprot_fails++;
-            last_err = errno;
+        if (g_guard_pages[j].refcount > 0) {
+            if (!g_guard_pages[j].tripped &&
+                mprotect((void *)g_guard_pages[j].page, g_pagesize, g_guard_pages[j].orig_prot) != 0) {
+                mprot_fails++;
+                last_err = errno;
+            }
+            guard_recent_record_locked(g_guard_pages[j].page);
         }
     }
     g_guard_npages = 0;
-    guard_spin_unlock();
+    guard_spin_unlock_nosig(&oldmask);
     if (mprot_fails > 0) {
-        fprintf(stderr, "[mtlrec] guard_unprotect_all: mprotect(RW) failed for %d page(s) (errno=%d)\n",
+        fprintf(stderr, "[mtlrec] guard_unprotect_all: mprotect failed for %d page(s) (errno=%d)\n",
                 mprot_fails, last_err);
     }
     guard_drain_traps();
@@ -690,6 +883,15 @@ static void guard_reset_child(void) {
     atomic_flag_clear_explicit(&g_guard_spin, memory_order_release);
     g_guard_nrange = 0;
     g_guard_npages = 0;
+    memset(g_guard_recent, 0, sizeof g_guard_recent);
+    g_guard_recent_pos = 0;
+    for (int i = 0; i < GUARD_MAX_THREADS; i++) {
+        atomic_store_explicit(&g_in_guard_tids[i], 0, memory_order_release);
+        atomic_store_explicit(&g_guard_suppress_slots[i].tid, 0, memory_order_release);
+        atomic_store_explicit(&g_guard_suppress_slots[i].depth, 0, memory_order_release);
+    }
+    atomic_store_explicit(&g_guard_suppress_active, 0, memory_order_release);
+    atomic_store_explicit(&g_guard_temp_unprot_cnt, 0, memory_order_release);
     atomic_store_explicit(&g_guard_trap_w, 0, memory_order_release);
     atomic_store_explicit(&g_guard_traps_dropped, 0, memory_order_release);
     atomic_store_explicit(&g_guard_trap_r, 0, memory_order_release);
@@ -706,11 +908,16 @@ static BOOL cpu_visible(id<MTLBuffer> b) {
 // one entry per touched key (a buffer's pointer) with its GPU address range and, for CPU-visible
 // storage, its CPU range [lo, hi), counted over the command buffers that touch it. Few entries
 // are live at a time (the buffers of the command buffers in flight): a linear scan is enough.
-typedef struct { uintptr_t key; uint64_t r[4]; long n; } Pending;   // r: gpu lo, hi, cpu lo, hi
+#define PEND_RAW_BIT (1ull << 63)
+typedef struct { uint64_t key; uint64_t r[4]; } PendingKey;          // no padding: 40 bytes
+typedef struct { uint64_t key; uint64_t r[4]; long n; } Pending;     // r: gpu lo, hi, cpu lo, hi
 static Pending *g_pend;
 static size_t g_npend, g_cappend;
 static BOOL g_pend_lost;              // out of memory for the table: everything is pending
 static long g_opaque;                 // command buffers not done with an opaque_encoder: as lost
+
+static uint64_t buf_pend_key(id buf);
+static uint64_t buf_pend_key_existing(id buf);
 
 static void mem_ranges(id<MTLBuffer> b, uint64_t r[4]) {
     r[0] = r[1] = r[2] = r[3] = 0;
@@ -720,16 +927,20 @@ static void mem_ranges(id<MTLBuffer> b, uint64_t r[4]) {
     if (cpu_visible(b)) { r[2] = (uintptr_t)b.contents; r[3] = r[2] + len; }
 }
 static BOOL overlaps(const uint64_t a[2], const uint64_t b[2]) { return a[0] < b[1] && b[0] < a[1]; }
+static inline BOOL pend_same(const Pending *p, uint64_t key, const uint64_t r[4]) {
+    return p->key == key && p->r[0] == r[0] && p->r[1] == r[1] && p->r[2] == r[2] && p->r[3] == r[3];
+}
 // Mark [key, ranges] pending for `cb` until it completes (release_touched). Callers pass the
-// ranges of the buffer `key` names, or only a CPU range (IO loads into memory).
-static void touch_mem(RecCB *cb, uintptr_t key, const uint64_t r[4]) {
+// unique buffer uid (bit 63 = 0) or a raw host pointer key (bit 63 = 1, IO loads into memory),
+// keyed by (key, r[0..3]) so pointer reuse or differing loadBytes sizes never discard a range.
+static void touch_mem(RecCB *cb, uint64_t key, const uint64_t r[4]) {
     if (!cb) return;
-    NSNumber *k = @(key);
+    PendingKey pk = {key, {r[0], r[1], r[2], r[3]}};
+    NSData *dk = [NSData dataWithBytes:&pk length:sizeof pk];
     LOCK;
-    if (!cb->released && ![cb->touched containsObject:k]) {
-        [cb->touched addObject:k];
+    if (!cb->released && ![cb->touched containsObject:dk]) {
         size_t i = 0;
-        while (i < g_npend && g_pend[i].key != key) i++;
+        while (i < g_npend && !pend_same(&g_pend[i], key, r)) i++;
         if (i == g_npend) {
             if (g_npend == g_cappend) {
                 size_t cap = g_cappend ? 2 * g_cappend : 256;
@@ -741,6 +952,8 @@ static void touch_mem(RecCB *cb, uintptr_t key, const uint64_t r[4]) {
             g_pend[g_npend] = (Pending){key, {r[0], r[1], r[2], r[3]}, 0};
             g_npend++;
         }
+        [cb->touched addObject:dk];
+        if (!(key & PEND_RAW_BIT) && key != 0) [cb->touchedUids addObject:@(key)];
         g_pend[i].n++;
     }
     UNLOCK;
@@ -750,7 +963,7 @@ static void touch(RecCB *cb, id buf) {
     if (!cb || !buf) return;
     uint64_t r[4];
     mem_ranges(buf, r);
-    touch_mem(cb, (uintptr_t)(__bridge void *)buf, r);
+    touch_mem(cb, buf_pend_key(buf), r);
     if (g_guard && !t_ours && [buf conformsToProtocol:@protocol(MTLBuffer)] && cpu_visible(buf)) {
         uint64_t uid = 0;
         if (guard_buf_info(buf, &uid) && uid) {
@@ -769,10 +982,12 @@ static void release_touched(RecCB *s) {
     if (!s->released) {
         s->released = YES;
         if (s->opaque) g_opaque--;
-        for (NSNumber *k in s->touched) {
-            uintptr_t key = k.unsignedLongValue;
+        for (NSData *dk in s->touched) {
+            if (dk.length != sizeof(PendingKey)) continue;
+            PendingKey pk;
+            memcpy(&pk, dk.bytes, sizeof pk);
             for (size_t i = 0; i < g_npend; i++)
-                if (g_pend[i].key == key) {
+                if (pend_same(&g_pend[i], pk.key, pk.r)) {
                     if (--g_pend[i].n == 0) g_pend[i] = g_pend[--g_npend];
                     break;
                 }
@@ -821,11 +1036,11 @@ static BOOL enqueued_ahead(RecCB *cb) {
 static BOOL is_dirty(id buf) {
     uint64_t r[4];
     mem_ranges(buf, r);
-    uintptr_t key = (uintptr_t)(__bridge void *)buf;
+    uint64_t key = buf_pend_key_existing(buf);
     LOCK;
     BOOL d = g_pend_lost || g_opaque > 0;
     for (size_t i = 0; i < g_npend && !d; i++)
-        d = g_pend[i].key == key || overlaps(g_pend[i].r, r) || overlaps(g_pend[i].r + 2, r + 2);
+        d = (key != 0 && g_pend[i].key == key) || overlaps(g_pend[i].r, r) || overlaps(g_pend[i].r + 2, r + 2);
     UNLOCK;
     return d;
 }
@@ -1321,9 +1536,17 @@ static BOOL batch_append(BlobBatch *b, const uint8_t id[BLOB_ID], const uint8_t 
 }
 
 // Flush a batch of packed records under one g_blob_lock + one flock + one fwrite/fflush.
-static BOOL flush_batch(const BlobBatch *b) {
+// If g_gen changed since the batch was planned (concurrent mtlrec_rotate), sets *gen_mismatch
+// and returns NO without recording a lost-blob error so the caller can retry in the new segment.
+static BOOL flush_batch(const BlobBatch *b, long expect_gen, BOOL *gen_mismatch) {
+    if (gen_mismatch) *gen_mismatch = NO;
     if (!b->len) return YES;
     pthread_mutex_lock(&g_blob_lock);
+    if (atomic_load_explicit(&g_gen, memory_order_acquire) != expect_gen) {
+        pthread_mutex_unlock(&g_blob_lock);
+        if (gen_mismatch) *gen_mismatch = YES;
+        return NO;
+    }
     BOOL ok = NO;
     int err = 0;
     BOOL missing = NO;
@@ -1436,57 +1659,68 @@ static NSString *store_blob_aligned(const void *p, size_t n, size_t buf_start) {
     }
     blob_id(1, ids, k * BLOB_ID, id);
 
-    // 2) Single lock check to find which chunks + manifest are missing
+    // 2) Single lock check to find which chunks + manifest are missing; retry on concurrent rotate
     uint8_t *need = calloc(k + 1, 1);
     if (!need) { free(ids); lost_blob("out of memory", n); return nil; }
-    pthread_mutex_lock(&g_blob_lock);
-    BOOL has_file = g_blobs != NULL;
-    BOOL manifest_known = blobset_has(&g_blob_set, id);
-    if (!manifest_known && has_file) {
-        for (size_t i = 0; i < k; i++)
-            need[i] = !blobset_has(&g_blob_set, ids + i * BLOB_ID);
-        need[k] = 1;
-    }
-    pthread_mutex_unlock(&g_blob_lock);
+    BOOL ok = NO;
+    for (int attempt = 0; attempt < 4; attempt++) {
+        memset(need, 0, k + 1);
+        pthread_mutex_lock(&g_blob_lock);
+        long gen = atomic_load_explicit(&g_gen, memory_order_acquire);
+        BOOL has_file = g_blobs != NULL;
+        BOOL manifest_known = blobset_has(&g_blob_set, id);
+        if (!manifest_known && has_file) {
+            for (size_t i = 0; i < k; i++)
+                need[i] = !blobset_has(&g_blob_set, ids + i * BLOB_ID);
+            need[k] = 1;
+        }
+        pthread_mutex_unlock(&g_blob_lock);
 
-    if (manifest_known) {
-        free(need);
-        free(ids);
-        return hex(id, BLOB_ID);
-    }
-    if (!has_file) {
-        free(need);
-        free(ids);
-        if (g_blobs_on) lost_blob("blob store closed", n);
-        return nil;
-    }
+        if (manifest_known) {
+            if (atomic_load_explicit(&g_gen, memory_order_acquire) != gen) continue;
+            ok = YES;
+            break;
+        }
+        if (!has_file) {
+            if (g_blobs_on) lost_blob("blob store closed", n);
+            ok = NO;
+            break;
+        }
 
-    // 3) Compress all missing chunks + manifest outside g_blob_lock into one contiguous batch
-    BlobBatch batch = {0};
-    BOOL ok = YES;
-    off = 0;
-    for (size_t i = 0; ok && i < k; i++) {
-        size_t clen = (i == 0) ? first : MIN((size_t)BLOB_CHUNK, n - off);
-        const uint8_t *cid = ids + i * BLOB_ID;
-        if (need[i] && !batch_has(&batch, cid)) {
+        // 3) Compress all missing chunks + manifest outside g_blob_lock into one contiguous batch
+        BlobBatch batch = {0};
+        BOOL built = YES;
+        off = 0;
+        for (size_t i = 0; built && i < k; i++) {
+            size_t clen = (i == 0) ? first : MIN((size_t)BLOB_CHUNK, n - off);
+            const uint8_t *cid = ids + i * BLOB_ID;
+            if (need[i] && !batch_has(&batch, cid)) {
+                size_t rlen = 0;
+                uint8_t *rec = pack_record(0, base + off, clen, cid, &rlen);
+                built = rec != NULL && batch_append(&batch, cid, rec, rlen);
+                free(rec);
+            }
+            off += clen;
+        }
+        if (built && need[k]) {
             size_t rlen = 0;
-            uint8_t *rec = pack_record(0, base + off, clen, cid, &rlen);
-            ok = rec != NULL && batch_append(&batch, cid, rec, rlen);
+            uint8_t *rec = pack_record(1, ids, k * BLOB_ID, id, &rlen);
+            built = rec != NULL && batch_append(&batch, id, rec, rlen);
             free(rec);
         }
-        off += clen;
-    }
-    if (ok && need[k]) {
-        size_t rlen = 0;
-        uint8_t *rec = pack_record(1, ids, k * BLOB_ID, id, &rlen);
-        ok = rec != NULL && batch_append(&batch, id, rec, rlen);
-        free(rec);
-    }
 
-    // 4) Single g_blob_lock + flock + fwrite/fflush for the whole buffer
-    if (ok) ok = flush_batch(&batch);
-    else lost_blob("out of memory", n);
-    batch_free(&batch);
+        // 4) Single g_blob_lock + flock + fwrite/fflush for the whole buffer
+        BOOL gen_mismatch = NO;
+        if (built) ok = flush_batch(&batch, gen, &gen_mismatch);
+        else { lost_blob("out of memory", n); ok = NO; }
+        batch_free(&batch);
+        if (gen_mismatch) {
+            ok = NO;
+            if (attempt == 3) lost_blob("rotation race", n);
+            continue;
+        }
+        break;
+    }
     free(need);
     free(ids);
     return ok ? hex(id, BLOB_ID) : nil;
@@ -1504,16 +1738,28 @@ static void put_text(NSMutableDictionary *d, NSString *key, NSString *src) {
         d[key] = src ?: [NSNull null];
         return;
     }
-    pthread_mutex_lock(&g_blob_lock);
-    NSString *id = g_src_blobs[src];
-    pthread_mutex_unlock(&g_blob_lock);
-    if (!id) {
+    NSString *bid = nil;
+    for (int attempt = 0; attempt < 4; attempt++) {
+        pthread_mutex_lock(&g_blob_lock);
+        long gen = atomic_load_explicit(&g_gen, memory_order_acquire);
+        bid = g_src_blobs[src];
+        pthread_mutex_unlock(&g_blob_lock);
+        if (bid) {
+            if (atomic_load_explicit(&g_gen, memory_order_acquire) != gen) { bid = nil; continue; }
+            break;
+        }
         NSData *u = [src dataUsingEncoding:NSUTF8StringEncoding];
-        id = u ? store_blob(u.bytes, u.length) : nil;
-        if (id) { pthread_mutex_lock(&g_blob_lock); g_src_blobs[src] = id; pthread_mutex_unlock(&g_blob_lock); }
+        bid = u ? store_blob(u.bytes, u.length) : nil;
+        if (!bid) break;
+        pthread_mutex_lock(&g_blob_lock);
+        BOOL same_gen = (atomic_load_explicit(&g_gen, memory_order_acquire) == gen);
+        if (same_gen) g_src_blobs[src] = bid;
+        pthread_mutex_unlock(&g_blob_lock);
+        if (same_gen) break;
+        bid = nil;
     }
-    d[key] = id ? [NSNull null] : src;
-    if (id) d[[key stringByAppendingString:@"_blob"]] = id;
+    d[key] = bid ? [NSNull null] : src;
+    if (bid) d[[key stringByAppendingString:@"_blob"]] = bid;
 }
 static void put_source(NSMutableDictionary *d, NSString *src) { put_text(d, @"source", src); }
 
@@ -2494,6 +2740,7 @@ static RecCB *new_cb_state(id cb) {
     RecCB *s = [RecCB new];
     s->cbid = atomic_fetch_add_explicit(&g_cbid, 1, memory_order_relaxed) + 1;
     s->touched = [NSMutableSet set];
+    s->touchedUids = [NSMutableSet set];
     s->afters = [NSMutableArray array];
     s->checks = [NSMutableArray array];
     s->icbChecks = [NSMutableArray array];
@@ -2551,7 +2798,7 @@ static RecCB *cb_state_q(id cb, id qobj, long qid, int unretained) {
             const void *ptr = NULL;
             size_t len = 0;
             size_t align_off = off;
-            BOOL suppressed = NO;
+            int gsup = -1;
             if (a[4] != [NSNull null]) {          // private buffer, copied by our trailing blit
                 id<MTLBuffer> sb = a[4];
                 if (done.status == MTLCommandBufferStatusCompleted && sb.contents) {
@@ -2559,19 +2806,18 @@ static RecCB *cb_state_q(id cb, id qobj, long qid, int unretained) {
                     len = sb.length;
                 }
             } else if (cpu_visible(b) && b.length >= off && b.length - off <= g_snap_max && b.contents) {
-                t_guard_suppress++;
-                suppressed = YES;
+                gsup = guard_suppress_push();
                 ptr = (const uint8_t *)b.contents + off;
                 len = b.length - off;
             }
             if (ptr && g_blobs_on) {
                 NSString *blob = store_blob_aligned(ptr, len, align_off);
-                if (suppressed) t_guard_suppress--;
+                guard_suppress_pop(gsup);
                 write_line(&g_after, @{@"seq": a[0], @"index": a[1], @"blob": blob ?: [NSNull null],
                                        @"status": @((NSInteger)done.status)});
             } else {
                 id data = ptr ? [[NSData dataWithBytes:ptr length:len] base64EncodedStringWithOptions:0] : [NSNull null];
-                if (suppressed) t_guard_suppress--;
+                guard_suppress_pop(gsup);
                 write_line(&g_after, @{@"seq": a[0], @"index": a[1], @"data": data,
                                        @"status": @((NSInteger)done.status)});
             }
@@ -2945,13 +3191,35 @@ static void register_buffer(id<MTLBuffer> b) {
         }
     }
 }
+static uint64_t buf_pend_key_existing(id buf) {
+    if (!buf) return 0;
+    RecBufTag *t = objc_getAssociatedObject(buf, kTag);
+    if (t && t->uid > 0) return (uint64_t)t->uid;
+    NSNumber *n = objc_getAssociatedObject(buf, kObjId);
+    if (n && n.longValue > 0) return (uint64_t)n.longValue;
+    return 0;
+}
+static uint64_t buf_pend_key(id buf) {
+    if (!buf) return 0;
+    if ([buf conformsToProtocol:@protocol(MTLBuffer)]) {
+        RecBufTag *t = objc_getAssociatedObject(buf, kTag);
+        if (!t) {
+            register_buffer(buf);
+            t = objc_getAssociatedObject(buf, kTag);
+        }
+        if (t && t->uid > 0) return (uint64_t)t->uid;
+    }
+    long u = obj_uid(buf);
+    return u > 0 ? (uint64_t)u : (PEND_RAW_BIT | (uint64_t)(uintptr_t)(__bridge void *)buf);
+}
 // Metal API lifetime: a buffer was freed (how "free") or made purgeable
 // ("volatile", "empty") while command buffers that use it (bound, blitted, made resident) had
 // not completed. Writes a "release" event {uid, how, pending: [[cb, live status, committed]]}
 // naming them, with each one's status read now; none when no such command buffer exists.
 static void buffer_released(long uid, const void *ptr, NSString *how) {
+    (void)ptr;
     if (!g_events_on || !g_live_cbs) return;
-    NSNumber *key = @((uintptr_t)ptr);
+    NSNumber *ukey = @(uid);
     NSMutableArray *pending = [NSMutableArray array];
     t_depth++;                            // our status reads are not the program's
     LOCK;
@@ -2959,7 +3227,7 @@ static void buffer_released(long uid, const void *ptr, NSString *how) {
     UNLOCK;
     for (RecCB *s in live) {
         LOCK;
-        BOOL uses = !s->released && [s->touched containsObject:key];
+        BOOL uses = !s->released && [s->touchedUids containsObject:ukey];
         BOOL committed = s->committed;
         UNLOCK;
         if (!uses) continue;
@@ -3125,12 +3393,20 @@ static unsigned long long inflight_cap(id<MTLDevice> dev) {
     return MAX(1ull << 30, MIN(4ull << 30, w));
 }
 
+static BOOL enc_rt_clobbers_copy(RecEnc *e) {
+    if (!e || !e->rtSlots) return NO;
+    for (NSUInteger i = COPY_SRC; i < COPY_SRC + 3; i++)
+        if ([e->rtSlots containsIndex:i]) return YES;
+    return NO;
+}
+
 // Plan a GPU snapshot of bytes [start, start + n) of `b` for the dispatch being recorded.
 // NO when there is none to plan into (a Metal 4 dispatch, GPU snapshots off) or over the
 // staging cap; YES when this copy is planned (once per dispatch).
 static BOOL plan_gpu_snapshot(id<MTLBuffer> b, NSUInteger start, NSUInteger n) {
     RecEnc *e = enc_state(t_enc);
     if (!g_gpu_on || !t_copies || !e || !e->cb || !n || n > (1ull << 31)) return NO;
+    if (!e->mtl4 && enc_rt_clobbers_copy(e)) return NO;
     for (NSArray *p in t_copies)
         if (p[0] == b && [p[1] unsignedLongValue] == start && [p[2] unsignedLongValue] == n) return YES;
     LOCK;
@@ -3144,14 +3420,18 @@ static BOOL plan_gpu_snapshot(id<MTLBuffer> b, NSUInteger start, NSUInteger n) {
 
 static void restore_encoder(id<MTLComputeCommandEncoder> enc, RecEnc *e) {
     if (e->pso) [enc setComputePipelineState:e->pso];
+    NSDictionary *vfts = objc_getAssociatedObject(e, kVftBind);
     for (int i = COPY_SRC; i < COPY_SRC + 3; i++) {
         NSUInteger s = e->strides[i];
         NSData *by = e->bytes[i];
         id b = e->bufs[i];
-        if (by && s == NOSTRIDE) [enc setBytes:by.bytes length:by.length atIndex:i];
-        else if (by) [enc setBytes:by.bytes length:by.length attributeStride:s atIndex:i];
-        else if (b && s == NOSTRIDE) [enc setBuffer:b offset:e->offs[i] atIndex:i];
-        else if (b) [enc setBuffer:b offset:e->offs[i] attributeStride:s atIndex:i];
+        id vft = vfts[@(i)];
+        if (vft) [enc setVisibleFunctionTable:vft atBufferIndex:(NSUInteger)i];
+        else if (by && s == NOSTRIDE) [enc setBytes:by.bytes length:by.length atIndex:(NSUInteger)i];
+        else if (by) [enc setBytes:by.bytes length:by.length attributeStride:s atIndex:(NSUInteger)i];
+        else if (b && s == NOSTRIDE) [enc setBuffer:b offset:e->offs[i] atIndex:(NSUInteger)i];
+        else if (b) [enc setBuffer:b offset:e->offs[i] attributeStride:s atIndex:(NSUInteger)i];
+        else if (e->nilset[i]) [enc setBuffer:nil offset:0 atIndex:(NSUInteger)i];
     }
 }
 
@@ -3162,6 +3442,12 @@ static void encode_gpu_snapshots(id<MTLComputeCommandEncoder> enc, RecEnc *e, id
     NSArray *plans = t_copies;
     t_copies = nil;
     if (!plans.count) return;
+    if (enc_rt_clobbers_copy(e)) {
+        unsigned long long lost = 0;
+        for (NSArray *p in plans) lost += [p[2] unsignedLongLongValue];
+        LOCK; g_gpu_inflight -= lost; UNLOCK;
+        return;
+    }
     t_depth++;          // the hooks pass our calls through: not recorded, not in the events
     t_ours = YES;
     id<MTLDevice> dev = enc.device;
@@ -3304,14 +3590,14 @@ static NSMutableDictionary *binding_dict(id<MTLBuffer> b, NSInteger index, NSUIn
             // The GPU copy is the snapshot (gpu.jsonl); the CPU bytes serve the pointer scan only.
             bb[@"snap"] = @"gpu";
             if (cpu) {
-                t_guard_suppress++;
+                int gsup = guard_suppress_push();
                 bytes = [NSData dataWithBytes:(uint8_t *)b.contents + off length:MIN(slen, SCAN_BUFFER_MAX)];
-                t_guard_suppress--;
+                guard_suppress_pop(gsup);
             }
         } else if (cpu) {
-            t_guard_suppress++;
+            int gsup = guard_suppress_push();
             whole = [NSData dataWithBytes:(uint8_t *)b.contents + start length:wlen];
-            t_guard_suppress--;
+            guard_suppress_pop(gsup);
             valid = !dirty;
         } else if (g_snap_private && !dirty && b.storageMode == MTLStorageModePrivate) {
             whole = private_snapshot(b, start, wlen);
@@ -4242,6 +4528,14 @@ static void hook_device_class(Class c) {
 }
 
 // --------------------------------------------------------------------------- library hooks
+static NSDictionary *fcv_snapshot(id cv) {
+    if (!cv) return nil;
+    LOCK;
+    NSDictionary *d = objc_getAssociatedObject(cv, kConst);
+    NSDictionary *snap = d ? [d copy] : nil;
+    UNLOCK;
+    return snap;
+}
 static void hook_library_class(Class c) {
     if (!claim(@"library", c)) return;
     HOOK(c, "newFunctionWithName:", ^void *(id self, NSString *name) {
@@ -4255,11 +4549,12 @@ static void hook_library_class(Class c) {
     });
     HOOK(c, "newFunctionWithName:constantValues:error:", ^void *(id self, NSString *name, id cv, void *err) {
         ENTER(_n);
+        NSDictionary *consts = outer ? fcv_snapshot(cv) : nil;
         NSError * __autoreleasing local_err = nil;
         void *ep = (outer && !err) ? (void *)&local_err : err;
         void *r = ((IMP_ooe)_o)(self, _s, name, cv, ep);
         if (outer) {
-            if (r) fn_created((__bridge id)r, self, name, cv ? objc_getAssociatedObject(cv, kConst) : nil);
+            if (r) fn_created((__bridge id)r, self, name, consts);
             else fn_failed(@"newFunctionWithName:constantValues:error:", self, name,
                            err ? err_from_out(err) : local_err);
         }
@@ -4267,7 +4562,7 @@ static void hook_library_class(Class c) {
     });
     HOOK(c, "newFunctionWithName:constantValues:completionHandler:", ^void(id self, NSString *name, id cv, void (^h)(id<MTLFunction>, NSError *)) {
         ENTER(_n);
-        NSDictionary *consts = cv ? [objc_getAssociatedObject(cv, kConst) copy] : nil;
+        NSDictionary *consts = outer ? fcv_snapshot(cv) : nil;
         id lib = self;
         void (^w)(id<MTLFunction>, NSError *) = ^(id<MTLFunction> f, NSError *e) {
             if (f) fn_created(f, lib, name, consts);
@@ -4279,12 +4574,12 @@ static void hook_library_class(Class c) {
     });
     HOOK(c, "newFunctionWithDescriptor:error:", ^void *(id self, MTLFunctionDescriptor *desc, void *err) {
         ENTER(_n);
+        NSDictionary *consts = outer ? fcv_snapshot(desc.constantValues) : nil;
         NSError * __autoreleasing local_err = nil;
         void *ep = (outer && !err) ? (void *)&local_err : err;
         void *r = ((IMP_oe)_o)(self, _s, desc, ep);
         if (outer) {
-            if (r) fn_created((__bridge id)r, self, desc.name,
-                              desc.constantValues ? objc_getAssociatedObject(desc.constantValues, kConst) : nil);
+            if (r) fn_created((__bridge id)r, self, desc.name, consts);
             else fn_failed(@"newFunctionWithDescriptor:error:", self, desc.name,
                            err ? err_from_out(err) : local_err);
         }
@@ -4292,7 +4587,7 @@ static void hook_library_class(Class c) {
     });
     HOOK(c, "newFunctionWithDescriptor:completionHandler:", ^void(id self, MTLFunctionDescriptor *desc, void (^h)(id<MTLFunction>, NSError *)) {
         ENTER(_n);
-        NSDictionary *consts = desc.constantValues ? [objc_getAssociatedObject(desc.constantValues, kConst) copy] : nil;
+        NSDictionary *consts = outer ? fcv_snapshot(desc.constantValues) : nil;
         NSString *name = desc.name;
         id lib = self;
         void (^w)(id<MTLFunction>, NSError *) = ^(id<MTLFunction> f, NSError *e) {
@@ -4526,31 +4821,39 @@ static void hook_residency_set_class(Class c) {
     });
     HOOK(c, "commit", ^void(id self) {
         ENTER(_n);
-        BOOL doRemoveAll = NO;
-        NSArray *removes = nil;
+        NSHashTable *toRemove = nil;
         if (outer) {
             RecRSet *s = rset_state(self);
             BOOL added = NO;
             LOCK;
-            doRemoveAll = s->pendingRemoveAll;
+            BOOL doRemoveAll = s->pendingRemoveAll;
             s->pendingRemoveAll = NO;
-            removes = s->pendingRemove.allObjects;
+            NSArray *removes = s->pendingRemove.allObjects;
             [s->pendingRemove removeAllObjects];
             NSArray *adds = s->pendingAdd.allObjects;
+            [s->pendingAdd removeAllObjects];
+            if (doRemoveAll || removes.count) {
+                toRemove = [NSHashTable weakObjectsHashTable];
+                if (doRemoveAll) {
+                    for (id x in s->committed.allObjects) [toRemove addObject:x];
+                }
+                for (id x in removes) [toRemove addObject:x];
+                for (id x in adds) [toRemove removeObject:x];
+            }
             if (adds.count) {
                 added = YES;
                 for (id x in adds) [s->committed addObject:x];
-                [s->pendingAdd removeAllObjects];
             }
             UNLOCK;
             if (added) global_residency_late();
         }
         ((void (*)(id, SEL))_o)(self, _s);
-        if (outer && (doRemoveAll || removes.count)) {
+        if (outer && toRemove.count) {
             RecRSet *s = rset_state(self);
             LOCK;
-            if (doRemoveAll) [s->committed removeAllObjects];
-            for (id x in removes) [s->committed removeObject:x];
+            for (id x in toRemove.allObjects) {
+                if (![s->pendingAdd containsObject:x]) [s->committed removeObject:x];
+            }
             UNLOCK;
         }
         LEAVE;
@@ -4705,10 +5008,10 @@ static void hook_queue_class(Class c) {
 static BOOL pending_in(NSData *ps, id<MTLBuffer> b) {
     uint64_t r[4];
     mem_ranges(b, r);
-    uintptr_t key = (uintptr_t)(__bridge void *)b;
+    uint64_t key = buf_pend_key_existing(b);
     const Pending *e = ps.bytes;
     for (size_t i = 0; i < ps.length / sizeof *e; i++)
-        if (e[i].key == key || overlaps(e[i].r, r) || overlaps(e[i].r + 2, r + 2)) return YES;
+        if ((key != 0 && e[i].key == key) || overlaps(e[i].r, r) || overlaps(e[i].r + 2, r + 2)) return YES;
     return NO;
 }
 static uint64_t icb_current_gen(id icb);
@@ -4727,12 +5030,15 @@ static void recheck_snapshots(RecCB *s) {
             [first addObject:o];
             all |= o->opaque;
         }
-    for (size_t i = 0; i < g_npend && first.count && !all; i++)
+    for (size_t i = 0; i < g_npend && first.count && !all; i++) {
+        PendingKey pk = {g_pend[i].key, {g_pend[i].r[0], g_pend[i].r[1], g_pend[i].r[2], g_pend[i].r[3]}};
+        NSData *dk = [NSData dataWithBytes:&pk length:sizeof pk];
         for (RecCB *o in first)
-            if ([o->touched containsObject:@(g_pend[i].key)]) {
+            if ([o->touched containsObject:dk]) {
                 [ahead appendBytes:&g_pend[i] length:sizeof g_pend[i]];
                 break;
             }
+    }
     UNLOCK;
     for (NSArray *c in cs) @autoreleasepool {
         id<MTLBuffer> b = c[1];
@@ -4743,11 +5049,11 @@ static void recheck_snapshots(RecCB *s) {
         } else if (c[4] != (id)[NSNull null]) {
             uint64_t want = [c[4] unsignedLongLongValue];
             if (cpu_visible(b)) {
-                t_guard_suppress++;
+                int gsup = guard_suppress_push();
                 const uint8_t *p = b.contents;
                 NSUInteger blen = b.length;
                 BOOL mismatch = (!p || start > blen || len > blen - start || snap_hash(p + start, len) != want);
-                t_guard_suppress--;
+                guard_suppress_pop(gsup);
                 if (mismatch) why = @"changed before commit";
             } else if (b.storageMode == MTLStorageModePrivate && g_snap_private) {
                 NSUInteger blen = b.length;
@@ -4893,13 +5199,14 @@ static void hook_cb_class(Class c) {
     });
     HOOK(c, "useResidencySet:", ^void(id self, id rs) {
         ENTER(_n);
-        if (outer && rs) cb_use_rset(self, rs);
+        if (outer && rs && objc_getAssociatedObject(self, kState)) cb_use_rset(self, rs);
         ((void (*)(id, SEL, id))_o)(self, _s, rs);
         LEAVE;
     });
     HOOK(c, "useResidencySets:count:", ^void(id self, const __unsafe_unretained id *rss, NSUInteger n) {
         ENTER(_n);
-        if (outer && rss) for (NSUInteger i = 0; i < n; i++) if (rss[i]) cb_use_rset(self, rss[i]);
+        if (outer && rss && objc_getAssociatedObject(self, kState))
+            for (NSUInteger i = 0; i < n; i++) if (rss[i]) cb_use_rset(self, rss[i]);
         ((void (*)(id, SEL, const __unsafe_unretained id *, NSUInteger))_o)(self, _s, rss, n);
         LEAVE;
     });
@@ -4909,7 +5216,7 @@ static void hook_cb_class(Class c) {
             RecCB *s = cb_state(self);
             pthread_mutex_lock(&g_commit_lock);
             LOCK;
-            if (s && !s->enq && !s->committed) { s->enq = s->pos = ++g_enqn; [g_enq addObject:s]; }
+            if (s && !s->enq && !atomic_load(&s->committed)) { s->enq = s->pos = ++g_enqn; [g_enq addObject:s]; }
             UNLOCK;
             emit(@{@"ev": @"enqueue", @"cb": @(s ? s->cbid : 0)});
             ((void (*)(id, SEL))_o)(self, _s);
@@ -4921,25 +5228,21 @@ static void hook_cb_class(Class c) {
     });
     HOOK(c, "commit", ^void(id self) {
         ENTER(_n);
-        RecCB *cs = nil;
         if (outer) {
-            cs = cb_state(self);
-            if (cs && !cs->committed) cb_active(cs);
-            RecCB *s = objc_getAssociatedObject(self, kState);
+            RecCB *s = cb_state(self);
             if (s) {
-                recheck_snapshots(s);
-                LOCK;
-                s->committed = YES;
-                [g_enq removeObjectIdenticalTo:s];
+                if (!atomic_load(&s->committed)) cb_active(s);
                 NSMutableArray *priv = [NSMutableArray array];
-                if (g_after_on && g_snap_private)
+                if (g_after_on && g_snap_private) {
+                    LOCK;
                     for (NSUInteger i = 0; i < s->afters.count; i++) {
                         id<MTLBuffer> b = s->afters[i][2];
                         if (b.storageMode == MTLStorageModePrivate && b.length > [s->afters[i][3] unsignedLongValue] &&
                             b.length - [s->afters[i][3] unsignedLongValue] <= g_snap_max)
                             [priv addObject:@(i)];
                     }
-                UNLOCK;
+                    UNLOCK;
+                }
                 if (priv.count) {
                     // Append a read-only blit that copies the private buffers into staging
                     // buffers, so the completion handler can read their final contents.
@@ -4956,22 +5259,29 @@ static void hook_cb_class(Class c) {
                     }
                     [be endEncoding];
                 }
+            }
+            // Serialize recheck_snapshots (pos assignment & snapshot validation), committed state,
+            // commit event, and the real [cb commit] so concurrent threads cannot invert pos or
+            // trace order relative to Metal's queue commit order.
+            pthread_mutex_lock(&g_commit_lock);
+            if (s) {
+                recheck_snapshots(s);
+                LOCK;
+                atomic_store(&s->committed, YES);
+                [g_enq removeObjectIdenticalTo:s];
+                UNLOCK;
                 if (g_guard) guard_protect_cb(s);
             }
-        }
-        t_guard_suppress++;
-        if (outer) {
-            // Serialize recorded commit event with the real [cb commit] so concurrent threads
-            // cannot invert trace order relative to Metal's queue commit order.
-            pthread_mutex_lock(&g_commit_lock);
-            if (cs) { LOCK; if (!cs->pos) cs->pos = ++g_enqn; UNLOCK; }
-            emit(@{@"ev": @"commit", @"cb": @(cs ? cs->cbid : 0)});
+            int gsup = guard_suppress_push();
+            emit(@{@"ev": @"commit", @"cb": @(s ? s->cbid : 0)});
             ((void (*)(id, SEL))_o)(self, _s);
+            guard_suppress_pop(gsup);
             pthread_mutex_unlock(&g_commit_lock);
         } else {
+            int gsup = guard_suppress_push();
             ((void (*)(id, SEL))_o)(self, _s);
+            guard_suppress_pop(gsup);
         }
-        t_guard_suppress--;
         LEAVE;
     });
 }
@@ -5070,7 +5380,7 @@ static void hook_iocb_class(Class c) {
             uintptr_t base = (uintptr_t)p;
             uint64_t end = size <= UINTPTR_MAX - base ? (uint64_t)(base + size) : (uint64_t)UINTPTR_MAX;
             uint64_t r[4] = {0, 0, base, end};
-            touch_mem(io_state(self), base, r);
+            touch_mem(io_state(self), PEND_RAW_BIT | (uint64_t)base, r);
         }
         ((void (*)(id, SEL, void *, NSUInteger, id, NSUInteger))_o)(self, _s, p, size, h, hoff);
         LEAVE;
@@ -5166,20 +5476,25 @@ static void hook_iocb_class(Class c) {
         ENTER(_n);
         if (outer) {
             RecCB *st = io_state(self);
+            pthread_mutex_lock(&g_commit_lock);
             LOCK;
-            if (st && !st->enq && !st->committed) { st->enq = st->pos = ++g_enqn; [g_enq addObject:st]; }
+            if (st && !st->enq && !atomic_load(&st->committed)) { st->enq = st->pos = ++g_enqn; [g_enq addObject:st]; }
             UNLOCK;
             emit(@{@"ev": @"enqueue", @"cb": @(st ? st->cbid : 0)});
+            ((void (*)(id, SEL))_o)(self, _s);
+            pthread_mutex_unlock(&g_commit_lock);
+        } else {
+            ((void (*)(id, SEL))_o)(self, _s);
         }
-        ((void (*)(id, SEL))_o)(self, _s);
         LEAVE;
     });
     HOOK(c, "commit", ^void(id self) {
         ENTER(_n);
         if (outer) {
             RecCB *st = io_state(self);
+            if (st && !atomic_load(&st->committed)) cb_active(st);
+            pthread_mutex_lock(&g_commit_lock);
             if (st) {
-                if (!st->committed) cb_active(st);
                 LOCK;
                 long eid = st->ioEncId;
                 BOOL closeEnc = (eid != 0 && !st->ioEncEnded);
@@ -5188,13 +5503,16 @@ static void hook_iocb_class(Class c) {
                 if (closeEnc) emit(@{@"ev": @"end", @"enc": @(eid)});
                 recheck_snapshots(st);
                 LOCK;
-                st->committed = YES;
+                atomic_store(&st->committed, YES);
                 [g_enq removeObjectIdenticalTo:st];
                 UNLOCK;
                 emit(@{@"ev": @"commit", @"cb": @(st->cbid)});
             }
+            ((void (*)(id, SEL))_o)(self, _s);
+            pthread_mutex_unlock(&g_commit_lock);
+        } else {
+            ((void (*)(id, SEL))_o)(self, _s);
         }
-        ((void (*)(id, SEL))_o)(self, _s);
         LEAVE;
     });
     HOOK(c, "waitUntilCompleted", ^void(id self) {
@@ -5265,6 +5583,7 @@ static void hook_ioqueue_class(Class c) {
     id pso;
     __strong id bufs[MAXB];
     NSUInteger offs[MAXB];
+    NSUInteger strides[MAXB];
     NSUInteger tgmem[MAXB];
     BOOL tgset[MAXB];
     int kind;                 // 0 none, 1 threadgroups, 2 threads
@@ -5370,7 +5689,12 @@ static void icmd_bump_locked(RecICmd *c) {
 static RecICmd *icmd_for(RecICB *s, NSUInteger idx) {
     LOCK;
     RecICmd *c = s->cmds[@(idx)];
-    if (!c) { c = [RecICmd new]; c->owner = s; s->cmds[@(idx)] = c; }
+    if (!c) {
+        c = [RecICmd new];
+        c->owner = s;
+        for (int i = 0; i < MAXB; i++) c->strides[i] = NOSTRIDE;
+        s->cmds[@(idx)] = c;
+    }
     UNLOCK;
     return c;
 }
@@ -5386,7 +5710,9 @@ static void icmd_reset(RecICmd *c) {
     if (!c) return;
     LOCK;
     c->pso = nil;
-    for (int i = 0; i < MAXB; i++) { c->bufs[i] = nil; c->offs[i] = 0; c->tgmem[i] = 0; c->tgset[i] = NO; }
+    for (int i = 0; i < MAXB; i++) {
+        c->bufs[i] = nil; c->offs[i] = 0; c->strides[i] = NOSTRIDE; c->tgmem[i] = 0; c->tgset[i] = NO;
+    }
     c->kind = 0; c->barrier = NO;
     icmd_bump_locked(c);
     UNLOCK;
@@ -5437,7 +5763,7 @@ static void hook_icmd_class(Class c) {
         ENTER(_n);
         if (outer && idx < MAXB) {
             RecICmd *cm = icmd_state(self);
-            if (cm) { LOCK; cm->bufs[idx] = b; cm->offs[idx] = off; icmd_bump_locked(cm); UNLOCK; }
+            if (cm) { LOCK; cm->bufs[idx] = b; cm->offs[idx] = off; cm->strides[idx] = NOSTRIDE; icmd_bump_locked(cm); UNLOCK; }
             if (b) register_buffer(b);
         }
         ((void (*)(id, SEL, id, NSUInteger, NSUInteger))_o)(self, _s, b, off, idx);
@@ -5447,7 +5773,7 @@ static void hook_icmd_class(Class c) {
         ENTER(_n);
         if (outer && idx < MAXB) {
             RecICmd *cm = icmd_state(self);
-            if (cm) { LOCK; cm->bufs[idx] = b; cm->offs[idx] = off; icmd_bump_locked(cm); UNLOCK; }
+            if (cm) { LOCK; cm->bufs[idx] = b; cm->offs[idx] = off; cm->strides[idx] = st; icmd_bump_locked(cm); UNLOCK; }
             if (b) register_buffer(b);
         }
         ((void (*)(id, SEL, id, NSUInteger, NSUInteger, NSUInteger))_o)(self, _s, b, off, st, idx);
@@ -5520,9 +5846,16 @@ static long icb_record(id enc, RecEnc *e, RecICB *s, RecICmd *cm, NSUInteger i, 
     st->pso = s->inheritPSO ? e->pso : cm->pso;
     for (int k = 0; k < MAXB; k++) {
         if (s->inheritBuffers) {
-            st->bufs[k] = e->bufs[k]; st->offs[k] = e->offs[k]; st->bytes[k] = e->bytes[k];
+            st->bufs[k] = e->bufs[k];
+            st->offs[k] = e->offs[k];
+            st->strides[k] = e->strides[k];
+            st->bytes[k] = e->bytes[k];
+            st->nilset[k] = e->nilset[k];
         } else {
-            st->bufs[k] = cm->bufs[k]; st->offs[k] = cm->offs[k];
+            st->bufs[k] = cm->bufs[k];
+            st->offs[k] = cm->offs[k];
+            st->strides[k] = cm->strides[k];
+            st->nilset[k] = NO;
         }
         st->tgmem[k] = cm->tgmem[k];
         st->tgset[k] = cm->tgset[k];
@@ -5532,9 +5865,13 @@ static long icb_record(id enc, RecEnc *e, RecICB *s, RecICmd *cm, NSUInteger i, 
     UNLOCK;
     st->textures = e->textures;
     st->texs = e->texs;
+    st->texBufs = e->texBufs;
+    st->texObjs = e->texObjs;
     st->samplers = e->samplers;
     st->heaps = e->heaps;
     st->tables = e->tables;
+    id vftBind = objc_getAssociatedObject(e, kVftBind);
+    if (vftBind) objc_setAssociatedObject(st, kVftBind, vftBind, OBJC_ASSOCIATION_RETAIN);
     st->rtSlots = e->rtSlots;
     st->stageIn = e->stageIn;
     st->used = e->used;
@@ -5563,11 +5900,11 @@ static long icb_record(id enc, RecEnc *e, RecICB *s, RecICmd *cm, NSUInteger i, 
     return t_seq_out;
 }
 
-static void execute_icb(id enc, id icb, NSRange rg, NSString *how) {
+static NSArray *execute_icb(id enc, id icb, NSRange rg, NSString *how) {
     RecEnc *e = enc_state(enc);
     RecICB *s = icb_state(icb);
-    if (!e) { note_unsupported(@"executeCommandsInBuffer on an encoder created outside the hooked command buffers"); return; }
-    if (!s) { note_unsupported(@"indirect command buffer created outside the hooked device"); return; }
+    if (!e) { note_unsupported(@"executeCommandsInBuffer on an encoder created outside the hooked command buffers"); return nil; }
+    if (!s) { note_unsupported(@"indirect command buffer created outside the hooked device"); return nil; }
     emit_icb_exec_read(enc, icb, rg.location, rg.length);
     LOCK;
     long call = ++g_icb_calls;
@@ -5598,6 +5935,7 @@ static void execute_icb(id enc, id icb, NSRange rg, NSString *how) {
         LOCK; [e->cb->icbChecks addObject:@[icb, @(snapGen), icbSeqs]]; UNLOCK;
     }
     if (unseen) note_unsupported(@"indirect command buffer commands not encoded through MTLIndirectComputeCommand (GPU-encoded, changed by a blit, or unseen): not recorded");
+    return icbSeqs;
 }
 
 // executeCommandsInBuffer:indirectBuffer:indirectBufferOffset: whose range (location, length as
@@ -5625,7 +5963,28 @@ static void execute_icb_pending(id enc, id icb, id<MTLBuffer> ib, NSUInteger off
     NSMutableArray *rc = [NSMutableArray array];
     BOOL planned = NO;
     if (e->mtl4) {
-        planned = g_gpu_on && g_snapshot && e->cb && e->cb->obj && ib && ib.gpuAddress && ib.length >= 8 && off <= ib.length - 8;
+        if (@available(macOS 26.0, *)) {
+            uint64_t ibAddr = 0;
+            @try { ibAddr = ib.gpuAddress; } @catch (NSException *ex) {}
+            if (g_gpu_on && g_snapshot && e->cb && e->cb->obj && ib && ibAddr && ib.length >= 8 && off <= ib.length - 8) {
+                uint64_t base = 0;
+                id<MTLBuffer> lb = lookup_gpu_address(ibAddr + off, &base);
+                if (lb && lb.length >= 8 && (ibAddr + off - base) <= lb.length - 8) {
+                    id<MTLDevice> dev = [(id<MTLComputeCommandEncoder>)enc device];
+                    t_depth++;
+                    t_ours = YES;
+                    id<MTLComputePipelineState> pso = dev ? copy_pipeline_named(dev, @"mtlrec_copy4") : nil;
+                    t_ours = NO;
+                    t_depth--;
+                    if (pso) {
+                        LOCK;
+                        if (!g_gpu_inflight_max) g_gpu_inflight_max = inflight_cap(dev);
+                        planned = (g_gpu_inflight + 8 <= g_gpu_inflight_max);
+                        UNLOCK;
+                    }
+                }
+            }
+        }
     } else {
         t_enc = enc;
         t_copies = rc;
@@ -5685,8 +6044,11 @@ static void execute_icb_pending(id enc, id icb, id<MTLBuffer> ib, NSUInteger off
     NSDictionary *extra = @{@"icb_call": @(call), @"count": @(s->maxCount), @"unseen": unseen, @"cmds": cmds};
     if (e->mtl4) {
         t_icb_group = (NSMutableArray *)before;
-        (void)mtl4_copy(enc, e, ib.gpuAddress + off, 2, [NSNull null], extra);
+        BOOL copied = mtl4_copy(enc, e, ib.gpuAddress + off, 2, [NSNull null], extra);
         t_icb_group = nil;
+        if (!copied) {
+            note_unsupported(@"executeCommandsInBuffer with a GPU-written range (not recorded)");
+        }
     } else {
         t_copies = rc;
         t_icb_group = (NSMutableArray *)before;
@@ -6311,9 +6673,9 @@ static void hook_compute_encoder_class(Class c) {
             BOOL dirty = is_dirty(ib) || waits_pending() || enqueued_ahead(e ? e->cb : nil);
             if (!dirty && cpu_visible(ib) && ib.length >= 12 && off <= ib.length - 12) {
                 uint32_t g[3];
-                t_guard_suppress++;
+                int gsup = guard_suppress_push();
                 memcpy(g, (const uint8_t *)ib.contents + off, 12);
-                t_guard_suppress--;
+                guard_suppress_pop(gsup);
                 uint64_t h = snap_hash((const uint8_t *)g, 12);
                 t_seq_out = -1;
                 record_dispatch(self, @"threadgroups", MTLSizeMake(g[0], g[1], g[2]), t, @"indirect(resolved-at-encode)");
@@ -6334,7 +6696,7 @@ static void hook_compute_encoder_class(Class c) {
     });
     HOOK(c, "executeCommandsInBuffer:withRange:", ^void(id self, id icb, NSRange rg) {
         ENC_ENTER(_n);
-        if (outer) execute_icb(self, icb, rg, @"range");
+        if (outer) (void)execute_icb(self, icb, rg, @"range");
         ((void (*)(id, SEL, id, NSRange))_o)(self, _s, icb, rg);
         ENC_LEAVE;
     });
@@ -6347,17 +6709,16 @@ static void hook_compute_encoder_class(Class c) {
             if (ib && !is_dirty(ib) && !waits_pending() && !enqueued_ahead(e ? e->cb : nil)
                 && cpu_visible(ib) && ib.length >= 8 && off <= ib.length - 8) {
                 uint32_t rv[2];
-                t_guard_suppress++;
+                int gsup = guard_suppress_push();
                 memcpy(rv, (const uint8_t *)ib.contents + off, 8);
-                t_guard_suppress--;
+                guard_suppress_pop(gsup);
                 uint64_t h = snap_hash((const uint8_t *)rv, 8);
-                long seq0 = atomic_load_explicit(&g_seq, memory_order_seq_cst);
-                execute_icb(self, icb, NSMakeRange(rv[0], rv[1]), @"indirect-range");
-                long seq1 = atomic_load_explicit(&g_seq, memory_order_seq_cst);
-                if (e && e->cb && seq1 > seq0) {
+                NSArray *icbSeqs = execute_icb(self, icb, NSMakeRange(rv[0], rv[1]), @"indirect-range");
+                if (e) touch(e->cb, ib);
+                if (e && e->cb && icbSeqs.count) {
                     LOCK;
-                    for (long sq = seq0; sq < seq1; sq++)
-                        [e->cb->checks addObject:@[@(sq), ib, @(off), @(8), @(h), @"*indirect*"]];
+                    for (NSNumber *sq in icbSeqs)
+                        [e->cb->checks addObject:@[sq, ib, @(off), @(8), @(h), @"*indirect*"]];
                     UNLOCK;
                 }
             } else if (ib) {
@@ -6536,6 +6897,7 @@ static void hook_blit_encoder_class(Class c) {
 @public
     NSArray *cbs;
     NSUInteger rem;
+    BOOL invalid;
 }
 @end
 @implementation RecM4Batch
@@ -6667,11 +7029,10 @@ static NSArray *mtl4_committing(id q, const __unsafe_unretained id *cbs, NSUInte
     NSMutableArray *out = [NSMutableArray array];
     for (NSUInteger i = 0; i < n; i++) {
         RecCB *s = cbs[i] ? objc_getAssociatedObject(cbs[i], kState) : nil;
-        if (!s || s->committed) continue;
+        if (!s || atomic_exchange(&s->committed, YES)) continue;
         cb_active(s);
         LOCK; s->qid = qid; UNLOCK;
         recheck_snapshots(s);
-        LOCK; s->committed = YES; UNLOCK;
         emit(@{@"ev": @"commit", @"cb": @(s->cbid), @"q": @(qid)});
         if (g_guard) guard_protect_cb(s);
         [out addObject:s];
@@ -6788,9 +7149,10 @@ static BOOL mtl4_outside(RecEnc *e, id<MTLBuffer> b, NSUInteger lo, NSUInteger h
     BOOL out = g_pend_lost || g_opaque > 0 || !e->cb;
     for (size_t i = 0; i < g_npend && !out; i++) {
         if (!((r[0] && overlaps(g_pend[i].r, g)) || (r[2] && overlaps(g_pend[i].r + 2, c)))) continue;
-        NSNumber *k = @(g_pend[i].key);
-        BOOL mine = [e->cb->touched containsObject:k];
-        out = g_pend[i].n > (mine ? 1 : 0) || [e->m4prior containsObject:k];
+        PendingKey pk = {g_pend[i].key, {g_pend[i].r[0], g_pend[i].r[1], g_pend[i].r[2], g_pend[i].r[3]}};
+        NSData *dk = [NSData dataWithBytes:&pk length:sizeof pk];
+        BOOL mine = [e->cb->touched containsObject:dk];
+        out = g_pend[i].n > (mine ? 1 : 0) || [e->m4prior containsObject:dk];
     }
     UNLOCK;
     return out;
@@ -6982,9 +7344,9 @@ static void mtl4_indirect(id enc, uint64_t addr, MTLSize tpt, BOOL threads) {
         t_ind4 = 0;
     } else {
         uint32_t gv[6] = {0};
-        t_guard_suppress++;
+        int gsup = guard_suppress_push();
         memcpy(gv, g, 4 * n);
-        t_guard_suppress--;
+        guard_suppress_pop(gsup);
         uint64_t h = snap_hash((const uint8_t *)gv, 4 * n);
         t_seq_out = -1;
         mtl4_dispatch(enc, threads ? @"threads" : @"threadgroups", MTLSizeMake(gv[0], gv[1], gv[2]),
@@ -6996,15 +7358,17 @@ static void mtl4_indirect(id enc, uint64_t addr, MTLSize tpt, BOOL threads) {
         }
     }
 }
-static void mtl4_execute(id enc, id icb, NSRange rg, NSString *how) {
+static NSArray *mtl4_execute(id enc, id icb, NSRange rg, NSString *how) {
     RecEnc *e = enc_state(enc);
-    if (!mtl4_recorded(e)) return;
+    if (!mtl4_recorded(e)) return nil;
+    NSArray *icbSeqs = nil;
     @autoreleasepool {
         NSString *w = mtl4_bind(enc, e);
         t_m4 = w;
-        execute_icb(enc, icb, rg, how);
+        icbSeqs = execute_icb(enc, icb, rg, how);
         t_m4 = nil;
     }
+    return icbSeqs;
 }
 
 static void hook_device_mtl4(Class c) {
@@ -7080,7 +7444,10 @@ static void hook_mtl4_commit_options_class(Class c) {
         void (^pass)(id) = blk;
         if (outer && blk) {
             RecM4Opt *o = m4_opt_state(self);
-            LOCK; o->handlers++; UNLOCK;
+            LOCK;
+            o->handlers++;
+            for (RecM4Batch *b in o->batches) b->invalid = YES;
+            UNLOCK;
             void (^copy)(id) = [blk copy];
             pass = ^(id fb) {
                 atomic_fetch_add(&g_handlers, 1);
@@ -7089,7 +7456,7 @@ static void hook_mtl4_commit_options_class(Class c) {
                 LOCK;
                 if (o->batches.count) {
                     RecM4Batch *b = o->batches[0];
-                    committed = b->cbs;
+                    if (!b->invalid) committed = b->cbs;
                     if (b->rem <= 1) [o->batches removeObjectAtIndex:0];
                     else b->rem--;
                 }
@@ -7120,33 +7487,54 @@ static void hook_mtl4_queue_class(Class c) {
     if (!claim(@"mtl4_queue", c)) return;
     HOOK(c, "commit:count:", ^void(id self, const __unsafe_unretained id *cbs, NSUInteger n) {
         ENTER(_n);
-        RecQ *rq = outer ? objc_getAssociatedObject(self, kState) : nil;
-        NSArray *list = outer ? mtl4_committing(self, cbs, n) : nil;
-        if (rq) os_unfair_lock_lock(&rq->lock);
-        ((void (*)(id, SEL, const __unsafe_unretained id *, NSUInteger))_o)(self, _s, cbs, n);
-        if (rq) { mtl4_committed(self, rq, list); os_unfair_lock_unlock(&rq->lock); }
+        if (outer) {
+            RecQ *rq = objc_getAssociatedObject(self, kState);
+            pthread_mutex_lock(&g_commit_lock);
+            NSArray *list = mtl4_committing(self, cbs, n);
+            if (rq) os_unfair_lock_lock(&rq->lock);
+            int gsup = guard_suppress_push();
+            ((void (*)(id, SEL, const __unsafe_unretained id *, NSUInteger))_o)(self, _s, cbs, n);
+            guard_suppress_pop(gsup);
+            if (rq) { mtl4_committed(self, rq, list); os_unfair_lock_unlock(&rq->lock); }
+            pthread_mutex_unlock(&g_commit_lock);
+        } else {
+            ((void (*)(id, SEL, const __unsafe_unretained id *, NSUInteger))_o)(self, _s, cbs, n);
+        }
         LEAVE;
     });
     HOOK(c, "commit:count:options:", ^void(id self, const __unsafe_unretained id *cbs, NSUInteger n, id opt) {
         ENTER(_n);
-        RecQ *rq = outer ? objc_getAssociatedObject(self, kState) : nil;
-        NSArray *list = outer ? mtl4_committing(self, cbs, n) : nil;
-        if (outer && opt && list.count) {
-            RecM4Opt *o = objc_getAssociatedObject(opt, kM4Opt);
-            if (o) {
-                LOCK;
-                if (o->handlers) {
-                    RecM4Batch *b = [RecM4Batch new];
-                    b->cbs = list;
-                    b->rem = o->handlers;
-                    [o->batches addObject:b];
+        if (outer) {
+            RecQ *rq = objc_getAssociatedObject(self, kState);
+            pthread_mutex_lock(&g_commit_lock);
+            NSArray *list = mtl4_committing(self, cbs, n);
+            if (opt && list.count) {
+                RecM4Opt *o = objc_getAssociatedObject(opt, kM4Opt);
+                if (o) {
+                    LOCK;
+                    if (o->handlers) {
+                        BOOL overlap = o->batches.count > 0;
+                        if (overlap) {
+                            for (RecM4Batch *eb in o->batches) eb->invalid = YES;
+                        }
+                        RecM4Batch *b = [RecM4Batch new];
+                        b->cbs = list;
+                        b->rem = o->handlers;
+                        b->invalid = overlap;
+                        [o->batches addObject:b];
+                    }
+                    UNLOCK;
                 }
-                UNLOCK;
             }
+            if (rq) os_unfair_lock_lock(&rq->lock);
+            int gsup = guard_suppress_push();
+            ((void (*)(id, SEL, const __unsafe_unretained id *, NSUInteger, id))_o)(self, _s, cbs, n, opt);
+            guard_suppress_pop(gsup);
+            if (rq) { mtl4_committed(self, rq, list); os_unfair_lock_unlock(&rq->lock); }
+            pthread_mutex_unlock(&g_commit_lock);
+        } else {
+            ((void (*)(id, SEL, const __unsafe_unretained id *, NSUInteger, id))_o)(self, _s, cbs, n, opt);
         }
-        if (rq) os_unfair_lock_lock(&rq->lock);
-        ((void (*)(id, SEL, const __unsafe_unretained id *, NSUInteger, id))_o)(self, _s, cbs, n, opt);
-        if (rq) { mtl4_committed(self, rq, list); os_unfair_lock_unlock(&rq->lock); }
         LEAVE;
     });
     HOOK(c, "signalEvent:value:", ^void(id self, id ev, uint64_t v) {
@@ -7364,7 +7752,7 @@ static void hook_mtl4_ml_encoder_class(Class c) {
 static void mtl4_ml_encoder_created(id enc, id cb) {
     if (!enc) return;
     hook_mtl4_ml_encoder_class(object_getClass(enc));
-    RecCB *s = cb_state(cb);
+    RecCB *s = cb ? objc_getAssociatedObject(cb, kState) : nil;
     RecMLEnc *st = [RecMLEnc new];
     st->cbid = s ? s->cbid : 0;
     st->encid = obj_uid(enc);
@@ -7422,13 +7810,14 @@ static void hook_mtl4_cb_class(Class c) {
     });
     HOOK(c, "useResidencySet:", ^void(id self, id rs) {
         ENTER(_n);
-        if (outer && rs) cb_use_rset(self, rs);
+        if (outer && rs && objc_getAssociatedObject(self, kState)) cb_use_rset(self, rs);
         ((void (*)(id, SEL, id))_o)(self, _s, rs);
         LEAVE;
     });
     HOOK(c, "useResidencySets:count:", ^void(id self, const __unsafe_unretained id *rss, NSUInteger n) {
         ENTER(_n);
-        if (outer && rss) for (NSUInteger i = 0; i < n; i++) if (rss[i]) cb_use_rset(self, rss[i]);
+        if (outer && rss && objc_getAssociatedObject(self, kState))
+            for (NSUInteger i = 0; i < n; i++) if (rss[i]) cb_use_rset(self, rss[i]);
         ((void (*)(id, SEL, const __unsafe_unretained id *, NSUInteger))_o)(self, _s, rss, n);
         LEAVE;
     });
@@ -7560,7 +7949,7 @@ static void hook_mtl4_encoder_class(Class c) {
     });
     HOOK(c, "executeCommandsInBuffer:withRange:", ^void(id self, id icb, NSRange rg) {
         ENC_ENTER(_n);
-        if (outer) mtl4_execute(self, icb, rg, @"range");
+        if (outer) (void)mtl4_execute(self, icb, rg, @"range");
         ((void (*)(id, SEL, id, NSRange))_o)(self, _s, icb, rg);
         ENC_LEAVE;
     });
@@ -7575,18 +7964,16 @@ static void hook_mtl4_encoder_class(Class c) {
             const uint32_t *r = mtl4_args_info(self, a, 2, &ib, &ioff);     // location, length
             if (r) {
                 uint32_t rv[2];
-                t_guard_suppress++;
+                int gsup = guard_suppress_push();
                 memcpy(rv, r, 8);
-                t_guard_suppress--;
+                guard_suppress_pop(gsup);
                 uint64_t h = snap_hash((const uint8_t *)rv, 8);
-                long seq0 = atomic_load_explicit(&g_seq, memory_order_seq_cst);
-                mtl4_execute(self, icb, NSMakeRange(rv[0], rv[1]), @"indirect-range");
-                long seq1 = atomic_load_explicit(&g_seq, memory_order_seq_cst);
+                NSArray *icbSeqs = mtl4_execute(self, icb, NSMakeRange(rv[0], rv[1]), @"indirect-range");
                 RecEnc *e = enc_state(self);
-                if (e && e->cb && ib && seq1 > seq0) {
+                if (e && e->cb && ib && icbSeqs.count) {
                     LOCK;
-                    for (long sq = seq0; sq < seq1; sq++)
-                        [e->cb->checks addObject:@[@(sq), ib, @(ioff), @(8), @(h), @"*indirect*"]];
+                    for (NSNumber *sq in icbSeqs)
+                        [e->cb->checks addObject:@[sq, ib, @(ioff), @(8), @(h), @"*indirect*"]];
                     UNLOCK;
                 }
             } else if (ab) {
@@ -7689,8 +8076,8 @@ static NSDictionary *mtl4_fn_desc_entry(id fd, BOOL isPrivate, BOOL *complete, N
     if ([lp[@"source"] isKindOfClass:[NSString class]]) put_source(e, lp[@"source"]);
     if ([lp[@"library_path"] isKindOfClass:[NSString class]]) [libs addObject:lp[@"library_path"]];
     if (lp[@"caller_image"]) [libs addObject:lp[@"caller_image"]];
-    NSDictionary *consts = cv ? objc_getAssociatedObject(cv, kConst) : nil;
-    if (consts.count) e[@"function_constants"] = [consts copy];
+    NSDictionary *consts = fcv_snapshot(cv);
+    if (consts.count) e[@"function_constants"] = consts;
     if (!e[@"source"] && !e[@"source_blob"] && ![lp[@"library_path"] isKindOfClass:[NSString class]])
         *complete = NO;
     return e;
@@ -7755,12 +8142,12 @@ static NSArray *mtl4_pso_source(id desc, BOOL dynamic) {
         } @catch (NSException *ex) { lib = nil; }
     }
     if (!lib || !name) return nil;
-    NSDictionary *consts = cv ? objc_getAssociatedObject(cv, kConst) : nil;
+    NSDictionary *consts = fcv_snapshot(cv);
     NSDictionary *linkInfo = hasStaticLink ? @{
         @"fns": linkedFns, @"groups": linkedGroups, @"libs": linkedLibs.array,
         @"complete": @(staticComplete && !dynamic),
     } : @{};
-    return @[lib, name, [consts copy] ?: @{}, @(dynamic), linkInfo, popts];
+    return @[lib, name, consts ?: @{}, @(dynamic), linkInfo, popts];
 }
 static void mtl4_pso_created(id pso, NSArray *src, NSString *img) {
     if (!pso || !src) return;
@@ -8278,6 +8665,8 @@ static void t_json(Txt *t, const char *s) {
 // the file lock; else give up when it stays taken for 200 ms. Returns whether it was written.
 static _Atomic(char *) g_meta_path;
 static BOOL raw_meta(const char *body, BOOL wait) {
+    const char *mp = atomic_load_explicit(&g_meta_path, memory_order_acquire);
+    if (!mp) return NO;
     char line[3 * PATH_MAX];
     Txt t = {line, 0, sizeof line, NO};
     t_str(&t, "{");
@@ -8287,8 +8676,7 @@ static BOOL raw_meta(const char *body, BOOL wait) {
     t_str(&t, ",\"epoch\":");
     t_num(&t, (long long)atomic_load_explicit(&g_epoch, memory_order_relaxed));
     t_str(&t, "}\n");
-    const char *mp = atomic_load_explicit(&g_meta_path, memory_order_acquire);
-    int fd = mp && !t.cut ? open(mp, O_WRONLY | O_APPEND | O_CLOEXEC) : -1;
+    int fd = !t.cut ? open(mp, O_WRONLY | O_APPEND | O_CLOEXEC) : -1;
     if (fd < 0) return NO;
     BOOL locked = !flock(fd, wait ? LOCK_EX : LOCK_EX | LOCK_NB);
     for (int i = 0; !locked && !wait && i < 200; i++) {
@@ -8627,16 +9015,62 @@ static int mtlrec_spawn_common(BOOL use_path, pid_t *pid, const char *file, cons
     posix_spawnattr_t local_attr;
     BOOL has_local_attr = NO;
     const posix_spawnattr_t *use_attr = attr;
-    if (!exec && g_sigusr1_installed && attr == NULL && posix_spawnattr_init(&local_attr) == 0) {
-        sigset_t sd;
-        sigemptyset(&sd);
-        sigaddset(&sd, SIGUSR1);
-        if (posix_spawnattr_setsigdefault(&local_attr, &sd) == 0 &&
-            posix_spawnattr_setflags(&local_attr, POSIX_SPAWN_SETSIGDEF) == 0) {
-            use_attr = &local_attr;
-            has_local_attr = YES;
+    if (!exec && g_sigusr1_installed) {
+        if (attr == NULL) {
+            if (posix_spawnattr_init(&local_attr) == 0) {
+                sigset_t sd;
+                sigemptyset(&sd);
+                sigaddset(&sd, SIGUSR1);
+                if (posix_spawnattr_setsigdefault(&local_attr, &sd) == 0 &&
+                    posix_spawnattr_setflags(&local_attr, POSIX_SPAWN_SETSIGDEF) == 0) {
+                    use_attr = &local_attr;
+                    has_local_attr = YES;
+                } else {
+                    posix_spawnattr_destroy(&local_attr);
+                }
+            }
         } else {
-            posix_spawnattr_destroy(&local_attr);
+            short flags = 0;
+            const short known_flags = (short)(POSIX_SPAWN_RESETIDS | POSIX_SPAWN_SETPGROUP |
+                                              POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK |
+                                              POSIX_SPAWN_START_SUSPENDED | POSIX_SPAWN_SETSID |
+                                              POSIX_SPAWN_CLOEXEC_DEFAULT);
+            if (posix_spawnattr_getflags(attr, &flags) == 0 && (flags & ~known_flags) == 0) {
+                sigset_t sd;
+                BOOL got_sd = (flags & POSIX_SPAWN_SETSIGDEF)
+                    ? (posix_spawnattr_getsigdefault(attr, &sd) == 0)
+                    : (sigemptyset(&sd) == 0);
+                if (got_sd && !((flags & POSIX_SPAWN_SETSIGDEF) && sigismember(&sd, SIGUSR1) == 1) &&
+                    posix_spawnattr_init(&local_attr) == 0) {
+                    sigaddset(&sd, SIGUSR1);
+                    BOOL ok = (posix_spawnattr_setsigdefault(&local_attr, &sd) == 0 &&
+                               posix_spawnattr_setflags(&local_attr, (short)(flags | POSIX_SPAWN_SETSIGDEF)) == 0);
+                    if (ok && (flags & POSIX_SPAWN_SETPGROUP)) {
+                        pid_t pg = 0;
+                        ok = (posix_spawnattr_getpgroup(attr, &pg) == 0 &&
+                              posix_spawnattr_setpgroup(&local_attr, pg) == 0);
+                    }
+                    if (ok && (flags & POSIX_SPAWN_SETSIGMASK)) {
+                        sigset_t sm;
+                        ok = (posix_spawnattr_getsigmask(attr, &sm) == 0 &&
+                              posix_spawnattr_setsigmask(&local_attr, &sm) == 0);
+                    }
+                    if (ok) {
+                        cpu_type_t cpus[4];
+                        cpu_subtype_t subs[4];
+                        size_t ocount = 0;
+                        if (posix_spawnattr_getarchpref_np(attr, 4, cpus, subs, &ocount) == 0 && ocount > 0 && ocount <= 4) {
+                            ok = (posix_spawnattr_setarchpref_np(&local_attr, ocount, cpus, subs, NULL) == 0);
+                        }
+                    }
+                    if (ok) {
+                        use_attr = &local_attr;
+                        has_local_attr = YES;
+                    } else {
+                        posix_spawnattr_destroy(&local_attr);
+                    }
+                }
+            }
         }
     }
     errno = saved_errno;
@@ -8979,8 +9413,6 @@ __attribute__((visibility("default"))) int mtlrec_rotate(const char *path) {
             g_blob_known_end = -1;
             [g_src_blobs removeAllObjects];
         }
-        atomic_store_explicit(&g_out_path, new_out_path, memory_order_release);
-        atomic_store_explicit(&g_meta_path, meta_path, memory_order_release);
         new_epoch();
         atomic_store_explicit(&g_seq, 0, memory_order_release);
         atomic_store_explicit(&g_evn, 0, memory_order_release);
@@ -8994,6 +9426,8 @@ __attribute__((visibility("default"))) int mtlrec_rotate(const char *path) {
         write_meta(@"start");
         for (NSDictionary *l in g_liblines) write_line(&g_meta, l);
         if (g_late) write_line(&g_meta, @{@"phase": @"note", @"what": @"late-load"});
+        atomic_store_explicit(&g_out_path, new_out_path, memory_order_release);
+        atomic_store_explicit(&g_meta_path, meta_path, memory_order_release);
         UNLOCK;
         pthread_mutex_unlock(&g_blob_lock);
     }

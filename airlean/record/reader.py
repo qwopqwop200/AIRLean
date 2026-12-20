@@ -1277,16 +1277,22 @@ def _gpu_copies(rec, blobs: Store | None, notes: list | None = None) -> Iterator
         yield key, _gpu_copy(g, ("gpu", file, at), blobs)
 
 
-def _gpu_marked(d: Dispatch, checked, invalid, commit_recheck=None, cb_checked=None) -> list:
-    """The bindings of `d` whose snapshot is a GPU copy the reader may apply."""
+def _gpu_allowed(d: Dispatch, checked, invalid, commit_recheck=None, cb_checked=None) -> bool:
+    """Whether GPU snapshots (buffer copies or indirect_args) may be applied to `d`."""
     image = (d.pid, d.epoch)
     if image not in checked:
-        return []
+        return False
     if (commit_recheck is not None and image in commit_recheck and d.command_buffer
             and (*image, d.command_buffer) not in (cb_checked or ())):
+        return False
+    return (*image, d.seq, "*icb*") not in invalid
+
+
+def _gpu_marked(d: Dispatch, checked, invalid, commit_recheck=None, cb_checked=None) -> list:
+    """The bindings of `d` whose snapshot is a GPU copy the reader may apply."""
+    if not _gpu_allowed(d, checked, invalid, commit_recheck, cb_checked):
         return []
-    if (*image, d.seq, "*icb*") in invalid:
-        return []
+    image = (d.pid, d.epoch)
     return [b for b in d.buffers + d.resources
             if b.extra.get("snap") == "gpu" and (*image, d.seq, b.buffer_id) not in invalid]
 
@@ -1323,7 +1329,7 @@ def apply_gpu_snapshots(ds: list, copies, checked, invalid,
         if bs:
             marked[d.key()] = bs
         if d.dispatch_kind == "indirect" and isinstance(d.extra.get("indirect_args"), dict) \
-                and (d.pid, d.epoch) in checked:
+                and _gpu_allowed(d, checked, invalid, commit_recheck, cb_checked):
             indirect[d.key()] = d
     best: dict = {}                 # id(binding) -> start of the copy applied
     for key, c in copies:
