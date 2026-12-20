@@ -537,6 +537,7 @@ kernel void cli_k(
         capture_output=True,
         text=True,
         check=False,
+        timeout=120,
     )
     assert proc.returncode == 0, proc.stdout + proc.stderr
     data = json.loads(out_json.read_text())
@@ -557,6 +558,7 @@ kernel void cli_k(
         capture_output=True,
         text=True,
         check=False,
+        timeout=120,
     )
     assert proc2.returncode == 0, proc2.stdout + proc2.stderr
     assert "PROVED:" in proc2.stdout

@@ -80,10 +80,10 @@ def test_hardened_child_process_emits_unrecorded_child_note(tmp_path: Path):
     c_src.write_text("int main(void) { return 0; }\n")
     hardened_bin = tmp_path / "hardened_child"
     plain_bin = tmp_path / "plain_child"
-    subprocess.run(["clang", "-O1", str(c_src), "-o", str(hardened_bin)], check=True)
-    subprocess.run(["clang", "-O1", str(c_src), "-o", str(plain_bin)], check=True)
-    subprocess.run(["codesign", "--force", "--options", "runtime", "--sign", "-", str(hardened_bin)], check=True)
-    subprocess.run(["codesign", "--force", "--sign", "-", str(plain_bin)], check=True)
+    subprocess.run(["clang", "-O1", str(c_src), "-o", str(hardened_bin)], check=True, timeout=120)
+    subprocess.run(["clang", "-O1", str(c_src), "-o", str(plain_bin)], check=True, timeout=120)
+    subprocess.run(["codesign", "--force", "--options", "runtime", "--sign", "-", str(hardened_bin)], check=True, timeout=120)
+    subprocess.run(["codesign", "--force", "--sign", "-", str(plain_bin)], check=True, timeout=120)
 
     rec = tmp_path / "hardened.jsonl"
     env = recorder_env(rec, os.environ, snapshot=False)

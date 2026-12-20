@@ -7,8 +7,6 @@ import importlib.util
 import zipfile
 from pathlib import Path
 
-import pytest
-
 REPO = Path(__file__).resolve().parents[2]
 
 
@@ -20,7 +18,7 @@ def _load(name: str, rel: str):
 
 
 def test_release_workflow_has_pinned_sbom_and_provenance_attestations_and_source_date_epoch():
-    yaml = pytest.importorskip("yaml")
+    import yaml
     doc = yaml.safe_load((REPO / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8"))
     build_steps = doc["jobs"]["build"]["steps"]
     assert any("SOURCE_DATE_EPOCH" in str(s.get("run", "")) for s in build_steps)
@@ -40,12 +38,12 @@ def test_canonicalize_wheel_is_byte_identical_across_two_builds_and_sbom_lists_b
     def _make_dummy_wheel(path: Path, mtime: tuple[int, int, int, int, int, int]) -> None:
         with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
             for fname, data in (
-                ("airlean/__init__.py", b"__version__ = '0.1.0b1'\n"),
+                ("airlean/__init__.py", b"__version__ = '1.0.0'\n"),
                 ("airlean/_lean/bin/verdictcheck", b"\xcf\xfa\xed\xfeVERDICT"),
                 ("airlean/_lean/bin/cadical", b"\xcf\xfa\xed\xfeCADICAL"),
                 ("airlean/_lean/lib/libleanshared.dylib", b"\xcf\xfa\xed\xfeLEANLIB"),
-                ("airlean-0.1.0b1.dist-info/METADATA", b"Name: airlean\nVersion: 0.1.0b1\n"),
-                ("airlean-0.1.0b1.dist-info/RECORD", b"placeholder\n"),
+                ("airlean-1.0.0.dist-info/METADATA", b"Name: airlean\nVersion: 1.0.0\n"),
+                ("airlean-1.0.0.dist-info/RECORD", b"placeholder\n"),
             ):
                 zi = zipfile.ZipInfo(fname, date_time=mtime)
                 zf.writestr(zi, data)

@@ -18,7 +18,7 @@ def test_llvmlite_is_not_imported_by_check():
     code = ("import sys, airlean.cli, airlean.analyze, airlean.engine.pipeline, airlean.gpu.check, airlean.hazard; "
             "print(sorted({'llvmlite'} & set(sys.modules)))")
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True,
-                         cwd=REPO, env={"PYTHONPATH": str(REPO), "AIRLEAN_NO_GPU": "1"}).stdout
+                         cwd=REPO, env={"PYTHONPATH": str(REPO), "AIRLEAN_NO_GPU": "1"}, timeout=120).stdout
     assert out.strip() == "[]"
 
 
@@ -97,12 +97,12 @@ def test_wheel_holds_every_package_file(tmp_path):
         pytest.skip("needs uv to build the wheel")
     src = tmp_path / "src"
     files = subprocess.run(["git", "-C", str(REPO), "ls-files"], capture_output=True, text=True,
-                           check=True).stdout.split()
+                           check=True, timeout=120).stdout.split()
     for f in files:
         if (REPO / f).is_file():
             (src / f).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(REPO / f, src / f)
-    subprocess.run([uv, "build", "-q", "-o", str(tmp_path / "dist"), str(src)], check=True)
+    subprocess.run([uv, "build", "-q", "-o", str(tmp_path / "dist"), str(src)], check=True, timeout=120)
     (sdist,) = (tmp_path / "dist").glob("airlean-*.tar.gz")
     with tarfile.open(sdist) as t:
         assert [n for n in t.getnames() if "/tests/" in n] == []
@@ -146,22 +146,22 @@ def test_wheel_doctor_demo_selftest(tmp_path):
         pytest.skip("needs uv to build and install the wheel")
     dist = tmp_path / "dist"
     subprocess.run([sys.executable, str(REPO / "scripts" / "build_wheel.py"), "--allow-dirty", str(dist)],
-                   cwd=REPO, check=True)
+                   cwd=REPO, check=True, timeout=120)
     (whl,) = dist.glob("airlean-*.whl")
     venv = tmp_path / "venv"
-    subprocess.run([uv, "venv", "--python", sys.executable, str(venv)], check=True)
-    subprocess.run([uv, "pip", "install", "--python", str(venv / "bin" / "python"), str(whl)], check=True)
+    subprocess.run([uv, "venv", "--python", sys.executable, str(venv)], check=True, timeout=120)
+    subprocess.run([uv, "pip", "install", "--python", str(venv / "bin" / "python"), str(whl)], check=True, timeout=120)
     airlean_bin = str(venv / "bin" / "airlean")
     env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
     env["AIRLEAN_OUT"] = str(tmp_path / "out")
     work = tmp_path / "work"
     work.mkdir()
-    doc = subprocess.run([airlean_bin, "doctor", "--probes"], cwd=work, env=env, capture_output=True, text=True)
+    doc = subprocess.run([airlean_bin, "doctor", "--probes"], cwd=work, env=env, capture_output=True, text=True, timeout=120)
     assert doc.returncode == 0, doc.stdout + doc.stderr
-    demo = subprocess.run([airlean_bin, "demo"], cwd=work, env=env, capture_output=True, text=True)
+    demo = subprocess.run([airlean_bin, "demo"], cwd=work, env=env, capture_output=True, text=True, timeout=120)
     assert demo.returncode == 1, demo.stdout + demo.stderr
     assert "[CONFIRMED] oob-read" in demo.stdout and "[DEFINITE] oob-read" in demo.stdout
-    st = subprocess.run([airlean_bin, "selftest"], cwd=work, env=env, capture_output=True, text=True)
+    st = subprocess.run([airlean_bin, "selftest"], cwd=work, env=env, capture_output=True, text=True, timeout=120)
     assert st.returncode == 0, st.stdout + st.stderr
     assert "metal_oob: pass" in st.stdout and "metal_oob_fixed: pass" in st.stdout
 

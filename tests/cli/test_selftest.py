@@ -18,6 +18,11 @@ GATE_OUT = ["environment: {}", "K1: unchanged (1 s)", "B-mlx4772: changed (3 s)"
             "4 case(s): 1 could not run ['C-regress-mlx-softmax_rows']; 1 differ from the committed snapshots"]
 
 
+@pytest.fixture(autouse=True)
+def _no_private_bugs(monkeypatch):
+    monkeypatch.setenv("AIRLEAN_PRIVATE_BUGS", "")
+
+
 @pytest.fixture
 def gate(monkeypatch):
     """The gate stubbed: records the cases it was given and answers with GATE_OUT and `code`."""

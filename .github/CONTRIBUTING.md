@@ -19,7 +19,7 @@ The requirements are those of the [README's quick start](../README.md#quick-star
 silicon Mac with Xcode and the Metal toolchain, a non-system Python (Homebrew, uv, conda;
 `/usr/bin/python3` is SIP-protected and cannot be recorded) and elan. Lean decides every
 verdict: a run without a current Lean binary exits 4. The test session builds `airlean-bin`
-(`tests/conftest.py`), and a test that needs one of the 11 test-only subcommands of `airlean-test`
+(`tests/conftest.py`), and a test that needs one of the 12 test-only subcommands of `airlean-test`
 (declared in `lean/lakefile.toml`) builds `airlean-test`. Optional: `airlean setup --mlx-air <installed version>
 --mlx-air head` for the tests and workflows that need MLX kernel AIR.
 

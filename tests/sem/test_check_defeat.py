@@ -102,7 +102,7 @@ def test_late_loaded_recorder(tmp_path):
     code = GPU + "import ctypes; ctypes.CDLL(sys.argv[1])\n" + GPU
     env = {k: v for k, v in os.environ.items() if not k.startswith(("DYLD_", "MTLREC_"))}
     subprocess.run([sys.executable, "-c", "import sys\n" + code, str(ensure_built())], check=True,
-                   env={**env, "MTLREC_OUT": str(rec)}, capture_output=True)
+                   env={**env, "MTLREC_OUT": str(rec)}, capture_output=True, timeout=120)
     rc, doc, err = run_cli(["analyze", str(rec), "--json", "-"])
     assert rc == UNTRUSTED and doc["coverage"]["launches"] >= 1
     _noted(doc, err, "the recorder was loaded after the program started")
@@ -148,7 +148,7 @@ def recording(tmp_path_factory):
     pytest.importorskip("mlx")
     rec = tmp_path_factory.mktemp("rec") / "r.jsonl"
     r = subprocess.run([sys.executable, "-m", "airlean.cli", "record", str(rec), "-c", GPU + GPU],
-                       capture_output=True, text=True)
+                       capture_output=True, text=True, timeout=120)
     assert r.returncode == OK, r.stderr
     return rec
 

@@ -25,6 +25,7 @@ Facts: docs/apple-gpu.md 4.6, 4.7 and 4.14.
 from __future__ import annotations
 
 import itertools
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -170,7 +171,7 @@ def test_bool_vector_all_any_bit_exact(ll):
     a = np.arange(16, dtype=np.uint8)
     r, g = _run_both(ll, "allany", [a], 16 * 6)
     assert r == g
-    assert "air.all.v2i1" in open(ll).read()
+    assert "air.all.v2i1" in Path(ll).read_text()
 
 
 def test_sincos_within_accuracy_bound(ll):
@@ -238,7 +239,7 @@ def _bf16(x):
 def test_fma_bit_exact(ll, tag):
     rng = np.random.default_rng(13)
     if tag == "bf16":
-        if "@llvm.fmuladd.bf16" not in open(ll).read():
+        if "@llvm.fmuladd.bf16" not in Path(ll).read_text():
             pytest.skip("fast math: fmul + fadd, APPROX (test_fast_mul_add_is_fused)")
         x = _bf16(rng.standard_normal((3, 4096)) * np.exp2(rng.integers(-8, 8, (3, 4096))))
         r, g = _run_both(ll, "fma_bf16", list(x), x[0].nbytes)
@@ -291,7 +292,7 @@ def test_tiny_results_flush_on_the_exact_value(ll):
     a, b = (c.view(np.float32).astype(np.float64) for c in x[:2])
     window = (np.abs(a * b) < fp.FLT_MIN) & (np.abs(a * b).astype(np.float32) == np.float32(fp.FLT_MIN))
     assert window.sum() > 100                # products the old round-then-flush model kept
-    if "@llvm.fmuladd.bf16" in open(ll).read():
+    if "@llvm.fmuladd.bf16" in Path(ll).read_text():
         y = (x.view(np.float32).astype(np.float64) * [[2.0 ** 8], [2.0 ** -8], [1.0]])
         y = (y.astype(np.float32).view(np.uint32) >> 16).astype(np.uint16)
         r, g = _run_both(ll, "fma_bf16", list(y), y[0].nbytes)
@@ -348,7 +349,7 @@ def test_i64_to_half_bit_exact(ll):
 def test_fast_mul_add_is_fused(ll):
     """Fact behind compile.FnCompiler._contracted: with fast math, `t = x * y; t + z` is one
     fma on the GPU, not the unfused sum of the AIR (`fmul fast`, `fadd fast`)."""
-    if "fmul fast" not in open(ll).read():
+    if "fmul fast" not in Path(ll).read_text():
         pytest.skip("safe math: no fast-math flags")
     from sem_ref import fp
     rng = np.random.default_rng(19)

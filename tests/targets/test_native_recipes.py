@@ -41,8 +41,9 @@ def test_metallib_build_phase_script(tmp_path: Path):
     subprocess.run(
         ["xcrun", "-sdk", "macosx", "metal", "-c", str(NATIVE / "cmake_metal" / "kernel.metal"), "-o", str(air)],
         check=True,
+        timeout=120,
     )
-    subprocess.run(["xcrun", "-sdk", "macosx", "metallib", str(air), "-o", str(lib)], check=True)
+    subprocess.run(["xcrun", "-sdk", "macosx", "metallib", str(air), "-o", str(lib)], check=True, timeout=120)
 
     spec = tmp_path / "launch.json"
     spec.write_text(
@@ -56,7 +57,7 @@ def test_metallib_build_phase_script(tmp_path: Path):
     )
     airlean_bin = str(Path(sys.executable).parent / "airlean")
     env = {**os.environ, "AIRLEAN": airlean_bin, "METALLIB": str(lib), "AIRLEAN_SPEC": str(spec)}
-    r = subprocess.run(["bash", str(NATIVE / "xcode_build_phase.sh")], env=env, capture_output=True, text=True)
+    r = subprocess.run(["bash", str(NATIVE / "xcode_build_phase.sh")], env=env, capture_output=True, text=True, timeout=120)
     assert r.returncode == 0, r.stderr
 
 
@@ -65,15 +66,16 @@ def test_cmake_ctest_and_swift_recipes_live(tmp_path: Path):
     # 1) CMake + ctest + metallib build phase
     if shutil.which("cmake") and shutil.which("ctest"):
         bdir = tmp_path / "cmake_build"
-        subprocess.run(["cmake", "-S", str(NATIVE / "cmake_metal"), "-B", str(bdir)], check=True)
-        subprocess.run(["cmake", "--build", str(bdir)], check=True)
+        subprocess.run(["cmake", "-S", str(NATIVE / "cmake_metal"), "-B", str(bdir)], check=True, timeout=120)
+        subprocess.run(["cmake", "--build", str(bdir)], check=True, timeout=120)
         rec = tmp_path / "ctest.jsonl"
         airlean_bin = str(Path(sys.executable).parent / "airlean")
-        env_out = subprocess.run([airlean_bin, "env", "--out", str(rec)], capture_output=True, text=True, check=True).stdout
+        env_out = subprocess.run([airlean_bin, "env", "--out", str(rec)], capture_output=True, text=True, check=True, timeout=120).stdout
         run = subprocess.run(
             ["bash", "-euo", "pipefail", "-c", f"{env_out}\nctest --test-dir {bdir} --output-on-failure"],
             capture_output=True,
             text=True,
+            timeout=120,
         )
         assert run.returncode == 0, run.stdout + run.stderr
         assert cli.main(["analyze", str(rec)]) == 0
@@ -84,6 +86,7 @@ def test_cmake_ctest_and_swift_recipes_live(tmp_path: Path):
         subprocess.run(
             ["swift", "build", "--package-path", str(NATIVE / "swift_metal"), "--scratch-path", str(sbuild)],
             check=True,
+            timeout=120,
         )
         exe = sbuild / "debug" / "MetalCheck"
         assert exe.is_file()

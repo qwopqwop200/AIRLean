@@ -8,11 +8,11 @@
 A repro imports this module before anything that may touch the GPU, and exits 2 itself when the
 import fails (a copy outside the checkout would otherwise die with exit 1, "reproduced"):
 
-    import pathlib, sys
-    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))   # the AIRLean checkout
+    # Run with PYTHONPATH=/path/to/AIRLean (or via `airlean dev versions`):
+    import sys
     try:
         from airlean.dev.repro_contract import cannot_run, need, reproduced
-    except ImportError as e:   # not run from an AIRLean checkout: exit 2, never 1
+    except ImportError as e:   # AIRLean not on PYTHONPATH: exit 2, never 1
         print(f"CANNOT RUN: {e}", flush=True)
         sys.exit(2)
 

@@ -70,9 +70,9 @@ def _build_signed_app(tmp_path: Path, *, with_metal: bool = True) -> tuple[Path,
     else:
         src.write_text("int main(void) { return 0; }\n", encoding="utf-8")
         cmd = ["clang", str(src), "-o", str(exe)]
-    subprocess.run(cmd, check=True)
+    subprocess.run(cmd, check=True, timeout=120)
     # Sign with hardened runtime (no allow-dyld-environment-variables entitlement)
-    subprocess.run(["codesign", "--force", "--sign", "-", "--options", "runtime", str(app)], check=True)
+    subprocess.run(["codesign", "--force", "--sign", "-", "--options", "runtime", str(app)], check=True, timeout=120)
     return app, exe
 
 

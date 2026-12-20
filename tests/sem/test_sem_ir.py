@@ -518,8 +518,8 @@ def test_codec_masks_odd_integer_widths():
 # --------------------------------------------------------------------------- taint propagation
 # A value computed from generated (unrecorded) input bytes indexes out of bounds at the same
 # place for every fill, through one propagation site each. Multi-fill is off, so only the
-# taint keeps it SUSPECT (killed mutants of tests/taint_mutants.py: float-arith, select,
-# vector, phi, call-args, call-return).
+# taint keeps it SUSPECT (regression guards for float-arith, select,
+# vector, phi, call-args, call-return taint propagation).
 
 LOAD_GEN = ("  %ip = getelementptr inbounds i32, i32 addrspace(1)* %in, i32 %gid\n"
             "  %x = load i32, i32 addrspace(1)* %ip, align 4\n"
@@ -1398,7 +1398,7 @@ def test_ipdom_without_a_path_to_the_exit_is_deterministic():
     for seed in ("1", "2", "3", "4"):
         env = dict(os.environ, PYTHONHASHSEED=seed)
         outs.append(subprocess.run([sys.executable, "-c", code], env=env, check=True,
-                                   capture_output=True, text=True).stdout)
+                                   capture_output=True, text=True, timeout=120).stdout)
     assert len(set(outs)) == 1, outs
     ip = {line.split()[0]: line.split()[1] for line in outs[0].splitlines()}
     assert ip["0"] == "done"

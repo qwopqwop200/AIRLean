@@ -1,5 +1,5 @@
 """tests/leandiff.py: differential test cases for the Lean evaluator (docs/developer.md#differential-tests-of-the-lean-evaluator).
-GPU-free, no Metal toolchain: the committed cases under tests/data/leandiff/ carry their AIR."""
+GPU-free, no Metal toolchain: the committed cases in tests/data/leandiff.tar.gz carry their AIR."""
 from __future__ import annotations
 
 import io
@@ -90,9 +90,9 @@ def test_compare_counts_a_finding_difference_even_in_an_inexact_run(tmp_path):
 
 @pytest.mark.lean
 def test_lean_evaluator_on_the_committed_cases():
-    """`lake exe leaneval` (lean/LeanEval.lean) agrees with every committed case it runs, its
+    """`lake exe airlean-bin leaneval` (lean/Cmd/LeanEval.lean) agrees with every committed case it runs, its
     findings included (Sem/Finder.lean); the counts of cases it leaves unsupported and of those
-    whose findings it leaves undecided (stated reasons, docs/leandiff.md) may only go down."""
+    whose findings it leaves undecided (stated reasons, docs/developer.md#differential-tests-of-the-lean-evaluator) may only go down."""
     out = io.StringIO()
     rcp = monitorlean.rcp_file()
     exe = str(lean_bin("leaneval") / "leaneval") + (f" --rcp {rcp}" if rcp else "")
@@ -215,7 +215,7 @@ def test_export_reproduces_a_committed_case_through_the_environment(tmp_path):
             "import test_leandiff as t; t._run_case(sys.argv[3])")
     env = {**os.environ, leandiff.ENV: str(tmp_path / "out")}
     subprocess.run([PY, "-c", code, str(Path(__file__).parents[1]), str(Path(__file__).parent), str(path)],
-                   env=env, check=True)
+                   env=env, check=True, timeout=120)
     [got] = leandiff.case_dirs([tmp_path / "out"])
     assert got.name == path.name
     want, have = leandiff.load_case(path), leandiff.load_case(got)
@@ -334,7 +334,7 @@ def test_l3_capture_all_captures_leanstageb_and_fp8_leaneval(tmp_path):
     out_dir = tmp_path / "captured"
     env = {**os.environ, leandiff.ENV: str(out_dir)}
     subprocess.run([PY, "-c", code, str(Path(__file__).parents[1]), str(Path(__file__).parent), str(src_case)],
-                   env=env, check=True)
+                   env=env, check=True, timeout=120)
     exported = leandiff.case_dirs([out_dir])
     assert exported, f"expected leanstageb.run_dispatch to export a case, log={ (out_dir / 'log.jsonl').read_text() }"
 

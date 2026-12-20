@@ -203,7 +203,7 @@ def test_parallel_access_sets_parity(body, out_extra):
 def test_leaneval_error_exits_4_and_raises_tool_error(tmp_path, monkeypatch):
     missing = tmp_path / "no-such-case"
     p = subprocess.run([str(leanexe.path("leaneval"))], input=f"{missing}\n",
-                       capture_output=True, text=True, check=False)
+                       capture_output=True, text=True, check=False, timeout=120)
     assert p.returncode == 4
     ans = json.loads(p.stdout.strip())
     assert ans["status"] == "error"

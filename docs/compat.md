@@ -36,7 +36,7 @@ build) can add a profile in one PR without editing Lean or docs by hand:
 .venv/bin/python scripts/hw_profile.py --write
 
 # 2. Rebuild the Lean decider and verify the axiom audit & profile sync tests
-cd lean && lake build airlean-bin && lake env lean AxiomAudit.lean && cd ..
+cd lean && lake build && lake env lean AxiomAudit.lean && cd ..
 .venv/bin/python scripts/sync_hw_profiles.py --check
 .venv/bin/python -m pytest tests/cli/test_hw_profiles.py tests/cli/test_doctor.py
 ```
@@ -231,7 +231,7 @@ recording in place; it refuses a newer major version or an unknown `requires` fe
 - Verdicts. A patch release may report new bugs, or demote a finding kind to SUSPECT after a
   false positive ([findings.md](findings.md#false-positive-reports)).
 - The printed report text; scripts should read the `--json` document instead.
-- The internal stdin/stdout JSON protocols of the 12 Lean tools (`leanexe.EXES`, dispatched by
+- The internal stdin/stdout JSON protocols of the 12 Lean tools (`airlean.lean.exe.EXES`, dispatched by
   `airlean-bin`) and the per-run resume journal (`airlean/engine/journal.py`, schema version 1).
 - Developer commands (`airlean --help` lists them apart), modules and names not listed above,
   environment variables of the recorder, the real-recording ledger (`tests/golden/ledger.json`).
@@ -252,5 +252,6 @@ The 15 checkers listed in [findings.md](findings.md#preview-gate-findingsgate_pr
 Metal 4 `tensor-op`) remain explicitly in preview for `1.0.0`: without `--preview`, their
 CONFIRMED and DEFINITE verdicts stay capped at SUSPECT — or at their earlier tier for checkers
 that only promote an already-confirmed/definite finding (`previewCap` in `lean/AIRLean/Verdict/Guards.lean`) —
-so they cannot affect default `CONFIRMED`/`DEFINITE` verdicts (validated on Apple M4 Pro / macOS 27.2;
+so they cannot affect default `CONFIRMED`/`DEFINITE` verdicts (gated per hardware build by the
+declarative profiles under `airlean/hw/profiles/`, currently Apple M4 Pro / macOS 27.2;
 see [findings.md](findings.md)) until they are graduated in a `1.x` minor release (review target `1.1.0`).

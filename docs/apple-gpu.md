@@ -38,8 +38,8 @@ with its `eval/research/results.json` entry and its section here. Code imports t
 there; `tests/lean/test_assumptions.py` checks that every source exists and that no module redefines
 a registered constant.
 
-Measurements describe **one chip and one OS build** (`airlean.tools.doctor.TESTED` = Apple M4 Pro /
-macOS 27.2 `26B123`). Behaviour the spec leaves undefined (out-of-bounds access, races,
+Measurements currently cover the builds listed in `airlean.tools.doctor.TESTED` (populated from
+`airlean/hw/profiles/*.json`, currently Apple M4 Pro / macOS 27.2 `26B123`). Behaviour the spec leaves undefined (out-of-bounds access, races,
 uninitialised memory) can differ on M1-M3, M5 and other OS versions. AIRLean therefore never drops
 an undefined-behaviour finding solely because it is silent on M4 Pro (the narrow exceptions that rely
 on measured ordering — intra-SIMD-group lock-step, A-OBE spin-waits, and `strict_memflags` off —

@@ -14,7 +14,7 @@ REPO = Path(__file__).resolve().parents[2]
 
 
 def test_doctor_json_matches_schema(tmp_path: Path, capsys):
-    jsonschema = pytest.importorskip("jsonschema")
+    import jsonschema
     schema = json.loads((REPO / "docs" / "schema" / "doctor-v1.json").read_text(encoding="utf-8"))
 
     out = tmp_path / "doctor.json"
@@ -35,7 +35,7 @@ def test_doctor_json_matches_schema(tmp_path: Path, capsys):
 
 @pytest.mark.toolchain
 def test_explain_json_matches_schema(tmp_path: Path, capsys):
-    jsonschema = pytest.importorskip("jsonschema")
+    import jsonschema
     schema = json.loads((REPO / "docs" / "schema" / "explain-v1.json").read_text(encoding="utf-8"))
 
     src = (

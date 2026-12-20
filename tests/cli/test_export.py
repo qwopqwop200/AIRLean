@@ -157,7 +157,7 @@ def test_run_py_dry_run(tmp_path):
     """The bundle's run.py follows the repro exit contract without AIRLean on its path."""
     export.write(_bundle(), tmp_path)
     r = subprocess.run([sys.executable, "-I", str(tmp_path / "run.py")], capture_output=True, text=True,
-                       env={**os.environ, "AIRLEAN_REPRO_DRY": "1"})
+                       env={**os.environ, "AIRLEAN_REPRO_DRY": "1"}, timeout=120)
     assert r.returncode == 2 and r.stdout.strip() == "CANNOT RUN: dry run (AIRLEAN_REPRO_DRY=1)"
 
 
@@ -207,7 +207,7 @@ def test_golden_fixture_bundle_runs_without_airlean(tmp_path, which, code):
     rec, ll = _fixture(tmp_path, which)
     seq = json.loads(rec.read_text().splitlines()[0])["seq"]
     out = export.export(rec, seq, tmp_path / "bundle", air=ll, log=lambda _: None)
-    r = subprocess.run([sys.executable, "-I", "run.py"], cwd=out, capture_output=True, text=True)
+    r = subprocess.run([sys.executable, "-I", "run.py"], cwd=out, capture_output=True, text=True, timeout=120)
     assert r.returncode == code, r.stdout + r.stderr
     L = json.loads((out / "launch.json").read_text())
     if which == "buggy":
@@ -346,7 +346,7 @@ def test_export_gpu_pointer_indirect_and_pair_live(tmp_path):
     b_ptr = export.export(rec_ptr, 0, tmp_path / "b_ptr", log=lambda _: None)
     L_ptr = json.loads((b_ptr / "launch.json").read_text())
     assert L_ptr["resources"] and L_ptr["pointer_fixups"]
-    r_ptr = subprocess.run([sys.executable, "-I", "run.py"], cwd=b_ptr, capture_output=True, text=True)
+    r_ptr = subprocess.run([sys.executable, "-I", "run.py"], cwd=b_ptr, capture_output=True, text=True, timeout=120)
     assert r_ptr.returncode == 1, r_ptr.stdout + r_ptr.stderr
 
     # 2) Indirect dispatch launch
@@ -379,7 +379,7 @@ def test_export_gpu_pointer_indirect_and_pair_live(tmp_path):
     b_ind = export.export(rec_ind, 0, tmp_path / "b_ind", log=lambda _: None)
     L_ind = json.loads((b_ind / "launch.json").read_text())
     assert L_ind["dispatch_kind"] == "indirect"
-    r_ind = subprocess.run([sys.executable, "-I", "run.py"], cwd=b_ind, capture_output=True, text=True)
+    r_ind = subprocess.run([sys.executable, "-I", "run.py"], cwd=b_ind, capture_output=True, text=True, timeout=120)
     assert r_ind.returncode == 0, r_ind.stdout + r_ind.stderr
 
     # 3) 2-launch inter-dispatch pair sharing buffer 0x400
@@ -416,5 +416,5 @@ def test_export_gpu_pointer_indirect_and_pair_live(tmp_path):
     assert L_pair["format_version"] == 2
     assert len(L_pair["pair"]) == 2
     assert len(L_pair["buffers"]) == 1  # shared buffer 0x400 merged into 1 MTLBuffer!
-    r_pair = subprocess.run([sys.executable, "-I", "run.py"], cwd=b_pair, capture_output=True, text=True)
+    r_pair = subprocess.run([sys.executable, "-I", "run.py"], cwd=b_pair, capture_output=True, text=True, timeout=120)
     assert r_pair.returncode in (0, 1), r_pair.stdout + r_pair.stderr

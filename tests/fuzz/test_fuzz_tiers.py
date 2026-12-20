@@ -9,6 +9,7 @@ import subprocess
 import sys
 import time
 from dataclasses import replace
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -186,7 +187,7 @@ def test_internal_error_3_of_3_cpu_ok_fresh_is_confirmed(tmp_path, fake_runs):
     assert rec["error_class"] == T.INTERNAL and rec["error_token"] == "unable to load kernel"
     assert os.path.exists(rec["repro"])
     py_compile.compile(rec["repro"], doraise=True)
-    text = open(rec["repro"]).read()
+    text = Path(rec["repro"]).read_text()
     assert "EXPECT_TEXT = 'unable to load kernel'" in text and "EXPECT_TYPE = 'RuntimeError'" in text
 
 
@@ -517,7 +518,7 @@ def test_repro_params_keep_inf_and_nan(tmp_path):
     params = {"ord": float("inf"), "lim": [-float("inf"), 2.0], "fill": float("nan"), "tag": "inf,x"}
     c = Case("exp", "torch", "float32", {"x": np.ones(2, np.float32)}, params=params)
     rec = {"id": "t", "tier": "suspect", "category": "c", "message": "m", "samples": [], "kind_detail": "value"}
-    src = open(write_repro(str(tmp_path / "r.py"), spec, c, rec)).read()
+    src = Path(write_repro(str(tmp_path / "r.py"), spec, c, rec)).read_text()
     head = src.split("\ndef run(")[0].replace("import torch\n", "").replace("import torch.nn.functional as F\n", "")
     ns = {}
     exec(head, ns)
@@ -636,7 +637,7 @@ def test_repro_exact_compare_flushes_like_the_triage(tmp_path):
         c = Case("exp", "torch", d, {"x": np.ones(2, np.float32)})
         rec = {"id": "t", "tier": "suspect", "category": "c", "message": "m", "kind_detail": "exact",
                "samples": [[0, [0], 0.0, None]]}
-        src = open(write_repro(str(tmp_path / f"{d}.py"), spec, c, rec)).read()
+        src = Path(write_repro(str(tmp_path / f"{d}.py"), spec, c, rec)).read_text()
         ns = {"__name__": "repro"}
         exec(src, ns)
         tiny = 6e-8 if d == "float16" else 1e-40

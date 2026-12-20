@@ -1,0 +1,18 @@
+cff-version: 1.2.0
+message: "If you use AIRLean in your research or engineering work, please cite it as below."
+title: "AIRLean: A Bug Finder for Apple Metal GPU Compute Kernels"
+type: software
+version: 1.0.0
+license: Apache-2.0
+repository-code: "https://github.com/qwopqwop200/AIRLean"
+url: "https://github.com/qwopqwop200/AIRLean"
+authors:
+  - name: "AIRLean contributors"
+keywords:
+  - apple-silicon
+  - metal
+  - gpu
+  - lean4
+  - formal-verification
+  - mlx
+  - pytorch

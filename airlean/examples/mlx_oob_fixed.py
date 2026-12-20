@@ -1,5 +1,5 @@
-"""The fixed twin of mlx_oob.py: one thread per element of `out`, and a bounds check for the
-threads of a partial threadgroup. `airlean check` reports no findings."""
+"""The fixed twin of mlx_oob.py: 4095 outputs, with a bounds check for the extra thread in the
+last threadgroup (grid 4096). `airlean check` reports no findings."""
 import mlx.core as mx
 
 source = """

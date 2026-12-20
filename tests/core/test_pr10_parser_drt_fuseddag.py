@@ -42,11 +42,11 @@ def test_airparse_wf_print_json_and_external_roundtrip(tmp_path: Path):
     airparse = leanexe.path("airparse")
 
     # --wf passes on valid compiled AIR (airparse reads paths from stdin)
-    r_wf = subprocess.run([airparse, "--wf"], input=f"{ll}\n", capture_output=True, text=True, check=True)
+    r_wf = subprocess.run([airparse, "--wf"], input=f"{ll}\n", capture_output=True, text=True, check=True, timeout=120)
     assert "wf ok" in r_wf.stdout, r_wf.stdout
 
     # --json includes instruction flags and icmp/fcmp pred
-    r_js = subprocess.run([airparse, "--json"], input=f"{ll}\n", capture_output=True, text=True, check=True)
+    r_js = subprocess.run([airparse, "--json"], input=f"{ll}\n", capture_output=True, text=True, check=True, timeout=120)
     doc = json.loads(r_js.stdout.strip())
     insns = [
         ins
@@ -72,7 +72,7 @@ def test_airparse_wf_rejects_broken_ir(tmp_path: Path):
         encoding="utf-8",
     )
     airparse = leanexe.path("airparse")
-    r = subprocess.run([airparse, "--wf"], input=f"{bad}\n", capture_output=True, text=True, check=True)
+    r = subprocess.run([airparse, "--wf"], input=f"{bad}\n", capture_output=True, text=True, check=True, timeout=120)
     assert "wf ok" not in r.stdout
     assert "unknown label" in r.stdout
 
@@ -125,6 +125,7 @@ def test_drtest_batch_and_airsmith_megakernel(tmp_path: Path):
         [drtest],
         input="\n".join(json.dumps(x) for x in reqs) + "\n",
         capture_output=True, text=True, check=True,
+        timeout=120,
     )
     rows = [json.loads(line) for line in r.stdout.splitlines() if line.strip()]
     assert len(rows) == 3, rows

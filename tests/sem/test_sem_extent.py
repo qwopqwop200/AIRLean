@@ -459,7 +459,7 @@ def test_extent_mode_is_transparent_to_higher_order_operators(tmp_path):
     import numpy as np
     plain = tmp_path / "plain.npy"
     subprocess.run([str(TORCH215), "-c", FLEX.format(out=str(plain))], check=True,
-                   capture_output=True)
+                   capture_output=True, timeout=120)
     rec = tmp_path / "rec.npy"
     ds = _record(FLEX.format(out=str(rec)), tmp_path / "f.jsonl", python=str(TORCH215))
     assert ds
@@ -488,7 +488,7 @@ def test_extent_mode_keeps_conjugate_views_of_composite_ops(tmp_path):
     import numpy as np
     plain = tmp_path / "plain.npy"
     subprocess.run([str(TORCH215), "-c", PINV.format(out=str(plain))], check=True,
-                   capture_output=True)
+                   capture_output=True, timeout=120)
     rec = tmp_path / "rec.npy"
     assert _record(PINV.format(out=str(rec)), tmp_path / "p.jsonl", python=str(TORCH215))
     assert np.array_equal(np.load(plain), np.load(rec))
@@ -525,7 +525,7 @@ def test_no_torch_mode_records_without_the_mode(tmp_path, python):
     from airlean.record.reader import meta_images
     prog = tmp_path / "prog.py"
     prog.write_text(MODE_PROG)
-    subprocess.run([str(python), str(prog), str(tmp_path / "plain.npy")], check=True, capture_output=True)
+    subprocess.run([str(python), str(prog), str(tmp_path / "plain.npy")], check=True, capture_output=True, timeout=120)
     plain = np.load(tmp_path / "plain.npy")
     for flag, mode in (([], True), (["--no-torch-mode"], False)):
         rec, res = tmp_path / f"r{mode}.jsonl", tmp_path / f"r{mode}.npy"

@@ -10,7 +10,7 @@ for the Lean model. What is proved, assumed and only tested is in
 ```bash
 airlean setup --lean                       # lake build in lean/: AIRLean proofs + airlean-bin
 airlean doctor                             # whether all 12 runtime deciders are built and current
-cd lean && lake build airlean-test         # multicall binary for the 11 test-only helpers & generator
+cd lean && lake build airlean-test         # multicall binary for the 12 test-only helpers & generator
 cd lean && lake env lean AxiomAudit.lean   # the axiom audit (after lake build)
 ```
 
@@ -25,14 +25,14 @@ installed AIRLean needs no Lean toolchain. The test suite builds `airlean-bin` o
 ## Multicall binaries & subcommands
 
 `lakefile.toml` builds two multicall `[[lean_exe]]` binaries — `airlean-bin` (`AirleanBin.lean`,
-12 runtime subcommands) and `airlean-test` (`AirleanTest.lean`, 11 test/generator subcommands).
+12 runtime subcommands) and `airlean-test` (`AirleanTest.lean`, 12 test/generator subcommands).
 Each subcommand root lives under `lean/Cmd/<Root>.lean`.
 
 | Subcommand | Binary | Root (`lean/Cmd/`) | Decides or does | Called from |
 |---|---|---|---|---|
 | `verdictcheck` | `airlean-bin` | `VerdictCheck` | tier guards, preview gate, hardware-gate caps, known-bug labels, stage A/D tiers, float-CAS and sentinel lints, kernel identity, AIR info, CONFIRMED from GPU observations | `airlean/lean/verdict.py`, `airlean/lean/observed.py`, `airlean/lean/airinfo.py` |
 | `airlean-check` | `airlean-bin` | `AirCheck` | witness replay of stage B findings; `airlean verify` | `airlean/engine/verify.py` |
-| `monitorcheck` | `airlean-bin` | `MonitorCheck` | the taint monitor's tier of stage B DEFINITE findings, for launches whose finder run did not already stand for it (`leanstageb.monitor_covers`) | `airlean/lean/monitor.py` |
+| `monitorcheck` | `airlean-bin` | `MonitorCheck` | the taint monitor's tier of stage B DEFINITE findings, for launches whose finder run did not already stand for it (`airlean.lean.stageb.monitor_covers`) | `airlean/lean/monitor.py` |
 | `hazardcheck` | `airlean-bin` | `HazardCheck` | inter-dispatch candidate pairs, Metal 4 ordering/barriers, heap aliasing, unwritten-read and perf-write notes, and tiers | `airlean/hazard/lean.py` |
 | `apicheck` | `airlean-bin` | `ApiCheck` | Metal API rules | `airlean/hazard/apicheck.py` |
 | `symbcheck` | `airlean-bin` | `SymbCheck` | standalone formula and `--air` CaDiCaL LRAT proof verification in Lean (production stage C runs inside `leaneval --symb`) | `airlean/symb/lean.py` |
@@ -53,6 +53,7 @@ Each subcommand root lives under `lean/Cmd/<Root>.lean`.
 | `symbenum` | `airlean-test` | `SymbEnum` | stage C's solver (`Symb/Enum.lean`) on the Python solver's calls | `tests/lean/test_lean_symb_enum.py` |
 | `airparse` | `airlean-test` | `AirParse` | the Lean AIR parser against the reference parser in `tests/air_ref/` | `tests/lean/test_lean_parse.py` |
 | `boundsgen` | `airlean-test` | `BoundsGen` | prints `airlean/fuzz/bounds_gen.py` from `AIRLean/Bounds/Fuzz.lean` | `lake exe airlean-test boundsgen`; checked by `tests/lean/test_lean.py` |
+| `drtest` | `airlean-test` | `Drtest` | data-race / memory-model test helper for `lean/AIRLean/Model/` | `tests/lean/test_lean.py` |
 
 `AxiomAudit.lean` is not an executable: `lake env lean AxiomAudit.lean` fails unless every
 listed theorem exists and every constant of the library depends only on `propext`,
@@ -60,7 +61,7 @@ listed theorem exists and every constant of the library depends only on `propext
 
 ## Sources
 
-`AIRLean.lean` imports every module (240 files across 17 subdirectories under `AIRLean/`):
+`AIRLean.lean` imports every module (257 files across 17 subdirectories under `AIRLean/`):
 
 | Directory | What |
 |---|---|

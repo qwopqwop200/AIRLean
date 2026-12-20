@@ -15,12 +15,12 @@ measured it; this folder holds the probes and the committed result of the last f
 | `oob.py` | `oob.no_validation`, `oob.shader_validation`, `oob.unbound_buffer` | what out-of-bounds accesses and unbound buffers do, with and without the shader validation layer, and the initial contents of threadgroup and thread-private memory |
 | `fp.py`, `hwmodels.py` | `fp.*`, `fp.fract_mix_sign` | rounding of arithmetic in fp32 / fp16 / bf16, FMA contraction, denormal flushing, NaN propagation, `fract`/`mix` sign edge cases, math-function accuracy in ulps, conversions; bit-exact models of ties, SIMD-group sums and the hardware half and fp32 math functions |
 | `packed.py` | `packed.*` | macOS 27 packed FP8 (`E4M3`/`E5M2`), FP4 (`E2M1`), and `UE8M0` MX scale bit-exact conversion and arithmetic behaviour |
-| `intrinsics.py` | `intrinsics.*` | Metal AIR intrinsics including `simdgroup_barrier`, bit-manipulation, saturating and overflow intrinsics |
+| `intrinsics.py` | `intrinsics` | Metal AIR intrinsics including `simdgroup_barrier`, bit-manipulation, saturating and overflow intrinsics |
 | `atomics.py` | `atomics`, `atomics.misaligned_validation`, `atomics.float_cmpxchg` | float atomic add, float compare-exchange bit semantics, 64-bit atomics, misaligned atomic and plain accesses |
 | `limits.py` | `limits` | device and pipeline limits, threadgroup memory size, grids of more than 2^32 threads |
 | `tensor.py` | `tensor` | Metal 4 `matmul2d` and `convolution2d` fragment layout and numerics |
 | `anomalies.py` | `anomalies` | back-end compilations whose GPU result differs from what the AIR says (for example a uniform float -> bfloat conversion compiled as float -> half) |
-| `driver_bugs.py` | `driver_bugs.*` | Metal compiler and driver regression probes |
+| `driver_bugs.py` | `driver_bugs` | Metal compiler and driver regression probes |
 | `hazards.py` | `hazards.*`, `hazards.ordering_mtl4` | which host-side constructs order two dispatches (encoders, command buffers, queues, blits, indirect command buffers, Metal 4 barriers/fences), launch limits, what a wild device store reports |
 | `perf.py` | `perf.*` | GPU time against the lane stride of device and threadgroup loads (the performance channel's calibration) |
 | `misaligned_merged_loads.py` | (none; prints its result) | misaligned vector loads, single against merged by the compiler; run it directly |
@@ -42,7 +42,9 @@ They need a Metal device and the repository's virtual environment (numpy and PyO
 ```
 
 `PROBES` in `run_probes.py` lists every result key with its module, function, arguments,
-whether it runs under validation, and its timeout. A full run writes a new `results.json`; a
+whether it runs under validation, and its timeout (note: `execution.lockstep_shapes` and
+`hazards.ordering_blits` are defined in `run_probes.py` and run on demand, not yet in the
+committed `results.json` snapshot). A full run writes a new `results.json`; a
 run of selected probes updates their keys in the existing file and keeps the others. `--compare`
 compares a fresh run against the committed baseline (`--baseline FILE` overrides; `--fast`
 selects the quick drift subset used by `scripts/scheduled.py`). Every

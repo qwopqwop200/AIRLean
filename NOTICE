@@ -1,5 +1,5 @@
 AIRLean: a bug finder for Apple Metal GPU compute kernels
-Copyright 2026 The AIRLean authors
+Copyright 2026 AIRLean contributors
 
 Licensed under the Apache License, Version 2.0 (see LICENSE).
 
@@ -68,13 +68,13 @@ Third-party material included in this repository
    docs/assets/airlean-banner.svg uses DejaVu Sans Mono lettering converted to vector outlines.
    Full license text: see Appendix (Bitstream Vera / DejaVu Fonts License) below.
 
-Licence review (2026-12-13)
+License review (2026-12-13)
 ---------------------------
 Every tracked file was searched for third-party code: copyright and license strings,
 "copied/adapted/vendored" remarks, patches and diffs, Metal and C sources, and Rust files, in
 airlean/, tests/ (including tests/fixtures/), examples/, scripts/, eval/, lean/
 and docs/. The items above are the complete list. The MIT, BSD 3-Clause and Apache-2.0
-licences permit redistribution in an Apache-2.0 project when their notices are kept;
+licenses permit redistribution in an Apache-2.0 project when their notices are kept;
 no GPL or other copyleft code is included. The PyTorch sources in
 tests/fixtures/regress/src/ carry no per-file header upstream, and patches and generated
 kernels have none. Recording fixtures (tests/fixtures/hazard/, tests/fixtures/formats/) hold

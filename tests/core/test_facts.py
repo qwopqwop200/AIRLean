@@ -1,4 +1,4 @@
-"""`airlean facts`: a facts sheet for a group of BUGS.md rows, from the rows and the runs
+"""`airlean dev facts`: a facts sheet for a group of BUGS.md rows, from the rows and the runs
 that `airlean dev versions` saved. Tested with a fake bug row; no GPU."""
 from __future__ import annotations
 
@@ -24,6 +24,7 @@ def _ledger(tmp_path, monkeypatch):
         "| Z2 | torch 2.15.0 | `torch.other` is wrong | no issue found |\n")
     monkeypatch.setattr(versions, "REPO", root)
     monkeypatch.setattr(facts, "REPO", root)
+    monkeypatch.setenv("AIRLEAN_BUGS_REPO", str(root / "triage"))
     monkeypatch.setattr(versions, "results", lambda *p: tmp_path.joinpath("results", *p))
     monkeypatch.setattr(versions, "bug_rows", lambda path=root / "BUGS.md", f=versions.bug_rows: f(path))
     monkeypatch.setattr(cli, "host_environment", lambda: ENV)

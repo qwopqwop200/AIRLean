@@ -496,7 +496,7 @@ print(run(1 << 18, len(sys.argv) > 2))
 def _failsafe(out, *args):
     """(dispatches, stdout under the recorder, stdout without it)."""
     argv = [sys.executable, "-c", FAILSAFE_PROG, *args]
-    plain = subprocess.run(argv, capture_output=True, text=True, check=True).stdout
+    plain = subprocess.run(argv, capture_output=True, text=True, check=True, timeout=120).stdout
     return record(argv, out), record.last_stdout, plain
 
 
@@ -684,7 +684,7 @@ def test_late_loaded_recorder(tmp_path, capsys):
             "cb = q.commandBuffer(); cb.commit(); cb.waitUntilCompleted(); ctypes.CDLL(sys.argv[1])")
     env = {k: v for k, v in __import__("os").environ.items() if not k.startswith(("DYLD_", "MTLREC_"))}
     subprocess.run([sys.executable, "-c", code, str(ensure_built())], check=True,
-                   env={**env, "MTLREC_OUT": str(out)})
+                   env={**env, "MTLREC_OUT": str(out)}, timeout=120)
     assert cli.main(["analyze", str(out), "--allow-empty", "--no-gpu"]) == UNTRUSTED
     assert "the recorder was loaded after the program started" in capsys.readouterr().err
 
@@ -1496,7 +1496,7 @@ cb2.waitUntilCompleted()
     assert not d_priv.buffer(0).exact()
     # Verify Lean recread agrees on both!
     recread = lean_bin("recread") / "recread"
-    r = subprocess.run([str(recread), "launches", str(p)], capture_output=True, text=True, check=True)
+    r = subprocess.run([str(recread), "launches", str(p)], capture_output=True, text=True, check=True, timeout=120)
     rec_row = json.loads(r.stdout.strip())
     launches = rec_row["launches"]
     assert len(launches) == 2

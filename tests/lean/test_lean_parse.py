@@ -13,6 +13,7 @@ be equal (lean/AIRLean/IR/ParseJson.lean), or both parsers reject the file.
 """
 from __future__ import annotations
 
+import contextlib
 import subprocess
 import tempfile
 import threading
@@ -51,32 +52,45 @@ def compare(exe: Path, files) -> tuple[dict, list]:
     p = subprocess.Popen([str(exe)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
 
     def feed():
-        p.stdin.write("".join(f + "\n" for f in files))
-        p.stdin.close()
+        with contextlib.suppress(BrokenPipeError, OSError):
+            p.stdin.write("".join(f + "\n" for f in files))
+        with contextlib.suppress(OSError, ValueError):
+            p.stdin.close()
     threading.Thread(target=feed, daemon=True).start()
     n = {"files": 0, "rejected": 0, "functions": 0, "instructions": 0}
     bad = []
-    for f in files:
-        assert p.stdout.readline() == f"== {f}\n"
-        lean = []
-        for line in iter(p.stdout.readline, "== end\n"):
-            assert line, f"airparse stopped in {f}"
-            lean.append(line[:-1])
-        py = _python(f)
-        n["files"] += 1
-        if len(lean) == 1 and lean[0].startswith("error "):
-            n["rejected"] += py is None
-            if py is not None:
-                bad.append((f, "only Lean rejects: " + lean[0]))
-        elif py is None:
-            bad.append((f, "only Python rejects"))
-        elif py != lean:
-            k = next((k for k, (a, b) in enumerate(zip(py, lean)) if a != b), min(len(py), len(lean)))
-            bad.append((f, f"line {k}: python {py[k:k + 1]} lean {lean[k:k + 1]}"))
-        else:
-            n["functions"] += sum(1 for s in py if s.startswith(("define ", "declare ")))
-            n["instructions"] += sum(1 for s in py if s.startswith("    "))
-    assert p.wait(timeout=60) == 0
+    try:
+        for f in files:
+            assert p.stdout.readline() == f"== {f}\n"
+            lean = []
+            for line in iter(p.stdout.readline, "== end\n"):
+                assert line, f"airparse stopped in {f}"
+                lean.append(line[:-1])
+            py = _python(f)
+            n["files"] += 1
+            if len(lean) == 1 and lean[0].startswith("error "):
+                n["rejected"] += py is None
+                if py is not None:
+                    bad.append((f, "only Lean rejects: " + lean[0]))
+            elif py is None:
+                bad.append((f, "only Python rejects"))
+            elif py != lean:
+                k = next((k for k, (a, b) in enumerate(zip(py, lean)) if a != b), min(len(py), len(lean)))
+                bad.append((f, f"line {k}: python {py[k:k + 1]} lean {lean[k:k + 1]}"))
+            else:
+                n["functions"] += sum(1 for s in py if s.startswith(("define ", "declare ")))
+                n["instructions"] += sum(1 for s in py if s.startswith("    "))
+        assert p.wait(timeout=60) == 0
+    finally:
+        if p.poll() is None:
+            with contextlib.suppress(OSError):
+                p.kill()
+            with contextlib.suppress(OSError):
+                p.wait(timeout=10)
+        for pipe in (p.stdout, p.stdin):
+            if pipe is not None:
+                with contextlib.suppress(OSError, ValueError):
+                    pipe.close()
     return n, bad
 
 
@@ -86,24 +100,35 @@ def json_failures(exe: Path, files) -> tuple[int, list]:
     p = subprocess.Popen([str(exe), "--json"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                          text=True)
     n, bad = 0, []
-    with tempfile.TemporaryDirectory(prefix="airlean-parsejson-") as tmp:
-        js = Path(tmp) / "m.json"
-        for f in map(str, files):
-            try:
-                js.write_text(tojson.dumps(parse_module(Path(f).read_text(), f)))
-                py = True
-            except Unsupported:
-                py = False
-            p.stdin.write(f"{f}\t{js}\n")
-            p.stdin.flush()
-            ans = p.stdout.readline()[len(f) + 1:-1]
-            if ans.startswith("error ") and not py:
-                continue
-            n += 1
-            if ans != "same" or not py:
-                bad.append((f, ans if py else "only Python rejects"))
-    p.stdin.close()
-    assert p.wait(timeout=60) == 0
+    try:
+        with tempfile.TemporaryDirectory(prefix="airlean-parsejson-") as tmp:
+            js = Path(tmp) / "m.json"
+            for f in map(str, files):
+                try:
+                    js.write_text(tojson.dumps(parse_module(Path(f).read_text(), f)))
+                    py = True
+                except Unsupported:
+                    py = False
+                p.stdin.write(f"{f}\t{js}\n")
+                p.stdin.flush()
+                ans = p.stdout.readline()[len(f) + 1:-1]
+                if ans.startswith("error ") and not py:
+                    continue
+                n += 1
+                if ans != "same" or not py:
+                    bad.append((f, ans if py else "only Python rejects"))
+        p.stdin.close()
+        assert p.wait(timeout=60) == 0
+    finally:
+        if p.poll() is None:
+            with contextlib.suppress(OSError):
+                p.kill()
+            with contextlib.suppress(OSError):
+                p.wait(timeout=10)
+        for pipe in (p.stdout, p.stdin):
+            if pipe is not None:
+                with contextlib.suppress(OSError, ValueError):
+                    pipe.close()
     return n, bad
 
 
@@ -331,7 +356,7 @@ def test_suite_kernels_agree(airparse, tmp_path):
 
 @pytest.mark.lean
 def test_regress_fixtures_agree(airparse):
-    """The AIR of the Lean replay's regression cases (tests/data/leandiff)."""
+    """The AIR of the Lean replay's regression cases (tests/data/leandiff.tar.gz)."""
     import leandiff
     files = sorted(leandiff.corpus_dir().glob("*/*.ll"))
     n, bad = compare(airparse, files)

@@ -3,8 +3,6 @@ from __future__ import annotations
 
 import re
 
-import pytest
-
 from airlean.paths import REPO
 
 ALLOWED_FREE_RUNNERS = {"ubuntu-latest", "macos-latest", "macos-15", "macos-26"}
@@ -28,7 +26,7 @@ def _load_yaml_strict(yaml_mod, raw: str, name: str):
 
 
 def test_all_workflows_use_only_free_hosted_runners():
-    yaml = pytest.importorskip("yaml")
+    import yaml
     wf_dir = REPO / ".github" / "workflows"
     files = sorted(list(wf_dir.glob("*.yml")) + list(wf_dir.glob("*.yaml")))
     assert files, "expected at least one workflow under .github/workflows"

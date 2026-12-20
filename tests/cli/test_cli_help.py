@@ -52,5 +52,5 @@ def test_python_dash_m_airlean_runs_the_cli():
     """`python -m airlean` is the CLI (handy with PYTHONPATH pointing at a checkout)."""
     import subprocess
     import sys
-    p = subprocess.run([sys.executable, "-m", "airlean", "check", "--help"], capture_output=True, text=True)
+    p = subprocess.run([sys.executable, "-m", "airlean", "check", "--help"], capture_output=True, text=True, timeout=120)
     assert p.returncode == 0 and "usage: airlean check" in p.stdout, p.stderr

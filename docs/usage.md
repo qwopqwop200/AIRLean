@@ -39,12 +39,12 @@ Homebrew, uv or conda. `check` and `record` refuse such an interpreter with a us
 (exit 2) that says so.
 
 **Lean executables.** Lean decides every verdict, so every analysis needs the Lean
-binaries. In a source checkout, `airlean setup --lean` builds them with elan (~175k lines of
-Lean, ~1.3 GB in `lean/.lake`): the proofs and `airlean-bin` (the default `lake build` target in
+binaries. In a source checkout, `airlean setup --lean` builds them with elan (~189k lines of
+Lean, ~1.4 GB in `lean/.lake`): the proofs and `airlean-bin` (the default `lake build` target in
 `lean/`, a multicall binary dispatching the 12 tools `airlean doctor` lists via shell shims). Run
 it once, and again after `lean/` changes; a run whose Lean binary is missing or stale stops with
 exit 4 and names that command. `lean/lakefile.toml` defines a second multicall target,
-`airlean-test`, which dispatches 11 test drivers; the tests that need one build `airlean-test`
+`airlean-test`, which dispatches 12 test drivers; the tests that need one build `airlean-test`
 (`cd lean && lake build airlean-test` builds it by hand).
 
 **Wheels.** The macOS arm64 wheel (`scripts/build_wheel.py`, built by
@@ -661,7 +661,7 @@ airlean analyze run.jsonl --shard 2/2 --json shard2.json
 airlean merge shard1.json shard2.json -o merged.json
 ```
 
-`airlean merge` (`-o` / `--output FILE`, default stdout) deduplicates findings, verifies strong
+`airlean merge` (`-o` / `--out` / `--output FILE`, default stdout) deduplicates findings, verifies strong
 tiers via `verdictcheck`, combines coverage counters and `not_analysed` reasons, preserves
 inter-dispatch hazards, and flags missing shards under `notes` (exiting `3` when incomplete).
 
@@ -740,7 +740,7 @@ jobs:
 | `command` | `""` | The program to check, with its interpreter (parsed via Python `shlex.split`, not `eval`). Required for `mode: check` unless `kernel-spec` is given |
 | `kernel-spec` | `""` | Run `airlean kernel --spec PATH` instead of `airlean check -- COMMAND` |
 | `args` | `""` | Further options of `check`, `kernel`, `pytest`, or `osv check` (parsed via `shlex.split`) |
-| `airlean` | `airlean` | Wheel install by default (`airlean`, or a pinned pip requirement / wheel URL such as `airlean==1.0.0`, which carries the Lean executables). Pass `source` to install the action's own checkout and build Lean via elan (`lean/.lake` is cached by sources hash) |
+| `airlean` | `airlean` | Wheel install by default (`airlean`, or a pinned pip requirement / wheel URL such as `airlean==1.0.0`, which carries the Lean executables). Pass `source` to install the checked-out AIRLean source tree in the workspace (`GITHUB_WORKSPACE`) and build Lean via elan (`lean/.lake` is cached by sources hash) |
 | `require-gpu` | `"false"` | Set `"true"` to fail with exit `3` when `airlean doctor` cannot access an Apple GPU instead of degrading to `--no-gpu` / `--airlean-no-gpu` |
 | `baseline` | `auto` | PR-mode baseline handling: `auto` (save on `push`, restore + `--new-since` + `airlean diff` on `pull_request` / `pull_request_target`), `save`, `compare`, or `off` |
 | `baseline-key` | `airlean-baseline` | Cache key prefix for saving and restoring the branch baseline JSON |
@@ -760,7 +760,7 @@ shows every group and the baseline diff. The annotations need nothing.
 
 Hosted runners: GitHub's macOS runners are virtual machines with a paravirtual Metal device,
 not an Apple GPU. What AIRLean can do there (recording, GPU validation, the per-run canaries)
-has not been measured. The action runs `airlean doctor` first; when it fails and `require-gpu` is
+has not been measured. The action runs `airlean doctor --json` first; when it reports no Apple GPU and `require-gpu` is
 `"false"`, `check`/`kernel` run with `--no-gpu` (`pytest` runs with `--airlean-no-gpu`) and the
 step summary says so with doctor's output (set `require-gpu: "true"` to exit `3` instead). The
 coverage block then says `GPU validation: not run`, so no CONFIRMED finding from the GPU stage
@@ -1063,11 +1063,12 @@ The same module has helpers for a Python session (`airlean.checks.nan`):
 ### `airlean explain`
 
 ```bash
-.venv/bin/airlean explain run.jsonl (--seq 12 | --fingerprint ID) [--finding K] [--last 30] [--patch] [--json [FILE]]
+.venv/bin/airlean explain run.jsonl (--seq 12 | --fingerprint ID) [--finding K] [--last 30] [--causal-slice] [--preview] [--patch] [--json [FILE]]
 ```
 
 Shows how the witness thread of a finding got there. Launch `seq` is analysed again (stage B,
-as `analyze` does); finding `K` (default 1) among those that name a thread is printed, then its
+as `analyze` does; `--preview` enables preview checkers during re-analysis and `--causal-slice`
+restricts the printed trace to the backward data/control slice of the faulting instruction); finding `K` (default 1) among those that name a thread is printed, then its
 threadgroups run once more and the witness thread's last instructions before the finding are
 listed: AIR line and text, the value each produced, and the source line when known. For a race
 the partner's access follows. Only the witness threadgroups run, so a finding that depends on
@@ -1315,6 +1316,8 @@ did not replay them; `--live-validation` also checks them in a second run of the
 `--apple-air` stages B and C also run on them, and the ordering checker uses their access sets.
 Their findings stay SUSPECT, whatever showed them. The flag reaches every stage and worker
 through the environment variable `AIRLEAN_APPLE_AIR=1`.
+
+### Stage D standalone (`diffexec`)
 
 Stage D on its own, over existing recordings: `python -m airlean.gpu.diffexec rec.jsonl [--max N]
 [--per-kernel N] [--chain] [--out f.jsonl]`.

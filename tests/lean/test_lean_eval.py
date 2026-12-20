@@ -27,6 +27,7 @@ def test_eval_cases(evaltest):
 
 
 @pytest.mark.lean
+@pytest.mark.slow
 def test_eval_speed(evaltest):
     """10^6 loop iterations, 4 steps each. The target is 20M steps/s on
     an idle M4 Pro; the bound here only catches a gross regression (e.g. registers copied per

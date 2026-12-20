@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import struct
+from pathlib import Path
 
 import pytest
 
@@ -74,7 +75,7 @@ def test_aliased_buffer_texture_write_buggy_and_fixed(tmp_path):
     res_bug = run_pipeline([d_bug], rec_bug, Options(gpu=False, hazard=False, workers=1))
     # Build an explicit certificate for the OOB write driven by the aliased texture write
     ll_bug = next(iter(res_bug.air.values()))
-    ll_text = open(ll_bug, encoding="utf-8").read()
+    ll_text = Path(ll_bug).read_text(encoding="utf-8")
     # Find the store i32 7 line in the AIR
     store_line = next(
         idx for idx, ln in enumerate(ll_text.splitlines(), 1)
@@ -101,7 +102,7 @@ def test_aliased_buffer_texture_write_buggy_and_fixed(tmp_path):
     assert not [f for f in res_fix.findings if f.tier == DEFINITE], res_fix.findings
     ll_fix = next(iter(res_fix.air.values()))
     store_line_fix = next(
-        idx for idx, ln in enumerate(open(ll_fix, encoding="utf-8").read().splitlines(), 1)
+        idx for idx, ln in enumerate(Path(ll_fix).read_text(encoding="utf-8").splitlines(), 1)
         if "store i32 7," in ln
     )
     f_forged = Finding(

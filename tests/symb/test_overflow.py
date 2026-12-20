@@ -84,7 +84,7 @@ def test_shifted_negative_constant_is_not_a_scaled_index():
 
 
 # kernel -> (access, culprit) of each report, as the z3 search (dropped 2026-12-15) gave them
-# (docs/overflow.md "Validation"); ovf_rest: z3's model wrapped the add after the shl, the search
+# (docs/analyses.md "32-bit address overflow"); ovf_rest: z3's model wrapped the add after the shl, the search
 # names the shl, which wraps in a model of the same size (products first)
 REPORTS = {"ovf_i32_mul": [("store", "mul")], "ovf_row": [("store", "shl")],
            "ovf_two_paths": [("store", "mul")], "ovf_rest": [("store", "shl")],
@@ -206,7 +206,7 @@ def test_metallib_worker_processes_give_the_same_results(tmp_path):
     reports as the in-process run of the same source."""
     import subprocess
     ml = tmp_path / "cases.metallib"
-    subprocess.run(["xcrun", "-sdk", "macosx", "metal", "-o", str(ml), str(SRC)], check=True)
+    subprocess.run(["xcrun", "-sdk", "macosx", "metal", "-o", str(ml), str(SRC)], check=True, timeout=120)
     ks = ["ovf_row", "ovf_i64_mul"]
     rs = overflow.analyze_metallib(ml, ks, cache_dir=tmp_path, jobs=2, budget_s=3600.0)
     assert [r.kernel for r in rs] == ks and all(r.error is None for r in rs)

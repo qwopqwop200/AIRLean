@@ -26,7 +26,7 @@
     "id": {
       "type": "string",
       "pattern": "^[a-z0-9]+(?:-[a-z0-9.]+)*$",
-      "description": "Canonical filename stem (without .json), e.g. apple-m4-pro-macos-27.2-26B123 (lowercase)."
+      "description": "Canonical filename stem (without .json), e.g. apple-m4-pro-macos-27.2-26b123 (lowercase)."
     },
     "chip": {
       "type": "string",

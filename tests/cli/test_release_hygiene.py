@@ -9,7 +9,7 @@ from airlean.paths import REPO
 
 def ls_files(*patterns: str) -> list:
     out = subprocess.run(["git", "-C", str(REPO), "ls-files", *patterns], capture_output=True, text=True,
-                         check=True).stdout
+                         check=True, timeout=120).stdout
     return [REPO / p for p in out.split()]
 
 

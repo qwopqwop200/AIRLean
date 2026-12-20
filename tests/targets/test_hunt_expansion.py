@@ -72,14 +72,14 @@ def test_git_commit_bisect_over_local_repo(hunt_env: Path, capsys):
         "GIT_COMMITTER_EMAIL": "test@example.com",
         "PATH": "/usr/bin:/bin:/opt/homebrew/bin",
     }
-    subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True, env=git_env)
+    subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True, env=git_env, timeout=120)
     commits: list[str] = []
     for i in range(6):
         (repo / "ver.txt").write_text(f"{i}\n", encoding="utf-8")
-        subprocess.run(["git", "-C", str(repo), "add", "ver.txt"], check=True, env=git_env)
-        subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", f"c{i}"], check=True, env=git_env)
+        subprocess.run(["git", "-C", str(repo), "add", "ver.txt"], check=True, env=git_env, timeout=120)
+        subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", f"c{i}"], check=True, env=git_env, timeout=120)
         sha = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], check=True,
-                             capture_output=True, text=True, env=git_env).stdout.strip()
+                             capture_output=True, text=True, env=git_env, timeout=120).stdout.strip()
         commits.append(sha)
 
     assert B.git_commits(repo, commits[0], commits[-1]) == commits

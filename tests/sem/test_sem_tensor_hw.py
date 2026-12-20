@@ -14,7 +14,7 @@ from air_ref.parse import load_kernel
 from conftest import require_gpu_result
 from sem_ref import run_dispatch
 
-from airlean.air.compile import compile_metal
+from airlean.air.compile import compile_metal, std_supported
 from airlean.dispatch import BufferBinding, Dispatch
 
 pytestmark = [pytest.mark.gpu, pytest.mark.toolchain]
@@ -117,6 +117,8 @@ CASES = {
 
 @pytest.fixture(scope="module")
 def ll():
+    if not std_supported("metal4.0"):
+        pytest.skip("Metal 4.0 toolchain required")
     return str(compile_metal(text=SRC, std="metal4.0"))
 
 

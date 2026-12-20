@@ -104,6 +104,7 @@ def test_h5_sharded_cli_matches_unsharded(tmp_path: Path) -> None:
     r_full = subprocess.run(
         [sys.executable, "-m", "airlean", "analyze", str(rec), "--no-gpu", "--json", str(full_json)],
         capture_output=True, text=True,
+        timeout=120,
     )
     assert r_full.returncode == 1, r_full.stderr
     full_doc = json.loads(full_json.read_text())
@@ -114,6 +115,7 @@ def test_h5_sharded_cli_matches_unsharded(tmp_path: Path) -> None:
         r = subprocess.run(
             [sys.executable, "-m", "airlean", "analyze", str(rec), "--no-gpu", "--shard", f"{i}/2", "--json", str(sj)],
             capture_output=True, text=True,
+            timeout=120,
         )
         assert r.returncode in (0, 1), r.stderr
         shard_jsons.append(sj)
@@ -122,6 +124,7 @@ def test_h5_sharded_cli_matches_unsharded(tmp_path: Path) -> None:
     r_merge = subprocess.run(
         [sys.executable, "-m", "airlean", "merge", *[str(p) for p in shard_jsons], "-o", str(merged_json)],
         capture_output=True, text=True,
+        timeout=120,
     )
     assert r_merge.returncode == 1, r_merge.stderr
     merged = json.loads(merged_json.read_text())
@@ -236,10 +239,10 @@ def test_a6_merge_schema_v1_filtered_notes_and_lean_guard(tmp_path: Path) -> Non
     mp = tmp_path / "merged.json"
     mp.write_text(json.dumps(merged))
     r_rep = subprocess.run([sys.executable, "-m", "airlean", "report", str(mp), "--format", "markdown"],
-                           capture_output=True, text=True)
+                           capture_output=True, text=True, timeout=120)
     assert r_rep.returncode == 0, r_rep.stderr
     r_diff = subprocess.run([sys.executable, "-m", "airlean", "diff", str(mp), str(mp)],
-                            capture_output=True, text=True)
+                            capture_output=True, text=True, timeout=120)
     assert r_diff.returncode == 0, r_diff.stderr
 
     # 2. Tool failure (exit 4) and notes propagate through merge; FINDINGS (1) takes precedence over TOOL (4)

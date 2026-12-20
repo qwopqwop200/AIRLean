@@ -128,8 +128,9 @@ threadgroup. [tests/kernels/kernel_cmd.metal](../tests/kernels/kernel_cmd.metal)
   `.metal` file, any local `#include` header, or the `--spec` file is saved; after the initial
   run, only findings that were added or resolved (`+` / `-`) are printed.
 
-The exit status and the output options (`--json`, `--report`, `--fail-on`, `--no-gpu`, the time
-limits) are those of `check`. The fixed twin (`--kernel diff_fixed ... --buf n=1:uint32:4096`)
+The exit status and the output options (`--json`, `--findings-v1` to emit a schema-v1 findings
+document directly, `--report`, `--fail-on`, `--no-gpu`, the time limits) are those of `check`.
+The fixed twin (`--kernel diff_fixed ... --buf n=1:uint32:4096`)
 prints `no findings in 1 of 1 launches` and exits 0.
 
 ## One call from Python

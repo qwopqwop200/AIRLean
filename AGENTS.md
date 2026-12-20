@@ -58,9 +58,9 @@ and `scripts/gpu_gate.sh` when a change touches recording, replay, the GPU runne
 | `airlean/checks/`, `airlean/report/`, `airlean/cli/`, `airlean/tools/` | specialized analyses (`kernel`, `nan`, `overflow`, `prove`, ...), reporting/export/explain, CLI, shipped user tools (`clean`, `doctor`, `report_fp`, `selftest`, `setup`) |
 | `airlean/dev/`, `airlean/fuzz/`, `airlean/hunt/`, `airlean/targets/` | dev-only benchmarks, repros, fuzzing, hunting, and target drivers (**excluded from wheels** — never import from shipped modules without a checkout guard) |
 | `lean/AIRLean/`, `lean/Cmd/` | semantics (`Sem/`), witness replay (`Check/`), verdict rules (`Verdict/`), proofs, and multicall subcommand entrypoints |
-| `tests/` | unit, golden and GPU tests across 9 domain subdirs (`cli`, `core`, `fuzz`, `hazard`, `lean`, `recorder`, `sem`, `symb`, `targets`); `tests/*_ref*` and `tests/*_reference.py` are test references only |
+| `tests/` | unit, golden and GPU tests across 9 domain subdirs (`cli`, `core`, `fuzz`, `hazard`, `lean`, `recorder`, `sem`, `symb`, `targets`), plus `contracts/`, `data/`, `fixtures/`, `golden/`, `kernels/`; `tests/*_ref*` and `tests/*_reference.py` are test references only |
 | `scripts/`, `eval/`, `examples/` | CI/release/verification scripts, historical benchmarks & GPU probes, and runnable examples |
-| `docs/` | user and contributor docs; [docs/README.md](docs/README.md) is the index |
+| `docs/`, `llms.txt`, `skills/` | user and contributor docs ([docs/README.md](docs/README.md)), LLM summary (`llms.txt`), and agent skill (`skills/airlean/SKILL.md`) |
 | `BUGS.md` | public upstream bug list (standalone repros live in `qwopqwop200/AIRLean-bugs`) |
 
 ## Rules

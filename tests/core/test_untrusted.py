@@ -106,7 +106,7 @@ def test_the_profile_keeps_usr_local_out(tmp_path):
 
     def cat(p):
         return subprocess.run([sandbox.SANDBOX_EXEC, "-p", prof, "/bin/cat", str(p)], capture_output=True,
-                              env={}, cwd=allowed).returncode
+                              env={}, cwd=allowed, timeout=120).returncode
 
     assert cat("/System/Library/CoreServices/SystemVersion.plist") == 0     # the control
     assert cat(denied) != 0

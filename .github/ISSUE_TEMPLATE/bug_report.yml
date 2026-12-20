@@ -1,11 +1,12 @@
 name: Bug report
 description: AIRLean crashed, missed a bug, or printed something wrong or unclear
+labels: ["bug"]
 body:
   - type: markdown
     attributes:
       value: |
         For a CONFIRMED or DEFINITE finding that is not a real bug, use the false-positive
-        template. For a security problem in AIRLean, see .github/SECURITY.md and do not open an issue.
+        template. For a security problem in AIRLean, see [`.github/SECURITY.md`](https://github.com/qwopqwop200/AIRLean/blob/main/.github/SECURITY.md) and do not open an issue.
 
         **Do not attach recordings or anything from `out/`.** Recordings contain the contents of
         your program's GPU buffers. Paste the output and, if you can, a small script instead.

@@ -78,6 +78,7 @@ def test_gpu_chaining_stays_in_its_process(monkeypatch, a, b):
     reader.buffers[1].buffer_id = writer.buffers[1].buffer_id   # same address, other image
     monkeypatch.setattr("airlean.gpu.runner.run_on_gpu", lambda d, **kw: GpuResult(
         buffers_out={bb.index: b"\7" * bb.length for bb in d.buffers}))
+    monkeypatch.setattr(gpucheck, "_producer_uses_atomics", lambda *a, **k: False)
     from airlean.hazard import Op, Trace
     events = {d.key()[:2]: Trace(*d.key()[:2], ops=[Op(0, d.pid, 0, d.command_buffer, "dispatch",
                                                        seq=d.seq)]) for d in (writer, reader)}

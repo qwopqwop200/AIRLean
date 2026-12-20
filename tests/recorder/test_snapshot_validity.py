@@ -1,6 +1,7 @@
 """Snapshot validity on the recorder side: a snapshot that may
 not be what the kernel reads must not be marked valid. One small Metal program per rule."""
 import json
+from pathlib import Path
 
 import pytest
 
@@ -113,7 +114,7 @@ cb.waitUntilCompleted()
 ''')
     assert [d.kernel for d in ds] == ["copy", "copy"]
     assert not ds[0].buffer(0).data_valid and ds[1].buffer(0).exact()
-    meta = [json.loads(line) for line in open(str(out) + ".meta.jsonl")]
+    meta = [json.loads(line) for line in Path(str(out) + ".meta.jsonl").read_text().splitlines()]
     start = meta[0]
     assert start["requires"] == ["snapshot-validity", "blob-store", "icb-range", "mtl4-order", "aligned-chunks"]
     assert [(m["seq"], m["buffer"]) for m in meta if m["phase"] == "invalid"] == [
@@ -209,7 +210,7 @@ cb.commit()
 cb.waitUntilCompleted()
 ''')
     assert [d.origin.split(" icb(")[-1] for d in ds] == ["range cmd=1 call=1)"]
-    meta = [json.loads(line) for line in open(str(out) + ".meta.jsonl")]
+    meta = [json.loads(line) for line in Path(str(out) + ".meta.jsonl").read_text().splitlines()]
     assert any("changed by a blit" in u for m in meta for u in m.get("unsupported", []))
 
 

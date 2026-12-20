@@ -198,7 +198,7 @@ recorded into a recording of its own, analysed when the test ends, and the recor
 | `--airlean-html FILE` | Write aggregated standalone offline HTML report across checked tests |
 | `--airlean-no-gpu` | Disable stage A GPU replay during per-test analysis |
 | `--airlean-no-hazard` | Disable inter-dispatch hazard analysis during per-test analysis |
-| `--airlean-quick` | Use quick/sampled mode (`threadgroups="sample"`) for per-test analysis |
+| `--airlean-quick` | Use quick mode (`threadgroups="auto"`, `sem_time_limit=10`, `max_per_kernel=2`, `diffexec_sample=0`) for per-test analysis |
 | `--airlean-suppress FILE` | Apply a suppression TOML file (suppressed findings do not fail tests) |
 
 Then:

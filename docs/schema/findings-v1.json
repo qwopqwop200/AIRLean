@@ -20,7 +20,7 @@
     "skipped": {"type": "array", "description": "kernels --changed-since left out, with their launch counts",
                 "items": {"type": "object", "properties": {"kernel": {"type": "string"}, "code": {"type": "string"}, "launches": {"type": "integer"}}}},
     "environment": {
-      "description": "Where the analysis ran and where the recorded program ran, as far as it is cheap to tell; null when unknown.",
+      "description": "Where the analysis ran and where the recorded program ran, as far as it is cheap to tell; individual fields are null when unknown.",
       "type": "object",
       "required": ["python", "macos", "macos_build", "machine", "gpu", "metal_compiler", "xcode",
                    "airlean_commit", "libraries", "recorded"],
@@ -39,7 +39,7 @@
                      "description": "the distinct environments of the recorded process images (meta start lines, docs/recording-format.md); empty without a recording or for recorders before this field"}
       }
     },
-    "exit_code": {"type": "integer", "enum": [0, 1, 3, 4], "description": "the exit status of the run (docs/exit-codes.md)"},
+    "exit_code": {"type": "integer", "enum": [0, 1, 3, 4], "description": "the exit status of the run (docs/usage.md#exit-codes)"},
     "notes": {"type": "array", "items": {"type": "string"},
               "description": "why the run failed or is not trustworthy (exit 4 or 3)"},
     "stats": {"type": "object", "additionalProperties": {"type": "integer"}},
