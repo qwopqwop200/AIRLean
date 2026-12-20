@@ -8,6 +8,7 @@ import AIRLean.Api.ApiRules
 import AIRLean.Api.ApiRulesCheck
 
 -- Bounds
+import AIRLean.Bounds.Chain
 import AIRLean.Bounds.ErrorBounds
 import AIRLean.Bounds.FormatBounds
 import AIRLean.Bounds.Fuzz

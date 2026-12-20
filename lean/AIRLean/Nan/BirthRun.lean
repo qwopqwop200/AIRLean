@@ -63,6 +63,9 @@ structure G where
   /-- Per execution of a collective by a simdgroup (`collKey`): whether any lane had a
   non-finite operand (so a non-finite MMA result is propagation, not a birth). -/
   collNonfin : Std.HashMap (Array Nat) Bool := {}
+  /-- Fast-math flags per AIR line for `call` instructions (populated from `IR.Module`, same
+  pattern as `Sem.DiffExec.prepare`, without modifying `POp.ext`). -/
+  callFlags : Std.HashMap Nat Flags := {}
 
 /-- A register that is not exact: `t`, or the result of a collective, which is not exact when
 the operand of one of the simdgroup's lanes is not (`G.coll`, known once the collective ran). -/
@@ -129,11 +132,28 @@ def intOf : Val → Option Nat
   | .int _ b => some b.toNat
   | _ => none
 
+/-- Collect fast-math flags per AIR line for `call` instructions from `mod` (same lookup-table
+pattern as `Sem.DiffExec.prepare`, avoiding any change to `POp.ext`). -/
+def callFlagsOf (mod : IR.Module) : Std.HashMap Nat Flags := Id.run do
+  let mut flags : Std.HashMap Nat Flags := {}
+  for f in mod.functions do
+    for b in f.blocks do
+      for i in b.instrs do
+        if i.op matches .call .. then
+          if !i.flags.isEmpty then
+            flags := flags.insert i.line i.flags
+  return flags
+
+/-- True when fast-math flags enable approximate/reciprocal evaluation (`fast`, `arcp`, `afn`). -/
+def hasFastMathFlag (fl : Flags) : Bool :=
+  fl.contains "fast" || fl.contains "arcp" || fl.contains "afn"
+
 /-- `fadd` ...: the operation, the callee, the result's float format, and whether fast-math
-reciprocal/approximate flags apply. -/
-def birthOp : POp → Option (String × String × Option FKind × Bool)
+reciprocal/approximate flags apply (`callFlags` looked up per line from `G.callFlags`). -/
+def birthOp (op : POp) (callFlags : Flags := []) : Option (String × String × Option FKind × Bool) :=
+  match op with
   | .fbin op fl k _ _ =>
-    let isFast := op == .fdiv && (fl.contains "fast" || fl.contains "arcp")
+    let isFast := op == .fdiv && hasFastMathFlag fl
     (·, "", some k, isFast) <$> match op with
       | .fadd => some "fadd" | .fsub => some "fsub" | .fmul => some "fmul" | .fdiv => some "fdiv"
       | .frem => some "frem" | _ => none
@@ -146,7 +166,7 @@ def birthOp : POp → Option (String × String × Option FKind × Bool)
       | _ => none
   | .ext name rty _ => some ("call", name, match laneOf rty with
     | .float k => some k
-    | _ => none, name.startsWith "air.fast_")
+    | _ => none, name.startsWith "air.fast_" || hasFastMathFlag callFlags)
   | _ => none
 
 /-- A NaN or infinite float lane (`diffexec._nonfinite`). -/
@@ -185,7 +205,7 @@ def obs : Obs T G where
       | _ => none
     let fs := fs.track s (ops.map fs.opnd?) ret
     -- a birth: a NaN/Inf lane made from operands that have none (including FP8/FP4 pack)
-    let g := match birthOp s.ins.op with
+    let g := match birthOp s.ins.op (g.callFlags.getD s.ins.line []) with
       | some (inst, callee, kind, isFast) =>
         if s.ins.dst == 0 || s.ev || s.res matches .undef .label then g
         else match PackedFloat.packedOpInfo? callee with

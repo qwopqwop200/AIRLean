@@ -412,4 +412,315 @@ def birthExt (o : ExtBOp) (os : List Lane) (r : Cls) (ftzTag : Bool := false) : 
 theorem birthExt_core_agrees (o : BOp) (os : List Lane) (r : Cls) :
     birthExt (.core o) os r false = birth o os r := rfl
 
+/-! ## Soundness theorems for `ExtBOp` / `birthExt` -/
+
+/-- The unit positive finite unpacked float `1` (`1 * 2^0`), nonzero and finite in every format. -/
+private def oneUF : UF := .finite .positive 1 0 (by decide)
+
+private theorem oneUF_fin0 : Fin0 oneUF := trivial
+
+private theorem oneUF_not_zero : ¬ IsZero oneUF := by simp [oneUF, IsZero]
+
+/-- IEEE unpacked-float model for the IEEE-specified extended operations in `ExtBOp`:
+* `.core o`: delegates to `ieee`;
+* `.divide` / `.fdivFast`: IEEE division `div f a b` (`air.divide.*` / fast-math `fdiv`);
+* `.rsqrt`: IEEE reciprocal square root `1 / sqrt(a)`;
+* `.convert false`: float-to-float rounding conversion `roundTo f a` (`air.convert.f.*.f.*`). -/
+def ieeeExt (f : Float.Model.Format) : ExtBOp → List UF → Option UF
+  | .core o, us => ieee f o us
+  | .divide, [a, b] => some (div f a b)
+  | .fdivFast, [a, b] => some (div f a b)
+  | .rsqrt, [a] => some (div f oneUF (sqrt f a))
+  | .convert false, [a] => some (roundTo f a)
+  | _, _ => none
+
+/-- For core `BOp`s, `birthExt` refuses an observation if and only if `birth` does, regardless of
+whether `ftzTag` is enabled. -/
+theorem birthExt_core_none_iff (o : BOp) (os : List Lane) (r : Cls) (ftzTag : Bool) :
+    birthExt (.core o) os r ftzTag = none ↔ birth o os r = none := by
+  cases ftzTag
+  · rfl
+  · cases o <;> cases r <;> cases os with
+    | nil => simp [birthExt, birth]
+    | cons a l1 =>
+      cases l1 with
+      | nil => simp [birthExt, birth]
+      | cons b l2 =>
+        cases l2 with
+        | nil =>
+          simp only [birthExt, birth, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+          try (split <;> simp)
+        | cons c l3 => simp [birthExt, birth]
+
+/-- **Extended birth, refused.** When `birthExt` refuses a NaN result for any IEEE-modelled
+`ExtBOp` (core op with or without `ftzTag`, `divide`, `fdivFast`, `rsqrt`, or float-to-float
+`convert`), no IEEE execution on operand values admitted by the lanes has NaN bits. -/
+theorem birthExt_impossible {k : FKind} {o : ExtBOp} {os : List Lane} {us : List UF} {u : UF}
+    {ftzTag : Bool} (hadm : AdmitsAll os us) (hu : ieeeExt (fmt k) o us = some u)
+    (hb : birthExt o os .nan ftzTag = none) : ¬ Shows k u .nan := by
+  cases o with
+  | core bo =>
+    have hb0 : birth bo os .nan = none := (birthExt_core_none_iff bo os .nan ftzTag).mp hb
+    exact birth_impossible hadm hu hb0
+  | divide =>
+    match us, hu with
+    | [a, b], hu =>
+      simp only [ieeeExt, Option.some.injEq] at hu
+      intro hs
+      have hn := shows_nan hs
+      rw [hn] at hu
+      obtain ⟨la, _, rfl, ha, hadm⟩ := admitsAll_cons hadm
+      obtain ⟨lb, _, rfl, hb', hadm⟩ := admitsAll_cons hadm
+      obtain rfl := admitsAll_nil hadm
+      have ⟨za, zb⟩ := div_nan (admits_fin0 ha) (admits_fin0 hb') hu
+      simp [birthExt, admits_zero ha za, admits_zero hb' zb] at hb
+  | fdivFast =>
+    match us, hu with
+    | [a, b], hu =>
+      simp only [ieeeExt, Option.some.injEq] at hu
+      intro hs
+      have hn := shows_nan hs
+      rw [hn] at hu
+      obtain ⟨la, _, rfl, ha, hadm⟩ := admitsAll_cons hadm
+      obtain ⟨lb, _, rfl, hb', hadm⟩ := admitsAll_cons hadm
+      obtain rfl := admitsAll_nil hadm
+      have ⟨za, zb⟩ := div_nan (admits_fin0 ha) (admits_fin0 hb') hu
+      simp [birthExt, admits_zero ha za, admits_zero hb' zb] at hb
+  | rsqrt =>
+    match us, hu with
+    | [a], hu =>
+      simp only [ieeeExt, Option.some.injEq] at hu
+      intro hs
+      have hn := shows_nan hs
+      rw [hn] at hu
+      obtain ⟨la, _, rfl, ha, hadm⟩ := admitsAll_cons hadm
+      obtain rfl := admitsAll_nil hadm
+      have hfa := admits_fin0 ha
+      by_cases hneg : NegFin a
+      · have ⟨c, n⟩ := admits_negfin ha hneg
+        simp [birthExt, c, n] at hb
+      · have hsfin : Fin0 (sqrt (fmt k) a) := sqrt_fin0 hfa hneg
+        have ⟨z1, _⟩ := div_nan oneUF_fin0 hsfin hu
+        exact oneUF_not_zero z1
+  | convert fromInt =>
+    cases fromInt with
+    | true => simp [ieeeExt] at hu
+    | false =>
+      match us, hu with
+      | [a], hu =>
+        simp only [ieeeExt, Option.some.injEq] at hu
+        intro hs
+        have hn := shows_nan hs
+        rw [hn] at hu
+        obtain ⟨la, _, rfl, ha, hadm⟩ := admitsAll_cons hadm
+        obtain rfl := admitsAll_nil hadm
+        exact fin0_ne_nan (roundTo_fin0 (admits_fin0 ha)) hu
+  | logOp | expOp | domainOp => simp [ieeeExt] at hu
+
+/-- **Integer-to-float conversion (`air.convert.f.*.{s,u}.*`), refused.** An integer-to-float
+conversion never produces NaN bits in IEEE arithmetic, matching `birthExt (.convert true) [l] .nan = none`. -/
+theorem birthExt_convert_int_impossible (k : FKind) (n : Int) (l : Lane) (ftzTag : Bool) :
+    birthExt (.convert true) [l] .nan ftzTag = none ∧ ¬ Shows k (ofInt (fmt k) n) .nan := by
+  refine ⟨rfl, fun hs => ?_⟩
+  exact fin0_ne_nan (ofInt_fin0 (fmt k) n) (shows_nan hs)
+
+private theorem birth_no_ext_tags {bo : BOp} {os : List Lane} {r : Cls} {c : String}
+    (hb : birth bo os r = some c) :
+    c ≠ "0/0 (FTZ)" ∧ c ≠ "remainder by zero (FTZ)" ∧
+    c ≠ "rsqrt of a negative" ∧ c ≠ "overflow (fast-math)" := by
+  unfold birth at hb
+  split at hb
+  all_goals try split at hb
+  all_goals cases hb
+  all_goals try split
+  all_goals simp
+
+/-- **Extended birth, cause.** Every cause named by `birthExt` for an IEEE-modelled `ExtBOp`
+holds of every IEEE execution showing the observed result class (including FTZ-tagged variants,
+`air.divide`, `fdiv fast`, `air.rsqrt`, and `air.convert`). For `rsqrt`, an infinite result
+classified as `"overflow"` is either a finite IEEE value whose exponent overflows `pack` (`Fin0 u`)
+or a sub-format operand whose `sqrt` underflowed to zero. -/
+theorem birthExt_cause {k : FKind} {o : ExtBOp} {os : List Lane} {us : List UF} {u : UF} {r : Cls}
+    {c : String} {ftzTag : Bool} (hadm : AdmitsAll os us) (hu : ieeeExt (fmt k) o us = some u)
+    (hs : Shows k u r) (hb : birthExt o os r ftzTag = some c) :
+    ((c = "0/0" ∨ c = "0/0 (FTZ)") → ∃ a b, us = [a, b] ∧ IsZero a ∧ IsZero b) ∧
+    ((c = "remainder by zero" ∨ c = "remainder by zero (FTZ)") → ∃ a b, us = [a, b] ∧ IsZero b) ∧
+    ((c = "square root of a negative" ∨ c = "rsqrt of a negative") → ∃ a, us = [a] ∧ NegFin a) ∧
+    ((c = "overflow" ∨ c = "overflow (fast-math)") →
+      Fin0 u ∨ (o = .rsqrt ∧ ∃ a, us = [a] ∧ IsZero (sqrt (fmt k) a))) := by
+  cases o with
+  | core bo =>
+    cases ftzTag with
+    | false =>
+      have hb0 : birth bo os r = some c := hb
+      have bc := birth_cause hadm hu hs hb0
+      have nt := birth_no_ext_tags hb0
+      refine ⟨fun h => h.elim bc.1 (fun e => absurd e nt.1),
+              fun h => h.elim bc.2.1 (fun e => absurd e nt.2.1),
+              fun h => h.elim bc.2.2.1 (fun e => absurd e nt.2.2.1),
+              fun h => h.elim (fun e => Or.inl (bc.2.2.2 e)) (fun e => absurd e nt.2.2.2)⟩
+    | true =>
+      cases bo with
+      | fdiv =>
+        match us, hu with
+        | [a, b], hu =>
+          simp only [ieeeExt, ieee, Option.some.injEq] at hu
+          subst hu
+          obtain ⟨la, _, rfl, ha, hadm⟩ := admitsAll_cons hadm
+          obtain ⟨lb, _, rfl, hb', hadm⟩ := admitsAll_cons hadm
+          obtain rfl := admitsAll_nil hadm
+          cases r <;> simp only [birthExt, birth, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hb
+          · split at hb <;> simp only [Option.some.injEq, reduceCtorEq] at hb
+            subst hb
+            have hd := div_nan (admits_fin0 ha) (admits_fin0 hb') (shows_nan hs)
+            refine ⟨fun _ => ⟨_, _, rfl, hd⟩, ?_, ?_, ?_⟩ <;> (split <;> simp)
+          · split at hb <;> simp only [Option.some.injEq] at hb <;> subst hb
+            · refine ⟨?_, ?_, ?_, ?_⟩ <;> (split <;> simp)
+            · rename_i hz
+              have hf := div_fin0 (f := fmt k) (admits_fin0 ha) (admits_fin0 hb')
+                (fun h => by simp [admits_zero hb' h] at hz)
+              simp [hf]
+          all_goals (simp only [Option.some.injEq] at hb; subst hb; simp)
+      | frem =>
+        match us, hu with
+        | [a, b], hu =>
+          simp only [ieeeExt, ieee, Option.some.injEq] at hu
+          subst hu
+          obtain ⟨la, _, rfl, ha, hadm⟩ := admitsAll_cons hadm
+          obtain ⟨lb, _, rfl, hb', hadm⟩ := admitsAll_cons hadm
+          obtain rfl := admitsAll_nil hadm
+          cases r <;> simp only [birthExt, birth, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hb
+          · split at hb <;> simp only [Option.some.injEq, reduceCtorEq] at hb
+            subst hb
+            have hr := rem_nan (admits_fin0 ha) (admits_fin0 hb') (shows_nan hs)
+            refine ⟨?_, fun _ => ⟨_, _, rfl, hr⟩, ?_, ?_⟩ <;> (split <;> simp)
+          · simp only [Option.some.injEq] at hb; subst hb
+            by_cases hz : IsZero b
+            · exfalso
+              have fa := admits_fin0 ha
+              match a, b, hz, fa with
+              | .zero _, .zero _, _, _ => exact shows_inf_ne hs rfl
+              | .finite .., .zero _, _, _ => exact shows_inf_ne hs rfl
+            · simp [rem_fin0 (admits_fin0 ha) (admits_fin0 hb') hz]
+          all_goals (simp only [Option.some.injEq] at hb; subst hb; simp)
+      | itofp | other => simp [ieeeExt, ieee] at hu
+      | fadd | fsub | fmul | fptrunc | sqrt | fma =>
+        simp only [birthExt, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hb
+        have bc := birth_cause hadm hu hs hb
+        have nt := birth_no_ext_tags hb
+        refine ⟨fun h => h.elim bc.1 (fun e => absurd e nt.1),
+                fun h => h.elim bc.2.1 (fun e => absurd e nt.2.1),
+                fun h => h.elim bc.2.2.1 (fun e => absurd e nt.2.2.1),
+                fun h => h.elim (fun e => Or.inl (bc.2.2.2 e)) (fun e => absurd e nt.2.2.2)⟩
+  | divide =>
+    match us, hu with
+    | [a, b], hu =>
+      simp only [ieeeExt, Option.some.injEq] at hu
+      subst hu
+      obtain ⟨la, _, rfl, ha, hadm⟩ := admitsAll_cons hadm
+      obtain ⟨lb, _, rfl, hb', hadm⟩ := admitsAll_cons hadm
+      obtain rfl := admitsAll_nil hadm
+      cases r <;> simp only [birthExt] at hb
+      · split at hb <;> simp only [Option.some.injEq, reduceCtorEq] at hb
+        subst hb
+        have hd := div_nan (admits_fin0 ha) (admits_fin0 hb') (shows_nan hs)
+        refine ⟨fun _ => ⟨_, _, rfl, hd⟩, ?_, ?_, ?_⟩ <;> (split <;> simp)
+      · split at hb <;> simp only [Option.some.injEq] at hb <;> subst hb
+        · refine ⟨?_, ?_, ?_, ?_⟩ <;> (split <;> simp)
+        · rename_i hz
+          have hf := div_fin0 (f := fmt k) (admits_fin0 ha) (admits_fin0 hb')
+            (fun h => by simp [admits_zero hb' h] at hz)
+          simp [hf]
+      all_goals (simp only [Option.some.injEq] at hb; subst hb; simp)
+  | fdivFast =>
+    match us, hu with
+    | [a, b], hu =>
+      simp only [ieeeExt, Option.some.injEq] at hu
+      subst hu
+      obtain ⟨la, _, rfl, ha, hadm⟩ := admitsAll_cons hadm
+      obtain ⟨lb, _, rfl, hb', hadm⟩ := admitsAll_cons hadm
+      obtain rfl := admitsAll_nil hadm
+      cases r <;> simp only [birthExt] at hb
+      · split at hb
+        · simp only [Option.some.injEq] at hb; subst hb
+          have hd := div_nan (admits_fin0 ha) (admits_fin0 hb') (shows_nan hs)
+          refine ⟨fun _ => ⟨_, _, rfl, hd⟩, ?_, ?_, ?_⟩ <;> (split <;> simp)
+        · split at hb <;> simp only [Option.some.injEq, reduceCtorEq] at hb
+          subst hb; simp
+      · split at hb <;> simp only [Option.some.injEq] at hb <;> subst hb
+        · refine ⟨?_, ?_, ?_, ?_⟩ <;> (split <;> simp)
+        · rename_i hz
+          have hf := div_fin0 (f := fmt k) (admits_fin0 ha) (admits_fin0 hb')
+            (fun h => by simp [admits_zero hb' h] at hz)
+          simp [hf]
+      all_goals (simp only [Option.some.injEq] at hb; subst hb; simp)
+  | rsqrt =>
+    match us, hu with
+    | [a], hu =>
+      simp only [ieeeExt, Option.some.injEq] at hu
+      subst hu
+      obtain ⟨la, _, rfl, ha, hadm⟩ := admitsAll_cons hadm
+      obtain rfl := admitsAll_nil hadm
+      cases r <;> simp only [birthExt] at hb
+      · split at hb <;> simp only [Option.some.injEq, reduceCtorEq] at hb
+        subst hb
+        have hneg : NegFin a := by
+          by_cases hn : NegFin a
+          · exact hn
+          · exfalso
+            have hsfin := sqrt_fin0 (f := fmt k) (admits_fin0 ha) hn
+            exact oneUF_not_zero (div_nan oneUF_fin0 hsfin (shows_nan hs)).1
+        simp [hneg]
+      · split at hb <;> simp only [Option.some.injEq] at hb <;> subst hb
+        · refine ⟨?_, ?_, ?_, ?_⟩ <;> (split <;> simp)
+        · rename_i hz
+          have hnz : ¬ IsZero a := fun h => by simp [admits_zero ha h] at hz
+          have hfa := admits_fin0 ha
+          by_cases hneg : NegFin a
+          · exfalso
+            match a, hneg with
+            | .finite .negative m e hm, _ =>
+              have hsnan : sqrt (fmt k) (.finite .negative m e hm) = .notANumber := rfl
+              have hdnan : div (fmt k) oneUF .notANumber = .notANumber := by simp [oneUF, div]
+              rw [hsnan, hdnan] at hs
+              exact shows_inf_ne hs rfl
+          · by_cases hsz : IsZero (sqrt (fmt k) a)
+            · refine ⟨by simp, by simp, by simp, fun _ => Or.inr ⟨rfl, a, rfl, hsz⟩⟩
+            · have hsfin := sqrt_fin0 (f := fmt k) hfa hneg
+              simp [div_fin0 oneUF_fin0 hsfin hsz]
+      all_goals (simp only [Option.some.injEq] at hb; subst hb; simp)
+  | convert fromInt =>
+    cases fromInt with
+    | true => simp [ieeeExt] at hu
+    | false =>
+      match us, hu with
+      | [a], hu =>
+        simp only [ieeeExt, Option.some.injEq] at hu
+        subst hu
+        obtain ⟨la, _, rfl, ha, hadm⟩ := admitsAll_cons hadm
+        obtain rfl := admitsAll_nil hadm
+        have hf := roundTo_fin0 (f := fmt k) (admits_fin0 ha)
+        cases r <;> simp [birthExt] at hb <;> subst hb <;> simp [hf]
+  | logOp | expOp | domainOp => simp [ieeeExt] at hu
+
+/-- **Extended birth, transcendental & fast-math domain classification.** -/
+theorem birthExt_domain_cause (a b : Lane) (os : List Lane) (ftzTag : Bool) :
+    (birthExt .logOp [a] .nan ftzTag = none ↔ ¬ (a.cls = .fin ∧ a.neg = true)) ∧
+    (∀ c, birthExt .logOp [a] .nan ftzTag = some c → c = "log of a negative" ∧ a.cls = .fin ∧ a.neg = true) ∧
+    (∀ c, birthExt .logOp [a] .inf ftzTag = some c →
+      ((c = "log of zero" ∨ c = "log of zero (FTZ)") ↔ a.z = true)) ∧
+    (birthExt .fdivFast [a, b] .nan ftzTag = some "fast-math reciprocal overflow" ↔
+      a.z = true ∧ b.z = false) ∧
+    birthExt .expOp [a] .inf ftzTag = some "overflow" ∧
+    birthExt .domainOp os .nan ftzTag = some "domain error" := by
+  refine ⟨?_, ?_, ?_, ?_, rfl, rfl⟩
+  · simp [birthExt]
+  · intro c hc; simp only [birthExt] at hc; split at hc <;> simp_all
+  · intro c hc; simp only [birthExt] at hc; split at hc <;> cases hc
+    · split <;> simp_all
+    · simp_all
+  · simp only [birthExt]
+    by_cases ha : a.z = true <;> by_cases hb : b.z = true <;> simp [ha, hb]
+    split <;> simp
+
 end AIRLean.Nan

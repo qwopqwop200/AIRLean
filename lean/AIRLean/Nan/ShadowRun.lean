@@ -235,12 +235,33 @@ structure Site where
   cross : Nat := 0
   worst : Option Worst := none
 
+/-- Non-tier-changing numerical instability precursor observed during a shadow-precision run:
+* `"unstable-branch"`: an `fcmp` on finite operands whose computed boolean result disagreed with
+  the exact shadow comparison (`fcmpRat`).
+* `"overflow-precursor"`: a modelled float op whose finite operands produced a result in the top
+  finite binade (`|v| ≥ 2^emax`, within 1 doubling of `±Inf`) or overflowed to `±Inf` while the
+  exact shadow remained finite. -/
+structure Precursor where
+  line : Nat
+  tag : String
+  op : String
+  kind : Nan.PKind
+  count : Nat := 1
+  tg : Dim3
+  lid : Dim3
+  detail : String
+
+/-- Maximum distinct `(line, tag)` precursor records kept per run. -/
+def maxPrecursors : Nat := 64
+
 structure G where
   /-- `k` per format: `bits`, else `p / 2`. -/
   bits : Option Nat
   sites : Std.HashMap Nat Site := {}
   /-- Per-collective 32-lane inputs `(A, B, C)` for exact rational 8×8 `simdgroup_matrix` MMA. -/
   mma : Std.HashMap (Array Nat) (Array (Option (Array (Array Sh)))) := {}
+  /-- Non-tier-changing precursor diagnostic tags (`"unstable-branch"`, `"overflow-precursor"`). -/
+  precursors : Std.HashMap (Nat × String) Precursor := {}
 
 /-- Per-thread shadow state: register shadow frames and collective invocation counters. -/
 structure ST where
@@ -265,9 +286,65 @@ def lostF (kd : Nan.PKind) (x s : Option Rat) : Float :=
     if v < kd.p.toFloat then v else kd.p.toFloat
   | _, _ => 0
 
+/-- Exponent of the top finite binade `[2^emax, maxFin]` for format `kd`. -/
+def emaxOf : Nan.PKind → Int
+  | .float => 127 | .half => 15 | .bfloat => 127
+
+/-- True when `|q|` lies in or above the format's top finite binade (`|q| ≥ 2^emax`, within one
+doubling of overflow to `±Inf`). -/
+def nearOvf (kd : Nan.PKind) (q : Rat) : Bool := decide (pow2 (emaxOf kd) ≤ ab q)
+
+/-- True when scalar float value `v` encodes `±Inf`. -/
+def isInfVal : Val → Bool
+  | .flt k b => match decodeK k b with
+    | .inf _ => true
+    | _ => false
+  | _ => false
+
+/-- Exact rational comparison for finite operands (no NaN). -/
+def fcmpRat (p : FCmp) (a b : Rat) : Bool :=
+  match p with
+  | .false | .uno => false
+  | .true | .ord => true
+  | .oeq | .ueq => a == b
+  | .one | .une => a != b
+  | .olt | .ult => decide (a < b)
+  | .ole | .ule => decide (a ≤ b)
+  | .ogt | .ugt => decide (b < a)
+  | .oge | .uge => decide (b ≤ a)
+
+/-- True when a single `fcmp` lane on finite values `(ra, rb)` with finite shadows `(qsa, qsb)`
+flipped its boolean outcome (`got` vs exact `fcmpRat pred qsa qsb`) due to rounding error. -/
+def unstableBranchLane (pred : FCmp) (got : Bool) (ra rb qsa qsb : Rat) : Bool :=
+  got == fcmpRat pred ra rb && got != fcmpRat pred qsa qsb
+
+/-- Record (or increment) a non-tier-changing precursor diagnostic tag at `(line, tag)`. -/
+def G.addPrecursor (g : G) (ctx : ThreadCtx) (line : Nat) (tag op : String) (kd : Nan.PKind)
+    (detail : String) : G :=
+  let key := (line, tag)
+  match g.precursors.get? key with
+  | some p => { g with precursors := g.precursors.insert key { p with count := p.count + 1 } }
+  | none =>
+    if g.precursors.size ≥ maxPrecursors then g
+    else
+      let p : Precursor := { line, tag, op, kind := kd, count := 1, tg := ctx.tg, lid := ctx.lid, detail }
+      { g with precursors := g.precursors.insert key p }
+
 /-- Record a single float lane `x` against its computed shadow `s` at `line`. -/
 def recordLane (g : G) (ctx : ThreadCtx) (line : Nat) (name : String) (kd : Nan.PKind) (x : Val)
     (vals : Array Val) (nums : Array Sh) (s : Sh) : G × Option PV :=
+  let allOpsFin := vals.all fun v => (lanRat v).isSome
+  let g :=
+    if !allOpsFin then g
+    else if isInfVal x && s.rat.isSome then
+      g.addPrecursor ctx line "overflow-precursor" name kd "finite-shadow-overflow"
+    else match lanRat x, s.rat with
+      | some rx, some sr =>
+        let opsNear := vals.any fun v => match lanRat v with | some rv => nearOvf kd rv | none => false
+        if !opsNear && (nearOvf kd rx || nearOvf kd sr) then
+          g.addPrecursor ctx line "overflow-precursor" name kd "near-max-finite"
+        else g
+      | _, _ => g
   let sFin := match s with
     | .ap f => f.isFinite
     | _ => true
@@ -413,6 +490,36 @@ def mmaElemShadow (lanes : Array (Option (Array (Array Sh)))) (r c : Nat) : Opti
     acc := nxt
   return some acc
 
+/-- Check whether an `fcmp` instruction's computed result disagreed with the exact shadow
+comparison on finite operands, tagging `"unstable-branch"` without altering any site or tier. -/
+def checkUnstableBranch (g : G) (fs : Frames PV) (s : Step) (pred : FCmp) (k : FKind) : G :=
+  if s.ev || s.ins.dst == 0 then g else
+  match pkind k with
+  | none => g
+  | some kd =>
+    let ops := opnds s.ins.op
+    let shs := (ops.zip s.vals).map fun (o, v) => shOf fs o v
+    let checkLane (g : G) (resV aV bV : Val) (aS bS : PV) : G :=
+      match resV, lanRat aV, lanRat bV, aS, bS with
+      | .int _ b, some ra, some rb, .num sa, .num sb =>
+        match sa.rat, sb.rat with
+        | some qsa, some qsb =>
+          let got := (b &&& 1) != 0
+          if unstableBranchLane pred got ra rb qsa qsb then
+            g.addPrecursor s.ctx s.ins.line "unstable-branch" "fcmp" kd
+              (if got then "computed-true-exact-false" else "computed-false-exact-true")
+          else g
+        | _, _ => g
+      | _, _, _, _, _ => g
+    match s.res, (s.vals[0]? : Option Val), (s.vals[1]? : Option Val),
+        (shs[0]? : Option PV), (shs[1]? : Option PV) with
+    | .vec rs, some (.vec as_), some (.vec bs_), some (.tup aSs), some (.tup bSs) =>
+      (List.range rs.size).foldl (fun g i =>
+        checkLane g rs[i]! (as_.getD i default) (bs_.getD i default)
+          (aSs.getD i .bad) (bSs.getD i .bad)) g
+    | r, some aV, some bV, some aS, some bS => checkLane g r aV bV aS bS
+    | _, _, _, _, _ => g
+
 /-- The observer: register shadows per frame, sites for the run (including FP8/FP4 pack/unpack,
 `simdgroup_matrix` MMA, and Metal 4 `matmul2d`/`convolution2d`). -/
 def obs : Obs ST G where
@@ -421,6 +528,10 @@ def obs : Obs ST G where
     let fs := st.fs
     let ops := opnds s.ins.op
     let fs := fs.track s (s.vals.map fun _ => none) none
+    -- Record `"unstable-branch"` precursor when a finite `fcmp` flips vs its exact shadow.
+    let g := match s.ins.op with
+      | .fcmp pred _ k _ _ => checkUnstableBranch g st.fs s pred k
+      | _ => g
     -- Record per-lane input shadows for `simdgroup_matrix_8x8_multiply_accumulate` collectives.
     let (g, runs) := match s.ins.op with
       | .sync (.simd op _) _ _ _ =>
@@ -548,5 +659,26 @@ def G.json (g : G) : Json :=
         | some w => Json.mkObj [("vals", Json.arr (w.vals.map f64Bits)),
             ("shs", Json.arr (w.shs.map shJson)), ("x", f64Bits w.x), ("s", shJson w.s),
             ("thread", Json.arr #[dimJ w.tg, dimJ w.lid])])])
+
+/-- Non-tier-changing precursor diagnostic tags sorted by `(line, tag)`. -/
+def G.precursorsJson (g : G) : Json :=
+  let ps := g.precursors.toArray.qsort fun a b =>
+    a.1.1 < b.1.1 || (a.1.1 == b.1.1 && a.1.2 < b.1.2)
+  Json.arr (ps.map fun (_, p) =>
+    Json.mkObj [("line", p.line), ("tag", p.tag), ("op", p.op), ("kind", kindStr p.kind),
+      ("count", p.count), ("thread", Json.arr #[dimJ p.tg, dimJ p.lid]), ("detail", p.detail)])
+
+/-! ## Precursor tag soundness -/
+
+/-- Exact operands (no shadow divergence) never trigger `"unstable-branch"`. -/
+theorem unstableBranchLane_exact_false (pred : FCmp) (got : Bool) (a b : Rat) :
+    unstableBranchLane pred got a b a b = false := by
+  unfold unstableBranchLane
+  cases got <;> cases fcmpRat pred a b <;> rfl
+
+/-- `nearOvf` holds iff `|q| ≥ 2^(emaxOf kd)`. -/
+theorem nearOvf_iff (kd : Nan.PKind) (q : Rat) :
+    nearOvf kd q = true ↔ pow2 (emaxOf kd) ≤ ab q := by
+  simp [nearOvf]
 
 end AIRLean.Nan.ShadowRun

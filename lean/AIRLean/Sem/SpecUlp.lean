@@ -1,5 +1,6 @@
 import AIRLean.Sem.Float
 import AIRLean.Sem.Value
+import AIRLean.Fuzz.OpsExt
 
 /-!
 # Spec-ULP interval evaluation for approximate Metal math functions
@@ -7,8 +8,9 @@ import AIRLean.Sem.Value
 Metal Shading Language §7.4 specifies maximum ULP error bounds for transcendental and fast-math
 intrinsics (`atan2`, `fast_pow`, `fast_log`, `log2`, `exp`, `sin`, `cos`, ...). Rather than
 requiring a per-chip measured table for every function, this module encloses each supported
-intrinsic's output in a closed IEEE-754 float interval `[lo, hi]` widened by the MSL §7.4 ULP
-bound (plus a safety margin for reference evaluation), propagates intervals soundly through
+intrinsic's output in a closed IEEE-754 float interval `[lo, hi]` computed from a certified
+rational (`Rat`) interval oracle (`Fuzz.Num`, `Fuzz.Series`, `Fuzz.OpsExt`) widened by the MSL
+§7.4 ULP bound (no host `libm` dependency in `evalCall`), propagates intervals soundly through
 arithmetic (`fneg`, `fadd`, `fsub`, `fmul`, `fdiv`), and collapses an interval to an exact value
 **only** when every float in `[lo, hi]` yields the exact same comparison (`fcmp`) or integer
 truncation (`fptosi` / `fptoui`).
@@ -20,6 +22,9 @@ unsupported operation, collapse returns `none` and the caller keeps the value un
 Proved:
 * `ordKey_stepDown_le`, `ordKey_le_stepUp`: stepping down/up moves monotonically in `ordKey`.
 * `enclose_mem`: the center lies inside `enclose k center u`.
+* `decodeRat_ordKey_mono`: `ordKey` respects exact rational value order on finite floats.
+* `encloseRat_sound`, `encloseRat_mem_rat`: certified rational-interval enclosure is finite,
+  ordered, and contains every finite float whose exact rational value lies in `[lo, hi]`.
 * `fcmpIv_olt_sound`, `fcmpIv_ogt_sound`, `fcmpIv_ole_sound`, `fcmpIv_oge_sound`: whenever
   `fcmpIv` returns `some true` on intervals `a` and `b`, the comparison holds for every pair of
   finite floats `x ∈ a` and `y ∈ b`.
@@ -29,6 +34,8 @@ Proved:
 
 namespace AIRLean.Sem.SpecUlp
 open AIRLean.IR AIRLean.Sem
+open AIRLean.Fuzz (pow2 flog2)
+open AIRLean.ErrorBounds (ab)
 
 /-- Width in bits of a supported interval float format (16 for half/bfloat, 32 for float). -/
 def widthBits : FKind → Option Nat
@@ -176,46 +183,181 @@ def specUlp (name : String) (k : FKind) : Option Nat :=
     | _, _ => none
   | _, _ => none
 
-/-- Evaluate a supported math intrinsic on exact finite scalar float operands and return its
-enclosing spec-ULP interval (widened by `specUlp + 2` for reference rounding safety).
-Rejects inputs outside the safe normal domain (e.g., `fast_sin`/`fast_cos` with `|x| > π`,
-non-finite inputs, or subnormal/overflowing outputs). -/
+/-! ## Certified rational interval oracle (no host `libm`) -/
+
+/-- `(expBits, mantBits, emin, emax)` for supported interval float formats. -/
+def fmtParams : FKind → Option (Nat × Nat × Int × Int)
+  | .half => some (5, 10, -14, 15)
+  | .bfloat => some (8, 7, -126, 127)
+  | .float => some (8, 23, -126, 127)
+  | .double => none
+
+/-- Exact nonnegative rational magnitude encoded by raw magnitude bits `mag` for format parameters
+`(mb, bias)`. -/
+def magRat (mb : Nat) (bias : Int) (mag : Nat) : Rat :=
+  let e := mag / 2 ^ mb
+  let m := mag % 2 ^ mb
+  if e == 0 then (m : Rat) * pow2 (1 - bias - mb)
+  else ((m + 2 ^ mb : Nat) : Rat) * pow2 ((e : Int) - bias - mb)
+
+/-- Exact rational value of a finite float bit pattern in format `k`; `none` for `.double`, NaN,
+or Inf. -/
+def decodeRat (k : FKind) (bits : UInt64) : Option Rat :=
+  if !isFiniteBits k bits then none
+  else match fmtParams k with
+  | none => none
+  | some (eb, mb, _, _) =>
+    let s := signMask k
+    let mag := bits.toNat % s
+    let neg := (bits.toNat / s) % 2 != 0
+    let bias : Int := 2 ^ (eb - 1) - 1
+    let v := magRat mb bias mag
+    some (if neg then -v else v)
+
+/-- Flush a binary32 subnormal operand to signed zero when FTZ is enabled. -/
+def flushInputBits (k : FKind) (ftz : Bool) (b : UInt64) : UInt64 :=
+  if ftz && k == .float && (b.toNat &&& 0x7F800000) == 0 then b &&& 0x80000000 else b
+
+/-- Candidate greatest finite float bit pattern `≤ q` for `q > 0` in format `k`, computed purely
+over `Rat` (no host `Float`). -/
+def ratFloorPosBits (k : FKind) (q : Rat) : Option UInt64 := do
+  let (eb, mb, emin, emax) ← fmtParams k
+  let e := flog2 q
+  if e > emax then none
+  else if e < emin then
+    let step := pow2 (emin - mb)
+    let m := (q / step).floor.toNat
+    if m > maxFinMag k then none else some (UInt64.ofNat m)
+  else
+    let step := pow2 (e - mb)
+    let m := (q / step).floor.toNat
+    let bias : Int := 2 ^ (eb - 1) - 1
+    let eRaw := (e + bias).toNat
+    let twoMb := 2 ^ mb
+    if m < twoMb then none
+    else
+      let raw := (eRaw <<< mb) + (m - twoMb)
+      if raw > maxFinMag k then none else some (UInt64.ofNat raw)
+
+/-- Candidate least finite float bit pattern `≥ q` for `q > 0` in format `k`, computed purely
+over `Rat` (no host `Float`). -/
+def ratCeilPosBits (k : FKind) (q : Rat) : Option UInt64 := do
+  let (eb, mb, emin, emax) ← fmtParams k
+  let e := flog2 q
+  if e > emax then none
+  else if e < emin then
+    let step := pow2 (emin - mb)
+    let m0 := (q / step).floor.toNat
+    let m := if (m0 : Rat) * step == q then m0 else m0 + 1
+    if m > maxFinMag k then none else some (UInt64.ofNat m)
+  else
+    let step := pow2 (e - mb)
+    let m0 := (q / step).floor.toNat
+    let bias : Int := 2 ^ (eb - 1) - 1
+    let eRaw := (e + bias).toNat
+    let twoMb := 2 ^ mb
+    if m0 < twoMb then none
+    else if (m0 : Rat) * step == q then
+      let raw := (eRaw <<< mb) + (m0 - twoMb)
+      if raw > maxFinMag k then none else some (UInt64.ofNat raw)
+    else
+      let raw := (eRaw <<< mb) + (m0 - twoMb) + 1
+      if raw > maxFinMag k then none else some (UInt64.ofNat raw)
+
+/-- Candidate greatest finite float bit pattern `≤ q` in format `k` (pure `Rat`). -/
+def ratFloorBits (k : FKind) (q : Rat) : Option UInt64 :=
+  if (widthBits k).isNone then none
+  else if q == 0 then some 0
+  else if 0 < q then ratFloorPosBits k q
+  else (ratCeilPosBits k (-q)).map (· ^^^ UInt64.ofNat (signMask k))
+
+/-- Candidate least finite float bit pattern `≥ q` in format `k` (pure `Rat`). -/
+def ratCeilBits (k : FKind) (q : Rat) : Option UInt64 :=
+  if (widthBits k).isNone then none
+  else if q == 0 then some 0
+  else if 0 < q then ratCeilPosBits k q
+  else (ratFloorPosBits k (-q)).map (· ^^^ UInt64.ofNat (signMask k))
+
+/-- Check-and-certify conversion of a rational enclosure `[lo, hi]` into a finite float `Interval`
+in format `k` widened outward by `u` ULPs. Independently verifies `decodeRat k bLo ≤ lo` and
+`hi ≤ decodeRat k bHi`, so soundness rests purely on `decodeRat` and `ordKey`. -/
+def encloseRat (k : FKind) (lo hi : Rat) (u : Nat) : Option Interval := do
+  if (widthBits k).isNone || decide (hi < lo) then none
+  let bLo ← ratFloorBits k lo
+  let bHi ← ratCeilBits k hi
+  if !isFiniteBits k bLo || !isFiniteBits k bHi then none
+  let qLo ← decodeRat k bLo
+  let qHi ← decodeRat k bHi
+  if decide (lo < qLo) || decide (qHi < hi) then none
+  let loK := ordKey k bLo
+  let hiK := ordKey k bHi
+  let top := 2 * maxFinMag k
+  if loK > hiK || loK < u || hiK + u > top then none
+  some { k, lo := ofOrdKey k (loK - u), hi := ofOrdKey k (hiK + u) }
+
+/-- Certified rational interval oracle for supported Metal math intrinsics, backed by
+`Fuzz.Num`, `Fuzz.Series`, `Fuzz.Check`, and `Fuzz.OpsExt` (any uncovered function or unsafe
+domain returns `none`, failing closed to `SUSPECT`). -/
+def evalRatIv (fn : String) (fast : Bool) (k : FKind) (xs : List Rat) : Option Fuzz.Iv :=
+  match xs with
+  | [x] =>
+    -- MSL §7.4: fast trig accuracy is guaranteed only on [-π, π]
+    if fast && (fn == "sin" || fn == "cos" || fn == "tan") && decide (Fuzz.piIv.lo < ab x) then none
+    -- Fast exp/exp10 near overflow/underflow boundaries can flush or overflow unpredictably
+    else if fast && fn == "exp" && ((k == .half && decide ((19 : Rat) / 2 < ab x)) ||
+        (k != .half && decide (87 < ab x))) then none
+    else if fast && fn == "exp10" && ((k == .half && decide ((41 : Rat) / 10 < ab x)) ||
+        (k != .half && decide ((375 : Rat) / 10 < ab x))) then none
+    else match fn with
+    | "sqrt" => if x < 0 then none else Fuzz.sqrtEncl 64 x
+    | "rsqrt" => if x ≤ 0 then none else (Fuzz.sqrtEncl 64 x).bind Fuzz.ivInv
+    | "exp" => if 90 < x then none else Fuzz.expFast 64 x
+    | "exp2" =>
+      if 130 < x then none
+      else if x < -160 then some ⟨0, pow2 (-155)⟩
+      else Fuzz.exp2Iv x
+    | "exp10" =>
+      if 40 < ab x then none
+      else (Fuzz.logIv 10).bind fun l10 => Fuzz.expIvI (l10.cmul x)
+    | "log" => Fuzz.logIv x
+    | "log2" => Fuzz.log2Iv x
+    | "log10" => Fuzz.log10Iv x
+    | "sin" => Fuzz.trigReduced true x
+    | "cos" => Fuzz.trigReduced false x
+    | "tan" => Fuzz.tanIv x
+    | "asin" => Fuzz.asinIv x
+    | "acos" => Fuzz.acosIv x
+    | "atan" => Fuzz.atanIv x
+    | "sinh" => if 90 < ab x then none else Fuzz.sinhIv x
+    | "cosh" => if 90 < ab x then none else Fuzz.coshIv x
+    | "tanh" => Fuzz.tanhIv x
+    | _ => none
+  | [x, y] =>
+    match fn with
+    | "atan2" => Fuzz.atan2Iv x y
+    | "pow" => Fuzz.powIv x y
+    | "powr" => if x < 0 || (x == 0 && y ≤ 0) then none else Fuzz.powIv x y
+    | _ => none
+  | _ => none
+
+/-- Evaluate a supported math intrinsic on exact finite scalar float operands using the certified
+rational interval oracle (`evalRatIv` + `encloseRat`, widened by `specUlp + 1` ULPs beyond the
+outward-rounded `[bLo, bHi]` bracket). Rejects inputs outside the safe normal domain, non-finite
+inputs, or subnormal/overflowing outputs under FTZ. -/
 def evalCall (name : String) (ftz : Bool) (rty : Ty) (args : Array Val) : Option Interval := do
   let .float k := rty | none
   let ulps ← specUlp name k
   let (fn, fast) ← parseMathName name
-  let toFloat : Val → Option (UInt64 × _root_.Float)
+  let toRat : Val → Option Rat
     | .flt k' b =>
       if k' != k || !isFiniteBits k b then none
-      else some (b, Float.toF64 k (if ftz && k == .float then (if (b.toNat &&& 0x7F800000) == 0 then b &&& 0x80000000 else b) else b))
+      else decodeRat k (flushInputBits k ftz b)
     | _ => none
-  let refF64 : Option _root_.Float :=
-    match args.toList with
-    | [a] => do
-      let (_, x) ← toFloat a
-      -- MSL §7.4: fast trig accuracy is guaranteed only on [-π, π]
-      if fast && (fn == "sin" || fn == "cos" || fn == "tan") && x.abs > 3.141592653589793 then none
-      -- Fast exp/exp10 near overflow/underflow boundaries can flush or overflow unpredictably
-      if fast && fn == "exp" && ((k == .half && x.abs > 9.5) || (k != .half && x.abs > 87.0)) then none
-      if fast && fn == "exp10" && ((k == .half && x.abs > 4.1) || (k != .half && x.abs > 37.5)) then none
-      match fn with
-      | "sqrt" => if x < 0 then none else some x.sqrt
-      | "rsqrt" => if x <= 0 then none else some (1.0 / x.sqrt)
-      | _ => Float.math1 fn x
-    | [a, b] => do
-      let (_, x) ← toFloat a
-      let (_, y) ← toFloat b
-      Float.math2 fn x y
-    | _ => none
-  let r ← refF64
-  if r != r || r.abs == Float.finf then none
-  let center := Float.ofF64 k ftz r
-  if !isFiniteBits k center then none
-  -- Add +2 ULP safety margin beyond MSL spec bound to account for binary64->format rounding
-  -- and any FTZ boundary step.
-  let iv ← enclose k center (ulps + 2)
+  let xs ← args.toList.mapM toRat
+  let rIv ← evalRatIv fn fast k xs
+  let iv ← encloseRat k rIv.lo rIv.hi (ulps + 1)
   -- Under FTZ (denorms_disable), fail closed when the interval touches subnormals.
-  if ftz && (isSubnormalBits k center || isSubnormalBits k iv.lo || isSubnormalBits k iv.hi) then none
+  if ftz && (isSubnormalBits k iv.lo || isSubnormalBits k iv.hi) then none
   some iv
 
 /-! ## Sound interval arithmetic -/
@@ -1096,5 +1238,312 @@ theorem fptoiIv_sound {signed : Bool} {w : Nat} {a : Interval} {v : UInt64}
               subst htx_eq
               rw [hok1]; simp [h1]
         · rw [if_neg hv12] at h; cases h
+
+/-! ### Certified rational interval enclosure soundness (`encloseRat`, `decodeRat`) -/
+
+private theorem pow2_pos (e : Int) : (0 : Rat) < pow2 e := by
+  unfold pow2
+  split
+  · have : (0 : Nat) < 2 ^ e.toNat := Nat.pow_pos (by omega)
+    exact_mod_cast this
+  · have hpos : (0 : Rat) < ((2 ^ (-e).toNat : Nat) : Rat) := by
+      exact_mod_cast (Nat.pow_pos (by omega) : 0 < 2 ^ (-e).toNat)
+    rw [Rat.mkRat_eq_div, Rat.div_def]; push_cast; rw [Rat.one_mul]
+    exact Rat.inv_pos.mpr hpos
+
+private theorem pow2_succ (e : Int) : pow2 (e + 1) = 2 * pow2 e := by
+  unfold pow2
+  by_cases h0 : 0 ≤ e
+  · have h1 : 0 ≤ e + 1 := by omega
+    simp only [h0, h1, ↓reduceIte]
+    have ht : (e + 1).toNat = e.toNat + 1 := by omega
+    rw [ht, Nat.pow_succ, Nat.mul_comm]
+    push_cast; rfl
+  · by_cases h1 : 0 ≤ e + 1
+    · have he : e = -1 := by omega
+      subst he
+      simp [Rat.mkRat_eq_div]; grind
+    · simp only [h0, h1, ↓reduceIte]
+      have ht : (-e).toNat = (-(e + 1)).toNat + 1 := by omega
+      rw [ht, Nat.pow_succ, Rat.mkRat_eq_div, Rat.mkRat_eq_div]
+      have hp : (0 : Rat) < ((2 ^ (-(e + 1)).toNat : Nat) : Rat) := by
+        exact_mod_cast (Nat.pow_pos (by omega) : 0 < 2 ^ (-(e + 1)).toNat)
+      push_cast
+      have hne : ((2 ^ (-(e + 1)).toNat : Nat) : Rat) ≠ 0 := by grind
+      have hprodne : ((2 ^ (-(e + 1)).toNat : Nat) : Rat) * 2 ≠ 0 := by grind
+      have hcancel1 := Rat.div_mul_cancel (a := (1 : Rat)) hne
+      have hcancel2 := Rat.div_mul_cancel (a := (1 : Rat)) hprodne
+      have : (1 / ((2 ^ (-(e + 1)).toNat : Nat) : Rat)) * ((2 ^ (-(e + 1)).toNat : Nat) : Rat) =
+          (2 * (1 / (((2 ^ (-(e + 1)).toNat : Nat) : Rat) * 2))) * ((2 ^ (-(e + 1)).toNat : Nat) : Rat) := by
+        grind
+      grind
+
+private theorem pow2_add_nat (e : Int) (n : Nat) : pow2 (e + n) = (2 ^ n : Nat) * pow2 e := by
+  induction n with
+  | zero => simp
+  | succ n ih =>
+    have he : e + ((n + 1 : Nat) : Int) = (e + (n : Int)) + 1 := by omega
+    rw [he, pow2_succ, ih, Nat.pow_succ, Nat.mul_comm (2 ^ n) 2]
+    push_cast; grind
+
+private theorem pow2_le_pow2 {a b : Int} (h : a ≤ b) : pow2 a ≤ pow2 b := by
+  obtain ⟨k, hk⟩ : ∃ k : Nat, b = a + k := ⟨(b - a).toNat, by omega⟩
+  subst hk
+  rw [pow2_add_nat]
+  have h1 : (1 : Rat) ≤ (2 ^ k : Nat) := by
+    have : 1 ≤ 2 ^ k := Nat.one_le_two_pow
+    exact_mod_cast this
+  have hp := pow2_pos a
+  have := Rat.mul_le_mul_of_nonneg_right h1 (Rat.le_of_lt hp)
+  simpa using this
+
+private theorem magRat_nonneg (mb : Nat) (bias : Int) (mag : Nat) : 0 ≤ magRat mb bias mag := by
+  unfold magRat
+  dsimp only
+  split
+  · exact Rat.mul_nonneg (Rat.natCast_nonneg) (Rat.le_of_lt (pow2_pos _))
+  · exact Rat.mul_nonneg (Rat.natCast_nonneg) (Rat.le_of_lt (pow2_pos _))
+
+private theorem magRat_pos_of_ne_zero (mb : Nat) (bias : Int) {mag : Nat} (h : mag ≠ 0) :
+    0 < magRat mb bias mag := by
+  unfold magRat
+  dsimp only
+  by_cases he : mag / 2 ^ mb = 0
+  · simp only [he, beq_self_eq_true, ↓reduceIte]
+    have hm : 0 < mag % 2 ^ mb := by
+      have hdm := Nat.div_add_mod mag (2 ^ mb)
+      rw [he, Nat.mul_zero, Nat.zero_add] at hdm
+      omega
+    exact Rat.mul_pos (by exact_mod_cast hm) (pow2_pos _)
+  · have hbe : (mag / 2 ^ mb == 0) = false := beq_false_of_ne he
+    simp only [hbe, Bool.false_eq_true, ↓reduceIte]
+    have hm : 0 < mag % 2 ^ mb + 2 ^ mb := by
+      have : 0 < 2 ^ mb := Nat.pow_pos (by omega)
+      omega
+    exact Rat.mul_pos (by exact_mod_cast hm) (pow2_pos _)
+
+private theorem magRat_strict_mono (mb : Nat) (bias : Int) {a b : Nat} (hab : a < b) :
+    magRat mb bias a < magRat mb bias b := by
+  have hP : 0 < 2 ^ mb := Nat.pow_pos (by omega)
+  have hfa : a / 2 ^ mb ≤ b / 2 ^ mb := Nat.div_le_div_right (Nat.le_of_lt hab)
+  have hma_lt : a % 2 ^ mb < 2 ^ mb := Nat.mod_lt _ hP
+  have hmb_lt : b % 2 ^ mb < 2 ^ mb := Nat.mod_lt _ hP
+  unfold magRat
+  dsimp only
+  by_cases hfeq : a / 2 ^ mb = b / 2 ^ mb
+  · have hmlt : a % 2 ^ mb < b % 2 ^ mb := by
+      have ha_eq := Nat.div_add_mod a (2 ^ mb)
+      have hb_eq := Nat.div_add_mod b (2 ^ mb)
+      rw [hfeq] at ha_eq
+      omega
+    rw [hfeq]
+    split
+    · exact Rat.mul_lt_mul_of_pos_right (by exact_mod_cast hmlt) (pow2_pos _)
+    · exact Rat.mul_lt_mul_of_pos_right (by exact_mod_cast (Nat.add_lt_add_right hmlt (2 ^ mb))) (pow2_pos _)
+  · have hflt : a / 2 ^ mb < b / 2 ^ mb := by omega
+    have hfb : (b / 2 ^ mb == 0) = false := by
+      simp only [beq_eq_false_iff_ne]
+      exact Nat.ne_of_gt (Nat.lt_of_le_of_lt (Nat.zero_le _) hflt)
+    simp only [hfb, Bool.false_eq_true, ↓reduceIte]
+    have hloB : (2 ^ mb : Nat) * pow2 (((b / 2 ^ mb : Nat) : Int) - bias - mb) ≤
+        ((b % 2 ^ mb + 2 ^ mb : Nat) : Rat) * pow2 (((b / 2 ^ mb : Nat) : Int) - bias - mb) := by
+      exact Rat.mul_le_mul_of_nonneg_right (by exact_mod_cast (show 2 ^ mb ≤ b % 2 ^ mb + 2 ^ mb by omega))
+        (Rat.le_of_lt (pow2_pos _))
+    by_cases hfa0 : a / 2 ^ mb = 0
+    · simp only [hfa0, beq_self_eq_true, ↓reduceIte]
+      have h1 : ((a % 2 ^ mb : Nat) : Rat) * pow2 (1 - bias - mb) <
+          ((2 ^ mb : Nat) : Rat) * pow2 (1 - bias - mb) :=
+        Rat.mul_lt_mul_of_pos_right (by exact_mod_cast hma_lt) (pow2_pos _)
+      have h2 : pow2 (1 - bias - mb) ≤ pow2 (((b / 2 ^ mb : Nat) : Int) - bias - mb) :=
+        pow2_le_pow2 (by omega)
+      have h3 : ((2 ^ mb : Nat) : Rat) * pow2 (1 - bias - mb) ≤
+          ((2 ^ mb : Nat) : Rat) * pow2 (((b / 2 ^ mb : Nat) : Int) - bias - mb) :=
+        Rat.mul_le_mul_of_nonneg_left h2 (Rat.natCast_nonneg)
+      grind
+    · have hfa' : (a / 2 ^ mb == 0) = false := beq_false_of_ne hfa0
+      simp only [hfa', Bool.false_eq_true, ↓reduceIte]
+      have h1 : ((a % 2 ^ mb + 2 ^ mb : Nat) : Rat) * pow2 (((a / 2 ^ mb : Nat) : Int) - bias - mb) <
+          ((2 * 2 ^ mb : Nat) : Rat) * pow2 (((a / 2 ^ mb : Nat) : Int) - bias - mb) :=
+        Rat.mul_lt_mul_of_pos_right (by exact_mod_cast (show a % 2 ^ mb + 2 ^ mb < 2 * 2 ^ mb by omega)) (pow2_pos _)
+      have h2 : ((2 * 2 ^ mb : Nat) : Rat) * pow2 (((a / 2 ^ mb : Nat) : Int) - bias - mb) =
+          ((2 ^ mb : Nat) : Rat) * pow2 ((((a / 2 ^ mb : Nat) : Int) - bias - mb) + 1) := by
+        rw [pow2_succ]; push_cast; grind
+      have h3 : pow2 ((((a / 2 ^ mb : Nat) : Int) - bias - mb) + 1) ≤
+          pow2 (((b / 2 ^ mb : Nat) : Int) - bias - mb) :=
+        pow2_le_pow2 (by omega)
+      have h4 : ((2 ^ mb : Nat) : Rat) * pow2 ((((a / 2 ^ mb : Nat) : Int) - bias - mb) + 1) ≤
+          ((2 ^ mb : Nat) : Rat) * pow2 (((b / 2 ^ mb : Nat) : Int) - bias - mb) :=
+        Rat.mul_le_mul_of_nonneg_left h3 (Rat.natCast_nonneg)
+      rw [h2] at h1
+      grind
+
+theorem isFiniteBits_ofOrdKey (k : FKind) (hk : (widthBits k).isSome) (key : Nat)
+    (h : key ≤ 2 * maxFinMag k) : isFiniteBits k (ofOrdKey k key) = true := by
+  by_cases hlt : key < maxFinMag k <;>
+  cases k with
+  | double => simp [widthBits] at hk
+  | half | bfloat | float =>
+    simp only [isFiniteBits, widthBits, ofOrdKey, signMask, maxFinMag] at h hlt ⊢
+    simp only [hlt, ↓reduceIte, UInt64.toNat_ofNat']
+    repeat rw [Nat.mod_eq_of_lt (by omega)]
+    exact decide_eq_true (by omega)
+
+/-- Exact rational order on finite floats agrees with `ordKey`: if `decodeRat k x = some qx`,
+`decodeRat k y = some qy`, and `qx ≤ qy`, then `ordKey k x ≤ ordKey k y`. -/
+theorem decodeRat_ordKey_mono {k : FKind} {x y : UInt64} {qx qy : Rat}
+    (hx : decodeRat k x = some qx) (hy : decodeRat k y = some qy) (hle : qx ≤ qy) :
+    ordKey k x ≤ ordKey k y := by
+  unfold decodeRat at hx hy
+  split at hx; · cases hx
+  split at hy; · cases hy
+  rename_i hxfin hyfin
+  have hxfin' : isFiniteBits k x = true := by simpa using hxfin
+  have hyfin' : isFiniteBits k y = true := by simpa using hyfin
+  cases hf : fmtParams k with
+  | none => rw [hf] at hx; cases hx
+  | some p =>
+    obtain ⟨eb, mb, emin, emax⟩ := p
+    rw [hf] at hx hy
+    simp only [Option.some.injEq] at hx hy
+    have hxm : x.toNat % signMask k ≤ maxFinMag k := by
+      unfold isFiniteBits at hxfin'; cases hw : widthBits k <;> simp_all
+    have hym : y.toNat % signMask k ≤ maxFinMag k := by
+      unfold isFiniteBits at hyfin'; cases hw : widthBits k <;> simp_all
+    unfold ordKey
+    dsimp only
+    rw [Nat.min_eq_left hxm, Nat.min_eq_left hym]
+    let bias : Int := 2 ^ (eb - 1) - 1
+    let vx := magRat mb bias (x.toNat % signMask k)
+    let vy := magRat mb bias (y.toNat % signMask k)
+    have hvx : 0 ≤ vx := magRat_nonneg mb bias _
+    have hvy : 0 ≤ vy := magRat_nonneg mb bias _
+    by_cases hnx : ((x.toNat / signMask k) % 2 != 0) = true <;>
+    by_cases hny : ((y.toNat / signMask k) % 2 != 0) = true
+    · simp only [hnx, hny, ↓reduceIte] at hx hy ⊢
+      have hle' : vy ≤ vx := by grind
+      by_cases hmag : y.toNat % signMask k ≤ x.toNat % signMask k
+      · omega
+      · have hlt := magRat_strict_mono mb bias (show x.toNat % signMask k < y.toNat % signMask k by omega)
+        exact absurd hlt (by grind)
+    · simp only [hnx, hny, Bool.false_eq_true, ↓reduceIte]
+      omega
+    · simp only [hnx, hny, Bool.false_eq_true, ↓reduceIte] at hx hy ⊢
+      have hvx0 : vx = 0 := by grind
+      have hvy0 : vy = 0 := by grind
+      have hx0 : x.toNat % signMask k = 0 := by
+        by_cases h0 : x.toNat % signMask k = 0
+        · exact h0
+        · have := magRat_pos_of_ne_zero mb bias h0; grind
+      have hy0 : y.toNat % signMask k = 0 := by
+        by_cases h0 : y.toNat % signMask k = 0
+        · exact h0
+        · have := magRat_pos_of_ne_zero mb bias h0; grind
+      omega
+    · simp only [hnx, hny, Bool.false_eq_true, ↓reduceIte] at hx hy ⊢
+      have hle' : vx ≤ vy := by grind
+      by_cases hmag : x.toNat % signMask k ≤ y.toNat % signMask k
+      · omega
+      · have hlt := magRat_strict_mono mb bias (show y.toNat % signMask k < x.toNat % signMask k by omega)
+        exact absurd hlt (by grind)
+
+/-- **Certified rational enclosure soundness (`encloseRat`):** whenever `encloseRat k lo hi u`
+returns `some iv`, `iv` is a valid finite float interval bracketing certified float endpoints
+`bLo, bHi` with `decodeRat k bLo ≤ lo ≤ hi ≤ decodeRat k bHi`, widened outward by `u` ULPs on
+both sides. -/
+theorem encloseRat_sound {k : FKind} {lo hi : Rat} {u : Nat} {iv : Interval}
+    (h : encloseRat k lo hi u = some iv) :
+    (widthBits k).isSome ∧ isFiniteBits k iv.lo = true ∧ isFiniteBits k iv.hi = true ∧
+    ordKey k iv.lo ≤ ordKey k iv.hi ∧
+    ∃ bLo bHi qLo qHi,
+      isFiniteBits k bLo = true ∧ isFiniteBits k bHi = true ∧
+      decodeRat k bLo = some qLo ∧ decodeRat k bHi = some qHi ∧
+      qLo ≤ lo ∧ hi ≤ qHi ∧
+      mem iv bLo ∧ mem iv bHi ∧
+      ordKey k iv.lo + u = ordKey k bLo ∧ ordKey k bHi + u = ordKey k iv.hi := by
+  unfold encloseRat at h
+  dsimp only [bind, Option.bind] at h
+  split at h; · cases h
+  rename_i hok1
+  simp only [Bool.or_eq_true, decide_eq_true_eq, not_or] at hok1
+  have hk : (widthBits k).isSome = true := by
+    cases hw : widthBits k <;> simp_all
+  cases hbLo : ratFloorBits k lo with
+  | none => rw [hbLo] at h; cases h
+  | some bLo =>
+    rw [hbLo] at h; dsimp only at h
+    cases hbHi : ratCeilBits k hi with
+    | none => rw [hbHi] at h; cases h
+    | some bHi =>
+      rw [hbHi] at h; dsimp only at h
+      split at h; · cases h
+      rename_i hfin
+      simp only [Bool.or_eq_true, Bool.not_eq_true', not_or] at hfin
+      have hbLoFin : isFiniteBits k bLo = true := by
+        cases hf : isFiniteBits k bLo <;> simp_all
+      have hbHiFin : isFiniteBits k bHi = true := by
+        cases hf : isFiniteBits k bHi <;> simp_all
+      cases hqLo : decodeRat k bLo with
+      | none => rw [hqLo] at h; cases h
+      | some qLo =>
+        rw [hqLo] at h; dsimp only at h
+        cases hqHi : decodeRat k bHi with
+        | none => rw [hqHi] at h; cases h
+        | some qHi =>
+          rw [hqHi] at h; dsimp only at h
+          split at h; · cases h
+          rename_i hordq
+          simp only [Bool.or_eq_true, decide_eq_true_eq, not_or] at hordq
+          split at h; · cases h
+          rename_i hbd
+          simp only [Bool.or_eq_true, decide_eq_true_eq, not_or, Nat.not_lt] at hbd
+          cases h
+          have hloTop : ordKey k bLo - u ≤ 2 * maxFinMag k :=
+            Nat.le_trans (Nat.sub_le _ _) (ordKey_le_top k bLo)
+          have hhiTop : ordKey k bHi + u ≤ 2 * maxFinMag k := hbd.2
+          have hloKey := ordKey_ofOrdKey k hk (ordKey k bLo - u) hloTop
+          have hhiKey := ordKey_ofOrdKey k hk (ordKey k bHi + u) hhiTop
+          have hloFin := isFiniteBits_ofOrdKey k hk (ordKey k bLo - u) hloTop
+          have hhiFin := isFiniteBits_ofOrdKey k hk (ordKey k bHi + u) hhiTop
+          refine ⟨hk, hloFin, hhiFin, by dsimp only; rw [hloKey, hhiKey]; omega,
+            bLo, bHi, qLo, qHi, hbLoFin, hbHiFin, hqLo, hqHi,
+            by grind, by grind, ?_, ?_, by dsimp only; rw [hloKey]; omega, by dsimp only; rw [hhiKey]⟩
+          · unfold mem; dsimp only; rw [hloKey, hhiKey]; omega
+          · unfold mem; dsimp only; rw [hloKey, hhiKey]; omega
+
+/-- Every finite float `x` whose exact rational value lies in `[lo, hi]` lies inside `encloseRat k lo hi u`. -/
+theorem encloseRat_mem_rat {k : FKind} {lo hi q : Rat} {u : Nat} {iv : Interval} {x : UInt64}
+    (h : encloseRat k lo hi u = some iv) (hx : decodeRat k x = some q)
+    (hlo : lo ≤ q) (hhi : q ≤ hi) : mem iv x := by
+  obtain ⟨_, _, _, _, bLo, bHi, qLo, qHi, _, _, hqLo, hqHi, hqLo_le, hhi_le, hmLo, hmHi, _, _⟩ :=
+    encloseRat_sound h
+  have hk : iv.k = k := by
+    unfold encloseRat at h
+    dsimp only [bind, Option.bind] at h
+    split at h; · cases h
+    cases h1 : ratFloorBits k lo with
+    | none => rw [h1] at h; cases h
+    | some _ =>
+      rw [h1] at h; dsimp only at h
+      cases h2 : ratCeilBits k hi with
+      | none => rw [h2] at h; cases h
+      | some _ =>
+        rw [h2] at h; dsimp only at h
+        split at h; · cases h
+        cases h3 : decodeRat k _ with
+        | none => rw [h3] at h; cases h
+        | some _ =>
+          rw [h3] at h; dsimp only at h
+          cases h4 : decodeRat k _ with
+          | none => rw [h4] at h; cases h
+          | some _ =>
+            rw [h4] at h; dsimp only at h
+            split at h; · cases h
+            split at h; · cases h
+            cases h; rfl
+  have hle1 : ordKey k bLo ≤ ordKey k x := decodeRat_ordKey_mono hqLo hx (Rat.le_trans hqLo_le hlo)
+  have hle2 : ordKey k x ≤ ordKey k bHi := decodeRat_ordKey_mono hx hqHi (Rat.le_trans hhi hhi_le)
+  unfold mem at hmLo hmHi ⊢
+  rw [hk] at hmLo hmHi ⊢
+  exact ⟨Nat.le_trans hmLo.1 hle1, Nat.le_trans hle2 hmHi.2⟩
 
 end AIRLean.Sem.SpecUlp
