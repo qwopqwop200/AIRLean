@@ -129,7 +129,7 @@ theorem definite_sound {expected pipeline : String} {lazy ambiguous apple : Bool
     (h : decide expected pipeline lazy ambiguous apple n = .definite) :
     expected.isEmpty = false ∧
     pipeline.isEmpty = false ∧
-    containsSubstr pipeline expected = false ∧
+    matchesSource pipeline expected = false ∧
     apple = false ∧
     lazy = false ∧
     ambiguous = false ∧
@@ -143,11 +143,7 @@ theorem definite_sound {expected pipeline : String} {lazy ambiguous apple : Bool
       · cases h
       · rename_i h1 h2 h3
         simp only [Bool.or_eq_true, bne_iff_ne, ne_eq, not_or, Decidable.not_not, Bool.not_eq_true] at h1 h2 h3
-        have hsub : containsSubstr pipeline expected = false := by
-          cases hc : containsSubstr pipeline expected
-          · rfl
-          · exact absurd (matchesSource_of_containsSubstr hc) (by simp [h2])
-        exact ⟨h1.1, h1.2, hsub, h3.1.1.1, h3.1.1.2, h3.1.2, h3.2⟩
+        exact ⟨h1.1, h1.2, h2, h3.1.1.1, h3.1.1.2, h3.1.2, h3.2⟩
 
 /-! ## JSON interface (`verdictcheck` `kernel-identity`) -/
 
@@ -176,7 +172,7 @@ def answer (j : Json) : Json :=
   let res := decide expected pipeline lazy ambiguous apple n
   Json.mkObj [
     ("tier", .str res.name),
-    ("matched", .bool (containsSubstr pipeline expected)),
+    ("matched", .bool (matchesSource pipeline expected)),
     ("why", .str (why expected pipeline lazy ambiguous apple n)),
   ]
 

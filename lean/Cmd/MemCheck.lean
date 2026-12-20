@@ -188,7 +188,9 @@ def run (L : Layout) (cmd : String) (args : List String) : Except String String 
         let b ← unhex (← tok)
         windows := windows.push (o, b, st.toUInt8)
       let ext ← match (← tok).splitOn "," with
-        | [a, b] => pure (some (a.toNat!, b.toNat!))
+        | [a, b] => match a.toNat?, b.toNat? with
+          | some lo, some hi => pure (some (lo, hi))
+          | _, _ => throw "bad extent"
         | _ => pure none
       pure ({ size, page, seed, typeName := if tn == "-" then "" else tn, typeSize := ts,
               fill := if fill == "-" then "" else fill, gen, windows, ext : Sparse.Spec }, k) : P _).run' args
@@ -205,15 +207,15 @@ def main : IO UInt32 := do
     let line := line.trimAsciiEnd.toString
     match line.splitOn " " |>.filter (· ≠ "") with
     | [] => pure ()
-    | "dl" :: _ => L := Layout.parse (line.drop 3).toString; stdout.putStrLn "ok"
+    | "dl" :: _ => L := Layout.parse (line.drop 3).toString; stdout.putStrLn "ok"; stdout.flush
     | "type" :: name :: rest =>
       match ty.run rest with
-      | .ok (t, _) => L := { L with types := (name, t) :: L.types }; stdout.putStrLn "ok"
-      | .error e => stdout.putStrLn s!"err {e}"
+      | .ok (t, _) => L := { L with types := (name, t) :: L.types }; stdout.putStrLn "ok"; stdout.flush
+      | .error e => stdout.putStrLn s!"err {e}"; stdout.flush
     | cmd :: args =>
       match run L cmd args with
-      | .ok s => stdout.putStrLn s
-      | .error e => stdout.putStrLn s!"err {e}"
+      | .ok s => stdout.putStrLn s; stdout.flush
+      | .error e => stdout.putStrLn s!"err {e}"; stdout.flush
   return 0
 
 end AIRLean.Cmd.MemCheck

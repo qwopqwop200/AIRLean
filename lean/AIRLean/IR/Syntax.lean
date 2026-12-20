@@ -6,7 +6,7 @@ contract between the Lean parser (`AIRLean.IR.Parse`), the evaluator (`AIRLean.S
 checkers (`AIRLean.Check.*`). It mirrors `tests/air_ref/ast.py`, which is the inventory of what
 AIR uses, but with one constructor per instruction instead of an opcode string.
 
-Conventions (as in `ast.py`):
+Conventions (as in `tests/air_ref/ast.py`):
 * local names without `%`, global names without `@`; numbered values keep their number as a
   string; block labels without `%`;
 * every instruction keeps its 1-based `.ll` line (`line`) for reporting;

@@ -17,7 +17,7 @@ open AIRLean.IR
 deriving instance BEq for Value, ConstExpr
 deriving instance BEq for Op, Instr, Block, Param, Function, GlobalVar, KernelArg, KernelInfo
 
-/-- `m` with only the fields `tojson.py` encodes; the others take their defaults, as
+/-- `m` with only the fields `tests/air_ref/tojson.py` encodes; the others take their defaults, as
 `FromJson.module` leaves them. -/
 def view (m : Module) : Module :=
   { datalayout := m.datalayout, types := m.types

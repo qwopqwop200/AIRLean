@@ -30,11 +30,9 @@ def TrustRecord.toJson (t : TrustRecord) : Json :=
 def ruleAssumptions (source rule : String) : List String :=
   if measuredRules.contains rule then
     match rule with
-    | "dispatch-race" | "host-race" => ["A-ORDER", "A-M4-OVERLAP"]
+    | "dispatch-race" | "dispatch-race-war-waw" => ["A-ORDER", "A-OVERLAP"]
     | "launch-threads" | "launch-tg-memory" => ["A-LAUNCH-LIMITS"]
     | "grid-axis-wrap" => ["A-GRID-WRAP"]
-    | "inactive-lane-use" => ["A-SIMD", "A-INACTIVE-LANE"]
-    | "float-cas-loop" => ["A-FLOAT-CAS"]
     | "gpu-interp-mismatch" => ["A-APPLE-FLOAT", "A-MEASURED"]
     | "misaligned-merged-load" => ["A-MERGED-LOAD"]
     | _ => ["A-MEASURED"]

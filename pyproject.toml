@@ -10,6 +10,7 @@ readme = "README.md"
 requires-python = ">=3.11"
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE"]
+authors = [{ name = "AIRLean contributors" }]
 classifiers = [
     "Development Status :: 5 - Production/Stable",
     "Environment :: GPU",
@@ -22,6 +23,7 @@ classifiers = [
     "Programming Language :: Python :: 3.13",
     "Topic :: Software Development :: Quality Assurance",
     "Topic :: Software Development :: Testing",
+    "Typing :: Typed",
 ]
 keywords = [
     "apple-silicon",
@@ -87,8 +89,8 @@ line-length = 120
 extend-exclude = ["upstream", ".claude"]
 
 [tool.ruff.lint]
-select = ["F", "E4", "E7", "E9", "B", "I", "UP"]
-ignore = ["E731", "E741", "E702", "B007", "B008", "B023", "B904", "B905", "UP031"]
+select = ["F", "E4", "E7", "E9", "B", "I", "UP", "PLE0605", "PLW1508", "PGH003"]
+ignore = ["E731", "E741", "E702", "B007", "B008", "B023", "B905", "UP031"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["E402"]

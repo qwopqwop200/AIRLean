@@ -431,7 +431,7 @@ theorem sharedAcc_replay {c : Cfg} {m : Mem} (hc : SizesAgree c m) {q : Ptr} {n 
 
 A thread that faults where the finder does not answer the fault itself ends the run with an
 error (the launch is not taken: no finding of it is used); an interpreter stop (`stopMark`: a
-call of a function outside the kernel's AIR) ends it as stopped, which `leanstageb` reports as
+call of a function outside the kernel's AIR) ends it as stopped, which `airlean.lean.stageb` reports as
 `unsupported`, so `monitor_covers` sends its tiers to `monitorcheck`. -/
 
 theorem act_fault {c : Cfg} {st : GSt} {r : Run} {j : Nat} {f : Fault} {line : Nat} {s : FT}
@@ -1191,38 +1191,6 @@ theorem barrierCheck_defOK {P : Fnd → Prop} (hP : Stable P) {st : GSt} {r r' :
     · exact hstep2 r _ _ _ hr hp h
   · exact hstep2 r _ _ _ hr hp h
 
-private theorem mem_stamp_fs (a : Acc) (l : UInt8) :
-    ∀ f' ∈ (a.stamp l).fs, ∃ f ∈ a.fs, f' = f ∨ f' = { f with mw := some a.lvl } := by
-  unfold Acc.stamp
-  dsimp only
-  split
-  · intro f' hf'; exact ⟨f', hf', .inl rfl⟩
-  · suffices ∀ (idxs : List Nat) (fs : Array Fnd),
-        (∀ g ∈ fs, ∃ f ∈ a.fs, g = f ∨ g = { f with mw := some a.lvl }) →
-        ∀ g ∈ idxs.foldl (fun fs i => fs.modify i fun f => { f with mw := some a.lvl }) fs,
-          ∃ f ∈ a.fs, g = f ∨ g = { f with mw := some a.lvl } by
-      exact this _ a.fs (fun g hg => ⟨g, hg, .inl rfl⟩)
-    intro idxs
-    induction idxs with
-    | nil => intro fs hfs; exact hfs
-    | cons i idxs ih =>
-      intro fs hfs
-      simp only [List.foldl_cons]
-      apply ih
-      intro g hg
-      rw [Array.mem_iff_getElem] at hg
-      obtain ⟨k, hk, rfl⟩ := hg
-      have hk0 : k < fs.size := by simpa [Array.size_modify] using hk
-      rw [Array.getElem_modify]
-      by_cases hki : k = i
-      · subst hki
-        simp only [↓reduceIte]
-        obtain ⟨f, hf, hEq | hEq⟩ := hfs fs[k] (Array.getElem_mem hk0)
-        · exact ⟨f, hf, .inr (by rw [hEq])⟩
-        · exact ⟨f, hf, .inr (by rw [hEq])⟩
-      · simp only [Ne.symm hki, ↓reduceIte]
-        exact hfs fs[k] (Array.getElem_mem hk0)
-
 private theorem sparseAccess_pres {r r' : Run} {l : Loc} {n : Nat} {bs : Option ByteArray} {out : ByteArray}
     (h : r.sparseAccess l n bs = .ok (r', out)) :
     r'.found = r.found ∧ r'.pending = r.pending ∧ r'.racy = r.racy ∧ r'.hz = r.hz := by
@@ -1294,171 +1262,6 @@ private theorem hzRec_pres_def {r : Run} (l : Loc) (n : Nat) (write atomic taint
     split
     · exact ⟨rfl, rfl, rfl⟩
     · cases r.hz.log <;> exact ⟨rfl, rfl, rfl⟩
-
-private theorem access_defOK {P : Fnd → Prop} (hP : Stable P) {r r' : Run} {j : Nat} {s s' : FT}
-    {l : Loc} {n : Nat} {write atomic : Bool} {line : Nat} {m : Mem}
-    (hr : DefOK P r) (hp : PendingOK P r)
-    (hrace : ∀ o : RaceDet.Out, o.definite = true → P (raceFnd o.info true))
-    (h : r.access j s l n write atomic line m = .ok (r', s')) :
-    DefOK P r' ∧ PendingOK P r' := by
-  unfold Run.access at h
-  have hr1_eq := hzRec_pres_def (r := r) l n write atomic s.rtaint
-  generalize hr1_def : r.hzRec l n write atomic s.rtaint = r1 at hr1_eq h
-  have hr1 : DefOK P r1 := by intro k g hk hd; rw [hr1_eq.1] at hk; exact hr k g hk hd
-  have hp1 : PendingOK P r1 := by
-    intro f hf; rw [hr1_eq.2.2]; exact hp f (hr1_eq.2.1 ▸ hf)
-  cases hq : s.quiet with
-  | true =>
-    simp only [hq, ↓reduceIte, pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h
-    obtain ⟨rfl, _⟩ := h; exact ⟨hr1, hp1⟩
-  | false =>
-    simp only [hq, Bool.false_eq_true, ↓reduceIte] at h
-    have hr2_eq := (pfRec_pres r1 { s with quiet := false, via := none } l n write atomic
-        (if atomic then r1.rc.trkW.contains l.alloc || r1.rc.trkR.contains l.alloc
-         else if write then r1.rc.trkW.contains l.alloc else r1.rc.trkR.contains l.alloc) line).2
-    generalize hr2_def : r1.pfRec { s with quiet := false, via := none } l n write atomic
-        (if atomic then r1.rc.trkW.contains l.alloc || r1.rc.trkR.contains l.alloc
-         else if write then r1.rc.trkW.contains l.alloc else r1.rc.trkR.contains l.alloc) line = r2 at hr2_eq h
-    have hr2 : DefOK P r2 := by intro k g hk hd; rw [hr2_eq.1] at hk; exact hr1 k g hk hd
-    have hp2 : PendingOK P r2 := by intro f hf; rw [hr2_eq.2.2]; exact hp1 f (hr2_eq.2.1 ▸ hf)
-    cases hcond : (!r2.races || n == 0 || l.space > 3 ||
-        !(if atomic then r1.rc.trkW.contains l.alloc || r1.rc.trkR.contains l.alloc
-          else if write then r1.rc.trkW.contains l.alloc else r1.rc.trkR.contains l.alloc) ||
-        (l.space == 2 && r2.viewHolders.contains l.alloc)) with
-    | true =>
-      simp only [hcond, ↓reduceIte, pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h
-      obtain ⟨rfl, _⟩ := h; exact ⟨hr2, hp2⟩
-    | false =>
-      simp only [hcond, Bool.false_eq_true, ↓reduceIte, bind, Except.bind] at h
-      cases hacc : RaceDet.access r2.rc r2.rd _ l.space l.alloc l.off n _ with
-      | error e => rw [hacc] at h; cases h
-      | ok res =>
-        rw [hacc] at h
-        obtain ⟨rd, outs⟩ := res
-        dsimp only at h
-        simp only [throw, throwThe, MonadExceptOf.throw] at h
-        replace h := if_err_ok (if_err_ok h)
-        have hloop : ∀ (xs : List RaceDet.Out) (cur : Run) (rcy : Option Nat)
-                (cur' : Run) (rcy' : Option Nat) (sh : Shd),
-                DefOK P cur → PendingOK P cur →
-                forIn (m := Except String) xs (cur, rcy) (fun o st => do
-                  if o.deferrable && o.definite && sh.summary.bad.isNone then
-                    let f := if (st.1.found.get? ("race", line)).any (·.definite) then raceFnd o.info true
-                      else raceFnd { o.info with suffix := .unused } false
-                    let r ← st.1.addAll #[f]
-                    if st.2.isNone then
-                      pure (ForInStep.yield ({ r with racy := r.racy.push o.info }, some r.racy.size))
-                    else pure (ForInStep.yield (r, st.2))
-                  else
-                    let r ← st.1.addAll #[raceFnd o.info o.definite]
-                    pure (ForInStep.yield (r, st.2))) = .ok (cur', rcy') →
-                DefOK P cur' ∧ PendingOK P cur' := by
-              intro xs
-              induction xs with
-              | nil =>
-                intro cur rcy cur' rcy' _ hd0 hp0 hfl
-                simp only [List.forIn_nil, pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at hfl
-                obtain ⟨rfl, _⟩ := hfl; exact ⟨hd0, hp0⟩
-              | cons o xs ih =>
-                intro cur rcy cur' rcy' sh hd0 hp0 hfl
-                rw [List.forIn_cons] at hfl
-                simp only [bind, Except.bind] at hfl
-                cases hd : (o.deferrable && o.definite && sh.summary.bad.isNone) with
-                | true =>
-                  have hdef_o : o.definite = true := by
-                    simp only [Bool.and_eq_true] at hd; exact hd.1.2
-                  simp only [hd, ↓reduceIte] at hfl
-                  cases haa : cur.addAll #[if (cur.found.get? ("race", line)).any (·.definite) then raceFnd o.info true
-                      else raceFnd { o.info with suffix := .unused } false] with
-                  | error e => rw [haa] at hfl; cases hfl
-                  | ok rnext =>
-                    rw [haa] at hfl; dsimp only at hfl
-                    have hinv := addAll_inv hP hd0 hp0 (fun f hf => by
-                      simp only [List.mem_toArray, List.mem_singleton] at hf
-                      subst hf
-                      split
-                      · exact ValidAdd.of_no_raceUse rfl fun _ => hrace o hdef_o
-                      · exact ValidAdd.of_no_raceUse rfl fun hd => by cases hd) haa
-                    cases hrc : rcy.isNone with
-                    | true =>
-                      simp only [hrc, ↓reduceIte, pure, Except.pure] at hfl
-                      have hp_push : PendingOK P { rnext with racy := rnext.racy.push o.info } :=
-                        fun f hf => (hinv.2.1 f hf).push_racy o.info
-                      exact ih { rnext with racy := rnext.racy.push o.info } (some rnext.racy.size) cur' rcy' sh hinv.1 hp_push hfl
-                    | false =>
-                      simp only [hrc, Bool.false_eq_true, ↓reduceIte, pure, Except.pure] at hfl
-                      exact ih rnext rcy cur' rcy' sh hinv.1 hinv.2.1 hfl
-                | false =>
-                  simp only [hd, Bool.false_eq_true, ↓reduceIte] at hfl
-                  cases haa : cur.addAll #[raceFnd o.info o.definite] with
-                  | error e => rw [haa] at hfl; cases hfl
-                  | ok rnext =>
-                    rw [haa] at hfl; dsimp only [pure, Except.pure] at hfl
-                    have hinv := addAll_inv hP hd0 hp0 (fun f hf => by
-                      simp only [List.mem_toArray, List.mem_singleton] at hf
-                      subst hf
-                      exact ValidAdd.of_no_raceUse rfl fun hd => by
-                        have ho : o.definite = true := hd
-                        rw [ho]; exact hrace o ho) haa
-                    exact ih rnext rcy cur' rcy' sh hinv.1 hinv.2.1 hfl
-        rw [← Array.forIn_toList] at h
-        cases hfor : forIn (m := Except String) outs.toList ({ r2 with rd }, (none : Option Nat)) _ with
-        | error e => rw [hfor] at h; cases h
-        | ok pair =>
-          rw [hfor] at h
-          obtain ⟨r3, rcy⟩ := pair
-          have hr3 := hloop outs.toList { r2 with rd } none r3 rcy _ hr2 hp2 hfor
-          dsimp only at h
-          cases rcy with
-          | none =>
-            simp only [pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h
-            obtain ⟨rfl, _⟩ := h; exact hr3
-          | some idx =>
-            cases hstg : s.g.stage with
-            | mload _ _ _ _ got =>
-              simp only [hstg] at h
-              cases hwa : (write || atomic) with
-              | true =>
-                simp only [hwa, ↓reduceIte, pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h
-                obtain ⟨rfl, _⟩ := h; exact hr3
-              | false =>
-                simp only [hwa, Bool.false_eq_true, ↓reduceIte] at h
-                cases hreg : s.sh.regs.getD s.g.t.pending .exact with
-                | many xs =>
-                  simp only [hreg, pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h
-                  obtain ⟨rfl, _⟩ := h; exact hr3
-                | one _ =>
-                  simp only [hreg, throw, throwThe, MonadExceptOf.throw] at h; cases h
-            | _ =>
-              simp only [hstg, pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h
-              obtain ⟨rfl, _⟩ := h; exact hr3
-
-private theorem tensorUniform_defOK {P : Fnd → Prop} (hP : Stable P) {st : GSt} {r r' : Run}
-    {js scope : List Nat} {site : Nat}
-    (hr : DefOK P r) (hp : PendingOK P r)
-    (hbar : ∀ f : Fnd, f.kind = "barrier-divergence" →
-      (f.rule = "barrier-divergence" ∨ f.rule = "simdgroup-barrier-divergence" ∨ f.rule = "tensor-op-uniform") →
-      f.raceUse = none → f.definite = true → P f)
-    (h : tensorUniform st r js scope site = .ok (some r')) :
-    DefOK P r' ∧ PendingOK P r' := by
-  unfold tensorUniform at h
-  dsimp only at h
-  simp only [bind, Except.bind, pure, Except.pure] at h
-  split at h
-  · cases h
-  · split at h
-    · cases h; exact ⟨hr, hp⟩
-    · split at h
-      · cases h
-      · cases haa : r.addAll _ with
-        | error e => rw [haa] at h; cases h
-        | ok r1 =>
-          rw [haa] at h; cases h
-          have hinv := addAll_inv hP hr hp (fun f hf => by
-            simp only [List.mem_toArray, List.mem_singleton] at hf
-            subst hf
-            exact ValidAdd.of_no_raceUse rfl fun hd => hbar _ rfl (.inr (.inr rfl)) rfl hd) haa
-          exact ⟨hinv.1, hinv.2.1⟩
 
 private theorem tensorUniform_hz {st : GSt} {r r' : Run} {js scope : List Nat} {site : Nat}
     (h : tensorUniform st r js scope site = .ok (some r')) :

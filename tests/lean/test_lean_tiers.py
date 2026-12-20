@@ -18,7 +18,7 @@ LEAN = "the tier is a Lean checker's answer"
 
 # "file:function" -> (sites, how Lean decides the tier it sets, or READ)
 SITES = {
-    "airlean/__init__.py:None": (2, READ),
+    "airlean/__init__.py:None": (4, READ),
     "airlean/air/lint.py:float_cas_compare": (1, LEAN),     # verdictcheck lint's findings (findings_sound)
     "airlean/air/matrix.py:to_findings": (1, LEAN),         # verdictcheck build-fail's tier answer
     "airlean/analyze.py:confirm_by_fill": (2, GUARD),          # replayed: verify.lean_replay
@@ -44,7 +44,7 @@ SITES = {
     "airlean/gpu/diffexec.py:diff_dispatch": (3, GUARD),           # tiers from verdictcheck: stage D
     "airlean/gpu/diffexec.py:main": (1, READ),
     "airlean/gpu/diffexec.py:prog": (1, READ),
-    "airlean/dispatch.py:None": (6, READ),
+    "airlean/dispatch.py:None": (8, READ),
     "airlean/errors.py:None": (2, READ),
     "airlean/engine/findings.py:cap_untested_dict": (1, READ),
     "airlean/fuzz/boundary.py:check_rows": (1, FUZZ),

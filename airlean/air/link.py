@@ -14,7 +14,7 @@ from ..dispatch import Dispatch
 from .compile import _repo_out
 
 
-def _compile_flags_for_options(opts: dict | None) -> tuple[str | None, bool, list[str]]:
+def _compile_flags_for_options(opts: dict[str, Any] | None) -> tuple[str | None, bool, list[str]]:
     from airlean.engine.pipeline import compile_flags_for_options
     return compile_flags_for_options(opts or {})
 

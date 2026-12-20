@@ -1,6 +1,6 @@
 """Large-stride family: automatic confirmation of 32-bit index-overflow bugs in MLX ops.
 
-The static audit (`python -m airlean.overflow`) names 32-bit products such as `bi * src_ld` or
+The static audit (`python -m airlean.checks.overflow`) names 32-bit products such as `bi * src_ld` or
 `row * in_vec_size_w` that can wrap, but cannot tell whether a public op reaches them. One recipe
 confirms such a bug; this module automates it per op:
 

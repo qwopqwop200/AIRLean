@@ -416,7 +416,10 @@ def bench (n : Nat) : IO Unit := do
 
 def main (args : List String) : IO UInt32 := do
   match args with
-  | ["bench", n] => bench n.toNat!; return 0
+  | ["bench", n] =>
+    match n.toNat? with
+    | some nVal => bench nVal; return 0
+    | none => IO.eprintln s!"usage: evaltest bench N (bad N: {n})"; return 2
   | _ =>
     let all := cases ++ [("resume", resumeCase, s!"barrier simd=false prio={hi 0 81} at 81; " ++
         s!"simd air.simd_sum.s.i32 #[true] prio={hi 0 82} at 82; ret 42"),

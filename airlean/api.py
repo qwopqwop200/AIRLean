@@ -76,14 +76,16 @@ def synchronize() -> None:
         torch.mps.synchronize()
 
 
-def evaluate(*trees) -> None:
+def evaluate(*trees: Any) -> None:
     """Evaluate the MLX arrays in `trees` (nested lists, tuples and dicts), if MLX is imported:
     MLX is lazy, so an array's GPU work runs when it is evaluated."""
     mx = sys.modules.get("mlx.core")
     if mx is None:
         return
     from mlx.utils import tree_flatten
-    arrays = [v for _, v in tree_flatten(list(trees)) if isinstance(v, mx.array)]
+    dest: list[tuple[str, Any]] = []
+    tree_flatten(list(trees), destination=dest)
+    arrays = [v for _, v in dest if isinstance(v, mx.array)]
     if arrays:
         mx.eval(arrays)
 
@@ -106,7 +108,7 @@ def begin(rec: Path) -> str:
         raise NotRecordedError(NOT_RECORDED)
     main = os.environ.get("MTLREC_OUT")
     if not main:
-        raise RuntimeError("MTLREC_OUT is not set in os.environ: the recording to return to is unknown")
+        raise NotRecordedError("MTLREC_OUT is not set in os.environ: the recording to return to is unknown")
     from airlean.record.reader import ROTATED_MARK
     client.mark(ROTATED_MARK + str(rec))
     move(rec)
@@ -189,7 +191,7 @@ def check(
     options: Options | None = None,
     keep: bool = False,
     **kwargs: Any,
-) -> Analysis | None:
+) -> Analysis:
     """Call fn(*args, **kwargs) with its GPU work recorded, and return the analysis of that work
     (analyze.Analysis: findings, coverage, status). MLX arrays among the arguments are evaluated
     first, and those in fn's result after it. An exception from fn propagates, unanalysed.
@@ -199,4 +201,5 @@ def check(
     evaluate(args, kwargs)
     with capture(options=options, keep=keep) as cap:
         evaluate(fn(*args, **kwargs))
+    assert cap.analysis is not None
     return cap.analysis

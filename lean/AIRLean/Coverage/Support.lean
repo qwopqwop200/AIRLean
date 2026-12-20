@@ -18,8 +18,8 @@ takes), for planning which kernels stage B can analyse.
 * a call of a declared function the finder does not model, decided by the dispatch the finder
   runs: a collective by `GroupEval.collOf`, a tensor operation's `run` by `Tensor.runSlots` and
   `Tensor.convRun?`, a texture call by `Texture.call`'s name rules, a call with a pointer
-  operand outside address space 0 by `GroupEval.callY`'s (copies, fills, lifetimes and matrix
-  loads and stores), any other call by asking the finder's operations (`FastGep.ops` with `Texture.samplerOps`, as `leaneval` builds them) for
+  operand outside address space 0 by `GroupEval.callY`'s (copies, fills, lifetimes, `frexp`,
+  `sincos`, and matrix loads and stores), any other call by asking the finder's operations (`FastGep.ops` with `Texture.samplerOps`, as `leaneval` builds them) for
   it with zero operands: the call is not modelled when the answer is a stop that names the
   function (`call of @f`, the intrinsic, or its family), not one about its operands.
 
@@ -92,7 +92,8 @@ def callStop (mod : Module) (L : Layout) (ops : Ops Concrete.Priv) (name : Strin
       | some f => f.params.map (L.resolve ∘ Param.ty)
       | none => []
     -- a pointer operand outside address space 0 makes the call the scheduler's (`Eval.step`
-    -- yields it, `GroupEval.callY`), which models only copies, fills and lifetimes
+    -- yields it, `GroupEval.callY`), which models copies, fills, lifetimes, `frexp`, `sincos`,
+    -- and (handled above) matrix loads/stores
     if tys.any (fun | .ptr _ as => as != 0 | _ => false) then
       if ["llvm.lifetime", "llvm.memcpy", "llvm.memmove", "llvm.memset",
           "air.frexp", "___metal_frexp_", "air.sincos.", "air.fast_sincos.", "air.precise_sincos."].any (name.startsWith ·)

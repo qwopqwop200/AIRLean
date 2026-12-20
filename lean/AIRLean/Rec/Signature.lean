@@ -9,7 +9,7 @@ For the coverage block (`lean/Cmd/CoverageCheck.lean`): which launches the inter
 launch signature) and which run Apple code, read from the recording itself.
 
 **Signature.** Two launches have one signature when they run the same code on the same launch
-shape and scalar arguments (`pipeline.launch_signature`): kernel; code identity (the source when
+shape and scalar arguments (`airlean/engine/pipeline.py` `launch_signature`): kernel; code identity (the source when
 there is one, else the library path, and the linked functions and groups of a pipeline that has
 them); dispatch kind, grid and threads per threadgroup (as the reader resolves an indirect grid);
 threadgroup memory; the `bytes` arguments (index and bytes, in index order); the buffers (index,
@@ -21,7 +21,7 @@ the value the reader gives (`Recording.dispatch`: blob-store sources, the table 
 rules, attached extents) or the line's JSON value; sources and linked-function specs are
 compared by content (interned, `SigTab.texts`). The signature numbers are given in file order.
 
-**Apple code** (`pipeline.apple_origin`): the library path, the image that created the library
+**Apple code** (`airlean/engine/pipeline.py` `apple_origin`): the library path, the image that created the library
 or pipeline (`caller_image`) or a library its linked functions come from (`linked_libraries`)
 lies under `/System/`.
 
@@ -66,7 +66,7 @@ def blobText (store : Option Store) (w : String) (v : Json) : IO String := do
   | some t => pure t
   | none => corrupt s!"{w}: a text in the blob store is not UTF-8"
 
-/-- `recording._linked`: the spec's linked functions with the texts of their entries
+/-- `airlean/record/reader.py` `_linked`: the spec's linked functions with the texts of their entries
 (`source_blob`, `dag_blob`) read in, through `dag_functions` and `stitched.functions`. -/
 partial def expandEntry (store : Option Store) (w : String) (e : Json) : IO Json := do
   let .obj _ := e | corrupt s!"{w}: a linked function is not an object"
@@ -100,7 +100,7 @@ def withLinked (store : Option Store) (w : String) (t : SigTab) (o : Json) : IO 
   let o := kv.foldl (fun o k x => o.setObjVal! k x) (dropKey o "linked_blob")
   return (o, t)
 
-/-- Expand `source_blob` inside dynamic library entries (`recording.dynamic_library_entries`):
+/-- Expand `source_blob` inside dynamic library entries (`airlean/record/reader.py` `dynamic_library_entries`):
 `compile_options.libraries`, `preloaded_libraries`, and nested `compile_options.libraries`. -/
 partial def expandDynLibs (store : Option Store) (w : String) (v : Json) : IO Json := do
   match v with
@@ -150,7 +150,7 @@ def pyWords (s : String) : List String :=
 
 def sortStr (xs : List String) : List String := xs.mergeSort (fun a b => decide (a ≤ b))
 
-/-- The recorder's texture signature keys (`pipeline.TEX_SIG_KEYS`), after `index`. -/
+/-- The recorder's texture signature keys (`airlean/engine/pipeline.py` `TEX_SIG_KEYS`), after `index`. -/
 def texKeys : List String := ["index", "type", "pixel_format", "width", "height", "depth",
   "mipmap_levels", "array_length", "buffer_offset", "bytes_per_row"]
 
@@ -233,7 +233,7 @@ def underSystem (v : Json) : Bool :=
   | .arr ps => ps.any sys
   | p => sys p
 
-/-- `pipeline.apple_origin(d) is not None`. -/
+/-- `airlean/engine/pipeline.py` `apple_origin(d) is not None`. -/
 def appleOf (o : Json) (d : Dispatch) : Bool :=
   d.libraryPath.any (·.startsWith "/System/") || underSystem (field o "caller_image") ||
     underSystem (field o "linked_libraries")

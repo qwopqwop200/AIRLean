@@ -11,8 +11,10 @@ import Lean.Meta.Tactic.BVDecide.LRAT.Trim
 namespace AIRLean.Cmd.ProveCheck
 
 /-!
-`lake exe airlean-bin proveCheck SPEC KERNEL.ll [--cadical PATH] [--timeout S] [--samples N] [--seed N]
-[--cert DIR] [--check-cert DIR] [--max-steps N]`: prove mode (docs/analyses.md).
+`lake exe airlean-bin proveCheck SPEC KERNEL.ll [--equiv KERNEL2.ll] [--kernel2 NAME]
+[--cadical PATH] [--timeout S] [--conflicts N] [--samples N] [--seed N] [--jobs N]
+[--slice|--no-slice] [--only PAT] [--fc INDEX=HEX] [--cert DIR] [--check-cert DIR]
+[--cache-dir DIR] [--max-steps N] [--max-unroll K]`: prove mode (docs/analyses.md).
 
 Decides whether the kernel of `KERNEL.ll` (AIR text) meets the specification `SPEC` for every
 content of its input buffers under every schedule, in the semantics of `AIRLean.Sem`, and prints
@@ -991,7 +993,7 @@ end ProveCheck
 
 def main (args : List String) : IO UInt32 := do
   let sysroot ← IO.getEnv "LEAN_SYSROOT"
-  let rec opts : List String → ProveCheck.Opts → ProveCheck.Opts
+  let rec opts : List String → ProveCheck.Opts → Except String ProveCheck.Opts
     | "--cadical" :: p :: r, o => opts r { o with cadical := p }
     | "--timeout" :: t :: r, o => opts r { o with timeout := t.toNat?.getD o.timeout }
     | "--conflicts" :: t :: r, o => opts r { o with conflicts := t.toNat? }
@@ -1009,12 +1011,20 @@ def main (args : List String) : IO UInt32 := do
     | "--cache-dir" :: d :: r, o => opts r { o with cacheDir := some d }
     | "--equiv" :: p :: r, o => opts r { o with equiv := some p }
     | "--kernel2" :: k :: r, o => opts r { o with kernel2 := some k }
-    | a :: r, o => if o.spec.isEmpty then opts r { o with spec := a }
-        else opts r { o with air := a }
-    | [], o => o
-  let o := opts args { cadical := (sysroot.map (· ++ "/bin/cadical")).getD "cadical" }
+    | a :: r, o =>
+      if a.startsWith "-" then .error s!"unknown or incomplete option: {a}"
+      else if o.spec.isEmpty then opts r { o with spec := a }
+      else if o.air.isEmpty then opts r { o with air := a }
+      else .error s!"unexpected positional argument: {a}"
+    | [], o => .ok o
+  let usage := "usage: proveCheck SPEC KERNEL.ll [--equiv KERNEL2.ll] [--kernel2 NAME] [--cadical PATH] [--timeout S] [--conflicts N] [--samples N] [--seed N] [--jobs N] [--slice|--no-slice] [--only PAT] [--fc INDEX=HEX] [--cert DIR] [--check-cert DIR] [--cache-dir DIR] [--max-steps N] [--max-unroll K]"
+  let o ← match opts args { cadical := (sysroot.map (· ++ "/bin/cadical")).getD "cadical" } with
+    | .ok o => pure o
+    | .error e =>
+      IO.eprintln s!"proveCheck: {e}\n{usage}"
+      return 2
   if o.spec.isEmpty || o.air.isEmpty then
-    IO.eprintln "usage: proveCheck SPEC KERNEL.ll [--equiv KERNEL2.ll] [--kernel2 NAME] [--cadical PATH] [--timeout S] [--samples N] [--seed N] [--jobs N] [--slice|--no-slice] [--fc INDEX=HEX] [--cert DIR] [--check-cert DIR] [--cache-dir DIR] [--max-steps N]"
+    IO.eprintln usage
     return 2
   let r ← try
       (match o.equiv with

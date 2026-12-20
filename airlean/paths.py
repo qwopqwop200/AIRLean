@@ -41,6 +41,34 @@ import os
 import time
 from pathlib import Path
 
+__all__ = [
+    "CACHE",
+    "CACHE_MAX_ENV",
+    "CACHE_MAX_GB",
+    "CHECKOUT",
+    "EVICTABLE",
+    "GPU_CACHE",
+    "GPU_TMP",
+    "MAIN",
+    "OUT",
+    "RECORDER_DIR",
+    "RECORDINGS",
+    "REPO",
+    "RESULTS",
+    "VENVS",
+    "cache",
+    "cache_cap",
+    "corpus",
+    "find_recording",
+    "ggml_src",
+    "mlx_air_dir",
+    "mlx_air_root",
+    "recordings",
+    "require_checkout",
+    "results",
+    "trim_cache",
+]
+
 #: the directory holding the airlean package: the source checkout, or site-packages
 REPO = Path(__file__).resolve().parent.parent
 #: running from a source checkout (editable install), which has tests/, scripts/, docs/, ...

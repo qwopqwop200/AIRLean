@@ -16,11 +16,13 @@ import AIRLean.Sem.MonitorAddr
 import AIRLean.Rec.Case
 
 /-!
+# Taint monitor driver (`monitorcheck`)
+
 `lake exe airlean-bin monitorcheck < LAUNCHES`: the taint monitor (`AIRLean.Sem.Monitor`) on the evaluator,
 the check behind every DEFINITE finding of a monitored kind (`airlean/lean/monitor.py`, which asks
 it the tier of each finding of the interpreter's run).
 
-Input: one directory per line, either a launch (launch.json, `monitorlean.write_launch`: the
+Input: one directory per line, either a launch (launch.json, `airlean.lean.monitor.write_launch`: the
 AIR, the dispatch line as the recording writes it, the threadgroups to run, the seed, the step
 budget and the options; `Rec.Case.build` makes the case memory from it as the interpreter's setup
 does) or an `tests/leandiff.py` case (`case.json`, docs/developer.md; `tests/lean/test_lean_monitor.py`

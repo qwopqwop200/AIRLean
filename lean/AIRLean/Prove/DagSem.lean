@@ -222,7 +222,6 @@ theorem evalV_cons (hw : d.wfB = true) : d.Cons (d.evalV m0 mf) m0 mf := by
       rw [he]; unfold Dag.valN; simp only [hm.1, hi, ho', ho]
     rw [this]; simp only [BitVec.toNat_ofNat, hm.2]
 
-set_option linter.unusedVariables false in
 /-- Extending the DAG keeps the values of the old nodes (`hw` is not needed). -/
 theorem evalV_sub (h : d.Sub d') (hw : d'.wfB = true) {k : Nat} (hk : k < d.nodes.size) :
     d'.evalV m0 mf k = d.evalV m0 mf k := by
@@ -234,7 +233,6 @@ theorem evalV_sub (h : d.Sub d') (hw : d'.wfB = true) {k : Nat} (hk : k < d.node
     rw [getElem!_pos d'.nodes j (by have := h.1; omega), getElem!_pos d.nodes j hj, h.getElem hj]
   simp only [Dag.valAt, hn]; unfold Dag.valN; simp only [hi, ho, hq]
 
-set_option linter.unusedVariables false in
 /-- Without output nodes below `n`, the values below `n` do not depend on the bytes after (`hw`
 is not needed). -/
 theorem evalV_noOut (hw : d.wfB = true) {n : Nat} (ho : ∀ k l, d.outputs.get? k = some l → n ≤ k)

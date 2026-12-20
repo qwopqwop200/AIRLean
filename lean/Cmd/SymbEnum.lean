@@ -85,15 +85,25 @@ def main (args : List String) : IO UInt32 := do
     let line ← stdin.getLine
     if line.isEmpty then break
     if line.startsWith "=" || line.startsWith "#" then continue
+    let reqNat (s : String) : IO Nat :=
+      match s.toNat? with
+      | some n => pure n
+      | none => throw (IO.userError s!"bad nat: {s}")
+    let reqTerm (s : String) : IO Tm := do
+      let idx ← reqNat s
+      match st.terms[idx]? with
+      | some t => pure t
+      | none => throw (IO.userError s!"term index out of bounds: {s}")
     match (line.trimAscii.toString.splitOn " ").filter (· ≠ "") with
     | [] => pure ()
-    | ["conflicts", n] => st := { solver := mkSolver n.toNat! }
-    | ["push", x] => st := { st with solver := st.solver.push st.terms[x.toNat!]! }
-    | ["pop", k] => st := { st with solver := st.solver.pop k.toNat! }
+    | ["conflicts", n] => st := { solver := mkSolver (← reqNat n) }
+    | ["push", x] => st := { st with solver := st.solver.push (← reqTerm x) }
+    | ["pop", k] => st := { st with solver := st.solver.pop (← reqNat k) }
     | ["check", x] =>
       let s := st.solver
+      let tgt ← if x == "-" then pure none else some <$> reqTerm x
       let t0 ← IO.monoNanosNow
-      let (r, m, s') ← s.check st.tab (if x == "-" then none else some st.terms[x.toNat!]!)
+      let (r, m, s') ← s.check st.tab tgt
       let t1 ← IO.monoNanosNow
       let r := match r with | .sat => "sat" | .unsat => "unsat" | .unknown => "unknown"
       let vals := (m.toArray.filter (·.2 != 0)).map (fun (v, x) => (st.line.getD v 0, x))
@@ -105,7 +115,8 @@ def main (args : List String) : IO UInt32 := do
       stdout.flush
       st := { st with solver := s' }
     | k :: w :: rest =>
-      match term st.terms k w.toNat! rest with
+      let width ← reqNat w
+      match term st.terms k width rest with
       | .error e => throw (IO.userError e)
       | .ok b =>
         let (x, tab) := b.run st.tab

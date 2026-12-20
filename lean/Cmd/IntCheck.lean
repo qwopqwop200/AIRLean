@@ -73,9 +73,15 @@ def run (name : String) (w : Nat) (args : Array Val) : Except String (R Val) := 
         | .vec xs => Ty.vec xs.size (.int w)
         | _ => .int w
       return Int.V.select ty (← a 0) (← a 1) (← a 2)
-    | "trunc", [v] => return Int.V.cast .trunc v.toNat! (← a 0)
-    | "zext", [v] => return Int.V.cast .zext v.toNat! (← a 0)
-    | "sext", [v] => return Int.V.cast .sext v.toNat! (← a 0)
+    | "trunc", [v] => match v.toNat? with
+      | some dw => return Int.V.cast .trunc dw (← a 0)
+      | none => throw "bad cast width"
+    | "zext", [v] => match v.toNat? with
+      | some dw => return Int.V.cast .zext dw (← a 0)
+      | none => throw "bad cast width"
+    | "sext", [v] => match v.toNat? with
+      | some dw => return Int.V.cast .sext dw (← a 0)
+      | none => throw "bad cast width"
     | "freeze", [] => return Int.V.freeze 0 (← a 0)
     | _, _ => return Int.V.intrinsic name args
   | [] => throw "empty name"
@@ -101,7 +107,9 @@ partial def loop (inp : IO.FS.Stream) (out : IO.FS.Stream) : IO Unit := do
   let l ← inp.getLine
   if l.isEmpty then return
   let l := l.trimAsciiEnd.toString
-  if !l.isEmpty then out.putStrLn (line l)
+  if !l.isEmpty then
+    out.putStrLn (line l)
+    out.flush
   loop inp out
 
 def main : IO Unit := do

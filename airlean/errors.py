@@ -17,6 +17,22 @@ OK, FINDINGS, USAGE, UNTRUSTED, TOOL = 0, 1, 2, 3, 4
 
 FAIL_ON = frozenset({CONFIRMED, DEFINITE})
 
+__all__ = [
+    "FAIL_ON",
+    "FINDINGS",
+    "Interrupted",
+    "OK",
+    "RunStatus",
+    "TOOL",
+    "ToolError",
+    "UNTRUSTED",
+    "USAGE",
+    "Unsupported",
+    "UsageError",
+    "check_names",
+    "exit_code",
+]
+
 
 class UsageError(Exception):
     """A bad argument found after parsing, e.g. an unknown name: exit 2."""

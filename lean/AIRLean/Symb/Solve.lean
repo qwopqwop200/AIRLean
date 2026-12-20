@@ -8,8 +8,8 @@ import Lean.Meta.Tactic.BVDecide.LRAT.Trim
 /-!
 # Deciding a formula with a checked proof
 
-`solve` decides whether the goal of a `Prog` holds for every environment, as `lake exe
-symbcheck` answers (`lean/Cmd/SymbCheck.lean`, docs/lean.md "Bit-vector validity with a checked proof"):
+`solve` decides whether the goal of a `Prog` holds for every environment, as `lake exe airlean-bin
+symbcheck` answers (`lean/Cmd/SymbCheck.lean`, docs/lean.md "Bit-vector validity and prove mode"):
 the formula is simplified (`Prog.simpProg`), pruned to the cone of influence of the goal
 (`Prove.prune`), augmented with quotient facts (`Prog.withDivFacts`), simplified and bit-blasted
 (`Prog.cnfOf`; `plain`: `Prog.cnf` of the formula as it is), CaDiCaL solves the CNF, and

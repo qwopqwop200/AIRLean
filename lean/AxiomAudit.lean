@@ -6,9 +6,11 @@ import AIRLean
 
 `lake env lean AxiomAudit.lean` (in `lean/`) fails unless
 
-1. every theorem listed in `#audit_axioms` below exists, and
-2. every constant of the library (the modules `AIRLean` and `AIRLean.*`: theorems, definitions,
-   inductive types) depends on no axiom beyond `propext`, `Classical.choice` and `Quot.sound`.
+1. every theorem listed in `#audit_axioms` below exists and depends only on the allowed axioms, and
+2. every safe constant defined in the library modules (`AIRLean` and `AIRLean.*`, including
+   `LeanEval.*` and `MonitorCheck.*` namespaces defined under `AIRLean.Sem.*`: theorems,
+   definitions, inductive types) depends on no axiom beyond `propext`, `Classical.choice` and
+   `Quot.sound`.
 
 So a `sorry` (`sorryAx`), a `native_decide` or `bv_decide` proof (`Lean.ofReduceBool`,
 `Lean.trustCompiler`) or a new `axiom` anywhere in the library fails it, as does a listed

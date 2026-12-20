@@ -381,7 +381,7 @@ def callOrder (j : Json) : List (String × Bool) :=
    ("cpu", isTrue (get j "cpu_ok")),
    ("fresh", pyEq (get j "fresh") (.str "REPRODUCED"))]
 
-/-- `noninterference.py` (outside-view byte refill): refilling bytes strictly outside an input
+/-- `airlean/gpu/noninterference.py` (outside-view byte refill): refilling bytes strictly outside an input
 view (or past its storage extent) with sentinels A, B, A, B changes the output 3/3 on exact
 inputs while A1 == A2 and B1 == B2, and repeats in a fresh process. -/
 def nonInterference (j : Json) : List (String × Bool) :=
@@ -391,7 +391,7 @@ def nonInterference (j : Json) : List (String × Bool) :=
    ("A/B/A/B stable", isTrue (get j "abab_stable")),
    ("fresh", pyEq (get j "fresh") (.str "REPRODUCED"))]
 
-/-- `noninterference.py` (contiguous-copy layout replay): re-running a recorded exact op on
+/-- `airlean/gpu/noninterference.py` (contiguous-copy layout replay): re-running a recorded exact op on
 contiguous copies of its non-contiguous inputs differs 3/3 on finite inputs, passes A/B/A/B
 stability, and repeats in a fresh process. -/
 def layoutReplay (j : Json) : List (String × Bool) :=

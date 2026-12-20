@@ -81,10 +81,6 @@ structure SentinelLead where
   callee : String
   deriving Repr, BEq
 
-/-- Association lookup returning the first matching entry. -/
-def look {α : Type} (l : List (String × α)) (n : String) : Option α :=
-  (l.find? (·.1 == n)).map (·.2)
-
 /-- Seed info recorded for a `phi` or `select` instruction that carries a finite sentinel. -/
 structure Seed where
   dir : Dir

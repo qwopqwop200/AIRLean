@@ -51,7 +51,7 @@ inductive Dir where
   | raw | war | waw
   deriving DecidableEq, Repr
 
-/-- `races.OBSERVED_UNORDERED`: the unordered relations MEASURED to overlap on Apple M4, in
+/-- `airlean/hazard/races.py` `OBSERVED_UNORDERED`: the unordered relations MEASURED to overlap on Apple M4, in
 every direction (docs/apple-gpu.md 6): one concurrent encoder without a barrier, two commands of
 one `executeCommandsInBuffer` call in a serial encoder without `setBarrier` between them, two
 Metal 4 compute encoders of one command buffer without a queue barrier or fence

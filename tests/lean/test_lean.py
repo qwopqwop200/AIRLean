@@ -629,11 +629,12 @@ def test_bounds_gen_encloses_lean(boundsgen):
                        timeout=600)
     assert r.returncode == 0, r.stderr
     bad = []
-    for (name, args), line in zip(cases, r.stdout.split(), strict=True):
-        lo, hi = (float(v) for v in getattr(bg, "_" + name)(*[bg._pt(a) for a in args]))
-        exact = F(line)
-        if not ((lo == -np.inf or F(lo) <= exact) and (hi == np.inf or exact <= F(hi))):
-            bad.append((name, args, lo, line, hi))
+    with np.errstate(all="ignore"):
+        for (name, args), line in zip(cases, r.stdout.split(), strict=True):
+            lo, hi = (float(v) for v in getattr(bg, "_" + name)(*[bg._pt(a) for a in args]))
+            exact = F(line)
+            if not ((lo == -np.inf or F(lo) <= exact) and (hi == np.inf or exact <= F(hi))):
+                bad.append((name, args, lo, line, hi))
     assert len(fns) > 30 and bad == []
 
 

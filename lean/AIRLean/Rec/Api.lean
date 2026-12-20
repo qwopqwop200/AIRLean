@@ -76,7 +76,7 @@ def apiTable (w : String) (t : TraceAcc) (validation : Array String) (quiet : Ha
   return Json.mkObj [("cbs", .arr cbs), ("releases", .arr releases), ("concurrent", .arr conc),
     ("validation", .arr (validation.map .str))]
 
-/-- A census as `recording._census` keeps it, as the residency row reads it: whether it is
+/-- A census as `airlean/record/reader.py` (`_census`) / `airlean/hazard/apicheck.py` keeps it, as the residency row reads it: whether it is
 complete (`true`, nothing else) and the selectors of its calls, once per (class, selector) in
 first-seen order; none when it is absent or malformed (a call that is not
 `[class, selector, count]` with a whole-number count; Python's `str` of a class or selector that

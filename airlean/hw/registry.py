@@ -157,7 +157,8 @@ def validate_profile(
     os_build = data.get("os_build")
     if not isinstance(os_build, str) or not _BUILD_RE.match(os_build):
         errors.append(f"os_build must be uppercase alphanumeric, got {os_build!r}")
-    if all(isinstance(x, str) and x for x in (pid, chip, macos, os_build)):
+    if (isinstance(pid, str) and pid and isinstance(chip, str) and chip
+            and isinstance(macos, str) and macos and isinstance(os_build, str) and os_build):
         want_slug = slug_for(chip, macos, os_build)
         if pid != want_slug:
             errors.append(f"id {pid!r} does not match canonical slug {want_slug!r}")

@@ -411,7 +411,7 @@ def fetch_ggml(spec: str, keep=()) -> tuple:
         shutil.rmtree(tmp, ignore_errors=True)
         b = find(bid)
         if b is None or not intact(b):
-            raise ToolError(f"{final} exists but is not the intact build of its manifest; delete it")
+            raise ToolError(f"{final} exists but is not the intact build of its manifest; delete it") from None
         touch(b)
         return b, False
     touch(manifest)
@@ -475,7 +475,7 @@ def fetch(lib: str, spec: str, python: str | None = None, keep=()) -> tuple:
         shutil.rmtree(tmp, ignore_errors=True)
         b = find(bid)
         if b is None or not intact(b):
-            raise ToolError(f"{final} exists but is not the intact build of its manifest; delete it")
+            raise ToolError(f"{final} exists but is not the intact build of its manifest; delete it") from None
         touch(b)
         return b, False
     touch(manifest)

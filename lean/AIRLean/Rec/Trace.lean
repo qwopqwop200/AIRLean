@@ -383,7 +383,7 @@ def TraceAcc.json (t : TraceAcc) : Json :=
     if texs.isEmpty then [] else [("textures", .arr (texs.map nj).toArray)])
 
 /-- The runs `[a, b]` of the integers from `lo` (none: the first of `seen`) to the last of the
-sorted list `seen` that are not in it (`recording.missing`). -/
+sorted list `seen` that are not in it (`airlean/record/reader.py` `missing`). -/
 def missingRuns : List Nat → Option Nat → List (Nat × Nat) → List (Nat × Nat)
   | [], _, acc => acc.reverse
   | v :: vs, nxt, acc =>
@@ -391,7 +391,7 @@ def missingRuns : List Nat → Option Nat → List (Nat × Nat) → List (Nat ×
     missingRuns vs (some (match nxt with | some x => max x (v + 1) | none => v + 1)) acc
 
 /-- What the meta file says about a process image for the trace and the Metal API rules
-(`recording.meta_images`): its number of start lines, the `n` of the event lines the recorder
+(`airlean/record/reader.py` `meta_images`): its number of start lines, the `n` of the event lines the recorder
 could not write (`lost_n`), the messages of its "api-validation" notes (`validation`), the
 `census` of its last exit line (none after an exec line) and the seqs of its "late-residency"
 notes (`late_residency`). -/

@@ -335,9 +335,6 @@ inductive Scope where
   | device
   deriving DecidableEq, BEq, Repr
 
-def Scope.fromMetal (sc : Nat) : Scope :=
-  if sc ≤ 1 then .threadgroup else .device
-
 /-- Does scope `s` include communication between threadgroups `g1` and `g2`? -/
 def Scope.includes : Scope → Nat → Nat → Bool
   | .device, _, _ => true

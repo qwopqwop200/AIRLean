@@ -10,15 +10,15 @@ import AIRLean.Overflow.Model
 conditions and rematerialisation take a fuel or depth argument; loops are bounded `for`s), so
 the constructs can be proved: `Overflow/LowerProof.lean` (integer binary instructions) and
 `Overflow/LowerSpec.lean` (operands, casts, conditions, `select`, `min`/`max`, `getelementptr`,
-phi moves). Their composition into the whole kernel is checked by the differential tests
-against `airlean/checks/overflow.py` (`tests/lean/test_lean_overflow.py`). It follows `overflow.py`'s
+phi moves). Their composition into the whole kernel is tested directly in
+`tests/lean/test_lean_overflow.py`. It follows the former Python overflow analysis's
 reading of the IR:
 
 * integer SSA values are registers; an integer vector is one register per lane;
 * a pointer is its root (the kernel buffer argument it was derived from, if any) and a
   register with its byte offset; `getelementptr` sign-extends a narrow index (a `sext` of the
   model, where a wrapped index shows) and adds `index * element size` in 64 bits;
-* sources are `havoc`s keyed like `overflow.py`'s leaves (`tid.x`, `p:n`, `c:stride+0:32`,
+* sources are `havoc`s keyed as leaves (`tid.x`, `p:n`, `c:stride+0:32`,
   `fc:name`), with its realism ranges, or the recorded values of a launch;
 * every load, store, atomic and pointer argument of a call through a buffer argument is an
   access (`Ins.acc`);
@@ -130,7 +130,7 @@ def lift {α} (x : Except String α) : LM α := match x with
   | .ok a => pure a
   | .error e => throw e
 
-/-- `overflow.py`'s realism range of a source of `w` bits (`signed`, `nonneg`). -/
+/-- Realism range of a source of `w` bits (`signed`, `nonneg`). -/
 def srcRange (w : Nat) (signed nonneg : Bool) : Int × Int :=
   if w == 1 then (0, 1)
   else if w > 40 then (if nonneg || !signed then 0 else -2 ^ 40, 2 ^ 40 - 1)
@@ -177,7 +177,7 @@ def ring (op : ROp) (a b : Opnd) : LM Opnd := do
 
 /-- Loaded data and other opaque values have no exact value to wrap from: an extension of one,
 or an anchored operation on one, is a new opaque value in the range of the result (as
-`overflow.py` attributes a wrap only to arithmetic on non-data values). -/
+a wrap is attributed only to arithmetic on non-data values). -/
 def isData : Opnd → LM Bool
   | .r r => return (← get).data.contains r
   | .k _ => return false
@@ -254,7 +254,7 @@ def builtinShort : String → String
   | "air.grid_origin" => "gorigin"
   | b => (b.replace "air." "")
 
-/-- `overflow.py`'s ranges for builtins (free sizes). -/
+/-- Realism ranges for builtins (free sizes). -/
 def builtinRange (base : String) (w : Nat) : Int × Int :=
   let top : Int := 2 ^ w - 1
   let r : Int × Int := match base with
@@ -609,7 +609,7 @@ def tzNat (x : Nat) : Nat := Id.run do
       x := x / 2; n := n + 1
   return n
 
-/-- Known trailing zero bits of an integer value (as `overflow.py`'s `_trailing_zeros`),
+/-- Known trailing zero bits of an integer value (mirroring the former `_trailing_zeros`),
 following definitions `depth` deep (`tzDepth` at the top). -/
 def trailingZeros (e : Env) : Nat → Value → Nat
   | _, .int _ v => if v == 0 then 64 else tzNat v.natAbs
@@ -701,7 +701,7 @@ def castRV (op : CastOp) (dst : Ty) (m : Module) : RV → LM RV
 arithmetic, casts, `getelementptr`, `select`), down to phis, loads and other sources. In SSA
 the operands hold the values they held at the definitions, so this is the same value; the
 analysis sees it with what is known at this point (the branch conditions on the way here),
-as `overflow.py` does with the path conditions of an access. -/
+with the path conditions of an access. -/
 def rematDef (e : Env) (again : Value → LM RV) (v : Value) (n : String) (t : Ty) (i : Instr) :
       LM RV := do
       match i.op with
@@ -791,7 +791,7 @@ private def isKnownScalarIntType (tn : String) : Bool :=
    "uchar", "ushort", "uint", "ulong", "uint8", "uint16", "uint32", "uint64",
    "unsigned", "size_t", "ptrdiff_t", "bool"].any (tn.startsWith ·)
 
-/-- A scalar read from a constant buffer at a constant offset (`overflow.py`'s `c:` leaves). -/
+/-- A scalar read from a constant buffer at a constant offset (`c:` leaves). -/
 def constLoad (e : Env) (idx off w : Nat) : LM Opnd := do
   let ka := e.k.args[idx]?
   let nm := match ka with
@@ -1037,7 +1037,7 @@ def instr (e : Env) (i : Instr) : LM Unit := do
   | .freeze a => defn (← value e a)
   | .phi _ => do
     let v ← lookup e res i.ty
-    -- `overflow.py`'s assumption: a loop counter stays in its type's range
+    -- realism assumption: a loop counter stays in its type's range
     match e.ivs.get? res, v with
     | some signed, .int w (.r d) =>
       let (lo, hi) : Int × Int := if signed then (-2 ^ (w - 1), 2 ^ (w - 1) - 1) else (0, 2 ^ w - 1)
@@ -1233,7 +1233,7 @@ def computeRoots (m : Module) (f : Function) (k : KernelInfo) : Std.HashMap Stri
     if !changed then break
   return r
 
-/-! ### Loop counters (as `overflow.py`'s `_iv_step` / `_iv_signed`) -/
+/-! ### Loop counters (induction-variable step and signedness) -/
 
 def succs (i : Instr) : List String :=
   match i.op with
@@ -1252,7 +1252,7 @@ def opLocals : Op → List String
   | _ => []
 
 /-- Header phis stepped on every back edge by the same loop-invariant `add`/`sub` (as
-`overflow.py`'s `_iv_step`), with whether their range is signed (`_iv_signed`: the step is
+induction-variable step), with whether their range is signed (the step is
 `nsw`, or else not `nuw` and the counter feeds a `sext` or a signed comparison). -/
 def ivPhis (f : Function) (defs : Std.HashMap String Instr) (labels : Std.HashMap String Nat) :
     Std.HashMap String Bool := Id.run do
@@ -1409,7 +1409,7 @@ def recordedPrelude (ctx : Ctx) : LM Unit := do
                  ("dsgptg", sgptgVal), ("dqgptg", qgptgVal)] do
     modify fun s => { s with builtins := s.builtins.insert s!"{k}.x" v }
 
-/-- `overflow.py`'s facts about thread positions (free sizes), for the builtins in use. -/
+/-- Facts about thread positions (free sizes), for the builtins in use. -/
 def freeAssumes : LM Unit := do
   let bs := (← get).builtins
   for a in axes do

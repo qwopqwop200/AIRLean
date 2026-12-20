@@ -20,8 +20,8 @@ one kernel:
   branch whose incoming values are not all the same; to the least fixed point. The join region
   of a branch is the blocks reachable from its successors before its immediate post-dominator,
   and that block (`AIRLean.IR.CFG.ipdoms`, `region`);
-* a barrier: a call to `air.wg.barrier`, or to a function that calls one (followed through at
-  most 8 calls, as the Python lint did);
+* a barrier: a call to `air.wg.barrier` or `air.simdgroup.barrier*`, or to a function that calls
+  one (followed through at most 8 calls, as the Python lint did);
 * from each successor of a thread-dependent `br`/`switch`, the first barrier on every path (a
   path that returns adds none); a lead when two successors reach different non-empty sets.
 

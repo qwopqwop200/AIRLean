@@ -11,8 +11,6 @@ values, and keeps the size of the register array of every thread it gives.
 namespace AIRLean.Prove
 open AIRLean.Symb AIRLean.IR AIRLean.Sem AIRLean.Sem.Eval
 
-set_option linter.unusedSimpArgs false
-
 /-- `m` extends the DAG when it succeeds, and its result satisfies `Q`. -/
 def SPres {α : Type} (m : SM α) (Q : α → Prop) : Prop :=
   ∀ ss a ss', m.run ss = .ok (a, ss') → ss.dag.Sub ss'.dag ∧ (∀ x ∈ ss.obls, x ∈ ss'.obls) ∧ Q a

@@ -12,8 +12,6 @@ and structs, and that `isDense` implies every byte of the encoded region is `stI
 namespace AIRLean.Prove
 open AIRLean.Symb AIRLean.IR AIRLean.Sem
 
-set_option linter.unusedSimpArgs false
-
 /-! ## Layout fuel monotonicity & `codecSize` -/
 
 theorem infoF_mono (L : Layout) : ∀ {f1 f2 : Nat} {ty : Ty} {i : Info},

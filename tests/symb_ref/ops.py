@@ -246,7 +246,7 @@ def try_merge(eng, st, fr, c, t, f):
                 try:
                     mv = _sel1(eng, gS, val, acc[0], phi.ty)
                 except _NeedFork:
-                    raise _NoMerge()
+                    raise _NoMerge() from None
                 acc = (mv, pmerge(eng, pguard(poi, ge), pguard(acc[1], bv.Not(ge))))
             out.append((phi.res, acc))
         if any(s2.next_uid != st.next_uid for s2, _ in done):

@@ -526,9 +526,10 @@ def kindOf (k : String) (w s incl cf : Nat) : Option CollKind :=
 
 def collLine (line : String) : String := Id.run do
   let ws := (line.trimAscii.toString.splitOn " ").filter (· ≠ "")
-  let nums := (ws.drop 1).map (·.toNat!)
+  let some head := ws[0]? | return "err parse"
+  let some nums := (ws.drop 1).mapM String.toNat? | return "err parse"
   let [quad, w, s, incl, cf, msk, nargs] := nums.take 7 | return "err parse"
-  let some k := kindOf ws[0]! w s incl cf | return "err kind"
+  let some k := kindOf head w s incl cf | return "err kind"
   let mut vals := nums.drop 7
   let mut act : Array (Option (Array Val)) := Array.replicate SIMD none
   for l in [0:SIMD] do
@@ -548,25 +549,39 @@ poison); or `mma fmt ftz` and 32 lanes of `a0 a1 b0 b1 c0 c1`. Per lane the resu
 (`P` poison, `-` inactive), two per lane for `mma`. -/
 def fcollLine (line : String) : String := Id.run do
   let ws := (line.trimAscii.toString.splitOn " ").filter (· ≠ "")
+  let some head := ws[0]? | return "err parse"
   let fmt (n : String) : FKind := match n with | "1" => .half | "2" => .bfloat | _ => .float
-  let leaf (k : FKind) (x : String) : Val := if x == "p" then .poison (.float k) else .flt k x.toNat!.toUInt64
+  let leaf? (k : FKind) (x : String) : Option Val :=
+    if x == "p" then some (.poison (.float k))
+    else x.toNat?.map fun n => .flt k n.toUInt64
   let hexOf : Val → String
     | .flt _ b => String.ofList (Nat.toDigits 16 b.toNat)
     | .poison _ => "P"
     | _ => "?"
-  if ws[0]! == "mma" then
-    let k := fmt ws[1]!
+  if head == "mma" then
+    let some fStr := ws[1]? | return "err parse"
+    let some ftzStr := ws[2]? | return "err parse"
+    let k := fmt fStr
     let vals := (ws.drop 3).toArray
-    let act := (Array.range SIMD).map fun l =>
-      some ((Array.range 3).map fun i => Val.vec #[leaf k vals[6 * l + 2 * i]!, leaf k vals[6 * l + 2 * i + 1]!])
-    match collAll { kind := .mma k, ftz := ws[2]! == "1" } act with
+    if vals.size < 6 * SIMD then return "err parse"
+    let mut act : Array (Option (Array Val)) := #[]
+    for l in [0:SIMD] do
+      let mut mat : Array Val := #[]
+      for i in [0:3] do
+        let some v0 := (vals[6 * l + 2 * i]?).bind (leaf? k) | return "err parse"
+        let some v1 := (vals[6 * l + 2 * i + 1]?).bind (leaf? k) | return "err parse"
+        mat := mat.push (Val.vec #[v0, v1])
+      act := act.push (some mat)
+    match collAll { kind := .mma k, ftz := ftzStr == "1" } act with
     | .error _ => return "err"
     | .ok outs => return " ".intercalate <| outs.toList.map fun o => match o.val with
-      | .vec es => s!"{hexOf es[0]!} {hexOf es[1]!}"
+      | .vec es => match es[0]?, es[1]? with
+        | some e0, some e1 => s!"{hexOf e0} {hexOf e1}"
+        | _, _ => "?"
       | _ => "?"
-  let [kd, quad, f, ftz, incl, msk] := ws.take 6 | return "err parse"
+  let [kd, quad, f, ftz, incl, mskStr] := ws.take 6 | return "err parse"
   let k := fmt f
-  let msk := msk.toNat!
+  let some msk := mskStr.toNat? | return "err parse"
   let op : RedOp := match kd with
     | "sum" | "prefix_sum" => .sum | "product" | "prefix_product" => .product
     | "min" => .min | _ => .max
@@ -576,7 +591,9 @@ def fcollLine (line : String) : String := Id.run do
   let mut act : Array (Option (Array Val)) := Array.replicate SIMD none
   for l in [0:SIMD] do
     if (msk >>> l) % 2 == 1 then
-      act := act.set! l (some #[leaf k vals.head!])
+      let some tok := vals.head? | return "err parse"
+      let some v := leaf? k tok | return "err parse"
+      act := act.set! l (some #[v])
       vals := vals.drop 1
   match collAll { kind, quad := quad == "1", ftz := ftz == "1" } act with
   | .error _ => return "err"

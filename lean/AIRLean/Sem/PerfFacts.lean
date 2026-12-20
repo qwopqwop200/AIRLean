@@ -26,7 +26,7 @@ grouped (`St.dropped`). These are observations of one run, never a verdict.
 
 namespace AIRLean.Sem.PerfFacts
 
-/-- `perf.FACT_MAX_ACCESSES`: lane accesses kept per threadgroup. -/
+/-- `tests/perf_ref.py:14` (`FACT_MAX_ACCESSES`): lane accesses kept per threadgroup. -/
 def maxAccesses : Nat := 2 ^ 18
 
 /-- One lane's access: address space, allocation, offset in the `MTLBuffer` (threadgroup memory:
