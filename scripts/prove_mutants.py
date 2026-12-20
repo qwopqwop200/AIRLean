@@ -99,7 +99,7 @@ MUTANTS: tuple[Mutant, ...] = (
     Mutant(
         name="provecheck-skip-vacuity-check",
         rel_path="lean/Cmd/ProveCheck.lean",
-        old="  if s.reqs.isEmpty || samplesPassedReq > 0 then",
+        old="  if reqs.isEmpty || samplesPassedReq > 0 then",
         new="  if true then",
         tests=("tests/symb/test_prove_cache_vacuity.py",),
         why="silences vacuous precondition detection when requires is unsatisfiable",

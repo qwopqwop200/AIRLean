@@ -81,6 +81,12 @@ inductive Opq where
   | fpick (isMax fz : Bool) (k : FKind)
   /-- `Float.flush`: subnormal flush (SIMD exclusive float prefix scan). -/
   | fflush (k : FKind)
+  /-- `Group.fmaF32`: fp32 `simdgroup_matrix` multiply-accumulate FMA step. -/
+  | mmaFma32 (ftz : Bool)
+  /-- `Float.cvtR k .float (Float.roundE .float)`: `simdgroup_matrix` fp16/bf16 → fp32 promotion. -/
+  | mmaCvtF32 (k : FKind)
+  /-- `Float.cvtR .float .bfloat Float.roundBf`: `simdgroup_matrix` fp32 → bf16 result conversion. -/
+  | mmaCvtBf
   deriving BEq, Repr, Inhabited
 
 def FBin.code : Float.FBin → Nat
@@ -117,6 +123,9 @@ instance : Hashable Opq where
     | .fdivide k ftz => mixHash 24 (mixHash (hash k) (hash ftz))
     | .fpick mx fz k => mixHash 25 (mixHash (hash mx) (mixHash (hash fz) (hash k)))
     | .fflush k => mixHash 26 (hash k)
+    | .mmaFma32 ftz => mixHash 27 (hash ftz)
+    | .mmaCvtF32 k => mixHash 28 (hash k)
+    | .mmaCvtBf => mixHash 29 0
 
 /-- Result width of an opaque operation: exact format width `k.bits` for floats, 1 for
 comparisons/predicates, `w` for float-to-int conversions. -/
@@ -127,6 +136,8 @@ def Opq.width : Opq → Nat
   | .fsat k _ | .fclamp k _ | .fmax3 _ k _ | .fmedian3 k _ | .fsqrt k _
   | .fdim k _ | .fmod k _ | .fstep k _ | .fdivide k _ | .fpick _ _ k | .fflush k => k.bits
   | .fpext _ ko _ | .fptrunc _ ko _ | .fconvert _ ko _ | .itof _ _ ko | .airItof _ _ ko _ => ko.bits
+  | .mmaFma32 _ | .mmaCvtF32 _ => 32
+  | .mmaCvtBf => 16
 
 /-- Width at which operand `i` is read: `k.bits` for float operands, `w` for integer operands. -/
 def Opq.argWidth : Opq → Nat → Nat
@@ -136,7 +147,8 @@ def Opq.argWidth : Opq → Nat → Nat
   | .fsatI _ _ k _, _ | .fabs k, _ | .fminmax _ k _, _ | .fround _ _ k _, _
   | .fsat k _, _ | .fclamp k _, _ | .fmax3 _ k _, _ | .fmedian3 k _, _
   | .fsqrt k _, _ | .fdim k _, _ | .fmod k _, _ | .fstep k _, _ | .fdivide k _, _
-  | .fpick _ _ k, _ | .fflush k, _ => k.bits
+  | .fpick _ _ k, _ | .fflush k, _ | .mmaCvtF32 k, _ => k.bits
+  | .mmaFma32 _, _ | .mmaCvtBf, _ => 32
 
 /-- The meaning of an opaque operation on its operands' values (as `Sem.Concrete` computes it on
 `Val.flt` / `Val.int` bit patterns). -/
@@ -168,6 +180,9 @@ def Opq.eval (o : Opq) (x y z : UInt64) : UInt64 :=
   | .fdivide k ftz => (if k == .float then Float.binop .div k ftz x y else Float.wrapBin .div k ftz x y).bits
   | .fpick mx fz k => Group.fpick mx fz k x y
   | .fflush k => Float.flush k x
+  | .mmaFma32 ftz => Group.fmaF32 ftz x y z
+  | .mmaCvtF32 k => Float.cvtR k .float (Float.roundE .float) x
+  | .mmaCvtBf => Float.cvtR .float .bfloat Float.roundBf x
 
 /-- The DAG of a prove run: the nodes of a `Symb.Prog` and what its `var` nodes stand for. -/
 structure Dag where

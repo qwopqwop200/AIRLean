@@ -147,6 +147,8 @@ structure STh where
   depth : Nat := 0
   steps : Nat
   priv : SPriv := {}
+  /-- Thread's SIMD lane (`tidx % 32`), used by `simdgroup_matrix_8x8` intrinsics. -/
+  lane : Nat := 0
   deriving Inhabited
 
 /-- What one step did. -/
@@ -168,6 +170,10 @@ inductive SOut where
   | memcpy (dst src : SV) (n : Nat) (th : STh)
   /-- A SIMD-group collective (`air.simd_*`, `air.quad_*`, `simdgroup_barrier`). -/
   | coll (site prio : Nat) (c : Group.Coll) (args : Array SV) (dst : Option Nat) (th : STh)
+  /-- `air.simdgroup_matrix_8x8_load` of a lane's two elements from shared memory. -/
+  | matLoad (ety : Ty) (n : Nat) (p0 p1 : SV) (dst : Nat) (th : STh)
+  /-- `air.simdgroup_matrix_8x8_store` of a lane's two elements to shared memory. -/
+  | matStore (ety : Ty) (v0 v1 p0 p1 : SV) (th : STh)
   | barrier (prio line : Nat) (th : STh)
   | done
   /-- The concrete step faults on every input that reaches it. -/
@@ -732,6 +738,60 @@ def isMemcpy (name : String) : Bool :=
   | "llvm" :: "memmove" :: _ => true
   | _ => false
 
+def isMatLoad (name : String) : Bool :=
+  name.startsWith "air.simdgroup_matrix_8x8_load" && !name.startsWith "llvm.lifetime"
+
+def isMatStore (name : String) : Bool :=
+  name.startsWith "air.simdgroup_matrix_8x8_store" && !name.startsWith "llvm.lifetime" &&
+  !name.startsWith "air.simdgroup_matrix_8x8_load"
+
+def matInitOf (name : String) : Option Bool :=
+  match name.splitOn "." with
+  | "air" :: fam :: _ =>
+    if fam.startsWith "simdgroup_matrix_8x8_" then
+      let op := (fam.drop 21).toString
+      if fam == "simdgroup_matrix_8x8_init_filled" && op == "init_filled" then some true
+      else if (fam == "simdgroup_matrix_8x8_init_diag" && op == "init_diag") ||
+              (fam == "simdgroup_matrix_8x8_init_diagonal" && op == "init_diagonal") then some false
+      else none
+    else none
+  | _ => none
+
+/-- Constant 2-element signed 64-bit integer vector for `simdgroup_matrix` stride/origin. -/
+def matPairS : SV → SM (Int × Int)
+  | .vec [.int w1 (.imm a), .int w2 (.imm b)] =>
+    let s64 (x : Nat) : Int := if x ≥ 0x8000000000000000 then (x : Int) - 2 ^ 64 else x
+    if okW w1 && a < 2 ^ w1 && okW w2 && b < 2 ^ w2 then pure (s64 a, s64 b)
+    else unsup "simdgroup_matrix address operand"
+  | _ => unsup "simdgroup_matrix address operand"
+
+/-- Constant `(stride, origin)` pair for `simdgroup_matrix` address operands. -/
+def matStOrgS (rest : List SV) : SM ((Int × Int) × (Int × Int)) := do
+  let s64 (x : Nat) : Int := if x ≥ 0x8000000000000000 then (x : Int) - 2 ^ 64 else x
+  match rest with
+  | .int w (.imm e) :: o :: .int wt (.imm t) :: _ =>
+    if okW w && e < 2 ^ w && okW wt && t < 2 ^ wt then
+      let org ← matPairS o
+      if t == 0 then pure ((1, s64 e), org) else pure ((s64 e, 1), (org.2, org.1))
+    else unsup "simdgroup_matrix address operands"
+  | .vec _ :: s :: o :: _ => pure (← matPairS s, ← matPairS o)
+  | _ => unsup "simdgroup_matrix address operands"
+
+/-- Constant `Group.matOffsets` on symbolic operands (`stride`/`origin`/`transpose` constants). -/
+def matOffsetsS (lane esz : Nat) (rest : List SV) : SM (Int × Int) := do
+  let (st, org) ← matStOrgS rest
+  let (r, col) := Group.fragCoords lane
+  let off (k : Nat) : Int := (((col + k : Nat) : Int) + org.1) * st.1 + ((r : Int) + org.2) * st.2
+  pure (off 0 * esz, off 1 * esz)
+
+/-- Add a constant byte offset `d` to a 64-bit signed pointer offset `off`, with a signed
+no-overflow obligation so `(res.val V 64).toInt = (off.val V 64).toInt + d`. -/
+def shiftOffS (off : Arg) (d : Int) : SM Arg := do
+  let some di := offImm d | unsup "simdgroup_matrix offset out of 64-bit range"
+  let r ← bin .add 64 off (.imm di)
+  oblige (← noOvf sext .add 64 65 off (.imm di) r) "simdgroup_matrix pointer offset overflow"
+  pure r
+
 /-- The 64-bit address encoding of pointer `(al, off)` (`Ptr.toAddr?`), with an obligation that
 the offset stays inside the allocation's address window. -/
 def ptrAddr (al : Nat) (off : Arg) : SM Arg := do
@@ -1214,11 +1274,61 @@ def step (c : Code) (th : STh) : SM SOut := do
     let fregs := (List.range avs.length).foldl
       (fun r i => r.setIfInBounds (i + 1) (avs.getD i .unset)) init
     let fr : SFrame := ⟨th.fn, th.pc + 1, regs, th.allocs, th.rdst⟩
-    pure (.next ⟨g, 0, fregs, [], ins.dst, fr :: th.stack, th.depth + 1, steps, th.priv⟩)
+    pure (.next ⟨g, 0, fregs, [], ins.dst, fr :: th.stack, th.depth + 1, steps, th.priv, th.lane⟩)
   | .ext name rty args =>
     exactOnly
+    if isMatStore name then
+      match args.toList with
+      | vOp :: restOps =>
+        let vFrag ← fetchS regs vOp
+        let .vec (e0 :: e1 :: _) := vFrag | unsup s!"{name}: value"
+        discard (defined e0)
+        discard (defined e1)
+        let (.flt k0 a0, .flt k1 a1) := (e0, e1) | unsup s!"{name}: value"
+        unless k0 == k1 && k0 != .double do unsup s!"{name}: value"
+        let restVs ← restOps.mapM fetch
+        match restVs with
+        | .ptr as al off :: rest =>
+          unless 0 < as && as ≤ 3 && rest.all (fun x => !x.hasPtr) do unsup s!"{name}: pointer"
+          let .ok ti := c.L.info (.float k0) | unsup s!"{name}: layout"
+          unless ti.size == k0.bits / 8 do unsup s!"{name}: layout"
+          let (d0, d1) ← matOffsetsS th.lane ti.size rest
+          let off0 ← shiftOffS off d0
+          let off1 ← shiftOffS off d1
+          pure (.matStore (.float k0) (.flt k0 a0) (.flt k0 a1) (.ptr as al off0) (.ptr as al off1)
+            { th with pc := th.pc + 1, steps })
+        | _ => unsup s!"{name}: pointer"
+      | [] => unsup s!"{name}: operands"
+    else
     let vs ← args.toList.mapM fetch
-    if isLifetime name then
+    if isMatLoad name then
+      match rty, vs with
+      | .vec n (.float k), .ptr as al off :: rest =>
+        unless 2 ≤ n && k != .double && 0 < as && as ≤ 3 && rest.all (fun x => !x.hasPtr) do
+          unsup s!"{name}: operands"
+        let .ok ti := c.L.info (.float k) | unsup s!"{name}: layout"
+        unless ti.size == k.bits / 8 do unsup s!"{name}: layout"
+        let (d0, d1) ← matOffsetsS th.lane ti.size rest
+        let off0 ← shiftOffS off d0
+        let off1 ← shiftOffS off d1
+        pure (.matLoad (.float k) n (.ptr as al off0) (.ptr as al off1) ins.dst
+          { th with pc := th.pc + 1, steps })
+      | _, _ => unsup s!"{name}: operands"
+    else if let some isFilled := matInitOf name then
+      unless vs.all (fun x => !x.hasPtr) do unsup s!"{name} on a pointer"
+      match isFilled, c.L.resolve rty, vs with
+      | true, .vec n _, v :: _ =>
+        pure (put (.vec (List.replicate n v)))
+      | false, .vec n e, v :: _ =>
+        match c.L.resolve e with
+        | .float k =>
+          let (r, col) := Group.fragCoords th.lane
+          let z : SV := .flt k (.imm 0)
+          pure (put (.vec ([if r == col then v else z, if r == col + 1 then v else z] ++
+            List.replicate (n - 2) z)))
+        | _ => unsup s!"{name}: type"
+      | _, _, _ => unsup s!"{name}: operands"
+    else if isLifetime name then
       match vs with
       | [.int _ _, .ptr as al _] =>
         if (as != 0 && as != 4) || al == 0 then
@@ -1274,8 +1384,17 @@ def step (c : Code) (th : STh) : SM SOut := do
     discard (args.toList.mapM fetch)
     pure (.coll ins.line prio { kind := .sync } #[] none { th with pc := th.pc + 1, steps })
   | .sync (.simd name consts) rty args prio =>
-    let vs ← args.toList.mapM fetch
     let .ok coll := GroupEval.collOf name rty consts c.ftz | unsup s!"collective {name}"
+    let vs ← match coll.kind with
+      | .mma _ =>
+        args.toList.mapM fun o => do
+          let v ← fetchS regs o
+          match v with
+          | .vec (e0 :: e1 :: rest) =>
+            discard (defined e0); discard (defined e1)
+            pure (.vec (e0 :: e1 :: rest))
+          | _ => unsup "simdgroup_matrix operand"
+      | _ => args.toList.mapM fetch
     let dst := if rty == .void then none else some ins.dst
     pure (.coll ins.line prio coll vs.toArray dst { th with pc := th.pc + 1, steps })
   | .extractelement v idx _ =>
@@ -1355,7 +1474,7 @@ def step (c : Code) (th : STh) : SM SOut := do
       let cregs' := match rv with
         | some x => cregs.setIfInBounds th.rdst x
         | none => cregs
-      pure (.next ⟨cf, cpc, cregs', calloc, cdst, rest, th.depth - 1, steps, priv'⟩)
+      pure (.next ⟨cf, cpc, cregs', calloc, cdst, rest, th.depth - 1, steps, priv', th.lane⟩)
   | .fault f => match f with
     | .unsupported w => unsup w
     | f => pure (.fault (reprStr f))

@@ -330,6 +330,8 @@ gave an answer AIRLean cannot read. Compiling a `.metal` file needs the Metal to
 | `--jobs N` | Parallel CaDiCaL workers when slicing multi-goal proofs (default 4) |
 | `--slice` / `--no-slice` | Force or disable per-goal parallel CaDiCaL slicing (default: enabled for multi-goal proofs unless `--cert`/`--check-cert` is used without `--slice`) |
 | `--no-cache` | Disable the local untrusted LRAT slice proof cache under `out/cache/prove_lrat/` (cache hits still always re-run Lean's verified `LRAT.check`) |
+| `--equiv KERNEL2.metal` | Prove byte-for-byte device-memory equivalence between `KERNEL.metal` and `KERNEL2.metal` on all inputs satisfying the spec's `require`s (`Prove.proveEquiv_sound` / `Prove.proveEquiv_sound_sliced`); use `--kernel2 NAME` when the second kernel's entry function name differs from the spec's `kernel` |
+| `--kernel2 NAME` | Entry function name in `--equiv KERNEL2.metal` (defaults to the spec's `kernel` name) |
 | `--cert DIR` | Save `manifest.json` (SHA-256-bound) plus, for non-trivial proofs, the CNF(s) and checked LRAT proof(s) (`formula.cnf` + `proof.lrat`, or `slices/<i>.{cnf,lrat}` with `--slice`; trivial goals write `manifest.json` with `mode: "trivial"` and no CNF/LRAT files) |
 | `--check-cert DIR` | Verify `manifest.json` against the current source, compiled AIR, spec, `-D` defines, `--fc` constants, and compile options, then re-derive the formula(s) and check the saved LRAT proof(s) with Lean's verified LRAT checker: `PROVED` when all accept, else `UNKNOWN` |
 | `--gpu` | Replay a `REFUTED` answer's inputs on the GPU (see the table above) |
@@ -417,14 +419,18 @@ Prove mode treats every such overflow as a failed obligation, so a signed reduct
    and records its per-byte write guard (`wcond`).
 2. **Race check.** In each barrier interval (accumulated across all SIMD-group collective rounds in
    that interval) no byte one thread writes may be read or written by another (`Phases.RaceFree` on
-   the byte footprints, a load at a computed index counting as a read of the whole buffer).
-   Unconditional conflicting writes fail immediately; symbolic scatter writes emit linear-size
-   (`O(T)`) non-overlap obligations (`¬(prev ∧ guard)` for write-write and `¬guard` against reads
-   or gathered regions of other threads), proved sound in `Prove.raceCheck_ok`. Then
-   `Phases.phased_det` says every schedule of the launch ends with the memory of this phased run. A
-   launch of several threadgroups runs them one after another (the threads of all of them as one
-   group when the kernel has no barrier, collective, or threadgroup memory), and no device byte one
-   threadgroup writes may be read or written by another, so their order does not matter.
+   the byte footprints). Symbolic-offset reads (gathers) record per-byte read guards (`rcond`,
+   proved in `Prove.gatherReads_ok`) rather than treating the entire buffer as unconditionally read,
+   and symbolic-offset stores (scatters) record per-byte write guards (`wcond`). Unconditional
+   conflicting writes fail immediately; symbolic reads and writes emit linear-size (`O(T)`)
+   non-overlap obligations (`¬(prevW ∧ guardW)`, `¬(prevR ∧ guardW)`, `¬(prevW ∧ guardR)`), proved
+   sound in `Prove.raceCheck_ok`. Then `Phases.phased_det` says every schedule of the launch ends
+   with the memory of this phased run. A launch of several threadgroups runs them one after another
+   (the threads of all of them as one group when the kernel has no barrier, collective, or
+   threadgroup memory), and `Ctx.crossRaceCheck` emits symbolic per-byte disjointness obligations
+   across threadgroups' accumulated device footprints (`rcond`/`wcond`, proved in
+   `Prove.crossRaceCheck_disjoint`), so their order does not matter even when threadgroups use
+   symbolic offsets into the same buffer.
 3. **The goal** `requires → obligations ∧ ensures` (the spec elaborated on its own DAG first,
    its after-bytes then replaced by the symbolic final bytes) is augmented with sound
    division-bound facts (`Symb.Prog.withDivFacts`), simplified and bit-blasted (`Symb.Prog.cnfS`),
@@ -447,11 +453,13 @@ Prove mode treats every such overflow as a failed obligation, so a signed reduct
 ### What is trusted
 
 A PROVED answer rests on `Prove.prove_sound`, `Prove.prove_sound_sliced`,
-`Prove.prove_sound_order_indep`, and `Prove.prove_sound_grid` (`lean/AIRLean/Prove/Sound.lean` and
-`lean/AIRLean/Prove/CrossRace.lean`, no axioms beyond Lean's standard three): `proveCheck` answers
-PROVED only when `Prove.proveOKSym` or `Prove.proveOKSliced` accepts the run (the DAG's
+`Prove.prove_sound_order_indep`, `Prove.prove_sound_grid`, and (for `--equiv`)
+`Prove.proveEquiv_sound` / `Prove.proveEquiv_sound_sliced` (`lean/AIRLean/Prove/Sound.lean`,
+`lean/AIRLean/Prove/CrossRace.lean`, and `lean/AIRLean/Prove/EquivSound.lean`, no axioms beyond
+Lean's standard three): `proveCheck` answers PROVED only when `Prove.proveOKSym` or
+`Prove.proveOKSliced` (or `proveEquivOKSym` / `proveEquivOKSliced`) accepts the run (the DAG's
 well-formedness checks, the pruned formula(s) with `withDivFacts`, Lean's LRAT check of the
-solver's proof(s), and pairwise disjoint inter-threadgroup device footprints `Ctx.crossRace`), and
+solver's proof(s), and pairwise disjoint inter-threadgroup device footprints `Ctx.crossRaceCheck`), and
 then, on every input that has the launch's fixed bytes and meets the `require`s, every complete
 execution of every threadgroup under any threadgroup schedule (`Phases.phased_det`), any
 permutation of threadgroups (`order_exec_det`), and any concurrent grid-level interleaving of all
@@ -479,7 +487,7 @@ Still trusted:
 ### Limits
 
 Not evaluated symbolically (the answer is `UNKNOWN`, or `REFUTED` when a random input breaks the
-spec): atomics, `simdgroup_matrix` multiply-accumulate,
+spec): atomics,
 loads or stores at computed offsets of elements whose size is not a power of two,
 pointer-integer casts (`ptrtoint`/`inttoptr`), `memcpy`/`memset` with non-constant lengths or offsets,
 approximate float functions and instructions flagged by `Sem/ApproxRules.lean` (such as
@@ -491,8 +499,9 @@ include vector and aggregate values in registers and memory (`float4`, `half4`, 
 `shufflevector`, `extractvalue`/`insertvalue`, and `bitcast`, proved in `Prove/CodecSem.lean`),
 deterministic SIMD-group and quad-group collectives (`simd_sum`/`product`/`min`/`max`/`and`/`or`/
 `xor`, `simd_prefix_{in,ex}clusive_*`, `simd_any`/`all`/`ballot`/`active_threads_mask`/`is_first`,
-`simd_broadcast_first`, `simd_shuffle*`, `simd_rotate*`, `quad_*`, and `simdgroup_barrier`, proved
-in `Prove/SimdSem.lean` and `Prove/GroupSem.lean`),
+`simd_broadcast_first`, `simd_shuffle*`, `simd_rotate*`, `quad_*`, `simdgroup_barrier`, and
+`simdgroup_matrix_8x8` `init_filled`/load/store/multiply-accumulate, proved
+in `Prove/SimdSem.lean`, `Prove/RunSem.lean`, and `Prove/GroupSem.lean`),
 thread-private `alloca` (constant and symbolic offsets, `llvm.lifetime.{start,end}`, and
 merging across threadgroup barriers), non-inlined calls of defined helper functions (with call stack
 and `alloca` cleanup on return), pointer comparisons (`icmp` on pointers), constant-length

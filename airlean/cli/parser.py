@@ -811,6 +811,10 @@ def build_parser() -> argparse.ArgumentParser:
                     help="check only slices whose label matches PATTERN (repeatable; partial result, never PROVED)")
     pv.add_argument("--max-unroll", type=int, default=None, metavar="K",
                     help="symbolic loop unroll bound per branch PC before emitting an exit obligation (default 32)")
+    pv.add_argument("--equiv", default=None, metavar="FILE2.metal",
+                    help="prove bit-exact equivalence against a second kernel source (or AIR .ll)")
+    pv.add_argument("--kernel2", default=None, metavar="NAME",
+                    help="kernel entry point name in --equiv (defaults to the spec's kernel name)")
     pv.add_argument("--samples", type=int, default=16, metavar="N",
                     help="random inputs run before solving (default 16)")
     pv.add_argument("--seed", type=int, default=1, help="seed of the random inputs")

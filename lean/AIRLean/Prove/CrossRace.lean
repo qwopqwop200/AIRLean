@@ -23,339 +23,50 @@ namespace AIRLean.Prove
 open AIRLean.Symb AIRLean.IR AIRLean.Sem AIRLean.Phases AIRLean.Epoch AIRLean.Grid
 open AIRLean.Sem.Group (Loc MTh CA Out kstep kernel)
 
-/-! ## `Ctx.crossRace` implies pairwise device-footprint disjointness -/
+/-! ## `Ctx.crossRaceCheck` implies pairwise device-footprint disjointness -/
 
-private theorem hmap_get?_insert_ne {α β : Type} [BEq α] [Hashable α] [LawfulBEq α]
-    (m : Std.HashMap α β) {k1 k2 : α} (v : β) (hne : k1 ≠ k2) :
-    (m.insert k1 v).get? k2 = m.get? k2 := by
-  rw [Std.HashMap.get?_insert]
-  have hb : (k1 == k2) = false := beq_eq_false_iff_ne.mpr hne
-  rw [hb]; rfl
-
-private theorem hmap_get?_insert_eq {α β : Type} [BEq α] [Hashable α] [LawfulBEq α]
-    (m : Std.HashMap α β) (k : α) (v : β) :
-    (m.insert k v).get? k = some v := by
-  rw [Std.HashMap.get?_insert, beq_self_eq_true]; rfl
-
-private def WritesInv (c : Ctx) (fps : Array Fp) (done : List Nat)
-    (writer : Std.HashMap Loc Nat) (inAlloc : Std.HashMap (Nat × Nat) (Array Nat)) : Prop :=
-  (∀ l g, writer.get? l = some g →
-    ∀ k, k ≠ g → ∃ h ∈ inAlloc.getD (l.space, l.alloc) #[], h ≠ k) ∧
-  (∀ g ∈ done, g < fps.size → ∀ l ∈ fps[g]!.writes, c.isTg l = false →
-    writer.get? l = some g)
-
-private theorem inAlloc_insert_pres {inAlloc : Std.HashMap (Nat × Nat) (Array Nat)}
-    {k0 : Nat × Nat} {g : Nat}
-    (hnd : ∀ p, (inAlloc.getD p #[]).toList.Nodup) :
-    let gs := inAlloc.getD k0 #[]
-    let inAlloc' := if gs.size < 2 && !gs.contains g then inAlloc.insert k0 (gs.push g) else inAlloc
-    (∀ p, (inAlloc'.getD p #[]).toList.Nodup) ∧
-    (∀ p (h : Nat), h ∈ inAlloc.getD p #[] → h ∈ inAlloc'.getD p #[]) ∧
-    (∀ k, k ≠ g → ∃ h ∈ inAlloc'.getD k0 #[], h ≠ k) := by
-  intro gs inAlloc'
-  have hmem_push : ∀ (a : Array Nat) (x y : Nat), x ∈ a → x ∈ a.push y := by
-    intro a x y hx
-    rw [Array.mem_def, Array.toList_push]
-    exact List.mem_append_left _ (Array.mem_def.mp hx)
-  have hgetD_ins_eq : ∀ (m : Std.HashMap (Nat × Nat) (Array Nat)) k v,
-      (m.insert k v).getD k #[] = v := by
-    intro m k v
-    rw [Std.HashMap.getD_eq_getD_getElem?, ← Std.HashMap.get?_eq_getElem?, hmap_get?_insert_eq]
-    rfl
-  have hgetD_ins_ne : ∀ (m : Std.HashMap (Nat × Nat) (Array Nat)) {k1 k2} v, k1 ≠ k2 →
-      (m.insert k1 v).getD k2 #[] = m.getD k2 #[] := by
-    intro m k1 k2 v hne
-    rw [Std.HashMap.getD_eq_getD_getElem?, ← Std.HashMap.get?_eq_getElem?,
-      hmap_get?_insert_ne m v hne, Std.HashMap.get?_eq_getElem?, ← Std.HashMap.getD_eq_getD_getElem?]
-  cases hcond : (decide (gs.size < 2) && !gs.contains g) with
-  | true =>
-    have hlt : gs.size < 2 := by
-      cases h1 : decide (gs.size < 2) <;> simp_all
-    have hnc : gs.contains g = false := by
-      cases h2 : gs.contains g <;> simp_all
-    have hnot : g ∉ gs.toList := by
-      intro hm
-      have hc' : gs.contains g = true := Array.contains_iff_mem.mpr (Array.mem_def.mpr hm)
-      rw [hnc] at hc'; cases hc'
-    have hia : inAlloc' = inAlloc.insert k0 (gs.push g) := by
-      simp only [inAlloc', hcond, ↓reduceIte]
-    rw [hia]
-    refine ⟨fun p => ?_, fun p h hm => ?_, fun k hk => ?_⟩
-    · by_cases hp : p = k0
-      · subst hp
-        rw [hgetD_ins_eq, Array.toList_push]
-        exact List.nodup_append.mpr ⟨hnd p, List.nodup_cons.mpr ⟨by simp, List.nodup_nil⟩,
-          fun x hx y hy heq => hnot (by simp at hy; subst hy; subst heq; exact hx)⟩
-      · rw [hgetD_ins_ne inAlloc _ (Ne.symm hp)]
-        exact hnd p
-    · by_cases hp : p = k0
-      · subst hp
-        rw [hgetD_ins_eq]
-        exact hmem_push gs h g hm
-      · rw [hgetD_ins_ne inAlloc _ (Ne.symm hp)]
-        exact hm
-    · rw [hgetD_ins_eq]
-      exact ⟨g, Array.mem_def.mpr (by rw [Array.toList_push]; simp), Ne.symm hk⟩
-  | false =>
-    have hia : inAlloc' = inAlloc := by simp only [inAlloc', hcond, Bool.false_eq_true, ↓reduceIte]
-    rw [hia]
-    refine ⟨hnd, fun _ _ hm => hm, fun k hk => ?_⟩
-    cases hct : gs.contains g with
-    | true =>
-      exact ⟨g, Array.contains_iff_mem.mp hct, Ne.symm hk⟩
-    | false =>
-      have hsz : 2 ≤ gs.size := by
-        rw [hct] at hcond
-        cases h1 : decide (gs.size < 2) with
-        | true => rw [h1] at hcond; cases hcond
-        | false =>
-          have : ¬ gs.size < 2 := of_decide_eq_false h1
-          omega
-      have hnd0 : gs.toList.Nodup := hnd k0
-      have hne01 : gs[0] ≠ gs[1] := by
-        have hlen : gs.toList.length = gs.size := Array.length_toList
-        cases htl : gs.toList with
-        | nil => rw [htl] at hlen; simp at hlen; omega
-        | cons a rest =>
-          cases rest with
-          | nil => rw [htl] at hlen; simp at hlen; omega
-          | cons b tail =>
-            rw [htl, List.nodup_cons] at hnd0
-            have ha : gs[0] = a := by
-              have := congrArg (fun l => l[0]?) htl
-              simp only [Array.getElem?_toList, Array.getElem?_eq_getElem (by omega : 0 < gs.size),
-                List.getElem?_cons_zero, Option.some.injEq] at this
-              exact this
-            have hb : gs[1] = b := by
-              have := congrArg (fun l => l[1]?) htl
-              simp only [Array.getElem?_toList, Array.getElem?_eq_getElem (by omega : 1 < gs.size),
-                List.getElem?_cons_succ, List.getElem?_cons_zero, Option.some.injEq] at this
-              exact this
-            rw [ha, hb]
-            intro heq; subst heq; exact hnd0.1 List.mem_cons_self
-      by_cases h0k : gs[0] = k
-      · exact ⟨gs[1], Array.getElem_mem (xs := gs) (by omega), fun he => hne01 (h0k.trans he.symm)⟩
-      · exact ⟨gs[0], Array.getElem_mem (xs := gs) (by omega), h0k⟩
-
-private theorem except_foldlM_ok {α β ε : Type} {f : β → α → Except ε β} :
-    ∀ (l : List α) (b0 b1 : β), l.foldlM f b0 = .ok b1 →
-      ∀ (P : List α → β → Prop), P [] b0 →
-        (∀ done a b b', P done b → a ∈ l → f b a = .ok b' → P (a :: done) b') →
-        ∃ done, (∀ a ∈ l, a ∈ done) ∧ P done b1 := by
-  intro l
-  induction l with
-  | nil =>
-    intro b0 b1 h P h0 _
-    simp only [List.foldlM_nil, pure, Except.pure, Except.ok.injEq] at h
-    subst h
-    exact ⟨[], fun _ hm => by simp at hm, h0⟩
-  | cons x xs ih =>
-    intro b0 b1 h P h0 hstep
-    simp only [List.foldlM_cons, bind, Except.bind] at h
-    cases hx : f b0 x with
-    | error e => rw [hx] at h; cases h
-    | ok bmid =>
-      rw [hx] at h
-      have h1 : P [x] bmid := hstep [] x b0 bmid h0 List.mem_cons_self hx
-      obtain ⟨done, hmem, hP⟩ := ih bmid b1 h (fun d b => P (d ++ [x]) b) h1
-        (fun d a b b' hd ha hfa => hstep (d ++ [x]) a b b' hd (List.mem_cons_of_mem _ ha) hfa)
-      refine ⟨done ++ [x], fun a ha => ?_, hP⟩
-      rcases List.mem_cons.mp ha with rfl | ha'
-      · simp
-      · exact List.mem_append_left _ (hmem a ha')
-
-/-- `Ctx.crossRace fps = none` implies that for any two distinct threadgroups `g ≠ h'`, no device
-byte written by `g` is read (directly or via dynamic region) or written by `h'`. -/
-theorem crossRace_disjoint {c : Ctx} {fps : Array Fp} (h : c.crossRace fps = none) :
-    ∀ g h', g < fps.size → h' < fps.size → g ≠ h' → ∀ l, c.isTg l = false →
-      FpW fps[g]! l → ¬ FpR fps[h']! l ∧ ¬ FpW fps[h']! l := by
-  unfold Ctx.crossRace at h
-  cases hw : c.crossRaceWrites fps with
-  | error e => rw [hw] at h; cases h
-  | ok st =>
-    obtain ⟨writer, inAlloc⟩ := st
-    rw [hw] at h; dsimp only at h
-    cases hr : c.crossRaceReads fps writer inAlloc with
+/-- `Ctx.crossRaceCheck fps` succeeding and its obligations holding under `V` implies that for any
+two distinct threadgroups `g ≠ h'`, no device byte written by `g` (with active write guard under
+`V`) is read (directly with active read guard, or via dynamic region) or written (with active write
+guard) by `h'`. -/
+theorem crossRaceCheck_disjoint {m0 : Loc → UInt8} {c : Ctx} {fps : Array Fp} {d d' : Dag}
+    {robs : Array (Arg × String)} (h : (c.crossRaceCheck fps).run d = .ok (robs, d')) :
+    d.Sub d' ∧ ∀ V mf, d'.Cons V m0 mf → (∀ o ∈ robs, holds V o.1) →
+      ∀ g h', g < fps.size → h' < fps.size → g ≠ h' → ∀ l, c.isTg l = false →
+        FpW V fps[g]! l → ¬ FpR V fps[h']! l ∧ ¬ FpW V fps[h']! l := by
+  unfold Ctx.crossRaceCheck at h
+  have hrc0 : (raceCheck (fps.map (·.toDevTSum c))).run d = .ok (robs, d') := by
+    simp only [StateT.run] at h ⊢
+    cases hr : (raceCheck (fps.map (·.toDevTSum c))) d with
     | error e => rw [hr] at h; cases h
-    | ok u =>
-      unfold Ctx.crossRaceWrites at hw
-      have hW0 : WritesInv c fps [] {} {} ∧ ∀ p, (({} : Std.HashMap (Nat × Nat) (Array Nat)).getD p #[]).toList.Nodup := by
-        refine ⟨⟨fun l g hget => by simp [Std.HashMap.get?_eq_getElem?] at hget,
-          fun g hg => by simp at hg⟩, fun p => by simp [Std.HashMap.getD_eq_getD_getElem?]⟩
-      obtain ⟨doneG, hdoneG, ⟨hAlloc, hWr⟩, -⟩ :=
-        except_foldlM_ok (List.range fps.size) ({}, {}) (writer, inAlloc) hw
-          (fun d st => WritesInv c fps d st.1 st.2 ∧ ∀ p, (st.2.getD p #[]).toList.Nodup) hW0
-          (fun d g st st' ⟨⟨hAl, hW⟩, hNd⟩ _ hstep => by
-            have hIn0 : (∀ l g', st.1.get? l = some g' →
-                  ∀ k, k ≠ g' → ∃ h ∈ st.2.getD (l.space, l.alloc) #[], h ≠ k) ∧
-                (∀ g' ∈ d, g' < fps.size → ∀ l ∈ fps[g']!.writes, c.isTg l = false →
-                  st.1.get? l = some g') ∧
-                (∀ l ∈ ([] : List Loc), c.isTg l = false → st.1.get? l = some g) ∧
-                (∀ p, (st.2.getD p #[]).toList.Nodup) :=
-              ⟨hAl, hW, fun _ hm => by simp at hm, hNd⟩
-            obtain ⟨doneL, hdoneL, hAl', hW', hOwn', hNd'⟩ :=
-              except_foldlM_ok fps[g]!.writes.toList st st' hstep
-                (fun dl st0 =>
-                  (∀ l g', st0.1.get? l = some g' →
-                    ∀ k, k ≠ g' → ∃ h ∈ st0.2.getD (l.space, l.alloc) #[], h ≠ k) ∧
-                  (∀ g' ∈ d, g' < fps.size → ∀ l ∈ fps[g']!.writes, c.isTg l = false →
-                    st0.1.get? l = some g') ∧
-                  (∀ l ∈ dl, c.isTg l = false → st0.1.get? l = some g) ∧
-                  (∀ p, (st0.2.getD p #[]).toList.Nodup))
-                hIn0
-                (fun dl l (wr0, ia0) (wr1, ia1) ⟨hA0, hW0', hO0, hN0⟩ _ hfl => by
-                  dsimp only at hfl
-                  cases htg : c.isTg l with
-                  | true =>
-                    rw [htg] at hfl
-                    simp only [↓reduceIte, pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at hfl
-                    obtain ⟨rfl, rfl⟩ := hfl
-                    refine ⟨hA0, hW0', fun l' hl' hnt => ?_, hN0⟩
-                    rcases List.mem_cons.mp hl' with rfl | hl'
-                    · rw [htg] at hnt; cases hnt
-                    · exact hO0 l' hl' hnt
-                  | false =>
-                    rw [htg] at hfl
-                    simp only [Bool.false_eq_true, ↓reduceIte] at hfl
-                    cases hgl : wr0.get? l with
-                    | some h0 =>
-                      rw [hgl] at hfl
-                      dsimp only at hfl
-                      cases hne : (h0 != g) with
-                      | true =>
-                        rw [hne] at hfl
-                        simp only [↓reduceIte, throw] at hfl
-                        cases hfl
-                      | false =>
-                        rw [hne] at hfl
-                        simp only [Bool.false_eq_true, ↓reduceIte, pure, Except.pure, Except.ok.injEq,
-                          Prod.mk.injEq] at hfl
-                        obtain ⟨rfl, rfl⟩ := hfl
-                        have heq : h0 = g := by simpa [bne] using hne
-                        subst heq
-                        refine ⟨hA0, hW0', fun l' hl' hnt => ?_, hN0⟩
-                        rcases List.mem_cons.mp hl' with rfl | hl'
-                        · exact hgl
-                        · exact hO0 l' hl' hnt
-                    | none =>
-                      rw [hgl] at hfl
-                      simp only [pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at hfl
-                      obtain ⟨rfl, rfl⟩ := hfl
-                      obtain ⟨hN1, hPres, hHas⟩ :=
-                        inAlloc_insert_pres (inAlloc := ia0) (k0 := (l.space, l.alloc)) (g := g) hN0
-                      refine ⟨fun l' g' hget k hk => ?_, fun g' hg' hlt' l' hl' hnt => ?_,
-                        fun l' hl' hnt => ?_, hN1⟩
-                      · by_cases hl' : l' = l
-                        · subst hl'
-                          rw [hmap_get?_insert_eq, Option.some.injEq] at hget
-                          subst hget
-                          exact hHas k hk
-                        · rw [hmap_get?_insert_ne _ _ (Ne.symm hl')] at hget
-                          obtain ⟨h1, hm1, hne1⟩ := hA0 l' g' hget k hk
-                          exact ⟨h1, hPres _ h1 hm1, hne1⟩
-                      · have hprev := hW0' g' hg' hlt' l' hl' hnt
-                        have hne : l' ≠ l := fun he => by subst he; rw [hgl] at hprev; cases hprev
-                        rw [hmap_get?_insert_ne _ _ (Ne.symm hne)]
-                        exact hprev
-                      · rcases List.mem_cons.mp hl' with rfl | hl'
-                        · exact hmap_get?_insert_eq _ _ _
-                        · have hprev := hO0 l' hl' hnt
-                          have hne : l' ≠ l := fun he => by subst he; rw [hgl] at hprev; cases hprev
-                          rw [hmap_get?_insert_ne _ _ (Ne.symm hne)]
-                          exact hprev)
-            refine ⟨⟨hAl', fun g' hg' hlt' l hl hnt => ?_⟩, hNd'⟩
-            rcases List.mem_cons.mp hg' with rfl | hg'
-            · exact hOwn' l (hdoneL l (Std.HashSet.mem_toList.mpr hl)) hnt
-            · exact hW' g' hg' hlt' l hl hnt)
-      unfold Ctx.crossRaceReads at hr
-      obtain ⟨doneR, hdoneR, hRdOk⟩ :=
-        except_foldlM_ok (List.range fps.size) () u hr
-          (fun d _ => ∀ g ∈ d, g < fps.size →
-            (∀ l ∈ fps[g]!.reads, c.isTg l = false → ∀ h0, writer.get? l = some h0 → h0 = g) ∧
-            (∀ r ∈ fps[g]!.regions, c.setup.tgAllocs.contains r.2 = false →
-              ∀ h0 ∈ inAlloc.getD r #[], h0 = g))
-          (fun _ hm => by simp at hm)
-          (fun d g _ _ hprev _ hstep => by
-            simp only [bind, Except.bind] at hstep
-            split at hstep
-            · cases hstep
-            · rename_i u1 h1
-              obtain ⟨dl, hdl, hR1⟩ := except_foldlM_ok fps[g]!.reads.toList () u1 h1
-                (fun dl _ => ∀ l ∈ dl, c.isTg l = false → ∀ h0, writer.get? l = some h0 → h0 = g)
-                (fun _ hm => by simp at hm)
-                (fun dl l _ _ hp _ hfl => by
-                  cases htg : c.isTg l with
-                  | true =>
-                    intro l' hl' hnt h0 hget
-                    rcases List.mem_cons.mp hl' with rfl | hl'
-                    · rw [htg] at hnt; cases hnt
-                    · exact hp l' hl' hnt h0 hget
-                  | false =>
-                    rw [htg] at hfl
-                    simp only [Bool.false_eq_true, ↓reduceIte] at hfl
-                    cases hgl : writer.get? l with
-                    | none =>
-                      intro l' hl' hnt h0 hget
-                      rcases List.mem_cons.mp hl' with rfl | hl'
-                      · rw [hgl] at hget; cases hget
-                      · exact hp l' hl' hnt h0 hget
-                    | some hw0 =>
-                      rw [hgl] at hfl
-                      dsimp only at hfl
-                      cases hne : (hw0 != g) with
-                      | true =>
-                        rw [hne] at hfl
-                        simp only [↓reduceIte, throw] at hfl
-                        cases hfl
-                      | false =>
-                        have heq : hw0 = g := by simpa [bne] using hne
-                        intro l' hl' hnt h0 hget
-                        rcases List.mem_cons.mp hl' with rfl | hl'
-                        · rw [hgl, Option.some.injEq] at hget; omega
-                        · exact hp l' hl' hnt h0 hget)
-              obtain ⟨dr, hdr, hReg1⟩ := except_foldlM_ok fps[g]!.regions.toList () _ hstep
-                (fun dr _ => ∀ r ∈ dr, c.setup.tgAllocs.contains r.2 = false →
-                  ∀ h0 ∈ inAlloc.getD r #[], h0 = g)
-                (fun _ hm => by simp at hm)
-                (fun dr r _ _ hp _ hfl => by
-                  cases htg : c.setup.tgAllocs.contains r.2 with
-                  | true =>
-                    intro r' hr' hnt h0 hm0
-                    rcases List.mem_cons.mp hr' with rfl | hr'
-                    · rw [htg] at hnt; cases hnt
-                    · exact hp r' hr' hnt h0 hm0
-                  | false =>
-                    rw [htg] at hfl
-                    simp only [Bool.false_eq_true, ↓reduceIte] at hfl
-                    cases hf : Array.find? (fun x => x != g) (inAlloc.getD (r.1, r.2) #[]) with
-                    | some h0 => rw [hf] at hfl; cases hfl
-                    | none =>
-                      intro r' hr' hnt h0 hm0
-                      rcases List.mem_cons.mp hr' with rfl | hr'
-                      · exact Classical.byContradiction fun hne => by
-                          have hbm : (h0 != g) = true := by simp [hne]
-                          have hno := Array.find?_eq_none.mp hf h0 hm0
-                          rw [hbm] at hno; exact hno rfl
-                      · exact hp r' hr' hnt h0 hm0)
-              intro g' hg' hlt'
-              rcases List.mem_cons.mp hg' with rfl | hg'
-              · exact ⟨fun l hl => hR1 l (hdl l (Std.HashSet.mem_toList.mpr hl)),
-                  fun r hr => hReg1 r (hdr r (Array.mem_toList_iff.mpr hr))⟩
-              · exact hprev g' hg' hlt')
-      intro g h' hg hh hne l hntg hw_g
-      have hwg : writer.get? l = some g := hWr g (hdoneG g (List.mem_range.mpr hg)) hg l hw_g hntg
-      obtain ⟨hRd_h, hReg_h⟩ := hRdOk h' (hdoneR h' (List.mem_range.mpr hh)) hh
-      refine ⟨fun hr_h => ?_, fun hw_h => ?_⟩
-      · rcases hr_h with hrd | hreg
-        · exact hne (hRd_h l hrd hntg g hwg)
-        · have hntg' : c.setup.tgAllocs.contains l.alloc = false := by
-            simpa [Ctx.isTg] using hntg
-          obtain ⟨h0, hm0, hne0⟩ := hAlloc l g hwg h' (Ne.symm hne)
-          exact hne0 (hReg_h (l.space, l.alloc) hreg hntg' h0 hm0)
-      · have hwh : writer.get? l = some h' :=
-          hWr h' (hdoneG h' (List.mem_range.mpr hh)) hh l hw_h hntg
-        rw [hwg, Option.some.injEq] at hwh
-        exact hne hwh
+    | ok r => rw [hr] at h; exact h
+  obtain ⟨hsub, hrc⟩ := raceCheck_ok (m0 := m0) hrc0
+  refine ⟨hsub, fun V mf hc hob g h' hg hh hne l hntg ⟨hw_g, hwc_g⟩ => ?_⟩
+  have hdev := hrc V mf hc hob (i := g) (j := h') (by simpa using hg) (by simpa using hh) hne l
+  have hgw : l ∈ ((fps.map (fun x => Fp.toDevTSum c x))[g]'(by simpa using hg)).wset := by
+    simp only [Array.getElem_map, Fp.toDevTSum]
+    have hwg' : l ∈ fps[g].writes := by rwa [getElem!_pos fps g hg] at hw_g
+    exact Std.HashSet.mem_filter.mpr ⟨hwg', by simp [hntg]⟩
+  have hgwc : holds V (((fps.map (fun x => Fp.toDevTSum c x))[g]'(by simpa using hg)).wcond.getD l (.imm 0)) := by
+    simp only [Array.getElem_map, Fp.toDevTSum]
+    rwa [getElem!_pos fps g hg] at hwc_g
+  obtain ⟨hnw, hnr, hnreg⟩ := hdev hgw hgwc
+  simp only [Array.getElem_map, Fp.toDevTSum] at hnw hnr hnreg
+  refine ⟨fun hr_h => ?_, fun ⟨hw_h, hwc_h⟩ => ?_⟩
+  · rcases hr_h with ⟨hrd, hrc_h⟩ | hreg
+    · apply hnr
+      have hrd' : l ∈ fps[h'].reads := by rwa [getElem!_pos fps h' hh] at hrd
+      refine ⟨Std.HashSet.mem_filter.mpr ⟨hrd', by simp [hntg]⟩, ?_⟩
+      rwa [getElem!_pos fps h' hh] at hrc_h
+    · apply hnreg
+      have hntg' : c.setup.tgAllocs.contains l.alloc = false := by simpa [Ctx.isTg] using hntg
+      rw [Array.mem_def, Array.toList_filter, List.mem_filter]
+      refine ⟨Array.mem_def.mp ?_, by simp only [hntg', Bool.not_false]⟩
+      rwa [getElem!_pos fps h' hh] at hreg
+  · apply hnw
+    have hwh' : l ∈ fps[h'].writes := by rwa [getElem!_pos fps h' hh] at hw_h
+    refine ⟨Std.HashSet.mem_filter.mpr ⟨hwh', by simp [hntg]⟩, ?_⟩
+    rwa [getElem!_pos fps h' hh] at hwc_h
 
 /-! ## Frame and access-bound lemmas for `RunFp` -/
 

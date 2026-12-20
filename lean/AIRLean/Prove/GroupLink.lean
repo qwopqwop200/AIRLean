@@ -237,6 +237,25 @@ theorem steps_of_stop {σ α : Type} {ops : Ops σ} {p : Prog} {hook : Hook α} 
     t'.steps = t.steps + 1 := by
   have := step_steps ops p hook t m acc; rw [h] at this; exact this
 
+/-- Every evaluator step keeps the thread's context (`ctx`). -/
+theorem step_ctx {σ α : Type} (ops : Ops σ) (p : Prog) (hook : Hook α) (t : Thread) (m : σ)
+    (acc : α) : (outThread (Eval.step ops p hook t m acc)).ctx = t.ctx := by
+  cases t
+  unfold Eval.step
+  dsimp only
+  repeat' (first | rfl | split)
+
+theorem ctx_of_next {σ α : Type} {ops : Ops σ} {p : Prog} {hook : Hook α} {t t' : Thread}
+    {m m' : σ} {acc acc' : α} (h : Eval.step ops p hook t m acc = .next t' m' acc') :
+    t'.ctx = t.ctx := by
+  have := step_ctx ops p hook t m acc; rw [h] at this; exact this
+
+theorem ctx_of_stop {σ α : Type} {ops : Ops σ} {p : Prog} {hook : Hook α} {e : ThreadEvent}
+    {t t' : Thread} {m m' : σ} {acc acc' : α}
+    (h : Eval.step ops p hook t m acc = .stop e t' m' acc') :
+    t'.ctx = t.ctx := by
+  have := step_ctx ops p hook t m acc; rw [h] at this; exact this
+
 theorem runEvent_next {σ α : Type} {ops : Ops σ} {p : Prog} {hook : Hook α} {t t' : Thread}
     {m m' : σ} {acc acc' : α} (h : Eval.step ops p hook t m acc = .next t' m' acc') (n : Nat) :
     runEvent ops p hook (n + 1) t m acc = runEvent ops p hook n t' m' acc' := by
@@ -428,6 +447,102 @@ theorem go_mem_zero {th : Th P} (hst : th.stage = .run) (hsp : th.spinning = fal
     rcases hmem with h1 | h1 | h1 <;> simp [h1]
   simp [request, callY, hno.1, hno.2.1, hno.2.2.1, hno.2.2.2.1, hno.2.2.2.2.1,
     hno.2.2.2.2.2.1, hno.2.2.2.2.2.2.1, hno.2.2.2.2.2.2.2, hdisj, hn0, natArg, pure, Except.pure]
+
+/-- Shared `air.simdgroup_matrix_8x8_load` transitions in one `go` step into `.mload` for its
+two element locations. -/
+theorem go_matLoad {th : Th P} (hst : th.stage = .run) (hsp : th.spinning = false)
+    (hsc : th.stepCap = none) (hcap : th.t.steps < cap) {t' : Thread} {pm' : P}
+    {name : String} {ety : Ty} {n line as al : Nat} {vs : Array Val} {po d0 d1 : Int}
+    (h : Eval.step ops { p with yieldShared := true } noHook th.t th.pm () =
+      .stop (.call name (.vec n ety) vs line) t' pm' ())
+    (hnl : name.startsWith "llvm.lifetime" = false)
+    (hml : name.startsWith "air.simdgroup_matrix_8x8_load" = true)
+    (h0 : vs[0]? = some (.ptr as ⟨al, po⟩))
+    (hmat : Group.matOffsets (t'.ctx.tidx % Group.SIMD) (cd.size ety) (vs.extract 1 vs.size) = .ok (d0, d1))
+    (has : 0 < as) (has3 : as ≤ 3) (hpo0 : 0 ≤ po + d0) (hpo1 : 0 ≤ po + d1) (k : Nat) :
+    GroupEval.next.go (M := M) ops cd cap { p with yieldShared := true } (k + 1) th =
+      GroupEval.next.go (M := M) ops cd cap { p with yieldShared := true } k
+        { th with t := t', pm := pm', stage := .mload ety n line [⟨as, al, (po + d0).toNat⟩, ⟨as, al, (po + d1).toNat⟩] #[] } := by
+  obtain ⟨t, pm, st, ina, apx, un, pl, sp, so, sc, aw⟩ := th
+  simp only at hst hsp hsc hcap h ⊢
+  subst hst hsp hsc
+  simp only [GroupEval.next.go]
+  rw [show cap - t.steps = (cap - t.steps - 1) + 1 by omega, runEvent_stop h]
+  simp [request, callY, hnl, hml, h0, hmat, offsetPtr, locAt, locOf,
+    hpo0, hpo1, Int.not_lt.mpr hpo0, Int.not_lt.mpr hpo1,
+    Nat.pos_iff_ne_zero.mp has, Nat.not_lt.mpr has3,
+    bind, Except.bind, pure, Except.pure, List.mapM, List.mapM.loop]
+
+theorem go_mload_cons {th : Th P} (hsp : th.spinning = false) {ety : Ty} {n line : Nat}
+    {l : Loc} {rest : List Loc} {got : Array Val}
+    (hst : th.stage = .mload ety n line (l :: rest) got) (k : Nat) :
+    GroupEval.next.go (M := M) ops cd cap { p with yieldShared := true } (k + 1) th =
+      .load l (cd.size ety) line th fun th bs =>
+        let th := GroupEval.got cd th line (cd.size ety) bs
+        match cd.dec ety bs with
+        | .ok v => { th with stage := .mload ety n line rest (got.push v) }
+        | .error f => failed th f line := by
+  obtain ⟨t, pm, st, ina, apx, un, pl, sp, so, sc, aw⟩ := th
+  simp only at hsp hst ⊢
+  subst hsp hst
+  rfl
+
+theorem go_mload_nil {th : Th P} (hsp : th.spinning = false) {ety : Ty} {n line : Nat}
+    {got : Array Val} (hst : th.stage = .mload ety n line [] got) (k : Nat) :
+    GroupEval.next.go (M := M) ops cd cap { p with yieldShared := true } (k + 1) th =
+      GroupEval.next.go (M := M) ops cd cap { p with yieldShared := true } k
+        (resumed th (some (.vec (got ++ Array.replicate (n - got.size) (.undef ety))))) := by
+  obtain ⟨t, pm, st, ina, apx, un, pl, sp, so, sc, aw⟩ := th
+  simp only at hsp hst ⊢
+  subst hsp hst
+  rfl
+
+/-- Shared `air.simdgroup_matrix_8x8_store` yields a store of element 0, continuing into
+`.stores [(l1, bs1)] line`. -/
+theorem go_matStore {th : Th P} (hst : th.stage = .run) (hsp : th.spinning = false)
+    (hsc : th.stepCap = none) (hcap : th.t.steps < cap) {t' : Thread} {pm' : P}
+    {name : String} {rty ety : Ty} {line as al : Nat} {vs es : Array Val} {po d0 d1 : Int}
+    {bs0 bs1 : ByteArray}
+    (h : Eval.step ops { p with yieldShared := true } noHook th.t th.pm () =
+      .stop (.call name rty vs line) t' pm' ())
+    (hnl : name.startsWith "llvm.lifetime" = false)
+    (hnml : name.startsWith "air.simdgroup_matrix_8x8_load" = false)
+    (hms : name.startsWith "air.simdgroup_matrix_8x8_store" = true)
+    (h0 : vs[0]? = some (.vec es))
+    (hleaf : Option.bind es[0]? Group.leafTy = some ety)
+    (h1 : vs[1]? = some (.ptr as ⟨al, po⟩))
+    (hmat : Group.matOffsets (t'.ctx.tidx % Group.SIMD) (cd.size ety) (vs.extract 2 vs.size) = .ok (d0, d1))
+    (has : 0 < as) (has3 : as ≤ 3) (hpo0 : 0 ≤ po + d0) (hpo1 : 0 ≤ po + d1)
+    (henc0 : cd.enc ety (es.getD 0 default) = .ok bs0) (hsz0 : bs0.size ≤ cd.size ety)
+    (henc1 : cd.enc ety (es.getD 1 default) = .ok bs1) (hsz1 : bs1.size ≤ cd.size ety) (k : Nat) :
+    GroupEval.next.go (M := M) ops cd cap { p with yieldShared := true } (k + 1) th =
+      .store ⟨as, al, (po + d0).toNat⟩ bs0 line
+        { th with t := t', pm := pm', stage := .stores [(⟨as, al, (po + d1).toNat⟩, bs1)] line } := by
+  obtain ⟨t, pm, st, ina, apx, un, pl, sp, so, sc, aw⟩ := th
+  simp only at hst hsp hsc hcap h ⊢
+  subst hst hsp hsc
+  simp only [GroupEval.next.go]
+  rw [show cap - t.steps = (cap - t.steps - 1) + 1 by omega, runEvent_stop h]
+  have h1' : vs[1]?.getD default = .ptr as ⟨al, po⟩ := by simp [h1]
+  have h0' : vs[0]?.getD default = .vec es := by simp [h0]
+  have hlo0 : locAt cd (offsetPtr (.ptr as ⟨al, po⟩) d0) (cd.size ety) true = .ok ⟨as, al, (po + d0).toNat⟩ := by
+    simp [offsetPtr, locAt, locOf, hpo0, Int.not_lt.mpr hpo0, Nat.pos_iff_ne_zero.mp has, Nat.not_lt.mpr has3, pure, Except.pure]
+  have hlo1 : locAt cd (offsetPtr (.ptr as ⟨al, po⟩) d1) (cd.size ety) true = .ok ⟨as, al, (po + d1).toNat⟩ := by
+    simp [offsetPtr, locAt, locOf, hpo1, Int.not_lt.mpr hpo1, Nat.pos_iff_ne_zero.mp has, Nat.not_lt.mpr has3, pure, Except.pure]
+  simp only [request, callY, hnl, hnml, hms, h0', hleaf, h1', hmat, bind, Except.bind, pure, Except.pure,
+    List.forIn_cons, List.forIn_nil, hlo0, hlo1, henc0, henc1, storeOf, storesOf,
+    Nat.not_lt.mpr hsz0, Nat.not_lt.mpr hsz1, storesY, List.nil_append, decide_false,
+    Bool.false_and, Bool.false_eq_true, ↓reduceIte]
+  rfl
+
+theorem go_stores_single {th : Th P} (hsp : th.spinning = false) {l : Loc} {bs : ByteArray}
+    {line : Nat} (hst : th.stage = .stores [(l, bs)] line) (k : Nat) :
+    GroupEval.next.go (M := M) ops cd cap { p with yieldShared := true } (k + 1) th =
+      .store l bs line (resumed th none) := by
+  obtain ⟨t, pm, st, ina, apx, un, pl, sp, so, sc, aw⟩ := th
+  simp only at hsp hst ⊢
+  subst hsp hst
+  rfl
 
 /-- Shared `llvm.memset` of `n > 0` bytes yields one scheduler store of `n` copies of `c`. -/
 theorem next_memset {th : Th P} (hst : th.stage = .run) (hsp : th.spinning = false)

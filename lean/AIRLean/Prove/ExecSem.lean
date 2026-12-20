@@ -186,6 +186,37 @@ def StepSim (V : Nat → PBV) (c : Code) (pm : Concrete.Priv) :
            ((rty == .void) = true → dst = none) ∧
            ((rty == .void) = false → dst = some t'.pending))) ∧
         ThOK V s' t' pm
+  | .matLoad ety n p0 p1 dst s', out =>
+      2 ≤ n ∧ (∃ k, ety = .float k ∧ k ≠ .double) ∧
+      ∃ t' name rty vs line as al off0 off1 d0 d1,
+        out = .stop (.call name rty vs line) t' pm () ∧
+        name.startsWith "llvm.lifetime" = false ∧
+        name.startsWith "air.simdgroup_matrix_8x8_load" = true ∧
+        rty = .vec n ety ∧
+        p0 = .ptr as al off0 ∧ p1 = .ptr as al off1 ∧
+        0 < as ∧ as ≤ 3 ∧
+        (Concrete.codec c.L c.ftz).size ety > 0 ∧
+        (∃ po : Int, vs[0]? = some (.ptr as ⟨al, po⟩) ∧
+          Group.matOffsets (t'.ctx.tidx % Group.SIMD) ((Concrete.codec c.L c.ftz).size ety) (vs.extract 1 vs.size) = .ok (d0, d1) ∧
+          po + d0 = (off0.val V 64).toInt ∧ po + d1 = (off1.val V 64).toInt) ∧
+        ThOK V s' t' pm ∧ t'.pending = dst
+  | .matStore ety v0 v1 p0 p1 s', out =>
+      (∃ k, ety = .float k ∧ k ≠ .double) ∧
+      ∃ t' name rty vs line as al off0 off1 d0 d1 es,
+        out = .stop (.call name rty vs line) t' pm () ∧
+        name.startsWith "llvm.lifetime" = false ∧
+        name.startsWith "air.simdgroup_matrix_8x8_load" = false ∧
+        name.startsWith "air.simdgroup_matrix_8x8_store" = true ∧
+        vs[0]? = some (.vec es) ∧
+        es[0]? >>= Group.leafTy = some ety ∧
+        SVOK V v0 (es.getD 0 default) ∧ SVOK V v1 (es.getD 1 default) ∧
+        p0 = .ptr as al off0 ∧ p1 = .ptr as al off1 ∧
+        0 < as ∧ as ≤ 3 ∧
+        (Concrete.codec c.L c.ftz).size ety > 0 ∧
+        (∃ po : Int, vs[1]? = some (.ptr as ⟨al, po⟩) ∧
+          Group.matOffsets (t'.ctx.tidx % Group.SIMD) ((Concrete.codec c.L c.ftz).size ety) (vs.extract 2 vs.size) = .ok (d0, d1) ∧
+          po + d0 = (off0.val V 64).toInt ∧ po + d1 = (off1.val V 64).toInt) ∧
+        ThOK V s' t' pm
   | .done, out => ∃ t' rv pm', out = .stop (.done rv) t' pm' ()
   | .fault _, _ => True
 
@@ -6833,15 +6864,478 @@ theorem wp_extPure {c : Code} {ctx : ThreadCtx} {name : String} {rty : Ty}
           simpa using hsvs_ok
     | _ => exact wp_unsup
 
+private theorem s64_ofNat_eq {w n : Nat} (hw : okW w = true) (hn : n < 2 ^ w) :
+    (if (UInt64.ofNat n ≥ (0x8000000000000000 : UInt64)) then ((UInt64.ofNat n).toNat : Int) - 2 ^ 64
+     else ((UInt64.ofNat n).toNat : Int)) =
+    (if n ≥ (0x8000000000000000 : Nat) then (n : Int) - 2 ^ 64 else (n : Int)) := by
+  have hw64 : w ≤ 64 := by simp [okW] at hw; omega
+  have hlt64 : n < 2 ^ 64 := Nat.lt_of_lt_of_le hn (Nat.pow_le_pow_right (by omega) hw64)
+  have ht : (UInt64.ofNat n).toNat = n := by rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt hlt64]
+  have hge : (UInt64.ofNat n ≥ (0x8000000000000000 : UInt64)) ↔ n ≥ (0x8000000000000000 : Nat) := by
+    simp only [ge_iff_le, UInt64.le_iff_toNat_le, ht]; rfl
+  by_cases h : n ≥ (0x8000000000000000 : Nat)
+  · simp [hge.mpr h, h, ht]
+  · simp [show ¬ (UInt64.ofNat n ≥ (0x8000000000000000 : UInt64)) from fun hc => h (hge.mp hc), h, ht]
+
+private theorem u64_imm_eq {w n : Nat} (hw : okW w = true) (hn : n < 2 ^ w) (V : Nat → PBV) :
+    u64 ((Arg.imm n).val V w) = UInt64.ofNat n := by
+  have hw64 : w ≤ 64 := by simp [okW] at hw; omega
+  have hlt64 : n < 2 ^ 64 := Nat.lt_of_lt_of_le hn (Nat.pow_le_pow_right (by omega) hw64)
+  apply UInt64.toNat_inj.mp
+  unfold u64
+  simp only [Arg.val, BitVec.toNat_ofNat, Nat.mod_eq_of_lt hn,
+    UInt64.toNat_ofNat', Nat.mod_eq_of_lt hlt64]
+
+private theorem matPairS_ok {V : Nat → PBV} {sv : SV} {vc : Val} {p : Int × Int} {ss ss' : SS}
+    (hsv : SVOK V sv vc) (h : (matPairS sv).run ss = .ok (p, ss')) :
+    ss' = ss ∧ ∃ w1 w2 a b, vc = .vec #[.int w1 a, .int w2 b] ∧
+      ((if a ≥ (0x8000000000000000 : UInt64) then (a.toNat : Int) - 2 ^ 64 else (a.toNat : Int)),
+       (if b ≥ (0x8000000000000000 : UInt64) then (b.toNat : Int) - 2 ^ 64 else (b.toNat : Int))) = p := by
+  unfold matPairS at h
+  cases sv with
+  | vec es =>
+    cases es with
+    | nil => cases h
+    | cons e0 es1 =>
+      cases e0 with
+      | int w1 a1 =>
+        cases a1 with
+        | node _ => cases h
+        | imm a =>
+          cases es1 with
+          | nil => cases h
+          | cons e1 es2 =>
+            cases e1 with
+            | int w2 a2 =>
+              cases a2 with
+              | node _ => cases h
+              | imm b =>
+                cases es2 with
+                | cons _ _ => cases h
+                | nil =>
+                  dsimp only at h
+                  split at h
+                  · rename_i hcond
+                    simp only [Bool.and_eq_true, decide_eq_true_eq] at hcond
+                    obtain ⟨⟨⟨hw1, ha⟩, hw2⟩, hb⟩ := hcond
+                    simp only [pure, StateT.pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h
+                    obtain ⟨rfl, rfl⟩ := h
+                    have hvc_eq : ∃ v0 v1, vc = .vec #[v0, v1] ∧
+                        SVOK V (.int w1 (.imm a)) v0 ∧ SVOK V (.int w2 (.imm b)) v1 := by
+                      cases vc with
+                      | vec vcs =>
+                        simp only [SVOK] at hsv
+                        have hlen := SVsOK.length hsv
+                        cases hvl : vcs.toList with
+                        | nil => simp [hvl] at hlen
+                        | cons v0 rest1 =>
+                          cases rest1 with
+                          | nil => simp [hvl] at hlen
+                          | cons v1 rest2 =>
+                            cases rest2 with
+                            | cons _ _ => simp [hvl] at hlen
+                            | nil =>
+                              rw [hvl] at hsv
+                              obtain ⟨hv0, hv1, _⟩ := hsv
+                              exact ⟨v0, v1, congrArg Val.vec (Array.toList_inj.mp hvl), hv0, hv1⟩
+                      | _ => simp [SVOK] at hsv
+                    obtain ⟨v0, v1, rfl, hv0, hv1⟩ := hvc_eq
+                    simp only [SVOK] at hv0 hv1
+                    refine ⟨rfl, w1, w2, UInt64.ofNat a, UInt64.ofNat b, ?_, ?_⟩
+                    · rw [hv0, hv1, u64_imm_eq hw1 ha, u64_imm_eq hw2 hb]
+                    · rw [s64_ofNat_eq hw1 ha, s64_ofNat_eq hw2 hb]
+                  · cases h
+            | _ => cases h
+      | _ => cases h
+  | _ => cases h
+
+private theorem getD_of_toList {α : Type} [Inhabited α] {arr : Array α} {i : Nat} {x : α}
+    (h : arr.toList[i]? = some x) : arr.getD i default = x := by
+  by_cases hi : i < arr.size
+  · simp only [Array.getD, hi, ↓reduceDIte]
+    rw [List.getElem?_eq_getElem (by simpa using hi)] at h
+    simp only [Option.some.injEq] at h
+    exact h
+  · have hge : arr.toList.length ≤ i := by simp; omega
+    simp [List.getElem?_eq_none hge] at h
+
+private theorem wp_matOffsetsS (e : SEnv) {lane esz : Nat} {rest : List SV} {restC : Array Val}
+    (hrest : SVsOK e.V rest restC.toList) {s : SS} {Q : (Int × Int) → SS → Prop}
+    (k : ∀ d0 d1 s', SLe s s' →
+      Group.matOffsets lane esz restC = .ok (d0, d1) → Q (d0, d1) s') :
+    Wp (matOffsetsS lane esz rest) s Q := by
+  intro ⟨d0, d1⟩ s' h
+  have hbind : ∀ {α β : Type} {m : SM α} {f : α → SM β} {s0 s2 : SS} {b : β},
+      (m >>= f).run s0 = .ok (b, s2) → ∃ a s1, m.run s0 = .ok (a, s1) ∧ (f a).run s1 = .ok (b, s2) := by
+    intro _ _ m f s0 s2 b hb
+    simp only [StateT.run, bind, StateT.bind, Except.bind] at hb
+    cases hm : m s0 with
+    | error _ => rw [hm] at hb; cases hb
+    | ok p => rw [hm] at hb; exact ⟨p.1, p.2, hm, hb⟩
+  unfold matOffsetsS at h
+  obtain ⟨⟨st, org⟩, s1, hstorg, hret⟩ := hbind h
+  simp only [StateT.run, pure, StateT.pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at hret
+  obtain ⟨⟨rfl, rfl⟩, rfl⟩ := hret
+  unfold matStOrgS at hstorg
+  dsimp only at hstorg
+  cases rest with
+  | nil => cases hstorg
+  | cons r0 rs1 =>
+    cases hrc0 : restC.toList with
+    | nil => rw [hrc0] at hrest; exact hrest.elim
+    | cons vc0 vcs1 =>
+      rw [hrc0] at hrest
+      obtain ⟨h0, hrest1⟩ := hrest
+      have hget0 : restC[0]? = some vc0 := by rw [← Array.getElem?_toList, hrc0]; rfl
+      cases r0 with
+      | int w a =>
+        cases a with
+        | node _ => cases hstorg
+        | imm ev =>
+          cases rs1 with
+          | nil => cases hstorg
+          | cons o rs2 =>
+            cases rs2 with
+            | nil => cases hstorg
+            | cons rt rs3 =>
+              cases rt with
+              | int wt at0 =>
+                cases at0 with
+                | node _ => cases hstorg
+                | imm tv =>
+                  cases vcs1 with
+                  | nil => exact hrest1.elim
+                  | cons vc1 vcs2 =>
+                    cases vcs2 with
+                    | nil => exact hrest1.2.elim
+                    | cons vc2 vcs3 =>
+                      obtain ⟨h1, h2, _⟩ := hrest1
+                      have hget1 : restC.getD 1 default = vc1 := getD_of_toList (by simp [hrc0])
+                      have hget2 : restC[2]? = some vc2 := by rw [← Array.getElem?_toList, hrc0]; rfl
+                      dsimp only at hstorg
+                      split at hstorg
+                      · rename_i hcond
+                        simp only [Bool.and_eq_true, decide_eq_true_eq] at hcond
+                        obtain ⟨⟨⟨hw, hev⟩, hwt⟩, htv⟩ := hcond
+                        obtain ⟨org0, s1', hp1, htail⟩ := hbind hstorg
+                        obtain ⟨rfl, ow1, ow2, oa, ob, hvc1, horg⟩ := matPairS_ok h1 hp1
+                        simp only [SVOK] at h0 h2
+                        have hlt64 : tv < 2 ^ 64 := Nat.lt_of_lt_of_le htv
+                          (Nat.pow_le_pow_right (by omega) (by simp [okW] at hwt; omega))
+                        split at htail
+                        · rename_i ht0
+                          have ht0' : tv = 0 := beq_iff_eq.mp ht0
+                          subst ht0'
+                          simp only [StateT.run, pure, StateT.pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at htail
+                          obtain ⟨⟨rfl, rfl⟩, rfl⟩ := htail
+                          refine ⟨SLe.refl _, k _ _ _ (SLe.refl _) ?_⟩
+                          unfold Group.matOffsets
+                          rw [hget0, h0, u64_imm_eq hw hev, hget1, hvc1, hget2, h2, u64_imm_eq hwt htv]
+                          dsimp only [bind, Except.bind, pure, Except.pure]
+                          rw [← horg, s64_ofNat_eq hw hev]
+                          rfl
+                        · rename_i htn0
+                          have htn0' : tv ≠ 0 := fun hz => htn0 (beq_iff_eq.mpr hz)
+                          simp only [StateT.run, pure, StateT.pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at htail
+                          obtain ⟨⟨rfl, rfl⟩, rfl⟩ := htail
+                          refine ⟨SLe.refl _, k _ _ _ (SLe.refl _) ?_⟩
+                          unfold Group.matOffsets
+                          have hne0 : UInt64.ofNat tv ≠ 0 := fun hz => by
+                            have := congrArg UInt64.toNat hz
+                            rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt hlt64] at this
+                            exact htn0' this
+                          rw [hget0, h0, u64_imm_eq hw hev, hget1, hvc1, hget2, h2, u64_imm_eq hwt htv]
+                          cases huv : UInt64.ofNat tv with
+                          | ofBitVec bv =>
+                            cases bv with
+                            | ofFin fin =>
+                              cases fin with
+                              | mk n hn =>
+                                cases n with
+                                | zero =>
+                                  exfalso; apply hne0; rw [huv]; rfl
+                                | succ _ =>
+                                  dsimp only [bind, Except.bind, pure, Except.pure]
+                                  rw [← horg, s64_ofNat_eq hw hev]
+                                  rfl
+                      · cases hstorg
+              | _ => cases hstorg
+      | vec _ =>
+        cases rs1 with
+        | nil => cases hstorg
+        | cons svS rs2 =>
+          cases rs2 with
+          | nil => cases hstorg
+          | cons svO rs3 =>
+            cases vcs1 with
+            | nil => exact hrest1.elim
+            | cons vc1 vcs2 =>
+              cases vcs2 with
+              | nil => exact hrest1.2.elim
+              | cons vc2 vcs3 =>
+                obtain ⟨h1, h2, _⟩ := hrest1
+                have hget1 : restC.getD 1 default = vc1 := getD_of_toList (by simp [hrc0])
+                have hget2 : restC.getD 2 default = vc2 := getD_of_toList (by simp [hrc0])
+                cases vc0 with
+                | vec _ =>
+                  obtain ⟨st0, s1', hp1, htail1⟩ := hbind hstorg
+                  obtain ⟨rfl, sw1, sw2, sa, sb, hvc1, hst⟩ := matPairS_ok h1 hp1
+                  obtain ⟨org0, s2', hp2, htail2⟩ := hbind htail1
+                  obtain ⟨rfl, ow1, ow2, oa, ob, hvc2, horg⟩ := matPairS_ok h2 hp2
+                  simp only [StateT.run, pure, StateT.pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at htail2
+                  obtain ⟨⟨rfl, rfl⟩, rfl⟩ := htail2
+                  refine ⟨SLe.refl _, k _ _ _ (SLe.refl _) ?_⟩
+                  unfold Group.matOffsets
+                  rw [hget0, hget1, hvc1, hget2, hvc2]
+                  dsimp only [bind, Except.bind, pure, Except.pure]
+                  rw [← hst, ← horg]
+                  rfl
+                | _ => simp [SVOK] at h0
+      | _ => cases hstorg
+
+private theorem wp_shiftOffS (e : SEnv) (off : Arg) (d : Int) {s : SS} {Q : Arg → SS → Prop}
+    (k : ∀ r s', SLe s s' →
+      (Good e s' → (off.val e.V 64).toInt + d = (r.val e.V 64).toInt) → Q r s') :
+    Wp (shiftOffS off d) s Q := by
+  unfold shiftOffS
+  cases hdi : offImm d with
+  | none => exact wp_unsup
+  | some di =>
+    simp only [offImm] at hdi
+    split at hdi
+    · rename_i hrange
+      simp only [Option.some.injEq] at hdi
+      subst hdi
+      refine wp_bind (wp_bin e (by decide) fun r s1 h1 v1 => ?_)
+      refine wp_bind (wp_noOvf e (wp_sextE e) (by decide) (F := (· + ·)) (fun _ _ => rfl)
+        fun cc s2 h2 v2 => wp_bind (wp_oblige e fun s3 h3 v3 => wp_pure (k r s3 (h1.trans (h2.trans h3)) fun g => ?_)))
+      have g2 := g.mono h3
+      have g1 := g2.mono h2
+      have hr : r.val e.V 64 = off.val e.V 64 + (Arg.imm (d % (2 ^ 64 : Int)).toNat).val e.V 64 := v1 g1
+      have hov := (v2 g2).mp (v3 g)
+      rw [hr] at hov
+      have hd : (Arg.imm (d % (2 ^ 64 : Int)).toNat).val e.V 64 = BitVec.ofInt 64 d := by
+        apply BitVec.eq_of_toNat_eq
+        simp only [Arg.val, BitVec.toNat_ofNat, BitVec.toNat_ofInt]
+        omega
+      have htoInt := ptr_add_toInt hd hov
+      rw [← hr] at htoInt
+      have hwrap : Concrete.wrap64 d = d := by
+        unfold Concrete.wrap64
+        dsimp only
+        split <;> omega
+      rw [hwrap] at htoInt
+      exact htoInt.symm
+    · cases hdi
+
+private theorem c_matInit_filled {L : Layout} {ftz : Bool} {ctx : ThreadCtx} {name : String}
+    {rty : Ty} {n : Nat} {e : Ty} {v : Val} {rest : List Val} {vs : Array Val} {pm : Concrete.Priv}
+    (hname : matInitOf name = some true) (hrty : L.resolve rty = .vec n e)
+    (hvs : vs.toList = v :: rest) (hm : vs.mapM pm.val = .ok vs) :
+    (Concrete.ops L ftz).call ctx name rty vs pm =
+      .ok (some (.vec (Array.replicate n v)), pm) := by
+  simp only [Concrete.ops, hm, bind, Except.bind]
+  unfold matInitOf at hname
+  split at hname
+  · rename_i fam r heq
+    split at hname
+    · rename_i hsw
+      dsimp only at hname
+      split at hname
+      · rename_i hcond
+        simp only [Bool.and_eq_true, beq_iff_eq] at hcond
+        obtain ⟨rfl, hop⟩ := hcond
+        have hget0 : vs[0]? = some v := by rw [← Array.getElem?_toList, hvs]; rfl
+        simp only [AIRLean.Sem.Concrete.call, heq, hsw, ↓reduceIte, hop, Concrete.matrix, hrty, hget0,
+          bind, Except.bind, pure, Except.pure]
+        rfl
+      · split at hname <;> cases hname
+    · cases hname
+  · cases hname
+
+private theorem c_matInit_diag {L : Layout} {ftz : Bool} {ctx : ThreadCtx} {name : String}
+    {rty : Ty} {n : Nat} {e : Ty} {k : FKind} {v : Val} {rest : List Val} {vs : Array Val} {pm : Concrete.Priv}
+    (hname : matInitOf name = some false)
+    (hrty : L.resolve rty = .vec n e) (he : L.resolve e = .float k)
+    (hvs : vs.toList = v :: rest) (hm : vs.mapM pm.val = .ok vs) :
+    (Concrete.ops L ftz).call ctx name rty vs pm =
+      .ok (some (.vec (#[if (Group.fragCoords (ctx.tidx % ctx.simdWidth)).1 == (Group.fragCoords (ctx.tidx % ctx.simdWidth)).2 then v else .flt k 0,
+          if (Group.fragCoords (ctx.tidx % ctx.simdWidth)).1 == (Group.fragCoords (ctx.tidx % ctx.simdWidth)).2 + 1 then v else .flt k 0] ++
+        Array.replicate (n - 2) (.flt k 0))), pm) := by
+  simp only [Concrete.ops, hm, bind, Except.bind]
+  unfold matInitOf at hname
+  split at hname
+  · rename_i fam r heq
+    split at hname
+    · rename_i hsw
+      dsimp only at hname
+      split at hname
+      · cases hname
+      · split at hname
+        · rename_i hcond
+          simp only [Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq] at hcond
+          have hget0 : vs[0]? = some v := by rw [← Array.getElem?_toList, hvs]; rfl
+          rcases hcond with ⟨rfl, hop⟩ | ⟨rfl, hop⟩
+          · simp only [AIRLean.Sem.Concrete.call, heq, hsw, ↓reduceIte, hop, Concrete.matrix, hrty, he, hget0,
+              bind, Except.bind, pure, Except.pure]
+            rfl
+          · simp only [AIRLean.Sem.Concrete.call, heq, hsw, ↓reduceIte, hop, Concrete.matrix, hrty, he, hget0,
+              bind, Except.bind, pure, Except.pure]
+            rfl
+        · cases hname
+    · cases hname
+  · cases hname
+
 include hc in
-theorem sim_ext {s : STh} {t : Thread} (ht : ThOK e.V s t pm) {name : String} {rty : Ty}
+theorem sim_ext {s : STh} {t : Thread} (ht : ThOK e.V s t pm)
+    (hlane : t.ctx.tidx % Group.SIMD = s.lane ∧ t.ctx.simdWidth = Group.SIMD)
+    {name : String} {rty : Ty}
     {args : Array Opnd} {dst line : Nat} {note : UInt8}
     (hins : (c.fns.getD s.fn default).code.getD s.pc default = ⟨.ext name rty args, dst, line, note⟩) {ss : SS} :
     Wp (step c s) ss (Post (c := c) (p := p) e pm t) := by
-  refine sim_of hc e pm ht hins fun ctx regs allocs stack steps notes pend hr hsteps haux hci => ?_
+  obtain ⟨ctx, fi, pc, regs, allocs, rdst, stack, depth, steps, notes, pend⟩ := t
+  obtain ⟨hfn, hpc, hr, hall, hrd, hst, hdp, hsteps, hpr⟩ := ht
+  simp only at hfn hpc hr hall hrd hst hdp hsteps hpr hlane
+  subst hfn hpc hrd hdp
+  have haux : ThAux e.V s allocs stack pm := ⟨hall, hst, hpr⟩
+  have hci : ((yprog p).fns.getD s.fn default).code.getD s.pc default = ⟨.ext name rty args, dst, line, note⟩ := by
+    rw [show (yprog p).fns = p.fns from rfl, ← hc.1, hins]
   unfold step
   simp only [hins]
   refine wp_unless fun _ => ?_
+  by_cases hms : isMatStore name = true
+  · -- air.simdgroup_matrix_8x8_store
+    simp only [hms, ↓reduceIte]
+    cases hargs : args.toList with
+    | nil => exact wp_unsup
+    | cons vOp restOps =>
+      refine wp_bind (wp_fetchS e hr vOp fun vFrag hvFrag => ?_)
+      cases vFrag with
+      | vec ves =>
+        cases ves with
+        | nil => exact wp_unsup
+        | cons e0 ves1 =>
+          cases ves1 with
+          | nil => exact wp_unsup
+          | cons e1 ves2 =>
+            refine wp_bind (wp_discard (wp_defined fun he0d => ?_))
+            refine wp_bind (wp_discard (wp_defined fun he1d => ?_))
+            cases e0 with
+            | flt k0 a0 =>
+              cases e1 with
+              | flt k1 a1 =>
+                dsimp only
+                refine wp_if_unsup fun hk => ?_
+                simp only [Bool.and_eq_true, beq_iff_eq, bne_iff_ne] at hk
+                obtain ⟨hk_eq, hk_nd⟩ := hk
+                subst hk_eq
+                refine wp_bind (wp_mapM_fetch e hr restOps fun restVs hrestVs hrestUn => ?_)
+                cases restVs with
+                | nil => exact wp_unsup
+                | cons pSv rest =>
+                  cases pSv with
+                  | ptr as al off =>
+                    dsimp only
+                    refine wp_if_unsup fun hptr => ?_
+                    simp only [Bool.and_eq_true, decide_eq_true_eq] at hptr
+                    obtain ⟨⟨has0, has3⟩, hrestNoPtr⟩ := hptr
+                    cases hinfo : c.L.info (.float k0) with
+                    | error _ => exact wp_unsup
+                    | ok ti =>
+                      dsimp only
+                      refine wp_if_unsup fun htsz => ?_
+                      have hti_sz : ti.size = k0.bits / 8 := beq_iff_eq.mp htsz
+                      have hcsz : (Concrete.codec c.L c.ftz).size (.float k0) = ti.size := by
+                        simp only [Concrete.codec, Concrete.size, hinfo]; rfl
+                      have hpos_sz : 0 < ti.size := by rw [hti_sz]; cases k0 <;> simp_all [FKind.bits]
+                      have hrest_svs : SVsOK e.V rest ((args.map (fetch regs)).extract 2 (args.map (fetch regs)).size).toList := by
+                        have hmap : (args.map (fetch regs)).toList = fetch regs vOp :: restOps.map (fetch regs) := by
+                          rw [Array.toList_map, hargs, List.map_cons]
+                        have hrestC : restOps.map (fetch regs) =
+                            (Val.ptr as ⟨al, (off.val e.V 64).toInt⟩) :: (rest.map (SV.toVal e.V)) := by
+                          simpa [List.map_cons, SV.toVal] using svs_vals hrestVs hrestUn
+                        have hlen_args : args.size = rest.length + 2 := by
+                          have h1 : args.size = restOps.length + 1 := by
+                            simpa [Array.length_toList] using congrArg List.length hargs
+                          have h2 : restOps.length = rest.length + 1 := by
+                            have := congrArg List.length hrestC; simp at this; exact this
+                          omega
+                        have hex : ((args.map (fetch regs)).extract 2 (args.map (fetch regs)).size).toList =
+                            rest.map (SV.toVal e.V) := by
+                          rw [Array.toList_extract, hmap, hrestC]
+                          simp only [List.extract_eq_drop_take, List.drop_succ_cons, List.drop_zero,
+                            Array.size_map, hlen_args, Nat.add_sub_cancel]
+                          exact List.take_of_length_le (by simp)
+                        rw [hex]
+                        rw [hrestC] at hrestVs
+                        exact hrestVs.2
+                      refine wp_bind (wp_matOffsetsS e hrest_svs fun d0 d1 s1 hle1 hmat => ?_)
+                      refine wp_bind (wp_shiftOffS e off d0 fun off0 s2 hle2 hoff0 => ?_)
+                      refine wp_bind (wp_shiftOffS e off d1 fun off1 s3 hle3 hoff1 => ?_)
+                      refine wp_pure fun g => ?_
+                      have hv_vec : ∃ es, fetch regs vOp = .vec es ∧ SVsOK e.V (.flt k0 a0 :: .flt k0 a1 :: ves2) es.toList := by
+                        cases hfv : fetch regs vOp with
+                        | vec es => rw [hfv] at hvFrag; exact ⟨es, rfl, hvFrag⟩
+                        | _ => rw [hfv] at hvFrag; exact hvFrag.elim
+                      obtain ⟨es, hfv, hesOK⟩ := hv_vec
+                      have e1_ok : (args.map (fetch regs)).any isUnset = false := by
+                        rw [← Array.any_toList, Array.toList_map, hargs, List.map_cons, List.any_cons, hfv]
+                        obtain ⟨cr1, -, -, -⟩ := svs_clean hrestVs hrestUn
+                        simp [isUnset, cr1]
+                      have hrest_head : ∃ pC restC, restOps.map (fetch regs) = pC :: restC ∧
+                          pC = .ptr as ⟨al, (off.val e.V 64).toInt⟩ := by
+                        have hv := svs_vals hrestVs hrestUn
+                        simp only [List.map_cons, SV.toVal] at hv
+                        exact ⟨_, _, hv, rfl⟩
+                      obtain ⟨pC, restC, hrestMap, hpC⟩ := hrest_head
+                      have e2_ok : (args.map (fetch regs)).any (yprog p).shared = true := by
+                        rw [← Array.any_toList, Array.toList_map, hargs, List.map_cons, hrestMap]
+                        simp only [List.any_cons, hpC, Prog.shared, yprog, Bool.true_and]
+                        have hne0 : (as != 0) = true := by simp; omega
+                        have hne4 : (as != 4) = true := by simp; omega
+                        cases c.sharedAlloc al <;> simp [hne0, hne4]
+                      have hms_parts : name.startsWith "air.simdgroup_matrix_8x8_store" = true ∧
+                          name.startsWith "llvm.lifetime" = false ∧
+                          name.startsWith "air.simdgroup_matrix_8x8_load" = false := by
+                        unfold isMatStore at hms
+                        simp only [Bool.and_eq_true, Bool.not_eq_true'] at hms
+                        exact ⟨hms.1.1, hms.1.2, hms.2⟩
+                      have hvs0 : (args.map (fetch regs))[0]? = some (.vec es) := by
+                        rw [← Array.getElem?_toList, Array.toList_map, hargs, List.map_cons, hfv]; rfl
+                      have hvs1 : (args.map (fetch regs))[1]? = some (.ptr as ⟨al, (off.val e.V 64).toInt⟩) := by
+                        rw [← Array.getElem?_toList, Array.toList_map, hargs, List.map_cons, hrestMap, hpC]; rfl
+                      have hes_len : 2 ≤ es.size := by
+                        have := SVsOK.length hesOK; simp at this; omega
+                      have hes0_ok : SVOK e.V (.flt k0 a0) (es.getD 0 default) := by
+                        have h0 := SVsOK.getElem hesOK 0 (by simp) (by simp; omega)
+                        simp only [Array.getD, show 0 < es.size by omega, ↓reduceDIte]
+                        exact h0
+                      have hes1_ok : SVOK e.V (.flt k0 a1) (es.getD 1 default) := by
+                        have h1 := SVsOK.getElem hesOK 1 (by simp) (by simp; omega)
+                        simp only [Array.getD, show 1 < es.size by omega, ↓reduceDIte]
+                        exact h1
+                      have hleaf : es[0]? >>= Group.leafTy = some (.float k0) := by
+                        have h0 := SVsOK.getElem hesOK 0 (by simp) (by simp; omega)
+                        simp only [List.getElem_cons_zero, Array.getElem_toList, SVOK] at h0
+                        rw [Array.getElem?_eq_getElem (by omega : 0 < es.size), h0]
+                        rfl
+                      show StepSim e.V c pm _ (Eval.step (Concrete.ops c.L c.ftz) (yprog p) GroupEval.noHook _ pm ())
+                      unfold Eval.step
+                      simp only [hci, e1_ok, e2_ok, Bool.false_eq_true, ite_false]
+                      have hys : (yprog p).yieldShared = true := rfl
+                      simp only [hys, Bool.true_and, ite_true]
+                      refine ⟨⟨k0, rfl, hk_nd⟩, _, name, rty, args.map (fetch regs), line, as, al,
+                        off0, off1, d0, d1, es, rfl, hms_parts.2.1, hms_parts.2.2, hms_parts.1,
+                        hvs0, hleaf, hes0_ok, hes1_ok, rfl, rfl, has0, has3, by omega,
+                        ⟨(off.val e.V 64).toInt, hvs1, by rw [hlane.1, hcsz]; exact hmat,
+                          hoff0 (g.mono hle3), hoff1 g⟩,
+                        ⟨rfl, rfl, hr, haux.allocs, rfl, haux.stack, rfl, by simp only; omega, haux.priv⟩⟩
+                  | _ => exact wp_unsup
+              | _ => exact wp_unsup
+            | _ => exact wp_unsup
+      | _ => exact wp_unsup
+  have hmsf : isMatStore name = false := Bool.eq_false_iff.mpr hms
+  simp only [hmsf, Bool.false_eq_true, ↓reduceIte]
   refine wp_bind (wp_mapM_fetch e hr args.toList fun svs hsvs hun => ?_)
   obtain ⟨c1, -, c3, -⟩ := svs_clean hsvs hun
   have e1 : (args.map (fetch regs)).any isUnset = false := by
@@ -6869,6 +7363,153 @@ theorem sim_ext {s : STh} {t : Thread} (ht : ThOK e.V s t pm) {name : String} {r
     rcases r with f | ⟨_ | v, m'⟩ <;> rfl
   have hA : args.map (fetch regs) = (svs.map (SV.toVal e.V)).toArray :=
     Array.toList_inj.mp (by rw [Array.toList_map, svs_vals hsvs hun])
+  by_cases hml : isMatLoad name = true
+  · -- air.simdgroup_matrix_8x8_load
+    simp only [hml, ↓reduceIte]
+    cases rty with
+    | vec n ety =>
+      cases ety with
+      | float k =>
+        cases svs with
+        | nil => exact wp_unsup
+        | cons pSv rest =>
+          cases pSv with
+          | ptr as al off =>
+            dsimp only
+            refine wp_if_unsup fun hcond => ?_
+            simp only [Bool.and_eq_true, decide_eq_true_eq, bne_iff_ne] at hcond
+            obtain ⟨⟨⟨⟨hn2, hk_nd⟩, has0⟩, has3⟩, hrestNoPtr⟩ := hcond
+            cases hinfo : c.L.info (.float k) with
+            | error _ => exact wp_unsup
+            | ok ti =>
+              dsimp only
+              refine wp_if_unsup fun htsz => ?_
+              have hti_sz : ti.size = k.bits / 8 := beq_iff_eq.mp htsz
+              have hcsz : (Concrete.codec c.L c.ftz).size (.float k) = ti.size := by
+                simp only [Concrete.codec, Concrete.size, hinfo]; rfl
+              have hpos_sz : 0 < ti.size := by rw [hti_sz]; cases k <;> simp_all [FKind.bits]
+              have hrest_svs : SVsOK e.V rest ((args.map (fetch regs)).extract 1 (args.map (fetch regs)).size).toList := by
+                have hA_list : args.toList.map (fetch regs) =
+                    (Val.ptr as ⟨al, (off.val e.V 64).toInt⟩) :: rest.map (SV.toVal e.V) := by
+                  simpa [List.map_cons, SV.toVal] using svs_vals hsvs hun
+                rw [hA, Array.toList_extract]
+                simp only [List.toList_toArray, List.map_cons, List.extract_eq_drop_take, List.drop_succ_cons,
+                  List.drop_zero, List.size_toArray, List.length_cons,
+                  Nat.sub_add_cancel (by omega : 1 ≤ rest.length + 1)]
+                rw [List.take_of_length_le (by simp)]
+                rw [hA_list] at hsvs
+                exact hsvs.2
+              refine wp_bind (wp_matOffsetsS e hrest_svs fun d0 d1 s1 hle1 hmat => ?_)
+              refine wp_bind (wp_shiftOffS e off d0 fun off0 s2 hle2 hoff0 => ?_)
+              refine wp_bind (wp_shiftOffS e off d1 fun off1 s3 hle3 hoff1 => ?_)
+              refine wp_pure fun g => ?_
+              have e2_ok : (args.map (fetch regs)).any (yprog p).shared = true := by
+                rw [hA, ← Array.any_toList]
+                simp only [List.toList_toArray, List.map_cons, List.any_cons, SV.toVal, Prog.shared, yprog, Bool.true_and]
+                have hne0 : (as != 0) = true := by simp; omega
+                have hne4 : (as != 4) = true := by simp; omega
+                cases c.sharedAlloc al <;> simp [hne0, hne4]
+              have hml_parts : name.startsWith "air.simdgroup_matrix_8x8_load" = true ∧
+                  name.startsWith "llvm.lifetime" = false := by
+                unfold isMatLoad at hml
+                simp only [Bool.and_eq_true, Bool.not_eq_true'] at hml
+                exact hml
+              have hvs0 : (args.map (fetch regs))[0]? = some (.ptr as ⟨al, (off.val e.V 64).toInt⟩) := by
+                rw [hA, ← Array.getElem?_toList]; simp [SV.toVal]
+              show StepSim e.V c pm _ (Eval.step (Concrete.ops c.L c.ftz) (yprog p) GroupEval.noHook _ pm ())
+              unfold Eval.step
+              simp only [hci, e1, e2_ok, Bool.false_eq_true, ite_false]
+              have hys : (yprog p).yieldShared = true := rfl
+              simp only [hys, Bool.true_and, ite_true]
+              refine ⟨hn2, ⟨k, rfl, hk_nd⟩, _, name, .vec n (.float k), args.map (fetch regs), line,
+                as, al, off0, off1, d0, d1, rfl, hml_parts.2, hml_parts.1, rfl, rfl, rfl,
+                has0, has3, by omega,
+                ⟨(off.val e.V 64).toInt, hvs0, by rw [hlane.1, hcsz]; exact hmat,
+                  hoff0 (g.mono hle3), hoff1 g⟩,
+                ⟨rfl, rfl, hr, haux.allocs, rfl, haux.stack, rfl, by simp only; omega, haux.priv⟩, rfl⟩
+          | _ => exact wp_unsup
+      | _ => exact wp_unsup
+    | _ => exact wp_unsup
+  have hmlf : isMatLoad name = false := Bool.eq_false_iff.mpr hml
+  simp only [hmlf, Bool.false_eq_true, ↓reduceIte]
+  cases hmi : matInitOf name with
+  | some isFilled =>
+    dsimp only
+    refine wp_if_unsup fun hn => ?_
+    have hn' : svs.all notPtr = true := hn
+    have hpm : (args.map (fetch regs)).mapM pm.val = .ok (args.map (fetch regs)) := by
+      rw [hA, Array.mapM_eq_mapM_toList, mapM_val_self pm e.V hn']; rfl
+    cases isFilled with
+    | true =>
+      cases hrty : c.L.resolve rty with
+      | vec n ety =>
+        cases svs with
+        | nil => exact wp_unsup
+        | cons sv0 rest =>
+          have hvs_cons : (args.map (fetch regs)).toList = SV.toVal e.V sv0 :: rest.map (SV.toVal e.V) := by
+            rw [hA]; rfl
+          have hsv0 : SVOK e.V sv0 (SV.toVal e.V sv0) := by
+            have h1 : args.toList.map (fetch regs) = SV.toVal e.V sv0 :: rest.map (SV.toVal e.V) := by
+              simpa [Array.toList_map] using hvs_cons
+            rw [h1] at hsvs
+            exact hsvs.1
+          refine wp_pure fun _ => ?_
+          rw [hconc hn', c_matInit_filled hmi hrty hvs_cons hpm]
+          have hvecOK : SVOK e.V (.vec (List.replicate n sv0)) (.vec (Array.replicate n (SV.toVal e.V sv0))) := by
+            simp only [SVOK, Array.toList_replicate]
+            clear hconc hpm hvs_cons hmi hrty hn'
+            induction n with
+            | zero => trivial
+            | succ k ih => exact ⟨hsv0, ih⟩
+          exact sim_put hr hsteps haux hvecOK _ _ _ _ _
+      | _ => exact wp_unsup
+    | false =>
+      cases hrty : c.L.resolve rty with
+      | vec n ety =>
+        cases svs with
+        | nil => exact wp_unsup
+        | cons sv0 rest =>
+          have hvs_cons : (args.map (fetch regs)).toList = SV.toVal e.V sv0 :: rest.map (SV.toVal e.V) := by
+            rw [hA]; rfl
+          have hsv0 : SVOK e.V sv0 (SV.toVal e.V sv0) := by
+            have h1 : args.toList.map (fetch regs) = SV.toVal e.V sv0 :: rest.map (SV.toVal e.V) := by
+              simpa [Array.toList_map] using hvs_cons
+            rw [h1] at hsvs
+            exact hsvs.1
+          dsimp only
+          cases he : c.L.resolve ety with
+          | float k =>
+            refine wp_pure fun _ => ?_
+            rw [hconc hn', c_matInit_diag hmi hrty he hvs_cons hpm]
+            have hlane_eq : ctx.tidx % ctx.simdWidth = s.lane := by rw [hlane.2, hlane.1]
+            rw [hlane_eq]
+            have hzOK : SVOK e.V (.flt k (.imm 0)) (.flt k 0) := by simp [SVOK, Int.u64, Arg.val]
+            have hrepOK : SVsOK e.V (List.replicate (n - 2) (.flt k (.imm 0)))
+                (List.replicate (n - 2) (.flt k 0)) := by
+              clear hconc hpm hvs_cons hmi hrty he hlane_eq hn'
+              induction (n - 2) with
+              | zero => trivial
+              | succ m ih => exact ⟨hzOK, ih⟩
+            have hvecOK : SVOK e.V
+                (.vec ([if (Group.fragCoords s.lane).1 == (Group.fragCoords s.lane).2 then sv0 else .flt k (.imm 0),
+                        if (Group.fragCoords s.lane).1 == (Group.fragCoords s.lane).2 + 1 then sv0 else .flt k (.imm 0)] ++
+                       List.replicate (n - 2) (.flt k (.imm 0))))
+                (.vec (#[if (Group.fragCoords s.lane).1 == (Group.fragCoords s.lane).2 then SV.toVal e.V sv0 else .flt k 0,
+                         if (Group.fragCoords s.lane).1 == (Group.fragCoords s.lane).2 + 1 then SV.toVal e.V sv0 else .flt k 0] ++
+                       Array.replicate (n - 2) (.flt k 0))) := by
+              simp only [SVOK, Array.toList_append, Array.toList_replicate, List.cons_append, List.nil_append]
+              refine ⟨?_, ?_, hrepOK⟩
+              · split
+                · exact hsv0
+                · exact hzOK
+              · split
+                · exact hsv0
+                · exact hzOK
+            exact sim_put hr hsteps haux hvecOK _ _ _ _ _
+          | _ => exact wp_unsup
+      | _ => exact wp_unsup
+  | none =>
+  dsimp only
   by_cases hlife : isLifetime name = true
   · -- llvm.lifetime.start / end
     simp only [hlife, ↓reduceIte]
@@ -7448,7 +8089,7 @@ theorem sim_ret {s : STh} {t : Thread} (ht : ThOK e.V s t pm) {v : Option Opnd}
               | some x => cregs.setIfInBounds s.rdst x
               | none => cregs
             .next ⟨cf, cpc, cregs', calloc, cdst, rest, s.depth - 1, s.steps + 1,
-              s.allocs.foldl (fun sp al => sp.setLive al false) s.priv⟩)
+              s.allocs.foldl (fun sp al => sp.setLive al false) s.priv, s.lane⟩)
         (Eval.step (Concrete.ops c.L c.ftz) (yprog p) GroupEval.noHook
           ⟨ctx, s.fn, s.pc, regs, allocs, s.rdst, stack, s.depth, steps, notes, pend⟩ pm ()) := by
     intro rv huns hrv
@@ -8002,26 +8643,92 @@ theorem sim_sync {s : STh} {t : Thread} (ht : ThOK e.V s t pm) {k : Sync} {rty :
         by simp only; omega, haux.priv⟩⟩
   | simd name consts =>
     simp only [hins]
-    refine wp_bind (wp_mapM_fetch e hr args.toList fun svs hsvs hun => ?_)
     cases hco : GroupEval.collOf name rty consts c.ftz with
     | error _ => exact wp_unsup
     | ok coll =>
-      refine wp_pure fun g => ?_
-      obtain ⟨c1, -⟩ := svs_clean hsvs hun
-      have e1 : (args.map (fetch regs)).any isUnset = false := by
-        rw [← Array.any_toList, Array.toList_map]; exact c1
-      unfold Eval.step
-      simp only [hci, e1, Bool.false_eq_true, ite_false]
-      refine ⟨_, args.map (fetch regs), Or.inr ⟨name, rty, consts, rfl, hco, ?_, ?_, ?_⟩,
-        ⟨rfl, rfl, hr, haux.allocs, rfl, haux.stack, rfl, by simp only; omega, haux.priv⟩⟩
-      · simpa [Array.toList_map] using hsvs
-      · intro hv; simp [hv]
-      · intro hv; simp [hv]
+      dsimp only
+      cases hk : coll.kind with
+      | mma rk =>
+        dsimp only
+        have hmap_mma2 : ∀ (os : List Opnd) (ss0 : SS) (Q : List SV → SS → Prop),
+            (∀ svs s1, SLe ss0 s1 → SVsOK e.V svs (os.map (fetch regs)) →
+              (os.map (fetch regs)).any isUnset = false → Q svs s1) →
+            Wp (os.mapM fun o => do
+              let v ← fetchS s.regs o
+              match v with
+              | .vec (e0 :: e1 :: rest) =>
+                discard (defined e0); discard (defined e1)
+                pure (.vec (e0 :: e1 :: rest))
+              | _ => unsup "simdgroup_matrix operand") ss0 Q := by
+          intro os
+          induction os with
+          | nil =>
+            intro ss0 Q hq
+            exact wp_pure (hq [] ss0 (SLe.refl _) trivial rfl)
+          | cons o rest ih =>
+            intro ss0 Q hq
+            simp only [List.mapM_cons]
+            have hone : ∀ (s0 : SS) (Q1 : SV → SS → Prop),
+                (∀ sv s1, SLe s0 s1 → SVOK e.V sv (fetch regs o) → isUnset (fetch regs o) = false → Q1 sv s1) →
+                Wp (do
+                  let v ← fetchS s.regs o
+                  match v with
+                  | .vec (e0 :: e1 :: rest) =>
+                    discard (defined e0); discard (defined e1)
+                    pure (.vec (e0 :: e1 :: rest))
+                  | _ => unsup "simdgroup_matrix operand") s0 Q1 := by
+              intro s0 Q1 hq1
+              refine wp_bind (wp_fetchS e hr o fun v hv => ?_)
+              cases v with
+              | vec es =>
+                cases es with
+                | nil => exact wp_unsup
+                | cons e0 es1 =>
+                  cases es1 with
+                  | nil => exact wp_unsup
+                  | cons e1 es2 =>
+                    refine wp_bind (wp_discard (wp_defined fun _ => ?_))
+                    refine wp_bind (wp_discard (wp_defined fun _ => ?_))
+                    refine wp_pure (hq1 (.vec (e0 :: e1 :: es2)) _ (SLe.refl _) hv ?_)
+                    cases hfo : fetch regs o with
+                    | vec _ => rfl
+                    | _ => rw [hfo] at hv; exact hv.elim
+              | _ => exact wp_unsup
+            refine wp_bind (hone ss0 _ fun sv1 s1 hle1 hsv1 hun1 => ?_)
+            refine wp_bind (ih s1 _ fun svs s2 hle2 hsvs huns => ?_)
+            refine wp_pure (hq (sv1 :: svs) s2 (hle1.trans hle2) ⟨hsv1, hsvs⟩ ?_)
+            simp [List.map_cons, List.any_cons, hun1, huns]
+        refine wp_bind (hmap_mma2 args.toList ss _ fun svs s1 hle1 hsvs huns => ?_)
+        refine wp_pure fun _ => ?_
+        have e1 : (args.map (fetch regs)).any isUnset = false := by
+          rw [← Array.any_toList, Array.toList_map]; exact huns
+        unfold Eval.step
+        simp only [hci, e1, Bool.false_eq_true, ite_false]
+        refine ⟨_, args.map (fetch regs), Or.inr ⟨name, rty, consts, rfl, hco, ?_, ?_, ?_⟩,
+          ⟨rfl, rfl, hr, haux.allocs, rfl, haux.stack, rfl, by simp only; omega, haux.priv⟩⟩
+        · simpa [Array.toList_map] using hsvs
+        · intro hv; simp [hv]
+        · intro hv; simp [hv]
+      | _ =>
+        dsimp only
+        refine wp_bind (wp_mapM_fetch e hr args.toList fun svs hsvs hun => ?_)
+        refine wp_pure fun g => ?_
+        obtain ⟨c1, -⟩ := svs_clean hsvs hun
+        have e1 : (args.map (fetch regs)).any isUnset = false := by
+          rw [← Array.any_toList, Array.toList_map]; exact c1
+        unfold Eval.step
+        simp only [hci, e1, Bool.false_eq_true, ite_false]
+        refine ⟨_, args.map (fetch regs), Or.inr ⟨name, rty, consts, rfl, hco, ?_, ?_, ?_⟩,
+          ⟨rfl, rfl, hr, haux.allocs, rfl, haux.stack, rfl, by simp only; omega, haux.priv⟩⟩
+        · simpa [Array.toList_map] using hsvs
+        · intro hv; simp [hv]
+        · intro hv; simp [hv]
   | _ => simp only [hins]; exact wp_unsup
 
 include hc in
 /-- One step, instruction by instruction. -/
-theorem step_wp {s : STh} {t : Thread} (ht : ThOK e.V s t pm) {ss : SS} :
+theorem step_wp {s : STh} {t : Thread} (ht : ThOK e.V s t pm)
+    (hlane : t.ctx.tidx % Group.SIMD = s.lane ∧ t.ctx.simdWidth = Group.SIMD) {ss : SS} :
     Wp (step c s) ss (Post (c := c) (p := p) e pm t) := by
   generalize hins : (c.fns.getD s.fn default).code.getD s.pc default = ins
   obtain ⟨op, dst, line, note⟩ := ins
@@ -8039,7 +8746,7 @@ theorem step_wp {s : STh} {t : Thread} (ht : ThOK e.V s t pm) {ss : SS} :
   | store => exact sim_store hc e pm ht hins
   | alloca => exact sim_alloca hc e pm ht hins
   | call => exact sim_call hc e pm ht hins
-  | ext => exact sim_ext hc e pm ht hins
+  | ext => exact sim_ext hc e pm ht hlane hins
   | sync => exact sim_sync hc e pm ht hins
   | extractelement => exact sim_extractelement hc e pm ht hins
   | insertelement => exact sim_insertelement hc e pm ht hins
@@ -8061,10 +8768,11 @@ theorem step_sim {c : Code} {p : Eval.Prog}
     {s : STh} {ss ss' : SS} {o : SOut} (h : (step c s).run ss = .ok (o, ss'))
     {V : Nat → PBV} {m0 mf : Loc → UInt8} (hV : ss'.dag.Cons V m0 mf)
     (hob : ∀ x ∈ ss'.obls, holds V x.1)
-    {t : Thread} {pm : Concrete.Priv} (ht : ThOK V s t pm) :
+    {t : Thread} {pm : Concrete.Priv} (ht : ThOK V s t pm)
+    (hlane : t.ctx.tidx % Group.SIMD = s.lane ∧ t.ctx.simdWidth = Group.SIMD) :
     ss.dag.Sub ss'.dag ∧ (∀ x ∈ ss.obls, x ∈ ss'.obls) ∧
     StepSim V c pm o (Eval.step (Concrete.ops c.L c.ftz) (yprog p) GroupEval.noHook t pm ()) := by
-  obtain ⟨hle, hq⟩ := step_wp hc ⟨V, m0, mf⟩ pm ht o ss' h
+  obtain ⟨hle, hq⟩ := step_wp hc ⟨V, m0, mf⟩ pm ht hlane o ss' h
   exact ⟨hle.sub, hle.obl, hq ⟨hV, hob⟩⟩
 
 end AIRLean.Prove

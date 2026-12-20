@@ -327,7 +327,8 @@ def symStart (th : Thread) (privBase : Nat) : Except String STh := do
   let regs ← th.regs.toList.mapM fun v => match SV.ofVal v with
     | some s => pure s
     | none => throw "a kernel argument of an unsupported kind"
-  pure { fn := th.fn, pc := 0, regs := regs.toArray, steps := 0, priv := { base := privBase } }
+  pure { fn := th.fn, pc := 0, regs := regs.toArray, steps := 0,
+         priv := { base := privBase }, lane := th.ctx.tidx % Group.SIMD }
 
 /-- The number of threads of threadgroup `g`. -/
 def groupSize (g : Dim3 × Dim3) : Nat := g.2.x * g.2.y * g.2.z
@@ -361,62 +362,49 @@ def Ctx.groupsFrom (c : Ctx) (L : Launch) : Nat → Nat → GRes → Array Fp �
       { r' with intervals := r.intervals + r'.intervals, stuck := r.stuck || r'.stuck,
                 usedColl := r.usedColl || r'.usedColl } (fps.push r'.fp)
 
-/-- Record the device writes of each threadgroup into `(writer, inAlloc)`, failing on a
-write-write conflict between two distinct threadgroups. -/
-def Ctx.crossRaceWrites (c : Ctx) (fps : Array Fp) :
-    Except (Loc × Nat × Nat) (Std.HashMap Loc Nat × Std.HashMap (Nat × Nat) (Array Nat)) :=
-  (List.range fps.size).foldlM (fun st g =>
-    fps[g]!.writes.toList.foldlM (fun (writer, inAlloc) l =>
-      if c.isTg l then pure (writer, inAlloc)
-      else match writer.get? l with
-        | some h => if h != g then throw (l, h, g) else pure (writer, inAlloc)
-        | none =>
-          let gs := inAlloc.getD (l.space, l.alloc) #[]
-          let inAlloc :=
-            if gs.size < 2 && !gs.contains g then inAlloc.insert (l.space, l.alloc) (gs.push g)
-            else inAlloc
-          pure (writer.insert l g, inAlloc)) st) ({}, {})
+/-- Project a threadgroup's footprint `fp` to its device-memory (`!c.isTg`) writes, reads, and
+regions as a `TSum` so inter-threadgroup race checking shares `raceCheck` directly (`V37`). -/
+def Fp.toDevTSum (c : Ctx) (fp : Fp) : TSum :=
+  { endAt := .done
+    th := default
+    writes := #[]
+    reads := fp.reads.filter fun l => !c.isTg l
+    wset := fp.writes.filter fun l => !c.isTg l
+    wcond := fp.wcond
+    rcond := fp.rcond
+    regions := fp.regions.filter fun (_, al) => !c.setup.tgAllocs.contains al
+    obls := #[] }
 
-/-- Check device reads and dynamic-read regions of each threadgroup against recorded writers. -/
-def Ctx.crossRaceReads (c : Ctx) (fps : Array Fp)
-    (writer : Std.HashMap Loc Nat) (inAlloc : Std.HashMap (Nat × Nat) (Array Nat)) :
-    Except (Loc × Nat × Nat) Unit :=
-  (List.range fps.size).foldlM (fun () g => do
-    fps[g]!.reads.toList.foldlM (fun () l =>
-      if c.isTg l then pure ()
-      else match writer.get? l with
-        | some h => if h != g then throw (l, h, g) else pure ()
-        | none => pure ()) ()
-    fps[g]!.regions.toList.foldlM (fun () (as, al) =>
-      if c.setup.tgAllocs.contains al then pure ()
-      else match (inAlloc.getD (as, al) #[]).find? (· != g) with
-        | some h => throw ({ space := as, alloc := al, off := 0 }, h, g)
-        | none => pure ()) ()) ()
-
-/-- A byte of device memory one threadgroup writes and another reads or writes (`fps`: the
-threadgroups' footprints), as the race check of an interval (`raceFree`) finds one between
-threads: `none` when the threadgroups touch disjoint device bytes apart from common reads. -/
-def Ctx.crossRace (c : Ctx) (fps : Array Fp) : Option (Loc × Nat × Nat) :=
-  match c.crossRaceWrites fps with
-  | .error e => some e
-  | .ok (writer, inAlloc) =>
-    match c.crossRaceReads fps writer inAlloc with
-    | .error e => some e
-    | .ok () => none
+/-- Symbolic inter-threadgroup race check on device memory (`!c.isTg l`): unconditional write-write
+and write-read conflicts fail immediately; conditional (symbolic-scatter / symbolic-gather)
+conflicts become symbolic non-overlap obligations (`V37`). -/
+def Ctx.crossRaceCheck (c : Ctx) (fps : Array Fp) : DM (Array (Arg × String)) := fun d =>
+  match (raceCheck (fps.map (·.toDevTSum c))).run d with
+  | .ok r => .ok r
+  | .error msg =>
+    let msg' :=
+      if msg.startsWith "possible race " then
+        match msg.splitOn " (threads " with
+        | [pfx, rest] =>
+          let pair := if rest.endsWith ")" then (rest.dropEnd 1).toString else rest
+          let tail := (pfx.drop "possible race ".length).toString
+          s!"possible race between threadgroups {pair} {tail}"
+        | _ => msg
+      else msg
+    .error msg'
 
 /-- Evaluate the launch symbolically. Without barriers and threadgroup memory the threads of all
 threadgroups run as one group (they share only device memory, and the race check covers all of
 them); otherwise the threadgroups run one after another, and must not touch a device byte
-another one writes (`crossRace`). -/
+another one writes (`crossRaceCheck`). -/
 def symLaunch (c : Ctx) : DM GRes := do
   if c.cap = 0 then throw "no step budget"
   unless c.sizes.toList.all (·.2 ≤ 2 ^ 63) do throw "an allocation of 2^63 bytes or more"
   let L : Launch := { sizes := c.sizes, cap := c.cap, maxVisits := c.maxUnroll }
   if c.groups.size > 1 && (c.hasBarrier || !c.setup.tgAllocs.isEmpty) then
     let (res, fps) ← c.groupsFrom L c.groups.size 0 { mem := {}, obls := #[], intervals := 0 } #[]
-    if let some (l, g, h) := c.crossRace fps then
-      throw s!"possible race between threadgroups {g} and {h} on byte {l.off} of allocation {l.alloc}"
-    pure res
+    let robs ← c.crossRaceCheck fps
+    pure { res with obls := res.obls ++ robs }
   else
     let init ← match c.symThreads with
       | .ok ths => pure ths
