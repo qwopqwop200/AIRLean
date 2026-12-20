@@ -102,6 +102,7 @@ def goto (label : String) : EM Unit := do
       | none => abort s!"phi at line {phi.line} has no incoming value for %{src}"
     modFrame fun f => { f with regs := vals.foldl (fun r (n, v) => r.insert n v) f.regs }
   modFrame fun f => { f with blk := b, ip := k }
+  modify fun e => { e with coveredBlocks := e.coveredBlocks.insert (fr.fi, b) }
 
 /-- `_sel1`: select on one scalar; none for pointers into different allocations. -/
 partial def sel1 (c : SV) (x y : SV) (t : Ty) : EM (Option SV) := do
@@ -375,6 +376,38 @@ private def mustHold (c : Tm) : EM Bool := do
   let nc ← tm (notT c)
   return (← satModel nc).1 == .unsat
 
+/-- Find a convergence block for multi-exit regions when `ipdom` is `none` (because some arm
+returns early): returns the shallowest block reachable within `MERGE_MAX_BLOCKS` from at least
+two arms without crossing a loop back-edge. -/
+def findMergePoint (fi : FnInfo) (startBlk : Nat) (arms : Array (String × Tm)) : Option Nat := Id.run do
+  let mut reachCnt : Std.HashMap Nat Nat := {}
+  let mut minDist : Std.HashMap Nat Nat := {}
+  for (lbl, _) in arms do
+    let some b0 := fi.labels.get? lbl | continue
+    let mut visited : Std.HashSet Nat := {}
+    let mut q : Array (Nat × Nat) := #[(b0, 1)]
+    let mut qi := 0
+    while qi < q.size do
+      let (b, d) := q[qi]!
+      qi := qi + 1
+      if visited.contains b || b == startBlk then continue
+      visited := visited.insert b
+      reachCnt := reachCnt.insert b (reachCnt.getD b 0 + 1)
+      let prevD := minDist.getD b (MERGE_MAX_BLOCKS + 10)
+      if d < prevD then minDist := minDist.insert b d
+      if d < MERGE_MAX_BLOCKS then
+        for s in fi.succ[b]! do
+          if !visited.contains s && !(fi.body.get? s).any (·.contains b) then
+            q := q.push (s, d + 1)
+  let mut best : Option (Nat × Nat) := none
+  for (b, cnt) in reachCnt.toList do
+    if cnt ≥ 2 && fi.preds[b]!.size ≥ 2 then
+      let d := minDist.getD b (MERGE_MAX_BLOCKS + 10)
+      match best with
+      | none => best := some (b, d)
+      | some (_, bd) => if d < bd then best := some (b, d)
+  return best.map (·.1)
+
 mutual
 
 /-- Run the instructions of one merge sub-path's block (`try_merge`'s inner loop). -/
@@ -393,22 +426,29 @@ partial def mergeBlock (fi : FnInfo) : EM Unit := do
       unless pv matches .p .. do throw .noMerge
     let _ ← step ins
 
-partial def tryMerge (cx : S) (t f : String) : EM Bool := do
+partial def tryMergeArms (arms : Array (String × Tm)) (armDd : Bool) : EM Bool := do
+  if arms.size < 2 || arms.size > MERGE_MAX_STATES then return false
   let c ← read
   let st0 ← getSt
   let fr0 := st0.frames.back!
   let fi := c.fis[fr0.fi]!
-  let some P ← ipdom fr0.fi fr0.blk | return false
+  let P ← match ← ipdom fr0.fi fr0.blk with
+    | some p => pure p
+    | none =>
+      match findMergePoint fi fr0.blk arms with
+      | some p => pure p
+      | none => return false
   let baseLen := st0.pc.size
-  let subDd := st0.pcDd || cx.dd
+  let subDd := st0.pcDd || armDd
   let mut work : Array (St × String × Nat) := #[]
-  for (label, guard) in [(t, cx.e), (f, ← tm (notT cx.e))] do
+  for (label, guard) in arms do
     let (_, s2) ← onSt st0 (assume guard none)
     work := work.push ({ s2 with pcDd := subDd }, label, 0)
   let saved := (← get).noFork
   modify fun e => { e with noFork := true }
   let r ← try
       let mut done : Array (St × Nat) := #[]
+      let mut exits : Array St := #[]
       while !work.isEmpty do
         let (s2, label, nb) := work.back!
         work := work.pop
@@ -418,14 +458,14 @@ partial def tryMerge (cx : S) (t f : String) : EM Bool := do
           done := done.push (s2, f2blk)
           continue
         if nb > MERGE_MAX_BLOCKS || (fi.body.get? lb).any (·.contains f2blk) then throw .noMerge
-        let (more, _) ← onSt s2 do
+        let (stepRes, _) ← onSt s2 do
           goto label
           mergeBlock fi
           let s ← getSt
           let blk := fi.fn.blocks[s.frames.back!.blk]!
           let term := blk.instrs.back!
           match term.op with
-          | .br tgt => return #[(← getSt, tgt, nb + 1)]
+          | .br tgt => return Sum.inl #[(← getSt, tgt, nb + 1)]
           | .condbr cv tt ff =>
             let (v, cp) ← ev cv
             if !cp.isEmpty then poisonUse cp term.line "branch condition"
@@ -439,12 +479,22 @@ partial def tryMerge (cx : S) (t f : String) : EM Bool := do
                   if vx.dd then modSt fun st => { st with pcDd := true }
                 assume vx.e mt
                 if vx.dd then modSt fun st => { st with pcDd := true }
-                return #[(s3, ff, nb + 1), (← getSt, tt, nb + 1)]
-              return #[(← getSt, if okT then tt else ff, nb + 1)]
-            | _ => return #[(← getSt, if v.iv % 2 == 1 then tt else ff, nb + 1)]
+                return Sum.inl #[(s3, ff, nb + 1), (← getSt, tt, nb + 1)]
+              return Sum.inl #[(← getSt, if okT then tt else ff, nb + 1)]
+            | _ => return Sum.inl #[(← getSt, if v.iv % 2 == 1 then tt else ff, nb + 1)]
+          | .ret _ | .unreachable =>
+            -- Advance ip to the terminator so deferred execution runs only the exit instruction.
+            modFrame fun fr => { fr with ip := blk.instrs.size - 1 }
+            return Sum.inr (← getSt)
           | _ => throw .noMerge
-        work := work ++ more
-        if more.size == 2 && work.size + done.size > MERGE_MAX_STATES then throw .noMerge
+        match stepRes with
+        | .inl more =>
+          work := work ++ more
+          if more.size == 2 && work.size + done.size + exits.size > MERGE_MAX_STATES then
+            throw .noMerge
+        | .inr exSt =>
+          exits := exits.push exSt
+          if work.size + done.size + exits.size > MERGE_MAX_STATES then throw .noMerge
       if done.isEmpty then throw .noMerge
       let Pb := fi.fn.blocks[P]!
       let nphi := fi.nphi[P]!
@@ -471,7 +521,7 @@ partial def tryMerge (cx : S) (t f : String) : EM Bool := do
       let mut newmem : Std.HashMap Nat AMem := {}
       for (uid, _) in st0.mem.toList do
         newmem := newmem.insert uid (← mergeMem (done.map fun (s2, _) => s2.mem.getD uid default) guards guardDds)
-      pure (some (out, newmem))
+      pure (some (out, newmem, guards, guardDds.any id, exits))
     catch ex => do
       modify fun e => { e with noFork := saved, st := st0 }
       match ex with
@@ -483,13 +533,30 @@ partial def tryMerge (cx : S) (t f : String) : EM Bool := do
     setSt st0
     stat "merge-refused"
     return false
-  | some (out, newmem) =>
+  | some (out, newmem, guards, anyDoneDd, exits) =>
     setSt st0
     modFrame fun fr => { fr with regs := out.foldl (fun r (n, v) => r.insert n v) fr.regs,
                                  blk := P, ip := fi.nphi[P]! }
-    modSt fun s => { s with mem := newmem, pcDd := if cx.dd then true else st0.pcDd }
+    modSt fun s => { s with mem := newmem, pcDd := if armDd || anyDoneDd then true else st0.pcDd }
+    if !exits.isEmpty then
+      -- Constrain the merged path to the disjunction of the guards that actually reached `P`.
+      let doneGuard ← tm (orT guards.toList)
+      assume doneGuard none
+      for ex in exits do
+        let efr := ex.frames.back!
+        let eblk := c.fis[efr.fi]!.fn.blocks[efr.blk]!
+        let isTopRet := ex.frames.size == 1 &&
+          match eblk.instrs[efr.ip]? with
+          | some ins => match ins.op with | .ret _ => true | _ => false
+          | none => false
+        if isTopRet then
+          stat "paths-completed"
+        else
+          stat "forks"
+          pushState ex
+      stat "merged-partial"
     stat "merged-regions"
-    if !cx.dd then stat "merged-non-dd"
+    if !armDd then stat "merged-non-dd"
     return true
 
 /-- Soundly summarize a canonical counted affine loop (single-block rotated `h -> h` or
@@ -790,7 +857,7 @@ partial def hCondbr (ins : Instr) (cv : Value) (t f : String) : EM Bool := do
     goto t
     return false
   if cx.dd || loopExit?.isNone then
-    if ← tryMerge cx t f then return false
+    if ← tryMergeArms #[(t, cx.e), (f, ← tm (notT cx.e))] cx.dd then return false
   if let some (h, ex) := loopExit? then
     let key := (h, fr.blk)
     let cnt := fr.iters.getD key 0 + 1
@@ -840,6 +907,8 @@ partial def hSwitch (ins : Instr) (cv : Value) (dflt : String) (cases : List (In
     if feas.size == 1 then
       goto feas[0]!.1
       return false
+    if feas.size ≤ MERGE_MAX_STATES then
+      if ← tryMergeArms feas cx.dd then return false
     stat "forks" (feas.size - 1)
     let st ← getSt
     for (l, e) in feas.extract 1 feas.size do
@@ -1139,12 +1208,33 @@ def runPath : EM Unit := do
     | .abort why => mark s!"path abandoned: {why}"
     | ex => throw ex
 
+/-- Pop the highest-priority pending state: prefer the most recent state targeting an uncovered
+block (SAGE-style block novelty), falling back to LIFO DFS when all queued targets are covered. -/
+def popNextState : EM St :=
+  modifyGet fun e =>
+    let n := e.stack.size
+    let scanLim := min n 256
+    let rec findUncovered (idx rem : Nat) : Option Nat :=
+      match rem with
+      | 0 => none
+      | r + 1 =>
+        let s := e.stack[idx]!
+        let uncovered := match s.frames.back? with
+          | some fr => !e.coveredBlocks.contains (fr.fi, fr.blk)
+          | none => false
+        if uncovered then some idx else findUncovered (idx - 1) r
+    match findUncovered (n - 1) scanLim with
+    | some idx => (e.stack[idx]!, { e with stack := e.stack.eraseIdx! idx })
+    | none => (e.stack.back!, { e with stack := e.stack.pop })
+
 def explore : EM Unit := do
   while !(← get).stack.isEmpty do
     checkBudget
-    let s ← modifyGet fun e => (e.stack.back!, { e with stack := e.stack.pop })
+    let s ← popNextState
     modify fun e => { e with paths := e.paths + 1 }
     if (← get).paths > (← read).maxPaths then throw (.budget "path budget")
+    if let some fr := s.frames.back? then
+      modify fun e => { e with coveredBlocks := e.coveredBlocks.insert (fr.fi, fr.blk) }
     setSt s
     runPath
 

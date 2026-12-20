@@ -141,7 +141,16 @@ def Node.rule (m : Node) : Option Arg :=
   | .eq | .ule | .sle => if same && m.w == 1 then some (.imm 1) else none
   | .ult | .slt => if same then some (.imm 0) else none
   | .zext => if m.aw == m.w then some m.a else none
+  | .extract lo => if lo == 0 && m.aw == m.w then some m.a else none
   | _ => none
+
+/-- If `v % 2 ^ w = 2 ^ j` with `j < w`, return `some j`. -/
+def exactPow2? (w v : Nat) : Option Nat :=
+  let c := v % 2 ^ w
+  if c == 0 then none
+  else
+    let j := Nat.log2 c
+    if j < w && 2 ^ j == c then some j else none
 
 /-- `a` read at width `w` as a representative: an immediate, or a node of width `w`
 (`wOf` gives the widths of nodes). -/
@@ -202,6 +211,149 @@ def SState.polyRep (st : SState) (wOf : Nat → Nat) (k w : Nat) (P : Poly) : Op
       some (.node (st.polyCand k w P))
     else none
 
+/-- Rewrite a canonized node using power-of-2 division/remainder and bit-slice identities
+(from `Prove/Rewrite.lean`) over already-mapped earlier nodes in `st.mapped`. -/
+def SState.rewriteNode (st : SState) (m : Node) : Node :=
+  match m.op with
+  | .udiv =>
+    match m.b with
+    | .imm v =>
+      match exactPow2? m.w v with
+      | some j => { m with op := .lshr, b := .imm j }
+      | none => m
+    | .node _ => m
+  | .urem =>
+    match m.b with
+    | .imm v =>
+      match exactPow2? m.w v with
+      | some j => { m with op := .and, b := .imm (2 ^ j - 1) }
+      | none => m
+    | .node _ => m
+  | .extract lo =>
+    match m.a with
+    | .node j =>
+      match st.mapped[j]? with
+      | some d =>
+        if d.w == m.aw then
+          match d.op with
+          | .extract lo0 =>
+            if lo + m.w ≤ d.w && lo0 + lo + m.w ≤ d.aw then
+              { m with op := .extract (lo0 + lo), aw := d.aw, a := d.a }
+            else m
+          | .zext =>
+            if d.aw ≤ d.w && lo + m.w ≤ d.aw then
+              { m with op := .extract lo, aw := d.aw, a := d.a }
+            else m
+          | .concat =>
+            if d.aw ≤ d.w then
+              let loW := d.w - d.aw
+              if lo + m.w ≤ loW then
+                { m with op := .extract lo, aw := loW, a := d.b }
+              else if loW ≤ lo && (lo - loW) + m.w ≤ d.aw then
+                { m with op := .extract (lo - loW), aw := d.aw, a := d.a }
+              else m
+            else m
+          | _ => m
+        else m
+      | none => m
+    | .imm _ => m
+  | .concat =>
+    if m.aw ≤ m.w then
+      match m.a, m.b with
+      | .node j1, .node j2 =>
+        match st.mapped[j1]?, st.mapped[j2]? with
+        | some d1, some d2 =>
+          match d1.op, d2.op with
+          | .extract lo1, .extract lo2 =>
+            if d1.a == d2.a && d1.aw == d2.aw && d1.w == m.aw && d2.w == m.w - m.aw &&
+                lo1 == lo2 + d2.w && lo2 + m.w ≤ d2.aw then
+              { m with op := .extract lo2, aw := d2.aw, a := d2.a, b := .imm 0 }
+            else m
+          | _, _ => m
+        | _, _ => m
+      | _, _ => m
+    else m
+  | _ => m
+
+/-- Tiling recombination: `((x >>> k) <<< k) +/||| (x &&& (2^k - 1)) = x`. -/
+def SState.checkTileShl (st : SState) (w : Nat) (hiNode loNode : Node) : Option Arg :=
+  if loNode.op == .and && loNode.w == w && hiNode.op == .shl && hiNode.w == w then
+    match loNode.b, hiNode.a, hiNode.b with
+    | .imm maskV, .node qIdx, .imm k1 =>
+      match st.mapped[qIdx]? with
+      | some qNode =>
+        match qNode.b with
+        | .imm k2 =>
+          let k := k1 % 2 ^ w
+          if qNode.op == .lshr && qNode.w == w && qNode.a == loNode.a &&
+              k2 % 2 ^ w == k && k < w && maskV % 2 ^ w == 2 ^ k - 1 then
+            some loNode.a
+          else none
+        | .node _ => none
+      | none => none
+    | _, _, _ => none
+  else none
+
+/-- Tiling recombination: `((x >>> k) * 2^k) +/||| (x &&& (2^k - 1)) = x`. -/
+def SState.checkTileMul (st : SState) (w : Nat) (hiNode loNode : Node) : Option Arg :=
+  if loNode.op == .and && loNode.w == w && hiNode.op == .mul && hiNode.w == w then
+    match loNode.b, hiNode.a, hiNode.b with
+    | .imm maskV, .node qIdx, .imm mulV =>
+      match st.mapped[qIdx]? with
+      | some qNode =>
+        match qNode.b with
+        | .imm k1 =>
+          let k := k1 % 2 ^ w
+          if qNode.op == .lshr && qNode.w == w && qNode.a == loNode.a &&
+              k < w && mulV % 2 ^ w == 2 ^ k && maskV % 2 ^ w == 2 ^ k - 1 then
+            some loNode.a
+          else none
+        | .node _ => none
+      | none => none
+    | _, _, _ => none
+  else none
+
+/-- Tiling recombination: `(x / d) * d + (x % d) = x` for any divisor `d`. -/
+def SState.checkTileDiv (st : SState) (w : Nat) (hiNode loNode : Node) : Option Arg :=
+  if loNode.op == .urem && loNode.w == w && hiNode.op == .mul && hiNode.w == w then
+    let x := loNode.a
+    let d := loNode.b
+    let checkQ (qArg otherArg : Arg) : Option Arg :=
+      if otherArg == d then
+        match qArg with
+        | .node qIdx =>
+          match st.mapped[qIdx]? with
+          | some qNode =>
+            if qNode.op == .udiv && qNode.w == w && qNode.a == x && qNode.b == d then some x
+            else none
+          | none => none
+        | .imm _ => none
+      else none
+    (checkQ hiNode.a hiNode.b).orElse fun _ => checkQ hiNode.b hiNode.a
+  else none
+
+/-- Tiling recombination helper over `hiNode` and `loNode`. -/
+def SState.checkTilePair (st : SState) (w : Nat) (isAdd : Bool) (hiNode loNode : Node) :
+    Option Arg :=
+  ((st.checkTileShl w hiNode loNode).orElse fun _ =>
+    st.checkTileMul w hiNode loNode).orElse fun _ =>
+    if isAdd then st.checkTileDiv w hiNode loNode else none
+
+/-- Tiling recombination rule for `.add` and `.or` over already-mapped earlier nodes. -/
+def SState.tileRule (st : SState) (m : Node) : Option Arg :=
+  match m.op, m.a, m.b with
+  | .add, .node i, .node j =>
+    match st.mapped[i]?, st.mapped[j]? with
+    | some ni, some nj =>
+      (st.checkTilePair m.w true ni nj).orElse fun _ => st.checkTilePair m.w true nj ni
+    | _, _ => none
+  | .or, .node i, .node j =>
+    match st.mapped[i]?, st.mapped[j]? with
+    | some ni, some nj =>
+      (st.checkTilePair m.w false ni nj).orElse fun _ => st.checkTilePair m.w false nj ni
+    | _, _ => none
+  | _, _, _ => none
+
 /-- The representative of node `k` whose operands, replaced by their representatives, give `m`
 (`P` its polynomial). -/
 def SState.pick (st : SState) (wOf : Nat → Nat) (k : Nat) (m : Node) (P : Option Poly) : Arg :=
@@ -211,16 +363,20 @@ def SState.pick (st : SState) (wOf : Nat → Nat) (k : Nat) (m : Node) (P : Opti
   else match m.rule.bind (asRep wOf m.w) with
     | some r => r
     | none =>
-      match P.bind (st.polyRep wOf k m.w) with
+      match (st.tileRule m).bind (asRep wOf m.w) with
       | some r => r
       | none =>
-        match st.cse[m]? with
-        | some j => if j < k ∧ st.mapped[j]? = some m then .node j else .node k
-        | none => .node k
+        match P.bind (st.polyRep wOf k m.w) with
+        | some r => r
+        | none =>
+          match st.cse[m]? with
+          | some j => if j < k ∧ st.mapped[j]? = some m then .node j else .node k
+          | none => .node k
 
 def SState.step (wOf : Nat → Nat) (st : SState) (n : Node) : SState :=
   let k := st.reps.size
-  let m := (n.mapArgs (Arg.rep st.reps)).canon
+  let m0 := (n.mapArgs (Arg.rep st.reps)).canon
+  let m := (st.rewriteNode m0).canon
   let P := st.polyOf wOf m
   let r := st.pick wOf k m P
   { reps := st.reps.push r, mapped := st.mapped.push m,
@@ -232,6 +388,11 @@ def SState.step (wOf : Nat → Nat) (st : SState) (n : Node) : SState :=
 
 def Prog.simp (p : Prog) : SState :=
   p.nodes.foldl (SState.step fun j => p.nodes[j]!.w) {}
+
+/-- Materialize the simplified DAG as a `Prog` (for downstream pruning and `withDivFacts`). -/
+def Prog.simpProg (p : Prog) : Prog :=
+  let st := p.simp
+  { nodes := st.mapped, goal := p.goal.rep st.reps }
 
 /-- `Prog.encode` over the representatives; the constraints of replaced nodes are left out. -/
 def Prog.encodeS (p : Prog) (st : SState) : L :=
@@ -307,6 +468,9 @@ theorem getLsbD_ofNat_one (v : Nat) : (BitVec.ofNat 1 v).getLsbD 0 = decide (v %
 theorem getElem_ofNat_one (v : Nat) : (BitVec.ofNat 1 v)[0] = decide (v % 2 = 1) := by
   rw [← BitVec.getLsbD_eq_getElem, getLsbD_ofNat_one]
 
+theorem bitvec_extract_self {w : Nat} (x : BitVec w) : x.extractLsb' 0 w = x := by
+  ext i hi; simp
+
 theorem Node.rule_ok {m : Node} {r : Arg} (h : m.rule = some r) (k : Nat) (env : Nat → Nat)
     (get : Nat → PBV) : m.sem k env get = r.val get m.w := by
   obtain ⟨op, w, aw, a, b, c⟩ := m
@@ -318,7 +482,10 @@ theorem Node.rule_ok {m : Node} {r : Arg} (h : m.rule = some r) (k : Nat) (env :
     simp_all [Node.sem, ← allOnes_eq_ofNat, BitVec.shiftLeft_eq', BitVec.ushiftRight_eq',
       BitVec.sshiftRight_eq', getElem_ofNat_one, BitVec.ult, BitVec.ule,
       BitVec.slt, BitVec.sle]
-  all_goals subst_vars; simp
+  all_goals
+    first
+    | (subst_vars; simp)
+    | (cases ‹_ ∧ _›; subst_vars; exact bitvec_extract_self _)
 
 theorem Node.rule_mem {m : Node} {r : Arg} (h : m.rule = some r) :
     r = m.a ∨ r = m.b ∨ r.isImm = true := by
@@ -457,14 +624,147 @@ theorem SState.polyRep_ok {st : SState} {wOf : Nat → Nat} {k w : Nat} {P : Pol
       rw [hg]
     · contradiction
 
+/-! ### Bit-slice, power-of-2, and tiling rewrites -/
+
+theorem exactPow2?_ok {w v j : Nat} (h : exactPow2? w v = some j) :
+    j < w ∧ v % 2 ^ w = 2 ^ j := by
+  simp only [exactPow2?] at h
+  split at h
+  · contradiction
+  · split at h
+    · next hc =>
+      simp only [Option.some.injEq] at h
+      simp only [Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at hc
+      exact ⟨h ▸ hc.1, (h ▸ hc.2).symm⟩
+    · contradiction
+
+theorem bitvec_smtUDiv_pow2 {w j : Nat} (x : BitVec w) (hj : j < w) :
+    x.smtUDiv (BitVec.ofNat w (2 ^ j)) = x >>> (BitVec.ofNat w j) := by
+  have hp : 2 ^ j < 2 ^ w := Nat.pow_lt_pow_right (by decide) hj
+  have hnz : BitVec.ofNat w (2 ^ j) ≠ 0 := by
+    intro h
+    have h0 := congrArg BitVec.toNat h
+    simp only [BitVec.toNat_ofNat, Nat.mod_eq_of_lt hp] at h0
+    exact Nat.ne_of_gt (Nat.two_pow_pos j) h0
+  have hjw : j < 2 ^ w := Nat.lt_trans hj Nat.lt_two_pow_self
+  simp only [BitVec.smtUDiv, hnz, ↓reduceIte]
+  apply BitVec.eq_of_toNat_eq
+  simp [BitVec.toNat_udiv, BitVec.toNat_ushiftRight, Nat.mod_eq_of_lt hp, Nat.mod_eq_of_lt hjw,
+    Nat.shiftRight_eq_div_pow]
+
+theorem bitvec_umod_pow2 {w j : Nat} (x : BitVec w) (hj : j < w) :
+    x.umod (BitVec.ofNat w (2 ^ j)) = x &&& BitVec.ofNat w (2 ^ j - 1) := by
+  have hp : 2 ^ j < 2 ^ w := Nat.pow_lt_pow_right (by decide) hj
+  have hpm : 2 ^ j - 1 < 2 ^ w := Nat.lt_of_le_of_lt (Nat.sub_le _ _) hp
+  apply BitVec.eq_of_toNat_eq
+  simp [BitVec.toNat_umod, BitVec.toNat_and, Nat.mod_eq_of_lt hp, Nat.mod_eq_of_lt hpm,
+    Nat.and_two_pow_sub_one_eq_mod]
+
+theorem bitvec_extract_extract {n : Nat} (x : BitVec n) (lo0 w0 lo w : Nat) (h : lo + w ≤ w0) :
+    (x.extractLsb' lo0 w0).extractLsb' lo w = x.extractLsb' (lo0 + lo) w := by
+  ext i hi
+  have : lo + i < w0 := by omega
+  simp [BitVec.getElem_extractLsb', this, Nat.add_assoc]
+
+theorem bitvec_extract_zext {n : Nat} (x : BitVec n) (v lo w : Nat) (hv : n ≤ v) (h : lo + w ≤ n) :
+    (x.setWidth v).extractLsb' lo w = x.extractLsb' lo w := by
+  ext i hi
+  have : lo + i < v := by omega
+  simp [BitVec.getElem_extractLsb', this]
+
+theorem bitvec_extract_concat_lo {w aw lo rw : Nat} (hi : BitVec aw) (loB : BitVec (w - aw))
+    (haw : aw ≤ w) (h : lo + rw ≤ w - aw) :
+    ((hi ++ loB).setWidth w).extractLsb' lo rw = loB.extractLsb' lo rw := by
+  ext i hi'
+  have : lo + i < w := by omega
+  simp [BitVec.getElem_extractLsb', this, BitVec.getLsbD_append]
+  omega
+
+theorem bitvec_extract_concat_hi {w aw lo rw : Nat} (hi : BitVec aw) (loB : BitVec (w - aw))
+    (haw : aw ≤ w) (h1 : w - aw ≤ lo) (h2 : lo - (w - aw) + rw ≤ aw) :
+    ((hi ++ loB).setWidth w).extractLsb' lo rw = hi.extractLsb' (lo - (w - aw)) rw := by
+  ext i hi'
+  have hlt : lo + i < w := by omega
+  simp [BitVec.getElem_extractLsb', hlt, BitVec.getLsbD_append,
+    show ¬ lo + i < w - aw by omega]
+  congr 1; omega
+
+theorem bitvec_concat_extract {n w aw lo : Nat} (x : BitVec n) (haw : aw ≤ w) :
+    ((x.extractLsb' (lo + (w - aw)) aw) ++ (x.extractLsb' lo (w - aw))).setWidth w =
+      x.extractLsb' lo w := by
+  apply BitVec.eq_of_getLsbD_eq
+  intro i hi
+  simp only [BitVec.getLsbD_setWidth, hi, decide_true, Bool.true_and, BitVec.getLsbD_append,
+    BitVec.getLsbD_extractLsb']
+  by_cases h : i < w - aw
+  · simp [h]
+  · simp only [h, ↓reduceIte, show i - (w - aw) < aw by omega, decide_true, Bool.true_and]
+    congr 1; omega
+
+theorem bitvec_shl_eq_mul_pow2 {w k : Nat} (x : BitVec w) (hk : k < w) :
+    (x >>> BitVec.ofNat w k) <<< BitVec.ofNat w k =
+      (x >>> BitVec.ofNat w k) * BitVec.ofNat w (2 ^ k) := by
+  have hkw : k < 2 ^ w := Nat.lt_trans hk Nat.lt_two_pow_self
+  have hp : 2 ^ k < 2 ^ w := Nat.pow_lt_pow_right (by decide) hk
+  apply BitVec.eq_of_toNat_eq
+  simp [BitVec.toNat_shiftLeft, BitVec.toNat_mul, BitVec.toNat_ushiftRight,
+    Nat.mod_eq_of_lt hkw, Nat.mod_eq_of_lt hp, Nat.shiftLeft_eq, Nat.shiftRight_eq_div_pow]
+
+theorem bitvec_tile_shl_add {w k : Nat} (x : BitVec w) (hk : k < w) :
+    ((x >>> BitVec.ofNat w k) <<< BitVec.ofNat w k) + (x &&& BitVec.ofNat w (2 ^ k - 1)) = x := by
+  have hkw : k < 2 ^ w := Nat.lt_trans hk Nat.lt_two_pow_self
+  have hp : 2 ^ k < 2 ^ w := Nat.pow_lt_pow_right (by decide) hk
+  have hpm : 2 ^ k - 1 < 2 ^ w := Nat.lt_of_le_of_lt (Nat.sub_le _ _) hp
+  have hdm : x.toNat / 2 ^ k * 2 ^ k + x.toNat % 2 ^ k = x.toNat := by
+    have := Nat.div_add_mod x.toNat (2 ^ k)
+    rw [Nat.mul_comm] at this
+    exact this
+  have hle : x.toNat / 2 ^ k * 2 ^ k < 2 ^ w := by have := x.isLt; omega
+  apply BitVec.eq_of_toNat_eq
+  simp only [BitVec.shiftLeft_eq', BitVec.ushiftRight_eq', BitVec.toNat_add,
+    BitVec.toNat_shiftLeft, BitVec.toNat_ushiftRight, BitVec.toNat_and,
+    BitVec.toNat_ofNat, Nat.mod_eq_of_lt hkw, Nat.mod_eq_of_lt hpm,
+    Nat.shiftRight_eq_div_pow, Nat.shiftLeft_eq, Nat.and_two_pow_sub_one_eq_mod,
+    Nat.mod_eq_of_lt hle, hdm, Nat.mod_eq_of_lt x.isLt]
+
+theorem bitvec_tile_shl_or {w k : Nat} (x : BitVec w) (hk : k < w) :
+    ((x >>> BitVec.ofNat w k) <<< BitVec.ofNat w k) ||| (x &&& BitVec.ofNat w (2 ^ k - 1)) = x := by
+  have hkw : k < 2 ^ w := Nat.lt_trans hk Nat.lt_two_pow_self
+  apply BitVec.eq_of_getLsbD_eq
+  intro i hi
+  simp only [BitVec.shiftLeft_eq', BitVec.ushiftRight_eq', BitVec.toNat_ofNat,
+    Nat.mod_eq_of_lt hkw, BitVec.getLsbD_or, BitVec.getLsbD_and, BitVec.getLsbD_ofNat,
+    BitVec.getLsbD_shiftLeft, BitVec.getLsbD_ushiftRight, Nat.testBit_two_pow_sub_one, hi,
+    decide_true, Bool.true_and]
+  by_cases hik : i < k
+  · simp [hik]
+  · have hsub : k + (i - k) = i := by omega
+    simp [hik, hsub]
+
+theorem bitvec_tile_udiv_add {w : Nat} (x d : BitVec w) :
+    (x.smtUDiv d) * d + (x.umod d) = x := by
+  by_cases hd : d = 0
+  · subst hd
+    apply BitVec.eq_of_toNat_eq
+    simp [BitVec.umod_eq]
+  · simp only [BitVec.smtUDiv, hd, ↓reduceIte]
+    have hdm : x.toNat / d.toNat * d.toNat + x.toNat % d.toNat = x.toNat := by
+      have := Nat.div_add_mod x.toNat d.toNat
+      rw [Nat.mul_comm] at this
+      exact this
+    have hle : x.toNat / d.toNat * d.toNat < 2 ^ w := by have := x.isLt; omega
+    apply BitVec.eq_of_toNat_eq
+    simp only [BitVec.udiv_eq, BitVec.umod_eq, BitVec.toNat_add, BitVec.toNat_mul,
+      BitVec.toNat_udiv, BitVec.toNat_umod, Nat.mod_eq_of_lt hle, hdm, Nat.mod_eq_of_lt x.isLt]
+
 /-- What the simplifier records for node `i` (representative `r`, node over representatives `m`),
 under the node values of `env`. -/
 structure Good (p : Prog) (env : Nat → Nat) (i : Nat) (r : Arg) (m : Node) : Prop where
   rep : ∀ w, r.val (getA (p.vals env)) w = (Arg.node i).val (getA (p.vals env)) w
   rep_before : r.before (i + 1) = true
-  op : m.op = p.nodes[i]!.op
+  var_eq : p.nodes[i]!.op = .var → m.op = .var
+  shape : m.shapeOK = true
   w : m.w = p.nodes[i]!.w
-  aw : m.aw = p.nodes[i]!.aw
   a : m.a.before i = true
   b : m.b.before i = true
   c : m.c.before i = true
@@ -488,30 +788,486 @@ theorem Inv.rep {p : Prog} {env : Nat → Nat} {k : Nat} {st : SState} (hinv : I
     have g := hinv.2.2.1 i ha
     exact ⟨g.rep, Arg.before_mono g.rep_before (by omega)⟩
 
+theorem mapped_get_ok {p : Prog} {env : Nat → Nat} {k : Nat} {st : SState}
+    (hinv : Inv p env k st) {j : Nat} {d : Node} (hj : st.mapped[j]? = some d) :
+    j < k ∧ Good p env j (st.reps.getD j (.node j)) d := by
+  obtain ⟨_, hm, hold, _⟩ := hinv
+  have hjk : j < k := by
+    by_cases h : j < st.mapped.size
+    · omega
+    · rw [Array.getElem?_eq_none (by omega)] at hj; cases hj
+  have hd : st.mapped.getD j default = d := by simp [Array.getD_eq_getD_getElem?, hj]
+  exact ⟨hjk, hd ▸ hold j hjk⟩
+
+theorem node_val_eq_sem {p : Prog} {env : Nat → Nat} {j : Nat} {r : Arg} {d : Node}
+    (g : Good p env j r d) :
+    (Arg.node j).val (getA (p.vals env)) d.w = d.sem j env (getA (p.vals env)) := by
+  simp only [Arg.val]
+  rw [← g.sem]
+  simp
+
+theorem SState.rewriteNode_ok {p : Prog} {env : Nat → Nat} {k : Nat} {st : SState}
+    (hinv : Inv p env k st) (m : Node)
+    (hsh : m.shapeOK = true) (ha : m.a.before k = true) (hb : m.b.before k = true)
+    (hc : m.c.before k = true) :
+    (st.rewriteNode m).w = m.w ∧ (m.op = .var → (st.rewriteNode m).op = .var) ∧
+    (st.rewriteNode m).shapeOK = true ∧ (st.rewriteNode m).a.before k = true ∧
+    (st.rewriteNode m).b.before k = true ∧ (st.rewriteNode m).c.before k = true ∧
+    (⟨(st.rewriteNode m).sem k env (getA (p.vals env))⟩ : PBV) =
+      ⟨m.sem k env (getA (p.vals env))⟩ := by
+  obtain ⟨mop, mw, maw, ma, mb, mc⟩ := m
+  suffices ∀ m', st.rewriteNode ⟨mop, mw, maw, ma, mb, mc⟩ = m' →
+      m'.w = mw ∧ (mop = .var → m'.op = .var) ∧
+      m'.shapeOK = true ∧ m'.a.before k = true ∧
+      m'.b.before k = true ∧ m'.c.before k = true ∧
+      (⟨m'.sem k env (getA (p.vals env))⟩ : PBV) =
+        ⟨(⟨mop, mw, maw, ma, mb, mc⟩ : Node).sem k env (getA (p.vals env))⟩ by
+    exact this _ rfl
+  intro m' hrew
+  have hbase : mw = mw ∧ (mop = .var → mop = .var) ∧ (⟨mop, mw, maw, ma, mb, mc⟩ : Node).shapeOK = true ∧
+      ma.before k = true ∧ mb.before k = true ∧ mc.before k = true ∧
+      (⟨(⟨mop, mw, maw, ma, mb, mc⟩ : Node).sem k env (getA (p.vals env))⟩ : PBV) =
+        ⟨(⟨mop, mw, maw, ma, mb, mc⟩ : Node).sem k env (getA (p.vals env))⟩ :=
+    ⟨rfl, id, hsh, ha, hb, hc, rfl⟩
+  unfold SState.rewriteNode at hrew
+  simp only at hrew
+  split at hrew
+  · split at hrew
+    · next v =>
+      split at hrew
+      · next j hp2 =>
+        subst hrew
+        obtain ⟨hjw, hv⟩ := exactPow2?_ok hp2
+        refine ⟨rfl, (fun h => by cases h), rfl, ha, rfl, hc, ?_⟩
+        congr 1
+        simp only [Node.sem, Arg.val]
+        have hbv : BitVec.ofNat mw v = BitVec.ofNat mw (2 ^ j) := by
+          apply BitVec.eq_of_toNat_eq
+          have hpow : 2 ^ j < 2 ^ mw := Nat.pow_lt_pow_right (by decide) hjw
+          simp [hv, Nat.mod_eq_of_lt hpow]
+        rw [hbv, bitvec_smtUDiv_pow2 _ hjw]
+      · subst hrew; exact hbase
+    · subst hrew; exact hbase
+  · split at hrew
+    · next v =>
+      split at hrew
+      · next j hp2 =>
+        subst hrew
+        obtain ⟨hjw, hv⟩ := exactPow2?_ok hp2
+        refine ⟨rfl, (fun h => by cases h), rfl, ha, rfl, hc, ?_⟩
+        congr 1
+        simp only [Node.sem, Arg.val]
+        have hbv : BitVec.ofNat mw v = BitVec.ofNat mw (2 ^ j) := by
+          apply BitVec.eq_of_toNat_eq
+          have hpow : 2 ^ j < 2 ^ mw := Nat.pow_lt_pow_right (by decide) hjw
+          simp [hv, Nat.mod_eq_of_lt hpow]
+        rw [hbv, bitvec_umod_pow2 _ hjw]
+      · subst hrew; exact hbase
+    · subst hrew; exact hbase
+  · next lo =>
+    split at hrew
+    · next j =>
+      split at hrew
+      · next d hmj =>
+        obtain ⟨dop, dw, daw, da, db, dc⟩ := d
+        obtain ⟨hjk, gd⟩ := mapped_get_ok hinv hmj
+        have hjval := node_val_eq_sem gd
+        simp only at hjval hrew
+        split at hrew
+        · next hdw =>
+          simp only [beq_iff_eq] at hdw
+          subst hdw
+          split at hrew
+          · next lo0 =>
+            split at hrew
+            · next hcond =>
+              subst hrew
+              simp only [Bool.and_eq_true, decide_eq_true_eq] at hcond
+              refine ⟨rfl, (fun h => by cases h),
+                (by simp [Node.shapeOK]), Arg.before_mono gd.a (by omega), hb, hc, ?_⟩
+              congr 1
+              simp only [Node.sem, hjval]
+              exact (bitvec_extract_extract _ lo0 dw lo mw hcond.1).symm
+            · subst hrew; exact hbase
+          · split at hrew
+            · next hcond =>
+              subst hrew
+              simp only [Bool.and_eq_true, decide_eq_true_eq] at hcond
+              refine ⟨rfl, (fun h => by cases h),
+                (by simp [Node.shapeOK]), Arg.before_mono gd.a (by omega), hb, hc, ?_⟩
+              congr 1
+              simp only [Node.sem, hjval]
+              exact (bitvec_extract_zext _ dw lo mw hcond.1 hcond.2).symm
+            · subst hrew; exact hbase
+          · split at hrew
+            · next hda =>
+              split at hrew
+              · next hlo =>
+                subst hrew
+                refine ⟨rfl, (fun h => by cases h),
+                  (by simp [Node.shapeOK]), Arg.before_mono gd.b (by omega), hb, hc, ?_⟩
+                congr 1
+                simp only [Node.sem, hjval]
+                exact (bitvec_extract_concat_lo _ _ hda hlo).symm
+              · split at hrew
+                · next hhi =>
+                  subst hrew
+                  simp only [Bool.and_eq_true, decide_eq_true_eq] at hhi
+                  refine ⟨rfl, (fun h => by cases h),
+                    (by simp [Node.shapeOK]), Arg.before_mono gd.a (by omega), hb, hc, ?_⟩
+                  congr 1
+                  simp only [Node.sem, hjval]
+                  exact (bitvec_extract_concat_hi _ _ hda hhi.1 hhi.2).symm
+                · subst hrew; exact hbase
+            · subst hrew; exact hbase
+          · subst hrew; exact hbase
+        · subst hrew; exact hbase
+      · subst hrew; exact hbase
+    · subst hrew; exact hbase
+  · split at hrew
+    · next haw =>
+      split at hrew
+      · next j1 j2 =>
+        split at hrew
+        · next d1 d2 hm1 hm2 =>
+          obtain ⟨d1op, d1w, d1aw, d1a, d1b, d1c⟩ := d1
+          obtain ⟨d2op, d2w, d2aw, d2a, d2b, d2c⟩ := d2
+          simp only at hrew
+          split at hrew
+          · next lo1 lo2 =>
+            split at hrew
+            · next hcnd =>
+              subst hrew
+              simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hcnd
+              obtain ⟨⟨⟨⟨⟨haeq, haweq⟩, hw1⟩, hw2⟩, hloeq⟩, hfit⟩ := hcnd
+              subst haeq; subst haweq; subst hw1; subst hw2; subst hloeq
+              obtain ⟨hj1k, gd1⟩ := mapped_get_ok hinv hm1
+              obtain ⟨hj2k, gd2⟩ := mapped_get_ok hinv hm2
+              have hv1 := node_val_eq_sem gd1
+              have hv2 := node_val_eq_sem gd2
+              simp only at hv1 hv2
+              refine ⟨rfl, (fun h => by cases h),
+                (by simp [Node.shapeOK]), Arg.before_mono gd2.a (by omega), rfl, hc, ?_⟩
+              congr 1
+              simp only [Node.sem, hv1, hv2]
+              exact (bitvec_concat_extract _ haw).symm
+            · subst hrew; exact hbase
+          · subst hrew; exact hbase
+        · subst hrew; exact hbase
+      · subst hrew; exact hbase
+    · subst hrew; exact hbase
+  · subst hrew; exact hbase
+
+theorem SState.checkTileShl_ok {p : Prog} {env : Nat → Nat} {k w : Nat} {st : SState}
+    (hinv : Inv p env k st) {isAdd : Bool} {hiNode loNode : Node} {r : Arg}
+    (h : st.checkTileShl w hiNode loNode = some r)
+    {i j : Nat} (hi : st.mapped[i]? = some hiNode) (hj : st.mapped[j]? = some loNode) :
+    let get := getA (p.vals env)
+    r.before k = true ∧
+    (if isAdd then (Arg.node i).val get w + (Arg.node j).val get w
+     else (Arg.node i).val get w ||| (Arg.node j).val get w) = r.val get w := by
+  obtain ⟨hi_op, hi_w, hi_aw, hi_a, hi_b, hi_c⟩ := hiNode
+  obtain ⟨lo_op, lo_w, lo_aw, lo_a, lo_b, lo_c⟩ := loNode
+  obtain ⟨hik, gi⟩ := mapped_get_ok hinv hi
+  obtain ⟨hjk, gj⟩ := mapped_get_ok hinv hj
+  have hvi := node_val_eq_sem gi
+  have hvj := node_val_eq_sem gj
+  simp only at hvi hvj
+  unfold SState.checkTileShl at h; simp only at h
+  split at h
+  · next hc =>
+    simp only [Bool.and_eq_true, beq_iff_eq] at hc
+    obtain ⟨⟨⟨rfl, rfl⟩, rfl⟩, hhi_w⟩ := hc
+    cases hhi_w
+    cases lo_b <;> cases hi_a <;> cases hi_b <;> simp only at h <;> try cases h
+    next maskV qIdx k1 =>
+    cases hmq : st.mapped[qIdx]? with
+    | none => simp [hmq] at h
+    | some qNode =>
+      obtain ⟨q_op, q_w, q_aw, q_a, q_b, q_c⟩ := qNode
+      simp only [hmq] at h
+      cases q_b with
+      | node _ => cases h
+      | imm k2 =>
+        simp only at h
+        split at h
+        · next hcnd =>
+          simp only [Option.some.injEq] at h; subst h
+          simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hcnd
+          obtain ⟨⟨⟨⟨⟨rfl, hq_w⟩, rfl⟩, hk2⟩, hkw⟩, hmask⟩ := hcnd
+          cases hq_w
+          obtain ⟨hqk, gq⟩ := mapped_get_ok hinv hmq
+          have hvq := node_val_eq_sem gq
+          simp only at hvq
+          refine ⟨Arg.before_mono gj.a (by omega), ?_⟩
+          have hk1_eq : BitVec.ofNat hi_w k1 = BitVec.ofNat hi_w (k1 % 2 ^ hi_w) := by
+            apply BitVec.eq_of_toNat_eq; simp
+          have hk2_eq : BitVec.ofNat hi_w k2 = BitVec.ofNat hi_w (k1 % 2 ^ hi_w) := by
+            apply BitVec.eq_of_toNat_eq; simp [hk2]
+          have hm_eq : BitVec.ofNat hi_w maskV = BitVec.ofNat hi_w (2 ^ (k1 % 2 ^ hi_w) - 1) := by
+            apply BitVec.eq_of_toNat_eq
+            have hp : 2 ^ (k1 % 2 ^ hi_w) < 2 ^ hi_w := Nat.pow_lt_pow_right (by decide) hkw
+            simp [hmask, Nat.mod_eq_of_lt (Nat.lt_of_le_of_lt (Nat.sub_le _ _) hp)]
+          simp only [hvi, hvj, Node.sem, hvq, Arg.val_imm, hk1_eq, hk2_eq, hm_eq]
+          cases isAdd
+          · simp only [Bool.false_eq_true, ↓reduceIte]; exact bitvec_tile_shl_or _ hkw
+          · simp only [↓reduceIte]; exact bitvec_tile_shl_add _ hkw
+        · cases h
+  · cases h
+
+theorem SState.checkTileMul_ok {p : Prog} {env : Nat → Nat} {k w : Nat} {st : SState}
+    (hinv : Inv p env k st) {isAdd : Bool} {hiNode loNode : Node} {r : Arg}
+    (h : st.checkTileMul w hiNode loNode = some r)
+    {i j : Nat} (hi : st.mapped[i]? = some hiNode) (hj : st.mapped[j]? = some loNode) :
+    let get := getA (p.vals env)
+    r.before k = true ∧
+    (if isAdd then (Arg.node i).val get w + (Arg.node j).val get w
+     else (Arg.node i).val get w ||| (Arg.node j).val get w) = r.val get w := by
+  obtain ⟨hi_op, hi_w, hi_aw, hi_a, hi_b, hi_c⟩ := hiNode
+  obtain ⟨lo_op, lo_w, lo_aw, lo_a, lo_b, lo_c⟩ := loNode
+  obtain ⟨hik, gi⟩ := mapped_get_ok hinv hi
+  obtain ⟨hjk, gj⟩ := mapped_get_ok hinv hj
+  have hvi := node_val_eq_sem gi
+  have hvj := node_val_eq_sem gj
+  simp only at hvi hvj
+  unfold SState.checkTileMul at h; simp only at h
+  split at h
+  · next hc =>
+    simp only [Bool.and_eq_true, beq_iff_eq] at hc
+    obtain ⟨⟨⟨rfl, rfl⟩, rfl⟩, hhi_w⟩ := hc
+    cases hhi_w
+    cases lo_b <;> cases hi_a <;> cases hi_b <;> simp only at h <;> try cases h
+    next maskV qIdx mulV =>
+    cases hmq : st.mapped[qIdx]? with
+    | none => simp [hmq] at h
+    | some qNode =>
+      obtain ⟨q_op, q_w, q_aw, q_a, q_b, q_c⟩ := qNode
+      simp only [hmq] at h
+      cases q_b with
+      | node _ => cases h
+      | imm k1 =>
+        simp only at h
+        split at h
+        · next hcnd =>
+          simp only [Option.some.injEq] at h; subst h
+          simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hcnd
+          obtain ⟨⟨⟨⟨⟨rfl, hq_w⟩, rfl⟩, hkw⟩, hmul⟩, hmask⟩ := hcnd
+          cases hq_w
+          obtain ⟨hqk, gq⟩ := mapped_get_ok hinv hmq
+          have hvq := node_val_eq_sem gq
+          simp only at hvq
+          refine ⟨Arg.before_mono gj.a (by omega), ?_⟩
+          have hk1_eq : BitVec.ofNat hi_w k1 = BitVec.ofNat hi_w (k1 % 2 ^ hi_w) := by
+            apply BitVec.eq_of_toNat_eq; simp
+          have hmul_eq : BitVec.ofNat hi_w mulV = BitVec.ofNat hi_w (2 ^ (k1 % 2 ^ hi_w)) := by
+            apply BitVec.eq_of_toNat_eq
+            have hp : 2 ^ (k1 % 2 ^ hi_w) < 2 ^ hi_w := Nat.pow_lt_pow_right (by decide) hkw
+            simp [hmul, Nat.mod_eq_of_lt hp]
+          have hm_eq : BitVec.ofNat hi_w maskV = BitVec.ofNat hi_w (2 ^ (k1 % 2 ^ hi_w) - 1) := by
+            apply BitVec.eq_of_toNat_eq
+            have hp : 2 ^ (k1 % 2 ^ hi_w) < 2 ^ hi_w := Nat.pow_lt_pow_right (by decide) hkw
+            simp [hmask, Nat.mod_eq_of_lt (Nat.lt_of_le_of_lt (Nat.sub_le _ _) hp)]
+          simp only [hvi, hvj, Node.sem, hvq, Arg.val_imm, hk1_eq, hmul_eq, hm_eq,
+            ← bitvec_shl_eq_mul_pow2 _ hkw]
+          cases isAdd
+          · simp only [Bool.false_eq_true, ↓reduceIte]; exact bitvec_tile_shl_or _ hkw
+          · simp only [↓reduceIte]; exact bitvec_tile_shl_add _ hkw
+        · cases h
+  · cases h
+
+theorem SState.checkTileDiv_ok {p : Prog} {env : Nat → Nat} {k w : Nat} {st : SState}
+    (hinv : Inv p env k st) {hiNode loNode : Node} {r : Arg}
+    (h : st.checkTileDiv w hiNode loNode = some r)
+    {i j : Nat} (hi : st.mapped[i]? = some hiNode) (hj : st.mapped[j]? = some loNode) :
+    let get := getA (p.vals env)
+    r.before k = true ∧
+    (Arg.node i).val get w + (Arg.node j).val get w = r.val get w := by
+  obtain ⟨hi_op, hi_w, hi_aw, hi_a, hi_b, hi_c⟩ := hiNode
+  obtain ⟨lo_op, lo_w, lo_aw, lo_a, lo_b, lo_c⟩ := loNode
+  obtain ⟨hik, gi⟩ := mapped_get_ok hinv hi
+  obtain ⟨hjk, gj⟩ := mapped_get_ok hinv hj
+  have hvi := node_val_eq_sem gi
+  have hvj := node_val_eq_sem gj
+  simp only at hvi hvj
+  unfold SState.checkTileDiv at h; simp only at h
+  split at h
+  · next hc =>
+    simp only [Bool.and_eq_true, beq_iff_eq] at hc
+    obtain ⟨⟨⟨rfl, rfl⟩, rfl⟩, hhi_w⟩ := hc
+    cases hhi_w
+    have hcheck : ∀ (qArg otherArg : Arg),
+        (if otherArg == lo_b then
+          match qArg with
+          | Arg.node qIdx =>
+            match st.mapped[qIdx]? with
+            | some qNode =>
+              if qNode.op == .udiv && qNode.w == hi_w && qNode.a == lo_a && qNode.b == lo_b
+              then some lo_a else none
+            | none => none
+          | Arg.imm _ => none
+        else none) = some r →
+        r = lo_a ∧
+        qArg.val (getA (p.vals env)) hi_w * otherArg.val (getA (p.vals env)) hi_w +
+          (lo_a.val (getA (p.vals env)) hi_w).umod (lo_b.val (getA (p.vals env)) hi_w) =
+          lo_a.val (getA (p.vals env)) hi_w := by
+      intro qArg otherArg hc2
+      split at hc2
+      · next heq =>
+        simp only [beq_iff_eq] at heq; subst heq
+        cases qArg with
+        | imm _ => cases hc2
+        | node qIdx =>
+          cases hmq : st.mapped[qIdx]? with
+          | none => simp [hmq] at hc2
+          | some qNode =>
+            obtain ⟨q_op, q_w, q_aw, q_a, q_b, q_c⟩ := qNode
+            simp only [hmq] at hc2
+            split at hc2
+            · next hq =>
+              simp only [Option.some.injEq] at hc2
+              simp only [Bool.and_eq_true, beq_iff_eq] at hq
+              obtain ⟨⟨⟨rfl, hq_w⟩, rfl⟩, rfl⟩ := hq
+              cases hq_w
+              obtain ⟨hqk, gq⟩ := mapped_get_ok hinv hmq
+              have hvq := node_val_eq_sem gq
+              simp only at hvq
+              refine ⟨hc2.symm, ?_⟩
+              simp only [hvq, Node.sem]
+              exact bitvec_tile_udiv_add _ _
+            · cases hc2
+      · cases hc2
+    cases h1 : (if hi_b == lo_b then
+        match hi_a with
+        | Arg.node qIdx =>
+          match st.mapped[qIdx]? with
+          | some qNode =>
+            if qNode.op == .udiv && qNode.w == hi_w && qNode.a == lo_a && qNode.b == lo_b
+            then some lo_a else none
+          | none => none
+        | Arg.imm _ => none
+      else none) with
+    | some r1 =>
+      simp only [h1, Option.orElse_some, Option.some.injEq] at h; subst h
+      obtain ⟨hr, hval⟩ := hcheck hi_a hi_b h1
+      subst hr
+      refine ⟨Arg.before_mono gj.a (by omega), ?_⟩
+      simp only [hvi, hvj, Node.sem]
+      exact hval
+    | none =>
+      simp only [h1, Option.orElse_none] at h
+      obtain ⟨hr, hval⟩ := hcheck hi_b hi_a h
+      subst hr
+      refine ⟨Arg.before_mono gj.a (by omega), ?_⟩
+      simp only [hvi, hvj, Node.sem]
+      rw [BitVec.mul_comm]
+      exact hval
+  · cases h
+
+theorem SState.checkTilePair_ok {p : Prog} {env : Nat → Nat} {k w : Nat} {st : SState}
+    (hinv : Inv p env k st) {isAdd : Bool} {hiNode loNode : Node} {r : Arg}
+    (h : st.checkTilePair w isAdd hiNode loNode = some r)
+    {i j : Nat} (hi : st.mapped[i]? = some hiNode) (hj : st.mapped[j]? = some loNode) :
+    let get := getA (p.vals env)
+    r.before k = true ∧
+    (if isAdd then (Arg.node i).val get w + (Arg.node j).val get w
+     else (Arg.node i).val get w ||| (Arg.node j).val get w) = r.val get w := by
+  unfold SState.checkTilePair at h
+  cases h1 : st.checkTileShl w hiNode loNode with
+  | some r1 =>
+    simp only [h1, Option.orElse_some, Option.some.injEq] at h; subst h
+    exact st.checkTileShl_ok hinv h1 hi hj
+  | none =>
+    simp only [h1, Option.orElse_none] at h
+    cases h2 : st.checkTileMul w hiNode loNode with
+    | some r2 =>
+      simp only [h2, Option.orElse_some, Option.some.injEq] at h; subst h
+      exact st.checkTileMul_ok hinv h2 hi hj
+    | none =>
+      simp only [h2, Option.orElse_none] at h
+      cases isAdd with
+      | false => cases h
+      | true =>
+        simp only [↓reduceIte] at h ⊢
+        exact st.checkTileDiv_ok hinv h hi hj
+
+theorem SState.tileRule_ok {p : Prog} {env : Nat → Nat} {k : Nat} {st : SState}
+    (hinv : Inv p env k st) {m : Node} {r : Arg} (h : st.tileRule m = some r) :
+    r.before k = true ∧ m.sem k env (getA (p.vals env)) = r.val (getA (p.vals env)) m.w := by
+  unfold SState.tileRule at h
+  cases hop : m.op <;> simp only [hop] at h <;> try cases h
+  · cases hma : m.a <;> cases hmb : m.b <;> simp only [hma, hmb] at h <;> try cases h
+    next i j =>
+    cases hmi : st.mapped[i]? <;> cases hmj : st.mapped[j]? <;> simp only [hmi, hmj] at h <;> try cases h
+    next ni nj =>
+    cases h1 : st.checkTilePair m.w true ni nj with
+    | some r1 =>
+      simp only [h1, Option.orElse_some, Option.some.injEq] at h
+      subst h
+      obtain ⟨hb, hv⟩ := st.checkTilePair_ok hinv h1 hmi hmj
+      exact ⟨hb, by simp only [Node.sem, hop, hma, hmb]; simpa using hv⟩
+    | none =>
+      simp only [h1, Option.orElse_none] at h
+      obtain ⟨hb, hv⟩ := st.checkTilePair_ok hinv h hmj hmi
+      exact ⟨hb, by simp only [Node.sem, hop, hma, hmb]; rw [BitVec.add_comm]; simpa using hv⟩
+  · cases hma : m.a <;> cases hmb : m.b <;> simp only [hma, hmb] at h <;> try cases h
+    next i j =>
+    cases hmi : st.mapped[i]? <;> cases hmj : st.mapped[j]? <;> simp only [hmi, hmj] at h <;> try cases h
+    next ni nj =>
+    cases h1 : st.checkTilePair m.w false ni nj with
+    | some r1 =>
+      simp only [h1, Option.orElse_some, Option.some.injEq] at h
+      subst h
+      obtain ⟨hb, hv⟩ := st.checkTilePair_ok hinv h1 hmi hmj
+      exact ⟨hb, by simp only [Node.sem, hop, hma, hmb]; simpa using hv⟩
+    | none =>
+      simp only [h1, Option.orElse_none] at h
+      obtain ⟨hb, hv⟩ := st.checkTilePair_ok hinv h hmj hmi
+      exact ⟨hb, by simp only [Node.sem, hop, hma, hmb]; rw [BitVec.or_comm]; simpa using hv⟩
+
 theorem Inv.step {p : Prog} (hwf : p.wf = true) {env : Nat → Nat} {k : Nat} {st : SState}
     (hinv : Inv p env k st) (hk : k < p.nodes.size) :
     Inv p env (k + 1) (st.step (fun j => p.nodes[j]!.w) p.nodes[k]) := by
   have hinv' := hinv
   obtain ⟨hr, hm, hold, hps, hpoly⟩ := hinv
   let n := p.nodes[k]
-  let m := (n.mapArgs (Arg.rep st.reps)).canon
+  let m0 := (n.mapArgs (Arg.rep st.reps)).canon
+  let m1 := st.rewriteNode m0
+  let m := m1.canon
   let wOf : Nat → Nat := fun j => p.nodes[j]!.w
   have hn : p.nodes[k]! = n := getElem!_pos p.nodes k hk
-  obtain ⟨wa, wb, wc, -⟩ := p.wf_node hwf k hk
+  obtain ⟨wa, wb, wc, wsh⟩ := p.wf_node hwf k hk
   obtain ⟨ra, ra'⟩ := Inv.rep hinv' n.a wa
   obtain ⟨rb, rb'⟩ := Inv.rep hinv' n.b wb
   obtain ⟨rc, rc'⟩ := Inv.rep hinv' n.c wc
-  have fab := (n.mapArgs (Arg.rep st.reps)).canon_ab
-  have hsem : m.sem k env (getA (p.vals env)) = n.sem k env (getA (p.vals env)) := by
-    simp only [m, Node.sem_canon, Node.mapArgs]
+  have fab0 := (n.mapArgs (Arg.rep st.reps)).canon_ab
+  have hsem0 : m0.sem k env (getA (p.vals env)) = n.sem k env (getA (p.vals env)) := by
+    simp only [m0, Node.sem_canon, Node.mapArgs]
     exact Node.sem_args n _ _ _ k env (getA (p.vals env)) (getA (p.vals env)) ra rb rc
-  have hval : (⟨m.sem k env (getA (p.vals env))⟩ : PBV) = (getA (p.vals env)) k := by
-    rw [hsem]; exact (p.vals_eq hwf env k hk).symm
+  have hm0a : m0.a.before k = true ∧ m0.b.before k = true := by
+    rcases fab0 with ⟨h1, h2⟩ | ⟨h1, h2⟩
+    · exact ⟨by simp only [m0]; rw [h1]; exact ra', by simp only [m0]; rw [h2]; exact rb'⟩
+    · exact ⟨by simp only [m0]; rw [h1]; exact rb', by simp only [m0]; rw [h2]; exact ra'⟩
+  have hm0c : m0.c.before k = true := rc'
+  have hm0sh : m0.shapeOK = true := by
+    rw [Node.shapeOK_eq (m := m0) (n := n) rfl rfl rfl]; exact wsh
+  obtain ⟨hm1w, hm1var, hm1sh, hm1a, hm1b, hm1c, hm1sem⟩ :=
+    st.rewriteNode_ok hinv' m0 hm0sh hm0a.1 hm0a.2 hm0c
+  have fab := m1.canon_ab
   have hma : m.a.before k = true ∧ m.b.before k = true := by
     rcases fab with ⟨h1, h2⟩ | ⟨h1, h2⟩
-    · exact ⟨by simp only [m]; rw [h1]; exact ra', by simp only [m]; rw [h2]; exact rb'⟩
-    · exact ⟨by simp only [m]; rw [h1]; exact rb', by simp only [m]; rw [h2]; exact ra'⟩
-  have hmc : m.c.before k = true := rc'
+    · exact ⟨by simp only [m]; rw [h1]; exact hm1a, by simp only [m]; rw [h2]; exact hm1b⟩
+    · exact ⟨by simp only [m]; rw [h1]; exact hm1b, by simp only [m]; rw [h2]; exact hm1a⟩
+  have hmc : m.c.before k = true := hm1c
+  have hmsh : m.shapeOK = true := by
+    rw [Node.shapeOK_eq (m := m) (n := m1) rfl rfl rfl]; exact hm1sh
+  have hmw : m.w = p.nodes[k]!.w := by rw [hn]; exact hm1w
+  have hmvar : p.nodes[k]!.op = .var → m.op = .var := by
+    intro hv; rw [hn] at hv; exact hm1var hv
+  have hval : (⟨m.sem k env (getA (p.vals env))⟩ : PBV) = (getA (p.vals env)) k := by
+    have h1 : (⟨m.sem k env (getA (p.vals env))⟩ : PBV) = ⟨m1.sem k env (getA (p.vals env))⟩ :=
+      congrArg (fun x => (⟨x⟩ : PBV)) (Node.sem_canon m1 k env (getA (p.vals env)))
+    rw [h1, hm1sem, hsem0]
+    exact (p.vals_eq hwf env k hk).symm
   have hnode : ∀ j, j < k → ((getA (p.vals env)) j).w = p.nodes[j]!.w := by
     intro j hj
     rw [getElem!_pos p.nodes j (by omega)]
@@ -520,7 +1276,7 @@ theorem Inv.step {p : Prog} (hwf : p.wf = true) {env : Nat → Nat} {k : Nat} {s
       Poly.eval (atomV (getA (p.vals env)) m.w) P = m.sem k env (getA (p.vals env)) :=
     fun P h => SState.polyOf_ok h hpoly hma.1 hma.2 k env
   have good : Good p env k (st.pick wOf k m (st.polyOf wOf m)) m := by
-    refine ⟨?_, ?_, by rw [hn]; rfl, by rw [hn]; rfl, by rw [hn]; rfl, hma.1, hma.2, hmc, hval⟩
+    refine ⟨?_, ?_, hmvar, hmsh, hmw, hma.1, hma.2, hmc, hval⟩
     · -- the representative has the node's value
       intro w'
       unfold SState.pick
@@ -543,6 +1299,17 @@ theorem Inv.step {p : Prog} (hwf : p.wf = true) {env : Nat → Nat} {k : Nat} {s
           · have := hma.2; rw [← h] at this; simpa [Arg.before] using this
           · simp [Arg.isImm] at h
         rw [asRep_ok h1 (getA (p.vals env)) hw w', ← Node.rule_ok h0 k env (getA (p.vals env))]
+        simp only [Arg.val]
+        rw [← hval]
+      split
+      · next hop _ _ r hr =>
+        obtain ⟨r0, h0, h1⟩ := Option.bind_eq_some_iff.mp hr
+        obtain ⟨hrb, hrv⟩ := st.tileRule_ok hinv' h0
+        have hw : ∀ j, r0 = .node j → ((getA (p.vals env)) j).w = p.nodes[j]!.w := by
+          intro j hj
+          apply hnode
+          rw [hj] at hrb; simpa [Arg.before] using hrb
+        rw [asRep_ok h1 (getA (p.vals env)) hw w', ← hrv]
         simp only [Arg.val]
         rw [← hval]
       split
@@ -579,6 +1346,10 @@ theorem Inv.step {p : Prog} (hwf : p.wf = true) {env : Nat → Nat} {k : Nat} {s
           · cases r0 <;> simp_all [Arg.isImm, Arg.before]
         exact Arg.before_mono (asRep_before h1 this) (by omega)
       split
+      · next hop _ _ r hr =>
+        obtain ⟨r0, h0, h1⟩ := Option.bind_eq_some_iff.mp hr
+        exact Arg.before_mono (asRep_before h1 (st.tileRule_ok hinv' h0).1) (by omega)
+      split
       · next r hr =>
         obtain ⟨P, hP0, h1⟩ := Option.bind_eq_some_iff.mp hr
         exact Arg.before_mono (SState.polyRep_ok h1 hpoly hnode (hP P hP0)).2 (by omega)
@@ -606,7 +1377,7 @@ theorem Inv.step {p : Prog} (hwf : p.wf = true) {env : Nat → Nat} {k : Nat} {s
     · have : i = k := by omega
       subst this
       rw [getD_push_eq hps, hr]
-      have hw : p.nodes[i]!.w = m.w := by rw [hn]; rfl
+      have hw : p.nodes[i]!.w = m.w := hmw.symm
       change _ = Poly.eval _ ((st.polyOf wOf m).getD _)
       cases hPk : st.polyOf wOf m with
       | none => simp only [Option.getD_none, Poly.eval_atom]; rfl
@@ -648,8 +1419,7 @@ theorem holds_of_unsat_simp (p : Prog) (hwf : p.wf = true) (h : (p.encodeS p.sim
         simp only [Arg.before, decide_eq_true_eq] at hx
         exact hρ j (by omega)
       apply Node.constraint_ok _ k env (getA V) ρ _ (harg _ g.a) (harg _ g.b) (harg _ g.c)
-      · rw [Node.shapeOK_eq g.op g.w g.aw, getElem!_pos p.nodes k hk]
-        exact (p.wf_node hwf k hk).2.2.2
+      · exact g.shape
       · rw [hρ k (by omega)]; exact g.sem.symm
     · rfl
   have hgoal := p.wf_goal hwf
@@ -677,6 +1447,71 @@ theorem holds_of_simp_imm (p : Prog) (hwf : p.wf = true) {v : Nat}
   rw [← h1]
   simp only [Arg.val, BitVec.getLsbD_ofNat, Nat.zero_lt_one, Nat.testBit_zero]
   simpa using hv
+
+/-- The materialized simplified program `p.simpProg` is well formed. -/
+theorem Prog.simpProg_wf (p : Prog) (hwf : p.wf = true) : p.simpProg.wf = true := by
+  have hinv := p.simp_inv hwf (fun _ => 0)
+  have hgoal := p.wf_goal hwf
+  obtain ⟨_, hgb⟩ := Inv.rep hinv p.goal hgoal
+  obtain ⟨_, hm, hgood, -⟩ := hinv
+  simp only [Prog.simpProg, Prog.wf, Bool.and_eq_true, List.all_eq_true, List.mem_range, hm]
+  refine ⟨fun k hk => ?_, hgb⟩
+  have g := hgood k hk
+  have hget : p.simp.mapped[k]! = p.simp.mapped.getD k default := by
+    rw [getElem!_pos p.simp.mapped k (by omega), Array.getD_eq_getD_getElem?,
+      Array.getElem?_eq_getElem (by omega)]
+    rfl
+  rw [hget]
+  exact ⟨⟨⟨g.a, g.b⟩, g.c⟩, g.shape⟩
+
+/-- Every node of `p.simpProg` evaluates to the same value as in `p`. -/
+theorem Prog.vals_simpProg (p : Prog) (hwf : p.wf = true) (env : Nat → Nat) :
+    ∀ k, k < p.nodes.size → getA (p.simpProg.vals env) k = getA (p.vals env) k := by
+  have hinv := p.simp_inv hwf env
+  obtain ⟨_, hm, hgood, -⟩ := hinv
+  have hwf' := p.simpProg_wf hwf
+  intro k
+  induction k using Nat.strongRecOn with
+  | ind k ih =>
+    intro hk
+    have hk' : k < p.simpProg.nodes.size := by simp [Prog.simpProg, hm, hk]
+    rw [p.simpProg.vals_eq hwf' env k hk']
+    have g := hgood k hk
+    have hnd : p.simpProg.nodes[k] = p.simp.mapped.getD k default := by
+      simp [Prog.simpProg, Array.getD_eq_getD_getElem?, Array.getElem?_eq_getElem (by omega : k < p.simp.mapped.size)]
+    rw [hnd]
+    have harg : ∀ (x : Arg), x.before k = true → ∀ w,
+        x.val (getA (p.simpProg.vals env)) w = x.val (getA (p.vals env)) w := by
+      intro x hx w
+      apply Arg.val_congr
+      intro j hj
+      subst hj
+      simp only [Arg.before, decide_eq_true_eq] at hx
+      exact ih j hx (by omega)
+    have hsem := Node.sem_args (p.simp.mapped.getD k default)
+      (p.simp.mapped.getD k default).a (p.simp.mapped.getD k default).b
+      (p.simp.mapped.getD k default).c k env (getA (p.vals env)) (getA (p.simpProg.vals env))
+      (harg _ g.a) (harg _ g.b) (harg _ g.c)
+    rw [hsem]
+    exact g.sem
+
+/-- Validity of `p.simpProg` implies validity of `p`. -/
+theorem Prog.holds_of_simpProg (p : Prog) (hwf : p.wf = true) (env : Nat → Nat)
+    (h : p.simpProg.holds env) : p.holds env := by
+  have hinv := p.simp_inv hwf env
+  have hgoal := p.wf_goal hwf
+  obtain ⟨hgv, hgb⟩ := Inv.rep hinv p.goal hgoal
+  unfold Prog.holds Prog.goalBit at h ⊢
+  have harg : (p.goal.rep p.simp.reps).val (getA (p.simpProg.vals env)) 1 =
+      (p.goal.rep p.simp.reps).val (getA (p.vals env)) 1 := by
+    apply Arg.val_congr
+    intro j hj
+    rw [hj] at hgb
+    simp only [Arg.before, decide_eq_true_eq] at hgb
+    exact p.vals_simpProg hwf env j hgb
+  change ((p.goal.rep p.simp.reps).val (getA (p.simpProg.vals env)) 1).getLsbD 0 = true at h
+  rw [harg, hgv 1] at h
+  exact h
 
 /-- `symbcheck`'s `valid`: Lean's LRAT checker accepted a proof for the CNF of the simplified
 encoding, so the goal holds for every environment. -/

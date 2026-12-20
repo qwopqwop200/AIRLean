@@ -230,6 +230,15 @@ end AxiomAudit
   AIRLean.Symb.holds_of_unsat_simp
   AIRLean.Symb.holds_of_check_simp
   AIRLean.Symb.holds_of_simp_imm
+  AIRLean.Symb.SState.rewriteNode_ok
+  AIRLean.Symb.SState.tileRule_ok
+  AIRLean.Symb.Prog.simpProg_wf
+  AIRLean.Symb.Prog.holds_of_simpProg
+  AIRLean.Symb.Prog.prune_wf
+  AIRLean.Symb.Prog.holds_of_prune
+  AIRLean.Symb.Prog.optProg_sound
+  AIRLean.Symb.Prog.holds_of_opt_imm
+  AIRLean.Symb.Prog.holds_of_check_opt
   AIRLean.Symb.Narrow.narrow_add
   AIRLean.Symb.Narrow.narrow_mul
   AIRLean.Symb.Narrow.narrow_shl
@@ -241,6 +250,13 @@ end AxiomAudit
   AIRLean.Symb.Narrow.ult_of_lt_pow
   AIRLean.Symb.Narrow.udiv_twoPow
   AIRLean.Symb.Narrow.urem_twoPow
+  AIRLean.Symb.Narrow.narrow_and
+  AIRLean.Symb.Narrow.narrow_or
+  AIRLean.Symb.Narrow.narrow_xor
+  AIRLean.Symb.Narrow.narrow_lshr
+  AIRLean.Symb.Narrow.narrow_sub
+  AIRLean.Symb.Narrow.narrow_slt
+  AIRLean.Symb.Narrow.narrow_sle
   AIRLean.Symb.Prog.holds_of_withDivFacts
   AIRLean.Symb.Prog.holds_of_check_divFacts
   AIRLean.Symb.Prog.addFact_sound

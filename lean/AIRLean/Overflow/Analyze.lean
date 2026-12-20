@@ -22,19 +22,63 @@ def thresholds : Array Int :=
   #[-(2 ^ 63), -(2 ^ 40), -(2 ^ 32), -(2 ^ 31), -(2 ^ 16), -(2 ^ 15), -256, -1, 0, 1, 255,
     2 ^ 15 - 1, 2 ^ 16 - 1, 2 ^ 31 - 1, 2 ^ 32 - 1, 2 ^ 40 - 1, 2 ^ 63 - 1, 2 ^ 64 - 1]
 
-def widenAV (old new : AV) : AV :=
+private def collectCondConsts (c : Cond) (acc : Array Int) : Array Int :=
+  match c with
+  | .cmp _ _ a b =>
+    let acc := match a with | .k v => acc.push (v - 1) |>.push v |>.push (v + 1) | .r _ => acc
+    match b with | .k v => acc.push (v - 1) |>.push v |>.push (v + 1) | .r _ => acc
+  | .and c d | .or c d => collectCondConsts d (collectCondConsts c acc)
+  | .not c => collectCondConsts c acc
+  | .lit _ => acc
+  | .rng _ lo hi => (acc.push lo).push hi
+
+/-- Collect program integer constants (bounded to 256 extra thresholds) merged with base
+thresholds, sorted ascending and deduplicated, for sharper loop widening. -/
+def progThresholds (p : Prog) : Array Int := Id.run do
+  let mut extra : Std.HashSet Int := {}
+  let add (s : Std.HashSet Int) (v : Int) : Std.HashSet Int :=
+    if s.size < 256 then s.insert v else s
+  let addOpnd (s : Std.HashSet Int) : Opnd → Std.HashSet Int
+    | .k v => add s v
+    | .r _ => s
+  for b in p.blocks do
+    for i in b.ins do
+      if extra.size ≥ 256 then break
+      match i with
+      | .ring _ _ a b | .anch _ _ _ a b => extra := addOpnd (addOpnd extra a) b
+      | .sext _ _ a | .zext _ _ a | .copy _ a | .acc _ a => extra := addOpnd extra a
+      | .setc _ c | .assume c =>
+        for v in collectCondConsts c #[] do extra := add extra v
+      | .select _ c a b =>
+        extra := addOpnd (addOpnd extra a) b
+        for v in collectCondConsts c #[] do extra := add extra v
+      | .havoc _ lo hi => extra := add (add extra lo) hi
+    for (c, e) in b.term do
+      if extra.size ≥ 256 then break
+      for v in collectCondConsts c #[] do extra := add extra v
+      for (_, a) in e.moves do extra := addOpnd extra a
+  let mut all := thresholds
+  for v in extra do all := all.push v
+  all := all.qsort (· < ·)
+  let mut dedup : Array Int := #[]
+  for v in all do
+    if dedup.isEmpty || dedup.back! != v then
+      dedup := dedup.push v
+  return dedup
+
+def widenAV (ts : Array Int) (old new : AV) : AV :=
   match old, new with
   | some o, some n =>
     if o.hi < o.lo then new else
-    let lo := if n.lo < o.lo then thresholds.reverse.find? (· ≤ n.lo) else some o.lo
-    let hi := if o.hi < n.hi then thresholds.find? (n.hi ≤ ·) else some o.hi
+    let lo := if n.lo < o.lo then ts.reverse.find? (· ≤ n.lo) else some o.lo
+    let hi := if o.hi < n.hi then ts.find? (n.hi ≤ ·) else some o.hi
     match lo, hi with
     | some lo, some hi => some ⟨lo, hi⟩
     | _, _ => none
   | _, _ => none
 
 def joinAS (X Y : AS) : AS := X.zipWith AV.join Y
-def widenAS (X Y : AS) : AS := X.zipWith widenAV Y
+def widenAS (ts : Array Int) (X Y : AS) : AS := X.zipWith (widenAV ts) Y
 
 structure Fix where
   inv : Array AS
@@ -51,6 +95,7 @@ def edgeStates (p : Prog) (inv : Array AS) (b : Nat) : List (Nat × AS) :=
 /-- Worklist iteration with widening after two visits of a block. -/
 def fixpoint (p : Prog) (maxIter : Nat := 200000) : Fix := Id.run do
   let n := p.blocks.size
+  let ts := progThresholds p
   let mut inv := (Array.replicate n (botAS p.nregs)).setIfInBounds 0 (initAS p.nregs)
   let mut reached := (Array.replicate n false).setIfInBounds 0 true
   let mut visits := Array.replicate n 0
@@ -72,7 +117,7 @@ def fixpoint (p : Prog) (maxIter : Nat := 200000) : Fix := Id.run do
         let old := inv[t]!
         if leqAS old Y then continue
         let J := joinAS old Y
-        inv := inv.setIfInBounds t (if visits[t]! > 2 then widenAS old J else J)
+        inv := inv.setIfInBounds t (if visits[t]! > 2 then widenAS ts old J else J)
       visits := visits.modify t (· + 1)
       if !queued[t]! then
         work := work.push t
