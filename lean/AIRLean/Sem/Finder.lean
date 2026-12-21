@@ -1549,8 +1549,8 @@ def tensorGo (ft : FT) (ins : PI) (ms : MemShs) (fs : Acc) : Res :=
   let tpt := [ctx.dispatchTsz.x, ctx.dispatchTsz.y, ctx.dispatchTsz.z]
   let ntg := ctx.dispatchTsz.x * ctx.dispatchTsz.y * ctx.dispatchTsz.z
   let sgs := (ntg + Tensor.SIMD - 1) / Tensor.SIMD
-  -- the scope's thread count: the last argument (convolution2d: the one before the offsets)
-  let (n, nsh) := match opnds[opnds.size - (if conv then 2 else 1)]? with
+  -- the scope's thread count (penultimate for convolution2d and matmul2d `_v3`, else last)
+  let (n, nsh) := match Tensor.runScopeArg? name opnds with
     | some o => (match fetch t.regs o with
       | .int _ b => b.toNat
       | _ => 0, (shOf ft.sh.regs o).summary)
@@ -3466,7 +3466,7 @@ def tensorStep (st : GSt) (r : Run) (j : Nat) (s : FT) : Except String (FT × GS
 `matmul2d` over more than one SIMD group)? -/
 def wholeRun (s : FT) : Bool :=
   let (args, _, _, name) := targs c s
-  name.startsWith (Tensor.CONV ++ "run_") || !(args.back? matches some (.int _ 32))
+  name.startsWith (Tensor.CONV ++ "run_") || !(Tensor.runScopeArg? name args matches some (.int _ 32))
 
 /-- `_uniform`: the stop of a `run` at `site` that threads `js` of its scope `scope` entered,
 when not all did. -/

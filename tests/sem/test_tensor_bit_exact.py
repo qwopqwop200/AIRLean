@@ -7,6 +7,7 @@ import pytest
 from airlean.air.compile import compile_metal, std_supported
 from airlean.dispatch import DEFINITE, BufferBinding, Dispatch
 from airlean.hazard.access import access_sets
+from airlean.hw import is_nax_build
 from airlean.lean.stageb import run_dispatch
 from eval.research.harness import gpu
 
@@ -68,6 +69,18 @@ kernel void mm_exact(device {ta}* a [[buffer(0)]], device {tb}* b [[buffer(1)]],
 
     if not std_supported("metal4.0"):
         pytest.skip("Metal 4.0 toolchain required")
+    if is_nax_build():
+        if (lt, rt, dt) in {("f16", "bf16", "f32"), ("bf16", "f16", "f32")}:
+            pytest.skip(f"{lt}x{rt}->{dt} uses approximate NAX accumulation on Apple10+/11")
+        # On Apple10+/11 NAX, cooperative_tensor_store stops conservatively because per-lane
+        # layout differs from Apple9's 8x8 simdgroup_matrix; test non-cooperative run(A, B, C).
+        src = src.replace(
+            f"  auto cT = op.template get_destination_cooperative_tensor<decltype(A), decltype(B), {tc}>();\n"
+            f"  for (uint16_t i = 0; i < cT.get_capacity(); ++i) if (cT.is_valid_element(i)) cT[i] = 0;\n"
+            f"  op.run(A, B, cT);\n"
+            f"  cT.store(C);",
+            "  op.run(A, B, C);",
+        )
     g = gpu()
     r_gpu = g.run(src, "mm_exact", (1,), (32,), [A, B, C], kind="threadgroups", std="4.0")
     assert r_gpu.ok, r_gpu.error
@@ -244,15 +257,22 @@ def test_exact_matmul2d_u8_u8_i32_downstream_oob_is_definite_and_fixed_is_clean(
             BufferBinding(1, len(in_buf), data=in_buf, data_valid=True, buffer_id="b1"),
         ],
     )
+    from airlean.engine.runopts import SemOptions
     bug_ll = tmp_path / "mm_bug.ll"
     bug_ll.write_text(_u8_matmul2d_air(guarded=False).text)
-    r_ir_bug = run_dispatch(bug_ll, d_ir)
+    r_ir_bug = run_dispatch(bug_ll, d_ir, options=SemOptions(ftz=True, nax=False))
     assert not r_ir_bug.unsupported, r_ir_bug.unsupported
     assert any(f.kind == "oob-write" and f.tier == DEFINITE for f in r_ir_bug.findings), r_ir_bug.findings
 
+    # Under NAX (Apple10+/11), cooperative_tensor_store has an inexact per-lane address and must
+    # stop conservatively with zero false-positive findings.
+    r_ir_nax = run_dispatch(bug_ll, d_ir, options=SemOptions(ftz=True, nax=True))
+    assert r_ir_nax.unsupported and "inexact address" in r_ir_nax.unsupported, r_ir_nax
+    assert r_ir_nax.findings == [], r_ir_nax.findings
+
     ok_ll = tmp_path / "mm_ok.ll"
     ok_ll.write_text(_u8_matmul2d_air(guarded=True).text)
-    r_ir_ok = run_dispatch(ok_ll, d_ir)
+    r_ir_ok = run_dispatch(ok_ll, d_ir, options=SemOptions(ftz=True, nax=False))
     assert not r_ir_ok.unsupported, r_ir_ok.unsupported
     assert r_ir_ok.findings == [], r_ir_ok.findings
 
@@ -310,6 +330,15 @@ kernel void mm_idx_ok(device uint8_t* a [[buffer(0)]], device uint8_t* b [[buffe
   }
 }
 """
+    if is_nax_build():
+        # NAX uses non-cooperative run(A, B, C) for exact destination writes (cT.store stops conservatively).
+        src = src.replace(
+            "  auto cT = op.template get_destination_cooperative_tensor<decltype(A), decltype(B), int32_t>();\n"
+            "  for (uint16_t i = 0; i < cT.get_capacity(); ++i) if (cT.is_valid_element(i)) cT[i] = 0;\n"
+            "  op.run(A, B, cT);\n"
+            "  cT.store(C);",
+            "  op.run(A, B, C);",
+        )
     ll = compile_metal(text=src, std="metal4.0")
 
     def _d(name: str) -> Dispatch:
@@ -329,9 +358,9 @@ kernel void mm_idx_ok(device uint8_t* a [[buffer(0)]], device uint8_t* b [[buffe
         )
 
     r_bug = run_dispatch(ll, _d("mm_idx_bug"))
-    assert not r_bug.unsupported
+    assert not r_bug.unsupported, r_bug.unsupported
     assert any(f.kind == "oob-write" and f.tier == DEFINITE for f in r_bug.findings), r_bug.findings
 
     r_ok = run_dispatch(ll, _d("mm_idx_ok"))
-    assert not r_ok.unsupported
+    assert not r_ok.unsupported, r_ok.unsupported
     assert r_ok.findings == [], r_ok.findings

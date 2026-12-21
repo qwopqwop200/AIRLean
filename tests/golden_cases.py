@@ -188,7 +188,7 @@ def _analyse(launch: str, d, ll, tg_sample="auto", rec=None) -> dict:
         tg_sample = [tuple(x) for x in tg_sample]
     t0 = time.monotonic()
     rep = analyze_dispatch(d, _OneLL(ll), prefer_index=True, tg_sample=tg_sample,
-                           options=SemOptions(time_limit=TIME_LIMIT, tg_extra_time=0))
+                           options=SemOptions(time_limit=TIME_LIMIT, tg_extra_time=0, ftz=True, nax=False))
     _lean_replay(d, rep, rec if rec is not None else (d.to_json() + "\n").encode())
     return {"launch": launch, "kernel": d.kernel, "inputs_exact": exact,
             "not_analysed": rep.unsupported or rep.error,

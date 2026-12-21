@@ -548,15 +548,15 @@ def limits():
     out["pso_default/tpt(64,32,1)=2048"] = _run_tpt(p, (2, 1, 1), (64, 32, 1))
     out["pso_default/tpt(1025,1,1)"] = _run_tpt(p, (2, 1, 1), (1025, 1, 1))
     pt = _pso_max(g, "tg_fill", 0)
-    apple11 = bool(g.dev.supportsFamily_(1011)) and os.environ.get("AIRLEAN_UNSAFE_TG_LIMITS") != "1"
+    nax_gpu = bool(g.dev.supportsFamily_(1010)) and os.environ.get("AIRLEAN_UNSAFE_TG_LIMITS") != "1"
     for words in (8192, 8196, 12288, 16384, 24576, 32768):
         for ntg in (1, 128):
             key = f"tg_fill/dynamic_{4 * words}B/{ntg}tg"
-            if apple11 and words > 16384:
+            if nax_gpu and words > 16384:
                 out[key] = {
                     "status": 0,
                     "completed": False,
-                    "error": "skipped on Apple11: >64 KiB triggers AGXk kernel panic (agxk_usc_priv_mem_pool_sma.cpp:826)",
+                    "error": "skipped on Apple10+: >64 KiB can trigger AGXk kernel panic (agxk_usc_priv_mem_pool_sma.cpp:826)",
                 }
                 continue
             out[key] = _run_tpt(

@@ -621,6 +621,15 @@ def valTy : Val → TProg Ty
     pure (.vec xs.size et)
   | _ => fb "unsupported value in tensor store"
 
+/-- Check Xcode 27.3+ `matmul2d_v3` trailing `__matmul2d_ext` (`{i8, i8, i8, i8, i8, [123 x i8]}`):
+default kernels zero bytes 1..4; stop conservatively if any non-zero extension flag is set. -/
+def checkMatmulExt (j line : Nat) (p : Val) (sp : Sh) : TProg Unit := do
+  for off in [1, 2, 3, 4] do
+    let (v, sv) ← ld P j line p off sp (.int 8)
+    if isSet sv then stp s!"matmul2d_v3 with unknown extension flag at byte {off} (line {line})"
+    let b := (← bitsOf v) &&& 0xFF
+    if b != 0 then stp s!"matmul2d_v3 with non-default extension flag byte {off} = {b} (line {line})"
+
 /-- A tensor operation that is no `run`, in thread `j` (`make`): the result, if the call has
 one. -/
 def call (j : Nat) (c : Call) (nax : Bool := false) : TProg (Option (Val × Sh)) := do
@@ -806,9 +815,12 @@ def call (j : Nat) (c : Call) (nax : Bool := false) : TProg (Option (Val × Sh))
     return none
   if !name.startsWith MM then fb s!"tensor operation {name}"
   let rest := (name.drop MM.length).toString
-  if let some (_, k) := mmHelpers.find? (·.1 == rest) then
-    if n != k then fb s!"{name} with {n} arguments"
-    match rest with
+  let v3 := rest.endsWith "_v3"
+  let baseRest := if v3 then (rest.dropEnd 3).toString else rest
+  if let some (_, k) := mmHelpers.find? (·.1 == baseRest) then
+    if n != k + (if v3 then 1 else 0) then fb s!"{name} with {n} arguments"
+    if v3 then checkMatmulExt P j line a[k]! S[k]!
+    match baseRest with
     | "cooperative_tensor_init" =>
       let (R, C, _, _, nsg) ← operand a (9, 10, 11) (some 12) line
       let _ ← layoutOf R C nsg 0 line
@@ -847,8 +859,10 @@ def call (j : Nat) (c : Call) (nax : Bool := false) : TProg (Option (Val × Sh))
       for (x, k) in (index rc trans).zipIdx do
         st P j line a[10]! (k * ct.size) S[10]! ct.ty (← intRes ct.ty x) sh
       return none
-  let some (load, tdt) := ctLoadStore? rest | fb s!"tensor operation {name}"
-  if n != (if load then 16 else 15) then fb s!"{name} with {n} arguments"
+  let some (load, tdt) := ctLoadStore? baseRest | fb s!"tensor operation {name}"
+  let baseN := if load then 16 else 15
+  if n != baseN + (if v3 then 1 else 0) then fb s!"{name} with {n} arguments"
+  if v3 then checkMatmulExt P j line a[baseN]! S[baseN]!
   -- `_ct_load_store`: each thread moves its own elements
   let t0 := if load then 12 else 11
   let (R, C, trans, dt, nsg) ← operand a (t0, t0 + 1, t0 + 2) (some (t0 + 3)) line
@@ -883,9 +897,9 @@ inductive K where
   | dv | tg | ct
   deriving BEq, Inhabited
 
-/-- `_parse_run`: (kind, element type) of left, right, destination, and the `_v2` form.
+/-- `_parse_run`: (kind, element type) of left, right, destination, and the `_v2`/`_v3` form.
 Supports both cooperative destination (`run_cooperative_...`) and non-cooperative `dv`/`tg`
-destination (`run_<lk>_<lt>_<rk>_<rt>_<dk>_<dt>[_v2]`). -/
+destination (`run_<lk>_<lt>_<rk>_<rt>_<dk>_<dt>[_v2|_v3]`). -/
 def parseRun (name : String) : Option (Array (K × DT) × Bool) := do
   let (coop, pre) :=
     if name.startsWith (MM ++ "run_cooperative_") then (true, MM ++ "run_cooperative_")
@@ -893,7 +907,7 @@ def parseRun (name : String) : Option (Array (K × DT) × Bool) := do
     else (false, "")
   if pre.isEmpty then none
   let body := (name.drop pre.length).toString
-  let v2 := body.length > 3 && body.endsWith "_v2"
+  let v2 := body.length > 3 && (body.endsWith "_v2" || body.endsWith "_v3")
   let body := if v2 then (body.dropEnd 3).toString else body
   if body.isEmpty then none
   let mut toks : List String := body.splitOn "_"
@@ -915,6 +929,7 @@ def parseRun (name : String) : Option (Array (K × DT) × Bool) := do
 /-- `_run`: the operands and the argument index of each operand's pointer; none when the
 interpreter has no model (`impl` None: it stops at the call). -/
 def runSlots (name : String) (nargs : Nat) : Option (Array (K × DT) × Array Nat × Bool) := do
+  let v3 := name.endsWith "_v3"
   let (ops, v2) ← parseRun name
   let mut (slots, i) := (#[], 1)
   for h : idx in [0:ops.size] do
@@ -925,7 +940,7 @@ def runSlots (name : String) (nargs : Nat) : Option (Array (K × DT) × Array Na
       else if v2 then (if idx < 2 then 6 else 3)
       else 1
     i := i + 1 + extra
-  if i + 1 != nargs then none
+  if i + (if v3 then 2 else 1) != nargs then none
   pure (ops, slots, v2)
 
 /-- A thread of a `run`: its index in the threadgroup, lane, arguments and their shadows. -/
@@ -1083,7 +1098,12 @@ private def runMatmulProg (ops : Array (K × DT)) (slots : Array Nat) (v2 : Bool
   let (lk, lt) := ops[0]!
   let (rk, rt) := ops[1]!
   let (dk, dt) := ops[2]!
-  let nArg (t : Lane) : TProg Nat := natOf t.args.back!
+  let nsgSlot := slots[2]! + (if dk == .ct then 1 else if v2 then 4 else 2)
+  let hasExt := t0.args.size == nsgSlot + 2
+  if hasExt then
+    for t in ls do
+      checkMatmulExt P t.j line t.args[nsgSlot + 1]! t.shs[nsgSlot + 1]!
+  let nArg (t : Lane) : TProg Nat := natOf t.args[nsgSlot]!
   let nsg := (← nArg t0) / SIMD
   let mut same := true
   for t in ls do same := same && (← nArg t) == (← nArg t0)
@@ -1211,6 +1231,13 @@ end
 
 def CONV : String := "__tensorops_impl_convolution2d_op_"
 def CONVCT : String := "__tensorops_impl_conv2d_cooperative_destination_"
+
+/-- The execution-scope thread-count operand of a `matmul2d` / `convolution2d` `run` call:
+the penultimate argument for `convolution2d` (before the offsets) and for `matmul2d` `_v3`
+(before the trailing `__matmul2d_ext*` pointer), otherwise the last argument. -/
+def runScopeArg? {α : Type} (name : String) (args : Array α) : Option α :=
+  let need := if name.startsWith (CONV ++ "run_") || name.endsWith "_v3" then 2 else 1
+  if args.size < need then none else args[args.size - need]?
 
 /-- `CONV_EXACT`: (activation, weights, destination) compared bit for bit with the GPU. -/
 def convExact : List (DT × DT × DT) :=

@@ -90,7 +90,8 @@ def _run(body, in_bytes=2048, tpt=32, nsg_grid=1):
                  buffers=[BufferBinding(0, 1024, data=bytes(1024), data_valid=True),
                           BufferBinding(1, in_bytes, data=a.tobytes()[:in_bytes],
                                         data_valid=True)])
-    return run_dispatch(mod(body, EXTRA), d), a
+    from airlean.engine.runopts import SemOptions
+    return run_dispatch(mod(body, EXTRA), d, options=SemOptions(ftz=True, nax=False)), a
 
 
 def test_matmul2d_runs_and_stores():
