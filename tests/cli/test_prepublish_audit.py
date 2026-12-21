@@ -193,3 +193,20 @@ def test_whl_bundled_lean_licenses_skip_email_but_keep_secret_checks(tmp_path, c
     assert code == 1
     assert "FAIL local-path: airlean-1.0.0-py3-none-macosx_15_0_arm64.whl!airlean/_lean/licenses/Lean-LICENSES:1:" in out
     assert "FAIL email: airlean-1.0.0-py3-none-macosx_15_0_arm64.whl!airlean/mod.py:1:" in out
+
+
+def test_ci_runner_home_allowed_when_running_on_github_runner(tmp_path, capsys, monkeypatch):
+    """When Path.home() itself is /Users/runner (GitHub Actions macOS runner), /Users/runner
+    paths embedded in prebuilt Lean binaries must not fail local-path audit."""
+    from pathlib import Path
+
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: Path("/Users/runner")))
+    write(tmp_path, "trace.txt", "built at /Users/runner/work/lean4/src\n")
+    (tmp_path / "lib.dylib").write_bytes(b"\x00\x01/Users/runner/work/lean4/lib/libleanshared.dylib\x00")
+    code, out = run(tmp_path, capsys)
+    assert code == 0, out
+
+    write(tmp_path, "leak.txt", "home=/Us" + "ers/alice/proj\n")
+    code, out = run(tmp_path, capsys)
+    assert code == 1
+    assert "FAIL local-path: leak.txt:1:" in out

@@ -115,6 +115,14 @@ def read_raw(p: Path) -> bytes | None:
     return data
 
 
+def _is_ci_home_str(hit: str) -> bool:
+    return any(hit == h.rstrip("/") or hit.startswith(h) for h in CI_HOMES)
+
+
+def _is_ci_home_bytes(hit: bytes) -> bool:
+    return any(hit == h.rstrip(b"/") or hit.startswith(h) for h in CI_HOMES_BYTES)
+
+
 def _scan_bytes_range(rel: str, data: bytes, *, max_start: int | None = None) -> list:
     """Scan binary payload bytes for machine-local paths, private repo names, and secrets."""
     local = local_path_bytes_re()
@@ -123,7 +131,7 @@ def _scan_bytes_range(rel: str, data: bytes, *, max_start: int | None = None) ->
         if max_start is not None and m.start() >= max_start:
             continue
         hit = m.group(0)
-        if not any(hit.startswith(h) for h in CI_HOMES_BYTES):
+        if not _is_ci_home_bytes(hit):
             out.append(("local-path", f"{rel} (binary): {hit.decode('utf-8', 'replace')}"))
     for m in PRIVATE_BYTES.finditer(data):
         if max_start is not None and m.start() >= max_start:
@@ -232,7 +240,7 @@ def scan_text(rel: str, text: str) -> list:
     for n, line in enumerate(text.splitlines(), 1):
         where = f"{rel}:{n}"
         for m in local.finditer(line):
-            if not m.group(0).startswith(CI_HOMES):
+            if not _is_ci_home_str(m.group(0)):
                 out.append(("local-path", f"{where}: {m.group(0)}"))
         out += [("private", f"{where}: {m.group(0)}") for m in private.finditer(line)]
         out += [("secret", f"{where}: {m.group(0)[:12]}...") for m in SECRET.finditer(line)]
