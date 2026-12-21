@@ -2,8 +2,8 @@
 
 Beyond concrete GPU replay (stage A) and stage B's Lean AIR evaluator, AIRLean provides two
 solver-backed formal analyses — symbolic all-threads execution (`--symbolic`, stage C) and
-specification proving (`airlean prove`) — plus the static 32-bit address-overflow audit
-(#static-32-bit-address-overflow-analysis-airleanoverflow).
+specification proving (`airlean prove`) — plus the
+[static 32-bit address-overflow audit](#static-32-bit-address-overflow-analysis-airleanchecksoverflow).
 
 ## Symbolic execution (stage C, `airlean.symb`)
 
@@ -224,9 +224,9 @@ Run times depend on the machine and its load and are not quoted here.
 |---|---|---|
 | `resample_u32`: `int(gid * in_len) / int(out_len)`, 32-bit | `1 <= in_len, out_len <= 2^20`, grid = out_len, buffer lengths = 4 * len | violation-confirmed (e.g. in_len = out_len = 262143: negative read offset) |
 | `resample_i32`: `int * int` (nsw) | same | violation-confirmed: int-overflow at the multiply, used as an address |
-| `resample_u64`: fixed, 64-bit index | same | **safe for all sizes**: `gid * in_len / out_len < in_len` follows from `gid < out_len` through the quotient fact |
+| `resample_u64`: fixed, 64-bit index | same | safe for all sizes (under the host contract and stage C model): `gid * in_len / out_len < in_len` follows from `gid < out_len` through the quotient fact |
 | MLX layer_norm, shipped | `1 <= n <= 6656`, `T = 32*ceil(ceil(n/8)/32)`, grid = rows*T with rows in 1..4, lengths 2*rows*n (x, out) and 2*n (w, b) | violation-confirmed over all 26 threadgroup sizes; witness n 1, T 32, thread 1: `float[8]` write at a negative offset |
-| MLX layer_norm, HEAD | same | **safe for every n in 1..6656**, all 26 threadgroup sizes |
+| MLX layer_norm, HEAD | same | safe for every `n` in `1..6656`, all 26 threadgroup sizes (under the host contract and stage C model) |
 
 **False-positive check:** clean recorded launches of the MLX test suite, deduplicated by
 kernel and launch signature, at most 2 per kernel (filtering to launches with more than 64
@@ -239,8 +239,11 @@ finish are `incomplete`.
 `symbolic_stage(dispatches, index, budget_s=30)` checks each distinct launch
 (`pipeline.launch_signature`, resolving AIR via `air.link.linked_ll_for_dispatch` so linked/visible
 functions and dynamic libraries are included). With `--symbolic` it runs in the stage B worker, after stage B's
-run, on every launch whose threadgroups stage B did not all run; it receives the inputs stage A
-reconstructed, so more snapshots are valid and more addresses resolve to recorded data. Its
+run, on every launch where stage B succeeded (not `unsupported` or `error`) without running all
+threadgroups (`run < total`), passing `index=None`; it receives the inputs stage A
+reconstructed, so more snapshots are valid and more addresses resolve to recorded data.
+`symbolic_stage` returns only DEFINITE findings unless called with `include_suspect=True`, so
+unconfirmed symbolic SUSPECT hits are omitted from `--symbolic` pipeline output. Its
 findings carry `details["source"] == "symb"` and `details["symb_verdict"]` (the launch's verdict);
 DEFINITE ones carry `details["symbcheck"]` (Lean's answer): Lean is the only decider of a stage C
 DEFINITE. `symb` findings merge with stage B's findings of the same kind, kernel and line. A failure of the
@@ -248,11 +251,14 @@ stage, or a missing or stale `leaneval`, is a tool failure (exit 4).
 
 ### Queries for Lean
 
-Stage C checks each reproduced candidate via `checkAir` (one solver query) or the `checkFault`
-fallback (`faultQuery` in `Symb/Search.lean`: two queries — validity of the implication plus
-satisfiability of the witness hypotheses): the launch's constraints with the witness thread (and
-size values) fixed, and not the candidate's path and fault condition.
-- `valid` (unsatisfiable, with a proof Lean's LRAT checker accepts) makes the finding DEFINITE.
+Stage C checks each reproduced candidate via `checkAir` (one solver query, plus a second
+consistency query against the search on the `invalid` branch) or the `checkFault`
+fallback (using `faultQuery` in `Symb/Search.lean`; `checkFault` runs two queries — validity of
+the implication plus satisfiability of the witness hypotheses): the launch's constraints with the
+witness thread (and size values) fixed, and not the candidate's path and fault condition.
+- `valid` (unsatisfiable, with a proof Lean's LRAT checker accepts) on the `checkAir` (`air`) path
+  makes the finding DEFINITE; the `checkFault` (`to_query`) fallback, whose formula is not proved
+  sound against the AIR, stays SUSPECT even when `valid`.
 - `invalid` keeps it SUSPECT: the fault depends on data the search does not know, and the
   finder's reproduction used one value of it (a misaligned load, for one).
 - `unknown` keeps it SUSPECT.
@@ -282,7 +288,7 @@ is therefore capped to SUSPECT rather than promoted to DEFINITE. [lean.md](lean.
   math, or through data the launch writes, give only SUSPECT hits.
 * Accesses are assumed to respect their IR `align` (misaligned accesses are not checked here).
   Inbounds-GEP poison is not checked (stage B reports it as SUSPECT).
-* Large kernels (sorting networks, quantized GEMMs) can exceed the default 30 s budget. They end
+* Large kernels (sorting networks, quantized GEMMs) can exceed the default 30 s budget (120 s in size mode). They end
   `incomplete`, never `safe`.
 * Textures and Metal 4 tensor ops are unsupported: texture reads return unknown values, texture
   writes and tensor ops end the path. Function pointers and indirect calls end the path too;
@@ -309,8 +315,8 @@ The answer is one of:
 
 | Answer | Exit | Meaning |
 |---|---|---|
-| `PROVED` | 0 | The goal *requires imply obligations and ensures* holds for every input: either it simplified directly to the constant true (`mode: "trivial"`, no solver needed; without `--cert`, prints `certificate: none: the goal is the constant true`), or CaDiCaL showed its negation unsatisfiable and Lean's verified LRAT checker accepted the proof. `--cert DIR` saves `DIR/manifest.json` plus, for non-trivial proofs, the CNF and LRAT proof (`DIR/formula.cnf`, `DIR/proof.lrat`, or `DIR/slices/<i>.{cnf,lrat}` with `--slice`); `--check-cert DIR` checks a saved proof instead of solving |
-| `REFUTED` | 1 | Inputs that satisfy every `require` on which the Lean semantics faults (an out-of-bounds read, a division by zero, ...) or ends with memory that breaks an `ensure`. The inputs are printed (`--json FILE` has the outputs too). A kernel prove mode cannot evaluate symbolically (see Limits) is still run on the random inputs, so it can be refuted too (`symbolic` in the JSON says why it cannot be proved). With `--gpu` a wrong-result counterexample is replayed on the GPU: `gpu: confirmed` when the GPU returns the same buffers as the Lean semantics |
+| `PROVED` | 0 | The goal *requires imply obligations and ensures* holds for every input: either it simplified directly to the constant true (`mode: "trivial"`, no solver needed; without `--cert`, prints `certificate: none: the goal is the constant true` or `none: the goal simplified to true`), or CaDiCaL showed its negation unsatisfiable and Lean's verified LRAT checker accepted the proof. Unsatisfiable `require` clauses yield a vacuous proof (still exit 0, with a `WARNING:` line and `vacuous` in JSON). `--cert DIR` saves `DIR/manifest.json` plus, for non-trivial proofs, the CNF and LRAT proof (`DIR/formula.cnf`, `DIR/proof.lrat`, or `DIR/slices/<i>.{cnf,lrat}` with `--slice`); `--check-cert DIR` checks a saved proof instead of solving |
+| `REFUTED` | 1 | Inputs that satisfy every `require` on which the Lean semantics faults (an out-of-bounds read, a division by zero, ...) or ends with memory that breaks an `ensure`. The inputs and outputs are printed (truncated to 64 hex chars in text; `--json FILE` has the full buffers). A kernel prove mode cannot evaluate symbolically (see Limits) is still run on the random inputs, so it can be refuted too (`symbolic` in the JSON says why it cannot be proved). With `--gpu` a wrong-result counterexample is replayed on the GPU: `gpu: confirmed` when the GPU returns the same buffers as the Lean semantics |
 | `UNKNOWN` | 3 | Not decided: an unsupported construct, a possible race, threads that wait at different barriers, the solver's time limit, or a solver model the concrete semantics does not confirm. Never a guess |
 
 Exit 2 is a usage error (a spec that does not parse or type-check, a `.metal` file that does not
@@ -323,19 +329,20 @@ gave an answer AIRLean cannot read. Compiling a `.metal` file needs the Metal to
 | Option | Meaning |
 |---|---|
 | `--timeout S` | CaDiCaL's time limit in seconds (default 60); reaching it gives `UNKNOWN` |
-| `--only PATTERN` | Check only matching obligation/ensure slices while iterating (repeatable; returns `PARTIAL`, exit 3, never claims `PROVED`) |
-| `--max-unroll K` | Per-branch symbolic loop unroll bound |
+| `--conflicts N` | CaDiCaL conflict limit per goal/slice (`-c N`) |
+| `--only PATTERN` | Check only matching obligation/ensure slices while iterating (repeatable; returns `PARTIAL`, exit 3, never claims `PROVED`; cannot be combined with `--cert` or `--check-cert`, exit 2) |
+| `--max-unroll K` | Per-branch symbolic loop unroll bound (default 32) |
 | `--samples N` | Random inputs run through the concrete evaluator before solving (default 16; step 4 of "How it works") |
 | `--seed SEED` | Seed of those random inputs (default 1) |
 | `-D`, `--define NAME[=VAL]` | Preprocessor macro passed when compiling a `.metal` file (repeatable) |
 | `--fc INDEX=TYPE:VALUE` | Function constant value for `[[function_constant(INDEX)]]` (repeatable, same syntax as `airlean kernel --fc`, e.g. `--fc 0=bool:true --fc 1=uint32:4`) |
-| `--jobs N` | Parallel CaDiCaL workers when slicing multi-goal proofs (default 4) |
-| `--slice` / `--no-slice` | Force or disable per-goal parallel CaDiCaL slicing (default: enabled for multi-goal proofs unless `--cert`/`--check-cert` is used without `--slice`) |
+| `--jobs N` | Parallel CaDiCaL workers when slicing multi-goal proofs (default `min(4, os.cpu_count() or 1)`) |
+| `--slice` / `--no-slice` | Force or disable per-goal parallel CaDiCaL slicing (default: enabled for multi-goal proofs unless `--cert` is used without `--slice`; `--check-cert` auto-detects single vs `slices/` layout) |
 | `--no-cache` | Disable the local untrusted LRAT slice proof cache under `out/cache/prove_lrat/` (cache hits still always re-run Lean's verified `LRAT.check`) |
 | `--equiv KERNEL2.metal` | Prove byte-for-byte device-memory equivalence between `KERNEL.metal` and `KERNEL2.metal` on all inputs satisfying the spec's `require`s (`Prove.proveEquiv_sound` / `Prove.proveEquiv_sound_sliced`); use `--kernel2 NAME` when the second kernel's entry function name differs from the spec's `kernel` |
 | `--kernel2 NAME` | Entry function name in `--equiv KERNEL2.metal` (defaults to the spec's `kernel` name) |
 | `--cert DIR` | Save `manifest.json` (SHA-256-bound) plus, for non-trivial proofs, the CNF(s) and checked LRAT proof(s) (`formula.cnf` + `proof.lrat`, or `slices/<i>.{cnf,lrat}` with `--slice`; trivial goals write `manifest.json` with `mode: "trivial"` and no CNF/LRAT files) |
-| `--check-cert DIR` | Verify `manifest.json` against the current source, compiled AIR, spec, `-D` defines, `--fc` constants, and compile options, then re-derive the formula(s) and check the saved LRAT proof(s) with Lean's verified LRAT checker: `PROVED` when all accept, else `UNKNOWN` |
+| `--check-cert DIR` | Verify `manifest.json` against the current kernel name, source, compiled AIR, spec, `-D` defines, `--fc` constants, compile options, artifact checksums, and (with `--equiv`) `equiv_source_sha256`/`equiv_air_sha256`/`kernel2`, then re-derive the formula(s) and check the saved LRAT proof(s) with Lean's verified LRAT checker (trivial certificates have no CNF/LRAT files): `PROVED` when all accept, else `UNKNOWN` |
 | `--gpu` | Replay a `REFUTED` answer's inputs on the GPU (see the table above) |
 | `--json [FILE]` | Also write the result as JSON to `FILE` (or stdout when omitted or `-`) |
 | `--debug` | Print the traceback of an AIRLean error |
@@ -370,7 +377,7 @@ ensure for i in 0..N: out[i] == (i < n ? a[i] + b[i] : old(out[i]))
   ones, the dividend). Both operands have one type: a literal takes the other operand's type
   (it must fit), and loop variables and constants take any integer type; otherwise convert with
   `u32(x)`, `i64(x)`, `f32(x)`, ... (integers are truncated or extended by their own sign; int
-  to float and float to float convert as AIR does).
+  to float, float to int, and float to float convert as AIR does).
 * Floats are bit-exact IEEE values of the Lean float model (`Sem/Float`): non-approximate `+ - * /`
   round once (to nearest even, subnormals flushed when the module is compiled with denormals off),
   `fma(a, b, c)` rounds once, `< <= > >=` are IEEE ordered comparisons, and `==` / `!=` compare
@@ -403,8 +410,14 @@ Prove mode treats every such overflow as a failed obligation, so a signed reduct
 1. **Symbolic evaluation** (`lean/AIRLean/Prove/{Exec,Codec,Simd,Run}.lean`). The kernel's code, as
    `Sem.Eval.prepare` lays it out for the concrete evaluator, runs one instruction at a time on
    symbolic values (scalars, pointers, vectors, and aggregates): bit-vector terms over the input
-   bytes (`Symb.Formula` nodes, shared by construction). Float operations are unknowns of the
-   formula named by their operation and operands, so equal float expressions are equal terms. A
+   bytes (`Symb.Formula` nodes, shared by construction). Five float operations (`fneg`, `fabs`,
+   `fcmp`, `fminmax`, `fsat`) are bit-blasted directly into exact `QF_BV` DAG nodes
+   (`Prove/FloatBV.lean`, proved in `Prove/FloatBVSem.lean`); the remaining float operations
+   (`+ - * /`, `fma`, rounding, `sqrt`, `fdim`, `fmod`, `step`, `divide`, `fmax3`/`fmin3`/`fmedian3`,
+   `clamp`, and int↔float / float↔float conversions) are encoded as uninterpreted opaque DAG nodes
+   (`Dag.opaque`), so in the SAT formula they satisfy congruence only (equal operation and operands
+   imply equal results), not IEEE algebraic identities such as commutativity or associativity
+   (though the concrete Lean model `Sem/Float` evaluates them bit-exactly). A
    branch on a symbolic condition forks the thread; the paths are merged at the next barrier or
    SIMD-group collective. Inside each barrier interval, threads run until they exit, reach a
    barrier, or arrive at a SIMD-group collective (`runEpochLoop`), and waiting SIMD groups fire
@@ -454,19 +467,29 @@ Prove mode treats every such overflow as a failed obligation, so a signed reduct
 
 ### What is trusted
 
-A PROVED answer rests on `Prove.prove_sound`, `Prove.prove_sound_sliced`,
-`Prove.prove_sound_order_indep`, `Prove.prove_sound_grid`, and (for `--equiv`)
-`Prove.proveEquiv_sound` / `Prove.proveEquiv_sound_sliced` (`lean/AIRLean/Prove/Sound.lean`,
+A PROVED answer rests on three families of Lean theorems (`lean/AIRLean/Prove/Sound.lean`,
 `lean/AIRLean/Prove/CrossRace.lean`, and `lean/AIRLean/Prove/EquivSound.lean`, no axioms beyond
 Lean's standard three): `proveCheck` answers PROVED only when `Prove.proveOKSym` or
 `Prove.proveOKSliced` (or `proveEquivOKSym` / `proveEquivOKSliced`) accepts the run (the DAG's
-well-formedness checks, the pruned formula(s) with `withDivFacts`, Lean's LRAT check of the
-solver's proof(s), and pairwise disjoint inter-threadgroup device footprints `Ctx.crossRaceCheck`), and
-then, on every input that has the launch's fixed bytes and meets the `require`s, every complete
-execution of every threadgroup under any threadgroup schedule (`Phases.phased_det`), any
-permutation of threadgroups (`order_exec_det`), and any concurrent grid-level interleaving of all
-threadgroups (`grid_det_of_runFp`, via `Grid.grid_seq_det` and `Grid.tg_det`) has every thread
-return, ends with the same final device memory (all accesses in bounds), and meets the `ensure`s.
+well-formedness checks, the pruned formula(s) with `withDivFacts`, and Lean's LRAT check of the
+solver's proof(s), plus pairwise disjoint inter-threadgroup device footprints `Ctx.crossRaceCheck`
+for order-independent and grid theorems):
+
+* **`Prove.prove_sound` / `Prove.prove_sound_sliced` (`Prove/Sound.lean`):** on every input that
+  has the launch's fixed bytes and meets the `require`s, every complete sequential index-order
+  execution of the threadgroups under any per-threadgroup schedule (`Phases.phased_det`) has every
+  thread return, ends with the same final device memory (all accesses in bounds), and meets the
+  `ensure`s.
+* **`Prove.prove_sound_order_indep` / `Prove.prove_sound_grid` (`Prove/Sound.lean`, via `Prove/CrossRace.lean`):** add
+  independence from the permutation of threadgroups (`order_exec_det`) and from concurrent
+  grid-level interleaving across non-empty threadgroups (`grid_det_of_runFp`, via `Grid.GStep`,
+  `Grid.grid_seq_det`, and `Grid.tg_det`).
+* **`Prove.proveEquiv_sound` / `Prove.proveEquiv_sound_sliced` (`Prove/EquivSound.lean`, for
+  `--equiv`):** cover sequential index-order threadgroup-by-threadgroup execution when both kernels
+  agree on device-vs-threadgroup classification (`c1.isTg l = false → c2.isTg l = false`) and
+  fixed-byte constraints (`c1.Fixed m0`, `c2.Fixed m0`), yielding byte-for-byte equal final device
+  memory (not threadgroup permutation independence or concurrent grid interleaving).
+
 The symbolic evaluator, path pruning, path merging, race checks, cross-threadgroup footprint
 disjointness, and term builder are proved against `Sem.Eval.step` ([lean.md](lean.md), "Prove mode").
 
@@ -482,16 +505,25 @@ Still trusted:
 * Not trusted: CaDiCaL (its proof is checked), the trimming of the proof before the check. The
   random concrete runs remain as a second check of the evaluator.
 * Certificate integrity (`--cert` / `--check-cert`): `manifest.json` binds the saved proof
-  artifacts to the SHA-256 digests of the spec, compiled AIR, `.metal` source (when compiled),
-  `-D` defines, `--fc` function constants, compile options, and the saved proof artifact checksums;
+  artifacts to the kernel name, the SHA-256 digests of the spec, compiled AIR, `.metal` source
+  (when compiled), `-D` defines, `--fc` function constants, compile options, saved proof artifact
+  checksums, and (for `--equiv`) `equiv_source_sha256`, `equiv_air_sha256`, and `kernel2`;
   any mismatch is rejected before checking.
 
 ### Limits
 
+Prove mode verifies a **fixed concrete launch** (`grid`, `threadgroup`, fixed buffer sizes, and
+fixed `--fc` values), not parameterized over arbitrary launch sizes; hitting `--timeout` or the
+`--max-unroll` loop bound yields `UNKNOWN`. Uninitialized private memory reads and
+`simdgroup_matrix` writes to read-only `constant` memory (address space 2) are treated as
+faults/obligations. As noted above, opaque float arithmetic operations (`+ - * /`, `fma`, etc.)
+reason by congruence only in the SAT encoding rather than IEEE algebraic identities.
+
 Not evaluated symbolically (the answer is `UNKNOWN`, or `REFUTED` when a random input breaks the
-spec): atomics,
+spec): atomics, generic pointers, `undef`/`poison` constants,
 loads or stores at computed offsets of elements whose size is not a power of two,
 pointer-integer casts (`ptrtoint`/`inttoptr`), `memcpy`/`memset` with non-constant lengths or offsets,
+`llvm.lifetime.start` with non-constant size or offset,
 approximate float functions and instructions flagged by `Sem/ApproxRules.lean` (such as
 fast/relaxed `fcmp`, fast-math float contractions, and `udiv`/`urem` subject to the
 constant-dividend hardware anomaly), `double`, loops whose
@@ -550,7 +582,7 @@ Inputs:
   and dynamic libraries when present). Each distinct `(kernel, code, function constants)` runs the
   free-size SAT search once (with its function constants specialised and recorded `setBytes` values
   shown next to trigger values), and runs recorded-launch DEFINITE checks across all distinct
-  `(grid, tptg, recorded constant values)` launches (up to 32 per kernel, keeping the first
+  `(dispatch_kind, grid, tptg, recorded constant values)` launches (up to 32 per kernel, keeping the first
   dispatch and prioritizing largest grids). `--index` names AIR directories for recordings of
   ahead-of-time compiled kernels (MLX).
 
@@ -575,21 +607,23 @@ SUSPECT overflow  KERNEL  ACCESS ARG: BITS-bit OP [FLAGS] at SITE wraps (exact V
   scalar a recording gives.
 - `also wraps`: other products on the same address that can wrap.
 - `TAGS`: `data-dependent` (the offset uses a value loaded from device memory), `mixed-width`,
-  `16-bit only` and `64-bit sibling` (the last two are hidden without `--all`).
+  `16-bit only` (printed when all wrapping operations are narrower than 32 bits) and `64-bit sibling` (the last two are hidden without `--all`).
 
 A DEFINITE report names the kernel, the access, its argument and AIR line, the wrapped and the
 exact 64-bit offset, and the thread of the recorded launch where it happens.
 
 A summary line on stderr counts kernels, accesses, reports, hidden reports, undecided accesses,
-kernels with errors and accesses Lean proved clean. `--json` writes one JSON object per analysed
-kernel (summary fields plus its `reports` array of SUSPECT reports).
-A missing or stale `overflowcheck`, a crash or a timeout stops the run with exit 4
-([usage.md#exit-codes](usage.md#exit-codes)).
+kernels with errors and accesses Lean proved clean. `--json` writes JSON lines (JSONL), one JSON
+object per analysed kernel (`lean_definite`, `lean_clean`, `lean_error`, `accesses`,
+`narrow_accesses`, `unknown`, `error`, `seconds`, `ll`, plus its `reports` array of SUSPECT
+reports). Exit status: `1` if any DEFINITE overflow is found, `0` otherwise (`2` on usage error;
+a missing or stale `overflowcheck`, a crash or a timeout stops the run with exit `4`,
+[usage.md#exit-codes](usage.md#exit-codes)).
 
 ### Lean decides
 
-Everything runs in Lean: `lake exe airlean-bin overflowcheck` (or `lean/.lake/build/bin/overflowcheck`,
-built by `airlean setup --lean`, using CaDiCaL from the wheel bundle, `AIRLEAN_CADICAL`, the elan
+Everything runs in Lean: `lake exe airlean-bin overflowcheck` (or the `lean/.lake/build/bin/overflowcheck`
+shim forwarding to `airlean-bin`, created by `airlean setup --lean`, using CaDiCaL from the wheel bundle, `AIRLEAN_CADICAL`, the elan
 toolchain / `elan which cadical`, or `PATH`;
 [lean.md](lean.md#what-lean-decides) has the model and the
 theorems). Before lowering, `Overflow/Inline.lean` performs bounded inlining of defined
@@ -634,8 +668,10 @@ and reports against frozen Lean answers in `tests/fixtures/lean_answers/overflow
      wrap site; `(x << k) >> k` (C `short`/`char` arithmetic) also counts as one.
    - `add`/`sub`/`mul`/`shl` of 32 bits or fewer are candidate wrap sites. 64-bit arithmetic
      is assumed not to wrap.
-   - `and`/`or`/`xor` and divisions are exact. A disjoint `or` with a constant counts as an
-     `add`.
+   - `and`/`or`/`xor` and well-defined divisions are exact; division by zero and signed
+     `sdiv`/`srem` overflow (`INT_MIN, -1`) are treated as poison/wrapped (and unsigned
+     `udiv`/`urem` falls back to the IR value if an exact operand is negative). A disjoint `or`
+     with a constant counts as an `add`.
    - `W` is the low bits of `E` (one multiplier circuit for both), so "W != E" asks whether
      the high bits are non-zero.
 2. **Control flow.** The checks a kernel makes on its own indices become constraints on both
@@ -677,7 +713,7 @@ and reports against frozen Lean answers in `tests/fixtures/lean_answers/overflow
    - each grid dimension is below 2^31, and the whole grid has at most `cap` threads;
    - signed scalar arguments, constant-buffer scalars and function constants are >= 0;
    - 64-bit scalars, and every other 64-bit leaf (loaded data and call results included), are
-     below 2^40 in magnitude;
+     in `[-2^40, 2^40)`;
    - a narrow `mul`/`shl` result is >= 0 (except when the kernel multiplies or shifts a
      negative constant, as in the mask `-1 << n`), and loop counters do not wrap.
 5. **Minimisation.** A coordinate descent: free one source value at a time, substitute the

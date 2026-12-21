@@ -37,4 +37,6 @@ of MLX, PyTorch MPS (`test_mps.py`), and llama.cpp (`test-backend-ops`) via
 ## Updating a baseline
 
 Pass `--update-baseline PATH.json` after verifying a clean run on your target release; future
-runs pass `--new-since` and run `airlean diff` automatically against that baseline.
+runs using that file (via `--baseline PATH.json`, or by updating the default
+`examples/upstream-suites/baselines/<suite>.json`) pass `--new-since` and run `airlean diff`
+automatically.

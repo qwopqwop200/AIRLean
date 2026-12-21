@@ -15,7 +15,7 @@ def _cli():
 
 
 def _rec_parser(sub) -> None:
-    rc = sub.add_parser("rec", description="describe, check, or rotate a recording (docs/recording-format.md)")
+    rc = sub.add_parser("rec", description="describe, check, rotate, pack, or unpack a recording (docs/recording-format.md)")
     rsub = rc.add_subparsers(dest="rec_cmd", required=True, metavar="ACTION")
     for name, htxt, desc in (
         ("info", "summarise a recording's metadata, dispatches, and kernels",
@@ -85,8 +85,8 @@ def _incremental(p):
 def _stage_opts(p):
     p.add_argument("--symbolic", action="store_true",
                    help="also run the symbolic all-threads stage (airlean.symb) on launches "
-                        "stage B did not run whole; needs `leaneval` and CaDiCaL (airlean setup "
-                        "--lean)")
+                        "stage B did not run whole; needs `leaneval` (airlean setup --lean) "
+                        "and CaDiCaL (from the wheel, elan toolchain, AIRLEAN_CADICAL, or PATH)")
     p.add_argument("--no-hazard", action="store_true",
                    help="skip the inter-dispatch checks (airlean.hazard: dispatch-race, launch "
                         "limits, failed command buffers)")
@@ -112,7 +112,8 @@ def _time_opts(p):
                         "corners, shape boundaries and a sample (default: all for your own kernels, "
                         "auto for the others)")
     p.add_argument("--quick", action="store_true",
-                   help="a faster, partial run: --sem-time-limit 10 --max-per-kernel 2 unless given")
+                   help="a faster, partial run: --sem-time-limit 10 --max-per-kernel 2 unless given, "
+                        "and disables the default stage D sample")
 
 
 def _filter_opts(p):
@@ -250,8 +251,8 @@ def _report_opts(p):
                         "or stdout when omitted or '-' (other lines go to stderr)")
     p.add_argument("--all", action="store_true", help="also print SUSPECT findings")
     p.add_argument("--witness", metavar="DIR",
-                   help="write a witness certificate for each DEFINITE finding into DIR "
-                        "(`airlean verify` re-checks one)")
+                   help="write a witness certificate for each DEFINITE finding (and CONFIRMED "
+                        "findings promoted from DEFINITE) into DIR (`airlean verify` re-checks one)")
     _format(p)
     p.add_argument("--suppress", metavar="FILE",
                    help="suppression file: matching findings are listed as suppressed and do not count "
@@ -283,8 +284,9 @@ def _quiet(p):
 
 def _torch_mode(p):
     p.add_argument("--no-torch-mode", action="store_true",
-                   help="do not run PyTorch ops under the recorder's dispatch mode, which changes a few "
-                        "PyTorch results: no tensor extents (oob-tensor) and no Python lines for them")
+                   help="disable the recorder's PyTorch dispatch mode (the mode itself alters a few "
+                        "PyTorch results; disabling it omits tensor extents for oob-tensor and "
+                        "Python call sites)")
 
 
 def _record_opts(p):
@@ -605,11 +607,11 @@ def build_parser() -> argparse.ArgumentParser:
     vf.add_argument("--max-steps", type=_pos_int, default=None, metavar="N",
                     help="override airlean-check's per-thread step budget (default 2000000)")
     vf.add_argument("--max-moves", type=int, default=None, metavar="N",
-                    help="override airlean-check's threadgroup move budget")
+                    help="override airlean-check's threadgroup move budget (default 2^28)")
     vf.add_argument("--max-trace", type=int, default=None, metavar="N",
-                    help="override airlean-check's race trace event cap")
+                    help="override airlean-check's race trace event cap (default 2^20)")
     vf.add_argument("--max-releases", type=int, default=None, metavar="N",
-                    help="override airlean-check's spin-wait release threadgroup cap")
+                    help="override airlean-check's spin-wait release threadgroup cap (default 1024)")
     vf.set_defaults(fn=_cli().cmd_verify)
 
     ck = sub.add_parser("check", description="record a program and analyse it")
@@ -617,16 +619,19 @@ def build_parser() -> argparse.ArgumentParser:
     ck_rec = ck.add_argument_group("Recording options")
     ck_rec.add_argument("-c", "--code", default=None, help="Python code to run")
     ck_rec.add_argument("--out", metavar="REC.jsonl",
-                        help="where to write the recording (default: a new folder "
-                             "out/recordings/check/<program>-<time>-<pid>/)")
+                        help="where to write the recording (default: a new folder under "
+                             "out/recordings/check/<program>-<time>-<pid>/, or ~/.cache/airlean "
+                             "for installed packages)")
     ck_rec.add_argument("--keep", action="store_true",
                         help="keep the recording after the analysis (default: delete it; the "
-                             "findings are always saved under out/results/check/)")
+                             "findings are always saved under out/results/check/, or "
+                             "~/.cache/airlean for installed packages)")
     _quiet(ck_rec)
     _torch_mode(ck_rec)
     ck_rec.add_argument("--resign-copy", action="store_true",
                         help="copy a hardened-runtime binary or .app bundle to a temporary folder, "
-                             "ad-hoc re-sign the copy without hardened runtime, and record that copy")
+                             "ad-hoc re-sign the copy without hardened runtime, and record that copy "
+                             "(original untouched; never applies to SIP system binaries)")
     _timeout(ck_rec)
     ck_stages = ck.add_argument_group("Analysis stages")
     _common(ck_stages)
@@ -647,9 +652,10 @@ def build_parser() -> argparse.ArgumentParser:
                     help="the program to run, after --: `-- .venv/bin/python script.py ARGS`")
     ck.set_defaults(fn=_cli().cmd_check)
 
-    kn = sub.add_parser("kernel", description="check one kernel of a Metal source file or .metallib: "
-                                              "one launch built from the grid, buffers, and options given, "
-                                              "through stages A and B (docs/custom-kernels.md)")
+    kn = sub.add_parser("kernel", description="check one kernel (one launch built from the grid, buffers, "
+                                              "and options given, through stages A and B) or run --batch "
+                                              "JSONL, --list-kernels, --msl-matrix, or --watch on a Metal "
+                                              "source file or .metallib (docs/custom-kernels.md)")
     _config_opts(kn)
     kn.add_argument("file", nargs="?", metavar="FILE.metal|FILE.metallib",
                     help="Metal source file or compiled .metallib (optional when set in --spec)")
@@ -755,9 +761,9 @@ def build_parser() -> argparse.ArgumentParser:
     st.add_argument("--jobs", type=int, default=8, help="parallel compiler processes")
     st.set_defaults(fn=_cli().cmd_setup)
 
-    dr = sub.add_parser("doctor", description="check the Metal toolchain, the GPU, whether this build "
-                                              "was tested, and the recorder build; exit 0, or 4 when "
-                                              "a check failed")
+    dr = sub.add_parser("doctor", description="check the Metal toolchain, the GPU, the Lean executables, "
+                                              "whether this build was tested, and the recorder build; "
+                                              "exit 0, or 4 when a check failed")
     dr.add_argument("--probes", action="store_true",
                     help="also run the per-run canaries: GPU validation and the ordering checker "
                          "must find planted bugs (a few seconds)")
@@ -775,11 +781,13 @@ def build_parser() -> argparse.ArgumentParser:
                                              "(examples/) and explain the output; exit status as check")
     dm.set_defaults(fn=_cli().cmd_demo)
 
-    stt = sub.add_parser("selftest", description="run the GPU gate (scripts/gpu_gate.py): known bugs "
-                                                 "must be found and controls must give no finding, "
-                                                 "with the verdicts committed in tests/golden/gpu/; "
-                                                 "exit 0, 1 when a verdict differs, 4 when a case "
-                                                 "could not run")
+    stt = sub.add_parser("selftest", description="run the GPU gate (scripts/gpu_gate.py: known bugs must "
+                                                 "be found and controls must give no finding, matching "
+                                                 "the verdicts committed in tests/golden/gpu/; exit 0, 1 "
+                                                 "when a verdict differs, 4 when a case could not run). "
+                                                 "In an installed wheel, runs doctor --probes and bundled "
+                                                 "examples instead. With --conformance, runs the "
+                                                 "conformance suite (source checkout only, exit 0/1)")
     stt.add_argument("--full", action="store_true",
                      help="all gate cases; most need the interpreters under out/venvs/ "
                           "(default: the MLX 0.32.4 cases)")
@@ -792,8 +800,9 @@ def build_parser() -> argparse.ArgumentParser:
                      help="with --conformance, run Lean evaluator checks without GPU replay")
     stt.set_defaults(fn=_cli().cmd_selftest)
 
-    cl = sub.add_parser("clean", description="list disposable data under out/ (recordings and caches "
-                                             "by default); --yes deletes it")
+    cl = sub.add_parser("clean", description="list disposable data under out/ (or ~/.cache/airlean "
+                                             "for installed packages, or $AIRLEAN_OUT; recordings "
+                                             "and caches by default); --yes deletes it")
     cl.add_argument("--recordings", action="store_true", help="raw recordings (out/recordings)")
     cl.add_argument("--cache", action="store_true", help="derived caches (out/cache)")
     cl.add_argument("--results", action="store_true", help="findings and reports (out/results)")
@@ -891,8 +900,9 @@ def build_parser() -> argparse.ArgumentParser:
     no.add_argument("cmd", nargs=argparse.REMAINDER)
     no.set_defaults(fn=_cli()._nan_origin)
 
-    pv = sub.add_parser("prove", description="prove that a kernel meets a specification for all "
-                        "inputs and schedules, or refute it with a counterexample (docs/analyses.md#prove-mode-airlean-prove); "
+    pv = sub.add_parser("prove", description="prove that a kernel meets a specification within its "
+                        "model bounds (--max-unroll, deterministic SIMD/quad schedules), or refute it "
+                        "with a counterexample (docs/analyses.md#prove-mode-airlean-prove); "
                         "exit 0 proved, 1 refuted, 3 unknown")
     pv.add_argument("source", metavar="FILE.metal", help="the kernel's Metal source (or AIR .ll)")
     pv.add_argument("spec", metavar="SPEC", help="the specification file")
@@ -1017,7 +1027,16 @@ def build_parser() -> argparse.ArgumentParser:
                          "+-1 under the diff oracle, then the row-replication oracle up to 2^31 / 2^32 "
                          "elements), tag _<lib>_boundary; special: diff with one NaN / inf / -0 / subnormal at "
                          "a structural position (reductions, scans, sorts, softmax, pooling, norms); "
-                         "determinism: 3 GPU runs per case compared bit for bit (SUSPECT only)")
+                         "determinism: 3 GPU runs per case compared bit for bit (SUSPECT only); "
+                         "views: extended composed views and zero-size inputs under the diff oracle; "
+                         "exhaustive: full 16-bit float (float16 / bfloat16) sweep of unary bit patterns and "
+                         "curated binary pairs; call-order: compare sequential op(pA) then op(pB) against a "
+                         "fresh op(pB) to detect state dependence; fused-optim: compare fused vs unfused "
+                         "PyTorch MPS optimizers (adam, adamw, sgd); random-ops: check exact "
+                         "non-statistical invariants (range, permutation, zero-support, same-seed) "
+                         "on GPU RNG ops; layout-mismatch: check outside-view "
+                         "non-interference and contiguous-copy equivalence on strided GPU views; "
+                         "cross-framework: 3-way MLX GPU vs PyTorch MPS vs Lean fuzzcheck differential check")
     fz.add_argument("--max-gb", type=float, default=None,
                     help="large-stride: skip probes needing more device memory than this (default 4.5); "
                          "boundary: memory budget per case (default: half of the free memory)")

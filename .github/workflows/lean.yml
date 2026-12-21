@@ -56,7 +56,7 @@ jobs:
         run: lake env leanchecker AIRLean
       - name: Compiled vs interpreted decider golden cross-check
         run: python3 scripts/lean_interp_crosscheck.py
-      - name: Proof-killed Lean mutant subset (8 deciders)
+      - name: Proof-killed Lean mutant subset (8 mutants, 7 deciders)
         run: >-
           python3 scripts/lean_mutants.py --proof-only --only
           observed-failing-drop diffexec-format-sig-close8 hazard-backs-drop-diff
@@ -64,7 +64,7 @@ jobs:
           nan-origin-ignore-inexact-bind decidercert-observed-always-verified
 
   mutants-weekly:
-    name: Full Lean 60-mutant campaign (weekly)
+    name: Full Lean mutant campaign (weekly)
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     needs: [build]
     runs-on: macos-26
@@ -105,7 +105,7 @@ jobs:
         run: lake build airlean-bin airlean-test
       - name: Install Python test environment
         run: uv sync --frozen --python 3.12 --extra test
-      - name: Run full 60-mutant campaign
+      - name: Run full mutant campaign
         run: .venv/bin/python scripts/lean_mutants.py --json > mutant-report.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         if: always()

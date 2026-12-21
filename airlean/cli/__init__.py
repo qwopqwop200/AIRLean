@@ -7,12 +7,12 @@ Commands:
   kernel   FILE.metal --kernel NAME --grid ...     check one kernel with given buffers, no program
   export   REC.jsonl --seq N [--out DIR]           a standalone, redacted repro bundle of one launch
   setup                                            build the recorder, check the toolchain
-  doctor   [--probes] [--json [FILE]]              can AIRLean run here, and be trusted here?
+  doctor   [--probes] [--json [FILE]]              check toolchain, GPU, Lean executables, and whether this build is tested
   demo                                             check a bundled buggy kernel and explain the output
   selftest [--full] [--share] [--conformance]      AIRLean's verdicts here against the committed ones
   clean    [--recordings] [--cache] [--results]    list disposable data in out/; --yes deletes it
            [--older-than DAYS] [--yes]
-  rec      info|validate|rotate|pack|unpack ...    describe, check, rotate, or pack a recording
+  rec      info|validate|rotate|pack|unpack ...    describe, check, rotate, pack, or unpack a recording
   verify   CERT.json ...                           re-check witness certificates (analyze --witness)
   report   FINDINGS.json --format FMT[:FILE]       convert a findings document to SARIF, JUnit,
                                                    GitHub annotations, Markdown, HTML or suppress TOML
@@ -26,7 +26,7 @@ Commands:
   nan-origin REC.jsonl | -- PYTHON SCRIPT.py ...   the first launch that made NaN/Inf [--instr]
   explain  REC.jsonl --seq N [--finding K] [--patch] a finding's witness thread, instruction by instruction
   env      [--out REC.jsonl]                       shell lines that record what the shell runs next
-  perf     REC.jsonl | diff OLD NEW [--no-gpu]     performance facts (GPU time per launch), not findings
+  perf     REC.jsonl | diff OLD NEW [--no-gpu]     performance facts (GPU time, dead/no-op writes, SIMD accesses), not findings
   diagnose REC.jsonl [--compare REC2] [--json]     non-tiered operational diagnostics (GPU timeouts, growth)
   prove    FILE.metal SPEC [--cert DIR] [--gpu]    prove a kernel meets a spec, or refute it (docs/analyses.md#prove-mode-airlean-prove)
   completion bash|zsh|fish                         print shell completion script for bash, zsh, or fish
@@ -762,7 +762,9 @@ def cmd_check(a) -> int:
     from ..paths import results
     save = results("check", (out.stem if own else f"{out.stem}-{time.strftime('%Y%m%d-%H%M%S')}-"
                                                    f"{os.getpid()}") + ".json")
-    a.dedupe_n = int(os.environ.get("MTLREC_DEDUPE_N") or DEDUPE_N) or None
+    _dedupe_env = (os.environ.get("MTLREC_DEDUPE_N") or "").strip()
+    _dedupe_val = int(_dedupe_env) if _dedupe_env else DEDUPE_N
+    a.dedupe_n = _dedupe_val if _dedupe_val > 0 else None
     if a.dedupe_n and "MTLREC_KEEP_KERNELS" not in os.environ:
         a.keep_kernels = list(DEFAULT_KEEP_KERNELS)
     KEPT[:] = [f"; nothing was analysed; the recording is kept: {out} (`airlean analyze {out}` "

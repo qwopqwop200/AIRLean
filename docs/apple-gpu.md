@@ -43,8 +43,9 @@ Measurements currently cover the builds listed in `airlean.tools.doctor.TESTED` 
 uninitialised memory) can differ on M1-M3, M5 and other OS versions. AIRLean therefore never drops
 an undefined-behaviour finding solely because it is silent on M4 Pro (the narrow exceptions that rely
 on measured ordering — intra-SIMD-group lock-step, A-OBE spin-waits, and `strict_memflags` off —
-are noted in their sections below); on untested chips or macOS builds, `verdictcheck`'s `hwGate`
-caps findings resting on measured rules at `SUSPECT`. It uses these facts to:
+are noted in their sections below); on untested chips/macOS builds — or on a partial profile that
+has not verified the rule, source (`diffexec`, `fuzz`, `op-cpu-check`), or `measured`/`math_tables`
+tag — `verdictcheck`'s `hwGate` caps those findings at `SUSPECT`. It uses these facts to:
 
 - explain the consequence of a finding;
 - choose the tier when the question is "can this be observed?";
@@ -97,7 +98,7 @@ caps findings resting on measured rules at `SUSPECT`. It uses these facts to:
 | Fact | Tag | Evidence |
 |---|---|---|
 | A spin-wait inside one SIMD-group (lane 0 sets a flag, the other lanes spin in the other arm) did not deadlock in either source order: the compiler scheduled the store side first. This is not guaranteed. | MEASURED | `execution.forward_progress` (`fp_lane*`) |
-| A SIMD-group waiting for another SIMD-group of the same threadgroup completes: all SIMD-groups of a threadgroup are co-resident. | MEASURED | `fp_sg` |
+| A SIMD-group waiting for another SIMD-group of the same threadgroup completes: all SIMD-groups of a threadgroup were co-resident on M4 Pro / macOS 27.2 (not guaranteed by the spec before Apple11). | MEASURED | `fp_sg` |
 | Across threadgroups there is **no** progress guarantee beyond co-residency: with every threadgroup spinning on a flag set only by the last one, many early threadgroups gave up (they were not co-resident with the last). | MEASURED | `all_wait_for_last` (`fp_all`), `inter_threadgroup` |
 | Progress litmus tests after Sorensen et al. (OOPSLA 2021), 32,768 threadgroups of 32 or 1024 threads, spins bounded at 2^21: a threadgroup waiting for an **earlier** one never gave up (393,216 waits; LOBE holds), nor one waiting for the adjacent later threadgroup (589,824 waits); the control, waiting for a threadgroup 16,384 positions later, gave up in 90-100%. A global spin lock taken by every threadgroup (2 to 8,192 threadgroups) never starved the holder. | MEASURED | `execution.progress_litmus` |
 | The Feature Set Tables list "compute shader forward progress guarantees" only from Apple11. | DOCUMENTED | Metal-Feature-Set-Tables.pdf |
@@ -113,9 +114,9 @@ measured.
 | Fact | Tag | Evidence |
 |---|---|---|
 | Threads or whole SIMD-groups that have returned do not block `threadgroup_barrier`. | DOCUMENTED (MSL §6.10.1, "On Apple silicon..."), MEASURED | `execution.barriers` (`exit_whole_simdgroup_then_barrier`, `exit_odd_lanes_then_barrier`) |
-| Barriers are matched by **arrival count per SIMD-group, not by instruction**: two different `threadgroup_barrier` call sites in SIMD-group-uniform `if`/`else` arms synchronise with each other. | MEASURED | `two_barrier_sites_simdgroup_uniform` |
+| On M4 Pro (macOS 27.2), barriers are matched by **arrival count per SIMD-group, not by instruction**: two different `threadgroup_barrier` call sites in SIMD-group-uniform `if`/`else` arms synchronise with each other. | MEASURED | `two_barrier_sites_simdgroup_uniform` |
 | Barrier divergence does **not** hang on M4 Pro (a barrier reached by one SIMD-group only, by 16 of 32 lanes, or in a loop with per-SIMD-group trip counts 2 and 3): the mismatched barrier pairs with whatever barrier or exit the other SIMD-groups reach next, deterministically. | MEASURED | `bar_skip_sg`, `bar_lane_div`, `bar_loop` |
-| Mesa emits nothing for SIMD-group-scope barriers; a threadgroup barrier is one instruction preceded by waits on outstanding loads. `simdgroup_barrier` divergence is measured separately (`results.json` key `intrinsics/simdgroup_barrier`). | MEASURED, REVERSE-ENGINEERED | `intrinsics/simdgroup_barrier`, Mesa `agx_compile.c`, `agx_insert_waits.c` |
+| Mesa emits nothing for SIMD-group-scope barriers; a threadgroup barrier is one instruction preceded by waits on outstanding loads. `simdgroup_barrier` memory visibility and exited-lane safety are measured separately (`results.json` key `intrinsics/simdgroup_barrier`; divergent `simdgroup_barrier` branches/loops are not probed there). | MEASURED, REVERSE-ENGINEERED | `intrinsics/simdgroup_barrier`, Mesa `agx_compile.c`, `agx_insert_waits.c` |
 
 **AIRLean:** barrier divergence is UB by MSL §6.10.1 and is reported as `barrier-divergence`. On
 M4 Pro (macOS 27.2) its practical effect is mis-paired synchronisation, which becomes a race, not a hang.
@@ -135,7 +136,7 @@ while the other threads stress the memory system (`memory.message_passing`,
 | `coherent(device)` plain stores and loads | **~20%** |
 | plain data, relaxed atomic flag | **~31%** |
 | relaxed flag + `threadgroup_barrier(mem_flags::mem_device)` on both sides | **~2%** |
-| relaxed flag + `atomic_thread_fence(mem_device, seq_cst, thread_scope_threadgroup)` on both sides | **~30%** |
+| relaxed flag + `atomic_thread_fence(mem_device, seq_cst, thread_scope_threadgroup)` on both sides | **~32%** |
 | device-scope seq_cst fence on the reader only | **~7%** |
 | relaxed store, acquire load | **~7%** |
 | relaxed atomics for both data and flag | 0 |
@@ -229,7 +230,7 @@ shared L1, not a guarantee.
 
 | Fact | Tag | Evidence |
 |---|---|---|
-| Threadgroup addresses are a 64 KiB window: indices wrap modulo 16,384 words. With `a[64]` and `b[64]` allocated, `a[64..127]` reads and writes `b`, and `a[16448]` and `a[65600]` alias `a[64]` = `b[0]`. | MEASURED | `oob.no_validation` (`threadgroup_map`) |
+| On M4 Pro (Apple9), threadgroup addresses behave as a 64 KiB window: indices wrap modulo 16,384 words. With `a[64]` and `b[64]` allocated, `a[64..127]` reads and writes `b`, and `a[16448]` and `a[65600]` alias `a[64]` = `b[0]`. | MEASURED | `oob.no_validation` (`threadgroup_map`) |
 | Beyond the threadgroup allocation, loads return 0 and stores are dropped; threadgroups reading past their allocation saw no other threadgroup's data. | MEASURED | `oob.no_validation` (`threadgroup`, `threadgroup_map`) |
 | Shader validation reports threadgroup OOB only **beyond the whole threadgroup allocation**: `a[64]` overwriting the neighbouring variable `b` is **not** reported. | MEASURED | `oob.shader_validation` (`threadgroup`) |
 | The threadgroup memory offset is 16-bit in the AGX ISA. | REVERSE-ENGINEERED (Mesa `agx_nir_lower_shared_bitsize.c`) | |
@@ -295,7 +296,8 @@ x·rsqrt (REVERSE-ENGINEERED); MSL Tables 8.1 and 8.2 (DOCUMENTED).
   present under every flag combination tried.
 - **half `x / c` with a constant divisor** (safe math) is not CR: the back end computes
   `x * half(1 / c)` in fp32 and rounds once. A power-of-two `c`, a loaded `c` and fp32 are CR. The
-  AIR is a plain `fdiv half %x, 0xH4200`, which LLVM defines as correctly rounded. **AIRLean:**
+  AIR is a plain `fdiv half %x, 0xH4200`, which LLVM defines as correctly rounded. MEASURED (M4
+  Pro, toolchain 32023.922). **AIRLean:**
   such a quotient is APPROX when the divisor is computed from constants only and its reciprocal
   is not exact (`compile.FnCompiler.c_fadd`;
   `tests/symb/test_airsmith.py::test_half_division_by_a_constant_is_approximate`).
@@ -487,22 +489,22 @@ cancel near 0; asinh is log(x + sqrt(x²+1))). exp2, log2, sin and cos are the s
 precise and fast math. cospi's large max ulp in `results.json` is a reference artefact at its
 zeros (absolute error 1.2e-7).
 
-**Bit-exactness** (MEASURED, `fp.half_math_exhaustive`, `fp.rcp_model`; safe and fast gave
-identical half results):
+**Bit-exactness** (MEASURED, `fp.half_math_exhaustive`, `fp.math_ulp`, `fp.arithmetic`
+(`f32_fast`), `fp.rcp_model`; safe and fast gave identical half results):
 
 | Function | Correctly rounded results |
 |---|---|
-| half `rsqrt`, `sqrt`, `1/x` | all 65,536 |
-| half `exp2`, `log2`, `exp`, `log`, `cos`, `exp10`, `log10`, `sin`, `tanh` | all but 1 to 7 of 65,536 |
-| fp32 `exp2` (precise = fast) | 96% of random bit patterns, max 2 ulp |
-| fp32 `log2` | 75%, max 3 ulp |
+| half `rsqrt`, `sqrt`, `1/x` | all 65,536 (`fp.half_math_exhaustive`) |
+| half `exp2`, `log2`, `exp`, `log`, `cos`, `exp10`, `log10`, `sin`, `tanh` | all but 1 to 7 of 65,536 (`fp.half_math_exhaustive`) |
+| fp32 `exp2` (precise = fast) | 63.8% of finite test domain, max 1.44 ulp (`fp.math_ulp`) |
+| fp32 `log2` (precise = fast) | 49.0% of finite test domain, max 2.87 ulp (`fp.math_ulp`) |
 | fp32 `precise::rsqrt`, `precise::sqrt` | 100% for float inputs (not for a converted half, 4.1) |
-| fp32 `fast::rsqrt` / fast `1/x` / `fast::sqrt` | ~98% (1 ulp) / ~90% (1 ulp) / ~86% (2 ulp) |
+| fp32 `fast::rsqrt` / fast `1/x` / `fast::sqrt` | 95.7% (max 0.65 ulp, `fp.math_ulp`) / 89.6% (max 1 ulp, `fp.arithmetic.f32_fast`) / 70.0% (max 1.76 ulp, `fp.math_ulp`; 71.7%, max 2 ulp in `fp.arithmetic.f32_fast`) |
 
 Half `x / y` of two computed values is CR on all 2^32 pairs in safe and fast math (MEASURED
 (one-off)).
 
-**Hardware reciprocal.** fp32 fast `1/x` depends only on the mantissa: the result for x = m·2^e
+**Hardware reciprocal.** On M4 Pro (Apple9), fp32 fast `1/x` depends only on the mantissa: the result for x = m·2^e
 is the result for m scaled by 2^-e (FTZ on input and output). A table of offsets from the CR
 result (-1, 0 or +1 ulp) for all 2^23 mantissas, plus that scaling, reproduces fast `1/x` bit for
 bit, and fast `x / y` is exactly `fl(x · rcp(y))` with FTZ (`fp.rcp_model`). **AIRLean:**
@@ -866,11 +868,11 @@ Measured on Apple M4 Pro with Metal 4.1 (`eval/research/probes/packed.py`, `pack
 
 | Fact | Tag | Evidence |
 |---|---|---|
-| maxThreadsPerThreadgroup is 1024 (each dimension 1024); maxThreadgroupMemoryLength is 32,768; maxBufferLength is 28 GiB on a 48 GB machine; families Apple1-9; Metal 4 supported. | MEASURED, DOCUMENTED (Feature Set Tables) | `limits` (`device`) |
+| On the measured Apple M4 Pro (macOS 27.2, 48 GB unified memory; `recommendedMaxWorkingSetSize` ≈ 37.4 GiB), `maxThreadsPerThreadgroup` is 1024 (each dimension 1024); `maxThreadgroupMemoryLength` is 32,768; `maxBufferLength` is 28.08 GiB (`30,150,672,384` bytes); families Apple1-9; Metal 4 supported. | MEASURED, DOCUMENTED (Feature Set Tables) | `limits` (`device`) |
 | A grid whose **x dimension exceeds 2^32 threads wraps modulo 2^32**: only ((N·T) mod 2^32)/T threadgroups execute, with no error (2^26+3 groups of 64 ran 3; 2^22+1 groups of 1024 ran 1; `dispatchThreads(2^32+64)` ran 1). A 2D grid with more than 2^32 threads in total but each dimension below 2^32 ran completely. | MEASURED (cf. MLX #4624, #4717) | `limits` (`grid`) |
 | `setThreadgroupMemoryLength(32784)` (over 32 KiB) runs without error when the API validation layer is off. | MEASURED | `limits` (`threadgroup_memory`) |
 | Threads per threadgroup above the pipeline's `maxTotalThreadsPerThreadgroup` (512 on a pipeline built with a limit of 256) or above 1024 ((64,32,1), (1025,1,1)) **skip the dispatch silently**: no thread runs, the command buffer completes with status Completed and no error. | MEASURED | `hazards.limits` |
-| Dynamic threadgroup memory up to 64 KiB is fully usable; at 96 and 128 KiB every byte past 64 KiB reads back wrong, with no error. 16 KiB static + up to 24 KiB dynamic works. | MEASURED | `hazards.limits` |
+| Dynamic threadgroup memory up to 64 KiB is fully usable; at 96 KiB (24,576 `uint32` words) and 128 KiB (32,768 words), 16,384 words read back wrong per threadgroup, with no error. 16 KiB static + up to 24 KiB dynamic works. | MEASURED | `hazards.limits` |
 | Wild device stores and loads (an unmapped high address, the null page) complete with status Completed and no command-buffer error, also with the Metal API and shader validation variables set. No deterministic way to make a command buffer fail with `MTLCommandBufferStatusError` was found (a GPU timeout is the remaining candidate). | MEASURED | `hazards.gpu_error` |
 | An unbound `[[buffer(k)]]` index in a fresh command buffer passes pointer `0x0` (loads return `0`, stores are dropped, status Completed), **but** in a second compute encoder of the **same** command buffer after an earlier encoder bound a buffer at index `k`, leaving index `k` unbound leaks that earlier encoder's buffer address and live bytes (so `p != nullptr` evaluates true). Explicit `setBuffer:nil` clears the slot to `0x0`, and a new command buffer starts at `0x0`. Under `MTL_DEBUG_LAYER=1`, Metal emits the API-validation error `Compute Function(<name>): missing Buffer binding at index <k> for <arg>.` for both unbound and `setBuffer:nil` bindings. | MEASURED | `oob.unbound_buffer` |
 
@@ -1062,8 +1064,9 @@ run. The interpreter reports `launch-limit` (rule `tensor-op-scope`) for the fir
 `barrier-divergence` (rule `tensor-op-uniform`) for the second, and stops the launch. A
 threadgroup that is not a multiple of the SIMD width is not judged.
 
-**Use on M4.** MLX dispatches its tensor-op (`*_nax`) kernels only on GPU generation 17 and later
-(M5); on M4 it uses `simdgroup_matrix` kernels. PyTorch 2.15 uses tensor ops on M4: its MPP
+**Use on M4.** As of MLX 0.32.4, MLX dispatches its tensor-op (`*_nax`) kernels only on GPU
+generation 17 and later (M5); on M4 it uses `simdgroup_matrix` kernels. PyTorch 2.15 uses tensor
+ops on M4: its MPP
 kernels (SDPA prefill, `grouped_mm`, `_int_mm`, scaled_mm, conv1d / conv3d, linalg) need only
 macOS 26.2+ and Metal 4.
 
@@ -1166,7 +1169,7 @@ approximate/tainted).
 | fp32 results flushed on the exact value | 4.3 | `fp.rz32`, `tensorops.fma32z`, Lean `Float.tinyFix` | `tests/sem/test_sem_intrinsics_hw.py` |
 | Happens-before through release / acquire atomics and device-scope fences | 2 | `Sem/RaceDet.lean`, `machine.py` | `tests/sem/test_sem_sync.py` |
 | SIMD-group conflicts SUSPECT, convergent vs divergent message | 1.2 | `Machine.divergent_lines`, `TGState.sg_ordered` | `tests/sem/test_sem_sync.py` |
-| Uninitialised-read and threadgroup-OOB messages for M4 Pro | 3.2, 3.3 | `airlean/lean/stageb.py` | - |
+| Uninitialised-read and threadgroup-OOB messages (labelled "Apple M4" / "Apple M4 / macOS 27") | 3.2, 3.3 | `airlean/lean/stageb.py` | - |
 | APPROX values: fast division, `fast_*` and transcendental functions, narrow-operand sqrt / rsqrt / 1/x, half min / max with an inexact constant, relaxed `fcmp` on NaN (`KK_WORKAROUND_14`) | 4.1, 4.6, 12 | `compile.py`, `intrinsics.py`, `Sem/ApproxRules.lean` | `tests/sem/test_diffexec.py` |
 | APPROX values from back-end deviations (folded ties, saturate patterns, udiv / urem near 2^32, popcount, madsat, folded denormals) | 4.4, 4.10-4.12, 4.15 | `intrinsics.py`, `Sem/ApproxRules.lean` | `tests/symb/test_airsmith.py` |
 | Exact fast division on index paths; measured math tables; sound ULP intervals for fp32 transcendents | 4.6 | `Sem/FastDiv.lean`, `Sem/MathTab.lean`, `Sem/SpecUlp.lean` | `tests/sem/test_sem_fastdiv_hw.py`, `tests/sem/test_mathtab_hw.py` |
@@ -1192,7 +1195,8 @@ Not modelled:
   MP weak rate, the bfloat conversion anomaly, the tie and reduction orders of 4.4 and 4.9, and
   the reciprocal table. The probes are portable: run `eval/research/run_probes.py` there.
 - Whether relaxed atomics alone can ever show MP reordering on Apple GPUs: 0 seen here; GPUHarbor
-  reports weak MP for relaxed atomics on M1 through WebGPU.
+  (ISSTA'23) reports weak MP (and other weak behaviours) for relaxed atomics on M1/M2 Apple devices
+  through WebGPU.
 - The algorithms of hardware fp32 `log2`, `sin` and `cos`; no simple model fits them.
 - The tensor-op SIMD-group grid of unmeasured shapes, operand types beyond section 7's list, and
   what `convolution2d` writes past its destination in the cases section 7 stops.
@@ -1208,7 +1212,8 @@ recording did, never predicted slowdowns, and they never change a finding. Probe
 `eval/research/probes/perf.py` (`perf.device_stride`, `perf.tg_stride`); times are medians of 5 runs
 on a shared machine, so only their ratios matter.
 
-**Device memory: 64-byte segments per SIMD access.** MEASURED. One float load per thread, the 32
+**Device memory: 64-byte segments per SIMD access (M4 Pro, Apple9).** MEASURED (M4 Pro / macOS 27.2;
+other Apple Silicon generations may differ). One float load per thread, the 32
 lanes of a SIMD-group `s` floats apart, over a 64 MiB source that no load touches twice:
 
 | Lane stride (floats) | 1 | 2 | 3 | 4 | 8 | 16 | 17 | 32 | 33 | 64 |
@@ -1222,7 +1227,8 @@ So the channel reports, per line, the segments of each SIMD access, the minimum 
 (bytes / 64, rounded up, counted from the `MTLBuffer`'s start), and the segments no other access
 of the same SIMD-group between the same barriers touches (repeats may be served by the cache).
 
-**Threadgroup memory: every lane on one word mod 32.** MEASURED. 160 threadgroups of 1024
+**Threadgroup memory: every lane on one word mod 32 (M4 Pro, Apple9).** MEASURED (M4 Pro / macOS 27.2;
+other Apple Silicon generations may differ). 160 threadgroups of 1024
 threads, 4096 threadgroup loads per thread, lanes `s` words apart: strides 32 and 64 (each lane a
 different word, all the same word mod 32) were the slowest by a wide margin. A classic 32-bank
 model does not fit the rest: odd strides are not uniformly fast and small strides vary between
@@ -1233,7 +1239,7 @@ and divergence are left to Xcode (`export --gputrace`).
 ## 12. Driver and compiler bug ledger (Mesa KosmicKrisp)
 
 Compute-relevant Metal runtime and MSL compiler bugs documented in Mesa's KosmicKrisp workaround
-list (`docs/drivers/kosmickrisp/workarounds.rst`), ported as probes in
+list (Mesa `docs/drivers/kosmickrisp/workarounds.rst`), ported as probes in
 `eval/research/probes/driver_bugs.py` (`driver_bugs` in `eval/research/run_probes.py`) and audited with
 `--diffexec` on Apple M4 Pro / macOS 27.2 (26B123), Metal toolchain 32023.922:
 
@@ -1243,4 +1249,4 @@ list (`docs/drivers/kosmickrisp/workarounds.rst`), ported as probes in
 | `KK_WORKAROUND_19` | Threadgroup register spill reading zero under indirect compute dispatch (FB25516856; reported M1/M2 only) | Not reproduced (0 / 512 mismatches vs direct dispatch) | No change on Apple9; M1/M2 builds are outside `doctor.TESTED` |
 | `KK_WORKAROUND_15` | `device volatile coherent(device)` load miscompilation (reported macOS 27.0 beta 26A5353q) | Not reproduced (0 / 64 word mismatches; `--diffexec` clean) | No change |
 | `KK_WORKAROUND_14` | Folding `NaN * 0.0` or `0.0 < abs(NaN)` under `MTLMathModeRelaxed` (`reassoc nsz arcp contract afn`, without `nnan`) | **Reproduced** (under `MTLMathModeRelaxed`, `0.0f < abs(NaN)` returns `1` while `NaN * 0.0` stays `0x7fc00000`; `fast_math` folds both; `MTLMathModeSafe` returns `0` and keeps `0x7fc00000`) | `AIRLean.Sem.ApproxRules` (`fcmp` with relaxed/fast flags on `NaN` operands) and `AIRLean.Sem.DiffExec.fpInexact` mark relaxed `fcmp` on `NaN` as `APPROX` while `MTLMathModeSafe` stays exact |
-| `KK_WORKAROUND_9` | Loop sole-`break` branch reconvergence (`if (simd_is_first()) { ballot = simd_ballot(true); break; }` returns `0xFFFFFFFF` instead of `1 << lane`) | **Reproduced** (all 32 lanes observe `0xFFFFFFFF`) | AIRLean's SIMT post-dominator reconvergence model already agrees with M4 Pro bit-for-bit (`--diffexec` 256 / 256 exact bytes, 0 mismatch); no rule adjustment required |
+| `KK_WORKAROUND_9` | Loop sole-`break` branch reconvergence (`if (simd_is_first()) { ballot = simd_ballot(true); break; }` returns `0xFFFFFFFF` instead of `1 << lane`) | **Reproduced** (all 32 lanes observe `0xFFFFFFFF`) | AIRLean's SIMT post-dominator reconvergence model already agrees with M4 Pro bit-for-bit (one-off `--diffexec` check: 256 / 256 exact bytes, 0 mismatch; not recorded in `results.json`); no rule adjustment required |

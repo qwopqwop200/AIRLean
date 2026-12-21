@@ -42,7 +42,7 @@ jobs:
             echo "- Xcode: $(xcodebuild -version | tr '\n' ' ')"
             echo "- Metal: $(xcrun -sdk macosx metal --version 2>&1 | head -n 1)"
           } | tee -a "$GITHUB_STEP_SUMMARY"
-      - name: Lean executables
+      - name: AIRLean proofs and airlean-bin
         uses: leanprover/lean-action@ba3fdfe5c4476c925da13bf11a005ddb47e47aee  # v1.7.1
         env:
           LEAN_NUM_THREADS: "2"
@@ -73,7 +73,7 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
           enable-cache: false     # no cache that another workflow could have written
-      - name: Lean executables
+      - name: AIRLean proofs and airlean-bin
         # elan with lean/lean-toolchain, then `lake build` from scratch (no cache, as above)
         uses: leanprover/lean-action@ba3fdfe5c4476c925da13bf11a005ddb47e47aee  # v1.7.1
         env:

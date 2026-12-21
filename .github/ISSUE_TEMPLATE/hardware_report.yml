@@ -12,7 +12,10 @@ body:
         **Option A — submit a PR directly** (from a source checkout):
         ```bash
         .venv/bin/python scripts/hw_profile.py --write
-        cd lean && lake build && lake env lean AxiomAudit.lean
+        cd lean && lake build && lake env lean AxiomAudit.lean && cd ..
+        python3 scripts/lean_forbidden.py lean
+        .venv/bin/python scripts/sync_hw_profiles.py --check
+        .venv/bin/python -m pytest tests/cli/test_hw_profiles.py tests/cli/test_doctor.py
         ```
 
         **Option B — paste probe output in this issue** (neither command sends telemetry or

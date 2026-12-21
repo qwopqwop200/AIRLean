@@ -24,7 +24,7 @@ concurrency:
 # Slim runner budget (at most 2 concurrent macOS runners per PR, leaving 3/5 free slots):
 # - `checks` warms/saves the content-hashed macOS executable cache (`airlean-bin` + `airlean-test`,
 #   skipping the 60+ proof-only modules) and runs preflight checks, recorder sanitizers, and fuzzer
-#   FP guards. On `push` to `main`, it only warms the cache (~35 s) because branch protection
+#   FP guards. On `push` to `main`, it only warms the cache because branch protection
 #   (`strict_required_status_checks_policy`) already required the PR checks on the exact commit.
 # - `tests` runs the full fast suite unsharded on Python 3.13 in parallel with `checks`, restoring
 #   the read-only `lean-bins-macos` cache. (Python 3.11 + 3.13 full matrix runs in `release.yml`
@@ -84,7 +84,7 @@ jobs:
           } | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Pre-flight checks & recorder sanitizers
         if: github.event_name != 'push'
-        # ruff, uv.lock, lean_forbidden, prepublish_audit, arch_lint, ASan/UBSan/TSan + clang --analyze
+        # ruff, uv.lock, lean_forbidden, prepublish_audit, arch_lint, hw_profiles sync, ASan/UBSan/TSan + clang --analyze
         # (Full Lean AxiomAudit + leanchecker run in .github/workflows/lean.yml on ubuntu-latest.)
         run: scripts/preflight.sh --only checks,recorder
       - name: Fuzzer FP guards (mlx + torch, CPU, 0 skips)

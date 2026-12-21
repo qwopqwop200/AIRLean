@@ -23,16 +23,17 @@ when neither is installed):
 airlean demo
 ```
 
-Check any example directly (from a source checkout; from an installed wheel use `airlean demo`
-or run your own script):
+Check any example directly (from a source checkout, using the interpreter in your venv;
+macOS `/usr/bin/python3` cannot be recorded; from an installed wheel use `airlean demo` or run
+your own script):
 
 ```bash
-airlean check -- python examples/mlx_oob.py          # exits 1 (reports CONFIRMED / DEFINITE)
-airlean check -- python examples/mlx_oob_fixed.py    # exits 0 (no findings)
-airlean check -- python examples/mlx_race.py         # exits 1 (reports DEFINITE race)
-airlean check -- python examples/mlx_race_fixed.py   # exits 0 (no findings)
-airlean check -- python examples/torch_oob.py        # exits 1 (reports CONFIRMED / DEFINITE)
-airlean check -- python examples/torch_oob_fixed.py  # exits 0 (no findings)
+.venv/bin/airlean check -- .venv/bin/python examples/mlx_oob.py          # exits 1 (reports CONFIRMED / DEFINITE)
+.venv/bin/airlean check -- .venv/bin/python examples/mlx_oob_fixed.py    # exits 0 (no findings)
+.venv/bin/airlean check -- .venv/bin/python examples/mlx_race.py         # exits 1 (reports DEFINITE race)
+.venv/bin/airlean check -- .venv/bin/python examples/mlx_race_fixed.py   # exits 0 (no findings)
+.venv/bin/airlean check -- .venv/bin/python examples/torch_oob.py        # exits 1 (reports CONFIRMED / DEFINITE)
+.venv/bin/airlean check -- .venv/bin/python examples/torch_oob_fixed.py  # exits 0 (no findings)
 ```
 
 See [docs/custom-kernels.md](../docs/custom-kernels.md) for checking your own custom Metal kernels.
@@ -80,7 +81,7 @@ airlean kernel --spec examples/shader_project/launch_fixed.json --no-gpu
 
 The GitHub Action and its drop-in PR-mode workflow live in the companion
 [qwopqwop200/airlean-action](https://github.com/qwopqwop200/airlean-action) repository
-(`uses: qwopqwop200/airlean-action@v1`; see
+(`uses: qwopqwop200/airlean-action@main`, or pin a commit SHA / `@v1` once tagged; see
 [examples/airlean-pr.yml](https://github.com/qwopqwop200/airlean-action/blob/main/examples/airlean-pr.yml)).
 
 ## Native project recipes (`native/`)

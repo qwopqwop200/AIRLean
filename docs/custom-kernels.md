@@ -123,13 +123,14 @@ threadgroup. [tests/kernels/kernel_cmd.metal](../tests/kernels/kernel_cmd.metal)
   `.metal`, `--spec LAUNCH.json` for a reusable JSON launch specification (see
   [examples/shader_project/launch_bug.json](../examples/shader_project/launch_bug.json)), or
   `--batch SPECS.jsonl` to run multiple launch specs from a JSONL file (one spec object per line,
-  emitting an `airlean-kernel-batch` JSON document).
+  emitting an `airlean-kernel-batch` JSON document, or a schema-v1 findings document with
+  `--findings-v1`).
 - Pass `--watch` (with optional `--watch-interval`) to re-check automatically whenever the
   `.metal` file, any local `#include` header, or the `--spec` file is saved; after the initial
   run, only findings that were added or resolved (`+` / `-`) are printed.
 
-The exit status and the output options (`--json`, `--findings-v1` to emit a schema-v1 findings
-document directly, `--report`, `--fail-on`, `--no-gpu`, the time limits) are those of `check`.
+The exit status and the output options (`--json`, `--report`, `--fail-on`, `--no-gpu`, the time
+limits) are those of `check`.
 The fixed twin (`--kernel diff_fixed ... --buf n=1:uint32:4096`)
 prints `no findings in 1 of 1 launches` and exits 0.
 
@@ -145,7 +146,7 @@ import airlean.checks.kernel
 import mlx.core as mx
 
 kernel = airlean.checks.kernel.metal_kernel(name="diff", input_names=["inp"], output_names=["out"],
-                                     source=source)
+                                            source=source)
 x = mx.arange(4096, dtype=mx.float32)
 doc = kernel.check(inputs=[x], grid=(4096, 1, 1), threadgroup=(256, 1, 1),
                    output_shapes=[(4096,)], output_dtypes=[mx.float32])
@@ -161,8 +162,8 @@ doc = lib.check("diff", y, x)       # the same call, checked
 The call is made with copies of the arrays and tensors: the same values, laid out
 contiguously, so a kernel that depends on the strides of a view is checked on a contiguous
 copy. Only launches of the checked kernel are reported (`--kernel custom_kernel_<name>*` for
-MLX, `--kernel <name>` for PyTorch). Other arguments must be numbers, strings, lists or MLX
-dtypes.
+MLX, `--kernel <name>` for PyTorch). Other arguments must be numbers, booleans, `None`, strings,
+lists, tuples, or MLX dtypes.
 
 ## What is checked
 
@@ -221,6 +222,9 @@ decides their addresses.
 
 ## Framework recipes
 
+(The `airlean.targets.driver` and `scripts/upstream_suite.py` commands below require a source
+checkout; `airlean/targets/` is dev-only and excluded from wheels.)
+
 ### MLX (`mx.fast.metal_kernel`, `mx.compile`, upstream tests)
 
 ```bash
@@ -261,6 +265,7 @@ airlean check --quick -- out/build/llama.cpp-b13115/build/bin/llama-completion -
 eval "$(airlean env --out out/recordings/server.jsonl)"
 out/build/llama.cpp-b13115/build/bin/llama-server -m model.gguf -ngl 99 --port 8080 &
 PID=$!
+until curl -sf http://127.0.0.1:8080/health >/dev/null; do sleep 0.2; done
 airlean rec rotate "$PID" --recording out/recordings/server.jsonl --to out/recordings/req1.jsonl
 curl -s http://127.0.0.1:8080/completion -d '{"prompt":"Hello","n_predict":8}' >/dev/null
 airlean rec rotate "$PID" --recording out/recordings/server.jsonl --to out/recordings/idle.jsonl
@@ -298,9 +303,11 @@ airlean analyze out/recordings/ctest.jsonl
 swift build --package-path examples/native/swift_metal
 airlean check -- examples/native/swift_metal/.build/debug/MetalCheck
 # Test targets (`swift test` builds the .xctest bundle under .build/debug/):
+# (`xctest` is ad-hoc signed without hardened runtime; do not pass `--resign-copy`,
+# which is only for hardened-runtime user binaries/apps.)
 swift build --build-tests --package-path /path/to/pkg
 XCTEST="$(xcrun --find xctest)"
-airlean check --resign-copy -- "$XCTEST" /path/to/pkg/.build/debug/MyPkgPackageTests.xctest
+airlean check -- "$XCTEST" /path/to/pkg/.build/debug/MyPkgPackageTests.xctest
 ```
 
 ### Xcode (`xcodebuild build-for-testing`)
@@ -356,7 +363,7 @@ res = (
 assert res["status"] == "proved", res
 ```
 
-Use `--only PATTERN` (or `only=[...]`) to inspect individual obligation/ensure slices while
+Use `--only PATTERN` (or `.prove(..., only=[...])`) to inspect individual obligation/ensure slices while
 iterating; filtered runs return `"partial"` (exit 3) and never claim `PROVED`. Use
-`--conflicts N` to cap CaDiCaL conflicts per slice and `--max-unroll K` to tune the per-branch
-symbolic loop unroll bound.
+`--conflicts N` (`conflicts=`) to cap CaDiCaL conflicts per slice and `--max-unroll K`
+(`max_unroll=`) to tune the per-branch symbolic loop unroll bound.

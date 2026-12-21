@@ -7,9 +7,9 @@ ordering trace is parsed by `airlean/hazard/` through the same line reader). A s
 Lean (`lean/AIRLean/Rec/`, [lean.md](lean.md)) reads what the Lean checkers need; it is tested
 against the Python one, not proved equal to it. This page is the specification of format 2.5;
 older versions are in [Versions](#versions). The machine-readable JSON Schema for format 2.x
-lines is [schema/recording-v2.json](schema/recording-v2.json) (covers core 2.x fields; newer minor
-additions such as format 2.4/2.5 `mtl4-order`, `aligned-chunks`, and reserved `guard_efault` are
-documented below).
+lines is [schema/recording-v2.json](schema/recording-v2.json) (validates JSONL line shapes; binary
+`REC.blobs` layout such as format 2.5 `aligned-chunks` and full field semantics, including
+reserved `guard_efault`, are documented below).
 
 - [Files](#files) and [Process images](#process-images)
 - Line types: [Dispatch lines](#dispatch-lines), [Meta lines](#meta-lines), [Events lines](#events-lines), [GPU lines](#gpu-lines), [Blob store](#blob-store), [After lines](#after-lines)
@@ -26,7 +26,7 @@ For a recording `REC` (for example `out/recordings/check/20261213-010000.jsonl`)
 | `REC.events.jsonl` | unless `MTLREC_EVENTS=0` | the [ordering trace](#events-lines): one line per host call that orders GPU work |
 | `REC.after.jsonl` | with `MTLREC_AFTER=1` (`record(..., after=True)`) | [buffer contents](#after-lines) when each command buffer completed |
 | `REC.gpu.jsonl` | with snapshots, unless `MTLREC_GPU_SNAPSHOT=0` | [GPU-side snapshots](#gpu-lines): bytes copied on the GPU right before a dispatch, for bindings whose bytes were not final when it was encoded |
-| `REC.blobs` | with snapshots | the [blob store](#blob-store): snapshot bytes and long sources, each distinct piece stored once, compressed |
+| `REC.blobs` | with snapshots or `MTLREC_AFTER=1` | the [blob store](#blob-store): snapshot bytes and long sources, each distinct piece stored once, compressed |
 | `libs/` (next to `REC`, or `MTLREC_LIBDIR`) | when the program loads a metallib from memory | the library bytes, named `<first 12 bytes of sha256, hex>.metallib`; shared by the recordings of one folder |
 
 Every file but `REC.blobs` holds one JSON object per line, UTF-8, `\n`-terminated. Bytes in
@@ -86,7 +86,7 @@ indirect command buffers. Core fields map to `Dispatch` attributes in `airlean/d
 | `library_kind` | `metallib` / `source` / `unknown` | how the code was obtained |
 | `library_path` | string or null | metallib file (a path of the recording machine, or one under `libs/`) |
 | `source` | string or null | Metal source compiled at run time; null when it is in the blob store |
-| `source_blob` | blob id, optional | the source (UTF-8) when it is 1 KiB or longer |
+| `source_blob` | blob id, optional | the source (UTF-8) when it is 1,024 UTF-16 code units or longer (1 KiB for ASCII) |
 | `compile_options` | object | `MTLCompileOptions` of `source` (`languageVersion`, `mathMode`, ...); `libraries`: the [dynamic libraries](#dynamic-libraries) it links |
 | `function_constants` | object | index (string) -> `{type, value, raw}`; `raw` is base64; non-finite float values are the strings `"inf"`, `"-inf"`, `"nan"` |
 | `dispatch_kind` | `threads` / `threadgroups` / `indirect` | the API used; `indirect` is written for every indirect dispatch whose arguments were not final at encode time (the reader rewrites `dispatch_kind` when `indirect_args` resolves on the GPU; if there is no GPU copy or it is `unordered`, the grid is unknown and the launch is not analysed) |
@@ -103,7 +103,7 @@ indirect command buffers. Core fields map to `Dispatch` attributes in `airlean/d
 | `private_unscanned_resources` | list of string, optional | `buffer_id`s of `MTLStorageModePrivate` resources (>= 8 bytes) whose contents could not be CPU-scanned for embedded GPU pointers at encode time (omitted when empty) |
 | `nil_buffers` | list of ints, optional | indices bound with `setBuffer:nil` (the kernel sees a null pointer there); an index in neither `buffers`, `bytes_args` nor this list was never bound |
 | `origin` | string | `rec:pid=N`, then words: `mtl4` (a Metal 4 dispatch), `indirect(...)` (how the grid of an indirect dispatch was found), `icb(HOW cmd=N call=K)` (command `N` of an indirect command buffer, run by the process image's `K`-th `executeCommandsInBuffer` call; `HOW` is `range`, `indirect-range`, or `gpu-range`; `call` from format 2.2), `linked-functions` (linked functions with complete provenance), and a word ending in `(unsupported)` for each construct the recorder could not capture (`textures-bound`, `function-table`, `linked-functions` when one cannot be rebuilt, `unknown-gpu-address` and `argument-table-resource` for an argument-table address or `MTLResourceID` no recorded buffer has, ...): such a launch is not analysed (`textures-bound` only by stages other than the interpreter) |
-| `textures` | list, optional | the textures bound (`setTexture*`, an argument table): `{index, type, pixel_format, width, height, depth, mipmap_levels, array_length, storage, usage}`, plus optional fields such as `uid`, `tex_id`, `sample_count`, `sparse`, `swizzle` (4-int array), view fields, `heap`, `hazard`, and `buffer`, `buffer_uid`, `buffer_offset`, `buffer_length`, `bytes_per_row` for a texture made from a buffer (its writes make that buffer pending). The launch's origin has `textures-bound(unsupported)`: stage B analyses it ([apple-gpu.md](apple-gpu.md#8-textures)), every other stage skips it. Dedupe signatures compare only `index` and the texture layout keys (`TEX_SIG_KEYS`: `type`, `pixel_format`, `width`, `height`, `depth`, `mipmap_levels`, `array_length`, `bytes_per_row`, `buffer_offset`, `sample_count`, `swizzle`, and view fields) |
+| `textures` | list, optional | the textures bound (`setTexture*`, an argument table): `{index, type, pixel_format, width, height, depth, mipmap_levels, array_length, storage, usage}`, plus optional fields such as `uid`, `tex_id`, `sample_count`, `sparse`, `swizzle` (4-int array), view fields, `heap`, `hazard`, and `buffer`, `buffer_uid`, `buffer_offset`, `buffer_length`, `bytes_per_row` for a texture made from a buffer (its writes make that buffer pending). The launch's origin has `textures-bound(unsupported)`: stage B analyses it ([apple-gpu.md](apple-gpu.md#8-textures)), every other stage skips it. Dedupe signatures compare only `index` and the 9 texture layout keys (`TEX_SIG_KEYS`: `type`, `pixel_format`, `width`, `height`, `depth`, `mipmap_levels`, `array_length`, `buffer_offset`, `bytes_per_row`; `sample_count`, `swizzle`, and view fields are recorded on the texture object but excluded from dedupe signatures) |
 | `samplers` | list of ints, optional | the sampler indices bound |
 | `seq` | int | dispatch counter of the image |
 | `command_buffer` | int | command buffer id in the image |
@@ -117,7 +117,7 @@ indirect command buffers. Core fields map to `Dispatch` attributes in `airlean/d
 | `preloaded_libraries` | list, optional | the pipeline's `preloadedLibraries`: [dynamic libraries](#dynamic-libraries) |
 | `linked_libraries` | list, optional | the libraries of the linked functions: path, or the `/System/` image that created them |
 | `binary_archives` | int, optional | binary archives in the pipeline's descriptor (shader validation may not instrument a pipeline taken from one) |
-| `pipeline_options` | int, optional | `MTLPipelineOption` flags passed when creating the compute pipeline state (omitted when 0) |
+| `pipeline_options` | object, optional | compute pipeline descriptor options: optional `maxTotalThreadsPerThreadgroup` (int, when > 0), `threadGroupSizeIsMultipleOfThreadExecutionWidth` (bool, when true), and `maxCallStackDepth` (int, when > 1); omitted when none is set |
 | `skipped` | `dedupe` / `budget`, optional | the snapshots of this launch were not taken: its launch signature was already snapshotted `MTLREC_DEDUPE_N` times, or the recording reached its byte budget (`MTLREC_MAX_BYTES`). Every binding then has `data` null |
 
 ### Dynamic libraries
@@ -157,7 +157,8 @@ earlier command buffer of the queue is enqueued but not committed, no encoded ev
 unsatisfied, no IO command buffer that loads into it is running, and no command buffer with a
 render, acceleration-structure or resource-state encoder (whose writes the recorder does not
 follow) has not completed. At `commit` the recorder hashes the valid snapshots of shared buffers
-again, and checks the command buffers that run first and were encoded since; a changed or
+again (and re-snapshots/re-hashes `MTLStorageModePrivate` buffers when `MTLREC_SNAPSHOT_PRIVATE` is
+not `0`), and checks the command buffers that run first and were encoded since; a changed or
 touched one gets a meta `invalid` line.
 
 The reader then decides per binding:
@@ -188,7 +189,7 @@ Each has `phase`, `pid` and `epoch`.
 | `crashed` | `signal` (`SIGABRT`, `SIGSEGV`, `SIGBUS`), `dispatches`, `command_buffers`, `active_cbs` (uncompleted recorded command buffers) | async-signal-safe record written on a crash signal before re-raising with `SIG_DFL`; analysis trusts only completed command buffers of that image and marks the run untrusted (`coverage.crashed: true`) |
 | `exec` | `path`, `dispatches` | before an `exec` replaces the image |
 | `exec-failed` | | the `exec` returned: the image goes on, its `exit` line comes later |
-| `note` | `what`: `write-failed` (`file`: dispatches / events / after / gpu / blobs, and the lost line's `seq` or `n`, or `bytes` and `error` for `blobs`; `meta` for lost meta lines, written just before the exit line, which is left out when this note fails too), `unrecorded-child` (`path`, `why`: `protected` for a SIP-protected binary that drops `DYLD_INSERT_LIBRARIES`, `hardened` for a hardened-runtime / restricted binary without `allow-dyld-environment-variables`, `environment` for a child started without the recorder in its environment, `excluded` for a child `MTLREC_CHILDREN` left out; a protected `PROGRAM -c CMD` also has `cmd`, CMD cut to fit, and `cmd_len`, its length in bytes), `late-load` (the recorder was loaded after the program started), `api-validation` (`message`: a Metal API-validation message of the curated list, written after the run by `record(..., api_validation=True)`), `unwaited` (`command_buffers`: committed command buffers whose completion handlers had not run 2 s after exit began; their GPU-side and after snapshots are missing), `late-residency` (`seqs`: launches with a `none` resource whose encoder then called `useResource` or `useHeap`), `rotated` (`path`: the next segment written by `mtlrec_rotate`), `rotate-failed` (`path`, `why`: a `SIGUSR1`-triggered rotation failed with the given return code), `guard-unprotect-failed` (`pages`, `errno`: `mprotect(RW)` failed while unprotecting guarded buffer pages) | when it happens |
+| `note` | `what` plus variant-specific fields (listed below) | when it happens |
 | `library` | `path`, `size`, `mtime_ns`, `sha256` | once per metallib file per image, when the program loads it by path |
 | `invalid` | `seq`, `buffer` (a `buffer_id`, `*indirect*`, or `*icb*`), `why` | at `commit`, for a valid snapshot whose bytes changed since encoding (`why`: `changed before commit`), whose memory GPU work that runs first touched since encoding (`GPU work committed before`), or an ICB mutated between `executeCommandsInBuffer` and `commit` (`ICB mutated before commit`) |
 | `cb-checked` | `cb` (command buffer id) | at `commit`, after `recheck_snapshots` finishes verifying all encode-time snapshots and ICB states of `cb`; when `start` carries `commit_recheck: true`, dispatches of a command buffer with no `cb-checked` line are marked inexact (uncommitted) |
@@ -199,6 +200,29 @@ Each has `phase`, `pid` and `epoch`.
 | `ml_dispatch` | `cb`, `enc`, `pipeline`, `label`, `arg_table`, `heap` | an `MTL4MachineLearningCommandEncoder` invoked `dispatchNetworkWithIntermediatesHeap:` |
 | `program-exit` | `returncode`, `stderr_tail` | written after recording by `airlean.record.recorder.record` when the recorded process exited non-zero |
 
+`note` variants (`what`):
+
+- `write-failed`: `file` (`dispatches` / `events` / `after` / `gpu` / `blobs` / `meta`), plus the
+  lost line's `seq` or `n`, or `bytes` and `error` for `blobs`, or `why: "guard trap ring overflow"`
+  with `dropped` (count) when `file` is `events` under `MTLREC_GUARD=1`; `meta` notes lost meta
+  lines and is written just before `exit` (omitted if this note fails too).
+- `unrecorded-child`: `path` and `why` (`protected` for a SIP-protected binary that drops
+  `DYLD_INSERT_LIBRARIES`, `hardened` for a hardened-runtime/restricted binary without
+  `allow-dyld-environment-variables`, `environment` for a child started without the recorder in its
+  environment, `excluded` for a child `MTLREC_CHILDREN` left out); a protected `PROGRAM -c CMD`
+  also carries `cmd` (cut to fit) and `cmd_len` (length in bytes).
+- `late-load`: the recorder was loaded after the program started.
+- `api-validation`: `message` (a Metal API-validation message from the curated list, written after
+  the run by `record(..., api_validation=True)`).
+- `unwaited`: `command_buffers` (committed command buffers whose completion handlers had not run
+  2 s after exit began; their GPU-side and after snapshots are missing).
+- `late-residency`: `seqs` (launches with a `none` resource whose encoder later called
+  `useResource` or `useHeap`).
+- `rotated`: `path` (the next segment written by `mtlrec_rotate`).
+- `rotate-failed`: `path` and `why` (`"rc=<code>"` when a `SIGUSR1`-triggered rotation failed).
+- `guard-unprotect-failed`: `pages` and `errno` (`mprotect(RW)` failed while unprotecting guarded
+  buffer pages).
+
 `env` says where the image ran: `executable` (the path it was started as), `python` (the
 version, when the executable is a Python; absent otherwise), `macos` and `macos_build`
 (`kern.osproductversion`, `kern.osversion`), `gpu` (the device name), `gpu_family` (the highest
@@ -207,10 +231,11 @@ unknown value is null. Library versions are not in it: the `library` lines name 
 the analysis maps them to packages. The reader does not need `env`; reports copy it.
 
 `mtlrec_rotate` ([api.md](api.md)) ends a process image in one recording and starts a new one,
-with a new epoch, in another (with its own side files and blob store): one pid can have several
-images in a recording, each with its start and exit line. Before `airlean.check` or `capture`
-moves the recorder away from the program's main recording, it writes there a mark `airlean:rotated ` followed by the path of the
-piece's recording; the coverage block lists these (not a gap: that work was analysed there).
+with a new epoch, in another (with its own side files and, unless a shared blob store is active,
+blob store): one pid can have several images in a recording, each with its start and exit line.
+When rotating away from the current recording, `mtlrec_rotate` writes a `rotated` meta note with
+the next recording's `path` before the `exit` line (legacy `airlean:rotated ` marks are also
+accepted by `reader.py`); the coverage block lists these (not a gap: that work was analysed there).
 
 A call of an `mx.fast.metal_kernel` kernel writes a mark before MLX runs anything, labelled
 `airlean:args ` followed by JSON `{"name", "grid": [x, y, z], "args": {param: nbytes or null}}`
@@ -226,8 +251,9 @@ of that kernel (any kernel, without a name) gets extents.
 
 Making a kernel with `mx.fast.metal_kernel` or `torch.mps.compile_shader` writes a mark
 `airlean:kernel ` followed by JSON `{"source", "file"}` for source text up to 256 KiB
-(`_MAX_SOURCE_BYTES = 1 << 18`), or `{"source_sha256", "source_prefix", "source_len", "truncated",
-"file"}` when the source is larger, together with the Python file that made the kernel. The reader
+(`_MAX_SOURCE_BYTES = 1 << 18` characters) whose JSON-encoded mark fits within 512 KiB
+(`_MAX_MARK_STR`), or `{"source_sha256", "source_prefix", "source_len", "truncated",
+"file"}` when the source or serialized mark exceeds those caps, together with the Python file that made the kernel. The reader
 sets `source_origin` on a dispatch whose source holds that text once when the file holds it once,
 so findings name the line in that file.
 
@@ -243,7 +269,11 @@ Once per image, after `import torch`, the torch hook writes a mark `airlean:lib 
 JSON `{"torch": VERSION, "mode": BOOL}`. The reader gives `VERSION` to the sites of aten ops
 (`"lib": "torch VERSION"`, the owner of PyTorch's kernels); `mode` says whether PyTorch ran
 under the hook's dispatch mode (false with `MTLREC_TORCH_MODE=0`), and the coverage block
-notes the images where it did. A mark without `mode` is read as false.
+notes the images where it did. A mark without `mode` is read as false. `airlean/record/pyhook/`
+also emits `airlean:view ` (consumed by `airlean/record/reader.py` to attach tensor view
+descriptors), `airlean:kcall ` (read by `airlean/checks/kernelid.py` for kernel-identity
+checking), and `airlean:opdiff ` (read by `airlean/gpu/opcheck.py` for op-level numeric
+cross-checking).
 
 `census`: `{calls: [[class, selector, count]...], classes, complete}`. The
 recorder wraps every instance method it does not hook, of the Metal classes it meets (those it
@@ -274,7 +304,7 @@ distinguishes buffers that reuse an address.
 | `end` | `enc` | `endEncoding` |
 | `enqueue` | `cb` | an explicit `enqueue` |
 | `commit` | `cb`, optional `q` (format 2.4: queue id for `MTL4CommandQueue` `commit:count:`) | `commit`, `commit:count:` |
-| `complete` | `cb`, `status`; on error `domain`, `code`, `error`, and with `MTLREC_GPU_ERROR_STATUS=1` optional `encoder_info` (`[{label, state, signposts}]`) | the recorder's completion handler |
+| `complete` | `cb`, `status`; on error `domain`, `code`, `error`, and optional `encoder_info` (`[{label, state[, signposts]}]`, emitted whenever Metal supplies `MTLCommandBufferEncoderInfoErrorKey`, enabled by `MTLREC_GPU_ERROR_STATUS=1`; `signposts` omitted when empty) | the recorder's completion handler |
 | `host_wait` | `cb`, `status`, optional `via` | the program saw the command buffer finish (`waitUntilCompleted`, a final `status`, `addCompletedHandler:`, or Metal 4 `addFeedbackHandler:`) |
 | `host_event` | `event`, `value`, optional `via` | the program saw a shared event's value (`signaledValue`, `waitUntilSignaledValue:timeoutMS:`, or `notifyListener:atValue:block:`) |
 | `host_signal` | `event`, `value` | `setSignaledValue:` on a shared event |
@@ -399,7 +429,7 @@ content:
 | 16-19 | content length (uint32, little-endian) |
 | 20-23 | stored length (uint32, little-endian) |
 | 24 | kind: 0 bytes, 1 manifest |
-| 25 | codec: 0 stored as is, 1 zlib, 2 4-byte byte-plane shuffle + zlib, 3 LZ4 raw block (controlled by `MTLREC_BLOB_CODEC` = `auto`/`zlib`/`shuffle-zlib`/`lz4` and `MTLREC_BLOB_LEVEL`) |
+| 25 | codec: 0 stored as is, 1 zlib, 2 4-byte byte-plane shuffle + zlib, 3 LZ4 raw block (controlled by `MTLREC_BLOB_CODEC` = `auto`/`zlib`/`shuffle-zlib` (alias `shuffle4-zlib`)/`lz4` and `MTLREC_BLOB_LEVEL`, default `1`, or `6` for `shuffle-zlib`; `auto` tries raw, zlib, and — for kind 0 with length >= 64 unless zlib cut size by >= 80% — shuffle4+zlib, not LZ4) |
 | 26-27 | zero |
 
 A line names a record by its id in hex (32 characters). Content that fits in a single 64 KiB
@@ -508,7 +538,7 @@ another machine, an edited file) beyond what reading needs. Every value must be 
 - blob references: every id a line names is a record of the store with the length the line
   gives, and a binding's `blob` reaches its `offset`;
 - budgets: no byte count above 2^40 (more memory than any Mac has), no string above 64 KiB
-  (256 MiB for `source`);
+  (512 KiB for `mark.label`, 256 MiB for `source`);
 - grid limits: every grid and threadgroup size below 2^64 (the API's `NSUInteger`). A launch
   beyond the device's limits is a recorded bug (`launch-limit`), not corruption;
 - unique keys: no dispatch (`pid`, `epoch`, `seq`) or event (`pid`, `epoch`, `n`) twice in an
@@ -516,8 +546,9 @@ another machine, an edited file) beyond what reading needs. Every value must be 
 
 It also gives the validity provenance of every binding, why its snapshot is or is not exact:
 `exact`; `window` (larger than the snapshot cap); `not captured`; `stale when encoded` (the
-recorder's rules above); `changed before commit` (an `invalid` line); `older recorder` (format
-1.1 or older); `no start line` (a recorder-written line read without its meta file); for a
+recorder's rules above); `changed before commit` (an `invalid` line); `uncommitted command buffer`
+(an image with `commit_recheck: true` and no `cb-checked` line for the dispatch's command buffer);
+`older recorder` (format 1.1 or older); `no start line` (a recorder-written line read without its meta file); for a
 binding with `snap: gpu`: `exact (GPU)`, `window (GPU)`, `GPU copy missing` (no usable GPU
 line), `GPU copy unordered`. The recorder does not write which of its rules made a snapshot
 stale.

@@ -223,7 +223,8 @@ segfaults), compiler (Apple GPU back end).
 ## Results
 
 The result lines of the last full run (2026-12-16, commit `797523e03dfc`, with Lean deciding
-every CONFIRMED and DEFINITE tier), each with its environment manifest, are committed as
+every CONFIRMED and DEFINITE tier; not yet re-run since the post-`797523e03dfc` registry additions
+noted below), each with its environment manifest, are committed as
 [eval/bench/results.jsonl](../eval/bench/results.jsonl): one run of every case on an Apple M4 Pro (20 GPU
 cores, 48 GB), macOS 27.2 (26B123), Python 3.12.7, MLX 0.32.4 / 0.32.5 / main b38ebf4, PyTorch
 2.9.1 / 2.15.0 / 2.17.0.dev20261209, llama.cpp `b13115` (`98c7da3730c4`). The summary below and the per-case tables
@@ -288,12 +289,14 @@ Of the 12 bugs not re-detected in the 2026-12-16 snapshot:
 
 - 8 had no detection path (`path: none`) in that snapshot (`N80`, `B-torch187089`,
   `B-torch175190`, `B-torch201745`, `B-tinygrad18701`, and the three candle bugs); since then
-  `N80` gained a `fuzz (CONFIRMED)` path (`BUGS.md`), `B-torch201745` gained `sentinel_variant`,
-  and `B-tinygrad18701` plus the three candle bugs gained `target`, leaving **2** without a
-  benchmark detection path (`B-torch187089`, `B-torch175190`).
+  `B-torch201745` gained `sentinel_variant`, and `B-tinygrad18701` plus the three candle bugs
+  gained `target`, leaving **3** registered as `path: none` in `airlean/dev/bench.py` (`N80`,
+  `B-torch187089`, `B-torch175190`; `N80` is detected via `fuzz (CONFIRMED)` per `BUGS.md`, but
+  remains `path: none` in `bench.py` because no fixed fuzz seeds are recorded yet).
 - 2 were untiered functional candidates in that snapshot (`B-inductor-argtie`, `B-inductor-misc`);
   since then `airlean/targets/triage.py` routes them through `verdictcheck` (`observed` `harness`
-  and `gpu-error`) to `CONFIRMED` in the GPU gate.
+  and `gpu-error`) to `CONFIRMED` in the GPU gate. (`eval/bench/results.jsonl` predates these
+  registry additions and has not been re-run since.)
 - 2 only reach SUSPECT: B-torch202600, B-torch203356. (B-mlx5079 is SUSPECT through the
   fuzzer but re-detected by its `san` case.)
 
@@ -331,8 +334,9 @@ with any CONFIRMED / DEFINITE finding.
 python scripts/airsmith_run.py planted --seeds 64      # odd seeds use generate(ext=True)
 ```
 
-One run, seeds 0 to 63, M4 Pro, macOS 27.2 (no results file is committed; the command above
-re-runs it, about 4 minutes per 16 seeds):
+One run on synthetic single-defect kernels, seeds 0 to 63, M4 Pro, macOS 27.2 (no results file,
+commit SHA, or date is committed for this run; the command above re-runs it, about 4 minutes per
+16 seeds):
 
 | defect (bug / twin) | mutants | stage A | stage B | stage C | stage D |
 |---|---|---|---|---|---|
@@ -411,7 +415,9 @@ python -m airlean.dev.bench_hist --clean                        # delete the bui
 ### Results
 
 All 55 run cases on M4 Pro, macOS 27.2, Python 3.12.7 (collected across four commits on
-2026-12-13: `ad1015fb3932`, `a1a72505aff2`, `2cbdb483bf5e`, and `477944bbda10+dirty`). The result
+2026-12-13: `ad1015fb3932`, `a1a72505aff2`, `2cbdb483bf5e`, and `477944bbda10+dirty`; the
+`+dirty` subset had uncommitted working-tree changes during collection and is not strictly
+reproducible from a clean git commit). The result
 lines, each with its manifest, are [eval/bench/hist-results.jsonl](../eval/bench/hist-results.jsonl);
 `--summary` prints the summary below and `--summary --markdown` prints the per-case table (with
 the reason for every miss, exclusion and not-run row):
@@ -487,10 +493,11 @@ From the re-detection run above:
   Non-exact float mismatches stay `SUSPECT` unless stage D or `fuzzcheck` confirms them;
   B-inductor-argtie (exact index mismatch) and B-inductor-misc (deterministic Metal compile
   error with CPU passing) both reach `CONFIRMED` in the GPU gate.
-- **No benchmark detection path (2 bugs on `main`; 8 in the 2026-12-16 snapshot):** `B-torch187089` and
-  `B-torch175190` (`N80` is detected via `fuzz (CONFIRMED)` per `BUGS.md`; `B-torch201745` uses
-  `sentinel_variant`; `B-tinygrad18701` and the three candle bugs use `target`). They were found
-  by hand-written sweeps or unsupported rejection paths.
+- **No benchmark detection path (3 bugs in `airlean/dev/bench.py` on `main`; 8 in the 2026-12-16
+  snapshot):** `N80` (detected via `fuzz (CONFIRMED)` per `BUGS.md`, but still `path: none` in
+  `bench.py` without recorded fixed seeds), `B-torch187089`, and `B-torch175190` (`B-torch201745`
+  uses `sentinel_variant`; `B-tinygrad18701` and the three candle bugs use `target`). They were
+  found by hand-written sweeps, unseeded fuzz runs, or unsupported rejection paths.
 
 ## Validation
 
@@ -506,8 +513,11 @@ cd lean && lake build && lake env lean AxiomAudit.lean  # only propext, Classica
 
 ### Lean re-check of the known findings
 
-Latest full re-detection run (2026-12-16, public `main` `797523e03dfc`, `eval/bench/results.jsonl`),
-with Lean deciding every CONFIRMED and DEFINITE tier:
+Latest full re-detection run (2026-12-16, public `main` `797523e03dfc`, Apple M4 Pro / macOS 27.2
+build `26B123`, `eval/bench/results.jsonl`), with Lean deciding every CONFIRMED and DEFINITE tier
+(note: no standalone JSONL tally artifact or script is committed for this 70-finding summary, and
+the `benchmark cases (fuzz): 6` row reflects a 6-case fuzz subset checked during that re-check
+rather than all 18 detected fuzz cases in `eval/bench/results.jsonl`):
 
 | source | findings | confirmed | SUSPECT by design | refuted | lost |
 |---|---|---|---|---|---|
@@ -527,7 +537,7 @@ stay clean.
 | golden (`tests/golden/`) | 13 GPU-free cases + 3 report texts (`tests/golden/report/`) | `pytest tests/core/test_golden.py tests/cli/test_report_groups.py` |
 | GPU gate (`tests/golden/gpu/`) | 55 cases (25 bugs, 30 controls; `--include-optional` adds 4) | `scripts/gpu_gate.sh` |
 | ledger (`tests/golden/ledger.json`) | 4 inference runs (MLX, PyTorch MPS, llama.cpp) | `python scripts/ledger.py` |
-| real-workload FP sweep | 14 workloads (12,927 launches; 0 FPs; 1 real `mlx#4772` on MLX 0.32.4) | `python scripts/fp_sweep/run.py` |
+| real-workload FP sweep | 14 workloads (12,927 launches; 0 FPs; 1 real `mlx#4772` on MLX 0.32.4; uncommitted single-machine M4 Pro / macOS 27.2 run — commit SHA, date, analysed/exact-input shares, skipped Apple kernels, and SUSPECT counts not committed) | `python scripts/fp_sweep/run.py` |
 
 False-positive policy: any reported CONFIRMED/DEFINITE FP takes priority, is demoted to SUSPECT
 within the release, fixed in the evaluator/rules (never by filtering kernel names), and locked in
@@ -576,7 +586,11 @@ checks static Stage B support via `lake exe airlean-bin coveragecheck`.
 
 Counts from the committed scan file
 [tests/data/coverage/coverage-exercised.txt.gz](../tests/data/coverage/coverage-exercised.txt.gz)
-(checked by `tests/core/test_coverage.py`):
+(checked by `tests/core/test_coverage.py`). Per the file header, this is a historical snapshot from
+a scan cache of 678 files last written `2026-12-10 16:23` (most underlying recordings have since
+been deleted, so it is not reproducible from `out/`); `At most analysed` is lower than `Recorded`
+because 465 MLX kernels, 887 PyTorch kernels, and 74 of 182 MLX JIT slots were `catalog-only`
+(recorded without buffer snapshots, never analysed):
 
 | Library (version of the universe) | Shipped kernels | Recorded | At most analysed | Value-checked |
 |---|---|---|---|---|
@@ -593,7 +607,8 @@ and `moltenvk`.
 ### Committed support ledger
 
 Figures from [tests/data/coverage/stageb-support.json](../tests/data/coverage/stageb-support.json)
-(commit `6900fa6d`, Metal toolchain `32023.922`, checked by `tests/core/test_coverage.py`):
+(commit `6900fa6d`, `2026-12-17`, Apple M4 Pro / macOS 27.2, Metal toolchain `32023.922`, checked by
+`tests/core/test_coverage.py`):
 
 | Library | Shipped kernels | Statically blocked | Supported share | Blocking constructs |
 |---|---:|---:|---:|---|
@@ -601,10 +616,14 @@ Figures from [tests/data/coverage/stageb-support.json](../tests/data/coverage/st
 | PyTorch 2.15.0 MPS | 19,455 | 0 | 100.00% | — |
 | llama.cpp b13115 | 1,643 | 0 | 100.00% | — |
 
-(The Headline table counts 1,504 ggml kernels parsed from 41 `.metal` files; `stageb-support.json`
-counts 1,643 compiled AIR kernels across 39 compiled ggml shader files.)
+Here `100.00%` measures **static AIR construct support only**: zero statically flagged blocking
+opcodes in `coveragecheck` on Metal toolchain `32023.922` (it does not mean those kernels were
+executed, analysed at runtime, value-checked, or proven bug-free). (The Headline table counts 1,504
+ggml kernels parsed from 41 `.metal` files; `stageb-support.json` counts 1,643 compiled AIR kernels
+across 39 compiled ggml shader files.)
 
-Runtime value-dependent stop histogram (`tests/data/coverage/stageb-support.json`, `fixed_sampling`; the four `scripts/ledger.py` workloads plus `torch_conv_mpp`):
+Runtime value-dependent stop histogram (`tests/data/coverage/stageb-support.json`, `fixed_sampling`;
+the four `scripts/ledger.py` workloads plus `torch_conv_mpp` on Apple M4 Pro / macOS 27.2):
 
 | Workload | Library | Launches | Analysed | Apple code skipped | Value-dependent stops |
 |---|---|---:|---:|---:|---|
@@ -613,3 +632,11 @@ Runtime value-dependent stop histogram (`tests/data/coverage/stageb-support.json
 | `torch_cnn` | torch 2.15.0 | 19 | 8 | 11 | 0 |
 | `torch_conv_mpp` | torch 2.15.0 | 6 | 6 | 0 | 0 |
 | `llama_s15m_q4_0` | llama.cpp/ggml b13115 | 215 | 215 | 0 | 0 |
+
+`0` value-dependent stops covers only the non-Apple analysed subset (e.g., 88/163 launches in
+`torch_tiny_lm_f16` and 11/19 in `torch_cnn` were skipped as Apple code), and does not reflect
+exact-input share (for example, `tests/golden/ledger.json` records `exact_input_share: 0.079` for
+`llama_s15m_q4_0`). Note also that `stageb-support.json` (`2026-12-17`, `6900fa6d`) and
+`tests/golden/ledger.json` were captured at different commits, so launch counts differ slightly
+(`280` vs `272` for `mlx_tiny_lm_q4`, `215` vs `190` for `llama_s15m_q4_0`, `8` vs `7` analysed for
+`torch_cnn`).

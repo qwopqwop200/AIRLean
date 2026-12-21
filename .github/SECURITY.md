@@ -4,7 +4,7 @@
 
 | Version | Supported |
 |---|---|
-| `1.x` (latest release / `main`) | Yes |
+| `1.x` (`main`; first tagged `1.0.0` release pending) | Yes |
 | `< 1.0` | No |
 
 ## Threat model
@@ -31,7 +31,7 @@ being checked and every file it reads.
 - **Hardened-runtime binaries (`--resign-copy`).** macOS strips `DYLD_INSERT_LIBRARIES` from
   binaries signed with the hardened runtime unless `com.apple.security.cs.allow-dyld-environment-variables`
   is present. Opt-in `--resign-copy` copies the target binary to a private temporary file and
-  ad-hoc re-signs the copy with `codesign -s -` so the recorder can attach; the original binary
+  ad-hoc re-signs the copy with `codesign --force --sign -` (plus `--deep` for `.app` bundles) so the recorder can attach; the original binary
   on disk is never modified. Use `--resign-copy` only on binaries you own and trust.
 - **Verdict sealing.** Every `CONFIRMED` and `DEFINITE` verdict in `run_pipeline` is sealed into a
   per-run `AIRLEAN_SEAL_LOG` by its authorized Lean decider and verified by `verdictcheck`
@@ -58,15 +58,17 @@ being checked and every file it reads.
   with "Operation not permitted". The llvmlite fallback, which would parse bitcode inside
   AIRLean's own process, is off.
 - A metallib is read only from the recording's own `libs/` folder (symbolic links followed;
-  a `libs/` that is itself a link is refused), and dynamic libraries are refused. A `library_path`
-  or `blobs_path` outside the recording's directory is refused, so a recording cannot point
-  AIRLean at local files.
+  a `libs/` that is itself a link is refused), and dynamic libraries are refused. Under `--untrusted`,
+  a `library_path` outside `libs/` or a `blobs_path` outside the recording's directory is
+  ignored/skipped (not read), so a recording cannot point AIRLean at local files.
 - Hard DoS caps are enforced: source above 4 MiB, metallib above 256 MiB, single JSONL line above
   128 MiB (`AIRLEAN_MAX_LINE_BYTES`), single decompressed `.blobs` record above 64 MiB
   (`AIRLEAN_MAX_BLOB_RECORD_BYTES`), and manifest nesting/node caps (depth 16, 65,536 nodes).
 - The Lean deciders (`airlean-bin` subcommands: `airlean-check`, `monitorcheck`, `leaneval`, ...) run with scrubbed
   environments (`sandbox.scrub_env`, stripping host secrets/tokens) and, under `--untrusted`,
-  POSIX rlimits (`CPU 600 s`, `FSIZE 512 MiB`, `AS 16 GiB`) and a 120 s per-request timeout.
+  POSIX rlimits (`CPU 600 s`, `FSIZE 512 MiB`, `AS 16 GiB`). Subcommands launched via
+  `airlean/lean/exe.py` enforce a 120 s per-request timeout, whereas `leaneval` (launched via
+  `airlean/lean/stageb.py`) caps its per-request timeout at 600 s (`UNTRUSTED_CPU_LIMIT`).
   `airlean-check` reads recordings itself with its fail-closed Lean reader (`lean/AIRLean/Rec/`),
   which also enforces `libs/` confinement and the 256 MiB metallib cap and runs `metal-opt -S`
   under its own deny-default `sandbox-exec` profile (`env -i PATH=/usr/bin:/bin`, 120 s limit).

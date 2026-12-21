@@ -1,7 +1,7 @@
 # Architecture
 
 AIRLean finds bugs in compiled Apple Metal compute kernels (AIR) as real programs launch them
-(MLX, PyTorch MPS, llama.cpp, ...); a CONFIRMED or DEFINITE finding must be a real bug. This page is for contributors: the
+(MLX, PyTorch MPS, llama.cpp, ...); a CONFIRMED or DEFINITE finding is intended to be a real bug (subject to the trust base and hardware profiles). This page is for contributors: the
 goals, how a run flows through the modules, what Python does and what Lean decides, the
 semantics stage B uses, the design decisions, the trust base and the known risks.
 
@@ -15,11 +15,11 @@ semantics stage B uses, the design decisions, the trust base and the known risks
 ## Goals and non-goals
 
 Goals:
-1. Catch most real defects of real Metal compute kernels ([BUGS.md](../BUGS.md) is the
+1. Catch real defects in real Metal compute kernels ([BUGS.md](../BUGS.md) is the
    yardstick).
 2. Analyse kernels as shipped, without changing their sources or the program that launches
    them.
-3. No false positives at strong tiers: a CONFIRMED or DEFINITE finding must be a real bug
+3. No false positives at strong tiers: a CONFIRMED or DEFINITE finding is intended to be a real bug (subject to the trust base and hardware profiles)
    ([findings.md](findings.md)).
 4. Show that it works by finding upstream-fixed bugs unaided on the versions before the fix,
    and showing that the finding disappears with the fixed kernel.
@@ -40,8 +40,9 @@ or DEFINITE finding is decided by one of the `airlean-bin` Lean 4 subcommands (`
 counts coverage; `proveCheck` decides `airlean prove`). There is no Python form
 of those rules and no switch: a finding no executable decides is SUSPECT, and a missing or stale
 executable stops the run with exit 4 ([usage.md#exit-codes](usage.md#exit-codes)). Every `run_pipeline` run and
-every non-pipeline confirmation path (`large-stride`, `targets.triage`, `ggml_audit`, `random-ops`,
-`layout-mismatch`, `bench.run_fixture`, `export.interpreter`) verifies verdict seal records
+every non-pipeline confirmation path (including `large-stride`, `targets.triage`, `ggml_audit`,
+`random-ops`, `layout-mismatch`, `bench.run_fixture`, `export.interpreter`, `explain`,
+`fuzz.runner`, `fuzz.cross_framework`, and `fuzz.driver`) verifies verdict seal records
 (`AIRLEAN_SEAL_LOG`, `Verdict/Seal.lean`) so forged or unsealed CONFIRMED/DEFINITE findings are
 rejected before returning. Stage B's search itself also runs in Lean (`leaneval`). The deciders,
 what each rests on and what is proved are in [lean.md](lean.md#what-lean-decides); the table of
@@ -63,8 +64,9 @@ Both go through `analyze.run_pipeline`.
       |                       ML dispatches and execution failures
       |  <rec>.events.jsonl   ordering trace: command buffers, encoders, barriers, fences,
       |                       events, blits, commits, completions, host waits, releases
-      |  <rec>.gpu.jsonl      GPU-side indirect argument and ICB range snapshots
-      |  <rec>.blobs/         binary snapshot payloads (referenced from dispatch lines)
+      |  <rec>.gpu.jsonl      GPU-side buffer snapshots (copied before dispatch),
+      |                       indirect argument copies, and ICB range snapshots
+      |  <rec>.blobs          content-addressed binary blob-store file (referenced from dispatch lines)
       |  <rec>.after.jsonl    optional post-execution output buffers (when enabled)
       |  libs/                captured runtime MSL sources, options and copied metallibs
       v
@@ -94,30 +96,35 @@ Both go through `analyze.run_pipeline`.
       +--> optional stage C (--symbolic): symb/ asks leaneval --symb for all threads of a
              launch stage B did not run whole; leaneval checks the CaDiCaL LRAT proof in-process
       |
+      +--> benign race dismissal (analyze.dismiss_benign_races, Model/BenignRaces.lean)
       +--> optional --triage (analyze.triage_suspects)
       +--> with the GPU (always): out-of-bounds accesses past a buffer confirmed by a neighbour
       |    fill (analyze.confirm_by_fill, preview)
       +--> airlean-check (verify.lean_replay) replays the witness threadgroup of every stage B
       |    fault, race and other replayable finding; one it cannot confirm becomes SUSPECT
-      +--> benign race dismissal (analyze.dismiss_benign_races, BenignRaces.lean) and DEFINITE
-      |    OOB controllability labels (controllability.py)
+      +--> Apple cap (pipeline.cap_apple), findings.guard_tiers, and DEFINITE OOB
+      |    controllability labels (controllability.py)
       v
  inter-dispatch checks (hazard/, on the events file): dispatch races, host races, launch
       limits, GPU errors, unwritten reads; access sets from leaneval runs of every
       threadgroup; pairs and tiers decided by hazardcheck; GPU pair replays to confirm.
-      Metal API rules (apicheck.py): use after free, concurrent use, non-resident promotion
-      (apicheck.promote_residency), decided by apicheck
+      Metal API rules (apicheck.py): use after free, concurrent use, and API validation,
+      decided by apicheck
       v
  caps and gates (pipeline.cap_apple, findings.cap_untested, findings.gate_preview)
       +--> stage D (diffexec.py): budgeted default sample (4 launches, 15 s) or full with
       |    --diffexec: GPU output vs leaneval's reference run
       +--> optional --precision (precision.py, airlean/lean/nan.py)
+      +--> non-resident promotion (apicheck.promote_residency), followed by
+      |    _replay_late_findings (promoted api-residency DEFINITE findings are
+      |    witness-replayed and sealed by airlean-check)
       +--> optional --live-validation (live.py): the program again under shader and API
       |    validation, for launches stage A cannot replay
       +--> whole-run checks: build failures (buildfail.py), custom/JIT kernel identity
       |    (kernelid.py), and CPU-vs-GPU op checks (opcheck.py)
       v
- findings.guard_tiers, seal.verify_seals, label_known (verdictcheck); covcheck.py ->
+ caps and gates again (cap_apple, cap_untested, gate_preview), findings.guard_tiers,
+ seal.verify_seals, label_known (verdictcheck); covcheck.py ->
  coveragecheck counts the coverage block, --require-coverage, and kernel coverage support; output.py (and airlean/report/html.py)
  writes text, JSON, SARIF, JUnit, Markdown, HTML, GitHub and suppression files
 ```
@@ -136,7 +143,7 @@ Recording:
 | `airlean/record/recorder.py` | Builds the dylib (`out/cache/record/`), injects it, runs the program. |
 | `airlean/record/pyhook/` | A `sitecustomize` for recorded Python processes: reports the storage of each MPS tensor an aten op reads or writes (binding extents). Self-contained; never imports `airlean`. |
 | `airlean/record/replay.py` | Recorder self-test: replays a recording and compares with what the library produced. |
-| `airlean/record/reader.py` | The one reader of a recording's files. Unknown keys are kept, a torn last line is dropped with a warning, gaps are named; any other bad line or a newer major `format_version` stops the run (exit 4). |
+| `airlean/record/reader.py` | The one reader of a recording's files. Unknown keys are kept, a torn last line is dropped with a warning, gaps are named; any other bad line, a newer major `format_version`, or an unknown required feature stops the run (exit 4). |
 | `airlean/dispatch.py` | `Dispatch`, `BufferBinding` and `Finding`, the tiers. |
 | `airlean/record/validate.py`, `airlean/engine/sandbox.py` | `airlean rec` (`info`, `validate`, `rotate`, `pack`, `unpack`); `analyze --untrusted`. |
 
@@ -156,11 +163,11 @@ Analysis:
 | `airlean/gpu/diffexec.py` | Stage D: the GPU's output against Lean's reference run on the same AIR (`gpu-interp-mismatch`). |
 | `airlean/hazard/` | Inter-dispatch checks on the events file. `trace` (the events model), `lean` (asks `hazardcheck`, which builds the ordering, enumerates the unordered pairs and decides every tier), `access` (access sets from `leaneval`, conflicts), `bindings` (binding modes from the AIR), `races`, `host`, `launch`, `gpu_error`, `unwritten`, `order` (`Pair` dataclass shared by the ordering and performance notes), `replay` (GPU confirmation in a worker process). |
 | `airlean/hazard/apicheck.py`, `airlean/gpu/live.py` | Metal API findings from the events and the API validation layer, decided by `apicheck` (`lean/Cmd/ApiCheck.lean`); the live validation run. |
-| `airlean/air/compile.py`, `airlean/air/link.py`, `airlean/air/lint.py`, `airlean/air/matrix.py` | `xcrun metal` wrapper (MSL to `.ll`, one function's AIR out of a metallib, `.ll` back to a metallib); visible/linked function and dynamic-library AIR stitching (`linked_ll_for_dispatch`); the float-CAS lint and barrier-uniformity leads, both decided by `verdictcheck`; AIR opcode/intrinsic coverage matrix. |
-| `airlean/lean/airinfo.py` | What a kernel's AIR declares, asked of `verdictcheck`. Python parses no AIR. |
+| `airlean/air/compile.py`, `airlean/air/link.py`, `airlean/air/lint.py`, `airlean/air/matrix.py` | `xcrun metal` wrapper (MSL to `.ll`, one function's AIR out of a metallib, `.ll` back to a metallib); visible/linked function and dynamic-library AIR stitching (`linked_ll_for_dispatch`); the float-CAS lint, barrier-uniformity leads, and sentinel leads (`sentinel_leads`), decided by `verdictcheck`; MSL version/SDK/fast-math compile matrix (exports failures via `verdictcheck` `build-fail`). |
+| `airlean/lean/airinfo.py` | What a kernel's AIR declares, asked of `verdictcheck`. Python parses no AIR for verdicts or semantics (helper extraction remains in `air/link.py` and `air/compile.py` for linking/compilation). |
 | `airlean/lean/verdict.py`, `airlean/lean/observed.py`, `airlean/lean/seal.py` | Requests to `verdictcheck`: tier guards, preview gate, known-bug labels, stage A and D tiers, selections, CONFIRMED verdicts from GPU observations, and per-run seal log management (`AIRLEAN_SEAL_LOG`) + verification via `verdictcheck` (`verify_seals`, raising `ToolError`/exit 4 on unsealed findings). |
 | `airlean/checks/buildfail.py`, `airlean/checks/kernelid.py`, `airlean/gpu/opcheck.py` | Kernel build-failure checks, custom/JIT kernel identity verification, and CPU-vs-GPU op checking. |
-| `airlean/checks/controllability.py`, `airlean/gpu/noninterference.py`, `airlean/record/rerecord.py` | Primitive and input-controllability labels for DEFINITE OOB findings, outside-view noninterference checks, and live re-recording helpers. |
+| `airlean/checks/controllability.py`, `airlean/gpu/noninterference.py`, `airlean/record/rerecord.py` | Primitive and input-controllability labels for DEFINITE OOB findings, outside-view noninterference and layout-mismatch checks, and live re-recording helpers. |
 | `airlean/engine/findings.py`, `airlean/engine/bugdb.py` | Tier guards, preview gate, grouping, advice, known-bug database loader and matcher. |
 | `airlean/lean/covcheck.py` | The per-launch facts of the coverage block, counted by `coveragecheck`. |
 | `airlean/checks/nan.py`, `airlean/checks/precision.py`, `airlean/lean/nan.py` | `airlean nan-origin` and `analyze --precision`; their searches run in `leaneval --births` / `--precision` and `nancheck` decides. |
@@ -239,8 +246,9 @@ The Lean finder and the reference interpreter implement the same semantics.
   (including intra-threadgroup texture races in `Sem/Texture.lean`, which are DEFINITE when
   inputs are exact and witness-replayed by `airlean-check`); the Lean
   proofs show that the memory race verdict holds for every schedule ([lean.md](lean.md)). Metal 4
-  command buffers, ML encoders (`ml_dispatch`), and opaque render/blit passes (`opaque_pass`) are
-  recorded into the ordering trace and tracked by `Rec/Trace.lean` and `HazardRules.lean`.
+  command buffers, ML encoders (`ml_dispatch`), and opaque unrecorded encoders (`render`,
+  `parallel_render`, `accel`, `resource_state`, `io_texture`, `ml`) (`opaque_pass`) are recorded
+  into the ordering trace and tracked by `Rec/Trace.lean` and `Hazard/HazardRules.lean`.
 - **Atomics:** every atomic carries its memory order, scope and `mem_flags`; happens-before
   through release/acquire atomics, fences and barriers is tracked at a "guaranteed by Metal"
   level and a weaker level (SUSPECT).

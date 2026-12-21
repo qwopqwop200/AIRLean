@@ -189,7 +189,7 @@ def test_k2_offline_filters_anchors_siblings_and_full_coverage():
     assert '<details class="siblings"><summary>1 other grouped finding</summary>' in h
     assert "sort_f16" in h and "eeee5555ffff6666" in h
     # Full coverage categories + actionable hints
-    assert "--symbolic checks all threads" in h
+    assert "--symbolic attempts all-threads checking" in h
     assert "--sem-time-limit S" in h
     assert "AIRLEAN_RECORD_MAX_BYTES" in h
     assert "MTLREC_DEDUPE_N=0" in h
@@ -206,7 +206,7 @@ def test_k2_offline_filters_anchors_siblings_and_full_coverage():
     assert '<a id="finding-cccc3333dddd4444"></a>' in m
     assert "<summary>1 other grouped finding</summary>" in m
     assert "sort_f16" in m and "eeee5555ffff6666" in m
-    assert "--symbolic checks all threads" in m
+    assert "--symbolic attempts all-threads checking" in m
     assert "--apple-air evaluates it" in m
     assert "Unanalysed launches" in m and "big_gemm" in m
 
