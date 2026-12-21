@@ -68,12 +68,14 @@ def parseArgs (args : List String) : Except String CliOpts := do
 def checkCertJson (tab? : Option AIRLean.Sem.MathTab.Tab) (cert : Json)
     (recArg : Option String) (lim : Replay.Limits) :
     IO (Verdict × String × Option AIRLean.Verdict.Seal.Record) := do
+  let certFtz? : Option Bool := (cert.getObjValAs? Bool "ftz").toOption
+  let certNax : Bool := (cert.getObjValAs? Bool "nax").toOption.getD false
   let mach (mod : AIRLean.IR.Module) : Machine _ _ := match tab? with
-    | none => Machine.concrete mod
+    | none => Machine.concrete mod certFtz? certNax
     | some t =>
-      let m := Machine.concrete mod
-      let ftz := mod.compileOptions.contains "air.compile.denorms_disable"
-      { m with ops := AIRLean.Sem.MathTab.ops t ftz m.ops, measured := true }
+      let m := Machine.concrete mod certFtz? certNax
+      { m with ops := AIRLean.Sem.MathTab.ops t m.ftz m.ops, measured := true,
+               measuredExp2 := t.hasExp2, measuredTableFtz := t.tableFtz }
   let replay cert r d raw air := Replay.hook mach cert r d raw air lim
   let version := (cert.getObjVal? "schema_version").toOption.bind AIRLean.Rec.Cert.intOf
   let schemaOk := (cert.getObjVal? "schema").toOption == some (.str AIRLean.Rec.Cert.SCHEMA) &&

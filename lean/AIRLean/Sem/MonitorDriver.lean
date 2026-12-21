@@ -1289,7 +1289,9 @@ def runCase (rcp? : Option ByteArray) (dir : System.FilePath) (math? : Option Ma
     let o := opsM L ftz rcp? math?
     let gt := gtab
     let (p, ars) := withRules (prepare o mod (gt.get? ·)) (ftz && rcp?.isSome)
-    let p := if math?.isSome then MathTab.markProg ftz p else p
+    let p := match math? with
+      | some t => MathTab.markProg ftz p t.hasExp2 t.tableFtz
+      | none => p
     let env : Env Mem := { layout := L, global? := (gt.get? ·), approxAt := approxAt ftz ars,
                            alloc? := fun m id => (m.get? id).bind fun a =>
                              if a.live then some (a.size, a.as) else none }
@@ -1337,7 +1339,9 @@ def runCase (rcp? : Option ByteArray) (dir : System.FilePath) (math? : Option Ma
     let o := opsM L ftz rcp? math? peers texs zeroOf
     let gt' := gt
     let (p, ars) := withRules (prepare o mod (gt'.get? ·)) (ftz && rcp?.isSome)
-    let p := if math?.isSome then MathTab.markProg ftz p else p
+    let p := match math? with
+      | some t => MathTab.markProg ftz p t.hasExp2 t.tableFtz
+      | none => p
     let env : Env Mem := { layout := L, global? := (gt'.get? ·), approxAt := approxAt ftz ars,
                            extent? := (extents.get? ·), nonres := rawExact,
                            alloc? := fun m id => (m.get? id).bind fun a =>

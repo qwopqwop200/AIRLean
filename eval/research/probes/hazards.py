@@ -21,6 +21,7 @@ gpu_error(): what a command buffer that faults reports (status, error domain / c
 """
 from __future__ import annotations
 
+import os
 import struct
 import time
 
@@ -547,9 +548,18 @@ def limits():
     out["pso_default/tpt(64,32,1)=2048"] = _run_tpt(p, (2, 1, 1), (64, 32, 1))
     out["pso_default/tpt(1025,1,1)"] = _run_tpt(p, (2, 1, 1), (1025, 1, 1))
     pt = _pso_max(g, "tg_fill", 0)
+    apple11 = bool(g.dev.supportsFamily_(1011)) and os.environ.get("AIRLEAN_UNSAFE_TG_LIMITS") != "1"
     for words in (8192, 8196, 12288, 16384, 24576, 32768):
         for ntg in (1, 128):
-            out[f"tg_fill/dynamic_{4 * words}B/{ntg}tg"] = _run_tpt(
+            key = f"tg_fill/dynamic_{4 * words}B/{ntg}tg"
+            if apple11 and words > 16384:
+                out[key] = {
+                    "status": 0,
+                    "completed": False,
+                    "error": "skipped on Apple11: >64 KiB triggers AGXk kernel panic (agxk_usc_priv_mem_pool_sma.cpp:826)",
+                }
+                continue
+            out[key] = _run_tpt(
                 pt, (ntg, 1, 1), (256, 1, 1), tgmem={0: 4 * words}, n=words, kernel="tg_fill")
     ps = _pso_max(g, "tg_fill_static", 0)
     out["tg_fill_static.staticThreadgroupMemoryLength"] = int(ps.staticThreadgroupMemoryLength())

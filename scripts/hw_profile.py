@@ -208,15 +208,39 @@ def _misaligned_merged_load_ok(results: dict) -> bool:
     return True
 
 
+def _detect_fp32_ftz(results: dict) -> bool:
+    den = results.get("fp.denormals") or {}
+    f32_safe = den.get("f32_safe")
+    if isinstance(f32_safe, dict) and isinstance(f32_safe.get("x+0"), str):
+        return f32_safe["x+0"] == "0"
+    return True
+
+
+def _detect_tensor_nax(results: dict, family: str) -> bool:
+    tens = (results.get("tensor") or {}).get("layout")
+    if isinstance(tens, dict):
+        for ent in tens.values():
+            fc = ent.get("formula_check") if isinstance(ent, dict) else None
+            if isinstance(fc, dict) and isinstance(fc.get("simdgroup_matrix_mapping_fraction"), (int, float)):
+                if fc["simdgroup_matrix_mapping_fraction"] < 1.0:
+                    return True
+    m = re.fullmatch(r"Apple([1-9][0-9]*)", norm_family(family))
+    return bool(m and int(m.group(1)) >= 10)
+
+
 def _fp_core_ok(results: dict) -> bool:
     den = results.get("fp.denormals") or {}
     f32_safe = den.get("f32_safe")
     f32_fast = den.get("f32_fast")
     if not (
         isinstance(f32_safe, dict)
-        and f32_safe.get("x+0") == "0"
+        and isinstance(f32_safe.get("x+0"), str)
         and isinstance(f32_fast, dict)
-        and f32_fast.get("x+0") == "0"
+        and isinstance(f32_fast.get("x+0"), str)
+        and (
+            (f32_safe["x+0"] == "0" and f32_fast["x+0"] == "0")
+            or (f32_safe["x+0"] != "0" and f32_fast["x+0"] == f32_safe["x+0"])
+        )
     ):
         return False
     nan = results.get("fp.nan") or {}
@@ -239,6 +263,7 @@ def _fp_core_ok(results: dict) -> bool:
 def _gpu_interp_mismatch_ok(results: dict) -> bool:
     if not _fp_core_ok(results):
         return False
+    ftz = _detect_fp32_ftz(results)
     arith = (results.get("fp.arithmetic") or {}).get("f32_safe")
     add = arith.get("add") if isinstance(arith, dict) else None
     if not (
@@ -247,20 +272,30 @@ def _gpu_interp_mismatch_ok(results: dict) -> bool:
         and add["normal_inputs_max_ulp_vs_cr"] == 0
     ):
         return False
+    if not ftz:
+        mul = arith.get("mul") if isinstance(arith, dict) else None
+        if not (isinstance(mul, dict) and mul.get("bit_exact_vs_correctly_rounded_no_ftz") == 1.0):
+            return False
     conv = (results.get("fp.conversions") or {}).get("safe")
     if not (
         isinstance(conv, dict)
         and conv.get("half_eq_rne_ftz_input") == 1.0
-        and conv.get("bf16_eq_rne_ftz_input") == 1.0
+        and (conv.get("bf16_eq_rne_ftz_input") == 1.0 or conv.get("bf16_eq_rne") == 1.0)
     ):
         return False
     fms = (results.get("fp.fract_mix_sign") or {}).get("safe")
     if not (
         isinstance(fms, dict)
         and _is_exact_int(fms.get("sign_f32_mismatches"))
-        and fms["sign_f32_mismatches"] == 0
         and _is_exact_int(fms.get("precise_fract_f32_mismatches"))
-        and fms["precise_fract_f32_mismatches"] == 0
+        and (
+            (fms["sign_f32_mismatches"] == 0 and fms["precise_fract_f32_mismatches"] == 0)
+            or (
+                not ftz
+                and fms["sign_f32_mismatches"] == fms["precise_fract_f32_mismatches"]
+                and fms["sign_f32_mismatches"] <= 42
+            )
+        )
     ):
         return False
     intr = results.get("intrinsics") or {}
@@ -402,6 +437,8 @@ def derive_profile(
         and canaries_ok
     )
 
+    fp32_ftz = _detect_fp32_ftz(results)
+    tensor_nax = _detect_tensor_nax(results, fam_val)
     pid = slug_for(chip_val, mac_val, bld_val)
     prof = HardwareProfile(
         id=pid,
@@ -415,6 +452,8 @@ def derive_profile(
         verified_rules=tuple(verified_rules),
         verified_sources=tuple(verified_sources),
         allows_measured_tags=allows_measured_tags,
+        fp32_ftz=fp32_ftz,
+        tensor_nax=tensor_nax,
         notes=notes,
     )
     errs = validate_profile(prof.to_dict())

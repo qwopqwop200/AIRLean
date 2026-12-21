@@ -203,6 +203,9 @@ structure Cfg where
   function. Such an argument is null, as on the GPU, but Metal does not say what an unbound
   index holds: an access through it is SUSPECT (`unboundFnd`). -/
   unbound : Std.HashMap Nat Nat := {}
+  /-- True on Neural Accelerator GPUs (Apple10+/Apple11 M6): cooperative tensor layouts and
+  half/bfloat `matmul2d`/`convolution2d` accumulation are approximate. -/
+  nax : Bool := false
   kfn : Nat := 0
 
 /-- A raw GPU address (`Machine.is_raw_gpu_address`): id 0 from `2^32` on (the null region's
@@ -3341,6 +3344,7 @@ Thread memory through exact addresses (else the run falls back); shared memory a
 `simdgroup_matrix` element's (`elemLoad`, `elemStore`), whose misaligned finding alignment 1
 never makes. -/
 def tport : Tensor.Port TS where
+  nax := c.nax
   ld j line p sp ty := do
     let s ← get
     let some ft := s.fts.get? j | Tensor.fb "a tensor operation's thread"

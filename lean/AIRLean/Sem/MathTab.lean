@@ -31,11 +31,18 @@ open AIRLean.IR AIRLean.Sem AIRLean.Sem.Eval
 def halfFns : Array String :=
   #["exp", "exp2", "exp10", "log", "log2", "log10", "sin", "cos", "tan", "asin", "acos", "atan",
     "sinh", "cosh", "tanh", "asinh", "acosh", "atanh", "sinpi", "cospi", "tanpi"]
+def f32FnsNoExp2 : List String := ["fast_rsqrt", "fast_sqrt"]
 def f32Fns : List String := ["fast_rsqrt", "fast_sqrt", "exp2", "fast_exp2", "fast_exp", "fast_exp10"]
 
 def n16 : Nat := 65536
 def n23 : Nat := 8388608
 def magic : ByteArray := "AIRLMT01".toUTF8
+/-- Partial table file (Apple7/Apple8: all 21 `half` fns + `fast_rsqrt` + `fast_sqrt` are exact
+under `ftz = true`; `exp2`/`fast_exp`/`fast_exp10` stay approximate). -/
+def magicNoExp2 : ByteArray := "AIRLMT02".toUTF8
+/-- Non-FTZ full table file (Apple11 M6: all 21 `half` fns + all 6 fp32 fns verified 0/2^32
+under `ftz = false`). -/
+def magicNoFtz : ByteArray := "AIRLMT03".toUTF8
 def halfAt : Nat := 8
 def rsqAt : Nat := halfAt + 2 * n16 * 21
 def exp2At : Nat := rsqAt + 2 * n23 / 4
@@ -49,19 +56,32 @@ structure Tab where
   raw : ByteArray
   /-- `T[i]` of `exp2`, 4 bytes each, little-endian. -/
   exp2T : ByteArray
+  /-- Whether `exp2`/`fast_exp2`/`fast_exp`/`fast_exp10` fit this GPU (`AIRLMT01`/`AIRLMT03` =
+  true, `AIRLMT02` = false). -/
+  hasExp2 : Bool := true
+  /-- Whether fp32 entries of this table were measured under FTZ (`AIRLMT01`/`AIRLMT02` = true,
+  `AIRLMT03` = false). fp32 calls use the table only when `ftz == tableFtz`. -/
+  tableFtz : Bool := true
 
 /-- Entry `i` of the table of 2-bit values at byte `base`. -/
 @[inline] def two (b : ByteArray) (base i : Nat) : UInt64 :=
   ((b.get! (base + i / 4)).toUInt64 >>> (2 * (i % 4)).toUInt64) &&& 3
 
 def Tab.ofBytes (b : ByteArray) : Except String Tab := Id.run do
-  if b.size != size || b.extract 0 8 != magic then return .error "not a math table file"
+  let hdr := b.extract 0 8
+  let isFullFtz := hdr == magic
+  let isPartialFtz := hdr == magicNoExp2
+  let isFullNoFtz := hdr == magicNoFtz
+  if b.size != size || (!isFullFtz && !isPartialFtz && !isFullNoFtz) then
+    return .error "not a math table file"
+  let hasExp2 := isFullFtz || isFullNoFtz
+  let tableFtz := !isFullNoFtz
   let mut e := ByteArray.emptyWithCapacity (4 * n23)
   let mut t : UInt64 := 0x3F800000
   for i in [0:n23] do
     t := t + two b exp2At i
     e := e.push t.toUInt8 |>.push (t >>> 8).toUInt8 |>.push (t >>> 16).toUInt8 |>.push (t >>> 24).toUInt8
-  return .ok { raw := b, exp2T := e }
+  return .ok { raw := b, exp2T := e, hasExp2, tableFtz }
 
 @[inline] def u32 (b : ByteArray) (i : Nat) : UInt64 :=
   (b.get! i).toUInt64 ||| (b.get! (i + 1)).toUInt64 <<< 8 ||| (b.get! (i + 2)).toUInt64 <<< 16 |||
@@ -72,12 +92,36 @@ def half (t : Tab) (j : Nat) (x : UInt64) : UInt64 :=
   let i := halfAt + 2 * (j * n16 + (x &&& 0xFFFF).toNat)
   (t.raw.get! i).toUInt64 ||| (t.raw.get! (i + 1)).toUInt64 <<< 8
 
-/-- `air.fast_rsqrt` on fp32 bits `b` (`mathtab.Tables.rsqrt`). -/
-def rsqrt (t : Tab) (b : UInt64) : UInt64 :=
+/-- Count leading zeros in a 23-bit nonzero subnormal mantissa `m` (`1 ≤ m < 2^23`),
+returning the shift `lz ∈ [1, 23]` that moves the top set bit to bit 23. -/
+def subnormShift (m : UInt64) : Nat := Id.run do
+  let mut x := m
+  let mut lz := 0
+  for _ in [0:23] do
+    if x &&& 0x800000 != 0 then break
+    x := x <<< 1
+    lz := lz + 1
+  return lz
+
+/-- `air.fast_rsqrt` on fp32 bits `b` (`mathtab.Tables.rsqrt`). When `ftz = false` (Apple11),
+positive subnormals are normalized before table lookup instead of flushed to `+Inf`. -/
+def rsqrt (t : Tab) (ftz : Bool) (b : UInt64) : UInt64 :=
   let e := (b >>> 23) &&& 0xFF
   let m := b &&& 0x7FFFFF
   if e == 255 && m != 0 then Float.qnan .float
-  else if e == 0 then (b &&& 0x80000000) ||| 0x7F800000
+  else if e == 0 then
+    if ftz || m == 0 then (b &&& 0x80000000) ||| 0x7F800000
+    else if b >>> 31 == 1 then Float.qnan .float
+    else
+      let lz := subnormShift m
+      let normM := (m <<< lz.toUInt64) &&& 0x7FFFFF
+      let eEff : Int := 1 - (lz : Int)
+      let p : UInt64 := if (eEff - 127) % 2 == 0 then 0 else 1
+      let r := (Float.rsqrt .float false (normM ||| ((127 + p) <<< 23))).bits
+      let v := r + two t.raw rsqAt (p.toNat * n23 + normM.toNat) - 1
+      let halfE : Int := (eEff - 127 - (p.toNat : Int)) / 2
+      let ve : Int := ((v >>> 23) &&& 0xFF).toNat - halfE
+      (v &&& (0x7FFFFF : UInt64)) ||| (ve.toNat.toUInt64 <<< (23 : UInt64))
   else if b >>> 31 == 1 then Float.qnan .float
   else if e == 255 then 0
   else
@@ -89,17 +133,21 @@ def rsqrt (t : Tab) (b : UInt64) : UInt64 :=
     let ve := if e ≥ 127 + p then ve - (e - 127 - p) / 2 else ve + (127 + p - e) / 2
     (v &&& (0x7FFFFF : UInt64)) ||| (ve <<< (23 : UInt64))
 
-/-- `air.fast_sqrt`: `x * fast_rsqrt x`, rounded once; zeros and denormals give a zero of their
-sign. -/
-def sqrt (t : Tab) (b : UInt64) : UInt64 :=
+/-- `air.fast_sqrt`: `x * fast_rsqrt x`, rounded once; zeros (and denormals when `ftz`) give a
+zero of their sign; when `ftz = false` (Apple11), positive subnormals compute `x * rsqrt x`
+without FTZ and negative subnormals give qNaN. -/
+def sqrt (t : Tab) (ftz : Bool) (b : UInt64) : UInt64 :=
   let e := (b >>> 23) &&& 0xFF
-  if (e == 255 && b &&& 0x7FFFFF != 0) || (b >>> 31 == 1 && e != 0) then Float.qnan .float
-  else if e == 0 then b &&& 0x80000000
+  let m := b &&& 0x7FFFFF
+  if (e == 255 && m != 0) || (b >>> 31 == 1 && (e != 0 || (!ftz && m != 0))) then Float.qnan .float
+  else if e == 0 && (ftz || m == 0) then b &&& 0x80000000
   else if e == 255 then b
-  else (Float.binop .mul .float true b (rsqrt t b)).bits
+  else (Float.binop .mul .float ftz b (rsqrt t ftz b)).bits
 
-/-- `air.exp2` on fp32 bits `b` (`mathtab.Tables.exp2`). -/
-def exp2 (t : Tab) (b : UInt64) : UInt64 :=
+/-- `air.exp2` on fp32 bits `b` (`mathtab.Tables.exp2`). When `ftz = false` (Apple11),
+results with `ve ≤ 0` right-shift the significand into a subnormal (truncating) instead of
+flushing to 0. -/
+def exp2 (t : Tab) (ftz : Bool) (b : UInt64) : UInt64 :=
   let e := (b >>> 23) &&& 0xFF
   let neg := b >>> 31 == 1
   if e == 255 && b &&& 0x7FFFFF != 0 then Float.qnan .float
@@ -114,35 +162,40 @@ def exp2 (t : Tab) (b : UInt64) : UInt64 :=
     let f : Int := if neg then -((a : Int) + (if exact then 0 else 1)) else a
     let v := u32 t.exp2T (4 * (f % (n23 : Int)).toNat)
     let ve : Int := ((v >>> 23) &&& 0xFF).toNat + f / (n23 : Int)
-    if ve ≥ 1 then (v &&& (0x7FFFFF : UInt64)) ||| (ve.toNat.toUInt64 <<< (23 : UInt64)) else 0
+    if ve ≥ 1 then (v &&& (0x7FFFFF : UInt64)) ||| (ve.toNat.toUInt64 <<< (23 : UInt64))
+    else if ftz then 0
+    else
+      let sh := (1 - ve).toNat
+      if sh ≥ 25 then 0 else ((v &&& (0x7FFFFF : UInt64)) ||| 0x800000) >>> sh.toUInt64
 
-/-- `exp2 (x * c)`, the product rounded to fp32 and flushed (`air.fast_exp`, `air.fast_exp10`). -/
-def exp2Of (t : Tab) (c b : UInt64) : UInt64 := exp2 t (Float.binop .mul .float true b c).bits
+/-- `exp2 (x * c)`, the product rounded to fp32 (`air.fast_exp`, `air.fast_exp10`). -/
+def exp2Of (t : Tab) (ftz : Bool) (c b : UInt64) : UInt64 :=
+  exp2 t ftz (Float.binop .mul .float ftz b c).bits
 
-/-- The scalar function and lane kind of `air.<fam>.<type>` from the tables (fp32 only with
-`ftz`). -/
+/-- The scalar function and lane kind of `air.<fam>.<type>` from the tables (fp32 only when
+`ftz == t.tableFtz`; `exp2`/`fast_exp`/`fast_exp10` only when `t.hasExp2`). -/
 def fn? (t : Tab) (ftz : Bool) (name : String) : Option (FKind × (UInt64 → UInt64)) :=
   match name.splitOn "." with
   | ["air", fam, ty] =>
     if ty.endsWith "f16" && !ty.endsWith "bf16" then
       (halfFns.idxOf? fam).map fun j => (.half, half t j)
-    else if ty.endsWith "f32" && ftz then
+    else if ty.endsWith "f32" && ftz == t.tableFtz then
       match fam with
-      | "fast_rsqrt" => some (.float, rsqrt t)
-      | "fast_sqrt" => some (.float, sqrt t)
-      | "exp2" | "fast_exp2" => some (.float, exp2 t)
-      | "fast_exp" => some (.float, exp2Of t log2e)
-      | "fast_exp10" => some (.float, exp2Of t log2ten)
+      | "fast_rsqrt" => some (.float, rsqrt t ftz)
+      | "fast_sqrt" => some (.float, sqrt t ftz)
+      | "exp2" | "fast_exp2" => if t.hasExp2 then some (.float, exp2 t ftz) else none
+      | "fast_exp" => if t.hasExp2 then some (.float, exp2Of t ftz log2e) else none
+      | "fast_exp10" => if t.hasExp2 then some (.float, exp2Of t ftz log2ten) else none
       | _ => none
     else none
   | _ => none
 
 /-- A call of a tabled function by its name alone (`fn?` without the tables). -/
-def tabled (ftz : Bool) (name : String) : Bool :=
+def tabled (ftz : Bool) (name : String) (hasExp2 : Bool := true) (tableFtz : Bool := true) : Bool :=
   match name.splitOn "." with
   | ["air", fam, ty] =>
     (ty.endsWith "f16" && !ty.endsWith "bf16" && halfFns.contains fam) ||
-      (ty.endsWith "f32" && ftz && f32Fns.contains fam)
+      (ty.endsWith "f32" && ftz == tableFtz && (if hasExp2 then f32Fns else f32FnsNoExp2).contains fam)
   | _ => false
 
 /-- The tables' result of a call of `name` on `args`, when every lane is a float of its kind. -/
@@ -255,20 +308,36 @@ def exactAt (folds : Opnd → Bool) (f : PFn) (pc : Nat) : Bool := Id.run do
         | op => mathCall op
   return !bad 4 i.dst
 
+/-- In a partial (`AIRLMT02`, `hasExp2 = false`) table, `exp2`/`fast_exp2`/`fast_exp`/`fast_exp10`
+are never tabled so `ops` leaves them untouched (approximate). -/
+theorem ops_noExp2_untabled {P : Type} (t : Tab) (ht : t.hasExp2 = false) (ftz : Bool)
+    (o : Ops P) (fam ty : String)
+    (hfam : fam = "exp2" ∨ fam = "fast_exp2" ∨ fam = "fast_exp" ∨ fam = "fast_exp10")
+    (hty : ty.endsWith "f32" = true) (hnot16 : ty.endsWith "f16" = false)
+    (hsplit : ("air." ++ fam ++ "." ++ ty).splitOn "." = ["air", fam, ty])
+    (ctx : ThreadCtx) (rty : Ty) (args : Array Val) (m : P) :
+    (ops t ftz o).call ctx ("air." ++ fam ++ "." ++ ty) rty args m =
+      o.call ctx ("air." ++ fam ++ "." ++ ty) rty args m := by
+  apply ops_untabled
+  unfold fn?
+  rw [hsplit]
+  rcases hfam with rfl | rfl | rfl | rfl <;> simp [hnot16, hty, ht]
+
 /-- The tabled calls of `f` the table decides: `exactAt`, and not approximate by
 `ApproxRules.rules` whatever the value. -/
-def decided (ftz : Bool) (f : PFn) : Array Bool :=
+def decided (ftz : Bool) (f : PFn) (hasExp2 : Bool := true) (tableFtz : Bool := true) : Array Bool :=
   let (rs, folds) := ApproxRules.rules f
   f.code.mapIdx fun pc i => match i.op with
-    | .ext n _ _ => tabled ftz n && !(rs[pc]? matches some .always) && exactAt folds f pc
+    | .ext n _ _ => tabled ftz n hasExp2 tableFtz && !(rs[pc]? matches some .always) && exactAt folds f pc
     | _ => false
 
 /-- `f` with the approximate note of the `decided` calls cleared. -/
-def mark (ftz : Bool) (f : PFn) : PFn :=
-  let d := decided ftz f
+def mark (ftz : Bool) (f : PFn) (hasExp2 : Bool := true) (tableFtz : Bool := true) : PFn :=
+  let d := decided ftz f hasExp2 tableFtz
   { f with code := f.code.mapIdx fun pc i =>
     if d.getD pc false then { i with note := i.note &&& ~~~noteApprox } else i }
 
-def markProg (ftz : Bool) (p : Prog) : Prog := { p with fns := p.fns.map (mark ftz) }
+def markProg (ftz : Bool) (p : Prog) (hasExp2 : Bool := true) (tableFtz : Bool := true) : Prog :=
+  { p with fns := p.fns.map (mark ftz · hasExp2 tableFtz) }
 
 end AIRLean.Sem.MathTab

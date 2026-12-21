@@ -955,3 +955,4 @@ end AxiomAudit
   AIRLean.Sem.TensorProof.frag_bounds
   AIRLean.Sem.TensorProof.index_injective
   AIRLean.Sem.TensorProof.coopCoord_injective
+  AIRLean.Sem.MathTab.ops_noExp2_untabled

@@ -577,10 +577,13 @@ def test_gpu_validation_on_unchained_inputs_is_suspect(monkeypatch):
     assert tiers(a_valid=True) == [("oob-read", CONFIRMED)]
 
 
-def test_fast_tanh_and_fast_exp_ulp_bounds_avoid_false_definite(engine):
+def test_fast_tanh_and_fast_exp_ulp_bounds_avoid_false_definite(engine, monkeypatch):
     """M4 measured fast_tanh deviates by up to 19,270 ULP and fast_exp by up to 63.3 ULP.
     An fptosi/fcmp derived from fast_tanh or from fast_exp within the 128-ULP error band
     must never produce a DEFINITE finding; a clearly out-of-bounds fast_exp still stays DEFINITE."""
+    # Disable host math tables so SpecUlp's 128-ULP bound is exercised on both FTZ (M4) and
+    # non-FTZ (M6 AIRLMT03) hosts.
+    monkeypatch.setenv("AIRLEAN_NO_HOST_TABLES", "1")
     # fast_tanh(0.55) ~ 0.50052 -> * 8.0 ~ 4.004: must NOT be DEFINITE (fast_tanh error is unbounded)
     m_tanh = kernel(
         """  %p = getelementptr inbounds i32, i32 addrspace(1)* %in, i32 %gid

@@ -288,6 +288,8 @@ structure Launch where
   grid : Bool
   static : Nat
   dynamic : Option Nat
+  /-- Working threadgroup memory ceiling for this hardware profile (49152 on M1/M2, 65536 on M4). -/
+  tgLimit : Nat := tgWorks
 
 namespace Launch
 variable (l : Launch)
@@ -302,7 +304,7 @@ def threadsTier : Tier := if l.grid && decide (l.limit < l.threads) then .defini
 /-- `check_launch_limits`, threadgroup memory. -/
 def tgTier : Tier :=
   match l.dynamic with
-  | some d => if tgWorks < l.static + d then .definite else if tgApi < l.static + d then .suspect else .none
+  | some d => if l.tgLimit < l.static + d then .definite else if tgApi < l.static + d then .suspect else .none
   | none => .none
 
 /-- **launch-limit DEFINITE (threads).** Under `hskip` (MEASURED, `hazards.limits`: a dispatch
@@ -319,10 +321,10 @@ theorem threads_definite (Skipped : Launch → Prop)
   · cases h
 
 /-- **launch-limit DEFINITE (threadgroup memory).** Under `hcorrupt` (MEASURED: bytes of
-threadgroup memory past 64 KiB are not kept, with no error), a DEFINITE launch has corrupt
-threadgroup memory. -/
+threadgroup memory past `l.tgLimit` — 48 KiB on M1/M2, 64 KiB on M4 — are not kept, with no error),
+a DEFINITE launch has corrupt threadgroup memory. -/
 theorem tgmem_definite (Corrupt : Launch → Prop)
-    (hcorrupt : ∀ (l : Launch) d, l.dynamic = some d → tgWorks < l.static + d → Corrupt l)
+    (hcorrupt : ∀ (l : Launch) d, l.dynamic = some d → l.tgLimit < l.static + d → Corrupt l)
     (h : l.tgTier = .definite) : Corrupt l := by
   unfold tgTier at h
   split at h
@@ -332,10 +334,10 @@ theorem tgmem_definite (Corrupt : Launch → Prop)
     · split at h <;> cases h
   · cases h
 
-/-- Between the API's 32 KiB and 64 KiB the verdict is SUSPECT only: MEASURED, such launches
-compute correct results on M4 (a portability violation, not an observed failure). -/
+/-- Between the API's 32 KiB and `l.tgLimit` the verdict is SUSPECT only: MEASURED, such launches
+compute correct results on that chip (a portability violation, not an observed failure). -/
 theorem tgmem_suspect_works (h : l.tgTier = .suspect) :
-    ∃ d, l.dynamic = some d ∧ tgApi < l.static + d ∧ l.static + d ≤ tgWorks := by
+    ∃ d, l.dynamic = some d ∧ tgApi < l.static + d ∧ l.static + d ≤ l.tgLimit := by
   unfold tgTier at h
   split at h
   · rename_i d hd

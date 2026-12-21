@@ -654,9 +654,12 @@ def birth_causes(births: list, failures: list) -> None:
     "division by zero", "remainder by zero", "square root of a negative", "overflow", or ""
     when the IEEE facts say nothing (another intrinsic); a birth IEEE arithmetic cannot make
     (cause None) is a tool failure: the evaluator's result is wrong."""
+    from airlean.hw.registry import default_ftz_for
     from airlean.lean import nan as nanlean
+    hw_ftz = default_ftz_for()
+    eff_ftz = True if hw_ftz is None else hw_ftz
     reqs = [{"op": "birth", "inst": b["inst"], "callee": b["callee"], "kind": b["kind"],
-             "fast": bool(b.get("fast", False)), "ftz": True,
+             "fast": bool(b.get("fast", False)), "ftz": eff_ftz,
              "operands": [[nanlean.bits(x) for x in _lanes(v)] for v in b["operands"]],
              "result": [nanlean.bits(x) for x in _lanes(b["result"])]} for b in births]
     for b, a in zip(births, nanlean.ask(reqs)):

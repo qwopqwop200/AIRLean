@@ -276,10 +276,14 @@ def test_strict_and_noapprox_classification():
     va, vb = a.views[1], b.views[1]
     assert all(va.written) and set(va.state) == {2}        # transcendentals: approximate
     assert set(vb.state) == {1}                             # ... and nothing else
-    # plain fadd / conversions: exact
+    # plain fadd / conversions: normal/finite lanes exact; NaN and fp32-subnormal inputs to
+    # float->bfloat (lanes 0, 8, 9, 10) stay APPROX for cross-generation M1/M2/M4/M6 soundness.
     m2 = load_kernel(ll(), "dx_convert")
     c = diffexec.lean_run(air_file(m2), convert(), "strict")
-    assert set(c.views[4].state) == {1} and all(c.views[4].written)
+    assert all(c.views[4].written)
+    st4 = np.frombuffer(c.views[4].state, np.uint8).reshape(-1, 4)
+    approx_lanes = {0, 8, 9, 10}
+    assert all(set(st4[i]) == ({2} if i in approx_lanes else {1}) for i in range(len(st4)))
     # llvm.fmuladd with an inexact product: fused or not is the back end's choice
     m3 = load_kernel(ll(), "dx_arith")
     assert "llvm.fmuladd" in Path(ll()).read_text()

@@ -89,12 +89,20 @@ kernel void atan2_fix(device int* out [[buffer(0)]], device const float* y [[buf
 
 
 def test_fast_log_and_log2_truncation_definite_vs_integer_boundary(tmp_path):
-    """log2(20.0f) ≈ 4.3219 truncates to 4 across its entire ULP interval -> DEFINITE OOB;
-    log2(16.0f) == 4.0 straddles the integer boundary 4.0 (lo -> 3, hi -> 4) -> SUSPECT."""
+    """precise::log2(20.0f) ≈ 4.3219 and precise::log(12.0f) ≈ 2.4849 truncate cleanly across
+    their ULP interval -> DEFINITE OOB; precise::log2(16.0f) == 4.0 straddles 4.0 -> SUSPECT;
+    fast::log2/fast::log stay SUSPECT across generations (M1/M2 deviate by 55k–6.48M ULP)."""
     src_log2 = H + """
 kernel void log2_idx(device int* out [[buffer(0)]], device const float* a [[buffer(1)]],
                      uint i [[thread_position_in_grid]]) {
-    int idx = int(fast::log2(a[i])) + 32;
+    int idx = int(precise::log2(a[i])) + 32;
+    out[idx] = 1;
+}
+"""
+    src_plog = H + """
+kernel void plog_idx(device int* out [[buffer(0)]], device const float* a [[buffer(1)]],
+                     uint i [[thread_position_in_grid]]) {
+    int idx = int(precise::log(a[i])) + 32;
     out[idx] = 1;
 }
 """
@@ -105,7 +113,7 @@ kernel void flog_idx(device int* out [[buffer(0)]], device const float* a [[buff
     out[idx] = 1;
 }
 """
-    # Interior of (4, 5): entire ±18 ULP interval truncates to 4 -> DEFINITE verified by airlean-check
+    # Interior of (4, 5): entire precise::log2 ULP interval truncates to 4 -> DEFINITE
     res_ok = _run(tmp_path, "log2_idx", src_log2, [20.0] * 32)
     oobs = [f for f in res_ok.findings if f.kind == "oob-write" and f.tier == DEFINITE]
     assert oobs, res_ok.findings
@@ -116,11 +124,16 @@ kernel void flog_idx(device int* out [[buffer(0)]], device const float* a [[buff
     assert not [f for f in res_straddle.findings if f.tier == DEFINITE], res_straddle.findings
     assert any(f.tier == SUSPECT for f in res_straddle.findings), res_straddle.findings
 
-    # fast::log(12.0f) ≈ 2.4849 -> entire ULP interval truncates to 2 -> DEFINITE
+    # precise::log(12.0f) ≈ 2.4849 -> entire ULP interval truncates to 2 -> DEFINITE
+    res_plog = _run(tmp_path, "plog_idx", src_plog, [12.0] * 32)
+    oobs_pl = [f for f in res_plog.findings if f.kind == "oob-write" and f.tier == DEFINITE]
+    assert oobs_pl, res_plog.findings
+    assert all(str(f.details.get("lean", "")).startswith("verified:") for f in oobs_pl)
+
+    # fast::log(12.0f) -> unbounded on Apple7/Apple8 (M1/M2) -> MUST stay SUSPECT
     res_flog = _run(tmp_path, "flog_idx", src_flog, [12.0] * 32)
-    oobs_fl = [f for f in res_flog.findings if f.kind == "oob-write" and f.tier == DEFINITE]
-    assert oobs_fl, res_flog.findings
-    assert all(str(f.details.get("lean", "")).startswith("verified:") for f in oobs_fl)
+    assert not [f for f in res_flog.findings if f.tier == DEFINITE], res_flog.findings
+    assert any(f.tier == SUSPECT for f in res_flog.findings), res_flog.findings
 
 
 def test_fast_pow_affine_chain_definite_vs_boundary(tmp_path):

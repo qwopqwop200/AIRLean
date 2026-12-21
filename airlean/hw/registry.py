@@ -54,6 +54,8 @@ class HardwareProfile:
     verified_rules: tuple[str, ...]
     verified_sources: tuple[str, ...]
     allows_measured_tags: bool
+    fp32_ftz: bool = True
+    tensor_nax: bool = False
     notes: str = ""
 
     @property
@@ -90,6 +92,8 @@ class HardwareProfile:
             "verified_rules": list(self.verified_rules),
             "verified_sources": list(self.verified_sources),
             "allows_measured_tags": self.allows_measured_tags,
+            "fp32_ftz": self.fp32_ftz,
+            "tensor_nax": self.tensor_nax,
         }
         if self.notes:
             d["notes"] = self.notes
@@ -205,6 +209,12 @@ def validate_profile(
     if type(data.get("allows_measured_tags")) is not bool:
         errors.append("allows_measured_tags must be a boolean")
 
+    if "fp32_ftz" in data and type(data["fp32_ftz"]) is not bool:
+        errors.append("fp32_ftz must be a boolean")
+
+    if "tensor_nax" in data and type(data["tensor_nax"]) is not bool:
+        errors.append("tensor_nax must be a boolean")
+
     notes = data.get("notes", "")
     if not isinstance(notes, str):
         errors.append("notes must be a string")
@@ -235,6 +245,8 @@ def _parse_profile(path: Path) -> HardwareProfile:
         verified_rules=tuple(raw["verified_rules"]),
         verified_sources=tuple(raw["verified_sources"]),
         allows_measured_tags=raw["allows_measured_tags"],
+        fp32_ftz=raw.get("fp32_ftz", True),
+        tensor_nax=raw.get("tensor_nax", False),
         notes=raw.get("notes", ""),
     )
 
@@ -291,3 +303,51 @@ def known_mathtabs(profiles_dir: Path = PROFILES_DIR) -> dict[str, str]:
         if p.mathtab_sha256:
             by_chip.setdefault(p.chip, set()).add(p.mathtab_sha256)
     return {chip: next(iter(hashes)) for chip, hashes in by_chip.items() if len(hashes) == 1}
+
+
+def _family_number(family: str) -> int | None:
+    m = re.fullmatch(r"Apple([1-9][0-9]*)", norm_family(family))
+    return int(m.group(1)) if m else None
+
+
+def default_ftz_for(
+    build: tuple[str, str, str, str] | None = None,
+    *,
+    profiles_dir: Path = PROFILES_DIR,
+) -> bool | None:
+    """Return `False` when `build` (or the running host) does not flush fp32/bf16 subnormals even
+    with `air.compile.denorms_disable` (Apple11 M6), else `None` (follow AIR compile options)."""
+    if build is None:
+        try:
+            from airlean.tools import doctor
+            build = doctor.current_build()
+        except Exception:  # noqa: BLE001
+            return None
+    if not build or not any(build):
+        return None
+    prof = profile_for(*build, profiles_dir=profiles_dir)
+    if prof is not None:
+        return False if not prof.fp32_ftz else None
+    num = _family_number(build[0])
+    return False if (num is not None and num >= 11) else None
+
+
+def is_nax_build(
+    build: tuple[str, str, str, str] | None = None,
+    *,
+    profiles_dir: Path = PROFILES_DIR,
+) -> bool:
+    """True when `build` (or the running host) uses Neural Accelerators for Metal 4 tensor ops."""
+    if build is None:
+        try:
+            from airlean.tools import doctor
+            build = doctor.current_build()
+        except Exception:  # noqa: BLE001
+            return False
+    if not build or not any(build):
+        return False
+    prof = profile_for(*build, profiles_dir=profiles_dir)
+    if prof is not None:
+        return prof.tensor_nax
+    num = _family_number(build[0])
+    return num is not None and num >= 10

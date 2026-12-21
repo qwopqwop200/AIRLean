@@ -55,6 +55,17 @@ structure Machine (P M : Type) where
   /-- The GPU's measured math: `ops` computes the tabled functions from its
   tables (`Sem.MathTab`), and `simdgroup_matrix` products are its fma chain. -/
   measured : Bool := false
+  /-- Whether `measured` includes `exp2`/`fast_exp`/`fast_exp10` (`AIRLMT01`/`AIRLMT03` = true,
+  `AIRLMT02` = false). -/
+  measuredExp2 : Bool := true
+  /-- Whether `measured` fp32 tables were measured under FTZ (`AIRLMT01`/`AIRLMT02` = true,
+  `AIRLMT03` = false). -/
+  measuredTableFtz : Bool := true
+  /-- Whether fp32/bf16 hardware flushes subnormals to zero (`true` on Apple7–Apple9,
+  `false` on Apple11 M6 even when `air.compile.denorms_disable` is present). -/
+  ftz : Bool := true
+  /-- True on Neural Accelerator GPUs (Apple10+/Apple11 M6). -/
+  nax : Bool := false
 
 namespace Machine
 open Concrete
@@ -91,11 +102,11 @@ def strictBytes : Group.Mem Mem where
     pure bs
   store := Concrete.bytes.store
 
-/-- The concrete machine for module `mod` (fp32 denormals flushed as its compile options say,
-as `Machine.ftz`). -/
-def concrete (mod : IR.Module) : Machine Priv Mem :=
+/-- The concrete machine for module `mod` (fp32 denormals flushed as `ftz?` or its compile
+options say, as `Machine.ftz`). -/
+def concrete (mod : IR.Module) (ftz? : Option Bool := none) (nax : Bool := false) : Machine Priv Mem :=
   let L := Layout.ofModule mod
-  let ftz := mod.compileOptions.contains "air.compile.denorms_disable"
+  let ftz := ftz?.getD (mod.compileOptions.contains "air.compile.denorms_disable")
   { ops := strictOps L ftz
     priv := fun j => { base := privBase + privMax * j }
     bytes := strictBytes
@@ -111,7 +122,9 @@ def concrete (mod : IR.Module) : Machine Priv Mem :=
     probe := fun m p n w => match m.access p n w with
       | .ok _ => if w && (m.get? p.alloc).any (·.as == 2) then some (.constWrite p.alloc p.off n) else none
       | .error f => some f
-    allocSize := fun m a => (m.get? a).map (·.size) }
+    allocSize := fun m a => (m.get? a).map (·.size)
+    ftz
+    nax }
 
 end Machine
 

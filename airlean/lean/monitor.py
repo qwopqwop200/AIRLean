@@ -207,10 +207,21 @@ def write_launch(path: Path, ll, d, tgs, max_steps: int, seed: int, opt, case=No
     for k, (bid, m) in enumerate((gaps or {}).items()):
         (path / f"gap{k}.bin").write_bytes(bytes(m))
         files.append([bid, f"gap{k}.bin"])
+    opts_out = {k: getattr(opt, k, None) for k in OPTION_KEYS}
+    opt_nax = getattr(opt, "nax", None)
+    if opts_out.get("ftz") is None or opt_nax is None:
+        from airlean.hw.registry import default_ftz_for, is_nax_build
+        hw_build = (getattr(d, "extra", None) or {}).get("_hw_build")
+        if opts_out.get("ftz") is None:
+            opts_out["ftz"] = default_ftz_for(hw_build)
+        if opt_nax is None:
+            opt_nax = is_nax_build(hw_build)
+    if opt_nax:
+        opts_out["nax"] = True
     (path / "launch.json").write_text(json.dumps({
         "air": str(Path(ll).resolve()), "dispatch": "dispatch.json", "kernel": d.kernel,
         "threadgroups": [list(c) for c in tgs], "seed": seed, "max_steps_per_thread": max_steps,
-        "options": {k: getattr(opt, k) for k in OPTION_KEYS},
+        "options": opts_out,
         "max_buffer_bytes": opt.max_buffer_bytes,
         "sparse_from": runopts.SPARSE_FROM, "page": runopts.PAGE, "snapshots": snaps,
         **({"case": case} if case else {}), **({"gaps": files} if files else {})}))

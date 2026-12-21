@@ -185,6 +185,11 @@ def deviceMaxThreads : Int := 1024
 /-- `hazard.M4_TG_MEMORY_WORKS` (`assumptions.TG_MEMORY_WORKS`). -/
 def tgMemoryWorks : Int := 65536
 
+/-- Lowest verified `tgMemoryWorks` across committed hardware profiles (48 KiB on M1/M2). -/
+def minTestedTgMemoryWorks : Int :=
+  testedProfiles.foldl (fun acc p =>
+    if p.verifiedRules.contains "launch-tg-memory" then min acc p.tgMemoryWorks else acc) tgMemoryWorks
+
 /-- A strict non-negative integer, or 0 when absent (`null`); rejects booleans, floats, strings,
 and negative integers. -/
 def strictNatOr0 : Json → Option Int
@@ -221,8 +226,13 @@ def hazardLaunchRule (f : Finding) : Option String :=
     else
       match strictNatOr0 (f.d "static"), strictNatOr0 (f.d "dynamic") with
       | some s, some y =>
-        if s + y ≤ tgMemoryWorks then
-          some s!"threadgroup memory {s + y} bytes is not above the measured 64 KiB"
+        let lim := match f.d "tg_limit" with
+          | .null => tgMemoryWorks
+          | j => match strictInt j with
+            | some n => if minTestedTgMemoryWorks ≤ n && n ≤ tgMemoryWorks then n else tgMemoryWorks
+            | none => tgMemoryWorks
+        if s + y ≤ lim then
+          some s!"threadgroup memory {s + y} bytes is not above the measured {lim / 1024} KiB"
         else none
       | _, _ => malformed "static or dynamic must be non-negative integers"
   else some s!"no launch-limit rule for {f.tier} {pyStr what}"
@@ -575,7 +585,13 @@ def HardwareProfile.supports (p : HardwareProfile) (f : Finding) : Bool :=
     | .str s => !measuredSources.contains s || p.verifiedSources.contains s
     | _ => true
   let tagOk := !(truthy (f.d "measured") || truthy (f.d "math_tables")) || p.allowsMeasuredTags
-  ruleOk && srcOk && tagOk
+  let tgOk := match f.d "rule" with
+    | .str "launch-tg-memory" =>
+      match strictNatOr0 (f.d "static"), strictNatOr0 (f.d "dynamic") with
+      | some s, some y => decide (p.tgMemoryWorks < s + y)
+      | _, _ => true
+    | _ => true
+  ruleOk && srcOk && tagOk && tgOk
 
 /-- Hardware build gate over an explicit optional profile (total over all profiles and findings). -/
 def hwGateWith (f : Finding) (prof : Option HardwareProfile) : Bool × String :=
@@ -1111,7 +1127,18 @@ theorem HardwareProfile.supports_unmeasured (p : HardwareProfile) (f : Finding)
       | _ => true) = true := by
     cases h : f.d "source" <;> simp only [h] at hsrc ⊢
     rw [hsrc]; rfl
-  simp only [hr, hs, hmtag, hmtab, Bool.or_self, Bool.not_false, Bool.true_or, Bool.and_self]
+  have htg : (match f.d "rule" with
+      | .str "launch-tg-memory" =>
+        match strictNatOr0 (f.d "static"), strictNatOr0 (f.d "dynamic") with
+        | some s, some y => decide (p.tgMemoryWorks < s + y)
+        | _, _ => true
+      | _ => true) = true := by
+    cases h : f.d "rule" <;> simp only [h] at hrule ⊢
+    rename_i r
+    split
+    · rename_i heq; injection heq with hr'; subst hr'; simp [measuredRules] at hrule
+    · rfl
+  simp only [hr, hs, hmtag, hmtab, htg, Bool.or_self, Bool.not_false, Bool.true_or, Bool.and_self]
 
 /-- The hardware build gate never makes a verdict stronger. -/
 theorem hwGate_rank (f : Finding) (fam mac bld chip : String) :

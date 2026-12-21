@@ -1010,11 +1010,11 @@ def alwaysApprox (folds : Eval.Opnd → Bool) (r : Option ApproxRules.ARule) (op
 above); `unknowns` then rewrites the `noteApprox` ones. With `tab` (the machine computes the
 tabled math functions from the GPU's tables, `ftz` its flag) a call `MathTab.decided` keeps its
 value, and so does a `simdgroup_matrix` operation (the GPU's fma chain, `Combine.mma8`). -/
-def approxNotes (p : Eval.Prog) (tab : Option Bool := none) : Eval.Prog :=
+def approxNotes (p : Eval.Prog) (tab : Option (Bool × Bool × Bool) := none) : Eval.Prog :=
   { p with fns := p.fns.map fun f =>
     let (rs, folds) := ApproxRules.rules f
     let dec := match tab with
-      | some ftz => MathTab.decided ftz f
+      | some (ftz, hasExp2, tableFtz) => MathTab.decided ftz f hasExp2 tableFtz
       | none => #[]
     { f with code := f.code.mapIdx fun pc i =>
       if dec.getD pc false then { i with note := i.note &&& ~~~Eval.noteApprox }
@@ -3502,7 +3502,8 @@ def replayPort {P M : Type} (ops : Ops P) (cd : GroupEval.Codec) (bytes : Group.
     (poisonOf : Ty → Option Val) (probe : Ptr → Nat → Bool → Option Fault)
     (want : Nat → Nat → Fault → Bool) (unknownMem : Nat → Bool)
     (slots : Array (Nat × Nat × ByteArray)) (isPrivate : Nat → Bool)
-    (allocs : Array (AddrSpace × Nat × Nat)) (hk : Hooks) : Tensor.Port (TensorSt P M) where
+    (allocs : Array (AddrSpace × Nat × Nat)) (hk : Hooks) (nax : Bool := false) : Tensor.Port (TensorSt P M) where
+  nax := nax
   ld j line p sp ty := do
     let s ← get
     let some rt := s.rts.get? j | Tensor.fb "a tensor operation's thread"
@@ -3872,9 +3873,9 @@ def replay (fill : String) (d : Dispatch) (line : Json) (bytesOf : Binding → B
                           ops := gaOps la.ga poisonOf (Texture.samplerOps mach.ops) }
   let texs := la.texs.map (Texture.snapshot mach.lax la.mem)
   let un (w : String) : Outcome × Bool := (.unsupported w, la.gen)
-  let ftz := mod.compileOptions.contains "air.compile.denorms_disable"
+  let ftz := mach.ftz
   let prog := unknowns mod (approxNotes (Eval.prepare mach.ops mod (la.globals.lookup ·))
-    (if mach.measured then some ftz else none))
+    (if mach.measured then some (ftz, mach.measuredExp2, mach.measuredTableFtz) else none))
   let some fi := prog.find? d.kernel | return un "the kernel was not compiled"
   let (genericSet, sharedSet, spaceMap) : Std.HashSet Nat × Std.HashSet Nat × Std.HashMap Nat AddrSpace :=
     la.allocs.foldl (fun (g, sh, sp) (as, a, _) =>
@@ -3965,7 +3966,7 @@ def replay (fill : String) (d : Dispatch) (line : Json) (bytesOf : Binding → B
     let bytes := roCheck bytes
     let ths := (← threadsOf tg).map ({ · with nanExact })
     let nx := go ops probe want unk hk
-    let port := replayPort ops cd bytes poisonOf probe want unk la.slots mach.isPrivate la.allocs hk
+    let port := replayPort ops cd bytes poisonOf probe want unk la.slots mach.isPrivate la.allocs hk mach.nax
     let st := Group.start nx (fun j => ths.getD j default) ths.size (tgLinOf tg) m
     pure (replayLoop nx bytes port poisonOf lim.moveCap { st with traceCap := cap } sch)
   -- a threadgroup that parks on a spin-wait runs again after the threadgroups launched before

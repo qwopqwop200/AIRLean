@@ -31,6 +31,8 @@ structure HardwareProfile where
   verifiedRules : List String := measuredRules
   verifiedSources : List String := measuredSources
   allowsMeasuredTags : Bool := true
+  fp32Ftz : Bool := true
+  tensorNax : Bool := false
   deriving Repr, BEq
 
 def normFamily (s : String) : String :=
@@ -51,6 +53,35 @@ def normChip (s : String) : String :=
 
 /-- Generated from `airlean/hw/profiles/*.json` by `scripts/sync_hw_profiles.py`. -/
 def testedProfiles : List HardwareProfile := [
+  { id := "apple-m6-macos-27.2-26b123"
+    family := "Apple11"
+    macos := "27.2"
+    osBuild := "26B123"
+    chip := "Apple M6"
+    simdWidth := 32
+    maxThreads := 1024
+    tgMemoryApiLimit := 32768
+    tgMemoryWorks := 65536
+    gridAxisWrap := 4294967296
+    verifiedRules := [
+      "race-relaxed-flag",
+      "grid-axis-wrap",
+      "launch-threads",
+      "launch-tg-memory",
+      "dispatch-race",
+      "dispatch-race-war-waw",
+      "gpu-interp-mismatch",
+      "format-signature",
+      "misaligned-merged-load"
+    ]
+    verifiedSources := [
+      "diffexec",
+      "fuzz",
+      "op-cpu-check"
+    ]
+    allowsMeasuredTags := true
+    fp32Ftz := false
+    tensorNax := true },
   { id := "apple-m1-macos-26.7-25g342"
     family := "Apple7"
     macos := "26.7"
@@ -73,7 +104,9 @@ def testedProfiles : List HardwareProfile := [
       "fuzz",
       "op-cpu-check"
     ]
-    allowsMeasuredTags := false },
+    allowsMeasuredTags := false
+    fp32Ftz := true
+    tensorNax := false },
   { id := "apple-m2-macos-26.7-25g342"
     family := "Apple8"
     macos := "26.7"
@@ -96,7 +129,9 @@ def testedProfiles : List HardwareProfile := [
       "fuzz",
       "op-cpu-check"
     ]
-    allowsMeasuredTags := false },
+    allowsMeasuredTags := false
+    fp32Ftz := true
+    tensorNax := false },
   { id := "apple-m4-pro-macos-27.2-26b123"
     family := "Apple9"
     macos := "27.2"
@@ -123,7 +158,9 @@ def testedProfiles : List HardwareProfile := [
       "fuzz",
       "op-cpu-check"
     ]
-    allowsMeasuredTags := true }
+    allowsMeasuredTags := true
+    fp32Ftz := true
+    tensorNax := false }
 ]
 
 /-- Builds `(GPU family, macOS major.minor, OS build, chip)` with a committed hardware profile. -/

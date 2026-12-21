@@ -171,6 +171,8 @@ def test_hw_profile_derive_from_results_full_and_partial():
         gpu_validation_ok=True,
     )
     assert m1_prof.limits.tg_memory_works == 49152
+    assert m1_prof.fp32_ftz is True
+    assert m1_prof.tensor_nax is False
     assert set(m1_prof.verified_rules) == {
         "grid-axis-wrap",
         "launch-threads",
@@ -181,6 +183,44 @@ def test_hw_profile_derive_from_results_full_and_partial():
     }
     assert set(m1_prof.verified_sources) == {"fuzz", "op-cpu-check"}
     assert m1_prof.allows_measured_tags is False
+
+    # M6 (Apple11)-style non-FTZ fp32/bf16 + NAX + skipped >64 KiB panic entries -> full 9/9
+    m6_like = json.loads(json.dumps(baseline))
+    m6_like["fp.denormals"]["f32_safe"]["x+0"] = "2.15239e-42"
+    m6_like["fp.denormals"]["f32_fast"]["x+0"] = "2.15239e-42"
+    m6_like["fp.arithmetic"]["f32_safe"]["mul"]["bit_exact_vs_correctly_rounded_no_ftz"] = 1.0
+    m6_like["fp.conversions"]["safe"]["bf16_eq_rne_ftz_input"] = 0.996188
+    m6_like["fp.conversions"]["safe"]["bf16_eq_rne"] = 1.0
+    m6_like["fp.fract_mix_sign"]["safe"]["sign_f32_mismatches"] = 42
+    m6_like["fp.fract_mix_sign"]["safe"]["precise_fract_f32_mismatches"] = 42
+    m6_like["tensor"]["layout"]["half_half_float_16x32x16_1sg"]["formula_check"]["simdgroup_matrix_mapping_fraction"] = 0.25
+    m6_like["hazards.limits"]["tg_fill/dynamic_98304B/1tg"] = {"status": 0, "completed": False, "error": "skipped on Apple11"}
+    m6_like["hazards.limits"]["tg_fill/dynamic_98304B/128tg"] = {"status": 0, "completed": False, "error": "skipped on Apple11"}
+    m6_like["hazards.limits"]["tg_fill/dynamic_131072B/1tg"] = {"status": 0, "completed": False, "error": "skipped on Apple11"}
+    m6_like["hazards.limits"]["tg_fill/dynamic_131072B/128tg"] = {"status": 0, "completed": False, "error": "skipped on Apple11"}
+    m6_prof = hp.derive_profile(
+        m6_like,
+        chip="Apple M6",
+        family="Apple11",
+        macos="27.2",
+        os_build="26B123",
+        mathtab_sha256="cf56e8762301c7f3c630c91642a60b276870920e49381f64aad1a7f70acb8032",
+        canaries_ok=True,
+    )
+    assert m6_prof.is_full
+    assert m6_prof.fp32_ftz is False
+    assert m6_prof.tensor_nax is True
+    assert m6_prof.limits.tg_memory_works == 65536
+
+
+def test_default_ftz_and_nax_helpers():
+    assert registry.default_ftz_for(("Apple9", "27.2", "26B123", "Apple M4 Pro")) is None
+    assert registry.default_ftz_for(("Apple7", "26.7", "25G342", "Apple M1")) is None
+    assert registry.default_ftz_for(("Apple11", "27.2", "26B123", "Apple M6")) is False
+    assert registry.default_ftz_for(("Apple12", "28.0", "27A1", "Apple M7")) is False
+    assert registry.is_nax_build(("Apple9", "27.2", "26B123", "Apple M4 Pro")) is False
+    assert registry.is_nax_build(("Apple11", "27.2", "26B123", "Apple M6")) is True
+    assert registry.is_nax_build(("Apple10", "27.2", "26B123", "Apple M5")) is True
 
 
 def test_hw_profile_run_live_probes_uses_args_kwarg(monkeypatch):
@@ -218,14 +258,22 @@ def mkF (tier : String) (det : List (String × Json)) : Finding :=
     address := .null, thread := .null, otherThread := .null, details := Json.mkObj det }
 def partialProf : HardwareProfile :=
   { id := "test-m2", family := "Apple8", macos := "26.2", osBuild := "25C56", chip := "Apple M2",
-    verifiedRules := ["launch-threads"], verifiedSources := [], allowsMeasuredTags := false }
+    tgMemoryWorks := 49152,
+    verifiedRules := ["launch-threads", "launch-tg-memory"], verifiedSources := [], allowsMeasuredTags := false }
+def fullM4 : HardwareProfile :=
+  { id := "test-m4", family := "Apple9", macos := "27.2", osBuild := "26B123", chip := "Apple M4 Pro",
+    tgMemoryWorks := 65536,
+    verifiedRules := measuredRules, verifiedSources := measuredSources, allowsMeasuredTags := true }
 #eval
   let okVerified := hwGateWith (mkF DEFINITE [("rule", .str "launch-threads")]) (some partialProf) == (false, DEFINITE)
   let capUnverifiedRule := hwGateWith (mkF DEFINITE [("rule", .str "dispatch-race")]) (some partialProf) == (true, SUSPECT)
   let capUnverifiedSrc := hwGateWith (mkF CONFIRMED [("source", .str "diffexec")]) (some partialProf) == (true, SUSPECT)
   let capTag := hwGateWith (mkF DEFINITE [("measured", .bool true)]) (some partialProf) == (true, SUSPECT)
   let okSpecOnly := hwGateWith (mkF DEFINITE [("rule", .str "out-of-bounds")]) (some partialProf) == (false, DEFINITE)
-  if okVerified && capUnverifiedRule && capUnverifiedSrc && capTag && okSpecOnly then "OK" else "FAIL"
+  let tg56k := mkF DEFINITE [("rule", .str "launch-tg-memory"), ("static", .num 0), ("dynamic", .num 57344)]
+  let okTgM2 := hwGateWith tg56k (some partialProf) == (false, DEFINITE)
+  let capTgM4 := hwGateWith tg56k (some fullM4) == (true, SUSPECT)
+  if okVerified && capUnverifiedRule && capUnverifiedSrc && capTag && okSpecOnly && okTgM2 && capTgM4 then "OK" else "FAIL"
 """
     r = subprocess.run(
         ["lake", "env", "lean", "--stdin"],
