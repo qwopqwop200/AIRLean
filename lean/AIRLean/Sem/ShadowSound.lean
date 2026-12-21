@@ -1980,28 +1980,16 @@ theorem extractValueSh_agree : ∀ {idx : List Nat} {agg : Shd} {v1 v2 r1 r2 : V
   | _ :: _, _, .agg _, .undef .., _, _, _, _, h2 | _ :: _, _, .agg _, .vec .., _, _, _, _, h2 => by
     simp [extractVal] at h2
 
-/-- When `insertValueSh` expands a uniform shadow `.one _` into an array of length `n`, the
-corresponding aggregate value has size `n` (automatically true for single-index `idx = [i]` when
-`n` is the aggregate's size). -/
-def InsertSizes : Shd → Val → Nat → List Nat → Prop
-  | _, _, _, [] => True
-  | .many xs, .agg es, n, i :: is =>
-      ∀ (hi : i < xs.size) (he : i < es.size), InsertSizes xs[i] es[i] n is
-  | .one s, .agg es, n, i :: is =>
-      es.size = n ∧ ∀ (he : i < es.size), InsertSizes (.one s) es[i] n is
-  | _, _, _, _ :: _ => True
-
 /-- Relational soundness of `insertValueSh` matching `Eval.insertVal`. -/
-theorem insertValueSh_agree : ∀ {idx : List Nat} {agg elt : Shd} {n : Nat} {v1 v2 e1 e2 r1 r2 : Val},
+theorem insertValueSh_agree : ∀ {idx : List Nat} {agg elt : Shd} {v1 v2 e1 e2 r1 r2 : Val},
     ShdAgree agg v1 v2 → ShdAgree elt e1 e2 →
-    InsertSizes agg v1 n idx →
     SameShape v1 v2 →
     insertVal v1 idx e1 = .ok r1 → insertVal v2 idx e2 = .ok r2 →
-    ShdAgree (insertValueSh agg elt n idx) r1 r2
-  | [], _, _, _, _, _, _, _, _, _, _, he, _, _, h1, h2 => by
+    ShdAgree (insertValueSh agg elt v1 idx) r1 r2
+  | [], _, _, _, _, _, _, _, _, _, he, _, h1, h2 => by
     simp only [insertVal, pure, Except.pure, Except.ok.injEq] at h1 h2
     subst h1; subst h2; exact he
-  | i :: is, agg, elt, n, .agg es1, .agg es2, e1, e2, r1, r2, ha, he, hsz, hss, h1, h2 => by
+  | i :: is, agg, elt, .agg es1, .agg es2, e1, e2, r1, r2, ha, he, hss, h1, h2 => by
     simp only [insertVal] at h1 h2
     split at h1
     · next hi1 =>
@@ -2020,12 +2008,13 @@ theorem insertValueSh_agree : ∀ {idx : List Nat} {agg elt : Shd} {n : Nat} {v1
             | scalar hv _ => simp [isScalarVal] at hv
             | agg hes_sz hes_ss =>
               have hinner_agree := shdAgree_get_agg ha hi1 hi2
+              have hsub : es1.getD i default = es1[i] := by simp [Array.getD, hi1]
               cases ha with
               | @agg xs _ _ hxs _ hxl =>
                 have hix : i < xs.size := by omega
-                have hinner : ShdAgree (insertValueSh xs[i] elt n is) x1 x2 :=
-                  insertValueSh_agree (hxl i hix) he (hsz hix hi1) (hes_ss i hi1) hx1 hx2
-                simp only [insertValueSh]
+                have hinner : ShdAgree (insertValueSh xs[i] elt es1[i] is) x1 x2 :=
+                  insertValueSh_agree (hxl i hix) he (hes_ss i hi1) hx1 hx2
+                simp only [insertValueSh, hsub]
                 refine .agg (by simp [hxs]) (by simp [hes_sz]) fun j hj => ?_
                 simp only [Array.size_modify] at hj
                 by_cases hji : j = i
@@ -2036,11 +2025,10 @@ theorem insertValueSh_agree : ∀ {idx : List Nat} {agg elt : Shd} {n : Nat} {v1
                   simp only [Array.getElem_modify_of_ne hne, Array.getElem_set, ite_eq_right hne]
                   exact hxl j hj
               | one hagg =>
-                obtain ⟨hn_eq, hsz_in⟩ := hsz
-                have hinner : ShdAgree (insertValueSh (.one _) elt n is) x1 x2 :=
-                  insertValueSh_agree hinner_agree he (hsz_in hi1) (hes_ss i hi1) hx1 hx2
-                simp only [insertValueSh]
-                refine .agg (by simp [hn_eq]) (by simp [hes_sz]) fun j hj => ?_
+                have hinner : ShdAgree (insertValueSh (.one _) elt es1[i] is) x1 x2 :=
+                  insertValueSh_agree hinner_agree he (hes_ss i hi1) hx1 hx2
+                simp only [insertValueSh, hsub]
+                refine .agg (by simp) (by simp [hes_sz]) fun j hj => ?_
                 simp only [Array.size_modify, Array.size_replicate] at hj
                 by_cases hji : j = i
                 · subst hji
@@ -2052,19 +2040,21 @@ theorem insertValueSh_agree : ∀ {idx : List Nat} {agg elt : Shd} {n : Nat} {v1
                   exact shdAgree_get_agg (.one hagg) (by omega : j < es1.size) (by omega : j < es2.size)
       · cases h2
     · cases h1
-  | _ :: _, _, _, _, .int .., _, _, _, _, _, _, _, _, _, h1, _
-  | _ :: _, _, _, _, .flt .., _, _, _, _, _, _, _, _, _, h1, _
-  | _ :: _, _, _, _, .ptr .., _, _, _, _, _, _, _, _, _, h1, _
-  | _ :: _, _, _, _, .poison .., _, _, _, _, _, _, _, _, _, h1, _
-  | _ :: _, _, _, _, .undef .., _, _, _, _, _, _, _, _, _, h1, _
-  | _ :: _, _, _, _, .vec .., _, _, _, _, _, _, _, _, _, h1, _ => by
+  | _ :: _, _, _, .int .., _, _, _, _, _, _, _, _, h1, _
+  | _ :: _, _, _, .wide .., _, _, _, _, _, _, _, _, h1, _
+  | _ :: _, _, _, .flt .., _, _, _, _, _, _, _, _, h1, _
+  | _ :: _, _, _, .ptr .., _, _, _, _, _, _, _, _, h1, _
+  | _ :: _, _, _, .poison .., _, _, _, _, _, _, _, _, h1, _
+  | _ :: _, _, _, .undef .., _, _, _, _, _, _, _, _, h1, _
+  | _ :: _, _, _, .vec .., _, _, _, _, _, _, _, _, h1, _ => by
     simp [insertVal] at h1
-  | _ :: _, _, _, _, .agg _, .int .., _, _, _, _, _, _, _, _, _, h2
-  | _ :: _, _, _, _, .agg _, .flt .., _, _, _, _, _, _, _, _, _, h2
-  | _ :: _, _, _, _, .agg _, .ptr .., _, _, _, _, _, _, _, _, _, h2
-  | _ :: _, _, _, _, .agg _, .poison .., _, _, _, _, _, _, _, _, _, h2
-  | _ :: _, _, _, _, .agg _, .undef .., _, _, _, _, _, _, _, _, _, h2
-  | _ :: _, _, _, _, .agg _, .vec .., _, _, _, _, _, _, _, _, _, h2 => by
+  | _ :: _, _, _, .agg _, .int .., _, _, _, _, _, _, _, _, h2
+  | _ :: _, _, _, .agg _, .wide .., _, _, _, _, _, _, _, _, h2
+  | _ :: _, _, _, .agg _, .flt .., _, _, _, _, _, _, _, _, h2
+  | _ :: _, _, _, .agg _, .ptr .., _, _, _, _, _, _, _, _, h2
+  | _ :: _, _, _, .agg _, .poison .., _, _, _, _, _, _, _, _, h2
+  | _ :: _, _, _, .agg _, .undef .., _, _, _, _, _, _, _, _, h2
+  | _ :: _, _, _, .agg _, .vec .., _, _, _, _, _, _, _, _, h2 => by
     simp [insertVal] at h2
 
 /-! ## Fast path `mfast` soundness -/

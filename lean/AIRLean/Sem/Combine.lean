@@ -124,8 +124,10 @@ def fop (op : RedOp) (k : FKind) (ftz : Bool) : Option ((UInt64 → UInt64 → F
   match op with
   | .sum => some (Float.binop .add k ftz, Float.signBit k)
   | .product => some (Float.binop .mul k ftz, Float.one k)
-  | .min => some (fun a b => ⟨fpick false fz k a b, false⟩, Float.qnan k)
-  | .max => some (fun a b => ⟨fpick true fz k a b, false⟩, Float.qnan k)
+  | .min => some (fun a b => ⟨fpick false fz k a b,
+      k == .double && Float.isNaN .double a && Float.isNaN .double b⟩, Float.qnan k)
+  | .max => some (fun a b => ⟨fpick true fz k a b,
+      k == .double && Float.isNaN .double a && Float.isNaN .double b⟩, Float.qnan k)
   | _ => none
 
 /-- `intrinsics._sklansky_steps`: per distance `d = 1, 2, 4, ...`, the lanes in the upper half of
@@ -172,7 +174,9 @@ def floatCol (op : RedOp) (k : FKind) (ftz : Bool) (scan : Option Bool) (xs : Ar
   match scan with
   | none =>
     match op with
-    | .min | .max => pure (Array.replicate xs.size (xs.foldl (fun a b => (g a b).bits) idn), false)
+    | .min | .max =>
+      let r := xs.foldl (fun a b => (g a b).bits) idn
+      pure (Array.replicate xs.size r, k == .double && Float.isNaN .double r)
     | _ => let (r, ap) := butterfly g xs; pure (Array.replicate xs.size r, ap)
   | some incl =>
     let (sk, ap) := sklansky g xs

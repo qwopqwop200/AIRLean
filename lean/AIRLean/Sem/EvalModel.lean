@@ -515,7 +515,8 @@ def FitsRead (L : Layout) : Nat → Ty → Nat → Prop
     | .struct fs packed =>
       ∀ offs, L.fieldOffsets fs packed = .ok offs →
         ∀ p ∈ fs.zip offs, p.2 ≤ n ∧ FitsRead L fuel p.1 (n - p.2)
-    | t' => leafSize t' ≤ n
+    | t'@(.int _) | t'@(.float _) | t'@(.ptr _ _) => leafSize t' ≤ n
+    | _ => True
 
 private theorem list_mapM_congr {α β : Type} {f g : α → R β} :
     ∀ (l : List α), (∀ x ∈ l, f x = g x) → l.mapM f = l.mapM g
@@ -720,13 +721,7 @@ private theorem readF_congr (L : Layout) (d₁ s₁ d₂ s₂ : ByteArray) :
           rw [hd]
         · simp only [Bool.false_eq_true, ite_false, ite_true]
       · simp only [ite_true]
-    | void | label | metadata | func _ _ _ | named _ =>
-      rw [hrt] at hfit; dsimp only at hfit ⊢
-      have h8 : 8 ≤ n := hfit
-      have hp := anyEq_congr_iff s₁ s₂ o₁ o₂ stPoison 8 (fun j hj => (hbyte j (by omega)).1)
-      have hu := anyEq_congr_iff s₁ s₂ o₁ o₂ stUndef 8 (fun j hj => (hbyte j (by omega)).2.1)
-      simp only [leafSize, hp, hu, readLeaf]
-      rfl
+    | void | label | metadata | func _ _ _ | named _ => rfl
 
 theorem decode_congr (L : Layout) (t : Ty) (d₁ s₁ d₂ s₂ : ByteArray) (o₁ o₂ n : Nat)
     (hbyte : ∀ j < n,
@@ -859,9 +854,11 @@ def evalOpDet (L : Layout) (ftz : Bool) (ctx : ThreadCtx) (k : EvalOp) (vs : Lis
     | b :: is =>
       if Eval.isUnset b || is.any Eval.isUnset then
         .error (.unsupported "use of a local before its definition")
-      else if Eval.hasPoison b || is.any Eval.hasPoison then pure pz
+      else if Eval.isPoison b || is.any Eval.isPoison then pure pz
       else match b with
-        | .undef _ => pure (Eval.undefOf pz)
+        | .undef _ =>
+          if is.any Eval.hasPoison then Concrete.gep L srcTy b (is.toArray.map Eval.choose)
+          else pure (Eval.undefOf pz)
         | _ => Concrete.gep L srcTy b (is.toArray.map Eval.choose)
     | [] => .error (.unsupported "gep arity")
   | .extractelement pz _ =>
@@ -1102,9 +1099,14 @@ theorem evalSem_ok (L : Layout) (ftz : Bool) (ctx : ThreadCtx) (sizes : Nat → 
                 left; simp [TaintNIFull.Sem.allocOf, evalSem, hpz]
               · cases b with
                 | undef _ =>
-                  simp only [pure, Except.pure, Except.ok.injEq] at hdet
-                  subst hdet
-                  left; simp [TaintNIFull.Sem.allocOf, evalSem, evalAddr_undefOf_none hpz]
+                  dsimp only at hdet
+                  split at hdet
+                  · rcases gep_allocOf hdet with hnone | heq
+                    · left; simp [TaintNIFull.Sem.allocOf, evalSem, hnone]
+                    · right; exact ⟨0, by simp, _, rfl, heq⟩
+                  · simp only [pure, Except.pure, Except.ok.injEq] at hdet
+                    subst hdet
+                    left; simp [TaintNIFull.Sem.allocOf, evalSem, evalAddr_undefOf_none hpz]
                 | _ =>
                   dsimp only at hdet
                   rcases gep_allocOf hdet with hnone | heq
@@ -2915,7 +2917,10 @@ theorem eval_step_sim {α : Type} (L : Layout) (ftz : Bool) (p : Eval.Prog) (hoo
     have hany_unset : (idx.map (Eval.fetch regs)).toList.any Eval.isUnset =
         (idx.map (Eval.fetch regs)).any Eval.isUnset := by
       simp
-    have hany_pois : (idx.map (Eval.fetch regs)).toList.any Eval.hasPoison =
+    have hany_pois : (idx.map (Eval.fetch regs)).toList.any Eval.isPoison =
+        (idx.map (Eval.fetch regs)).any Eval.isPoison := by
+      simp
+    have hany_hp : (idx.map (Eval.fetch regs)).toList.any Eval.hasPoison =
         (idx.map (Eval.fetch regs)).any Eval.hasPoison := by
       simp
     dsimp only
@@ -2925,7 +2930,7 @@ theorem eval_step_sim {α : Type} (L : Layout) (ftz : Bool) (p : Eval.Prog) (hoo
       simp only [List.map_cons, hfb, hmap, evalOpDet, hany_unset, hu, ite_true] at hsim
       exact .inl ⟨_, _, _, hsim⟩
     · rw [ite_eq_right hu]
-      by_cases hp : (Eval.hasPoison (Eval.fetch regs base) || (idx.map (Eval.fetch regs)).any Eval.hasPoison) = true
+      by_cases hp : (Eval.isPoison (Eval.fetch regs base) || (idx.map (Eval.fetch regs)).any Eval.isPoison) = true
       · rw [ite_eq_left hp]
         have hsim := sim_op_step (L := L) (ftz := ftz) hcfg hB hI hd hnext
         have hdet : evalOpDet L ftz ctx (.gep srcTy fl pz (ins.note &&& noteApprox != 0))
@@ -2940,14 +2945,31 @@ theorem eval_step_sim {α : Type} (L : Layout) (ftz : Bool) (p : Eval.Prog) (hoo
         case undef =>
           dsimp only
           rw [hb] at hu hp
-          have hsim := sim_op_step (L := L) (ftz := ftz) hcfg hB hI hd hnext
-          have hdet : evalOpDet L ftz ctx (.gep srcTy fl pz (ins.note &&& noteApprox != 0))
-              ((rb :: ris).map c.s.reg) = .ok (Eval.undefOf pz) := by
-            simp only [List.map_cons, hfb, hmap, evalOpDet, hany_unset, hany_pois, hb, hu, hp,
-              ite_false]; rfl
-          rw [hdet] at hsim
-          obtain ⟨c', hst, hcf⟩ := hsim
-          exact ⟨rfl, c', .inl hst, hcf _⟩
+          by_cases hhp : (idx.map (Eval.fetch regs)).any Eval.hasPoison = true
+          · rw [ite_eq_left hhp]
+            rw [ops_gep]
+            have hsim := sim_op_step (L := L) (ftz := ftz) hcfg hB hI hd hnext
+            have hdet : evalOpDet L ftz ctx (.gep srcTy fl pz (ins.note &&& noteApprox != 0))
+                ((rb :: ris).map c.s.reg) =
+                Concrete.gep L srcTy (Eval.fetch regs base) ((idx.map (Eval.fetch regs)).map Eval.choose) := by
+              simp only [List.map_cons, hfb, hmap, evalOpDet, hany_unset, hany_pois, hany_hp,
+                hb, hu, hp, hhp, Array.toArray_toList, Bool.false_eq_true, ite_false, ite_true]
+            rw [hb] at hdet; rw [hdet] at hsim
+            cases hr : Concrete.gep L srcTy (Eval.fetch regs base) ((idx.map (Eval.fetch regs)).map Eval.choose) with
+            | error flt =>
+              rw [hb] at hr; rw [hr] at hsim ⊢; exact .inl ⟨_, _, _, hsim⟩
+            | ok v =>
+              rw [hb] at hr; rw [hr] at hsim ⊢
+              obtain ⟨c', hst, hcf⟩ := hsim; exact ⟨rfl, c', .inl hst, hcf _⟩
+          · rw [ite_eq_right hhp]
+            have hsim := sim_op_step (L := L) (ftz := ftz) hcfg hB hI hd hnext
+            have hdet : evalOpDet L ftz ctx (.gep srcTy fl pz (ins.note &&& noteApprox != 0))
+                ((rb :: ris).map c.s.reg) = .ok (Eval.undefOf pz) := by
+              simp only [List.map_cons, hfb, hmap, evalOpDet, hany_unset, hany_pois, hany_hp,
+                hb, hu, hp, hhp, Bool.false_eq_true, ite_false]; rfl
+            rw [hdet] at hsim
+            obtain ⟨c', hst, hcf⟩ := hsim
+            exact ⟨rfl, c', .inl hst, hcf _⟩
         all_goals
           dsimp only
           rw [hb] at hu hp

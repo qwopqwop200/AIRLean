@@ -245,6 +245,14 @@ theorem writeSh_high {p : Path} (h : p.high = true) (x : Sh) :
 
 def hasSub (s sub : String) : Bool := (s.splitOn sub).length > 1
 
+/-- `air.sincos`, `air.fast_sincos`, `air.precise_sincos`. -/
+def isSincos (name : String) : Bool :=
+  ["air.sincos.", "air.fast_sincos.", "air.precise_sincos."].any fun (p : String) => name.startsWith p
+
+/-- `air.frexp` and its Metal 4.0 helper form `___metal_frexp_*`. -/
+def isFrexp (name : String) : Bool :=
+  name.startsWith "air.frexp" || name.startsWith "___metal_frexp_"
+
 /-- Python `FnCompiler._may_write_device`. -/
 def mayWriteDevice (m : Module) (i : Instr) : Bool :=
   let dev (p : Value) := match m.resolve (Shadow.valTy p) with
@@ -254,11 +262,12 @@ def mayWriteDevice (m : Module) (i : Instr) : Bool :=
   | .store _ p _ => dev p
   | .atomicrmw _ p _ _ => dev p
   | .cmpxchg p .. => dev p
-  | .call n _ _ _ =>
+  | .call n _ args _ =>
     if !(n.startsWith "air." || n.startsWith "llvm.") then true
     else n.startsWith "air.atomic.global" || n.startsWith "air.atomic.generic" ||
       n.startsWith "air.store.system_coherent." || n.startsWith "air.store.device_coherent." ||
       ((hasSub n "memcpy" || hasSub n "memmove" || hasSub n "memset") && hasSub n ".p1") ||
+      ((isFrexp n || isSincos n) && (hasSub n ".p1" || (args[1]?).any dev)) ||
       (hasSub n "simdgroup_matrix" && hasSub n "store" && hasSub n ".p1") ||
       (hasSub n "texture" && !texRead n)
   | _ => false
@@ -348,6 +357,9 @@ structure Env (σ : Type) where
   MTLBuffer if known (`Alloc.store_id`: allocations of one MTLBuffer share it, others have their
   own); `none`: not known (address shadows stay tainted). -/
   store? : Nat → Option (String × Option Nat) := fun _ => none
+  /-- Base byte offset of an allocation within its underlying `MTLBuffer` (`Alloc.abase`);
+  `none`: not known (low pointer bits stay tainted). -/
+  abase? : Nat → Option Nat := fun _ => none
   /-- Whether a raw GPU address lies in an MTLBuffer not made resident (`Machine.nonres`). -/
   nonres : Int → Bool := fun _ => false
 
@@ -496,10 +508,12 @@ def ltree (L : Layout) : Nat → Ty → Nat → Option LTree
     | .int w => some (.leaf o ((w + 7) / 8) true)
     | .float k => some (.leaf o (k.bits / 8) false)
     | .ptr .. => some (.leaf o 8 false)
-    | t@(.vec n e) => do
-      -- the elements: the first one's tree, moved (`ltree L f e o` is `(ltree L f e 0).shift o`)
-      let s ← (L.stride t).toOption
-      return (← ltree L f e 0).rep n s o
+    | t@(.vec n e) => match L.resolve e with
+      | .int 1 => some (.leaf o ((n + 7) / 8) true)
+      | _ => do
+        -- the elements: the first one's tree, moved (`ltree L f e o` is `(ltree L f e 0).shift o`)
+        let s ← (L.stride t).toOption
+        return (← ltree L f e 0).rep n s o
     | t@(.arr n e) => do
       let s ← (L.stride t).toOption
       return (← ltree L f e 0).rep n s o
@@ -639,7 +653,7 @@ def storeLeafRuns (base : Nat) (ms : MemSh) (xs : Array LTree) (ys : Array Shd) 
         let sh := y.summary
         match run with
         | some (a, k, r) =>
-          if r == sh then (ms, some (a, k + n, r))
+          if r == sh && r.bad.all (·.part.isNone) then (ms, some (a, k + n, r))
           else (storeLeaf ms (base + a) k r, some (o, n, sh))
         | none => (ms, some (o, n, sh))
       | _ => (ms, run)
@@ -652,7 +666,13 @@ def storeSh (s : Shd) (base : Nat) (ms : MemSh) : LTree → MemSh
   | t@(.run _ _ _ _ _) =>
     -- one shadow for every leaf and the leaves tile their bytes: one store
     match s, t.span with
-    | .one x, some (lo, hi) => storeLeaf ms (base + lo) (hi - lo) x
+    | .one x, some (lo, hi) =>
+      if x.bad.all (·.part.isNone) then storeLeaf ms (base + lo) (hi - lo) x
+      else
+        let xs := t.elems
+        (xs.zipIdx).foldl (fun m (y, i) => match y with
+          | .leaf o' n' _ => storeLeaf m (base + o') n' (s.get i).summary
+          | _ => m) ms
     | .many ys, some _ =>
       let xs := t.elems
       if ys.size == xs.size && xs.all (· matches .leaf ..) then storeLeafRuns base ms xs ys
@@ -666,7 +686,9 @@ def storeSh (s : Shd) (base : Nat) (ms : MemSh) : LTree → MemSh
         | _ => m) ms
   | t@(.node xs) =>
     match s, t.span with
-    | .one x, some (lo, hi) => storeLeaf ms (base + lo) (hi - lo) x
+    | .one x, some (lo, hi) =>
+      if x.bad.all (·.part.isNone) then storeLeaf ms (base + lo) (hi - lo) x
+      else (xs.attach.zipIdx).foldl (fun m (⟨y, _⟩, i) => storeSh (s.get i) base m y) ms
     | .many ys, some _ =>
       if ys.size == xs.size && xs.all (· matches .leaf ..) then storeLeafRuns base ms xs ys
       else (xs.attach.zipIdx).foldl (fun m (⟨x, _⟩, i) => storeSh (s.get i) base m x) ms
@@ -785,14 +807,6 @@ def copyBytes (src : MemSh) (o1 : Nat) (dst : MemSh) (o2 n : Nat) : MemSh := Id.
       | none => bads.erase b
     d := d.setRange b (b + 1) 0 x
   return { d with bads }
-
-/-- `air.sincos`, `air.fast_sincos`, `air.precise_sincos`. -/
-def isSincos (name : String) : Bool :=
-  ["air.sincos.", "air.fast_sincos.", "air.precise_sincos."].any fun (p : String) => name.startsWith p
-
-/-- `air.frexp` and its Metal 4.0 helper form `___metal_frexp_*`. -/
-def isFrexp (name : String) : Bool :=
-  name.startsWith "air.frexp" || name.startsWith "___metal_frexp_"
 
 /-- Byte count stored through the output pointer of `frexp` (4 per lane). -/
 def frexpStoreBytes : Val → Nat
@@ -1252,7 +1266,8 @@ operands are the same, the IR being SSA; its pc is the one before the new pc). -
         | .and, some pa, _, .const (.int _ y) =>
           match ptrAt pa with
           | some q => if y < 16 && q.alloc ≥ firstId &&
-              (env.store? q.alloc).any (·.1 == "buffer") then shOf sh (.reg pa) else s
+              (env.store? q.alloc).any (·.1 == "buffer") &&
+              (env.abase? q.alloc).any (· % 16 == 0) then shOf sh (.reg pa) else s
           | none => s
         | .sub, some pa, some pb, _ =>
           match ptrAt pa, ptrAt pb with
@@ -1295,7 +1310,7 @@ operands are the same, the IR being SSA; its pc is the one before the new pc). -
           | _, _ => none
       let addr (v : Val) : Option Ptr := match v with
         | .ptr _ q => some q
-        | .int _ x => some (Ptr.ofAddr x)
+        | .int _ x => some ⟨0, x.toNat⟩
         | _ => none
       let s := match ops? with
         | some (pa, pb) =>
@@ -1418,8 +1433,7 @@ operands are the same, the IR being SSA; its pc is the one before the new pc). -
       ⟨o, setD ts (shuffleSh line (shOf sh a) (shOf sh b) n mask), ms, out⟩
     | .extractvalue a idx => ⟨o, setD ts (extractValueSh (shOf sh a) idx), ms, out⟩
     | .insertvalue a e idx =>
-      let n := match fetch regs a with | .agg es => es.size | _ => 0
-      ⟨o, setD ts (insertValueSh (shOf sh a) (shOf sh e) n idx), ms, out⟩
+      ⟨o, setD ts (insertValueSh (shOf sh a) (shOf sh e) (fetch regs a) idx), ms, out⟩
     | _ => ⟨o, ts, ms, out⟩
 
 /-- One step of thread `t` with its shadows `ts`, the byte shadows `ms` and the findings so

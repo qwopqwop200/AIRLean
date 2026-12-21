@@ -497,7 +497,7 @@ theorem decode_scalar_of_clean (L : Layout) (t : Ty) (d s : ByteArray) (o : Nat)
   have hu : anyEq s o stUndef (leafSize t) = false :=
     GroupLink.anyEq_false s stUndef o (leafSize t) fun j hj => (hclean j hj).2
   show L.readF (255 + 1) t d s o = _
-  simp only [Layout.readF, hr]
+  rw [Layout.readF, hr]
   cases t with
   | vec n e => exact (hv n e rfl).elim
   | arr n e => exact (ha n e rfl).elim

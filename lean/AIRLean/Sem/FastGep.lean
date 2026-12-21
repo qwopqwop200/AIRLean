@@ -77,9 +77,12 @@ def gepRest (L : Layout) (a8 : Nat) : Nat → Ty → List (Nat × UInt64) → R 
     | .arr _ e => do
       let s ← allocF L a8 layoutFuel e
       return sext w b * s + (← gepRest L a8 fuel e rest)
-    | .vec _ e => do
-      let s := (← L.info e).size
-      return sext w b * s + (← gepRest L a8 fuel e rest)
+    | .vec _ e =>
+      match L.resolve e with
+      | .int 1 => .error (.unsupported "GEP into bit-packed <n x i1> vector")
+      | _ => do
+        let s := (← L.info e).size
+        return sext w b * s + (← gepRest L a8 fuel e rest)
     | t' => .error (.unsupported s!"GEP into non-aggregate {repr t'}")
 
 theorem gepRest_eq (L : Layout) : ∀ fuel t is,

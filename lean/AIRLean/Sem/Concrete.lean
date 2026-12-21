@@ -281,7 +281,18 @@ def gepWith (f : Ty → Val → Array Val → R Val) (src : Ty) (b : Val) (idx :
       let mut out := #[]
       for i in [0:n] do
         let lane := ls.map (·[i]!)
-        out := out.push (← f src lane[0]! (lane.extract 1 lane.size))
+        let lb := lane[0]!
+        let li := lane.extract 1 lane.size
+        let v ← match lb with
+          | .poison t => pure (.poison t)
+          | .undef t =>
+            if li.any (fun | .poison _ => true | _ => false) then pure (.poison t)
+            else pure (.undef t)
+          | .ptr as _ =>
+            if li.any (fun | .poison _ => true | _ => false) then pure (.poison (.ptr src as))
+            else f src lb li
+          | _ => f src lb li
+        out := out.push v
       return .vec out
 
 /-- `getelementptr`, supporting both scalar and vector base/index operands (broadcasting scalars
@@ -339,11 +350,17 @@ def convert (ftz : Bool) (p : List String) (x : Val) : R Val := do
   let kindOf (t : String) : Option FKind := match ty t with
     | "f32" => some .float | "f16" => some .half | "bf16" => some .bfloat | "f64" => some .double
     | _ => none
-  let width (t : String) : Nat := ((ty t).drop 1).toString.toNat!
+  let width (t : String) : Option Nat :=
+    let s := ty t
+    if s.startsWith "i" then (s.drop 1).toString.toNat? else none
   if let .poison _ := x then
-    match dk, kindOf dt with
-    | "f", some ko => return .poison (.float ko)
-    | _, _ => return .poison (.int (width dt))
+    if dk == "f" then
+      let some ko := kindOf dt | unsup "air.convert type"
+      return .poison (.float ko)
+    else
+      let some w := width dt | unsup "air.convert target"
+      unless okW w do unsup "air.convert target"
+      return .poison (.int w)
   match dk, sk, x with
   | "f", "f", .flt k a => do
     let some ko := kindOf dt | unsup "air.convert type"
@@ -353,11 +370,11 @@ def convert (ftz : Bool) (p : List String) (x : Val) : R Val := do
     unless (s == "s" || s == "u") && okW w do unsup "air.convert source"
     pure (.flt ko (Float.fz32 ko ftz (Float.itof (s == "s") w ko a).bits))
   | d, "f", .flt k a => do
-    let w := width dt
+    let some w := width dt | unsup "air.convert target"
     unless (d == "s" || d == "u") && okW w do unsup "air.convert target"
     pure (.int w (Float.fsat (d == "s") w k ftz a))
   | d, s, .int w1 a => do
-    let w2 := width dt
+    let some w2 := width dt | unsup "air.convert widths"
     unless okW w2 && okW w1 do unsup "air.convert widths"
     let v := Int.ival (s == "s") w1 a
     let v := if sat then
@@ -702,14 +719,16 @@ def callApprox (name : String) (rty : Ty) : Bool :=
   match name.splitOn ".", kindOf? rty with
   | "air" :: "convert" :: rest, _ =>
     -- to binary64 (NaN sign), signed 64-bit to half (Float.itof)
-    rest.any (·.endsWith "f64") || (rest.getLast? == some "i64" && rest.any (·.endsWith "f16"))
+    rest.any (·.endsWith "f64") || (rest.getLast?.any (·.endsWith "i64") && rest.any (·.endsWith "f16"))
   | "air" :: "dot" :: ts, some k =>
     -- exact for float and half vectors of 2 to 4 elements (`intrinsics._make`)
-    let n := ((ts.headD "").drop 1).takeWhile Char.isDigit |>.toString.toNat!
-    !((k == .float || k == .half) && 2 ≤ n && n ≤ 4)
+    match (((ts.headD "").drop 1).takeWhile Char.isDigit |>.toString).toNat? with
+    | some n => !((k == .float || k == .half) && 2 ≤ n && n ≤ 4)
+    | none => true
   | "air" :: fam :: _, some k =>
     if fam.startsWith "simdgroup_matrix_8x8_" then false else
-    !Float.exactAir fam k || k == .double || Float.stripPrec fam == "copysign"
+    !Float.exactAir fam k || k == .double || Float.stripPrec fam == "copysign" ||
+      ((k == .half || k == .bfloat) && Float.stripPrec fam == "fract")
   | "llvm" :: b :: _, some k => !Float.exactLlvm b || k == .double || b == "copysign"
   | _, some k => name.startsWith "___metal_frexp_" && k == .double
   | _, _ => false

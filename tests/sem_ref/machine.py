@@ -523,6 +523,10 @@ class Machine:
                     continue
                 if isinstance(cur, (ArrType, VecType)):
                     t = cur.elem
+                    if isinstance(cur, VecType):
+                        et = L.resolve(t)
+                        if isinstance(et, IntType) and et.bits == 1:
+                            raise Unsupported("GEP into bit-packed <n x i1> vector")
                     scale = L.alloc_size(t) if isinstance(cur, ArrType) else L.size(t)
                 else:
                     raise Unsupported(f"GEP into non-aggregate {cur}")
@@ -2502,9 +2506,10 @@ class Machine:
                                phase, snap, sh)
             if b is not None and racy is None:
                 racy = b
-        # a record of an earlier barrier interval with bytes this access does not cover
-        # stays: other threadgroups are not ordered with it (a new record is appended)
-        if mine is not None and (mine[1] == epoch or not mine[3] & ~mask):
+        # a record of an earlier barrier interval (or earlier release clock / SIMD phase) with
+        # bytes this access does not cover stays: other threads may be ordered with it
+        if mine is not None and (not (mine[3] & ~mask) or (
+                mine[1] == epoch and mine[10] == th.clk and mine[8] == phase)):
             if mine[1] == epoch:
                 old = mine[3] & ~mask
                 if write and old:

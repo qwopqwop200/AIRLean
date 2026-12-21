@@ -1562,7 +1562,7 @@ structure Hooks where
   /-- The answer to a call on a texture or sampler handle (`Texture.answer`). -/
   tex : ThreadEvent → Option Texture.Answer := fun _ => none
   /-- Concrete texture access metadata for `race-texture` replay (`Texture.event?`). -/
-  texEv : ThreadEvent → Option (Option (Nat × Array Nat × Nat × Nat × Bool × Option ByteArray)) := fun _ => none
+  texEv : ThreadEvent → Option (Option (Nat × Array Nat × Nat × Nat × Bool × Option ByteArray × Bool)) := fun _ => none
   /-- After `load`: bytes never written are poison, and a thread that read one `chose`
   (`uninitPoison`; the fault replay). -/
   uninitUnknown : Bool := false
@@ -2061,8 +2061,8 @@ def rgo (q : Eval.Prog) (hasSpecUlp : Bool := false) : Nat → RTh P → Group.Y
         match hk.tex e with
         | some ans =>
           let rt := match hk.texEv e with
-            | some (some (tidx, coord, lod, sl, write, val)) =>
-              { rt with texEvs := rt.texEvs.push ⟨tidx, coord, lod, sl, write, rt.idx, line, rt.texEpoch, val⟩ }
+            | some (some (tidx, coord, lod, sl, write, val, isAtomic)) =>
+              { rt with texEvs := rt.texEvs.push ⟨tidx, coord, lod, sl, write, rt.idx, line, rt.texEpoch, val, isAtomic⟩ }
             | some none => { rt with texUnknown := true }
             | none => rt
           match ans with
@@ -2351,17 +2351,27 @@ theorem judgeSimdBarrier_confirmed {P : Type} {c : Claim} {wit : Nat} {ths : Arr
       · split at h <;> cases h
 
 /-- Two texture events conflict when they access the same texel `(texIdx, coord, lod, slice)`
-in the same `mem_texture` barrier epoch from different threads, at least one writes, and if both
-write they store different exact bytes. -/
+in the same `mem_texture` barrier epoch from different threads, not both atomic, at least one
+writes, and if both write they store different exact bytes. -/
 def texConflict (a b : Texture.TexEvent) : Bool :=
   a.texIdx == b.texIdx && a.coord == b.coord && a.lod == b.lod && a.slice == b.slice &&
   a.epoch == b.epoch && a.thread != b.thread &&
+  !(a.isAtomic && b.isAtomic) &&
   (a.write || b.write) &&
   if a.write && b.write then
     match a.val, b.val with
     | some x, some y => x.data != y.data
     | _, _ => false
   else true
+
+/-- Two texture events may conflict when they are a same-texel, same-epoch, cross-thread,
+not-both-atomic WAW pair where at least one write's exact bytes are unknown (`val = none`, e.g.
+an atomic write/RMW). Prevents false refutation in `judgeTexRace`. -/
+def texMaybeConflict (a b : Texture.TexEvent) : Bool :=
+  a.texIdx == b.texIdx && a.coord == b.coord && a.lod == b.lod && a.slice == b.slice &&
+  a.epoch == b.epoch && a.thread != b.thread &&
+  !(a.isAtomic && b.isAtomic) &&
+  a.write && b.write && (a.val.isNone || b.val.isNone)
 
 /-- Intra-threadgroup texture data race (`race-texture`): confirmed when `knownValues ths = none`,
 the threads did not diverge at barriers, no fences/atomics/spins/`simdgroup_barrier` ran in the
@@ -2383,7 +2393,8 @@ def judgeTexRace {P : Type} (c : Claim) (wit texIdx : Nat) (coord : Array Nat) (
         e.coord == coord && e.lod == lod && e.slice == slice
       if evs.any (fun a => hasWit a && evs.any (texConflict a)) then
         .confirmed s!"thread {c.lid.toList} of threadgroup {c.tg.toList} races on texture({texIdx}) at coord {coord.toList}, mip {lod}, slice {slice} at line {c.line} without threadgroup_barrier(mem_texture)"
-      else if finished && !ths.any (fun r => r.texUnknown || r.texChose) then
+      else if finished && !ths.any (fun r => r.texUnknown || r.texChose) &&
+          !evs.any (fun a => hasWit a && evs.any (texMaybeConflict a)) then
         .refuted s!"no unsynchronized texture race on texture({texIdx}) at coord {coord.toList}, mip {lod}, slice {slice} at line {c.line}"
       else .unsupported s!"no texture race at line {c.line} in the part of the run replayed"
 

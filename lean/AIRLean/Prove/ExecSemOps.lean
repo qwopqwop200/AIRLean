@@ -1345,8 +1345,12 @@ theorem sim_gep {s : STh} {t : Thread} (ht : ThOK e.V s t pm) {src : Ty} {fl : F
     have hb : fetch regs base = _ := hb
     have e1 : (idx.map (fetch regs)).any isUnset = false := by
       rw [← Array.any_toList, Array.toList_map]; exact c1
-    have e2 : (idx.map (fetch regs)).any hasPoison = false := by
-      rw [← Array.any_toList, Array.toList_map]; exact c2
+    have e2 : (idx.map (fetch regs)).any isPoison = false := by
+      rw [← Array.any_toList, Array.toList_map]
+      rw [List.any_eq_false] at c2 ⊢
+      intro v hv
+      have hnp := c2 v hv
+      cases v <;> simp [isPoison, hasPoison] at hnp ⊢
     have e3 : (idx.map (fetch regs)).any hasUndef = false := by
       rw [← Array.any_toList, Array.toList_map]; exact c3
     have e4 : (idx.map (fetch regs)).map choose = idx.map (fetch regs) := by
@@ -1357,7 +1361,7 @@ theorem sim_gep {s : STh} {t : Thread} (ht : ThOK e.V s t pm) {src : Ty} {fl : F
       simp only [Concrete.ops]
       rw [c_gep (hm := by rw [Array.toList_map]; exact hm), Array.toList_map, hm]
       simp only [bind, Except.bind, hD, pure, Except.pure, hoff]
-    simp only [hci, hb, e1, e2, e3, e4, hg, isUnset, hasPoison, Bool.false_eq_true, ite_false,
+    simp only [hci, hb, e1, e2, e3, e4, hg, isUnset, isPoison, Bool.false_eq_true, ite_false,
       Bool.or_false]
     exact sim_put hr hsteps haux (svok_ptr _ _ _) _ _ _ _ _
   · exact wp_unsup

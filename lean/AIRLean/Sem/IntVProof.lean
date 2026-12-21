@@ -902,9 +902,9 @@ theorem llvm_usub_sat (r : List String) (A B : IntW w) :
 
 end LLVM
 
-theorem llvm_expect (rest : List String) (args : Array Val) :
-    llvmIntr "expect" rest args = .ok args[0]! := by
-  simp only [llvmIntr]; rfl
+theorem llvm_expect (rest : List String) (args : Array Val) (h : 0 < args.size) :
+    llvmIntr "expect" rest args = .ok args[0] := by
+  simp only [llvmIntr, Array.getElem?_eq_getElem h]; rfl
 
 /-- `llvm.*.with.overflow` on scalars: the pair of the specification, or a pair of poisons. -/
 def ovfSpec {w : Nat} (o : BitVec w → BitVec w → BitVec w × Bool) (A B : IntW w) : Val :=

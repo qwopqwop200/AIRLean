@@ -2823,13 +2823,13 @@ theorem sgep_ok {hP : PrivOK ops E.layout} (hG : GepOK ops E.layout) {env : Nat 
           refine ⟨pz, RegOK.mkConc pz, ?_⟩
           rw [step_pure ops p s regs st cm (os := #[base] ++ idx) (by rw [hop]; rfl), hop]
           simp only [pvK, hisUnsetFalse regs hr, Bool.false_eq_true, ↓reduceIte]
-          have hpb : (hasPoison (fetch regs base) || (idx.map (fetch regs)).any hasPoison) = true := by
+          have hpb : (isPoison (fetch regs base) || (idx.map (fetch regs)).any isPoison) = true := by
             rcases Bool.or_eq_true_iff.mp hpz with hb | hi
             · cases hsb : sfetch s.regs base with
               | conc u =>
                 rw [hsb] at hb
                 cases u <;> simp [SV.isPoison] at hb
-                rw [fetch_conc hsb hr]; simp [hasPoison]
+                rw [fetch_conc hsb hr]; simp [isPoison]
               | _ => rw [hsb] at hb; simp [SV.isPoison] at hb
             · rw [Array.any_eq_true] at hi
               obtain ⟨i, hi', hp'⟩ := hi
@@ -2861,12 +2861,12 @@ theorem sgep_ok {hP : PrivOK ops E.layout} (hG : GepOK ops E.layout) {env : Nat 
             rw [step_pure ops p s regs st cm (os := #[base] ++ idx) (by rw [hop]; rfl), hop]
             simp only [pvK, hisUnsetFalse regs hr, Bool.false_eq_true, ↓reduceIte]
             rw [hfb]
-            have hnp : (idx.map (fetch regs)).any hasPoison = false := by
+            have hnp : (idx.map (fetch regs)).any isPoison = false := by
               rw [Bool.eq_false_iff]; intro ha
               rw [Array.any_eq_true] at ha
               obtain ⟨i, hi, hp⟩ := ha
               obtain ⟨w, x, hx⟩ := hint i hi
-              rw [hx] at hp; simp [hasPoison] at hp
+              rw [hx] at hp; simp [isPoison] at hp
             have hch : (idx.map (fetch regs)).map choose = idx.map (fetch regs) := by
               apply Array.ext (by simp)
               intro i h1 h2
@@ -2874,7 +2874,7 @@ theorem sgep_ok {hP : PrivOK ops E.layout} (hG : GepOK ops E.layout) {env : Nat 
               obtain ⟨w, x, hx⟩ := hint i h2
               simp only [Array.getElem_map] at hx
               rw [hx]; rfl
-            simp only [hasPoison, hnp, Bool.or_self, Bool.false_eq_true, ↓reduceIte,
+            simp only [isPoison, hnp, Bool.or_self, Bool.false_eq_true, ↓reduceIte,
               hisUndefFalse regs hr, undefNote, hch, hG.gep]
           have hidxInt : ∀ regs, RegsOK V s.regs regs →
               b.le b1 ∧ b1.vars = b.vars ∧
@@ -2955,14 +2955,16 @@ theorem sgep_ok {hP : PrivOK ops E.layout} (hG : GepOK ops E.layout) {env : Nat 
                             | zero => exact ⟨w, x, hv⟩
                             | succ j' => exact ih _ _ rest vrest _ b' out (by simpa using hln) ha' hr j' (by simpa using hj)
                       case vec n e =>
-                        cases hie : E.layout.info e <;> simp only [hie] at hr
+                        split at hr
                         · cases hr
-                        · cases hix : sgepIdx64 b0 sv <;> simp only [hix] at hr
+                        · cases hie : E.layout.info e <;> simp only [hie] at hr
                           · cases hr
-                          · obtain ⟨_, _, w, x, hv, _, _, _⟩ := sgepIdx64_ok G hix hv0
-                            cases j with
-                            | zero => exact ⟨w, x, hv⟩
-                            | succ j' => exact ih _ _ rest vrest _ b' out (by simpa using hln) ha' hr j' (by simpa using hj)
+                          · cases hix : sgepIdx64 b0 sv <;> simp only [hix] at hr
+                            · cases hr
+                            · obtain ⟨_, _, w, x, hv, _, _, _⟩ := sgepIdx64_ok G hix hv0
+                              cases j with
+                              | zero => exact ⟨w, x, hv⟩
+                              | succ j' => exact ih _ _ rest vrest _ b' out (by simpa using hln) ha' hr j' (by simpa using hj)
                       all_goals cases hr
               intro svs vs b0 b' t out hln ha hd j hj
               cases svs with

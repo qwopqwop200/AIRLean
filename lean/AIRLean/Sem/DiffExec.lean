@@ -181,7 +181,9 @@ def mark (o : Opts) (ins : PI) (regs : Array Val) : Bool :=
     match ((lanes (v t))[0]? : Option Val) with
     | some (.flt k _) => !fl.isEmpty && fpInexact fl false false k #[v t, v f] res
     | _ => false
-  | .fneg _ k a => k == .half && hasNaN (v a)
+  | .fneg fl k a =>
+    let fl := fl.filter (fmf.contains ·)
+    (k == .half && hasNaN (v a)) || (!fl.isEmpty && fpInexact fl false false k #[v a] res)
   | .ext name ret args => callInexact o ins.line name ret (args.map v) res
   | _ => false
 
@@ -327,7 +329,9 @@ def probe (p : Probe) (ins : PI) (shOf : Opnd → Shd) (dev kernel : Bool) : Pro
     if p.dst.isSome then p else
     let hit := match ins.op with
       | .store _ _ a _ | .atomicrmw _ _ _ a _ | .cmpxchg _ _ _ _ a _ _ => bad a
-      | .sync (.atomic _) _ as _ => as[0]?.any bad
+      | .sync (.atomic name) _ as _ =>
+        let idx := if GroupEval.isCoherentStore name then 1 else 0
+        as[idx]?.any bad
       | .ext name _ as =>
         (["llvm.memcpy", "llvm.memmove", "llvm.memset"].any (name.startsWith ·)) &&
           ((as[0]?.any bad) || (as[2]?.any bad))

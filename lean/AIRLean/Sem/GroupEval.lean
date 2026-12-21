@@ -612,6 +612,7 @@ def atomicY (th : Th P) (op : AtomicOp) (ty : Ty) (ptr : Val) (vals : Array Val)
         let nv ← fbits k (vals[1]?.getD default)
         if sharedPtr cd expAt then
           return (.load (← locAt cd expAt n false) n line th fun th exp =>
+            let th := GroupEval.got cd th line n exp
             { th with stage := .casF l k exp (leBytes n nv) expAt (ordAt 2) (scopeAt 4) line })
         else
           let e ← fbits k (← ops.load th.pm (.float k) expAt none)
@@ -676,6 +677,7 @@ def atomicY (th : Th P) (op : AtomicOp) (ty : Ty) (ptr : Val) (vals : Array Val)
       let nv ← bits w (vals[1]?.getD default)
       if sharedPtr cd expAt then
         pure (.load (← locAt cd expAt n false) n line th fun th exp =>
+          let th := GroupEval.got cd th line n exp
           { th with stage := .cas l w exp (leBytes n nv) expAt (ordAt 2) (scopeAt 4) line })
       else
         -- a private expected value is read now: the scheduler sees only the atomic
@@ -820,7 +822,7 @@ def request (th : Th P) (e : ThreadEvent) : Yield (Th P) M ⊕ Th P :=
   | .atomic op ty ptr vals line =>
     -- a plain atomic store is not a poll (`atomic_access(store_only=True)`)
     let store := match op with
-      | .air name => (name.splitOn ".")[3]? == some "store"
+      | .air name => isCoherentStore name || (name.splitOn ".")[3]? == some "store"
       | _ => false
     let th : Th P := { th with atomicW := atomicWrites e }
     match atomicY ops cd th op ty ptr vals line with

@@ -390,7 +390,7 @@ theorem call_expect {L : Layout} {ftz : Bool} {ctx : ThreadCtx} {name : String} 
   unfold Prove.isExpect at h
   split at h
   · rename_i rest heq
-    exact call_llvm_int heq hr (by decide) (by rw [Int.V.llvm_expect]; rfl)
+    exact call_llvm_int heq hr (by decide) (by rw [Int.V.llvm_expect _ _ (by simp)]; rfl)
   · cases h
 
 theorem call_clamp {L : Layout} {ftz : Bool} {ctx : ThreadCtx} {name : String} {rty : Ty}
@@ -959,17 +959,18 @@ theorem call_convert_if {L : Layout} {ftz : Bool} {ctx : ThreadCtx} {name : Stri
 theorem call_convert_fi {L : Layout} {ftz : Bool} {ctx : ThreadCtx} {name : String} {rty : Ty}
     {pm : Concrete.Priv} {sat : Bool} {dk dt : String} {k : FKind}
     (h : Prove.convertOf name = some (sat, dk, dt, "f"))
-    (hdk : dk = "s" ∨ dk = "u") (h0 : 0 < Prove.convWidth dt) (hw : Prove.convWidth dt ≤ 64)
+    (hdk : dk = "s" ∨ dk = "u") (hwdt : Prove.convWidth? dt = some (Prove.convWidth dt))
+    (h0 : 0 < Prove.convWidth dt) (hw : Prove.convWidth dt ≤ 64)
     (a : UInt64) :
     (Concrete.ops L ftz).call ctx name rty #[.flt k a] pm =
       .ok (some (.int (Prove.convWidth dt) (Float.fsat (dk == "s") (Prove.convWidth dt) k ftz a)), pm) := by
   obtain ⟨rest, st, hsp, hr⟩ := convertOf_split h
   refine ops_call (mapM_val1 pm _ (val_flt ..)) (call_air_convert_aux hsp rfl ?_)
+  simp [Prove.convWidth?] at hwdt
   rcases hr with ⟨rfl, rfl⟩ | ⟨rfl, rfl, -⟩ <;> rcases hdk with rfl | rfl
   all_goals
     unfold Concrete.convert
-    change (if Concrete.okW (Prove.convWidth dt) = true then _ else _) = _
-    simp only [Concrete.okW, h0, hw, decide_true]
+    simp [hwdt, Concrete.okW, h0, hw]
     rfl
 
 /-- Bit-vector meaning of `Prove.clampToWidth`: clamping a signed `vw`-bit value to `w2`-bit
@@ -1053,6 +1054,7 @@ theorem call_convert_ii {L : Layout} {ftz : Bool} {ctx : ThreadCtx} {name : Stri
     {pm : Concrete.Priv} {sat : Bool} {dk dt sk : String} {w1 : Nat}
     (h : Prove.convertOf name = some (sat, dk, dt, sk))
     (hdk : dk = "s" ∨ dk = "u") (hsk : sk = "s" ∨ sk = "u")
+    (hwdt : Prove.convWidth? dt = some (Prove.convWidth dt))
     (h01 : 0 < w1) (hw1 : w1 ≤ 64) (h02 : 0 < Prove.convWidth dt) (hw2 : Prove.convWidth dt ≤ 64)
     (x : BitVec w1) :
     (Concrete.ops L ftz).call ctx name rty #[.int w1 (Int.u64 x)] pm =
@@ -1073,14 +1075,12 @@ theorem call_convert_ii {L : Layout} {ftz : Bool} {ctx : ThreadCtx} {name : Stri
     Int.Rel.ival h01 hw1 (Int.rel_u64 hw1 x) (sk == "s")
   have hok : (Concrete.okW (Prove.convWidth dt) && Concrete.okW w1) = true := by
     simp [Concrete.okW, h01, hw1, h02, hw2]
+  simp [Prove.convWidth?] at hwdt
   rcases hr with ⟨rfl, rfl⟩ | ⟨rfl, rfl, -⟩ <;> rcases hdk with rfl | rfl <;> rcases hsk with rfl | rfl
   all_goals
+    simp at hival
     unfold Concrete.convert
-    change (if (Concrete.okW (Prove.convWidth dt) && Concrete.okW w1) = true then
-        pure (Val.int (Prove.convWidth dt) (Int.ofInt (Prove.convWidth dt) _))
-      else _) = _
-    rw [hok]
-    simp only [↓reduceIte, hival, hofInt]
+    simp [hwdt, hok, hival, hofInt]
     rfl
 
 theorem call_median3 {L : Layout} {ftz : Bool} {ctx : ThreadCtx} {name : String} {rty : Ty}

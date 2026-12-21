@@ -376,6 +376,7 @@ def writeSlots (case : Json) (s : Setup) : E Setup := do
   for sl in (case.getObjValAs? (Array (Array Int)) "slots").toOption.getD #[] do
     let (some h, some pos, some t, some toff) := (sl[0]?, sl[1]?, sl[2]?, sl[3]?)
       | unsupported "a stored pointer"
+    if h < 0 || pos < 0 || t < 0 then unsupported "a stored pointer"
     let (some hid, some tid) := (s.caseIds.get? h.toNat, s.caseIds.get? t.toNat)
       | unsupported "a stored pointer in or into memory the case does not hold"
     let some a := s.mem.get? hid | unsupported "a stored pointer"
@@ -454,6 +455,7 @@ def setupTextures (case : Json) (L : Layout) (kfn : Function) (ki : KernelInfo) 
       let bpr ← nat bk "bytes_per_row"
       let (some id, some f, some data) := (s.caseIds.get? k, AIRLean.Check.Texture.format? t.fmt, s.init.get? k)
         | unsupported s!"{t.name}: its backing"
+      if t.size[0]! == 0 || t.size[1]! == 0 || bpr == 0 then unsupported s!"{t.name}: its backing"
       let span := (t.size[1]! - 1) * bpr + t.size[0]! * f.bpp
       let some a := s.mem.get? id | unsupported s!"{t.name}: its backing"
       if off + span > data.size then unsupported s!"{t.name}: its backing"
@@ -948,7 +950,10 @@ partial def gepTerms (L : Layout) (t : Ty) : List Opnd → Option (Int × List (
       let (c, rs) ← gepTerms L f rest
       some (offs.getD k 0 + c, rs)
     | .arr _ e => seq e (← (L.info e).toOption).alloc
-    | .vec _ e => seq e (← (L.info e).toOption).size
+    | .vec _ e =>
+      match L.resolve e with
+      | .int 1 => none
+      | _ => seq e (← (L.info e).toOption).size
     | _ => none
 
 /-- `prog` with each GEP made one with the same offset (`Layout.gepOffset`) into nested byte
@@ -1469,9 +1474,9 @@ def hzOut (dir : System.FilePath) (s : Setup) (track : Array Nat) (r : Finder.Ru
 
 /-- Stage D's output (`Sem.DiffExec`): for every buffer allocation of the case the run's bytes
 (`dx<K>.data` in `dir`) and a class per byte (`dx<K>.cls`): 0 not written (the race detector's
-device records, `Machine.rec`, but no word the threadgroup `cut` stopped wrote), 1 written and exact,
+device records, `Machine.rec`, but no word a threadgroup in `cut` wrote), 1 written and exact,
 2 written and approximate only, 3 written otherwise; and the probes. -/
-def dxViews (dir : System.FilePath) (c : Case) (m : Mem) (r : Finder.Run) (cut : Option Dim3) :
+def dxViews (dir : System.FilePath) (c : Case) (m : Mem) (r : Finder.Run) (cut : Array Dim3) :
     E (List (String × Json)) := do
   let mut ids : Array (Nat × Nat) := #[]
   for a in ← arr c.case "allocs" do
@@ -1884,6 +1889,7 @@ def buildWorkerCfg (mod : Module) (kernel : String) (ftz : Bool) (rcp? : Option 
   let rawExact (p : Int) : Bool := st.nonres.any (fun (lo, hi) => lo ≤ p && p < hi) || (st.at? p).isSome
   let env : Monitor.Env Concrete.Priv :=
     { layout := L, global? := gv, extent? := (extL.get? ·), store? := (stL.get? ·),
+      abase? := fun id => (infoL.get? id).map (·.abase),
       approxAt := ApproxRules.approxAt ftz rules, nonres := rawExact,
       alloc? := fun pm id => match infoL.get? id with
         | some i => some (i.size, i.space)
@@ -2092,6 +2098,7 @@ def finder (c : Case) (dir : System.FilePath := ".") (dx : Option DiffExec.Opts 
   let stores' := stores
   let env : Monitor.Env Concrete.Priv :=
     { layout := L, global? := gv, extent? := (extents'.get? ·), store? := (stores'.get? ·),
+      abase? := fun id => (info'.get? id).map (·.abase),
       approxAt := ApproxRules.approxAt c.ftz c.rules,
       alloc? := fun pm id => match info'.get? id with
         | some i => some (i.size, i.space)
@@ -2438,14 +2445,15 @@ def finder (c : Case) (dir : System.FilePath := ".") (dx : Option DiffExec.Opts 
     if f.raw.isSome then rawJson st j f else j
   -- a nonterminating thread stopped the launch: the threadgroups that did not run whole
   let cutAt := g.cut.back?.bind (ran[·]?)
+  let cutTgs ← (g.cut.filterMap (ran[·]?)).mapM dim3Of
   let dxOut ← match dx with
-    | some _ => dxViews dir c g.m r (← cutAt.mapM dim3Of)
+    | some _ => dxViews dir c g.m r cutTgs
     | none => pure []
   let ranW := (List.range ran.size).toArray.filterMap fun i => if g.cut.contains i then none else ran[i]?
   -- an access-set run: its masks and final bytes (`hzOut`), the uses of seeded bytes
   -- (`[use line, use, origin line, tainted, case allocation, offset, bytes]`), whether the
   -- interpreter's may-write budget may be spent (an upper bound) and whether it timed out
-  let hzJ : List (String × Json) ← if hzTrack.isEmpty then pure [] else do
+  let hzJ : List (String × Json) ← if hzCase.isNone then pure [] else do
     let kOf := s.created.foldl (fun h k => match s.caseIds.get? k with
       | some id => if h.contains id then h else h.insert id k
       | none => h) ({} : Std.HashMap Nat Nat)
@@ -2471,7 +2479,7 @@ def finder (c : Case) (dir : System.FilePath := ".") (dx : Option DiffExec.Opts 
       | some (c, _) => Sparse.touchedGenerated sp c
       | none => false) false)),
     ("reproduced", r.done && r.stopped.isNone)] : List (String × Json)) ++ hzJ ++
-    (if timedOut && hzTrack.isEmpty then [("timed_out", Json.bool true)] else []) ++
+    (if timedOut && hzCase.isNone then [("timed_out", Json.bool true)] else []) ++
     (r.tr.map fun w => [("trace", traceJson w)]).getD [] ++
     -- the interpreter's stop (`StopDispatch`): its reason, with the findings so far
     (r.stopped.map fun w => [("stopped", Json.str w)]).getD [] ++ dxOut), usedPar, ran))
@@ -2782,8 +2790,8 @@ def symbReload (dir : System.FilePath) (cadical : String) (rcp? : Option ByteArr
     let mut out : Array Json := #[]
     let mut src : Std.HashMap Nat ByteArray := {}
     for e in snaps do
-      let .arr #[.str kind, .num i, .str k, .str f] := e | continue
-      let pos := i.mantissa.toNat
+      let .arr #[.str kind, posJ, .str k, .str f] := e | continue
+      let .ok pos := posJ.getNat? | continue
       let bytes ← IO.FS.readBinFile (dir / f)
       if kind == "buffers" && k == "data" && resized.any (·.1 == pos) then
         src := src.insert pos bytes

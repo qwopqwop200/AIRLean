@@ -1757,14 +1757,618 @@ def stepSt : TgStep → GSt
 
 /-! ## Discharged `DefOK` / `PendingFndOK` / `ThsOK` closure (no `fnext` or `Tensor` hypotheses) -/
 
+private theorem recordDevRead_pres (r : Run) (m : Mem) (alloc lo hi : Nat) :
+    let r' := r.recordDevRead m alloc lo hi
+    r'.found = r.found ∧ r'.pending = r.pending ∧ r'.rd = r.rd ∧ r'.hz = r.hz := by
+  unfold Run.recordDevRead
+  cases r.devOv with
+  | none => exact ⟨rfl, rfl, rfl, rfl⟩
+  | some ov =>
+    dsimp only
+    split
+    · exact ⟨rfl, rfl, rfl, rfl⟩
+    · split <;> exact ⟨rfl, rfl, rfl, rfl⟩
+
+private theorem pfRec_rd (r : Run) (s : FT) (l : Loc) (n : Nat) (write atomic trk : Bool) (line : Nat) :
+    (r.pfRec s l n write atomic trk line).rd = r.rd := by
+  unfold Run.pfRec
+  cases r.pf with
+  | none => rfl
+  | some _ =>
+    dsimp only
+    cases (atomic || n == 0 || r.init || !trk || !(l.space == 1 || l.space == 3)) <;> rfl
+
+private theorem sparseAccess_rd {r r' : Run} {l : Loc} {n : Nat} {bs : Option ByteArray} {out : ByteArray}
+    (h : r.sparseAccess l n bs = .ok (r', out)) : r'.rd = r.rd := by
+  unfold Run.sparseAccess at h
+  dsimp only at h
+  cases hget : (r.ms.modify l.alloc fun (c, a) => (c.setRange l.off (l.off + n) 0xFF 0, a)).get? l.alloc with
+  | none => simp only [hget, ↓reduceIte] at h; cases h
+  | some p =>
+    simp only [hget] at h
+    cases hover : p.1.pg.any Paged.over with
+    | true => simp only [hover, ↓reduceIte] at h; cases h
+    | false =>
+      simp only [hover, Bool.false_eq_true, ↓reduceIte] at h
+      split at h
+      · cases h
+      · cases bs <;> (simp only [Except.ok.injEq, Prod.mk.injEq] at h; obtain ⟨rfl, _⟩ := h; rfl)
+
+private theorem memLoad_rd {r r' : Run} {m : Mem} {l : Loc} {n : Nat} {why : Fault → String} {bs : ByteArray}
+    (h : r.memLoad m l n why = .ok (r', bs)) : r'.rd = r.rd := by
+  unfold Run.memLoad at h
+  split at h
+  · exact sparseAccess_rd h
+  · cases hov : r.devOv with
+    | none =>
+      rw [hov] at h; dsimp only at h
+      split at h <;> cases h; rfl
+    | some ov =>
+      rw [hov] at h; dsimp only at h
+      split at h
+      · split at h <;> cases h; rfl
+      · split at h
+        · cases h
+        · split at h <;> (cases h; rfl)
+
+private theorem memStore_rd {r r' : Run} {m m' : Mem} {l : Loc} {bs : ByteArray} {why : Fault → String}
+    (h : r.memStore m l bs why = .ok (r', m')) : r'.rd = r.rd := by
+  unfold Run.memStore at h
+  split at h
+  · simp only [Functor.map, Except.map] at h
+    cases hsa : r.sparseAccess l bs.size (some bs) with
+    | error e => rw [hsa] at h; cases h
+    | ok pair => rw [hsa] at h; cases h; exact sparseAccess_rd hsa
+  · cases hov : r.devOv with
+    | none =>
+      rw [hov] at h; dsimp only at h
+      split at h <;> cases h; rfl
+    | some ov =>
+      rw [hov] at h; dsimp only at h
+      split at h
+      · split at h <;> cases h; rfl
+      · split at h
+        · cases h
+        · split at h <;> (cases h; rfl)
+
+private theorem hzRec_rd {r : Run} (l : Loc) (n : Nat) (write atomic taint : Bool) :
+    (r.hzRec l n write atomic taint).rd = r.rd := by
+  unfold Run.hzRec
+  cases r.hz.track.get? l.alloc with
+  | none => rfl
+  | some _ =>
+    dsimp only
+    split
+    · rfl
+    · cases r.hz.log <;> rfl
+
 /-- Every deferred finding in `r.pending` satisfies `FndOK P`. -/
 def PendingFndOK (P : Fnd → Prop) (r : Run) : Prop :=
   ∀ f ∈ r.pending, FndOK P f
 
+/-- Every deferred write/write entry in `S.ww` has a non-`.wwBenign` suffix. -/
+def StWwOK (S : RaceDet.St) : Prop :=
+  ∀ p ∈ S.ww, ∀ e ∈ p.lines, (!(e.1.suffix matches .wwBenign)) = true
+
+/-- Every deferred write/write entry in `r.rd.ww` has a non-`.wwBenign` suffix. -/
+def WwOK (r : Run) : Prop := StWwOK r.rd
+
+private theorem forIn_except_list_mem_pres {ε α β : Type} (I : β → Prop) :
+    ∀ (xs : List α) (f : α → β → Except ε (ForInStep β))
+      (hf : ∀ a ∈ xs, ∀ b, I b → match f a b with
+        | .ok (.yield b') | .ok (.done b') => I b'
+        | .error _ => True)
+      (b b' : β), I b → forIn (m := Except ε) xs b f = .ok b' → I b'
+  | [], _, _, b, b', hb, h => by
+    simp only [List.forIn_nil, pure, Except.pure, Except.ok.injEq] at h; subst h; exact hb
+  | a :: xs, f, hf, b, b', hb, h => by
+    rw [List.forIn_cons] at h
+    simp only [bind, Except.bind] at h
+    have hfa := hf a List.mem_cons_self b hb
+    cases hstep : f a b with
+    | error _ => rw [hstep] at h; cases h
+    | ok step =>
+      rw [hstep] at h hfa
+      cases step with
+      | done b1 => simp only [pure, Except.pure, Except.ok.injEq] at h; subst h; exact hfa
+      | yield b1 =>
+        exact forIn_except_list_mem_pres I xs f
+          (fun x hx => hf x (List.mem_cons_of_mem a hx)) b1 b' hfa h
+
+private theorem forIn_id_list_pres {α β : Type} (I : β → Prop)
+    (f : α → β → Id (ForInStep β))
+    (hf : ∀ a b, I b → match f a b with
+      | .yield b' | .done b' => I b') :
+    ∀ (xs : List α) (b : β), I b → I (forIn (m := Id) xs b f)
+  | [], b, hb => by simpa [List.forIn_nil, pure] using hb
+  | a :: xs, b, hb => by
+    rw [List.forIn_cons]
+    have hfa := hf a b hb
+    cases hstep : f a b with
+    | done b1 =>
+      rw [hstep] at hfa
+      simpa [bind, pure, hstep] using hfa
+    | yield b1 =>
+      rw [hstep] at hfa
+      simpa [bind, pure, hstep] using forIn_id_list_pres I f hf xs b1 hfa
+
+private theorem array_setBang_mem {α : Type} {a : Array α} {i : Nat} {v x : α}
+    (hx : x ∈ a.set! i v) : x ∈ a ∨ x = v := by
+  change x ∈ a.setIfInBounds i v at hx
+  rw [Array.mem_iff_getElem] at hx
+  obtain ⟨k, hk, rfl⟩ := hx
+  have hk0 : k < a.size := by simpa [Array.size_setIfInBounds] using hk
+  rw [Array.getElem_setIfInBounds]
+  · split
+    · exact Or.inr rfl
+    · exact Or.inl (Array.getElem_mem hk0)
+  · exact hk0
+
+private theorem deferWW_wwOK {S : RaceDet.St} {k : UInt64} {info : RaceDet.Info} {definite : Bool}
+    (hS : StWwOK S) (hinfo : (!(info.suffix matches .wwBenign)) = true) :
+    StWwOK (S.deferWW k info definite) := by
+  unfold RaceDet.St.deferWW
+  have hstep : ∀ (S1 : RaceDet.St) (i : Nat), StWwOK S1 →
+      StWwOK (match S1.ww[i]!.lines.findIdx? (fun x => x.1.line == info.line) with
+        | some j =>
+          if S1.ww[i]!.lines[j]!.2 || !definite then S1
+          else { S1 with ww := S1.ww.set! i { S1.ww[i]! with lines := S1.ww[i]!.lines.set! j (info, definite) } }
+        | none => { S1 with ww := S1.ww.set! i { S1.ww[i]! with lines := S1.ww[i]!.lines.push (info, definite) } }) := by
+    intro S1 i hS1
+    have hp1 : ∀ e ∈ S1.ww[i]!.lines, (!(e.1.suffix matches .wwBenign)) = true := by
+      by_cases hi : i < S1.ww.size
+      · have heq : S1.ww[i]! = S1.ww[i] := by simp [hi]
+        rw [heq]; exact hS1 _ (Array.getElem_mem hi)
+      · have heq : S1.ww[i]! = default := by simp [hi]
+        have hdl : (default : RaceDet.WW).lines = #[] := rfl
+        rw [heq, hdl]; intro e he; simp at he
+    split
+    · split
+      · exact hS1
+      · intro q hq e he
+        rcases array_setBang_mem hq with hq | rfl
+        · exact hS1 q hq e he
+        · rcases array_setBang_mem he with he | rfl
+          · exact hp1 e he
+          · exact hinfo
+    · intro q hq e he
+      rcases array_setBang_mem hq with hq | rfl
+      · exact hS1 q hq e he
+      · rcases Array.mem_push.1 he with he | rfl
+        · exact hp1 e he
+        · exact hinfo
+  cases S.wwAt.get? k with
+  | some i => exact hstep S i hS
+  | none =>
+    refine hstep _ S.ww.size (fun p hp e he => ?_)
+    rcases Array.mem_push.1 hp with hp | rfl
+    · exact hS p hp e he
+    · simp at he
+
+private theorem conflict_wwOK {C : RaceDet.Cfg} {S S' : RaceDet.St} {space alloc w : Nat}
+    {r : RaceDet.Rec} {a : RaceDet.Access} {mask : UInt8} {snap : UInt32} {full : Bool}
+    {o : Option RaceDet.Out}
+    (hS : StWwOK S)
+    (h : RaceDet.conflict C S space alloc w r a mask snap full = .ok (S', o)) :
+    StWwOK S' ∧ ∀ x, o = some x → (!(x.info.suffix matches .wwBenign)) = true := by
+  unfold RaceDet.conflict at h
+  simp only [bind, Except.bind, pure, Except.pure, throw, throwThe, MonadExceptOf.throw] at h
+  cases htg : (r.tg == S.tg) with
+  | true =>
+    simp only [htg, ↓reduceIte] at h
+    have hS1 : StWwOK (if space == 3 && r.epoch == S.epoch then { S with raced := S.raced.insert (RaceDet.key alloc w) } else S) := by
+      split <;> exact hS
+    generalize (if space == 3 && r.epoch == S.epoch then { S with raced := S.raced.insert (RaceDet.key alloc w) } else S) = S1 at hS1 h
+    cases hep : (r.epoch != S1.epoch) with
+    | true =>
+      simp only [hep, ↓reduceIte] at h
+      cases hstr : (C.strict && r.mep == (if space == 3 then S1.mep3 else if space == 1 then S1.mep1 else 0) &&
+          (if C.usesAtomics then S.hbLevel space r a.th else none) != some 0) with
+      | true =>
+        simp only [hstr, ↓reduceIte, Except.ok.injEq, Prod.mk.injEq] at h
+        obtain ⟨rfl, rfl⟩ := h; exact ⟨hS1, fun _ hx => by cases hx; rfl⟩
+      | false =>
+        simp only [hstr, Bool.false_eq_true, ↓reduceIte, Except.ok.injEq, Prod.mk.injEq] at h
+        obtain ⟨rfl, rfl⟩ := h; exact ⟨hS1, fun _ hx => by cases hx⟩
+    | false =>
+      simp only [hep, Bool.false_eq_true, ↓reduceIte] at h
+      cases hhb : (if C.usesAtomics then S.hbLevel space r a.th else none) with
+      | some n =>
+        cases n with
+        | zero =>
+          simp only [hhb, Nat.zero_eq, Except.ok.injEq, Prod.mk.injEq] at h
+          obtain ⟨rfl, rfl⟩ := h; exact ⟨hS1, fun _ hx => by cases hx⟩
+        | succ m =>
+          simp only [hhb] at h
+          cases hww : (a.write && r.write && !a.atomic && !r.atomic) with
+          | true =>
+            simp only [hww, ↓reduceIte, Except.ok.injEq, Prod.mk.injEq] at h
+            obtain ⟨rfl, rfl⟩ := h; exact ⟨deferWW_wwOK hS1 rfl, fun _ hx => by cases hx⟩
+          | false =>
+            simp only [hww, Bool.false_eq_true, ↓reduceIte, Except.ok.injEq, Prod.mk.injEq] at h
+            obtain ⟨rfl, rfl⟩ := h; exact ⟨hS1, fun _ hx => by cases hx; rfl⟩
+      | none =>
+        simp only [hhb] at h
+        cases hsv : RaceDet.sameValue r mask a snap with
+        | true =>
+          simp only [hsv, ↓reduceIte, Except.ok.injEq, Prod.mk.injEq] at h
+          obtain ⟨rfl, rfl⟩ := h; exact ⟨hS1, fun _ hx => by cases hx; rfl⟩
+        | false =>
+          simp only [hsv, Bool.false_eq_true, ↓reduceIte] at h
+          cases hsg : (r.th / 32 == a.th / 32) with
+          | true =>
+            simp only [hsg, ↓reduceIte] at h
+            cases hord : (r.phase != S1.phase.getD (a.th / 32) 0 &&
+                RaceDet.sgOrdered (S1.fired.getD (a.th / 32) #[]) (S1.phase.getD (a.th / 32) 0) r.phase
+                  (S1.phase.getD (a.th / 32) 0) (r.th % 32) (a.th % 32)) with
+            | true =>
+              simp only [hord, ↓reduceIte, Except.ok.injEq, Prod.mk.injEq] at h
+              obtain ⟨rfl, rfl⟩ := h; exact ⟨hS1, fun _ hx => by cases hx⟩
+            | false =>
+              simp only [hord, Bool.false_eq_true, ↓reduceIte] at h
+              cases hww : (a.write && r.write && !a.atomic && !r.atomic) with
+              | true =>
+                simp only [hww, ↓reduceIte, Except.ok.injEq, Prod.mk.injEq] at h
+                obtain ⟨rfl, rfl⟩ := h; exact ⟨deferWW_wwOK hS1 rfl, fun _ hx => by cases hx⟩
+              | false =>
+                simp only [hww, Bool.false_eq_true, ↓reduceIte, Except.ok.injEq, Prod.mk.injEq] at h
+                obtain ⟨rfl, rfl⟩ := h; exact ⟨hS1, fun _ hx => by cases hx; rfl⟩
+          | false =>
+            simp only [hsg, Bool.false_eq_true, ↓reduceIte] at h
+            cases hfl : RaceDet.flagSet C r a with
+            | none => simp only [hfl] at h; cases h
+            | some b =>
+              cases b with
+              | true =>
+                simp only [hfl, Except.ok.injEq, Prod.mk.injEq] at h
+                obtain ⟨rfl, rfl⟩ := h; exact ⟨hS1, fun _ hx => by cases hx; rfl⟩
+              | false =>
+                simp only [hfl] at h
+                cases hww : (a.write && r.write && !a.atomic && !r.atomic) with
+                | true =>
+                  simp only [hww, ↓reduceIte, Except.ok.injEq, Prod.mk.injEq] at h
+                  obtain ⟨rfl, rfl⟩ := h; exact ⟨deferWW_wwOK hS1 rfl, fun _ hx => by cases hx⟩
+                | false =>
+                  simp only [hww, Bool.false_eq_true, ↓reduceIte, Except.ok.injEq, Prod.mk.injEq] at h
+                  obtain ⟨rfl, rfl⟩ := h; exact ⟨hS1, fun _ hx => by cases hx; rfl⟩
+  | false =>
+    simp only [htg, Bool.false_eq_true, ↓reduceIte] at h
+    cases hhb : (if C.usesAtomics then S.hbLevel space r a.th else none) with
+    | some n =>
+      cases n with
+      | zero =>
+        simp only [hhb, Nat.zero_eq, Except.ok.injEq, Prod.mk.injEq] at h
+        obtain ⟨rfl, rfl⟩ := h; exact ⟨hS, fun _ hx => by cases hx⟩
+      | succ m =>
+        simp only [hhb, Except.ok.injEq, Prod.mk.injEq] at h
+        obtain ⟨rfl, rfl⟩ := h; exact ⟨hS, fun _ hx => by cases hx; rfl⟩
+    | none =>
+      simp only [hhb] at h
+      cases hsv : RaceDet.sameValue r mask a snap with
+      | true =>
+        simp only [hsv, ↓reduceIte, Except.ok.injEq, Prod.mk.injEq] at h
+        obtain ⟨rfl, rfl⟩ := h; exact ⟨hS, fun _ hx => by cases hx; rfl⟩
+      | false =>
+        simp only [hsv, Bool.false_eq_true, ↓reduceIte] at h
+        cases hfl : RaceDet.flagSet C r a with
+        | none => simp only [hfl] at h; cases h
+        | some b =>
+          cases b with
+          | true =>
+            simp only [hfl, Except.ok.injEq, Prod.mk.injEq] at h
+            obtain ⟨rfl, rfl⟩ := h; exact ⟨hS, fun _ hx => by cases hx; rfl⟩
+          | false =>
+            simp only [hfl, Except.ok.injEq, Prod.mk.injEq] at h
+            obtain ⟨rfl, rfl⟩ := h; exact ⟨hS, fun _ hx => by cases hx; rfl⟩
+
+private theorem recStep_wwOK {C : RaceDet.Cfg} {space alloc w : Nat} {mask : UInt8}
+    {a : RaceDet.Access} {snap : UInt32} {full : Bool} {S S' : RaceDet.St}
+    {outs outs' : Array RaceDet.Out} {m m' : Option Nat} {i : Nat} {r : RaceDet.Rec}
+    (hS : StWwOK S) (houts : ∀ o ∈ outs, (!(o.info.suffix matches .wwBenign)) = true)
+    (h : RaceDet.recStep C space alloc w mask a snap full S outs m i r = .ok (S', outs', m')) :
+    StWwOK S' ∧ ∀ o ∈ outs', (!(o.info.suffix matches .wwBenign)) = true := by
+  unfold RaceDet.recStep at h
+  simp only [bind, Except.bind, pure, Except.pure] at h
+  cases h1 : (r.tg == S.tg && r.th == a.th) with
+  | true =>
+    simp only [h1, ↓reduceIte, Except.ok.injEq, Prod.mk.injEq] at h
+    obtain ⟨rfl, rfl, _⟩ := h; exact ⟨hS, houts⟩
+  | false =>
+    simp only [h1, Bool.false_eq_true, ↓reduceIte] at h
+    cases h2 : (r.mask &&& mask == 0 || !(a.write || r.write) || (a.atomic && r.atomic)) with
+    | true =>
+      simp only [h2, ↓reduceIte, Except.ok.injEq, Prod.mk.injEq] at h
+      obtain ⟨rfl, rfl, _⟩ := h; exact ⟨hS, houts⟩
+    | false =>
+      simp only [h2, Bool.false_eq_true, ↓reduceIte] at h
+      cases hc : RaceDet.conflict C S space alloc w r a mask snap full with
+      | error _ => rw [hc] at h; cases h
+      | ok res =>
+        rw [hc] at h
+        simp only [Except.ok.injEq, Prod.mk.injEq] at h
+        obtain ⟨rfl, rfl, _⟩ := h
+        obtain ⟨hS1, ho1⟩ := conflict_wwOK hS hc
+        refine ⟨hS1, fun o ho => ?_⟩
+        cases hres : res.2 with
+        | none => rw [hres] at ho; exact houts o ho
+        | some x =>
+          rw [hres] at ho
+          rcases Array.mem_push.1 ho with ho | rfl
+          · exact houts o ho
+          · exact ho1 o hres
+
+private theorem recWordMany_wwOK {C : RaceDet.Cfg} {space alloc w : Nat} {mask : UInt8}
+    {a : RaceDet.Access} {snap : UInt32} {full : Bool} {rs : Array RaceDet.Rec} :
+    ∀ (k i : Nat) {S S' : RaceDet.St} {outs outs' : Array RaceDet.Out} {m m' : Option Nat},
+    rs.size - i = k →
+    StWwOK S → (∀ o ∈ outs, (!(o.info.suffix matches .wwBenign)) = true) →
+    RaceDet.recWordMany C space alloc w mask a snap full rs i S outs m = .ok (S', outs', m') →
+    StWwOK S' ∧ ∀ o ∈ outs', (!(o.info.suffix matches .wwBenign)) = true
+  | 0, i, S, S', outs, outs', m, m', hk, hS, houts, h => by
+    unfold RaceDet.recWordMany at h
+    have hge : ¬ i < rs.size := by omega
+    simp only [hge, ↓reduceDIte, pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h
+    obtain ⟨rfl, rfl, _⟩ := h; exact ⟨hS, houts⟩
+  | k + 1, i, S, S', outs, outs', m, m', hk, hS, houts, h => by
+    unfold RaceDet.recWordMany at h
+    have hlt : i < rs.size := by omega
+    simp only [hlt, ↓reduceDIte, bind, Except.bind] at h
+    cases hs : RaceDet.recStep C space alloc w mask a snap full S outs m i rs[i] with
+    | error _ => rw [hs] at h; cases h
+    | ok res =>
+      rw [hs] at h
+      dsimp only [Except.bind] at h
+      obtain ⟨hS1, houts1⟩ := recStep_wwOK hS houts hs
+      exact recWordMany_wwOK k (i + 1) (by omega) hS1 houts1 h
+
+private theorem recWord_wwOK {C : RaceDet.Cfg} {S S' : RaceDet.St} {space alloc w : Nat}
+    {ent ent' : RaceDet.WordSlot} {mask : UInt8} {a : RaceDet.Access} {snap : UInt32}
+    {outs outs' : Array RaceDet.Out}
+    (hS : StWwOK S) (houts : ∀ o ∈ outs, (!(o.info.suffix matches .wwBenign)) = true)
+    (h : RaceDet.recWord C S space alloc w ent mask a snap outs = .ok (S', ent', outs')) :
+    StWwOK S' ∧ ∀ o ∈ outs', (!(o.info.suffix matches .wwBenign)) = true := by
+  unfold RaceDet.recWord at h
+  dsimp only at h
+  simp only [bind, Except.bind, pure, Except.pure] at h
+  cases ent with
+  | empty =>
+    simp only [Except.ok.injEq, Prod.mk.injEq] at h
+    obtain ⟨rfl, _, rfl⟩ := h; exact ⟨hS, houts⟩
+  | one r0 =>
+    dsimp only at h
+    cases hs : RaceDet.recStep C space alloc w mask a snap _ S outs none 0 r0 with
+    | error _ => rw [hs] at h; cases h
+    | ok res =>
+      rw [hs] at h
+      simp only [Except.ok.injEq, Prod.mk.injEq] at h
+      obtain ⟨rfl, _, rfl⟩ := h
+      exact recStep_wwOK hS houts hs
+  | two r0 r1 =>
+    dsimp only at h
+    cases hs1 : RaceDet.recStep C space alloc w mask a snap _ S outs none 0 r0 with
+    | error _ => rw [hs1] at h; cases h
+    | ok res1 =>
+      rw [hs1] at h
+      dsimp only at h
+      cases hs2 : RaceDet.recStep C space alloc w mask a snap _ res1.1 res1.2.1 res1.2.2 1 r1 with
+      | error _ => rw [hs2] at h; cases h
+      | ok res2 =>
+        rw [hs2] at h
+        simp only [Except.ok.injEq, Prod.mk.injEq] at h
+        obtain ⟨rfl, _, rfl⟩ := h
+        obtain ⟨hS1, houts1⟩ := recStep_wwOK hS houts hs1
+        exact recStep_wwOK hS1 houts1 hs2
+  | many rs =>
+    dsimp only at h
+    cases hm : RaceDet.recWordMany C space alloc w mask a snap _ rs 0 S outs none with
+    | error _ => rw [hm] at h; cases h
+    | ok res =>
+      rw [hm] at h
+      simp only [Except.ok.injEq, Prod.mk.injEq] at h
+      obtain ⟨rfl, _, rfl⟩ := h
+      exact recWordMany_wwOK rs.size 0 (by omega) hS houts hm
+
+private theorem accessLoop_wwOK {C : RaceDet.Cfg} {a : RaceDet.Access} {space alloc off n : Nat}
+    {snapOf : Nat → UInt32} {hiW : Nat} :
+    ∀ (k w : Nat) {tbl tbl' : Std.HashMap UInt64 RaceDet.WordSlot} {S S' : RaceDet.St}
+      {outs outs' : Array RaceDet.Out},
+    hiW - w = k →
+    StWwOK S → (∀ o ∈ outs, (!(o.info.suffix matches .wwBenign)) = true) →
+    RaceDet.accessLoop C a space alloc off n snapOf w hiW tbl S outs = .ok (tbl', S', outs') →
+    StWwOK S' ∧ ∀ o ∈ outs', (!(o.info.suffix matches .wwBenign)) = true
+  | 0, w, tbl, tbl', S, S', outs, outs', hk, hS, houts, h => by
+    unfold RaceDet.accessLoop at h
+    have hge : ¬ w < hiW := by omega
+    simp only [hge, ↓reduceIte, pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h
+    obtain ⟨_, rfl, rfl⟩ := h; exact ⟨hS, houts⟩
+  | k + 1, w, tbl, tbl', S, S', outs, outs', hk, hS, houts, h => by
+    unfold RaceDet.accessLoop at h
+    have hlt : w < hiW := by omega
+    simp only [hlt, ↓reduceIte, bind, Except.bind] at h
+    cases hrw : RaceDet.recWord C S space alloc w ((tbl.get? (RaceDet.key alloc w)).getD .empty) _ a _ outs with
+    | error _ => rw [hrw] at h; cases h
+    | ok res =>
+      rw [hrw] at h
+      dsimp only [Except.bind] at h
+      obtain ⟨hS1, houts1⟩ := recWord_wwOK hS houts hrw
+      exact accessLoop_wwOK k (w + 1) (by omega) hS1 houts1 h
+
+private theorem access_wwOK {C : RaceDet.Cfg} {S S' : RaceDet.St} {a : RaceDet.Access}
+    {space alloc off n : Nat} {snapOf : Nat → UInt32} {outs : Array RaceDet.Out}
+    (hS : StWwOK S) (h : RaceDet.access C S a space alloc off n snapOf = .ok (S', outs)) :
+    StWwOK S' ∧ ∀ o ∈ outs, (!(o.info.suffix matches .wwBenign)) = true := by
+  unfold RaceDet.access at h
+  dsimp only at h
+  simp only [bind, Except.bind, pure, Except.pure] at h
+  have hS0 : StWwOK (if space == 3 then { S with tgm := {} } else { S with dev := {} }) := by
+    split <;> exact hS
+  cases hloop : RaceDet.accessLoop C a space alloc off n snapOf (off / 4) ((off + n - 1) / 4 + 1)
+      (if space == 3 then S.tgm else S.dev)
+      (if space == 3 then { S with tgm := {} } else { S with dev := {} }) #[] with
+  | error _ => rw [hloop] at h; cases h
+  | ok res =>
+    rw [hloop] at h
+    simp only [Except.bind, Except.ok.injEq, Prod.mk.injEq] at h
+    obtain ⟨rfl, rfl⟩ := h
+    obtain ⟨hS1, houts1⟩ := accessLoop_wwOK _ _ rfl hS0 (fun _ ho => by simp at ho) hloop
+    exact ⟨by split <;> exact hS1, houts1⟩
+
+private theorem flushWW_wwOK {C : RaceDet.Cfg} {S S' : RaceDet.St} {outs : Array RaceDet.Out}
+    (hS : StWwOK S) (h : RaceDet.St.flushWW C S = .ok (S', outs)) :
+    StWwOK S' ∧ ∀ o ∈ outs, o.definite = true → (!(o.info.suffix matches .wwBenign)) = true := by
+  unfold RaceDet.St.flushWW at h
+  dsimp only at h
+  simp only [bind, Except.bind, pure, Except.pure] at h
+  rw [← Array.forIn_toList] at h
+  cases hfor : forIn (m := Except String) S.ww.toList (#[] : Array RaceDet.Out) _ with
+  | error e => rw [hfor] at h; cases h
+  | ok os =>
+    rw [hfor] at h
+    simp only [Except.bind, Except.ok.injEq, Prod.mk.injEq] at h
+    obtain ⟨rfl, rfl⟩ := h
+    refine ⟨fun _ hp => by simp at hp, ?_⟩
+    refine forIn_except_list_mem_pres
+      (fun os : Array RaceDet.Out =>
+        ∀ o ∈ os, o.definite = true → (!(o.info.suffix matches .wwBenign)) = true)
+      S.ww.toList _ (fun p hp os hos => ?_) #[] os (fun _ ho => by simp at ho) hfor
+    have hp' : p ∈ S.ww := by simpa using hp
+    rw [← Array.forIn_toList]
+    cases hin : forIn (m := Except String) p.lines.toList os _ with
+    | error _ => trivial
+    | ok os' =>
+      dsimp only
+      refine forIn_except_list_mem_pres
+        (fun os : Array RaceDet.Out =>
+          ∀ o ∈ os, o.definite = true → (!(o.info.suffix matches .wwBenign)) = true)
+        p.lines.toList _ (fun e he os1 hos1 => ?_) os os' hos hin
+      have he' : e ∈ p.lines := by simpa using he
+      rcases e with ⟨info, definite⟩
+      dsimp only
+      split
+      · rename_i b' heq
+        split at heq
+        · cases heq; intro o ho hd; rcases Array.mem_push.1 ho with ho | rfl; exact hos1 o ho hd; cases hd
+        · split at heq
+          · cases heq; intro o ho hd; rcases Array.mem_push.1 ho with ho | rfl; exact hos1 o ho hd; cases hd
+          · split at heq
+            · cases heq; intro o ho hd; rcases Array.mem_push.1 ho with ho | rfl; exact hos1 o ho hd; cases hd
+            · cases heq; intro o ho hd; rcases Array.mem_push.1 ho with ho | rfl; exact hos1 o ho hd; exact hS p hp' (info, definite) he'
+      · rename_i b' heq
+        split at heq
+        · cases heq
+        · split at heq
+          · cases heq
+          · split at heq <;> cases heq
+      · trivial
+
+private theorem collective_ww (S : RaceDet.St) (sg : Nat) (lanes : UInt32) :
+    (S.collective sg lanes).ww = S.ww := rfl
+
+private theorem syncFence_ww (S : RaceDet.St) (th : Nat) (sem : RaceDet.Sem) :
+    (S.syncFence th sem).ww = S.ww := rfl
+
+private theorem syncAtomic_ww (S : RaceDet.St) (th : Nat) (key : Nat × Nat × Nat)
+    (k : RaceDet.AKind) (sem : RaceDet.Sem) :
+    (S.syncAtomic th key k sem).ww = S.ww := by
+  unfold RaceDet.St.syncAtomic
+  dsimp only
+  cases k <;> rfl
+
+private theorem barrier_ww (S : RaceDet.St) (flags : Nat) (hasSync : Bool) (ths : List Nat)
+    (all : Nat) (strict : Bool) :
+    (S.barrier flags hasSync ths all strict).ww = S.ww := by
+  have hfold : ∀ (f : RaceDet.St → Nat → RaceDet.St),
+      (∀ S0 lv, (f S0 lv).ww = S0.ww) →
+      ∀ (lvs : List Nat) (S0 : RaceDet.St), (lvs.foldl f S0).ww = S0.ww := by
+    intro f hf lvs
+    induction lvs with
+    | nil => intro S0; rfl
+    | cons lv rest ih => intro S0; simp only [List.foldl_cons]; rw [ih, hf]
+  unfold RaceDet.St.barrier
+  dsimp only
+  split
+  · rfl
+  · refine hfold _ (fun S0 lv => ?_) _ _
+    cases (ths.foldl (fun J j =>
+      let v := let h := S.hb.getD j {}; if lv == 0 then h.vc0 else h.vc1
+      if v.isEmpty then J else RaceDet.vcJoin J v) ({} : RaceDet.VC)).isEmpty <;> rfl
+
+private theorem fired_ww (before : Array UInt32) (st' : GSt) (rd : RaceDet.St) :
+    (fired before st' rd).ww = rd.ww := by
+  unfold fired
+  dsimp only [Id.run, bind, pure]
+  rw [Std.Legacy.Range.forIn_eq_forIn_range']
+  refine forIn_id_list_pres (fun s : RaceDet.St => s.ww = rd.ww) _ (fun g s hs => ?_) _ rd rfl
+  cases hb0 : (before[g]! == 0) with
+  | true => simp only [hb0, ↓reduceIte]; exact hs
+  | false =>
+    simp only [hb0, Bool.false_eq_true, ↓reduceIte]
+    cases hln : ((List.range SIMD).foldl (fun (m : UInt32) i =>
+        let k := g * SIMD + i
+        if (before[g]! >>> i.toUInt32) &&& 1 == 1 && !st'.ths[k]!.isColl then m ||| (1 <<< i.toUInt32)
+        else m) 0 != 0) with
+    | true => simp only [hln, ↓reduceIte]; rw [collective_ww]; exact hs
+    | false => simp only [hln, Bool.false_eq_true, ↓reduceIte]; exact hs
+
+private theorem addAll_rd {r r' : Run} {fs : Array Fnd} {defer drop : Bool}
+    (h : r.addAll fs defer drop = .ok r') : r'.rd = r.rd := by
+  unfold Run.addAll at h
+  simp only [Except.ok.injEq] at h
+  subst h
+  generalize (if r.hz.seeded.isEmpty then ((#[] : Array Fnd), fs) else fs.partition fun f =>
+      f.kind == "uninit-read" && f.origin.any (r.hz.seeded.contains ·.alloc)) = pr
+  obtain ⟨uses, fs'⟩ := pr
+  have hr1 : (if uses.isEmpty then r else { r with hz := { r.hz with uses := r.hz.uses ++ uses } }).rd = r.rd := by
+    split <;> rfl
+  generalize (if uses.isEmpty then r else { r with hz := { r.hz with uses := r.hz.uses ++ uses } }) = r1 at hr1 ⊢
+  suffices ∀ (l : List Fnd) (r0 : Run),
+      (l.foldl (fun r f => if defer && r.tgUninit f then { r with pending := r.pending.push f }
+        else (r.add f).traced f drop) r0).rd = r0.rd by
+    change (fs'.foldl _ r1).rd = r.rd
+    rw [← Array.foldl_toList, this, hr1]
+  intro l
+  induction l with
+  | nil => intro r0; rfl
+  | cons f l ih =>
+    intro r0
+    simp only [List.foldl_cons]
+    rw [ih]
+    have hadd_rd : ∀ (rx : Run) (fx : Fnd), ((rx.add fx).traced fx drop).rd = rx.rd := by
+      intro rx fx
+      have htr : ∀ (ry : Run), (ry.traced fx drop).rd = ry.rd := by
+        intro ry; unfold Run.traced; cases ry.tr with | none => rfl | some _ => dsimp only; split <;> rfl
+      have hunb : ∀ (ry : Run) (ln : Nat), (ry.unbenign ln).rd = ry.rd := by
+        intro ry ln; unfold Run.unbenign; cases ry.found.get? ("race", ln) with | none => rfl | some _ => dsimp only; split <;> rfl
+      have hadd1 : ∀ (ry : Run) (gx : Fnd), (ry.add1 gx).rd = ry.rd := by
+        intro ry gx; unfold Run.add1; dsimp only
+        have ha : (if gx.kind == "race" && !(gx.race.any (·.benign)) then ry.unbenign gx.line else ry).rd = ry.rd := by
+          split
+          · exact hunb _ _
+          · rfl
+        generalize (if gx.kind == "race" && !(gx.race.any (·.benign)) then ry.unbenign gx.line else ry) = r2 at ha ⊢
+        split
+        · exact ha
+        · have hb : (if gx.kind == "oob-write" then { r2 with oobw := true } else r2).rd = ry.rd := by split <;> exact ha
+          generalize (if gx.kind == "oob-write" then { r2 with oobw := true } else r2) = r3 at hb ⊢
+          split <;> exact hb
+      rw [htr]; unfold Run.add
+      cases fx.raceUse with
+      | none => exact hadd1 rx fx
+      | some ru =>
+        dsimp only
+        split
+        · rfl
+        · cases rx.racy[ru.1]? with
+          | none => rfl
+          | some _ => exact hadd1 rx _
+    split
+    · rfl
+    · exact hadd_rd r0 f
+
 /-- Under `RuleOK P`, any `FndOK P` finding satisfies `AddOK P racy` regardless of `racy`. -/
 theorem FndOK.toAddOK {P : Fnd → Prop} (hR : RuleOK P) {racy : Array RaceDet.Info} {f : Fnd}
     (hf : FndOK P f) : AddOK P racy f :=
-  ⟨hf, fun _ _ _ _ _ _ _ _ => hR.race _⟩
+  ⟨hf, fun _ _ _ _ _ _ _ _ => hR.race _ rfl⟩
 
 theorem FndOK.mw {P : Fnd → Prop} (hR : RuleOK P) {f : Fnd} (m : Option UInt8) (hf : FndOK P f) :
     FndOK P { f with mw := m } :=
@@ -1839,31 +2443,34 @@ private theorem addAll_fnd_inv {P : Fnd → Prop} (hR : RuleOK P) {r r' : Run}
     · intro g hg; rw [hadd_p] at hg; exact h0 g hg
 
 private theorem flush_fnd_defOK {P : Fnd → Prop} (hR : RuleOK P) {r r' : Run}
-    (hr : DefOK P r) (hp : PendingFndOK P r) (h : r.flush = .ok r') :
-    DefOK P r' ∧ PendingFndOK P r' := by
+    (hr : DefOK P r) (hp : PendingFndOK P r) (hww : WwOK r) (h : r.flush = .ok r') :
+    DefOK P r' ∧ PendingFndOK P r' ∧ WwOK r' := by
   unfold Run.flush at h
   simp only [bind, Except.bind] at h
-  cases hww : RaceDet.St.flushWW r.rc r.rd with
-  | error e => rw [hww] at h; cases h
+  cases hfl : RaceDet.St.flushWW r.rc r.rd with
+  | error e => rw [hfl] at h; cases h
   | ok res =>
-    rw [hww] at h
-    exact addAll_fnd_inv hR (r := { r with rd := res.1 }) hr hp (fun f hf => by
-      rcases Array.mem_map.1 hf with ⟨o, _, rfl⟩
-      intro _ hd; have ho : o.definite = true := hd; rw [ho]; exact hR.race o.info) h
+    rw [hfl] at h
+    obtain ⟨hww', houts⟩ := flushWW_wwOK hww hfl
+    obtain ⟨hd', hp'⟩ := addAll_fnd_inv hR (r := { r with rd := res.1 }) hr hp (fun f hf => by
+      rcases Array.mem_map.1 hf with ⟨o, ho, rfl⟩
+      intro _ hd; have hdef : o.definite = true := hd; rw [hdef]; exact hR.race o.info (houts o ho hdef)) h
+    exact ⟨hd', hp', by unfold WwOK; rw [addAll_rd h]; exact hww'⟩
 
 private theorem finalize_fnd_defOK {P : Fnd → Prop} (hR : RuleOK P) {r r' : Run}
-    (hr : DefOK P r) (hp : PendingFndOK P r) (h : r.finalize = .ok r') :
-    DefOK P r' ∧ PendingFndOK P r' := by
+    (hr : DefOK P r) (hp : PendingFndOK P r) (hww : WwOK r) (h : r.finalize = .ok r') :
+    DefOK P r' ∧ PendingFndOK P r' ∧ WwOK r' := by
   unfold Run.finalize at h
-  exact addAll_fnd_inv hR (r := { r with pending := #[] }) hr (fun _ hm => by simp at hm) (fun f hf => by
+  obtain ⟨hd', hp'⟩ := addAll_fnd_inv hR (r := { r with pending := #[] }) hr (fun _ hm => by simp at hm) (fun f hf => by
     rcases Array.mem_map.1 hf with ⟨f0, hf0, rfl⟩
     exact (hp f0 (Array.mem_filter.1 hf0).1).mw hR none) h
+  exact ⟨hd', hp', by unfold WwOK; rw [addAll_rd h]; exact hww⟩
 
 private theorem barrierCheck_fnd_defOK {P : Fnd → Prop} (hR : RuleOK P) {st : GSt} {r r' : Run}
     (hr : DefOK P r) (hp : PendingFndOK P r) (h : barrierCheck st r = .ok r') :
-    DefOK P r' ∧ PendingFndOK P r' := by
+    DefOK P r' ∧ PendingFndOK P r' ∧ r'.rd = r.rd := by
   have hstep2 : ∀ (r1 : Run) (gone waiting : List Nat) (site : Nat → Nat × Nat),
-      DefOK P r1 → PendingFndOK P r1 →
+      DefOK P r1 → PendingFndOK P r1 → r1.rd = r.rd →
       (match r1.exitBeforeBarrier, gone.head?, waiting.head? with
        | true, some g, some w =>
          let tw := st.ths[w]!.state.g.t.ctx
@@ -1872,12 +2479,13 @@ private theorem barrierCheck_fnd_defOK {P : Fnd → Prop} (hR : RuleOK P) {st : 
                           other := some (tg.tg, tg.lid), rule := "", definite := false,
                           sizes := [gone.length, waiting.length] }
          r1.addAll #[f] (drop := false)
-       | _, _, _ => .ok r1) = .ok r' → DefOK P r' ∧ PendingFndOK P r' := by
-    intro r1 gone waiting site hd1 hp1 h2
+       | _, _, _ => .ok r1) = .ok r' → DefOK P r' ∧ PendingFndOK P r' ∧ r'.rd = r.rd := by
+    intro r1 gone waiting site hd1 hp1 hrd1 h2
     split at h2
-    · exact addAll_fnd_inv hR hd1 hp1 (fun f hf => by
+    · obtain ⟨hd', hp'⟩ := addAll_fnd_inv hR hd1 hp1 (fun f hf => by
         simp only [List.mem_toArray, List.mem_singleton] at hf; subst hf; exact FndOK.of_suspect rfl) h2
-    · cases h2; exact ⟨hd1, hp1⟩
+      exact ⟨hd', hp', (addAll_rd h2).trans hrd1⟩
+    · cases h2; exact ⟨hd1, hp1, hrd1⟩
   unfold barrierCheck at h
   dsimp only at h
   simp only [bind, Except.bind, pure, Except.pure] at h
@@ -1890,56 +2498,58 @@ private theorem barrierCheck_fnd_defOK {P : Fnd → Prop} (hR : RuleOK P) {st : 
         obtain ⟨hd1, hp1⟩ := addAll_fnd_inv hR hr hp (fun f hf => by
           simp only [List.mem_toArray, List.mem_singleton] at hf; subst hf
           exact fun hru hd => hR.barrier _ rfl (.inl rfl) hru hd) h1
-        exact hstep2 r1 _ _ _ hd1 hp1 h
-    · exact hstep2 r _ _ _ hr hp h
-  · exact hstep2 r _ _ _ hr hp h
+        exact hstep2 r1 _ _ _ hd1 hp1 (addAll_rd h1) h
+    · exact hstep2 r _ _ _ hr hp rfl h
+  · exact hstep2 r _ _ _ hr hp rfl h
 
 private theorem simdBarCheck_fnd_defOK {P : Fnd → Prop} (hR : RuleOK P) {st : GSt} {r r' : Run}
     (hr : DefOK P r) (hp : PendingFndOK P r) (h : simdBarCheck st r = .ok r') :
-    DefOK P r' ∧ PendingFndOK P r' := by
+    DefOK P r' ∧ PendingFndOK P r' ∧ r'.rd = r.rd := by
   have hone : ∀ {acc acc' : Run} {g : Nat}, DefOK P acc → PendingFndOK P acc →
-      simdBarCheckOne st.ths acc g = .ok acc' → DefOK P acc' ∧ PendingFndOK P acc' := by
+      simdBarCheckOne st.ths acc g = .ok acc' → DefOK P acc' ∧ PendingFndOK P acc' ∧ acc'.rd = acc.rd := by
     intro acc acc' g ha hp' h1
     unfold simdBarCheckOne at h1; dsimp only at h1
     split at h1
-    · cases h1; exact ⟨ha, hp'⟩
+    · cases h1; exact ⟨ha, hp', rfl⟩
     · split at h1
-      · exact addAll_fnd_inv hR ha hp' (fun f hf => by
+      · obtain ⟨hd', hp''⟩ := addAll_fnd_inv hR ha hp' (fun f hf => by
           simp only [List.mem_toArray, List.mem_singleton] at hf; subst hf
           exact fun hru hd => hR.barrier _ rfl (.inr (.inl rfl)) hru hd) h1
+        exact ⟨hd', hp'', addAll_rd h1⟩
       · split at h1
-        · exact addAll_fnd_inv hR ha hp' (fun f hf => by
+        · obtain ⟨hd', hp''⟩ := addAll_fnd_inv hR ha hp' (fun f hf => by
             simp only [List.mem_toArray, List.mem_singleton] at hf; subst hf
             exact fun hru hd => hR.barrier _ rfl (.inr (.inl rfl)) hru hd) h1
-        · cases h1; exact ⟨ha, hp'⟩
+          exact ⟨hd', hp'', addAll_rd h1⟩
+        · cases h1; exact ⟨ha, hp', rfl⟩
   unfold simdBarCheck at h
-  suffices ∀ (xs : List Nat) (acc : Run), DefOK P acc → PendingFndOK P acc →
-      xs.foldlM (simdBarCheckOne st.ths) acc = .ok r' → DefOK P r' ∧ PendingFndOK P r' from
-    this _ r hr hp h
+  suffices ∀ (xs : List Nat) (acc : Run), DefOK P acc → PendingFndOK P acc → acc.rd = r.rd →
+      xs.foldlM (simdBarCheckOne st.ths) acc = .ok r' → DefOK P r' ∧ PendingFndOK P r' ∧ r'.rd = r.rd from
+    this _ r hr hp rfl h
   intro xs
   induction xs with
-  | nil => intro acc ha hp' hf; cases hf; exact ⟨ha, hp'⟩
+  | nil => intro acc ha hp' hrd hf; cases hf; exact ⟨ha, hp', hrd⟩
   | cons g gs ih =>
-    intro acc ha hp' hf
+    intro acc ha hp' hrd hf
     simp only [List.foldlM_cons, bind, Except.bind] at hf
     cases h1 : simdBarCheckOne st.ths acc g with
     | error _ => rw [h1] at hf; cases hf
     | ok acc1 =>
       rw [h1] at hf
-      obtain ⟨hd1, hp1⟩ := hone ha hp' h1
-      exact ih acc1 hd1 hp1 hf
+      obtain ⟨hd1, hp1, hrd1⟩ := hone ha hp' h1
+      exact ih acc1 hd1 hp1 (hrd1.trans hrd) hf
 
 private theorem tensorUniform_fnd_defOK {P : Fnd → Prop} (hR : RuleOK P) {st : GSt} {r r' : Run}
     {js scope : List Nat} {site : Nat}
     (hr : DefOK P r) (hp : PendingFndOK P r) (h : tensorUniform st r js scope site = .ok (some r')) :
-    DefOK P r' ∧ PendingFndOK P r' := by
+    DefOK P r' ∧ PendingFndOK P r' ∧ r'.rd = r.rd := by
   unfold tensorUniform at h
   dsimp only at h
   simp only [bind, Except.bind, pure, Except.pure] at h
   split at h
   · cases h
   · split at h
-    · cases h; exact ⟨hr, hp⟩
+    · cases h; exact ⟨hr, hp, rfl⟩
     · split at h
       · cases h
       · split at h
@@ -1952,39 +2562,46 @@ private theorem tensorUniform_fnd_defOK {P : Fnd → Prop} (hR : RuleOK P) {st :
             simp at hf
             subst hf
             exact fun hru hd => hR.barrier _ rfl (.inr (.inr rfl)) hru hd
-          exact ⟨hd1, hp1⟩
+          have hrd := addAll_rd haa
+          exact ⟨hd1, hp1, hrd⟩
 
 private theorem access_fnd_defOK {P : Fnd → Prop} (hR : RuleOK P) {r r' : Run} {j : Nat} {s s' : FT}
     {l : Loc} {n : Nat} {write atomic : Bool} {line : Nat} {m : Mem}
-    (hr : DefOK P r) (hp : PendingFndOK P r)
+    (hr : DefOK P r) (hp : PendingFndOK P r) (hww : WwOK r)
     (h : r.access j s l n write atomic line m = .ok (r', s')) :
-    DefOK P r' ∧ PendingFndOK P r' ∧ s'.pendAt = s.pendAt := by
+    DefOK P r' ∧ PendingFndOK P r' ∧ s'.pendAt = s.pendAt ∧ WwOK r' := by
   unfold Run.access at h
   have hr1_eq := hzRec_pres_def (r := r) l n write atomic s.rtaint
-  generalize hr1_def : r.hzRec l n write atomic s.rtaint = r1 at hr1_eq h
+  have hr1_rd := hzRec_rd (r := r) l n write atomic s.rtaint
+  generalize hr1_def : r.hzRec l n write atomic s.rtaint = r1 at hr1_eq hr1_rd h
   have hr1 : DefOK P r1 := by intro k g hk hd; rw [hr1_eq.1] at hk; exact hr k g hk hd
   have hp1 : PendingFndOK P r1 := by intro f hf; exact hp f (hr1_eq.2.1 ▸ hf)
+  have hww1 : WwOK r1 := by unfold WwOK; rw [hr1_rd]; exact hww
   cases hq : s.quiet with
   | true =>
     simp only [hq, ↓reduceIte, pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h
-    obtain ⟨rfl, rfl⟩ := h; exact ⟨hr1, hp1, rfl⟩
+    obtain ⟨rfl, rfl⟩ := h; exact ⟨hr1, hp1, rfl, hww1⟩
   | false =>
     simp only [hq, Bool.false_eq_true, ↓reduceIte] at h
     have hr2_eq := (pfRec_pres r1 { s with quiet := false, via := none } l n write atomic
         (if atomic then r1.rc.trkW.contains l.alloc || r1.rc.trkR.contains l.alloc
          else if write then r1.rc.trkW.contains l.alloc else r1.rc.trkR.contains l.alloc) line).2
+    have hr2_rd := pfRec_rd r1 { s with quiet := false, via := none } l n write atomic
+        (if atomic then r1.rc.trkW.contains l.alloc || r1.rc.trkR.contains l.alloc
+         else if write then r1.rc.trkW.contains l.alloc else r1.rc.trkR.contains l.alloc) line
     generalize hr2_def : r1.pfRec { s with quiet := false, via := none } l n write atomic
         (if atomic then r1.rc.trkW.contains l.alloc || r1.rc.trkR.contains l.alloc
-         else if write then r1.rc.trkW.contains l.alloc else r1.rc.trkR.contains l.alloc) line = r2 at hr2_eq h
+         else if write then r1.rc.trkW.contains l.alloc else r1.rc.trkR.contains l.alloc) line = r2 at hr2_eq hr2_rd h
     have hr2 : DefOK P r2 := by intro k g hk hd; rw [hr2_eq.1] at hk; exact hr1 k g hk hd
     have hp2 : PendingFndOK P r2 := by intro f hf; exact hp1 f (hr2_eq.2.1 ▸ hf)
+    have hww2 : WwOK r2 := by unfold WwOK; rw [hr2_rd]; exact hww1
     cases hcond : (!r2.races || n == 0 || l.space > 3 ||
         !(if atomic then r1.rc.trkW.contains l.alloc || r1.rc.trkR.contains l.alloc
           else if write then r1.rc.trkW.contains l.alloc else r1.rc.trkR.contains l.alloc) ||
         (l.space == 2 && r2.viewHolders.contains l.alloc)) with
     | true =>
       simp only [hcond, ↓reduceIte, pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h
-      obtain ⟨rfl, rfl⟩ := h; exact ⟨hr2, hp2, rfl⟩
+      obtain ⟨rfl, rfl⟩ := h; exact ⟨hr2, hp2, rfl, hww2⟩
     | false =>
       simp only [hcond, Bool.false_eq_true, ↓reduceIte, bind, Except.bind] at h
       cases hacc : RaceDet.access r2.rc r2.rd _ l.space l.alloc l.off n _ with
@@ -1992,12 +2609,14 @@ private theorem access_fnd_defOK {P : Fnd → Prop} (hR : RuleOK P) {r r' : Run}
       | ok res =>
         rw [hacc] at h
         obtain ⟨rd, outs⟩ := res
+        obtain ⟨hww_rd, houts_ok⟩ := access_wwOK hww2 hacc
         dsimp only at h
         simp only [throw, throwThe, MonadExceptOf.throw] at h
         replace h := if_err_ok (if_err_ok h)
         have hloop : ∀ (xs : List RaceDet.Out) (cur : Run) (rcy : Option Nat)
                 (cur' : Run) (rcy' : Option Nat) (sh : Shd),
-                DefOK P cur → PendingFndOK P cur →
+                (∀ o ∈ xs, (!(o.info.suffix matches .wwBenign)) = true) →
+                DefOK P cur → PendingFndOK P cur → WwOK cur →
                 forIn (m := Except String) xs (cur, rcy) (fun o st => do
                   if o.deferrable && o.definite && sh.summary.bad.isNone then
                     let f := if (st.1.found.get? ("race", line)).any (·.definite) then raceFnd o.info true
@@ -2009,15 +2628,18 @@ private theorem access_fnd_defOK {P : Fnd → Prop} (hR : RuleOK P) {r r' : Run}
                   else
                     let r ← st.1.addAll #[raceFnd o.info o.definite]
                     pure (ForInStep.yield (r, st.2))) = .ok (cur', rcy') →
-                DefOK P cur' ∧ PendingFndOK P cur' := by
+                DefOK P cur' ∧ PendingFndOK P cur' ∧ WwOK cur' := by
           intro xs
           induction xs with
           | nil =>
-            intro cur rcy cur' rcy' _ hd0 hp0 hfl
+            intro cur rcy cur' rcy' _ _ hd0 hp0 hww0 hfl
             simp only [List.forIn_nil, pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at hfl
-            obtain ⟨rfl, _⟩ := hfl; exact ⟨hd0, hp0⟩
+            obtain ⟨rfl, _⟩ := hfl; exact ⟨hd0, hp0, hww0⟩
           | cons o xs ih =>
-            intro cur rcy cur' rcy' sh hd0 hp0 hfl
+            intro cur rcy cur' rcy' sh hxs hd0 hp0 hww0 hfl
+            have ho_ok := hxs o List.mem_cons_self
+            have hxs' : ∀ x ∈ xs, (!(x.info.suffix matches .wwBenign)) = true :=
+              fun x hx => hxs x (List.mem_cons_of_mem _ hx)
             rw [List.forIn_cons] at hfl
             simp only [bind, Except.bind] at hfl
             cases hd : (o.deferrable && o.definite && sh.summary.bad.isNone) with
@@ -2031,15 +2653,16 @@ private theorem access_fnd_defOK {P : Fnd → Prop} (hR : RuleOK P) {r r' : Run}
                 obtain ⟨hd1, hp1⟩ := addAll_fnd_inv hR hd0 hp0 (fun f hf => by
                   simp only [List.mem_toArray, List.mem_singleton] at hf; subst hf
                   split
-                  · exact fun _ _ => hR.race o.info
+                  · exact fun _ _ => hR.race o.info ho_ok
                   · exact FndOK.of_suspect rfl) haa
+                have hww1' : WwOK rnext := by unfold WwOK; rw [addAll_rd haa]; exact hww0
                 cases hrc : rcy.isNone with
                 | true =>
                   simp only [hrc, ↓reduceIte, pure, Except.pure] at hfl
-                  exact ih { rnext with racy := rnext.racy.push o.info } (some rnext.racy.size) cur' rcy' sh hd1 hp1 hfl
+                  exact ih { rnext with racy := rnext.racy.push o.info } (some rnext.racy.size) cur' rcy' sh hxs' hd1 hp1 hww1' hfl
                 | false =>
                   simp only [hrc, Bool.false_eq_true, ↓reduceIte, pure, Except.pure] at hfl
-                  exact ih rnext rcy cur' rcy' sh hd1 hp1 hfl
+                  exact ih rnext rcy cur' rcy' sh hxs' hd1 hp1 hww1' hfl
             | false =>
               simp only [hd, Bool.false_eq_true, ↓reduceIte] at hfl
               cases haa : cur.addAll #[raceFnd o.info o.definite] with
@@ -2048,21 +2671,23 @@ private theorem access_fnd_defOK {P : Fnd → Prop} (hR : RuleOK P) {r r' : Run}
                 rw [haa] at hfl; dsimp only [pure, Except.pure] at hfl
                 obtain ⟨hd1, hp1⟩ := addAll_fnd_inv hR hd0 hp0 (fun f hf => by
                   simp only [List.mem_toArray, List.mem_singleton] at hf; subst hf
-                  intro _ hdef; have ho : o.definite = true := hdef; rw [ho]; exact hR.race o.info) haa
-                exact ih rnext rcy cur' rcy' sh hd1 hp1 hfl
+                  intro _ hdef; have ho : o.definite = true := hdef; rw [ho]; exact hR.race o.info ho_ok) haa
+                have hww1' : WwOK rnext := by unfold WwOK; rw [addAll_rd haa]; exact hww0
+                exact ih rnext rcy cur' rcy' sh hxs' hd1 hp1 hww1' hfl
         rw [← Array.forIn_toList] at h
         cases hfor : forIn (m := Except String) outs.toList ({ r2 with rd }, (none : Option Nat)) _ with
         | error e => rw [hfor] at h; cases h
         | ok pair =>
           rw [hfor] at h
           obtain ⟨r3, rcy⟩ := pair
-          obtain ⟨hd3, hp3⟩ := hloop outs.toList { r2 with rd } none r3 rcy _ hr2 hp2 hfor
+          obtain ⟨hd3, hp3, hww3⟩ := hloop outs.toList { r2 with rd } none r3 rcy _
+            (fun o ho => houts_ok o (by simpa using ho)) hr2 hp2 hww_rd hfor
           dsimp only at h
           cases rcy with
           | none =>
             simp only [pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h
             obtain ⟨rfl, hs'⟩ := h
-            exact ⟨hd3, hp3, by subst hs'; unfold taintSuspect; split <;> rfl⟩
+            exact ⟨hd3, hp3, by subst hs'; unfold taintSuspect; split <;> rfl, hww3⟩
           | some idx =>
             cases hstg : s.g.stage with
             | mload _ _ _ _ got =>
@@ -2070,18 +2695,18 @@ private theorem access_fnd_defOK {P : Fnd → Prop} (hR : RuleOK P) {r r' : Run}
               cases hwa : (write || atomic) with
               | true =>
                 simp only [hwa, ↓reduceIte, pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h
-                obtain ⟨rfl, rfl⟩ := h; exact ⟨hd3, hp3, rfl⟩
+                obtain ⟨rfl, rfl⟩ := h; exact ⟨hd3, hp3, rfl, hww3⟩
               | false =>
                 simp only [hwa, Bool.false_eq_true, ↓reduceIte] at h
                 cases hreg : s.sh.regs.getD s.g.t.pending .exact with
                 | many xs =>
                   simp only [hreg, pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h
-                  obtain ⟨rfl, rfl⟩ := h; exact ⟨hd3, hp3, rfl⟩
+                  obtain ⟨rfl, rfl⟩ := h; exact ⟨hd3, hp3, rfl, hww3⟩
                 | one _ =>
                   simp only [hreg, throw, throwThe, MonadExceptOf.throw] at h; cases h
             | _ =>
               simp only [hstg, pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h
-              obtain ⟨rfl, rfl⟩ := h; exact ⟨hd3, hp3, rfl⟩
+              obtain ⟨rfl, rfl⟩ := h; exact ⟨hd3, hp3, rfl, hww3⟩
 
 /-! ## Thread-array `ThsOK` and tensor `DefOK` invariants -/
 
@@ -2266,12 +2891,12 @@ private theorem fireColl_thsOK {P : Fnd → Prop} {c : Cfg} {st st' : GSt} (hth 
                 | mk _ vo => cases vo <;> exact hs0
             exact ths_setBang_ok (ths_setBang_ok h0 j YieldOK.default_ok) j (YieldOK.lazyNext_ok hs1)
 
-/-- Invariant preserved by every tensor port operation (`tport c`): the run's found table and
-deferred queue, the tensor accumulator's findings, and every participating thread's pending atomic
-findings all satisfy `DefOK` / `PendingFndOK` / `FndOK` / `PendAtOK`. -/
+/-- Invariant preserved by every tensor port operation (`tport c`): the run's found table,
+deferred queue, and write/write queue, the tensor accumulator's findings, and every participating
+thread's pending atomic findings all satisfy `DefOK` / `PendingFndOK` / `FndOK` / `PendAtOK` / `WwOK`. -/
 def TSOK (P : Fnd → Prop) (ts : TS) : Prop :=
   DefOK P ts.r ∧ PendingFndOK P ts.r ∧ (∀ f ∈ ts.acc.fs, FndOK P f) ∧
-  (∀ j ft, ts.fts.get? j = some ft → PendAtOK P ft)
+  (∀ j ft, ts.fts.get? j = some ft → PendAtOK P ft) ∧ WwOK ts.r
 
 /-- Every memory operation of `tport c` preserves `TSOK P` under `RuleOK P`. -/
 theorem tport_defOK {P : Fnd → Prop} (hR : RuleOK P) (c : Cfg) :
@@ -2290,7 +2915,7 @@ theorem tport_defOK {P : Fnd → Prop} (hR : RuleOK P) (c : Cfg) :
     cases hget : s.fts.get? j with
     | none => exact ⟨hts, trivial⟩
     | some ft =>
-      have hft : PendAtOK P ft := hts.2.2.2 j ft hget
+      have hft : PendAtOK P ft := hts.2.2.2.1 j ft hget
       cases p with
       | ptr _ q =>
         dsimp only
@@ -2341,10 +2966,10 @@ theorem tport_defOK {P : Fnd → Prop} (hR : RuleOK P) (c : Cfg) :
                     intro j' ft' hg; rw [Std.HashMap.get?_insert] at hg
                     split at hg
                     · cases hg; exact hft'
-                    · exact hts.2.2.2 j' ft' hg
+                    · exact hts.2.2.2.1 j' ft' hg
                   cases (c.zero ty).mapError faultText <;>
                     simp only [EStateM.bind, EStateM.pure, EStateM.throw] <;>
-                    exact ⟨⟨hts.1, hts.2.1, hacc', hfts'⟩, trivial⟩
+                    exact ⟨⟨hts.1, hts.2.1, hacc', hfts', hts.2.2.2.2⟩, trivial⟩
                 | some loc =>
                   dsimp only
                   cases hml : s.r.memLoad s.mem loc (c.cd.size ty) faultText with
@@ -2352,8 +2977,10 @@ theorem tport_defOK {P : Fnd → Prop} (hR : RuleOK P) (c : Cfg) :
                   | ok ml =>
                     simp only [EStateM.bind, EStateM.pure]
                     have hml_eq := memLoad_pres hml
+                    have hml_rd := memLoad_rd hml
                     have hd1 : DefOK P ml.1 := by intro k g hk hd; rw [hml_eq.1] at hk; exact hts.1 k g hk hd
                     have hp1 : PendingFndOK P ml.1 := by intro f hf; exact hts.2.1 f (hml_eq.2.1 ▸ hf)
+                    have hww1 : WwOK ml.1 := by unfold WwOK; rw [hml_rd]; exact hts.2.2.2.2
                     cases (c.cd.dec ty ml.2).mapError faultText with
                     | error _ => simp only [EStateM.bind, EStateM.throw]; exact ⟨hts, trivial⟩
                     | ok v =>
@@ -2362,13 +2989,13 @@ theorem tport_defOK {P : Fnd → Prop} (hR : RuleOK P) (c : Cfg) :
                       | error _ => simp only [EStateM.bind, EStateM.throw]; exact ⟨hts, trivial⟩
                       | ok accRes =>
                         simp only [EStateM.bind, EStateM.pure]
-                        obtain ⟨hd2, hp2, hpa2⟩ := access_fnd_defOK hR hd1 hp1 hacc
+                        obtain ⟨hd2, hp2, hpa2, hww2⟩ := access_fnd_defOK hR hd1 hp1 hww1 hacc
                         have hfts' : ∀ j' ft', (s.fts.insert j accRes.2).get? j' = some ft' → PendAtOK P ft' := by
                           intro j' ft' hg; rw [Std.HashMap.get?_insert] at hg
                           split at hg
                           · cases hg; exact PendAtOK.of_eq hpa2 hft'
-                          · exact hts.2.2.2 j' ft' hg
-                        exact ⟨⟨hd2, hp2, hacc', hfts'⟩, trivial⟩
+                          · exact hts.2.2.2.1 j' ft' hg
+                        exact ⟨⟨hd2, hp2, hacc', hfts', hww2⟩, trivial⟩
       | _ => exact ⟨hts, trivial⟩
   · -- `tport.st`
     intro j line p sp ty v sv s hts
@@ -2378,7 +3005,7 @@ theorem tport_defOK {P : Fnd → Prop} (hR : RuleOK P) (c : Cfg) :
     cases hget : s.fts.get? j with
     | none => exact ⟨hts, trivial⟩
     | some ft =>
-      have hft : PendAtOK P ft := hts.2.2.2 j ft hget
+      have hft : PendAtOK P ft := hts.2.2.2.1 j ft hget
       cases p with
       | ptr _ q =>
         dsimp only
@@ -2397,12 +3024,12 @@ theorem tport_defOK {P : Fnd → Prop} (hR : RuleOK P) (c : Cfg) :
               · exact ⟨hts, trivial⟩
               · exact ⟨hts, trivial⟩
               · exact ⟨hts, trivial⟩
-              · refine ⟨⟨hts.1, hts.2.1, ?_, ?_⟩, trivial⟩
+              · refine ⟨⟨hts.1, hts.2.1, ?_, ?_, hts.2.2.2.2⟩, trivial⟩
                 · rw [nanStore_fs]; exact hts.2.2.1
                 · intro j' ft' hg; rw [Std.HashMap.get?_insert] at hg
                   split at hg
                   · cases hg; exact hft
-                  · exact hts.2.2.2 j' ft' hg
+                  · exact hts.2.2.2.1 j' ft' hg
           | false =>
             simp only [Bool.false_eq_true, ↓reduceIte]
             cases hes : elemStore c ft sp (.const Eval.unset) ty v (.one sv) (sharedAt c q) line s.r.ms s.acc with
@@ -2441,25 +3068,27 @@ theorem tport_defOK {P : Fnd → Prop} (hR : RuleOK P) (c : Cfg) :
                   | ok msRes =>
                     simp only [EStateM.bind, EStateM.pure]
                     have hms_eq := memStore_pres hms
+                    have hms_rd := memStore_rd hms
                     have hd1 : DefOK P msRes.1 := by intro k g hk hd; rw [hms_eq.1] at hk; exact hcur.1 k g hk hd
                     have hp1 : PendingFndOK P msRes.1 := by intro f hf; exact hcur.2.1 f (hms_eq.2.1 ▸ hf)
+                    have hww1 : WwOK msRes.1 := by unfold WwOK; rw [hms_rd]; exact hcur.2.2.2.2
                     have hft_cur : PendAtOK P (cur.fts.getD j ft) := by
                       rw [Std.HashMap.getD_eq_getD_getElem?]
                       cases hg : cur.fts[j]? with
                       | none => exact hft
-                      | some ft0 => exact hcur.2.2.2 j ft0 hg
+                      | some ft0 => exact hcur.2.2.2.1 j ft0 hg
                     cases hacc : msRes.1.access j (cur.fts.getD j ft) x.1 x.2.size true false line msRes.2 with
                     | error _ => simp only [EStateM.bind, EStateM.throw]; exact hst0
                     | ok accRes =>
                       simp only [EStateM.bind, EStateM.pure]
-                      obtain ⟨hd2, hp2, hpa2⟩ := access_fnd_defOK hR hd1 hp1 hacc
+                      obtain ⟨hd2, hp2, hpa2, hww2⟩ := access_fnd_defOK hR hd1 hp1 hww1 hacc
                       have hfts' : ∀ j' ft', (cur.fts.insert j accRes.2).get? j' = some ft' → PendAtOK P ft' := by
                         intro j' ft' hg; rw [Std.HashMap.get?_insert] at hg
                         split at hg
                         · cases hg; exact PendAtOK.of_eq hpa2 hft_cur
-                        · exact hcur.2.2.2 j' ft' hg
+                        · exact hcur.2.2.2.1 j' ft' hg
                       exact ih { cur with mem := msRes.2, r := accRes.1, fts := cur.fts.insert j accRes.2 }
-                        st0 ⟨hd2, hp2, hcur.2.2.1, hfts'⟩ hst0
+                        st0 ⟨hd2, hp2, hcur.2.2.1, hfts', hww2⟩ hst0
       | _ => exact ⟨hts, trivial⟩
   · -- `tport.edge`
     intro j line what s hts
@@ -2473,7 +3102,7 @@ theorem tport_defOK {P : Fnd → Prop} (hR : RuleOK P) (c : Cfg) :
 
 private theorem tdone_defOK {P : Fnd → Prop} (hR : RuleOK P) {ts : TS} {stop : Option String} {r' : Run}
     (hts : TSOK P ts) (h : tdone ts stop = .ok r') :
-    DefOK P r' ∧ PendingFndOK P r' := by
+    DefOK P r' ∧ PendingFndOK P r' ∧ WwOK r' := by
   unfold tdone at h
   dsimp only at h
   simp only [bind, Except.bind, pure, Except.pure] at h
@@ -2490,20 +3119,21 @@ private theorem tdone_defOK {P : Fnd → Prop} (hR : RuleOK P) {ts : TS} {stop :
           ovf := (ts.acc.stamp 0).ovf, frees := (ts.acc.stamp 0).frees,
           emu64 := (ts.acc.stamp 0).emu64, oobw := (ts.acc.stamp 0).oobw,
           tex := (ts.acc.stamp 0).tex }) hts.1 hts.2.1 hst haa
-      cases stop <;> (cases h; exact ⟨hd1, hp1⟩)
+      have hww1 : WwOK r1 := by unfold WwOK; rw [addAll_rd haa]; exact hts.2.2.2.2
+      cases stop <;> (cases h; exact ⟨hd1, hp1, hww1⟩)
 
-/-- `tensorStep` preserves `DefOK P`, `PendingFndOK P`, and `PendAtOK P` under `RuleOK P` and leaves
-`st.ths` unchanged (discharging `htensStep` via `Tensor.anyCall_preserves` + `tport_defOK` + `tdone_defOK`). -/
+/-- `tensorStep` preserves `DefOK P`, `PendingFndOK P`, `PendAtOK P`, and `WwOK` under `RuleOK P`
+and leaves `st.ths` unchanged (discharging `htensStep` via `Tensor.anyCall_preserves` + `tport_defOK` + `tdone_defOK`). -/
 theorem tensorStep_defOK {P : Fnd → Prop} (hR : RuleOK P) {c : Cfg} {st0 st' : GSt} {r0 r' : Run}
     {j : Nat} {s s' : FT}
-    (hd : DefOK P r0) (hp : PendingFndOK P r0) (hs : PendAtOK P s)
+    (hd : DefOK P r0) (hp : PendingFndOK P r0) (hs : PendAtOK P s) (hww : WwOK r0)
     (h : tensorStep c st0 r0 j s = .ok (s', st', r')) :
-    DefOK P r' ∧ PendingFndOK P r' ∧ PendAtOK P s' ∧ st'.ths = st0.ths := by
+    DefOK P r' ∧ PendingFndOK P r' ∧ PendAtOK P s' ∧ st'.ths = st0.ths ∧ WwOK r' := by
   unfold tensorStep at h
   dsimp only at h
   have htp := tport_defOK hR c
   have hts0 : TSOK P (tstate st0 r0 (({} : Std.HashMap Nat FT).insert j s)) := by
-    refine ⟨hd, hp, fun _ hm => by simp [tstate] at hm, fun j' ft' hg => ?_⟩
+    refine ⟨hd, hp, fun _ hm => by simp [tstate] at hm, fun j' ft' hg => ?_, hww⟩
     dsimp only [tstate] at hg
     rw [Std.HashMap.get?_insert] at hg
     split at hg
@@ -2524,13 +3154,13 @@ theorem tensorStep_defOK {P : Fnd → Prop} (hR : RuleOK P) {c : Cfg} {st0 st' :
     | error _ => rw [htd] at h; cases h
     | ok r1 =>
       rw [htd] at h; cases h
-      obtain ⟨hd1, hp1⟩ := tdone_defOK hR hcall.1 htd
+      obtain ⟨hd1, hp1, hww1⟩ := tdone_defOK hR hcall.1 htd
       have hft_ts : PendAtOK P (ts.fts.getD j s) := by
         rw [Std.HashMap.getD_eq_getD_getElem?]
         cases hg : ts.fts[j]? with
         | none => exact hs
-        | some ft0 => exact hcall.1.2.2.2 j ft0 hg
-      exact ⟨hd1, hp1, PendAtOK.of_eq (tpast_pendAt c _ v) hft_ts, rfl⟩
+        | some ft0 => exact hcall.1.2.2.2.1 j ft0 hg
+      exact ⟨hd1, hp1, PendAtOK.of_eq (tpast_pendAt c _ v) hft_ts, rfl, hww1⟩
   | error e ts =>
     rw [hc] at h hcall
     cases e with
@@ -2541,13 +3171,13 @@ theorem tensorStep_defOK {P : Fnd → Prop} (hR : RuleOK P) {c : Cfg} {st0 st' :
       | error _ => rw [htd] at h; cases h
       | ok r1 =>
         rw [htd] at h; cases h
-        obtain ⟨hd1, hp1⟩ := tdone_defOK hR hcall.1 htd
+        obtain ⟨hd1, hp1, hww1⟩ := tdone_defOK hR hcall.1 htd
         have hft_ts : PendAtOK P (ts.fts.getD j s) := by
           rw [Std.HashMap.getD_eq_getD_getElem?]
           cases hg : ts.fts[j]? with
           | none => exact hs
-          | some ft0 => exact hcall.1.2.2.2 j ft0 hg
-        exact ⟨hd1, hp1, PendAtOK.of_eq (unseg_pendAt _) hft_ts, rfl⟩
+          | some ft0 => exact hcall.1.2.2.2.1 j ft0 hg
+        exact ⟨hd1, hp1, PendAtOK.of_eq (unseg_pendAt _) hft_ts, rfl, hww1⟩
 
 private theorem tensorRunPost_defOK {P : Fnd → Prop} (hR : RuleOK P) {c : Cfg} {st0 st' : GSt}
     {r0 r' : Run} {js : List Nat} {res : EStateM.Result Tensor.Err TS Unit}
@@ -2555,7 +3185,7 @@ private theorem tensorRunPost_defOK {P : Fnd → Prop} (hR : RuleOK P) {c : Cfg}
     (hres : Tensor.ResPres (TSOK P) (fun _ _ => True)
       (tstate st0 r0 (js.foldl (fun m j => m.insert j st0.ths[j]!.state) {})) res)
     (h : tensorRunPost c st0 js res = .ok (st', r')) :
-    DefOK P r' ∧ PendingFndOK P r' ∧ ThsOK P st' := by
+    DefOK P r' ∧ PendingFndOK P r' ∧ ThsOK P st' ∧ WwOK r' := by
   cases res with
   | error e ts =>
     cases e with
@@ -2566,8 +3196,8 @@ private theorem tensorRunPost_defOK {P : Fnd → Prop} (hR : RuleOK P) {c : Cfg}
       | error _ => rw [htd] at h; cases h
       | ok r1 =>
         rw [htd] at h; cases h
-        obtain ⟨hd1, hp1⟩ := tdone_defOK hR hres.1 htd
-        exact ⟨hd1, hp1, hth⟩
+        obtain ⟨hd1, hp1, hww1⟩ := tdone_defOK hR hres.1 htd
+        exact ⟨hd1, hp1, hth, hww1⟩
   | ok _ ts =>
     simp only [tensorRunPost, bind, Except.bind, pure, Except.pure] at h
     cases htd : tdone ts none with
@@ -2581,10 +3211,10 @@ private theorem tensorRunPost_defOK {P : Fnd → Prop} (hR : RuleOK P) {c : Cfg}
         · cases h
         · next r2 h2 =>
           cases h
-          obtain ⟨hd1, hp1⟩ := tdone_defOK hR hres.1 htd
-          have hr2 : r'.found = r1.found ∧ r'.pending = r1.pending :=
-            forIn_except_list_pres (fun cur : Run => cur.found = r1.found ∧ cur.pending = r1.pending) _
-              (fun _ _ hb => hb) _ r1 r' ⟨rfl, rfl⟩ h2
+          obtain ⟨hd1, hp1, hww1⟩ := tdone_defOK hR hres.1 htd
+          have hr2 : r'.found = r1.found ∧ r'.pending = r1.pending ∧ r'.rd.ww = r1.rd.ww :=
+            forIn_except_list_pres (fun cur : Run => cur.found = r1.found ∧ cur.pending = r1.pending ∧ cur.rd.ww = r1.rd.ww) _
+              (fun _ _ hb => hb) _ r1 r' ⟨rfl, rfl, rfl⟩ h2
           have hths : ∀ z ∈ ths, YieldOK P z :=
             forIn_except_list_pres (fun a : Array (Group.Yield FT Mem) => ∀ y ∈ a, YieldOK P y) _
               (fun k a h0 => by
@@ -2592,21 +3222,22 @@ private theorem tensorRunPost_defOK {P : Fnd → Prop} (hR : RuleOK P) {c : Cfg}
                   rw [Std.HashMap.getD_eq_getD_getElem?]
                   cases hg : ts.fts[k]? with
                   | none => exact PendAtOK.default_ok
-                  | some ft0 => exact hres.1.2.2.2 k ft0 hg
+                  | some ft0 => exact hres.1.2.2.2.1 k ft0 hg
                 exact ths_setBang_ok h0 k (YieldOK.lazyNext_ok (PendAtOK.of_eq (tpast_pendAt c _ none false) hft_k)))
               js st0.ths ths hth h1
           exact ⟨fun k g hk hdef => hd1 k g (hr2.1 ▸ hk) hdef,
-                 fun f hf => hp1 f (hr2.2 ▸ hf),
-                 hths⟩
+                 fun f hf => hp1 f (hr2.2.1 ▸ hf),
+                 hths,
+                 by unfold WwOK StWwOK; rw [hr2.2.2]; exact hww1⟩
 
-/-- `tensorRun` preserves `DefOK P`, `PendingFndOK P`, and `ThsOK P` under `RuleOK P`
+/-- `tensorRun` preserves `DefOK P`, `PendingFndOK P`, `ThsOK P`, and `WwOK` under `RuleOK P`
 (discharging `htensRun` via `Tensor.runConv_preserves` / `Tensor.runMatmul_preserves` +
 `tport_defOK` + `tdone_defOK`). -/
 theorem tensorRun_defOK {P : Fnd → Prop} (hR : RuleOK P) {c : Cfg} {st0 st' : GSt} {r0 r' : Run}
     {js : List Nat} {site : Nat}
-    (hd : DefOK P r0) (hp : PendingFndOK P r0) (hth : ThsOK P st0)
+    (hd : DefOK P r0) (hp : PendingFndOK P r0) (hth : ThsOK P st0) (hww : WwOK r0)
     (h : tensorRun c st0 r0 js site = .ok (st', r')) :
-    DefOK P r' ∧ PendingFndOK P r' ∧ ThsOK P st' := by
+    DefOK P r' ∧ PendingFndOK P r' ∧ ThsOK P st' ∧ WwOK r' := by
   unfold tensorRun at h
   dsimp only at h
   simp only [bind, Except.bind, pure, Except.pure, throw, throwThe, MonadExceptOf.throw] at h
@@ -2629,7 +3260,7 @@ theorem tensorRun_defOK {P : Fnd → Prop} (hR : RuleOK P) {c : Cfg} {st0 st' : 
       · cases hg; exact (ths_getBang_ok hth k).state_ok
       · exact hm j ft hg
   have hts0 : TSOK P (tstate st0 r0 (js.foldl (fun m j => m.insert j st0.ths[j]!.state) {})) :=
-    ⟨hd, hp, fun _ hm => by simp [tstate] at hm, hfts0⟩
+    ⟨hd, hp, fun _ hm => by simp [tstate] at hm, hfts0, hww⟩
   split at h
   · next ta tw td coop _ =>
     refine tensorRunPost_defOK hR (r0 := r0) hth ?_ h
@@ -2645,9 +3276,9 @@ theorem tensorRun_defOK {P : Fnd → Prop} (hR : RuleOK P) {c : Cfg} {st0 st' : 
 
 private theorem actRunPost_defOK {P : Fnd → Prop} (hR : RuleOK P) {j : Nat} {st0 st' : GSt}
     {r0 r' : Run} {res : Res}
-    (hd0 : DefOK P r0) (hp0 : PendingFndOK P r0) (hth0 : ThsOK P st0) (hres0 : ResOK P res)
+    (hd0 : DefOK P r0) (hp0 : PendingFndOK P r0) (hth0 : ThsOK P st0) (hww0 : WwOK r0) (hres0 : ResOK P res)
     (hpost : actRunPost j st0 r0 res = .ok (st', r')) :
-    DefOK P r' ∧ PendingFndOK P r' ∧ ThsOK P st' := by
+    DefOK P r' ∧ PendingFndOK P r' ∧ ThsOK P st' ∧ WwOK r' := by
   unfold actRunPost at hpost
   simp only [bind, Except.bind, pure, Except.pure] at hpost
   have hfs1 : ∀ f ∈ (res.acc.stamp 0).fs, FndOK P f := stamp_fndOK hR hres0.1
@@ -2665,8 +3296,12 @@ private theorem actRunPost_defOK {P : Fnd → Prop} (hR : RuleOK P) {j : Nat} {s
     (if (res.acc.stamp 0).syncTaint then
       { r2 with rd := { r2.rd with syncTaintTg := r2.rd.syncTaintTg || (res.acc.stamp 0).syncTaint,
                                    syncTaintDev := r2.rd.syncTaintDev || (r2.rc.usesAtomics && (res.acc.stamp 0).syncTaint) } }
-    else r2).pending = r0.pending := by
-    split <;> exact ⟨rfl, rfl⟩
+    else r2).pending = r0.pending ∧
+    (if (res.acc.stamp 0).syncTaint then
+      { r2 with rd := { r2.rd with syncTaintTg := r2.rd.syncTaintTg || (res.acc.stamp 0).syncTaint,
+                                   syncTaintDev := r2.rd.syncTaintDev || (r2.rc.usesAtomics && (res.acc.stamp 0).syncTaint) } }
+    else r2).rd.ww = r0.rd.ww := by
+    split <;> exact ⟨rfl, rfl, rfl⟩
   generalize (if (res.acc.stamp 0).syncTaint then
       { r2 with rd := { r2.rd with syncTaintTg := r2.rd.syncTaintTg || (res.acc.stamp 0).syncTaint,
                                    syncTaintDev := r2.rd.syncTaintDev || (r2.rc.usesAtomics && (res.acc.stamp 0).syncTaint) } }
@@ -2678,17 +3313,18 @@ private theorem actRunPost_defOK {P : Fnd → Prop} (hR : RuleOK P) {j : Nat} {s
     simp only [Except.ok.injEq, Prod.mk.injEq] at hpost
     obtain ⟨rfl, rfl⟩ := hpost
     have hd3 : DefOK P r3 := by intro k g hk hd; rw [hr3_eq.1] at hk; exact hd0 k g hk hd
-    have hp3 : PendingFndOK P r3 := by intro f hf; exact hp0 f (hr3_eq.2 ▸ hf)
+    have hp3 : PendingFndOK P r3 := by intro f hf; exact hp0 f (hr3_eq.2.1 ▸ hf)
     obtain ⟨hd4, hp4⟩ := addAll_fnd_inv hR hd3 hp3 hfs1 haa
-    exact ⟨hd4, hp4, ths_setBang_ok hth0 j hres0.2⟩
+    exact ⟨hd4, hp4, ths_setBang_ok hth0 j hres0.2,
+           by unfold WwOK StWwOK; rw [addAll_rd haa, hr3_eq.2.2]; exact hww0⟩
 
 private theorem actRun_defOK {P : Fnd → Prop} (hR : RuleOK P) {c : Cfg}
     (s : FT) (st0 : GSt) (r0 : Run) (j : Nat) {st' : GSt} {r' : Run}
-    (hd0 : DefOK P r0) (hp0 : PendingFndOK P r0) (hth0 : ThsOK P st0) (hs : PendAtOK P s)
+    (hd0 : DefOK P r0) (hp0 : PendingFndOK P r0) (hth0 : ThsOK P st0) (hs : PendAtOK P s) (hww0 : WwOK r0)
     (hact : actRun c j s st0 r0 = Except.ok (st', r')) :
-    DefOK P r' ∧ PendingFndOK P r' ∧ ThsOK P st' := by
+    DefOK P r' ∧ PendingFndOK P r' ∧ ThsOK P st' ∧ WwOK r' := by
   unfold actRun at hact
-  refine actRunPost_defOK hR (r0 := { r0 with ms := {} }) hd0 hp0 hth0 ?_ hact
+  refine actRunPost_defOK hR (r0 := { r0 with ms := {} }) hd0 hp0 hth0 hww0 ?_ hact
   exact fnext_resOK hR c _ _ _ hs (fun _ hm => by simp at hm)
 
 private theorem except_bind_ok {ε α β} (a : α) (f : α → Except ε β) :
@@ -2699,9 +3335,9 @@ private theorem except_bind_err {ε α β} (e : ε) (f : α → Except ε β) :
 
 private theorem act_defOK {P : Fnd → Prop} (hR : RuleOK P) {c : Cfg} {st : GSt} {r : Run}
     {j : Nat} {st' : GSt} {r' : Run}
-    (hr : DefOK P r) (hp : PendingFndOK P r) (hth : ThsOK P st)
+    (hr : DefOK P r) (hp : PendingFndOK P r) (hth : ThsOK P st) (hww : WwOK r)
     (ha : act c st r j = .ok (st', r')) :
-    DefOK P r' ∧ PendingFndOK P r' ∧ ThsOK P st' := by
+    DefOK P r' ∧ PendingFndOK P r' ∧ ThsOK P st' ∧ WwOK r' := by
   have hyj : YieldOK P st.ths[j]! := ths_getBang_ok hth j
   have hth_clr : ThsOK P { st with ths := st.ths.set! j default } :=
     ths_setBang_ok hth j YieldOK.default_ok
@@ -2717,22 +3353,23 @@ private theorem act_defOK {P : Fnd → Prop} (hR : RuleOK P) {c : Cfg} {st : GSt
       | ok tres =>
         rw [hts, except_bind_ok] at ha
         obtain ⟨s1, st1, r1⟩ := tres
-        obtain ⟨hd1, hp1, hs1, hths1⟩ := tensorStep_defOK hR hr hp hyj hts
+        obtain ⟨hd1, hp1, hs1, hths1, hww1⟩ := tensorStep_defOK hR hr hp hyj hww hts
         have hth1 : ThsOK P st1 := fun y hy => hth_clr y (hths1 ▸ hy)
         dsimp only at ha
         split at ha
-        · cases ha; exact ⟨hd1, hp1, ths_setBang_ok hth1 j hs1⟩
-        · exact actRun_defOK hR s1 { st1 with cur := j } r1 j hd1 hp1 hth1 hs1 ha
+        · cases ha; exact ⟨hd1, hp1, ths_setBang_ok hth1 j hs1, hww1⟩
+        · exact actRun_defOK hR s1 { st1 with cur := j } r1 j hd1 hp1 hth1 hs1 hww1 ha
     · cases hf : s.fence with
       | none =>
         rw [hf] at ha; dsimp only at ha
         exact actRun_defOK hR { s with fence := none }
-          { st with ths := st.ths.set! j default, cur := j } r j hr hp hth_clr hyj ha
+          { st with ths := st.ths.set! j default, cur := j } r j hr hp hth_clr hyj hww ha
       | some sem =>
         rw [hf] at ha; dsimp only at ha
         exact actRun_defOK hR { s with fence := none }
           { st with ths := st.ths.set! j default, cur := j }
-          { r with rd := r.rd.syncFence j sem } j hr hp hth_clr hyj ha
+          { r with rd := r.rd.syncFence j sem } j hr hp hth_clr hyj
+          (by unfold WwOK StWwOK; rw [syncFence_ww]; exact hww) ha
   | load l n line s k =>
     rw [hthj] at ha hyj; dsimp only at ha
     cases hml : r.memLoad st.mem l n (fun _ => "shared load fault") with
@@ -2740,28 +3377,38 @@ private theorem act_defOK {P : Fnd → Prop} (hR : RuleOK P) {c : Cfg} {st : GSt
     | ok ml =>
       rw [hml, except_bind_ok] at ha
       have hml_eq := memLoad_pres hml
+      have hml_rd := memLoad_rd hml
       have hd1 : DefOK P ml.1 := by intro k g hk hd; rw [hml_eq.1] at hk; exact hr k g hk hd
       have hp1 : PendingFndOK P ml.1 := by intro f hf; exact hp f (hml_eq.2.1 ▸ hf)
-      have hpost : ∀ (s1 : FT),
-          (Except.bind (ml.1.access j s1 l n false false line st.mem) fun ar =>
+      have hww1 : WwOK ml.1 := by unfold WwOK; rw [hml_rd]; exact hww
+      have hpost : ∀ (r1 : Run) (s1 : FT),
+          (Except.bind (r1.access j s1 l n false false line st.mem) fun ar =>
             actRun c j (k ar.2 ml.2) { st with ths := st.ths.set! j default, cur := j } ar.1)
-          = Except.ok (st', r') → PendAtOK P s1 → DefOK P r' ∧ PendingFndOK P r' ∧ ThsOK P st' := by
-        intro s1 h1 hs1
-        cases hacc : ml.1.access j s1 l n false false line st.mem with
+          = Except.ok (st', r') → DefOK P r1 → PendingFndOK P r1 → WwOK r1 → PendAtOK P s1 →
+          DefOK P r' ∧ PendingFndOK P r' ∧ ThsOK P st' ∧ WwOK r' := by
+        intro r1 s1 h1 hdr1 hpr1 hwwr1 hs1
+        cases hacc : r1.access j s1 l n false false line st.mem with
         | error e => rw [hacc, except_bind_err] at h1; cases h1
         | ok ar =>
           rw [hacc, except_bind_ok] at h1
-          obtain ⟨hd2, hp2, hpa2⟩ := access_fnd_defOK hR hd1 hp1 hacc
+          obtain ⟨hd2, hp2, hpa2, hww2⟩ := access_fnd_defOK hR hdr1 hpr1 hwwr1 hacc
           exact actRun_defOK hR (k ar.2 ml.2) { st with ths := st.ths.set! j default, cur := j } ar.1 j
-            hd2 hp2 hth_clr (hyj.2 ar.2 ml.2 (PendAtOK.of_eq hpa2 hs1)) h1
+            hd2 hp2 hth_clr (hyj.2 ar.2 ml.2 (PendAtOK.of_eq hpa2 hs1)) hww2 h1
       cases hnan : s.nanLd with
-      | none => rw [hnan] at ha; dsimp only at ha; rw [except_bind_ok] at ha; exact hpost s ha hyj.1
+      | none => rw [hnan] at ha; dsimp only at ha; rw [except_bind_ok] at ha; exact hpost ml.1 s ha hd1 hp1 hww1 hyj.1
       | some ty =>
         rw [hnan] at ha; dsimp only at ha
+        have hrec := recordDevRead_pres ml.1 st.mem l.alloc (l.off - 3) (l.off + n + 3)
+        have hd1' : DefOK P (ml.1.recordDevRead st.mem l.alloc (l.off - 3) (l.off + n + 3)) := by
+          intro k g hk hd; rw [hrec.1] at hk; exact hd1 k g hk hd
+        have hp1' : PendingFndOK P (ml.1.recordDevRead st.mem l.alloc (l.off - 3) (l.off + n + 3)) := by
+          intro f hf; exact hp1 f (hrec.2.1 ▸ hf)
+        have hww1' : WwOK (ml.1.recordDevRead st.mem l.alloc (l.off - 3) (l.off + n + 3)) := by
+          unfold WwOK; rw [hrec.2.2.1]; exact hww1
         split at ha
         · rw [except_bind_err] at ha; cases ha
-        · rw [except_bind_ok] at ha; exact hpost _ ha hyj.1
-        · rw [except_bind_ok] at ha; exact hpost _ ha hyj.1
+        · rw [except_bind_ok] at ha; exact hpost _ _ ha hd1' hp1' hww1' hyj.1
+        · rw [except_bind_ok] at ha; exact hpost _ _ ha hd1' hp1' hww1' hyj.1
   | store l bs line s =>
     rw [hthj] at ha hyj; dsimp only at ha
     cases hms : r.memStore st.mem l bs (fun _ => "shared store fault") with
@@ -2769,15 +3416,17 @@ private theorem act_defOK {P : Fnd → Prop} (hR : RuleOK P) {c : Cfg} {st : GSt
     | ok ms =>
       rw [hms, except_bind_ok] at ha
       have hms_eq := memStore_pres hms
+      have hms_rd := memStore_rd hms
       have hd1 : DefOK P ms.1 := by intro k g hk hd; rw [hms_eq.1] at hk; exact hr k g hk hd
       have hp1 : PendingFndOK P ms.1 := by intro f hf; exact hp f (hms_eq.2.1 ▸ hf)
+      have hww1 : WwOK ms.1 := by unfold WwOK; rw [hms_rd]; exact hww
       cases hacc : ms.1.access j s l bs.size true false line ms.2 with
       | error e => rw [hacc, except_bind_err] at ha; cases ha
       | ok ar =>
         rw [hacc, except_bind_ok] at ha
-        obtain ⟨hd2, hp2, hpa2⟩ := access_fnd_defOK hR hd1 hp1 hacc
+        obtain ⟨hd2, hp2, hpa2, hww2⟩ := access_fnd_defOK hR hd1 hp1 hww1 hacc
         exact actRun_defOK hR ar.2 { st with ths := st.ths.set! j default, mem := ms.2, cur := j } ar.1 j
-          hd2 hp2 hth_clr (PendAtOK.of_eq hpa2 hyj) ha
+          hd2 hp2 hth_clr (PendAtOK.of_eq hpa2 hyj) hww2 ha
   | atomic l n upd _ _ line s k =>
     rw [hthj] at ha hyj; dsimp only at ha
     cases hml : r.memLoad st.mem l n (fun _ => "atomic fault") with
@@ -2785,8 +3434,10 @@ private theorem act_defOK {P : Fnd → Prop} (hR : RuleOK P) {c : Cfg} {st : GSt
     | ok ml =>
       rw [hml, except_bind_ok] at ha
       have hml_eq := memLoad_pres hml
+      have hml_rd := memLoad_rd hml
       have hd1 : DefOK P ml.1 := by intro k g hk hd; rw [hml_eq.1] at hk; exact hr k g hk hd
       have hp1 : PendingFndOK P ml.1 := by intro f hf; exact hp f (hml_eq.2.1 ▸ hf)
+      have hww1 : WwOK ml.1 := by unfold WwOK; rw [hml_rd]; exact hww
       cases hpA : s.pendAt with
       | none => rw [hpA] at ha; cases ha
       | some p =>
@@ -2801,6 +3452,7 @@ private theorem act_defOK {P : Fnd → Prop} (hR : RuleOK P) {c : Cfg} {st : GSt
           let r_rd := { ml.1 with rd := ml.1.rd.syncAtomic j (if l.space == 3 then ml.1.rd.tg + 1 else 0, l.alloc, l.off) .load p.sem }
           have hd1_rd : DefOK P r_rd := hd1
           have hp1_rd : PendingFndOK P r_rd := hp1
+          have hww1_rd : WwOK r_rd := by unfold WwOK StWwOK; dsimp only [r_rd]; rw [syncAtomic_ww]; exact hww1
           cases hacc : r_rd.access j { s with pendAt := some p, rtaint := p.taint } l n false true line st.mem with
           | error e =>
             dsimp only [r_rd] at hacc
@@ -2808,14 +3460,15 @@ private theorem act_defOK {P : Fnd → Prop} (hR : RuleOK P) {c : Cfg} {st : GSt
           | ok ar =>
             dsimp only [r_rd] at hacc
             rw [hacc, except_bind_ok] at ha
-            obtain ⟨hd2, hp2, hpa2⟩ := access_fnd_defOK hR hd1_rd hp1_rd hacc
+            obtain ⟨hd2, hp2, hpa2, hww2⟩ := access_fnd_defOK hR hd1_rd hp1_rd hww1_rd hacc
             exact actRun_defOK hR (k ar.2 ml.2) { st with ths := st.ths.set! j default, cur := j } ar.1 j
-              hd2 hp2 hth_clr (hyj.2 ar.2 ml.2 (PendAtOK.of_eq hpa2 (hsp_ok _))) ha
+              hd2 hp2 hth_clr (hyj.2 ar.2 ml.2 (PendAtOK.of_eq hpa2 (hsp_ok _))) hww2 ha
         | some nw =>
           rw [hupd] at ha; dsimp only at ha
           split at ha
           · cases ha
           · let r_rd := { ml.1 with rd := ml.1.rd.syncAtomic j (if l.space == 3 then ml.1.rd.tg + 1 else 0, l.alloc, l.off) (if p.storeOnly then .store else .rmw) p.sem }
+            have hww1_rd : WwOK r_rd := by unfold WwOK StWwOK; dsimp only [r_rd]; rw [syncAtomic_ww]; exact hww1
             cases hms : r_rd.memStore st.mem l nw (fun _ => "atomic fault") with
             | error e =>
               dsimp only [r_rd] at hms
@@ -2824,32 +3477,34 @@ private theorem act_defOK {P : Fnd → Prop} (hR : RuleOK P) {c : Cfg} {st : GSt
               dsimp only [r_rd] at hms
               rw [hms, except_bind_ok] at ha
               have hms_eq := memStore_pres hms
+              have hms_rd := memStore_rd hms
               have hd1' : DefOK P ms.1 := by intro k g hk hd; rw [hms_eq.1] at hk; exact hd1 k g hk hd
               have hp1' : PendingFndOK P ms.1 := by intro f hf; exact hp1 f (hms_eq.2.1 ▸ hf)
+              have hww1' : WwOK ms.1 := by unfold WwOK; rw [hms_rd]; exact hww1_rd
               cases hacc : ms.1.access j { s with pendAt := some p, rtaint := p.taint || ((if p.storeOnly then RaceDet.AKind.store else .rmw) == .rmw && p.cmpTaint) } l n true true line ms.2 with
               | error e =>
                 rw [hacc, except_bind_err] at ha; cases ha
               | ok ar =>
                 rw [hacc, except_bind_ok] at ha
-                obtain ⟨hd2, hp2, hpa2⟩ := access_fnd_defOK hR hd1' hp1' hacc
+                obtain ⟨hd2, hp2, hpa2, hww2⟩ := access_fnd_defOK hR hd1' hp1' hww1' hacc
                 exact actRun_defOK hR (k ar.2 ml.2) { st with ths := st.ths.set! j default, mem := ms.2, cur := j } ar.1 j
-                  hd2 hp2 hth_clr (hyj.2 ar.2 ml.2 (PendAtOK.of_eq hpa2 (hsp_ok _))) ha
+                  hd2 hp2 hth_clr (hyj.2 ar.2 ml.2 (PendAtOK.of_eq hpa2 (hsp_ok _))) hww2 ha
   | fault f line s =>
     rw [hthj] at ha hyj
     cases f with
     | unsupported w =>
       dsimp only at ha
       split at ha
-      · cases ha; exact ⟨hr, hp, ths_setBang_ok hth_clr j (PendAtOK.of_eq (unseg_pendAt s) hyj)⟩
+      · cases ha; exact ⟨hr, hp, ths_setBang_ok hth_clr j (PendAtOK.of_eq (unseg_pendAt s) hyj), hww⟩
       · cases ha
     | _ => cases ha
   | coll _ _ _ _ _ _ | barrier _ _ _ _ | spin _ _ _ _ | done _ => simp only [hthj] at ha; cases ha
 
 private theorem tensorFire_defOK {P : Fnd → Prop} (hR : RuleOK P) {c : Cfg} {st : GSt} {r : Run}
     {st' : GSt} {r' : Run}
-    (hr : DefOK P r) (hp : PendingFndOK P r) (hth : ThsOK P st)
+    (hr : DefOK P r) (hp : PendingFndOK P r) (hth : ThsOK P st) (hww : WwOK r)
     (hfire : tensorFire c st r = .ok (some (st', r'))) :
-    DefOK P r' ∧ PendingFndOK P r' ∧ ThsOK P st' := by
+    DefOK P r' ∧ PendingFndOK P r' ∧ ThsOK P st' ∧ WwOK r' := by
   unfold tensorFire at hfire
   dsimp only at hfire
   simp only [bind, Except.bind, pure, Except.pure] at hfire
@@ -2864,8 +3519,8 @@ private theorem tensorFire_defOK {P : Fnd → Prop} (hR : RuleOK P) {c : Cfg} {s
         | some r1 =>
           simp only [Except.ok.injEq, Option.some.injEq, Prod.mk.injEq] at hfire
           obtain ⟨rfl, rfl⟩ := hfire
-          obtain ⟨hd1, hp1⟩ := tensorUniform_fnd_defOK hR hr hp htu
-          exact ⟨hd1, hp1, hth⟩
+          obtain ⟨hd1, hp1, hrd1⟩ := tensorUniform_fnd_defOK hR hr hp htu
+          exact ⟨hd1, hp1, hth, by unfold WwOK; rw [hrd1]; exact hww⟩
         | none =>
           cases htr : tensorRun c st r _ _ with
           | error e => rw [htr] at hfire; cases hfire
@@ -2873,10 +3528,10 @@ private theorem tensorFire_defOK {P : Fnd → Prop} (hR : RuleOK P) {c : Cfg} {s
             rw [htr] at hfire
             simp only [Except.ok.injEq, Option.some.injEq] at hfire
             subst hfire
-            exact tensorRun_defOK hR hr hp hth htr
+            exact tensorRun_defOK hR hr hp hth hww htr
   · have hloop : ∀ (gs : List Nat) (curSt : GSt) (curR : Run) (a o : Bool)
         (res : Option (Option (GSt × Run)) × GSt × Run × Bool × Bool),
-        DefOK P curR → PendingFndOK P curR → ThsOK P curSt →
+        DefOK P curR → PendingFndOK P curR → ThsOK P curSt → WwOK curR →
         forIn (m := Except String) gs ((none : Option (Option (GSt × Run))), curSt, curR, a, o) (fun g stp =>
           let lanes := sgLanes st.ths.size g
           match bestSite stp.2.1.ths lanes with
@@ -2894,29 +3549,29 @@ private theorem tensorFire_defOK {P : Fnd → Prop} (hR : RuleOK P) {c : Cfg} {s
                         Except.ok (ForInStep.done (some (some (curSt', curR')), curSt', curR', true, stp.2.2.2.2))
                       else Except.ok (ForInStep.yield (none, curSt', curR', true, stp.2.2.2.2))
           | none => Except.ok (ForInStep.yield (none, stp.2.1, stp.2.2.1, stp.2.2.2.1, stp.2.2.2.2))) = .ok res →
-        (∀ st1 r1, res.1 = some (some (st1, r1)) → DefOK P r1 ∧ PendingFndOK P r1 ∧ ThsOK P st1) ∧
-        (res.1 = none → DefOK P res.2.2.1 ∧ PendingFndOK P res.2.2.1 ∧ ThsOK P res.2.1) := by
+        (∀ st1 r1, res.1 = some (some (st1, r1)) → DefOK P r1 ∧ PendingFndOK P r1 ∧ ThsOK P st1 ∧ WwOK r1) ∧
+        (res.1 = none → DefOK P res.2.2.1 ∧ PendingFndOK P res.2.2.1 ∧ ThsOK P res.2.1 ∧ WwOK res.2.2.1) := by
       intro gs
       induction gs with
       | nil =>
-        intro curSt curR a o res hd0 hp0 hth0 hfl
+        intro curSt curR a o res hd0 hp0 hth0 hww0 hfl
         simp only [List.forIn_nil, pure, Except.pure, Except.ok.injEq] at hfl
         subst hfl
-        exact ⟨fun _ _ h => (by cases h), fun _ => ⟨hd0, hp0, hth0⟩⟩
+        exact ⟨fun _ _ h => (by cases h), fun _ => ⟨hd0, hp0, hth0, hww0⟩⟩
       | cons g gs ih =>
-        intro curSt curR a o res hd0 hp0 hth0 hfl
+        intro curSt curR a o res hd0 hp0 hth0 hww0 hfl
         rw [List.forIn_cons] at hfl
         simp only [bind, Except.bind, pure, Except.pure] at hfl
         cases hbs : bestSite curSt.ths (sgLanes st.ths.size g) with
         | none =>
           rw [hbs] at hfl; dsimp only at hfl
-          exact ih curSt curR a o res hd0 hp0 hth0 hfl
+          exact ih curSt curR a o res hd0 hp0 hth0 hww0 hfl
         | some site =>
           rw [hbs] at hfl; dsimp only at hfl
           cases hall : !((collLanes curSt.ths (sgLanes st.ths.size g) site).map (·.1)).all (curSt.ths[·]!.state.tens) with
           | true =>
             simp only [hall, ↓reduceIte] at hfl
-            exact ih curSt curR a true res hd0 hp0 hth0 hfl
+            exact ih curSt curR a true res hd0 hp0 hth0 hww0 hfl
           | false =>
             simp only [hall, Bool.false_eq_true, ↓reduceIte] at hfl
             cases ho : o with
@@ -2933,23 +3588,23 @@ private theorem tensorFire_defOK {P : Fnd → Prop} (hR : RuleOK P) {c : Cfg} {s
                   subst hfl
                   exact ⟨fun _ _ he => (by
                     cases he
-                    obtain ⟨hd1, hp1⟩ := tensorUniform_fnd_defOK hR hd0 hp0 htu
-                    exact ⟨hd1, hp1, hth0⟩),
+                    obtain ⟨hd1, hp1, hrd1⟩ := tensorUniform_fnd_defOK hR hd0 hp0 htu
+                    exact ⟨hd1, hp1, hth0, by unfold WwOK; rw [hrd1]; exact hww0⟩),
                     fun hn => (by cases hn)⟩
                 | none =>
                   cases htr : tensorRun c curSt curR ((collLanes curSt.ths (sgLanes st.ths.size g) site).map (·.1)) site with
                   | error e => rw [htr] at hfl; cases hfl
                   | ok tr =>
                     rw [htr] at hfl; dsimp only at hfl
-                    obtain ⟨hd1, hp1, hth1⟩ := tensorRun_defOK hR hd0 hp0 hth0 htr
+                    obtain ⟨hd1, hp1, hth1, hww1⟩ := tensorRun_defOK hR hd0 hp0 hth0 hww0 htr
                     cases hdn : tr.2.done with
                     | true =>
                       simp only [hdn, ↓reduceIte, Except.ok.injEq] at hfl
                       subst hfl
-                      exact ⟨fun _ _ he => (by cases he; exact ⟨hd1, hp1, hth1⟩), fun hn => (by cases hn)⟩
+                      exact ⟨fun _ _ he => (by cases he; exact ⟨hd1, hp1, hth1, hww1⟩), fun hn => (by cases hn)⟩
                     | false =>
                       simp only [hdn, Bool.false_eq_true, ↓reduceIte] at hfl
-                      exact ih tr.1 tr.2 true false res hd1 hp1 hth1 hfl
+                      exact ih tr.1 tr.2 true false res hd1 hp1 hth1 hww1 hfl
     rw [Std.Legacy.Range.forIn_eq_forIn_range'] at hfire
     cases hfor : forIn (m := Except String) (List.range' [0:(st.ths.size + SIMD - 1) / SIMD].start [0:(st.ths.size + SIMD - 1) / SIMD].size [0:(st.ths.size + SIMD - 1) / SIMD].step)
         ((none : Option (Option (GSt × Run))), st, r, false, false) _ with
@@ -2995,7 +3650,7 @@ private theorem tensorFire_defOK {P : Fnd → Prop} (hR : RuleOK P) {c : Cfg} {s
                   cases tensorRun c stp.2.1 stp.2.2.1 ((collLanes stp.2.1.ths (sgLanes st.ths.size g) site).map (·.1)) site with
                   | error _ => rfl
                   | ok tr => cases tr.2.done <;> rfl
-      have hl := hloop _ st r false false res hr hp hth hfor'
+      have hl := hloop _ st r false false res hr hp hth hww hfor'
       cases hres1 : res.1 with
       | some ret =>
         simp only [hres1, Except.ok.injEq] at hfire
@@ -3008,15 +3663,15 @@ private theorem tensorFire_defOK {P : Fnd → Prop} (hR : RuleOK P) {c : Cfg} {s
           exact hl.2 hres1
         · cases hfire
 
-/-- Every move of `runTgStep` preserves `DefOK P`, `PendingFndOK P`, and `ThsOK P` under `RuleOK P`
+/-- Every move of `runTgStep` preserves `DefOK P`, `PendingFndOK P`, `ThsOK P`, and `WwOK` under `RuleOK P`
 with zero external hypotheses on `fnext` or `Tensor` (`hfnext`, `htensStep`, and `htensRun` are all
 discharged via `FinderSoundFnext.fnext_resOK`, `tensorStep_defOK`, and `tensorRun_defOK`). -/
 theorem runTgStep_defOK {P : Fnd → Prop} (hR : RuleOK P) {c : Cfg} {st : GSt} {r : Run} {step : TgStep}
-    (hr : DefOK P r) (hp : PendingFndOK P r) (hth : ThsOK P st)
+    (hr : DefOK P r) (hp : PendingFndOK P r) (hth : ThsOK P st) (hww : WwOK r)
     (h : runTgStep c st r = .ok step) :
-    DefOK P (stepRun step) ∧ PendingFndOK P (stepRun step) ∧ ThsOK P (stepSt step) := by
+    DefOK P (stepRun step) ∧ PendingFndOK P (stepRun step) ∧ ThsOK P (stepSt step) ∧ WwOK (stepRun step) := by
   have hnone : runTgIdle c st r = Except.ok step →
-      DefOK P (stepRun step) ∧ PendingFndOK P (stepRun step) ∧ ThsOK P (stepSt step) := by
+      DefOK P (stepRun step) ∧ PendingFndOK P (stepRun step) ∧ ThsOK P (stepSt step) ∧ WwOK (stepRun step) := by
     intro hn
     unfold runTgIdle at hn
     simp only [bind, Except.bind, pure, Except.pure, throw, throwThe, MonadExceptOf.throw] at hn
@@ -3028,7 +3683,7 @@ theorem runTgStep_defOK {P : Fnd → Prop} (hR : RuleOK P) {c : Cfg} {st : GSt} 
         cases tfo with
         | some pair =>
           dsimp only at hn
-          have hpair := tensorFire_defOK hR hr hp hth htfc
+          have hpair := tensorFire_defOK hR hr hp hth hww htfc
           split at hn <;> (cases hn; exact hpair)
         | none =>
           dsimp only at hn
@@ -3036,13 +3691,15 @@ theorem runTgStep_defOK {P : Fnd → Prop} (hR : RuleOK P) {c : Cfg} {st : GSt} 
           | error e => rw [hsbc] at hn; cases hn
           | ok r1 =>
             rw [hsbc] at hn; dsimp only at hn
-            obtain ⟨hd1, hp1⟩ := simdBarCheck_fnd_defOK hR hr hp hsbc
+            obtain ⟨hd1, hp1, hrd1⟩ := simdBarCheck_fnd_defOK hR hr hp hsbc
+            have hww1 : WwOK r1 := by unfold WwOK; rw [hrd1]; exact hww
             split at hn
-            · cases hn; exact ⟨hd1, hp1, hth⟩
+            · cases hn; exact ⟨hd1, hp1, hth, hww1⟩
             · cases hfc : fireColl c st with
               | ok st' =>
                 rw [hfc] at hn; dsimp only at hn; cases hn
-                exact ⟨hd1, hp1, fireColl_thsOK hth hfc⟩
+                exact ⟨hd1, hp1, fireColl_thsOK hth hfc,
+                       by unfold WwOK StWwOK; dsimp only [stepRun]; rw [fired_ww, hrd1]; exact hww⟩
               | error e =>
                 rw [hfc] at hn
                 rcases e with ⟨e1, e2⟩
@@ -3050,7 +3707,7 @@ theorem runTgStep_defOK {P : Fnd → Prop} (hR : RuleOK P) {c : Cfg} {st : GSt} 
                 | fault _ _ _ f => cases f <;> cases hn
                 | _ => cases hn
     · split at hn
-      · cases hn; exact ⟨hr, hp, hth⟩
+      · cases hn; exact ⟨hr, hp, hth, hww⟩
       · split at hn
         · cases hloop : forIn (m := Except String) st.ths PUnit.unit _ with
           | error e => rw [hloop] at hn; cases hn
@@ -3060,29 +3717,31 @@ theorem runTgStep_defOK {P : Fnd → Prop} (hR : RuleOK P) {c : Cfg} {st : GSt} 
             | error e => rw [hfl] at hn; cases hn
             | ok r1 =>
               rw [hfl] at hn; dsimp only at hn
-              obtain ⟨hd1, hp1⟩ := flush_fnd_defOK hR hr hp hfl
+              obtain ⟨hd1, hp1, hww1⟩ := flush_fnd_defOK hR hr hp hww hfl
               cases hfin : r1.finalize with
               | error e => rw [hfin] at hn; cases hn
               | ok r2 =>
                 rw [hfin] at hn; cases hn
-                obtain ⟨hd2, hp2⟩ := finalize_fnd_defOK hR hd1 hp1 hfin
-                exact ⟨hd2, hp2, hth⟩
+                obtain ⟨hd2, hp2, hww2⟩ := finalize_fnd_defOK hR hd1 hp1 hww1 hfin
+                exact ⟨hd2, hp2, hth, hww2⟩
         · cases hbc : barrierCheck st r with
           | error e => rw [hbc] at hn; cases hn
           | ok r1 =>
             rw [hbc] at hn; dsimp only at hn
-            obtain ⟨hd1, hp1⟩ := barrierCheck_fnd_defOK hR hr hp hbc
+            obtain ⟨hd1, hp1, hrd1⟩ := barrierCheck_fnd_defOK hR hr hp hbc
+            have hww1 : WwOK r1 := by unfold WwOK; rw [hrd1]; exact hww
             split at hn
-            · cases hn; exact ⟨hd1, hp1, hth⟩
+            · cases hn; exact ⟨hd1, hp1, hth, hww1⟩
             · cases hfl : r1.flush with
               | error e => rw [hfl] at hn; cases hn
               | ok r2 =>
                 rw [hfl] at hn; dsimp only at hn
-                obtain ⟨hd2, hp2⟩ := flush_fnd_defOK hR hd1 hp1 hfl
+                obtain ⟨hd2, hp2, hww2⟩ := flush_fnd_defOK hR hd1 hp1 hww1 hfl
                 cases hfb : Group.fireBarrier lazyNext st with
                 | ok st' =>
                   rw [hfb] at hn; dsimp only at hn; cases hn
-                  exact ⟨hd2, hp2, fireBarrier_thsOK hth hfb⟩
+                  exact ⟨hd2, hp2, fireBarrier_thsOK hth hfb,
+                         by unfold WwOK StWwOK; dsimp only [stepRun]; rw [barrier_ww]; exact hww2⟩
                 | error e =>
                   rw [hfb] at hn
                   rcases e with ⟨e1, e2⟩
@@ -3097,31 +3756,31 @@ theorem runTgStep_defOK {P : Fnd → Prop} (hR : RuleOK P) {c : Cfg} {st : GSt} 
     rw [hff] at h; dsimp only at h
     split at h
     · split at h
-      · cases h; exact ⟨hr, hp, hth⟩
+      · cases h; exact ⟨hr, hp, hth, hww⟩
       · split at h
-        · cases h; exact ⟨hr, hp, hth⟩
+        · cases h; exact ⟨hr, hp, hth, hww⟩
         · cases ha : act c st r j with
           | error e => rw [ha] at h; cases h
           | ok ar =>
             rw [ha] at h; dsimp only [Except.bind] at h
-            have har := act_defOK hR hr hp hth ha
+            have har := act_defOK hR hr hp hth hww ha
             split at h <;> (cases h; exact har)
     · cases ha : act c st r j with
       | error e => rw [ha] at h; cases h
       | ok ar =>
         rw [ha] at h; dsimp only [Except.bind] at h
-        have har := act_defOK hR hr hp hth ha
+        have har := act_defOK hR hr hp hth hww ha
         split at h <;> (cases h; exact har)
   | none =>
     rw [hff] at h; dsimp only at h
     split at h
     · split at h
-      · cases h; exact ⟨hr, hp, hth⟩
+      · cases h; exact ⟨hr, hp, hth, hww⟩
       · cases hw : Group.wake lazyNext Concrete.bytes st with
-        | some st1 => rw [hw] at h; cases h; exact ⟨hr, hp, wake_thsOK hth hw⟩
+        | some st1 => rw [hw] at h; cases h; exact ⟨hr, hp, wake_thsOK hth hw, hww⟩
         | none => rw [hw] at h; exact hnone (by simpa only [Except.bind] using h)
     · cases hw : Group.wake lazyNext Concrete.bytes st with
-      | some st1 => rw [hw] at h; cases h; exact ⟨hr, hp, wake_thsOK hth hw⟩
+      | some st1 => rw [hw] at h; cases h; exact ⟨hr, hp, wake_thsOK hth hw, hww⟩
       | none => rw [hw] at h; exact hnone (by simpa only [Except.bind] using h)
 
 private theorem actRunPost_hz_mono {j : Nat} {st0 st' : GSt} {r0 r' : Run} {res : Res}
@@ -3200,28 +3859,30 @@ private theorem act_hz_mono {c : Cfg} {st : GSt} {r : Run} {j : Nat} {st' : GSt}
     | ok ml =>
       rw [hml, except_bind_ok] at ha
       have hml_hz := (memLoad_pres hml).2.2.2
-      have hv1 : HzValid ml.1.hz := by rw [hml_hz]; exact hv
-      have hpost : ∀ (s1 : FT),
-          (Except.bind (ml.1.access j s1 l n false false line st.mem) fun ar =>
+      have hpost : ∀ (r1 : Run) (s1 : FT), r1.hz = r.hz →
+          (Except.bind (r1.access j s1 l n false false line st.mem) fun ar =>
             actRun c j (k ar.2 ml.2) { st with ths := st.ths.set! j default, cur := j } ar.1)
           = Except.ok (st', r') → HzValid r'.hz ∧ HzMono r.hz r'.hz := by
-        intro s1 h1
-        cases hacc : ml.1.access j s1 l n false false line st.mem with
+        intro r1 s1 hr1_hz h1
+        have hv1 : HzValid r1.hz := by rw [hr1_hz]; exact hv
+        cases hacc : r1.access j s1 l n false false line st.mem with
         | error e => rw [hacc, except_bind_err] at h1; cases h1
         | ok ar =>
           rw [hacc, except_bind_ok] at h1
           have ha1 := access_hzRec hv1 hacc
-          rw [hml_hz] at ha1
+          rw [hr1_hz] at ha1
           obtain ⟨hv2, hm2⟩ := actRun_hz_mono (k ar.2 ml.2) { st with ths := st.ths.set! j default, cur := j } ar.1 j ha1.2.2.1 h1
           exact ⟨hv2, ha1.2.2.2.trans hm2⟩
       cases hnan : s.nanLd with
-      | none => rw [hnan] at ha; dsimp only at ha; rw [except_bind_ok] at ha; exact hpost s ha
+      | none => rw [hnan] at ha; dsimp only at ha; rw [except_bind_ok] at ha; exact hpost ml.1 s hml_hz ha
       | some ty =>
         rw [hnan] at ha; dsimp only at ha
+        have hrec_hz : (ml.1.recordDevRead st.mem l.alloc (l.off - 3) (l.off + n + 3)).hz = r.hz :=
+          (recordDevRead_pres ml.1 st.mem l.alloc (l.off - 3) (l.off + n + 3)).2.2.2.trans hml_hz
         split at ha
         · rw [except_bind_err] at ha; cases ha
-        · rw [except_bind_ok] at ha; exact hpost _ ha
-        · rw [except_bind_ok] at ha; exact hpost _ ha
+        · rw [except_bind_ok] at ha; exact hpost _ _ hrec_hz ha
+        · rw [except_bind_ok] at ha; exact hpost _ _ hrec_hz ha
   | store l bs line s =>
     rw [hth] at ha; dsimp only at ha
     cases hms : r.memStore st.mem l bs (fun _ => "shared store fault") with
@@ -3593,33 +4254,33 @@ theorem runTgStep_hz_mono {c : Cfg} {st : GSt} {r : Run} {step : TgStep}
 /-- Multi-step lift of `runTgStep_defOK` across `runTgFuel` by induction on `fuel`. -/
 theorem runTgFuel_defOK {P : Fnd → Prop} (hR : RuleOK P) {c : Cfg}
     : ∀ (fuel : Nat) {st st' : GSt} {r r' : Run} {e : TgEnd},
-      DefOK P r → PendingFndOK P r → ThsOK P st →
+      DefOK P r → PendingFndOK P r → ThsOK P st → WwOK r →
       runTgFuel c fuel st r = .ok (st', r', e) →
-      DefOK P r' ∧ PendingFndOK P r' ∧ ThsOK P st'
-  | 0, _, _, _, _, _, _, _, _, h => by simp [runTgFuel] at h
-  | fuel + 1, st, st', r, r', e, hr, hp, hth, h => by
+      DefOK P r' ∧ PendingFndOK P r' ∧ ThsOK P st' ∧ WwOK r'
+  | 0, _, _, _, _, _, _, _, _, _, h => by simp [runTgFuel] at h
+  | fuel + 1, st, st', r, r', e, hr, hp, hth, hww, h => by
     unfold runTgFuel at h
     simp only [bind, Except.bind] at h
     cases hs : runTgStep c st r with
     | error err => rw [hs] at h; cases h
     | ok step =>
       rw [hs] at h
-      have hstep := runTgStep_defOK hR hr hp hth hs
+      have hstep := runTgStep_defOK hR hr hp hth hww hs
       cases step with
       | stop st1 r1 e1 =>
         simp only [pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h
         obtain ⟨rfl, rfl, _⟩ := h
         exact hstep
       | cont st1 r1 =>
-        exact runTgFuel_defOK hR fuel hstep.1 hstep.2.1 hstep.2.2 h
+        exact runTgFuel_defOK hR fuel hstep.1 hstep.2.1 hstep.2.2.1 hstep.2.2.2 h
 
-/-- The full threadgroup loop `runTg` preserves `DefOK P r ∧ PendingFndOK P r ∧ ThsOK P st`
+/-- The full threadgroup loop `runTg` preserves `DefOK P r ∧ PendingFndOK P r ∧ ThsOK P st ∧ WwOK r`
 under `RuleOK P`, with zero external hypotheses on `fnext` or `Tensor`. -/
 theorem runTg_defOK {P : Fnd → Prop} (hR : RuleOK P) {c : Cfg} {st st' : GSt} {r r' : Run}
-    {e : TgEnd} (hr : DefOK P r) (hp : PendingFndOK P r) (hth : ThsOK P st)
+    {e : TgEnd} (hr : DefOK P r) (hp : PendingFndOK P r) (hth : ThsOK P st) (hww : WwOK r)
     (h : runTg c st r = .ok (st', r', e)) :
-    DefOK P r' ∧ PendingFndOK P r' ∧ ThsOK P st' :=
-  runTgFuel_defOK hR _ hr hp hth h
+    DefOK P r' ∧ PendingFndOK P r' ∧ ThsOK P st' ∧ WwOK r' :=
+  runTgFuel_defOK hR _ hr hp hth hww h
 
 /-- Multi-step lift of `runTgStep_hz_mono` across `runTgFuel` by induction on `fuel`. -/
 theorem runTgFuel_hz_mono {c : Cfg}

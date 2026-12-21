@@ -435,20 +435,36 @@ def smulOvf (x y : Tm) : TM Tm := do
 
 /-- The conjuncts of a Boolean (nested `and`s of width 1 flattened). -/
 def Tab.conjuncts (t : Tab) (c : Tm) : Array Tm := Id.run do
-  let mut out : Array Tm := #[]
-  let mut stack : List Tm := [c]
-  for _ in [0:t.nodes.size + 2] do
-    match stack with
-    | [] => break
-    | x :: rest =>
-      stack := rest
-      match x.node? with
-      | some i =>
-        let n := t.nodes[i]!
-        if n.op == .and && n.w == 1 then stack := ⟨1, n.a⟩ :: ⟨1, n.b⟩ :: stack
-        else out := out.push x
-      | none => out := out.push x
-  return out
+  match c.node? with
+  | none => return #[c]
+  | some root =>
+    let mut out : Array Tm := #[]
+    let mut seen : Std.HashSet Nat := ({} : Std.HashSet Nat).insert root
+    let mut stack : List Tm := [c]
+    for _ in [0:t.nodes.size + 1] do
+      match stack with
+      | [] => break
+      | x :: rest =>
+        stack := rest
+        match x.node? with
+        | some i =>
+          let n := t.nodes[i]!
+          if n.op == .and && n.w == 1 then
+            match n.b with
+            | .node j =>
+              if !seen.contains j then
+                seen := seen.insert j
+                stack := ⟨1, n.b⟩ :: stack
+            | .imm _ => out := out.push ⟨1, n.b⟩
+            match n.a with
+            | .node j =>
+              if !seen.contains j then
+                seen := seen.insert j
+                stack := ⟨1, n.a⟩ :: stack
+            | .imm _ => out := out.push ⟨1, n.a⟩
+          else out := out.push x
+        | none => out := out.push x
+    return out
 
 /-- The input nodes `e` reads. -/
 def Tab.freeVars (t : Tab) (e : Tm) : Array Nat :=

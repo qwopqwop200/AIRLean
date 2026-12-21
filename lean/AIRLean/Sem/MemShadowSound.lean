@@ -1749,7 +1749,7 @@ private theorem storeLeafRuns_sound (base : Nat) (ms : MemSh) (xs : Array LTree)
         | .leaf o n _ =>
           let sh := y.summary
           match run with
-          | some (a, k, r) => if r == sh then (ms, some (a, k + n, r))
+          | some (a, k, r) => if r == sh && r.bad.all (·.part.isNone) then (ms, some (a, k + n, r))
               else (storeLeaf ms (base + a) k r, some (o, n, sh))
           | none => (ms, some (o, n, sh))
         | _ => (ms, run)) (m, run)
@@ -1823,7 +1823,7 @@ private theorem storeLeafRuns_sound (base : Nat) (ms : MemSh) (xs : Array LTree)
     | some seg =>
       obtain ⟨a, k, r⟩ := seg
       have hak : a + k = o := hrun a k r rfl
-      by_cases heq : (r == y.summary) = true
+      by_cases heq : (r == y.summary && r.bad.all (·.part.isNone)) = true
       · simp only [heq, ite_true]
         have hrec := ih m (some (a, k + n, r)) hm hlf' (fun a' k' r' he => by
           injection he with h'; injection h' with ha' hkr'; injection hkr' with hk' _
@@ -1912,22 +1912,22 @@ private theorem ltree_node_span_cont {xs : Array LTree} {lo hi : Nat}
   · cases hsp
 
 /-- Soundness of `storeSh`: preserves `MemSh.Flat` and backing size, leaves every byte outside the
-layout tree untouched, and for a uniform shadow `.one x` on a tiled tree equals a single
-`storeLeaf`. -/
+layout tree untouched, and for a uniform shadow `.one x` without a partial-init byte mask on a
+tiled tree equals a single `storeLeaf`. -/
 theorem storeSh_sound (s : Shd) (base : Nat) :
     ∀ {ms : MemSh} {lt : LTree}, ms.Flat →
       (storeSh s base ms lt).Flat ∧ (storeSh s base ms lt).size = ms.size ∧
       (storeSh s base ms lt).st.size = ms.st.size ∧
       (∀ j, (∀ o n int, lt.HasLeaf o n int → ¬ (base + o ≤ j ∧ j < base + o + n)) →
         (storeSh s base ms lt).byte j = ms.byte j) ∧
-      (∀ x lo hi, s = .one x → lt.span = some (lo, hi) →
+      (∀ x lo hi, s = .one x → lt.span = some (lo, hi) → x.bad.all (·.part.isNone) = true →
         storeSh s base ms lt = storeLeaf ms (base + lo) (hi - lo) x) := by
   intro ms lt hf
   cases lt with
   | leaf o n int =>
     unfold storeSh
     obtain ⟨hf', hsz', hst', hb'⟩ := storeLeaf_outside hf (base + o) n s.summary
-    refine ⟨hf', hsz', hst', fun j hj => ?_, fun x lo hi hs hsp => ?_⟩
+    refine ⟨hf', hsz', hst', fun j hj => ?_, fun x lo hi hs hsp _ => ?_⟩
     · have hhl : (LTree.leaf o n int).HasLeaf o n int := by unfold LTree.HasLeaf; exact ⟨rfl, rfl, rfl⟩
       exact hb' j (hj o n int hhl)
     · subst hs
@@ -1984,24 +1984,31 @@ theorem storeSh_sound (s : Shd) (base : Nat) :
       | none =>
         simp only [hsp]
         have h := hfold_run (.one x) ms hf
-        exact ⟨h.1, h.2.1, h.2.2.1, h.2.2.2, fun _ _ _ _ h' => by cases h'⟩
+        exact ⟨h.1, h.2.1, h.2.2.1, h.2.2.2, fun _ _ _ _ h' _ => by cases h'⟩
       | some seg =>
         obtain ⟨lo, hi⟩ := seg
         simp only [hsp]
-        obtain ⟨hf', hsz', hst', hb'⟩ := storeLeaf_outside hf (base + lo) (hi - lo) x
-        obtain ⟨hle, hcov⟩ := ltree_span_covers hsp
-        refine ⟨hf', hsz', hst', fun j hj => ?_, fun x' lo' hi' hx hsp' => ?_⟩
-        · exact hb' j (fun ⟨h1, h2⟩ => by
-            obtain ⟨o', n', i', hl, ho1, ho2⟩ := (hcov (j - base)).2 (by omega)
-            exact hj o' n' i' hl (by omega))
-        · injection hx with hx'; subst hx'
-          injection hsp' with h'; injection h' with h1 h2; subst h1; subst h2; rfl
+        by_cases hpart : x.bad.all (·.part.isNone) = true
+        · simp only [hpart, ite_true]
+          obtain ⟨hf', hsz', hst', hb'⟩ := storeLeaf_outside hf (base + lo) (hi - lo) x
+          obtain ⟨hle, hcov⟩ := ltree_span_covers hsp
+          refine ⟨hf', hsz', hst', fun j hj => ?_, fun x' lo' hi' hx hsp' _ => ?_⟩
+          · exact hb' j (fun ⟨h1, h2⟩ => by
+              obtain ⟨o', n', i', hl, ho1, ho2⟩ := (hcov (j - base)).2 (by omega)
+              exact hj o' n' i' hl (by omega))
+          · injection hx with hx'; subst hx'
+            injection hsp' with h'; injection h' with h1 h2; subst h1; subst h2; rfl
+        · simp only [hpart, Bool.false_eq_true, ite_false]
+          have h := hfold_run (.one x) ms hf
+          refine ⟨h.1, h.2.1, h.2.2.1, h.2.2.2, fun x' lo' hi' hx _ hpart' => ?_⟩
+          injection hx with hx'; subst hx'
+          exact absurd hpart' hpart
     | many ys =>
       cases hsp : (LTree.run o m st sz int).span with
       | none =>
         simp only [hsp]
         have h := hfold_run (.many ys) ms hf
-        exact ⟨h.1, h.2.1, h.2.2.1, h.2.2.2, fun _ _ _ hx _ => by cases hx⟩
+        exact ⟨h.1, h.2.1, h.2.2.1, h.2.2.2, fun _ _ _ hx _ _ => by cases hx⟩
       | some seg =>
         obtain ⟨lo, hi⟩ := seg
         simp only [hsp]
@@ -2017,13 +2024,13 @@ theorem storeSh_sound (s : Shd) (base : Nat) :
             (fun i hi o1 n1 i1 o2 n2 i2 h1 h2 => by
               simp only [LTree.elems, Array.getElem_ofFn, LTree.leaf.injEq] at h1 h2
               rw [← h1.1, ← h1.2.1, ← h2.1, hst_eq, Nat.succ_mul]; omega)
-          refine ⟨hsr.1, hsr.2.1, hsr.2.2.1, fun j hj => hsr.2.2.2 j ?_, fun _ _ _ hx _ => by cases hx⟩
+          refine ⟨hsr.1, hsr.2.1, hsr.2.2.1, fun j hj => hsr.2.2.2 j ?_, fun _ _ _ hx _ _ => by cases hx⟩
           intro i hi o' n' i' hli
           simp only [LTree.elems, Array.size_ofFn] at hi
           simp only [LTree.elems, Array.getElem_ofFn, LTree.leaf.injEq] at hli
           exact hj o' n' i' (by unfold LTree.HasLeaf; exact ⟨i, hi, hli.1.symm, hli.2.1.symm, hli.2.2.symm⟩)
         · have h := hfold_run (.many ys) ms hf
-          exact ⟨h.1, h.2.1, h.2.2.1, h.2.2.2, fun _ _ _ hx _ => by cases hx⟩
+          exact ⟨h.1, h.2.1, h.2.2.1, h.2.2.2, fun _ _ _ hx _ _ => by cases hx⟩
   | node xs =>
     unfold storeSh
     have hfold_node : ∀ (s0 : Shd) (ms0 : MemSh), ms0.Flat →
@@ -2062,24 +2069,31 @@ theorem storeSh_sound (s : Shd) (base : Nat) :
       | none =>
         simp only [hsp]
         have h := hfold_node (.one x) ms hf
-        exact ⟨h.1, h.2.1, h.2.2.1, h.2.2.2, fun _ _ _ _ h' => by cases h'⟩
+        exact ⟨h.1, h.2.1, h.2.2.1, h.2.2.2, fun _ _ _ _ h' _ => by cases h'⟩
       | some seg =>
         obtain ⟨lo, hi⟩ := seg
         simp only [hsp]
-        obtain ⟨hf', hsz', hst', hb'⟩ := storeLeaf_outside hf (base + lo) (hi - lo) x
-        obtain ⟨hle, hcov⟩ := ltree_span_covers hsp
-        refine ⟨hf', hsz', hst', fun j hj => ?_, fun x' lo' hi' hx hsp' => ?_⟩
-        · exact hb' j (fun ⟨h1, h2⟩ => by
-            obtain ⟨o', n', i', hl, ho1, ho2⟩ := (hcov (j - base)).2 (by omega)
-            exact hj o' n' i' hl (by omega))
-        · injection hx with hx'; subst hx'
-          injection hsp' with h'; injection h' with h1 h2; subst h1; subst h2; rfl
+        by_cases hpart : x.bad.all (·.part.isNone) = true
+        · simp only [hpart, ite_true]
+          obtain ⟨hf', hsz', hst', hb'⟩ := storeLeaf_outside hf (base + lo) (hi - lo) x
+          obtain ⟨hle, hcov⟩ := ltree_span_covers hsp
+          refine ⟨hf', hsz', hst', fun j hj => ?_, fun x' lo' hi' hx hsp' _ => ?_⟩
+          · exact hb' j (fun ⟨h1, h2⟩ => by
+              obtain ⟨o', n', i', hl, ho1, ho2⟩ := (hcov (j - base)).2 (by omega)
+              exact hj o' n' i' hl (by omega))
+          · injection hx with hx'; subst hx'
+            injection hsp' with h'; injection h' with h1 h2; subst h1; subst h2; rfl
+        · simp only [hpart, Bool.false_eq_true, ite_false]
+          have h := hfold_node (.one x) ms hf
+          refine ⟨h.1, h.2.1, h.2.2.1, h.2.2.2, fun x' lo' hi' hx _ hpart' => ?_⟩
+          injection hx with hx'; subst hx'
+          exact absurd hpart' hpart
     | many ys =>
       cases hsp : (LTree.node xs).span with
       | none =>
         simp only [hsp]
         have h := hfold_node (.many ys) ms hf
-        exact ⟨h.1, h.2.1, h.2.2.1, h.2.2.2, fun _ _ _ hx _ => by cases hx⟩
+        exact ⟨h.1, h.2.1, h.2.2.1, h.2.2.2, fun _ _ _ hx _ _ => by cases hx⟩
       | some seg =>
         obtain ⟨lo, hi⟩ := seg
         simp only [hsp]
@@ -2095,11 +2109,11 @@ theorem storeSh_sound (s : Shd) (base : Nat) :
             | run _ _ _ _ _ => simp [hx] at this
           have hsr := storeLeafRuns_sound base ms xs ys hf hcond.1 hleaves
             (fun i hi o1 n1 i1 o2 n2 i2 h1 h2 => ltree_node_span_cont hsp hi h1 h2)
-          refine ⟨hsr.1, hsr.2.1, hsr.2.2.1, fun j hj => hsr.2.2.2 j ?_, fun _ _ _ hx _ => by cases hx⟩
+          refine ⟨hsr.1, hsr.2.1, hsr.2.2.1, fun j hj => hsr.2.2.2 j ?_, fun _ _ _ hx _ _ => by cases hx⟩
           intro i hi o' n' i' hli
           exact hj o' n' i' (by unfold LTree.HasLeaf; exact ⟨i, hi, by rw [hli]; unfold LTree.HasLeaf; exact ⟨rfl, rfl, rfl⟩⟩)
         · have h := hfold_node (.many ys) ms hf
-          exact ⟨h.1, h.2.1, h.2.2.1, h.2.2.2, fun _ _ _ hx _ => by cases hx⟩
+          exact ⟨h.1, h.2.1, h.2.2.1, h.2.2.2, fun _ _ _ hx _ _ => by cases hx⟩
 termination_by ms lt => sizeOf lt
 
 /-! ## Memory-writing calls (`callWrites`) -/

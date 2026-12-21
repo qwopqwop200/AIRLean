@@ -555,6 +555,7 @@ structure TexEvent where
   line : Nat
   epoch : Nat
   val : Option ByteArray := none
+  isAtomic : Bool := false
   deriving BEq
 
 /-- `round(m * 2^e)`, ties to even (matching `Sem.Texture.rne`). -/
@@ -632,11 +633,11 @@ def encodeLanesFull (f : Format) (s : Shader) : Val → Option ByteArray
 /-- Extract the concrete in-bounds texture access metadata from event `e` for `race-texture`
 replay: `none` when `e` is not a texture read/write/sample/atomic (or is provably out of range);
 `some none` when a texture access has an unknown coordinate/lod/slice/offset, an unencodable write
-value (NaN/poison/undef/sRGB), an atomic write, or is a sample/gather (preventing false refutation);
-`some (some (texIdx, coord, lod, slice, write, encodedVal?))` for a concrete in-bounds read or
-encoded write. -/
+value (NaN/poison/undef/sRGB), or is a sample/gather (preventing false refutation);
+`some (some (texIdx, coord, lod, slice, write, encodedVal?, isAtomic))` for a concrete in-bounds
+non-atomic read/encoded write or atomic load/store/RMW. -/
 def event? (texs : Array Tex) (e : ThreadEvent) :
-    Option (Option (Nat × Array Nat × Nat × Nat × Bool × Option ByteArray)) :=
+    Option (Option (Nat × Array Nat × Nat × Nat × Bool × Option ByteArray × Bool)) :=
   match e with
   | .call name _ args _ =>
     if !args.any (fun a => (handle? texs a).isSome) then none else
@@ -676,15 +677,14 @@ def event? (texs : Array Tex) (e : ThreadEvent) :
                 (coord.toList.zip (List.range 3)).all fun (c, i) => c < t.extent lod i
               if !inb then none
               else if isRead then
-                some (some (t.idx, coord, lod, sl, false, none))
+                some (some (t.idx, coord, lod, sl, false, none, false))
               else
                 match (arg "value").bind (encodeLanesFull f s) with
-                | some bs => some (some (t.idx, coord, lod, sl, true, some bs))
+                | some bs => some (some (t.idx, coord, lod, sl, true, some bs, false))
                 | none => some none
           | _, _, _, _ => some none
       else if let some aop := texAtomicOp? op then
-        if aop == "load" then none
-        else match modelledAtomic t aop tname quals args with
+        match modelledAtomic t aop tname quals args with
         | .error _ => some none
         | .ok (_, _, pos) =>
           let arg (k : String) : Option Val := (pos.lookup k).bind (args[·]?)
@@ -701,7 +701,11 @@ def event? (texs : Array Tex) (e : ThreadEvent) :
             | some coord =>
               let inb := sl < t.slices &&
                 (coord.toList.zip (List.range 3)).all fun (c, i) => c < t.extent 0 i
-              if !inb then none else some none
+              if !inb then none
+              else if aop == "load" then
+                some (some (t.idx, coord, 0, sl, false, none, true))
+              else
+                some (some (t.idx, coord, 0, sl, true, none, true))
           | _, _, _ => some none
       else some none
   | _ => none

@@ -126,10 +126,10 @@ def Peers.syncBytes (ps : Peers) (m : Mem) (id o n : Nat) : Mem := Id.run do
   return m
 
 /-- Does call `name` write memory (`Concrete.call`: `llvm.memcpy`, `memmove`, `memset`, the
-exponent of `frexp`, a `simdgroup_matrix` store)? -/
+exponent of `frexp`, the cosine of `sincos`, a `simdgroup_matrix` store)? -/
 def writesMem (name : String) : Bool :=
   hasSub name "memcpy" || hasSub name "memmove" || hasSub name "memset" || hasSub name "frexp" ||
-    hasSub name "simdgroup_matrix_8x8_store"
+    isSincos name || hasSub name "simdgroup_matrix_8x8_store"
 
 /-- After a call that wrote `m0` into `m`: each allocation with peers whose bytes changed passes
 them on (a call writes one destination). -/
@@ -815,13 +815,16 @@ partial def runGroup (env : Env Mem) (o : Ops Mem) (p : Prog) (mp : MProg) (budg
         -- an access of an unbound buffer (a null pointer here, as on the GPU) is SUSPECT
         -- (`Machine.check_access`): the address is null and may come from such a parameter
         -- (`unbound`; with roots it cannot name, whenever the launch has one: `anyUnbound`)
+        let checkUnbound (a : Opnd) : Bool :=
+          match ((mp.fns[th.t.fn]?).getD none).bind (opndRoots · a) with
+          | some rs => rs.any fun | .param i => unbound th.t.fn i | _ => false
+          | none => true
         let viaUnbound := anyUnbound && match ins.op with
           | .load _ a _ | .store _ _ a _ =>
-            (ptrOf? (fetch th.t.regs a)).any (·.alloc == 0) &&
-              match ((mp.fns[th.t.fn]?).getD none).bind (opndRoots · a) with
-              | some rs => rs.any fun | .param i => unbound th.t.fn i | _ => false
-              | none => true
-          | _ => false
+            (ptrOf? (fetch th.t.regs a)).any (·.alloc == 0) && checkUnbound a
+          | _ => match mat with
+            | some (_, pop, _, _, p0, _) => p0.alloc == 0 && checkUnbound pop
+            | none => false
         let w? := if peers.isEmpty then none else shWrites env.layout peers th.t.regs th.sh ins.op
         let ms0 : MemShs := if w? matches some none then ms else {}
         -- stored-pointer bytes read as data, or copied (`Slots`)

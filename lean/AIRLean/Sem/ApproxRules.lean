@@ -636,6 +636,8 @@ partial def analyze (f : PFn) : Array ARule × (Opnd → Bool) := Id.run do
         else if (p.head? == some "air" && stripFP fam == "copysign" && as.size == 2) ||
             (p.head? == some "llvm" && fam == "copysign") then
           if k == .double then .none else (as[1]?.map fun y => .when #[.lane y .nan] true).getD .none
+        else if k == .half && p.head? == some "air" && stripFP fam == "fract" then
+          (as[0]?.map fun a => .when #[.lane a .nonfinite] true).getD .always
         else if p.head? == some "air" && ["sqrt", "rsqrt"].contains (stripFP fam) &&
             k == .float && (as[0]?).any I.isNarrow then .always
         else if isFrexp n then

@@ -1200,35 +1200,39 @@ theorem sgepRest_ok (G : Good env V bF ans) (L : Layout) :
                 simp only [Node.sem, BitVec.setWidth_eq, hscVal hbscF, hiv hb1F,
                   ofInt_add, ofInt_mul, BitVec.add_assoc]
         case vec n e =>
-          cases hie : L.info e with
-          | error _ => simp [hie] at h
-          | ok ie =>
-            cases hidx : sgepIdx64 b sv with
-            | none => simp [hie, hidx] at h
-            | some bi =>
-              obtain ⟨b1, iv⟩ := bi
-              simp only [hie, hidx] at h
-              obtain ⟨hle1, hv1, w, x, rfl, hw1, hw2, hiv⟩ := sgepIdx64_ok G hidx hv0
-              obtain ⟨hlsc, hvsc, hscVal⟩ := sgepScale_ok G b1 iv ie.size
-              cases hba : (sgepScale b1 iv ie.size).1.node { op := .add, w := 64, a := acc, b := (sgepScale b1 iv ie.size).2 } with | mk ba1 ba2 =>
-              simp only [hba] at h
-              obtain ⟨hlba, hvba⟩ := B.le_node_eq hba
-              obtain ⟨hle2, hv2, is, his, d, hd, hval⟩ :=
-                ih ba1 e rest vrest ba2 b' out hrestLen hrestAll h
-              refine ⟨B.le_trans hle1 (B.le_trans hlsc (B.le_trans hlba hle2)),
-                by rw [hv2, hvba, hvsc, hv1],
-                (w, x) :: is, ?_, sextIdx w x * (ie.size : Int) + d, ?_, ?_⟩
-              · have hokw : Concrete.okW w = true := by unfold Concrete.okW; simp [hw1, hw2]
-                rw [List.mapM_cons, his]
-                simp only [hokw, ↓reduceIte, bind, Except.bind, pure, Except.pure]
-              · simp [Layout.gepRest, hres, hie, hd, pure, Except.pure, bind, Except.bind]
-              · intro hleF
-                have hbaF := B.le_trans hle2 hleF
-                have hbscF := B.le_trans hlba hbaF
-                have hb1F := B.le_trans hlsc hbscF
-                rw [hval hleF, G.val_node hba hbaF 64]
-                simp only [Node.sem, BitVec.setWidth_eq, hscVal hbscF, hiv hb1F,
-                  ofInt_add, ofInt_mul, BitVec.add_assoc]
+          split at h
+          · cases h
+          · rename_i he1
+            cases hie : L.info e with
+            | error _ => simp [hie] at h
+            | ok ie =>
+              cases hidx : sgepIdx64 b sv with
+              | none => simp [hie, hidx] at h
+              | some bi =>
+                obtain ⟨b1, iv⟩ := bi
+                simp only [hie, hidx] at h
+                obtain ⟨hle1, hv1, w, x, rfl, hw1, hw2, hiv⟩ := sgepIdx64_ok G hidx hv0
+                obtain ⟨hlsc, hvsc, hscVal⟩ := sgepScale_ok G b1 iv ie.size
+                cases hba : (sgepScale b1 iv ie.size).1.node { op := .add, w := 64, a := acc, b := (sgepScale b1 iv ie.size).2 } with | mk ba1 ba2 =>
+                simp only [hba] at h
+                obtain ⟨hlba, hvba⟩ := B.le_node_eq hba
+                obtain ⟨hle2, hv2, is, his, d, hd, hval⟩ :=
+                  ih ba1 e rest vrest ba2 b' out hrestLen hrestAll h
+                refine ⟨B.le_trans hle1 (B.le_trans hlsc (B.le_trans hlba hle2)),
+                  by rw [hv2, hvba, hvsc, hv1],
+                  (w, x) :: is, ?_, sextIdx w x * (ie.size : Int) + d, ?_, ?_⟩
+                · have hokw : Concrete.okW w = true := by unfold Concrete.okW; simp [hw1, hw2]
+                  rw [List.mapM_cons, his]
+                  simp only [hokw, ↓reduceIte, bind, Except.bind, pure, Except.pure]
+                · have hne : L.resolve e ≠ .int 1 := fun h1 => he1 (by rw [h1])
+                  simp [Layout.gepRest, hres, hne, hie, hd, pure, Except.pure, bind, Except.bind]
+                · intro hleF
+                  have hbaF := B.le_trans hle2 hleF
+                  have hbscF := B.le_trans hlba hbaF
+                  have hb1F := B.le_trans hlsc hbscF
+                  rw [hval hleF, G.val_node hba hbaF 64]
+                  simp only [Node.sem, BitVec.setWidth_eq, hscVal hbscF, hiv hb1F,
+                    ofInt_add, ofInt_mul, BitVec.add_assoc]
         all_goals cases h
 
 theorem sgepDelta_ok (G : Good env V bF ans) (L : Layout) {b b' : B} {srcTy : Ty}
