@@ -348,7 +348,7 @@ def nanTensorRun (st : St τ) (g : γ) : Except String (Option (St τ × γ)) :=
         if let some stp := s.pending then
           let name := match stp.ins.op with | .ext n _ _ => n | _ => ""
           let whole := name.startsWith (Tensor.CONV ++ "run_") ||
-            !(stp.vals.back? matches some (.int _ 32))
+            !(Tensor.runScopeArg? name stp.vals matches some (.int _ 32))
           first? := some (j, site, name, whole)
           break
   let some (j0, site, name, whole) := first? | return none

@@ -23,6 +23,7 @@ latest `1.x` release are supported (see [Support windows](#support-windows)).
 <!-- hw-profiles:start -->
 | Chip | GPU family | macOS (build) | Metal toolchain | Coverage | Profile |
 |---|---|---|---|---|---|
+| Apple M5 Pro | Apple10 GPU family | macOS 27.3 (26C62) | 32023.928 | full (9/9 rules) + math tables | `airlean/hw/profiles/apple-m5-pro-macos-27.3-26c62.json` |
 | Apple M6 | Apple11 GPU family | macOS 27.2 (26B123) | unknown | full (9/9 rules) + math tables | `airlean/hw/profiles/apple-m6-macos-27.2-26b123.json` |
 | Apple M1 | Apple7 GPU family | macOS 26.7 (25G342) | unknown | partial (7/9 rules) + math tables | `airlean/hw/profiles/apple-m1-macos-26.7-25g342.json` |
 | Apple M1 | Apple7 GPU family | macOS 27.2 (26B131) | unknown | partial (7/9 rules) + math tables | `airlean/hw/profiles/apple-m1-macos-27.2-26b131.json` |
@@ -138,7 +139,7 @@ not interpreted unless `--apple-air` is given; their findings are capped at SUSP
 | Dependency | Support window | Policy |
 |---|---|---|
 | Python | Active CPython minor versions `>=3.11` | Older minor versions are dropped no earlier than their upstream security end-of-life (with a release note). |
-| macOS | Wheel deployment target is macOS 15+ (`macosx_15_0_arm64`); best-effort on the current and previous major releases on Apple Silicon (`expected` tier above) | Only builds listed in `airlean.tools.doctor.TESTED` (currently full profiles on Apple M4 Pro & M6 / macOS 27.2 (26B123), and partial 7/9 profiles on Apple M1 & M2 / macOS 26.7 (25G342) & 27.2 (26B131)) are tested and validated for their verified MEASURED rules; unverified rules and other builds cap MEASURED rules at `SUSPECT`. |
+| macOS | Wheel deployment target is macOS 15+ (`macosx_15_0_arm64`); best-effort on the current and previous major releases on Apple Silicon (`expected` tier above) | Only builds listed in `airlean.tools.doctor.TESTED` (currently full profiles on Apple M4 Pro & M6 / macOS 27.2 (26B123) and Apple M5 Pro / macOS 27.3 (26C62), and partial 7/9 profiles on Apple M1 & M2 / macOS 26.7 (25G342) & 27.2 (26B131)) are tested and validated for their verified MEASURED rules; unverified rules and other builds cap MEASURED rules at `SUSPECT`. |
 | Xcode / Metal toolchain | Current major Xcode release and the previous major release | Tested with Metal toolchain 32023.922 (Metal 4.1). |
 | AIRLean releases | `main` (version `1.0.0`; first tagged release pending) / latest `1.x` release once published | Security fixes and false-positive demotions ship on `main` and the latest `1.x` release line. |
 
@@ -268,5 +269,5 @@ CONFIRMED and DEFINITE verdicts stay capped at SUSPECT — or at their earlier t
 that only promote an already-confirmed/definite finding (`previewCap` in `lean/AIRLean/Verdict/Guards.lean`) —
 so they cannot affect default `CONFIRMED`/`DEFINITE` verdicts (gated per hardware build by the
 declarative profiles under `airlean/hw/profiles/`, currently full on Apple M4 Pro & M6 / macOS 27.2
-(26B123) and partial 7/9 on Apple M1 & M2 / macOS 26.7 (25G342) & 27.2 (26B131); see [findings.md](findings.md)) until they are graduated in a `1.x` minor release (review
+(26B123) and Apple M5 Pro / macOS 27.3 (26C62), and partial 7/9 on Apple M1 & M2 / macOS 26.7 (25G342) & 27.2 (26B131); see [findings.md](findings.md)) until they are graduated in a `1.x` minor release (review
 target `1.1.0`).

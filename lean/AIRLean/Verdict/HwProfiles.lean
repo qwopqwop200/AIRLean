@@ -53,6 +53,35 @@ def normChip (s : String) : String :=
 
 /-- Generated from `airlean/hw/profiles/*.json` by `scripts/sync_hw_profiles.py`. -/
 def testedProfiles : List HardwareProfile := [
+  { id := "apple-m5-pro-macos-27.3-26c62"
+    family := "Apple10"
+    macos := "27.3"
+    osBuild := "26C62"
+    chip := "Apple M5 Pro"
+    simdWidth := 32
+    maxThreads := 1024
+    tgMemoryApiLimit := 32768
+    tgMemoryWorks := 65536
+    gridAxisWrap := 4294967296
+    verifiedRules := [
+      "race-relaxed-flag",
+      "grid-axis-wrap",
+      "launch-threads",
+      "launch-tg-memory",
+      "dispatch-race",
+      "dispatch-race-war-waw",
+      "gpu-interp-mismatch",
+      "format-signature",
+      "misaligned-merged-load"
+    ]
+    verifiedSources := [
+      "diffexec",
+      "fuzz",
+      "op-cpu-check"
+    ]
+    allowsMeasuredTags := true
+    fp32Ftz := true
+    tensorNax := true },
   { id := "apple-m6-macos-27.2-26b123"
     family := "Apple11"
     macos := "27.2"

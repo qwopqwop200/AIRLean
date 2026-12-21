@@ -73,7 +73,7 @@ exclude = ["airlean.dev*", "airlean.fuzz*", "airlean.hunt*", "airlean.targets*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-ra --strict-markers"
+addopts = "-ra --strict-markers -p no:asyncio"
 markers = [
     "gpu: needs a Metal device (auto-skipped without one)",
     "corpus: needs local data that is not committed, e.g. out/cache/air (auto-skipped)",

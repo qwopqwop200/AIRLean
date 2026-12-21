@@ -238,6 +238,14 @@ def test_m1_m2_shipped_profiles_have_airlmt02_and_7of9_rules():
             assert p.fp32_ftz is True
             assert p.tensor_nax is False
 
+    m5 = registry.profile_for("Apple10", "27.3", "26C62", "Apple M5 Pro")
+    assert m5 is not None
+    assert m5.is_full
+    assert m5.fp32_ftz is True
+    assert m5.tensor_nax is True
+    assert m5.limits.tg_memory_works == 65536
+    assert m5.mathtab_sha256 == "cf56e8762301c7f3c630c91642a60b276870920e49381f64aad1a7f70acb8032"
+
 
 def test_hw_profile_run_live_probes_uses_args_kwarg(monkeypatch):
     """Regression: `_run_live_probes` must pass probe kwargs via `args=` to `run_isolated`."""

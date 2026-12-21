@@ -254,3 +254,147 @@ open AIRLean.Sem.Tensor
     )
     assert r.returncode == 0, r.stderr
     assert '"OK"' in r.stdout, r.stdout
+
+
+def test_tensor_xcode273_v3_matmul2d_and_nax_store_shadow():
+    """Verify Xcode 27.3 `_v3` matmul2d ABI parsing (`runSlots`/`parseRun`)."""
+    lean_code = """
+import AIRLean.Sem.Tensor
+open AIRLean.Sem.Tensor
+#eval
+  let s1 := runSlots "__tensorops_impl_matmul2d_op_run_cooperative_dv_f16_dv_f32_f32_v3" 18
+  let s2 := runSlots "__tensorops_impl_matmul2d_op_run_dv_f32_dv_f32_dv_f32_v3" 21
+  let badV3 := runSlots "__tensorops_impl_matmul2d_op_run_cooperative_dv_f16_dv_f32_f32_v3" 17
+  let badV2 := runSlots "__tensorops_impl_matmul2d_op_run_cooperative_dv_f16_dv_f32_f32_v2" 18
+  let okV2 := runSlots "__tensorops_impl_matmul2d_op_run_cooperative_dv_f16_dv_f32_f32_v2" 17
+  if s1.isSome && s2.isSome && badV3.isNone && badV2.isNone && okV2.isSome then "OK" else "FAIL"
+"""
+    r = subprocess.run(
+        ["lake", "env", "lean", "--stdin"],
+        cwd=REPO / "lean",
+        input=lean_code,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert r.returncode == 0, r.stderr
+    assert '"OK"' in r.stdout, r.stdout
+
+
+def test_tensor_xcode273_v3_end_to_end_air_and_ext_flag_guard(tmp_path):
+    """End-to-end Lean finder execution on Xcode 27.3 `_v3` matmul2d AIR:
+    zeroed `__matmul2d_ext` runs cleanly and detects downstream OOB (DEFINITE on non-NAX),
+    under NAX `cT.store` stops conservatively on inexact lane layout (zero false positives),
+    and any non-zero extension flag byte stops conservatively."""
+    import numpy as np
+    from test_sem_ir import mod
+
+    from airlean.engine.runopts import SemOptions
+    from airlean.lean.stageb import run_dispatch
+
+    def _v3_air(ext_byte1: int = 0) -> str:
+        pre = "i32 2, i32 16, i32 16, i32 16, i8 0, i8 0, i8 0, i32 0"
+        u8, i32 = 8, 0x20000020
+
+        def desc(name: str, base: str, code: int) -> str:
+            return f"""
+  %{name} = alloca [32 x i8], align 8
+  %{name}e = alloca [2 x i32], align 4
+  %{name}s = alloca [2 x i32], align 4
+  %{name}e0 = getelementptr [2 x i32], [2 x i32]* %{name}e, i64 0, i64 0
+  store i32 16, i32* %{name}e0, align 4
+  %{name}e1 = getelementptr [2 x i32], [2 x i32]* %{name}e, i64 0, i64 1
+  store i32 16, i32* %{name}e1, align 4
+  %{name}s0 = getelementptr [2 x i32], [2 x i32]* %{name}s, i64 0, i64 0
+  store i32 1, i32* %{name}s0, align 4
+  %{name}s1 = getelementptr [2 x i32], [2 x i32]* %{name}s, i64 0, i64 1
+  store i32 16, i32* %{name}s1, align 4
+  %{name}p = bitcast [32 x i8]* %{name} to i8*
+  %{name}ep = bitcast [2 x i32]* %{name}e to i8*
+  %{name}sp = bitcast [2 x i32]* %{name}s to i8*
+  call void @air.init_strided_private_tensor.i32.global(i8* %{name}p, i16 2, i8 addrspace(1)* {base}, i8* %{name}ep, i8* %{name}sp, i8 {code})"""
+
+        body = """
+  %pa = bitcast i32 addrspace(1)* %in to i8 addrspace(1)*
+  %pb = getelementptr i8, i8 addrspace(1)* %pa, i64 256
+  %pc = getelementptr i8, i8 addrspace(1)* %pa, i64 512""" + \
+            desc("a", "%pa", 4) + desc("b", "%pb", 4) + desc("c", "%pc", 7) + f"""
+  %md = alloca [5 x i32], align 4
+  %md0 = getelementptr [5 x i32], [5 x i32]* %md, i64 0, i64 0
+  store i32 16, i32* %md0, align 4
+  %md1 = getelementptr [5 x i32], [5 x i32]* %md, i64 0, i64 1
+  store i32 16, i32* %md1, align 4
+  %md2 = getelementptr [5 x i32], [5 x i32]* %md, i64 0, i64 2
+  store i32 16, i32* %md2, align 4
+  %md3 = getelementptr [5 x i32], [5 x i32]* %md, i64 0, i64 3
+  store i32 0, i32* %md3, align 4
+  %md4 = getelementptr [5 x i32], [5 x i32]* %md, i64 0, i64 4
+  store i32 0, i32* %md4, align 4
+  %mdp = bitcast [5 x i32]* %md to i8*
+  %ext = alloca [128 x i8], align 128
+  %e1 = getelementptr [128 x i8], [128 x i8]* %ext, i64 0, i64 1
+  store i8 {ext_byte1}, i8* %e1, align 1
+  %e2 = getelementptr [128 x i8], [128 x i8]* %ext, i64 0, i64 2
+  store i8 0, i8* %e2, align 1
+  %e3 = getelementptr [128 x i8], [128 x i8]* %ext, i64 0, i64 3
+  store i8 0, i8* %e3, align 1
+  %e4 = getelementptr [128 x i8], [128 x i8]* %ext, i64 0, i64 4
+  store i8 0, i8* %e4, align 1
+  %extp = bitcast [128 x i8]* %ext to i8*
+  %ct = alloca [8 x i32], align 4
+  %ctp = bitcast [8 x i32]* %ct to i8*
+  %dsz = call i64 @__tensorops_impl_matmul2d_op_cooperative_tensor_data_size_v3({pre}, i32 {u8}, i32 {u8}, i32 {i32}, i32 32, i8* %extp)
+  call void @__tensorops_impl_matmul2d_op_cooperative_tensor_init_v3({pre}, i8* %ctp, i32 {u8}, i32 {u8}, i32 {i32}, i32 32, i8* %extp)
+  call void @__tensorops_impl_matmul2d_op_run_cooperative_dv_ui8_dv_ui8_i32_v3(i8* %mdp, i8* %ap, i32 2, i32 0, i32 0, i32 0, i32 -1, i32 -1, i8* %bp, i32 2, i32 0, i32 0, i32 0, i32 -1, i32 -1, i8* %ctp, i32 32, i8* %extp)
+  call void @__tensorops_impl_matmul2d_op_cooperative_tensor_store_dv_i32_v3({pre}, i8* %ctp, i8* %cp, i32 2, i32 {u8}, i32 {u8}, i32 {i32}, i32 32, i8* %extp)
+  call void @air.wg.barrier(i32 1, i32 1)
+  %is0 = icmp eq i32 %gid, 0
+  br i1 %is0, label %use, label %done
+use:
+  %c0p = bitcast i8 addrspace(1)* %pc to i32 addrspace(1)*
+  %v0 = load i32, i32 addrspace(1)* %c0p, align 4
+  %idx = sext i32 %v0 to i64
+  %op = getelementptr i32, i32 addrspace(1)* %out, i64 %idx
+  store i32 1, i32 addrspace(1)* %op, align 4
+  br label %done
+done:
+  ret void"""
+        extra = """
+declare void @air.init_strided_private_tensor.i32.global(i8*, i16, i8 addrspace(1)*, i8*, i8*, i8)
+declare i64 @__tensorops_impl_matmul2d_op_cooperative_tensor_data_size_v3(i32, i32, i32, i32, i8, i8, i8, i32, i32, i32, i32, i32, i8*)
+declare void @__tensorops_impl_matmul2d_op_cooperative_tensor_init_v3(i32, i32, i32, i32, i8, i8, i8, i32, i8*, i32, i32, i32, i32, i8*)
+declare void @__tensorops_impl_matmul2d_op_run_cooperative_dv_ui8_dv_ui8_i32_v3(i8*, i8*, i32, i32, i32, i32, i32, i32, i8*, i32, i32, i32, i32, i32, i32, i8*, i32, i8*)
+declare void @__tensorops_impl_matmul2d_op_cooperative_tensor_store_dv_i32_v3(i32, i32, i32, i32, i8, i8, i8, i32, i8*, i8*, i32, i32, i32, i32, i32, i8*)
+declare void @air.wg.barrier(i32, i32)
+"""
+        return mod(body, extra).text
+
+    A = np.ones((16, 16), dtype=np.uint8)
+    B = np.ones((16, 16), dtype=np.uint8)
+    C = np.zeros((16, 16), dtype=np.int32)
+    out = np.zeros(4, dtype=np.uint32)
+    in_buf = A.tobytes() + B.tobytes() + C.tobytes()
+    d = Dispatch(
+        kernel="k",
+        dispatch_kind="threads",
+        grid=(32, 1, 1),
+        threads_per_threadgroup=(32, 1, 1),
+        buffers=[
+            BufferBinding(0, out.nbytes, data=out.tobytes(), data_valid=True, buffer_id="b0"),
+            BufferBinding(1, len(in_buf), data=in_buf, data_valid=True, buffer_id="b1"),
+        ],
+    )
+    ll_ok = tmp_path / "mm_v3_ok.ll"
+    ll_ok.write_text(_v3_air(ext_byte1=0))
+    r_ok = run_dispatch(ll_ok, d, options=SemOptions(ftz=True, nax=False))
+    assert not r_ok.unsupported, r_ok.unsupported
+    assert any(f.kind == "oob-write" and f.tier == DEFINITE for f in r_ok.findings), r_ok.findings
+
+    r_nax = run_dispatch(ll_ok, d, options=SemOptions(ftz=True, nax=True))
+    assert r_nax.unsupported and "inexact address" in r_nax.unsupported, r_nax
+    assert r_nax.findings == [], r_nax.findings
+
+    ll_ext = tmp_path / "mm_v3_ext.ll"
+    ll_ext.write_text(_v3_air(ext_byte1=1))
+    r_ext = run_dispatch(ll_ext, d, options=SemOptions(ftz=True, nax=False))
+    assert r_ext.unsupported and "non-default extension flag" in r_ext.unsupported, r_ext
