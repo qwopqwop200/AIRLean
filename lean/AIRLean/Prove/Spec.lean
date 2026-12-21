@@ -293,13 +293,18 @@ def parseSpec (text : String) : Except String Spec := do
       | "threadgroup" :: ws => pure { s with tg := ← parseDim ws }
       | ["threadgroup_memory", i, b] =>
         match i.toNat?, b.toNat? with
-        | some i, some b => pure { s with tgmem := s.tgmem.push (i, b) }
+        | some i, some b => do
+          if s.tgmem.any (·.1 == i) then
+            throw s!"threadgroup_memory index {i} given twice"
+          pure { s with tgmem := s.tgmem.push (i, b) }
         | _, _ => throw "threadgroup_memory INDEX BYTES"
       | "buffer" :: slot :: name :: tyw :: more =>
         let some slot := slot.toNat? | throw "buffer INDEX NAME TYPE[COUNT]"
         let (tn, count) ← match tyw.splitOn "[" with
           | [t] => pure (t, 1)
-          | [t, c] => match (c.dropEnd 1).toString.toNat? with
+          | [t, c] => do
+            unless c.endsWith "]" do throw "bad buffer type"
+            match (c.dropEnd 1).toString.toNat? with
             | some c => if c > 0 then pure (t, c) else throw "empty buffer"
             | none => throw "bad element count"
           | _ => throw "bad buffer type"
@@ -369,6 +374,7 @@ def floatLit (k : FKind) (s : String) : Option Nat := do
   let n ← (Lean.Json.parse t).toOption
   let .num x := n | none
   let b := x.toFloat.toBits
+  let b := if t.startsWith "-" && b == 0 then (0x8000000000000000 : UInt64) else b
   pure (if k == .double then b.toNat else (Float.cvtR .double k (Float.rndFor k) b).toNat)
 
 def STy.width : STy → Nat
@@ -610,8 +616,8 @@ where
     let v ← elabE E x
     -- a loop variable or constant is an unsigned 32-bit value: it takes an integer type
     let v ← match x, ty with
-      | .var y, .int _ _ => match E.vars.lookup y with
-        | some n => if n < 2 ^ ty.width then pure (constTV ty n) else pure v
+      | .var y, .int w s => match E.vars.lookup y with
+        | some n => if n < 2 ^ (if s then w - 1 else w) then pure (constTV ty n) else pure v
         | none => pure v
       | _, _ => pure v
     unless v.ty == ty do fail s!"operands of different types: {ty.name} and {v.ty.name}"

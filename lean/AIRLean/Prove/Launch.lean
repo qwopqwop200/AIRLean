@@ -1,6 +1,7 @@
 import AIRLean.Prove.Spec
 import AIRLean.Sem.ApproxRules
 import AIRLean.Sem.GroupEval
+import Std.Data.HashSet
 
 /-!
 # The launch of a prove run
@@ -69,8 +70,9 @@ def setupGlobals (mod : Module) (L : Layout) (ops : Ops Concrete.Priv)
       let some raw := fcs.get? idx
         | throw s!"function constant {idx} ({g.name}) is not given (pass --fc {idx}=TYPE:VALUE)"
       let n := (← okR (L.info g.ty)).size
-      let b : ByteArray := ⟨((raw.toList ++ List.replicate n 0).take n).toArray⟩
-      let v ← okR (L.decode g.ty b ⟨Array.replicate n stInit⟩ 0)
+      if raw.size != n then
+        throw s!"function constant {idx} ({g.name}): expected {n} bytes, got {raw.size}"
+      let v ← okR (L.decode g.ty raw ⟨Array.replicate n stInit⟩ 0)
       s := { s with mem := ← okR (Mem.store L s.mem g.ty v p) }
     else if g.externallyInitialized then
       throw s!"externally initialised global {g.name}"
@@ -88,6 +90,8 @@ def setupArgs (sp : Spec) (E : Env) (mod : Module) (L : Layout) (kfn : Function)
     args := args.push (.val (← okR (Eval.build mod zeroLeaf 32 p.ty)))
   let mut s := s
   let mut bufs : Array KernelArg := #[]
+  let mut seenTg : Std.HashSet Nat := {}
+  let mut seenBuf : Std.HashSet Nat := {}
   for ka in ki.args do
     let some p := params[ka.index]? | throw "kernel argument index"
     match ka.kind with
@@ -96,6 +100,10 @@ def setupArgs (sp : Spec) (E : Env) (mod : Module) (L : Layout) (kfn : Function)
       let idx := ka.location.getD 0
       let size := sp.tgmem.find? (·.1 == idx) |>.map (·.2)
       if size.isNone && ka.unused then continue
+      if !ka.unused then
+        if seenTg.contains idx then
+          throw s!"duplicate active threadgroup_memory {idx} argument"
+        seenTg := seenTg.insert idx
       let some size := size | throw s!"threadgroup_memory {idx} is not given"
       let (s', q) := s.alloc .threadgroup 3 size (name := s!"threadgroup({idx})")
       s := { s' with tgAllocs := s'.tgAllocs.push q.alloc }
@@ -107,6 +115,10 @@ def setupArgs (sp : Spec) (E : Env) (mod : Module) (L : Layout) (kfn : Function)
     let p := params[ka.index]!
     let as := match L.resolve p.ty with | .ptr _ as => as | _ => 1
     let idx := ka.location.getD 0
+    if !ka.unused then
+      if seenBuf.contains idx then
+        throw s!"duplicate active buffer({idx}) argument"
+      seenBuf := seenBuf.insert idx
     match sp.bufs.find? (·.slot == idx) with
     | none =>
       if ka.unused then continue
@@ -138,6 +150,8 @@ structure Ctx where
   env : Env
   /-- Per-`(fn, pc)` symbolic loop unroll bound (`V39-unroll`). -/
   maxUnroll : Nat := 32
+  /-- Per-instruction runtime approximation rules (`ApproxRules.withRules`). -/
+  approxRules : Array (Array ApproxRules.ARule) := #[]
 
 /-- An environment of the spec with its constants, without memory. -/
 def baseEnv (sp : Spec) (ftz : Bool) : Except String Env := do
@@ -155,33 +169,169 @@ abbrev GSt := Group.St Th Mem
 
 def mkThread (t : Thread) (j : Nat) : Th := { t, pm := { base := 2 ^ 23 + Concrete.privMax * j } }
 
+/-- Did the thread use a value the semantics leaves open: undef, an approximate float result,
+an uninitialised byte of shared or private memory, or a collective's inactive lane or undef
+operand? -/
+def Th.unsure (th : Th) : Bool :=
+  th.t.notes &&& (noteUndef ||| noteApprox) != 0 ||
+    !(th.uninit.isEmpty && th.inactive.isEmpty && th.approx.isEmpty)
+
+/-- Shared memory for `concreteRun`: like `Concrete.bytes`, except runtime writes to read-only
+constant memory (`as == 2`) fault with `.constWrite`. -/
+def kernelBytes : Group.Mem Mem where
+  load := Concrete.bytes.load
+  store m l bs := do
+    if l.space == 2 || l.space == 6 || (m.get? l.alloc).any (·.as == 2) then
+      throw (.constWrite l.alloc (l.off : Int) bs.size)
+    Concrete.bytes.store m l bs
+
+/-- Did a private load of `ty` from `ptr` read any uninitialised byte? -/
+private def privLoadUninit (L : Layout) (pm : Concrete.Priv) (ty : Ty) (ptr : Val) : Bool :=
+  match ptr with
+  | .ptr _ p =>
+    match pm.loc p >>= Mem.load L pm.mem ty with
+    | .ok (_, true) => true
+    | _ => false
+  | _ => false
+
+/-- Step the evaluator like `Eval.runEvent`, additionally checking `ApproxRules.approxAt` on each
+step (for runtime-conditional rules such as `udiv`/`urem` in `[2^32 - 128, 2^32)`) and recording
+private uninitialised reads in `un`. -/
+private def runEventProve (L : Layout) (ftz : Bool) (ops : Ops Concrete.Priv) (q : Eval.Prog)
+    (approxRules : Array (Array ApproxRules.ARule)) :
+    Nat → Thread → Concrete.Priv → Array Nat → ThreadEvent × Thread × Concrete.Priv × Array Nat
+  | 0, t, pm, un => (.fault .budget 0, t, pm, un)
+  | n + 1, t, pm, un =>
+    let ins? := (q.fns[t.fn]?).bind (·.code[t.pc]?)
+    let approxHit := ApproxRules.approxAt ftz approxRules t.fn t.pc t.regs == some true
+    let privUn := match ins? with
+      | some ins =>
+        match ins.op with
+        | .load ty a _ =>
+          match Eval.address (Eval.fetch t.regs a) with
+          | .ok ptr => !q.shared ptr && privLoadUninit L pm ty ptr
+          | .error _ => false
+        | .ext name _ args =>
+          if name.startsWith "llvm.memcpy" || name.startsWith "llvm.memmove" then
+            let vs := args.map (Eval.fetch t.regs)
+            if !q.yieldShared || !vs.any q.shared then
+              match GroupEval.natArg vs[2]? with
+              | some len =>
+                len > 0 && privLoadUninit L pm (GroupEval.bytesTy len) (vs.getD 1 default)
+              | none => false
+            else false
+          else false
+        | _ => false
+      | none => false
+    let un' := match ins? with
+      | some ins => if privUn then un.push ins.line else un
+      | none => un
+    match Eval.step ops q GroupEval.noHook t pm () with
+    | .next t' pm' () =>
+      let t' := if approxHit then { t' with notes := t'.notes ||| Eval.noteApprox } else t'
+      runEventProve L ftz ops q approxRules n t' pm' un'
+    | .stop e t' pm' () =>
+      let t' := if approxHit then { t' with notes := t'.notes ||| Eval.noteApprox } else t'
+      (e, t', pm', un')
+
+/-- Scheduler transition for `concreteRun` and `runStaticInits`: like `GroupEval.next`, but
+checks `ApproxRules.approxAt` at runtime and records private uninitialised reads in `Th.uninit`. -/
+private def proveNext (L : Layout) (ftz : Bool) (ops : Ops Concrete.Priv) (p : Eval.Prog)
+    (cd : GroupEval.Codec) (approxRules : Array (Array ApproxRules.ARule)) (cap : Nat) :
+    Th → Group.Yield Th Mem :=
+  go { p with yieldShared := true } (cap + 1)
+where
+  go (q : Eval.Prog) : Nat → Th → Group.Yield Th Mem
+    | 0, th => .fault .budget 0 th
+    | k + 1, th =>
+      if th.spinning then
+        match th.poll with
+        | some r => .spin r.loc r.val r.line { th with spinning := false }
+        | none => .fault (.unsupported "spin without a poll") 0 th
+      else
+      match th.stage with
+      | .run =>
+        let ⟨t, pm, st, ina, apx, un, pl, sp, off, sc, aw⟩ := th
+        let lim := match sc with
+          | some c => min c cap
+          | none => cap
+        let (e, t, pm, un) := runEventProve L ftz ops q approxRules (lim - t.steps) t pm un
+        let un := match e with
+          | .call name _ vs line =>
+            if name.startsWith "llvm.memcpy" || name.startsWith "llvm.memmove" then
+              match GroupEval.natArg vs[2]? with
+              | some len =>
+                let dst := vs.getD 0 default
+                let src := vs.getD 1 default
+                if len > 0 && GroupEval.sharedPtr cd dst && !GroupEval.sharedPtr cd src &&
+                    privLoadUninit L pm (GroupEval.bytesTy len) src then
+                  un.push line
+                else un
+              | none => un
+            else un
+          | _ => un
+        match GroupEval.request ops cd ⟨t, pm, st, ina, apx, un, pl, sp, off, sc, aw⟩ e with
+        | .inl y => y
+        | .inr th' => go q k th'
+      | .cas l w exp new expAt ord sc line =>
+        GroupEval.pollY (GroupEval.casY ops cd th l w exp new expAt ord sc line)
+      | .back expAt old w line =>
+        .store expAt old line (GroupEval.resumed th (some (.int w (GroupEval.leWord old))))
+      | .casF l fk exp new expAt ord sc line =>
+        GroupEval.pollY (GroupEval.casFY ops cd th fk l
+          (GroupEval.leWord (GroupEval.dataOf (fk.bits / 8) exp))
+          (GroupEval.leWord new) expAt ord sc line)
+      | .backF expAt old fk line =>
+        .store expAt old line (GroupEval.resumed th (some (.flt fk (GroupEval.leWord old))))
+      | .stores ss line => match GroupEval.storesY th line ss with
+        | .inl y => y
+        | .inr th' => go q k th'
+      | .storesRet ss line ret => match GroupEval.storesYRet th line ret ss with
+        | .inl y => y
+        | .inr th' => go q k th'
+      | .mload ety n line ls got =>
+        match ls with
+        | l :: rest => .load l (cd.size ety) line th fun th bs =>
+          let th := GroupEval.got cd th line (cd.size ety) bs
+          match cd.dec ety bs with
+          | .ok v => { th with stage := .mload ety n line rest (got.push v) }
+          | .error f => GroupEval.failed th f line
+        | [] => go q k (GroupEval.resumed th (some (.vec (got ++ Array.replicate (n - got.size) (.undef ety)))))
+      | .fail f line => .fault f line th
+
 /-- `Group.loop` under the default schedule (as `lake exe airlean-bin leaneval` runs it): the final state,
 and whether every thread returned (`false`: parked on a spin-wait). -/
-partial def runTg (nx : Th → Group.Yield Th Mem) (st : GSt) :
+partial def runTg (nx : Th → Group.Yield Th Mem) (st : GSt)
+    (mem : Group.Mem Mem := Concrete.bytes) :
     Except (Group.Stopped Th Mem) (GSt × Bool) :=
-  match Group.move nx Concrete.bytes { st with log := #[] } [] with
-  | .ok (.step st _) => runTg nx st
+  match Group.move nx mem { st with log := #[] } [] with
+  | .ok (.step st _) => runTg nx st mem
   | .ok (.stop st b) => .ok (st, b)
   | .error e => .error e
 
 /-- Run `mod.staticInits` (one thread each, deterministic, before the kernel starts — as Metal
 initialises `[[function_constant]]` globals via `air.static_init`) on the setup memory `m`. -/
-def runStaticInits (mod : Module) (L : Layout) (ftz : Bool) (prog : Eval.Prog) (cap : Nat)
+def runStaticInits (mod : Module) (L : Layout) (ftz : Bool) (prog : Eval.Prog)
+    (approxRules : Array (Array ApproxRules.ARule)) (cap : Nat)
     (m : Mem) : Except String Mem := do
   if mod.staticInits.isEmpty then return m
   let ops := Concrete.ops L ftz
   let cd := Concrete.codec L ftz
-  let nx := GroupEval.next ops prog cd cap
+  let nx := proveNext L ftz ops prog cd approxRules cap
   let one : Dim3 := ⟨1, 1, 1⟩
   let ctx : ThreadCtx :=
     { tg := ⟨0, 0, 0⟩, lid := ⟨0, 0, 0⟩, tsz := one, dispatchTsz := one, tgs := one, grid := one, tidx := 0 }
   let mut cur := m
   for name in mod.staticInits do
-    let some fi := prog.find? name | continue
+    let some fi := prog.find? name
+      | throw s!"static initialiser {name} not defined"
     let th ← okR (Eval.start prog ctx fi #[])
     let st0 := Group.start nx (fun _ => mkThread th 0) 1 0 cur
-    match runTg nx st0 with
-    | .ok (st, true) => cur := st.mem
+    match runTg nx st0 Concrete.bytes with
+    | .ok (st, true) =>
+      if st.ths.any (·.state.unsure) then
+        throw s!"static initialiser {name} used an open/approximate/uninitialised value"
+      cur := st.mem
     | .ok (_, false) => throw s!"static initialiser {name} spin-waits"
     | .error (.fault _ _ _ f, _) => throw s!"static initialiser {name} faulted: {reprStr f}"
     | .error _ => throw s!"static initialiser {name} failed"
@@ -250,9 +400,9 @@ def mkCtx (sp : Spec) (mod : Module) (cap : Nat)
   let gv (n : String) : Option Val :=
     s.globals.get? n <|> (if (mod.function? n).isSome then some (.ptr 0 Ptr.null) else none)
   let prog0 := Eval.prepare ops mod gv
-  let (prog1, _approxRules) := ApproxRules.withRules prog0 false
+  let (prog1, approxRules) := ApproxRules.withRules prog0 false
   let prog := markProveApprox prog1
-  let memInit ← runStaticInits mod L ftz prog cap s.mem
+  let memInit ← runStaticInits mod L ftz prog approxRules cap s.mem
   let s := { s with mem := memInit }
   let some kfi := prog.find? sp.kernel | throw "kernel not compiled"
   let G := sp.grid
@@ -265,7 +415,7 @@ def mkCtx (sp : Spec) (mod : Module) (cap : Nat)
         let c : Dim3 := ⟨x, y, z⟩
         let tsz : Dim3 := ⟨min T.x (G.x - x * T.x), min T.y (G.y - y * T.y), min T.z (G.z - z * T.z)⟩
         groups := groups.push (c, tsz)
-  pure { spec := sp, mod, L, ftz, prog, kfi, setup := s, args, cap, groups, tpg, env := E, maxUnroll }
+  pure { spec := sp, mod, L, ftz, prog, kfi, setup := s, args, cap, groups, tpg, env := E, maxUnroll, approxRules }
 
 def Ctx.threadCtx (c : Ctx) (g : Dim3 × Dim3) (t : Nat) : ThreadCtx :=
   let (tg, tsz) := g
@@ -440,12 +590,6 @@ def faultText : Fault → String
   | .unsupported w => w
   | .budget => "step budget"
 
-/-- Did the thread use a value the semantics leaves open: undef, an approximate float result,
-an uninitialised byte of shared memory, or a collective's inactive lane or undef operand? -/
-def Th.unsure (th : Th) : Bool :=
-  th.t.notes &&& (noteUndef ||| noteApprox) != 0 ||
-    !(th.uninit.isEmpty && th.inactive.isEmpty && th.approx.isEmpty)
-
 /-- How a concrete run ended. -/
 inductive CEnd where
   /-- `undef`: a thread used a value the semantics leaves open (`Th.unsure`). -/
@@ -458,7 +602,7 @@ inductive CEnd where
 def concreteRun (c : Ctx) (m0 : Mem) : CEnd := Id.run do
   let ops := Concrete.ops c.L c.ftz
   let cd := Concrete.codec c.L c.ftz
-  let nx := GroupEval.next ops c.prog cd c.cap
+  let nx := proveNext c.L c.ftz ops c.prog cd c.approxRules c.cap
   let mut m := m0
   let mut undef := false
   for g in c.groups do
@@ -472,7 +616,7 @@ def concreteRun (c : Ctx) (m0 : Mem) : CEnd := Id.run do
       init := init.push (mkThread th t)
     let lin := cc.x + c.tpg.x * (cc.y + c.tpg.y * cc.z)
     let .ok mt := freshTg c.setup m | return .other "threadgroup memory"
-    match runTg nx (Group.start nx (fun j => init[j]!) n lin mt) with
+    match runTg nx (Group.start nx (fun j => init[j]!) n lin mt) kernelBytes with
     | .ok (_, false) => return .other "spin-wait on another threadgroup"
     | .ok (st, true) =>
       m := st.mem

@@ -747,6 +747,10 @@ theorem exploreUntil_sim (hc : ProgOK c p) (hcap : 0 < L.cap)
       simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hchk
       obtain ⟨⟨⟨rfl, rfl⟩, has⟩, has3⟩ := hchk
       split at hx
+      · obtain ⟨rfl, rfl⟩ := DM.pure_ok hx
+        exact ex_end (th1 := pa.th) hc hcap hstep hsteps (by simp)
+          fun V mf hV hob hnf => (hnf _ rfl).elim
+      split at hx
       rotate_left; · exact (DM.throw_ok hx).elim
       rename_i S hSz
       split at hx
@@ -783,10 +787,12 @@ theorem exploreUntil_sim (hc : ProgOK c p) (hcap : 0 < L.cap)
       split at hx
       rotate_left; · exact (DM.throw_ok hx).elim
       rename_i al off
-      split at hx
-      · obtain ⟨rfl, rfl⟩ := DM.pure_ok hx
+      by_cases hal : (al == 0) = true
+      · simp only [hal, ↓reduceIte] at hx
+        obtain ⟨rfl, rfl⟩ := DM.pure_ok hx
         exact ex_end (th1 := pa.th) hc hcap hstep hsteps (by simp)
           fun V mf hV hob hnf => (hnf _ rfl).elim
+      simp only [hal, Bool.false_eq_true, ↓reduceIte] at hx
       split at hx
       rotate_left; · exact (DM.throw_ok (DM.bind_ok hx).choose_spec.choose_spec.1).elim
       rename_i hrange
@@ -815,8 +821,17 @@ theorem exploreUntil_sim (hc : ProgOK c p) (hcap : 0 < L.cap)
           · obtain ⟨rfl, rfl⟩ := DM.pure_ok hx
             exact ex_end (th1 := pa.th) hc hcap hstep hsteps (by simp)
               fun V mf hV hob hnf => (hnf _ rfl).elim
-          rename_i ho63 hon
-          rw [ha_eq] at hon hx
+          split at hx
+          · obtain ⟨rfl, rfl⟩ := DM.pure_ok hx
+            exact ex_end (th1 := pa.th) hc hcap hstep hsteps (by simp)
+              fun V mf hV hob hnf => (hnf _ rfl).elim
+          rename_i ho63 hon hninit
+          rw [ha_eq] at hon hninit hx
+          have hinit_all : ∀ i < n, o + i ∈ (th1.priv.allocs[al - th1.priv.base]).init := by
+            have hall : (List.range n).all (fun i => (th1.priv.allocs[al - th1.priv.base]).init.contains (o + i)) = true := by
+              simpa using hninit
+            rw [List.all_eq_true] at hall
+            exact fun i hi => Std.HashSet.contains_iff_mem.mp (hall i (List.mem_range.mpr hi))
           obtain ⟨acc, d2, hcat, hx⟩ := DM.bind_ok hx
           obtain ⟨sv, d3, hmk, hx⟩ := DM.bind_ok hx
           have hn0 := (priv_load_scalar c.L c.ftz hsc hmk).1
@@ -826,7 +841,7 @@ theorem exploreUntil_sim (hc : ProgOK c p) (hcap : 0 < L.cap)
           refine ex_pload (pl := { pa with obls := obls', th := { th1 with regs := th1.regs.setIfInBounds dst sv } })
             hc hcap hstep hsteps hsc hlo hhi hlv scat hmk rfl rfl (fun _ h => h)
             rfl rfl rfl rfl (fun _ h => h) (fun _ h => h) (fun V mf hV _ => ?_) hI
-          refine ⟨o, imm_toInt (by omega), by omega, ?_⟩
+          refine ⟨o, imm_toInt (by omega), by omega, hinit_all, ?_⟩
           have hv := vcat V m0 mf (hV.mono (hsmk.trans hI.1))
           rw [Array.size_map, Array.size_range] at hv
           rw [hv]; congr 1
@@ -842,6 +857,7 @@ theorem exploreUntil_sim (hc : ProgOK c p) (hcap : 0 < L.cap)
           rename_i hSn hS63
           rw [ha_eq] at hSn hS63 hx
           obtain ⟨⟨hitOf, more⟩, d2, hgen, hx⟩ := DM.bind_ok hx
+          obtain ⟨uobls, d2u, huobls, hx⟩ := DM.bind_ok hx
           obtain ⟨acc, d3, hacc, hx⟩ := DM.bind_ok hx
           obtain ⟨sv, d4, hmk, hx⟩ := DM.bind_ok hx
           have hn0 := (priv_load_scalar c.L c.ftz hsc hmk).1
@@ -852,6 +868,7 @@ theorem exploreUntil_sim (hc : ProgOK c p) (hcap : 0 < L.cap)
           have haSn : n ≤ a.size := by dsimp only [a]; omega
           obtain ⟨Hit, sg, hh, hsel⟩ := gatherSel_ok (Nat.le_trans (Nat.div_mul_le_self a.size n) haS63)
             hn0 (by omega) hgen
+          obtain ⟨su, vu⟩ := privInitObls_ok Hit hh huobls
           have hh' : ∀ j d a' d', (hitOf j).run d = .ok (a', d') → d.Sub d' ∧
               ∀ V mf, d'.Cons V m0 mf → (holds V a' ↔ Hit V j) :=
             fun j d a' d' e => let r := hh j d a' d' e; ⟨r.1, fun V mf hc => r.2 V m0 mf hc⟩
@@ -872,17 +889,19 @@ theorem exploreUntil_sim (hc : ProgOK c p) (hcap : 0 < L.cap)
               · have := leL_lt ((List.range n).map fun i => ((a.bytes.getD (j * n + i) (.imm 0)).val V 8).toNat)
                   (by simp only [List.mem_map]; rintro _ ⟨i, -, rfl⟩; exact BitVec.isLt _)
                 simpa using this) hacc
-          refine ex_pload (pl := { pa with obls := obls' ++ more, th := { th1 with regs := th1.regs.setIfInBounds dst sv } })
-            hc hcap hstep hsteps hsc hlo hhi hlv (sg.trans sg2) hmk rfl rfl
-            (fun o h => Array.mem_append.mpr (.inl h)) rfl rfl rfl rfl (fun _ h => h) (fun _ h => h)
+          refine ex_pload (pl := { pa with obls := obls' ++ more ++ uobls, th := { th1 with regs := th1.regs.setIfInBounds dst sv } })
+            hc hcap hstep hsteps hsc hlo hhi hlv (sg.trans (su.trans sg2)) hmk rfl rfl
+            (fun o h => Array.mem_append.mpr (.inl (Array.mem_append.mpr (.inl h)))) rfl rfl rfl rfl (fun _ h => h) (fun _ h => h)
             (fun V mf hV hob => ?_) hI
-          obtain ⟨j0, hj0, hhit0, hlt0, hoff⟩ := hsel V m0 mf (hV.mono (sg2.trans (hsmk.trans hI.1)))
-            (fun o h => hob o (Array.mem_append.mpr (.inr h)))
+          obtain ⟨j0, hj0, hhit0, hlt0, hoff⟩ := hsel V m0 mf (hV.mono (su.trans (sg2.trans (hsmk.trans hI.1))))
+            (fun o h => hob o (Array.mem_append.mpr (.inl (Array.mem_append.mpr (.inr h)))))
+          have hinit0 := vu V m0 mf (hV.mono (sg2.trans (hsmk.trans hI.1)))
+            (fun o h => hob o (Array.mem_append.mpr (.inr h))) j0 hj0 hhit0
           have hj0n : j0 * n + n ≤ a.size := by
             have := Nat.div_mul_le_self a.size n
             have : (j0 + 1) * n ≤ a.size / n * n := Nat.mul_le_mul_right n hj0
             rw [Nat.succ_mul] at this; omega
-          refine ⟨j0 * n, hoff, hj0n, ?_⟩
+          refine ⟨j0 * n, hoff, hj0n, hinit0, ?_⟩
           rw [hgv V mf (hV.mono (hsmk.trans hI.1)) j0 hj0 hhit0 hlt0, BitVec.toNat_ofNat, Nat.mod_eq_of_lt]
           have := leL_lt ((List.range n).map fun i => ((a.bytes.getD (j0 * n + i) (.imm 0)).val V 8).toNat)
             (by simp only [List.mem_map]; rintro _ ⟨i, -, rfl⟩; exact BitVec.isLt _)
@@ -901,15 +920,24 @@ theorem exploreUntil_sim (hc : ProgOK c p) (hcap : 0 < L.cap)
           · obtain ⟨rfl, rfl⟩ := DM.pure_ok hx
             exact ex_end (th1 := pa.th) hc hcap hstep hsteps (by simp)
               fun V mf hV hob hnf => (hnf _ rfl).elim
-          rename_i ho63 hon
-          rw [ha_eq] at hon hx
+          split at hx
+          · obtain ⟨rfl, rfl⟩ := DM.pure_ok hx
+            exact ex_end (th1 := pa.th) hc hcap hstep hsteps (by simp)
+              fun V mf hV hob hnf => (hnf _ rfl).elim
+          rename_i ho63 hon hninit
+          rw [ha_eq] at hon hninit hx
+          have hinit_all : ∀ i < n, o + i ∈ (th1.priv.allocs[al - th1.priv.base]).init := by
+            have hall : (List.range n).all (fun i => (th1.priv.allocs[al - th1.priv.base]).init.contains (o + i)) = true := by
+              simpa using hninit
+            rw [List.all_eq_true] at hall
+            exact fun i hi => Std.HashSet.contains_iff_mem.mp (hall i (List.mem_range.mpr hi))
           obtain ⟨sv, d2, hdec, hx⟩ := DM.bind_ok hx
           have hI := IH _ _ _ _ hx
           refine ex_pload_comp
             (pl := { pa with obls := obls', th := { th1 with regs := th1.regs.setIfInBounds dst sv } })
             hc hcap hstep hsteps hcsz (by simp) hlo hhi hlv (Dag.Sub.refl _) hdec
             rfl rfl (fun _ h => h) rfl rfl rfl rfl (fun _ h => h) (fun _ h => h)
-            (fun V mf _ _ => ⟨o, imm_toInt (by omega), by omega, fun i hi => by
+            (fun V mf _ _ => ⟨o, imm_toInt (by omega), by omega, hinit_all, fun i hi => by
               rw [getElem!_pos _ i (by rw [Array.size_map, Array.size_range]; exact hi),
                 Array.getElem_map, Array.getElem_range]⟩) hI
         | node id =>
@@ -923,6 +951,7 @@ theorem exploreUntil_sim (hc : ProgOK c p) (hcap : 0 < L.cap)
           rename_i hSn hS63
           rw [ha_eq] at hSn hS63 hx
           obtain ⟨⟨hitOf, more⟩, d2, hgen, hx⟩ := DM.bind_ok hx
+          obtain ⟨uobls, d2u, huobls, hx⟩ := DM.bind_ok hx
           obtain ⟨bs, d3, hgb, hx⟩ := DM.bind_ok hx
           obtain ⟨sv, d4, hdec, hx⟩ := DM.bind_ok hx
           have hn0 := (codecSize_ok c.L c.ftz hcsz).1
@@ -932,6 +961,7 @@ theorem exploreUntil_sim (hc : ProgOK c p) (hcap : 0 < L.cap)
           have haSn : n ≤ a.size := by dsimp only [a]; omega
           obtain ⟨Hit, sg, hh, hsel⟩ := gatherSel_ok (Nat.le_trans (Nat.div_mul_le_self a.size n) haS63)
             hn0 (by omega) hgen
+          obtain ⟨su, vu⟩ := privInitObls_ok Hit hh huobls
           have hh' : ∀ j d a' d', (hitOf j).run d = .ok (a', d') → d.Sub d' ∧
               ∀ V mf, d'.Cons V m0 mf → (holds V a' ↔ Hit V j) :=
             fun j d a' d' e => let r := hh j d a' d' e; ⟨r.1, fun V mf hc => r.2 V m0 mf hc⟩
@@ -942,17 +972,19 @@ theorem exploreUntil_sim (hc : ProgOK c p) (hcap : 0 < L.cap)
               exact ⟨Dag.Sub.refl _, fun _ _ _ _ _ => rfl⟩) hgb
           have hsdec := (decodeBytes_ok_mem_at c.L hdec).1
           refine ex_pload_comp
-            (pl := { pa with obls := obls' ++ more, th := { th1 with regs := th1.regs.setIfInBounds dst sv } })
-            hc hcap hstep hsteps hcsz hbsz hlo hhi hlv (sg.trans sgb) hdec
-            rfl rfl (fun o h => Array.mem_append.mpr (.inl h)) rfl rfl rfl rfl (fun _ h => h) (fun _ h => h)
+            (pl := { pa with obls := obls' ++ more ++ uobls, th := { th1 with regs := th1.regs.setIfInBounds dst sv } })
+            hc hcap hstep hsteps hcsz hbsz hlo hhi hlv (sg.trans (su.trans sgb)) hdec
+            rfl rfl (fun o h => Array.mem_append.mpr (.inl (Array.mem_append.mpr (.inl h)))) rfl rfl rfl rfl (fun _ h => h) (fun _ h => h)
             (fun V mf hV hob => ?_) hI
-          obtain ⟨j0, hj0, hhit0, hlt0, hoff⟩ := hsel V m0 mf (hV.mono (sgb.trans (hsdec.trans hI.1)))
-            (fun o h => hob o (Array.mem_append.mpr (.inr h)))
+          obtain ⟨j0, hj0, hhit0, hlt0, hoff⟩ := hsel V m0 mf (hV.mono (su.trans (sgb.trans (hsdec.trans hI.1))))
+            (fun o h => hob o (Array.mem_append.mpr (.inl (Array.mem_append.mpr (.inr h)))))
+          have hinit0 := vu V m0 mf (hV.mono (sgb.trans (hsdec.trans hI.1)))
+            (fun o h => hob o (Array.mem_append.mpr (.inr h))) j0 hj0 hhit0
           have hj0n : j0 * n + n ≤ a.size := by
             have := Nat.div_mul_le_self a.size n
             have : (j0 + 1) * n ≤ a.size / n * n := Nat.mul_le_mul_right n hj0
             rw [Nat.succ_mul] at this; omega
-          refine ⟨j0 * n, hoff, hj0n, fun i hi => ?_⟩
+          refine ⟨j0 * n, hoff, hj0n, hinit0, fun i hi => ?_⟩
           exact (vgb V mf (hV.mono (hsdec.trans hI.1)) () trivial j0 hj0 hhit0 hlt0 i hi).symm
     | pstore ty v ptr th1 =>
       rw [ho] at hstep hx
@@ -999,14 +1031,16 @@ theorem exploreUntil_sim (hc : ProgOK c p) (hcap : 0 < L.cap)
           obtain ⟨bs, d2, hbs, hx⟩ := DM.bind_ok hx
           obtain ⟨aw, x, hty, hby⟩ := storeBytes_ok hsc hbs
           obtain ⟨hbsz, s2, vbs⟩ := bytesOf_val hby
-          rw [setBytes_eq_set! th1.priv al _ hlo hhi, ha_eq] at hx
+          rw [setBytes_eq_set! th1.priv al _ _ hlo hhi, ha_eq] at hx
           have hI := IH _ _ _ _ hx
           let bytes' := (List.range n).foldl (fun m i => m.insert (o + i) bs[i]!) (th1.priv.allocs[al - th1.priv.base]).bytes
+          let init' := (List.range n).foldl (fun s i => s.insert (o + i)) (th1.priv.allocs[al - th1.priv.base]).init
           obtain ⟨hin, hout⟩ := priv_foldl_insert (th1.priv.allocs[al - th1.priv.base]).bytes o (fun i => bs[i]!) n
-          refine ex_pstore (pl := { pa with obls := obls', th := { th1 with priv := th1.priv.setBytes al bytes' } })
+          refine ex_pstore (pl := { pa with obls := obls', th := { th1 with priv := th1.priv.setBytes al bytes' init' } })
             hc hcap hstep hsteps hty hlo hhi hlv s2 rfl rfl (fun _ h => h)
             rfl rfl rfl rfl (fun _ h => h) (fun _ h => h) (fun V mf hV _ => ?_) hI
-          refine ⟨o, imm_toInt (by omega), by omega, fun i hi => ?_, fun j _ hj => by rw [hout j hj]⟩
+          refine ⟨o, imm_toInt (by omega), by omega, fun i hi => ?_, fun j _ hj => by rw [hout j hj],
+            fun j _ hj hmem => priv_foldl_init _ o n j hmem hj⟩
           rw [hin i hi, getElem!_pos bs i (by omega)]
           exact vbs V m0 mf (hV.mono hI.1) i (by omega)
         | node id =>
@@ -1034,9 +1068,9 @@ theorem exploreUntil_sim (hc : ProgOK c p) (hcap : 0 < L.cap)
           obtain ⟨Hit, sg, hh, hsel⟩ := selOf_ok (Nat.le_trans (Nat.div_mul_le_self a.size n) haS63)
             hn0 (by omega) (by simpa [ha_eq] using hgen)
           obtain ⟨s4, vscat⟩ := privScatterStore_ok (m0 := m0) Hit hh (by simpa [ha_eq] using hscat)
-          rw [setBytes_eq_set! th1.priv al _ hlo hhi] at hx
+          rw [setBytes_eq_set! th1.priv al bytes' th1.priv.allocs[al - th1.priv.base]!.init hlo hhi, ha_eq] at hx
           have hI := IH _ _ _ _ hx
-          refine ex_pstore (pl := { pa with obls := obls' ++ more, th := { th1 with priv := th1.priv.setBytes al bytes' } })
+          refine ex_pstore (pl := { pa with obls := obls' ++ more, th := { th1 with priv := th1.priv.setBytes al bytes' a.init } })
             hc hcap hstep hsteps hty hlo hhi hlv (s2.trans (sg.trans s4)) rfl rfl
             (fun o h => Array.mem_append.mpr (.inl h)) rfl rfl rfl rfl (fun _ h => h) (fun _ h => h)
             (fun V mf hV hob => ?_) hI
@@ -1047,7 +1081,7 @@ theorem exploreUntil_sim (hc : ProgOK c p) (hcap : 0 < L.cap)
             have : (j0 + 1) * n ≤ a.size / n * n := Nat.mul_le_mul_right n hj0
             rw [Nat.succ_mul] at this; omega
           obtain ⟨hin, hout⟩ := vscat V mf (hV.mono hI.1) j0 hj0 hhit0 huniq
-          refine ⟨j0 * n, hoff, hj0n, fun i hi => ?_, fun j _ hj => hout j hj⟩
+          refine ⟨j0 * n, hoff, hj0n, fun i hi => ?_, fun j _ hj => hout j hj, fun _ _ _ h => h⟩
           rw [hin i hi, getElem!_pos bs i (by omega)]
           exact vbs V m0 mf (hV.mono (sg.trans (s4.trans hI.1))) i (by omega)
       · split at hx
@@ -1070,15 +1104,17 @@ theorem exploreUntil_sim (hc : ProgOK c p) (hcap : 0 < L.cap)
           rename_i ho63 hon
           rw [ha_eq] at hon
           obtain ⟨bs, d2, hbs, hx⟩ := DM.bind_ok hx
-          rw [setBytes_eq_set! th1.priv al _ hlo hhi, ha_eq] at hx
+          rw [setBytes_eq_set! th1.priv al _ _ hlo hhi, ha_eq] at hx
           have hI := IH _ _ _ _ hx
           let bytes' := (List.range n).foldl (fun m i => m.insert (o + i) bs[i]!) (th1.priv.allocs[al - th1.priv.base]).bytes
+          let init' := (List.range n).foldl (fun s i => s.insert (o + i)) (th1.priv.allocs[al - th1.priv.base]).init
           obtain ⟨hin, hout⟩ := priv_foldl_insert (th1.priv.allocs[al - th1.priv.base]).bytes o (fun i => bs[i]!) n
           refine ex_pstore_comp
-            (pl := { pa with obls := obls', th := { th1 with priv := th1.priv.setBytes al bytes' } })
+            (pl := { pa with obls := obls', th := { th1 with priv := th1.priv.setBytes al bytes' init' } })
             hc hcap hstep hsteps hcsz hdense hlo hhi hlv hbs (Dag.Sub.refl _) rfl rfl (fun _ h => h)
             rfl rfl rfl rfl (fun _ h => h) (fun _ h => h) (fun V mf _ _ => ?_) hI
-          refine ⟨o, imm_toInt (by omega), by omega, fun i hi => by rw [hin i hi], fun j _ hj => by rw [hout j hj]⟩
+          refine ⟨o, imm_toInt (by omega), by omega, fun i hi => by rw [hin i hi], fun j _ hj => by rw [hout j hj],
+            fun j _ hj hmem => priv_foldl_init _ o n j hmem hj⟩
         | node id =>
           dsimp only at hx
           split at hx
@@ -1099,10 +1135,10 @@ theorem exploreUntil_sim (hc : ProgOK c p) (hcap : 0 < L.cap)
           obtain ⟨Hit, sg, hh, hsel⟩ := selOf_ok (Nat.le_trans (Nat.div_mul_le_self a.size n) haS63)
             hn0 (by omega) (by simpa [ha_eq] using hgen)
           obtain ⟨s4, vscat⟩ := privScatterStore_ok (m0 := m0) Hit hh (by simpa [ha_eq] using hscat)
-          rw [setBytes_eq_set! th1.priv al _ hlo hhi] at hx
+          rw [setBytes_eq_set! th1.priv al bytes' th1.priv.allocs[al - th1.priv.base]!.init hlo hhi, ha_eq] at hx
           have hI := IH _ _ _ _ hx
           refine ex_pstore_comp
-            (pl := { pa with obls := obls' ++ more, th := { th1 with priv := th1.priv.setBytes al bytes' } })
+            (pl := { pa with obls := obls' ++ more, th := { th1 with priv := th1.priv.setBytes al bytes' a.init } })
             hc hcap hstep hsteps hcsz hdense hlo hhi hlv hbs (sg.trans s4) rfl rfl
             (fun o h => Array.mem_append.mpr (.inl h)) rfl rfl rfl rfl (fun _ h => h) (fun _ h => h)
             (fun V mf hV hob => ?_) hI
@@ -1113,7 +1149,7 @@ theorem exploreUntil_sim (hc : ProgOK c p) (hcap : 0 < L.cap)
             have : (j0 + 1) * n ≤ a.size / n * n := Nat.mul_le_mul_right n hj0
             rw [Nat.succ_mul] at this; omega
           obtain ⟨hin, hout⟩ := vscat V mf (hV.mono hI.1) j0 hj0 hhit0 huniq
-          exact ⟨j0 * n, hoff, hj0n, hin, fun j _ hj => hout j hj⟩
+          exact ⟨j0 * n, hoff, hj0n, hin, fun j _ hj => hout j hj, fun _ _ _ h => h⟩
     | memset v ptr n th1 =>
       rw [ho] at hstep hx
       dsimp only at hx
@@ -1157,12 +1193,16 @@ theorem exploreUntil_sim (hc : ProgOK c p) (hcap : 0 < L.cap)
             fun V mf hV hob hnf => (hnf _ rfl).elim
         rename_i hon
         rw [ha_eq] at hon
-        rw [setBytes_eq_set! th1.priv al _ hlo hhi, ha_eq] at hx
+        rw [setBytes_eq_set! th1.priv al _ _ hlo hhi, ha_eq] at hx
         exact ex_memset_priv hc hcap hstep hsteps (by omega) hlo hhi hlv (by omega) (IH _ _ _ _ hx)
       · split at hx
         rotate_left; · exact (DM.throw_ok (DM.bind_ok hx).choose_spec.choose_spec.1).elim
         rename_i has
         have has' : 0 < as ∧ as ≤ 3 := by simpa using has
+        split at hx
+        · obtain ⟨rfl, rfl⟩ := DM.pure_ok hx
+          exact ex_end (th1 := pa.th) hc hcap hstep hsteps (by simp)
+            fun V mf hV hob hnf => (hnf _ rfl).elim
         split at hx
         rotate_left; · exact (DM.throw_ok hx).elim
         rename_i S hSz
@@ -1239,6 +1279,8 @@ theorem exploreUntil_sim (hc : ProgOK c p) (hcap : 0 < L.cap)
             · exact (DM.pure_ok hsrc).2
             split at hsrc
             · exact (DM.pure_ok hsrc).2
+            split at hsrc
+            · exact (DM.pure_ok hsrc).2
             cases (DM.pure_ok hsrc).1
           · simp only [beq_false_of_ne hasS0, Bool.false_eq_true, ↓reduceIte] at hsrc
             split at hsrc
@@ -1274,8 +1316,15 @@ theorem exploreUntil_sim (hc : ProgOK c p) (hcap : 0 < L.cap)
             rw [haS_eq] at hnlvS; simpa using hnlvS
           split at hsrc
           · cases (DM.pure_ok hsrc).1
-          rename_i hbS
-          rw [haS_eq] at hbS
+          split at hsrc
+          · cases (DM.pure_ok hsrc).1
+          rename_i hbS hninitS
+          rw [haS_eq] at hbS hninitS
+          have hinitS : ∀ i < n, oS + i ∈ (th1.priv.allocs[alS - th1.priv.base]).init := by
+            have hall : (List.range n).all (fun i => (th1.priv.allocs[alS - th1.priv.base]).init.contains (oS + i)) = true := by
+              simpa using hninitS
+            rw [List.all_eq_true] at hall
+            exact fun i hi => Std.HashSet.contains_iff_mem.mp (hall i (List.mem_range.mpr hi))
           obtain ⟨hpair, rfl⟩ := DM.pure_ok hsrc
           simp only [Except.ok.injEq, Prod.mk.injEq] at hpair
           obtain ⟨rfl, rfl⟩ := hpair
@@ -1307,14 +1356,18 @@ theorem exploreUntil_sim (hc : ProgOK c p) (hcap : 0 < L.cap)
                 fun V mf hV hob hnf => (hnf _ rfl).elim
             rename_i hbD
             rw [haD_eq] at hbD
-            rw [setBytes_eq_set! th1.priv alD _ hloD hhiD, haD_eq, haS_eq] at hx
-            exact ex_memcpy_pp hc hcap hstep hsteps hoD63 hoS63 hloS hhiS hlvS (by omega)
+            rw [setBytes_eq_set! th1.priv alD _ _ hloD hhiD, haD_eq, haS_eq] at hx
+            exact ex_memcpy_pp hc hcap hstep hsteps hoD63 hoS63 hloS hhiS hlvS (by omega) hinitS
               hloD hhiD hlvD (by omega) (IH _ _ _ _ hx)
           · simp only [beq_false_of_ne hasD0, Bool.false_eq_true, ↓reduceIte] at hx
             split at hx
             rotate_left; · exact (DM.throw_ok (DM.bind_ok hx).choose_spec.choose_spec.1).elim
             rename_i hasD
             have hasD' : 0 < asD ∧ asD ≤ 3 := by simpa using hasD
+            split at hx
+            · obtain ⟨rfl, rfl⟩ := DM.pure_ok hx
+              exact ex_end (th1 := pa.th) hc hcap hstep hsteps (by simp)
+                fun V mf hV hob hnf => (hnf _ rfl).elim
             split at hx
             rotate_left; · exact (DM.throw_ok hx).elim
             rename_i SD hSD
@@ -1325,7 +1378,7 @@ theorem exploreUntil_sim (hc : ProgOK c p) (hcap : 0 < L.cap)
             rename_i hoDS
             rw [haS_eq] at hx
             exact ex_memcpy_ps hc hcap hstep hsteps hasD'.1 hasD'.2 hSD hoD63 hoS63 (by omega)
-              hloS hhiS hlvS (by omega) (IH _ _ _ _ hx)
+              hloS hhiS hlvS (by omega) hinitS (IH _ _ _ _ hx)
         · simp only [beq_false_of_ne hasS0, Bool.false_eq_true, ↓reduceIte] at hsrc
           split at hsrc
           rotate_left; · exact (DM.throw_ok (DM.bind_ok hsrc).choose_spec.choose_spec.1).elim
@@ -1373,7 +1426,7 @@ theorem exploreUntil_sim (hc : ProgOK c p) (hcap : 0 < L.cap)
               exact ex_fault (hsub0.trans hs_bl) he_p1 rfl rfl hcrS3
             rename_i hbD
             rw [haD_eq] at hbD
-            rw [setBytes_eq_set! th1.priv alD _ hloD hhiD, haD_eq] at hx
+            rw [setBytes_eq_set! th1.priv alD _ _ hloD hhiD, haD_eq] at hx
             exact ex_memcpy_sp hc hcap hinit hstep hsteps hasS'.1 hasS'.2 hSS hoD63 hoS63 (by omega)
               hloD hhiD hlvD (by omega) hbl (IH _ _ _ _ hx)
           · simp only [beq_false_of_ne hasD0, Bool.false_eq_true, ↓reduceIte] at hx
@@ -1381,6 +1434,9 @@ theorem exploreUntil_sim (hc : ProgOK c p) (hcap : 0 < L.cap)
             rotate_left; · exact (DM.throw_ok (DM.bind_ok hx).choose_spec.choose_spec.1).elim
             rename_i hasD
             have hasD' : 0 < asD ∧ asD ≤ 3 := by simpa using hasD
+            split at hx
+            · obtain ⟨rfl, rfl⟩ := DM.pure_ok hx
+              exact ex_fault (hsub0.trans hs_bl) he_p1 rfl rfl hcrS3
             split at hx
             rotate_left; · exact (DM.throw_ok hx).elim
             rename_i SD hSD
@@ -1550,6 +1606,10 @@ theorem exploreUntil_sim (hc : ProgOK c p) (hcap : 0 < L.cap)
       rotate_left; · exact (DM.throw_ok (DM.bind_ok hx).choose_spec.choose_spec.1).elim
       rename_i has
       have has' : 0 < as ∧ as ≤ 3 := by simpa using has
+      split at hx
+      · obtain ⟨rfl, rfl⟩ := DM.pure_ok hx
+        exact ex_end (th1 := pa.th) hc hcap hstep hsteps (by simp)
+          fun V mf hV hob hnf => (hnf _ rfl).elim
       split at hx
       rotate_left; · exact (DM.throw_ok hx).elim
       rename_i S hSz

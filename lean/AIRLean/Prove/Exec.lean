@@ -1,6 +1,7 @@
 import AIRLean.Prove.FloatBV
 import AIRLean.Sem.Concrete
 import AIRLean.Sem.GroupEval
+import Std.Data.HashSet
 
 /-!
 # Symbolic evaluation of one thread
@@ -105,6 +106,8 @@ structure SAlloc where
   size : Nat
   live : Bool := true
   bytes : Std.HashMap Nat Arg := {}
+  /-- Byte offsets guaranteed to be initialised (`stInit`). -/
+  init : Std.HashSet Nat := {}
   deriving Inhabited
 
 /-- Symbolic thread-private memory (`Concrete.Priv`): allocation `i` has id `base + i`. -/
@@ -114,7 +117,7 @@ structure SPriv where
   deriving Inhabited
 
 def SPriv.alloc (sp : SPriv) (sz : Nat) : SPriv × Nat :=
-  ({ sp with allocs := sp.allocs.push { size := sz, live := true, bytes := {} } },
+  ({ sp with allocs := sp.allocs.push { size := sz, live := true, bytes := {}, init := {} } },
     sp.base + sp.allocs.size)
 
 def SPriv.setLive (sp : SPriv) (al : Nat) (lv : Bool) : SPriv :=
@@ -123,9 +126,21 @@ def SPriv.setLive (sp : SPriv) (al : Nat) (lv : Bool) : SPriv :=
     { sp with allocs := sp.allocs.modify k fun a => { a with live := lv } }
   else sp
 
-def SPriv.setBytes (sp : SPriv) (al : Nat) (bytes : Std.HashMap Nat Arg) : SPriv :=
+/-- `llvm.lifetime.start` on `[off, off + n)` of private allocation `al`: mark live and clear
+cached bytes and initialisation bits in the restarted range (`Concrete.lifetime`). -/
+def SPriv.startLife (sp : SPriv) (al off n : Nat) : SPriv :=
+  if sp.base ≤ al ∧ al < sp.base + sp.allocs.size then
+    let k := al - sp.base
+    { sp with allocs := sp.allocs.modify k fun a =>
+        let bytes := (List.range n).foldl (fun (m : Std.HashMap Nat Arg) i => m.erase (off + i)) a.bytes
+        let init := (List.range n).foldl (fun (s : Std.HashSet Nat) i => s.erase (off + i)) a.init
+        { a with live := true, bytes, init } }
+  else sp
+
+def SPriv.setBytes (sp : SPriv) (al : Nat) (bytes : Std.HashMap Nat Arg)
+    (init : Std.HashSet Nat) : SPriv :=
   let k := al - sp.base
-  { sp with allocs := sp.allocs.set! k { sp.allocs[k]! with bytes } }
+  { sp with allocs := sp.allocs.set! k { sp.allocs[k]! with bytes, init } }
 
 /-- A saved caller frame on the symbolic call stack (`Eval.Frame`). -/
 structure SFrame where
@@ -1379,11 +1394,23 @@ def step (c : Code) (th : STh) : SM SOut := do
       | _, _, _ => unsup s!"{name}: operands"
     else if isLifetime name then
       match vs with
-      | [.int _ _, .ptr as al _] =>
+      | [.int w szA, .ptr as al offA] =>
         if (as != 0 && as != 4) || al == 0 then
           pure (.next { th with pc := th.pc + 1, steps })
         else if as == 0 && th.priv.base ≤ al && al < th.priv.base + th.priv.allocs.size && !c.sharedAlloc al then
-          pure (.next { th with pc := th.pc + 1, steps, priv := th.priv.setLive al (isLifetimeStart name) })
+          if !isLifetimeStart name then
+            pure (.next { th with pc := th.pc + 1, steps, priv := th.priv.setLive al false })
+          else
+            match szA, offA with
+            | .imm sz, .imm o =>
+              unless okW w && sz < 2 ^ w && o < 2 ^ 63 do unsup s!"{name} operands"
+              let a := th.priv.allocs[al - th.priv.base]!
+              let n : Int := if sz ≥ 0x8000000000000000 then (a.size : Int) - o else (sz : Int)
+              let priv' :=
+                if (o : Int) + n ≤ a.size then th.priv.startLife al o n.toNat
+                else th.priv.setLive al true
+              pure (.next { th with pc := th.pc + 1, steps, priv := priv' })
+            | _, _ => unsup s!"{name} non-constant operands"
         else unsup s!"{name} on a private pointer"
       | _ => unsup s!"{name} operands"
     else if isMemset name then
