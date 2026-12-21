@@ -583,8 +583,14 @@ partial def analyze (f : PFn) : Array ARule × (Opnd → Bool) := Id.run do
       if laneOf src matches .int 64 then
         if laneOf dst matches .float .half then .when #[.lane a .halfInf] true else .none
       else .none
-    | .cast .fptrunc _ _ dst a _ =>
-      if laneOf dst matches .float .half then (if mco I a then .always else .none) else .none
+    | .cast .fptrunc _ src dst a _ =>
+      if laneOf dst matches .float .half then (if mco I a then .always else .none)
+      else if (laneOf src matches .float .float) && (laneOf dst matches .float .bfloat) then
+        -- Cross-generation Apple GPU rule (docs/apple-gpu.md 10): Apple9 flushes fp32 subnormals
+        -- to 0 and maps NaN to 0x7fc0, while Apple7/Apple8 software-emulate bfloat without input
+        -- FTZ and map NaN to 0x7fff/0xffff. Normal finite inputs agree bit-for-bit on all chips.
+        .when #[.lane a .denormal32, .lane a .nan] false
+      else .none
     | .cast .bitcast _ src dst a _ =>
       if (src matches .ptr ..) && (dst matches .ptr ..) || src == dst then .none else
       match laneOf src, laneOf dst with
@@ -624,7 +630,10 @@ partial def analyze (f : PFn) : Array ARule × (Opnd → Bool) := Id.run do
             match p with
             | ["air", "convert", "f", dt, "f", st] =>
               if dt.endsWith "f16" && !dt.endsWith "bf16" && st.endsWith "f32" &&
-                  (as[0]?).any (mco I) then .always else .none
+                  (as[0]?).any (mco I) then .always
+              else if dt.endsWith "bf16" && st.endsWith "f32" then
+                (as[0]?.map fun a => .when #[.lane a .denormal32, .lane a .nan] false).getD .none
+              else .none
             | _ => .none
         else if let some nm := mmName n then minmaxRule nm as
         else if k == .half &&

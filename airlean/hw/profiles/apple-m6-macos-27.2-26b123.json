@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "id": "apple-m6-macos-27.2-26b123",
+  "chip": "Apple M6",
+  "family": "Apple11",
+  "macos": "27.2",
+  "os_build": "26B123",
+  "metal_toolchain": "unknown",
+  "limits": {
+    "simd_width": 32,
+    "max_threads_per_threadgroup": 1024,
+    "tg_memory_api_limit": 32768,
+    "tg_memory_works": 65536,
+    "grid_axis_wrap": 4294967296
+  },
+  "mathtab_sha256": "7eceb344ded0942cf2ef93f046e2ee6b76f5e1235a3ff2c5bc1283e93470b48d",
+  "verified_rules": [
+    "race-relaxed-flag",
+    "grid-axis-wrap",
+    "launch-threads",
+    "launch-tg-memory",
+    "dispatch-race",
+    "dispatch-race-war-waw",
+    "gpu-interp-mismatch",
+    "format-signature",
+    "misaligned-merged-load"
+  ],
+  "verified_sources": [
+    "diffexec",
+    "fuzz",
+    "op-cpu-check"
+  ],
+  "allows_measured_tags": true,
+  "fp32_ftz": false,
+  "tensor_nax": true,
+  "notes": "Measured via eval/research/run_probes.py + exhaustive 2^32 fp32 / 2^16 fp16 MathTab verification (0 mismatches non-FTZ) + live GPU validation canary on Apple M6 (Apple11, macOS 27.2 26B123). Hardware preserves fp32/bf16 subnormals even under air.compile.denorms_disable (fp32_ftz=false), uses 16x16 NAX cooperative tensors (tensor_nax=true), and >64 KiB threadgroup memory triggers AGXk kernel panic."
+}

@@ -917,6 +917,7 @@ structure Case where
   /-- The approximation rules of `prog`'s functions (`ApproxRules.withRules`). -/
   rules : Array (Array ApproxRules.ARule)
   ftz : Bool
+  nax : Bool := false
   /-- Fast fp32 divisions the interpreter computes with the reciprocal table, which is missing. -/
   needRcp : Bool
   cap : Nat
@@ -1070,6 +1071,7 @@ def load (dir : System.FilePath) (rcp? : Option ByteArray := none)
   let kernel ← str case "kernel"
   let opts ← fld case "options"
   let ftz ← liftExcept ((← fld opts "ftz").getBool?)
+  let nax := optBool opts "nax" false
   let prepKey : PrepKey := (airKey, ftz, rcp?.isSome, math?.isSome)
   let cached? ← lruGet prepCache prepKey
   let L := match cached? with
@@ -1098,7 +1100,9 @@ def load (dir : System.FilePath) (rcp? : Option ByteArray := none)
           | .fbin .fdiv fl .. => fl.contains FastDiv.fastFlag
           | _ => false
       let (prog0, rules) := ApproxRules.withRules prog0 (ftz && rcp?.isSome)
-      let prog0 := if math?.isSome then MathTab.markProg ftz prog0 else prog0
+      let prog0 := match math? with
+        | some t => MathTab.markProg ftz prog0 t.hasExp2 t.tableFtz
+        | none => prog0
       let ptrConst := Kernel.ptrtointConst mod
       let ptrL := if ptrConst then ptrLines mod else some {}
       let mp := Monitor.MProg.build mod
@@ -1137,7 +1141,7 @@ def load (dir : System.FilePath) (rcp? : Option ByteArray := none)
   let size (a : Nat) : Option Nat :=
     sparseSizes.get? a <|> (if a < firstId then none else allocSizes[a - firstId]?)
   let cd := { Concrete.codec L ftz with allocSize := size, generic, allocSpace := spaceMap.get? }
-  pure { case, info, mod, kernel, L, ops, s, args, gv, prog, rules := prep.rules, ftz,
+  pure { case, info, mod, kernel, L, ops, s, args, gv, prog, rules := prep.rules, ftz, nax,
          needRcp := prep.needRcp, cap, cd, ptrConst := prep.ptrConst, prep, rcp?, math? }
 
 /-- Launch grid geometry and kernel function index, hoisted out of the per-threadgroup loop. -/
@@ -1217,7 +1221,7 @@ def changed (c : Case) (m : Mem) : Json := Id.run do
 
 /-- The evaluator alone: memory and steps (and the events, with `trace`). -/
 def plain (c : Case) (trace : Bool) : E Json := do
-  let ⟨case, _, mod, kernel, _L, ops, s, args, _gv, prog, _, _, _, cap, cd, _, _, _, _⟩ := c
+  let ⟨case, _, mod, kernel, _L, ops, s, args, _gv, prog, _, _, _, _, cap, cd, _, _, _, _⟩ := c
   if !s.sparse.isEmpty then unsupported "a sparse buffer (the finder only)"
   let nx := GroupEval.next ops prog cd cap
   let mut g : Grid := { m := s.mem }
@@ -1859,7 +1863,8 @@ def makeTgInit (prog : Prog) (args : Array Arg) (gs : GroupSpec) (tg : Dim3) :
 
 /-- Build a thread-local `Finder.Cfg` inside a worker task so `prog`, `mp`, `ops`, `rules`, `cd`,
 `env` stay single-threaded (non-atomic RC) with zero cross-core cache-line contention. -/
-def buildWorkerCfg (mod : Module) (kernel : String) (ftz : Bool) (rcp? : Option ByteArray)
+def buildWorkerCfg (mod : Module) (kernel : String) (ftz : Bool) (nax : Bool)
+    (rcp? : Option ByteArray)
     (math? : Option MathTab.Tab) (globals : Std.HashMap String Val)
     (genericSet : Std.HashSet Nat) (allocSizes : Array Nat) (cap : Nat)
     (info : Std.HashMap Nat Finder.AInfo) (extents : Std.HashMap Nat (Nat × Nat))
@@ -1872,7 +1877,9 @@ def buildWorkerCfg (mod : Module) (kernel : String) (ftz : Bool) (rcp? : Option 
     globals.get? n <|> (if (mod.function? n).isSome then some (.ptr 0 Ptr.null) else none)
   let prog0 := flatGeps L (Eval.prepare ops mod gv)
   let (prog0, rules) := ApproxRules.withRules prog0 (ftz && rcp?.isSome)
-  let prog0 := if math?.isSome then MathTab.markProg ftz prog0 else prog0
+  let prog0 := match math? with
+    | some t => MathTab.markProg ftz prog0 t.hasExp2 t.tableFtz
+    | none => prog0
   let generic (a : Nat) : Bool := genericSet.contains a
   let infoL : Std.HashMap Nat Finder.AInfo :=
     info.fold (fun m k v => m.insert k { size := v.size, space := v.space, abase := v.abase }) {}
@@ -1901,7 +1908,7 @@ def buildWorkerCfg (mod : Module) (kernel : String) (ftz : Bool) (rcp? : Option 
     shared := infoL, zero := fun ty => Eval.build mod zeroLeaf 32 ty,
     annotated := annL, ctlSync := RaceDet.ctlSync mod mp, ptrLines := plL,
     gpu := st.at?, view := (st.views.get? ·), written, volatile := volL,
-    tex := #[], dx := none, unbound := unbL, kfn := (q.find? kernel).getD 0 }
+    tex := #[], dx := none, unbound := unbL, nax, kfn := (q.find? kernel).getD 0 }
 
 /-- Run a contiguous chunk of threadgroups on a worker's thread-local `cfg`. -/
 def runParChunk (cfg : Finder.Cfg) (s : Setup) (args : Array Arg) (gs : GroupSpec)
@@ -1959,7 +1966,7 @@ def finder (c : Case) (dir : System.FilePath := ".") (dx : Option DiffExec.Opts 
     (forceSeq : Bool := false) (onlyTgs : Option (Array Json) := none) :
     E (Except String (Json × Bool × Array Json)) := do
   let t0 ← IO.monoMsNow
-  let ⟨case, _, mod, kernel, L, ops, s, args, gv, prog, _, ftz, _, cap, cd, _, prep, rcp?, math?⟩ := c
+  let ⟨case, _, mod, kernel, L, ops, s, args, gv, prog, _, ftz, nax, _, cap, cd, _, prep, rcp?, math?⟩ := c
   let m0 := mem0.getD s.mem
   let noMem := optBool case "no_memory" false
   let tgThreads := if forceSeq then 1 else (case.getObjValAs? Nat "tg_threads").toOption.getD 1
@@ -2118,7 +2125,7 @@ def finder (c : Case) (dir : System.FilePath := ".") (dx : Option DiffExec.Opts 
                             view := (st.views.get? ·),
                             written := prep.written,
                             volatile := prep.volatile,
-                            tex := s.tex, dx, unbound := s.unbound,
+                            tex := s.tex, dx, unbound := s.unbound, nax,
                             kfn := (q.find? kernel).getD 0 }
   -- the accesses the interpreter records for race detection (`Alloc.trk_r`, `trk_w`): writes of
   -- device buffers, reads of those bound writable, threadgroup memory
@@ -2306,7 +2313,7 @@ def finder (c : Case) (dir : System.FilePath := ".") (dx : Option DiffExec.Opts 
             tasks := tasks.push (Task.spawn fun _ =>
               let wCfg := match cachedCfg? with
                 | some c => c
-                | none => buildWorkerCfg mod kernel ftz rcp? math? s.globals genericSet
+                | none => buildWorkerCfg mod kernel ftz nax rcp? math? s.globals genericSet
                     allocSizes cap info' extents' stores' annotated pl st prep.written
                     prep.volatile s.unbound
               (wCfg, runParChunk wCfg s args gs mBase msBase devIds rSnap tgAllocsInfo slice ser0))

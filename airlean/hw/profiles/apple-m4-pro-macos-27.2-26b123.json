@@ -31,5 +31,7 @@
     "op-cpu-check"
   ],
   "allows_measured_tags": true,
+  "fp32_ftz": true,
+  "tensor_nax": false,
   "notes": "Baseline measurement build (eval/research/results.json, docs/apple-gpu.md)."
 }

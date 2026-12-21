@@ -15,6 +15,7 @@ import AIRLean.Access.PerfWrites
 import AIRLean.Hazard.HazardBindRead
 import AIRLean.Hazard.HazardAirFile
 import AIRLean.Verdict.Seal
+import AIRLean.Verdict.HwProfiles
 
 namespace AIRLean.Cmd.HazardCheck
 
@@ -347,9 +348,23 @@ def traceAnswers (j : Json) : Except String (List (String × Json)) := do
     ("race_why", strs raceW), ("gpu_error", strs gpu), ("host", strs (host.map (·.1))),
     ("host_why", strs (host.map (·.2)))] ++ aliasOut ++ pairs
 
-/-- The answer to a `launch` row: `[threads tier, memory tier]`. -/
+/-- Lowest `tgMemoryWorks` across committed hardware profiles that verified `launch-tg-memory`. -/
+def minProfileTgWorks : Nat :=
+  AIRLean.Verdict.testedProfiles.foldl (fun acc p =>
+    if p.verifiedRules.contains "launch-tg-memory" && p.tgMemoryWorks > 0 then
+      min acc p.tgMemoryWorks.toNat
+    else acc) tgWorks
+
+/-- The answer to a `launch` row: `[threads tier, memory tier]`. Index 5 is the event `n` (read by
+`Observe.lean`); optional index 6 overrides the hardware profile's working threadgroup memory
+ceiling (clamped to `≥ minProfileTgWorks`). -/
 def launchTiers (r : Json) : Except String Json := do
-  let l : Launch := ⟨← natsAt r 0, ← natAt r 1, ← boolAt r 2, ← natAt r 3, ← optAt r 4⟩
+  let tgLim ← match r.getArrVal? 6 with
+    | .ok (.num _) => do
+      let n ← natAt r 6
+      pure (max n minProfileTgWorks)
+    | _ => pure tgWorks
+  let l : Launch := ⟨← natsAt r 0, ← natAt r 1, ← boolAt r 2, ← natAt r 3, ← optAt r 4, tgLim⟩
   pure (Json.arr #[Json.str (tierS l.threadsTier), Json.str (tierS l.tgTier)])
 
 def answer (j : Json) : Except String Json := do

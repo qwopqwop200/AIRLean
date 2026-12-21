@@ -145,23 +145,26 @@ def parseMathName (name : String) : Option (String × Bool) :=
     else some (body, false)
   | _ => none
 
-/-- Conservative MSL §7.4 / M4-measured ULP bound for math intrinsic `name` in format `k`.
-Every `fast_` bound is strictly above the maximum error measured on M4 (`eval/research/results.json`,
-section `math_ulp`); fast hyperbolic functions (`fast_sinh` 6,027 ULP, `fast_tanh` 19,270 ULP,
-`fast_cosh` 63 ULP) return `none` so they stay approximate rather than producing tight intervals. -/
+/-- Conservative MSL §7.4 / multi-generation Apple Silicon (M1/M2/M4 Pro) ULP bound for math
+intrinsic `name` in format `k`. Every bound is strictly above the maximum error measured across
+Apple7 (M1), Apple8 (M2), and Apple9 (M4 Pro) (`eval/research/results.json`, section `math_ulp`):
+* `fast` hyperbolic functions (`fast_sinh` 6,027 ULP, `fast_tanh` 72,282 ULP on M1/M2, `fast_cosh`
+  63 ULP) and `fast` trig/log functions whose Apple7/Apple8 hardware SFU exceeds tight bounds
+  (`fast_log` 6.48M ULP, `fast_log2` 55k ULP, `fast_log10` 52k ULP, `fast_sin` 14.48M ULP,
+  `fast_cos` 4.32M ULP, `fast_tan` unbounded on M1/M2) return `none` so they stay approximate. -/
 def specUlp (name : String) (k : FKind) (fastMath : Bool := false) : Option Nat :=
   match k, parseMathName name with
   | .float, some (fn, fast0) =>
     let fast := fast0 || fastMath
     match fn, fast with
     | "log", false | "log2", false | "log10", false => some 3
-    | "log", true  | "log2", true  | "log10", true  => some 16
+    | "log", true  | "log2", true  | "log10", true  => none
     | "exp", false | "exp2", false | "exp10", false => some 3
     | "exp2", true => some 6
-    | "exp", true  | "exp10", true => some 128      -- M4 measured: fast exp 63.3 ULP, fast exp10 74.8 ULP
+    | "exp", true  | "exp10", true => some 128      -- M1/M2/M4 measured: fast exp 63.3 ULP, fast exp10 75.8 ULP
     | "sin", false | "cos", false  => some 5
     | "tan", false => some 6
-    | "sin", true  | "cos", true   | "tan", true    => some 16
+    | "sin", true  | "cos", true   | "tan", true    => none
     | "asin", false | "acos", false | "atan", false => some 5
     | "asin", true  | "acos", true  | "atan", true  => some 16
     | "atan2", false => some 6
@@ -169,7 +172,7 @@ def specUlp (name : String) (k : FKind) (fastMath : Bool := false) : Option Nat 
     | "sinh", false | "cosh", false | "tanh", false => some 5
     | "sinh", true  | "cosh", true  | "tanh", true  => none
     | "pow", false  | "powr", false => some 16
-    | "pow", true   | "powr", true  => some 64      -- M4 measured: fast pow 31.8 ULP on |y*log2(x)| <= 32
+    | "pow", true   | "powr", true  => some 64      -- M1/M2/M4 measured: fast pow 37.4 ULP on |y*log2(x)| <= 32
     | "sqrt", false | "rsqrt", false => some 2
     | "sqrt", true  | "rsqrt", true  => some 4
     | _, _ => none

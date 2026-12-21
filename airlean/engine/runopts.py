@@ -48,7 +48,7 @@ class SemOptions:
                  ftz=None, max_records_per_word=256, time_limit=None,
                  shape_threadgroups=True, max_shape_threadgroups=24, tg_extra_time=5.0,
                  tg_extra_factor=0.5, max_extra_threadgroups=64, exit_before_barrier=True,
-                 fills=FILLS, max_buffer_bytes=BUFFER_MAX, tg_threads=None):
+                 fills=FILLS, max_buffer_bytes=BUFFER_MAX, tg_threads=None, nax=None):
         self.strict_memflags = strict_memflags
         # report threads that returned while others of their threadgroup still reach a
         # threadgroup_barrier (UB per the Metal spec, completes on Apple GPUs; always SUSPECT).
@@ -59,7 +59,8 @@ class SemOptions:
         self.max_total_steps = max_total_steps
         self.max_auto_threadgroups = max_auto_threadgroups
         self.random_threadgroups = random_threadgroups
-        self.ftz = ftz                      # None: from module compile options
+        self.ftz = ftz                      # None: from hardware profile / module compile options
+        self.nax = nax                      # None: from hardware profile (True on Apple10+/M6)
         self.max_records_per_word = max_records_per_word
         self.time_limit = time_limit        # seconds (None = unlimited), setup included
         self.max_buffer_bytes = max_buffer_bytes   # dense bound buffers + filled sparse pages

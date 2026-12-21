@@ -92,6 +92,14 @@
       "type": "boolean",
       "description": "Whether findings carrying `details.measured` or `details.math_tables` are unlocked on this build."
     },
+    "fp32_ftz": {
+      "type": "boolean",
+      "description": "Whether fp32/bf16 hardware flushes subnormals to zero under `air.compile.denorms_disable` (true on Apple7–Apple9, false on Apple11)."
+    },
+    "tensor_nax": {
+      "type": "boolean",
+      "description": "Whether the GPU executes Metal 4 `matmul2d`/`convolution2d` via Neural Accelerators (false on Apple7–Apple9, true on Apple10+/Apple11)."
+    },
     "notes": {
       "type": "string",
       "description": "Short provenance note (no machine-local paths or usernames)."

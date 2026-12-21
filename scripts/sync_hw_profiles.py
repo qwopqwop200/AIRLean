@@ -60,7 +60,9 @@ def render_lean(profiles: tuple[HardwareProfile, ...]) -> str:
             f"    gridAxisWrap := {p.limits.grid_axis_wrap}\n"
             "    verifiedRules := " + _lean_str_list(p.verified_rules, 6) + "\n"
             "    verifiedSources := " + _lean_str_list(p.verified_sources, 6) + "\n"
-            f"    allowsMeasuredTags := {'true' if p.allows_measured_tags else 'false'} }}"
+            f"    allowsMeasuredTags := {'true' if p.allows_measured_tags else 'false'}\n"
+            f"    fp32Ftz := {'true' if p.fp32_ftz else 'false'}\n"
+            f"    tensorNax := {'true' if p.tensor_nax else 'false'} }}"
         )
     body = "[\n" + ",\n".join(entries) + "\n]" if entries else "[]"
     sources_lit = ", ".join(_lean_str(s) for s in MEASURED_SOURCES)
@@ -98,6 +100,8 @@ def render_lean(profiles: tuple[HardwareProfile, ...]) -> str:
         "  verifiedRules : List String := measuredRules\n"
         "  verifiedSources : List String := measuredSources\n"
         "  allowsMeasuredTags : Bool := true\n"
+        "  fp32Ftz : Bool := true\n"
+        "  tensorNax : Bool := false\n"
         "  deriving Repr, BEq\n"
         "\n"
         "def normFamily (s : String) : String :=\n"

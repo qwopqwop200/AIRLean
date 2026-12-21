@@ -40,6 +40,8 @@ HALF_FNS = ("exp", "exp2", "exp10", "log", "log2", "log10", "sin", "cos", "tan",
 F32_FNS = ("fast_rsqrt", "fast_sqrt", "exp2", "fast_exp2", "fast_exp", "fast_exp10")
 N16, N23 = 1 << 16, 1 << 23
 MAGIC = b"AIRLMT01"
+MAGIC_NO_EXP2 = b"AIRLMT02"              # FTZ: half + fast_rsqrt + fast_sqrt exact; exp2 approx
+MAGIC_NO_FTZ = b"AIRLMT03"               # non-FTZ (Apple11): all 21 half + all 6 fp32 exact
 HALF_AT = len(MAGIC)                     # uint16 results, function by function
 RSQ_AT = HALF_AT + 2 * N16 * len(HALF_FNS)   # 2 x 2^23 offsets + 1, four per byte
 EXP2_AT = RSQ_AT + 2 * N23 // 4          # 2^23 steps T[i] - T[i - 1], four per byte
@@ -69,7 +71,13 @@ kernel void exp2_32(device uint* o [[buffer(0)]], uint i [[thread_position_in_gr
 _VERIFY_SRC = r"""
 #include <metal_stdlib>
 using namespace metal;
-uint exp2m(device const uint* t, float x) {
+kernel void detect_ftz(device uint* out [[buffer(0)]], uint i [[thread_position_in_grid]]) {
+  if (i == 0) {
+    float sub = as_type<float>(0x00010000u);
+    out[0] = (as_type<uint>(sub + 0.0f) == 0u) ? 1u : 0u;
+  }
+}
+uint exp2m(device const uint* t, float x, bool ftz) {
   uint b = as_type<uint>(x), e = (b >> 23) & 0xFF;
   if (e == 255 && (b & 0x7FFFFF)) return 0x7fc00000u;
   if (e < 104) return 0x3f800000u;
@@ -78,36 +86,51 @@ uint exp2m(device const uint* t, float x) {
   int f = int(floor(x * 8388608.0f));
   uint v = t[f & 0x7FFFFF];
   int te = int((v >> 23) & 0xFF) + (f >> 23);
-  return te >= 1 ? ((v & 0x7FFFFFu) | (uint(te) << 23)) : 0u;
+  if (te >= 1) return (v & 0x7FFFFFu) | (uint(te) << 23);
+  if (ftz) return 0u;
+  int sh = 1 - te;
+  return (sh >= 25) ? 0u : (((v & 0x7FFFFFu) | 0x800000u) >> uint(sh));
 }
-uint rsqrtm(device const uint* r, uint b) {
+uint rsqrtm(device const uint* r, uint b, bool ftz) {
   uint e = (b >> 23) & 0xFF, m = b & 0x7FFFFF;
   if (e == 255 && m) return 0x7fc00000u;
-  if (e == 0) return (b & 0x80000000u) | 0x7f800000u;
+  if (e == 0) {
+    if (ftz || m == 0u) return (b & 0x80000000u) | 0x7f800000u;
+    if (b >> 31) return 0x7fc00000u;
+    uint lz = clz(m) - 8u;
+    uint nm = (m << lz) & 0x7FFFFFu;
+    int e_eff = 1 - int(lz);
+    uint p = uint((e_eff - 127) & 1);
+    uint v = r[p * 0x800000u + nm];
+    int half_e = (e_eff - 127 - int(p)) >> 1;
+    return (v & 0x7FFFFFu) | (uint(int((v >> 23) & 0xFF) - half_e) << 23);
+  }
   if (b >> 31) return 0x7fc00000u;
   if (e == 255) return 0u;
   uint p = (e - 127) & 1, v = r[p * 0x800000u + m];
   return (v & 0x7FFFFFu) | (uint(int((v >> 23) & 0xFF) - (int(e) - 127 - int(p)) / 2) << 23);
 }
-uint sqrtm(device const uint* r, uint b) {
-  uint e = (b >> 23) & 0xFF;
-  if ((e == 255 && (b & 0x7FFFFF)) || ((b >> 31) && e)) return 0x7fc00000u;
-  if (e == 0) return b & 0x80000000u;
+uint sqrtm(device const uint* r, uint b, bool ftz) {
+  uint e = (b >> 23) & 0xFF, m = b & 0x7FFFFF;
+  if ((e == 255 && m) || ((b >> 31) && (e != 0u || (!ftz && m != 0u)))) return 0x7fc00000u;
+  if (e == 0 && (ftz || m == 0u)) return b & 0x80000000u;
   if (e == 255) return b;
-  return as_type<uint>(as_type<float>(b) * as_type<float>(rsqrtm(r, b)));
+  return as_type<uint>(as_type<float>(b) * as_type<float>(rsqrtm(r, b, ftz)));
 }
 kernel void verify_f32(device const uint* t [[buffer(0)]], device const uint* r [[buffer(1)]],
-                       device const uint* xs [[buffer(2)]], device atomic_uint* bad [[buffer(3)]],
-                       uint i [[thread_position_in_grid]]) {
+                       device const uint* xs [[buffer(2)]], constant uint& ftz_flag [[buffer(3)]],
+                       device atomic_uint* bad [[buffer(4)]], uint i [[thread_position_in_grid]]) {
   uint b = xs[i];
   float x = as_type<float>(b);
-  uint m = uint(as_type<uint>(fast::rsqrt(x)) != rsqrtm(r, b))
-         | uint(as_type<uint>(fast::sqrt(x)) != sqrtm(r, b)) << 1
-         | uint(as_type<uint>(precise::exp2(x)) != exp2m(t, x)) << 2
-         | uint(as_type<uint>(fast::exp2(x)) != exp2m(t, x)) << 3
-         | uint(as_type<uint>(fast::exp(x)) != exp2m(t, x * 1.44269504088896341f)) << 4
-         | uint(as_type<uint>(fast::exp10(x)) != exp2m(t, x * 3.32192809488736235f)) << 5;
-  if (m) atomic_fetch_add_explicit(&bad[0], 1u, memory_order_relaxed);
+  bool ftz = ftz_flag != 0u;
+  uint m_rsq = uint(as_type<uint>(fast::rsqrt(x)) != rsqrtm(r, b, ftz))
+             | uint(as_type<uint>(fast::sqrt(x)) != sqrtm(r, b, ftz)) << 1;
+  uint m_exp = uint(as_type<uint>(precise::exp2(x)) != exp2m(t, x, ftz))
+             | uint(as_type<uint>(fast::exp2(x)) != exp2m(t, x, ftz)) << 1
+             | uint(as_type<uint>(fast::exp(x)) != exp2m(t, x * 1.44269504088896341f, ftz)) << 2
+             | uint(as_type<uint>(fast::exp10(x)) != exp2m(t, x * 3.32192809488736235f, ftz)) << 3;
+  if (m_rsq) atomic_fetch_add_explicit(&bad[0], 1u, memory_order_relaxed);
+  if (m_exp) atomic_fetch_add_explicit(&bad[1], 1u, memory_order_relaxed);
 }
 """
 
@@ -180,11 +203,23 @@ def measure() -> bytes:
         0xFF800000, 0x7FC00000,
     ], dtype=np.uint32)
     xs = np.concatenate([edge, rng.integers(0, 1 << 32, size=65536 - len(edge), dtype=np.uint32)])
-    bad_bytes = run("verify_f32", len(xs), [t_u32.tobytes(), r_u32.tobytes(), xs.tobytes(), bytes(4)],
+    ftz_bytes = run("detect_ftz", 1, [bytes(4)], src=_VERIFY_SRC, fast=False, compiled=None)
+    gpu_ftz = bool(int.from_bytes(ftz_bytes[:4], "little"))
+    ftz_flag = np.uint32(1 if gpu_ftz else 0).tobytes()
+    bad_bytes = run("verify_f32", len(xs),
+                    [t_u32.tobytes(), r_u32.tobytes(), xs.tobytes(), ftz_flag, bytes(8)],
                     src=_VERIFY_SRC, fast=False, compiled=None)
-    if int.from_bytes(bad_bytes[:4], "little") != 0:
-        raise RuntimeError("math tables: fp32 GPU values do not fit the MathTab model")
-    return MAGIC + h.astype("<u2").tobytes() + _pack2(off + 1) + _pack2(step)
+    bad_rsq = int.from_bytes(bad_bytes[:4], "little")
+    bad_exp = int.from_bytes(bad_bytes[4:8], "little")
+    if bad_rsq != 0:
+        raise RuntimeError("math tables: fp32 fast_rsqrt/fast_sqrt values do not fit the MathTab model")
+    if not gpu_ftz:
+        if bad_exp != 0:
+            raise RuntimeError("math tables: non-FTZ fp32 exp2 values do not fit the MathTab model")
+        hdr = MAGIC_NO_FTZ
+    else:
+        hdr = MAGIC if bad_exp == 0 else MAGIC_NO_EXP2
+    return hdr + h.astype("<u2").tobytes() + _pack2(off + 1) + _pack2(step)
 
 
 def _key() -> str | None:

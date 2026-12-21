@@ -21,6 +21,8 @@ from airlean.gpu.mathtab import (  # noqa: F401
     LOG2_10,
     LOG2E,
     MAGIC,
+    MAGIC_NO_EXP2,
+    MAGIC_NO_FTZ,
     N16,
     N23,
     RSQ_AT,
@@ -49,20 +51,33 @@ class Tables:
 
     def __init__(self, b: bytes):
         import numpy as np
-        if len(b) != SIZE or not b.startswith(MAGIC):
+        if len(b) != SIZE or not (
+            b.startswith(MAGIC) or b.startswith(MAGIC_NO_EXP2) or b.startswith(MAGIC_NO_FTZ)
+        ):
             raise ValueError("not a math table file")
+        self.has_exp2 = b.startswith(MAGIC) or b.startswith(MAGIC_NO_FTZ)
+        self.table_ftz = not b.startswith(MAGIC_NO_FTZ)
         h = np.frombuffer(b, "<u2", N16 * len(HALF_FNS), HALF_AT)
         self.half = {f: h[j * N16:(j + 1) * N16] for j, f in enumerate(HALF_FNS)}
         self.rsq = _unpack2(b[RSQ_AT:EXP2_AT]).astype(np.int8) - 1
         self.exp2t = (np.cumsum(_unpack2(b[EXP2_AT:]), dtype=np.uint32) + np.uint32(0x3F800000))
 
-    def rsqrt(self, x: float) -> float:
+    def rsqrt(self, x: float, ftz: bool = True) -> float:
         b = f32_bits(x)
         e, m = b >> 23 & 0xFF, b & 0x7FFFFF
         if x != x:
             return fp.NAN
         if e == 0:
-            return math.copysign(math.inf, x)
+            if ftz or m == 0:
+                return math.copysign(math.inf, x)
+            if b >> 31:
+                return fp.NAN
+            lz = 24 - m.bit_length()
+            nm = (m << lz) & 0x7FFFFF
+            e_eff = 1 - lz
+            p = (e_eff - 127) & 1
+            t = rsqrt_ref(p, nm) + int(self.rsq[p << 23 | nm])
+            return f32_from_bits(t & 0x7FFFFF | ((t >> 23 & 0xFF) - (e_eff - 127 - p) // 2) << 23)
         if b >> 31:
             return fp.NAN
         if e == 255:
@@ -71,17 +86,18 @@ class Tables:
         t = rsqrt_ref(p, m) + int(self.rsq[p << 23 | m])
         return f32_from_bits(t & 0x7FFFFF | ((t >> 23 & 0xFF) - (e - 127 - p) // 2) << 23)
 
-    def sqrt(self, x: float) -> float:
+    def sqrt(self, x: float, ftz: bool = True) -> float:
         b = f32_bits(x)
-        if x != x or (b >> 31 and b & 0x7F800000):
+        e, m = b >> 23 & 0xFF, b & 0x7FFFFF
+        if x != x or (b >> 31 and (e != 0 or (not ftz and m != 0))):
             return fp.NAN
-        if b & 0x7F800000 == 0:
+        if e == 0 and (ftz or m == 0):
             return math.copysign(0.0, x)
         if x == math.inf:
             return x
-        return fp.r32(x * self.rsqrt(x))
+        return fp.r32(x * self.rsqrt(x, ftz=ftz))
 
-    def exp2(self, x: float) -> float:
+    def exp2(self, x: float, ftz: bool = True) -> float:
         b = f32_bits(x)
         if x != x:
             return fp.NAN
@@ -94,11 +110,18 @@ class Tables:
         f = math.floor(x * 8388608.0)       # exact
         t = int(self.exp2t[f & 0x7FFFFF])
         e = (t >> 23 & 0xFF) + (f >> 23)
-        return f32_from_bits(t & 0x7FFFFF | e << 23) if e >= 1 else 0.0
+        if e >= 1:
+            return f32_from_bits(t & 0x7FFFFF | e << 23)
+        if ftz:
+            return 0.0
+        sh = 1 - e
+        return 0.0 if sh >= 25 else f32_from_bits(((t & 0x7FFFFF) | 0x800000) >> sh)
 
-    def exp2_of_product(self, c: int):
+    def exp2_of_product(self, c: int, ftz: bool = True):
         c = f32_from_bits(c)
-        return lambda x: self.exp2(fp.ftz32(fp.r32(fp.ftz32(x) * c)))
+        if ftz:
+            return lambda x: self.exp2(fp.ftz32(fp.r32(fp.ftz32(x) * c)), ftz=True)
+        return lambda x: self.exp2(fp.r32(x * c), ftz=False)
 
 
 def tables() -> Tables | None:
@@ -125,6 +148,8 @@ def model(fam: str, kind: str, ftz: bool):
         return None
     t = tables()
     if t is None:
+        return None
+    if fam in ("exp2", "fast_exp2", "fast_exp", "fast_exp10") and not t.has_exp2:
         return None
     return {"fast_rsqrt": t.rsqrt, "fast_sqrt": t.sqrt, "exp2": t.exp2, "fast_exp2": t.exp2,
             "fast_exp": t.exp2_of_product(LOG2E),

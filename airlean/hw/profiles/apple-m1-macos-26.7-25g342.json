@@ -27,5 +27,7 @@
     "op-cpu-check"
   ],
   "allows_measured_tags": false,
-  "notes": "Measured via eval/research/run_probes.py + live GPU validation canary on Apple M1 (macOS 26.7.3 25G342, Metal runtime; no Xcode MetalToolchain). 48 KiB tg memory cliff; non-FTZ software bf16; negative exp2 differs from MathTab.lean (mathtab_sha256=null)."
+  "fp32_ftz": true,
+  "tensor_nax": false,
+  "notes": "Measured via eval/research/run_probes.py + live GPU validation canary on Apple M1 (macOS 26.7.3 25G342, Metal runtime; no Xcode MetalToolchain). 48 KiB tg memory cliff (enforced per-profile in Lean); non-FTZ software bf16 (modeled in ApproxRules.lean); negative exp2 uses AIRLMT02 partial tables (mathtab_sha256=null until recorded)."
 }
