@@ -13,21 +13,23 @@
     "tg_memory_works": 49152,
     "grid_axis_wrap": 4294967296
   },
-  "mathtab_sha256": null,
+  "mathtab_sha256": "163c4d59f32c2aaf03c7165ea413daab231f6bf25172bd3150bf4c7eb9bb227c",
   "verified_rules": [
     "grid-axis-wrap",
     "launch-threads",
     "launch-tg-memory",
     "dispatch-race",
     "dispatch-race-war-waw",
-    "misaligned-merged-load"
+    "misaligned-merged-load",
+    "gpu-interp-mismatch"
   ],
   "verified_sources": [
     "fuzz",
-    "op-cpu-check"
+    "op-cpu-check",
+    "diffexec"
   ],
   "allows_measured_tags": false,
   "fp32_ftz": true,
   "tensor_nax": false,
-  "notes": "Measured via eval/research/run_probes.py + live GPU validation canary on Apple M1 (macOS 26.7.3 25G342, Metal runtime; no Xcode MetalToolchain). 48 KiB tg memory cliff (enforced per-profile in Lean); non-FTZ software bf16 (modeled in ApproxRules.lean); negative exp2 uses AIRLMT02 partial tables (mathtab_sha256=null until recorded)."
+  "notes": "Measured via eval/research/run_probes.py + live GPU validation canary + AIRLMT02 mathtab.measure() + live GPU-vs-Lean diffexec (11 kernels, 0 exact mismatches) on Apple M1 (macOS 26.7.3 25G342). 48 KiB tg memory cliff (enforced per-profile in Lean); non-FTZ software bf16 (modeled in ApproxRules.lean); negative exp2 untabled via AIRLMT02. race-relaxed-flag (0/163,840 weak) and format-signature (absent on macOS 26.7) stay capped."
 }

@@ -40,7 +40,7 @@ a registered constant.
 
 Measurements currently cover the builds listed in `airlean.tools.doctor.TESTED` (populated from
 `airlean/hw/profiles/*.json`: full 9/9 profiles on **Apple M4 Pro** (`Apple9`) and **Apple M6**
-(`Apple11`) on macOS 27.2 `26B123`, plus partial 6/9 profiles on **Apple M1** (`Apple7`) and
+(`Apple11`) on macOS 27.2 `26B123`, plus partial 7/9 profiles (with `AIRLMT02` tables and live `diffexec`) on **Apple M1** (`Apple7`) and
 **Apple M2** (`Apple8`) on macOS 26.7 `25G342`; cross-generation differences are summarised in
 [Section 10](#10-open-questions)). Behaviour the spec leaves undefined (out-of-bounds access, races,
 uninitialised memory) can differ on M3, M5 and other OS versions. AIRLean therefore never drops
@@ -1207,7 +1207,7 @@ differences now modelled directly in Lean and `airlean/hw/profiles/*.json`:
 | FP32 & BF16 subnormals under `air.compile.denorms_disable` | FP32 **FTZ**; software BF16 **no input FTZ** (`bf16_eq_rne = 1.0`, NaN→`0x7fff`) | Same as M1 | FP32 & BF16 **FTZ** (`1.0`, NaN→`0x7fc0`) | **NO FTZ** (`fp32_ftz: false`) — full IEEE-754 gradual underflow on FP32, BF16, `atomic_fetch_add(float)`, `fmin`, `dot`, `fract`, `sign`, `rsqrt`, `sqrt`, `exp2` | `fp32_ftz` per profile (`monitor.py`, `MathTab.lean`, `Machine.lean`); `ApproxRules.lean` marks `float→bfloat` subnormal/NaN `APPROX` |
 | Fast SFU ULP bounds (`fp.math_ulp`) | `fast_{log,log2,log10,sin,cos,tan}` up to 14.48M ULP / `inf` | Same as M1 | Tight bounds | Matches M4 Pro | `SpecUlp.lean` returns `none` for those 6 fast fns; all `precise` fns and `fast_{exp*,pow,sqrt,rsqrt,a*}` keep sound bounds |
 | Dynamic threadgroup memory cliff (`hazards.limits`) | **48 KiB** (`65536 B`: 4/512 mismatches) | **48 KiB** (`65536 B`: 4/512 mismatches) | **64 KiB** (`65536 B`: 0 mismatches) | **64 KiB** (`65536 B`: 0 mismatches; `> 64 KiB` triggers `AGXk` kernel panic in `agxk_usc_priv_mem_pool_sma.cpp:826`) | Per-profile `tgMemoryWorks` in `HazardRules.lean`, `HazardCheck.lean`, `Guards.lean`; `hazards.py` skips `> 64 KiB` on Apple11 |
-| Hardware math tables (`MathTab.lean`) | Negative `exp2` differs on **60,991,094** of $2^{32}$ inputs (`exp2(-1.0f) = 0x3efffffe`); `half` (21 fns), `fast_rsqrt`, `fast_sqrt` match 0/$2^{32}$ | Identical to M1 | **0 / $2^{32}$** FTZ (`AIRLMT01` `cf56e876...`) | **0 / $2^{32}$** non-FTZ (`AIRLMT03` `7eceb344...` — identical LUT bytes, subnormal `clz` scaling & truncating `exp2` shift) | `MathTab.lean` supports `AIRLMT01` (FTZ), `AIRLMT02` (FTZ partial, `ops_noExp2_untabled`), and `AIRLMT03` (non-FTZ, `ftz == tableFtz`) |
+| Hardware math tables (`MathTab.lean`) | Negative `exp2` differs on **60,991,094** of $2^{32}$ inputs (`exp2(-1.0f) = 0x3efffffe`); `half` (21 fns), `fast_rsqrt`, `fast_sqrt` match 0/$2^{32}$ (`AIRLMT02` `163c4d59...`) | Identical to M1 (`AIRLMT02` `163c4d59...`) | **0 / $2^{32}$** FTZ (`AIRLMT01` `cf56e876...`) | **0 / $2^{32}$** non-FTZ (`AIRLMT03` `7eceb344...` — identical LUT bytes, subnormal `clz` scaling & truncating `exp2` shift) | `MathTab.lean` supports `AIRLMT01` (FTZ), `AIRLMT02` (FTZ partial, `ops_noExp2_untabled`), and `AIRLMT03` (non-FTZ, `ftz == tableFtz`) |
 | Metal 4 `matmul2d` / `cooperative_tensor` (`tensor`) | Unavailable on macOS 26 | Unavailable on macOS 26 | 8×8 `simdgroup_matrix` tiles (`1.0`); all 13 `exactTypes` bit-exact | **NAX** (`tensor_nax: true`): 16×16 tiles (`simdgroup_matrix_mapping_fraction = 0.25`); 5 half/bf16 matmul combos not bit-exact (`bit_exact: false`) | `Tensor.lean` checks `Port.nax`: restricts `exactTypesFor` / `convExactFor` to the NAX-verified subset and marks cooperative layouts `APPROX` |
 | Convergent intra-SIMD-group tg store→load (`ls_tg` / `ls_tg_plain`) | **10,331 / 3,064** stale reads (of 5.2e8) | **2,102 / 3,364** stale reads (of 5.2e8) | 0 stale reads | 0 stale reads | Same-SIMD-group races stay `SUSPECT` |
 | Uniform float→bf16 anomaly (`anomalies`) | Not reproduced | Not reproduced | Reproduced | Reproduced | `format-signature` verified on M4 Pro & M6, capped on M1/M2 |
@@ -1217,13 +1217,12 @@ differences now modelled directly in Lean and `airlean/hw/profiles/*.json`:
 
 Remaining open questions:
 
-- Behaviour on M3 (`Apple9` / `Apple8`?) and M5 (`Apple10`, first NAX generation — whether M5 still
-  uses FP32 FTZ or already dropped FTZ like M6), plus full Xcode/MetalToolchain Stage B &
-  `--diffexec` runs on M1/M2. The probes are portable: run `eval/research/run_probes.py` there.
+- Behaviour on M3 (`Apple9`) and M5 (`Apple10`, first NAX generation — whether M5 still
+  uses FP32 FTZ or already dropped FTZ like M6). The probes are portable: run
+  `eval/research/run_probes.py` there.
 - Weak message-passing reordering for relaxed atomics alone was observed on Apple M6 (2 weak
   outcomes in `memory.message_passing.relaxed_atomics`), matching GPUHarbor (ISSTA'23) on M1/M2
-  under stress; AIRLean still treats relaxed-atomic-only ordering conservatively.
-  through WebGPU.
+  under stress through WebGPU; AIRLean still treats relaxed-atomic-only ordering conservatively.
 - The algorithms of hardware fp32 `log2`, `sin` and `cos`; no simple model fits them.
 - The tensor-op SIMD-group grid of unmeasured shapes, operand types beyond section 7's list, and
   what `convolution2d` writes past its destination in the cases section 7 stops.

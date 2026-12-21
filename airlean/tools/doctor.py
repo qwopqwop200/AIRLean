@@ -113,10 +113,56 @@ def macos_build() -> str:
     return ""
 
 
+@functools.lru_cache(maxsize=1)
+def _ctypes_device() -> tuple[str, str | None] | None:
+    """Query the default Metal device via ctypes when PyObjC is not installed (e.g. target venvs)."""
+    if platform.system() != "Darwin":
+        return None
+    try:
+        import ctypes
+        objc = ctypes.CDLL("/usr/lib/libobjc.A.dylib")
+        metal = ctypes.CDLL("/System/Library/Frameworks/Metal.framework/Metal")
+        objc.sel_registerName.argtypes = [ctypes.c_char_p]
+        objc.sel_registerName.restype = ctypes.c_void_p
+        metal.MTLCreateSystemDefaultDevice.restype = ctypes.c_void_p
+        dev = metal.MTLCreateSystemDefaultDevice()
+        if not dev:
+            return None
+        try:
+            msg_id = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)(("objc_msgSend", objc))
+            msg_cstr = ctypes.CFUNCTYPE(ctypes.c_char_p, ctypes.c_void_p, ctypes.c_void_p)(("objc_msgSend", objc))
+            msg_bool_i = ctypes.CFUNCTYPE(
+                ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_long
+            )(("objc_msgSend", objc))
+            nsname = msg_id(dev, objc.sel_registerName(b"name"))
+            raw = msg_cstr(nsname, objc.sel_registerName(b"UTF8String")) if nsname else None
+            name = raw.decode("utf-8", errors="replace") if raw else ""
+            sel_sf = objc.sel_registerName(b"supportsFamily:")
+            # MTLGPUFamilyApple1 = 1001 .. MTLGPUFamilyApple15 = 1015
+            fams = [n for n in range(1, 16) if msg_bool_i(dev, sel_sf, 1000 + n)]
+            return name, (f"Apple{max(fams)}" if fams else None)
+        finally:
+            msg_void = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p)(("objc_msgSend", objc))
+            msg_void(dev, objc.sel_registerName(b"release"))
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _host_device() -> tuple[str, str | None]:
+    """(name, family) via PyObjC Metal if available, falling back to ctypes Metal."""
+    try:
+        return device()
+    except RuntimeError:
+        fb = _ctypes_device()
+        if fb is not None:
+            return fb
+        raise
+
+
 def current_build() -> tuple[str, str, str, str]:
     """(GPU family, macOS major.minor, OS build, chip) of this machine."""
     try:
-        name, family = device()
+        name, family = _host_device()
     except RuntimeError:
         name, family = "", None
     return (family or "", macos(), macos_build(), name or "")
@@ -131,7 +177,7 @@ def _fmt_build(family: str | None, mac: str, build: str, chip: str) -> str:
 def tested_build() -> Check:
     what = "tested build"
     try:
-        name, family = device()
+        name, family = _host_device()
     except RuntimeError:
         name, family = "unknown GPU", None
     mac, bld = macos(), macos_build()

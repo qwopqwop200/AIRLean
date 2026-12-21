@@ -24,8 +24,8 @@ latest `1.x` release are supported (see [Support windows](#support-windows)).
 | Chip | GPU family | macOS (build) | Metal toolchain | Coverage | Profile |
 |---|---|---|---|---|---|
 | Apple M6 | Apple11 GPU family | macOS 27.2 (26B123) | unknown | full (9/9 rules) + math tables | `airlean/hw/profiles/apple-m6-macos-27.2-26b123.json` |
-| Apple M1 | Apple7 GPU family | macOS 26.7 (25G342) | unknown | partial (6/9 rules) | `airlean/hw/profiles/apple-m1-macos-26.7-25g342.json` |
-| Apple M2 | Apple8 GPU family | macOS 26.7 (25G342) | unknown | partial (6/9 rules) | `airlean/hw/profiles/apple-m2-macos-26.7-25g342.json` |
+| Apple M1 | Apple7 GPU family | macOS 26.7 (25G342) | unknown | partial (7/9 rules) + math tables | `airlean/hw/profiles/apple-m1-macos-26.7-25g342.json` |
+| Apple M2 | Apple8 GPU family | macOS 26.7 (25G342) | unknown | partial (7/9 rules) + math tables | `airlean/hw/profiles/apple-m2-macos-26.7-25g342.json` |
 | Apple M4 Pro | Apple9 GPU family | macOS 27.2 (26B123) | 32023.922 | full (9/9 rules) + math tables | `airlean/hw/profiles/apple-m4-pro-macos-27.2-26b123.json` |
 <!-- hw-profiles:end -->
 

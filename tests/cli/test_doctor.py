@@ -140,3 +140,16 @@ def test_check_warns_on_an_untested_build(monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(doctor, "macos", lambda: mac)
     monkeypatch.setattr(doctor, "macos_build", lambda: bld)
     assert doctor.untested_warning() is None
+
+
+def test_current_build_uses_ctypes_fallback_without_pyobjc(monkeypatch):
+    def no_pyobjc():
+        raise RuntimeError("PyObjC missing")
+    monkeypatch.setattr(doctor, "device", no_pyobjc)
+    monkeypatch.setattr(doctor, "_ctypes_device", lambda: ("Apple M4 Pro", "Apple9"))
+    monkeypatch.setattr(doctor, "macos", lambda: "27.2")
+    monkeypatch.setattr(doctor, "macos_build", lambda: "26B123")
+    assert doctor.current_build() == ("Apple9", "27.2", "26B123", "Apple M4 Pro")
+    assert doctor.tested_build().status == doctor.OK
+    # `doctor.gpu()` still checks PyObjC bindings for Stage A replay.
+    assert doctor.gpu().status == doctor.FAIL
