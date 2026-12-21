@@ -98,11 +98,13 @@ def testedProfiles : List HardwareProfile := [
       "launch-tg-memory",
       "dispatch-race",
       "dispatch-race-war-waw",
-      "misaligned-merged-load"
+      "misaligned-merged-load",
+      "gpu-interp-mismatch"
     ]
     verifiedSources := [
       "fuzz",
-      "op-cpu-check"
+      "op-cpu-check",
+      "diffexec"
     ]
     allowsMeasuredTags := false
     fp32Ftz := true
@@ -123,11 +125,13 @@ def testedProfiles : List HardwareProfile := [
       "launch-tg-memory",
       "dispatch-race",
       "dispatch-race-war-waw",
-      "misaligned-merged-load"
+      "misaligned-merged-load",
+      "gpu-interp-mismatch"
     ]
     verifiedSources := [
       "fuzz",
-      "op-cpu-check"
+      "op-cpu-check",
+      "diffexec"
     ]
     allowsMeasuredTags := false
     fp32Ftz := true

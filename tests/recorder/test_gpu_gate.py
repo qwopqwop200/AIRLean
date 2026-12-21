@@ -130,3 +130,18 @@ def test_gate_sentinel_variant_snapshot_and_include_optional():
             {"launch": "torch.sdpa", "tier": "confirmed", "kind": "numeric", "known": "pytorch#201745"},
         ],
     }
+
+
+def test_gate_run_child_disables_private_bugdb_for_public_snapshots(monkeypatch):
+    gate = _script("gpu_gate")
+    monkeypatch.delenv("AIRLEAN_PRIVATE_BUGS", raising=False)
+    seen = []
+
+    def fake_run(argv, timeout):
+        seen.append(os.environ.get("AIRLEAN_PRIVATE_BUGS"))
+        return 1, "stopped"
+
+    monkeypatch.setattr(bench, "_run", fake_run)
+    gate.run_child("B-torch201745", 30.0)
+    assert seen == [""]
+    assert "AIRLEAN_PRIVATE_BUGS" not in os.environ

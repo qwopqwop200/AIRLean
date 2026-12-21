@@ -199,18 +199,21 @@ def run_child(case_id: str, timeout: float) -> dict | str:
     work = Path(tempfile.mkdtemp(prefix="airlean-gate-"))
     os.environ["AIRLEAN_BENCH_DIR"] = str(work)   # bench._run passes os.environ to the child
     # Public snapshots inside the repository must never inherit unreleased private bug IDs.
-    prev_priv = None
+    prev_priv = os.environ.get("AIRLEAN_PRIVATE_BUGS")
     is_public = snapshot_dir(file_name(case_id)).resolve().is_relative_to(REPO.resolve())
     if is_public:
-        prev_priv = os.environ.pop("AIRLEAN_PRIVATE_BUGS", None)
+        os.environ["AIRLEAN_PRIVATE_BUGS"] = ""
     try:
         rf = work / "snapshot.json"
         rc, tail = bench._run([sys.executable, str(Path(__file__).resolve()), "--run-one", case_id,
                                "--result-file", str(rf), "--timeout", str(timeout)], timeout + 600)
         return json.loads(rf.read_text()) if rf.exists() else f"error: case process rc={rc}: {tail[-600:]}"
     finally:
-        if is_public and prev_priv is not None:
-            os.environ["AIRLEAN_PRIVATE_BUGS"] = prev_priv
+        if is_public:
+            if prev_priv is None:
+                os.environ.pop("AIRLEAN_PRIVATE_BUGS", None)
+            else:
+                os.environ["AIRLEAN_PRIVATE_BUGS"] = prev_priv
         shutil.rmtree(work, ignore_errors=True)
 
 

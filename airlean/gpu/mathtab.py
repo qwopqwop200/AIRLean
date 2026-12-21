@@ -71,10 +71,12 @@ kernel void exp2_32(device uint* o [[buffer(0)]], uint i [[thread_position_in_gr
 _VERIFY_SRC = r"""
 #include <metal_stdlib>
 using namespace metal;
-kernel void detect_ftz(device uint* out [[buffer(0)]], uint i [[thread_position_in_grid]]) {
+kernel void detect_ftz(device const uint* inp [[buffer(0)]], device uint* out [[buffer(1)]],
+                       uint i [[thread_position_in_grid]]) {
   if (i == 0) {
-    float sub = as_type<float>(0x00010000u);
-    out[0] = (as_type<uint>(sub + 0.0f) == 0u) ? 1u : 0u;
+    float sub = as_type<float>(inp[0]);
+    float zero = as_type<float>(inp[1]);
+    out[0] = (as_type<uint>(sub + zero) == 0u) ? 1u : 0u;
   }
 }
 uint exp2m(device const uint* t, float x, bool ftz) {
@@ -203,7 +205,8 @@ def measure() -> bytes:
         0xFF800000, 0x7FC00000,
     ], dtype=np.uint32)
     xs = np.concatenate([edge, rng.integers(0, 1 << 32, size=65536 - len(edge), dtype=np.uint32)])
-    ftz_bytes = run("detect_ftz", 1, [bytes(4)], src=_VERIFY_SRC, fast=False, compiled=None)
+    ftz_in = np.array([0x00010000, 0x00000000], dtype=np.uint32).tobytes()
+    ftz_bytes = run("detect_ftz", 1, [ftz_in, bytes(4)], src=_VERIFY_SRC, fast=False, compiled=None)
     gpu_ftz = bool(int.from_bytes(ftz_bytes[:4], "little"))
     ftz_flag = np.uint32(1 if gpu_ftz else 0).tobytes()
     bad_bytes = run("verify_f32", len(xs),
