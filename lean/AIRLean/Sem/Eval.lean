@@ -267,6 +267,10 @@ def hasPoison : Val → Bool
   | .agg es => hasPoisonRec (.agg es)
   | _ => false
 
+def isPoison : Val → Bool
+  | .poison _ => true
+  | _ => false
+
 private def undefOfRec : Val → Val
   | .poison t => .undef t
   | .vec es => .vec (es.attach.map fun ⟨e, _⟩ => undefOfRec e)
@@ -555,9 +559,11 @@ update `t`, its frame and its registers in place.) -/
     let b := fetch regs base
     let is := idx.map (fetch regs)
     if isUnset b || unsetIn is then fault (.unsupported "use of a local before its definition")
-    else if hasPoison b || is.any hasPoison then put (pure pz) 0
+    else if isPoison b || is.any isPoison then put (pure pz) 0
     else match b with
-      | .undef _ => put (pure (undefOf pz)) 0
+      | .undef _ =>
+        if is.any hasPoison then put (ops.gep srcTy fl b (is.map choose)) (undefNote (is.any hasUndef))
+        else put (pure (undefOf pz)) 0
       | _ => put (ops.gep srcTy fl b (is.map choose)) (undefNote (is.any hasUndef))
   | .load ty a al =>
     match address (fetch regs a) with

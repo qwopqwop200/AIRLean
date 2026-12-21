@@ -424,11 +424,22 @@ def Layout.readF (L : Layout) : Nat → Ty → ByteArray → ByteArray → Nat �
       let offs ← L.fieldOffsets fs packed
       let es ← (fs.zip offs).mapM fun (f, fo) => L.readF fuel f d s (o + fo)
       pure (.agg es.toArray)
-    | t' =>
-      let n := leafSize t'
-      if anyEq s o stPoison n then pure (.poison t')
-      else if anyEq s o stUndef n then pure (.undef t')
-      else readLeaf t' d o
+    | .int w =>
+      let n := leafSize (.int w)
+      if anyEq s o stPoison n then pure (.poison (.int w))
+      else if anyEq s o stUndef n then pure (.undef (.int w))
+      else readLeaf (.int w) d o
+    | .float k =>
+      let n := leafSize (.float k)
+      if anyEq s o stPoison n then pure (.poison (.float k))
+      else if anyEq s o stUndef n then pure (.undef (.float k))
+      else readLeaf (.float k) d o
+    | .ptr pt sp =>
+      let n := leafSize (.ptr pt sp)
+      if anyEq s o stPoison n then pure (.poison (.ptr pt sp))
+      else if anyEq s o stUndef n then pure (.undef (.ptr pt sp))
+      else readLeaf (.ptr pt sp) d o
+    | t' => readLeaf t' d o
 
 def Layout.decode (L : Layout) (t : Ty) (d s : ByteArray) (o : Nat) : R Val :=
   L.readF layoutFuel t d s o

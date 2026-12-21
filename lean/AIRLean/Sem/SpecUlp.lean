@@ -349,7 +349,7 @@ def evalRatIv (fn : String) (fast : Bool) (k : FKind) (xs : List Rat) : Option F
     | _ => none
   | [x, y] =>
     match fn with
-    | "atan2" => Fuzz.atan2Iv x y
+    | "atan2" => if x == 0 && y < 0 then none else Fuzz.atan2Iv x y
     | "pow" =>
       if fast then
         if x ≤ 0 then none
@@ -419,12 +419,12 @@ def combineCorners (k : FKind) (cs : List UInt64) : Option Interval := do
   some { k, lo := ofOrdKey k (loK - margin), hi := ofOrdKey k (hiK + margin) }
 
 /-- Sound interval propagation for `fadd`, `fsub`, `fmul`, `fdiv` (for `fdiv`, rejects any divisor
-interval containing `0`). Rejects `reassoc`/`afn` fast-math flags (and `arcp`/`fast` on `fdiv`),
+interval containing `0`). Rejects `reassoc`/`afn`/`fast` fast-math flags (and `arcp` on `fdiv`),
 and fails closed when FTZ is enabled and an operand or output interval touches subnormals. -/
 def fbinIv (op : BinOp) (ftz : Bool) (a b : Interval) (fl : Flags := []) : Option Interval := do
   if a.k != b.k || (widthBits a.k).isNone then none
-  if fl.contains "reassoc" || fl.contains "afn" then none
-  if op == .fdiv && (fl.contains "arcp" || fl.contains "fast") then none
+  if fl.contains "reassoc" || fl.contains "afn" || fl.contains "fast" then none
+  if op == .fdiv && fl.contains "arcp" then none
   let k := a.k
   if ftz && (isSubnormalBits k a.lo || isSubnormalBits k a.hi ||
       isSubnormalBits k b.lo || isSubnormalBits k b.hi) then none
@@ -862,10 +862,10 @@ theorem fbinIv_corners_sound {op : BinOp} {ftz : Bool} {a b iv : Interval} {fl :
     · exact finish .div h
   | _ => cases h
 
-/-- `fbinIv` refuses `reassoc`/`afn` fast-math flags and `arcp`/`fast` on `fdiv`. -/
+/-- `fbinIv` refuses `reassoc`/`afn`/`fast` fast-math flags and `arcp` on `fdiv`. -/
 theorem fbinIv_rejects_fast {op : BinOp} {ftz : Bool} {a b : Interval} {fl : Flags}
-    (h : fl.contains "reassoc" = true ∨ fl.contains "afn" = true ∨
-         (op == .fdiv && (fl.contains "arcp" || fl.contains "fast")) = true) :
+    (h : fl.contains "reassoc" = true ∨ fl.contains "afn" = true ∨ fl.contains "fast" = true ∨
+         (op == .fdiv && fl.contains "arcp") = true) :
     fbinIv op ftz a b fl = none := by
   unfold fbinIv
   dsimp only [bind, Option.bind]
@@ -876,9 +876,10 @@ theorem fbinIv_rejects_fast {op : BinOp} {ftz : Bool} {a b : Interval} {fl : Fla
     · split
       · rfl
       · rename_i h1 h2 h3
-        rcases h with hr | ha | hd
-        · exact absurd (List.contains_iff_mem.mp hr) (by simp_all)
-        · exact absurd (List.contains_iff_mem.mp ha) (by simp_all)
+        rcases h with hr | ha | hf | hd
+        · simp only [hr, Bool.true_or, Bool.or_true, not_true_eq_false] at h2
+        · simp only [ha, Bool.true_or, Bool.or_true, not_true_eq_false] at h2
+        · simp only [hf, Bool.true_or, Bool.or_true, not_true_eq_false] at h2
         · exact absurd hd h3
 
 private def magTrunc (p : Nat) (em : Int) (mag : Nat) : Nat :=

@@ -416,6 +416,7 @@ private theorem symFop_ok {op : RedOp} {k : FKind} (hk : k ≠ .double) {ftz : B
             (gc (Int.u64 (a.val e.V k.bits)) (Int.u64 (b.val e.V k.bits))).bits := by
   unfold symFop at h; dsimp only at h
   have hk64 : k.bits ≤ 64 := fkind_bits_le k
+  have hkd : (k == .double) = false := by cases k <;> simp_all
   cases op with
   | sum =>
     simp only [Option.some.injEq, Prod.mk.injEq] at h
@@ -443,8 +444,9 @@ private theorem symFop_ok {op : RedOp} {k : FKind} (hk : k ≠ .double) {ftz : B
     simp only [Option.some.injEq, Prod.mk.injEq] at h
     obtain ⟨rfl, rfl⟩ := h
     refine ⟨by cases k <;> simp_all [Float.qnan, FKind.bits],
-      fun x y => ⟨fpick false (ftz && (k == .float || k == .bfloat)) k x y, false⟩,
-      by simp [fop], fun _ _ => rfl, fun a b ss r ss' hr => ?_⟩
+      fun x y => ⟨fpick false (ftz && (k == .float || k == .bfloat)) k x y,
+        k == .double && Sem.Float.isNaN .double x && Sem.Float.isNaN .double y⟩,
+      by simp [fop], fun _ _ => by simp [hkd], fun a b ss r ss' hr => ?_⟩
     obtain ⟨hf, hob⟩ := sm_liftD_ok hr
     obtain ⟨hs, hv⟩ := opaque_val hf
     refine ⟨⟨hs, fun x hx => hob ▸ hx⟩, fun e hg => ?_⟩
@@ -456,8 +458,9 @@ private theorem symFop_ok {op : RedOp} {k : FKind} (hk : k ≠ .double) {ftz : B
     simp only [Option.some.injEq, Prod.mk.injEq] at h
     obtain ⟨rfl, rfl⟩ := h
     refine ⟨by cases k <;> simp_all [Float.qnan, FKind.bits],
-      fun x y => ⟨fpick true (ftz && (k == .float || k == .bfloat)) k x y, false⟩,
-      by simp [fop], fun _ _ => rfl, fun a b ss r ss' hr => ?_⟩
+      fun x y => ⟨fpick true (ftz && (k == .float || k == .bfloat)) k x y,
+        k == .double && Sem.Float.isNaN .double x && Sem.Float.isNaN .double y⟩,
+      by simp [fop], fun _ _ => by simp [hkd], fun a b ss r ss' hr => ?_⟩
     obtain ⟨hf, hob⟩ := sm_liftD_ok hr
     obtain ⟨hs, hv⟩ := opaque_val hf
     refine ⟨⟨hs, fun x hx => hob ▸ hx⟩, fun e hg => ?_⟩
@@ -1138,7 +1141,7 @@ theorem symFloatCol_ok {op : RedOp} {k : FKind} {ftz : Bool} {scan : Option Bool
           refine ⟨hk, hle, by simp, fun e hge xsC hvSz hvEq => ?_⟩
           refine ⟨Array.replicate xsC.size (xsC.foldl (fun a b => (gc a b).bits) idn), ?_,
             by simp [hvSz], fun i hi => ?_⟩
-          · unfold floatCol; simp only [hfopC]; rfl
+          · unfold floatCol; simp only [hfopC, hkd, Bool.false_and]; rfl
           · have hr := hres e hge xsC hvSz hvEq
             have hfold_eq : (xsC.toList.take xs.toList.length).foldl (fun a b => (gc a b).bits) idn =
                 xsC.foldl (fun a b => (gc a b).bits) idn := by

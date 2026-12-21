@@ -131,7 +131,8 @@ out of range (`opSh` marks it from the result value; this is the same rule for a
 does not build the poison value). -/
 def shiftSh (line width : Nat) (x amt : Sh) (av : UInt64) : Sh :=
   let j := x.join amt
-  if shiftPoison width av && j.bad.isNone then { j with bad := some { kind := .overflow, line } }
+  if shiftPoison width av && j.bad.isNone then
+    { j with bad := some { kind := .overflow, line, taint := j.lvl != .exact } }
   else j
 
 theorem shiftSh_bad {line w : Nat} {x a : Sh} {av : UInt64} (h : shiftPoison w av = true) :

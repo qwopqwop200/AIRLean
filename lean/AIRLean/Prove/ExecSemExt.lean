@@ -153,11 +153,7 @@ private theorem fltIntr3_widths {name : String} {k : FKind} {ftz : Bool} {o : Op
 
 private theorem convWidth_of_some {t : String} {w : Nat} (h : convWidth? t = some w) :
     convWidth t = w := by
-  unfold convWidth? at h
-  dsimp only at h
-  split at h
-  · cases h; rfl
-  · cases h
+  simp [convWidth, h]
 
 theorem wp_extConvertVal {c : Code} {ctx : ThreadCtx} {name : String} {rty : Ty}
     {sat : Bool} {dk dt sk : String} {svs : List SV} {s : SS}
@@ -208,7 +204,7 @@ theorem wp_extConvertVal {c : Code} {ctx : ThreadCtx} {name : String} {rty : Ty}
       have hu : u64 (r.val e.V (convWidth dt)) =
           Opq.evalA (.fsatI (dk == "s") (convWidth dt) kf c.ftz) e.V y (.imm 0) (.imm 0) :=
         u64_opq_eq (o := .fsatI (dk == "s") (convWidth dt) kf c.ftz) hw (fkind_bits_le kf) (fkind_bits_le kf) (fkind_bits_le kf) (v1 g)
-      exact ⟨rfl, _, by simp only [List.map, SV.toVal, List.toArray]; exact IntObl.call_convert_fi hconv hdk h0 hw _,
+      exact ⟨rfl, _, by simp only [List.map, SV.toVal, List.toArray]; exact IntObl.call_convert_fi hconv hdk hwdt h0 hw _,
         by show Val.int _ _ = Val.int _ (u64 (r.val e.V (convWidth dt))); rw [hu]; rfl⟩
     · exact wp_unsup
   · -- int -> int
@@ -221,7 +217,7 @@ theorem wp_extConvertVal {c : Code} {ctx : ThreadCtx} {name : String} {rty : Ty}
       simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq, okW, decide_eq_true_eq] at hk
       obtain ⟨⟨⟨⟨hdk, hsk⟩, h01, hw1⟩, h02, hw2⟩, _⟩ := hk
       have hcall := IntObl.call_convert_ii (L := c.L) (ftz := c.ftz) (ctx := ctx)
-        (rty := rty) (pm := pm) hconv hdk hsk h01 hw1 h02 hw2 (y.val e.V w1)
+        (rty := rty) (pm := pm) hconv hdk hsk hwdt h01 hw1 h02 hw2 (y.val e.V w1)
       cases sat
       · simp only [Bool.false_eq_true, ↓reduceIte] at hcall ⊢
         split
@@ -1505,8 +1501,8 @@ private theorem vec_call_of_expect {L : Layout} {ftz : Bool} {ctx : ThreadCtx} {
             rw [int_call_of_llvm hsp hb_ok rfl] at hc
             simp only [Int.V.llvmIntr, List.map_cons, List.map_nil, List.getD_eq_getElem?_getD,
               List.getElem?_eq_getElem (by omega : i < es.length), Option.getD_some,
-              Array.getElem!_eq_getD, Array.getD_eq_getD_getElem?, List.getElem?_toArray,
-              List.getElem?_cons_zero, Option.getD_some, pure, Except.pure,
+              Array.getElem?_eq_getElem (by simp : 0 < #[es[i].toVal V, (cb[i]?.getD .unset).toVal V].size),
+              List.getElem_toArray, List.getElem_cons_zero, pure, Except.pure,
               Except.ok.injEq, Prod.mk.injEq, Option.some.injEq] at hc
             simpa using hc.1.symm
           have hb_ok : "expect" ≠ "lifetime" ∧ "expect" ≠ "memcpy" ∧ "expect" ≠ "memmove" ∧
@@ -1516,8 +1512,8 @@ private theorem vec_call_of_expect {L : Layout} {ftz : Bool} {ctx : ThreadCtx} {
           simp only [Concrete.ops, hpm, bind, Except.bind]
           rw [int_call_of_llvm hsp hb_ok (by rw [hrty]; rfl)]
           simp only [Int.V.llvmIntr, List.map_cons, List.map_nil, SV.toVal, toValList_eq_map,
-            Array.getElem!_eq_getD, Array.getD_eq_getD_getElem?, List.getElem?_toArray,
-            List.getElem?_cons_zero, Option.getD_some, pure, Except.pure, hrs]
+            Array.getElem?_eq_getElem (by simp : 0 < #[Val.vec (es.map (SV.toVal V)).toArray, b.toVal V].size),
+            List.getElem_toArray, List.getElem_cons_zero, pure, Except.pure, hrs]
           rfl
       · simp [hes] at hcols
     | int _ _ | flt _ _ | ptr _ _ _ | agg _ | unset => simp at hsv0_vec
@@ -1584,12 +1580,12 @@ private theorem vec_call_of_llvm_abs {L : Layout} {ftz : Bool} {ctx : ThreadCtx}
               unfold Int.V.vecLen at hni ⊢
               rw [Array.findSome?_eq_none_iff] at hni ⊢
               intro v hv; exact hni v (by simp at hv ⊢; exact Or.inl hv)
-            have harg0i : (#[es[i].toVal V, b.toVal V] : Array Val)[0]! = es[i].toVal V := rfl
             simp only [Int.V.llvmIntr, List.map_cons, List.map_nil, List.getD_eq_getElem?_getD,
               List.getElem?_eq_getElem (by omega : i < es.length),
               List.getElem?_replicate, hi, ↓reduceIte, Option.getD_some,
+              Array.getElem?_eq_getElem (by simp : 0 < #[es[i].toVal V, b.toVal V].size),
               Array.getElem?_eq_getElem (by simp : 1 < #[es[i].toVal V, b.toVal V].size),
-              List.getElem_toArray, List.getElem_cons_succ, List.getElem_cons_zero, hfl, harg0i,
+              List.getElem_toArray, List.getElem_cons_succ, List.getElem_cons_zero, hfl,
               bind, Except.bind, Int.V.pure1, Int.V.lift, hnovi] at hci
             have heqi : (#[(es.map (SV.toVal V)).toArray]).map (·[i]!) = #[es[i].toVal V] := by
               apply Array.toList_inj.mp
@@ -1624,12 +1620,12 @@ private theorem vec_call_of_llvm_abs {L : Layout} {ftz : Bool} {ctx : ThreadCtx}
                   rw [hw0] at hci
                   simp only [pure, Except.pure, Except.ok.injEq, Prod.mk.injEq, Option.some.injEq] at hci
                   rw [← hci.1]; rfl
-          have harg0 : (#[(SV.vec es).toVal V, b.toVal V] : Array Val)[0]! = (SV.vec es).toVal V := rfl
           simp only [Concrete.ops, hpm, bind, Except.bind]
           rw [int_call_of_llvm hsp hb_ok (by rw [hrty]; rfl)]
           simp only [Int.V.llvmIntr, List.map_cons, List.map_nil,
+            Array.getElem?_eq_getElem (by simp : 0 < #[(SV.vec es).toVal V, b.toVal V].size),
             Array.getElem?_eq_getElem (by simp : 1 < #[(SV.vec es).toVal V, b.toVal V].size),
-            List.getElem_toArray, List.getElem_cons_succ, List.getElem_cons_zero, hfl, harg0,
+            List.getElem_toArray, List.getElem_cons_succ, List.getElem_cons_zero, hfl,
             bind, Except.bind, hlift]
           rfl
       · simp [hes] at hcols
@@ -1826,7 +1822,9 @@ private theorem extPureScalar_vecCallLift {c : Code} {ctx : ThreadCtx} {ety : Ty
                 unfold airAbsOf at habs; split at habs
                 · rename_i sfx1 sfx2 hsp
                   exact vec_call_of_pure_air hsp (air_fam_plain (by decide))
-                    (fun args hasz => by simp [Int.V.airIntr, array_singleton_eq (by simpa using hasz)]; rfl)
+                    (fun args hasz => by
+                      have hs1 : args = #[args[0]!] := (array_singleton_eq (by simpa using hasz)).symm
+                      rw [hs1]; simp [Int.V.airIntr]; rfl)
                     (hnv1 (by simp))
                 · cases habs
               · cases h

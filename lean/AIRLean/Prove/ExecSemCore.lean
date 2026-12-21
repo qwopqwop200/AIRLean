@@ -1630,7 +1630,6 @@ theorem wp_gepRest (L : Layout) : ∀ (svs : List SV) (vs : List Val) (t : Ty) (
       · rename_i n el hres
         split
         · rename_i i hi
-          simp only [hres, ite_true]
           refine wp_bind (wp_pure ?_)
           refine wp_bind (wp_sext e fun xi s1 h1 v1 => wp_bind (wp_bin e (by decide)
             fun d s2 h2 v2 => wp_bind (ih vs' el f hrest hl fun r s3 h3 v3 => wp_bin e (by decide)
@@ -1651,26 +1650,29 @@ theorem wp_gepRest (L : Layout) : ∀ (svs : List SV) (vs : List Val) (t : Ty) (
         · exact wp_bind wp_unsup
       · rename_i n el hres
         split
-        · rename_i i hi
-          simp only [hres, Bool.false_eq_true, ite_false]
-          refine wp_bind (wp_pure ?_)
-          refine wp_bind (wp_sext e fun xi s1 h1 v1 => wp_bind (wp_bin e (by decide)
-            fun d s2 h2 v2 => wp_bind (ih vs' el f hrest hl fun r s3 h3 v3 => wp_bin e (by decide)
-            fun r4 s4 h4 v4 => k r4 s4 (h1.trans (h2.trans (h3.trans h4))) fun g => ?_)))
-          have g3 := g.mono h4
-          have g2 := g3.mono h3
-          have g1 := g2.mono h2
-          obtain ⟨is', D, hm, hD, hr⟩ := v3 g3
-          refine ⟨_, sextIdx w (u64 (x.val e.V w)) * ((i.size : Nat) : Int) + D,
-            (hb _).mpr ⟨is', hm, rfl⟩, ?_, ?_⟩
-          · simp only [Layout.gepRest, hres, hi, hD, bind, Except.bind, pure, Except.pure]
-          · rw [v4 g]
-            show d.val e.V 64 + r.val e.V 64 = _
-            rw [hr, v2 g2]
-            show xi.val e.V 64 * BitVec.ofNat 64 i.size + _ = _
-            rw [v1 g1, sextIdx_u64 h0 hw, BitVec.ofInt_add, BitVec.ofInt_mul, BitVec.ofInt_natCast]
-            rfl
-        · exact wp_bind wp_unsup
+        · simp only [↓reduceIte]; exact wp_unsup
+        · rename_i hne
+          simp only [Bool.false_eq_true, ↓reduceIte]
+          split
+          · rename_i i hi
+            refine wp_bind (wp_pure ?_)
+            refine wp_bind (wp_sext e fun xi s1 h1 v1 => wp_bind (wp_bin e (by decide)
+              fun d s2 h2 v2 => wp_bind (ih vs' el f hrest hl fun r s3 h3 v3 => wp_bin e (by decide)
+              fun r4 s4 h4 v4 => k r4 s4 (h1.trans (h2.trans (h3.trans h4))) fun g => ?_)))
+            have g3 := g.mono h4
+            have g2 := g3.mono h3
+            have g1 := g2.mono h2
+            obtain ⟨is', D, hm, hD, hr⟩ := v3 g3
+            refine ⟨_, sextIdx w (u64 (x.val e.V w)) * ((i.size : Nat) : Int) + D,
+              (hb _).mpr ⟨is', hm, rfl⟩, ?_, ?_⟩
+            · simp [Layout.gepRest, hres, hne, hi, hD, bind, Except.bind, pure, Except.pure]
+            · rw [v4 g]
+              show d.val e.V 64 + r.val e.V 64 = _
+              rw [hr, v2 g2]
+              show xi.val e.V 64 * BitVec.ofNat 64 i.size + _ = _
+              rw [v1 g1, sextIdx_u64 h0 hw, BitVec.ofInt_add, BitVec.ofInt_mul, BitVec.ofInt_natCast]
+              rfl
+          · exact wp_bind wp_unsup
       · exact wp_unsup
     | _ => exact wp_unsup
 

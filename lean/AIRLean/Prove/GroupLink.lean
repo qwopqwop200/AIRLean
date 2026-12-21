@@ -1033,8 +1033,12 @@ theorem dec_leaf (L : Layout) (ftz : Bool) (t : Ty) (bs : ByteArray) (hs : bs.si
   show (if size L t < bs.size then _ else _) = _
   rw [ite_eq_right (by omega)]
   show L.readF (255 + 1) t bs _ 0 = _
-  simp only [Layout.readF, hr]
-  simp [hl, hp, hu]
+  rw [Layout.readF, hr]
+  cases t with
+  | vec n e => exact absurd rfl (hv n e)
+  | arr n e => exact absurd rfl (ha n e)
+  | struct fs pk => exact absurd rfl (hst fs pk)
+  | _ => simp [hl, hp, hu]
 
 /-- Decoding `w`-bit integer bytes. -/
 theorem dec_int (L : Layout) (ftz : Bool) {w : Nat} (hw : w ≤ 64) {bs : ByteArray}

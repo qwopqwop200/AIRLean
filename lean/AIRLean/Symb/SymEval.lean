@@ -425,9 +425,11 @@ def pvK {σ β : Type} (ops : Ops σ) (put : R Val → UInt8 → β) (fault : Fa
     let b := f base
     let is := idx.map f
     if isUnset b || is.any isUnset then fault (.unsupported "use of a local before its definition")
-    else if hasPoison b || is.any hasPoison then put (pure pz) 0
+    else if isPoison b || is.any isPoison then put (pure pz) 0
     else match b with
-      | .undef _ => put (pure (undefOf pz)) 0
+      | .undef _ =>
+        if is.any hasPoison then put (ops.gep srcTy fl b (is.map choose)) (undefNote (is.any hasUndef))
+        else put (pure (undefOf pz)) 0
       | _ => put (ops.gep srcTy fl b (is.map choose)) (undefNote (is.any hasUndef))
   | .extractelement v i pz =>
     match f v, f i with
@@ -1023,6 +1025,7 @@ def sgepRest (L : Layout) : Nat → B → Ty → List SV → Arg → Option (B �
         sgepRest L fuel b e rest acc'
       | _, _ => none
     | .vec _ e =>
+      if (match L.resolve e with | .int 1 => true | _ => false) then none else
       match L.info e, sgepIdx64 b sv with
       | .ok ie, some (b, iv) =>
         let (b, term) := sgepScale b iv ie.size

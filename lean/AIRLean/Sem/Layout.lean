@@ -53,7 +53,7 @@ def setAlign (tbl : List (Nat × Nat)) (bits abi : Nat) : List (Nat × Nat) :=
   (bits, abi) :: tbl.filter (·.1 != bits)
 
 /-- The layout of a module with datalayout string `dl`: every `iB:A...` and `vB:A...` part sets
-the ABI alignment of width `B` to `A / 8` bytes; other parts and unparsable ones are ignored. -/
+the ABI alignment of width `B` to `max 1 (A / 8)` bytes; other parts and unparsable ones are ignored. -/
 def Layout.parse (dl : String) (types : List (String × Ty) := []) : Layout :=
   (dl.splitOn "-").foldl (init := { types }) fun L part =>
     match part.toList with
@@ -63,8 +63,8 @@ def Layout.parse (dl : String) (types : List (String × Ty) := []) : Layout :=
         | b :: a :: _ =>
           match b.toNat?, a.toNat? with
           | some b, some a =>
-            if c == 'i' then { L with intAlign := setAlign L.intAlign b (a / 8) }
-            else { L with vecAlign := setAlign L.vecAlign b (a / 8) }
+            if c == 'i' then { L with intAlign := setAlign L.intAlign b (max 1 (a / 8)) }
+            else { L with vecAlign := setAlign L.vecAlign b (max 1 (a / 8)) }
           | _, _ => L
         | _ => L
       else L
@@ -151,7 +151,10 @@ def Layout.fieldOffsets (L : Layout) (fs : List Ty) (packed : Bool) : R (List Na
 element `i` is at `i * stride` (`Layout.field_offsets` in `layout.py`). -/
 def Layout.stride (L : Layout) : Ty → R Nat
   | .arr _ e => return (← L.info e).alloc
-  | .vec _ e => return (← L.info e).size
+  | .vec _ e =>
+    match L.resolve e with
+    | .int 1 => .error (.unsupported "stride of bit-packed <n x i1> vector")
+    | _ => return (← L.info e).size
   | t => .error (.unsupported s!"stride of a non-sequential type {repr t}")
 
 /-- The signed value of an index of width `w` (`w ≤ 64`; bits above `w` are ignored). -/
@@ -178,9 +181,12 @@ def Layout.gepRest (L : Layout) : Nat → Ty → List (Nat × UInt64) → R Int
     | .arr _ e => do
       let s := (← L.info e).alloc
       return sextIdx w b * s + (← L.gepRest fuel e rest)
-    | .vec _ e => do
-      let s := (← L.info e).size
-      return sextIdx w b * s + (← L.gepRest fuel e rest)
+    | .vec _ e =>
+      match L.resolve e with
+      | .int 1 => .error (.unsupported "GEP into bit-packed <n x i1> vector")
+      | _ => do
+        let s := (← L.info e).size
+        return sextIdx w b * s + (← L.gepRest fuel e rest)
     | t' => .error (.unsupported s!"GEP into non-aggregate {repr t'}")
 
 /-- The byte offset `getelementptr srcTy, base, idx...` adds to `base`. Indices are

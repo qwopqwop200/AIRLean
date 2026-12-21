@@ -478,8 +478,8 @@ def St.barrier (S : St) (flags : Nat) (hasSync : Bool) (ths : List Nat) (all : N
   let S := { S with epoch := S.epoch + 1, syncTaintTg := false,
                     tgm := if strict then S.tgm else {},
                     fired := S.fired.map fun _ => #[],
-                    mep1 := S.mep1 + (if flags &&& 1 != 0 then 1 else 0),
-                    mep3 := S.mep3 + (if flags &&& 2 != 0 then 1 else 0) }
+                    mep1 := S.mep1 + (if all &&& 1 != 0 then 1 else 0),
+                    mep3 := S.mep3 + (if all &&& 2 != 0 then 1 else 0) }
   if !hasSync then S else
   let get (j : Nat) (lv : Nat) : VC := let h := S.hb.getD j {}; if lv == 0 then h.vc0 else h.vc1
   let lvs := if all &&& 1 != 0 then [0, 1] else [1]
@@ -497,58 +497,66 @@ def St.own (S : St) (th lv : Nat) : VC :=
   VC.singleton S.tg ep th h.clk
 
 /-- `Machine.sync_atomic` of thread `th`'s atomic of kind `k` with `sem` at location `key`. -/
-def St.syncAtomic (S : St) (th : Nat) (key : Nat × Nat × Nat) (k : AKind) (sem : Sem) : St := Id.run do
+def St.syncAtomic (S : St) (th : Nat) (key : Nat × Nat × Nat) (k : AKind) (sem : Sem) : St :=
   let (order, scope, flags, llvm) := sem
-  let strong := (scope == 2 || scope == 3) && flags &&& 1 != 0 && !llvm
+  let devScope := (scope == 2 || scope == 3) && !llvm
+  let strong := devScope && flags &&& 1 != 0
   let tgScope := scope == 1 || scope == 2 || scope == 3
-  let tgStrong3 := tgScope && flags &&& 2 != 0 && !llvm
-  let tgStrong1 := tgScope && flags &&& 1 != 0 && !llvm
+  let tgAir := tgScope && !llvm
+  let tgStrong3 := tgAir && flags &&& 2 != 0
+  let tgStrong1 := tgAir && flags &&& 1 != 0
   let tgKey := (S.tg, key.2.1, key.2.2)
-  let mut h := S.hb.getD th {}
-  let mut S := S
   let ent? := S.sync.get? key
   let tgEnt? := S.syncTg.get? tgKey
   let acq := isAcq order
-  if k != .store then
-    S := { S with aread := true }
-    if let some (l0, l1, last) := ent? then
-      if !acq && last.any (· != S.tg) then S := { S with rf := S.rf.insert (S.tg, th) }
-      if !l0.isEmpty then
-        if acq && strong then h := { h with vc0 := vcJoin h.vc0 l0 }
-        else h := { h with pacq0 := vcJoin h.pacq0 l0 }
-      if !l1.isEmpty then
-        if acq then h := { h with vc1 := vcJoin h.vc1 l1 }
-        else h := { h with pacq1 := vcJoin h.pacq1 l1 }
-    if let some (lt3, lt1, ltw) := tgEnt? then
-      if !lt3.isEmpty then
-        if acq && tgStrong3 then h := { h with tg3 := vcJoin h.tg3 lt3 }
-        else h := { h with tgP3 := vcJoin h.tgP3 lt3 }
-      if !lt1.isEmpty then
-        if acq && tgStrong1 then h := { h with tg1 := vcJoin h.tg1 lt1 }
-        else h := { h with tgP1 := vcJoin h.tgP1 lt1 }
-      if !ltw.isEmpty then
-        if acq && (tgScope || llvm) then h := { h with tgW := vcJoin h.tgW ltw }
-        else h := { h with tgPW := vcJoin h.tgPW ltw }
-  if k == .load then return { S with hb := S.hb.setIfInBounds th h }
+  let S := if k != .store then
+      let rf := match ent? with
+        | some (_, _, last) => if !acq && last.any (· != S.tg) then S.rf.insert (S.tg, th) else S.rf
+        | none => S.rf
+      { S with aread := true, rf }
+    else S
+  let h := Id.run do
+    let mut h := S.hb.getD th {}
+    if k != .store then
+      if let some (l0, l1, _) := ent? then
+        if !l0.isEmpty then
+          if acq && strong then h := { h with vc0 := vcJoin h.vc0 l0 }
+          else if devScope then h := { h with pacq0 := vcJoin h.pacq0 l0 }
+        if !l1.isEmpty then
+          if acq then h := { h with vc1 := vcJoin h.vc1 l1 }
+          else h := { h with pacq1 := vcJoin h.pacq1 l1 }
+      if let some (lt3, lt1, ltw) := tgEnt? then
+        if !lt3.isEmpty then
+          if acq && tgStrong3 then h := { h with tg3 := vcJoin h.tg3 lt3 }
+          else if tgAir then h := { h with tgP3 := vcJoin h.tgP3 lt3 }
+        if !lt1.isEmpty then
+          if acq && tgStrong1 then h := { h with tg1 := vcJoin h.tg1 lt1 }
+          else if tgAir then h := { h with tgP1 := vcJoin h.tgP1 lt1 }
+        if !ltw.isEmpty then
+          if acq && (tgScope || llvm) then h := { h with tgW := vcJoin h.tgW ltw }
+          else if tgScope || llvm then h := { h with tgPW := vcJoin h.tgPW ltw }
+    return h
+  if k == .load then { S with hb := S.hb.setIfInBounds th h }
+  else
   let (e0, e1, _) := ent?.getD ({}, {}, none)
   let (et3, et1, etw) := tgEnt?.getD ({}, {}, {})
   let rel := isRel order
   let S' := { S with hb := S.hb.setIfInBounds th h }
-  let r0 := if rel && strong then vcJoin h.vc0 (S'.own th 0) else h.fvc0
+  let r0 := if rel && strong then vcJoin h.vc0 (S'.own th 0) else if devScope then h.fvc0 else {}
   let r1 := if rel then vcJoin h.vc1 (S'.own th 1) else h.fvc1
-  let rt3 := if rel && tgStrong3 then vcJoin h.tg3 (S'.own th 3) else h.tgF3
-  let rt1 := if rel && tgStrong1 then vcJoin h.tg1 (S'.own th 0) else h.tgF1
-  let rtw := if rel && (tgScope || llvm) then vcJoin h.tgW (S'.own th 1) else h.tgFW
+  let rt3 := if rel && tgStrong3 then vcJoin h.tg3 (S'.own th 3) else if tgAir then h.tgF3 else {}
+  let rt1 := if rel && tgStrong1 then vcJoin h.tg1 (S'.own th 0) else if tgAir then h.tgF1 else {}
+  let rtw := if rel && (tgScope || llvm) then vcJoin h.tgW (S'.own th 1) else if tgScope || llvm then h.tgFW else {}
   let (e0, e1) := if k == .store then (r0, r1)
     else (if r0.isEmpty then e0 else vcJoin e0 r0, if r1.isEmpty then e1 else vcJoin e1 r1)
   let (et3, et1, etw) := if k == .store then (rt3, rt1, rtw)
     else (if rt3.isEmpty then et3 else vcJoin et3 rt3,
           if rt1.isEmpty then et1 else vcJoin et1 rt1,
           if rtw.isEmpty then etw else vcJoin etw rtw)
-  if rel then h := { h with clk := h.clk + 1 }
-  return { S with sync := S.sync.insert key (e0, e1, some S.tg),
-                  syncTg := S.syncTg.insert tgKey (et3, et1, etw),
-                  hb := S.hb.setIfInBounds th h }
+  let h := if rel then { h with clk := h.clk + 1 } else h
+  { S with sync := S.sync.insert key (e0, e1, some S.tg),
+           syncTg := S.syncTg.insert tgKey (et3, et1, etw),
+           hb := S.hb.setIfInBounds th h }
 
 /-- `Machine.sync_fence` of thread `th`. -/
 def St.syncFence (S : St) (th : Nat) (sem : Sem) : St :=
@@ -728,6 +736,27 @@ def conflict (C : Cfg) (S : St) (space alloc w : Nat) (r : Rec) (a : Access) (ma
     return (S, some { info := { info .dev with syncNote := note, relaxed },
                       definite := !(tierT || note), deferrable := a.plain })
 
+/-- One comparison step of `recWord` against recorded access `r` at slot index `i`. -/
+def recStep (C : Cfg) (space alloc w : Nat) (mask : UInt8) (a : Access) (snap : UInt32)
+    (full : Bool) (S : St) (outs : Array Out) (mine : Option Nat) (i : Nat) (r : Rec) :
+    Except String (St × Array Out × Option Nat) := do
+  if r.tg == S.tg && r.th == a.th then
+    return (S, outs, if r.write == a.write && r.atomic == a.atomic then some i else mine)
+  if r.mask &&& mask == 0 || !(a.write || r.write) || (a.atomic && r.atomic) then
+    return (S, outs, mine)
+  let (S', o) ← conflict C S space alloc w r a mask snap full
+  return (S', match o with | some o => outs.push o | none => outs, mine)
+
+/-- Loop over `.many rs` in `recWord`, total by `rs.size - i`. -/
+def recWordMany (C : Cfg) (space alloc w : Nat) (mask : UInt8) (a : Access) (snap : UInt32)
+    (full : Bool) (rs : Array Rec) (i : Nat) (S : St) (outs : Array Out) (mine : Option Nat) :
+    Except String (St × Array Out × Option Nat) :=
+  if h : i < rs.size then do
+    let (S', outs', mine') ← recStep C space alloc w mask a snap full S outs mine i rs[i]
+    recWordMany C space alloc w mask a snap full rs (i + 1) S' outs' mine'
+  else pure (S, outs, mine)
+termination_by rs.size - i
+
 /-- `Machine._rec_word`: compare with the other threads' records of the word, then update this
 thread's record of the same kind or add one (`WordSlot` inline fast path). -/
 def recWord (C : Cfg) (S : St) (space alloc w : Nat) (ent : WordSlot) (mask : UInt8)
@@ -742,34 +771,19 @@ def recWord (C : Cfg) (S : St) (space alloc w : Nat) (ent : WordSlot) (mask : UI
   | .empty => return (S, .one fresh, outs)
   | _ =>
     let full := ent.size ≥ C.maxRecs
-    let step (S : St) (outs : Array Out) (mine : Option Nat) (i : Nat) (r : Rec) :
-        Except String (St × Array Out × Option Nat) := do
-      if r.tg == S.tg && r.th == a.th then
-        return (S, outs, if r.write == a.write && r.atomic == a.atomic then some i else mine)
-      if r.mask &&& mask == 0 || !(a.write || r.write) || (a.atomic && r.atomic) then
-        return (S, outs, mine)
-      let (S', o) ← conflict C S space alloc w r a mask snap full
-      return (S', match o with | some o => outs.push o | none => outs, mine)
     let (S, outs, mine) ← match ent with
       | .empty => pure (S, outs, none)
-      | .one r0 => step S outs none 0 r0
+      | .one r0 => recStep C space alloc w mask a snap full S outs none 0 r0
       | .two r0 r1 => do
-        let (S, outs, mine) ← step S outs none 0 r0
-        step S outs mine 1 r1
-      | .many rs => do
-        let mut S := S
-        let mut outs := outs
-        let mut mine : Option Nat := none
-        for h : i in [0:rs.size] do
-          let (S', outs', mine') ← step S outs mine i rs[i]
-          S := S'; outs := outs'; mine := mine'
-        pure (S, outs, mine)
+        let (S, outs, mine) ← recStep C space alloc w mask a snap full S outs none 0 r0
+        recStep C space alloc w mask a snap full S outs mine 1 r1
+      | .many rs => recWordMany C space alloc w mask a snap full rs 0 S outs none
     let ent := match mine with
       | some i =>
         let m := ent.get! i
-        if m.epoch == S.epoch || m.mask &&& ~~~mask == 0 then
+        let old := m.mask &&& ~~~mask
+        if old == 0 || (m.epoch == S.epoch && m.clk == clk && m.phase == ph) then
           let (mask', snap') := if m.epoch == S.epoch then
-              let old := m.mask &&& ~~~mask
               -- this thread's own last value of the bytes it wrote before (`flush_ww`)
               let snap' := if a.write && old != 0 then
                   (if old &&& 1 != 0 then m.snap &&& 0xFF else snap &&& 0xFF) |||
@@ -785,26 +799,31 @@ def recWord (C : Cfg) (S : St) (space alloc w : Nat) (ent : WordSlot) (mask : UI
       | none => if ent.size < C.maxRecs || ent.isEmpty then ent.push fresh else ent
     return (S, ent, outs)
 
-/-- `Machine.rec`: record an access of `n` bytes at `off` of allocation `alloc` in address space
-`space` (`snapOf w`: word `w` after the access), with the races it makes. -/
-def access (C : Cfg) (S : St) (a : Access) (space alloc off n : Nat) (snapOf : Nat → UInt32) :
-    Except String (St × Array Out) := do
-  let isTg := space == 3
-  let mut tbl := if isTg then S.tgm else S.dev
-  let mut S := if isTg then { S with tgm := {} } else { S with dev := {} }
-  let mut outs := #[]
-  for w in [off / 4 : (off + n - 1) / 4 + 1] do
+/-- Loop over word indices `[w, hiW)` in `access`, total by `hiW - w`. -/
+def accessLoop (C : Cfg) (a : Access) (space alloc off n : Nat) (snapOf : Nat → UInt32)
+    (w hiW : Nat) (tbl : Std.HashMap UInt64 WordSlot) (S : St) (outs : Array Out) :
+    Except String (Std.HashMap UInt64 WordSlot × St × Array Out) :=
+  if w < hiW then do
     let lo := max off (w * 4)
     let hi := min (off + n) (w * 4 + 4)
     let mask : UInt8 := ((1 <<< (hi - lo).toUInt8) - 1) <<< (lo - w * 4).toUInt8
     let k := key alloc w
     let snap := if a.write then snapOf w else 0
     let ent := (tbl.get? k).getD .empty
-    tbl := tbl.erase k
+    let tbl := tbl.erase k
     let (S', ent, outs') ← recWord C S space alloc w ent mask a snap outs
-    S := S'
-    tbl := tbl.insert k ent
-    outs := outs'
+    accessLoop C a space alloc off n snapOf (w + 1) hiW (tbl.insert k ent) S' outs'
+  else pure (tbl, S, outs)
+termination_by hiW - w
+
+/-- `Machine.rec`: record an access of `n` bytes at `off` of allocation `alloc` in address space
+`space` (`snapOf w`: word `w` after the access), with the races it makes. -/
+def access (C : Cfg) (S : St) (a : Access) (space alloc off n : Nat) (snapOf : Nat → UInt32) :
+    Except String (St × Array Out) := do
+  let isTg := space == 3
+  let tbl := if isTg then S.tgm else S.dev
+  let S := if isTg then { S with tgm := {} } else { S with dev := {} }
+  let (tbl, S, outs) ← accessLoop C a space alloc off n snapOf (off / 4) ((off + n - 1) / 4 + 1) tbl S #[]
   return (if isTg then { S with tgm := tbl } else { S with dev := tbl }, outs)
 
 /-- `Machine.flush_ww`: the write/write races of the interval that ends. Benign when the writers'

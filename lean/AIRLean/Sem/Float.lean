@@ -603,7 +603,7 @@ def fma (k : FKind) (ftz : Bool) (a b c : UInt64) : FRes :=
 def fdim (k : FKind) (ftz : Bool) (a b : UInt64) : FRes :=
   let x := fz32 k ftz a
   let y := fz32 k ftz b
-  if isNaN k x || isNaN k y then ⟨qnan k, false⟩
+  if isNaN k x || isNaN k y then ⟨qnan k, k == .double⟩
   else if key k x > key k y then wrapBin .sub k ftz a b
   else ⟨0, false⟩
 
@@ -697,7 +697,11 @@ def fpowi (x : _root_.Float) (n : Int) : _root_.Float :=
       if k > 100000 then
         if x == 1.0 then 1.0
         else if x == -1.0 then if k % 2 == 0 then 1.0 else -1.0
-        else x ^ (_root_.Float.ofNat k)
+        else
+          let r := x.abs ^ (_root_.Float.ofNat k)
+          if k % 2 == 1 && !x.isNaN && (x.toBits &&& 0x8000000000000000 != 0) then
+            _root_.Float.ofBits (r.toBits ||| 0x8000000000000000)
+          else r
       else Id.run do
         let mut base := x
         let mut acc : _root_.Float := 1.0
@@ -796,7 +800,7 @@ def fract (k : FKind) (ftz : Bool) (a : UInt64) : UInt64 :=
     if toF64 k d < top then ofF64 k ftz (toF64 k d + 0) else ofF64 k ftz top
 
 def fractR (k : FKind) (ftz : Bool) (a : UInt64) : FRes :=
-  let approx := k == .double || (k == .half && (isInf k a || isNaN k a))
+  let approx := k == .double || k == .bfloat || (k == .half && (isInf k a || isNaN k a))
   ⟨fract k ftz a, approx⟩
 
 /-- `mix(x, y, a)` as the GPU computes it (MEASURED on M4 Pro, `eval/research/probes/fp.py`

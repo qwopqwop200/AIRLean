@@ -341,13 +341,20 @@ def extractValueSh (agg : Shd) : List Nat → Shd
   | [] => agg
   | i :: is => extractValueSh (agg.get i) is
 
-def insertValueSh (agg elt : Shd) (n : Nat) : List Nat → Shd
+def insertValueSh (agg elt : Shd) (v : Val) : List Nat → Shd
   | [] => elt
   | i :: is =>
-    let xs := match agg with
-      | .many xs => xs
-      | .one _ => Array.replicate n agg
-    .many (xs.modify i fun x => insertValueSh x elt n is)
+    match v with
+    | .agg es =>
+      let xs := match agg with
+        | .many xs => xs
+        | .one _ => Array.replicate es.size agg
+      .many (xs.modify i fun x => insertValueSh x elt (es.getD i default) is)
+    | _ =>
+      let xs := match agg with
+        | .many xs => xs
+        | .one _ => #[]
+      .many (xs.modify i fun x => insertValueSh x elt default is)
 
 /-! ## Memory -/
 

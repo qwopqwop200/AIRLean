@@ -57,7 +57,7 @@ class Layout:
                 try:
                     bits, abi = part[1:].split(":")[:2]
                     (self.int_align if part[0] == "i" else self.vec_align)[int(bits)] = \
-                        int(abi) // 8
+                        max(1, int(abi) // 8)
                 except ValueError:
                     pass
         self._cache = {}
@@ -153,6 +153,9 @@ class Layout:
             al = self.alloc_size(t.elem)
             offs = [i * al for i in range(t.n)]
         elif isinstance(t, VecType):
+            et = self.resolve(t.elem)
+            if isinstance(et, IntType) and et.bits == 1:
+                raise Unsupported(f"field_offsets of bit-packed <{t.n} x i1> vector")
             es = self.size(t.elem)
             offs = [i * es for i in range(t.n)]
         r = tuple(offs)

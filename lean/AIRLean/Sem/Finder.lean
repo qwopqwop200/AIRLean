@@ -282,7 +282,7 @@ def schedDep (aw : Std.HashMap (Nat × Nat × Nat) Awr) (key : Nat × Nat × Nat
   let w? := aw.get? key
   let dep := match k, w? with
     | .rmw, _ => true
-    | .load, some w => w.lins.size > 1 || !w.lins.contains lin ||
+    | .load, some w => w.lins.size > 1 || !w.lins.contains lin || w.tids.size > 1 ||
         (w.epoch == ep && w.tids.any (· != tid))
     | _, _ => false
   if k == .load then (aw, dep) else
@@ -391,9 +391,11 @@ structure Acc where
   /-- The atomic writers by location (`Machine.awr`), kept across threads by the run loop: by
   threadgroup (`Awr`; 0 for device memory), allocation and offset. -/
   awr : Std.HashMap (Nat × Nat × Nat) Awr := {}
-  /-- The threadgroup (`Awr`) and its barrier epoch. -/
+  /-- The threadgroup (`Awr`) and its barrier epochs (total, device-ordered, threadgroup-ordered). -/
   lin : Nat := 0
   epoch : Nat := 0
+  epDev : Nat := 0
+  epTg : Nat := 0
   /-- A tainted branch decided a synchronisation (`RaceDet.St`). -/
   syncTaint : Bool := false
   /-- The messages of the poison values instructions made (`tagOvf`), kept across threads by
@@ -848,7 +850,13 @@ def intLeaves (L : Layout) : Nat → Ty → Nat → Option (Array (Nat × Nat))
     | .float _ => some #[]
     | .int w => some #[(o, (w + 7) / 8)]
     | .ptr .. => some #[(o, 8)]
-    | t@(.vec n e) | t@(.arr n e) => do
+    | t@(.vec n e) =>
+      match L.resolve e with
+      | .int 1 => if n == 0 then some #[] else some #[(o, (n + 7) / 8)]
+      | _ => do
+        let s ← (L.stride t).toOption
+        (List.range n).foldlM (fun acc i => return acc ++ (← intLeaves L f e (o + i * s))) #[]
+    | t@(.arr n e) => do
       let s ← (L.stride t).toOption
       (List.range n).foldlM (fun acc i => return acc ++ (← intLeaves L f e (o + i * s))) #[]
     | .struct fs packed => do
@@ -898,8 +906,9 @@ bytes' shadow, tainted when the value returned is the schedule's choice (`schedD
 def atomicDone (ft : FT) (p : PendAt) (wrote : Option ByteArray) (ms : MemShs) (fs : Acc) :
     FT × MemShs × Acc :=
   let k : AKind := if p.storeOnly then .store else if wrote.isSome then .rmw else .load
+  let ep := if p.space == 3 then fs.epTg else fs.epDev
   let (awr, dep) := schedDep fs.awr (if p.space == 3 then fs.lin else 0, p.alloc, p.off) fs.lin
-    fs.epoch ft.g.t.ctx.tidx k
+    ep ft.g.t.ctx.tidx k
   let fs := { fs with awr }
   let (ms, fs) := match wrote with
     | some nb =>
@@ -1251,11 +1260,13 @@ def matAddrs (ft : FT) (esz : Nat) (opnds : Array Opnd) (args : Array Val) (pi :
     | .error f => throw (faultText f)
   -- (ptr, extent, stride, origin), or (ptr, elements_per_row, origin, transpose) whose stride
   -- comes from elements_per_row
-  let (sr, orr) := if args[pi + 1]? matches some (.int ..) then (pi + 1, pi + 2) else (pi + 2, pi + 3)
+  let hasTrans : Bool := match args[pi + 1]? with | some (.int ..) => true | _ => false
+  let (sr, orr) := cond hasTrans (pi + 1, pi + 2) (pi + 2, pi + 3)
   let sa (i : Nat) : Sh := (shOf ft.sh.regs (opnds.getD i (.const unset))).summary
+  let sh := CollSh.comb (CollSh.comb (sa pi) (sa orr)) (sa sr)
+  let sh := cond hasTrans (CollSh.comb sh (sa (pi + 3))) sh
   let p := args.getD pi default
-  pure (CollSh.comb (CollSh.comb (sa pi) (sa orr)) (sa sr), GroupEval.offsetPtr p d0,
-    GroupEval.offsetPtr p d1)
+  pure (sh, GroupEval.offsetPtr p d0, GroupEval.offsetPtr p d1)
 
 /-- One element of a `simdgroup_matrix` load: of type `ety` at `p`, through an address with
 shadow `a` (as `fnext.load`): the findings, the element's shadow, and where it is read (none:
@@ -1797,7 +1808,7 @@ def fnextStore (nextF go : FT → MemShs → Acc → Res) (ft : FT) (ins : PI) (
       | some lt => if (i.space == 1 || i.space == 2) && sv.summary.bad.isSome then
           reportable (c.env.extent? q.alloc) i.space q.off n sv lt else none
       | none => if (i.space == 1 || i.space == 2) && sv.summary.bad.isSome then
-          some (sv.summary, false) else none
+          some (sv.summary, sv.summary.bad.any fun (b : Bad) => b.kind == Kind.stale) else none
     let (out, sv, note) := match rep with
       | some (s, unknown) =>
         let f := (Finding.use? line pa s .store).map fun (f : Monitor.Finding) =>
@@ -2023,7 +2034,7 @@ def fnextAtomic (nextF go : FT → MemShs → Acc → Res) (ft : FT) (ins : PI) 
     -- value's, of a read-modify-write with the old value's; raised on a tainted path
     let nv := match exp with
       | some (_, _, es) => comb sv es
-      | none => sv
+      | none => if cO.isSome then comb sv sc else sv
     let storeOnly := airOp == "store"
     let ns := if storeOnly then nv else comb nv osh
     let ns := if taint then ns.raise else ns
@@ -2342,6 +2353,7 @@ def fnextPrivMat (go : FT → MemShs → Acc → Res) (ft : FT) (ins : PI) (name
 
 def fnextGoUlp (ft : FT) (ins : PI) (high : Bool) (o : Eval.Out Concrete.Priv Unit) (sh' : TSh) :
     Eval.Out Concrete.Priv Unit × TSh × Std.HashMap Nat SpecUlp.Interval :=
+  if c.dx.isSome then (o, sh', {}) else
   let fm := ins.note &&& Eval.noteFastMath != 0
   let needUlp := !ft.ivs.isEmpty || (match ins.op with
     | .ext name (.float k) _ => (SpecUlp.specUlp name k fm).isSome
@@ -2513,7 +2525,7 @@ def fnextGoTail (nextF go : FT → MemShs → Acc → Res) (ft : FT) (ins : PI)
       go (noteOrigin ft ins.line (sh'.regs.getD ins.dst .exact)) ms fs
     | .ibin .. | .cast .. =>
       let ft := { ft with g := { ft.g with t := t', pm }, sh := sh' }
-      go (if ft.partRead then narrow (insFn c t').code ft ins else ft) ms fs
+      go (if ft.partRead && !c.ptrLines.contains ins.line then narrow (insFn c t').code ft ins else ft) ms fs
     | .alloca .. =>
       let ft := match t'.regs[ins.dst]? with
         | some (.ptr _ q) => { ft with allocas := ft.allocas.insert q.alloc ins.line }
@@ -2860,6 +2872,8 @@ structure Run where
   whether the static initialisers run (`Machine.run_static_inits`: threadgroup -1). -/
   awr : Std.HashMap (Nat × Nat × Nat) Awr := {}
   epoch : Nat := 0
+  epDev : Nat := 0
+  epTg : Nat := 0
   init : Bool := false
   /-- Race detection: what it knows of the program, its records (`RaceDet`). -/
   rc : RaceDet.Cfg := {}
@@ -2978,7 +2992,7 @@ def Run.addAll (r : Run) (fs : Array Fnd) (defer : Bool := true) (drop : Bool :=
 
 /-- A new threadgroup of `n` threads. -/
 def Run.startTg (r : Run) (n : Nat) : Run :=
-  { r with rd := r.rd.start r.tgs n, tgs := r.tgs + 1, pending := #[] }
+  { r with rd := r.rd.start r.tgs n, tgs := r.tgs + 1, pending := #[], epDev := 0, epTg := 0 }
 
 /-- A parked threadgroup's part of the run (`TGState`): its race records and clocks, barrier
 interval, held uses of uninitialised threadgroup memory and the byte shadows of its threadgroup
@@ -2986,17 +3000,19 @@ memory `ids`. -/
 structure TgPart where
   rd : RaceDet.St
   epoch : Nat
+  epDev : Nat := 0
+  epTg : Nat := 0
   pending : Array Fnd
   sh : Array (Nat × MemSh × AddrSpace)
 
 def Run.park (r : Run) (ids : Array Nat) : TgPart :=
-  { rd := r.rd, epoch := r.epoch, pending := r.pending,
+  { rd := r.rd, epoch := r.epoch, epDev := r.epDev, epTg := r.epTg, pending := r.pending,
     sh := ids.filterMap fun id => (r.ms.get? id).map (id, ·) }
 
 /-- Resume a parked threadgroup: its part, the launch's records and clocks of now. -/
 def Run.unpark (r : Run) (p : TgPart) : Run :=
   let d := p.rd
-  { r with epoch := p.epoch, pending := p.pending,
+  { r with epoch := p.epoch, epDev := p.epDev, epTg := p.epTg, pending := p.pending,
            ms := p.sh.foldl (fun ms (id, x) => ms.insert id x) r.ms,
            rd := { r.rd with tgm := d.tgm, tg := d.tg, epoch := d.epoch, phase := d.phase,
                              fired := d.fired, raced := d.raced, ww := d.ww, wwAt := d.wwAt,
@@ -3170,6 +3186,22 @@ def Run.sparseAccess (r : Run) (l : Loc) (n : Nat) (bs : Option ByteArray) :
   | some bs =>
     let (d, s) := Sparse.store d s l.off bs (4 ≤ l.space)
     .ok ({ r with ms, sparse := sp.insert l.alloc (d, s) }, .empty)
+
+/-- Record a clamped device-memory read window `[lo, min hi size)` in `devOv.reads`
+(parallel TG conflict detection for neighbor-byte probes such as `nanBits`). -/
+def Run.recordDevRead (r : Run) (m : Mem) (alloc lo hi : Nat) : Run :=
+  match r.devOv with
+  | some ov =>
+    if ov.tgIds.contains alloc then r
+    else
+      let sz := ((m.get? alloc).map (·.data.size)).getD 0
+      let hi' := min hi sz
+      if lo < hi' then
+        let r0 := { r with devOv := none }
+        let ⟨tgIds, pages, reads, writes, spun⟩ := ov
+        { r0 with devOv := some ⟨tgIds, pages, DevOv.pushRange reads alloc lo (hi' - lo), writes, spun⟩ }
+      else r
+  | none => r
 
 /-- A load of shared memory: a sparse buffer's pages (`Run.sparseAccess`), else `Concrete.bytes`
 (`why`: the reason a fault there gives). -/
@@ -3382,7 +3414,8 @@ def tstate (st : GSt) (r : Run) (fts : Std.HashMap Nat FT) : TS :=
   { fts, r, mem := st.mem,
     acc := { nan := r.nan, rt := r.rt, lvl := r.mwLvl, awr := r.awr, ovf := r.ovf, frees := r.frees,
              emu64 := r.emu64, oobw := r.oobw, tex := r.tex,
-             lin := if r.init then 0 else st.tg + 1, epoch := r.epoch } }
+             lin := if r.init then 0 else st.tg + 1, epoch := r.epoch,
+             epDev := r.epDev, epTg := r.epTg } }
 
 /-- The run after a tensor operation's state `ts`: what it collected (as `act`'s `run`), and the
 interpreter's stop (`Tensor.Err.stop`). -/
@@ -3543,6 +3576,7 @@ def tensorFire (st : GSt) (r : Run) : Except String (Option (GSt × Run)) := do
   let r := { r with ms := {} }
   let acc0 : Acc := { nan := r.nan, rt := r.rt, lvl := r.mwLvl, awr := r.awr, ovf := r.ovf, frees := r.frees, emu64 := r.emu64, oobw := r.oobw, tex := r.tex, dx := r.dx,
                       lin := if r.init then 0 else st.tg + 1, epoch := r.epoch,
+                      epDev := r.epDev, epTg := r.epTg,
                       tr := r.tr.map (·.segment) }
   actRunPost j st r (fnext c { s with lazy := false } ms acc0)
 
@@ -3569,19 +3603,20 @@ def act (st : GSt) (r : Run) (j : Nat) : Except String (GSt × Run) := do
   | .load l n line s k =>
     let (r, bs) ← load r st.mem l n "shared load fault"
     -- non-float bits of a NaN the kernel stored: APPROX (`Machine.load_slow`)
-    let s ← match s.nanLd with
-      | none => pure s
+    let (r, s) ← match s.nanLd with
+      | none => pure (r, s)
       | some ty =>
+        let r := r.recordDevRead st.mem l.alloc (l.off - 3) (l.off + n + 3)
         let s := { s with nanLd := none }
         match nanBits c.env.layout ty l.off fun o =>
             match load r st.mem { l with off := o } 1 "" with
             | .ok (_, b) => b[0]?
             | .error _ => none with
         | none => .error s!"load of NaN bits at line {line}"
-        | some false => pure s
+        | some false => pure (r, s)
         | some true =>
           let d := s.g.t.pending
-          pure { s with sh := { s.sh with regs := s.sh.regs.modify d Shd.approx } }
+          pure (r, { s with sh := { s.sh with regs := s.sh.regs.modify d Shd.approx } })
     let (r, s) ← r.access j s l n false false line st.mem
     run (k s bs) { st with cur := j } r
   | .store l bs line s =>
@@ -3839,7 +3874,10 @@ inductive TgStep where
     let all := waiting.foldl (fun a j => a &&& fl st.ths[j]!) flags
     let rd := r.rd.barrier flags r.rc.usesAtomics waiting all r.rc.strict
     match Group.fireBarrier lazyNext st with
-    | .ok st => return .cont st { r with epoch := r.epoch + 1, rd,
+    | .ok st => return .cont st { r with epoch := r.epoch + 1,
+                                         epDev := r.epDev + (if all &&& 1 != 0 then 1 else 0),
+                                         epTg := r.epTg + (if all &&& 2 != 0 then 1 else 0),
+                                         rd,
                                          tex := if all &&& 4 != 0 then r.tex.clearRaces else r.tex }
     | .error (.fault _ _ _ (.unsupported w), _) => throw w
     | .error (e, _) => throw s!"barrier: {repr e}"

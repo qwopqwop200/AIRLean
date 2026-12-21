@@ -495,9 +495,18 @@ def gepRest (L : Layout) (t : Ty) : List SV → SM Arg
       let .ok offs := L.fieldOffsets fs packed | unsup "GEP: struct layout"
       let r ← gepRest L f rest
       bin .add 64 (.imm (offs.getD k 0)) r
-    | .arr _ e | .vec _ e =>
+    | .arr _ e =>
       let s ← match L.info e with
-        | .ok i => pure (if (L.resolve t matches .arr ..) then i.alloc else i.size)
+        | .ok i => pure i.alloc
+        | .error _ => unsup "GEP: layout"
+      let xi ← sext w 64 x
+      let d ← bin .mul 64 xi (.imm s)
+      let r ← gepRest L e rest
+      bin .add 64 d r
+    | .vec _ e =>
+      if (match L.resolve e with | .int 1 => true | _ => false) then unsup "GEP: i1 vector" else
+      let s ← match L.info e with
+        | .ok i => pure i.size
         | .error _ => unsup "GEP: layout"
       let xi ← sext w 64 x
       let d ← bin .mul 64 xi (.imm s)
@@ -651,13 +660,12 @@ def convFKind (t : String) : Option FKind :=
   | "f32" => some .float | "f16" => some .half | "bf16" => some .bfloat | "f64" => some .double
   | _ => none
 
-def convWidth (t : String) : Nat :=
-  (((t.dropWhile fun c => c == 'v' || c.isDigit).toString).drop 1).toString.toNat!
-
 /-- Total width parser for `air.convert` integer target suffixes (avoids panicking on malformed names). -/
 def convWidth? (t : String) : Option Nat :=
-  let s := (((t.dropWhile fun c => c == 'v' || c.isDigit).toString).drop 1).toString
-  if s.isNat then some s.toNat! else none
+  let s := (t.dropWhile fun c => c == 'v' || c.isDigit).toString
+  if s.startsWith "i" then (s.drop 1).toString.toNat? else none
+
+def convWidth (t : String) : Nat := (convWidth? t).getD 0
 
 /-- Exact 1-operand scalar float intrinsics (`llvm.*` and `air.*`, `exactOnly` already gated). -/
 def fltIntr1 (name : String) (k : FKind) (ftz : Bool) : Option Opq :=

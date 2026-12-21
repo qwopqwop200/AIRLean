@@ -42,14 +42,30 @@ or `gep-roundtrip`). -/
 structure RuleOK (P : Fnd → Prop) : Prop where
   /-- `P` ignores the table-stamped fields `count` and `mw`. -/
   stable : ∀ f c m, P f → P { f with count := c, mw := m }
-  /-- Any DEFINITE `raceFnd` (from `RaceDet` or a `raceUse` upgrade in `Run.add`). -/
-  race : ∀ info : RaceDet.Info, P (raceFnd info true)
+  /-- Any DEFINITE non-benign `raceFnd` (from `RaceDet` or a `raceUse` upgrade in `Run.add`). -/
+  race : ∀ info : RaceDet.Info, (!(info.suffix matches .wwBenign)) = true → P (raceFnd info true)
   /-- Any DEFINITE `barrier-divergence` finding (`barrierCheck`, `simdBarCheck`, `tensorUniform`). -/
   barrier : ∀ f : Fnd, f.kind = "barrier-divergence" →
     (f.rule = "barrier-divergence" ∨ f.rule = "simdgroup-barrier-divergence" ∨ f.rule = "tensor-op-uniform") →
     f.raceUse = none → f.definite = true → P f
   /-- Any DEFINITE non-barrier, non-race finding carrying one of the finder's valid rule IDs. -/
   rule : ∀ f : Fnd, f.raceUse = none → f.definite = true → isFinderDefRule f.rule → P f
+
+/-- `RuleOK` is inhabited by `fun f => f.rule ∈ Verdict.ruleIdList`: every non-benign DEFINITE
+finding emitted by `Sem.Finder` carries a registered rule ID. -/
+theorem ruleOK_ruleIdList : RuleOK (fun f => f.rule ∈ Verdict.ruleIdList) where
+  stable := fun _ _ _ h => h
+  race := fun info h => by
+    change info.rule ∈ Verdict.ruleIdList
+    unfold RaceDet.Info.rule
+    cases hsf : info.suffix <;> simp [hsf] at h ⊢
+    all_goals
+      cases info.relaxed
+      · cases info.device <;> decide
+      · simp only [↓reduceIte]; decide
+  barrier := fun f _ hr _ _ => by
+    rcases hr with h | h | h <;> rw [h] <;> decide
+  rule := fun _ _ _ hr => (isFinderDefRule_in_ruleIdList hr).1
 
 /-- A finding `f` is either a `raceUse` (upgraded to `raceFnd` by `Run.add`) or satisfies `P`
 when DEFINITE. -/
@@ -1215,7 +1231,7 @@ theorem fnextAtomic_ptr_resOK {P : Fnd → Prop} (hR : RuleOK P) {c : Cfg}
         let ft := noteOrigin ft line (.one osh) false
         let nv := match exp with
           | some (_, _, es) => CollSh.comb sv es
-          | none => sv
+          | none => if cO.isSome then CollSh.comb sv sc else sv
         let storeOnly := airOp == "store"
         let ns := if storeOnly then nv else CollSh.comb nv osh
         let ns := if taint then ns.raise else ns
@@ -1422,7 +1438,7 @@ theorem fnextAtomic_ptr_resOK {P : Fnd → Prop} (hR : RuleOK P) {c : Cfg}
               let ft3 := noteOrigin ft2 line (.one osh) false
               let nv := match exp with
                 | some (_, _, es) => CollSh.comb sv es
-                | none => sv
+                | none => if cO.isSome then CollSh.comb sv sc else sv
               let storeOnly := airOp == "store"
               let ns := if storeOnly then nv else CollSh.comb nv osh
               let ns := if taint then ns.raise else ns
@@ -1819,7 +1835,7 @@ theorem fnextGoTail_resOK {P : Fnd → Prop} (hR : RuleOK P) {c : Cfg}
           go (noteOrigin ft ins.line (sh'.regs.getD ins.dst .exact)) ms fs
         | .ibin .. | .cast .. =>
           let ft := { ft1 with g := { ft1.g with t := t', pm }, sh := sh' }
-          go (if ft.partRead then narrow (insFn c t').code ft ins else ft) ms fs
+          go (if ft.partRead && !c.ptrLines.contains ins.line then narrow (insFn c t').code ft ins else ft) ms fs
         | .alloca .. =>
           let ft := match t'.regs[ins.dst]? with
             | some (.ptr _ q) => { ft1 with allocas := ft1.allocas.insert q.alloc ins.line }

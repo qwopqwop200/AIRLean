@@ -650,20 +650,22 @@ theorem gepIdx_spec {e : Env} {val : Value → LM RV} (hL : ∀ t, e.L.resolve t
           (fun s h => h o1 rfl) fun _ _ _ _ _ h => ?_
         intro o ho; rw [h o ho, Int.add_assoc]
     case vec n et =>
-      obtain ⟨i, hi, hg⟩ := exc_bind_ok hg
-      obtain ⟨g', hg', hg⟩ := exc_bind_ok hg
-      have hg := exc_pure_ok hg
-      subst hg
-      rw [info_ok hi]
-      refine spec_lift_ok (Spec.bind (gepScale_spec (size := i.size) (A := A) hv hcur hoff)
-        fun r st1 hr1 => ?_)
-      obtain ⟨hb1, hc1, -⟩ := gepScale_out hv hcur hoff hr1
-      cases r with
-      | none => exact Spec.ret fun _ _ o ho => by cases ho
-      | some o1 =>
-        refine (ih hb hg' hc1 (hb1 o1 rfl) (A := A + sextIdx w b * i.size)).imp
-          (fun s h => h o1 rfl) fun _ _ _ _ _ h => ?_
-        intro o ho; rw [h o ho, Int.add_assoc]
+      split at hg
+      · cases hg
+      · obtain ⟨i, hi, hg⟩ := exc_bind_ok hg
+        obtain ⟨g', hg', hg⟩ := exc_bind_ok hg
+        have hg := exc_pure_ok hg
+        subst hg
+        rw [info_ok hi]
+        refine spec_lift_ok (Spec.bind (gepScale_spec (size := i.size) (A := A) hv hcur hoff)
+          fun r st1 hr1 => ?_)
+        obtain ⟨hb1, hc1, -⟩ := gepScale_out hv hcur hoff hr1
+        cases r with
+        | none => exact Spec.ret fun _ _ o ho => by cases ho
+        | some o1 =>
+          refine (ih hb hg' hc1 (hb1 o1 rfl) (A := A + sextIdx w b * i.size)).imp
+            (fun s h => h o1 rfl) fun _ _ _ _ _ h => ?_
+          intro o ho; rw [h o ho, Int.add_assoc]
     all_goals cases hg
 
 /-- `val` lowers the GEP base to a pointer whose offset represents `B` (modulo `2^64`). -/
@@ -734,8 +736,8 @@ theorem ofModule_resolve (m : Module) (t : Ty) : (Layout.ofModule m).resolve t =
             | b :: a :: _ =>
               match b.toNat?, a.toNat? with
               | some b, some a =>
-                if c == 'i' then { L with intAlign := setAlign L.intAlign b (a / 8) }
-                else { L with vecAlign := setAlign L.vecAlign b (a / 8) }
+                if c == 'i' then { L with intAlign := setAlign L.intAlign b (max 1 (a / 8)) }
+                else { L with vecAlign := setAlign L.vecAlign b (max 1 (a / 8)) }
               | _, _ => L
             | _ => L
           else L

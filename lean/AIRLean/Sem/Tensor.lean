@@ -353,8 +353,11 @@ structure Desc where
 
 def Desc.isMultiplane (d : Desc) : Bool := d.blockSize > 0 && d.scaleDt.isSome
 
-def Desc.key (d : Desc) : Int × Nat × Nat × List Int × List Int :=
-  (d.base, d.rank, d.dt.code, d.ext.toList, d.strides.toList)
+abbrev DescKey := Int × Nat × Nat × List Int × List Int × Nat × Int × Nat × Option Nat
+
+def Desc.key (d : Desc) : DescKey :=
+  (d.base, d.rank, d.dt.code, d.ext.toList, d.strides.toList,
+   d.space, d.scaleBase, d.blockSize, d.scaleDt.map (·.code))
 
 section
 variable (P : PPort)
@@ -438,6 +441,8 @@ def Desc.scaleAddr (d : Desc) (idx : Array Int) (line : Nat) : TProg (Option Int
   let some sdt := d.scaleDt | stp s!"scale-plane access on single-plane tensor (line {line})"
   if d.blockSize == 0 then stp s!"scale-plane access with zero block size (line {line})"
   let bs : Int := d.blockSize
+  if d.ext.getD 0 0 % bs != 0 then
+    stp s!"scale-plane access with dim-0 extent {d.ext.getD 0 0} not divisible by block size {bs} (line {line})"
   let mut off : Int := 0
   for h : i in [0:idx.size] do
     let x := idx[i]
@@ -955,7 +960,7 @@ def mmOperand (ls : Array Lane) (slot : Nat) (kind : K) (et : DT) (rows cols : N
   let scaled := v2 && (scaleCode != 0 || scaleBs0 != 0 || scaleBs1 != 0)
   if kd != 2 || (v2 && ((statExt0 != -1 && statExt0 ≤ 0) || (statExt1 != -1 && statExt1 ≤ 0))) then
     stp s!"run with a tensor operand of descriptor kind {kd} or invalid static extents (line {line})"
-  let mut keys : Array (Int × Nat × Nat × List Int × List Int) := #[]
+  let mut keys : Array DescKey := #[]
   for t in ls do
     let d ← readDesc P t.j line t.args[slot]! t.shs[slot]!
     if !keys.contains d.key then keys := keys.push d.key
@@ -963,7 +968,8 @@ def mmOperand (ls : Array Lane) (slot : Nat) (kind : K) (et : DT) (rows cols : N
   if keys.size != 1 || desc.rank != 2 || !(desc.dt == et) then
     stp s!"run with tensor operands that differ across the scope, or of rank {desc.rank} / type {desc.dt.name} (line {line})"
   if scaled || et.isPackedFloat then
-    if scaled && (!desc.isMultiplane || scaleBs0 != (desc.blockSize : Int) || scaleBs1 != 1) then
+    if scaled && (!et.isPackedFloat || !desc.isMultiplane || desc.scaleDt != some .ue8m0 ||
+        scaleBs0 != (desc.blockSize : Int) || scaleBs1 != 1) then
       stp s!"run with unsupported blockwise scale parameters ({scaleCode}, {scaleBs0}, {scaleBs1}) (line {line})"
     let mut fvals := Array.replicate (rows * cols) (Val.flt .float 0)
     for r in [0:rows] do
@@ -989,12 +995,13 @@ def mmOperand (ls : Array Lane) (slot : Nat) (kind : K) (et : DT) (rows cols : N
           let mut sv := dsv
           if scaled then
             let sIdx : Array Int := #[x0 / (desc.blockSize : Int), x1]
-            if let some sa ← desc.scaleAddr sIdx line then
-              let (scv, scsv) ← P.ld t0.j line (← ptrAt sa desc.space) desc.sh (.int 8)
-              sv := comb sv scsv
-              let scByte := UInt8.ofNat ((← bitsOf scv).toNat &&& 0xFF)
-              let scBits := PackedFloat.fp8UE8M0ToF32 scByte
-              scaledBits := (Float.binop .mul .float true elemBits scBits).bits
+            let some sa ← desc.scaleAddr sIdx line
+              | stp s!"scale-plane element {pyList sIdx} outside scale-plane extents (line {line})"
+            let (scv, scsv) ← P.ld t0.j line (← ptrAt sa desc.space) desc.sh (.int 8)
+            sv := comb sv scsv
+            let scByte := UInt8.ofNat ((← bitsOf scv).toNat &&& 0xFF)
+            let scBits := PackedFloat.fp8UE8M0ToF32 scByte
+            scaledBits := (Float.binop .mul .float true elemBits scBits).bits
           fvals := fvals.set! (r * cols + c) (.flt .float scaledBits)
           if isSet sv then shs := shs.insert (r * cols + c) sv
     return (fvals, shs, false, some desc)
@@ -1069,18 +1076,29 @@ private def runMatmulProg (ops : Array (K × DT)) (slots : Array Nat) (v2 : Bool
   for t in ls do same := same && (← nArg t) == (← nArg t0)
   if !same || (nsg > 1 && (lk == .ct || rk == .ct)) then
     stp s!"run with different scopes across threads, or cooperative inputs over {nsg} SIMD-groups (line {line})"
-  let (dp, dsp) := (t0.args[0]!, t0.shs[0]!)
-  let mut md : Array Val := #[]
-  for (off, ty) in [(0, Ty.int 32), (4, .int 32), (8, .int 32), (12, .int 8), (13, .int 8),
-                    (14, .int 8), (16, .int 32)] do
-    let (v, sv) ← ld P t0.j line dp off dsp ty
-    if isSet sv then stp s!"run with an unknown matmul2d descriptor (line {line})"
-    md := md.push v
-  let (m, n) := (← i32Of md[0]!, ← i32Of md[1]!)
-  let mut k ← i32Of md[2]!
-  let tl := (← bitsOf md[3]!) &&& 1 == 1
-  let tr := (← bitsOf md[4]!) &&& 1 == 1
-  let mode ← natOf md[6]!
+  let readMatmulDesc (t : Lane) : TProg (Int × Int × Int × Bool × Bool × Bool × Nat) := do
+    let (dp, dsp) := (t.args[0]!, t.shs[0]!)
+    let mut md : Array Val := #[]
+    for (off, ty) in [(0, Ty.int 32), (4, .int 32), (8, .int 32), (12, .int 8), (13, .int 8),
+                      (14, .int 8), (16, .int 32)] do
+      let (v, sv) ← ld P t.j line dp off dsp ty
+      if isSet sv then stp s!"run with an unknown matmul2d descriptor (line {line})"
+      md := md.push v
+    let m ← i32Of md[0]!
+    let n ← i32Of md[1]!
+    let k ← i32Of md[2]!
+    let tl := (← bitsOf md[3]!) &&& 1 == 1
+    let tr := (← bitsOf md[4]!) &&& 1 == 1
+    let rp := (← bitsOf md[5]!) &&& 1 == 1
+    let mode ← natOf md[6]!
+    pure (m, n, k, tl, tr, rp, mode)
+  let desc0 ← readMatmulDesc t0
+  for t in ls.extract 1 ls.size do
+    let desc1 ← readMatmulDesc t
+    if desc1 != desc0 then
+      stp s!"run with matmul2d descriptors that differ across the scope (line {line})"
+  let (m, n, k0, tl, tr, _, mode) := desc0
+  let mut k := k0
   if m ≤ 0 || n ≤ 0 || mode > 1 then
     stp s!"matmul2d descriptor m, n, mode = {m}, {n}, {mode} (line {line})"
   let mut approx := !exactTypes.contains (lt, rt, dt)
@@ -1127,7 +1145,7 @@ private def runMatmulProg (ops : Array (K × DT)) (slots : Array Nat) (v2 : Bool
     let se1 ← if v2 then i32Of t0.args[slot + 3]! else pure (-1)
     if kd != 2 || (v2 && ((se0 != -1 && se0 ≤ 0) || (se1 != -1 && se1 ≤ 0))) then
       stp s!"run with a destination tensor operand of descriptor kind {kd} (line {line})"
-    let mut keys : Array (Int × Nat × Nat × List Int × List Int) := #[]
+    let mut keys : Array DescKey := #[]
     for t in ls do
       let d ← readDesc P t.j line t.args[slot]! t.shs[slot]!
       if !keys.contains d.key then keys := keys.push d.key

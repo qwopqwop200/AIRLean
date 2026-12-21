@@ -1377,20 +1377,38 @@ def llvmIntr (base : String) (rest : List String) (args : Array Val) : R Val := 
   | "umin", _ => pure1 (fun w xs => ok1 w (umin xs[0]! xs[1]!)) a
   | "abs", _ => do
     let p ← flag args[1]?
-    pure1 (fun w xs => abs p w xs[0]!) #[args[0]!]
-  | "ctpop", _ => pure1 (fun w xs => ok1 w (ctpop w xs[0]!)) #[args[0]!]
+    match args[0]? with
+    | some a0 => pure1 (fun w xs => abs p w xs[0]!) #[a0]
+    | none => unsupported "llvm.abs"
+  | "ctpop", _ =>
+    match args[0]? with
+    | some a0 => pure1 (fun w xs => ok1 w (ctpop w xs[0]!)) #[a0]
+    | none => unsupported "llvm.ctpop"
   | "ctlz", _ => do
     let p ← flag args[1]?
-    pure1 (fun w xs => ctlz p w xs[0]!) #[args[0]!]
+    match args[0]? with
+    | some a0 => pure1 (fun w xs => ctlz p w xs[0]!) #[a0]
+    | none => unsupported "llvm.ctlz"
   | "cttz", _ => do
     let p ← flag args[1]?
-    pure1 (fun w xs => cttz p w xs[0]!) #[args[0]!]
-  | "bitreverse", _ => pure1 (fun w xs => ok1 w (bitreverse w xs[0]!)) #[args[0]!]
-  | "bswap", _ => pure1 (fun w xs =>
-      if w % 16 = 0 then ok1 w (bswap w xs[0]!) else unsupported "bswap width") #[args[0]!]
+    match args[0]? with
+    | some a0 => pure1 (fun w xs => cttz p w xs[0]!) #[a0]
+    | none => unsupported "llvm.cttz"
+  | "bitreverse", _ =>
+    match args[0]? with
+    | some a0 => pure1 (fun w xs => ok1 w (bitreverse w xs[0]!)) #[a0]
+    | none => unsupported "llvm.bitreverse"
+  | "bswap", _ =>
+    match args[0]? with
+    | some a0 => pure1 (fun w xs =>
+        if w % 16 = 0 then ok1 w (bswap w xs[0]!) else unsupported "bswap width") #[a0]
+    | none => unsupported "llvm.bswap"
   | "fshl", _ => pure1 (fun w xs => ok1 w (fshl w xs[0]! xs[1]! xs[2]!)) (args.extract 0 3)
   | "fshr", _ => pure1 (fun w xs => ok1 w (fshr w xs[0]! xs[1]! xs[2]!)) (args.extract 0 3)
-  | "expect", _ => pure args[0]!
+  | "expect", _ =>
+    match args[0]? with
+    | some a0 => pure a0
+    | none => unsupported "llvm.expect"
   | b, "with" :: "overflow" :: _ => do
     match vecLen a with
     | some n => withOverflowVec b a n
@@ -1453,17 +1471,29 @@ def airIntr (fam : String) (s : Bool) (args : Array Val) : R Val := do
   | "min3" => pure1 (fun w xs => ok1 w (min3 s w xs[0]! xs[1]! xs[2]!)) a3
   | "median3" => pure1 (fun w xs => ok1 w (median3 s w xs[0]! xs[1]! xs[2]!)) a3
   | "clamp" => pure1 (fun w xs => ok1 w (clamp s w xs[0]! xs[1]! xs[2]!)) a3
-  | "abs" => pure1 (fun w xs => ok1 w (airAbs s w xs[0]!)) #[args[0]!]
+  | "abs" =>
+    match args[0]? with
+    | some a0 => pure1 (fun w xs => ok1 w (airAbs s w xs[0]!)) #[a0]
+    | none => unsupported "air.abs"
   | "abs_diff" => pure1 (fun w xs => ok1 w (absDiff s w xs[0]! xs[1]!)) a2
-  | "popcount" => pure1 (fun w xs => ok1 w (ctpop w xs[0]!)) #[args[0]!]
+  | "popcount" =>
+    match args[0]? with
+    | some a0 => pure1 (fun w xs => ok1 w (ctpop w xs[0]!)) #[a0]
+    | none => unsupported "air.popcount"
   | "clz" | "ctz" => do
     -- the `i1` operand: a zero argument is undefined when it is set (as `llvm.ctlz`)
     let p ← if args.size > 1 then flag args[1]? else pure false
-    pure1 (fun w xs =>
-      if p && xs[0]! == 0 then unsupported s!"air.{fam}(0, true)"
-      else ok1 w (if fam == "clz" then clzE w xs[0]! (w - 1) else ctzE w xs[0]! (w - 1)))
-      #[args[0]!]
-  | "reverse_bits" => pure1 (fun w xs => ok1 w (bitreverse w xs[0]!)) #[args[0]!]
+    match args[0]? with
+    | some a0 =>
+      pure1 (fun w xs =>
+        if p && xs[0]! == 0 then unsupported s!"air.{fam}(0, true)"
+        else ok1 w (if fam == "clz" then clzE w xs[0]! (w - 1) else ctzE w xs[0]! (w - 1)))
+        #[a0]
+    | none => unsupported s!"air.{fam}"
+  | "reverse_bits" =>
+    match args[0]? with
+    | some a0 => pure1 (fun w xs => ok1 w (bitreverse w xs[0]!)) #[a0]
+    | none => unsupported "air.reverse_bits"
   | "mul_hi" => pure1 (fun w xs => ok1 w (mulHi s w xs[0]! xs[1]!)) a2
   | "mad_hi" => pure1 (fun w xs => ok1 w (madHi s w xs[0]! xs[1]! xs[2]!)) a3
   | "add_sat" => pure1 (fun w xs => ok1 w (addSat s w xs[0]! xs[1]!)) a2
@@ -1699,6 +1729,33 @@ private def wideWidth (v : Val) : Option Nat :=
   | .wide w _ _ | .poison (.int w) => if okWide w then some w else none
   | _ => none
 
+/-- Validate wide-integer operands of one width (`64 < w ≤ 128`): returns `(w, none)` when all
+operands are well-typed wide integers/poison of matching width and at least one is poison, or
+`(w, some pairs)` when none is poison. Rejects `.undef`, non-integers, invalid widths, and width
+mismatches. -/
+private def wideInts (what : String) (args : Array Val) : R (Nat × Option (Array (Nat × Int))) := do
+  let mut w? : Option Nat := none
+  let mut xs : Array (Nat × Int) := #[]
+  let mut pois := false
+  for a in args do
+    let (w, x?) ← match a with
+      | .wide w lo hi =>
+        if okWide w then pure (w, some (wideToNat w lo hi, wideToInt w lo hi))
+        else .error (.unsupported what)
+      | .poison (.int w) =>
+        if okWide w then pure (w, none)
+        else .error (.unsupported what)
+      | _ => .error (.unsupported what)
+    if let some w0 := w? then
+      if w0 != w then .error (.unsupported what)
+    w? := some w
+    match x? with
+    | some x => xs := xs.push x
+    | none => pois := true
+  match w? with
+  | none => .error (.unsupported what)
+  | some w => return (w, if pois then none else some xs)
+
 /-- Core LLVM integer intrinsics on wide integers (`64 < w ≤ 128`). -/
 def llvmIntr1 (base : String) (rest : List String) (args : Array Val) : R Val := do
   match base, rest with
@@ -1707,20 +1764,20 @@ def llvmIntr1 (base : String) (rest : List String) (args : Array Val) : R Val :=
     | some v => pure v
     | none => .error (.unsupported "llvm.expect")
   | "smax", _ | "smin", _ | "umax", _ | "umin", _ =>
+    let what := s!"llvm.{base}"
     match args[0]?, args[1]? with
     | some a, some b =>
-      match widePair a, widePair b with
-      | some (w, ua, sa), some (w', ub, sb) =>
-        if w != w' then .error (.unsupported s!"llvm.{base}")
-        else pure (match base with
+      match ← wideInts what #[a, b] with
+      | (w, none) => pure (.poison (.int w))
+      | (w, some xs) =>
+        let (ua, sa) := xs[0]!
+        let (ub, sb) := xs[1]!
+        pure (match base with
           | "smax" => wideOfInt w (if sa ≥ sb then sa else sb)
           | "smin" => wideOfInt w (if sa ≤ sb then sa else sb)
           | "umax" => wideOfNat w (if ua ≥ ub then ua else ub)
           | _      => wideOfNat w (if ua ≤ ub then ua else ub))
-      | _, _ => match wideWidth a with
-        | some w => pure (.poison (.int w))
-        | none => .error (.unsupported s!"llvm.{base}")
-    | _, _ => .error (.unsupported s!"llvm.{base}")
+    | _, _ => .error (.unsupported what)
   | "abs", _ =>
     let p ← V.flag args[1]?
     match args[0]? with
@@ -1757,62 +1814,61 @@ def llvmIntr1 (base : String) (rest : List String) (args : Array Val) : R Val :=
         | none => .error (.unsupported s!"llvm.{base}")
     | none => .error (.unsupported s!"llvm.{base}")
   | "fshl", _ | "fshr", _ =>
+    let what := s!"llvm.{base}"
     match args[0]?, args[1]?, args[2]? with
     | some a, some b, some c =>
-      match widePair a, widePair b, widePair c with
-      | some (w, ua, _), some (w2, ub, _), some (w3, uc, _) =>
-        if w != w2 || w != w3 then .error (.unsupported s!"llvm.{base}")
-        else
-          let sh := uc % w
-          let cat := (ua <<< w) ||| ub
-          let r := if base == "fshl" then (cat <<< sh) >>> w else cat >>> sh
-          pure (wideOfNat w r)
-      | _, _, _ => match wideWidth a with
-        | some w => pure (.poison (.int w))
-        | none => .error (.unsupported s!"llvm.{base}")
-    | _, _, _ => .error (.unsupported s!"llvm.{base}")
+      match ← wideInts what #[a, b, c] with
+      | (w, none) => pure (.poison (.int w))
+      | (w, some xs) =>
+        let (ua, _) := xs[0]!
+        let (ub, _) := xs[1]!
+        let (uc, _) := xs[2]!
+        let sh := uc % w
+        let cat := (ua <<< w) ||| ub
+        let r := if base == "fshl" then (cat <<< sh) >>> w else cat >>> sh
+        pure (wideOfNat w r)
+    | _, _, _ => .error (.unsupported what)
   | b, "with" :: "overflow" :: _ =>
-    match args[0]?, args[1]? with
+    let what := s!"llvm.{b}.with.overflow"
+    if !["uadd", "sadd", "usub", "ssub", "umul", "smul"].contains b then
+      .error (.unsupported what)
+    else match args[0]?, args[1]? with
     | some x, some y =>
-      match widePair x, widePair y with
-      | some (w, ua, sa), some (w', ub, sb) =>
-        if w != w' then .error (.unsupported s!"llvm.{b}.with.overflow")
-        else
-          let (res, ovf) : Val × Bool := match b with
-            | "uadd" => (wideOfNat w (ua + ub), decide (ua + ub ≥ 2 ^ w))
-            | "sadd" => (wideOfInt w (sa + sb), decide (sa + sb < sminVal w || sa + sb > smaxVal w))
-            | "usub" => (wideOfInt w ((ua : Int) - ub), decide (ua < ub))
-            | "ssub" => (wideOfInt w (sa - sb), decide (sa - sb < sminVal w || sa - sb > smaxVal w))
-            | "umul" => (wideOfNat w (ua * ub), decide (ua * ub ≥ 2 ^ w))
-            | "smul" => (wideOfInt w (sa * sb), decide (sa * sb < sminVal w || sa * sb > smaxVal w))
-            | _ => (.poison (.int w), true)
-          if ["uadd", "sadd", "usub", "ssub", "umul", "smul"].contains b then
-            pure (.agg #[res, V.ofBool ovf])
-          else .error (.unsupported s!"llvm.{b}.with.overflow")
-      | _, _ => match wideWidth x with
-        | some w => pure (.agg #[.poison (.int w), .poison (.int 1)])
-        | none => .error (.unsupported s!"llvm.{b}.with.overflow")
-    | _, _ => .error (.unsupported s!"llvm.{b}.with.overflow")
+      match ← wideInts what #[x, y] with
+      | (w, none) => pure (.agg #[.poison (.int w), .poison (.int 1)])
+      | (w, some xs) =>
+        let (ua, sa) := xs[0]!
+        let (ub, sb) := xs[1]!
+        let (res, ovf) : Val × Bool := match b with
+          | "uadd" => (wideOfNat w (ua + ub), decide (ua + ub ≥ 2 ^ w))
+          | "sadd" => (wideOfInt w (sa + sb), decide (sa + sb < sminVal w || sa + sb > smaxVal w))
+          | "usub" => (wideOfInt w ((ua : Int) - ub), decide (ua < ub))
+          | "ssub" => (wideOfInt w (sa - sb), decide (sa - sb < sminVal w || sa - sb > smaxVal w))
+          | "umul" => (wideOfNat w (ua * ub), decide (ua * ub ≥ 2 ^ w))
+          | _      => (wideOfInt w (sa * sb), decide (sa * sb < sminVal w || sa * sb > smaxVal w))
+        pure (.agg #[res, V.ofBool ovf])
+    | _, _ => .error (.unsupported what)
   | b, "sat" :: _ =>
-    match args[0]?, args[1]? with
+    let what := s!"llvm.{b}.sat"
+    if !["uadd", "usub", "sadd", "ssub"].contains b then
+      .error (.unsupported what)
+    else match args[0]?, args[1]? with
     | some x, some y =>
-      match widePair x, widePair y with
-      | some (w, ua, sa), some (w', ub, sb) =>
-        if w != w' then .error (.unsupported s!"llvm.{b}.sat")
-        else match b with
-          | "uadd" => pure (wideOfNat w (if ua + ub ≤ umaxVal w then ua + ub else umaxVal w))
-          | "usub" => pure (wideOfNat w (if ua < ub then 0 else ua - ub))
-          | "sadd" =>
-            let s := sa + sb
-            pure (wideOfInt w (if s < sminVal w then sminVal w else if s > smaxVal w then smaxVal w else s))
-          | "ssub" =>
-            let s := sa - sb
-            pure (wideOfInt w (if s < sminVal w then sminVal w else if s > smaxVal w then smaxVal w else s))
-          | _ => .error (.unsupported s!"llvm.{b}.sat")
-      | _, _ => match wideWidth x with
-        | some w => pure (.poison (.int w))
-        | none => .error (.unsupported s!"llvm.{b}.sat")
-    | _, _ => .error (.unsupported s!"llvm.{b}.sat")
+      match ← wideInts what #[x, y] with
+      | (w, none) => pure (.poison (.int w))
+      | (w, some xs) =>
+        let (ua, sa) := xs[0]!
+        let (ub, sb) := xs[1]!
+        match b with
+        | "uadd" => pure (wideOfNat w (if ua + ub ≤ umaxVal w then ua + ub else umaxVal w))
+        | "usub" => pure (wideOfNat w (if ua < ub then 0 else ua - ub))
+        | "sadd" =>
+          let s := sa + sb
+          pure (wideOfInt w (if s < sminVal w then sminVal w else if s > smaxVal w then smaxVal w else s))
+        | _ =>
+          let s := sa - sb
+          pure (wideOfInt w (if s < sminVal w then sminVal w else if s > smaxVal w then smaxVal w else s))
+    | _, _ => .error (.unsupported what)
   | b, _ => .error (.unsupported s!"llvm.{b}")
 
 def intrinsic (name : String) (args : Array Val) : R Val :=
@@ -1837,12 +1893,17 @@ def intrinsic (name : String) (args : Array Val) : R Val :=
       | none => llvmIntr1 base rest args
     | _ =>
       if base == "abs" || base == "ctlz" || base == "cttz" then
-        match V.vecLen #[args[0]!] with
-        | some n =>
-          match V.lanes n args[0]! with
-          | some ls => .vec <$> ls.mapM fun x => llvmIntr1 base rest #[x, args.getD 1 (.int 1 0)]
-          | none => .error (.unsupported name)
-        | none => llvmIntr1 base rest args
+        match args[0]? with
+        | none => .error (.unsupported name)
+        | some a0 =>
+          match V.vecLen #[a0] with
+          | some n => do
+            let p ← V.flag args[1]?
+            let flg : Val := .int 1 (if p then 1 else 0)
+            match V.lanes n a0 with
+            | some ls => .vec <$> ls.mapM fun x => llvmIntr1 base rest #[x, flg]
+            | none => .error (.unsupported name)
+          | none => llvmIntr1 base rest args
       else V.lift (llvmIntr1 base rest) args
   | _ => .error (.unsupported name)
 
