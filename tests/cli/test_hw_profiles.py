@@ -224,15 +224,19 @@ def test_default_ftz_and_nax_helpers():
 
 
 def test_m1_m2_shipped_profiles_have_airlmt02_and_7of9_rules():
-    for chip, fam in (("Apple M1", "Apple7"), ("Apple M2", "Apple8")):
-        p = registry.profile_for(fam, "26.7", "25G342", chip)
-        assert p is not None
-        assert len(p.verified_rules) == 7
-        assert "gpu-interp-mismatch" in p.verified_rules
-        assert "race-relaxed-flag" not in p.verified_rules
-        assert "format-signature" not in p.verified_rules
-        assert set(p.verified_sources) == {"fuzz", "op-cpu-check", "diffexec"}
-        assert p.mathtab_sha256 == "163c4d59f32c2aaf03c7165ea413daab231f6bf25172bd3150bf4c7eb9bb227c"
+    for macos, build in (("26.7", "25G342"), ("27.2", "26B131")):
+        for chip, fam in (("Apple M1", "Apple7"), ("Apple M2", "Apple8")):
+            p = registry.profile_for(fam, macos, build, chip)
+            assert p is not None
+            assert len(p.verified_rules) == 7
+            assert "gpu-interp-mismatch" in p.verified_rules
+            assert "race-relaxed-flag" not in p.verified_rules
+            assert "format-signature" not in p.verified_rules
+            assert set(p.verified_sources) == {"fuzz", "op-cpu-check", "diffexec"}
+            assert p.mathtab_sha256 == "163c4d59f32c2aaf03c7165ea413daab231f6bf25172bd3150bf4c7eb9bb227c"
+            assert p.limits.tg_memory_works == 49152
+            assert p.fp32_ftz is True
+            assert p.tensor_nax is False
 
 
 def test_hw_profile_run_live_probes_uses_args_kwarg(monkeypatch):

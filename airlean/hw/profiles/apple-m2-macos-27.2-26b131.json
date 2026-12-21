@@ -1,0 +1,35 @@
+{
+  "schema_version": 1,
+  "id": "apple-m2-macos-27.2-26b131",
+  "chip": "Apple M2",
+  "family": "Apple8",
+  "macos": "27.2",
+  "os_build": "26B131",
+  "metal_toolchain": "unknown",
+  "limits": {
+    "simd_width": 32,
+    "max_threads_per_threadgroup": 1024,
+    "tg_memory_api_limit": 32768,
+    "tg_memory_works": 49152,
+    "grid_axis_wrap": 4294967296
+  },
+  "mathtab_sha256": "163c4d59f32c2aaf03c7165ea413daab231f6bf25172bd3150bf4c7eb9bb227c",
+  "verified_rules": [
+    "grid-axis-wrap",
+    "launch-threads",
+    "launch-tg-memory",
+    "dispatch-race",
+    "dispatch-race-war-waw",
+    "misaligned-merged-load",
+    "gpu-interp-mismatch"
+  ],
+  "verified_sources": [
+    "fuzz",
+    "op-cpu-check",
+    "diffexec"
+  ],
+  "allows_measured_tags": false,
+  "fp32_ftz": true,
+  "tensor_nax": false,
+  "notes": "Measured via all 44 probes (eval/research/run_probes.py) + live GPU validation canary + AIRLMT02 mathtab.measure() + live GPU-vs-Lean diffexec (11 kernels, 0 exact mismatches) on Apple M2 (macOS 27.2.1 26B131). Metal 4 matmul2d 13/13 exact_types bit-exact (8x8 simdgroup_matrix, tensor_nax=false) and Metal 4.1 FP8 verified; 48 KiB tg memory cliff, software BF16, and AIRLMT02 unchanged vs macOS 26.7. race-relaxed-flag (0/163,840 weak) and format-signature (bf16_uniform_conversion=false on software BF16) stay capped."
+}
