@@ -226,6 +226,8 @@ def read_text(p: Path) -> str | None:
 def scan_text(rel: str, text: str) -> list:
     """(check, "path:line: excerpt") failures in one file's text."""
     local, private = local_path_re(), re.compile("|".join(PRIVATE_REPOS))
+    # Bundled upstream Lean 4 third-party license notices carry copyright-holder emails.
+    skip_email = rel.endswith(("!airlean/_lean/licenses/Lean-LICENSE", "!airlean/_lean/licenses/Lean-LICENSES"))
     out = []
     for n, line in enumerate(text.splitlines(), 1):
         where = f"{rel}:{n}"
@@ -234,7 +236,7 @@ def scan_text(rel: str, text: str) -> list:
                 out.append(("local-path", f"{where}: {m.group(0)}"))
         out += [("private", f"{where}: {m.group(0)}") for m in private.finditer(line)]
         out += [("secret", f"{where}: {m.group(0)[:12]}...") for m in SECRET.finditer(line)]
-        if "@" in line:
+        if "@" in line and not skip_email:
             out += [("email", f"{where}: {m.group(0)}") for m in EMAIL.finditer(line) if not EMAIL_OK.search(m.group(0))]
     return out
 

@@ -1401,7 +1401,13 @@ def _run_pipeline(ds: list, rec, opts: Options | None, seal_log) -> Analysis:
     # --no-sem leaves every launch "not analysed" on purpose: stage A is then the analysis, and
     # nothing was analysed when no replay of it completed (--no-gpu as well: on purpose)
     replayed = res.stats["gpu:ok"] + res.stats["gpu:validation"]
-    if c.launches and (c.none_analysed() if o.sem else gpu and not replayed):
+    empty_shard = (
+        o.shard is not None
+        and o.only is not None
+        and len(o.only) == 0
+        and not (o.kernels or o.skip_kernels or o.after_mark or o.before_mark)
+    )
+    if c.launches and not empty_shard and (c.none_analysed() if o.sem else gpu and not replayed):
         hint = (_filter_hint(ds, o) if c.not_analysed.get(FILTERED) == c.launches else
                 "; no kernel code changed since the baseline (--changed-since)"
                 if c.not_analysed.get(UNCHANGED) == c.launches else
