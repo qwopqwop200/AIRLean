@@ -1,6 +1,7 @@
-"""Machine-readable outputs made from the findings document (docs/schema/findings-v1.json):
-SARIF 2.1.0, JUnit XML and GitHub workflow annotations (docs/usage.md#output-formats). Pure
-functions of the document: `airlean check --format` and `airlean report` share them."""
+"""Outputs made from the findings document (docs/schema/findings-v1.json): SARIF 2.1.0,
+JUnit XML, GitHub workflow annotations, suppression TOML, Markdown, and HTML
+(docs/usage.md#output-formats). Pure functions of the document: `airlean check --format`
+and `airlean report` share them."""
 from __future__ import annotations
 
 import hashlib

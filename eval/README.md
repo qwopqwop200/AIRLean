@@ -1,6 +1,6 @@
 # Evaluation & hardware probes (`eval/`)
 
-This directory holds AIRLean's reproducible evaluation harness and empirical Apple Silicon GPU probes:
+This directory holds AIRLean's evaluation cases, recorded benchmark results, and empirical Apple Silicon GPU probes:
 
 - [`eval/bench/`](bench/): historical bug cases (`hist/*.py`, `hist-cases.tsv`, `hist-notes.tsv`) and
   recorded benchmark results (`results.jsonl`, `hist-results.jsonl`). See

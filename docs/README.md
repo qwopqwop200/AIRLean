@@ -32,7 +32,7 @@ Start with the [README's quick start](../README.md#quick-start), then [usage.md]
 ## Architecture & formal verification
 
 - [architecture.md](architecture.md): design, pipeline stages, module map, and trust base
-- [lean.md](lean.md): what the Lean 4 proofs guarantee, theorem tables, trust base, and axioms
+- [lean.md](lean.md): what the Lean 4 proofs establish, theorem tables, trust base, and axioms
 - [analyses.md](analyses.md): symbolic all-threads stage (`--symbolic`), specification proving (`airlean prove`), and 32-bit address-overflow audit
 - [apple-gpu.md](apple-gpu.md): measured Apple GPU behaviour that the finding rules rely on
 

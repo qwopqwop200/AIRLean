@@ -12,8 +12,8 @@ on writing new ones: [docs/developer.md](../docs/developer.md#tests) and
 
 ## Markers
 
-Registered in `pyproject.toml`; tests whose requirement is missing are skipped automatically
-(`conftest.py`).
+Registered in `pyproject.toml`; `gpu`, `corpus`, and `toolchain` tests are skipped automatically
+when their requirement is missing (`conftest.py`).
 
 | Marker | Meaning |
 |---|---|
@@ -46,7 +46,7 @@ Registered in `pyproject.toml`; tests whose requirement is missing are skipped a
   buggy and fixed, with a recorded launch (`manifest.json`; rebuilt by
   `scripts/make_regression_fixtures.py`); `formats/` one recording per recording-format version;
   `golden-v0.1/` recordings an early recorder made (format 1.2); `hazard/` recordings of the
-  inter-dispatch cases; `lean_fuzz/known.txt` request lines of fuzz-found bugs; `lean_answers/`,
+  inter-dispatch cases; `lean_fuzz/` (`known.txt`, `known_public_large.txt.gz`) request lines of fuzz-found bugs; `lean_answers/`,
   `lean_*_expected.json.gz`, `nan_expected.json`, `llvm14_answers.json.gz`,
   `sem_sync_metal41.ll.gz`, `air/`, `inputs/`, `symb_*`, and `validation_messages.json` hold
   frozen reference answers and precompiled inputs.
@@ -67,4 +67,4 @@ root `AIRLEAN_PRIVATE_BUGS`) may carry its own tests in `<ID>/tests/`. A run ove
 test paths (plain `pytest`, with or without `-m`) collects them too (`conftest.py`
 `pytest_configure`); a run that names files collects only those. `pytest_configure` defaults
 `AIRLEAN_PRIVATE_BUGS` to empty unless explicitly set in the environment, so local runs ignore
-untracked `upstream/bugdb/` and run on public folders alone (tests comparing against private data skip).
+any untracked local private bug root and run on public folders alone (tests comparing against private data skip).

@@ -108,12 +108,30 @@
         "storage": {"$ref": "#/$defs/u32"},
         "storage_mode": {"$ref": "#/$defs/u32"},
         "sparse": {"type": "boolean"},
+        "first_mipmap_in_tail": {"$ref": "#/$defs/u32"},
+        "tail_size": {"$ref": "#/$defs/byte_size"},
         "buffer": {"$ref": "#/$defs/short_str"},
+        "buffer_uid": {"$ref": "#/$defs/u64"},
         "buffer_offset": {"$ref": "#/$defs/byte_size"},
+        "buffer_length": {"$ref": "#/$defs/byte_size"},
         "bytes_per_row": {"$ref": "#/$defs/byte_size"},
+        "tex_id": {"$ref": "#/$defs/short_str"},
+        "is_view": {"type": "boolean"},
         "parent": {"$ref": "#/$defs/u64"},
+        "parent_uid": {"$ref": "#/$defs/u64"},
         "parent_slice": {"$ref": "#/$defs/u32"},
         "parent_level": {"$ref": "#/$defs/u32"},
+        "parent_relative_level": {"$ref": "#/$defs/u32"},
+        "parent_relative_slice": {"$ref": "#/$defs/u32"},
+        "root_uid": {"$ref": "#/$defs/u64"},
+        "base_level": {"$ref": "#/$defs/u32"},
+        "base_slice": {"$ref": "#/$defs/u32"},
+        "root_pixel_format": {"$ref": "#/$defs/u32"},
+        "root_type": {"$ref": "#/$defs/u32"},
+        "heap": {"$ref": "#/$defs/u64"},
+        "heap_offset": {"$ref": "#/$defs/byte_size"},
+        "aliasable": {"type": "boolean"},
+        "hazard": {"$ref": "#/$defs/short_str"},
         "swizzle": {
           "oneOf": [
             {"$ref": "#/$defs/short_str"},
@@ -303,7 +321,8 @@
           "required": ["buffer", "offset"],
           "properties": {
             "buffer": {"$ref": "#/$defs/short_str"},
-            "offset": {"$ref": "#/$defs/byte_size"}
+            "offset": {"$ref": "#/$defs/byte_size"},
+            "len": {"$ref": "#/$defs/byte_size"}
           }
         },
         "icb_range_pending": {
@@ -340,6 +359,11 @@
               "format_version": {"type": "string"},
               "requires": {"type": "array", "items": {"type": "string"}},
               "commit_recheck": {"type": "boolean"},
+              "blobs_path": {"$ref": "#/$defs/short_str"},
+              "classes": {"type": "object"},
+              "counts": {"type": "object"},
+              "unsupported": {"type": "array", "items": {"type": "string"}},
+              "env": {"type": "object"},
               "dispatches": {"$ref": "#/$defs/u64"},
               "command_buffers": {"$ref": "#/$defs/u64"}
             }
@@ -350,7 +374,9 @@
           "then": {
             "properties": {
               "dispatches": {"$ref": "#/$defs/u64"},
-              "command_buffers": {"$ref": "#/$defs/u64"}
+              "command_buffers": {"$ref": "#/$defs/u64"},
+              "signal": {"$ref": "#/$defs/short_str"},
+              "census": {"type": "object"}
             }
           }
         },
@@ -422,7 +448,7 @@
           "then": {
             "required": ["label", "seq"],
             "properties": {
-              "label": {"$ref": "#/$defs/short_str"},
+              "label": {"type": "string", "maxLength": 524288},
               "seq": {"$ref": "#/$defs/u64"}
             }
           }
@@ -451,6 +477,7 @@
               "caller_image": {"$ref": "#/$defs/short_str"},
               "error": {"$ref": "#/$defs/short_str"},
               "domain": {"$ref": "#/$defs/short_str"},
+              "code": {"type": "integer"},
               "seq": {"$ref": "#/$defs/u64"}
             }
           }
@@ -495,6 +522,14 @@
               "why": {"$ref": "#/$defs/short_str"},
               "seq": {"$ref": "#/$defs/u64"},
               "n": {"$ref": "#/$defs/u64"},
+              "dropped": {"$ref": "#/$defs/u64"},
+              "bytes": {"$ref": "#/$defs/byte_size"},
+              "error": {"$ref": "#/$defs/short_str"},
+              "cmd": {"$ref": "#/$defs/short_str"},
+              "cmd_len": {"$ref": "#/$defs/byte_size"},
+              "seqs": {"type": "array", "items": {"$ref": "#/$defs/u64"}},
+              "pages": {"$ref": "#/$defs/u64"},
+              "errno": {"type": "integer"},
               "message": {"$ref": "#/$defs/short_str"},
               "command_buffers": {"type": "array", "items": {"type": "integer"}}
             }
@@ -614,9 +649,28 @@
             "epoch": {"$ref": "#/$defs/u64"},
             "status": {"$ref": "#/$defs/u64"},
             "count": {"$ref": "#/$defs/u64"},
-            "cmds": {"type": "array", "items": {"$ref": "#/$defs/u64"}},
-            "unseen": {"type": "array", "items": {"$ref": "#/$defs/u64"}},
-            "unordered": {"type": "boolean"},
+            "cmds": {
+              "type": "array",
+              "items": {
+                "type": "array",
+                "minItems": 2,
+                "maxItems": 2,
+                "prefixItems": [{"$ref": "#/$defs/u64"}, {"$ref": "#/$defs/u64"}]
+              }
+            },
+            "unseen": {
+              "type": "array",
+              "items": {
+                "type": "array",
+                "minItems": 2,
+                "maxItems": 2,
+                "prefixItems": [{"$ref": "#/$defs/u64"}, {"$ref": "#/$defs/u64"}]
+              }
+            },
+            "unordered": {
+              "type": "array",
+              "items": {"type": "integer", "minimum": -1}
+            },
             "buffer": {"$ref": "#/$defs/short_str"},
             "start": {"$ref": "#/$defs/byte_size"}
           }

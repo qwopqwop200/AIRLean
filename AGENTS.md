@@ -7,8 +7,9 @@ Guidance for AI coding agents working in this repository. Human contributors: se
 
 AIRLean finds bugs in Apple Metal GPU compute kernels (MLX, PyTorch MPS, llama.cpp/ggml) by
 recording real launches from unmodified programs and replaying them on the GPU and in an
-evaluator of the compiled AIR. **Its first rule is no false positives**: a CONFIRMED or DEFINITE
-finding must be a real bug. Judge every change against that rule before anything else.
+evaluator of the compiled AIR. **Its first rule is no false positives by design**: a CONFIRMED or
+DEFINITE finding is intended to be a real bug (resting on the trust base and hardware profiles);
+treat any false positive as a bug. Judge every change against that rule before anything else.
 
 **Python searches, Lean decides.** Python (`airlean/`) records programs, finds candidates, runs
 the GPU and reports. Every rule that decides a tier, a finding or a "not analysed" reason lives
@@ -20,7 +21,8 @@ before changing the pipeline.
 
 ## Setup
 
-Requires an Apple silicon Mac with Xcode and the Metal toolchain, a non-system Python (uv,
+Requires an Apple silicon Mac running macOS 15+ with Xcode and the Metal toolchain (hardware-measured
+rules are currently validated on Apple M4 Pro / macOS 27.2 (26B123)), a non-system Python (uv,
 Homebrew or conda; `/usr/bin/python3` cannot be recorded) and elan.
 
 ```bash
@@ -35,7 +37,7 @@ uv pip install --python .venv/bin/python -e ".[test]"
 .venv/bin/python -m pytest -m "not gpu and not corpus and not slow"  # fast suite (run before every commit)
 .venv/bin/python -m pytest -m gpu                                    # needs a Metal device
 .venv/bin/python -m pytest tests/cli/test_doc_links.py               # after editing any .md
-scripts/preflight.sh                                                 # what CI runs; must pass before merging
+scripts/preflight.sh                                                 # local superset of CI checks (checks, AxiomAudit, py3.11+py3.13 tests, recorder; ci.yml runs checks+recorder + py3.13, lean.yml runs Lean proofs)
 cd lean && lake build && lake env lean AxiomAudit.lean               # after any change under lean/
 python3 scripts/lean_forbidden.py lean                               # after any change under lean/
 .venv/bin/python scripts/prepublish_audit.py                         # before pushing
@@ -48,7 +50,7 @@ and `scripts/gpu_gate.sh` when a change touches recording, replay, the GPU runne
 
 | Path | What it is |
 |---|---|
-| `airlean/` (root modules) | frozen public entrypoints (`__init__.py`, `api.py`, `client.py`, `errors.py`, `analyze.py`, `pytest_plugin.py`) and shared core (`dispatch.py`, `paths.py`) |
+| `airlean/` (root modules) | frozen public entrypoints (`__init__.py`, `__main__.py`, `api.py`, `client.py`, `errors.py`, `analyze.py`, `pytest_plugin.py`, `py.typed`), bundled demos (`examples/`), and shared core (`dispatch.py`, `paths.py`) |
 | `airlean/record/` | the recorder (`interpose.m`, `DYLD_INSERT_LIBRARIES`), reader (`reader.py`), validation, packing, streaming, re-recording |
 | `airlean/engine/` | pipeline orchestration (`pipeline.py`), tier guards (`findings.py`), witness verification (`verify.py`), caching, sharding, sandboxing, config, `bugdb.py` |
 | `airlean/gpu/` | stage A (`check.py`, `runner.py`), stage D (`diffexec.py`), canaries (`canary.py`, `canary.metal`), live validation, noninterference, opcheck |
@@ -56,7 +58,7 @@ and `scripts/gpu_gate.sh` when a change touches recording, replay, the GPU runne
 | `airlean/lean/` | Lean 4 binary runner (`exe.py`) and JSON-RPC decider bridges (`stageb.py`, `verdict.py`, `covcheck.py`, `monitor.py`, `nan.py`, `seal.py`, `fuzzwire.py`, ...) |
 | `airlean/air/`, `airlean/hazard/`, `airlean/symb/` | Metal/AIR compiler & linker wrapper, inter-dispatch hazards, stage C symbolic search |
 | `airlean/checks/`, `airlean/report/`, `airlean/cli/`, `airlean/tools/` | specialized analyses (`kernel`, `nan`, `overflow`, `prove`, ...), reporting/export/explain, CLI, shipped user tools (`clean`, `doctor`, `report_fp`, `selftest`, `setup`) |
-| `airlean/dev/`, `airlean/fuzz/`, `airlean/hunt/`, `airlean/targets/` | dev-only benchmarks, repros, fuzzing, hunting, and target drivers (**excluded from wheels** — never import from shipped modules without a checkout guard) |
+| `airlean/dev/`, `airlean/fuzz/`, `airlean/hunt/`, `airlean/targets/` | dev-only benchmarks, repros, fuzzing, hunting, and target drivers (**excluded from wheels** — shipped modules may not import these packages except inside functions in the `scripts/arch_lint.py` allowlist: `airlean/cli/dev.py`, `airlean/tools/selftest.py`) |
 | `lean/AIRLean/`, `lean/Cmd/` | semantics (`Sem/`), witness replay (`Check/`), verdict rules (`Verdict/`), proofs, and multicall subcommand entrypoints |
 | `tests/` | unit, golden and GPU tests across 9 domain subdirs (`cli`, `core`, `fuzz`, `hazard`, `lean`, `recorder`, `sem`, `symb`, `targets`), plus `contracts/`, `data/`, `fixtures/`, `golden/`, `kernels/`; `tests/*_ref*` and `tests/*_reference.py` are test references only |
 | `scripts/`, `eval/`, `examples/` | CI/release/verification scripts, historical benchmarks & GPU probes, and runnable examples |
@@ -69,8 +71,10 @@ and `scripts/gpu_gate.sh` when a change touches recording, replay, the GPU runne
 - Never commit or push directly to `main`. Always work on a dedicated branch and open a pull
   request.
 - Every pull request must pass all required CI checks (`Checks, recorder & fuzzer (no GPU)` and
-  `Tests (py3.13)`) and be up to date with `main` before merging. `main` is protected by a
-  repository ruleset with no bypass.
+  `Tests (py3.13)`) and be up to date with `main` before merging. PRs touching Lean files
+  (`lean/**`, `airlean/lean/exe.py`, `scripts/lean_forbidden.py`, `scripts/lean_interp_crosscheck.py`, `scripts/lean_mutants.py`, `.github/workflows/lean.yml`) also run
+  `Lean proofs` (`.github/workflows/lean.yml`). `main` is protected by a repository ruleset with no
+  bypass.
 
 **False positives**
 - Fix a false-positive pattern in the evaluator or the Lean verdict rules, never by filtering a
@@ -81,20 +85,25 @@ and `scripts/gpu_gate.sh` when a change touches recording, replay, the GPU runne
   running on `airlean.lean.stageb`).
 - A change that moves a verdict fails `tests/core/test_golden.py`. Refresh a snapshot only when the
   move is intended (`python scripts/golden_update.py CASE`; GPU gate: `scripts/gpu_gate.sh CASE
-  --update`) and note the change in the release notes (GitHub Releases).
+  --update`) and note the change in the PR / release notes (and a `BUGS.md` section C row if it
+  removes a false positive).
 
 **Lean**
-- No `sorry`, `admit`, `native_decide`, `ofReduceBool`, `ofReduceNat`, `trustCompiler`,
-  `skipKernelTC`, new `axiom`, `bv_decide`, `implemented_by`, `extern`, `unsafe`, or `debug.*`
-  options; `scripts/lean_forbidden.py lean` must exit 0 (`clean`).
+- No `sorry`, `sorryAx`, `mkSorry`, `byAsSorry`, `admit`, `admitGoal`, `native_decide`,
+  `ofReduce*` (`ofReduceBool`, `ofReduceNat`), `trustCompiler`, `skipKernelTC`, new `axiom` /
+  `axiomDecl`, `addDecl`, `addAndCompile`, `addDeclWithoutChecking`, `bv_decide`, `csimp`,
+  `implemented_by`, `extern`, `unsafe`, or `debug.*` options (see `FORBIDDEN` in
+  `scripts/lean_forbidden.py`); `scripts/lean_forbidden.py lean` must exit 0 (`clean`). Also keep
+  total `partial def` declarations under `lean/AIRLean/` within the ratchet in
+  `scripts/arch_lint.py`.
 - Theorems may use only `propext`, `Classical.choice` and `Quot.sound`. Add new headline
-  theorems to `lean/AxiomAudit.lean` (which also audits every constant in the compiled `AIRLean`
-  library) and document them in [docs/lean.md](docs/lean.md).
+  theorems to `lean/AxiomAudit.lean` (which also audits every safe constant in the compiled
+  `AIRLean` library) and document them in [docs/lean.md](docs/lean.md).
 
 **Bugs in other projects**
 - Do not name or describe a library bug that is not yet public upstream in any committed file,
   commit message, test, issue or pull request. Its material belongs in the private bug root
-  (`AIRLEAN_PRIVATE_BUGS`), never in `bugdb/` or `AIRLean-bugs`; see
+  (`AIRLEAN_PRIVATE_BUGS`), never in `bugdb/` (when present) or `AIRLean-bugs`; see
   [.github/CONTRIBUTING.md](.github/CONTRIBUTING.md#publishing-a-bug).
 - A bug enters `BUGS.md` only after the checks in [docs/findings.md](docs/findings.md)
   ("Confirming a new finding").
@@ -103,7 +112,8 @@ and `scripts/gpu_gate.sh` when a change touches recording, replay, the GPU runne
 - Never commit anything under `out/` (recordings, caches, venvs) or `corpus/`, and never commit
   machine-local paths; `scripts/prepublish_audit.py` fails on them.
 - Committed text is in English.
-- Python 3.11+, standard library, numpy, and `pyobjc-framework-Metal` in the core; ruff line
-  length 120 (`uv lock --check` must pass after dependency edits). Scripts keep their work under
-  `if __name__ == "__main__":` because the analyser uses spawn-based process pools.
+- Python 3.11+, standard library, `numpy>=2`, `pyobjc-core>=11` (macOS), and
+  `pyobjc-framework-Metal>=11` (macOS) in the core; ruff line length 120 (`uv lock --check` must
+  pass after dependency edits). Scripts keep their work under `if __name__ == "__main__":` because
+  the analyser uses spawn-based process pools.
 - Changes to `airlean/record/interpose.m` must pass `scripts/sanitize_recorder.sh`.

@@ -16,6 +16,8 @@ stable command line ([compat.md](compat.md#not-part-of-the-contract)). For end-u
 - [`airlean dev fuzz-model`](#airlean-dev-fuzz-model)
 - [Exit status of the tool commands](#exit-status-of-the-tool-commands)
 - [Tests](#tests)
+- [Releasing](#releasing)
+- [Differential tests of the Lean evaluator](#differential-tests-of-the-lean-evaluator)
 
 ## Running a library's own test suite
 
@@ -32,9 +34,9 @@ PyTorch tests from `corpus/torch-tests/test_mps.py`; `corpus/` is `$AIRLEAN_CORP
 with `-k "index or scatter"`. `--python` records another interpreter and `--tag 0.32.5` keeps
 its recordings apart. A single test file can produce tens of GB of recordings (the default
 snapshot cap for suites is 8 MiB). Findings go to
-`out/results/suite/<lib>/<test>.findings.jsonl`.
+`out/results/suite/<lib>[-<tag>]/<test>.findings.jsonl`.
 
-`suite record` runs pytest with `-c /dev/null --rootdir <tests dir>`. Pass the same when you
+`suite record` runs pytest with `-c /dev/null --rootdir <tests dir> -p no:cacheprovider` (and `-q`). Pass `-c /dev/null --rootdir <tests dir>` (and `-p no:cacheprovider` to avoid writing cache inside `corpus/`) when you
 run a library's test file under `corpus/` yourself:
 
 ```bash
@@ -105,7 +107,7 @@ collection at the library's markers.
 
 - `hunt fetch LIB VERSION` installs one venv or build under
   `out/venvs/hunt/<lib>-<version>[-<commit>]` for `mlx`, `torch`, `tinygrad`, or `ggml` (`latest`
-  asks PyPI / GitHub releases; `nightly` and `<ver>.dev<YYYYMMDD>` use the PyTorch nightly index;
+  asks PyPI, or `git ls-remote` tags for `ggml`; `nightly` and `<ver>.dev<YYYYMMDD>` use the PyTorch nightly index;
   a git commit builds MLX / tinygrad / ggml from source, and `ggml` also accepts a local build
   dir). A build is installed into a temporary folder and renamed into place with `manifest.json`:
   version, git commit when known, the sha256 of every installed distribution's RECORD and of
@@ -166,8 +168,9 @@ CONFIRMED conditions are in [findings.md](findings.md#fuzzer-confirmed-condition
 
 The cases run in a worker process. A worker that dies is restarted and its case replayed in
 fresh processes. A case that runs longer than 300 s (1800 s while its candidate is triaged) is
-taken as a hang: the worker is killed, the case is replayed with the same limit (up to 3 times,
-stopping at the first hang), and the result is a SUSPECT finding of category `hang`. A death or
+taken as a hang: the worker is killed, the case is replayed with the 300 s eval limit
+(`CASE_LIMIT_S["eval"]`, up to 3 times, stopping at the first hang), and the result is a SUSPECT
+finding of category `hang (GPU work never completed)`. A death or
 hang gets a known-bug label when a signature in `airlean/fuzz/triage.py` covers it.
 
 A quarter of each op's cases in the `intify` class (such as `sum`, `cumsum`, `mean`, `matmul`, `addmm`,
@@ -255,7 +258,7 @@ values at the wrapped address is exact. Otherwise it is SUSPECT; an exact trigge
 reported. Probes marked `expect="clean"` index in 64 bits or are guarded; a CONFIRMED result
 there is a false positive. Probes that need more than `--max-gb` (default 4.5 GiB) are
 skipped. CONFIRMED findings of known bugs carry a known-bug label (op `ls_<family>` in
-`airlean/fuzz/triage.py`); an unlabelled CONFIRMED finding is a new bug. Results go to
+`airlean/fuzz/known_bugs.py`, merged into `triage.KNOWN_BUGS`); an unlabelled CONFIRMED finding is a new bug. Results go to
 `findings_<lib>_largestride.jsonl` / `summary_<lib>_largestride.md`.
 
 ### Boundary engine
@@ -318,7 +321,7 @@ not built. A runner that crashes exits 4, never 0: a test file or workload or fu
 could not be recorded, a fuzz worker that dies before its first case or with a Python error
 or more than 50 times, a crash triage that fails, a large-stride probe that could not run, or
 a library that `--python` cannot import. `suite analyze`, `fuzzsan`, `fuzz-model`, and `fuzz`
-with `--directed-shapes` or direct-finding oracles (`random-ops`, `layout-mismatch`,
+with `--directed-shapes` or direct-finding oracles (`fused-optim`, `random-ops`, `layout-mismatch`,
 `cross-framework`) exit 1 on a CONFIRMED/DEFINITE finding; the other `fuzz` oracles report
 findings in the summary and exit 0.
 
@@ -330,8 +333,9 @@ parser `airparse --json` by default, or `--parser ref`, against llvmlite on a fo
 files), and `scripts/prepublish_audit.py` (local paths, private names, secrets and e-mail addresses
 in a tree before it is published). CI workflows live in `.github/workflows/ci.yml` (`Checks,
 recorder & fuzzer (no GPU)` and `Tests (py3.13)` on `macos-26`), `.github/workflows/lean.yml`
-(`lean_forbidden`, `lake build`, `leanchecker`, `lean_interp_crosscheck.py`, `lean_mutants.py`,
-`AxiomAudit.lean`), and `.github/workflows/release.yml`.
+(`build` on `ubuntu-latest`: `lean_forbidden`, `lake build`, `AxiomAudit.lean`, `leanchecker`,
+`lean_interp_crosscheck.py`, and 8-mutant `lean_mutants.py --proof-only` across 7 deciders; plus
+`mutants-weekly` on `macos-26` for the full mutant campaign), and `.github/workflows/release.yml`.
 
 ## Tests
 
@@ -392,7 +396,9 @@ Checklist before pushing a `vX.Y.Z` tag:
    .venv/bin/python scripts/ledger.py
    .venv/bin/python scripts/prepublish_audit.py --fail-on-leads
    ```
-   Confirm zero failures and zero unexpected verdict moves.
+   Confirm zero failures and zero unexpected verdict moves (`scripts/preflight.sh` already runs
+   `lean_forbidden.py`, `AxiomAudit.lean`, and `prepublish_audit.py`; the standalone
+   `prepublish_audit.py --fail-on-leads` run adds `--fail-on-leads`).
 3. **TestPyPI dry run:** configure PyPI and TestPyPI Trusted Publishing (OIDC) for
    `qwopqwop200/AIRLean` / `.github/workflows/release.yml` (environments `testpypi` and `pypi`),
    trigger `release.yml` via `workflow_dispatch`, install the wheel in a fresh venv outside the

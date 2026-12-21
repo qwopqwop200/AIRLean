@@ -1,8 +1,7 @@
 # Hardware probes
 
 Small Metal programs that measure what the Metal specification leaves open on the GPU at hand:
-the behaviour that AIRLean's evaluator and finding rules must reproduce or rely on to stay
-exact. Each MEASURED row of [docs/apple-gpu.md](../../docs/apple-gpu.md) names the probe that
+the behaviour that AIRLean's evaluator and finding rules rely on or compare against. Each MEASURED row of [docs/apple-gpu.md](../../docs/apple-gpu.md) names the probe that
 measured it; this folder holds the probes and the committed result of the last full run,
 `results.json` (Apple M4 Pro, macOS 27.2; the machine block `_machine` says which).
 
@@ -13,15 +12,15 @@ measured it; this folder holds the probes and the committed result of the last f
 | `execution.py` | `execution.*` | SIMD width, lock-step execution, forward progress of spin-waits, partial threadgroups, exited threads at barriers, barrier divergence |
 | `memory.py`, `sync.py` | `memory.*` | memory-model litmus tests on device memory (message passing, store buffering, read-read coherence, threadgroup barriers and device writes); device-wide synchronisation patterns of `tests/kernels/sem_sync.metal` with and without the needed ordering |
 | `oob.py` | `oob.no_validation`, `oob.shader_validation`, `oob.unbound_buffer` | what out-of-bounds accesses and unbound buffers do, with and without the shader validation layer, and the initial contents of threadgroup and thread-private memory |
-| `fp.py`, `hwmodels.py` | `fp.*`, `fp.fract_mix_sign` | rounding of arithmetic in fp32 / fp16 / bf16, FMA contraction, denormal flushing, NaN propagation, `fract`/`mix` sign edge cases, math-function accuracy in ulps, conversions; bit-exact models of ties, SIMD-group sums and the hardware half and fp32 math functions |
-| `packed.py` | `packed.*` | macOS 27 packed FP8 (`E4M3`/`E5M2`), FP4 (`E2M1`), and `UE8M0` MX scale bit-exact conversion and arithmetic behaviour |
-| `intrinsics.py` | `intrinsics` | Metal AIR intrinsics including `simdgroup_barrier`, bit-manipulation, saturating and overflow intrinsics |
+| `fp.py`, `hwmodels.py` | `fp.*` | rounding of arithmetic in fp32 / fp16 / bf16, FMA contraction, denormal flushing, NaN propagation, `fract`/`mix` sign edge cases, math-function accuracy in ulps, conversions; `hwmodels.py` writes `fp.half_math_exhaustive` and `fp.rcp_model` via `run_probes.py` (while `ties`, `simd_sums`, `half_div`, and `math32` are run directly) |
+| `packed.py` | `packed.*` | macOS 27 packed FP8 (`E4M3FN`/`E5M2`), FP4 (`E2M1`), `UE8M0` MX scale pack/unpack/decode rules, and MX `matmul2d` scaling/accumulation/NaN behaviour |
+| `intrinsics.py` | `intrinsics` | dot-product FMA chains (`dot_fma_chain`), `nextafter` bit semantics, the constant-zero `mad_sat` anomaly, non-trapping integer division/remainder by zero, 8x8 `simdgroup_matrix` MAC, and `simdgroup_barrier` visibility/exited-lane safety |
 | `atomics.py` | `atomics`, `atomics.misaligned_validation`, `atomics.float_cmpxchg` | float atomic add, float compare-exchange bit semantics, 64-bit atomics, misaligned atomic and plain accesses |
 | `limits.py` | `limits` | device and pipeline limits, threadgroup memory size, grids of more than 2^32 threads |
-| `tensor.py` | `tensor` | Metal 4 `matmul2d` and `convolution2d` fragment layout and numerics |
+| `tensor.py` | `tensor` | Metal 4 `matmul2d` fragment layout, numerics, and exact-type probes |
 | `anomalies.py` | `anomalies` | back-end compilations whose GPU result differs from what the AIR says (for example a uniform float -> bfloat conversion compiled as float -> half) |
 | `driver_bugs.py` | `driver_bugs` | Metal compiler and driver regression probes |
-| `hazards.py` | `hazards.*`, `hazards.ordering_mtl4` | which host-side constructs order two dispatches (encoders, command buffers, queues, blits, indirect command buffers, Metal 4 barriers/fences), launch limits, what a wild device store reports |
+| `hazards.py` | `hazards.*` | which host-side constructs order two dispatches (encoders, command buffers, queues, blits, indirect command buffers, Metal 4 barriers/fences), launch limits, what a wild device store reports |
 | `perf.py` | `perf.*` | GPU time against the lane stride of device and threadgroup loads (the performance channel's calibration) |
 | `misaligned_merged_loads.py` | (none; prints its result) | misaligned vector loads, single against merged by the compiler; run it directly |
 
@@ -54,8 +53,12 @@ measured facts still hold there ([docs/compat.md](../../docs/compat.md) lists th
 
 ## Who reads `results.json`
 
-The analysis pipeline does not read `results.json` at run time (`airlean doctor --probes` and
-`eval/research/run_probes.py --compare` read it to check hardware-fact drift): the values the code
+The analysis pipeline does not read `results.json` at run time (only
+`eval/research/run_probes.py --compare` and tests such as `tests/lean/test_assumptions.py`,
+`tests/cli/test_hw_profiles.py`, `tests/core/test_bug_audit_air_hw.py`, `tests/core/test_hw_drift.py`,
+and `tests/sem/test_packed_probes.py` read it;
+`airlean doctor --probes` runs live checks from `airlean/gpu/canary.py` and
+`eval/research/probes/packed.py`): the values the code
 relies on are constants in `airlean/hazard/assumptions.py`, each with the `results.json` key it came
 from and the section of docs/apple-gpu.md that explains it. The file is evidence, and it is
 checked:

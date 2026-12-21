@@ -131,10 +131,12 @@ def _coverage_rows(c: dict[str, Any]) -> list[tuple[str, str, str]]:
         ("Every threadgroup analysed with exact inputs", str(c.get("full", 0)), ""),
     ]
     if c.get("sampled"):
-        rows.append(("Part of the threadgroups", _fmt_sampled(c["sampled"]), "--symbolic checks all threads"))
+        rows.append(("Part of the threadgroups", _fmt_sampled(c["sampled"]),
+                     "--symbolic attempts all-threads checking (may be incomplete on budgets/unsupported constructs)"))
     if c.get("time_limited"):
         rows.append(("Cut by time or step limit", _fmt_sampled(c["time_limited"]),
-                     "--sem-time-limit S raises the limit; --symbolic checks all threads"))
+                     "--sem-time-limit S raises the limit; "
+                     "--symbolic attempts all-threads checking (may be incomplete on budgets/unsupported constructs)"))
     gen = int(c.get("generated_inputs", 0) or 0)
     rows.append(("Generated inputs", str(gen),
                  "raise AIRLEAN_RECORD_MAX_BYTES or drop --no-snapshot for exact inputs" if gen else ""))
@@ -202,7 +204,7 @@ def markdown_report(
         "",
         f"- **Exit code**: `{doc.get('exit_code', 0)}`",
         f"- **Findings**: {cnt[CONFIRMED]} CONFIRMED, {cnt[DEFINITE]} DEFINITE, {cnt[SUSPECT]} SUSPECT ({sup} suppressed)",
-        f"- **Coverage**: {c.get('full', 0)} of {c.get('launches', 0)} launches analysed with exact inputs",
+        f"- **Coverage**: every threadgroup analysed with exact inputs in {c.get('full', 0)} of {c.get('launches', 0)} launches",
     ]
     if env.get("gpu") or env.get("macos"):
         lines.append(
@@ -673,7 +675,9 @@ def html_report(
         f'<div class="card"><div class="label">Definite</div><div class="value" style="color:var(--definite)">{cnt[DEFINITE]}</div></div>',
         f'<div class="card"><div class="label">Suspect</div><div class="value" style="color:var(--suspect)">{cnt[SUSPECT]}</div></div>',
         f'<div class="card"><div class="label">Suppressed</div><div class="value">{sup}</div></div>',
-        f'<div class="card"><div class="label">Exact Coverage</div><div class="value">{int(c.get("full", 0))}/{int(c.get("launches", 0))}</div></div>',
+        f'<div class="card" title="Launches where every threadgroup was analysed with exact inputs">'
+        f'<div class="label">Full Coverage</div>'
+        f'<div class="value">{int(c.get("full", 0))}/{int(c.get("launches", 0))}</div></div>',
         "</div>",
     ]
 

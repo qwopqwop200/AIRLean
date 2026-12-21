@@ -16,7 +16,8 @@ cd lean && lake env lean AxiomAudit.lean   # the axiom audit (after lake build)
 
 A plain `lake build` builds `defaultTargets` (`AIRLean` and `airlean-bin`). `airlean/lean/exe.py`
 locates `airlean-bin` / `airlean-test` (and generates thin POSIX shims under `lean/.lake/build/bin/`
-for each subcommand) and checks that it is built from the current sources (`lake build --no-build`);
+for each subcommand) and checks that it is built from the current sources (`lake build --no-build`,
+or portable `.airlean` SHA-256 stamps in prebuilt wheels);
 a run that needs a missing or stale decider stops with exit 4. The macOS arm64 wheel
 (`scripts/build_wheel.py`) carries `airlean-bin`, its 12 shims, and `cadical` prebuilt, so an
 installed AIRLean needs no Lean toolchain. The test suite builds `airlean-bin` once per session
@@ -42,7 +43,7 @@ Each subcommand root lives under `lean/Cmd/<Root>.lean`.
 | `overflowcheck` | `airlean-bin` | `OverflowCheck` | 32-bit index overflow | `airlean/checks/overflow.py` |
 | `proveCheck` | `airlean-bin` | `ProveCheck` | `airlean prove` | `airlean/checks/prove.py` |
 | `leaneval` | `airlean-bin` | `LeanEval` | the Lean evaluator: stage B, stage C (`--symb`), stage D's reference run, inter-dispatch access sets, `--layout` inspection, and NaN/precision searches | `airlean/lean/stageb.py`, `airlean/symb/lean.py`, `airlean/symb/check.py`, `airlean/hazard/access.py`, `airlean/report/patch.py`, `airlean/lean/nan.py` |
-| `accesscheck` | `airlean-test` | `AccessCheck` | access tables against `AccessSets.Safe` | `tests/leancheck.py` |
+| `accesscheck` | `airlean-test` | `AccessCheck` | access tables against `AccessSets.Safe` | `tests/leancheck.py`, `tests/lean/test_lean_group.py` |
 | `evaltest` | `airlean-test` | `EvalTest` | the single-thread evaluator on hand-built programs | `tests/lean/test_lean_eval.py` |
 | `memcheck` | `airlean-test` | `MemCheck` | layout, GEP and memory encoding | `tests/lean/test_lean_mem.py` |
 | `recread` | `airlean-test` | `RecRead` | the recording reader against `airlean/record/reader.py` | `tests/lean/test_lean_rec.py` |
@@ -51,9 +52,9 @@ Each subcommand root lives under `lean/Cmd/<Root>.lean`.
 | `grouptest` | `airlean-test` | `GroupTest` | the threadgroup scheduler | `tests/lean/test_lean_group.py` |
 | `shadowcheck` | `airlean-test` | `ShadowCheck` | post-dominators, regions and memory shadows of the taint monitor | `tests/lean/test_lean_shadow.py` |
 | `symbenum` | `airlean-test` | `SymbEnum` | stage C's solver (`Symb/Enum.lean`) on the Python solver's calls | `tests/lean/test_lean_symb_enum.py` |
-| `airparse` | `airlean-test` | `AirParse` | the Lean AIR parser against the reference parser in `tests/air_ref/` | `tests/lean/test_lean_parse.py` |
+| `airparse` | `airlean-test` | `AirParse` | the Lean AIR parser against the reference parser in `tests/air_ref/` | `tests/lean/test_lean_parse.py`, `tests/lean/test_lean_kernel.py`, `tests/lean/test_parse_crosscheck_lean.py`, `tests/core/test_pr10_parser_drt_fuseddag.py`, `scripts/parse_crosscheck.py` |
 | `boundsgen` | `airlean-test` | `BoundsGen` | prints `airlean/fuzz/bounds_gen.py` from `AIRLean/Bounds/Fuzz.lean` | `lake exe airlean-test boundsgen`; checked by `tests/lean/test_lean.py` |
-| `drtest` | `airlean-test` | `Drtest` | data-race / memory-model test helper for `lean/AIRLean/Model/` | `tests/lean/test_lean.py` |
+| `drtest` | `airlean-test` | `Drtest` | data-race / memory-model test helper for `lean/AIRLean/Model/` | `tests/core/test_pr10_parser_drt_fuseddag.py` |
 
 `AxiomAudit.lean` is not an executable: `lake env lean AxiomAudit.lean` fails unless every
 listed theorem exists and every constant of the library depends only on `propext`,

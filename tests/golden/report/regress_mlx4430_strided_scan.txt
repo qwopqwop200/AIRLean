@@ -12,5 +12,5 @@
   what to do: check first that it is real (--triage does); then bound the index by the buffer's length: check the grid against the data size and guard the threads of partial threadgroups
 coverage: 1 launches recorded
   every threadgroup analysed with exact inputs: 0
-  part of the threadgroups: 1 (strided_scan_inclusive_sum_float32_float 30 of 8192); --symbolic checks all threads
+  part of the threadgroups: 1 (strided_scan_inclusive_sum_float32_float 30 of 8192); --symbolic attempts all-threads checking (may be incomplete on budgets/unsupported constructs)
   GPU validation: not run (--no-gpu)

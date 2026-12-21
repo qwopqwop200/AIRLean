@@ -242,10 +242,12 @@ def coverage_lines(c) -> list:
     out = [f"coverage: {c.launches} launches recorded",
            f"  every threadgroup analysed with exact inputs: {c.full}"]
     if c.sampled:
-        out.append(f"  part of the threadgroups: {_launches(c.sampled)}; --symbolic checks all threads")
+        out.append(f"  part of the threadgroups: {_launches(c.sampled)}; "
+                   f"--symbolic attempts all-threads checking (may be incomplete on budgets/unsupported constructs)")
     if c.time_limited:
         out.append(f"  cut by the time or step limit: {_launches(c.time_limited)}; "
-                   f"--sem-time-limit S raises the limit, --symbolic checks all threads")
+                   f"--sem-time-limit S raises the limit, "
+                   f"--symbolic attempts all-threads checking (may be incomplete on budgets/unsupported constructs)")
     if c.generated:
         out.append(f"  every threadgroup, generated inputs: {c.generated}; "
                    f"raise AIRLEAN_RECORD_MAX_BYTES or drop --no-snapshot for exact inputs")

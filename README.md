@@ -1,10 +1,10 @@
 <p align="center">
-  <img alt="AIRLean: Apple Metal kernel bug finder in Lean 4" src="docs/assets/airlean-banner.svg" width="720">
+  <img alt="AIRLean — bug finder in Lean 4" src="docs/assets/airlean-banner.svg" width="720">
 </p>
 
 <p align="center">
   <a href="https://github.com/qwopqwop200/AIRLean/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/qwopqwop200/AIRLean/actions/workflows/ci.yml/badge.svg"></a>
-  <a href="https://github.com/qwopqwop200/AIRLean/actions/workflows/lean.yml"><img alt="Lean Proofs" src="https://github.com/qwopqwop200/AIRLean/actions/workflows/lean.yml/badge.svg"></a>
+  <a href="https://github.com/qwopqwop200/AIRLean/actions/workflows/lean.yml"><img alt="Lean" src="https://github.com/qwopqwop200/AIRLean/actions/workflows/lean.yml/badge.svg"></a>
   <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue.svg"></a>
   <img alt="Platform: macOS Apple Silicon" src="https://img.shields.io/badge/platform-macOS%20%C2%B7%20Apple%20Silicon-black.svg">
   <img alt="Python 3.11+" src="https://img.shields.io/badge/python-3.11%2B-blue.svg">
@@ -19,14 +19,16 @@ where `CONFIRMED` and `DEFINITE` verdicts must pass Lean 4 verdict deciders.
 It runs your program unchanged, records every GPU kernel launch with its real inputs, and replays
 each launch both **on the real GPU** and **in a Lean 4 evaluator of the compiled AIR**.
 
-- **Formally checked verdicts:** Every `CONFIRMED` and `DEFINITE` verdict is decided and sealed by
-  AIRLean's Lean 4 deciders (12 runtime subcommands in `airlean-bin`, 8 writing verdict seals) whose
-  verdict rules and witness/evaluator checks are proved with zero `sorry` and only standard axioms
-  ([docs/lean.md](docs/lean.md)).
+- **Lean-checked verdicts:** Every `CONFIRMED` and `DEFINITE` verdict is decided and sealed by
+  AIRLean's Lean 4 deciders (12 runtime subcommands in `airlean-bin`, 8 writing verdict seals).
+  Theorems about the underlying Lean models and guard predicates — not end-to-end hardware,
+  Python/C glue, or concrete `EvalDriver.runTg` execution — use zero `sorry` and only `propext`,
+  `Classical.choice`, and `Quot.sound` (see [docs/lean.md](docs/lean.md) for what is proved vs.
+  tested).
 - **Explicit trust boundary:** The recorder, Metal compiler, AIR parser, and hardware measurements
   remain part of the empirical trust base. Hardware-measured rules and bit-exact GPU agreement are
   gated by declarative profiles under `airlean/hw/profiles/*.json` (currently **Apple M4 Pro /
-  macOS 27.2**; contributors can submit full or partial profiles via
+  macOS 27.2 (26B123)**; contributors can submit full or partial profiles via
   `scripts/hw_profile.py --write`, see [docs/compat.md](docs/compat.md)). On untested Apple Silicon
   chips or macOS builds, `hwGate` caps findings resting on hardware-measured rules or models at
   `SUSPECT`, and no launch is ever skipped silently.
@@ -58,11 +60,16 @@ the coverage block.
 
 ## What it has found
 
-AIRLean has found 49 public bugs across 6 libraries — 35 fixed upstream (including `B-torch200736`,
-where `expm1` remains xfailed in `#200952`), including 8 discovered
-before any upstream report existed — with 0 false positives on the current benchmark suite and 61
-documented false-positive and regression rules
-([BUGS.md](BUGS.md#c-false-positives-found-and-removed-kept-here-so-they-stay-removed)).
+[BUGS.md](BUGS.md) tracks 49 public bugs across 6 libraries — 8 unreported or still open upstream
+when found (Section A) and 41 already-reported bugs re-found for validation (Section B); 35 are
+fixed upstream (counting `B-torch200736`, where `expm1` remains xfailed in `#200952`), and 14 are
+open, closed unmerged, closed stale, or xfail test markers. On the benchmark's 30 control cases
+(fixed twins of detected bugs; 28 judged `clean`, 2 `not-analysed`; 42 of 49 rows have benchmark
+cases, measuring regression re-detection rather than blind recall), AIRLean reported 0
+`CONFIRMED`/`DEFINITE` false positives (rule-of-three 95% upper bound: 3/28 = 10.7% per control
+case; [docs/benchmark.md](docs/benchmark.md#summary)). Section C logs 61 regression rules — mostly
+removed false positives plus 5 soundness fixes
+([BUGS.md](BUGS.md#c-false-positives-and-soundness-fixes-kept-as-regressions)).
 
 | Library | Representative bug | Found by (tier) | Upstream |
 |---|---|---|---|
@@ -70,10 +77,10 @@ documented false-positive and regression rules
 | **MLX** ★ | nvfp4 `quantized_matmul` / `gather_qmm` column OOB read in partial 32-wide tiles | `gpu` (`CONFIRMED`) | [mlx#5107](https://github.com/ml-explore/mlx/pull/5107) (PR, closed unmerged) |
 | **mlx-lm** | Fused `kl_div_loss` / `js_div_loss` missing barrier corrupts 17–25% of rows | `sem` race (`DEFINITE`) | [mlx-lm#2010](https://github.com/ml-explore/mlx-lm/pull/2010) (fixed on main) |
 | **llama.cpp / ggml** | Metal `SOLVE_TRI` exceeds 64 KiB threadgroup memory (`inf`/`NaN` outputs) | `launch-limit` (`DEFINITE`) | [llama.cpp#32621](https://github.com/ggml-org/llama.cpp/issues/32621) (reported) |
-| **candle** | K-quant `mul_mv` (`q5_K`, `q6_K`) reads past `src0` | `gpu` (`CONFIRMED`) | [candle#3863](https://github.com/huggingface/candle/issues/3863) (reported) |
+| **candle** | K-quant `mul_mv` (`q5_K`, `q6_K`) reads past `src0` | `gpu` (`CONFIRMED`) | [candle#3863](https://github.com/huggingface/candle/issues/3863) (reported; PR #3880) |
 | **tinygrad** | In-place padded shift scheduled with intra-kernel race | `sem` race (`DEFINITE`) | fixed on main (verified on [840de9f](https://github.com/tinygrad/tinygrad/commit/840de9f)) |
 
-<sub>★ Discovered before any upstream issue or PR existed (8 total in [BUGS.md section A](BUGS.md#a-found-by-airlean-while-no-upstream-report-described-them)), alongside kernel catches such as `mx.fast.layer_norm` thread-local OOB ([mlx#4772](https://github.com/ml-explore/mlx/pull/4772)), multi-block sort races ([mlx#4807](https://github.com/ml-explore/mlx/pull/4807)), and PyTorch `_weight_int8pack_mm` missing barriers ([pytorch#207900](https://github.com/pytorch/pytorch/pull/207900)). Full ledger in [BUGS.md](BUGS.md); verification instructions in [docs/benchmark.md](docs/benchmark.md#reproducing-the-results).</sub>
+<sub>★ Unreported or still open upstream when found (8 total in [BUGS.md section A](BUGS.md#a-found-by-airlean-unreported-or-still-open-upstream-when-found)), alongside kernel catches such as `mx.fast.layer_norm` thread-local OOB ([mlx#4772](https://github.com/ml-explore/mlx/pull/4772)), multi-block sort races ([mlx#4807](https://github.com/ml-explore/mlx/pull/4807)), and PyTorch `_weight_int8pack_mm` missing barriers ([pytorch#207900](https://github.com/pytorch/pytorch/pull/207900)). Full ledger in [BUGS.md](BUGS.md); verification instructions in [docs/benchmark.md](docs/benchmark.md#reproducing-the-results).</sub>
 
 Fixed/patched entries in [BUGS.md](BUGS.md) were re-run with the fix (confirming the finding
 disappears), and entries with user-visible symptoms (or shader-validation repros where UB is
@@ -81,11 +88,14 @@ silent) were reproduced through the library's public API in a fresh process.
 
 ## Quick start
 
-**Requirements:** Apple Silicon Mac with Xcode and Python 3.11+ from Homebrew, uv, or conda (the
-system `/usr/bin/python3` is SIP-protected and cannot be recorded). The prebuilt wheel
-(`macosx_15_0_arm64`) loads on **macOS 15+**, supports the current and previous major macOS
-releases, and is hardware-validated on **Apple M4 Pro / macOS 27.2** ([docs/compat.md](docs/compat.md)).
-It bundles `airlean-bin` (12 Lean 4 runtime subcommands with shell shims) and CaDiCaL, so **no elan or Lean install is needed**.
+**Requirements:** Apple Silicon Mac running **macOS 15+** with Xcode and Python 3.11+ from
+Homebrew, uv, or conda (the system `/usr/bin/python3` is SIP-protected and cannot be recorded).
+Hardware validation currently covers **Apple M4 Pro / macOS 27.2 (26B123)** only; other Apple
+Silicon chips and macOS builds run at the best-effort `expected` tier with `hwGate` capping
+hardware-measured rules at `SUSPECT` ([docs/compat.md](docs/compat.md)). No PyPI release is
+published yet — install from a source checkout below (when published, the `macosx_15_0_arm64`
+wheel will bundle `airlean-bin` — 12 Lean 4 runtime subcommands with shell shims — and CaDiCaL,
+so no elan or Lean install will be needed).
 
 1. **Install the Metal toolchain** (Xcode 26+ downloads it separately; skip if
    `xcrun metal --version` already works):
@@ -94,18 +104,10 @@ It bundles `airlean-bin` (12 Lean 4 runtime subcommands with shell shims) and Ca
    xcodebuild -downloadComponent MetalToolchain
    ```
 
-2. **Install AIRLean** (add `mlx` or `torch` if you want to check MLX/PyTorch programs):
-
-   ```bash
-   uv venv --python 3.12 .venv && source .venv/bin/activate
-   uv pip install airlean
-   ```
-
-   Without uv: `python3.12 -m venv .venv && source .venv/bin/activate && pip install airlean`.
-
-   To install from a source checkout instead (needs [elan](https://github.com/leanprover/elan),
-   `brew install elan-init`; first `airlean setup --lean` builds ~189k lines of Lean and uses
-   ~1.4 GB in `lean/.lake`):
+2. **Install AIRLean from a source checkout** (no PyPI release is published yet; needs
+   [elan](https://github.com/leanprover/elan), `brew install elan-init`; first
+   `airlean setup --lean` builds ~193k lines of Lean across 285 files and uses ~1.4 GB in
+   `lean/.lake`; add `torch` if you want to check PyTorch programs):
 
    ```bash
    git clone https://github.com/qwopqwop200/AIRLean && cd AIRLean
@@ -113,6 +115,9 @@ It bundles `airlean-bin` (12 Lean 4 runtime subcommands with shell shims) and Ca
    uv pip install -e . mlx
    airlean setup --lean
    ```
+
+   Once `v1.0.0` is tagged and published to PyPI (via `.github/workflows/release.yml`), wheel
+   installs will use `uv pip install airlean` (or `pip install airlean`) with no elan required.
 
 3. **Check your environment:**
 
@@ -146,10 +151,10 @@ It bundles `airlean-bin` (12 Lean 4 runtime subcommands with shell shims) and Ca
      GPU validation: ran; self-check passed
    ```
 
-   `[CONFIRMED]` comes from Metal shader validation on GPU replay; `[DEFINITE]` comes from the
-   Lean 4 AIR evaluator pinpointing the exact thread, source line, and AIR line (with
-   `neighbour fill` confirming the GPU read past the buffer under a preview promotion rule). The
-   command exits `1`.
+   `[CONFIRMED]` comes from Metal shader validation on GPU replay (enabled by default); `[DEFINITE]`
+   comes from the Lean 4 AIR evaluator pinpointing the exact thread, source line, and AIR line
+   (`neighbour fill` stays gated as a preview promotion rule until graduated, so the finding reports
+   at `DEFINITE` rather than `CONFIRMED` without `--preview`). The command exits `1`.
 
 ## Usage
 
@@ -208,7 +213,7 @@ On MLX 0.32.5+, the same command prints `no findings in 11 of 13 launches` and e
 | Command | Purpose |
 |---|---|
 | `airlean check` | Record a program and run the full analysis pipeline in one step |
-| `airlean record` / `analyze` | Record launches to `.jsonl` and analyse them separately or repeatedly |
+| `airlean record` / `analyze` (alias: `analyse`) | Record launches to `.jsonl` and analyse them separately or repeatedly |
 | `airlean kernel` | Analyse a single kernel from a `.metal` file without a host program |
 | `airlean prove` | Prove a kernel meets a specification for all inputs, or refute it ([docs/analyses.md#prove-mode](docs/analyses.md#prove-mode-airlean-prove)) |
 | `airlean explain` | Step through a finding's witness thread instruction by instruction |
@@ -222,7 +227,7 @@ On MLX 0.32.5+, the same command prints `no findings in 11 of 13 launches` and e
 | `airlean perf` | Report non-tiered performance facts (GPU timing, dead/no-op writes, SIMD access patterns, `perf diff`) |
 | `airlean osv` | Export public known bugs in OSV 1.6.0 format or check installed library versions offline |
 | `airlean diagnose` | Run non-tiered operational diagnostics (GPU timeouts, buffer growth, selection drift, utilization) |
-| `airlean setup` / `doctor` / `demo` / `env` | Build `airlean-bin`, check host/probes, run the guided demo, or print shell exports to record commands |
+| `airlean setup` / `doctor` / `demo` / `env` | Build the recorder / `airlean-bin` (`--lean`) / toolchain setup, check host/probes, run the guided demo, or print shell exports to record commands |
 | `airlean selftest` | Run AIRLean's own known-bug and control cases on this machine |
 | `airlean clean` / `completion` | List/remove artifacts under `out/` or emit bash/zsh/fish shell completions |
 
@@ -235,7 +240,7 @@ Source checkouts also expose `airlean dev` (`suite`, `regress`, `fuzz`, `repro`,
 | Tier | Meaning | Printed by default |
 |---|---|---|
 | `CONFIRMED` | Observed on the real GPU (shader-validation error, nondeterministic output, or reference mismatch) | Yes |
-| `DEFINITE` | Lean AIR evaluator shows a concrete faulty execution on real inputs with no guessed values on the path | Yes |
+| `DEFINITE` | Lean AIR evaluator shows a concrete faulty execution on real inputs with no guessed values on the path; or a Lean-checked rule-based finding (static lint, launch-limit, symbolic, or inter-dispatch/API rule) | Yes |
 | `SUSPECT` | Depends on guessed data, or matches a pattern that may be harmless (e.g. writing the same value twice) | Only with `--all` |
 
 Only a Lean 4 checker can promote a finding to `CONFIRMED` or `DEFINITE`
@@ -244,31 +249,37 @@ Only a Lean 4 checker can promote a finding to `CONFIRMED` or `DEFINITE`
 ## Overhead
 
 Median wall-clock time (including interpreter startup) across 3 runs on an Apple M4 Pro (14 CPU
-cores, 48 GB, macOS 27.2), warm caches, idle machine, using three representative workloads from
-[scripts/ledger.py](scripts/ledger.py). The last column is the kept recording size (`--keep`).
+cores, 48 GB, macOS 27.2 (26B123)), warm caches, idle machine, using three representative workloads from
+[scripts/ledger.py](scripts/ledger.py). These are representative local `airlean check --keep` timings
+on `Apple M4 Pro / macOS 27.2 (26B123)` rather than committed CI/ledger artifacts; the last column is
+the kept recording size (`--keep`).
 
-| Workload | Launches | Plain run | `airlean record` | `airlean check` | Recording on disk |
+| Workload | Dispatches | Plain run | `airlean record` | `airlean check` | Recording on disk |
 |---|---:|---:|---:|---:|---:|
 | MLX 0.32.5: tiny Llama-style model, 4-bit weights, 8 tokens | 495 | 0.26 s | 0.60 s | 24 s | 13 MB |
 | PyTorch 2.15.0 MPS: small CNN, batch of 4 | 23 | 0.78 s | 1.6 s | 6.1 s | 136 MB |
-| llama.cpp b13115 `llama-completion`: stories15M q4_0, 4 tokens | 438 | 3.9 s | 6.0 s | 174 s | 1.3 GB |
+| llama.cpp b13115 `llama-completion`: stories15M q4_0, 4 tokens | 438 (12 snapshotted)\* | 3.9 s | 6.0 s | 174 s\* | 1.3 GB |
 
-The llama.cpp run hit the default 1 GiB snapshot budget (`AIRLEAN_RECORD_MAX_BYTES`) early, so
-426 of 438 launches were recorded and analysed without buffer snapshots; raise
-`AIRLEAN_RECORD_MAX_BYTES` for full snapshots on larger models.
+\* The llama.cpp run hit the default 1 GiB snapshot payload budget (`AIRLEAN_RECORD_MAX_BYTES`) early,
+so 426 of 438 total recorded dispatches were analysed without buffer snapshots (`tests/golden/ledger.json`
+reports the same `438` dispatches grouped into `190` deduplicated launches, and the `1.3 GB` on-disk
+footprint includes recording metadata and AIR libraries beyond the `1 GiB` snapshot payload budget);
+raise `AIRLEAN_RECORD_MAX_BYTES` for full snapshots on larger models.
 
 ## Stability & limitations
 
-**1.x stability:** CLI commands and flags, exit codes (`0`–`4`), `findings-v1` and auxiliary JSON
-schemas, recording format `2.x` readability, the Python API, the `pytest --airlean*` plugin
-options, and the public `mtlrec_*` C exports stay backward-compatible across `1.x`
-([docs/compat.md](docs/compat.md#stability)). Verdicts themselves are not frozen (bug fixes and
-false-positive demotions ship in patch releases), and the 15 `--preview` checkers stay capped at
-`SUSPECT` by default until graduated in a `1.x` minor release.
+**1.x stability (from `1.0.0`):** Once `1.0.0` is tagged and released, CLI commands and flags, exit
+codes (`0`–`4`), `findings-v1` and frozen `docs/schema/*-v1.json` outputs (other JSON outputs such
+as `perf`, `prove --json`, and `--witness` are provisional in `1.0`), recording format `2.x`
+readability, the Python API, the `pytest --airlean*` plugin options, and the public `mtlrec_*` C
+exports stay backward-compatible across `1.x` ([docs/compat.md](docs/compat.md#stability)).
+Verdicts themselves are not frozen (bug fixes and false-positive demotions ship in patch releases),
+and the 15 `--preview` checkers stay capped at `SUSPECT` (or at their prior tier for promotion-only rules like `neighbour-fill`) by default until graduated in a `1.x`
+minor release.
 
 - **Hardware-validated profiles:** hardware-measured rules and bit-exact GPU agreement are
   unlocked per build by declarative profiles in `airlean/hw/profiles/*.json` (currently **Apple M4
-  Pro / macOS 27.2**; see [docs/compat.md](docs/compat.md)). On other Apple Silicon chips
+  Pro / macOS 27.2 (26B123)**; see [docs/compat.md](docs/compat.md)). On other Apple Silicon chips
   (M1–M3, M5) or macOS builds, `hwGate` caps findings resting on unverified measured rules at
   `SUSPECT` while specification-only rules stay `DEFINITE`/`CONFIRMED`. To expand the tested matrix,
   submit a full or partial profile with `scripts/hw_profile.py --write` or run
@@ -315,10 +326,10 @@ Full index in [docs/README.md](docs/README.md). Key pages:
 | [docs/usage.md](docs/usage.md) & [docs/custom-kernels.md](docs/custom-kernels.md) | Full CLI options, CI, `out/`, troubleshooting, and custom Metal kernels |
 | [docs/findings.md](docs/findings.md) & [docs/usage.md#exit-codes](docs/usage.md#exit-codes) | Finding tiers, false-positive rules, and exit-status contracts |
 | [docs/api.md](docs/api.md) & [docs/analyses.md#prove-mode](docs/analyses.md#prove-mode-airlean-prove) | Python API, `pytest --airlean`, and specification proofs (`airlean prove`) |
-| [docs/architecture.md](docs/architecture.md) & [docs/lean.md](docs/lean.md) | Pipeline architecture, trust base, and Lean 4 proof guarantees |
+| [docs/architecture.md](docs/architecture.md) & [docs/lean.md](docs/lean.md) | Pipeline architecture, trust base, and Lean 4 proofs |
 | [docs/benchmark.md](docs/benchmark.md) | Benchmarks, validation, reproduction levels, and library kernel coverage |
 | [docs/compat.md](docs/compat.md) | Tested hardware/OS/library matrix and stability rules |
-| [BUGS.md](BUGS.md), [GitHub Releases](https://github.com/qwopqwop200/AIRLean/releases) | 49-bug ledger and release/verdict history |
+| [BUGS.md](BUGS.md), [GitHub Releases](https://github.com/qwopqwop200/AIRLean/releases) | 49-bug ledger and release/verdict history (no releases published yet) |
 
 ## Contributing & license
 

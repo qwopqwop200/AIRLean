@@ -81,7 +81,7 @@
     "exit_code": {
       "type": "integer",
       "enum": [0, 1, 3],
-      "description": "CLI exit status for `airlean diff` (0 clean, 1 new or upgraded findings, 3 coverage dropped with --fail-on-coverage-drop)"
+      "description": "CLI exit status for `airlean diff` (0 clean, 1 added or upgraded finding in --fail-on tiers, 3 coverage dropped with --fail-on-coverage-drop)"
     }
   },
   "$defs": {

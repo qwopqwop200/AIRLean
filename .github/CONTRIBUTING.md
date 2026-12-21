@@ -1,7 +1,8 @@
 # Contributing to AIRLean
 
-Thanks for helping. AIRLean's first rule is **no false positives**: a CONFIRMED or DEFINITE
-finding must be a real bug. Every change is judged against that.
+Thanks for helping. AIRLean's first rule is **no false positives by design**: a CONFIRMED or
+DEFINITE finding is intended to be a real bug (resting on the trust base and hardware profiles).
+Every change is judged against that.
 
 Before making changes, read [docs/architecture.md](../docs/architecture.md) for the pipeline stages,
 repository layout, and the division of work between Python (search and replay) and Lean (verdict
@@ -35,15 +36,24 @@ Tests whose requirement is missing (a Metal device, local data, `xcrun metal`) s
 automatically; without `lake` they fail, since every check needs the Lean executables. The
 markers are listed in [docs/developer.md](../docs/developer.md#tests).
 
-Before a change merges, `scripts/preflight.sh` must pass; CI runs the same script after
-building `airlean-bin`. It stops at once without `lake`, then runs `ruff`, `uv lock --check`,
-`scripts/lean_forbidden.py lean`, `cd lean && lake env lean AxiomAudit.lean`,
-`scripts/prepublish_audit.py`, and the fast suite on Python 3.11 and 3.13 (venvs under
-`out/preflight/`), fails if the Metal toolchain is missing or any unexpected test is skipped
-outside `tests/skip_baseline.json`, and checks the recorder with ASan, UBSan, TSan
-(`scripts/tsan_stress.m`), and `clang --analyze` (`scripts/sanitize_recorder.sh`).
+Before a change merges, `scripts/preflight.sh` must pass locally. It stops at once without
+`lake`, then runs `ruff`, `uv lock --check`, `scripts/arch_lint.py`,
+`scripts/sync_hw_profiles.py --check`, `scripts/lean_forbidden.py lean`,
+`cd lean && lake env lean AxiomAudit.lean`, `scripts/prepublish_audit.py`, and the fast suite on
+Python 3.11 and 3.13 (venvs under `out/preflight/`), fails if the Metal toolchain is missing or
+any unexpected test is skipped outside `tests/skip_baseline.json`, and checks the recorder with
+ASan, UBSan, TSan (`scripts/tsan_stress.m`), and `clang --analyze`
+(`scripts/sanitize_recorder.sh`). In GitHub Actions, `.github/workflows/ci.yml` builds both
+`airlean-bin` and `airlean-test`, runs `scripts/preflight.sh --only checks,recorder` with
+`AIRLEAN_SKIP_AXIOM_AUDIT=1` (delegating `AxiomAudit.lean` to `.github/workflows/lean.yml` on
+`ubuntu-latest`), and runs `scripts/preflight.sh --only tests --py "3.13"` on PRs (the Python
+3.11 + 3.13 test matrix runs in `.github/workflows/release.yml` and on `workflow_dispatch`).
 
 ## Pull requests
+
+Do not commit or push directly to `main`; always work on a dedicated branch and keep it up to date
+with `main`. Required PR CI checks are `Checks, recorder & fuzzer (no GPU)` and `Tests (py3.13)`
+(plus `Lean proofs` from `.github/workflows/lean.yml` when Lean files change).
 
 Before opening a pull request, verify:
 
@@ -53,8 +63,11 @@ Before opening a pull request, verify:
 - [ ] `.venv/bin/python -m pytest tests/cli/test_doc_links.py` passes after any `.md` change
 - [ ] For any change under `lean/`, `cd lean && lake build && lake env lean AxiomAudit.lean` and
   `python3 scripts/lean_forbidden.py lean` both pass
+- [ ] For any change to `airlean/record/interpose.m`, `scripts/sanitize_recorder.sh` passes
+- [ ] For any change to hardware profiles (`airlean/hw/profiles/`), `scripts/sync_hw_profiles.py --check`
+  and `.venv/bin/python -m pytest tests/cli/test_hw_profiles.py` pass
 - [ ] Any intentional golden snapshot move is updated and noted in the PR description (maintainers
-  copy it into "Changes to findings" in [GitHub Releases](https://github.com/qwopqwop200/AIRLean/releases))
+  copy it into "Changes to findings" in [GitHub Releases](https://github.com/qwopqwop200/AIRLean/releases) once releases are published)
 - [ ] No unreleased upstream library bug is named or described in commits, tests, or `BUGS.md`
 
 ## Changing the analyser
@@ -64,8 +77,8 @@ Before opening a pull request, verify:
   `tests/sem/test_sem_ir.py`).
 - **A new false-positive pattern** must be fixed in the evaluator or the Lean verdict rules
   (`lean/AIRLean/Verdict/`, the witness replay in `lean/AIRLean/Check/`), never
-  by filtering one kernel name. Add a test to `tests/sem/test_regression_fp.py` and a row to
-  `BUGS.md` section C and `docs/findings.md`.
+  by filtering one kernel name. Add a test to `tests/sem/test_regression_fp.py`, a row to
+  `BUGS.md` section C, and a row to [docs/findings.md](../docs/findings.md#rules-that-prevent-false-positives).
 - **A newly found library bug** goes to `BUGS.md` only after the checks in
   `docs/findings.md` ("Confirming a new finding"): user-visible repro in a fresh process,
   latest release, fixed-kernel comparison, upstream search, root cause. If the sanitizer stages
@@ -86,7 +99,8 @@ Before opening a pull request, verify:
   and `cd lean && lake build && lake env lean AxiomAudit.lean` fails unless every theorem it lists
   exists and every library constant uses no axiom beyond `propext`, `Classical.choice` and
   `Quot.sound`. CI (`.github/workflows/lean.yml`) runs both along with `lake env leanchecker AIRLean`,
-  `scripts/lean_interp_crosscheck.py`, and `scripts/lean_mutants.py --proof-only` (8-mutant subset); the fast suite
+  `scripts/lean_interp_crosscheck.py`, and `scripts/lean_mutants.py --proof-only` (8-mutant subset on
+  PRs; a scheduled/manual `mutants-weekly` job runs the full 60-mutant campaign); the fast suite
   runs `tests/lean/test_lean_forbidden.py` and `tests/lean/test_lean.py::test_axiom_audit`. Add
   each new theorem of [docs/lean.md](../docs/lean.md)'s table to the list in `lean/AxiomAudit.lean`.
 
@@ -112,6 +126,7 @@ Repository labels:
 
 | Label | Meaning |
 |---|---|
+| `bug` | Issues opened with the bug report template (crashes, missed bugs, wrong/unclear output, setup) |
 | `false-positive` | A CONFIRMED or DEFINITE finding that is not a real bug |
 | `missed-bug` | A real bug that AIRLean did not report |
 | `crash` | AIRLean itself crashed or reported a tool failure |
@@ -130,9 +145,10 @@ Do not commit anything under `out/` (recordings, caches, results) or `corpus/`. 
 
 ## Style
 
-Python 3.11+, standard library + numpy + `pyobjc-framework-Metal` in the core. Scripts must keep their work under
-`if __name__ == "__main__":` (the analyser uses spawn-based process pools). Documentation is in
-English.
+Python 3.11+, standard library + `numpy>=2` + `pyobjc-core>=11` (macOS) + `pyobjc-framework-Metal>=11`
+(macOS) in the core; ruff line length 120 (`uv lock --check` must pass after dependency edits).
+Scripts must keep their work under `if __name__ == "__main__":` (the analyser uses spawn-based
+process pools). Documentation is in English.
 
 ## Maintainer workflow
 

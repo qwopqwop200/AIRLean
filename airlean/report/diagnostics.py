@@ -397,8 +397,9 @@ def threadgroup_underutilization_diagnostics(
     simd_width: int = 32,
     min_dispatches: int = 4,
 ) -> list[Diagnostic]:
-    """Report dispatches whose threads_per_threadgroup is a non-multiple of SIMD width (32) with
-    >50% lane underutilization (excluding trivial 1D dispatches smaller than one SIMD group)."""
+    """Report dispatches whose threads_per_threadgroup is a non-multiple of SIMD width (32) and
+    whose tail SIMD group has <= 50% active lanes (excluding trivial dispatches smaller than
+    two SIMD groups total or at most one SIMD group per threadgroup)."""
     ds = _as_dispatches(rec)
     under = []
     for d in ds:

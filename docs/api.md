@@ -16,14 +16,14 @@ holds the frozen signatures, which `tests/cli/test_contracts.py` checks.
 
 | Name | What |
 |---|---|
-| `check(fn, *args, options=None, keep=False, **kwargs)` | Call `fn(*args, **kwargs)` with its GPU work recorded; return the `Analysis` of that work (or `None`) |
-| `capture(options=None, keep=False)` | Context manager: record the block's GPU work; `cap.analysis` and `cap.findings` after it |
+| `check(fn, *args, options=None, keep=False, **kwargs)` | Call `fn(*args, **kwargs)` with its GPU work recorded; return the `Analysis` of that work |
+| `capture(options=None, keep=False)` | Context manager: record the block's GPU work; `cap.analysis`, `cap.findings`, and `cap.recording` after it |
 | `Capture`, `NotRecordedError` | What `capture` yields; what both raise in a process that is not recorded |
 | `run_pipeline(ds, rec=None, opts=None)`, `Options`, `Analysis` | The analysis of recorded dispatches, its options and result (`airlean/analyze.py`) |
 | `load_jsonl(path, notes=None)`, `Dispatch`, `BufferBinding`, `Finding` | A recording's dispatches, and the finding type ([recording-format.md](recording-format.md)) |
 | `KINDS`, `CONFIRMED`, `DEFINITE`, `SUSPECT` | Finding kinds and tiers ([findings.md](findings.md)) |
 | `airlean.analyze.Coverage`, `airlean.errors.RunStatus` | `Analysis.coverage` and `Analysis.status` |
-| `airlean.errors.exit_code(findings, status=None, fail_on=FAIL_ON)`, `OK`, `FINDINGS`, `USAGE`, `UNTRUSTED`, `TOOL` | The command line's exit status of a result ([usage.md#exit-codes](usage.md#exit-codes)) |
+| `airlean.errors.exit_code(findings, status=None, fail_on=FAIL_ON)`, `FAIL_ON`, `OK`, `FINDINGS`, `USAGE`, `UNTRUSTED`, `TOOL`, `ToolError` | The command line's exit status of a result and tool-failure exception ([usage.md#exit-codes](usage.md#exit-codes)) |
 | `airlean.client`: `running`, `seq`, `mark`, `region`, `paused`, `extent`, `rotate` | Marks, regions, pauses and range extents from inside a recorded program |
 | `airlean.record.recorder.record(cmd, out_path, ...)` | Run a command under the recorder (with keyword-only options) |
 
@@ -84,14 +84,14 @@ What `check` does, in order:
 
 1. It evaluates the MLX arrays among the arguments and synchronizes MLX and PyTorch (MPS), when
    they are imported, so no GPU work is in flight and the inputs are exact.
-2. It writes a mark in the program's main recording and moves the recorder to a recording of its
-   own, as a new process image (`mtlrec_rotate`, below).
+2. It moves the recorder to a recording of its own as a new process image (`mtlrec_rotate`,
+   below), which writes a `rotated` note and `exit` line in the main recording's meta file.
 3. It calls `fn`, evaluates the MLX arrays in its result, and synchronizes again.
 4. It moves the recorder to a scratch recording and analyses the piece's recording in this
    process, with this thread's GPU work paused and AIRLean's own child processes started
    without the recorder, so AIRLean does not record its own replays.
 5. It moves the recorder back to the main recording, as a new process image, and deletes the
-   piece's folder (under `<out>/recordings/api/`) unless `keep=True`.
+   piece's folder (under [`<out>`](usage.md#output-directory)`/recordings/api/`) unless `keep=True`.
 
 `capture` does the same for a block: evaluate the results you care about inside it, because GPU
 work that MLX has not run when the block ends is not part of it. An exception from `fn` or the
@@ -122,7 +122,7 @@ program can call them unconditionally.
 | `mark(label)` | A mark at the current dispatch position; `airlean analyze REC --after-mark LABEL` / `--before-mark LABEL` select launches by marks |
 | `region(label)` | Context manager: marks `LABEL` and `LABEL:end` around the block |
 | `paused()` | Context manager: this thread's Metal calls in the block are not recorded, and the recording has no note of them. Use it only around work that is not to be checked |
-| `extent(buffer, offset, nbytes)` | Context manager: for launches encoded in the block, a binding of MTLBuffer `buffer` whose offset lies in `[offset, offset + nbytes)` may address only those bytes (below) |
+| `extent(buffer, offset, nbytes)` | Context manager: for launches encoded in the block, a binding of MTLBuffer `buffer` whose offset lies in `[offset, offset + nbytes)` (with `offset + nbytes < 2^64`) may address only those bytes (below) |
 | `rotate(path)` | Move the recorder to another recording, as `check` does; raises `RuntimeError` when not recorded or when rotation fails |
 
 `buffer` is the MTLBuffer's address as an `int` (PyTorch MPS: `t.untyped_storage().data_ptr()`)
@@ -151,11 +151,12 @@ not part of the frozen C API.
 | `void mtlrec_pause(void)`, `void mtlrec_resume(void)` | Pause and resume recording on the calling thread (they nest) |
 | `void mtlrec_extent_range(unsigned long long buf, unsigned long long offset, unsigned long long nbytes)` | Declare a range extent of MTLBuffer `buf` |
 | `void mtlrec_extent_range_end(unsigned long long buf, unsigned long long offset)` | End the newest range of `buf` that starts at `offset` |
-| `int mtlrec_rotate(const char *path)` | Go on recording into `path` as a new process image; 0, or -1 not recording, -2 GPU work recorded earlier still running after 5 s, -3 cannot open `path` |
+| `int mtlrec_rotate(const char *path)` | Go on recording into `path` as a new process image; 0, or -1 not recording or `path` is `NULL`/empty, -2 GPU work recorded earlier still running after 5 s, -3 cannot open `path` |
 
-`mtlrec_rotate` ends the current files with the image's exit line and starts `path` with a
+`mtlrec_rotate` ends the current files with a `rotated` note and the image's `exit` line and starts `path` with a
 start line (a new epoch, counters from 0, a fresh snapshot budget), the library manifest lines
-and, if there was one, the late-load note. Buffers, used again in the new file, write their
+and, if there was one, the late-load note (when a shared blob store is active, `.blobs` is kept
+rather than rotated). Buffers, used again in the new file, write their
 `buffer` event again. It waits for every command buffer with recorded work to complete, because
 the lines written at completion (GPU snapshots, after snapshots, invalid lines) carry the
 dispatch's `seq`, which in the new image would name another dispatch.
@@ -179,10 +180,11 @@ def test_layer_norm():
 When pytest was not started under the recorder, the plugin starts it again in the same process
 under the recorder, with the same arguments: with `--airlean` before collecting the tests, for
 marked tests after collecting them (they are then collected twice). A pytest started under
-`airlean env` is used as it is. With pytest-xdist (`-n`), pass `--airlean` (or start pytest
-under `airlean env`): the controller restarts once under the recorder with a shared blob store so
-every worker inherits `DYLD_INSERT_LIBRARIES`, isolates each worker in its own subfolder, and
-aggregates worker summaries and wall-clock overhead in the terminal report.
+`airlean env` is used as it is. With pytest-xdist (`-n`), passing `--airlean` restarts the
+controller once under the recorder with a shared blob store so every worker inherits
+`DYLD_INSERT_LIBRARIES`, whereas under `airlean env` the existing recorder session is reused
+without restarting; in both cases each worker records in its own isolated subfolder and the
+controller aggregates worker summaries and wall-clock overhead in the terminal report.
 
 For each checked test, the GPU work of its call phase (not its fixtures' setup and teardown) is
 recorded into a recording of its own, analysed when the test ends, and the recording is deleted
@@ -204,18 +206,19 @@ recorded into a recording of its own, analysed when the test ends, and the recor
 Then:
 
 * a finding at one of the `--airlean-fail-on` tiers (default `confirmed,definite`) fails the
-  test, with the findings as the failure message; a test that failed by itself keeps its own
+  test (unless suppressed by `--airlean-suppress`), with the findings as the failure message; a test that failed by itself keeps its own
   failure, and the findings are added to its report;
 * an analysis AIRLean could not finish (a tool failure, exit 4 on the command line, such as a
-  worker pool that died twice) fails the test the same way: its lack of findings says nothing;
-  a missing or stale Lean binary ([usage.md#exit-codes](usage.md#exit-codes)) fails it too;
+  missing or stale Lean binary, a Lean witness-replay refutation, or an internal analysis exception) fails
+  the test the same way: its lack of findings says nothing
+  ([usage.md#exit-codes](usage.md#exit-codes));
 * the "AIRLean" section of the summary lists each checked test with findings or with launches
   not fully analysed, and says why a test's check is incomplete (for example "nothing was
   recorded" for a test without GPU work). These do not fail the test.
 
 When the plugin restarted pytest itself under the recorder, GPU work outside checked tests goes to
-an idle recording that is replaced before every test, so it does not grow; the session folder
-(`<out>/recordings/pytest/`) is deleted at the end.
+an idle recording that is deleted and replaced after each checked test, so it does not grow; the session folder
+(`<out>/recordings/pytest/`) is deleted at the end unless `--airlean-keep` is passed.
 
 ### Overhead
 

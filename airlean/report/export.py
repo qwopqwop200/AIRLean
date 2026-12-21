@@ -807,6 +807,6 @@ def readme(b: Bundle, seen: list, found: list) -> str:
                   f"is not in the bundle: run.py loads it from that path, so it runs the same code "
                   f"only on that macOS build. Frameworks: {fw or 'unknown'}.", "",
                   "For a Feedback Assistant report, attach this folder and a sysdiagnose taken with "
-                  "the Feedback Assistant app. An out-of-bounds write that sandboxed or untrusted "
-                  "content can reach goes to the Apple Security Bounty instead."]
+                  "the Feedback Assistant app. An out-of-bounds write reachable from sandboxed or "
+                  "untrusted content may qualify for the Apple Security Bounty instead."]
     return "\n".join(lines) + "\n"

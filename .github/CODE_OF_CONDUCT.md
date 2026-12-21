@@ -11,4 +11,7 @@ AIRLean follows the [Contributor Covenant](https://www.contributor-covenant.org/
 
 ## Enforcement
 
-Report violations privately to the maintainers via GitHub private security advisories or the repository owner (`@qwopqwop200`). Maintainers may remove content, close issues/PRs, or restrict participation when necessary.
+Report violations privately to the repository maintainer (`@qwopqwop200`) using GitHub private
+vulnerability reporting (<https://github.com/qwopqwop200/AIRLean/security/advisories/new>) as the
+interim private channel until a dedicated conduct contact is published. The maintainer may remove
+content, close issues/PRs, or restrict participation when necessary.

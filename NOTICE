@@ -57,7 +57,8 @@ Third-party material included in this repository
    Full license text: see Appendix (llama.cpp / ggml — MIT License) below.
 
 5. PyTorch Inductor-generated kernels and PyTorch excerpts (BSD 3-Clause License)
-   AIRLean-bugs torch-inductor-mps-*/*.metal are Metal shaders that torch.compile (PyTorch 2.15.0
+   AIRLean-bugs torch-inductor-mps-argmax-ties-dynamic/*.metal (and any future
+   torch-inductor-mps-*/*.metal shader) are Metal shaders that torch.compile (PyTorch 2.15.0
    and nightly builds) generated from PyTorch's Inductor templates, including flex attention,
    saved with TORCH_LOGS=output_code. Short excerpts of PyTorch's c10/metal sources are also
    quoted in AIRLean-bugs torch-*/NOTES.md and repro programs (for example the remainder and
@@ -68,7 +69,16 @@ Third-party material included in this repository
    docs/assets/airlean-banner.svg uses DejaVu Sans Mono lettering converted to vector outlines.
    Full license text: see Appendix (Bitstream Vera / DejaVu Fonts License) below.
 
-License review (2026-12-13)
+7. lean-mlir integer semantics and PoisonOr (Apache License 2.0)
+   lean/AIRLean/Sem/IntSpec.lean vendors `PoisonOr` from lean-mlir
+   (https://github.com/opencompl/lean-mlir, `LeanMLIR/Util/Poison.lean`, main branch of 2026-12)
+   and adapts arithmetic, shift, comparison, and cast definitions from
+   `LeanMLIR/Dialects/LLVM/Semantics.lean`. Modifications for AIRLean's LLVM 14 / AIR model
+   (immediate UB as `Fault`, `sdiv exact` via `srem`, parameterized `freeze`, and LLVM/AIR integer
+   intrinsics) are documented in the header of `lean/AIRLean/Sem/IntSpec.lean`.
+   Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+License review (2026-12-21)
 ---------------------------
 Every tracked file was searched for third-party code: copyright and license strings,
 "copied/adapted/vendored" remarks, patches and diffs, Metal and C sources, and Rust files, in
@@ -76,8 +86,10 @@ airlean/, tests/ (including tests/fixtures/), examples/, scripts/, eval/, lean/
 and docs/. The items above are the complete list. The MIT, BSD 3-Clause and Apache-2.0
 licenses permit redistribution in an Apache-2.0 project when their notices are kept;
 no GPL or other copyleft code is included. The PyTorch sources in
-tests/fixtures/regress/src/ carry no per-file header upstream, and patches and generated
-kernels have none. Recording fixtures (tests/fixtures/hazard/, tests/fixtures/formats/) hold
+tests/fixtures/regress/src/ carry no per-file copyright/license header upstream
+(Quantized_2.9.1.metal and Quantized_fixed.metal contain inline comments noting inspiration from
+MLX and llama.cpp), and patches and generated kernels have none. Recording fixtures
+(tests/fixtures/hazard/, tests/fixtures/formats/) hold
 kernel names and launch parameters only, no library source. tests/fixtures/regress/*.ll.gz
 are covered by items 1 and 2. AIRLean-bugs ggml-*/common.h and airlean/targets/ggml_audit/harness.cpp
 are AIRLean's own code.
@@ -89,9 +101,11 @@ borrowed ideas about specifications, epoch-based race reasoning and finding cate
 
 Dependencies (not bundled in source / sdist; installed separately)
 ------------------------------------------------------------------
-Python: numpy (BSD-3-Clause), pyobjc-framework-Metal (MIT); optional: z3-solver (MIT),
-mpmath (BSD-3-Clause), pytest (MIT), hypothesis (MPL-2.0), llvmlite (BSD-2-Clause), mlx (MIT),
-torch (BSD-3-Clause).
+Python: numpy (BSD-3-Clause), pyobjc-core (MIT), pyobjc-framework-Metal (MIT); optional test
+extras (`pyproject.toml` `[project.optional-dependencies].test`): pytest (MIT), pytest-xdist
+(MIT), hypothesis (MPL-2.0), mpmath (BSD-3-Clause), pyyaml (MIT), jsonschema (MIT), ruff (MIT),
+llvmlite (BSD-2-Clause). External target libraries (not package dependencies): mlx (MIT), torch
+(BSD-3-Clause).
 Lean: the proofs in lean/ use Lean core only (Apache-2.0), with no other Lake dependency.
 Apple's Xcode / Metal toolchain is used at run time and is not redistributed.
 The llama.cpp target and the ggml repros use a llama.cpp checkout (MIT) that the user clones and
@@ -110,7 +124,7 @@ committed to this repository or included in the sdist):
    `airlean/_lean/licenses/Lean-LICENSES`.
 
 2. CaDiCaL SAT solver (`airlean/_lean/bin/cadical`, MIT License)
-   Shipped for Stage C symbolic verification (`symbcheck`, `proveCheck`) from the Lean 4 toolchain.
+   Shipped for Stage C symbolic verification (`symbcheck`) and prove mode (`proveCheck`) from the Lean 4 toolchain.
    Full license text: see Appendix (CaDiCaL — MIT License) below (this NOTICE is also shipped in `airlean/_lean/licenses/NOTICE`).
 
 

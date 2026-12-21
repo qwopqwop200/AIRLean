@@ -1,54 +1,77 @@
 # AIRLean bug ledger
 
-Bugs in GPU code on Apple Metal that AIRLean found without being told about them, and that are
-public upstream (an issue, a pull request or a fixing commit describes or fixes them). One row
-per bug; the long explanation, the repro and the captured outputs live in the companion repository [AIRLean-bugs](https://github.com/qwopqwop200/AIRLean-bugs)
+Bugs in Apple Metal compute stacks (kernels, host dispatch, and lowering) that AIRLean found
+automatically without bug-specific rules or hints, and that are public upstream (an issue, a pull
+request, an xfail test marker, or a fixing commit describes or fixes them). Usually one row per
+bug (a few older validation rows group related issues, noted inline); the long explanation, the
+repro and the captured outputs live in the companion repository [AIRLean-bugs](https://github.com/qwopqwop200/AIRLean-bugs)
 folder when it has one.
 
+> **Scope and status snapshot (as of 2026-12-21):** Checked on Apple M4 Pro / macOS 27.2 (26B123),
+> Metal toolchain `32023.922` (see [docs/benchmark.md](docs/benchmark.md#results) for library
+> versions and methodology). Rows record correctness and undefined-behavior findings regardless of
+> how often an input occurs in typical workloads or whether silent UB alters output on the tested
+> GPU. Section B credits upstream maintainers who originally identified (and, where merged, fixed) those bugs;
+> `reported #n` indicates an upstream issue, PR, or test marker exists and does not imply upstream
+> confirmation or acceptance.
+
 Columns:
-- **Status upstream**: `reported #n` (an upstream issue or pull request describes it; not fixed in a
-  release), `fixed on main` (fixed upstream after the latest release), `fixed in vX` (fixed in
-  release X).
+- **Status upstream**: `reported #n` (an upstream issue, pull request, or xfail test marker
+  describes it; not fixed in a release — `Upstream` annotates non-open closures such as
+  `closed unmerged` and `closed stale`, `Status upstream` marks `xfail test`, footnote `†` below
+  summarizes the full breakdown, and a closed/unmerged PR does not imply upstream rejected or
+  confirmed the underlying issue), `fixed on main` (fixed upstream after the latest release),
+  `fixed in vX` (fixed in release X).
 - **Found by (tier)**: the AIRLean path that found it and the tier it reported
   ([docs/findings.md](docs/findings.md)): `fuzz` = API-level differential fuzzer, `sem` = AIR
   interpreter (stage B), `gpu` = replay under Metal shader validation or GPU nondeterminism
-  (stage A), `launch` = static launch check, `lint` = static AIR lint.
+  (stage A), `launch` / `launch-limit` = static launch check, `lint` = static AIR lint,
+  `hazard-unwritten` = inter-dispatch unwritten-read check (`--preview`), `check` = full `airlean
+  check` pipeline; other labels (`boundary engine`, `backward sweep`, `Inductor driver`, `ggml
+  audit`, `differential harness`) name specialized target harnesses or sweeps.
 
-Reproduce: `airlean dev versions ID` runs the `repro.py` of a section A id (or an `AIRLean-bugs`
-folder path; exit 1 reproduced, 0 not reproduced, 2 cannot run); `airlean dev repro known` runs the 8
-MLX 0.32.4 / PyTorch 2.9.1 section B kernel checks. The benchmark (`python -m airlean.dev.bench`,
-[docs/benchmark.md](docs/benchmark.md)) re-finds the rows from scratch.
+Reproduce: with `AIRLEAN_BUGS_REPO` pointing to a local clone of `qwopqwop200/AIRLean-bugs`,
+`airlean dev versions ID` runs the `repro.py` of a section A id (all except `O1`, which currently
+has no linked triage folder) or an `AIRLean-bugs` folder path (`repro.py` exits `1` reproduced,
+`0` not reproduced, `2` cannot run; `airlean dev versions` itself exits `0`, or `4` on timeout or
+contract error); `airlean dev repro known` runs the 8 MLX 0.32.4 / PyTorch 2.9.1 section B kernel
+checks. The benchmark (`python -m airlean.dev.bench`, [docs/benchmark.md](docs/benchmark.md))
+covers 42 of the 49 rows; the latest committed run re-detects 30 of 42 (20 from tool-generated
+input, 10 from targeted programs).
 
 ## Summary
 
-| Library | Rows | reported | fixed on main | fixed in a release |
-|---|---|---|---|---|
-| MLX | 20 | 4 (N32, N80, N81, B-mlx4605) | 5 | 11 (v0.32.5) |
-| mlx-lm | 2 | 1 (B-mlxlm2172) | 1 | 0 |
-| PyTorch | 20 | 4 (K1, O1, B-torch187089, B-inductor-argtie) | 15* | 1 (v2.15.0) |
-| llama.cpp / ggml | 2 | 2 (B-ggml32621, B-ggml34211) | 0 | 0 |
-| tinygrad | 2 | 0 | 2 | 0 |
-| candle | 3 | 3 (B-candle3863, B-candle3852, B-candle4033) | 0 | 0 |
-| **Total** | **49** | **14** | **23** | **12** |
+| Library | Sec. A (new) | Sec. B (re-found) | Total | reported† | fixed on main | fixed in a release |
+|---|---:|---:|---:|---|---:|---|
+| MLX | 3 | 17 | 20 | 4 (N32, N80, N81, B-mlx4605) | 5 | 11 (v0.32.5) |
+| mlx-lm | 0 | 2 | 2 | 1 (B-mlxlm2172) | 1 | 0 |
+| PyTorch | 5 | 15 | 20 | 4 (K1, O1, B-torch187089, B-inductor-argtie) | 15* | 1 (v2.15.0) |
+| llama.cpp / ggml | 0 | 2 | 2 | 2 (B-ggml32621, B-ggml34211) | 0 | 0 |
+| tinygrad | 0 | 2 | 2 | 0 | 2 | 0 |
+| candle | 0 | 3 | 3 | 3 (B-candle3863, B-candle3852, B-candle4033) | 0 | 0 |
+| **Total** | **8** | **41** | **49** | **14** | **23** | **12** |
 
 \* Includes `B-torch200736`, where `expm1` remains marked xfail in `#200952`.
+† Breakdown of the 14 `reported` rows: 8 open issues/PRs (`O1`, `B-mlxlm2172`, `B-torch187089`, `B-ggml32621`, `B-ggml34211`, `B-candle3863`, `B-candle3852`, `B-candle4033`), 4 closed/unmerged PRs or closed issue (`N32`, `N80`, `N81`, `B-mlx4605`), 1 PR closed as stale (`K1`), and 1 upstream xfail test marker (`B-inductor-argtie`).
 
-## A. Found by AIRLean while no upstream report described them
+## A. Found by AIRLean (unreported or still open upstream when found)
+
+Rows below were found by AIRLean while no upstream report existed (or while an upstream PR was still open); linked PRs include independent upstream fixes as well as PRs filed after discovery — see each link for chronology.
 
 | # | Library (versions checked) | What | Status upstream | Upstream | Found by (tier) | Triage |
 |---|---|---|---|---|---|---|
 | N11 | PyTorch 2.15.0 (2.9.1 and nightly 2.17.0.dev20261209 correct) | float32 `scatter_reduce` / `index_reduce` (amin, amax, prod, mean) on MPS lose updates when a target holds a zero and an update writes the zero of the other sign or a subnormal: the shipped `atomic<float>` compare-exchange loop decides success with a float compare | fixed on main | [pytorch#202890](https://github.com/pytorch/pytorch/pull/202890) (not on `release/2.15`) | fuzz (CONFIRMED); lint `float-cas-compare` (DEFINITE) | [triage](https://github.com/qwopqwop200/AIRLean-bugs/tree/main/torch-float-cas-signed-zero) |
-| N32 | MLX 0.32.5, main b38ebf4 | GPU `irfft` keeps the imaginary part of the DC bin on the single-kernel Bluestein path (753 of the lengths 2..2048), so `mx.grad` through `rfft` is wrong too | reported #5108 | [mlx#5108](https://github.com/ml-explore/mlx/pull/5108) (PR, closed unmerged) | fuzz (CONFIRMED) | [triage](https://github.com/qwopqwop200/AIRLean-bugs/tree/main/mlx-irfft-bluestein-dc-imag) |
-| N33 | PyTorch 2.9.1, 2.15.0 (nightly correct) | MPS `max_pool2d` backward on channels-last input re-strides the saved `indices` tensor in place, so later uses of the indices (`max_unpool2d`, double backward) are wrong | fixed on main | [pytorch#206683](https://github.com/pytorch/pytorch/pull/206683) (removed the code) | fuzz (CONFIRMED) | [triage](https://github.com/qwopqwop200/AIRLean-bugs/tree/main/torch-max_pool2d-backward-restrides-saved-indices) |
-| N56 | PyTorch 2.9.1, 2.15.0 | MPS `hardtanh_backward` (`relu6`, `hardtanh`) passes the gradient through at exactly min_val / max_val (CPU and CUDA do not) | fixed on main | [pytorch#200791](https://github.com/pytorch/pytorch/pull/200791) (a refactor) | fuzz (CONFIRMED) | [triage](https://github.com/qwopqwop200/AIRLean-bugs/tree/main/torch-hardtanh-backward-boundary) |
-| N80 | MLX 0.32.5, main b38ebf4 | `mx.gather_qmm(..., sorted_indices=True)` with `lhs_indices` omitted and `x` broadcast against the indices computes only `out[0]`; the rest keeps stale memory | reported #5107 | [mlx#5107](https://github.com/ml-explore/mlx/pull/5107) (PR, closed unmerged) | fuzz (CONFIRMED) | [triage](https://github.com/qwopqwop200/AIRLean-bugs/tree/main/mlx-gather-qmm-sorted-broadcast-x) |
-| N81 | MLX 0.32.5, main b38ebf4 | nvfp4 `quantized_matmul` and `gather_qmm` read past `w` and `scales` in a partial 32-wide tile: the fp `load_safe` checks rows only; NaN in the last column when the byte read is a NaN scale | reported #5107 | [mlx#5107](https://github.com/ml-explore/mlx/pull/5107) (PR, closed unmerged) | fuzz (SUSPECT), gpu validation (CONFIRMED) | [triage](https://github.com/qwopqwop200/AIRLean-bugs/tree/main/mlx-fp-quantized-loader-column-oob), [gather](https://github.com/qwopqwop200/AIRLean-bugs/tree/main/mlx-fp-gather-qmm-loader-column-oob) |
-| K1 | PyTorch 2.15.0, main | MPS `embedding_bag` bounds check is `weight_idx > num_weights`: an index equal to `num_weights` reads the row after the weight tensor | reported #189973 | [pytorch#189973](https://github.com/pytorch/pytorch/pull/189973) (PR, closed as stale) | sem `oob-tensor` (DEFINITE) | [triage](https://github.com/qwopqwop200/AIRLean-bugs/tree/main/torch-embedding-bag-off-by-one) |
-| O1 | PyTorch 2.9.1, 2.15.0 | shifts by at least the bit width on MPS return wrong values (`-12 >> 32` gives -12; CPU -1) | reported #202784 | [pytorch#202784](https://github.com/pytorch/pytorch/pull/202784) (PR, open) | fuzz (CONFIRMED) | |
+| N32 | MLX 0.32.5, main b38ebf4 | GPU `irfft` keeps the imaginary part of the DC bin on the single-kernel Bluestein path (753 of the lengths 2..2048), so `mx.grad` through `rfft` is wrong too | reported #5108 | [mlx#5108](https://github.com/ml-explore/mlx/pull/5108) (PR closed unmerged; see PR discussion) | fuzz (CONFIRMED) | [triage](https://github.com/qwopqwop200/AIRLean-bugs/tree/main/mlx-irfft-bluestein-dc-imag) |
+| N33 | PyTorch 2.9.1, 2.15.0 (nightly correct) | MPS `max_pool2d` backward on channels-last input re-strides the saved `indices` tensor in place, so later uses of the indices (`max_unpool2d`, double backward) are wrong | fixed on main | [pytorch#206683](https://github.com/pytorch/pytorch/pull/206683) (resolved indirectly by removing the code path) | fuzz (CONFIRMED) | [triage](https://github.com/qwopqwop200/AIRLean-bugs/tree/main/torch-max_pool2d-backward-restrides-saved-indices) |
+| N56 | PyTorch 2.9.1, 2.15.0 | MPS `hardtanh_backward` (`relu6`, `hardtanh`) passes the gradient through at exactly min_val / max_val (CPU and CUDA do not) | fixed on main | [pytorch#200791](https://github.com/pytorch/pytorch/pull/200791) (resolved indirectly by a refactor) | fuzz (CONFIRMED) | [triage](https://github.com/qwopqwop200/AIRLean-bugs/tree/main/torch-hardtanh-backward-boundary) |
+| N80 | MLX 0.32.5, main b38ebf4 | `mx.gather_qmm(..., sorted_indices=True)` with `lhs_indices` omitted and `x` broadcast against the indices computes only `out[0]`; the rest keeps stale memory | reported #5107 | [mlx#5107](https://github.com/ml-explore/mlx/pull/5107) (PR closed unmerged; see PR discussion) | fuzz (CONFIRMED) | [triage](https://github.com/qwopqwop200/AIRLean-bugs/tree/main/mlx-gather-qmm-sorted-broadcast-x) |
+| N81 | MLX 0.32.5, main b38ebf4 | nvfp4 `quantized_matmul` and `gather_qmm` read past `w` and `scales` in a partial 32-wide tile: the fp `load_safe` checks rows only; NaN in the last column when the byte read is a NaN scale | reported #5107 | [mlx#5107](https://github.com/ml-explore/mlx/pull/5107) (PR closed unmerged; see PR discussion) | fuzz (SUSPECT), gpu validation (CONFIRMED) | [triage](https://github.com/qwopqwop200/AIRLean-bugs/tree/main/mlx-fp-quantized-loader-column-oob), [gather](https://github.com/qwopqwop200/AIRLean-bugs/tree/main/mlx-fp-gather-qmm-loader-column-oob) |
+| K1 | PyTorch 2.15.0, main | MPS `embedding_bag` bounds check is `weight_idx > num_weights`: an index equal to `num_weights` reads the row after the weight tensor | reported #189973 | [pytorch#189973](https://github.com/pytorch/pytorch/pull/189973) (PR closed as stale; see PR discussion) | sem `oob-tensor` (DEFINITE) | [triage](https://github.com/qwopqwop200/AIRLean-bugs/tree/main/torch-embedding-bag-off-by-one) |
+| O1 | PyTorch 2.9.1, 2.15.0 | shifts by at least the bit width on MPS differ from CPU (`-12 >> 32` gives -12; CPU -1; UB in C++/MSL) | reported #202784 | [pytorch#202784](https://github.com/pytorch/pytorch/pull/202784) (PR, open) | fuzz (CONFIRMED) | |
 
-## B. Known upstream bugs re-found without being told (validation of the tool)
+## B. Known upstream bugs re-found without bug-specific rules (tool validation)
 
-Where a row has a benchmark case in `airlean/dev/bench.py`, its id is the case id (or prefix, as for `B-torch291`). Historical rows discovered by custom target harnesses or sweeps before the unified tier label was recorded omit the tier parenthetical in **Found by (tier)**.
+Where a row has a benchmark case in `airlean/dev/bench.py`, its id is the case id (or prefix, as for `B-torch291`). Target drivers under `airlean/targets/` are checkout-only (excluded from wheels). Historical rows discovered by custom target harnesses or sweeps before the unified tier label was recorded omit the tier parenthetical in **Found by (tier)**.
 
 | # | Library (versions checked) | What | Status upstream | Upstream | Found by (tier) | Triage |
 |---|---|---|---|---|---|---|
@@ -60,16 +83,16 @@ Where a row has a benchmark case in `airlean/dev/bench.py`, its id is the case i
 | B-mlx4772 | MLX 0.32.4 | `layer_norm` fill loop writes past a thread-local array | fixed in v0.32.5 | [mlx#4772](https://github.com/ml-explore/mlx/pull/4772) | sem (DEFINITE) | |
 | B-mlx4717 | MLX 0.32.4 | grids over 2^32 threads (past 2^27 rows) silently truncated: softmax rows left 0 | fixed in v0.32.5 | [mlx#4717](https://github.com/ml-explore/mlx/pull/4717) | launch (DEFINITE) | |
 | B-mlx4780 | MLX 0.32.4 | `expm1` argument reduction loses accuracy | fixed in v0.32.5 | [mlx#4780](https://github.com/ml-explore/mlx/pull/4780) | fuzz (CONFIRMED) | |
-| B-mlx4694 | MLX 0.32.4 | shifts by at least the bit width | fixed in v0.32.5 | [mlx#4694](https://github.com/ml-explore/mlx/pull/4694) | fuzz (CONFIRMED) | |
-| B-mlx4755 | MLX 0.32.4 | int8 / uint8 `any` / `all` | fixed in v0.32.5 | [mlx#4755](https://github.com/ml-explore/mlx/pull/4755) | fuzz (CONFIRMED) | |
-| B-mlx4775 | MLX 0.32.4 | affine quantize of all-negative groups | fixed in v0.32.5 | [mlx#4775](https://github.com/ml-explore/mlx/pull/4775) | fuzz (CONFIRMED) | |
+| B-mlx4694 | MLX 0.32.4 | shifts by at least the bit width (differs from expected/CPU behavior) | fixed in v0.32.5 | [mlx#4694](https://github.com/ml-explore/mlx/pull/4694) | fuzz (CONFIRMED) | |
+| B-mlx4755 | MLX 0.32.4 | int8 / uint8 `any` / `all` return wrong boolean results | fixed in v0.32.5 | [mlx#4755](https://github.com/ml-explore/mlx/pull/4755) | fuzz (CONFIRMED) | |
+| B-mlx4775 | MLX 0.32.4 | affine quantize of all-negative groups produces wrong dequantized values | fixed in v0.32.5 | [mlx#4775](https://github.com/ml-explore/mlx/pull/4775) | fuzz (CONFIRMED) | |
 | B-mlx4966 | MLX 0.32.4, 0.32.5 | exclusive scans on non-contiguous inputs scan in place, so each block's shifted write overwrites the next block's input | fixed on main | [mlx#4966](https://github.com/ml-explore/mlx/pull/4966) | fuzz (CONFIRMED) | [triage](https://github.com/qwopqwop200/AIRLean-bugs/tree/main/mlx-scan-exclusive-inplace) |
 | B-mlx4966-vjp | MLX 0.32.5 | the same defect reached through `mx.grad` of an exclusive cumsum / cumprod / logcumsumexp | fixed on main | [mlx#4966](https://github.com/ml-explore/mlx/pull/4966) | fuzz (CONFIRMED) | |
 | B-mlx4962 | MLX 0.32.4, 0.32.5 | depthwise conv1d with low padding 0 and high padding > 0 takes the padding-unaware path and reads past the input | fixed on main | [mlx#4962](https://github.com/ml-explore/mlx/pull/4962) | fuzz (CONFIRMED) | [triage](https://github.com/qwopqwop200/AIRLean-bugs/tree/main/mlx-depthwise-conv1d-high-padding) |
 | B-mlx5079 | MLX 0.32.4, 0.32.5 | conv3d with kernel depth <= 7 and high-only depth padding reads past the input; the last output frame is wrong | fixed on main | [mlx#5079](https://github.com/ml-explore/mlx/pull/5079) | `check` (CONFIRMED), fuzz (SUSPECT) | |
 | B-mlx5060 | MLX 0.32.5 | `matmul` gemv, `addmm` bias on the steel path and `gather_mm` read wrong batches when an operand has a negative batch stride | fixed on main | [mlx#5060](https://github.com/ml-explore/mlx/pull/5060) | fuzz, metamorphic layout oracle (CONFIRMED) | [triage](https://github.com/qwopqwop200/AIRLean-bugs/tree/main/mlx-matmul-negative-batch-stride) |
-| B-mlx4605 | MLX 0.32.5, main | `rms_norm` / `layer_norm` with a reversed weight or bias: `uint32_t w_stride` turns -1 into 2^32-1 (out-of-bounds load) | reported #4605 | [mlx#4605](https://github.com/ml-explore/mlx/issues/4605) (closed; fix PR #4610 closed unmerged) | fuzz (CONFIRMED) | [triage](https://github.com/qwopqwop200/AIRLean-bugs/tree/main/mlx-norm-weight-negative-stride) |
-| B-mlxlm2010 | mlx-lm 0.32.2 with MLX 0.32.5 | fused `kl_div_loss` / `js_div_loss` kernels: a missing barrier lets one SIMD group overwrite shared slots another has not read yet (17-25% of rows wrong) | fixed on main | [mlx-lm#2010](https://github.com/ml-explore/mlx-lm/pull/2010) | sem race (DEFINITE) | [triage](https://github.com/qwopqwop200/AIRLean-bugs/tree/main/mlxlm-kl-js-loss-threadgroup-race) |
+| B-mlx4605 | MLX 0.32.5, main | `rms_norm` / `layer_norm` with a reversed weight or bias: `uint32_t w_stride` turns -1 into 2^32-1 (out-of-bounds load) | reported #4605 | [mlx#4605](https://github.com/ml-explore/mlx/issues/4605) (issue closed; fix PR #4610 closed unmerged; see discussion) | fuzz (CONFIRMED) | [triage](https://github.com/qwopqwop200/AIRLean-bugs/tree/main/mlx-norm-weight-negative-stride) |
+| B-mlxlm2010 | mlx-lm 0.32.2 with MLX 0.32.5 | fused `kl_div_loss` / `js_div_loss` kernels: a missing barrier lets one SIMD group overwrite shared slots another has not read yet (17-25% of rows wrong in the triage repro) | fixed on main | [mlx-lm#2010](https://github.com/ml-explore/mlx-lm/pull/2010) | sem race (DEFINITE) | [triage](https://github.com/qwopqwop200/AIRLean-bugs/tree/main/mlxlm-kl-js-loss-threadgroup-race) |
 | B-mlxlm2172 | mlx-lm 0.32.2 with MLX 0.32.5 | Mamba2 decode `ssm_kernel` drops the tail of a state size that is not a multiple of 32 and leaves `state_out` unwritten | reported #2172 | [mlx-lm#2172](https://github.com/ml-explore/mlx-lm/pull/2172) (PR, open) | `hazard-unwritten` `unwritten-read` (DEFINITE with `--preview`) | [triage](https://github.com/qwopqwop200/AIRLean-bugs/tree/main/mlxlm-ssm-kernel-state-size-not-multiple-of-32) |
 | B-torch201745 | PyTorch 2.15.0 | two-pass SDPA decode pads SIMD-group maxima with a finite -1e9, so a row whose scores are all `finfo.min` returns 0 | fixed on main | [pytorch#201745](https://github.com/pytorch/pytorch/pull/201745) | fuzz | |
 | B-torch207536 | PyTorch 2.15.0 (Inductor) | emulated 64-bit `simd_*` reductions read inactive SIMD lanes: integer `prod` and int64 `amax` / `amin` return 0 when the size is not a multiple of 32 | fixed on main | [pytorch#207536](https://github.com/pytorch/pytorch/pull/207536) | sem `inactive-lane-read` (DEFINITE) | |
@@ -86,15 +109,15 @@ Where a row has a benchmark case in `airlean/dev/bench.py`, its id is the case i
 | B-torch200736 | PyTorch 2.15.0 | MPS complex64 `sqrt` / `rsqrt` lose the small component; `asin` / `acos` / `acosh` take the wrong branch near the real axis; `log1p` / `expm1` lose precision | fixed on main (`expm1`: xfail in #200952) | [pytorch#200736](https://github.com/pytorch/pytorch/pull/200736), [#200902](https://github.com/pytorch/pytorch/pull/200902), [#201093](https://github.com/pytorch/pytorch/pull/201093), [#200952](https://github.com/pytorch/pytorch/pull/200952) | boundary engine | |
 | B-torch200789 | PyTorch 2.15.0 | MPS `max_pool1d` / `max_pool2d` with stride 1 return 0 for an all -inf window (and drop NaN, #200910) | fixed on main | [pytorch#200789](https://github.com/pytorch/pytorch/issues/200789) | fuzz, special-value oracle | |
 | B-torch291 | PyTorch 2.9.1 | `expm1`, `logaddexp` overflow, `argmax` with NaN, integer `abs`, `std` over an empty dim, ... | fixed in v2.15.0 | [pytorch#198771](https://github.com/pytorch/pytorch/issues/198771), [#166670](https://github.com/pytorch/pytorch/issues/166670), [#187304](https://github.com/pytorch/pytorch/issues/187304), [#190053](https://github.com/pytorch/pytorch/issues/190053), [#184510](https://github.com/pytorch/pytorch/issues/184510) | fuzz (CONFIRMED) | |
-| B-ggml32621 | llama.cpp / ggml b13115, master b03a763 | Metal `SOLVE_TRI` with n > 2048 rows sets 32 * n bytes of threadgroup memory with no limit check; over 64 KiB every output is inf / NaN | reported #32621 | [llama.cpp#32621](https://github.com/ggml-org/llama.cpp/issues/32621) (fix PR #32622 open) | `launch-limit` (DEFINITE); ggml audit | [triage](https://github.com/qwopqwop200/AIRLean-bugs/tree/main/ggml-metal-solve-tri-threadgroup-memory-over-64k) |
-| B-ggml34211 | llama.cpp / ggml b13115, master | Metal `kernel_diag_f32` addresses output rows with the source stride: wrong output and writes past the output tensor | reported #34211 | [llama.cpp#34211](https://github.com/ggml-org/llama.cpp/pull/34211) (PR, open) | ggml audit (CONFIRMED) | [triage](https://github.com/qwopqwop200/AIRLean-bugs/tree/main/ggml-metal-diag-dst-stride-wrong-output) |
-| B-tinygrad18701 | tinygrad 0.14.0 | Metal bf16 `floor` / `ceil` / `round` / `%` / `//` fail to compile (bf16 TRUNC is not promoted to float) | fixed on main | [tinygrad#18701](https://github.com/tinygrad/tinygrad/pull/18701) | differential fuzzer (a tinygrad target driver, not part of this release) | [triage](https://github.com/qwopqwop200/AIRLean-bugs/tree/main/tinygrad-metal-bf16-floor-compile-error) |
+| B-ggml32621 | llama.cpp / ggml b13115, master b03a763 | Metal `SOLVE_TRI` with n > 2048 rows sets 32 * pad32(n) bytes of threadgroup memory with no limit check; over the 64 KiB limit on the tested GPU every output is inf / NaN | reported #32621 | [llama.cpp#32621](https://github.com/ggml-org/llama.cpp/issues/32621) (fix PR #32622 open) | `launch-limit` (DEFINITE); ggml audit | [triage](https://github.com/qwopqwop200/AIRLean-bugs/tree/main/ggml-metal-solve-tri-threadgroup-memory-over-64k) |
+| B-ggml34211 | llama.cpp / ggml b13115, master | Metal `kernel_diag_f32` addresses output rows with the source stride: wrong output and writes past the output tensor when src/dst strides differ | reported #34211 | [llama.cpp#34211](https://github.com/ggml-org/llama.cpp/pull/34211) (PR, open) | ggml audit (CONFIRMED) | [triage](https://github.com/qwopqwop200/AIRLean-bugs/tree/main/ggml-metal-diag-dst-stride-wrong-output) |
+| B-tinygrad18701 | tinygrad 0.14.0 | Metal bf16 `floor` / `ceil` / `round` / `%` / `//` fail to compile (bf16 TRUNC is not promoted to float) | fixed on main | [tinygrad#18701](https://github.com/tinygrad/tinygrad/pull/18701) | differential fuzzer (`airlean/targets/tinygrad.py`, checkout-only) | [triage](https://github.com/qwopqwop200/AIRLean-bugs/tree/main/tinygrad-metal-bf16-floor-compile-error) |
 | B-tinygrad-assign | tinygrad 0.14.0 | `a.assign(a.pad(((1,0),))[:N])` is scheduled as one in-place kernel: thread i reads element i-1 while thread i-1 writes it | fixed on main (fixing commit not identified) | master [840de9f](https://github.com/tinygrad/tinygrad/commit/840de9f) is correct | sem race (DEFINITE) | [triage](https://github.com/qwopqwop200/AIRLean-bugs/tree/main/tinygrad-assign-shift-inplace-race) |
 | B-candle3863 | candle 0.11.1 | K-quant `mul_mv` (q5_K, q6_K) reads past `src0` | reported #3863 | [candle#3863](https://github.com/huggingface/candle/issues/3863), PR #3880 | gpu validation (CONFIRMED) | |
 | B-candle3852 | candle 0.11.1 | causal SDPA `steel_attention_float16_bd128` reads K / V past the end | reported #3852 | [candle#3852](https://github.com/huggingface/candle/issues/3852), #3388 | gpu validation | |
 | B-candle4033 | candle 0.11.1, main | matmul with non-flattenable batch dims uses only `stride[rank-3]`: wrong values and an out-of-bounds read | reported #4033 | [candle#4033](https://github.com/huggingface/candle/pull/4033) (PR, open) | differential harness, gpu validation (CONFIRMED) | |
 
-## C. False positives found and removed (kept here so they stay removed)
+## C. False positives and soundness fixes (kept as regressions)
 
 The Tests column names the pytest node ids that keep each pattern removed; `(gpu)` marks a
 test that needs a Metal device. `tests/targets/test_bugs_map.py` checks that every row names a test
@@ -152,7 +175,7 @@ same rules in Lean under `lean/AIRLean/`.
 | GEP offset of 2^40 bytes landing inside the next allocation; GEP not wrapping at 64 bits (DEFINITE null access) | evaluator code review | a GEP that leaves its base's 2^40-byte window is reduced modulo 2^64; still outside, it gives a WILD address with a tainted shadow (`compile._gep_far`) | `tests/sem/test_sem_ir.py::test_gep_far_outside_its_allocation_is_not_inside_another`, `tests/sem/test_sem_ir.py::test_gep_wraps_at_64_bits` |
 | DEFINITE race whose order a barrier skipped on a tainted branch decides | evaluator code review: `store tg[l]; if (in[i] == K) barrier(); load tg[l ^ 32]` with generated `in`: neither access is tainted and every fill skips the barrier, but with the real data it may run and there is no race | a branch on unknown data whose region holds a barrier, fence, atomic or defined call caps later races at SUSPECT: in the threadgroup until its next barrier, across threadgroups for the dispatch when the module uses atomics (`CBlock.ctl_sync`, `Machine.branch_shadow`); a spin-wait on its own atomic load does not count | `tests/sem/test_sem_ir.py::test_barrier_skipped_on_tainted_branch_gives_suspect_race[if]`, `tests/sem/test_sem_ir.py::test_barrier_skipped_on_tainted_branch_gives_suspect_race[loop]`, `tests/sem/test_sem_ir.py::test_barrier_skipped_on_tainted_branch_gives_suspect_race[loop-atomic-load]`, `tests/sem/test_sem_sync.py::test_relaxed_flag_message_passing_is_a_definite_race`, `tests/sem/test_sem_ir.py::test_device_fence_skipped_on_tainted_branch_gives_suspect_race[fence]`, `tests/sem/test_sem_ir.py::test_race_after_an_unconditional_barrier_stays_definite` |
 | stage A CONFIRMED oob or race from a pointer fixup in numeric data | stage A code review, later observed in PyTorch 2.15 test_mps `test_dropout` (a bool mask's bytes 0/1 in `scatter_nonzero_indices_bool_uint` formed an address: a CONFIRMED race): the recorder lists any aligned 8 bytes equal to a live GPU address as a pointer fixup (two uint32 indices can form one); the interpreter and stage D drop fixups in numeric holders, but the replay runner rewrote all of them, so an index buffer could hold a replay address and validation report an out-of-bounds access by offset | stage A replays only the fixups the interpreter applies (`airlean.gpu.check.replay_view`, `airlean.gpu.check.applied_fixups`); when a kept fixup may be data (byte buffer, unknown AIR) every validation report of the launch is SUSPECT, and analyze does not promote by its messages | `tests/recorder/test_gpucheck_fp.py::test_a_pointer_fixup_in_numeric_data_is_not_rewritten` |
-| stage A CONFIRMED oob-read in PyTorch `cat_*` from int32 strides read as a pointer | Gemma 3 bfloat16 head_dim 256 `generate` on PyTorch 2.15.0 (rotary `torch.cat((-x2, x1), -1)` of a transposed tensor, 1126400 output elements): `CatInputParams` holds int32 sizes and strides, and the two strides 1126400 and 256 formed an aligned 8-byte value inside another tensor's GPU address range; the struct counted as a pointer holder, so the replay rewrote them and validation reported an invalid load | a struct or array whose every scalar is a number under 8 bytes holds no pointer (`tests/sem_ref/machine.py` `holder_type` and Lean `Verdict/Fixups.lean`), in the interpreter and in stage A's replay | `tests/recorder/test_gpucheck_fp.py::test_a_pointer_fixup_in_numeric_data_is_not_rewritten` (case ix_struct) |
+| stage A CONFIRMED oob-read in PyTorch `cat_*` from int32 strides read as a pointer | Gemma 3 bfloat16 head_dim 256 `generate` on PyTorch 2.15.0 (rotary `torch.cat((-x2, x1), -1)` of a transposed tensor, 1126400 output elements): `CatInputParams` holds int32 sizes and strides, and the two strides 1126400 and 256 formed an aligned 8-byte value inside another tensor's GPU address range; the struct counted as a pointer holder, so the replay rewrote them and validation reported an invalid load | a struct or array whose every scalar is a number under 8 bytes holds no pointer (`tests/sem_ref/machine.py` `holder_type` and Lean `Verdict/Fixups.lean`), in the interpreter and in stage A's replay | `tests/recorder/test_gpucheck_fp.py::test_a_pointer_fixup_in_numeric_data_is_not_rewritten` (ix_struct case) |
 | SUSPECT oob read/write of an optional buffer the kernel checks against `nullptr` | PyTorch nightly 2.17.0.dev20261209 `layer_norm*`, `layer_norm_backward_*`, `batch_norm_*`: weight, bias, `part`, `extra` and `dy` are left unbound when absent and the kernels test `ptr == nullptr` first; the interpreter gave an unbound buffer a nonzero address, so the test said "bound" and the never-taken path was explored (104 SUSPECT groups in one layer_norm/batch_norm program) | an unbound buffer argument compares as GPU address 0 in `icmp` (directly or through `ptrtoint`); accesses to it stay SUSPECT (`compile._gpu_addr`) | `tests/sem/test_regression_fp.py::test_unbound_buffer_compares_equal_to_null`, `tests/sem/test_regression_fp.py::test_unguarded_read_of_unbound_buffer_stays_suspect` |
 | DEFINITE race of the read of a test-and-set with its store | PyTorch nightly 2.17.0.dev20261209 `isin_mark_sorted_*`: `if (found[i] == 0) atomic_store(found[i], 1)`; the plain read races with another thread's store, but every store writes 1 and the read only decides whether to store 1 again (6 DEFINITE in one isin program) | a load of at most 4 aligned bytes whose only use is an `eq`/`ne` compare with a constant deciding a branch around nothing but a store of a constant to the same pointer is SUSPECT (benign) against that store (`compile._flag_reads`, `Machine._flag_set`) | `tests/sem/test_regression_fp.py::test_test_and_set_flag_read_is_not_a_bug`, `tests/sem/test_regression_fp.py::test_test_and_set_with_other_effects_stays_a_race` |
 | race dismissed as benign: a byte race hidden by the last-value rule (missed bug) | formal review of the benign-race rules against the Lean model (`lean/AIRLean/Model/BenignRaces.lean`, not observed in a run): a thread's record kept the whole word after its latest write, so bytes it wrote earlier showed another thread's value and every writer's "last value" looked equal (`word_snap_unsound`) | the record keeps, per byte, the thread's own last value (`Machine.rec`) | `tests/sem/test_regression_fp.py::test_last_value_of_bytes_another_thread_overwrote_is_a_race` |
