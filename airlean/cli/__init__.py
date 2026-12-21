@@ -263,6 +263,7 @@ def pipeline_options(a):
                    workers=a.workers, kernels=tuple(a.kernels or ()),
                    skip_kernels=tuple(a.skip_kernels or ()), after_mark=a.after_mark,
                    before_mark=a.before_mark, only=getattr(a, "_shard_only", None),
+                   shard=getattr(a, "_shard_pair", None),
                    preview=a.preview, canaries=True,
                    precision=getattr(a, "precision", False),
                    sem_time_limit=a.sem_time_limit or (10 if a.quick else 60),
@@ -574,6 +575,7 @@ def cmd_analyze(a) -> int:
             idx, total = shard_pair
             shard_ds = partition_dispatches(all_ds, idx, total)
             a._shard_only = {d.key() for d in shard_ds}
+            a._shard_pair = (idx, total)
             a._shard_meta = {"index": idx, "total": total, "selected": len(shard_ds), "total_launches": len(all_ds)}
         res = _analyze_and_print(all_ds, a, rec, path=rec)
         if a.perf:

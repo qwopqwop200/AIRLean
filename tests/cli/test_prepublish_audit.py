@@ -173,3 +173,23 @@ def test_whl_uppercase_gz_and_corrupt_archive_fail(tmp_path, capsys):
     assert "FAIL local-path: pkg-1.0.0.whl!pkg/mod.py:1:" in out
     assert "FAIL local-path: DATA.JSONL.GZ:1:" in out
     assert "FAIL archive: broken.zip: corrupt archive:" in out
+
+
+def test_whl_bundled_lean_licenses_skip_email_but_keep_secret_checks(tmp_path, capsys):
+    """Bundled Lean 4 third-party license notices in wheels may contain upstream copyright emails,
+    but secrets/local-paths inside them and emails in other wheel files must still fail."""
+    import zipfile
+
+    with zipfile.ZipFile(tmp_path / "airlean-1.0.0-py3-none-macosx_15_0_arm64.whl", "w") as zf:
+        zf.writestr("airlean/_lean/licenses/Lean-LICENSES", "Copyright holder: author" + "@cs.cmu.edu\n")
+        zf.writestr("airlean/mod.py", "x = 1\n")
+    code, out = run(tmp_path, capsys)
+    assert code == 0, out
+
+    with zipfile.ZipFile(tmp_path / "airlean-1.0.0-py3-none-macosx_15_0_arm64.whl", "w") as zf:
+        zf.writestr("airlean/_lean/licenses/Lean-LICENSES", "path=/Us" + "ers/alice/secret\n")
+        zf.writestr("airlean/mod.py", "email = 'user" + "@company.io'\n")
+    code, out = run(tmp_path, capsys)
+    assert code == 1
+    assert "FAIL local-path: airlean-1.0.0-py3-none-macosx_15_0_arm64.whl!airlean/_lean/licenses/Lean-LICENSES:1:" in out
+    assert "FAIL email: airlean-1.0.0-py3-none-macosx_15_0_arm64.whl!airlean/mod.py:1:" in out

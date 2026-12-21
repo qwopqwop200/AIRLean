@@ -26,7 +26,7 @@ from airlean.lean import stageb as leanstageb
 from ..air.compile import compile_metal
 from ..dispatch import DEFINITE, BufferBinding, Dispatch
 from ..gpu.runner import run_on_gpu
-from ..hazard.access import access_sets
+from ..hazard.access import run_access
 
 __all__ = [
     "ConformanceCase",
@@ -551,7 +551,7 @@ def run_conformance_case(
         )
 
     # Cross-check Lean's exact computed output bytes against the real GPU output!
-    acc = access_sets(d)
+    acc = run_access(d, 60.0, ll=ll)
     out_buf = d.buffer(case.out_buffer_index)
     assert out_buf is not None
     gpu_bytes = gpu_res.buffers_out.get(case.out_buffer_index)

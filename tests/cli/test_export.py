@@ -418,3 +418,24 @@ def test_export_gpu_pointer_indirect_and_pair_live(tmp_path):
     assert len(L_pair["buffers"]) == 1  # shared buffer 0x400 merged into 1 MTLBuffer!
     r_pair = subprocess.run([sys.executable, "-I", "run.py"], cwd=b_pair, capture_output=True, text=True, timeout=120)
     assert r_pair.returncode in (0, 1), r_pair.stdout + r_pair.stderr
+
+
+def test_bundle_run_invalid_regex_parses_macos26_27_and_stack_overflow():
+    """bundle_run._invalid handles macOS 26, macOS 27, and stack-overflow validation messages."""
+    from airlean.report import bundle_run
+
+    msgs = [
+        "Invalid store in 'device' or 'constant' address space at offset 64, executing compute function: \"k\"",
+        "Invalid device load at GPU address 0x200000100, executing compute function: \"k\"",
+        "Invalid atomic store in 'threadgroup' address space at offset 16",
+        "Invalid threadgroup atomic store at offset 16",
+        "Stack Overflow executing compute function \"k\"",
+    ]
+    parsed = [(k, sp) for k, sp, _ in bundle_run._invalid(msgs)]
+    assert parsed == [
+        ("oob-write", "device/constant"),
+        ("oob-read", "device"),
+        ("oob-write", "threadgroup"),
+        ("oob-write", "threadgroup"),
+        ("stack-overflow", "thread"),
+    ]

@@ -13,7 +13,7 @@ import sys
 
 import pytest
 
-from airlean.dispatch import CONFIRMED, BufferBinding, Dispatch
+from airlean.dispatch import CONFIRMED, SUSPECT, BufferBinding, Dispatch
 from airlean.gpu import check as gpucheck
 from airlean.gpu.runner import GpuResult
 from airlean.hazard import events_path, load_traces
@@ -269,7 +269,12 @@ def test_recorded_blits_are_chained(tmp_path):
     for t in events.values():
         t.ops = [o for o in t.ops if o.kind == "dispatch"]
     res = gpucheck.check_dispatches(ds, workers=1, repeats=0, dedupe=False, events=events)
-    assert {f.tier for r in res if r.dispatch.kernel == "take" for f in r.findings} == {CONFIRMED}
+    takes = [r for r in res if r.dispatch.kernel == "take"]
+    assert len(takes) == 2
+    assert {f.tier for f in takes[0].findings} == {CONFIRMED}
+    # After take[0]'s validation fault, the downstream chained take[1] is soundly downgraded to SUSPECT.
+    assert {f.tier for f in takes[1].findings} == {SUSPECT}
+    assert all(f.details.get("upstream_validation_fault") == 1 for f in takes[1].findings)
 
 
 @pytest.mark.parametrize("validate", [False, True])

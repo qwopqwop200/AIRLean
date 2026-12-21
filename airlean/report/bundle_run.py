@@ -41,9 +41,10 @@ VALIDATION_ENV = dict(MTL_SHADER_VALIDATION="1", MTL_DEBUG_LAYER="1", MTL_DEBUG_
                       MTL_SHADER_VALIDATION_REPORT_TO_STDERR="1")
 INVALID = re.compile(
     r"Invalid (?:"
-    r"(?:load|store|atomic[a-z ]*) in '[a-z]+'(?: or '[a-z]+')? address space"
-    r"|(?:device|constant|threadgroup|thread) (?:load|store|atomic[a-z ]*) at (?:offset \d+|GPU address 0x[0-9a-fA-F]+)"
-    r")|Stack Overflow executing (?:compute|kernel) function"
+    r"(?P<op1>load|store|atomic[a-z ]*) in '(?P<s1>[a-z]+)'(?: or '(?P<s2>[a-z]+)')? address space"
+    r"|(?P<s3>device|constant|threadgroup|thread) (?P<op2>load|store|atomic[a-z ]*)"
+    r") at (?:offset \d+|GPU address 0x[0-9a-fA-F]+)"
+    r"|(?P<so>Stack Overflow executing (?:compute|kernel) function)"
 )
 PROGRAM_ERRORS = {3: "page fault", 9: "invalid resource", 10: "memoryless", 12: "stack overflow"}
 
@@ -305,12 +306,18 @@ def _child(mode, grid, env=None):
 
 
 def _invalid(msgs):
-    """(kind, address space, message) of each invalid load or store reported."""
+    """(kind, address space, message) of each invalid load, store, or stack overflow reported."""
     out = []
     for m in msgs:
         for g in INVALID.finditer(m):
-            out.append(("oob-write" if g.group(1) == "store" else "oob-read",
-                        g.group(2) + (f"/{g.group(3)}" if g.group(3) else ""), m.strip()[:300]))
+            if g.group("so"):
+                out.append(("stack-overflow", "thread", m.strip()[:300]))
+                continue
+            op = g.group("op1") or g.group("op2") or ""
+            sp = g.group("s1") or g.group("s3") or ""
+            sp2 = g.group("s2")
+            kind = "oob-write" if op.startswith(("store", "atomic")) else "oob-read"
+            out.append((kind, sp + (f"/{sp2}" if sp2 else ""), m.strip()[:300]))
     return out
 
 

@@ -289,8 +289,20 @@ def confirm_races(findings: list, dmap: dict, *, runs: int = 64, budget: int = 8
         r = replay_pair(full(da), full(db), runs=runs)
         det["replay"] = r
         target_buf = det.get("buffer")
-        diff_bufs = r.get("buffers") or []
-        differs = int(r.get("differs") or 0) if (not target_buf or target_buf in diff_bufs) else 0
+        diff_bufs = set(r.get("buffers") or ())
+        conflict = str(det.get("conflict") or "")
+        # For write/write the shared buffer itself must differ; for read-involved races
+        # (write/read, read/write, atomic/read, read/atomic) the reader's output buffer may
+        # differ while the shared buffer settles to the writer's final value.
+        if not target_buf or target_buf in diff_bufs:
+            relevant = bool(diff_bufs)
+        elif "read" in conflict:
+            reader = db if conflict.endswith("/read") else da
+            reader_bufs = {b.buffer_id for b in reader.buffers + reader.resources if b.buffer_id}
+            relevant = bool(diff_bufs & reader_bufs)
+        else:
+            relevant = False
+        differs = int(r.get("differs") or 0) if relevant else 0
         tier = lean.confirm(["race", f.tier, r.get("status") == "ok", bool(r.get("ref_stable")),
                              differs, det.get("rule") or "dispatch-race"])
         if tier != f.tier:
