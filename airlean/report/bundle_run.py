@@ -39,7 +39,12 @@ FILLS = (0x00, 0x47, 0x00, 0x47)     # 0x47..: a large normal number in float, h
 TIMEOUT = 300                   # seconds per child process
 VALIDATION_ENV = dict(MTL_SHADER_VALIDATION="1", MTL_DEBUG_LAYER="1", MTL_DEBUG_LAYER_ERROR_MODE="nslog",
                       MTL_SHADER_VALIDATION_REPORT_TO_STDERR="1")
-INVALID = re.compile(r"Invalid (load|store|atomic[a-z ]*) in '([a-z]+)'(?: or '([a-z]+)')? address space")
+INVALID = re.compile(
+    r"Invalid (?:"
+    r"(?:load|store|atomic[a-z ]*) in '[a-z]+'(?: or '[a-z]+')? address space"
+    r"|(?:device|constant|threadgroup|thread) (?:load|store|atomic[a-z ]*) at (?:offset \d+|GPU address 0x[0-9a-fA-F]+)"
+    r")|Stack Overflow executing (?:compute|kernel) function"
+)
 PROGRAM_ERRORS = {3: "page fault", 9: "invalid resource", 10: "memoryless", 12: "stack overflow"}
 
 

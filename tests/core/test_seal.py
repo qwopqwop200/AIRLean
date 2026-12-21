@@ -395,10 +395,11 @@ def test_non_pipeline_dict_seal_and_hw_gate(tmp_path, monkeypatch):
             kind_fn=lambda _r: "large-stride",
         )
 
-    # 2. cap_untested_dict caps measured dict records on untested hardware and leaves tested builds untouched
-    from airlean.tools import doctor
+    # 2. cap_untested_dict caps measured dict records on untested hardware and leaves full tested builds untouched
+    from airlean.hw import registry
+    full_build = next(p.build_key for p in registry.load_profiles() if p.is_full)
     rec = {"tier": "CONFIRMED", "confirmed": True, "reason": "measured"}
-    FD.cap_untested_dict(rec, source="ggml", measured=True, build=sorted(doctor.TESTED)[0])
+    FD.cap_untested_dict(rec, source="ggml", measured=True, build=full_build)
     assert rec["tier"] == "CONFIRMED" and rec["confirmed"] is True
 
     FD.cap_untested_dict(rec, source="ggml", measured=True, build=("Apple7", "15.0", "24A335", "Apple M1"))

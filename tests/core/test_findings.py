@@ -403,7 +403,8 @@ def test_untested_hardware_caps_measured_rules_only(monkeypatch, tmp_path):
         F("gpu-error", CONFIRMED, "hazard-gpu-error", rule="gpu-error", cb=1, code=3,
           lean="hazardcheck"),
     ]
-    tested = sorted(doctor.TESTED)[0]
+    from airlean.hw import registry
+    tested = next(p.build_key for p in registry.load_profiles() if p.is_full)
     fam, macos, os_build, chip = tested
     cap_untested(measured + spec, build=tested)
     want_tiers = [DEFINITE, DEFINITE, CONFIRMED, DEFINITE, CONFIRMED, CONFIRMED, CONFIRMED, CONFIRMED, DEFINITE]

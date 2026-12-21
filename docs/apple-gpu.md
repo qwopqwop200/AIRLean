@@ -39,7 +39,9 @@ there; `tests/lean/test_assumptions.py` checks that every source exists and that
 a registered constant.
 
 Measurements currently cover the builds listed in `airlean.tools.doctor.TESTED` (populated from
-`airlean/hw/profiles/*.json`, currently Apple M4 Pro / macOS 27.2 `26B123`). Behaviour the spec leaves undefined (out-of-bounds access, races,
+`airlean/hw/profiles/*.json`: full baseline on Apple M4 Pro / macOS 27.2 `26B123`, plus partial
+profiles on Apple M1 and Apple M2 / macOS 26.7 `25G342`; cross-generation differences are
+summarised in [Section 10](#10-open-questions)). Behaviour the spec leaves undefined (out-of-bounds access, races,
 uninitialised memory) can differ on M1-M3, M5 and other OS versions. AIRLean therefore never drops
 an undefined-behaviour finding solely because it is silent on M4 Pro (the narrow exceptions that rely
 on measured ordering — intra-SIMD-group lock-step, A-OBE spin-waits, and `strict_memflags` off —
@@ -1191,9 +1193,29 @@ Not modelled:
 
 ## 10. Open questions
 
-- Behaviour on M1-M3 and M5: zero-filled threadgroup and stack memory, OOB reads returning 0, the
-  MP weak rate, the bfloat conversion anomaly, the tie and reduction orders of 4.4 and 4.9, and
-  the reciprocal table. The probes are portable: run `eval/research/run_probes.py` there.
+### Measured differences on Apple M1 (`Apple7`) and Apple M2 (`Apple8`) (macOS 26.7.3 `25G342`)
+
+Running `eval/research/run_probes.py` and an exhaustive $2^{32}$ fp32 / $2^{16}$ fp16 math-table
+check on AWS EC2 `mac2.metal` (Apple M1) and `mac2-m2.metal` (Apple M2) on macOS 26.7.3 (`25G342`,
+Metal runtime without Xcode) confirmed why `hwGate` gates measured rules per build:
+
+| Behaviour | M1 (`Apple7`) / macOS 26.7 | M2 (`Apple8`) / macOS 26.7 | M4 Pro (`Apple9`) / macOS 27.2 | AIRLean effect |
+|---|---|---|---|---|
+| Dynamic threadgroup memory cliff | **48 KiB** (`65536 B`: 4/512 mismatches) | **48 KiB** (`65536 B`: 4/512 mismatches) | **64 KiB** (`65536 B`: 0 mismatches) | `launch-tg-memory` (fires `> 64 KiB`) verified sound on all three |
+| Convergent intra-SIMD-group tg store→load (`ls_tg` / `ls_tg_plain`) | **10,331 / 3,064** stale reads (of 5.2e8) | **2,102 / 3,364** stale reads (of 5.2e8) | 0 stale reads | Same-SIMD-group races stay `SUSPECT` |
+| `fp32 -> bfloat` conversion (`fp.conversions`) | Software-emulated, **no input FTZ** (`bf16_eq_rne_ftz_input = 0.996188`) | Same (`0.996188`) | Hardware bf16 with input FTZ (`1.0`) | `gpu-interp-mismatch` & `diffexec` capped at `SUSPECT` on M1/M2 |
+| Uniform float→bf16 anomaly (`anomalies`) | Not reproduced | Not reproduced | Reproduced | `format-signature` capped at `SUSPECT` on M1/M2 |
+| Message passing (`plain_data+relaxed_atomic_flag`) | 0 / 163,840 weak (`store_buffering`: 126) | 0 / 163,840 weak (`store_buffering`: 143) | 51,335 / 163,840 weak (`store_buffering`: 903) | `race-relaxed-flag` capped at `SUSPECT` on M1/M2 |
+| Hardware `exp2` on negative fp32 (`MathTab.lean`) | Differs on **60,991,094** of $2^{32}$ inputs (e.g. `exp2(-1.0f) = 0x3efffffe`, `exp2(-126.0f) = 0.0f`); `fast::rsqrt` & `fast::sqrt` match all $2^{32}$ | Identical to M1 (same 60,991,094 diffs) | 0 / $2^{32}$ diffs (`cf56e876...`) | `mathtab_sha256: null` on M1/M2; `mathtab.measure()` rejects unfit GPUs |
+| 64-bit `ulong` atomic min/max (`atomics.atomics64`) | Unsupported (`compile_error`) | Supported | Supported | Recorded in probes |
+| Metal shader validation format | `Invalid <space> <op> at offset N, executing kernel function`, unframed blocks | Same as M1 | `Invalid <op> in '<space>' address space ... executing compute function`, `====`-framed blocks | Both formats parsed in `StageA.lean`, `check.py`, `live.py`, `bundle_run.py` |
+
+Remaining open questions:
+
+- Behaviour on M3 and M5 (plus full Xcode/MetalToolchain Stage B & `--diffexec` runs on M1/M2):
+  zero-filled threadgroup and stack memory, OOB reads returning 0, the MP weak rate, the bfloat
+  conversion anomaly, the tie and reduction orders of 4.4 and 4.9, and the reciprocal table. The
+  probes are portable: run `eval/research/run_probes.py` there.
 - Whether relaxed atomics alone can ever show MP reordering on Apple GPUs: 0 seen here; GPUHarbor
   (ISSTA'23) reports weak MP (and other weak behaviours) for relaxed atomics on M1/M2 Apple devices
   through WebGPU.
@@ -1246,7 +1268,7 @@ list (Mesa `docs/drivers/kosmickrisp/workarounds.rst`), ported as probes in
 | Workaround | Bug class | M4 Pro / macOS 27.2 | AIRLean rule / impact |
 |---|---|---|---|
 | `KK_WORKAROUND_18` | Stale device read after memory barrier / device fence in message passing (reported macOS 26.x, fixed in macOS 27) | Not reproduced (5,120 / 5,120 fresh, 0 stale across 20 runs) | No change; device-scope release/acquire fence ordering holds |
-| `KK_WORKAROUND_19` | Threadgroup register spill reading zero under indirect compute dispatch (FB25516856; reported M1/M2 only) | Not reproduced (0 / 512 mismatches vs direct dispatch) | No change on Apple9; M1/M2 builds are outside `doctor.TESTED` |
+| `KK_WORKAROUND_19` | Threadgroup register spill reading zero under indirect compute dispatch (FB25516856; reported M1/M2 only) | Not reproduced (0 / 512 mismatches vs direct dispatch; also 0 / 512 on M1 & M2 / macOS 26.7.3) | No change |
 | `KK_WORKAROUND_15` | `device volatile coherent(device)` load miscompilation (reported macOS 27.0 beta 26A5353q) | Not reproduced (0 / 64 word mismatches; `--diffexec` clean) | No change |
 | `KK_WORKAROUND_14` | Folding `NaN * 0.0` or `0.0 < abs(NaN)` under `MTLMathModeRelaxed` (`reassoc nsz arcp contract afn`, without `nnan`) | **Reproduced** (under `MTLMathModeRelaxed`, `0.0f < abs(NaN)` returns `1` while `NaN * 0.0` stays `0x7fc00000`; `fast_math` folds both; `MTLMathModeSafe` returns `0` and keeps `0x7fc00000`) | `AIRLean.Sem.ApproxRules` (`fcmp` with relaxed/fast flags on `NaN` operands) and `AIRLean.Sem.DiffExec.fpInexact` mark relaxed `fcmp` on `NaN` as `APPROX` while `MTLMathModeSafe` stays exact |
 | `KK_WORKAROUND_9` | Loop sole-`break` branch reconvergence (`if (simd_is_first()) { ballot = simd_ballot(true); break; }` returns `0xFFFFFFFF` instead of `1 << lane`) | **Reproduced** (all 32 lanes observe `0xFFFFFFFF`) | AIRLean's SIMT post-dominator reconvergence model already agrees with M4 Pro bit-for-bit (one-off `--diffexec` check: 256 / 256 exact bytes, 0 mismatch; not recorded in `results.json`); no rule adjustment required |

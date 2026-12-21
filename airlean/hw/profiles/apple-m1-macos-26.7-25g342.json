@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "id": "apple-m1-macos-26.7-25g342",
+  "chip": "Apple M1",
+  "family": "Apple7",
+  "macos": "26.7",
+  "os_build": "25G342",
+  "metal_toolchain": "unknown",
+  "limits": {
+    "simd_width": 32,
+    "max_threads_per_threadgroup": 1024,
+    "tg_memory_api_limit": 32768,
+    "tg_memory_works": 49152,
+    "grid_axis_wrap": 4294967296
+  },
+  "mathtab_sha256": null,
+  "verified_rules": [
+    "grid-axis-wrap",
+    "launch-threads",
+    "launch-tg-memory",
+    "dispatch-race",
+    "dispatch-race-war-waw",
+    "misaligned-merged-load"
+  ],
+  "verified_sources": [
+    "fuzz",
+    "op-cpu-check"
+  ],
+  "allows_measured_tags": false,
+  "notes": "Measured via eval/research/run_probes.py + live GPU validation canary on Apple M1 (macOS 26.7.3 25G342, Metal runtime; no Xcode MetalToolchain). 48 KiB tg memory cliff; non-FTZ software bf16; negative exp2 differs from MathTab.lean (mathtab_sha256=null)."
+}

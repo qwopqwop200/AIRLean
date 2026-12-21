@@ -32,9 +32,47 @@ def test_findings_of_different_sources_are_not_merged():
 def test_stack_overflow_is_its_own_kind():
     msgs = ['Stack Overflow executing compute function: "generated_kernel_0__b72bdb3d7a"']
     assert [v["op"] for v in _parse_validation(msgs)] == ["stack"]
+    msgs = ['Stack Overflow executing kernel function: "stack_ovf"']
+    assert [(v["op"], v["function"]) for v in _parse_validation(msgs)] == [("stack", "stack_ovf")]
     msgs = ["Invalid load in 'device' address space at offset 2128480, executing compute function"]
     v = _parse_validation(msgs)
     assert v[0]["op"] == "load" and v[0]["offset"] == 2128480
+    # macOS 15/26 shader validation format ("Invalid <space> <op> at offset N, executing kernel function")
+    msgs26 = [
+        'Invalid device store at offset 256, executing kernel function: "canary_oob"',
+        'Invalid threadgroup load at offset 68, executing kernel function: "canary_tg_oob_read"',
+        'Invalid device atomic access at GPU address 0x1000, executing kernel function: "k"',
+    ]
+    v26 = _parse_validation(msgs26)
+    assert [(x["op"], x["space"], x["offset"], x["address"], x["function"]) for x in v26] == [
+        ("store", "device", 256, None, "canary_oob"),
+        ("load", "threadgroup", 68, None, "canary_tg_oob_read"),
+        ("atomic access", "device", None, "0x1000", "k"),
+    ]
+
+
+def test_live_reports_parses_macos26_unframed_and_macos27_framed():
+    from airlean.gpu import live
+
+    sink = live.Reports()
+    raw = (
+        '2026-12-21 05:03:59 python[1:1] Metal GPU Validation Enabled\n'
+        'Invalid device store at offset 256, executing kernel function: "oob_k"\n'
+        'buffer: <unnamed>, length:16, resident:Read Write\n'
+        '\t* frame #0: oob_k() - /program_source:1:105\n'
+        '\n'
+        '====================\n'
+        'Invalid Metal usage: Invalid load in \'device\' address space at offset 16, '
+        'executing compute function: "k2"\n'
+        '====================\n'
+        'Stack Overflow executing kernel function: "stack_ovf"'
+    )
+    sink.write(raw.encode())
+    sink.flush()
+    assert len(sink.reports) == 3
+    assert live.kernel_of(sink.reports[0]) == "oob_k"
+    assert live.kernel_of(sink.reports[1]) == "k2"
+    assert live.kernel_of(sink.reports[2]) == "stack_ovf"
 
 
 # ---------------------------------------------------------------- validation message corpus
@@ -279,6 +317,7 @@ def test_a_failed_validation_job_is_that_launchs_error(monkeypatch):
             raise KeyError("lost")
         return runner.GpuResult()
     monkeypatch.setattr(runner, "run_on_gpu", lambda d, **kw: runner.GpuResult(buffers_out={0: bytes(4)}))
+    monkeypatch.setattr(gpucheck, "_ll_of", lambda d: NO_ATOMICS_LL)
     monkeypatch.setattr(gpucheck.ValidationWorker, "run", validate)
     monkeypatch.setattr(gpucheck.ValidationWorker, "close", lambda self: None)
     ds = [Dispatch(kernel="k", source="kernel void k() {}", seq=i, dispatch_kind="threads",
