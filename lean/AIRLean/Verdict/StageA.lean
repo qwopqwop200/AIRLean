@@ -55,20 +55,28 @@ structure ValMatch where
   address : Option String
   rest : List Char
 
+/-- Metal address spaces accepted in the macOS 15/26 `Invalid <space> <op> at ...` format. -/
+def addrSpaces : List String := ["device", "constant", "threadgroup", "thread"]
+
+/-- `at (?:offset (\d+)|GPU address (0x[0-9a-fA-F]+))` after the operation and address space. -/
+def valLoc (op s1 space : String) (cs : List Char) : Option ValMatch := do
+  let cs ← lit " at " cs
+  match lit "offset " cs >>= plus Char.isDigit with
+  | some (ds, rest) => some ⟨op, s1, space, some (String.ofList ds), none, rest⟩
+  | none => do
+    let (h, rest) ← lit "GPU address 0x" cs >>= plus isHex
+    pure ⟨op, s1, space, none, some ("0x" ++ String.ofList h), rest⟩
+
 /-- `in '([a-z]+)'(?: or '([a-z]+)')? address space at (?:offset (\d+)|GPU address (0x[0-9a-fA-F]+))`
-after the operation `op`. -/
+after the operation `op` (macOS 27+ format). -/
 def valTail (op : String) (cs : List Char) : Option ValMatch := do
   let cs ← lit " in '" cs
   let (s1, cs) ← plus lower cs
   let cs ← lit "'" cs
   let s1 := String.ofList s1
   let after (space : String) (cs : List Char) : Option ValMatch := do
-    let cs ← lit " address space at " cs
-    match lit "offset " cs >>= plus Char.isDigit with
-    | some (ds, rest) => some ⟨op, s1, space, some (String.ofList ds), none, rest⟩
-    | none => do
-      let (h, rest) ← lit "GPU address 0x" cs >>= plus isHex
-      pure ⟨op, s1, space, none, some ("0x" ++ String.ofList h), rest⟩
+    let cs ← lit " address space" cs
+    valLoc op s1 space cs
   let two : Option ValMatch := do
     let cs ← lit " or '" cs
     let (s2, cs) ← plus lower cs
@@ -76,20 +84,41 @@ def valTail (op : String) (cs : List Char) : Option ValMatch := do
     after (s1 ++ "/" ++ String.ofList s2) cs
   two.orElse fun _ => after s1 cs
 
-/-- `_VAL_RE` at the start of `cs`, with Python's alternation order and the backtracking of
-the greedy `atomic[a-z ]*` (longest run first). -/
-def valAt (cs : List Char) : Option ValMatch := do
-  let cs ← lit "Invalid " cs
-  match lit "load" cs >>= valTail "load" with
+/-- `(device|constant|threadgroup|thread) (load|store|atomic[a-z ]*) at (?:offset (\d+)|GPU address (0x[0-9a-fA-F]+))`
+after `"Invalid "` (macOS 15/26 format). -/
+def valSpaceOp (cs : List Char) : Option ValMatch := do
+  let (s1c, cs) ← plus lower cs
+  let s1 := String.ofList s1c
+  if !addrSpaces.contains s1 then none
+  let cs ← lit " " cs
+  match lit "load" cs >>= valLoc "load" s1 s1 with
   | some r => some r
   | none =>
-    match lit "store" cs >>= valTail "store" with
+    match lit "store" cs >>= valLoc "store" s1 s1 with
     | some r => some r
     | none => do
       let r ← lit "atomic" cs
       let run := r.takeWhile fun c => lower c || c == ' '
       (List.range (run.length + 1)).reverse.findSome? fun k =>
-        valTail ("atomic" ++ String.ofList (run.take k)) (r.drop k)
+        valLoc ("atomic" ++ String.ofList (run.take k)) s1 s1 (r.drop k)
+
+/-- `_VAL_RE` at the start of `cs`, matching both macOS 27+ (`Invalid <op> in '<space>' ...`) and
+macOS 15/26 (`Invalid <space> <op> at ...`) formats, with the backtracking of the greedy
+`atomic[a-z ]*` (longest run first). -/
+def valAt (cs : List Char) : Option ValMatch := do
+  let cs ← lit "Invalid " cs
+  let opFirst : Option ValMatch :=
+    match lit "load" cs >>= valTail "load" with
+    | some r => some r
+    | none =>
+      match lit "store" cs >>= valTail "store" with
+      | some r => some r
+      | none => do
+        let r ← lit "atomic" cs
+        let run := r.takeWhile fun c => lower c || c == ' '
+        (List.range (run.length + 1)).reverse.findSome? fun k =>
+          valTail ("atomic" ++ String.ofList (run.take k)) (r.drop k)
+  opFirst.orElse fun _ => valSpaceOp cs
 
 /-- Every non-overlapping match of `_VAL_RE` in a message, left to right (`re.finditer`). -/
 def valMatches (m : String) : List ValMatch :=
@@ -132,7 +161,8 @@ def parseValidation (msgs : List String) : List Report := Id.run do
       continue
     last := []
     let fn := functionOf m
-    if contains m "Stack Overflow executing compute function" && !seen.contains "stack" then
+    if (contains m "Stack Overflow executing compute function" ||
+        contains m "Stack Overflow executing kernel function") && !seen.contains "stack" then
       seen := "stack" :: seen
       out := out.push { op := "stack", space := "", offset := none, address := none, function := fn,
                         frame := none }

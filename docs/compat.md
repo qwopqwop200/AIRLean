@@ -15,7 +15,7 @@ latest `1.x` release are supported (see [Support windows](#support-windows)).
 | Tier | Builds | Notes |
 |---|---|---|
 | tested | Builds with a committed profile under `airlean/hw/profiles/*.json` (table below) | Single source of truth: loaded dynamically by `airlean.tools.doctor.TESTED` and `airlean.gpu.mathtab.KNOWN` (via `airlean.hw.registry`), and synced into `lean/AIRLean/Verdict/HwProfiles.lean` and this table via `scripts/sync_hw_profiles.py` |
-| expected | other Apple-silicon GPU families (M1-M3, M5) and other macOS versions or builds, including macOS 26 | undefined behaviour (out-of-bounds values, races, uninitialised memory) may look different there ([apple-gpu.md](apple-gpu.md) "Open questions"), and the evaluator's bit-exact agreement with the GPU was checked on the tested builds only. Findings resting on unverified MEASURED hardware rules (`verdictcheck` `hwGate`) are capped at SUSPECT; specification-only rules stay DEFINITE/CONFIRMED |
+| expected | other Apple-silicon GPU families (M3, M5, unprofiled M1/M2/M4 variants) and other macOS versions or builds | undefined behaviour (out-of-bounds values, races, uninitialised memory) may look different there ([apple-gpu.md](apple-gpu.md) "Open questions"), and the evaluator's bit-exact agreement with the GPU was checked on the tested builds only. Findings resting on unverified MEASURED hardware rules (`verdictcheck` `hwGate`) are capped at SUSPECT; specification-only rules stay DEFINITE/CONFIRMED |
 | unsupported | Intel Macs and other non-Apple GPUs, Linux, hosted macOS CI runners (paravirtual Metal device; unsupported for GPU replay — use `--no-gpu`) | `airlean doctor` fails the GPU check when there is no Metal device or it is not an Apple GPU family |
 
 ### Tested hardware profiles
@@ -23,6 +23,8 @@ latest `1.x` release are supported (see [Support windows](#support-windows)).
 <!-- hw-profiles:start -->
 | Chip | GPU family | macOS (build) | Metal toolchain | Coverage | Profile |
 |---|---|---|---|---|---|
+| Apple M1 | Apple7 GPU family | macOS 26.7 (25G342) | unknown | partial (6/9 rules) | `airlean/hw/profiles/apple-m1-macos-26.7-25g342.json` |
+| Apple M2 | Apple8 GPU family | macOS 26.7 (25G342) | unknown | partial (6/9 rules) | `airlean/hw/profiles/apple-m2-macos-26.7-25g342.json` |
 | Apple M4 Pro | Apple9 GPU family | macOS 27.2 (26B123) | 32023.922 | full (9/9 rules) + math tables | `airlean/hw/profiles/apple-m4-pro-macos-27.2-26b123.json` |
 <!-- hw-profiles:end -->
 
@@ -133,7 +135,7 @@ not interpreted unless `--apple-air` is given; their findings are capped at SUSP
 | Dependency | Support window | Policy |
 |---|---|---|
 | Python | Active CPython minor versions `>=3.11` | Older minor versions are dropped no earlier than their upstream security end-of-life (with a release note). |
-| macOS | Wheel deployment target is macOS 15+ (`macosx_15_0_arm64`); best-effort on the current and previous major releases on Apple Silicon (`expected` tier above) | Only builds listed in `airlean.tools.doctor.TESTED` (currently one profile: Apple M4 Pro / macOS 27.2 (26B123)) are tested and validated for MEASURED rules; other builds cap MEASURED rules at `SUSPECT`. |
+| macOS | Wheel deployment target is macOS 15+ (`macosx_15_0_arm64`); best-effort on the current and previous major releases on Apple Silicon (`expected` tier above) | Only builds listed in `airlean.tools.doctor.TESTED` (currently full profile on Apple M4 Pro / macOS 27.2 (26B123) and partial profiles on Apple M1 & M2 / macOS 26.7 (25G342)) are tested and validated for their verified MEASURED rules; unverified rules and other builds cap MEASURED rules at `SUSPECT`. |
 | Xcode / Metal toolchain | Current major Xcode release and the previous major release | Tested with Metal toolchain 32023.922 (Metal 4.1). |
 | AIRLean releases | `main` (version `1.0.0`; first tagged release pending) / latest `1.x` release once published | Security fixes and false-positive demotions ship on `main` and the latest `1.x` release line. |
 
@@ -262,6 +264,6 @@ Metal 4 `tensor-op`) remain explicitly in preview for `1.0.0`: without `--previe
 CONFIRMED and DEFINITE verdicts stay capped at SUSPECT — or at their earlier tier for checkers
 that only promote an already-confirmed/definite finding (`previewCap` in `lean/AIRLean/Verdict/Guards.lean`) —
 so they cannot affect default `CONFIRMED`/`DEFINITE` verdicts (gated per hardware build by the
-declarative profiles under `airlean/hw/profiles/`, currently one profile: Apple M4 Pro / macOS 27.2
-(26B123); see [findings.md](findings.md)) until they are graduated in a `1.x` minor release (review
+declarative profiles under `airlean/hw/profiles/`, currently full on Apple M4 Pro / macOS 27.2
+(26B123) and partial on Apple M1 & M2 / macOS 26.7 (25G342); see [findings.md](findings.md)) until they are graduated in a `1.x` minor release (review
 target `1.1.0`).

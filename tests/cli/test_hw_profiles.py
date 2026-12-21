@@ -151,6 +151,60 @@ def test_hw_profile_derive_from_results_full_and_partial():
     assert "launch-tg-memory" in partial.verified_rules
     assert partial.id == "apple-m3-pro-macos-26.2-25c56"
 
+    # M1/M2-style 48 KiB threadgroup memory cliff + gpu_validation_ok without Xcode toolchain:
+    # `launch-tg-memory` (fires only > 64 KiB) is sound when 48 KiB works and > 64 KiB fails,
+    # while `gpu-interp-mismatch` / `diffexec` / `allows_measured_tags` stay locked.
+    m1_like = json.loads(json.dumps(baseline))
+    m1_like["hazards.limits"]["tg_fill/dynamic_65536B/1tg"]["mismatches"] = 4
+    m1_like["hazards.limits"]["tg_fill/dynamic_65536B/128tg"]["mismatches"] = 512
+    m1_like["fp.conversions"]["safe"]["bf16_eq_rne_ftz_input"] = 0.996188
+    m1_like["anomalies"]["bf16_uniform_conversion"]["reproduced"] = False
+    m1_like["memory.message_passing"]["plain_data+relaxed_atomic_flag"]["weak_flag1_data0"] = 0
+    m1_prof = hp.derive_profile(
+        m1_like,
+        chip="Apple M1",
+        family="Apple7",
+        macos="26.7",
+        os_build="25G342",
+        mathtab_sha256=None,
+        canaries_ok=False,
+        gpu_validation_ok=True,
+    )
+    assert m1_prof.limits.tg_memory_works == 49152
+    assert set(m1_prof.verified_rules) == {
+        "grid-axis-wrap",
+        "launch-threads",
+        "launch-tg-memory",
+        "dispatch-race",
+        "dispatch-race-war-waw",
+        "misaligned-merged-load",
+    }
+    assert set(m1_prof.verified_sources) == {"fuzz", "op-cpu-check"}
+    assert m1_prof.allows_measured_tags is False
+
+
+def test_hw_profile_run_live_probes_uses_args_kwarg(monkeypatch):
+    """Regression: `_run_live_probes` must pass probe kwargs via `args=` to `run_isolated`."""
+    from eval.research import harness, run_probes
+
+    hp = _load_script("hw_profile")
+    seen_calls: list[tuple[str, str, dict | None]] = []
+
+    def fake_run_isolated(mod, fn, *, validation=False, timeout=120, args=None):
+        seen_calls.append((mod, fn, args))
+        return {"ok": True}
+
+    monkeypatch.setattr(harness, "run_isolated", fake_run_isolated)
+    monkeypatch.setattr(run_probes, "PROBES", [("limits", "mod.limits", "run", {"n": 1}, False, 30)])
+    monkeypatch.setattr(doctor, "probes", lambda: [doctor.Check(doctor.OK, "probe: GPU validation", "")])
+    monkeypatch.setattr(mathtab, "measure", lambda: (_ for _ in ()).throw(RuntimeError("unfit")))
+
+    results, mt_sha, canaries_ok, gpu_val_ok = hp._run_live_probes(fast=True)
+    assert seen_calls == [("mod.limits", "run", {"n": 1})]
+    assert results == {"limits": {"ok": True}}
+    assert mt_sha is None
+    assert canaries_ok is True and gpu_val_ok is True
+
 
 @pytest.mark.lean
 def test_lean_partial_profile_caps_unverified_rules_and_passes_verified():

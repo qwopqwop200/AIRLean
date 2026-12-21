@@ -66,6 +66,52 @@ kernel void exp2_32(device uint* o [[buffer(0)]], uint i [[thread_position_in_gr
 """ % "\n".join(f"  o[i + {j}u * n] = {f}(a);" for j, f in enumerate(HALF_FNS))
 
 
+_VERIFY_SRC = r"""
+#include <metal_stdlib>
+using namespace metal;
+uint exp2m(device const uint* t, float x) {
+  uint b = as_type<uint>(x), e = (b >> 23) & 0xFF;
+  if (e == 255 && (b & 0x7FFFFF)) return 0x7fc00000u;
+  if (e < 104) return 0x3f800000u;
+  if (x >= 128.0f) return 0x7f800000u;
+  if (x < -160.0f) return 0u;
+  int f = int(floor(x * 8388608.0f));
+  uint v = t[f & 0x7FFFFF];
+  int te = int((v >> 23) & 0xFF) + (f >> 23);
+  return te >= 1 ? ((v & 0x7FFFFFu) | (uint(te) << 23)) : 0u;
+}
+uint rsqrtm(device const uint* r, uint b) {
+  uint e = (b >> 23) & 0xFF, m = b & 0x7FFFFF;
+  if (e == 255 && m) return 0x7fc00000u;
+  if (e == 0) return (b & 0x80000000u) | 0x7f800000u;
+  if (b >> 31) return 0x7fc00000u;
+  if (e == 255) return 0u;
+  uint p = (e - 127) & 1, v = r[p * 0x800000u + m];
+  return (v & 0x7FFFFFu) | (uint(int((v >> 23) & 0xFF) - (int(e) - 127 - int(p)) / 2) << 23);
+}
+uint sqrtm(device const uint* r, uint b) {
+  uint e = (b >> 23) & 0xFF;
+  if ((e == 255 && (b & 0x7FFFFF)) || ((b >> 31) && e)) return 0x7fc00000u;
+  if (e == 0) return b & 0x80000000u;
+  if (e == 255) return b;
+  return as_type<uint>(as_type<float>(b) * as_type<float>(rsqrtm(r, b)));
+}
+kernel void verify_f32(device const uint* t [[buffer(0)]], device const uint* r [[buffer(1)]],
+                       device const uint* xs [[buffer(2)]], device atomic_uint* bad [[buffer(3)]],
+                       uint i [[thread_position_in_grid]]) {
+  uint b = xs[i];
+  float x = as_type<float>(b);
+  uint m = uint(as_type<uint>(fast::rsqrt(x)) != rsqrtm(r, b))
+         | uint(as_type<uint>(fast::sqrt(x)) != sqrtm(r, b)) << 1
+         | uint(as_type<uint>(precise::exp2(x)) != exp2m(t, x)) << 2
+         | uint(as_type<uint>(fast::exp2(x)) != exp2m(t, x)) << 3
+         | uint(as_type<uint>(fast::exp(x)) != exp2m(t, x * 1.44269504088896341f)) << 4
+         | uint(as_type<uint>(fast::exp10(x)) != exp2m(t, x * 3.32192809488736235f)) << 5;
+  if (m) atomic_fetch_add_explicit(&bad[0], 1u, memory_order_relaxed);
+}
+"""
+
+
 def _pack2(v) -> bytes:
     """Values 0..3 (a numpy array whose length is a multiple of 4), four per byte, low bits first."""
     import numpy as np
@@ -81,28 +127,63 @@ def measure() -> bytes:
     from airlean.air.compile import compile_metal
     from airlean.dispatch import BufferBinding, Dispatch
     from airlean.gpu import runner
-    code = compile_metal(text=_SRC, std="metal3.2", fast_math=True)
+    try:
+        code = compile_metal(text=_SRC, std="metal3.2", fast_math=True)
+    except Exception:  # noqa: BLE001 - fall back to Metal runtime compilation without Xcode
+        code = None
 
-    def run(kernel, n, bufs):
+    def run(kernel, n, bufs, *, src=_SRC, fast=True, compiled=code):
         d = Dispatch(kernel=kernel, dispatch_kind="threads", grid=(n, 1, 1),
                      threads_per_threadgroup=(256, 1, 1),
+                     library_kind="source" if compiled is None else "metallib",
+                     source=src if compiled is None else None,
+                     compile_options={"fastMathEnabled": fast} if compiled is None else {},
                      buffers=[BufferBinding(index=i, length=len(b), data=b, data_valid=True)
                               for i, b in enumerate(bufs)])
-        g = runner.run_on_gpu(d, code=code, isolate=False, timeout_s=120)
+        g = runner.run_on_gpu(d, code=compiled, isolate=False, timeout_s=120)
         if g.status != "ok":
             raise RuntimeError(f"math tables: {g.status} {g.error[:200]}")
         return g.buffers_out[len(bufs) - 1]
-    h = np.frombuffer(run("half_fns", N16, [np.arange(N16, dtype=np.uint16).tobytes(),
-                                            bytes(2 * N16 * len(HALF_FNS))]), np.uint16)
+
+    h_in = np.arange(N16, dtype=np.uint16).tobytes()
+    h = np.frombuffer(run("half_fns", N16, [h_in, bytes(2 * N16 * len(HALF_FNS))]), np.uint16)
     h = np.where(h & 0x7FFF > 0x7C00, np.uint16(0x7E00), h)
-    r = np.frombuffer(run("rsqrt32", 2 * N23, [bytes(8 * N23)]), np.uint32).astype(np.int64)
+    # Verify half functions are identical in safe and fast math (required by MathTab.lean).
+    h_safe = np.frombuffer(
+        run("half_fns", N16, [h_in, bytes(2 * N16 * len(HALF_FNS))], fast=False, compiled=None),
+        np.uint16,
+    )
+    h_safe = np.where(h_safe & 0x7FFF > 0x7C00, np.uint16(0x7E00), h_safe)
+    if not np.array_equal(h, h_safe):
+        raise RuntimeError("math tables: half functions differ between safe and fast math")
+
+    r_u32 = np.frombuffer(run("rsqrt32", 2 * N23, [bytes(8 * N23)]), np.uint32)
+    r = r_u32.astype(np.int64)
     m = np.arange(2 * N23, dtype=np.uint32)
     x = ((m & 0x7FFFFF) | ((127 + (m >> 23)) << 23)).view(np.float32).astype(np.float64)
     off = r - (1.0 / np.sqrt(x)).astype(np.float32).view(np.uint32).astype(np.int64)
-    t = np.frombuffer(run("exp2_32", N23, [bytes(4 * N23)]), np.uint32).astype(np.int64)
+    t_u32 = np.frombuffer(run("exp2_32", N23, [bytes(4 * N23)]), np.uint32)
+    t = t_u32.astype(np.int64)
     step = np.diff(t, prepend=0x3F800000)
     if np.abs(off).max() > 1 or step.min() < 0 or step.max() > 2 or t[-1] >> 23 != 127:
         raise RuntimeError("math tables: a measured value does not fit the model")
+
+    # Verify fp32 models (fast_rsqrt, fast_sqrt, precise/fast exp2, fast_exp, fast_exp10) across
+    # boundary, negative, subnormal, and deterministic random inputs (catches e.g. M1/M2 negative
+    # exp2 divergence from MathTab.lean's fixed-point model).
+    rng = np.random.default_rng(0xA171EA4)
+    edge = np.array([
+        0x00000000, 0x80000000, 0x00000001, 0x80000001, 0x00800000, 0x80800000,
+        0x33800000, 0xB3800000, 0x34000000, 0xB4000000, 0x3F000000, 0xBF000000,
+        0x3F800000, 0xBF800000, 0x40000000, 0xC0000000, 0x42FE0000, 0xC2FC0000,
+        0xC2FE0000, 0x43000000, 0xC3000000, 0x7F7FFFFF, 0xFF7FFFFF, 0x7F800000,
+        0xFF800000, 0x7FC00000,
+    ], dtype=np.uint32)
+    xs = np.concatenate([edge, rng.integers(0, 1 << 32, size=65536 - len(edge), dtype=np.uint32)])
+    bad_bytes = run("verify_f32", len(xs), [t_u32.tobytes(), r_u32.tobytes(), xs.tobytes(), bytes(4)],
+                    src=_VERIFY_SRC, fast=False, compiled=None)
+    if int.from_bytes(bad_bytes[:4], "little") != 0:
+        raise RuntimeError("math tables: fp32 GPU values do not fit the MathTab model")
     return MAGIC + h.astype("<u2").tobytes() + _pack2(off + 1) + _pack2(step)
 
 

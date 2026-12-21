@@ -39,18 +39,25 @@ _KERNEL = re.compile(r'(?:executing|used in) (?:compute|kernel) function:? "([^"
 _OOB = ("oob-read", "oob-write")
 
 
+_UNFRAMED_START = re.compile(
+    r"^(?:Invalid (?:Metal usage:|(?:device|constant|threadgroup|thread) (?:load|store|atomic)|"
+    r"(?:load|store|atomic))|Stack Overflow executing (?:compute|kernel) function)"
+)
+
+
 class Reports:
-    """A stderr sink for recorder.run_program: keeps the shader-validation reports (blocks between
-    two lines of only "=", at least 20, that name a kernel or start with "Invalid") of the
-    program's stderr, at most MAX_REPORTS of MAX_LINES lines, and passes nothing on. A block
-    that is not a report is the program's own text (unittest writes one such line before each
-    failure): its closing line opens the next block instead. Memory stays bounded whatever the
-    program prints."""
+    """A stderr sink for recorder.run_program: keeps the shader-validation reports — both the
+    `====`-delimited blocks emitted by macOS 27+ and the blank-line-delimited blocks starting
+    with `Invalid ...` / `Stack Overflow ...` emitted by macOS 15/26 — of the program's stderr,
+    at most MAX_REPORTS of MAX_LINES lines, and passes nothing on. A `====` block that is not a
+    report is the program's own text (unittest writes one such line before each failure): its
+    closing line opens the next block instead. Memory stays bounded whatever the program prints."""
 
     def __init__(self):
         self.reports: list = []
         self.dropped = 0
         self._cur: list | None = None
+        self._framed = False
         self._buf = b""
 
     def write(self, chunk: bytes) -> None:
@@ -60,20 +67,48 @@ class Reports:
             self._line(raw.decode(errors="replace").strip())
 
     def flush(self) -> None:
-        pass
+        if self._buf:
+            tail, self._buf = self._buf.decode(errors="replace").strip(), b""
+            if tail:
+                self._line(tail)
+        if self._cur is not None and not self._framed:
+            self._commit(self._cur)
+            self._cur = None
+
+    def _commit(self, cur: list) -> None:
+        if not (kernel_of(cur) or any(x.startswith("Invalid") or x.startswith("Stack Overflow") for x in cur)):
+            return
+        if len(self.reports) < MAX_REPORTS:
+            self.reports.append(cur)
+        else:
+            self.dropped += 1
 
     def _line(self, s: str) -> None:
         if len(s) >= 20 and not s.strip("="):
             cur = self._cur
-            if cur is None or not (kernel_of(cur) or any(x.startswith("Invalid") for x in cur)):
-                self._cur = []
+            if cur is None:
+                self._cur, self._framed = [], True
                 return
-            if len(self.reports) < MAX_REPORTS:
-                self.reports.append(self._cur)
-            else:
-                self.dropped += 1
-            self._cur = None
-        elif self._cur is not None and s and len(self._cur) < MAX_LINES:
+            if not self._framed:
+                self._commit(cur)
+                self._cur, self._framed = [], True
+                return
+            if not (kernel_of(cur) or any(x.startswith("Invalid") for x in cur)):
+                self._cur, self._framed = [], True
+                return
+            self._commit(cur)
+            self._cur, self._framed = None, False
+        elif not s:
+            if self._cur is not None and not self._framed:
+                self._commit(self._cur)
+                self._cur = None
+        elif self._cur is None:
+            if _UNFRAMED_START.match(s):
+                self._cur, self._framed = [s], False
+        elif not self._framed and _UNFRAMED_START.match(s):
+            self._commit(self._cur)
+            self._cur, self._framed = [s], False
+        elif len(self._cur) < MAX_LINES:
             self._cur.append(s)
 
 
@@ -92,6 +127,7 @@ def run(cmd: list | str, rec: Path, timeout: float | None = None) -> LiveRun:
     sink = Reports()
     record(cmd, rec, snapshot=False, env=ENV, check=False, tee=(subprocess.DEVNULL, sink),
            timeout=timeout, partial=True, extents=False, events=False, api_validation=True)
+    sink.flush()
     return LiveRun(Path(rec), sink.reports, sink.dropped, record.last_status)
 
 

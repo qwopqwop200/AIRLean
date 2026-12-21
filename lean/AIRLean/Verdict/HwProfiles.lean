@@ -51,6 +51,52 @@ def normChip (s : String) : String :=
 
 /-- Generated from `airlean/hw/profiles/*.json` by `scripts/sync_hw_profiles.py`. -/
 def testedProfiles : List HardwareProfile := [
+  { id := "apple-m1-macos-26.7-25g342"
+    family := "Apple7"
+    macos := "26.7"
+    osBuild := "25G342"
+    chip := "Apple M1"
+    simdWidth := 32
+    maxThreads := 1024
+    tgMemoryApiLimit := 32768
+    tgMemoryWorks := 49152
+    gridAxisWrap := 4294967296
+    verifiedRules := [
+      "grid-axis-wrap",
+      "launch-threads",
+      "launch-tg-memory",
+      "dispatch-race",
+      "dispatch-race-war-waw",
+      "misaligned-merged-load"
+    ]
+    verifiedSources := [
+      "fuzz",
+      "op-cpu-check"
+    ]
+    allowsMeasuredTags := false },
+  { id := "apple-m2-macos-26.7-25g342"
+    family := "Apple8"
+    macos := "26.7"
+    osBuild := "25G342"
+    chip := "Apple M2"
+    simdWidth := 32
+    maxThreads := 1024
+    tgMemoryApiLimit := 32768
+    tgMemoryWorks := 49152
+    gridAxisWrap := 4294967296
+    verifiedRules := [
+      "grid-axis-wrap",
+      "launch-threads",
+      "launch-tg-memory",
+      "dispatch-race",
+      "dispatch-race-war-waw",
+      "misaligned-merged-load"
+    ]
+    verifiedSources := [
+      "fuzz",
+      "op-cpu-check"
+    ]
+    allowsMeasuredTags := false },
   { id := "apple-m4-pro-macos-27.2-26b123"
     family := "Apple9"
     macos := "27.2"

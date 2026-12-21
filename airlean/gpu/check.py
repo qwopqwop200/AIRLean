@@ -35,8 +35,10 @@ from airlean.dispatch import CONFIRMED, SUSPECT, Dispatch, Finding, LazyBytes, s
 from airlean.lean import verdict
 
 _VAL_RE = re.compile(
-    r"Invalid (load|store|atomic[a-z ]*) in '([a-z]+)'(?: or '([a-z]+)')? address space at "
-    r"(?:offset (\d+)|GPU address (0x[0-9a-fA-F]+))")
+    r"Invalid (?:"
+    r"(?P<op1>load|store|atomic[a-z ]*) in '(?P<s1>[a-z]+)'(?: or '(?P<s2>[a-z]+)')? address space"
+    r"|(?P<s3>device|constant|threadgroup|thread) (?P<op2>load|store|atomic[a-z ]*)"
+    r") at (?:offset (?P<off>\d+)|GPU address (?P<addr>0x[0-9a-fA-F]+))")
 
 
 @dataclass
@@ -51,8 +53,8 @@ class GpuCheck:
     outputs: dict = field(default_factory=dict)  # plain-run outputs (only with keep_outputs)
 
 
-_STACK_RE = re.compile(r"Stack Overflow executing compute function")
-_FUNCTION_RE = re.compile(r'executing compute function:? "([^"]+)"')
+_STACK_RE = re.compile(r"Stack Overflow executing (?:compute|kernel) function")
+_FUNCTION_RE = re.compile(r'executing (?:compute|kernel) function:? "([^"]+)"')
 
 
 _FRAME_RE = re.compile(r"^\* frame #0: .*? - (.+?):(\d+)(?::\d+)?$")
@@ -79,7 +81,11 @@ def _parse_validation(msgs: list) -> list:
             seen.add("stack")
             out.append(dict(op="stack", space="", offset=None, address=None, function=fn, frame=None))
         for g in _VAL_RE.finditer(m):
-            op, space1, space2, off, addr = g.groups()
+            op = g.group("op1") or g.group("op2")
+            space1 = g.group("s1") or g.group("s3")
+            space2 = g.group("s2")
+            off = g.group("off")
+            addr = g.group("addr")
             key = (op, space1, off or addr, fn)
             if key in seen:
                 continue

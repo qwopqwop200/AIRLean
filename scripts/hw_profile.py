@@ -123,13 +123,14 @@ def _launch_threads_ok(results: dict) -> bool:
 
 def _launch_tg_memory_ok(results: dict, limits: HardwareLimits) -> bool:
     hlim = results.get("hazards.limits") or {}
-    ok_64k = hlim.get("tg_fill/dynamic_65536B/1tg")
+    if not (limits.tg_memory_api_limit <= limits.tg_memory_works <= 65536):
+        return False
+    ok_work = hlim.get(f"tg_fill/dynamic_{limits.tg_memory_works}B/1tg")
     if not (
-        isinstance(ok_64k, dict)
-        and ok_64k.get("completed") is True
-        and _is_exact_int(ok_64k.get("mismatches"))
-        and ok_64k["mismatches"] == 0
-        and limits.tg_memory_works == 65536
+        isinstance(ok_work, dict)
+        and ok_work.get("completed") is True
+        and _is_exact_int(ok_work.get("mismatches"))
+        and ok_work["mismatches"] == 0
     ):
         return False
     over_entries: list[dict] = []
@@ -143,8 +144,8 @@ def _launch_tg_memory_ok(results: dict, limits: HardwareLimits) -> bool:
             over_entries.append(v)
     if not over_entries:
         return False
-    # Lean's `launch-tg-memory` rule asserts threadgroup memory past 64 KiB is not kept;
-    # every probed dynamic size > 65536B must fail (either did not complete or had mismatches).
+    # Lean's `launch-tg-memory` rule fires only past 64 KiB (`s + y > 65536`); any GPU whose
+    # working cliff is <= 64 KiB and where every probed dynamic size > 65536B fails is sound.
     return all(
         v.get("completed") is not True or (_is_exact_int(v.get("mismatches")) and v["mismatches"] > 0)
         for v in over_entries
@@ -334,6 +335,7 @@ def derive_profile(
     metal_toolchain: str = "",
     mathtab_sha256: str | None = None,
     canaries_ok: bool = False,
+    gpu_validation_ok: bool | None = None,
     notes: str = "",
 ) -> HardwareProfile:
     """Conservatively derive a `HardwareProfile` from probe `results`.
@@ -341,6 +343,7 @@ def derive_profile(
     Only rules whose probes ran cleanly (and match AIRLean's checked invariants) are added to
     `verified_rules`; anything unmeasured or failing stays omitted so Lean caps it at SUSPECT.
     """
+    gpu_ok = canaries_ok if gpu_validation_ok is None else gpu_validation_ok
     mach = results.get("_machine") or {}
     chip_val = norm_chip(chip or mach.get("chip") or "")
     fam_val = norm_family(family or _extract_family_from_results(results))
@@ -364,11 +367,11 @@ def derive_profile(
         if rule == "race-relaxed-flag" and not _race_relaxed_flag_ok(results):
             continue
         if rule == "dispatch-race" and not (
-            canaries_ok and _ordering_probe_ok(results.get("hazards.ordering"))
+            gpu_ok and _ordering_probe_ok(results.get("hazards.ordering"))
         ):
             continue
         if rule == "dispatch-race-war-waw" and not (
-            canaries_ok
+            gpu_ok
             and _ordering_probe_ok(results.get("hazards.ordering_war"))
             and _ordering_probe_ok(results.get("hazards.ordering_waw"))
         ):
@@ -387,7 +390,7 @@ def derive_profile(
     if "gpu-interp-mismatch" in verified_rules and mathtab_sha256 and canaries_ok:
         verified_sources.append("diffexec")
     if (
-        canaries_ok
+        gpu_ok
         and all(_probe_ok(results, k) for k in ("fp.denormals", "fp.nan", "fp.math_ulp"))
         and _fp_core_ok(results)
     ):
@@ -435,7 +438,7 @@ def detect_host() -> dict[str, str]:
     }
 
 
-def _run_live_probes(fast: bool) -> tuple[dict, str | None, bool]:
+def _run_live_probes(fast: bool) -> tuple[dict, str | None, bool, bool]:
     from airlean.gpu import mathtab
     from airlean.tools import doctor
     from eval.research.harness import run_isolated
@@ -443,6 +446,8 @@ def _run_live_probes(fast: bool) -> tuple[dict, str | None, bool]:
 
     probe_checks = doctor.probes()
     canaries_ok = all(c.status == doctor.OK for c in probe_checks)
+    val_checks = [c for c in probe_checks if c.what == "probe: GPU validation"]
+    gpu_validation_ok = bool(val_checks) and all(c.status == doctor.OK for c in val_checks)
     for c in probe_checks:
         for ln in c.lines():
             print(ln, flush=True)
@@ -454,7 +459,7 @@ def _run_live_probes(fast: bool) -> tuple[dict, str | None, bool]:
             continue
         print(f"hw_profile: running probe {key} ...", flush=True)
         try:
-            results[key] = run_isolated(mod, fn, kw, validation=val, timeout=timeout)
+            results[key] = run_isolated(mod, fn, args=kw, validation=val, timeout=timeout)
         except Exception as exc:  # noqa: BLE001 - isolate probe failures to keep partial profile safe
             print(f"hw_profile: probe {key} failed: {exc}", file=sys.stderr)
             results[key] = {"_error": str(exc)}
@@ -467,7 +472,7 @@ def _run_live_probes(fast: bool) -> tuple[dict, str | None, bool]:
     except Exception as exc:  # noqa: BLE001
         print(f"hw_profile: math tables skipped/unfit ({exc}); keeping mathtab_sha256=null", file=sys.stderr)
 
-    return results, mathtab_sha, canaries_ok
+    return results, mathtab_sha, canaries_ok, gpu_validation_ok
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -485,6 +490,11 @@ def main(argv: list[str] | None = None) -> int:
         "--canaries-ok",
         action="store_true",
         help="Attest that live GPU validation/ordering/FP8 canaries passed (with --from-results).",
+    )
+    ap.add_argument(
+        "--gpu-validation-ok",
+        action="store_true",
+        help="Attest that the live GPU validation canary passed (with --from-results, e.g. without Xcode).",
     )
     ap.add_argument("--notes", default="", help="Short provenance note (no machine-local paths).")
     ap.add_argument("--write", action="store_true", help="Write airlean/hw/profiles/<id>.json and sync Lean/docs.")
@@ -513,11 +523,12 @@ def main(argv: list[str] | None = None) -> int:
             metal_toolchain=args.metal_toolchain,
             mathtab_sha256=args.mathtab_sha256,
             canaries_ok=args.canaries_ok,
+            gpu_validation_ok=args.canaries_ok or args.gpu_validation_ok,
             notes=args.notes,
         )
     else:
         host = detect_host()
-        results, mt_sha, canaries_ok = _run_live_probes(fast=args.fast)
+        results, mt_sha, canaries_ok, gpu_val_ok = _run_live_probes(fast=args.fast)
         prof = derive_profile(
             results,
             chip=args.chip or host["chip"],
@@ -527,6 +538,7 @@ def main(argv: list[str] | None = None) -> int:
             metal_toolchain=args.metal_toolchain or host["metal_toolchain"],
             mathtab_sha256=args.mathtab_sha256 or mt_sha,
             canaries_ok=canaries_ok,
+            gpu_validation_ok=gpu_val_ok,
             notes=args.notes or f"Measured via scripts/hw_profile.py{' --fast' if args.fast else ''}.",
         )
 

@@ -48,5 +48,30 @@
   "message": "-[MTLDebugComputeCommandEncoder setThreadgroupMemoryLength:atIndex:]: length(65536) must be <= 32768",
   "kind": "gpu-validation",
   "source": "triage/ggml-metal-solve-tri-threadgroup-memory-over-64k/NOTES.md"
+ },
+ {
+  "message": "Invalid device store at offset 256, executing kernel function: \"canary_oob\"",
+  "kind": "oob-write",
+  "source": "Apple M1/M2 macOS 26.7.3 (25G342) shader validation (canary_oob)"
+ },
+ {
+  "message": "Invalid device load at offset 256, executing kernel function: \"canary_oob_read\"",
+  "kind": "oob-read",
+  "source": "Apple M1/M2 macOS 26.7.3 (25G342) shader validation (canary_oob_read)"
+ },
+ {
+  "message": "Invalid threadgroup store at offset 68, executing kernel function: \"canary_tg_oob\"",
+  "kind": "oob-write",
+  "source": "Apple M1/M2 macOS 26.7.3 (25G342) shader validation (canary_tg_oob)"
+ },
+ {
+  "message": "Invalid threadgroup load at offset 68, executing kernel function: \"canary_tg_oob_read\"",
+  "kind": "oob-read",
+  "source": "Apple M1/M2 macOS 26.7.3 (25G342) shader validation (canary_tg_oob_read)"
+ },
+ {
+  "message": "Stack Overflow executing kernel function: \"stack_ovf\"",
+  "kind": "stack-overflow",
+  "source": "Apple M1/M2 macOS 26.7.3 (25G342) shader validation (stack_ovf)"
  }
 ]
