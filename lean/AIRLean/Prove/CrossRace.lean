@@ -4,11 +4,12 @@ import AIRLean.Model.Grid
 /-!
 # Inter-threadgroup race freedom and schedule / order independence
 
-`Ctx.crossRace fps = none` checks that no device byte (`c.isTg l = false`) written by one
+`Ctx.crossRaceCheck fps` checks that no device byte (`c.isTg l = false`) written by one
 threadgroup is read or written by another (including dynamic-offset read regions).
 
 This file proves:
-1. `crossRace_disjoint`: `c.crossRace fps = none` implies pairwise device-footprint disjointness.
+1. `crossRaceCheck_disjoint`: `c.crossRaceCheck fps` succeeding with its obligations holding
+   implies pairwise device-footprint disjointness.
 2. `xstar_frame` and `runFp_frame`: a phased run `RunFp B R W` depends only on the start memory's
    values on `R ∪ W`, leaves bytes outside `W` unchanged, and stays valid on any start memory
    agreeing on `R ∪ W`.
@@ -16,7 +17,7 @@ This file proves:
    and only writes bytes in `W` (closing the solo-footprint frame argument for `Grid.Indep`).
 4. `order_exec_det` and `grid_det_of_runFp`: lifting `RunFp` + pairwise device-footprint
    disjointness into `Grid.dispatch`, giving arbitrary concurrent interleaving determinism
-   (`Grid.grid_phased_det`) and arbitrary threadgroup permutation order-independence.
+   (`Grid.grid_seq_det` and `Grid.tg_det`) and arbitrary threadgroup permutation order-independence.
 -/
 
 namespace AIRLean.Prove

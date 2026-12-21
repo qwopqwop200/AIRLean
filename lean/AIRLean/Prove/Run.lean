@@ -278,6 +278,19 @@ first, so that they are not shared (and copied) while they grow. -/
   let (obls, reads, writes, worder) := f parts
   { p with obls, reads, writes, worder }
 
+/-- Obligations requiring that a symbolic private load selects an element whose `n` bytes are
+all initialised (`init`). Emits `¬(hitOf j)` for every element `j < cnt` with any uninitialised
+byte. -/
+def privInitObls (init : Std.HashSet Nat) (n cnt : Nat) (hitOf : Nat → DM Arg) :
+    DM (Array (Arg × String)) :=
+  (List.range cnt).foldlM (fun obls j => do
+    if (List.range n).all (fun i => init.contains (j * n + i)) then
+      pure obls
+    else
+      let h ← hitOf j
+      let nh ← dm (·.not1 h)
+      pure (obls.push (nh, "load of uninitialised private memory"))) #[]
+
 /-- Read `n` source bytes for `llvm.memcpy`/`memmove`, returning `.error why` on fault. -/
 def memcpyRead (L : Launch) (shared : Std.HashMap Loc Arg) (init : Loc → DM Arg)
     (p : Path) (th : STh) (asS alS oS n : Nat) : DM (Except String (Array Arg × Path)) := do
@@ -288,6 +301,8 @@ def memcpyRead (L : Launch) (shared : Std.HashMap Loc Arg) (init : Loc → DM Ar
     let a := th.priv.allocs[alS - th.priv.base]!
     if !a.live then return .error "memcpy read of a dead allocation"
     if oS + n > a.size then return .error "memcpy read out of bounds"
+    if !(List.range n).all (fun i => a.init.contains (oS + i)) then
+      return .error "memcpy read of uninitialised private memory"
     return .ok ((Array.range n).map (fun i => a.bytes.getD (oS + i) (.imm 0)), p)
   else
     unless 0 < asS && asS ≤ 3 do throw "memcpy src address space"
@@ -369,15 +384,13 @@ def mergeAlloc (cs : Array Arg) (live : Array (Path × Arg)) (i : Nat) : DM SAll
       let ai := p.th.priv.allocs[i]!
       ai.size == a0.size && ai.live == a0.live do
     throw "paths of a thread reach a barrier with different alloca sizes or lifetimes"
-  let keys := (live.toList.foldl (fun (ks, seen) (p, _) =>
-    p.th.priv.allocs[i]!.bytes.toList.foldl (fun (ks, seen) (k, _) =>
-      if (seen : Std.HashSet Nat).contains k then (ks, seen) else (ks.push k, seen.insert k))
-      (ks, seen)) ((#[] : Array Nat), ({} : Std.HashSet Nat))).1
-  let bytes ← keys.toList.foldlM (fun (m : Std.HashMap Nat Arg) k => do
+  let init := a0.init.filter fun k =>
+    live.all fun (p, _) => p.th.priv.allocs[i]!.init.contains k
+  let bytes ← init.toList.foldlM (fun (m : Std.HashMap Nat Arg) k => do
     let vs := live.map fun (p, _) => p.th.priv.allocs[i]!.bytes.getD k (.imm 0)
     let v ← chain 8 cs vs
     pure (m.insert k v)) {}
-  pure ({ size := a0.size, live := a0.live, bytes } : SAlloc)
+  pure ({ size := a0.size, live := a0.live, bytes, init } : SAlloc)
 
 /-- Merge `SPriv` across live paths at a barrier or diamond join (requires identical allocation
 shapes and liveness). -/
@@ -679,6 +692,7 @@ def exploreUntil (c : Code) (L : Launch) (shared : Std.HashMap Loc Arg)
       let .ptr as1 al1 off1 := p1 | throw "simdgroup_matrix store address"
       unless as == as1 && al == al1 && 0 < as && as ≤ 3 do
         throw "simdgroup_matrix store address"
+      if as == 2 then return #[pathFault p "write to read-only constant memory"]
       let some S := L.sizes.get? (as, al) | throw "simdgroup_matrix store to an unknown allocation"
       let some (n, _) := scalarOf ety | throw "simdgroup_matrix store element type"
       match ← matStoreElem shared init as al S n ety v0 off0 p with
@@ -701,6 +715,8 @@ def exploreUntil (c : Code) (L : Launch) (shared : Std.HashMap Loc Arg)
         | .imm o =>
           if o ≥ 2 ^ 63 then return #[pathFault p "load at a negative offset"]
           if o + n > a.size then return #[pathFault p "load out of bounds"]
+          if !(List.range n).all (fun i => a.init.contains (o + i)) then
+            return #[pathFault p "load of uninitialised private memory"]
           let bs := (Array.range n).map fun i => a.bytes.getD (o + i) (.imm 0)
           let v ← mk (← concatBytes bs)
           exploreUntil c L shared init stop fuel { p with th := { th with regs := th.regs.setIfInBounds dst v } }
@@ -709,19 +725,22 @@ def exploreUntil (c : Code) (L : Launch) (shared : Std.HashMap Loc Arg)
           if a.size > 2 ^ 63 then throw "private allocation too large"
           let cnt := a.size / n
           let (hitOf, more) ← gatherSel n cnt x
+          let uobls ← privInitObls a.init n cnt hitOf
           let acc ← (List.range cnt).foldlM (fun acc jj => do
             let j := cnt - 1 - jj
             let bs := (Array.range n).map fun i => a.bytes.getD (j * n + i) (.imm 0)
             dm (·.ite (8 * n) (← hitOf j) (← concatBytes bs) acc)) (Arg.imm 0)
           let v ← mk acc
           exploreUntil c L shared init stop fuel
-            { p with obls := p.obls ++ more, th := { th with regs := th.regs.setIfInBounds dst v } }
+            { p with obls := p.obls ++ more ++ uobls, th := { th with regs := th.regs.setIfInBounds dst v } }
       | none =>
         let some n := codecSize c.L ty | throw "load of an unsupported type"
         match off with
         | .imm o =>
           if o ≥ 2 ^ 63 then return #[pathFault p "load at a negative offset"]
           if o + n > a.size then return #[pathFault p "load out of bounds"]
+          if !(List.range n).all (fun i => a.init.contains (o + i)) then
+            return #[pathFault p "load of uninitialised private memory"]
           let bs := (Array.range n).map fun i => a.bytes.getD (o + i) (.imm 0)
           let v ← decodeBytes c.L ty bs
           exploreUntil c L shared init stop fuel { p with th := { th with regs := th.regs.setIfInBounds dst v } }
@@ -730,10 +749,11 @@ def exploreUntil (c : Code) (L : Launch) (shared : Std.HashMap Loc Arg)
           if a.size > 2 ^ 63 then throw "private allocation too large"
           let cnt := a.size / n
           let (hitOf, more) ← gatherSel n cnt x
+          let uobls ← privInitObls a.init n cnt hitOf
           let bs ← gatherBytes (fun off => pure (a.bytes.getD off (.imm 0))) n cnt hitOf
           let v ← decodeBytes c.L ty bs
           exploreUntil c L shared init stop fuel
-            { p with obls := p.obls ++ more, th := { th with regs := th.regs.setIfInBounds dst v } }
+            { p with obls := p.obls ++ more ++ uobls, th := { th with regs := th.regs.setIfInBounds dst v } }
     | .pstore ty v ptr th =>
       let .ptr 0 al off := ptr | throw "private store address"
       if al == 0 then return #[pathFault p "store through null"]
@@ -750,7 +770,8 @@ def exploreUntil (c : Code) (L : Launch) (shared : Std.HashMap Loc Arg)
           if o + n > a.size then return #[pathFault p "store out of bounds"]
           let bs ← storeBytes ty v n
           let bytes' := (List.range n).foldl (fun m i => m.insert (o + i) bs[i]!) a.bytes
-          let priv' := { th.priv with allocs := th.priv.allocs.set! idx { a with bytes := bytes' } }
+          let init' := (List.range n).foldl (fun s i => s.insert (o + i)) a.init
+          let priv' := { th.priv with allocs := th.priv.allocs.set! idx { a with bytes := bytes', init := init' } }
           exploreUntil c L shared init stop fuel { p with th := { th with priv := priv' } }
         | x =>
           if a.size < n then return #[pathFault p "store out of bounds"]
@@ -771,7 +792,8 @@ def exploreUntil (c : Code) (L : Launch) (shared : Std.HashMap Loc Arg)
           if o + n > a.size then return #[pathFault p "store out of bounds"]
           let bs ← encodeBytes c.L ty v n
           let bytes' := (List.range n).foldl (fun m i => m.insert (o + i) bs[i]!) a.bytes
-          let priv' := { th.priv with allocs := th.priv.allocs.set! idx { a with bytes := bytes' } }
+          let init' := (List.range n).foldl (fun s i => s.insert (o + i)) a.init
+          let priv' := { th.priv with allocs := th.priv.allocs.set! idx { a with bytes := bytes', init := init' } }
           exploreUntil c L shared init stop fuel { p with th := { th with priv := priv' } }
         | x =>
           if a.size < n then return #[pathFault p "store out of bounds"]
@@ -796,10 +818,12 @@ def exploreUntil (c : Code) (L : Launch) (shared : Std.HashMap Loc Arg)
         if !a.live then return #[pathFault p "memset of a dead allocation"]
         if o + n > a.size then return #[pathFault p "memset out of bounds"]
         let bytes' := (List.range n).foldl (fun m i => m.insert (o + i) v) a.bytes
-        let priv' := { th.priv with allocs := th.priv.allocs.set! idx { a with bytes := bytes' } }
+        let init' := (List.range n).foldl (fun s i => s.insert (o + i)) a.init
+        let priv' := { th.priv with allocs := th.priv.allocs.set! idx { a with bytes := bytes', init := init' } }
         exploreUntil c L shared init stop fuel { p with th := { th with priv := priv' } }
       else
         unless 0 < as && as ≤ 3 do throw "memset address space"
+        if as == 2 then return #[pathFault p "write to read-only constant memory"]
         let some S := L.sizes.get? (as, al) | throw "memset to an unknown allocation"
         if o + n > S then return #[pathFault p "memset out of bounds"]
         let (w, wo, wc) := (List.range n).foldl (fun (w, wo, wc) i =>
@@ -825,10 +849,12 @@ def exploreUntil (c : Code) (L : Launch) (shared : Std.HashMap Loc Arg)
           if !a.live then return #[pathFault p "memcpy write of a dead allocation"]
           if oD + n > a.size then return #[pathFault p "memcpy write out of bounds"]
           let bytes' := (List.range n).foldl (fun m i => m.insert (oD + i) bs[i]!) a.bytes
-          let priv' := { th.priv with allocs := th.priv.allocs.set! idx { a with bytes := bytes' } }
+          let init' := (List.range n).foldl (fun s i => s.insert (oD + i)) a.init
+          let priv' := { th.priv with allocs := th.priv.allocs.set! idx { a with bytes := bytes', init := init' } }
           exploreUntil c L shared init stop fuel { p with th := { th with priv := priv' } }
         else
           unless 0 < asD && asD ≤ 3 do throw "memcpy dst address space"
+          if asD == 2 then return #[pathFault p "write to read-only constant memory"]
           let some S := L.sizes.get? (asD, alD) | throw "memcpy write to an unknown allocation"
           if oD + n > S then return #[pathFault p "memcpy write out of bounds"]
           let (w, wo, wc) := (List.range n).foldl (fun (w, wo, wc) i =>
@@ -894,6 +920,7 @@ def exploreUntil (c : Code) (L : Launch) (shared : Std.HashMap Loc Arg)
     | .store ty v ptr th =>
       let .ptr as al off := ptr | throw "store address"
       unless 0 < as && as ≤ 3 do throw "store address space"
+      if as == 2 then return #[pathFault p "write to read-only constant memory"]
       let some S := L.sizes.get? (as, al) | throw "store to an unknown allocation"
       match scalarOf ty with
       | some (n, _) =>

@@ -48,12 +48,15 @@ theorem nat_foldM_ok {α : Type} (n : Nat) (f : (i : Nat) → i < n → α → R
 /-! ## Private memory invariant -/
 
 /-- A symbolic private allocation `sa` matches concrete allocation `a` under `V`: same size and
-liveness, byte values agree, and no byte state is poison or undef (so `Mem.load` always decodes
-directly from `a.data`). -/
+liveness, and every byte offset in `sa.init` has the matching byte value and `stInit` state (so
+reads of initialised offsets never hit `stUninit`, `stPoison`, or `stUndef`). -/
 def AllocOK (V : Nat → PBV) (sa : SAlloc) (a : Sem.Alloc) : Prop :=
   a.kind = .alloca ∧ a.as = 0 ∧ a.data.size = sa.size ∧ a.live = sa.live ∧
-  (∀ j < sa.size, (a.data.get! j).toNat = ((sa.bytes.getD j (.imm 0)).val V 8).toNat ∧
-    a.state.get! j ≠ stPoison ∧ a.state.get! j ≠ stUndef)
+  (∀ j < sa.size, j ∈ sa.init →
+    (a.data.get! j).toNat = ((sa.bytes.getD j (.imm 0)).val V 8).toNat ∧
+    a.state.get! j = stInit)
+
+theorem stInit_clean : stInit ≠ stPoison ∧ stInit ≠ stUndef := ⟨by decide, by decide⟩
 
 /-- Symbolic private memory `sp` matches `Concrete.Priv` `pm` under `V`. -/
 def PrivOK (V : Nat → PBV) (sp : SPriv) (pm : Concrete.Priv) : Prop :=
@@ -137,13 +140,8 @@ theorem priv_alloc_ok {V : Nat → PBV} {sp : SPriv} {pm : Concrete.Priv} (hp : 
       rw [show (pm.mem.allocs.push ⟨.alloca, 0, zeros (info.alloc * n), zeros (info.alloc * n), true, "", rfl⟩)[sp.allocs.size] =
           ⟨.alloca, 0, zeros (info.alloc * n), zeros (info.alloc * n), true, "", rfl⟩ by
         simp [h2']]
-      refine ⟨rfl, rfl, by simp [zeros, ByteArray.size], rfl, fun j hj => ?_⟩
-      have h0 : ((zeros (info.alloc * n)).get! j) = 0 := by
-        simp [zeros, ByteArray.get!, hj]
-      refine ⟨?_, ?_, ?_⟩
-      · rw [h0]; simp [Std.HashMap.getD_eq_getD_getElem?, Arg.val]
-      · rw [h0]; decide
-      · rw [h0]; decide
+      refine ⟨rfl, rfl, by simp [zeros, ByteArray.size], rfl, fun j _ hmem =>
+        absurd hmem Std.HashSet.not_mem_empty⟩
 
 /-- `Concrete.ops.free` on a private allocation id `al` matches `SPriv.setLive sp al false`. -/
 theorem priv_free_ok {V : Nat → PBV} {sp : SPriv} {pm : Concrete.Priv} (hp : PrivOK V sp pm)
@@ -212,12 +210,61 @@ private theorem array_set!_double {α : Type} [Inhabited α] (xs : Array α) (k 
           Array.getElem_setIfInBounds_ne h1 hne,
           Array.getElem_setIfInBounds_ne h2 hne]
 
-/-- `Concrete.lifetime` on a private allocation matches `SPriv.setLive`. -/
+private theorem mem_foldl_erase_range (off : Nat) :
+    ∀ (n : Nat) (s : Std.HashSet Nat) (j : Nat),
+    j ∈ (List.range n).foldl (fun (acc : Std.HashSet Nat) i => acc.erase (off + i)) s ↔
+      (j < off ∨ off + n ≤ j) ∧ j ∈ s
+  | 0, s, j => by
+    simp only [List.range_zero, List.foldl_nil]
+    exact ⟨fun h => ⟨by omega, h⟩, fun h => h.2⟩
+  | n + 1, s, j => by
+    rw [List.range_succ, List.foldl_append, List.foldl_cons, List.foldl_nil,
+      Std.HashSet.mem_erase, mem_foldl_erase_range off n s j]
+    by_cases h : off + n = j
+    · subst h
+      simp only [beq_self_eq_true, Bool.true_eq_false, false_and, false_iff, not_and]
+      intro hord; omega
+    · have hbf : (off + n == j) = false := by
+        cases hc : (off + n == j)
+        · rfl
+        · exfalso; exact h (eq_of_beq hc)
+      simp only [hbf, true_and]
+      constructor
+      · intro ⟨hord, hmem⟩; exact ⟨by omega, hmem⟩
+      · intro ⟨hord, hmem⟩; exact ⟨by omega, hmem⟩
+
+private theorem getD_foldl_erase_range (off : Nat) :
+    ∀ (n : Nat) (m : Std.HashMap Nat Arg) (j : Nat),
+    (j < off ∨ off + n ≤ j) →
+    ((List.range n).foldl (fun (acc : Std.HashMap Nat Arg) i => acc.erase (off + i)) m).getD j (.imm 0) =
+      m.getD j (.imm 0)
+  | 0, m, j, _ => rfl
+  | n + 1, m, j, hord => by
+    rw [List.range_succ, List.foldl_append, List.foldl_cons, List.foldl_nil,
+      Std.HashMap.getD_erase]
+    have hbf : (off + n == j) = false := by
+      cases hc : (off + n == j)
+      · rfl
+      · exfalso; have := eq_of_beq hc; omega
+    rw [hbf]
+    simp only [Bool.false_eq_true, ↓reduceIte]
+    exact getD_foldl_erase_range off n m j (by omega)
+
+/-- `Concrete.lifetime` on a private allocation matches `SPriv.setLive` (for `.end` or
+out-of-range `.start`) and `SPriv.startLife` (for in-range `.start`). -/
 theorem priv_lifetime_ok {V : Nat → PBV} {sp : SPriv} {pm : Concrete.Priv} (hp : PrivOK V sp pm)
     {start : Bool} {sz : UInt64} {al : Nat} {off : Int}
-    (hlo : sp.base ≤ al) (hhi : al < sp.base + sp.allocs.size) :
+    (hlo : sp.base ≤ al) (hhi : al < sp.base + sp.allocs.size)
+    (hstart : start = true → 0 ≤ off) :
     ∃ m', Concrete.lifetime pm.mem start sz ⟨al - sp.base + firstId, off⟩ = .ok m' ∧
-      PrivOK V (sp.setLive al start) { pm with mem := m' } := by
+      PrivOK V
+        (if !start then sp.setLive al false
+         else
+           let sa := sp.allocs[al - sp.base]!
+           let n : Int := if sz ≥ 0x8000000000000000 then (sa.size : Int) - off else sz.toNat
+           if off + n ≤ sa.size then sp.startLife al off.toNat n.toNat
+           else sp.setLive al true)
+        { pm with mem := m' } := by
   obtain ⟨hb, hfid, hsz, hall⟩ := hp
   have hk1 : al - sp.base < sp.allocs.size := by omega
   have hk2 : al - sp.base < pm.mem.allocs.size := by omega
@@ -243,24 +290,30 @@ theorem priv_lifetime_ok {V : Nat → PBV} {sp : SPriv} {pm : Concrete.Priv} (hp
     · subst hik; simp only [↓reduceIte]; exact ⟨ha.1, ha.2.1, ha.2.2.1, rfl, ha.2.2.2.2⟩
     · simp only [hik, ↓reduceIte]; exact hall i h1 h2
   | true =>
+    have h0 : 0 ≤ off := hstart rfl
     simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
     let a := pm.mem.allocs[al - sp.base]
     have ha_eq : pm.mem.allocs[al - sp.base]! = a := getElem!_pos pm.mem.allocs (al - sp.base) hk2
-    have setBytes_ok : ∀ (g : ByteArray → ByteArray) (hg_sz : (g a.state).size = a.data.size)
-        (hg_st : ∀ j < (sp.allocs[al - sp.base]).size, (g a.state).get! j ≠ stPoison ∧ (g a.state).get! j ≠ stUndef),
+    have hsa_eq : sp.allocs[al - sp.base]! = sp.allocs[al - sp.base] := getElem!_pos sp.allocs (al - sp.base) hk1
+    have hasz : a.size = (sp.allocs[al - sp.base]).size := ha.2.2.1
+    have setBytes_ok : ∀ (g : ByteArray → ByteArray) (f : SAlloc → SAlloc)
+        (hg_sz : (g a.state).size = a.data.size)
+        (hf_sz : (f sp.allocs[al - sp.base]).size = sp.allocs[al - sp.base].size)
+        (hf_lv : (f sp.allocs[al - sp.base]).live = true)
+        (hinv : ∀ j < sp.allocs[al - sp.base].size, j ∈ (f sp.allocs[al - sp.base]).init →
+          (a.data.get! j).toNat = (((f sp.allocs[al - sp.base]).bytes.getD j (.imm 0)).val V 8).toNat ∧
+          (g a.state).get! j = stInit),
         ∃ m', Concrete.setBytes pm.mem (al - sp.base) id g (some true) = .ok m' ∧
-          PrivOK V (sp.setLive al true) { pm with mem := m' } := by
-      intro g hg_sz hg_st
+          PrivOK V { sp with allocs := sp.allocs.modify (al - sp.base) f } { pm with mem := m' } := by
+      intro g f hg_sz hf_sz hf_lv hinv
       unfold Concrete.setBytes
       rw [ha_eq]
       cases hca : a with
       | mk kind sp' data state lv name wf =>
-        simp only [hca] at hg_sz hg_st
+        simp only [hca] at hg_sz hinv
         simp only [id_eq, Option.getD_some, hg_sz, ↓reduceDIte, pure, Except.pure]
         rw [array_set!_double _ _ _ hk2]
-        refine ⟨_, rfl, ?_⟩
-        simp only [SPriv.setLive, hlo, hhi, and_self, ↓reduceIte]
-        refine ⟨hb, hfid, by simp [hsz], fun i h1 h2 => ?_⟩
+        refine ⟨_, rfl, ⟨hb, hfid, by simp [hsz], fun i h1 h2 => ?_⟩⟩
         simp only [Array.size_modify] at h1
         simp only [Array.size_set!] at h2
         rw [Array.getElem_modify]
@@ -271,28 +324,44 @@ theorem priv_lifetime_ok {V : Nat → PBV} {sp : SPriv} {pm : Concrete.Priv} (hp
           have h1' : a.kind = .alloca := ha.1
           have h2' : a.as = 0 := ha.2.1
           have h3' : a.data.size = (sp.allocs[al - sp.base]).size := ha.2.2.1
-          have h4' : ∀ j < (sp.allocs[al - sp.base]).size,
-              (a.data.get! j).toNat = (((sp.allocs[al - sp.base]).bytes.getD j (.imm 0)).val V 8).toNat :=
-            fun j hj => (ha.2.2.2.2 j hj).1
-          rw [hca] at h1' h2' h3' h4'
-          exact ⟨h1', h2', h3', rfl, fun j hj => ⟨h4' j hj, hg_st j hj⟩⟩
+          rw [hca] at h1' h2' h3'
+          exact ⟨h1', h2', by rw [h3', hf_sz], hf_lv.symm, fun j hj hmem => hinv j (hf_sz ▸ hj) hmem⟩
         · simp only [hik, ↓reduceIte]
           rw [Array.getElem_setIfInBounds_ne h2 hik]
           exact hall i h1 h2
     let n : Int := if sz ≥ 0x8000000000000000 then (a.size : Int) - off else sz.toNat
-    change ∃ m', (if 0 ≤ off ∧ off + n ≤ a.size then
+    change ∃ m', (if 0 ≤ off ∧ off + n ≤ (a.size : Int) then
         Concrete.setBytes pm.mem (al - sp.base) id (fun s => fill s off.toNat stUninit n.toNat) (some true)
       else Concrete.setBytes pm.mem (al - sp.base) id id (some true)) = .ok m' ∧
-      PrivOK V (sp.setLive al true) { pm with mem := m' }
-    split
-    · refine setBytes_ok (fun s => fill s off.toNat stUninit n.toNat) ?_ ?_
-      · rw [size_fill]; exact a.wf
-      · intro j hj
-        rw [get!_fill]
-        split
-        · exact ⟨by decide, by decide⟩
-        · exact (ha.2.2.2.2 j hj).2
-    · refine setBytes_ok id a.wf (fun j hj => (ha.2.2.2.2 j hj).2)
+      PrivOK V
+        (if off + (if sz ≥ 0x8000000000000000 then ((sp.allocs[al - sp.base]!).size : Int) - off else (sz.toNat : Int))
+              ≤ ((sp.allocs[al - sp.base]!).size : Int) then
+            sp.startLife al off.toNat
+              (if sz ≥ 0x8000000000000000 then ((sp.allocs[al - sp.base]!).size : Int) - off else (sz.toNat : Int)).toNat
+          else sp.setLive al true)
+        { pm with mem := m' }
+    have hn_eq : (if sz ≥ 0x8000000000000000 then ((sp.allocs[al - sp.base]!).size : Int) - off else (sz.toNat : Int)) = n := by
+      simp only [n, hsa_eq, hasz]
+    rw [hn_eq, hsa_eq, ← hasz]
+    by_cases hle : off + n ≤ (a.size : Int)
+    · have hcond : 0 ≤ off ∧ off + n ≤ (a.size : Int) := ⟨h0, hle⟩
+      simp only [hcond, hle, ↓reduceIte, SPriv.startLife, hlo, hhi, and_self]
+      refine setBytes_ok (fun s => fill s off.toNat stUninit n.toNat)
+        (fun sa =>
+          let bytes := (List.range n.toNat).foldl (fun (m : Std.HashMap Nat Arg) i => m.erase (off.toNat + i)) sa.bytes
+          let init := (List.range n.toNat).foldl (fun (s : Std.HashSet Nat) i => s.erase (off.toNat + i)) sa.init
+          { sa with live := true, bytes, init })
+        (by rw [size_fill]; exact a.wf) rfl rfl ?_
+      intro j hj hmem
+      dsimp only at hmem ⊢
+      obtain ⟨hord, hmem0⟩ := (mem_foldl_erase_range off.toNat n.toNat (sp.allocs[al - sp.base]).init j).mp hmem
+      rw [getD_foldl_erase_range off.toNat n.toNat (sp.allocs[al - sp.base]).bytes j hord, get!_fill]
+      have hnot : ¬ (off.toNat ≤ j ∧ j < off.toNat + n.toNat ∧ j < a.state.size) := by omega
+      simp only [hnot, ↓reduceIte]
+      exact ha.2.2.2.2 j hj hmem0
+    · have hcond : ¬ (0 ≤ off ∧ off + n ≤ (a.size : Int)) := fun h => hle h.2
+      simp only [hcond, hle, and_false, ↓reduceIte, SPriv.setLive, hlo, hhi, and_self]
+      exact setBytes_ok id (fun sa => { sa with live := true }) a.wf rfl rfl (fun j hj hmem => ha.2.2.2.2 j hj hmem)
 
 /-! ## Pointer `icmp` (`ptrAddr` and `Concrete.pcmp`) -/
 
@@ -510,6 +579,7 @@ theorem priv_load_int {V : Nat → PBV} {sp : SPriv} {pm : Concrete.Priv} (hp : 
     (hlo : sp.base ≤ al) (hhi : al < sp.base + sp.allocs.size)
     (hlv : (sp.allocs[al - sp.base]'(by omega)).live = true)
     (hb : o + (w + 7) / 8 ≤ (sp.allocs[al - sp.base]'(by omega)).size)
+    (hinit : ∀ i < (w + 7) / 8, o + i ∈ (sp.allocs[al - sp.base]'(by omega)).init)
     {bs : Array UInt8} (hbs_sz : bs.size = (w + 7) / 8)
     (hbs : ∀ i < (w + 7) / 8, (bs[i]!).toNat = (((sp.allocs[al - sp.base]'(by omega)).bytes.getD (o + i) (.imm 0)).val V 8).toNat) :
     (Concrete.ops L ftz).load pm (.int w) (.ptr 0 ⟨al, (o : Int)⟩) none =
@@ -526,13 +596,14 @@ theorem priv_load_int {V : Nat → PBV} {sp : SPriv} {pm : Concrete.Priv} (hp : 
       (fun _ _ h => by cases h) (fun _ _ h => by cases h) (fun _ _ h => by cases h)
     intro j hj
     simp only [leafSize] at hj
-    rw [getElem!_pos pm.mem.allocs (al - sp.base) hk2]
-    exact (ha.2.2.2.2 (o + j) (by omega)).2
+    rw [getElem!_pos pm.mem.allocs (al - sp.base) hk2,
+        (ha.2.2.2.2 (o + j) (by omega) (hinit j hj)).2]
+    exact stInit_clean
   have hbytes : ∀ j < (w + 7) / 8, pm.mem.allocs[al - sp.base]!.data.get! (o + j) = (⟨bs⟩ : ByteArray).get! (0 + j) := by
     intro j hj
     rw [getElem!_pos pm.mem.allocs (al - sp.base) hk2]
     apply UInt8.toNat_inj.mp
-    rw [(ha.2.2.2.2 (o + j) (by omega)).1, ← hbs j hj]
+    rw [(ha.2.2.2.2 (o + j) (by omega) (hinit j hj)).1, ← hbs j hj]
     simp [ByteArray.get!, hj, hbs_sz]
   have hgle := getLE_congr pm.mem.allocs[al - sp.base]!.data ⟨bs⟩ o 0 ((w + 7) / 8) hbytes
   have hnb : (w + 7) / 8 ≤ 8 := by omega
@@ -557,6 +628,7 @@ theorem priv_load_flt {V : Nat → PBV} {sp : SPriv} {pm : Concrete.Priv} (hp : 
     (hlo : sp.base ≤ al) (hhi : al < sp.base + sp.allocs.size)
     (hlv : (sp.allocs[al - sp.base]'(by omega)).live = true)
     (hb : o + k.bits / 8 ≤ (sp.allocs[al - sp.base]'(by omega)).size)
+    (hinit : ∀ i < k.bits / 8, o + i ∈ (sp.allocs[al - sp.base]'(by omega)).init)
     {bs : Array UInt8} (hbs_sz : bs.size = k.bits / 8)
     (hbs : ∀ i < k.bits / 8, (bs[i]!).toNat = (((sp.allocs[al - sp.base]'(by omega)).bytes.getD (o + i) (.imm 0)).val V 8).toNat) :
     (Concrete.ops L ftz).load pm (.float k) (.ptr 0 ⟨al, (o : Int)⟩) none =
@@ -574,13 +646,14 @@ theorem priv_load_flt {V : Nat → PBV} {sp : SPriv} {pm : Concrete.Priv} (hp : 
       (fun _ _ h => by cases h) (fun _ _ h => by cases h) (fun _ _ h => by cases h)
     intro j hj
     simp only [leafSize] at hj
-    rw [getElem!_pos pm.mem.allocs (al - sp.base) hk2]
-    exact (ha.2.2.2.2 (o + j) (by omega)).2
+    rw [getElem!_pos pm.mem.allocs (al - sp.base) hk2,
+        (ha.2.2.2.2 (o + j) (by omega) (hinit j hj)).2]
+    exact stInit_clean
   have hbytes : ∀ j < k.bits / 8, pm.mem.allocs[al - sp.base]!.data.get! (o + j) = (⟨bs⟩ : ByteArray).get! (0 + j) := by
     intro j hj
     rw [getElem!_pos pm.mem.allocs (al - sp.base) hk2]
     apply UInt8.toNat_inj.mp
-    rw [(ha.2.2.2.2 (o + j) (by omega)).1, ← hbs j hj]
+    rw [(ha.2.2.2.2 (o + j) (by omega) (hinit j hj)).1, ← hbs j hj]
     simp [ByteArray.get!, hj, hbs_sz]
   have hgle := getLE_congr pm.mem.allocs[al - sp.base]!.data ⟨bs⟩ o 0 (k.bits / 8) hbytes
   have hnb : k.bits / 8 ≤ 8 := by cases k <;> decide
@@ -601,16 +674,16 @@ theorem priv_load_flt {V : Nat → PBV} {sp : SPriv} {pm : Concrete.Priv} (hp : 
 /-- Updating bytes `[o, o + n)` of private allocation `al` in `pm.mem` with `d'` / `s'`. -/
 theorem priv_update_alloc_ok {V : Nat → PBV} {sp : SPriv} {pm : Concrete.Priv} (hp : PrivOK V sp pm)
     {al : Nat} (hlo : sp.base ≤ al) (hhi : al < sp.base + sp.allocs.size)
-    {bytes' : Std.HashMap Nat Arg} {d' s' : ByteArray}
+    {bytes' : Std.HashMap Nat Arg} {init' : Std.HashSet Nat} {d' s' : ByteArray}
     (hdsz : d'.size = (sp.allocs[al - sp.base]'(by omega)).size)
     (hssz : s'.size = d'.size)
-    (hvals : ∀ j < (sp.allocs[al - sp.base]'(by omega)).size,
+    (hvals : ∀ j < (sp.allocs[al - sp.base]'(by omega)).size, j ∈ init' →
       (d'.get! j).toNat = ((bytes'.getD j (.imm 0)).val V 8).toNat ∧
-      s'.get! j ≠ stPoison ∧ s'.get! j ≠ stUndef) :
+      s'.get! j = stInit) :
     let idx := al - sp.base
     let a0 := pm.mem.allocs[idx]!
     let a' : Sem.Alloc := ⟨a0.kind, a0.as, d', s', a0.live, a0.name, hssz⟩
-    PrivOK V (sp.setBytes al bytes')
+    PrivOK V (sp.setBytes al bytes' init')
       { pm with mem := { allocs := pm.mem.allocs.set! idx a' } } := by
   obtain ⟨hb, hfid, hsz, hall⟩ := hp
   have hk1 : al - sp.base < sp.allocs.size := by omega
@@ -635,12 +708,14 @@ theorem priv_store_int {V : Nat → PBV} {sp : SPriv} {pm : Concrete.Priv} (hp :
     (hlo : sp.base ≤ al) (hhi : al < sp.base + sp.allocs.size)
     (hlv : (sp.allocs[al - sp.base]'(by omega)).live = true)
     (hb : o + (w + 7) / 8 ≤ (sp.allocs[al - sp.base]'(by omega)).size)
-    {bytes' : Std.HashMap Nat Arg}
+    {bytes' : Std.HashMap Nat Arg} {init' : Std.HashSet Nat}
     (hin : ∀ i < (w + 7) / 8, ((bytes'.getD (o + i) (.imm 0)).val V 8).toNat = (x.toNat / 256 ^ i) % 256)
     (hout : ∀ j < (sp.allocs[al - sp.base]'(by omega)).size, (j < o ∨ o + (w + 7) / 8 ≤ j) →
-      ((bytes'.getD j (.imm 0)).val V 8).toNat = (((sp.allocs[al - sp.base]'(by omega)).bytes.getD j (.imm 0)).val V 8).toNat) :
+      ((bytes'.getD j (.imm 0)).val V 8).toNat = (((sp.allocs[al - sp.base]'(by omega)).bytes.getD j (.imm 0)).val V 8).toNat)
+    (hinit_out : ∀ j < (sp.allocs[al - sp.base]'(by omega)).size, (j < o ∨ o + (w + 7) / 8 ≤ j) →
+      j ∈ init' → j ∈ (sp.allocs[al - sp.base]'(by omega)).init) :
     ∃ pm', (Concrete.ops L ftz).store pm (.int w) (.int w x) (.ptr 0 ⟨al, (o : Int)⟩) none = .ok pm' ∧
-      PrivOK V (sp.setBytes al bytes') pm' := by
+      PrivOK V (sp.setBytes al bytes' init') pm' := by
   have hk1 : al - sp.base < sp.allocs.size := by omega
   have hk2 : al - sp.base < pm.mem.allocs.size := by rw [hp.2.2.1]; exact hk1
   have ha := hp.2.2.2 (al - sp.base) hk1 hk2
@@ -675,12 +750,12 @@ theorem priv_store_int {V : Nat → PBV} {sp : SPriv} {pm : Concrete.Priv} (hp :
     exact array_set!_double pm.mem.allocs (al - sp.base) a' hk2
   refine ⟨{ pm with mem := { allocs := pm.mem.allocs.set! (al - sp.base) a' } }, ?_, ?_⟩
   · simp only [Concrete.ops, hloc, hst_eq, bind, Except.bind, pure, Except.pure, Except.mapError]
-  · refine priv_update_alloc_ok hp hlo hhi hsz_d hsz_s fun j hj => ?_
+  · refine priv_update_alloc_ok hp hlo hhi hsz_d hsz_s fun j hj hmem => ?_
     have hj_d : j < pm.mem.allocs[al - sp.base]!.data.size := by
       rw [getElem!_pos pm.mem.allocs (al - sp.base) hk2, ha.2.2.1]; exact hj
     have hj_s : j < pm.mem.allocs[al - sp.base]!.state.size := by
       rw [pm.mem.allocs[al - sp.base]!.wf]; exact hj_d
-    refine ⟨?_, ?_, ?_⟩
+    refine ⟨?_, ?_⟩
     · rw [get!_copyIn]; split
       · rename_i hcond
         have hdc : (dc.get! (j - o)).toNat = (x.toNat / 256 ^ (j - o)) % 256 := by
@@ -692,22 +767,16 @@ theorem priv_store_int {V : Nat → PBV} {sp : SPriv} {pm : Concrete.Priv} (hp :
         rw [show o + (j - o) = j by omega] at hi
         exact hi.symm
       · rename_i hcond
+        have hmem0 := hinit_out j hj (by omega) hmem
         rw [getElem!_pos pm.mem.allocs (al - sp.base) hk2,
-            (ha.2.2.2.2 j hj).1, ← hout j hj (by omega)]
+            (ha.2.2.2.2 j hj hmem0).1, ← hout j hj (by omega)]
     · rw [get!_copyIn]; split
       · rename_i hcond
-        have hsc : sc.get! (j - o) = stInit := by
-          simp only [sc, get!_fill, ByteArray.size, Array.size_replicate]
-          rw [ite_eq_left (by omega)]
-        rw [hsc]; decide
-      · rw [getElem!_pos pm.mem.allocs (al - sp.base) hk2]; exact (ha.2.2.2.2 j hj).2.1
-    · rw [get!_copyIn]; split
+        simp only [sc, get!_fill, ByteArray.size, Array.size_replicate]
+        rw [ite_eq_left (by omega)]
       · rename_i hcond
-        have hsc : sc.get! (j - o) = stInit := by
-          simp only [sc, get!_fill, ByteArray.size, Array.size_replicate]
-          rw [ite_eq_left (by omega)]
-        rw [hsc]; decide
-      · rw [getElem!_pos pm.mem.allocs (al - sp.base) hk2]; exact (ha.2.2.2.2 j hj).2.2
+        have hmem0 := hinit_out j hj (by omega) hmem
+        rw [getElem!_pos pm.mem.allocs (al - sp.base) hk2]; exact (ha.2.2.2.2 j hj hmem0).2
 
 /-- Private `Concrete.ops.store` of a float scalar `float k` at offset `o`. -/
 theorem priv_store_flt {V : Nat → PBV} {sp : SPriv} {pm : Concrete.Priv} (hp : PrivOK V sp pm)
@@ -715,12 +784,14 @@ theorem priv_store_flt {V : Nat → PBV} {sp : SPriv} {pm : Concrete.Priv} (hp :
     (hlo : sp.base ≤ al) (hhi : al < sp.base + sp.allocs.size)
     (hlv : (sp.allocs[al - sp.base]'(by omega)).live = true)
     (hb : o + k.bits / 8 ≤ (sp.allocs[al - sp.base]'(by omega)).size)
-    {bytes' : Std.HashMap Nat Arg}
+    {bytes' : Std.HashMap Nat Arg} {init' : Std.HashSet Nat}
     (hin : ∀ i < k.bits / 8, ((bytes'.getD (o + i) (.imm 0)).val V 8).toNat = (x.toNat / 256 ^ i) % 256)
     (hout : ∀ j < (sp.allocs[al - sp.base]'(by omega)).size, (j < o ∨ o + k.bits / 8 ≤ j) →
-      ((bytes'.getD j (.imm 0)).val V 8).toNat = (((sp.allocs[al - sp.base]'(by omega)).bytes.getD j (.imm 0)).val V 8).toNat) :
+      ((bytes'.getD j (.imm 0)).val V 8).toNat = (((sp.allocs[al - sp.base]'(by omega)).bytes.getD j (.imm 0)).val V 8).toNat)
+    (hinit_out : ∀ j < (sp.allocs[al - sp.base]'(by omega)).size, (j < o ∨ o + k.bits / 8 ≤ j) →
+      j ∈ init' → j ∈ (sp.allocs[al - sp.base]'(by omega)).init) :
     ∃ pm', (Concrete.ops L ftz).store pm (.float k) (.flt k x) (.ptr 0 ⟨al, (o : Int)⟩) none = .ok pm' ∧
-      PrivOK V (sp.setBytes al bytes') pm' := by
+      PrivOK V (sp.setBytes al bytes' init') pm' := by
   have hk1 : al - sp.base < sp.allocs.size := by omega
   have hk2 : al - sp.base < pm.mem.allocs.size := by rw [hp.2.2.1]; exact hk1
   have ha := hp.2.2.2 (al - sp.base) hk1 hk2
@@ -755,12 +826,12 @@ theorem priv_store_flt {V : Nat → PBV} {sp : SPriv} {pm : Concrete.Priv} (hp :
     exact array_set!_double pm.mem.allocs (al - sp.base) a' hk2
   refine ⟨{ pm with mem := { allocs := pm.mem.allocs.set! (al - sp.base) a' } }, ?_, ?_⟩
   · simp only [Concrete.ops, hloc, hst_eq, bind, Except.bind, pure, Except.pure, Except.mapError]
-  · refine priv_update_alloc_ok hp hlo hhi hsz_d hsz_s fun j hj => ?_
+  · refine priv_update_alloc_ok hp hlo hhi hsz_d hsz_s fun j hj hmem => ?_
     have hj_d : j < pm.mem.allocs[al - sp.base]!.data.size := by
       rw [getElem!_pos pm.mem.allocs (al - sp.base) hk2, ha.2.2.1]; exact hj
     have hj_s : j < pm.mem.allocs[al - sp.base]!.state.size := by
       rw [pm.mem.allocs[al - sp.base]!.wf]; exact hj_d
-    refine ⟨?_, ?_, ?_⟩
+    refine ⟨?_, ?_⟩
     · rw [get!_copyIn]; split
       · rename_i hcond
         have hdc : (dc.get! (j - o)).toNat = (x.toNat / 256 ^ (j - o)) % 256 := by
@@ -772,22 +843,16 @@ theorem priv_store_flt {V : Nat → PBV} {sp : SPriv} {pm : Concrete.Priv} (hp :
         rw [show o + (j - o) = j by omega] at hi
         exact hi.symm
       · rename_i hcond
+        have hmem0 := hinit_out j hj (by omega) hmem
         rw [getElem!_pos pm.mem.allocs (al - sp.base) hk2,
-            (ha.2.2.2.2 j hj).1, ← hout j hj (by omega)]
+            (ha.2.2.2.2 j hj hmem0).1, ← hout j hj (by omega)]
     · rw [get!_copyIn]; split
       · rename_i hcond
-        have hsc : sc.get! (j - o) = stInit := by
-          simp only [sc, get!_fill, ByteArray.size, Array.size_replicate]
-          rw [ite_eq_left (by omega)]
-        rw [hsc]; decide
-      · rw [getElem!_pos pm.mem.allocs (al - sp.base) hk2]; exact (ha.2.2.2.2 j hj).2.1
-    · rw [get!_copyIn]; split
+        simp only [sc, get!_fill, ByteArray.size, Array.size_replicate]
+        rw [ite_eq_left (by omega)]
       · rename_i hcond
-        have hsc : sc.get! (j - o) = stInit := by
-          simp only [sc, get!_fill, ByteArray.size, Array.size_replicate]
-          rw [ite_eq_left (by omega)]
-        rw [hsc]; decide
-      · rw [getElem!_pos pm.mem.allocs (al - sp.base) hk2]; exact (ha.2.2.2.2 j hj).2.2
+        have hmem0 := hinit_out j hj (by omega) hmem
+        rw [getElem!_pos pm.mem.allocs (al - sp.base) hk2]; exact (ha.2.2.2.2 j hj hmem0).2
 
 /-- Private `Concrete.memset` matches updating `bytes[o ..< o + n]` to `v`. -/
 theorem priv_memset_ok {V : Nat → PBV} {sp : SPriv} {pm : Concrete.Priv} (hp : PrivOK V sp pm)
@@ -795,12 +860,14 @@ theorem priv_memset_ok {V : Nat → PBV} {sp : SPriv} {pm : Concrete.Priv} (hp :
     (hlo : sp.base ≤ al) (hhi : al < sp.base + sp.allocs.size)
     (hlv : (sp.allocs[al - sp.base]'(by omega)).live = true)
     (hb : o + n ≤ (sp.allocs[al - sp.base]'(by omega)).size)
-    {bytes' : Std.HashMap Nat Arg}
+    {bytes' : Std.HashMap Nat Arg} {init' : Std.HashSet Nat}
     (hin : ∀ i < n, ((bytes'.getD (o + i) (.imm 0)).val V 8).toNat = (v.val V 8).toNat)
     (hout : ∀ j < (sp.allocs[al - sp.base]'(by omega)).size, (j < o ∨ o + n ≤ j) →
-      ((bytes'.getD j (.imm 0)).val V 8).toNat = (((sp.allocs[al - sp.base]'(by omega)).bytes.getD j (.imm 0)).val V 8).toNat) :
+      ((bytes'.getD j (.imm 0)).val V 8).toNat = (((sp.allocs[al - sp.base]'(by omega)).bytes.getD j (.imm 0)).val V 8).toNat)
+    (hinit_out : ∀ j < (sp.allocs[al - sp.base]'(by omega)).size, (j < o ∨ o + n ≤ j) →
+      j ∈ init' → j ∈ (sp.allocs[al - sp.base]'(by omega)).init) :
     ∃ m', Concrete.memset pm.mem ⟨al - sp.base + firstId, (o : Int)⟩ c n = .ok m' ∧
-      PrivOK V (sp.setBytes al bytes') { pm with mem := m' } := by
+      PrivOK V (sp.setBytes al bytes' init') { pm with mem := m' } := by
   by_cases hn0 : n = 0
   · subst hn0
     refine ⟨pm.mem, by simp [Concrete.memset, pure, Except.pure], ?_⟩
@@ -814,8 +881,9 @@ theorem priv_memset_ok {V : Nat → PBV} {sp : SPriv} {pm : Concrete.Priv} (hp :
     by_cases hi : i = al - sp.base
     · subst hi
       rw [Array.getElem_setIfInBounds_self, getElem!_pos sp.allocs (al - sp.base) hk1]
-      exact ⟨ha.1, ha.2.1, ha.2.2.1, ha.2.2.2.1, fun j hj =>
-        ⟨by rw [(ha.2.2.2.2 j hj).1, ← hout j hj (by omega)], (ha.2.2.2.2 j hj).2⟩⟩
+      exact ⟨ha.1, ha.2.1, ha.2.2.1, ha.2.2.2.1, fun j hj hmem =>
+        let hmem0 := hinit_out j hj (by omega) hmem
+        ⟨by rw [(ha.2.2.2.2 j hj hmem0).1, ← hout j hj (by omega)], (ha.2.2.2.2 j hj hmem0).2⟩⟩
     · rw [Array.getElem_setIfInBounds_ne h1 (fun e => hi e.symm)]
       exact hall i h1 h2
   · have hk1 : al - sp.base < sp.allocs.size := by omega
@@ -840,8 +908,8 @@ theorem priv_memset_ok {V : Nat → PBV} {sp : SPriv} {pm : Concrete.Priv} (hp :
         pure, Except.pure]
       rw [array_set!_double _ _ _ hk2]
     refine ⟨_, hset, ?_⟩
-    refine priv_update_alloc_ok hp hlo hhi hsz_d hsz_s fun j hj => ?_
-    refine ⟨?_, ?_, ?_⟩
+    refine priv_update_alloc_ok hp hlo hhi hsz_d hsz_s fun j hj hmem => ?_
+    refine ⟨?_, ?_⟩
     · rw [get!_fill]; split
       · rename_i hcond
         have hi := hin (j - o) (by omega)
@@ -852,13 +920,17 @@ theorem priv_memset_ok {V : Nat → PBV} {sp : SPriv} {pm : Concrete.Priv} (hp :
           have : j < pm.mem.allocs[al - sp.base]!.data.size := by
             rw [getElem!_pos pm.mem.allocs (al - sp.base) hk2, ha.2.2.1]; exact hj
           omega
-        rw [getElem!_pos pm.mem.allocs (al - sp.base) hk2, (ha.2.2.2.2 j hj).1, ← hout j hj hj_out]
+        have hmem0 := hinit_out j hj hj_out hmem
+        rw [getElem!_pos pm.mem.allocs (al - sp.base) hk2, (ha.2.2.2.2 j hj hmem0).1, ← hout j hj hj_out]
     · rw [get!_fill]; split
-      · decide
-      · rw [getElem!_pos pm.mem.allocs (al - sp.base) hk2]; exact (ha.2.2.2.2 j hj).2.1
-    · rw [get!_fill]; split
-      · decide
-      · rw [getElem!_pos pm.mem.allocs (al - sp.base) hk2]; exact (ha.2.2.2.2 j hj).2.2
+      · rfl
+      · rename_i hcond
+        have hj_out : j < o ∨ o + n ≤ j := by
+          have : j < pm.mem.allocs[al - sp.base]!.state.size := by
+            rw [pm.mem.allocs[al - sp.base]!.wf, getElem!_pos pm.mem.allocs (al - sp.base) hk2, ha.2.2.1]; exact hj
+          omega
+        have hmem0 := hinit_out j hj hj_out hmem
+        rw [getElem!_pos pm.mem.allocs (al - sp.base) hk2]; exact (ha.2.2.2.2 j hj hmem0).2
 
 /-- Private-to-private `Concrete.memcpy` preserves `PrivOK`. -/
 theorem priv_memcpy_ok {V : Nat → PBV} {sp : SPriv} {pm : Concrete.Priv} (hp : PrivOK V sp pm)
@@ -869,15 +941,18 @@ theorem priv_memcpy_ok {V : Nat → PBV} {sp : SPriv} {pm : Concrete.Priv} (hp :
     (hloS : sp.base ≤ alS) (hhiS : alS < sp.base + sp.allocs.size)
     (hlvS : (sp.allocs[alS - sp.base]'(by omega)).live = true)
     (hbS : oS + n ≤ (sp.allocs[alS - sp.base]'(by omega)).size)
-    {bytes' : Std.HashMap Nat Arg}
+    (hinitS : ∀ i < n, oS + i ∈ (sp.allocs[alS - sp.base]'(by omega)).init)
+    {bytes' : Std.HashMap Nat Arg} {init' : Std.HashSet Nat}
     (hin : ∀ i < n, ((bytes'.getD (oD + i) (.imm 0)).val V 8).toNat =
       (((sp.allocs[alS - sp.base]'(by omega)).bytes.getD (oS + i) (.imm 0)).val V 8).toNat)
     (hout : ∀ j < (sp.allocs[alD - sp.base]'(by omega)).size, (j < oD ∨ oD + n ≤ j) →
       ((bytes'.getD j (.imm 0)).val V 8).toNat =
-      (((sp.allocs[alD - sp.base]'(by omega)).bytes.getD j (.imm 0)).val V 8).toNat) :
+      (((sp.allocs[alD - sp.base]'(by omega)).bytes.getD j (.imm 0)).val V 8).toNat)
+    (hinit_out : ∀ j < (sp.allocs[alD - sp.base]'(by omega)).size, (j < oD ∨ oD + n ≤ j) →
+      j ∈ init' → j ∈ (sp.allocs[alD - sp.base]'(by omega)).init) :
     ∃ m', Concrete.memcpy pm.mem ⟨alD - sp.base + firstId, (oD : Int)⟩
         ⟨alS - sp.base + firstId, (oS : Int)⟩ n = .ok m' ∧
-      PrivOK V (sp.setBytes alD bytes') { pm with mem := m' } := by
+      PrivOK V (sp.setBytes alD bytes' init') { pm with mem := m' } := by
   by_cases hn0 : n = 0
   · subst hn0
     refine ⟨pm.mem, by simp [Concrete.memcpy, pure, Except.pure], ?_⟩
@@ -891,8 +966,9 @@ theorem priv_memcpy_ok {V : Nat → PBV} {sp : SPriv} {pm : Concrete.Priv} (hp :
     by_cases hi : i = alD - sp.base
     · subst hi
       rw [Array.getElem_setIfInBounds_self, getElem!_pos sp.allocs (alD - sp.base) hk1]
-      exact ⟨ha.1, ha.2.1, ha.2.2.1, ha.2.2.2.1, fun j hj =>
-        ⟨by rw [(ha.2.2.2.2 j hj).1, ← hout j hj (by omega)], (ha.2.2.2.2 j hj).2⟩⟩
+      exact ⟨ha.1, ha.2.1, ha.2.2.1, ha.2.2.2.1, fun j hj hmem =>
+        let hmem0 := hinit_out j hj (by omega) hmem
+        ⟨by rw [(ha.2.2.2.2 j hj hmem0).1, ← hout j hj (by omega)], (ha.2.2.2.2 j hj hmem0).2⟩⟩
     · rw [Array.getElem_setIfInBounds_ne h1 (fun e => hi e.symm)]
       exact hall i h1 h2
   · have hkD1 : alD - sp.base < sp.allocs.size := by omega
@@ -938,15 +1014,15 @@ theorem priv_memcpy_ok {V : Nat → PBV} {sp : SPriv} {pm : Concrete.Priv} (hp :
       rw [h1, h2]
       exact ByteArray.getElem_extract hlt
     refine ⟨_, hmc, ?_⟩
-    refine priv_update_alloc_ok hp hloD hhiD hsz_d hsz_s fun j hj => ?_
-    refine ⟨?_, ?_, ?_⟩
+    refine priv_update_alloc_ok hp hloD hhiD hsz_d hsz_s fun j hj hmem => ?_
+    refine ⟨?_, ?_⟩
     · rw [get!_copyIn]; split
       · rename_i hcond
         have hi_lt : j - oD < n := by omega
         have hsd : oS + n ≤ pm.mem.allocs[alS - sp.base]!.data.size := by
           rw [getElem!_pos pm.mem.allocs (alS - sp.base) hkS2, haS.2.2.1]; exact hbS
         rw [hex_get _ oS (oS + n) (j - oD) hsd (by omega), getElem!_pos pm.mem.allocs (alS - sp.base) hkS2,
-            (haS.2.2.2.2 (oS + (j - oD)) (by omega)).1]
+            (haS.2.2.2.2 (oS + (j - oD)) (by omega) (hinitS (j - oD) hi_lt)).1]
         have hi := hin (j - oD) hi_lt
         rw [show oD + (j - oD) = j by omega] at hi
         exact hi.symm
@@ -955,21 +1031,21 @@ theorem priv_memcpy_ok {V : Nat → PBV} {sp : SPriv} {pm : Concrete.Priv} (hp :
           have : j < pm.mem.allocs[alD - sp.base]!.data.size := by
             rw [getElem!_pos pm.mem.allocs (alD - sp.base) hkD2, haD.2.2.1]; exact hj
           omega
-        rw [getElem!_pos pm.mem.allocs (alD - sp.base) hkD2, (haD.2.2.2.2 j hj).1, ← hout j hj hj_out]
+        have hmem0 := hinit_out j hj hj_out hmem
+        rw [getElem!_pos pm.mem.allocs (alD - sp.base) hkD2, (haD.2.2.2.2 j hj hmem0).1, ← hout j hj hj_out]
     · rw [get!_copyIn]; split
       · rename_i hcond
         have hss : oS + n ≤ pm.mem.allocs[alS - sp.base]!.state.size := by
           rw [pm.mem.allocs[alS - sp.base]!.wf, getElem!_pos pm.mem.allocs (alS - sp.base) hkS2, haS.2.2.1]; exact hbS
         rw [hex_get _ oS (oS + n) (j - oD) hss (by omega), getElem!_pos pm.mem.allocs (alS - sp.base) hkS2]
-        exact (haS.2.2.2.2 (oS + (j - oD)) (by omega)).2.1
-      · rw [getElem!_pos pm.mem.allocs (alD - sp.base) hkD2]; exact (haD.2.2.2.2 j hj).2.1
-    · rw [get!_copyIn]; split
+        exact (haS.2.2.2.2 (oS + (j - oD)) (by omega) (hinitS (j - oD) (by omega))).2
       · rename_i hcond
-        have hss : oS + n ≤ pm.mem.allocs[alS - sp.base]!.state.size := by
-          rw [pm.mem.allocs[alS - sp.base]!.wf, getElem!_pos pm.mem.allocs (alS - sp.base) hkS2, haS.2.2.1]; exact hbS
-        rw [hex_get _ oS (oS + n) (j - oD) hss (by omega), getElem!_pos pm.mem.allocs (alS - sp.base) hkS2]
-        exact (haS.2.2.2.2 (oS + (j - oD)) (by omega)).2.2
-      · rw [getElem!_pos pm.mem.allocs (alD - sp.base) hkD2]; exact (haD.2.2.2.2 j hj).2.2
+        have hj_out : j < oD ∨ oD + n ≤ j := by
+          have : j < pm.mem.allocs[alD - sp.base]!.state.size := by
+            rw [pm.mem.allocs[alD - sp.base]!.wf, getElem!_pos pm.mem.allocs (alD - sp.base) hkD2, haD.2.2.1]; exact hj
+          omega
+        have hmem0 := hinit_out j hj hj_out hmem
+        rw [getElem!_pos pm.mem.allocs (alD - sp.base) hkD2]; exact (haD.2.2.2.2 j hj hmem0).2
 
 /-- When `i8` has alloc size 1, `L.info (bytesTy n)` has size `n` and alloc size `n`. -/
 theorem info_bytesTy (L : Layout) (hi8 : (L.info (.int 8)).toOption.map (·.alloc) = some 1) (n : Nat) :
@@ -1095,7 +1171,8 @@ theorem priv_loadBytes_ok {V : Nat → PBV} {sp : SPriv} {pm : Concrete.Priv} (h
     (ftz : Bool) {al o n : Nat}
     (hlo : sp.base ≤ al) (hhi : al < sp.base + sp.allocs.size)
     (hlv : (sp.allocs[al - sp.base]'(by omega)).live = true)
-    (hb : o + n ≤ (sp.allocs[al - sp.base]'(by omega)).size) :
+    (hb : o + n ≤ (sp.allocs[al - sp.base]'(by omega)).size)
+    (hinit : ∀ i < n, o + i ∈ (sp.allocs[al - sp.base]'(by omega)).init) :
     ∃ v bs, (Concrete.ops L ftz).load pm (GroupEval.bytesTy n) (.ptr 0 ⟨al, (o : Int)⟩) none = .ok v ∧
       (Concrete.codec L ftz).enc (GroupEval.bytesTy n) v = .ok bs ∧
       bs.size = n ∧
@@ -1108,7 +1185,10 @@ theorem priv_loadBytes_ok {V : Nat → PBV} {sp : SPriv} {pm : Concrete.Priv} (h
   have hloc := priv_loc_ok hp (off := (o : Int)) hlo hhi
   have hacc := mem_access_priv hp (n := n) (w := false) hlo hhi hlv hb
   have hdec := decode_bytesTy L hi8 n pm.mem.allocs[al - sp.base]!.data pm.mem.allocs[al - sp.base]!.state o
-    (fun j hj => by rw [getElem!_pos pm.mem.allocs (al - sp.base) hk2]; exact (ha.2.2.2.2 (o + j) (by omega)).2)
+    (fun j hj => by
+      rw [getElem!_pos pm.mem.allocs (al - sp.base) hk2,
+          (ha.2.2.2.2 (o + j) (by omega) (hinit j hj)).2]
+      exact stInit_clean)
   let bArr : Array UInt8 := (Array.range n).map fun i => pm.mem.allocs[al - sp.base]!.data.get! (o + i)
   let es : Array Val := (Array.range n).map fun i => .int 8 (pm.mem.allocs[al - sp.base]!.data.get! (o + i)).toUInt64
   have hload : (Concrete.ops L ftz).load pm (GroupEval.bytesTy n) (.ptr 0 ⟨al, (o : Int)⟩) none = .ok (.agg es) := by
@@ -1141,7 +1221,7 @@ theorem priv_loadBytes_ok {V : Nat → PBV} {sp : SPriv} {pm : Concrete.Priv} (h
   have hb_eq : bArr[i]! = pm.mem.allocs[al - sp.base]!.data.get! (o + i) := by
     rw [getElem!_pos bArr i (by simp [bArr, hi])]; simp [bArr]
   rw [hb_eq, getElem!_pos pm.mem.allocs (al - sp.base) hk2]
-  exact (ha.2.2.2.2 (o + i) (by omega)).1
+  exact (ha.2.2.2.2 (o + i) (by omega) (hinit i hi)).1
 
 /-- Decoding `bs` (`bs.size = n`) via `Concrete.codec.dec (bytesTy n)` and storing into private
 allocation `al` at offset `o` updates `pm` cleanly and preserves `PrivOK`. -/
@@ -1151,14 +1231,16 @@ theorem priv_storeBytes_ok {V : Nat → PBV} {sp : SPriv} {pm : Concrete.Priv} (
     (hlo : sp.base ≤ al) (hhi : al < sp.base + sp.allocs.size)
     (hlv : (sp.allocs[al - sp.base]'(by omega)).live = true)
     (hb : o + n ≤ (sp.allocs[al - sp.base]'(by omega)).size)
-    {bytes' : Std.HashMap Nat Arg}
+    {bytes' : Std.HashMap Nat Arg} {init' : Std.HashSet Nat}
     (hin : ∀ i < n, ((bytes'.getD (o + i) (.imm 0)).val V 8).toNat = (bs.data[i]!).toNat)
     (hout : ∀ j < (sp.allocs[al - sp.base]'(by omega)).size, (j < o ∨ o + n ≤ j) →
       ((bytes'.getD j (.imm 0)).val V 8).toNat =
-      (((sp.allocs[al - sp.base]'(by omega)).bytes.getD j (.imm 0)).val V 8).toNat) :
+      (((sp.allocs[al - sp.base]'(by omega)).bytes.getD j (.imm 0)).val V 8).toNat)
+    (hinit_out : ∀ j < (sp.allocs[al - sp.base]'(by omega)).size, (j < o ∨ o + n ≤ j) →
+      j ∈ init' → j ∈ (sp.allocs[al - sp.base]'(by omega)).init) :
     ∃ v pm', (Concrete.codec L ftz).dec (GroupEval.bytesTy n) bs = .ok v ∧
       (Concrete.ops L ftz).store pm (GroupEval.bytesTy n) v (.ptr 0 ⟨al, (o : Int)⟩) none = .ok pm' ∧
-      PrivOK V (sp.setBytes al bytes') pm' := by
+      PrivOK V (sp.setBytes al bytes' init') pm' := by
   obtain ⟨al8, hbt, _⟩ := info_bytesTy L hi8 n
   have hk1 : al - sp.base < sp.allocs.size := by omega
   have hk2 : al - sp.base < pm.mem.allocs.size := by rw [hp.2.2.1]; exact hk1
@@ -1203,12 +1285,12 @@ theorem priv_storeBytes_ok {V : Nat → PBV} {sp : SPriv} {pm : Concrete.Priv} (
     exact array_set!_double pm.mem.allocs (al - sp.base) a' hk2
   refine ⟨.agg es, { pm with mem := { allocs := pm.mem.allocs.set! (al - sp.base) a' } }, hdec, ?_, ?_⟩
   · simp only [Concrete.ops, hloc, hst_eq, bind, Except.bind, pure, Except.pure, Except.mapError]
-  · refine priv_update_alloc_ok hp hlo hhi hsz_d' hsz_s' fun j hj => ?_
+  · refine priv_update_alloc_ok hp hlo hhi hsz_d' hsz_s' fun j hj hmem => ?_
     have hj_d : j < pm.mem.allocs[al - sp.base]!.data.size := by
       rw [getElem!_pos pm.mem.allocs (al - sp.base) hk2, ha.2.2.1]; exact hj
     have hj_s : j < pm.mem.allocs[al - sp.base]!.state.size := by
       rw [pm.mem.allocs[al - sp.base]!.wf]; exact hj_d
-    refine ⟨?_, ?_, ?_⟩
+    refine ⟨?_, ?_⟩
     · rw [get!_copyIn]; split
       · rename_i hcond
         have hdc := hdv (j - o) (by simp [zeros, ByteArray.size]; omega)
@@ -1218,18 +1300,15 @@ theorem priv_storeBytes_ok {V : Nat → PBV} {sp : SPriv} {pm : Concrete.Priv} (
         rw [show o + (j - o) = j by omega] at hi
         exact hi.symm
       · rename_i hcond
-        rw [getElem!_pos pm.mem.allocs (al - sp.base) hk2, (ha.2.2.2.2 j hj).1, ← hout j hj (by omega)]
+        have hmem0 := hinit_out j hj (by omega) hmem
+        rw [getElem!_pos pm.mem.allocs (al - sp.base) hk2, (ha.2.2.2.2 j hj hmem0).1, ← hout j hj (by omega)]
     · rw [get!_copyIn]; split
       · rename_i hcond
         have hsc := hsv (j - o) (by simp [ByteArray.size]; omega)
         simp only [show 0 ≤ j - o ∧ j - o < 0 + n by omega, and_self, ↓reduceIte] at hsc
-        rw [hsc]; decide
-      · rw [getElem!_pos pm.mem.allocs (al - sp.base) hk2]; exact (ha.2.2.2.2 j hj).2.1
-    · rw [get!_copyIn]; split
+        exact hsc
       · rename_i hcond
-        have hsc := hsv (j - o) (by simp [ByteArray.size]; omega)
-        simp only [show 0 ≤ j - o ∧ j - o < 0 + n by omega, and_self, ↓reduceIte] at hsc
-        rw [hsc]; decide
-      · rw [getElem!_pos pm.mem.allocs (al - sp.base) hk2]; exact (ha.2.2.2.2 j hj).2.2
+        have hmem0 := hinit_out j hj (by omega) hmem
+        rw [getElem!_pos pm.mem.allocs (al - sp.base) hk2]; exact (ha.2.2.2.2 j hj hmem0).2
 
 end AIRLean.Prove

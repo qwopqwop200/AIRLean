@@ -17,8 +17,8 @@ import AIRLean.Prove.CrossRace
   the canonical index-order run, and `Ensures s m0 mf` holds.
 * `prove_sound_grid`: **grid-level concurrent schedule independence** — for ANY concurrent
   interleaved execution of all threadgroups sharing device memory (`Grid.GStep (c.gridOf M)`,
-  proved via `Grid.grid_phased_det` and `crossRace_disjoint`), every thread returns, the final
-  device memory equals the canonical run, and `Ensures s m0 mf` holds.
+  proved via `Grid.grid_seq_det`, `Grid.tg_det`, and `crossRaceCheck_disjoint`), every thread
+  returns, the final device memory equals the canonical run, and `Ensures s m0 mf` holds.
 -/
 
 namespace AIRLean.Prove

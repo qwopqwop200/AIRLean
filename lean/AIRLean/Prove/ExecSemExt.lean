@@ -3162,32 +3162,88 @@ theorem sim_ext {s : STh} {t : Thread} (ht : ThOK e.V s t pm)
         · rename_i _ hpriv
           simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq, Bool.not_eq_true'] at hpriv
           obtain ⟨⟨⟨rfl, hlo⟩, hhi⟩, hnsa⟩ := hpriv
-          refine wp_pure fun _ => ?_
           obtain ⟨_, dir, restNm, hsp⟩ := isLifetime_split hlife
           have hnsa' : p.sharedAlloc al = false := by rw [← hc.2.2]; exact hnsa
           have e2f : (args.map (fetch regs)).any (yprog p).shared = false := by
             rw [hA, ← Array.any_toList]
             simp [SV.toVal, Prog.shared, yprog, hnsa']
-          have hloc := priv_loc_ok (off := (off.val e.V 64).toInt) haux.priv hlo hhi
-          obtain ⟨m', hm', hpr'⟩ := priv_lifetime_ok (start := dir == "start")
-            (sz := u64 (sz.val e.V w)) (off := (off.val e.V 64).toInt) haux.priv hlo hhi
-          have hcall : (Concrete.ops c.L c.ftz).call ctx name rty
-              #[.int w (u64 (sz.val e.V w)), .ptr 0 ⟨al, (off.val e.V 64).toInt⟩] pm =
-              .ok (none, { pm with mem := m' }) := by
-            have hval : (#[Val.int w (u64 (sz.val e.V w)), .ptr 0 ⟨al, (off.val e.V 64).toInt⟩]).mapM pm.val =
-                .ok #[.int w (u64 (sz.val e.V w)), .ptr 0 ⟨al - s.priv.base + firstId, (off.val e.V 64).toInt⟩] := by
-              rw [Array.mapM_eq_mapM_toList]
-              simp [Concrete.Priv.val, hloc]; rfl
-            simp only [Concrete.ops, hval, bind, Except.bind, Concrete.call, hsp]
-            simp [hm', pure, Except.pure]; rfl
-          show StepSim e.V c pm _ (Eval.step (Concrete.ops c.L c.ftz) (yprog p) GroupEval.noHook _ pm ())
-          unfold Eval.step
-          simp only [hci, e1, e2f, e3, Bool.and_false, Bool.false_eq_true, ite_false]
-          rw [hA]
-          simp only [List.map, SV.toVal, List.toArray]
-          rw [hcall, isLifetimeStart_eq hsp]
-          exact Or.inl ⟨_, _, rfl, ⟨rfl, rfl, hr, haux.allocs, rfl, haux.stack, rfl,
-            by simp only; omega, hpr'⟩⟩
+          have hls : isLifetimeStart name = (dir == "start") := isLifetimeStart_eq hsp
+          split
+          · rename_i hns
+            have hdir : (dir == "start") = false := by
+              rw [← hls]; simpa using hns
+            refine wp_pure fun _ => ?_
+            have hloc := priv_loc_ok (off := (off.val e.V 64).toInt) haux.priv hlo hhi
+            obtain ⟨m', hm', hpr'⟩ := priv_lifetime_ok (start := dir == "start")
+              (sz := u64 (sz.val e.V w)) (off := (off.val e.V 64).toInt) haux.priv hlo hhi
+              (fun h => by rw [hdir] at h; cases h)
+            simp only [hdir, Bool.not_false, ↓reduceIte] at hpr'
+            have hcall : (Concrete.ops c.L c.ftz).call ctx name rty
+                #[.int w (u64 (sz.val e.V w)), .ptr 0 ⟨al, (off.val e.V 64).toInt⟩] pm =
+                .ok (none, { pm with mem := m' }) := by
+              have hval : (#[Val.int w (u64 (sz.val e.V w)), .ptr 0 ⟨al, (off.val e.V 64).toInt⟩]).mapM pm.val =
+                  .ok #[.int w (u64 (sz.val e.V w)), .ptr 0 ⟨al - s.priv.base + firstId, (off.val e.V 64).toInt⟩] := by
+                rw [Array.mapM_eq_mapM_toList]
+                simp [Concrete.Priv.val, hloc]; rfl
+              simp only [Concrete.ops, hval, bind, Except.bind, Concrete.call, hsp]
+              simp [hm', pure, Except.pure]; rfl
+            show StepSim e.V c pm _ (Eval.step (Concrete.ops c.L c.ftz) (yprog p) GroupEval.noHook _ pm ())
+            unfold Eval.step
+            simp only [hci, e1, e2f, e3, Bool.and_false, Bool.false_eq_true, ite_false]
+            rw [hA]
+            simp only [List.map, SV.toVal, List.toArray]
+            rw [hcall]
+            exact Or.inl ⟨_, _, rfl, ⟨rfl, rfl, hr, haux.allocs, rfl, haux.stack, rfl,
+              by simp only; omega, hpr'⟩⟩
+          · rename_i hns
+            have hdir : (dir == "start") = true := by
+              rw [← hls]; cases hb : isLifetimeStart name <;> simp_all
+            split
+            · rename_i szn o
+              refine wp_if_unsup fun hok => ?_
+              simp only [Bool.and_eq_true, okW, decide_eq_true_eq] at hok
+              obtain ⟨⟨⟨h0, hw⟩, hszlt⟩, holt⟩ := hok
+              refine wp_pure fun _ => ?_
+              have hsz64 : szn < 2 ^ 64 := Nat.lt_of_lt_of_le hszlt (Nat.pow_le_pow_right (by omega) hw)
+              have hszu64 : u64 ((Arg.imm szn).val e.V w) = UInt64.ofNat szn := u64_ofNat_lt hszlt hw
+              have hsz_toNat : (UInt64.ofNat szn).toNat = szn := by
+                rw [UInt64.toNat_ofNat']; exact Nat.mod_eq_of_lt hsz64
+              have hsz_ge : (UInt64.ofNat szn ≥ 0x8000000000000000) ↔ (szn ≥ 0x8000000000000000) := by
+                simp only [ge_iff_le, UInt64.le_iff_toNat_le, hsz_toNat]
+                rfl
+              have ho_toInt : ((Arg.imm o).val e.V 64).toInt = (o : Int) := by
+                rw [BitVec.toInt_eq_toNat_cond]
+                have hnat : ((Arg.imm o).val e.V 64).toNat = o := by
+                  simp only [Arg.val_imm, BitVec.toNat_ofNat]
+                  exact Nat.mod_eq_of_lt (by omega)
+                rw [hnat]
+                have h2 : 2 * o < 2 ^ 64 := by omega
+                simp [h2]
+              have hloc := priv_loc_ok (off := (o : Int)) haux.priv hlo hhi
+              obtain ⟨m', hm', hpr'⟩ := priv_lifetime_ok (start := dir == "start")
+                (sz := UInt64.ofNat szn) (off := (o : Int)) haux.priv hlo hhi
+                (fun _ => Int.natCast_nonneg o)
+              simp only [hdir, Bool.not_true, Bool.false_eq_true, ↓reduceIte,
+                hsz_ge, hsz_toNat, Int.toNat_natCast] at hpr'
+              have hcall : (Concrete.ops c.L c.ftz).call ctx name rty
+                  #[.int w (u64 ((Arg.imm szn).val e.V w)), .ptr 0 ⟨al, ((Arg.imm o).val e.V 64).toInt⟩] pm =
+                  .ok (none, { pm with mem := m' }) := by
+                rw [hszu64, ho_toInt]
+                have hval : (#[Val.int w (UInt64.ofNat szn), .ptr 0 ⟨al, (o : Int)⟩]).mapM pm.val =
+                    .ok #[.int w (UInt64.ofNat szn), .ptr 0 ⟨al - s.priv.base + firstId, (o : Int)⟩] := by
+                  rw [Array.mapM_eq_mapM_toList]
+                  simp [Concrete.Priv.val, hloc]; rfl
+                simp only [Concrete.ops, hval, bind, Except.bind, Concrete.call, hsp]
+                simp [hm', pure, Except.pure]; rfl
+              show StepSim e.V c pm _ (Eval.step (Concrete.ops c.L c.ftz) (yprog p) GroupEval.noHook _ pm ())
+              unfold Eval.step
+              simp only [hci, e1, e2f, e3, Bool.and_false, Bool.false_eq_true, ite_false]
+              rw [hA]
+              simp only [List.map, SV.toVal, List.toArray]
+              rw [hcall]
+              exact Or.inl ⟨_, _, rfl, ⟨rfl, rfl, hr, haux.allocs, rfl, haux.stack, rfl,
+                by simp only; omega, hpr'⟩⟩
+            · exact wp_unsup
         · exact wp_unsup
     · exact wp_unsup
   have hlifef : isLifetime name = false := Bool.eq_false_iff.mpr hlife

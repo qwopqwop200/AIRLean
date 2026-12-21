@@ -850,32 +850,24 @@ private theorem allocP_step {live : Array (Path × Arg)} {i : Nat} {d d' : Dag} 
     simpa [Bool.and_eq_true, beq_iff_eq] using h'
   obtain ⟨sb, vb⟩ := privBytes_fold_ok (m0 := m0) (live := live) (i := i) _ {} _ _ _ hbytes
   refine ⟨sb, fun V mf hc i0 hpick a ha => ?_⟩
-  obtain ⟨hin, hout⟩ := vb V mf hc i0 hpick
+  obtain ⟨hin, _⟩ := vb V mf hc i0 hpick
   obtain ⟨hszeq, hlveq⟩ := hasz' i0 hpick.1
   rw [← getElem!_pos live i0 hpick.1] at hszeq hlveq
-  refine ⟨ha.1, ha.2.1, hszeq ▸ ha.2.2.1, hlveq ▸ ha.2.2.2.1, fun j hj => ?_⟩
+  refine ⟨ha.1, ha.2.1, hszeq ▸ ha.2.2.1, hlveq ▸ ha.2.2.2.1, fun j hj hmem => ?_⟩
   have hj' : j < live[i0]!.1.th.priv.allocs[i]!.size := by dsimp only at hj; omega
-  obtain ⟨hdat, hst1, hst2⟩ := ha.2.2.2.2 j hj'
-  refine ⟨?_, hst1, hst2⟩
-  rw [hdat]
-  by_cases hk : j ∈ (live.toList.foldl (fun (os : Array Nat × Std.HashSet Nat) (p : Path × Arg) =>
-      p.1.th.priv.allocs[i]!.bytes.toList.foldl (fun (os : Array Nat × Std.HashSet Nat) (kv : Nat × Arg) =>
-        if os.2.contains kv.1 then os else (os.1.push kv.1, os.2.insert kv.1)) os) (#[], {})).1.toList
-  · rw [hin j hk]
-  · have hnone_m : bytes.get? j = none := by
-      rw [hout j hk]; simp
-    have hnone_p : live[i0]!.1.th.priv.allocs[i]!.bytes.get? j = none := by
-      cases hgp : live[i0]!.1.th.priv.allocs[i]!.bytes.get? j with
-      | none => rfl
-      | some v =>
-        exfalso; apply hk
-        obtain ⟨o1, o2, -⟩ := pk_outer i live.toList #[] {} (fun _ h => by simp at h)
-        have hmem_l : live[i0]! ∈ live.toList := by
-          rw [getElem!_pos live i0 hpick.1]; exact Array.mem_toList_iff.mpr (Array.getElem_mem hpick.1)
-        have hmem_kv : (j, v) ∈ live[i0]!.1.th.priv.allocs[i]!.bytes.toList := by
-          rw [Std.HashMap.mem_toList_iff_getElem?_eq_some, ← Std.HashMap.get?_eq_getElem?]; exact hgp
-        exact Array.mem_toList_iff.mpr (o1 j (o2 _ hmem_l (j, v) hmem_kv))
-    simp [Std.HashMap.getD_eq_getD_getElem?, ← Std.HashMap.get?_eq_getElem?, hnone_m, hnone_p]
+  have hmem_all : live.all (fun (p, _) => p.th.priv.allocs[i]!.init.contains j) = true := by
+    dsimp only at hmem
+    obtain ⟨hj0, hfilt⟩ := Std.HashSet.mem_filter.mp hmem
+    rwa [Std.HashSet.get_eq hj0] at hfilt
+  have hmem_i0 : j ∈ live[i0]!.1.th.priv.allocs[i]!.init := by
+    rw [Array.all_eq_true] at hmem_all
+    have hc_i0 := hmem_all i0 hpick.1
+    dsimp only at hc_i0
+    rw [← getElem!_pos live i0 hpick.1] at hc_i0
+    exact Std.HashSet.contains_iff_mem.mp hc_i0
+  obtain ⟨hdat, hst⟩ := ha.2.2.2.2 j hj' hmem_i0
+  refine ⟨?_, hst⟩
+  rw [hdat, hin j (Std.HashSet.mem_toList.mpr hmem)]
 
 /-- Merging `SPriv` across live paths at a barrier preserves `PrivOK`. -/
 theorem mergePriv_ok {live : Array (Path × Arg)} {sp : SPriv} {d d' : Dag}
