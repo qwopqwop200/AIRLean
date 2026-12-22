@@ -972,3 +972,9 @@ end AxiomAudit
   AIRLean.Sem.TensorProof.slice_oob_witness
   AIRLean.Sem.MathTab.ops_noExp2_untabled
   AIRLean.Sem.Render.approxBuiltin_not_exact
+  AIRLean.Check.SyncRace.syncHb_le_overHb
+  AIRLean.Check.SyncRace.checkCutB_sound
+  AIRLean.Check.SyncRace.judgeSync_confirmed
+  AIRLean.Check.SyncRace.judgeSync_sound
+  AIRLean.Check.Replay.judgeRaceSync_confirmed
+  AIRLean.Check.Replay.judgeRaceSync_refuted

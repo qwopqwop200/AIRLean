@@ -3,6 +3,7 @@ import AIRLean.IR.Parse
 import AIRLean.Sem.GroupEval
 import AIRLean.Check.Machine
 import AIRLean.Check.Race
+import AIRLean.Check.SyncRace
 import AIRLean.Sem.GroupAll
 import AIRLean.Check.GpuAddr
 import AIRLean.Sem.Mem
@@ -1416,6 +1417,15 @@ def aliasMem {M : Type} (al : Array Alias) (mm : Group.Mem M) : Group.Mem M :=
 def aliasItem (al : Array Alias) : Race.Item → Race.Item
   | .acc a => .acc { a with loc := aliasLoc al a.loc a.size }
   | it => it
+
+/-- A sync-annotated trace event mapped to its canonical `MTLBuffer` bytes for `SyncRace`. -/
+def syncItemOf (al : Array Alias) : Group.SyncEv → SyncRace.SyncItem
+  | .acc tg th line loc size write atomic val ord sc =>
+    .acc ⟨tg, th, line, aliasLoc al loc size, size, write, atomic, val, loc.alloc⟩ ord
+      (SyncRace.SyncScope.fromNat sc)
+  | .fence tg th ord sc => .fence tg th ord (SyncRace.SyncScope.fromNat sc)
+  | .bar tg => .bar tg
+  | .sgBar tg sg => .sgBar tg sg
 
 /-- **Views share their `MTLBuffer`'s bytes.** An access in the bounds of a view is made at its
 offset in the `MTLBuffer`'s allocation: two views of one `MTLBuffer` reach the same byte for the
@@ -2853,6 +2863,86 @@ theorem judgeRace_refuted {t : Array Race.Item} {orders : Nat} {rc : Race.Claim}
           exact ⟨rfl, by simpa using hc, he, hj⟩
     all_goals cases h
 
+/-- Full fence and ordered-atomic race verdict (`SyncRace.judgeSync`):
+- When `orders == 0` (no fences and only relaxed atomics), delegates to `judgeRace`.
+- When `orders > 0`, requires an exact, complete run (`allDone = true`, `!syncTrunc`) and
+  decides unordered races via `SyncRace.judgeSync` (`SyncRace.judgeSync_sound`: sound across all
+  valid `rf` relations). -/
+def judgeRaceSync (t : Array Race.Item) (u : Array SyncRace.SyncItem) (orders : Nat)
+    (rc : Race.Claim) (exact : Option String) (complete allDone syncTrunc : Bool)
+    (every : Unit → Option String) : Outcome :=
+  if orders == 0 then judgeRace t 0 rc exact complete every
+  else
+    match exact with
+    | some why => .unsupported s!"{why} in a replayed threadgroup"
+    | none =>
+      if !allDone then
+        .unsupported "a replayed threadgroup stopped before completion (cannot check fences or atomics that are not relaxed)"
+      else if syncTrunc then
+        .unsupported "the sync trace reached its limit (cannot check fences or atomics that are not relaxed)"
+      else
+        match SyncRace.judgeSync u complete rc with
+        | .confirmed p => .confirmed (syncRaceText u p)
+        | .ordered why => .unsupported why
+        | .noAccess why | .benign why | .none why =>
+          .unsupported s!"{why} (the run has fences or atomics that are not relaxed)"
+where
+  syncRaceText (u : Array SyncRace.SyncItem) (p : Race.Pair) : String :=
+    let one (i : Nat) : String := match u[i]? with
+      | some (.acc a _ _) =>
+        s!"thread {a.th} of threadgroup {a.tg} {if a.write then "writes" else "reads"} at line {a.line}"
+      | _ => "?"
+    s!"{one p.i} and {one p.k}, byte {p.x.off} of allocation {p.x.alloc}, unordered by barriers, fences and ordered atomics across all valid reads-from relations"
+
+theorem judgeRaceSync_confirmed {t : Array Race.Item} {u : Array SyncRace.SyncItem}
+    {orders : Nat} {rc : Race.Claim} {exact : Option String}
+    {complete allDone syncTrunc : Bool} {every : Unit → Option String} {w : String}
+    (h : judgeRaceSync t u orders rc exact complete allDone syncTrunc every = .confirmed w) :
+    exact = none ∧
+      ((orders = 0 ∧ ∃ p, Race.judge t 0 complete rc = .confirmed p) ∨
+       (orders ≠ 0 ∧ allDone = true ∧ syncTrunc = false ∧
+         ∃ p, SyncRace.judgeSync u complete rc = .confirmed p)) := by
+  unfold judgeRaceSync at h
+  split at h
+  · rename_i ho
+    have h0 : orders = 0 := by simpa using ho
+    obtain ⟨hex, p, hp⟩ := judgeRace_confirmed h
+    exact ⟨hex, .inl ⟨h0, p, hp⟩⟩
+  · rename_i ho
+    have hne : orders ≠ 0 := by simpa using ho
+    split at h
+    · cases h
+    · split at h
+      · cases h
+      · rename_i had
+        split at h
+        · cases h
+        · rename_i htr
+          split at h
+          · rename_i p hp
+            exact ⟨rfl, .inr ⟨hne, by simpa using had, by simpa using htr, p, hp⟩⟩
+          all_goals cases h
+
+theorem judgeRaceSync_refuted {t : Array Race.Item} {u : Array SyncRace.SyncItem}
+    {orders : Nat} {rc : Race.Claim} {exact : Option String}
+    {complete allDone syncTrunc : Bool} {every : Unit → Option String} {w : String}
+    (h : judgeRaceSync t u orders rc exact complete allDone syncTrunc every = .refuted w) :
+    orders = 0 ∧ exact = none ∧ complete = true ∧ every () = none ∧
+      Race.judge t 0 complete rc = .none w := by
+  unfold judgeRaceSync at h
+  split at h
+  · rename_i ho
+    have h0 : orders = 0 := by simpa using ho
+    obtain ⟨hex, hc, he, hj⟩ := judgeRace_refuted h
+    exact ⟨h0, hex, hc, he, hj⟩
+  · split at h
+    · cases h
+    · split at h
+      · cases h
+      · split at h
+        · cases h
+        · split at h <;> cases h
+
 /-! ## Tensor extents
 
 The recorder gives a binding the bytes `[lo, hi)` of its MTLBuffer that hold the tensor bound
@@ -3744,7 +3834,7 @@ def replayPort {P M : Type} (ops : Ops P) (cd : GroupEval.Codec) (bytes : Group.
             let u := hk.uninitUnknown && n < bs.size && anyEq bs n stUninit n
             let bs := if u then uninitPoison n bs else bs
             let bs := hk.loadAt j line loc n bs
-            let st := (s.st.row j loc n .r .empty).ev (some j) .load loc bs .empty line
+            let st := ((s.st.row j loc n .r .empty).sev (.acc s.st.tg j line loc n false false .empty .notatomic 0)).ev (some j) .load loc bs .empty line
             match cd.dec ty bs with
             | .error f => Tensor.fb s!"a tensor decode error at line {line}: {faultText f}"
             | .ok v =>
@@ -3807,7 +3897,7 @@ def replayPort {P M : Type} (ops : Ops P) (cd : GroupEval.Codec) (bytes : Group.
             let mut st := s.st
             for (l, b) in GroupEval.storesOf loc n bs do
               match bytes.store st.mem l b with
-              | .ok m' => st := ({ st with mem := m' }.row j l b.size .w b).ev (some j) .store l .empty b line
+              | .ok m' => st := (({ st with mem := m' }.row j l b.size .w b).sev (.acc st.tg j line l b.size true false b .notatomic 0)).ev (some j) .store l .empty b line
               | .error f =>
                 if want j line f then
                   set { s with st, rts := s.rts.insert j rt, hit := some (j, line, f) }
@@ -4274,13 +4364,15 @@ def replay (fill : String) (d : Dispatch) (line : Json) (bytesOf : Binding → B
         Except String (Outcome × Nat × Nat) := do
       let mut m := mem
       let mut items : Array Race.Item := #[]
+      let mut syncItems : Array SyncRace.SyncItem := #[]
       let mut orders := 0
-      let mut devOrders := 0
       let mut syncs := 0
       let mut nTh := 0
       let mut exact : Option String := none
       let mut alone : Option (Group.St (RTh P) M) := none
       let mut complete := other.isSome
+      let mut allDone := true
+      let mut syncTrunc := false
       let mut first := true
       for tg in ord do
         if !first then
@@ -4290,8 +4382,11 @@ def replay (fill : String) (d : Dispatch) (line : Json) (bytesOf : Binding → B
         let (st, done) := match r with
           | .ok (st, fin) => (st, fin)
           | .error (_, st) => (st, false)
-        if !done then complete := false
+        if !done then
+          complete := false
+          allDone := false
         if st.trace.size ≥ lim.traceCap then complete := false
+        if st.syncTrace.size ≥ lim.traceCap then syncTrunc := true
         let fin := st.ths.map (·.state)
         nTh := max nTh fin.size
         syncs := syncs + st.syncs
@@ -4301,18 +4396,18 @@ def replay (fill : String) (d : Dispatch) (line : Json) (bytesOf : Binding → B
             else if st.notes.any isDivergence then some "the threads diverged at barriers"
             else none
         orders := fin.foldl (· + ·.orders) orders
-        devOrders := fin.foldl (· + ·.devOrders) devOrders
         if ord.length == 1 then alone := some st
         let some its := Race.items st.trace st.log
           | throw "the trace and the access log of the run differ"
         items := items ++ its.map (aliasItem la.alias)
+        syncItems := syncItems ++ st.syncTrace.map (syncItemOf la.alias)
         match r with
         | .ok (_, true) => m := st.mem
         | _ => break
       let every (_ : Unit) : Option String := match alone with
         | some st => everyText st !la.alias.isEmpty
         | none => some "the race is claimed between two threadgroups"
-      pure (judgeRaceScoped items orders devOrders rc exact complete every, syncs, nTh)
+      pure (judgeRaceSync items syncItems orders rc exact complete allDone syncTrunc every, syncs, nTh)
     let (primary, syncs, nTh) ← match evalOrder order [] with
       | .ok res => pure res
       | .error w => return un w

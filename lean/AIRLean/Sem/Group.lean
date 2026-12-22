@@ -184,6 +184,16 @@ structure Event where
   wrote : ByteArray
   line : Nat
 
+/-- An item of the sync-annotated trace recorded alongside `trace`/`log` when `traceCap > 0`,
+for the fence and ordered-atomic race judge (`Check/SyncRace.lean`). -/
+inductive SyncEv where
+  | acc (tg th line : Nat) (loc : Loc) (size : Nat) (write atomic : Bool) (val : ByteArray)
+      (ord : IR.Ordering) (scope : Nat)
+  | fence (tg th : Nat) (ord : IR.Ordering) (scope : Nat)
+  | bar (tg : Nat)
+  | sgBar (tg sg : Nat)
+  deriving Inhabited
+
 /-- A threadgroup being run. Thread `j` is its current request `ths[j]` (computed once, when
 the thread got its last answer). -/
 structure St (σ M : Type) where
@@ -201,6 +211,25 @@ structure St (σ M : Type) where
   /-- The events so far, at most `traceCap` (0: no trace). -/
   trace : Array Event := #[]
   traceCap : Nat := 0
+  /-- Sync-annotated events (accesses with ordering/scope, fences, barriers, SIMD collectives),
+  recorded when `traceCap > 0` up to `traceCap`. -/
+  syncTrace : Array SyncEv := #[]
+
+/-- Add an event to the sync-annotated trace, if tracing is on and not full. -/
+@[inline] def St.sev {σ M : Type} (st : St σ M) (e : SyncEv) : St σ M :=
+  { st with syncTrace := if st.syncTrace.size < st.traceCap then st.syncTrace.push e
+                         else st.syncTrace }
+
+@[simp] theorem St.sev_ths {σ M : Type} (st : St σ M) (e : SyncEv) : (st.sev e).ths = st.ths := rfl
+@[simp] theorem St.sev_mem {σ M : Type} (st : St σ M) (e : SyncEv) : (st.sev e).mem = st.mem := rfl
+@[simp] theorem St.sev_tg {σ M : Type} (st : St σ M) (e : SyncEv) : (st.sev e).tg = st.tg := rfl
+@[simp] theorem St.sev_epoch {σ M : Type} (st : St σ M) (e : SyncEv) : (st.sev e).epoch = st.epoch := rfl
+@[simp] theorem St.sev_log {σ M : Type} (st : St σ M) (e : SyncEv) : (st.sev e).log = st.log := rfl
+@[simp] theorem St.sev_notes {σ M : Type} (st : St σ M) (e : SyncEv) : (st.sev e).notes = st.notes := rfl
+@[simp] theorem St.sev_syncs {σ M : Type} (st : St σ M) (e : SyncEv) : (st.sev e).syncs = st.syncs := rfl
+@[simp] theorem St.sev_cur {σ M : Type} (st : St σ M) (e : SyncEv) : (st.sev e).cur = st.cur := rfl
+@[simp] theorem St.sev_trace {σ M : Type} (st : St σ M) (e : SyncEv) : (st.sev e).trace = st.trace := rfl
+@[simp] theorem St.sev_traceCap {σ M : Type} (st : St σ M) (e : SyncEv) : (st.sev e).traceCap = st.traceCap := rfl
 
 /-- What a move leads to: the next state and the rest of the schedule, or the end of the run
 (`finished`: every thread returned). -/
@@ -233,10 +262,10 @@ def St.rowA (st : St σ M) (j : Nat) (l : Loc) (n : Nat) (k : Kind) : St σ M :=
 A fault leaves the state without its memory (`default`). -/
 def St.store [Inhabited M] (st : St σ M) (l : Loc) (bs : ByteArray) : Except (Fault × St σ M) (St σ M) :=
   match st with
-  | ⟨ths, m, tg, epoch, log, notes, syncs, cur, tr, cap⟩ =>
+  | ⟨ths, m, tg, epoch, log, notes, syncs, cur, tr, cap, str⟩ =>
     match mem.store m l bs with
-    | .ok m => .ok ⟨ths, m, tg, epoch, log, notes, syncs, cur, tr, cap⟩
-    | .error f => .error (f, ⟨ths, default, tg, epoch, log, notes, syncs, cur, tr, cap⟩)
+    | .ok m => .ok ⟨ths, m, tg, epoch, log, notes, syncs, cur, tr, cap, str⟩
+    | .error f => .error (f, ⟨ths, default, tg, epoch, log, notes, syncs, cur, tr, cap, str⟩)
 
 /-- Add an event to the trace, if it is on and not full. -/
 @[inline] def St.ev (st : St σ M) (j : Option Nat) (k : EvKind) (l : Loc) (rd wr : ByteArray)
@@ -256,27 +285,27 @@ def act [Inhabited M] (st : St σ M) (j : Nat) : Except (Stopped σ M) (St σ M)
     if n = 0 then .error (.fault tg (some j) line (.unsupported "empty access"), st) else
     match mem.load st.mem l n with
     | .error f => .error (.fault tg (some j) line f, st)
-    | .ok bs => .ok (((st.row j l n .r .empty).ev (some j) .load l bs .empty line).answer next j bs)
+    | .ok bs => .ok ((((st.row j l n .r .empty).sev (.acc tg j line l n false false .empty .notatomic 0)).ev (some j) .load l bs .empty line).answer next j bs)
   | .store l bs line _ =>
     if bs.size = 0 then .error (.fault tg (some j) line (.unsupported "empty access"), st) else
     match st.store mem l bs with
     | .error (f, st) => .error (.fault tg (some j) line f, st)
-    | .ok st => .ok (((st.row j l bs.size .w bs).ev (some j) .store l .empty bs line).answer next j .empty)
-  | .atomic l n upd _ _ line _ _ =>
+    | .ok st => .ok ((((st.row j l bs.size .w bs).sev (.acc tg j line l bs.size true false bs .notatomic 0)).ev (some j) .store l .empty bs line).answer next j .empty)
+  | .atomic l n upd ord sc line _ _ =>
     if n = 0 then .error (.fault tg (some j) line (.unsupported "empty access"), st) else
     match mem.load st.mem l n with
     | .error f => .error (.fault tg (some j) line f, st)
     | .ok old =>
       match upd old with
-      | none => .ok (((st.rowA j l n .l).ev (some j) .atomic l old .empty line).answer next j old)
+      | none => .ok ((((st.rowA j l n .l).sev (.acc tg j line l n false true .empty ord sc)).ev (some j) .atomic l old .empty line).answer next j old)
       | some new =>
         if new.size ≠ n then
           .error (.fault tg (some j) line (.unsupported "atomic result of another size"), st)
         else
         match st.store mem l new with
         | .error (f, st) => .error (.fault tg (some j) line f, st)
-        | .ok st => .ok (((st.rowA j l n .a).ev (some j) .atomic l old new line).answer next j old)
-  | .fence _ _ _ _ => .ok ({ st with syncs := st.syncs + 1 }.answer next j .empty)
+        | .ok st => .ok ((((st.rowA j l n .a).sev (.acc tg j line l n true true .empty ord sc)).ev (some j) .atomic l old new line).answer next j old)
+  | .fence _ ord sc _ => .ok (({ st with syncs := st.syncs + 1 }.sev (.fence tg j ord sc)).answer next j .empty)
   | .fault f line _ => .error (.fault tg (some j) line f, st)
   | _ => .error (.badChoice tg (.run j), st)
 
@@ -318,10 +347,10 @@ def fireSg (st : St σ M) (g : Nat) : Except (Stopped σ M) (St σ M) :=
     match combine (collLanes st.ths lanes site) with
     | .error f => .error (.fault st.tg none site f, st)
     | .ok outs =>
-      .ok { st with
+      .ok ({ st with
         ths := lanes.foldl (fun a j => a.modify j (fireSlot next site outs j)) st.ths
         cur := 0
-        notes := if part then st.notes.push (.partialColl st.tg g site) else st.notes }
+        notes := if part then st.notes.push (.partialColl st.tg g site) else st.notes }.sev (.sgBar st.tg g))
 
 /-- No thread can run and lanes wait at collectives: every SIMD group fires one, in order. -/
 def fireRound (st : St σ M) : Except (Stopped σ M) (St σ M) :=
@@ -361,8 +390,8 @@ def fireBarrier (st : St σ M) : Except (Stopped σ M) (St σ M) :=
     let waiting := (js.filter fun j => st.ths[j]!.isBar).length
     let notes := if js.all (fun j => st.ths[j]!.isBar) then notes else
       notes.push (.exitBeforeBarrier st.tg st.epoch (st.ths.size - waiting) waiting)
-    .ok ({ st with notes, epoch := st.epoch + 1, cur := 0,
-                   ths := js.foldl (fun a j => a.modify j (barSlot next)) st.ths }.ev
+    .ok (({ st with notes, epoch := st.epoch + 1, cur := 0,
+                    ths := js.foldl (fun a j => a.modify j (barSlot next)) st.ths }.sev (.bar st.tg)).ev
           none .barrier default .empty .empty t0)
 
 /-- The first thread from `j` on that can run. -/

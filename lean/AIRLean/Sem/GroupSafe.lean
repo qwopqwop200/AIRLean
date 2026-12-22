@@ -426,7 +426,7 @@ theorem act_simV {n : Nat} {S0 : Nat → MTh σ M} {m0 : Loc → UInt8} {st st' 
       [⟨st.tg, st.epoch, l, cnt, .r, .empty, j⟩], ?_, by simp⟩
     · simp [St.answer_eq, St.ev, St.row, hR.size]
     · rw [hyS, hR.hS]
-      simp only [St.answer_eq, St.ev, St.row]
+      simp only [St.answer_eq, St.ev, St.sev, St.row]
       rw [toS_set _ (by simpa using hjs), hy]
       simp [Yield.answer, hR.hm, readN, ← hL.load _ _ _ _ hld]
     · simpa [St.answer_eq, St.ev, St.row, hR.hm] using hym
@@ -451,7 +451,7 @@ theorem act_simV {n : Nat} {S0 : Nat → MTh σ M} {m0 : Loc → UInt8} {st st' 
       [⟨st.tg, st.epoch, l, bs.size, .w, bs, j⟩], ?_, by simp⟩
     · simp [St.answer_eq, St.ev, St.row, hR.size]
     · rw [hyS, hR.hS]
-      simp only [St.answer_eq, St.ev, St.row]
+      simp only [St.answer_eq, St.ev, St.sev, St.row]
       rw [toS_set _ (by simpa using hjs), hy]
       rfl
     · rw [hym, hR.hm]; simp [St.answer_eq, St.ev, St.row, writeN, hL.store _ _ _ _ hst']
@@ -497,7 +497,7 @@ theorem fireSg_simV {n : Nat} {S0 : Nat → MTh σ M} {m0 : Loc → UInt8} {st s
   simp only [Except.ok.injEq] at h
   subst h
   -- no lane of the group is live elsewhere
-  dsimp only at hno
+  dsimp only [St.sev] at hno
   split at hno
   · simp only [Array.size_push] at hno; omega
   rename_i hpart
@@ -529,11 +529,11 @@ theorem fireSg_simV {n : Nat} {S0 : Nat → MTh σ M} {m0 : Loc → UInt8} {st s
   have hxs := XStep.coll (K := K) (H := H) (m := m) hex hall
   have hfold := foldl_modify (fireSlot next site outs) _ st.ths (sgLanes_nodup st.ths.size g)
   refine ⟨_, Star.tail (Star.refl _) hxs, ⟨?_, ?_, hR.hm, hR.star.tail hxs, ?_⟩, ?_,
-    rfl, rfl, by dsimp only; split <;> first | contradiction | rfl, rfl, rfl⟩
+    rfl, rfl, by simp only [St.sev_notes]; split <;> first | contradiction | rfl, rfl, rfl⟩
   · simpa [hR.size] using hfold.1
   · -- the thread states
     funext j
-    simp only [toS]
+    simp only [toS, St.sev_ths]
     rw [hfold.2 j]
     have hcontribs : contribs K (part K S g) = collLanes st.ths (sgLanes st.ths.size g) site := by
       simp only [contribs, collLanes, sgLanes_eq, List.filterMap_filter, hR.size]

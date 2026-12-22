@@ -465,7 +465,7 @@ theorem map_ok {α β ε : Type} {x : Except ε α} {f : α → β} {b : β} (h 
 
 theorem St.store_ok {st st' : St σ M} {l : Loc} {bs : ByteArray} (h : st.store mem l bs = .ok st') :
     ∃ m', mem.store st.mem l bs = .ok m' ∧ st' = { st with mem := m' } := by
-  obtain ⟨ths, m, tg, epoch, log, notes, syncs, cur, tr, cap⟩ := st
+  obtain ⟨ths, m, tg, epoch, log, notes, syncs, cur, tr, cap, str⟩ := st
   simp only [St.store] at h
   split at h
   · rename_i m' hm; cases h; exact ⟨m', hm, rfl⟩
@@ -511,7 +511,7 @@ theorem act_sim {n : Nat} {S0 : Nat → MTh σ M} {m0 : Loc → UInt8} {st st' :
     refine ⟨y, hxy, ⟨?_, ?_, ?_, hR.star.trans hxy, ?_⟩, rfl, rfl, rfl, ?_⟩
     · simp [St.answer_eq, St.ev, St.row, hR.size]
     · rw [hyS, hR.hS]
-      simp only [St.answer_eq, St.ev, St.row]
+      simp only [St.answer_eq, St.ev, St.sev, St.row]
       rw [toS_set _ (by simpa using hjs), hy]
       simp [Yield.answer, hR.hm, readN, ← hL.load _ _ _ _ hld]
     · simpa [St.answer_eq, St.ev, St.row, hR.hm] using hym
@@ -533,7 +533,7 @@ theorem act_sim {n : Nat} {S0 : Nat → MTh σ M} {m0 : Loc → UInt8} {st st' :
     refine ⟨y, hxy, ⟨?_, ?_, ?_, hR.star.trans hxy, ?_⟩, rfl, rfl, rfl, ?_⟩
     · simp [St.answer_eq, St.ev, St.row, hR.size]
     · rw [hyS, hR.hS]
-      simp only [St.answer_eq, St.ev, St.row]
+      simp only [St.answer_eq, St.ev, St.sev, St.row]
       rw [toS_set _ (by simpa using hjs), hy]
       rfl
     · rw [hym, hR.hm]; simp [St.answer_eq, St.ev, St.row, writeN, hL.store _ _ _ _ hst']
@@ -624,7 +624,7 @@ theorem fireSg_sim {n : Nat} {S0 : Nat → MTh σ M} {m0 : Loc → UInt8} {st st
   simp only [Except.ok.injEq] at h
   subst h
   -- no lane of the group is live elsewhere
-  dsimp only at hno
+  dsimp only [St.sev] at hno
   split at hno
   · simp only [Array.size_push] at hno; omega
   rename_i hpart
@@ -656,11 +656,11 @@ theorem fireSg_sim {n : Nat} {S0 : Nat → MTh σ M} {m0 : Loc → UInt8} {st st
   have hxs := XStep.coll (K := K) (H := H) (m := m) hex hall
   have hfold := foldl_modify (fireSlot next site outs) _ st.ths (sgLanes_nodup st.ths.size g)
   refine ⟨_, Star.tail (Star.refl _) hxs, ⟨?_, ?_, hR.hm, hR.star.tail hxs, ?_⟩,
-    rfl, rfl, by dsimp only; split <;> first | contradiction | rfl, rfl, rfl⟩
+    rfl, rfl, by simp only [St.sev_notes]; split <;> first | contradiction | rfl, rfl, rfl⟩
   · simpa [hR.size] using hfold.1
   · -- the thread states
     funext j
-    simp only [toS]
+    simp only [toS, St.sev_ths]
     rw [hfold.2 j]
     have hcontribs : contribs K (part K S g) = collLanes st.ths (sgLanes st.ths.size g) site := by
       simp only [contribs, collLanes, sgLanes_eq, List.filterMap_filter, hR.size]
@@ -732,7 +732,7 @@ theorem fireSg_ext {st st' : St σ M} {g : Nat} (h : fireSg next st g = .ok st')
   · cases h
   simp only [Except.ok.injEq] at h; subst h
   refine ⟨rfl, Nat.le_refl _, ?_, List.prefix_refl _⟩
-  dsimp only; split <;> simp
+  simp only [St.sev_notes]; split <;> simp
 
 theorem fireSgs_ext : ∀ {gs : List Nat} {st st' : St σ M},
     gs.foldlM (fireSg next) st = .ok st' → Ext st st'
@@ -747,7 +747,7 @@ theorem fireRound_ext {st st' : St σ M} (h : fireRound next st = .ok st') : Ext
   fireSgs_ext next h
 
 theorem fireBarrier_ext {st st' : St σ M} (h : fireBarrier next st = .ok st') : Ext st st' := by
-  dsimp only [fireBarrier, St.ev] at h
+  dsimp only [fireBarrier, St.ev, St.sev] at h
   split at h
   · cases h
   simp only [Except.ok.injEq] at h; subst h
@@ -846,7 +846,7 @@ theorem fireBarrier_sim {n : Nat} {S0 : Nat → MTh σ M} {m0 : Loc → UInt8} {
       Rel next get n (barFire (kernel next n) x.S) x.m st'
         (XCfg.start (barFire (kernel next n) x.S) x.m) ∧
       st'.tg = st.tg ∧ st'.epoch = st.epoch + 1 ∧ st'.log = st.log ∧ st'.syncs = st.syncs := by
-  dsimp only [fireBarrier, St.ev] at h
+  dsimp only [fireBarrier, St.ev, St.sev] at h
   split at h
   · cases h
   simp only [Except.ok.injEq] at h; subst h

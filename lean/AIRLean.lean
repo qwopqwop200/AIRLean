@@ -24,6 +24,7 @@ import AIRLean.Check.PoisonBranch
 import AIRLean.Check.Race
 import AIRLean.Check.Relaxed
 import AIRLean.Check.Replay
+import AIRLean.Check.SyncRace
 import AIRLean.Check.Texture
 
 -- Coverage
