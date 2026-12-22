@@ -110,27 +110,34 @@ threadgroup. [tests/kernels/kernel_cmd.metal](../tests/kernels/kernel_cmd.metal)
   `rand` (seeded: [0, 1) for floats, [0, 100) for integers). `NAME=FILE.npy` binds the bytes
   of a NumPy file. A scalar argument such as `constant uint& n [[buffer(2)]]` is a buffer of one
   element: `--buf n=1:uint32:4096`.
-- Every buffer argument the kernel uses needs a `--buf`. Bind threadgroup-memory arguments with
-  `--tgmem INDEX=BYTES`, texture arguments with `--tex INDEX=WxH[xD][:FORMAT[:TYPE]]`, and
-  function constants with `--fc INDEX=TYPE:VALUE` (e.g. `--fc 0=bool:false`). The buffer is
-  exactly as long as its data, so the first byte past the end counts as out of bounds.
+- Every buffer, threadgroup-memory, and texture argument the kernel uses needs a `--buf`,
+  `--tgmem INDEX=BYTES`, or `--tex INDEX=WxH[xD][:FORMAT[:TYPE]]` binding (and the kernel must use
+  at least one buffer or texture argument). Bind function constants with `--fc INDEX=TYPE:VALUE`
+  (e.g. `--fc 0=bool:false`). The buffer is exactly as long as its data, so the first byte past
+  the end counts as out of bounds. Note that `buffer_1d` textures are not GPU-replayable (use
+  `--no-gpu`).
 - Multi-file shader projects and prebuilt libraries are supported: pass `-I DIR` for local
   `#include` search paths, `-D NAME[=VALUE]` for preprocessor macros, `--compile-commands FILE`
   or `--xcconfig FILE` to import build flags, `--std`, `--math-mode` (`safe`/`relaxed`/`fast`),
   `--fp32-math` (`fast`/`precise`), `--compile-flag`, `--msl-matrix` (compile across MSL
-  versions/math modes, optionally narrowed or checked with `--matrix-stds`, `--matrix-fast-math`,
-  `--matrix-verify`, and `--matrix-lean-parse`), `--list-kernels`, a compiled `.metallib` file directly instead of
-  `.metal`, `--spec LAUNCH.json` for a reusable JSON launch specification (see
+  versions in strict math mode by default; add `--matrix-fast-math` to also compile fast-math
+  cells, and optionally narrow or check with `--matrix-stds`, `--matrix-verify`, and
+  `--matrix-lean-parse`), `--list-kernels` (lists compute kernels for `.metallib`/metallib-backed
+  compiles, or all shader entry points for direct `.metal`), a compiled `.metallib` file directly
+  instead of `.metal`, `--spec LAUNCH.json` for a reusable JSON launch specification (see
   [examples/shader_project/launch_bug.json](../examples/shader_project/launch_bug.json)), or
   `--batch SPECS.jsonl` to run multiple launch specs from a JSONL file (one spec object per line,
   emitting an `airlean-kernel-batch` JSON document, or a schema-v1 findings document with
   `--findings-v1`).
 - Pass `--watch` (with optional `--watch-interval`) to re-check automatically whenever the
-  `.metal` file, any local `#include` header, or the `--spec` file is saved; after the initial
-  run, only findings that were added or resolved (`+` / `-`) are printed.
+  `.metal` file, a `#include` header under the source directory / `-I` / spec `"include"`, or the
+  `--spec` file is saved; after the initial run, only findings that were added or resolved
+  (`+` / `-`) are printed.
 
-The exit status and the output options (`--json`, `--report`, `--fail-on`, `--no-gpu`, the time
-limits) are those of `check`.
+In single-kernel mode, the exit status and the output options (`--json`, `--report`, `--fail-on`,
+`--no-gpu`, the time limits) are those of `check` (`--batch` supports `--json` and `--format` but
+not `--report`; `--msl-matrix` exits `0` or `1` and ignores `--report`, `--format`, and
+`--fail-on`).
 The fixed twin (`--kernel diff_fixed ... --buf n=1:uint32:4096`)
 prints `no findings in 1 of 1 launches` and exits 0.
 
@@ -283,7 +290,8 @@ airlean kernel --spec examples/shader_project/launch_bug.json --watch
 
 ## Native project recipes
 
-AIRLean records any non-SIP macOS process that dispatches Metal compute work. Because `/usr/bin/swift`
+AIRLean records any non-SIP macOS process that dispatches Metal compute, graphics render
+(vertex/fragment/mesh/object), or ray-tracing work. Because `/usr/bin/swift`
 and `/usr/bin/xcodebuild` are SIP-protected, build first and record the compiled executable or test
 bundle. Runnable templates live in [examples/native/](../examples/native/).
 
@@ -312,14 +320,21 @@ airlean check -- "$XCTEST" /path/to/pkg/.build/debug/MyPkgPackageTests.xctest
 
 ### Xcode (`xcodebuild build-for-testing`)
 
+See [docs/xcode.md](xcode.md) for complete Xcode Issue Navigator (`--format xcode`), `xctest`,
+Run Script Build Phase, and Scheme Test Post-action recipes:
+
 ```bash
 xcodebuild build-for-testing -scheme MyMetalApp -destination 'platform=macOS' \
   -derivedDataPath out/build/xcode CODE_SIGN_IDENTITY='-' ENABLE_HARDENED_RUNTIME=NO
-airlean check --resign-copy -- out/build/xcode/Build/Products/Debug/MyMetalApp.app
+# Record an ad-hoc built app directly (add --resign-copy only for hardened-runtime apps):
+airlean check --format xcode -- out/build/xcode/Build/Products/Debug/MyMetalApp.app/Contents/MacOS/MyMetalApp
+# Or record the compiled .xctest bundle:
+airlean check --format xcode -- "$(xcrun --find xctest)" out/build/xcode/Build/Products/Debug/MyMetalAppTests.xctest
 ```
 
 To run inside Xcode's Test action, copy the `export`ed variables from `airlean env --out /tmp/xcode-metal.jsonl`
-into your Scheme's **Test → Arguments → Environment Variables** (with Library Validation disabled or ad-hoc signing).
+into your Scheme's **Test → Arguments → Environment Variables** (with Library Validation disabled or ad-hoc signing;
+remember that Xcode Run Script phases strip Homebrew/uv/venv from `PATH`).
 
 ### Rust (`cargo test`)
 
@@ -332,7 +347,9 @@ for bin in $BINS; do airlean check -- "$bin" --nocapture; done
 ### `.metallib` build-phase integration
 
 Pair a compiled `.metallib` with a JSON launch spec (`airlean kernel --spec`) or call
-[examples/native/xcode_build_phase.sh](../examples/native/xcode_build_phase.sh) in an Xcode Run Script phase:
+[examples/native/xcode_build_phase.sh](../examples/native/xcode_build_phase.sh) (which emits
+`--format xcode` diagnostics when given `AIRLEAN`, `AIRLEAN_SPEC`, and `METALLIB`; see
+[docs/xcode.md](xcode.md#run-script-build-phase-metallib--metal-check)):
 
 ```bash
 xcrun -sdk macosx metal -c kernel.metal -o kernel.air

@@ -18,7 +18,7 @@ The final section lists additional support modules under `lean/AIRLean/`.
 interleavings and barriers, of Metal's command ordering, and so on. Some links from a model to the
 code that runs are proved (the Lean replay scheduler for clean runs, `GroupSpec.loop_run`; the
 monitor's step, `MonitorSound.mstep_o`; and Stage B's threadgroup loop invariants `runTg_defOK` /
-`runTg_hz_mono` in `FinderSound.lean`, while Stage B's `EvalDriver.runTg` concrete execution is
+`runTg_hz_mono` in `FinderSound.lean`, while Stage B's `Finder.runTg` concrete execution is
 differential/parity-tested against the scheduler and the GPU). The others, listed under "Trust
 base", are tested or measured, not proved: reading the recording, parsing the AIR, what the
 hardware does. A bug in one of them can make a verdict wrong while every theorem stays true.
@@ -40,8 +40,8 @@ airlean doctor                  # whether airlean-bin and its shims are built an
 cd lean && lake build airlean-test   # test-only helpers and boundsgen
 ```
 
-`lean/` is a Lake project on Lean 4.34.1 (~185k lines across 257 files under `lean/AIRLean/`,
-~193k lines across 285 `.lean` files total; a cold `lake build` takes several minutes on Apple
+`lean/` is a Lake project on Lean 4.34.1 (~194k lines across 263 files under `lean/AIRLean/`,
+~202k lines across 291 `.lean` files total; a cold `lake build` takes several minutes on Apple
 Silicon and uses ~1.4 GB in `lean/.lake`) with no dependency beyond Lean core (no Mathlib).
 `lean/lakefile.toml` defines **2 multicall `[[lean_exe]]` binaries** (listed in
 [lean/README.md](../lean/README.md)):
@@ -59,9 +59,9 @@ Silicon and uses ~1.4 GB in `lean/.lake`) with no dependency beyond Lean core (n
   `boundsgen`, `airparse`, `grouptest`, `floatcheck`, `shadowcheck`, `symbenum`, and `drtest`.
 
 To reproduce the axiom audit counts directly on any checkout, run
-`cd lean && lake env lean AxiomAudit.lean` (currently auditing `827` listed theorems and `59,420`
+`cd lean && lake env lean AxiomAudit.lean` (currently auditing `913` listed theorems and `61,322`
 library constants across the compiled `AIRLean` library; `scripts/lean_forbidden.py lean` checks
-all `285` `.lean` files including `lean/Cmd/`). Note that guard-level lemmas in
+all `291` `.lean` files including `lean/Cmd/`). Note that guard-level lemmas in
 `Verdict/Guards.lean` (such as `violation_rule`, `diffexec_pass`, and `gpu_validation_pass`) are
 rule-restatement theorems proving properties of the Lean guard predicates themselves rather than
 end-to-end hardware soundness.
@@ -114,9 +114,9 @@ by proof.
 | Stage C DEFINITE (`--symbolic`) | `leaneval --symb` (`Symb/Search.lean`, `Symb/Sizes.lean`) | `Symb.solve` (in `leaneval`; `symbcheck` answers the same formulas from text) with Lean's LRAT checker | `holds_of_check_opt`, `holds_of_opt_imm`; `concrete_sound_of_check_opt`, `concrete_sound_of_opt_imm`, `gepOK_concrete`, `privOK_concrete` for formulas built from the AIR (`oob-read`, `oob-write`, `div-by-zero`, `int-overflow`, symbolic-offset GEP and shared accesses, vectors/aggregates, scalar symbolic private `alloca` slots, helper calls); `tabQuery_eval_iff`, `tabQuery_unsat_of_check_opt`, `tabQuery_implies_of_check_opt`, `tabQuery_undef_use_sound`, `amem_cut_cells_spec`, `insPath_sound`, `vec_extract_insert_sound` (`Symb/TabSound.lean`) | none beyond Trust base | the recording reader, the Lean AIR parser, `Tab.cone` loop invariants, and the `Symb/Search.lean` launch/formula setup (unproved `to_query` fallbacks are capped to SUSPECT) |
 | Inter-dispatch: dispatch race, host race, launch limit, GPU error, unwritten read | `airlean/hazard` (access sets from the Lean finder, `leaneval`) | `hazardcheck` | `definite_sound`, `verdictFast_eq`, `pairs_complete`, `race_definite`, `conflict_definite`, `capTier_strong` | A-CMD; the M4 ordering measurement (`hM4`) | the access sets and AIR facts Python sends |
 | Metal API: use after free, concurrent use, validation | the recorder's events | `apicheck` | `definite_sound`, `excluded_access`, `concurrent_sound`, `residency_complete` | A-OBS, A-REPORT, A-RETAIN, A-RES, A-ACCESS | the AIR facts `quiet` and `uses` |
-| Stage A and D CONFIRMED; tier guards, preview gate, known-bug labels; grid-axis wrap | `airlean/gpu/check.py`, `airlean/gpu/diffexec.py` (its reference run is `leaneval`'s stage D mode), `airlean/engine/findings.py`, `airlean/engine/pipeline.py` (`check_launch`) | `verdictcheck` | `Verdict/Guards.lean`, `Verdict/Diffexec.lean`, `Verdict/StageA.lean`, `Verdict/StageD.lean` | the GPU observations; the 2^32 grid wrap | `Verdict/Py.lean`'s model of Python values |
-| Float-CAS lint DEFINITE | `verdictcheck` `lint` (`airlean/air/lint.py` asks and words the finding) | `verdictcheck` `lint` | `findings_sound` | none beyond Trust base | the Lean AIR parser |
-| CONFIRMED from GPU observations alone (fuzz GPU errors and worker crashes, metamorphic, boundary rows, large stride, large tensor, ggml) | the fuzzer, the bench, the ggml audit | `verdictcheck` `observed` | `confirmed_all` and one theorem per path | the observations | that a producer sends the runs it judged by |
+| Stage A and D CONFIRMED; tier guards, preview gate, hardware gate, verdict seal verification, known-bug labels, live validation, build-fail, kernel-identity, grid-axis wrap, AIR info | `airlean/gpu/check.py`, `airlean/gpu/diffexec.py` (its reference run is `leaneval`'s stage D mode), `airlean/engine/findings.py`, `airlean/engine/pipeline.py` (`check_launch`), `airlean/lean/{seal,airinfo}.py` | `verdictcheck` | `Verdict/Guards.lean`, `Verdict/Diffexec.lean`, `Verdict/StageA.lean`, `Verdict/StageD.lean`, `Verdict/Seal.lean` | the GPU observations; hardware profiles (`Verdict/HwProfiles.lean`); the 2^32 grid wrap | `Verdict/Py.lean`'s model of Python values |
+| Float-CAS & sentinel lints DEFINITE | `verdictcheck` `lint` (`airlean/air/lint.py` asks and words the finding) | `verdictcheck` `lint` | `findings_sound` | none beyond Trust base | the Lean AIR parser |
+| CONFIRMED from GPU observations alone (15 paths in `Observed.lean`: `gpu-error`, `worker-crash`, `metamorphic`, `boundary-rows`, `large-stride`, `large-tensor`, `ggml`, `fuzz`, `harness`, `call-order`, `non-interference`, `layout-replay`, `random-invariant`, `ggml-exact`, `fused-dag`) | the fuzzer, the bench, noninterference/layout/op checks, the ggml audit | `verdictcheck` `observed` | `confirmed_all` and one theorem per path | the observations | that a producer sends the runs it judged by |
 | Fuzz value CONFIRMED | `airlean/fuzz` | `fuzzcheck` (the elements) and `verdictcheck` `observed` `fuzz` (the gate) | `judge_num_sound`, the bound theorems, `dotU_sound`, `rule_confirmed` | library ulps, flush slack, the exponential model, analysis facts | the Winograd tile term; addmm, masked and quantized underflow |
 | 32-bit index overflow DEFINITE (`python -m airlean.checks.overflow` with a recording) | `overflowcheck`: the interval check, then a search (`Overflow/Search.lean`, CaDiCaL with checked LRAT) of the rest for SUSPECT reports | `overflowcheck` | `inv_sound`, `clean_sound`, `run_sound`, `definite_sound`, the lowering's constructs | none beyond Trust base | the Lean AIR parser; the composition of the lowering; the interval analysis (checked, not verified) |
 | NaN origin, precision sites (leads and SUSPECT only) | `airlean/checks/nan.py` (snapshots); the instruction searches in Lean (`leaneval --births`, `--precision`) | `nancheck` | `origin_named`, `birth_impossible`, `site_reported` | none beyond Trust base | the snapshot counts; the Lean evaluator's values (`Nan/Run.lean`, not proved) |
@@ -256,8 +256,8 @@ CaDiCaL are not on the list: a wrong proposal or a wrong SAT answer is rejected 
 
 ## Theorems
 
-All theorems in the compiled `AIRLean` library (`891` listed in `AxiomAudit.lean`, `60,446` library
-constants audited) use only the three standard axioms, and all `289` `.lean` files (including
+All theorems in the compiled `AIRLean` library (`913` listed in `AxiomAudit.lean`, `61,322` library
+constants audited) use only the three standard axioms, and all `291` `.lean` files (including
 `lean/Cmd/`) pass `scripts/lean_forbidden.py` with no `sorry` and no `native_decide`
 ([Axioms](#axioms)). Each table row names a file under `lean/AIRLean/` and headline theorems in it.
 
@@ -517,7 +517,7 @@ them only if it meets these conditions. The Lean finder (`Sem/Finder.lean`, its 
 `Sem/RaceDet.lean`) and the reference interpreter (`tests/sem_ref/machine.py`, whose function
 names are cited below) both implement them; the finder is tested against the interpreter
 ([developer.md#leandiff](developer.md#differential-tests-of-the-lean-evaluator)), and the Lean scheduler is proved to produce executions of the model
-for clean runs (`Sem/GroupSpec.lean`, `GroupSpec.loop_run`).
+for clean runs (`Sem/GroupSpec.lean`, `Group.loop_run` / `GroupSpec.loop_run`).
 
 1. Race-check intervals run from barrier to barrier.
 2. A barrier fires only when all unfinished threads wait at the same barrier; otherwise the run
@@ -617,7 +617,7 @@ measured, [apple-gpu.md](apple-gpu.md) has the probe and the command to run it a
   `Model/Barriers.lean`; infinite executions of the data-race model are outside it.
 - In the model, a collective inside a branch with inactive-but-unfinished lanes gets stuck.
 - That the stage B run produces executions of these models is stated by the conditions above,
-  proved for the Lean scheduler's clean runs (`GroupSpec.loop_run`) and otherwise tested
+  proved for the Lean scheduler's clean runs (`Group.loop_run` / `GroupSpec.loop_run`) and otherwise tested
   (differential tests against the reference interpreter, bit-exact comparisons with the GPU in
   `tests/sem/test_sem_gpu.py`).
 
@@ -700,21 +700,26 @@ python3 scripts/lean_forbidden.py lean   # no sorry, admit, native_decide, axiom
 cd lean && lake build && lake env lean AxiomAudit.lean
 ```
 
-`scripts/lean_forbidden.py` scans every Lean file (comments and strings removed) for `sorry`,
-`admit`, `native_decide`, `ofReduceBool`, `ofReduceNat`, `trustCompiler`, an `axiom` declaration,
-`bv_decide`, `implemented_by`, `extern`, `unsafe` and `debug` options (`skipKernelTC`);
-`tests/lean/test_lean_forbidden.py` runs the same scan in the fast suite.
+`scripts/lean_forbidden.py` scans every Lean file (comments and string literals — preserving
+interpolated string `{...}` expressions — removed, plus `lean/lakefile.toml` for forbidden flags)
+for `sorry`, `sorryAx`, `mkSorry`, `byAsSorry`, `admit`, `admitGoal`, `native_decide`,
+`ofReduceBool`, `ofReduceNat`, `trustCompiler`, `skipKernelTC`, an `axiom` / `axiomDecl`
+declaration, `addDecl`, `addAndCompile`, `addDeclWithoutChecking`, `bv_decide`, `csimp`,
+`implemented_by`, `extern`, `unsafe`, and `debug.*` options; `tests/lean/test_lean_forbidden.py`
+runs the same scan in the fast suite.
 
 `lean/AxiomAudit.lean` checks the theorems themselves. It checks that every theorem in its
 representative `#audit_axioms` list exists (and `tests/lean/test_lean.py::test_axiom_audit_theorems_and_modules_are_in_docs`
 checks that every listed theorem and library module appears in this page), and its second pass
-audits **every** constant of the library (all `AIRLean` and `AIRLean.*` modules — tens of thousands
-of constants, including theorems from the tables above that are not individually repeated in
-`#audit_axioms`) to ensure none depends on any axiom beyond `propext`, `Classical.choice`, and
-`Quot.sound`; on success it prints a line starting with `axiom audit:`. CI runs
+audits **every** safe (non-`unsafe`) constant of the library (all `AIRLean` and `AIRLean.*` modules
+— tens of thousands of constants, including theorems from the tables above that are not
+individually repeated in `#audit_axioms`) to ensure none depends on any axiom beyond `propext`,
+`Classical.choice`, and `Quot.sound` (while `scripts/lean_forbidden.py` forbids `unsafe` across all
+Lean files); on success it prints a line starting with `axiom audit:`. CI runs
 `lake env lean AxiomAudit.lean` after the build alongside `leanchecker` and
-`scripts/lean_interp_crosscheck.py` (`.github/workflows/lean.yml`), and so does
-`tests/lean/test_lean.py::test_axiom_audit`. Add each new headline theorem to the `#audit_axioms` list
+`scripts/lean_interp_crosscheck.py` (`.github/workflows/lean.yml`), and `tests/lean/test_lean.py::test_axiom_audit`
+runs `lake env lean AxiomAudit.lean` in the fast suite (`scripts/preflight.sh` runs it directly and
+deselects the duplicate pytest). Add each new headline theorem to the `#audit_axioms` list
 at the end of `lean/AxiomAudit.lean`.
 
 ## Support modules

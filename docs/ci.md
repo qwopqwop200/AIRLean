@@ -38,7 +38,7 @@ permissions:
 
 jobs:
   airlean:
-    runs-on: macos-latest
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -90,7 +90,7 @@ jobs:
 | `upload-sarif` | `"true"` | Upload the generated SARIF 2.1.0 file via `github/codeql-action/upload-sarif`. Set `"false"` if the repository does not use Code Scanning or lacks `security-events: write`. |
 | `python-version` | `"3.12"` | Non-system Python version provisioned via `uv` for AIRLean's isolated virtual environment. |
 | `extra-args` | `""` | Extra flags forwarded to `airlean analyze` (parsed with `shlex.split`, e.g. `--quick --symbolic --allow-empty --suppress .airlean-suppress.toml`). If `--allow-empty` is present, it is also forwarded to `airlean record`. |
-| `airlean-version` | `""` | Package specifier to install (`""` installs `airlean`; pass a version such as `1.0.0`, a requirement such as `airlean==1.0.0`, or a local checkout path such as `.`). |
+| `airlean-version` | `""` | Package specifier to install (`""` installs `airlean`; pass a PyPI version such as `1.1.0` or requirement such as `airlean==1.1.0`; for a local source checkout you must also provide prebuilt Lean binaries or run `airlean setup --lean`). |
 | `sarif-category` | `airlean` | Category passed to `github/codeql-action/upload-sarif` (set distinct categories when running multiple AIRLean jobs in a matrix). |
 | `working-directory` | `"."` | Directory in which `airlean record` and `airlean analyze` execute. |
 | `no-gpu` | `auto` | Controls Stage A GPU validation replay: `auto` probes `airlean doctor --json` and disables Stage A (`AIRLEAN_NO_GPU=1 --no-gpu`) when no Apple GPU is present; `true` always disables Stage A; `false` keeps Stage A enabled. |
@@ -123,33 +123,34 @@ AIRLean separates findings into three tiers ([findings.md#tiers](findings.md#tie
 | `confirmed` | `--fail-on confirmed` | `CONFIRMED` findings (requires an Apple Silicon GPU runner) |
 | `confirmed,definite` | `--fail-on confirmed,definite` | `CONFIRMED` or `DEFINITE` findings |
 | `confirmed,definite,suspect` | `--fail-on confirmed,definite,suspect` | Any unsuppressed finding tier |
-| `none` | *(omitted; findings exit `1` mapped to `0`)* | Usage (`2`), untrustworthy run (`3`), or tool (`4`) errors only — SARIF and annotations are still uploaded |
+| `none` | *(omitted; workflow exit `1` mapped to `0`; JSON/SARIF still records raw `exit_code: 1`)* | Usage (`2`), untrustworthy run (`3`), or tool (`4`) errors only — SARIF and annotations are still uploaded |
 
 SARIF upload always runs before exit-code enforcement (`if: always()`), so findings still appear in
 GitHub Code Scanning and PR annotations even when the workflow fails on `fail-on`.
 
 ## Hosted macOS runners vs. self-hosted Apple Silicon runners
 
-- **GitHub-hosted macOS runners (`macos-latest`, `macos-15`, `macos-26`)**: GitHub-hosted macOS VMs
-  expose a paravirtual Metal device rather than a physical Apple GPU. With `no-gpu: auto` (the
-  default), the action checks `airlean doctor --json`, sets `AIRLEAN_NO_GPU=1`, and passes
-  `--no-gpu` to `airlean analyze`. This runs **Stage B** (Lean 4 AIR evaluator), inter-dispatch
-  ordering checks, and optional **Stage C** (`extra-args: --symbolic`) without Stage A GPU
-  validation replay. The coverage block reports `GPU validation: not run`, and `DEFINITE` findings
-  are reported as usual.
-- **Self-hosted Apple Silicon runners (M1–M5 Macs)**: When a physical Apple GPU is available,
-  `no-gpu: auto` (or `no-gpu: false`) runs full **Stage A + Stage B** (and optional **Stage C** /
-  **Stage D** via `extra-args`), enabling Metal shader validation, per-run canaries, and
-  `CONFIRMED` findings. See [compat.md](compat.md#chips-and-macos) for tested macOS builds and
-  hardware profiles.
+- **GitHub-hosted macOS runners (`macos-26`)**: Building the Metal 4 recorder requires Xcode 26+
+  (`macos-26`). GitHub-hosted macOS VMs expose a paravirtual Metal device rather than a physical
+  Apple GPU. With `no-gpu: auto` (the default), the action checks `airlean doctor --json`, sets
+  `AIRLEAN_NO_GPU=1`, and passes `--no-gpu` to `airlean analyze`. This runs **Stage B** (Lean 4 AIR
+  evaluator), inter-dispatch ordering checks, and optional **Stage C** (`extra-args: --symbolic`)
+  without Stage A GPU validation replay. The coverage block reports `GPU validation: not run`, and
+  `DEFINITE` findings are reported as usual.
+- **Self-hosted Apple Silicon runners (M1–M6 Macs)**: When a physical Apple GPU is available,
+  `no-gpu: auto` (or `no-gpu: false`) runs full **Stage A + Stage B** plus the default budgeted
+  **Stage D** sample (and optional **Stage C** / full **Stage D** via `extra-args`), enabling Metal
+  shader validation, per-run canaries, and `CONFIRMED` findings. See
+  [compat.md](compat.md#chips-and-macos) for tested macOS builds and hardware profiles.
   - **Security note**: Never attach a self-hosted Mac runner to untrusted `pull_request` or
     `pull_request_target` workflows from public forks; restrict self-hosted GPU runners to trusted
     branches or manual dispatch.
 
 ## Suppressions and configuration
 
-`airlean analyze` automatically loads `.airlean.toml` / `airlean.toml` / `[tool.airlean]` in
-`pyproject.toml` and `.airlean-suppress.toml` from `working-directory`
-([usage.md#in-ci](usage.md#in-ci)). Suppressed findings remain visible in SARIF and JSON outputs
+`airlean analyze` automatically discovers `.airlean.toml` / `airlean.toml` / `[tool.airlean]` in
+`pyproject.toml` and `.airlean-suppress.toml` starting from `working-directory` and walking upward
+to the repository root ([usage.md#in-ci](usage.md#in-ci)). Suppressed findings remain visible in
+SARIF and JSON outputs
 with their suppression reason, but are excluded from `definite-count`, `confirmed-count`,
 `suspect-count`, and the `fail-on` exit status.

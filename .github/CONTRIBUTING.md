@@ -16,9 +16,9 @@ uv pip install --python .venv/bin/python -e ".[test]"
 .venv/bin/airlean setup --lean     # the Lean proofs and airlean-bin (12 runtime subcommands)
 ```
 
-The requirements are those of the [README's quick start](../README.md#quick-start): an Apple
-silicon Mac with Xcode and the Metal toolchain, a non-system Python (Homebrew, uv, conda;
-`/usr/bin/python3` is SIP-protected and cannot be recorded) and elan. Lean decides every
+The source-development requirements are an Apple silicon Mac with Xcode and the Metal toolchain,
+a non-system Python (Homebrew, uv, conda; `/usr/bin/python3` is SIP-protected and cannot be
+recorded), and elan (wheel users do not need elan; see the [README's quick start](../README.md#quick-start)). Lean decides every
 verdict: a run without a current Lean binary exits 4. The test session builds `airlean-bin`
 (`tests/conftest.py`), and a test that needs one of the 12 test-only subcommands of `airlean-test`
 (declared in `lean/lakefile.toml`) builds `airlean-test`. Optional: `airlean setup --mlx-air <installed version>
@@ -36,24 +36,28 @@ Tests whose requirement is missing (a Metal device, local data, `xcrun metal`) s
 automatically; without `lake` they fail, since every check needs the Lean executables. The
 markers are listed in [docs/developer.md](../docs/developer.md#tests).
 
-Before a change merges, `scripts/preflight.sh` must pass locally. It stops at once without
-`lake`, then runs `ruff`, `uv lock --check`, `scripts/arch_lint.py`,
-`scripts/sync_hw_profiles.py --check`, `scripts/lean_forbidden.py lean`,
+Before a change merges, `scripts/preflight.sh` must pass locally. Unless `AIRLEAN_PREBUILT_LEAN=1`
+is set, it stops at once without `lake`, then runs `ruff`, `uv lock --check`,
+`scripts/arch_lint.py`, `scripts/sync_hw_profiles.py --check`, `scripts/lean_forbidden.py lean`,
 `cd lean && lake env lean AxiomAudit.lean`, `scripts/prepublish_audit.py`, and the fast suite on
-Python 3.11 and 3.13 (venvs under `out/preflight/`), fails if the Metal toolchain is missing or
-any unexpected test is skipped outside `tests/skip_baseline.json`, and checks the recorder with
-ASan, UBSan, TSan (`scripts/tsan_stress.m`), and `clang --analyze`
-(`scripts/sanitize_recorder.sh`). In GitHub Actions, `.github/workflows/ci.yml` builds both
-`airlean-bin` and `airlean-test`, runs `scripts/preflight.sh --only checks,recorder` with
-`AIRLEAN_SKIP_AXIOM_AUDIT=1` (delegating `AxiomAudit.lean` to `.github/workflows/lean.yml` on
-`ubuntu-latest`), and runs `scripts/preflight.sh --only tests --py "3.13"` on PRs (the Python
+Python 3.11 and 3.13 (venvs under `out/preflight/`, deselecting `test_axiom_audit` since
+`AxiomAudit.lean` is checked directly), fails if the Metal toolchain is missing or any unexpected
+test is skipped outside `tests/skip_baseline.json`, and checks the recorder with ASan, UBSan,
+TSan (`scripts/tsan_stress.m`), and `clang --analyze` (`scripts/sanitize_recorder.sh`). In GitHub
+Actions, `.github/workflows/ci.yml` runs on a single `macos-26` VM (`Checks, recorder & fuzzer (no
+GPU)`), building `airlean-bin` and `airlean-test`, running `scripts/preflight.sh --only
+checks,recorder,tests --py "3.13"` with `AIRLEAN_SKIP_AXIOM_AUDIT=1` (delegating `AxiomAudit.lean`
+to `.github/workflows/lean.yml` on `ubuntu-latest`), and executing the fuzzer FP-guard test;
+`Tests (py3.13)` is a lightweight `ubuntu-latest` status gate depending on that job (the Python
 3.11 + 3.13 test matrix runs in `.github/workflows/release.yml` and on `workflow_dispatch`).
 
 ## Pull requests
 
 Do not commit or push directly to `main`; always work on a dedicated branch and keep it up to date
 with `main`. Required PR CI checks are `Checks, recorder & fuzzer (no GPU)` and `Tests (py3.13)`
-(plus `Lean proofs` from `.github/workflows/lean.yml` when Lean files change).
+(plus `Lean proofs` from `.github/workflows/lean.yml` when `lean/**`, `airlean/lean/exe.py`,
+`scripts/lean_forbidden.py`, `scripts/lean_interp_crosscheck.py`, `scripts/lean_mutants.py`, or
+`.github/workflows/lean.yml` change).
 
 Before opening a pull request, verify:
 
@@ -93,16 +97,20 @@ Before opening a pull request, verify:
   [GitHub Releases](https://github.com/qwopqwop200/AIRLean/releases)).
 - Keep `airlean dev regress` green: bug workloads must be found, controls must stay clean.
 - **A change under `lean/`** must keep the proofs free of shortcuts. From the repository root,
-  `python3 scripts/lean_forbidden.py lean` prints one line per use of `sorry`, `admit`,
-  `native_decide`, `ofReduceBool`, `ofReduceNat`, `trustCompiler`, `skipKernelTC`, an `axiom`
-  declaration, `bv_decide`, `implemented_by`, `extern`, `unsafe` or a debug option (and exits 1),
+  `python3 scripts/lean_forbidden.py lean` prints one line per use of `sorry`, `sorryAx`,
+  `mkSorry`, `byAsSorry`, `admit`, `admitGoal`, `native_decide`, `ofReduceBool`, `ofReduceNat`,
+  `trustCompiler`, `skipKernelTC`, an `axiom` / `axiomDecl` declaration, `addDecl`,
+  `addAndCompile`, `addDeclWithoutChecking`, `bv_decide`, `csimp`, `implemented_by`, `extern`,
+  `unsafe`, or a `debug.*` option (see `FORBIDDEN` in `scripts/lean_forbidden.py`; exits 1),
   and `cd lean && lake build && lake env lean AxiomAudit.lean` fails unless every theorem it lists
-  exists and every library constant uses no axiom beyond `propext`, `Classical.choice` and
+  exists and every safe library constant uses no axiom beyond `propext`, `Classical.choice` and
   `Quot.sound`. CI (`.github/workflows/lean.yml`) runs both along with `lake env leanchecker AIRLean`,
   `scripts/lean_interp_crosscheck.py`, and `scripts/lean_mutants.py --proof-only` (8-mutant subset on
   PRs; a scheduled/manual `mutants-weekly` job runs the full 60-mutant campaign); the fast suite
-  runs `tests/lean/test_lean_forbidden.py` and `tests/lean/test_lean.py::test_axiom_audit`. Add
-  each new theorem of [docs/lean.md](../docs/lean.md)'s table to the list in `lean/AxiomAudit.lean`.
+  runs `tests/lean/test_lean_forbidden.py` and `tests/lean/test_lean.py::test_axiom_audit`
+  (`scripts/preflight.sh` runs `AxiomAudit.lean` directly and deselects `test_axiom_audit` to avoid
+  running it twice). Add each new theorem of [docs/lean.md](../docs/lean.md)'s table to the list in
+  `lean/AxiomAudit.lean`.
 
 ## Bugs found in other projects
 
@@ -174,11 +182,11 @@ Once an upstream issue, pull request or fixing commit describes the bug:
 
 Areas intentionally out of scope for AIRLean (revisited only with strong new evidence):
 
-- **Graphics & Apple internals:** render, vertex, fragment, mesh, and tile shaders; Apple-private GPU intrinsics; value bugs inside Apple MPS/MPSGraph/Core Image/ANE kernels (MPS launches stay capped at `SUSPECT`).
-- **GPU-encoded indirect commands:** `MTLIndirectComputeCommand` is write-only on the host, so GPU-encoded indirect work stays reported as `cannot check`.
+- **Apple internals & unrecorded render/compute paths:** tile shaders, Metal 4 render encoders, Apple-private GPU intrinsics, and value bugs inside Apple MPS/MPSGraph/Core Image/ANE kernels (MPS launches stay capped at `SUSPECT`).
+- **Unrecorded indirect commands:** indirect command buffers whose encoding was not observed by the recorder stay reported as `cannot check` (GPU-written ICBs encoded within a recorded session are replayed in Stage A as `icb_exec`).
 - **Non-Apple-silicon targets:** non-Apple GPUs, older macOS versions, iOS Simulator, Mac Catalyst, and Rosetta.
 - **Noisy or speculative checks:** LLM-as-judge oracles, data-independent result caching (risks false cleans), invalid-argument crash fuzzing, ported CUDA race detectors, and performance verdicts in the exit code.
-- **Extra packaging & hosted GPU infra:** Homebrew/conda/Docker, editor extensions, standalone docs sites, hosted/self-hosted GPU CI servers, and automated upstream issue filing.
+- **Extra packaging & hosted GPU infra:** Homebrew/conda/Docker, standalone docs sites, hosted/self-hosted GPU CI servers, and automated upstream issue filing.
 
 ## License
 

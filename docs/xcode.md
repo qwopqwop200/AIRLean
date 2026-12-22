@@ -3,11 +3,12 @@
 AIRLean's `--format xcode` output emits single-line diagnostics in the format Xcode's Issue Navigator parses:
 
 ```text
-/abs/path/to/file.metal:line:col: error|warning: [AIRLean <TIER> <kind>] <message>
+/abs/path/to/file.metal:line:col: error|warning: [AIRLean <TIER> <kind>] in <kernel> [(<context>)]: <message>
+<airlean>:1:1: warning: [AIRLean NOTE] <untrustworthy-run note>
 ```
 
-- **Severity**: `CONFIRMED` and `DEFINITE` findings emit `error`; `SUSPECT` findings (and untrustworthy-run notes) emit `warning`. Suppressed findings are omitted.
-- **Paths & columns**: relative paths are resolved against the document's `cwd` (or the current working directory) to absolute paths so clicking an issue in Xcode jumps directly to the `.metal` line. Missing columns and lines default to `1`. Findings without a source file fall back to `<kernel>:1:1:` so no finding is silently dropped.
+- **Severity**: `CONFIRMED` and `DEFINITE` findings emit `error`; `SUSPECT` findings and run notes (`<airlean>:1:1: warning: [AIRLean NOTE] ...`) emit `warning`. Suppressed findings are omitted.
+- **Paths & columns**: relative paths are resolved against the document's `cwd` (or the current working directory) to absolute paths so clicking an issue in Xcode jumps directly to the `.metal` line. Missing columns and lines default to `1`. Findings without a source file fall back to `<kernel>:1:1:` (or `<airlean>:1:1:` if no kernel name is present) so no finding is silently dropped.
 - **Commands**: `--format xcode` (stdout) and `--format xcode:FILE` work with `airlean check`, `airlean analyze`, `airlean kernel`, and `airlean report` ([Output formats](usage.md#output-formats)).
 
 > **Note on Xcode's stripped environment**: Xcode runs build phases and scheme scripts with a minimal `PATH` that excludes Homebrew, `uv`, and project virtualenvs, and `/usr/bin/python3` cannot be recorded. In Run Script phases and scheme actions, either invoke `.venv/bin/airlean` by absolute path or prepend your toolchain directory to `PATH` (for example `export PATH="/opt/homebrew/bin:$HOME/.local/bin:$PATH"`).
@@ -39,7 +40,7 @@ To drive tests via `xcodebuild test-without-building` instead (for example when 
 You can also convert any previously saved findings JSON into Xcode diagnostics at any time:
 
 ```bash
-airlean report out/results/check/latest.json --format xcode
+airlean report findings.json --format xcode
 ```
 
 ## 2. Swift Package Manager (`swift test`)

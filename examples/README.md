@@ -77,12 +77,10 @@ airlean kernel --spec examples/shader_project/launch_bug.json --no-gpu
 airlean kernel --spec examples/shader_project/launch_fixed.json --no-gpu
 ```
 
-## GitHub Action PR-mode example
+## GitHub Action examples
 
-The GitHub Action and its drop-in PR-mode workflow live in the companion
-[qwopqwop200/airlean-action](https://github.com/qwopqwop200/airlean-action) repository
-(`uses: qwopqwop200/airlean-action@main`, or pin a commit SHA / `@v1` once tagged; see
-[examples/airlean-pr.yml](https://github.com/qwopqwop200/airlean-action/blob/main/examples/airlean-pr.yml)).
+- **In-repo composite action ([`action.yml`](../action.yml), [docs/ci.md](../docs/ci.md))**: drop-in `uses: qwopqwop200/AIRLean@v1` step for `airlean record` + `airlean analyze` + SARIF 2.1.0 upload and GitHub annotations.
+- **Standalone PR-mode action ([qwopqwop200/airlean-action](https://github.com/qwopqwop200/airlean-action))**: adds `kernel`, `pytest`, and `osv` modes plus baseline caching (`uses: qwopqwop200/airlean-action@main`, see [examples/airlean-pr.yml](https://github.com/qwopqwop200/airlean-action/blob/main/examples/airlean-pr.yml)).
 
 ## Native project recipes (`native/`)
 

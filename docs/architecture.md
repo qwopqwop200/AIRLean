@@ -1,6 +1,6 @@
 # Architecture
 
-AIRLean finds bugs in compiled Apple Metal compute kernels (AIR) as real programs launch them
+AIRLean finds bugs in compiled Apple Metal compute kernels, graphics render pipelines, and ray-tracing dispatches (AIR) as real programs launch them
 (MLX, PyTorch MPS, llama.cpp, ...); a CONFIRMED or DEFINITE finding is intended to be a real bug (subject to the trust base and hardware profiles). This page is for contributors: the
 goals, how a run flows through the modules, what Python does and what Lean decides, the
 semantics stage B uses, the design decisions, the trust base and the known risks.
@@ -15,7 +15,7 @@ semantics stage B uses, the design decisions, the trust base and the known risks
 ## Goals and non-goals
 
 Goals:
-1. Catch real defects in real Metal compute kernels ([BUGS.md](../BUGS.md) is the
+1. Catch real defects in real Metal compute kernels, render pipelines, and ray-tracing dispatches ([BUGS.md](../BUGS.md) is the
    yardstick).
 2. Analyse kernels as shipped, without changing their sources or the program that launches
    them.
@@ -24,7 +24,8 @@ Goals:
 4. Show that it works by finding upstream-fixed bugs unaided on the versions before the fix,
    and showing that the finding disappears with the fixed kernel.
 
-Non-goals: graphics shaders, texture filtering and ray tracing; verifying kernel generators
+Non-goals: texture filtering (`sample`/`gather`), custom ray-tracing intersection function tables
+and user payload pointers, Metal 4 render encoders, and tile shaders; verifying kernel generators
 (MLX `mx.compile`, PyTorch Inductor) as such, rather than the kernels a program generates and
 launches; proving Apple's AIR-to-machine-code compiler correct (differential testing checks
 it: stage D and the random kernels of [apple-gpu.md](apple-gpu.md) 4.11).
@@ -74,10 +75,14 @@ Both go through `analyze.run_pipeline`.
       |
       v
  analyze.analyze_dispatches, per selected launch:
-      +--> stage A: GPU replay (airlean/gpu/check.py, airlean/gpu/runner.py)
-      |      - out-of-bounds accesses through Metal's shader validation layer
+      +--> stage A: GPU replay (airlean/gpu/check.py, airlean/gpu/runner.py, raytrace.py, render_replay.py)
+      |      - out-of-bounds accesses, stack overflows, and tensor-alignment faults through Metal's
+      |        shader validation layer
+      |      - offscreen render replay (render_replay.py) for vertex/fragment/mesh/object draws
+      |      - hardware MTLAccelerationStructure reconstruction (raytrace.py; motion accel stays
+      |        inexact/SUSPECT) and optional SUSPECT-only hit-guided ray fuzzing
       |      - outputs of earlier dispatches of a command buffer chained into later inputs,
-      |        through the blit copies and fills of the events file
+      |        through the blit copies and fills of the events file (and GPU-written ICBs)
       |      - repeated runs with identical inputs expose nondeterminism
       |      - Apple code: sentinel guards after its buffers (SUSPECT only)
       |      - the reconstructed inputs are handed to stage B
@@ -95,15 +100,17 @@ Both go through `analyze.run_pipeline`.
       |      - a launch Lean does not take is "not analysed", with its reason
       +--> optional stage C (--symbolic): symb/ asks leaneval --symb for all threads of a
              launch stage B did not run whole; leaneval checks the CaDiCaL LRAT proof in-process
+             (term-table / SVal / AMem.cut / undef-use translation soundness in Symb/TabSound.lean)
       |
       +--> benign race dismissal (analyze.dismiss_benign_races, Model/BenignRaces.lean)
       +--> optional --triage (analyze.triage_suspects)
       +--> with the GPU (always): out-of-bounds accesses past a buffer confirmed by a neighbour
       |    fill (analyze.confirm_by_fill, preview)
       +--> airlean-check (verify.lean_replay) replays the witness threadgroup of every stage B
-      |    fault, race and other replayable finding; one it cannot confirm becomes SUSPECT
-      +--> Apple cap (pipeline.cap_apple), findings.guard_tiers, and DEFINITE OOB
-      |    controllability labels (controllability.py)
+      |    fault, race (including fence and ordered-atomic races via Check/SyncRace.lean), and
+      |    other replayable finding; one it cannot confirm becomes SUSPECT
+      +--> Apple cap (pipeline.cap_apple), findings.guard_tiers, DEFINITE OOB controllability
+      |    labels (controllability.py), and cross-oracle disagreement tracking
       v
  inter-dispatch checks (hazard/, on the events file): dispatch races, host races, launch
       limits, GPU errors, unwritten reads; access sets from leaneval runs of every
@@ -124,9 +131,9 @@ Both go through `analyze.run_pipeline`.
       |    (kernelid.py), and CPU-vs-GPU op checks (opcheck.py)
       v
  caps and gates again (cap_apple, cap_untested, gate_preview), findings.guard_tiers,
- seal.verify_seals, label_known (verdictcheck); covcheck.py ->
+ seal.verify_seals, label_owners, label_known (verdictcheck); covcheck.py ->
  coveragecheck counts the coverage block, --require-coverage, and kernel coverage support; output.py (and airlean/report/html.py)
- writes text, JSON, SARIF, JUnit, Markdown, HTML, GitHub and suppression files
+ writes text, JSON, SARIF, JUnit, Markdown, HTML, GitHub, Xcode and suppression files
 ```
 
 Outside `check` and `analyze`, Lean also decides `airlean nan-origin` and `analyze --precision`
@@ -139,9 +146,9 @@ Recording:
 
 | Path | Role |
 |---|---|
-| `airlean/record/interpose.m` | Objective-C dylib. Swizzles the methods of the concrete device, library, pipeline, encoder and command buffer classes. Records runtime-compiled sources, metallib paths, function constants, bindings and snapshots, dispatch sizes, and the ordering trace ([recording-format.md](recording-format.md#events-lines)). Marks a snapshot invalid when an earlier dispatch of a command buffer that has not completed may have written the buffer, or while the command buffer waits for an event not yet signalled. Follows indirect command buffers encoded on the CPU and emits one dispatch per executed command. |
+| `airlean/record/interpose.m` | Objective-C dylib. Swizzles the methods of the concrete device, library, compute/render/mesh pipeline, encoder (compute, render, acceleration-structure, blit, Metal 4 ML) and command buffer classes. Records runtime-compiled sources, metallib paths, function constants, bindings and snapshots, acceleration-structure builds, dispatch/draw sizes, and the ordering trace ([recording-format.md](recording-format.md#events-lines)). Marks a snapshot invalid when an earlier dispatch of a command buffer that has not completed may have written the buffer, or while the command buffer waits for an event not yet signalled. Follows indirect command buffers (both CPU-encoded and GPU-written `icb_exec`). |
 | `airlean/record/recorder.py` | Builds the dylib (`out/cache/record/`), injects it, runs the program. |
-| `airlean/record/pyhook/` | A `sitecustomize` for recorded Python processes: reports the storage of each MPS tensor an aten op reads or writes (binding extents). Self-contained; never imports `airlean`. |
+| `airlean/record/pyhook/` | A `sitecustomize` (`_airlean_site.py`) for recorded Python processes: reports PyTorch MPS tensor extents (`_airlean_torch_extents.py`) and MLX `mx.fast.metal_kernel` extents, inline sources, and `mx.eval`/`array.item` attribution (`_airlean_mlx_kernels.py`). Self-contained; never imports `airlean`. |
 | `airlean/record/replay.py` | Recorder self-test: replays a recording and compares with what the library produced. |
 | `airlean/record/reader.py` | The one reader of a recording's files. Unknown keys are kept, a torn last line is dropped with a warning, gaps are named; any other bad line, a newer major `format_version`, or an unknown required feature stops the run (exit 4). |
 | `airlean/dispatch.py` | `Dispatch`, `BufferBinding` and `Finding`, the tiers. |
@@ -153,7 +160,8 @@ Analysis:
 |---|---|
 | `airlean/analyze.py` | The pipeline of every entry point (`run_pipeline`), the worker pool, the merge, the coverage block. |
 | `airlean/engine/pipeline.py` | Locates each kernel's AIR (shipped metallib, captured source, AIR index), launch checks, Apple-code caps, one launch's stage B. |
-| `airlean/gpu/check.py`, `airlean/gpu/runner.py` | Stage A: chained replay, validation-message parsing, nondeterminism check. `runner.py` runs one dispatch on the GPU through PyObjC and is the protocol of every GPU worker process. |
+| `airlean/gpu/check.py`, `airlean/gpu/runner.py` | Stage A: chained replay (including GPU-written ICBs), validation-message parsing, nondeterminism check. `runner.py` runs one dispatch on the GPU through PyObjC and is the protocol of every GPU worker process. |
+| `airlean/gpu/raytrace.py`, `airlean/gpu/render_replay.py` | Stage A hardware `MTLAccelerationStructure` reconstruction / software ray-geometry candidate generation / SUSPECT-only hit-guided ray fuzzing (`raytrace.py`), and offscreen render replay for vertex/fragment/mesh/object draws (`render_replay.py`). |
 | `airlean/gpu/mathtab.py`, `airlean/gpu/fastdiv.py` | The GPU's math tables and fast fp32 reciprocal, measured once on the running GPU, cached under `out/cache/` and passed to the Lean executables (`--math`, `--rcp`). |
 | `airlean/lean/stageb.py` | Stage B on the Lean finder (`leaneval`): writes the launch, reads the answer, words the messages; the multi-fill re-runs. |
 | `airlean/engine/sampling.py`, `airlean/engine/runopts.py`, `airlean/lean/findtext.py` | Stage B's threadgroup sample; the run options and result (plain data); the message texts the finder and the test reference share. |
@@ -173,25 +181,25 @@ Analysis:
 | `airlean/checks/nan.py`, `airlean/checks/precision.py`, `airlean/lean/nan.py` | `airlean nan-origin` and `analyze --precision`; their searches run in `leaneval --births` / `--precision` and `nancheck` decides. |
 | `airlean/checks/overflow.py` | `python -m airlean.checks.overflow`: the 32-bit index overflow analysis, run by `overflowcheck` ([analyses.md#overflow](analyses.md#static-32-bit-address-overflow-analysis-airleanchecksoverflow)). |
 | `airlean/checks/prove.py` | `airlean prove`: a kernel against a specification, decided by `proveCheck` ([analyses.md#prove-mode](analyses.md#prove-mode-airlean-prove)). |
-| `airlean/lean/exe.py` | Finds each Lean subcommand and checks its host multicall binary (`airlean-bin` / `airlean-test`) is built from the current sources (`lake build --no-build`; in the wheel, SHA-256 hashes of the shipped sources, `airlean-bin`, and `libleanshared.dylib`); keeps one process per subcommand per run. |
+| `airlean/lean/exe.py`, `airlean/lean/fuzzwire.py` | Finds each Lean subcommand and checks its host multicall binary (`airlean-bin` / `airlean-test`) is built from the current sources (`lake build --no-build`; in the wheel, SHA-256 hashes of the shipped sources, `airlean-bin`, and `libleanshared.dylib`); keeps one process per subcommand per run. `fuzzwire.py` holds the shared `fuzzcheck` wire codec used by `gpu/opcheck.py` and `fuzz/`. |
 | `airlean/engine/cache.py`, `airlean/engine/journal.py`, `airlean/record/pack.py` | Per-launch result cache, incremental analysis journal, and recording bundle pack/unpack (`airlean rec pack` / `airlean rec unpack`). |
-| `airlean/gpu/canary.py`, `airlean/hazard/assumptions.py`, `airlean/tools/doctor.py` | Per-run self-checks (a planted bug must be reported); the registry of measured hardware assumptions; `airlean doctor`. |
+| `airlean/hw/`, `airlean/gpu/canary.py`, `airlean/hazard/assumptions.py`, `airlean/tools/doctor.py` | Declarative Apple Silicon hardware profiles (`airlean/hw/profiles/*.json`, `registry.py`, synced into `Verdict/HwProfiles.lean` and `docs/compat.md`); per-run self-checks (`canary.py`); measured-assumptions registry; `airlean doctor`. |
 
 Commands, integrations and evaluation:
 
 | Path | Role |
 |---|---|
 | `airlean/cli/`, `airlean/tools/` | The `airlean` command (`parser.py`, `formatting.py`, `dev.py`) and shipped user tool commands (`clean.py`, `doctor.py`, `report_fp.py`, `selftest.py`, `setup.py`). |
-| `airlean/errors.py`, `airlean/report/output.py`, `airlean/report/html.py`, `airlean/engine/config.py` | Exit codes; text, JSON, SARIF, JUnit, Markdown, standalone HTML and GitHub output; `airlean.toml` and the suppression file. |
+| `airlean/errors.py`, `airlean/report/output.py`, `airlean/report/html.py`, `airlean/engine/config.py` | Exit codes; text, JSON, SARIF, JUnit, Markdown, standalone HTML, GitHub, and Xcode output; `airlean.toml` and the suppression file. |
 | `airlean/report/diff.py`, `airlean/engine/shard.py`, `airlean/record/stream.py`, `airlean/report/osv.py`, `airlean/report/diagnostics.py` | Findings diffing (`airlean diff`), sharded analysis and merging (`--shard`, `airlean merge`), rotated-segment streaming (`airlean stream`), OSV 1.6.0 export/check (`airlean osv`), and non-tiered operational diagnostics (`airlean diagnose`). |
-| `airlean/checks/kernel.py`, `airlean/report/{export,explain,patch,perf}.py` | The commands `kernel`, `export`, `explain` (`--patch`) and `perf`. |
+| `airlean/checks/kernel.py`, `airlean/report/{export,bundle_run,explain,patch,perf}.py` | The commands `kernel`, `export` (with standalone `bundle_run.py`), `explain` (`--patch`), and `perf` (including `perf-occupancy` and `perf-simd-util`). |
 | `airlean/api.py`, `airlean/client.py`, `airlean/pytest_plugin.py` | The Python API and the pytest plugin ([api.md](api.md)). |
 | `airlean/fuzz/` | API-level differential fuzzer (float64 reference, boundary sizes, special values, non-contiguous views, minimisation, fresh-process repro); `driver.py` (`airlean dev fuzz`), `sanitize.py` (`airlean dev fuzzsan`). Its value verdicts are `fuzzcheck`'s. |
 | `airlean/targets/` | Drivers for other targets (Inductor, MLX JIT, models) and the ggml audit. |
 | `airlean/hunt/` | `airlean dev hunt`: library builds, fix verification, bisection, version differential. |
 | `airlean/dev/` | Dev-only benchmarks (`bench.py`, `bench_hist.py`), kernel coverage (`coverage.py`), regression workloads (`workloads_*.py`), standalone repro helpers (`repro_*.py`), and `airlean dev` helpers (`facts.py`, `regress.py`, `suite.py`, `upstream.py`, `versions.py`; excluded from wheels; [benchmark.md](benchmark.md)). |
 | `airlean/paths.py`, `airlean/engine/loadwait.py` | The output layout (`out/recordings`, `out/cache`, `out/results`); the load limit of long runs. |
-| `lean/` | The proofs, the Lean model of AIR (parser, evaluator, threadgroup scheduler, taint monitor, recording reader) and the executables ([lean/README.md](../lean/README.md), [lean.md](lean.md)). |
+| `lean/` | The proofs, the Lean model of AIR (parser, evaluator, threadgroup scheduler, taint monitor, recording reader, `Sem/Raytracing.lean`, `Sem/Render.lean`, `Sem/RaceDetSound.lean`, `Sem/MemShadowOverlaySound.lean`, `Check/SyncRace.lean`, `Symb/TabSound.lean`) and the executables ([lean/README.md](../lean/README.md), [lean.md](lean.md)). |
 
 Test references (in `tests/`, not in the package; nothing in `airlean` imports them):
 
@@ -244,14 +252,23 @@ The Lean finder and the reference interpreter implement the same semantics.
 - **Schedule:** each thread runs to its next synchronisation point (barrier, `simdgroup_barrier`,
   SIMD-group collective, exit). Races are judged per barrier interval from per-thread access sets
   (including intra-threadgroup texture races in `Sem/Texture.lean`, which are DEFINITE when
-  inputs are exact and witness-replayed by `airlean-check`); the Lean
-  proofs show that the memory race verdict holds for every schedule ([lean.md](lean.md)). Metal 4
-  command buffers, ML encoders (`ml_dispatch`), and opaque unrecorded encoders (`render`,
-  `parallel_render`, `accel`, `resource_state`, `io_texture`, `ml`) (`opaque_pass`) are recorded
-  into the ordering trace and tracked by `Rec/Trace.lean` and `Hazard/HazardRules.lean`.
+  inputs are exact and witness-replayed by `airlean-check`); `Sem/RaceDetSound.lean` proves
+  vector-clock soundness and the benign-race bridge to `Model/BenignRaces.lean`,
+  `Sem/MemShadowOverlaySound.lean` proves sparse 4 KiB page overlay and parallel-TG access-set log
+  soundness, and `Model/Epoch.lean` proves the memory race verdict holds for every schedule
+  ([lean.md](lean.md)). Metal 4 command buffers, ML encoders (emitting both `ml_dispatch` and
+  `opaque_pass` `kind: "ml"`), and unrecorded opaque encoders (Metal 4 / fallback `render`,
+  `parallel_render`, `resource_state`, `io_texture`, `ml`) are recorded into the ordering trace and
+  tracked by `Rec/Trace.lean` and `Hazard/HazardRules.lean`.
 - **Atomics:** every atomic carries its memory order, scope and `mem_flags`; happens-before
   through release/acquire atomics, fences and barriers is tracked at a "guaranteed by Metal"
-  level and a weaker level (SUSPECT).
+  level and a weaker level (SUSPECT), and `airlean-check` certifies fence and ordered-atomic races
+  via `Check/SyncRace.lean` (`checkCutB`, all-`rf` sound).
+- **Graphics & ray tracing:** `Sem/Render.lean` models `!air.vertex`/`!air.fragment`/`!air.mesh`/`!air.object`
+  entry points with exact deterministic built-ins (`vertex_id`, `instance_id`, ...) and conservative
+  `Lvl.apx` / `Val.poison` interpolated inputs; `Sem/Raytracing.lean` models standard ray-tracing
+  intersection intrinsics conservatively as `Lvl.apx` (rejecting non-null custom intersection function
+  tables and non-null user payload pointers).
 - **Spin-waits:** a thread that keeps reading the same value at an atomic, coherent or volatile
   load yields; a threadgroup that cannot change what it polls is parked while the next
   threadgroups run. An earlier threadgroup waiting for a later one is a SUSPECT
@@ -275,7 +292,9 @@ only, [findings.md](findings.md#apple-code)); GPU-driven indirect dispatch when 
 argument or ICB range snapshot is missing or unordered (commands a kernel encodes into an indirect
 command buffer, a Metal 4 encoder's range held in a GPU-written buffer, or an indirect dispatch
 whose arguments were not captured);
-function-pointer calls other than through a recorded visible function table; calls into dynamic
+function-pointer calls other than through a recorded visible function table or linked `[[visible]]`
+function; ray-tracing calls with non-null custom intersection function tables or non-null user
+payload pointers; Metal 4 render encoders (`MTL4RenderCommandEncoder`); calls into dynamic
 libraries the recording does not describe; pipelines built with linked functions the recorder
 does not model. The fuzzer still covers these paths at the API level.
 
@@ -352,8 +371,9 @@ model; numerical and algorithmic bugs need a reference, which the fuzzer provide
 
 - **Coverage is per recorded launch.** Other sizes are covered only by the fuzzer, by library
   test suites, or by symbolic sizes ([benchmark.md](benchmark.md#kernel-coverage)).
-- **Unsupported constructs** are reported as not analysed (see above); `matmul2d` and
-  `convolution2d` are modelled as preview checkers.
+- **Unsupported constructs** are reported as not analysed (see above); Metal 4 `matmul2d` and
+  `convolution2d` (plus slices and element pointers) have graduated out of `--preview`, while
+  unmeasured layouts and other tensor-op forms remain `SUSPECT` or not analysed.
 - **AIR versions** are undocumented and change between OS releases; the old
   `[[threadgroup(n)]]` encoding already caused one false positive.
 - **A-MEM** cannot be discharged without a published Metal memory model.

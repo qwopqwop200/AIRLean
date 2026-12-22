@@ -1,11 +1,11 @@
 ---
 name: airlean
-description: Run AIRLean to record, analyze, explain, verify, and report bugs in Apple Metal GPU compute kernels (MLX, PyTorch MPS, llama.cpp/ggml, or standalone .metal shaders), designed to avoid false positives using Lean 4 deciders and witness replay.
+description: Run AIRLean to record, analyze, explain, verify, and report bugs in Apple Metal GPU compute kernels, graphics render pipelines, ray-tracing dispatches, and standalone .metal shaders (MLX, PyTorch MPS, llama.cpp/ggml, or custom Metal), designed to avoid false positives using Lean 4 deciders and witness replay.
 ---
 
 # AIRLean Agent Skill
 
-Use AIRLean whenever checking Apple Metal compute kernels or GPU-accelerated programs (MLX, PyTorch MPS, llama.cpp/ggml, standalone `.metal` files) for memory safety bugs, data races, barrier divergence, out-of-bounds accesses, uninitialized reads, 32-bit address overflows (via standalone `python -m airlean.checks.overflow`), or Metal API misuse (preview-gated; pass `--preview` to report above `SUSPECT`).
+Use AIRLean whenever checking Apple Metal compute kernels, graphics render draws, ray-tracing dispatches, or GPU-accelerated programs (MLX, PyTorch MPS, llama.cpp/ggml, standalone `.metal` files) for memory safety bugs, data races (including fences and ordered atomics), barrier divergence, out-of-bounds accesses, uninitialized reads, 32-bit address overflows (via standalone `python -m airlean.checks.overflow`), or Metal API misuse (preview-gated; pass `--preview` to report above `SUSPECT`).
 
 ## Prerequisites Check
 
@@ -21,7 +21,7 @@ If Lean binaries are missing or stale (exit `4`), build them:
 airlean setup --lean
 ```
 
-Requires an Apple Silicon Mac running macOS 15+ with Xcode, Metal toolchain, a non-system Python (`/usr/bin/python3` is SIP-protected and cannot be recorded with `DYLD_INSERT_LIBRARIES`), and `elan` for source checkouts. Hardware-measured rules are currently validated on Apple M4 Pro / macOS 27.2 (26B123); other builds cap measured rules at `SUSPECT`.
+Requires an Apple Silicon Mac running macOS 15+ with Xcode, Metal toolchain, a non-system Python (`/usr/bin/python3` is SIP-protected and cannot be recorded with `DYLD_INSERT_LIBRARIES`), and `elan` for source checkouts (wheel installs bundle `airlean-bin`). Hardware-measured rules are validated via declarative profiles in `airlean/hw/profiles/` ([docs/compat.md](../../docs/compat.md#tested-hardware-profiles)); unverified rules or untested chips/OS builds are automatically capped at `SUSPECT` by `hwGate`.
 
 ## Standard Workflow
 
@@ -51,10 +51,14 @@ Requires an Apple Silicon Mac running macOS 15+ with Xcode, Metal toolchain, a n
    airlean verify out/certs/*.json
    ```
 
-5. **Generate an offline HTML report (with an inline SVG dispatch timeline when timeline/dispatch or finding data is present) or Markdown report**:
+5. **Generate reports in HTML, Markdown, SARIF, JUnit, GitHub, Xcode diagnostics, or suppression TOML** (plus optional `--diagnostics` / `--perf` sections):
    ```bash
-   airlean report out/findings.json --format html:out/report.html --format markdown:out/report.md
+   airlean report out/findings.json --format html:out/report.html --format markdown:out/report.md --format xcode
    ```
+
+6. **Additional commands**:
+   - `airlean perf out/run.jsonl [--diff BASE.perf.jsonl]` — non-tiered GPU timing, dead/no-op writes, SIMD access patterns, pipeline occupancy (`perf-occupancy`), and SIMD lane utilization (`perf-simd-util`).
+   - `airlean prove FILE.metal SPEC`, `airlean nan-origin`, `airlean diff`, `airlean diagnose`, `airlean export`, `airlean rec`, `airlean osv`, `airlean stream`, `airlean merge`, `airlean env`, plus the composite GitHub Action (`action.yml`).
 
 ## Interpreting Tiers & Exit Codes
 
@@ -70,8 +74,11 @@ Requires an Apple Silicon Mac running macOS 15+ with Xcode, Metal toolchain, a n
 - Never commit files under `out/`, `corpus/`, or machine-local paths.
 - For deep details, consult:
   - [Usage guide](../../docs/usage.md)
+  - [Custom kernels](../../docs/custom-kernels.md)
   - [Findings and tiers](../../docs/findings.md)
   - [Architecture](../../docs/architecture.md)
   - [Lean proofs and deciders](../../docs/lean.md)
   - [Specialized analyses](../../docs/analyses.md)
+  - [Compatibility & hardware profiles](../../docs/compat.md)
+  - [CI GitHub Action](../../docs/ci.md) & [Xcode integration](../../docs/xcode.md)
   - [Upstream bugs](../../BUGS.md)

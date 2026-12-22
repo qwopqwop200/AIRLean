@@ -460,14 +460,15 @@ shader validation, while `H-torch184328` is a data race), and 1 false positive:
 
 **Time to detect** (check at the parent, detected cases): median 13 s, max 1,400 s.
 
-**Why the misses were missed:** 18 of 29 are value bugs (wrong index, stride, NaN, precision,
-tie order) with no invalid access or race; 3 are host-side errors with no wrong GPU access (a
-JIT failure, a missing kernel, backward logic); 2 are host-side synchronisation bugs that leave
-only SUSPECT dispatch races; one is a miscompilation that only `--diffexec` finds; one exceeds
-the 32 KiB threadgroup memory limit, reported only as SUSPECT `launch-limit`; one is an API
-misuse seen only by Metal's API validation layer; two have a separate real finding of the same
-kind and kernel at both sides, so the rule cannot tell them apart from the bug; one trigger
-never fails. Of the 9 not analysed, 5 fail on the host before or while launching, 2 run only
+**Why the misses were missed:** 19 of 29 are value bugs (wrong index, stride, NaN, precision,
+tie order) with no invalid access or race (two of those, `H-mlx3804` and `H-torch181151`, also
+have unrelated pre-existing `oob-read` findings at both sides); 3 are host-side errors with no
+wrong GPU access (a JIT failure, a missing kernel, backward logic); 2 are host-side synchronisation
+bugs that leave only SUSPECT dispatch races; one is a miscompilation that only `--diffexec` finds;
+one exceeds the 32 KiB threadgroup memory limit, reported only as SUSPECT `launch-limit`; one is
+an API misuse seen only by Metal's API validation layer; one (`H-torch184328`) has a separate real
+finding of the same kind and kernel at both sides, so the rule cannot tell them apart from the
+bug; one trigger never fails. Of the 9 not analysed, 5 fail on the host before or while launching, 2 run only
 Apple MPS kernels, one did not finish in time and one hit a tool error.
 
 Not covered yet: 34 not-run rows (reasons in the per-case table), the PyTorch rows not examined,
@@ -599,8 +600,9 @@ because 465 MLX kernels, 887 PyTorch kernels, and 74 of 182 MLX JIT slots were `
 | llama.cpp b13115 | 1,504 | 240 (16.0%) | 240 | not measured |
 
 Model-level end-to-end control targets (`python scripts/model_targets.py`, `airlean/targets/models.py`)
-cover GGUF MoE/Mamba/Mamba2/RWKV7/Whisper, `mlx-lm`/`mlx-vlm`/`mlx-audio`, and HuggingFace
-Llama/Mixtral fp16/bf16 training; additional target harnesses cover `sdcpp`, `executorch`,
+cover GGUF MoE/Mamba/Mamba2/RWKV7/Whisper, `mlx-lm`, and HuggingFace
+Llama/Mixtral fp16/bf16 training; additional target harnesses cover `mlx_multimodal`
+(`mlx-vlm`/`mlx-audio`), `sdcpp`, `executorch`,
 `candle`, `ollama_mlx`, `openmm`, `cubecl`, `mnn`, `core_ai`, `webgpu`, `mlx_swift`, `slang`,
 and `moltenvk`.
 

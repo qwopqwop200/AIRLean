@@ -13,17 +13,19 @@ on writing new ones: [docs/developer.md](../docs/developer.md#tests) and
 ## Markers
 
 Registered in `pyproject.toml`; `gpu`, `corpus`, and `toolchain` tests are skipped automatically
-when their requirement is missing (`conftest.py`).
+when their requirement is missing (`conftest.py`; setting `AIRLEAN_REQUIRE_TOOLCHAIN=1`, as in
+`scripts/preflight.sh`, turns a missing toolchain into a failure instead of a skip).
 
 | Marker | Meaning |
 |---|---|
-| (none) | unit tests: GPU-free, seconds each; together with `golden` they make the fast suite |
+| (none) | unit tests: GPU-free, seconds each; together with `golden`, `lean`, and `toolchain` they make the fast suite |
 | `gpu` | needs a Metal device: replays on the real GPU, the recorder, MLX or PyTorch on the GPU |
 | `corpus` | needs local data that is not committed: the paths the marker names, by default the MLX AIR corpus (`airlean setup --mlx-air head`) |
 | `slow` | takes more than about 30 seconds |
 | `toolchain` | needs the Metal compiler (`xcrun metal`), no GPU |
 | `lean` | builds Lean targets of its own or runs `lake` itself |
 | `golden` | the verdict snapshots of `tests/golden/` (GPU-free, part of the fast suite) |
+| `airlean` | opt-in marker for tests checked by AIRLean's pytest plugin (`airlean/pytest_plugin.py`) |
 
 ## Layout
 
@@ -48,17 +50,17 @@ when their requirement is missing (`conftest.py`).
   `golden-v0.1/` recordings an early recorder made (format 1.2); `hazard/` recordings of the
   inter-dispatch cases; `lean_fuzz/` (`known.txt`, `known_public_large.txt.gz`) request lines of fuzz-found bugs; `lean_answers/`,
   `lean_*_expected.json.gz`, `nan_expected.json`, `llvm14_answers.json.gz`,
-  `sem_sync_metal41.ll.gz`, `air/`, `inputs/`, `symb_*`, and `validation_messages.json` hold
-  frozen reference answers and precompiled inputs.
+  `sem_sync_metal41.ll.gz`, `fence_atomic_race_judge_metal41.ll.gz`, `air/`, `inputs/`, `symb_*`,
+  and `validation_messages.json` hold frozen reference answers and precompiled inputs.
 - **Golden snapshots**: `golden/*.json` (except `golden/ledger.json`) are the expected verdicts of
   the GPU-free cases (`core/test_golden.py`; refresh with `scripts/golden_update.py`), `golden/ledger.json`
   is the real-recording inference ledger (`scripts/ledger.py`), `golden/report/` expected report
   texts, and `golden/gpu/` the expected verdicts of the GPU gate (`scripts/gpu_gate.py`). Document intentional snapshot changes in the PR and release notes.
 - `contracts/`: frozen copies of the stable contracts (`cli/test_contracts.py`,
   [docs/compat.md](../docs/compat.md#stability)).
-- `skip_baseline.json`: allowlist of expected skipped test nodeids/globs enforced by
-  `scripts/check_skips.py` for `scripts/preflight.sh` (`"default"`) and
-  `scripts/scheduled.py gpu-suite` (`"gpu"`).
+- `skip_baseline.json`: allowlist of expected skipped test nodeids/`*`-globs enforced by
+  `scripts/check_skips.py` for `scripts/preflight.sh` (per Python minor version, falling back to
+  `"default"`) and `scripts/scheduled.py gpu-suite` (`"gpu"`).
 
 ## Bug-folder tests
 
