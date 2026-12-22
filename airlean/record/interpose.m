@@ -2337,6 +2337,26 @@ static void fn_failed(NSString *api, id lib, NSString *name, NSError *err) {
     record_build_failure(@"function", api, name, path, ci, err);
 }
 
+static NSDictionary *pso_pipeline_stats(id pso) {
+    if (!pso) return nil;
+    NSMutableDictionary *stats = [NSMutableDictionary dictionaryWithCapacity:3];
+    @try {
+        if ([pso respondsToSelector:@selector(maxTotalThreadsPerThreadgroup)]) {
+            NSUInteger m = [(id<MTLComputePipelineState>)pso maxTotalThreadsPerThreadgroup];
+            if (m > 0) stats[@"max_total_threads_per_threadgroup"] = @(m);
+        }
+        if ([pso respondsToSelector:@selector(threadExecutionWidth)]) {
+            NSUInteger w = [(id<MTLComputePipelineState>)pso threadExecutionWidth];
+            if (w > 0) stats[@"thread_execution_width"] = @(w);
+        }
+        if ([pso respondsToSelector:@selector(staticThreadgroupMemoryLength)]) {
+            NSUInteger s = [(id<MTLComputePipelineState>)pso staticThreadgroupMemoryLength];
+            stats[@"static_threadgroup_memory_length"] = @(s);
+        }
+    } @catch (NSException *ex) { (void)ex; }
+    return stats.count ? [stats copy] : nil;
+}
+
 static void pso_created(id pso, id fn, NSString *img) {
     if (!pso) return;
     NSMutableDictionary *p = [NSMutableDictionary dictionary];
@@ -2344,6 +2364,8 @@ static void pso_created(id pso, id fn, NSString *img) {
     if (fp) [p addEntriesFromDictionary:fp];
     if (!p[@"kernel"]) p[@"kernel"] = [(id<MTLFunction>)fn name] ?: @"";
     if (img && !p[@"caller_image"]) p[@"caller_image"] = img;
+    NSDictionary *ps = pso_pipeline_stats(pso);
+    if (ps) p[@"pipeline_stats"] = ps;
     if (g_dedupe_n > 0 || g_max_bytes > 0) p[@"code_key"] = code_key(p) ?: [NSNull null];
     set_prov(pso, p);
     hook_pso_class(object_getClass(pso));   // visible function tables and derived pipelines
@@ -2878,6 +2900,8 @@ static void hook_pso_class(Class c) {
             id child = (__bridge id)r;
             NSMutableDictionary *p = [get_prov(self) mutableCopy] ?: [NSMutableDictionary dictionary];
             if (fns.count) p[@"note"] = @"linked-functions(unsupported)";
+            NSDictionary *ps = pso_pipeline_stats(child);
+            if (ps) p[@"pipeline_stats"] = ps;
             set_prov(child, p);
             hook_pso_class(object_getClass(child));
         }
@@ -4610,8 +4634,12 @@ static void record_dispatch_state(RecEnc *e, NSString *kind, MTLSize grid, MTLSi
     d[@"function_constants"] = prov[@"function_constants"] ?: @{};
     // Apple code and linked functions (airlean.engine.pipeline.apple_origin)
     for (NSString *k in @[@"caller_image", @"loader_image", @"linked_libraries", @"linked_blob", @"linked_functions", @"linked_groups",
-                          @"binary_archives", @"preloaded_libraries", @"pipeline_options"])
+                          @"binary_archives", @"preloaded_libraries", @"pipeline_options", @"pipeline_stats"])
         if (prov[k]) d[k] = prov[k];
+    if (!d[@"pipeline_stats"] && e->pso) {
+        NSDictionary *ps = pso_pipeline_stats(e->pso);
+        if (ps) d[@"pipeline_stats"] = ps;
+    }
     d[@"dispatch_kind"] = kind;
     d[@"grid"] = size3(grid);
     d[@"threads_per_threadgroup"] = size3(tpt);
@@ -10835,6 +10863,8 @@ static void mtl4_archive_pso_created(id pso, id arch, id desc, BOOL dynamic, NSS
     }
     if (img) p[@"caller_image"] = img;
     if (dynamic) p[@"note"] = @"linked-functions(unsupported)";
+    NSDictionary *ps = pso_pipeline_stats(pso);
+    if (ps) p[@"pipeline_stats"] = ps;
     if (g_dedupe_n > 0 || g_max_bytes > 0) p[@"code_key"] = code_key(p) ?: [NSNull null];
     set_prov(pso, p);
     hook_pso_class(object_getClass(pso));

@@ -313,3 +313,254 @@ def test_dead_writes_does_not_flag_when_unordered_reader_may_run_before_overwrit
     ref = dead_writes_ref(2, accs, "B", lambda i, j: ords[(i, j)])
     assert got == [] and ref == []
 
+
+# --------------------------------------------------------------------------- runtime occupancy & SIMD util
+
+def _occ_dispatch(seq, kernel="k", tpt=(64, 1, 1), *, max_threads=1024, width=32, static_tg=256, dyn_tg=None):
+    return Dispatch(
+        kernel=kernel,
+        library_kind="source",
+        source=FACT_SRC,
+        dispatch_kind="threadgroups",
+        grid=(4, 1, 1),
+        threads_per_threadgroup=tpt,
+        threadgroup_memory=dyn_tg or {},
+        seq=seq,
+        pid=1,
+        origin="rec:pid=1",
+        buffers=[BufferBinding(0, 1024, buffer_id="Y", alloc_length=1024, data=bytes(1024), data_valid=True)],
+        extra={
+            "pipeline_stats": {
+                "max_total_threads_per_threadgroup": max_threads,
+                "thread_execution_width": width,
+                "static_threadgroup_memory_length": static_tg,
+            }
+        },
+    )
+
+
+def test_perf_occupancy_and_simd_util_extraction(tmp_path, monkeypatch, capsys):
+    """perf-occupancy reports exact MTLComputePipelineState facts + static/dynamic TG memory;
+    perf-simd-util fires only when threads_per_threadgroup is not a multiple of threadExecutionWidth."""
+    d_unaligned = _occ_dispatch(0, kernel="odd_k", tpt=(17, 1, 1), max_threads=512, width=32,
+                                static_tg=256, dyn_tg={"0": 128, "1": 64})
+    d_aligned32 = _occ_dispatch(1, kernel="even32", tpt=(32, 1, 1), max_threads=1024, width=32,
+                                static_tg=0, dyn_tg={"0": 64})
+    d_aligned64 = _occ_dispatch(2, kernel="even64", tpt=(8, 8, 1), max_threads=1024, width=32,
+                                static_tg=512, dyn_tg={})
+    d_no_stats = _launch(3, kernel="strided", n=64, tpt=17)  # no pipeline_stats -> never guessed
+
+    notes = perf.occupancy([d_unaligned, d_aligned32, d_aligned64, d_no_stats])
+    occ = {n.kernel: n for n in notes if n.kind == "perf-occupancy"}
+    simd = {n.kernel: n for n in notes if n.kind == "perf-simd-util"}
+
+    assert set(occ) == {"odd_k", "even32", "even64"}
+    assert "strided" not in occ and "strided" not in simd
+
+    q_odd = occ["odd_k"].quantity
+    assert q_odd["max_total_threads_per_threadgroup"] == 512
+    assert q_odd["thread_execution_width"] == 32
+    assert q_odd["static_threadgroup_memory_length"] == 256
+    assert q_odd["dynamic_threadgroup_memory_bytes"] == 192
+    assert q_odd["total_threadgroup_memory_bytes"] == 448
+    assert q_odd["tg_threads"] == 17
+    assert q_odd["launches"] == 1
+
+    q_e64 = occ["even64"].quantity
+    assert q_e64["tg_threads"] == 64
+    assert q_e64["total_threadgroup_memory_bytes"] == 512
+    assert q_e64["dynamic_threadgroup_memory_bytes"] == 0
+
+    # Only the unaligned 17-thread launch emits perf-simd-util; aligned 32 and 64 emit zero waste.
+    assert list(simd) == ["odd_k"]
+    qs = simd["odd_k"].quantity
+    assert qs["tg_threads"] == 17
+    assert qs["thread_execution_width"] == 32
+    assert qs["simd_groups"] == 1
+    assert qs["active_lanes"] == 17
+    assert qs["total_lanes"] == 32
+    assert qs["wasted_lanes"] == 15
+    assert abs(qs["utilization"] - (17 / 32)) < 1e-12
+
+    # End-to-end `airlean perf --no-gpu` renders both note kinds in text and .perf.jsonl and exits 0.
+    rec = _rec(tmp_path, [d_unaligned, d_aligned32, d_aligned64])
+    monkeypatch.setattr(perf, "facts", lambda *a, **kw: ([], []))
+    assert cli.main(["perf", str(rec), "--no-gpu"]) == 0
+    out = capsys.readouterr().out
+    assert "occupancy: odd_k" in out and "tg_mem=448 B" in out
+    assert "simd util: odd_k" in out and "17/32 active lanes" in out and "53.1%" in out
+    assert "15 idle lanes" in out
+    assert "simd util: even32" not in out and "simd util: even64" not in out
+
+    head, *rows = _lines(perf.path_of(rec))
+    assert head["schema"] == "airlean-perf"
+    assert {r["kind"] for r in rows} == {"perf-occupancy", "perf-simd-util"}
+    assert [r["kernel"] for r in rows if r["kind"] == "perf-simd-util"] == ["odd_k"]
+
+
+def test_perf_occupancy_and_simd_util_never_affect_findings_or_exit_code(tmp_path, monkeypatch):
+    """Strict isolation: perf-occupancy / perf-simd-util stay in the PerfNote channel and never
+    create a Finding or change --fail-on / exit codes."""
+    from airlean.dispatch import KINDS
+    assert "perf-occupancy" not in KINDS and "perf-simd-util" not in KINDS
+
+    # Clean in-bounds kernel with deliberately unaligned TG (17 threads) + heavy TG memory.
+    d = _occ_dispatch(0, kernel="ones", tpt=(17, 1, 1), max_threads=256, width=32,
+                      static_tg=4096, dyn_tg={"0": 2048})
+    rec = _rec(tmp_path, [d])
+    monkeypatch.setattr(perf, "facts", lambda *a, **kw: ([], []))
+    out_plain = tmp_path / "plain.json"
+    out_perf = tmp_path / "perf.json"
+    base = ["analyze", str(rec), "--no-gpu", "--no-sem", "--no-cache", "--workers", "1", "--fail-on", "suspect"]
+    rc_plain = cli.main(base + ["--json", str(out_plain)])
+    rc_perf = cli.main(base + ["--json", str(out_perf), "--perf"])
+    assert rc_plain == 0 and rc_perf == 0
+    doc_plain = json.loads(out_plain.read_text())
+    doc_perf = json.loads(out_perf.read_text())
+    assert doc_plain["findings"] == [] and doc_perf["findings"] == []
+    assert doc_plain["exit_code"] == 0 and doc_perf["exit_code"] == 0
+    _, *rows = _lines(perf.path_of(rec))
+    assert {r["kind"] for r in rows} == {"perf-occupancy", "perf-simd-util"}
+
+
+def test_perf_diff_occupancy_and_simd_util_regressions(tmp_path, capsys):
+    """perf.diff() detects max_total_threads_per_threadgroup drops (1024 -> 512), threadgroup
+    memory increases, and SIMD utilization regressions/improvements across .perf.jsonl snapshots."""
+    old_notes = perf.occupancy([
+        _occ_dispatch(0, kernel="matmul", tpt=(64, 1, 1), max_threads=1024, width=32,
+                      static_tg=1024, dyn_tg={"0": 1024}),
+        _occ_dispatch(1, kernel="odd_k", tpt=(24, 1, 1), max_threads=1024, width=32,
+                      static_tg=0, dyn_tg={}),
+        _occ_dispatch(2, kernel="becomes_odd", tpt=(32, 1, 1), max_threads=1024, width=32,
+                      static_tg=0, dyn_tg={}),
+    ])
+    new_notes = perf.occupancy([
+        _occ_dispatch(0, kernel="matmul", tpt=(64, 1, 1), max_threads=512, width=32,
+                      static_tg=2048, dyn_tg={"0": 2048}),
+        _occ_dispatch(1, kernel="odd_k", tpt=(17, 1, 1), max_threads=1024, width=32,
+                      static_tg=0, dyn_tg={}),
+        _occ_dispatch(2, kernel="becomes_odd", tpt=(17, 1, 1), max_threads=1024, width=32,
+                      static_tg=0, dyn_tg={}),
+    ])
+    p_old = perf.write(tmp_path / "old.jsonl", old_notes, [], {"gpu": "Apple M4 Pro"})
+    p_new = perf.write(tmp_path / "new.jsonl", new_notes, [], {"gpu": "Apple M4 Pro"})
+
+    res = perf.diff(p_old, p_new)
+    assert res["tiered"] is False
+    occ_by_k = {r["kernel"]: r for r in res["occupancy"]}
+    assert "matmul" in occ_by_k
+    m = occ_by_k["matmul"]
+    assert m["old_max_total_threads_per_threadgroup"] == 1024
+    assert m["new_max_total_threads_per_threadgroup"] == 512
+    assert m["delta_max_total_threads_per_threadgroup"] == -512
+    assert m["old_total_threadgroup_memory_bytes"] == 2048
+    assert m["new_total_threadgroup_memory_bytes"] == 4096
+    assert m["delta_total_threadgroup_memory_bytes"] == 2048
+    assert "odd_k" not in occ_by_k  # unchanged max_threads / tg_mem
+
+    simd_by_k = {r["kernel"]: r for r in res["simd_util"]}
+    assert set(simd_by_k) == {"odd_k", "becomes_odd"}
+    o = simd_by_k["odd_k"]
+    assert abs(o["old_utilization"] - (24 / 32)) < 1e-12
+    assert abs(o["new_utilization"] - (17 / 32)) < 1e-12
+    assert o["old_wasted_lanes"] == 8 and o["new_wasted_lanes"] == 15
+    assert o["delta_wasted_lanes"] == 7
+
+    b = simd_by_k["becomes_odd"]
+    assert b["status"] == "both"
+    assert abs(b["old_utilization"] - 1.0) < 1e-12 and b["old_wasted_lanes"] == 0
+    assert abs(b["new_utilization"] - (17 / 32)) < 1e-12 and b["new_wasted_lanes"] == 15
+
+    assert cli.main(["perf", "diff", str(p_old), str(p_new)]) == 0
+    txt = capsys.readouterr().out
+    assert "max_threads/tg 1024 -> 512 (-512)" in txt
+    assert "tg_mem 2048 B -> 4096 B (+2048 B)" in txt
+    assert "simd util odd_k" in txt and "simd util becomes_odd" in txt
+
+
+@pytest.mark.gpu
+def test_live_record_captures_pipeline_stats_and_emits_occupancy_simd_notes(tmp_path):
+    """Live Apple Silicon GPU test: record two dispatches of a Metal kernel with static + dynamic
+    threadgroup memory (17 threads/TG and 64 threads/TG), verify interpose.m captures real
+    MTLComputePipelineState properties, and verify perf.py emits perf-occupancy on both and
+    perf-simd-util ONLY on the 17-thread dispatch."""
+    import sys
+
+    from airlean.gpu.runner import run_on_gpu
+    from airlean.record.recorder import record
+
+    prog = r"""
+import Metal
+SRC = '''#include <metal_stdlib>
+using namespace metal;
+kernel void occ_probe(device float* out [[buffer(0)]],
+                      threadgroup float* dyn_tg [[threadgroup(0)]],
+                      uint lid [[thread_position_in_threadgroup]],
+                      uint gid [[thread_position_in_grid]]) {
+    threadgroup float static_tg[64];
+    static_tg[lid & 63u] = float(gid);
+    dyn_tg[lid & 31u] = float(lid);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    out[gid] = static_tg[lid & 63u] + dyn_tg[lid & 31u];
+}
+'''
+dev = Metal.MTLCreateSystemDefaultDevice()
+lib, err = dev.newLibraryWithSource_options_error_(SRC, None, None)
+assert lib is not None, err
+fn = lib.newFunctionWithName_("occ_probe")
+pso, err = dev.newComputePipelineStateWithFunction_error_(fn, None)
+assert pso is not None, err
+buf = dev.newBufferWithLength_options_(64 * 4, Metal.MTLResourceStorageModeShared)
+q = dev.newCommandQueue()
+cb = q.commandBuffer()
+enc = cb.computeCommandEncoder()
+enc.setComputePipelineState_(pso)
+enc.setBuffer_offset_atIndex_(buf, 0, 0)
+enc.setThreadgroupMemoryLength_atIndex_(128, 0)
+enc.dispatchThreadgroups_threadsPerThreadgroup_(Metal.MTLSizeMake(1, 1, 1), Metal.MTLSizeMake(17, 1, 1))
+enc.dispatchThreadgroups_threadsPerThreadgroup_(Metal.MTLSizeMake(1, 1, 1), Metal.MTLSizeMake(64, 1, 1))
+enc.endEncoding()
+cb.commit()
+cb.waitUntilCompleted()
+"""
+    rec = tmp_path / "live_occ.jsonl"
+    ds = record([sys.executable, "-c", prog], rec)
+    assert len(ds) == 2
+
+    for d in ds:
+        ps = d.extra.get("pipeline_stats")
+        assert isinstance(ps, dict), d.extra
+        assert ps["max_total_threads_per_threadgroup"] > 0
+        assert ps["thread_execution_width"] == 32
+        assert ps["static_threadgroup_memory_length"] >= 256
+        assert d.threadgroup_memory == {"0": 128}
+
+    # Live Stage A runner exposes identical official MTLComputePipelineState properties.
+    g = run_on_gpu(ds[0], isolate=False)
+    assert g.status == "ok", g.error
+    assert g.pipeline_stats == ds[0].extra["pipeline_stats"]
+
+    notes = perf.occupancy(ds)
+    occ = sorted((n for n in notes if n.kind == "perf-occupancy"), key=lambda n: n.quantity["tg_threads"])
+    simd = [n for n in notes if n.kind == "perf-simd-util"]
+
+    assert [n.quantity["tg_threads"] for n in occ] == [17, 64]
+    for n in occ:
+        q = n.quantity
+        assert q["thread_execution_width"] == 32
+        assert q["static_threadgroup_memory_length"] >= 256
+        assert q["dynamic_threadgroup_memory_bytes"] == 128
+        assert q["total_threadgroup_memory_bytes"] == q["static_threadgroup_memory_length"] + 128
+
+    # Only the 17-thread dispatch produces perf-simd-util (64 is aligned to 32 -> 0 idle lanes).
+    assert len(simd) == 1
+    qs = simd[0].quantity
+    assert qs["tg_threads"] == 17
+    assert qs["thread_execution_width"] == 32
+    assert qs["simd_groups"] == 1
+    assert qs["active_lanes"] == 17
+    assert qs["total_lanes"] == 32
+    assert qs["wasted_lanes"] == 15
+    assert abs(qs["utilization"] - (17 / 32)) < 1e-12
+
+
