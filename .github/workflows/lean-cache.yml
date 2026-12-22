@@ -1,0 +1,51 @@
+name: Lean macOS cache
+
+on:
+  push:
+    branches: [main]
+    paths: ["lean/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+# Warms the `main`-scoped macOS Lean executable cache (`airlean-bin` + `airlean-test`)
+# only when `lean/**` changes on `main`, so PRs restore a hot cache without running CI
+# on every non-Lean push to `main`.
+jobs:
+  warm-macos-lean-cache:
+    name: Warm macOS Lean cache
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Lean toolchain
+        uses: leanprover/lean-action@ba3fdfe5c4476c925da13bf11a005ddb47e47aee  # v1.7.1
+        with:
+          lake-package-directory: lean
+          auto-config: false
+          build: false
+          test: false
+          lint: false
+          use-mathlib-cache: false
+          use-github-cache: false
+      - name: Cache macOS Lean executable build
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: lean/.lake/build
+          key: lean-bins-macos15-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain', 'lean/lakefile.toml', 'lean/lake-manifest.json') }}-${{ hashFiles('lean/**/*.lean') }}
+          restore-keys: |
+            lean-bins-macos15-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain', 'lean/lakefile.toml', 'lean/lake-manifest.json') }}-
+            lean-bins-macos-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain', 'lean/lakefile.toml', 'lean/lake-manifest.json') }}-
+      - name: Build and SHA-256 stamp airlean-bin + airlean-test
+        env:
+          LEAN_NUM_THREADS: "2"   # avoid OOM on 7 GB free macOS hosted runners
+        run: |
+          (cd lean && lake build airlean-bin airlean-test)
+          PYTHONPATH=. python3 -c 'from airlean.lean import exe; exe.stamp_prebuilt(); exe.ensure_shims()'
