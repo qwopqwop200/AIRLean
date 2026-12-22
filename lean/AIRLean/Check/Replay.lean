@@ -12,6 +12,7 @@ import AIRLean.Sem.MathTab
 import AIRLean.Check.PoisonBranch
 import AIRLean.Sem.Tensor
 import AIRLean.Sem.SpecUlp
+import AIRLean.Sem.Raytracing
 
 /-!
 # Replaying a stage-B witness
@@ -333,6 +334,10 @@ structure Launch (M : Type) where
   texs : Array Texture.Tex := #[]
   /-- Raw GPU address ranges `[lo, hi)` of recorded resources not made resident (`r.resident == some "none"`). -/
   nonres : Array (Int × Int) := #[]
+  /-- Function constant global allocation id -> whether defined in `function_constants`. -/
+  fcDefined : Std.HashMap Nat Bool := {}
+  /-- Raytracing acceleration-structure handle allocation ids (`Sem.Raytracing`). -/
+  rtHandles : Std.HashSet Nat := {}
 
 /-- The fills of the bytes the recording does not give (`runopts.FILLS`). -/
 def fills : List String := ["zero", "ones", "max"]
@@ -578,6 +583,8 @@ def setup (fill : String) (d : Dispatch) (line : Json) (bytesOf : Binding → By
   let mut allocs : Array (AddrSpace × Nat × Nat) := #[]
   let mut abase : Array (Nat × Nat) := #[]
   let mut texArgs : Array (KernelArg × Nat) := #[]
+  let mut fcDefined : Std.HashMap Nat Bool := {}
+  let mut rtHandles : Std.HashSet Nat := {}
   -- globals, in source order (Machine.setup), then their initialisers
   let gs := (mod.globals.toArray.qsort fun a b => a.line < b.line || (a.line == b.line && a.name < b.name))
   let mut gptr : List (GlobalVar × Ptr) := []
@@ -601,6 +608,7 @@ def setup (fill : String) (d : Dispatch) (line : Json) (bytesOf : Binding → By
     let isFc := fc.isSome || g.externallyInitialized
     let given := if isFc then (fc.bind (·.index)).bind fun i => (fcs.getObjVal? (toString i)).toOption
       else none
+    if isFc then fcDefined := fcDefined.insert p.alloc given.isSome
     -- a function constant given as raw bytes: as many as the global has, zero after them
     if let some (Except.ok r) := given.map (fun e : Json => e.getObjVal? "raw") then
       let bs ← match r with
@@ -787,6 +795,18 @@ def setup (fill : String) (d : Dispatch) (line : Json) (bytesOf : Binding → By
           names := names.push (ptr.alloc, s!"buffer({idx})")
           args := args.set! ka.index (some (.ptr as ptr))
           binds := binds.push ⟨b.index, false, b.bufferId, false, ptr, as⟩
+    | .raytracing =>
+      if ka.unused then args := args.set! ka.index (some (← zero)) else
+      let .ptr _ as := pty | throw s!"a raytracing argument of type {repr pty}"
+      let (m', ptr) := mach.alloc m as 0 (some .empty)
+      m := m'
+      let idx := ka.location.getD 0
+      let isAccel := ka.raw.any fun s =>
+        s == "air.primitive_acceleration_structure" || s == "air.instance_acceleration_structure"
+      allocs := allocs.push (as, ptr.alloc, 0)
+      names := names.push (ptr.alloc, s!"raytracing({idx})")
+      if isAccel then rtHandles := rtHandles.insert ptr.alloc
+      args := args.set! ka.index (some (.ptr as ptr))
     | .texture | .sampler =>
       -- a handle: an allocation of no bytes the texture calls name (`Texture.answer`)
       if ka.unused then args := args.set! ka.index (some (← zero)) else
@@ -833,7 +853,7 @@ def setup (fill : String) (d : Dispatch) (line : Json) (bytesOf : Binding → By
     | none => true
   let texs ← Texture.make line texArgs views reached fixed
   let la ← storedPointers mach fill d bytesOf binds total
-    { mem := m, args, builtins, names, globals, gen, alias, allocs, abase, texs } allowNonRes byteCap
+    { mem := m, args, builtins, names, globals, gen, alias, allocs, abase, texs, fcDefined, rtHandles } allowNonRes byteCap
   return { la with ga := gaTable d binds la.names, nonres := nonresTable d }
 
 end
@@ -903,17 +923,25 @@ def unknowns (mod : IR.Module) (p : Eval.Prog) : Eval.Prog :=
     -- a collective is the scheduler's (`GroupEval`: an approximate reduction is `Th.approx`);
     -- `Ops.approx`'s static bound would make a shuffle's exact result poison
     | .sync .. => i
-    | .ext name (.float k) _ =>
-      let fm := i.note &&& Eval.noteFastMath != 0
-      if i.note &&& Eval.noteApprox != 0 && (SpecUlp.specUlp name k fm).isSome then
-        { i with note := (i.note &&& ~~~Eval.noteApprox) ||| noteSpecUlp }
+    | .ext name rty _ =>
+      if Raytracing.isLocalApprox name then
+        match Eval.poisonOf mod rty with
+        | .ok pz => { i with op := .select pz1 pz1 pz1 pz, note := noteUnknown }
+        | .error _ => i
       else if i.note &&& Eval.noteApprox == 0 then i else
-      match byLine.get? i.line with
-      | some ins =>
-        match resultOnly ins, Eval.poisonOf mod ins.ty with
-        | true, .ok pz => { i with op := .select pz1 pz1 pz1 pz, note := noteUnknown }
-        | _, _ => i
-      | none => i
+      match rty with
+      | .float k =>
+        let fm := i.note &&& Eval.noteFastMath != 0
+        if (SpecUlp.specUlp name k fm).isSome then
+          { i with note := (i.note &&& ~~~Eval.noteApprox) ||| noteSpecUlp }
+        else
+        match byLine.get? i.line with
+        | some ins =>
+          match resultOnly ins, Eval.poisonOf mod ins.ty with
+          | true, .ok pz => { i with op := .select pz1 pz1 pz1 pz, note := noteUnknown }
+          | _, _ => i
+        | none => i
+      | _ => i
     | _ =>
       if i.note &&& Eval.noteApprox == 0 then i else
       match byLine.get? i.line with
@@ -1573,6 +1601,10 @@ structure Hooks where
   tprios : Std.HashMap Nat Nat := {}
   /-- Private (`addrspace(0)` `alloca`) misaligned-access watcher: `(witnessThreadIdx, line, align)`. -/
   privMisaligned : Option (Nat × Nat × Nat) := none
+  /-- Function constant global allocation id -> whether defined in `function_constants`. -/
+  fcDefined : Std.HashMap Nat Bool := {}
+  /-- Raytracing acceleration-structure handle allocation ids (`Sem.Raytracing`). -/
+  rtHandles : Std.HashSet Nat := {}
 
 /-- Is `e` a plain atomic store (`air.atomic.*.store`), whose result and new value do not rest
 on the bytes it replaces? -/
@@ -2060,6 +2092,33 @@ def rgo (q : Eval.Prog) (hasSpecUlp : Bool := false) : Nat → RTh P → Group.Y
         | .select th => rgo q hasSpecUlp k { rt with th, chose := true, texChose := true, ivs := {} }
         | .stop => .fault f line rt
       | none =>
+        let fcDefAns : Option (Except String Bool) := match e with
+          | .call name _ args _ =>
+            if !name.startsWith "air.is_function_constant_defined" then none
+            else match (args[0]? : Option Val) with
+              | some (.ptr _ q) => match hk.fcDefined.get? q.alloc with
+                | some b => some (.ok b)
+                | none => some (.error s!"{name}: unknown function constant")
+              | _ => some (.error s!"{name}: operand")
+          | _ => none
+        match fcDefAns with
+        | some (.ok b) => rgo q hasSpecUlp k { rt with th := GroupEval.resumed rt.th (some (.int 1 (if b then 1 else 0))) }
+        | some (.error w) => .fault (.unsupported w) line rt
+        | none =>
+        let rtAns : Option (Except String (Option Val × Bool)) := match e with
+          | .call name rty args _ =>
+            if !Raytracing.isHandleCall name then none
+            else some (do
+              Raytracing.checkNoCustomIft hk.rtHandles name args
+              if name.startsWith "air.reset_intersection_query." then pure (none, false)
+              else match poisonOf rty with
+                | some pz => pure (some pz, true)
+                | none => throw s!"{name}: result type without poison")
+          | _ => none
+        match rtAns with
+        | some (.ok (v, ch)) => rgo q hasSpecUlp k { rt with th := GroupEval.resumed rt.th v, chose := rt.chose || ch }
+        | some (.error w) => .fault (.unsupported w) line rt
+        | none =>
         match hk.tex e with
         | some ans =>
           let rt := match hk.texEv e with
@@ -3961,7 +4020,7 @@ def replay (fill : String) (d : Dispatch) (line : Json) (bytesOf : Binding → B
   let poisonOf (t : Ty) : Option Val := (Eval.poisonOf mod t).toOption
   -- views of one MTLBuffer read and write its bytes; addresses as numbers are the GPU's
   let mach := { mach with bytes := aliasMem la.alias mach.bytes, lax := aliasMem la.alias mach.lax,
-                          ops := gaOps la.ga poisonOf (Texture.samplerOps mach.ops) }
+                          ops := gaOps la.ga poisonOf (Raytracing.rtOps (fun ty => Eval.build mod Eval.zeroLeaf 32 ty) (Texture.samplerOps mach.ops)) }
   let texs := la.texs.map (Texture.snapshot mach.lax la.mem)
   let un (w : String) : Outcome × Bool := (.unsupported w, la.gen)
   let ftz := mach.ftz
@@ -3999,7 +4058,7 @@ def replay (fill : String) (d : Dispatch) (line : Json) (bytesOf : Binding → B
       (unk : Nat → Bool) (hk : Hooks) (rt : RTh P) : Group.Yield (RTh P) M :=
     rgo (M := M) ops prog cd lim.stepCap poisonOf prb want unk la.slots la.ga
       { hk with unknownAt := mma.contains, tex := Texture.answer texs poisonOf,
-                texEv := Texture.event? texs, tprios }
+                texEv := Texture.event? texs, tprios, fcDefined := la.fcDefined, rtHandles := la.rtHandles }
       q hasSpecUlp (lim.stepCap + 1) rt
   -- static initialisers: one thread each, to their end (Machine.run_static_inits)
   let mut mem := la.mem

@@ -329,10 +329,13 @@ def pid_of_origin(origin: str) -> int:
 
 def not_interpreted(origin: str) -> list[str]:
     """The words of a dispatch origin for what the recorder could not capture ("...(unsupported)")
-    that also stop stage B. Bound textures ("textures-bound") do not: stage B's Lean finder
-    models them (lean/AIRLean/Sem/Texture.lean); every other stage still skips such a launch."""
+    that also stop stage B. Bound textures ("textures-bound") and raytracing acceleration
+    structures ("raytracing") do not: stage B's Lean finder models them
+    (lean/AIRLean/Sem/Texture.lean, lean/AIRLean/Sem/Raytracing.lean); every other stage still
+    skips such a launch."""
     return [w for w in (origin or "").split()
-            if w.endswith("(unsupported)") and w != "textures-bound(unsupported)"]
+            if w.endswith("(unsupported)")
+            and w not in ("textures-bound(unsupported)", "raytracing(unsupported)")]
 
 
 @dataclass

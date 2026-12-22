@@ -181,7 +181,7 @@ def instr (j : Json) : M Instr := do
 
 def argKind : String → ArgKind
   | "buffer" => .buffer | "builtin" => .builtin | "threadgroup" => .threadgroup
-  | "texture" => .texture | "sampler" => .sampler | _ => .other
+  | "texture" => .texture | "sampler" => .sampler | "raytracing" => .raytracing | _ => .other
 
 def kernelArg (j : Json) : M KernelArg := do
   return { index := ← nat (← fld j "index"), kind := argKind (← str (← fld j "kind")),

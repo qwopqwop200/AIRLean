@@ -290,7 +290,7 @@ def setup (mod : IR.Module) (kname : String) (d : Rec.Dispatch) (o : Json) (seed
     let pty := L.resolve p.ty
     match ka.kind with
     | .buffer => bufParams := bufParams.push (ka, p, pty)
-    | .threadgroup | .builtin | .texture | .sampler => pure ()
+    | .threadgroup | .builtin | .texture | .sampler | .raytracing => pure ()
     | .other => if !ka.unused then throw s!"kernel argument kind ({ka.name}) unsupported"
   let mut stores : Array (String × Array Rec.Binding) := #[]
   for (ka, _, _) in bufParams do

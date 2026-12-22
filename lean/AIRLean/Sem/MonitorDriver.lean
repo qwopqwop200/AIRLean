@@ -1241,13 +1241,13 @@ def runCase (rcp? : Option ByteArray) (dir : System.FilePath) (math? : Option Ma
   let mut handles : Std.HashMap Nat Val := {}
   let mut texArgs : Array (KernelArg × Nat) := #[]
   for a in ki.args do
-    if !(a.kind matches .texture | .sampler) then continue
+    if !(a.kind matches .texture | .sampler | .raytracing) then continue
     let some (.ptr _ as) := f.params[a.index]?.map (mod.resolve ·.ty)
-      | throw s!"unsupported: a texture or sampler argument that is not a pointer"
+      | throw s!"unsupported: a texture, sampler or raytracing argument that is not a pointer"
     let (m', ptr) := mem.alloc (.buffer 0) as 0 (some .empty)
     mem := m'
     handles := handles.insert a.index (.ptr as ptr)
-    texArgs := texArgs.push (a, ptr.alloc)
+    if a.kind != .raytracing then texArgs := texArgs.push (a, ptr.alloc)
   let mut texs0 : Array Tex := #[]
   if !texArgs.isEmpty then
     -- the bound MTLBuffers (buffer id, allocation, address space, where the buffer's byte 0 is
@@ -1383,9 +1383,9 @@ def runCase (rcp? : Option ByteArray) (dir : System.FilePath) (math? : Option Ma
                   let off := if whole then (b.getObjValAs? Nat "offset").toOption.getD 0 else 0
                   let as := match mod.resolve prm.ty with | .ptr _ as => as | _ => 1
                   pure (.ptr as ⟨firstId + k, off⟩)
-              | .texture | .sampler => match handles.get? i with
+              | .texture | .sampler | .raytracing => match handles.get? i with
                 | some v => pure v
-                | none => throw "unsupported: texture argument"
+                | none => throw "unsupported: handle argument"
               | _ => match a.unused, Eval.zeroLeaf (mod.resolve prm.ty) with
                 -- a table the calls through it were made direct for (lean/AIRLean/IR/Devirt.lean)
                 | true, some z => pure z

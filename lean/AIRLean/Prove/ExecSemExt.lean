@@ -1388,13 +1388,13 @@ private theorem int_call_of_air {L : Layout} {ftz : Bool} {ctx : ThreadCtx} {nam
             fam ≠ "normalize_function_constant_predicate" ∧ fam ≠ "frexp" ∧ fam ≠ "sincos" ∧
             fam ≠ "fast_sincos" ∧ fam ≠ "precise_sincos" ∧ fam ≠ "dot") ∧
             (fam.startsWith "simdgroup_matrix_8x8_" = false ∧ fam.startsWith "simdgroup_matrix" = false ∧
-            Concrete.isGeomOrPackFam fam = false))
+            Concrete.isGeomOrPackFam fam = false ∧ Concrete.isGetBuiltinFam fam = false))
     (hlt : Concrete.laneTy (L.resolve ty) = .int w) :
     Concrete.call L ftz ctx name ty args m =
       (Int.V.airIntr fam (rest.dropLast.contains "s") args).map (fun v => (some v, m)) := by
-  obtain ⟨⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13⟩, h14, h15, h16⟩ := hfam
+  obtain ⟨⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13⟩, h14, h15, h16, h17⟩ := hfam
   unfold Concrete.call; rw [hsp]
-  simp only [h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, h15, h16, hlt,
+  simp only [h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, h15, h16, h17, hlt,
     Bool.false_eq_true, ↓reduceIte, Int.V.intrinsic, hsp]
   cases Int.V.airIntr fam (rest.dropLast.contains "s") args <;> rfl
 
@@ -1427,7 +1427,7 @@ private theorem vec_call_of_pure_air {L : Layout} {ftz : Bool} {ctx : ThreadCtx}
             fam ≠ "normalize_function_constant_predicate" ∧ fam ≠ "frexp" ∧ fam ≠ "sincos" ∧
             fam ≠ "fast_sincos" ∧ fam ≠ "precise_sincos" ∧ fam ≠ "dot") ∧
             (fam.startsWith "simdgroup_matrix_8x8_" = false ∧ fam.startsWith "simdgroup_matrix" = false ∧
-            Concrete.isGeomOrPackFam fam = false))
+            Concrete.isGeomOrPackFam fam = false ∧ Concrete.isGetBuiltinFam fam = false))
     (hair : ∀ args : Array Val, args.size = svs0.length →
       Int.V.airIntr fam (rest.dropLast.contains "s") args = Int.V.pure1 g args)
     (hnv : ∀ x ∈ svs0, ¬ (x matches .vec _)) :
@@ -1673,13 +1673,13 @@ private theorem air_fam_plain {fam : String}
       fam ≠ "normalize_function_constant_predicate" ∧ fam ≠ "frexp" ∧ fam ≠ "sincos" ∧
       fam ≠ "fast_sincos" ∧ fam ≠ "precise_sincos" ∧ fam ≠ "dot") ∧
     (fam.startsWith "simdgroup_matrix_8x8_" = false ∧ fam.startsWith "simdgroup_matrix" = false ∧
-      Concrete.isGeomOrPackFam fam = false) := by
+      Concrete.isGeomOrPackFam fam = false ∧ Concrete.isGetBuiltinFam fam = false) := by
   simp only [List.mem_cons, List.not_mem_nil, or_false] at h
   rcases h with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
   all_goals
     refine ⟨⟨by decide, by decide, by decide, by decide, by decide, by decide, by decide, by decide,
       by decide, by decide, by decide, by decide, by decide⟩,
-      by decide, by decide, ?_⟩
+      by decide, by decide, ?_, by decide⟩
     rw [Concrete.isGeomOrPackFam, stripPrec_eq_self (by decide) (by decide)]
     decide
 
@@ -1731,7 +1731,7 @@ private theorem extPureScalar_vecCallLift {c : Code} {ctx : ThreadCtx} {ety : Ty
       · rename_i sfx hsp
         exact llvm_perLane_lift hsp (llvm_b_ok (by decide)) (hnv3 (by simp) (by simp) (by simp))
       · rename_i sfx hsp
-        exact air_perLane_lift hsp (air_fam_plain (by decide)) (hnv3 (by simp) (by simp) (by simp))
+        exact air_perLane_lift hsp (let ⟨a, b, c, d, _⟩ := air_fam_plain (by decide); ⟨a, b, c, d⟩) (hnv3 (by simp) (by simp) (by simp))
       · cases hfma
     · cases h
   · split at h

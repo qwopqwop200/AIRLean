@@ -585,6 +585,10 @@ def not_replayable(d: Dispatch) -> str:
         unsup = [w for w in d.origin.split() if w.endswith("(unsupported)")]
         if "textures-bound(unsupported)" in unsup and _textures_replayable(d):
             unsup = [w for w in unsup if w != "textures-bound(unsupported)"]
+        if "raytracing(unsupported)" in unsup:
+            from airlean.gpu import raytrace
+            if raytrace.is_replayable(d):
+                unsup = [w for w in unsup if w != "raytracing(unsupported)"]
         if unsup:
             return ", ".join(unsup) or "unsupported pipeline"
     if not (d.source or d.library_path):
@@ -612,7 +616,8 @@ def _may_form_pointers(d: Dispatch) -> bool:
 def _writable_indices(d: Dispatch, code=None) -> set[int] | None:
     """Binding indices of `d` that the kernel may modify (or alias a writable buffer), from
     Lean's `HazardAir` binding modes; None when unknown (read back every binding conservatively)."""
-    if code is not None or (d.extra or {}).get("textures") or (d.extra or {}).get("linked_functions"):
+    if code is not None or (d.extra or {}).get("textures") or (d.extra or {}).get("linked_functions") \
+            or (d.extra or {}).get("acceleration_structures"):
         return None
     from airlean.errors import ToolError
     from airlean.hazard.bindings import _binding_modes
