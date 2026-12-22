@@ -32,6 +32,17 @@ while [ "$#" -gt 0 ]; do
     *) echo "preflight: unknown argument: $1" >&2; exit 2 ;;
   esac
 done
+if [ -z "$ONLY" ] || [[ "$ONLY" == ,* ]] || [[ "$ONLY" == *, ]] || [[ "$ONLY" == *,,* ]]; then
+  echo "preflight: --only must be a non-empty comma-separated list of checks, tests, recorder (got '$ONLY')" >&2
+  exit 2
+fi
+IFS=',' read -r -a only_tokens <<< "$ONLY"
+for tok in "${only_tokens[@]}"; do
+  case "$tok" in
+    checks|tests|recorder) ;;
+    *) echo "preflight: unknown --only section: '$tok' (expected checks, tests, recorder)" >&2; exit 2 ;;
+  esac
+done
 want() { [[ ",$ONLY," == *",$1,"* ]]; }
 
 LOGS="$(mktemp -d)"

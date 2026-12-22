@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 import base64
+import binascii
 import hashlib
 import json
 import os
 import re
 import struct
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -65,6 +67,22 @@ def linked_ll_for_dispatch(d: Dispatch, index: Any | None = None,
             return ll2, "linked"
         return ll2, how
     return ll, how
+
+
+def _atomic_write(out: Path, data: str | bytes) -> None:
+    fd, tmp_s = tempfile.mkstemp(prefix=f".{out.stem}.", suffix=f"{out.suffix}.tmp", dir=out.parent)
+    tmp = Path(tmp_s)
+    try:
+        if isinstance(data, bytes):
+            with os.fdopen(fd, "wb") as f:
+                f.write(data)
+        else:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(data)
+        os.replace(tmp, out)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def _fresh_symbol(prefix: str, used: set[str]) -> str:
@@ -172,15 +190,18 @@ def link_visible(d: Dispatch, ll: Path) -> Path:
         if orig_name != target or fc or "!air.function_constants" in ll_txt:
             p = _specialize_linked_ll(Path(p), target, orig_name, fc, out_dir)
         parts.append(p)
+    seen_decl: set[str] = set(own) | (set(_DECLARED.findall(text)) - set(refs))
+    for sym, n in refs.items():
+        target = rename.get(n, n)
+        if target in seen_decl:         # the reference's declaration would redefine or duplicate target
+            text = re.sub(rf"^declare [^@\n]*@{re.escape(sym)}\((?:.*\n|.*$)", "", text, flags=re.M)
+        else:
+            seen_decl.add(target)
+        text = re.sub(rf"@{re.escape(sym)}(?![\w.$])", f"@{target}", text)
     parts += _dylib_parts(d, text, parts)
     if not names and not parts:
         return ll
     out_dir.mkdir(parents=True, exist_ok=True)
-    for sym, n in refs.items():
-        target = rename.get(n, n)
-        if target in own:               # the reference's declaration would redefine target
-            text = re.sub(rf"^declare [^@\n]*@{re.escape(sym)}\(.*\n", "", text, flags=re.M)
-        text = re.sub(rf"@{re.escape(sym)}(?![\w.$])", f"@{target}", text)
     key = hashlib.sha1("\0".join([text, *(str(p) for p in parts)]).encode()).hexdigest()[:20]
     out = out_dir / f"{key}.ll"
     if out.exists():
@@ -274,8 +295,8 @@ def _split_top_level(s: str) -> list[str]:
 def _strip_param_type(param: str) -> str:
     # Remove trailing SSA local name (%0, %foo), quoted attributes ("air-buffer-no-alias"),
     # and LLVM parameter attributes (align N, dereferenceable(N), nocapture, noundef, ...).
-    s = re.sub(r'\s+"[^"]*"', "", param.strip())
-    s = re.sub(r"\s+%[\w.$]+$", "", s)
+    s = re.sub(r'\s+%(?:"(?:\\.|[^"\\])*"|[\w.$]+)$', "", param.strip())
+    s = re.sub(r'\s+"[^"]*"', "", s)
     s = re.sub(r"\b(?:align|dereferenceable|dereferenceable_or_null|byval|byref|sret)\s*(?:\([^)]*\)|\d+)", "", s)
     tokens, out = s.split(), []
     for tok in tokens:
@@ -348,7 +369,10 @@ def _fc_scalar_const(llvm_ty: str, val, raw: bytes | None) -> str:
         if raw is not None and len(raw) >= 4:
             f = struct.unpack("<f", raw[:4])[0]
         elif isinstance(val, (int, float)):
-            f = float(struct.unpack("<f", struct.pack("<f", float(val)))[0])
+            try:
+                f = float(struct.unpack("<f", struct.pack("<f", float(val)))[0])
+            except (OverflowError, struct.error):
+                raise Unsupported(f"function constant value out of range for {ty}: {val!r}") from None
         else:
             raise Unsupported(f"unsupported function constant value for {ty}")
         dbits = struct.unpack("<Q", struct.pack("<d", f))[0]
@@ -357,7 +381,10 @@ def _fc_scalar_const(llvm_ty: str, val, raw: bytes | None) -> str:
         if raw is not None and len(raw) >= 2:
             hbits = struct.unpack("<H", raw[:2])[0]
         elif isinstance(val, (int, float)):
-            hbits = struct.unpack("<H", struct.pack("<e", float(val)))[0]
+            try:
+                hbits = struct.unpack("<H", struct.pack("<e", float(val)))[0]
+            except (OverflowError, struct.error):
+                raise Unsupported(f"function constant value out of range for {ty}: {val!r}") from None
         else:
             raise Unsupported(f"unsupported function constant value for {ty}")
         return f"0xH{hbits:04X}"
@@ -365,7 +392,10 @@ def _fc_scalar_const(llvm_ty: str, val, raw: bytes | None) -> str:
         if raw is not None and len(raw) >= 2:
             bbits = struct.unpack("<H", raw[:2])[0]
         elif isinstance(val, (int, float)):
-            fbits = struct.unpack("<I", struct.pack("<f", float(val)))[0]
+            try:
+                fbits = struct.unpack("<I", struct.pack("<f", float(val)))[0]
+            except (OverflowError, struct.error):
+                raise Unsupported(f"function constant value out of range for {ty}: {val!r}") from None
             if (fbits & 0x7FFFFFFF) > 0x7F800000:
                 bbits = 0x7FC0
             else:
@@ -380,7 +410,13 @@ def _fc_llvm_const(llvm_ty: str, spec: dict) -> str:
     from ..errors import Unsupported
     if not isinstance(spec, dict):
         raise Unsupported("malformed function constant entry")
-    raw = base64.b64decode(spec["raw"]) if isinstance(spec.get("raw"), str) else None
+    if isinstance(spec.get("raw"), str):
+        try:
+            raw = base64.b64decode(spec["raw"], validate=True)
+        except (binascii.Error, ValueError):
+            raise Unsupported("malformed base64 in function constant entry") from None
+    else:
+        raw = None
     val = spec.get("value")
     if raw is None and val is None:
         raise Unsupported("function constant entry has neither value nor raw bytes")
@@ -395,6 +431,72 @@ def _fc_llvm_const(llvm_ty: str, spec: dict) -> str:
             elems.append(f"{ety} {_fc_scalar_const(ety, eval_, eraw)}")
         return "<" + ", ".join(elems) + ">"
     return _fc_scalar_const(llvm_ty, val, raw)
+
+
+_FC_DEF_CALL_HEAD_RE = re.compile(
+    r"(?:(?:notail|musttail|tail)[ \t]+)?call[ \t]+"
+    r"(?:(?:noundef|zeroext|signext|inreg|noalias|nonnull)[ \t]+)*i1[ \t]+"
+    r"@air\.is_function_constant_defined(?:\.[\w.$]+)?\("
+)
+
+
+def _sub_fc_defined_calls(text: str, gname: str, repl: str) -> tuple[str, bool]:
+    """Replace calls to `@air.is_function_constant_defined*(@gname)` using balanced-paren
+    scanning so nested casts and trailing metadata on the same line are handled accurately."""
+    ref_re = re.compile(rf"@{re.escape(gname)}(?![\w.$])")
+    out: list[str] = []
+    pos = 0
+    found = False
+    for m in _FC_DEF_CALL_HEAD_RE.finditer(text):
+        if m.start() < pos:
+            continue
+        depth, end, in_q, esc = 1, -1, False, False
+        for i in range(m.end(), len(text)):
+            ch = text[i]
+            if ch == "\n":
+                break
+            if in_q:
+                if esc:
+                    esc = False
+                elif ch == "\\":
+                    esc = True
+                elif ch == '"':
+                    in_q = False
+            elif ch == '"':
+                in_q = True
+            elif ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0:
+                    end = i + 1
+                    break
+        if end < 0 or not ref_re.search(text[m.end():end - 1]):
+            continue
+        attr_m = re.match(r"[ \t]*#\d+", text[end:])
+        if attr_m:
+            end += attr_m.end()
+        out.append(text[pos:m.start()])
+        out.append(repl)
+        pos = end
+        found = True
+    if not found:
+        return text, False
+    out.append(text[pos:])
+    return "".join(out), True
+
+
+def _has_fc_code_ref(text: str, gname: str) -> bool:
+    """True if `@gname` is referenced anywhere outside its global definition, metadata, or declarations."""
+    ref_re = re.compile(rf"@{re.escape(gname)}(?![\w.$])")
+    def_re = re.compile(rf"^@{re.escape(gname)}\s*=")
+    for line in text.splitlines():
+        s = line.lstrip()
+        if not s or s.startswith(("!", ";")) or s.startswith("declare ") or def_re.match(s):
+            continue
+        if ref_re.search(s):
+            return True
+    return False
 
 
 def _specialize_linked_ll(ll_path: Path, linked_name: str, orig_name: str, fc: dict,
@@ -424,9 +526,6 @@ def _specialize_linked_ll(ll_path: Path, linked_name: str, orig_name: str, fc: d
                 rf"^@{re.escape(gname)}\s*=\s*[^\n]*\bconstant\s+{re.escape(llvm_ty)}\s+undef[^\n]*$",
                 re.M,
             )
-            def_call_re = re.compile(
-                rf"(?:tail\s+)?call\s+i1\s+@air\.is_function_constant_defined\([^\n]*@{re.escape(gname)}(?![\w.$])[^\n]*\)(?:\s*#\d+)?"
-            )
             if spec is not None:
                 lit = _fc_llvm_const(llvm_ty, spec)
                 if not g_re.search(text):
@@ -441,13 +540,11 @@ def _specialize_linked_ll(ll_path: Path, linked_name: str, orig_name: str, fc: d
                     ),
                     text,
                 )
-                text = def_call_re.sub("or i1 true, false", text)
+                text, _ = _sub_fc_defined_calls(text, gname, "or i1 true, false")
             else:
-                has_guard = bool(def_call_re.search(text))
-                is_loaded = bool(re.search(rf"\bload\b[^\n]*@{re.escape(gname)}(?![\w.$])", text))
-                if is_loaded and not has_guard:
+                text, has_guard = _sub_fc_defined_calls(text, gname, "and i1 false, false")
+                if not has_guard and _has_fc_code_ref(text, gname):
                     raise Unsupported(f"{linked_name} requires function constant {fc_name} ({idx})")
-                text = def_call_re.sub("and i1 false, false", text)
                 text = g_re.sub(
                     lambda m: f"@{gname} = private unnamed_addr addrspace(2) constant {llvm_ty} undef"
                     + (re.search(r",\s*align\s+\d+", m.group(0)).group(0)
@@ -470,9 +567,7 @@ def _specialize_linked_ll(ll_path: Path, linked_name: str, orig_name: str, fc: d
     key = hashlib.sha1(f"{linked_name}\0{orig_name}\0{text}".encode()).hexdigest()[:20]
     out = out_dir / f"spec_{key}.ll"
     if not out.exists():
-        tmp = out.with_suffix(f".{os.getpid()}.tmp")
-        tmp.write_text(text)
-        os.replace(tmp, out)
+        _atomic_write(out, text)
     return out
 
 
@@ -553,7 +648,7 @@ def _stitched_ll(e: dict, n: str, kernel_text: str, ll_from_metallib, out_dir: P
         if fe.get("library_origin") == "dag" or "dag_functions" in fe:
             raise Unsupported(f"{n}: stitched component {cn} comes from a dag library")
         if fe.get("stitched") is not None or fe.get("library_origin") == "stitched":
-            collides = cn in own or cn == emit_name
+            collides = cn in own or cn == emit_name or cn in used
             sym = _fresh_symbol(f"__airlean_stitched_{cn}", used) if collides else cn
             used.add(sym)
             sub = _stitched_ll(fe, cn, kernel_text, ll_from_metallib, out_dir, depth + 1,
@@ -579,7 +674,7 @@ def _stitched_ll(e: dict, n: str, kernel_text: str, ll_from_metallib, out_dir: P
                 comp_sigs[cn] = _parse_define_sig(kernel_text, cn)
                 comp_syms[cn] = cn
                 continue
-            collides = cn in own or cn == emit_name
+            collides = cn in own or cn == emit_name or cn in used
             sym = _fresh_symbol(f"__airlean_stitched_{cn}", used) if collides else cn
             used.add(sym)
             try:
@@ -699,9 +794,7 @@ def _stitched_ll(e: dict, n: str, kernel_text: str, ll_from_metallib, out_dir: P
     key = hashlib.sha1(wrapper.encode()).hexdigest()[:20]
     wpath = out_dir / f"stitched_{key}.ll"
     if not wpath.exists():
-        tmp = wpath.with_suffix(f".{os.getpid()}.tmp")
-        tmp.write_text(wrapper)
-        os.replace(tmp, wpath)
+        _atomic_write(wpath, wrapper)
     return [wpath, *comp_parts]
 
 
@@ -717,17 +810,20 @@ def _dylib_metallib(path: str) -> Path:
     data = Path(path).read_bytes()
     if data[:4] == b"MTLB":
         return Path(path)
-    if data[:4] not in (b"\xca\xfe\xba\xbe", b"\xcb\xfe\xba\xbe"):     # big-endian fat headers
+    if len(data) < 8 or data[:4] not in (b"\xca\xfe\xba\xbe", b"\xcb\xfe\xba\xbe"):     # big-endian fat headers
         raise Unsupported(f"{path} is not a dynamic library file")
-    for k in range(struct.unpack(">I", data[4:8])[0]):
+    nfat = struct.unpack(">I", data[4:8])[0]
+    if 8 + 20 * nfat > len(data):
+        raise Unsupported(f"{path} has a truncated fat header")
+    for k in range(nfat):
         _ct, _cs, off, size, _al = struct.unpack(">5I", data[8 + 20 * k:28 + 20 * k])
+        if size < 4 or off > len(data) or size > len(data) - off:
+            raise Unsupported(f"{path} has a malformed fat slice header")
         if data[off:off + 4] == b"MTLB":
             out = _repo_out() / "cache" / "dylib" / f"{hashlib.sha256(data).hexdigest()[:24]}.metallib"
             if not out.exists():
                 out.parent.mkdir(parents=True, exist_ok=True)
-                tmp = out.with_suffix(f".{os.getpid()}.tmp")
-                tmp.write_bytes(data[off:off + size])
-                os.replace(tmp, out)
+                _atomic_write(out, data[off:off + size])
             return out
     raise Unsupported(f"{path} holds no metallib")
 
@@ -780,13 +876,14 @@ def _dylib_parts(d: Dispatch, text: str, linked: list) -> list:
     from ..errors import Unsupported
     from .compile import CompileError, ll_from_metallib
 
-    def needed(t: str) -> set:
-        return set(_DECLARED.findall(t)) - set(_DEFINED.findall(t))
-
     libs = dynamic_libraries(d)
-    want = {n for t in [text, *(Path(p).read_text() for p in linked)] for n in needed(t)
-            if not n.startswith(("air.", "llvm.", "airlean."))}
-    if not libs or not want:
+    if not libs:
+        return []
+    all_texts = [text, *(Path(p).read_text() for p in linked)]
+    defined = {n for t in all_texts for n in _DEFINED.findall(t)}
+    declared = {n for t in all_texts for n in _DECLARED.findall(t)}
+    want = {n for n in declared - defined if not n.startswith(("air.", "llvm.", "airlean."))}
+    if not want:
         return []
     if any(lib.get("unknown") for lib in libs):
         raise Unsupported("a dynamic library the recorder could not describe")
@@ -802,6 +899,8 @@ def _dylib_parts(d: Dispatch, text: str, linked: list) -> list:
     while want - done:
         n = min(want - done)
         done.add(n)
+        if n in defined:
+            continue
         unresolved_err: str | None = None
         for k, lib in enumerate(libs):
             if (k, None) not in lls:    # a dynamic library loaded from its file: function by function
@@ -822,8 +921,11 @@ def _dylib_parts(d: Dispatch, text: str, linked: list) -> list:
         if unresolved_err is not None:
             raise Unsupported(f"could not inspect dynamic library for {n}: {unresolved_err}")
         if hits and lls[hits[0]][0] not in parts:
-            parts.append(lls[hits[0]][0])
-            want |= {m for m in needed(lls[hits[0]][1]) if not m.startswith(("air.", "llvm.", "airlean."))}
+            part_p, part_t = lls[hits[0]]
+            parts.append(part_p)
+            defined |= set(_DEFINED.findall(part_t))
+            declared |= set(_DECLARED.findall(part_t))
+            want = {m for m in declared - defined if not m.startswith(("air.", "llvm.", "airlean."))}
     return parts
 
 

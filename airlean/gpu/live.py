@@ -93,7 +93,7 @@ class Reports:
                 self._commit(cur)
                 self._cur, self._framed = [], True
                 return
-            if not (kernel_of(cur) or any(x.startswith("Invalid") for x in cur)):
+            if not (kernel_of(cur) or any(x.startswith("Invalid") or x.startswith("Stack Overflow") for x in cur)):
                 self._cur, self._framed = [], True
                 return
             self._commit(cur)
@@ -120,13 +120,14 @@ class LiveRun:
     status: object = None                       # recorder.ProgramStatus of the run
 
 
-def run(cmd: list | str, rec: Path, timeout: float | None = None) -> LiveRun:
+def run(cmd: list | str, rec: Path, timeout: float | None = None, resign_copy: bool = False) -> LiveRun:
     """Run `cmd` once more under shader and API validation, recorded into `rec` without
     snapshots. Its output goes nowhere; the validation reports are kept (Reports)."""
     from airlean.record.recorder import record
     sink = Reports()
     record(cmd, rec, snapshot=False, env=ENV, check=False, tee=(subprocess.DEVNULL, sink),
-           timeout=timeout, partial=True, extents=False, events=False, api_validation=True)
+           timeout=timeout, partial=True, extents=False, events=False, api_validation=True,
+           resign_copy=resign_copy)
     sink.flush()
     return LiveRun(Path(rec), sink.reports, sink.dropped, record.last_status)
 

@@ -444,6 +444,22 @@ def halved(d: Dispatch, grid: tuple, axis: int) -> tuple | None:
     return tuple(g)
 
 
+def _check_exportable_launch(d: Dispatch, seq: int) -> None:
+    if d.dispatch_kind not in ("threads", "threadgroups", "indirect"):
+        raise ToolError(f"launch {seq} has unsupported dispatch_kind {d.dispatch_kind!r}")
+    if any(int(x) <= 0 for x in d.grid) or any(int(x) <= 0 for x in d.threads_per_threadgroup):
+        raise ToolError(f"launch {seq} has empty grid {list(d.grid)} or threadgroup {list(d.threads_per_threadgroup)}")
+    ex = d.extra or {}
+    if ex.get("textures"):
+        raise ToolError(f"launch {seq} binds textures, which repro bundles do not support")
+    if ex.get("samplers"):
+        raise ToolError(f"launch {seq} binds sampler states, which repro bundles do not support")
+    if any((b.extra or {}).get("attribute_stride") is not None for b in d.buffers) or any(
+        b.attribute_stride is not None for b in d.bytes_args
+    ):
+        raise ToolError(f"launch {seq} uses attribute_stride bindings, which repro bundles do not support")
+
+
 def export(rec, seq: int, out=None, *, pid: int | None = None, air=None, minimise: bool = True,
            log=print) -> Path:
     """Write the bundle of launch `seq` of recording `rec` to folder `out` (default
@@ -460,10 +476,7 @@ def export(rec, seq: int, out=None, *, pid: int | None = None, air=None, minimis
     out = Path(out).absolute()
     if out.exists() and any(out.iterdir()):
         raise UsageError(f"{out} exists and is not empty")
-    if d.dispatch_kind not in ("threads", "threadgroups", "indirect", "non-uniform"):
-        raise ToolError(f"launch {seq} has unsupported dispatch_kind {d.dispatch_kind!r}")
-    if any(int(x) <= 0 for x in d.grid) or any(int(x) <= 0 for x in d.threads_per_threadgroup):
-        raise ToolError(f"launch {seq} has empty grid {list(d.grid)} or threadgroup {list(d.threads_per_threadgroup)}")
+    _check_exportable_launch(d, seq)
     apple = apple_origin(d) is not None
     code, code_file, ll = code_of(d, air)
     if unknown := unknown_prefix(d):
@@ -520,12 +533,7 @@ def export_pair(
         raise UsageError(f"{out} exists and is not empty")
 
     for seq_i, di in ((seq_a, da), (seq_b, db)):
-        if di.dispatch_kind not in ("threads", "threadgroups", "indirect", "non-uniform"):
-            raise ToolError(f"launch {seq_i} has unsupported dispatch_kind {di.dispatch_kind!r}")
-        if any(int(x) <= 0 for x in di.grid) or any(int(x) <= 0 for x in di.threads_per_threadgroup):
-            raise ToolError(
-                f"launch {seq_i} has empty grid {list(di.grid)} or threadgroup {list(di.threads_per_threadgroup)}"
-            )
+        _check_exportable_launch(di, seq_i)
     code_a, file_a, ll_a = code_of(da, air_a)
     code_b, file_b, ll_b = code_of(db, air_b)
     for seq_i, di in ((seq_a, da), (seq_b, db)):

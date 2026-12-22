@@ -448,6 +448,7 @@ def run_rows(spec, case, variants, small_outs, R: int, dev: str, plan=PLANS[0]) 
     small case's GPU output and the differing rows (sampled) judged with spec.check against the
     small case's float64 reference."""
     from . import backends
+    from .core import NAN_SOFT, has_nan
     from .triage import candidate
     B = backends.get(spec.lib)
     L = B.mx if spec.lib == "mlx" else B.torch
@@ -485,9 +486,15 @@ def run_rows(spec, case, variants, small_outs, R: int, dev: str, plan=PLANS[0]) 
             diff[r0:r1] |= ~_rows_equal(_np_rows(spec.lib, B, o, r0, r1), s[None])
     rows = np.flatnonzero(diff)
     wrong = []
+    nan_unspec = spec.nan_semantics == "unspecified" and has_nan(case)
     for r in _sample(rows):
         got = [_np_rows(spec.lib, B, o, r, r + 1)[0] for o in outs]
-        m = candidate(spec.check(got, variants, case))
+        with np.errstate(all="ignore"):
+            ms = spec.check(got, variants, case)
+        if nan_unspec and any(m.kind in NAN_SOFT for m in ms):
+            ms = [replace(m, kind="semantics", note="NaN input; NaN behaviour not specified by the library")
+                  if m.kind in NAN_SOFT else m for m in ms]
+        m = candidate(ms)
         if m is not None:
             wrong.append({"row": r, "mismatch": m.to_dict()})
     del outs, args

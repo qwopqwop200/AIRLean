@@ -133,6 +133,40 @@ def _collect_cert_artifacts(cert_dir: Path) -> dict[str, str]:
     return artifacts
 
 
+def _prune_stale_cert_artifacts(cert_dir: Path, result: dict) -> None:
+    """Remove stale certificate artifacts from prior runs in a different proof mode."""
+    import shutil
+    mode = result.get("mode")
+    if mode is None:
+        if result.get("slices") is not None:
+            mode = "sliced"
+        elif (cert_dir / "slices").is_dir() and not (cert_dir / "formula.cnf").is_file():
+            mode = "sliced"
+        else:
+            mode = "single"
+    slices_dir = cert_dir / "slices"
+    if mode == "single":
+        if slices_dir.is_dir():
+            shutil.rmtree(slices_dir, ignore_errors=True)
+    elif mode == "sliced":
+        for name in ("formula.cnf", "proof.lrat"):
+            (cert_dir / name).unlink(missing_ok=True)
+        n_slices = int(result.get("slices", 0) or 0)
+        if slices_dir.is_dir():
+            for p in list(slices_dir.iterdir()):
+                stem = p.name.split(".", 1)[0]
+                if stem.isdigit() and int(stem) >= n_slices:
+                    if p.is_dir():
+                        shutil.rmtree(p, ignore_errors=True)
+                    else:
+                        p.unlink(missing_ok=True)
+    elif mode == "trivial":
+        for name in ("formula.cnf", "proof.lrat"):
+            (cert_dir / name).unlink(missing_ok=True)
+        if slices_dir.is_dir():
+            shutil.rmtree(slices_dir, ignore_errors=True)
+
+
 def _write_cert_manifest(cert_dir: Path, source: Path, spec: Path, ll: Path,
                          defines: dict[str, str], parsed_fcs: dict[str, dict], result: dict,
                          *, equiv_source: Path | None = None, equiv_ll: Path | None = None,
@@ -193,6 +227,8 @@ def prove(source, spec, *, timeout: int = 60, samples: int = 16, seed: int = 1,
           kernel2: str | None = None) -> dict:
     """proveCheck's result for the kernel of `source` (.metal or AIR .ll) and the spec file.
     When `equiv` is given, proves bit-exact equivalence between `source` and `equiv` under `spec`."""
+    if cert and check_cert:
+        raise UsageError("--cert and --check-cert cannot be used together")
     exe = require()
     src_path = Path(source)
     spec_path = Path(spec)
@@ -251,9 +287,10 @@ def prove(source, spec, *, timeout: int = 60, samples: int = 16, seed: int = 1,
         doc = json.loads(r.stdout)
     except json.JSONDecodeError:
         raise ToolError(f"proveCheck: {r.stdout[-500:]} {r.stderr[-500:]}") from None
-    if cert and doc.get("status") == "proved":
+    if cert and not check_cert and doc.get("status") == "proved":
         cert_dir = Path(cert)
         if cert_dir.is_dir():
+            _prune_stale_cert_artifacts(cert_dir, doc)
             mpath = _write_cert_manifest(cert_dir, src_path, spec_path, ll, defs, parsed_fcs, doc,
                                          equiv_source=eq_src, equiv_ll=eq_ll, kernel2=kernel2)
             doc["manifest"] = str(mpath)
@@ -302,6 +339,8 @@ def gpu_replay(source, spec, result: dict, *, defines: Sequence[str] | None = No
     if os.environ.get("AIRLEAN_NO_GPU"):
         return "not run: AIRLEAN_NO_GPU is set"
     cex = result.get("counterexample") or {}
+    if cex.get("kind") == "equiv-mismatch":
+        return "not applicable: GPU replay is not supported for equivalence mismatches"
     if cex.get("kind") != "wrong result":
         return "not applicable: the counterexample is a fault"
     if Path(source).suffix != ".metal":

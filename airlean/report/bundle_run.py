@@ -148,8 +148,10 @@ def _encode_one(Metal, dev, enc, pso, spec, grid, bufs):
             Metal.MTLResourceStorageModeShared,
         )
         enc.dispatchThreadgroupsWithIndirectBuffer_indirectBufferOffset_threadsPerThreadgroup_(ind, 0, t)
-    else:
+    elif kind == "threadgroups":
         enc.dispatchThreadgroups_threadsPerThreadgroup_(g, t)
+    else:
+        raise RuntimeError(f"unsupported dispatch_kind {kind!r}")
 
 
 def _alloc_buffers(Metal, dev, buf_specs, pad=0, fill=0):

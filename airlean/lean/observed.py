@@ -44,4 +44,4 @@ def check(rec: dict, path: str, obs: dict) -> None:
     if not ok:
         rec["tier"] = "SUSPECT" if t.isupper() else "suspect"
         rec["details"]["lean_tier"] = t
-        rec["reason"] = rec.get("reason", "") + f"; SUSPECT: Lean {text}"
+        rec["reason"] = (rec.get("reason") or "") + f"; SUSPECT: Lean {text}"

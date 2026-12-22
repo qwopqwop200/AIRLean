@@ -38,6 +38,7 @@ import fcntl
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -397,7 +398,7 @@ def leandiff_run() -> int:
             print(r.stdout[-2000:] + r.stderr[-2000:], file=sys.stderr)
             return r.returncode
     rcp = monitorlean.rcp_file()
-    exe = str(leanexe.BIN / "leaneval") + (f" --rcp {rcp}" if rcp else "")
+    exe = shlex.quote(str(leanexe.BIN / "leaneval")) + (f" --rcp {shlex.quote(str(rcp))}" if rcp else "")
     script = str(REPO / "tests" / "leandiff.py")
     with tempfile.TemporaryDirectory(prefix="airlean-leandiff-") as td:
         r = subprocess.run([PY, script, "collect", "--out", td], cwd=REPO)

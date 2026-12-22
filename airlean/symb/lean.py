@@ -13,6 +13,8 @@ mean what symbcheck's nodes mean is tested in tests/lean/test_lean_symb.py. See 
 """
 from __future__ import annotations
 
+import math
+
 from airlean.lean import exe as leanexe
 
 from ..errors import ToolError
@@ -38,10 +40,17 @@ def run(queries, timeout=60, exe=EXE, cadical=None, args=()) -> list[str]:
     if not cadical:
         raise ToolError("symbcheck needs CaDiCaL (`leanexe.cadical()` returned empty)")
     qs = list(queries)
-    wall = max(int(timeout) * max(1, len(qs)) * 2 + 60, 120) if timeout else None
+    t_args: tuple[str, ...] = ()
+    if timeout is not None:
+        if timeout > 0:
+            t_args = ("--timeout", str(max(1, math.ceil(timeout))))
+        elif timeout == 0:
+            t_args = ("--timeout", "0")
+    wall = (max(int(math.ceil(timeout)) * max(1, len(qs)) * 2 + 60, 120)
+            if timeout is not None and timeout > 0 else None)
     try:
         return leanexe.run(exe, qs, timeout=wall,
-                           args=("--cadical", cadical, "--timeout", timeout, *args))
+                           args=("--cadical", cadical, *t_args, *args))
     except leanexe.LeanError as e:
         raise ToolError(f"symbcheck failed: {e}") from None
 

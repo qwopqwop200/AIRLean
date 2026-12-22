@@ -59,7 +59,7 @@ class GpuResult:
     status: str = "ok"                                 # 'ok' | 'error' | 'timeout' | 'validation'
     error: str = ""
     validation_messages: list = field(default_factory=list)
-    gpu_time_s: float = 0.0
+    gpu_time_s: float | None = None
     late: bool = False      # gpucheck.ValidationWorker: the reports may be an earlier replay's
     pipeline_stats: dict | None = None  # official MTLComputePipelineState runtime facts
 
@@ -134,8 +134,8 @@ def constant_bytes(spec: dict) -> tuple[int, bytes]:
         if n == 3 and len(vals) == 3:
             vals = vals + [0.0]
         return dt, b"".join(struct.pack("<f", float(x))[2:] for x in vals)
-    if n == 3 and fmt not in "?bB":  # 3-vectors are padded to 4 elements
-        vals = vals + [0]
+    if n == 3 and len(vals) == 3:  # Metal 3-vectors (including char3/uchar3/bool3) are padded to 4 elements
+        vals = vals + [False if fmt == "?" else 0]
     return dt, struct.pack("<" + fmt * len(vals), *vals)
 
 
@@ -828,23 +828,39 @@ def _execute_mtl4(st, pso, d: Dispatch, groups: dict, mtlbufs: dict, timeout_s: 
     opts = Metal.MTL4CommitOptions.new()
     fb_done = threading.Event()
     fb_err: list = []
+    inflight_key = object()
+    inflight_keep = (
+        tuple(buf for buf, _mv in mtlbufs.values()),
+        texs, smps, vfts, accels, child_blases, rt_keep, rs, at, alloc, cb, ev, pso,
+    )
 
     def _on_feedback(fb):
         fb_err.append(fb.error())
-        fb_done.set()
+        with _STATE_LOCK:
+            fb_done.set()
+            inflight = st.get("mtl4_inflight")
+            if isinstance(inflight, dict):
+                inflight.pop(inflight_key, None)
 
     opts.addFeedbackHandler_(_on_feedback)
     q.commit_count_options_([cb], 1, opts)
     q.signalEvent_value_(ev, 1)
     ms = max(1, int(float(timeout_s) * 1000))
     if not ev.waitUntilSignaledValue_timeoutMS_(1, ms):
+        with _STATE_LOCK:
+            if not fb_done.is_set():
+                st.setdefault("mtl4_inflight", {})[inflight_key] = inflight_keep
         _reset_mtl4_queue(st)
-        return GpuResult(status="timeout", error=f"Metal 4 command buffer not complete after {timeout_s}s")
+        return GpuResult(status="timeout", error=f"Metal 4 command buffer not complete after {timeout_s}s",
+                         gpu_time_s=None)
     if not fb_done.wait(min(1.0, max(0.05, float(timeout_s)))):
-        return GpuResult(status="error", error="Metal 4 commit feedback did not report command buffer status")
+        with _STATE_LOCK:
+            if not fb_done.is_set():
+                st.setdefault("mtl4_inflight", {})[inflight_key] = inflight_keep
+        return GpuResult(status="error", error="Metal 4 commit feedback did not report command buffer status",
+                         gpu_time_s=None)
     # Keep non-buffer GPU objects alive through completion.
-    _keep_alive = (texs, smps, vfts, accels, child_blases, rt_keep, rs, at, alloc)
-    del _keep_alive
+    del inflight_keep
     msgs: list[str] = []
     if hasattr(cb, "logs"):
         try:
@@ -856,16 +872,16 @@ def _execute_mtl4(st, pso, d: Dispatch, groups: dict, mtlbufs: dict, timeout_s: 
     err = fb_err[0] if fb_err else None
     errtxt = str(err.localizedDescription()) if err is not None else ""
     if msgs:
-        return GpuResult(status="validation", error=errtxt, validation_messages=msgs)
+        return GpuResult(status="validation", error=errtxt, validation_messages=msgs, gpu_time_s=None)
     if err is not None:
         low = errtxt.lower()
         if "timeout" in low or "timed out" in low:
             _reset_mtl4_queue(st)
-            return GpuResult(status="timeout", error=errtxt)
+            return GpuResult(status="timeout", error=errtxt, gpu_time_s=None)
         if _is_validation_error(low):
-            return GpuResult(status="validation", error=errtxt)
-        return GpuResult(status="error", error=errtxt)
-    return GpuResult(status="ok")
+            return GpuResult(status="validation", error=errtxt, gpu_time_s=None)
+        return GpuResult(status="error", error=errtxt, gpu_time_s=None)
+    return GpuResult(status="ok", gpu_time_s=None)
 
 
 def _is_validation_error(low: str) -> bool:
@@ -1016,7 +1032,7 @@ def _patch_u64_slot(f: dict, val: int, bytes_args: dict, mtlbufs: dict,
         holder[1][o:o + 8] = raw
     else:
         bidx = int(f["index"])
-        if bidx not in key_of:
+        if bidx not in key_of or key_of[bidx] not in mtlbufs:
             return f"{what} buffer({bidx}) not bound"
         mv = mtlbufs[key_of[bidx]][1]
         base = off_of[bidx] + o
@@ -1027,7 +1043,7 @@ def _patch_u64_slot(f: dict, val: int, bytes_args: dict, mtlbufs: dict,
 
 
 def _patch_icb_pso_fixups(st, d: Dispatch, mtlbufs: dict, bytes_args: dict,
-                          live_icbs: dict, live_psos: dict) -> tuple[str | None, list]:
+                          live_icbs: dict, live_psos: dict, *, prefix: str = "_") -> tuple[str | None, list]:
     """Ensure live ICBs & target PSOs exist for `d` and patch `icb_fixups` / `pso_fixups`.
     Returns `(error_or_None, [(live_icb, usage), ...])`."""
     ex = d.extra or {}
@@ -1039,7 +1055,7 @@ def _patch_icb_pso_fixups(st, d: Dispatch, mtlbufs: dict, bytes_args: dict,
     Metal, dev = st["Metal"], st["dev"]
     rw = Metal.MTLResourceUsageRead | Metal.MTLResourceUsageWrite
     icb_pipes = ex.get("icb_pipelines") or {}
-    key_of = {b.index: (b.buffer_id or f"__idx{b.index}") for b in d.buffers}
+    key_of = {b.index: (b.buffer_id or f"{prefix}_idx{b.index}") for b in d.buffers}
     off_of = {b.index: b.offset for b in d.buffers}
     usages: dict[str, int] = {}
     for ent in icb_res:
@@ -1179,24 +1195,33 @@ def _execute_in_pool(st, d: Dispatch, pso, groups: dict, preloaded: dict, timeou
         if use_mtl4:
             m4_res = _execute_mtl4(st, pso, d, groups, mtlbufs, timeout_s)
             if m4_res is not None:
-                if m4_res.status != "ok":
+                if m4_res.status not in ("ok", "validation"):
                     if m4_res.status == "error":
                         completed = True
                     return m4_res
                 completed = True
                 bout: dict[int, bytes] = {}
                 bbef: dict[int, bytes] = {}
-                for b in d.buffers:
-                    if b.index < 0:
-                        continue
-                    if want_out is not None and b.index not in want_out:
-                        continue
-                    key = b.buffer_id or f"__idx{b.index}"
-                    mv = mtlbufs[key][1]
-                    bout[b.index] = bytes(mv[b.offset:b.offset + b.length])
-                    if b.offset > 0:
-                        bbef[b.index] = bytes(mv[0:b.offset])
-                return GpuResult(status="ok", buffers_out=bout, buffers_before=bbef, pipeline_stats=pstats)
+                if want_out is None or want_out:
+                    for b in d.buffers:
+                        if b.index < 0:
+                            continue
+                        if want_out is not None and b.index not in want_out:
+                            continue
+                        key = b.buffer_id or f"__idx{b.index}"
+                        mv = mtlbufs[key][1]
+                        bout[b.index] = bytes(mv[b.offset:b.offset + b.length])
+                        if b.offset > 0:
+                            bbef[b.index] = bytes(mv[0:b.offset])
+                return GpuResult(
+                    status=m4_res.status,
+                    error=m4_res.error,
+                    validation_messages=m4_res.validation_messages,
+                    buffers_out=bout,
+                    buffers_before=bbef,
+                    gpu_time_s=m4_res.gpu_time_s,
+                    pipeline_stats=pstats,
+                )
 
         desc = Metal.MTLCommandBufferDescriptor.new()
         desc.setErrorOptions_(Metal.MTLCommandBufferErrorOptionEncoderExecutionStatus)
@@ -1232,7 +1257,7 @@ def _execute_in_pool(st, d: Dispatch, pso, groups: dict, preloaded: dict, timeou
         rt_keep: list = []
         if not terr and (d.extra or {}).get("acceleration_structures"):
             from airlean.gpu import raytrace
-            terr, rt_keep = raytrace.bind_metal_accel_structures(Metal, dev, st["queue"], enc, d)
+            terr, rt_keep = raytrace.bind_metal_accel_structures(Metal, dev, _queue(st), enc, d)
         if terr:
             enc.endEncoding()
             completed = True
@@ -1457,7 +1482,8 @@ def _execute_icb_chain(st, producers: list[tuple[Dispatch, str, str, dict]], con
                 if perr:
                     completed = True
                     return GpuResult(status="error", error=f"producer {pd.kernel!r}: {perr}")
-                ierr, used_icbs = _patch_icb_pso_fixups(st, pd, mtlbufs, bytes_args, live_icbs, live_psos)
+                ierr, used_icbs = _patch_icb_pso_fixups(st, pd, mtlbufs, bytes_args, live_icbs, live_psos,
+                                                        prefix=prefix)
                 if ierr:
                     completed = True
                     return GpuResult(status="error", error=f"producer {pd.kernel!r}: {ierr}")

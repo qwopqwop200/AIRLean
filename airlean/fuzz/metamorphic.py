@@ -89,7 +89,8 @@ SIG_ULPS = 16          # round class: differences above this (in ulps of the out
 MAX_ELEMS = 1 << 22    # cap for constructed variants (largest tensor)
 WIDE = {"int8": "int32", "uint8": "int32", "int16": "int32", "uint16": "int32",
         "int32": "int64", "uint32": "int64"}
-INDEX_NAMES = ("i", "ia", "i1", "idx", "o", "off", "li", "ri", "seg", "bounds", "r", "m", "kp", "mo", "ml", "mr")
+INDEX_NAMES = ("i", "ia", "i0", "i1", "i2", "idx", "o", "off", "li", "ri", "seg", "bounds", "r", "m", "kp",
+               "mo", "ml", "mr")
 
 
 # ----------------------------------------------------------------------------- relation table
@@ -329,9 +330,9 @@ def _with_inputs(case: Case, ins: dict, views=None, dtypes=None, tag="") -> Case
 
 def _nonfinite(case: Case) -> bool:
     for n in case.inputs:
-        if _is_float(case.dt(n)):
+        if _is_float(case.dt(n)) or case.dt(n) == "complex64":
             a = case.logical(n)
-            if a.size and not np.all(np.isfinite(a.astype(np.float64))):
+            if a.size and not np.all(np.isfinite(a)):
                 return True
     return False
 
@@ -368,6 +369,21 @@ def _sanitize(spec: OpSpec, case: Case, rng, cls: str, drop_specials: bool) -> C
                 if bad.any():
                     a64[bad] = rng.integers(-3, 4, int(bad.sum())).astype(np.float64)
             a = D.round_to(a64, d)
+        elif d == "complex64":
+            re = a.real.astype(np.float64, copy=True)
+            im = a.imag.astype(np.float64, copy=True)
+            for comp in (re, im):
+                if cls == "exact":
+                    sub = (np.abs(comp) < D.min_normal("float32")) & (comp != 0)
+                    comp[sub] = 0.0
+                if drop_specials:
+                    bad = ~np.isfinite(comp)
+                    if bad.any():
+                        comp[bad] = rng.integers(-3, 4, int(bad.sum())).astype(np.float64)
+            c = np.empty(a.shape, dtype=np.complex64)
+            c.real = D.round_to(re, "float32")
+            c.imag = D.round_to(im, "float32")
+            a = c
         out[n] = a
     nm = spec.name
     # integer division: divisor 0 and INT_MIN / -1 are undefined behaviour in the kernels

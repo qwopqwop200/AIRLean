@@ -424,10 +424,11 @@ def recorder_env(out_path: str | Path, base: dict, *, dylib: Path | None = None,
     # resolved: the recorder finds itself (dladdr) by its real path, and counts a child as
     # recorded only when DYLD_INSERT_LIBRARIES holds that path
     e["DYLD_INSERT_LIBRARIES"] = str(Path(dylib or ensure_built()).resolve())
-    e["MTLREC_OUT"] = str(out_path)
+    resolved_out = Path(out_path).resolve()
+    e["MTLREC_OUT"] = str(resolved_out)
     e["MTLREC_SNAPSHOT"] = "1" if snapshot else "0"
     e["MTLREC_AFTER"] = "1" if after else "0"
-    e.setdefault("MTLREC_LIBDIR", str(Path(out_path).parent / "libs"))
+    e.setdefault("MTLREC_LIBDIR", str(resolved_out.parent / "libs"))
     if snapshot_max is not None:
         e["MTLREC_SNAPSHOT_MAX"] = str(int(snapshot_max))
     if dedupe_n is not None:

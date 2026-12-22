@@ -114,15 +114,18 @@ def _check_unique(m: Mutant) -> None:
         raise RuntimeError(f"mutant {m.name!r}: expected 1 match in {m.rel_path}, found {n}")
 
 
-def _lake_build() -> tuple[bool, str]:
-    r = subprocess.run(
-        ["lake", "build", "airlean-bin"],
-        cwd=LEAN,
-        capture_output=True,
-        text=True,
-        timeout=300,
-    )
-    return r.returncode == 0, (r.stdout + "\n" + r.stderr)[-1200:]
+def _lake_build() -> tuple[int | None, str]:
+    try:
+        r = subprocess.run(
+            ["lake", "build", "airlean-bin"],
+            cwd=LEAN,
+            capture_output=True,
+            text=True,
+            timeout=300,
+        )
+    except subprocess.TimeoutExpired:
+        return None, "lake build timed out after 300s"
+    return r.returncode, r.stdout + "\n" + r.stderr
 
 
 def _run_tests(tests: tuple[str, ...]) -> tuple[int | None, str]:
@@ -149,13 +152,40 @@ def run_mutant(m: Mutant, *, proof_only: bool = False) -> dict[str, Any]:
     t0 = time.monotonic()
     try:
         path.write_text(orig.replace(m.old, m.new, 1), encoding="utf-8")
-        built, build_log = _lake_build()
-        if not built:
+        rc_build, build_log = _lake_build()
+        rc_norm = (0 if rc_build else 1) if isinstance(rc_build, bool) else rc_build
+        if rc_norm != 0:
+            if rc_norm is None:
+                return {
+                    "name": m.name,
+                    "status": "error",
+                    "seconds": round(time.monotonic() - t0, 2),
+                    "why": m.why,
+                    "detail": build_log[:200],
+                }
+            diag_line = next(
+                (ln.strip() for ln in build_log.splitlines() if "error:" in ln and ".lean:" in ln),
+                None,
+            )
+            if rc_norm < 0 or diag_line is None:
+                err_line = next(
+                    (ln.strip() for ln in build_log.splitlines() if "error:" in ln or ln.strip()),
+                    f"lake build exit {rc_norm}",
+                )
+                return {
+                    "name": m.name,
+                    "status": "error",
+                    "seconds": round(time.monotonic() - t0, 2),
+                    "why": m.why,
+                    "detail": f"lake build exit {rc_build}: {err_line}"[:200],
+                    "tail": build_log[-1200:],
+                }
             return {
                 "name": m.name,
                 "status": "killed-proof",
                 "seconds": round(time.monotonic() - t0, 2),
                 "why": m.why,
+                "detail": diag_line[:200],
             }
         if proof_only:
             return {

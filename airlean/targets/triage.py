@@ -73,14 +73,15 @@ def triage_case(module: str, python: str, row: dict, *, timeout: float = 120.0,
     if status == "error":
         orig_err = str(row.get("error") or "")
         rc3, reps3 = runner(module, python, cid, device="gpu", repeat=3, timeout=timeout)
-        errors = [
-            (r.get("error") if r.get("status") == "error" else None)
-            for r in reps3[:3]
-        ]
-        while len(errors) < 3:
-            errors.append(None)
-        if rc3 != 0 and all(e is None for e in errors):
+        if rc3 != 0:
             errors = [None, None, None]
+        else:
+            errors = [
+                (r.get("error") if r.get("status") == "error" else None)
+                for r in reps3[:3]
+            ]
+            while len(errors) < 3:
+                errors.append(None)
         rc_cpu, cpu_rows = runner(module, python, cid, device="cpu", repeat=1, timeout=timeout)
         if rc_cpu == 0 and cpu_rows and cpu_rows[0].get("status") != "error":
             cpu_error = None
@@ -92,7 +93,9 @@ def triage_case(module: str, python: str, row: dict, *, timeout: float = 120.0,
         fresh_err = (fresh_rows[0].get("error")
                      if rc_f == 0 and fresh_rows and fresh_rows[0].get("status") == "error"
                      else None)
-        fresh = "REPRODUCED" if _same_error(orig_err, fresh_err) else "NOT_REPRODUCED"
+        fresh = ("REPRODUCED"
+                 if _same_error(errors[0], orig_err) and _same_error(errors[0], fresh_err)
+                 else "NOT_REPRODUCED")
         obs = {"errors": errors, "kb_internal": "", "cpu_error": cpu_error, "fresh": fresh}
         from airlean.engine import findings as FD
         from airlean.lean import seal

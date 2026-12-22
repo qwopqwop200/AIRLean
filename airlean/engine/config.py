@@ -273,7 +273,12 @@ def _parse_expires(v, where: str) -> date:
 
 def load_suppressions(path: Path) -> list:
     """The rules of a suppression file; UsageError for a bad one."""
-    raw = _toml(path).get("suppress", [])
+    data = _toml(path)
+    unknown = sorted(set(data) - {"suppress"})
+    if unknown:
+        raise UsageError(f"{path}: unknown top-level key(s) {', '.join(repr(k) for k in unknown)} "
+                         f"(expected only [[suppress]])")
+    raw = data.get("suppress", [])
     if not isinstance(raw, list):
         raise UsageError(f"{path}: `suppress` must be an array of [[suppress]] tables")
     rules = []
@@ -381,7 +386,8 @@ def format_rule(f, *, reason: str = "TODO: explain why this finding is accepted"
     lines = ["[[suppress]]", f"# {kind} in {kernel}" + (f" ({place})" if place else ""),
              f"fingerprint = {json.dumps(fp)}"]
     if m := re.fullmatch(r"library (\S+) (\S+)", owner):
-        lines += [f"library = {json.dumps(m[1])}", f"versions = {json.dumps('==' + m[2])}"]
+        if vm := re.match(r"\d+(?:\.\d+)*", m[2]):
+            lines += [f"library = {json.dumps(m[1])}", f"versions = {json.dumps(f'=={vm[0]}')}"]
     if expires:
         lines.append(f"expires = {json.dumps(expires)}")
     lines.append(f"reason = {json.dumps(reason)}")

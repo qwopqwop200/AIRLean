@@ -108,19 +108,25 @@ export class AirleanDiagnosticsManager implements vscode.Disposable {
   }
 
   public getExecutablePath(): string {
-    return this.getConfiguration().get<string>("executablePath", "airlean").trim() || "airlean";
+    const raw = this.getConfiguration().get<unknown>("executablePath");
+    return typeof raw === "string" && raw.trim() ? raw.trim() : "airlean";
   }
 
   public getFindingsGlobs(): string[] {
-    return this.getConfiguration().get<string[]>("findingsPaths", [
-      "**/findings.json",
-      "**/*.sarif",
-      "**/*.sarif.json",
-    ]);
+    const fallback = ["**/findings.json", "**/*.sarif", "**/*.sarif.json"];
+    const raw = this.getConfiguration().get<unknown>("findingsPaths");
+    if (!Array.isArray(raw)) {
+      return fallback;
+    }
+    return raw.filter((item): item is string => typeof item === "string" && item.trim().length > 0);
   }
 
   public getExtraArgs(): string[] {
-    return this.getConfiguration().get<string[]>("extraArgs", []);
+    const raw = this.getConfiguration().get<unknown>("extraArgs");
+    if (!Array.isArray(raw)) {
+      return [];
+    }
+    return raw.filter((item): item is string => typeof item === "string" && item.length > 0);
   }
 
   public getFindingsForUri(uri: vscode.Uri): AirleanFinding[] {
@@ -165,13 +171,15 @@ export class AirleanDiagnosticsManager implements vscode.Disposable {
   }
 
   public async loadFindingsFile(uri: vscode.Uri): Promise<number> {
+    const sourceKey = normalizeFileKey(uri.fsPath);
     try {
       const content = await fs.promises.readFile(uri.fsPath, "utf8");
       const findings = parseFindingsDocument(content);
-      this.setFindingsForSource(normalizeFileKey(uri.fsPath), findings, path.dirname(uri.fsPath));
+      this.setFindingsForSource(sourceKey, findings, path.dirname(uri.fsPath));
       this.output.appendLine(`Loaded ${findings.length} AIRLean finding(s) from ${uri.fsPath}`);
       return findings.length;
     } catch (err) {
+      this.clearSource(sourceKey);
       const msg = err instanceof Error ? err.message : String(err);
       this.output.appendLine(`Failed to load findings from ${uri.fsPath}: ${msg}`);
       return 0;
@@ -203,7 +211,8 @@ export class AirleanDiagnosticsManager implements vscode.Disposable {
     }
     this.watchers = [];
 
-    const autoWatch = this.getConfiguration().get<boolean>("autoWatch", true);
+    const rawAutoWatch = this.getConfiguration().get<unknown>("autoWatch");
+    const autoWatch = typeof rawAutoWatch === "boolean" ? rawAutoWatch : true;
     if (!autoWatch) {
       return;
     }
@@ -232,8 +241,10 @@ export class AirleanDiagnosticsManager implements vscode.Disposable {
     const cfg = this.getConfiguration();
     const executable = this.getExecutablePath();
     const extraArgs = this.getExtraArgs();
-    const defaultGrid = cfg.get<string>("defaultGrid", "64");
-    const defaultTg = cfg.get<string>("defaultThreadgroup", "32");
+    const rawGrid = cfg.get<unknown>("defaultGrid");
+    const defaultGrid = typeof rawGrid === "string" && rawGrid.trim() ? rawGrid.trim() : "64";
+    const rawTg = cfg.get<unknown>("defaultThreadgroup");
+    const defaultTg = typeof rawTg === "string" && rawTg.trim() ? rawTg.trim() : "32";
     const workspaceFolder = vscode.workspace.getWorkspaceFolder(uri);
     const cwd = workspaceFolder?.uri.fsPath ?? path.dirname(filePath);
 
@@ -268,11 +279,18 @@ export class AirleanDiagnosticsManager implements vscode.Disposable {
     if (targetKernel && !extraArgs.some((a) => a === "--kernel" || a.startsWith("--kernel="))) {
       args.push("--kernel", targetKernel);
     }
-    if (
-      !useCompanionSpec &&
-      !hasSpecArg &&
-      !extraArgs.some((a) => a === "--grid" || a.startsWith("--grid="))
-    ) {
+    let effectiveGrid = defaultGrid;
+    for (let i = 0; i < extraArgs.length; i += 1) {
+      const arg = extraArgs[i];
+      if (arg === "--grid" && i + 1 < extraArgs.length) {
+        effectiveGrid = extraArgs[i + 1];
+        i += 1;
+      } else if (arg.startsWith("--grid=")) {
+        effectiveGrid = arg.slice("--grid=".length);
+      }
+    }
+    const hasGridArg = extraArgs.some((a) => a === "--grid" || a.startsWith("--grid="));
+    if (!useCompanionSpec && !hasSpecArg && !hasGridArg) {
       args.push("--grid", defaultGrid);
     }
     if (
@@ -289,8 +307,9 @@ export class AirleanDiagnosticsManager implements vscode.Disposable {
       buffers &&
       buffers.length > 0
     ) {
+      const bufGrid = effectiveGrid.trim() || defaultGrid;
       for (const buf of buffers) {
-        args.push("--buf", `${buf.name}=${defaultGrid}:float32`);
+        args.push("--buf", `${buf.name}=${bufGrid}:float32`);
       }
     }
     args.push(...extraArgs);
@@ -340,18 +359,23 @@ export class AirleanDiagnosticsManager implements vscode.Disposable {
         : typeof details.rec === "string"
         ? details.rec
         : undefined;
-    if (!recording) {
+    if (!recording || recording.startsWith("-")) {
       return null;
     }
 
-    const args = ["explain", recording, "--patch", "--json", "-"];
+    const args = ["explain", "--patch", "--json", "-"];
     if (finding.fingerprint) {
-      args.push("--fingerprint", finding.fingerprint);
-    } else if (typeof details.seq === "number") {
+      args.push(`--fingerprint=${finding.fingerprint}`);
+    } else if (
+      typeof details.seq === "number" &&
+      Number.isInteger(details.seq) &&
+      details.seq >= 0
+    ) {
       args.push("--seq", String(details.seq));
     } else {
       return null;
     }
+    args.push("--", recording);
 
     const executable = this.getExecutablePath();
     this.output.appendLine(`$ ${executable} ${args.join(" ")}`);

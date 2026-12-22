@@ -160,6 +160,18 @@ def _count_nonempty_lines(p: Path) -> int:
     return n
 
 
+def _count_icb_filtered(p: Path) -> int:
+    """Count valid dispatch lines in `p` intentionally filtered out by `icb_range_pending`."""
+    from airlean.record.reader import icb_ranges, ran, read_lines
+
+    ranges = icb_ranges(p, [])
+    skipped = 0
+    for no, obj in read_lines(p, []):
+        if obj.get("icb_range_pending") is not None and not ran(obj, ranges, f"{p}:{no}"):
+            skipped += 1
+    return skipped
+
+
 def _count_segment_launches(p: Path) -> int:
     """Best-effort dispatch count for a dropped segment (at least 1 so dropped work is never hidden)."""
     try:
@@ -285,8 +297,11 @@ class StreamAnalyzer:
             try:
                 raw_lines = _count_nonempty_lines(seg)
                 ds = load_jsonl(seg)
-                if raw_lines > 0 and len(ds) == 0:
-                    raise ValueError(f"all {raw_lines} line(s) unreadable or corrupt")
+                effective_lines = raw_lines
+                if raw_lines > len(ds):
+                    effective_lines = max(0, raw_lines - _count_icb_filtered(seg))
+                if effective_lines > 0 and len(ds) == 0:
+                    raise ValueError(f"all {effective_lines} line(s) unreadable or corrupt")
                 res = self._runner(ds, seg, self.options)
             except Exception as exc:  # noqa: BLE001
                 batch.append(self._record_drop(seg, f"unreadable or failed segment: {type(exc).__name__}: {exc}"))
@@ -298,8 +313,8 @@ class StreamAnalyzer:
             _merge_status(self.summary.status, res.status, seg.name)
             self.summary.stats.update(res.stats)
             self.summary.not_analysed.extend(res.not_analysed)
-            if raw_lines > len(ds):
-                dropped_lines = raw_lines - len(ds)
+            if effective_lines > len(ds):
+                dropped_lines = effective_lines - len(ds)
                 self.summary.coverage.launches += dropped_lines
                 self.summary.coverage.not_analysed[DROPPED_CATEGORY] += dropped_lines
                 msg = f"{seg.name}: {dropped_lines} unreadable line(s) skipped"

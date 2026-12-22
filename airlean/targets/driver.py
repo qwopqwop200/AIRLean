@@ -68,7 +68,11 @@ def record_chunk(module: str, python: str, root: Path, i: int, n: int, only: str
     if functional_only:
         import os
         env = dict(os.environ, PYTHONPATH=str(REPO))
-        r = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=timeout)
+        try:
+            r = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            return {"chunk": i, "error": f"timeout after {timeout:g}s", "program_ok": False, "rc": -999,
+                    "secs": time.time() - t0}
         return {"chunk": i, "program_ok": r.returncode == 0, "rc": r.returncode, "secs": time.time() - t0,
                 "stderr": r.stderr[-800:]}
     from ..record.recorder import record

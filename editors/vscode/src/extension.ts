@@ -213,20 +213,28 @@ export function activate(context: vscode.ExtensionContext): void {
         return;
       }
 
+      const workspaceRoots = (vscode.workspace.workspaceFolders ?? []).map((f) => f.uri.fsPath);
       const edits = resolvePatchEditsForDocument(patch, doc.getText(), {
         fallbackLine: finding.line,
         isAirDocument: doc.fileName.endsWith(".ll"),
+        documentPath: doc.uri.fsPath || doc.fileName,
+        workspaceRoots,
       });
 
       if (edits.length > 0) {
-        const wsEdit = buildWorkspaceEdit(uri, doc, edits);
-        const applied = await vscode.workspace.applyEdit(wsEdit);
-        if (applied) {
-          void vscode.window.showInformationMessage(`AIRLean: Applied fix — ${patch.summary}`);
-        } else {
-          void vscode.window.showErrorMessage("AIRLean: Failed to apply workspace edit.");
+        try {
+          const wsEdit = buildWorkspaceEdit(uri, doc, edits);
+          const applied = await vscode.workspace.applyEdit(wsEdit);
+          if (applied) {
+            void vscode.window.showInformationMessage(`AIRLean: Applied fix — ${patch.summary}`);
+          } else {
+            void vscode.window.showErrorMessage("AIRLean: Failed to apply workspace edit.");
+          }
+          return;
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          output.appendLine(`AIRLean patch could not be applied cleanly: ${msg}`);
         }
-        return;
       }
 
       // AIR-level advisory patch: show diff in Output channel without corrupting .metal source

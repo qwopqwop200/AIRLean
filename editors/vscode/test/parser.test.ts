@@ -366,9 +366,156 @@ describe("parseMetalEntryPoints", () => {
     assert.equal(entries[0].stage, "kernel");
     assert.equal(entries[0].line, 5);
   });
+  it("handles C++14 digit separators, unclosed single-line quotes, masked buffer comments, and host_name attributes", () => {
+    const snippet = [
+      "constant uint kLimit = 1'000'000;",
+      "constant uint kMask = 0xFF'AA;",
+      "constant char broken = 'x",
+      "kernel void after_unclosed_quote(",
+      "    // device float* commented [[buffer(9)]],",
+      "    device float* live_buf [[buffer(0)]],",
+      "    uint gid [[thread_position_in_grid]]) {",
+      "    live_buf[gid] = float(kLimit + kMask);",
+      "}",
+      "",
+      'template [[host_name("add_f32")]]',
+      "kernel void add<float>(device float* a [[buffer(0)]]);",
+      "",
+      'template kernel [[host_name("add_f16")]]',
+      "void add<half>(device half* a [[buffer(0)]]);",
+      "",
+      "kernel void forward_decl_only(device float* a [[buffer(0)]]);",
+    ].join("\n");
+
+    const entries = parseMetalEntryPoints(snippet);
+    assert.deepEqual(
+      entries.map((e) => ({ name: e.name, buffers: e.buffers })),
+      [
+        { name: "after_unclosed_quote", buffers: [{ name: "live_buf", index: 0 }] },
+        { name: "add_f32", buffers: [{ name: "a", index: 0 }] },
+        { name: "add_f16", buffers: [{ name: "a", index: 0 }] },
+      ]
+    );
+  });
+});
+
+describe("cleanSarifUri via parseSarif", () => {
+  it("normalizes file://localhost, Windows drive file URIs, percent-encoded relative paths, and skips non-file schemes", () => {
+    const sarif = {
+      version: "2.1.0",
+      runs: [
+        {
+          results: [
+            {
+              ruleId: "oob-read",
+              message: { text: "a" },
+              locations: [{ physicalLocation: { artifactLocation: { uri: "file://localhost/workspace/my%20shader.metal" }, region: { startLine: 1 } } }],
+            },
+            {
+              ruleId: "oob-read",
+              message: { text: "b" },
+              locations: [{ physicalLocation: { artifactLocation: { uri: "file:///C:/workspace/my%20shader.metal" }, region: { startLine: 2 } } }],
+            },
+            {
+              ruleId: "oob-read",
+              message: { text: "c" },
+              locations: [{ physicalLocation: { artifactLocation: { uri: "shaders/dir%20one/k.metal" }, region: { startLine: 3 } } }],
+            },
+            {
+              ruleId: "oob-read",
+              message: { text: "d" },
+              locations: [{ physicalLocation: { artifactLocation: { uri: "https://example.com/a%20b.metal" }, region: { startLine: 4 } } }],
+            },
+          ],
+        },
+      ],
+    };
+    const findings = parseSarif(sarif);
+    assert.deepEqual(
+      findings.map((f) => f.file),
+      [
+        "/workspace/my shader.metal",
+        "C:/workspace/my shader.metal",
+        "shaders/dir one/k.metal",
+        "https://example.com/a%20b.metal",
+      ]
+    );
+  });
 });
 
 describe("patch parsing and application", () => {
+  it("parses deleted lines starting with '-- ' and empty stripped context lines in unified diffs", () => {
+    const diff = [
+      "--- a/shaders/test.metal",
+      "+++ b/shaders/test.metal",
+      "@@ -1,4 +1,4 @@",
+      " // header",
+      "",
+      "--- old comment",
+      "+// new comment",
+      " }",
+    ].join("\n");
+    const edits = parseUnifiedDiff(diff);
+    assert.deepEqual(edits, [
+      {
+        startLine: 3,
+        deleteCount: 1,
+        newLines: ["// new comment"],
+        file: "shaders/test.metal",
+      },
+    ]);
+  });
+
+  it("blocks AIR IR patches even when structured edits are present, and rejects edits targeting another file", () => {
+    const airStructuredPatch = parsePatchOutput({
+      summary: "replace load",
+      edits: [
+        { start_line: 2, delete_count: 1, new_lines: ["  %v = load float, ptr %p, align 4"] },
+      ],
+    });
+    assert.ok(airStructuredPatch);
+    assert.equal(airStructuredPatch.isAirDiff, true);
+    assert.deepEqual(
+      resolvePatchEditsForDocument(airStructuredPatch, "line1\nline2\n", {
+        isAirDocument: false,
+        documentPath: "/workspace/shaders/a.metal",
+        workspaceRoots: ["/workspace"],
+      }),
+      []
+    );
+    assert.equal(
+      resolvePatchEditsForDocument(airStructuredPatch, "line1\nline2\n", {
+        isAirDocument: true,
+        documentPath: "/workspace/shaders/a.ll",
+        workspaceRoots: ["/workspace"],
+      }).length,
+      1
+    );
+
+    const wrongFilePatch = parsePatchOutput({
+      summary: "fix other file",
+      src: "shaders/b.metal:2",
+      edits: [
+        { start_line: 2, delete_count: 1, new_lines: ["  x = 1;"], file: "shaders/b.metal" },
+      ],
+    });
+    assert.ok(wrongFilePatch);
+    assert.deepEqual(
+      resolvePatchEditsForDocument(wrongFilePatch, "a\nb\n", {
+        documentPath: "/workspace/shaders/a.metal",
+        workspaceRoots: ["/workspace"],
+      }),
+      []
+    );
+    assert.equal(
+      resolvePatchEditsForDocument(wrongFilePatch, "a\nb\n", {
+        documentPath: "/workspace/shaders/b.metal",
+        workspaceRoots: ["/workspace"],
+      }).length,
+      1
+    );
+  });
+
   it("parses unified diff hunks and applies exact edits", () => {
     const original = [
       "kernel void oob_kernel(device const float* inp [[buffer(0)]],",

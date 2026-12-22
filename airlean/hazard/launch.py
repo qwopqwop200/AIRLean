@@ -18,18 +18,25 @@ def _profile_tg_works(t: Trace) -> int:
     profile (49152 on M1/M2, 65536 on M4 Pro / M6 / unprofiled builds)."""
     from airlean.hw.registry import profile_for
     build = None
+    fallback = None
     if t.rec is not None:
         from airlean.record.reader import iter_meta
         for m in iter_meta(t.rec, []):
             e = m.get("env") if m.get("phase") == "start" else None
             if isinstance(e, dict) and (e.get("gpu_family") or e.get("macos") or e.get("macos_build") or e.get("gpu")):
-                build = (
+                cand = (
                     str(e.get("gpu_family") or ""),
                     str(e.get("macos") or ""),
                     str(e.get("macos_build") or ""),
                     str(e.get("gpu") or ""),
                 )
-                break
+                if (m.get("pid", 0), m.get("epoch", 0)) == (t.pid, t.epoch):
+                    build = cand
+                    break
+                if fallback is None:
+                    fallback = cand
+    if build is None:
+        build = fallback
     if build is None:
         from airlean.tools import doctor
         build = doctor.current_build()

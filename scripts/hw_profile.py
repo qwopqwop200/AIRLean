@@ -121,7 +121,7 @@ def _launch_threads_ok(results: dict) -> bool:
     )
 
 
-def _launch_tg_memory_ok(results: dict, limits: HardwareLimits) -> bool:
+def _launch_tg_memory_ok(results: dict, limits: HardwareLimits, family: str = "") -> bool:
     hlim = results.get("hazards.limits") or {}
     if not (limits.tg_memory_api_limit <= limits.tg_memory_works <= 65536):
         return False
@@ -144,12 +144,25 @@ def _launch_tg_memory_ok(results: dict, limits: HardwareLimits) -> bool:
             over_entries.append(v)
     if not over_entries:
         return False
+    m_fam = re.fullmatch(r"Apple([1-9][0-9]*)", norm_family(family))
+    is_apple10_plus = bool(m_fam and int(m_fam.group(1)) >= 10)
+
+    def _entry_failed(v: dict) -> bool:
+        if v.get("completed") is True:
+            return _is_exact_int(v.get("mismatches")) and v["mismatches"] > 0
+        if v.get("completed") is False and _is_exact_int(v.get("status")) and v["status"] == 5:
+            return True
+        return (
+            is_apple10_plus
+            and v.get("completed") is False
+            and _is_exact_int(v.get("status"))
+            and v["status"] == 0
+            and "skipped on Apple1" in str(v.get("error", ""))
+        )
+
     # Lean's `launch-tg-memory` rule fires only past 64 KiB (`s + y > 65536`); any GPU whose
     # working cliff is <= 64 KiB and where every probed dynamic size > 65536B fails is sound.
-    return all(
-        v.get("completed") is not True or (_is_exact_int(v.get("mismatches")) and v["mismatches"] > 0)
-        for v in over_entries
-    )
+    return all(_entry_failed(v) for v in over_entries)
 
 
 def _race_relaxed_flag_ok(results: dict) -> bool:
@@ -208,12 +221,13 @@ def _misaligned_merged_load_ok(results: dict) -> bool:
     return True
 
 
-def _detect_fp32_ftz(results: dict) -> bool:
+def _detect_fp32_ftz(results: dict, family: str = "") -> bool:
     den = results.get("fp.denormals") or {}
     f32_safe = den.get("f32_safe")
     if isinstance(f32_safe, dict) and isinstance(f32_safe.get("x+0"), str):
         return f32_safe["x+0"] == "0"
-    return True
+    m = re.fullmatch(r"Apple([1-9][0-9]*)", norm_family(family))
+    return not (m and int(m.group(1)) >= 11)
 
 
 def _detect_tensor_nax(results: dict, family: str) -> bool:
@@ -397,7 +411,7 @@ def derive_profile(
             continue
         if rule == "launch-threads" and not _launch_threads_ok(results):
             continue
-        if rule == "launch-tg-memory" and not _launch_tg_memory_ok(results, limits):
+        if rule == "launch-tg-memory" and not _launch_tg_memory_ok(results, limits, fam_val):
             continue
         if rule == "race-relaxed-flag" and not _race_relaxed_flag_ok(results):
             continue
@@ -437,7 +451,7 @@ def derive_profile(
         and canaries_ok
     )
 
-    fp32_ftz = _detect_fp32_ftz(results)
+    fp32_ftz = _detect_fp32_ftz(results, fam_val)
     tensor_nax = _detect_tensor_nax(results, fam_val)
     pid = slug_for(chip_val, mac_val, bld_val)
     prof = HardwareProfile(

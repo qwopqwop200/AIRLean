@@ -71,6 +71,7 @@ jobs:
     timeout-minutes: 120
     env:
       AIRLEAN_NO_GPU: "1"
+      LEAN_NUM_THREADS: "2"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -100,8 +101,6 @@ jobs:
             lean-bins-macos-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain', 'lean/lakefile.toml', 'lean/lake-manifest.json') }}-
       - name: Build Lean binaries
         working-directory: lean
-        env:
-          LEAN_NUM_THREADS: "2"
         run: lake build airlean-bin airlean-test
       - name: Install Python test environment
         run: uv sync --frozen --python 3.12 --extra test

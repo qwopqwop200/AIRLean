@@ -49,8 +49,8 @@ def cmd_fuzz(a) -> int:
         )
         print("summary:", path)
         return _cli()._finish(findings, status)
-    if not a.lib:
-        raise UsageError("--lib is required unless --directed-shapes is given")
+    if not a.lib and a.oracle != "cross-framework":
+        raise UsageError("--lib is required unless --directed-shapes or --oracle cross-framework is given")
     if a.oracle == "large-stride":
         path, status = driver.run_large_stride(a.lib, ops=a.ops, out=a.out, tag=a.tag,
                                                python=a.python, max_gb=a.max_gb or 4.5)
@@ -67,7 +67,7 @@ def cmd_fuzz(a) -> int:
     elif a.oracle == "layout-mismatch":
         path, findings, status = driver.run_layout_mismatch(a.lib, ops=a.ops, seed=a.seed, out=a.out, tag=a.tag)
     elif a.oracle == "cross-framework":
-        path, findings, status = driver.run_cross_framework(ops=a.ops, seed=a.seed, out=a.out, tag=a.tag)
+        path, findings, status = driver.run_cross_framework(ops=a.ops, seed=a.seed, out=a.out, tag=a.tag or "")
     else:
         path, status = driver.run(a.lib, ops=a.ops, budget_minutes=a.budget_minutes, seed=a.seed,
                                   out=a.out, tag=a.tag, python=a.python, oracle=a.oracle, preview=a.preview)

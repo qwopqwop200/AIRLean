@@ -18,6 +18,7 @@ import json
 import math
 import os
 import random
+import re
 import struct
 import subprocess
 import sys
@@ -199,15 +200,14 @@ def _const_mismatch_json(arg: dict, theirs) -> bool:
 
 
 _CHECKED_FLAGS = {"nsw", "nuw", "exact", "inbounds", "nnan", "ninf", "nsz", "arcp", "contract", "afn", "reassoc", "fast"}
+_LLVM_LHS_RE = re.compile(r'^(?:%(?:"(?:\\.|[^"\\])*"|[^\s=]+))\s*=\s*')
 
 
 def _llvm_instr_flags_and_pred(li) -> tuple[set[str], str | None]:
     """Extract flags and icmp/fcmp predicate from a live llvmlite instruction string."""
     if isinstance(li, _FrozenInstr):
         return set(), None
-    txt = str(li).strip()
-    if "=" in txt:
-        txt = txt.split("=", 1)[1].strip()
+    txt = _LLVM_LHS_RE.sub("", str(li).strip(), count=1)
     toks = txt.split()
     if not toks:
         return set(), None
@@ -255,8 +255,8 @@ def compare_lean_module(lean_doc: dict, lm) -> tuple[list, int, int]:
             if mi["op"] not in _SAME_ORDER:
                 continue
             lflags, lpred = _llvm_instr_flags_and_pred(li)
-            if lpred is not None and mi.get("pred") is not None and mi["pred"] != lpred:
-                bad.append((name, mi["line"], "predicate", mi["pred"], lpred))
+            if lpred is not None and mi.get("pred") != lpred:
+                bad.append((name, mi["line"], "predicate", mi.get("pred"), lpred))
                 break
             if not isinstance(li, _FrozenInstr) and "flags" in mi:
                 mflags = set(mi["flags"]) & _CHECKED_FLAGS

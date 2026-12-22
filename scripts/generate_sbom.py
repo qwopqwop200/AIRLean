@@ -139,63 +139,71 @@ def build_sbom(repo: Path = REPO, artifacts: Iterable[Path] = ()) -> dict:
             "hashes": [{"alg": "SHA-256", "content": h.hexdigest()}],
         })
 
-    for art in sorted((Path(a) for a in artifacts), key=lambda p: p.name):
-        if art.is_file():
-            components.append({
-                "type": "file",
-                "bom-ref": f"artifact:{art.name}",
-                "name": art.name,
-                "version": version,
-                "hashes": [{"alg": "SHA-256", "content": _sha256(art)}],
-            })
-            if art.suffix == ".whl" and zipfile.is_zipfile(art):
-                with zipfile.ZipFile(art, "r") as zf:
-                    for member in sorted(zf.namelist()):
-                        if member.startswith("airlean/_lean/bin/") and not member.endswith(".airlean"):
-                            bname = Path(member).name
-                            raw_member = zf.read(member)
-                            digest = hashlib.sha256(raw_member).hexdigest()
-                            is_shim = raw_member.startswith(b"#!/bin/sh\n")
-                            if bname == "cadical":
-                                desc = (
-                                    "Bundled CaDiCaL SAT solver from Lean toolchain "
-                                    "(proofs verified by Lean LRAT checker)"
-                                )
-                            elif is_shim:
-                                desc = f"POSIX wrapper shim invoking bundled Lean 4 multicall binary ({bname})"
-                            else:
-                                desc = f"Bundled Lean 4 multicall executable ({bname})"
-                            entry: dict = {
-                                "type": "application",
-                                "bom-ref": f"bundled-bin:{bname}",
-                                "name": bname,
-                                "version": f"lean-{lean_ver}" if bname == "cadical" else version,
-                                "scope": "required",
-                                "description": desc,
-                                "hashes": [{"alg": "SHA-256", "content": digest}],
-                            }
-                            if bname == "cadical":
-                                entry["licenses"] = [{"license": {"id": "MIT"}}]
-                            components.append(entry)
-                        elif member == "airlean/_lean/lib/libleanshared.dylib":
-                            digest = hashlib.sha256(zf.read(member)).hexdigest()
-                            components.append({
-                                "type": "library",
-                                "bom-ref": "bundled-lib:libleanshared.dylib",
-                                "name": "libleanshared.dylib",
-                                "version": lean_ver,
-                                "scope": "required",
-                                "licenses": [
-                                    {"license": {"id": "Apache-2.0"}},
-                                    {"license": {"id": "LGPL-3.0-or-later"}},
-                                    {"license": {"id": "MIT"}},
-                                ],
-                                "description": (
-                                    "Bundled Lean 4 shared runtime library "
-                                    "(Lean Apache-2.0, GMP LGPL-3.0-or-later, libuv MIT)"
-                                ),
-                                "hashes": [{"alg": "SHA-256", "content": digest}],
-                            })
+    art_list = [a for a in sorted((Path(a) for a in artifacts), key=lambda p: p.name) if a.is_file()]
+    multi_wheel = sum(1 for a in art_list if a.suffix == ".whl" and zipfile.is_zipfile(a)) > 1
+    for art in art_list:
+        components.append({
+            "type": "file",
+            "bom-ref": f"artifact:{art.name}",
+            "name": art.name,
+            "version": version,
+            "hashes": [{"alg": "SHA-256", "content": _sha256(art)}],
+        })
+        if art.suffix == ".whl" and zipfile.is_zipfile(art):
+            with zipfile.ZipFile(art, "r") as zf:
+                for info in sorted(zf.infolist(), key=lambda i: i.filename):
+                    if info.is_dir():
+                        continue
+                    member = info.filename
+                    if member.startswith("airlean/_lean/bin/") and not member.endswith(".airlean"):
+                        bname = Path(member).name
+                        raw_member = zf.read(member)
+                        digest = hashlib.sha256(raw_member).hexdigest()
+                        is_shim = raw_member.startswith(b"#!/bin/sh\n")
+                        if bname == "cadical":
+                            desc = (
+                                "Bundled CaDiCaL SAT solver from Lean toolchain "
+                                "(proofs verified by Lean LRAT checker)"
+                            )
+                        elif is_shim:
+                            desc = f"POSIX wrapper shim invoking bundled Lean 4 multicall binary ({bname})"
+                        else:
+                            desc = f"Bundled Lean 4 multicall executable ({bname})"
+                        entry: dict = {
+                            "type": "application",
+                            "bom-ref": f"bundled-bin:{art.name}:{bname}" if multi_wheel else f"bundled-bin:{bname}",
+                            "name": bname,
+                            "version": f"lean-{lean_ver}" if bname == "cadical" else version,
+                            "scope": "required",
+                            "description": desc,
+                            "hashes": [{"alg": "SHA-256", "content": digest}],
+                        }
+                        if bname == "cadical":
+                            entry["licenses"] = [{"license": {"id": "MIT"}}]
+                        components.append(entry)
+                    elif member == "airlean/_lean/lib/libleanshared.dylib":
+                        digest = hashlib.sha256(zf.read(member)).hexdigest()
+                        components.append({
+                            "type": "library",
+                            "bom-ref": (
+                                f"bundled-lib:{art.name}:libleanshared.dylib"
+                                if multi_wheel
+                                else "bundled-lib:libleanshared.dylib"
+                            ),
+                            "name": "libleanshared.dylib",
+                            "version": lean_ver,
+                            "scope": "required",
+                            "licenses": [
+                                {"license": {"id": "Apache-2.0"}},
+                                {"license": {"id": "LGPL-3.0-or-later"}},
+                                {"license": {"id": "MIT"}},
+                            ],
+                            "description": (
+                                "Bundled Lean 4 shared runtime library "
+                                "(Lean Apache-2.0, GMP LGPL-3.0-or-later, libuv MIT)"
+                            ),
+                            "hashes": [{"alg": "SHA-256", "content": digest}],
+                        })
 
     main_ref = f"pkg:pypi/{name}@{version}"
     main_component: dict = {
@@ -272,12 +280,18 @@ def main(argv: list[str] | None = None) -> int:
                     help="Optional SHA256SUMS.txt path covering --artifacts-dir files and the generated SBOM")
     args = ap.parse_args(argv)
 
+    exclude = {args.output.resolve()}
+    if args.checksums is not None:
+        exclude.add(args.checksums.resolve())
     arts: list[Path] = []
     if args.artifacts_dir is not None:
         if not args.artifacts_dir.is_dir():
             print(f"error: artifacts directory not found: {args.artifacts_dir}", file=sys.stderr)
             return 2
-        arts = sorted(p for p in args.artifacts_dir.iterdir() if p.is_file() and not p.name.startswith("."))
+        arts = sorted(
+            p for p in args.artifacts_dir.iterdir()
+            if p.is_file() and not p.name.startswith(".") and p.resolve() not in exclude
+        )
 
     sbom = build_sbom(REPO, artifacts=arts)
     args.output.parent.mkdir(parents=True, exist_ok=True)

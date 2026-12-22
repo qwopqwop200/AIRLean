@@ -377,13 +377,12 @@ def install() -> bool:
                     pass
                 overlapped = _op_exit(gen0, was_conc)
             if s0 >= 0 and not overlapped:
+                s1 = -1
                 try:
                     s1 = seq()
                     if mark is not None and s1 > s0:
                         site.write(mark, s0, s1, op=str(func), module=module_path())
                         _emit_views(mark, s0, s1, read_views, writes)
-                        if cpu_chk is not None and not writes:
-                            cpu_chk.maybe_check(func, args, kwargs, res, s0, s1)
                 except Exception:  # noqa: BLE001
                     pass
                 try:
@@ -395,6 +394,11 @@ def install() -> bool:
                             if s is not None and s[0] not in done:
                                 done.add(s[0])
                                 out(s[0], s[1], s0)
+                except Exception:  # noqa: BLE001
+                    pass
+                try:
+                    if mark is not None and s1 > s0 and cpu_chk is not None and not writes:
+                        cpu_chk.maybe_check(func, args, kwargs, res, s0, s1)
                 except Exception:  # noqa: BLE001
                     pass
             return res
@@ -616,6 +620,7 @@ class _CpuCrossCheck:
         "aten.empty", "aten.new_empty", "aten.zeros", "aten.ones", "aten.full", "aten.arange",
         "aten.rand", "aten.randn", "aten.randint", "aten.normal", "aten.uniform", "aten.bernoulli",
         "aten.multinomial", "aten.dropout", "aten._fused_dropout", "aten.native_dropout",
+        "aten.alpha_dropout", "aten.feature_dropout", "aten.feature_alpha_dropout",
         "aten.poisson", "aten._standard_gamma", "aten.binomial", "aten._sample_dirichlet",
         "aten._to_copy", "aten.copy", "aten.clone", "aten.detach", "aten.alias", "aten.view",
         "aten._unsafe_view", "aten.reshape", "aten.permute", "aten.transpose", "aten.t.",

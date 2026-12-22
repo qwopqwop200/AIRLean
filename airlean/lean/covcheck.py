@@ -36,6 +36,8 @@ def ask(requests: list) -> list:
     or answers {"error": ...}."""
     out = leanexe.ask_json("coveragecheck", "the coverage block", requests, timeout=600)
     for a in out:
+        if not isinstance(a, dict):
+            raise ToolError(f"coveragecheck returned non-object JSON: {str(a)[:300]}")
         if "error" in a:
             raise ToolError(f"coveragecheck: {str(a['error'])[:300]}")
     return out
@@ -64,6 +66,8 @@ def run_claims(sem: bool, keys: list, only: list | None, unchanged: list, report
 
 def below_claim(full: int, launches: int, fraction: float) -> bool:
     """--require-coverage FRACTION: whether N/M is below it, exactly (FRACTION as written)."""
+    if not (0 <= fraction <= 1):
+        raise ValueError(f"coverage fraction must be in [0, 1], got {fraction!r}")
     q = Fraction(str(fraction))
     return ask([{"below": [full, launches, q.numerator, q.denominator]}])[0]["below"]
 
@@ -78,6 +82,8 @@ def data_dep_buffers(pairs: list[tuple[str, str]]) -> dict[tuple[str, str], tupl
     ans = leanexe.ask_json("coveragecheck", "data-dependency analysis", reqs, timeout=120)
     out: dict[tuple[str, str], tuple[int, ...]] = {}
     for (ll, k), a in zip(uniq, ans):
+        if not isinstance(a, dict):
+            raise ToolError(f"coveragecheck returned non-object JSON: {str(a)[:300]}")
         if "error" in a:
             raise ToolError(f"coveragecheck: {str(a['error'])[:300]}")
         out[(ll, k)] = () if "parse_error" in a else tuple(a.get("buffers") or ())

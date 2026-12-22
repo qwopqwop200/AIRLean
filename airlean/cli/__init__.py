@@ -757,6 +757,11 @@ def cmd_check(a) -> int:
         _require_symbcheck()       # before the program runs, not after
     config.suppression(a.suppress)     # a bad suppression file is a usage error before it runs too
     read_baselines(a, cmd)
+    _dedupe_env = (os.environ.get("MTLREC_DEDUPE_N") or "").strip()
+    try:
+        _dedupe_val = int(_dedupe_env) if _dedupe_env else DEDUPE_N
+    except ValueError:
+        raise UsageError(f"MTLREC_DEDUPE_N={_dedupe_env!r}: expected an integer") from None
     from airlean.report.output import repo_state
     a.run_info = {"command": cmd, "repo": repo_state()}
     own = not a.out                 # the recording has a folder of its own
@@ -764,8 +769,6 @@ def cmd_check(a) -> int:
     from ..paths import results
     save = results("check", (out.stem if own else f"{out.stem}-{time.strftime('%Y%m%d-%H%M%S')}-"
                                                    f"{os.getpid()}") + ".json")
-    _dedupe_env = (os.environ.get("MTLREC_DEDUPE_N") or "").strip()
-    _dedupe_val = int(_dedupe_env) if _dedupe_env else DEDUPE_N
     a.dedupe_n = _dedupe_val if _dedupe_val > 0 else None
     if a.dedupe_n and "MTLREC_KEEP_KERNELS" not in os.environ:
         a.keep_kernels = list(DEFAULT_KEEP_KERNELS)
@@ -789,11 +792,16 @@ def cmd_check(a) -> int:
     w = coverage_warning(out, len(ds))
     if w:
         print(w, file=sys.stderr)
-    if getattr(a, "live_validation", False):       # a second run under shader validation (airlean/gpu/live.py)
-        from airlean.gpu import live
-        print("running the program again under Metal's shader and API validation (--live-validation)")
-        a.live = live.run(cmd, out.with_name(out.stem + "-live.jsonl"), a.timeout)
     try:
+        if getattr(a, "live_validation", False):       # a second run under shader validation (airlean/gpu/live.py)
+            from airlean.gpu import live
+            print("running the program again under Metal's shader and API validation (--live-validation)")
+            a.live = live.run(
+                cmd,
+                out.with_name(out.stem + "-live.jsonl"),
+                a.timeout,
+                resign_copy=bool(getattr(a, "resign_copy", False)),
+            )
         res = _analyze_and_print(ds, a, "check", path=str(out), untrusted=untrusted, save=save,
                                  rerecord_cmd=None if untrusted else cmd)
     except BaseException:
@@ -918,16 +926,48 @@ def cmd_diff(a) -> int:
 
 def cmd_kernel(a) -> int:
     from airlean.checks import kernel
+
+    def _resolve_compile_flags(fp, sp):
+        proj = kernel.discover_project_flags(
+            fp,
+            compile_commands=getattr(a, "compile_commands", None),
+            xcconfigs=getattr(a, "xcconfigs", None) or (),
+        )
+        includes = list(proj["include_dirs"]) + list(sp.get("include") or ()) + list(a.includes or ())
+        defines = dict(proj["defines"])
+        spec_defs = sp.get("define") or ()
+        if isinstance(spec_defs, dict):
+            for k, v in spec_defs.items():
+                defines[str(k)] = None if v is None else str(v)
+        else:
+            for item in spec_defs:
+                k, v = kernel.parse_define(str(item))
+                defines[k] = v
+        for item in a.defines or ():
+            k, v = kernel.parse_define(item)
+            defines[k] = v
+        compile_flags = list(proj["compile_flags"]) + list(sp.get("compile_flags") or ()) + list(a.compile_flags or ())
+        std = a.std if a.std is not None else (sp.get("std") or proj["std"])
+        math_mode = a.math_mode if a.math_mode is not None else (sp.get("math_mode") or proj["math_mode"])
+        fp32_math = a.fp32_math if a.fp32_math is not None else (sp.get("fp32_math") or proj["fp32_math"])
+        return includes, defines, compile_flags, std, math_mode, fp32_math
+
     if getattr(a, "msl_matrix", False):
-        if not a.file:
+        sp = kernel.load_spec(a.spec) if a.spec else {}
+        fp = a.file or sp.get("file")
+        if not fp:
             raise UsageError("give FILE.metal for --msl-matrix")
+        includes, defines, compile_flags, _std, _math_mode, _fp32_math = _resolve_compile_flags(fp, sp)
         from ..air import matrix as msl_matrix
         stds = [s.strip() for s in a.matrix_stds.split(",") if s.strip()] if a.matrix_stds else None
         fm_modes = (False, True) if a.matrix_fast_math else (False,)
         res = msl_matrix.compile_matrix(
-            a.file,
+            fp,
             stds=stds,
             fast_math_modes=fm_modes,
+            include_dirs=includes,
+            defines=defines,
+            extra_flags=compile_flags,
             verify_air_ir=a.matrix_verify,
             check_lean_parse=a.matrix_lean_parse,
         )
@@ -936,7 +976,8 @@ def cmd_kernel(a) -> int:
             write_json(a.json, doc, stream=getattr(a, "json_to", None), indent=2)
         else:
             print(res.summary())
-        return 0 if not res.failed else 1
+        any_failed = any(not c.ok or c.air_verified is False or c.air_parsed is False for c in res.cells)
+        return 1 if any_failed else 0
     if getattr(a, "batch", None):
         p = Path(a.batch)
         if not p.is_file():
@@ -979,31 +1020,6 @@ def cmd_kernel(a) -> int:
         if a.json or not a.format:
             write_json(a.json or "-", doc, stream=getattr(a, "json_to", None) if a.json == "-" else sys.stdout, indent=1)
         return rc
-
-    def _resolve_compile_flags(fp, sp):
-        proj = kernel.discover_project_flags(
-            fp,
-            compile_commands=getattr(a, "compile_commands", None),
-            xcconfigs=getattr(a, "xcconfigs", None) or (),
-        )
-        includes = list(proj["include_dirs"]) + list(sp.get("include") or ()) + list(a.includes or ())
-        defines = dict(proj["defines"])
-        spec_defs = sp.get("define") or ()
-        if isinstance(spec_defs, dict):
-            for k, v in spec_defs.items():
-                defines[str(k)] = None if v is None else str(v)
-        else:
-            for item in spec_defs:
-                k, v = kernel.parse_define(str(item))
-                defines[k] = v
-        for item in a.defines or ():
-            k, v = kernel.parse_define(item)
-            defines[k] = v
-        compile_flags = list(proj["compile_flags"]) + list(sp.get("compile_flags") or ()) + list(a.compile_flags or ())
-        std = a.std if a.std is not None else (sp.get("std") or proj["std"])
-        math_mode = a.math_mode if a.math_mode is not None else (sp.get("math_mode") or proj["math_mode"])
-        fp32_math = a.fp32_math if a.fp32_math is not None else (sp.get("fp32_math") or proj["fp32_math"])
-        return includes, defines, compile_flags, std, math_mode, fp32_math
 
     if getattr(a, "list_kernels", False):
         sp = kernel.load_spec(a.spec) if a.spec else {}
@@ -1112,9 +1128,14 @@ def cmd_kernel(a) -> int:
         def _get_watch_paths():
             sp = kernel.load_spec(a.spec) if a.spec else {}
             fp = a.file or sp.get("file")
-            includes = list(sp.get("include") or ()) + list(a.includes or ())
             if not fp:
                 return [Path(a.spec).resolve()] if a.spec else []
+            proj = kernel.discover_project_flags(
+                fp,
+                compile_commands=getattr(a, "compile_commands", None),
+                xcconfigs=getattr(a, "xcconfigs", None) or (),
+            )
+            includes = list(proj["include_dirs"]) + list(sp.get("include") or ()) + list(a.includes or ())
             return kernel.watch_paths(fp, includes, a.spec)
 
         return kernel.watch_loop(_run_watch_once, _get_watch_paths, interval=a.watch_interval)

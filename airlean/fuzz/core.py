@@ -100,7 +100,8 @@ NAN_SOFT = ("special", "exact", "index", "value", "tie")   # value kinds a NaN i
 
 def has_nan(case: Case) -> bool:
     with np.errstate(invalid="ignore"):
-        return any(case.dt(n) in D.FLOATS and bool(np.isnan(np.asarray(case.logical(n), np.float64)).any())
+        return any((case.dt(n) in D.FLOATS or case.dt(n) == "complex64")
+                   and bool(np.isnan(np.asarray(case.logical(n))).any())
                    for n in case.inputs)
 
 

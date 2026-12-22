@@ -163,44 +163,57 @@ class _Lean:
                     err_fh.close()
                     raise
             try:
-                self.p.stdin.write(f"{case}\n".encode())
-                self.p.stdin.flush()
-            except (BrokenPipeError, OSError):
-                tail = self._stderr_tail()
+                try:
+                    self.p.stdin.write(f"{case}\n".encode())
+                    self.p.stdin.flush()
+                except (BrokenPipeError, OSError):
+                    tail = self._stderr_tail()
+                    self.close()
+                    return {"status": "error", "reason": f"leaneval exited{': ' + tail if tail else ''}"}, False, False
+                fout = self.p.stdout.fileno()
+                chunks: list[bytes] = []
+                end = None if timeout is None else time.monotonic() + float(timeout)
+                sel = selectors.DefaultSelector()
+                try:
+                    sel.register(fout, selectors.EVENT_READ)
+                    while True:
+                        left = None if end is None else end - time.monotonic()
+                        if left is not None and left <= 0:
+                            self.close()
+                            return ({"status": "unsupported", "reason": f"no answer in {timeout:.0f} s"},
+                                    False, False)
+                        if not sel.select(left):
+                            self.close()
+                            return ({"status": "unsupported", "reason": f"no answer in {timeout:.0f} s"},
+                                    False, False)
+                        chunk = os.read(fout, 1 << 16)
+                        if not chunk:
+                            tail = self._stderr_tail()
+                            self.close()
+                            return ({"status": "error", "reason": f"leaneval exited{': ' + tail if tail else ''}"},
+                                    False, False)
+                        chunks.append(chunk)
+                        if b"\n" in chunk:
+                            break
+                finally:
+                    if hasattr(sel, "close"):
+                        sel.close()
+            except BaseException:
                 self.close()
-                return {"status": "error", "reason": f"leaneval exited{': ' + tail if tail else ''}"}, False, False
-            fout = self.p.stdout.fileno()
-            chunks: list[bytes] = []
-            end = None if timeout is None else time.monotonic() + float(timeout)
-            sel = selectors.DefaultSelector()
-            try:
-                sel.register(fout, selectors.EVENT_READ)
-                while True:
-                    left = None if end is None else end - time.monotonic()
-                    if left is not None and left <= 0:
-                        self.close()
-                        return {"status": "unsupported", "reason": f"no answer in {timeout:.0f} s"}, False, False
-                    if not sel.select(left):
-                        self.close()
-                        return {"status": "unsupported", "reason": f"no answer in {timeout:.0f} s"}, False, False
-                    chunk = os.read(fout, 1 << 16)
-                    if not chunk:
-                        tail = self._stderr_tail()
-                        self.close()
-                        return ({"status": "error", "reason": f"leaneval exited{': ' + tail if tail else ''}"},
-                                False, False)
-                    chunks.append(chunk)
-                    if b"\n" in chunk:
-                        break
-            finally:
-                if hasattr(sel, "close"):
-                    sel.close()
+                raise
             line = b"".join(chunks).decode(errors="replace")
             try:
-                return json.loads(line), self.math is not None, self.rcp is not None
+                ans = json.loads(line)
             except ValueError as exc:
                 self.close()
                 raise ToolError(f"leaneval returned invalid JSON: {line[:120]!r}") from exc
+            if not isinstance(ans, dict):
+                self.close()
+                raise ToolError(f"leaneval returned non-object JSON: {line[:120]!r}")
+            if ans.get("case") is not None and str(ans["case"]) != str(case):
+                self.close()
+                raise ToolError(f"leaneval case mismatch: expected {str(case)!r}, got {ans['case']!r}")
+            return ans, self.math is not None, self.rcp is not None
 
     def _stderr_tail(self) -> str:
         if self._err is None:
@@ -242,14 +255,33 @@ class _Lean:
             except OSError:
                 pass
 
+    def _close_proc(self, seal_log: str | None) -> None:
+        if self.lock.acquire(blocking=False):
+            try:
+                if seal_log is None or self._seal_log == seal_log:
+                    self.close()
+            finally:
+                self.lock.release()
+            return
+        if self._pid == os.getpid() and (seal_log is None or self._seal_log == seal_log):
+            p = self.p
+            if p is not None:
+                try:
+                    p.kill()
+                except OSError:
+                    pass
+        if self.lock.acquire(timeout=5.0):
+            try:
+                if seal_log is None or self._seal_log == seal_log:
+                    self.close()
+            finally:
+                self.lock.release()
+
     def close_for_seal(self, seal_log: str | None) -> None:
-        with self.lock:
-            if seal_log is None or self._seal_log == seal_log:
-                self.close()
+        self._close_proc(seal_log)
 
     def _atexit_close(self) -> None:
-        with self.lock:
-            self.close()
+        self._close_proc(None)
 
 
 _lean = _Lean()

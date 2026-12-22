@@ -38,7 +38,7 @@ def rerecord_and_recheck(cmd, res: analyze.Analysis, ds: list, rec_path: str, a,
     matched exact-input signatures in place on `res`."""
     from airlean import cli
     from airlean.engine.findings import guard_tiers, label_known
-    from airlean.record.recorder import record
+    from airlean.record.recorder import RecorderError, record
 
     targets = generated_suspect_dispatches(res, ds)
     if not targets:
@@ -49,9 +49,14 @@ def rerecord_and_recheck(cmd, res: analyze.Analysis, ds: list, rec_path: str, a,
     print(f"re-recording {len(targets)} generated-input SUSPECT signature(s) "
           f"({', '.join(kernels[:3])}{', ...' if len(kernels) > 3 else ''}) with forced snapshots")
     try:
-        ds2 = record(cmd, str(rec2), snapshot=True, check=False, tee=False, timeout=a.timeout,
-                     partial=True, dedupe_n=0, max_bytes=0, keep_kernels=kernels,
-                     env={"MTLREC_TORCH_MODE": "0"} if getattr(a, "no_torch_mode", False) else None)
+        try:
+            ds2 = record(cmd, str(rec2), snapshot=True, check=False, tee=False, timeout=a.timeout,
+                         partial=True, dedupe_n=0, max_bytes=0, keep_kernels=kernels,
+                         resign_copy=bool(getattr(a, "resign_copy", False)),
+                         env={"MTLREC_TORCH_MODE": "0"} if getattr(a, "no_torch_mode", False) else None)
+        except RecorderError:
+            res.stats["rerecord:recorder-error"] += 1
+            return
         st2 = record.last_status
         if st2 is not None and not st2.ok():
             res.stats["rerecord:program-failed"] += 1
@@ -84,10 +89,42 @@ def rerecord_and_recheck(cmd, res: analyze.Analysis, ds: list, rec_path: str, a,
             if sig in new_by_sig:
                 new_by_sig[sig].append(f)
 
-        drop_ids = {id(f) for sig in matched for f in targets[sig]}
+        matched_triples = {(d.kernel, d.pid, d.seq) for d in matched.values()}
+        incomplete_keys = {
+            (x[0], x[1], x[2])
+            for x in (*sub.coverage.time_limited, *sub.coverage.sampled)
+            if isinstance(x, (tuple, list)) and len(x) >= 3
+        }
+        unmatched_incomplete = bool(
+            (sub.coverage.time_limited or sub.coverage.sampled)
+            and not (incomplete_keys & matched_triples)
+        )
+        non_filtered_na = any(
+            v for k, v in sub.coverage.not_analysed.items() if k != analyze.FILTERED
+        )
+        global_incomplete = bool(
+            sub.status.interrupted
+            or unmatched_incomplete
+            or non_filtered_na
+            or sub.not_analysed
+            or any(sub.coverage.lean_cannot_check.values())
+            or any(sub.coverage.lean_no_checker.values())
+        )
+        complete_sigs = {
+            sig for sig, d2 in matched.items()
+            if not (global_incomplete or (d2.kernel, d2.pid, d2.seq) in incomplete_keys)
+        }
+        incomplete_count = len(matched) - len(complete_sigs)
+        if incomplete_count:
+            res.stats["rerecord:incomplete"] += incomplete_count
+        if not complete_sigs:
+            return
+
+        drop_ids = {id(f) for sig in complete_sigs for f in targets[sig]}
         kept = [f for f in res.findings if id(f) not in drop_ids]
         added = []
-        for sig, fs_new in new_by_sig.items():
+        for sig in complete_sigs:
+            fs_new = new_by_sig[sig]
             d2 = matched[sig]
             for f in fs_new:
                 f.details = dict(f.details or {}, rerecorded=True)

@@ -116,7 +116,7 @@ def _find_cadical() -> str | None:
         r = subprocess.run([elan, "which", "cadical"], cwd=LEAN_DIR, capture_output=True, text=True, timeout=10)
         if r.returncode == 0 and r.stdout.strip():
             return r.stdout.strip()
-    except OSError:
+    except (OSError, subprocess.SubprocessError):
         pass
     return shutil.which("cadical")
 
@@ -274,8 +274,8 @@ def golden_cases() -> list[tuple[str, str, list[str]]]:
     ]
 
 
-def _run_compiled(exe: str, payload: str, timeout: float,
-                  *, extra_args: list[str] | None = None, allow_nonzero: bool = False) -> list[str]:
+def _run_compiled_rc(exe: str, payload: str, timeout: float,
+                     *, extra_args: list[str] | None = None, allow_nonzero: bool = False) -> tuple[int, list[str]]:
     bin_path = BIN_DIR / "airlean-bin"
     if not bin_path.exists():
         raise RuntimeError(f"missing compiled binary: {bin_path}")
@@ -283,11 +283,17 @@ def _run_compiled(exe: str, payload: str, timeout: float,
     p = subprocess.run(argv, input=payload, capture_output=True, text=True, timeout=timeout)
     if not allow_nonzero and p.returncode != 0:
         raise RuntimeError(f"{exe} failed (exit {p.returncode}): {p.stderr[-500:]}")
-    return p.stdout.splitlines()
+    return p.returncode, p.stdout.splitlines()
 
 
-def _run_interpreted(exe: str, payload: str, timeout: float,
-                     *, extra_args: list[str] | None = None, allow_nonzero: bool = False) -> list[str]:
+def _run_compiled(exe: str, payload: str, timeout: float,
+                  *, extra_args: list[str] | None = None, allow_nonzero: bool = False) -> list[str]:
+    _, lines = _run_compiled_rc(exe, payload, timeout, extra_args=extra_args, allow_nonzero=allow_nonzero)
+    return lines
+
+
+def _run_interpreted_rc(exe: str, payload: str, timeout: float,
+                        *, extra_args: list[str] | None = None, allow_nonzero: bool = False) -> tuple[int, list[str]]:
     argv = ["lake", "env", "lean", "--run", "AirleanBin.lean", exe, *(extra_args or ())]
     p = subprocess.run(
         argv,
@@ -299,7 +305,13 @@ def _run_interpreted(exe: str, payload: str, timeout: float,
     )
     if not allow_nonzero and p.returncode != 0:
         raise RuntimeError(f"lean --run AirleanBin.lean {exe} failed (exit {p.returncode}): {p.stderr[-500:]}")
-    return p.stdout.splitlines()
+    return p.returncode, p.stdout.splitlines()
+
+
+def _run_interpreted(exe: str, payload: str, timeout: float,
+                     *, extra_args: list[str] | None = None, allow_nonzero: bool = False) -> list[str]:
+    _, lines = _run_interpreted_rc(exe, payload, timeout, extra_args=extra_args, allow_nonzero=allow_nonzero)
+    return lines
 
 
 _TIMING_TOKEN = re.compile(r"\b(?:ms|blast|sat|check)=[0-9.]+")
@@ -388,20 +400,28 @@ def _compare_cli_deciders(timeout: float) -> tuple[int, list[str]]:
         for label, cert in certs:
             cp = tmp / f"{label}.cert.json"
             cp.write_text(json.dumps(cert))
-            comp = _run_compiled("airlean-check", "", timeout=timeout, extra_args=[str(cp)], allow_nonzero=True)
-            interp = _run_interpreted("airlean-check", "", timeout=timeout, extra_args=[str(cp)], allow_nonzero=True)
+            comp_rc, comp = _run_compiled_rc("airlean-check", "", timeout=timeout, extra_args=[str(cp)], allow_nonzero=True)
+            interp_rc, interp = _run_interpreted_rc("airlean-check", "", timeout=timeout, extra_args=[str(cp)], allow_nonzero=True)
             total += 1
-            if comp != interp or not comp:
-                mismatches.append(f"airlean-check({label}) mismatch:\n  compiled:    {comp}\n  interpreted: {interp}")
+            if comp_rc != interp_rc or comp != interp or not comp:
+                mismatches.append(
+                    f"airlean-check({label}) mismatch:\n"
+                    f"  compiled (rc={comp_rc}):    {comp}\n"
+                    f"  interpreted (rc={interp_rc}): {interp}"
+                )
 
         # 4. proveCheck (proved clean kernel + refuted buggy kernel)
         for label, ll_p in (("proved", clean_ll), ("refuted", buggy_ll)):
             args = [str(spec_p), str(ll_p), *cargs, "--timeout", "10", "--samples", "4", "--seed", "1"]
-            comp = _run_compiled("proveCheck", "", timeout=timeout, extra_args=args, allow_nonzero=True)
-            interp = _run_interpreted("proveCheck", "", timeout=timeout, extra_args=args, allow_nonzero=True)
+            comp_rc, comp = _run_compiled_rc("proveCheck", "", timeout=timeout, extra_args=args, allow_nonzero=True)
+            interp_rc, interp = _run_interpreted_rc("proveCheck", "", timeout=timeout, extra_args=args, allow_nonzero=True)
             total += 1
-            if len(comp) != 1 or len(interp) != 1 or not _equal_line(comp[0], interp[0]):
-                mismatches.append(f"proveCheck({label}) mismatch:\n  compiled:    {comp}\n  interpreted: {interp}")
+            if comp_rc != interp_rc or len(comp) != 1 or len(interp) != 1 or not _equal_line(comp[0], interp[0]):
+                mismatches.append(
+                    f"proveCheck({label}) mismatch:\n"
+                    f"  compiled (rc={comp_rc}):    {comp}\n"
+                    f"  interpreted (rc={interp_rc}): {interp}"
+                )
 
     return total, mismatches
 

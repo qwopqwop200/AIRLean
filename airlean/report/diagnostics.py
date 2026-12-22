@@ -511,7 +511,12 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
     diags = diagnose_recording(args.recording, compare_to=args.compare)
     if args.json:
-        print(json.dumps({"tiered": False, "diagnostics": [d.to_dict() for d in diags]}, indent=2))
+        print(json.dumps({
+            "schema": "airlean-diagnostics",
+            "schema_version": 1,
+            "tiered": False,
+            "diagnostics": [d.to_dict() for d in diags],
+        }, indent=2))
     else:
         print(format_diagnostics(diags))
     return 0

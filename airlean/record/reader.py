@@ -97,6 +97,7 @@ import bisect
 import hashlib
 import json
 import os
+import posixpath
 import shlex
 import struct
 import sys
@@ -460,6 +461,16 @@ class Store:
                 f"corrupt recording: blob {bid.hex()} of {self.file[0]} claims {n} bytes, "
                 f"above cap of {self.max_record_bytes}"
             )
+        if sn > self.max_record_bytes:
+            raise ToolError(
+                f"corrupt recording: blob {bid.hex()} of {self.file[0]} stored length {sn} bytes, "
+                f"above cap of {self.max_record_bytes}"
+            )
+        if codec == 0 and sn != n:
+            raise ToolError(
+                f"corrupt recording: uncompressed blob {bid.hex()} of {self.file[0]} has stored "
+                f"length {sn} != length {n}"
+            )
         v = _recall(("blob", self.file, bid))
         if v is None:
             v = self._read_bytes(at, sn)
@@ -646,13 +657,15 @@ def _lazy(obj: dict, file: tuple, at: int, blobs: Store | None) -> None:
             if not (isinstance(b, dict) and "blob" in b):
                 continue
             r = b.pop("blob")
+            if not isinstance(r, dict):
+                raise ValueError(f"bad blob reference {r!r}")
             if blobs is None:
                 raise ValueError("a snapshot is in the blob store, which is missing")
-            start, n, off = r["start"], r["len"], b["offset"]
-            if not all(type(x) is int and x >= 0 for x in (start, n, off)) or not start <= off <= start + n:
+            start, n, off, ln = r["start"], r["len"], b["offset"], b.get("length")
+            if not all(type(x) is int and x >= 0 for x in (start, n, off, ln)) or not start <= off <= start + n:
                 raise ValueError(f"bad blob reference {r!r}")
             src = ("pack", blobs.file, _blob_id(r["id"]))
-            b["data"] = Blob(src, off - start, min(b["length"], start + n - off))
+            b["data"] = Blob(src, off - start, min(ln, start + n - off))
             b["data_before"] = Blob(src, 0, off) if start == 0 and off else None
 
 
@@ -783,8 +796,8 @@ def _read_meta(rec: str | Path, notes: list | None = None) -> tuple:
                 commit_recheck.add(image)
         elif m.get("phase") == "cb-checked" and _nat(m.get("cb")):
             cb_checked.add((*image, int(m["cb"])))
-        elif m.get("phase") == "invalid":
-            invalid.add((*image, m.get("seq"), m.get("buffer")))
+        elif m.get("phase") == "invalid" and _nat(m.get("seq")) and isinstance(m.get("buffer"), str):
+            invalid.add((*image, m["seq"], m["buffer"]))
         elif m.get("phase") == "table-changed" and _nat(m.get("seq")) and _nat(m.get("table")):
             invalid.add((*image, m["seq"], ("table", m["table"])))
         elif m.get("phase") == "library":
@@ -963,9 +976,11 @@ def apply_validity(d: Dispatch, recorder_line: bool, starts, checked, invalid,
     r_bufs: list[dict] = []
     if isinstance(render, dict):
         for rk in ("vertex_buffers", "fragment_buffers", "object_buffers", "mesh_buffers"):
-            for rb in render.get(rk) or ():
-                if isinstance(rb, dict):
-                    r_bufs.append(rb)
+            lst = render.get(rk)
+            if isinstance(lst, list):
+                for rb in lst:
+                    if isinstance(rb, dict):
+                        r_bufs.append(rb)
         ib = render.get("index_buffer")
         if isinstance(ib, dict):
             r_bufs.append(ib)
@@ -1039,8 +1054,18 @@ def _linked(v, blobs: Store | None, texts: dict) -> dict:
     the store ("source_blob", "dag_blob") read in. Shared by the launches of the pipeline."""
     key = ("linked", _blob_id(v))
     if key not in texts:
-        spec = json.loads(_text(v, blobs, texts))
-        todo = list(spec.get("linked_functions") or ())
+        try:
+            spec = json.loads(_text(v, blobs, texts))
+        except (ValueError, RecursionError) as e:
+            raise ValueError(f"linked_blob is not valid JSON: {e}") from None
+        if not isinstance(spec, dict):
+            raise ValueError("linked_blob is not a JSON object")
+        lf = spec.get("linked_functions")
+        if not isinstance(lf, list):
+            raise ValueError("linked_functions is not a list")
+        if "linked_groups" in spec and not isinstance(spec["linked_groups"], dict):
+            raise ValueError("linked_groups is not an object")
+        todo = list(lf)
         while todo:
             e = todo.pop()
             if not isinstance(e, dict):
@@ -1048,9 +1073,21 @@ def _linked(v, blobs: Store | None, texts: dict) -> dict:
             for k in ("source", "dag"):
                 if k + "_blob" in e:
                     e[k] = _text(e.pop(k + "_blob"), blobs, texts)
-            todo += e.get("dag_functions") or []
-            todo += (e.get("stitched") or {}).get("functions") or []
-        texts[key] = spec
+            df = e.get("dag_functions")
+            if df is not None:
+                if not isinstance(df, list):
+                    raise ValueError("dag_functions is not a list")
+                todo += df
+            st = e.get("stitched")
+            if st is not None:
+                if not isinstance(st, dict):
+                    raise ValueError("stitched is not an object")
+                sf = st.get("functions")
+                if sf is not None:
+                    if not isinstance(sf, list):
+                        raise ValueError("stitched.functions is not a list")
+                    todo += sf
+        texts[key] = {k: spec[k] for k in ("linked_functions", "linked_groups") if k in spec}
     return texts[key]
 
 
@@ -1065,22 +1102,26 @@ def _resolve_render_blobs(obj: dict, blobs: Store | None, sources: dict) -> None
             fn["source"] = _text(fn.pop("source_blob"), blobs, sources)
     buf_dicts = []
     for bk in ("vertex_buffers", "fragment_buffers", "object_buffers", "mesh_buffers"):
-        for b in render.get(bk) or ():
-            if isinstance(b, dict):
-                buf_dicts.append(b)
+        lst = render.get(bk)
+        if isinstance(lst, list):
+            for b in lst:
+                if isinstance(b, dict):
+                    buf_dicts.append(b)
     if isinstance(render.get("index_buffer"), dict):
         buf_dicts.append(render["index_buffer"])
     for b in buf_dicts:
         if "blob" not in b:
             continue
         r = b.pop("blob")
+        if not isinstance(r, dict):
+            raise ValueError(f"bad blob reference {r!r}")
         if blobs is None:
             raise ValueError("a render snapshot is in the blob store, which is missing")
-        start, n, off = r["start"], r["len"], b["offset"]
-        if not all(type(x) is int and x >= 0 for x in (start, n, off)) or not start <= off <= start + n:
+        start, n, off, ln = r["start"], r["len"], b["offset"], b.get("length")
+        if not all(type(x) is int and x >= 0 for x in (start, n, off, ln)) or not start <= off <= start + n:
             raise ValueError(f"bad blob reference {r!r}")
         bid = _blob_id(r["id"])
-        vis = blobs.read(bid, off - start, min(b["length"], start + n - off))
+        vis = blobs.read(bid, off - start, min(ln, start + n - off))
         b["data"] = base64.b64encode(vis).decode("ascii")
         if start == 0 and off:
             pre = blobs.read(bid, 0, off)
@@ -1121,7 +1162,7 @@ def _dispatch(file: tuple, blobs: Store | None, no: int, obj: dict, at: int, met
                         lib["source"] = _text(lib.pop("source_blob"), blobs, sources)
         _resolve_render_blobs(obj, blobs, sources)
         d = Dispatch.from_json(obj)
-    except (KeyError, TypeError, ValueError) as e:  # binascii.Error is a ValueError
+    except (KeyError, TypeError, ValueError, RecursionError) as e:  # binascii.Error is a ValueError
         raise ToolError(f"corrupt recording: {rec}:{no}: not a dispatch: {e!r}") from None
     if d.source is not None and not isinstance(d.source, str):
         raise ToolError(f"corrupt recording: {rec}:{no}: source is not a string")
@@ -1555,15 +1596,26 @@ def _shared_blobs_path(rec) -> str | None:
     mp = str(rec) + ".meta.jsonl"
     if not os.path.exists(mp):
         return None
+    cap = MAX_LINE_BYTES
+    if os.environ.get("AIRLEAN_MAX_LINE_BYTES"):
+        try:
+            cap = int(os.environ["AIRLEAN_MAX_LINE_BYTES"])
+        except ValueError:
+            pass
     try:
         with open(mp, "rb") as f:
-            for raw in f:
+            while True:
+                raw = f.readline(cap + 1)
+                if not raw:
+                    break
+                if len(raw) > cap and not raw.endswith(b"\n"):
+                    return None
                 s = raw.strip()
                 if not s:
                     continue
                 try:
                     m = json.loads(s)
-                except ValueError:
+                except (ValueError, RecursionError):
                     continue
                 if isinstance(m, dict) and m.get("phase") == "start":
                     bp = m.get("blobs_path")
@@ -1572,7 +1624,7 @@ def _shared_blobs_path(rec) -> str | None:
                         if sandbox.untrusted():
                             try:
                                 Path(bp).resolve().relative_to(Path(rec).resolve().parent)
-                            except ValueError:
+                            except (OSError, ValueError, RuntimeError):
                                 return None
                         return bp
     except OSError:
@@ -1598,7 +1650,7 @@ def open_store(rec, notes: list | None = None) -> Store | None:
             if not _stat.S_ISREG(os.stat(rpath).st_mode):
                 return None
             return str(rpath)
-        except (OSError, ValueError):
+        except (OSError, ValueError, RuntimeError):
             return None
 
     p = str(rec) + ".blobs"
@@ -1659,7 +1711,10 @@ def ran(obj: dict, ranges: dict, where: str = "") -> bool:
     if p is None:
         return True
     pid = obj.get("pid", pid_of_origin(str(obj.get("origin", ""))))
-    return icb_ran(p, (pid, obj.get("epoch", 0)), ranges, where)
+    epoch = obj.get("epoch", 0)
+    if not (type(pid) is int and type(epoch) is int):
+        raise ToolError(f"corrupt recording: {where}: pid or epoch is not an integer")
+    return icb_ran(p, (pid, epoch), ranges, where)
 
 
 def _complete(rec, batch: list, copies: dict, ext: list, meta: tuple, notes: list | None) -> list:
@@ -1833,7 +1888,12 @@ def meta_images(rec: str | Path, notes: list | None = None) -> dict:
             path, why = str(m.get("path", "?")), str(m.get("why", ""))
             base = path.rsplit("/", 1)[-1]
             progs = why == "protected" and base in SHELLS and _gpu_free_shell(m)
-            helper = why in ("protected", "hardened") and base in NO_GPU_HELPERS and path.startswith(NO_GPU_HELPER_PREFIXES)
+            helper = (
+                why in ("protected", "hardened")
+                and base in NO_GPU_HELPERS
+                and ".." not in path.split("/")
+                and posixpath.normpath(path).startswith(NO_GPU_HELPER_PREFIXES)
+            )
             if progs:
                 im["children"][(f"{path} -c {' '.join(progs)}", "gpu-free")] += 1
             elif helper:
@@ -1898,7 +1958,10 @@ def _gpu_free_shell(note: dict) -> list:
             first = first or w not in REDIRECTIONS    # may start a command
         elif first:
             name = w.rsplit("/", 1)[-1]
-            if name not in NO_GPU_PROGRAMS or ("/" in w and not w.startswith(NO_GPU_DIRS)):
+            if name not in NO_GPU_PROGRAMS or (
+                "/" in w
+                and (".." in w.split("/") or posixpath.dirname(posixpath.normpath(w)) + "/" not in NO_GPU_DIRS)
+            ):
                 return []
             progs.append(name)
             first = False

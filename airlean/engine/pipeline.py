@@ -209,9 +209,11 @@ def apple_origin(d: Dispatch) -> str | None:
 def of_finding(f: Finding, table: dict):
     """The entry of `table` (keyed by Dispatch.key()) for the dispatch a finding names: its
     witness (tag_code) or, for inter-dispatch findings, details pid, epoch and seq / seq_a /
-    seq_b, the first found; None if there is none."""
+    seq_b / seq_p / seq_q / attributed_dispatches, the first found; None if there is none."""
     det = f.details or {}
-    seqs = [det.get(s) for s in ("seq", "seq_a", "seq_b")]
+    raw_seqs = [det.get(s) for s in ("seq", "seq_a", "seq_b", "seq_p", "seq_q")]
+    raw_seqs.extend(a.get("seq") for a in (det.get("attributed_dispatches") or ()) if isinstance(a, dict))
+    seqs = [s for s in raw_seqs if s is not None]
     keys = [f.witness] + [(det.get("pid"), det.get("epoch", 0), s) for s in seqs]
     hit = next((table[k] for k in keys if k in table), None)
     if hit is None and det.get("pid") is not None:
@@ -486,6 +488,7 @@ def launch_signature(d: Dispatch) -> tuple:
             tuple(tuple(t.get(k) for k in ("index", *TEX_SIG_KEYS)) for t in (d.extra or {}).get("textures") or ()),
             # visible function tables bound to the encoder (after apply_function_tables)
             json.dumps((d.extra or {}).get("function_tables") or [], sort_keys=True, default=str),
+            bool((d.extra or {}).get("table_changed")),
             # what the recorder could not capture (a Metal 4 address no buffer has): such a
             # launch is not analysed, so no analysed launch stands for it
             tuple(sorted(w for w in (d.origin or "").split() if w.endswith("(unsupported)"))),
@@ -499,7 +502,9 @@ def _render_signature(d: Dispatch):
         return None
     fns = tuple(
         (k, (render.get(k) or {}).get("kernel"), (render.get(k) or {}).get("library_path"),
-         hashlib.sha256(str((render.get(k) or {}).get("source") or "").encode()).hexdigest()[:16])
+         hashlib.sha256(str((render.get(k) or {}).get("source") or "").encode()).hexdigest()[:16],
+         json.dumps((render.get(k) or {}).get("compile_options") or {}, sort_keys=True, default=str),
+         json.dumps((render.get(k) or {}).get("function_constants") or {}, sort_keys=True, default=str))
         for k in ("vertex_function", "fragment_function", "object_function", "mesh_function")
         if isinstance(render.get(k), dict)
     )
@@ -510,12 +515,25 @@ def _render_signature(d: Dispatch):
         ))
         for sk in ("vertex_buffers", "fragment_buffers", "object_buffers", "mesh_buffers")
     )
+    stage_bytes = tuple(
+        (sk, tuple(sorted(
+            ((b.get("index"), b.get("data"), b.get("attribute_stride"))
+             for b in (render.get(sk) or ()) if isinstance(b, dict)),
+            key=lambda t: (-1 if t[0] is None else int(t[0]), "" if t[1] is None else str(t[1]),
+                           -1 if t[2] is None else int(t[2])),
+        )))
+        for sk in ("vertex_bytes", "fragment_bytes", "object_bytes", "mesh_bytes")
+    )
+    ib = render.get("index_buffer")
+    index_buf = (ib.get("length"), ib.get("offset"), ib.get("alloc_length")) if isinstance(ib, dict) else None
+    obj_tpt = tuple(render["object_tpt"]) if isinstance(render.get("object_tpt"), (list, tuple)) else None
     return (
         render.get("draw_kind"), render.get("primitive_type"),
         render.get("vertex_start"), render.get("vertex_count"),
         render.get("instance_count"), render.get("base_vertex"), render.get("base_instance"),
         render.get("index_count"), render.get("index_type"),
-        fns, stage_bufs,
+        obj_tpt, index_buf,
+        fns, stage_bufs, stage_bytes,
         json.dumps(render.get("vertex_descriptor"), sort_keys=True, default=str),
     )
 
@@ -528,6 +546,8 @@ def check_launch(d: Dispatch) -> list:
     upstream PR #4717). Lean finds the axes that lose threadgroups (verdictcheck `launch`,
     lean/AIRLean/Verdict/Select.lean `gridLossAxes`); Python words them."""
     from airlean.lean import verdict
+    if d.dispatch_kind not in ("threads", "threadgroups"):
+        return []
     grid, tpt = [int(x) for x in d.grid], [int(x) for x in d.threads_per_threadgroup]
     got = verdict.decide("the launch check", {"op": "launch", "grid": grid, "tpt": tpt,
                                                "kind": d.dispatch_kind, "kernel": d.kernel})
@@ -564,7 +584,8 @@ def analyze_dispatch(d: Dispatch, index: AirIndex | None, prefer_index: bool = F
         # the interpreter do not model. The GPU stage skips them too.
         rep0 = DispatchReport(dispatch=d, ll=None, how="not modelled")
         rep0.unsupported = "pipeline not modelled: " + " ".join(unsup_words)
-        rep0.findings.extend(check_launch(d))
+        if d.dispatch_kind in ("threads", "threadgroups"):
+            rep0.findings.extend(check_launch(d))
         return rep0
     if d.dispatch_kind not in ("threads", "threadgroups"):
         # an indirect dispatch whose arguments were not final at encode time: the grid is not
@@ -586,10 +607,29 @@ def analyze_dispatch(d: Dispatch, index: AirIndex | None, prefer_index: bool = F
             return rep
         if str(ll) != rep.ll or (d.extra or {}).get("linked_functions") or (d.extra or {}).get("function_tables"):
             rep.ll, how = str(ll), "linked"     # its lines are no longer those of the source's compile
+    origin_for_finding = (
+        d.origin.replace("function-table(unsupported)", "function-table")
+        if has_complete_function_tables(d) and "function-table(unsupported)" in (d.origin or "")
+        else d.origin
+    )
+    ex = d.extra or {}
+    table_invalidated = bool(ex.get("table_changed")) or any(
+        isinstance(t, dict) and t.get("changed") for t in (ex.get("function_tables") or ())
+    )
+
+    def _finalize_finding(f: Finding) -> None:
+        f.dispatch_origin = origin_for_finding
+        if how == "linked":         # preview (findings.gate_preview)
+            f.details = dict(f.details or {}, via="linked-pipeline")
+        if table_invalidated and f.tier == DEFINITE:
+            f.tier = SUSPECT
+            f.details = dict(f.details or {}, table_changed=True)
+            f.message += " [SUSPECT: visible function table changed after encoding (table-changed)]"
+
     try:
         from airlean.air.lint import float_cas_compare
         for f in float_cas_compare(Path(ll).read_text(), d.kernel):
-            f.dispatch_origin = d.origin
+            _finalize_finding(f)
             rep.findings.append(f)
     except OSError:
         pass
@@ -616,23 +656,8 @@ def analyze_dispatch(d: Dispatch, index: AirIndex | None, prefer_index: bool = F
     tpg = (list(d.threadgroups_per_grid()) + [1, 1, 1])[:3]
     rep.tgs = (len(set(res.threadgroups_run)), tpg[0] * tpg[1] * tpg[2])
     rep.time_limited = any(n.startswith(("time limit", "dispatch stopped")) for n in res.notes)
-    origin_for_finding = (
-        d.origin.replace("function-table(unsupported)", "function-table")
-        if has_complete_function_tables(d) and "function-table(unsupported)" in (d.origin or "")
-        else d.origin
-    )
-    ex = d.extra or {}
-    table_invalidated = bool(ex.get("table_changed")) or any(
-        isinstance(t, dict) and t.get("changed") for t in (ex.get("function_tables") or ())
-    )
     for f in res.findings:
-        f.dispatch_origin = origin_for_finding
-        if how == "linked":         # preview (findings.gate_preview)
-            f.details = dict(f.details or {}, via="linked-pipeline")
-        if table_invalidated and f.tier == DEFINITE:
-            f.tier = SUSPECT
-            f.details = dict(f.details or {}, table_changed=True)
-            f.message += " [SUSPECT: visible function table changed after encoding (table-changed)]"
+        _finalize_finding(f)
     rep.findings.extend(res.findings)
     if how == "compiled-captured-source" and any(f.line for f in rep.findings):
         place_in_source(rep.findings, d, ll)

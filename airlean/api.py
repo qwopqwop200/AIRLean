@@ -96,9 +96,10 @@ def move(path: str | Path) -> None:
     follow. Then synchronize again: MLX keeps an empty command buffer open after synchronizing,
     and its "cb" event is in the file left behind; committing it now means later work goes to
     command buffers created in this file (the hazard checker would not know their queue)."""
+    resolved = str(Path(path).expanduser().resolve())
     synchronize()
-    client.rotate(str(path))
-    os.environ["MTLREC_OUT"] = str(path)
+    client.rotate(resolved)
+    os.environ["MTLREC_OUT"] = resolved
     synchronize()
 
 
@@ -109,6 +110,7 @@ def begin(rec: Path) -> str:
     main = os.environ.get("MTLREC_OUT")
     if not main:
         raise NotRecordedError("MTLREC_OUT is not set in os.environ: the recording to return to is unknown")
+    main = str(Path(main).expanduser().resolve())
     move(rec)
     return main
 
@@ -171,7 +173,8 @@ def capture(options: Options | None = None, keep: bool = False) -> Iterator[Capt
     (`cap.recording`)."""
     if not client.running():
         raise NotRecordedError(NOT_RECORDED)
-    main_before = os.environ.get("MTLREC_OUT")
+    raw_main = os.environ.get("MTLREC_OUT")
+    main_before = str(Path(raw_main).expanduser().resolve()) if raw_main else None
     folder = new_folder("api")
     cap = Capture(folder / "capture.jsonl")
     try:

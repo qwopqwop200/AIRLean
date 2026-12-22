@@ -501,7 +501,20 @@ class _Proc:
                     else:
                         c = os.read(fout, 1 << 16)
                         if not c:
-                            raise LeanError(f"exit {self.p.wait()}: {self.stderr()}")
+                            wait_t = 5.0 if left is None else min(5.0, max(0.1, left))
+                            try:
+                                rc = self.p.wait(timeout=wait_t)
+                            except subprocess.TimeoutExpired:
+                                try:
+                                    self.p.kill()
+                                except OSError:
+                                    pass
+                                try:
+                                    self.p.wait(timeout=5)
+                                except (OSError, subprocess.TimeoutExpired):
+                                    pass
+                                raise LeanError(f"closed stdout without exiting: {self.stderr()}") from None
+                            raise LeanError(f"exit {rc}: {self.stderr()}")
                         chunks.append(c)
                         lines += c.count(b"\n")
         finally:

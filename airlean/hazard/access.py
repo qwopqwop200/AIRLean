@@ -433,12 +433,12 @@ def _merge_masks(a: dict, b: dict) -> dict:
 
 def _merge_access(base: Access, extra: Access, total: int) -> Access:
     """Merge an additional targeted access-set run into `base`. Preserves soundness: `complete`
-    holds only when every threadgroup ran without stopping, and `final` is kept only from a
-    single complete run (never synthesized across independent partial runs)."""
+    and `final` are kept only from a single complete run (never synthesized across independent
+    partial runs)."""
     tgs_run = set(base.tgs_run) | set(extra.tgs_run)
     stopped = base.stopped or extra.stopped
     single_complete = base.complete or extra.complete
-    complete = single_complete or (not stopped and total > 0 and len(tgs_run) >= total)
+    complete = single_complete
     final = dict(base.final) if base.complete else dict(extra.final) if extra.complete else {}
     may_write = dict(base.may_write)
     for k, v in extra.may_write.items():

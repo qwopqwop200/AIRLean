@@ -162,14 +162,19 @@ def main(argv=None) -> int:
                     help="which lint-lead rule to run (default: barrier)")
     a = ap.parse_args(argv)
     rx = re.compile(a.kernel) if a.kernel else None
+    from .compile import CompileError, list_metallib_functions, ll_from_metallib
     n = leads = 0
     for inp in a.inputs:
         if inp.endswith(".metallib"):
-            from .compile import list_metallib_functions, ll_from_metallib
-            jobs = [(k, lambda k=k: ll_from_metallib(inp, k)) for k in list_metallib_functions(inp)
+            try:
+                fns = list_metallib_functions(inp)
+            except (OSError, CompileError) as e:
+                print(f"{inp}: not analysed ({type(e).__name__}: {e})")
+                continue
+            jobs = [(k, lambda k=k, inp=inp: ll_from_metallib(inp, k)) for k in fns
                     if not rx or rx.search(k)]
         else:
-            jobs = [(None, lambda: inp)]
+            jobs = [(None, lambda inp=inp: inp)]
         for k, ll in jobs:
             try:
                 src = Path(ll()).read_text()
@@ -180,7 +185,7 @@ def main(argv=None) -> int:
                 if a.rule in ("sentinel", "all"):
                     for nm, fs in sentinel_leads(src, k).items():
                         got.setdefault(nm, []).extend(fs)
-            except (OSError, ValueError) as e:  # one bad module must not stop the audit
+            except (OSError, ValueError, CompileError, KeyError) as e:  # one bad module must not stop the audit
                 print(f"{k or inp}: not analysed ({type(e).__name__}: {e})")
                 continue
             for name, fs in got.items():

@@ -758,9 +758,12 @@ def sexpr(e, limit=2000):
 
 # --------------------------------------------------------------------------- symbcheck
 
+_RESERVED = frozenset(("clauses", "ms"))
+
+
 def _name(t, names):
     name = "".join(c if c.isalnum() or c in "_." else "_" for c in str(t.p)) or "v"
-    while name in names:
+    while name in names or name in _RESERVED:
         name += "_"
     names[name] = t
     return name
@@ -790,9 +793,16 @@ def to_query(es, names=None) -> str:
 
 def model(answer, names) -> dict:
     """The input values of symbcheck's `invalid` answer: {var: int}."""
+    toks = answer.split()[1:]
+    while toks:
+        k, sep, _ = toks[-1].partition("=")
+        if sep and k in _RESERVED:
+            toks.pop()
+        else:
+            break
     out = {}
-    for tok in answer.split()[1:]:
-        k, _, v = tok.partition("=")
-        if k in names:
+    for tok in toks:
+        k, sep, v = tok.partition("=")
+        if sep and k in names and names[k] not in out:
             out[names[k]] = int(v)
     return out

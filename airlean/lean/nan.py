@@ -47,6 +47,8 @@ def ask(requests: list) -> list:
         return []
     out = leanexe.ask_json("nancheck", "NaN origin and precision", requests, timeout=600)
     for a, r in zip(out, requests):
+        if not isinstance(a, dict):
+            raise ToolError(f"nancheck returned non-object JSON: {str(a)[:300]}")
         if "error" in a:
             raise ToolError(f"nancheck failed: {a['error']} (request {json.dumps(r)[:300]})")
     return out
@@ -104,13 +106,15 @@ def observe(ll, d, mode: str, tgs="auto", *, bits: int | None = None,
             if not isinstance(r, dict):
                 raise ToolError(f"leaneval returned non-object JSON: {line[:120]!r}")
             # a fast fp32 division: the GPU's reciprocal table, measured on first use
+            reason = r.get("reason")
+            reason_str = reason if isinstance(reason, str) else ""
             if not (again and not os.environ.get("AIRLEAN_NO_GPU")
-                    and leanstageb.measure_rcp(r.get("reason", ""))):
+                    and leanstageb.measure_rcp(reason_str)):
                 break
     if r.get("status") == "error":
-        raise ToolError(f"leaneval failed: {r.get('reason', 'error')}")
+        raise ToolError(f"leaneval failed: {r.get('reason') or 'error'}")
     if r.get("status") != "ok":
-        raise NotRun(r.get("reason", "no answer"))
+        raise NotRun(r.get("reason") or "no answer")
     if r.get("stopped") == FULL:
         r["stopped"] = None
     r["notes"] = notes

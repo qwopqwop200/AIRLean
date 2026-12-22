@@ -159,10 +159,11 @@ class Analysis:
 
 
 def _sem_one(args):
-    d, tl, symb_budget, tgs, tg_threads = (tuple(args) + (None, None, None))[:5]
+    d, tl, symb_budget, tgs, tg_threads, wall_budget = (tuple(args) + (None, None, None, None))[:6]
     from airlean.engine.pipeline import analyze_dispatch, owner
     from airlean.engine.runopts import SemOptions
     t0 = time.time()
+    m0 = time.monotonic()
     # Options.threadgroups; by default every threadgroup of the user's own kernels,
     # in priority order under the time limit (Machine.tg_list)
     tgs = tgs or ("all" if owner(d).startswith("your kernel") else "auto")
@@ -170,20 +171,31 @@ def _sem_one(args):
                             options=SemOptions(time_limit=tl, tg_threads=tg_threads))
     r = run()
     r.elapsed = time.time() - t0
+    interp_elapsed = time.monotonic() - m0
     r.symb_findings = []
-    run, total = r.tgs
-    if symb_budget and not r.unsupported and not r.error and run < total:
+    run_tgs, total = r.tgs
+    if symb_budget is not None and (symb_budget > 0 or wall_budget is not None) \
+            and not r.unsupported and not r.error and run_tgs < total:
         # stage C (airlean.symb): all threads of the launch, symbolically, when the interpreter
         # did not run every threadgroup (sampled, or cut by the time limit)
-        try:
-            from airlean.lean.exe import Mismatch
+        eff_symb = symb_budget
+        if wall_budget is not None:
+            rem_symb = wall_budget - interp_elapsed
+            if rem_symb < eff_symb:
+                eff_symb = rem_symb
+                r.budget_clamped = True
+        if eff_symb > 0:
+            try:
+                from airlean.lean.exe import Mismatch
 
-            from .symb import symbolic_stage
-            r.symb_findings = symbolic_stage([d], None, budget_s=symb_budget)
-        except (ToolError, Mismatch):
-            raise
-        except Exception as e:  # noqa: BLE001 - optional stage must not stop the batch
-            r.symb_error = f"{type(e).__name__}: {e}"
+                from .symb import symbolic_stage
+                r.symb_findings = symbolic_stage([d], None, budget_s=eff_symb)
+            except (ToolError, Mismatch):
+                raise
+            except Exception as e:  # noqa: BLE001 - optional stage must not stop the batch
+                r.symb_error = f"{type(e).__name__}: {e}"
+        else:
+            r.budget_clamped = True
     r.dispatch = without_snapshots(r.dispatch)     # do not ship snapshots back to the parent
     return r
 
@@ -540,8 +552,9 @@ def _sem_run(ds, time_limit, workers, progress, symb_budget, status, threadgroup
                     out.append(_budget_cut(rem_d))
                 return out
             eff_tl, clamped = _clamped_limit(time_limit, deadline)
-            r = _sem_one((d, eff_tl, symb_budget, threadgroups, tg_threads))
-            if clamped:
+            eff_symb, symb_clamped, rem_wall = _clamped_symb(symb_budget, deadline)
+            r = _sem_one((d, eff_tl, eff_symb, threadgroups, tg_threads, rem_wall))
+            if clamped or symb_clamped:
                 r.budget_clamped = True
             out.append(r)
             if on_done is not None:
@@ -577,6 +590,17 @@ def _clamped_limit(time_limit, deadline) -> tuple[float | None, bool]:
     if time_limit is None or rem < time_limit:
         return rem, True
     return time_limit, False
+
+
+def _clamped_symb(symb_budget, deadline) -> tuple[float | None, bool, float | None]:
+    """Effective symbolic budget under whole-run `deadline`, whether it was tightened,
+    and remaining wall-clock seconds before `deadline` (None without a deadline)."""
+    if not symb_budget or deadline is None:
+        return symb_budget, False, None
+    rem = max(0.0, deadline - time.monotonic())
+    if rem < symb_budget:
+        return rem, True, rem
+    return symb_budget, False, rem
 
 
 def _budget_cut(d: Dispatch):
@@ -660,7 +684,15 @@ def _sem_pool(todo, args, workers, out, n, progress, *, deadline=None, on_done=N
                 cores = _alloc_tg_threads(d, in_flight=len(futs), remaining=remaining,
                                           workers=workers, cpus=cpus, used_cores=used_cores)
                 eff_tl, clamped = _clamped_limit(time_limit, deadline)
-                futs[ex.submit(_sem_one, (d, eff_tl, symb_budget, threadgroups, cores))] = (d, cores, clamped, need)
+                eff_symb, symb_clamped, rem_wall = _clamped_symb(symb_budget, deadline)
+                try:
+                    fut = ex.submit(_sem_one, (d, eff_tl, eff_symb, threadgroups, cores, rem_wall))
+                except BrokenProcessPool:
+                    broken.append(d)
+                    broken.extend(pending)
+                    pending.clear()
+                    return
+                futs[fut] = (d, cores, clamped or symb_clamped, need)
                 used_cores += cores
 
         _fill()
@@ -745,7 +777,8 @@ def analyze_dispatches(ds: list, *, gpu: bool = True, sem: bool = True, repeats:
     from airlean.engine.pipeline import tag_code
     ctx_a = cache_ctx_a if cache_ctx_a is not None else cache_ctx
     ctx_b = cache_ctx_b if cache_ctx_b is not None else cache_ctx
-    keys_a = {d.key(): cache.launch_key(d, ctx_a) for d in sel} if ctx_a else {}
+    unique = len({d.key() for d in ds}) == len(ds)   # not so before format 1.1 (an exec)
+    keys_a = {d.key(): cache.launch_key(d, ctx_a) for d in sel} if (ctx_a and unique) else {}
     stored_a = {k: cache.get(key) for k, key in keys_a.items() if key}
     def _jkey(d: Dispatch, jctx: str | None) -> tuple:
         lk = cache.launch_key(d, jctx) if jctx else None
@@ -754,7 +787,7 @@ def analyze_dispatches(ds: list, *, gpu: bool = True, sem: bool = True, repeats:
         return (*d.key(), "ch", cache.code_hash(d))
 
     jkeys_a: dict = {}
-    if journal is not None:
+    if journal is not None and unique:
         jctx = getattr(journal, "ctx", None)
         for d in sel:
             dk = d.key()
@@ -799,7 +832,6 @@ def analyze_dispatches(ds: list, *, gpu: bool = True, sem: bool = True, repeats:
             todo = only if not served_a else {d.key() for d in sel} - served_a
             pos = {id(d): i for i, d in enumerate(ds)}
             pos_key = {d.key(): i for i, d in enumerate(ds)}
-            unique = len({d.key() for d in ds}) == len(ds)   # not so before format 1.1 (an exec)
             reconstructed = 0
 
             def keep(chk):
@@ -841,11 +873,12 @@ def analyze_dispatches(ds: list, *, gpu: bool = True, sem: bool = True, repeats:
                                "findings": [f.to_dict() for f in r.findings],
                                "messages": list(r.messages),
                                "why": r.error if r.status == "not-replayable" else ""}
-                    cache.put(keys_a.get(r.dispatch.key()), "a", a_entry)
-                    if journal is not None:
-                        jk = jkeys_a.get(r.dispatch.key())
-                        if jk is not None:
-                            journal.record("a", jk, a_entry)
+                    if unique:
+                        cache.put(keys_a.get(r.dispatch.key()), "a", a_entry)
+                        if journal is not None:
+                            jk = jkeys_a.get(r.dispatch.key())
+                            if jk is not None:
+                                journal.record("a", jk, a_entry)
             gres.update({r.dispatch.key(): r for r in res})
             sel = [with_reconstructed_inputs(d, gres[d.key()])
                    if d.key() in gres and (gres[d.key()].inputs or (
@@ -862,13 +895,15 @@ def analyze_dispatches(ds: list, *, gpu: bool = True, sem: bool = True, repeats:
                 sel = [_spill_dispatch(d, store) for d in sel]
             # Compute stage B keys after stage A chaining so reconstructed exact-input launches
             # participate in the result cache too.
-            if ctx_b and ctx_b == ctx_a and not gpu:
+            if not unique:
+                keys_b, stored_b = {}, {}
+            elif ctx_b and ctx_b == ctx_a and not gpu:
                 keys_b, stored_b = keys_a, stored_a
             else:
                 keys_b = {d.key(): cache.launch_key(d, ctx_b) for d in sel} if ctx_b else {}
                 stored_b = {k: cache.get(key) for k, key in keys_b.items() if key}
             jkeys_b: dict = {}
-            if journal is not None:
+            if journal is not None and unique:
                 jctx = getattr(journal, "ctx", None)
                 for d in sel:
                     dk = d.key()
@@ -902,12 +937,17 @@ def analyze_dispatches(ds: list, *, gpu: bool = True, sem: bool = True, repeats:
                  else 1 if d.key() in cached_truncated else 2)
                 if (deadline is not None or changed_code or cached_truncated) else None
             )
+            def _budget_incomplete(r) -> bool:
+                if not getattr(r, "budget_clamped", False):
+                    return False
+                return bool(r.time_limited or (symb and r.tgs[0] < r.tgs[1]))
+
             def _on_sem_done(r):
-                if journal is None:
+                if journal is None or not unique:
                     return
                 if not (getattr(r, "cached", False) or r.error or getattr(r, "symb_error", None)
                         or r.how in (BUDGET, INTERRUPTED)
-                        or (getattr(r, "budget_clamped", False) and r.time_limited)):
+                        or _budget_incomplete(r)):
                     jk = jkeys_b.get(r.dispatch.key())
                     if jk is not None:
                         journal.record("b", jk, _stored(r))
@@ -925,8 +965,8 @@ def analyze_dispatches(ds: list, *, gpu: bool = True, sem: bool = True, repeats:
                     out.air[(r.dispatch.kernel, code_id(r.dispatch))] = r.ll
                     anchor([*r.findings, *(getattr(r, "symb_findings", None) or ())], lambda f, p=r.ll: p)
                 # Never pollute the cache with budget-skipped or budget-clamped truncated results
-                if not (getattr(r, "cached", False) or r.error or getattr(r, "symb_error", None)
-                        or r.how == BUDGET or (getattr(r, "budget_clamped", False) and r.time_limited)):
+                if unique and not (getattr(r, "cached", False) or r.error or getattr(r, "symb_error", None)
+                                   or r.how == BUDGET or _budget_incomplete(r)):
                     cache.put(keys_b.get(r.dispatch.key()), "b", _stored(r))
                 # per launch, before findings merge: a capped copy must not stand in for the finding
                 # of another launch of the same code (stage A gives no DEFINITE to cap)
@@ -949,7 +989,7 @@ def analyze_dispatches(ds: list, *, gpu: bool = True, sem: bool = True, repeats:
                 out.status.tool_failures.append(f"the symbolic stage failed on {len(failed)} launch "
                                                 f"signatures ({failed[0]})")
         out.coverage = coverage(ds, reps if sem else None, only, replays, unchanged, rec)
-        if ctx_a or ctx_b:
+        if unique and (ctx_a or ctx_b):
             cached_reps = {r.dispatch.key() for r in reps if getattr(r, "cached", False)}
             out.coverage.from_cache = sum(
                 1 for d in sel
@@ -1314,10 +1354,6 @@ def _run_pipeline(ds: list, rec, opts: Options | None, seal_log) -> Analysis:
                              cache_ctx_a=ctx_a, cache_ctx_b=ctx_b,
                              unchanged=unchanged, deadline=deadline, budget=o.budget,
                              changed_code=changed_code, journal=run_journal)
-    if run_journal is not None and not res.status.interrupted and not any(
-        "stopped at --budget" in u for u in res.status.untrusted
-    ):
-        run_journal.mark_complete()
     n = len(ds) if only is None else len(only)
     o.log(f"analysed {n} launches in {time.time() - t0:.1f} s"
           + (f"; the result cache served {res.coverage.from_cache} of them" if ctx else ""))
@@ -1426,6 +1462,8 @@ def _run_pipeline(ds: list, rec, opts: Options | None, seal_log) -> Analysis:
         c.recorder_counts = recorder_counts(ds, imgs)
         c.recorder += recorder_notes(imgs, c.recorder_counts)
     c.recorder += validation_blind_spots(ds)
+    if run_journal is not None and whole and not res.status.tool_failures:
+        run_journal.mark_complete()
     return res
 
 
@@ -1514,7 +1552,7 @@ def _reported(f, only: set, cbs: set) -> bool:
         return True
     if det.get("cb") is not None:
         return any(k in cbs for k in ((det.get("pid"), det.get("epoch", 0), det["cb"]), (0, 0, det["cb"])))
-    return f.witness is None and all(det.get(s) is None for s in ("seq", "seq_a", "seq_b"))
+    return f.witness is None and all(det.get(s) is None for s in ("seq", "seq_a", "seq_b", "seq_p", "seq_q"))
 
 
 def _hazard(rec, o: Options, gpu: bool, res: Analysis, *, deadline=None) -> str:

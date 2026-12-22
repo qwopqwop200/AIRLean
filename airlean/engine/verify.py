@@ -169,7 +169,14 @@ def _bitcode_sha256(d: Dispatch, kernel: str) -> str | None:
     """SHA-256 of `kernel`'s LLVM bitcode slice inside `d.library_path` (metallib launches only)."""
     if d.library_kind != "metallib" or not d.library_path:
         return None
-    p = Path(d.library_path)
+    from airlean.engine import sandbox
+    if sandbox.untrusted():
+        try:
+            p = sandbox.library(d.library_path)
+        except (ValueError, OSError):
+            return None
+    else:
+        p = Path(d.library_path)
     if not p.is_file():
         return None
     try:
@@ -241,10 +248,12 @@ def decider_certificate(decider: str, finding: dict, payload: dict, *,
             "op": "trust", "source": fdict.get("source", decider),
             "kind": fdict.get("kind", ""), "rule": fdict.get("rule", "")})
         fdict["trust"] = ans["trust"]
-    ll_path = str(Path(air_path).resolve()) if air_path else None
-    ll_sha = _sha(Path(air_path).read_bytes()) if air_path and Path(air_path).is_file() else None
-    if ll_sha is None and isinstance(payload.get("text"), str):
+    if isinstance(payload.get("text"), str):
+        ll_path = None
         ll_sha = _sha(payload["text"].encode())
+    else:
+        ll_path = str(Path(air_path).resolve()) if air_path else None
+        ll_sha = _sha(Path(air_path).read_bytes()) if air_path and Path(air_path).is_file() else None
     return {
         "schema": SCHEMA,
         "schema_version": VERSION,
@@ -259,11 +268,22 @@ def decider_certificate(decider: str, finding: dict, payload: dict, *,
     }
 
 
+def _safe_token(v) -> str:
+    return re.sub(r"[^A-Za-z0-9._-]+", "_", str(v)).strip("._-") or "x"
+
+
 def file_name(cert: dict, n: int) -> str:
     d, f = cert.get("dispatch") or {}, cert["finding"]
-    kernel = str(d.get("kernel") or cert.get("decider") or "kernel")[:60]
-    seq = d.get("seq", 0)
-    return f"{n:03d}-{f['kind']}-{kernel}-seq{seq}-line{f.get('line')}.json"
+    kind = _safe_token(f["kind"])
+    kernel = _safe_token(str(d.get("kernel") or cert.get("decider") or "kernel")[:60])
+    seq_v = d.get("seq", 0)
+    seq = seq_v if isinstance(seq_v, int) and not isinstance(seq_v, bool) else _safe_token(seq_v)
+    line_v = f.get("line")
+    line = (
+        line_v if (line_v is None or (isinstance(line_v, int) and not isinstance(line_v, bool)))
+        else _safe_token(line_v)
+    )
+    return f"{n:03d}-{kind}-{kernel}-seq{seq}-line{line}.json"
 
 
 # --------------------------------------------------------------------------- the Lean check

@@ -20,7 +20,7 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import struct
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 import numpy as np
@@ -104,12 +104,19 @@ def view_byte_mask(length: int, views: list[dict], *, binding_offset: int = 0) -
         # it is strictly inside the storage; bail out if negative beyond binding_offset.
         if lo + binding_offset < 0:
             return None
-        in_win = offs[(offs >= 0) & (offs + itemsize <= length)]
-        if in_win.size != offs.size and binding_offset == 0:
-            return None
-        for k in range(itemsize):
-            idx = in_win + k
-            mask[idx] = True
+        if binding_offset == 0:
+            if bool(((offs < 0) | (offs + itemsize > length)).any()):
+                return None
+            for k in range(itemsize):
+                mask[offs + k] = True
+        else:
+            overlap = offs[(offs + itemsize > 0) & (offs < length)]
+            if overlap.size > 0:
+                for k in range(itemsize):
+                    idx = overlap + k
+                    valid = idx[(idx >= 0) & (idx < length)]
+                    if valid.size > 0:
+                        mask[valid] = True
     return mask
 
 
@@ -469,18 +476,35 @@ class RecordedOp:
     exact: bool = False
     kernel: str = ""
     fresh_run: Callable[[list[RecordedTensor]], list[np.ndarray]] | None = None
+    out_dtypes: Sequence[str] | None = None
 
 
-def _arrays_equal(a: list[np.ndarray], b: list[np.ndarray]) -> bool:
+def _arrays_equal(
+    a: list[np.ndarray],
+    b: list[np.ndarray],
+    out_dtypes: Sequence[str] | None = None,
+) -> bool:
     if len(a) != len(b):
         return False
-    for x, y in zip(a, b):
+    for idx, (x, y) in enumerate(zip(a, b)):
         xa, yb = np.asarray(x), np.asarray(y)
         if xa.shape != yb.shape or xa.dtype != yb.dtype:
             return False
         if xa.size == 0:
             continue
-        if xa.dtype.kind in "fc":
+        dt = ""
+        if out_dtypes is not None and idx < len(out_dtypes):
+            dt = str(out_dtypes[idx] or "").lower().replace("torch.", "").replace("mlx.core.", "")
+        if xa.dtype.kind == "c":
+            if not _arrays_equal([xa.real, xa.imag], [yb.real, yb.imag]):
+                return False
+        elif xa.dtype == np.uint16 and dt in ("bfloat16", "bf16"):
+            a_nan = ((xa & np.uint16(0x7F80)) == np.uint16(0x7F80)) & ((xa & np.uint16(0x007F)) != np.uint16(0))
+            b_nan = ((yb & np.uint16(0x7F80)) == np.uint16(0x7F80)) & ((yb & np.uint16(0x007F)) != np.uint16(0))
+            both_nan = a_nan & b_nan
+            if bool(((xa != yb) & ~both_nan).any()):
+                return False
+        elif xa.dtype.kind == "f":
             av = np.ascontiguousarray(xa).view(np.uint8).reshape(xa.size, -1)
             bv = np.ascontiguousarray(yb).view(np.uint8).reshape(yb.size, -1)
             both_nan = (np.isnan(xa) & np.isnan(yb)).reshape(-1)
@@ -496,6 +520,7 @@ def check_recorded_op(rec_op: RecordedOp) -> list[Finding]:
     library-agnostic `RecordedOp`. Confirmation is decided by Lean `verdictcheck`."""
     findings: list[Finding] = []
     kern = rec_op.kernel or f"{rec_op.lib}.{rec_op.op}"
+    out_dtypes = getattr(rec_op, "out_dtypes", None)
 
     # (a) Outside-view non-interference (holds for EVERY deterministic op, exact or round)
     ins_a, ins_b = [], []
@@ -514,21 +539,24 @@ def check_recorded_op(rec_op: RecordedOp) -> list[Finding]:
 
     if changed_any:
         a1, b1 = rec_op.run(ins_a), rec_op.run(ins_b)
-        if not _arrays_equal(a1, b1):
+        if not _arrays_equal(a1, b1, out_dtypes):
             a2, b2 = rec_op.run(ins_a), rec_op.run(ins_b)
-            abab_stable = _arrays_equal(a1, a2) and _arrays_equal(b1, b2)
+            abab_stable = _arrays_equal(a1, a2, out_dtypes) and _arrays_equal(b1, b2, out_dtypes)
             reps = 1
-            if not _arrays_equal(a2, b2) and _arrays_equal(a2, a1) and _arrays_equal(b2, b1):
+            if (not _arrays_equal(a2, b2, out_dtypes) and _arrays_equal(a2, a1, out_dtypes)
+                    and _arrays_equal(b2, b1, out_dtypes)):
                 reps += 1
             a3, b3 = rec_op.run(ins_a), rec_op.run(ins_b)
-            if not _arrays_equal(a3, b3) and _arrays_equal(a3, a1) and _arrays_equal(b3, b1):
+            if (not _arrays_equal(a3, b3, out_dtypes) and _arrays_equal(a3, a1, out_dtypes)
+                    and _arrays_equal(b3, b1, out_dtypes)):
                 reps += 1
             if rec_op.fresh_run is None:
                 fresh = "SKIPPED"
             else:
                 fa, fb = rec_op.fresh_run(ins_a), rec_op.fresh_run(ins_b)
                 fresh = ("REPRODUCED"
-                         if (not _arrays_equal(fa, fb) and _arrays_equal(fa, a1) and _arrays_equal(fb, b1))
+                         if (not _arrays_equal(fa, fb, out_dtypes) and _arrays_equal(fa, a1, out_dtypes)
+                             and _arrays_equal(fb, b1, out_dtypes))
                          else "CLEAN")
             obs = {
                 "inputs_exact": True,
@@ -555,21 +583,24 @@ def check_recorded_op(rec_op: RecordedOp) -> list[Finding]:
         contig = [t.contiguous_copy() for t in rec_op.inputs]
         specials = any(t.has_specials() for t in rec_op.inputs)
         o1, c1 = rec_op.run(rec_op.inputs), rec_op.run(contig)
-        if not _arrays_equal(o1, c1):
+        if not _arrays_equal(o1, c1, out_dtypes):
             o2, c2 = rec_op.run(rec_op.inputs), rec_op.run(contig)
-            abab_stable = _arrays_equal(o1, o2) and _arrays_equal(c1, c2)
+            abab_stable = _arrays_equal(o1, o2, out_dtypes) and _arrays_equal(c1, c2, out_dtypes)
             reps = 1
-            if not _arrays_equal(o2, c2) and _arrays_equal(o2, o1) and _arrays_equal(c2, c1):
+            if (not _arrays_equal(o2, c2, out_dtypes) and _arrays_equal(o2, o1, out_dtypes)
+                    and _arrays_equal(c2, c1, out_dtypes)):
                 reps += 1
             o3, c3 = rec_op.run(rec_op.inputs), rec_op.run(contig)
-            if not _arrays_equal(o3, c3) and _arrays_equal(o3, o1) and _arrays_equal(c3, c1):
+            if (not _arrays_equal(o3, c3, out_dtypes) and _arrays_equal(o3, o1, out_dtypes)
+                    and _arrays_equal(c3, c1, out_dtypes)):
                 reps += 1
             if rec_op.fresh_run is None:
                 fresh = "SKIPPED"
             else:
                 fo, fc = rec_op.fresh_run(rec_op.inputs), rec_op.fresh_run(contig)
                 fresh = ("REPRODUCED"
-                         if (not _arrays_equal(fo, fc) and _arrays_equal(fo, o1) and _arrays_equal(fc, c1))
+                         if (not _arrays_equal(fo, fc, out_dtypes) and _arrays_equal(fo, o1, out_dtypes)
+                             and _arrays_equal(fc, c1, out_dtypes))
                          else "CLEAN")
             obs = {
                 "exact_op": bool(rec_op.exact),
