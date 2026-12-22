@@ -198,26 +198,32 @@ def findings(rec: str | Path, dispatches: list) -> list[Finding]:
                 # kernel name, lazy reordering / batching / deferred eval is clean.
                 if any(c["source"] in psrc for c in pending):
                     continue
+                is_apple = bool(apple_origin(d))
+                matched_clean = False
+                last_ans: dict | None = None
+                for cand in pending:
+                    ans = verdict.decide("the kernel identity check", {
+                        "op": "kernel-identity",
+                        "kernel": d.kernel,
+                        "expected_source": cand["source"],
+                        "pipeline_source": psrc,
+                        "lazy": True,
+                        "ambiguous": True,
+                        "apple": is_apple,
+                        "dispatches_in_call": 1,
+                    })
+                    if str(ans.get("tier") or "clean").lower() == "clean":
+                        matched_clean = True
+                        break
+                    last_ans = ans
+                if matched_clean:
+                    continue
                 c = pending[-1]
                 dedup = ("lazy", d.key(), c.get("name") or "")
                 if dedup in seen:
                     continue
                 seen.add(dedup)
-                is_apple = bool(apple_origin(d))
-                ans = verdict.decide("the kernel identity check", {
-                    "op": "kernel-identity",
-                    "kernel": d.kernel,
-                    "expected_source": c["source"],
-                    "pipeline_source": psrc,
-                    "lazy": True,
-                    "ambiguous": True,
-                    "apple": is_apple,
-                    "dispatches_in_call": 1,
-                })
-                tstr = str(ans.get("tier") or "clean").lower()
-                if tstr == "clean":
-                    continue
-                why = str(ans.get("why") or "")
+                why = str((last_ans or {}).get("why") or "")
                 out.append(Finding(
                     kind="kernel-identity-mismatch",
                     tier=SUSPECT,

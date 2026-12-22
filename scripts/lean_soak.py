@@ -326,15 +326,16 @@ def _record_crash(report: SoakReport, target: str, trial: int, rc: int | None, d
 
 
 def _run_lines(exe: Path, lines: list[str], *, extra_args: list[str] | None = None,
-               max_restarts: int = 25, timeout: float = 15.0) -> tuple[list[tuple[int, str]], list[tuple[int, str]]]:
+               max_restarts: int | None = None, timeout: float = 15.0) -> tuple[list[tuple[int, str]], list[tuple[int, str]]]:
     """Send `lines` to a line-oriented executable, restarting after clean non-zero exits on
     malformed lines. Returns ([(idx, stdout_line), ...], [(idx, crash_or_timeout_msg), ...])."""
     answers: list[tuple[int, str]] = []
     crashes: list[tuple[int, str]] = []
     pos = 0
     restarts = 0
+    limit = len(lines) if max_restarts is None else max_restarts
     argv = [str(exe), *(extra_args or ())]
-    while pos < len(lines) and restarts <= max_restarts:
+    while pos < len(lines) and restarts <= limit:
         batch = lines[pos:]
         rc, out, err = _run_exe(argv, stdin_bytes=("\n".join(batch) + "\n").encode("latin-1"), timeout=timeout)
         if rc is None:
@@ -343,7 +344,10 @@ def _run_lines(exe: Path, lines: list[str], *, extra_args: list[str] | None = No
         if rc < 0:
             crashes.append((pos, f"signal {-rc}: {err.decode('latin-1', 'replace')[:160]}"))
             break
-        out_lines = out.decode("latin-1", "replace").splitlines()
+        raw_out = out.decode("latin-1", "replace")
+        if raw_out.endswith("\n"):
+            raw_out = raw_out[:-1]
+        out_lines = raw_out.split("\n") if raw_out else []
         for offset, ans_line in enumerate(out_lines):
             if pos + offset < len(lines):
                 answers.append((pos + offset, ans_line))

@@ -96,8 +96,17 @@ def suggestion(con, subject: str, lib: str) -> str:
     """'fixed?' when the two newest builds with a result did not reproduce and an older one did."""
     order = {r["id"]: B.version_key(r["version"]) for r in con.execute("SELECT id, version FROM builds WHERE lib = ?",
                                                                      (lib,))}
-    seen = [(order[o["build"]], o["build"], o["status"]) for o in store.latest(con, "verify")
-            if o["subject"] == subject and o["build"] in order and o["status"] in (REPRODUCED, NOT_REPRODUCED)]
+    latest_valid = con.execute(
+        "SELECT o.build, o.status FROM observations o JOIN runs r ON o.run = r.id "
+        "WHERE r.kind = 'verify' AND o.subject = ? AND o.status IN (?, ?) "
+        "AND o.rowid IN ("
+        "  SELECT MAX(o2.rowid) FROM observations o2 JOIN runs r2 ON o2.run = r2.id "
+        "  WHERE r2.kind = 'verify' AND o2.subject = ? AND o2.status IN (?, ?) "
+        "  GROUP BY o2.build"
+        ")",
+        (subject, REPRODUCED, NOT_REPRODUCED, subject, REPRODUCED, NOT_REPRODUCED),
+    ).fetchall()
+    seen = [(order[o["build"]], o["build"], o["status"]) for o in latest_valid if o["build"] in order]
     seen.sort()
     if all(s == NOT_REPRODUCED for _, _, s in seen[-2:]) and len(seen) > 2 and REPRODUCED in [s for *_, s in seen]:
         return f"fixed? not reproduced on {seen[-2][1]} and {seen[-1][1]}, reproduced on an older build"
@@ -127,7 +136,8 @@ def verify(lib: str, build_names=None, ids=None, timeout: float = 1800.0, idle_t
                 r = counted_run(repro, B.venv(b), timeout, idle_timeout)
                 status = r["result"]
                 bad |= r["exit"] is not None and r["exit"] not in versions.RESULT
-                runs.append(r)
+                if not status.startswith("not repeated:") and not environmental(r):
+                    runs.append(r)
             store.observe(con, run, b["id"], i, status, r["reason"] if r else "",
                           load=r["load"] if r else None)
             cells.append(f"{status:24s}")

@@ -118,18 +118,19 @@ def _where(f: dict) -> str:
 _ABS_FILE_LINE = re.compile(r"(?P<path>/[^:\s]+):(?P<line>\d+)")
 
 
-def _sarif_uri(path: str) -> str | None:
+def _sarif_uri(path: str, cwd: str | None = None) -> str | None:
     """Normalize a source file path to a clean repo-relative POSIX URI for SARIF 2.1.0.
 
-    Absolute paths under the current working directory are relativized; absolute paths
-    outside cwd or `~`-prefixed paths return None so host-local paths never leak.
+    Absolute paths under `cwd` (defaulting to the current working directory) are relativized;
+    absolute paths outside `cwd` or `~`-prefixed paths return None so host-local paths never leak.
     """
     if not path or path.startswith("~"):
         return None
     p = path.replace("\\", "/")
     if os.path.isabs(p):
+        base = os.path.realpath(os.path.expanduser(cwd) if cwd else os.getcwd())
         try:
-            rel = os.path.relpath(os.path.realpath(p), os.path.realpath(os.getcwd())).replace("\\", "/")
+            rel = os.path.relpath(os.path.realpath(p), base).replace("\\", "/")
         except ValueError:
             return None
         if rel == ".." or rel.startswith("../") or os.path.isabs(rel):
@@ -143,14 +144,14 @@ def _sarif_uri(path: str) -> str | None:
     return norm
 
 
-def _sarif_phys(src: str) -> dict | None:
+def _sarif_phys(src: str, cwd: str | None = None) -> dict | None:
     """Return a SARIF `physicalLocation` for `src` (`path:line`) if normalizable, else None."""
     if not src:
         return None
     m = _FILE_LINE.fullmatch(src) or _ABS_FILE_LINE.fullmatch(src)
     if not m:
         return None
-    uri = _sarif_uri(m["path"])
+    uri = _sarif_uri(m["path"], cwd=cwd)
     if not uri:
         return None
     line = int(m["line"])
@@ -159,9 +160,9 @@ def _sarif_phys(src: str) -> dict | None:
     return {"artifactLocation": {"uri": uri}, "region": {"startLine": line}}
 
 
-def _sarif_loc(kernel: str, src: str = "", message: str = "") -> dict:
+def _sarif_loc(kernel: str, src: str = "", message: str = "", cwd: str | None = None) -> dict:
     loc: dict = {}
-    phys = _sarif_phys(src)
+    phys = _sarif_phys(src, cwd=cwd)
     if phys is not None:
         loc["physicalLocation"] = phys
     if kernel:
@@ -171,11 +172,11 @@ def _sarif_loc(kernel: str, src: str = "", message: str = "") -> dict:
     return loc
 
 
-def _sarif_flow_step(kernel: str, text: str, src: str = "", nesting: int = 0) -> dict:
-    return {"location": _sarif_loc(kernel, src=src, message=text), "nestingLevel": nesting}
+def _sarif_flow_step(kernel: str, text: str, src: str = "", nesting: int = 0, cwd: str | None = None) -> dict:
+    return {"location": _sarif_loc(kernel, src=src, message=text, cwd=cwd), "nestingLevel": nesting}
 
 
-def _sarif_related_and_flows(f: dict) -> tuple[list[dict], list[dict]]:
+def _sarif_related_and_flows(f: dict, cwd: str | None = None) -> tuple[list[dict], list[dict]]:
     """Build SARIF 2.1.0 `relatedLocations` and `codeFlows` for multi-site / multi-step findings."""
     det = f.get("details") or {}
     kind = f.get("kind", "")
@@ -188,10 +189,13 @@ def _sarif_related_and_flows(f: dict) -> tuple[list[dict], list[dict]]:
 
     def add_rel(kernel: str, text: str, rsrc: str = "") -> int:
         rid = len(related) + 1
-        entry = _sarif_loc(kernel, src=rsrc, message=text)
+        entry = _sarif_loc(kernel, src=rsrc, message=text, cwd=cwd)
         entry["id"] = rid
         related.append(entry)
         return rid
+
+    def step(kernel: str, text: str, ssrc: str = "", nesting: int = 0) -> dict:
+        return _sarif_flow_step(kernel, text, src=ssrc, nesting=nesting, cwd=cwd)
 
     # 1. Intra-kernel race pairs (`race`, `texture-race`)
     if kind in ("race", "texture-race") and (det.get("other_line") or det.get("other_src")):
@@ -206,8 +210,8 @@ def _sarif_related_and_flows(f: dict) -> tuple[list[dict], list[dict]]:
         flows.append({
             "message": {"text": f"Conflicting accesses in {kern}{off_note}"},
             "threadFlows": [{"locations": [
-                _sarif_flow_step(kern, f"First access at {here_where}{off_note}", src=src),
-                _sarif_flow_step(kern, f"Conflicting access at {other_where}{off_note}", src=other_src),
+                step(kern, f"First access at {here_where}{off_note}", ssrc=src),
+                step(kern, f"Conflicting access at {other_where}{off_note}", ssrc=other_src),
             ]}],
         })
 
@@ -227,8 +231,8 @@ def _sarif_related_and_flows(f: dict) -> tuple[list[dict], list[dict]]:
         flows.append({
             "message": {"text": f"Inter-dispatch {conflict} hazard on {buf} ({rel_kind})"},
             "threadFlows": [{"locations": [
-                _sarif_flow_step(ka, t1, src=det.get("src_a") or ""),
-                _sarif_flow_step(kb, t2, src=det.get("src_b") or ""),
+                step(ka, t1, ssrc=det.get("src_a") or ""),
+                step(kb, t2, ssrc=det.get("src_b") or ""),
             ]}],
         })
 
@@ -244,8 +248,8 @@ def _sarif_related_and_flows(f: dict) -> tuple[list[dict], list[dict]]:
         flows.append({
             "message": {"text": f"Host/GPU race on {buf}{off_s}"},
             "threadFlows": [{"locations": [
-                _sarif_flow_step(kern, t_gpu, src=src),
-                _sarif_flow_step("<host>", t_cpu),
+                step(kern, t_gpu, ssrc=src),
+                step("<host>", t_cpu),
             ]}],
         })
 
@@ -260,8 +264,8 @@ def _sarif_related_and_flows(f: dict) -> tuple[list[dict], list[dict]]:
         flows.append({
             "message": {"text": f"Use-after-free of buffer {buf} in command buffer {cb}"},
             "threadFlows": [{"locations": [
-                _sarif_flow_step("<api>", t_rel),
-                _sarif_flow_step(kern, t_use, src=src),
+                step("<api>", t_rel),
+                step(kern, t_use, ssrc=src),
             ]}],
         })
 
@@ -274,8 +278,8 @@ def _sarif_related_and_flows(f: dict) -> tuple[list[dict], list[dict]]:
         flows.append({
             "message": {"text": f"Concurrent encoder use on encoder {det.get('enc')}"},
             "threadFlows": [{"locations": [
-                _sarif_flow_step(kern, t1),
-                _sarif_flow_step(kern, t2),
+                step(kern, t1),
+                step(kern, t2),
             ]}],
         })
 
@@ -287,8 +291,8 @@ def _sarif_related_and_flows(f: dict) -> tuple[list[dict], list[dict]]:
         flows.append({
             "message": {"text": f"Float CAS result compared for equality in {kern}"},
             "threadFlows": [{"locations": [
-                _sarif_flow_step(kern, f"Float CAS at {cas_where}", src=cas_src),
-                _sarif_flow_step(kern, f"Equality check at {_where(f) or f'AIR line {line}'}", src=src),
+                step(kern, f"Float CAS at {cas_where}", ssrc=cas_src),
+                step(kern, f"Equality check at {_where(f) or f'AIR line {line}'}", ssrc=src),
             ]}],
         })
 
@@ -305,10 +309,10 @@ def _sarif_related_and_flows(f: dict) -> tuple[list[dict], list[dict]]:
                 if sline and not ssrc:
                     msg = f"{msg} (AIR line {sline})"
                 add_rel(sk, msg, rsrc=ssrc)
-                steps.append(_sarif_flow_step(sk, msg, src=ssrc, nesting=0))
+                steps.append(step(sk, msg, ssrc=ssrc, nesting=0))
             elif isinstance(item, str):
                 add_rel(kern, item)
-                steps.append(_sarif_flow_step(kern, item))
+                steps.append(step(kern, item))
         if steps:
             flows.append({
                 "message": {"text": f"NaN/numeric lineage for {kind} in {kern}"},
@@ -323,8 +327,8 @@ def _sarif_related_and_flows(f: dict) -> tuple[list[dict], list[dict]]:
         flows.append({
             "message": {"text": f"NaN/Inf propagation from {ok} to {kern}"},
             "threadFlows": [{"locations": [
-                _sarif_flow_step(ok, t_orig, src=osrc),
-                _sarif_flow_step(kern, t_here, src=src),
+                step(ok, t_orig, ssrc=osrc),
+                step(kern, t_here, ssrc=src),
             ]}],
         })
 
@@ -370,9 +374,10 @@ def sarif(doc: dict) -> dict:
     working directory are normalized to relative POSIX URIs; multi-site and multi-step findings
     emit `relatedLocations` and `codeFlows`; coverage is attached to the run."""
     kinds = sorted({f["kind"] for f in doc["findings"]})
+    sarif_cwd = os.path.expanduser(str(doc["cwd"])) if doc.get("cwd") else os.getcwd()
     results = []
     for f in doc["findings"]:
-        phys = _sarif_phys(f.get("src") or "")
+        phys = _sarif_phys(f.get("src") or "", cwd=sarif_cwd)
         loc = {"physicalLocation": phys} if phys is not None else {}
         loc["logicalLocations"] = [{"name": f["kernel"], "kind": "function"}]
         det = f.get("details") or {}
@@ -392,7 +397,7 @@ def sarif(doc: dict) -> dict:
              "locations": [loc],
              "partialFingerprints": {"airlean/v2": _fp(f)},
              "properties": props}
-        related, flows = _sarif_related_and_flows(f)
+        related, flows = _sarif_related_and_flows(f, cwd=sarif_cwd)
         if related:
             r["relatedLocations"] = related
         if flows:
@@ -545,7 +550,7 @@ def suppress_rules(doc: dict) -> str:
 
 # --------------------------------------------------------------------------- Xcode
 
-_XCODE_LOC = re.compile(r"^(?P<path>[^:\n]+):(?P<line>\d+)(?::(?P<col>\d+))?$")
+_XCODE_LOC = re.compile(r"^(?P<path>[^:\r\n]+):(?P<line>\d+)(?::(?P<col>\d+))?$")
 
 
 def _xcode_one_line(text: str) -> str:
@@ -585,9 +590,9 @@ def _xcode_location(f: dict, base: str) -> tuple[str, int, int, str]:
         return path, line, col, ""
 
     raw_file = str(f.get("file") or det.get("file") or "").strip()
-    if raw_file and not raw_file.startswith("<"):
+    if raw_file and not raw_file.startswith("<") and "\r" not in raw_file and "\n" not in raw_file:
         path = _xcode_resolve(raw_file, base)
-        raw_line = f.get("line") if f.get("file") else det.get("line", f.get("line"))
+        raw_line = f.get("line") if f.get("file") else det.get("line")
         raw_col = f.get("col") or det.get("col") or det.get("column")
         try:
             line = max(1, int(raw_line or 1))
@@ -597,7 +602,8 @@ def _xcode_location(f: dict, base: str) -> tuple[str, int, int, str]:
             col = max(1, int(raw_col or 1))
         except (TypeError, ValueError):
             col = 1
-        return path, line, col, ""
+        extra = f"AIR line {f['line']}" if not raw_line and f.get("line") else ""
+        return path, line, col, extra
 
     py_at = str((det.get("python") or {}).get("at") or "").strip() if isinstance(det.get("python"), dict) else ""
     pm = _XCODE_LOC.fullmatch(py_at) if py_at else None
@@ -625,11 +631,16 @@ def xcode(doc: dict, *, cwd: str | Path | None = None) -> str:
     Findings without a source file fall back to `<kernel>:1:1:` so no finding is silently dropped.
     """
     if cwd is not None:
-        base = os.path.abspath(os.path.expanduser(str(cwd)))
+        raw_base = str(cwd)
     elif doc.get("cwd"):
-        base = os.path.abspath(os.path.expanduser(str(doc["cwd"])))
+        raw_base = str(doc["cwd"])
     else:
-        base = os.path.abspath(os.getcwd())
+        raw_base = os.getcwd()
+    if "\r" in raw_base or "\n" in raw_base:
+        raw_base = os.getcwd()
+    base = os.path.abspath(os.path.expanduser(raw_base))
+    if "\r" in base or "\n" in base:
+        base = _xcode_one_line(base)
 
     out: list[str] = []
     for f in doc.get("findings") or ():

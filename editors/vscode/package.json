@@ -31,6 +31,15 @@
     "sarif"
   ],
   "main": "./dist/src/extension.js",
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "restrictedConfigurations": [
+        "airlean.executablePath",
+        "airlean.extraArgs"
+      ]
+    }
+  },
   "activationEvents": [
     "onLanguage:metal",
     "workspaceContains:**/*.metal",

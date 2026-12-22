@@ -205,6 +205,32 @@ def _binding(b, what: str, out: list, blob_len=None) -> tuple | None:
     return (idx, ln, nd, valid, off, alloc, "snap" in b) if len(out) == n else None
 
 
+def _dynlib_blobs(obj: dict, prefix: str, out: list, blob_len) -> None:
+    """Validate `source_blob` references inside dynamic library entries (compile_options.libraries
+    and preloaded_libraries, recursively)."""
+    todo: list[tuple[str, object]] = []
+    co = obj.get("compile_options")
+    if isinstance(co, dict) and isinstance(co.get("libraries"), list):
+        for i, lib in enumerate(co["libraries"]):
+            todo.append((f"{prefix}compile_options.libraries[{i}]", lib))
+    pre = obj.get("preloaded_libraries")
+    if isinstance(pre, list):
+        for i, lib in enumerate(pre):
+            todo.append((f"{prefix}preloaded_libraries[{i}]", lib))
+    while todo:
+        where, lib = todo.pop()
+        if not isinstance(lib, dict):
+            continue
+        if "source_blob" in lib:
+            _ref(lib["source_blob"], f"{where}: source_blob", out, blob_len)
+            if lib.get("source") is not None:
+                out.append(f"{where}: both source and source_blob")
+        lco = lib.get("compile_options")
+        if isinstance(lco, dict) and isinstance(lco.get("libraries"), list):
+            for i, sub in enumerate(lco["libraries"]):
+                todo.append((f"{where}.compile_options.libraries[{i}]", sub))
+
+
 def dispatch_problems(o: dict, blob_len=None) -> tuple[list, list]:
     """(problems, bindings) of one dispatch line: bindings are (buffer_id, index, length, data
     length, data_valid, offset, alloc_length, GPU copy) of its buffers and resources, for the
@@ -214,6 +240,8 @@ def dispatch_problems(o: dict, blob_len=None) -> tuple[list, list]:
         _ref(o["source_blob"], "source_blob", out, blob_len)
         if o.get("source") is not None:
             out.append("both source and source_blob")
+    if "linked_blob" in o:
+        _ref(o["linked_blob"], "linked_blob", out, blob_len)
     if not (_str(o.get("kernel")) and o.get("kernel")):
         out.append("kernel is not a name")
     for k, cap in (("origin", MAX_STR), ("library_path", MAX_STR), ("source", MAX_SOURCE)):
@@ -221,8 +249,8 @@ def dispatch_problems(o: dict, blob_len=None) -> tuple[list, list]:
             out.append(f"{k} is not a string of at most {cap} characters")
     if o.get("library_kind", "unknown") not in ("metallib", "source", "unknown"):
         out.append(f"library_kind {o.get('library_kind')!r} is not metallib, source or unknown")
-    if o.get("dispatch_kind", "threadgroups") not in ("threads", "threadgroups", "indirect", "icb_exec"):
-        out.append(f"dispatch_kind {o.get('dispatch_kind')!r} is not threads, threadgroups, indirect or icb_exec")
+    if o.get("dispatch_kind", "threadgroups") not in ("threads", "threadgroups", "indirect", "icb_exec", "render"):
+        out.append(f"dispatch_kind {o.get('dispatch_kind')!r} is not threads, threadgroups, indirect, icb_exec or render")
     for k in ("grid", "threads_per_threadgroup"):
         v = o.get(k, [1, 1, 1])
         if not (isinstance(v, list) and len(v) == 3 and all(_count(x) for x in v)):
@@ -273,11 +301,14 @@ def dispatch_problems(o: dict, blob_len=None) -> tuple[list, list]:
         if isinstance(f, dict):
             where = f.get("in")
             if where == "bytes":
-                size = bytes_len.get(f.get("index"))
+                idx = f.get("index")
+                size = bytes_len.get(idx) if type(idx) is int else None
             elif where == "buffer":
-                size = buf_len.get(f.get("index"))
+                idx = f.get("index")
+                size = buf_len.get(idx) if type(idx) is int else None
             elif where == "resource":
-                size = res_len.get(f.get("buffer"))
+                buf = f.get("buffer")
+                size = res_len.get(buf) if isinstance(buf, str) else None
         if not (isinstance(f, dict) and _size(f.get("offset")) and _size(f.get("target_offset"))
                 and _str(f.get("target")) and size is not None and f["offset"] + 8 <= size):
             out.append(f"pointer_fixups[{i}] {f!r} does not patch 8 bytes of a recorded binding")
@@ -327,6 +358,68 @@ def dispatch_problems(o: dict, blob_len=None) -> tuple[list, list]:
         ia = o["indirect_args"]
         if not (isinstance(ia, dict) and _str(ia.get("buffer")) and _size(ia.get("offset"))):
             out.append(f"indirect_args {ia!r} is not {{buffer, offset}}")
+    _dynlib_blobs(o, "", out, blob_len)
+    if "icb_pipelines" in o and o["icb_pipelines"] is not None:
+        pipes = o["icb_pipelines"]
+        if not isinstance(pipes, dict):
+            out.append("icb_pipelines is not an object")
+        else:
+            for pk, spec in pipes.items():
+                if not isinstance(spec, dict):
+                    out.append(f"icb_pipelines[{pk!r}] is not an object")
+                    continue
+                if "source_blob" in spec:
+                    _ref(spec["source_blob"], f"icb_pipelines[{pk!r}]: source_blob", out, blob_len)
+                    if spec.get("source") is not None:
+                        out.append(f"icb_pipelines[{pk!r}]: both source and source_blob")
+                if "linked_blob" in spec:
+                    _ref(spec["linked_blob"], f"icb_pipelines[{pk!r}]: linked_blob", out, blob_len)
+                _dynlib_blobs(spec, f"icb_pipelines[{pk!r}].", out, blob_len)
+    if "render" in o and o["render"] is not None:
+        render = o["render"]
+        if not isinstance(render, dict):
+            out.append("render is not an object")
+        else:
+            for fnk in ("vertex_function", "fragment_function", "object_function", "mesh_function"):
+                fn = render.get(fnk)
+                if fn is None:
+                    continue
+                if not isinstance(fn, dict):
+                    out.append(f"render.{fnk} is not an object")
+                    continue
+                if "source_blob" in fn:
+                    _ref(fn["source_blob"], f"render.{fnk}: source_blob", out, blob_len)
+                    if fn.get("source") is not None:
+                        out.append(f"render.{fnk}: both source and source_blob")
+            for bk in ("vertex_buffers", "fragment_buffers", "object_buffers", "mesh_buffers"):
+                lst = render.get(bk)
+                if lst is None:
+                    continue
+                if not isinstance(lst, list):
+                    out.append(f"render.{bk} is not a list")
+                    continue
+                for i, rb in enumerate(lst):
+                    if not isinstance(rb, dict):
+                        out.append(f"render.{bk}[{i}] is not an object")
+                        continue
+                    if "blob" in rb:
+                        if not _size(rb.get("length")):
+                            out.append(
+                                f"render.{bk}[{i}]: length {rb.get('length')!r} is not a byte count up to {MAX_BYTES}"
+                            )
+                        _blob_ref(rb["blob"], rb.get("offset", 0), rb.get("alloc_length"),
+                                  f"render.{bk}[{i}]", out, blob_len)
+            ib = render.get("index_buffer")
+            if ib is not None:
+                if not isinstance(ib, dict):
+                    out.append("render.index_buffer is not an object")
+                elif "blob" in ib:
+                    if not _size(ib.get("length")):
+                        out.append(
+                            f"render.index_buffer: length {ib.get('length')!r} is not a byte count up to {MAX_BYTES}"
+                        )
+                    _blob_ref(ib["blob"], ib.get("offset", 0), ib.get("alloc_length"),
+                              "render.index_buffer", out, blob_len)
     return out, bindings
 
 
@@ -396,10 +489,12 @@ def _lines(p: Path, r: Report, torn: list):
 def _meta(rec: Path, r: Report, torn: list) -> None:
     p = Path(str(rec) + ".meta.jsonl")
     for no, m in _lines(p, r, torn):
-        for k, (ok, required) in _META.get(m.get("phase"), {}).items():
-            if (k in m or required) and not ok(m.get(k)):
-                r.add(f"{p}:{no}: {m.get('phase')} line: {k} {m.get(k)!r} is not valid")
-        if m.get("phase") == "extent" and _count(m.get("seq_lo")) and _count(m.get("seq_hi")) \
+        phase = m.get("phase")
+        if isinstance(phase, str):
+            for k, (ok, required) in _META.get(phase, {}).items():
+                if (k in m or required) and not ok(m.get(k)):
+                    r.add(f"{p}:{no}: {phase} line: {k} {m.get(k)!r} is not valid")
+        if phase == "extent" and _count(m.get("seq_lo")) and _count(m.get("seq_hi")) \
                 and m["seq_lo"] > m["seq_hi"]:
             r.add(f"{p}:{no}: extent line: seq_lo is above seq_hi")
 
@@ -424,7 +519,8 @@ def _after(rec: Path, r: Report, torn: list, lengths: dict, blob_len=None) -> No
         out: list = []
         if not (_count(a.get("seq")) and type(a.get("index")) is int and _count(a.get("pid", 0))
                 and _count(a.get("epoch", 0))):
-            out.append("an after line needs seq, index, pid and epoch (integers)")
+            r.add(f"{p}:{no}: an after line needs seq, index, pid and epoch (integers)")
+            continue
         if a.get("blob") is not None:
             n = _ref(a["blob"], "blob", out, blob_len)
         else:

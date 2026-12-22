@@ -150,6 +150,11 @@ def frame_src(d: Dispatch, frame: str | None) -> str:
 _UNPARSED = dict(op="?", space="?", offset=None, address=None, function=None, frame=None)
 
 
+def _dispatch_function_names(d: Dispatch) -> list[str]:
+    from airlean.gpu.render_replay import is_render_dispatch, render_function_names
+    return render_function_names(d) if is_render_dispatch(d) else ([d.kernel] if d.kernel else [])
+
+
 def about(v: dict, d: Dispatch) -> bool:
     """Whether validation report v can be about launch d: it names d's kernel (or any shader
     function in a render pipeline) or no function.
@@ -376,30 +381,37 @@ def _apply_blit(state: dict, img: tuple, op, buffers: dict) -> None:
         state.pop(key, None)
 
 
-def resolve_indirect_from_chain(state: dict, d: Dispatch) -> Dispatch:
+def _is_nonneg_int(v) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool) and v >= 0
+
+
+def _resolve_indirect_from_chain(state: dict, d: Dispatch) -> tuple[Dispatch, bool]:
     """Resolve an unresolved indirect dispatch (`dispatch_kind == "indirect"`, `extra["indirect_args"]`)
     from chained Stage A buffer state when an earlier dispatch or blit in the same command buffer
-    wrote its 12-byte (threadgroups) or 24-byte (Metal 4 threads + tpt) indirect arguments."""
+    wrote its 12-byte (threadgroups) or 24-byte (Metal 4 threads + tpt) indirect arguments.
+    Returns `(resolved_dispatch, used_chain)`."""
     if d.dispatch_kind != "indirect":
-        return d
+        return d, False
     ia = (d.extra or {}).get("indirect_args")
     if not isinstance(ia, dict):
-        return d
+        return d, False
     bid, off = ia.get("buffer"), ia.get("offset")
     n = ia.get("len", 12)
-    if not isinstance(bid, str) or not bid or not isinstance(off, int) or off < 0 or n not in (12, 24):
-        return d
+    if not isinstance(bid, str) or not bid or not _is_nonneg_int(off) or n not in (12, 24):
+        return d, False
     raw = None
+    used_chain = False
     st = state.get((d.pid, d.epoch, d.command_buffer, bid))
     if st is not None and st.has(off, off + n):
         raw = bytes(st.read(off, off + n))
+        used_chain = True
     else:
         for b in (*d.buffers, *(getattr(d, "resources", None) or ())):
             if b.buffer_id == bid and b.exact() and b.offset <= off and off + n <= b.offset + b.length:
                 raw = bytes(b.data[off - b.offset:off - b.offset + n])
                 break
     if raw is None or len(raw) != n:
-        return d
+        return d, False
     import dataclasses
     import struct
     words = struct.unpack(f"<{n // 4}I", raw)
@@ -410,13 +422,22 @@ def resolve_indirect_from_chain(state: dict, d: Dispatch) -> Dispatch:
         threads_per_threadgroup=words[3:] if n == 24 else d.threads_per_threadgroup,
         dispatch_kind="threads" if n == 24 else "threadgroups",
         origin=origin,
-    )
+    ), used_chain
+
+
+def resolve_indirect_from_chain(state: dict, d: Dispatch) -> Dispatch:
+    """Resolve an unresolved indirect dispatch (`dispatch_kind == "indirect"`, `extra["indirect_args"]`)
+    from chained Stage A buffer state when an earlier dispatch or blit in the same command buffer
+    wrote its 12-byte (threadgroups) or 24-byte (Metal 4 threads + tpt) indirect arguments."""
+    return _resolve_indirect_from_chain(state, d)[0]
 
 
 def _tex_bids(d: Dispatch) -> set[str]:
     """Non-empty buffer_ids backing `d.extra["textures"]`."""
-    texs = (d.extra or {}).get("textures") or ()
-    return {t["buffer"] for t in texs if isinstance(t, dict) and t.get("buffer")}
+    texs = (d.extra or {}).get("textures")
+    if not isinstance(texs, (list, tuple)):
+        return set()
+    return {t["buffer"] for t in texs if isinstance(t, dict) and isinstance(t.get("buffer"), str) and t["buffer"]}
 
 
 def _tex_resources(d: Dispatch) -> list:
@@ -440,7 +461,8 @@ def chained_inputs(state: dict, d: Dispatch) -> tuple:
         return state.get((d.pid, d.epoch, d.command_buffer, bid)) if bid else None
     want = [(b.index, b) for b in d.buffers if not b.exact()]
     want += [(r.buffer_id, r) for r in d.pointer_targets() if not r.exact()]
-    texs = (d.extra or {}).get("textures") or ()
+    raw_texs = (d.extra or {}).get("textures")
+    texs = raw_texs if isinstance(raw_texs, (list, tuple)) else ()
     want_ids = {k for k, _ in want}
     for r in _tex_resources(d):
         if r.buffer_id not in want_ids and not r.exact():
@@ -448,9 +470,9 @@ def chained_inputs(state: dict, d: Dispatch) -> tuple:
             want_ids.add(r.buffer_id)
     known = [(k, b) for k, b in want
              if b.buffer_id and (st := chained(b.buffer_id)) is not None and st.has(b.offset, b.offset + b.length)]
-    # Pre-offset bytes `[0, b.offset)` for bindings with `b.offset > 0`:
-    # exact if the binding's own exact snapshot carries `data_before`, or another exact binding /
-    # resource on the same `buffer_id` covers `[0, b.offset)`, or chained state covers `[0, b.offset)`.
+    # Pre-offset bytes `[0, b.offset)` for bindings and texture resources with `offset > 0`:
+    # exact if the entry's own exact snapshot carries `data_before`, or another exact binding /
+    # resource on the same `buffer_id` covers `[0, offset)`, or chained state covers `[0, offset)`.
     exact_prefix: dict[str, int] = {}
     for b in (*d.buffers, *(getattr(d, "resources", None) or ())):
         if not b.buffer_id or not b.exact():
@@ -462,7 +484,7 @@ def chained_inputs(state: dict, d: Dispatch) -> tuple:
             cov = b.offset + b.length
         if cov > exact_prefix.get(b.buffer_id, 0):
             exact_prefix[b.buffer_id] = cov
-    want_before = []
+    want_before: list[tuple[tuple, object]] = []
     before_exact = True
     for b in d.buffers:
         if b.offset <= 0:
@@ -473,14 +495,26 @@ def chained_inputs(state: dict, d: Dispatch) -> tuple:
             continue
         st = chained(b.buffer_id)
         if st is not None and st.has(0, b.offset):
-            want_before.append(b)
+            want_before.append((("before", b.index), b))
+        else:
+            before_exact = False
+    for r in _tex_resources(d):
+        if r.offset <= 0:
+            continue
+        if r.exact() and r.data_before is not None and len(r.data_before) >= r.offset:
+            continue
+        if r.buffer_id and exact_prefix.get(r.buffer_id, 0) >= r.offset:
+            continue
+        st = chained(r.buffer_id)
+        if st is not None and st.has(0, r.offset):
+            want_before.append((("before", r.buffer_id), r))
         else:
             before_exact = False
     span: dict = {}         # buffer_id -> (lo, hi): the bytes its known bindings span
     for _, b in known:
         lo, hi = span.get(b.buffer_id, (b.offset, b.offset + b.length))
         span[b.buffer_id] = min(lo, b.offset), max(hi, b.offset + b.length)
-    for b in want_before:
+    for _, b in want_before:
         lo, hi = span.get(b.buffer_id, (0, b.offset))
         span[b.buffer_id] = min(lo, 0), max(hi, b.offset)
     views = {bid: (lo, memoryview(chained(bid).read(lo, hi))) for bid, (lo, hi) in span.items()}
@@ -488,23 +522,68 @@ def chained_inputs(state: dict, d: Dispatch) -> tuple:
     for k, b in known:
         lo, v = views[b.buffer_id]
         inputs[k] = v[b.offset - lo:b.offset - lo + b.length]
-    for b in want_before:
+    for k, b in want_before:
         lo, v = views[b.buffer_id]
-        inputs[("before", b.index)] = v[0 - lo:b.offset - lo]
-    exact_bids = ({b.buffer_id for b in d.buffers if b.buffer_id and (b.exact() or b.index in inputs)}
-                  | {r.buffer_id for r in (getattr(d, "resources", None) or ())
-                     if r.buffer_id and (r.exact() or r.buffer_id in inputs)})
-    if texs:
+        seg = v[0 - lo:b.offset - lo]
+        if k not in inputs or len(seg) > len(inputs[k]):
+            inputs[k] = seg
+    exact_spans: dict[str, list[tuple[int, int]]] = {}
+    for b in (*d.buffers, *(getattr(d, "resources", None) or ())):
+        if not b.buffer_id or not b.exact():
+            continue
+        exact_spans.setdefault(b.buffer_id, []).append((b.offset, b.offset + b.length))
+        if b.offset > 0 and b.data_before is not None and len(b.data_before) > 0:
+            exact_spans.setdefault(b.buffer_id, []).append((0, min(len(b.data_before), b.offset)))
+    for _, b in known:
+        if b.buffer_id:
+            exact_spans.setdefault(b.buffer_id, []).append((b.offset, b.offset + b.length))
+    for _, b in want_before:
+        if b.buffer_id:
+            exact_spans.setdefault(b.buffer_id, []).append((0, b.offset))
+
+    def _span_covered(bid: object, lo: int, hi: int) -> bool:
+        if not isinstance(bid, str) or not bid or lo >= hi:
+            return False
+        spans = exact_spans.get(bid)
+        if not spans:
+            return False
+        cur = lo
+        for a, b_end in sorted(spans):
+            if b_end <= cur:
+                continue
+            if a > cur:
+                return False
+            cur = b_end
+            if cur >= hi:
+                return True
+        return cur >= hi
+
+    if raw_texs is not None and not isinstance(raw_texs, (list, tuple)):
+        tex_exact = False
+    elif texs:
         from airlean.gpu.runner import _DEPTH_FORMATS
-        tex_exact = all(
-            isinstance(t, dict) and int(t.get("type", 2)) == 2
-            and t.get("pixel_format") is not None
-            and int(t["pixel_format"]) not in _DEPTH_FORMATS
-            and t.get("buffer") in exact_bids
-            and t.get("bytes_per_row") is not None
-            and t.get("base_level", 0) == 0 and t.get("base_slice", 0) == 0
-            for t in texs
-        )
+
+        def _tex_is_exact(t: object) -> bool:
+            if not isinstance(t, dict):
+                return False
+            ttype = t.get("type", 2)
+            pf = t.get("pixel_format")
+            boff = t.get("buffer_offset", 0)
+            bpr = t.get("bytes_per_row")
+            h = t.get("height")
+            base_level = t.get("base_level", 0)
+            base_slice = t.get("base_slice", 0)
+            if not (_is_nonneg_int(ttype) and ttype == 2):
+                return False
+            if not (_is_nonneg_int(pf) and pf not in _DEPTH_FORMATS):
+                return False
+            if not (_is_nonneg_int(boff) and _is_nonneg_int(bpr) and bpr > 0 and _is_nonneg_int(h) and h > 0):
+                return False
+            if not (_is_nonneg_int(base_level) and base_level == 0 and _is_nonneg_int(base_slice) and base_slice == 0):
+                return False
+            return _span_covered(t.get("buffer"), boff, boff + bpr * h)
+
+        tex_exact = all(_tex_is_exact(t) for t in texs)
     else:
         tex_exact = True
     # Sampler descriptors are not captured in full (only indices); default sampler replay is inexact.
@@ -582,14 +661,38 @@ def _masked(data: bytes | None, spans) -> bytes | None:
 def _textures_replayable(d: Dispatch) -> bool:
     from airlean.gpu.runner import REPLAY_TEX_TYPES
     ex = d.extra or {}
-    for t in ex.get("textures") or ():
-        if not isinstance(t, dict) or t.get("pixel_format") is None or not t.get("width"):
+    texs = ex.get("textures")
+    smps = ex.get("samplers")
+    if texs is None:
+        texs = ()
+    elif not isinstance(texs, (list, tuple)):
+        return False
+    if smps is None:
+        smps = ()
+    elif not isinstance(smps, (list, tuple)):
+        return False
+    if not (bool(texs) or bool(smps)):
+        return False
+    for t in texs:
+        if not isinstance(t, dict):
             return False
-        if int(t.get("type", 2)) not in REPLAY_TEX_TYPES:
+        if not _is_nonneg_int(t.get("index")):
             return False
-    for s in ex.get("samplers") or ():
+        if not _is_nonneg_int(t.get("pixel_format")):
+            return False
+        w = t.get("width")
+        if not _is_nonneg_int(w) or w <= 0:
+            return False
+        ttype = t.get("type", 2)
+        if not _is_nonneg_int(ttype) or ttype not in REPLAY_TEX_TYPES:
+            return False
+        if "height" in t and (not _is_nonneg_int(t["height"]) or t["height"] <= 0):
+            return False
+        if "depth" in t and (not _is_nonneg_int(t["depth"]) or t["depth"] <= 0):
+            return False
+    for s in smps:
         raw = s.get("index") if isinstance(s, dict) else s
-        if isinstance(raw, bool) or not isinstance(raw, int) or raw < 0:
+        if not _is_nonneg_int(raw):
             return False
     return True
 
@@ -741,7 +844,7 @@ def _update_chained_after_plain(state: dict, d: Dispatch, plain, writable: set[i
             continue
         if b.offset > 0 and (had_before or (b.exact() and b.data_before and len(b.data_before) == b.offset)):
             pre = out_before.get(b.index)
-            if pre is None and b.data_before and len(b.data_before) == b.offset:
+            if pre is None and not st.has(0, b.offset) and b.exact() and b.data_before and len(b.data_before) == b.offset:
                 pre = bytes(b.data_before)
             if pre is not None and len(pre) == b.offset:
                 st.write(0, pre)
@@ -1193,33 +1296,38 @@ def icb_validation_findings(d: Dispatch, val, exact: bool, target_kernels: set[s
             ))
             return out
         # Group messages by attributed kernel so Lean's `about` check verifies target membership.
-        by_fn: dict[str, list[str]] = {}
         fallback_kernel = next(iter(target_kernels)) if len(target_kernels) == 1 else d.kernel
+
+        def target_of(fn: str | None) -> str:
+            if fn in target_kernels:
+                return fn
+            if fn is None:
+                return fallback_kernel
+            return d.kernel
+
+        by_fn: dict[str, bool] = {}
         for v in parsed:
             fn = v["function"]
-            if fn in target_kernels:
-                attr_k = fn
-            elif fn is None:
-                attr_k = fallback_kernel
-            else:
-                attr_k = d.kernel
-            by_fn.setdefault(attr_k, [])
+            ak = target_of(fn)
+            in_targets = ak in target_kernels and (fn is not None or len(target_kernels) == 1)
+            by_fn[ak] = by_fn.get(ak, True) and in_targets
         # Ask Lean once per attributed kernel with all validation messages, keeping matching reports.
         seen_rep: set = set()
-        for attr_k in by_fn:
+        for attr_k, attr_in_targets in by_fn.items():
+            attr_exact = exact and attr_in_targets
             req = {
                 "op": "validation",
                 "messages": val.validation_messages,
                 "kernel": attr_k,
-                "exact": exact,
+                "exact": attr_exact,
                 "late": bool(val.late),
-                "sure": exact,
+                "sure": attr_exact,
                 "may_form_pointers": None,
             }
             reports = verdict.decide(f"stage A ICB validation reports of {attr_k}", req)["reports"]
             for r in reports:
                 rfn = r.get("function")
-                if rfn is not None and rfn != attr_k and rfn in by_fn:
+                if target_of(rfn) != attr_k:
                     continue
                 rkey = (r["kind"], r["op"], r["space"], r["offset"], r["address"], rfn)
                 if rkey in seen_rep:
@@ -1233,21 +1341,28 @@ def icb_validation_findings(d: Dispatch, val, exact: bool, target_kernels: set[s
                                 + (val.validation_messages[0][:200] if val.validation_messages else "?"),
                         dispatch_origin=d.origin,
                         details=dict(source="gpu-validation", via="icb-gpu-replay",
-                                     inputs_exact=exact, raw=val.validation_messages[:2]),
+                                     inputs_exact=attr_exact, raw=val.validation_messages[:2],
+                                     **({"reported_function": rfn} if rfn and rfn != attr_k else {})),
                     ))
                     continue
                 where = (f"{r['space']} offset {r['offset']}" if r["offset"] is not None
                          else f"{r['space']} {r['address']}")
+                fn_note = f" (reported function {rfn!r})" if rfn and rfn != attr_k else ""
+                exact_note = (
+                    ("" if exact else " (ICB chain inputs not fully reconstructed)")
+                    + ("" if attr_in_targets else " (reported function not uniquely attributable to an ICB target kernel)")
+                )
                 out.append(Finding(
                     kind=kind, kernel=attr_k, tier=r["tier"],
                     message=(f"GPU shader validation (ICB replay): invalid {r['op']} at {where}"
-                             + ("" if exact else " (ICB chain inputs not fully reconstructed)")),
+                             f"{fn_note}{exact_note}"),
                     src=frame_src(d, r["frame"]),
                     address=where,
                     dispatch_origin=d.origin,
                     details=dict(source="gpu-validation", via="icb-gpu-replay",
-                                 inputs_exact=exact, kind=d.dispatch_kind,
+                                 inputs_exact=attr_exact, kind=d.dispatch_kind,
                                  raw=val.validation_messages[:2],
+                                 **({"reported_function": rfn} if rfn and rfn != attr_k else {}),
                                  **({"gpu_frame": r["frame"]} if r["frame"] else {})),
                 ))
     elif val.status == "timeout" and plain_status == "ok":
@@ -1371,6 +1486,7 @@ def check_dispatches(dispatches: list, *, timeout_s: float = 120, repeats: int =
     icb_producer_keys: dict[tuple, list[tuple]] = {}
     faulted_sigs: set = set()
     dup_exact_cb: list[tuple] = []
+    dup_exact_keys: list[tuple] = []
 
     def put(chk: GpuCheck, k: int | None = None) -> None:
         if k is None:
@@ -1573,9 +1689,9 @@ def check_dispatches(dispatches: list, *, timeout_s: float = 120, repeats: int =
         ent = before.get(d.key())
         blits_since = ent[1] if ent is not None else None
         chain_to(wstate, d, wprev, before, events)
-        d = resolve_indirect_from_chain(wstate, d)
+        d, used_chain = _resolve_indirect_from_chain(wstate, d)
         inputs, exact = chained_inputs(wstate, d)
-        if inputs:
+        if inputs or used_chain:
             consumed_chain.add(d.key())
 
         def wforget(bs):
@@ -1695,8 +1811,10 @@ def check_dispatches(dispatches: list, *, timeout_s: float = 120, repeats: int =
             return
         if use_dedupe:
             if sig in seen_exact:
-                if d.command_buffer and exact:
-                    dup_exact_cb.append((sig, (d.pid, d.epoch, d.command_buffer), d.seq))
+                if exact:
+                    dup_exact_keys.append((sig, d.key()))
+                    if d.command_buffer:
+                        dup_exact_cb.append((sig, (d.pid, d.epoch, d.command_buffer), d.seq))
                 put(GpuCheck(d, "duplicate" if exact else "duplicate-exact", exact, inputs=inputs))
                 return
             if not exact and sig in seen_inexact:
@@ -1838,6 +1956,9 @@ def check_dispatches(dispatches: list, *, timeout_s: float = 120, repeats: int =
         for w in pool_workers:
             w.close()
     results = [s for s in slots if s is not None]
+    for dup_sig, dup_key in dup_exact_keys:
+        if dup_sig in faulted_sigs:
+            faulted_keys.add(dup_key)
     for dup_sig, cb_key, seq in dup_exact_cb:
         if dup_sig in faulted_sigs:
             prev_s = cb_fault_seq.get(cb_key)
@@ -2207,7 +2328,7 @@ class ValidationWorker:
             else:
                 return fresh()          # no worker took the job
             earlier = set(self.ran)
-            self.ran.add(d.kernel)
+            self.ran.update(_dispatch_function_names(d))
             ok = False
             deadline = time.monotonic() + timeout_s + 15 + MAX_DRAIN
             while time.monotonic() < deadline:
@@ -2237,7 +2358,7 @@ class ValidationWorker:
                 self.close()            # the GPU work may still be running
             _add_stderr(r, text)
             if r.status == "validation" and earlier and any(
-                    about(v, d) and (v["function"] is None or d.kernel in earlier)
+                    about(v, d) and (v["function"] is None or v["function"] in earlier)
                     for v in _parse_validation(r.validation_messages)):
                 # possibly a late report of an earlier replay in this process
                 f = fresh()
@@ -2315,7 +2436,7 @@ class ValidationWorker:
                 return results
 
             for _idx, d, *_ in prepared:
-                self.ran.add(d.kernel)
+                self.ran.update(_dispatch_function_names(d))
 
             total_timeout = sum(p[4] for p in prepared) + 15 + MAX_DRAIN * len(prepared)
             deadline = time.monotonic() + total_timeout
@@ -2396,7 +2517,7 @@ class ValidationWorker:
             for idx, d, code, norm_in, timeout_s, r, from_w in batch_res:
                 if not from_w:
                     results[idx] = r
-                    seen_kernels.add(d.kernel)
+                    seen_kernels.update(_dispatch_function_names(d))
                     continue
                 own_parsed = _parse_validation(r.validation_messages)
                 # Re-verify if:
@@ -2406,7 +2527,7 @@ class ValidationWorker:
                 needs_fresh = (
                     unclassified_batch
                     or (r.status == "validation" and bool(seen_kernels) and any(
-                        about(v, d) and (v["function"] is None or d.kernel in seen_kernels)
+                        about(v, d) and (v["function"] is None or v["function"] in seen_kernels)
                         for v in own_parsed
                     ))
                     or any(not about(v, d) for v in own_parsed)
@@ -2421,7 +2542,7 @@ class ValidationWorker:
                         results[idx] = r
                 else:
                     results[idx] = r
-                seen_kernels.add(d.kernel)
+                seen_kernels.update(_dispatch_function_names(d))
             return results
 
 

@@ -11,6 +11,7 @@ Start it from launchd or cron under `caffeinate -i`, e.g. daily after the MLX re
 """
 from __future__ import annotations
 
+import json
 import time
 
 from airlean.hunt import builds as B
@@ -21,8 +22,29 @@ from airlean.hunt.verify import verify
 
 def _seen(con, kind: str, build: str) -> bool:
     """A run of `kind` named `build` (a run that stopped half way counts too)."""
-    return con.execute("SELECT 1 FROM runs WHERE kind = ? AND args LIKE ? LIMIT 1",
-                       (kind, f'%"{build}"%')).fetchone() is not None
+    for (raw,) in con.execute("SELECT args FROM runs WHERE kind = ?", (kind,)):
+        try:
+            args = json.loads(raw) if raw else {}
+        except ValueError:
+            continue
+        if not isinstance(args, dict):
+            continue
+        if kind == "verify":
+            if "builds" in args:
+                if build in (args.get("builds") or ()):
+                    return True
+            elif isinstance(args.get("args"), list) and len(args["args"]) >= 2 and isinstance(args["args"][1], list):
+                if build in args["args"][1]:
+                    return True
+        elif kind in ("diff", "target-diff"):
+            if "new" in args:
+                if args.get("new") == build:
+                    return True
+            elif isinstance(args.get("args"), list) and args["args"] and args["args"][-1] == build:
+                return True
+        elif build in args.values():
+            return True
+    return False
 
 
 def run(libs=("mlx",), nightly: bool = False, hours: float = 8.0, timeout: float = 1800.0, seeds: int = 2,

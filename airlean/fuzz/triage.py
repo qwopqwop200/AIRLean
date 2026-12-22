@@ -555,7 +555,7 @@ def minimise(spec: OpSpec, case: Case, m0: Mismatch, max_evals=36, log=None):
                 rc = evaluate(spec, c, dev="cpu", sentinel=False)
             except Exception:
                 continue
-            if rc.error or candidate(rc.mismatches) is not None:
+            if rc.error or rc.ref_error or candidate(rc.mismatches) is not None:
                 continue
             cur, cur_m = c, candidate(r.mismatches)
             progress = True
@@ -756,11 +756,11 @@ def arbiter_subset(spec: OpSpec, case: Case, gres, cres, log=None) -> Arbitratio
         return None
     sub = subset_case(case, keep[:ARBITER_SUBSET])
     rg = evaluate(spec, sub)
-    mg = candidate(rg.mismatches) if rg.error is None else None
+    mg = candidate(rg.mismatches) if rg.error is None and rg.ref_error is None else None
     if mg is None or mg.kind != "special":
         return None
     rc = evaluate(spec, sub, dev="cpu", sentinel=False)
-    if rc.error is not None or candidate(rc.mismatches) is not None:
+    if rc.error is not None or rc.ref_error is not None or candidate(rc.mismatches) is not None:
         return None
     note = (f"float64 reference arbiter: GPU and CPU outputs differ on {len(idxs)} element(s); of the "
             f"{len(judged)} judged, the CPU disagrees with the float64 reference on {n_cpu_bad} (dropped) and "
@@ -910,9 +910,10 @@ class Triage:
         cpu_c = candidate(rc.mismatches)
         if cpu_c is None and m0.kind in ("tie", "semantics"):   # a soft m0 needs a CPU free of its kind too
             cpu_c = next((m for m in rc.mismatches if m.kind == m0.kind), None)
-        cpu_desc = rc.error or (cpu_c.to_dict() if cpu_c else "pass")
+        rc_err = rc.error or rc.ref_error
+        cpu_desc = rc_err or (cpu_c.to_dict() if cpu_c else "pass")
         obs = {"kind": m0.kind, "dtype": case.dtype, "tie_documented": bool(spec.tie_documented), "reps": reps,
-               "cpu": "error" if rc.error else (cpu_c.kind if cpu_c else "pass"), "cpu32": None,
+               "cpu": "error" if rc_err else (cpu_c.kind if cpu_c else "pass"), "cpu32": None,
                "exact_ref": bool(case.exact_ref), "half_acc": None, "fresh": None, "lean": []}
         r32 = None
         if case.dtype in HALF and m0.kind in ("special", "exact"):
@@ -920,14 +921,14 @@ class Triage:
             r32 = evaluate(spec, c32, dev="cpu", sentinel=False) if c32 is not None else None
             if r32 is not None:
                 c32m = candidate(r32.mismatches)
-                obs["cpu32"] = "error" if r32.error else (c32m.kind if c32m else "pass")
+                obs["cpu32"] = "error" if (r32.error or r32.ref_error) else (c32m.kind if c32m else "pass")
                 if obs["cpu"] == "pass" and obs["cpu32"] == "special":
                     cpu_desc = "CPU float32 path shows the same special-value behaviour: " + str(c32m.to_dict())[:200]
         missing = self._gate(obs)
         # float64 arbiter: the CPU fails the reference too; re-judge per element (special values,
         # element-wise ops with an independent float64 reference only) and triage the elements
         # where the GPU alone is wrong as a case of their own
-        if (_arbiter is None and "cpu" in missing and rc.error is None and getattr(spec, "ref_float64", False)
+        if (_arbiter is None and "cpu" in missing and not rc_err and getattr(spec, "ref_float64", False)
                 and m0.kind not in ("tie", "semantics")):
             cc = candidate(rc.mismatches)
             if m0.kind == "special" or (cc is not None and cc.kind == "special"):
@@ -946,7 +947,7 @@ class Triage:
                 cpu_vals = None
         # GPU and CPU agree exactly on the failing elements: our reference semantics differ from the
         # library's (or a shared CPU/GPU behaviour) -> not a GPU finding; recorded separately.
-        if "cpu" in missing and rc.error is None and res.outputs is not None and rc.outputs is not None \
+        if "cpu" in missing and not rc_err and res.outputs is not None and rc.outputs is not None \
                 and _agree(res.outputs, rc.outputs, m0, case.dtype):
             k2 = ("agree",) + k
             if k2 in self.seen:
@@ -963,7 +964,7 @@ class Triage:
         # partial sum exact in the dtype) a CPU path that accumulates in half precision is no
         # arbiter; the gate takes the library's float32 CPU path on the same values instead
         arbitrated = False
-        if "cpu" in missing and m0.kind == "exact" and case.exact_ref and case.dtype in HALF and rc.error is None:
+        if "cpu" in missing and m0.kind == "exact" and case.exact_ref and case.dtype in HALF and not rc_err:
             obs["half_acc"] = cpu_half_accumulates(spec.lib, spec.name, case.dtype)
             missing = self._gate(obs)
             if "cpu" not in missing:
@@ -1020,7 +1021,7 @@ class Triage:
                                     "original_cpu": ocpu}})
         self._label_known(rec, kb)
         if mm.kind == "unwritten":
-            rec["out_shape"] = list(np.asarray(res.refs[mm.out]).shape) if res.refs is not None else None
+            rec["out_shape"] = list(np.asarray(mres.refs[mm.out]).shape) if mres.refs is not None else None
             rec["sentinel"] = _jsonable(mm.got)
             rec["sentinel_dtype"] = mcase.dtype
         try:
@@ -1076,7 +1077,16 @@ class Triage:
         arbitration; `rc0`: the CPU run of `case0`. details.lean holds fuzzcheck's text. A
         fuzzcheck failure is a ToolError (exit 4)."""
         if r32 is not None:
-            cpu = r32 if case is case0 else evaluate(spec, _as_float32(case), dev="cpu", sentinel=False)
+            if case is case0:
+                cpu = r32
+            else:
+                c32 = _as_float32(case)
+                if c32 is None:
+                    text = "unchecked: failed to promote minimised case to float32"
+                    rec["details"]["lean"] = text
+                    rec["reason"] += f"; Lean: {text}"
+                    return []
+                cpu = evaluate(spec, c32, dev="cpu", sentinel=False)
         else:
             cpu = rc0 if case is case0 else evaluate(spec, case, dev="cpu", sentinel=False)
         ok, text, ans = leanfuzz.decide(spec, case, res.outputs, res.refs, m, cpu=cpu.outputs)
@@ -1140,6 +1150,7 @@ class Triage:
                        message=f"GPU run raised: {err[:300]}", dispatch_origin=case.describe())
         rec = f.to_dict()
         rec.update({"id": fid, "lib": spec.lib, "op": spec.name, "dtype": case.dtype,
+                    "layout_bucket": self._layout_bucket(case), "size_bucket": self._size_bucket(case),
                     "category": classify(spec, case, m, case.nelem()), "versions": versions(spec.lib),
                     "reason": reason, "reproductions": f"{reps}/3", "mismatch": m.to_dict(), "kind_detail": "crash",
                     "error_class": ecls, "error_token": token, "error_type": _etype(err),

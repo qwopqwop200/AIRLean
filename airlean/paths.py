@@ -87,7 +87,7 @@ def require_checkout(command: str) -> None:
 def _default_out() -> Path:
     env = os.environ.get("AIRLEAN_OUT")
     if env:
-        return Path(env).expanduser()
+        return Path(env).expanduser().resolve()
     return REPO / "out" if CHECKOUT else Path.home() / ".cache" / "airlean"
 
 

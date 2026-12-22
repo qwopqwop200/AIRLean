@@ -167,6 +167,16 @@ def _build_fuzzcheck_line(meta: dict, zf: zipfile.ZipFile) -> str | None:
         v, _ = args[2]
         if qdt not in ("float32", "float16", "bfloat16"):
             return None
+        dropout_p = kw["dropout_p"] if "dropout_p" in kw else (args[4] if len(args) > 4 else 0.0)
+        if dropout_p is not None and (
+            isinstance(dropout_p, bool) or not isinstance(dropout_p, (int, float)) or float(dropout_p) != 0.0
+        ):
+            return None
+        dropout_mask = kw.get("dropout_mask")
+        if dropout_mask is None and len(args) > 6:
+            dropout_mask = args[6]
+        if dropout_mask is not None:
+            return None
         if q.ndim < 3 or k.ndim < 3 or v.ndim < 3:
             return None
         # Normalize to 4D (B, H, T, Dh) by flattening leading batch dims
@@ -237,6 +247,11 @@ def _build_fuzzcheck_line(meta: dict, zf: zipfile.ZipFile) -> str | None:
     if base in ("sum", "mean", "amax", "amin", "argmax", "argmin", "logsumexp", "cumsum") and args:
         if isinstance(args[0], tuple):
             a, adt = args[0]
+            if (base not in ("argmax", "argmin")
+                    and (adt in ("float16", "bfloat16", "float32", "float64")
+                         or odt in ("float16", "bfloat16", "float32", "float64"))
+                    and adt != odt):
+                return None
             dim = args[1] if len(args) > 1 and isinstance(args[1], (int, list)) else kw.get("dim")
             kd = bool(args[2]) if len(args) > 2 and isinstance(args[2], bool) else bool(kw.get("keepdim", False))
             if base == "cumsum" and isinstance(dim, int):

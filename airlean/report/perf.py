@@ -71,8 +71,9 @@ def path_of(rec) -> Path:
 
 def write(rec, notes: list, skipped: list, environment: dict) -> Path:
     """`<rec>.perf.jsonl`: a header (schema, environment, what was not measured), then the notes."""
+    from airlean.cli.formatting import tidy
     p = path_of(rec)
-    head = {"schema": SCHEMA[0], "schema_version": SCHEMA[1], "recording": str(rec),
+    head = {"schema": SCHEMA[0], "schema_version": SCHEMA[1], "recording": tidy(str(rec)),
             "environment": environment, "not_measured": skipped}
     p.write_text("".join(json.dumps(x) + "\n" for x in [head] + [n.to_dict() for n in notes]))
     return p
@@ -360,14 +361,15 @@ def diff(old_path: Path | str, new_path: Path | str) -> dict:
         if old_env.get(k) != new_env.get(k)
     }
 
+    from airlean.cli.formatting import tidy
     old_total = sum(r["old_total_s"] for r in timing_rows)
     new_total = sum(r["new_total_s"] for r in timing_rows)
     return {
         "schema": "airlean-perf-diff",
         "schema_version": 1,
         "tiered": False,
-        "old": str(old_path),
-        "new": str(new_path),
+        "old": tidy(str(old_path)),
+        "new": tidy(str(new_path)),
         "environment_diffs": env_diffs,
         "old_total_s": old_total,
         "new_total_s": new_total,
@@ -755,12 +757,16 @@ def _timing(ds: list, full, log=print) -> tuple:
             if isinstance(r, str):
                 skipped.append(f"{d.kernel} (seq {d.seq}): {r}")
                 continue
-            med = statistics.median(r)
+            r_valid = [t for t in r if t is not None]
+            if not r_valid:
+                skipped.append(f"{d.kernel} (seq {d.seq}): GPU timing unavailable (unmeasured)")
+                continue
+            med = statistics.median(r_valid)
             exact = _inputs_exact(full(d))
             notes.append(PerfNote(
-                "perf-time", d.kernel, dict(median_s=med, min_s=min(r), max_s=max(r), runs=len(r),
+                "perf-time", d.kernel, dict(median_s=med, min_s=min(r_valid), max_s=max(r_valid), runs=len(r_valid),
                                             launches=n, total_s=med * n),
-                method=f"replayed alone, validation off, 1 warm-up and {len(r)} timed runs "
+                method=f"replayed alone, validation off, 1 warm-up and {len(r_valid)} timed runs "
                        f"(GPUEndTime - GPUStartTime of its command buffer)",
                 seq=d.seq, pid=d.pid,
                 coverage="recorded inputs" if exact else "inputs partly unknown (stale or zero bytes)"))
@@ -1129,9 +1135,14 @@ def _worker(req_path: str, resp_path: str) -> int:
                 if r.status != "ok":
                     why = f"{r.status}: {r.error}"[:300]
                     break
-                if k:                       # run 0 warms up caches and the pipeline
+                if k and r.gpu_time_s is not None:  # run 0 warms up caches and the pipeline
                     ts.append(r.gpu_time_s)
-            times.append(ts if not why else why)
+            if why:
+                times.append(why)
+            elif not ts:
+                times.append("GPU timing unavailable (unmeasured)")
+            else:
+                times.append(ts)
             pstats_list.append(ps)
         resp = {"times": times, "pipeline_stats": pstats_list}
     Path(resp_path).write_text(json.dumps(resp))

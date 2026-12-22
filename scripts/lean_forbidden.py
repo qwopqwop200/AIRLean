@@ -49,9 +49,26 @@ FORBIDDEN = {
 }
 WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_'!?]*")
 _INTERP_PREFIX = re.compile(
-    r"(?:(?:^|[^A-Za-z0-9_'])([smf]!|throwError|logInfo|logWarning|logError|dbg_trace)"
-    r"|trace\s*\[[^\]]*\])\s*$"
+    r"(?:(?:^|[^A-Za-z0-9_'])(?:[smf]!|println!|reportIssue!|reportDbgIssue!|reportEMatchIssue!"
+    r"|throwError|logInfo|logWarning|logError|dbg_trace)"
+    r"|(?:^|[^A-Za-z0-9_'])(?:(?:Macro\.)?trace|trace_goal)\s*\[[^\]]*\])\s*$"
 )
+_INTERP_1ARG_MACROS = frozenset({
+    "throwErrorAt",
+    "throwNamedError",
+    "logInfoAt",
+    "logWarningAt",
+    "logErrorAt",
+    "logNamedError",
+    "logNamedWarning",
+})
+_INTERP_2ARG_MACROS = frozenset({
+    "throwNamedErrorAt",
+    "logNamedErrorAt",
+    "logNamedWarningAt",
+})
+_TRAILING_ATOM_RE = re.compile(r"(?:^|(?<=[\s(\[{,;:]))(?:`+[A-Za-z0-9_'.«»!?]+|[A-Za-z0-9_'.«»!?]+)$")
+_TRAILING_MACRO_RE = re.compile(r"(?:^|[^A-Za-z0-9_'])([A-Za-z_][A-Za-z0-9_']*)$")
 
 
 def _forbidden_reason(w: str) -> str | None:
@@ -95,58 +112,70 @@ def _char_literal_end(text: str, i: int) -> int | None:
     return None
 
 
+def _peel_lean_arg(s: str) -> str | None:
+    """Peel one trailing Lean expression argument (parenthesized/bracketed or atomic token) from `s`."""
+    s = s.rstrip()
+    if not s:
+        return None
+    if s[-1] in (")", "]"):
+        close_ch = s[-1]
+        open_ch = "(" if close_ch == ")" else "["
+        depth = 0
+        for pos in range(len(s) - 1, -1, -1):
+            if s[pos] == close_ch:
+                depth += 1
+            elif s[pos] == open_ch:
+                depth -= 1
+                if depth == 0:
+                    return s[:pos].rstrip()
+        return None
+    m = _TRAILING_ATOM_RE.search(s)
+    if m:
+        return s[: m.start()].rstrip()
+    return None
+
+
+def _trailing_macro_name(s: str) -> str | None:
+    m = _TRAILING_MACRO_RE.search(s)
+    return m.group(1) if m else None
+
+
 def _preceded_by_interp_prefix(out: list[str]) -> bool:
-    """Return True if stripped output before `"` ends with an interpolation prefix,
-    ignoring any amount of intervening whitespace or blanked comments."""
+    """Return True if stripped output before `"` ends with an interpolation prefix (including
+    macros taking 1–2 intervening arguments before the interpolated string), ignoring any
+    amount of intervening whitespace or blanked comments."""
     idx = len(out) - 1
-    tail_part = ""
-    while idx >= 0:
-        stripped = out[idx].rstrip()
-        if stripped:
-            tail_part = stripped
-            idx -= 1
-            break
+    while idx >= 0 and not out[idx].strip():
         idx -= 1
-    if not tail_part:
+    if idx < 0:
         return False
 
-    if tail_part.endswith("]"):
-        bracket_chunks = [tail_part]
-        bracket_len = len(tail_part)
-        while "[" not in bracket_chunks[-1] and idx >= 0 and bracket_len < 4096:
-            bracket_chunks.append(out[idx])
-            bracket_len += len(out[idx])
-            idx -= 1
-        bracket_text = "".join(reversed(bracket_chunks))
-        lb = bracket_text.rfind("[")
-        if lb < 0:
-            return False
-        before_lb = bracket_text[:lb].rstrip()
-        pre_chunks: list[str] = []
-        pre_len = 0
-        if before_lb:
-            pre_chunks.append(before_lb)
-            pre_len = len(before_lb)
-        while idx >= 0 and pre_len < 32:
-            part = out[idx]
-            if not pre_chunks:
-                part = part.rstrip()
-                if not part:
-                    idx -= 1
-                    continue
-            pre_chunks.append(part)
-            pre_len += len(part)
-            idx -= 1
-        prefix = "".join(reversed(pre_chunks))
-        return bool(_INTERP_PREFIX.search(prefix + bracket_text[lb:]))
-
-    chunks = [tail_part]
-    total = len(tail_part)
-    while idx >= 0 and total < 32:
-        chunks.append(out[idx])
-        total += len(out[idx])
+    limit = 4096 if out[idx].rstrip().endswith("]") else 512
+    chunks: list[str] = []
+    non_ws = 0
+    while idx >= 0 and non_ws < limit:
+        part = out[idx]
+        stripped = part.strip()
+        if stripped:
+            chunks.append(part)
+            non_ws += len(stripped)
+        elif chunks and not chunks[-1][:1].isspace():
+            chunks.append(" ")
         idx -= 1
-    return bool(_INTERP_PREFIX.search("".join(reversed(chunks))))
+
+    tail = "".join(reversed(chunks)).rstrip()
+    if not tail:
+        return False
+    if _INTERP_PREFIX.search(tail):
+        return True
+    rem1 = _peel_lean_arg(tail)
+    if rem1:
+        if _trailing_macro_name(rem1) in _INTERP_1ARG_MACROS:
+            return True
+        rem2 = _peel_lean_arg(rem1)
+        if rem2 and _trailing_macro_name(rem2) in _INTERP_2ARG_MACROS:
+            return True
+    return False
 
 
 def _strip_interp_string(text: str, i: int, out: list[str]) -> int:
@@ -296,28 +325,72 @@ def _iter_toml_strings(obj, path: tuple[str, ...] = ()):
 
 
 def _strip_toml_comments(raw: str) -> str:
-    """Strip TOML `#` comments outside quoted strings (fallback when tomllib is absent)."""
+    """Strip TOML `#` comments outside quoted strings (including multiline `\"\"\"`/`'''`)."""
     out: list[str] = []
-    for line in raw.splitlines():
-        in_str: str | None = None
-        esc = False
-        cut = len(line)
-        for i, ch in enumerate(line):
-            if in_str is not None:
-                if in_str == '"' and esc:
-                    esc = False
-                elif in_str == '"' and ch == "\\":
-                    esc = True
-                elif ch == in_str:
-                    in_str = None
+    i = 0
+    n = len(raw)
+    state: str | None = None
+    while i < n:
+        ch = raw[i]
+        if state is None:
+            if raw.startswith('"""', i):
+                state = '"""'
+                out.append('"""')
+                i += 3
+            elif raw.startswith("'''", i):
+                state = "'''"
+                out.append("'''")
+                i += 3
+            elif ch in ('"', "'"):
+                state = ch
+                out.append(ch)
+                i += 1
+            elif ch == "#":
+                while i < n and raw[i] != "\n":
+                    i += 1
             else:
-                if ch in ('"', "'"):
-                    in_str = ch
-                elif ch == "#":
-                    cut = i
-                    break
-        out.append(line[:cut])
-    return "\n".join(out)
+                out.append(ch)
+                i += 1
+        elif state == '"':
+            if ch == "\\" and i + 1 < n and raw[i + 1] != "\n":
+                out.append(raw[i : i + 2])
+                i += 2
+            else:
+                out.append(ch)
+                if ch in ('"', "\n"):
+                    state = None
+                i += 1
+        elif state == "'":
+            out.append(ch)
+            if ch in ("'", "\n"):
+                state = None
+            i += 1
+        elif state == '"""':
+            if ch == "\\" and i + 1 < n:
+                out.append(raw[i : i + 2])
+                i += 2
+            elif raw.startswith('"""', i):
+                end = i + 3
+                while end < n and raw[end] == '"' and end - i < 5:
+                    end += 1
+                out.append(raw[i:end])
+                i = end
+                state = None
+            else:
+                out.append(ch)
+                i += 1
+        else:  # state == "'''"
+            if raw.startswith("'''", i):
+                end = i + 3
+                while end < n and raw[end] == "'" and end - i < 5:
+                    end += 1
+                out.append(raw[i:end])
+                i = end
+                state = None
+            else:
+                out.append(ch)
+                i += 1
+    return "".join(out)
 
 
 def _normalize_lake_arg(text: str) -> str:

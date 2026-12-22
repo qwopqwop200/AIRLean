@@ -238,7 +238,7 @@ def parse_tex(spec: str) -> dict:
         "mipmap_levels": 1,
         "array_length": 1,
         "storage": 0,
-        "usage": 1,
+        "usage": 0,
     }
 
 
@@ -402,7 +402,13 @@ def _build_compile_options(
 
     opts = dict(COMPILE_OPTIONS)
     if std:
-        opts["languageVersionStr"] = std.removeprefix("metal").removeprefix("macos-metal")
+        s = std.strip().removeprefix("-std=").strip()
+        if s:
+            if s.startswith("macos-metal"):
+                s = s.removeprefix("macos-metal")
+            elif s.startswith("metal"):
+                s = s.removeprefix("metal")
+            opts["languageVersionStr"] = s
     if math_mode is not None:
         m = math_mode.lower()
         if m not in _MATH_MODE_INT:
@@ -620,10 +626,13 @@ def watch_loop(run_once, get_paths, *, interval: float = 0.3, max_runs: int | No
     runs = 0
 
     try:
+        stamp: dict[str, tuple[int, int]] | None = None
+        last_path_err: str | None = None
         while True:
-            stamp = _files_stamp(get_paths())
             runs += 1
             try:
+                stamp = _files_stamp(get_paths())
+                last_path_err = None
                 findings, rc = run_once()
                 last_rc = rc
                 if prev is None:
@@ -652,11 +661,23 @@ def watch_loop(run_once, get_paths, *, interval: float = 0.3, max_runs: int | No
                 return last_rc
 
             while True:
-                cur_paths = get_paths()
+                try:
+                    cur_paths = get_paths()
+                except UsageError as e:
+                    err_s = str(e)
+                    if err_s != last_path_err:
+                        print(f"watch: {e}", file=out, flush=True)
+                        last_path_err = err_s
+                    last_rc = 2
+                    stamp = None
+                    do_sleep(interval)
+                    continue
+                last_path_err = None
                 cur_stamp = _files_stamp(cur_paths)
-                if cur_stamp != stamp:
-                    changed = sorted(Path(k).name for k in set(stamp) | set(cur_stamp)
-                                     if stamp.get(k) != cur_stamp.get(k))
+                if stamp is None or cur_stamp != stamp:
+                    old_stamp = stamp or {}
+                    changed = sorted(Path(k).name for k in set(old_stamp) | set(cur_stamp)
+                                     if old_stamp.get(k) != cur_stamp.get(k))
                     print(f"--- changed: {', '.join(changed)} ---", file=out, flush=True)
                     break
                 do_sleep(interval)
@@ -857,9 +878,15 @@ def check_batch(
     with tempfile.TemporaryDirectory(prefix="airlean-batch-") as tmp:
         tmp_dir = Path(tmp)
         for i, item in enumerate(specs):
-            sp = load_spec(item) if isinstance(item, (str, Path)) else dict(item)
-            kname = str(sp.get("kernel") or "")
+            kname = ""
             try:
+                if isinstance(item, (str, Path)):
+                    sp = load_spec(item)
+                elif isinstance(item, dict):
+                    sp = dict(item)
+                else:
+                    raise UsageError(f"batch spec #{i} must be a JSON object or path, got {type(item).__name__}")
+                kname = str(sp.get("kernel") or "")
                 if "source" in sp and not sp.get("file"):
                     src_file = tmp_dir / f"kernel_{i}.metal"
                     src_file.write_text(str(sp["source"]), encoding="utf-8")
@@ -1291,21 +1318,27 @@ def parse_xcconfig(path: str | Path, *, _seen: set[Path] | None = None) -> dict:
                 fp32_math = child["fp32_math"] or fp32_math
                 extra_flags.extend(child["compile_flags"])
             continue
-        if "=" not in line:
+        m = re.match(r"^([A-Za-z_]\w*)(?:\s*\[[^\]]*\])*\s*=\s*(.*)$", line)
+        if not m:
             continue
-        lhs, rhs = line.split("=", 1)
-        key = lhs.split("[", 1)[0].strip()
-        val = _expand(rhs.strip())
+        key, rhs = m.group(1), m.group(2)
+        raw_val = rhs.strip()
+        val = _expand(raw_val)
         try:
-            tokens = [t for t in shlex.split(val) if t != "$(inherited)" and t != "${inherited}"]
+            raw_tokens = shlex.split(raw_val)
         except ValueError as exc:
             raise UsageError(f"invalid quoting in {path}: {exc}") from exc
+        tokens = [_expand(t) for t in raw_tokens if t != "$(inherited)" and t != "${inherited}"]
         if key in ("MTL_HEADER_SEARCH_PATHS", "HEADER_SEARCH_PATHS"):
             for t in tokens:
+                if "$(" in t or "${" in t:
+                    continue
                 tp = Path(t)
                 includes.append(str((tp if tp.is_absolute() else (base / tp)).resolve()))
         elif key in ("MTL_PREPROCESSOR_DEFINITIONS", "GCC_PREPROCESSOR_DEFINITIONS"):
             for t in tokens:
+                if "$(" in t or "${" in t:
+                    continue
                 k, v = parse_define(t)
                 defines[k] = v
         elif key == "MTL_LANGUAGE_REVISION":

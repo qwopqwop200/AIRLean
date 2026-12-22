@@ -129,17 +129,22 @@ def snapshot(case, r, seen) -> dict:
     from airlean.dev import bench
     head = {"launch": "case", "status": r.status, "time_limited": False}
     out = []
+    all_rest = []
+    all_nd = []
     for a, reps, tl in seen["analysis"]:
         # stage A's repeats observe a race only with some probability: stored, not compared
         rest = [f for f in a.findings if (f.details or {}).get("source") != NONDETERMINISM]
-        head["findings"] = G._sorted(rest)
-        head["nondeterministic"] = G._sorted(f for f in a.findings if f not in rest)
-        head["definite_found"] = any(f.tier in (CONFIRMED, DEFINITE) for f in rest)
+        all_rest.extend(rest)
+        all_nd.extend(f for f in a.findings if (f.details or {}).get("source") == NONDETERMINISM)
         for x in sorted(reps, key=lambda x: x.dispatch.key()):
             out.append({"launch": x.dispatch.kernel, "kernel": x.dispatch.kernel,
                         "inputs_exact": bool(getattr(x, "inputs_exact", False)),
                         "not_analysed": x.unsupported or x.error,
                         "time_limited": getattr(x, "elapsed", 0.0) >= tl, "findings": G._sorted(x.findings)})
+    if seen["analysis"]:
+        head["findings"] = G._sorted(all_rest)
+        head["nondeterministic"] = G._sorted(all_nd)
+        head["definite_found"] = any(f.tier in (CONFIRMED, DEFINITE) for f in all_rest)
     for x, tl in seen["diff"]:
         out.append({"launch": x.dispatch.kernel, "kernel": x.dispatch.kernel, "status": x.status,
                     "not_analysed": None if x.status == "compared" else x.reason,
@@ -289,7 +294,7 @@ def main(argv=None) -> int:
     print(f"environment: {json.dumps(bench.manifest())}", flush=True)
     from airlean.lean import exe as leanexe
     if leanexe.lake():          # the Lean deciders, current (airlean.lean.exe; as `setup --lean`)
-        r = leanexe.build(tuple(leanexe.EXES), capture_output=True)
+        r = leanexe.build(tuple(leanexe.EXES), capture_output=True, text=True)
         if r.returncode != 0:
             print(f"gpu_gate: lake build failed (exit {r.returncode})", file=sys.stderr)
             if r.stderr:

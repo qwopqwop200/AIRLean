@@ -200,7 +200,7 @@ def _start(config, tiers) -> None:
     if wid is not None:
         # xdist worker: isolate all recordings and idle/scratch files in a worker subfolder.
         from . import api
-        sess = Path(xdir) if xdir else api.new_folder("pytest")
+        sess = Path(xdir).expanduser().resolve() if xdir else api.new_folder("pytest")
         wfolder = sess / wid
         wfolder.mkdir(mode=0o700, parents=True, exist_ok=True)
         wmain = str(wfolder / "idle.jsonl")
@@ -212,14 +212,16 @@ def _start(config, tiers) -> None:
         )
         return
     folder = os.environ.pop(REEXEC, None)      # not for pytest runs the tests start
-    sess_opt: Path | None = Path(xdir) if xdir else (Path(folder) if folder else None)
+    folder_path = Path(folder).expanduser().resolve() if folder else None
+    sess_opt: Path | None = Path(xdir).expanduser().resolve() if xdir else folder_path
     if _is_xdist_controller(config) and sess_opt is None:
         from . import api
         sess_opt = api.new_folder("pytest")
         os.environ[XDIST_DIR] = str(sess_opt)
+    main_rec = str(Path(os.environ["MTLREC_OUT"]).expanduser().resolve())
     config.stash[STATE] = _State(
-        Path(folder) if folder else None,
-        os.environ["MTLREC_OUT"],
+        folder_path,
+        main_rec,
         bool(folder),
         tiers,
         config.getoption("airlean_keep"),

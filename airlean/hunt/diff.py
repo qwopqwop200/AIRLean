@@ -62,7 +62,9 @@ def worker(spec_path: str, out_path: str) -> None:
         for c in spec["cases"]:
             if _key(c) in done:
                 continue
-            cur.write_text(json.dumps(c))
+            tmp_cur = Path(out_path + ".current.tmp")
+            tmp_cur.write_text(json.dumps(c))
+            os.replace(tmp_cur, cur)
             rec = {"key": _key(c), "op": c[0], "seed": c[1], "oracle": c[2]}
             try:
                 s = reg[(lib, c[0])]
@@ -122,14 +124,24 @@ def replay(venv: Path, lib: str, cases: list, out: Path, case_timeout: float = 3
                     hung = True
                 time.sleep(0.5)
         cur = Path(str(out) + ".current")
-        c = json.loads(cur.read_text()) if cur.exists() else None
+        c = None
+        if cur.exists():
+            try:
+                c = json.loads(cur.read_text())
+            except ValueError:
+                c = None
         if p.returncode == 0 or c is None or _key(c) in _read(out):
             if not all(_key(x) in _read(out) for x in cases):
                 raise ToolError(f"the replay worker in {venv} stopped (exit {p.returncode}); see {log}")
             continue
         how = f"hang (no result in {case_timeout:g} s)" if hung else f"died (exit {p.returncode})"
+        needs_nl = False
+        if out.exists() and out.stat().st_size > 0:
+            with open(out, "rb") as rf:
+                rf.seek(-1, os.SEEK_END)
+                needs_nl = rf.read(1) != b"\n"
         with open(out, "a") as f:
-            if out.exists() and out.stat().st_size and not out.read_bytes().endswith(b"\n"):
+            if needs_nl:
                 f.write("\n")           # end a line cut by the death
             f.write(json.dumps({"key": _key(c), "op": c[0], "seed": c[1], "oracle": c[2], "error": how,
                                 "cls": "died"}) + "\n")
@@ -168,6 +180,8 @@ def classify(old: dict, new: dict) -> str | None:
         return None
     if new.get("cls") == "died" and old.get("cls") != "died":
         return CHANGED
+    if old.get("cls") == "died" and new.get("cls") != "died":
+        return IMPROVED if vn == "ok" else CHANGED
     if {vo, vn} & {"no case", "no reference"}:
         return None
     if new.get("cls") == "internal" and (vo == "ok" or vo.startswith("mismatch")):
@@ -254,13 +268,21 @@ def _run_target_side(target: str, build_path: Path, out_dir: Path, *, only: str 
                 raise UsageError(f"unknown ggml test-backend-ops run {rname!r}")
             ops, params = ggml_t.TBO_RUNS[rname]
             argv = [str(tbo), "test", "-b", "MTL0", "-o", ops] + (["-p", params] if params else [])
-            p = subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
+            try:
+                p = subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
+            except subprocess.TimeoutExpired:
+                recs[rname] = {"key": rname, "kind": "", "cls": "died",
+                               "error": f"hang (no result in {timeout:g} s)"}
+                continue
             fails = ggml_t.tbo_failures(p.stdout)
             if p.returncode == 0 and not fails:
                 recs[rname] = {"key": rname, "kind": "", "cls": "", "error": None}
             elif fails:
                 recs[rname] = {"key": rname, "kind": "value", "cls": "", "error": None,
                                "detail": "; ".join(fails[:3])[:300]}
+            elif p.returncode < 0:
+                recs[rname] = {"key": rname, "kind": "", "cls": "died",
+                               "error": f"died (exit {p.returncode})"}
             else:
                 recs[rname] = {"key": rname, "kind": "", "cls": "internal",
                                "error": (p.stderr or p.stdout or f"exit {p.returncode}")[-300:]}
@@ -272,17 +294,21 @@ def _run_target_side(target: str, build_path: Path, out_dir: Path, *, only: str 
     py = str(build_path / "bin" / "python")
     recs = {}
     for i in range(max(1, chunks)):
-        r = target_driver.record_chunk(
-            target_driver.MODULES[target],
-            py,
-            out_dir,
-            i,
-            max(1, chunks),
-            only,
-            4 << 20,
-            timeout,
-            functional_only=True,
-        )
+        try:
+            r = target_driver.record_chunk(
+                target_driver.MODULES[target],
+                py,
+                out_dir,
+                i,
+                max(1, chunks),
+                only,
+                4 << 20,
+                timeout,
+                functional_only=True,
+            )
+        except subprocess.TimeoutExpired:
+            r = {"chunk": i, "program_ok": False, "rc": -999,
+                 "error": f"hang (no result in {timeout:g} s)"}
         func_path = target_driver.chunk_paths(out_dir, i)["func"]
         if func_path.is_file():
             for line in func_path.read_text(encoding="utf-8").splitlines():
@@ -297,12 +323,17 @@ def _run_target_side(target: str, build_path: Path, out_dir: Path, *, only: str 
                     recs[cid] = {"key": cid, "kind": "", "cls": "tool", "error": "skip"}
                 elif st == "mismatch":
                     recs[cid] = {"key": cid, "kind": "value", "cls": "", "error": None}
+                elif st == "tie":
+                    recs[cid] = {"key": cid, "kind": "tie", "cls": "", "error": None}
+                elif st == "gpu_worse":
+                    recs[cid] = {"key": cid, "kind": "gpu_worse", "cls": "", "error": None}
                 else:
                     recs[cid] = {"key": cid, "kind": "", "cls": "internal",
                                  "error": str(row.get("detail") or row.get("error") or st)[:300]}
-        if not r.get("program_ok", True):
+        if not r.get("program_ok", True) or "error" in r:
+            err = r.get("error") or f"died (exit {r.get('rc')})"
             recs[f"chunk{i}"] = {"key": f"chunk{i}", "kind": "", "cls": "died",
-                                 "error": f"died (exit {r.get('rc')})"}
+                                 "error": str(err)[:300]}
     return recs
 
 

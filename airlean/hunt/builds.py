@@ -92,7 +92,9 @@ def version_key(v: str) -> tuple:
         nums = []
     else:
         nums = [int(x) for x in re.findall(r"\d+", rel)]
-    return (*nums, *[0] * (4 - len(nums)), *((0, int(n or 0)) if dev else (1,)))
+    dev_m = re.match(r"\d+", n) if dev else None
+    dev_n = int(dev_m.group(0)) if dev_m else 0
+    return (*nums, *[0] * (4 - len(nums)), *((0, dev_n) if dev else (1,)))
 
 
 def build_key(b: dict) -> tuple:
@@ -166,6 +168,8 @@ def resolve(lib: str, spec: str) -> tuple:
             raise ToolError(f"{lib}: the nightly index lists no wheel for this Python")
         return "nightly", vs[-1]
     if ".dev" in spec:
+        if lib != "torch":
+            raise UsageError(f"{lib}: nightly .dev specs are only supported for torch")
         return "nightly", spec
     if _HEX.fullmatch(spec) and not spec.isdigit():
         return "commit", spec
@@ -179,6 +183,8 @@ def requirements(lib: str, channel: str, value: str) -> list:
     if channel == "release":
         return [f"{lib}=={value}", "numpy"]
     if channel == "nightly":
+        if lib != "torch":
+            raise ToolError(f"{lib}: no nightly wheel index (only torch supports nightly wheels)")
         return ["--pre", "--index-url", TORCH_NIGHTLY, "--extra-index-url", "https://pypi.org/simple",
                 "--index-strategy", "unsafe-best-match", f"torch=={value}", "numpy"]
     if lib not in ("mlx", "tinygrad"):

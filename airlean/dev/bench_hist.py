@@ -228,19 +228,27 @@ def ggml_bin(commit: str, trig: dict, log: Path) -> Path:
 def venv_python(spec: str, log: Path) -> Path:
     """A venv with `spec` (and numpy) under out/venvs/hist; other hist venvs are deleted first."""
     name = re.sub(r"[^A-Za-z0-9_.-]", "_", spec)
-    py = VENVS / name / "bin" / "python"
-    if py.exists():
+    vdir = VENVS / name
+    py = vdir / "bin" / "python"
+    ok = vdir / ".ok"
+    if py.exists() and ok.exists():
         return py
     if VENVS.is_dir():
         for d in VENVS.iterdir():
             shutil.rmtree(d, ignore_errors=True)
     env = dict(os.environ, UV_CACHE_DIR=str(VENVS / ".uv-cache"))
-    with open(log, "a") as fh:
-        for argv in (["uv", "venv", "-q", "--python", "3.12", str(VENVS / name)],
-                     ["uv", "pip", "install", "-q", "--python", str(py), spec, "numpy"]):
-            if subprocess.run(argv, stdout=fh, stderr=subprocess.STDOUT, env=env).returncode:
-                raise RuntimeError(f"venv for {spec} failed (log {log})")
-    shutil.rmtree(VENVS / ".uv-cache", ignore_errors=True)
+    try:
+        with open(log, "a") as fh:
+            for argv in (["uv", "venv", "-q", "--python", "3.12", str(vdir)],
+                         ["uv", "pip", "install", "-q", "--python", str(py), spec, "numpy"]):
+                if subprocess.run(argv, stdout=fh, stderr=subprocess.STDOUT, env=env).returncode:
+                    raise RuntimeError(f"venv for {spec} failed (log {log})")
+        ok.write_text(f"{spec}\n")
+    except BaseException:
+        shutil.rmtree(vdir, ignore_errors=True)
+        raise
+    finally:
+        shutil.rmtree(VENVS / ".uv-cache", ignore_errors=True)
     return py
 
 

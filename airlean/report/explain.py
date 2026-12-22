@@ -210,14 +210,18 @@ def source_context(src: str | None, *, source_text: str | None = None,
         return None
     lineno = int(m["line"])
     lines: list[str] | None = None
-    p = Path(m["path"]).expanduser()
-    if p.is_file():
-        try:
-            lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
-        except OSError:
-            lines = None
-    if lines is None and source_text:
+    if source_text:
         lines = source_text.splitlines()
+    else:
+        from airlean.engine import sandbox
+        if sandbox.untrusted():
+            return None
+        p = Path(m["path"]).expanduser()
+        if p.is_file():
+            try:
+                lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
+            except OSError:
+                lines = None
     if not lines or not 1 <= lineno <= len(lines):
         return None
     lo = max(1, lineno - context)

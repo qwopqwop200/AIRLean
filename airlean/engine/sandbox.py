@@ -112,7 +112,7 @@ def library(path) -> Path:
         raise ValueError(f"{path}: the recording's libs/ folder is a symbolic link (refused with --untrusted)")
     if not p.is_relative_to(libs.resolve()):
         raise ValueError(f"{path} lies outside the recording's libs/ folder (refused with --untrusted)")
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
         fd = os.open(p, flags)
     except OSError as exc:
@@ -172,9 +172,11 @@ def untrusted_run(rec: str):
     from airlean.record.validate import validate
     if not Path(SANDBOX_EXEC).exists():
         raise ToolError(f"--untrusted needs {SANDBOX_EXEC}, which is missing")
+    if Path(rec).is_symlink():
+        raise ToolError(f"--untrusted: recording {rec} is a symbolic link (refused with --untrusted)")
     tmp = tempfile.mkdtemp(prefix="airlean-untrusted-")
     old = {k: os.environ.get(k) for k in (LIBS_ENV, SCRATCH_ENV)}
-    os.environ[LIBS_ENV] = str(Path(rec).resolve().parent / "libs")
+    os.environ[LIBS_ENV] = str(Path(os.path.abspath(rec)).parent / "libs")
     os.environ[SCRATCH_ENV] = tmp
     try:
         r = validate(rec)

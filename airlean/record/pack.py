@@ -7,7 +7,6 @@ under `airlean analyze --untrusted`, and optionally strips large buffer weights.
 """
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import re
@@ -24,7 +23,9 @@ from airlean.record.reader import (
     MAX_BLOB_RECORD_BYTES,
     MAX_MANIFEST_DEPTH,
     MAX_MANIFEST_NODES,
+    Store,
     _decompress_lz4_raw,
+    _stamp,
     _unshuffle4,
     file_sha256,
     files,
@@ -418,6 +419,52 @@ def _redact_compile_options(
     return nco
 
 
+_WEIGHT_PAYLOAD_KEYS = ("data", "data_before", "data_b64", "blob", "blob_before")
+
+
+def _b64_decoded_len(val: Any) -> int:
+    if not isinstance(val, str) or not val:
+        return 0
+    return max(0, len(val) * 3 // 4 - val[-2:].count("="))
+
+
+def _payload_size(obj: dict[str, Any], blob_size=None) -> int:
+    """Largest declared or encoded payload byte length on a binding or sidecar entry."""
+    sizes = [0]
+    for k in ("length", "len"):
+        v = obj.get(k)
+        if isinstance(v, int) and not isinstance(v, bool) and v > 0:
+            sizes.append(v)
+    for k in ("data", "data_before", "data_b64"):
+        sizes.append(_b64_decoded_len(obj.get(k)))
+    for k in ("blob", "blob_before"):
+        bv = obj.get(k)
+        if isinstance(bv, dict):
+            bl = bv.get("len")
+            if isinstance(bl, int) and not isinstance(bl, bool) and bl > 0:
+                sizes.append(bl)
+            if blob_size is not None and isinstance(bv.get("id"), str):
+                sz = blob_size(bv["id"])
+                if sz is not None:
+                    sizes.append(sz)
+        elif isinstance(bv, str) and blob_size is not None:
+            sz = blob_size(bv)
+            if sz is not None:
+                sizes.append(sz)
+    return max(sizes)
+
+
+def _redact_weight_binding(b: Any, weight_min_bytes: int, blob_size=None) -> Any:
+    if not isinstance(b, dict):
+        return b
+    nb = dict(b)
+    if any(k in nb for k in _WEIGHT_PAYLOAD_KEYS) and _payload_size(nb, blob_size) >= weight_min_bytes:
+        for k in _WEIGHT_PAYLOAD_KEYS:
+            nb.pop(k, None)
+        nb["data_valid"] = False
+    return nb
+
+
 def _redact_dispatch_obj(
     obj: dict[str, Any],
     rec_parent: Path,
@@ -426,6 +473,7 @@ def _redact_dispatch_obj(
     *,
     redact_weights: bool,
     weight_min_bytes: int,
+    blob_size=None,
 ) -> dict[str, Any]:
     out = dict(obj)
     if isinstance(out.get("library_path"), str) and out["library_path"]:
@@ -470,21 +518,19 @@ def _redact_dispatch_obj(
             items = out.get(list_key)
             if not isinstance(items, list):
                 continue
-            new_items = []
-            for b in items:
-                if not isinstance(b, dict):
-                    new_items.append(b)
-                    continue
-                nb = dict(b)
-                length = int(nb.get("length", 0) or 0)
-                if length >= weight_min_bytes and any(
-                    k in nb for k in ("data", "data_before", "data_b64", "blob", "blob_before")
-                ):
-                    for k in ("data", "data_before", "data_b64", "blob", "blob_before"):
-                        nb.pop(k, None)
-                    nb["data_valid"] = False
-                new_items.append(nb)
-            out[list_key] = new_items
+            out[list_key] = [_redact_weight_binding(b, weight_min_bytes, blob_size) for b in items]
+        render = out.get("render")
+        if isinstance(render, dict):
+            nrender = dict(render)
+            for rk in ("vertex_buffers", "fragment_buffers", "object_buffers", "mesh_buffers"):
+                ritems = nrender.get(rk)
+                if isinstance(ritems, list):
+                    nrender[rk] = [_redact_weight_binding(b, weight_min_bytes, blob_size) for b in ritems]
+            if isinstance(nrender.get("index_buffer"), dict):
+                nrender["index_buffer"] = _redact_weight_binding(
+                    nrender["index_buffer"], weight_min_bytes, blob_size
+                )
+            out["render"] = nrender
     return _redact_tree(out)
 
 
@@ -572,30 +618,7 @@ def pack_recording(
         libs_dir = stage / "libs"
         libs_dir.mkdir()
 
-        # 1) Rewrite main recording JSONL
-        dst_rec = stage / "recording.jsonl"
-        n_dispatches = 0
-        with rec.open("r", encoding="utf-8", errors="replace") as fin, dst_rec.open("w", encoding="utf-8") as fout:
-            for lineno, line in enumerate(fin, 1):
-                s = line.strip()
-                if not s:
-                    continue
-                try:
-                    obj = json.loads(s)
-                except ValueError as exc:
-                    raise ToolError(f"{rec}:{lineno}: invalid JSON: {exc}") from exc
-                red = _redact_dispatch_obj(
-                    obj,
-                    rec_parent,
-                    libs_dir,
-                    bundled,
-                    redact_weights=redact_weights,
-                    weight_min_bytes=weight_min_bytes,
-                )
-                fout.write(json.dumps(red, separators=(",", ":")) + "\n")
-                n_dispatches += 1
-
-        # 2) Rewrite .meta.jsonl (bundling libraries + redacting paths/argv/cwd)
+        # 1) Rewrite .meta.jsonl first so validated shared blobs_path is known before weight redaction
         meta_src = Path(f"{rec}.meta.jsonl")
         shared_blobs_src: Path | None = None
         if meta_src.is_file():
@@ -612,49 +635,140 @@ def pack_recording(
                     if isinstance(obj, dict) and obj.get("phase") == "start":
                         bp = obj.get("blobs_path")
                         if isinstance(bp, str) and bp and shared_blobs_src is None:
-                            shared_blobs_src = Path(bp)
+                            cand = Path(bp) if Path(bp).is_absolute() else rec_parent / bp
+                            try:
+                                resolved = cand.resolve(strict=False)
+                            except (OSError, ValueError, RuntimeError) as exc:
+                                raise ToolError(f"{meta_src}:{lineno}: invalid blobs_path {bp!r}: {exc}") from None
+                            if not resolved.is_relative_to(rec_parent):
+                                raise ToolError(
+                                    f"{meta_src}:{lineno}: refusing blobs_path {bp!r} outside {rec_parent}"
+                                )
+                            shared_blobs_src = resolved
                         obj.pop("blobs_path", None)
                     red = _redact_meta_obj(obj, rec_parent, libs_dir, bundled)
                     fout.write(json.dumps(red, separators=(",", ":")) + "\n")
 
-        # 3) Copy or redact remaining side files (.events.jsonl, .gpu.jsonl, .after.jsonl, .blobs)
+        # Identify the recording's blob store (local <rec>.blobs or validated shared blobs_path)
         blobs_src: Path | None = None
-        for p in files(rec):
-            if p == rec or p == meta_src or not p.is_file():
-                continue
-            suffix = p.name[len(rec.name):]
-            dst = stage / f"recording.jsonl{suffix}"
-            if suffix == ".blobs":
-                blobs_src = p
-            elif suffix in (".gpu.jsonl", ".after.jsonl", ".events.jsonl"):
-                strip_weights = redact_weights and suffix in (".gpu.jsonl", ".after.jsonl")
-                with p.open("r", encoding="utf-8", errors="replace") as fin, dst.open("w", encoding="utf-8") as fout:
-                    for lineno, line in enumerate(fin, 1):
-                        s = line.strip()
-                        if not s:
-                            continue
-                        try:
-                            obj = json.loads(s)
-                        except ValueError as exc:
-                            raise ToolError(f"{p}:{lineno}: invalid JSON: {exc}") from exc
-                        if strip_weights and isinstance(obj, dict):
-                            blob_len = obj["blob"].get("len", 0) if isinstance(obj.get("blob"), dict) else 0
-                            length = int(obj.get("length") or obj.get("len") or blob_len or 0)
-                            if length >= weight_min_bytes and any(
-                                k in obj for k in ("data", "data_before", "data_b64", "blob", "blob_before")
-                            ):
-                                for k in ("data", "data_before", "data_b64", "blob", "blob_before"):
-                                    obj.pop(k, None)
-                                obj["data_valid"] = False
-                        obj = _redact_tree(obj)
-                        fout.write(json.dumps(obj, separators=(",", ":")) + "\n")
-            else:
-                shutil.copy2(p, dst)
-        if blobs_src is None and shared_blobs_src is not None and shared_blobs_src.is_file():
+        using_shared = False
+        local_blobs = Path(f"{rec}.blobs")
+        if local_blobs.is_file():
+            try:
+                rp = local_blobs.resolve(strict=True)
+            except (OSError, ValueError, RuntimeError) as exc:
+                raise ToolError(f"{local_blobs}: invalid blobs file: {exc}") from None
+            if not rp.is_relative_to(rec_parent):
+                raise ToolError(f"{local_blobs}: refusing blobs path outside {rec_parent}")
+            blobs_src = rp
+        elif shared_blobs_src is not None and shared_blobs_src.is_file():
             blobs_src = shared_blobs_src
+            using_shared = True
+
+        blob_store: Store | None = None
+        blob_sizes: dict[str, int | None] = {}
+        if redact_weights and blobs_src is not None:
+            try:
+                blob_store = Store((str(blobs_src), _stamp(blobs_src)), [])
+            except (OSError, ToolError):
+                blob_store = None
+
+        def _blob_size(hex_id: str) -> int | None:
+            if blob_store is None or not (isinstance(hex_id, str) and len(hex_id) == 32):
+                return None
+            if hex_id not in blob_sizes:
+                try:
+                    blob_sizes[hex_id] = blob_store.size(bytes.fromhex(hex_id))
+                except (ToolError, ValueError, OSError):
+                    blob_sizes[hex_id] = None
+            return blob_sizes[hex_id]
+
+        binding_lengths: dict[tuple[int, int, int, int], int] = {}
+        try:
+            # 2) Rewrite main recording JSONL
+            dst_rec = stage / "recording.jsonl"
+            n_dispatches = 0
+            with rec.open("r", encoding="utf-8", errors="replace") as fin, dst_rec.open("w", encoding="utf-8") as fout:
+                for lineno, line in enumerate(fin, 1):
+                    s = line.strip()
+                    if not s:
+                        continue
+                    try:
+                        obj = json.loads(s)
+                    except ValueError as exc:
+                        raise ToolError(f"{rec}:{lineno}: invalid JSON: {exc}") from exc
+                    if redact_weights and isinstance(obj, dict):
+                        pid = obj.get("pid", 0)
+                        epoch = obj.get("epoch", 0)
+                        seq = obj.get("seq")
+                        if type(pid) is int and type(epoch) is int and type(seq) is int:
+                            for b in obj.get("buffers") if isinstance(obj.get("buffers"), list) else ():
+                                if isinstance(b, dict) and type(b.get("index")) is int:
+                                    blen = _payload_size(b, _blob_size)
+                                    binding_lengths[(pid, epoch, seq, b["index"])] = blen
+                    red = _redact_dispatch_obj(
+                        obj,
+                        rec_parent,
+                        libs_dir,
+                        bundled,
+                        redact_weights=redact_weights,
+                        weight_min_bytes=weight_min_bytes,
+                        blob_size=_blob_size,
+                    )
+                    fout.write(json.dumps(red, separators=(",", ":")) + "\n")
+                    n_dispatches += 1
+
+            # 3) Copy or redact remaining side files (.events.jsonl, .gpu.jsonl, .after.jsonl, .blobs)
+            for p in files(rec):
+                if p == rec or p == meta_src or not p.is_file():
+                    continue
+                suffix = p.name[len(rec.name):]
+                dst = stage / f"recording.jsonl{suffix}"
+                if suffix == ".blobs":
+                    continue
+                elif suffix in (".gpu.jsonl", ".after.jsonl", ".events.jsonl"):
+                    strip_weights = redact_weights and suffix in (".gpu.jsonl", ".after.jsonl")
+                    with p.open("r", encoding="utf-8", errors="replace") as fin, dst.open("w", encoding="utf-8") as fout:
+                        for lineno, line in enumerate(fin, 1):
+                            s = line.strip()
+                            if not s:
+                                continue
+                            try:
+                                obj = json.loads(s)
+                            except ValueError as exc:
+                                raise ToolError(f"{p}:{lineno}: invalid JSON: {exc}") from exc
+                            if strip_weights and isinstance(obj, dict) and any(
+                                k in obj for k in _WEIGHT_PAYLOAD_KEYS
+                            ):
+                                length = _payload_size(obj, _blob_size)
+                                if suffix == ".after.jsonl":
+                                    pid = obj.get("pid", 0)
+                                    epoch = obj.get("epoch", 0)
+                                    seq = obj.get("seq")
+                                    idx = obj.get("index")
+                                    if type(pid) is int and type(epoch) is int and type(seq) is int and type(idx) is int:
+                                        length = max(length, binding_lengths.get((pid, epoch, seq, idx), 0))
+                                unknown_after_blob = (
+                                    suffix == ".after.jsonl"
+                                    and length == 0
+                                    and isinstance(obj.get("blob"), str)
+                                    and _blob_size(obj["blob"]) is None
+                                )
+                                if length >= weight_min_bytes or unknown_after_blob:
+                                    for k in _WEIGHT_PAYLOAD_KEYS:
+                                        obj.pop(k, None)
+                                    obj["data_valid"] = False
+                            obj = _redact_tree(obj)
+                            fout.write(json.dumps(obj, separators=(",", ":")) + "\n")
+                else:
+                    shutil.copy2(p, dst)
+        finally:
+            if blob_store is not None:
+                blob_store.close()
+
         if blobs_src is not None and blobs_src.is_file():
             blobs_dst = stage / "recording.jsonl.blobs"
-            if redact_weights:
+            if redact_weights or using_shared:
                 keep_ids, linked_ids = _collect_referenced_blobs(stage)
                 _prune_blobs(blobs_src, blobs_dst, keep_ids, linked_ids)
             else:
@@ -700,7 +814,7 @@ def pack_recording(
             raise
 
     manifest["archive"] = str(out_archive)
-    manifest["archive_sha256"] = hashlib.sha256(out_archive.read_bytes()).hexdigest()
+    manifest["archive_sha256"] = file_sha256(out_archive)
     return manifest
 
 

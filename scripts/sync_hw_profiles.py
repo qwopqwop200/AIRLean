@@ -9,7 +9,6 @@ Usage:
 from __future__ import annotations
 
 import argparse
-import json
 import sys
 from pathlib import Path
 
@@ -32,7 +31,25 @@ END_MARK = "<!-- hw-profiles:end -->"
 
 
 def _lean_str(s: str) -> str:
-    return json.dumps(s, ensure_ascii=False)
+    out = ['"']
+    for ch in s:
+        code = ord(ch)
+        if ch == "\\":
+            out.append("\\\\")
+        elif ch == '"':
+            out.append('\\"')
+        elif ch == "\n":
+            out.append("\\n")
+        elif ch == "\r":
+            out.append("\\r")
+        elif ch == "\t":
+            out.append("\\t")
+        elif code < 0x20 or code == 0x7F:
+            out.append(f"\\u{code:04x}")
+        else:
+            out.append(ch)
+    out.append('"')
+    return "".join(out)
 
 
 def _lean_str_list(items: tuple[str, ...], indent: int = 6) -> str:
@@ -174,9 +191,11 @@ def render_compat_block(profiles: tuple[HardwareProfile, ...]) -> str:
 
 
 def update_compat_doc(text: str, profiles: tuple[HardwareProfile, ...]) -> str:
-    if START_MARK not in text or END_MARK not in text:
+    if START_MARK not in text:
         raise ValueError(f"missing {START_MARK} / {END_MARK} markers in docs/compat.md")
     pre, rest = text.split(START_MARK, 1)
+    if END_MARK not in rest:
+        raise ValueError(f"missing {END_MARK} after {START_MARK} in docs/compat.md")
     _, post = rest.split(END_MARK, 1)
     return pre + render_compat_block(profiles) + post
 

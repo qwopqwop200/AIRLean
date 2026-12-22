@@ -36,20 +36,31 @@ COVERAGE_HINTS: dict[str, str] = {
 }
 
 
-def _source_excerpt(src: str, cwd: str, context: int = 3) -> list[tuple[int, str, bool]] | None:
+def _source_excerpt(
+    src: str,
+    cwd: str,
+    context: int = 3,
+    *,
+    source_root: str | Path | None = None,
+) -> list[tuple[int, str, bool]] | None:
     """Return `[(lineno, text, is_fault_line), ...]` around `src` (`path:line`) if readable
-    and contained within `cwd` (refuses arbitrary paths outside the working directory)."""
+    and contained within `source_root` (or `cwd` when `source_root` is None). Disabled when
+    `sandbox.untrusted()` is active so untrusted findings JSON cannot read arbitrary files."""
+    from airlean.engine import sandbox
+    if sandbox.untrusted():
+        return None
     m = _SRC_LINE.fullmatch((src or "").strip())
     if not m:
         return None
     raw_path = os.path.expanduser(m["path"])
     base = Path(os.path.expanduser(cwd or ".")).resolve()
+    root = Path(os.path.expanduser(str(source_root))).resolve() if source_root is not None else base
     p = Path(raw_path)
     if not p.is_absolute():
         p = base / p
     try:
         rp = p.resolve()
-        rp.relative_to(base)
+        rp.relative_to(root)
     except (OSError, ValueError):
         return None
     if not rp.is_file():
@@ -190,6 +201,7 @@ def markdown_report(
     *,
     diagnostics: list[dict[str, Any]] | None = None,
     perf: dict[str, Any] | None = None,
+    source_root: str | Path | None = None,
 ) -> str:
     """Render a standalone Markdown report from a schema-v1 `airlean-findings` document."""
     gs = groups(doc)
@@ -197,7 +209,7 @@ def markdown_report(
     cnt, sup = _counts(gs)
     c = doc.get("coverage") or {}
     env = doc.get("environment") or {}
-    cwd = doc.get("cwd", ".")
+    cwd = doc.get("cwd") or (str(source_root) if source_root is not None else ".")
 
     lines = [
         f"# AIRLean Report (v{doc.get('airlean_version', '?')})",
@@ -258,7 +270,7 @@ def markdown_report(
         py = (f.get("details") or {}).get("python")
         if isinstance(py, dict) and py.get("at"):
             lines.append(f"- Python call site: `{py['at']}`")
-        src_ex = _source_excerpt(f.get("src") or "", cwd)
+        src_ex = _source_excerpt(f.get("src") or "", cwd, source_root=source_root)
         if src_ex:
             lines += ["", "```metal"]
             for no, text, fault in src_ex:
@@ -641,6 +653,7 @@ def html_report(
     *,
     diagnostics: list[dict[str, Any]] | None = None,
     perf: dict[str, Any] | None = None,
+    source_root: str | Path | None = None,
 ) -> str:
     """Render a self-contained single-file HTML5 report (zero external resources)."""
     gs = groups(doc)
@@ -648,7 +661,7 @@ def html_report(
     cnt, sup = _counts(gs)
     c = doc.get("coverage") or {}
     env = doc.get("environment") or {}
-    cwd = doc.get("cwd", ".")
+    cwd = doc.get("cwd") or (str(source_root) if source_root is not None else ".")
     ver = _e(doc.get("airlean_version", "?"))
     code = int(doc.get("exit_code", 0))
     kinds = sorted({str(g[0]["kind"]) for g in gs})
@@ -756,7 +769,7 @@ def html_report(
         if isinstance(py, dict) and py.get("at"):
             parts.append(f'<div class="kv">python: <code>{_e(py["at"])}</code></div>')
 
-        src_ex = _source_excerpt(f.get("src") or "", cwd)
+        src_ex = _source_excerpt(f.get("src") or "", cwd, source_root=source_root)
         if src_ex:
             code_lines = []
             for no, text, fault in src_ex:

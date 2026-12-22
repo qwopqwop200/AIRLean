@@ -10,11 +10,22 @@ Recording: out/recordings/upstream/<snippet>.jsonl;  report: out/results/upstrea
 """
 from __future__ import annotations
 
+import subprocess
 import sys
 from pathlib import Path
 
 from airlean.errors import ToolError, UsageError
 from airlean.paths import mlx_air_dir, recordings, results
+
+
+def _mlx_version(python: str | None) -> str:
+    py = python or sys.executable
+    p = subprocess.run([py, "-c", "import mlx.core as mx; print(mx.__version__)"],
+                       capture_output=True, text=True, timeout=60)
+    if p.returncode != 0 or not p.stdout.strip():
+        detail = (p.stderr or p.stdout or f"exit {p.returncode}").strip()[-300:]
+        raise ToolError(f"could not query mlx.core.__version__ from {py}: {detail}")
+    return p.stdout.strip().splitlines()[-1]
 
 
 def _sig(idx, kernel):
@@ -26,20 +37,19 @@ def _sig(idx, kernel):
 
 
 def run(snippet: str, *, head_air: str | None = None, python: str | None = None) -> int:
-    import mlx.core as mx
-
     from airlean.engine.pipeline import AirIndex
     from airlean.gpu.check import check_dispatches
     from airlean.record.recorder import record
 
-    old_dir = mlx_air_dir(mx.__version__)
+    mlx_ver = _mlx_version(python)
+    old_dir = mlx_air_dir(mlx_ver)
     head_dir = Path(head_air) if head_air else mlx_air_dir("head")
     if head_air and not head_dir.is_dir():
         raise UsageError(f"--head-air {head_air}: not a directory")
     for d in (old_dir, head_dir):
         if not d.is_dir():
             raise ToolError(f"AIR directory {d} missing; run `airlean setup --mlx-air "
-                            f"{mx.__version__} --mlx-air head`")
+                            f"{mlx_ver} --mlx-air head`")
     old, head = AirIndex([old_dir]), AirIndex([head_dir])
     stem = Path(snippet).stem
     rec = recordings("upstream", stem + ".jsonl")

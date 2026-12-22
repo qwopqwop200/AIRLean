@@ -178,7 +178,9 @@ def run(rec, seq: int | None, *, fingerprint: str | None = None, pid: int | None
     if fingerprint:
         if seq is not None:
             raise UsageError("give either --seq or --fingerprint, not both")
-        hit, seq, pid = resolve_fingerprint_finding(rec, fingerprint, pid=pid, allow_gpu=True)
+        hit, seq, hit_pid = resolve_fingerprint_finding(rec, fingerprint, pid=pid, allow_gpu=True)
+        if hit_pid is not None:
+            pid = hit_pid
         if seq is None:
             raise UsageError(f"finding {fingerprint} ({hit.kind}) has no dispatch sequence number")
         full_fp = finding_fingerprint(hit)

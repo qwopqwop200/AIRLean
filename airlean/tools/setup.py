@@ -106,7 +106,7 @@ def check_math_tables(cl: Checklist) -> None:
     except RuntimeError as e:
         cl.add(None, "math tables", str(e)[:200])
         return
-    if name not in mathtab.KNOWN:
+    if mathtab._want() is None:
         cl.add(None, "math tables", f"not measured on {name}: math functions stay approximate")
         return
     try:

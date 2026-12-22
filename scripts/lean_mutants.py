@@ -743,7 +743,6 @@ def run_mutant(m: Mutant, *, py: str = sys.executable, build_timeout: float = 18
                test_timeout: float = 120.0, proof_only: bool = False) -> MutantResult:
     """Apply `m`, rebuild its Lean target, run its tests, and ALWAYS restore the source file."""
     p = REPO / m.rel_path
-    st = p.stat()
     orig = p.read_text()
     if orig.count(m.old) != 1:
         raise ValueError(f"{m.name}: snippet no longer unique in {m.rel_path}")
@@ -755,16 +754,30 @@ def run_mutant(m: Mutant, *, py: str = sys.executable, build_timeout: float = 18
     built_mutated = False
     try:
         p.write_text(orig.replace(m.old, m.new, 1))
-        b = subprocess.run(
-            [lake, "build", build_target],
-            cwd=LEAN, capture_output=True, text=True, timeout=build_timeout,
-        )
-        if b.returncode != 0:
-            err_line = next(
-                (ln.strip() for ln in (b.stdout + "\n" + b.stderr).splitlines() if "error:" in ln),
-                f"lake build {m.target_exe} exit {b.returncode}",
+        try:
+            b = subprocess.run(
+                [lake, "build", build_target],
+                cwd=LEAN, capture_output=True, text=True, timeout=build_timeout,
             )
-            return MutantResult(m.name, m.group, "killed-proof", time.monotonic() - t0, err_line[:200])
+        except subprocess.TimeoutExpired:
+            return MutantResult(m.name, m.group, "error", time.monotonic() - t0,
+                                f"lake build {m.target_exe} timed out after {build_timeout}s")
+        if b.returncode != 0:
+            combined = b.stdout + "\n" + b.stderr
+            diag_line = next(
+                (ln.strip() for ln in combined.splitlines() if "error:" in ln and ".lean:" in ln),
+                None,
+            )
+            if b.returncode < 0 or diag_line is None:
+                fallback = next(
+                    (ln.strip() for ln in combined.splitlines() if "error:" in ln or ln.strip()),
+                    f"lake build {m.target_exe} exit {b.returncode}",
+                )
+                return MutantResult(
+                    m.name, m.group, "error", time.monotonic() - t0,
+                    f"lake build exit {b.returncode}: {fallback}"[:200],
+                )
+            return MutantResult(m.name, m.group, "killed-proof", time.monotonic() - t0, diag_line[:200])
 
         built_mutated = True
         if proof_only:
@@ -801,8 +814,6 @@ def run_mutant(m: Mutant, *, py: str = sys.executable, build_timeout: float = 18
         if built_mutated:
             subprocess.run([lake, "build", build_target], cwd=LEAN, check=False,
                            capture_output=True, text=True, timeout=build_timeout)
-        else:
-            os.utime(p, ns=(st.st_atime_ns, st.st_mtime_ns))
 
 
 def run_mutants(selected: list[Mutant], *, py: str = sys.executable,

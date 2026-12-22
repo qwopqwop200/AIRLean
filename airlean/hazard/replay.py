@@ -59,11 +59,15 @@ def _replay_launch(q: dict) -> dict:
 
     def changed(fill: int, tpt) -> bool | None:
         """Some byte of a bound buffer changed (None: the command buffer failed)."""
+        sizes: dict = {}
+        for b in d.buffers:
+            key = b.buffer_id or f"__{b.index}"
+            sizes[key] = max(sizes.get(key, 16), b.offset + b.length, b.alloc_length or 0)
         bufs, imgs = {}, {}
         for b in d.buffers:
             key = b.buffer_id or f"__{b.index}"
-            size = max(16, b.offset + b.length, b.alloc_length or 0)
             if key not in bufs:
+                size = sizes[key]
                 img = bytes([(fill + 17 * b.index) & 0xFF]) * size
                 mb = dev.newBufferWithLength_options_(size, Metal.MTLResourceStorageModeShared)
                 mb.contents().as_buffer(size)[:] = img
@@ -290,18 +294,9 @@ def confirm_races(findings: list, dmap: dict, *, runs: int = 64, budget: int = 8
         det["replay"] = r
         target_buf = det.get("buffer")
         diff_bufs = set(r.get("buffers") or ())
-        conflict = str(det.get("conflict") or "")
-        # For write/write the shared buffer itself must differ; for read-involved races
-        # (write/read, read/write, atomic/read, read/atomic) the reader's output buffer may
-        # differ while the shared buffer settles to the writer's final value.
-        if not target_buf or target_buf in diff_bufs:
-            relevant = bool(diff_bufs)
-        elif "read" in conflict:
-            reader = db if conflict.endswith("/read") else da
-            reader_bufs = {b.buffer_id for b in reader.buffers + reader.resources if b.buffer_id}
-            relevant = bool(diff_bufs & reader_bufs)
-        else:
-            relevant = False
+        # Under zero-FP, promote to CONFIRMED only when the racing buffer itself differs
+        # (or any buffer differs when no specific buffer ID was recorded).
+        relevant = (target_buf in diff_bufs) if target_buf else bool(diff_bufs)
         differs = int(r.get("differs") or 0) if relevant else 0
         tier = lean.confirm(["race", f.tier, r.get("status") == "ok", bool(r.get("ref_stable")),
                              differs, det.get("rule") or "dispatch-race"])

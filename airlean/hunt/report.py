@@ -20,16 +20,27 @@ STYLE = ("body{font:13px -apple-system,sans-serif;margin:2em}table{border-collap
          ".reproduced{background:#f6d5d5}.not{background:#d5f0d8}.other{background:#f3eccd}")
 
 
+class _RawCell:
+    """Intentional pre-rendered `<td>...</td>` cell (not escaped again by `_table`)."""
+    __slots__ = ("html",)
+
+    def __init__(self, raw: str):
+        self.html = raw
+
+
 def _table(head, rows) -> str:
     h = "".join(f"<th>{html.escape(str(x))}</th>" for x in head)
-    body = "".join("<tr>" + "".join(c if c.startswith("<td") else f"<td>{html.escape(c)}</td>"
-                                    for c in map(str, r)) + "</tr>" for r in rows)
+    body = "".join(
+        "<tr>" + "".join(c.html if isinstance(c, _RawCell) else f"<td>{html.escape(str(c))}</td>"
+                         for c in r) + "</tr>"
+        for r in rows
+    )
     return f"<table><tr>{h}</tr>{body}</table>"
 
 
-def _cell(status: str, title: str) -> str:
+def _cell(status: str, title: str) -> _RawCell:
     cls = "reproduced" if status == "reproduced" else "not" if status == "not reproduced" else "other"
-    return f'<td class="{cls}" title="{html.escape(title)}">{html.escape(status)}</td>'
+    return _RawCell(f'<td class="{cls}" title="{html.escape(title)}">{html.escape(status)}</td>')
 
 
 def write(db=None) -> str:
@@ -61,12 +72,12 @@ def write(db=None) -> str:
         note = suggestion(con, subj, lib) if lib else ""
         if len(tools) > 1:
             note = (note + "; " if note else "") + "AIRLean commit or macOS differ between these runs"
-        rows.append([subj] + [_cell(o["status"], f"{o['detail']} | {o['at']} | load {o['load']}") if o else "<td></td>"
+        rows.append([subj] + [_cell(o["status"], f"{o['detail']} | {o['at']} | load {o['load']}") if o else ""
                               for o in cells] + [note])
     parts += ["<h2>Fix verification (BUGS.md section A repros)</h2>", _table(["id", *cols, "note"], rows)]
 
-    diffs = con.execute("SELECT o.*, r.args FROM observations o JOIN runs r ON o.run = r.id WHERE r.kind = 'diff' "
-                        "ORDER BY o.rowid DESC LIMIT 300").fetchall()
+    diffs = con.execute("SELECT o.*, r.args FROM observations o JOIN runs r ON o.run = r.id "
+                        "WHERE r.kind IN ('diff', 'target-diff') ORDER BY o.rowid DESC LIMIT 300").fetchall()
     parts += ["<h2>Version differential (latest 300 changes; leads, not findings)</h2>",
               _table(["build", "case", "change", "detail", "at"],
                      [(d["build"], d["subject"], d["status"], d["detail"], d["at"]) for d in diffs])]

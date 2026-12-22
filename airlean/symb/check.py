@@ -271,20 +271,23 @@ def check_all_threads(ll, d, *, budget_s=30, unroll=64, query_conflicts=QUERY_CO
     reproduced them on the witness threadgroup and Lean proved them."""
     from airlean.engine.pipeline import launch_signature
     st = os.stat(ll)
-    dsig = _data_sig(d) if use_cache else None
+    dump_dir = _dump_dir()
+    seal_log = os.environ.get("AIRLEAN_SEAL_LOG", "")
+    cache_ok = bool(use_cache and not dump_dir and not seal_log)
+    dsig = _data_sig(d) if cache_ok else None
     key = (
         (str(ll), st.st_size, st.st_mtime_ns, d.kernel, launch_signature(d),
          dsig, budget_s, unroll, query_conflicts, confirm, confirm_budget_s, attempts)
         if dsig is not None else None
     )
-    hit = _CACHE.get(key) if (use_cache and key is not None) else None
+    hit = _CACHE.get(key) if (cache_ok and key is not None) else None
     if hit is not None:
         return copy.deepcopy(hit)
     symb = {"budget_s": budget_s, "unroll": unroll, "conflicts": query_conflicts,
             "confirm": confirm, "attempts": attempts, "wall_cap": WALL_CAP,
             **({"confirm_budget_s": confirm_budget_s} if confirm_budget_s is not None else {})}
-    if _dump_dir():
-        symb["dump"] = os.path.abspath(_dump_dir())
+    if dump_dir:
+        symb["dump"] = os.path.abspath(dump_dir)
     cb = confirm_budget_s if confirm_budget_s is not None else budget_s
     r = _lean_answer(ll, d, symb, timeout=min(WALL_CAP * budget_s + 2 * cb + 120, 86400))
     try:
@@ -294,7 +297,7 @@ def check_all_threads(ll, d, *, budget_s=30, unroll=64, query_conflicts=QUERY_CO
     except Exception:  # noqa: BLE001
         sample = None
     res = _result(d, r, "all-threads", sample)
-    if use_cache and key is not None:
+    if cache_ok and key is not None:
         _cache_put(key, copy.deepcopy(res))
     return res
 

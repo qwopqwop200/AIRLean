@@ -157,14 +157,20 @@ def bundle(dest: Path, names: tuple[str, ...] | None = None) -> None:
     for host in hosts:
         exe = dest / "bin" / host
         relink(host, exe)
-        (dest / "bin" / f"{host}.airlean").write_text(leanexe.bundle_stamp(exe))
+        stamp = leanexe.bundle_stamp(exe)
+        if not stamp:
+            raise ToolError(f"failed to compute bundle stamp for {exe}")
+        (dest / "bin" / f"{host}.airlean").write_text(stamp)
     leanexe.ensure_shims(dest / "bin", targets)
     real_toolchain = (toolchain / "bin" / "lean").is_file()
     cad_src = _cadical_source(toolchain, real_toolchain=real_toolchain)
     cad_dst = dest / "bin" / "cadical"
     shutil.copyfile(cad_src, cad_dst)
     cad_dst.chmod(0o755)
-    (dest / "bin" / "cadical.airlean").write_text(leanexe.file_sha256(cad_dst) + "\n")
+    cad_sha = leanexe.file_sha256(cad_dst)
+    if not cad_sha:
+        raise ToolError(f"failed to compute SHA-256 for {cad_dst}")
+    (dest / "bin" / "cadical.airlean").write_text(cad_sha + "\n")
     # Bundle third-party license notices for the shipped Lean runtime (Apache-2.0 / LGPL-3.0 GMP /
     # MIT libuv) and CaDiCaL (MIT) inside the macOS arm64 platform wheel.
     lic_dst = dest / "licenses"
@@ -421,6 +427,26 @@ def main(argv: list) -> int:
             print(
                 "build_wheel: tracked working-tree changes present (commit first or pass --allow-dirty):\n"
                 + dirty,
+                file=sys.stderr,
+            )
+            return 1
+        untracked_raw = subprocess.run(
+            ["git", "-C", str(REPO), "ls-files", "--others", "--exclude-standard", "-z", "lean"],
+            capture_output=True, check=True,
+        ).stdout
+        untracked_lean = []
+        for rel in untracked_raw.decode("utf-8", errors="replace").split("\0"):
+            if not rel:
+                continue
+            rel_parts = Path(rel).relative_to("lean").parts
+            if any(part.startswith(".") for part in rel_parts):
+                continue
+            if rel.endswith(".lean") or (len(rel_parts) == 1 and rel_parts[0] in leanexe.LAKE_FILES):
+                untracked_lean.append(rel)
+        if untracked_lean:
+            print(
+                "build_wheel: untracked Lean/lake files under lean/ (commit/remove them or pass --allow-dirty):\n"
+                + "\n".join(sorted(untracked_lean)),
                 file=sys.stderr,
             )
             return 1

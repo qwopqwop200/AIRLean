@@ -506,9 +506,18 @@ def execute_render(st: dict, d: Dispatch, inputs: dict | None, timeout_s: float)
         ptype = int(render.get("primitive_type") or 0)
         vstart = int(render.get("vertex_start") or 0)
         vcount = int(render.get("vertex_count") or 0)
-        icount = max(1, int(render.get("instance_count") or 1))
+        raw_ic = render.get("instance_count")
+        icount = 1 if raw_ic is None else int(raw_ic)
         bvert = int(render.get("base_vertex") or 0)
         binst = int(render.get("base_instance") or 0)
+
+        if draw_kind in ("primitives", "indexed"):
+            if icount < 0:
+                enc.endEncoding()
+                return GpuResult(status="error", error=f"invalid render instance_count {icount}")
+            if icount == 0:
+                enc.endEncoding()
+                return GpuResult(status="ok")
 
         if draw_kind == "primitives":
             if binst != 0 and hasattr(

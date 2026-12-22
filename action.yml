@@ -102,9 +102,9 @@ runs:
           exit 2
         fi
         BASE_TMP="${RUNNER_TEMP:-$(mktemp -d)}"
-        AIRLEAN_DIR="${BASE_TMP}/airlean-action"
+        mkdir -p "$BASE_TMP"
+        AIRLEAN_DIR="$(mktemp -d "${BASE_TMP}/airlean-action.XXXXXX")"
         VENV_DIR="${AIRLEAN_DIR}/venv"
-        mkdir -p "$AIRLEAN_DIR"
         uv venv --python "$INPUT_PYTHON_VERSION" "$VENV_DIR"
         if [ -z "$INPUT_AIRLEAN_VERSION" ]; then
           PKG="airlean"
@@ -168,8 +168,10 @@ runs:
         raw_extra = os.environ.get("INPUT_EXTRA_ARGS", "")
         try:
             extra_tokens = shlex.split(raw_extra) if raw_extra.strip() else []
-        except ValueError:
-            extra_tokens = []
+        except ValueError as exc:
+            print(f"::error::Invalid extra-args input: {exc}", file=sys.stderr)
+            emit({"recording-path": "", "record-exit-code": "2"})
+            raise SystemExit(0)
         if "--allow-empty" in extra_tokens:
             record_flags.append("--allow-empty")
 
@@ -325,6 +327,8 @@ runs:
 
         if use_no_gpu:
             env["AIRLEAN_NO_GPU"] = "1"
+        else:
+            env.pop("AIRLEAN_NO_GPU", None)
 
         cmd = [
             airlean_bin,
@@ -344,9 +348,13 @@ runs:
         analyze_rc = proc.returncode
 
         counts = {"definite": 0, "confirmed": 0, "suspect": 0}
+        notes: list[str] = []
         if findings_path.is_file():
             try:
                 doc = json.loads(findings_path.read_text(encoding="utf-8"))
+                raw_notes = doc.get("notes")
+                if isinstance(raw_notes, list):
+                    notes = [str(n) for n in raw_notes]
                 for finding in doc.get("findings") or []:
                     if not isinstance(finding, dict):
                         continue
@@ -359,10 +367,18 @@ runs:
             except (OSError, ValueError):
                 pass
 
+        extra_has_fail_on = any(
+            tok == "--fail-on" or tok.startswith("--fail-on=") for tok in extra_tokens
+        )
         effective_rc = analyze_rc
-        if fail_on == "none" and effective_rc == 1:
-            effective_rc = 0
-        if effective_rc == 0 and record_rc != 0:
+        if fail_on == "none" and effective_rc == 1 and not extra_has_fail_on:
+            if any(n.startswith("tool failure: ") for n in notes):
+                effective_rc = 4
+            elif any(n.startswith("run not trustworthy: ") for n in notes):
+                effective_rc = 3
+            else:
+                effective_rc = 0
+        if record_rc != 0 and (effective_rc == 0 or (record_rc == 4 and effective_rc == 3)):
             effective_rc = record_rc
 
         emit(

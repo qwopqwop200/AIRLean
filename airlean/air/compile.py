@@ -344,9 +344,15 @@ def _compile_untrusted(flags: list, text: str, include_dirs, stem: str, out: Pat
         (src / f"{stem}.metal").write_text(text)
         _run("metal", [*flags, f"-fmodules-cache-path={mods}", str(src / f"{stem}.metal"), "-o",
                        str(dst / "out.ll")], reads=[src, *include_dirs], writes=[dst, mods], sdk=sdk)
-        tmp = out.with_suffix(f".tmp{os.getpid()}.ll")
-        shutil.copyfile(dst / "out.ll", tmp)
-        os.replace(tmp, out)
+        fd, tmp_s = tempfile.mkstemp(prefix=f".{out.stem}.", suffix=".ll.tmp", dir=out.parent)
+        tmp = Path(tmp_s)
+        try:
+            with os.fdopen(fd, "wb") as dst_f, open(dst / "out.ll", "rb") as src_f:
+                shutil.copyfileobj(src_f, dst_f)
+            os.replace(tmp, out)
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
 
 
 _DBG = re.compile(r",? !dbg !(\d+)")

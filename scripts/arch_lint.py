@@ -65,6 +65,20 @@ def _strip_lean_comments(text: str) -> str:
             in_str = True
             out.append(ch)
             i += 1
+        elif ch == "'" and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] in "_'")):
+            if i + 1 < n and text[i + 1] == "\\":
+                nl = text.find("\n", i + 2)
+                end = text.find("'", i + 3, nl if nl >= 0 else n)
+                if end >= 0:
+                    out.append(text[i : end + 1])
+                    i = end + 1
+                    continue
+            elif i + 2 < n and text[i + 1] not in ("\n", "'") and text[i + 2] == "'":
+                out.append(text[i : i + 3])
+                i += 3
+                continue
+            out.append(ch)
+            i += 1
         elif ch == "/" and nxt == "-":
             depth = 1
             i += 2
@@ -82,9 +96,7 @@ def _check_partial_def_ratchet(root: Path) -> list[str]:
     count = 0
     for p in sorted(lean_dir.rglob("*.lean")):
         cleaned = _strip_lean_comments(p.read_text(encoding="utf-8"))
-        for ln in cleaned.splitlines():
-            if _PARTIAL_RE.search(ln):
-                count += 1
+        count += len(_PARTIAL_RE.findall(cleaned))
     if count > MAX_PARTIAL_DEFS:
         return [
             f"lean/AIRLean partial def count {count} exceeds ratchet {MAX_PARTIAL_DEFS} "
@@ -102,17 +114,33 @@ def _is_dev_module(name: str | None) -> bool:
 def _resolve_import_from(rel: str, node: ast.ImportFrom) -> list[str]:
     """Resolve both absolute and relative `from ... import ...` targets to dotted module names."""
     if node.level == 0:
-        return [node.module] if node.module else []
-    mod_parts = list(Path(rel).with_suffix("").parts)
-    if mod_parts and mod_parts[-1] == "__init__":
-        pkg_parts = mod_parts[:-1]
+        if not node.module:
+            return []
+        prefix = node.module
     else:
+        mod_parts = list(Path(rel).with_suffix("").parts)
         pkg_parts = mod_parts[:-1]
-    up = node.level - 1
-    base = pkg_parts[:-up] if up > 0 else pkg_parts
-    if node.module:
-        return [".".join([*base, node.module])]
-    return [".".join([*base, alias.name]) for alias in node.names if alias.name != "*"]
+        up = node.level - 1
+        base = pkg_parts[:-up] if up > 0 else pkg_parts
+        if not node.module:
+            return [".".join([*base, alias.name]) for alias in node.names if alias.name != "*"]
+        prefix = ".".join([*base, node.module])
+    out = [prefix]
+    for alias in node.names:
+        if alias.name != "*":
+            out.append(f"{prefix}.{alias.name}")
+    return out
+
+
+def _iter_module_level_nodes(stmts: list[ast.stmt]):
+    """Yield AST nodes executed at module/class scope, skipping function/method bodies."""
+    stack: list[ast.AST] = list(reversed(stmts))
+    while stack:
+        node = stack.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        yield node
+        stack.extend(reversed(list(ast.iter_child_nodes(node))))
 
 
 def _check_wheel_import_boundary(root: Path) -> list[str]:
@@ -126,7 +154,7 @@ def _check_wheel_import_boundary(root: Path) -> list[str]:
         tree = ast.parse(p.read_text(encoding="utf-8"), filename=rel)
         reported_nodes: set[int] = set()
         # Check module top-level statements (never allowed, even in allowlisted files)
-        for node in tree.body:
+        for node in _iter_module_level_nodes(tree.body):
             if isinstance(node, ast.Import):
                 for alias in node.names:
                     if _is_dev_module(alias.name):
@@ -187,17 +215,18 @@ def _check_toolerror_mismatch_pairs(root: Path) -> list[str]:
             for h in node.handlers:
                 names = _handler_names(h.type)
                 is_reraise = (
-                    len(h.body) == 1
-                    and isinstance(h.body[0], ast.Raise)
-                    and h.body[0].exc is None
+                    bool(h.body)
+                    and isinstance(h.body[-1], ast.Raise)
+                    and h.body[-1].exc is None
                 )
+                catches_all = h.type is None or "Exception" in names or "BaseException" in names
                 if "Mismatch" in names and is_reraise:
                     saw_mismatch = True
                 if "ToolError" in names and is_reraise:
                     saw_tool_reraise = True
-                if "Exception" in names and saw_tool_reraise and not saw_mismatch:
+                if catches_all and saw_tool_reraise and not saw_mismatch:
                     errors.append(
-                        f"{rel}:{h.lineno}: `except ToolError: raise` before `except Exception:` "
+                        f"{rel}:{h.lineno}: `except ToolError: raise` before broad `except` "
                         "omits `Mismatch`"
                     )
     return errors

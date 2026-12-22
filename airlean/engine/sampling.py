@@ -12,6 +12,8 @@ def _tg_head(d, opt, seed: int, tg_sample):
     tpg = d.threadgroups_per_grid()
     X, Y, Z = (list(tpg) + [1, 1, 1])[:3]
     total = X * Y * Z
+    if total == 0 or 0 in d.threads_per_threadgroup or 0 in d.threads_per_grid():
+        return [], (X, Y, Z), {}, False, None
     if isinstance(tg_sample, (list, tuple)):
         out = []
         for c in tg_sample:
@@ -73,6 +75,8 @@ def shape_tgs(d, tpg) -> list:
     T = (list(d.threads_per_threadgroup) + [1, 1, 1])[:3]
     G = (list(d.threads_per_grid()) + [1, 1, 1])[:3]
     Tn = T[0] * T[1] * T[2]
+    if Tn == 0:
+        return []
     out = []
 
     def add(c):

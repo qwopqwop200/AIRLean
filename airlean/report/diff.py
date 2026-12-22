@@ -238,6 +238,7 @@ def diff_documents(
                     "old_tier": old_item["tier"],
                     "new_tier": item["tier"],
                     "direction": "upgraded" if new_rank < old_rank else "downgraded",
+                    "suppressed": item["suppressed"],
                 })
             else:
                 unchanged.append(item)
@@ -284,9 +285,15 @@ def diff_exit_code(
     0 otherwise.
     """
     for f in result["added"]:
+        sup = str(f.get("suppressed") or "")
+        if sup and not sup.startswith(BASELINE_SUPPRESSED_PREFIX):
+            continue
         if f["tier"] in fail_on:
             return FINDINGS
     for t in result["tier_changes"]:
+        sup = str(t.get("suppressed") or "")
+        if sup and not sup.startswith(BASELINE_SUPPRESSED_PREFIX):
+            continue
         if t["direction"] == "upgraded" and t["new_tier"] in fail_on:
             return FINDINGS
     if fail_on_coverage_drop and result["coverage"]["dropped"]:

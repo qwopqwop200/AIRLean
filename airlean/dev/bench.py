@@ -1140,16 +1140,21 @@ def run_large(case: Case, timeout: float) -> Result:
     cpu = one("cpu") if gpu[0][0] is False else (None, "not run")
     fails = sum(1 for g in gpu if g[0] is False)
     r.findings = [{"gpu": [list(g) for g in gpu], "cpu": list(cpu)}]
-    from airlean.lean import observed
+    from airlean.lean import observed, seal
     ok = fails == 3 and cpu[0] is True
-    if ok:      # Lean decides it
-        ok, r.findings[0]["lean"] = observed.decide("large-tensor", {"gpu": [g[0] for g in gpu], "cpu": cpu[0]})
-    if ok:
-        r.status, r.stage, r.tier = DETECTED, "large", "CONFIRMED"
-    elif fails or any(g[0] is None for g in gpu):
-        r.status, r.stage, r.tier = SUSPECT_ONLY, "large", "SUSPECT"
-    else:
-        r.status = MISSED
+    with seal.ensure_session() as (seal_log, _owned):
+        if ok:      # Lean decides it
+            ok, r.findings[0]["lean"] = observed.decide("large-tensor", {"gpu": [g[0] for g in gpu], "cpu": cpu[0]})
+        if ok:
+            r.status, r.stage, r.tier = DETECTED, "large", "CONFIRMED"
+            r.findings[0]["tier"] = r.tier.lower()
+            seal.verify_dict_records(r.findings, seal_log, source="large-tensor",
+                                     kind_fn=lambda _r: "large-tensor")
+        elif fails or any(g[0] is None for g in gpu):
+            r.findings[0]["tier"] = "suspect"
+            r.status, r.stage, r.tier = SUSPECT_ONLY, "large", "SUSPECT"
+        else:
+            r.status = MISSED
     r.detail = f"GPU failures {fails}/{len(gpu)}; CPU {cpu[0]}"
     return r
 
@@ -1320,11 +1325,15 @@ def run_sentinel_variant(case: Case, timeout: float) -> Result:
     out_file.unlink(missing_ok=True)
     worker = (
         "import json, sys; from airlean.dispatch import Finding; "
+        "from airlean.fuzz import ops; "
         "from airlean.fuzz.sentinel_variant import cases_for_lead, run_variant_cases; "
         "leads = [Finding(**d) for d in json.loads(open(sys.argv[1]).read())]; "
         "cases = [c for l in leads for c in cases_for_lead(l, lib=sys.argv[2])]; "
+        "reg = ops.registry(); "
+        "supported = sum(1 for c in cases if (sys.argv[2], c.op) in reg); "
         "recs = run_variant_cases(cases, sys.argv[2], sys.argv[3]); "
-        "open(sys.argv[4], 'w').write(json.dumps({'cases': len(cases), 'records': recs}, default=str))"
+        "open(sys.argv[4], 'w').write(json.dumps({'cases': len(cases), 'supported': supported, "
+        "'records': recs}, default=str))"
     )
     rc, tail = _run([VENVS[case.venv], "-c", worker, str(leads_file), lib, str(wd / "fuzz"), str(out_file)], timeout)
     if rc == TOOL:
@@ -1334,10 +1343,13 @@ def run_sentinel_variant(case: Case, timeout: float) -> Result:
         return r
     out = json.loads(out_file.read_text())
     recs = out.get("records") or []
-    r.detail = f"{len(leads)} sentinel lead(s), {out.get('cases', 0)} variant case(s), {len(recs)} triage record(s)"
+    n_cases = out.get("cases", 0)
+    n_supported = out.get("supported", n_cases)
+    r.detail = f"{len(leads)} sentinel lead(s), {n_cases} variant case(s), {len(recs)} triage record(s)"
     conf = [x for x in recs if x.get("tier") == "confirmed"]
     if case.control:
-        r.status = control_status(bool(conf), True)
+        analysed = rc == 0 and 0 < n_supported == n_cases
+        r.status = control_status(bool(conf), analysed)
         r.findings = conf
         return r
     if conf:

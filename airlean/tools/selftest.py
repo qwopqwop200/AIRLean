@@ -122,13 +122,13 @@ def _wheel_manifest() -> dict:
     from airlean import cli
     env = cli.host_environment()
     libs = [f"python {platform.python_version()}"]
-    for mod in ("mlx", "torch", "numpy"):
-        if importlib.util.find_spec(mod):
+    for lib, mod in (("mlx", "mlx.core"), ("torch", "torch"), ("numpy", "numpy")):
+        if importlib.util.find_spec(lib):
             try:
-                v = getattr(__import__(mod), "__version__", "?")
+                v = getattr(importlib.import_module(mod), "__version__", "?")
             except Exception:  # noqa: BLE001
                 v = "?"
-            libs.append(f"{mod} {v}")
+            libs.append(f"{lib} {v}")
     return {"airlean": env.get("airlean_commit") or "wheel",
             "gpu": env.get("gpu") or "unknown",
             "macos": f"{env.get('macos') or '?'} ({env.get('macos_build') or '?'})",

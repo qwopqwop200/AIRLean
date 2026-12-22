@@ -72,7 +72,7 @@ def _lean_sem(f, det) -> str | None:
 def _lean_symb(f, det) -> str | None:
     if f.tier == CONFIRMED and det.get("observed") == "gpu-validation":
         return None
-    if "symbcheck" in det:
+    if isinstance(det.get("symbcheck"), str) and det["symbcheck"].startswith("valid"):
         return None
     return "symbcheck did not decide it"
 

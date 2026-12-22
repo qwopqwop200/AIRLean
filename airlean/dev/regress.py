@@ -45,12 +45,44 @@ def _fmt(f):
     return f"[{f.tier}] {f.kind} @ {f.kernel}:{f.line} ({src}) {f.message[:110]}"
 
 
+def _analyze_fixed_air(ds, rec, fixed_index, *, sem_time_limit: float, status: RunStatus, label: str) -> list:
+    from collections import Counter
+
+    from airlean.analyze import _cap_untested_builds, _run_builds, certificates, launches_file
+    from airlean.dispatch import finding_order
+    from airlean.engine.findings import gate_preview, guard_tiers
+    from airlean.engine.pipeline import analyze_all, apple_origin, cap_apple, summarize, tag_code
+    from airlean.engine.runopts import SemOptions
+    from airlean.engine.verify import lean_replay, replayed
+    from airlean.lean import seal
+
+    stats: Counter = Counter()
+    tool_failures: list[str] = []
+    apple = {d.key(): why for d in ds if (why := apple_origin(d))}
+    with seal.session() as seal_log:
+        reps = analyze_all(ds, fixed_index, prefer_index=True, options=SemOptions(time_limit=sem_time_limit))
+        for r in reps:
+            tag_code(r.findings, r.dispatch)
+            cap_apple(r.findings, apple)
+        findings = summarize(reps)["findings"]
+        if fs := [f for f in findings if replayed(f)]:
+            with launches_file(rec, ds, {f.witness for f in fs}) as path:
+                lean_replay(fs, certificates(fs, ds, ds, reps, path, keep=replayed), stats, tool_failures)
+        cap_apple(findings, apple)
+        _cap_untested_builds(findings, _run_builds(rec, False))
+        gate_preview(findings, False)
+        findings = guard_tiers(sorted(findings, key=finding_order), stats)
+        seal.verify_seals(findings, seal_log)
+    status.tool_failures += [f"{label} (fixed-air): {x}" for x in tool_failures]
+    return findings
+
+
 def run(lib: str = "all", *, only=None, controls: bool = True, reuse: bool = False,
         gpu: bool = True, sem: bool = True, fixed_air: str | None = None, repeats: int = 3,
         sem_time_limit: float = 180, workers: int = 8, python: str | None = None) -> int:
     from airlean.analyze import Options, run_pipeline
     from airlean.dispatch import load_jsonl
-    from airlean.engine.pipeline import AirIndex, analyze_all, summarize
+    from airlean.engine.pipeline import AirIndex
     from airlean.record.recorder import record
 
     rows, failed, status = [], 0, RunStatus()
@@ -106,8 +138,9 @@ def run(lib: str = "all", *, only=None, controls: bool = True, reuse: bool = Fal
                 row["expect"] = expect
                 ok = (bool(bugs) if expect == "bug" else not bugs if expect == "none" else True)
                 if fixed_index is not None and L == "mlx" and kind == "bug":
-                    s = summarize(analyze_all(ds, fixed_index, prefer_index=True))
-                    fb = _bugs(s["findings"])
+                    fixed_findings = _analyze_fixed_air(ds, rec, fixed_index, sem_time_limit=sem_time_limit,
+                                                        status=status, label=f"{L}:{name}")
+                    fb = _bugs(fixed_findings)
                     row["fixed"] = [_fmt(f) for f in fb]
                     if expect == "bug" and fb:
                         ok = False

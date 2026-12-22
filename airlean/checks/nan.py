@@ -782,7 +782,7 @@ def cmd_nan_origin(a) -> int:
     from airlean.record.recorder import record
     words = ([a.input] if a.input else []) + list(a.cmd or [])
     rec = None
-    if words and words[0].endswith(".jsonl") and len(words[0].split()) == 1:
+    if words and words[0].endswith(".jsonl"):
         rec = Path(words[0])
         if words[1:]:                       # options after the recording: `REC.jsonl --instr`
             a.usage_parser.parse_args(words[1:], namespace=a)
@@ -854,12 +854,21 @@ def _difference(got, want, rtol: float, atol: float) -> dict:
         return {"new_nonfinite": 0, "over": 1, "max_abs": float("inf"), "shape": True}
     if not g.is_floating_point():
         return {"new_nonfinite": 0, "over": int((g != want).sum()), "max_abs": 0.0}
+    if g.device.type == "mps":
+        g, want = g.cpu(), want.cpu()
     gf, wf = torch.isfinite(g), torch.isfinite(want)
     both = gf & wf
-    diff = (g.double() - want.double()).abs()
-    over = both & (diff > atol + rtol * want.double().abs())
-    return {"new_nonfinite": int((~gf & wf).sum()), "over": int(over.sum()) + int((gf & ~wf).sum()),
-            "max_abs": float(diff[both].max()) if both.any() else 0.0}
+    g64, w64 = g.double(), want.double()
+    diff = (g64 - w64).abs()
+    over = both & (diff > atol + rtol * w64.abs())
+    nf_mismatch = (~gf & ~wf) & ~((torch.isnan(g) & torch.isnan(want)) | (g == want))
+    has_nf_mismatch = bool(nf_mismatch.any())
+    max_abs = float("inf") if has_nf_mismatch else (float(diff[both].max()) if both.any() else 0.0)
+    return {
+        "new_nonfinite": int((~gf & wf).sum()),
+        "over": int(over.sum()) + int((gf & ~wf).sum()) + int(nf_mismatch.sum()),
+        "max_abs": max_abs,
+    }
 
 
 def compare_modules(model, *args, device: str = "mps", reference: str = "cpu",

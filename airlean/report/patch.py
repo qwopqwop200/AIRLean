@@ -224,7 +224,9 @@ def _guard(lines: list, d: Dispatch, f, ll) -> list:
     if arg["kind"] != "buffer" or bind is None:
         return []
     (size,) = gep_alloc_sizes(ll, [s["gep_line"]])
-    n = (bind.logical_length or bind.length) // size if size else 0
+    if not size or size <= 0:
+        return []
+    n = (bind.logical_length or bind.length) // size
     ok, do, join, v = (f"{P}.ok", f"{P}.do", f"{P}.join", f"{P}.v")
     text = lines[f.line - 1]
     idx = _ref(s["idx"])

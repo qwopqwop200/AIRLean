@@ -96,16 +96,23 @@ def _references(upstream: str) -> list[dict[str, str]]:
     refs: list[dict[str, str]] = [{"type": "ADVISORY", "url": BUGS_MD_URL}]
     seen = {BUGS_MD_URL}
     text = upstream or ""
+    matches = sorted(
+        [("issue", m) for m in _GH_ISSUE_RE.finditer(text)]
+        + [("pr", m) for m in _GH_PARENS_PR_RE.finditer(text)],
+        key=lambda item: item[1].start(),
+    )
     last_repo: str | None = None
-    for repo, sep, num in _GH_ISSUE_RE.findall(text):
-        last_repo = repo
-        kind_path = "pull" if "PR" in sep else "issues"
-        url = f"https://github.com/{repo}/{kind_path}/{num}"
-        if url not in seen:
-            seen.add(url)
-            refs.append({"type": "FIX" if kind_path == "pull" else "REPORT", "url": url})
-    if last_repo:
-        for pr_num in _GH_PARENS_PR_RE.findall(text):
+    for kind, m in matches:
+        if kind == "issue":
+            repo, sep, num = m.group(1), m.group(2), m.group(3)
+            last_repo = repo
+            kind_path = "pull" if "PR" in sep else "issues"
+            url = f"https://github.com/{repo}/{kind_path}/{num}"
+            if url not in seen:
+                seen.add(url)
+                refs.append({"type": "FIX" if kind_path == "pull" else "REPORT", "url": url})
+        elif last_repo:
+            pr_num = m.group(1)
             url = f"https://github.com/{last_repo}/pull/{pr_num}"
             if url not in seen:
                 seen.add(url)
@@ -142,6 +149,16 @@ def to_osv_records(bugs: list[dict[str, Any]] | None = None) -> list[dict[str, A
             }
         else:
             g = grouped[key]
+            if not g["title"] and row.get("title"):
+                g["title"] = str(row["title"])
+            if not g["upstream"] and row.get("upstream"):
+                g["upstream"] = str(row["upstream"])
+            if not g["macos"] and row.get("macos"):
+                g["macos"] = list(row["macos"])
+            la = row.get("last_affected")
+            if la:
+                if not g["last_affected"] or _v3(str(la)) > _v3(str(g["last_affected"])):
+                    g["last_affected"] = la
             for k in row.get("kernels") or []:
                 if k not in g["kernels"]:
                     g["kernels"].append(k)
@@ -173,12 +190,22 @@ def to_osv_records(bugs: list[dict[str, Any]] | None = None) -> list[dict[str, A
             if g["macos"][1]:
                 events.append({"fixed": str(g["macos"][1])})
         else:
-            events.append({"introduced": "0"})
             if g["fixed"]:
+                by_branch: dict[tuple[int, int], tuple[tuple[int, int, int], str]] = {}
                 for fv in g["fixed"]:
-                    events.append({"fixed": str(fv)})
-            elif g["last_affected"]:
-                events.append({"last_affected": str(g["last_affected"])})
+                    s = str(fv)
+                    v3 = _v3(s)
+                    br = (v3[0], v3[1])
+                    if br not in by_branch or v3 < by_branch[br][0]:
+                        by_branch[br] = (v3, s)
+                for idx, (br, (_v3val, fv_s)) in enumerate(sorted(by_branch.items())):
+                    intro = "0" if idx == 0 else f"{br[0]}.{br[1]}.0"
+                    events.append({"introduced": intro})
+                    events.append({"fixed": fv_s})
+            else:
+                events.append({"introduced": "0"})
+                if g["last_affected"]:
+                    events.append({"last_affected": str(g["last_affected"])})
 
         details = (
             f"{g['title']}. "

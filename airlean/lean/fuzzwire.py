@@ -33,9 +33,22 @@ def run(lines: list) -> list:
     the verdict on the CPU's value, when the request has one)."""
     if not lines:
         return []
+    clean = []
+    for req in lines:
+        if not isinstance(req, str):
+            raise ToolError(f"fuzzcheck request must be str, got {type(req).__name__}")
+        if req.endswith("\r\n"):
+            body = req[:-2]
+        elif req.endswith("\n"):
+            body = req[:-1]
+        else:
+            body = req
+        if not body.strip() or "\n" in body or "\r" in body:
+            raise ToolError(f"fuzzcheck request must be a single non-empty line: {req[:120]!r}")
+        clean.append(body)
     out = []
     try:
-        for line in leanexe.run("fuzzcheck", lines, timeout=600):
+        for line in leanexe.run("fuzzcheck", clean, timeout=600):
             head, _, why = line.partition(" why=")
             t = head.split()
             if t[1] not in ("confirmed", "within", "unchecked"):

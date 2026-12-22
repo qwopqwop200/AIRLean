@@ -75,7 +75,7 @@ def host_id() -> str:
 
 
 @functools.lru_cache(maxsize=4096)
-def _file_hash(path: str, size: int, mtime: int) -> str:
+def _file_hash(path: str, size: int, mtime: int, ino: int) -> str:
     with open(path, "rb") as fh:
         return hashlib.file_digest(fh, "sha256").hexdigest()[:32]
 
@@ -97,7 +97,7 @@ def _regular_file_hash(lp: str) -> str | None:
         st = os.stat(lp)
         if not _stat.S_ISREG(st.st_mode):
             return None
-        return _file_hash(lp, st.st_size, st.st_mtime_ns)
+        return _file_hash(lp, st.st_size, st.st_mtime_ns, st.st_ino)
     except (OSError, ValueError):
         return None
 
@@ -303,21 +303,45 @@ def get(key: str | None) -> dict:
         return {}
 
 
+def _acquire_put_lock(lock_path: Path) -> int:
+    import fcntl
+    while True:
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            st_fd = os.fstat(fd)
+            try:
+                st_path = os.stat(lock_path)
+            except FileNotFoundError:
+                os.close(fd)
+                continue
+            if (st_fd.st_dev, st_fd.st_ino) == (st_path.st_dev, st_path.st_ino):
+                return fd
+        except BaseException:
+            os.close(fd)
+            raise
+        os.close(fd)
+
+
 def put(key: str | None, part: str, value: dict) -> None:
     """Store `value` as part `part` ("a" or "b") of the entry under `key`."""
     if not key:
         return
     p = _path(key)
-    e = get(key)
-    e[part] = value
-    p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_name(f"{p.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    fd = _acquire_put_lock(p.parent / ".put.lock")
     try:
-        tmp.write_text(json.dumps(e))
-        os.replace(tmp, p)
-    except BaseException:
-        tmp.unlink(missing_ok=True)
-        raise
+        e = get(key)
+        e[part] = value
+        tmp = p.with_name(f"{p.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+        try:
+            tmp.write_text(json.dumps(e))
+            os.replace(tmp, p)
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
+    finally:
+        os.close(fd)
 
 
 def finding(x: dict, d: Dispatch) -> Finding:

@@ -182,9 +182,9 @@ def tested_build() -> Check:
         name, family = "unknown GPU", None
     mac, bld = macos(), macos_build()
     here = _fmt_build(family, mac, bld, name)
-    if (family, mac, bld, name) in TESTED:
-        prof = profile_for(family or "", mac, bld, name)
-        if prof is not None and not prof.is_full:
+    prof = profile_for(family or "", mac, bld, name)
+    if prof is not None:
+        if not prof.is_full:
             return Check(
                 OK, what,
                 f"{here} (partial profile: {len(prof.verified_rules)}/{len(MEASURED_RULES)} measured rules)",

@@ -170,8 +170,8 @@ def _decode_component_transform(raw: bytes) -> np.ndarray:
     )
     shear_scale = np.array(
         [
-            [sx, sh_xy * sy, sh_xz * sz],
-            [0.0, sy, sh_yz * sz],
+            [sx, sh_xy, sh_xz],
+            [0.0, sy, sh_yz],
             [0.0, 0.0, sz],
         ],
         dtype=np.float64,
@@ -204,6 +204,19 @@ def _decode_strided_vec3(raw: bytes, fmt: int, stride: int, max_count: int | Non
     )
 
 
+def _is_indexed_triangle(g: dict[str, Any]) -> bool:
+    return g.get("index_type") is not None or ("index_b64" in g and g["index_b64"] is not None)
+
+
+def _req_int(d: dict[str, Any], key: str) -> int | None:
+    if key not in d:
+        return None
+    v = d[key]
+    if v is None or isinstance(v, bool) or not isinstance(v, (int, np.integer)):
+        return None
+    return int(v)
+
+
 def _decode_triangle_geom(g: dict[str, Any]) -> TriangleMesh:
     tri_count = int(g["triangle_count"])
     if tri_count == 0:
@@ -214,7 +227,9 @@ def _decode_triangle_geom(g: dict[str, Any]) -> TriangleMesh:
     vraw = base64.b64decode(g["vertex_b64"])
     verts = _decode_strided_vec3(vraw, vfmt, stride)
 
-    if "index_b64" in g:
+    if _is_indexed_triangle(g):
+        if not g.get("index_b64"):
+            raise ValueError("indexed triangle geometry missing index_b64")
         iraw = base64.b64decode(g["index_b64"])
         idt = np.dtype("<u2") if int(g.get("index_type", MTL_INDEX_UINT32)) == MTL_INDEX_UINT16 else np.dtype("<u4")
         idx = np.frombuffer(iraw[: tri_count * 3 * idt.itemsize], dtype=idt).reshape(tri_count, 3)
@@ -225,7 +240,7 @@ def _decode_triangle_geom(g: dict[str, Any]) -> TriangleMesh:
         tris = verts[: tri_count * 3].reshape(tri_count, 3, 3)
         v0, v1, v2 = tris[:, 0].copy(), tris[:, 1].copy(), tris[:, 2].copy()
 
-    if "transform_b64" in g:
+    if g.get("transform_b64"):
         row_major = int(g.get("transform_layout", 0)) == 1
         xf = _decode_transform4x3(base64.b64decode(g["transform_b64"]), row_major=row_major)
         lin, tr = xf[:, :3], xf[:, 3]
@@ -270,7 +285,11 @@ def _decode_curve_geom(g: dict[str, Any]) -> CurveGeometry:
             seg_cp_count, z, z, np.zeros(3), np.zeros(3),
         )
     cp_fmt = int(g.get("control_point_format", MTL_ATTR_FLOAT3))
-    cp_stride = int(g.get("control_point_stride", 12))
+    if cp_fmt not in _FMT_SPEC:
+        raise ValueError(f"unsupported curve control_point_format {cp_fmt}")
+    cp_dt, cp_comps = _FMT_SPEC[cp_fmt]
+    raw_cp_stride = g.get("control_point_stride")
+    cp_stride = cp_dt.itemsize * cp_comps if raw_cp_stride is None else int(raw_cp_stride)
     cps = _decode_strided_vec3(base64.b64decode(g["control_point_b64"]), cp_fmt, cp_stride, max_count=cp_count)
 
     rad_fmt = int(g.get("radius_format", MTL_ATTR_FLOAT))
@@ -748,15 +767,28 @@ def _geom_replayable(g: Any) -> bool:
         return False
     gtype = g.get("geom_type", "triangle")
     if gtype in ("triangle", "motion_triangle"):
-        if int(g.get("vertex_format", -1)) not in _FMT_SPEC:
+        vfmt = _req_int(g, "vertex_format")
+        if vfmt is None or vfmt not in _FMT_SPEC:
             return False
-        if int(g.get("triangle_count", 0)) > 0 and not g.get("vertex_b64"):
+        dt, comps = _FMT_SPEC[vfmt]
+        tri_count = _req_int(g, "triangle_count")
+        if tri_count is None or tri_count < 0:
+            return False
+        vstride = _req_int(g, "vertex_stride")
+        if vstride is None or vstride < dt.itemsize * comps:
+            return False
+        if tri_count > 0 and not g.get("vertex_b64"):
+            return False
+        if tri_count > 0 and _is_indexed_triangle(g) and not g.get("index_b64"):
             return False
         return True
     if gtype in ("bounding_box", "motion_bounding_box"):
+        bb_count = _req_int(g, "bounding_box_count")
+        if bb_count is None or bb_count < 0:
+            return False
         if int(g.get("bounding_box_stride", 24)) < 24:
             return False
-        if int(g.get("bounding_box_count", 0)) > 0 and not g.get("bounding_box_b64"):
+        if bb_count > 0 and not g.get("bounding_box_b64"):
             return False
         return True
     if gtype in ("curve", "motion_curve"):
@@ -784,13 +816,18 @@ def _desc_replayable(desc: Any) -> bool:
             return False
         return all(_geom_replayable(g) for g in geoms)
     if kind == "instance":
-        itype = int(desc.get("instance_type", -1))
-        if itype not in (MTL_INSTANCE_TYPE_DEFAULT, MTL_INSTANCE_TYPE_USER_ID, MTL_INSTANCE_TYPE_MOTION):
+        itype = _req_int(desc, "instance_type")
+        if itype is None or itype not in (
+            MTL_INSTANCE_TYPE_DEFAULT, MTL_INSTANCE_TYPE_USER_ID, MTL_INSTANCE_TYPE_MOTION
+        ):
             return False
         blases = desc.get("blases")
         if not isinstance(blases, list) or not blases:
             return False
-        if int(desc.get("instance_count", 0)) > 0 and not desc.get("instances_b64"):
+        icount = _req_int(desc, "instance_count")
+        if icount is None or icount < 0:
+            return False
+        if icount > 0 and not desc.get("instances_b64"):
             return False
         if itype == MTL_INSTANCE_TYPE_MOTION and int(desc.get("motion_transform_count", 0)) > 0:
             if not desc.get("motion_transforms_b64"):
@@ -850,14 +887,16 @@ def _build_primitive_geom_desc(Metal, dev, g: dict[str, Any], keep: list[Any], *
             gd.setVertexFormat_(int(g["vertex_format"]))
         gd.setTriangleCount_(tri_count)
         gd.setOpaque_(bool(g.get("opaque", True)))
-        if "index_b64" in g:
+        if _is_indexed_triangle(g) and tri_count > 0 and not g.get("index_b64"):
+            raise ValueError("indexed triangle geometry missing index_b64")
+        if g.get("index_b64"):
             iraw = base64.b64decode(g["index_b64"])
             ibuf = _new_shared_buf(Metal, dev, iraw)
             keep.append(ibuf)
             gd.setIndexBuffer_(ibuf)
             gd.setIndexBufferOffset_(0)
             gd.setIndexType_(int(g.get("index_type", MTL_INDEX_UINT32)))
-        if "transform_b64" in g and hasattr(gd, "setTransformationMatrixBuffer_"):
+        if g.get("transform_b64") and hasattr(gd, "setTransformationMatrixBuffer_"):
             xraw = base64.b64decode(g["transform_b64"])
             xbuf = _new_shared_buf(Metal, dev, xraw)
             keep.append(xbuf)
@@ -899,11 +938,23 @@ def _build_primitive_geom_desc(Metal, dev, g: dict[str, Any], keep: list[Any], *
             gd.setControlPointBufferOffset_(0)
             gd.setRadiusBuffer_(rbuf)
             gd.setRadiusBufferOffset_(0)
+        cp_fmt = int(g.get("control_point_format", MTL_ATTR_FLOAT3))
+        if cp_fmt not in _FMT_SPEC:
+            raise ValueError(f"unsupported curve control_point_format {cp_fmt}")
+        cp_dt, cp_comps = _FMT_SPEC[cp_fmt]
+        rad_fmt = int(g.get("radius_format", MTL_ATTR_FLOAT))
+        if rad_fmt not in _RAD_FMT_SPEC:
+            raise ValueError(f"unsupported curve radius_format {rad_fmt}")
+        rad_dt = _RAD_FMT_SPEC[rad_fmt]
+        raw_cp_stride = g.get("control_point_stride")
+        cp_stride = cp_dt.itemsize * cp_comps if raw_cp_stride is None else int(raw_cp_stride)
+        raw_rad_stride = g.get("radius_stride")
+        rad_stride = rad_dt.itemsize if raw_rad_stride is None else int(raw_rad_stride)
         gd.setControlPointCount_(int(g.get("control_point_count", 0)))
-        gd.setControlPointStride_(int(g.get("control_point_stride", 12)))
-        gd.setControlPointFormat_(int(g.get("control_point_format", MTL_ATTR_FLOAT3)))
-        gd.setRadiusFormat_(int(g.get("radius_format", MTL_ATTR_FLOAT)))
-        gd.setRadiusStride_(int(g.get("radius_stride", 4)))
+        gd.setControlPointStride_(cp_stride)
+        gd.setControlPointFormat_(cp_fmt)
+        gd.setRadiusFormat_(rad_fmt)
+        gd.setRadiusStride_(rad_stride)
         gd.setIndexBuffer_(ibuf)
         gd.setIndexBufferOffset_(0)
         gd.setIndexType_(int(g.get("index_type", MTL_INDEX_UINT32)))
@@ -1100,15 +1151,19 @@ def _infer_buffer_layout(length: int, n_threads: int, raw: bytes | None, hint: d
         arr = np.frombuffer(raw[: min(len(raw), 1024)], dtype="<f4")
         if np.all(np.isfinite(arr)):
             if length >= 32 and length % 32 == 0 and len(arr) >= 8:
-                dirs = arr.reshape(-1, 8)[:, 4:7]
-                norms = np.linalg.norm(dirs, axis=1)
-                if np.any((norms > 1e-4) & (norms < 1e4)):
-                    return "ray_f4_f4"
+                n8 = len(arr) // 8
+                if n8 > 0:
+                    dirs = arr[: n8 * 8].reshape(n8, 8)[:, 4:7]
+                    norms = np.linalg.norm(dirs, axis=1)
+                    if np.any((norms > 1e-4) & (norms < 1e4)):
+                        return "ray_f4_f4"
             if length >= 24 and length % 24 == 0 and len(arr) >= 6:
-                dirs = arr.reshape(-1, 6)[:, 3:6]
-                norms = np.linalg.norm(dirs, axis=1)
-                if np.any((norms > 1e-4) & (norms < 1e4)):
-                    return "ray_f3_f3"
+                n6 = len(arr) // 6
+                if n6 > 0:
+                    dirs = arr[: n6 * 6].reshape(n6, 6)[:, 3:6]
+                    norms = np.linalg.norm(dirs, axis=1)
+                    if np.any((norms > 1e-4) & (norms < 1e4)):
+                        return "ray_f3_f3"
             if length >= 16 and length % 16 == 0:
                 return "origin_f4"
             if length >= 12 and length % 12 == 0:

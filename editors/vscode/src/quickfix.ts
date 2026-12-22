@@ -14,30 +14,68 @@ export function buildWorkspaceEdit(
   edits: TextPatchEdit[]
 ): vscode.WorkspaceEdit {
   const wsEdit = new vscode.WorkspaceEdit();
+  if (edits.length === 0) {
+    return wsEdit;
+  }
+
+  const lineCount = document.lineCount;
+  const ascending = [...edits].sort((a, b) => a.startLine - b.startLine);
+  for (let i = 0; i < ascending.length; i += 1) {
+    const e = ascending[i];
+    if (
+      !Number.isInteger(e.startLine) ||
+      !Number.isInteger(e.deleteCount) ||
+      e.startLine < 1 ||
+      e.deleteCount < 0
+    ) {
+      throw new Error(`Invalid patch edit bounds: startLine=${e.startLine}, deleteCount=${e.deleteCount}`);
+    }
+    const zeroStart = e.startLine - 1;
+    if (zeroStart > lineCount || zeroStart + e.deleteCount > lineCount) {
+      throw new Error(
+        `Patch edit out of range: line ${e.startLine}..${e.startLine + Math.max(e.deleteCount, 1) - 1} (file has ${lineCount} lines)`
+      );
+    }
+    if (i > 0) {
+      const prev = ascending[i - 1];
+      const prevEnd = prev.startLine + prev.deleteCount - 1;
+      if (
+        (prev.deleteCount > 0 && e.startLine <= prevEnd) ||
+        (prev.deleteCount === 0 && e.startLine === prev.startLine)
+      ) {
+        throw new Error(`Overlapping patch edits at line ${e.startLine}`);
+      }
+    }
+  }
+
   // Apply from bottom to top so ranges never shift against one another
-  const ordered = [...edits].sort((a, b) => b.startLine - a.startLine);
+  const ordered = [...ascending].reverse();
+  const eol = document.eol === vscode.EndOfLine.CRLF ? "\r\n" : "\n";
 
   for (const edit of ordered) {
-    const zeroStart = Math.max(0, edit.startLine - 1);
-    const eol = document.eol === vscode.EndOfLine.CRLF ? "\r\n" : "\n";
+    const zeroStart = edit.startLine - 1;
 
     if (edit.deleteCount === 0) {
-      const insertLine = Math.min(zeroStart, document.lineCount);
-      const pos =
-        insertLine >= document.lineCount
-          ? new vscode.Position(document.lineCount, 0)
-          : new vscode.Position(insertLine, 0);
-      const text = edit.newLines.length > 0 ? `${edit.newLines.join(eol)}${eol}` : "";
-      wsEdit.insert(uri, pos, text);
+      if (edit.newLines.length === 0) {
+        continue;
+      }
+      if (lineCount === 0) {
+        wsEdit.insert(uri, new vscode.Position(0, 0), edit.newLines.join(eol));
+      } else if (zeroStart >= lineCount) {
+        const lastLineObj = document.lineAt(lineCount - 1);
+        wsEdit.insert(uri, lastLineObj.range.end, `${eol}${edit.newLines.join(eol)}`);
+      } else {
+        wsEdit.insert(uri, new vscode.Position(zeroStart, 0), `${edit.newLines.join(eol)}${eol}`);
+      }
       continue;
     }
 
-    const lastRemovedLine = Math.min(document.lineCount - 1, zeroStart + edit.deleteCount - 1);
+    const lastRemovedLine = zeroStart + edit.deleteCount - 1;
     const startPos = new vscode.Position(zeroStart, 0);
     let endPos: vscode.Position;
     let replacement: string;
 
-    if (lastRemovedLine + 1 < document.lineCount) {
+    if (lastRemovedLine + 1 < lineCount) {
       endPos = new vscode.Position(lastRemovedLine + 1, 0);
       replacement = edit.newLines.length > 0 ? `${edit.newLines.join(eol)}${eol}` : "";
     } else {
@@ -74,21 +112,29 @@ export class AirleanQuickFixProvider implements vscode.CodeActionProvider {
       }
 
       if (finding.patch) {
+        const workspaceRoots = (vscode.workspace.workspaceFolders ?? []).map((f) => f.uri.fsPath);
         const edits = resolvePatchEditsForDocument(finding.patch, document.getText(), {
           fallbackLine: finding.line,
           isAirDocument: document.fileName.endsWith(".ll"),
+          documentPath: document.uri.fsPath || document.fileName,
+          workspaceRoots,
         });
 
         if (edits.length > 0) {
-          const action = new vscode.CodeAction(
-            `AIRLean: ${finding.patch.summary}`,
-            vscode.CodeActionKind.QuickFix
-          );
-          action.diagnostics = [diag];
-          action.isPreferred = Boolean(finding.patch.verifiedByStageB);
-          action.edit = buildWorkspaceEdit(document.uri, document, edits);
-          actions.push(action);
-          continue;
+          try {
+            const wsEdit = buildWorkspaceEdit(document.uri, document, edits);
+            const action = new vscode.CodeAction(
+              `AIRLean: ${finding.patch.summary}`,
+              vscode.CodeActionKind.QuickFix
+            );
+            action.diagnostics = [diag];
+            action.isPreferred = Boolean(finding.patch.verifiedByStageB);
+            action.edit = wsEdit;
+            actions.push(action);
+            continue;
+          } catch {
+            // Fall through to command-based inspection if patch bounds no longer match the buffer.
+          }
         }
       }
 

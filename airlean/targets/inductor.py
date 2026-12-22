@@ -349,7 +349,7 @@ def _compare(torch, got, ref, *, tol_abs, tol_rel, exact=False):
         return math.inf, 0, f"shape {tuple(got.shape)} vs {tuple(ref.shape)}"
     if got.numel() == 0:
         return 0.0, 0, ""
-    if exact or not (got.is_floating_point() or ref.is_floating_point()):
+    if not got.is_floating_point() and not ref.is_floating_point():
         bad = (got.to(torch.int64) != ref.to(torch.int64)) if got.dtype != torch.bool else (got != ref)
         nb = int(bad.sum())
         if nb:
@@ -364,11 +364,21 @@ def _compare(torch, got, ref, *, tol_abs, tol_rel, exact=False):
     ns = int(special.sum())
     fin = ~(gn | rn | gi | ri)
     if fin.any():
-        err = (g[fin] - r[fin]).abs()
-        tol = tol_abs + tol_rel * r[fin].abs()
-        ratio = (err / tol).max().item()
-        j = int((err / tol).argmax())
-        det = f"max err/tol {ratio:.3g} at finite #{j}: got {g[fin][j].item():.9g} ref {r[fin][j].item():.9g}"
+        if exact:
+            bad = g[fin] != r[fin]
+            nb = int(bad.sum())
+            if nb:
+                j = int(bad.nonzero()[0])
+                ratio = math.inf
+                det = f"{nb} differ; first finite #{j}: got {g[fin][j].item():.9g} ref {r[fin][j].item():.9g}"
+            else:
+                ratio, det = 0.0, ""
+        else:
+            err = (g[fin] - r[fin]).abs()
+            tol = tol_abs + tol_rel * r[fin].abs()
+            ratio = (err / tol).max().item()
+            j = int((err / tol).argmax())
+            det = f"max err/tol {ratio:.3g} at finite #{j}: got {g[fin][j].item():.9g} ref {r[fin][j].item():.9g}"
     else:
         ratio, det = 0.0, ""
     if ns:
@@ -391,13 +401,15 @@ def _tolerances(spec, x_list):
     import torch
     dtype = spec["dtype"]
     n = max(spec.get("n", 1), 1)
+    op = spec["op"]
+    if op == "int_truediv":
+        return 1e-30, 32 * EPS["float32"], False
     if dtype not in EPS:
         return 0.0, 0.0, True
     eps_out = EPS[dtype]
     eps_acc = EPS["float32"]
     amax = max((float(x.abs().to(torch.float64).max()) if x.numel() and x.is_floating_point() else 1.0)
                for x in x_list) if x_list else 1.0
-    op = spec["op"]
     if spec["kind"] == "red":
         nn = n * (ROWS if spec.get("layout") == "full" else 1)
         if op in ("argmax", "argmin", "any", "all", "count"):

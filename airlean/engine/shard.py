@@ -122,6 +122,10 @@ def _guard_merged_findings(findings: list[dict], lean_no_checker: Counter[str]) 
     return out
 
 
+def _is_suppressed(f: dict) -> bool:
+    return bool(f.get("suppressed") or (f.get("details") or {}).get("suppressed"))
+
+
 def _merge_findings_dicts(all_findings: list[dict], lean_no_checker: Counter[str]) -> list[dict]:
     """Guard all candidate findings in Lean first, then deduplicate keeping the strongest
     Lean-approved tier for each original key (so an invalid CONFIRMED cannot shadow a valid
@@ -131,7 +135,8 @@ def _merge_findings_dicts(all_findings: list[dict], lean_no_checker: Counter[str
     for orig, f in zip(all_findings, guarded):
         k = _finding_key(orig)
         cur = best.get(k)
-        if cur is None or _TIER_RANK.get(f.get("tier", SUSPECT), 9) < _TIER_RANK.get(cur.get("tier", SUSPECT), 9):
+        f_rank = (_TIER_RANK.get(f.get("tier", SUSPECT), 9), _is_suppressed(f))
+        if cur is None or f_rank < (_TIER_RANK.get(cur.get("tier", SUSPECT), 9), _is_suppressed(cur)):
             best[k] = dict(f)
     out = list(best.values())
     out.sort(key=lambda f: (
@@ -350,17 +355,24 @@ def merge_json_reports(reports: list[dict], *, fail_on: frozenset[str] = errors.
                     untrusted_msgs.append(
                         f"merged shards have mismatched total_launches: {sorted(total_launches_set)}"
                     )
-                rec_launches = int(shards_seen[0]["total_launches"])
-                k = len(shards_seen)
-                launches = rec_launches + unsharded_launches
-                if k > 1:
-                    for filt_key in (covcheck.FILTERED, "filtered out"):
-                        if not_analysed.get(filt_key, 0) > 0:
-                            adj = not_analysed[filt_key] - (k - 1) * rec_launches
-                            if adj <= 0:
-                                not_analysed.pop(filt_key, None)
-                            else:
-                                not_analysed[filt_key] = adj
+                else:
+                    rec_launches = int(shards_seen[0]["total_launches"])
+                    k = len(shards_seen)
+                    launches = rec_launches + unsharded_launches
+                    if k > 1:
+                        remaining = (k - 1) * rec_launches
+                        for filt_key in (covcheck.FILTERED, "filtered out"):
+                            if remaining <= 0:
+                                break
+                            cur = not_analysed.get(filt_key, 0)
+                            if cur > 0:
+                                take = min(cur, remaining)
+                                remaining -= take
+                                adj = cur - take
+                                if adj <= 0:
+                                    not_analysed.pop(filt_key, None)
+                                else:
+                                    not_analysed[filt_key] = adj
                 analysed_count = full + len(sampled) + represented + from_cache + apple_replayed
                 if (
                     not missing
@@ -389,7 +401,7 @@ def merge_json_reports(reports: list[dict], *, fail_on: frozenset[str] = errors.
     tier_counts = Counter(f.get("tier", SUSPECT) for f in merged_findings)
     active_tiers = Counter(
         f.get("tier", SUSPECT) for f in merged_findings
-        if not f.get("suppressed") and not (f.get("details") or {}).get("suppressed")
+        if not _is_suppressed(f)
     )
 
     all_notes: list[str] = []

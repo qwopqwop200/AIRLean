@@ -1,3 +1,4 @@
+import * as path from "path";
 import {
   AdvisoryPatch,
   AirleanFinding,
@@ -376,13 +377,32 @@ function cleanSarifUri(uri: string | undefined): string | undefined {
     return undefined;
   }
   let cleaned = uri.trim();
-  if (cleaned.startsWith("file://")) {
+  if (!cleaned) {
+    return undefined;
+  }
+  if (/^file:\/\//i.test(cleaned)) {
     cleaned = cleaned.slice("file://".length);
+    if (/^localhost\//i.test(cleaned)) {
+      cleaned = cleaned.slice("localhost".length);
+    }
     try {
       cleaned = decodeURIComponent(cleaned);
     } catch {
       // Keep raw string on malformed percent-encoding.
     }
+    if (/^\/[A-Za-z]:[\\/]/.test(cleaned)) {
+      cleaned = cleaned.slice(1);
+    }
+    return cleaned || undefined;
+  }
+  // Skip non-file URI schemes (e.g. https://, git://); allow single-letter Windows drives (C:\...)
+  if (/^[A-Za-z][A-Za-z0-9+.-]+:/.test(cleaned)) {
+    return cleaned;
+  }
+  try {
+    cleaned = decodeURIComponent(cleaned);
+  } catch {
+    // Keep raw string on malformed percent-encoding.
   }
   return cleaned || undefined;
 }
@@ -509,6 +529,20 @@ export function parseFindingsDocument(content: string): AirleanFinding[] {
 
 // --------------------------------------------------------------------------- Metal entry points
 
+function isDigitSeparator(source: string, i: number): boolean {
+  if (i <= 0 || i + 1 >= source.length || source[i] !== "'") {
+    return false;
+  }
+  if (!/[0-9A-Fa-f]/.test(source[i - 1]) || !/[0-9A-Fa-f]/.test(source[i + 1])) {
+    return false;
+  }
+  let k = i - 1;
+  while (k > 0 && /[0-9A-Za-z_']/.test(source[k - 1])) {
+    k -= 1;
+  }
+  return /[0-9]/.test(source[k]);
+}
+
 /**
  * Replace comments, string/char literals, and preprocessor directive lines with spaces
  * while keeping every `\n` in place so offsets and line numbers stay 1:1 with `source`.
@@ -591,12 +625,21 @@ function maskMetalNonCode(source: string): string {
 
     // String or char literal
     if (ch === '"' || ch === "'") {
+      if (ch === "'" && isDigitSeparator(source, i)) {
+        i += 1;
+        continue;
+      }
       const quote = ch;
       chars[i] = " ";
       i += 1;
       while (i < n) {
         if (chars[i] === "\\" && i + 1 < n) {
           chars[i] = " ";
+          if (chars[i + 1] === "\r" && i + 2 < n && chars[i + 2] === "\n") {
+            chars[i + 1] = " ";
+            i += 3;
+            continue;
+          }
           if (chars[i + 1] !== "\n") {
             chars[i + 1] = " ";
           }
@@ -604,9 +647,10 @@ function maskMetalNonCode(source: string): string {
           continue;
         }
         const cur = chars[i];
-        if (cur !== "\n") {
-          chars[i] = " ";
+        if (cur === "\n") {
+          break;
         }
+        chars[i] = " ";
         i += 1;
         if (cur === quote) {
           break;
@@ -802,6 +846,30 @@ function isInsideSpans(pos: number, spans: Array<[number, number]>): boolean {
   return false;
 }
 
+function extractHostName(
+  masked: string,
+  source: string,
+  ranges: Array<[number, number]>
+): string | undefined {
+  const attrRe = /\[\[[^\]]*\bhost_name\s*\(([^)]*)\)[^\]]*\]\]/g;
+  for (const [rangeStart, rangeEnd] of ranges) {
+    if (rangeEnd <= rangeStart) {
+      continue;
+    }
+    const maskedSlice = masked.slice(rangeStart, rangeEnd);
+    attrRe.lastIndex = 0;
+    let m: RegExpExecArray | null;
+    while ((m = attrRe.exec(maskedSlice)) !== null) {
+      const rawAttr = source.slice(rangeStart + m.index, rangeStart + m.index + m[0].length);
+      const nameMatch = /\bhost_name\s*\(\s*"([^"\r\n]+)"\s*\)/.exec(rawAttr);
+      if (nameMatch && nameMatch[1]) {
+        return nameMatch[1];
+      }
+    }
+  }
+  return undefined;
+}
+
 export function parseMetalEntryPoints(source: string): MetalEntryPoint[] {
   const masked = maskMetalNonCode(source);
   const lineStarts = buildLineStarts(source);
@@ -887,19 +955,29 @@ export function parseMetalEntryPoints(source: string): MetalEntryPoint[] {
       afterParen = skipMetalAttributes(masked, afterParen + 5);
     }
     const terminator = masked[afterParen];
-    const hasHostName = /\[\[\s*host_name\s*\(/.test(
-      source.slice(Math.max(0, startIdx - 120), startIdx)
-    );
+    let declStart = startIdx;
+    while (declStart > 0) {
+      const prevCh = masked[declStart - 1];
+      if (prevCh === ";" || prevCh === "{" || prevCh === "}") {
+        break;
+      }
+      declStart -= 1;
+    }
+    const hostName = extractHostName(masked, source, [
+      [declStart, openParen],
+      [closeParen + 1, afterParen],
+    ]);
+    const hasHostName = hostName !== undefined;
     if (terminator !== "{" && !(terminator === ";" && hasHostName)) {
       continue;
     }
 
     const startPos = offsetToPosition(startIdx, lineStarts);
     const endPos = offsetToPosition(afterParen, lineStarts);
-    const buffers = parseBufferParams(source.slice(openParen + 1, closeParen));
+    const buffers = parseBufferParams(masked.slice(openParen + 1, closeParen));
 
     results.push({
-      name,
+      name: hostName ?? name,
       stage,
       line: startPos.line,
       startCharacter: startPos.character,
@@ -978,14 +1056,14 @@ export function parseUnifiedDiff(diffText: string): TextPatchEdit[] {
     i += 1;
     while (i < lines.length && (remainingOld > 0 || remainingNew > 0)) {
       const hLine = lines[i];
-      if (hLine.startsWith("@@") || hLine.startsWith("diff --git ") || hLine.startsWith("--- ")) {
+      if (hLine.startsWith("@@") || hLine.startsWith("diff --git ")) {
         break;
       }
       if (hLine.startsWith("\\ No newline at end of file")) {
         i += 1;
         continue;
       }
-      if (hLine.startsWith(" ")) {
+      if (hLine.startsWith(" ") || (hLine === "" && remainingOld > 0 && remainingNew > 0)) {
         flushPending();
         curOldLine += 1;
         remainingOld -= 1;
@@ -1066,7 +1144,9 @@ function looksLikeAirIrDiff(diffLines: string[]): boolean {
   return (
     /@air\./.test(joined) ||
     /%airlean\.report\.patch\./.test(joined) ||
-    /\b(?:icmp|getelementptr|alloca|addrspace\(\d+\)|phi\s+\w+|br\s+i1)\b/.test(joined)
+    /\b(?:icmp|getelementptr|alloca|addrspace\(\d+\)|phi\s+\w+|br\s+i1)\b/.test(joined) ||
+    /\b(?:load|store)\s+(?:volatile\s+)?[^,\n]+,\s*(?:ptr|[^,\n]+\*)\s+[%@]/.test(joined) ||
+    /,\s*align\s+\d+\b/.test(joined)
   );
 }
 
@@ -1146,6 +1226,7 @@ export function parsePatchOutput(input: string | unknown): AdvisoryPatch | null 
     return null;
   }
 
+  const airCheckLines = [...diff, ...edits.flatMap((e) => e.newLines)];
   return {
     kind,
     summary,
@@ -1153,8 +1234,38 @@ export function parsePatchOutput(input: string | unknown): AdvisoryPatch | null 
     diff,
     edits,
     verifiedByStageB,
-    isAirDiff: looksLikeAirIrDiff(diff),
+    isAirDiff: looksLikeAirIrDiff(airCheckLines),
   };
+}
+
+function normalizePathForCompare(p: string): string {
+  const resolved = path.normalize(path.resolve(p));
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+
+function patchTargetMatchesDocument(
+  targetPath: string,
+  documentPath: string,
+  workspaceRoots?: string[]
+): boolean {
+  const trimmed = targetPath.trim();
+  if (!trimmed || trimmed.startsWith("<")) {
+    return true;
+  }
+  const normDoc = normalizePathForCompare(documentPath);
+  if (path.isAbsolute(trimmed) || /^[A-Za-z]:[\\/]/.test(trimmed)) {
+    return normalizePathForCompare(trimmed) === normDoc;
+  }
+  if (workspaceRoots && workspaceRoots.length > 0) {
+    return workspaceRoots.some((root) => normalizePathForCompare(path.resolve(root, trimmed)) === normDoc);
+  }
+  const relPosix = path.posix.normalize(trimmed.replace(/\\/g, "/")).replace(/^\.\//, "");
+  if (!relPosix || relPosix === "." || relPosix.startsWith("../") || relPosix === "..") {
+    return false;
+  }
+  const docPosix = normDoc.replace(/\\/g, "/");
+  const targetCmp = process.platform === "win32" ? relPosix.toLowerCase() : relPosix;
+  return docPosix === targetCmp || docPosix.endsWith(`/${targetCmp}`);
 }
 
 /**
@@ -1166,21 +1277,51 @@ export function parsePatchOutput(input: string | unknown): AdvisoryPatch | null 
 export function resolvePatchEditsForDocument(
   patch: AdvisoryPatch,
   documentText: string,
-  options?: { fallbackLine?: number; isAirDocument?: boolean }
-): TextPatchEdit[] {
-  if (patch.edits.length > 0) {
-    return patch.edits;
+  options?: {
+    fallbackLine?: number;
+    isAirDocument?: boolean;
+    documentPath?: string;
+    workspaceRoots?: string[];
   }
-  if (patch.diff.length === 0) {
+): TextPatchEdit[] {
+  const isAirPatch =
+    Boolean(patch.isAirDiff) ||
+    looksLikeAirIrDiff([...patch.diff, ...patch.edits.flatMap((e) => e.newLines)]);
+  if (isAirPatch && !options?.isAirDocument) {
     return [];
   }
-  if (patch.isAirDiff && !options?.isAirDocument) {
+
+  const documentPath = options?.documentPath;
+  const workspaceRoots = options?.workspaceRoots;
+  if (documentPath && patch.src) {
+    const parsedSrc = parseSrcLocation(patch.src);
+    const srcFile =
+      parsedSrc?.file ??
+      (patch.src.trim() && !patch.src.trim().startsWith("<") ? patch.src.trim() : undefined);
+    if (srcFile && !patchTargetMatchesDocument(srcFile, documentPath, workspaceRoots)) {
+      return [];
+    }
+  }
+
+  const editsTargetDocument = (candidateEdits: TextPatchEdit[]): boolean => {
+    if (!documentPath) {
+      return true;
+    }
+    return candidateEdits.every(
+      (e) => !e.file || patchTargetMatchesDocument(e.file, documentPath, workspaceRoots)
+    );
+  };
+
+  if (patch.edits.length > 0) {
+    return editsTargetDocument(patch.edits) ? patch.edits : [];
+  }
+  if (patch.diff.length === 0) {
     return [];
   }
 
   const unified = parseUnifiedDiff(patch.diff.join("\n"));
   if (unified.length > 0) {
-    return unified;
+    return editsTargetDocument(unified) ? unified : [];
   }
 
   // Context-anchored diff array from `airlean/report/patch.py`:

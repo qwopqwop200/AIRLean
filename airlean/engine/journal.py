@@ -35,16 +35,17 @@ def default_journal_path(
     only: Iterable[tuple] | None = None,
 ) -> Path:
     """Default journal location under `out/cache/journals/` keyed by resolved recording path
-    (plus shard or selected dispatch scope when active so concurrent shards never collide)."""
+    (plus shard and/or selected dispatch scope when active so concurrent shards never collide)."""
     h = hashlib.sha256(str(Path(rec).resolve()).encode("utf-8")).hexdigest()[:24]
+    parts = [h]
     if shard is not None:
         idx, total = int(shard[0]), int(shard[1])
-        return paths.cache("journals") / f"{h}.shard-{idx}-of-{total}.jsonl"
+        parts.append(f"shard-{idx}-of-{total}")
     if only is not None:
         scope_payload = json.dumps(sorted(only), separators=(",", ":"), default=str)
         sh = hashlib.sha256(scope_payload.encode("utf-8")).hexdigest()[:16]
-        return paths.cache("journals") / f"{h}.only-{sh}.jsonl"
-    return paths.cache("journals") / f"{h}.jsonl"
+        parts.append(f"only-{sh}")
+    return paths.cache("journals") / (".".join(parts) + ".jsonl")
 
 
 def _stat_file(p: Path) -> dict[str, int] | None:
