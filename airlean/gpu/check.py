@@ -1054,7 +1054,7 @@ def _chain_icb_state(icb_state: dict, d: Dispatch, prev: tuple | None,
                 st.exact = False
                 st.gap_reasons.append("ordering trace missing or has lost events")
         return False
-    buffers = events[img].buffers
+    buffers = getattr(events[img], "buffers", None) or {}
     for e in reversed(skipped):
         _apply_icb_blits(icb_state, img, e[1], buffers)
     _apply_icb_blits(icb_state, img, ent[1], buffers)
