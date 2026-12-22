@@ -1460,8 +1460,9 @@ theorem sval_icmpC_eq_intSpec (pred : IR.ICmp) {w : Nat} (x y : BitVec w) :
   | sge => simp [hsx, hsy, BitVec.sle]
 
 /-- **Soundness of Stage C's concrete wrapping arithmetic (`Search.conc` ↔ `BitVec`).**
-Covers all 13 integer binary operators in `SVal.lean` under their non-UB preconditions (non-zero
-divisor, non-overflowing signed division, shift amount `< w`). -/
+Covers the 11 integer binary operators `.add`, `.sub`, `.mul`, `.and`, `.or`, `.xor`, `.shl`,
+`.lshr`, `.ashr`, `.udiv`, and `.urem` in `SVal.lean` under their non-UB preconditions (non-zero
+divisor, shift amount `< w`); signed division/remainder (`.sdiv`, `.srem`) are handled separately. -/
 theorem sval_conc_eq_bitvec {w : Nat} (hw : 0 < w) (x y : BitVec w) :
     Search.conc .add x.toNat y.toNat w = (x + y).toNat ∧
     Search.conc .sub x.toNat y.toNat w = (x - y).toNat ∧

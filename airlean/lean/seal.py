@@ -81,6 +81,7 @@ def verify_dict_records(records: list[dict], seal_log: Path | str, *, source: st
             continue
         det = dict(r.get("details") or {})
         det.setdefault("source", source)
+        det.setdefault("observed", source)
         kind = kind_fn(r) if kind_fn is not None else str(r.get("kind") or source)
         claims.append({
             "kind": kind,

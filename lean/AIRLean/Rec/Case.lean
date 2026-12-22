@@ -544,7 +544,10 @@ def setup (mod : IR.Module) (kname : String) (d : Rec.Dispatch) (o : Json) (seed
     let holder : Option (Nat × Int) :=
       if inRes then
         match Rec.get? f "buffer" with
-        | some (.str hbid) => (targets.find? (·.1 == hbid)).map fun (_, ha, hstart) => (ha, (hstart : Int) + off)
+        | some (.str hbid) =>
+          (targets.find? (·.1 == hbid)).map fun (_, ha, _) =>
+            let a := s.allocs[ha]!
+            (ha, off - ((a.abase : Int) - a.sbase))
         | _ => none
       else
         match (Rec.get? f "index").bind intOf? with
@@ -555,7 +558,7 @@ def setup (mod : IR.Module) (kname : String) (d : Rec.Dispatch) (o : Json) (seed
     let some (ha, pos) := holder | continue
     let a := s.allocs[ha]!
     -- (a sparse store has no bytes here: the finder's case refuses stored pointers with one)
-    if pos < 0 || pos.toNat + 8 > s.stores[a.store]!.data.size then continue
+    if pos < 0 || pos.toNat < a.sbase || pos.toNat + 8 > s.stores[a.store]!.data.size then continue
     let pos := pos.toNat
     if how == "taint" then
       s := s.modifyStore a.store fun x => { x with state := (List.range 8).foldl (fun st i =>
@@ -575,7 +578,9 @@ def setup (mod : IR.Module) (kname : String) (d : Rec.Dispatch) (o : Json) (seed
       if r.size > 0 && 0 ≤ off && off.toNat + 8 ≤ r.size then
         some ((List.range 8).foldl (fun acc i => acc + r[off.toNat + i]!.toNat <<< (8 * i)) 0)
       else none
-    s := { s with slots := s.slots.push (ha, pos - a.sbase, ta, toff - start, host) }
+    let tst := s.allocs[ta]!.store
+    s := { s with slots := s.slots.push (ha, pos - a.sbase, ta, toff - start, host),
+                  wflags := s.wflags.set! tst true }
   -- a slot written twice holds the last pointer
   s := { s with slots := s.slots.map fun (ha, pos, ta, toff, host) =>
     let st := s.allocs[ha]!.store
@@ -621,13 +626,18 @@ def setup (mod : IR.Module) (kname : String) (d : Rec.Dispatch) (o : Json) (seed
             if 0 ≤ o && o + ((h - 1) * bpr + w * bpp) ≤ a.size then some (k, o.toNat + a.sbase, bpr)
             else none
       else none
-    if back.isSome then
+    let writable := ka.access == some "write" || ka.access == some "read_write"
+    if let some (bk, _, _) := back then
       s := { s with texs := s.texs.modify (s.texs.size - 1) fun (i, n, e, _) => (i, n, e, back) }
+      if writable then
+        let st := s.allocs[bk]!.store
+        s := { s with wflags := s.wflags.set! st true }
       continue
-    if !(ka.access == some "write" || ka.access == some "read_write") then continue
+    if !writable then continue
     for a in s.allocs do
       if a.kind == "buffer" && a.storeId == some bid then
         if s.stores[a.store]!.sp.isSome then throw s!"{tname} writes the sparse buffer {bid}"
+        s := { s with wflags := s.wflags.set! a.store true }
         s := s.modifyStore a.store fun x => { x with state := (List.range a.size).foldl (fun st i =>
           let j := a.sbase + i
           let c := st[j]!
@@ -742,7 +752,7 @@ def caseOf (mod : IR.Module) (kname : String) (d : Rec.Dispatch) (o : Json) (s :
     header mod kname d o run ++ [("allocs", Json.arr allocs), ("bindings", bindingsJson d s)]
   return (c, files)
 
-private def safeRelPath (label s : String) : IO System.FilePath := do
+def safeRelPath (label s : String) : IO System.FilePath := do
   let p : System.FilePath := s
   if s.isEmpty || p.isAbsolute || (s.splitOn "/").any (· == "..") || (s.splitOn "\\").any (· == "..") then
     throw (IO.userError s!"launch.json: unsafe {label} path {s}")

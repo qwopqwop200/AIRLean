@@ -286,6 +286,7 @@ private def bitExtract (signed : Bool) (x off bits : SV) (w ow bw : Nat) : TM (O
       let hi := if signed then mask w else mask b
       return some (mkS full w 0 hi dd)
   | _, _ =>
+    if ow > w || bw > w then return none
     let offW ← resize off ow w false
     let bitsW ← resize bits bw w false
     let shifted ← binop .lshr x offW w
@@ -311,6 +312,7 @@ private def bitInsert (base ins off bits : SV) (w ow bw : Nat) : TM (Option SV) 
     let masked ← binop .and shifted (.i m) w
     some <$> binop .or kept masked w
   | _, _ =>
+    if ow > w || bw > w then return none
     let offW ← resize off ow w false
     let bitsW ← resize bits bw w false
     let oneSh ← binop .shl (.i 1) bitsW w

@@ -361,10 +361,7 @@ private def mayTargetAlloca (st : St) (fr : Frame) (insns : Array Instr) (ptr : 
         | some ins =>
           match ins.op with
           | .gep _ base _ | .cast .bitcast base _ | .cast .addrspacecast base _ => go fuel base
-          | _ =>
-            match fr.regs.get? n with
-            | some (.p uid _, _) => st.mem.contains uid
-            | _ => true
+          | _ => true
         | none =>
           match fr.regs.get? n with
           | some (.p uid _, _) => st.mem.contains uid

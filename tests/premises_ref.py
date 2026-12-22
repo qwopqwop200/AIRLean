@@ -43,7 +43,8 @@ def validation_verdict(f, d: Dispatch, status: str, msgs: list, sure: bool) -> s
         others = [o for o in d.buffers + d.pointer_targets()
                   if o is not b and not (o.buffer_id and o.buffer_id == b.buffer_id)]
         for v in _parse_validation(msgs):
-            device = {"device", "constant"} & set(v["space"].split("/"))
+            spaces = v["space"].split("/")
+            device = bool(spaces) and all(s in ("device", "constant") for s in spaces)
             if v["op"] == want and device and about(v, d) and v["offset"] is not None and off is not None \
                     and v["offset"] in (off, off + (b.offset or 0)) \
                     and not any(v["offset"] + o.offset >= max(o.alloc_length or 0, o.offset + o.length)

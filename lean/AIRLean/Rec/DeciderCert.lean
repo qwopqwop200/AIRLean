@@ -65,6 +65,28 @@ private def natOf (j : Json) : Option Nat :=
 private def boolOf (j : Json) (k : String) (d : Bool := false) : Bool :=
   match get? j k with | some (.bool b) => b | _ => d
 
+private def optBool (j : Json) (k : String) : Except String Bool :=
+  match get? j k with
+  | none | some .null => pure false
+  | some v => v.getBool?
+
+def maxAirBytes : Nat := 256 * 1024 * 1024
+
+/-- Read an AIR `.ll` file with a regular-file check and (under `AIRLEAN_UNTRUSTED`) a size cap. -/
+def readAirFile (path : String) : IO (Except String ByteArray) := do
+  let p : System.FilePath := path
+  if !(← p.pathExists) then
+    return .error s!"the AIR file is gone: {path}"
+  let md ← try p.metadata catch e =>
+    return .error s!"cannot stat AIR file {path}: {e}"
+  if md.type != .file then
+    return .error s!"the AIR file is not a regular file: {path}"
+  let untrusted := ((← IO.getEnv "AIRLEAN_UNTRUSTED").map (!·.isEmpty)).getD false
+  if untrusted && md.byteSize.toNat > maxAirBytes then
+    return .error s!"the AIR file {path} has {md.byteSize.toNat} bytes, above the --untrusted cap"
+  try return .ok (← IO.FS.readBinFile p)
+  catch e => return .error s!"cannot read AIR file {path}: {e}"
+
 /-! ## Pure verdict helpers & contract theorems -/
 
 /-- Verdict of a `fuzzcheck` answer line (`id verdict ...`). -/
@@ -450,11 +472,13 @@ private def parseHzTrace (j : Json) :
 private def parseHzCtx (j : Json) : Except String AIRLean.HazardRules.Ctx := do
   match j.getObjValD "ctx" with
   | .null => pure { blits := [], icb := [], mtl4 := false, efault := false, opaquePass := false }
-  | c =>
+  | c@(.obj _) =>
     let nats (k : String) : Except String (List Nat) := do
       (← hzArr c k).toList.mapM Json.getNat?
     pure { blits := ← nats "blits", icb := ← nats "icb",
-           mtl4 := boolOf c "mtl4", efault := boolOf c "efault", opaquePass := boolOf c "opaque" }
+           mtl4 := ← optBool c "mtl4", efault := ← optBool c "efault",
+           opaquePass := ← optBool c "opaque" }
+  | _ => throw "ctx is not an object"
 
 private def parseHzByte (b : Json) : Except String AIRLean.HazardRules.Byte := do
   pure { ar := ← natAt b 0, aw := ← natAt b 1, ax := ← natAt b 2,
@@ -858,11 +882,7 @@ theorem checkOverflowPure_verified {airBytes : ByteArray} {cert finding payload 
 def checkOverflow (cert finding payload : Json) : IO Outcome := do
   let airBytes? : Except String ByteArray ← match get? payload "text", get? cert "air_path" with
     | some (.str t), _ => pure (Except.ok t.toUTF8)
-    | _, some (.str p) =>
-      if !(← System.FilePath.pathExists p) then
-        pure (Except.error s!"the AIR file is gone: {p}")
-      else
-        pure (Except.ok (← IO.FS.readBinFile p))
+    | _, some (.str p) => readAirFile p
     | _, _ => pure (Except.error "overflowcheck certificate has neither air_path nor payload.text")
   match airBytes? with
   | Except.error e => return (.cannotCheck, e)
@@ -893,10 +913,13 @@ private def validationKernel (msg : String) : String :=
 def checkFuzzWithSeal (finding payload : Json) : Outcome × Option AIRLean.Verdict.Seal.Record :=
   let src := strOf finding "source"
   let kind := strOf finding "kind"
+  let tier := strOf finding "tier"
   if !src.isEmpty && src != "fuzz" then
     ((.cannotCheck, s!"fuzzcheck certificate has incompatible finding.source '{src}'"), none)
   else if !kind.isEmpty && kind != "numeric" then
     ((.cannotCheck, s!"fuzzcheck certificate has incompatible finding.kind '{kind}'"), none)
+  else if tier != AIRLean.Verdict.Seal.CONFIRMED then
+    ((.cannotCheck, s!"fuzzcheck certificate tier must be confirmed, not '{tier}'"), none)
   else
     let res := checkFuzz payload
     let seal? := if res.1 == .verified then
@@ -920,6 +943,8 @@ def checkObservedWithSeal (finding payload : Json) : Outcome × Option AIRLean.V
   | "observed" =>
     if !src.isEmpty && !observedSources.contains src then
       ((.cannotCheck, s!"observed certificate has incompatible finding.source '{src}'"), none)
+    else if tier != AIRLean.Verdict.Seal.CONFIRMED then
+      ((.cannotCheck, s!"observed certificate tier must be confirmed, not '{tier}'"), none)
     else
       let reqK := strOf req "kernel"
       if !reqK.isEmpty && !fKern.isEmpty && fKern != reqK then
@@ -1112,6 +1137,8 @@ private def checkHazardWithSeal (finding payload : Json) :
   | "gpu_error" =>
     if !kind.isEmpty && kind != "gpu-error" then
       ((.cannotCheck, s!"hazardcheck gpu_error certificate has incompatible finding.kind '{kind}'"), none)
+    else if tier != AIRLean.Verdict.Seal.CONFIRMED then
+      ((.cannotCheck, s!"hazardcheck gpu_error certificate tier must be confirmed, not '{tier}'"), none)
     else
       let res := checkHazard finding payload
       let seal? := if res.1 == .verified then
@@ -1140,8 +1167,11 @@ private def checkHazardWithSeal (finding payload : Json) :
       else
         let isConf := res.2 == "hazardcheck confirmed CONFIRMED dispatch-race"
         let sealTier := if isConf then AIRLean.Verdict.Seal.CONFIRMED else AIRLean.Verdict.Seal.DEFINITE
-        if tier == AIRLean.Verdict.Seal.CONFIRMED && !isConf then
-          ((.refuted, "hazardcheck evaluated race to DEFINITE, not CONFIRMED"), none)
+        if tier != sealTier then
+          if isConf then
+            ((.refuted, "hazardcheck evaluated race to CONFIRMED, not DEFINITE"), none)
+          else
+            ((.refuted, "hazardcheck evaluated race to DEFINITE, not CONFIRMED"), none)
         else
           let hasRaw : Bool :=
             let wsJson := ((payload.getObjValD "row").getArrVal? 3).toOption.getD .null
@@ -1166,6 +1196,8 @@ private def checkOverflowPureWithSeal (airBytes : ByteArray) (cert finding paylo
     ((.cannotCheck, s!"overflowcheck certificate has incompatible finding.kind '{kind}'"), none)
   else if tier != AIRLean.Verdict.Seal.DEFINITE then
     ((.cannotCheck, s!"overflowcheck certificate tier must be definite, not '{tier}'"), none)
+  else if !boolOf payload "recorded" false then
+    ((.cannotCheck, "overflowcheck certificate for DEFINITE tier requires payload.recorded = true"), none)
   else
     let res := checkOverflowPure airBytes cert finding payload
     if res.1 != .verified then (res, none)
@@ -1173,7 +1205,7 @@ private def checkOverflowPureWithSeal (airBytes : ByteArray) (cert finding paylo
       -- Re-extract the verified line only when recorded DEFINITE overflow was confirmed.
       let kname := strOf payload "kernel"
       let recorded := boolOf payload "recorded" false
-      if !recorded then (res, none)
+      if !recorded then ((.cannotCheck, "overflowcheck certificate for DEFINITE tier requires payload.recorded = true"), none)
       else match AIRLean.IR.Parse.parseModule airBytes with
       | .error _ => (res, none)
       | .ok mod =>
@@ -1226,11 +1258,7 @@ private def checkOverflowWithSeal (cert finding payload : Json) :
     IO (Outcome × Option AIRLean.Verdict.Seal.Record) := do
   let airBytes? : Except String ByteArray ← match get? payload "text", get? cert "air_path" with
     | some (.str t), _ => pure (Except.ok t.toUTF8)
-    | _, some (.str p) =>
-      if !(← System.FilePath.pathExists p) then
-        pure (Except.error s!"the AIR file is gone: {p}")
-      else
-        pure (Except.ok (← IO.FS.readBinFile p))
+    | _, some (.str p) => readAirFile p
     | _, _ => pure (Except.error "overflowcheck certificate has neither air_path nor payload.text")
   match airBytes? with
   | Except.error e => return ((.cannotCheck, e), none)
@@ -1249,17 +1277,19 @@ theorem checkFuzzWithSeal_sound {finding payload : Json} {msg : String}
   · cases h
   · split at h
     · cases h
-    · cases hcf : checkFuzz payload with
-      | mk st m =>
-        rw [hcf] at h
-        cases st with
-        | verified =>
-          simp only [show (Status.verified == Status.verified) = true from rfl, ↓reduceIte,
-            Prod.mk.injEq, Option.some.injEq] at h
-          rcases h with ⟨⟨_, _⟩, rfl⟩
-          exact ⟨rfl, rfl, rfl, rfl, checkFuzz_verified hcf⟩
-        | refuted => simp at h
-        | cannotCheck => simp at h
+    · split at h
+      · cases h
+      · cases hcf : checkFuzz payload with
+        | mk st m =>
+          rw [hcf] at h
+          cases st with
+          | verified =>
+            simp only [show (Status.verified == Status.verified) = true from rfl, ↓reduceIte,
+              Prod.mk.injEq, Option.some.injEq] at h
+            rcases h with ⟨⟨_, _⟩, rfl⟩
+            exact ⟨rfl, rfl, rfl, rfl, checkFuzz_verified hcf⟩
+          | refuted => simp at h
+          | cannotCheck => simp at h
 
 /-! ## Top-level decider certificate dispatch -/
 

@@ -77,11 +77,18 @@ def localName? : Value → Option String
   | .local n _ => some n
   | _ => none
 
-/-- Bit pattern of a float literal (including `zeroinitializer`). -/
+/-- Bit pattern of an f32 float literal (including `zeroinitializer`). -/
 def floatBits? : Value → Option Nat
-  | .float _ b => some b
-  | .zero _ => some 0
+  | .float (.float .float) b => some b
+  | .zero (.float .float) => some 0
   | _ => none
+
+/-- True when f32 bit pattern `b` has a unique bit representation among all f32 values
+comparing equal to it (normal nonzero finite, or `±Inf` when `ninf` is absent). -/
+def uniqueF32Bits (flags : Flags) (b : Nat) : Bool :=
+  let exp := (b >>> 23) &&& 0xFF
+  let mant := b &&& 0x7FFFFF
+  0 < exp && (exp < 0xFF || (mant == 0 && !flags.contains "ninf"))
 
 /-- Match two simple float values (`local` by name, or `float` literal by bit pattern). -/
 def sameFloatVal (a b : Value) : Bool :=
@@ -92,10 +99,10 @@ def sameFloatVal (a b : Value) : Bool :=
     | some b1, some b2 => b1 == b2
     | _, _ => false
 
-/-- The `expected*` pointer local name of a float CAS call (`args[1]`). -/
+/-- The `expected*` thread-private f32 pointer local name of a float CAS call (`args[1]`). -/
 def casExpPtr (i : Instr) : Option String :=
   match i.op with
-  | .call _ _ (_ :: ep :: _) _ => localName? ep
+  | .call _ _ (_ :: .local n (.ptr (.float .float) 0) :: _) _ => some n
   | _ => none
 
 /-- The value of `n` in an association list, the latest binding first. -/
@@ -143,12 +150,22 @@ structure St where
   /-- The findings, the latest first. -/
   out : List CasFinding := []
 
-/-- If `v` is a CAS result whose expected operand matches `other`, return the CAS line. -/
-def casMatch (s : St) (v other : Value) : Option Nat :=
+/-- True when `fcmp oeq`/`une` (without `nnan`/`fast`) compares against a unique-bit f32 literal
+stored into `expected*`, so float equality is exact bitwise equality on every f32 bit pattern. -/
+def safeUniqueCmp (p : FCmp) (flags : Flags) (info : CasInfo) : Bool :=
+  (p == .oeq || p == .une) && !flags.contains "nnan" && !flags.contains "fast" &&
+    match info.expVal.bind floatBits? with
+    | some b => uniqueF32Bits flags b
+    | none => false
+
+/-- If `v` is a CAS result whose expected operand matches `other` (and the comparison is not an
+exact-bit `oeq`/`une` against a unique-bit f32 literal), return the CAS line. -/
+def casMatch (s : St) (p : FCmp) (flags : Flags) (v other : Value) : Option Nat :=
   match v with
   | .local n _ =>
     match look s.cas n with
-    | some info => if matchesExpected n info other then some info.line else none
+    | some info =>
+      if !safeUniqueCmp p flags info && matchesExpected n info other then some info.line else none
     | none => none
   | _ => none
 
@@ -218,7 +235,7 @@ def step (fn : String) (allocas : List String) (s : St) (i : Instr) : St :=
     match i.op, i.res with
     | .fcmp p a b, some r =>
       if eqPred p && Dump.valTy a == .float .float && plain r then
-        match (casMatch s a b).orElse fun _ => casMatch s b a with
+        match (casMatch s p i.flags a b).orElse fun _ => casMatch s p i.flags b a with
         | some cl => { s with fc := (r, (i.line, p, cl)) :: s.fc }
         | none => s
       else s
@@ -284,7 +301,8 @@ theorem matchesExpected_ne_self {c : String} {info : CasInfo}
     simp [matchesExpected] at h
   | _ => simp [localName?]
 
-theorem casMatch_mem {s : St} {v other : Value} {l : Nat} (h : casMatch s v other = some l) :
+theorem casMatch_mem {s : St} {p : FCmp} {flags : Flags} {v other : Value} {l : Nat}
+    (h : casMatch s p flags v other = some l) :
     ∃ c ty info, v = .local c ty ∧ (c, info) ∈ s.cas ∧ info.line = l ∧
       localName? other ≠ some c := by
   cases v with
@@ -294,11 +312,15 @@ theorem casMatch_mem {s : St} {v other : Value} {l : Nat} (h : casMatch s v othe
     | none => simp [hl] at h
     | some info =>
       simp only [hl] at h
-      cases hm : matchesExpected n info other with
-      | false => simp [hm] at h
-      | true =>
-        simp only [hm, ↓reduceIte, Option.some.injEq] at h
-        exact ⟨n, ty, info, rfl, look_mem hl, h, matchesExpected_ne_self hm⟩
+      cases hu : safeUniqueCmp p flags info with
+      | true => simp [hu] at h
+      | false =>
+        simp only [hu, Bool.not_false, Bool.true_and] at h
+        cases hm : matchesExpected n info other with
+        | false => simp [hm] at h
+        | true =>
+          simp only [hm, ↓reduceIte, Option.some.injEq] at h
+          exact ⟨n, ty, info, rfl, look_mem hl, h, matchesExpected_ne_self hm⟩
   | _ => simp [casMatch] at h
 
 theorem trackMem_inv {fn : String} {allocas : List String} {xs : List Instr} {s : St} {i : Instr}
@@ -339,7 +361,7 @@ theorem step_inv {fn : String} {allocas : List String} {xs : List Instr} {s : St
           simp only [List.mem_cons] at he
           rcases he with rfl | he
           · refine ⟨hcond.1.1, a, b, ?_⟩
-            cases ha : casMatch s a b with
+            cases ha : casMatch s p i.flags a b with
             | some l =>
               rw [ha] at hcl
               simp only [Option.orElse_some, Option.some.injEq] at hcl

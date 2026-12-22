@@ -347,7 +347,7 @@ def access (k : Nat) (t : Tex) (read : Bool) (tname : String) (quals : List Stri
   let (coord, negOff) := match applyOffset rawCoord off? with
     | some c => (c, false)
     | none => (rawCoord, true)
-  let inb := !negOff && lod < t.mips && sl < t.slices &&
+  let inb := !negOff && lod < t.mips && sl < t.sliceCount &&
     (coord.toList.zip (List.range 3)).all fun (c, i) => c < t.extent lod i
   if !inb then fnds := fnds.push (.oob (!read) k coord lod sl)
   let key : TexKey := (k, coord.getD 0 0, coord.getD 1 0, coord.getD 2 0, sl, lod)
@@ -459,7 +459,7 @@ def atomicAccess (k : Nat) (t : Tex) (aop tname : String) (quals : List String) 
   let (coord, negOff) := match applyOffset rawCoord off? with
     | some c => (c, false)
     | none => (rawCoord, true)
-  let inb := !negOff && sl < t.slices &&
+  let inb := !negOff && sl < t.sliceCount &&
     (coord.toList.zip (List.range 3)).all fun (c, i) => c < t.extent 0 i
   if !inb then fnds := fnds.push (.oob (!isRead) k coord 0 sl)
   let key : TexKey := (k, coord.getD 0 0, coord.getD 1 0, coord.getD 2 0, sl, 0)
@@ -533,7 +533,6 @@ def atomicAccess (k : Nat) (t : Tex) (aop tname : String) (quals : List String) 
                      match texRmwLane aop signed o v with
                      | some nv => pure (.int 32 nv)
                      | none => throw s!"texture atomic {aop}"
-                   | some ov, _ => pure ov
                    | _, _ => throw s!"texture atomic {aop}"
                  let some newBs := encode f s newLanes | throw s!"texture atomic {aop} encode"
                  let ret? ← if ty == .void then pure none else

@@ -43,13 +43,14 @@ partial def hasPtr (m : IR.Module) (depth : Nat) : Ty → Bool
     | .struct fs _ => fs.any (hasPtr m (depth + 1))
     | _ => false
 
-/-- `const_inttoptr`: a constant expression that is, or contains, an `inttoptr`. -/
-partial def constIntToPtr (depth : Nat) : Value → Bool
+/-- `const_inttoptr`: a constant value or expression that is, or contains, an `inttoptr`. -/
+def constIntToPtr : Value → Bool
+  | .agg _ es => es.foldl (fun acc v => acc || constIntToPtr v) false
   | .cexpr _ e => match e with
-    | .cast op v => op == "inttoptr" || (depth < 16 && constIntToPtr (depth + 1) v)
-    | .gep _ _ b idx => depth < 16 && (b :: idx).any (constIntToPtr (depth + 1))
-    | .bin _ _ a b | .icmp _ a b | .fcmp _ a b => depth < 16 && [a, b].any (constIntToPtr (depth + 1))
-    | .select c a b => depth < 16 && [c, a, b].any (constIntToPtr (depth + 1))
+    | .cast op v => op == "inttoptr" || constIntToPtr v
+    | .gep _ _ b idx => idx.foldl (fun acc v => acc || constIntToPtr v) (constIntToPtr b)
+    | .bin _ _ a b | .icmp _ a b | .fcmp _ a b => constIntToPtr a || constIntToPtr b
+    | .select c a b => constIntToPtr c || constIntToPtr a || constIntToPtr b
   | _ => false
 
 /-- The operand values of an instruction (Python `Instr.args`, and a phi's incoming values). -/
@@ -71,7 +72,7 @@ def instrForms (m : IR.Module) (i : Instr) : Bool :=
   (match i.op with
     | .cast .inttoptr .. => true
     | .load .. | .atomicrmw .. | .cmpxchg .. => hasPtr m 0 i.ty
-    | _ => false) || (opValues i.op).any (constIntToPtr 0)
+    | _ => false) || (opValues i.op).any constIntToPtr
 
 /-- `_forms_pointers`: `kernel`, or a function it calls, may obtain a pointer other than by
 deriving it from its arguments, globals and allocas. A function the module lacks counts. -/

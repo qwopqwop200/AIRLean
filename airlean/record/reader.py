@@ -248,6 +248,11 @@ class Blob(LazyBytes):
                 v = _remember(self, store(self.src[1]).read(self.src[2], self.lo, self.n))
             else:
                 raw = _load(self.src)
+                if self.lo + self.n > len(raw):
+                    raise ToolError(
+                        f"corrupt recording: {self.src[1][0]} (byte {self.src[2]}): "
+                        f"snapshot holds {len(raw)} bytes, shorter than expected {self.lo + self.n}"
+                    )
                 v = _remember(self, raw if self.lo == 0 and self.n == len(raw) else raw[self.lo:self.lo + self.n])
         return v
 
@@ -619,7 +624,10 @@ def _load(src: tuple) -> bytes:
     except (OSError, ValueError) as e:
         raise ToolError(f"cannot read a snapshot of {where}: {e}") from None
     if kind == "gpu":
-        return _remember(src, _b64(obj.get("data") or "", where))
+        data = obj.get("data")
+        if not isinstance(data, str):
+            raise ToolError(f"corrupt recording: {where}: a GPU snapshot line has no base64 data")
+        return _remember(src, _b64(data, where))
     for k, i, field in _line_blobs(obj):
         if (k, i, field) != src[3:]:
             _remember((kind, file, at, k, i, field), _b64(obj[k][i][field], where))
@@ -1538,12 +1546,21 @@ def _gpu_marked(d: Dispatch, checked, invalid, commit_recheck=None, cb_checked=N
             if b.extra.get("snap") == "gpu" and (*image, d.seq, b.buffer_id) not in invalid]
 
 
+def _copy_covers(b, start: int, length: int) -> int | None:
+    """Bytes of binding `b` covered by a copy of `[start, start + length)`, or None when the copy
+    does not touch `b` (including a 0-byte right-edge touch for a non-empty binding)."""
+    k = b.offset - start
+    if k < 0 or k > length or (b.length > 0 and k == length):
+        return None
+    return min(b.length, length - k)
+
+
 def _overlay(b, start: int, data, unordered: tuple) -> bool:
     """Give binding b the GPU copy `data` (bytes or LazyBytes) of bytes [start, start + len(data))
     of its MTLBuffer; not valid when dispatches ran unordered with it. False when the copy does
-    not reach its offset."""
+    not touch `b`."""
     k = b.offset - start
-    if k < 0 or k > len(data):
+    if k < 0 or k > len(data) or (b.length > 0 and k == len(data)):
         return False
     b.data = sub(data, k, b.length)
     b.data_before = sub(data, 0, k) if start == 0 and k else None
@@ -1559,7 +1576,8 @@ def apply_gpu_snapshots(ds: list, copies, checked, invalid,
                         commit_recheck=None, cb_checked=None) -> None:
     """Apply GPU snapshots, (Dispatch.key(), _gpu_copy()) pairs, to the marked bindings of
     dispatches `ds`. A binding takes the copy whose start is closest below its offset (a window
-    starts there). An indirect dispatch whose arguments were not final at encode time
+    starts there), skipping an `indirect_args` copy only when another usable copy covers strictly
+    more bytes of the binding. An indirect dispatch whose arguments were not final at encode time
     ("indirect_args" {buffer, offset[, len]}) takes its grid (len 24: and threads per
     threadgroup, Metal 4 dispatchThreadsWithIndirectBuffer:) from their copy, unless other
     dispatches may have run between the copy and it ("unordered")."""
@@ -1572,22 +1590,41 @@ def apply_gpu_snapshots(ds: list, copies, checked, invalid,
         if d.dispatch_kind == "indirect" and isinstance(d.extra.get("indirect_args"), dict) \
                 and _gpu_allowed(d, checked, invalid, commit_recheck, cb_checked):
             indirect[d.key()] = d
-    best: dict = {}                 # id(binding) -> start of the copy applied
+    by_key: dict = {}
     for key, c in copies:
+        if c and (key in marked or key in indirect):
+            by_key.setdefault(key, []).append(c)
+    for key, cs in by_key.items():
         d = indirect.get(key)
-        a = d.extra["indirect_args"] if d is not None else {}
-        n = a.get("len", 12)        # 24: a Metal 4 dispatchThreadsWithIndirectBuffer: (grid, tpt)
-        if c and n in (12, 24) and (c[0], c[1], len(c[2])) == (a.get("buffer"), a.get("offset"), n):
-            if not c[3]:
-                words = struct.unpack(f"<{n // 4}I", c[2].get())
-                d.grid = words[:3]
-                if n == 24:
-                    d.threads_per_threadgroup = words[3:]
-                d.dispatch_kind = "threads" if n == 24 else "threadgroups"
-                d.origin = d.origin.replace("indirect(unresolved)", "indirect(resolved-on-gpu)")
-        for b in marked.get(key, ()) if c else ():
-            if b.buffer_id == c[0] and best.get(id(b), -1) < c[1] and _overlay(b, *c[1:]):
-                best[id(b)] = c[1]
+        ia = None
+        if d is not None:
+            a = d.extra["indirect_args"]
+            n = a.get("len", 12)        # 24: a Metal 4 dispatchThreadsWithIndirectBuffer: (grid, tpt)
+            if type(n) is int and n in (12, 24) and isinstance(a.get("buffer"), str) and _nat(a.get("offset")):
+                ia = (a["buffer"], a["offset"], n)
+                for c in cs:
+                    if (c[0], c[1], len(c[2])) == ia and not c[3]:
+                        raw = c[2].get()
+                        if len(raw) != n:
+                            raise ToolError(
+                                f"corrupt recording: indirect_args GPU copy holds {len(raw)} bytes, not {n}"
+                            )
+                        words = struct.unpack(f"<{n // 4}I", raw)
+                        d.grid = words[:3]
+                        if n == 24:
+                            d.threads_per_threadgroup = words[3:]
+                        d.dispatch_kind = "threads" if n == 24 else "threadgroups"
+                        d.origin = d.origin.replace("indirect(unresolved)", "indirect(resolved-on-gpu)")
+        for b in marked.get(key, ()):
+            touching = [(c, cov) for c in cs if c[0] == b.buffer_id
+                        and (cov := _copy_covers(b, c[1], len(c[2]))) is not None]
+            max_cov = max((cov for _, cov in touching), default=-1)
+            best_start = -1
+            for c, cov in touching:
+                if ia is not None and (c[0], c[1], len(c[2])) == ia and max_cov > cov:
+                    continue
+                if best_start < c[1] and _overlay(b, *c[1:]):
+                    best_start = c[1]
 
 
 def _shared_blobs_path(rec) -> str | None:

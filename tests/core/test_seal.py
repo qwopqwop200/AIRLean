@@ -232,7 +232,10 @@ def test_c2_aircheck_never_seals_confirmed_and_apicheck_binds_validation_kernel(
             "exact_diff": 1, "reps": 3, "fresh": "REPRODUCED",
         }])[0]
         assert ans["confirmed"] is True
-        obs_f = Finding("ggml-exact", CONFIRMED, "ggml_k", "exact diff", details={"source": "observed"})
+        obs_f = Finding(
+            "ggml-exact", CONFIRMED, "ggml_k", "exact diff",
+            details={"source": "observed", "observed": "ggml-exact"},
+        )
         seal.verify_seals([obs_f], log)
 
     # 3. airlean-check certificate whose finding JSON tampers tier='confirmed' still seals DEFINITE

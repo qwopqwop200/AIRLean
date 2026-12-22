@@ -127,6 +127,15 @@ private def rewritePhiLabels (tmap : Std.HashMap String String) (b : Block) : Bl
     | _ => i
   { b with instrs := ins }
 
+private def valTy : Value → Ty
+  | .local _ t | .global _ t | .int t _ | .float t _ | .null t | .undef t | .poison t
+  | .zero t | .agg t _ | .cexpr t _ => t
+  | .md _ => .metadata
+
+private def isVariadic : Ty → Bool
+  | .func _ _ true => true
+  | _ => false
+
 /-- Depth-bounded, cycle-safe inlining of defined module helpers into `f`. -/
 def inlineFn (fns : Std.HashMap String Function) (maxCalls maxBlocks : Nat) :
     Nat → List String → Function → Function
@@ -147,9 +156,9 @@ def inlineFn (fns : Std.HashMap String Function) (maxCalls maxBlocks : Nat) :
           let mut curIns : Array Instr := #[]
           for i in origBlk.instrs do
             let mut inlinedHere := false
-            if let .call callee _ args _ := i.op then
+            if let .call callee fnTy args _ := i.op then
               let needsVal := i.res.isSome
-              if callsDone < maxCalls && !active.contains callee &&
+              if !isVariadic fnTy && callsDone < maxCalls && !active.contains callee &&
                  !rejected.contains (callee, depth, needsVal) then
                 if let some rawCallee := fns.get? callee then
                   if rawCallee.blocks.isEmpty ||
@@ -158,6 +167,7 @@ def inlineFn (fns : Std.HashMap String Function) (maxCalls maxBlocks : Nat) :
                      !(addedBlocks + rawCallee.blocks.size + 1 ≤ maxBlocks) then
                     rejected := rejected.insert (callee, depth, needsVal)
                   else if rawCallee.params.length == args.length &&
+                          (rawCallee.params.zip args).all (fun (p, a) => p.ty == valTy a) &&
                           (i.res.isNone || rawCallee.ret == i.ty) then
                     let gInl := match cache.get? callee with
                       | some cached => cached

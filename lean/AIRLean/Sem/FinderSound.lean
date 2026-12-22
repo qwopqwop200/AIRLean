@@ -2200,18 +2200,22 @@ private theorem access_wwOK {C : RaceDet.Cfg} {S S' : RaceDet.St} {a : RaceDet.A
   unfold RaceDet.access at h
   dsimp only at h
   simp only [bind, Except.bind, pure, Except.pure] at h
-  have hS0 : StWwOK (if space == 3 then { S with tgm := {} } else { S with dev := {} }) := by
-    split <;> exact hS
-  cases hloop : RaceDet.accessLoop C a space alloc off n snapOf (off / 4) ((off + n - 1) / 4 + 1)
-      (if space == 3 then S.tgm else S.dev)
-      (if space == 3 then { S with tgm := {} } else { S with dev := {} }) #[] with
-  | error _ => rw [hloop] at h; cases h
-  | ok res =>
-    rw [hloop] at h
-    simp only [Except.bind, Except.ok.injEq, Prod.mk.injEq] at h
+  split at h
+  · simp only [Except.ok.injEq, Prod.mk.injEq] at h
     obtain ⟨rfl, rfl⟩ := h
-    obtain ⟨hS1, houts1⟩ := accessLoop_wwOK _ _ rfl hS0 (fun _ ho => by simp at ho) hloop
-    exact ⟨by split <;> exact hS1, houts1⟩
+    exact ⟨hS, fun _ ho => by simp at ho⟩
+  · have hS0 : StWwOK (if space == 3 then { S with tgm := {} } else { S with dev := {} }) := by
+      split <;> exact hS
+    cases hloop : RaceDet.accessLoop C a space alloc off n snapOf (off / 4) ((off + n - 1) / 4 + 1)
+        (if space == 3 then S.tgm else S.dev)
+        (if space == 3 then { S with tgm := {} } else { S with dev := {} }) #[] with
+    | error _ => rw [hloop] at h; cases h
+    | ok res =>
+      rw [hloop] at h
+      simp only [Except.bind, Except.ok.injEq, Prod.mk.injEq] at h
+      obtain ⟨rfl, rfl⟩ := h
+      obtain ⟨hS1, houts1⟩ := accessLoop_wwOK _ _ rfl hS0 (fun _ ho => by simp at ho) hloop
+      exact ⟨by split <;> exact hS1, houts1⟩
 
 private theorem flushWW_wwOK {C : RaceDet.Cfg} {S S' : RaceDet.St} {outs : Array RaceDet.Out}
     (hS : StWwOK S) (h : RaceDet.St.flushWW C S = .ok (S', outs)) :

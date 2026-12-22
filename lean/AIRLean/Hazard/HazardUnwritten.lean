@@ -136,7 +136,7 @@ compared: exact values bit for bit, approximate ones of a float type within a re
 None when no element compares or all are one value. -/
 def sees (p : Side) (lo hi : Nat) (ty : String) (qd qv : ByteArray) : Option Bool := do
   let w ← p.w
-  let (fd, fs) ← p.final
+  let (fd, fs) ← fin p
   let (es, fk) := elem ty
   let top := min hi (min w.size (min qd.size (min qv.size (min fd.size fs.size))))
   let k := if top ≤ lo then 0 else (top - lo) / es

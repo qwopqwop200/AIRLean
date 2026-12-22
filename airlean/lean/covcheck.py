@@ -49,18 +49,22 @@ def _rep(line, r) -> list:
 
 
 def run_claims(sem: bool, keys: list, only: list | None, unchanged: list, reports: list,
-               replays: list, rec) -> dict:
+               replays: list, rec, rep_of: dict | None = None) -> dict:
     """The coverage block's counts of a run (sem: the interpreter ran). keys: the key of each
     launch of recording `rec`, in file order (Lean reads the launches there: grids, `skipped`,
     launch signatures, Apple code; lean/AIRLean/Rec/Signature.lean); only: the keys the filters
     chose (None: all); unchanged: those --changed-since left out; reports: (dispatch line or None,
     interpreter report) of each report, the line (`Dispatch.to_dict`) when the report's key names
     several launches; replays: the stage A results [pid, epoch, seq, status, inputs exact, why
-    not replayable], in the order they came."""
-    q = {"sem": sem, "recording": str(rec),
-         "run": {"launches": [list(k) for k in keys], "only": None if only is None else [list(k) for k in only],
-                 "unchanged": [list(k) for k in unchanged],
-                 "reports": [_rep(line, r) for line, r in reports], "replays": replays}}
+    not replayable], in the order they came; rep_of: optional mapping from launch key to its
+    representative launch key for data-dep split buckets."""
+    run_obj: dict = {"launches": [list(k) for k in keys],
+                     "only": None if only is None else [list(k) for k in only],
+                     "unchanged": [list(k) for k in unchanged],
+                     "reports": [_rep(line, r) for line, r in reports], "replays": replays}
+    if rep_of:
+        run_obj["rep_of"] = [[*k, *rk] for k, rk in rep_of.items()]
+    q = {"sem": sem, "recording": str(rec), "run": run_obj}
     return ask([q])[0]
 
 

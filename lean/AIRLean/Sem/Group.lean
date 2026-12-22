@@ -215,21 +215,21 @@ structure St (σ M : Type) where
   recorded when `traceCap > 0` up to `traceCap`. -/
   syncTrace : Array SyncEv := #[]
 
-/-- Add an event to the sync-annotated trace, if tracing is on and not full. -/
-@[inline] def St.sev {σ M : Type} (st : St σ M) (e : SyncEv) : St σ M :=
-  { st with syncTrace := if st.syncTrace.size < st.traceCap then st.syncTrace.push e
+/-- Add an event to the sync-annotated trace, if `cond` holds and tracing is on and not full. -/
+@[inline] def St.sev {σ M : Type} (st : St σ M) (e : SyncEv) (cond : Bool := true) : St σ M :=
+  { st with syncTrace := if cond && st.syncTrace.size < st.traceCap then st.syncTrace.push e
                          else st.syncTrace }
 
-@[simp] theorem St.sev_ths {σ M : Type} (st : St σ M) (e : SyncEv) : (st.sev e).ths = st.ths := rfl
-@[simp] theorem St.sev_mem {σ M : Type} (st : St σ M) (e : SyncEv) : (st.sev e).mem = st.mem := rfl
-@[simp] theorem St.sev_tg {σ M : Type} (st : St σ M) (e : SyncEv) : (st.sev e).tg = st.tg := rfl
-@[simp] theorem St.sev_epoch {σ M : Type} (st : St σ M) (e : SyncEv) : (st.sev e).epoch = st.epoch := rfl
-@[simp] theorem St.sev_log {σ M : Type} (st : St σ M) (e : SyncEv) : (st.sev e).log = st.log := rfl
-@[simp] theorem St.sev_notes {σ M : Type} (st : St σ M) (e : SyncEv) : (st.sev e).notes = st.notes := rfl
-@[simp] theorem St.sev_syncs {σ M : Type} (st : St σ M) (e : SyncEv) : (st.sev e).syncs = st.syncs := rfl
-@[simp] theorem St.sev_cur {σ M : Type} (st : St σ M) (e : SyncEv) : (st.sev e).cur = st.cur := rfl
-@[simp] theorem St.sev_trace {σ M : Type} (st : St σ M) (e : SyncEv) : (st.sev e).trace = st.trace := rfl
-@[simp] theorem St.sev_traceCap {σ M : Type} (st : St σ M) (e : SyncEv) : (st.sev e).traceCap = st.traceCap := rfl
+@[simp] theorem St.sev_ths {σ M : Type} (st : St σ M) (e : SyncEv) (c : Bool) : (st.sev e c).ths = st.ths := rfl
+@[simp] theorem St.sev_mem {σ M : Type} (st : St σ M) (e : SyncEv) (c : Bool) : (st.sev e c).mem = st.mem := rfl
+@[simp] theorem St.sev_tg {σ M : Type} (st : St σ M) (e : SyncEv) (c : Bool) : (st.sev e c).tg = st.tg := rfl
+@[simp] theorem St.sev_epoch {σ M : Type} (st : St σ M) (e : SyncEv) (c : Bool) : (st.sev e c).epoch = st.epoch := rfl
+@[simp] theorem St.sev_log {σ M : Type} (st : St σ M) (e : SyncEv) (c : Bool) : (st.sev e c).log = st.log := rfl
+@[simp] theorem St.sev_notes {σ M : Type} (st : St σ M) (e : SyncEv) (c : Bool) : (st.sev e c).notes = st.notes := rfl
+@[simp] theorem St.sev_syncs {σ M : Type} (st : St σ M) (e : SyncEv) (c : Bool) : (st.sev e c).syncs = st.syncs := rfl
+@[simp] theorem St.sev_cur {σ M : Type} (st : St σ M) (e : SyncEv) (c : Bool) : (st.sev e c).cur = st.cur := rfl
+@[simp] theorem St.sev_trace {σ M : Type} (st : St σ M) (e : SyncEv) (c : Bool) : (st.sev e c).trace = st.trace := rfl
+@[simp] theorem St.sev_traceCap {σ M : Type} (st : St σ M) (e : SyncEv) (c : Bool) : (st.sev e c).traceCap = st.traceCap := rfl
 
 /-- What a move leads to: the next state and the rest of the schedule, or the end of the run
 (`finished`: every thread returned). -/
@@ -350,7 +350,7 @@ def fireSg (st : St σ M) (g : Nat) : Except (Stopped σ M) (St σ M) :=
       .ok ({ st with
         ths := lanes.foldl (fun a j => a.modify j (fireSlot next site outs j)) st.ths
         cur := 0
-        notes := if part then st.notes.push (.partialColl st.tg g site) else st.notes }.sev (.sgBar st.tg g))
+        notes := if part then st.notes.push (.partialColl st.tg g site) else st.notes }.sev (.sgBar st.tg g) (!part))
 
 /-- No thread can run and lanes wait at collectives: every SIMD group fires one, in order. -/
 def fireRound (st : St σ M) : Except (Stopped σ M) (St σ M) :=

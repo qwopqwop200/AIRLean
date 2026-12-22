@@ -3499,88 +3499,106 @@ theorem ssym_ok {hP : PrivOK ops E.layout} (hI : IntOK ops) (hF : FltOK ops) (hG
       | _ => trivial
   case insertelement v e i pz =>
     dsimp only
-    cases hvv : (sfetch s.regs v).asVec with
-    | none => trivial
-    | some es =>
-      cases hsi : sfetch s.regs i with
-      | conc iv =>
-        have hconc : ∀ (iv : Val), sfetch s.regs i = .conc iv → (∀ t, iv ≠ .poison t) →
-            StepOK ops p E tgt ans fa V bF hP s m b
-              (if Eval.hasUndef iv then .stop "undef operand" else
-               match indexOf iv with
-               | some k => sput (insAt p s.fn s.pc) s m b (if k < es.size then .vec (es.set! k (sfetch s.regs e)) else .conc pz) 0
-               | none => sfault E tgt (insAt p s.fn s.pc) b (.unsupported "insertelement index")) := by
-          intro iv hsi' hnp
-          by_cases hnu : Eval.hasUndef iv = true
-          · simp only [hnu, ↓reduceIte]; trivial
-          · have hnu' : Eval.hasUndef iv = false := by cases h : Eval.hasUndef iv <;> simp_all
-            simp only [hnu, Bool.false_eq_true, ↓reduceIte]
-            cases hidx : indexOf iv with
-            | some k =>
-              exact sput_ok (B.le_refl _) rfl fun _ regs st cm hr _ _ => by
-                obtain ⟨ces, hfv, hre⟩ := regOK_asVec (hr.fetch v) hvv
-                refine ⟨if k < ces.size then .vec (ces.set! k (fetch regs e)) else pz, ?_, ?_⟩
-                · rw [← hre.1]
-                  by_cases hk : k < es.size
-                  · simp only [hk, ↓reduceIte]
-                    exact RegOK.mkVec (regsOK_set! hre (hr.fetch e) k)
-                  · simp only [hk, ↓reduceIte]; exact RegOK.mkConc pz
-                · rw [step_pure ops p s regs st cm (os := #[v, e, i]) (by rw [hop]; rfl), hop]
-                  simp only [pvK, hfv, fetch_conc hsi' hr]
+    by_cases hun : ((sfetch s.regs v).unset || (sfetch s.regs e).unset || (sfetch s.regs i).unset) = true
+    · simp only [hun, ↓reduceIte]
+      exact sfault_ok (B.le_refl _) fun _ regs st cm hr _ _ => by
+        rw [step_pure ops p s regs st cm (os := #[v, e, i]) (by rw [hop]; rfl), hop]
+        have hu' : (isUnset (fetch regs v) || isUnset (fetch regs e) || isUnset (fetch regs i)) = true := by
+          rw [← (hr.fetch v).unset, ← (hr.fetch e).unset, ← (hr.fetch i).unset]; exact hun
+        simp [pvK, hu']
+    · have hunF : ((sfetch s.regs v).unset || (sfetch s.regs e).unset || (sfetch s.regs i).unset) = false :=
+        Bool.eq_false_iff.mpr hun
+      simp only [hunF, Bool.false_eq_true, ↓reduceIte]
+      have mkHun : ∀ {regs : Array Val}, RegsOK V s.regs regs →
+          (isUnset (fetch regs v) || isUnset (fetch regs e) || isUnset (fetch regs i)) = false := by
+        intro regs hr
+        rw [← (hr.fetch v).unset, ← (hr.fetch e).unset, ← (hr.fetch i).unset]; exact hunF
+      cases hvv : (sfetch s.regs v).asVec with
+      | none => trivial
+      | some es =>
+        cases hsi : sfetch s.regs i with
+        | conc iv =>
+          have hconc : ∀ (iv : Val), sfetch s.regs i = .conc iv → (∀ t, iv ≠ .poison t) →
+              StepOK ops p E tgt ans fa V bF hP s m b
+                (if Eval.hasUndef iv then .stop "undef operand" else
+                 match indexOf iv with
+                 | some k => sput (insAt p s.fn s.pc) s m b (if k < es.size then .vec (es.set! k (sfetch s.regs e)) else .conc pz) 0
+                 | none => sfault E tgt (insAt p s.fn s.pc) b (.unsupported "insertelement index")) := by
+            intro iv hsi' hnp
+            by_cases hnu : Eval.hasUndef iv = true
+            · simp only [hnu, ↓reduceIte]; trivial
+            · have hnu' : Eval.hasUndef iv = false := by cases h : Eval.hasUndef iv <;> simp_all
+              simp only [hnu, Bool.false_eq_true, ↓reduceIte]
+              cases hidx : indexOf iv with
+              | some k =>
+                exact sput_ok (B.le_refl _) rfl fun _ regs st cm hr _ _ => by
+                  obtain ⟨ces, hfv, hre⟩ := regOK_asVec (hr.fetch v) hvv
+                  refine ⟨if k < ces.size then .vec (ces.set! k (fetch regs e)) else pz, ?_, ?_⟩
+                  · rw [← hre.1]
+                    by_cases hk : k < es.size
+                    · simp only [hk, ↓reduceIte]
+                      exact RegOK.mkVec (regsOK_set! hre (hr.fetch e) k)
+                    · simp only [hk, ↓reduceIte]; exact RegOK.mkConc pz
+                  · rw [step_pure ops p s regs st cm (os := #[v, e, i]) (by rw [hop]; rfl), hop]
+                    have hu0 := mkHun hr
+                    simp only [pvK]; rw [hu0]; simp only [Bool.false_eq_true, ↓reduceIte, hfv, fetch_conc hsi' hr]
+                    cases iv with
+                    | poison t => exact absurd rfl (hnp t)
+                    | _ => simp [hidx, hnu', undefNote]; rfl
+              | none =>
+                exact sfault_ok (B.le_refl _) fun _ regs st cm hr _ _ => by
+                  obtain ⟨ces, hfv, _⟩ := regOK_asVec (hr.fetch v) hvv
+                  rw [step_pure ops p s regs st cm (os := #[v, e, i]) (by rw [hop]; rfl), hop]
+                  have hu0 := mkHun hr
+                  simp only [pvK]; rw [hu0]; simp only [Bool.false_eq_true, ↓reduceIte, hfv, fetch_conc hsi' hr]
                   cases iv with
                   | poison t => exact absurd rfl (hnp t)
-                  | _ => simp [hidx, hnu', undefNote]; rfl
-            | none =>
-              exact sfault_ok (B.le_refl _) fun _ regs st cm hr _ _ => by
-                obtain ⟨ces, hfv, _⟩ := regOK_asVec (hr.fetch v) hvv
-                rw [step_pure ops p s regs st cm (os := #[v, e, i]) (by rw [hop]; rfl), hop]
-                simp only [pvK, hfv, fetch_conc hsi' hr]
-                cases iv with
-                | poison t => exact absurd rfl (hnp t)
-                | _ => simp [hidx]
-        cases iv with
-        | poison t =>
-          exact sput_ok (B.le_refl _) rfl fun _ regs st cm hr _ _ => by
-            obtain ⟨ces, hfv, _⟩ := regOK_asVec (hr.fetch v) hvv
-            refine ⟨pz, RegOK.mkConc pz, ?_⟩
-            rw [step_pure ops p s regs st cm (os := #[v, e, i]) (by rw [hop]; rfl), hop]
-            simp [pvK, hfv, fetch_conc hsi hr]; rfl
-        | _ => exact hconc _ hsi (fun _ h => by cases h)
-      | int w ia =>
-        dsimp only
-        split
-        · trivial
-        · rename_i hw
-          simp only [Bool.not_eq_true', decide_eq_false_iff_not, Classical.not_not] at hw
-          let k := (b.val w ia).toNat
-          cases heq : b.node { op := .eq, w := 1, aw := w, a := ia, b := .imm k } with | mk b1 eq =>
-          obtain ⟨hl1, hv1⟩ := B.le_node_eq heq
-          refine sput_ok (B.le_trans hl1 (B.le_assume _ _)) (by simpa using hv1) fun hle regs st cm hr _ _ => ?_
-          obtain ⟨ces, hfv, hre⟩ := regOK_asVec (hr.fetch v) hvv
-          have hfi : fetch regs i = .int w (u64 (ia.val V w)) := by
-            have := hr.fetch i; rw [hsi] at this; simpa [RegOK] using this
-          have ha := G.assumed hle
-          have hvalEq := G.val_node heq (B.le_of_assume hle) 1
-          simp only [holds, hvalEq, Node.sem, BitVec.setWidth_eq, Arg.val_imm] at ha
-          have hiaEq : ia.val V w = BitVec.ofNat w k := by
-            cases hbb : (ia.val V w == BitVec.ofNat w k)
-            · simp [hbb] at ha
-            · exact beq_iff_eq.mp hbb
-          have hklt : k < 2 ^ w := (b.val w ia).isLt
-          have htoNat : (u64 (ia.val V w)).toNat = k := by
-            rw [hiaEq]
-            simp only [u64, BitVec.toNat_ofNat, Nat.mod_eq_of_lt hklt, UInt64.toNat_ofNat',
-              Nat.mod_eq_of_lt (Nat.lt_of_lt_of_le hklt (Nat.pow_le_pow_right (by omega) hw.2))]
-          refine ⟨if k < ces.size then .vec (ces.set! k (fetch regs e)) else pz, ?_, ?_⟩
-          · change RegOK V (if k < es.size then .vec (es.set! k (sfetch s.regs e)) else .conc pz) _
-            rw [← hre.1]
-            by_cases hk : k < es.size
-            · simp only [hk, ↓reduceIte]
-              exact RegOK.mkVec (regsOK_set! hre (hr.fetch e) k)
-            · simp only [hk, ↓reduceIte]; exact RegOK.mkConc pz
-          · rw [step_pure ops p s regs st cm (os := #[v, e, i]) (by rw [hop]; rfl), hop]
-            simp [pvK, hfv, hfi, indexOf, htoNat, Eval.hasUndef, undefNote]; rfl
-      | _ => trivial
+                  | _ => simp [hidx]
+          cases iv with
+          | poison t =>
+            exact sput_ok (B.le_refl _) rfl fun _ regs st cm hr _ _ => by
+              obtain ⟨ces, hfv, _⟩ := regOK_asVec (hr.fetch v) hvv
+              refine ⟨pz, RegOK.mkConc pz, ?_⟩
+              rw [step_pure ops p s regs st cm (os := #[v, e, i]) (by rw [hop]; rfl), hop]
+              have hu0 := mkHun hr
+              simp only [pvK]; rw [hu0]; simp [hfv, fetch_conc hsi hr]; rfl
+          | _ => exact hconc _ hsi (fun _ h => by cases h)
+        | int w ia =>
+          dsimp only
+          split
+          · trivial
+          · rename_i hw
+            simp only [Bool.not_eq_true', decide_eq_false_iff_not, Classical.not_not] at hw
+            let k := (b.val w ia).toNat
+            cases heq : b.node { op := .eq, w := 1, aw := w, a := ia, b := .imm k } with | mk b1 eq =>
+            obtain ⟨hl1, hv1⟩ := B.le_node_eq heq
+            refine sput_ok (B.le_trans hl1 (B.le_assume _ _)) (by simpa using hv1) fun hle regs st cm hr _ _ => ?_
+            obtain ⟨ces, hfv, hre⟩ := regOK_asVec (hr.fetch v) hvv
+            have hfi : fetch regs i = .int w (u64 (ia.val V w)) := by
+              have := hr.fetch i; rw [hsi] at this; simpa [RegOK] using this
+            have ha := G.assumed hle
+            have hvalEq := G.val_node heq (B.le_of_assume hle) 1
+            simp only [holds, hvalEq, Node.sem, BitVec.setWidth_eq, Arg.val_imm] at ha
+            have hiaEq : ia.val V w = BitVec.ofNat w k := by
+              cases hbb : (ia.val V w == BitVec.ofNat w k)
+              · simp [hbb] at ha
+              · exact beq_iff_eq.mp hbb
+            have hklt : k < 2 ^ w := (b.val w ia).isLt
+            have htoNat : (u64 (ia.val V w)).toNat = k := by
+              rw [hiaEq]
+              simp only [u64, BitVec.toNat_ofNat, Nat.mod_eq_of_lt hklt, UInt64.toNat_ofNat',
+                Nat.mod_eq_of_lt (Nat.lt_of_lt_of_le hklt (Nat.pow_le_pow_right (by omega) hw.2))]
+            refine ⟨if k < ces.size then .vec (ces.set! k (fetch regs e)) else pz, ?_, ?_⟩
+            · change RegOK V (if k < es.size then .vec (es.set! k (sfetch s.regs e)) else .conc pz) _
+              rw [← hre.1]
+              by_cases hk : k < es.size
+              · simp only [hk, ↓reduceIte]
+                exact RegOK.mkVec (regsOK_set! hre (hr.fetch e) k)
+              · simp only [hk, ↓reduceIte]; exact RegOK.mkConc pz
+            · rw [step_pure ops p s regs st cm (os := #[v, e, i]) (by rw [hop]; rfl), hop]
+              have hu0 := mkHun hr
+              simp only [pvK]; rw [hu0]; simp [hfv, hfi, indexOf, htoNat, Eval.hasUndef, undefNote]; rfl
+        | _ => trivial
   case shufflevector a c sh ud =>
     dsimp only
     cases hva : (sfetch s.regs a).asVec with
@@ -3641,28 +3659,42 @@ theorem ssym_ok {hP : PrivOK ops E.layout} (hI : IntOK ops) (hF : FltOK ops) (hG
           simp [pvK, hce]; rfl
   case insertvalue a e idx =>
     dsimp only
-    cases hin : sInsertVal (sfetch s.regs a) idx (sfetch s.regs e) with
-    | ok sv =>
-      exact sput_ok (B.le_refl _) rfl fun _ regs st cm hr _ _ => by
-        have hok := sInsertVal_ok idx (hr.fetch a) (hr.fetch e)
-        rw [hin] at hok
-        cases hci : insertVal (fetch regs a) idx (fetch regs e) with
-        | error _ => simp [hci] at hok
-        | ok cv =>
-          simp only [hci] at hok
-          refine ⟨cv, hok, ?_⟩
-          rw [step_pure ops p s regs st cm (os := #[a, e]) (by rw [hop]; rfl), hop]
-          simp [pvK, hci]
-    | error err =>
+    by_cases hun : ((sfetch s.regs a).unset || (sfetch s.regs e).unset) = true
+    · simp only [hun, ↓reduceIte]
       exact sfault_ok (B.le_refl _) fun _ regs st cm hr _ _ => by
-        have hok := sInsertVal_ok idx (hr.fetch a) (hr.fetch e)
-        rw [hin] at hok
-        cases hci : insertVal (fetch regs a) idx (fetch regs e) with
-        | ok _ => simp [hci] at hok
-        | error e2 =>
-          simp only [hci] at hok; subst hok
-          rw [step_pure ops p s regs st cm (os := #[a, e]) (by rw [hop]; rfl), hop]
-          simp [pvK, hci]; rfl
+        rw [step_pure ops p s regs st cm (os := #[a, e]) (by rw [hop]; rfl), hop]
+        have hu' : (isUnset (fetch regs a) || isUnset (fetch regs e)) = true := by
+          rw [← (hr.fetch a).unset, ← (hr.fetch e).unset]; exact hun
+        simp [pvK, hu']
+    · have hunF : ((sfetch s.regs a).unset || (sfetch s.regs e).unset) = false :=
+        Bool.eq_false_iff.mpr hun
+      simp only [hunF, Bool.false_eq_true, ↓reduceIte]
+      cases hin : sInsertVal (sfetch s.regs a) idx (sfetch s.regs e) with
+      | ok sv =>
+        exact sput_ok (B.le_refl _) rfl fun _ regs st cm hr _ _ => by
+          have hok := sInsertVal_ok idx (hr.fetch a) (hr.fetch e)
+          rw [hin] at hok
+          cases hci : insertVal (fetch regs a) idx (fetch regs e) with
+          | error _ => simp [hci] at hok
+          | ok cv =>
+            simp only [hci] at hok
+            refine ⟨cv, hok, ?_⟩
+            rw [step_pure ops p s regs st cm (os := #[a, e]) (by rw [hop]; rfl), hop]
+            have hu0 : (isUnset (fetch regs a) || isUnset (fetch regs e)) = false := by
+              rw [← (hr.fetch a).unset, ← (hr.fetch e).unset]; exact hunF
+            simp only [pvK]; rw [hu0]; simp [hci]
+      | error err =>
+        exact sfault_ok (B.le_refl _) fun _ regs st cm hr _ _ => by
+          have hok := sInsertVal_ok idx (hr.fetch a) (hr.fetch e)
+          rw [hin] at hok
+          cases hci : insertVal (fetch regs a) idx (fetch regs e) with
+          | ok _ => simp [hci] at hok
+          | error e2 =>
+            simp only [hci] at hok; subst hok
+            rw [step_pure ops p s regs st cm (os := #[a, e]) (by rw [hop]; rfl), hop]
+            have hu0 : (isUnset (fetch regs a) || isUnset (fetch regs e)) = false := by
+              rw [← (hr.fetch a).unset, ← (hr.fetch e).unset]; exact hunF
+            simp only [pvK]; rw [hu0]; simp [hci]; rfl
   all_goals trivial
 
 theorem sconc_ok {hP : PrivOK ops E.layout} (s : SThread) (m : σ) (b : B) {os : Array Opnd}
@@ -4367,7 +4399,8 @@ theorem sext_ok {hP : PrivOK ops E.layout} (s : SThread) (m : σ) (b : B)
        if vs.any isUnset then
          sfault E tgt (insAt p s.fn s.pc) b (.unsupported "use of a local before its definition") else
        if p.yieldShared && vs.any p.shared then .stop "call on shared memory" else
-       if Monitor.isSincos name then .stop "approximate sincos output to private memory" else
+       if Monitor.isSincos name || Monitor.isFrexp name then
+         .stop "approximate sincos/frexp output to private memory" else
        if s.sm.isEmpty || isNoopExt name then
          match ops.call s.ctx name rty vs m with
          | .ok (some v, m') =>
@@ -4423,7 +4456,7 @@ theorem sext_ok {hP : PrivOK ops E.layout} (s : SThread) (m : σ) (b : B)
         · simp only [vs] at hsh; simp only [hsh, ↓reduceIte]; trivial
         · have hshF : (p.yieldShared && vs.any p.shared) = false := Bool.eq_false_iff.mpr hsh
           simp only [vs] at hsh; simp only [hsh, Bool.false_eq_true, ↓reduceIte]
-          by_cases hsc : Monitor.isSincos name = true
+          by_cases hsc : (Monitor.isSincos name || Monitor.isFrexp name) = true
           · simp only [hsc, ↓reduceIte]; trivial
           · simp only [hsc, Bool.false_eq_true, ↓reduceIte]
             have hstepCall : ∀ regs st cm, RegsOK V s.regs regs →

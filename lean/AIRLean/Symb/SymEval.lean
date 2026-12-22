@@ -440,14 +440,19 @@ def pvK {σ β : Type} (ops : Ops σ) (put : R Val → UInt8 → β) (fault : Fa
         | none => fault (.unsupported "extractelement index")
     | _, _ => fault (.unsupported "extractelement of a non-vector")
   | .insertelement v e i pz =>
-    match f v, f i with
-    | .vec es, iv => match iv with
+    let vv := f v
+    let ev := f e
+    let iv := f i
+    if isUnset vv || isUnset ev || isUnset iv then
+      fault (.unsupported "use of a local before its definition")
+    else match vv with
+    | .vec es => match iv with
       | .poison _ => put (pure pz) 0
       | _ => match indexOf iv with
-        | some k => put (pure (if k < es.size then .vec (es.set! k (f e)) else pz))
+        | some k => put (pure (if k < es.size then .vec (es.set! k ev) else pz))
             (undefNote (hasUndef iv))
         | none => fault (.unsupported "insertelement index")
-    | _, _ => fault (.unsupported "insertelement into a non-vector")
+    | _ => fault (.unsupported "insertelement into a non-vector")
   | .shufflevector a b mask ud =>
     match f a, f b with
     | .vec as, .vec bs =>
@@ -456,7 +461,11 @@ def pvK {σ β : Type} (ops : Ops σ) (put : R Val → UInt8 → β) (fault : Fa
       | none => fault (.unsupported "shufflevector mask out of range")
     | _, _ => fault (.unsupported "shufflevector of non-vectors")
   | .extractvalue a idx => put (extractVal (f a) idx) 0
-  | .insertvalue a e idx => put (insertVal (f a) idx (f e)) 0
+  | .insertvalue a e idx =>
+    let av := f a
+    let ev := f e
+    if isUnset av || isUnset ev then fault (.unsupported "use of a local before its definition")
+    else put (insertVal av idx ev) 0
   | _ => fault (.unsupported "not a value instruction")
 
 /-- `pvK` as data. -/
@@ -1163,7 +1172,9 @@ def ssym (ins : PI) (s : SThread) (m : σ) (b : B) : SOut σ :=
       sput ins s m (b.assume eq) (es.getD k (.conc pz)) 0
     | _, _ => .stop "extractelement"
   | .insertelement v e i pz =>
-    match (f v).asVec, f i with
+    if (f v).unset || (f e).unset || (f i).unset then
+      sfault E tgt ins b (.unsupported "use of a local before its definition")
+    else match (f v).asVec, f i with
     | some _, .conc (.poison _) => sput ins s m b (.conc pz) 0
     | some es, .conc iv =>
       if Eval.hasUndef iv then .stop "undef operand" else
@@ -1188,7 +1199,9 @@ def ssym (ins : PI) (s : SThread) (m : σ) (b : B) : SOut σ :=
     | .ok v => sput ins s m b v 0
     | .error e => sfault E tgt ins b e
   | .insertvalue a e idx =>
-    match sInsertVal (f a) idx (f e) with
+    if (f a).unset || (f e).unset then
+      sfault E tgt ins b (.unsupported "use of a local before its definition")
+    else match sInsertVal (f a) idx (f e) with
     | .ok v => sput ins s m b v 0
     | .error e => sfault E tgt ins b e
   | _ => .stop "unknown operand"
@@ -1505,7 +1518,8 @@ def sstep (s : SThread) (m : σ) (b : B) : SOut σ :=
       if vs.any isUnset then
         sfault E tgt ins b (.unsupported "use of a local before its definition") else
       if p.yieldShared && vs.any p.shared then .stop "call on shared memory" else
-      if Monitor.isSincos name then .stop "approximate sincos output to private memory" else
+      if Monitor.isSincos name || Monitor.isFrexp name then
+        .stop "approximate sincos/frexp output to private memory" else
       if s.sm.isEmpty || isNoopExt name then
         match ops.call s.ctx name rty vs m with
         | .ok (some v, m') =>

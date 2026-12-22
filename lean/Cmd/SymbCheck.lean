@@ -91,7 +91,7 @@ def Query.width? (q : Query) : Arg → Option Nat
 def Query.expect (q : Query) (a : Arg) (w : Nat) : Except String Unit := do
   match a, q.width? a with
   | _, some v => unless v == w do throw s!"operand of width {v} read at width {w}"
-  | .imm v, none => unless v < 2 ^ w do throw s!"immediate {v} does not fit in {w} bits"
+  | .imm v, none => unless v == 0 || v.log2 < w do throw s!"immediate {v} does not fit in {w} bits"
   | _, _ => pure ()
 
 def Query.node (q : Query) (k : String) (ws : String) (args : List String) :
@@ -117,7 +117,7 @@ def Query.node (q : Query) (k : String) (ws : String) (args : List String) :
   | "var", [_] => return { op := .var, w }
   | "const", [v] => do
     let v ← nat v
-    unless v < 2 ^ w do throw s!"constant {v} does not fit in {w} bits"
+    unless v == 0 || v.log2 < w do throw s!"constant {v} does not fit in {w} bits"
     return { op := .const v, w }
   | "neg", [x] | "not", [x] => do
     let x ← arg x
@@ -181,8 +181,9 @@ partial def loop (o : Opts) (stdin stdout : IO.FS.Stream) (q : Except String Que
       | .ok q => match parseArg q g with
         | .error e => pure s!"error {e}"
         | .ok g =>
-          if (q.width? g).getD 1 != 1 then pure "error goal of width other than 1"
-          else answerLine o q g
+          match q.expect g 1 with
+          | .error e => pure s!"error {e}"
+          | .ok () => answerLine o q g
     let t1 ← IO.monoMsNow
     stdout.putStrLn s!"{ans} ms={t1 - t0}"
     stdout.flush
@@ -277,6 +278,8 @@ def build (q : Json) : E (Prog × Array Nat) := do
   let G : Dim3 := if threads then grid else ⟨grid.x * T.x, grid.y * T.y, grid.z * T.z⟩
   let c ← dim3 q "tg"
   let lid ← dim3 q "lid"
+  if c.x * T.x ≥ G.x || c.y * T.y ≥ G.y || c.z * T.z ≥ G.z then
+    throw "threadgroup index out of grid bounds"
   let tsz : Dim3 := if threads then
       ⟨min T.x (G.x - c.x * T.x), min T.y (G.y - c.y * T.y), min T.z (G.z - c.z * T.z)⟩
     else T
@@ -306,8 +309,11 @@ def build (q : Json) : E (Prog × Array Nat) := do
   liftExcept (formula ops prog (env L ftz allocs) tgt (← nat q "fuel") t pm)
 
 def answer (o : Opts) (line : String) : IO String := do
-  let parsed := Json.parse line
-  let r ← (do build (← liftExcept parsed)).run
+  let j ← match Json.parse line with
+    | .ok j@(.obj _) => pure j
+    | .ok _ => return "error request must be a JSON object"
+    | .error e => return s!"error {e}"
+  let r ← (build j).run
   match r with
   | .error e => return s!"unsupported {e}"
   | .ok (p, _) =>
@@ -316,12 +322,11 @@ def answer (o : Opts) (line : String) : IO String := do
         widths := p.nodes.map (·.w) }
     let ans ← answerLine o q p.goal
     if ans.startsWith "valid" then
-      if let .ok j := parsed then
-        let kernel := (j.getObjValAs? String "kernel").toOption.getD ""
-        let kind := (j.getObjValAs? String "kind").toOption.getD ""
-        let ln := AIRLean.Verdict.Seal.optNat (j.getObjValD "line")
-        AIRLean.Verdict.Seal.appendRecord
-          { decider := "symbcheck", source := "symb", kind, tier := "definite", kernel, line := ln }
+      let kernel := (j.getObjValAs? String "kernel").toOption.getD ""
+      let kind := (j.getObjValAs? String "kind").toOption.getD ""
+      let ln := AIRLean.Verdict.Seal.optNat (j.getObjValD "line")
+      AIRLean.Verdict.Seal.appendRecord
+        { decider := "symbcheck", source := "symb", kind, tier := "definite", kernel, line := ln }
     return ans
 
 end Air

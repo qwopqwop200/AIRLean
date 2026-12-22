@@ -73,10 +73,13 @@ def exactDiffers (v : View) (g det : ByteArray) (e0 e1 : Nat) : Bool :=
   (List.range (e1 - e0)).any (fun k => v.wr (e0 + k)) &&
   (List.range (e1 - e0)).any (fun k => let i := e0 + k; v.wr i && v.data.get! i != g.get! i)
 
+def Fk.toFmt : Fk → Fmt
+  | .float => .float | .half => .half | .bfloat => .bfloat
+
 /-- `stage_d_ref._exact_mismatches`: the bytes compared (written bytes of compared elements) and the
 elements `(e0, e1, whole)` that differ, of `esz`-byte elements (a partial tail element last).
 Every byte of a whole element is written; two NaNs in a whole element are no mismatch. -/
-def exactCore (v : View) (g det : ByteArray) (esz : Nat) : Nat × List (Nat × Nat × Bool) :=
+def exactCore (v : View) (g det : ByteArray) (esz : Nat) (fmt : Option Fmt := none) : Nat × List (Nat × Nat × Bool) :=
   Id.run do
     let n := v.size
     let full := n / esz * esz
@@ -99,13 +102,13 @@ def exactCore (v : View) (g det : ByteArray) (esz : Nat) : Nat × List (Nat × N
         if neq then bad := bad.push (e0, e1)
     let out := bad.toList.filterMap fun (e0, e1) =>
       let whole := (List.range (e1 - e0)).all (fun k => v.wr (e0 + k)) && e1 - e0 == esz
-      if whole && isNanPair (e1 - e0) (le v.data e0 e1) (le g e0 e1) then none
+      if whole && isNanPair fmt (e1 - e0) (le v.data e0 e1) (le g e0 e1) then none
       else some (e0, e1, whole)
     return (compared, out)
 
 /-- `exactCore`, each element checked again by `exactDiffers` (`exact_element`). -/
-def exactMismatches (v : View) (g det : ByteArray) (esz : Nat) : Nat × List (Nat × Nat × Bool) :=
-  let r := exactCore v g det esz
+def exactMismatches (v : View) (g det : ByteArray) (esz : Nat) (fmt : Option Fmt := none) : Nat × List (Nat × Nat × Bool) :=
+  let r := exactCore v g det esz fmt
   (r.1, r.2.filter fun (e0, e1, _) => exactDiffers v g det e0 e1)
 
 /-- `stage_d_ref._whole_elements`: every element is written entirely or not at all. -/
@@ -189,7 +192,7 @@ def approxCandidates (o : Tol) (a b : View) (g det : ByteArray) (k : Fk) : Nat �
     if (List.range esz).all fun j => a.data.get! (e0 + j) == g.get! (e0 + j) then continue
     let ai := le a.data e0 (e0 + esz)
     let gi := le g e0 (e0 + esz)
-    if isNanPair esz ai gi then continue
+    if isNanPair (some (Fk.toFmt k)) esz ai gi then continue
     let A := decode k ai
     let G := decode k gi
     if A == G then continue
@@ -394,12 +397,13 @@ def classify (L : Launch) (r : Run) : Classified := Id.run do
   let mut exact := []
   for i in order do
     let some v := r.views i | continue
-    let esz := match kinds.lookup i with
+    let fk := kinds.lookup i
+    let esz := match fk with
       | some k => k.size
       | none => match (L.code.types.find? (·.1 == i)) with
         | some (_, _, s) => s
         | none => if v.size % 4 == 0 then 4 else 1
-    let (c, bad) := exactMismatches v (gpu0 L i) (det i) esz
+    let (c, bad) := exactMismatches v (gpu0 L i) (det i) esz (fk.map Fk.toFmt)
     exactBytes := exactBytes + c
     if !bad.isEmpty then exact := exact ++ [(i, bad)]
   return { kinds, inferred, order, exactBytes, nondetBytes := nondet, exact }
@@ -488,8 +492,12 @@ def ModelStats.model (s : ModelStats) : Model :=
     compared := s.exactBytes + s.approxElems }
 
 def modelStats (L : Launch) (a : Run) (cl : Classified) (approxBad : List (Nat × List ApproxBad))
-    (m : ModelRuns) : ModelStats := Id.run do
+    (rs : List Nat) (m : ModelRuns) : ModelStats := Id.run do
   let x := m.x
+  if !rs.contains m.roundTo then
+    return { roundTo := m.roundTo, why := some "rounding is not a candidate for this launch" }
+  if !x.full L then
+    return { roundTo := m.roundTo, why := some "model run sampled threadgroups" }
   if x.facts.rounded == 0 then return { roundTo := m.roundTo, why := some "no load moved" }
   if x.facts.roundFailed then
     return { roundTo := m.roundTo, why := some "a rounded load would leave its allocation" }
@@ -511,7 +519,7 @@ def modelStats (L : Launch) (a : Run) (cl : Classified) (approxBad : List (Nat �
       | none => match (L.code.types.find? (·.1 == i)) with
         | some (_, _, s) => s
         | none => if v.size % 4 == 0 then 4 else 1
-    let (c, be) := exactMismatches v g det esz
+    let (c, be) := exactMismatches v g det esz (k.map Fk.toFmt)
     nExact := nExact + c
     bad := bad + be.length
     if let some k := k then
@@ -564,7 +572,7 @@ def found (L : Launch) (a : Run) (caps : List String) (mis : Bool) (i : Nat) (ap
   let g := gpu0 L i
   let es := elems.map fun (e0, e1, whole) =>
     ({ size := e1 - e0, expect := le av.data e0 e1, got := le g e0 e1, whole } : Elem)
-  let fk := k.bind fun | .half => some Fmt.half | .bfloat => some Fmt.bfloat | .float => none
+  let fk := k.map Fk.toFmt
   let (tier, rule) := decide approx fk caps (a.full L) es mis
   { index := i, approx, kind := k, elems, bad, tier, rule, sigs := es.map (sigOf fk) }
 
@@ -607,7 +615,7 @@ def run (inp : Input) : Output := Id.run do
   let misaligned := (!cl.exact.isEmpty || !approxBad.isEmpty) && a.facts.findings.any RunFinding.elemAligned
   let bl := if misaligned then blocked L a cl else []
   let rs := if misaligned then rounds a.facts else []
-  let models := if misaligned && bl.isEmpty then inp.models.map (modelStats L a cl approxBad) else []
+  let models := if misaligned && bl.isEmpty then inp.models.map (modelStats L a cl approxBad rs) else []
   let mis := misaligned && misConfirmed (!bl.isEmpty) (models.map ModelStats.model)
   let cs := caps L.code L.fixups a.facts mis
   let fs := cl.exact.map (fun (i, es) => found L a cs mis i false (cl.kinds.lookup i) es []) ++
@@ -624,7 +632,8 @@ def run (inp : Input) : Output := Id.run do
 the reference run and deterministic on the GPU, some byte is written, and a written byte
 differs. -/
 theorem exact_element {v : View} {g det : ByteArray} {esz e0 e1 : Nat} {whole : Bool}
-    (h : (e0, e1, whole) ∈ (exactMismatches v g det esz).2) : exactDiffers v g det e0 e1 = true := by
+    {k : Option Fmt}
+    (h : (e0, e1, whole) ∈ (exactMismatches v g det esz k).2) : exactDiffers v g det e0 e1 = true := by
   simp only [exactMismatches, List.mem_filter] at h
   exact h.2
 

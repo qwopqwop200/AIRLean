@@ -55,15 +55,22 @@ def cached (ll key : String) (f : ByteArray → Json) : IO Json := do
   return a
 
 /-- Recognize Metal 4.1 OCP packed float buffer element types (`fp8_e4m3`, `fp8_e5m2`,
-`fp8_ue8m0`, `fp4_e2m1`) from an AIR `arg_type_name` string. -/
+`fp8_ue8m0`, `fp4_e2m1`) from an AIR `arg_type_name` string using exact Metal type tokens. -/
 def packedElem? (raw : String) : Option String :=
-  let s := raw.toLower
-  let has (sub : String) : Bool := (s.splitOn sub).length > 1
-  if has "e4m3" then some "fp8_e4m3"
-  else if has "e5m2" then some "fp8_e5m2"
-  else if has "ue8m0" then some "fp8_ue8m0"
-  else if has "e2m1" || has "fp4" then some "fp4_e2m1"
-  else none
+  let s := ((raw.toLower.splitOn "<").headD "").trimAscii.toString
+  let ws := (s.splitOn " ").filter (!·.isEmpty)
+  let nonQual := ws.filter fun w => w != "const" && w != "volatile" && w != "device" && w != "constant"
+  match nonQual with
+  | [tok] =>
+    let tok := if tok.startsWith "metal::" then (tok.drop 7).toString else tok
+    let tok := if tok.startsWith "packed_" then (tok.drop 7).toString else tok
+    match tok with
+    | "metal_fp8_e4m3_format" | "metal_fp8_e4m3" | "fp8_e4m3" | "fp8e4m3" => some "fp8_e4m3"
+    | "metal_fp8_e5m2_format" | "metal_fp8_e5m2" | "fp8_e5m2" | "fp8e5m2" => some "fp8_e5m2"
+    | "metal_fp8_ue8m0_format" | "metal_fp8_ue8m0" | "fp8_ue8m0" | "ue8m0" => some "fp8_ue8m0"
+    | "metal_fp4_e2m1_format" | "metal_fp4_e2m1" | "fp4_e2m1" | "fp4e2m1" => some "fp4_e2m1"
+    | _ => none
+  | _ => none
 
 def argJson (a : KernelArg) : Json :=
   let t := elemType a.typeName
@@ -168,16 +175,17 @@ def calledJson (cs : List (String × String × List String)) : Json :=
 read: every table's entries are a list of its size, each null or a `[\w.$]+` name. -/
 def tablesOf (j : Json) : Except String (List Devirt.Table) := do
   let .arr ts := get j "tables" | throw "function_tables is not a list"
-  ts.toList.filterMapM fun t => do
+  ts.toList.mapM fun t => do
     let bad := s!"visible function table at buffer({(get t "index").compress}): its entries"
+    let some idx := strictInt (get t "index") | throw bad
+    if idx < 0 then throw bad
     let .arr es := get t "entries" | throw bad
     if strictInt (get t "size") != some (es.size : Int) then throw bad
     let entries ← es.toList.mapM fun
       | .null => pure none
       | .str s => if !s.isEmpty && s.all Devirt.nameC then pure (some s) else throw bad
       | _ => throw bad
-    return (strictInt (get t "index")).bind fun i =>
-      if i ≥ 0 then some { index := i.toNat, entries } else none
+    return { index := idx.toNat, entries }
 
 /-- The answer to a request of this file's ops, `none` for another op. -/
 def answer? (j : Json) : IO (Option Json) := do

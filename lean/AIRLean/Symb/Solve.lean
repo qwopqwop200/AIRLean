@@ -126,55 +126,59 @@ def solve (o : Opts) (p : Prog) : IO Answer := do
       | .node _ =>
         pure (pd, old, stPd, pd.cnfOf stPd)
   let n := cnf.clauses.size
+  let rmQuiet (path : System.FilePath) : IO Unit :=
+    try IO.FS.removeFile path catch _ => pure ()
   let (h, cnfPath) ← IO.FS.createTempFile
-  h.putStr cnf.dimacs
-  h.flush
-  let t1 ← IO.monoMsNow
-  let (h2, lratPath) ← IO.FS.createTempFile
-  h2.flush
   try
-    let limit := match o.conflicts with
-      | some n => #["-c", toString n]
-      | none => #[]
-    let out ← IO.Process.output { cmd := o.cadical, args := #[cnfPath.toString,
-      lratPath.toString, "--lrat", "--binary=true", "-q", "-t", toString o.timeout, "--shrink=0"]
-      ++ limit }
-    let t2 ← IO.monoMsNow
-    let times := s!"blast={t1 - t0} sat={t2 - t1}"
-    match out.exitCode with
-    | 20 =>
-      let proof ← IO.FS.readBinFile lratPath
-      -- `holds_of_check_opt` (`holds_of_check` with --plain): `p.wf` and this check give
-      -- the goal for every environment
-      let ok ← IO.lazyPure fun _ => checkProof cnf proof o.trim
-      let t3 ← IO.monoMsNow
-      let times := s!"{times} check={t3 - t2} clauses={n} proof={proof.size}"
-      return if ok then .valid times n else .unknown s!"proof rejected {times}" n
-    | 10 =>
-      let env : Nat → Nat :=
-        if o.plain then
-          modelVars p.nodes p.encode.bitblast (parseModel out.stdout)
-        else
-          let envPd := modelVars pd.nodes (pd.encodeS stPd).bitblast (parseModel out.stdout)
-          let origVals : Std.HashMap Nat Nat := Id.run do
-            let mut m : Std.HashMap Nat Nat := {}
-            for j' in [0:old.size] do
-              let k := old[j']!
-              if k < p.nodes.size then
-                if let .var := p.nodes[k]!.op then
-                  m := m.insert k (envPd j')
-            return m
-          fun k => origVals.getD k 0
-      if p.goalBit env then return .unknown "model does not falsify the goal" 0
-      let model := (Array.range p.nodes.size).filterMap fun k =>
-        match p.nodes[k]!.op with
-        | .var => some (k, env k)
-        | _ => none
-      return .invalid model n
-    | 0 => return .unknown s!"limit clauses={n}" n
-    | c => return .error s!"cadical exit {c}: {out.stderr.take 200}"
+    h.putStr cnf.dimacs
+    h.flush
+    let t1 ← IO.monoMsNow
+    let (h2, lratPath) ← IO.FS.createTempFile
+    try
+      h2.flush
+      let limit := match o.conflicts with
+        | some n => #["-c", toString n]
+        | none => #[]
+      let out ← IO.Process.output { cmd := o.cadical, args := #[cnfPath.toString,
+        lratPath.toString, "--lrat", "--binary=true", "-q", "-t", toString o.timeout, "--shrink=0"]
+        ++ limit }
+      let t2 ← IO.monoMsNow
+      let times := s!"blast={t1 - t0} sat={t2 - t1}"
+      match out.exitCode with
+      | 20 =>
+        let proof ← IO.FS.readBinFile lratPath
+        -- `holds_of_check_opt` (`holds_of_check` with --plain): `p.wf` and this check give
+        -- the goal for every environment
+        let ok ← IO.lazyPure fun _ => checkProof cnf proof o.trim
+        let t3 ← IO.monoMsNow
+        let times := s!"{times} check={t3 - t2} clauses={n} proof={proof.size}"
+        return if ok then .valid times n else .unknown s!"proof rejected {times}" n
+      | 10 =>
+        let env : Nat → Nat :=
+          if o.plain then
+            modelVars p.nodes p.encode.bitblast (parseModel out.stdout)
+          else
+            let envPd := modelVars pd.nodes (pd.encodeS stPd).bitblast (parseModel out.stdout)
+            let origVals : Std.HashMap Nat Nat := Id.run do
+              let mut m : Std.HashMap Nat Nat := {}
+              for j' in [0:old.size] do
+                let k := old[j']!
+                if k < p.nodes.size then
+                  if let .var := p.nodes[k]!.op then
+                    m := m.insert k (envPd j')
+              return m
+            fun k => origVals.getD k 0
+        if p.goalBit env then return .unknown "model does not falsify the goal" 0
+        let model := (Array.range p.nodes.size).filterMap fun k =>
+          match p.nodes[k]!.op with
+          | .var => some (k, env k)
+          | _ => none
+        return .invalid model n
+      | 0 => return .unknown s!"limit clauses={n}" n
+      | c => return .error s!"cadical exit {c}: {out.stderr.take 200}"
+    finally
+      rmQuiet lratPath
   finally
-    IO.FS.removeFile cnfPath
-    IO.FS.removeFile lratPath
+    rmQuiet cnfPath
 
 end AIRLean.Symb

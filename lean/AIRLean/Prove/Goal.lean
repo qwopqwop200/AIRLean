@@ -23,15 +23,23 @@ namespace AIRLean.Prove
 open AIRLean.Symb AIRLean.IR AIRLean.Sem
 open AIRLean.Sem.Group (Loc)
 
+/-- The spec's `require`s on a DAG, and the size of the DAG after them. -/
+def reqsPart (c : Ctx) : DM (Array Arg × Nat) := do
+  let E : Env := { c.env with
+    allocOf := c.allocOf
+    byte := fun _ l => c.initByte l }
+  let reqs ← c.spec.requires.toList.mapM (elabCond { E with final := false })
+  let nReq := (← get).nodes.size
+  pure (reqs.toArray, nReq)
+
 /-- The spec on a DAG: the `require`s, the size of the DAG after them, the `ensure`s. -/
 def specPart (c : Ctx) : DM (Array Arg × Nat × Array Arg) := do
+  let (reqs, nReq) ← reqsPart c
   let E : Env := { c.env with
     allocOf := c.allocOf
     byte := fun fin l => if fin then dm (·.outByte l) else c.initByte l }
-  let reqs ← c.spec.requires.toList.mapM (elabCond { E with final := false })
-  let nReq := (← get).nodes.size
   let ens ← c.spec.ensures.toList.mapM (elabCond { E with final := true })
-  pure (reqs.toArray, nReq, ens.toArray)
+  pure (reqs, nReq, ens.toArray)
 
 /-- The byte at `l` after the symbolic run. -/
 def finalByte (c : Ctx) (res : GRes) (l : Loc) : DM Arg :=

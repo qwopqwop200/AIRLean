@@ -117,6 +117,10 @@ def Req.nums (r : Req) (k : String) : M (Array Rat) := do (← r.fvs k).mapM (fi
 def Req.num (r : Req) (k : String) : M Rat := do finite k (← r.fv k)
 def Req.ints (r : Req) (k : String) : M (Array Int) := do (← r.list k).mapM parseInt
 def Req.int (r : Req) (k : String) : M Int := do parseInt (← r.str k)
+def Req.nat (r : Req) (k : String) : M Nat := do
+  let i ← r.int k
+  if i < 0 then throw s!"negative {k}"
+  return i.toNat
 
 def parseReq (line : String) : Req :=
   let toks := (line.splitOn " ").filter (· ≠ "")
@@ -239,6 +243,9 @@ def kDot (r : Req) (f : Fmt) (dk : DotKind) : M Model := do
       if ml.size ≠ K ∨ mr.size ≠ K then throw "mask lengths differ"
       let xs := (a.zip ml).map (fun p => p.1 * p.2)
       let ys := (b.zip mr).map (fun p => p.1 * p.2)
+      if xs.any (fun x => decide (f.mx ≤ (1 + f.u) * ab x)) ||
+         ys.any (fun y => decide (f.mx ≤ (1 + f.u) * ab y)) then
+        throw "a masked operand product may overflow"
       let fs := (Array.range K).map (fun k => [a[k]!, b[k]!, ml[k]!, mr[k]!, xs[k]!, ys[k]!])
       pure (xs, ys, ← r.num "mo", fs)
     else pure (a, b, (1 : Rat), (a.zip b).map (fun p => [p.1, p.2]))
@@ -270,6 +277,9 @@ def kDot (r : Req) (f : Fmt) (dk : DotKind) : M Model := do
       + (if f.ftz && (f.sub be || f.sub c) then (1 + u) ^ 3 * ab be * ab c else 0)
       + 8 * (1 + u) ^ 4 * f.mn + f.tau)
   | .masked =>
+    let sMax := (1 + (max (0 : Rat) ((K : Rat) - 1)) * u) * (1 + w) * A
+    if f.mx ≤ ab mo * sMax * (1 + u) ^ 2 then
+      throw "the masked output may overflow"
     return ptModel f (mo * s) (maskedB K u (ab mo * A) + ab mo * fl * (1 + u) ^ 2
       + (if f.ftz && f.sub mo then ab mo * ab s else 0) + f.tau)
   | .int8 => return ptModel f s ((K + 8) * u * A + 8 * f.ulp (ab s) + fl + f.tau)
@@ -290,6 +300,10 @@ def kQdot (r : Req) (f : Fmt) : M Model := do
   let fl := flushB f pr ((Array.range K).map (fun k => [x[k]!, sc[k]!, z[k]!, wv[k]!])) true
   let A := rsum ((Array.range K).map (fun k => ab x[k]! * (ab sc[k]! * ab (q[k]! : Rat) + ab z[k]!)))
   let u := f.u
+  for k in [:K] do
+    let qk := ab q[k]!
+    if f.mx ≤ qk ∨ f.mx ≤ (1 + u) * ((1 + u) * ab sc[k]! * qk + ab z[k]!) then
+      throw "a dequantized weight may overflow"
   if f.mx ≤ (1 + ((K : Rat) - 1) * u) * (1 + u) ^ 4 * A then throw "a partial sum may overflow"
   return ptModel f s (qmmB K u A + 2 * fl + f.tau)
 
@@ -565,6 +579,7 @@ def rowModel (f : Fmt) (I : Iv) (B : Rat) : M Model := do
 
 def kLse (r : Req) (f : Fmt) : M Model := do
   let rs ← rescaledSum f (← r.row)
+  if f.mx ≤ rs.smax then throw "the rescaled sum may overflow"
   let (lLo, lHi, e1) ← lseErr f rs
   let I : Iv := ⟨rs.m + lLo, rs.m + lHi⟩
   let u := f.u
@@ -574,12 +589,13 @@ def kLse (r : Req) (f : Fmt) : M Model := do
 
 def kSoftmax (r : Req) (f : Fmt) (log : Bool) : M Model := do
   let xr ← r.row
-  let j := (← r.int "j").toNat
+  let j ← r.nat "j"
   if j ≥ xr.size then throw "position out of range"
   let xj ← match xr[j]! with
     | some q => pure q
     | none => throw "the element is -inf"
   let rs ← rescaledSum f xr
+  if f.mx ≤ rs.smax then throw "the rescaled sum may overflow"
   let u := f.u
   let tau := f.tau
   if log then
@@ -597,7 +613,7 @@ def kSoftmax (r : Req) (f : Fmt) (log : Bool) : M Model := do
     let I : Iv := ⟨E.lo / rs.sHi, E.hi / rs.sLo⟩
     let t := rs.m - xj
     let tiny := decide (E.lo < f.mn)
-    let ea ← if E.hi < f.mn then pure 1 else do
+    let ea ← if f.ftz && decide (E.hi < f.mn) then pure 1 else do
       pure (((1 + 8 * u) * (1 + u)) * (← expHi (5 * u * t)))
     let alpha := ea * (1 + u) ^ 3 - 1
     let crude := max (E.hi * (1 + alpha) - I.lo) (I.hi - E.lo * (1 - alpha) / rs.smax) + 4 * tau
@@ -653,10 +669,12 @@ def kInt (r : Req) (op : String) : M Outcome := do
   let (bits, signed) ← match intBits (← r.str "dt") with
     | some b => pure b
     | none => throw "not an integer type"
-  let (obits, osigned) ← match intBits (← r.str "odt") with
+  let odt ← r.str "odt"
+  let (obits, osigned) ← match intBits odt with
     | some b => pure b
     | none => throw "not an integer output type"
-  let e := wrap obits osigned (← intRef r op bits signed)
+  let raw ← intRef r op bits signed
+  let e : Int := if odt == "bool" then (if raw != 0 then 1 else 0) else wrap obits osigned raw
   let g ← r.int "gpu"
   if r.has "ref" then
     if (← r.int "ref") ≠ e then throw "the fuzzer's reference differs from the exact value"
@@ -814,7 +832,7 @@ values may also come first (the largest or the smallest value). -/
 def kSort (r : Req) : M Outcome := do
   let f := fmtOf (← r.str "dt")
   let xs ← r.xvs "x" (nan := true)
-  let j := (← r.int "j").toNat
+  let j ← r.nat "j"
   if j ≥ xs.size then throw "position out of range"
   let desc := (← r.str "desc") == "1"
   let torch := (← r.str "op").startsWith "torch."
@@ -902,7 +920,14 @@ where
 
 /-- A float model, checked against the fuzzer's reference, then judged. -/
 def viaModel (r : Req) (mk : Fmt → M Model) : M Outcome := do
-  let f ← match fmtOf (← r.str "dt") with
+  let dt ← r.str "dt"
+  if r.has "odt" then
+    let odt ← r.str "odt"
+    -- NumPy has no bfloat16 dtype (and half-precision arbitration widens float16 to float32);
+    -- bfloat16/float16 bounds, overflow and FTZ strictly dominate float32, so widening to float32 is sound.
+    if odt != dt && !(odt == "float32" && (dt == "bfloat16" || dt == "float16")) then
+      throw s!"output dtype {odt} differs from input dtype {dt}"
+  let f ← match fmtOf dt with
     | some f => pure f
     | none => throw "not a float type"
   let m ← mk f

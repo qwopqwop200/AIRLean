@@ -116,21 +116,38 @@ def syms : List String :=
 partial def tokenize (s : String) : Except String (Array Tok) :=
   go s.toList #[]
 where
+  scanExpTail : List Char → List Char × List Char
+    | e :: sgn :: r =>
+      if (e == 'e' || e == 'E') && (sgn == '+' || sgn == '-') then
+        let (ed, r') := r.span fun ch => ch.isAlphanum || ch == '_'
+        (e :: sgn :: ed, r')
+      else
+        (e :: sgn :: r).span fun ch => ch.isAlphanum || ch == '_'
+    | r => r.span fun ch => ch.isAlphanum || ch == '_'
   go : List Char → Array Tok → Except String (Array Tok)
     | [], acc => .ok acc
     | c :: cs, acc =>
       if c.isWhitespace then go cs acc
       else if c == '#' then .ok acc
       else if c.isDigit then
-        let (ds, rest) := (c :: cs).span fun d => d.isAlphanum || d == '_'
-        -- a float literal: digits '.' digit (not the range `..`)
-        match rest with
-        | '.' :: d :: rest' =>
-          if d.isDigit then
-            let (fs, rest'') := (d :: rest').span fun d => d.isAlphanum || d == '-' || d == '+'
-            go rest'' (acc.push (.flit (String.ofList (ds ++ '.' :: fs))))
-          else num ds rest acc
-        | _ => num ds rest acc
+        match c :: cs with
+        | '0' :: x :: rest =>
+          if x == 'x' || x == 'X' then
+            let (hx, rest') := rest.span fun d => d.isAlphanum || d == '_'
+            let t := String.ofList ('0' :: x :: hx)
+            if hx.isEmpty then .error s!"bad number {t}"
+            else
+              let v := hx.foldl (fun a ch => a.bind fun a =>
+                if ch.isDigit then some (16 * a + (ch.toNat - '0'.toNat))
+                else if 'a' ≤ ch ∧ ch ≤ 'f' then some (16 * a + (ch.toNat - 'a'.toNat + 10))
+                else if 'A' ≤ ch ∧ ch ≤ 'F' then some (16 * a + (ch.toNat - 'A'.toNat + 10))
+                else none) (some 0)
+              match v with
+              | some v => go rest' (acc.push (.num v))
+              | none => .error s!"bad number {t}"
+          else
+            scanDec (c :: cs) acc
+        | _ => scanDec (c :: cs) acc
       else if c.isAlpha || c == '_' then
         let (ds, rest) := (c :: cs).span fun d => d.isAlphanum || d == '_'
         go rest (acc.push (.id (String.ofList ds)))
@@ -138,21 +155,29 @@ where
         match syms.find? fun t => (c :: cs).take t.length == t.toList with
         | some t => go ((c :: cs).drop t.length) (acc.push (.sym t))
         | none => .error s!"unexpected character '{c}'"
+  scanDec (cs : List Char) (acc : Array Tok) : Except String (Array Tok) :=
+    let (intDs, r0) := cs.span Char.isDigit
+    -- a float literal: digits '.' digit ... (not the range `..`)
+    match r0 with
+    | '.' :: d :: r1 =>
+      if d.isDigit then
+        let (fd, r2) := (d :: r1).span Char.isDigit
+        let (exp, r3) := scanExpTail r2
+        go r3 (acc.push (.flit (String.ofList (intDs ++ '.' :: (fd ++ exp)))))
+      else
+        num intDs r0 acc
+    | _ =>
+      let (exp, r1) := scanExpTail r0
+      if exp.isEmpty then num intDs r0 acc
+      else num (intDs ++ exp) r1 acc
   num (ds : List Char) (rest : List Char) (acc : Array Tok) : Except String (Array Tok) :=
     let t := String.ofList ds
-    let v := if t.startsWith "0x" then
-        (t.drop 2).toString.foldl (fun a c => a.bind fun a =>
-          if c.isDigit then some (16 * a + (c.toNat - '0'.toNat))
-          else if 'a' ≤ c ∧ c ≤ 'f' then some (16 * a + (c.toNat - 'a'.toNat + 10))
-          else if 'A' ≤ c ∧ c ≤ 'F' then some (16 * a + (c.toNat - 'A'.toNat + 10))
-          else none) (some 0)
-      else if t.endsWith "f" then none
-      else t.toNat?
+    let v := if t.endsWith "f" then none else t.toNat?
     match v with
     | some v => go rest (acc.push (.num v))
     | none =>
-      -- `1f`, `2e3`: float literals without a point
-      if t.endsWith "f" || t.contains 'e' then go rest (acc.push (.flit t))
+      -- `1f`, `2e3`, `2E3`, `1e-3`: float literals without a point
+      if t.endsWith "f" || t.contains 'e' || t.contains 'E' then go rest (acc.push (.flit t))
       else .error s!"bad number {t}"
 
 abbrev P := StateT (List Tok) (Except String)
@@ -361,21 +386,73 @@ structure Env where
   /-- Bytes before (`false`) and after (`true`) the launch. -/
   byte : Bool → Loc → DM Arg
   ftz : Bool
-  /-- Loop and `sum` variables, and constants. -/
-  vars : List (String × Nat) := []
+  /-- Loop and `sum` variables, and constants (type and bit pattern). -/
+  vars : List (String × STy × Nat) := []
   final : Bool := false
 
 /-- An error in the spec (not in the kernel). -/
 def fail {α : Type} (s : String) : DM α := throw s!"spec: {s}"
 
-/-- A float literal's bit pattern in format `k` (decimal to binary64, then rounded to `k`). -/
+/-- Parse a decimal float literal (with optional leading `-` and optional trailing `f`) into
+`(neg, sig, exp10)` representing `(-1)^neg * sig * 10^exp10`. -/
+def parseDecFloat (s : String) : Option (Bool × Nat × Int) := do
+  let t := if s.endsWith "f" then (s.dropEnd 1).toString else s
+  let cs := t.toList
+  let (neg, cs) := match cs with
+    | '-' :: rest => (true, rest)
+    | _ => (false, cs)
+  let (intDs, r1) := cs.span Char.isDigit
+  if intDs.isEmpty then none
+  let (fracDs, r2) ← match r1 with
+    | '.' :: rest =>
+      let (fd, r') := rest.span Char.isDigit
+      if fd.isEmpty then none else some (fd, r')
+    | _ => some ([], r1)
+  let cap := intDs.length + fracDs.length + 10000
+  let (exp10, r3) ← match r2 with
+    | [] => some ((0 : Int), [])
+    | e :: rest =>
+      if e == 'e' || e == 'E' then
+        let (eneg, rest') := match rest with
+          | '-' :: r => (true, r)
+          | '+' :: r => (false, r)
+          | r => (false, r)
+        let (ed, r') := rest'.span Char.isDigit
+        if ed.isEmpty then none
+        else
+          let eval := ed.foldl (fun a c => min cap (10 * a + (c.toNat - '0'.toNat))) 0
+          some (if eneg then -(eval : Int) else (eval : Int), r')
+      else none
+  if !r3.isEmpty then none
+  let allDs := intDs ++ fracDs
+  let sig := allDs.foldl (fun a c => 10 * a + (c.toNat - '0'.toNat)) 0
+  some (neg, sig, exp10 - (fracDs.length : Int))
+
+/-- A float literal's bit pattern in format `k`, rounded directly from exact decimal to target
+format `k` (round-to-nearest-even, no double-rounding through binary64). -/
 def floatLit (k : FKind) (s : String) : Option Nat := do
-  let t := if s.endsWith "f" && !s.startsWith "0x" then (s.dropEnd 1).toString else s
-  let n ← (Lean.Json.parse t).toOption
-  let .num x := n | none
-  let b := x.toFloat.toBits
-  let b := if t.startsWith "-" && b == 0 then (0x8000000000000000 : UInt64) else b
-  pure (if k == .double then b.toNat else (Float.cvtR .double k (Float.rndFor k) b).toNat)
+  let (neg, sig, exp10) ← parseDecFloat s
+  if sig == 0 then return (Float.zeroOf k neg).toNat
+  let bl := sig.log2 + 1
+  if exp10 ≥ 0 then
+    let p := exp10.toNat
+    if bl - 1 + 3 * p ≥ 1025 then return (Float.infOf k neg).toNat
+  else
+    let p := (-exp10).toNat
+    if 3 * p ≥ bl + 1080 then return (Float.zeroOf k neg).toNat
+    if bl ≥ 4 * p + 1026 then return (Float.infOf k neg).toNat
+  let (num, den, e0) : Nat × Nat × Int :=
+    if exp10 ≥ 0 then (sig * 5 ^ exp10.toNat, 1, exp10)
+    else (sig, 5 ^ (-exp10).toNat, exp10)
+  let s0 : Int := 59 + (den.log2 : Int) - (num.log2 : Int)
+  let (n0, d0) := if s0 ≥ 0 then (num <<< s0.toNat, den) else (num, den <<< (-s0).toNat)
+  let q0 := n0 / d0
+  let (m, st, e) : Nat × Bool × Int :=
+    if q0 ≥ 2 ^ 59 then (q0, n0 % d0 != 0, e0 - s0)
+    else
+      let n1 := n0 <<< 1
+      (n1 / d0, n1 % d0 != 0, e0 - s0 - 1)
+  pure (Float.roundE k neg m.toUInt64 e st).toNat
 
 def STy.width : STy → Nat
   | .int w _ => w
@@ -460,9 +537,7 @@ partial def elabE (E : Env) (e : Ex) : DM TV := do
     | none => fail s!"bad float literal {s}"
   | .var x =>
     match E.vars.lookup x with
-    | some v =>
-      if v ≥ 2 ^ 64 then fail s!"{x} ({v}) does not fit 64 bits"
-      pure (constTV (if v < 2 ^ 32 then .int 32 false else .int 64 false) v)
+    | some (ty, v) => pure (constTV ty v)
     | none => elabE E (.index x (.num 0))
   | .index b i =>
     let buf ← lookup E b
@@ -541,8 +616,10 @@ partial def elabE (E : Env) (e : Ex) : DM TV := do
       let hi ← natOf E hi
       let mut acc : Option TV := none
       for j in [lo:hi] do
-        let v ← elabE { E with vars := (k, j) :: E.vars } body
+        let jty : STy := if j < 2 ^ 32 then .int 32 false else .int 64 false
+        let v ← elabE { E with vars := (k, jty, j) :: E.vars } body
         acc ← match acc, v.ty with
+          | _, .bool => fail "sum of truth values"
           | none, _ => pure (some v)
           | some s, .int w _ =>
             unless s.ty == v.ty do fail s!"sum terms have different types: {s.ty.name} and {v.ty.name}"
@@ -550,7 +627,6 @@ partial def elabE (E : Env) (e : Ex) : DM TV := do
           | some s, .flt k =>
             unless s.ty == v.ty do fail s!"sum terms have different types: {s.ty.name} and {v.ty.name}"
             pure (some ⟨s.ty, ← dm (·.opaque (.fbin .add k E.ftz) s.a v.a)⟩)
-          | _, _ => fail "sum of truth values"
       match acc with
       | some s => pure s
       | none => pure (constTV (.int 32 false) 0)
@@ -614,18 +690,34 @@ where
     if isLit x then
       if let some v := literalAs ty x then return v
     let v ← elabE E x
-    -- a loop variable or constant is an unsigned 32-bit value: it takes an integer type
+    -- a loop variable or constant takes a compatible integer type without losing signedness or range
     let v ← match x, ty with
       | .var y, .int w s => match E.vars.lookup y with
-        | some n => if n < 2 ^ (if s then w - 1 else w) then pure (constTV ty n) else pure v
-        | none => pure v
+        | some (.int _ false, n) =>
+          if n < 2 ^ (if s then w - 1 else w) then pure (constTV ty n) else pure v
+        | some (.int vw true, n) =>
+          if vw == w && s then pure v
+          else if s && vw > 0 && w > 0 then
+            let n := n % 2 ^ vw
+            if n < 2 ^ (vw - 1) then
+              if n < 2 ^ (w - 1) then pure (constTV ty n) else pure v
+            else
+              let mag := 2 ^ vw - n
+              if mag ≤ 2 ^ (w - 1) then pure (constTV ty (2 ^ w - mag)) else pure v
+          else pure v
+        | _ => pure v
       | _, _ => pure v
     unless v.ty == ty do fail s!"operands of different types: {ty.name} and {v.ty.name}"
     pure v
   natOf (E : Env) (x : Ex) : DM Nat := do
-    match (← elabE E x).a with
-    | .imm n => pure n
-    | _ => fail "a loop bound must be a constant"
+    let v ← elabE E x
+    match v.ty, v.a with
+    | .int w s, .imm n =>
+      let n := n % 2 ^ w
+      if s && (w == 0 || n ≥ 2 ^ (w - 1)) then
+        fail "a loop bound must be a non-negative integer constant"
+      else pure n
+    | _, _ => fail "a loop bound must be a non-negative integer constant"
 
 /-- The truth value of a condition, for every value of its loop variables. -/
 def elabCond (E : Env) (c : Cond) : DM Arg := do
@@ -641,7 +733,8 @@ where
       let hi ← elabE.natOf E hi
       let mut acc : Arg := .imm 1
       for j in [lo:hi] do
-        let v ← go { E with vars := (x, j) :: E.vars } rest
+        let jty : STy := if j < 2 ^ 32 then .int 32 false else .int 64 false
+        let v ← go { E with vars := (x, jty, j) :: E.vars } rest
         acc ← dm (·.and1 acc v)
       pure acc
 

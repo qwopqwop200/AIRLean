@@ -15,8 +15,8 @@ import AIRLean
 So a `sorry` (`sorryAx`), a `native_decide` or `bv_decide` proof (`Lean.ofReduceBool`,
 `Lean.trustCompiler`) or a new `axiom` anywhere in the library fails it, as does a listed
 theorem that was renamed or removed. No file may use Mathlib (none does since 2026-12-13); the
-audit allows only the three axioms everywhere. `unsafe` constants are skipped: the kernel never
-lets a proof or a safe definition use them. Add each new theorem of `docs/lean.md`'s table to the
+audit allows only the three axioms everywhere and rejects any library constant marked `unsafe`,
+`extern`, `implemented_by`, or `csimp`. Add each new theorem of `docs/lean.md`'s table to the
 list.
 -/
 
@@ -52,6 +52,7 @@ private partial def visitScc (env : Environment) (n : Name) : StateM AuditState 
     | some (.thmInfo v) => (uses v.type).append (uses v.value)
     | some (.opaqueInfo v) => (uses v.type).append (uses v.value)
     | some (.inductInfo v) => v.ctors.foldl (·.insert ·) (uses v.type)
+    | some (.recInfo rv) => rv.rules.foldl (fun acc r => acc.append (uses r.rhs)) (uses rv.type)
     | some ci => uses ci.type
     | none => {}
   let mut s : NameSet := if (env.find? n matches some (.axiomInfo _)) then NameSet.empty.insert n else {}
@@ -110,12 +111,21 @@ elab "#audit_axioms " ids:ident* : command => do
     let (s, st') := (axiomsOf env n).run st
     st := st'
     if !(bad s).isEmpty then errs := errs.push s!"{n}: depends on {bad s}"
+  let csimpState := Lean.Compiler.CSimp.ext.getState env
   let lib := fun (mod : Name) => mod == `AIRLean || (`AIRLean).isPrefixOf mod
   let mut checked := 0
   for (n, ci) in env.constants.map₁ do
     let some idx := env.getModuleIdxFor? n | continue
     unless lib env.header.moduleNames[idx.toNat]! do continue
-    if ci.isUnsafe then continue
+    if ci.isUnsafe then
+      errs := errs.push s!"{n}: marked unsafe"
+      continue
+    if Lean.isExtern env n then
+      errs := errs.push s!"{n}: has extern attribute"
+    if (Lean.Compiler.getImplementedBy? env n).isSome then
+      errs := errs.push s!"{n}: has implemented_by attribute"
+    if csimpState.map.contains n || csimpState.thmNames.contains n then
+      errs := errs.push s!"{n}: has csimp attribute"
     let (s, st') := (axiomsOf env n).run st
     st := st'
     checked := checked + 1
@@ -1041,3 +1051,8 @@ end AxiomAudit
   AIRLean.Symb.TabSound.insPath_sound
   AIRLean.Symb.TabSound.extractVal_sound
   AIRLean.Symb.TabSound.vec_extract_insert_sound
+  AIRLean.Sem.FastGep.ops_gep
+  AIRLean.Sem.FastGep.gep_eq
+  AIRLean.Symb.Poly.eval_norm
+  AIRLean.Barriers.same_sites_no_report
+  AIRLean.Verdict.violation_unknown_source

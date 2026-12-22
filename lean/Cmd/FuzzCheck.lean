@@ -16,10 +16,19 @@ partial def loop (inp : IO.FS.Stream) (out : IO.FS.Stream) : IO Unit := do
   let l := line.trimAsciiEnd.toString
   unless l.isEmpty do
     let ans := AIRLean.Fuzz.answerAll l
-    if (ans.splitOn " ").getD 1 "" == "confirmed" then
-      AIRLean.Verdict.Seal.appendRecord
-        { decider := "fuzzcheck", source := "fuzz", kind := "numeric",
-          tier := AIRLean.Verdict.Seal.CONFIRMED }
+    let ans ←
+      if (ans.splitOn " ").getD 1 "" == "confirmed" then
+        try
+          AIRLean.Verdict.Seal.appendRecord
+            { decider := "fuzzcheck", source := "fuzz", kind := "numeric",
+              tier := AIRLean.Verdict.Seal.CONFIRMED }
+          pure ans
+        catch e =>
+          let id := (ans.splitOn " ").getD 0 "0"
+          let msg := ((toString e).replace "\n" " ").replace "\r" " "
+          pure s!"{id} unchecked why=seal-error: {msg}"
+      else
+        pure ans
     out.putStrLn ans
     out.flush
   loop inp out

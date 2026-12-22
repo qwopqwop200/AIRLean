@@ -159,8 +159,8 @@ private theorem mapM_imp_val_eq (pre : Arg) :
 private theorem symEquiv_parts {c1 c2 : Ctx} {s : EquivSym} (hs : symEquiv c1 c2 = .ok s)
     {m0 : Loc → UInt8} (hfix1 : c1.Fixed m0) (hfix2 : c2.Fixed m0)
     (htg : ∀ l, c1.isTg l = false → c2.isTg l = false) :
-    ∃ ens_unused d1 d2 d3,
-      (specPart c1).run default = .ok ((s.reqs, s.nReq, ens_unused), s.specDag) ∧
+    ∃ d1 d2 d3,
+      (reqsPart c1).run default = .ok ((s.reqs, s.nReq), s.specDag) ∧
       (symLaunch c1).run s.specDag = .ok (s.res1, d1) ∧
       (symLaunch c2).run d1 = .ok (s.res2, d2) ∧
       d2.Sub d3 ∧ d3.Sub s.dag ∧
@@ -180,7 +180,7 @@ private theorem symEquiv_parts {c1 c2 : Ctx} {s : EquivSym} (hs : symEquiv c1 c2
     split at h
     rotate_left
     · obtain ⟨_, _, hthrow, -⟩ := dm_bind_ok h; exact (throw_ok hthrow).elim
-    obtain ⟨⟨reqs, nReq, ens0⟩, d0, h0, k1⟩ := dm_bind_ok h
+    obtain ⟨⟨reqs, nReq⟩, d0, h0, k1⟩ := dm_bind_ok h
     dsimp only at k1
     obtain ⟨sd, d0', hg, k2⟩ := dm_bind_ok k1
     obtain ⟨rfl, rfl⟩ := get_ok hg
@@ -203,7 +203,7 @@ private theorem symEquiv_parts {c1 c2 : Ctx} {s : EquivSym} (hs : symEquiv c1 c2
     obtain ⟨s8, v8⟩ := imp_val (dm_ok h8)
     obtain ⟨s9, hlen9, v9⟩ := mapM_imp_val_eq pre _ d8 d9 sgs h9
     have sTail : d3.Sub d9 := s4.trans (s5.trans (s6.trans (s7.trans (s8.trans s9))))
-    refine ⟨ens0, d1, d2, d3, h0, h1, h2, s3, sTail, rfl, fun V mf hV hvalid hreq => ?_⟩
+    refine ⟨d1, d2, d3, h0, h1, h2, s3, sTail, rfl, fun V mf hV hvalid hreq => ?_⟩
     have c8 := hV.mono s9
     have c7 := c8.mono s8
     have c6 := c7.mono s7
@@ -261,7 +261,7 @@ private theorem proveEquiv_sound_of_core {c1 c2 : Ctx} {s : EquivSym}
         (∀ j ∈ (c2.kernelOf M g).ids, (c2.kernelOf M g).step (d.1 j) = .halt) →
         (∀ j < groupSize c2.groups[g]!, ∃ th, d.1 j = ⟨.done th, 0, #[]⟩) ∧ d.2 = ms2 (g + 1)) ∧
     ∀ l, c1.isTg l = false → ms1 c1.groups.size l = ms2 c2.groups.size l := by
-  obtain ⟨_, d1, d2, d3, _, hl1, hl2, sd23, sd3, houtEq, hsem⟩ :=
+  obtain ⟨d1, d2, d3, _, hl1, hl2, sd23, sd3, houtEq, hsem⟩ :=
     symEquiv_parts hs hfix1 hfix2 htg
   obtain ⟨s1, hrunL1⟩ := launch_runs M hl1 hfix1
   obtain ⟨s2, hrunL2⟩ := launch_runs M hl2 hfix2

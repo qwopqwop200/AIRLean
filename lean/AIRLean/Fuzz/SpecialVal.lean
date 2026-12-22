@@ -192,7 +192,7 @@ def kSoftmaxSpecial (r : Req) (isLog : Bool) : M (Option Outcome) := do
   let dt ← r.str "dt"
   let some _ := fmtOf dt | return none
   let xs ← r.fvs "x"
-  let j := (← r.int "j").toNat
+  let j ← r.nat "j"
   if j ≥ xs.size then throw "position out of range"
   if xs.any isNaN then
     return some (← judgeExactAs r dt [.nan] s!"NaN (NaN in {if isLog then "log_softmax" else "softmax"})")

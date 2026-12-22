@@ -18,6 +18,9 @@ the recorder never writes outside a JSON string escape).
 namespace AIRLean.Rec
 open Lean
 
+/-- Maximum length of a single JSONL line (128 MiB; matches `reader.MAX_LINE_BYTES`). -/
+def maxLineBytes : Nat := 128 <<< 20
+
 /-- An error that names a corrupt recording (Python: `ToolError`, exit 4). -/
 def corrupt {α} (msg : String) : IO α := throw (IO.userError s!"corrupt recording: {msg}")
 
@@ -72,8 +75,10 @@ def Reader.line (r : Reader) : IO ByteArray := do
   let mut i := 0
   repeat
     let a ← r.ahead.get
-    while i < a.size && a[i]! != 10 do
+    while i < a.size && i ≤ maxLineBytes && a[i]! != 10 do
       i := i + 1
+    if i > maxLineBytes then
+      corrupt s!"{r.path}: line exceeds {maxLineBytes} bytes"
     if i < a.size then break
     unless ← r.fill do break
   let a ← r.ahead.swap .empty
@@ -108,12 +113,16 @@ def forRawLines {σ} (path : System.FilePath) (init : σ)
     let mut start := 0
     for i in [0:b.size] do
       if b[i]! == 10 then
+        if carry.size + (i - start) > maxLineBytes then
+          corrupt s!"{path}:{no + 1}: line exceeds {maxLineBytes} bytes"
         let line := carry ++ b.extract start i
         no := no + 1
         acc ← f acc no ofs line
         ofs := ofs + line.size + 1
         carry := .empty
         start := i + 1
+    if carry.size + (b.size - start) > maxLineBytes then
+      corrupt s!"{path}:{no + 1}: line exceeds {maxLineBytes} bytes"
     carry := carry ++ b.extract start b.size
   if !carry.isEmpty then
     acc ← f acc (no + 1) ofs carry

@@ -1170,7 +1170,7 @@ def _mul_tree(C, v, depth=4) -> bool:
         return True
     if ins.op == "call":
         p = (ins.extra.get("callee") or "").split(".")
-        return len(p) > 1 and p[1] in ("fma", "fmuladd")
+        return len(p) > 1 and p[1].removeprefix("fast_").removeprefix("precise_") in ("fma", "fmuladd")
     if ins.op in ("fneg", "fadd", "fsub", "select"):
         return any(_mul_tree(C, a, depth - 1) for a in (ins.args[1:3] if ins.op == "select" else ins.args))
     return False

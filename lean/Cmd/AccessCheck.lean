@@ -54,16 +54,21 @@ def parseLine (line : String) : Except String Line := do
   let [tg, ep, space, uid, off, n, k, hex, th] := line.trimAsciiEnd.toString.splitOn " "
     | throw s!"malformed line: {line.trimAsciiEnd}"
   let kind ← kindOf k
+  let size ← nat n
   let valFn ← match kind, hex with
     | .w, _ =>
       let bytes ← parseHexBytes hex
+      unless bytes.size == size do
+        throw s!"hex byte length {bytes.size} does not match access size {size}"
       pure fun i => bytes.getD i 0
     | _, "-" => pure fun _ => 0
     | _, _ =>
       let bytes ← parseHexBytes hex
+      unless bytes.size == size do
+        throw s!"hex byte length {bytes.size} does not match access size {size}"
       pure fun i => bytes.getD i 0
   return { tg := ← nat tg, ep := ← nat ep, space := ← nat space, store := ← nat uid,
-           off := ← nat off, size := ← nat n, kind, val := valFn, th := ← nat th }
+           off := ← nat off, size, kind, val := valFn, th := ← nat th }
 
 /-- Add one table line. The maps are separate arguments so that each is held once and updated
 in place (a projection of a borrowed pair would copy them at every update). -/

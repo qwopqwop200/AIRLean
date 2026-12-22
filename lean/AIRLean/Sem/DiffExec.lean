@@ -124,6 +124,12 @@ def floatKind? : Ty → Option FKind
   | .vec _ (.float k) => some k
   | _ => none
 
+def valFloatKind? (v : Val) : Option FKind :=
+  (lanes v).findSome? fun
+    | .flt k _ => some k
+    | .poison ty | .undef ty => floatKind? ty
+    | _ => none
+
 /-- `fam` of a call name (`air.fast_fabs.f16`: `fast_fabs`) without its precision prefix. -/
 def family (name : String) : String × String :=
   let fam := ((ApproxRules.parts name)[1]?).getD ""
@@ -176,11 +182,11 @@ def mark (o : Opts) (ins : PI) (regs : Array Val) : Bool :=
   | .fcmp _ fl k a b =>
     let fl := fl.filter (fmf.contains ·)
     !fl.isEmpty && fpInexact fl true false k #[v a, v b] res
-  | .select _ t f _ =>
+  | .select _ t f pz =>
     let fl := (o.flags.getD ins.line []).filter (fmf.contains ·)
-    match ((lanes (v t))[0]? : Option Val) with
-    | some (.flt k _) => !fl.isEmpty && fpInexact fl false false k #[v t, v f] res
-    | _ => false
+    match valFloatKind? (v t) <|> valFloatKind? (v f) <|> valFloatKind? res <|> valFloatKind? pz with
+    | some k => !fl.isEmpty && fpInexact fl false false k #[v t, v f] res
+    | none => false
   | .fneg fl k a =>
     let fl := fl.filter (fmf.contains ·)
     (k == .half && hasNaN (v a)) || (!fl.isEmpty && fpInexact fl false false k #[v a] res)

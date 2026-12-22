@@ -163,14 +163,14 @@ theorem index_host_sub (hwf : wfB t = true) {c x : Nat} (h : x ∈ (index t).hos
       simp only [Prod.mk.injEq] at he'
       obtain ⟨hge, rfl⟩ := he'
       apply List.mem_append_right
-      simp only [Bool.and_eq_true, decide_eq_true_eq, hostEvSafeF_eq] at hg2
+      simp only [Bool.and_eq_true, decide_eq_true_eq, hostEvSafeF_eq, encsBeforeF_eq] at hg2
       rw [table_get] at hg2
       refine List.mem_map.mpr ⟨hv, List.mem_filter.mpr ⟨hm, ?_⟩, rfl⟩
       rw [Bool.or_eq_true]; left
       rw [List.any_eq_true]
       refine ⟨g', hg', ?_⟩
       simp only [beq_self_eq_true, Bool.true_and, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq]
-      exact ⟨⟨⟨hg2.1.1, hge⟩, hg2.1.2⟩, hg2.2⟩
+      exact ⟨⟨⟨⟨⟨hg2.1.1.1.1, hg2.1.1.1.2⟩, hg2.1.1.2⟩, hge⟩, hg2.1.2⟩, hg2.2⟩
   · obtain ⟨hv, hm, hx⟩ := List.mem_flatMap.mp h'
     obtain ⟨g, hg, hpl⟩ := List.mem_flatMap.mp hx
     obtain ⟨hg1, hg2⟩ := List.mem_filter.mp hg
@@ -197,7 +197,7 @@ theorem index_host_sub (hwf : wfB t = true) {c x : Nat} (h : x ∈ (index t).hos
       rw [cb_of_mem t hwf hp'']
       have hgq0 : g'.q ≠ 0 := hqq ▸ hq0
       rw [hge] at hp2
-      simp [hqq, hgq0, hp2.1, hp2.2, hge, hg2.1, hg2.2]
+      simp [hqq, hgq0, hp2.1, hp2.2, hge, hg2.1.1, hg2.1.2, hg2.2]
 
 theorem step_mem_steps {s : Nat} (h : Node.step s ∈ nodes t) : s ∈ stepTimes t := by
   unfold nodes at h

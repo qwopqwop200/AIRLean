@@ -202,6 +202,13 @@ def answer (j : Json) : Except String Json := do
         | some fn => if fns.contains fn then fn else kernel
         | none => kernel
       reportJson r (validationTier exact late sure mfp tgt r)).toArray)])
+  | .str "parse" =>
+    match get j "text" with
+    | .str text =>
+      match AIRLean.IR.Parse.parseModule text.toUTF8 with
+      | .ok _ => pure (Json.mkObj [("ok", .bool true)])
+      | .error e => throw s!"the Lean parser rejects the module: line {e.line}: {e.msg}"
+    | _ => throw "text is not a string"
   | .str "lint" => Lint.answer j
   | .str "barrier-leads" => BarrierLint.answer j
   | .str "sentinel-leads" => SentinelLint.answer j
@@ -280,9 +287,9 @@ def sealAnswer (req ans : Json) : IO Unit := do
       else if p == "fuzz" && k != "" then
         emit "op-cpu-check" "numeric" Seal.CONFIRMED k (rule := "fuzz")
       else if p == "fuzz" then
-        emit "observed" "fuzz" Seal.CONFIRMED k
+        emit "observed" "fuzz" Seal.CONFIRMED k (observed := p)
       else
-        emit "observed" kind Seal.CONFIRMED k
+        emit "observed" kind Seal.CONFIRMED k (observed := p)
   | .str "build-fail" =>
     let t := str ans "tier"
     if t == Seal.DEFINITE then
@@ -305,8 +312,10 @@ partial def loop (cache : Requests.Cache) (inp : IO.FS.Stream) (out : IO.FS.Stre
         else if get j "op" == .str "lint" then
           match Lint.answerWithSeals j with
           | .ok (a, seals) =>
-            for s in seals do Seal.appendRecord s
-            pure a
+            try
+              for s in seals do Seal.appendRecord s
+              pure a
+            catch e => pure (Json.mkObj [("error", .str s!"seal write failed: {e}")])
           | .error e => pure (Json.mkObj [("error", .str e)])
         else
           let info ← AirInfo.answer? j
@@ -316,7 +325,11 @@ partial def loop (cache : Requests.Cache) (inp : IO.FS.Stream) (out : IO.FS.Stre
               | some a => .ok a
               | none => answer j
           match a with
-          | .ok a => sealAnswer j a; pure a
+          | .ok a =>
+            try
+              sealAnswer j a
+              pure a
+            catch e => pure (Json.mkObj [("error", .str s!"seal write failed: {e}")])
           | .error e => pure (Json.mkObj [("error", .str e)])
       | .error e => pure (Json.mkObj [("error", .str s!"not JSON: {e}")])
     out.putStrLn res.compress

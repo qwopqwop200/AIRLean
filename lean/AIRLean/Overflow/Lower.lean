@@ -697,7 +697,7 @@ def castRV (op : CastOp) (dst : Ty) (m : Module) : RV → LM RV
       | .zext => return .int wd (← zextO ws x)
       | .sext => return .int wd (← sextO ws x)
       | .trunc =>
-        if 0 < wd && wd < 32 && wd ≤ ws then
+        if wd == 1 && wd ≤ ws then
           return .int wd (← anch .and ws x (.k (2 ^ wd - 1)))
         else return .int wd x
       | .bitcast => if wd == ws then return .int wd x else return .int wd (← dataVal wd)

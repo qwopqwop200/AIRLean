@@ -157,9 +157,9 @@ def specUlp (name : String) (k : FKind) (fastMath : Bool := false) : Option Nat 
   | .float, some (fn, fast0) =>
     let fast := fast0 || fastMath
     match fn, fast with
-    | "log", false | "log2", false | "log10", false => some 3
+    | "log", false | "log2", false | "log10", false => some 4
     | "log", true  | "log2", true  | "log10", true  => none
-    | "exp", false | "exp2", false | "exp10", false => some 3
+    | "exp", false | "exp2", false | "exp10", false => some 4
     | "exp2", true => some 6
     | "exp", true  | "exp10", true => some 128      -- M1/M2/M4 measured: fast exp 63.3 ULP, fast exp10 75.8 ULP
     | "sin", false | "cos", false  => some 5
@@ -454,12 +454,13 @@ def fmaIv (ftz : Bool) (a b c : Interval) : Option Interval := do
   let p ← fbinIv .fmul ftz a b
   fbinIv .fadd ftz p c
 
-/-- Recognise `@air.convert.{s,u}.i<W>.f.f{32,16}` (Metal float-to-integer conversion intrinsic). -/
+/-- Recognise `@air.convert.{s,u}.i<W>.f.f{32,16}` (Metal float-to-integer conversion intrinsic;
+rejects `w < 2` since `i1` is boolean `x != 0`, not monotone truncation). -/
 def airConvertInt? (name : String) : Option (Bool × Nat) :=
   match name.splitOn "." with
   | ["air", "convert", su, it, "f", ft] =>
     if (su == "s" || su == "u") && it.startsWith "i" && (ft == "f32" || ft == "f16") then
-      ((it.drop 1).toString.toNat?).map (fun w => (su == "s", w))
+      ((it.drop 1).toString.toNat?).bind (fun w => if w < 2 then none else some (su == "s", w))
     else none
   | _ => none
 

@@ -143,9 +143,9 @@ def _load_traces(path: str | Path, notes: list | None, imgs: dict | None) -> dic
                     merged["aliasable"] = True
                 if prev.get("tex") and not merged.get("tex"):
                     merged["tex"] = True
-                if not merged.get("heap_uid") and prev.get("heap_uid"):
-                    for fk in ("heap_uid", "heap_type", "gpu_addr", "heap_offset", "len"):
-                        merged[fk] = 0 if prev.get(fk) is None else prev[fk]
+                for fk in ("heap_uid", "heap_type", "gpu_addr", "heap_offset", "len"):
+                    if not merged.get(fk) and prev.get(fk):
+                        merged[fk] = prev[fk]
                 e = merged
             t.buffers[e["uid"]] = e
         elif ev == "aliasable":
@@ -251,8 +251,11 @@ def _load_traces(path: str | Path, notes: list | None, imgs: dict | None) -> dic
                 if c["status"] is None or e.get("status") == STATUS_ERROR:
                     c["status"] = e.get("status")
                     c["error"] = e.get("error", "") or c["error"]
-                    c["domain"] = e.get("domain", "")
-                    c["code"] = e.get("code")
+                    c["domain"] = e.get("domain") or c.get("domain", "")
+                    if e.get("code") is not None:
+                        c["code"] = e.get("code")
+                    else:
+                        c.setdefault("code", None)
                     if isinstance(e.get("encoder_info"), list):
                         c["encoder_info"] = e["encoder_info"]
                 key = "complete" if ev == "complete" else "host"

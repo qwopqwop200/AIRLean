@@ -59,7 +59,7 @@ Silicon and uses ~1.4 GB in `lean/.lake`) with no dependency beyond Lean core (n
   `boundsgen`, `airparse`, `grouptest`, `floatcheck`, `shadowcheck`, `symbenum`, and `drtest`.
 
 To reproduce the axiom audit counts directly on any checkout, run
-`cd lean && lake env lean AxiomAudit.lean` (currently auditing `913` listed theorems and `61,322`
+`cd lean && lake env lean AxiomAudit.lean` (currently auditing `918` listed theorems and `61,553`
 library constants across the compiled `AIRLean` library; `scripts/lean_forbidden.py lean` checks
 all `291` `.lean` files including `lean/Cmd/`). Note that guard-level lemmas in
 `Verdict/Guards.lean` (such as `violation_rule`, `diffexec_pass`, and `gpu_validation_pass`) are
@@ -256,7 +256,7 @@ CaDiCaL are not on the list: a wrong proposal or a wrong SAT answer is rejected 
 
 ## Theorems
 
-All theorems in the compiled `AIRLean` library (`913` listed in `AxiomAudit.lean`, `61,322` library
+All theorems in the compiled `AIRLean` library (`918` listed in `AxiomAudit.lean`, `61,553` library
 constants audited) use only the three standard axioms, and all `291` `.lean` files (including
 `lean/Cmd/`) pass `scripts/lean_forbidden.py` with no `sorry` and no `native_decide`
 ([Axioms](#axioms)). Each table row names a file under `lean/AIRLean/` and headline theorems in it.

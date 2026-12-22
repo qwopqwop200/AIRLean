@@ -242,7 +242,7 @@ def outsOf (m : Air) : List Bind → List Out → List Out
     else outsOf m bs acc
 
 /-- `bindings_ref.outputs` of a custom-kernel launch (none of another): none when an output's
-MTLBuffer is also bound at another index (not a fresh output). -/
+MTLBuffer is also bound at another buffer or texture index (not a fresh output). -/
 def outputs (d : Line) (a : Option Air) : List Out :=
   if !custom d then [] else
   match modesOf d a with
@@ -250,7 +250,8 @@ def outputs (d : Line) (a : Option Air) : List Out :=
   | some m =>
     if m.forms then [] else
     let os := outsOf m d.buffers []
-    if os.any (fun o => (d.buffers.filter (·.bid == o.bid)).length > 1) then [] else os
+    if os.any (fun o => (d.buffers.filter (·.bid == o.bid)).length > 1 || d.texBindings.any (·.2 == o.bid))
+    then [] else os
 
 theorem outsOf_spec (m : Air) : ∀ (bs : List Bind) (acc : List Out) (o : Out),
     o ∈ outsOf m bs acc → o ∈ acc ∨ ∃ b ∈ bs, b.bid = o.bid ∧ b.index = o.index ∧
@@ -272,11 +273,13 @@ theorem outsOf_spec (m : Air) : ∀ (bs : List Bind) (acc : List Out) (o : Out),
       · exact .inr ⟨b', List.mem_cons_of_mem _ hb, h⟩
 
 /-- **The unwritten-read premise.** An output is one of a custom kernel's launch whose AIR facts
-are known and say it cannot form pointers from data; its MTLBuffer is bound at that index only,
-which the AIR declares and does not declare read-only, and its extent is the binding's. -/
+are known and say it cannot form pointers from data; its MTLBuffer is bound at that index only
+(and not aliased by a buffer-backed texture), which the AIR declares and does not declare
+read-only, and its extent is the binding's. -/
 theorem outputs_spec {d : Line} {a : Option Air} {o : Out} (h : o ∈ outputs d a) :
     custom d = true ∧ ∃ m, modesOf d a = some m ∧ m.forms = false ∧
       (d.buffers.filter (·.bid == o.bid)).length ≤ 1 ∧
+      d.texBindings.any (·.2 == o.bid) = false ∧
       ∃ b ∈ d.buffers, b.bid = o.bid ∧ b.index = o.index ∧ has m.declared b.index = true ∧
         has m.declaredRo b.index = false ∧ (o.lo, o.hi) = outRange b := by
   unfold outputs at h
@@ -293,13 +296,14 @@ theorem outputs_spec {d : Line} {a : Option Air} {o : Out} (h : o ∈ outputs d 
         split at h
         · simp at h
         · rename_i hany
-          refine ⟨m, rfl, by simpa using hf, ?_, ?_⟩
-          · have hany' := hany
-            simp at hany'
-            exact hany' o h
-          · rcases outsOf_spec m d.buffers [] o h with h | h
-            · simp at h
-            · exact h
+          have ho : ¬ ((decide ((d.buffers.filter (·.bid == o.bid)).length > 1) ||
+              d.texBindings.any (·.2 == o.bid)) = true) :=
+            fun hbad => hany (List.any_eq_true.mpr ⟨o, h, hbad⟩)
+          simp only [Bool.or_eq_true, decide_eq_true_eq, not_or, Nat.not_lt, Bool.not_eq_true] at ho
+          refine ⟨m, rfl, by simpa using hf, ho.1, ho.2, ?_⟩
+          rcases outsOf_spec m d.buffers [] o h with h | h
+          · simp at h
+          · exact h
   · simp [hc] at h
 
 /-! ## Valid bytes of a GPU copy -/

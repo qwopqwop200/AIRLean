@@ -152,7 +152,7 @@ def aliasRaceTier (t : Trace) (ix : Index) (gt gf : Graph) (cx : HazardRules.Ctx
   let r := aliasRelation t a b ov.u1 ov.u2
   let ok := ws.any fun x => match x.backs with | some d => measured r d | none => false
   return (v, r, if v == .ordered then .none
-    else if ov.exact && v == .unordered && ok && !unmeasured t cx a b r && gf.acyclic && eventsMonotonicB t
+    else if ov.exact && v == .unordered && ok && !unmeasured t cx a b r && gf.acyclic && ix.eventsMonotonic
     then .definite else .suspect)
 
 /-- **Aliased dispatch-race DEFINITE soundness**: a `DEFINITE` aliased race requires exact physical

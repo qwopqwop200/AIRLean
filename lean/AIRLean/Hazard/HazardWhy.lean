@@ -217,10 +217,12 @@ theorem raceWhy_holds {ws : List Byte} {a b : Op} {r : Rel} {v : Verdict} {acycl
 
 /-- **A SUSPECT unordered pair with a byte that backs a direction gets a reason.** -/
 theorem raceWhy_some {ix : Index} {gt gf : Graph} {ws : List Byte} {a b : Op} {u : Nat}
-    {v : Verdict} {r : Rel} (h : raceTier t ix gt gf cx ws a b u = .ok (v, r, .suspect))
+    {v : Verdict} {r : Rel} (hix : ix.eventsMonotonic = eventsMonotonicB t)
+    (h : raceTier t ix gt gf cx ws a b u = .ok (v, r, .suspect))
     (hv : v = .unordered) (hb : ∃ x ∈ ws, x.backs.isSome) :
     (raceWhy t cx ws a b r v gf.acyclic).isSome := by
   unfold raceTier at h
+  rw [hix] at h
   cases hf : verdictFast t ix gt gf a b u with
   | error e => rw [hf] at h; cases h
   | ok v' =>

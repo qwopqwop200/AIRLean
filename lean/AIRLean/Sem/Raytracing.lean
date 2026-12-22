@@ -56,6 +56,7 @@ def isLocalCall (name : String) : Bool :=
 
 /-- Local raytracing intrinsics whose return value is unknown/approximate (`Lvl.apx`). -/
 def isLocalApprox (name : String) : Bool :=
+  name.startsWith "air.allocate_intersection_query." ||
   name.startsWith "air.next_intersection_query." ||
   (name.startsWith "air.get_" && hasSub name "_intersection_query")
 
@@ -84,7 +85,8 @@ def rtOps {P : Type} (zero : Ty → R Val) (o : Ops P) : Ops P :=
       else if name.startsWith "air.deallocate_intersection_query." ||
               name.startsWith "air.abort_intersection_query." ||
               (name.startsWith "air.commit_" && hasSub name "_intersection_query") then
-        pure (none, m)
+        if rty == .void then pure (none, m)
+        else throw (.unsupported s!"{name}: non-void raytracing intrinsic")
       else if name.startsWith "air.next_intersection_query." then
         pure (some (.int 1 0), m)
       else if name.startsWith "air.get_" && hasSub name "_intersection_query" then

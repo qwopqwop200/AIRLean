@@ -118,8 +118,20 @@ def factFalse (d : Dispatch) (f : Json) : Option String := Id.run do
           if !sizes.contains (some size) then
             return some s!"size {size} is not a size the recording gives buffer({i})"
   if kind == .str "launch-limit" && get? f "source" == some (.str "launch") then
-    if !d.threadsPerGrid.any (· > 0xFFFFFFFF) then
+    if d.dispatchKind != "threads" && d.dispatchKind != "threadgroups" then
+      return some s!"dispatch kind {d.dispatchKind} is not threads or threadgroups"
+    if d.grid.isEmpty || d.tpt.isEmpty || !d.grid.all (· > 0) || !d.tpt.all (· > 0) then
+      return some "grid and threads_per_threadgroup must be positive"
+    let wrap : Nat := 1 <<< 32
+    let tpg := pad3 d.threadsPerGrid
+    let tpt := pad3 d.tpt
+    if !tpg.any (· ≥ wrap) then
       return some "no axis of the grid has more than 2^32-1 threads"
+    let ceilDiv (a b : Nat) : Nat := (a + b - 1) / b
+    let loses := (tpg.zip tpt).any fun (n, t) =>
+      n ≥ wrap && ceilDiv (n % wrap) t < ceilDiv n t
+    if !loses then
+      return some "the recorded grid loses no threadgroups"
   if kind == .str "launch-limit" && get? fact "rule" == some (.str "tensor-op-scope") then
     if let (some s, some l) := (num "scope_simdgroups", num "launch_simdgroups") then
       if s == l then
@@ -358,8 +370,9 @@ def check (cert : Json) (recArg : Option String) (replay : Hook) : CheckM Unit :
   if let some why := extentsDiffer v2 d inputs then unchecked why
   -- the AIR
   let some (.str path) := get? cert "air_path" | unchecked "the certificate names no AIR file"
-  unless ← System.FilePath.pathExists path do unchecked s!"the AIR file is gone: {path}"
-  let airBytes ← (IO.FS.readBinFile path : IO _)
+  let airBytes ← match ← (DeciderCert.readAirFile path : IO _) with
+    | .error e => unchecked e
+    | .ok bs => pure bs
   if some (.str (Sha256.hex (Sha256.hash airBytes))) != get? cert "air_sha256" then
     unchecked "the AIR differs from the certificate's"
   -- AIR provenance binding: for a metallib launch whose library is present on disk, bind the

@@ -627,7 +627,8 @@ def sgOrdered (runs : Array (Nat × UInt32)) (cur p q a b : Nat) : Bool := Id.ru
 /-- Did two threads access a word of these bytes of threadgroup memory in one interval, one of
 them writing (`Machine.finalize_uninit`)? -/
 def St.hit (S : St) (alloc off n : Nat) : Bool :=
-  (List.range ((off + n - 1) / 4 + 1 - off / 4)).any fun i => S.raced.contains (key alloc (off / 4 + i))
+  if n == 0 then false
+  else (List.range ((off + n - 1) / 4 + 1 - off / 4)).any fun i => S.raced.contains (key alloc (off / 4 + i))
 
 /-- The access being recorded. -/
 structure Access where
@@ -819,12 +820,14 @@ termination_by hiW - w
 /-- `Machine.rec`: record an access of `n` bytes at `off` of allocation `alloc` in address space
 `space` (`snapOf w`: word `w` after the access), with the races it makes. -/
 def access (C : Cfg) (S : St) (a : Access) (space alloc off n : Nat) (snapOf : Nat → UInt32) :
-    Except String (St × Array Out) := do
-  let isTg := space == 3
-  let tbl := if isTg then S.tgm else S.dev
-  let S := if isTg then { S with tgm := {} } else { S with dev := {} }
-  let (tbl, S, outs) ← accessLoop C a space alloc off n snapOf (off / 4) ((off + n - 1) / 4 + 1) tbl S #[]
-  return (if isTg then { S with tgm := tbl } else { S with dev := tbl }, outs)
+    Except String (St × Array Out) :=
+  if n == 0 then pure (S, #[])
+  else do
+    let isTg := space == 3
+    let tbl := if isTg then S.tgm else S.dev
+    let S := if isTg then { S with tgm := {} } else { S with dev := {} }
+    let (tbl, S, outs) ← accessLoop C a space alloc off n snapOf (off / 4) ((off + n - 1) / 4 + 1) tbl S #[]
+    return (if isTg then { S with tgm := tbl } else { S with dev := tbl }, outs)
 
 /-- `Machine.flush_ww`: the write/write races of the interval that ends. Benign when the writers'
 last values agree byte by byte (`BenignRaces.flush_sound`). -/

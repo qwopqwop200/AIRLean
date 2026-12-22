@@ -393,9 +393,15 @@ def fcValueFuel (L : Layout) : Nat → Ty → Json → Except String Val
   | 0, _, _ => throw "function constant type nesting limit"
   | fuel + 1, t, v => do
     match L.resolve t, v with
-    | .int w, .bool b => pure (.int w (if b then 1 else 0))
+    | .int w, .bool b =>
+      if okWide w then pure (.wide w (if b then 1 else 0) 0)
+      else if 1 ≤ w ∧ w ≤ 64 then pure (.int w (if b then 1 else 0))
+      else throw s!"a function constant integer width i{w}"
     | .int w, .num n =>
-      if n.exponent = 0 then pure (.int w (Sem.Float.intBits w n.mantissa))
+      if n.exponent = 0 then
+        if okWide w then pure (wideOfInt w n.mantissa)
+        else if 1 ≤ w ∧ w ≤ 64 then pure (.int w (Sem.Float.intBits w n.mantissa))
+        else throw s!"a function constant integer width i{w}"
       else throw "a non-integral function constant for an integer"
     | .float k, _ =>
       let b ← f64Bits v
@@ -534,10 +540,11 @@ def storedPointers (fill : String) (d : Dispatch) (bytesOf : Binding → Bytes) 
 
 /-- Raw GPU address ranges `[lo, hi)` of resources recorded as not made resident. -/
 def nonresTable (d : Dispatch) : Array (Int × Int) :=
-  d.resources.filterMap fun r =>
-    if r.resident == some "none" && r.gpuAddress.any (· != 0) then
+  d.resources.filterMap fun r => do
+    let a ← r.gpuAddress
+    if r.resident == some "none" && a != 0 && decide (a ≥ r.offset) then
       let size : Nat := max (r.allocLength.getD 0) (r.offset + r.length)
-      let lo : Int := (r.gpuAddress.getD 0 : Int) - (r.offset : Int)
+      let lo : Int := (a : Int) - (r.offset : Int)
       some (lo, lo + (size : Int))
     else none
 
@@ -1723,8 +1730,9 @@ def afterFault (th : GroupEval.Th P) (f : Fault) : After P :=
     else .stop
   | .fault .unreachable => if f matches .unreachable then .exit else .stop
   | .ext name _ _ =>
-    if f matches .nullDeref false &&
-        (name == "airlean.function_table_entry_not_set" || name == "airlean.indirect_call") then
+    if (f matches .nullDeref false &&
+        (name == "airlean.function_table_entry_not_set" || name == "airlean.indirect_call")) ||
+        (f matches .unsupported "air.discard_fragment" && Render.isDiscardFragment name) then
       .exit
     else .stop
   | .condbr .. =>
@@ -2132,14 +2140,18 @@ def rgo (q : Eval.Prog) (hasSpecUlp : Bool := false) : Nat → RTh P → Group.Y
         | some (.ok b) => rgo q hasSpecUlp k { rt with th := GroupEval.resumed rt.th (some (.int 1 (if b then 1 else 0))) }
         | some (.error w) => .fault (.unsupported w) line rt
         | none =>
-        let meshAns : Option (Except String Unit) := match e with
+        let meshAns : Option (Except String Bool) := match e with
           | .call name rty _ _ =>
-            if !Render.isMeshIntrinsic name then none
-            else if rty == .void then some (.ok ())
+            if name == "air.discard_fragment" then
+              if rty == .void then some (.ok true)
+              else some (.error s!"{name}: non-void render intrinsic")
+            else if !Render.isMeshIntrinsic name then none
+            else if rty == .void then some (.ok false)
             else some (.error s!"{name}: non-void render intrinsic")
           | _ => none
         match meshAns with
-        | some (.ok ()) => rgo q hasSpecUlp k { rt with th := GroupEval.resumed rt.th none }
+        | some (.ok true) => .done rt
+        | some (.ok false) => rgo q hasSpecUlp k { rt with th := GroupEval.resumed rt.th none }
         | some (.error w) => .fault (.unsupported w) line rt
         | none =>
         let rtAns : Option (Except String (Option Val × Bool)) := match e with
@@ -2153,7 +2165,7 @@ def rgo (q : Eval.Prog) (hasSpecUlp : Bool := false) : Nat → RTh P → Group.Y
                 | none => throw s!"{name}: result type without poison")
           | _ => none
         match rtAns with
-        | some (.ok (v, ch)) => rgo q hasSpecUlp k { rt with th := GroupEval.resumed rt.th v, chose := rt.chose || ch }
+        | some (.ok (v, ch)) => rgo q hasSpecUlp k { rt with th := GroupEval.resumed rt.th v, chose := rt.chose || ch, texChose := rt.texChose || ch }
         | some (.error w) => .fault (.unsupported w) line rt
         | none =>
         match hk.tex e with
@@ -2233,6 +2245,28 @@ def rgo (q : Eval.Prog) (hasSpecUlp : Bool := false) : Nat → RTh P → Group.Y
       -- the last element read: answer the vector and run on (as `GroupEval.next`)
       let v := Val.vec (got ++ Array.replicate (n - got.size) (.undef ety))
       rgo q hasSpecUlp k { rt with th := GroupEval.resumed rt.th (some v) }
+    | .cas l w _ _ _ _ _ line =>
+      let y := GroupEval.next (M := M) ops p cd cap rt.th
+      let e := ThreadEvent.atomic (.air "air.atomic.cas") (.int w) (.ptr l.space ⟨l.alloc, (l.off : Int)⟩) #[] line
+      match atomicAccess probe e y, pastAtomic p poisonOf rt.th with
+      | some f, some th =>
+        if want rt.idx line f then .fault f line rt
+        else rgo q hasSpecUlp k { rt with th, past := rt.past.push (f, line), chose := true, texChose := true, dropped := true }
+      | none, some th =>
+        if unknownAtomic unknownMem e then rgo q hasSpecUlp k { rt with th, chose := true, texChose := true }
+        else liftY hk rt (notedAtomic y)
+      | _, _ => liftY hk rt (notedAtomic y)
+    | .casF l fk _ _ _ _ _ line =>
+      let y := GroupEval.next (M := M) ops p cd cap rt.th
+      let e := ThreadEvent.atomic (.air "air.atomic.cas") (.float fk) (.ptr l.space ⟨l.alloc, (l.off : Int)⟩) #[] line
+      match atomicAccess probe e y, pastAtomic p poisonOf rt.th with
+      | some f, some th =>
+        if want rt.idx line f then .fault f line rt
+        else rgo q hasSpecUlp k { rt with th, past := rt.past.push (f, line), chose := true, texChose := true, dropped := true }
+      | none, some th =>
+        if unknownAtomic unknownMem e then rgo q hasSpecUlp k { rt with th, chose := true, texChose := true }
+        else liftY hk rt (notedAtomic y)
+      | _, _ => liftY hk rt (notedAtomic y)
     | _ => liftY hk rt (notedAtomic (GroupEval.next (M := M) ops p cd cap rt.th))
 
 end
@@ -2449,33 +2483,48 @@ theorem judgeSimdBarrier_confirmed {P : Type} {c : Claim} {wit : Nat} {ths : Arr
       · cases h
       · split at h <;> cases h
 
+/-- Whether `evs[idx]` is its thread's last write to the same texel in the same
+`mem_texture` barrier epoch (requires `finished` so no later write could follow). -/
+def isLastTexWrite (evs : Array Texture.TexEvent) (finished : Bool) (idx : Nat) : Bool :=
+  finished && match evs[idx]? with
+  | none => false
+  | some a =>
+    !(List.range' (idx + 1) (evs.size - (idx + 1))).any fun j =>
+      match evs[j]? with
+      | some c =>
+        c.thread == a.thread && c.epoch == a.epoch && c.write &&
+        c.texIdx == a.texIdx && c.coord == a.coord && c.lod == a.lod && c.slice == a.slice
+      | none => false
+
 /-- Two texture events conflict when they access the same texel `(texIdx, coord, lod, slice)`
 in the same `mem_texture` barrier epoch from different threads, not both atomic, at least one
-writes, and if both write they store different exact bytes. -/
+writes, and if both are plain writes they store different exact bytes (an atomic write vs plain
+write is always a conflict). -/
 def texConflict (a b : Texture.TexEvent) : Bool :=
   a.texIdx == b.texIdx && a.coord == b.coord && a.lod == b.lod && a.slice == b.slice &&
   a.epoch == b.epoch && a.thread != b.thread &&
   !(a.isAtomic && b.isAtomic) &&
   (a.write || b.write) &&
-  if a.write && b.write then
+  if a.write && b.write && !a.isAtomic && !b.isAtomic then
     match a.val, b.val with
     | some x, some y => x.data != y.data
     | _, _ => false
   else true
 
 /-- Two texture events may conflict when they are a same-texel, same-epoch, cross-thread,
-not-both-atomic WAW pair where at least one write's exact bytes are unknown (`val = none`, e.g.
-an atomic write/RMW). Prevents false refutation in `judgeTexRace`. -/
+plain-write WAW pair where at least one write's exact bytes are unknown (`val = none`).
+Prevents false refutation in `judgeTexRace`. -/
 def texMaybeConflict (a b : Texture.TexEvent) : Bool :=
   a.texIdx == b.texIdx && a.coord == b.coord && a.lod == b.lod && a.slice == b.slice &&
   a.epoch == b.epoch && a.thread != b.thread &&
-  !(a.isAtomic && b.isAtomic) &&
+  !a.isAtomic && !b.isAtomic &&
   a.write && b.write && (a.val.isNone || b.val.isNone)
 
 /-- Intra-threadgroup texture data race (`race-texture`): confirmed when `knownValues ths = none`,
 the threads did not diverge at barriers, no fences/atomics/spins/`simdgroup_barrier` ran in the
 witness threadgroup, and two recorded in-bounds texture accesses conflict on the claimed texel in
-the same `mem_texture` barrier epoch with one being the witness thread's access at `c.line`. -/
+the same `mem_texture` barrier epoch with one being the witness thread's access at `c.line`
+(for plain write/write pairs, each must be its thread's last write in the epoch). -/
 def judgeTexRace {P : Type} (c : Claim) (wit texIdx : Nat) (coord : Array Nat) (lod slice : Nat)
     (ths : Array (RTh P)) (notes : Array Group.Note) (syncs : Nat) (finished : Bool) : Outcome :=
   match knownValues ths with
@@ -2490,7 +2539,14 @@ def judgeTexRace {P : Type} (c : Claim) (wit texIdx : Nat) (coord : Array Nat) (
       let hasWit (e : Texture.TexEvent) : Bool :=
         e.thread == wit && e.line == c.line && e.texIdx == texIdx &&
         e.coord == coord && e.lod == lod && e.slice == slice
-      if evs.any (fun a => hasWit a && evs.any (texConflict a)) then
+      let pairOk (i j : Nat) : Bool :=
+        match evs[i]?, evs[j]? with
+        | some a, some b =>
+          hasWit a && texConflict a b &&
+          (!(a.write && b.write && !a.isAtomic && !b.isAtomic) ||
+            (isLastTexWrite evs finished i && isLastTexWrite evs finished j))
+        | _, _ => false
+      if (List.range evs.size).any (fun i => (List.range evs.size).any (pairOk i)) then
         .confirmed s!"thread {c.lid.toList} of threadgroup {c.tg.toList} races on texture({texIdx}) at coord {coord.toList}, mip {lod}, slice {slice} at line {c.line} without threadgroup_barrier(mem_texture)"
       else if finished && !ths.any (fun r => r.texUnknown || r.texChose) &&
           !evs.any (fun a => hasWit a && evs.any (texMaybeConflict a)) then
@@ -2531,11 +2587,14 @@ theorem judgeTexRace_confirmed {P : Type} {c : Claim} {wit texIdx : Nat} {coord 
         dsimp only at h
         split at h
         · rename_i ha
-          obtain ⟨i, hi, hp⟩ := Array.any_eq_true.mp ha
-          simp only [Bool.and_eq_true, beq_iff_eq] at hp
-          obtain ⟨⟨⟨⟨⟨⟨ht, hl⟩, hti⟩, hco⟩, hlo⟩, hsl⟩, hb⟩ := hp
-          obtain ⟨j, hj, hcb⟩ := Array.any_eq_true.mp hb
-          exact ⟨hv, hndiv, hsync0, hord, _, Array.getElem_mem hi, _, Array.getElem_mem hj,
+          obtain ⟨i, hi, hb⟩ := List.any_eq_true.mp ha
+          obtain ⟨j, hj, hp⟩ := List.any_eq_true.mp hb
+          have hi' := List.mem_range.mp hi
+          have hj' := List.mem_range.mp hj
+          simp only [Array.getElem?_eq_getElem hi', Array.getElem?_eq_getElem hj',
+            Bool.and_eq_true, beq_iff_eq] at hp
+          obtain ⟨⟨⟨⟨⟨⟨⟨ht, hl⟩, hti⟩, hco⟩, hlo⟩, hsl⟩, hcb⟩, _⟩ := hp
+          exact ⟨hv, hndiv, hsync0, hord, _, Array.getElem_mem hi', _, Array.getElem_mem hj',
             ht, hl, hti, hco, hlo, hsl, hcb⟩
         · split at h <;> cases h
 
@@ -3627,7 +3686,7 @@ def proveCycleLoop {P M : Type} (ops : Ops P) (q : Eval.Prog) (bytes : Group.Mem
                       proveCycleLoop ops q bytes cd ga al vol wkeys mem0 line wit maxEntries fuel
                         { st with t := Eval.resume t' (some v), pm := pm', steps, loaded, stored }
           | .store ty _ (.ptr as ptr) _ l =>
-            if ptr.alloc == 0 || ptr.off < 0 then
+            if as == 2 || cd.allocSpace ptr.alloc == some 2 || ptr.alloc == 0 || ptr.off < 0 then
               .unsupported s!"infinite-loop replay: invalid shared store at line {l}"
             else
               let n := cd.size ty
@@ -4393,7 +4452,8 @@ def replay (fill : String) (d : Dispatch) (line : Json) (bytesOf : Binding → B
         if exact.isNone then
           exact := (knownValues fin).orElse fun _ =>
             if fin.any (!·.past.isEmpty) then some "a thread went past a fault"
-            else if st.notes.any isDivergence then some "the threads diverged at barriers"
+            else if st.notes.any (fun n => isDivergence n || (n matches .partialColl ..)) then
+              some "the threads diverged at barriers or collectives"
             else none
         orders := fin.foldl (· + ·.orders) orders
         if ord.length == 1 then alone := some st
@@ -4448,8 +4508,15 @@ def replay (fill : String) (d : Dispatch) (line : Json) (bytesOf : Binding → B
       return (judgeSimdBarrier c wit (st.ths.map (·.state)) true, la.gen)
     | .ok (.error (_, st)) => return (judgeSimdBarrier c wit (st.ths.map (·.state)) false, la.gen)
   | .misaligned align =>
+    let accessOk (e : ThreadEvent) : Bool := match e with
+      | .load ty (.ptr _ q) _ _ => (probe q (cd.size ty) false).isNone
+      | .store ty _ (.ptr _ q) _ _ => (probe q (cd.size ty) true).isNone
+      | .atomic op ty (.ptr _ q) vals _ =>
+        let (n, _) := atomicAlignInfo cd op ty vals
+        (probe q n (GroupEval.atomicWrites e)).isNone
+      | _ => false
     let watch (j : Nat) (e : ThreadEvent) : Nat :=
-      if j != wit || evLine e != c.line then 0 else
+      if j != wit || evLine e != c.line || !accessOk e then 0 else
       match misalignedAt cd la.abase align e with
       | some true => 2
       | some false => 1

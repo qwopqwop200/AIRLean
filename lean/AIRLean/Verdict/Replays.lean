@@ -61,7 +61,7 @@ constant space, about `kernel`, at offset `off` from the allocation or the bindi
 other buffer of the launch ends at or before it. -/
 def reportMatches (want kernel : String) (off : Int) (b : Buf) (others : List Buf) (r : Report) : Bool :=
   let spaces := r.space.splitOn "/"
-  r.op == want && (spaces.contains "device" || spaces.contains "constant") && about r kernel &&
+  r.op == want && (!spaces.isEmpty && spaces.all (fun s => s == "device" || s == "constant")) && about r kernel &&
     match r.offset with
     | some v => ((v : Int) == off || (v : Int) == off + b.offset) && !others.any fun o => v + o.offset ≥ o.whole
     | none => false

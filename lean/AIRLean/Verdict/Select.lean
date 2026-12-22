@@ -51,8 +51,10 @@ def lossesFrom (k : Nat) : List (Int × Int) → List Loss
 /-- The grid-loss candidates of a launch: `grid`, threads per threadgroup `tpt`, `threads`: the
 grid counts threads (`dispatchThreads`), else threadgroups. The axes `gridLosses` reads. -/
 def gridLossAxes (grid tpt : List Int) (threads : Bool) : List Loss :=
-  let tpg := if threads then grid else List.zipWith (· * ·) grid tpt
-  lossesFrom 0 ((tpg.take 3).zip ((tpt ++ [1, 1, 1]).take 3))
+  if !(grid.all (· > 0) && tpt.all (· > 0)) then []
+  else
+    let tpg := if threads then grid else List.zipWith (· * ·) grid tpt
+    lossesFrom 0 ((tpg.take 3).zip ((tpt ++ [1, 1, 1]).take 3))
 
 theorem lossesFrom_mem {k : Nat} {l : List (Int × Int)} {x : Loss} (h : x ∈ lossesFrom k l) :
     (x.ran, x.groups) ∈ l.filterMap (fun (n, t) =>
@@ -79,8 +81,14 @@ theorem lossesFrom_mem {k : Nat} {l : List (Int × Int)} {x : Loss} (h : x ∈ l
 /-- Every grid-loss candidate is a loss the tier guard recomputes from the launch
 (`gridLosses`, `launchRule`), with fewer threadgroups executed than launched. -/
 theorem gridLossAxes_pass {g t : List Int} {th : Bool} {x : Loss} (h : x ∈ gridLossAxes g t th) :
-    (x.ran, x.groups) ∈ gridLosses g t th ∧ x.ran < x.groups :=
-  lossesFrom_mem h
+    (x.ran, x.groups) ∈ gridLosses g t th ∧ x.ran < x.groups := by
+  unfold gridLossAxes at h
+  unfold gridLosses
+  split at h
+  · cases h
+  · rename_i hc
+    simp only [hc, ite_false]
+    exact lossesFrom_mem h
 
 /-! ## Merges -/
 
@@ -394,13 +402,17 @@ def run? (j : Json) : Except String Run := do
 def answer? (op : String) (j : Json) : Option (Except String Json) :=
   match op with
   | "launch" => some do
-    match intList (get j "grid"), intList (get j "tpt") with
-    | some g, some t =>
-      let ls := gridLossAxes g t (pyEq (get j "kind") (.str "threads"))
-      pure (Json.mkObj [("losses", .arr (ls.map fun l => Json.mkObj [
-        ("axis", .str (String.singleton ("xyz".toList.getD l.axis 'x'))), ("threads", .num l.threads),
-        ("executed", .num l.ran), ("launched", .num l.groups), ("tier", .str DEFINITE)]).toArray)])
-    | _, _ => throw "grid or tpt is not a list of integers"
+    match get j "kind", intList (get j "grid"), intList (get j "tpt") with
+    | .str k, some g, some t =>
+      if k != "threads" && k != "threadgroups" then
+        throw s!"kind is not threads or threadgroups: {k}"
+      else
+        let ls := gridLossAxes g t (k == "threads")
+        pure (Json.mkObj [("losses", .arr (ls.map fun l => Json.mkObj [
+          ("axis", .str (String.singleton ("xyz".toList.getD l.axis 'x'))), ("threads", .num l.threads),
+          ("executed", .num l.ran), ("launched", .num l.groups), ("tier", .str DEFINITE)]).toArray)])
+    | v, some _, some _ => throw s!"kind is not threads or threadgroups: {v.compress}"
+    | _, _, _ => throw "grid or tpt is not a list of integers"
   | "merge" => some do
     pure (Json.mkObj [("keep", nums (merge (items (← arr j "findings"))))])
   | "merge_new" => some do

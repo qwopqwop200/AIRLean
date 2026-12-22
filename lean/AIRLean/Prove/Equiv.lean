@@ -67,7 +67,7 @@ def equivLayoutOK (c1 c2 : Ctx) : Bool :=
 def symEquivM (c1 c2 : Ctx) : DM EquivSym := do
   unless equivLayoutOK c1 c2 do
     throw "kernels have incompatible memory layouts (globals, threadgroup memory, or buffer bindings differ)"
-  let (reqs, nReq, _) ← specPart c1
+  let (reqs, nReq) ← reqsPart c1
   let specDag ← get
   let res1 ← symLaunch c1
   let res2 ← symLaunch c2

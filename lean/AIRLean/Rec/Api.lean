@@ -44,9 +44,8 @@ def apiTable (w : String) (t : TraceAcc) (validation : Array String) (quiet : Ha
       if let .arr #[.num sn, .num sq, _, _] := r then
         let qn := sq.mantissa.toNat
         let tn := sn.mantissa.toNat
-        if qn != 0 then
-          for (cb, c) in t.cbs.toList do
-            if c.q == qn && c.commit.any (· < tn) then s := s.insert cb
+        for (cb, c) in t.cbs.toList do
+          if (qn == 0 || c.q == 0 || c.q == qn) && c.commit.any (· < tn) then s := s.insert cb
     for op in t.opRows do
       if op.dispatch && !quiet.contains op.n then s := s.insert op.cb
     return s

@@ -284,6 +284,7 @@ def main (args : List String) : IO UInt32 := do
           | IO.eprintln s!"boundsgen: bad number in {line}"; return 2
         if xs.length != k then IO.eprintln s!"boundsgen: {name} takes {k}"; return 2
         stdout.putStrLn (toString (f xs.toArray))
+        stdout.flush
       | [] => pure ()
       line ← stdin.getLine
     return 0

@@ -25,12 +25,12 @@ def str? (j : Json) (k : String) : Option String :=
   match get j k with | .str s => some s | _ => none
 
 def nat? (j : Json) (k : String) : Option Nat :=
-  (int? (get j k)).bind fun i => if i ≥ 0 then some i.toNat else none
+  (strictInt (get j k)).bind fun i => if i ≥ 0 then some i.toNat else none
 
 def natD (j : Json) (k : String) (d : Nat := 0) : Nat := (nat? j k).getD d
 
 def intOpt (j : Json) (k : String) : Option Int :=
-  match get j k with | .null => none | v => int? v
+  match get j k with | .null => none | v => strictInt v
 
 def arr (j : Json) (k : String) : List Json :=
   match get j k with | .arr a => a.toList | _ => []
@@ -39,7 +39,7 @@ def strList (j : Json) (k : String) : List String :=
   (arr j k).filterMap fun | .str s => some s | _ => none
 
 def natList (j : Json) (k : String) : List Nat :=
-  (arr j k).filterMap fun v => (int? v).bind fun i => if i ≥ 0 then some i.toNat else none
+  (arr j k).filterMap fun v => (strictInt v).bind fun i => if i ≥ 0 then some i.toNat else none
 
 def at? (a : Array Json) (i : Nat) : Json := a[i]?.getD .null
 
@@ -63,11 +63,28 @@ def optNatIO (what : String) : Json → IO Nat
     | some i => if i ≥ 0 then pure i.toNat else throw (IO.userError s!"{what} is negative: {i}")
     | none => throw (IO.userError s!"{what} is not a non-negative integer: {v.compress}")
 
+def optNatFieldIO (j : Json) (k : String) : IO (Option Nat) :=
+  match get j k with
+  | .null => pure none
+  | v => match strictInt v with
+    | some i => if i ≥ 0 then pure (some i.toNat) else throw (IO.userError s!"{k} is negative: {i}")
+    | none => throw (IO.userError s!"{k} is not a non-negative integer: {v.compress}")
+
+def reqNatIO (j : Json) (k : String) : IO Nat :=
+  match strictInt (get j k) with
+  | some i => if i ≥ 0 then pure i.toNat else throw (IO.userError s!"{k} is negative: {i}")
+  | none => throw (IO.userError s!"{k} is not a non-negative integer: {(get j k).compress}")
+
 def optArr (j : Json) (k : String) : IO (List Json) :=
   match get j k with
   | .arr a => pure a.toList
   | .null => pure []
   | v => throw (IO.userError s!"{k} is not a list: {v.compress}")
+
+def natListIO (j : Json) (k : String) : IO (List Nat) := do
+  (← optArr j k).mapM fun v => match strictInt v with
+    | some i => if i ≥ 0 then pure i.toNat else throw (IO.userError s!"{k} contains negative integer: {i}")
+    | none => throw (IO.userError s!"{k} contains non-integer: {v.compress}")
 
 def reqNatArr (j : Json) (k : String) : IO (Array Nat) := do
   let .arr a := get j k | throw (IO.userError s!"{k} must be a non-empty array of non-negative integers")
@@ -118,7 +135,7 @@ def readFile? (p : String) : IO (Option ByteArray) :=
 /-- The views `dir/{i}.data`, `dir/{i}.cls` of a reference run. -/
 def loadRun (j : Json) : IO StageD.Run := do
   let dir := (str? j "dir").getD ""
-  let idx := natList j "indices"
+  let idx ← natListIO j "indices"
   let mut views : Std.HashMap Nat View := {}
   for i in idx do
     if let (some d, some c) := (← readFile? s!"{dir}/{i}.data", ← readFile? s!"{dir}/{i}.cls") then
@@ -132,16 +149,20 @@ def loadRun (j : Json) : IO StageD.Run := do
         pure { kind, tier, benign := truthy (at? f 2), elementAligned, align : RunFinding }
       | _, _ => throw (IO.userError s!"malformed finding entry: {(Json.arr f).compress}")
     | v => throw (IO.userError s!"malformed finding entry: {v.compress}")
+  let branch ← optNatFieldIO j "branch"
+  let dst ← optNatFieldIO j "dst"
+  let tgsRun ← reqNatIO j "tgs_run"
+  let rounded ← reqNatIO j "rounded"
   let facts : RunFacts :=
-    { branch := nat? j "branch", dst := nat? j "dst",
-      nonterminating := truthy (get j "nonterminating"), findings, tgsRun := natD j "tgs_run",
-      rounded := natD j "rounded", roundFailed := truthy (get j "round_failed") }
+    { branch, dst,
+      nonterminating := truthy (get j "nonterminating"), findings, tgsRun,
+      rounded, roundFailed := truthy (get j "round_failed") }
   return { views := (views[·]?), facts, indices := idx }
 
 def loadGpu (j : Json) : IO (Nat → Option ByteArray) := do
   let dir := (str? j "dir").getD ""
   let mut outs : Std.HashMap Nat ByteArray := {}
-  for i in natList j "indices" do
+  for i in ← natListIO j "indices" do
     if let some b ← readFile? s!"{dir}/{i}.bin" then outs := outs.insert i b
   return (outs[·]?)
 
@@ -188,8 +209,9 @@ def stageD (c : Cache) (j : Json) : IO Json := do
   let tpt ← reqNatArr j "tpt"
   if dispatchKind == "threads" && tpt.any (· == 0) then
     throw (IO.userError "tpt contains 0 axis for threads dispatch")
+  let fixups ← reqNatIO j "fixups"
   let L : Launch :=
-    { code, bindings, gpu, tol, fixups := natD j "fixups",
+    { code, bindings, gpu, tol, fixups,
       tgTotal := AIRLean.Rec.tgTotal dispatchKind grid tpt }
   let some aj := (get? j "a") | throw (IO.userError "no run a")
   let a ← loadRun aj
@@ -197,7 +219,8 @@ def stageD (c : Cache) (j : Json) : IO Json := do
   let mcs ← match get j "mc" with | .arr r => some <$> r.toList.mapM loadRun | _ => pure none
   let models ← (arr j "models").mapM fun m => do
     let some xj := get? m "x" | throw (IO.userError "model without x")
-    pure { roundTo := natD m "round_to", x := ← loadRun xj,
+    let roundTo ← reqNatIO m "round_to"
+    pure { roundTo, x := ← loadRun xj,
            y := ← (match get m "y" with | .null => pure none | v => some <$> loadRun v),
            mcs := ← (match get m "mc" with | .arr r => some <$> r.toList.mapM loadRun | _ => pure none)
            : ModelRuns }
@@ -293,8 +316,10 @@ def fillJ (j : Json) : IO Json := do
       let claimed ← readFile? ((str? r "claimed").getD "")
       let outs ← (arr r "outputs").mapM fun o => match o with
         | .arr kv => do
-          let k := (int? (at? kv 0)).getD (-1)
-          pure ((← readFile? (match at? kv 1 with | .str s => s | _ => "")).map (k, ·))
+          match strictInt (at? kv 0) with
+          | some k =>
+            pure ((← readFile? (match at? kv 1 with | .str s => s | _ => "")).map (k, ·))
+          | none => pure none
         | _ => pure none
       pure (if outs.all Option.isSome then claimed.map ({ claimed := ·, outputs := outs.filterMap id } : ByteArray → FillRun)
             else none)
@@ -306,11 +331,20 @@ def fillJ (j : Json) : IO Json := do
         if 0 ≤ a && a < 256 && 0 ≤ b && b < 256 && a != b then some (a.toNat, b.toNat) else none
       | _, _ => none
     | _ => none
-  let r := sent?.bind fun s =>
-    fill (isTrue (get j "write")) (natD j "offset") (natD j "nbytes") (natD j "length")
-      (natD j "binding_offset") (natD j "alloc_length") (isTrue (get j "exact")) s runs
-  let applies := fillApplies (natD j "offset") (natD j "nbytes") (natD j "length") (natD j "binding_offset")
-    (natD j "alloc_length") (isTrue (get j "exact"))
+  let params? : Option (Nat × Nat × Nat × Nat × Nat) := do
+    let off ← nat? j "offset"
+    let nb ← nat? j "nbytes"
+    let len ← nat? j "length"
+    let bo ← nat? j "binding_offset"
+    let al ← nat? j "alloc_length"
+    pure (off, nb, len, bo, al)
+  let r := do
+    let s ← sent?
+    let (off, nb, len, bo, al) ← params?
+    fill (isTrue (get j "write")) off nb len bo al (isTrue (get j "exact")) s runs
+  let applies := match params? with
+    | some (off, nb, len, bo, al) => fillApplies off nb len bo al (isTrue (get j "exact"))
+    | none => false
   return match r with
     | some (o, st, df) => Json.mkObj [("applies", .bool true), ("observed", .bool o), ("stable", .bool st),
         ("differs", .bool df)]

@@ -353,8 +353,8 @@ fuzzer's float32 sum for its largest row: it only widens the bound). -/
 def kIrfft (r : Req) (f : Fmt) : M Model := do
   let a ← r.nums "a"
   let b ← r.nums "b"
-  let n := (← r.int "n").toNat
-  let j := (← r.int "j").toNat
+  let n ← r.nat "n"
+  let j ← r.nat "j"
   if n = 0 ∨ a.size ≠ b.size ∨ a.isEmpty then throw "bad irfft request"
   if j ≥ n then throw "position out of range"
   let m := a.size
@@ -387,7 +387,7 @@ def kIrfft (r : Req) (f : Fmt) : M Model := do
 `|x|`, `x²`). -/
 def kGroupNorm (r : Req) (f : Fmt) : M Model := do
   let xs0 ← r.nums "x"
-  let j := (← r.int "j").toNat
+  let j ← r.nat "j"
   let eps ← r.num "eps"
   let w0 ← if r.has "w" then r.num "w" else pure 1
   let b0 ← if r.has "b" then r.num "b" else pure 0
@@ -399,15 +399,29 @@ def kGroupNorm (r : Req) (f : Fmt) : M Model := do
     let w := v[xs0.size]!
     let b := v[xs0.size + 1]!
     let n : Rat := xs.size
+    let A := asum xs
+    let M := xs.foldl (fun m x => max m (ab x)) 0
+    let Sx2 := xs.foldl (fun s x => s + x * x) 0
+    let vOvf := Bounds.varOvf n u M
+    if f.mx ≤ Bounds.ovfBound n u 0 A ∨ f.mx ≤ Bounds.ovfBound n u u Sx2 ∨ f.mx ≤ vOvf then
+      throw "a partial sum may overflow"
     let μ := rsum xs / n
-    let s2 := xs.foldl (fun s x => s + (x - μ) * (x - μ)) 0 / n + eps
+    let S2 := xs.foldl (fun s x => s + (x - μ) * (x - μ)) 0
+    let s2 := S2 / n + eps
+    if f.mx ≤ (vOvf / n + eps) * (1 + u) ∨ f.mx ≤ s2 * (1 + u) then
+      throw "variance plus eps may overflow"
+    if f.ftz ∧ (s2 < 4 * f.mn ∨ xs.any (fun x =>
+        (decide (x ≠ 0) && decide (x * x < 2 * f.mn)) ||
+        (decide (x - μ ≠ 0) && decide ((x - μ) * (x - μ) < 2 * f.mn)))) then
+      throw "variance or square may underflow under FTZ"
     let σ ← opt "sqrt" (sqrtEncl prec s2)
     if σ.lo ≤ 0 then throw "sigma enclosure not positive"
     let d := xs[j]! - μ
     let z : Iv := if 0 ≤ d then ⟨d / σ.hi, d / σ.lo⟩ else ⟨d / σ.lo, d / σ.hi⟩
+    if f.mx ≤ z.mag * ab w * (1 + u) then throw "scaled output may overflow"
     let y := (z.cmul w).plus (Iv.pt b)
-    let m1 := asum xs / n
-    let m2 := xs.foldl (fun s x => s + x * x) 0 / n
+    let m1 := A / n
+    let m2 := Sx2 / n
     let rel := Bounds.normRel n u (m1 / σ.lo) z.mag (m2 / s2)
     return (y, Bounds.normBound rel u z.mag (ab w) (ab b) (f.ulp y.mag) + f.tau)
   numModel f (ms.map (·.1)) (ms.foldl (fun m p => max m p.2) 0)
@@ -499,11 +513,20 @@ def kSdpa (r : Req) : M Outcome := do
   let allowedKs := (List.range T).filter (use[·]!)
   let ms ← varList.mapM fun (qv, kkv, vv, scv, amv) => do
     let dot (k : Nat) : Rat := (List.range Dh).foldl (fun a d => a + qv[d]! * kkv[k * Dh + d]!) 0
+    let dotAbs (k : Nat) : Rat := (List.range Dh).foldl (fun a d => a + ab qv[d]! * ab kkv[k * Dh + d]!) 0
+    let A (k : Nat) : Rat := ab scv * dotAbs k
+    if qv.any (fun x => decide (f.mx ≤ (1 + u) * ab scv * ab x)) then
+      throw "a scaled query element may overflow"
+    for k in allowedKs do
+      let dOvf := Bounds.ovfBound Dh u u (dotAbs k)
+      let scOvf := (1 + u) * Bounds.ovfBound Dh u u (A k)
+      let scoreOvf := if scOvf = 0 then (if add then ab amv[k]! else 0)
+        else (1 + u) * (scOvf + (if add then ab amv[k]! else 0))
+      if f.mx ≤ dOvf ∨ (scOvf = 0 ∧ f.mx < scoreOvf) ∨ (scOvf ≠ 0 ∧ f.mx ≤ scoreOvf) then
+        throw "an attention score may overflow"
     let s := (Array.range T).map fun k => scv * dot k + amv[k]!
     let P ← softW s use
     let O := wsum P vv
-    let dotAbs (k : Nat) : Rat := (List.range Dh).foldl (fun a d => a + ab qv[d]! * ab kkv[k * Dh + d]!) 0
-    let A (k : Nat) : Rat := ab scv * dotAbs k
     -- When every allowed key has an identically zero dot product (every `q_d * k_{k,d} = 0`) and
     -- carries the same finite non-subnormal additive mask `am0`, every score `0 + am0 = am0` and
     -- every shifted score `am0 - am0 = 0` are exact in every IEEE rounding mode and reduction order.
@@ -601,8 +624,8 @@ every format and `b ≤ 8`. Unchecked: `s` below `2^-22` (the kernel's scale flo
 and a range past the float32 maximum. -/
 def kQuant (r : Req) (f : Fmt) : M Model := do
   let xs0 ← r.nums "x"
-  let j := (← r.int "j").toNat
-  let b := (← r.int "bits").toNat
+  let j ← r.nat "j"
+  let b ← r.nat "bits"
   if xs0.isEmpty ∨ j ≥ xs0.size ∨ b < 2 ∨ 8 < b then throw "bad quantize request"
   let n : Rat := 2 ^ b - 1
   let u := f.u
@@ -630,7 +653,7 @@ Unchecked: an all-zero row with `eps = 0` (0/0), a sum of squares that may overf
 (`opbase.sum_overflows`). -/
 def kRms (r : Req) (f : Fmt) : M Model := do
   let xs0 ← r.nums "x"
-  let j := (← r.int "j").toNat
+  let j ← r.nat "j"
   let eps ← r.num "eps"
   let w0 ← if r.has "w" then r.num "w" else pure 1
   if xs0.isEmpty ∨ j ≥ xs0.size ∨ eps < 0 then throw "bad rms_norm request"
@@ -641,9 +664,12 @@ def kRms (r : Req) (f : Fmt) : M Model := do
     let w := v[xs0.size]!
     let S := xs.foldl (fun s x => s + x * x) 0
     if eps = 0 ∧ S = 0 then throw "an all-zero row with eps = 0 (0/0)"
-    if f.mx ≤ Bounds.ovfBound n f.u f.u S then throw "a partial sum may overflow"
+    let sOvf := Bounds.ovfBound n f.u f.u S
+    if f.mx ≤ sOvf ∨ f.mx ≤ (sOvf / n + eps) * (1 + f.u) then throw "a partial sum may overflow"
     let cnt : Rat := (xs.filter (fun x => x * x < 2 * f.mn)).size
-    if 1 ≤ Bounds.rmsG n ua S cnt eps f.tau then throw "no bound (g ≥ 1)"
+    let g := Bounds.rmsG n ua S cnt eps f.tau
+    if 1 ≤ g then throw "no bound (g ≥ 1)"
+    if f.mx ≤ (S / n + eps) * (1 + g) then throw "mean square plus eps may overflow"
     let σ ← opt "sqrt" (sqrtEncl prec (S / n + eps))
     if σ.lo ≤ 0 then throw "sigma enclosure not positive"
     let p := xs[j]! * w
@@ -657,7 +683,7 @@ Unchecked (`ops_nn.norm_loose`): a sum or the variance that may overflow, a nonz
 on a flushing format, and `lnG ≥ 1` (with `eps = 0`, a constant row: 0/0). -/
 def kLn (r : Req) (f : Fmt) : M Model := do
   let xs0 ← r.nums "x"
-  let j := (← r.int "j").toNat
+  let j ← r.nat "j"
   let eps ← r.num "eps"
   let w0 ← if r.has "w" then r.num "w" else pure 1
   let b0 ← if r.has "b" then r.num "b" else pure 0
@@ -671,14 +697,18 @@ def kLn (r : Req) (f : Fmt) : M Model := do
     let b := v[xs0.size + 1]!
     let A := asum xs
     let M := xs.foldl (fun m x => max m (ab x)) 0
-    if f.mx ≤ Bounds.ovfBound n u 0 A ∨ f.mx ≤ Bounds.varOvf n u M then throw "a partial sum may overflow"
+    let vOvf := Bounds.varOvf n u M
+    if f.mx ≤ Bounds.ovfBound n u 0 A ∨ f.mx ≤ vOvf ∨ f.mx ≤ (vOvf / n + eps) * (1 + u) then
+      throw "a partial sum may overflow"
     if f.ftz ∧ xs.any (fun x => x ≠ 0 ∧ ab x < pow2 (-102)) then throw "terms below 2^-102 (a partial sum may flush)"
     let μ := rsum xs / n
     let S2 := xs.foldl (fun s x => s + (x - μ) * (x - μ)) 0
     if eps = 0 ∧ S2 = 0 then throw "a constant row with eps = 0 (0/0)"
     let δ := Bounds.meanErr n ua A + f.tau
     let phi := 2 * f.tau * (xs.filter (fun x => let t := max (ab (x - μ) - δ) 0; t * t < 4 * f.mn)).size
-    if 1 ≤ Bounds.lnG n ua A S2 phi eps f.tau then throw "no bound (g ≥ 1)"
+    let g := Bounds.lnG n ua A S2 phi eps f.tau
+    if 1 ≤ g then throw "no bound (g ≥ 1)"
+    if f.mx ≤ (S2 / n + eps) * (1 + g) then throw "variance plus eps may overflow"
     let σ ← opt "sqrt" (sqrtEncl prec (S2 / n + eps))
     if σ.lo ≤ 0 then throw "sigma enclosure not positive"
     let d := xs[j]! - μ
@@ -696,7 +726,7 @@ sum bound of any evaluation order, so also a scan formed as an inclusive scan mi
 and the underflow allowance of the sum. -/
 def kScanVjp (r : Req) (f : Fmt) : M Model := do
   let c0 ← r.nums "c"
-  let j := (← r.int "j").toNat
+  let j ← r.nat "j"
   let inc := (← r.str "inc") == "1"
   let rev := (← r.str "rev") == "1"
   let L := c0.size

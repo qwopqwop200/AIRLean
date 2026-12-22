@@ -40,16 +40,16 @@ continuing symbolically from the merged path `pm`. -/
 theorem ex_diamond (hc : ProgOK c p) (hcap : 0 < L.cap) (hinit : InitOK init tg m0)
     {stop : Option (Nat × Nat × Nat)} {pa pm : Path} {d d' d2 d3 d4 dM d1 : Dag}
     {a b ps : Array (Path × PEnd)} {x nx : Arg} {t f : STh} {jpc : Nat}
-    {obls' : Array (Arg × String)}
+    {obls' : Array (Arg × String)} {visits' : Std.HashMap (Nat × Nat) Nat}
     (hstep : (step c pa.th).run { dag := d, obls := pa.obls } =
       .ok (.branch x t f, { dag := d', obls := obls' }))
     (hsteps : ¬ 2 * pa.th.steps > L.cap)
     (hnx : d'.not1 x = (d2, nx))
     (IHa : ExOK M c p L shared tg m0 (some (pa.th.fn, jpc, pa.th.stack.length))
-      { pa with th := t, conds := pa.conds.push x, obls := #[], regions := #[] } d2 d3 a)
+      { pa with th := t, conds := pa.conds.push x, obls := #[], regions := #[], visits := visits' } d2 d3 a)
     (IHb : ExOK M c p L shared tg m0 (some (pa.th.fn, jpc, pa.th.stack.length))
-      { pa with th := f, conds := pa.conds.push nx, obls := #[], regions := #[] } d3 d4 b)
-    (hmj : (tryMergeJoin shared init { pa with obls := obls' } (a ++ b) pa.th.fn jpc pa.th.stack.length).run d4 =
+      { pa with th := f, conds := pa.conds.push nx, obls := #[], regions := #[], visits := visits' } d3 d4 b)
+    (hmj : (tryMergeJoin shared init { pa with obls := obls', visits := visits' } (a ++ b) pa.th.fn jpc pa.th.stack.length).run d4 =
       .ok (.merged pm, dM))
     (IHm : ExOK M c p L shared tg m0 stop pm dM d1 ps) :
     ExOK M c p L shared tg m0 stop pa d d1 ps := by
@@ -58,7 +58,7 @@ theorem ex_diamond (hc : ProgOK c p) (hcap : 0 < L.cap) (hinit : InitOK init tg 
   obtain ⟨sa, hexta, halla⟩ := IHa
   obtain ⟨sb, hextb, hallb⟩ := IHb
   obtain ⟨sm2, hext2, hall2⟩ := IHm
-  let p0 : Path := { pa with obls := obls' }
+  let p0 : Path := { pa with obls := obls', visits := visits' }
   let want := PEnd.join pa.th.fn jpc pa.th.stack.length
   unfold tryMergeJoin at hmj
   dsimp only at hmj
@@ -486,63 +486,75 @@ theorem exploreUntil_sim (hc : ProgOK c p) (hcap : 0 < L.cap)
     | branch x t f =>
       rw [ho] at hstep hx
       obtain ⟨nx, d2, hn, hx⟩ := DM.bind_ok hx
-      split at hx
-      · rename_i hcx
+      by_cases hcx : pa.conds.contains x = true
+      · simp only [hcx, ↓reduceIte] at hx
         exact ex_branch_pruned hc hcap true hstep hsteps (DM.dm_ok hn)
           (Array.contains_iff_mem.mp hcx) (IH _ _ _ _ hx)
-      split at hx
-      · rename_i hcnx
+      have hcxF : pa.conds.contains x = false := Bool.eq_false_iff.mpr hcx
+      simp only [hcxF, Bool.false_eq_true, ↓reduceIte] at hx
+      by_cases hcnx : pa.conds.contains nx = true
+      · simp only [hcnx, ↓reduceIte] at hx
         exact ex_branch_pruned hc hcap false hstep hsteps (DM.dm_ok hn)
           (Array.contains_iff_mem.mp hcnx) (IH _ _ _ _ hx)
+      have hcnxF : pa.conds.contains nx = false := Bool.eq_false_iff.mpr hcnx
+      simp only [hcnxF, Bool.false_eq_true, ↓reduceIte] at hx
+      by_cases hcnt : pa.visits.getD (pa.th.fn, pa.th.pc) 0 ≥ L.maxVisits
+      · simp only [hcnt, ↓reduceIte] at hx
+        obtain ⟨rfl, rfl⟩ := DM.pure_ok hx
+        obtain ⟨hsub, hobl⟩ := step_ext hstep
+        obtain ⟨sn, _⟩ := not1_val (DM.dm_ok hn)
+        have e0 : Ext pa { pa with obls := obls' } :=
+          ⟨⟨#[], by simp⟩, hobl, fun _ h => h, fun _ h => h, fun _ h => h, id⟩
+        exact ex_fault (hsub.trans sn) e0 rfl rfl (fun _ _ h => h)
+      simp only [hcnt, ↓reduceIte] at hx
+      let visits' := pa.visits.insert (pa.th.fn, pa.th.pc) (pa.visits.getD (pa.th.fn, pa.th.pc) 0 + 1)
       have hfallback : ∀ (dM : Dag), d2.Sub dM →
-          (if pa.visits.getD (pa.th.fn, pa.th.pc) 0 ≥ L.maxVisits then
-            pure #[pathFault { pa with obls := obls' } "symbolic loop unroll bound exceeded"]
-          else do
-            let visits' := pa.visits.insert (pa.th.fn, pa.th.pc) (pa.visits.getD (pa.th.fn, pa.th.pc) 0 + 1)
+          (do
             let a ← exploreUntil c L shared init stop fuel
               { pa with th := t, conds := pa.conds.push x, obls := obls', visits := visits' }
             let b ← exploreUntil c L shared init stop fuel
               { pa with th := f, conds := pa.conds.push nx, obls := obls', visits := visits' }
-            if a.size + b.size > L.maxPaths then throw "too many paths"
-            pure (a ++ b)).run dM = .ok (ps, d1) →
+            if a.size + b.size > L.maxPaths then (do throw "too many paths"; pure (a ++ b))
+            else pure (a ++ b)).run dM = .ok (ps, d1) →
           ExOK M c p L shared tg m0 stop pa d d1 ps := by
         intro dM hsM hfb
+        obtain ⟨a, d3, ha, hfb⟩ := DM.bind_ok hfb
+        obtain ⟨b, d4, hb, hfb⟩ := DM.bind_ok hfb
         split at hfb
-        · obtain ⟨rfl, rfl⟩ := DM.pure_ok hfb
-          obtain ⟨hsub, hobl⟩ := step_ext hstep
-          obtain ⟨sn, _⟩ := not1_val (DM.dm_ok hn)
-          have e0 : Ext pa { pa with obls := obls' } :=
-            ⟨⟨#[], by simp⟩, hobl, fun _ h => h, fun _ h => h, fun _ h => h, id⟩
-          exact ex_fault (hsub.trans (sn.trans hsM)) e0 rfl rfl (fun _ _ h => h)
-        · obtain ⟨a, d3, ha, hfb⟩ := DM.bind_ok hfb
-          obtain ⟨b, d4, hb, hfb⟩ := DM.bind_ok hfb
-          split at hfb
-          · exact (DM.throw_ok (DM.bind_ok hfb).choose_spec.choose_spec.1).elim
-          obtain ⟨rfl, rfl⟩ := DM.pure_ok hfb
-          exact ex_branch hc hcap hstep hsteps (DM.dm_ok hn) hsM (IH _ _ _ _ ha) (IH _ _ _ _ hb)
-      split at hx
-      · rename_i jpc _
-        split at hx
-        · obtain ⟨a, d3, ha, hx⟩ := DM.bind_ok hx
-          obtain ⟨b, d4, hb, hx⟩ := DM.bind_ok hx
-          split at hx
-          · exact (DM.throw_ok (DM.bind_ok hx).choose_spec.choose_spec.1).elim
-          obtain ⟨merged?, dM, hmj, hx⟩ := DM.bind_ok hx
+        · exact (DM.throw_ok (DM.bind_ok hfb).choose_spec.choose_spec.1).elim
+        obtain ⟨rfl, rfl⟩ := DM.pure_ok hfb
+        exact ex_branch hc hcap hstep hsteps (DM.dm_ok hn) hsM (IH _ _ _ _ ha) (IH _ _ _ _ hb)
+      obtain ⟨merged?, dM, hdj, hx1⟩ := DM.bind_ok hx
+      cases hdj_opt : diamondJoin (c.fns.getD pa.th.fn default).code pa.th.pc t.pc f.pc
+          (stop.bind fun (sfn, spc, sdp) => if pa.th.fn == sfn && pa.th.stack.length == sdp then some spc else none) with
+      | none =>
+        rw [hdj_opt] at hdj
+        obtain ⟨rfl, rfl⟩ := DM.pure_ok hdj
+        exact hfallback dM (Dag.Sub.refl _) hx1
+      | some jpc =>
+        rw [hdj_opt] at hdj
+        by_cases hsame : (t.fn == pa.th.fn && f.fn == pa.th.fn &&
+            t.stack.length == pa.th.stack.length && f.stack.length == pa.th.stack.length) = true
+        · simp only [hsame, ↓reduceIte] at hdj
+          obtain ⟨a, d3, ha, hdj⟩ := DM.bind_ok hdj
+          obtain ⟨b, d4, hb, hdj⟩ := DM.bind_ok hdj
+          split at hdj
+          · exact (DM.throw_ok (DM.bind_ok hdj).choose_spec.choose_spec.1).elim
           have hIa := IHany _ _ _ _ _ ha
           have hIb := IHany _ _ _ _ _ hb
           cases merged? with
           | merged pm =>
-            exact ex_diamond hc hcap hinit hstep hsteps (DM.dm_ok hn) hIa hIb hmj (IH _ _ _ _ hx)
+            exact ex_diamond hc hcap hinit hstep hsteps (DM.dm_ok hn) hIa hIb hdj (IH _ _ _ _ hx1)
           | allFault pm =>
-            obtain ⟨rfl, rfl⟩ := DM.pure_ok hx
-            unfold tryMergeJoin at hmj
-            dsimp only at hmj
-            split at hmj
+            obtain ⟨rfl, rfl⟩ := DM.pure_ok hx1
+            unfold tryMergeJoin at hdj
+            dsimp only at hdj
+            split at hdj
             rotate_left
-            · obtain ⟨h, _⟩ := DM.pure_ok hmj; cases h
-            obtain ⟨acc, d4a, hfold, hmj⟩ := DM.bind_ok hmj
-            split at hmj
-            · obtain ⟨hEq, rfl⟩ := DM.pure_ok hmj
+            · obtain ⟨h, _⟩ := DM.pure_ok hdj; cases h
+            obtain ⟨acc, d4a, hfold, hdj⟩ := DM.bind_ok hdj
+            split at hdj
+            · obtain ⟨hEq, rfl⟩ := DM.pure_ok hdj
               cases hEq
               obtain ⟨sfold, hO0, hR0, _, hG0, _, _, _, _⟩ :=
                 mergeJoin_fold (m0 := m0)
@@ -550,60 +562,64 @@ theorem exploreUntil_sim (hc : ProgOK c p) (hcap : 0 < L.cap)
                   rfl hfold
               obtain ⟨hsub, hobl⟩ := step_ext hstep
               obtain ⟨sn, _⟩ := not1_val (DM.dm_ok hn)
-              have e0 : Ext pa { pa with obls := acc.obls, reads := acc.reads, regions := acc.regions } :=
+              have e0 : Ext pa { pa with obls := acc.obls, reads := acc.reads, regions := acc.regions, visits := visits' } :=
                 ⟨⟨#[], by simp⟩, fun o ho => hO0 o (hobl o ho), fun _ h => h, hR0, hG0, id⟩
               exact ex_fault (hsub.trans (sn.trans (hIa.1.trans (hIb.1.trans sfold)))) e0 rfl rfl (fun _ _ h => h)
-            · obtain ⟨d0, d4a', hget, hmj⟩ := DM.bind_ok hmj
+            · obtain ⟨d0, d4a', hget, hdj⟩ := DM.bind_ok hdj
               have hd0 : d0 = d4a ∧ d4a' = d4a := by
                 change Except.ok (d4a, d4a) = Except.ok (d0, d4a') at hget
                 simp only [Except.ok.injEq, Prod.mk.injEq] at hget
                 exact ⟨hget.1.symm, hget.2.symm⟩
               obtain ⟨hd01, hd02⟩ := hd0; subst d0; subst d4a'
-              cases hbuild : (mergeJoinBuild shared init { pa with obls := obls' }
+              cases hbuild : (mergeJoinBuild shared init { pa with obls := obls', visits := visits' }
                   (.join pa.th.fn jpc pa.th.stack.length) acc).run d4a with
               | error err =>
-                rw [hbuild] at hmj
-                obtain ⟨h, _⟩ := DM.pure_ok hmj; cases h
+                rw [hbuild] at hdj
+                obtain ⟨h, _⟩ := DM.pure_ok hdj; cases h
               | ok res =>
                 rcases res with ⟨pm', dM'⟩
-                rw [hbuild] at hmj
-                obtain ⟨_, dM'', _, hmj⟩ := DM.bind_ok hmj
-                obtain ⟨h, _⟩ := DM.pure_ok hmj; cases h
+                rw [hbuild] at hdj
+                obtain ⟨_, dM'', _, hdj⟩ := DM.bind_ok hdj
+                obtain ⟨h, _⟩ := DM.pure_ok hdj; cases h
           | fallback =>
             have hsM : d2.Sub dM := by
-              unfold tryMergeJoin at hmj
-              dsimp only at hmj
-              split at hmj
+              unfold tryMergeJoin at hdj
+              dsimp only at hdj
+              split at hdj
               rotate_left
-              · obtain ⟨_, rfl⟩ := DM.pure_ok hmj
+              · obtain ⟨_, rfl⟩ := DM.pure_ok hdj
                 exact hIa.1.trans hIb.1
-              obtain ⟨acc, d4a, hfold, hmj⟩ := DM.bind_ok hmj
-              split at hmj
-              · obtain ⟨h, _⟩ := DM.pure_ok hmj; cases h
+              obtain ⟨acc, d4a, hfold, hdj⟩ := DM.bind_ok hdj
+              split at hdj
+              · obtain ⟨h, _⟩ := DM.pure_ok hdj; cases h
               obtain ⟨sfold, _⟩ :=
                 mergeJoin_fold (m0 := m0)
                   (acc0 := { obls := obls', reads := pa.reads, regions := pa.regions, live := #[] })
                   rfl hfold
-              obtain ⟨d0, d4a', hget, hmj⟩ := DM.bind_ok hmj
+              obtain ⟨d0, d4a', hget, hdj⟩ := DM.bind_ok hdj
               have hd0 : d0 = d4a ∧ d4a' = d4a := by
                 change Except.ok (d4a, d4a) = Except.ok (d0, d4a') at hget
                 simp only [Except.ok.injEq, Prod.mk.injEq] at hget
                 exact ⟨hget.1.symm, hget.2.symm⟩
               obtain ⟨hd01, hd02⟩ := hd0; subst d0; subst d4a'
-              cases hbuild : (mergeJoinBuild shared init { pa with obls := obls' }
+              cases hbuild : (mergeJoinBuild shared init { pa with obls := obls', visits := visits' }
                   (.join pa.th.fn jpc pa.th.stack.length) acc).run d4a with
               | error err =>
-                rw [hbuild] at hmj
-                obtain ⟨_, rfl⟩ := DM.pure_ok hmj
+                rw [hbuild] at hdj
+                obtain ⟨_, rfl⟩ := DM.pure_ok hdj
                 exact hIa.1.trans (hIb.1.trans sfold)
               | ok res =>
                 rcases res with ⟨pm', dM'⟩
-                rw [hbuild] at hmj
-                obtain ⟨_, dM'', _, hmj⟩ := DM.bind_ok hmj
-                obtain ⟨h, _⟩ := DM.pure_ok hmj; cases h
-            exact hfallback dM hsM hx
-        · exact hfallback d2 (Dag.Sub.refl _) hx
-      · exact hfallback d2 (Dag.Sub.refl _) hx
+                rw [hbuild] at hdj
+                obtain ⟨_, dM'', _, hdj⟩ := DM.bind_ok hdj
+                obtain ⟨h, _⟩ := DM.pure_ok hdj; cases h
+            exact hfallback dM hsM hx1
+        · have hsameF : (t.fn == pa.th.fn && f.fn == pa.th.fn &&
+              t.stack.length == pa.th.stack.length && f.stack.length == pa.th.stack.length) = false :=
+            Bool.eq_false_iff.mpr hsame
+          simp only [hsameF, Bool.false_eq_true, ↓reduceIte] at hdj
+          obtain ⟨rfl, rfl⟩ := DM.pure_ok hdj
+          exact hfallback dM (Dag.Sub.refl _) hx1
     | switch cs dflt =>
       rw [ho] at hstep hx
       exact ex_switch hc hcap hstep hsteps IH hx

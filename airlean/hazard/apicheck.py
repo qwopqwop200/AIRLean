@@ -105,10 +105,10 @@ def _signalling(t, quiet: set) -> set:
     volatile accesses; an unknown kernel may): not `quiet`."""
     qsig = set()
     for sn, sq, _ev, _val in getattr(t, "q_signals", ()):
-        if sq:
-            for cb, c in t.cbs.items():
-                if (c.get("q") or 0) == sq and c.get("commit") is not None and c["commit"] < sn:
-                    qsig.add(cb)
+        for cb, c in t.cbs.items():
+            cq = c.get("q") or 0
+            if (sq == 0 or cq == 0 or cq == sq) and c.get("commit") is not None and c["commit"] < sn:
+                qsig.add(cb)
     return {s[1] for s in t.signals} | qsig | {op.cb for op in t.ops if op.kind == "dispatch" and op.n not in quiet}
 
 

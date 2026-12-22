@@ -163,6 +163,9 @@ structure Tex where
 /-- The extent of axis `k` at mip level `lod`. -/
 def Tex.extent (t : Tex) (lod k : Nat) : Nat := max 1 (t.size.getD k 0 >>> lod)
 
+/-- Total addressable slices: `6 * slices` for cube (type 5) and cube-array (type 6), else `slices`. -/
+def Tex.sliceCount (t : Tex) : Nat := if t.type == 5 || t.type == 6 then 6 * t.slices else t.slices
+
 /-- The textures of a launch (`texture.setup`, `_place`): `args` the texture and sampler arguments
 (kernel argument, handle allocation); `line` the recording line (its `textures`); `views` the
 allocations of the bound `MTLBuffer`s (buffer id, allocation, address space, offset of the
@@ -358,7 +361,7 @@ def modelledAtomic (t : Tex) (aop tname : String) (quals : List String) (args : 
     | _ => ""
   let some s := shader? sign (quals.getLast?.getD "") | throw s!"a texture atomic as {quals}"
   let some pos := atomicArgLayout aop tname arrayed args.size | throw s!"a texture atomic of {args.size} operands"
-  if t.type != mtype || !compatible f.kind s then
+  if t.type != mtype || !compatible f.kind s || (aop != "load" && aop != "store" && s != .uint && s != .int) then
     throw s!"a texture atomic of {t.name} as {tname} {quals}, which the interpreter does not model"
   pure (f, s, pos)
 
@@ -673,7 +676,7 @@ def event? (texs : Array Tex) (e : ThreadEvent) :
             match applyOffset rawCoord off with
             | none => none
             | some coord =>
-              let inb := lod < t.mips && sl < t.slices &&
+              let inb := lod < t.mips && sl < t.sliceCount &&
                 (coord.toList.zip (List.range 3)).all fun (c, i) => c < t.extent lod i
               if !inb then none
               else if isRead then
@@ -699,7 +702,7 @@ def event? (texs : Array Tex) (e : ThreadEvent) :
             match applyOffset rawCoord off with
             | none => none
             | some coord =>
-              let inb := sl < t.slices &&
+              let inb := sl < t.sliceCount &&
                 (coord.toList.zip (List.range 3)).all fun (c, i) => c < t.extent 0 i
               if !inb then none
               else if aop == "load" then

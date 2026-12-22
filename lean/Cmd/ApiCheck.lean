@@ -60,6 +60,7 @@ def whyJson : ResWhy → Json
   | .late => Json.arr #["late", Json.arr #[]]
 
 def decideLine (j : Json) : Except String Json := do
+  let _ ← j.getObj?
   let t ← parse j
   let uaf := (uafRows t).map fun (i, k, v, f) =>
     Json.arr #[i, k, tierStr v, f.seen, f.sig]
@@ -89,6 +90,7 @@ def withResidency (j : Json) : IO Json := do
 
 /-- The answer to request `j`, reading the table from the recording its `events` names. -/
 def answer (j : Json) : IO Json := do
+  let _ ← IO.ofExcept j.getObj?
   let j ← withResidency j
   match j.getObjValD "events" with
   | Json.null => IO.ofExcept (decideLine j)
@@ -150,8 +152,12 @@ partial def loop (inp out : IO.FS.Stream) : IO UInt32 := do
   let line ← inp.getLine
   if line.isEmpty then return 0
   if line.trimAscii.isEmpty then return ← loop inp out
-  match ← (do let req ← IO.ofExcept (Json.parse line); pure (req, ← answer req)).toBaseIO with
-  | .ok (req, v) => sealAnswer req v; out.putStrLn v.compress; out.flush; loop inp out
+  match ← (do
+      let req ← IO.ofExcept (Json.parse line)
+      let v ← answer req
+      sealAnswer req v
+      pure v).toBaseIO with
+  | .ok v => out.putStrLn v.compress; out.flush; loop inp out
   | .error e => IO.eprintln s!"apicheck: {e}"; return 2
 
 def main : IO UInt32 := do loop (← IO.getStdin) (← IO.getStdout)

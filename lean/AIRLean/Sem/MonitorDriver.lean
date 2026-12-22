@@ -402,9 +402,15 @@ def base64? (t : String) : Option ByteArray := Id.run do
 `conv`; `LeanEval.fcValue`). -/
 partial def fcValue (L : Layout) (t : Ty) (v : Json) : M Val := do
   match L.resolve t, v with
-  | .int w, .bool b => pure (.int w (if b then 1 else 0))
+  | .int w, .bool b =>
+    if 1 ≤ w ∧ w ≤ 64 then pure (.int w (if b then 1 else 0))
+    else if 64 < w ∧ w ≤ 128 then pure (wideOfInt w (if b then 1 else 0))
+    else throw s!"unsupported: function constant integer width i{w}"
   | .int w, .num n =>
-    if n.exponent = 0 then pure (.int w (Float.intBits w n.mantissa))
+    if n.exponent = 0 then
+      if 1 ≤ w ∧ w ≤ 64 then pure (.int w (Float.intBits w n.mantissa))
+      else if 64 < w ∧ w ≤ 128 then pure (wideOfInt w n.mantissa)
+      else throw s!"unsupported: function constant integer width i{w}"
     else throw "unsupported: non-integral function constant for an integer"
   | .float k, .num n => pure (.flt k (Float.cvtR .double k (Float.rndFor k) n.toFloat.toBits))
   | .float k, .bool b => pure (.flt k (Float.cvtR .double k (Float.rndFor k) (if b then (1.0 : _root_.Float) else 0).toBits))
@@ -534,7 +540,8 @@ def atomicAccess (L : Layout) (regs : Array Val) : POp → Option (Opnd × Nat �
     | .flt k _ => some (a, k.bits / 8, true, none)
     | _ => none
   | .sync (.atomic name) _ as _ => do
-    let a ← as[0]?
+    let isCohStore := name.startsWith "air.store.system_coherent." || name.startsWith "air.store.device_coherent."
+    let a ← if isCohStore then as[1]? else as[0]?
     let last ← (name.splitOn ".").getLast?
     let bytes ← match GroupEval.fkindOf last, GroupEval.vecAtomicTy? last with
       | some k, _ => some (k.bits / 8)
@@ -820,8 +827,12 @@ partial def runGroup (env : Env Mem) (o : Ops Mem) (p : Prog) (mp : MProg) (budg
           | some rs => rs.any fun | .param i => unbound th.t.fn i | _ => false
           | none => true
         let viaUnbound := anyUnbound && match ins.op with
-          | .load _ a _ | .store _ _ a _ =>
+          | .load _ a _ | .store _ _ a _ | .atomicrmw _ _ _ a _ | .cmpxchg _ _ _ _ a _ _ =>
             (ptrOf? (fetch th.t.regs a)).any (·.alloc == 0) && checkUnbound a
+          | .sync (.atomic _) _ _ _ =>
+            match atomicAccess env.layout th.t.regs ins.op with
+            | some (a, _, _, _) => (ptrOf? (fetch th.t.regs a)).any (·.alloc == 0) && checkUnbound a
+            | none => false
           | _ => match mat with
             | some (_, pop, _, _, p0, _) => p0.alloc == 0 && checkUnbound pop
             | none => false
@@ -1002,8 +1013,9 @@ partial def runGroup (env : Env Mem) (o : Ops Mem) (p : Prog) (mp : MProg) (budg
                       ms := ms.insert qe.alloc (c.taintAll, sp)
                 if !peers.isEmpty then ms := peers.syncChanged ms0 ms
               | .error _ =>
-                r := r.add (Finding.access (if write then "oob-write" else "oob-read") ins.line
-                  th.sh.path (shOf th.sh.regs a).summary)
+                let f := Finding.access (if write then "oob-write" else "oob-read") ins.line
+                  th.sh.path (shOf th.sh.regs a).summary
+                r := r.add (if viaUnbound then f.weaken else f)
               let sh := if ins.dst == 0 then sh
                 else { sh with regs := sh.regs.setIfInBounds ins.dst (.one { lvl := .both }) }
               if tr && ins.dst != 0 then r := setTag r n0 (sh.regs.getD ins.dst .exact)
@@ -1053,6 +1065,11 @@ def opsM (L : Layout) (ftz : Bool) (rcp? : Option ByteArray) (math? : Option Mat
   | some t => MathTab.ops t ftz (ops L ftz rcp? peers texs zeroOf)
   | none => ops L ftz rcp? peers texs zeroOf
 
+private def resolveAirPath (dir : System.FilePath) (s : String) : M System.FilePath := do
+  let p : System.FilePath := s
+  if p.isAbsolute then pure p
+  else pure (dir / (← AIRLean.Rec.Case.safeRelPath "air" s))
+
 /-- The case in `dir`, its files and its module: a launch directory (launch.json: the case is
 built from the launch, `Rec.Case.build`) or a case directory (`case.json`, docs/developer.md). -/
 def loadCase (dir : System.FilePath) : M (Json × (String → M ByteArray) × Module) := do
@@ -1060,7 +1077,8 @@ def loadCase (dir : System.FilePath) : M (Json × (String → M ByteArray) × Mo
     let run ← match Json.parse (← IO.FS.readFile (dir / "launch.json")) with
       | .ok j => pure j
       | .error e => throw s!"launch.json: {e}"
-    let mod ← parseKernel (dir / (← jstr (← jget run "air"))) (← jstr (← jget run "kernel"))
+    let airPath ← resolveAirPath dir (← jstr (← jget run "air"))
+    let mod ← parseKernel airPath (← jstr (← jget run "kernel"))
     -- a launch the setup or the case cannot take is "unsupported"; one the reader cannot read is
     -- an error
     match ← (AIRLean.Rec.Case.build dir mod).toBaseIO with
@@ -1074,8 +1092,21 @@ def loadCase (dir : System.FilePath) : M (Json × (String → M ByteArray) × Mo
   let c ← match Json.parse (← IO.FS.readFile (dir / "case.json")) with
     | .ok j => pure j
     | .error e => throw e
-  let mod ← parseKernel (dir / (← jstr (← jget c "air"))) (← jstr (← jget c "kernel"))
-  return (c, fun k => do pure (← IO.FS.readBinFile (dir / k)), mod)
+  let airPath ← resolveAirPath dir (← jstr (← jget c "air"))
+  let mod ← parseKernel airPath (← jstr (← jget c "kernel"))
+  return (c, fun k => do
+    let p ← AIRLean.Rec.Case.safeRelPath "file" k
+    pure (← IO.FS.readBinFile (dir / p)), mod)
+
+/-- Materialise a launch or case directory into `dir / "case"` for `monitorcheck --case`. -/
+def writeCase (dir : System.FilePath) : M Unit := do
+  let (c, file, _) ← loadCase dir
+  IO.FS.createDirAll (dir / "case")
+  IO.FS.writeFile (dir / "case" / "case.json") c.compress
+  for a in (c.getObjValD "allocs").getArr?.toOption.getD #[] do
+    let f ← jstr (← jget a "file")
+    let fpath ← AIRLean.Rec.Case.safeRelPath "alloc" f
+    IO.FS.writeBinFile (dir / "case" / fpath) (← file f)
 
 def runCase (rcp? : Option ByteArray) (dir : System.FilePath) (math? : Option MathTab.Tab := none) :
     M Run := do

@@ -93,9 +93,19 @@ def _kernel_tables(text: str, kernel: str, params: list) -> dict:
     return {}
 
 
+def _strip_comment(line: str) -> str:
+    in_str = False
+    for i, ch in enumerate(line):
+        if ch == '"':
+            in_str = not in_str
+        elif ch == ';' and not in_str:
+            return line[:i]
+    return line
+
+
 def _uses(body: list, name: str) -> list:
     pat = re.compile(re.escape(name) + r"(?![\w.$])")
-    return [i for i, line in enumerate(body) if pat.search(line)]
+    return [i for i, line in enumerate(body) if pat.search(_strip_comment(line))]
 
 
 def devirtualize(text: str, kernel: str, tables: list) -> tuple:
@@ -139,7 +149,7 @@ def devirtualize(text: str, kernel: str, tables: list) -> tuple:
         # the pointer stays defined, as null: numbered values must stay numbered in order
         body[gi] = re.sub(r"=.*$", "= bitcast i8* null to i8*", body[gi])
         for ci, cast_name in sorted(calls, reverse=True):
-            ret, ps = _fn_type(re.search(r" to (.*)$", body[casts[cast_name]]).group(1))
+            ret, ps = _fn_type(re.search(r" to (.*)$", _strip_comment(body[casts[cast_name]]).rstrip()).group(1))
             body, _ = _direct(body, ci, cast_name, index, entries, ret, n, entry)
             n += 1
             for e in set(filter(None, entries)):
@@ -170,7 +180,8 @@ def _site(body: list, gi: int, g) -> tuple | None:
     for j in _uses(body, x):
         if j == gi:
             continue
-        c = re.match(rf"^\s*(%[\w.$]+) = bitcast i8\* {re.escape(x)} to (.*\)\*)$", body[j])
+        c = re.match(rf"^\s*(%[\w.$]+) = bitcast i8\* {re.escape(x)} to (.*\)\*)$",
+                     _strip_comment(body[j]).rstrip())
         if not c:
             return None
         casts[c.group(1)] = j
@@ -178,8 +189,9 @@ def _site(body: list, gi: int, g) -> tuple | None:
         for j in _uses(body, y):
             if j == j0:
                 continue
-            if not re.match(rf"^\s*(%[\w.$]+ = )?(?:tail |notail )?call .*?{re.escape(y)}\(", body[j]) or \
-                    len(re.findall(re.escape(y) + r"(?![\w.$])", body[j])) != 1:
+            code = _strip_comment(body[j])
+            if not re.match(rf"^\s*(%[\w.$]+ = )?(?:tail |notail )?call .*?{re.escape(y)}\(", code) or \
+                    len(re.findall(re.escape(y) + r"(?![\w.$])", code)) != 1:
                 return None
             calls.append((j, y))
     return (gi, casts, calls, g.group(3)) if calls else None
@@ -190,7 +202,7 @@ def _direct(body: list, ci: int, callee: str, index: str, entries: list, ret: st
     """`body` with the call at `ci` through `callee` split into a switch on `index` over the set
     `entries`, each a direct call; and how many lines it added. `entry`: the entry block's
     implicit label."""
-    line = body[ci]
+    line = _strip_comment(body[ci])
     m = re.match(rf"^(\s*)(%[\w.$]+) = (.*){re.escape(callee)}\((.*)$", line) or \
         re.match(rf"^(\s*)()(.*){re.escape(callee)}\((.*)$", line)
     ind, res, head, tail = m.groups()

@@ -1340,6 +1340,9 @@ def ok1 (w : Nat) (r : UInt64) : R Val := pure (.int w r)
 
 /-- Scalar `llvm.{s,u}{add,sub,mul}.with.overflow` returning `{ iW, i1 }`. -/
 def withOverflow1 (b : String) (a : Array Val) : R Val := do
+  if !(b == "sadd" || b == "uadd" || b == "ssub" || b == "usub" || b == "smul" || b == "umul") then
+    unsupported s!"llvm.{b}.with.overflow"
+  else
   match ← ints a with
   | none => pure (.agg #[.poison (.int (← width a)), .poison (.int 1)])
   | some (w, xs) =>
@@ -1355,6 +1358,9 @@ def withOverflow1 (b : String) (a : Array Val) : R Val := do
 
 /-- Vector `llvm.{s,u}{add,sub,mul}.with.overflow` returning `{ <n x iW>, <n x i1> }`. -/
 def withOverflowVec (b : String) (a : Array Val) (n : Nat) : R Val :=
+  if !(b == "sadd" || b == "uadd" || b == "ssub" || b == "usub" || b == "smul" || b == "umul") then
+    unsupported s!"llvm.{b}.with.overflow"
+  else
   match a.mapM (lanes n) with
   | none => unsupported "vector operands of different lengths"
   | some ls => do
@@ -1410,6 +1416,9 @@ def llvmIntr (base : String) (rest : List String) (args : Array Val) : R Val := 
     | some a0 => pure a0
     | none => unsupported "llvm.expect"
   | b, "with" :: "overflow" :: _ => do
+    if !(b == "sadd" || b == "uadd" || b == "ssub" || b == "usub" || b == "smul" || b == "umul") then
+      unsupported s!"llvm.{b}.with.overflow"
+    else
     match vecLen a with
     | some n => withOverflowVec b a n
     | none =>
@@ -1534,6 +1543,7 @@ open AIRLean.IR AIRLean.Sem
 def isWide : Val → Bool
   | .wide .. => true
   | .poison (.int w) | .undef (.int w) => okWide w
+  | .poison (.vec _ (.int w)) | .undef (.vec _ (.int w)) => okWide w
   | .vec es => es.attach.any fun ⟨e, _⟩ => isWide e
   | _ => false
 

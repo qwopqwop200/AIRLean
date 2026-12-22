@@ -988,7 +988,8 @@ def analyze_dispatches(ds: list, *, gpu: bool = True, sem: bool = True, repeats:
                 # stage could not run at all
                 out.status.tool_failures.append(f"the symbolic stage failed on {len(failed)} launch "
                                                 f"signatures ({failed[0]})")
-        out.coverage = coverage(ds, reps if sem else None, only, replays, unchanged, rec)
+        out.coverage = coverage(ds, reps if sem else None, only, replays, unchanged, rec,
+                                rep_of=rep_of if sem and unique else None)
         if unique and (ctx_a or ctx_b):
             cached_reps = {r.dispatch.key() for r in reps if getattr(r, "cached", False)}
             out.coverage.from_cache = sum(
@@ -1749,7 +1750,7 @@ def _tensor_ops(r) -> bool:
 
 def coverage(ds: list[Dispatch], reps: list[Any] | None, only: set[Any] | None = None,
              replays: Sequence[Any] = (), unchanged: frozenset[Any] = frozenset(),
-             rec: Any = None) -> Coverage:
+             rec: Any = None, rep_of: dict | None = None) -> Coverage:
     """The coverage of recorded launches `ds` by the interpreter reports `reps` (one per launch
     signature, _sem_parallel); reps None: the interpreter did not run. only: the launches the
     filters chose (None: all); unchanged: those --changed-since left out. replays: the stage A
@@ -1768,7 +1769,8 @@ def coverage(ds: list[Dispatch], reps: list[Any] | None, only: set[Any] | None =
             with open(rec, "w") as f:
                 for d in ds:
                     f.write(without_snapshots(d).to_json() + "\n")
-        cl = covcheck.run_claims(reps is not None, keys, only, sorted(unchanged), reports, list(replays), rec)
+        cl = covcheck.run_claims(reps is not None, keys, only, sorted(unchanged), reports,
+                                 list(replays), rec, rep_of=rep_of)
 
     def part(x):
         d = ds[x[0]]

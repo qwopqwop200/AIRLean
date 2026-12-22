@@ -365,12 +365,12 @@ def anyTwo : Option ByteArray → Bool
 /-- An access of the side depends on unknown data (`hazard_ref._tainted`). -/
 def tainted (s : Side) : Bool := anyTwo s.r || anyTwo s.w || anyTwo s.x
 
+def len? (m : Option ByteArray) : Nat := (m.map (·.size)).getD 0
+
 /-- The side, unless its access set is unknown (`hazard_ref._unknown`: no run, or a run that did
 not cover every threadgroup and saw no access of the buffer). -/
 def known? (s : Option Side) : Option Side :=
-  s.bind fun x => if !x.complete && x.r.isNone && x.w.isNone && x.x.isNone then none else some x
-
-def len? (m : Option ByteArray) : Nat := (m.map (·.size)).getD 0
+  s.bind fun x => if !x.complete && len? x.r == 0 && len? x.w == 0 && len? x.x == 0 then none else some x
 
 /-- The bytes the masks cover. -/
 def width (a b : Side) : Nat := [a.r, a.w, a.x, b.r, b.w, b.x].foldl (fun m x => max m (len? x)) 0
@@ -425,7 +425,7 @@ def conflict (a? b? : Option Side) (inputs : Bool) : Nat ⊕ Verdict :=
       .inr { tier := .none, reason := "read/read (both bindings are read-only in the AIR)" }
     else
       let n := width a b
-      if n == 0 then .inr { tier := .none, reason := "buffer not accessed" } else
+      if n == 0 && a.complete && b.complete then .inr { tier := .none, reason := "buffer not accessed" } else
       let s := scan a b n
       if s.ranges.isEmpty then .inr (disjointV a b s)
       else if !inputs then .inl n

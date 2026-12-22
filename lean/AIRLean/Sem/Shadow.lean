@@ -258,7 +258,7 @@ def extractElementSh (line : Nat) (v i : Shd) (n : Nat) (iv : Val) : Shd :=
   match iv with
   | .int _ k =>
     if k.toNat < n then (v.get k.toNat).join (.one si)
-    else .one { lvl := si.lvl, bad := some { kind := .undef, line, taint := si.lvl != .exact } }
+    else .one { lvl := si.lvl, bad := some { kind := .undef, line, taint := !si.bitsExact } }
   | _ => .one (si.join v.summary)
 
 def insertElementSh (line : Nat) (v e i : Shd) (n : Nat) (iv : Val) : Shd :=
@@ -272,9 +272,11 @@ def insertElementSh (line : Nat) (v e i : Shd) (n : Nat) (iv : Val) : Shd :=
       -- every lane clean: the shared exact shadow
       else if v.clean && e.clean && si.bad.isNone then .exact else
       .many ((Array.range n).map fun j =>
-        if j == k.toNat then e.join (.one si) else v.get j)
+        if j == k.toNat then e.join (.one si)
+        else if si.bad.isSome then (v.get j).join (.one si)
+        else v.get j)
     else .many (Array.replicate n
-      (.one { lvl := si.lvl, bad := some { kind := .undef, line, taint := si.lvl != .exact } }))
+      (.one { lvl := si.lvl, bad := some { kind := .undef, line, taint := !si.bitsExact } }))
   | _ => .one (si.join (v.join e).summary)
 
 /-- Lanes `i, …` of `shuffleSh` set in `out` (`keep`: as `Eval.shuffleVal`'s). -/

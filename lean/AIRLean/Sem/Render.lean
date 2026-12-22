@@ -10,13 +10,13 @@ witness replayer (`Sem.EvalDriver`, `Sem.Finder`, `Check.Replay`), preserving **
 positives** via AIRLean's taint/approximate framework (`Sem.Shadow.Lvl.apx` / `Val.poison`):
 
 * **Deterministic built-ins** (`isExactBuiltin`):
-  `air.vertex_id` (= `pos.x`), `air.instance_id` (= `pos.y`), `air.base_vertex` (= `0`),
-  `air.base_instance` (= `0`), `air.amplification_id` (= `0`). Their initial shadows are
+  `air.vertex_id` (= `pos.x`), `air.instance_id` (= `pos.y`). Their initial shadows are
   `Shadow.Shd.exact`, so faults depending solely on them and exact device buffers (such as
   `out[vid] = ...` out-of-bounds writes in a vertex shader) are `DEFINITE` and replay cleanly
   to `VERIFIED`.
-* **Interpolated / rasterizer-dependent inputs** (`isApproxBuiltin`):
-  `air.fragment_input`, `air.position`, `air.vertex_input` (`[[stage_in]]`), `air.primitive_id`,
+* **Draw-parameter / interpolated / rasterizer-dependent inputs** (`isApproxBuiltin`):
+  `air.base_vertex`, `air.base_instance`, `air.amplification_id`, `air.fragment_input`,
+  `air.position`, `air.vertex_input` (`[[stage_in]]`), `air.primitive_id`,
   `air.front_facing`, `air.point_coord`, `air.barycentric_coord`, `air.sample_id`,
   `air.sample_mask`, `air.render_target_array_index`, `air.viewport_array_index`, `air.color`.
   In the Stage B finder (`EvalDriver`), these receive deterministic zero placeholder values with
@@ -40,13 +40,13 @@ def entryMetadataKeys : List String :=
 
 /-- Deterministic graphics built-ins whose values are fixed by launch/draw geometry. -/
 def exactBuiltins : List String :=
-  ["air.vertex_id", "air.instance_id", "air.base_vertex", "air.base_instance",
-   "air.amplification_id"]
+  ["air.vertex_id", "air.instance_id"]
 
-/-- Rasterizer-interpolated or stage-in graphics inputs whose exact per-invocation values are
-not known to Stage B (`Lvl.apx` in the finder, `Val.poison` in witness replay). -/
+/-- Draw-parameter, rasterizer-interpolated, or stage-in graphics inputs whose exact per-invocation
+values are not known to Stage B (`Lvl.apx` in the finder, `Val.poison` in witness replay). -/
 def approxBuiltins : List String :=
-  ["air.vertex_input", "air.fragment_input", "air.position", "air.primitive_id",
+  ["air.base_vertex", "air.base_instance", "air.amplification_id",
+   "air.vertex_input", "air.fragment_input", "air.position", "air.primitive_id",
    "air.front_facing", "air.point_coord", "air.barycentric_coord", "air.sample_id",
    "air.sample_mask", "air.render_target_array_index", "air.viewport_array_index",
    "air.color"]
@@ -109,16 +109,14 @@ def builtinVal (zero : Ty → R Val) (c : ThreadCtx) (name : String) (ty : Ty) :
     some (encodeNat name (c.tg.x * c.dispatchTsz.x + c.lid.x) ty)
   | "air.instance_id" =>
     some (encodeNat name (c.tg.y * c.dispatchTsz.y + c.lid.y) ty)
-  | "air.base_vertex" | "air.base_instance" | "air.amplification_id" =>
-    some (encodeNat name 0 ty)
   | _ =>
     if isApproxBuiltin name then some (zero ty)
     else none
 
 /-- Evaluate a graphics built-in parameter for witness replay (`Check.Replay`).
-Deterministic graphics built-ins take their exact values; interpolated / rasterizer-dependent
-inputs take `Val.poison` of `ty`, so `airlean-check` confirms only interpolation-independent
-faults. -/
+Deterministic graphics built-ins take their exact values; draw-parameter / interpolated /
+rasterizer-dependent inputs take `Val.poison` of `ty`, so `airlean-check` confirms only
+interpolation-independent faults. -/
 def replayBuiltinVal (poison : Ty → R Val) (c : ThreadCtx) (name : String) (ty : Ty) :
     Option (R Val) :=
   match name with
@@ -126,28 +124,32 @@ def replayBuiltinVal (poison : Ty → R Val) (c : ThreadCtx) (name : String) (ty
     some (encodeNat name (c.tg.x * c.dispatchTsz.x + c.lid.x) ty)
   | "air.instance_id" =>
     some (encodeNat name (c.tg.y * c.dispatchTsz.y + c.lid.y) ty)
-  | "air.base_vertex" | "air.base_instance" | "air.amplification_id" =>
-    some (encodeNat name 0 ty)
   | _ =>
     if isApproxBuiltin name then some (poison ty)
     else none
 
-/-- Graphics/mesh/object/fragment intrinsics that emit mesh geometry or discard a fragment
-without mutating device memory. -/
+/-- Fragment discard intrinsic, which terminates the fragment instead of continuing. -/
+def isDiscardFragment (name : String) : Bool :=
+  name == "air.discard_fragment"
+
+/-- Graphics/mesh/object intrinsics that emit mesh geometry without mutating device memory. -/
 def isMeshIntrinsic (name : String) : Bool :=
   name == "air.set_threadgroups_per_grid_mesh_properties" ||
   name == "air.set_position_mesh" ||
   name == "air.set_index_mesh" ||
   name == "air.set_primitive_count_mesh" ||
-  name == "air.discard_fragment" ||
   name.startsWith "air.set_vertex_data_mesh." ||
   name.startsWith "air.set_primitive_data_mesh." ||
   name.startsWith "air.set_mesh_"
 
-/-- Wrap `Ops` so mesh/object/fragment output intrinsics execute cleanly as pure no-ops. -/
+/-- Wrap `Ops` so mesh/object output intrinsics execute cleanly as pure no-ops, while
+`air.discard_fragment` stops the fragment instead of executing past the discard. -/
 def renderOps {P : Type} (o : Ops P) : Ops P :=
   { o with call := fun ctx name rty args m =>
-      if isMeshIntrinsic name then
+      if isDiscardFragment name then
+        if rty == .void then throw (.unsupported "air.discard_fragment")
+        else throw (.unsupported s!"{name}: non-void render intrinsic")
+      else if isMeshIntrinsic name then
         if rty == .void then pure (none, m)
         else throw (.unsupported s!"{name}: non-void render intrinsic")
       else o.call ctx name rty args m }
