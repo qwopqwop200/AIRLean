@@ -238,24 +238,35 @@ def test_bug142_lean_mutants_timeout_and_exit_one(monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-def test_bug143_lean_workflow_macos26_cache_keys_match_ci():
-    """BUG143: `mutants-weekly` on `macos-26` restores `lean-bins-macos26-*` with `lean-bins-macos-*` fallback."""
+def test_bug143_lean_workflow_macos_cache_keys_match_ci():
+    """BUG143: `mutants-weekly` and `lean-cache.yml` match `ci.yml`'s macOS runner and cache keys."""
     import yaml
 
     lean_wf = yaml.safe_load((REPO / ".github" / "workflows" / "lean.yml").read_text(encoding="utf-8"))
     ci_wf = yaml.safe_load((REPO / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))
+    warm_wf = yaml.safe_load((REPO / ".github" / "workflows" / "lean-cache.yml").read_text(encoding="utf-8"))
 
     weekly = lean_wf["jobs"]["mutants-weekly"]
-    assert weekly["runs-on"] == "macos-26"
+    ci_tests = ci_wf["jobs"]["tests"]
+    warm_job = warm_wf["jobs"]["warm-macos-lean-cache"]
+
+    assert ci_tests["runs-on"] == "macos-26"
+    assert weekly["runs-on"] == ci_tests["runs-on"]
+    assert warm_job["runs-on"] == ci_tests["runs-on"]
+
     lean_cache = next(s for s in weekly["steps"] if str(s.get("uses", "")).startswith("actions/cache/restore@"))
     ci_cache = next(
-        s for s in ci_wf["jobs"]["tests"]["steps"] if str(s.get("uses", "")).startswith("actions/cache/restore@")
+        s for s in ci_tests["steps"] if str(s.get("uses", "")).startswith("actions/cache/restore@")
     )
+    warm_cache = next(s for s in warm_job["steps"] if str(s.get("uses", "")).startswith("actions/cache@"))
 
-    assert "lean-bins-macos15-" not in lean_cache["with"]["key"]
-    assert "lean-bins-macos15-" not in lean_cache["with"]["restore-keys"]
+    assert "lean-bins-macos26-" in ci_cache["with"]["key"]
+    assert "lean-bins-macos15-" not in ci_cache["with"]["key"]
+    assert "lean-bins-macos15-" not in ci_cache["with"]["restore-keys"]
     assert lean_cache["with"]["key"] == ci_cache["with"]["key"]
     assert lean_cache["with"]["restore-keys"] == ci_cache["with"]["restore-keys"]
+    assert warm_cache["with"]["key"] == ci_cache["with"]["key"]
+    assert warm_cache["with"]["restore-keys"] == ci_cache["with"]["restore-keys"]
 
 
 # ---------------------------------------------------------------------------
