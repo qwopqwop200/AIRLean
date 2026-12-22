@@ -209,6 +209,8 @@ private theorem packVecI1Byte_st (es : Array Val) (b : Nat) {byte st : UInt8}
     (h : packVecI1Byte es b = .ok (byte, st)) :
     st = stInit ∨ st = stUndef ∨ st = stPoison := by
   unfold packVecI1Byte at h
+  split at h
+  · cases h
   exact foldM_nat_inv (fun p : UInt8 × UInt8 => p.2 = stInit ∨ p.2 = stUndef ∨ p.2 = stPoison)
     8 _ (0, stInit) (byte, st) (.inl rfl)
     (fun k _ a r ha hf => by
@@ -875,7 +877,9 @@ def evalOpDet (L : Layout) (ftz : Bool) (ctx : ThreadCtx) (k : EvalOp) (vs : Lis
   | .insertelement pz _ =>
     match vs with
     | [v, e, iv] =>
-      match v with
+      if Eval.isUnset v || Eval.isUnset e || Eval.isUnset iv then
+        .error (.unsupported "use of a local before its definition")
+      else match v with
       | .vec es => match iv with
         | .poison _ => pure pz
         | _ => match Eval.indexOf iv with
@@ -896,7 +900,10 @@ def evalOpDet (L : Layout) (ftz : Bool) (ctx : ThreadCtx) (k : EvalOp) (vs : Lis
     | _ => .error (.unsupported "extractvalue arity")
   | .insertvalue idx _ =>
     match vs with
-    | [a, e] => Eval.insertVal a idx e
+    | [a, e] =>
+      if Eval.isUnset a || Eval.isUnset e then
+        .error (.unsupported "use of a local before its definition")
+      else Eval.insertVal a idx e
     | _ => .error (.unsupported "insertvalue arity")
   | .ext name rty _ =>
     if vs.any Eval.isUnset then .error (.unsupported "use of a local before its definition")
@@ -3034,41 +3041,55 @@ theorem eval_step_sim {α : Type} (L : Layout) (ftz : Bool) (p : Eval.Prog) (hoo
     have hfe := simState_opnd hcfg.state hre
     have hfix := simState_opnd hcfg.state hrix
     dsimp only
-    cases hv : Eval.fetch regs v
-    case vec es =>
-      cases hiv : Eval.fetch regs ix
-      case poison =>
-        dsimp only
-        have hsim := sim_op_step (L := L) (ftz := ftz) hcfg hB hI hd hnext
-        have hdet : evalOpDet L ftz ctx (.insertelement pz (ins.note &&& noteApprox != 0))
-            ([rv, re, rix].map c.s.reg) = .ok pz := by
-          simp only [List.map_cons, List.map_nil, hfv, hfe, hfix, evalOpDet, hv, hiv]; rfl
-        rw [hdet] at hsim
-        obtain ⟨c', hst, hcf⟩ := hsim
-        exact ⟨rfl, c', .inl hst, hcf _⟩
-      all_goals
-        dsimp only
-        cases hi : Eval.indexOf (Eval.fetch regs ix) with
-        | some k =>
-          rw [hiv] at hi; rw [hi]; dsimp only
+    by_cases hun : (Eval.isUnset (Eval.fetch regs v) || Eval.isUnset (Eval.fetch regs e) || Eval.isUnset (Eval.fetch regs ix)) = true
+    · simp only [hun, ↓reduceIte]
+      have hsim := sim_op_step (L := L) (ftz := ftz) hcfg hB hI hd hnext
+      simp only [List.map_cons, List.map_nil, hfv, hfe, hfix, evalOpDet, hun, ↓reduceIte] at hsim
+      exact .inl ⟨_, _, _, hsim⟩
+    · have hun' : (Eval.isUnset (Eval.fetch regs v) || Eval.isUnset (Eval.fetch regs e) || Eval.isUnset (Eval.fetch regs ix)) = false :=
+        Bool.eq_false_iff.mpr hun
+      simp only [hun', Bool.false_eq_true, ↓reduceIte]
+      cases hv : Eval.fetch regs v
+      case vec es =>
+        cases hiv : Eval.fetch regs ix
+        case poison =>
+          dsimp only
           have hsim := sim_op_step (L := L) (ftz := ftz) hcfg hB hI hd hnext
           have hdet : evalOpDet L ftz ctx (.insertelement pz (ins.note &&& noteApprox != 0))
-              ([rv, re, rix].map c.s.reg) =
-              .ok (if k < es.size then .vec (es.set! k (Eval.fetch regs e)) else pz) := by
-            simp only [List.map_cons, List.map_nil, hfv, hfe, hfix, evalOpDet, hv, hiv, hi]; rfl
+              ([rv, re, rix].map c.s.reg) = .ok pz := by
+            simp only [List.map_cons, List.map_nil, hfv, hfe, hfix, evalOpDet]
+            rw [hun']; simp only [Bool.false_eq_true, ↓reduceIte, hv, hiv]; rfl
           rw [hdet] at hsim
           obtain ⟨c', hst, hcf⟩ := hsim
           exact ⟨rfl, c', .inl hst, hcf _⟩
-        | none =>
-          rw [hiv] at hi; rw [hi]; dsimp only
-          have hsim := sim_op_step (L := L) (ftz := ftz) hcfg hB hI hd hnext
-          simp only [List.map_cons, List.map_nil, hfv, hfe, hfix, evalOpDet, hv, hiv, hi] at hsim
-          exact .inl ⟨_, _, _, hsim⟩
-    all_goals
-      dsimp only
-      have hsim := sim_op_step (L := L) (ftz := ftz) hcfg hB hI hd hnext
-      simp only [List.map_cons, List.map_nil, hfv, hfe, hfix, evalOpDet, hv] at hsim
-      exact .inl ⟨_, _, _, hsim⟩
+        all_goals
+          dsimp only
+          cases hi : Eval.indexOf (Eval.fetch regs ix) with
+          | some k =>
+            rw [hiv] at hi; rw [hi]; dsimp only
+            have hsim := sim_op_step (L := L) (ftz := ftz) hcfg hB hI hd hnext
+            have hdet : evalOpDet L ftz ctx (.insertelement pz (ins.note &&& noteApprox != 0))
+                ([rv, re, rix].map c.s.reg) =
+                .ok (if k < es.size then .vec (es.set! k (Eval.fetch regs e)) else pz) := by
+              simp only [List.map_cons, List.map_nil, hfv, hfe, hfix, evalOpDet]
+              rw [hun']; simp only [Bool.false_eq_true, ↓reduceIte, hv, hiv, hi]; rfl
+            rw [hdet] at hsim
+            obtain ⟨c', hst, hcf⟩ := hsim
+            exact ⟨rfl, c', .inl hst, hcf _⟩
+          | none =>
+            rw [hiv] at hi; rw [hi]; dsimp only
+            have hsim := sim_op_step (L := L) (ftz := ftz) hcfg hB hI hd hnext
+            simp only [List.map_cons, List.map_nil, hfv, hfe, hfix, evalOpDet] at hsim
+            rw [hun'] at hsim
+            simp only [Bool.false_eq_true, ↓reduceIte, hv, hiv, hi] at hsim
+            exact .inl ⟨_, _, _, hsim⟩
+      all_goals
+        dsimp only
+        have hsim := sim_op_step (L := L) (ftz := ftz) hcfg hB hI hd hnext
+        simp only [List.map_cons, List.map_nil, hfv, hfe, hfix, evalOpDet] at hsim
+        rw [hun'] at hsim
+        simp only [Bool.false_eq_true, ↓reduceIte, hv] at hsim
+        exact .inl ⟨_, _, _, hsim⟩
   | shufflevector x y mask ud =>
     rw [hop] at his
     obtain ⟨hd, hnext, rx, ry, hrx, hry, hI⟩ := his
@@ -3087,7 +3108,15 @@ theorem eval_step_sim {α : Type} (L : Layout) (ftz : Bool) (p : Eval.Prog) (hoo
     have hfx := simState_opnd hcfg.state hrx
     have hfe := simState_opnd hcfg.state hre
     dsimp only
-    exact sim_put_r hcfg hB hI hd hnext (by simp [hfx, hfe, evalOpDet])
+    by_cases hun : (Eval.isUnset (Eval.fetch regs x) || Eval.isUnset (Eval.fetch regs e)) = true
+    · simp only [hun, ↓reduceIte]
+      have hsim := sim_op_step (L := L) (ftz := ftz) hcfg hB hI hd hnext
+      simp only [List.map_cons, List.map_nil, hfx, hfe, evalOpDet, hun, ↓reduceIte] at hsim
+      exact .inl ⟨_, _, _, hsim⟩
+    · have hun' : (Eval.isUnset (Eval.fetch regs x) || Eval.isUnset (Eval.fetch regs e)) = false :=
+        Bool.eq_false_iff.mpr hun
+      simp only [hun', Bool.false_eq_true, ↓reduceIte]
+      exact sim_put_r hcfg hB hI hd hnext (by simp [hfx, hfe, evalOpDet, hun'])
   | load ty a al =>
     rw [hop] at his
     obtain ⟨hd, hnext, ra, info, hra, hinfo, hfit, hI1, hI2⟩ := his

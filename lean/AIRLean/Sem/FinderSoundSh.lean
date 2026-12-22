@@ -343,22 +343,26 @@ theorem bit_width {w : Nat} (hw : w ≤ 64) {x : UInt64} (hx : x &&& ~~~mask w =
   · simpa [hj] using this
   · rw [bit_ge x (by omega)] at h; cases h
 
-theorem partOp_trunc (t : IR.Ty) (w : Nat) (a : Eval.Opnd) (f : Val) :
-    partOp (.cast .trunc [] t (.int w) a f) = some (a, mask w, 0, 0, 0) := rfl
+theorem partOp_trunc (t : IR.Ty) (w : Nat) (a : Eval.Opnd) (f : Val) (hw : w ≤ 64) :
+    partOp (.cast .trunc [] t (.int w) a f) = some (a, mask w, 0, 0, 0) := by
+  have e : partOp.mask w = mask w := rfl
+  simp only [partOp, e, hw, ↓reduceIte]
 
-theorem partOp_and (w w' : Nat) (a : Eval.Opnd) (k : UInt64) :
+theorem partOp_and (w w' : Nat) (a : Eval.Opnd) (k : UInt64) (hw : w ≤ 64) :
     partOp (.ibin .and [] (.int w) a (.const (.int w' k))) =
-      some (a, k &&& mask w, 0, 0, 0) := rfl
+      some (a, k &&& mask w, 0, 0, 0) := by
+  have e : partOp.mask w = mask w := rfl
+  simp only [partOp, e, hw, ↓reduceIte]
 
-theorem partOp_lshr (w w' : Nat) (a : Eval.Opnd) (k : UInt64) (hk : (k &&& mask w).toNat < w) :
+theorem partOp_lshr (w w' : Nat) (a : Eval.Opnd) (k : UInt64) (hw : w ≤ 64) (hk : (k &&& mask w).toNat < w) :
     partOp (.ibin .lshr [] (.int w) a (.const (.int w' k))) =
       some (a, mask w &&& ~~~((1 <<< (k &&& mask w)) - 1), k &&& mask w, 0, (w - 1).toUInt64) := by
   have e : partOp.mask w = mask w := rfl
   have hb : (BinOp.lshr == BinOp.ashr) = false := rfl
   have hn : ¬ ((k &&& mask w).toNat ≥ w) := by omega
-  simp only [partOp, e, hb, Bool.false_and, Bool.false_eq_true, ↓reduceIte, hn]
+  simp only [partOp, e, hw, hb, Bool.false_and, Bool.false_eq_true, ↓reduceIte, hn]
 
-theorem partOp_ashr (w w' : Nat) (a : Eval.Opnd) (k : UInt64) (hk : (k &&& mask w).toNat < w) :
+theorem partOp_ashr (w w' : Nat) (a : Eval.Opnd) (k : UInt64) (hw : w ≤ 64) (hk : (k &&& mask w).toNat < w) :
     partOp (.ibin .ashr [] (.int w) a (.const (.int w' k))) =
       some (a, mask w &&& ~~~((1 <<< (k &&& mask w)) - 1), k &&& mask w,
         if w - (k &&& mask w).toNat < 64 then mask w &&& ~~~((1 <<< (w - (k &&& mask w).toNat).toUInt64) - 1) else 0,
@@ -366,7 +370,7 @@ theorem partOp_ashr (w w' : Nat) (a : Eval.Opnd) (k : UInt64) (hk : (k &&& mask 
   have e : partOp.mask w = mask w := rfl
   have hb : (BinOp.ashr == BinOp.ashr) = true := rfl
   have hn : ¬ ((k &&& mask w).toNat ≥ w) := by omega
-  simp only [partOp, e, hb, Bool.true_and, decide_eq_true_eq, ↓reduceIte, hn]
+  simp only [partOp, e, hw, hb, Bool.true_and, decide_eq_true_eq, ↓reduceIte, hn]
 
 /-- `trunc` to `w`: `x &&& mask w` (`Int.trunc`). -/
 theorem partVal_trunc (w : Nat) (x : UInt64) : partVal (mask w) 0 0 0 x = x &&& mask w := by

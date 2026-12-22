@@ -34,6 +34,7 @@ def binOp : String → Option Op
 
 /-- The term of a node line (operands: earlier terms). -/
 def term (ts : Array Tm) (k : String) (w : Nat) (args : List String) : Except String (TM Tm) := do
+  unless 0 < w do throw "width 0"
   let num (s : String) : Except String Nat := match s.toNat? with
     | some n => pure n
     | none => throw s!"not a number: {s}"
@@ -45,19 +46,44 @@ def term (ts : Array Tm) (k : String) (w : Nat) (args : List String) : Except St
   match k, args with
   | "var", hi :: name => return var (" ".intercalate name) w (some (← num hi))
   | "const", [v] => return pure (Tm.c (← num v) w)
-  | "not", [x] => let x ← arg x; return mk { op := .not, w := 1, a := x.a }
-  | "zext", [x] => let x ← arg x; return mk { op := .zext, w, aw := x.w, a := x.a }
-  | "sext", [x] => let x ← arg x; return mk { op := .sext, w, aw := x.w, a := x.a }
+  | "neg", [x] =>
+    let x ← arg x
+    unless x.w == w do throw s!"neg operand width {x.w} != {w}"
+    return mk { op := .neg, w, a := x.a }
+  | "not", [x] =>
+    let x ← arg x
+    unless x.w == w do throw s!"not operand width {x.w} != {w}"
+    return mk { op := .not, w, a := x.a }
+  | "zext", [x] =>
+    let x ← arg x
+    unless x.w ≤ w do throw s!"zext to {w} bits of a {x.w}-bit operand"
+    return mk { op := .zext, w, aw := x.w, a := x.a }
+  | "sext", [x] =>
+    let x ← arg x
+    unless x.w ≤ w do throw s!"sext to {w} bits of a {x.w}-bit operand"
+    return mk { op := .sext, w, aw := x.w, a := x.a }
   | "extract", [lo, x] =>
-    let x ← arg x; return mk { op := .extract (← num lo), w, aw := x.w, a := x.a }
+    let lo ← num lo
+    let x ← arg x
+    unless lo + w ≤ x.w do throw s!"extract of bits {lo}+{w} from {x.w} bits"
+    return mk { op := .extract lo, w, aw := x.w, a := x.a }
   | "concat", [x, y] =>
-    let (x, y) := (← arg x, ← arg y); return mk { op := .concat, w, aw := x.w, a := x.a, b := y.a }
+    let (x, y) := (← arg x, ← arg y)
+    unless x.w + y.w == w do throw s!"concat widths {x.w}+{y.w} != {w}"
+    return mk { op := .concat, w, aw := x.w, a := x.a, b := y.a }
   | "ite", [c, x, y] =>
     let (c, x, y) := (← arg c, ← arg x, ← arg y)
+    unless c.w == 1 do throw s!"ite condition width {c.w} != 1"
+    unless x.w == w && y.w == w do throw s!"ite branch widths {x.w}, {y.w} != {w}"
     return mk { op := .ite, w, a := x.a, b := y.a, c := c.a }
   | _, [x, y] =>
     let some op := binOp k | throw s!"unknown operation {k}"
     let (x, y) := (← arg x, ← arg y)
+    if isCmp op then
+      unless w == 1 do throw s!"{k} has width 1"
+      unless x.w == y.w do throw s!"{k} operand widths {x.w} != {y.w}"
+    else
+      unless x.w == w && y.w == w do throw s!"{k} operand widths {x.w}, {y.w} != {w}"
     return mk { op, w, aw := if isCmp op then x.w else 0, a := x.a, b := y.a }
   | _, _ => throw s!"malformed node {k}"
 
@@ -107,11 +133,17 @@ def main (args : List String) : IO UInt32 := do
     match (line.trimAscii.toString.splitOn " ").filter (· ≠ "") with
     | [] => pure ()
     | ["conflicts", n] => st := { solver := mkSolver (← reqNat n) }
-    | ["push", x] => st := { st with solver := st.solver.push (← reqTerm x) }
+    | ["push", x] =>
+      let t ← reqTerm x
+      unless t.w == 1 do throw (IO.userError s!"push expects width 1, got {t.w}")
+      st := { st with solver := st.solver.push t }
     | ["pop", k] => st := { st with solver := st.solver.pop (← reqNat k) }
     | ["check", x] =>
       let s := st.solver
-      let tgt ← if x == "-" then pure none else some <$> reqTerm x
+      let tgt ← if x == "-" then pure none else do
+        let t ← reqTerm x
+        unless t.w == 1 do throw (IO.userError s!"check expects width 1, got {t.w}")
+        pure (some t)
       let t0 ← IO.monoNanosNow
       let (r, m, s') ← s.check st.tab tgt
       let t1 ← IO.monoNanosNow

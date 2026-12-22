@@ -722,14 +722,19 @@ update `t`, its frame and its registers in place.) -/
         | none => fault (.unsupported "extractelement index")
     | _, _ => fault (.unsupported "extractelement of a non-vector")
   | .insertelement v e i pz =>
-    match fetch regs v, fetch regs i with
-    | .vec es, iv => match iv with
+    let vv := fetch regs v
+    let ev := fetch regs e
+    let iv := fetch regs i
+    if isUnset vv || isUnset ev || isUnset iv then
+      fault (.unsupported "use of a local before its definition")
+    else match vv with
+    | .vec es => match iv with
       | .poison _ => put (pure pz) 0
       | _ => match indexOf iv with
-        | some k => put (pure (if k < es.size then .vec (es.set! k (fetch regs e)) else pz))
+        | some k => put (pure (if k < es.size then .vec (es.set! k ev) else pz))
             (undefNote (hasUndef iv))
         | none => fault (.unsupported "insertelement index")
-    | _, _ => fault (.unsupported "insertelement into a non-vector")
+    | _ => fault (.unsupported "insertelement into a non-vector")
   | .shufflevector a b mask ud =>
     match fetch regs a, fetch regs b with
     | .vec as, .vec bs =>
@@ -738,7 +743,11 @@ update `t`, its frame and its registers in place.) -/
       | none => fault (.unsupported "shufflevector mask out of range")
     | _, _ => fault (.unsupported "shufflevector of non-vectors")
   | .extractvalue a idx => put (extractVal (fetch regs a) idx) 0
-  | .insertvalue a e idx => put (insertVal (fetch regs a) idx (fetch regs e)) 0
+  | .insertvalue a e idx =>
+    let av := fetch regs a
+    let ev := fetch regs e
+    if isUnset av || isUnset ev then fault (.unsupported "use of a local before its definition")
+    else put (insertVal av idx ev) 0
   | .fault f => fault f
 
 end

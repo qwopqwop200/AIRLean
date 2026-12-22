@@ -132,8 +132,8 @@ variable (t : Trace)
 serial encoder: two commands of one indirect command buffer call). -/
 def relation (a b : Op) (u : Nat) : Rel :=
   if a.enc = b.enc then
-    if (t.enc a.enc).any (!·.concurrent) && decide (InCall t a b) then .icbCall
-    else if ∃ br ∈ t.barriers, br.enc = a.enc ∧ a.n < br.n ∧ br.n < b.n then .partialBarrier
+    if ∃ br ∈ t.barriers, br.enc = a.enc ∧ a.n < br.n ∧ br.n < b.n then .partialBarrier
+    else if (t.enc a.enc).any (!·.concurrent) && decide (InCall t a b) then .icbCall
     else .concurrent
   else if a.cb = b.cb then
     if isMtl4 t a && isMtl4 t b then .crossEncoderMtl4 else .crossEncoder
@@ -221,7 +221,7 @@ def raceTier (ix : Index) (gt gf : Graph) (cx : Ctx) (ws : List Byte) (a b : Op)
   let r := relation t a b u
   let ok := ws.any fun x => match x.backs with | some d => measured r d | none => false
   return (v, r, if v == .ordered then .none
-    else if v == .unordered && ok && !unmeasured t cx a b r && gf.acyclic && eventsMonotonicB t
+    else if v == .unordered && ok && !unmeasured t cx a b r && gf.acyclic && ix.eventsMonotonic
     then .definite else .suspect)
 
 /-- **dispatch-race DEFINITE.** Under the hypothesis `hM4` that the measured relations run in
@@ -252,6 +252,7 @@ theorem race_definite (mw : Op → Nat → Bool) (BothOrders : Rel → Dir → P
       simp only [Bool.and_eq_true, beq_iff_eq, Bool.not_eq_true', List.any_eq_true] at hc
       obtain ⟨⟨⟨⟨hu, x, hx, hb⟩, hm⟩, hacyc⟩, hmono⟩ := hc
       subst hu
+      rw [index_eventsMonotonic] at hmono
       refine ⟨verdictFast_sound t mw hok hv, rfl, hm,
         acyclic_of_acyclicB t mw hok hacyc, hmono, x, hx, ?_⟩
       cases hd : x.backs with
@@ -442,9 +443,9 @@ def DoneBefore (c n : Nat) : Prop :=
       ∃ k ∈ (queuedOf t p.1).toList, ∃ k0 ∈ (queuedOf t c).toList, k0 < k)) ∧
     ((∃ x ∈ p.2.complete.toList, x < n) ∨ ∃ x ∈ p.2.host.toList, x < n)
 
-/-- Helper for `SeenByHost`: host observed an event value `≥ g.v` after `cm` and `g.n` and before `n`. -/
+/-- Helper for `SeenByHost`: host observed a non-zero event value `≥ g.v` after `cm` and `g.n` and before `n`. -/
 def HostObservedEv (cm : Nat) (g : EvCmd) (n : Nat) : Prop :=
-  ∃ h ∈ t.hostEv, cm < h.n ∧ g.n < h.n ∧ h.n < n ∧ h.ev = g.ev ∧ g.v ≤ h.v
+  0 < g.v ∧ ∃ h ∈ t.hostEv, cm < h.n ∧ g.n < h.n ∧ h.n < n ∧ h.ev = g.ev ∧ g.v ≤ h.v
 
 instance (cm : Nat) (g : EvCmd) (n : Nat) : Decidable (HostObservedEv t cm g n) := by
   unfold HostObservedEv; infer_instance
@@ -469,7 +470,7 @@ def SeenByHost (o : Op) (n : Nat) : Prop :=
     ∃ g ∈ t.signals, g.cb = o.cb ∧ o.n < g.n ∧ HostObservedEv t k g n) ∨
   SeenByHostLater t o n ∨
   (∃ ci ∈ (t.cb o.cb).toList, ci.q ≠ 0 ∧ ∃ k ∈ ci.commit.toList,
-    ∃ g ∈ t.qSignals, g.q = ci.q ∧ k < g.n ∧
+    ∃ g ∈ t.qSignals, g.q = ci.q ∧ k < g.n ∧ 0 < g.v ∧
       ∃ h ∈ t.hostEv, g.n < h.n ∧ h.n < n ∧ h.ev = g.ev ∧ g.v ≤ h.v)
 
 /-- The command buffer signals or waits for an event, one ahead of it in its queue (or of unknown

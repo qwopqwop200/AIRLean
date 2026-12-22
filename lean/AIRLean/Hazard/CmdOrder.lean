@@ -545,21 +545,24 @@ def hostEvSafe (c : Nat) (ci : CBInfo) (ev v hn : Nat) : Bool :=
       | none => false)
 
 /-- `done_at` (`Order._build`): the times the program saw command buffer `c` complete
-(`host_wait`), or saw a shared event reach a value `c` (committed before the host read) or its
-queue after `c`'s commit signalled, when no other unordered signal on that event could have
-raised it to that value first (`hostEvSafe`). -/
+(`host_wait`), or saw a shared event reach a non-zero value `c` (with all of `c`'s encoders
+created before the signal, and `c` committed before the host read) or its queue after `c`'s
+commit signalled, when no other unordered signal on that event could have raised it to that
+value first (`hostEvSafe`). -/
 def hostTimes (c : Nat) : List Nat :=
   ((t.cb c).bind CBInfo.host).toList ++
     (t.hostEv.filter fun h =>
       (t.signals.any fun g =>
         g.cb == c &&
+        decide (0 < g.v) &&
+        (t.encs.all fun p => p.2.cb != c || decide (p.2.n < g.n)) &&
         ((t.cb c).any fun ci => ci.commit.any (· < h.n) && hostEvSafe t c ci g.ev g.v h.n) &&
         g.ev == h.ev && decide (g.v ≤ h.v) && decide (g.n < h.n)) ||
       (t.qSignals.any fun g =>
         match t.cb c with
         | some ci => ci.q != 0 && ci.q == g.q && ci.commit.any (· < g.n) &&
             hostEvSafe t c ci g.ev g.v h.n &&
-            g.ev == h.ev && decide (g.v ≤ h.v) && decide (g.n < h.n)
+            g.ev == h.ev && decide (0 < g.v) && decide (g.v ≤ h.v) && decide (g.n < h.n)
         | none => false)).map (·.n)
 
 /-- `weak_at`: the recorder saw command buffer `c` complete. -/
@@ -608,14 +611,9 @@ def BarrierBetween (a b : Op) (u : Nat) : Prop :=
   ∃ br ∈ t.barriers, br.enc = a.enc ∧ a.n < br.n ∧ br.n < b.n ∧ br.m4 = false ∧
     (br.coversScope t u = true ∨ u ∈ br.res)
 
-/-- Insertion sort of barriers by ascending event position `n`. -/
-def insBar (x : Barrier) : List Barrier → List Barrier
-  | [] => [x]
-  | y :: ys => if x.n ≤ y.n then x :: y :: ys else y :: insBar x ys
-
-def sortBars : List Barrier → List Barrier
-  | [] => []
-  | x :: xs => insBar x (sortBars xs)
+/-- Merge sort of barriers by ascending event position `n`. -/
+def sortBars (l : List Barrier) : List Barrier :=
+  l.mergeSort fun a b => decide (a.n ≤ b.n)
 
 /-- One step of stage-mask reachability across a visibility-effective Metal 4 intra-encoder barrier. -/
 def m4StageStep (init : Nat) (reached : Nat) (br : Barrier) : Nat :=
@@ -691,11 +689,8 @@ def m4FenceReach (a : Op) : List FenceEv :=
   m4FenceClosureGo t t.fenceUpd.length init
 
 /-- Stage-exact, position-exact, visibility-aware direct Metal 4 ordering from `a` to `b`
-(`a.enc ≠ b.enc`): consumer `q_barrier` in `b.enc` (`qb.n < b.n`), producer `q_barrier` in
-`a.enc` (`a.n < qb.n`) or an intermediate encoder (`PriorEnc` on both sides), Metal 4 fence
-chains (`u.coversUpd a` -> `w.coversWait b`), or a Metal 4 fence chain bridged to a producer
-`q_barrier`. -/
-def m4Direct (a b : Op) : Bool :=
+(`a.enc ≠ b.enc`), taking precomputed `fr = m4FenceReach t a`. -/
+def m4DirectWith (fr : List FenceEv) (a b : Op) : Bool :=
   a.enc != b.enc && (
     t.qBarriers.any (fun qb =>
       qb.visOk && (qb.after &&& a.stage) != 0 && (qb.before &&& b.stage) != 0 &&
@@ -704,13 +699,20 @@ def m4Direct (a b : Op) : Bool :=
       else
         (qb.enc == a.enc && decide (a.n < qb.n) && decide (PriorEnc t a.enc b.enc)) ||
         (decide (PriorEnc t a.enc qb.enc) && decide (PriorEnc t qb.enc b.enc))) ||
-    (m4FenceReach t a).any (fun u => t.fenceWait.any fun w =>
+    fr.any (fun u => t.fenceWait.any fun w =>
       m4FencePair t u w && (
         (w.enc == b.enc && w.coversWait b) ||
         (decide (PriorEnc t w.enc b.enc) && t.qBarriers.any fun qb =>
           qb.visOk && qb.isProducer && qb.enc == w.enc &&
           m4StageBridge t w.enc w.n (w.stages.getD stageCompute) qb.n qb.after &&
           (qb.before &&& b.stage) != 0))))
+
+/-- Stage-exact, position-exact, visibility-aware direct Metal 4 ordering from `a` to `b`
+(`a.enc ≠ b.enc`): consumer `q_barrier` in `b.enc` (`qb.n < b.n`), producer `q_barrier` in
+`a.enc` (`a.n < qb.n`) or an intermediate encoder (`PriorEnc` on both sides), Metal 4 fence
+chains (`u.coversUpd a` -> `w.coversWait b`), or a Metal 4 fence chain bridged to a producer
+`q_barrier`. -/
+def m4Direct (a b : Op) : Bool := m4DirectWith t (m4FenceReach t a) a b
 
 /-- Compute, blit, and ML stages that can carry GPU operations in our trace model. -/
 def stageAllOps : Nat := stageCompute ||| stageML
@@ -783,10 +785,9 @@ def m4CoversEncIn (em : Nat) (pos : Option Nat) (st : Nat) : Bool :=
     | none, none => (st &&& stageDispatch) != 0
   opsOk && waitsOk && mlxOk
 
-/-- Operation `a` is ordered before encoder `em` (`a.enc ≠ em`) by a stage/position/visibility-exact
-Metal 4 queue barrier or fence chain covering all work/outgoing edges of `em` (for chaining into
-encoder-wide `GE` reachability). -/
-def m4Out (a : Op) (em : Nat) : Bool :=
+/-- Operation `a` is ordered before encoder `em` (`a.enc ≠ em`), taking precomputed
+`fr = m4FenceReach t a`. -/
+def m4OutWith (fr : List FenceEv) (a : Op) (em : Nat) : Bool :=
   a.enc != em && (
     t.qBarriers.any (fun qb =>
       qb.visOk && (qb.after &&& a.stage) != 0 &&
@@ -796,16 +797,20 @@ def m4Out (a : Op) (em : Nat) : Bool :=
         ((qb.enc == a.enc && decide (a.n < qb.n) && decide (PriorEnc t a.enc em)) ||
          (decide (PriorEnc t a.enc qb.enc) && decide (PriorEnc t qb.enc em))) &&
         m4CoversEncOut t em none qb.before) ||
-    (m4FenceReach t a).any (fun u => t.fenceWait.any fun w =>
+    fr.any (fun u => t.fenceWait.any fun w =>
       w.enc == em && m4FencePair t u w &&
       match w.stages with
       | none => true
       | some ws => m4CoversEncOut t em (some w.n) ws))
 
-/-- Operation `a` is ordered before `em`'s completion (`a.enc ≠ em`) by a stage/position/visibility-exact
-Metal 4 queue barrier or fence chain stalling at least one operation in `em` (for chaining into
-command-buffer completion `HopR`). -/
-def m4OutHop (a : Op) (em : Nat) : Bool :=
+/-- Operation `a` is ordered before encoder `em` (`a.enc ≠ em`) by a stage/position/visibility-exact
+Metal 4 queue barrier or fence chain covering all work/outgoing edges of `em` (for chaining into
+encoder-wide `GE` reachability). -/
+def m4Out (a : Op) (em : Nat) : Bool := m4OutWith t (m4FenceReach t a) a em
+
+/-- Operation `a` is ordered before `em`'s completion (`a.enc ≠ em`), taking precomputed
+`fr = m4FenceReach t a`. -/
+def m4OutHopWith (fr : List FenceEv) (a : Op) (em : Nat) : Bool :=
   a.enc != em && (
     t.qBarriers.any (fun qb =>
       qb.visOk && (qb.after &&& a.stage) != 0 &&
@@ -815,11 +820,16 @@ def m4OutHop (a : Op) (em : Nat) : Bool :=
         ((qb.enc == a.enc && decide (a.n < qb.n) && decide (PriorEnc t a.enc em)) ||
          (decide (PriorEnc t a.enc qb.enc) && decide (PriorEnc t qb.enc em))) &&
         m4CoversEncHop t em none qb.before) ||
-    (m4FenceReach t a).any (fun u => t.fenceWait.any fun w =>
+    fr.any (fun u => t.fenceWait.any fun w =>
       w.enc == em && m4FencePair t u w &&
       match w.stages with
       | none => true
       | some ws => m4CoversEncHop t em (some w.n) ws))
+
+/-- Operation `a` is ordered before `em`'s completion (`a.enc ≠ em`) by a stage/position/visibility-exact
+Metal 4 queue barrier or fence chain stalling at least one operation in `em` (for chaining into
+command-buffer completion `HopR`). -/
+def m4OutHop (a : Op) (em : Nat) : Bool := m4OutHopWith t (m4FenceReach t a) a em
 
 /-- Encoder `em` is ordered before operation `b` (`em ≠ b.enc`) by a stage/position/visibility-exact
 Metal 4 queue barrier or fence covering all work/incoming edges of `em` (for chaining after
@@ -1587,50 +1597,13 @@ private theorem foldl_m4StageStep_sublist (init : Nat) : ∀ {l1 l2 : List Barri
     simp only [List.foldl_cons]
     exact foldl_m4StageStep_sublist init h
 
-private theorem mem_insBar (x y : Barrier) : ∀ (l : List Barrier),
-    y ∈ insBar x l ↔ y = x ∨ y ∈ l
-  | [] => by simp [insBar]
-  | z :: l => by
-    unfold insBar
-    split
-    · simp [List.mem_cons]
-    · simp only [List.mem_cons, mem_insBar x y l]
-      constructor
-      · rintro (rfl | rfl | h)
-        · exact Or.inr (Or.inl rfl)
-        · exact Or.inl rfl
-        · exact Or.inr (Or.inr h)
-      · rintro (rfl | rfl | h)
-        · exact Or.inr (Or.inl rfl)
-        · exact Or.inl rfl
-        · exact Or.inr (Or.inr h)
+private theorem mem_sortBars (y : Barrier) (l : List Barrier) : y ∈ sortBars l ↔ y ∈ l :=
+  List.mem_mergeSort
 
-private theorem mem_sortBars (y : Barrier) : ∀ (l : List Barrier), y ∈ sortBars l ↔ y ∈ l
-  | [] => by simp [sortBars]
-  | x :: l => by simp [sortBars, mem_insBar, mem_sortBars y l]
-
-private theorem insBar_pairwise (x : Barrier) : ∀ {l : List Barrier},
-    l.Pairwise (fun a b => a.n ≤ b.n) → (insBar x l).Pairwise (fun a b => a.n ≤ b.n)
-  | [], _ => List.pairwise_singleton _ _
-  | y :: l, hp => by
-    unfold insBar
-    split
-    · rename_i hxy
-      have hp' := List.pairwise_cons.mp hp
-      refine List.pairwise_cons.mpr ⟨fun z hz => ?_, hp⟩
-      rcases List.mem_cons.mp hz with rfl | hz
-      · exact hxy
-      · exact Nat.le_trans hxy (hp'.1 z hz)
-    · rename_i hxy
-      have hp' := List.pairwise_cons.mp hp
-      refine List.pairwise_cons.mpr ⟨fun z hz => ?_, insBar_pairwise x hp'.2⟩
-      rcases (mem_insBar x z l).mp hz with rfl | hz
-      · omega
-      · exact hp'.1 z hz
-
-private theorem sortBars_pairwise : ∀ (l : List Barrier), (sortBars l).Pairwise (fun a b => a.n ≤ b.n)
-  | [] => List.Pairwise.nil
-  | x :: l => insBar_pairwise x (sortBars_pairwise l)
+private theorem sortBars_pairwise (l : List Barrier) : (sortBars l).Pairwise (fun a b => a.n ≤ b.n) := by
+  have := List.pairwise_mergeSort (le := fun a b : Barrier => decide (a.n ≤ b.n))
+    (by intro a b c h1 h2; simp at *; omega) (by intro a b; simp; omega) l
+  simpa [sortBars] using this
 
 private theorem filter_split_lt {l : List Barrier} (hp : l.Pairwise (fun a b => a.n ≤ b.n))
     {lo mid hi : Nat} (h1 : lo < mid) (h2 : mid < hi) :

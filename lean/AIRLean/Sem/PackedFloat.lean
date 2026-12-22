@@ -358,12 +358,13 @@ def evalPackUnpack (name : String) (args : Array Val) (shs : Array Sh) : Option 
     if (fmt == .e4m3 || fmt == .e2m1) && sm != 1 then none
     let f32s ← xs.mapM toF32?
     let sh := (shs.getD 0 {}).join ((shs.getD 1 {}).join (shs.getD 2 {}))
-    let outBytes : Array Val := match fmt with
-      | .e4m3 => f32s.map fun u => .int 8 (UInt64.ofNat (f32ToFp8E4M3 u rm sm).toNat)
-      | .e5m2 => f32s.map fun u => .int 8 (UInt64.ofNat (f32ToFp8E5M2 u rm sm).toNat)
-      | .ue8m0 => f32s.map fun u => .int 8 (UInt64.ofNat (f32ToFp8UE8M0 u).toNat)
+    let outBytes : Option (Array Val) := match fmt with
+      | .e4m3 => some (f32s.map fun u => .int 8 (UInt64.ofNat (f32ToFp8E4M3 u rm sm).toNat))
+      | .e5m2 => some (f32s.map fun u => .int 8 (UInt64.ofNat (f32ToFp8E5M2 u rm sm).toNat))
+      | .ue8m0 => none
       | .e2m1 =>
-        Id.run do
+        if n % 2 != 0 then none
+        else some <| Id.run do
           let mut out : Array Val := #[]
           for i in [0:n / 2] do
             let lo := f32ToFp4E2M1 f32s[2 * i]! rm sm
@@ -371,7 +372,8 @@ def evalPackUnpack (name : String) (args : Array Val) (shs : Array Sh) : Option 
             let byte := (lo.toNat &&& 0xF) ||| ((hi.toNat &&& 0xF) <<< 4)
             out := out.push (.int 8 (UInt64.ofNat byte))
           return out
-    some (.vec outBytes, sh)
+    let bs ← outBytes
+    some (.vec bs, sh)
   | _ => none
 
 /-! ## Soundness & round-trip theorems -/

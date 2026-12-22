@@ -3,7 +3,7 @@
 Compiles an MSL source file or text across a grid of Metal language standards
 (`metal3.0` .. `metal4.1`), Apple device SDKs (`macosx`, `iphoneos`, ...), and
 fast-math modes, optionally verifying emitted AIR (`verify_air`) and Lean's AIR
-parser (`verdictcheck` `op="lint"`).
+parser (`verdictcheck` `op="parse"`).
 
 Matrix compilation failures can be exported as `kernel-build-failed` findings
 through Lean's `verdictcheck` (`op="build-fail"`), so every finding tier stays
@@ -162,7 +162,7 @@ def _first_error_line(stderr: str) -> str:
 
 def _lean_can_parse_air(ll_path: Path) -> bool:
     text = ll_path.read_text(errors="replace")
-    (ans,) = verdict.ask([{"op": "lint", "text": text}])
+    (ans,) = verdict.ask([{"op": "parse", "text": text}])
     return "error" not in ans
 
 

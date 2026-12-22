@@ -382,6 +382,7 @@ def convert (ftz : Bool) (p : List String) (x : Val) : R Val := do
     unless (d == "s" || d == "u") && okW w do unsup "air.convert target"
     pure (.int w (Float.fsat (d == "s") w k ftz a))
   | d, s, .int w1 a => do
+    unless (d == "s" || d == "u") && (s == "s" || s == "u") do unsup "air.convert kind"
     let some w2 := width dt | unsup "air.convert widths"
     unless okW w2 && okW w1 do unsup "air.convert widths"
     let v := Int.ival (s == "s") w1 a
@@ -691,11 +692,13 @@ def call (L : Layout) (ftz : Bool) (ctx : ThreadCtx) (name : String) (rty : Ty)
     | "convert" => ret (← perLane (fun xs => convert ftz rest xs[0]!) (args.extract 0 1))
     | "get_simdgroup_size" | "get_threads_per_simdgroup" =>
       match rty with
-      | .int w => ret (.int w (UInt64.ofNat ctx.simdWidth))
+      | .int w =>
+        if 1 ≤ w ∧ w ≤ 64 then ret (.int w (UInt64.ofNat ctx.simdWidth &&& mask w)) else unsup name
       | _ => unsup name
     | "get_thread_index_in_simdgroup" =>
       match rty with
-      | .int w => ret (.int w (UInt64.ofNat (ctx.tidx % ctx.simdWidth)))
+      | .int w =>
+        if 1 ≤ w ∧ w ≤ 64 then ret (.int w (UInt64.ofNat (ctx.tidx % ctx.simdWidth) &&& mask w)) else unsup name
       | _ => unsup name
     | "is_uniform" => ret (.int 1 1)
     | "any" | "all" =>

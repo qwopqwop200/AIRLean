@@ -751,15 +751,24 @@ def applyTables (m : Meta) (d : Dispatch) : Dispatch :=
   | none => d
 
 /-- Give binding `b` the GPU copy of bytes `[start, ...)` of its MTLBuffer (`airlean/record/reader.py` `_overlay`);
-none when the copy does not reach its offset. -/
+none when the copy does not touch `b` (including a 0-byte right-edge touch for non-empty `b`). -/
 def overlay (b : Binding) (c : Copy) : Option Binding :=
-  if b.offset < c.start || b.offset - c.start > c.src.size then none
+  if b.offset < c.start then none
   else
     let k := b.offset - c.start
-    some { b with data := some (c.src.sub k b.length),
-                  before := if c.start == 0 && k > 0 then some (c.src.sub 0 k) else none,
-                  valid := c.unordered.isEmpty,
-                  unordered := if c.unordered.isEmpty then none else some c.unordered }
+    if k > c.src.size || (b.length > 0 && k == c.src.size) then none
+    else
+      some { b with data := some (c.src.sub k b.length),
+                    before := if c.start == 0 && k > 0 then some (c.src.sub 0 k) else none,
+                    valid := c.unordered.isEmpty,
+                    unordered := if c.unordered.isEmpty then none else some c.unordered }
+
+private def copyCovers (b : Binding) (c : Copy) : Option Nat :=
+  if b.offset < c.start then none
+  else
+    let k := b.offset - c.start
+    if k > c.src.size || (b.length > 0 && k == c.src.size) then none
+    else some (min b.length (c.src.size - k))
 
 /-- `airlean/record/reader.py` `apply_gpu_snapshots` for one dispatch and its copies in GPU-file order; `read`
 gives the bytes of a copy (for an indirect grid). -/
@@ -771,22 +780,34 @@ def applyGpu (m : Meta) (read : Src → IO ByteArray) (copies : Array Copy) (d :
   let icbChanged := m.checked.contains image && m.invalid.contains (d.pid, d.epoch, d.seq, "*icb*")
   let marked (b : Binding) := m.checked.contains image && !uncommitted && !icbChanged && b.snapGpu &&
     !m.invalid.contains (d.pid, d.epoch, d.seq, b.bufferId)
+  let indirectSpec :=
+    if d.dispatchKind == "indirect" && m.checked.contains image && !uncommitted && !icbChanged then
+      d.indirectArgs
+    else none
   let mut d := d
-  if d.dispatchKind == "indirect" && m.checked.contains image && !uncommitted && !icbChanged then
-    if let some (buf, off, n) := d.indirectArgs then
-      for c in copies do
-        if c.buffer == buf && c.start == off && c.src.size == n && c.unordered.isEmpty then
-          let g ← read c.src
-          d := { d with grid := #[Codec.le32 g 0, Codec.le32 g 4, Codec.le32 g 8],
-                        tpt := if n == 24 then #[Codec.le32 g 12, Codec.le32 g 16, Codec.le32 g 20] else d.tpt,
-                        dispatchKind := if n == 24 then "threads" else "threadgroups",
-                        origin := d.origin.replace "indirect(unresolved)" "indirect(resolved-on-gpu)" }
+  if let some (buf, off, n) := indirectSpec then
+    for c in copies do
+      if c.buffer == buf && c.start == off && c.src.size == n && c.unordered.isEmpty then
+        let g ← read c.src
+        if g.size != n then
+          corrupt s!"indirect_args GPU copy holds {g.size} bytes, not {n}"
+        d := { d with grid := #[Codec.le32 g 0, Codec.le32 g 4, Codec.le32 g 8],
+                      tpt := if n == 24 then #[Codec.le32 g 12, Codec.le32 g 16, Codec.le32 g 20] else d.tpt,
+                      dispatchKind := if n == 24 then "threads" else "threadgroups",
+                      origin := d.origin.replace "indirect(unresolved)" "indirect(resolved-on-gpu)" }
   let apply (bs : Array Binding) : Array Binding := bs.map fun b => Id.run do
     if !marked b then return b
+    let touching : Array (Copy × Nat) := copies.filterMap fun c =>
+      if c.buffer == b.bufferId then (copyCovers b c).map (c, ·) else none
+    let maxCov : Nat := touching.foldl (fun acc (_, cov) => max acc cov) 0
     let mut best : Option Nat := none
     let mut out := b
-    for c in copies do
-      if c.buffer == b.bufferId && best.all (· < c.start) then
+    for (c, cov) in touching do
+      let isIa := match indirectSpec with
+        | some (buf, off, n) => c.buffer == buf && c.start == off && c.src.size == n
+        | none => false
+      if isIa && maxCov > cov then continue
+      if best.all (· < c.start) then
         if let some nb := overlay b c then
           out := nb
           best := some c.start
@@ -1154,7 +1175,9 @@ def Recording.bytes (r : Recording) : Src → IO ByteArray
     let j ← lift (parseLine line |>.mapError (s!"cannot read a snapshot of {w}: " ++ ·))
     let raw ← match get? j "data" with
       | some (.str s) => lift (Codec.base64 s |>.mapError fun _ => s!"{w}: a snapshot is not base64")
-      | _ => pure .empty
+      | _ => corrupt s!"{w}: a GPU snapshot line has no base64 data"
+    if lo + n > raw.size then
+      corrupt s!"{w}: GPU snapshot holds {raw.size} bytes, shorter than expected {lo + n}"
     return raw.extract lo (lo + n)
 
 /-- The dispatch of a dispatch-file line, as `airlean/record/reader.py` `iter_dispatches` gives it (validity and
@@ -1337,10 +1360,11 @@ def tornNoteFile (note fallback : String) : String :=
 /-- Compute structured recording gaps for `r` without rejecting incomplete recordings (`V05-meta`). -/
 def Recording.gaps (r : Recording) : IO (Array Gap) := do
   let mut out : Array Gap := #[]
-  -- 1. Collect dispatch seqs per image (non-rejecting: torn last line goes into `r.notes`).
+  let notesRef ← IO.mkRef (← r.notes.get)
+  -- 1. Collect dispatch seqs per image (non-rejecting: torn last line goes into `notesRef`).
   let mut dispByImg : HashMap Image (Array Nat) := {}
   if ← System.FilePath.pathExists r.path then
-    dispByImg ← forLines r.path r.notes {} fun acc no _ _ o => do
+    dispByImg ← forLines r.path notesRef {} fun acc no _ _ o => do
       let w := s!"{r.path}:{no}"
       let origin := match get? o "origin" with | some (.str s) => s | _ => ""
       let pid ← lift (natD w o "pid" (pidOfOrigin origin))
@@ -1351,15 +1375,17 @@ def Recording.gaps (r : Recording) : IO (Array Gap) := do
   let mut evByImg : HashMap Image (Array Nat) := {}
   let evPath := r.path ++ ".events.jsonl"
   if ← System.FilePath.pathExists evPath then
-    evByImg ← forLines evPath r.notes {} fun acc no _ _ e => do
+    evByImg ← forLines evPath notesRef {} fun acc no _ _ e => do
       let w := s!"{evPath}:{no}"
       let img ← lift (imageOf w e)
       let n ← lift (natD w e "n" 0)
       return acc.alter img fun xs => some ((xs.getD #[]).push n)
-  -- 3. Torn lines / torn blob records captured in `r.notes`.
-  let notes ← r.notes.get
+  -- 3. Torn lines / torn blob records captured in `notesRef`.
+  let mut seenTorn : HashSet String := {}
+  let notes ← notesRef.get
   for note in notes do
-    if (note.splitOn "torn last").length > 1 then
+    if (note.splitOn "torn last").length > 1 && !seenTorn.contains note then
+      seenTorn := seenTorn.insert note
       out := out.push { kind := "torn-record", file := tornNoteFile note r.path, count := 1, detail := note }
   -- 4. Meta file without any start line.
   if r.md.hasMeta && r.md.starts.isEmpty then

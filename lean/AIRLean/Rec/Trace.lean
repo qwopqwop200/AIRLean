@@ -178,13 +178,20 @@ def TraceAcc.step (w : String) (t : TraceAcc) (n : Nat) (e : Json) : Except Stri
     let addr ← optNatD "gpu_addr"
     let hoff ← optNatD "heap_offset"
     let blen ← optNatD "len"
-    let prevAlias := (t.bufRanges.get? uid).map (·.2.2.2.2.2.1) |>.getD false
+    let prev := t.bufRanges.get? uid
+    let prevAlias := (prev.map (·.2.2.2.2.2.1)).getD false
     let alias := prevAlias || truthy (field e "aliasable")
-    let ranges := if huid != 0 then
-        t.bufRanges.insert uid (huid, htype, addr, hoff, blen, alias, untr)
-      else match t.bufRanges.get? uid with
-        | some (hu, ht, ad, ho, ln, _, _) => t.bufRanges.insert uid (hu, ht, ad, ho, ln, alias, untr)
-        | none => t.bufRanges
+    let (hu, ht, ad, ho, ln) := match prev with
+      | some (phu, pht, pad, pho, pln, _, _) =>
+        (if huid != 0 then huid else phu,
+         if htype != 0 then htype else pht,
+         if addr != 0 then addr else pad,
+         if hoff != 0 then hoff else pho,
+         if blen != 0 then blen else pln)
+      | none => (huid, htype, addr, hoff, blen)
+    let ranges := if hu != 0 || ht != 0 || ad != 0 || ho != 0 || ln != 0 || alias then
+        t.bufRanges.insert uid (hu, ht, ad, ho, ln, alias, untr)
+      else t.bufRanges
     let texs := if truthy (field e "tex") then t.textures.insert uid true else t.textures
     return { t with untracked := t.untracked.insert uid untr, bufRanges := ranges, textures := texs }
   | some (.str "aliasable") =>
@@ -194,8 +201,7 @@ def TraceAcc.step (w : String) (t : TraceAcc) (n : Nat) (e : Json) : Except Stri
       | some (hu, ht, ad, ho, ln, _, un) =>
         t.bufRanges.insert uid (if hu != 0 then hu else huid, ht, ad, ho, ln, true, un)
       | none =>
-        if huid != 0 then t.bufRanges.insert uid (huid, 0, 0, 0, 0, true, t.untracked.getD uid false)
-        else t.bufRanges
+        t.bufRanges.insert uid (huid, 0, 0, 0, 0, true, t.untracked.getD uid false)
     return { t with bufRanges := ranges }
   | some (.str "dispatch") =>
     let mut uids := #[]
@@ -340,7 +346,11 @@ def TraceAcc.step (w : String) (t : TraceAcc) (n : Nat) (e : Json) : Except Stri
       let st := field e "status"
       let isError := match st with | .num x => x.exponent == 0 && x.mantissa == 5 | _ => false
       let c := if (ev == "complete" || ev == "host_wait") && (c.status == .null || isError) then
-          { c with status := st, code := field e "code", domain := (get? e "domain").getD (.str "") }
+          let newCode := field e "code"
+          let newDom := field e "domain"
+          { c with status := st,
+                   code := if newCode != .null then newCode else c.code,
+                   domain := if truthy newDom then newDom else c.domain }
         else c
       return { t with cbs := t.cbs.insert cb c }
     else if ev == "host_access" then
@@ -370,7 +380,7 @@ def TraceAcc.json (t : TraceAcc) : Json :=
     | none => .null
   let untr := (t.untracked.toList.filterMap fun (u, b) => if b then some u else none).mergeSort (· ≤ ·)
   let texs := (t.textures.toList.filterMap fun (u, b) => if b then some u else none).mergeSort (· ≤ ·)
-  let branges := (t.bufRanges.toList.mergeSort (fun a b => a.1 ≤ b.1)).map fun (u, hu, ht, ad, ho, ln, al, un) =>
+  let branges := ((t.bufRanges.toList.filter fun (_, hu, _) => hu != 0).mergeSort (fun a b => a.1 ≤ b.1)).map fun (u, hu, ht, ad, ho, ln, al, un) =>
     Json.arr #[nj u, nj hu, nj ht, nj ad, nj ho, nj ln, .bool al, .bool un]
   Json.mkObj ([("cbs", .arr (t.cbIds.map cb)), ("encs", .arr (t.encIds.map enc)), ("ops", .arr t.ops),
     ("untracked", .arr (untr.map nj).toArray), ("buf_ranges", .arr branges.toArray), ("barriers", .arr t.barriers),

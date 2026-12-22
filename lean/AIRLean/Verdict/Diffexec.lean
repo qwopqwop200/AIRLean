@@ -29,19 +29,22 @@ namespace AIRLean.Verdict
 inductive Fmt where
   | half
   | bfloat
+  | float
   deriving BEq, Repr, DecidableEq
 
 def Fmt.other : Fmt → Fmt
   | .half => .bfloat
   | .bfloat => .half
+  | .float => .float
 
 def Fmt.ofString? : String → Option Fmt
   | "half" => some .half
   | "bfloat" => some .bfloat
+  | "float" => some .float
   | _ => none
 
 /-- The value of 16-bit pattern `b` in format `k` as an integer multiple of 2^-133 (`none`
-for an infinity or NaN). -/
+for an infinity, NaN, or 32-bit `float`). -/
 def scaled (k : Fmt) (b : Nat) : Option Int :=
   let sign : Int := if b / 32768 % 2 == 1 then -1 else 1
   match k with
@@ -57,6 +60,7 @@ def scaled (k : Fmt) (b : Nat) : Option Int :=
     if e == 255 then none
     else if e == 0 then some (sign * m)
     else some (sign * (128 + m) * 2 ^ (e - 1))
+  | .float => none
 
 /-- `(|y - w| ≤ |w| / 8)`: `y` (possibly infinite or NaN: never close) is close to `w`. -/
 def close8 (y : Option Int) (w : Int) : Bool :=
@@ -73,6 +77,7 @@ def near (o : Fmt) (x w : Int) : Bool :=
 def sigName : Fmt → String
   | .half => "bfloat-bits-in-half"
   | .bfloat => "half-bits-in-bfloat"
+  | .float => ""
 
 /-- The format-confusion signature (formerly Python's diffexec.format_signature): the
 output (format `k`) holds the other 16-bit format's encoding of about the expected value, while
@@ -85,14 +90,20 @@ def formatSignature (k : Fmt) (e g : Nat) : Option String :=
       else if near k.other x w then some (sigName k) else none
     | _, _ => none
 
-/-- `stage_d_ref._is_nan_pair`: both sides are NaN in some float encoding of this width. -/
-def isNanPair (size a b : Nat) : Bool :=
+/-- `stage_d_ref._is_nan_pair`: both sides are NaN in the binding's float encoding (or any float
+encoding of this width when the format is unknown). -/
+def isNanPair (k : Option Fmt) (size a b : Nat) : Bool :=
   let nan32 (x : Nat) := x / 8388608 % 256 == 255 && x % 8388608 != 0
   let half (x : Nat) := x / 1024 % 32 == 31 && x % 1024 != 0
   let bf (x : Nat) := x / 128 % 256 == 255 && x % 128 != 0
-  if size == 4 then nan32 a && nan32 b
-  else if size == 2 then (half a && half b) || (bf a && bf b)
-  else false
+  match k with
+  | some .float => size == 4 && nan32 a && nan32 b
+  | some .half => size == 2 && half a && half b
+  | some .bfloat => size == 2 && bf a && bf b
+  | none =>
+    if size == 4 then nan32 a && nan32 b
+    else if size == 2 then (half a && half b) || (bf a && bf b)
+    else false
 
 /-- One differing element: its size, the interpreter's and the GPU's bytes (little-endian),
 and whether every byte of it was written (`whole`). -/
@@ -103,14 +114,16 @@ structure Elem where
   whole : Bool
 
 /-- A real mismatch: the bytes differ and, for a whole element, not two NaNs. -/
-def Elem.real (x : Elem) : Bool := x.expect != x.got && !(x.whole && isNanPair x.size x.expect x.got)
+def Elem.real (x : Elem) (k : Option Fmt := none) : Bool :=
+  x.expect != x.got && !(x.whole && isNanPair k x.size x.expect x.got)
 
 /-- The signature of an element of the binding's float type `k` (none for 4-byte floats and
 non-float bindings). -/
 def sigOf (k : Option Fmt) (x : Elem) : Option String :=
   match k with
-  | some f => if x.size == 2 then formatSignature f x.expect x.got else none
-  | none => none
+  | some .half => if x.size == 2 then formatSignature .half x.expect x.got else none
+  | some .bfloat => if x.size == 2 then formatSignature .bfloat x.expect x.got else none
+  | _ => none
 
 /-- One merged-load model run (`StageD.modelStats`): differing elements, whether it
 compared every element that differed per element, and how many it compared. A run that could
@@ -134,7 +147,7 @@ def misConfirmed (blocked : Bool) (models : List Model) : Bool :=
 threadgroup ran, `mis`: a confirmed merged-load model. -/
 def decide (approx : Bool) (k : Option Fmt) (caps : List String) (full : Bool) (elems : List Elem)
     (mis : Bool) : String × Option String :=
-  if !approx && caps.isEmpty && full && !elems.isEmpty && elems.all Elem.real then
+  if !approx && caps.isEmpty && full && !elems.isEmpty && elems.all (fun x => x.real k) then
     (CONFIRMED, some "gpu-interp-mismatch")
   else if sigConfirms approx (elems.map fun x => (sigOf k x).isSome) caps then
     (CONFIRMED, some "format-signature")
@@ -189,33 +202,53 @@ theorem signature_near {k : Fmt} {e g : Nat} {s : String} (h : formatSignature k
 
 /-- An element with the signature is a real mismatch: the expected value is finite in the
 output's format and the GPU's bits are finite in the other one, so the two are not both NaN. -/
-theorem sig_real {k : Option Fmt} {x : Elem} (h : (sigOf k x).isSome) : x.real := by
+theorem sig_real {k : Option Fmt} {x : Elem} (h : (sigOf k x).isSome) : x.real k := by
   unfold sigOf at h
-  split at h
-  · rename_i f
-    split at h
-    · rename_i hs
-      obtain ⟨s, hsig⟩ := Option.isSome_iff_exists.mp h
-      have hne := formatSignature_ne hsig
-      obtain ⟨w, y, hw, hy, -⟩ := signature_near hsig
-      simp only [beq_iff_eq] at hs
-      simp only [Elem.real, isNanPair, hs]
-      cases f <;> simp only [scaled, Fmt.other] at hw hy <;> split at hw <;> split at hy <;>
-        simp_all <;> omega
-    · simp at h
-  · simp at h
+  cases k with
+  | none => simp at h
+  | some f =>
+    cases f with
+    | float => simp at h
+    | half =>
+      simp only at h
+      split at h
+      · rename_i hs
+        obtain ⟨s, hsig⟩ := Option.isSome_iff_exists.mp h
+        have hne := formatSignature_ne hsig
+        obtain ⟨w, y, hw, _, -⟩ := signature_near hsig
+        simp only [beq_iff_eq] at hs
+        simp only [Elem.real, isNanPair, hs]
+        simp only [scaled] at hw
+        split at hw
+        · cases hw
+        · simp_all <;> omega
+      · simp at h
+    | bfloat =>
+      simp only at h
+      split at h
+      · rename_i hs
+        obtain ⟨s, hsig⟩ := Option.isSome_iff_exists.mp h
+        have hne := formatSignature_ne hsig
+        obtain ⟨w, y, hw, _, -⟩ := signature_near hsig
+        simp only [beq_iff_eq] at hs
+        simp only [Elem.real, isNanPair, hs]
+        simp only [scaled] at hw
+        split at hw
+        · cases hw
+        · simp_all <;> omega
+      · simp at h
 
 /-- What a CONFIRMED stage-D finding rests on: the exact path with no cap, full coverage and
 only real mismatches; or the signature on every element (at least two on the approximate path)
 with no blocking cap; or, on the approximate path, a confirmed merged-load model. -/
 theorem decide_confirmed {approx : Bool} {k : Option Fmt} {caps : List String} {full : Bool}
     {elems : List Elem} {mis : Bool} (h : (decide approx k caps full elems mis).1 = CONFIRMED) :
-    (approx = false ∧ caps = [] ∧ full = true ∧ elems ≠ [] ∧ ∀ x ∈ elems, x.real = true) ∨
+    (approx = false ∧ caps = [] ∧ full = true ∧ elems ≠ [] ∧ ∀ x ∈ elems, x.real k = true) ∨
     (elems.length ≥ (if approx then 2 else 1) ∧ (∀ x ∈ elems, (sigOf k x).isSome) ∧
       sigCaps caps = []) ∨
     (approx = true ∧ mis = true) := by
   unfold decide at h
-  by_cases h1 : (!approx && caps.isEmpty && full && !elems.isEmpty && elems.all Elem.real) = true
+  by_cases h1 : (!approx && caps.isEmpty && full && !elems.isEmpty && elems.all (fun x => x.real k)) = true
   · simp only [Bool.and_eq_true, Bool.not_eq_true', List.isEmpty_iff, List.all_eq_true] at h1
     exact .inl ⟨h1.1.1.1.1, h1.1.1.1.2, h1.1.1.2, by simpa using h1.1.2, h1.2⟩
   · by_cases h2 : sigConfirms approx (elems.map fun x => (sigOf k x).isSome) caps = true

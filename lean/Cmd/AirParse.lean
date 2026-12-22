@@ -131,6 +131,12 @@ def jsonLine (line : String) : IO String := do
     | .ok m => return (moduleJson m).compress
 
 def main (args : List String) : IO UInt32 := do
+  let validFlags : List String := ["--json", "--count", "--roundtrip", "--print", "--wf", "--kernel"]
+  for a in args do
+    unless validFlags.contains a do
+      IO.eprintln s!"airparse: unknown argument: {a}"
+      IO.eprintln "usage: airparse [--json | --count | --roundtrip | --print | --wf | --kernel]"
+      return 2
   if args.contains "--json" then
     let stdin ← IO.getStdin
     let out ← IO.getStdout

@@ -125,17 +125,20 @@ def hostEvSafeF (cbs : HashMap Nat CBInfo) (sigs : HashMap Nat (List EvCmd))
 /-- The times `hostTimes` lists, by command buffer (`index`). -/
 def hostList (t : Trace) : List (Nat × Nat) :=
   let cbs := table t.cbs
+  let encsOf := group (t.encs.map fun p => (p.2.cb, p))
   let sigs := group (t.signals.map fun g => (g.ev, g))
   let qsigs := group (t.qSignals.map fun g => (g.ev, g))
   let hsigs := group (t.hostSig.map fun hs => (hs.ev, hs))
   let cbsQ := group (t.cbs.filterMap fun p => if p.2.q == 0 then none else some (p.2.q, p))
   t.cbs.filterMap (fun p => p.2.host.map (p.1, ·)) ++
     (t.hostEv.flatMap fun h => ((sigs.getD h.ev []).filter fun g =>
+      decide (0 < g.v) &&
+      ((encsOf.getD g.cb []).all fun p => decide (p.2.n < g.n)) &&
       ((cbs[g.cb]?).any fun ci =>
         ci.commit.any (· < h.n) && hostEvSafeF cbs sigs qsigs hsigs g.cb ci g.ev g.v h.n) &&
       decide (g.v ≤ h.v) && decide (g.n < h.n)).map fun g => (g.cb, h.n)) ++
     (t.hostEv.flatMap fun h => ((qsigs.getD h.ev []).filter fun g =>
-      decide (g.v ≤ h.v) && decide (g.n < h.n)).flatMap fun g =>
+      decide (0 < g.v) && decide (g.v ≤ h.v) && decide (g.n < h.n)).flatMap fun g =>
         ((cbsQ.getD g.q []).filter fun p =>
           p.2.commit.any (· < g.n) &&
           hostEvSafeF cbs sigs qsigs hsigs p.1 p.2 g.ev g.v h.n).map fun p => (p.1, h.n))
@@ -151,6 +154,7 @@ structure Index where
   host : HashMap Nat (List Nat)                 -- `hostTimes`
   lax : HashMap Nat (List Nat)                  -- `laxTimes`
   bnd : Nat
+  eventsMonotonic : Bool := true
 
 def index (t : Trace) : Index :=
   let hl := hostList t
@@ -162,7 +166,8 @@ def index (t : Trace) : Index :=
       t.qSignals.map (fun g => (g.ev, g.v))),
     host := group hl,
     lax := group (hl ++ t.cbs.filterMap fun p => p.2.complete.map (p.1, ·)),
-    bnd := bnd t }
+    bnd := bnd t,
+    eventsMonotonic := eventsMonotonicB t }
 
 /-- `encQueued`. -/
 def Index.encQ (ix : Index) (e : Nat) : Option Nat :=
@@ -408,12 +413,13 @@ already-computed forward (`F`) and backward (`B`) reachability sets of `GE`. O(1
 Metal 3 traces (`!hasM4Cross t`). -/
 def m4OrdF (tm : HashMap Nat (List Nat)) (F B : HashSet Node) (a b : Op) : Bool :=
   hasM4Cross t && a.enc != b.enc && (
-    m4Direct t a b ||
+    let fr := m4FenceReach t a
+    m4DirectWith t fr a b ||
     (let smax := stepMax B.toList
      (t.encs.map Prod.fst).any fun em =>
        em != b.enc &&
-         ((m4Out t a em && B.contains (.enc em)) ||
-          (m4OutHop t a em && hopF ix tm smax em b))) ||
+         ((m4OutWith t fr a em && B.contains (.enc em)) ||
+          (m4OutHopWith t fr a em && hopF ix tm smax em b))) ||
     (t.encs.map Prod.fst).any fun em =>
       em != a.enc && F.contains (.enc em) && m4In t em b)
 
@@ -521,6 +527,8 @@ theorem index_useQ (o : Op) (u : Nat) : (index t).useQ t o u = useQ t o u := by
 theorem index_tkey (o : Op) : (index t).tkey o = tkey t o := by
   simp only [Index.tkey, index_cb, tkey, qpos, queuedOf]; rfl
 
+theorem index_eventsMonotonic : (index t).eventsMonotonic = eventsMonotonicB t := rfl
+
 theorem mem_index_vals {ev v : Nat} : v ∈ (index t).vals.getD ev [] ↔ v ∈ vals t ev := by
   show v ∈ (group _).getD ev [] ↔ _
   rw [mem_group]
@@ -624,6 +632,26 @@ theorem hostEvSafeF_eq (c : Nat) (ci : CBInfo) (ev v hn : Nat) :
       (group (t.hostSig.map fun hs => (hs.ev, hs))) c ci ev v hn <;>
     cases hR : hostEvSafe t c ci ev v hn <;> simp_all
 
+theorem encsBeforeF_eq (c n : Nat) :
+    ((group (t.encs.map fun p => (p.2.cb, p))).getD c []).all (fun p => decide (p.2.n < n)) =
+    t.encs.all (fun p => p.2.cb != c || decide (p.2.n < n)) := by
+  have hiff :
+      ((group (t.encs.map fun p => (p.2.cb, p))).getD c []).all (fun p => decide (p.2.n < n)) = true ↔
+      t.encs.all (fun p => p.2.cb != c || decide (p.2.n < n)) = true := by
+    simp only [List.all_eq_true, mem_group, List.mem_map, Prod.mk.injEq,
+      Bool.or_eq_true, bne_iff_ne, ne_eq, decide_eq_true_eq]
+    constructor
+    · intro h p hp
+      by_cases hcb : p.2.cb = c
+      · exact Or.inr (h p ⟨p, hp, hcb, rfl⟩)
+      · exact Or.inl hcb
+    · rintro h p ⟨p', hp', hcb, rfl⟩
+      rcases h p' hp' with hne | hlt
+      · exact absurd hcb hne
+      · exact hlt
+  cases hL : ((group (t.encs.map fun p => (p.2.cb, p))).getD c []).all (fun p => decide (p.2.n < n)) <;>
+    cases hR : t.encs.all (fun p => p.2.cb != c || decide (p.2.n < n)) <;> simp_all
+
 theorem hostList_mem {c x : Nat} (h : x ∈ hostTimes t c) : (c, x) ∈ hostList t := by
   unfold hostTimes at h
   unfold hostList
@@ -641,13 +669,13 @@ theorem hostList_mem {c x : Nat} (h : x ∈ hostTimes t c) : (c, x) ∈ hostList
         exact List.mem_filterMap.mpr ⟨(c, ci), hci, by simp [hh]⟩
   · simp only [List.mem_map, List.mem_filter, Bool.or_eq_true, List.any_eq_true, Bool.and_eq_true,
       beq_iff_eq, decide_eq_true_eq] at h
-    obtain ⟨hv, ⟨hm, ⟨g, hg, ⟨⟨⟨⟨hgc, hcm⟩, hge⟩, hgv⟩, hgn⟩⟩ | ⟨g, hg, hq⟩⟩, rfl⟩ := h
+    obtain ⟨hv, ⟨hm, ⟨g, hg, ⟨⟨⟨⟨⟨⟨hgc, hgv0⟩, hencs⟩, hcm⟩, hge⟩, hgv⟩, hgn⟩⟩ | ⟨g, hg, hq⟩⟩, rfl⟩ := h
     · apply List.mem_append_left; apply List.mem_append_right
       refine List.mem_flatMap.mpr ⟨hv, hm, List.mem_map.mpr ⟨g, List.mem_filter.mpr ⟨?_, ?_⟩, ?_⟩⟩
       · rw [mem_group, ← hge]; exact List.mem_map.mpr ⟨g, hg, rfl⟩
-      · simp only [Bool.and_eq_true, decide_eq_true_eq, hostEvSafeF_eq]
+      · simp only [Bool.and_eq_true, decide_eq_true_eq, hostEvSafeF_eq, encsBeforeF_eq]
         rw [table_get, hgc]
-        exact ⟨⟨hcm, hgv⟩, hgn⟩
+        exact ⟨⟨⟨⟨hgv0, hencs⟩, hcm⟩, hgv⟩, hgn⟩
       · rw [hgc]
     · apply List.mem_append_right
       cases hc : t.cb c with
@@ -655,12 +683,12 @@ theorem hostList_mem {c x : Nat} (h : x ∈ hostTimes t c) : (c, x) ∈ hostList
       | some ci =>
         rw [hc] at hq
         simp only [Bool.and_eq_true, bne_iff_ne, ne_eq, beq_iff_eq, decide_eq_true_eq] at hq
-        obtain ⟨⟨⟨⟨⟨⟨hq0, hqg⟩, hcm⟩, hsafe⟩, hge⟩, hgv⟩, hgn⟩ := hq
+        obtain ⟨⟨⟨⟨⟨⟨⟨hq0, hqg⟩, hcm⟩, hsafe⟩, hge⟩, hgv0⟩, hgv⟩, hgn⟩ := hq
         have hci := cb_mem t (c := c) (ci := ci) (by rw [hc]; simp)
         refine List.mem_flatMap.mpr ⟨hv, hm, List.mem_flatMap.mpr ⟨g, List.mem_filter.mpr ⟨?_, ?_⟩,
           List.mem_map.mpr ⟨(c, ci), List.mem_filter.mpr ⟨?_, ?_⟩, rfl⟩⟩⟩
         · rw [mem_group, ← hge]; exact List.mem_map.mpr ⟨g, hg, rfl⟩
-        · simp [hgv, hgn]
+        · simp [hgv0, hgv, hgn]
         · rw [mem_group, ← hqg]
           exact List.mem_filterMap.mpr ⟨(c, ci), hci, by simp [hq0]⟩
         · simp only [Bool.and_eq_true, hostEvSafeF_eq]

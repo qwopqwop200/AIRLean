@@ -35,7 +35,10 @@ def isRaw : Val → Bool
 `air` compare-exchange's expected value's), a call's operands. -/
 def addrOpnds : POp → Array Opnd
   | .load _ a _ | .store _ _ a _ | .atomicrmw _ _ _ a _ | .cmpxchg _ _ _ _ a _ _ => #[a]
-  | .sync (.atomic name) _ as _ => as.extract 0 (if hasSub name ".cmpxchg" then 2 else 1)
+  | .sync (.atomic name) _ as _ =>
+    if name.startsWith "air.store.system_coherent." || name.startsWith "air.store.device_coherent." then
+      as.extract 1 2
+    else as.extract 0 (if hasSub name ".cmpxchg" then 2 else 1)
   | .ext _ _ as => as
   | _ => #[]
 

@@ -566,13 +566,30 @@ def _gpu(rec: Path, r: Report, torn: list, blob_len=None) -> dict:
     return res
 
 
-def _gpu_bytes(copies: list, bid: str, off: int) -> tuple:
+def _gpu_bytes(copies: list, bid: str, off: int, length: int,
+               indirect_args: tuple[str, int, int] | None = None) -> tuple:
     """(bytes from offset `off` on, -1: none; unordered) of the copy a reader applies to a
     binding of `bid`."""
-    starts = [(s, n, u) for b, s, n, u in copies if b == bid and s <= off <= s + n]
-    if not starts:
+    touching = []
+    for b, s, n, u in copies:
+        if b != bid:
+            continue
+        k = off - s
+        if k < 0 or k > n or (length > 0 and k == n):
+            continue
+        touching.append((s, n, u, min(length, n - k)))
+    if not touching:
         return -1, False
-    s, n, u = max(starts)
+    max_cov = max(cov for _, _, _, cov in touching)
+    best = None
+    for s, n, u, cov in touching:
+        if indirect_args is not None and (bid, s, n) == indirect_args and max_cov > cov:
+            continue
+        if best is None or best[0] < s:
+            best = (s, n, u)
+    if best is None:
+        return -1, False
+    s, n, u = best
     return n - (off - s), u
 
 
@@ -668,9 +685,15 @@ def validate(rec: str | Path) -> Report:
             for b, s, n, _ in copies:
                 if b == bid and alloc is not None and s + n > alloc:
                     r.add(f"{where}: its GPU snapshot of {bid} ends at {s + n}, beyond alloc_length {alloc}")
+        ia = None
+        if o.get("dispatch_kind") == "indirect" and isinstance(o.get("indirect_args"), dict):
+            a = o["indirect_args"]
+            n_ia = a.get("len", 12)
+            if type(n_ia) is int and n_ia in (12, 24) and isinstance(a.get("buffer"), str) and _size(a.get("offset")):
+                ia = (a["buffer"], a["offset"], n_ia)
         gpu_ok = image in checked and not uncommitted and not icb_changed
         for (bid, idx, ln, nd, valid, off, _, snap), why in zip(bindings, whys):
-            g = _gpu_bytes(copies, bid, off) if snap and gpu_ok else None
+            g = _gpu_bytes(copies, bid, off, ln, ia) if snap and gpu_ok else None
             r.validity[provenance(nd, ln, valid, why, g)] += 1
             if after:
                 lengths[(*k, idx)] = ln

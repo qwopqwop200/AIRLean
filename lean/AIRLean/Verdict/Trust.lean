@@ -63,7 +63,7 @@ def forFinding (source kind rule : String) : TrustRecord :=
           ["AIRLean.Check.Replay.judgeSimdBarrier_confirmed",
            "AIRLean.Sem.FinderSound.simdBarCheck_defOK"]
         else
-          ["AIRLean.Check.Replay.judgeBarrier_confirmed", "AIRLean.Barriers.barrier_deadlock"],
+          ["AIRLean.Check.Replay.judgeBarrier_confirmed", "AIRLean.Barriers.same_sites_no_report"],
         assumptions := a }
     | "misaligned" =>
       { decider := "airlean-check",
@@ -113,7 +113,7 @@ def forFinding (source kind rule : String) : TrustRecord :=
       assumptions := a }
   | "symb" =>
     { decider := "symbcheck",
-      theorems := ["AIRLean.Verdict.violation_rule"],
+      theorems := ["AIRLean.Symb.SymEval.concrete_sound_of_check_opt"],
       assumptions := ["A-LLVM14"] }
   | "lint" =>
     { decider := "verdictcheck",
@@ -189,7 +189,7 @@ def forFinding (source kind rule : String) : TrustRecord :=
       assumptions := a }
   | "observed" =>
     { decider := "verdictcheck",
-      theorems := ["AIRLean.Verdict.Observed.failing_nil"],
+      theorems := ["AIRLean.Verdict.Observed.confirmed_all"],
       assumptions := ["A-GPU-OBSERVATION"] }
   | "overflow" =>
     { decider := "overflowcheck",
@@ -197,7 +197,7 @@ def forFinding (source kind rule : String) : TrustRecord :=
       assumptions := ["A-LLVM14"] }
   | _ =>
     { decider := "verdictcheck",
-      theorems := ["AIRLean.Verdict.violation_rule"],
+      theorems := ["AIRLean.Verdict.violation_unknown_source"],
       assumptions := a }
 
 def answer (j : Json) : Json :=

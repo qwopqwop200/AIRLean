@@ -199,7 +199,7 @@ def Store.open (path : System.FilePath) (notes : IO.Ref (Array String)) : IO Sto
   let size := (← System.FilePath.metadata path).byteSize.toNat
   if pos != size then
     notes.modify (·.push s!"{path}: torn last blob record dropped (byte {pos})")
-  return { path, index, reader := ← Reader.open path, cache := ← IO.mkRef ({}, 0), sizes := ← IO.mkRef {} }
+  return { path, index, reader := r, cache := ← IO.mkRef ({}, 0), sizes := ← IO.mkRef {} }
 
 def Store.entry (s : Store) (id : String) : IO BlobRec :=
   match s.index.get? id with
@@ -211,6 +211,10 @@ def Store.record (s : Store) (id : String) : IO (UInt8 × ByteArray) := do
   let e ← s.entry id
   if e.n > maxRecordBytes then
     corrupt s!"blob {id} of {s.path} claims {e.n} bytes, above cap of {maxRecordBytes}"
+  if e.sn > maxRecordBytes then
+    corrupt s!"blob {id} of {s.path} stored length {e.sn} bytes, above cap of {maxRecordBytes}"
+  if e.codec == 0 && e.sn != e.n then
+    corrupt s!"uncompressed blob {id} of {s.path} has stored length {e.sn} != length {e.n}"
   if let some v := (← s.cache.get).1.get? id then return (e.kind, v)
   s.reader.seek e.ofs
   let raw ← s.reader.read e.sn
@@ -246,6 +250,8 @@ private partial def Store.sizeAux (s : Store) (id : String) (depth : Nat) (visit
     s.sizes.modify (·.insert id e.n)
     return e.n
   let (_, m) ← s.record id
+  if m.size / 16 > maxManifestNodes then
+    corrupt s!"manifest traversal exceeds {maxManifestNodes} nodes in {s.path}"
   let total ← (chunkIds m).foldlM (fun acc c => return acc + (← s.sizeAux c (depth + 1) (id :: visiting) nodes)) 0
   s.sizes.modify (·.insert id total)
   return total
@@ -262,6 +268,8 @@ def Store.read (s : Store) (id : String) (lo n : Nat) : IO ByteArray := do
   if kind == 0 then
     out := v.extract lo (lo + n)
   else
+    if v.size / 16 > maxManifestNodes then
+      corrupt s!"manifest traversal exceeds {maxManifestNodes} nodes in {s.path}"
     let mut pos := 0
     for c in chunkIds v do
       if pos ≥ lo + n then break

@@ -172,7 +172,7 @@ def decide(a_acc, b_acc, bid: str, inputs=None):
     ms = [a_acc.reads.get(bid), a_acc.writes.get(bid), a_acc.atomics.get(bid),
           b_acc.reads.get(bid), b_acc.writes.get(bid), b_acc.atomics.get(bid)]
     n = max([len(m) for m in ms if m is not None] + [0])
-    if n == 0:
+    if n == 0 and a_acc.complete and b_acc.complete:
         return access.Verdict(None, reason="buffer not accessed")
     Ar, Aw, Ax, Br, Bw, Bx = (access._vec(m, n) for m in ms)
     pairs = [(Aw, Br, "write/read"), (Aw, Bw, "write/write"), (Aw, Bx, "write/atomic"),
@@ -219,7 +219,8 @@ def decide(a_acc, b_acc, bid: str, inputs=None):
 
 
 def _any(acc, bid: str) -> bool:
-    return any(bid in m for m in (acc.reads, acc.writes, acc.atomics))
+    return any(m.get(bid) is not None and len(m.get(bid)) > 0
+               for m in (acc.reads, acc.writes, acc.atomics))
 
 
 
@@ -316,7 +317,7 @@ def sees_output_ref(acc, bid: str, lo: int, hi: int, ty: str | None, qd, qv) -> 
     GPU's accuracy) of a float type within a relative 1e-3. None when no element compares or
     all are one value (a fill the CPU could also have written)."""
     import numpy as np
-    w, fin = acc.writes.get(bid), acc.final.get(bid)
+    w, fin = acc.writes.get(bid), _final(acc, bid)
     if w is None or fin is None:
         return None
     es, dt = _ELEMS.get((ty or "").strip(), (1, None))

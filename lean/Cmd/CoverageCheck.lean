@@ -131,8 +131,11 @@ def runAnswer (sem : Bool) (j : Json) (rec : String) : IO Json := do
   let only ← IO.ofExcept (match j.getObjValD "only" with
     | .null => pure none
     | o => do pure (some (← (← o.getArr?).toList.mapM (keyAt · 0))))
+  let repPairs ← IO.ofExcept (match j.getObjValD "rep_of" with
+    | .null => pure []
+    | o => do (← o.getArr?).toList.mapM fun p => do pure (← keyAt p 0, ← keyAt p 3))
   let r : RunIn := ⟨launches, only, ← IO.ofExcept (listOf j "unchanged" (keyAt · 0)), reports,
-    ← IO.ofExcept (listOf j "replays" replayIn)⟩
+    ← IO.ofExcept (listOf j "replays" replayIn), repPairs⟩
   let fs := runFacts r
   let c := claims sem fs
   let part (i : Nat) : Json := match (fs[i]?.bind (·.rep)) with

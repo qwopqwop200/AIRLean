@@ -1214,7 +1214,9 @@ theorem insertElementSh_agree {line : Nat} {v e i : Shd} {es1 es2 : Array Val}
             have hne' : k.toNat ≠ j := Ne.symm hjk
             simp only [hne, Bool.false_eq_true, ite_false]
             rw [getElem_set!_ne es1 k.toNat j e1 _ hne', getElem_set!_ne es2 k.toNat j e2 _ hne']
-            exact shdAgree_get_vec hv hj (by omega)
+            split
+            · exact shdAgree_join_one_right (shdAgree_get_vec hv hj (by omega))
+            · exact shdAgree_get_vec hv hj (by omega)
       · have hbe' : i.summary.bitsExact = false := by cases h : i.summary.bitsExact <;> simp_all
         simp only [hbe', Bool.not_false, ite_true]
         refine .one fun hres => ?_

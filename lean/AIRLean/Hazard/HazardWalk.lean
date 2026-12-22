@@ -80,7 +80,7 @@ theorem walk_sound {u : Nat} {c : Bool} {l : List (Nat × WOp)} {j : Nat} (h : j
 
 /-- The operations after position `i`, with their positions. -/
 def after (ops : Array WOp) (i : Nat) : List (Nat × WOp) :=
-  (List.range ops.size).filterMap fun j => if i < j then ops[j]?.map (j, ·) else none
+  (List.range' (i + 1) (ops.size - (i + 1))).filterMap fun j => ops[j]?.map (j, ·)
 
 /-- An operation of `ops[i]`'s command buffer before it may write `u`. -/
 def filled (ops : Array WOp) (i u : Nat) : Bool :=

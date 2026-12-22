@@ -256,14 +256,28 @@ inductive Sat where
 
 /-- Write a verified LRAT proof to the untrusted local cache atomically (best-effort). -/
 def writeCacheAtomic (dir : String) (cp : System.FilePath) (proof : ByteArray) : IO Unit := do
+  let n ← IO.monoNanosNow
+  let tmp : System.FilePath := s!"{cp}.tmp.{n}"
   try
     IO.FS.createDirAll dir
-    let n ← IO.monoNanosNow
-    let tmp : System.FilePath := s!"{cp}.tmp.{n}"
     IO.FS.writeBinFile tmp proof
     IO.FS.rename tmp cp
   catch _ =>
-    pure ()
+    try IO.FS.removeFile tmp catch _ => pure ()
+
+/-- Remove stale certificate files (`formula.cnf`, `proof.lrat`, and `slices/`) before writing
+a fresh certificate into `dir`, so an older run cannot shadow a new one. -/
+def pruneCertDir (dir : String) : IO Unit := do
+  let rmFile (p : System.FilePath) : IO Unit := do
+    try
+      if ← p.pathExists then IO.FS.removeFile p
+    catch _ => pure ()
+  rmFile (dir ++ "/formula.cnf")
+  rmFile (dir ++ "/proof.lrat")
+  let slicesDir : System.FilePath := dir ++ "/slices"
+  try
+    if ← slicesDir.pathExists then IO.FS.removeDirAll slicesDir
+  catch _ => pure ()
 
 /-- Simplify, bitblast once, check the optional untrusted LRAT cache (always re-running Lean's
 verified `LRAT.check`), and otherwise invoke CaDiCaL and verify its LRAT proof once. -/
@@ -302,43 +316,47 @@ def solve (o : Opts) (p : Prog) : IO Sat := do
             [("blast_ms", ((t1 - t0 : Nat) : Json)), ("sat_ms", (0 : Json)),
              ("check_ms", ((tC1 - tC0 : Nat) : Json)), ("clauses", (cnf.clauses.size : Json)),
              ("proof_bytes", (cproof.size : Json)), ("cache_hits", (1 : Json))]
+  let rmQuiet (path : System.FilePath) : IO Unit :=
+    try IO.FS.removeFile path catch _ => pure ()
   let (h, cnfPath) ← IO.FS.createTempFile
-  h.putStr text
-  h.flush
-  let (h2, lratPath) ← IO.FS.createTempFile
-  h2.flush
   try
-    let tS0 ← IO.monoMsNow
-    let mut cadArgs : Array String := #[cnfPath.toString,
-      lratPath.toString, "--lrat", "--binary=true", "-q", "-t", toString o.timeout, "--shrink=0"]
-    if let some cLim := o.conflicts then
-      cadArgs := cadArgs ++ #["-c", toString cLim]
-    let out ← IO.Process.output { cmd := o.cadical, args := cadArgs }
-    let tS1 ← IO.monoMsNow
-    match out.exitCode with
-    | 20 =>
-      let proof ← IO.FS.readBinFile lratPath
-      let steps? ← IO.lazyPure fun _ =>
-        match proofSteps proof with
-        | some steps => if LRAT.check steps cnf then some steps else none
-        | none => none
-      let t3 ← IO.monoMsNow
-      let some steps := steps? | return .unknown "the LRAT proof was rejected"
-      if let (some dir, some cp) := (o.cacheDir, cachePath?) then
-        writeCacheAtomic dir cp proof
-      return .valid text proof steps cnf.clauses.size false
-        [("blast_ms", ((t1 - t0 : Nat) : Json)),
-         ("sat_ms", ((tS1 - tS0 : Nat) : Json)), ("check_ms", ((t3 - tS1 : Nat) : Json)),
-         ("clauses", (cnf.clauses.size : Json)), ("proof_bytes", (proof.size : Json)),
-         ("cache_hits", (0 : Json))]
-    | 10 => return .model (modelVars pf.nodes bb (parseModel out.stdout))
-    | 0 =>
-      let msg := if o.conflicts.isSome then "solver conflict or time limit" else "solver time limit"
-      return .unknown msg
-    | c => return .unknown s!"cadical exit {c}: {out.stderr.take 200}"
+    h.putStr text
+    h.flush
+    let (h2, lratPath) ← IO.FS.createTempFile
+    try
+      h2.flush
+      let tS0 ← IO.monoMsNow
+      let mut cadArgs : Array String := #[cnfPath.toString,
+        lratPath.toString, "--lrat", "--binary=true", "-q", "-t", toString o.timeout, "--shrink=0"]
+      if let some cLim := o.conflicts then
+        cadArgs := cadArgs ++ #["-c", toString cLim]
+      let out ← IO.Process.output { cmd := o.cadical, args := cadArgs }
+      let tS1 ← IO.monoMsNow
+      match out.exitCode with
+      | 20 =>
+        let proof ← IO.FS.readBinFile lratPath
+        let steps? ← IO.lazyPure fun _ =>
+          match proofSteps proof with
+          | some steps => if LRAT.check steps cnf then some steps else none
+          | none => none
+        let t3 ← IO.monoMsNow
+        let some steps := steps? | return .unknown "the LRAT proof was rejected"
+        if let (some dir, some cp) := (o.cacheDir, cachePath?) then
+          writeCacheAtomic dir cp proof
+        return .valid text proof steps cnf.clauses.size false
+          [("blast_ms", ((t1 - t0 : Nat) : Json)),
+           ("sat_ms", ((tS1 - tS0 : Nat) : Json)), ("check_ms", ((t3 - tS1 : Nat) : Json)),
+           ("clauses", (cnf.clauses.size : Json)), ("proof_bytes", (proof.size : Json)),
+           ("cache_hits", (0 : Json))]
+      | 10 => return .model (modelVars pf.nodes bb (parseModel out.stdout))
+      | 0 =>
+        let msg := if o.conflicts.isSome then "solver conflict or time limit" else "solver time limit"
+        return .unknown msg
+      | c => return .unknown s!"cadical exit {c}: {out.stderr.take 200}"
+    finally
+      rmQuiet lratPath
   finally
-    IO.FS.removeFile cnfPath
-    IO.FS.removeFile lratPath
+    rmQuiet cnfPath
 
 inductive SliceOut where
   | constTrue (ms : Nat)
@@ -388,14 +406,18 @@ def solveSliceIndicesRaw (o : Opts) (nodes : Array Node) (goals : Array Arg) (id
       let g := goals[k]!
       tasks := tasks.push (k, ← IO.asTask (solveOneSlice o nodes g))
     let mut stop := false
+    let mut err? : Option IO.Error := none
     for (k, t) in tasks do
-      let r ← match t.get with
-        | .ok v => pure v
-        | .error e => pure (.unknown (toString e) 0)
-      outs := outs.push (k, r)
-      match r with
-      | .model .. | .unknown .. => stop := true
-      | _ => pure ()
+      match t.get with
+      | .ok r =>
+        outs := outs.push (k, r)
+        match r with
+        | .model .. | .unknown .. => stop := true
+        | _ => pure ()
+      | .error e =>
+        if err?.isNone then err? := some e
+        stop := true
+    if let some e := err? then throw e
     if stop then break
     i := hi
   pure outs
@@ -463,7 +485,7 @@ def checkVacuousRaw (o : Opts) (dag : Dag) (reqs : Array Arg) : IO (Option Bool)
   unless pv.wf do return none
   if let .imm v := pv.goal then
     return some (v % 2 == 1)
-  match ← solve { o with timeout := min 10 o.timeout, cacheDir := none } pv with
+  match ← solve { o with timeout := min 10 o.timeout, cacheDir := none, cert := none } pv with
   | .constTrue _ | .valid .. => return some true
   | .model .. => return some false
   | .unknown .. => return none
@@ -657,15 +679,21 @@ def runEquiv (o : Opts) (air2 : String) : M Json := do
       let cert ← match o.cert with
         | some dir =>
           IO.FS.createDirAll dir
+          pruneCertDir dir
           pure (Json.str dir)
         | none =>
           match o.checkCert with
-          | some dir => pure (Json.str dir)
+          | some dir =>
+            unless ← (System.FilePath.mk dir).pathExists do
+              unknown s!"certificate directory does not exist: {dir}" base
+            pure (Json.str dir)
           | none => pure (Json.str "none: the goal is the constant true")
       let vac ← vacuityFieldsRaw o s.dag s.reqs samplesPassedReq
       return result "proved" (base ++ vac ++ [("mode", Json.str "trivial"), ("certificate", cert),
         ("times", times [])])
   if let some dir := o.checkCert then
+    unless ← (System.FilePath.mk dir).pathExists do
+      unknown s!"certificate directory does not exist: {dir}" base
     let slicesDir : System.FilePath := dir ++ "/slices"
     if ← slicesDir.pathExists then
       let mut stepsArr : Array (Array LRAT.IntAction) := Array.mkEmpty s.sliceGoals.size
@@ -745,6 +773,8 @@ def runEquiv (o : Opts) (air2 : String) : M Json := do
       unknown "internal: incomplete slice results" withDet
     let cert ← match o.cert with
       | some dir =>
+        IO.FS.createDirAll dir
+        pruneCertDir dir
         IO.FS.createDirAll (dir ++ "/slices")
         for (k, out) in outs do
           match out with
@@ -769,6 +799,7 @@ def runEquiv (o : Opts) (air2 : String) : M Json := do
     let cert ← match o.cert with
       | some dir =>
         IO.FS.createDirAll dir
+        pruneCertDir dir
         pure (Json.str dir)
       | none => pure (Json.str "none: the goal simplified to true")
     let vac ← vacuityFieldsRaw o s.dag s.reqs samplesPassedReq
@@ -780,6 +811,7 @@ def runEquiv (o : Opts) (air2 : String) : M Json := do
     let cert ← match o.cert with
       | some dir =>
         IO.FS.createDirAll dir
+        pruneCertDir dir
         IO.FS.writeFile (dir ++ "/formula.cnf") cnf
         IO.FS.writeBinFile (dir ++ "/proof.lrat") proof
         pure (Json.str dir)
@@ -853,16 +885,22 @@ def run (o : Opts) : M Json := do
       let cert ← match o.cert with
         | some dir =>
           IO.FS.createDirAll dir
+          pruneCertDir dir
           pure (Json.str dir)
         | none =>
           match o.checkCert with
-          | some dir => pure (Json.str dir)
+          | some dir =>
+            unless ← (System.FilePath.mk dir).pathExists do
+              unknown s!"certificate directory does not exist: {dir}" base
+            pure (Json.str dir)
           | none => pure (Json.str "none: the goal is the constant true")
       let vac ← vacuityFields o s samplesPassedReq
       return result "proved" (base ++ vac ++ [("mode", Json.str "trivial"), ("certificate", cert),
         ("times", times [])])
   -- a saved certificate: single or sliced
   if let some dir := o.checkCert then
+    unless ← (System.FilePath.mk dir).pathExists do
+      unknown s!"certificate directory does not exist: {dir}" base
     let slicesDir : System.FilePath := dir ++ "/slices"
     if ← slicesDir.pathExists then
       let mut stepsArr : Array (Array LRAT.IntAction) := Array.mkEmpty s.sliceGoals.size
@@ -950,6 +988,8 @@ def run (o : Opts) : M Json := do
       unknown "internal: incomplete slice results" withDet
     let cert ← match o.cert with
       | some dir =>
+        IO.FS.createDirAll dir
+        pruneCertDir dir
         IO.FS.createDirAll (dir ++ "/slices")
         for (k, out) in outs do
           match out with
@@ -974,6 +1014,7 @@ def run (o : Opts) : M Json := do
     let cert ← match o.cert with
       | some dir =>
         IO.FS.createDirAll dir
+        pruneCertDir dir
         pure (Json.str dir)
       | none => pure (Json.str "none: the goal simplified to true")
     let vac ← vacuityFields o s samplesPassedReq
@@ -985,6 +1026,7 @@ def run (o : Opts) : M Json := do
     let cert ← match o.cert with
       | some dir =>
         IO.FS.createDirAll dir
+        pruneCertDir dir
         IO.FS.writeFile (dir ++ "/formula.cnf") cnf
         IO.FS.writeBinFile (dir ++ "/proof.lrat") proof
         pure (Json.str dir)
@@ -999,8 +1041,11 @@ end ProveCheck
 
 def main (args : List String) : IO UInt32 := do
   let sysroot ← IO.getEnv "LEAN_SYSROOT"
+  let checkVal (flag v : String) : Except String String :=
+    if v.isEmpty || v.startsWith "--" then .error s!"missing value for {flag}"
+    else .ok v
   let rec opts : List String → ProveCheck.Opts → Except String ProveCheck.Opts
-    | "--cadical" :: p :: r, o => opts r { o with cadical := p }
+    | "--cadical" :: p :: r, o => do let p ← checkVal "--cadical" p; opts r { o with cadical := p }
     | "--timeout" :: t :: r, o =>
       match t.toNat? with
       | some n => opts r { o with timeout := n }
@@ -1031,13 +1076,13 @@ def main (args : List String) : IO UInt32 := do
       | none => .error s!"invalid --jobs: {t}"
     | "--slice" :: r, o => opts r { o with slice := some true }
     | "--no-slice" :: r, o => opts r { o with slice := some false }
-    | "--only" :: pat :: r, o => opts r { o with only := o.only ++ [pat] }
-    | "--fc" :: fc :: r, o => opts r { o with fcs := o.fcs ++ [fc] }
-    | "--cert" :: d :: r, o => opts r { o with cert := some d }
-    | "--check-cert" :: d :: r, o => opts r { o with checkCert := some d }
-    | "--cache-dir" :: d :: r, o => opts r { o with cacheDir := some d }
-    | "--equiv" :: p :: r, o => opts r { o with equiv := some p }
-    | "--kernel2" :: k :: r, o => opts r { o with kernel2 := some k }
+    | "--only" :: pat :: r, o => do let pat ← checkVal "--only" pat; opts r { o with only := o.only ++ [pat] }
+    | "--fc" :: fc :: r, o => do let fc ← checkVal "--fc" fc; opts r { o with fcs := o.fcs ++ [fc] }
+    | "--cert" :: d :: r, o => do let d ← checkVal "--cert" d; opts r { o with cert := some d }
+    | "--check-cert" :: d :: r, o => do let d ← checkVal "--check-cert" d; opts r { o with checkCert := some d }
+    | "--cache-dir" :: d :: r, o => do let d ← checkVal "--cache-dir" d; opts r { o with cacheDir := some d }
+    | "--equiv" :: p :: r, o => do let p ← checkVal "--equiv" p; opts r { o with equiv := some p }
+    | "--kernel2" :: k :: r, o => do let k ← checkVal "--kernel2" k; opts r { o with kernel2 := some k }
     | a :: r, o =>
       if a.startsWith "-" then .error s!"unknown or incomplete option: {a}"
       else if o.spec.isEmpty then opts r { o with spec := a }
@@ -1053,6 +1098,10 @@ def main (args : List String) : IO UInt32 := do
   if o.spec.isEmpty || o.air.isEmpty then
     IO.eprintln usage
     return 2
+  if o.cert.isSome && o.checkCert.isSome then
+    IO.println (ProveCheck.result "error"
+      [("reason", Json.str "--cert and --check-cert cannot be combined")]).compress
+    return 0
   if !o.only.isEmpty && (o.cert.isSome || o.checkCert.isSome) then
     IO.println (ProveCheck.result "error"
       [("reason", Json.str "--only cannot be combined with --cert or --check-cert")]).compress

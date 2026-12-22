@@ -135,9 +135,10 @@ def ruleRequired (decider source : String) : Bool :=
     (source == "launch" || source == "diffexec" || source == "triage" || source == "op-cpu-check"))
 
 /-- Does `r.observed` witness `c.observed`? Triage records (`source = "triage"`) must carry an
-explicit non-empty observation tag (`"gpu-validation"` or `"neighbour-fill"`). -/
+explicit non-empty observation tag (`"gpu-validation"` or `"neighbour-fill"`), and `observed`
+records (`source = "observed"`) must carry the verified observation path matching `c.observed`. -/
 def observedMatches (r : Record) (c : Claim) : Bool :=
-  if r.observed.isEmpty then r.source != "triage"
+  if r.observed.isEmpty then r.source != "triage" && r.source != "observed"
   else r.observed == c.observed || (r.observed == "neighbour-fill" && c.observed == "fill")
 
 /-- Does seal record `r` witness claim `c`? -/

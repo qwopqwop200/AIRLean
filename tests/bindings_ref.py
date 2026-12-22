@@ -45,7 +45,9 @@ def pointer_targets(d: Dispatch, modes) -> set:
         out.add(f.get("target"))
     if out or declared is None:
         for r in (getattr(d, "resources", None) or []):
-            out.add(r.get("buffer_id") if isinstance(r, dict) else getattr(r, "buffer_id", None))
+            bid = r.get("buffer_id") if isinstance(r, dict) else getattr(r, "buffer_id", None)
+            if bid:
+                out.add(bid)
     out.discard(None)
     return out
 
@@ -150,7 +152,7 @@ def outputs(d: Dispatch, modes) -> dict:
             lo, hi = (b.extent if b.extent_src == "kernel-arg" else
                       (b.offset, b.alloc_length or b.offset + b.length))
             out[b.buffer_id] = (b.index, lo, hi, types.get(b.index))
-    if any(sum(1 for b in d.buffers if b.buffer_id == bid) > 1 for bid in out):
+    if any(sum(1 for b in d.buffers if b.buffer_id == bid) > 1 or bool(_tex_idx(d, bid)) for bid in out):
         return {}
     return out
 

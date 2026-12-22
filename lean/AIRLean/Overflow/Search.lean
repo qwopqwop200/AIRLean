@@ -221,7 +221,7 @@ structure Ctx where
   md : Std.HashMap String String
   cadical : String
   trace : Option IO.FS.Handle
-  allocaStores : Std.HashMap (String × Int) (Array Value) := {}
+  allocaStores : Std.HashMap (String × Int) (Nat × Array Value) := {}
   escapingAllocas : Std.HashSet String := {}
   /-- definitions being lowered, outermost first: past `MAX_DEPTH` the access is undecided (the
   Python search stopped at its recursion limit; a native stack overflow would end the run) -/
@@ -1002,7 +1002,7 @@ partial def v (val : Value) (env : EnvL) : M (Option Val) := do
       if c.depth ≥ MAX_DEPTH then bail "definition chain too deep"
       modifyThe St fun s => { s with memo := s.memo.insert key .prog }
       let r ← tryCatch (withReader (fun c => { c with depth := c.depth + 1 }) (instr ins env)) fun e => do
-        if let .bail _ := e then modifyThe St fun s => { s with memo := s.memo.erase key }
+        modifyThe St fun s => { s with memo := s.memo.erase key }
         throw e
       modifyThe St fun s => { s with memo := s.memo.insert key (.done r) }
       return r
@@ -1232,8 +1232,12 @@ partial def instr (ins : Instr) (env : EnvL) : M (Option Val) := do
 
 partial def disjointOr (ins : Instr) (a b : IntV) : M Bool := do
   let (a0, b0) := match ins.op with | .bin _ x y => (x, y) | _ => (.md "", .md "")
-  let cb ← isConstIV b
-  let ca ← isConstIV a
+  let constExact (x : IntV) : M Bool := do
+    if !(← isConstIV x) then return false
+    if !(← isConst x.E) then return false
+    return (← constValW x.E) == (← constVal x)
+  let cb ← constExact b
+  let ca ← constExact a
   if !cb && !ca then return false
   let c ← constVal (if cb then b else a)
   if c < 0 then return false
@@ -1263,7 +1267,7 @@ partial def shiftPair (ins : Instr) (env : EnvL) (k : Int) (w : Nat) : M (Option
   return some (IntV.mk' W x.E w mt x.eb false)
 
 partial def choice (vals : Array (Option Val)) : M (Option Val) := do
-  if vals.any (·.isNone) then return none
+  if vals.isEmpty || vals.any (·.isNone) then return none
   let vals := vals.map (·.get!)
   if vals.size == 1 then return some vals[0]!
   let tag := vals[0]!.tag
@@ -1516,13 +1520,16 @@ partial def load (_ins : Instr) (ty : Ty) (p0 : Value) (env : EnvL) : M (Option 
     if let some (.alloca name) := pv.root then
       if !c.escapingAllocas.contains name && (← isConstIV pv.off) then
         let off ← constVal pv.off
-        if let some stored := c.allocaStores.get? (name, off) then
-          if stored.size == 1 then
-            return ← v stored[0]! env
-          else if !stored.isEmpty then
-            let mut vals := #[]
-            for sv in stored do vals := vals.push (← v sv env)
-            return ← choice vals
+        if let some (sz, stored) := c.allocaStores.get? (name, off) then
+          let loadSz := match c.L.info ty with | .ok ti => ti.size | .error _ => 0
+          let rty := c.m.resolve ty
+          if loadSz == sz && stored.all (fun sv => c.m.resolve sv.ty == rty) then
+            if stored.size == 1 then
+              return ← v stored[0]! env
+            else if !stored.isEmpty then
+              let mut vals := #[]
+              for sv in stored do vals := vals.push (← v sv env)
+              return ← choice vals
     if let some (.param root) := pv.root then
       if pv.space == 2 then
         if ← isConstIV pv.off then
@@ -2301,7 +2308,7 @@ def analyzeKernel (m : Module) (kname : String) (cfg : Cfg') (clean definite : S
   let L := Layout.ofModule m
   -- Collect constant-offset stores to non-escaping stack allocas for load forwarding.
   let (allocaStores, escapingAllocas) :
-      Std.HashMap (String × Int) (Array Value) × Std.HashSet String := Id.run do
+      Std.HashMap (String × Int) (Nat × Array Value) × Std.HashSet String := Id.run do
     let mut slotOf : Std.HashMap String (String × Option Int) := {}
     for b in fn.blocks do
       for i in b.instrs do
@@ -2337,7 +2344,8 @@ def analyzeKernel (m : Module) (kname : String) (cfg : Cfg') (clean definite : S
             curTy := et
           | _ => return none
         return some off
-    for _ in [0:4] do
+    let totalIns : Nat := fn.blocks.foldl (fun acc b => acc + b.instrs.size) 0
+    for _ in [0:totalIns + 1] do
       let mut changed := false
       for b in fn.blocks do
         for i in b.instrs do
@@ -2348,7 +2356,8 @@ def analyzeKernel (m : Module) (kname : String) (cfg : Cfg') (clean definite : S
                   match bo, gepConstOff src idx with
                   | some b0, some d0 => (s, some (b0 + d0))
                   | _, _ => (s, none)
-              | .cast .bitcast (.local bn _) _ | .cast .addrspacecast (.local bn _) _ =>
+              | .cast .bitcast (.local bn _) _ | .cast .addrspacecast (.local bn _) _
+              | .freeze (.local bn _) =>
                 slotOf.get? bn
               | _ => none
             if let some x := derived then
@@ -2357,20 +2366,32 @@ def analyzeKernel (m : Module) (kname : String) (cfg : Cfg') (clean definite : S
                 changed := true
       if !changed then break
     let mut esc : Std.HashSet String := {}
-    let mut stores : Std.HashMap (String × Int) (Array Value) := {}
+    let mut slotStores : Std.HashMap String (Array (Int × Nat × Value)) := {}
     for b in fn.blocks do
       for i in b.instrs do
         match i.op with
+        | .select _ a b' =>
+          for v in [a, b'] do
+            if let .local vn _ := v then
+              if let some (s, _) := slotOf.get? vn then esc := esc.insert s
+        | .phi inc =>
+          for (v, _) in inc do
+            if let .local vn _ := v then
+              if let some (s, _) := slotOf.get? vn then esc := esc.insert s
         | .store val p _ =>
           if let .local vn _ := val then
             if let some (s, _) := slotOf.get? vn then esc := esc.insert s
           if let .local pn _ := p then
             if let some (s, off?) := slotOf.get? pn then
-              match off? with
-              | some off =>
-                let cur := stores.getD (s, off) #[]
-                stores := stores.insert (s, off) (cur.push val)
-              | none => esc := esc.insert s
+              match off?, L.info val.ty with
+              | some off, .ok ti =>
+                if ti.size > 0 then
+                  slotStores := slotStores.insert s ((slotStores.getD s #[]).push (off, ti.size, val))
+                else esc := esc.insert s
+              | _, _ => esc := esc.insert s
+        | .atomicrmw _ p _ _ | .cmpxchg p _ _ _ _ _ =>
+          if let .local pn _ := p then
+            if let some (s, _) := slotOf.get? pn then esc := esc.insert s
         | .call callee _ args _ =>
           let skip := ["llvm.lifetime", "llvm.dbg", "llvm.assume", "air.is_uniform"].any
             (fun q => callee.startsWith q)
@@ -2379,6 +2400,21 @@ def analyzeKernel (m : Module) (kname : String) (cfg : Cfg') (clean definite : S
               if let .local an _ := a then
                 if let some (s, _) := slotOf.get? an then esc := esc.insert s
         | _ => pure ()
+    let mut stores : Std.HashMap (String × Int) (Nat × Array Value) := {}
+    for (s, stArr) in slotStores.toList do
+      if esc.contains s then continue
+      for hi : i in [0:stArr.size] do
+        let (off, sz, val) := stArr[i]
+        let mut badOverlap := false
+        for hj : j in [0:stArr.size] do
+          if i != j then
+            let (off2, sz2, _) := stArr[j]
+            if off < off2 + sz2 && off2 < off + sz && (off != off2 || sz != sz2) then
+              badOverlap := true
+              break
+        if !badOverlap then
+          let cur := ((stores.get? (s, off)).map (·.2)).getD #[]
+          stores := stores.insert (s, off) (sz, cur.push val)
     return (stores, esc)
   let ctx : Ctx := {
     m := m

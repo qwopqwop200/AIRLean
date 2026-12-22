@@ -458,7 +458,10 @@ partial def toValT (L : Layout) (t : Ty) (v : SV) : Option Val :=
     if fs.length != es.size then none else
     ((fs.toArray.zip es).mapM fun (f, x) => toValT L f x).map .agg
   | .ptr _ as, .p uid (.i off) => if uid < ALLOCA_UID0 then some (.ptr as ⟨uid, sextInt off 64⟩) else none
-  | .int w, .i n => some (.int w (UInt64.ofNat n))
+  | .int w, .i n =>
+    if w ≤ 64 then some (.int w (UInt64.ofNat n))
+    else if okWide w then some (wideOfNat w n)
+    else none
   | .float k, .f _ b => some (.flt k b)
   | _, _ => none
 
@@ -1361,6 +1364,9 @@ def amemStore (m : AMem) (off : SV) (t : Ty) (v : SV) (p : Poi) (align : Option 
           if !same then
             m := m.cut o (o + n)
             m := { m with cells := m.cells.insert o { n, lt, v := ← fresh lt, p := ← pmerge p cl.p, stamp := ← newStamp } }
+          else if !p.isEmpty then
+            let np ← pmerge (← pguard p cond) (← pguard cl.p (← tm (notT cond)))
+            m := { m with cells := m.cells.insert o { cl with p := np, stamp := ← newStamp } }
         | none, _ =>
           m := m.cut o (o + n)
           m := { m with cells := m.cells.insert o { n, lt, v := ← fresh lt, p := ← pmerge p #[], stamp := ← newStamp } }
@@ -1598,8 +1604,14 @@ def setupThreads : EM Unit := do
     tg := tg.push tgk; lid := lid.push lidk; tsz := tsz.push tszk
     tpg := tpg.push tpgk; gsz := gsz.push gk
   let tidx ← b .add lid[0]! (← b .mul tsz[0]! (← b .add lid[1]! (← b .mul tsz[1]! lid[2]!)))
-  let nthr ← b .mul (← b .mul tsz[0]! tsz[1]!) tsz[2]!
-  let dthr ← b .mul (← b .mul Tv[0]! Tv[1]!) Tv[2]!
+  let tsz0_64 ← tm (resize tsz[0]! 32 64)
+  let tsz1_64 ← tm (resize tsz[1]! 32 64)
+  let tsz2_64 ← tm (resize tsz[2]! 32 64)
+  let nthr64 ← b .mul (← b .mul tsz0_64 tsz1_64 64) tsz2_64 64
+  let tv0_64 ← tm (resize Tv[0]! 32 64)
+  let tv1_64 ← tm (resize Tv[1]! 32 64)
+  let tv2_64 ← tm (resize Tv[2]! 32 64)
+  let dthr64 ← b .mul (← b .mul tv0_64 tv1_64 64) tv2_64 64
   let lane ← b .urem tidx (.i SIMD)
   let mut pos := #[]
   for k in [0:3] do pos := pos.push (← b .add (← b .mul tg[k]! Tv[k]!) lid[k]!)
@@ -1609,12 +1621,12 @@ def setupThreads : EM Unit := do
     ("dispatch_threads_per_threadgroup", Tv), ("threadgroups_per_grid", tpg),
     ("threads_per_grid", gsz), ("grid_origin", #[.i 0, .i 0, .i 0]), ("grid_size", gsz)]
   let sgi ← b .udiv tidx (.i SIMD)
-  let sgn ← b .udiv (← b .add nthr (.i (SIMD - 1))) (.i SIMD)
-  let dsgn ← b .udiv (← b .add dthr (.i (SIMD - 1))) (.i SIMD)
+  let sgn ← tm (truncV (← b .udiv (← b .add nthr64 (.i (SIMD - 1)) 64) (.i SIMD) 64) 64 32)
+  let dsgn ← tm (truncV (← b .udiv (← b .add dthr64 (.i (SIMD - 1)) 64) (.i SIMD) 64) 64 32)
   let qi ← b .urem tidx (.i 4)
   let qgi ← b .udiv tidx (.i 4)
-  let qgn ← b .udiv (← b .add nthr (.i 3)) (.i 4)
-  let dqgn ← b .udiv (← b .add dthr (.i 3)) (.i 4)
+  let qgn ← tm (truncV (← b .udiv (← b .add nthr64 (.i 3) 64) (.i 4) 64) 64 32)
+  let dqgn ← tm (truncV (← b .udiv (← b .add dthr64 (.i 3) 64) (.i 4) 64) 64 32)
   let bi1 : Std.HashMap String SV := Std.HashMap.ofList [
     ("thread_index_in_threadgroup", tidx), ("thread_index_in_simdgroup", lane),
     ("simdgroup_index_in_threadgroup", sgi), ("simdgroups_per_threadgroup", sgn),

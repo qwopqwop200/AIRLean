@@ -90,14 +90,25 @@ def setupArgs (sp : Spec) (E : Env) (mod : Module) (L : Layout) (kfn : Function)
     args := args.push (.val (← okR (Eval.build mod zeroLeaf 32 p.ty)))
   let mut s := s
   let mut bufs : Array KernelArg := #[]
+  let mut activeTg : Std.HashSet Nat := {}
+  let mut activeBuf : Std.HashSet Nat := {}
+  for ka in ki.args do
+    if !ka.unused then
+      match ka.kind with
+      | .threadgroup => activeTg := activeTg.insert (ka.location.getD 0)
+      | .buffer => activeBuf := activeBuf.insert (ka.location.getD 0)
+      | _ => pure ()
   let mut seenTg : Std.HashSet Nat := {}
   let mut seenBuf : Std.HashSet Nat := {}
+  let mut tgBySlot : Std.HashMap Nat Ptr := {}
+  let mut bufBySlot : Std.HashMap Nat Ptr := {}
   for ka in ki.args do
     let some p := params[ka.index]? | throw "kernel argument index"
     match ka.kind with
     | .buffer => bufs := bufs.push ka
     | .threadgroup =>
       let idx := ka.location.getD 0
+      if ka.unused && activeTg.contains idx then continue
       let size := sp.tgmem.find? (·.1 == idx) |>.map (·.2)
       if size.isNone && ka.unused then continue
       if !ka.unused then
@@ -105,16 +116,21 @@ def setupArgs (sp : Spec) (E : Env) (mod : Module) (L : Layout) (kfn : Function)
           throw s!"duplicate active threadgroup_memory {idx} argument"
         seenTg := seenTg.insert idx
       let some size := size | throw s!"threadgroup_memory {idx} is not given"
-      let (s', q) := s.alloc .threadgroup 3 size (name := s!"threadgroup({idx})")
-      s := { s' with tgAllocs := s'.tgAllocs.push q.alloc }
       let as := match L.resolve p.ty with | .ptr _ as => as | _ => 3
-      args := args.set! ka.index (.val (.ptr as q))
+      match tgBySlot.get? idx with
+      | some q => args := args.set! ka.index (.val (.ptr as q))
+      | none =>
+        let (s', q) := s.alloc .threadgroup 3 size (name := s!"threadgroup({idx})")
+        s := { s' with tgAllocs := s'.tgAllocs.push q.alloc }
+        tgBySlot := tgBySlot.insert idx q
+        args := args.set! ka.index (.val (.ptr as q))
     | .builtin => args := args.set! ka.index (.builtin (ka.builtin.getD "") (L.resolve p.ty))
     | _ => if !ka.unused then throw s!"kernel argument {ka.name} of an unsupported kind"
   for ka in bufs do
     let p := params[ka.index]!
     let as := match L.resolve p.ty with | .ptr _ as => as | _ => 1
     let idx := ka.location.getD 0
+    if ka.unused && activeBuf.contains idx then continue
     if !ka.unused then
       if seenBuf.contains idx then
         throw s!"duplicate active buffer({idx}) argument"
@@ -124,10 +140,14 @@ def setupArgs (sp : Spec) (E : Env) (mod : Module) (L : Layout) (kfn : Function)
       if ka.unused then continue
       throw s!"buffer({idx}) ({ka.name}) is not in the spec"
     | some b =>
-      let data ← fixedBytes E b
-      let (s', q) := s.alloc (.buffer idx) as (b.count * b.ty.size) data (name := b.name)
-      s := { s' with bufAt := s'.bufAt.push (b, as, q.alloc) }
-      args := args.set! ka.index (.val (.ptr as q))
+      match bufBySlot.get? idx with
+      | some q => args := args.set! ka.index (.val (.ptr as q))
+      | none =>
+        let data ← fixedBytes E b
+        let (s', q) := s.alloc (.buffer idx) as (b.count * b.ty.size) data (name := b.name)
+        s := { s' with bufAt := s'.bufAt.push (b, as, q.alloc) }
+        bufBySlot := bufBySlot.insert idx q
+        args := args.set! ka.index (.val (.ptr as q))
   for b in sp.bufs do
     unless s.bufAt.any (·.1.name == b.name) do throw s!"buffer {b.name}: no argument of the kernel is [[buffer({b.slot})]]"
   pure (s, args)
@@ -159,7 +179,7 @@ def baseEnv (sp : Spec) (ftz : Bool) : Except String Env := do
     { bufs := sp.bufs, allocOf := fun _ => none, byte := fun _ _ => throw "no memory", ftz }
   for (x, e) in sp.consts do
     match (elabE E e).run default with
-    | .ok (⟨.int _ _, .imm v⟩, _) => E := { E with vars := (x, v) :: E.vars }
+    | .ok (⟨.int w s, .imm v⟩, _) => E := { E with vars := (x, .int w s, v) :: E.vars }
     | .ok _ => throw s!"const {x}: not an integer constant"
     | .error err => throw s!"const {x}: {err}"
   pure E
@@ -407,6 +427,8 @@ def mkCtx (sp : Spec) (mod : Module) (cap : Nat)
   let some kfi := prog.find? sp.kernel | throw "kernel not compiled"
   let G := sp.grid
   let T := sp.tg
+  if G.x == 0 || G.y == 0 || G.z == 0 then throw "grid dimension 0"
+  if T.x == 0 || T.y == 0 || T.z == 0 then throw "threadgroup dimension 0"
   let tpg : Dim3 := ⟨(G.x + T.x - 1) / T.x, (G.y + T.y - 1) / T.y, (G.z + T.z - 1) / T.z⟩
   let mut groups := #[]
   for z in [0:tpg.z] do

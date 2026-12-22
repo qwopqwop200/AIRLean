@@ -76,10 +76,11 @@ def malformed (what : String) : Option String := some s!"malformed details: {wha
 /-! ## The allow-rules, per producer (formerly Python's findings.RULES) -/
 
 /-- `dispatch.not_interpreted`: words of the origin for what the recorder could not capture,
-other than bound textures, which the interpreter models. -/
+other than bound textures and raytracing, which the interpreter models. -/
 def notInterpreted (origin : String) : List String :=
   (words origin).filter fun w =>
-    w.toList.reverse.take 13 == "(unsupported)".toList.reverse && w != "textures-bound(unsupported)"
+    w.toList.reverse.take 13 == "(unsupported)".toList.reverse &&
+      w != "textures-bound(unsupported)" && w != "raytracing(unsupported)"
 
 /-- An interpreter OOB made CONFIRMED by a GPU replay (formerly Python's findings._promoted). -/
 def promoted (f : Finding) : Option String :=
@@ -158,11 +159,13 @@ threadgroups launched) of every grid axis (of the first three) whose thread coun
 threads (`dispatchThreads`), else threadgroups; `T` the threads per threadgroup on the axis
 (missing axes 1, at least 1). -/
 def gridLosses (grid tpt : List Int) (threads : Bool) : List (Int × Int) :=
-  let tpg := if threads then grid else List.zipWith (· * ·) grid tpt
-  let t3 := (tpt ++ [1, 1, 1]).take 3
-  ((tpg.take 3).zip t3).filterMap fun (n, t) =>
-    if n ≥ gridAxisWrap then some (ceilDiv (n % gridAxisWrap) (max 1 t), ceilDiv n (max 1 t))
-    else none
+  if !(grid.all (· > 0) && tpt.all (· > 0)) then []
+  else
+    let tpg := if threads then grid else List.zipWith (· * ·) grid tpt
+    let t3 := (tpt ++ [1, 1, 1]).take 3
+    ((tpg.take 3).zip t3).filterMap fun (n, t) =>
+      if n ≥ gridAxisWrap then some (ceilDiv (n % gridAxisWrap) (max 1 t), ceilDiv n (max 1 t))
+      else none
 
 /-- A grid-axis-wrap DEFINITE needs a recorded grid (`details.grid`, `tpt`, `kind`, copied from
 the recorded launch) with an axis of at least 2^32 threads on which fewer threadgroups execute
@@ -173,9 +176,13 @@ def launchRule (f : Finding) : Option String :=
     some s!"check_launch gives only DEFINITE launch-limit, not {f.tier} {f.kind}"
   else if !pyEq (f.d "rule") (.str "grid-axis-wrap") then
     some "check_launch finding must name rule grid-axis-wrap"
+  else if !(pyEq (f.d "kind") (.str "threads") || pyEq (f.d "kind") (.str "threadgroups")) then
+    malformed "kind must be 'threads' or 'threadgroups'"
   else match intList (f.d "grid"), intList (f.d "tpt") with
     | some g, some t =>
-      if (gridLosses g t (pyEq (f.d "kind") (.str "threads"))).any fun p =>
+      if !(g.all (· > 0) && t.all (· > 0)) then
+        malformed "grid and tpt must be positive integers"
+      else if (gridLosses g t (pyEq (f.d "kind") (.str "threads"))).any fun p =>
           pyEq (.num p.1) (f.d "threadgroups_executed") && pyEq (.num p.2) (f.d "threadgroups_launched") &&
             decide (p.1 < p.2)
       then none else some "the recorded grid loses no threadgroups, or not the reported ones"
@@ -351,7 +358,7 @@ def sigList (d : Json) : Option (List Bool) := do
   let els := match get d "elements" with | .arr a => a.toList | _ => []
   let sigs := els.map fun e => truthy (get e "signature")
   let n ← if truthy (get d "n_elements") then int? (get d "n_elements") else some (els.length : Int)
-  pure (sigs ++ if sigs.isEmpty then [] else List.replicate (n - els.length).toNat (sigs.getLastD false))
+  pure (sigs ++ if sigs.isEmpty then [] else List.replicate (min (n - els.length).toNat 2) (sigs.getLastD false))
 
 /-- The caps of a finding's details, as strings (`caps or []`). -/
 def capList (d : Json) : Option (List Json) :=
@@ -439,17 +446,17 @@ def liveRule (f : Finding) : Option String :=
 def nonInterferenceRule (f : Finding) : Option String :=
   if f.tier != CONFIRMED || f.kind != "outside-view-read" then
     some s!"non-interference gives no {f.tier} {f.kind}"
-  else if !truthy (f.d "inputs_exact") then some "inputs are not exact"
-  else if !truthy (f.d "abab_stable") then some "A/B/A/B fills are not stable"
+  else if !isTrue (f.d "inputs_exact") then some "inputs are not exact"
+  else if !isTrue (f.d "abab_stable") then some "A/B/A/B fills are not stable"
   else if !pyEq (f.d "fresh") (.str "REPRODUCED") then some "not reproduced in a fresh process"
   else none
 
 def layoutReplayRule (f : Finding) : Option String :=
   if f.tier != CONFIRMED || f.kind != "layout-mismatch" then
     some s!"layout-replay gives no {f.tier} {f.kind}"
-  else if !truthy (f.d "exact_op") then some "op is not exact"
+  else if !isTrue (f.d "exact_op") then some "op is not exact"
   else if truthy (f.d "specials") then some "inputs contain NaN/Inf"
-  else if !truthy (f.d "abab_stable") then some "A/B/A/B runs are not stable"
+  else if !isTrue (f.d "abab_stable") then some "A/B/A/B runs are not stable"
   else if !pyEq (f.d "fresh") (.str "REPRODUCED") then some "not reproduced in a fresh process"
   else none
 
@@ -457,7 +464,7 @@ def buildFailRule (f : Finding) : Option String :=
   if f.tier != DEFINITE || f.kind != "kernel-build-failed" then
     some s!"build-fail gives no {f.tier} {f.kind}"
   else if truthy (f.d "apple") then some "Apple library or caller is capped at SUSPECT"
-  else if !truthy (f.d "matched_exit") then some "program did not exit with the build failure error"
+  else if !isTrue (f.d "matched_exit") then some "program did not exit with the build failure error"
   else none
 
 def opCpuCheckRule (f : Finding) : Option String :=
@@ -728,7 +735,9 @@ def When.ofJson : Json → Except String When
     | [("named_number", .arr #[.str p, .str q])] => pure (.namedNumber p q)
     | [("named_kernel_number", .arr #[.str n, .str t, m])] =>
       match int? m with
-      | some (.ofNat k) => pure (.namedKernelNumber n t k)
+      | some (.ofNat k) =>
+        if k == 0 then throw s!"when: zero modulus: {j.compress}"
+        else pure (.namedKernelNumber n t k)
       | _ => throw s!"when: not a count: {j.compress}"
     | [("signature", .str s)] => pure (.signature s)
     | _ => throw s!"when: unknown condition {j.compress}"
@@ -879,7 +888,7 @@ def whenHolds (f : Finding) : When → Bool
   | .deviceOnly => !startsWith (if truthy f.address then pyStr f.address else "") "threadgroup"
   | .namedNumber pre post => numberMatch pre post f.message
   | .namedKernelNumber name tag m =>
-    contains f.message name && (numberAfter tag f.kernel).any (· % m != 0)
+    m != 0 && contains f.message name && (numberAfter tag f.kernel).any (· % m != 0)
   | .signature sig =>
     match get f.details "signature" with
     | .arr a => pyIn (.str sig) a.toList
@@ -1044,12 +1053,14 @@ whose thread count is at least 2^32. -/
 theorem gridLosses_wrap {g t : List Int} {th : Bool} {p : Int × Int} (hp : p ∈ gridLosses g t th) :
     ∃ n ∈ (if th then g else List.zipWith (· * ·) g t).take 3, gridAxisWrap ≤ n := by
   unfold gridLosses at hp
-  rw [List.mem_filterMap] at hp
-  obtain ⟨⟨n, T⟩, hm, he⟩ := hp
-  refine ⟨n, (List.of_mem_zip hm).1, ?_⟩
-  by_cases hn : n ≥ gridAxisWrap
-  · exact hn
-  · simp [hn] at he
+  split at hp
+  · cases hp
+  · rw [List.mem_filterMap] at hp
+    obtain ⟨⟨n, T⟩, hm, he⟩ := hp
+    refine ⟨n, (List.of_mem_zip hm).1, ?_⟩
+    by_cases hn : n ≥ gridAxisWrap
+    · exact hn
+    · simp [hn] at he
 
 /-- A grid-axis-wrap DEFINITE passes only when the recorded grid has an axis of at least 2^32
 threads on which fewer threadgroups execute than are launched, and the finding reports those
@@ -1072,15 +1083,21 @@ theorem launch_pass (f : Finding) (hs : source f = .str "launch") (ha : appleCod
     · cases h
     · rename_i _hrule
       split at h
-      · rename_i g t hg htp
-        refine ⟨g, t, hg, htp, ?_⟩
-        split at h
-        · rename_i hl
-          obtain ⟨p, hp, hq⟩ := List.any_eq_true.mp hl
-          simp only [Bool.and_eq_true, decide_eq_true_eq] at hq
-          exact ⟨p, hp, hq.2, hq.1.1, hq.1.2⟩
-        · cases h
       · cases h
+      · rename_i _hkind
+        split at h
+        · rename_i g t hg htp
+          refine ⟨g, t, hg, htp, ?_⟩
+          split at h
+          · cases h
+          · rename_i _hpos
+            split at h
+            · rename_i hl
+              obtain ⟨p, hp, hq⟩ := List.any_eq_true.mp hl
+              simp only [Bool.and_eq_true, decide_eq_true_eq] at hq
+              exact ⟨p, hp, hq.2, hq.1.1, hq.1.2⟩
+            · cases h
+        · cases h
 
 /-- The nondeterminism race passes only with exact inputs and a buffer that differed. -/
 theorem gpu_nondeterminism_pass (f : Finding) (hs : source f = .str "gpu-nondeterminism")

@@ -206,10 +206,10 @@ def main : IO UInt32 := do
   repeat
     let line ← stdin.getLine
     if line.isEmpty then break
-    let line := line.trimAsciiEnd.toString
+    let line := line.trimAscii.toString
     match line.splitOn " " |>.filter (· ≠ "") with
     | [] => pure ()
-    | "dl" :: _ => L := Layout.parse (line.drop 3).toString; stdout.putStrLn "ok"; stdout.flush
+    | "dl" :: _ => L := Layout.parse (line.drop 2).toString.trimAscii.toString; stdout.putStrLn "ok"; stdout.flush
     | "type" :: name :: rest =>
       match ty.run rest with
       | .ok (t, _) => L := { L with types := (name, t) :: L.types }; stdout.putStrLn "ok"; stdout.flush

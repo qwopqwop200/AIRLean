@@ -198,6 +198,7 @@ def main (args : List String) : IO UInt32 := do
       let h := Sha256.hash b
       out.putStrLn (if piecewise b == h then Sha256.hex h else "error incremental")
     | .error e => out.putStrLn s!"error {e}"
+    out.flush
   | ["inflate"] => eachLine fun l => do
     match l.splitOn " " with
     | [n, h] => match n.toNat?, Codec.unhex h with
@@ -206,6 +207,7 @@ def main (args : List String) : IO UInt32 := do
         | .error e => out.putStrLn s!"error {e}"
       | _, _ => out.putStrLn "error bad input"
     | _ => out.putStrLn "error bad input"
+    out.flush
   | _ =>
     IO.eprintln "usage: recread dump|trace|launches|sigs|obs|gaps REC... | recread before REC | recread sha256 | recread inflate"
     return 2

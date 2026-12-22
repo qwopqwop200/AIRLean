@@ -109,6 +109,7 @@ def answers (j : Json) : IO (List (String × Json)) := do
       fun (a, b, c, d) => #[a, b, c, d])
   let noop (r : Json) : IO Json := do
     let sides ← (← IO.ofExcept r.getArr?).mapM readSide
+    if sides.any (·.isNone) then return toJson (0 : Nat)
     return toJson (noopBytes (sides.filterMap id))
   return (← each "perf_dead" dead) ++ (← each "perf_noop" noop)
 

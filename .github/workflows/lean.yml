@@ -53,7 +53,9 @@ jobs:
         run: lake env lean AxiomAudit.lean
       - name: Independent kernel proof re-check (leanchecker)
         working-directory: lean
-        run: lake env leanchecker AIRLean
+        run: |
+          lake env leanchecker AIRLean
+          lake env leanchecker Cmd
       - name: Compiled vs interpreted decider golden cross-check
         run: python3 scripts/lean_interp_crosscheck.py
       - name: Proof-killed Lean mutant subset (8 mutants, 7 deciders)

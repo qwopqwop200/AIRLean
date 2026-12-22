@@ -2741,6 +2741,10 @@ def laneOn (act : Array (Option (Array Shd × Bool))) (l : Nat) : Bool :=
 def laneOpnd (act : Array (Option (Array Shd × Bool))) (l i : Nat) : Shd :=
   match act[l]? with | some (some (s, _)) => s.getD i .exact | _ => .exact
 
+/-- Path-taint lookup matching `CollSh.collShs`. -/
+def lanePt (act : Array (Option (Array Shd × Bool))) (l : Nat) : Bool :=
+  match act[l]? with | some (some (_, p)) => p | _ => false
+
 private theorem foldl_set!_const_size (l : List Nat) (v : Shd) (a : Array Shd) :
     (l.foldl (fun o x => o.set! x v) a).size = a.size := by
   induction l generalizing a with
@@ -2781,25 +2785,26 @@ theorem collShs_reduce_bitsExact (c : Group.Coll) (line : Nat) (vlen : Option Na
   have hW : W = 4 ∨ W = 32 := by dsimp only [W]; cases c.quad <;> simp [Group.SIMD]
   have hdiv_lt : l / W < Group.SIMD / W := by
     rcases hW with hW | hW <;> rw [hW] <;> simp [Group.SIMD] at hl ⊢ <;> omega
+  let redSh (lanes : List Nat) : Sh :=
+    let s0 := lanes.foldl (fun a m => CollSh.comb a (laneOpnd act m 0).summary) {}
+    if lanes.any (lanePt act) then s0.raise else s0
   have hstep_red : ∀ (out0 : Array Shd), out0.size = Group.SIMD →
       let out := (List.range' 0 (Group.SIMD / W)).foldl (fun out gi =>
         let lanes := (List.range' (gi * W) W).filter (laneOn act)
-        let s : Shd := .one (lanes.foldl (fun a m => CollSh.comb a (laneOpnd act m 0).summary) {})
+        let s : Shd := .one (redSh lanes)
         lanes.foldl (fun o j => o.set! j s) out) out0
       ∃ hsz : out.size = Group.SIMD,
-        out[l]'(by omega) = .one (((List.range' ((l / W) * W) W).filter (laneOn act)).foldl
-          (fun a m => CollSh.comb a (laneOpnd act m 0).summary) {}) := by
+        out[l]'(by omega) = .one (redSh ((List.range' ((l / W) * W) W).filter (laneOn act))) := by
     intro out0 hout0
     suffices ∀ (gs : List Nat) (o : Array Shd) (ho : o.size = Group.SIMD),
         (∀ gi ∈ gs, gi < Group.SIMD / W) →
         let res := gs.foldl (fun out gi =>
           let lanes := (List.range' (gi * W) W).filter (laneOn act)
-          let s : Shd := .one (lanes.foldl (fun a m => CollSh.comb a (laneOpnd act m 0).summary) {})
+          let s : Shd := .one (redSh lanes)
           lanes.foldl (fun o j => o.set! j s) out) o
         ∃ hsz : res.size = Group.SIMD,
           res[l]'(by omega) =
-            if l / W ∈ gs then .one (((List.range' ((l / W) * W) W).filter (laneOn act)).foldl
-              (fun a m => CollSh.comb a (laneOpnd act m 0).summary) {})
+            if l / W ∈ gs then .one (redSh ((List.range' ((l / W) * W) W).filter (laneOn act)))
             else o[l]'(by omega) by
       obtain ⟨hsz, hget⟩ := this (List.range' 0 (Group.SIMD / W)) out0 hout0
         (fun gi hgi => by rw [List.mem_range'] at hgi; omega)
@@ -2812,7 +2817,7 @@ theorem collShs_reduce_bitsExact (c : Group.Coll) (line : Nat) (vlen : Option Na
       intro o ho hbd
       simp only [List.foldl_cons, List.mem_cons]
       let lanes := (List.range' (g * W) W).filter (laneOn act)
-      let s : Shd := .one (lanes.foldl (fun a m => CollSh.comb a (laneOpnd act m 0).summary) {})
+      let s : Shd := .one (redSh lanes)
       have ho1 : (lanes.foldl (fun o j => o.set! j s) o).size = Group.SIMD := by
         rw [foldl_set!_const_size, ho]
       obtain ⟨hsz, hget⟩ := ih _ ho1 (fun gi hgi => hbd gi (List.mem_cons_of_mem _ hgi))
@@ -2843,7 +2848,7 @@ theorem collShs_reduce_bitsExact (c : Group.Coll) (line : Nat) (vlen : Option Na
   have hcoll_eq : collShs c line vlen act ids =
       (List.range' 0 (Group.SIMD / W)).foldl (fun out gi =>
         let lanes := (List.range' (gi * W) W).filter (laneOn act)
-        let s : Shd := .one (lanes.foldl (fun a m => CollSh.comb a (laneOpnd act m 0).summary) {})
+        let s : Shd := .one (redSh lanes)
         lanes.foldl (fun o j => o.set! j s) out) (Array.replicate Group.SIMD .exact) := by
     unfold collShs
     cases hk' : c.kind <;> simp only [hk'] at hkind
@@ -2852,29 +2857,31 @@ theorem collShs_reduce_bitsExact (c : Group.Coll) (line : Nat) (vlen : Option Na
       rw [forIn_range_congr [:Group.SIMD / W] (Array.replicate Group.SIMD Shd.exact) _
         (fun gi out => ForInStep.yield (
           let lanes := (List.range' (gi * W) W).filter (laneOn act)
-          let s : Shd := .one (lanes.foldl (fun a m => CollSh.comb a (laneOpnd act m 0).summary) {})
+          let s : Shd := .one (redSh lanes)
           lanes.foldl (fun o j => o.set! j s) out))
         (fun gi out => by
-          dsimp only [W, laneOn, laneOpnd]
+          dsimp only [W, redSh, laneOn, laneOpnd, lanePt]
           rw [list_forIn_yield_eq_foldl]; rfl)]
       exact forIn_range_eq_foldl (Group.SIMD / W) (Array.replicate Group.SIMD Shd.exact) _
   rw [hcoll_eq] at hex
   obtain ⟨hsz, hget⟩ := hstep_red (Array.replicate Group.SIMD .exact) (by simp)
   have hgd : ((List.range' 0 (Group.SIMD / W)).foldl (fun out gi =>
         let lanes := (List.range' (gi * W) W).filter (laneOn act)
-        let s : Shd := .one (lanes.foldl (fun a m => CollSh.comb a (laneOpnd act m 0).summary) {})
+        let s : Shd := .one (redSh lanes)
         lanes.foldl (fun o j => o.set! j s) out) (Array.replicate Group.SIMD .exact)).getD l .exact =
-      .one (((List.range' ((l / W) * W) W).filter (laneOn act)).foldl
-        (fun a m => CollSh.comb a (laneOpnd act m 0).summary) {}) := by
+      .one (redSh ((List.range' ((l / W) * W) W).filter (laneOn act))) := by
     rw [Array.getD, dite_eq_left_of_eq_true (eq_true (by omega))]
     exact hget
   rw [hgd, Shd.allBitsExact_one] at hex
-  have hall := (foldl_comb_bitsExact (fun m => (laneOpnd act m 0).summary) _ {} hex).2
-  apply hall k
-  simp only [List.mem_filter, List.mem_range', hkon, and_true]
-  refine ⟨k % W, ?_, ?_⟩
-  · rcases hW with hW | hW <;> rw [hW] <;> omega
-  · have := Nat.div_add_mod k W; rw [Nat.mul_comm, hgrp] at this; omega
+  dsimp only [redSh] at hex
+  split at hex
+  · simp [Sh.raise, Sh.bitsExact] at hex
+  · have hall := (foldl_comb_bitsExact (fun m => (laneOpnd act m 0).summary) _ {} hex).2
+    apply hall k
+    simp only [List.mem_filter, List.mem_range', hkon, and_true]
+    refine ⟨k % W, ?_, ?_⟩
+    · rcases hW with hW | hW <;> rw [hW] <;> omega
+    · have := Nat.div_add_mod k W; rw [Nat.mul_comm, hgrp] at this; omega
 
 /-- Soundness of `CollSh.collShs` for inclusive and exclusive scans: if active lane `l` receives
 exact bits, then every active lane `k` in the same group with `k ≤ l` (inclusive) or `k < l`
@@ -2892,10 +2899,13 @@ theorem collShs_scan_bitsExact (c : Group.Coll) (line : Nat) (vlen : Option Nat)
   have hW : W = 4 ∨ W = 32 := by dsimp only [W]; cases c.quad <;> simp [Group.SIMD]
   have hdiv_lt : l / W < Group.SIMD / W := by
     rcases hW with hW | hW <;> rw [hW] <;> simp [Group.SIMD] at hl ⊢ <;> omega
+  let laneSh (m : Nat) : Sh :=
+    let op := (laneOpnd act m 0).summary
+    if lanePt act m then op.raise else op
   let scanGroup (o : Array Shd) (gi : Nat) : Array Shd :=
     (((List.range' (gi * W) W).filter (laneOn act)).foldl (fun (st : Array Shd × Sh) j =>
       let excl := st.2
-      let acc := CollSh.comb st.2 (laneOpnd act j 0).summary
+      let acc := CollSh.comb st.2 (laneSh j)
       (st.1.set! j (.one (if incl then acc else excl)), acc)) (o, {})).1
   have hcoll_eq : collShs c line vlen act ids =
       (List.range' 0 (Group.SIMD / W)).foldl scanGroup (Array.replicate Group.SIMD .exact) := by
@@ -2905,20 +2915,20 @@ theorem collShs_scan_bitsExact (c : Group.Coll) (line : Nat) (vlen : Option Nat)
     rw [forIn_range_congr [:Group.SIMD / W] (Array.replicate Group.SIMD Shd.exact) _
       (fun gi out => ForInStep.yield (scanGroup out gi))
       (fun gi out => by
-        dsimp only [scanGroup, W, laneOn, laneOpnd]
+        dsimp only [scanGroup, W, laneOn, laneOpnd, lanePt, laneSh]
         rw [list_forIn_yield_eq_foldl]; rfl)]
     exact forIn_range_eq_foldl (Group.SIMD / W) (Array.replicate Group.SIMD Shd.exact) scanGroup
   have hscan_list : ∀ (lanes : List Nat) (o : Array Shd) (acc : Sh) (ho : o.size = Group.SIMD),
       lanes.Pairwise (· < ·) →
       let res := lanes.foldl (fun (st : Array Shd × Sh) j =>
         let excl := st.2
-        let acc := CollSh.comb st.2 (laneOpnd act j 0).summary
+        let acc := CollSh.comb st.2 (laneSh j)
         (st.1.set! j (.one (if incl then acc else excl)), acc)) (o, acc)
       ∃ hsz : res.1.size = Group.SIMD,
         (∀ j (hj : j < Group.SIMD), j ∉ lanes → res.1[j]'(by omega) = o[j]'(by omega)) ∧
         (∀ j (hj : j < Group.SIMD), j ∈ lanes →
           res.1[j]'(by omega) = .one ((lanes.filter fun m => if incl then m ≤ j else m < j).foldl
-            (fun a m => CollSh.comb a (laneOpnd act m 0).summary) acc)) := by
+            (fun a m => CollSh.comb a (laneSh m)) acc)) := by
     intro lanes
     induction lanes with
     | nil =>
@@ -2928,7 +2938,7 @@ theorem collShs_scan_bitsExact (c : Group.Coll) (line : Nat) (vlen : Option Nat)
       intro o acc ho hpw
       simp only [List.pairwise_cons] at hpw
       obtain ⟨hgt, hpw'⟩ := hpw
-      let acc1 := CollSh.comb acc (laneOpnd act x 0).summary
+      let acc1 := CollSh.comb acc (laneSh x)
       let o1 := o.set! x (.one (if incl then acc1 else acc))
       have ho1 : o1.size = Group.SIMD := by simp [o1, ho]
       obtain ⟨hsz, hnot, hmem⟩ := ih o1 acc1 ho1 hpw'
@@ -2974,7 +2984,7 @@ theorem collShs_scan_bitsExact (c : Group.Coll) (line : Nat) (vlen : Option Nat)
         res[l]'(by omega) =
           if l / W ∈ gs then
             .one ((((List.range' ((l / W) * W) W).filter (laneOn act)).filter fun m =>
-              if incl then m ≤ l else m < l).foldl (fun a m => CollSh.comb a (laneOpnd act m 0).summary) {})
+              if incl then m ≤ l else m < l).foldl (fun a m => CollSh.comb a (laneSh m)) {})
           else o[l]'(by omega) := by
     intro gs
     induction gs with
@@ -3016,17 +3026,22 @@ theorem collShs_scan_bitsExact (c : Group.Coll) (line : Nat) (vlen : Option Nat)
   simp only [hmem, ite_true] at hget
   have hgd : ((List.range' 0 (Group.SIMD / W)).foldl scanGroup (Array.replicate Group.SIMD .exact)).getD l .exact =
       .one ((((List.range' ((l / W) * W) W).filter (laneOn act)).filter fun m =>
-        if incl then m ≤ l else m < l).foldl (fun a m => CollSh.comb a (laneOpnd act m 0).summary) {}) := by
+        if incl then m ≤ l else m < l).foldl (fun a m => CollSh.comb a (laneSh m)) {}) := by
     rw [Array.getD_eq_getD_getElem?, Array.getElem?_eq_getElem (by omega), Option.getD_some]
     exact hget
   rw [hgd, Shd.allBitsExact_one] at hex
-  have hall := (foldl_comb_bitsExact (fun m => (laneOpnd act m 0).summary) _ {} hex).2
-  apply hall k
-  simp only [List.mem_filter, List.mem_range', hkon, and_true]
-  refine ⟨⟨k % W, ?_, ?_⟩, ?_⟩
-  · rcases hW with hW | hW <;> rw [hW] <;> omega
-  · have := Nat.div_add_mod k W; rw [Nat.mul_comm, hgrp] at this; omega
-  · cases incl <;> simp_all
+  have hall := (foldl_comb_bitsExact laneSh _ {} hex).2
+  have hks : (laneSh k).bitsExact = true := by
+    apply hall k
+    simp only [List.mem_filter, List.mem_range', hkon, and_true]
+    refine ⟨⟨k % W, ?_, ?_⟩, ?_⟩
+    · rcases hW with hW | hW <;> rw [hW] <;> omega
+    · have := Nat.div_add_mod k W; rw [Nat.mul_comm, hgrp] at this; omega
+    · cases incl <;> simp_all
+  dsimp only [laneSh] at hks
+  split at hks
+  · simp [Sh.raise, Sh.bitsExact] at hks
+  · exact hks
 
 /-- Soundness of `CollSh.collShs` for `simdgroup_matrix_8x8_multiply_accumulate`:
 * with any inactive lane, every active lane's elements are `.inactive` (`allBitsExact = false`);
@@ -3050,16 +3065,18 @@ theorem collShs_mma_bitsExact (c : Group.Coll) (line : Nat) (vlen : Option Nat)
   intro out
   have hdef : out =
       let n := vlen.getD 2
-      let mark (k : Kind) : Shd := .one { bad := some { kind := k, line } }
+      let anyPt := (List.range Group.SIMD).any fun l => laneOn act l && lanePt act l
+      let mark (k : Kind) (t : Bool := false) : Shd := .one { bad := some { kind := k, line, taint := t } }
       if (List.range Group.SIMD).any (!laneOn act ·) then
-        let s : Shd := .many (Array.replicate n (mark .inactive))
+        let s : Shd := .many (Array.replicate n (mark .inactive anyPt))
         (List.range Group.SIMD).foldl (fun o l => if laneOn act l then o.set! l s else o)
           (Array.replicate Group.SIMD .exact)
       else
-        let x := (List.range Group.SIMD).foldl (fun a l =>
+        let x0 := (List.range Group.SIMD).foldl (fun a l =>
           (List.range 3).foldl (fun a i =>
             let s := laneOpnd act l i
             CollSh.comb (CollSh.comb a (s.get 0).summary) (s.get 1).summary) a) {}
+        let x := if anyPt then x0.raise else x0
         Array.replicate Group.SIMD (.many (#[Shd.one x, .one x] ++ Array.replicate (n - 2) (mark .undef))) := by
     dsimp only [out]; unfold collShs; rw [hkind]; rfl
   constructor
@@ -3068,7 +3085,8 @@ theorem collShs_mma_bitsExact (c : Group.Coll) (line : Nat) (vlen : Option Nat)
       rw [List.any_eq_true]
       exact ⟨k0, List.mem_range.2 hk0, by simp [hoff0]⟩
     rw [hdef]; dsimp only; rw [ite_eq_left_of_eq_true _ _ (eq_true hany)]
-    let s : Shd := .many (Array.replicate (vlen.getD 2) (.one { bad := some { kind := .inactive, line } }))
+    let anyPt := (List.range Group.SIMD).any fun l => laneOn act l && lanePt act l
+    let s : Shd := .many (Array.replicate (vlen.getD 2) (.one { bad := some { kind := .inactive, line, taint := anyPt } }))
     suffices ∀ (ls : List Nat) (o : Array Shd) (ho : o.size = Group.SIMD),
         ∃ hsz : (ls.foldl (fun o m => if laneOn act m then o.set! m s else o) o).size = Group.SIMD,
           (ls.foldl (fun o m => if laneOn act m then o.set! m s else o) o)[l]'(by omega) =
@@ -3116,10 +3134,12 @@ theorem collShs_mma_bitsExact (c : Group.Coll) (line : Nat) (vlen : Option Nat)
       rw [List.any_eq_false]
       intro m hm; simp [hall_on m (List.mem_range.1 hm)]
     rw [hdef]; dsimp only; rw [ite_eq_right_of_eq_false _ _ (eq_false (by simp [hnany]))]
-    let x := (List.range Group.SIMD).foldl (fun a l =>
+    let anyPt := (List.range Group.SIMD).any fun l => laneOn act l && lanePt act l
+    let x0 := (List.range Group.SIMD).foldl (fun a l =>
       (List.range 3).foldl (fun a i =>
         let s := laneOpnd act l i
         CollSh.comb (CollSh.comb a (s.get 0).summary) (s.get 1).summary) a) {}
+    let x := if anyPt then x0.raise else x0
     have hgd : (Array.replicate Group.SIMD
         (Shd.many (#[Shd.one x, Shd.one x] ++ Array.replicate (vlen.getD 2 - 2) (Shd.one { bad := some { kind := .undef, line } })))).getD l Shd.exact =
         Shd.many (#[Shd.one x, Shd.one x] ++ Array.replicate (vlen.getD 2 - 2) (Shd.one { bad := some { kind := .undef, line } })) := by
@@ -3146,6 +3166,11 @@ theorem collShs_mma_bitsExact (c : Group.Coll) (line : Nat) (vlen : Option Nat)
             List.getElem_toArray, List.getElem_cons_succ, List.getElem_cons_zero,
             Shd.allBitsExact_one] at h1
           exact h1
+      have hx0_ex : x0.bitsExact = true := by
+        dsimp only [x] at hx_ex
+        split at hx_ex
+        · simp [Sh.raise, Sh.bitsExact] at hx_ex
+        · exact hx_ex
       have hfold_outer : ∀ (ls : List Nat) (init : Sh),
           (ls.foldl (fun a m =>
             (List.range 3).foldl (fun a i =>
@@ -3186,6 +3211,6 @@ theorem collShs_mma_bitsExact (c : Group.Coll) (line : Nat) (vlen : Option Nat)
           rcases List.mem_cons.1 hm' with rfl | hm'
           · exact h4
           · exact h2 m' hm'
-      exact (hfold_outer (List.range Group.SIMD) {} hx_ex).2 k (List.mem_range.2 hk) i (List.mem_range.2 hi)
+      exact (hfold_outer (List.range Group.SIMD) {} hx0_ex).2 k (List.mem_range.2 hk) i (List.mem_range.2 hi)
 
 end AIRLean.Sem.MemShadowSound

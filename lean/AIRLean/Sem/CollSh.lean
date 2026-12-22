@@ -54,26 +54,30 @@ def collShs (c : Group.Coll) (line : Nat) (vlen : Option Nat)
     | some (some (s, _)) => s.getD i .exact
     | _ => .exact
   let on (l : Nat) : Bool := match act[l]? with | some (some _) => true | _ => false
+  let ptOf (l : Nat) : Bool := match act[l]? with | some (some (_, p)) => p | _ => false
   let mut out : Array Shd := Array.replicate Group.SIMD .exact
   match c.kind with
   | .sync | .activeMask _ | .isFirst => return out
   | .mma _ =>
     let n := vlen.getD 2
-    let mark (k : Kind) : Shd := .one { bad := some { kind := k, line } }
+    let anyPt := (List.range Group.SIMD).any fun l => on l && ptOf l
+    let mark (k : Kind) (t : Bool := false) : Shd := .one { bad := some { kind := k, line, taint := t } }
     if (List.range Group.SIMD).any (!on ·) then
-      let s : Shd := .many (Array.replicate n (mark .inactive))
+      let s : Shd := .many (Array.replicate n (mark .inactive anyPt))
       return (List.range Group.SIMD).foldl (fun o l => if on l then o.set! l s else o) out
     -- a lane's two elements of each operand (a scalar shadow is every element)
-    let x := (List.range Group.SIMD).foldl (fun a l =>
+    let x0 := (List.range Group.SIMD).foldl (fun a l =>
       (List.range 3).foldl (fun a i =>
         let s := opnd l i
         comb (comb a (s.get 0).summary) (s.get 1).summary) a) {}
+    let x := if anyPt then x0.raise else x0
     return Array.replicate Group.SIMD
       (.many (#[Shd.one x, .one x] ++ Array.replicate (n - 2) (mark .undef)))
   | .reduce .. | .any | .all | .ballot _ =>
     for gi in [0:Group.SIMD / W] do
       let lanes := (List.range' (gi * W) W).filter on
-      let s : Shd := .one (lanes.foldl (fun a k => comb a (opnd k 0).summary) {})
+      let s0 : Sh := lanes.foldl (fun a k => comb a (opnd k 0).summary) {}
+      let s : Shd := .one (if lanes.any ptOf then s0.raise else s0)
       for l in lanes do out := out.set! l s
     return out
   | .scan _ _ incl =>
@@ -81,14 +85,15 @@ def collShs (c : Group.Coll) (line : Nat) (vlen : Option Nat)
       let mut acc : Sh := {}
       for l in (List.range' (gi * W) W).filter on do
         let excl := acc
-        acc := comb acc (opnd l 0).summary
+        let op := (opnd l 0).summary
+        acc := comb acc (if ptOf l then op.raise else op)
         out := out.set! l (.one (if incl then acc else excl))
     return out
   | k =>
     let fill := k matches .fillUp _ | .fillDown _
     for l in [0:Group.SIMD] do
       if !on l then continue
-      let pt := match act[l]? with | some (some (_, p)) => p | _ => false
+      let pt := ptOf l
       let ish : Sh := if fill then comb (opnd l 2).summary (opnd l 3).summary
         else if k matches .broadcastFirst then {} else (opnd l 1).summary
       let o := ids.getD l default
@@ -97,15 +102,16 @@ def collShs (c : Group.Coll) (line : Nat) (vlen : Option Nat)
           -- only then): whether an inactive lane supplies it is not established
           let constFill := match o.val with | .int _ v => v.toNat ≥ 64 | _ => false
           let b : Bad := { kind := .inactive, line,
-                           taint := ish.lvl != .exact || ish.bad.any (·.taint) || pt || constFill }
+                           taint := !ish.bitsExact || pt || constFill }
           match vlen with
-          | some n => .many (Array.replicate n (.one { bad := some b }))
-          | none => .one { bad := some b }
+          | some n => .many (Array.replicate n (.one { lvl := ish.lvl, bad := some b }))
+          | none => .one { lvl := ish.lvl, bad := some b }
         else
           let (src, i) := match o.val with
             | .int _ v => if v.toNat ≥ 64 then (v.toNat - 64, 1) else (v.toNat, 0)
             | _ => (l, 0)
           let ss := opnd src i
+          let ss := if ptOf src then ss.raise else ss
           if ish.isExact && ish.bad.isNone then ss else .one (comb ss.summary ish)
       out := out.set! l s
     return out

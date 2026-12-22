@@ -441,7 +441,7 @@ def atanhIv (y : Rat) : Option Iv :=
       let lg ← logIv r
       return lg.cmul (1 / 2)
 
-def atan2Iv (y x : Rat) : Option Iv :=
+def atan2IvSigned (y x : Rat) (yNeg : Bool) : Option Iv :=
   if x = 0 then
     if y > 0 then some ⟨piIv.lo / 2, piIv.hi / 2⟩
     else if y < 0 then some ⟨-(piIv.hi / 2), -(piIv.lo / 2)⟩
@@ -449,7 +449,10 @@ def atan2Iv (y x : Rat) : Option Iv :=
   else if x > 0 then atanIv (y / x)
   else do
     let a ← atanIv (y / x)
-    return if y ≥ 0 then a.plus piIv else a.sub piIv
+    return if y > 0 ∨ (y = 0 ∧ yNeg = false) then a.plus piIv else a.sub piIv
+
+def atan2Iv (y x : Rat) : Option Iv :=
+  if y = 0 ∧ x < 0 then none else atan2IvSigned y x false
 
 def powRatNat (x : Rat) (n : Nat) : Rat := x ^ n
 
@@ -932,10 +935,14 @@ def kBinaryExt (r : Req) (op : String) : M Outcome := do
         let mag := encl.foldl (fun m I => max m I.mag) 0
         extNumModel f encl (8 * f.ulp mag + f.tau)
       | "arctan2" | "atan2" =>
+        let yBits ← parseHex (← r.str "x")
+        let yNeg := yBits >>> 63 == 1
         let y ← r.num "x"
         let x ← r.num "y"
+        if f.ftz && f.sub y && decide (x < 0) then
+          throw "atan2 of subnormal on negative x-axis (FTZ sign-dependent)"
         let vs := extVariants f #[y, x]
-        let encl ← vs.mapM fun v => extOpt "atan2" (atan2Iv v[0]! v[1]!)
+        let encl ← vs.mapM fun v => extOpt "atan2" (atan2IvSigned v[0]! v[1]! yNeg)
         let mag := encl.foldl (fun m I => max m I.mag) 0
         extNumModel f encl (16 * f.ulp mag + 64 * u32_ * mag + f.tau)
       | "power" | "float_power" =>
@@ -964,10 +971,21 @@ def kBinaryExt (r : Req) (op : String) : M Outcome := do
         let t2 ← r.num "t2"
         let val ← r.num "val"
         let vs := extVariants f #[x, t1, t2, val]
+        for v in vs do
+          let t1' := v[1]!; let t2' := v[2]!; let val' := v[3]!
+          let p12 := ab (t1' * t2')
+          let pv1 := ab (val' * t1')
+          let pv2 := ab (val' * t2')
+          let pAll := ab val' * p12
+          if f.mx / 4 < pAll ∨ f.mx / 4 < p12 ∨ f.mx / 4 < pv1 ∨ f.mx / 4 < pv2 then
+            throw "addcmul intermediate may overflow"
+          if (0 < p12 ∧ (p12 < 4 * f.tau ∨ (p12 < 4 * f.mn ∧ 1 < ab val'))) ∨
+             (0 < pv1 ∧ (pv1 < 4 * f.tau ∨ (pv1 < 4 * f.mn ∧ 1 < ab t2'))) ∨
+             (0 < pv2 ∧ (pv2 < 4 * f.tau ∨ (pv2 < 4 * f.mn ∧ 1 < ab t1'))) then
+            throw "addcmul intermediate may underflow"
         let encl := vs.map fun v => Iv.pt (v[0]! + v[3]! * v[1]! * v[2]!)
         let mag := encl.foldl (fun m I => max m I.mag) 0
         let prodMag := ab val * ab t1 * ab t2
-        if f.mx / 4 < prodMag then throw "addcmul intermediate may overflow"
         extNumModel f encl (8 * f.ulp mag + 8 * u * (ab x + prodMag) + f.tau)
       | "addcdiv" =>
         let x ← r.num "x"
@@ -977,11 +995,22 @@ def kBinaryExt (r : Req) (op : String) : M Outcome := do
         if t2 = 0 then throw "division by zero"
         let vs := extVariants f #[x, t1, t2, val]
         let encl ← vs.mapM fun v => do
-          if v[2]! = (0 : Rat) then throw "flushed divisor is zero"
-          pure (Iv.pt (v[0]! + v[3]! * v[1]! / v[2]!))
+          let t1' := v[1]!; let t2' := v[2]!; let val' := v[3]!
+          if t2' = (0 : Rat) then throw "flushed divisor is zero"
+          let at2 := ab t2'
+          let pv1 := ab (val' * t1')
+          let q12 := ab t1' / at2
+          let qv2 := ab val' / at2
+          let qAll := pv1 / at2
+          if f.mx / 4 < qAll ∨ f.mx / 4 < pv1 ∨ f.mx / 4 < q12 ∨ f.mx / 4 < qv2 ∨ f.mx / 4 < 1 / at2 then
+            throw "addcdiv intermediate may overflow"
+          if (0 < pv1 ∧ (pv1 < 4 * f.tau ∨ (pv1 < 4 * f.mn ∧ at2 < 1))) ∨
+             (0 < q12 ∧ (q12 < 4 * f.tau ∨ (q12 < 4 * f.mn ∧ 1 < ab val'))) ∨
+             (0 < qv2 ∧ (qv2 < 4 * f.tau ∨ (qv2 < 4 * f.mn ∧ 1 < ab t1'))) then
+            throw "addcdiv intermediate may underflow"
+          pure (Iv.pt (v[0]! + val' * t1' / t2'))
         let mag := encl.foldl (fun m I => max m I.mag) 0
         let qMag := ab val * ab t1 / ab t2
-        if f.mx / 4 < qMag then throw "addcdiv intermediate may overflow"
         extNumModel f encl (16 * f.ulp mag + 16 * u * (ab x + qMag) + f.tau)
       | "ldexp" =>
         let x ← r.num "x"
@@ -1404,6 +1433,10 @@ def kComplexMlx (r : Req) (op : String) : M Outcome :=
       let a ← r.num "re"; let b ← r.num "im"; let c ← r.num "re2"; let d ← r.num "im2"
       let part ← r.int "part"
       let vs := extVariants f #[a, b, c, d]
+      for v in vs do
+        let a' := v[0]!; let b' := v[1]!; let c' := v[2]!; let d' := v[3]!
+        if f.mx / 4 < ab (a' * c') + ab (b' * d') ∨ f.mx / 4 < ab (b' * c') + ab (a' * d') then
+          throw "c_multiply intermediate may overflow"
       let encl := vs.map fun v => Iv.pt (if part = 0 then v[0]! * v[2]! + v[1]! * v[3]! else v[1]! * v[2]! - v[0]! * v[3]!)
       let az ← extSqrtHi (a * a + b * b)
       let az2 ← extSqrtHi (c * c + d * d)
@@ -1570,8 +1603,12 @@ def kComplexTorch (r : Req) (op : String) : M Outcome := do
   | "c_angle" =>
     viaModel r fun f => do
       let a ← r.num "a"; let b ← r.num "b"
+      let bBits ← parseHex (← r.str "b")
+      let bNeg := bBits >>> 63 == 1
+      if f.ftz && f.sub b && decide (a < 0) then
+        throw "c_angle of subnormal on negative real axis (FTZ sign-dependent)"
       let vs := extVariants f #[a, b]
-      let encl ← vs.mapM fun v => extOpt "angle" (atan2Iv v[1]! v[0]!)
+      let encl ← vs.mapM fun v => extOpt "angle" (atan2IvSigned v[1]! v[0]! bNeg)
       let mag := encl.foldl (fun m I => max m I.mag) 0
       extNumModel f encl (Bounds.pertBound (f.ulp mag) u32_ mag (2 * eps_) + f.tau)
   | "polar" =>
@@ -1685,6 +1722,9 @@ def kComplexTorch (r : Req) (op : String) : M Outcome := do
         let w := cIvMul (Iv.pt x, Iv.pt y) (Iv.pt x, Iv.pt y)
         pure (w, 2 * eps_ * zmag * zmag)
       | "c_reciprocal" =>
+        let den := x * x + y * y
+        if den < 4 * f.mn ∨ f.mx / 4 < den then
+          throw "c_reciprocal denominator may underflow or overflow"
         let w ← extOpt "recip" (cIvDiv (Iv.pt 1, Iv.pt 0) (Iv.pt x, Iv.pt y))
         let wm ← extSqrtHi (w.1.mag * w.1.mag + w.2.mag * w.2.mag)
         pure (w, eps_ * wm)

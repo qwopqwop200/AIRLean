@@ -95,9 +95,9 @@ def kernelFunctions (m : Module) (kernel : String) : List Function :=
 module. -/
 def intrinsic (n : String) : Bool := startsWith n "air." || startsWith n "llvm."
 
-/-- The atomic functions: `air.atomic.*` and the system-coherent loads and stores. -/
+/-- The atomic functions: `air.atomic.*`, `air.atomic_*`, and the system-coherent loads and stores. -/
 def atomicName (n : String) : Bool :=
-  ["air.atomic.", "air.load.system_coherent", "air.store.system_coherent",
+  ["air.atomic.", "air.atomic_", "air.load.system_coherent", "air.store.system_coherent",
    "air.load.device_coherent", "air.store.device_coherent"].any (startsWith n ·)
 
 def atomicInstr (i : Instr) : Bool :=

@@ -52,9 +52,10 @@ def cpuOk (j : Json) : Bool :=
   let half := halfTypes.contains (text (get j "dtype"))
   let cpu := get j "cpu"
   let cpu32 := get j "cpu32"
+  let cpuRan := match cpu with | .str s => !s.isEmpty && s != "error" | _ => false
   (pyEq cpu (.str "pass") && !(kind == "special" && half && pyEq cpu32 (.str "special"))) ||
     (kind == "exact" && isTrue (get j "exact_ref") && half && isTrue (get j "half_acc") &&
-      !pyEq cpu (.str "error") && pyEq cpu32 (.str "pass"))
+      cpuRan && pyEq cpu32 (.str "pass"))
 
 /-- Some element whose GPU value fuzzcheck confirms and whose CPU value it finds within. -/
 def leanElement (j : Json) : Bool :=

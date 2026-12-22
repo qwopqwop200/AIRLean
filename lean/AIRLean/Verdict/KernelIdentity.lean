@@ -34,6 +34,10 @@ def Outcome.name : Outcome → String
 def containsSubstr (hay needle : String) : Bool :=
   !needle.isEmpty && (hay.splitOn needle).length > 1
 
+/-- Normalize CRLF and bare CR line endings to LF. -/
+def normLF (s : String) : String :=
+  (s.replace "\r\n" "\n").replace "\r" "\n"
+
 /-- True when `line` is a preprocessor `#include` directive (ignoring surrounding whitespace). -/
 def isIncludeLine (line : String) : Bool :=
   line.trimAscii.toString.startsWith "#include"
@@ -41,7 +45,7 @@ def isIncludeLine (line : String) : Bool :=
 /-- Split `expected` around `#include` lines into trimmed, non-empty contiguous code chunks,
 returning `(hasInclude, chunks)`. -/
 def nonIncludeChunks (expected : String) : Bool × List String :=
-  let lines := expected.splitOn "\n"
+  let lines := (normLF expected).splitOn "\n"
   let rec go : List String → List String → List String → Bool → Bool × List String
     | [], cur, acc, seenInc =>
       let chunk := ("\n".intercalate cur.reverse).trimAscii.toString
@@ -64,26 +68,33 @@ def containsOrdered : String → List String → Bool
     | [] | [_] => false
     | _ :: rest => containsOrdered (c.intercalate rest) cs
 
-/-- True when `pipeline` contains `expected` verbatim, or (when `expected` has `#include`
-directives that a framework such as PyTorch `compile_shader` expands before Metal compilation)
-contains every non-`#include` chunk of `expected` in order. -/
+/-- True when `pipeline` contains `expected` verbatim (or after normalizing line endings), or
+(when `expected` has `#include` directives that a framework such as PyTorch `compile_shader`
+expands before Metal compilation) contains every non-`#include` chunk of `expected` in order. -/
 def matchesSource (pipeline expected : String) : Bool :=
   if containsSubstr pipeline expected then true
   else
-    let p := nonIncludeChunks expected
-    p.1 && !p.2.isEmpty && containsOrdered pipeline p.2
+    let pipe := normLF pipeline
+    let exp := normLF expected
+    if containsSubstr pipe exp then true
+    else
+      let p := nonIncludeChunks exp
+      p.1 && !p.2.isEmpty && containsOrdered pipe p.2
 
 /-- Verdict rule for custom / JIT kernel identity. -/
 def decide (expected pipeline : String) (lazy ambiguous apple : Bool) (dispatchesInCall : Nat) :
     Outcome :=
-  if expected.isEmpty || pipeline.isEmpty then .clean
+  if expected.isEmpty || pipeline.isEmpty ||
+      expected.trimAscii.toString.isEmpty || pipeline.trimAscii.toString.isEmpty then .clean
   else if matchesSource pipeline expected then .clean
   else if apple || lazy || ambiguous || dispatchesInCall != 1 then .suspect
   else .definite
 
 def why (expected pipeline : String) (lazy ambiguous apple : Bool) (dispatchesInCall : Nat) :
     String :=
-  if expected.isEmpty || pipeline.isEmpty then "source unavailable"
+  if expected.isEmpty || pipeline.isEmpty ||
+      expected.trimAscii.toString.isEmpty || pipeline.trimAscii.toString.isEmpty then
+    "source unavailable"
   else if matchesSource pipeline expected then "pipeline source contains call source"
   else if apple then "Apple pipeline is capped at SUSPECT"
   else if lazy then "lazy evaluation (pipeline order may not match Python call)"
@@ -143,7 +154,7 @@ theorem definite_sound {expected pipeline : String} {lazy ambiguous apple : Bool
       · cases h
       · rename_i h1 h2 h3
         simp only [Bool.or_eq_true, bne_iff_ne, ne_eq, not_or, Decidable.not_not, Bool.not_eq_true] at h1 h2 h3
-        exact ⟨h1.1, h1.2, h2, h3.1.1.1, h3.1.1.2, h3.1.2, h3.2⟩
+        exact ⟨h1.1.1.1, h1.1.1.2, h2, h3.1.1.1, h3.1.1.2, h3.1.2, h3.2⟩
 
 /-! ## JSON interface (`verdictcheck` `kernel-identity`) -/
 
@@ -158,7 +169,7 @@ def boolOf (j : Json) (k : String) : Bool :=
   | _ => false
 
 def natOf (j : Json) (k : String) : Nat :=
-  match Verdict.int? (Verdict.get j k) with
+  match Verdict.strictInt (Verdict.get j k) with
   | some i => if i ≥ 0 then i.toNat else 0
   | none => 0
 

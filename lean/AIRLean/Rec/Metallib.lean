@@ -219,10 +219,40 @@ private def resolveMetalOpt : IO (Except String System.FilePath) := do
   try return .ok (← IO.FS.realPath exe)
   catch _ => return .ok exe
 
-private def waitWithTimeout {cfg} (child : IO.Process.Child cfg) (timeoutMs : Nat) : IO (Except String UInt32) := do
+private def maxDisasmStdout : Nat := 256 * 1024 * 1024
+private def maxDisasmStderr : Nat := 1024 * 1024
+
+private def readBounded (h : IO.FS.Handle) (cap : Nat) (overflow : IO.Ref Bool) :
+    IO (Except String ByteArray) := do
+  let mut out := ByteArray.empty
+  repeat
+    let chunk ← h.read 65536
+    if chunk.isEmpty then break
+    if out.size + chunk.size > cap then
+      overflow.set true
+      return .error s!"metal-opt -S output exceeded {cap} byte cap"
+    out := out ++ chunk
+  return .ok out
+
+private def readCappedStderr (h : IO.FS.Handle) (cap : Nat) : IO ByteArray := do
+  let mut out := ByteArray.empty
+  repeat
+    let chunk ← h.read 65536
+    if chunk.isEmpty then break
+    if out.size < cap then
+      let take := min (cap - out.size) chunk.size
+      out := out ++ chunk.extract 0 take
+  return out
+
+private def waitWithTimeout {cfg} (child : IO.Process.Child cfg) (timeoutMs : Nat)
+    (overflow : IO.Ref Bool) : IO (Except String UInt32) := do
   let mut elapsed : Nat := 0
   let stepMs : UInt32 := 20
   while elapsed < timeoutMs do
+    if ← overflow.get then
+      try child.kill catch _ => pure ()
+      let _ ← try child.wait catch _ => pure 1
+      return .error s!"metal-opt -S output exceeded {maxDisasmStdout} byte cap"
     if let some rc ← child.tryWait then
       return .ok rc
     IO.sleep stepMs
@@ -261,22 +291,26 @@ def disassembleBitcode (bc : ByteArray) : IO (Except String ByteArray) := do
         stderr := .piped
       }
     catch e => return .error s!"cannot spawn {cmd}: {e}"
-  let outTask ← IO.asTask child.stdout.readToEnd
-  let errTask ← IO.asTask child.stderr.readToEnd
+  let overflow ← IO.mkRef false
+  let outTask ← IO.asTask (readBounded child.stdout maxDisasmStdout overflow)
+  let errTask ← IO.asTask (readCappedStderr child.stderr maxDisasmStderr)
   let (inTask, child) ← do
     let (stdin, child) ← child.takeStdin
     let t ← spawnStdinWriter stdin bc
     pure (t, child)
-  let exitCode ← match ← waitWithTimeout child 120000 with
+  let exitCode ← match ← waitWithTimeout child 120000 overflow with
     | .error e =>
       let _ := inTask.get
       return .error e
     | .ok rc => pure rc
   let _ := inTask.get
-  let stdout ← IO.ofExcept outTask.get
-  let stderr ← IO.ofExcept errTask.get
+  let stdoutRes ← IO.ofExcept outTask.get
+  let stderrBytes ← IO.ofExcept errTask.get
+  let stderr := (String.fromUTF8? stderrBytes).getD ""
   if exitCode != 0 then
     return .error s!"metal-opt -S failed (exit {exitCode}): {stderr.take 240}"
-  return .ok stdout.toUTF8
+  match stdoutRes with
+  | .error e => return .error e
+  | .ok stdout => return .ok stdout
 
 end AIRLean.Rec.Metallib

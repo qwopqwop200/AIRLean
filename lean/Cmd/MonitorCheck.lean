@@ -24,13 +24,8 @@ def main (args : List String) : IO UInt32 := do
       let raw := line.trimAscii.toString
       if raw.isEmpty then continue
       let dir : System.FilePath := raw
-      let r ← (do
-        let (c, file, _) ← MonitorCheck.loadCase dir
-        IO.FS.createDirAll (dir / "case")
-        IO.FS.writeFile (dir / "case" / "case.json") c.compress
-        for a in (c.getObjValD "allocs").getArr?.toOption.getD #[] do
-          let f ← MonitorCheck.jstr (← MonitorCheck.jget a "file")
-          IO.FS.writeBinFile (dir / "case" / f) (← file f) : MonitorCheck.M Unit).run
+      let r ← try (MonitorCheck.writeCase dir).run
+        catch e => pure (.error (toString e))
       out.putStrLn (Json.compress (match r with
         | .ok () => Json.mkObj [("case", dir.toString), ("status", "ok")]
         | .error e => Json.mkObj [("case", dir.toString),
@@ -51,7 +46,9 @@ def main (args : List String) : IO UInt32 := do
       if raw.isEmpty then continue
       match raw.splitOn " " with
       | [n, x] => match AIRLean.Sem.MathTab.fn? t true n, x.toNat? with
-        | some (_, g), some b => out.putStrLn (toString (g b.toUInt64))
+        | some (_, g), some b =>
+          if b < 2 ^ 64 then out.putStrLn (toString (g b.toUInt64))
+          else out.putStrLn "error"
         | _, _ => out.putStrLn "none"
       | _ => out.putStrLn "error"
       out.flush
@@ -66,7 +63,11 @@ def main (args : List String) : IO UInt32 := do
         let raw := line.trimAscii.toString
         if raw.isEmpty then continue
         match raw.splitOn " " |>.map String.toNat? with
-        | [some x, some y] => out.putStrLn (toString (AIRLean.Sem.FastDiv.fdiv t x.toUInt64 y.toUInt64))
+        | [some x, some y] =>
+          if x < 2 ^ 64 && y < 2 ^ 64 then
+            out.putStrLn (toString (AIRLean.Sem.FastDiv.fdiv t x.toUInt64 y.toUInt64))
+          else
+            out.putStrLn "error"
         | _ => out.putStrLn "error"
         out.flush
       return 0
@@ -79,7 +80,8 @@ def main (args : List String) : IO UInt32 := do
     if line.isEmpty then break
     let dir := line.trimAscii.toString
     if dir.isEmpty then continue
-    let r ← (MonitorCheck.runCase rcp? dir math?).run
+    let r ← try (MonitorCheck.runCase rcp? dir math?).run
+      catch e => pure (.error (toString e))
     out.putStrLn (MonitorCheck.jsonOf dir r).compress
     out.flush
   return 0

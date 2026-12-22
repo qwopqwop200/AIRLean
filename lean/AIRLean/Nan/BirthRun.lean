@@ -164,9 +164,11 @@ def birthOp (op : POp) (callFlags : Flags := []) : Option (String × String × O
     (·, "", k, false) <$> match op with
       | .fptrunc => some "fptrunc" | .sitofp => some "sitofp" | .uitofp => some "uitofp"
       | _ => none
-  | .ext name rty _ => some ("call", name, match laneOf rty with
-    | .float k => some k
-    | _ => none, name.startsWith "air.fast_" || hasFastMathFlag callFlags)
+  | .ext name rty _ =>
+    if name.startsWith "air.load_private_tensor." then none
+    else some ("call", name, match laneOf rty with
+      | .float k => some k
+      | _ => none, name.startsWith "air.fast_" || hasFastMathFlag callFlags)
   | _ => none
 
 /-- A NaN or infinite float lane (`diffexec._nonfinite`). -/

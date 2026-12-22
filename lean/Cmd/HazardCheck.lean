@@ -190,6 +190,21 @@ def qrows {β : Type} (j : Json) (k : String) (f : Json → Except String β) : 
   | Json.null => pure []
   | _ => rows j k f
 
+def badMap (bad : List (String × Nat × String)) (k : String) : Std.HashMap Nat String :=
+  bad.foldl (fun m (k', i, why) => if k' == k then m.insert i why else m) {}
+
+/-- Like `qrows`, skipping row indices recorded in `skip` (answering them with `onSkip why`). -/
+def qrowsSkip {β : Type} (j : Json) (k : String) (skip : Std.HashMap Nat String)
+    (onSkip : String → β) (f : Json → Except String β) : Except String (List β) :=
+  match j.getObjValD k with
+  | Json.null => pure []
+  | _ => do
+    let rs ← arr j k
+    rs.toList.zipIdx.mapM fun (r, i) =>
+      match skip[i]? with
+      | some why => pure (onSkip why)
+      | none => f r
+
 def tierS : Tier → String
   | .none => "none" | .suspect => "suspect" | .definite => "definite" | .confirmed => "confirmed"
 
@@ -258,7 +273,7 @@ def aliasPairS (ap : AIRLean.HeapAlias.AliasPair) : Json :=
     Json.str (relS ap.rel), Json.str ap.why]
 
 /-- The answers about the trace (`order`, `race`, `alias_race`, `pairs`, `host`, `gpu_error`). -/
-def traceAnswers (j : Json) : Except String (List (String × Json)) := do
+def traceAnswers (j : Json) (bad : List (String × Nat × String) := []) : Except String (List (String × Json)) := do
   let tj := j.getObjValD "trace"
   let (t, mw) ← parseTrace tj
   let branges ← bufRangesOf tj
@@ -266,11 +281,11 @@ def traceAnswers (j : Json) : Except String (List (String × Json)) := do
   let ix := index t
   let byN : Std.HashMap Nat Op := Std.HashMap.ofList (t.ops.map fun o => (o.n, o))
   let qs ← qrows j "order" fun r => do pure (← natAt r 0, ← natAt r 1, ← natAt r 2)
-  let rs ← qrows j "race" fun r => do
-    pure (← natAt r 0, ← natAt r 1, ← natAt r 2, ← (← (← r.getArrVal? 3).getArr?).toList.mapM byteOf)
-  let ars ← qrows j "alias_race" fun r => do
-    pure (← natAt r 0, ← natAt r 1, ← natAt r 2, ← natAt r 3, ← natAt r 4, ← natAt r 5,
-          ← boolAt r 6, ← (← (← r.getArrVal? 7).getArr?).toList.mapM byteOf)
+  let rs ← qrowsSkip j "race" (badMap bad "race") Except.error fun r => do
+    pure (.ok (← natAt r 0, ← natAt r 1, ← natAt r 2, ← (← (← r.getArrVal? 3).getArr?).toList.mapM byteOf))
+  let ars ← qrowsSkip j "alias_race" (badMap bad "alias_race") Except.error fun r => do
+    pure (.ok (← natAt r 0, ← natAt r 1, ← natAt r 2, ← natAt r 3, ← natAt r 4, ← natAt r 5,
+          ← boolAt r 6, ← (← (← r.getArrVal? 7).getArr?).toList.mapM byteOf))
   let pq := j.getObjValD "pairs"
   let modes ← qrows pq "modes" fun r => do pure ((← natAt r 0, ← natAt r 1), ← natAt r 2)
   let fws ← qrows j "fence_ops" fun r => do pure (← natAt r 0, ← natAt r 1)
@@ -278,7 +293,11 @@ def traceAnswers (j : Json) : Except String (List (String × Json)) := do
   let cap := (pq.getObjValD "cap").getNat?.toOption.getD 100000
   let budget := (pq.getObjValD "budget").getNat?.toOption.getD 100000
   -- the graphs only when a question needs them
-  let (gt, gf) := if qs.isEmpty && rs.isEmpty && ars.isEmpty then (⟨{}, {}, 0, true⟩, ⟨{}, {}, 0, true⟩)
+  let isOk {α : Type} : Except String α → Bool
+    | .ok _ => true
+    | .error _ => false
+  let asked := !(qs.isEmpty && !(rs.any isOk) && !(ars.any isOk))
+  let (gt, gf) := if !asked then (⟨{}, {}, 0, true⟩, ⟨{}, {}, 0, true⟩)
     else (graph t mw ix true, graph t mw ix false)
   let pairs := if pq.isNull then [] else
     let k := AIRLean.HazardPairs.ctx t mw cap budget
@@ -288,7 +307,6 @@ def traceAnswers (j : Json) : Except String (List (String × Json)) := do
       ("found", toJson st.n), ("decided", toJson st.spent), ("trusted", toJson k.ok)] ++
       (if aps.isEmpty then [] else [("alias_pairs", Json.arr (aps.map aliasPairS).toArray)])
     [("pairs", Json.mkObj pairFields)]
-  let asked := !(qs.isEmpty && rs.isEmpty && ars.isEmpty)
   let ok := !asked || trackedOk t ix
   -- `verdictFast_eq` needs `KeysUnique`
   let uniq := !asked || keysUniqueB t
@@ -305,34 +323,38 @@ def traceAnswers (j : Json) : Except String (List (String × Json)) := do
     | .ok (.ok v, rc') => (Json.str (verdictS v) :: acc, rc')
     | .ok (.error e, rc') => (Json.str ("!" ++ e) :: acc, rc')
     | .error e => (Json.str ("!" ++ e) :: acc, rc)) ([], ReachCache.empty)).1.reverse
-  let raced := rs.map fun (na, nb, u, ws) =>
-    (pair na nb fun a b => do
-      let (v, r, k) ← raceTier t ix gt gf cx ws a b u
-      pure (v, r, k, if k == Tier.suspect then ((raceWhy t cx ws a b r v gf.acyclic).map (RaceWhy.text r)).getD "" else ""))
+  let raced := rs.map fun
+    | .error why => Except.error why
+    | .ok (na, nb, u, ws) =>
+      pair na nb fun a b => do
+        let (v, r, k) ← raceTier t ix gt gf cx ws a b u
+        pure (v, r, k, if k == Tier.suspect then ((raceWhy t cx ws a b r v gf.acyclic).map (RaceWhy.text r)).getD "" else "")
   let race := raced.map fun
     | .ok (v, r, k, _) => Json.arr #[Json.str (verdictS v),
         Json.str (relS r ++ if v == Verdict.serialized then "-serialized" else ""), Json.str (tierS k)]
     | .error e => Json.str ("!" ++ e)
   let raceW := raced.map fun | .ok (_, _, _, w) => w | .error _ => ""
-  let araced := ars.map fun (na, nb, u1, u2, offA, offB, exact, ws) =>
-    (pair na nb fun a b => do
-      let ov : AIRLean.HeapAlias.AliasOverlap := ⟨u1, u2, 0, exact, offA, offB, 1⟩
-      let (v, r, k) ← AIRLean.HeapAlias.aliasRaceTier t ix gt gf cx ov ws a b
-      let why :=
-        if k != Tier.suspect then ""
-        else if !exact then "aliasing heap offsets are unknown"
-        else ((raceWhy t cx ws a b r v gf.acyclic).map (RaceWhy.text r)).getD ""
-      pure (v, r, k, why))
+  let araced := ars.map fun
+    | .error why => Except.error why
+    | .ok (na, nb, u1, u2, offA, offB, exact, ws) =>
+      pair na nb fun a b => do
+        let ov : AIRLean.HeapAlias.AliasOverlap := ⟨u1, u2, 0, exact, offA, offB, 1⟩
+        let (v, r, k) ← AIRLean.HeapAlias.aliasRaceTier t ix gt gf cx ov ws a b
+        let why :=
+          if k != Tier.suspect then ""
+          else if !exact then "aliasing heap offsets are unknown"
+          else ((raceWhy t cx ws a b r v gf.acyclic).map (RaceWhy.text r)).getD ""
+        pure (v, r, k, why)
   let arace := araced.map fun
     | .ok (v, r, k, _) => Json.arr #[Json.str (verdictS v),
         Json.str (relS r ++ if v == Verdict.serialized then "-serialized" else ""), Json.str (tierS k)]
     | .error e => Json.str ("!" ++ e)
   let araceW := araced.map fun | .ok (_, _, _, w) => w | .error _ => ""
   let ids := keysUniqueB t
-  let gpu ← qrows j "gpu_error" fun r => do
+  let gpu ← qrowsSkip j "gpu_error" (badMap bad "gpu_error") (fun why => "!" ++ why) fun r => do
     if !ids then return "!a command buffer or encoder id is repeated"
     pure (tierS (gpuErrorTier t ⟨← natAt r 0, ← optAt r 1, ← boolAt r 2⟩))
-  let host ← qrows j "host" fun r => do
+  let host ← qrowsSkip j "host" (badMap bad "host") (fun why => ("!" ++ why, "")) fun r => do
     match byN[← natAt r 1]? with
     | none => pure ("!unknown operation", "")
     | some o =>
@@ -367,8 +389,9 @@ def launchTiers (r : Json) : Except String Json := do
   let l : Launch := ⟨← natsAt r 0, ← natAt r 1, ← boolAt r 2, ← natAt r 3, ← optAt r 4, tgLim⟩
   pure (Json.arr #[Json.str (tierS l.threadsTier), Json.str (tierS l.tgTier)])
 
-def answer (j : Json) : Except String Json := do
-  let launch ← qrows j "launch" launchTiers
+def answer (j : Json) (bad : List (String × Nat × String) := []) : Except String Json := do
+  let _ ← j.getObj?
+  let launch ← qrowsSkip j "launch" (badMap bad "launch") (fun why => Json.str ("!" ++ why)) launchTiers
   let unw ← qrows j "unwritten" fun r => do
     pure (tierS (unwrittenTier ⟨← boolAt r 0, ← optBoolAt r 1, ← boolAt r 2, ← boolAt r 3,
       ← boolAt r 4, ← boolAt r 5⟩))
@@ -387,7 +410,7 @@ def answer (j : Json) : Except String Json := do
     | k => throw s!"confirm: {k}"
   let tr ← match j.getObjValD "trace" with
     | Json.null => pure []
-    | _ => traceAnswers j
+    | _ => traceAnswers j bad
   return Json.mkObj (tr ++ [("launch", Json.arr launch.toArray), ("unwritten", strs unw),
     ("air", Json.arr air.toArray), ("cap", strs cap), ("confirm", Json.arr confirm.toArray)])
 
@@ -502,6 +525,13 @@ def withEvents (j : Json) :
       let some op := opOf n | return .error "unknown operation"
       let some q := op.seq | return .error "not a dispatch"
       let rows ← (← snap).launchRows q op.pso (a[4]?.bind (·.getNat?.toOption))
+      let withTail : Except String Json → Except String Json
+        | .ok (.arr xs) =>
+          let xs := match a[5]? with | some v => xs.push v | none => xs
+          let xs := match a[6]? with | some v => xs.push v | none => xs
+          .ok (.arr xs)
+        | other => other
+      let rows := rows.map withTail
       -- lines that share the key (an exec recorded before format 1.1) must agree on the tiers
       match rows[0]? with
       | none => return .error "no dispatch line has this launch's key"
@@ -568,13 +598,13 @@ partial def loop (c : AIRLean.HazardBindRead.Cache) (h : IO.FS.Stream) (o : IO.F
   if line.trimAscii.isEmpty then return ← loop c h o
   let out ← try
       match Json.parse line with
-      | .ok j =>
+      | .ok j@(.obj _) =>
         let (j, extra, bad, ev) ← withEvents j
         let (j, facts) ← AIRLean.HazardBindRead.request c j ev
         let extra := extra ++ facts ++ (← AIRLean.HazardConflict.answers j) ++
           (← AIRLean.HazardUnwritten.answers j) ++ AIRLean.HazardWalk.answers j ++
           (← AIRLean.PerfWrites.answers j) ++ (← AIRLean.HazardAirFile.answers j)
-        match answer j with
+        match answer j bad with
         | .ok a =>
           let a := bad.foldl (fun a (k, i, why) =>
             let a := setAt a k i (Json.str ("!" ++ why))
@@ -583,6 +613,7 @@ partial def loop (c : AIRLean.HazardBindRead.Cache) (h : IO.FS.Stream) (o : IO.F
           sealAnswer j full
           pure full
         | .error e => pure (Json.mkObj [("error", Json.str e)])
+      | .ok _ => pure (Json.mkObj [("error", Json.str "request must be a JSON object")])
       | .error e => pure (Json.mkObj [("error", Json.str e)])
     catch e => pure (Json.mkObj [("error", Json.str (toString e))])
   o.putStrLn out.compress

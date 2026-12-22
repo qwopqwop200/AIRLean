@@ -144,9 +144,23 @@ def Ins.dst : Ins → Option Nat
   | .select d _ _ _ | .havoc d _ _ => some d
   | _ => none
 
+def Cond.srcs : Cond → List Opnd
+  | .cmp _ _ a b => [a, b]
+  | .and c d | .or c d => c.srcs ++ d.srcs
+  | .not c => c.srcs
+  | .lit _ => []
+  | .rng a _ _ => [a]
+
 def Ins.srcs : Ins → List Opnd
   | .ring _ _ a b | .anch _ _ _ a b | .select _ _ a b => [a, b]
   | .sext _ _ a | .zext _ _ a | .copy _ a => [a]
+  | _ => []
+
+def Ins.sliceSrcs : Ins → List Opnd
+  | .ring _ _ a b | .anch _ _ _ a b => [a, b]
+  | .sext _ _ a | .zext _ _ a | .copy _ a => [a]
+  | .setc _ c => c.srcs
+  | .select _ c a b => a :: b :: c.srcs
   | _ => []
 
 def Opnd.reg? : Opnd → Option Nat
@@ -206,15 +220,18 @@ structure AccVerdict where
   /-- IR lines of `sext`/`zext` and anchored operations in the offset's computation whose
   operands may not fit. -/
   points : List Nat
-  /-- `nsw`/`nuw` flags of ring operations in the offset's computation. -/
+  /-- `nsw`/`nuw` flags of ring operations in the offset's computation (or `"slice-truncated"`
+  when the backward slice hit its step limit, failing closed on `DEFINITE`). -/
   flags : List String
+  /-- Whether the backward dependency slice hit its step limit and was truncated. -/
+  truncated : Bool := false
   deriving Inhabited
 
 /-- What the offset register of an access is computed from (backwards through definitions
-and phi moves). -/
+and phi moves), together with whether the traversal was truncated at the step budget. -/
 def slice (p : Prog) (sites : Std.HashMap Nat (List (Option Site × List Opnd))) (r : Nat) :
-    List Site := Id.run do
-  let mut seen : Std.HashSet Nat := {}
+    List Site × Bool := Id.run do
+  let mut seen : Std.HashSet Nat := ({} : Std.HashSet Nat).insert r
   let mut work := [r]
   let mut out := []
   let mut steps := 0
@@ -224,14 +241,15 @@ def slice (p : Prog) (sites : Std.HashMap Nat (List (Option Site × List Opnd)))
     | [] => break
     | x :: rest =>
       work := rest
-      if seen.contains x then continue
-      seen := seen.insert x
       for (site, srcs) in sites.getD x [] do
         if let some s := site then out := s :: out
         for a in srcs do
-          if let some y := a.reg? then work := y :: work
+          if let some y := a.reg? then
+            if !seen.contains y then
+              seen := seen.insert y
+              work := y :: work
   let _ := p
-  return out
+  return (out, !work.isEmpty)
 
 structure Result where
   checked : Bool
@@ -264,7 +282,7 @@ def verdicts (l : Lowered) : Result := Id.run do
     let ins := p.insOf b
     for pc in [0:ins.size] do
       if let some d := ins[pc]!.dst then
-        sites := sites.insert d ((some ⟨b, pc⟩, ins[pc]!.srcs) :: sites.getD d [])
+        sites := sites.insert d ((some ⟨b, pc⟩, ins[pc]!.sliceSrcs) :: sites.getD d [])
     for (_, e) in p.termOf b do
       for (d, a) in e.moves do sites := sites.insert d ((none, [a]) :: sites.getD d [])
   let mut out := #[]
@@ -272,9 +290,9 @@ def verdicts (l : Lowered) : Result := Id.run do
     let off := accAt.getD a.id none
     -- `accClean` at the access is `clean && fits64`: `off` is `a.off.av` of the state there
     let clean := checked && inC C a.off
-    let ss := match a.off with
+    let (ss, truncated) := match a.off with
       | .r r => slice p sites r
-      | .k _ => []
+      | .k _ => ([], false)
     let points := ss.filterMap fun s =>
       if (fits.getD s.blk #[]).getD s.pc true then none
       else some ((l.lines.getD s.blk #[]).getD s.pc 0)
@@ -282,7 +300,8 @@ def verdicts (l : Lowered) : Result := Id.run do
       match (p.insOf s.blk)[s.pc]? with
       | some (.ring _ _ _ _) | some (.anch .shl _ _ _ _) => acc ++ ((l.flags.getD s.blk #[]).getD s.pc [])
       | _ => acc) []
-    out := out.push ⟨a, clean, clean && fitsS 64 off, off, points.eraseDups, flags.eraseDups⟩
+    let flags := if truncated then "slice-truncated" :: flags else flags
+    out := out.push ⟨a, clean, clean && fitsS 64 off, off, points.eraseDups, flags.eraseDups, truncated⟩
   return ⟨checked, f.iters, out⟩
 
 end AIRLean.Overflow

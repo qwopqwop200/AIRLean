@@ -91,8 +91,8 @@ MUTANTS: tuple[Mutant, ...] = (
     Mutant(
         name="provecheck-trust-cache-without-lrat",
         rel_path="lean/Cmd/ProveCheck.lean",
-        old="          | some steps => if LRAT.check steps cnf then some steps else none",
-        new="          | some steps => some steps",
+        old="          match proofSteps cproof with\n          | some steps => if LRAT.check steps cnf then some steps else none",
+        new="          match proofSteps cproof with\n          | some steps => some steps",
         tests=("tests/symb/test_prove_cache_vacuity.py",),
         why="accepts corrupted cached LRAT proof without re-running LRAT.check",
     ),

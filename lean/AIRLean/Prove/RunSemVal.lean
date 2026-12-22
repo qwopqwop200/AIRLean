@@ -614,7 +614,8 @@ theorem scaledOf_val {d : Dag} {n : Nat} {x : Arg} {aw : Nat} {sx : Bool} {y : A
           split at h
           rotate_left; · cases h
           rename_i hk
-          have hk' : 2 ^ k = n := by simpa using hk
+          simp only [Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at hk
+          obtain ⟨_, hk'⟩ := hk
           subst hk'
           have hy := extm_val hs hV (by omega) hpos h
           rw [node_arg_val hs hV hm (by rw [hop]; nofun)]

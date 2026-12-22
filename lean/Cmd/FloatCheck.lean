@@ -26,11 +26,22 @@ open AIRLean.Sem
 open AIRLean.Sem.Float
 
 def parseHex (s : String) : Option UInt64 :=
+  if s.isEmpty then none else
   s.foldl (fun acc c => acc.bind fun v =>
     if '0' ≤ c && c ≤ '9' then some (v * 16 + (c.toNat - '0'.toNat).toUInt64)
     else if 'a' ≤ c && c ≤ 'f' then some (v * 16 + (c.toNat - 'a'.toNat + 10).toUInt64)
     else if 'A' ≤ c && c ≤ 'F' then some (v * 16 + (c.toNat - 'A'.toNat + 10).toUInt64)
     else none) (some 0)
+
+def parseFtz : String → Option Bool
+  | "0" => some false
+  | "1" => some true
+  | _ => none
+
+def parseSigned : String → Option Bool
+  | "u" => some false
+  | "s" => some true
+  | _ => none
 
 def hex (v : UInt64) : String := String.ofList (Nat.toDigits 16 v.toNat)
 
@@ -44,33 +55,35 @@ def b01 (b : Bool) : String := if b then "1" else "0"
 def answer (ws : List String) : Option String := do
   match ws with
   | ["bin", op, k, z, a, b] =>
-    return res (binop (← parseBin op) (← fkind? k) (z == "1") (← parseHex a) (← parseHex b))
+    return res (binop (← parseBin op) (← fkind? k) (← parseFtz z) (← parseHex a) (← parseHex b))
   | ["fcmp", p, k, z, a, b] =>
-    return b01 (fcmp (← fcmp? p) (← fkind? k) (z == "1") (← parseHex a) (← parseHex b))
+    return b01 (fcmp (← fcmp? p) (← fkind? k) (← parseFtz z) (← parseHex a) (← parseHex b))
   | ["fneg", k, a] => return hex (fneg (← fkind? k) (← parseHex a))
-  | ["fpext", k, ko, z, a] => return hex (fpext (← fkind? k) (← fkind? ko) (z == "1") (← parseHex a))
+  | ["fpext", k, ko, z, a] => return hex (fpext (← fkind? k) (← fkind? ko) (← parseFtz z) (← parseHex a))
   | ["fptrunc", k, ko, z, a] =>
-    return hex (fptrunc (← fkind? k) (← fkind? ko) (z == "1") (← parseHex a))
+    return hex (fptrunc (← fkind? k) (← fkind? ko) (← parseFtz z) (← parseHex a))
   | ["cvtff", k, ko, z, a] =>
-    return res (convertF (← fkind? k) (← fkind? ko) (z == "1") (← parseHex a))
-  | ["itof", s, w, ko, a] => return res (itof (s == "s") (← w.toNat?) (← fkind? ko) (← parseHex a))
+    return res (convertF (← fkind? k) (← fkind? ko) (← parseFtz z) (← parseHex a))
+  | ["itof", s, w, ko, a] => return res (itof (← parseSigned s) (← w.toNat?) (← fkind? ko) (← parseHex a))
   | ["fptoi", s, w, k, a] =>
-    return match fptoi (s == "s") (← w.toNat?) (← fkind? k) (← parseHex a) with
+    return match fptoi (← parseSigned s) (← w.toNat?) (← fkind? k) (← parseHex a) with
       | some v => hex v
       | none => "P"
-  | ["fsat", s, w, k, z, a] => return hex (fsat (s == "s") (← w.toNat?) (← fkind? k) (z == "1") (← parseHex a))
+  | ["fsat", s, w, k, z, a] => return hex (fsat (← parseSigned s) (← w.toNat?) (← fkind? k) (← parseFtz z) (← parseHex a))
   | ["class", "air", fam, k] => return b01 (exactAir fam (← fkind? k))
   | ["class", "llvm", base] => return b01 (exactLlvm base)
   | ["class", "rcp", op, flags, k] =>
     return b01 (rcpDivision (← parseBin op) ((flags.splitOn ",").filter (· != "-")) (← fkind? k))
   | "air" :: fam :: k :: z :: args =>
+    let ftz ← parseFtz z
     let xs ← args.mapM parseHex
-    return match airFloat fam (← fkind? k) (z == "1") xs.toArray with
+    return match airFloat fam (← fkind? k) ftz xs.toArray with
       | some r => res r
       | none => "U"
   | "llvm" :: base :: k :: z :: args =>
+    let ftz ← parseFtz z
     let xs ← args.mapM parseHex
-    return match llvmFloat base (← fkind? k) (z == "1") xs.toArray with
+    return match llvmFloat base (← fkind? k) ftz xs.toArray with
       | some r => res r
       | none => "U"
   | _ => none
@@ -198,7 +211,7 @@ def main (args : List String) : IO UInt32 := do
       let ws := (line.trimAscii.toString.splitOn " ").filter (· != "")
       if ws.isEmpty then continue
       stdout.putStrLn ((answer ws).getD s!"ERR {line.trimAscii}")
-    stdout.flush
+      stdout.flush
     return 0
   | _ =>
     IO.eprintln "usage: floatcheck  (questions on stdin)  |  floatcheck --self N SEED"

@@ -536,7 +536,11 @@ def Desc.scaleAddr (d : Desc) (idx : Array Int) (line : Nat) : TProg (Option Int
     let x := idx[i]
     let lim := if i == 0 then d.ext.getD 0 0 / bs else d.ext.getD i 0
     if !(0 ≤ x && x < lim) then return none
-    let st := if i == 0 then (1 : Int) else d.strides.getD i 0 / bs
+    let st ← if i == 0 then pure (1 : Int) else do
+      let s := d.strides.getD i 0
+      if s % bs != 0 then
+        stp s!"scale-plane access with dim-{i} stride {s} not divisible by block size {bs} (line {line})"
+      pure (s / bs)
     off := off + x * st
   let b := off * sdt.size
   if !(-(2 ^ 31) ≤ b && b < 2 ^ 31) then
@@ -771,7 +775,13 @@ def call (j : Nat) (c : Call) (nax : Bool := false) : TProg (Option (Val × Sh))
     else if plane == 1 then
       let desc ← readDesc P j line a[0]! S[0]!
       if !desc.isMultiplane then stp s!"get_extent of scale plane on single-plane tensor (line {line})"
-      let extVal := if dim == 0 then desc.ext.getD 0 0 / (desc.blockSize : Int) else desc.ext.getD dim 0
+      let bs : Int := desc.blockSize
+      let extVal ← if dim == 0 then do
+        let e0 := desc.ext.getD 0 0
+        if e0 % bs != 0 then
+          stp s!"get_extent of scale plane with dim-0 extent {e0} not divisible by block size {bs} (line {line})"
+        pure (e0 / bs)
+      else pure (desc.ext.getD dim 0)
       return some (← intRes c.rty extVal, comb (comb desc.sh S[2]!) S[3]!)
     else
       stp s!"get_extent of plane {plane} (line {line})"
@@ -795,7 +805,12 @@ def call (j : Nat) (c : Call) (nax : Bool := false) : TProg (Option (Val × Sh))
       return some (← intRes c.rty outVal, sh)
     else if plane == 1 then
       if !desc.isMultiplane then stp s!"get_stride of scale plane on single-plane tensor (line {line})"
-      let st := if dim == 0 then (1 : Int) else desc.strides.getD dim 0 / (desc.blockSize : Int)
+      let bs : Int := desc.blockSize
+      let st ← if dim == 0 then pure (1 : Int) else do
+        let s := desc.strides.getD dim 0
+        if s % bs != 0 then
+          stp s!"get_stride of scale plane with dim-{dim} stride {s} not divisible by block size {bs} (line {line})"
+        pure (s / bs)
       let ssz : Int := (desc.scaleDt.map (·.size)).getD 1
       let outVal := if isBytes then st * ssz else st
       return some (← intRes c.rty outVal, sh)
@@ -843,7 +858,10 @@ def call (j : Nat) (c : Call) (nax : Bool := false) : TProg (Option (Val × Sh))
         stp s!"slice of multi-plane tensor with unaligned dim-0 offset {o0} (block {bs}, line {line})"
       let mut soff : Int := o0 / bs
       for i in [1:d.rank] do
-        soff := soff + offs.getD i 0 * (d.strides.getD i 0 / bs)
+        let s := d.strides.getD i 0
+        if s % bs != 0 then
+          stp s!"slice of multi-plane tensor with dim-{i} stride {s} not divisible by block size {bs} (line {line})"
+        soff := soff + offs.getD i 0 * (s / bs)
       let ssz := (d.scaleDt.map (·.size)).getD 1
       scaleBase := scaleBase + soff * ssz
     writeDesc P j line a[0]! S[0]! { d with base := d.base + totalBits / 8, ext, sh, scaleBase }

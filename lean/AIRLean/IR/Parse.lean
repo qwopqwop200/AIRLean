@@ -421,6 +421,7 @@ partial def value (tyv : Ty) : P Value := do
   if (c == 115 || c == 117) && tb t 1 == 48 && tb t 2 == 120 then
     let .int bits := tyv | err s!"integer literal {t} for type {Dump.ty tyv}"
     let some v := hexNat? (slice t 3 t.utf8ByteSize) | err s!"bad integer literal '{t}'"
+    if bits == 0 || v ≥ 2 ^ bits then err s!"integer literal '{t}' out of range for {Dump.ty tyv}"
     let v : Int := if c == 115 && v ≥ 2 ^ (bits - 1) then v - 2 ^ bits else v
     return .int tyv v
   if (castop? t).isSome || t == "getelementptr" || (binop? t).isSome || t == "icmp"

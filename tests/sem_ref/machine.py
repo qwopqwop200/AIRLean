@@ -1125,11 +1125,16 @@ class Machine:
                     v = self.buffer_views.get(idx)
                     ha = v[0] if v is not None else None
                     pos = self.view_start.get(idx, 0) + off
-                if ha is None or pos < 0 or pos + 8 > len(ha.data):
+                if ha is None or pos < 0 or pos < ha.sbase or pos + 8 > len(ha.data):
                     continue
                 if ha.sparse is not None:
                     self.touch(ha.sparse, pos, pos + 8)
                 ha.data[pos:pos + 8] = struct.pack("<Q", addr)
+                for a, _b, wf in self.buffer_views.values():
+                    if a.data is ta.data:
+                        wf[0] = True
+                        if self.opt.races and a.space == 1:
+                            a.trk_r = True
                 if how == "taint":
                     for i in range(pos, pos + 8):
                         if ha.state[i] == 1:

@@ -327,6 +327,10 @@ def fetchS (regs : Array SV) : Opnd → SM SV
 def defined (v : SV) : SM SV :=
   if v.hasUnset then unsup "use of a local before its definition" else pure v
 
+def SV.isUnset : SV → Bool
+  | .unset => true
+  | _ => false
+
 /-- Conditional selection over arbitrary symbolic values (scalars, pointers, vectors, aggregates). -/
 def iteSV (c : Arg) : SV → SV → SM SV
   | .int w y, .int w' z => do
@@ -1498,22 +1502,24 @@ def step (c : Code) (th : STh) : SM SOut := do
   | .insertelement v e idx _ =>
     match ← fetchS regs v, ← fetchS regs e, ← fetch idx with
     | .vec es, ev, .int w ia =>
-      unless okW w && es.length > 0 do unsup "insertelement operands"
-      match ia with
-      | .imm k =>
-        if k < es.length && k < 2 ^ w then pure (put (.vec (es.set k ev)))
-        else
-          oblige (.imm 0) "insertelement index out of bounds"
-          pure (put (.vec es))
-      | _ =>
-        discard (defined (.vec es))
-        discard (defined ev)
-        if es.length < 2 ^ w then
-          oblige (← cmp .ult w ia (.imm es.length)) "insertelement index out of bounds"
-        let es' ← (List.range es.length).mapM fun j =>
-          if j < 2 ^ w then do iteSV (← eqN w ia (.imm j)) ev es[j]!
-          else pure es[j]!
-        pure (put (.vec es'))
+      if ev.isUnset then unsup "use of a local before its definition"
+      else do
+        unless okW w && es.length > 0 do unsup "insertelement operands"
+        match ia with
+        | .imm k =>
+          if k < es.length && k < 2 ^ w then pure (put (.vec (es.set k ev)))
+          else
+            oblige (.imm 0) "insertelement index out of bounds"
+            pure (put (.vec es))
+        | _ =>
+          discard (defined (.vec es))
+          discard (defined ev)
+          if es.length < 2 ^ w then
+            oblige (← cmp .ult w ia (.imm es.length)) "insertelement index out of bounds"
+          let es' ← (List.range es.length).mapM fun j =>
+            if j < 2 ^ w then do iteSV (← eqN w ia (.imm j)) ev es[j]!
+            else pure es[j]!
+          pure (put (.vec es'))
     | _, _, _ => unsup "insertelement operands"
   | .shufflevector a b sh _ =>
     match ← fetchS regs a, ← fetchS regs b with
@@ -1524,7 +1530,8 @@ def step (c : Code) (th : STh) : SM SOut := do
   | .insertvalue a e idx =>
     let av ← fetchS regs a
     let ev ← fetchS regs e
-    pure (put (← insertSV av idx ev))
+    if av.isUnset || ev.isUnset then unsup "use of a local before its definition"
+    else pure (put (← insertSV av idx ev))
   | .br e => pure (.next (← jump e))
   | .condbr cnd te fe =>
     match ← fetch cnd with

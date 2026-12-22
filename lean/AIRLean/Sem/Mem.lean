@@ -299,17 +299,29 @@ def leafBits (t : Ty) (v : Val) : R UInt64 :=
     | none => .error (.unsupported "store: pointer outside its allocation's address window")
   | _, _ => .error (.unsupported "store: value does not match its type")
 
+/-- Does byte `b` of `<N x i1>` mix defined lanes with `poison`/`undef` lanes? -/
+private def vecI1ByteMixed (es : Array Val) (b : Nat) : Bool :=
+  let (hasInit, hasBad) := (List.range 8).foldl (init := (false, false)) fun (hi, hb) k =>
+    match es[b * 8 + k]? with
+    | some (.int 1 _) => (true, hb)
+    | some (.poison _) | some (.undef _) => (hi, true)
+    | _ => (hi, hb)
+  hasInit && hasBad
+
 /-- Pack up to 8 lanes of `<N x i1>` starting at lane `b * 8` into one `(byte, state)` pair. -/
 def packVecI1Byte (es : Array Val) (b : Nat) : R (UInt8 × UInt8) :=
-  (8 : Nat).foldM (init := ((0 : UInt8), stInit)) fun k _ acc =>
-    let i := b * 8 + k
-    if h : i < es.size then
-      match es[i] with
-      | .int 1 v => pure (acc.1 ||| (((v &&& 1).toUInt8) <<< k.toUInt8), acc.2)
-      | .poison _ => pure (0, stPoison)
-      | .undef _ => pure (0, if acc.2 == stPoison then stPoison else stUndef)
-      | _ => .error (.unsupported "store: value does not match <N x i1>")
-    else pure acc
+  if vecI1ByteMixed es b then
+    .error (.unsupported "store: <N x i1> byte mixes defined and poison/undef lanes")
+  else
+    (8 : Nat).foldM (init := ((0 : UInt8), stInit)) fun k _ acc =>
+      let i := b * 8 + k
+      if h : i < es.size then
+        match es[i] with
+        | .int 1 v => pure (acc.1 ||| (((v &&& 1).toUInt8) <<< k.toUInt8), acc.2)
+        | .poison _ => pure (0, stPoison)
+        | .undef _ => pure (0, if acc.2 == stPoison then stPoison else stUndef)
+        | _ => .error (.unsupported "store: value does not match <N x i1>")
+      else pure acc
 
 /-- Write value `v` of type `t` into the chunk `(d, s)` (data, states) at offset `o`. -/
 def Layout.writeF (L : Layout) : Nat → Ty → Val → ByteArray → ByteArray → Nat →

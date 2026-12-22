@@ -42,8 +42,12 @@ def parseArgs (args : List String) : Except String CliOpts := do
       else if o.cert?.isSome then pure o
       else throw "missing certificate path"
     | "--serve" :: xs => go xs { o with serve := true }
-    | "--recording" :: r :: xs => go xs { o with rec? := some r }
-    | "--math" :: m :: xs => go xs { o with math? := some m }
+    | "--recording" :: r :: xs =>
+      if r.isEmpty || r.startsWith "-" then throw "missing value for --recording"
+      else go xs { o with rec? := some r }
+    | "--math" :: m :: xs =>
+      if m.isEmpty || m.startsWith "-" then throw "missing value for --math"
+      else go xs { o with math? := some m }
     | "--max-bytes" :: v :: xs =>
       let some n := v.toNat? | throw s!"invalid --max-bytes: {v}"
       go xs { o with lim := { o.lim with maxBytes := n } }
@@ -118,34 +122,47 @@ def checkCertPath (tab? : Option AIRLean.Sem.MathTab.Tab) (certPath : String)
     | .error e => pure (Verdict.cannotCheck, s!"the certificate is not JSON: {e}", none)
   catch e => pure (Verdict.cannotCheck, s!"cannot read the certificate: {e}", none)
 
-private def reqNat? (j : Json) (k : String) : Option Nat :=
+private def reqOptNat (j : Json) (k : String) (d : Nat) : Except String Nat :=
   match j.getObjVal? k with
-  | .ok (.num n) => if n.exponent == 0 && n.mantissa ≥ 0 then some n.mantissa.toNat else none
-  | _ => none
+  | .error _ | .ok .null => .ok d
+  | .ok (.num n) =>
+    if n.exponent == 0 && n.mantissa ≥ 0 then .ok n.mantissa.toNat
+    else .error s!"invalid {k}: expected non-negative integer"
+  | .ok _ => .error s!"invalid {k}: expected non-negative integer"
 
-private def reqLimits (base : Replay.Limits) (j : Json) : Replay.Limits :=
-  { maxBytes := (reqNat? j "max_bytes").getD base.maxBytes,
-    stepCap := (reqNat? j "max_steps").getD base.stepCap,
-    moveCap := (reqNat? j "max_moves").getD base.moveCap,
-    traceCap := (reqNat? j "max_trace").getD base.traceCap,
-    releaseCap := (reqNat? j "max_releases").getD base.releaseCap }
+private def reqLimits (base : Replay.Limits) (j : Json) : Except String Replay.Limits := do
+  pure {
+    maxBytes := ← reqOptNat j "max_bytes" base.maxBytes,
+    stepCap := ← reqOptNat j "max_steps" base.stepCap,
+    moveCap := ← reqOptNat j "max_moves" base.moveCap,
+    traceCap := ← reqOptNat j "max_trace" base.traceCap,
+    releaseCap := ← reqOptNat j "max_releases" base.releaseCap }
 
 def handleServeLine (tab? : Option AIRLean.Sem.MathTab.Tab) (defaultRec? : Option String)
     (defaultLim : Replay.Limits) (line : String) : IO Json := do
   let (v, why, seal?) ← try
       match Json.parse line with
       | .error e => pure (Verdict.cannotCheck, s!"invalid request JSON: {e}", none)
-      | .ok req =>
-        let recArg := match req.getObjVal? "recording" with
-          | .ok (.str s) => if s.isEmpty then defaultRec? else some s
-          | _ => defaultRec?
-        let lim := reqLimits defaultLim req
-        match req.getObjVal? "cert_json" with
-        | .ok c@(.obj _) => checkCertJson tab? c recArg lim
-        | _ =>
-          match req.getObjVal? "cert" with
-          | .ok (.str certPath) => checkCertPath tab? certPath recArg lim
-          | _ => pure (Verdict.cannotCheck, "missing cert or cert_json in request", none)
+      | .ok req@(.obj _) =>
+        let recArg? : Except String (Option String) := match req.getObjVal? "recording" with
+          | .error _ | .ok .null => .ok defaultRec?
+          | .ok (.str s) => .ok (if s.isEmpty then defaultRec? else some s)
+          | .ok _ => .error "invalid recording: expected string or null"
+        match recArg?, reqLimits defaultLim req with
+        | .error e, _ => pure (Verdict.cannotCheck, e, none)
+        | _, .error e => pure (Verdict.cannotCheck, e, none)
+        | .ok recArg, .ok lim =>
+          match req.getObjVal? "cert_json" with
+          | .ok c@(.obj _) => checkCertJson tab? c recArg lim
+          | .error _ | .ok .null =>
+            match req.getObjVal? "cert" with
+            | .ok (.str certPath) =>
+              if certPath.isEmpty then pure (Verdict.cannotCheck, "invalid cert: empty path", none)
+              else checkCertPath tab? certPath recArg lim
+            | .error _ | .ok .null => pure (Verdict.cannotCheck, "missing cert or cert_json in request", none)
+            | .ok _ => pure (Verdict.cannotCheck, "invalid cert: expected string", none)
+          | .ok _ => pure (Verdict.cannotCheck, "invalid cert_json: expected JSON object", none)
+      | .ok _ => pure (Verdict.cannotCheck, "invalid request JSON: expected JSON object", none)
     catch e => pure (Verdict.cannotCheck, s!"request failed: {e}", none)
   if v == Verdict.verified then
     if let some rec := seal? then
@@ -177,7 +194,10 @@ def main (args : List String) : IO UInt32 := do
       return 2
   let tab? ← match opts.math? with
     | none => pure none
-    | some f => match AIRLean.Sem.MathTab.Tab.ofBytes (← IO.FS.readBinFile f) with
+    | some f =>
+      let bytes ← try IO.FS.readBinFile f
+        catch e => IO.eprintln s!"{f}: {e}"; return 2
+      match AIRLean.Sem.MathTab.Tab.ofBytes bytes with
       | .ok t => pure (some t)
       | .error e => IO.eprintln s!"{f}: {e}"; return 2
   if opts.serve then

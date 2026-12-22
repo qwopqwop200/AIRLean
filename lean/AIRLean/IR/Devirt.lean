@@ -205,8 +205,18 @@ def kernelTables (lines : Array A) (kernel : String) (ps : List A) : List (A × 
     return out
   return []
 
+/-- Strip a trailing LLVM `; ...` comment (outside `"..."` strings). -/
+def stripComment (l : A) : A := Id.run do
+  let mut inStr := false
+  for i in [0:l.size] do
+    let c := l[i]!
+    if c == '"' then inStr := !inStr
+    else if c == ';' && !inStr then return sub l 0 i
+  return l
+
 /-- The lines of `body` where `name` occurs not followed by a `[\w.$]` character. -/
 def occurs (line name : A) : Nat :=
+  let line := stripComment line
   (List.range (line.size + 1)).countP fun k =>
     at? line name k && !((line[k + name.size]?).map nameC).getD false
 
@@ -238,6 +248,7 @@ def getCall? (l : A) : Option (A × A × A) := do
 
 /-- `\s*(%[\w.$]+) = bitcast i8* X to (.*\)\*)$`: the cast's name. -/
 def castOf? (l x : A) : Option A := do
+  let l := rstrip (stripComment l)
   let (y, i) ← assign? l
   let pre := chars "bitcast i8* " ++ x ++ chars " to "
   guard (at? l pre i && l.size ≥ i + pre.size + 2 && l[l.size - 2]! == ')' && l[l.size - 1]! == '*')
@@ -245,6 +256,7 @@ def castOf? (l x : A) : Option A := do
 
 /-- `\s*(%[\w.$]+ = )?(tail |notail )?call .*?Y\(`. -/
 def callsThrough (l y : A) : Bool := Id.run do
+  let l := stripComment l
   let mut i := run l isWs 0
   if l[i]? == some '%' then
     match assign? l with
@@ -298,7 +310,7 @@ def relabel (l lab tgt : A) : A := Id.run do
 `entries`, each a direct call. `entry`: the entry block's implicit label. -/
 def direct (body : Array A) (ci : Nat) (callee index : A) (entries : List (Option String))
     (ret : A) (n : Nat) (entry : A) : Except String (Array A) := do
-  let line := body[ci]!
+  let line := stripComment body[ci]!
   let open_ := callee.push '('
   let ind := sub line 0 (run line isWs 0)
   let (res, hs) := match assign? line with
@@ -336,6 +348,21 @@ structure Table where
   index : Nat
   entries : List (Option String)
 
+/-- Whether a `define` parameter has an explicit non-numeric `%name` (consumes no unnamed slot). -/
+def isNamedParam (p : A) : Bool :=
+  let t := strip p
+  if t.size ≥ 3 && t[t.size - 1]! == '"' then
+    match findLast? t (chars " %\"") with
+    | some k => (find? t #['"'] (k + 3)) == some (t.size - 1)
+    | none => false
+  else
+    let ws := words t
+    match ws.getLast? with
+    | some w =>
+      ws.length ≥ 2 && w.size > 1 && w[0]! == '%' &&
+        (w.toList.drop 1).all nameC && !(w.toList.drop 1).all Char.isDigit
+    | none => false
+
 /-- `(text, callees)`: `text` with the kernel's calls through the visible function tables made
 direct, and (name, return type, parameter types) of each function it now calls; `text` unchanged
 and no callee when there is nothing to rewrite. An error: the reason the launch is not analysed. -/
@@ -353,10 +380,7 @@ def devirtualize (text kernel : String) (tables : List Table) :
   let ps := params lines[start]!
   let tparams := kernelTables lines kernel ps
   let mut body := sub lines (start + 1) stop
-  let entry := chars (toString (ps.countP fun p =>
-    match (words p).getLast? with
-    | some w => w.size > 1 && w[0]! == '%' && (w.toList.drop 1).all Char.isDigit
-    | none => false))
+  let entry := chars (toString (ps.countP (!isNamedParam ·)))
   let mut callees : List (String × String × List String) := []
   let mut n := 0
   for _ in [0:body.size + 1] do
@@ -372,7 +396,7 @@ def devirtualize (text kernel : String) (tables : List Table) :
     let g := body[gi]!
     body := body.set! gi (sub g 0 ((find? g #['=']).getD g.size) ++ chars "= bitcast i8* null to i8*")
     let sorted := calls.toArray.qsort (fun a b => a.1 > b.1 || (a.1 == b.1 && decide (ofA a.2 > ofA b.2)))
-    let castLines : List (A × A) := casts.map fun (y, castAt) => (y, body[castAt]!)
+    let castLines : List (A × A) := casts.map fun (y, castAt) => (y, rstrip (stripComment body[castAt]!))
     for (ci, y) in sorted do
       let some (_, cl) := castLines.find? (·.1 == y)
         | throw "a function table call the rewrite cannot read"

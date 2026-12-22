@@ -72,6 +72,7 @@ private structure State where
   alloca : HashMap String SlotSet := {}
   allocaBuf : HashMap String SlotSet := {}
   allocaTg : HashMap String Bool := {}
+  allocaAlloca : HashMap String (List String) := {}
   writtenAlloca : HashMap String SlotSet := {}
   writtenAllocaBuf : HashMap String SlotSet := {}
   writtenAllocaTg : HashMap String Bool := {}
@@ -80,9 +81,11 @@ private structure State where
   bufData : HashMap Nat SlotSet := {}
   bufPtr : HashMap Nat SlotSet := {}
   bufMayTg : HashMap Nat Bool := {}
+  bufAlloca : HashMap Nat (List String) := {}
   tgData : SlotSet := []
   tgPtr : SlotSet := []
   tgMayTg : Bool := false
+  tgAlloca : List String := []
   callDeps : SlotSet := []
 
 private def unionStrs (a b : List String) : List String :=
@@ -95,6 +98,20 @@ private def mergeStrs (m : HashMap String (List String)) (k : String) (s : List 
     let cur := m.getD k []
     let nxt := unionStrs cur s
     if nxt.length == cur.length then (m, false) else (m.insert k nxt, true)
+
+private def mergeNatStrs (m : HashMap Nat (List String)) (k : Nat) (s : List String) :
+    HashMap Nat (List String) × Bool :=
+  if s.isEmpty then (m, false)
+  else
+    let cur := m.getD k []
+    let nxt := unionStrs cur s
+    if nxt.length == cur.length then (m, false) else (m.insert k nxt, true)
+
+private def mergeStrList (cur s : List String) : List String × Bool :=
+  if s.isEmpty then (cur, false)
+  else
+    let nxt := unionStrs cur s
+    if nxt.length == cur.length then (cur, false) else (nxt, true)
 
 private def allocasOfVal (m : HashMap String (List String)) : Value → List String
   | .local n _ => m.getD n []
@@ -163,10 +180,16 @@ private def isCoherentLoad (callee : String) : Bool :=
 private def isCoherentStore (callee : String) : Bool :=
   callee.startsWith "air.store." && (callee.splitOn "_coherent").length > 1
 
+private def isSimdMatrixLoad (callee : String) : Bool :=
+  callee.startsWith "air.simdgroup_matrix_" && (callee.splitOn "_load").length > 1
+
+private def isSimdMatrixStore (callee : String) : Bool :=
+  callee.startsWith "air.simdgroup_matrix_" && (callee.splitOn "_store").length > 1
+
 private def isAirAtomic (callee : String) : Bool :=
   callee.startsWith "air.atomic." && !callee.startsWith "air.atomic.fence"
 
-private def readPointee (st : State) (p : Value) : SlotSet × SlotSet × Bool :=
+private def readPointee (st : State) (p : Value) : SlotSet × SlotSet × Bool × List String :=
   let pSlots := slotsOfVal st.ptr p
   let aNames := allocasOfVal st.allocaPtr p
   let pMayTg := mayTgOfVal st.mayTg p
@@ -182,9 +205,14 @@ private def readPointee (st : State) (p : Value) : SlotSet × SlotSet × Bool :=
   let tgFromAlloca := aNames.any (fun a => st.allocaTg.getD a false)
   let tgFromBuf := pSlots.any (fun k => st.bufMayTg.getD k false)
   let tgFromTg := pMayTg && st.tgMayTg
-  (d, pr, tgFromAlloca || tgFromBuf || tgFromTg)
+  let aFromAlloca := aNames.foldl (fun acc a => unionStrs acc (st.allocaAlloca.getD a [])) []
+  let aFromBuf := pSlots.foldl (fun acc k => unionStrs acc (st.bufAlloca.getD k [])) []
+  let aFromTg := if pMayTg then st.tgAlloca else []
+  let al := unionStrs (unionStrs aFromAlloca aFromBuf) aFromTg
+  (d, pr, tgFromAlloca || tgFromBuf || tgFromTg, al)
 
-private def writePointee (st : State) (p : Value) (dv pv : SlotSet) (tv : Bool) : State × Bool :=
+private def writePointee (st : State) (p : Value) (dv pv : SlotSet) (tv : Bool)
+    (av : List String := []) : State × Bool :=
   let aNames := allocasOfVal st.allocaPtr p
   let pSlots := slotsOfVal st.ptr p
   let pMayTg := mayTgOfVal st.mayTg p
@@ -209,11 +237,17 @@ private def writePointee (st : State) (p : Value) (dv pv : SlotSet) (tv : Bool) 
   let (tgData', c10) := if pMayTg then mergeSlotList st.tgData dv else (st.tgData, false)
   let (tgPtr', c11) := if pMayTg then mergeSlotList st.tgPtr pv else (st.tgPtr, false)
   let (tgMayTg', c12) := if pMayTg then mergeFlag st.tgMayTg tv else (st.tgMayTg, false)
+  let (allocaAlloca', c13) := aNames.foldl (fun (mp, chg) a =>
+    let (mp', c') := mergeStrs mp a av; (mp', chg || c')) (st.allocaAlloca, false)
+  let (bufAlloca', c14) := pSlots.foldl (fun (mp, chg) k =>
+    let (mp', c') := mergeNatStrs mp k av; (mp', chg || c')) (st.bufAlloca, false)
+  let (tgAlloca', c15) := if pMayTg then mergeStrList st.tgAlloca av else (st.tgAlloca, false)
   ({ st with alloca := alloca', allocaBuf := allocaBuf', allocaTg := allocaTg',
+             allocaAlloca := allocaAlloca',
              writtenAlloca := wAlloca', writtenAllocaBuf := wAllocaBuf', writtenAllocaTg := wAllocaTg',
-             bufData := bufData', bufPtr := bufPtr', bufMayTg := bufMayTg',
-             tgData := tgData', tgPtr := tgPtr', tgMayTg := tgMayTg' },
-   c1 || c2 || c3 || c4 || c5 || c6 || c7 || c8 || c9 || c10 || c11 || c12)
+             bufData := bufData', bufPtr := bufPtr', bufMayTg := bufMayTg', bufAlloca := bufAlloca',
+             tgData := tgData', tgPtr := tgPtr', tgMayTg := tgMayTg', tgAlloca := tgAlloca' },
+   c1 || c2 || c3 || c4 || c5 || c6 || c7 || c8 || c9 || c10 || c11 || c12 || c13 || c14 || c15)
 
 private def collectDeps (f : Function) (st : State) : SlotSet :=
   f.blocks.foldl (fun acc b =>
@@ -230,6 +264,10 @@ private def collectDeps (f : Function) (st : State) : SlotSet :=
             match args[0]? with | some p => slotsOfVal st.data p | none => []
           else if isCoherentStore callee then
             match args[1]? with | some p => slotsOfVal st.data p | none => []
+          else if isSimdMatrixLoad callee then
+            slotsOfVals st.data args
+          else if isSimdMatrixStore callee then
+            slotsOfVals st.data (args.drop 1)
           else if isAirAtomic callee then
             let op := (callee.splitOn ".")[3]?.getD ""
             if op == "cmpxchg" then
@@ -260,9 +298,54 @@ private def retSlots (f : Function) (st : State) : SlotSet × SlotSet × Bool ×
          t || mayTgOfVal st.mayTg v, idxs)
       | _ => (p, d, t, pa)) (rp, rd, rt, rpa)) ([], [], false, [])
 
+private def normSlots (s : SlotSet) : List Nat :=
+  s.mergeSort (· ≤ ·)
+
+private def normNatSlots (m : HashMap Nat SlotSet) : List (Nat × List Nat) :=
+  (m.toList.filterMap fun (k, s) => if s.isEmpty then none else some (k, normSlots s)).mergeSort
+    (fun a b => decide (a.1 ≤ b.1))
+
+private def normNatBool (m : HashMap Nat Bool) : List Nat :=
+  (m.toList.filterMap fun (k, b) => if b then some k else none).mergeSort (· ≤ ·)
+
+private structure CallKey where
+  depth : Nat
+  callee : String
+  argPtrs : List (List Nat)
+  argDatas : List (List Nat)
+  argMayTgs : List Bool
+  argPointeeData : List (List Nat)
+  argPointeePtr : List (List Nat)
+  argPointeeTg : List Bool
+  tgData : List Nat
+  tgPtr : List Nat
+  tgMayTg : Bool
+  bufData : List (Nat × List Nat)
+  bufPtr : List (Nat × List Nat)
+  bufMayTg : List Nat
+  deriving BEq, Hashable
+
+private abbrev CallCache := HashMap CallKey CallSummary
+
+private def callKey (depth : Nat) (callee : String) (inp : CallInput) : CallKey :=
+  { depth
+    callee
+    argPtrs := inp.argPtrs.map normSlots
+    argDatas := inp.argDatas.map normSlots
+    argMayTgs := inp.argMayTgs
+    argPointeeData := inp.argPointeeData.map normSlots
+    argPointeePtr := inp.argPointeePtr.map normSlots
+    argPointeeTg := inp.argPointeeTg
+    tgData := normSlots inp.tgData
+    tgPtr := normSlots inp.tgPtr
+    tgMayTg := inp.tgMayTg
+    bufData := normNatSlots inp.bufData
+    bufPtr := normNatSlots inp.bufPtr
+    bufMayTg := normNatBool inp.bufMayTg }
+
 private def stepInstr (m : Module)
-    (callSummary : String → CallInput → CallSummary)
-    (st : State) (ins : Instr) : State × Bool :=
+    (callSummary : String → CallInput → CallCache → CallSummary × CallCache)
+    (st : State) (cache : CallCache) (ins : Instr) : State × Bool × CallCache :=
   let ptr := st.ptr
   let data := st.data
   let alloca := st.alloca
@@ -290,14 +373,14 @@ private def stepInstr (m : Module)
     match ins.res with
     | some n =>
       let (ap', c) := mergeStrs allocaPtr n [n]
-      ({ st with allocaPtr := ap' }, c)
-    | none => (st, false)
+      ({ st with allocaPtr := ap' }, c, cache)
+    | none => (st, false, cache)
   | .gep _ base _ =>
     let (ptr', c1) := addPtr ins.res (slotsOfVal ptr base) ptr
     let (data', c2) := addData ins.res (slotsOfVals data (Kernel.opVals ins.op)) data
     let (ap', c3) := addAPtr ins.res (allocasOfVal allocaPtr base) allocaPtr
     let (mt', c4) := addMayTg ins.res (mayTgOfVal mayTg base) mayTg
-    ({ st with ptr := ptr', data := data', allocaPtr := ap', mayTg := mt' }, c1 || c2 || c3 || c4)
+    ({ st with ptr := ptr', data := data', allocaPtr := ap', mayTg := mt' }, c1 || c2 || c3 || c4, cache)
   | .cast op v _ =>
     let (ptr', c1) := match op with
       | .bitcast | .addrspacecast => addPtr ins.res (slotsOfVal ptr v) ptr
@@ -310,173 +393,194 @@ private def stepInstr (m : Module)
       | .inttoptr => addMayTg ins.res true mayTg
       | _ => (mayTg, false)
     let (data', c2) := addData ins.res (slotsOfVal data v) data
-    ({ st with ptr := ptr', data := data', allocaPtr := ap', mayTg := mt' }, c1 || c2 || c3 || c4)
+    ({ st with ptr := ptr', data := data', allocaPtr := ap', mayTg := mt' }, c1 || c2 || c3 || c4, cache)
   | .freeze a =>
     let (ptr', c1) := addPtr ins.res (slotsOfVal ptr a) ptr
     let (data', c2) := addData ins.res (slotsOfVal data a) data
     let (ap', c3) := addAPtr ins.res (allocasOfVal allocaPtr a) allocaPtr
     let (mt', c4) := addMayTg ins.res (mayTgOfVal mayTg a) mayTg
-    ({ st with ptr := ptr', data := data', allocaPtr := ap', mayTg := mt' }, c1 || c2 || c3 || c4)
+    ({ st with ptr := ptr', data := data', allocaPtr := ap', mayTg := mt' }, c1 || c2 || c3 || c4, cache)
   | .phi inc =>
     let vs := inc.map (·.1)
     let (ptr', c1) := addPtr ins.res (slotsOfVals ptr vs) ptr
     let (data', c2) := addData ins.res (slotsOfVals data vs) data
     let (ap', c3) := addAPtr ins.res (allocasOfVals allocaPtr vs) allocaPtr
     let (mt', c4) := addMayTg ins.res (mayTgOfVals mayTg vs) mayTg
-    ({ st with ptr := ptr', data := data', allocaPtr := ap', mayTg := mt' }, c1 || c2 || c3 || c4)
+    ({ st with ptr := ptr', data := data', allocaPtr := ap', mayTg := mt' }, c1 || c2 || c3 || c4, cache)
   | .select c t f =>
     let (ptr', c1) := addPtr ins.res (unionSlots (slotsOfVal ptr t) (slotsOfVal ptr f)) ptr
     let (data', c2) := addData ins.res (slotsOfVals data [c, t, f]) data
     let (ap', c3) := addAPtr ins.res (unionStrs (allocasOfVal allocaPtr t) (allocasOfVal allocaPtr f)) allocaPtr
     let (mt', c4) := addMayTg ins.res (mayTgOfVal mayTg t || mayTgOfVal mayTg f) mayTg
-    ({ st with ptr := ptr', data := data', allocaPtr := ap', mayTg := mt' }, c1 || c2 || c3 || c4)
+    ({ st with ptr := ptr', data := data', allocaPtr := ap', mayTg := mt' }, c1 || c2 || c3 || c4, cache)
   | .insertvalue agg elt _ =>
     let (ptr', c1) := addPtr ins.res (unionSlots (slotsOfVal ptr agg) (slotsOfVal ptr elt)) ptr
     let (data', c2) := addData ins.res (unionSlots (slotsOfVal data agg) (slotsOfVal data elt)) data
     let (ap', c3) := addAPtr ins.res (unionStrs (allocasOfVal allocaPtr agg) (allocasOfVal allocaPtr elt)) allocaPtr
     let (mt', c4) := addMayTg ins.res (mayTgOfVal mayTg agg || mayTgOfVal mayTg elt) mayTg
-    ({ st with ptr := ptr', data := data', allocaPtr := ap', mayTg := mt' }, c1 || c2 || c3 || c4)
+    ({ st with ptr := ptr', data := data', allocaPtr := ap', mayTg := mt' }, c1 || c2 || c3 || c4, cache)
   | .extractvalue agg _ =>
     let (ptr', c1) := addPtr ins.res (slotsOfVal ptr agg) ptr
     let (data', c2) := addData ins.res (slotsOfVal data agg) data
     let (ap', c3) := addAPtr ins.res (allocasOfVal allocaPtr agg) allocaPtr
     let (mt', c4) := addMayTg ins.res (mayTgOfVal mayTg agg) mayTg
-    ({ st with ptr := ptr', data := data', allocaPtr := ap', mayTg := mt' }, c1 || c2 || c3 || c4)
+    ({ st with ptr := ptr', data := data', allocaPtr := ap', mayTg := mt' }, c1 || c2 || c3 || c4, cache)
   | .insertelement vec elt idx =>
     let (ptr', c1) := addPtr ins.res (unionSlots (slotsOfVal ptr vec) (slotsOfVal ptr elt)) ptr
     let (data', c2) := addData ins.res (slotsOfVals data [vec, elt, idx]) data
     let (ap', c3) := addAPtr ins.res (unionStrs (allocasOfVal allocaPtr vec) (allocasOfVal allocaPtr elt)) allocaPtr
     let (mt', c4) := addMayTg ins.res (mayTgOfVal mayTg vec || mayTgOfVal mayTg elt) mayTg
-    ({ st with ptr := ptr', data := data', allocaPtr := ap', mayTg := mt' }, c1 || c2 || c3 || c4)
+    ({ st with ptr := ptr', data := data', allocaPtr := ap', mayTg := mt' }, c1 || c2 || c3 || c4, cache)
   | .extractelement vec idx =>
     let (ptr', c1) := addPtr ins.res (slotsOfVal ptr vec) ptr
     let (data', c2) := addData ins.res (slotsOfVals data [vec, idx]) data
     let (ap', c3) := addAPtr ins.res (allocasOfVal allocaPtr vec) allocaPtr
     let (mt', c4) := addMayTg ins.res (mayTgOfVal mayTg vec) mayTg
-    ({ st with ptr := ptr', data := data', allocaPtr := ap', mayTg := mt' }, c1 || c2 || c3 || c4)
+    ({ st with ptr := ptr', data := data', allocaPtr := ap', mayTg := mt' }, c1 || c2 || c3 || c4, cache)
   | .shufflevector a b _ =>
     let (ptr', c1) := addPtr ins.res (unionSlots (slotsOfVal ptr a) (slotsOfVal ptr b)) ptr
     let (data', c2) := addData ins.res (slotsOfVals data [a, b]) data
     let (ap', c3) := addAPtr ins.res (unionStrs (allocasOfVal allocaPtr a) (allocasOfVal allocaPtr b)) allocaPtr
     let (mt', c4) := addMayTg ins.res (mayTgOfVal mayTg a || mayTgOfVal mayTg b) mayTg
-    ({ st with ptr := ptr', data := data', allocaPtr := ap', mayTg := mt' }, c1 || c2 || c3 || c4)
+    ({ st with ptr := ptr', data := data', allocaPtr := ap', mayTg := mt' }, c1 || c2 || c3 || c4, cache)
   | .load _ p _ =>
-    let (d, pr, mt) := readPointee st p
+    let (d, pr, mt, al) := readPointee st p
     let (data', c1) := addData ins.res d data
     let (ptr', c2) := addPtr ins.res pr ptr
     let (mt', c3) := addMayTg ins.res mt mayTg
-    ({ st with ptr := ptr', data := data', mayTg := mt' }, c1 || c2 || c3)
+    let (ap', c4) := addAPtr ins.res al allocaPtr
+    ({ st with ptr := ptr', data := data', mayTg := mt', allocaPtr := ap' }, c1 || c2 || c3 || c4, cache)
   | .atomicrmw _ p v _ =>
     let dv := slotsOfVal data v
     let pv := slotsOfVal ptr v
     let tv := mayTgOfVal mayTg v
-    let (dRead, pRead, mtRead) := readPointee st p
+    let av := allocasOfVal allocaPtr v
+    let (dRead, pRead, mtRead, aRead) := readPointee st p
     let (data', c1) := addData ins.res (unionSlots dRead dv) data
     let (ptr', c2) := addPtr ins.res (unionSlots pRead pv) ptr
     let (mt', c3) := addMayTg ins.res (mtRead || tv) mayTg
-    let (st1, c4) := writePointee { st with ptr := ptr', data := data', mayTg := mt' } p dv pv tv
-    (st1, c1 || c2 || c3 || c4)
+    let (ap', c4) := addAPtr ins.res (unionStrs aRead av) allocaPtr
+    let (st1, c5) := writePointee { st with ptr := ptr', data := data', mayTg := mt', allocaPtr := ap' } p dv pv tv av
+    (st1, c1 || c2 || c3 || c4 || c5, cache)
   | .cmpxchg p cmp nw _ _ _ =>
-    let dv := slotsOfVal data nw
+    let dv := slotsOfVals data [cmp, nw]
     let pv := slotsOfVal ptr nw
     let tv := mayTgOfVal mayTg nw
-    let (dRead, pRead, mtRead) := readPointee st p
-    let (data', c1) := addData ins.res (unionSlots dRead (slotsOfVals data [cmp, nw])) data
+    let av := allocasOfVal allocaPtr nw
+    let (dRead, pRead, mtRead, aRead) := readPointee st p
+    let (data', c1) := addData ins.res (unionSlots dRead dv) data
     let (ptr', c2) := addPtr ins.res (unionSlots pRead pv) ptr
     let (mt', c3) := addMayTg ins.res (mtRead || tv) mayTg
-    let (st1, c4) := writePointee { st with ptr := ptr', data := data', mayTg := mt' } p dv pv tv
-    (st1, c1 || c2 || c3 || c4)
+    let (ap', c4) := addAPtr ins.res (unionStrs aRead av) allocaPtr
+    let (st1, c5) := writePointee { st with ptr := ptr', data := data', mayTg := mt', allocaPtr := ap' } p dv pv tv av
+    (st1, c1 || c2 || c3 || c4 || c5, cache)
   | .store v p _ =>
-    writePointee st p (slotsOfVal data v) (slotsOfVal ptr v) (mayTgOfVal mayTg v)
+    let (st1, c) := writePointee st p (slotsOfVal data v) (slotsOfVal ptr v) (mayTgOfVal mayTg v)
+      (allocasOfVal allocaPtr v)
+    (st1, c, cache)
   | .call callee _ args _ =>
-    if isCoherentLoad callee then
+    if isCoherentLoad callee || isSimdMatrixLoad callee then
       match args[0]? with
       | some p =>
-        let (dRead, pRead, mtRead) := readPointee st p
+        let (dRead, pRead, mtRead, aRead) := readPointee st p
         let (data', c1) := addData ins.res (unionSlots dRead (slotsOfVals data args)) data
         let (ptr', c2) := addPtr ins.res pRead ptr
         let (mt', c3) := addMayTg ins.res mtRead mayTg
-        ({ st with ptr := ptr', data := data', mayTg := mt' }, c1 || c2 || c3)
+        let (ap', c4) := addAPtr ins.res aRead allocaPtr
+        ({ st with ptr := ptr', data := data', mayTg := mt', allocaPtr := ap' }, c1 || c2 || c3 || c4, cache)
       | none =>
         let (data', c1) := addData ins.res (slotsOfVals data args) data
-        ({ st with data := data' }, c1)
-    else if isCoherentStore callee then
+        ({ st with data := data' }, c1, cache)
+    else if isCoherentStore callee || isSimdMatrixStore callee then
       match args with
       | v :: p :: _ =>
-        writePointee st p (slotsOfVal data v) (slotsOfVal ptr v) (mayTgOfVal mayTg v)
-      | _ => (st, false)
+        let (st1, c) := writePointee st p (slotsOfVal data v) (slotsOfVal ptr v) (mayTgOfVal mayTg v)
+          (allocasOfVal allocaPtr v)
+        (st1, c, cache)
+      | _ => (st, false, cache)
     else if isAirAtomic callee then
       let op := (callee.splitOn ".")[3]?.getD ""
       if op == "load" then
         match args[0]? with
         | some p =>
-          let (dRead, pRead, mtRead) := readPointee st p
+          let (dRead, pRead, mtRead, aRead) := readPointee st p
           let (data', c1) := addData ins.res (unionSlots dRead (slotsOfVals data args)) data
           let (ptr', c2) := addPtr ins.res pRead ptr
           let (mt', c3) := addMayTg ins.res mtRead mayTg
-          ({ st with ptr := ptr', data := data', mayTg := mt' }, c1 || c2 || c3)
+          let (ap', c4) := addAPtr ins.res aRead allocaPtr
+          ({ st with ptr := ptr', data := data', mayTg := mt', allocaPtr := ap' }, c1 || c2 || c3 || c4, cache)
         | none =>
           let (data', c1) := addData ins.res (slotsOfVals data args) data
-          ({ st with data := data' }, c1)
+          ({ st with data := data' }, c1, cache)
       else if op == "store" then
         match args with
         | p :: v :: _ =>
-          writePointee st p (slotsOfVal data v) (slotsOfVal ptr v) (mayTgOfVal mayTg v)
-        | _ => (st, false)
+          let (st1, c) := writePointee st p (slotsOfVal data v) (slotsOfVal ptr v) (mayTgOfVal mayTg v)
+            (allocasOfVal allocaPtr v)
+          (st1, c, cache)
+        | _ => (st, false, cache)
       else if op == "cmpxchg" then
         match args with
         | p :: expPtr :: nw :: _ =>
-          let dv := slotsOfVal data nw
+          let (dRead, pRead, mtRead, aRead) := readPointee st p
+          let (dExp, _, _, _) := readPointee st expPtr
+          let dv := unionSlots (slotsOfVal data nw) dExp
           let pv := slotsOfVal ptr nw
           let tv := mayTgOfVal mayTg nw
-          let (dRead, pRead, mtRead) := readPointee st p
-          let (dExp, _, _) := readPointee st expPtr
+          let av := allocasOfVal allocaPtr nw
           let (data', c1) := addData ins.res (unionSlots (unionSlots dRead dExp) (slotsOfVals data args)) data
           let (ptr', c2) := addPtr ins.res (unionSlots pRead pv) ptr
           let (mt', c3) := addMayTg ins.res (mtRead || tv) mayTg
-          let st0 := { st with ptr := ptr', data := data', mayTg := mt' }
-          let (st1, c4) := writePointee st0 p dv pv tv
-          let (st2, c5) := writePointee st1 expPtr dRead pRead mtRead
-          (st2, c1 || c2 || c3 || c4 || c5)
+          let (ap', c4) := addAPtr ins.res (unionStrs aRead av) allocaPtr
+          let st0 := { st with ptr := ptr', data := data', mayTg := mt', allocaPtr := ap' }
+          let (st1, c5) := writePointee st0 p dv pv tv av
+          let (st2, c6) := writePointee st1 expPtr (unionSlots dRead dExp) pRead mtRead aRead
+          (st2, c1 || c2 || c3 || c4 || c5 || c6, cache)
         | p :: _ =>
-          let (dRead, pRead, mtRead) := readPointee st p
+          let (dRead, pRead, mtRead, aRead) := readPointee st p
           let (data', c1) := addData ins.res (unionSlots dRead (slotsOfVals data args)) data
           let (ptr', c2) := addPtr ins.res pRead ptr
           let (mt', c3) := addMayTg ins.res mtRead mayTg
-          ({ st with ptr := ptr', data := data', mayTg := mt' }, c1 || c2 || c3)
-        | [] => (st, false)
+          let (ap', c4) := addAPtr ins.res aRead allocaPtr
+          ({ st with ptr := ptr', data := data', mayTg := mt', allocaPtr := ap' }, c1 || c2 || c3 || c4, cache)
+        | [] => (st, false, cache)
       else
         match args with
         | p :: v :: _ =>
           let dv := slotsOfVal data v
           let pv := slotsOfVal ptr v
           let tv := mayTgOfVal mayTg v
-          let (dRead, pRead, mtRead) := readPointee st p
+          let av := allocasOfVal allocaPtr v
+          let (dRead, pRead, mtRead, aRead) := readPointee st p
           let (data', c1) := addData ins.res (unionSlots dRead (slotsOfVals data args)) data
           let (ptr', c2) := addPtr ins.res (unionSlots pRead pv) ptr
           let (mt', c3) := addMayTg ins.res (mtRead || tv) mayTg
-          let (st1, c4) := writePointee { st with ptr := ptr', data := data', mayTg := mt' } p dv pv tv
-          (st1, c1 || c2 || c3 || c4)
+          let (ap', c4) := addAPtr ins.res (unionStrs aRead av) allocaPtr
+          let (st1, c5) := writePointee { st with ptr := ptr', data := data', mayTg := mt', allocaPtr := ap' } p dv pv tv av
+          (st1, c1 || c2 || c3 || c4 || c5, cache)
         | p :: [] =>
-          let (dRead, pRead, mtRead) := readPointee st p
+          let (dRead, pRead, mtRead, aRead) := readPointee st p
           let (data', c1) := addData ins.res (unionSlots dRead (slotsOfVals data args)) data
           let (ptr', c2) := addPtr ins.res pRead ptr
           let (mt', c3) := addMayTg ins.res mtRead mayTg
-          ({ st with ptr := ptr', data := data', mayTg := mt' }, c1 || c2 || c3)
-        | [] => (st, false)
+          let (ap', c4) := addAPtr ins.res aRead allocaPtr
+          ({ st with ptr := ptr', data := data', mayTg := mt', allocaPtr := ap' }, c1 || c2 || c3 || c4, cache)
+        | [] => (st, false, cache)
     else if callee.startsWith "llvm.memcpy" || callee.startsWith "llvm.memmove" then
       match args with
       | dst :: src :: rest =>
-        let (dSrc, pSrc, mtSrc) := readPointee st src
+        let (dSrc, pSrc, mtSrc, aSrc) := readPointee st src
         let dLen := match rest[0]? with | some len => slotsOfVal data len | none => []
-        writePointee st dst (unionSlots dSrc dLen) pSrc mtSrc
-      | _ => (st, false)
+        let (st1, c) := writePointee st dst (unionSlots dSrc dLen) pSrc mtSrc aSrc
+        (st1, c, cache)
+      | _ => (st, false, cache)
     else if callee.startsWith "llvm.memset" then
       match args with
       | dst :: val :: rest =>
         let dLen := match rest[0]? with | some len => slotsOfVal data len | none => []
-        writePointee st dst (unionSlots (slotsOfVal data val) dLen) [] false
-      | _ => (st, false)
+        let (st1, c) := writePointee st dst (unionSlots (slotsOfVal data val) dLen) [] false
+        (st1, c, cache)
+      | _ => (st, false, cache)
     else if (m.functions.find? fun f => f.name == callee && !f.isDecl).isSome then
       let argPtrs := args.map (slotsOfVal ptr)
       let argDatas := args.map (slotsOfVal data)
@@ -487,9 +591,9 @@ private def stepInstr (m : Module)
         (allocasOfVal allocaPtr a).foldl (fun acc an => unionSlots acc (allocaBuf.getD an [])) []
       let argPointeeTg := args.map fun a =>
         (allocasOfVal allocaPtr a).any (fun an => allocaTg.getD an false)
-      let res := callSummary callee {
+      let (res, cache') := callSummary callee {
         argPtrs, argDatas, argMayTgs, argPointeeData, argPointeePtr, argPointeeTg,
-        tgData, tgPtr, tgMayTg, bufData, bufPtr, bufMayTg }
+        tgData, tgPtr, tgMayTg, bufData, bufPtr, bufMayTg } cache
       let (cd', c1) := mergeSlotList callDeps res.deps
       let (ptr', c2) := addPtr ins.res res.retPtr ptr
       let (data', c3) := addData ins.res (unionSlots res.retData (slotsOfVals data args)) data
@@ -518,70 +622,75 @@ private def stepInstr (m : Module)
         | some (wd, wp, wt) =>
           let (accSt', c') := writePointee accSt arg wd wp wt
           (accSt', chg || c')) (st0, false)
-      (st1, c1 || c2 || c3 || c4 || c5 || c6 || c7 || c8 || c9 || c10 || c11 || c12)
+      (st1, c1 || c2 || c3 || c4 || c5 || c6 || c7 || c8 || c9 || c10 || c11 || c12, cache')
     else
       let (data', c1) := addData ins.res (slotsOfVals data args) data
       let retMayTg := isPtrTy ins.ty && (args.any (mayTgOfVal mayTg) ||
         args.all fun a => (slotsOfVal ptr a).isEmpty && (allocasOfVal allocaPtr a).isEmpty)
       let (mt', c2) := addMayTg ins.res retMayTg mayTg
-      ({ st with data := data', mayTg := mt' }, c1 || c2)
+      ({ st with data := data', mayTg := mt' }, c1 || c2, cache)
   | _ =>
     let (data', c) := addData ins.res (slotsOfVals data (Kernel.opVals ins.op)) data
-    ({ st with data := data' }, c)
+    ({ st with data := data' }, c, cache)
 
 private def stepFn (m : Module)
-    (callSummary : String → CallInput → CallSummary)
-    (f : Function) (st : State) : State × Bool :=
-  f.blocks.foldl (fun (acc, chg) b =>
-    b.instrs.foldl (fun (s, c) ins =>
-      let (s', c') := stepInstr m callSummary s ins
-      (s', c || c')) (acc, chg)) (st, false)
+    (callSummary : String → CallInput → CallCache → CallSummary × CallCache)
+    (f : Function) (st : State) (cache : CallCache) : State × Bool × CallCache :=
+  f.blocks.foldl (fun (acc, chg, c0) b =>
+    b.instrs.foldl (fun (s, c, ca) ins =>
+      let (s', c', ca') := stepInstr m callSummary s ca ins
+      (s', c || c', ca')) (acc, chg, c0)) (st, false, cache)
 
 private def fixFn (m : Module)
-    (callSummary : String → CallInput → CallSummary)
-    (f : Function) : Nat → State → State
-  | 0, st => st
-  | n + 1, st =>
-    let (st', chg) := stepFn m callSummary f st
-    if chg then fixFn m callSummary f n st' else st'
+    (callSummary : String → CallInput → CallCache → CallSummary × CallCache)
+    (f : Function) : Nat → State → CallCache → State × CallCache
+  | 0, st, cache => (st, cache)
+  | n + 1, st, cache =>
+    let (st', chg, cache') := stepFn m callSummary f st cache
+    if chg then fixFn m callSummary f n st' cache' else (st', cache')
 
-private def analyzeFn (m : Module) : Nat → Function → State → CallSummary
-  | depth, f, initSt =>
-    let callSummary : String → CallInput → CallSummary :=
+private def analyzeFn (m : Module) : Nat → Function → State → CallCache → CallSummary × CallCache
+  | depth, f, initSt, cache =>
+    let callSummary : String → CallInput → CallCache → CallSummary × CallCache :=
       match depth with
-      | 0 => fun _ _ => {}
-      | d + 1 => fun callee inp =>
-        match m.functions.find? fun cf => cf.name == callee && !cf.isDecl with
-        | some cf =>
-          let (cPtr, cData, cMayTg, cAllocaPtr, cAlloca, cAllocaBuf, cAllocaTg) :
-              HashMap String SlotSet × HashMap String SlotSet × HashMap String Bool ×
-              HashMap String (List String) × HashMap String SlotSet × HashMap String SlotSet ×
-              HashMap String Bool :=
-            (cf.params.zipIdx).foldl (fun (mp, md, mt, map, ma, mab, mat) (p, i) =>
-              let mp' := match inp.argPtrs[i]? with | some s => if s.isEmpty then mp else mp.insert p.name s | none => mp
-              let md' := match inp.argDatas[i]? with | some s => if s.isEmpty then md else md.insert p.name s | none => md
-              let mt' := if inp.argMayTgs[i]?.getD false then mt.insert p.name true else mt
-              let map' := if isPtrTy p.ty then map.insert p.name [p.name] else map
-              let ma' := match inp.argPointeeData[i]? with | some s => if s.isEmpty then ma else ma.insert p.name s | none => ma
-              let mab' := match inp.argPointeePtr[i]? with | some s => if s.isEmpty then mab else mab.insert p.name s | none => mab
-              let mat' := if inp.argPointeeTg[i]?.getD false then mat.insert p.name true else mat
-              (mp', md', mt', map', ma', mab', mat')) ({}, {}, {}, {}, {}, {}, {})
-          analyzeFn m d cf {
-            ptr := cPtr, data := cData, mayTg := cMayTg,
-            allocaPtr := cAllocaPtr, alloca := cAlloca, allocaBuf := cAllocaBuf, allocaTg := cAllocaTg,
-            tgData := inp.tgData, tgPtr := inp.tgPtr, tgMayTg := inp.tgMayTg,
-            bufData := inp.bufData, bufPtr := inp.bufPtr, bufMayTg := inp.bufMayTg }
-        | none => {}
+      | 0 => fun _ _ c => ({}, c)
+      | d + 1 => fun callee inp c =>
+        let key := callKey d callee inp
+        match c[key]? with
+        | some cached => (cached, c)
+        | none =>
+          match m.functions.find? fun cf => cf.name == callee && !cf.isDecl with
+          | some cf =>
+            let (cPtr, cData, cMayTg, cAllocaPtr, cAlloca, cAllocaBuf, cAllocaTg) :
+                HashMap String SlotSet × HashMap String SlotSet × HashMap String Bool ×
+                HashMap String (List String) × HashMap String SlotSet × HashMap String SlotSet ×
+                HashMap String Bool :=
+              (cf.params.zipIdx).foldl (fun (mp, md, mt, map, ma, mab, mat) (p, i) =>
+                let mp' := match inp.argPtrs[i]? with | some s => if s.isEmpty then mp else mp.insert p.name s | none => mp
+                let md' := match inp.argDatas[i]? with | some s => if s.isEmpty then md else md.insert p.name s | none => md
+                let mt' := if inp.argMayTgs[i]?.getD false then mt.insert p.name true else mt
+                let map' := if isPtrTy p.ty then map.insert p.name [p.name] else map
+                let ma' := match inp.argPointeeData[i]? with | some s => if s.isEmpty then ma else ma.insert p.name s | none => ma
+                let mab' := match inp.argPointeePtr[i]? with | some s => if s.isEmpty then mab else mab.insert p.name s | none => mab
+                let mat' := if inp.argPointeeTg[i]?.getD false then mat.insert p.name true else mat
+                (mp', md', mt', map', ma', mab', mat')) ({}, {}, {}, {}, {}, {}, {})
+            let (res, c') := analyzeFn m d cf {
+              ptr := cPtr, data := cData, mayTg := cMayTg,
+              allocaPtr := cAllocaPtr, alloca := cAlloca, allocaBuf := cAllocaBuf, allocaTg := cAllocaTg,
+              tgData := inp.tgData, tgPtr := inp.tgPtr, tgMayTg := inp.tgMayTg,
+              bufData := inp.bufData, bufPtr := inp.bufPtr, bufMayTg := inp.bufMayTg } c
+            (res, c'.insert key res)
+          | none => ({}, c)
     let fuel := max 16 (f.blocks.size * 4 + 32)
-    let st := fixFn m callSummary f fuel initSt
+    let (st, cache') := fixFn m callSummary f fuel initSt cache
     let (rp, rd, rt, rpa) := retSlots f st
     let paramWritten := f.params.toArray.map fun p =>
       (st.writtenAlloca.getD p.name [], st.writtenAllocaBuf.getD p.name [], st.writtenAllocaTg.getD p.name false)
-    { deps := collectDeps f st, retPtr := rp, retData := rd, retMayTg := rt,
-      retParamAllocaIdxs := rpa,
-      tgData := st.tgData, tgPtr := st.tgPtr, tgMayTg := st.tgMayTg,
-      bufData := st.bufData, bufPtr := st.bufPtr, bufMayTg := st.bufMayTg,
-      paramWritten }
+    ({ deps := collectDeps f st, retPtr := rp, retData := rd, retMayTg := rt,
+       retParamAllocaIdxs := rpa,
+       tgData := st.tgData, tgPtr := st.tgPtr, tgMayTg := st.tgMayTg,
+       bufData := st.bufData, bufPtr := st.bufPtr, bufMayTg := st.bufMayTg,
+       paramWritten }, cache')
 
 /-- Sorted list of `[[buffer(slot)]]` indices whose loaded data reaches an address calculation
 (`gep` index, `inttoptr`, data-dependent pointer) or branch (`condbr`, `switch`) in `kernel`
@@ -598,7 +707,7 @@ def dataDepBuffers (m : Module) (kernel : String) : List Nat :=
           | .buffer, some slot => (mp.insert p.name [slot], mt)
           | _, _ => if isPtrTy p.ty then (mp, mt.insert p.name true) else (mp, mt)
         | none => if isPtrTy p.ty then (mp, mt.insert p.name true) else (mp, mt)) ({}, {})
-    let res := analyzeFn m 4 f { ptr := initPtr, mayTg := initMayTg }
+    let (res, _) := analyzeFn m 4 f { ptr := initPtr, mayTg := initMayTg } {}
     res.deps.mergeSort (· ≤ ·)
   | _, _ => []
 

@@ -256,7 +256,7 @@ def isFrexp (name : String) : Bool :=
 /-- Python `FnCompiler._may_write_device`. -/
 def mayWriteDevice (m : Module) (i : Instr) : Bool :=
   let dev (p : Value) := match m.resolve (Shadow.valTy p) with
-    | .ptr _ as => as == 1
+    | .ptr _ as => as == 1 || as == 0
     | _ => true
   match i.op with
   | .store _ p _ => dev p
@@ -266,9 +266,9 @@ def mayWriteDevice (m : Module) (i : Instr) : Bool :=
     if !(n.startsWith "air." || n.startsWith "llvm.") then true
     else n.startsWith "air.atomic.global" || n.startsWith "air.atomic.generic" ||
       n.startsWith "air.store.system_coherent." || n.startsWith "air.store.device_coherent." ||
-      ((hasSub n "memcpy" || hasSub n "memmove" || hasSub n "memset") && hasSub n ".p1") ||
-      ((isFrexp n || isSincos n) && (hasSub n ".p1" || (args[1]?).any dev)) ||
-      (hasSub n "simdgroup_matrix" && hasSub n "store" && hasSub n ".p1") ||
+      ((hasSub n "memcpy" || hasSub n "memmove" || hasSub n "memset") && (hasSub n ".p1" || hasSub n ".p0")) ||
+      ((isFrexp n || isSincos n) && (hasSub n ".p1" || hasSub n ".p0" || (args[1]?).any dev)) ||
+      (hasSub n "simdgroup_matrix" && hasSub n "store" && (hasSub n ".p1" || hasSub n ".p0")) ||
       (hasSub n "texture" && !texRead n)
   | _ => false
 where
@@ -1341,7 +1341,11 @@ operands are the same, the IR being SSA; its pc is the one before the new pc). -
     | .cast op _ _ _ a _ =>
       let s := resSh line #[shOf sh a] (res t') approx
       -- the interpreter's addresses are not the GPU's (a raw value is)
-      let s := if op == .ptrtoint && (ptrOf? (fetch regs a)).any (·.alloc ≥ firstId)
+      let hasAllocPtr : Val → Bool
+        | .ptr _ q => q.alloc ≥ firstId
+        | .vec es => es.any fun | .ptr _ q => q.alloc ≥ firstId | _ => false
+        | _ => false
+      let s := if op == .ptrtoint && hasAllocPtr (fetch regs a)
         then s.join (.one { lvl := .gen }) else s
       ⟨o, setD ts s, ms, out⟩
     | .gep _ fl base idx _ =>
@@ -1518,6 +1522,7 @@ structure Races where
   deriving Inhabited
 
 def Races.access (r : Races) (th id off n : Nat) (w : Bool) : Races := Id.run do
+  if n == 0 then return r
   let ⟨cur, raced⟩ := r
   let mut cur := cur
   let mut raced := raced
@@ -1540,6 +1545,7 @@ def Races.barrier (r : Races) : Races := { r with cur := {} }
 
 /-- Did two threads access a word of these bytes in one interval? -/
 def Races.hit (r : Races) (id off n : Nat) : Bool :=
-  (List.range ((off + n - 1) / 4 + 1 - off / 4)).any fun i => r.raced.contains (id, off / 4 + i)
+  if n == 0 then false
+  else (List.range ((off + n - 1) / 4 + 1 - off / 4)).any fun i => r.raced.contains (id, off / 4 + i)
 
 end AIRLean.Sem.Monitor

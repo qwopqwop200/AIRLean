@@ -744,18 +744,20 @@ def noteOrigin (ft : FT) (line : Nat) (s : Shd) (load : Bool := true) : FT :=
 /-- `FnCompiler._part_op`: the operand and `(keep, shift, fill, sign)` of a `trunc` to an
 integer, or an `and`, `lshr` or `ashr` with a constant, without flags. -/
 def partOp : POp → Option (Opnd × UInt64 × UInt64 × UInt64 × UInt64)
-  | .cast .trunc [] _ (.int w) a _ => some (a, mask w, 0, 0, 0)
+  | .cast .trunc [] _ (.int w) a _ => if w ≤ 64 then some (a, mask w, 0, 0, 0) else none
   | .ibin o [] (.int w) a (.const (.int _ k)) =>
-    let m := mask w
-    let k := k &&& m
-    match o with
-    | .and => some (a, k, 0, 0, 0)
-    | .lshr | .ashr =>
-      if k.toNat ≥ w then none
-      else some (a, m &&& ~~~((1 <<< k) - 1), k,
-        if o == .ashr && w - k.toNat < 64 then m &&& ~~~((1 <<< (w - k.toNat).toUInt64) - 1) else 0,
-        (w - 1).toUInt64)
-    | _ => none
+    if w ≤ 64 then
+      let m := mask w
+      let k := k &&& m
+      match o with
+      | .and => some (a, k, 0, 0, 0)
+      | .lshr | .ashr =>
+        if k.toNat ≥ w then none
+        else some (a, m &&& ~~~((1 <<< k) - 1), k,
+          if o == .ashr && w - k.toNat < 64 then m &&& ~~~((1 <<< (w - k.toNat).toUInt64) - 1) else 0,
+          (w - 1).toUInt64)
+      | _ => none
+    else none
   | _ => none
 where
   mask (w : Nat) : UInt64 := if w ≥ 64 then 0xFFFFFFFFFFFFFFFF else (1 <<< w.toUInt64) - 1
@@ -765,8 +767,8 @@ through `zext`s and `partOp`s only, so its `Bad.part` is exact. -/
 def exactPartFuel (code : Array PI) : Nat → Opnd → Bool
   | 0, _ => false
   | fuel + 1, .reg r => match (code.find? (·.dst == r)).map PI.op with
-    | some (POp.load (.int _) _ _) => true
-    | some (POp.cast .zext [] _ (.int _) a _) => exactPartFuel code fuel a
+    | some (POp.load (.int w) _ _) => w ≤ 64
+    | some (POp.cast .zext [] _ (.int w) a _) => w ≤ 64 && exactPartFuel code fuel a
     | some op => match partOp op with
       | some (a, _) => exactPartFuel code fuel a
       | none => false
@@ -803,18 +805,22 @@ def narrow (code : Array PI) (ft : FT) (ins : PI) : FT :=
       | none => none
     | _ => none
   match ins.op with
-  | .cast .zext _ _ _ a _ => match part? a with
-    | some (x, _) => set x
-    | none => ft
+  | .cast .zext _ _ (.int w) a _ =>
+    if w ≤ 64 then match part? a with
+      | some (x, _) => set x
+      | none => ft
+    else ft
   | .cast .bitcast _ _ (.vec n e) a _ => match part? a with
     | some (x, b) =>
       if !exactPart code a then ft else
       match e with
       | .int eb =>
-        -- integer lanes: each the bits it holds (`c_bitcast`'s `part_shadow` per lane)
-        let lanes := (List.range n).toArray.map fun i =>
-          Shd.one (partShadow x b ((partOp.mask eb) <<< (i * eb).toUInt64) (i * eb).toUInt64 0 0)
-        { ft with sh := { ft.sh with regs := regs.setIfInBounds ins.dst (writeSh ft.sh.path (.many lanes)) } }
+        if eb == 0 || n * eb > 64 then { ft with partLines := ft.partLines.insert b.line }
+        else
+          -- integer lanes: each the bits it holds (`c_bitcast`'s `part_shadow` per lane)
+          let lanes := (List.range n).toArray.map fun i =>
+            Shd.one (partShadow x b ((partOp.mask eb) <<< (i * eb).toUInt64) (i * eb).toUInt64 0 0)
+          { ft with sh := { ft.sh with regs := regs.setIfInBounds ins.dst (writeSh ft.sh.path (.many lanes)) } }
       | _ => { ft with partLines := ft.partLines.insert b.line }
     | none => ft
   | op => match partOp op with
@@ -1681,10 +1687,11 @@ def fnextFaulted (go : FT → MemShs → Acc → Res) (ft : FT) (ins : PI) (f : 
       ⟨.done ft, ms, { fs with fs := fs.fs.push x }, ft⟩
     else fail s!"stopped at a fault (line {line}): {faultText f}" ms fs
   | .unsupported w, .ext name _ _ =>
+    if w == "air.discard_fragment" && Render.isDiscardFragment name then ⟨.done ft, ms, fs, ft⟩
     -- a call of a function outside the kernel's AIR, which no evaluator models: the
     -- interpreter stops the launch there with its reason, keeping its findings
     -- (`intrinsics._unsupported`)
-    if w == s!"call of @{name}" && isOutside name then
+    else if w == s!"call of @{name}" && isOutside name then
       ⟨.fault (.unsupported (stopMark ++ s!"{outsideCall name} (line {line})")) line ft, ms, fs, ft⟩
     else fail s!"stopped at a fault (line {line}): {faultText f}" ms fs
   | _, _ => fail s!"stopped at a fault (line {line}): {faultText f}" ms fs
@@ -2181,6 +2188,9 @@ def fnextCall (nextF go : FT → MemShs → Acc → Res) (ft : FT) (ins : PI) (e
     else if name.startsWith "air.simdgroup_matrix_8x8_load" then fnextMatLoad c nextF ft ins ty args line ms fs
     else if name.startsWith "air.simdgroup_matrix_8x8_store" then fnextMatStore c go ft ins args line ms fs
     else if args.any (Texture.isHandle c.tex) then fnextTexCall c go ft ins name ty args line ms fs
+    else if Render.isDiscardFragment name then
+      if ty == .void then ⟨.done ft, ms, fs, ft⟩
+      else fail s!"{name}: non-void render intrinsic" ms fs
     else if Render.isMeshIntrinsic name then
       if ty == .void then go (answer ft none) ms fs
       else fail s!"{name}: non-void render intrinsic" ms fs
@@ -2235,7 +2245,8 @@ def fnextCall (nextF go : FT → MemShs → Acc → Res) (ft : FT) (ins : PI) (e
           | some (.ptr _ q), some n => n > 0 && (match sharedAcc c q n with | some i => i.space == 2 | none => false)
           | _, _ => false) then
       let opnds := match ins.op with | .ext _ _ as => as | _ => #[]
-      let a := (shOf ft.sh.regs (opnds.getD 0 (.const unset))).summary
+      let a := ((shOf ft.sh.regs (opnds.getD 0 (.const unset))).summary).join
+        (shOf ft.sh.regs (opnds.getD 2 (.const unset))).summary
       match (args[0]? : Option Val), GroupEval.natArg args[2]? with
       | some (.ptr _ q), some n =>
         match constWriteFnd ft.g.t.ctx line ft.sh.path a q n with

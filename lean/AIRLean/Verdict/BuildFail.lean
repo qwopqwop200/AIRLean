@@ -33,17 +33,40 @@ def firstNonEmptyLine (s : String) : String :=
   | some ln => pyStrip ln
   | none => ""
 
+def isWordChar (c : Char) : Bool := c.isAlphanum || c == '_'
+
+def containsWord (hay needle : String) : Bool :=
+  let hs := hay.toList
+  let ns := needle.toList
+  if ns.isEmpty then false
+  else
+    let rec go (prevWord : Bool) : List Char → Bool
+      | [] => false
+      | c :: cs =>
+        let hit := !prevWord && ns.isPrefixOf (c :: cs) &&
+          match (c :: cs).drop ns.length with
+          | [] => true
+          | d :: _ => !isWordChar d
+        hit || go (isWordChar c) cs
+    go false hs
+
 def missingCues : List String :=
-  ["function", "kernel", "pipeline", "metallib", "library", "compile",
-   "not found", "missing", "unable to load", "program_source", "failed to create"]
+  ["not found", "missing", "unable to load", "program_source",
+   "failed to create", "failed to find", "failed to compile",
+   "failed to load", "could not load", "cannot load", "mtlcompiler",
+   "mtllibraryerrordomain", "compile error", "compilation failed"]
+
+def errorMarkers : List String :=
+  ["error:", "failed", "unable to", "not found", "missing", "program_source",
+   "mtlcompiler", "mtllibrary", "metallib", "undeclared", "invalid", "undefined"]
 
 def errorMatchesExit (errText fnName stderrTail : String) : Bool :=
   let tail := pyLower stderrTail
   let fl := pyLower (firstNonEmptyLine errText)
   let fnLo := pyLower fnName
-  if fl.length ≥ 8 && contains tail fl then true
+  if fl.length ≥ 16 && errorMarkers.any (contains fl ·) && contains tail fl then true
   else if fnLo.length ≥ 4 && (tail.splitOn "\n").any (fun ln =>
-      contains ln fnLo && missingCues.any (contains ln ·)) then true
+      containsWord ln fnLo && missingCues.any (contains ln ·)) then true
   else false
 
 def decide (libPath callerImg errText fnName stderrTail : String) (exitCode : Int) :

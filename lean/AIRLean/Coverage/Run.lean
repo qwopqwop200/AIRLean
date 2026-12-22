@@ -74,6 +74,8 @@ structure RunIn where
   unchanged : List Key
   reports : List RepIn
   replays : List ReplayIn
+  /-- optional `(launch_key, representative_key)` mapping for data-dep split buckets -/
+  repOf : List (Key × Key) := []
 
 /-- Why stage A's result does not count as a replay of an Apple launch in the coverage block;
 `""` when it does (formerly Python's replay_gap). A launch stage A skipped because it
@@ -107,11 +109,13 @@ replay"` when it has none). -/
 def runFacts (r : RunIn) : List Fact :=
   let byKeySig := lastOf (fun x => (x.key, x.sig)) r.reports
   let bySig := lastOf (·.sig) r.reports
+  let repMap := lastOf Prod.fst r.repOf
   let byKey := lastOf (·.key) r.replays
   let count : HashMap Key Nat := r.launches.foldl (fun m l => m.insert l.key (m.getD l.key 0 + 1)) {}
   let apple : HashSet Key := r.launches.foldl (fun s l => if l.apple then s.insert l.key else s) {}
   r.launches.map fun l =>
-    let rep := (byKeySig[(l.key, l.sig)]? <|> bySig[l.sig]?).map fun x =>
+    let repByMap := (repMap[l.key]?).bind fun (_, rk) => byKeySig[(rk, l.sig)]?
+    let rep := (byKeySig[(l.key, l.sig)]? <|> repByMap <|> bySig[l.sig]?).map fun x =>
       { how := x.how, unsupported := x.unsupported, error := x.error, ll := x.ll,
         own := x.key == l.key && count.getD l.key 0 == 1, run := x.run, total := l.total,
         timeLimited := x.timeLimited, exact := x.exact : Rep }

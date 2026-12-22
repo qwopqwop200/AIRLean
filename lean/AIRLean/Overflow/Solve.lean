@@ -108,32 +108,36 @@ def solveProg (cadical : String) (timeout conflicts : Nat) (p : Prog) :
   let pd := p.withDivFacts
   let ent := (pd.encodeS pd.simp).bitblast
   let cnf := AIG.toCNF ent.relabelNat
+  let rmQuiet (path : System.FilePath) : IO Unit :=
+    try IO.FS.removeFile path catch _ => pure ()
   let (h, cnfPath) ← IO.FS.createTempFile
-  h.putStr cnf.dimacs
-  h.flush
-  let t1 ← IO.monoMsNow
-  let (h2, lratPath) ← IO.FS.createTempFile
-  h2.flush
   try
-    let out ← IO.Process.output { cmd := cadical, args := #[cnfPath.toString,
-      lratPath.toString, "--lrat", "--binary=true", "-q", "-t", toString timeout, "--shrink=0",
-      "-c", toString conflicts] }
-    let t2 ← IO.monoMsNow
-    let times := s!"blast={t1 - t0} sat={t2 - t1} clauses={cnf.clauses.size}"
-    match out.exitCode with
-    | 20 =>
-      let proof ← IO.FS.readBinFile lratPath
-      let check := Task.spawn (prio := .dedicated) fun _ => checkProof cnf proof
-      return (.valid cnf.clauses.size, times, some check)
-    | 10 =>
-      let env := modelVars p.nodes ent (parseModel out.stdout)
-      if p.goalBit env then return (.unknown 0 "model does not falsify the goal", times, none)
-      return (.invalid env cnf.clauses.size, times, none)
-    | 0 => return (.unknown cnf.clauses.size "limit", times, none)
-    | c => return (.error s!"cadical exit {c}: {out.stderr.take 200}", times, none)
+    h.putStr cnf.dimacs
+    h.flush
+    let t1 ← IO.monoMsNow
+    let (h2, lratPath) ← IO.FS.createTempFile
+    try
+      h2.flush
+      let out ← IO.Process.output { cmd := cadical, args := #[cnfPath.toString,
+        lratPath.toString, "--lrat", "--binary=true", "-q", "-t", toString timeout, "--shrink=0",
+        "-c", toString conflicts] }
+      let t2 ← IO.monoMsNow
+      let times := s!"blast={t1 - t0} sat={t2 - t1} clauses={cnf.clauses.size}"
+      match out.exitCode with
+      | 20 =>
+        let proof ← IO.FS.readBinFile lratPath
+        let check := Task.spawn (prio := .dedicated) fun _ => checkProof cnf proof
+        return (.valid cnf.clauses.size, times, some check)
+      | 10 =>
+        let env := modelVars p.nodes ent (parseModel out.stdout)
+        if p.goalBit env then return (.unknown 0 "model does not falsify the goal", times, none)
+        return (.invalid env cnf.clauses.size, times, none)
+      | 0 => return (.unknown cnf.clauses.size "limit", times, none)
+      | c => return (.error s!"cadical exit {c}: {out.stderr.take 200}", times, none)
+    finally
+      rmQuiet lratPath
   finally
-    IO.FS.removeFile cnfPath
-    IO.FS.removeFile lratPath
+    rmQuiet cnfPath
 
 /-! ## Python's `random.Random(seed).shuffle` -/
 

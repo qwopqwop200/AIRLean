@@ -124,7 +124,7 @@ def scaledOf (d : Dag) (n : Nat) (x : Arg) : Option (Nat × Bool × Arg) :=
   | .node i => match d.nodes[i]? with
     | some m => if m.w ≠ 64 then none else match m.op, m.b with
       | .mul, .imm k => if k == n then ext m.a else none
-      | .shl, .imm k => if 2 ^ k == n then ext m.a else none
+      | .shl, .imm k => if k < 64 && 2 ^ k == n then ext m.a else none
       | _, _ => none
     | none => none
   | _ => none
@@ -634,32 +634,33 @@ def exploreUntil (c : Code) (L : Launch) (shared : Std.HashMap Loc Arg)
       else if p.conds.contains nx then
         exploreUntil c L shared init stop fuel { p with th := f }
       else
-        let maxPc : Option Nat := stop.bind fun (sfn, spc, sdp) =>
-          if p.th.fn == sfn && p.th.stack.length == sdp then some spc else none
-        let code := (c.fns.getD p.th.fn default).code
-        let merged? ← match diamondJoin code p.th.pc t.pc f.pc maxPc with
-          | some jpc =>
-            if t.fn == p.th.fn && f.fn == p.th.fn &&
-               t.stack.length == p.th.stack.length && f.stack.length == p.th.stack.length then
-              let stopJ := some (p.th.fn, jpc, p.th.stack.length)
-              let pT : Path := { p with th := t, conds := p.conds.push x, obls := #[], regions := #[] }
-              let pF : Path := { p with th := f, conds := p.conds.push nx, obls := #[], regions := #[] }
-              let a ← exploreUntil c L shared init stopJ fuel pT
-              let b ← exploreUntil c L shared init stopJ fuel pF
-              if a.size + b.size > L.maxPaths then throw "too many paths"
-              tryMergeJoin shared init p (a ++ b) p.th.fn jpc p.th.stack.length
-            else pure .fallback
-          | none => pure .fallback
-        match merged? with
-        | .merged pm => exploreUntil c L shared init stop fuel pm
-        | .allFault pm => pure #[pathFault pm "every path in diamond faults"]
-        | .fallback =>
-          let k := (p.th.fn, p.th.pc)
-          let cnt := p.visits.getD k 0
-          if cnt ≥ L.maxVisits then
-            pure #[pathFault p "symbolic loop unroll bound exceeded"]
-          else
-            let visits' := p.visits.insert k (cnt + 1)
+        let k := (p.th.fn, p.th.pc)
+        let cnt := p.visits.getD k 0
+        if cnt ≥ L.maxVisits then
+          pure #[pathFault p "symbolic loop unroll bound exceeded"]
+        else
+          let visits' := p.visits.insert k (cnt + 1)
+          let maxPc : Option Nat := stop.bind fun (sfn, spc, sdp) =>
+            if p.th.fn == sfn && p.th.stack.length == sdp then some spc else none
+          let code := (c.fns.getD p.th.fn default).code
+          let merged? ← (show DM JoinMerge from do
+            match diamondJoin code p.th.pc t.pc f.pc maxPc with
+            | some jpc =>
+              if t.fn == p.th.fn && f.fn == p.th.fn &&
+                 t.stack.length == p.th.stack.length && f.stack.length == p.th.stack.length then
+                let stopJ := some (p.th.fn, jpc, p.th.stack.length)
+                let pT : Path := { p with th := t, conds := p.conds.push x, obls := #[], regions := #[], visits := visits' }
+                let pF : Path := { p with th := f, conds := p.conds.push nx, obls := #[], regions := #[], visits := visits' }
+                let a ← exploreUntil c L shared init stopJ fuel pT
+                let b ← exploreUntil c L shared init stopJ fuel pF
+                if a.size + b.size > L.maxPaths then throw "too many paths"
+                tryMergeJoin shared init { p with visits := visits' } (a ++ b) p.th.fn jpc p.th.stack.length
+              else pure .fallback
+            | none => pure .fallback)
+          match merged? with
+          | .merged pm => exploreUntil c L shared init stop fuel pm
+          | .allFault pm => pure #[pathFault pm "every path in diamond faults"]
+          | .fallback =>
             let a ← exploreUntil c L shared init stop fuel { p with th := t, conds := p.conds.push x, visits := visits' }
             let b ← exploreUntil c L shared init stop fuel { p with th := f, conds := p.conds.push nx, visits := visits' }
             if a.size + b.size > L.maxPaths then throw "too many paths"

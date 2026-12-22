@@ -417,11 +417,11 @@ def kUnique (r : Req) : M Outcome := do
   let uniq := dedupSorted sorted
   match ← r.str "what" with
   | "val" =>
-    let j := (← r.int "j").toNat
+    let j ← r.nat "j"
     if j ≥ uniq.size then throw "unique position out of range"
     judgeExactAs r dt [xvToFV uniq[j]!.1] s!"the unique value at position {j}"
   | "cnt" =>
-    let j := (← r.int "j").toNat
+    let j ← r.nat "j"
     if j ≥ uniq.size then throw "unique position out of range"
     judgeIntList r [(uniq[j]!.2 : Int)] s!"the unique count at position {j}"
   | "inv" =>
@@ -446,7 +446,7 @@ def kOrder (r : Req) (kind : String) : M Outcome := do
   | "kthvalue" =>
     if xs.any (· == .nan) then throw "NaN in kthvalue"
     if hasSub then throw "subnormal inputs (flush to zero)"
-    let k := (← r.int "k").toNat
+    let k ← r.nat "k"
     if k = 0 ∨ k > xs.size then throw "k out of range"
     let perm := sortIdx xs false true
     let val := xs[perm[k - 1]!]!
@@ -539,7 +539,7 @@ def kOrder (r : Req) (kind : String) : M Outcome := do
       return { verdict := .confirmed, why := s!"the GPU index {g} does not hold the mode value" }
     | w => throw s!"unknown mode output {w}"
   | "topk_unordered" =>
-    let k := (← r.int "k").toNat
+    let k ← r.nat "k"
     if k = 0 ∨ k > xs.size then throw "k out of range"
     let flushes := if hasSub then [false, true] else [false]
     let tops := flushes.map fun fl =>
@@ -552,8 +552,8 @@ def kOrder (r : Req) (kind : String) : M Outcome := do
       return { verdict := .within, why := s!"the GPU value is among the top-{k} values" }
     return { verdict := .confirmed, why := s!"the GPU value is not among the top-{k} values" }
   | "argpartition" =>
-    let k := (← r.int "k").toNat
-    let j := (← r.int "j").toNat
+    let k ← r.nat "k"
+    let j ← r.nat "j"
     if k = 0 ∨ k > xs.size ∨ j ≥ xs.size then throw "k or j out of range"
     let g ← r.int "gpu"
     if g < 0 ∨ g ≥ xs.size then

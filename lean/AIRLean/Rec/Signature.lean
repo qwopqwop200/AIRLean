@@ -66,23 +66,34 @@ def blobText (store : Option Store) (w : String) (v : Json) : IO String := do
   | some t => pure t
   | none => corrupt s!"{w}: a text in the blob store is not UTF-8"
 
+/-- Maximum nesting depth for linked-function expansion (`dag_functions` / `stitched.functions`). -/
+def maxLinkedDepth : Nat := 64
+
 /-- `airlean/record/reader.py` `_linked`: the spec's linked functions with the texts of their entries
 (`source_blob`, `dag_blob`) read in, through `dag_functions` and `stitched.functions`. -/
-partial def expandEntry (store : Option Store) (w : String) (e : Json) : IO Json := do
-  let .obj _ := e | corrupt s!"{w}: a linked function is not an object"
-  let mut e := e
-  for k in ["source", "dag"] do
-    if let some v := get? e (k ++ "_blob") then
-      e := dropKey (e.setObjVal! k (.str (← blobText store w v))) (k ++ "_blob")
-  let subs (j : Json) : IO Json := match j with
-    | .arr xs => do pure (.arr (← xs.mapM (expandEntry store w)))
-    | .null => pure .null
-    | x => pure x
-  if let some fs := get? e "dag_functions" then e := e.setObjVal! "dag_functions" (← subs fs)
-  if let some st@(.obj _) := get? e "stitched" then
-    if let some fs := get? st "functions" then
-      e := e.setObjVal! "stitched" (st.setObjVal! "functions" (← subs fs))
-  return e
+def expandEntry (store : Option Store) (w : String) : Nat → Json → IO Json
+  | 0, _ => corrupt s!"{w}: linked_functions nesting exceeds {maxLinkedDepth}"
+  | fuel + 1, e => do
+    let .obj _ := e | corrupt s!"{w}: a linked function is not an object"
+    let mut e := e
+    for k in ["source", "dag"] do
+      if let some v := get? e (k ++ "_blob") then
+        e := dropKey (e.setObjVal! k (.str (← blobText store w v))) (k ++ "_blob")
+    match get? e "dag_functions" with
+    | none | some .null => pure ()
+    | some (.arr xs) =>
+      e := e.setObjVal! "dag_functions" (.arr (← xs.mapM (expandEntry store w fuel)))
+    | some _ => corrupt s!"{w}: dag_functions is not a list"
+    match get? e "stitched" with
+    | none | some .null => pure ()
+    | some st@(.obj _) =>
+      match get? st "functions" with
+      | none | some .null => pure ()
+      | some (.arr xs) =>
+        e := e.setObjVal! "stitched" (st.setObjVal! "functions" (.arr (← xs.mapM (expandEntry store w fuel))))
+      | some _ => corrupt s!"{w}: stitched.functions is not a list"
+    | some _ => corrupt s!"{w}: stitched is not an object"
+    return e
 
 /-- Line `o` with the spec of its `linked_blob` merged in, expanded (`obj.update(_linked(...))`). -/
 def withLinked (store : Option Store) (w : String) (t : SigTab) (o : Json) : IO (Json × SigTab) := do
@@ -92,10 +103,18 @@ def withLinked (store : Option Store) (w : String) (t : SigTab) (o : Json) : IO 
     | some s => pure (s, t)
     | none => do
       let spec ← lift (Json.parse (← blobText store w v))
-      let spec ← match get? spec "linked_functions" with
-        | some (.arr fs) => pure (spec.setObjVal! "linked_functions" (.arr (← fs.mapM (expandEntry store w))))
-        | _ => pure spec
-      pure (spec, { t with linked := t.linked.insert id spec })
+      let .obj _ := spec | corrupt s!"{w}: the linked-function spec is not an object"
+      let some (.arr fs) := get? spec "linked_functions"
+        | corrupt s!"{w}: linked_functions is not a list"
+      let groups? ← match get? spec "linked_groups" with
+        | none => pure none
+        | some g@(.obj _) => pure (some g)
+        | some _ => corrupt s!"{w}: linked_groups is not an object"
+      let expanded ← fs.mapM (expandEntry store w maxLinkedDepth)
+      let filtered := Json.mkObj <|
+        [("linked_functions", .arr expanded)] ++
+        (match groups? with | some g => [("linked_groups", g)] | none => [])
+      pure (filtered, { t with linked := t.linked.insert id filtered })
   let .obj kv := spec | corrupt s!"{w}: the linked-function spec is not an object"
   let o := kv.foldl (fun o k x => o.setObjVal! k x) (dropKey o "linked_blob")
   return (o, t)

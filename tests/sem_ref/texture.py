@@ -256,11 +256,22 @@ def _place(M, tex, e, writable):
                 if a.sparse is not None:
                     M.touch(a.sparse, o, o + span)
                 tex.back, tex.snap = (a, o, bpr), bytes(a.data[o:o + span])
+                if writable:
+                    for va, _vb, wf in M.buffer_views.values():
+                        if va.data is a.data:
+                            wf[0] = True
+                            if M.opt.races and va.space == 1:
+                                va.trk_r = True
                 return
     if writable:
         for a in M.allocs:
             if a.kind == "buffer" and a.store_id == bid:
                 M._taint_bytes(a, 0, a.size)
+                for va, _vb, wf in M.buffer_views.values():
+                    if va.data is a.data:
+                        wf[0] = True
+                        if M.opt.races and va.space == 1:
+                            va.trk_r = True
         M.res.notes.append(f"{tex.name} writes buffer {bid}, which the interpreter cannot place: "
                            f"that buffer is tainted")
 

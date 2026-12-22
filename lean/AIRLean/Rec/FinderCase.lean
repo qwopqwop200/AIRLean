@@ -236,7 +236,8 @@ def build (dir : System.FilePath) (mod : IR.Module) :
   for g in (match Rec.get? run "gaps" with | some (.arr a) => a | _ => #[]) do
     let (some (Json.str bid), some (Json.str f)) := (g.getArrVal? 0 |>.toOption, g.getArrVal? 1 |>.toOption)
       | throw (IO.userError "launch.json: a gap without its buffer and file")
-    gaps := gaps.push (bid, ← IO.FS.readBinFile (dir / f))
+    let fpath ← Case.safeRelPath "gap" f
+    gaps := gaps.push (bid, ← IO.FS.readBinFile (dir / fpath))
   return do
     let s ← setup mod d.kernel d o (runSeed run) (runMaxBuf run) (sparse := true) (fill := fill)
       (sparseMin := runSparseFrom run)

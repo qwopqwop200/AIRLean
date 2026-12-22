@@ -42,7 +42,7 @@ def rule (j : Json) : List (String × Bool) :=
   let after := list j "after"
   let gone := list j "gone"
   [("reported", match gone.head? with | some f => before.contains f | none => false),
-   ("complete", get j "unsupported" == .null &&
+   ("complete", get? j "unsupported" == some .null &&
       (list j "base_tgs").all (list j "tgs").contains && notesOk j),
    ("gone", !after.any gone.contains),
    ("nothing new", after.all before.contains)]

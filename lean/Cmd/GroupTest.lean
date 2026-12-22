@@ -610,12 +610,14 @@ partial def fcollLoop (h : IO.FS.Stream) (out : IO.FS.Stream) : IO Unit := do
   let line ← h.getLine
   if line.isEmpty then return
   out.putStrLn (fcollLine line)
+  out.flush
   fcollLoop h out
 
 partial def collLoop (h : IO.FS.Stream) (out : IO.FS.Stream) : IO Unit := do
   let line ← h.getLine
   if line.isEmpty then return
   out.putStrLn (collLine line)
+  out.flush
   collLoop h out
 
 def main (args : List String) : IO UInt32 := do

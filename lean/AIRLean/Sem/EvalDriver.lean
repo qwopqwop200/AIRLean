@@ -177,9 +177,15 @@ def f64Bits (j : Json) : E UInt64 :=
 `conv`). -/
 partial def fcValue (L : Layout) (t : Ty) (v : Json) : E Val := do
   match L.resolve t, v with
-  | .int w, .bool b => pure (.int w (if b then 1 else 0))
+  | .int w, .bool b =>
+    if 1 ≤ w ∧ w ≤ 64 then pure (.int w (if b then 1 else 0))
+    else if 64 < w ∧ w ≤ 128 then pure (wideOfInt w (if b then 1 else 0))
+    else unsupported s!"function constant integer width i{w}"
   | .int w, .num n =>
-    if n.exponent = 0 then pure (.int w (Float.intBits w n.mantissa))
+    if n.exponent = 0 then
+      if 1 ≤ w ∧ w ≤ 64 then pure (.int w (Float.intBits w n.mantissa))
+      else if 64 < w ∧ w ≤ 128 then pure (wideOfInt w n.mantissa)
+      else unsupported s!"function constant integer width i{w}"
     else unsupported "non-integral function constant for an integer"
   | .float k, _ =>
     let b ← f64Bits v
@@ -417,8 +423,9 @@ def writeSlots (case : Json) (s : Setup) : E Setup := do
     let some a := s.mem.get? hid | unsupported "a stored pointer"
     let pos := pos.toNat
     if pos + 8 > a.data.size then unsupported "a stored pointer outside its holder"
-    let v : Int := (tid : Int) * 2 ^ 40 + 2 ^ 39 + toff
-    let dc := putLE (ByteArray.mk (Array.replicate 8 0)) 0 (Int.toNat (v % 2 ^ 64)).toUInt64 8
+    let some addr := ({ alloc := tid, off := toff } : Ptr).toAddr?
+      | unsupported "a stored pointer outside its allocation's address window"
+    let dc := putLE (ByteArray.mk (Array.replicate 8 0)) 0 addr 8
     let a' := a.put pos dc (a.state.extract pos (pos + 8)) 8
     s := { s with mem := { allocs := s.mem.allocs.set! (hid - firstId) a' },
                   init := s.init.insert h.toNat a'.data }
@@ -2949,6 +2956,7 @@ def dumpCases : IO UInt32 := do
   repeat
     let line ← stdin.getLine
     if line.isEmpty then break
+    if line.trimAscii.isEmpty then continue
     let dir : System.FilePath := line.trimAscii.toString
     let r ← try (do
         let run ← IO.ofExcept (Json.parse (← IO.FS.readFile (dir / "launch.json")))

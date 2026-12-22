@@ -159,7 +159,7 @@ def gpuError (j : Json) : List (String × Bool) :=
    ("3/3", errs.length == 3 && errs.all fun
       | .str s => etype s == etype e1 && classify s kb none == c
       | _ => false),
-   ("cpu", get j "cpu_error" == .null),
+   ("cpu", get? j "cpu_error" == some .null),
    ("fresh", pyEq (get j "fresh") (.str "REPRODUCED"))]
 
 /-- The class of one dead GPU replay `[rc, output tail]` (`crash_triage`: a signal, not the
@@ -282,8 +282,11 @@ def differs (cmp tol : Json) : Bool :=
 /-- `classify._cpu_consistent`. -/
 def cpuConsistent (chk tol : Json) (rowset : Bool) : Option Bool :=
   if !truthy chk then none
-  else some (!differs (get chk (if rowset then "cpu_vs_cpuref_rowsorted" else "cpu_vs_cpuref")) tol &&
-    !truthy (get chk "guard_cpu") && !truthy (get chk "guard_cpuref"))
+  else match tol with
+    | .num _ =>
+      some (!differs (get chk (if rowset then "cpu_vs_cpuref_rowsorted" else "cpu_vs_cpuref")) tol &&
+        !truthy (get chk "guard_cpu") && !truthy (get chk "guard_cpuref"))
+    | _ => some false
 
 def positive : Json → Bool
   | .num n => decide (0 < n.mantissa)
@@ -319,11 +322,12 @@ def ggmlKind (o : Json) : String :=
     else if is st "mtl_fail" then "compute-error"
     else if !is st "ran" then "no-result"
     else
+      let tolOk := match tol with | .num _ => true | _ => false
       let mc := get r (if rowset then "mtl_vs_cpu_rowsorted" else "mtl_vs_cpu")
       let cc := get r (if rowset then "cpu_vs_cpuref_rowsorted" else "cpu_vs_cpuref")
       let guards := !truthy (get r "guard_cpu") && !truthy (get r "guard_cpuref")
       let wrong := differs mc tol
-      if !(!differs cc tol && guards) then "cpu-inconsistent"
+      if !(tolOk && !differs cc tol && guards) then "cpu-inconsistent"
       else if wrong && truthy (get r "cpu_unwritten") then "cpu-failure"
       else if wrong then "wrong"
       else if positive (get r "guard_mtl") && guards then "stray-write"
@@ -468,7 +472,7 @@ theorem confirmed_all {p : String} {j : Json} (h : missing p j = some []) :
 theorem gpu_error_confirmed {j : Json} (h : failing (gpuError j) = []) :
     let e1 := str ((arr j "errors").headD .null)
     (classify e1 (str (get j "kb_internal")) none).1 = INTERNAL ∧ (arr j "errors").length = 3 ∧
-      (get j "cpu_error" == .null) = true ∧ pyEq (get j "fresh") (.str "REPRODUCED") = true := by
+      (get? j "cpu_error" == some .null) = true ∧ pyEq (get j "fresh") (.str "REPRODUCED") = true := by
   have := failing_nil h
   simp only [gpuError, List.mem_cons, List.mem_nil_iff, or_false, forall_eq_or_imp, forall_eq,
     beq_iff_eq, Bool.and_eq_true] at this

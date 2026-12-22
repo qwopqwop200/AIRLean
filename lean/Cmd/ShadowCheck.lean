@@ -29,9 +29,19 @@ def kindOfName? (s : String) : Option Kind :=
 
 def lvlNum : Lvl → Nat | .exact => 0 | .apx => 1 | .gen => 2 | .both => 3
 
-def lvlOfNum : Nat → Lvl | 0 => .exact | 1 => .apx | 2 => .gen | _ => .both
+def lvlOfNum? : Nat → Option Lvl
+  | 0 => some .exact
+  | 1 => some .apx
+  | 2 => some .gen
+  | 3 => some .both
+  | _ => none
 
-def nats (s : String) : List Nat := (s.splitOn " ").filterMap String.toNat?
+def nats? (s : String) : Except String (Array Nat) := do
+  let toks := (s.splitOn " ").filter (· ≠ "")
+  let xs ← toks.mapM fun t => match t.toNat? with
+    | some v => pure v
+    | none => throw s!"bad nat: {t}"
+  pure xs.toArray
 
 partial def loop (h : IO.FS.Stream) (out : IO.FS.Stream) (mem : MemSh) : IO Unit := do
   let line ← h.getLine
@@ -47,7 +57,12 @@ partial def loop (h : IO.FS.Stream) (out : IO.FS.Stream) (mem : MemSh) : IO Unit
     let n ← reqNat n
     let mut g : CFG.Graph := #[]
     for _ in [0:n] do
-      g := g.push (nats (← h.getLine).trimAscii.toString).toArray
+      let sl ← h.getLine
+      if sl.isEmpty then throw (IO.userError "unexpected EOF in cfg")
+      let succs ← IO.ofExcept (nats? sl.trimAscii.toString)
+      for v in succs do
+        unless v < n do throw (IO.userError s!"cfg successor out of range: {v} >= {n}")
+      g := g.push succs
     let ip := CFG.ipdoms g
     out.putStrLn ("ipdom " ++ " ".intercalate (ip.toList.map fun
       | some d => toString d
@@ -62,17 +77,29 @@ partial def loop (h : IO.FS.Stream) (out : IO.FS.Stream) (mem : MemSh) : IO Unit
   | ["mem", size, init, lo, hi] =>
     let size ← reqNat size
     let init ← reqNat init
+    unless init ≤ 2 do throw (IO.userError s!"bad init: {init}")
     let m := MemSh.new size (init ≥ 1) (init == 2)
-    let m := match lo.toNat?, hi.toNat? with
-      | some l, some u => m.withExtent l u
-      | _, _ => m
+    let m ← match lo, hi with
+      | "-", "-" => pure m
+      | _, _ => do
+        let l ← reqNat lo
+        let u ← reqNat hi
+        pure (m.withExtent l u)
     loop h out m
   | ["store", off, n, lvl, kind, taint] =>
     let off ← reqNat off
     let n ← reqNat n
-    let lvl ← reqNat lvl
-    let s : Sh := { lvl := lvlOfNum lvl,
-                    bad := (kindOfName? kind).map fun k => { kind := k, line := 1, taint := taint == "1" } }
+    let lvlNumVal ← reqNat lvl
+    let some lvlVal := lvlOfNum? lvlNumVal | throw (IO.userError s!"bad lvl: {lvl}")
+    let taintVal ← match taint with
+      | "0" => pure false
+      | "1" => pure true
+      | _ => throw (IO.userError s!"bad taint: {taint}")
+    let bad? ← if kind == "-" then pure none else
+      match kindOfName? kind with
+      | some k => pure (some { kind := k, line := 1, taint := taintVal })
+      | none => throw (IO.userError s!"bad kind: {kind}")
+    let s : Sh := { lvl := lvlVal, bad := bad? }
     loop h out (mem.store off n s)
   | ["taint", off, n] =>
     let off ← reqNat off
