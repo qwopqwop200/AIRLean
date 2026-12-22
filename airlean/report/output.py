@@ -1,18 +1,19 @@
 """Outputs made from the findings document (docs/schema/findings-v1.json): SARIF 2.1.0,
-JUnit XML, GitHub workflow annotations, suppression TOML, Markdown, and HTML
-(docs/usage.md#output-formats). Pure functions of the document: `airlean check --format`
-and `airlean report` share them."""
+JUnit XML, GitHub workflow annotations, suppression TOML, Markdown, HTML, and Xcode
+Issue Navigator diagnostics (docs/usage.md#output-formats). Pure functions of the
+document: `airlean check --format` and `airlean report` share them."""
 from __future__ import annotations
 
 import hashlib
 import os
 import posixpath
 import re
+from pathlib import Path
 
 from airlean.dispatch import CONFIRMED, DEFINITE, SUSPECT
 from airlean.engine.findings import ADVICE, REPO_URL
 
-FORMATS = ("sarif", "junit", "github", "suppress", "markdown", "html")
+FORMATS = ("sarif", "junit", "github", "suppress", "markdown", "html", "xcode")
 BUGS = (CONFIRMED, DEFINITE)
 ANNOTATIONS = 10        # GitHub shows at most 10 error annotations per step
 _FILE_LINE = re.compile(r"(?P<path>[^~/\s][^:\s]*):(?P<line>\d+)")     # a relative "path:line"
@@ -542,7 +543,139 @@ def suppress_rules(doc: dict) -> str:
     return "\n".join(stanzas)
 
 
-def render(fmt: str, doc: dict, *, diagnostics=None, perf=None) -> str:
+# --------------------------------------------------------------------------- Xcode
+
+_XCODE_LOC = re.compile(r"^(?P<path>[^:\n]+):(?P<line>\d+)(?::(?P<col>\d+))?$")
+
+
+def _xcode_one_line(text: str) -> str:
+    """Flatten newlines and excess whitespace so every Xcode diagnostic is a single line."""
+    return " ".join(str(text).split())
+
+
+def _xcode_resolve(path: str, base: str) -> str:
+    """Resolve `path` (possibly relative or `~`-prefixed) to an absolute path."""
+    expanded = os.path.expanduser(path)
+    if os.path.isabs(expanded):
+        return os.path.normpath(expanded)
+    return os.path.abspath(os.path.join(base, expanded))
+
+
+def _xcode_thread(t) -> str:
+    try:
+        tg, tid = (tuple(x) for x in t)
+        return f"tg({','.join(str(x) for x in tg)}) tid({','.join(str(x) for x in tid)})"
+    except (TypeError, ValueError, IndexError):
+        return ""
+
+
+def _xcode_location(f: dict, base: str) -> tuple[str, int, int, str]:
+    """Return `(abs_path_or_fallback, line, col, extra_where)` for a finding dict.
+
+    Line and column default to 1 (and values < 1 clamp to 1). Findings without a source
+    file fall back to `<kernel>:1:1` (or `<airlean>:1:1`) so no finding is silently dropped.
+    """
+    det = f.get("details") or {}
+    src = str(f.get("src") or "").strip()
+    m = _XCODE_LOC.fullmatch(src) if src else None
+    if m and m["path"].strip() and not m["path"].strip().startswith("<"):
+        path = _xcode_resolve(m["path"].strip(), base)
+        line = max(1, int(m["line"]))
+        col = max(1, int(m["col"])) if m["col"] is not None else 1
+        return path, line, col, ""
+
+    raw_file = str(f.get("file") or det.get("file") or "").strip()
+    if raw_file and not raw_file.startswith("<"):
+        path = _xcode_resolve(raw_file, base)
+        raw_line = f.get("line") if f.get("file") else det.get("line", f.get("line"))
+        raw_col = f.get("col") or det.get("col") or det.get("column")
+        try:
+            line = max(1, int(raw_line or 1))
+        except (TypeError, ValueError):
+            line = 1
+        try:
+            col = max(1, int(raw_col or 1))
+        except (TypeError, ValueError):
+            col = 1
+        return path, line, col, ""
+
+    py_at = str((det.get("python") or {}).get("at") or "").strip() if isinstance(det.get("python"), dict) else ""
+    pm = _XCODE_LOC.fullmatch(py_at) if py_at else None
+    if pm and pm["path"].strip() and not pm["path"].strip().startswith("<"):
+        path = _xcode_resolve(pm["path"].strip(), base)
+        line = max(1, int(pm["line"]))
+        col = max(1, int(pm["col"])) if pm["col"] is not None else 1
+        extra = src or (f"AIR line {f['line']}" if f.get("line") else "")
+        return path, line, col, extra
+
+    kern = _xcode_one_line(str(f.get("kernel") or "")).replace(":", "_").strip()
+    fallback = f"<{kern}>" if kern else "<airlean>"
+    extra = src or (f"AIR line {f['line']}" if f.get("line") else "")
+    return fallback, 1, 1, extra
+
+
+def xcode(doc: dict, *, cwd: str | Path | None = None) -> str:
+    """Xcode Issue Navigator diagnostics: one single-line diagnostic per unsuppressed finding.
+
+    Line format:
+      `/abs/path/to/file.metal:line:col: error|warning: [AIRLean <TIER> <kind>] <message>`
+
+    CONFIRMED and DEFINITE findings emit `error`; SUSPECT (and any other tier) emits `warning`.
+    Relative paths resolve against `cwd` (else `doc["cwd"]`, else the current working directory).
+    Findings without a source file fall back to `<kernel>:1:1:` so no finding is silently dropped.
+    """
+    if cwd is not None:
+        base = os.path.abspath(os.path.expanduser(str(cwd)))
+    elif doc.get("cwd"):
+        base = os.path.abspath(os.path.expanduser(str(doc["cwd"])))
+    else:
+        base = os.path.abspath(os.getcwd())
+
+    out: list[str] = []
+    for f in doc.get("findings") or ():
+        if _suppressed(f):
+            continue
+        tier_raw = str(f.get("tier") or SUSPECT)
+        sev = "error" if tier_raw.lower() in BUGS else "warning"
+        tier_tag = tier_raw.upper()
+        kind = _xcode_one_line(str(f.get("kind") or "finding"))
+        kernel = _xcode_one_line(str(f.get("kernel") or ""))
+        msg = _xcode_one_line(str(f.get("message") or ""))
+        loc, line, col, extra_where = _xcode_location(f, base)
+
+        ctx_parts: list[str] = []
+        if extra_where:
+            ctx_parts.append(_xcode_one_line(extra_where))
+        if f.get("thread"):
+            th = _xcode_thread(f["thread"])
+            if th:
+                if f.get("other_thread"):
+                    oth = _xcode_thread(f["other_thread"])
+                    if oth:
+                        th = f"{th} vs {oth}"
+                ctx_parts.append(th)
+        addr = _xcode_one_line(str(f.get("address") or ""))
+        if addr and addr not in msg:
+            ctx_parts.append(addr)
+
+        head_parts: list[str] = []
+        if kernel:
+            head_parts.append(f"in {kernel}")
+        if ctx_parts:
+            head_parts.append(f"({', '.join(ctx_parts)})")
+        prefix = " ".join(head_parts)
+        body = f"{prefix}: {msg}" if prefix and msg else (prefix or msg)
+        out.append(f"{loc}:{line}:{col}: {sev}: [AIRLean {tier_tag} {kind}] {body}".rstrip())
+
+    for note in doc.get("notes") or ():
+        clean_note = _xcode_one_line(str(note))
+        if clean_note:
+            out.append(f"<airlean>:1:1: warning: [AIRLean NOTE] {clean_note}")
+
+    return "".join(x + "\n" for x in out)
+
+
+def render(fmt: str, doc: dict, *, diagnostics=None, perf=None, cwd: str | Path | None = None) -> str:
     import json
     if fmt == "sarif":
         return json.dumps(sarif(doc), indent=1) + "\n"
@@ -554,6 +687,8 @@ def render(fmt: str, doc: dict, *, diagnostics=None, perf=None) -> str:
     if fmt == "html":
         from airlean.report.html import html_report
         return html_report(doc, diagnostics=diagnostics, perf=perf)
+    if fmt == "xcode":
+        return xcode(doc, cwd=cwd)
     return junit(doc) if fmt == "junit" else github(doc)
 
 

@@ -136,7 +136,7 @@ All options (`analyze` takes the same analysis options):
 | `--report R.md` | Markdown report |
 | `--json [F]` | Write the findings document, also for a run without findings. `--json` (or `--json -`) writes it to stdout; every other line, the program's output included, then goes to stderr |
 | `--all` | Also print SUSPECT findings (with `--fail-on` naming `suspect`, they are printed anyway) |
-| `--format FMT[:FILE]` | Also write the findings as `sarif`, `junit`, `github`, `suppress`, `markdown`, or `html` to FILE, or to stdout without one (every other line then goes to stderr; one output at most on stdout). Repeatable ([Output formats](#output-formats)) |
+| `--format FMT[:FILE]` | Also write the findings as `sarif`, `junit`, `github`, `suppress`, `markdown`, `html`, or `xcode` to FILE, or to stdout without one (every other line then goes to stderr; one output at most on stdout). Repeatable ([Output formats](#output-formats)) |
 | `--suppress FILE` | The suppression file (default: `.airlean-suppress.toml` in the current folder, when it exists) ([Suppression file](#suppression-file)) |
 | `--fail-on TIERS` | Exit 1 when a finding has one of these comma-separated tiers (default `confirmed,definite`) |
 | `--no-cache` | Analyse every launch again instead of using the [result cache](#result-cache) |
@@ -706,6 +706,7 @@ one `check` saves under `out/results/check/`; pass `--diagnostics DIAG.json|REC.
 | `suppress` | Draft `[[suppress]]` TOML entries for every unsuppressed finding |
 | `markdown` | Standalone Markdown report generated from a saved findings JSON, including grouped findings, source and AIR excerpts, remediation advice, and the coverage table |
 | `html` | Self-contained single-file HTML5 report (zero external assets, inline CSS only) with summary cards, expandable findings, highlighted source/AIR fault excerpts, and the coverage table |
+| `xcode` | Single-line Xcode Issue Navigator diagnostics (`/abs/path/file.metal:line:col: error\|warning: [AIRLean <TIER> <kind>] ...`): CONFIRMED and DEFINITE emit `error`, SUSPECT emits `warning`, relative paths resolve to absolute paths, and findings without a source file fall back to `<kernel>:1:1:` ([docs/xcode.md](xcode.md)) |
 
 ### GitHub Action
 

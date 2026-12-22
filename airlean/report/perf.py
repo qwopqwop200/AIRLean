@@ -17,6 +17,11 @@ a section of their own on the terminal. Nothing here runs unless asked for: `air
   perf-access      per kernel and IR line, the SIMD accesses of device memory with their
                    64-byte segments and the minimum, and of threadgroup memory with every lane
                    on one word mod 32 (the two effects measured on M4, docs/apple-gpu.md 11).
+  perf-occupancy   exact MTLComputePipelineState runtime facts (maxTotalThreadsPerThreadgroup,
+                   threadExecutionWidth, staticThreadgroupMemoryLength) combined with recorded
+                   dynamic threadgroup memory and threads_per_threadgroup.
+  perf-simd-util   exact SIMD lane utilization when threads_per_threadgroup is not a multiple of
+                   MTLComputePipelineState.threadExecutionWidth (active, total, and idle lanes).
 The facts come from the Lean finder's access-set run of every threadgroup (the race checker's,
 hazard.access.run_access), which with `simd` also groups lane accesses and counts them per IR
 line (lean/AIRLean/Sem/PerfFacts.lean), at most FACT_MAX_LAUNCHES launches per recording. Lean
@@ -30,6 +35,7 @@ from __future__ import annotations
 import json
 import statistics
 import sys
+import threading
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -40,11 +46,12 @@ TIME_RUNS = 5           # timed runs per launch signature, after one warm-up run
 TIME_BATCH = 8          # launches timed per worker process
 TIME_TIMEOUT = 30.0     # seconds for one run of one launch
 SCHEMA = ("airlean-perf", 1)
+_WORKER_LOCAL = threading.local()
 
 
 @dataclass
 class PerfNote:
-    kind: str                   # perf-time, perf-dead-write, perf-noop-write, perf-access
+    kind: str                   # perf-time, perf-dead-write, perf-noop-write, perf-access, perf-occupancy, perf-simd-util
     kernel: str
     quantity: dict              # what was measured or counted, with units in the key names
     method: str                 # how
@@ -144,6 +151,79 @@ def diff(old_path: Path | str, new_path: Path | str) -> dict:
             agg[key] = n.quantity
         return agg
 
+    def _opt_int(q: dict, key: str) -> int | None:
+        v = q.get(key)
+        if v is None or isinstance(v, bool):
+            return None
+        try:
+            return int(v)
+        except (TypeError, ValueError):
+            return None
+
+    def _occ_by_kernel(notes: list[PerfNote]) -> dict[str, dict]:
+        agg: dict[str, dict] = {}
+        for n in notes:
+            if n.kind != "perf-occupancy":
+                continue
+            q = n.quantity
+            cur = agg.setdefault(n.kernel, {
+                "max_total_threads_per_threadgroup": None,
+                "thread_execution_width": None,
+                "static_threadgroup_memory_length": None,
+                "dynamic_threadgroup_memory_bytes": None,
+                "total_threadgroup_memory_bytes": None,
+                "aligned_only": True,
+            })
+            mt = _opt_int(q, "max_total_threads_per_threadgroup")
+            if mt is not None:
+                prev = cur["max_total_threads_per_threadgroup"]
+                cur["max_total_threads_per_threadgroup"] = mt if prev is None else min(prev, mt)
+            w = _opt_int(q, "thread_execution_width")
+            if w is not None:
+                prev = cur["thread_execution_width"]
+                cur["thread_execution_width"] = w if prev is None else min(prev, w)
+            st = _opt_int(q, "static_threadgroup_memory_length")
+            if st is not None:
+                prev = cur["static_threadgroup_memory_length"]
+                cur["static_threadgroup_memory_length"] = st if prev is None else max(prev, st)
+            dy = _opt_int(q, "dynamic_threadgroup_memory_bytes")
+            if dy is not None:
+                prev = cur["dynamic_threadgroup_memory_bytes"]
+                cur["dynamic_threadgroup_memory_bytes"] = dy if prev is None else max(prev, dy)
+            tot = _opt_int(q, "total_threadgroup_memory_bytes")
+            if tot is None and st is not None and dy is not None:
+                tot = st + dy
+            if tot is not None:
+                prev = cur["total_threadgroup_memory_bytes"]
+                cur["total_threadgroup_memory_bytes"] = tot if prev is None else max(prev, tot)
+            tg = _opt_int(q, "tg_threads")
+            if not (tg is not None and tg > 0 and w is not None and w > 0 and tg % w == 0):
+                cur["aligned_only"] = False
+        return agg
+
+    def _simd_by_kernel(notes: list[PerfNote]) -> dict[str, dict]:
+        agg: dict[str, dict] = {}
+        for n in notes:
+            if n.kind != "perf-simd-util":
+                continue
+            q = n.quantity
+            util = q.get("utilization")
+            wasted = _opt_int(q, "wasted_lanes")
+            if util is None or wasted is None:
+                continue
+            util_f = float(util)
+            cand = {
+                "utilization": util_f,
+                "wasted_lanes": wasted,
+                "active_lanes": _opt_int(q, "active_lanes"),
+                "total_lanes": _opt_int(q, "total_lanes"),
+                "thread_execution_width": _opt_int(q, "thread_execution_width"),
+            }
+            prev = agg.get(n.kernel)
+            if prev is None or (util_f, -wasted) < (prev["utilization"], -prev["wasted_lanes"]):
+                agg[n.kernel] = cand
+        return agg
+
     ot, nt = _time_by_kernel(old_notes), _time_by_kernel(new_notes)
     timing_rows = []
     for k in sorted(set(ot) | set(nt)):
@@ -198,6 +278,80 @@ def diff(old_path: Path | str, new_path: Path | str) -> dict:
                 "delta": (new_v - old_v) if (old_v is not None and new_v is not None) else None,
             })
 
+    oo, no = _occ_by_kernel(old_notes), _occ_by_kernel(new_notes)
+    occupancy_rows = []
+    for k in sorted(set(oo) | set(no)):
+        a, b = oo.get(k), no.get(k)
+        old_mt = a["max_total_threads_per_threadgroup"] if a else None
+        new_mt = b["max_total_threads_per_threadgroup"] if b else None
+        old_w = a["thread_execution_width"] if a else None
+        new_w = b["thread_execution_width"] if b else None
+        old_st = a["static_threadgroup_memory_length"] if a else None
+        new_st = b["static_threadgroup_memory_length"] if b else None
+        old_dy = a["dynamic_threadgroup_memory_bytes"] if a else None
+        new_dy = b["dynamic_threadgroup_memory_bytes"] if b else None
+        old_tot_tg = a["total_threadgroup_memory_bytes"] if a else None
+        new_tot_tg = b["total_threadgroup_memory_bytes"] if b else None
+        changes = []
+        if old_mt != new_mt:
+            changes.append("max_total_threads_per_threadgroup")
+        if old_w != new_w:
+            changes.append("thread_execution_width")
+        if old_tot_tg != new_tot_tg:
+            changes.append("total_threadgroup_memory_bytes")
+        elif old_st != new_st or old_dy != new_dy:
+            changes.append("threadgroup_memory_split")
+        if a and b and not changes:
+            continue
+        occupancy_rows.append({
+            "kernel": k,
+            "status": "both" if (a and b) else ("added" if b else "removed"),
+            "old_max_total_threads_per_threadgroup": old_mt,
+            "new_max_total_threads_per_threadgroup": new_mt,
+            "delta_max_total_threads_per_threadgroup": (new_mt - old_mt)
+            if (old_mt is not None and new_mt is not None) else None,
+            "old_thread_execution_width": old_w,
+            "new_thread_execution_width": new_w,
+            "old_static_threadgroup_memory_length": old_st,
+            "new_static_threadgroup_memory_length": new_st,
+            "old_dynamic_threadgroup_memory_bytes": old_dy,
+            "new_dynamic_threadgroup_memory_bytes": new_dy,
+            "old_total_threadgroup_memory_bytes": old_tot_tg,
+            "new_total_threadgroup_memory_bytes": new_tot_tg,
+            "delta_total_threadgroup_memory_bytes": (new_tot_tg - old_tot_tg)
+            if (old_tot_tg is not None and new_tot_tg is not None) else None,
+            "changes": changes,
+        })
+
+    os_, ns_ = _simd_by_kernel(old_notes), _simd_by_kernel(new_notes)
+    simd_util_rows = []
+    for k in sorted(set(os_) | set(ns_)):
+        a, b = os_.get(k), ns_.get(k)
+        # If one side had no perf-simd-util note but perf-occupancy proves 100% aligned launches,
+        # compare against exact 1.0 utilization (0 wasted lanes).
+        if a is None and k in oo and oo[k]["aligned_only"]:
+            a = {"utilization": 1.0, "wasted_lanes": 0, "active_lanes": None, "total_lanes": None,
+                 "thread_execution_width": oo[k]["thread_execution_width"]}
+        if b is None and k in no and no[k]["aligned_only"]:
+            b = {"utilization": 1.0, "wasted_lanes": 0, "active_lanes": None, "total_lanes": None,
+                 "thread_execution_width": no[k]["thread_execution_width"]}
+        ou = a["utilization"] if a else None
+        nu = b["utilization"] if b else None
+        ow = a["wasted_lanes"] if a else None
+        nw = b["wasted_lanes"] if b else None
+        if a and b and abs(ou - nu) <= 1e-12 and ow == nw:
+            continue
+        simd_util_rows.append({
+            "kernel": k,
+            "status": "both" if (a and b) else ("added" if b else "removed"),
+            "old_utilization": ou,
+            "new_utilization": nu,
+            "delta_utilization": (nu - ou) if (ou is not None and nu is not None) else None,
+            "old_wasted_lanes": ow,
+            "new_wasted_lanes": nw,
+            "delta_wasted_lanes": (nw - ow) if (ow is not None and nw is not None) else None,
+        })
+
     old_env = old_head.get("environment") or {}
     new_env = new_head.get("environment") or {}
     env_diffs = {
@@ -222,6 +376,8 @@ def diff(old_path: Path | str, new_path: Path | str) -> dict:
         "dead_writes": _diff_bytes("perf-dead-write"),
         "noop_writes": _diff_bytes("perf-noop-write"),
         "access": access_rows,
+        "occupancy": occupancy_rows,
+        "simd_util": simd_util_rows,
     }
 
 
@@ -257,7 +413,49 @@ def format_diff(res: dict, old_label: str | None = None, new_label: str | None =
             f"  access {r['kernel']} line {r['line']} ({r['space']} {r['access']} {r['metric']}): "
             f"{r['old']} -> {r['new']}"
         )
-    if not (timing_rows or res.get("dead_writes") or res.get("noop_writes") or res.get("access")):
+    for r in (res.get("occupancy") or [])[:15]:
+        bits = []
+        if r["old_max_total_threads_per_threadgroup"] != r["new_max_total_threads_per_threadgroup"]:
+            o, n = r["old_max_total_threads_per_threadgroup"], r["new_max_total_threads_per_threadgroup"]
+            d = r["delta_max_total_threads_per_threadgroup"]
+            delta_s = f" ({d:+d})" if d is not None else ""
+            bits.append(f"max_threads/tg {o} -> {n}{delta_s}")
+        if r["old_total_threadgroup_memory_bytes"] != r["new_total_threadgroup_memory_bytes"]:
+            o, n = r["old_total_threadgroup_memory_bytes"], r["new_total_threadgroup_memory_bytes"]
+            d = r["delta_total_threadgroup_memory_bytes"]
+            delta_s = f" ({d:+d} B)" if d is not None else ""
+            bits.append(f"tg_mem {o} B -> {n} B{delta_s}")
+        elif (
+            r["old_static_threadgroup_memory_length"] != r["new_static_threadgroup_memory_length"]
+            or r["old_dynamic_threadgroup_memory_bytes"] != r["new_dynamic_threadgroup_memory_bytes"]
+        ):
+            bits.append(
+                f"tg_mem split static {r['old_static_threadgroup_memory_length']} -> "
+                f"{r['new_static_threadgroup_memory_length']} B, "
+                f"dynamic {r['old_dynamic_threadgroup_memory_bytes']} -> "
+                f"{r['new_dynamic_threadgroup_memory_bytes']} B"
+            )
+        if r["old_thread_execution_width"] != r["new_thread_execution_width"]:
+            bits.append(f"simd_width {r['old_thread_execution_width']} -> {r['new_thread_execution_width']}")
+        if not bits:
+            bits.append(", ".join(r.get("changes") or []) or r["status"])
+        out.append(f"  occupancy {r['kernel']} ({r['status']}): {'; '.join(bits)}")
+    for r in (res.get("simd_util") or [])[:15]:
+        ou, nu = r["old_utilization"], r["new_utilization"]
+        ow, nw = r["old_wasted_lanes"], r["new_wasted_lanes"]
+        o_s = f"{ou:.1%} ({ow} idle)" if ou is not None else "-"
+        n_s = f"{nu:.1%} ({nw} idle)" if nu is not None else "-"
+        du = r["delta_utilization"]
+        d_s = f" ({du:+.1%})" if du is not None else ""
+        out.append(f"  simd util {r['kernel']} ({r['status']}): {o_s} -> {n_s}{d_s}")
+    if not (
+        timing_rows
+        or res.get("dead_writes")
+        or res.get("noop_writes")
+        or res.get("access")
+        or res.get("occupancy")
+        or res.get("simd_util")
+    ):
         out.append("  no measured differences")
     return out
 
@@ -269,10 +467,12 @@ def run(rec, *, gpu: bool = True, log=print) -> Path:
     from airlean.record.reader import read_without_snapshots
     ds, full = read_without_snapshots(rec)
     notes, skipped = facts(rec, ds, full, log=log)
+    live_stats: dict = {}
     if gpu:
-        n, s = timing(ds, full, log=log)
+        n, s, live_stats = _timing(ds, full, log=log)
         notes += n
         skipped += s
+    notes += occupancy(ds, fallback_stats=live_stats)
     p = write(rec, notes, skipped, host_environment())
     for line in section(notes, skipped):
         log(line)
@@ -318,6 +518,35 @@ def section(notes: list, skipped: list) -> list:
         out.append(f"  {_where(n)}, threadgroup {x['access']}: in {q['same_word_mod_32']} of {q['simd_accesses']} SIMD "
                    f"accesses the lanes use up to {q['most_words_same_mod_32']} different words, all "
                    f"the same word mod 32 ({n.coverage})")
+    for n in [n for n in notes if n.kind == "perf-occupancy"][:15]:
+        q = n.quantity
+        parts = []
+        if "max_total_threads_per_threadgroup" in q:
+            parts.append(f"max_threads/tg={q['max_total_threads_per_threadgroup']}")
+        if "thread_execution_width" in q:
+            parts.append(f"simd_width={q['thread_execution_width']}")
+        if "total_threadgroup_memory_bytes" in q:
+            parts.append(
+                f"tg_mem={q['total_threadgroup_memory_bytes']} B "
+                f"(static {q.get('static_threadgroup_memory_length', 0)} B + "
+                f"dynamic {q.get('dynamic_threadgroup_memory_bytes', 0)} B)"
+            )
+        elif "dynamic_threadgroup_memory_bytes" in q:
+            parts.append(f"dynamic_tg_mem={q['dynamic_threadgroup_memory_bytes']} B")
+        if "tg_threads" in q:
+            parts.append(f"tg_threads={q['tg_threads']}")
+        out.append(f"  occupancy: {_who(n)}: {', '.join(parts)} ({n.coverage})")
+    simd_u = sorted(
+        (n for n in notes if n.kind == "perf-simd-util"),
+        key=lambda n: (float(n.quantity.get("utilization", 1.0)), -int(n.quantity.get("wasted_lanes", 0))),
+    )
+    for n in simd_u[:15]:
+        q = n.quantity
+        out.append(
+            f"  simd util: {_who(n)}: {q['active_lanes']}/{q['total_lanes']} active lanes "
+            f"({q['utilization']:.1%}, {q['wasted_lanes']} idle lanes across {q['simd_groups']} "
+            f"SIMD group(s) of width {q['thread_execution_width']}; {n.coverage})"
+        )
     times = [n for n in notes if n.kind == "perf-time"]
     if times:
         total = sum(n.quantity["total_s"] for n in times) or 1.0
@@ -341,6 +570,147 @@ def section(notes: list, skipped: list) -> list:
     return out
 
 
+# --------------------------------------------------------------------------- runtime occupancy & SIMD util
+
+def _parse_pipeline_stats(raw) -> dict[str, int]:
+    """Extract validated non-negative integer MTLComputePipelineState runtime facts."""
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[str, int] = {}
+    for key, positive in (
+        ("max_total_threads_per_threadgroup", True),
+        ("thread_execution_width", True),
+        ("static_threadgroup_memory_length", False),
+    ):
+        v = raw.get(key)
+        if isinstance(v, bool) or not isinstance(v, int):
+            continue
+        if v > 0 or (not positive and v >= 0):
+            out[key] = v
+    return out
+
+
+def occupancy(ds: list[Dispatch], *, fallback_stats: dict | None = None) -> list[PerfNote]:
+    """Objective Metal runtime occupancy and SIMD lane utilization notes from exact
+    MTLComputePipelineState properties (recorded in `d.extra["pipeline_stats"]` or supplied via
+    `fallback_stats` from live Metal replay) and dispatch launch parameters. Never estimates from
+    AIR and never emits findings or tiers."""
+    from airlean.engine.pipeline import code_id, launch_signature
+    fb = fallback_stats or {}
+    occ_groups: dict[tuple, dict] = {}
+    simd_groups_map: dict[tuple, dict] = {}
+
+    for d in ds:
+        raw_ps = (d.extra or {}).get("pipeline_stats")
+        src = "recorded"
+        ps = _parse_pipeline_stats(raw_ps)
+        if not ps and fb:
+            cand = fb.get(d.key())
+            if cand is None:
+                cand = fb.get(launch_signature(d))
+            ps = _parse_pipeline_stats(cand)
+            if ps:
+                src = "gpu-replay"
+        if not ps:
+            continue
+
+        tpt = tuple(int(x) for x in d.threads_per_threadgroup)
+        tg_threads = (tpt[0] if len(tpt) > 0 else 1) * (tpt[1] if len(tpt) > 1 else 1) * (tpt[2] if len(tpt) > 2 else 1)
+        dyn_tg = sum(int(v) for v in (d.threadgroup_memory or {}).values())
+        max_threads = ps.get("max_total_threads_per_threadgroup")
+        exec_width = ps.get("thread_execution_width")
+        static_tg = ps.get("static_threadgroup_memory_length")
+        cid = code_id(d)
+
+        okey = (d.kernel, cid, tpt, max_threads, exec_width, static_tg, dyn_tg)
+        og = occ_groups.get(okey)
+        if og is None:
+            occ_groups[okey] = {
+                "d": d, "tpt": tpt, "tg_threads": tg_threads, "max_threads": max_threads,
+                "exec_width": exec_width, "static_tg": static_tg, "dyn_tg": dyn_tg,
+                "launches": 1, "src": src,
+            }
+        else:
+            og["launches"] += 1
+
+        if tg_threads > 0 and exec_width is not None and exec_width > 0 and (
+            tg_threads % exec_width != 0 or tg_threads < exec_width
+        ):
+            skey = (d.kernel, cid, tpt, exec_width)
+            sg = simd_groups_map.get(skey)
+            if sg is None:
+                simd_groups_map[skey] = {
+                    "d": d, "tpt": tpt, "tg_threads": tg_threads, "exec_width": exec_width,
+                    "launches": 1, "src": src,
+                }
+            else:
+                sg["launches"] += 1
+
+    notes: list[PerfNote] = []
+    for g in occ_groups.values():
+        d = g["d"]
+        n = g["launches"]
+        q: dict = {}
+        if g["max_threads"] is not None:
+            q["max_total_threads_per_threadgroup"] = g["max_threads"]
+        if g["exec_width"] is not None:
+            q["thread_execution_width"] = g["exec_width"]
+        if g["static_tg"] is not None:
+            q["static_threadgroup_memory_length"] = g["static_tg"]
+        q["dynamic_threadgroup_memory_bytes"] = g["dyn_tg"]
+        if g["static_tg"] is not None:
+            q["total_threadgroup_memory_bytes"] = g["static_tg"] + g["dyn_tg"]
+        q["tg_threads"] = g["tg_threads"]
+        if g["max_threads"]:
+            q["tg_max_ratio"] = round(g["tg_threads"] / g["max_threads"], 6)
+        q["launches"] = n
+        cov = f"{n} launch" if n == 1 else f"{n} launches"
+        method = (
+            "MTLComputePipelineState runtime properties (maxTotalThreadsPerThreadgroup, "
+            "threadExecutionWidth, staticThreadgroupMemoryLength) and recorded dispatch parameters"
+            if g["src"] == "recorded"
+            else "MTLComputePipelineState runtime properties from live GPU replay and recorded dispatch parameters"
+        )
+        notes.append(PerfNote(
+            "perf-occupancy", d.kernel, q, method=method,
+            seq=d.seq, pid=d.pid, coverage=cov,
+            extra={"threads_per_threadgroup": list(g["tpt"]), "source": g["src"]},
+        ))
+
+    for g in simd_groups_map.values():
+        d = g["d"]
+        n = g["launches"]
+        tg = g["tg_threads"]
+        w = g["exec_width"]
+        simds = (tg + w - 1) // w
+        total_lanes = simds * w
+        wasted = total_lanes - tg
+        util = tg / total_lanes
+        q = {
+            "tg_threads": tg,
+            "thread_execution_width": w,
+            "simd_groups": simds,
+            "active_lanes": tg,
+            "total_lanes": total_lanes,
+            "wasted_lanes": wasted,
+            "utilization": util,
+            "launches": n,
+        }
+        cov = f"{n} launch" if n == 1 else f"{n} launches"
+        notes.append(PerfNote(
+            "perf-simd-util", d.kernel, q,
+            method="recorded threads_per_threadgroup compared against MTLComputePipelineState.threadExecutionWidth",
+            seq=d.seq, pid=d.pid, coverage=cov,
+            extra={
+                "threads_per_threadgroup": list(g["tpt"]),
+                "dispatch_kind": d.dispatch_kind,
+                "source": g["src"],
+            },
+        ))
+
+    return notes
+
+
 # --------------------------------------------------------------------------- timing
 
 def _job(d: Dispatch, blob_dir: Path | None = None, subdir: str | None = None) -> dict:
@@ -355,27 +725,33 @@ def _job(d: Dispatch, blob_dir: Path | None = None, subdir: str | None = None) -
     return req
 
 
-def timing(ds: list, full, log=print) -> tuple:
-    """Timing: (perf-time notes, largest total first; why some signatures were not timed). ds: the
-    recording's launches without snapshots, full(d): d with them (airlean.record.reader.read_without_snapshots)."""
+def _timing(ds: list, full, log=print) -> tuple:
+    """Internal timing helper returning `(perf-time notes, skipped, live_pipeline_stats_by_sig)`."""
     from airlean.analyze import _inputs_exact
     from airlean.engine.pipeline import launch_signature
     groups: dict = {}
     for d in ds:
         groups.setdefault(launch_signature(d), []).append(d)
     todo, skipped = [], []
-    for g in groups.values():
+    for sig, g in groups.items():
         if "(unsupported)" in (g[0].origin or ""):
             skipped.append(f"{g[0].kernel}: pipeline not modelled ({len(g)} launches)")
             continue
         # the first launch of the signature whose inputs are all known, else the first one
         rep = next((x for x in g[:4] if _inputs_exact(full(x))), g[0])
-        todo.append((rep, len(g)))
+        todo.append((sig, rep, len(g)))
     notes = []
+    live_stats: dict = {}
     for i in range(0, len(todo), TIME_BATCH):
         batch = todo[i:i + TIME_BATCH]
         log(f"perf: timing launch signatures {i + 1}-{i + len(batch)} of {len(todo)}")
-        for (d, n), r in zip(batch, _time_batch([full(d) for d, _n in batch])):
+        _WORKER_LOCAL.pipeline_stats = {}
+        batch_res = _time_batch([full(d) for _sig, d, _n in batch])
+        batch_stats = getattr(_WORKER_LOCAL, "pipeline_stats", None) or {}
+        for (sig, d, n), r in zip(batch, batch_res):
+            ps = batch_stats.get(d.key())
+            if ps:
+                live_stats[sig] = ps
             if isinstance(r, str):
                 skipped.append(f"{d.kernel} (seq {d.seq}): {r}")
                 continue
@@ -389,6 +765,13 @@ def timing(ds: list, full, log=print) -> tuple:
                 seq=d.seq, pid=d.pid,
                 coverage="recorded inputs" if exact else "inputs partly unknown (stale or zero bytes)"))
     notes.sort(key=lambda n: -n.quantity["total_s"])
+    return notes, skipped, live_stats
+
+
+def timing(ds: list, full, log=print) -> tuple:
+    """Timing: (perf-time notes, largest total first; why some signatures were not timed). ds: the
+    recording's launches without snapshots, full(d): d with them (airlean.record.reader.read_without_snapshots)."""
+    notes, skipped, _live_stats = _timing(ds, full, log=log)
     return notes, skipped
 
 
@@ -409,9 +792,21 @@ def _time_batch(ds: list) -> list:
     p, resp = run_worker("airlean.report.perf", _build_req, TIME_TIMEOUT * (TIME_RUNS + 1) * max(1, len(ds)) + 30,
                          worker_env())
     got = iter(resp["times"] if resp else ())
+    got_stats = iter((resp.get("pipeline_stats") or ()) if resp else ())
     why = "the timing worker failed" + (f": {str(getattr(p, 'stderr', '') or '')[-300:]}"
                                         if resp is None else "")
-    return [j if isinstance(j, str) else next(got, why) for j in jobs]
+    pstats_map: dict = {}
+    out = []
+    for d, j in zip(ds, jobs):
+        if isinstance(j, str):
+            out.append(j)
+            continue
+        out.append(next(got, why))
+        ps = next(got_stats, None)
+        if isinstance(ps, dict) and ps:
+            pstats_map[d.key()] = ps
+    _WORKER_LOCAL.pipeline_stats = pstats_map
+    return out
 
 
 # --------------------------------------------------------------------------- Xcode GPU trace
@@ -723,18 +1118,22 @@ def _worker(req_path: str, resp_path: str) -> int:
         resp = _capture(req["job"], req["path"], blob_dir=base_dir)
     else:
         times = []
+        pstats_list = []
         for job in req["jobs"]:
             jdir = _job_blob_dir(job, base_dir)
-            ts, why = [], ""
+            ts, why, ps = [], "", None
             for k in range(req["runs"] + 1):
                 r = _execute_request(job, blob_dir=jdir)
+                if ps is None and r.pipeline_stats:
+                    ps = r.pipeline_stats
                 if r.status != "ok":
                     why = f"{r.status}: {r.error}"[:300]
                     break
                 if k:                       # run 0 warms up caches and the pipeline
                     ts.append(r.gpu_time_s)
             times.append(ts if not why else why)
-        resp = {"times": times}
+            pstats_list.append(ps)
+        resp = {"times": times, "pipeline_stats": pstats_list}
     Path(resp_path).write_text(json.dumps(resp))
     return 0
 

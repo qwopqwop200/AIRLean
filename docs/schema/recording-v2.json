@@ -302,6 +302,14 @@
           ]
         },
         "pipeline_options": {"type": "object"},
+        "pipeline_stats": {
+          "type": "object",
+          "properties": {
+            "max_total_threads_per_threadgroup": {"$ref": "#/$defs/u64"},
+            "thread_execution_width": {"$ref": "#/$defs/u64"},
+            "static_threadgroup_memory_length": {"$ref": "#/$defs/u64"}
+          }
+        },
         "icb_call": {"$ref": "#/$defs/u64"},
         "icb_cmd": {"$ref": "#/$defs/u64"},
         "caller_image": {"oneOf": [{"$ref": "#/$defs/short_str"}, {"type": "null"}]},

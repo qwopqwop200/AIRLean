@@ -1,0 +1,131 @@
+{
+  "name": "airlean",
+  "displayName": "AIRLean — Metal GPU Bug Finder",
+  "description": "Inline Metal kernel diagnostics, entry-point CodeLens, Lean 4 witness hover cards, and advisory Quick Fixes powered by AIRLean.",
+  "version": "0.1.0",
+  "publisher": "airlean",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/qwopqwop200/AIRLean.git",
+    "directory": "editors/vscode"
+  },
+  "bugs": {
+    "url": "https://github.com/qwopqwop200/AIRLean/issues"
+  },
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Linters",
+    "Debuggers",
+    "Programming Languages"
+  ],
+  "keywords": [
+    "metal",
+    "msl",
+    "apple-silicon",
+    "gpu",
+    "airlean",
+    "lean4",
+    "sarif"
+  ],
+  "main": "./dist/src/extension.js",
+  "activationEvents": [
+    "onLanguage:metal",
+    "workspaceContains:**/*.metal",
+    "onCommand:airlean.checkKernel",
+    "onCommand:airlean.checkFile",
+    "onCommand:airlean.loadFindings",
+    "onCommand:airlean.applyPatch"
+  ],
+  "contributes": {
+    "languages": [
+      {
+        "id": "metal",
+        "aliases": [
+          "Metal",
+          "MSL",
+          "metal"
+        ],
+        "extensions": [
+          ".metal"
+        ]
+      }
+    ],
+    "commands": [
+      {
+        "command": "airlean.checkKernel",
+        "title": "AIRLean: Check Kernel"
+      },
+      {
+        "command": "airlean.checkFile",
+        "title": "AIRLean: Check Current File"
+      },
+      {
+        "command": "airlean.loadFindings",
+        "title": "AIRLean: Load Findings / SARIF"
+      },
+      {
+        "command": "airlean.applyPatch",
+        "title": "AIRLean: Apply Suggested Fix"
+      }
+    ],
+    "configuration": {
+      "title": "AIRLean",
+      "properties": {
+        "airlean.executablePath": {
+          "type": "string",
+          "default": "airlean",
+          "description": "Path to the airlean CLI executable (e.g. 'airlean' or '.venv/bin/airlean')."
+        },
+        "airlean.findingsPaths": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [
+            "**/findings.json",
+            "**/*.sarif",
+            "**/*.sarif.json"
+          ],
+          "description": "Workspace glob patterns for AIRLean JSON findings documents and SARIF 2.1.0 files."
+        },
+        "airlean.autoWatch": {
+          "type": "boolean",
+          "default": true,
+          "description": "Automatically watch configured findings.json and *.sarif files for updates."
+        },
+        "airlean.extraArgs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "description": "Additional CLI arguments appended when invoking `airlean kernel`."
+        },
+        "airlean.defaultGrid": {
+          "type": "string",
+          "default": "64",
+          "description": "Default --grid dimensions used when checking a kernel without a launch spec."
+        },
+        "airlean.defaultThreadgroup": {
+          "type": "string",
+          "default": "32",
+          "description": "Default --threadgroup dimensions used when checking a kernel without a launch spec."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "compile": "tsc -p ./",
+    "watch": "tsc -watch -p ./",
+    "test": "npm run compile && node --test dist/test/*.test.js",
+    "vscode:prepublish": "npm run compile"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/vscode": "^1.85.0",
+    "typescript": "^5.7.0"
+  }
+}

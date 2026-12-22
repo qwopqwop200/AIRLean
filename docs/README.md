@@ -12,6 +12,9 @@ Start with the [README's quick start](../README.md#quick-start), then [usage.md]
   llama.cpp), and native project recipes (`swift test`, `xcodebuild`, `cargo test`, CMake/`ctest`)
 - [api.md](api.md): the Python API (`airlean.check`, `airlean.capture`), the pytest plugin,
   and the recorder's C functions
+- [ci.md](ci.md): composite GitHub Action (`action.yml`), SARIF code scanning upload, and CI recipes
+- [xcode.md](xcode.md): Xcode Issue Navigator diagnostics (`--format xcode`), `xcodebuild`/`swift test`, and build-phase recipes
+- [VS Code & Cursor extension](../editors/vscode/README.md): inline `.metal` diagnostics, CodeLens, witness hover, and Quick Fix patches
 - [findings.md](findings.md): the tiers, the false-positive rules, and what to do with a finding
 - [compat.md](compat.md): tested chips, macOS, Python, and libraries; what stays stable
 

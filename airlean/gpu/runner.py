@@ -61,11 +61,14 @@ class GpuResult:
     validation_messages: list = field(default_factory=list)
     gpu_time_s: float = 0.0
     late: bool = False      # gpucheck.ValidationWorker: the reports may be an earlier replay's
+    pipeline_stats: dict | None = None  # official MTLComputePipelineState runtime facts
 
     def to_dict(self) -> dict:
         d = asdict(self)
         d["buffers_out"] = {str(k): base64.b64encode(v).decode() for k, v in self.buffers_out.items()}
         d["buffers_before"] = {str(k): base64.b64encode(v).decode() for k, v in self.buffers_before.items()}
+        if d["pipeline_stats"] is None:
+            del d["pipeline_stats"]
         return d
 
     @staticmethod
@@ -74,6 +77,28 @@ class GpuResult:
         d["buffers_out"] = {int(k): base64.b64decode(v) for k, v in d.get("buffers_out", {}).items()}
         d["buffers_before"] = {int(k): base64.b64decode(v) for k, v in d.get("buffers_before", {}).items()}
         return GpuResult(**d)
+
+
+def pipeline_stats_of(pso) -> dict[str, int]:
+    """Read official MTLComputePipelineState runtime properties (exact Metal API facts, no heuristics)."""
+    stats: dict[str, int] = {}
+    if pso is None:
+        return stats
+    for attr, key, positive in (
+        ("maxTotalThreadsPerThreadgroup", "max_total_threads_per_threadgroup", True),
+        ("threadExecutionWidth", "thread_execution_width", True),
+        ("staticThreadgroupMemoryLength", "static_threadgroup_memory_length", False),
+    ):
+        fn = getattr(pso, attr, None)
+        if fn is None:
+            continue
+        try:
+            val = int(fn())
+        except Exception:  # noqa: BLE001 - best-effort read on live Metal PSO
+            continue
+        if val > 0 or (not positive and val >= 0):
+            stats[key] = val
+    return stats
 
 
 # --------------------------------------------------------------------------- data types
@@ -1063,6 +1088,7 @@ def _execute_in_pool(st, d: Dispatch, pso, groups: dict, preloaded: dict, timeou
                      want_out: set[int] | None = None) -> GpuResult:
     Metal, dev = st["Metal"], st["dev"]
     pool = st.setdefault("bufpool", _BufferPool())
+    pstats = pipeline_stats_of(pso) or None
 
     # ---- buffers: one MTLBuffer per buffer_id (aliasing preserved)
     mtlbufs = {}
@@ -1170,7 +1196,7 @@ def _execute_in_pool(st, d: Dispatch, pso, groups: dict, preloaded: dict, timeou
                     bout[b.index] = bytes(mv[b.offset:b.offset + b.length])
                     if b.offset > 0:
                         bbef[b.index] = bytes(mv[0:b.offset])
-                return GpuResult(status="ok", buffers_out=bout, buffers_before=bbef)
+                return GpuResult(status="ok", buffers_out=bout, buffers_before=bbef, pipeline_stats=pstats)
 
         desc = Metal.MTLCommandBufferDescriptor.new()
         desc.setErrorOptions_(Metal.MTLCommandBufferErrorOptionEncoderExecutionStatus)
@@ -1263,7 +1289,7 @@ def _execute_in_pool(st, d: Dispatch, pso, groups: dict, preloaded: dict, timeou
         else:
             status = "ok"
         return GpuResult(buffers_out=out, buffers_before=out_before, status=status, error=errtxt,
-                         validation_messages=msgs, gpu_time_s=gpu_t)
+                         validation_messages=msgs, gpu_time_s=gpu_t, pipeline_stats=pstats)
     finally:
         # Release in reverse acquisition order onto the LIFO pool so consecutive replays of the
         # same dispatch re-acquire identical MTLBuffers in identical order.

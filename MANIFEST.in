@@ -6,6 +6,7 @@ prune corpus
 prune upstream
 prune eval
 prune docs
+prune editors
 prune examples
 prune airlean/dev
 prune airlean/fuzz

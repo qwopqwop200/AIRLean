@@ -1,0 +1,402 @@
+name: "AIRLean Metal GPU Bug Checker"
+description: >-
+  Record Apple Metal GPU compute kernels and formally check them with AIRLean's
+  Lean 4 evaluator, emitting SARIF 2.1.0 and GitHub annotations.
+branding:
+  icon: "shield"
+  color: "blue"
+
+inputs:
+  command:
+    description: >-
+      Command to record under `airlean record` (parsed with Python `shlex.split`,
+      e.g. `pytest tests/metal` or `./build/my_metal_test`).
+    required: true
+  fail-on:
+    description: >-
+      Finding tier(s) that fail the action: comma-separated subset of `confirmed`,
+      `definite`, `suspect` (passed to `airlean analyze --fail-on`), or `none` to
+      emit SARIF and annotations without failing on findings.
+    required: false
+    default: "definite"
+  upload-sarif:
+    description: >-
+      Upload the generated SARIF 2.1.0 file to GitHub Code Scanning via
+      `github/codeql-action/upload-sarif` (requires `security-events: write`).
+    required: false
+    default: "true"
+  python-version:
+    description: >-
+      Non-system Python version provisioned for AIRLean (e.g. `3.12`).
+    required: false
+    default: "3.12"
+  extra-args:
+    description: >-
+      Extra arguments forwarded to `airlean analyze` (parsed with Python
+      `shlex.split`, e.g. `--quick --symbolic --allow-empty`).
+    required: false
+    default: ""
+  airlean-version:
+    description: >-
+      AIRLean package specifier to install (empty installs `airlean`; pass e.g.
+      `1.0.0`, `airlean==1.0.0`, or a local path such as `.`).
+    required: false
+    default: ""
+  sarif-category:
+    description: >-
+      Category passed to `github/codeql-action/upload-sarif`.
+    required: false
+    default: "airlean"
+  working-directory:
+    description: >-
+      Working directory in which to record and analyse `command`.
+    required: false
+    default: "."
+  no-gpu:
+    description: >-
+      Disable Stage A GPU validation replay: `auto` (disables Stage A when
+      `airlean doctor --json` reports no Apple GPU), `true`, or `false`.
+    required: false
+    default: "auto"
+
+outputs:
+  sarif-file:
+    description: "Path to the generated SARIF 2.1.0 report."
+    value: ${{ steps.analyze.outputs.sarif-file }}
+  findings-file:
+    description: "Path to the generated schema-v1 JSON findings document."
+    value: ${{ steps.analyze.outputs.findings-file }}
+  exit-code:
+    description: >-
+      Effective AIRLean exit code (0 clean or fail-on=none on findings, 1 findings,
+      2 usage error, 3 untrustworthy run, 4 tool error).
+    value: ${{ steps.analyze.outputs.exit-code }}
+  definite-count:
+    description: "Number of unsuppressed DEFINITE findings."
+    value: ${{ steps.analyze.outputs.definite-count }}
+  confirmed-count:
+    description: "Number of unsuppressed CONFIRMED findings."
+    value: ${{ steps.analyze.outputs.confirmed-count }}
+  suspect-count:
+    description: "Number of unsuppressed SUSPECT findings."
+    value: ${{ steps.analyze.outputs.suspect-count }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Set up uv
+      uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+      with:
+        enable-cache: false
+
+    - name: Install AIRLean
+      id: setup
+      shell: bash
+      env:
+        INPUT_PYTHON_VERSION: ${{ inputs.python-version }}
+        INPUT_AIRLEAN_VERSION: ${{ inputs.airlean-version }}
+      run: |
+        set -euo pipefail
+        if ! [[ "$INPUT_PYTHON_VERSION" =~ ^[0-9]+(\.[0-9]+)*$ ]]; then
+          echo "::error::Invalid python-version input: $INPUT_PYTHON_VERSION" >&2
+          exit 2
+        fi
+        BASE_TMP="${RUNNER_TEMP:-$(mktemp -d)}"
+        AIRLEAN_DIR="${BASE_TMP}/airlean-action"
+        VENV_DIR="${AIRLEAN_DIR}/venv"
+        mkdir -p "$AIRLEAN_DIR"
+        uv venv --python "$INPUT_PYTHON_VERSION" "$VENV_DIR"
+        if [ -z "$INPUT_AIRLEAN_VERSION" ]; then
+          PKG="airlean"
+        elif [[ "$INPUT_AIRLEAN_VERSION" =~ ^[0-9]+\.[0-9]+ ]]; then
+          PKG="airlean==${INPUT_AIRLEAN_VERSION}"
+        else
+          PKG="$INPUT_AIRLEAN_VERSION"
+        fi
+        uv pip install --python "${VENV_DIR}/bin/python" "$PKG"
+        {
+          echo "airlean-bin=${VENV_DIR}/bin/airlean"
+          echo "python-bin=${VENV_DIR}/bin/python"
+          echo "work-dir=${AIRLEAN_DIR}"
+        } >> "$GITHUB_OUTPUT"
+
+    - name: Record Metal compute launches
+      id: record
+      shell: bash
+      env:
+        AIRLEAN_BIN: ${{ steps.setup.outputs.airlean-bin }}
+        PYTHON_BIN: ${{ steps.setup.outputs.python-bin }}
+        AIRLEAN_WORK_DIR: ${{ steps.setup.outputs.work-dir }}
+        INPUT_COMMAND: ${{ inputs.command }}
+        INPUT_EXTRA_ARGS: ${{ inputs.extra-args }}
+        INPUT_WORKING_DIRECTORY: ${{ inputs.working-directory }}
+      run: |
+        set -euo pipefail
+        "$PYTHON_BIN" - <<'PY'
+        import os
+        import shlex
+        import subprocess
+        import sys
+        from pathlib import Path
+
+        airlean_bin = os.environ["AIRLEAN_BIN"]
+        work_dir = Path(os.environ["AIRLEAN_WORK_DIR"]).resolve()
+        work_dir.mkdir(parents=True, exist_ok=True)
+        workdir = Path(os.environ.get("INPUT_WORKING_DIRECTORY") or ".").resolve()
+        rec_path = work_dir / "recording.jsonl"
+        gh_output = Path(os.environ["GITHUB_OUTPUT"])
+
+        def emit(mapping: dict[str, str]) -> None:
+            with gh_output.open("a", encoding="utf-8") as fh:
+                for k, v in mapping.items():
+                    fh.write(f"{k}={v}\n")
+
+        raw_cmd = os.environ.get("INPUT_COMMAND", "")
+        try:
+            cmd = shlex.split(raw_cmd)
+        except ValueError as exc:
+            print(f"::error::Invalid command input: {exc}", file=sys.stderr)
+            emit({"recording-path": "", "record-exit-code": "2"})
+            raise SystemExit(0)
+
+        if not cmd:
+            print("::error::command input must not be empty", file=sys.stderr)
+            emit({"recording-path": "", "record-exit-code": "2"})
+            raise SystemExit(0)
+
+        record_flags: list[str] = []
+        raw_extra = os.environ.get("INPUT_EXTRA_ARGS", "")
+        try:
+            extra_tokens = shlex.split(raw_extra) if raw_extra.strip() else []
+        except ValueError:
+            extra_tokens = []
+        if "--allow-empty" in extra_tokens:
+            record_flags.append("--allow-empty")
+
+        env = os.environ.copy()
+        bin_dir = str(Path(airlean_bin).resolve().parent)
+        cur_path = env.get("PATH", "")
+        env["PATH"] = f"{cur_path}{os.pathsep}{bin_dir}" if cur_path else bin_dir
+
+        full_cmd = [airlean_bin, "record", *record_flags, str(rec_path), "--", *cmd]
+        proc = subprocess.run(full_cmd, cwd=str(workdir), env=env, check=False)
+        rec_out = str(rec_path) if rec_path.is_file() else ""
+        if proc.returncode != 0:
+            print(
+                f"airlean record exited with status {proc.returncode}"
+                + (" (proceeding to analyse captured dispatches)" if rec_out else ""),
+                file=sys.stderr,
+            )
+        emit({
+            "recording-path": rec_out,
+            "record-exit-code": str(proc.returncode),
+        })
+        PY
+
+    - name: Analyse recording and emit SARIF and GitHub annotations
+      id: analyze
+      shell: bash
+      env:
+        AIRLEAN_BIN: ${{ steps.setup.outputs.airlean-bin }}
+        PYTHON_BIN: ${{ steps.setup.outputs.python-bin }}
+        AIRLEAN_WORK_DIR: ${{ steps.setup.outputs.work-dir }}
+        RECORDING_PATH: ${{ steps.record.outputs.recording-path }}
+        RECORD_EXIT_CODE: ${{ steps.record.outputs.record-exit-code }}
+        INPUT_FAIL_ON: ${{ inputs.fail-on }}
+        INPUT_EXTRA_ARGS: ${{ inputs.extra-args }}
+        INPUT_NO_GPU: ${{ inputs.no-gpu }}
+        INPUT_WORKING_DIRECTORY: ${{ inputs.working-directory }}
+      run: |
+        set -euo pipefail
+        "$PYTHON_BIN" - <<'PY'
+        import json
+        import os
+        import shlex
+        import subprocess
+        import sys
+        from pathlib import Path
+
+        VALID_TIERS = {"confirmed", "definite", "suspect"}
+        airlean_bin = os.environ["AIRLEAN_BIN"]
+        work_dir = Path(os.environ["AIRLEAN_WORK_DIR"]).resolve()
+        work_dir.mkdir(parents=True, exist_ok=True)
+        workdir = Path(os.environ.get("INPUT_WORKING_DIRECTORY") or ".").resolve()
+        rec_path = (os.environ.get("RECORDING_PATH") or "").strip()
+        record_rc = int(os.environ.get("RECORD_EXIT_CODE") or "0")
+        sarif_path = work_dir / "airlean.sarif"
+        findings_path = work_dir / "findings.json"
+        gh_output = Path(os.environ["GITHUB_OUTPUT"])
+
+        def emit(
+            exit_code: int,
+            *,
+            sarif: str = "",
+            findings: str = "",
+            definite: int = 0,
+            confirmed: int = 0,
+            suspect: int = 0,
+        ) -> None:
+            sarif_exists = "true" if sarif and Path(sarif).is_file() else "false"
+            with gh_output.open("a", encoding="utf-8") as fh:
+                fh.write(f"sarif-file={sarif if sarif_exists == 'true' else ''}\n")
+                fh.write(f"findings-file={findings if findings and Path(findings).is_file() else ''}\n")
+                fh.write(f"sarif-exists={sarif_exists}\n")
+                fh.write(f"exit-code={exit_code}\n")
+                fh.write(f"definite-count={definite}\n")
+                fh.write(f"confirmed-count={confirmed}\n")
+                fh.write(f"suspect-count={suspect}\n")
+
+        raw_fail_on = (os.environ.get("INPUT_FAIL_ON") or "definite").strip().lower()
+        if raw_fail_on == "none":
+            fail_on = "none"
+        else:
+            parts = [t.strip() for t in raw_fail_on.split(",")]
+            if not parts or any(t not in VALID_TIERS for t in parts):
+                print(
+                    f"::error::Invalid fail-on input {raw_fail_on!r} "
+                    "(expected comma-separated confirmed/definite/suspect, or none)",
+                    file=sys.stderr,
+                )
+                emit(2)
+                raise SystemExit(0)
+            fail_on = ",".join(dict.fromkeys(parts))
+
+        no_gpu_mode = (os.environ.get("INPUT_NO_GPU") or "auto").strip().lower()
+        if no_gpu_mode not in {"auto", "true", "false"}:
+            print(
+                f"::error::Invalid no-gpu input {no_gpu_mode!r} (expected auto, true, or false)",
+                file=sys.stderr,
+            )
+            emit(2)
+            raise SystemExit(0)
+
+        raw_extra = os.environ.get("INPUT_EXTRA_ARGS", "")
+        try:
+            extra_tokens = shlex.split(raw_extra) if raw_extra.strip() else []
+        except ValueError as exc:
+            print(f"::error::Invalid extra-args input: {exc}", file=sys.stderr)
+            emit(2)
+            raise SystemExit(0)
+
+        if not rec_path or not Path(rec_path).is_file():
+            code = record_rc if record_rc != 0 else 4
+            print(
+                f"::error::No recording produced by airlean record (exit {code}); skipping analysis.",
+                file=sys.stderr,
+            )
+            emit(code)
+            raise SystemExit(0)
+
+        env = os.environ.copy()
+        if no_gpu_mode == "true":
+            use_no_gpu = True
+        elif no_gpu_mode == "false":
+            use_no_gpu = False
+        else:
+            if env.get("AIRLEAN_NO_GPU"):
+                use_no_gpu = True
+            else:
+                use_no_gpu = True
+                try:
+                    doc_proc = subprocess.run(
+                        [airlean_bin, "doctor", "--json"],
+                        cwd=str(workdir),
+                        env=env,
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                        timeout=60,
+                    )
+                    doc_data = json.loads(doc_proc.stdout or "{}")
+                    checks = doc_data.get("checks") or []
+                    gpu_ok = any(
+                        isinstance(c, dict) and c.get("what") == "GPU" and c.get("status") == "ok"
+                        for c in checks
+                    )
+                    use_no_gpu = not gpu_ok
+                except (OSError, ValueError, subprocess.SubprocessError):
+                    use_no_gpu = True
+                if use_no_gpu:
+                    print(
+                        "airlean-action: no Apple GPU detected by `airlean doctor --json`; "
+                        "running Stage B+C with --no-gpu (AIRLEAN_NO_GPU=1).",
+                        file=sys.stderr,
+                    )
+
+        if use_no_gpu:
+            env["AIRLEAN_NO_GPU"] = "1"
+
+        cmd = [
+            airlean_bin,
+            "analyze",
+            rec_path,
+            "--json", str(findings_path),
+            "--format", f"sarif:{sarif_path}",
+            "--format", "github",
+        ]
+        if fail_on != "none":
+            cmd += ["--fail-on", fail_on]
+        if use_no_gpu and "--no-gpu" not in extra_tokens:
+            cmd.append("--no-gpu")
+        cmd += extra_tokens
+
+        proc = subprocess.run(cmd, cwd=str(workdir), env=env, check=False)
+        analyze_rc = proc.returncode
+
+        counts = {"definite": 0, "confirmed": 0, "suspect": 0}
+        if findings_path.is_file():
+            try:
+                doc = json.loads(findings_path.read_text(encoding="utf-8"))
+                for finding in doc.get("findings") or []:
+                    if not isinstance(finding, dict):
+                        continue
+                    details = finding.get("details")
+                    if isinstance(details, dict) and details.get("suppressed"):
+                        continue
+                    tier = str(finding.get("tier") or "").lower()
+                    if tier in counts:
+                        counts[tier] += 1
+            except (OSError, ValueError):
+                pass
+
+        effective_rc = analyze_rc
+        if fail_on == "none" and effective_rc == 1:
+            effective_rc = 0
+        if effective_rc == 0 and record_rc != 0:
+            effective_rc = record_rc
+
+        emit(
+            effective_rc,
+            sarif=str(sarif_path),
+            findings=str(findings_path),
+            definite=counts["definite"],
+            confirmed=counts["confirmed"],
+            suspect=counts["suspect"],
+        )
+        PY
+
+    - name: Upload SARIF to GitHub Code Scanning
+      if: always() && inputs.upload-sarif == 'true' && steps.analyze.outputs.sarif-exists == 'true'
+      uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c  # v4.39.7
+      with:
+        sarif_file: ${{ steps.analyze.outputs.sarif-file }}
+        category: ${{ inputs.sarif-category }}
+
+    - name: Enforce AIRLean exit code
+      id: enforce
+      if: always() && steps.analyze.outputs.exit-code != ''
+      shell: bash
+      env:
+        AIRLEAN_EXIT_CODE: ${{ steps.analyze.outputs.exit-code }}
+        INPUT_FAIL_ON: ${{ inputs.fail-on }}
+      run: |
+        set -euo pipefail
+        code="${AIRLEAN_EXIT_CODE:-4}"
+        if ! [[ "$code" =~ ^[0-9]+$ ]]; then
+          echo "::error::Unexpected AIRLean exit code: $code" >&2
+          exit 4
+        fi
+        if [ "$code" -ne 0 ]; then
+          echo "AIRLean exited with status ${code} (fail-on=${INPUT_FAIL_ON})." >&2
+          exit "$code"
+        fi
