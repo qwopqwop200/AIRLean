@@ -13,16 +13,21 @@ Exercises the full Stage B (`airlean.lean.stageb`) + witness replay (`airlean-ch
 """
 from __future__ import annotations
 
+import gzip
 import json
 import re
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 import pytest
 
+from airlean.air.compile import std_supported
 from airlean.analyze import Options, run_pipeline
 from airlean.dispatch import DEFINITE, SUSPECT, BufferBinding, Dispatch, Finding
 from airlean.engine import verify
+
+FIXTURE_LL_GZ = Path(__file__).parents[1] / "fixtures" / "fence_atomic_race_judge_metal41.ll.gz"
 
 pytestmark = [pytest.mark.lean, pytest.mark.toolchain]
 
@@ -285,6 +290,13 @@ def _buf(idx: int, arr: np.ndarray) -> BufferBinding:
                          alloc_length=len(raw), data=raw, data_valid=True)
 
 
+def _fixture_ll(tmp_path: Path) -> Path:
+    out = tmp_path / "fence_atomic_race_judge_metal41.ll"
+    if not out.exists():
+        out.write_bytes(gzip.decompress(FIXTURE_LL_GZ.read_bytes()))
+    return out
+
+
 def _run(tmp_path: Path, kernel: str, *, grid=(2, 1, 1), tpt=(32, 1, 1), bufs=None):
     if bufs is None:
         bufs = [_buf(0, np.zeros(128, np.int32)), _buf(1, np.zeros(8, np.int32)),
@@ -303,7 +315,12 @@ def _run(tmp_path: Path, kernel: str, *, grid=(2, 1, 1), tpt=(32, 1, 1), bufs=No
     )
     rec = tmp_path / f"{kernel}.jsonl"
     rec.write_text(d.to_json() + "\n", encoding="utf-8")
-    res = run_pipeline([d], rec, Options(gpu=False, hazard=False, workers=1))
+    if std_supported("metal4.1"):
+        res = run_pipeline([d], rec, Options(gpu=False, hazard=False, workers=1))
+    else:
+        ll = _fixture_ll(tmp_path)
+        with patch("airlean.air.compile.compile_runtime_metal", return_value=ll):
+            res = run_pipeline([d], rec, Options(gpu=False, hazard=False, workers=1))
     return d, rec, res
 
 
