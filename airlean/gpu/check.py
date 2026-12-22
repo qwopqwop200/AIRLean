@@ -499,7 +499,12 @@ def chained_inputs(state: dict, d: Dispatch) -> tuple:
         tex_exact = True
     # Sampler descriptors are not captured in full (only indices); default sampler replay is inexact.
     samplers_exact = not bool((d.extra or {}).get("samplers"))
-    return inputs, len(known) == len(want) and before_exact and tex_exact and samplers_exact
+    # Motion acceleration structures capture the t=0 keyframe only; treat replay as inexact (zero-FP).
+    accels_exact = True
+    if (d.extra or {}).get("acceleration_structures"):
+        from airlean.gpu import raytrace
+        accels_exact = not raytrace.has_motion_accel(d)
+    return inputs, len(known) == len(want) and before_exact and tex_exact and samplers_exact and accels_exact
 
 
 def _patched_bytes(d: Dispatch) -> dict:
@@ -923,7 +928,8 @@ def check_dispatches(dispatches: list, *, timeout_s: float = 120, repeats: int =
                      keep_outputs: bool = False, validate: bool = True,
                      workers: int | None = None,
                      events: dict | None = None, keep=None, store=None,
-                     deadline: float | None = None, progress=None) -> list:
+                     deadline: float | None = None, progress=None,
+                     rt_fuzz: bool = False) -> list:
     """code_for(d) -> path of .ll/.metal/.metallib to run instead of the recorded code.
     events: the recording's ordering trace (hazard.load_traces); None: nothing is chained.
     only: Dispatch.key() of the launches to validate; the others only run plainly, for chaining
@@ -1016,6 +1022,15 @@ def check_dispatches(dispatches: list, *, timeout_s: float = 120, repeats: int =
         if (d.extra or {}).get("linked_functions"):
             for f in chk.findings:      # a rebuilt pipeline (preview, findings.gate_preview)
                 f.details = dict(f.details or {}, via="linked-pipeline")
+        if (rt_fuzz and not chk.findings and not _expired()
+                and (d.extra or {}).get("acceleration_structures")):
+            from airlean.gpu import raytrace
+            if raytrace.is_replayable(d):
+                chk.findings.extend(
+                    raytrace.fuzz_ray_buffers(
+                        d, inputs=inputs, timeout_s=_rem_timeout(), code=code,
+                    )
+                )
         put(chk, k)
 
     import concurrent.futures as cf

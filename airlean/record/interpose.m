@@ -2959,12 +2959,154 @@ static NSString *snap_rt_buf_b64(id<MTLBuffer> buf, NSUInteger off, NSUInteger m
 
 static NSUInteger rt_attr_format_size(MTLAttributeFormat fmt) {
     switch (fmt) {
+        case MTLAttributeFormatFloat:  return 4;
+        case MTLAttributeFormatFloat2: return 8;
         case MTLAttributeFormatFloat3: return 12;
         case MTLAttributeFormatFloat4: return 16;
+        case MTLAttributeFormatHalf:   return 2;
+        case MTLAttributeFormatHalf2:  return 4;
         case MTLAttributeFormatHalf3:  return 6;
         case MTLAttributeFormatHalf4:  return 8;
         default: return 0;
     }
+}
+
+static NSDictionary *capture_triangle_geom(
+    id<MTLBuffer> vbuf, NSUInteger voff, NSUInteger triCount,
+    MTLAttributeFormat vfmt, NSUInteger rawStride,
+    id<MTLBuffer> ibuf, NSUInteger ioff, MTLIndexType itype,
+    id<MTLBuffer> xbuf, NSUInteger xoff, NSInteger xlayout,
+    BOOL opaque, NSString *geomType, BOOL isMotion, NSUInteger kfCount)
+{
+    NSUInteger vfmtSize = rt_attr_format_size(vfmt);
+    NSUInteger stride = rawStride ? rawStride : vfmtSize;
+    if (stride == 0 || vfmtSize == 0) return @{@"kind": @"unsupported_geom"};
+    NSString *ib64 = nil;
+    NSUInteger vBytes = 0;
+    if (ibuf) {
+        NSUInteger idxElem = (itype == MTLIndexTypeUInt16) ? 2 : 4;
+        if (triCount > (16u * 1024u * 1024u) / (3u * idxElem)) return @{@"kind": @"private_buf"};
+        NSUInteger iBytes = triCount * 3 * idxElem;
+        ib64 = triCount > 0 ? snap_rt_buf_b64(ibuf, ioff, iBytes) : @"";
+        if (!ib64 && triCount > 0) return @{@"kind": @"private_buf"};
+        // Snapshot remaining vertex buffer from voff (bounded to 16 MiB)
+        vBytes = 0;
+    } else {
+        if (triCount > (16u * 1024u * 1024u) / (3u * stride)) return @{@"kind": @"private_buf"};
+        vBytes = triCount * 3 * stride;
+    }
+    NSString *vb64 = triCount > 0 ? snap_rt_buf_b64(vbuf, voff, vBytes) : @"";
+    if (!vb64 && triCount > 0) return @{@"kind": @"private_buf"};
+    NSMutableDictionary *g = [@{
+        @"geom_type": geomType,
+        @"triangle_count": @(triCount),
+        @"vertex_stride": @(stride),
+        @"vertex_format": @((NSUInteger)vfmt),
+        @"vertex_b64": vb64 ?: @"",
+        @"opaque": @(opaque),
+    } mutableCopy];
+    if (ibuf) {
+        g[@"index_type"] = @((NSUInteger)itype);
+        g[@"index_b64"] = ib64 ?: @"";
+    }
+    if (xbuf) {
+        NSString *xb64 = snap_rt_buf_b64(xbuf, xoff, 48);
+        if (!xb64) return @{@"kind": @"private_buf"};
+        g[@"transform_b64"] = xb64;
+        if (xlayout != 0) g[@"transform_layout"] = @(xlayout);
+    }
+    if (isMotion) {
+        g[@"motion"] = @YES;
+        g[@"keyframe_count"] = @(kfCount);
+        g[@"captured_keyframe"] = @(0);
+    }
+    return g;
+}
+
+static NSDictionary *capture_bbox_geom(
+    id<MTLBuffer> bbuf, NSUInteger boff, NSUInteger bbCount, NSUInteger rawStride,
+    BOOL opaque, NSString *geomType, BOOL isMotion, NSUInteger kfCount)
+{
+    NSUInteger stride = rawStride ? rawStride : 24;
+    if (stride < 24) return @{@"kind": @"unsupported_geom"};
+    if (bbCount > (16u * 1024u * 1024u) / stride) return @{@"kind": @"private_buf"};
+    NSUInteger nBytes = bbCount * stride;
+    NSString *bbb64 = bbCount > 0 ? snap_rt_buf_b64(bbuf, boff, nBytes) : @"";
+    if (!bbb64 && bbCount > 0) return @{@"kind": @"private_buf"};
+    NSMutableDictionary *g = [@{
+        @"geom_type": geomType,
+        @"bounding_box_count": @(bbCount),
+        @"bounding_box_stride": @(stride),
+        @"bounding_box_b64": bbb64 ?: @"",
+        @"opaque": @(opaque),
+    } mutableCopy];
+    if (isMotion) {
+        g[@"motion"] = @YES;
+        g[@"keyframe_count"] = @(kfCount);
+        g[@"captured_keyframe"] = @(0);
+    }
+    return g;
+}
+
+static NSDictionary *capture_curve_geom(
+    id<MTLBuffer> cpBuf, NSUInteger cpOff, NSUInteger cpCount, MTLAttributeFormat cpFmt, NSUInteger rawCpStride,
+    id<MTLBuffer> radBuf, NSUInteger radOff, MTLAttributeFormat radFmt, NSUInteger rawRadStride,
+    id<MTLBuffer> idxBuf, NSUInteger idxOff, MTLIndexType idxType,
+    NSUInteger segCount, NSUInteger segCpCount,
+    NSInteger curveType, NSInteger curveBasis, NSInteger curveEndCaps,
+    BOOL opaque, NSString *geomType, BOOL isMotion, NSUInteger kfCount)
+{
+    NSUInteger cpFmtSize = rt_attr_format_size(cpFmt);
+    NSUInteger cpStride = rawCpStride ? rawCpStride : cpFmtSize;
+    NSUInteger radFmtSize = rt_attr_format_size(radFmt);
+    NSUInteger radStride = rawRadStride ? rawRadStride : radFmtSize;
+    NSUInteger idxElem = (idxType == MTLIndexTypeUInt16) ? 2 : 4;
+    NSMutableDictionary *g = [@{
+        @"geom_type": geomType,
+        @"control_point_count": @(cpCount),
+        @"control_point_stride": @(cpStride),
+        @"control_point_format": @((NSUInteger)cpFmt),
+        @"control_point_buffer_length": @(cpBuf ? cpBuf.length : 0),
+        @"radius_format": @((NSUInteger)radFmt),
+        @"radius_stride": @(radStride),
+        @"radius_buffer_length": @(radBuf ? radBuf.length : 0),
+        @"index_type": @((NSUInteger)idxType),
+        @"segment_count": @(segCount),
+        @"segment_control_point_count": @(segCpCount),
+        @"curve_type": @(curveType),
+        @"curve_basis": @(curveBasis),
+        @"curve_end_caps": @(curveEndCaps),
+        @"opaque": @(opaque),
+    } mutableCopy];
+    BOOL anyPrivate = NO;
+    if (cpCount > 0 && cpStride > 0 && cpCount <= (16u * 1024u * 1024u) / cpStride) {
+        NSString *cpb64 = snap_rt_buf_b64(cpBuf, cpOff, cpCount * cpStride);
+        if (cpb64) g[@"control_point_b64"] = cpb64;
+        else anyPrivate = YES;
+    } else if (cpCount == 0) {
+        g[@"control_point_b64"] = @"";
+    }
+    if (cpCount > 0 && radStride > 0 && cpCount <= (16u * 1024u * 1024u) / radStride) {
+        NSString *rb64 = snap_rt_buf_b64(radBuf, radOff, cpCount * radStride);
+        if (rb64) g[@"radius_b64"] = rb64;
+        else anyPrivate = YES;
+    } else if (cpCount == 0) {
+        g[@"radius_b64"] = @"";
+    }
+    if (segCount > 0 && segCount <= (16u * 1024u * 1024u) / idxElem) {
+        NSString *ib64 = snap_rt_buf_b64(idxBuf, idxOff, segCount * idxElem);
+        if (ib64) g[@"index_b64"] = ib64;
+        else anyPrivate = YES;
+    } else if (segCount == 0) {
+        g[@"index_b64"] = @"";
+    }
+    if (anyPrivate) g[@"private_buf"] = @YES;
+    if (isMotion) {
+        g[@"motion"] = @YES;
+        g[@"keyframe_count"] = @(kfCount);
+        g[@"captured_keyframe"] = @(0);
+    }
+    return g;
 }
 
 static NSDictionary *capture_accel_desc(id desc) {
@@ -2972,63 +3114,139 @@ static NSDictionary *capture_accel_desc(id desc) {
     if ([desc isKindOfClass:[MTLPrimitiveAccelerationStructureDescriptor class]]) {
         MTLPrimitiveAccelerationStructureDescriptor *pd = (MTLPrimitiveAccelerationStructureDescriptor *)desc;
         NSMutableArray *geoms = [NSMutableArray array];
+        BOOL hasMotion = NO;
+        if (@available(macOS 12.0, *)) {
+            if (pd.motionKeyframeCount > 1) hasMotion = YES;
+        }
         for (MTLAccelerationStructureGeometryDescriptor *gd in pd.geometryDescriptors) {
-            if (![gd isKindOfClass:[MTLAccelerationStructureTriangleGeometryDescriptor class]]) {
-                return @{@"kind": @"unsupported_geom"};
-            }
-            MTLAccelerationStructureTriangleGeometryDescriptor *tg =
-                (MTLAccelerationStructureTriangleGeometryDescriptor *)gd;
-            NSUInteger triCount = tg.triangleCount;
-            MTLAttributeFormat vfmt = tg.vertexFormat;
-            NSUInteger vfmtSize = rt_attr_format_size(vfmt);
-            NSUInteger stride = tg.vertexStride ? tg.vertexStride : vfmtSize;
-            if (stride == 0 || vfmtSize == 0) return @{@"kind": @"unsupported_geom"};
-            id<MTLBuffer> vbuf = tg.vertexBuffer;
-            id<MTLBuffer> ibuf = tg.indexBuffer;
-            NSString *ib64 = nil;
-            NSUInteger vBytes = 0;
-            if (ibuf) {
-                NSUInteger idxElem = (tg.indexType == MTLIndexTypeUInt16) ? 2 : 4;
-                NSUInteger iBytes = triCount * 3 * idxElem;
-                ib64 = snap_rt_buf_b64(ibuf, tg.indexBufferOffset, iBytes);
-                if (!ib64 && triCount > 0) return @{@"kind": @"private_buf"};
-                // Snapshot remaining vertex buffer from vertexBufferOffset (bounded to 16 MiB)
-                vBytes = 0;
+            NSDictionary *g = nil;
+            if ([gd isKindOfClass:[MTLAccelerationStructureTriangleGeometryDescriptor class]]) {
+                MTLAccelerationStructureTriangleGeometryDescriptor *tg =
+                    (MTLAccelerationStructureTriangleGeometryDescriptor *)gd;
+                id<MTLBuffer> xbuf = nil;
+                NSUInteger xoff = 0;
+                NSInteger xlayout = 0;
+                if (@available(macOS 13.0, *)) {
+                    xbuf = tg.transformationMatrixBuffer;
+                    xoff = tg.transformationMatrixBufferOffset;
+                }
+                if (@available(macOS 15.0, *)) {
+                    xlayout = (NSInteger)tg.transformationMatrixLayout;
+                }
+                g = capture_triangle_geom(
+                    tg.vertexBuffer, tg.vertexBufferOffset, tg.triangleCount,
+                    tg.vertexFormat, tg.vertexStride,
+                    tg.indexBuffer, tg.indexBufferOffset, tg.indexType,
+                    xbuf, xoff, xlayout, tg.opaque, @"triangle", NO, 1);
+            } else if ([gd isKindOfClass:[MTLAccelerationStructureBoundingBoxGeometryDescriptor class]]) {
+                MTLAccelerationStructureBoundingBoxGeometryDescriptor *bg =
+                    (MTLAccelerationStructureBoundingBoxGeometryDescriptor *)gd;
+                g = capture_bbox_geom(
+                    bg.boundingBoxBuffer, bg.boundingBoxBufferOffset,
+                    bg.boundingBoxCount, bg.boundingBoxStride,
+                    bg.opaque, @"bounding_box", NO, 1);
             } else {
-                vBytes = triCount * 3 * stride;
-            }
-            NSString *vb64 = triCount > 0 ? snap_rt_buf_b64(vbuf, tg.vertexBufferOffset, vBytes) : @"";
-            if (!vb64 && triCount > 0) return @{@"kind": @"private_buf"};
-            NSMutableDictionary *g = [@{
-                @"triangle_count": @(triCount),
-                @"vertex_stride": @(stride),
-                @"vertex_format": @((NSUInteger)vfmt),
-                @"vertex_b64": vb64 ?: @"",
-                @"opaque": @(tg.opaque),
-            } mutableCopy];
-            if (ibuf) {
-                g[@"index_type"] = @((NSUInteger)tg.indexType);
-                g[@"index_b64"] = ib64 ?: @"";
-            }
-            if (@available(macOS 13.0, *)) {
-                id<MTLBuffer> xbuf = tg.transformationMatrixBuffer;
-                if (xbuf) {
-                    NSString *xb64 = snap_rt_buf_b64(xbuf, tg.transformationMatrixBufferOffset, 48);
-                    if (!xb64) return @{@"kind": @"private_buf"};
-                    g[@"transform_b64"] = xb64;
+                if (@available(macOS 12.0, *)) {
+                    if ([gd isKindOfClass:[MTLAccelerationStructureMotionTriangleGeometryDescriptor class]]) {
+                        hasMotion = YES;
+                        MTLAccelerationStructureMotionTriangleGeometryDescriptor *mtg =
+                            (MTLAccelerationStructureMotionTriangleGeometryDescriptor *)gd;
+                        NSArray<MTLMotionKeyframeData *> *kfs = mtg.vertexBuffers;
+                        MTLMotionKeyframeData *kf0 = kfs.count > 0 ? kfs[0] : nil;
+                        if (!kf0 && mtg.triangleCount > 0) return @{@"kind": @"unsupported_geom"};
+                        id<MTLBuffer> xbuf = nil;
+                        NSUInteger xoff = 0;
+                        NSInteger xlayout = 0;
+                        MTLAttributeFormat vfmt = MTLAttributeFormatFloat3;
+                        if (@available(macOS 13.0, *)) {
+                            vfmt = mtg.vertexFormat;
+                            xbuf = mtg.transformationMatrixBuffer;
+                            xoff = mtg.transformationMatrixBufferOffset;
+                        }
+                        if (@available(macOS 15.0, *)) {
+                            xlayout = (NSInteger)mtg.transformationMatrixLayout;
+                        }
+                        g = capture_triangle_geom(
+                            kf0 ? kf0.buffer : nil, kf0 ? kf0.offset : 0, mtg.triangleCount,
+                            vfmt, mtg.vertexStride,
+                            mtg.indexBuffer, mtg.indexBufferOffset, mtg.indexType,
+                            xbuf, xoff, xlayout, mtg.opaque, @"motion_triangle", YES, kfs.count);
+                    } else if ([gd isKindOfClass:[MTLAccelerationStructureMotionBoundingBoxGeometryDescriptor class]]) {
+                        hasMotion = YES;
+                        MTLAccelerationStructureMotionBoundingBoxGeometryDescriptor *mbg =
+                            (MTLAccelerationStructureMotionBoundingBoxGeometryDescriptor *)gd;
+                        NSArray<MTLMotionKeyframeData *> *kfs = mbg.boundingBoxBuffers;
+                        MTLMotionKeyframeData *kf0 = kfs.count > 0 ? kfs[0] : nil;
+                        if (!kf0 && mbg.boundingBoxCount > 0) return @{@"kind": @"unsupported_geom"};
+                        g = capture_bbox_geom(
+                            kf0 ? kf0.buffer : nil, kf0 ? kf0.offset : 0,
+                            mbg.boundingBoxCount, mbg.boundingBoxStride,
+                            mbg.opaque, @"motion_bounding_box", YES, kfs.count);
+                    }
+                }
+                if (!g) {
+                    if (@available(macOS 14.0, *)) {
+                        if ([gd isKindOfClass:[MTLAccelerationStructureCurveGeometryDescriptor class]]) {
+                            MTLAccelerationStructureCurveGeometryDescriptor *cg =
+                                (MTLAccelerationStructureCurveGeometryDescriptor *)gd;
+                            g = capture_curve_geom(
+                                cg.controlPointBuffer, cg.controlPointBufferOffset,
+                                cg.controlPointCount, cg.controlPointFormat, cg.controlPointStride,
+                                cg.radiusBuffer, cg.radiusBufferOffset, cg.radiusFormat, cg.radiusStride,
+                                cg.indexBuffer, cg.indexBufferOffset, cg.indexType,
+                                cg.segmentCount, cg.segmentControlPointCount,
+                                (NSInteger)cg.curveType, (NSInteger)cg.curveBasis, (NSInteger)cg.curveEndCaps,
+                                cg.opaque, @"curve", NO, 1);
+                        } else if ([gd isKindOfClass:[MTLAccelerationStructureMotionCurveGeometryDescriptor class]]) {
+                            hasMotion = YES;
+                            MTLAccelerationStructureMotionCurveGeometryDescriptor *mcg =
+                                (MTLAccelerationStructureMotionCurveGeometryDescriptor *)gd;
+                            NSArray<MTLMotionKeyframeData *> *cpKfs = mcg.controlPointBuffers;
+                            NSArray<MTLMotionKeyframeData *> *radKfs = mcg.radiusBuffers;
+                            MTLMotionKeyframeData *cp0 = cpKfs.count > 0 ? cpKfs[0] : nil;
+                            MTLMotionKeyframeData *rad0 = radKfs.count > 0 ? radKfs[0] : nil;
+                            g = capture_curve_geom(
+                                cp0 ? cp0.buffer : nil, cp0 ? cp0.offset : 0,
+                                mcg.controlPointCount, mcg.controlPointFormat, mcg.controlPointStride,
+                                rad0 ? rad0.buffer : nil, rad0 ? rad0.offset : 0, mcg.radiusFormat, mcg.radiusStride,
+                                mcg.indexBuffer, mcg.indexBufferOffset, mcg.indexType,
+                                mcg.segmentCount, mcg.segmentControlPointCount,
+                                (NSInteger)mcg.curveType, (NSInteger)mcg.curveBasis, (NSInteger)mcg.curveEndCaps,
+                                mcg.opaque, @"motion_curve", YES, cpKfs.count);
+                        }
+                    }
                 }
             }
+            if (!g) return @{@"kind": @"unsupported_geom"};
+            if (g[@"kind"]) return g; // propagate @"private_buf" or @"unsupported_geom" error sentinel
             [geoms addObject:g];
         }
-        return @{@"kind": @"primitive", @"geometries": geoms};
+        NSMutableDictionary *prim = [@{@"kind": @"primitive", @"geometries": geoms} mutableCopy];
+        if (hasMotion) {
+            prim[@"motion"] = @YES;
+            if (@available(macOS 12.0, *)) {
+                prim[@"motion_keyframe_count"] = @(pd.motionKeyframeCount);
+                prim[@"motion_start_time"] = @(pd.motionStartTime);
+                prim[@"motion_end_time"] = @(pd.motionEndTime);
+                prim[@"motion_start_border_mode"] = @((NSUInteger)pd.motionStartBorderMode);
+                prim[@"motion_end_border_mode"] = @((NSUInteger)pd.motionEndBorderMode);
+            }
+        }
+        return prim;
     }
     if ([desc isKindOfClass:[MTLInstanceAccelerationStructureDescriptor class]]) {
         MTLInstanceAccelerationStructureDescriptor *idsc = (MTLInstanceAccelerationStructureDescriptor *)desc;
         NSUInteger ic = idsc.instanceCount;
         NSUInteger itype = 0;
         if (@available(macOS 12.0, *)) itype = (NSUInteger)idsc.instanceDescriptorType;
-        if (itype != 0) return @{@"kind": @"unsupported_instance_type"};
-        NSUInteger stride = idsc.instanceDescriptorStride ? idsc.instanceDescriptorStride : 64;
+        NSUInteger defStride = 0;
+        if (itype == 0) defStride = sizeof(MTLAccelerationStructureInstanceDescriptor);
+        else if (itype == 1) defStride = 68; // sizeof(MTLAccelerationStructureUserIDInstanceDescriptor)
+        else if (itype == 2) defStride = 44; // sizeof(MTLAccelerationStructureMotionInstanceDescriptor)
+        else return @{@"kind": @"unsupported_instance_type"};
+        NSUInteger stride = idsc.instanceDescriptorStride ? idsc.instanceDescriptorStride : defStride;
+        if (stride < defStride) return @{@"kind": @"unsupported_instance_type"};
+        if (ic > (16u * 1024u * 1024u) / stride) return @{@"kind": @"private_buf"};
         NSString *instb64 = ic > 0 ? snap_rt_buf_b64(idsc.instanceDescriptorBuffer,
                                                      idsc.instanceDescriptorBufferOffset, ic * stride) : @"";
         if (!instb64 && ic > 0) return @{@"kind": @"private_buf"};
@@ -3039,14 +3257,44 @@ static NSDictionary *capture_accel_desc(id desc) {
             [blases addObject:cd ?: @{@"kind": @"unknown"}];
         }
         UNLOCK;
-        return @{
+        NSMutableDictionary *out = [@{
             @"kind": @"instance",
             @"instance_count": @(ic),
             @"instance_stride": @(stride),
             @"instance_type": @(itype),
             @"instances_b64": instb64 ?: @"",
             @"blases": blases,
-        };
+        } mutableCopy];
+        if (@available(macOS 15.0, *)) {
+            if (idsc.instanceTransformationMatrixLayout != MTLMatrixLayoutColumnMajor) {
+                out[@"matrix_layout"] = @((NSInteger)idsc.instanceTransformationMatrixLayout);
+            }
+        }
+        if (itype == 2) {
+            out[@"motion"] = @YES;
+            if (@available(macOS 12.0, *)) {
+                NSUInteger mtCount = idsc.motionTransformCount;
+                NSUInteger mtType = 0;
+                NSUInteger mtStride = sizeof(MTLPackedFloat4x3);
+                if (@available(macOS 15.0, *)) {
+                    mtType = (NSUInteger)idsc.motionTransformType;
+                    NSUInteger elemSz = (mtType == MTLTransformTypeComponent)
+                        ? sizeof(MTLComponentTransform) : sizeof(MTLPackedFloat4x3);
+                    mtStride = idsc.motionTransformStride ? idsc.motionTransformStride : elemSz;
+                }
+                if (mtCount > 0 && (mtStride == 0 || mtCount > (16u * 1024u * 1024u) / mtStride)) {
+                    return @{@"kind": @"private_buf"};
+                }
+                NSString *mtb64 = mtCount > 0 ? snap_rt_buf_b64(
+                    idsc.motionTransformBuffer, idsc.motionTransformBufferOffset, mtCount * mtStride) : @"";
+                if (!mtb64 && mtCount > 0) return @{@"kind": @"private_buf"};
+                out[@"motion_transform_count"] = @(mtCount);
+                out[@"motion_transform_stride"] = @(mtStride);
+                out[@"motion_transform_type"] = @(mtType);
+                out[@"motion_transforms_b64"] = mtb64 ?: @"";
+            }
+        }
+        return out;
     }
     return @{@"kind": @"unsupported_desc"};
 }
