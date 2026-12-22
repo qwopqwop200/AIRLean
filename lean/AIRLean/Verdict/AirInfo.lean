@@ -119,7 +119,7 @@ def kernelsAnswer (b : ByteArray) : Json :=
   match Parse.scan b true with
   | .error e => Json.mkObj [("reason", jstr s!"line {e.line}: {e.msg}")]
   | .ok (t, _, _) =>
-    let refs := (t.namedMd.get? "air.kernel").getD #[]
+    let refs := Parse.entryRefs t
     Json.mkObj [("kernels", .arr (refs.filterMap fun r =>
       (t.mdRaw.get? r).bind fun (txt, _) => (firstGlobal? txt).map jstr))]
 

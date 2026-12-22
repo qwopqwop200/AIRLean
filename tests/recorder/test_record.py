@@ -1054,7 +1054,9 @@ def test_metal4_dispatches_are_recorded(tmp_path, capsys):
     assert ds[1].buffer(0).exact() and ds[1].buffer(0).extra.get("snap") == "gpu"
     assert (ds[1].buffer(1).offset, ds[1].buffer(1).exact()) == (16, True)
     assert ds[2].buffer(0).exact()             # the first command buffer completed
-    assert ds[3].extra["textures"] == [{"index": 0}]
+    assert len(ds[3].extra["textures"]) == 1
+    assert ds[3].extra["textures"][0]["index"] == 0
+    assert ds[3].extra["textures"][0]["pixel_format"] == 55 and ds[3].extra["textures"][0]["width"] == 64
     assert not [u for m in load_meta(p) for u in m.get("unsupported") or [] if "not recorded" in u]
     (t,) = load_traces(events_path(p)).values()
     assert t.mtl4 and sum(1 for o in t.ops if o.kind == "dispatch") == 5 and len(t.cbs) == 2 and all(c["mtl4"] and c["q"] for c in t.cbs.values())
@@ -1190,14 +1192,17 @@ print("ok", struct.unpack("<4I", bytes(b.contents().as_buffer(16))))
 
 
 def test_writes_of_encoders_the_recorder_does_not_follow_are_pending(tmp_path):
-    """The recorder does not track what a render (or acceleration-structure, resource-state)
-    encoder writes: all memory is pending until its command buffer completes. The encode-time
-    bytes of `a` were zeros, not what the dispatch read."""
+    """A render pass marks memory pending until its command buffer completes for subsequent
+    compute encoders: the encode-time bytes of `a` were zeros, not what `copy` read."""
     p = tmp_path / "render.jsonl"
-    (d,) = record([sys.executable, "-c", RENDER_PROG], p)
+    ds = record([sys.executable, "-c", RENDER_PROG], p)
+    (d_render,) = [x for x in ds if x.dispatch_kind == "render"]
+    (d,) = [x for x in ds if x.kernel == "copy"]
+    assert d_render.kernel == "fill" and d_render.extra.get("stage") == "render"
     assert d.buffer(0).extra.get("snap") == "gpu" and d.buffer(0).exact()
     assert d.buffer(0).data == struct.pack("<64I", *[3 * v + 1 for v in range(64)])
-    (d,) = record([sys.executable, "-c", RENDER_PROG], p, env={"MTLREC_GPU_SNAPSHOT": "0"})
+    ds2 = record([sys.executable, "-c", RENDER_PROG], p, env={"MTLREC_GPU_SNAPSHOT": "0"})
+    (d,) = [x for x in ds2 if x.kernel == "copy"]
     assert not d.buffer(0).data_valid
 
 

@@ -77,7 +77,7 @@ def _run_access(d: Dispatch, time_limit: float, gaps: dict | None = None,
     from airlean.lean import exe as leanexe
     from airlean.lean import stageb as leanstageb
     acc = Access()
-    if not_interpreted(d.origin) or d.dispatch_kind not in ("threads", "threadgroups"):
+    if not_interpreted(d.origin, d) or d.dispatch_kind not in ("threads", "threadgroups"):
         acc.error = "pipeline not modelled"
         return acc
     sizes = {}

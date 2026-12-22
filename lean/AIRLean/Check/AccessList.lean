@@ -274,7 +274,7 @@ variable [Inhabited M] {mem : Mem M}
 theorem store_keeps {st st' : St σ M} {l : Loc} {bs : ByteArray} :
     (St.store mem st l bs = .ok st' → Keeps st st') ∧
       (∀ f, St.store mem st l bs = .error (f, st') → Keeps st st') := by
-  obtain ⟨ths, m, tg, epoch, log, notes, syncs, cur, tr, cap⟩ := st
+  obtain ⟨ths, m, tg, epoch, log, notes, syncs, cur, tr, cap, str⟩ := st
   constructor
   · intro h
     simp only [St.store] at h
@@ -308,7 +308,7 @@ theorem act_ok {st st' : St σ M} {j : Nat} (h : act next mem st j = .ok st') :
     | ok bs =>
       rw [hb] at h
       cases h
-      exact access_adds (st1 := st.row j l n .r .empty) (row := ⟨st.tg, st.epoch, l, n, .r, .empty, j⟩)
+      exact access_adds (st1 := (st.row j l n .r .empty).sev (.acc st.tg j line l n false false .empty .notatomic 0)) (row := ⟨st.tg, st.epoch, l, n, .r, .empty, j⟩)
         j .load l bs .empty line bs (by decide) rfl rfl rfl ⟨rfl, rfl, rfl⟩
   | store l bs line s =>
     rw [hy] at h
@@ -321,10 +321,10 @@ theorem act_ok {st st' : St σ M} {j : Nat} (h : act next mem st j = .ok st') :
       rw [hs] at h
       cases h
       obtain ⟨ht, hl, htg, hc⟩ := store_keeps.1 hs
-      have := access_adds (next := next) (st := st) (st1 := st2.row j l bs.size .w bs)
+      have := access_adds (next := next) (st := st) (st1 := (st2.row j l bs.size .w bs).sev (.acc st.tg j line l bs.size true false bs .notatomic 0))
         (row := ⟨st2.tg, st2.epoch, l, bs.size, .w, bs, j⟩) j .store l .empty bs
-        line .empty (by decide) ht (by simp [St.row, hl]) hc ⟨rfl, rfl, rfl⟩
-      simpa [St.row, item, Kind.mods, htg, kind_beq_w] using this
+        line .empty (by decide) ht (by simp [St.row, St.sev, hl]) hc ⟨rfl, rfl, rfl⟩
+      simpa [St.row, St.sev, item, Kind.mods, htg, kind_beq_w] using this
   | atomic l n upd ord sc line s k =>
     rw [hy] at h
     by_cases hn : n = 0
@@ -340,10 +340,10 @@ theorem act_ok {st st' : St σ M} {j : Nat} (h : act next mem st j = .ok st') :
       | none =>
         rw [hu] at h
         cases h
-        have := access_adds (next := next) (st := st) (st1 := st.rowA j l n .l)
+        have := access_adds (next := next) (st := st) (st1 := (st.rowA j l n .l).sev (.acc st.tg j line l n false true .empty ord sc))
           (row := ⟨st.tg, st.epoch, l, n, .l, .empty, j⟩) j .atomic l old .empty
           line old (by decide) rfl rfl rfl ⟨rfl, rfl, rfl⟩
-        simpa [St.rowA, item, Kind.mods, hb, hu] using this
+        simpa [St.rowA, St.sev, item, Kind.mods, hb, hu] using this
       | some new =>
         rw [hu] at h
         dsimp only at h
@@ -356,14 +356,14 @@ theorem act_ok {st st' : St σ M} {j : Nat} (h : act next mem st j = .ok st') :
           rw [hs] at h
           cases h
           obtain ⟨ht, hl, htg, hc⟩ := store_keeps.1 hs
-          have := access_adds (next := next) (st := st) (st1 := st2.rowA j l n .a)
+          have := access_adds (next := next) (st := st) (st1 := (st2.rowA j l n .a).sev (.acc st.tg j line l n true true .empty ord sc))
             (row := ⟨st2.tg, st2.epoch, l, n, .a, .empty, j⟩) j .atomic l old new
-            line old (by decide) ht (by simp [St.rowA, hl]) hc ⟨rfl, rfl, rfl⟩
-          simpa [St.rowA, item, Kind.mods, htg, hb, hu] using this
+            line old (by decide) ht (by simp [St.rowA, St.sev, hl]) hc ⟨rfl, rfl, rfl⟩
+          simpa [St.rowA, St.sev, item, Kind.mods, htg, hb, hu] using this
   | fence f o sc s =>
     rw [hy] at h
     cases h
-    exact (Keeps.refl _).adds
+    exact Keeps.adds ⟨rfl, rfl, rfl, rfl⟩
   | coll => rw [hy] at h; cases h
   | barrier => rw [hy] at h; cases h
   | spin => rw [hy] at h; cases h
@@ -486,10 +486,10 @@ theorem fireBarrier_ok {st st' : St σ M} (h : fireBarrier next st = .ok st') :
   · cases h
   · cases h
     refine ⟨rfl, ?_, fun hroom L hL => ?_⟩
-    · simp only [ev_trace]
+    · simp only [ev_trace, St.sev]
       split <;> simp
-    · simp only [ev_trace, ev_cap] at hroom
-      simp only [Z, ev_trace, ev_log]
+    · simp only [ev_trace, ev_cap, St.sev] at hroom
+      simp only [Z, ev_trace, ev_log, St.sev]
       by_cases hlt : st.trace.size < st.traceCap
       · simp only [Z] at hL
         rw [ite_eq_left hlt, Array.toList_push, zipAll_bar rfl, hL]

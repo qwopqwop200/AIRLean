@@ -1043,7 +1043,13 @@ def builtins : List String :=
    "air.threads_per_simdgroup", "air.thread_execution_width",
    "air.dispatch_threads_per_threadgroup", "air.dispatch_simdgroups_per_threadgroup",
    "air.dispatch_quadgroups_per_threadgroup", "air.grid_origin", "air.grid_size",
-   "air.stage_in_grid_origin", "air.stage_in_grid_size", "air.dispatch_threadgroups_per_grid"]
+   "air.stage_in_grid_origin", "air.stage_in_grid_size", "air.dispatch_threadgroups_per_grid",
+   -- graphics pipeline built-ins & stage inputs (`AIRLean.Sem.Render`)
+   "air.vertex_id", "air.instance_id", "air.base_vertex", "air.base_instance", "air.amplification_id",
+   "air.vertex_input", "air.fragment_input", "air.position", "air.primitive_id", "air.front_facing",
+   "air.point_coord", "air.barycentric_coord", "air.sample_id", "air.sample_mask",
+   "air.render_target_array_index", "air.viewport_array_index", "air.color",
+   "air.payload", "air.mesh", "air.mesh_grid_properties"]
 
 def mdNat (key : String) : Option MD → Except String Nat
   | some (.val (.int _ v)) =>
@@ -1484,9 +1490,15 @@ def assemble (t : Top) (fns : OMap Function) (kernelRefs : Array Nat) : Except E
     functionConstants := fcs.toList, attrGroups := attrGroups.items.toList
     metadata := metadata.items }
 
+/-- All entry-point metadata node references: compute (`!air.kernel`) plus graphics stages
+(`!air.vertex`, `!air.fragment`, `!air.mesh`, `!air.object`). -/
+def entryRefs (t : Top) : Array Nat :=
+  ["air.kernel", "air.vertex", "air.fragment", "air.mesh", "air.object"].foldl
+    (fun acc k => acc ++ (t.namedMd.get? k).getD #[]) #[]
+
 /-- Parse a whole module (`parse_module`). -/
 def parseModule (b : ByteArray) : Except Err Module := do
   let (t, fns, _) ← scan b false
-  assemble t fns ((t.namedMd.get? "air.kernel").getD #[])
+  assemble t fns (entryRefs t)
 
 end AIRLean.IR.Parse

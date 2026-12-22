@@ -24,6 +24,7 @@ import AIRLean.Check.PoisonBranch
 import AIRLean.Check.Race
 import AIRLean.Check.Relaxed
 import AIRLean.Check.Replay
+import AIRLean.Check.SyncRace
 import AIRLean.Check.Texture
 
 -- Coverage
@@ -215,6 +216,7 @@ import AIRLean.Sem.Layout
 import AIRLean.Sem.MathTab
 import AIRLean.Sem.Mem
 import AIRLean.Sem.MemShadowSound
+import AIRLean.Sem.MemShadowOverlaySound
 import AIRLean.Sem.Monitor
 import AIRLean.Sem.MonitorAddr
 import AIRLean.Sem.MonitorDriver
@@ -225,7 +227,9 @@ import AIRLean.Sem.Paged
 import AIRLean.Sem.PerfFacts
 import AIRLean.Sem.PyRandom
 import AIRLean.Sem.RaceDet
+import AIRLean.Sem.RaceDetSound
 import AIRLean.Sem.Raytracing
+import AIRLean.Sem.Render
 import AIRLean.Sem.RuleIdsCited
 import AIRLean.Sem.Rules
 import AIRLean.Sem.Shadow
@@ -257,6 +261,7 @@ import AIRLean.Symb.Solve
 import AIRLean.Symb.SymEval
 import AIRLean.Symb.SymEvalAux
 import AIRLean.Symb.SymEvalProof
+import AIRLean.Symb.TabSound
 import AIRLean.Symb.Term
 
 -- Taint

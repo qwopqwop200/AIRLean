@@ -531,7 +531,23 @@ theorem pcmp_of_toAddr {p : ICmp} {as1 as2 : Nat} {a b : Ptr} {u v : UInt64}
           have h2 : o1 ≠ o2 := fun e => hab (congrArg _ e)
           simp [h2]
         · simp [h1]
-    simp [hbeq, Concrete.addrOf, ha, hb, bind, Except.bind, pure, Except.pure]
+    have ha_lt : a.alloc < Eval.unlinkedFnAlloc := by
+      unfold Ptr.toAddr? at ha
+      split at ha
+      · simp [Eval.unlinkedFnAlloc, Eval.fnPtrBase]; omega
+      · split at ha
+        · simp [Eval.unlinkedFnAlloc, Eval.fnPtrBase]; omega
+        · cases ha
+    have hb_lt : b.alloc < Eval.unlinkedFnAlloc := by
+      unfold Ptr.toAddr? at hb
+      split at hb
+      · simp [Eval.unlinkedFnAlloc, Eval.fnPtrBase]; omega
+      · split at hb
+        · simp [Eval.unlinkedFnAlloc, Eval.fnPtrBase]; omega
+        · cases hb
+    have hnf : (decide (Eval.unlinkedFnAlloc ≤ a.alloc) || decide (Eval.unlinkedFnAlloc ≤ b.alloc)) = false := by
+      simp only [Bool.or_eq_false_iff, decide_eq_false_iff_not]; exact ⟨by omega, by omega⟩
+    simp [hbeq, hnf, Concrete.addrOf, ha, hb, bind, Except.bind, pure, Except.pure]
 
 /-! ## Private `load`, `store`, `memset`, `memcpy`, and `bytesTy` helpers -/
 

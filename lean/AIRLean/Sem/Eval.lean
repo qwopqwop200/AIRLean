@@ -142,6 +142,25 @@ structure Prog where
 
 def Prog.find? (p : Prog) (name : String) : Option Nat := p.names.get? name
 
+/-- Base allocation id for function pointer values (`fnPtrBase + fnIdx`, outside null `0` and
+all memory allocation ids `firstId..2^24`). -/
+def fnPtrBase : Nat := 1 <<< 28
+
+/-- Sentinel allocation id for a declared-only (unlinked external) function whose address is taken:
+distinct from null (`0`) and from every defined function (`≥ fnPtrBase`), so calling it stops
+conservatively as an unresolved indirect call rather than a null dereference. -/
+def unlinkedFnAlloc : Nat := fnPtrBase - 1
+
+/-- Function pointer value for defined function index `fi`. -/
+def fnPtrVal (fi : Nat) : Val := .ptr 0 ⟨fnPtrBase + fi, 0⟩
+
+/-- Defined function index of pointer `q` in program `p`, if `q` is a valid function pointer. -/
+def fnIdxOf? (p : Prog) (q : Ptr) : Option Nat :=
+  if q.off == 0 && fnPtrBase ≤ q.alloc then
+    let fi := q.alloc - fnPtrBase
+    if fi < p.fns.size then some fi else none
+  else none
+
 /-! ## Threads -/
 
 structure Frame where
@@ -606,6 +625,30 @@ update `t`, its frame and its registers in place.) -/
   | .ext name rty args =>
     let vs := args.map (fetch regs)
     if unsetIn vs then fault (.unsupported "use of a local before its definition") else
+    if name == "airlean.function_table_entry_not_set" then
+      fault (.nullDeref false)
+    else if name == "airlean.indirect_call" then
+      match (vs[0]? : Option Val) with
+      | some (.ptr _ q) =>
+        if q.alloc == 0 && q.off == 0 then
+          fault (.nullDeref false)
+        else match fnIdxOf? p q with
+        | some g =>
+          if depth ≥ p.maxDepth then fault (.unsupported s!"call depth above {p.maxDepth}")
+          else
+            let callee := p.fns.getD g default
+            let callArgs := vs.extract 1 vs.size
+            if callee.nparams != callArgs.size then
+              fault (.unsupported s!"call of @{callee.name} with {callArgs.size} arguments")
+            else
+              let init := Array.replicate callee.nregs unset
+              let fregs := (List.range callArgs.size).foldl
+                (fun r i => r.setIfInBounds (i + 1) callArgs[i]!) init
+              .next ⟨ctx, g, 0, fregs, [], ins.dst, ⟨fi, pc + 1, regs, allocs, rdst⟩ :: stack,
+                depth + 1, steps + 1, notes, pend⟩ m acc
+        | none => fault (.unsupported s!"call of @{name}")
+      | _ => fault (.unsupported s!"call of @{name}")
+    else
     if p.yieldShared && vs.any p.shared then yield (.call name rty vs ins.line) else
     -- undef arguments are zero (a `simdgroup_matrix` value's undef lanes are not read)
     let ud := !name.startsWith "air.simdgroup_matrix" && vs.any hasUndef
@@ -993,7 +1036,11 @@ variable (the memory was set up with them before). -/
 def prepare : Prog :=
   let fns := fnTable mod
   let defs := (mod.functions.filter (!·.isDecl)).toArray
-  { fns := defs.map (prepFn ops mod globals fns), names := fns.fold (fun m k v => m.insert k v.1) ∅ }
+  let globals' (n : String) : Option Val :=
+    match fns.get? n with
+    | some (fi, _) => some (fnPtrVal fi)
+    | none => globals n
+  { fns := defs.map (prepFn ops mod globals' fns), names := fns.fold (fun m k v => m.insert k v.1) ∅ }
 
 end prepare
 

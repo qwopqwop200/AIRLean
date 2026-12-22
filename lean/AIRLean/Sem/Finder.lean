@@ -7,6 +7,7 @@ import AIRLean.Sem.Sparse
 import AIRLean.Sem.Tensor
 import AIRLean.Sem.Texture
 import AIRLean.Sem.Raytracing
+import AIRLean.Sem.Render
 import AIRLean.Sem.DiffExec
 import AIRLean.Sem.WitTrace
 import AIRLean.Sem.PerfFacts
@@ -1665,6 +1666,20 @@ def fnextFaulted (go : FT → MemShs → Acc → Res) (ft : FT) (ins : PI) (f : 
           | .error _ => fail "zero value" ms fs
     | _, _ => fail s!"stopped at a fault (line {line}): {faultText f}" ms fs
   | .unreachable, _ => ⟨.done ft, ms, fs, ft⟩
+  | .nullDeref false, .ext name _ args =>
+    if name == "airlean.function_table_entry_not_set" then
+      let x : Fnd := { kind := "oob-read", line, tg := ft.g.t.ctx.tg, lid := ft.g.t.ctx.lid,
+                       rule := "null-access", alloc := some 0, offset := 0, bytes := 8,
+                       definite := !ft.sh.path.high }
+      ⟨.done ft, ms, { fs with fs := fs.fs.push x }, ft⟩
+    else if name == "airlean.indirect_call" then
+      let a := (shOf ft.sh.regs (args.getD 0 (.const unset))).summary
+      let x : Fnd := { kind := "oob-read", line, tg := ft.g.t.ctx.tg, lid := ft.g.t.ctx.lid,
+                       rule := "null-access", alloc := some 0, offset := 0, bytes := 8,
+                       definite := !ft.sh.path.high && a.isExact && a.bad.isNone,
+                       approx := a.bad.isNone && a.lvl == .apx }
+      ⟨.done ft, ms, { fs with fs := fs.fs.push x }, ft⟩
+    else fail s!"stopped at a fault (line {line}): {faultText f}" ms fs
   | .unsupported w, .ext name _ _ =>
     -- a call of a function outside the kernel's AIR, which no evaluator models: the
     -- interpreter stops the launch there with its reason, keeping its findings
@@ -2166,6 +2181,9 @@ def fnextCall (nextF go : FT → MemShs → Acc → Res) (ft : FT) (ins : PI) (e
     else if name.startsWith "air.simdgroup_matrix_8x8_load" then fnextMatLoad c nextF ft ins ty args line ms fs
     else if name.startsWith "air.simdgroup_matrix_8x8_store" then fnextMatStore c go ft ins args line ms fs
     else if args.any (Texture.isHandle c.tex) then fnextTexCall c go ft ins name ty args line ms fs
+    else if Render.isMeshIntrinsic name then
+      if ty == .void then go (answer ft none) ms fs
+      else fail s!"{name}: non-void render intrinsic" ms fs
     else if Raytracing.isHandleCall name then
       match Raytracing.checkNoCustomIft c.rtHandles name args with
       | .error why => fail why ms fs
@@ -2395,7 +2413,9 @@ def fnextGoUlp (ft : FT) (ins : PI) (high : Bool) (o : Eval.Out Concrete.Priv Un
   | .next t' pm a =>
     let ivs0 := ft.ivs
     let ivs1 :=
-      if ins.op matches .call .. || ins.op matches .ret .. then ({} : Std.HashMap Nat SpecUlp.Interval)
+      if ins.op matches .call .. || ins.op matches .ret .. ||
+          (match ins.op with | .ext name _ _ => name == "airlean.indirect_call" | _ => false) then
+        ({} : Std.HashMap Nat SpecUlp.Interval)
       else
         let m1 := if ins.dst != 0 then ivs0.erase ins.dst else ivs0
         match ins.op with
@@ -2536,6 +2556,9 @@ def fnextGoTail (nextF go : FT → MemShs → Acc → Res) (ft : FT) (ins : PI)
     | .store _ v a _ =>
       go { ft with g := { ft.g with t := t', pm }, sh := sh' } ms (nanStore fs (fetch t'.regs v) (fetch t'.regs a))
     | .ext name _ as =>
+      if name == "airlean.indirect_call" then
+        go { ft with g := { ft.g with t := t', pm }, sh := sh' } ms fs
+      else
       -- `llvm.assume(false)`: a SUSPECT undef-use without a rule in the interpreter, none
       -- when the condition is poison-like (`intrinsics`, assume)
       let assumeFalse := name.startsWith "llvm.assume" &&
@@ -2642,7 +2665,10 @@ def fnextGoStep (nextF go : FT → MemShs → Acc → Res) (ft : FT) (ins : PI)
     | some w =>
       if w.hit || !w.cur then fs else
       let reg := match o with
-        | .next .. => if ins.op matches .ret .. then 0 else ins.dst
+        | .next .. =>
+          if ins.op matches .ret .. ||
+              (match ins.op with | .ext name _ _ => name == "airlean.indirect_call" | _ => false)
+          then 0 else ins.dst
         | .stop e .. => match e with
           | .load .. | .atomic .. => ins.dst
           | _ => 0
@@ -2701,7 +2727,8 @@ def fnextGoStep (nextF go : FT → MemShs → Acc → Res) (ft : FT) (ins : PI)
       | none => (o, sh')
     | _, _ => (o, sh')
   -- a `ptrtoint` constant operand: the result joins its taint (`ptrLines`)
-  let sh' := if c.ptrLines.isEmpty || ins.dst == 0 || !c.ptrLines.contains ins.line then sh' else
+  let isIndCall : Bool := match ins.op with | .ext name _ _ => name == "airlean.indirect_call" | _ => false
+  let sh' := if c.ptrLines.isEmpty || ins.dst == 0 || isIndCall || !c.ptrLines.contains ins.line then sh' else
     { sh' with regs := sh'.regs.modify ins.dst fun s => s.map ptrSh }
   -- Spec-ULP interval tracking (`Sem.SpecUlp`): enclose approximate math calls and collapse
   -- comparisons / integer conversions to exact only when every float in [lo, hi] agrees.
@@ -2767,7 +2794,8 @@ def fnextGoBody (nextF go : FT → MemShs → Acc → Res) (ft : FT) (ms : MemSh
     | .store _ _ a _ => if exactSh (shOf ft.sh.regs a) then 0 else 1
     | .condbr a .. | .switch a .. => if exactSh (shOf ft.sh.regs a) then 0 else 2
     | .ext name _ as =>
-      if (name.startsWith "llvm.memcpy" || name.startsWith "llvm.memmove") &&
+      if name == "airlean.indirect_call" && !exactSh (shOf ft.sh.regs (as.getD 0 (.const unset))) then 2
+      else if (name.startsWith "llvm.memcpy" || name.startsWith "llvm.memmove") &&
           !(exactSh (shOf ft.sh.regs (as.getD 0 (.const unset))) &&
             exactSh (shOf ft.sh.regs (as.getD 2 (.const unset)))) then 1 else 0
     | _ => 0

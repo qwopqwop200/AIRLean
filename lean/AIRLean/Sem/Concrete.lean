@@ -241,7 +241,14 @@ def pcmp (p : ICmp) (x y : Val) : R Val :=
   match x, y with
   | .ptr _ a, .ptr _ b => do
     if a == b then pure (Int.V.ofBool (Int.icmp p 64 0 0)) else
-    pure (Int.V.ofBool (Int.icmp p 64 (← addrOf a) (← addrOf b)))
+    if (p == .eq || p == .ne) && (a.alloc ≥ Eval.unlinkedFnAlloc || b.alloc ≥ Eval.unlinkedFnAlloc) then
+      if (a.alloc == 0 && a.off == 0) || (b.alloc == 0 && b.off == 0) ||
+          (a.alloc ≥ Eval.fnPtrBase && b.alloc ≥ Eval.fnPtrBase) then
+        pure (Int.V.ofBool (p == .ne))
+      else
+        pure (Int.V.ofBool (Int.icmp p 64 (← addrOf a) (← addrOf b)))
+    else
+      pure (Int.V.ofBool (Int.icmp p 64 (← addrOf a) (← addrOf b)))
   | _, _ => unsup "pointer compare operands"
 
 /-- Check whether `bitcast` between `src` and `dst` disagrees on bit width for `<N x i1>`. -/

@@ -1341,7 +1341,9 @@ def step (c : Code) (th : STh) : SM SOut := do
     pure (.next ⟨g, 0, fregs, [], ins.dst, fr :: th.stack, th.depth + 1, steps, th.priv, th.lane⟩)
   | .ext name rty args =>
     exactOnly
-    if isMatStore name then
+    if name == "airlean.function_table_entry_not_set" || name == "airlean.indirect_call" then
+      unsup s!"{name}"
+    else if isMatStore name then
       match args.toList with
       | vOp :: restOps =>
         let vFrag ← fetchS regs vOp

@@ -37,6 +37,7 @@ __all__ = [
     "SharedBytes",
     "active_content_store",
     "finding_order",
+    "has_complete_function_tables",
     "load_jsonl",
     "not_interpreted",
     "pid_of_origin",
@@ -327,15 +328,42 @@ def pid_of_origin(origin: str) -> int:
     return 0
 
 
-def not_interpreted(origin: str) -> list[str]:
+def has_complete_function_tables(d: Dispatch | None) -> bool:
+    """True when `d` carries complete, non-invalidated `function_tables` metadata
+    (`[{index, size, entries}]` with valid entry names/nulls and no `table_changed` flag)."""
+    if d is None:
+        return False
+    ex = d.extra or {}
+    if ex.get("table_changed"):
+        return False
+    tables = ex.get("function_tables")
+    if not isinstance(tables, list) or not tables:
+        return False
+    for t in tables:
+        if not isinstance(t, dict) or t.get("changed"):
+            return False
+        idx, sz, entries = t.get("index"), t.get("size"), t.get("entries")
+        if type(idx) is not int or idx < 0 or type(sz) is not int or sz < 0:
+            return False
+        if not isinstance(entries, list) or len(entries) != sz:
+            return False
+        if any(e is not None and not isinstance(e, str) for e in entries):
+            return False
+    return True
+
+
+def not_interpreted(origin: str, dispatch: Dispatch | None = None) -> list[str]:
     """The words of a dispatch origin for what the recorder could not capture ("...(unsupported)")
     that also stop stage B. Bound textures ("textures-bound") and raytracing acceleration
     structures ("raytracing") do not: stage B's Lean finder models them
-    (lean/AIRLean/Sem/Texture.lean, lean/AIRLean/Sem/Raytracing.lean); every other stage still
-    skips such a launch."""
+    (lean/AIRLean/Sem/Texture.lean, lean/AIRLean/Sem/Raytracing.lean). Launches with complete
+    recorded visible function tables (`function_tables`) do not stop on
+    "function-table(unsupported)" either."""
+    skip = {"textures-bound(unsupported)", "raytracing(unsupported)"}
+    if has_complete_function_tables(dispatch):
+        skip.add("function-table(unsupported)")
     return [w for w in (origin or "").split()
-            if w.endswith("(unsupported)")
-            and w not in ("textures-bound(unsupported)", "raytracing(unsupported)")]
+            if w.endswith("(unsupported)") and w not in skip]
 
 
 @dataclass

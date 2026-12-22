@@ -221,8 +221,8 @@ def dispatch_problems(o: dict, blob_len=None) -> tuple[list, list]:
             out.append(f"{k} is not a string of at most {cap} characters")
     if o.get("library_kind", "unknown") not in ("metallib", "source", "unknown"):
         out.append(f"library_kind {o.get('library_kind')!r} is not metallib, source or unknown")
-    if o.get("dispatch_kind", "threadgroups") not in ("threads", "threadgroups", "indirect"):
-        out.append(f"dispatch_kind {o.get('dispatch_kind')!r} is not threads, threadgroups or indirect")
+    if o.get("dispatch_kind", "threadgroups") not in ("threads", "threadgroups", "indirect", "icb_exec"):
+        out.append(f"dispatch_kind {o.get('dispatch_kind')!r} is not threads, threadgroups, indirect or icb_exec")
     for k in ("grid", "threads_per_threadgroup"):
         v = o.get(k, [1, 1, 1])
         if not (isinstance(v, list) and len(v) == 3 and all(_count(x) for x in v)):

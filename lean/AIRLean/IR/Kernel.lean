@@ -145,8 +145,8 @@ def build (t : Top) (lines : OMap FnLines) (kernel : String) : Except Err Module
   let get (r : Nat) : Except Err MD := do
     let some (txt, l) := t.mdRaw.get? r | throw ⟨0, s!"reference to undefined metadata !{r}"⟩
     mdNode txt l types
-  -- the kernel's `!air.kernel` node (parsed tuple item 0 matching `@kernel`), else every `!air.kernel` node
-  let airKernels := (t.namedMd.get? "air.kernel").getD #[]
+  -- the kernel's `!air.kernel`/`!air.vertex`/`!air.fragment`/`!air.mesh`/`!air.object` node
+  let airKernels := Parse.entryRefs t
   let plain := kernel.toList.all fun c => c.isAlphanum || "-_$.".toList.contains c
   let mut knode : Option (Nat × MD) := none
   for r in airKernels do

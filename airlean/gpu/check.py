@@ -53,10 +53,11 @@ class GpuCheck:
     outputs: dict = field(default_factory=dict)  # plain-run outputs (only with keep_outputs)
 
 
-_STACK_RE = re.compile(r"Stack Overflow executing (?:compute|kernel) function")
+_STACK_RE = re.compile(r"Stack Overflow executing (?:compute|kernel|vertex|fragment|mesh|object) function")
 _TENSOR_ALIGN_RE = re.compile(r"Tensor [^\n]*? is not aligned to \d+ bytes?")
 _FUNCTION_RE = re.compile(
-    r'(?:(?:executing|used in) (?:compute|kernel) function:?|(?:^|\n)(?:compute|kernel) function:) "([^"]+)"')
+    r'(?:(?:executing|used in) (?:compute|kernel|vertex|fragment|mesh|object) function:?'
+    r'|(?:^|\n)(?:compute|kernel|vertex|fragment|mesh|object) function:) "([^"]+)"')
 
 
 _FRAME_RE = re.compile(r"^\* frame #0: .*? - (.+?):(\d+)(?::\d+)?$")
@@ -150,10 +151,16 @@ _UNPARSED = dict(op="?", space="?", offset=None, address=None, function=None, fr
 
 
 def about(v: dict, d: Dispatch) -> bool:
-    """Whether validation report v can be about launch d: it names d's kernel or no function.
+    """Whether validation report v can be about launch d: it names d's kernel (or any shader
+    function in a render pipeline) or no function.
     A warm worker's report of an earlier replay that the layer wrote late (ValidationWorker)
     names that replay's kernel."""
-    return v["function"] in (None, d.kernel)
+    from airlean.gpu.render_replay import is_render_dispatch, render_function_names
+    if v["function"] is None or v["function"] == d.kernel:
+        return True
+    if is_render_dispatch(d):
+        return v["function"] in render_function_names(d)
+    return False
 
 
 def finding_kind(op: str) -> str:
@@ -426,6 +433,9 @@ def chained_inputs(state: dict, d: Dispatch) -> tuple:
     and whether all of them are known. The bytes of one buffer are copied once and its bindings
     get memoryviews into them: llama.cpp binds one large buffer at several offsets of a launch,
     each binding reaching the buffer's end."""
+    from airlean.gpu.render_replay import is_render_dispatch, render_inputs_exact
+    if is_render_dispatch(d):
+        return {}, render_inputs_exact(d)
     def chained(bid):
         return state.get((d.pid, d.epoch, d.command_buffer, bid)) if bid else None
     want = [(b.index, b) for b in d.buffers if not b.exact()]
@@ -499,7 +509,12 @@ def chained_inputs(state: dict, d: Dispatch) -> tuple:
         tex_exact = True
     # Sampler descriptors are not captured in full (only indices); default sampler replay is inexact.
     samplers_exact = not bool((d.extra or {}).get("samplers"))
-    return inputs, len(known) == len(want) and before_exact and tex_exact and samplers_exact
+    # Motion acceleration structures capture the t=0 keyframe only; treat replay as inexact (zero-FP).
+    accels_exact = True
+    if (d.extra or {}).get("acceleration_structures"):
+        from airlean.gpu import raytrace
+        accels_exact = not raytrace.has_motion_accel(d)
+    return inputs, len(known) == len(want) and before_exact and tex_exact and samplers_exact and accels_exact
 
 
 def _patched_bytes(d: Dispatch) -> dict:
@@ -566,11 +581,30 @@ def _masked(data: bytes | None, spans) -> bytes | None:
 
 def _textures_replayable(d: Dispatch) -> bool:
     from airlean.gpu.runner import REPLAY_TEX_TYPES
-    for t in (d.extra or {}).get("textures") or ():
+    ex = d.extra or {}
+    for t in ex.get("textures") or ():
         if not isinstance(t, dict) or t.get("pixel_format") is None or not t.get("width"):
             return False
         if int(t.get("type", 2)) not in REPLAY_TEX_TYPES:
             return False
+    for s in ex.get("samplers") or ():
+        raw = s.get("index") if isinstance(s, dict) else s
+        if isinstance(raw, bool) or not isinstance(raw, int) or raw < 0:
+            return False
+    return True
+
+
+def _function_tables_replayable(d: Dispatch) -> bool:
+    from airlean.dispatch import has_complete_function_tables
+    if not has_complete_function_tables(d):
+        return False
+    ex = d.extra or {}
+    linked = {e.get("name") for e in (ex.get("linked_functions") or ())
+              if isinstance(e, dict) and e.get("name")}
+    for t in ex.get("function_tables") or ():
+        for e in t.get("entries") or ():
+            if e is not None and e not in linked:
+                return False
     return True
 
 
@@ -579,8 +613,15 @@ def not_replayable(d: Dispatch) -> str:
     dispatches of a pipeline whose code the recording names (source, or a metallib by path: for
     Apple code the metallib under /System/, by function name and constants) and whose linked
     functions, function tables and textures it can rebuild (the recorder marks those it cannot)."""
+    from airlean.gpu.render_replay import is_render_dispatch, render_not_replayable
+    if is_render_dispatch(d):
+        return render_not_replayable(d)
     if d.dispatch_kind not in ("threads", "threadgroups"):
         return f"dispatch kind {d.dispatch_kind}"
+    ex = d.extra or {}
+    if ex.get("table_changed") or any(isinstance(t, dict) and t.get("changed")
+                                      for t in (ex.get("function_tables") or ())):
+        return "function-table(table-changed)"
     if "(unsupported)" in d.origin:
         unsup = [w for w in d.origin.split() if w.endswith("(unsupported)")]
         if "textures-bound(unsupported)" in unsup and _textures_replayable(d):
@@ -589,6 +630,8 @@ def not_replayable(d: Dispatch) -> str:
             from airlean.gpu import raytrace
             if raytrace.is_replayable(d):
                 unsup = [w for w in unsup if w != "raytracing(unsupported)"]
+        if "function-table(unsupported)" in unsup and _function_tables_replayable(d):
+            unsup = [w for w in unsup if w != "function-table(unsupported)"]
         if unsup:
             return ", ".join(unsup) or "unsupported pipeline"
     if not (d.source or d.library_path):
@@ -616,6 +659,9 @@ def _may_form_pointers(d: Dispatch) -> bool:
 def _writable_indices(d: Dispatch, code=None) -> set[int] | None:
     """Binding indices of `d` that the kernel may modify (or alias a writable buffer), from
     Lean's `HazardAir` binding modes; None when unknown (read back every binding conservatively)."""
+    from airlean.gpu.render_replay import is_render_dispatch
+    if is_render_dispatch(d):
+        return None
     if code is not None or (d.extra or {}).get("textures") or (d.extra or {}).get("linked_functions") \
             or (d.extra or {}).get("acceleration_structures"):
         return None
@@ -750,11 +796,15 @@ def replay_view(d: Dispatch) -> tuple:
 def validation_reports(d: Dispatch, val, exact: bool) -> list:
     """The reports of validation replay `val` of `d` with their finding kind and tier
     (validation_findings), decided by verdictcheck (Verdict.parseValidation, validationTier)."""
+    from airlean.gpu.render_replay import is_render_dispatch, render_function_names
     msgs = val.validation_messages
     addressed = any(v["address"] is not None for v in _parse_validation(msgs))
+    is_render = is_render_dispatch(d)
     req = {"op": "validation", "messages": msgs, "kernel": d.kernel, "exact": exact,
            "late": bool(val.late), "sure": replay_view(d)[1],
-           "may_form_pointers": _may_form_pointers(d) if addressed else None}
+           "may_form_pointers": (None if is_render else _may_form_pointers(d)) if addressed else None}
+    if is_render:
+        req["functions"] = render_function_names(d)
     return verdict.decide(f"stage A's validation reports of {d.kernel}", req)["reports"]
 
 
@@ -870,6 +920,346 @@ def validation_findings(d: Dispatch, val, exact: bool, plain_status: str = "ok")
     return out
 
 
+# --------------------------------------------------------------------------- GPU-written ICB chaining
+
+
+@dataclass
+class IcbProducerStep:
+    """One recorded producer compute dispatch that populated an MTLIndirectCommandBuffer."""
+    dispatch: Dispatch
+    rd: Dispatch
+    code: str | Path | None
+    inputs: dict
+    inputs_exact: bool
+    plain_ok: bool
+    sure: bool
+    uses_atomics: bool
+    seq: int
+    command_buffer: int
+    key: tuple
+
+
+@dataclass
+class IcbChainState:
+    """Accumulated GPU-written ICB producer chain for one `(pid, epoch, icb_id)`."""
+    producers: list[IcbProducerStep] = field(default_factory=list)
+    exact: bool = True
+    gap_reasons: list[str] = field(default_factory=list)
+
+
+def _producer_icb_ids(d: Dispatch) -> list[str]:
+    """Distinct `icb_id`s written/targeted by producer dispatch `d`."""
+    ex = d.extra or {}
+    ids: list[str] = []
+    seen: set[str] = set()
+    for f in ex.get("icb_fixups") or ():
+        if isinstance(f, dict) and isinstance(f.get("icb"), str) and f["icb"] and f["icb"] not in seen:
+            seen.add(f["icb"])
+            ids.append(f["icb"])
+    for r in ex.get("icb_resources") or ():
+        if not isinstance(r, dict) or not isinstance(r.get("icb"), str) or not r["icb"]:
+            continue
+        usage = int(r.get("usage") or 0)
+        if ((usage & 2) != 0 or usage == 0) and r["icb"] not in seen:
+            seen.add(r["icb"])
+            ids.append(r["icb"])
+    return ids
+
+
+def _icb_target_pipelines_valid(producers: list[IcbProducerStep], consumer: Dispatch, spec) -> tuple[bool, set[str], str]:
+    """Verify every target pipeline referenced in `producers` and `consumer` can be rebuilt cleanly.
+    Returns `(ok, target_kernel_names, error_reason)`."""
+    kernels: set[str] = set()
+    for p in producers:
+        ex = p.dispatch.extra or {}
+        pipes = ex.get("icb_pipelines") or {}
+        for f in ex.get("pso_fixups") or ():
+            if not isinstance(f, dict) or not isinstance(f.get("pso"), str) or not f["pso"]:
+                return False, set(), f"producer {p.dispatch.kernel!r} has malformed pso_fixup"
+            pspec = pipes.get(f["pso"])
+            if not isinstance(pspec, dict) or not pspec.get("kernel"):
+                return False, set(), f"producer {p.dispatch.kernel!r} references unrecorded pipeline {f['pso']}"
+            if "(unsupported)" in str(pspec.get("note") or ""):
+                return False, set(), f"target pipeline {pspec['kernel']!r} is unsupported ({pspec['note']})"
+            if not (pspec.get("source") or pspec.get("library_path")):
+                return False, set(), f"target pipeline {pspec['kernel']!r} has no recorded code"
+            kernels.add(str(pspec["kernel"]))
+        for f in ex.get("icb_fixups") or ():
+            if not isinstance(f, dict) or not isinstance(f.get("icb"), str) or not f["icb"]:
+                return False, set(), f"producer {p.dispatch.kernel!r} has malformed icb_fixup"
+    if spec.descriptor.inherit_pipeline_state:
+        if not (consumer.source or consumer.library_path):
+            return False, set(), "inherited ICB pipeline has no recorded code"
+        if "(unsupported)" in (consumer.origin or ""):
+            return False, set(), f"inherited ICB pipeline is unsupported ({consumer.origin})"
+        if consumer.kernel:
+            kernels.add(consumer.kernel)
+    return True, kernels, ""
+
+
+def _apply_icb_blits(icb_state: dict, img: tuple, blits: list, buffers: dict) -> None:
+    """Update `icb_state` for any `icb_reset` / `icb_copy` blits recorded in `events`."""
+    for op in blits:
+        if op.kind == "icb_reset":
+            if not op.writes:
+                for k, st in icb_state.items():
+                    if k[:2] == img:
+                        st.exact = False
+                        st.gap_reasons.append("unidentified icb_reset blit")
+                continue
+            ((uid, [(lo, hi)]),) = op.writes.items()
+            bid = op.bufs.get(uid)
+            if not bid:
+                continue
+            k = (*img, bid)
+            max_cnt = (buffers.get(uid) or {}).get("len") or 0
+            if lo == 0 and max_cnt and hi >= max_cnt:
+                icb_state.pop(k, None)
+            elif k in icb_state:
+                icb_state[k].exact = False
+                icb_state[k].gap_reasons.append("partial icb_reset after GPU producer")
+        elif op.kind == "icb_copy":
+            if not op.writes:
+                for k, st in icb_state.items():
+                    if k[:2] == img:
+                        st.exact = False
+                        st.gap_reasons.append("unidentified icb_copy blit")
+                continue
+            ((uid, _spans),) = op.writes.items()
+            bid = op.bufs.get(uid)
+            if bid and (*img, bid) in icb_state:
+                icb_state[(*img, bid)].exact = False
+                icb_state[(*img, bid)].gap_reasons.append("icb_copy blit after GPU producer")
+
+
+def _chain_icb_state(icb_state: dict, d: Dispatch, prev: tuple | None,
+                     before: dict, events: dict | None) -> bool:
+    """Update `icb_state` across the ordering trace between `prev` and `d`.
+    Returns True if the ordering trace between `prev` and `d` is contiguous (no lost events)."""
+    img = d.key()[:2]
+    ent = before.get(d.key())
+    skipped = []
+    if ent is not None and prev is not None and prev[:2] == img:
+        s = ent[0]
+        while s != prev[2]:
+            e = before.get((*img, s)) if s is not None and s > prev[2] else None
+            if e is None:
+                ent = None
+                break
+            skipped.append(e)
+            s = e[0]
+    if ent is None:
+        for k, st in icb_state.items():
+            if k[:2] == img:
+                st.exact = False
+                st.gap_reasons.append("ordering trace missing or has lost events")
+        return False
+    buffers = getattr(events[img], "buffers", None) or {}
+    for e in reversed(skipped):
+        _apply_icb_blits(icb_state, img, e[1], buffers)
+    _apply_icb_blits(icb_state, img, ent[1], buffers)
+    return True
+
+
+def assess_icb_chain(
+    chain: IcbChainState | None,
+    d: Dispatch,
+    inputs: dict,
+    chained_exact: bool,
+    *,
+    trace_ok: bool = True,
+    last_key_before: tuple | None = None,
+    blits_since_prev: list | None = None,
+) -> tuple[bool, bool, set[str], set[str], str]:
+    """Gate whether an `icb_exec` dispatch is replayable and whether its full ICB chain is exact.
+
+    Zero-FP rule: returns `exact=True` (eligible for CONFIRMED) ONLY when every producer input,
+    every referenced buffer/resource, every target pipeline, and the ordering trace across the
+    entire ICB chain are exact with zero gaps.
+
+    Returns `(replayable, exact, target_kernels, preserve_producer_bufs, reason)`.
+    """
+    from airlean.record.reader import parse_icb_exec
+    spec, why = parse_icb_exec(d)
+    if spec is None:
+        return False, False, set(), set(), f"icb_exec invalid: {why}"
+    if chain is None or not chain.producers:
+        return False, False, set(), set(), "no producer dispatch recorded for GPU-written ICB"
+    ok_pipes, target_kernels, pwhy = _icb_target_pipelines_valid(chain.producers, d, spec)
+    if not ok_pipes:
+        return False, False, set(), set(), pwhy
+    if spec.indirect_range is not None:
+        ib_bid, _ib_off = spec.indirect_range
+        all_bids = {b.buffer_id for b in (*d.buffers, *(getattr(d, "resources", None) or ())) if b.buffer_id}
+        if ib_bid not in all_bids:
+            return False, False, set(), set(), f"indirect range buffer {ib_bid!r} not recorded"
+
+    # Check if any inexact consumer resource was solely passed through from an immediately
+    # preceding deterministic exact producer in the same command buffer with no intervening ops.
+    preserve: set[str] = set()
+    last_prod = chain.producers[-1]
+    immediate_prod_ok = (
+        trace_ok
+        and last_key_before == last_prod.key
+        and not blits_since_prev
+        and last_prod.command_buffer == d.command_buffer
+        and last_prod.inputs_exact
+        and last_prod.plain_ok
+        and not last_prod.uses_atomics
+    )
+    prod_exact_bids: set[str] = set()
+    if immediate_prod_ok:
+        for pb in (*last_prod.dispatch.buffers, *(getattr(last_prod.dispatch, "resources", None) or ())):
+            if pb.buffer_id and (pb.exact() or pb.index in last_prod.inputs or pb.buffer_id in last_prod.inputs):
+                prod_exact_bids.add(pb.buffer_id)
+
+    reasons: list[str] = []
+    if not chain.exact:
+        reasons.extend(chain.gap_reasons or ["ICB chain has recording gaps"])
+    if not trace_ok:
+        reasons.append("ordering trace missing or has lost events")
+    if spec.heaps_used:
+        reasons.append("consumer encoder uses useHeap (resources not enumerated)")
+    if spec.has_cpu_commands:
+        reasons.append("ICB mixes CPU-encoded and GPU-encoded commands")
+    if spec.post_write_blit:
+        reasons.append("ICB modified by blit after GPU producer")
+    if spec.has_icb_copy:
+        reasons.append("ICB was target of copyIndirectCommandBuffer")
+    origin = d.origin or ""
+    if "(unsupported)" in origin:
+        reasons.append(f"unsupported origin ({origin})")
+    if "icb(changed-before-commit)" in origin or "indirect(changed-before-commit)" in origin:
+        reasons.append("ICB or range buffer changed before commit")
+
+    for p in chain.producers:
+        if not p.inputs_exact:
+            reasons.append(f"producer {p.dispatch.kernel!r} inputs not exact")
+        if not p.plain_ok:
+            reasons.append(f"producer {p.dispatch.kernel!r} plain replay did not succeed")
+        if not p.sure:
+            reasons.append(f"producer {p.dispatch.kernel!r} has uncertain pointer fixups")
+        if p.uses_atomics:
+            reasons.append(f"producer {p.dispatch.kernel!r} uses atomics")
+
+    if not replay_view(d)[1]:
+        reasons.append("consumer has uncertain pointer fixups")
+
+    # Verify every buffer & resource of the consumer is exact (via snapshot, chained state, or
+    # immediately preceding exact producer).
+    all_cons_exact = True
+    for b in d.buffers:
+        if not b.exact() and b.index not in inputs:
+            if b.buffer_id and b.buffer_id in prod_exact_bids:
+                preserve.add(b.buffer_id)
+            else:
+                all_cons_exact = False
+                reasons.append(f"consumer buffer({b.index}) not exact")
+        if b.offset > 0 and not (b.exact() and b.data_before is not None and len(b.data_before) >= b.offset):
+            if ("before", b.index) not in inputs and not (b.buffer_id and b.buffer_id in prod_exact_bids):
+                all_cons_exact = False
+                reasons.append(f"consumer buffer({b.index}) pre-offset bytes not exact")
+    for r in getattr(d, "resources", None) or ():
+        if not r.exact() and r.buffer_id not in inputs:
+            if r.buffer_id and r.buffer_id in prod_exact_bids:
+                preserve.add(r.buffer_id)
+            else:
+                all_cons_exact = False
+                reasons.append(f"consumer resource {r.buffer_id!r} not exact")
+    if not chained_exact and not preserve and all_cons_exact:
+        # e.g. unexact textures or samplers on consumer
+        all_cons_exact = False
+        reasons.append("consumer textures or samplers not exact")
+
+    exact = all_cons_exact and not reasons
+    return True, exact, target_kernels, preserve, "; ".join(reasons)
+
+
+def icb_validation_findings(d: Dispatch, val, exact: bool, target_kernels: set[str],
+                            plain_status: str = "ok") -> list:
+    """Convert Stage A validation replay results of an `icb_exec` chain into `Finding`s,
+    delegating every tier decision to Lean (`verdictcheck`)."""
+    out = []
+    if val.status == "validation":
+        parsed = _parse_validation(val.validation_messages)
+        if not parsed:
+            out.append(Finding(
+                kind="gpu-validation", tier=SUSPECT, kernel=d.kernel,
+                message="GPU shader validation reported an error during ICB execution: "
+                        + (val.validation_messages[0][:200] if val.validation_messages else "?"),
+                dispatch_origin=d.origin,
+                details=dict(source="gpu-validation", via="icb-gpu-replay",
+                             inputs_exact=exact, raw=val.validation_messages[:2]),
+            ))
+            return out
+        # Group messages by attributed kernel so Lean's `about` check verifies target membership.
+        by_fn: dict[str, list[str]] = {}
+        fallback_kernel = next(iter(target_kernels)) if len(target_kernels) == 1 else d.kernel
+        for v in parsed:
+            fn = v["function"]
+            if fn in target_kernels:
+                attr_k = fn
+            elif fn is None:
+                attr_k = fallback_kernel
+            else:
+                attr_k = d.kernel
+            by_fn.setdefault(attr_k, [])
+        # Ask Lean once per attributed kernel with all validation messages, keeping matching reports.
+        seen_rep: set = set()
+        for attr_k in by_fn:
+            req = {
+                "op": "validation",
+                "messages": val.validation_messages,
+                "kernel": attr_k,
+                "exact": exact,
+                "late": bool(val.late),
+                "sure": exact,
+                "may_form_pointers": None,
+            }
+            reports = verdict.decide(f"stage A ICB validation reports of {attr_k}", req)["reports"]
+            for r in reports:
+                rfn = r.get("function")
+                if rfn is not None and rfn != attr_k and rfn in by_fn:
+                    continue
+                rkey = (r["kind"], r["op"], r["space"], r["offset"], r["address"], rfn)
+                if rkey in seen_rep:
+                    continue
+                seen_rep.add(rkey)
+                kind = r["kind"]
+                if kind == "gpu-validation":
+                    out.append(Finding(
+                        kind="gpu-validation", tier=SUSPECT, kernel=attr_k,
+                        message="GPU shader validation reported an error during ICB execution: "
+                                + (val.validation_messages[0][:200] if val.validation_messages else "?"),
+                        dispatch_origin=d.origin,
+                        details=dict(source="gpu-validation", via="icb-gpu-replay",
+                                     inputs_exact=exact, raw=val.validation_messages[:2]),
+                    ))
+                    continue
+                where = (f"{r['space']} offset {r['offset']}" if r["offset"] is not None
+                         else f"{r['space']} {r['address']}")
+                out.append(Finding(
+                    kind=kind, kernel=attr_k, tier=r["tier"],
+                    message=(f"GPU shader validation (ICB replay): invalid {r['op']} at {where}"
+                             + ("" if exact else " (ICB chain inputs not fully reconstructed)")),
+                    src=frame_src(d, r["frame"]),
+                    address=where,
+                    dispatch_origin=d.origin,
+                    details=dict(source="gpu-validation", via="icb-gpu-replay",
+                                 inputs_exact=exact, kind=d.dispatch_kind,
+                                 raw=val.validation_messages[:2],
+                                 **({"gpu_frame": r["frame"]} if r["frame"] else {})),
+                ))
+    elif val.status == "timeout" and plain_status == "ok":
+        out.append(Finding(
+            kind="nonterminating", tier=SUSPECT, kernel=d.kernel,
+            message="ICB execution timed out under validation but not without it",
+            dispatch_origin=d.origin,
+            details=dict(via="icb-gpu-replay"),
+        ))
+    return out
+
+
 def _cb_waves(ordered: list, events: dict | None = None) -> list[list]:
     """Partition recording-ordered dispatches into contiguous waves whose command buffers
     `(pid, epoch, command_buffer)` do not overlap across wave boundaries.
@@ -900,6 +1290,19 @@ def _cb_waves(ordered: list, events: dict | None = None) -> list[list]:
                 cb = (*img, op.cb)
                 if cb in first_of and cur_idx >= 0 and cur_idx < first_of[cb]:
                     first_of[cb] = cur_idx
+    # Pull any `icb_exec` command buffer's start back to its earliest producer dispatch so
+    # cross-command-buffer GPU-written ICB chains stay in the same wave.
+    icb_first_prod: dict[tuple[int, int, str], int] = {}
+    for idx, d in enumerate(ordered):
+        for iid in _producer_icb_ids(d):
+            icb_first_prod.setdefault((d.pid, d.epoch, iid), idx)
+        if d.dispatch_kind == "icb_exec":
+            iid = ((d.extra or {}).get("icb_exec") or {}).get("icb")
+            if isinstance(iid, str) and iid:
+                pidx = icb_first_prod.get((d.pid, d.epoch, iid))
+                cb = (d.pid, d.epoch, d.command_buffer)
+                if pidx is not None and cb in first_of and pidx < first_of[cb]:
+                    first_of[cb] = pidx
     # Expand each index to the furthest end of any CB active at or before it.
     span_end = [idx for idx in range(len(ordered))]
     for cb, lo in first_of.items():
@@ -923,7 +1326,8 @@ def check_dispatches(dispatches: list, *, timeout_s: float = 120, repeats: int =
                      keep_outputs: bool = False, validate: bool = True,
                      workers: int | None = None,
                      events: dict | None = None, keep=None, store=None,
-                     deadline: float | None = None, progress=None) -> list:
+                     deadline: float | None = None, progress=None,
+                     rt_fuzz: bool = False) -> list:
     """code_for(d) -> path of .ll/.metal/.metallib to run instead of the recorded code.
     events: the recording's ordering trace (hazard.load_traces); None: nothing is chained.
     only: Dispatch.key() of the launches to validate; the others only run plainly, for chaining
@@ -945,7 +1349,7 @@ def check_dispatches(dispatches: list, *, timeout_s: float = 120, repeats: int =
     (ValidationWorker). workers=1 keeps the fully serial behaviour (a fresh
     process per replay). Results do not depend on `workers` (tests/recorder/test_gpucheck_parallel.py)."""
     from airlean.engine.pipeline import apple_origin, launch_signature
-    from airlean.gpu.runner import run_on_gpu
+    from airlean.gpu.runner import run_icb_chain_on_gpu, run_on_gpu
     if workers is None:
         workers = default_workers()
 
@@ -953,6 +1357,7 @@ def check_dispatches(dispatches: list, *, timeout_s: float = 120, repeats: int =
         events = None   # an exec'd image of a recording before format 1.1 reuses the keys of the
                         # first, and buffer ids may repeat across images: nothing is chained
     state: dict = {}   # (pid, epoch, command_buffer, buffer_id) -> Chained
+    icb_state: dict[tuple[int, int, str], IcbChainState] = {}
     before = blits_before(events)
     seen_exact: set = set()
     seen_inexact: set = set()
@@ -962,6 +1367,8 @@ def check_dispatches(dispatches: list, *, timeout_s: float = 120, repeats: int =
     # so downstream consumers of a faulting producer cannot keep CONFIRMED findings.
     consumed_chain: set[tuple] = set()
     cb_fault_seq: dict[tuple, int] = {}
+    faulted_keys: set[tuple] = set()
+    icb_producer_keys: dict[tuple, list[tuple]] = {}
     faulted_sigs: set = set()
     dup_exact_cb: list[tuple] = []
 
@@ -985,14 +1392,18 @@ def check_dispatches(dispatches: list, *, timeout_s: float = 120, repeats: int =
 
     # 2) validation runs (phase 2), started as phase 1 hands them over
     def finish(job, val):
-        k, _rd, code, inputs, exact, plain_status, nondet, d, ll, sig = job
+        k, _rd, code, inputs, exact, plain_status, nondet, d, ll, sig, icb_ctx = job
         # late reports may be another launch's: not this launch's messages (analyze triage)
         chk = GpuCheck(d, val.status, exact, messages=[] if val.late else list(val.validation_messages),
                        error=val.error, inputs=inputs)
-        chk.findings = validation_findings(d, val, exact, plain_status)
+        if icb_ctx is not None:
+            chk.findings = icb_validation_findings(d, val, exact, icb_ctx["target_kernels"], plain_status)
+        else:
+            chk.findings = validation_findings(d, val, exact, plain_status)
         if val.status == "validation" and not val.late and any(
             f.kind in ("oob-write", "oob-read") for f in chk.findings
         ):
+            faulted_keys.add(d.key())
             if sig is not None:
                 faulted_sigs.add(sig)
             if d.command_buffer:
@@ -1016,6 +1427,15 @@ def check_dispatches(dispatches: list, *, timeout_s: float = 120, repeats: int =
         if (d.extra or {}).get("linked_functions"):
             for f in chk.findings:      # a rebuilt pipeline (preview, findings.gate_preview)
                 f.details = dict(f.details or {}, via="linked-pipeline")
+        if (rt_fuzz and not chk.findings and not _expired()
+                and (d.extra or {}).get("acceleration_structures")):
+            from airlean.gpu import raytrace
+            if raytrace.is_replayable(d):
+                chk.findings.extend(
+                    raytrace.fuzz_ray_buffers(
+                        d, inputs=inputs, timeout_s=_rem_timeout(), code=code,
+                    )
+                )
         put(chk, k)
 
     import concurrent.futures as cf
@@ -1101,8 +1521,32 @@ def check_dispatches(dispatches: list, *, timeout_s: float = 120, repeats: int =
             if not collect(2 * workers):
                 break
 
+    def run_icb_val_job(job):
+        if _expired():
+            return [None]
+        icb_ctx = job[10]
+        return [run_icb_chain_on_gpu(
+            icb_ctx["producers"], job[7],
+            consumer_inputs=job[3],
+            preserve_producer_bufs=icb_ctx["preserve"],
+            validation=True, timeout_s=_rem_timeout(), isolate=True, outputs=False,
+        )]
+
     def validate_later(job) -> None:
         if _expired():
+            return
+        icb_ctx = job[10]
+        if icb_ctx is not None:
+            if ex is None:
+                finish(job, run_icb_chain_on_gpu(
+                    icb_ctx["producers"], job[7],
+                    consumer_inputs=job[3],
+                    preserve_producer_bufs=icb_ctx["preserve"],
+                    validation=True, timeout_s=_rem_timeout(), isolate=True, outputs=False,
+                ))
+                return
+            pending[ex.submit(run_icb_val_job, job)] = [job]
+            collect(2 * workers)
             return
         if ex is None:
             finish(job, run_on_gpu(job[1], code=job[2], inputs=job[3], timeout_s=_rem_timeout(),
@@ -1122,46 +1566,105 @@ def check_dispatches(dispatches: list, *, timeout_s: float = 120, repeats: int =
             return True, None
         return writable, writable
 
+    def _step_phase1(wstate: dict, wicb: dict, d: Dispatch, wprev: tuple | None,
+                     *, skip_dup_exact: bool = False):
+        """Execute phase-1 plain chaining for one dispatch `d` (direct or `icb_exec`)."""
+        trace_ok = _chain_icb_state(wicb, d, wprev, before, events)
+        ent = before.get(d.key())
+        blits_since = ent[1] if ent is not None else None
+        chain_to(wstate, d, wprev, before, events)
+        d = resolve_indirect_from_chain(wstate, d)
+        inputs, exact = chained_inputs(wstate, d)
+        if inputs:
+            consumed_chain.add(d.key())
+
+        def wforget(bs):
+            for b in bs:
+                bid = b if isinstance(b, str) else b.buffer_id
+                if bid:
+                    wstate.pop((d.pid, d.epoch, d.command_buffer, bid), None)
+
+        if d.dispatch_kind == "icb_exec":
+            iid = ((d.extra or {}).get("icb_exec") or {}).get("icb")
+            chain = wicb.get((d.pid, d.epoch, iid)) if isinstance(iid, str) and iid else None
+            replayable, icb_exact, target_kernels, preserve, why = assess_icb_chain(
+                chain, d, inputs, exact,
+                trace_ok=trace_ok, last_key_before=wprev, blits_since_prev=blits_since,
+            )
+            if not replayable:
+                wforget([*d.buffers, *d.pointer_targets(), *(getattr(d, "resources", None) or ())])
+                return (d, None, None, inputs, False, None, why, None, None)
+            prod_specs = [(p.rd, p.code, p.inputs) for p in chain.producers]
+            out_spec = True if keep_outputs else (True if (icb_exact and d.buffers) else False)
+            plain = run_icb_chain_on_gpu(
+                prod_specs, d, consumer_inputs=inputs, preserve_producer_bufs=preserve,
+                validation=False, timeout_s=_rem_timeout(), isolate=plain_isolate, outputs=out_spec,
+            )
+            if plain.status == "ok" and icb_exact and d.buffers:
+                _update_chained_after_plain(wstate, d, plain, None)
+                wforget([*d.pointer_targets(), *(getattr(d, "resources", None) or ())])
+            else:
+                wforget([*d.buffers, *d.pointer_targets(), *(getattr(d, "resources", None) or ())])
+            icb_ctx = {
+                "producers": prod_specs,
+                "producer_keys": [p.key for p in chain.producers],
+                "target_kernels": target_kernels,
+                "preserve": preserve,
+            }
+            icb_producer_keys[d.key()] = icb_ctx["producer_keys"]
+            return (d, d, None, inputs, icb_exact, plain, None, out_spec, icb_ctx)
+
+        prod_icbs = _producer_icb_ids(d)
+        why = not_replayable(d)
+        if why:
+            wforget([*d.buffers, *d.pointer_targets(), *_tex_resources(d), *_tex_bids(d)])
+            for iid in prod_icbs:
+                st = wicb.setdefault((d.pid, d.epoch, iid), IcbChainState())
+                st.exact = False
+                st.gap_reasons.append(f"producer {d.kernel!r} not replayable: {why}")
+            return (d, None, None, inputs, exact, None, why, None, None)
+
+        if (skip_dup_exact and not prod_icbs and validate and dedupe and not exact and not keep_outputs
+                and (only is None or d.key() in only) and launch_signature(d) in seen_exact):
+            wforget([*d.buffers, *d.pointer_targets(), *_tex_resources(d), *_tex_bids(d)])
+            return (d, None, None, inputs, False, None, "__duplicate_exact__", None, None)
+
+        code = code_for(d) if code_for else None
+        rd, sure = replay_view(d)
+        out_spec, writable = _plain_outputs(d, code, exact)
+        plain = run_on_gpu(rd, code=code, inputs=inputs, timeout_s=_rem_timeout(),
+                           isolate=plain_isolate, outputs=out_spec)
+        uses_atomics = _producer_uses_atomics(d, code)
+        bound_bids = {b.buffer_id for b in d.buffers if b.buffer_id}
+        if plain.status == "ok" and exact and not uses_atomics:
+            _update_chained_after_plain(wstate, d, plain, writable)
+            wforget([*d.pointer_targets(), *_tex_resources(d),
+                     *(bid for bid in _tex_bids(d) if bid not in bound_bids)])
+        else:
+            wforget([*d.buffers, *d.pointer_targets(), *_tex_resources(d), *_tex_bids(d)])
+        if prod_icbs:
+            step = IcbProducerStep(
+                dispatch=d, rd=rd, code=code, inputs=dict(inputs),
+                inputs_exact=exact, plain_ok=(plain.status == "ok"),
+                sure=sure, uses_atomics=uses_atomics,
+                seq=d.seq, command_buffer=d.command_buffer, key=d.key(),
+            )
+            for iid in prod_icbs:
+                st = wicb.setdefault((d.pid, d.epoch, iid), IcbChainState())
+                st.producers.append(step)
+        return (d, rd, code, inputs, exact, plain, None, out_spec, None)
+
     def run_wave_plain(wave: list, prev_key: tuple | None) -> list:
         """Run phase-1 plain chaining for one independent command-buffer wave."""
         wstate: dict = {}
+        wicb: dict[tuple[int, int, str], IcbChainState] = {}
         wprev = prev_key
         out = []
         for d in wave:
             if deadline is not None and time.monotonic() >= deadline:
                 break
-            chain_to(wstate, d, wprev, before, events)
+            out.append(_step_phase1(wstate, wicb, d, wprev))
             wprev = d.key()
-            d = resolve_indirect_from_chain(wstate, d)
-            inputs, exact = chained_inputs(wstate, d)
-            if inputs:
-                consumed_chain.add(d.key())
-
-            def wforget(bs):
-                for b in bs:
-                    bid = b if isinstance(b, str) else b.buffer_id
-                    if bid:
-                        wstate.pop((d.pid, d.epoch, d.command_buffer, bid), None)
-
-            why = not_replayable(d)
-            if why:
-                wforget([*d.buffers, *d.pointer_targets(), *_tex_resources(d), *_tex_bids(d)])
-                out.append((d, None, None, inputs, exact, None, why, None))
-                continue
-
-            code = code_for(d) if code_for else None
-            rd = replay_view(d)[0]
-            out_spec, writable = _plain_outputs(d, code, exact)
-            plain = run_on_gpu(rd, code=code, inputs=inputs, timeout_s=_rem_timeout(),
-                               isolate=plain_isolate, outputs=out_spec)
-            bound_bids = {b.buffer_id for b in d.buffers if b.buffer_id}
-            if plain.status == "ok" and exact and not _producer_uses_atomics(d, code):
-                _update_chained_after_plain(wstate, d, plain, writable)
-                wforget([*d.pointer_targets(), *_tex_resources(d),
-                         *(bid for bid in _tex_bids(d) if bid not in bound_bids)])
-            else:
-                wforget([*d.buffers, *d.pointer_targets(), *_tex_resources(d), *_tex_bids(d)])
-            out.append((d, rd, code, inputs, exact, plain, None, out_spec))
         return out
 
     waves = _cb_waves(ordered, events)
@@ -1169,16 +1672,20 @@ def check_dispatches(dispatches: list, *, timeout_s: float = 120, repeats: int =
     p1_ex = cf.ThreadPoolExecutor(p1_workers) if p1_workers > 1 else None
     p1_futs: dict[int, cf.Future] = {}
 
-    def _finish_phase1_item(d, rd, code, inputs, exact, plain, why, out_spec, drain_p1) -> None:
+    def _finish_phase1_item(d, rd, code, inputs, exact, plain, why, out_spec, icb_ctx, drain_p1) -> None:
         nonlocal done_a
         done_a += 1
         if stage_cb is not None:
             stage_cb("stage A", done_a, total_a, "launches")
+        if why == "__duplicate_exact__":
+            put(GpuCheck(d, "duplicate-exact", False, inputs=inputs))
+            return
         if why:
             put(GpuCheck(d, "not-replayable", exact, error=why))
             return
-        sig = launch_signature(d) if dedupe else None
-        if (validate and dedupe and not exact and not keep_outputs
+        use_dedupe = dedupe and icb_ctx is None
+        sig = launch_signature(d) if use_dedupe else None
+        if (validate and use_dedupe and not exact and not keep_outputs
                 and (only is None or d.key() in only) and sig in seen_exact):
             put(GpuCheck(d, "duplicate-exact", False, inputs=inputs))
             return
@@ -1186,7 +1693,7 @@ def check_dispatches(dispatches: list, *, timeout_s: float = 120, repeats: int =
             put(GpuCheck(d, plain.status, exact, inputs=inputs,
                          outputs=dict(plain.buffers_out) if keep_outputs else {}))
             return
-        if dedupe:
+        if use_dedupe:
             if sig in seen_exact:
                 if d.command_buffer and exact:
                     dup_exact_cb.append((sig, (d.pid, d.epoch, d.command_buffer), d.seq))
@@ -1200,7 +1707,7 @@ def check_dispatches(dispatches: list, *, timeout_s: float = 120, repeats: int =
         # 3) nondeterminism (race / uninitialised-read evidence)
         nondet = []
         ll = None
-        if repeats > 1 and exact and plain.status == "ok":
+        if icb_ctx is None and repeats > 1 and exact and plain.status == "ok":
             # the repeats run only where verdictcheck can confirm a race (no atomics); the
             # AIR is that of the code the replays run (including linked pipelines)
             ll = str(code) if code and str(code).endswith(".ll") else None if code else _ll_of(d)
@@ -1245,12 +1752,12 @@ def check_dispatches(dispatches: list, *, timeout_s: float = 120, repeats: int =
                                          plain_ok=(plain.status == "ok"), buffers=diff,
                                          pointer_fixups=fixed)))
                         break
-        if exact and plain.status == "ok" and apple_origin(d) and not _expired():
+        if icb_ctx is None and exact and plain.status == "ok" and apple_origin(d) and not _expired():
             if code is not None:
                 nondet += guard_findings(rd, inputs, _rem_timeout(), plain_isolate, code=code)
             else:
                 nondet += guard_findings(rd, inputs, _rem_timeout(), plain_isolate)
-        if exact and plain.status == "ok" and (d.extra or {}).get("views") and not _expired():
+        if icb_ctx is None and exact and plain.status == "ok" and (d.extra or {}).get("views") and not _expired():
             from airlean.gpu.noninterference import check_dispatch_noninterference
             if code is not None:
                 nondet += check_dispatch_noninterference(
@@ -1261,7 +1768,7 @@ def check_dispatches(dispatches: list, *, timeout_s: float = 120, repeats: int =
         if _expired():
             return
         slots.append(None)
-        validate_later((len(slots) - 1, rd, code, inputs, exact, plain.status, nondet, d, ll, sig))
+        validate_later((len(slots) - 1, rd, code, inputs, exact, plain.status, nondet, d, ll, sig, icb_ctx))
 
     drained = True
     try:
@@ -1310,48 +1817,9 @@ def check_dispatches(dispatches: list, *, timeout_s: float = 120, repeats: int =
             for d in ordered:
                 if _expired():
                     break
-                chain_to(state, d, prev, before, events)
+                item = _step_phase1(state, icb_state, d, prev, skip_dup_exact=True)
                 prev = d.key()
-                d = resolve_indirect_from_chain(state, d)
-                inputs, exact = chained_inputs(state, d)
-                if inputs:
-                    consumed_chain.add(d.key())
-
-                def forget(bs):
-                    for b in bs:
-                        bid = b if isinstance(b, str) else b.buffer_id
-                        if bid:
-                            state.pop((d.pid, d.epoch, d.command_buffer, bid), None)
-
-                why = not_replayable(d)
-                if why:
-                    forget([*d.buffers, *d.pointer_targets(), *_tex_resources(d), *_tex_bids(d)])
-                    _finish_phase1_item(d, None, None, inputs, exact, None, why, None, lambda: None)
-                    continue
-
-                sig = launch_signature(d) if dedupe else None
-                if (validate and dedupe and not exact and not keep_outputs
-                        and (only is None or d.key() in only) and sig in seen_exact):
-                    forget([*d.buffers, *d.pointer_targets(), *_tex_resources(d), *_tex_bids(d)])
-                    done_a += 1
-                    if stage_cb is not None:
-                        stage_cb("stage A", done_a, total_a, "launches")
-                    put(GpuCheck(d, "duplicate-exact", False, inputs=inputs))
-                    continue
-
-                code = code_for(d) if code_for else None
-                rd = replay_view(d)[0]
-                out_spec, writable = _plain_outputs(d, code, exact)
-                plain = run_on_gpu(rd, code=code, inputs=inputs, timeout_s=_rem_timeout(),
-                                   isolate=plain_isolate, outputs=out_spec)
-                bound_bids = {b.buffer_id for b in d.buffers if b.buffer_id}
-                if plain.status == "ok" and exact and not _producer_uses_atomics(d, code):
-                    _update_chained_after_plain(state, d, plain, writable)
-                    forget([*d.pointer_targets(), *_tex_resources(d),
-                            *(bid for bid in _tex_bids(d) if bid not in bound_bids)])
-                else:
-                    forget([*d.buffers, *d.pointer_targets(), *_tex_resources(d), *_tex_bids(d)])
-                _finish_phase1_item(d, rd, code, inputs, exact, plain, None, out_spec, lambda: None)
+                _finish_phase1_item(*item, lambda: None)
 
         if _expired():
             val_queue.clear()
@@ -1375,13 +1843,19 @@ def check_dispatches(dispatches: list, *, timeout_s: float = 120, repeats: int =
             prev_s = cb_fault_seq.get(cb_key)
             if prev_s is None or seq < prev_s:
                 cb_fault_seq[cb_key] = seq
-    if cb_fault_seq:
+    if cb_fault_seq or faulted_keys:
         for chk in results:
             d = chk.dispatch
-            if not d.command_buffer or d.key() not in consumed_chain:
-                continue
-            fault_s = cb_fault_seq.get((d.pid, d.epoch, d.command_buffer))
-            if fault_s is not None and d.seq > fault_s:
+            fault_s = None
+            if d.command_buffer and d.key() in consumed_chain:
+                fs = cb_fault_seq.get((d.pid, d.epoch, d.command_buffer))
+                if fs is not None and d.seq > fs:
+                    fault_s = fs
+            if fault_s is None and d.key() in icb_producer_keys:
+                hit_prods = [pk[2] for pk in icb_producer_keys[d.key()] if pk in faulted_keys]
+                if hit_prods:
+                    fault_s = min(hit_prods)
+            if fault_s is not None:
                 chk.inputs_exact = False
                 for f in chk.findings:
                     if f.tier == CONFIRMED:

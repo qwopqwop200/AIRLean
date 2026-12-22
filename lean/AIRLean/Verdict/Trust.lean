@@ -92,8 +92,11 @@ def forFinding (source kind rule : String) : TrustRecord :=
         assumptions := a }
   | "tensor-op" =>
     { decider := "airlean-check",
-      theorems := ["AIRLean.Check.Replay.judgeTensorScope_confirmed",
-                   "AIRLean.Check.Replay.judgeTensorUniform_confirmed"],
+      theorems := ["AIRLean.Check.Replay.judge_confirmed",
+                   "AIRLean.Check.Replay.judgeTensorScope_confirmed",
+                   "AIRLean.Check.Replay.judgeTensorUniform_confirmed",
+                   "AIRLean.Sem.TensorProof.slice_positiveStrided",
+                   "AIRLean.Sem.TensorProof.slice_elemPtrAddr_bounds"],
       assumptions := a }
   | "hazard-sem" =>
     { decider := "airlean-check",

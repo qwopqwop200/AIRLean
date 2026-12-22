@@ -275,11 +275,14 @@ def _load_traces(path: str | Path, notes: list | None, imgs: dict | None) -> dic
         elif ev == "opaque_pass":
             t.opaque_passes.append((n, e.get("cb", 0), str(e.get("kind") or "unknown")))
         elif ev == "ml_dispatch":
-            t.ml_dispatches.append(dict(
+            rec = dict(
                 n=n, cb=e.get("cb", 0), enc=e.get("enc", 0),
                 pipeline=e.get("pipeline", 0), label=str(e.get("label") or ""),
                 arg_table=e.get("arg_table", 0), heap=e.get("heap", 0),
-            ))
+            )
+            if e.get("bufs"):
+                rec["bufs"] = e["bufs"]
+            t.ml_dispatches.append(rec)
     for k, grp in groupby(evs, key=lambda e: (e.get("pid", 0), e.get("epoch", 0))):
         im = (imgs or {}).get(k) or dict(starts=0, lost_n=set())
         traces[k].lost = missing(heapq.merge((e.get("n", 0) for e in grp), sorted(im["lost_n"])),

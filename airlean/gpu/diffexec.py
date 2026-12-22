@@ -480,7 +480,7 @@ def diff_dispatch(d: Dispatch, opts: DiffOptions | None = None, *, ll=None) -> D
         return res
 
     from airlean.dispatch import not_interpreted
-    if not_interpreted(d.origin or ""):
+    if not_interpreted(d.origin or "", d):
         return done("skipped", "pipeline not modelled")
     if d.dispatch_kind not in ("threads", "threadgroups"):
         return done("skipped", f"dispatch kind {d.dispatch_kind}")

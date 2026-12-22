@@ -959,14 +959,31 @@ def apply_validity(d: Dispatch, recorder_line: bool, starts, checked, invalid,
     if icb_changed:
         d.origin = f"{d.origin} icb(changed-before-commit)".strip()
     bs = d.buffers + d.resources
+    render = (d.extra or {}).get("render") if isinstance(d.extra, dict) else None
+    r_bufs: list[dict] = []
+    if isinstance(render, dict):
+        for rk in ("vertex_buffers", "fragment_buffers", "object_buffers", "mesh_buffers"):
+            for rb in render.get(rk) or ():
+                if isinstance(rb, dict):
+                    r_bufs.append(rb)
+        ib = render.get("index_buffer")
+        if isinstance(ib, dict):
+            r_bufs.append(ib)
     if uncommitted or icb_changed:
         for b in bs:
             b.data_valid = False
+        for rb in r_bufs:
+            rb["data_valid"] = False
         return
     for b, why in zip(bs, validity_reasons(image, d.seq, [b.buffer_id for b in bs],
                                            recorder_line, starts, checked, invalid)):
         if why:
             b.data_valid = False
+    if r_bufs:
+        for rb, why in zip(r_bufs, validity_reasons(image, d.seq, [str(rb.get("buffer_id") or "") for rb in r_bufs],
+                                                    recorder_line, starts, checked, invalid)):
+            if why:
+                rb["data_valid"] = False
 
 
 def attach_views(dispatches: list, views: dict) -> int:
@@ -1037,6 +1054,41 @@ def _linked(v, blobs: Store | None, texts: dict) -> dict:
     return texts[key]
 
 
+def _resolve_render_blobs(obj: dict, blobs: Store | None, sources: dict) -> None:
+    """Resolve `source_blob` and buffer `blob` references inside a recorded `render` dict."""
+    render = obj.get("render")
+    if not isinstance(render, dict):
+        return
+    for fnk in ("vertex_function", "fragment_function", "object_function", "mesh_function"):
+        fn = render.get(fnk)
+        if isinstance(fn, dict) and "source_blob" in fn:
+            fn["source"] = _text(fn.pop("source_blob"), blobs, sources)
+    buf_dicts = []
+    for bk in ("vertex_buffers", "fragment_buffers", "object_buffers", "mesh_buffers"):
+        for b in render.get(bk) or ():
+            if isinstance(b, dict):
+                buf_dicts.append(b)
+    if isinstance(render.get("index_buffer"), dict):
+        buf_dicts.append(render["index_buffer"])
+    for b in buf_dicts:
+        if "blob" not in b:
+            continue
+        r = b.pop("blob")
+        if blobs is None:
+            raise ValueError("a render snapshot is in the blob store, which is missing")
+        start, n, off = r["start"], r["len"], b["offset"]
+        if not all(type(x) is int and x >= 0 for x in (start, n, off)) or not start <= off <= start + n:
+            raise ValueError(f"bad blob reference {r!r}")
+        bid = _blob_id(r["id"])
+        vis = blobs.read(bid, off - start, min(b["length"], start + n - off))
+        b["data"] = base64.b64encode(vis).decode("ascii")
+        if start == 0 and off:
+            pre = blobs.read(bid, 0, off)
+            b["data_before"] = base64.b64encode(pre).decode("ascii")
+        else:
+            b["data_before"] = None
+
+
 def _dispatch(file: tuple, blobs: Store | None, no: int, obj: dict, at: int, meta: tuple,
               sources: dict) -> Dispatch:
     """The dispatch of line `no`, at byte `at`, of recording file `file` (Blob; blobs: its Store;
@@ -1056,6 +1108,18 @@ def _dispatch(file: tuple, blobs: Store | None, no: int, obj: dict, at: int, met
         for lib in dynamic_library_entries(obj):
             if "source_blob" in lib:
                 lib["source"] = _text(lib.pop("source_blob"), blobs, sources)
+        if isinstance(obj.get("icb_pipelines"), dict):
+            for spec in obj["icb_pipelines"].values():
+                if not isinstance(spec, dict):
+                    continue
+                if "source_blob" in spec:
+                    spec["source"] = _text(spec.pop("source_blob"), blobs, sources)
+                if "linked_blob" in spec:
+                    spec.update(_linked(spec.pop("linked_blob"), blobs, sources))
+                for lib in dynamic_library_entries(spec):
+                    if "source_blob" in lib:
+                        lib["source"] = _text(lib.pop("source_blob"), blobs, sources)
+        _resolve_render_blobs(obj, blobs, sources)
         d = Dispatch.from_json(obj)
     except (KeyError, TypeError, ValueError) as e:  # binascii.Error is a ValueError
         raise ToolError(f"corrupt recording: {rec}:{no}: not a dispatch: {e!r}") from None
@@ -1146,6 +1210,142 @@ def gpu_snapshot_lines(rec: str | Path, notes: list | None = None) -> Iterator[t
                 and all(isinstance(q, int) for q in g.get("unordered", []))):
             raise ToolError(f"corrupt recording: {p}:{no}: not a GPU snapshot")
         yield (g.get("pid", 0), g.get("epoch", 0), g["seq"]), g, at
+
+
+class IcbDescriptor(NamedTuple):
+    """Validated MTLIndirectCommandBufferDescriptor metadata recorded for a GPU-written ICB."""
+    command_types: int
+    inherit_buffers: bool
+    inherit_pipeline_state: bool
+    max_kernel_buffer_bind_count: int
+    max_kernel_tgmem_bind_count: int = 0
+    support_ray_tracing: bool = False
+    max_count: int = 0
+    options: int = 0
+
+
+class IcbExecSpec(NamedTuple):
+    """Parsed `icb_exec` dispatch metadata for Stage A GPU-written ICB replay."""
+    icb_id: str
+    descriptor: IcbDescriptor
+    range: tuple[int, int] | None            # (location, length) when direct
+    indirect_range: tuple[str, int] | None   # (buffer_id, offset) when GPU indirect range
+    how: str
+    resource_usages: dict[str, int]
+    heaps_used: bool = False
+    has_cpu_commands: bool = False
+    post_write_blit: bool = False
+    has_icb_copy: bool = False
+    producer_seqs: tuple[tuple[int, int], ...] = ()
+
+
+# MTLIndirectCommandTypeConcurrentDispatch (1<<5 = 32) | ConcurrentDispatchThreads (1<<6 = 64)
+ICB_COMPUTE_COMMAND_TYPES = (1 << 5) | (1 << 6)
+ICB_MAX_BIND_COUNT = 31
+ICB_MAX_COMMAND_COUNT = 1 << 24
+
+
+def validate_icb_descriptor(raw: object) -> tuple[IcbDescriptor | None, str]:
+    """Validate a recorded `MTLIndirectCommandBufferDescriptor` dict.
+    Returns `(IcbDescriptor, '')` on success or `(None, reason)` if invalid/unsupported."""
+    if not isinstance(raw, dict):
+        return None, "missing ICB descriptor"
+    ct = raw.get("command_types")
+    if not _nat(ct) or ct == 0:
+        return None, f"invalid ICB command_types {ct!r}"
+    if (ct & ICB_COMPUTE_COMMAND_TYPES) == 0 or (ct & ~ICB_COMPUTE_COMMAND_TYPES) != 0:
+        return None, f"unsupported non-compute ICB command_types {ct:#x}"
+    inh_buf = raw.get("inherit_buffers")
+    inh_pso = raw.get("inherit_pipeline_state")
+    if type(inh_buf) is not bool or type(inh_pso) is not bool:
+        return None, "ICB inherit_buffers / inherit_pipeline_state must be booleans"
+    max_buf = raw.get("max_kernel_buffer_bind_count", 0)
+    if not _nat(max_buf) or max_buf > ICB_MAX_BIND_COUNT:
+        return None, f"invalid ICB max_kernel_buffer_bind_count {max_buf!r}"
+    max_tg = raw.get("max_kernel_tgmem_bind_count", 0)
+    if not _nat(max_tg) or max_tg > ICB_MAX_BIND_COUNT:
+        return None, f"invalid ICB max_kernel_tgmem_bind_count {max_tg!r}"
+    rt = raw.get("support_ray_tracing", False)
+    if type(rt) is not bool:
+        return None, f"invalid ICB support_ray_tracing {rt!r}"
+    max_cnt = raw.get("max_count")
+    if not _nat(max_cnt) or max_cnt == 0 or max_cnt > ICB_MAX_COMMAND_COUNT:
+        return None, f"invalid ICB max_count {max_cnt!r}"
+    opts = raw.get("options", 0)
+    if not _nat(opts):
+        return None, f"invalid ICB options {opts!r}"
+    return IcbDescriptor(
+        command_types=ct,
+        inherit_buffers=inh_buf,
+        inherit_pipeline_state=inh_pso,
+        max_kernel_buffer_bind_count=max_buf,
+        max_kernel_tgmem_bind_count=max_tg,
+        support_ray_tracing=rt,
+        max_count=max_cnt,
+        options=opts,
+    ), ""
+
+
+def parse_icb_exec(d: Dispatch) -> tuple[IcbExecSpec | None, str]:
+    """Parse and validate a GPU-written `icb_exec` dispatch record.
+    Returns `(IcbExecSpec, '')` on success or `(None, reason)` on malformed/unsupported metadata."""
+    if d.dispatch_kind != "icb_exec":
+        return None, f"not an icb_exec dispatch ({d.dispatch_kind!r})"
+    meta = (d.extra or {}).get("icb_exec")
+    if not isinstance(meta, dict):
+        return None, "missing icb_exec metadata"
+    icb_id = meta.get("icb")
+    if not isinstance(icb_id, str) or not icb_id:
+        return None, "missing ICB id"
+    desc, why = validate_icb_descriptor(meta.get("descriptor"))
+    if desc is None:
+        return None, why
+    raw_rg = meta.get("range")
+    raw_irg = meta.get("indirect_range")
+    rg: tuple[int, int] | None = None
+    irg: tuple[str, int] | None = None
+    if raw_rg is not None and raw_irg is not None:
+        return None, "icb_exec specifies both range and indirect_range"
+    if raw_rg is not None:
+        if not (isinstance(raw_rg, list) and len(raw_rg) == 2 and all(_nat(x) for x in raw_rg)):
+            return None, f"invalid icb_exec range {raw_rg!r}"
+        if raw_rg[0] + raw_rg[1] > desc.max_count:
+            return None, f"icb_exec range [{raw_rg[0]}, {raw_rg[0] + raw_rg[1]}) exceeds max_count {desc.max_count}"
+        rg = (raw_rg[0], raw_rg[1])
+    elif raw_irg is not None:
+        if not (isinstance(raw_irg, dict) and isinstance(raw_irg.get("buffer"), str)
+                and raw_irg["buffer"] and _nat(raw_irg.get("offset"))):
+            return None, f"invalid icb_exec indirect_range {raw_irg!r}"
+        irg = (raw_irg["buffer"], raw_irg["offset"])
+    else:
+        return None, "icb_exec missing range and indirect_range"
+    usages_raw = meta.get("resource_usages") or {}
+    if not isinstance(usages_raw, dict):
+        return None, "invalid icb_exec resource_usages"
+    usages: dict[str, int] = {}
+    for k, v in usages_raw.items():
+        if not isinstance(k, str) or not _nat(v):
+            return None, f"invalid icb_exec resource usage {k!r}: {v!r}"
+        usages[k] = v
+    prods_raw = meta.get("producer_seqs") or []
+    prods: list[tuple[int, int]] = []
+    if isinstance(prods_raw, list):
+        for p in prods_raw:
+            if isinstance(p, (list, tuple)) and len(p) == 2 and _nat(p[0]) and _nat(p[1]):
+                prods.append((p[0], p[1]))
+    return IcbExecSpec(
+        icb_id=icb_id,
+        descriptor=desc,
+        range=rg,
+        indirect_range=irg,
+        how=str(meta.get("how") or "range"),
+        resource_usages=usages,
+        heaps_used=bool(meta.get("heaps_used", False)),
+        has_cpu_commands=bool(meta.get("has_cpu_commands", False)),
+        post_write_blit=bool(meta.get("post_write_blit", False)),
+        has_icb_copy=bool(meta.get("has_icb_copy", False)),
+        producer_seqs=tuple(prods),
+    ), ""
 
 
 class IcbRange(NamedTuple):
@@ -1891,6 +2091,40 @@ def completed_command_buffers(rec: str | Path) -> set[tuple[int, int, int]]:
                 raise ToolError(f"corrupt recording: {p}:{no}: pid or epoch is not an integer")
             done.add((pid, ep, e["cb"]))
     return done
+
+
+def ml_dispatches(rec: str | Path, notes: list | None = None) -> list[dict]:
+    """Metal 4 `MTL4MachineLearningCommandEncoder` dispatch records from `<rec>.events.jsonl`
+    (falling back to `<rec>.meta.jsonl` when no events file is present). Each record preserves
+    pipeline, label, argument table, intermediates heap, command buffer, encoder, and any bound
+    buffers so callers can inspect ML encoder work and inter-dispatch ordering."""
+    ev_path = Path(str(rec) + ".events.jsonl")
+    if ev_path.is_file():
+        out = []
+        for _no, e in read_lines(ev_path, notes):
+            if e.get("ev") == "ml_dispatch":
+                out.append(dict(
+                    pid=e.get("pid", 0), epoch=e.get("epoch", 0), n=e.get("n", 0),
+                    cb=e.get("cb", 0), enc=e.get("enc", 0),
+                    pipeline=e.get("pipeline", 0), label=str(e.get("label") or ""),
+                    arg_table=e.get("arg_table", 0), heap=e.get("heap", 0),
+                    bufs=list(e.get("bufs") or ()),
+                ))
+        return out
+    meta_path = Path(str(rec) + ".meta.jsonl")
+    if not meta_path.is_file():
+        return []
+    out = []
+    for _no, m in read_lines(meta_path, notes):
+        if m.get("phase") == "ml_dispatch":
+            out.append(dict(
+                pid=m.get("pid", 0), epoch=m.get("epoch", 0), n=None,
+                cb=m.get("cb", 0), enc=m.get("enc", 0),
+                pipeline=m.get("pipeline", 0), label=str(m.get("label") or ""),
+                arg_table=m.get("arg_table", 0), heap=m.get("heap", 0),
+                bufs=[],
+            ))
+    return out
 
 
 def read_after(rec: str | Path, notes: list | None = None) -> dict:

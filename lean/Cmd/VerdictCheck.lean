@@ -191,11 +191,17 @@ def answer (j : Json) : Except String Json := do
   | .str "validation" =>
     let msgs ← strs j "messages"
     let kernel := match get j "kernel" with | .str s => s | _ => ""
+    let fns : List String := match get j "functions" with
+      | .arr xs => xs.toList.filterMap fun | .str s => some s | _ => none
+      | _ => []
     let reports := match parseValidation msgs with | [] => [unparsed] | rs => rs
     let (exact, late, sure) := (← boolOf j "exact", ← boolOf j "late", ← boolOf j "sure")
     let mfp ← optBool j "may_form_pointers"
     pure (Json.mkObj [("reports", .arr (reports.map fun r =>
-      reportJson r (validationTier exact late sure mfp kernel r)).toArray)])
+      let tgt := match r.function with
+        | some fn => if fns.contains fn then fn else kernel
+        | none => kernel
+      reportJson r (validationTier exact late sure mfp tgt r)).toArray)])
   | .str "lint" => Lint.answer j
   | .str "barrier-leads" => BarrierLint.answer j
   | .str "sentinel-leads" => SentinelLint.answer j
