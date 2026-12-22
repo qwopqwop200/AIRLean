@@ -1015,32 +1015,54 @@ ARCHIVE = Path(__file__).resolve().parent / "data" / "leandiff.tar.gz"
 _UNPACKED: dict[Path, Path] = {}
 
 
+def _cache_root() -> Path:
+    base = Path(os.environ.get("AIRLEAN_OUT") or (REPO / "out")) / "cache"
+    try:
+        base.mkdir(parents=True, exist_ok=True)
+        return base
+    except OSError:
+        return Path(tempfile.gettempdir())
+
+
+def _ready_matches(dest: Path) -> bool:
+    marker = dest / ".ready"
+    if not marker.is_file():
+        return False
+    try:
+        want = int(marker.read_text(encoding="utf-8").strip())
+    except ValueError:
+        return False
+    return want > 0 and sum(1 for _ in dest.glob("*/case.json")) == want
+
+
 def unpack_archive(archive: Path = ARCHIVE) -> Path:
     """Unpack a `leandiff.tar.gz` archive once per content SHA-256 into a shared cache directory
-    (atomic across parallel pytest-xdist workers)."""
+    (atomic across parallel pytest-xdist workers, outside $TMPDIR so macOS dirhelper cannot
+    purge mtime=1970 archive entries while leaving `.ready` behind)."""
     archive = Path(archive).resolve()
     cached = _UNPACKED.get(archive)
-    if cached is not None and (cached / ".ready").exists():
+    if cached is not None and _ready_matches(cached):
         return cached
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()[:16]
-    dest = Path(tempfile.gettempdir()) / f"airlean-leandiff-{digest}"
-    marker = dest / ".ready"
-    if not marker.exists():
-        tmp = Path(tempfile.gettempdir()) / f"airlean-leandiff-{digest}.tmp-{os.getpid()}-{threading.get_ident()}"
+    root = _cache_root()
+    dest = root / f"airlean-leandiff-{digest}"
+    if not _ready_matches(dest):
+        tmp = root / f"airlean-leandiff-{digest}.tmp-{os.getpid()}-{threading.get_ident()}"
         if tmp.exists():
             shutil.rmtree(tmp, ignore_errors=True)
         tmp.mkdir(parents=True, exist_ok=True)
         try:
             with tarfile.open(archive, "r:gz") as tf:
                 tf.extractall(tmp, filter="data")
-            (tmp / ".ready").write_text("ok\n", encoding="utf-8")
+            n_cases = sum(1 for _ in tmp.glob("*/case.json"))
+            (tmp / ".ready").write_text(f"{n_cases}\n", encoding="utf-8")
             try:
                 os.replace(tmp, dest)
             except OSError:
-                # Another xdist worker finished concurrently
-                if not marker.exists():
+                # Another xdist worker finished concurrently or dest was stale/partial
+                if not _ready_matches(dest):
                     shutil.copytree(tmp, dest, dirs_exist_ok=True)
-                    marker.write_text("ok\n", encoding="utf-8")
+                    (dest / ".ready").write_text(f"{n_cases}\n", encoding="utf-8")
         finally:
             if tmp.exists():
                 shutil.rmtree(tmp, ignore_errors=True)

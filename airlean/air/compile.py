@@ -297,6 +297,36 @@ def compile_metal(path: str | Path | None = None, *, text: str | None = None,
     return out
 
 
+_HAS_METAL_STDLIB = re.compile(r'(?m)^[ \t]*#[ \t]*include[ \t]*[<"]metal_stdlib[>"]')
+
+
+def compile_runtime_metal(text: str, *, std: str | None = None,
+                          fast_math: bool = False, defines=None,
+                          extra_flags: Sequence[str] = (),
+                          out_dir: str | Path | None = None,
+                          sdk: str = "macosx") -> Path:
+    """Compile MSL captured from `MTLDevice newLibraryWithSource:` to textual AIR.
+
+    Apple's runtime Metal compiler implicitly pre-includes `<metal_stdlib>`, whereas the CLI
+    `xcrun metal` compiler does not. When compilation fails on a source that omits
+    `#include <metal_stdlib>`, retry with `-include metal_stdlib` (preserving line numbers).
+    """
+    try:
+        return compile_metal(text=text, std=std, fast_math=fast_math, defines=defines,
+                             extra_flags=extra_flags, out_dir=out_dir, sdk=sdk)
+    except CompileError as first_err:
+        if (first_err.returncode != 1
+                or _HAS_METAL_STDLIB.search(text)
+                or "metal_stdlib" in extra_flags):
+            raise
+        try:
+            return compile_metal(text=text, std=std, fast_math=fast_math, defines=defines,
+                                 extra_flags=[*extra_flags, "-include", "metal_stdlib"],
+                                 out_dir=out_dir, sdk=sdk)
+        except CompileError:
+            raise first_err from first_err.__cause__
+
+
 def _compile_untrusted(flags: list, text: str, include_dirs, stem: str, out: Path,
                        *, sdk: str = "macosx") -> None:
     """compile_metal's compile with --untrusted: the source goes to a new input folder and the
