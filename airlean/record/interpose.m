@@ -2497,6 +2497,103 @@ static void pso_desc_created(id pso, MTLComputePipelineDescriptor *desc, NSStrin
     set_prov(pso, p);
 }
 
+// --------------------------------------------------------------------------- gpuResourceID registry
+// Metal 4 argument tables bind textures, samplers, acceleration structures and function tables by
+// MTLResourceID (64-bit handle). Apple Silicon allocates gpuResourceIDs in separate namespaces per
+// resource kind (e.g. texture #1, acceleration structure #1, and VFT #1 can all have _impl == 1),
+// so each kind gets its own weak map. Entries clean themselves up on resource dealloc via RecRidTag.
+enum {
+    RID_TEX = 0,
+    RID_SMP = 1,
+    RID_ACCEL = 2,
+    RID_VFT = 3,
+    RID_IFT = 4,
+    RID_OTHER = 5,
+    RID_KIND_COUNT = 6,
+};
+static NSMapTable *g_rid_maps[RID_KIND_COUNT];
+static const void *kRidTag = &kRidTag;
+static void hook_texture_class(Class c);
+
+@interface RecRidTag : NSObject {
+@public
+    uint64_t rid;
+    const void *ptr;
+    int kind;
+}
+@end
+@implementation RecRidTag
+- (void)dealloc {
+    uint64_t r = rid;
+    const void *p = ptr;
+    int k = kind;
+    if (!r || k < 0 || k >= RID_KIND_COUNT) return;
+    LOCK;
+    NSMapTable *m = g_rid_maps[k];
+    if (m) {
+        NSNumber *key = @(r);
+        id cur = [m objectForKey:key];
+        if (!cur || (__bridge const void *)cur == p) [m removeObjectForKey:key];
+    }
+    UNLOCK;
+}
+@end
+
+static void register_rid_kind(id obj, int kind) {
+    if (!obj || kind < 0 || kind >= RID_KIND_COUNT) return;
+    if (kind == RID_TEX) hook_texture_class(object_getClass(obj));
+    if (objc_getAssociatedObject(obj, kRidTag)) return;
+    uint64_t rid = 0;
+    @try {
+        if (@available(macOS 13.0, *)) {
+            if ([obj respondsToSelector:@selector(gpuResourceID)]) {
+                MTLResourceID r = [(id<MTLTexture>)obj gpuResourceID];
+                rid = r._impl;
+            }
+        }
+    } @catch (NSException *ex) { return; }
+    if (!rid) return;
+    LOCK;
+    if (!objc_getAssociatedObject(obj, kRidTag)) {
+        if (!g_rid_maps[kind]) g_rid_maps[kind] = [NSMapTable strongToWeakObjectsMapTable];
+        RecRidTag *tag = [RecRidTag new];
+        tag->rid = rid;
+        tag->ptr = (__bridge const void *)obj;
+        tag->kind = kind;
+        objc_setAssociatedObject(obj, kRidTag, tag, OBJC_ASSOCIATION_RETAIN);
+        [g_rid_maps[kind] setObject:obj forKey:@(rid)];
+    }
+    UNLOCK;
+}
+
+static void register_resource_obj(id obj) {
+    if (!obj) return;
+    if ([obj conformsToProtocol:@protocol(MTLTexture)]) {
+        register_rid_kind(obj, RID_TEX);
+    } else if ([obj conformsToProtocol:@protocol(MTLSamplerState)]) {
+        register_rid_kind(obj, RID_SMP);
+    } else if ([obj conformsToProtocol:@protocol(MTLAccelerationStructure)]) {
+        register_rid_kind(obj, RID_ACCEL);
+    } else if ([obj conformsToProtocol:@protocol(MTLVisibleFunctionTable)]) {
+        register_rid_kind(obj, RID_VFT);
+    } else if ([obj conformsToProtocol:@protocol(MTLIntersectionFunctionTable)]) {
+        register_rid_kind(obj, RID_IFT);
+    } else if (![obj conformsToProtocol:@protocol(MTLBuffer)] &&
+               [obj respondsToSelector:@selector(gpuResourceID)]) {
+        register_rid_kind(obj, RID_OTHER);
+    }
+}
+
+static id lookup_rid_kind(uint64_t rid, int kind) {
+    if (!rid || kind < 0 || kind >= RID_KIND_COUNT) return nil;
+    id obj = nil;
+    LOCK;
+    NSMapTable *m = g_rid_maps[kind];
+    if (m) obj = [m objectForKey:@(rid)];
+    UNLOCK;
+    return obj;
+}
+
 // --------------------------------------------------------------------------- function tables
 // Visible function tables: a table made from a pipeline
 // (newVisibleFunctionTableWithDescriptor:) keeps its size and the name of the linked function
@@ -2538,6 +2635,7 @@ static void vft_created(id table, id pso, NSUInteger n) {
     v->uses = [NSMutableArray array];
     objc_setAssociatedObject(table, kVft, v, OBJC_ASSOCIATION_RETAIN);
     hook_vft_class(object_getClass(table));
+    register_rid_kind(table, RID_VFT);
 }
 
 // Entry idx of `table` set to the function of `handle` (nil: cleared).
@@ -2620,6 +2718,12 @@ static void hook_pso_class(Class c) {
         ENTER(_n);
         void *r = ((void *(*)(id, SEL, id))_o)(self, _s, desc);
         if (outer && r) vft_created((__bridge id)r, self, desc.functionCount);
+        LEAVE; return r;
+    });
+    HOOK(c, "newIntersectionFunctionTableWithDescriptor:", ^void *(id self, id desc) {
+        ENTER(_n);
+        void *r = ((void *(*)(id, SEL, id))_o)(self, _s, desc);
+        if (outer && r) register_rid_kind((__bridge id)r, RID_IFT);
         LEAVE; return r;
     });
     HOOK(c, "functionHandleWithFunction:", ^void *(id self, id fn) {
@@ -2943,6 +3047,7 @@ static void set_bytes(id enc, const void *p, NSUInteger len, NSUInteger stride, 
     [e->rtAccels removeObjectForKey:@(idx)];
 }
 static const void *kAccelDesc = &kAccelDesc; // associated NSDictionary geometry capture on MTLAccelerationStructure
+static id<MTLBuffer> lookup_gpu_address(uint64_t v, uint64_t *base);
 
 static NSString *snap_rt_buf_b64(id<MTLBuffer> buf, NSUInteger off, NSUInteger maxLen) {
     if (!buf || buf.storageMode == MTLStorageModePrivate) return nil;
@@ -3296,11 +3401,74 @@ static NSDictionary *capture_accel_desc(id desc) {
         }
         return out;
     }
+    if (@available(macOS 26.0, *)) {
+        if ([desc isKindOfClass:[MTL4PrimitiveAccelerationStructureDescriptor class]]) {
+            MTL4PrimitiveAccelerationStructureDescriptor *pd = (MTL4PrimitiveAccelerationStructureDescriptor *)desc;
+            NSMutableArray *geoms = [NSMutableArray array];
+            for (MTL4AccelerationStructureGeometryDescriptor *gd in pd.geometryDescriptors) {
+                if (![gd isKindOfClass:[MTL4AccelerationStructureTriangleGeometryDescriptor class]]) {
+                    return @{@"kind": @"unsupported_geom"};
+                }
+                MTL4AccelerationStructureTriangleGeometryDescriptor *tg =
+                    (MTL4AccelerationStructureTriangleGeometryDescriptor *)gd;
+                NSUInteger triCount = tg.triangleCount;
+                MTLAttributeFormat vfmt = tg.vertexFormat;
+                NSUInteger vfmtSize = rt_attr_format_size(vfmt);
+                NSUInteger stride = tg.vertexStride ? tg.vertexStride : vfmtSize;
+                if (stride == 0 || vfmtSize == 0) return @{@"kind": @"unsupported_geom"};
+                MTL4BufferRange vr = tg.vertexBuffer;
+                MTL4BufferRange ir = tg.indexBuffer;
+                MTL4BufferRange xr = tg.transformationMatrixBuffer;
+                uint64_t vbase = 0, ibase = 0, xbase = 0;
+                id<MTLBuffer> vbuf = vr.bufferAddress ? lookup_gpu_address(vr.bufferAddress, &vbase) : nil;
+                id<MTLBuffer> ibuf = ir.bufferAddress ? lookup_gpu_address(ir.bufferAddress, &ibase) : nil;
+                NSString *ib64 = nil;
+                NSUInteger vBytes = 0;
+                if (ir.bufferAddress) {
+                    if (!ibuf) return @{@"kind": @"private_buf"};
+                    NSUInteger idxElem = (tg.indexType == MTLIndexTypeUInt16) ? 2 : 4;
+                    NSUInteger iBytes = triCount * 3 * idxElem;
+                    ib64 = snap_rt_buf_b64(ibuf, (NSUInteger)(ir.bufferAddress - ibase), iBytes);
+                    if (!ib64 && triCount > 0) return @{@"kind": @"private_buf"};
+                    vBytes = (vr.length != UINT64_MAX && vr.length > 0) ? (NSUInteger)vr.length : 0;
+                } else {
+                    vBytes = triCount * 3 * stride;
+                }
+                NSString *vb64 = triCount > 0
+                    ? (vbuf ? snap_rt_buf_b64(vbuf, (NSUInteger)(vr.bufferAddress - vbase), vBytes) : nil)
+                    : @"";
+                if (!vb64 && triCount > 0) return @{@"kind": @"private_buf"};
+                NSMutableDictionary *g = [@{
+                    @"triangle_count": @(triCount),
+                    @"vertex_stride": @(stride),
+                    @"vertex_format": @((NSUInteger)vfmt),
+                    @"vertex_b64": vb64 ?: @"",
+                    @"opaque": @(tg.opaque),
+                } mutableCopy];
+                if (ir.bufferAddress) {
+                    g[@"index_type"] = @((NSUInteger)tg.indexType);
+                    g[@"index_b64"] = ib64 ?: @"";
+                }
+                if (xr.bufferAddress) {
+                    if (tg.transformationMatrixLayout != MTLMatrixLayoutColumnMajor) {
+                        return @{@"kind": @"unsupported_geom"};
+                    }
+                    id<MTLBuffer> xbuf = lookup_gpu_address(xr.bufferAddress, &xbase);
+                    NSString *xb64 = xbuf ? snap_rt_buf_b64(xbuf, (NSUInteger)(xr.bufferAddress - xbase), 48) : nil;
+                    if (!xb64) return @{@"kind": @"private_buf"};
+                    g[@"transform_b64"] = xb64;
+                }
+                [geoms addObject:g];
+            }
+            return @{@"kind": @"primitive", @"geometries": geoms};
+        }
+    }
     return @{@"kind": @"unsupported_desc"};
 }
 
 static void record_accel_build(id accel, id desc) {
     if (!accel || !desc) return;
+    register_rid_kind(accel, RID_ACCEL);
     NSDictionary *d = capture_accel_desc(desc);
     if (!d) return;
     LOCK;
@@ -4912,6 +5080,48 @@ static void hook_device_class(Class c) {
         if (r) hook_heap_class(object_getClass((__bridge id)r));
         LEAVE; return r;
     });
+    HOOK(c, "newTextureWithDescriptor:", ^void *(id self, id desc) {
+        ENTER(_n);
+        void *r = ((IMP_oo)_o)(self, _s, desc);
+        if (outer && r) register_rid_kind((__bridge id)r, RID_TEX);
+        LEAVE; return r;
+    });
+    HOOK(c, "newTextureWithDescriptor:iosurface:plane:", ^void *(id self, id desc, void *surf, NSUInteger plane) {
+        ENTER(_n);
+        void *r = ((void *(*)(id, SEL, id, void *, NSUInteger))_o)(self, _s, desc, surf, plane);
+        if (outer && r) register_rid_kind((__bridge id)r, RID_TEX);
+        LEAVE; return r;
+    });
+    HOOK(c, "newSharedTextureWithDescriptor:", ^void *(id self, id desc) {
+        ENTER(_n);
+        void *r = ((IMP_oo)_o)(self, _s, desc);
+        if (outer && r) register_rid_kind((__bridge id)r, RID_TEX);
+        LEAVE; return r;
+    });
+    HOOK(c, "newSharedTextureWithHandle:", ^void *(id self, id h) {
+        ENTER(_n);
+        void *r = ((IMP_oo)_o)(self, _s, h);
+        if (outer && r) register_rid_kind((__bridge id)r, RID_TEX);
+        LEAVE; return r;
+    });
+    HOOK(c, "newSamplerStateWithDescriptor:", ^void *(id self, id desc) {
+        ENTER(_n);
+        void *r = ((IMP_oo)_o)(self, _s, desc);
+        if (outer && r) register_rid_kind((__bridge id)r, RID_SMP);
+        LEAVE; return r;
+    });
+    HOOK(c, "newAccelerationStructureWithSize:", ^void *(id self, NSUInteger sz) {
+        ENTER(_n);
+        void *r = ((void *(*)(id, SEL, NSUInteger))_o)(self, _s, sz);
+        if (outer && r) register_rid_kind((__bridge id)r, RID_ACCEL);
+        LEAVE; return r;
+    });
+    HOOK(c, "newAccelerationStructureWithDescriptor:", ^void *(id self, id desc) {
+        ENTER(_n);
+        void *r = ((IMP_oo)_o)(self, _s, desc);
+        if (outer && r) register_rid_kind((__bridge id)r, RID_ACCEL);
+        LEAVE; return r;
+    });
     HOOK(c, "newResidencySetWithDescriptor:error:", ^void *(id self, id desc, void *err) {
         ENTER(_n);
         void *r = ((IMP_oe)_o)(self, _s, desc, err);
@@ -5120,10 +5330,49 @@ static void hook_buffer_class(Class c) {
         }
         LEAVE;
     });
+    HOOK(c, "newTextureWithDescriptor:offset:bytesPerRow:",
+         ^void *(id self, id desc, NSUInteger off, NSUInteger bpr) {
+        ENTER(_n);
+        void *r = ((void *(*)(id, SEL, id, NSUInteger, NSUInteger))_o)(self, _s, desc, off, bpr);
+        if (outer && r) {
+            register_buffer(self);
+            register_rid_kind((__bridge id)r, RID_TEX);
+        }
+        LEAVE; return r;
+    });
     HOOK(c, "newTensorWithDescriptor:offset:error:", ^void *(id self, id desc, NSUInteger off, void *err) {
         ENTER(_n);
         void *r = ((void *(*)(id, SEL, id, NSUInteger, void *))_o)(self, _s, desc, off, err);
-        if (outer && r) register_buffer(self);
+        if (outer && r) {
+            register_buffer(self);
+            register_rid_kind((__bridge id)r, RID_OTHER);
+        }
+        LEAVE; return r;
+    });
+}
+
+static void hook_texture_class(Class c) {
+    if (!c || !claim(@"texture", c)) return;
+    HOOK(c, "newTextureViewWithPixelFormat:", ^void *(id self, MTLPixelFormat pf) {
+        ENTER(_n);
+        void *r = ((void *(*)(id, SEL, MTLPixelFormat))_o)(self, _s, pf);
+        if (outer && r) register_rid_kind((__bridge id)r, RID_TEX);
+        LEAVE; return r;
+    });
+    HOOK(c, "newTextureViewWithPixelFormat:textureType:levels:slices:",
+         ^void *(id self, MTLPixelFormat pf, MTLTextureType tt, NSRange lv, NSRange sl) {
+        ENTER(_n);
+        void *r = ((void *(*)(id, SEL, MTLPixelFormat, MTLTextureType, NSRange, NSRange))_o)(
+            self, _s, pf, tt, lv, sl);
+        if (outer && r) register_rid_kind((__bridge id)r, RID_TEX);
+        LEAVE; return r;
+    });
+    HOOK(c, "newTextureViewWithPixelFormat:textureType:levels:slices:swizzle:",
+         ^void *(id self, MTLPixelFormat pf, MTLTextureType tt, NSRange lv, NSRange sl, MTLTextureSwizzleChannels sw) {
+        ENTER(_n);
+        void *r = ((void *(*)(id, SEL, MTLPixelFormat, MTLTextureType, NSRange, NSRange, MTLTextureSwizzleChannels))_o)(
+            self, _s, pf, tt, lv, sl, sw);
+        if (outer && r) register_rid_kind((__bridge id)r, RID_TEX);
         LEAVE; return r;
     });
 }
@@ -5162,6 +5411,30 @@ static void hook_heap_class(Class c) {
         }
         LEAVE; return r;
     });
+    HOOK(c, "newTextureWithDescriptor:", ^void *(id self, id desc) {
+        ENTER(_n);
+        void *r = ((IMP_oo)_o)(self, _s, desc);
+        if (outer && r) register_rid_kind((__bridge id)r, RID_TEX);
+        LEAVE; return r;
+    });
+    HOOK(c, "newTextureWithDescriptor:offset:", ^void *(id self, id desc, NSUInteger off) {
+        ENTER(_n);
+        void *r = ((void *(*)(id, SEL, id, NSUInteger))_o)(self, _s, desc, off);
+        if (outer && r) register_rid_kind((__bridge id)r, RID_TEX);
+        LEAVE; return r;
+    });
+    HOOK(c, "newAccelerationStructureWithSize:", ^void *(id self, NSUInteger sz) {
+        ENTER(_n);
+        void *r = ((void *(*)(id, SEL, NSUInteger))_o)(self, _s, sz);
+        if (outer && r) register_rid_kind((__bridge id)r, RID_ACCEL);
+        LEAVE; return r;
+    });
+    HOOK(c, "newAccelerationStructureWithDescriptor:", ^void *(id self, id desc) {
+        ENTER(_n);
+        void *r = ((IMP_oo)_o)(self, _s, desc);
+        if (outer && r) register_rid_kind((__bridge id)r, RID_ACCEL);
+        LEAVE; return r;
+    });
     HOOK(c, "setPurgeableState:", ^NSUInteger(id self, NSUInteger st) {
         ENTER(_n);
         if (outer && (st == MTLPurgeableStateVolatile || st == MTLPurgeableStateEmpty)) {
@@ -5195,6 +5468,8 @@ static void hook_residency_set_class(Class c) {
     HOOK(c, "addAllocation:", ^void(id self, id a) {
         ENTER(_n);
         if (outer && a) {
+            if ([a conformsToProtocol:@protocol(MTLBuffer)]) register_buffer(a);
+            else register_resource_obj(a);
             RecRSet *s = rset_state(self);
             LOCK;
             [s->pendingAdd addObject:a];
@@ -5207,6 +5482,11 @@ static void hook_residency_set_class(Class c) {
     HOOK(c, "addAllocations:count:", ^void(id self, const __unsafe_unretained id *as, NSUInteger n) {
         ENTER(_n);
         if (outer && as && n) {
+            for (NSUInteger i = 0; i < n; i++) {
+                if (!as[i]) continue;
+                if ([as[i] conformsToProtocol:@protocol(MTLBuffer)]) register_buffer(as[i]);
+                else register_resource_obj(as[i]);
+            }
             RecRSet *s = rset_state(self);
             LOCK;
             for (NSUInteger i = 0; i < n; i++)
@@ -7321,7 +7601,9 @@ static void hook_blit_encoder_class(Class c) {
 @public
     uint64_t addr[MAXB];          // 0: nothing bound
     NSUInteger strides[MAXB];
-    NSMutableIndexSet *tex, *samplers, *res;   // textures, sampler states, setResource:atBufferIndex:
+    NSMutableDictionary *texRids;     // NSNumber(idx) -> NSNumber(uint64_t gpuResourceID)
+    NSMutableDictionary *samplerRids; // NSNumber(idx) -> NSNumber(uint64_t gpuResourceID)
+    NSMutableDictionary *resRids;     // NSNumber(idx) -> NSNumber(uint64_t gpuResourceID)
 }
 @end
 @implementation RecAT
@@ -7386,9 +7668,9 @@ static RecAT *at_state(id t) {
     RecAT *a = objc_getAssociatedObject(t, kAT);
     if (!a) {
         a = [RecAT new];
-        a->tex = [NSMutableIndexSet indexSet];
-        a->samplers = [NSMutableIndexSet indexSet];
-        a->res = [NSMutableIndexSet indexSet];
+        a->texRids = [NSMutableDictionary dictionary];
+        a->samplerRids = [NSMutableDictionary dictionary];
+        a->resRids = [NSMutableDictionary dictionary];
         for (int i = 0; i < MAXB; i++) a->strides[i] = NOSTRIDE;
         objc_setAssociatedObject(t, kAT, a, OBJC_ASSOCIATION_RETAIN);
     }
@@ -7401,7 +7683,7 @@ static void at_address(id t, uint64_t addr, NSUInteger stride, NSUInteger idx) {
     LOCK;
     a->addr[idx] = addr;
     a->strides[idx] = stride;
-    [a->res removeIndex:idx];
+    [a->resRids removeObjectForKey:@(idx)];
     UNLOCK;
 }
 // A resource id (nonzero: bound) at index idx: 0 a buffer index, 1 a texture, 2 a sampler.
@@ -7409,10 +7691,13 @@ static void at_resource(id t, int kind, uint64_t rid, NSUInteger idx) {
     RecAT *a = at_state(t);
     if (!a) return;
     LOCK;
-    NSMutableIndexSet *s = kind == 0 ? a->res : kind == 1 ? a->tex : a->samplers;
-    if (rid) [s addIndex:idx];
-    else [s removeIndex:idx];
-    if (kind == 0 && idx < MAXB) a->addr[idx] = 0;
+    NSMutableDictionary *m = kind == 0 ? a->resRids : kind == 1 ? a->texRids : a->samplerRids;
+    if (rid) m[@(idx)] = @(rid);
+    else [m removeObjectForKey:@(idx)];
+    if (kind == 0 && idx < MAXB) {
+        a->addr[idx] = 0;
+        a->strides[idx] = NOSTRIDE;
+    }
     UNLOCK;
 }
 
@@ -7513,17 +7798,34 @@ static void mtl4_encoder_created(id enc, id cb) {
     hook_mtl4_encoder_class(object_getClass(enc));
 }
 // The encoder's bindings at a dispatch: its argument table's addresses mapped to buffers,
-// textures and samplers. Returns the origin words: "mtl4", and why the launch is not modelled.
+// plus textures, samplers, acceleration structures and function tables resolved via gpuResourceID.
+// Returns the origin words: "mtl4", and why the launch is not modelled (if any resource or address
+// could not be unambiguously resolved).
 static NSString *mtl4_bind(id enc, RecEnc *e) {
     RecAT *a = objc_getAssociatedObject(enc, kAT);
     uint64_t addr[MAXB] = {0};
     NSUInteger strides[MAXB];
-    NSIndexSet *tex = nil, *smp = nil;
-    BOOL res = NO, unknown = NO;
+    NSDictionary *texRids = nil, *smpRids = nil, *resRids = nil;
+    BOOL res = NO, unknown = NO, unresolvedTex = NO;
     LOCK;
     for (int i = 0; i < MAXB; i++) { addr[i] = a ? a->addr[i] : 0; strides[i] = a ? a->strides[i] : NOSTRIDE; }
-    if (a) { tex = [a->tex copy]; smp = [a->samplers copy]; res = a->res.count > 0; }
+    if (a) {
+        texRids = a->texRids.count ? [a->texRids copy] : nil;
+        smpRids = a->samplerRids.count ? [a->samplerRids copy] : nil;
+        resRids = a->resRids.count ? [a->resRids copy] : nil;
+    }
     UNLOCK;
+    // Clear prior dispatch non-buffer state so an earlier dispatch on this encoder cannot leak.
+    e->texs = nil;
+    e->texBufs = nil;
+    e->texObjs = nil;
+    e->samplers = nil;
+    e->textures = NO;
+    e->rtSlots = nil;
+    e->rtAccels = nil;
+    e->rtIft = NO;
+    e->tables = NO;
+    objc_setAssociatedObject(e, kVftBind, nil, OBJC_ASSOCIATION_RETAIN);
     for (int i = 0; i < MAXB; i++) {
         e->bufs[i] = nil; e->bytes[i] = nil; e->offs[i] = 0; e->strides[i] = strides[i];
         if (!addr[i]) continue;
@@ -7533,11 +7835,77 @@ static NSString *mtl4_bind(id enc, RecEnc *e) {
         e->bufs[i] = b;
         e->offs[i] = (NSUInteger)(addr[i] - base);
     }
-    e->texs = tex.count ? [NSMutableDictionary dictionary] : nil;
-    for (NSUInteger i = tex.firstIndex; i != NSNotFound; i = [tex indexGreaterThanIndex:i]) e->texs[@(i)] = @{@"index": @(i)};
-    e->samplers = smp.count ? [smp mutableCopy] : nil;
-    e->textures = tex.count || smp.count;
-    if (e->textures) note_unsupported(@"compute textures");
+    if (texRids.count) {
+        e->texs = [NSMutableDictionary dictionaryWithCapacity:texRids.count];
+        for (NSNumber *idxKey in texRids) {
+            NSUInteger idx = idxKey.unsignedIntegerValue;
+            uint64_t rid = [texRids[idxKey] unsignedLongLongValue];
+            id obj = lookup_rid_kind(rid, RID_TEX);
+            if (obj && [obj conformsToProtocol:@protocol(MTLTexture)]) {
+                id<MTLTexture> tex = (id<MTLTexture>)obj;
+                e->texs[idxKey] = texture_dict(tex, idx);
+                id tb = texture_buffer(tex);
+                if (tb) {
+                    if (!e->texBufs) e->texBufs = [NSMutableDictionary dictionary];
+                    e->texBufs[idxKey] = tb;
+                    register_buffer(tb);
+                } else {
+                    id<MTLTexture> rt = root_tex(tex);
+                    if (rt) {
+                        if (!e->texObjs) e->texObjs = [NSMutableDictionary dictionary];
+                        e->texObjs[idxKey] = rt;
+                    }
+                }
+            } else {
+                e->texs[idxKey] = @{@"index": idxKey};
+                unresolvedTex = YES;
+            }
+        }
+    }
+    if (smpRids.count) {
+        e->samplers = [NSMutableIndexSet indexSet];
+        for (NSNumber *idxKey in smpRids) {
+            [e->samplers addIndex:idxKey.unsignedIntegerValue];
+        }
+    }
+    e->textures = (e->texs.count > 0 || e->samplers.count > 0);
+    if (unresolvedTex) note_unsupported(@"compute textures");
+    for (NSNumber *idxKey in resRids) {
+        NSUInteger idx = idxKey.unsignedIntegerValue;
+        uint64_t rid = [resRids[idxKey] unsignedLongLongValue];
+        if (idx >= MAXB) { res = YES; continue; }
+        id accel = lookup_rid_kind(rid, RID_ACCEL);
+        id vft = lookup_rid_kind(rid, RID_VFT);
+        id ift = lookup_rid_kind(rid, RID_IFT);
+        id other = lookup_rid_kind(rid, RID_OTHER);
+        // Only treat a VFT as a candidate for this dispatch if it belongs to this pipeline (or pso unknown).
+        if (vft && e->pso) {
+            RecVft *rv = objc_getAssociatedObject(vft, kVft);
+            if (rv && rv->pso && rv->pso != e->pso) vft = nil;
+        }
+        int matches = (accel != nil) + (vft != nil) + (ift != nil) + (other != nil);
+        if (matches != 1) {
+            res = YES;
+            continue;
+        }
+        if (accel) {
+            if (!e->rtSlots) e->rtSlots = [NSMutableIndexSet indexSet];
+            [e->rtSlots addIndex:idx];
+            LOCK;
+            NSDictionary *cd = objc_getAssociatedObject(accel, kAccelDesc);
+            UNLOCK;
+            if (!e->rtAccels) e->rtAccels = [NSMutableDictionary dictionary];
+            e->rtAccels[idxKey] = cd ?: @{@"kind": @"unknown"};
+        } else if (vft) {
+            vft_bind(e, vft, idx);
+        } else if (ift) {
+            if (!e->rtSlots) e->rtSlots = [NSMutableIndexSet indexSet];
+            [e->rtSlots addIndex:idx];
+            e->rtIft = YES;
+        } else {
+            res = YES;
+        }
+    }
     NSMutableString *w = [NSMutableString stringWithString:@"mtl4"];
     if (res) [w appendString:@" argument-table-resource(unsupported)"];
     if (unknown) [w appendString:@" unknown-gpu-address(unsupported)"];
@@ -7868,13 +8236,21 @@ static void hook_device_mtl4(Class c) {
     HOOK(c, "newTensorWithDescriptor:error:", ^void *(id self, id desc, void *err) {
         ENTER(_n);
         void *r = ((IMP_oe)_o)(self, _s, desc, err);
-        if (outer && r) register_tensor_buffers((__bridge id)r);
+        if (outer && r) {
+            id t = (__bridge id)r;
+            register_tensor_buffers(t);
+            register_rid_kind(t, RID_OTHER);
+        }
         LEAVE; return r;
     });
     HOOK(c, "newTensorWithDescriptor:attachments:error:", ^void *(id self, id desc, id att, void *err) {
         ENTER(_n);
         void *r = ((void *(*)(id, SEL, id, id, void *))_o)(self, _s, desc, att, err);
-        if (outer && r) register_tensor_buffers((__bridge id)r);
+        if (outer && r) {
+            id t = (__bridge id)r;
+            register_tensor_buffers(t);
+            register_rid_kind(t, RID_OTHER);
+        }
         LEAVE; return r;
     });
 }
@@ -8062,10 +8438,12 @@ static void hook_mtl4_queue_class(Class c) {
 
 @interface RecMLEnc : NSObject { @public
     os_unfair_lock lock;
+    __weak RecCB *cb;
     uint64_t cbid;
     uint64_t encid;
     uint64_t pipeid;
     uint64_t argtable;
+    RecAT *at;
     NSString *pipeLabel;
 } @end
 @implementation RecMLEnc @end
@@ -8095,11 +8473,14 @@ static void hook_mtl4_ml_encoder_class(Class c) {
     HOOK(c, "setArgumentTable:", ^void(id self, id tbl) {
         ENTER(_n);
         if (outer) {
+            if (tbl) hook_mtl4_table_class(object_getClass(tbl));
             RecMLEnc *st = objc_getAssociatedObject(self, kState);
             if (st) {
                 uint64_t tid = tbl ? obj_uid(tbl) : 0;
+                RecAT *ats = tbl ? at_state(tbl) : nil;
                 os_unfair_lock_lock(&st->lock);
                 st->argtable = tid;
+                st->at = ats;
                 os_unfair_lock_unlock(&st->lock);
             }
         }
@@ -8110,20 +8491,67 @@ static void hook_mtl4_ml_encoder_class(Class c) {
         ENTER(_n);
         if (outer) {
             RecMLEnc *st = objc_getAssociatedObject(self, kState);
+            RecCB *cb = nil;
+            RecAT *ats = nil;
             uint64_t cbid = 0, encid = 0, pid = 0, tid = 0;
             NSString *lbl = @"";
             if (st) {
+                cb = st->cb;
                 cbid = st->cbid;
                 encid = st->encid;
                 os_unfair_lock_lock(&st->lock);
                 pid = st->pipeid;
                 tid = st->argtable;
+                ats = st->at;
                 lbl = st->pipeLabel ?: @"";
                 os_unfair_lock_unlock(&st->lock);
             }
+            NSMutableArray *bufRefs = [NSMutableArray array];
+            if (ats) {
+                uint64_t addrs[MAXB] = {0};
+                NSDictionary *tRids = nil;
+                LOCK;
+                for (int i = 0; i < MAXB; i++) addrs[i] = ats->addr[i];
+                if (ats->texRids.count) tRids = [ats->texRids copy];
+                UNLOCK;
+                NSMutableSet *seen = [NSMutableSet set];
+                for (int i = 0; i < MAXB; i++) {
+                    if (!addrs[i]) continue;
+                    uint64_t base = 0;
+                    id<MTLBuffer> b = lookup_gpu_address(addrs[i], &base);
+                    if (!b) continue;
+                    if (cb) touch(cb, b);
+                    NSString *bid = buf_id(b);
+                    if (![seen containsObject:bid]) {
+                        [seen addObject:bid];
+                        [bufRefs addObject:bref(b)];
+                    }
+                }
+                for (NSNumber *idxKey in tRids) {
+                    id obj = lookup_rid_kind([tRids[idxKey] unsignedLongLongValue], RID_TEX);
+                    if (!obj || ![obj conformsToProtocol:@protocol(MTLTexture)]) continue;
+                    id tb = texture_buffer((id<MTLTexture>)obj);
+                    if (tb) {
+                        register_buffer(tb);
+                        if (cb) touch(cb, tb);
+                        NSString *bid = buf_id(tb);
+                        if (![seen containsObject:bid]) {
+                            [seen addObject:bid];
+                            [bufRefs addObject:bref(tb)];
+                        }
+                    } else {
+                        id<MTLTexture> rt = root_tex((id<MTLTexture>)obj);
+                        if (rt) [bufRefs addObject:tex_ref(rt)];
+                    }
+                }
+            }
             uint64_t hid = heap ? obj_uid(heap) : 0;
-            emit(@{@"ev": @"ml_dispatch", @"cb": @(cbid), @"enc": @(encid),
-                   @"pipeline": @(pid), @"label": lbl, @"arg_table": @(tid), @"heap": @(hid)});
+            NSMutableDictionary *ev = [@{
+                @"ev": @"ml_dispatch", @"cb": @(cbid), @"enc": @(encid),
+                @"pipeline": @(pid), @"label": lbl, @"arg_table": @(tid), @"heap": @(hid),
+            } mutableCopy];
+            if (bufRefs.count) ev[@"bufs"] = bufRefs;
+            emit(ev);
             write_line(&g_meta, @{@"phase": @"ml_dispatch", @"cb": @(cbid), @"enc": @(encid),
                                   @"pipeline": @(pid), @"label": lbl, @"arg_table": @(tid), @"heap": @(hid)});
         }
@@ -8196,6 +8624,8 @@ static void mtl4_ml_encoder_created(id enc, id cb) {
     hook_mtl4_ml_encoder_class(object_getClass(enc));
     RecCB *s = cb ? objc_getAssociatedObject(cb, kState) : nil;
     RecMLEnc *st = [RecMLEnc new];
+    st->lock = OS_UNFAIR_LOCK_INIT;
+    st->cb = s;
     st->cbid = s ? s->cbid : 0;
     st->encid = obj_uid(enc);
     objc_setAssociatedObject(enc, kState, st, OBJC_ASSOCIATION_RETAIN);
@@ -8474,6 +8904,56 @@ static void hook_mtl4_encoder_class(Class c) {
         ((void (*)(id, SEL, id, id, id, NSInteger, id, id, id, NSInteger))_o)(self, _s, src, so, sd, sp, dst, dor, dd, dp);
         ENC_LEAVE;
     });
+    // ---- acceleration structure build/refit/copy folded into MTL4ComputeCommandEncoder
+    if (@available(macOS 26.0, *)) {
+        HOOK(c, "buildAccelerationStructure:descriptor:scratchBuffer:",
+             ^void(id self, id accel, id desc, MTL4BufferRange scratch) {
+            ENC_ENTER(_n);
+            if (outer) record_accel_build(accel, desc);
+            ((void (*)(id, SEL, id, id, MTL4BufferRange))_o)(self, _s, accel, desc, scratch);
+            ENC_LEAVE;
+        });
+        HOOK(c, "refitAccelerationStructure:descriptor:destination:scratchBuffer:",
+             ^void(id self, id src, id desc, id dst, MTL4BufferRange scratch) {
+            ENC_ENTER(_n);
+            if (outer) record_accel_build(dst ?: src, desc);
+            ((void (*)(id, SEL, id, id, id, MTL4BufferRange))_o)(self, _s, src, desc, dst, scratch);
+            ENC_LEAVE;
+        });
+        HOOK(c, "refitAccelerationStructure:descriptor:destination:scratchBuffer:options:",
+             ^void(id self, id src, id desc, id dst, MTL4BufferRange scratch, NSUInteger opts) {
+            ENC_ENTER(_n);
+            if (outer) record_accel_build(dst ?: src, desc);
+            ((void (*)(id, SEL, id, id, id, MTL4BufferRange, NSUInteger))_o)(self, _s, src, desc, dst, scratch, opts);
+            ENC_LEAVE;
+        });
+        HOOK(c, "copyAccelerationStructure:toAccelerationStructure:", ^void(id self, id src, id dst) {
+            ENC_ENTER(_n);
+            if (outer && src && dst) {
+                register_rid_kind(src, RID_ACCEL);
+                register_rid_kind(dst, RID_ACCEL);
+                LOCK;
+                NSDictionary *cd = objc_getAssociatedObject(src, kAccelDesc);
+                if (cd) objc_setAssociatedObject(dst, kAccelDesc, cd, OBJC_ASSOCIATION_RETAIN);
+                UNLOCK;
+            }
+            ((void (*)(id, SEL, id, id))_o)(self, _s, src, dst);
+            ENC_LEAVE;
+        });
+        HOOK(c, "copyAndCompactAccelerationStructure:toAccelerationStructure:", ^void(id self, id src, id dst) {
+            ENC_ENTER(_n);
+            if (outer && src && dst) {
+                register_rid_kind(src, RID_ACCEL);
+                register_rid_kind(dst, RID_ACCEL);
+                LOCK;
+                NSDictionary *cd = objc_getAssociatedObject(src, kAccelDesc);
+                if (cd) objc_setAssociatedObject(dst, kAccelDesc, cd, OBJC_ASSOCIATION_RETAIN);
+                UNLOCK;
+            }
+            ((void (*)(id, SEL, id, id))_o)(self, _s, src, dst);
+            ENC_LEAVE;
+        });
+    }
 }
 
 // ---- MTL4Compiler: library and pipeline provenance

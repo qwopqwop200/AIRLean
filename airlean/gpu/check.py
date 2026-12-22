@@ -571,10 +571,15 @@ def _masked(data: bytes | None, spans) -> bytes | None:
 
 def _textures_replayable(d: Dispatch) -> bool:
     from airlean.gpu.runner import REPLAY_TEX_TYPES
-    for t in (d.extra or {}).get("textures") or ():
+    ex = d.extra or {}
+    for t in ex.get("textures") or ():
         if not isinstance(t, dict) or t.get("pixel_format") is None or not t.get("width"):
             return False
         if int(t.get("type", 2)) not in REPLAY_TEX_TYPES:
+            return False
+    for s in ex.get("samplers") or ():
+        raw = s.get("index") if isinstance(s, dict) else s
+        if isinstance(raw, bool) or not isinstance(raw, int) or raw < 0:
             return False
     return True
 

@@ -1054,7 +1054,9 @@ def test_metal4_dispatches_are_recorded(tmp_path, capsys):
     assert ds[1].buffer(0).exact() and ds[1].buffer(0).extra.get("snap") == "gpu"
     assert (ds[1].buffer(1).offset, ds[1].buffer(1).exact()) == (16, True)
     assert ds[2].buffer(0).exact()             # the first command buffer completed
-    assert ds[3].extra["textures"] == [{"index": 0}]
+    assert len(ds[3].extra["textures"]) == 1
+    assert ds[3].extra["textures"][0]["index"] == 0
+    assert ds[3].extra["textures"][0]["pixel_format"] == 55 and ds[3].extra["textures"][0]["width"] == 64
     assert not [u for m in load_meta(p) for u in m.get("unsupported") or [] if "not recorded" in u]
     (t,) = load_traces(events_path(p)).values()
     assert t.mtl4 and sum(1 for o in t.ops if o.kind == "dispatch") == 5 and len(t.cbs) == 2 and all(c["mtl4"] and c["q"] for c in t.cbs.values())

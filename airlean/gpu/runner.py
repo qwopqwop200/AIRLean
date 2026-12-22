@@ -543,9 +543,10 @@ def _pipeline(st, lib, d: Dispatch):
     return pso
 
 
-def _bind_tables(Metal, enc, pso, made: dict, d: Dispatch):
-    """Bind d.extra["function_tables"], each made again from the pipeline with its recorded
-    entries. An error text when an entry is not a linked function."""
+def _build_tables(Metal, pso, made: dict, d: Dispatch) -> tuple[str | None, list[tuple[int, object]]]:
+    """Build d.extra["function_tables"], each made again from the pipeline with its recorded
+    entries. Returns `(error_or_none, [(buffer_index, table), ...])`."""
+    out: list[tuple[int, object]] = []
     for t in (d.extra or {}).get("function_tables") or ():
         vd = Metal.MTLVisibleFunctionTableDescriptor.new()
         vd.setFunctionCount_(int(t["size"]))
@@ -555,9 +556,20 @@ def _bind_tables(Metal, enc, pso, made: dict, d: Dispatch):
                 continue
             h = pso.functionHandleWithFunction_(made[name]) if name in made else None
             if h is None:
-                return f"function table at buffer({t['index']}): {name} is not a linked function"
+                return f"function table at buffer({t['index']}): {name} is not a linked function", []
             table.setFunction_atIndex_(h, k)
-        enc.setVisibleFunctionTable_atBufferIndex_(table, int(t["index"]))
+        out.append((int(t["index"]), table))
+    return None, out
+
+
+def _bind_tables(Metal, enc, pso, made: dict, d: Dispatch):
+    """Bind d.extra["function_tables"], each made again from the pipeline with its recorded
+    entries. An error text when an entry is not a linked function."""
+    err, tables = _build_tables(Metal, pso, made, d)
+    if err is not None:
+        return err
+    for idx, table in tables:
+        enc.setVisibleFunctionTable_atBufferIndex_(table, idx)
     return None
 
 
@@ -578,17 +590,22 @@ def _tex_usage(Metal, pf: int, t: dict) -> int:
     return rw
 
 
-def _bind_textures(Metal, dev, enc, d: Dispatch, mtlbufs: dict):
-    """Bind d.extra["textures"]: buffer-backed 2D textures share their replay buffer's bytes;
-    standalone textures (1D, 1DArray, 2D, 2DArray, Cube, CubeArray, 3D, Depth2D, BGRA, sRGB)
-    are allocated with their recorded descriptor (zero-initialized; gpucheck.chained_inputs marks
-    their dispatch inexact so Stage A never promotes unrecorded texels to CONFIRMED)."""
+def _build_textures_and_samplers(
+    Metal, dev, d: Dispatch, mtlbufs: dict
+) -> tuple[str | None, list[tuple[int, object]], list[tuple[int, object]]]:
+    """Construct d.extra["textures"] and d.extra["samplers"] for Metal 3 or Metal 4 binding.
+    Buffer-backed 2D textures share their replay buffer's bytes; standalone textures (1D, 1DArray,
+    2D, 2DArray, Cube, CubeArray, 3D, Depth2D, BGRA, sRGB) are allocated with their recorded
+    descriptor (zero-initialized; gpucheck.chained_inputs marks their dispatch inexact so Stage A
+    never promotes unrecorded texels to CONFIRMED)."""
+    texs: list[tuple[int, object]] = []
+    smps: list[tuple[int, object]] = []
     for t in (d.extra or {}).get("textures") or ():
         if not isinstance(t, dict) or t.get("pixel_format") is None or not t.get("width"):
-            return f"texture {t.get('index') if isinstance(t, dict) else '?'}: missing descriptor metadata"
+            return f"texture {t.get('index') if isinstance(t, dict) else '?'}: missing descriptor metadata", [], []
         ttype = int(t.get("type", 2))
         if ttype not in REPLAY_TEX_TYPES:
-            return f"texture {t.get('index')}: texture type {ttype} cannot replay"
+            return f"texture {t.get('index')}: texture type {ttype} cannot replay", [], []
         pf = int(t["pixel_format"])
         w = max(1, int(t["width"]))
         h = max(1, int(t.get("height", 1)))
@@ -607,7 +624,7 @@ def _bind_textures(Metal, dev, enc, d: Dispatch, mtlbufs: dict):
             tex = buf[0].newTextureWithDescriptor_offset_bytesPerRow_(
                 desc, int(t.get("buffer_offset", 0)), int(t["bytes_per_row"]))
             if tex is None:
-                return f"texture {t.get('index')}: cannot be made from its buffer"
+                return f"texture {t.get('index')}: cannot be made from its buffer", [], []
         else:
             desc = Metal.MTLTextureDescriptor.new()
             desc.setTextureType_(ttype)
@@ -628,14 +645,32 @@ def _bind_textures(Metal, dev, enc, d: Dispatch, mtlbufs: dict):
                 desc.setSwizzle_(Metal.MTLTextureSwizzleChannelsMake(int(sw[0]), int(sw[1]), int(sw[2]), int(sw[3])))
             tex = dev.newTextureWithDescriptor_(desc)
             if tex is None:
-                return f"texture {t.get('index')}: cannot allocate descriptor (type={ttype}, pf={pf})"
-        enc.setTexture_atIndex_(tex, int(t["index"]))
+                return f"texture {t.get('index')}: cannot allocate descriptor (type={ttype}, pf={pf})", [], []
+        texs.append((int(t["index"]), tex))
     for s in (d.extra or {}).get("samplers") or ():
         try:
             idx = int(s["index"]) if isinstance(s, dict) else int(s)
         except (KeyError, TypeError, ValueError):
-            return f"sampler {s!r}: invalid index"
-        enc.setSamplerState_atIndex_(dev.newSamplerStateWithDescriptor_(Metal.MTLSamplerDescriptor.new()), idx)
+            return f"sampler {s!r}: invalid index", [], []
+        sd = Metal.MTLSamplerDescriptor.new()
+        if hasattr(sd, "setSupportArgumentBuffers_"):
+            sd.setSupportArgumentBuffers_(True)
+        smp = dev.newSamplerStateWithDescriptor_(sd)
+        if smp is None:
+            return f"sampler {idx}: cannot allocate sampler state", [], []
+        smps.append((idx, smp))
+    return None, texs, smps
+
+
+def _bind_textures(Metal, dev, enc, d: Dispatch, mtlbufs: dict):
+    """Bind d.extra["textures"] and d.extra["samplers"] onto a Metal 3 compute encoder."""
+    err, texs, smps = _build_textures_and_samplers(Metal, dev, d, mtlbufs)
+    if err is not None:
+        return err
+    for idx, tex in texs:
+        enc.setTexture_atIndex_(tex, idx)
+    for idx, smp in smps:
+        enc.setSamplerState_atIndex_(smp, idx)
     return None
 
 
@@ -658,21 +693,49 @@ def _mtl4_queue(st):
 
 def _execute_mtl4(st, pso, d: Dispatch, groups: dict, mtlbufs: dict, timeout_s: float) -> GpuResult | None:
     """Native Metal 4 MTL4ArgumentTable + MTL4ComputeCommandEncoder replay path.
-    Returns None if the dispatch requires Metal 3 features (bytes_args, textures, function tables)
-    or Metal 4 APIs are unavailable, allowing fallback to the Metal 3 encoder."""
+    Reconstructs buffers, textures, samplers, visible function tables, and acceleration structures
+    into an MTL4ArgumentTable and MTLResidencySet. Returns None if the dispatch requires Metal 3
+    setBytes or Metal 4 APIs are unavailable, allowing fallback to the Metal 3 encoder."""
     Metal, dev = st["Metal"], st["dev"]
     ex = d.extra or {}
-    if d.bytes_args or ex.get("textures") or ex.get("function_tables") or ex.get("samplers") \
-            or ex.get("acceleration_structures"):
+    if d.bytes_args:
         return None
     q = _mtl4_queue(st)
     if q is None or not (hasattr(Metal, "MTL4CommitOptions") and hasattr(q, "commit_count_options_")):
         return None
-    max_idx = max((b.index for bs in groups.values() for b in bs if b.index >= 0), default=-1)
+    terr, texs, smps = _build_textures_and_samplers(Metal, dev, d, mtlbufs)
+    if terr:
+        return GpuResult(status="error", error=terr)
+    with _STATE_LOCK:
+        linked_map = st["linked"].get(id(pso), {})
+    ferr, vfts = _build_tables(Metal, pso, linked_map, d)
+    if ferr:
+        return GpuResult(status="error", error=ferr)
+    accels: list[tuple[int, object]] = []
+    child_blases: list[object] = []
+    rt_keep: list[object] = []
+    if ex.get("acceleration_structures"):
+        from airlean.gpu import raytrace
+        rerr, accels, child_blases, rt_keep = raytrace.build_metal_accel_structures(Metal, dev, _queue(st), d)
+        if rerr:
+            return GpuResult(status="error", error=rerr)
+    buf_indices = [b.index for bs in groups.values() for b in bs if b.index >= 0]
+    buf_indices.extend(idx for idx, _ in vfts)
+    buf_indices.extend(idx for idx, _ in accels)
+    max_buf_idx = max(buf_indices, default=-1)
+    max_tex_idx = max((idx for idx, _ in texs), default=-1)
+    max_smp_idx = max((idx for idx, _ in smps), default=-1)
+    # Metal 4 MTL4ArgumentTableDescriptor hardware slot limits: 31 buffers, 128 textures, 16 samplers.
+    if max_buf_idx >= 31 or max_tex_idx >= 128 or max_smp_idx >= 16:
+        return None
     has_strides = any((b.extra or {}).get("attribute_stride") is not None
                       for bs in groups.values() for b in bs if b.index >= 0)
     atd = Metal.MTL4ArgumentTableDescriptor.new()
-    atd.setMaxBufferBindCount_(max(1, max_idx + 1))
+    atd.setMaxBufferBindCount_(max(1, max_buf_idx + 1))
+    if texs:
+        atd.setMaxTextureBindCount_(max_tex_idx + 1)
+    if smps:
+        atd.setMaxSamplerStateBindCount_(max_smp_idx + 1)
     if has_strides and hasattr(atd, "setSupportAttributeStrides_"):
         atd.setSupportAttributeStrides_(True)
     at, err = dev.newArgumentTableWithDescriptor_error_(atd, None)
@@ -683,6 +746,14 @@ def _execute_mtl4(st, pso, d: Dispatch, groups: dict, mtlbufs: dict, timeout_s: 
         return GpuResult(status="error", error=f"MTLResidencySet creation failed: {err}")
     for _key, (buf, _mv) in mtlbufs.items():
         rs.addAllocation_(buf)
+    for _idx, tex in texs:
+        rs.addAllocation_(tex)
+    for _idx, vft in vfts:
+        rs.addAllocation_(vft)
+    for _idx, accel in accels:
+        rs.addAllocation_(accel)
+    for blas in child_blases:
+        rs.addAllocation_(blas)
     rs.commit()
     alloc = dev.newCommandAllocator()
     cb = dev.newCommandBuffer()
@@ -701,6 +772,14 @@ def _execute_mtl4(st, pso, d: Dispatch, groups: dict, mtlbufs: dict, timeout_s: 
                 at.setAddress_attributeStride_atIndex_(base_addr + int(b.offset), int(stride), int(b.index))
             else:
                 at.setAddress_atIndex_(base_addr + int(b.offset), int(b.index))
+    for idx, tex in texs:
+        at.setTexture_atIndex_(tex.gpuResourceID(), idx)
+    for idx, smp in smps:
+        at.setSamplerState_atIndex_(smp.gpuResourceID(), idx)
+    for idx, vft in vfts:
+        at.setResource_atBufferIndex_(vft.gpuResourceID(), idx)
+    for idx, accel in accels:
+        at.setResource_atBufferIndex_(accel.gpuResourceID(), idx)
     for idx, ln in (d.threadgroup_memory or {}).items():
         enc.setThreadgroupMemoryLength_atIndex_(int(ln), int(idx))
     g = Metal.MTLSizeMake(*[int(x) for x in d.grid])
@@ -733,6 +812,9 @@ def _execute_mtl4(st, pso, d: Dispatch, groups: dict, mtlbufs: dict, timeout_s: 
         return GpuResult(status="timeout", error=f"Metal 4 command buffer not complete after {timeout_s}s")
     if not fb_done.wait(min(1.0, max(0.05, float(timeout_s)))):
         return GpuResult(status="error", error="Metal 4 commit feedback did not report command buffer status")
+    # Keep non-buffer GPU objects alive through completion.
+    _keep_alive = (texs, smps, vfts, accels, child_blases, rt_keep, rs, at, alloc)
+    del _keep_alive
     msgs: list[str] = []
     if hasattr(cb, "logs"):
         try:

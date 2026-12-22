@@ -1893,6 +1893,40 @@ def completed_command_buffers(rec: str | Path) -> set[tuple[int, int, int]]:
     return done
 
 
+def ml_dispatches(rec: str | Path, notes: list | None = None) -> list[dict]:
+    """Metal 4 `MTL4MachineLearningCommandEncoder` dispatch records from `<rec>.events.jsonl`
+    (falling back to `<rec>.meta.jsonl` when no events file is present). Each record preserves
+    pipeline, label, argument table, intermediates heap, command buffer, encoder, and any bound
+    buffers so callers can inspect ML encoder work and inter-dispatch ordering."""
+    ev_path = Path(str(rec) + ".events.jsonl")
+    if ev_path.is_file():
+        out = []
+        for _no, e in read_lines(ev_path, notes):
+            if e.get("ev") == "ml_dispatch":
+                out.append(dict(
+                    pid=e.get("pid", 0), epoch=e.get("epoch", 0), n=e.get("n", 0),
+                    cb=e.get("cb", 0), enc=e.get("enc", 0),
+                    pipeline=e.get("pipeline", 0), label=str(e.get("label") or ""),
+                    arg_table=e.get("arg_table", 0), heap=e.get("heap", 0),
+                    bufs=list(e.get("bufs") or ()),
+                ))
+        return out
+    meta_path = Path(str(rec) + ".meta.jsonl")
+    if not meta_path.is_file():
+        return []
+    out = []
+    for _no, m in read_lines(meta_path, notes):
+        if m.get("phase") == "ml_dispatch":
+            out.append(dict(
+                pid=m.get("pid", 0), epoch=m.get("epoch", 0), n=None,
+                cb=m.get("cb", 0), enc=m.get("enc", 0),
+                pipeline=m.get("pipeline", 0), label=str(m.get("label") or ""),
+                arg_table=m.get("arg_table", 0), heap=m.get("heap", 0),
+                bufs=[],
+            ))
+    return out
+
+
 def read_after(rec: str | Path, notes: list | None = None) -> dict:
     """Dispatch.key() -> {buffer index -> bytes | None} from `<rec>.after.jsonl` (empty when
     missing): buffer contents when the dispatch's command buffer completed. Supports both

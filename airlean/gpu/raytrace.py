@@ -997,25 +997,39 @@ def _build_one_accel(Metal, dev, queue, desc: dict[str, Any], keep: list[Any], c
     return accel
 
 
-def bind_metal_accel_structures(Metal, dev, queue, enc, d: Dispatch) -> tuple[str | None, list[Any]]:
-    """Build and bind every recorded MTLAccelerationStructure of `d` onto compute encoder `enc`.
-    Returns `(error_or_none, keep_alive_objects)`."""
+def build_metal_accel_structures(
+    Metal, dev, queue, d: Dispatch
+) -> tuple[str | None, list[tuple[int, Any]], list[Any], list[Any]]:
+    """Build every recorded MTLAccelerationStructure of `d` on `dev`.
+    Returns `(error_or_none, [(buffer_index, accel), ...], child_blases, keep_alive_objects)`."""
     accels = (d.extra or {}).get("acceleration_structures") or ()
     if not accels:
-        return None, []
+        return None, [], [], []
     if not dev.supportsRaytracing():
-        return "Metal device does not support raytracing", []
+        return "Metal device does not support raytracing", [], [], []
+    bound: list[tuple[int, Any]] = []
     keep: list[Any] = []
     child_blases: list[Any] = []
     try:
         for entry in accels:
             idx = int(entry["index"])
             accel = _build_one_accel(Metal, dev, queue, entry["descriptor"], keep, child_blases)
-            enc.setAccelerationStructure_atBufferIndex_(accel, idx)
-        for blas in child_blases:
-            enc.useResource_usage_(blas, Metal.MTLResourceUsageRead)
+            bound.append((idx, accel))
     except Exception as exc:
-        return f"acceleration structure replay setup failed: {exc}", keep
+        return f"acceleration structure replay setup failed: {exc}", [], [], keep
+    return None, bound, child_blases, keep
+
+
+def bind_metal_accel_structures(Metal, dev, queue, enc, d: Dispatch) -> tuple[str | None, list[Any]]:
+    """Build and bind every recorded MTLAccelerationStructure of `d` onto compute encoder `enc`.
+    Returns `(error_or_none, keep_alive_objects)`."""
+    err, bound, child_blases, keep = build_metal_accel_structures(Metal, dev, queue, d)
+    if err is not None:
+        return err, keep
+    for idx, accel in bound:
+        enc.setAccelerationStructure_atBufferIndex_(accel, idx)
+    for blas in child_blases:
+        enc.useResource_usage_(blas, Metal.MTLResourceUsageRead)
     return None, keep
 
 
