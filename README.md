@@ -3,6 +3,7 @@
 </p>
 
 <p align="center">
+  <a href="https://pypi.org/project/airlean/"><img alt="PyPI" src="https://img.shields.io/pypi/v/airlean.svg"></a>
   <a href="https://github.com/qwopqwop200/AIRLean/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/qwopqwop200/AIRLean/actions/workflows/ci.yml/badge.svg"></a>
   <a href="https://github.com/qwopqwop200/AIRLean/actions/workflows/lean.yml"><img alt="Lean" src="https://github.com/qwopqwop200/AIRLean/actions/workflows/lean.yml/badge.svg"></a>
   <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue.svg"></a>
@@ -31,24 +32,34 @@
 
 ## Quick start
 
-**Prerequisites:** Apple Silicon Mac on **macOS 15+** with Xcode's Metal toolchain, a non-system Python 3.11+ (uv, Homebrew, or conda — `/usr/bin/python3` is SIP-protected), and [elan](https://github.com/leanprover/elan) (`brew install elan-init`).
-
-> No PyPI release is published yet — install from a source checkout below. Once `v1.0.0` is tagged (via `.github/workflows/release.yml`), `uv pip install airlean` / `pip install airlean` will install a `macosx_15_0_arm64` wheel bundling `airlean-bin` and CaDiCaL with no `elan` needed.
+**Prerequisites:** Apple Silicon Mac on **macOS 15+** with Xcode's Metal toolchain and a non-system Python 3.11+ (uv, Homebrew, or conda — `/usr/bin/python3` is SIP-protected). The `macosx_15_0_arm64` PyPI wheel bundles prebuilt `airlean-bin` and CaDiCaL — **no `elan` or Lean build required**.
 
 ```bash
 # 1. Install the Metal toolchain (skip if `xcrun metal --version` already works)
 xcodebuild -downloadComponent MetalToolchain
 
-# 2. Clone and build from source (first `airlean setup --lean` builds ~193k lines / 285 Lean files, ~1.4 GB in lean/.lake)
-git clone https://github.com/qwopqwop200/AIRLean && cd AIRLean
+# 2. Install the prebuilt wheel from PyPI (no elan / Lean build needed)
 uv venv --python 3.12 .venv && source .venv/bin/activate
-uv pip install -e . mlx          # add `torch` to check PyTorch programs
-airlean setup --lean
+uv pip install airlean mlx       # or `pip install airlean`; add `torch` for PyTorch programs
 
 # 3. Verify your host and run the guided demo
 airlean doctor --probes
 airlean demo
 ```
+
+<details>
+<summary><strong>Install from source (contributors / development)</strong></summary>
+
+Requires [elan](https://github.com/leanprover/elan) (`brew install elan-init`). The first `airlean setup --lean` builds ~193k lines / 285 Lean files (~1.4 GB in `lean/.lake`).
+
+```bash
+git clone https://github.com/qwopqwop200/AIRLean && cd AIRLean
+uv venv --python 3.12 .venv && source .venv/bin/activate
+uv pip install -e ".[test]" mlx
+airlean setup --lean
+```
+
+</details>
 
 `airlean doctor --probes` finishes with `all checks passed` on a tested build (or `0 failed, 1 warning(s)` with a `tested build` note on other Apple Silicon chips/OS builds; see [troubleshooting](docs/usage.md#troubleshooting)).
 
