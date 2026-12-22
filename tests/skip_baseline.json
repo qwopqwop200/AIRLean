@@ -52,6 +52,7 @@
     "tests/fuzz/test_metamorphic.py::test_write_meta_repro_is_valid_python",
     "tests/sem/test_nan_origin.py::test_compare_modules_blames_the_module_not_its_successors",
     "tests/sem/test_nan_origin.py::test_nan_watch_names_the_tensors_and_restores_the_step",
+    "tests/sem/test_sem_tensor_slice.py::test_metal41_compiled_slice_copy_u64_constant_private_null_buggy_fixed",
     "tests/sem/test_tensor_bit_exact.py::test_exact_matmul2d_u8_u8_i32_downstream_oob_metal41_compile",
     "tests/fuzz/test_scheduled.py::test_selfcov_counts_lines_run_in_the_pytest_process",
     "tests/fuzz/test_scheduled.py::test_selfcov_fails_on_unexpected_skip",
