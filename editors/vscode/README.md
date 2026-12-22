@@ -1,0 +1,73 @@
+# AIRLean for VS Code & Cursor
+
+Inline diagnostics, entry-point CodeLens, Lean 4 witness hover cards, and advisory Quick Fixes for Apple Metal (`.metal`) shaders using [AIRLean](../../README.md).
+
+## Features
+
+- **Inline Diagnostics**: Loads AIRLean JSON (`findings-v1.json`) and SARIF 2.1.0 (`*.sarif`) reports and maps `DEFINITE` / `CONFIRMED` findings to editor errors and `SUSPECT` findings to warnings.
+- **Auto-Watch**: Watches `findings.json` and `*.sarif` files in your workspace so diagnostics refresh automatically whenever you re-run `airlean check`, `airlean analyze`, or `airlean kernel`.
+- **Metal Entry-Point CodeLens**: Places a `Check with AIRLean` action above every `kernel`, `vertex`, `fragment`, `mesh`, and `object` function in `.metal` files.
+- **Witness Hover Cards**: Hovering over a diagnostic shows the finding tier, bug kind, CWE, witness threadgroup and lane/thread coordinates, partner thread (for races), memory address/offset, AIR line, and Lean verification status.
+- **Advisory Quick Fixes**: Offers Quick Fix code actions to apply structured/unified-diff fixes cleanly or inspect Lean Stage B-verified advisory patches from `airlean explain --patch`.
+
+## Requirements
+
+- macOS on Apple silicon with Xcode / Metal toolchain and `airlean` installed (see the [AIRLean setup guide](../../docs/usage.md)).
+- VS Code `^1.85.0` or Cursor.
+
+## Installation
+
+### Run from Source (Extension Development Host)
+
+```bash
+cd editors/vscode
+npm install
+npm run compile
+```
+
+1. Open `editors/vscode` in VS Code or Cursor.
+2. Press `F5` (Run Extension) to launch an Extension Development Host with AIRLean active.
+
+### Package & Install a Local `.vsix`
+
+```bash
+cd editors/vscode
+npm install
+npm run compile
+npx @vscode/vsce package
+code --install-extension airlean-0.1.0.vsix      # VS Code
+# or:
+cursor --install-extension airlean-0.1.0.vsix    # Cursor
+```
+
+## Commands
+
+| Command | Title | Description |
+|---|---|---|
+| `airlean.checkKernel` | **AIRLean: Check Kernel** | Run `airlean kernel` on a specific Metal entry point (invoked by CodeLens or Command Palette). |
+| `airlean.checkFile` | **AIRLean: Check Current File** | Run `airlean kernel` across all Metal entry points in the active `.metal` file. |
+| `airlean.loadFindings` | **AIRLean: Load Findings / SARIF** | Open and load an AIRLean `findings.json` or `*.sarif` report into the Problems panel. |
+| `airlean.applyPatch` | **AIRLean: Apply Suggested Fix** | Apply a structured/unified-diff fix or display a Stage B-verified advisory AIR patch. |
+
+## Settings
+
+| Setting | Default | Description |
+|---|---|---|
+| `airlean.executablePath` | `"airlean"` | Path to the `airlean` CLI executable (for example `.venv/bin/airlean`). |
+| `airlean.findingsPaths` | `["**/findings.json", "**/*.sarif", "**/*.sarif.json"]` | Workspace glob patterns watched for AIRLean findings and SARIF reports. |
+| `airlean.autoWatch` | `true` | Automatically watch `airlean.findingsPaths` and reload diagnostics on change. |
+| `airlean.extraArgs` | `[]` | Extra CLI arguments forwarded to `airlean kernel` (such as `--spec`, `--buf`, `-I`, or `-D`). |
+| `airlean.defaultGrid` | `"64"` | Default `--grid` dimensions when checking a kernel without a launch spec. |
+| `airlean.defaultThreadgroup` | `"32"` | Default `--threadgroup` dimensions when checking a kernel without a launch spec. |
+
+> **Tip:** Place a `<name>.airlean.json` launch spec beside `<name>.metal` (matching `airlean kernel --spec`) so one-click CodeLens checks use your exact grid, threadgroup, and buffer definitions automatically.
+
+## Development & Tests
+
+```bash
+cd editors/vscode
+npm install
+npm test
+```
+
+See [docs/findings.md](../../docs/findings.md) for tier semantics (`CONFIRMED`, `DEFINITE`, `SUSPECT`) and [docs/custom-kernels.md](../../docs/custom-kernels.md) for `airlean kernel` options.
