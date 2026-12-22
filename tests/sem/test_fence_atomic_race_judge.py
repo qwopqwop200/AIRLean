@@ -315,6 +315,15 @@ def _run(tmp_path: Path, kernel: str, *, grid=(2, 1, 1), tpt=(32, 1, 1), bufs=No
     )
     rec = tmp_path / f"{kernel}.jsonl"
     rec.write_text(d.to_json() + "\n", encoding="utf-8")
+    # Tag the synthetic recording with a validated Apple9 build so cross-TG relaxed-flag
+    # hardware-profile gating is deterministic even on paravirtual/non-Apple9 CI hosts.
+    Path(f"{rec}.meta.jsonl").write_text(
+        json.dumps({
+            "phase": "start",
+            "env": {"gpu_family": "Apple9", "macos": "27.2", "macos_build": "26B123", "gpu": "Apple M4 Pro"},
+        }) + "\n",
+        encoding="utf-8",
+    )
     if std_supported("metal4.1"):
         res = run_pipeline([d], rec, Options(gpu=False, hazard=False, workers=1))
     else:
