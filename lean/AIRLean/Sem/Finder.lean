@@ -6,6 +6,7 @@ import AIRLean.Sem.CollSh
 import AIRLean.Sem.Sparse
 import AIRLean.Sem.Tensor
 import AIRLean.Sem.Texture
+import AIRLean.Sem.Raytracing
 import AIRLean.Sem.DiffExec
 import AIRLean.Sem.WitTrace
 import AIRLean.Sem.PerfFacts
@@ -189,6 +190,8 @@ structure Cfg where
   /-- Function constant globals: allocation id -> whether defined in `MTLFunctionConstantValues`
   (used by `air.is_function_constant_defined`). -/
   fcDefined : Std.HashMap Nat Bool := {}
+  /-- Raytracing acceleration-structure handle allocation ids (`Sem.Raytracing`). -/
+  rtHandles : Std.HashSet Nat := {}
   /-- Lines of the instructions with a `ptrtoint` constant operand (`LeanEval.ptrLines`): the
   interpreter's address of a global is tainted (`Machine.const_expr`), so is their result. -/
   ptrLines : Std.HashSet Nat := {}
@@ -1106,7 +1109,7 @@ def valEq : Val → Val → Bool
 /-- `loops._IMPURE`. -/
 def impure : List String :=
   ["barrier", "fence", "simd", "quad", "atomic", "wg.", "texture", "sample", "read", "write",
-   "get_", "tensor", "matrix", "printf", "trap", "imageblock"]
+   "get_", "tensor", "matrix", "printf", "trap", "imageblock", "intersect"]
 
 /-- The allocation (key) a pointer of the proof reaches, and its address space (`loops._alloc`,
 `_store`); `.error` for a null or raw address. -/
@@ -2163,6 +2166,16 @@ def fnextCall (nextF go : FT → MemShs → Acc → Res) (ft : FT) (ins : PI) (e
     else if name.startsWith "air.simdgroup_matrix_8x8_load" then fnextMatLoad c nextF ft ins ty args line ms fs
     else if name.startsWith "air.simdgroup_matrix_8x8_store" then fnextMatStore c go ft ins args line ms fs
     else if args.any (Texture.isHandle c.tex) then fnextTexCall c go ft ins name ty args line ms fs
+    else if Raytracing.isHandleCall name then
+      match Raytracing.checkNoCustomIft c.rtHandles name args with
+      | .error why => fail why ms fs
+      | .ok () =>
+        if name.startsWith "air.reset_intersection_query." then
+          go (answer ft none) ms fs
+        else
+          match c.zero ty with
+          | .ok z => go (answer (setDst ft (.one { lvl := .apx })) (some z)) ms fs
+          | .error f => fail (faultText f) ms fs
     else if name.startsWith "air.is_function_constant_defined" then
       match (args[0]? : Option Val) with
       | some (.ptr _ q) => match c.fcDefined.get? q.alloc with

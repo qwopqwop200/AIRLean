@@ -1028,7 +1028,10 @@ def MD.rawText : MD → String
 
 def kindKeys : List (String × ArgKind) :=
   [("air.buffer", .buffer), ("air.indirect_buffer", .buffer), ("air.threadgroup", .threadgroup),
-   ("air.texture", .texture), ("air.sampler", .sampler)]
+   ("air.texture", .texture), ("air.sampler", .sampler),
+   ("air.primitive_acceleration_structure", .raytracing),
+   ("air.instance_acceleration_structure", .raytracing),
+   ("air.intersection_function_table", .raytracing)]
 
 def builtins : List String :=
   ["air.thread_position_in_grid", "air.thread_position_in_threadgroup",

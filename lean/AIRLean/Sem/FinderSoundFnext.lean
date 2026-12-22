@@ -1668,6 +1668,15 @@ theorem fnextCall_resOK {P : Fnd → Prop} (hR : RuleOK P) {c : Cfg}
     apply ite_resOK (fun _ => fnextMatStore_resOK hR hgo hft hfs); intro _
     apply ite_resOK (fun _ => fnextTexCall_resOK hR hgo hft hfs); intro _
     apply ite_resOK (fun _ => by
+      cases Raytracing.checkNoCustomIft c.rtHandles name args with
+      | error _ => exact fail_resOK hfs
+      | ok _ =>
+        dsimp only
+        apply ite_resOK (fun _ => hgo _ ms _ hft.answer_ok hfs); intro _
+        cases c.zero ty with
+        | ok _ => exact hgo _ ms _ (hft.setDst_ok.answer_ok) hfs
+        | error _ => exact fail_resOK hfs); intro _
+    apply ite_resOK (fun _ => by
       cases (args[0]? : Option Val) with
       | some v0 =>
         cases v0 with

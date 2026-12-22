@@ -192,7 +192,7 @@ def global (g : GlobalVar) : String :=
 
 def argKind : ArgKind → String
   | .buffer => "buffer" | .builtin => "builtin" | .threadgroup => "threadgroup"
-  | .texture => "texture" | .sampler => "sampler" | .other => "other"
+  | .texture => "texture" | .sampler => "sampler" | .raytracing => "raytracing" | .other => "other"
 
 def kernel (k : KernelInfo) : Array String :=
   #["kernel @" ++ q k.name ++ " mwg " ++ optNat k.maxWorkGroupSize] ++ k.args.toArray.map fun a =>

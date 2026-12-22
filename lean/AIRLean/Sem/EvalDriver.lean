@@ -138,6 +138,8 @@ structure Setup where
   genGlobals : Array Nat := #[]
   /-- Function constant global allocation id -> whether defined in `function_constants`. -/
   fcDefined : Std.HashMap Nat Bool := {}
+  /-- Raytracing acceleration-structure handle allocation ids (`Sem.Raytracing`). -/
+  rtHandles : Std.HashSet Nat := {}
   /-- Sparse buffers (`Sem.Sparse`), by allocation id (whose `Mem` allocation is empty), and the
   pages the interpreter may fill in all (`limit`). -/
   sparse : Std.HashMap Nat Sparse.Spec := {}
@@ -306,6 +308,15 @@ def setupArgs (files : Files) (case : Json) (mod : Module) (L : Layout) (kfn : F
     | .builtin => args := args.set! ka.index (.builtin (ka.builtin.getD "") (L.resolve p.ty))
     | .sampler => pure ()
     | .texture => pure ()   -- `setupTextures`
+    | .raytracing =>
+      let idx := ka.location.getD 0
+      let as := match L.resolve p.ty with | .ptr _ as => as | _ => 1
+      let isAccel := ka.raw.any fun s =>
+        s == "air.primitive_acceleration_structure" || s == "air.instance_acceleration_structure"
+      let (s', q) := newAlloc s (.buffer idx) as 0 (some .empty) (name := s!"raytracing({idx})")
+        (pyName := s!"raytracing({idx}) '{ka.name}'")
+      s := if isAccel then { s' with rtHandles := s'.rtHandles.insert q.alloc } else s'
+      args := args.set! ka.index (.val (.ptr as q))
     | .other => if !ka.unused then unsupported s!"kernel argument kind of {ka.name}"
   for ka in bufs do
     let p := params[ka.index]!
@@ -1051,8 +1062,8 @@ def readCase (dir : System.FilePath) : E (Json × Files × Module × Json × Air
   let (key, mod) ← parseAir (dir / (← str case "air")) (← str case "kernel")
   pure (case, fun k => IO.FS.readBinFile (dir / k), mod, .null, key)
 
-/-- Build concrete + fast-div + math-table + texture-sampler `Ops` for `(L, ftz, rcp?, math?)`. -/
-def makeOps (L : Layout) (ftz : Bool) (rcp? : Option ByteArray) (math? : Option MathTab.Tab) :
+/-- Build concrete + fast-div + math-table + texture-sampler + raytracing `Ops` for `(mod, L, ftz, rcp?, math?)`. -/
+def makeOps (mod : Module) (L : Layout) (ftz : Bool) (rcp? : Option ByteArray) (math? : Option MathTab.Tab) :
     Ops Concrete.Priv :=
   let ops := FastGep.ops L ftz   -- `Concrete.ops` (`FastGep.ops_gep`)
   let ops := match rcp? with
@@ -1066,8 +1077,9 @@ def makeOps (L : Layout) (ftz : Bool) (rcp? : Option ByteArray) (math? : Option 
   let ops := match math? with
     | some t => MathTab.ops t ftz ops
     | none => ops
-  -- `air.get_read_sampler()`: the interpreter's 0 (`texture.make`)
-  AIRLean.Check.Texture.samplerOps ops
+  -- `air.get_read_sampler()` and local raytracing intrinsics (`air.get_null_intersection_function_table`,
+  -- `air.*_intersection_query.*`)
+  Raytracing.rtOps (fun ty => Eval.build mod zeroLeaf 32 ty) (AIRLean.Check.Texture.samplerOps ops)
 
 def load (dir : System.FilePath) (rcp? : Option ByteArray := none)
     (math? : Option MathTab.Tab := none) : E Case := do
@@ -1081,7 +1093,7 @@ def load (dir : System.FilePath) (rcp? : Option ByteArray := none)
   let L := match cached? with
     | some p => p.L
     | none => Layout.ofModule mod
-  let ops := makeOps L ftz rcp? math?
+  let ops := makeOps mod L ftz rcp? math?
   let some kfn := mod.function? kernel | unsupported s!"kernel {kernel} not defined"
   let some ki := mod.kernels.find? (·.name == kernel) | unsupported s!"kernel {kernel} not in !air.kernel"
   let s ← setupGlobals mod L ops (← fld case "function_constants") {}
@@ -1875,9 +1887,9 @@ def buildWorkerCfg (mod : Module) (kernel : String) (ftz : Bool) (nax : Bool)
     (stores : Std.HashMap Nat (String × Option Nat)) (annotated : Std.HashSet Nat)
     (pl : Std.HashSet Nat) (st : Stored) (written : Option (Array Finder.WRoot))
     (volatile : Std.HashSet Nat) (unbound : Std.HashMap Nat Nat)
-    (fcDefined : Std.HashMap Nat Bool) : Finder.Cfg :=
+    (fcDefined : Std.HashMap Nat Bool) (rtHandles : Std.HashSet Nat) : Finder.Cfg :=
   let L := Layout.ofModule mod
-  let ops := makeOps L ftz rcp? math?
+  let ops := makeOps mod L ftz rcp? math?
   let gv (n : String) : Option Val :=
     globals.get? n <|> (if (mod.function? n).isSome then some (.ptr 0 Ptr.null) else none)
   let prog0 := flatGeps L (Eval.prepare ops mod gv)
@@ -1899,6 +1911,7 @@ def buildWorkerCfg (mod : Module) (kernel : String) (ftz : Bool) (nax : Bool)
   let volL : Std.HashSet Nat := volatile.fold (fun s k => s.insert k) {}
   let unbL : Std.HashMap Nat Nat := unbound.fold (fun m k v => m.insert k v) {}
   let fcL : Std.HashMap Nat Bool := fcDefined.fold (fun m k v => m.insert k v) {}
+  let rtL : Std.HashSet Nat := rtHandles.fold (fun s k => s.insert k) {}
   let rawExact (p : Int) : Bool := st.nonres.any (fun (lo, hi) => lo ≤ p && p < hi) || (st.at? p).isSome
   let env : Monitor.Env Concrete.Priv :=
     { layout := L, global? := gv, extent? := (extL.get? ·), store? := (stL.get? ·),
@@ -1914,7 +1927,7 @@ def buildWorkerCfg (mod : Module) (kernel : String) (ftz : Bool) (nax : Bool)
     shared := infoL, zero := fun ty => Eval.build mod zeroLeaf 32 ty,
     annotated := annL, ctlSync := RaceDet.ctlSync mod mp, ptrLines := plL,
     gpu := st.at?, view := (st.views.get? ·), written, volatile := volL,
-    tex := #[], dx := none, unbound := unbL, fcDefined := fcL, nax, kfn := (q.find? kernel).getD 0 }
+    tex := #[], dx := none, unbound := unbL, fcDefined := fcL, rtHandles := rtL, nax, kfn := (q.find? kernel).getD 0 }
 
 /-- Run a contiguous chunk of threadgroups on a worker's thread-local `cfg`. -/
 def runParChunk (cfg : Finder.Cfg) (s : Setup) (args : Array Arg) (gs : GroupSpec)
@@ -2131,7 +2144,8 @@ def finder (c : Case) (dir : System.FilePath := ".") (dx : Option DiffExec.Opts 
                             view := (st.views.get? ·),
                             written := prep.written,
                             volatile := prep.volatile,
-                            tex := s.tex, dx, unbound := s.unbound, fcDefined := s.fcDefined, nax,
+                            tex := s.tex, dx, unbound := s.unbound, fcDefined := s.fcDefined,
+                            rtHandles := s.rtHandles, nax,
                             kfn := (q.find? kernel).getD 0 }
   -- the accesses the interpreter records for race detection (`Alloc.trk_r`, `trk_w`): writes of
   -- device buffers, reads of those bound writable, threadgroup memory
@@ -2321,7 +2335,7 @@ def finder (c : Case) (dir : System.FilePath := ".") (dx : Option DiffExec.Opts 
                 | some c => c
                 | none => buildWorkerCfg mod kernel ftz nax rcp? math? s.globals genericSet
                     allocSizes cap info' extents' stores' annotated pl st prep.written
-                    prep.volatile s.unbound s.fcDefined
+                    prep.volatile s.unbound s.fcDefined s.rtHandles
               (wCfg, runParChunk wCfg s args gs mBase msBase devIds rSnap tgAllocsInfo slice ser0))
           let (lo0, hi0) := sliceOf 0
           let slice0 := (items.extract lo0 hi0).map (·.2)

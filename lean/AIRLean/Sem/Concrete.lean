@@ -4,6 +4,7 @@ import AIRLean.Sem.Float
 import AIRLean.Sem.PackedFloat
 import AIRLean.Sem.Mem
 import AIRLean.Sem.GroupEval
+import AIRLean.Sem.Raytracing
 
 /-!
 # The concrete primitives of the evaluator
@@ -767,6 +768,7 @@ def swapsTie (name : String) (args : List Value) : Bool :=
 
 /-- Can the result of a call of `name` with result type `rty` be approximate? -/
 def callApprox (name : String) (rty : Ty) : Bool :=
+  if Raytracing.isApproxCall name then true else
   if PackedFloat.isPackedNumeric name then false else
   if isApproxGeomOrPack name then true else
   match name.splitOn ".", kindOf? rty with

@@ -711,7 +711,7 @@ Additional driver, parser, and support modules under `lean/AIRLean/` that feed t
 - **`Overflow/`**: `Overflow/Analyze.lean`, `Overflow/Lower.lean`, `Overflow/Model.lean`, `Overflow/Solve.lean`, `Overflow/Term.lean`
 - **`Prove/`**: `Prove/Dag.lean`, `Prove/Exec.lean`, `Prove/ExecSemAux.lean`, `Prove/FloatBV.lean`, `Prove/Goal.lean`, `Prove/Launch.lean`, `Prove/Run.lean`, `Prove/RunSemAux.lean`, `Prove/Spec.lean`
 - **`Rec/`**: `Rec/Api.lean`, `Rec/Case.lean`, `Rec/Codec.lean`, `Rec/File.lean`, `Rec/Inflate.lean`, `Rec/Launches.lean`, `Rec/Metallib.lean`, `Rec/Observe.lean`, `Rec/Signature.lean`, `Rec/Trace.lean`, `Rec/Views.lean`
-- **`Sem/`**: `Sem/ApproxRules.lean`, `Sem/CollSh.lean`, `Sem/DiffExec.lean`, `Sem/Events.lean`, `Sem/FastDiv.lean`, `Sem/Ops.lean`, `Sem/PerfFacts.lean`, `Sem/PyRandom.lean`, `Sem/Shadow.lean`, `Sem/Value.lean`, `Sem/WitTrace.lean`
+- **`Sem/`**: `Sem/ApproxRules.lean`, `Sem/CollSh.lean`, `Sem/DiffExec.lean`, `Sem/Events.lean`, `Sem/FastDiv.lean`, `Sem/Ops.lean`, `Sem/PerfFacts.lean`, `Sem/PyRandom.lean`, `Sem/Raytracing.lean`, `Sem/Shadow.lean`, `Sem/Value.lean`, `Sem/WitTrace.lean`
 - **`Symb/`**: `Symb/Engine.lean`, `Symb/Exec.lean`, `Symb/Intr.lean`, `Symb/SVal.lean`, `Symb/SymEval.lean`, `Symb/Term.lean`
 - **`Verdict/`**: `Verdict/AirInfo.lean`, `Verdict/BarrierLint.lean`, `Verdict/Fixups.lean`, `Verdict/Ggml.lean`, `Verdict/JsonLax.lean`, `Verdict/PatchAccept.lean`, `Verdict/Requests.lean`
 - **`Hazard/`**: `Hazard/HazardAir.lean`, `Hazard/HazardAirFile.lean`, `Hazard/HazardBindRead.lean`, `Hazard/HazardUnwritten.lean`

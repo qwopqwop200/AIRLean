@@ -195,7 +195,7 @@ structure GlobalVar where
 
 /-- How a kernel parameter is bound (from `!air.kernel` metadata). -/
 inductive ArgKind where
-  | buffer | builtin | threadgroup | texture | sampler | other
+  | buffer | builtin | threadgroup | texture | sampler | raytracing | other
   deriving Repr, BEq, DecidableEq, Inhabited
 
 structure KernelArg where
