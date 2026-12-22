@@ -520,6 +520,8 @@ def _pipeline(st, lib, d: Dispatch):
                 bool(popts["threadGroupSizeIsMultipleOfThreadExecutionWidth"]))
         if popts.get("maxCallStackDepth") and hasattr(desc, "setMaxCallStackDepth_"):
             desc.setMaxCallStackDepth_(int(popts["maxCallStackDepth"]))
+        if popts.get("supportIndirectCommandBuffers") and hasattr(desc, "setSupportIndirectCommandBuffers_"):
+            desc.setSupportIndirectCommandBuffers_(True)
         if linked is not None:
             lf = Metal.MTLLinkedFunctions.new()
             for private in (False, True):
@@ -698,7 +700,7 @@ def _execute_mtl4(st, pso, d: Dispatch, groups: dict, mtlbufs: dict, timeout_s: 
     setBytes or Metal 4 APIs are unavailable, allowing fallback to the Metal 3 encoder."""
     Metal, dev = st["Metal"], st["dev"]
     ex = d.extra or {}
-    if d.bytes_args:
+    if d.bytes_args or ex.get("icb_fixups") or ex.get("pso_fixups") or ex.get("icb_resources"):
         return None
     q = _mtl4_queue(st)
     if q is None or not (hasattr(Metal, "MTL4CommitOptions") and hasattr(q, "commit_count_options_")):
@@ -907,6 +909,149 @@ def _execute(d: Dispatch, kind: str, payload: str, inputs: dict, timeout_s: floa
         return _execute_in_pool(st, d, pso, groups, preloaded, timeout_s, _normalize_outputs(outputs))
 
 
+def _make_live_icb(Metal, dev, desc_dict: dict):
+    """Allocate a live MTLIndirectCommandBuffer matching a recorded descriptor dict."""
+    from airlean.record.reader import validate_icb_descriptor
+    desc, why = validate_icb_descriptor(desc_dict)
+    if desc is None:
+        return None, why
+    icbd = Metal.MTLIndirectCommandBufferDescriptor.new()
+    icbd.setCommandTypes_(int(desc.command_types))
+    icbd.setInheritBuffers_(bool(desc.inherit_buffers))
+    icbd.setInheritPipelineState_(bool(desc.inherit_pipeline_state))
+    icbd.setMaxKernelBufferBindCount_(int(desc.max_kernel_buffer_bind_count))
+    if desc.max_kernel_tgmem_bind_count and hasattr(icbd, "setMaxKernelThreadgroupMemoryBindCount_"):
+        icbd.setMaxKernelThreadgroupMemoryBindCount_(int(desc.max_kernel_tgmem_bind_count))
+    if desc.support_ray_tracing and hasattr(icbd, "setSupportRayTracing_"):
+        icbd.setSupportRayTracing_(True)
+    icb = dev.newIndirectCommandBufferWithDescriptor_maxCommandCount_options_(
+        icbd, int(desc.max_count), Metal.MTLResourceStorageModeShared,
+    )
+    if icb is None:
+        return None, f"cannot allocate MTLIndirectCommandBuffer (max_count={desc.max_count})"
+    return icb, ""
+
+
+def _pipeline_from_spec(st, spec: dict, *, support_icb: bool = True):
+    """Rebuild an MTLComputePipelineState from a recorded `icb_pipelines` provenance spec."""
+    if not isinstance(spec, dict) or not spec.get("kernel"):
+        return None, "missing target pipeline spec"
+    note = str(spec.get("note") or "")
+    if "(unsupported)" in note:
+        return None, f"unsupported target pipeline {spec.get('kernel')!r}: {note}"
+    popts = dict(spec.get("pipeline_options") or {})
+    if support_icb:
+        popts["supportIndirectCommandBuffers"] = True
+    extra = {k: v for k, v in spec.items()
+             if k not in ("kernel", "library_kind", "library_path", "source",
+                          "compile_options", "function_constants")}
+    extra["pipeline_options"] = popts
+    sd = Dispatch(
+        kernel=str(spec["kernel"]),
+        library_kind=str(spec.get("library_kind") or "unknown"),
+        library_path=spec.get("library_path"),
+        source=spec.get("source"),
+        compile_options=dict(spec.get("compile_options") or {}),
+        function_constants=dict(spec.get("function_constants") or {}),
+        extra=extra,
+    )
+    try:
+        kind, payload = resolve_code(sd, None)
+        lib = _library(st, kind, payload, sd.compile_options or {})
+        pso = _pipeline(st, lib, sd)
+    except Exception as e:  # noqa: BLE001
+        return None, f"target pipeline {sd.kernel!r} build failed: {e}"
+    return pso, ""
+
+
+def _patch_u64_slot(f: dict, val: int, bytes_args: dict, mtlbufs: dict,
+                    key_of: dict, off_of: dict, what: str) -> str | None:
+    raw = struct.pack("<Q", int(val))
+    o = int(f["offset"])
+    where = f.get("in")
+    if where == "bytes":
+        bidx = int(f["index"])
+        ba = bytes_args.get(bidx)
+        if ba is None or o < 0 or o + 8 > len(ba):
+            return f"{what} bytes({bidx})+{o} out of range"
+        ba[o:o + 8] = raw
+    elif where == "resource":
+        holder = mtlbufs.get(f["buffer"])
+        if holder is None:
+            return f"{what} holder {f['buffer']} not recorded"
+        if o < 0 or o + 8 > len(holder[1]):
+            return f"{what} resource+{o} out of range"
+        holder[1][o:o + 8] = raw
+    else:
+        bidx = int(f["index"])
+        if bidx not in key_of:
+            return f"{what} buffer({bidx}) not bound"
+        mv = mtlbufs[key_of[bidx]][1]
+        base = off_of[bidx] + o
+        if o < 0 or base < 0 or base + 8 > len(mv):
+            return f"{what} buffer({bidx})+{o} out of range"
+        mv[base:base + 8] = raw
+    return None
+
+
+def _patch_icb_pso_fixups(st, d: Dispatch, mtlbufs: dict, bytes_args: dict,
+                          live_icbs: dict, live_psos: dict) -> tuple[str | None, list]:
+    """Ensure live ICBs & target PSOs exist for `d` and patch `icb_fixups` / `pso_fixups`.
+    Returns `(error_or_None, [(live_icb, usage), ...])`."""
+    ex = d.extra or {}
+    icb_fix = ex.get("icb_fixups") or ()
+    pso_fix = ex.get("pso_fixups") or ()
+    icb_res = ex.get("icb_resources") or ()
+    if not icb_fix and not pso_fix and not icb_res:
+        return None, []
+    Metal, dev = st["Metal"], st["dev"]
+    rw = Metal.MTLResourceUsageRead | Metal.MTLResourceUsageWrite
+    icb_pipes = ex.get("icb_pipelines") or {}
+    key_of = {b.index: (b.buffer_id or f"__idx{b.index}") for b in d.buffers}
+    off_of = {b.index: b.offset for b in d.buffers}
+    usages: dict[str, int] = {}
+    for ent in icb_res:
+        if not isinstance(ent, dict) or not ent.get("icb"):
+            continue
+        iid = str(ent["icb"])
+        usages[iid] = usages.get(iid, 0) | int(ent.get("usage") or rw)
+        if iid not in live_icbs:
+            icb, why = _make_live_icb(Metal, dev, ent.get("descriptor"))
+            if icb is None:
+                return f"ICB {iid}: {why}", []
+            live_icbs[iid] = icb
+    for f in icb_fix:
+        if not isinstance(f, dict) or not f.get("icb"):
+            return f"malformed icb_fixup {f!r}", []
+        iid = str(f["icb"])
+        usages.setdefault(iid, rw)
+        if iid not in live_icbs:
+            icb, why = _make_live_icb(Metal, dev, f.get("descriptor"))
+            if icb is None:
+                return f"ICB {iid}: {why}", []
+            live_icbs[iid] = icb
+        rid = int(live_icbs[iid].gpuResourceID()._impl)
+        err = _patch_u64_slot(f, rid, bytes_args, mtlbufs, key_of, off_of, "icb fixup")
+        if err:
+            return err, []
+    for f in pso_fix:
+        if not isinstance(f, dict) or not f.get("pso"):
+            return f"malformed pso_fixup {f!r}", []
+        pid = str(f["pso"])
+        if pid not in live_psos:
+            spec = icb_pipes.get(pid)
+            pso, why = _pipeline_from_spec(st, spec, support_icb=True)
+            if pso is None:
+                return f"PSO {pid}: {why}", []
+            live_psos[pid] = pso
+        rid = int(live_psos[pid].gpuResourceID()._impl)
+        err = _patch_u64_slot(f, rid, bytes_args, mtlbufs, key_of, off_of, "pso fixup")
+        if err:
+            return err, []
+    used_icbs = [(live_icbs[iid], u or rw) for iid, u in usages.items() if iid in live_icbs]
+    return None, used_icbs
+
+
 def _execute_in_pool(st, d: Dispatch, pso, groups: dict, preloaded: dict, timeout_s: float,
                      want_out: set[int] | None = None) -> GpuResult:
     Metal, dev = st["Metal"], st["dev"]
@@ -988,6 +1133,14 @@ def _execute_in_pool(st, d: Dispatch, pso, groups: dict, preloaded: dict, timeou
                         return GpuResult(status="error", error=f"pointer fixup buffer({bidx})+{o} out of range")
                     mv[base:base + 8] = addr
 
+        # ---- ICB / target PSO gpuResourceID fixups (GPU-written ICB producer dispatches)
+        live_icbs: dict = {}
+        live_psos: dict = {}
+        icb_err, used_icbs = _patch_icb_pso_fixups(st, d, mtlbufs, bytes_args, live_icbs, live_psos)
+        if icb_err:
+            completed = True
+            return GpuResult(status="error", error=icb_err)
+
         # Native Metal 4 replay via MTL4ArgumentTable when the dispatch came from Metal 4.
         use_mtl4 = "mtl4" in (d.origin or "").split()
         if use_mtl4:
@@ -1035,6 +1188,8 @@ def _execute_in_pool(st, d: Dispatch, pso, groups: dict, preloaded: dict, timeou
         for key, (buf, _mv) in mtlbufs.items():
             if key not in bound_keys:   # reachable only through pointers
                 enc.useResource_usage_(buf, Metal.MTLResourceUsageRead | Metal.MTLResourceUsageWrite)
+        for live_icb, usage in used_icbs:
+            enc.useResource_usage_(live_icb, int(usage))
         for idx, ln in (d.threadgroup_memory or {}).items():
             enc.setThreadgroupMemoryLength_atIndex_(int(ln), int(idx))
         with _STATE_LOCK:
@@ -1108,6 +1263,414 @@ def _execute_in_pool(st, d: Dispatch, pso, groups: dict, preloaded: dict, timeou
         if completed:
             for size, buf, mv in reversed(allocated):
                 pool.release(size, buf, mv)
+
+
+def _execute_icb_chain(st, producers: list[tuple[Dispatch, str, str, dict]], consumer: Dispatch,
+                       consumer_inputs: dict, preserve_producer_bufs: set[str],
+                       timeout_s: float, want_out: set[int] | None = None) -> GpuResult:
+    """Replay one or more producer compute dispatches into a live MTLIndirectCommandBuffer,
+    refresh consumer buffer bytes, and run `executeCommandsInBuffer` under Metal."""
+    from airlean.record.reader import parse_icb_exec
+    Metal, dev = st["Metal"], st["dev"]
+    rw = Metal.MTLResourceUsageRead | Metal.MTLResourceUsageWrite
+    spec, why = parse_icb_exec(consumer)
+    if spec is None:
+        return GpuResult(status="error", error=f"icb_exec: {why}")
+    if not producers:
+        return GpuResult(status="error", error="icb_exec has no producer dispatches")
+
+    # Pre-compile all producer pipelines and optional inherited consumer pipeline before _EXEC_LOCK.
+    prod_psos = []
+    for prod_d, pkind, ppayload, _pinputs in producers:
+        try:
+            plib = _library(st, pkind, ppayload, prod_d.compile_options or {})
+            prod_psos.append(_pipeline(st, plib, prod_d))
+        except Exception as e:  # noqa: BLE001
+            return GpuResult(status="error", error=f"producer {prod_d.kernel!r}: {e}")
+
+    inherited_pso = None
+    if spec.descriptor.inherit_pipeline_state:
+        try:
+            ckind, cpayload = resolve_code(consumer, None)
+            clib = _library(st, ckind, cpayload, consumer.compile_options or {})
+            c_popts = dict((consumer.extra or {}).get("pipeline_options") or {})
+            c_popts["supportIndirectCommandBuffers"] = True
+            c_copy = copy.copy(consumer)
+            c_copy.extra = dict(consumer.extra or {}, pipeline_options=c_popts)
+            inherited_pso = _pipeline(st, clib, c_copy)
+        except Exception as e:  # noqa: BLE001
+            return GpuResult(status="error", error=f"inherited ICB pipeline {consumer.kernel!r}: {e}")
+
+    def _preload_step(d: Dispatch, inputs: dict) -> dict[int, tuple]:
+        out_p: dict[int, tuple] = {}
+        for b in list(d.buffers) + list(getattr(d, "resources", []) or []):
+            pre = None
+            if inputs:
+                pre = inputs.get(("before", b.index)) if b.index >= 0 else None
+                if pre is None and b.buffer_id:
+                    pre = inputs.get(("before", b.buffer_id))
+            if pre is None and b.data_valid:
+                pre = getattr(b, "data_before", None)
+            src = None
+            if inputs:
+                src = inputs.get(b.index) if b.index >= 0 else None
+                if src is None and b.buffer_id:
+                    src = inputs.get(b.buffer_id)
+            out_p[id(b)] = (pre, b.data, src)
+        return out_p
+
+    prod_preloaded = [_preload_step(pd, pin) for pd, _, _, pin in producers]
+    cons_preloaded = _preload_step(consumer, consumer_inputs)
+
+    with _EXEC_LOCK, _autorelease_pool():
+        pool = st.setdefault("bufpool", _BufferPool())
+        # Compute unified buffer sizes across all producers + consumer so shared buffer_ids
+        # receive identical MTLBuffers (preserving GPU addresses encoded into the ICB).
+        buf_sizes: dict[str, int] = {}
+        for si, (pd, _, _, _) in enumerate(producers):
+            for b in list(pd.buffers) + list(getattr(pd, "resources", []) or []):
+                k = b.buffer_id or f"__p{si}_idx{b.index}"
+                buf_sizes[k] = max(buf_sizes.get(k, 0), b.offset + b.length, b.alloc_length or 0)
+        for b in list(consumer.buffers) + list(getattr(consumer, "resources", []) or []):
+            k = b.buffer_id or f"__c_idx{b.index}"
+            buf_sizes[k] = max(buf_sizes.get(k, 0), b.offset + b.length, b.alloc_length or 0)
+
+        mtlbufs: dict[str, tuple] = {}
+        allocated: list[tuple[int, object, object]] = []
+        completed = False
+        try:
+            for key, raw_sz in buf_sizes.items():
+                size = max(raw_sz, 16)
+                buf, _from_pool = pool.acquire(dev, Metal, size)
+                if buf is None:
+                    return GpuResult(status="error", error=f"cannot allocate {size} bytes")
+                mv = buf.contents().as_buffer(size)
+                allocated.append((size, buf, mv))
+                mtlbufs[key] = (buf, mv)
+
+            # Allocate target ICB from recorded descriptor and explicitly reset it.
+            target_icb, iwhy = _make_live_icb(Metal, dev, (consumer.extra or {}).get("icb_exec", {}).get("descriptor"))
+            if target_icb is None:
+                completed = True
+                return GpuResult(status="error", error=f"ICB {spec.icb_id}: {iwhy}")
+            live_icbs: dict = {spec.icb_id: target_icb}
+            live_psos: dict = {}
+
+            # Reset target ICB to an empty state before producers populate it.
+            cb_rst = _queue(st).commandBuffer()
+            benc = cb_rst.blitCommandEncoder()
+            benc.resetCommandsInBuffer_withRange_(target_icb, (0, int(spec.descriptor.max_count)))
+            benc.endEncoding()
+            if not _wait_completed(cb_rst, Metal, timeout_s):
+                _reset_queue(st)
+                return GpuResult(status="timeout", error=f"ICB reset command buffer timed out after {timeout_s}s")
+
+            def _load_bindings(d: Dispatch, preloaded: dict, prefix: str,
+                               skip_keys: set[str] | None = None) -> None:
+                groups_s: dict[str, list] = {}
+                for b in list(d.buffers) + list(getattr(d, "resources", []) or []):
+                    k = b.buffer_id or f"{prefix}_idx{b.index}"
+                    groups_s.setdefault(k, []).append(b)
+                for key, bs in groups_s.items():
+                    if skip_keys and key in skip_keys:
+                        continue
+                    _buf, mv = mtlbufs[key]
+                    size = len(mv)
+                    for b in bs:
+                        pre = preloaded[id(b)][0]
+                        if pre:
+                            raw_pre = pre.get() if isinstance(pre, LazyBytes) else pre
+                            n = min(len(raw_pre), b.offset, size)
+                            mv[0:n] = bytes(raw_pre[:n])
+                    for b in bs:
+                        bdata = preloaded[id(b)][1]
+                        if bdata:
+                            n = min(len(bdata), size - b.offset)
+                            mv[b.offset:b.offset + n] = memoryview(bdata)[:n]
+                    for b in bs:
+                        src = preloaded[id(b)][2]
+                        if src:
+                            raw_src = src.get() if isinstance(src, LazyBytes) else src
+                            n = min(len(raw_src), size - b.offset)
+                            mv[b.offset:b.offset + n] = memoryview(raw_src)[:n]
+
+            def _apply_ptr_fixups(d: Dispatch, bytes_args: dict, prefix: str) -> str | None:
+                fixups = list(getattr(d, "pointer_fixups", []) or [])
+                if not fixups:
+                    return None
+                key_of = {b.index: (b.buffer_id or f"{prefix}_idx{b.index}") for b in d.buffers}
+                off_of = {b.index: b.offset for b in d.buffers}
+                for f in fixups:
+                    tgt = mtlbufs.get(f["target"])
+                    if tgt is None:
+                        return f"pointer fixup target {f['target']} not recorded"
+                    toff = int(f["target_offset"])
+                    if toff < 0 or toff > len(tgt[1]):
+                        return f"pointer fixup target_offset {toff} out of range"
+                    err = _patch_u64_slot(f, int(tgt[0].gpuAddress()) + toff,
+                                          bytes_args, mtlbufs, key_of, off_of, "pointer fixup")
+                    if err:
+                        return err
+                return None
+
+            # Step 1: replay each producer dispatch in order into live_icbs.
+            for si, ((pd, _, _, _), ppso, ppre) in enumerate(zip(producers, prod_psos, prod_preloaded)):
+                prefix = f"__p{si}"
+                _load_bindings(pd, ppre, prefix)
+                bytes_args = {ba.index: bytearray(ba.data) for ba in pd.bytes_args}
+                bytes_strides = {ba.index: ba.attribute_stride for ba in pd.bytes_args
+                                 if ba.attribute_stride is not None}
+                perr = _apply_ptr_fixups(pd, bytes_args, prefix)
+                if perr:
+                    completed = True
+                    return GpuResult(status="error", error=f"producer {pd.kernel!r}: {perr}")
+                ierr, used_icbs = _patch_icb_pso_fixups(st, pd, mtlbufs, bytes_args, live_icbs, live_psos)
+                if ierr:
+                    completed = True
+                    return GpuResult(status="error", error=f"producer {pd.kernel!r}: {ierr}")
+
+                cb_desc = Metal.MTLCommandBufferDescriptor.new()
+                cb_desc.setErrorOptions_(Metal.MTLCommandBufferErrorOptionEncoderExecutionStatus)
+                cb_p = _queue(st).commandBufferWithDescriptor_(cb_desc)
+                enc_p = cb_p.computeCommandEncoder()
+                enc_p.setComputePipelineState_(ppso)
+                p_bound: set[str] = set()
+                for b in pd.buffers:
+                    if b.index < 0:
+                        continue
+                    k = b.buffer_id or f"{prefix}_idx{b.index}"
+                    p_bound.add(k)
+                    stride = (b.extra or {}).get("attribute_stride")
+                    if stride is not None and hasattr(enc_p, "setBuffer_offset_attributeStride_atIndex_"):
+                        enc_p.setBuffer_offset_attributeStride_atIndex_(mtlbufs[k][0], b.offset, int(stride), b.index)
+                    else:
+                        enc_p.setBuffer_offset_atIndex_(mtlbufs[k][0], b.offset, b.index)
+                for idx, data in bytes_args.items():
+                    stride = bytes_strides.get(idx)
+                    if stride is not None and hasattr(enc_p, "setBytes_length_attributeStride_atIndex_"):
+                        enc_p.setBytes_length_attributeStride_atIndex_(bytes(data), len(data), int(stride), idx)
+                    else:
+                        enc_p.setBytes_length_atIndex_(bytes(data), len(data), idx)
+                for r in getattr(pd, "resources", []) or ():
+                    rk = r.buffer_id or f"{prefix}_idx{r.index}"
+                    if rk not in p_bound and rk in mtlbufs:
+                        enc_p.useResource_usage_(mtlbufs[rk][0], rw)
+                for live_icb, usage in used_icbs:
+                    enc_p.useResource_usage_(live_icb, int(usage))
+                for idx, ln in (pd.threadgroup_memory or {}).items():
+                    enc_p.setThreadgroupMemoryLength_atIndex_(int(ln), int(idx))
+                with _STATE_LOCK:
+                    linked_map = st["linked"].get(id(ppso), {})
+                terr = _bind_textures(Metal, dev, enc_p, pd, mtlbufs) or \
+                    _bind_tables(Metal, enc_p, ppso, linked_map, pd)
+                if terr:
+                    enc_p.endEncoding()
+                    completed = True
+                    return GpuResult(status="error", error=f"producer {pd.kernel!r}: {terr}")
+                g = Metal.MTLSizeMake(*[int(x) for x in pd.grid])
+                t = Metal.MTLSizeMake(*[int(x) for x in pd.threads_per_threadgroup])
+                if pd.dispatch_kind == "threads":
+                    enc_p.dispatchThreads_threadsPerThreadgroup_(g, t)
+                elif pd.dispatch_kind == "threadgroups":
+                    enc_p.dispatchThreadgroups_threadsPerThreadgroup_(g, t)
+                else:
+                    enc_p.endEncoding()
+                    completed = True
+                    return GpuResult(status="error", error=f"producer {pd.kernel!r}: unsupported kind {pd.dispatch_kind!r}")
+                enc_p.endEncoding()
+                if not _wait_completed(cb_p, Metal, timeout_s):
+                    _reset_queue(st)
+                    return GpuResult(status="timeout", error=f"producer {pd.kernel!r} timed out after {timeout_s}s")
+                p_logs = [str(lg) for lg in (cb_p.logs() or ())]
+                p_err = cb_p.error()
+                if p_logs or cb_p.status() == Metal.MTLCommandBufferStatusError or p_err is not None:
+                    completed = True
+                    detail = p_logs[0][:200] if p_logs else (str(p_err.localizedDescription()) if p_err else "failed")
+                    return GpuResult(status="error", error=f"ICB producer {pd.kernel!r} faulted: {detail}")
+
+            # Step 2: refresh consumer buffers (preserving post-producer bytes when requested)
+            _load_bindings(consumer, cons_preloaded, "__c", skip_keys=preserve_producer_bufs)
+            c_bytes = {ba.index: bytearray(ba.data) for ba in consumer.bytes_args}
+            c_strides = {ba.index: ba.attribute_stride for ba in consumer.bytes_args
+                         if ba.attribute_stride is not None}
+            cerr = _apply_ptr_fixups(consumer, c_bytes, "__c")
+            if cerr:
+                completed = True
+                return GpuResult(status="error", error=f"icb_exec: {cerr}")
+
+            # Step 3: encode & run executeCommandsInBuffer on target_icb
+            cb_desc = Metal.MTLCommandBufferDescriptor.new()
+            cb_desc.setErrorOptions_(Metal.MTLCommandBufferErrorOptionEncoderExecutionStatus)
+            cb_e = _queue(st).commandBufferWithDescriptor_(cb_desc)
+            enc_e = cb_e.computeCommandEncoder()
+            if inherited_pso is not None:
+                enc_e.setComputePipelineState_(inherited_pso)
+            c_bound: set[str] = set()
+            if spec.descriptor.inherit_buffers:
+                for b in consumer.buffers:
+                    if b.index < 0:
+                        continue
+                    k = b.buffer_id or f"__c_idx{b.index}"
+                    c_bound.add(k)
+                    stride = (b.extra or {}).get("attribute_stride")
+                    if stride is not None and hasattr(enc_e, "setBuffer_offset_attributeStride_atIndex_"):
+                        enc_e.setBuffer_offset_attributeStride_atIndex_(mtlbufs[k][0], b.offset, int(stride), b.index)
+                    else:
+                        enc_e.setBuffer_offset_atIndex_(mtlbufs[k][0], b.offset, b.index)
+                for idx, data in c_bytes.items():
+                    stride = c_strides.get(idx)
+                    if stride is not None and hasattr(enc_e, "setBytes_length_attributeStride_atIndex_"):
+                        enc_e.setBytes_length_attributeStride_atIndex_(bytes(data), len(data), int(stride), idx)
+                    else:
+                        enc_e.setBytes_length_atIndex_(bytes(data), len(data), idx)
+                for idx, ln in (consumer.threadgroup_memory or {}).items():
+                    enc_e.setThreadgroupMemoryLength_atIndex_(int(ln), int(idx))
+            res_marked: set[str] = set()
+            for r in getattr(consumer, "resources", []) or ():
+                rk = r.buffer_id or f"__c_idx{r.index}"
+                if rk in mtlbufs and rk not in res_marked:
+                    u = int(spec.resource_usages.get(rk, rw)) or rw
+                    enc_e.useResource_usage_(mtlbufs[rk][0], u)
+                    res_marked.add(rk)
+            for rk, u in spec.resource_usages.items():
+                if rk in mtlbufs and rk not in res_marked:
+                    enc_e.useResource_usage_(mtlbufs[rk][0], int(u) or rw)
+                    res_marked.add(rk)
+            if spec.range is not None:
+                enc_e.executeCommandsInBuffer_withRange_(target_icb, (int(spec.range[0]), int(spec.range[1])))
+            elif spec.indirect_range is not None:
+                ib_bid, ib_off = spec.indirect_range
+                if ib_bid not in mtlbufs:
+                    enc_e.endEncoding()
+                    completed = True
+                    return GpuResult(status="error", error=f"icb_exec indirect range buffer {ib_bid!r} not recorded")
+                if ib_off + 8 > len(mtlbufs[ib_bid][1]):
+                    enc_e.endEncoding()
+                    completed = True
+                    return GpuResult(status="error", error=f"icb_exec indirect range offset {ib_off} out of range")
+                enc_e.executeCommandsInBuffer_indirectBuffer_indirectBufferOffset_(
+                    target_icb, mtlbufs[ib_bid][0], int(ib_off),
+                )
+            enc_e.endEncoding()
+            if not _wait_completed(cb_e, Metal, timeout_s):
+                _reset_queue(st)
+                return GpuResult(status="timeout", error=f"icb_exec command buffer timed out after {timeout_s}s")
+            completed = True
+
+            msgs = [str(lg) for lg in (cb_e.logs() or ())]
+            err = cb_e.error()
+            errtxt = ""
+            if err is not None:
+                errtxt = str(err.localizedDescription())
+                ui = err.userInfo() or {}
+                for info in ui.get(Metal.MTLCommandBufferEncoderInfoErrorKey, None) or []:
+                    errtxt += f" [encoder {info.label()} state={info.errorState()}]"
+            out: dict = {}
+            out_before: dict = {}
+            if want_out is None or want_out:
+                for b in consumer.buffers:
+                    if b.index >= 0 and (want_out is None or b.index in want_out):
+                        k = b.buffer_id or f"__c_idx{b.index}"
+                        mv = mtlbufs[k][1]
+                        out[b.index] = bytes(mv[b.offset:b.offset + b.length])
+                        if b.offset > 0:
+                            out_before[b.index] = bytes(mv[0:b.offset])
+            gpu_t = max(0.0, float(cb_e.GPUEndTime() - cb_e.GPUStartTime()))
+            if msgs:
+                status = "validation"
+            elif cb_e.status() == Metal.MTLCommandBufferStatusError or err is not None:
+                status = "error"
+                low = errtxt.lower()
+                if "timeout" in low or "timed out" in low:
+                    status = "timeout"
+                    _reset_queue(st)
+                elif _is_validation_error(low):
+                    status = "validation"
+            else:
+                status = "ok"
+            return GpuResult(buffers_out=out, buffers_before=out_before, status=status, error=errtxt,
+                             validation_messages=msgs, gpu_time_s=gpu_t)
+        finally:
+            if completed:
+                for size, buf, mv in reversed(allocated):
+                    pool.release(size, buf, mv)
+
+
+def run_icb_chain_on_gpu(
+    producers: list[tuple[Dispatch, str | Path | None, dict]],
+    consumer: Dispatch,
+    *,
+    consumer_inputs: dict | None = None,
+    preserve_producer_bufs: set[str] | None = None,
+    validation: bool = False,
+    timeout_s: float = 30,
+    isolate: bool = True,
+    outputs: bool | set[int] | list[int] | tuple[int, ...] = True,
+) -> GpuResult:
+    """Replay a GPU-written ICB chain (producer dispatches -> live MTLIndirectCommandBuffer ->
+    `executeCommandsInBuffer`) on the real GPU, optionally under Metal shader validation."""
+    resolved_prods = []
+    for pd, pcode, pinputs in producers:
+        try:
+            pkind, ppayload = resolve_code(pd, pcode)
+        except Exception as e:  # noqa: BLE001
+            return GpuResult(status="error", error=f"producer code: {e}")
+        norm_in = {
+            _norm_input_key(k): (v if isinstance(v, LazyBytes) else memoryview(v))
+            for k, v in (pinputs or {}).items()
+        }
+        resolved_prods.append((pd, pkind, ppayload, norm_in))
+    norm_cons = {
+        _norm_input_key(k): (v if isinstance(v, LazyBytes) else memoryview(v))
+        for k, v in (consumer_inputs or {}).items()
+    }
+    preserve = set(preserve_producer_bufs or ())
+    if not isolate and not validation:
+        return _execute_icb_chain(
+            _metal(), resolved_prods, consumer, norm_cons, preserve,
+            timeout_s, _normalize_outputs(outputs),
+        )
+    env = worker_env(**(VALIDATION_ENV if validation else {}))
+
+    def _build_req(bd: Path) -> dict:
+        out_spec = outputs if isinstance(outputs, bool) else sorted(int(i) for i in outputs)
+        prod_reqs = []
+        for idx, (pd, pkind, ppayload, pin) in enumerate(resolved_prods):
+            sub = bd / f"p{idx}"
+            prod_reqs.append((
+                f"p{idx}",
+                _request(pd, pkind, ppayload, pin, timeout_s, validation, False, blob_dir=sub),
+            ))
+        cons_sub = bd / "cons"
+        cons_req = _request(consumer, "icb_exec", "", norm_cons, timeout_s, validation,
+                            out_spec, blob_dir=cons_sub, blob_outputs=True)
+        return {
+            "mode": "icb_chain",
+            "producers": prod_reqs,
+            "consumer": ("cons", cons_req),
+            "preserve_producer_bufs": sorted(preserve),
+            "timeout_s": timeout_s,
+            "validation": validation,
+            "outputs": out_spec,
+            "blob_outputs": True,
+        }
+
+    p, res_obj = run_worker(
+        "airlean.gpu.runner",
+        _build_req,
+        timeout_s + 15,
+        env,
+        on_resp=_load_blob_outputs,
+    )
+    if isinstance(p, subprocess.TimeoutExpired):
+        se = p.stderr.decode(errors="replace") if isinstance(p.stderr, bytes) else (p.stderr or "")
+        return GpuResult(status="timeout", error=f"worker killed after {timeout_s + 15}s",
+                         validation_messages=_parse_stderr(se))
+    if res_obj is None:
+        res_obj = GpuResult(status="error", error=f"worker exit {p.returncode}: {p.stderr[-4000:]}")
+    elif isinstance(res_obj, dict):
+        res_obj = GpuResult.from_dict(res_obj)
+    return _add_stderr(res_obj, p.stderr, validation)
 
 
 # --------------------------------------------------------------------------- stderr parsing
@@ -1357,7 +1920,7 @@ def _request(d: Dispatch, kind: str, payload, inputs: dict, timeout_s: float, va
     return req
 
 
-def _execute_request(req: dict, blob_dir: Path | None = None) -> GpuResult:
+def _load_dispatch_req(req: dict, blob_dir: Path | None) -> tuple[Dispatch, dict]:
     from ..dispatch import DiskBytes
     inputs = {_norm_input_key(k): base64.b64decode(v) for k, v in req.get("inputs", [])}
     if blob_dir is not None:
@@ -1368,6 +1931,29 @@ def _execute_request(req: dict, blob_dir: Path | None = None) -> GpuResult:
         for attr_kind, i, attr, name in req.get("snapshot_files", ()):
             p = blob_dir / name
             setattr(getattr(d, attr_kind)[i], attr, DiskBytes(str(p), p.stat().st_size))
+    return d, inputs
+
+
+def _execute_request(req: dict, blob_dir: Path | None = None) -> GpuResult:
+    if req.get("mode") == "icb_chain":
+        producers = []
+        for subdir, preq in req.get("producers") or ():
+            pdir = (blob_dir / subdir) if blob_dir is not None else None
+            pd, pin = _load_dispatch_req(preq, pdir)
+            producers.append((pd, preq["kind"], preq["payload"], pin))
+        csub, creq = req["consumer"]
+        cdir = (blob_dir / csub) if blob_dir is not None else None
+        cons, cin = _load_dispatch_req(creq, cdir)
+        return _execute_icb_chain(
+            _metal(),
+            producers,
+            cons,
+            cin,
+            set(req.get("preserve_producer_bufs") or ()),
+            float(req["timeout_s"]),
+            _normalize_outputs(req.get("outputs", True)),
+        )
+    d, inputs = _load_dispatch_req(req, blob_dir)
     return _execute(d, req["kind"], req["payload"], inputs,
                     float(req["timeout_s"]), req.get("outputs", True))
 

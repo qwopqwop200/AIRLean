@@ -296,6 +296,7 @@ static void drop_gpu_snaps(NSArray *gs);
     BOOL rtIft;                // non-nil intersection function table bound on this encoder
     BOOL stageIn;              // setStageInRegion: called on this encoder
     NSMutableArray *used;      // resources from useResource(s):usage:
+    NSMutableDictionary *usedUsage; // buf_id(r) -> @(combined MTLResourceUsage)
     NSMutableArray *usedHeaps; // heaps from useHeap(s):
     NSHashTable *everBound;    // every buffer bound on it at an index so far (weak)
     NSMutableArray *noneSeqs;  // seqs of its dispatches that reach a resource not made resident
@@ -2055,6 +2056,13 @@ static void hook_event_class(Class c);
 static const void *kIOQueueSerial = &kIOQueueSerial;
 static void hook_buffer_class(Class c);
 static void icb_created(id icb, MTLIndirectCommandBufferDescriptor *desc, NSUInteger n, NSUInteger opt);
+static void hook_fn_class(Class c);
+static void hook_argenc_class(Class c);
+static void register_pso_rid(id pso);
+static void pso_capture_res_slots(id pso, id fn, MTLComputePipelineDescriptor *desc, MTLComputePipelineReflection *refl);
+static void collect_icb_pso_fixups(RecEnc *e, RecCB *cb, long seq, NSArray *bound,
+                                   NSDictionary *boundRaw, NSDictionary *resRaw,
+                                   NSMutableDictionary *d, BOOL *anyIcbOut);
 static NSArray *tex_ref(id t);
 
 // --------------------------------------------------------------------------- provenance
@@ -2193,6 +2201,7 @@ static void fn_created(id fn, id lib, NSString *name, NSDictionary *constsByKey)
         p[@"function_constants"] = out;
     }
     set_prov(fn, p);
+    hook_fn_class(object_getClass(fn));
 }
 
 // The code a pipeline runs, for dedupe_signature: a hash of its source or else its library
@@ -2338,6 +2347,8 @@ static void pso_created(id pso, id fn, NSString *img) {
     if (g_dedupe_n > 0 || g_max_bytes > 0) p[@"code_key"] = code_key(p) ?: [NSNull null];
     set_prov(pso, p);
     hook_pso_class(object_getClass(pso));   // visible function tables and derived pipelines
+    register_pso_rid(pso);
+    pso_capture_res_slots(pso, fn, nil, nil);
 }
 
 // Linked and stitched functions: enough to rebuild the pipeline for a
@@ -2446,7 +2457,10 @@ static void pso_desc_created(id pso, MTLComputePipelineDescriptor *desc, NSStrin
             popts[@"threadGroupSizeIsMultipleOfThreadExecutionWidth"] = @YES;
         if ([desc respondsToSelector:@selector(maxCallStackDepth)] && desc.maxCallStackDepth > 1)
             popts[@"maxCallStackDepth"] = @(desc.maxCallStackDepth);
+        if ([desc respondsToSelector:@selector(supportIndirectCommandBuffers)] && desc.supportIndirectCommandBuffers)
+            popts[@"supportIndirectCommandBuffers"] = @YES;
     } @catch (NSException *ex) {}
+    pso_capture_res_slots(pso, desc.computeFunction, desc, nil);
     if (!linked && !archives && !preloaded.count && !popts.count) return;
     NSMutableDictionary *p = [get_prov(pso) mutableCopy];
     if (popts.count) p[@"pipeline_options"] = popts;
@@ -2964,6 +2978,7 @@ static RecEnc *new_enc_state(id enc, RecCB *cb, BOOL concurrent) {
     RecEnc *e = [RecEnc new];
     e->cb = cb;
     e->used = [NSMutableArray array];
+    e->usedUsage = [NSMutableDictionary dictionary];
     e->usedHeaps = [NSMutableArray array];
     e->everBound = [NSHashTable weakObjectsHashTable];
     e->noneSeqs = [NSMutableArray array];
@@ -4554,6 +4569,8 @@ static void record_dispatch_state(RecEnc *e, NSString *kind, MTLSize grid, MTLSi
     NSMutableArray *res = [NSMutableArray array], *fix = [NSMutableArray array];
     RecCB *cb = e->cb;
     NSMutableArray *bound = [NSMutableArray array];       // @[index, buffer, offset]
+    NSMutableDictionary *boundRaw = [NSMutableDictionary dictionary]; // @(index) -> NSData
+    NSMutableDictionary *resRaw = [NSMutableDictionary dictionary];   // buf_id -> NSData
     NSMutableSet *known = [NSMutableSet set];             // buffer ids already recorded
     NSMutableArray *scan = [NSMutableArray array];        // @[@"bytes"|@"buffer", index, NSData]
     NSMutableArray *unscannedPriv = [NSMutableArray array];
@@ -4577,8 +4594,10 @@ static void record_dispatch_state(RecEnc *e, NSString *kind, MTLSize grid, MTLSi
         [known addObject:buf_id(b)];
         // argument buffers sit at the binding offset (tinygrad master binds one large buffer
         // of per-kernel argument blocks): scan the first SCAN_BUFFER_MAX bytes
-        if (raw.length) [scan addObject:@[@"buffer", @(i), raw.length <= SCAN_BUFFER_MAX ? raw :
-                                           [raw subdataWithRange:NSMakeRange(0, SCAN_BUFFER_MAX)]]];
+        if (raw.length) {
+            boundRaw[@(i)] = raw.length <= SCAN_BUFFER_MAX ? raw : [raw subdataWithRange:NSMakeRange(0, SCAN_BUFFER_MAX)];
+            [scan addObject:@[@"buffer", @(i), boundRaw[@(i)]]];
+        }
         else if (!skipped && b.storageMode == MTLStorageModePrivate && b.length >= 8)
             [unscannedPriv addObject:@(i)];
     }
@@ -4606,6 +4625,7 @@ static void record_dispatch_state(RecEnc *e, NSString *kind, MTLSize grid, MTLSi
         if (rraw.length) {
             NSData *slice = rraw.length <= SCAN_BUFFER_MAX ? rraw :
                             [rraw subdataWithRange:NSMakeRange(0, SCAN_BUFFER_MAX)];
+            resRaw[rid] = slice;
             [queue addObject:@[@"resource", rid, slice, @1]];
         } else if (!skipped && r.storageMode == MTLStorageModePrivate && r.length >= 8) {
             [unscannedPrivRes addObject:rid];
@@ -4678,6 +4698,7 @@ static void record_dispatch_state(RecEnc *e, NSString *kind, MTLSize grid, MTLSi
                         if (traw.length) {
                             NSData *slice = traw.length <= SCAN_BUFFER_MAX ? traw :
                                             [traw subdataWithRange:NSMakeRange(0, SCAN_BUFFER_MAX)];
+                            resRaw[mtid] = slice;
                             [queue addObject:@[@"resource", mtid, slice, @(depth + 1)]];
                         } else if (!skipped && mt.storageMode == MTLStorageModePrivate && mt.length >= 8) {
                             [unscannedPrivRes addObject:mtid];
@@ -4718,9 +4739,11 @@ static void record_dispatch_state(RecEnc *e, NSString *kind, MTLSize grid, MTLSi
             [bound addObject:@[@(-1), tb, @0]];
         }
     }
-    // a signature whose launch reaches memory through GPU pointers or useResource: is never
+    BOOL anyIcb = NO;
+    collect_icb_pso_fixups(e, cb, seq, bound, boundRaw, resRaw, d, &anyIcb);
+    // a signature whose launch reaches memory through GPU pointers, useResource: or ICB handles is never
     // skipped (where the pointers lead is not part of it, see dedupe_signature)
-    if (sig && !skipped && (fix.count || res.count)) { LOCK; [g_keepsigs addObject:sig]; UNLOCK; }
+    if (sig && !skipped && (fix.count || res.count || anyIcb)) { LOCK; [g_keepsigs addObject:sig]; UNLOCK; }
     d[@"buffers"] = bufs;
     if (nils.count) d[@"nil_buffers"] = nils;
     d[@"bytes_args"] = byts;
@@ -4994,7 +5017,15 @@ static void hook_device_class(Class c) {
         void *ep = (outer && !err) ? (void *)&local_err : err;
         void *r = ((void *(*)(id, SEL, id, NSUInteger, void *, void *))_o)(self, _s, fn, opt, refl, ep);
         if (outer) {
-            if (r) pso_created((__bridge id)r, fn, _img);
+            if (r) {
+                id p = (__bridge id)r;
+                pso_created(p, fn, _img);
+                if (refl) {
+                    id rf = *(__unsafe_unretained id *)refl;
+                    if ([rf isKindOfClass:[MTLComputePipelineReflection class]])
+                        pso_capture_res_slots(p, fn, nil, (MTLComputePipelineReflection *)rf);
+                }
+            }
             else pso_failed(@"newComputePipelineStateWithFunction:options:reflection:error:", fn, _img,
                             err ? err_from_out(err) : local_err);
         }
@@ -5006,7 +5037,15 @@ static void hook_device_class(Class c) {
         void *ep = (outer && !err) ? (void *)&local_err : err;
         void *r = ((void *(*)(id, SEL, id, NSUInteger, void *, void *))_o)(self, _s, desc, opt, refl, ep);
         if (outer) {
-            if (r) pso_desc_created((__bridge id)r, desc, _img);
+            if (r) {
+                id p = (__bridge id)r;
+                pso_desc_created(p, desc, _img);
+                if (refl) {
+                    id rf = *(__unsafe_unretained id *)refl;
+                    if ([rf isKindOfClass:[MTLComputePipelineReflection class]])
+                        pso_capture_res_slots(p, desc.computeFunction, desc, (MTLComputePipelineReflection *)rf);
+                }
+            }
             else pso_failed(@"newComputePipelineStateWithDescriptor:options:reflection:error:", desc.computeFunction, _img,
                             err ? err_from_out(err) : local_err);
         }
@@ -5072,6 +5111,12 @@ static void hook_device_class(Class c) {
         ENTER(_n);
         void *r = ((void *(*)(id, SEL, id, NSUInteger, NSUInteger))_o)(self, _s, desc, n, opt);
         if (outer && r) icb_created((__bridge id)r, desc, n, opt);
+        LEAVE; return r;
+    });
+    HOOK(c, "newArgumentEncoderWithArguments:", ^void *(id self, id args) {
+        ENTER(_n);
+        void *r = ((IMP_oo)_o)(self, _s, args);
+        if (r) hook_argenc_class(object_getClass((__bridge id)r));
         LEAVE; return r;
     });
     HOOK(c, "newHeapWithDescriptor:", ^void *(id self, id desc) {
@@ -6317,16 +6362,524 @@ static void hook_ioqueue_class(Class c) {
 @public
     NSMutableDictionary *cmds;   // NSNumber(index) -> RecICmd
     NSMutableIndexSet *gpuChanged;   // commands a blit reset, copied over or optimized
+    NSUInteger commandTypes;
     BOOL inheritPSO, inheritBuffers;
+    NSUInteger maxKernelBufferBindCount;
+    NSUInteger maxKernelTgmemBindCount;
+    BOOL supportRayTracing;
+    NSUInteger options;
+    uint64_t gpuResourceID;
     BOOL untracked;
     long regGen;
     NSUInteger maxCount;
     uint64_t gen;             // incremented on every CPU/GPU mutation to detect post-encode edits
+    BOOL gpuWritten;          // YES once a recorded compute dispatch wrote/targeted this ICB
+    BOOL postWriteBlit;       // YES if a partial reset or copy blit hit this ICB after a GPU write
+    BOOL hasIcbCopy;          // YES if copyIndirectCommandBuffer targeted this ICB
+    NSMutableArray *producerSeqs; // @[@(cbid), @(seq)] of producer dispatches that wrote this ICB
 }
 @end
 @implementation RecICB
 @end
+static RecICB *icb_state(id icb);
 static const void *kICmd = &kICmd;   // on an MTLIndirectComputeCommand object: RecICmd
+
+// Live gpuResourceID._impl -> weak object registries for ICBs and ComputePipelineStates,
+// plus reflection slot cache and MTLArgumentEncoder write tracking.
+static NSMutableDictionary *g_icbreg;
+static NSMutableDictionary *g_psoreg;
+static const void *kResIdTag = &kResIdTag;
+static const void *kPsoResSlots = &kPsoResSlots;
+static const void *kArgBufMeta = &kArgBufMeta;
+static const void *kArgEncState = &kArgEncState;
+
+@interface RecWeakObj : NSObject { @public __weak id obj; BOOL dead; } @end
+@implementation RecWeakObj
+@end
+
+@interface RecResIdTag : NSObject { @public uint64_t rid; BOOL isPso; RecWeakObj *box; } @end
+@implementation RecResIdTag
+- (void)dealloc {
+    LOCK;
+    if (box) box->dead = YES;
+    NSMutableDictionary *reg = isPso ? g_psoreg : g_icbreg;
+    if (reg && rid && reg[@(rid)] == box) [reg removeObjectForKey:@(rid)];
+    UNLOCK;
+}
+@end
+
+@interface RecArgEnc : NSObject { @public __weak id<MTLBuffer> buf; NSUInteger off; } @end
+@implementation RecArgEnc
+@end
+
+static void register_res_id(id obj, uint64_t rid, BOOL isPso) {
+    if (!obj || !rid) return;
+    RecWeakObj *box = [RecWeakObj new];
+    box->obj = obj;
+    RecResIdTag *tag = [RecResIdTag new];
+    tag->rid = rid;
+    tag->isPso = isPso;
+    tag->box = box;
+    LOCK;
+    NSMutableDictionary *reg = isPso ? g_psoreg : g_icbreg;
+    if (!reg) {
+        reg = [NSMutableDictionary new];
+        if (isPso) g_psoreg = reg;
+        else g_icbreg = reg;
+    }
+    reg[@(rid)] = box;
+    UNLOCK;
+    objc_setAssociatedObject(obj, kResIdTag, tag, OBJC_ASSOCIATION_RETAIN);
+}
+
+static void register_pso_rid(id pso) {
+    if (!pso) return;
+    uint64_t rid = 0;
+    @try {
+        if ([pso respondsToSelector:@selector(gpuResourceID)]) {
+            rid = [(id<MTLComputePipelineState>)pso gpuResourceID]._impl;
+        }
+    } @catch (NSException *ex) {}
+    if (rid) register_res_id(pso, rid, YES);
+}
+
+static id lookup_icb_rid(uint64_t rid) {
+    if (!rid) return nil;
+    id found = nil;
+    LOCK;
+    RecWeakObj *box = g_icbreg[@(rid)];
+    if (box && !box->dead) found = box->obj;
+    UNLOCK;
+    return found;
+}
+
+static id lookup_pso_rid(uint64_t rid) {
+    if (!rid) return nil;
+    id found = nil;
+    LOCK;
+    RecWeakObj *box = g_psoreg[@(rid)];
+    if (box && !box->dead) found = box->obj;
+    UNLOCK;
+    return found;
+}
+
+static void walk_struct_res_slots(MTLStructType *st, NSUInteger baseOff, NSUInteger bufIdx,
+                                  int depth, NSMutableArray *out) {
+    if (!st || depth > 8) return;
+    for (MTLStructMember *m in st.members) {
+        NSUInteger off = baseOff + m.offset;
+        MTLDataType dt = m.dataType;
+        if (dt == MTLDataTypeIndirectCommandBuffer) {
+            [out addObject:@{@"buf": @(bufIdx), @"off": @(off), @"kind": @"icb"}];
+        } else if (dt == MTLDataTypeComputePipeline) {
+            [out addObject:@{@"buf": @(bufIdx), @"off": @(off), @"kind": @"pso"}];
+        } else if (dt == MTLDataTypeStruct) {
+            walk_struct_res_slots([m structType], off, bufIdx, depth + 1, out);
+        } else if (dt == MTLDataTypeArray) {
+            MTLArrayType *at = [m arrayType];
+            if (!at) continue;
+            NSUInteger cnt = MIN(at.arrayLength, (NSUInteger)64);
+            NSUInteger stride = at.stride ? at.stride : 8;
+            if (at.elementType == MTLDataTypeIndirectCommandBuffer) {
+                for (NSUInteger k = 0; k < cnt; k++)
+                    [out addObject:@{@"buf": @(bufIdx), @"off": @(off + k * stride), @"kind": @"icb"}];
+            } else if (at.elementType == MTLDataTypeComputePipeline) {
+                for (NSUInteger k = 0; k < cnt; k++)
+                    [out addObject:@{@"buf": @(bufIdx), @"off": @(off + k * stride), @"kind": @"pso"}];
+            } else if (at.elementType == MTLDataTypeStruct && at.stride > 0) {
+                MTLStructType *est = [at elementStructType];
+                for (NSUInteger k = 0; k < cnt; k++)
+                    walk_struct_res_slots(est, off + k * at.stride, bufIdx, depth + 1, out);
+            }
+        }
+    }
+}
+
+static NSArray *extract_pso_res_slots(MTLComputePipelineReflection *refl) {
+    if (!refl) return @[];
+    NSMutableArray *out = [NSMutableArray array];
+    @try {
+        if ([refl respondsToSelector:@selector(bindings)]) {
+            for (id<MTLBinding> b in refl.bindings) {
+                if (b.type == MTLBindingTypeBuffer) {
+                    id<MTLBufferBinding> bb = (id<MTLBufferBinding>)b;
+                    if (bb.bufferStructType) {
+                        walk_struct_res_slots(bb.bufferStructType, 0, b.index, 0, out);
+                    }
+                }
+            }
+        }
+    } @catch (NSException *ex) {}
+    return out;
+}
+
+static void pso_capture_res_slots(id pso, id fn, MTLComputePipelineDescriptor *desc,
+                                  MTLComputePipelineReflection *refl) {
+    if (!pso) return;
+    if (refl) {
+        NSArray *slots = extract_pso_res_slots(refl);
+        LOCK; objc_setAssociatedObject(pso, kPsoResSlots, slots, OBJC_ASSOCIATION_RETAIN); UNLOCK;
+        return;
+    }
+    LOCK;
+    NSArray *existing = objc_getAssociatedObject(pso, kPsoResSlots);
+    UNLOCK;
+    if (existing != nil) return;
+    NSDictionary *prov = get_prov(pso);
+    NSString *src = [prov[@"source"] isKindOfClass:[NSString class]] ? prov[@"source"] : nil;
+    BOOL needQuery = NO;
+    if (src) {
+        needQuery = ([src rangeOfString:@"command_buffer"].location != NSNotFound ||
+                     [src rangeOfString:@"compute_pipeline_state"].location != NSNotFound);
+    } else if (fn) {
+        // Compiled metallib without inline source: query cached pipeline reflection (microseconds).
+        needQuery = YES;
+    }
+    if (!needQuery || !fn) {
+        LOCK; objc_setAssociatedObject(pso, kPsoResSlots, @[], OBJC_ASSOCIATION_RETAIN); UNLOCK;
+        return;
+    }
+    MTLComputePipelineReflection *localRefl = nil;
+    t_depth++;
+    t_ours = YES;
+    @try {
+        id<MTLDevice> dev = [(id<MTLComputePipelineState>)pso device];
+        NSError *localErr = nil;
+        if (dev) {
+            if (desc) {
+                MTLComputePipelineDescriptor *dc = [desc copy];
+                (void)[dev newComputePipelineStateWithDescriptor:dc
+                                                         options:MTLPipelineOptionBindingInfo
+                                                      reflection:&localRefl
+                                                           error:&localErr];
+            } else {
+                (void)[dev newComputePipelineStateWithFunction:fn
+                                                       options:MTLPipelineOptionBindingInfo
+                                                    reflection:&localRefl
+                                                         error:&localErr];
+            }
+        }
+    } @catch (NSException *ex) {}
+    t_ours = NO;
+    t_depth--;
+    NSArray *slots = localRefl ? extract_pso_res_slots(localRefl) : @[];
+    LOCK; objc_setAssociatedObject(pso, kPsoResSlots, slots, OBJC_ASSOCIATION_RETAIN); UNLOCK;
+}
+
+static void argbuf_record_write(id<MTLBuffer> buf, NSUInteger baseOff, NSData *before,
+                                NSUInteger encLen, id obj, BOOL isPso) {
+    if (!buf || !obj || !before || !encLen || !cpu_visible(buf)) return;
+    NSUInteger blen = buf.length;
+    if (baseOff >= blen) return;
+    NSUInteger avail = MIN(encLen, blen - baseOff);
+    if (avail < 8 || before.length < avail) return;
+    uint64_t rid = 0;
+    @try {
+        if (isPso && [obj respondsToSelector:@selector(gpuResourceID)])
+            rid = [(id<MTLComputePipelineState>)obj gpuResourceID]._impl;
+        else if (!isPso && [obj respondsToSelector:@selector(gpuResourceID)])
+            rid = [(id<MTLIndirectCommandBuffer>)obj gpuResourceID]._impl;
+    } @catch (NSException *ex) {}
+    if (!rid) return;
+    int gsup = guard_suppress_push();
+    const uint8_t *afterP = (const uint8_t *)buf.contents + baseOff;
+    const uint8_t *beforeP = (const uint8_t *)before.bytes;
+    NSUInteger matchOff = NSUIntegerMax;
+    NSUInteger changedCount = 0;
+    for (NSUInteger o = 0; o + 8 <= avail; o += 8) {
+        uint64_t v0 = 0, v1 = 0;
+        memcpy(&v0, beforeP + o, 8);
+        memcpy(&v1, afterP + o, 8);
+        if (v0 != v1 && v1 == rid) {
+            matchOff = o;
+            changedCount++;
+        }
+    }
+    guard_suppress_pop(gsup);
+    if (changedCount != 1) return;
+    RecWeakObj *box = [RecWeakObj new];
+    box->obj = obj;
+    NSDictionary *entry = @{@"kind": isPso ? @"pso" : @"icb", @"rid": @(rid), @"box": box};
+    LOCK;
+    NSMutableDictionary *meta = objc_getAssociatedObject(buf, kArgBufMeta);
+    if (!meta) {
+        meta = [NSMutableDictionary dictionary];
+        objc_setAssociatedObject(buf, kArgBufMeta, meta, OBJC_ASSOCIATION_RETAIN);
+    }
+    meta[@(baseOff + matchOff)] = entry;
+    UNLOCK;
+}
+
+static void hook_fn_class(Class c) {
+    if (!c || !claim(@"function", c)) return;
+    HOOK(c, "newArgumentEncoderWithBufferIndex:", ^void *(id self, NSUInteger idx) {
+        ENTER(_n);
+        void *r = ((void *(*)(id, SEL, NSUInteger))_o)(self, _s, idx);
+        if (r) hook_argenc_class(object_getClass((__bridge id)r));
+        LEAVE; return r;
+    });
+    HOOK(c, "newArgumentEncoderWithBufferIndex:reflection:", ^void *(id self, NSUInteger idx, void *refl) {
+        ENTER(_n);
+        void *r = ((void *(*)(id, SEL, NSUInteger, void *))_o)(self, _s, idx, refl);
+        if (r) hook_argenc_class(object_getClass((__bridge id)r));
+        LEAVE; return r;
+    });
+}
+
+static void hook_argenc_class(Class c) {
+    if (!c || !claim(@"argenc", c)) return;
+    HOOK(c, "setArgumentBuffer:offset:", ^void(id self, id<MTLBuffer> buf, NSUInteger off) {
+        ENTER(_n);
+        if (outer) {
+            RecArgEnc *st = objc_getAssociatedObject(self, kArgEncState);
+            if (!st) {
+                st = [RecArgEnc new];
+                objc_setAssociatedObject(self, kArgEncState, st, OBJC_ASSOCIATION_RETAIN);
+            }
+            LOCK; st->buf = buf; st->off = off; UNLOCK;
+        }
+        ((void (*)(id, SEL, id, NSUInteger))_o)(self, _s, buf, off);
+        LEAVE;
+    });
+    HOOK(c, "setArgumentBuffer:startOffset:arrayElement:", ^void(id self, id<MTLBuffer> buf, NSUInteger off, NSUInteger elem) {
+        ENTER(_n);
+        if (outer) {
+            NSUInteger elen = 0;
+            @try { elen = [(id<MTLArgumentEncoder>)self encodedLength]; } @catch (NSException *ex) {}
+            RecArgEnc *st = objc_getAssociatedObject(self, kArgEncState);
+            if (!st) {
+                st = [RecArgEnc new];
+                objc_setAssociatedObject(self, kArgEncState, st, OBJC_ASSOCIATION_RETAIN);
+            }
+            LOCK; st->buf = buf; st->off = off + elem * elen; UNLOCK;
+        }
+        ((void (*)(id, SEL, id, NSUInteger, NSUInteger))_o)(self, _s, buf, off, elem);
+        LEAVE;
+    });
+    HOOK(c, "setIndirectCommandBuffer:atIndex:", ^void(id self, id icb, NSUInteger idx) {
+        ENTER(_n);
+        id<MTLBuffer> ab = nil;
+        NSUInteger baseOff = 0, elen = 0;
+        NSData *before = nil;
+        if (outer && icb) {
+            RecArgEnc *st = objc_getAssociatedObject(self, kArgEncState);
+            if (st) { LOCK; ab = st->buf; baseOff = st->off; UNLOCK; }
+            @try { elen = [(id<MTLArgumentEncoder>)self encodedLength]; } @catch (NSException *ex) {}
+            if (ab && elen && elen <= 4096 && cpu_visible(ab) && baseOff < ab.length) {
+                NSUInteger avail = MIN(elen, ab.length - baseOff);
+                int gsup = guard_suppress_push();
+                before = [NSData dataWithBytes:(const uint8_t *)ab.contents + baseOff length:avail];
+                guard_suppress_pop(gsup);
+            }
+        }
+        ((void (*)(id, SEL, id, NSUInteger))_o)(self, _s, icb, idx);
+        if (outer && icb && ab && before) argbuf_record_write(ab, baseOff, before, elen, icb, NO);
+        LEAVE;
+    });
+    HOOK(c, "setComputePipelineState:atIndex:", ^void(id self, id pso, NSUInteger idx) {
+        ENTER(_n);
+        id<MTLBuffer> ab = nil;
+        NSUInteger baseOff = 0, elen = 0;
+        NSData *before = nil;
+        if (outer && pso) {
+            RecArgEnc *st = objc_getAssociatedObject(self, kArgEncState);
+            if (st) { LOCK; ab = st->buf; baseOff = st->off; UNLOCK; }
+            @try { elen = [(id<MTLArgumentEncoder>)self encodedLength]; } @catch (NSException *ex) {}
+            if (ab && elen && elen <= 4096 && cpu_visible(ab) && baseOff < ab.length) {
+                NSUInteger avail = MIN(elen, ab.length - baseOff);
+                int gsup = guard_suppress_push();
+                before = [NSData dataWithBytes:(const uint8_t *)ab.contents + baseOff length:avail];
+                guard_suppress_pop(gsup);
+            }
+        }
+        ((void (*)(id, SEL, id, NSUInteger))_o)(self, _s, pso, idx);
+        if (outer && pso && ab && before) argbuf_record_write(ab, baseOff, before, elen, pso, YES);
+        LEAVE;
+    });
+}
+
+static NSDictionary *icb_desc_dict(RecICB *s) {
+    if (!s) return @{};
+    LOCK;
+    NSDictionary *d = @{
+        @"command_types": @(s->commandTypes),
+        @"inherit_buffers": @(s->inheritBuffers),
+        @"inherit_pipeline_state": @(s->inheritPSO),
+        @"max_kernel_buffer_bind_count": @(s->maxKernelBufferBindCount),
+        @"max_kernel_tgmem_bind_count": @(s->maxKernelTgmemBindCount),
+        @"support_ray_tracing": @(s->supportRayTracing),
+        @"max_count": @(s->maxCount),
+        @"options": @(s->options),
+    };
+    UNLOCK;
+    return d;
+}
+
+static NSDictionary *pso_spec_dict(id pso) {
+    if (!pso) return nil;
+    NSDictionary *prov = get_prov(pso);
+    if (!prov) return nil;
+    NSMutableDictionary *d = [NSMutableDictionary dictionary];
+    d[@"kernel"] = prov[@"kernel"] ?: @"<unknown>";
+    d[@"library_kind"] = prov[@"library_kind"] ?: @"unknown";
+    if (prov[@"library_path"]) d[@"library_path"] = prov[@"library_path"];
+    put_source(d, prov[@"source"]);
+    if (prov[@"compile_options"]) d[@"compile_options"] = prov[@"compile_options"];
+    if (prov[@"function_constants"]) d[@"function_constants"] = prov[@"function_constants"];
+    for (NSString *k in @[@"caller_image", @"loader_image", @"linked_libraries", @"linked_blob",
+                          @"linked_functions", @"linked_groups", @"binary_archives",
+                          @"preloaded_libraries", @"pipeline_options", @"note"]) {
+        if (prov[k]) d[k] = prov[k];
+    }
+    return d;
+}
+
+static void icb_mark_gpu_written(id icb, RecCB *cb, long seq) {
+    RecICB *s = icb_state(icb);
+    if (!s) return;
+    long cbid = cb ? cb->cbid : 0;
+    LOCK;
+    s->gpuWritten = YES;
+    s->gen++;
+    if (!s->producerSeqs) s->producerSeqs = [NSMutableArray array];
+    NSArray *entry = @[@(cbid), @(seq)];
+    if (![s->producerSeqs containsObject:entry]) [s->producerSeqs addObject:entry];
+    UNLOCK;
+}
+
+static void collect_icb_pso_fixups(RecEnc *e, RecCB *cb, long seq, NSArray *bound,
+                                   NSDictionary *boundRaw, NSDictionary *resRaw,
+                                   NSMutableDictionary *d, BOOL *anyIcbOut) {
+    NSMutableArray *icbFix = [NSMutableArray array];
+    NSMutableArray *psoFix = [NSMutableArray array];
+    NSMutableDictionary *icbPipes = [NSMutableDictionary dictionary];
+    NSMutableArray *icbRes = [NSMutableArray array];
+    NSMutableSet *seenKeys = [NSMutableSet set];
+    NSMutableSet *writtenIcbs = [NSMutableSet set];
+
+    // 1) Typed reflection slots on e->pso (works for Metal 3 raw structs & MTLArgumentEncoder)
+    NSArray *slots = nil;
+    if (e->pso) {
+        LOCK; slots = objc_getAssociatedObject(e->pso, kPsoResSlots); UNLOCK;
+    }
+    for (NSDictionary *sl in slots) {
+        NSUInteger idx = [sl[@"buf"] unsignedIntegerValue];
+        NSUInteger off = [sl[@"off"] unsignedIntegerValue];
+        NSString *kind = sl[@"kind"];
+        if (idx >= MAXB) continue;
+        NSData *raw = e->bytes[idx] ?: boundRaw[@(idx)];
+        NSString *where = e->bytes[idx] ? @"bytes" : @"buffer";
+        if (!raw || off + 8 > raw.length) continue;
+        uint64_t rid = 0;
+        memcpy(&rid, (const uint8_t *)raw.bytes + off, 8);
+        if (!rid) continue;
+        NSString *dk = [NSString stringWithFormat:@"%@:%lu:%lu:%@", where, (unsigned long)idx, (unsigned long)off, kind];
+        if ([seenKeys containsObject:dk]) continue;
+        if ([kind isEqualToString:@"icb"]) {
+            id icb = lookup_icb_rid(rid);
+            RecICB *is = icb ? icb_state(icb) : nil;
+            if (icb && is) {
+                [seenKeys addObject:dk];
+                [icbFix addObject:@{@"in": where, @"index": @(idx), @"offset": @(off),
+                                    @"icb": buf_id(icb), @"descriptor": icb_desc_dict(is)}];
+                [writtenIcbs addObject:icb];
+            }
+        } else if ([kind isEqualToString:@"pso"]) {
+            id tpso = lookup_pso_rid(rid);
+            if (tpso) {
+                NSString *pid = buf_id(tpso);
+                NSDictionary *spec = pso_spec_dict(tpso);
+                if (spec) {
+                    [seenKeys addObject:dk];
+                    [psoFix addObject:@{@"in": where, @"index": @(idx), @"offset": @(off), @"pso": pid}];
+                    icbPipes[pid] = spec;
+                }
+            }
+        }
+    }
+
+    // 2) MTLArgumentEncoder writes recorded on bound & resource buffers (verified against snapshot bytes)
+    for (NSArray *a in bound) {
+        NSInteger bidx = [a[0] integerValue];
+        id<MTLBuffer> b = a[1];
+        NSUInteger boff = [a[2] unsignedIntegerValue];
+        if (!b) continue;
+        NSDictionary *meta = nil;
+        LOCK;
+        NSDictionary *m = objc_getAssociatedObject(b, kArgBufMeta);
+        if (m.count) meta = [m copy];
+        UNLOCK;
+        if (!meta.count) continue;
+        NSString *bid = buf_id(b);
+        NSData *raw = bidx >= 0 ? boundRaw[@(bidx)] : resRaw[bid];
+        if (!raw.length) continue;
+        for (NSNumber *absOffNum in meta) {
+            NSUInteger absOff = absOffNum.unsignedIntegerValue;
+            if (absOff < boff) continue;
+            NSUInteger relOff = absOff - boff;
+            if (relOff + 8 > raw.length) continue;
+            NSDictionary *ent = meta[absOffNum];
+            uint64_t expectedRid = [ent[@"rid"] unsignedLongLongValue];
+            uint64_t curVal = 0;
+            memcpy(&curVal, (const uint8_t *)raw.bytes + relOff, 8);
+            if (curVal != expectedRid || !expectedRid) continue;
+            RecWeakObj *box = ent[@"box"];
+            id obj = (box && !box->dead) ? box->obj : nil;
+            if (!obj) continue;
+            NSString *kind = ent[@"kind"];
+            NSString *where = bidx >= 0 ? @"buffer" : @"resource";
+            NSString *dk = bidx >= 0
+                ? [NSString stringWithFormat:@"buffer:%ld:%lu:%@", (long)bidx, (unsigned long)relOff, kind]
+                : [NSString stringWithFormat:@"resource:%@:%lu:%@", bid, (unsigned long)relOff, kind];
+            if ([seenKeys containsObject:dk]) continue;
+            if ([kind isEqualToString:@"icb"]) {
+                RecICB *is = icb_state(obj);
+                if (!is) continue;
+                [seenKeys addObject:dk];
+                NSMutableDictionary *fx = [@{@"in": where, @"offset": @(relOff),
+                                             @"icb": buf_id(obj), @"descriptor": icb_desc_dict(is)} mutableCopy];
+                if (bidx >= 0) fx[@"index"] = @(bidx);
+                else fx[@"buffer"] = bid;
+                [icbFix addObject:fx];
+                [writtenIcbs addObject:obj];
+            } else if ([kind isEqualToString:@"pso"]) {
+                NSString *pid = buf_id(obj);
+                NSDictionary *spec = pso_spec_dict(obj);
+                if (!spec) continue;
+                [seenKeys addObject:dk];
+                NSMutableDictionary *fx = [@{@"in": where, @"offset": @(relOff), @"pso": pid} mutableCopy];
+                if (bidx >= 0) fx[@"index"] = @(bidx);
+                else fx[@"buffer"] = bid;
+                [psoFix addObject:fx];
+                icbPipes[pid] = spec;
+            }
+        }
+    }
+
+    // 3) ICB resources explicitly made resident on this encoder (useResource:)
+    NSMutableSet *seenIcbRes = [NSMutableSet set];
+    for (id r in e->used) {
+        if (![r conformsToProtocol:@protocol(MTLIndirectCommandBuffer)]) continue;
+        NSString *iid = buf_id(r);
+        if ([seenIcbRes containsObject:iid]) continue;
+        [seenIcbRes addObject:iid];
+        RecICB *is = icb_state(r);
+        NSUInteger usage = [e->usedUsage[iid] unsignedIntegerValue];
+        [icbRes addObject:@{@"icb": iid, @"usage": @(usage), @"descriptor": icb_desc_dict(is)}];
+        if ((usage & MTLResourceUsageWrite) != 0 || [writtenIcbs containsObject:r]) {
+            [writtenIcbs addObject:r];
+        }
+    }
+    for (id icb in writtenIcbs) {
+        icb_mark_gpu_written(icb, cb, seq);
+    }
+
+    if (icbFix.count) d[@"icb_fixups"] = icbFix;
+    if (psoFix.count) d[@"pso_fixups"] = psoFix;
+    if (icbPipes.count) d[@"icb_pipelines"] = icbPipes;
+    if (icbRes.count) d[@"icb_resources"] = icbRes;
+    if (anyIcbOut) *anyIcbOut = (icbFix.count || psoFix.count || icbRes.count);
+}
 
 static void hook_icb_class(Class c);
 static void hook_icmd_class(Class c);
@@ -6339,8 +6892,17 @@ static void icb_created(id icb, MTLIndirectCommandBufferDescriptor *desc, NSUInt
     s->gpuChanged = [NSMutableIndexSet indexSet];
     s->regGen = -1;
     @try {
+        s->commandTypes = desc.commandTypes;
         s->inheritPSO = desc.inheritPipelineState;
         s->inheritBuffers = desc.inheritBuffers;
+        s->maxKernelBufferBindCount = desc.maxKernelBufferBindCount;
+        if ([desc respondsToSelector:@selector(maxKernelThreadgroupMemoryBindCount)])
+            s->maxKernelTgmemBindCount = desc.maxKernelThreadgroupMemoryBindCount;
+        if ([desc respondsToSelector:@selector(supportRayTracing)])
+            s->supportRayTracing = desc.supportRayTracing;
+        s->options = opt;
+        if ([icb respondsToSelector:@selector(gpuResourceID)])
+            s->gpuResourceID = [(id<MTLIndirectCommandBuffer>)icb gpuResourceID]._impl;
         NSInteger hz = [icb respondsToSelector:@selector(hazardTrackingMode)]
             ? (NSInteger)[(id<MTLResource>)icb hazardTrackingMode] : -1;
         s->untracked = (hz == MTLHazardTrackingModeUntracked) ||
@@ -6348,6 +6910,7 @@ static void icb_created(id icb, MTLIndirectCommandBufferDescriptor *desc, NSUInt
     } @catch (NSException *ex) {}
     s->maxCount = n;
     objc_setAssociatedObject(icb, kState, s, OBJC_ASSOCIATION_RETAIN);
+    if (s->gpuResourceID) register_res_id(icb, s->gpuResourceID, NO);
     hook_icb_class(object_getClass(icb));
 }
 static NSArray *icb_ref(id icb) {
@@ -6622,12 +7185,209 @@ static long icb_record(id enc, RecEnc *e, RecICB *s, RecICmd *cm, NSUInteger i, 
     return t_seq_out;
 }
 
+// Record a GPU-written ICB executeCommandsInBuffer call as a replayable `icb_exec` dispatch
+// record, capturing the ICB descriptor, execution range (or indirect range buffer), inherited
+// encoder state, and resident buffers so Stage A can replay the producer(s) into a live ICB
+// and execute it under Metal shader validation.
+static long record_icb_exec(id enc, RecEnc *e, id icb, RecICB *s,
+                            NSRange rg, id<MTLBuffer> indBuf, NSUInteger indOff, NSString *how) {
+    RecCB *cb = e->cb;
+    cb_active(cb);
+    long seq;
+    LOCK;
+    seq = atomic_fetch_add_explicit(&g_seq, 1, memory_order_acq_rel);
+    [e->group addObject:@(seq)];
+    BOOL hasCpu = (s->cmds.count > 0);
+    BOOL postBlit = s->postWriteBlit;
+    BOOL hasCopy = s->hasIcbCopy;
+    BOOL inheritPSO = s->inheritPSO;
+    BOOL inheritBufs = s->inheritBuffers;
+    NSArray *prods = s->producerSeqs ? [s->producerSeqs copy] : @[];
+    UNLOCK;
+    t_seq_out = seq;
+
+    NSMutableDictionary *d = [NSMutableDictionary dictionary];
+    NSDictionary *prov = (inheritPSO && e->pso) ? get_prov(e->pso) : nil;
+    if (prov) {
+        d[@"kernel"] = prov[@"kernel"] ?: @"<icb_exec>";
+        d[@"library_kind"] = prov[@"library_kind"] ?: @"unknown";
+        d[@"library_path"] = prov[@"library_path"] ?: [NSNull null];
+        put_source(d, prov[@"source"]);
+        d[@"compile_options"] = prov[@"compile_options"] ?: @{};
+        d[@"function_constants"] = prov[@"function_constants"] ?: @{};
+        for (NSString *k in @[@"caller_image", @"loader_image", @"linked_libraries", @"linked_blob",
+                              @"linked_functions", @"linked_groups", @"binary_archives",
+                              @"preloaded_libraries", @"pipeline_options"])
+            if (prov[k]) d[k] = prov[k];
+    } else {
+        d[@"kernel"] = @"<icb_exec>";
+        d[@"library_kind"] = @"unknown";
+        d[@"library_path"] = [NSNull null];
+        d[@"source"] = [NSNull null];
+        d[@"compile_options"] = @{};
+        d[@"function_constants"] = @{};
+    }
+    d[@"dispatch_kind"] = @"icb_exec";
+    d[@"grid"] = @[@(rg.length), @1, @1];
+    d[@"threads_per_threadgroup"] = @[@1, @1, @1];
+    NSMutableDictionary *tg = [NSMutableDictionary dictionary];
+    if (inheritBufs) {
+        for (int i = 0; i < MAXB; i++) if (e->tgset[i]) tg[[NSString stringWithFormat:@"%d", i]] = @(e->tgmem[i]);
+    }
+    d[@"threadgroup_memory"] = tg;
+
+    NSMutableString *origin = [NSMutableString stringWithFormat:@"rec:pid=%d icb_exec(%@)",
+                               atomic_load_explicit(&g_pid, memory_order_relaxed), how ?: @"range"];
+    if (prov[@"note"]) [origin appendFormat:@" %@", prov[@"note"]];
+    if (e->heaps) [origin appendString:@" useHeap(resources-not-enumerated)"];
+    if (e->textures) [origin appendString:@" textures-bound(unsupported)"];
+    d[@"origin"] = origin;
+
+    NSMutableArray *bufs = [NSMutableArray array], *byts = [NSMutableArray array], *nils = [NSMutableArray array];
+    NSMutableArray *res = [NSMutableArray array], *fix = [NSMutableArray array];
+    NSMutableArray *bound = [NSMutableArray array];
+    NSMutableSet *known = [NSMutableSet set];
+    NSMutableDictionary *resUsages = [NSMutableDictionary dictionary];
+
+    @autoreleasepool {
+        __attribute__((objc_precise_lifetime)) NSMutableArray *copies = g_gpu_on && !t_m4 && !e->mtl4 ? [NSMutableArray array] : nil;
+        t_enc = copies ? enc : nil;
+        t_copies = copies;
+        t_nosnap = NO;
+        t_waitpend = g_snapshot && (waits_pending() || enqueued_ahead(cb));
+
+        NSMutableArray *scan = [NSMutableArray array];
+        if (inheritBufs) {
+            for (int i = 0; i < MAXB; i++) {
+                if (e->bytes[i]) {
+                    NSMutableDictionary *bd = [@{@"index": @(i), @"data": [e->bytes[i] base64EncodedStringWithOptions:0]} mutableCopy];
+                    if (e->strides[i] != NOSTRIDE) bd[@"attribute_stride"] = @(e->strides[i]);
+                    [byts addObject:bd];
+                    [scan addObject:@[@"bytes", @(i), e->bytes[i]]];
+                    continue;
+                }
+                if (e->nilset[i]) { [nils addObject:@(i)]; continue; }
+                id<MTLBuffer> b = e->bufs[i];
+                if (!b) continue;
+                NSData *raw = nil;
+                NSMutableDictionary *bd = binding_dict(b, i, e->offs[i], &raw, cb, seq);
+                if (e->strides[i] != NOSTRIDE) bd[@"attribute_stride"] = @(e->strides[i]);
+                [bufs addObject:bd];
+                [bound addObject:@[@(i), b, @(e->offs[i])]];
+                [known addObject:buf_id(b)];
+                if (raw.length)
+                    [scan addObject:@[@"buffer", @(i), raw.length <= SCAN_BUFFER_MAX ? raw :
+                                      [raw subdataWithRange:NSMakeRange(0, SCAN_BUFFER_MAX)]]];
+            }
+        }
+        // Snapshot all resident buffers passed via useResource: on the consumer encoder.
+        for (id r in e->used) {
+            if (![r conformsToProtocol:@protocol(MTLBuffer)]) continue;
+            NSString *rid = buf_id(r);
+            NSUInteger u = [e->usedUsage[rid] unsignedIntegerValue];
+            resUsages[rid] = @(u);
+            if ([known containsObject:rid]) continue;
+            [known addObject:rid];
+            NSMutableDictionary *bd = binding_dict((id<MTLBuffer>)r, -1, 0, NULL, cb, seq);
+            bd[@"resident"] = @"useResource";
+            [res addObject:bd];
+            [bound addObject:@[@(-1), r, @0]];
+        }
+        // Snapshot indirect range buffer if provided and not yet recorded.
+        if (indBuf) {
+            NSString *ibid = buf_id(indBuf);
+            if (![known containsObject:ibid]) {
+                [known addObject:ibid];
+                NSMutableDictionary *bd = binding_dict(indBuf, -1, 0, NULL, cb, seq);
+                bd[@"resident"] = @"indirect_range";
+                [res addObject:bd];
+                [bound addObject:@[@(-1), indBuf, @0]];
+            }
+        }
+        // Scan inherited buffers/bytes for GPU pointer fixups if inheritBuffers is YES.
+        for (NSArray *sc in scan) {
+            NSString *skind = sc[0];
+            id holder = sc[1];
+            NSData *raw = sc[2];
+            const uint8_t *p = raw.bytes;
+            for (NSUInteger off = 0; off + 8 <= raw.length; off += 8) {
+                uint64_t v; memcpy(&v, p + off, 8);
+                uint64_t base = 0;
+                id<MTLBuffer> t = lookup_gpu_address(v, &base);
+                if (!t) continue;
+                NSString *tid = buf_id(t);
+                [fix addObject:@{@"in": skind, @"index": holder, @"offset": @(off),
+                                 @"target": tid, @"target_offset": @(v - base)}];
+                if (![known containsObject:tid]) {
+                    [known addObject:tid];
+                    NSMutableDictionary *bd = binding_dict(t, -1, 0, NULL, cb, seq);
+                    bd[@"resident"] = residency(e, t);
+                    [res addObject:bd];
+                    [bound addObject:@[@(-1), t, @0]];
+                }
+            }
+        }
+
+        d[@"buffers"] = bufs;
+        if (nils.count) d[@"nil_buffers"] = nils;
+        d[@"bytes_args"] = byts;
+        d[@"resources"] = res;
+        d[@"pointer_fixups"] = fix;
+        d[@"seq"] = @(seq);
+        d[@"command_buffer"] = @(cb ? cb->cbid : 0);
+        d[@"fmt"] = @(atoi(MTLREC_FORMAT_VERSION));
+
+        NSMutableDictionary *icbMeta = [@{
+            @"icb": buf_id(icb),
+            @"uid": @(obj_uid(icb)),
+            @"descriptor": icb_desc_dict(s),
+            @"how": how ?: @"range",
+            @"resource_usages": resUsages,
+            @"heaps_used": @(e->heaps),
+            @"has_cpu_commands": @(hasCpu),
+            @"post_write_blit": @(postBlit),
+            @"has_icb_copy": @(hasCopy),
+            @"producer_seqs": prods,
+        } mutableCopy];
+        if (indBuf) {
+            icbMeta[@"range"] = [NSNull null];
+            icbMeta[@"indirect_range"] = @{@"buffer": buf_id(indBuf), @"offset": @(indOff)};
+        } else {
+            icbMeta[@"range"] = @[@(rg.location), @(rg.length)];
+            icbMeta[@"indirect_range"] = [NSNull null];
+        }
+        d[@"icb_exec"] = icbMeta;
+
+        if (t_copies) encode_gpu_snapshots(enc, e, @(seq), nil);
+        t_enc = nil;
+        t_copies = nil;
+    }
+
+    write_line(&g_out, d);
+    if (g_events_on) {
+        NSMutableArray *refs = [NSMutableArray array];
+        for (NSArray *a in bound) [refs addObject:bref(a[1])];
+        [refs addObject:icb_ref(icb)];
+        emit(@{@"ev": @"dispatch", @"seq": @(seq), @"enc": @(e->eid),
+               @"cb": @(cb ? cb->cbid : 0), @"bufs": refs, @"icb_exec": @YES});
+    }
+    if (cb) record_dispatch_state_post_touch(cb, e, bound, seq);
+    return seq;
+}
+
 static NSArray *execute_icb(id enc, id icb, NSRange rg, NSString *how) {
     RecEnc *e = enc_state(enc);
     RecICB *s = icb_state(icb);
     if (!e) { note_unsupported(@"executeCommandsInBuffer on an encoder created outside the hooked command buffers"); return nil; }
     if (!s) { note_unsupported(@"indirect command buffer created outside the hooked device"); return nil; }
     emit_icb_exec_read(enc, icb, rg.location, rg.length);
+    LOCK;
+    BOOL gpuW = s->gpuWritten;
+    UNLOCK;
+    if (gpuW) {
+        long rseq = record_icb_exec(enc, e, icb, s, rg, nil, 0, how);
+        return rseq >= 0 ? @[@(rseq)] : @[];
+    }
     LOCK;
     long call = ++g_icb_calls;
     uint64_t snapGen = s->gen;
@@ -6682,6 +7442,14 @@ static void execute_icb_pending(id enc, id icb, id<MTLBuffer> ib, NSUInteger off
     if (!e) { note_unsupported(@"executeCommandsInBuffer on an encoder created outside the hooked command buffers"); return; }
     if (!s) { note_unsupported(@"indirect command buffer created outside the hooked device"); return; }
     emit_icb_exec_read(enc, icb, 0, s->maxCount);
+    LOCK;
+    BOOL gpuW = s->gpuWritten;
+    UNLOCK;
+    if (gpuW) {
+        (void)record_icb_exec(enc, e, icb, s, NSMakeRange(0, s->maxCount), ib, off, @"indirect-gpu-range");
+        touch(e->cb, ib);
+        return;
+    }
     NSMutableArray *rc = [NSMutableArray array];
     BOOL planned = NO;
     if (e->mtl4) {
@@ -7217,6 +7985,19 @@ static void hook_icb_blits(Class c) {
         if (outer) {
             RecEnc *e = enc_state(self);
             icb_gpu_changed(icb, rg);
+            RecICB *is = icb_state(icb);
+            if (is && rg.length) {
+                LOCK;
+                if (rg.location == 0 && rg.length >= is->maxCount) {
+                    is->gpuWritten = NO;
+                    is->postWriteBlit = NO;
+                    is->hasIcbCopy = NO;
+                    [is->producerSeqs removeAllObjects];
+                } else if (is->gpuWritten) {
+                    is->postWriteBlit = YES;
+                }
+                UNLOCK;
+            }
             mtl4_blit_op(e);
             if (g_events_on && e && icb && rg.length) {
                 emit(@{@"ev": @"blit", @"op": @"icb_reset", @"enc": @(e->eid),
@@ -7232,6 +8013,13 @@ static void hook_icb_blits(Class c) {
         if (outer) {
             RecEnc *e = enc_state(self);
             icb_gpu_changed(dst, NSMakeRange(di, rg.length));
+            RecICB *ds = icb_state(dst);
+            if (ds && rg.length) {
+                LOCK;
+                ds->hasIcbCopy = YES;
+                if (ds->gpuWritten) ds->postWriteBlit = YES;
+                UNLOCK;
+            }
             mtl4_blit_op(e);
             if (g_events_on && e && rg.length && (src || dst)) {
                 NSMutableDictionary *ev = [@{@"ev": @"blit", @"op": @"icb_copy", @"enc": @(e->eid),
@@ -7456,7 +8244,11 @@ static void hook_compute_encoder_class(Class c) {
         ENC_ENTER(_n);
         if (outer && r) {
             RecEnc *e = enc_state(self);
-            if (e) [e->used addObject:r];
+            if (e) {
+                [e->used addObject:r];
+                NSString *rid = buf_id(r);
+                e->usedUsage[rid] = @([e->usedUsage[rid] unsignedIntegerValue] | u);
+            }
             residency_late(e);
             if ([r conformsToProtocol:@protocol(MTLBuffer)]) register_buffer(r);
         }
@@ -7469,7 +8261,11 @@ static void hook_compute_encoder_class(Class c) {
             RecEnc *e = enc_state(self);
             for (NSUInteger i = 0; i < n; i++) {
                 if (!rs[i]) continue;
-                if (e) [e->used addObject:rs[i]];
+                if (e) {
+                    [e->used addObject:rs[i]];
+                    NSString *rid = buf_id(rs[i]);
+                    e->usedUsage[rid] = @([e->usedUsage[rid] unsignedIntegerValue] | u);
+                }
                 if ([rs[i] conformsToProtocol:@protocol(MTLBuffer)]) register_buffer(rs[i]);
             }
             residency_late(e);
@@ -10470,6 +11266,8 @@ __attribute__((constructor)) static void mtlrec_init(void) {
         g_enq = [NSMutableArray array];
         g_live_cbs = [NSHashTable weakObjectsHashTable];
         g_rsets = [NSHashTable weakObjectsHashTable];
+        g_icbreg = [NSMutableDictionary new];
+        g_psoreg = [NSMutableDictionary new];
         g_bufreg = NULL;
         g_bufreg_n = 0; g_bufreg_cap = 0; g_bufreg_dead = 0; g_bufreg_dirty = NO;
         atomic_store_explicit(&g_va_lo, 0, memory_order_release);
