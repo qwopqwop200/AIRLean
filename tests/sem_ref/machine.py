@@ -393,7 +393,7 @@ class Machine:
         self.wanted = None         # multi-fill re-run: (kind, line) of DEFINITEs still to see
         self.unsupported_sites = []  # constructs compiled to a stop (coverage --support)
         self.textures = []         # texture.Texture per texture argument (handle TEX_BASE + i)
-        # Metal 4 tensor operations (sem/tensorops.py): every finding is a preview finding
+        # Metal 4 tensor operations (sem/tensorops.py): findings carry source "tensor-op"
         self.tensor_ops = any(n.startswith(tensorops.PREFIXES) for n in module.functions)
         self.dense_bytes = 0       # bytes of the dense bound buffers (_check_dense)
         self.sparse_bytes = 0      # data + state bytes of the filled sparse pages (_fill_page)

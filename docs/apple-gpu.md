@@ -1113,20 +1113,25 @@ macOS 26.2+ and Metal 4.
 - Stops (not modelled): a cooperative `load` when a SIMD-group holds no position inside W × H; a
   SIMD-group count that is not a power of two; `get_element_index`; a rank-1 `load`.
 
-**AIRLean** (`tests/sem_ref/tensorops.py`; the Lean finder runs `matmul2d` and `convolution2d`
-the same way). Descriptors live in their thread-memory handle as ordinary data, and tensor reads
-and writes go through the ordinary load and store checks, so a descriptor whose extents run past
-its buffer gives an OOB finding. A run is a collective of its scope (a SIMD-group for N = 1, the
-threadgroup otherwise) that applies the numerics and layouts above. Values are exact for the
-M4 Pro-verified type combinations (`exactTypes` / `convExact` in `lean/AIRLean/Sem/Tensor.lean`); non-
-cooperative `matmul2d` destinations, `_v2` FP8/FP4/UE8M0 scale arguments, shapes whose SIMD-group
-grid was not measured, other type combinations, and K that differs between A and B are modelled
-with `APPROX` values. Every finding of a launch that uses tensor operations has source `tensor-op`
-and is a preview finding (`findings.gate_preview`; SUSPECT without `--preview`; `airlean-bin`'s
-`airlean-check` subcommand replays `matmul2d`, `convolution2d`, `tensor-op-scope` and `tensor-op-uniform`), and stage D does
-not confirm its mismatches. Not modelled (the launch stops as unsupported): cooperative inputs
-over more than one SIMD-group, older `cooperative_destination_tensor_*` helper forms, and tensors
-of rank other than 2 in a `matmul2d` run.
+**AIRLean** (`tests/sem_ref/tensorops.py`; the Lean finder runs `matmul2d`, `convolution2d`,
+tensor descriptors, slices, element pointers, and element loads/stores via `Sem/Tensor.lean`).
+Descriptors live in their thread-memory handle as ordinary data (supporting signed/unsigned
+`i8`/`i16`/`i32`/`i64` index types, `global`/`local`/`constant`/`private` address spaces,
+null-argument copy/conversion slices, and multi-plane blockwise scale descriptors), and tensor
+reads, writes, and element pointers go through the ordinary load and store checks, so a
+descriptor or slice whose accesses run past its backing buffer gives a `DEFINITE` OOB or race
+finding. A run is a collective of its scope (a SIMD-group for N = 1, the threadgroup otherwise)
+that applies the numerics and layouts above. Values are exact for the M4 Pro-verified type
+combinations (`exactTypes` / `convExact` in `lean/AIRLean/Sem/Tensor.lean`); non-cooperative
+`matmul2d` destinations, `_v2` FP8/FP4/UE8M0 scale arguments, shapes whose SIMD-group grid was
+not measured, NAX cooperative layouts, other type combinations, and K that differs between A and B
+are modelled conservatively with `APPROX` values (keeping value-dependent faults `SUSPECT` /
+"cannot check"). Every finding of a launch that uses tensor operations has source `tensor-op`
+(graduated out of `--preview`; `airlean-bin`'s `airlean-check` subcommand replays `matmul2d`,
+`convolution2d`, slices, element pointers, `tensor-op-scope` and `tensor-op-uniform`), while
+stage D conservatively caps its mismatches. Not modelled (the launch stops as unsupported):
+cooperative inputs over more than one SIMD-group, older `cooperative_destination_tensor_*` helper
+forms, and tensors of rank other than 2 in a `matmul2d` run.
 
 ## 8. Textures
 
@@ -1181,7 +1186,7 @@ approximate/tainted).
 | Occupancy-dependent spin-wait (`occupancy-hang`) | 1.3 | `lean/AIRLean/Model/Progress.lean` | - |
 | Emulated 64-bit atomics (`atomic64-emulation`) | 5 | `Sem/Finder.lean` | - |
 | `simdgroup_matrix` addresses and arithmetic | 4.17 | `intrinsics._simdgroup_matrix`, `tensorops.mma8` | `tests/sem/test_sem_gpu.py`, `tests/sem/test_sem_intrinsics_hw.py` |
-| Tensor operations (preview) | 7 | `tests/sem_ref/tensorops.py`, `Sem/Tensor.lean` | `tests/sem/test_sem_tensor_hw.py`, `tests/sem/test_sem_conv.py` |
+| Tensor operations (`matmul2d`, `convolution2d`, slices, element pointers) | 7 | `tests/sem_ref/tensorops.py`, `Sem/Tensor.lean` | `tests/sem/test_sem_tensor_hw.py`, `tests/sem/test_sem_conv.py` |
 | Textures and intra-threadgroup texture races | 8 | `tests/sem_ref/texture.py`, `Sem/Texture.lean` | `tests/sem/test_sem_texture_hw.py` |
 
 Not modelled:

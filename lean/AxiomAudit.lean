@@ -955,4 +955,19 @@ end AxiomAudit
   AIRLean.Sem.TensorProof.frag_bounds
   AIRLean.Sem.TensorProof.index_injective
   AIRLean.Sem.TensorProof.coopCoord_injective
+  AIRLean.Sem.TensorProof.slice_positiveStrided
+  AIRLean.Sem.TensorProof.slice_inBounds_parent
+  AIRLean.Sem.TensorProof.elemOff_addCoord
+  AIRLean.Sem.TensorProof.slice_backingElemOff_eq
+  AIRLean.Sem.TensorProof.slice_elemOff_lt_parent_span
+  AIRLean.Sem.TensorProof.slice_elemOff_injective
+  AIRLean.Sem.TensorProof.slice_compose_inBounds
+  AIRLean.Sem.TensorProof.slice_compose_baseOff
+  AIRLean.Sem.TensorProof.elemByteOff_byteSized
+  AIRLean.Sem.TensorProof.elemPtrAddr_bounds
+  AIRLean.Sem.TensorProof.elemPtrAddr_aligned_injective
+  AIRLean.Sem.TensorProof.elemPtrAddr_injective
+  AIRLean.Sem.TensorProof.slice_elemPtrAddr_eq
+  AIRLean.Sem.TensorProof.slice_elemPtrAddr_bounds
+  AIRLean.Sem.TensorProof.slice_oob_witness
   AIRLean.Sem.MathTab.ops_noExp2_untabled

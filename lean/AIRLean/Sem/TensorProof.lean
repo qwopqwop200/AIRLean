@@ -19,6 +19,17 @@ Kernel-checked injectivity theorems for Metal 4 tensor layouts (`AIRLean.Sem.Ten
    * `index_injective`: logical `(row, col)` to tensor index (`Tensor.index`) is injective.
    * `coopCoord_injective`: the cooperative `R × C` tile coordinate map across threads, blocks,
      and 2-element pairs is injective (no two thread elements alias the same matrix cell).
+3. **Tensor slice & element-pointer soundness (`TensorLayout.slice`, `elemPtrAddr`)**:
+   * `slice_positiveStrided`: any in-bounds slice preserves `PositiveStrided`.
+   * `slice_inBounds_parent`, `slice_elemOff_lt_parent_span`, `slice_elemOff_injective`:
+     every in-bounds coordinate of an in-bounds slice maps injectively to an in-bounds parent
+     offset strictly below the parent span.
+   * `slice_compose_inBounds`, `slice_compose_baseOff`: chained slices compose associatively.
+   * `elemPtrAddr_bounds`, `elemPtrAddr_aligned_injective`, `elemPtrAddr_injective`,
+     `slice_elemPtrAddr_eq`, `slice_elemPtrAddr_bounds`: element pointers map coordinates
+     injectively to exact backing byte addresses within the backing byte span.
+   * `slice_oob_witness`: every non-empty out-of-bounds slice has a concrete coordinate escaping
+     the parent tensor's extents.
 -/
 
 namespace AIRLean.Sem.TensorProof
@@ -286,5 +297,313 @@ theorem coopCoord_injective {gr gc : Nat} (hgc : 0 < gc)
   have ht : t₁ = t₂ := by
     rw [← Nat.div_add_mod t₁ SIMD, ← Nat.div_add_mod t₂ SIMD, hs, hlane]
   exact ⟨ht, hkr, hkc, hp⟩
+
+/-! ## Tensor slice layout preservation and element-pointer soundness -/
+
+/-- Element-wise coordinate addition (`offs + idx`). -/
+def addCoord : List Nat → List Nat → List Nat
+  | [], [] => []
+  | o :: os, i :: is => (o + i) :: addCoord os is
+  | _, _ => []
+
+/-- A slice `(offs, newExt)` lies within `parentExt`: same rank and `o + e ≤ pe` in every
+dimension. -/
+def SliceInBounds : List Nat → List Nat → List Nat → Prop
+  | [], [], [] => True
+  | o :: os, e :: es, p :: ps => o + e ≤ p ∧ SliceInBounds os es ps
+  | _, _, _ => False
+
+/-- A sliced tensor view: base element offset `elemOff offs L.strides` plus the sliced layout
+(keeping parent strides with the new extents). -/
+structure SlicedLayout where
+  baseOff : Nat
+  layout : TensorLayout
+  deriving Repr, DecidableEq, Inhabited
+
+/-- Slice transformation corresponding to `air.slice_private_tensor_private_tensor`: shifts the
+base element offset by `elemOff offs L.strides`, keeps `L.strides`, and sets extents to `newExt`. -/
+def TensorLayout.slice (L : TensorLayout) (offs newExt : List Nat) : SlicedLayout :=
+  { baseOff := elemOff offs L.strides
+    layout := { ext := newExt, strides := L.strides } }
+
+/-- Chained slice on an already sliced layout. -/
+def SlicedLayout.slice (S : SlicedLayout) (offs newExt : List Nat) : SlicedLayout :=
+  { baseOff := S.baseOff + elemOff offs S.layout.strides
+    layout := { ext := newExt, strides := S.layout.strides } }
+
+/-- Backing linear element offset of coordinate `idx` inside a sliced layout. -/
+def SlicedLayout.backingElemOff (S : SlicedLayout) (idx : List Nat) : Nat :=
+  S.baseOff + elemOff idx S.layout.strides
+
+/-- Byte offset of linear element offset `off` for element type `dt` (matching `Desc.addr`). -/
+def elemByteOff (dt : DT) (off : Nat) : Nat :=
+  (off * dt.bits) / 8
+
+/-- Backing byte address computed by `air.get_data_pointer_private_tensor`:
+`base + elemByteOff dt (elemOff idx strides)`. -/
+def elemPtrAddr (base : Nat) (dt : DT) (strides idx : List Nat) : Nat :=
+  base + elemByteOff dt (elemOff idx strides)
+
+/-- Monotonicity of `PositiveStridedFrom` in the stride lower bound `minS`. -/
+theorem positiveStridedFrom_mono {minS₁ minS₂ : Nat} (hle : minS₁ ≤ minS₂) :
+    ∀ {ext strides : List Nat}, PositiveStridedFrom minS₂ ext strides →
+      PositiveStridedFrom minS₁ ext strides
+  | [], [], _ => trivial
+  | [], _ :: _, h => nomatch h
+  | _ :: _, [], h => nomatch h
+  | _ :: _, _ :: _, ⟨hmin, hpos, hrest⟩ => ⟨Nat.le_trans hle hmin, hpos, hrest⟩
+
+private theorem slice_positiveStridedFrom :
+    ∀ {minS : Nat} {offs newExt parentExt strides : List Nat},
+      PositiveStridedFrom minS parentExt strides →
+      SliceInBounds offs newExt parentExt →
+      PositiveStridedFrom minS newExt strides
+  | _, [], [], [], [], _, _ => trivial
+  | _, [], [], [], _ :: _, h, _ => nomatch h
+  | _, [], [], _ :: _, _, _, h => nomatch h
+  | _, [], _ :: _, _, _, _, h => nomatch h
+  | _, _ :: _, [], _, _, _, h => nomatch h
+  | _, _ :: _, _ :: _, [], _, _, h => nomatch h
+  | _, _ :: _, _ :: _, _ :: _, [], h, _ => nomatch h
+  | _, o :: os, e :: es, p :: ps, s :: ss, ⟨hmin, hpos, hrest⟩, ⟨hbound, hsb⟩ => by
+    have hes : e * s ≤ p * s := Nat.mul_le_mul_right s (by omega)
+    exact ⟨hmin, hpos, positiveStridedFrom_mono hes (slice_positiveStridedFrom hrest hsb)⟩
+
+/-- **Slice layout preservation**: any in-bounds slice of a `PositiveStrided` tensor layout
+preserves the `PositiveStrided` non-overlapping stride invariant. -/
+theorem slice_positiveStrided {L : TensorLayout} {offs newExt : List Nat}
+    (hs : PositiveStrided L.ext L.strides) (hb : SliceInBounds offs newExt L.ext) :
+    PositiveStrided (L.slice offs newExt).layout.ext (L.slice offs newExt).layout.strides :=
+  slice_positiveStridedFrom hs hb
+
+/-- Every in-bounds coordinate of an in-bounds slice translates to an in-bounds parent coordinate. -/
+theorem slice_inBounds_parent :
+    ∀ {offs newExt parentExt idx : List Nat},
+      SliceInBounds offs newExt parentExt →
+      InBounds idx newExt →
+      InBounds (addCoord offs idx) parentExt
+  | [], [], [], [], _, _ => trivial
+  | [], [], [], _ :: _, _, hi => nomatch hi
+  | [], [], _ :: _, _, hs, _ => nomatch hs
+  | [], _ :: _, _, _, hs, _ => nomatch hs
+  | _ :: _, [], _, _, hs, _ => nomatch hs
+  | _ :: _, _ :: _, [], _, hs, _ => nomatch hs
+  | _ :: _, _ :: _, _ :: _, [], _, hi => nomatch hi
+  | o :: os, e :: es, p :: ps, i :: is, ⟨hbound, hsb⟩, ⟨hlt, hib⟩ =>
+    ⟨by omega, slice_inBounds_parent hsb hib⟩
+
+/-- Element-offset linearity under `addCoord`: `elemOff offs strides + elemOff idx strides =
+elemOff (addCoord offs idx) strides` whenever `offs` and `idx` have equal rank. -/
+theorem elemOff_addCoord :
+    ∀ {offs idx strides : List Nat},
+      offs.length = idx.length →
+      elemOff offs strides + elemOff idx strides = elemOff (addCoord offs idx) strides
+  | [], [], _, _ => by simp [elemOff, addCoord]
+  | [], _ :: _, _, h => by simp at h
+  | _ :: _, [], _, h => by simp at h
+  | _ :: _, _ :: _, [], _ => by simp [elemOff, addCoord]
+  | o :: os, i :: is, s :: ss, h => by
+    have hlen : os.length = is.length := by simpa using h
+    have hrec := elemOff_addCoord (strides := ss) hlen
+    simp only [elemOff, addCoord, Nat.add_mul]
+    omega
+
+theorem length_eq_of_inBounds : ∀ {idx ext : List Nat}, InBounds idx ext → idx.length = ext.length
+  | [], [], _ => rfl
+  | [], _ :: _, h => nomatch h
+  | _ :: _, [], h => nomatch h
+  | _ :: _, _ :: _, ⟨_, hr⟩ => congrArg Nat.succ (length_eq_of_inBounds hr)
+
+theorem length_eq_of_sliceInBounds :
+    ∀ {offs newExt parentExt : List Nat},
+      SliceInBounds offs newExt parentExt → offs.length = newExt.length
+  | [], [], [], _ => rfl
+  | [], [], _ :: _, h => nomatch h
+  | [], _ :: _, _, h => nomatch h
+  | _ :: _, [], _, h => nomatch h
+  | _ :: _, _ :: _, [], h => nomatch h
+  | _ :: _, _ :: _, _ :: _, ⟨_, hr⟩ => congrArg Nat.succ (length_eq_of_sliceInBounds hr)
+
+/-- A sliced view's backing element offset equals the parent layout's `elemOff` at `offs + idx`. -/
+theorem slice_backingElemOff_eq {L : TensorLayout} {offs newExt idx : List Nat}
+    (hs : SliceInBounds offs newExt L.ext) (hi : InBounds idx newExt) :
+    (L.slice offs newExt).backingElemOff idx = elemOff (addCoord offs idx) L.strides := by
+  unfold SlicedLayout.backingElemOff TensorLayout.slice
+  exact elemOff_addCoord ((length_eq_of_sliceInBounds hs).trans (length_eq_of_inBounds hi).symm)
+
+/-- **Slice backing-bounds soundness**: every in-bounds access to an in-bounds slice lies strictly
+below the parent tensor's backing span. -/
+theorem slice_elemOff_lt_parent_span {L : TensorLayout} {offs newExt idx : List Nat}
+    (hstr : PositiveStrided L.ext L.strides)
+    (hs : SliceInBounds offs newExt L.ext)
+    (hi : InBounds idx newExt) :
+    (L.slice offs newExt).backingElemOff idx < spanFrom 1 L.ext L.strides := by
+  rw [slice_backingElemOff_eq hs hi]
+  exact elemOff_lt_span hstr (slice_inBounds_parent hs hi)
+
+/-- **Slice injectivity**: distinct in-bounds coordinates of an in-bounds slice map to distinct
+backing element offsets (no aliasing introduced by slicing). -/
+theorem slice_elemOff_injective {L : TensorLayout} {offs newExt idx₁ idx₂ : List Nat}
+    (hstr : PositiveStrided L.ext L.strides)
+    (hs : SliceInBounds offs newExt L.ext)
+    (hi₁ : InBounds idx₁ newExt) (hi₂ : InBounds idx₂ newExt)
+    (heq : (L.slice offs newExt).backingElemOff idx₁ = (L.slice offs newExt).backingElemOff idx₂) :
+    idx₁ = idx₂ := by
+  have hstr' := slice_positiveStrided hstr hs
+  simp only [SlicedLayout.backingElemOff, TensorLayout.slice] at heq
+  have hoff : elemOff idx₁ L.strides = elemOff idx₂ L.strides := by omega
+  exact elemOff_injective (L := (L.slice offs newExt).layout) hstr' hi₁ hi₂ hoff
+
+/-- Transitive composition of `SliceInBounds` for nested slices. -/
+theorem slice_compose_inBounds :
+    ∀ {o₁ e₁ o₂ e₂ p : List Nat},
+      SliceInBounds o₁ e₁ p →
+      SliceInBounds o₂ e₂ e₁ →
+      SliceInBounds (addCoord o₁ o₂) e₂ p := by
+  intro o₁
+  induction o₁ with
+  | nil =>
+    intro e₁ o₂ e₂ p h1 h2
+    cases e₁ <;> cases p <;> simp [SliceInBounds] at h1
+    cases o₂ <;> cases e₂ <;> simp [SliceInBounds] at h2
+    trivial
+  | cons a as ih =>
+    intro e₁ o₂ e₂ p h1 h2
+    cases e₁ <;> cases p <;> simp [SliceInBounds] at h1
+    cases o₂ <;> cases e₂ <;> simp [SliceInBounds] at h2
+    exact ⟨by omega, ih h1.2 h2.2⟩
+
+/-- Nested slices compose into a single slice at `addCoord o₁ o₂`. -/
+theorem slice_compose_baseOff {L : TensorLayout} {o₁ e₁ o₂ e₂ : List Nat}
+    (hlen : o₁.length = o₂.length) :
+    ((L.slice o₁ e₁).slice o₂ e₂).baseOff = (L.slice (addCoord o₁ o₂) e₂).baseOff := by
+  unfold SlicedLayout.slice TensorLayout.slice
+  exact elemOff_addCoord hlen
+
+/-- Every byte-sized element type (`8 ≤ dt.bits`) has `dt.bits = 8 * dt.size`. -/
+theorem dt_bits_eq_eight_mul_size {dt : DT} (h : 8 ≤ dt.bits) : dt.bits = 8 * dt.size := by
+  cases dt <;> simp_all [DT.bits, DT.size]
+
+/-- Every element type has positive `DT.size`. -/
+theorem dt_size_pos (dt : DT) : 0 < dt.size := by
+  cases dt <;> decide
+
+/-- For byte-sized element types, `elemByteOff dt off = off * dt.size`. -/
+theorem elemByteOff_byteSized {dt : DT} (h : 8 ≤ dt.bits) (off : Nat) :
+    elemByteOff dt off = off * dt.size := by
+  unfold elemByteOff
+  rw [dt_bits_eq_eight_mul_size h, ← Nat.mul_assoc, Nat.mul_comm off 8, Nat.mul_assoc]
+  exact Nat.mul_div_right (off * dt.size) (by omega)
+
+/-- **Element-pointer bounds soundness**: for any byte-sized `dt`, positive-strided layout `L`,
+and in-bounds coordinate `idx`, the element pointer dereference `[addr, addr + dt.size)` lies
+within `[base, base + spanFrom 1 L.ext L.strides * dt.size)`. -/
+theorem elemPtrAddr_bounds {L : TensorLayout} {dt : DT} {base : Nat} {idx : List Nat}
+    (hbyte : 8 ≤ dt.bits)
+    (hstr : PositiveStrided L.ext L.strides)
+    (hi : InBounds idx L.ext) :
+    elemPtrAddr base dt L.strides idx + dt.size ≤ base + spanFrom 1 L.ext L.strides * dt.size := by
+  unfold elemPtrAddr
+  rw [elemByteOff_byteSized hbyte]
+  have hlt : elemOff idx L.strides < spanFrom 1 L.ext L.strides := elemOff_lt_span hstr hi
+  have hle : elemOff idx L.strides + 1 ≤ spanFrom 1 L.ext L.strides := hlt
+  have hmul : (elemOff idx L.strides + 1) * dt.size ≤ spanFrom 1 L.ext L.strides * dt.size :=
+    Nat.mul_le_mul_right dt.size hle
+  rw [Nat.add_mul, Nat.one_mul] at hmul
+  omega
+
+/-- **Element-pointer injectivity** (general, including byte-aligned sub-byte packed formats):
+distinct in-bounds coordinates with byte-aligned bit offsets map to distinct backing byte
+addresses `elemPtrAddr base dt L.strides idx`. -/
+theorem elemPtrAddr_aligned_injective {L : TensorLayout} {dt : DT} {base : Nat}
+    {idx₁ idx₂ : List Nat}
+    (hstr : PositiveStrided L.ext L.strides)
+    (hi₁ : InBounds idx₁ L.ext) (hi₂ : InBounds idx₂ L.ext)
+    (hal₁ : elemOff idx₁ L.strides * dt.bits % 8 = 0)
+    (hal₂ : elemOff idx₂ L.strides * dt.bits % 8 = 0)
+    (heq : elemPtrAddr base dt L.strides idx₁ = elemPtrAddr base dt L.strides idx₂) :
+    idx₁ = idx₂ := by
+  unfold elemPtrAddr elemByteOff at heq
+  have hdiv : elemOff idx₁ L.strides * dt.bits / 8 = elemOff idx₂ L.strides * dt.bits / 8 := by omega
+  have hbit : elemOff idx₁ L.strides * dt.bits = elemOff idx₂ L.strides * dt.bits := by omega
+  exact bitOff_injective dt hstr hi₁ hi₂ hbit
+
+/-- Element-pointer injectivity for all byte-sized element types (`f32`, `f16`, `bf16`, `i8`..`u32`,
+`fp8e4m3`, `fp8e5m2`, `ue8m0`). -/
+theorem elemPtrAddr_injective {L : TensorLayout} {dt : DT} {base : Nat}
+    {idx₁ idx₂ : List Nat}
+    (hbyte : 8 ≤ dt.bits)
+    (hstr : PositiveStrided L.ext L.strides)
+    (hi₁ : InBounds idx₁ L.ext) (hi₂ : InBounds idx₂ L.ext)
+    (heq : elemPtrAddr base dt L.strides idx₁ = elemPtrAddr base dt L.strides idx₂) :
+    idx₁ = idx₂ := by
+  have hbits := dt_bits_eq_eight_mul_size hbyte
+  refine elemPtrAddr_aligned_injective hstr hi₁ hi₂ ?_ ?_ heq
+  · rw [hbits, ← Nat.mul_assoc, Nat.mul_comm _ 8, Nat.mul_assoc]; exact Nat.mul_mod_right 8 _
+  · rw [hbits, ← Nat.mul_assoc, Nat.mul_comm _ 8, Nat.mul_assoc]; exact Nat.mul_mod_right 8 _
+
+/-- **Sliced element-pointer equivalence**: taking an element pointer at `idx` from a sliced tensor
+descriptor (`base + elemByteOff dt (elemOff offs strides)`) yields the exact same backing byte
+address as taking the element pointer at `addCoord offs idx` on the parent tensor. -/
+theorem slice_elemPtrAddr_eq {dt : DT} {base : Nat} {offs idx strides : List Nat}
+    (hbyte : 8 ≤ dt.bits) (hlen : offs.length = idx.length) :
+    elemPtrAddr (base + elemByteOff dt (elemOff offs strides)) dt strides idx =
+      elemPtrAddr base dt strides (addCoord offs idx) := by
+  unfold elemPtrAddr
+  rw [elemByteOff_byteSized hbyte, elemByteOff_byteSized hbyte, elemByteOff_byteSized hbyte,
+      ← elemOff_addCoord hlen, Nat.add_mul]
+  omega
+
+/-- **Sliced element-pointer bounds soundness**: every element pointer dereference through an
+in-bounds slice of a `PositiveStrided` tensor lies within the parent tensor's backing byte span. -/
+theorem slice_elemPtrAddr_bounds {L : TensorLayout} {dt : DT} {base : Nat}
+    {offs newExt idx : List Nat}
+    (hbyte : 8 ≤ dt.bits)
+    (hstr : PositiveStrided L.ext L.strides)
+    (hs : SliceInBounds offs newExt L.ext)
+    (hi : InBounds idx newExt) :
+    elemPtrAddr (base + elemByteOff dt (elemOff offs L.strides)) dt L.strides idx + dt.size ≤
+      base + spanFrom 1 L.ext L.strides * dt.size := by
+  have hlen : offs.length = idx.length :=
+    (length_eq_of_sliceInBounds hs).trans (length_eq_of_inBounds hi).symm
+  rw [slice_elemPtrAddr_eq hbyte hlen]
+  exact elemPtrAddr_bounds hbyte hstr (slice_inBounds_parent hs hi)
+
+/-- Any non-empty layout admits an in-bounds coordinate (the all-zeros origin). -/
+private theorem exists_inBounds_of_pos :
+    ∀ {ext : List Nat}, (∀ e ∈ ext, 0 < e) → ∃ idx, InBounds idx ext
+  | [], _ => ⟨[], trivial⟩
+  | e :: es, hpos => by
+    have he : 0 < e := hpos e (List.mem_cons_self ..)
+    obtain ⟨is, his⟩ := exists_inBounds_of_pos (fun x hx => hpos x (List.mem_cons_of_mem _ hx))
+    exact ⟨0 :: is, ⟨he, his⟩⟩
+
+/-- **Out-of-bounds slice witness**: if a non-empty slice `(offs, newExt)` of matching rank fails
+`SliceInBounds offs newExt parentExt`, there exists an in-bounds slice coordinate `idx` whose
+translated parent coordinate `addCoord offs idx` escapes `parentExt`. -/
+theorem slice_oob_witness :
+    ∀ {offs newExt parentExt : List Nat},
+      offs.length = newExt.length →
+      newExt.length = parentExt.length →
+      (∀ e ∈ newExt, 0 < e) →
+      ¬ SliceInBounds offs newExt parentExt →
+      ∃ idx, InBounds idx newExt ∧ ¬ InBounds (addCoord offs idx) parentExt
+  | [], [], [], _, _, _, hnot => absurd trivial hnot
+  | [], [], _ :: _, _, h2, _, _ => by simp at h2
+  | [], _ :: _, _, h1, _, _, _ => by simp at h1
+  | _ :: _, [], _, h1, _, _, _ => by simp at h1
+  | _ :: _, _ :: _, [], _, h2, _, _ => by simp at h2
+  | o :: os, e :: es, p :: ps, h1, h2, hpos, hnot => by
+    have he : 0 < e := hpos e (List.mem_cons_self ..)
+    have hpos' : ∀ x ∈ es, 0 < x := fun x hx => hpos x (List.mem_cons_of_mem _ hx)
+    by_cases hbound : o + e ≤ p
+    · have hnot' : ¬ SliceInBounds os es ps := fun hs => hnot ⟨hbound, hs⟩
+      obtain ⟨is, his, hoob⟩ := slice_oob_witness (by simpa using h1) (by simpa using h2) hpos' hnot'
+      exact ⟨0 :: is, ⟨he, his⟩, fun ⟨_, hr⟩ => hoob hr⟩
+    · obtain ⟨is, his⟩ := exists_inBounds_of_pos hpos'
+      refine ⟨(e - 1) :: is, ⟨by omega, his⟩, ?_⟩
+      simp only [addCoord, InBounds]
+      intro ⟨hlt, _⟩
+      omega
 
 end AIRLean.Sem.TensorProof

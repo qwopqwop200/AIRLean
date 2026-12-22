@@ -23,8 +23,8 @@ for each output element acc = (multiply_accumulate ? C : 0), then acc = fma_fp32
 B[k, n], acc) for k ascending, fp32 denormals flushed (inputs, accumulator, result), then one
 rounding to the destination type; int8 x int8 -> int32 sums exactly (mod 2^32).
 
-Every finding of a launch that uses tensor operations is a preview finding (source
-"tensor-op", findings.gate_preview): `Machine.add_finding`.
+Every finding of a launch that uses tensor operations has source `"tensor-op"`
+(`Machine.add_finding`, graduated out of `--preview`).
 """
 from __future__ import annotations
 

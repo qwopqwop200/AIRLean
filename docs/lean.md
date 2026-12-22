@@ -402,7 +402,7 @@ constants audited) use only the three standard axioms, and all `285` `.lean` fil
 | `Rec/Blobs.lean` | `unshuffle4_shuffle4` | The 4-byte transpose codec (`shuffle4`/`unshuffle4`) used by `.blobs` storage is a lossless involution on every byte array. |
 | `Rec/Recording.lean` | `missingSeqRuns_valid` | Every inclusive missing-sequence run `(a, b)` emitted by the non-rejecting structured gap collector (`Recording.gaps` / `recordingGaps`) is non-empty (`a ≤ b`). |
 | `Sem/RaceDet.lean` | `vcCovers_empty`, `vcCovers_singleton_iff`, `vcCovers_singleton_self`, `WordSlot.size_eq_toArray`, `WordSlot.toArray_push`, `WordSlot.any_eq_toArray`, `WordSlot.foldl_eq_toArray` | Equivalence of the inline `WordSlot` (0/1/2-record inline fast path) and singleton `VC` vector-clock representation with array/map semantics. |
-| `Sem/TensorProof.lean` | `contiguousStrides_positive`, `elemOff_lt_span`, `elemOff_injective`, `elemOff_contiguous_injective`, `bitOff_injective`, `frag_injective`, `frag_bounds`, `index_injective`, `coopCoord_injective` | Injectivity of positive non-overlapping strided and contiguous Metal 4 tensor layouts (`TensorLayout`, `elemOff`, `bitOff_injective` across all `DT` formats) and cooperative tensor layouts (`Tensor.frag`, `Tensor.index`, `coopCoord_injective`). |
+| `Sem/TensorProof.lean` | `contiguousStrides_positive`, `elemOff_lt_span`, `elemOff_injective`, `elemOff_contiguous_injective`, `bitOff_injective`, `frag_injective`, `frag_bounds`, `index_injective`, `coopCoord_injective`, `slice_positiveStrided`, `slice_inBounds_parent`, `elemOff_addCoord`, `slice_backingElemOff_eq`, `slice_elemOff_lt_parent_span`, `slice_elemOff_injective`, `slice_compose_inBounds`, `slice_compose_baseOff`, `elemByteOff_byteSized`, `elemPtrAddr_bounds`, `elemPtrAddr_aligned_injective`, `elemPtrAddr_injective`, `slice_elemPtrAddr_eq`, `slice_elemPtrAddr_bounds`, `slice_oob_witness` | Injectivity and bounds soundness of Metal 4 tensor layouts: positive non-overlapping strided and contiguous layouts (`TensorLayout`, `elemOff`, `bitOff_injective` across all `DT` formats), cooperative tensor layouts (`Tensor.frag`, `Tensor.index`, `coopCoord_injective`), tensor `slice` layout preservation, composition, injectivity, and OOB-slice witness existence (`slice_positiveStrided`, `slice_elemOff_lt_parent_span`, `slice_compose_baseOff`, `slice_oob_witness`), and element-pointer backing-address bounds and injectivity (`elemPtrAddr_bounds`, `elemPtrAddr_injective`, `slice_elemPtrAddr_eq`, `slice_elemPtrAddr_bounds`). |
 | `IR/WF.lean` | `wfCFG_terminators_sound`, `isWF_sound` | Structural well-formedness of parsed/transformed AIR modules: every checked function block is non-empty, ends in a terminator, has unique labels/parameters, places phis first, and jumps only to defined block labels. |
 
 ### Inter-dispatch ordering and the Metal API
@@ -649,10 +649,13 @@ table).
 - **Approximate values:** precise fp32 `exp`, `log`, `sin`, `cos`, `tan`, `tanh` and `pow` (no
   table model fits them), the replay's coarse conversion to half or bfloat, and the replay's
   fast fp32 division without the reciprocal table.
-- **Metal 4 tensor operations:** `airlean-check` replays `matmul2d`, `convolution2d`,
-  `tensor-op-scope`, and `tensor-op-uniform` via `Sem/Tensor.lean` (still gated behind `--preview`);
-  unmodelled tensor intrinsics (slices, element pointers) and value-dependent faults past unmeasured
-  cooperative layouts or non-exact type combinations stay "cannot check" (`Sem/Tensor.lean`,
+- **Metal 4 tensor operations:** `tensor-op` (covering `matmul2d`, `convolution2d`,
+  `tensor-op-scope`, `tensor-op-uniform`, tensor `slice`, element pointers, and tensor
+  load/store intrinsics across signed/unsigned `i8`/`i16`/`i32`/`i64` index types and
+  `global`/`local`/`constant`/`private` address spaces) has graduated out of `--preview` and is
+  replayed by `airlean-check` via `Sem/Tensor.lean` (`oob-tensor` is likewise out of `--preview`);
+  value-dependent faults past unmeasured cooperative layouts, NAX cooperative layouts, or
+  non-exact type combinations stay conservatively "cannot check" / `SUSPECT` (`Sem/Tensor.lean`,
   [apple-gpu.md](apple-gpu.md#7-metal-4-tensor-ops-matmul2d-convolution2d-cooperative_tensor)).
 - **Fences and ordered atomics** in the race judge: "cannot check".
 - **Stage C:** for `undef-use` claims and unknown values in private memory or vectors the
