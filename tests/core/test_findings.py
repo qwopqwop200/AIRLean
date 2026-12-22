@@ -134,6 +134,12 @@ CASES = [
     ("gpu-validation: no DEFINITE",
      F("oob-read", DEFINITE, "gpu-validation", inputs_exact=True, raw=["Invalid load"]),
      F("oob-read", CONFIRMED, "gpu-validation", inputs_exact=True, raw=["Invalid load"])),
+    ("gpu-validation: stack-overflow exact",
+     F("stack-overflow", CONFIRMED, "gpu-validation", inputs_exact=False, raw=["Stack Overflow"]),
+     F("stack-overflow", CONFIRMED, "gpu-validation", inputs_exact=True, raw=["Stack Overflow"])),
+    ("gpu-validation: tensor alignment misaligned exact",
+     F("misaligned", CONFIRMED, "gpu-validation", inputs_exact=True, raw=[]),
+     F("misaligned", CONFIRMED, "gpu-validation", inputs_exact=True, raw=["Tensor strides[1]=64 is not aligned"])),
     ("gpu-nondeterminism: differing buffers",
      F("race", CONFIRMED, "gpu-nondeterminism", inputs_exact=True, buffers=[]),
      F("race", CONFIRMED, "gpu-nondeterminism", inputs_exact=True, buffers=[1])),
@@ -351,9 +357,16 @@ def test_preview_gate_without_a_tier_to_fall_back_to():
 def test_preview_producer_stays_suspect_after_a_preview_promotion():
     """promoted_from is the floor only when the promotion is the one preview part: a finding a
     preview producer made is SUSPECT without --preview whatever promoted it."""
-    f = F("oob-read", CONFIRMED, "tensor-op", observed="neighbour-fill", promoted_from=DEFINITE)
+    f = F("oob-read", CONFIRMED, "hazard-sem", observed="neighbour-fill", promoted_from=DEFINITE)
     gate_preview([f])
     assert (f.tier, f.details["preview_tier"]) == (SUSPECT, CONFIRMED)
+
+
+def test_tensor_op_graduated_out_of_preview():
+    """tensor-op findings are no longer preview-gated after graduation."""
+    f = F("launch-limit", DEFINITE, "tensor-op", scope_simdgroups=4, launch_simdgroups=2)
+    gate_preview([f], preview=False)
+    assert f.tier == DEFINITE and "preview" not in f.details
 
 
 def test_preview_table_matches_docs_and_current_version_scheme():

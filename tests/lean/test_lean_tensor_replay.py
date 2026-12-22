@@ -189,21 +189,17 @@ def _conv_pipeline_run(tmp_path: Path, name: str, lengths, *, preview: bool):
 @pytest.mark.toolchain
 @pytest.mark.parametrize("preview", [True, False], ids=["preview-on", "preview-off"])
 def test_pipeline_preview_gate_and_lean_verification(check_bin, tmp_path, preview):
-    """End-to-end `run_pipeline`: `preview=True` yields `DEFINITE` verified by `airlean-check`;
-    `preview=False` stays capped at `SUSPECT` by `gate_preview` while still recording Lean verification."""
+    """End-to-end `run_pipeline`: after `tensor-op` graduated out of preview, both `preview=True`
+    and `preview=False` yield `DEFINITE` verified by `airlean-check`."""
     _, arrays = conv_case("f32_acc_b2", "dv", edge=False)
     cut = 4 * conv_st(arrays[0].shape)[2] * 4
     res = _conv_pipeline_run(tmp_path, f"pipe_{preview}", {0: cut}, preview=preview)
     (f,) = [x for x in res.findings if x.kind == "oob-read"]
     assert f.details["source"] == "tensor-op"
     assert str(f.details.get("lean", "")).startswith("verified"), f.details
-    if preview:
-        assert f.tier == DEFINITE
-        assert f.details.get("verdict") == "lean"
-    else:
-        assert f.tier == SUSPECT
-        assert f.details.get("preview") is True
-        assert f.details.get("preview_tier") == DEFINITE
+    assert f.tier == DEFINITE
+    assert f.details.get("verdict") == "lean"
+    assert "preview" not in f.details
 
 
 @pytest.mark.toolchain

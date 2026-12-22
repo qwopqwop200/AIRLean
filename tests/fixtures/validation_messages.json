@@ -73,5 +73,10 @@
   "message": "Stack Overflow executing kernel function: \"stack_ovf\"",
   "kind": "stack-overflow",
   "source": "Apple M1/M2 macOS 26.7.3 (25G342) shader validation (stack_ovf)"
+ },
+ {
+  "message": "Tensor strides[1]=64 is not aligned to 128 bytes row boundary for element type 25\ncompute function: \"tensor_matmul_k\"\n\npipeline: \"(null)\"",
+  "kind": "misaligned",
+  "source": "Apple M4 Pro macOS 27.2 (26B123) Metal 4 shader validation (tensor row-stride alignment)"
  }
 ]

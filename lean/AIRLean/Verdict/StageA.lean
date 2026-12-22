@@ -9,8 +9,10 @@ several times without it. The validation message and the differing outputs are o
 
 * `parseValidation`: the reports in the validation layer's messages (`gpucheck._parse_validation`:
   an invalid load, store or atomic with its address space and offset or GPU address, the
-  compute function the message names, a stack overflow, the GPU stack frame that follows);
-* `validationTier`: an out-of-bounds report is CONFIRMED only when every input of the replay
+  compute function the message names, a stack overflow, a Metal 4 tensor alignment error, the
+  GPU stack frame that follows);
+* `validationTier`: an out-of-bounds, stack-overflow, or Metal 4 tensor-alignment report is
+  CONFIRMED only when every input of the replay
   was exact, the report is about this launch (it names this kernel or no function) and not a
   possible late report of an earlier replay in the same worker, the replay rewrote no recorded
   GPU address that may be data, and, for a report by GPU address, the kernel cannot load a
@@ -132,20 +134,53 @@ def valMatches (m : String) : List ValMatch :=
       | none => go f rest
   go (m.length + 1) m.toList
 
-/-- `_FUNCTION_RE.search` / `live._KERNEL`: the compute or kernel function a message names
-(`(?:executing|used in) (?:compute|kernel) function:? "([^"]+)"`). -/
+/-- `_FUNCTION_RE.search` / `live._KERNEL`: the compute or kernel function a message names:
+either `(?:executing|used in) (?:compute|kernel) function:? "([^"]+)"` anywhere, or a line
+starting with `(?:compute|kernel) function: "([^"]+)"` (Metal 4 tensor validation format). -/
 def functionOf (m : String) : Option String :=
-  let at? (cs : List Char) : Option String := do
-    let cs ← (lit "executing " cs).orElse fun _ => lit "used in " cs
+  let quotedFn (cs : List Char) : Option String := do
     let cs ← (lit "compute function" cs).orElse fun _ => lit "kernel function" cs
     let cs := (lit ":" cs).getD cs
     let cs ← lit " \"" cs
     let (name, cs) ← plus (· != '"') cs
     let _ ← lit "\"" cs
     pure (String.ofList name)
+  let at? (cs : List Char) : Option String := do
+    let cs ← (lit "executing " cs).orElse fun _ => lit "used in " cs
+    quotedFn cs
+  let lineFn (cs : List Char) : Option String := do
+    let cs ← (lit "compute function: \"" cs).orElse fun _ => lit "kernel function: \"" cs
+    let (name, cs) ← plus (· != '"') cs
+    let _ ← lit "\"" cs
+    pure (String.ofList name)
   let rec go : List Char → Option String
     | [] => none
     | c :: cs => (at? (c :: cs)).orElse fun _ => go cs
+  let rec goLines (atStart : Bool) : List Char → Option String
+    | [] => none
+    | c :: cs =>
+      (if atStart then lineFn (c :: cs) else none).orElse fun _ => goLines (c == '\n') cs
+  (go m.toList).orElse fun _ => goLines true m.toList
+
+/-- Metal 4 shader validation tensor-alignment error:
+`Tensor <non-newline> is not aligned to <digits> byte(s)`. -/
+def hasTensorAlign (m : String) : Bool :=
+  let matchAt (cs : List Char) : Bool :=
+    match lit "Tensor " cs with
+    | none => false
+    | some rest =>
+      let line := rest.takeWhile (· != '\n')
+      let rec find (xs : List Char) : Bool :=
+        match xs with
+        | [] => false
+        | _ :: ys =>
+          match lit " is not aligned to " xs >>= plus Char.isDigit with
+          | some (_, tail) => (lit " byte" tail).isSome
+          | none => find ys
+      find line
+  let rec go : List Char → Bool
+    | [] => false
+    | c :: cs => matchAt (c :: cs) || go cs
   go m.toList
 
 /-- `gpucheck._parse_validation`. -/
@@ -166,6 +201,13 @@ def parseValidation (msgs : List String) : List Report := Id.run do
       seen := "stack" :: seen
       out := out.push { op := "stack", space := "", offset := none, address := none, function := fn,
                         frame := none }
+    if hasTensorAlign m then
+      let key := "tensor-align\x00" ++ (fn.map ("\x02" ++ ·)).getD "\x01"
+      if !seen.contains key then
+        seen := key :: seen
+        out := out.push { op := "tensor-align", space := "tensor", offset := none, address := none,
+                          function := fn, frame := none }
+        last := last ++ [out.size - 1]
     for v in valMatches m do
       -- the key of `_parse_validation`: (op, first space, offset digits or address, function)
       let key := v.op ++ "\x00" ++ v.space1 ++ "\x00" ++ (v.offset.orElse fun _ => v.address).getD "" ++
@@ -180,6 +222,7 @@ def parseValidation (msgs : List String) : List Report := Id.run do
 /-- `gpucheck.finding_kind`. -/
 def findingKind (op : String) : String :=
   if op == "stack" then "stack-overflow"
+  else if op == "tensor-align" then "misaligned"
   else if op == "store" then "oob-write"
   else if op == "load" || startsWith op "atomic" then "oob-read"
   else "gpu-validation"
@@ -196,7 +239,7 @@ replay was exact; `late`: the report may be a late one of an earlier replay in t
 kernel can load a pointer from memory (`none`: not known). -/
 def validationTier (exact late sure : Bool) (mayFormPointers : Option Bool) (kernel : String)
     (r : Report) : String :=
-  if OOB.contains (findingKind r.op) && exact && about r kernel && !late &&
+  if GPU_VALIDATION_KINDS.contains (findingKind r.op) && exact && about r kernel && !late &&
       !(r.address.isSome && mayFormPointers != some false) && sure then CONFIRMED
   else SUSPECT
 
@@ -214,7 +257,7 @@ def nondetTier (exact plainOk : Bool) (atomics : Option Bool) (differs fixups oo
 
 theorem validation_confirmed {exact late sure : Bool} {mfp : Option Bool} {kernel : String}
     {r : Report} (h : validationTier exact late sure mfp kernel r = CONFIRMED) :
-    findingKind r.op ∈ OOB ∧ exact ∧ (r.function = none ∨ r.function = some kernel) ∧ !late ∧
+    findingKind r.op ∈ GPU_VALIDATION_KINDS ∧ exact ∧ (r.function = none ∨ r.function = some kernel) ∧ !late ∧
       sure ∧ (r.address = none ∨ mfp = some false) := by
   unfold validationTier at h
   split at h

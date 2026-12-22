@@ -79,14 +79,46 @@ def test_live_reports_parses_macos26_unframed_and_macos27_framed():
 
 def test_every_message_of_the_corpus_maps_to_its_kind():
     """tests/fixtures/validation_messages.json: real messages (source given per entry), each
-    with the one finding kind stage A gives it. Only a parsed invalid load/store is OOB."""
+    with the one finding kind stage A gives it."""
     import json
 
     from airlean.gpu.check import validation_kinds
     corpus = json.loads((Path(__file__).parents[1] / "fixtures" / "validation_messages.json").read_text())
-    assert {c["kind"] for c in corpus} == {"oob-read", "oob-write", "stack-overflow", "gpu-validation"}
+    assert {c["kind"] for c in corpus} == {"oob-read", "oob-write", "stack-overflow", "misaligned", "gpu-validation"}
     for c in corpus:
         assert validation_kinds([c["message"]]) == [c["kind"]], c
+
+
+def test_stage_a_promotes_stack_overflow_and_tensor_alignment_when_exact():
+    """Stage A promotes stack-overflow and Metal 4 tensor alignment validation reports to CONFIRMED
+    only when inputs are exact, the report names this kernel (or none), and it is not late."""
+    from airlean.dispatch import CONFIRMED, SUSPECT
+    from airlean.gpu.check import _parse_validation, validation_findings
+    from airlean.gpu.runner import GpuResult
+
+    stack_msg = 'Stack Overflow executing compute function: "k"'
+    align_msg = (
+        'Tensor strides[1]=64 is not aligned to 128 bytes row boundary for element type 25\n'
+        'compute function: "k"\n\npipeline: "(null)"'
+    )
+    assert [(v["op"], v["function"]) for v in _parse_validation([align_msg])] == [("tensor-align", "k")]
+
+    d = _disp(exact=True)
+    for msg, want_kind in ((stack_msg, "stack-overflow"), (align_msg, "misaligned")):
+        (f_ok,) = validation_findings(d, GpuResult(status="validation", validation_messages=[msg]), exact=True)
+        assert (f_ok.kind, f_ok.tier) == (want_kind, CONFIRMED)
+        assert f_ok.details["inputs_exact"] is True and f_ok.details["raw"] == [msg]
+
+        (f_inexact,) = validation_findings(d, GpuResult(status="validation", validation_messages=[msg]), exact=False)
+        assert (f_inexact.kind, f_inexact.tier) == (want_kind, SUSPECT)
+
+        (f_late,) = validation_findings(d, GpuResult(status="validation", validation_messages=[msg], late=True),
+                                        exact=True)
+        assert (f_late.kind, f_late.tier) == (want_kind, SUSPECT)
+
+        other = msg.replace('"k"', '"other_kernel"')
+        (f_other,) = validation_findings(d, GpuResult(status="validation", validation_messages=[other]), exact=True)
+        assert (f_other.kind, f_other.tier) == (want_kind, SUSPECT)
 
 
 def test_an_unparsed_message_is_never_an_oob_kind():

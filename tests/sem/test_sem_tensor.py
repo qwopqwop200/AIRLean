@@ -104,13 +104,13 @@ def test_matmul2d_runs_and_stores():
 
 def test_oob_through_tensor_extents_is_found():
     """B's descriptor says 16 rows, the buffer ends inside its last row: the run reads past it.
-    The finding is a tensor-op preview finding (SUSPECT unless --preview)."""
+    `tensor-op` graduated out of preview, so the finding stays DEFINITE without `--preview`."""
     r, _ = _run(_body(), in_bytes=2048 - 64)
     oob = [f for f in r.findings if f.kind == "oob-read"]
     assert oob and oob[0].tier == DEFINITE and oob[0].details["source"] == "tensor-op"
     assert tier_violation(oob[0]) is None
     gate_preview(oob)
-    assert oob[0].tier == SUSPECT
+    assert oob[0].tier == DEFINITE
 
 
 def test_short_extents_are_not_read():
