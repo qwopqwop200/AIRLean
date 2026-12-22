@@ -544,3 +544,82 @@ def test_bug093_compile_flags_for_options_math_mode_fp_default_strings_and_bool_
     assert fast_bf is True
     assert not any(f.startswith("-fmetal-math-mode=") for f in extra_bf)
     assert not any(f.startswith("-fmetal-math-fp32-functions=") for f in extra_bf)
+
+
+# --------------------------------------------------------------------------- implicit <metal_stdlib> on runtime source
+
+
+def test_compile_runtime_metal_retries_with_implicit_metal_stdlib(tmp_path: Path, monkeypatch):
+    calls: list[list[str]] = []
+
+    def fake_run(tool, args, **_kw):
+        calls.append(list(args))
+        if "-include" in args and "metal_stdlib" in args:
+            Path(args[-1]).write_text("; ok with metal_stdlib\n")
+            return
+        raise C.CompileError("unknown type name 'float2x2'", returncode=1)
+
+    monkeypatch.setenv("AIRLEAN_OUT", str(tmp_path / "out"))
+    monkeypatch.setattr(C, "_run", fake_run)
+    monkeypatch.setattr(C, "toolchain_version", lambda: "fake")
+
+    out = C.compile_runtime_metal(
+        text="using namespace metal;\ntypedef float2x2 M2x2;\nkernel void k() {}\n",
+        out_dir=tmp_path / "d1",
+    )
+    assert out.read_text() == "; ok with metal_stdlib\n"
+    assert len(calls) == 2
+    assert "-include" not in calls[0]
+    assert "-include" in calls[1] and "metal_stdlib" in calls[1]
+
+    # Source that already includes <metal_stdlib> must not retry.
+    calls.clear()
+    with pytest.raises(C.CompileError, match="unknown type name"):
+        C.compile_runtime_metal(
+            text="#include <metal_stdlib>\nusing namespace metal;\nkernel void k() {}\n",
+            out_dir=tmp_path / "d2",
+        )
+    assert len(calls) == 1
+
+    # When retry also fails, the original CompileError is raised.
+    calls.clear()
+
+    def always_fail(tool, args, **_kw):
+        calls.append(list(args))
+        msg = "retry failure" if "-include" in args else "first syntax error"
+        raise C.CompileError(msg, returncode=1)
+
+    monkeypatch.setattr(C, "_run", always_fail)
+    with pytest.raises(C.CompileError, match="first syntax error"):
+        C.compile_runtime_metal(text="kernel void broken( {}\n", out_dir=tmp_path / "d3")
+    assert len(calls) == 2
+
+
+def test_compile_runtime_metal_toolchain_implicit_metal_stdlib(tmp_path: Path, monkeypatch):
+    from airlean.engine.pipeline import ll_for_dispatch, source_place
+
+    src = (
+        "using namespace metal;\n"
+        "typedef float2x2 M2x2;\n"
+        "kernel void k(device float *out [[buffer(0)]], uint i [[thread_position_in_grid]]) {\n"
+        "    M2x2 m = M2x2(float2(1.0f, 0.0f), float2(0.0f, 1.0f));\n"
+        "    out[i] = m[0][0];\n"
+        "}\n"
+    )
+    monkeypatch.setenv("AIRLEAN_OUT", str(tmp_path / "out"))
+    d = Dispatch(
+        kernel="k",
+        dispatch_kind="threads",
+        grid=(1, 1, 1),
+        threads_per_threadgroup=(1, 1, 1),
+        source=src,
+    )
+    ll, how = ll_for_dispatch(d, index=None)
+    assert ll is not None and ll.exists()
+    assert how == "compiled-captured-source"
+    place = source_place(d, ll)
+    assert place is not None
+    # Verify exact line numbers are preserved (not shifted by an injected #include line).
+    ll_lines = ll.read_text().splitlines()
+    store_line = next(i for i, line in enumerate(ll_lines, 1) if "store float" in line)
+    assert place(store_line) == "line 5 of the recorded source"

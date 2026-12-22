@@ -316,16 +316,16 @@ def ll_for_dispatch(d: Dispatch, index: AirIndex | None,
         if p is not None:
             return p, "aot-index"
     if d.source:
-        from airlean.air.compile import compile_metal, std_supported
+        from airlean.air.compile import compile_runtime_metal, std_supported
         opts = d.compile_options or {}
         std, fast, extra = compile_flags_for_options(opts)
         if std and not std_supported(std):
             std = None
         defines = opts.get("preprocessorMacros") or None
         try:
-            return compile_metal(text=d.source, std=std, fast_math=fast, defines=defines,
-                                 extra_flags=extra,
-                                 out_dir=OUT / "cache" / "jit"), "compiled-captured-source"
+            return compile_runtime_metal(text=d.source, std=std, fast_math=fast, defines=defines,
+                                         extra_flags=extra,
+                                         out_dir=OUT / "cache" / "jit"), "compiled-captured-source"
         except (ToolError, Mismatch):
             raise
         except Exception as e:  # noqa: BLE001
@@ -595,7 +595,7 @@ def source_place(d: Dispatch, ll):
     (d.extra["source_origin"], set by airlean/record/reader.py for kernels made with
     mx.fast.metal_kernel or torch.mps.compile_shader); None for a line without one. None when
     `d` has no recorded source or the mapping cannot be made."""
-    from airlean.air.compile import compile_metal, source_lines, std_supported, without_line_markers
+    from airlean.air.compile import compile_runtime_metal, source_lines, std_supported, without_line_markers
     if not d.source:
         return None
     opts = d.compile_options or {}
@@ -603,9 +603,9 @@ def source_place(d: Dispatch, ll):
     if std and not std_supported(std):
         std = None
     try:
-        dbg = compile_metal(text=without_line_markers(d.source), std=std, fast_math=fast,
-                            defines=opts.get("preprocessorMacros") or None,
-                            extra_flags=[*extra, "-gline-tables-only"], out_dir=OUT / "cache" / "jit")
+        dbg = compile_runtime_metal(text=without_line_markers(d.source), std=std, fast_math=fast,
+                                    defines=opts.get("preprocessorMacros") or None,
+                                    extra_flags=[*extra, "-gline-tables-only"], out_dir=OUT / "cache" / "jit")
         lines = source_lines(ll, dbg)
     except (ToolError, Mismatch):
         raise

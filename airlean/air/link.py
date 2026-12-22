@@ -208,16 +208,16 @@ def _library_ll(e: dict, n: str, ll_from_metallib) -> Path:
     library's provenance): its source compiled with its options, or the function taken from
     its metallib file. Unsupported when neither is there; CompileError, KeyError."""
     from ..errors import Unsupported
-    from .compile import compile_metal, std_supported
+    from .compile import compile_runtime_metal, std_supported
     path = e.get("library_path")
     if e.get("source"):
         opts = e.get("compile_options") or {}
         std, fast, extra = _compile_flags_for_options(opts)
         if std and not std_supported(std):
             std = None
-        return compile_metal(text=e["source"], std=std, fast_math=fast,
-                             defines=opts.get("preprocessorMacros") or None, extra_flags=extra,
-                             out_dir=_repo_out() / "cache" / "jit")
+        return compile_runtime_metal(text=e["source"], std=std, fast_math=fast,
+                                     defines=opts.get("preprocessorMacros") or None, extra_flags=extra,
+                                     out_dir=_repo_out() / "cache" / "jit")
     if isinstance(path, str) and path.endswith(".metallib") and Path(path).exists():
         if _under_system(path) and not apple_air():
             raise Unsupported(f"{n} is Apple code: linked only with --apple-air")
