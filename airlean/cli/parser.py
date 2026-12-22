@@ -272,8 +272,9 @@ def _output_format(s: str) -> tuple:
 
 def _format(p):
     p.add_argument("--format", action="append", type=_output_format, metavar="FMT[:FILE]",
-                   help="also write the findings as sarif, junit, github, suppress, markdown, or html "
-                        "to FILE, or to stdout without one, with every other line on stderr (repeatable)")
+                   help="also write the findings as sarif, junit, github, suppress, markdown, html, "
+                        "or xcode to FILE, or to stdout without one, with every other line on "
+                        "stderr (repeatable)")
 
 
 def _quiet(p):

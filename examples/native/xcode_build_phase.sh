@@ -17,7 +17,7 @@ if [ -z "$METALLIB" ] || [ ! -f "$METALLIB" ]; then
 fi
 
 if [ -n "$SPEC" ]; then
-  exec "$AIRLEAN" kernel "$METALLIB" --spec "$SPEC" --no-gpu
+  exec "$AIRLEAN" kernel "$METALLIB" --spec "$SPEC" --no-gpu --format xcode
 fi
 
 echo "error: set AIRLEAN_SPEC (or pass a launch-spec JSON as \$2)" >&2
