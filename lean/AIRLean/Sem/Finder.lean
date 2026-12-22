@@ -186,6 +186,9 @@ structure Cfg where
   (`Machine._link_views`). -/
   gpu : Int → Option Ptr := fun _ => none
   view : Nat → Option (Nat × Nat) := fun _ => none
+  /-- Function constant globals: allocation id -> whether defined in `MTLFunctionConstantValues`
+  (used by `air.is_function_constant_defined`). -/
+  fcDefined : Std.HashMap Nat Bool := {}
   /-- Lines of the instructions with a `ptrtoint` constant operand (`LeanEval.ptrLines`): the
   interpreter's address of a global is tainted (`Machine.const_expr`), so is their result. -/
   ptrLines : Std.HashSet Nat := {}
@@ -1040,8 +1043,10 @@ def memWrites (ft : FT) (ins : PI) (args : Array Val) (ms : MemShs) (apply : Boo
   let sa (i : Nat) : Sh := (shOf ft.sh.regs (opnds.getD i (.const unset))).summary
   let exact (i : Nat) : Bool := (sa i).isExact && (sa i).bad.isNone
   let addrs := if frexp || sc then [1] else if mem then [0, 1, 2] else [0, 2]
-  -- (a tainted copy of thread memory: `taintCopy`)
-  if !(mem && !apply) && (ft.sh.path.high || !addrs.all exact) then
+  -- (a tainted copy of thread memory: `taintCopy`; `llvm.memset` with non-poison address/length
+  -- is handled soundly by `Monitor.callWrites` on both private and shared memory)
+  if !(mem && !apply) && !(set && (sa 0).bad.isNone && (sa 2).bad.isNone) &&
+      (ft.sh.path.high || !addrs.all exact) then
     throw s!"{name} on non-exact data at line {ins.line}"
   if (frexp || sc) && (sa 0).bad.isSome then
     throw s!"{name} of a poison-like value at line {ins.line}"
@@ -2158,6 +2163,12 @@ def fnextCall (nextF go : FT → MemShs → Acc → Res) (ft : FT) (ins : PI) (e
     else if name.startsWith "air.simdgroup_matrix_8x8_load" then fnextMatLoad c nextF ft ins ty args line ms fs
     else if name.startsWith "air.simdgroup_matrix_8x8_store" then fnextMatStore c go ft ins args line ms fs
     else if args.any (Texture.isHandle c.tex) then fnextTexCall c go ft ins name ty args line ms fs
+    else if name.startsWith "air.is_function_constant_defined" then
+      match (args[0]? : Option Val) with
+      | some (.ptr _ q) => match c.fcDefined.get? q.alloc with
+        | some b => go (answer (setDst ft .exact) (some (.int 1 (if b then 1 else 0)))) ms fs
+        | none => fail s!"{name}: unknown function constant at line {line}" ms fs
+      | _ => fail s!"{name}: operand at line {line}" ms fs
     else if isFrexp name || isSincos name then
       let opnds := match ins.op with | .ext _ _ as => as | _ => #[]
       let s0 := shOf ft.sh.regs (opnds.getD 0 (.const unset))
@@ -2201,7 +2212,12 @@ def fnextCall (nextF go : FT → MemShs → Acc → Res) (ft : FT) (ins : PI) (e
         | .error why => fail why ms fs
       | _, _ => fail s!"{name} destination at line {line}" ms fs
     else match memWrites c ft ins args ms true with
-      | .ok ms => fnextRequest c nextF { ft with rtaint := false, plain := false } e ms (nanCopy fs ins args)
+      | .ok ms =>
+        let opnds := match ins.op with | .ext _ _ as => as | _ => #[]
+        let sa (i : Nat) : Sh := (shOf ft.sh.regs (opnds.getD i (.const unset))).summary
+        let setTaint := name.startsWith "llvm.memset" &&
+          (ft.sh.path.high || !(sa 0).isExact || !(sa 2).isExact)
+        fnextRequest c nextF { ft with rtaint := setTaint, plain := false } e ms (nanCopy fs ins args)
       | .error why => fail why ms fs
   | _ => fnextRequest c nextF { ft with rtaint := false, plain := false } e ms fs
 

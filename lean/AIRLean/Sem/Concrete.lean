@@ -596,6 +596,57 @@ def vectorReduce (L : Layout) (ftz : Bool) (name op : String) (rty : Ty) (args :
   | .float k, "fmaximum" => fltFold k none (Float.minmaxNaN true k ftz) (args.getD 0 default)
   | _, _ => unsup name
 
+/-- Is `fam` a program-scope global built-in getter (`__METAL_GLOBAL_BUILTINS__`, e.g.,
+`air.get_global_id.i32`, `air.get_local_id.i16`, `air.get_group_id.i32`, ...)? -/
+def isGetBuiltinFam (fam : String) : Bool :=
+  fam ∈ ["get_global_id", "get_local_id", "get_group_id", "get_local_size",
+         "get_dispatch_local_size", "get_global_size", "get_num_groups",
+         "get_local_linear_id", "get_simdgroup_index_in_threadgroup",
+         "get_simdgroups_per_threadgroup", "get_dispatch_simdgroups_per_threadgroup",
+         "get_thread_index_in_quadgroup", "get_quadgroup_index_in_threadgroup",
+         "get_quadgroups_per_threadgroup", "get_dispatch_quadgroups_per_threadgroup"]
+
+/-- Evaluate a program-scope global built-in getter (`air.get_*`) from `ctx`. Axis getters take
+axis `0 | 1 | 2` as `args[0]` (returning 0 for out-of-range axis); scalar getters take 0 args. -/
+def getBuiltin (ctx : ThreadCtx) (fam : String) (rty : Ty) (args : Array Val) : R Val := do
+  let axisDim : Option Dim3 := match fam with
+    | "get_global_id" => some ⟨ctx.tg.x * ctx.dispatchTsz.x + ctx.lid.x,
+        ctx.tg.y * ctx.dispatchTsz.y + ctx.lid.y, ctx.tg.z * ctx.dispatchTsz.z + ctx.lid.z⟩
+    | "get_local_id" => some ctx.lid
+    | "get_group_id" => some ctx.tg
+    | "get_local_size" => some ctx.tsz
+    | "get_dispatch_local_size" => some ctx.dispatchTsz
+    | "get_global_size" => some ctx.grid
+    | "get_num_groups" => some ctx.tgs
+    | _ => none
+  let n := ctx.tsz.x * ctx.tsz.y * ctx.tsz.z
+  let nd := ctx.dispatchTsz.x * ctx.dispatchTsz.y * ctx.dispatchTsz.z
+  let w := ctx.simdWidth
+  let ceilDiv (a b : Nat) : Nat := (a + b - 1) / b
+  let val ← match axisDim with
+    | some d =>
+      let k ← match (args[0]? : Option Val) with
+        | some (.int _ a) => pure a.toNat
+        | some (.poison _) => return .poison rty
+        | _ => unsup s!"air.{fam}: axis operand"
+      pure (match k with | 0 => d.x | 1 => d.y | 2 => d.z | _ => 0)
+    | none =>
+      match fam with
+      | "get_local_linear_id" => pure ctx.tidx
+      | "get_simdgroup_index_in_threadgroup" => pure (ctx.tidx / w)
+      | "get_simdgroups_per_threadgroup" => pure (ceilDiv n w)
+      | "get_dispatch_simdgroups_per_threadgroup" => pure (ceilDiv nd w)
+      | "get_thread_index_in_quadgroup" => pure (ctx.tidx % 4)
+      | "get_quadgroup_index_in_threadgroup" => pure (ctx.tidx / 4)
+      | "get_quadgroups_per_threadgroup" => pure (ceilDiv n 4)
+      | "get_dispatch_quadgroups_per_threadgroup" => pure (ceilDiv nd 4)
+      | _ => unsup s!"air.{fam}"
+  match rty with
+  | .int bw =>
+    if 1 ≤ bw ∧ bw ≤ 64 then pure (.int bw ((UInt64.ofNat val) &&& mask bw))
+    else unsup s!"air.{fam}: type"
+  | _ => unsup s!"air.{fam}: type"
+
 /-- Calls of declared functions (`Ops.call`). -/
 def call (L : Layout) (ftz : Bool) (ctx : ThreadCtx) (name : String) (rty : Ty)
     (args : Array Val) (m : Mem) : R (Option Val × Mem) := do
@@ -682,7 +733,9 @@ def call (L : Layout) (ftz : Bool) (ctx : ThreadCtx) (name : String) (rty : Ty)
       else match laneTy (L.resolve rty) with
       | .float k =>
         ret (← perLane (floatLane k (Float.airFloat fam k ftz) name) args)
-      | .int _ => ret (← Int.V.intrinsic name args)
+      | .int _ =>
+        if isGetBuiltinFam fam then ret (← getBuiltin ctx fam rty args)
+        else ret (← Int.V.intrinsic name args)
       | _ => unsup name
   | _ =>
     if name.startsWith "___metal_frexp_" then

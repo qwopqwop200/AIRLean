@@ -136,6 +136,8 @@ structure Setup where
   /-- Globals whose bytes the interpreter generates (`Machine._init_function_constant`: a
   function constant the case does not provide, an externally initialised global). -/
   genGlobals : Array Nat := #[]
+  /-- Function constant global allocation id -> whether defined in `function_constants`. -/
+  fcDefined : Std.HashMap Nat Bool := {}
   /-- Sparse buffers (`Sem.Sparse`), by allocation id (whose `Mem` allocation is empty), and the
   pages the interpreter may fill in all (`limit`). -/
   sparse : Std.HashMap Nat Sparse.Spec := {}
@@ -232,8 +234,10 @@ def setupGlobals (mod : Module) (L : Layout) (ops : Ops Concrete.Priv) (fcs : Js
         let k := if u.isEmpty then 0 else n / u.size * u.size
         let b : ByteArray := ⟨(Array.range n).map fun i => if i < k then u.getD (i % u.size) 0 else 0⟩
         let allocs := s.mem.allocs.modify (p.alloc - firstId) (·.put 0 b ⟨Array.replicate n stInit⟩ n)
-        s := { s with genGlobals := s.genGlobals.push p.alloc, mem := { allocs } }
+        s := { s with genGlobals := s.genGlobals.push p.alloc, fcDefined := s.fcDefined.insert p.alloc false,
+                      mem := { allocs } }
       | some e =>
+        s := { s with fcDefined := s.fcDefined.insert p.alloc true }
         match (e.getObjVal? "raw").toOption with
         | some (.str r) =>
           -- given as bytes (`Machine._init_function_constant`), zero-padded or cut to the size
@@ -1870,7 +1874,8 @@ def buildWorkerCfg (mod : Module) (kernel : String) (ftz : Bool) (nax : Bool)
     (info : Std.HashMap Nat Finder.AInfo) (extents : Std.HashMap Nat (Nat × Nat))
     (stores : Std.HashMap Nat (String × Option Nat)) (annotated : Std.HashSet Nat)
     (pl : Std.HashSet Nat) (st : Stored) (written : Option (Array Finder.WRoot))
-    (volatile : Std.HashSet Nat) (unbound : Std.HashMap Nat Nat) : Finder.Cfg :=
+    (volatile : Std.HashSet Nat) (unbound : Std.HashMap Nat Nat)
+    (fcDefined : Std.HashMap Nat Bool) : Finder.Cfg :=
   let L := Layout.ofModule mod
   let ops := makeOps L ftz rcp? math?
   let gv (n : String) : Option Val :=
@@ -1893,6 +1898,7 @@ def buildWorkerCfg (mod : Module) (kernel : String) (ftz : Bool) (nax : Bool)
   let plL : Std.HashSet Nat := pl.fold (fun s k => s.insert k) {}
   let volL : Std.HashSet Nat := volatile.fold (fun s k => s.insert k) {}
   let unbL : Std.HashMap Nat Nat := unbound.fold (fun m k v => m.insert k v) {}
+  let fcL : Std.HashMap Nat Bool := fcDefined.fold (fun m k v => m.insert k v) {}
   let rawExact (p : Int) : Bool := st.nonres.any (fun (lo, hi) => lo ≤ p && p < hi) || (st.at? p).isSome
   let env : Monitor.Env Concrete.Priv :=
     { layout := L, global? := gv, extent? := (extL.get? ·), store? := (stL.get? ·),
@@ -1908,7 +1914,7 @@ def buildWorkerCfg (mod : Module) (kernel : String) (ftz : Bool) (nax : Bool)
     shared := infoL, zero := fun ty => Eval.build mod zeroLeaf 32 ty,
     annotated := annL, ctlSync := RaceDet.ctlSync mod mp, ptrLines := plL,
     gpu := st.at?, view := (st.views.get? ·), written, volatile := volL,
-    tex := #[], dx := none, unbound := unbL, nax, kfn := (q.find? kernel).getD 0 }
+    tex := #[], dx := none, unbound := unbL, fcDefined := fcL, nax, kfn := (q.find? kernel).getD 0 }
 
 /-- Run a contiguous chunk of threadgroups on a worker's thread-local `cfg`. -/
 def runParChunk (cfg : Finder.Cfg) (s : Setup) (args : Array Arg) (gs : GroupSpec)
@@ -2125,7 +2131,7 @@ def finder (c : Case) (dir : System.FilePath := ".") (dx : Option DiffExec.Opts 
                             view := (st.views.get? ·),
                             written := prep.written,
                             volatile := prep.volatile,
-                            tex := s.tex, dx, unbound := s.unbound, nax,
+                            tex := s.tex, dx, unbound := s.unbound, fcDefined := s.fcDefined, nax,
                             kfn := (q.find? kernel).getD 0 }
   -- the accesses the interpreter records for race detection (`Alloc.trk_r`, `trk_w`): writes of
   -- device buffers, reads of those bound writable, threadgroup memory
@@ -2315,7 +2321,7 @@ def finder (c : Case) (dir : System.FilePath := ".") (dx : Option DiffExec.Opts 
                 | some c => c
                 | none => buildWorkerCfg mod kernel ftz nax rcp? math? s.globals genericSet
                     allocSizes cap info' extents' stores' annotated pl st prep.written
-                    prep.volatile s.unbound
+                    prep.volatile s.unbound s.fcDefined
               (wCfg, runParChunk wCfg s args gs mBase msBase devIds rSnap tgAllocsInfo slice ser0))
           let (lo0, hi0) := sliceOf 0
           let slice0 := (items.extract lo0 hi0).map (·.2)

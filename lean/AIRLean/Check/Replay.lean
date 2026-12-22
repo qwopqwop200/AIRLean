@@ -333,6 +333,8 @@ structure Launch (M : Type) where
   texs : Array Texture.Tex := #[]
   /-- Raw GPU address ranges `[lo, hi)` of recorded resources not made resident (`r.resident == some "none"`). -/
   nonres : Array (Int × Int) := #[]
+  /-- Function constant global allocation id -> whether defined in `function_constants`. -/
+  fcDefined : Std.HashMap Nat Bool := {}
 
 /-- The fills of the bytes the recording does not give (`runopts.FILLS`). -/
 def fills : List String := ["zero", "ones", "max"]
@@ -578,6 +580,7 @@ def setup (fill : String) (d : Dispatch) (line : Json) (bytesOf : Binding → By
   let mut allocs : Array (AddrSpace × Nat × Nat) := #[]
   let mut abase : Array (Nat × Nat) := #[]
   let mut texArgs : Array (KernelArg × Nat) := #[]
+  let mut fcDefined : Std.HashMap Nat Bool := {}
   -- globals, in source order (Machine.setup), then their initialisers
   let gs := (mod.globals.toArray.qsort fun a b => a.line < b.line || (a.line == b.line && a.name < b.name))
   let mut gptr : List (GlobalVar × Ptr) := []
@@ -601,6 +604,7 @@ def setup (fill : String) (d : Dispatch) (line : Json) (bytesOf : Binding → By
     let isFc := fc.isSome || g.externallyInitialized
     let given := if isFc then (fc.bind (·.index)).bind fun i => (fcs.getObjVal? (toString i)).toOption
       else none
+    if isFc then fcDefined := fcDefined.insert p.alloc given.isSome
     -- a function constant given as raw bytes: as many as the global has, zero after them
     if let some (Except.ok r) := given.map (fun e : Json => e.getObjVal? "raw") then
       let bs ← match r with
@@ -833,7 +837,7 @@ def setup (fill : String) (d : Dispatch) (line : Json) (bytesOf : Binding → By
     | none => true
   let texs ← Texture.make line texArgs views reached fixed
   let la ← storedPointers mach fill d bytesOf binds total
-    { mem := m, args, builtins, names, globals, gen, alias, allocs, abase, texs } allowNonRes byteCap
+    { mem := m, args, builtins, names, globals, gen, alias, allocs, abase, texs, fcDefined } allowNonRes byteCap
   return { la with ga := gaTable d binds la.names, nonres := nonresTable d }
 
 end
@@ -1573,6 +1577,8 @@ structure Hooks where
   tprios : Std.HashMap Nat Nat := {}
   /-- Private (`addrspace(0)` `alloca`) misaligned-access watcher: `(witnessThreadIdx, line, align)`. -/
   privMisaligned : Option (Nat × Nat × Nat) := none
+  /-- Function constant global allocation id -> whether defined in `function_constants`. -/
+  fcDefined : Std.HashMap Nat Bool := {}
 
 /-- Is `e` a plain atomic store (`air.atomic.*.store`), whose result and new value do not rest
 on the bytes it replaces? -/
@@ -2060,6 +2066,19 @@ def rgo (q : Eval.Prog) (hasSpecUlp : Bool := false) : Nat → RTh P → Group.Y
         | .select th => rgo q hasSpecUlp k { rt with th, chose := true, texChose := true, ivs := {} }
         | .stop => .fault f line rt
       | none =>
+        let fcDefAns : Option (Except String Bool) := match e with
+          | .call name _ args _ =>
+            if !name.startsWith "air.is_function_constant_defined" then none
+            else match (args[0]? : Option Val) with
+              | some (.ptr _ q) => match hk.fcDefined.get? q.alloc with
+                | some b => some (.ok b)
+                | none => some (.error s!"{name}: unknown function constant")
+              | _ => some (.error s!"{name}: operand")
+          | _ => none
+        match fcDefAns with
+        | some (.ok b) => rgo q hasSpecUlp k { rt with th := GroupEval.resumed rt.th (some (.int 1 (if b then 1 else 0))) }
+        | some (.error w) => .fault (.unsupported w) line rt
+        | none =>
         match hk.tex e with
         | some ans =>
           let rt := match hk.texEv e with
@@ -3999,7 +4018,7 @@ def replay (fill : String) (d : Dispatch) (line : Json) (bytesOf : Binding → B
       (unk : Nat → Bool) (hk : Hooks) (rt : RTh P) : Group.Yield (RTh P) M :=
     rgo (M := M) ops prog cd lim.stepCap poisonOf prb want unk la.slots la.ga
       { hk with unknownAt := mma.contains, tex := Texture.answer texs poisonOf,
-                texEv := Texture.event? texs, tprios }
+                texEv := Texture.event? texs, tprios, fcDefined := la.fcDefined }
       q hasSpecUlp (lim.stepCap + 1) rt
   -- static initialisers: one thread each, to their end (Machine.run_static_inits)
   let mut mem := la.mem

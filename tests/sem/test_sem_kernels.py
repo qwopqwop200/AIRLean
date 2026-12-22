@@ -644,3 +644,158 @@ def test_coherent_device_msl32_buggy_and_fixed(tmp_path, k):
         assert verdict == verify.VERIFIED, why
     else:
         assert_clean(r)
+
+
+_GLOBAL_BUILTINS_SRC = """
+#include <metal_stdlib>
+using namespace metal;
+
+const uint g_gid [[thread_position_in_grid]];
+const ushort g_lid [[thread_position_in_threadgroup]];
+const uint g_tgid [[threadgroup_position_in_grid]];
+const ushort g_tpg [[threads_per_threadgroup]];
+const uint g_gsize [[threads_per_grid]];
+const uint g_ngrp [[threadgroups_per_grid]];
+const uint g_lidx [[thread_index_in_threadgroup]];
+const uint g_sgidx [[simdgroup_index_in_threadgroup]];
+const uint g_lane [[thread_index_in_simdgroup]];
+const uint g_nsg [[simdgroups_per_threadgroup]];
+
+kernel void gb_bug(device uint* dst [[buffer(0)]]) {
+    uint sum = uint(g_lid) + g_tgid + uint(g_tpg) + g_gsize + g_ngrp + g_lidx + g_sgidx + g_lane + g_nsg;
+    dst[g_gid + 4] = sum;
+}
+
+kernel void gb_ok(device uint* dst [[buffer(0)]]) {
+    uint sum = uint(g_lid) + g_tgid + uint(g_tpg) + g_gsize + g_ngrp + g_lidx + g_sgidx + g_lane + g_nsg;
+    dst[g_gid] = sum;
+}
+"""
+
+
+@pytest.mark.toolchain
+@pytest.mark.parametrize("k", ["gb_bug", "gb_ok"])
+def test_global_builtins_buggy_and_fixed(tmp_path, k):
+    """Program-scope global built-ins (`air.get_global_id` etc.) execute cleanly in Stage B
+    and witness replay without unsupported stops."""
+    import json
+
+    from airlean.engine import verify
+
+    src = tmp_path / "gb.metal"
+    src.write_text(_GLOBAL_BUILTINS_SRC)
+    ll = str(compile_metal(src, std="metal3.2"))
+    d = dispatch(k, (4,), (4,), buffers=[buf(0, np.zeros(4, dtype=np.uint32))])
+    r = leanstageb.run_dispatch(ll, d)
+    assert r.unsupported is None, r.unsupported
+    if k == "gb_bug":
+        assert_only(r, "oob-write")
+        rec = tmp_path / "gb.jsonl"
+        rec.write_text(d.to_json() + "\n")
+        lines = verify.dispatch_lines(rec, {d.key()})
+        cert = verify.certificate(r.findings[0], d, d, ll, rec, lines[d.key()])
+        cp = tmp_path / "gb.cert.json"
+        cp.write_text(json.dumps(cert))
+        verdict, why = verify.lean_check(cp)
+        assert verdict == verify.VERIFIED, why
+    else:
+        assert_clean(r)
+
+
+_FC_DEFINED_SRC = """
+#include <metal_stdlib>
+using namespace metal;
+
+constant int k_off [[function_constant(0)]];
+
+kernel void fc_def_test(device int* dst [[buffer(0)]], uint gid [[thread_position_in_grid]]) {
+    int off = is_function_constant_defined(k_off) ? k_off : 0;
+    dst[gid + uint(off)] = int(gid);
+}
+"""
+
+
+@pytest.mark.toolchain
+@pytest.mark.parametrize("defined", [True, False])
+def test_is_function_constant_defined_buggy_and_fixed(tmp_path, defined):
+    """`air.is_function_constant_defined` resolves defined vs undefined function constants
+    accurately in both Stage B and Lean witness replay."""
+    import json
+
+    from airlean.engine import verify
+
+    src = tmp_path / "fcdef.metal"
+    src.write_text(_FC_DEFINED_SRC)
+    ll = str(compile_metal(src, std="metal3.2"))
+    fcs = {"0": {"value": 4}} if defined else {}
+    d = dispatch("fc_def_test", (4,), (4,), buffers=[buf(0, np.zeros(4, dtype=np.int32))])
+    d.function_constants = fcs
+    r = leanstageb.run_dispatch(ll, d)
+    assert r.unsupported is None, r.unsupported
+    if defined:
+        assert_only(r, "oob-write")
+        rec = tmp_path / "fcdef.jsonl"
+        rec.write_text(d.to_json() + "\n")
+        lines = verify.dispatch_lines(rec, {d.key()})
+        cert = verify.certificate(r.findings[0], d, d, ll, rec, lines[d.key()])
+        cp = tmp_path / "fcdef.cert.json"
+        cp.write_text(json.dumps(cert))
+        verdict, why = verify.lean_check(cp)
+        assert verdict == verify.VERIFIED, why
+    else:
+        assert_clean(r)
+
+
+_TAINTED_MEMSET_SRC = """
+#include <metal_stdlib>
+using namespace metal;
+
+kernel void tm_bug(
+    device const float* inp [[buffer(0)]],
+    device int* out [[buffer(1)]],
+    uint gid [[thread_position_in_grid]])
+{
+    uchar scratch[64];
+    for (int i = 0; i < 64; i++) scratch[i] = 1;
+    // Approximate branch condition -> tainted path
+    if (metal::sin(inp[gid]) > 0.0f) {
+        for (int i = 0; i < 64; i++) scratch[i] = 0;
+    }
+    int v = int(scratch[gid & 63]);
+    // Exact OOB write after the tainted memset must still be caught as DEFINITE
+    out[gid + 4] = v;
+}
+
+kernel void tm_ok(
+    device const float* inp [[buffer(0)]],
+    device int* out [[buffer(1)]],
+    uint gid [[thread_position_in_grid]])
+{
+    uchar scratch[64];
+    for (int i = 0; i < 64; i++) scratch[i] = 1;
+    if (metal::sin(inp[gid]) > 0.0f) {
+        for (int i = 0; i < 64; i++) scratch[i] = 0;
+    }
+    out[gid] = int(scratch[gid & 63]);
+}
+"""
+
+
+@pytest.mark.toolchain
+@pytest.mark.parametrize("k", ["tm_bug", "tm_ok"])
+def test_tainted_memset_buggy_and_fixed(tmp_path, k):
+    """`llvm.memset` on a tainted path does not fail with unsupported, still catches exact
+    subsequent OOB writes, and produces zero false positives on clean kernels."""
+    src = tmp_path / "tmemset.metal"
+    src.write_text(_TAINTED_MEMSET_SRC)
+    ll = str(compile_metal(src, std="metal3.2"))
+    d = dispatch(k, (4,), (4,), buffers=[
+        buf(0, np.array([1.0, 2.0, 3.0, 4.0], dtype=np.float32)),
+        buf(1, np.zeros(4, dtype=np.int32)),
+    ])
+    r = leanstageb.run_dispatch(ll, d)
+    assert r.unsupported is None, r.unsupported
+    if k == "tm_bug":
+        assert_only(r, "oob-write")
+    else:
+        assert_clean(r)

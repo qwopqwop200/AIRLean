@@ -1667,6 +1667,17 @@ theorem fnextCall_resOK {P : Fnd → Prop} (hR : RuleOK P) {c : Cfg}
     apply ite_resOK (fun _ => fnextMatLoad_resOK hR hnext hft hfs); intro _
     apply ite_resOK (fun _ => fnextMatStore_resOK hR hgo hft hfs); intro _
     apply ite_resOK (fun _ => fnextTexCall_resOK hR hgo hft hfs); intro _
+    apply ite_resOK (fun _ => by
+      cases (args[0]? : Option Val) with
+      | some v0 =>
+        cases v0 with
+        | ptr _ q =>
+          dsimp only
+          cases c.fcDefined.get? q.alloc with
+          | some _ => exact hgo _ ms _ (hft.setDst_ok.answer_ok) hfs
+          | none => exact fail_resOK hfs
+        | _ => exact fail_resOK hfs
+      | none => exact fail_resOK hfs); intro _
     apply ite_resOK
     · intro _
       cases args.getD 1 default with
