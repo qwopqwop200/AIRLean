@@ -83,7 +83,7 @@ at the build; it never runs lake.
 checks exported proofs with `leanchecker`, runs `scripts/lean_interp_crosscheck.py`, runs an
 8-mutant `--proof-only` subset of `scripts/lean_mutants.py`, and runs the axiom audit ("Axioms")
 on every push to `main` or PR touching `lean/` or the Lean tooling/workflow files. The full 60-mutant campaign
-(`scripts/lean_mutants.py --json` on `macos-15`) runs in the `mutants-weekly` job on a weekly
+(`scripts/lean_mutants.py --json` on `macos-26`) runs in the `mutants-weekly` job on a weekly
 Sunday schedule (`cron: "0 4 * * 0"`) or via `workflow_dispatch`. The test suite builds the
 production executables once per session (`tests/conftest.py`); each has its tests in
 `tests/lean/test_lean_*.py`.

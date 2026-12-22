@@ -250,7 +250,7 @@ def test_bug143_lean_workflow_macos_cache_keys_match_ci():
     ci_tests = ci_wf["jobs"]["tests"]
     warm_job = warm_wf["jobs"]["warm-macos-lean-cache"]
 
-    assert ci_tests["runs-on"] == "macos-15"
+    assert ci_tests["runs-on"] == "macos-26"
     assert weekly["runs-on"] == ci_tests["runs-on"]
     assert warm_job["runs-on"] == ci_tests["runs-on"]
 
@@ -260,9 +260,9 @@ def test_bug143_lean_workflow_macos_cache_keys_match_ci():
     )
     warm_cache = next(s for s in warm_job["steps"] if str(s.get("uses", "")).startswith("actions/cache@"))
 
-    assert "lean-bins-macos15-" in ci_cache["with"]["key"]
-    assert "lean-bins-macos26-" not in ci_cache["with"]["key"]
-    assert "lean-bins-macos26-" not in ci_cache["with"]["restore-keys"]
+    assert "lean-bins-macos26-" in ci_cache["with"]["key"]
+    assert "lean-bins-macos15-" not in ci_cache["with"]["key"]
+    assert "lean-bins-macos15-" not in ci_cache["with"]["restore-keys"]
     assert lean_cache["with"]["key"] == ci_cache["with"]["key"]
     assert lean_cache["with"]["restore-keys"] == ci_cache["with"]["restore-keys"]
     assert warm_cache["with"]["key"] == ci_cache["with"]["key"]

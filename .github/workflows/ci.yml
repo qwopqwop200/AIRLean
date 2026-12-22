@@ -20,19 +20,20 @@ concurrency:
 # stay off CI (AIRLEAN_NO_GPU=1) and run on a real Mac.
 #
 # Slim runner budget (at most 2 concurrent macOS runners per PR, leaving 3/5 free slots):
-# - `checks` runs on `macos-15` (higher hosted arm64 capacity than `macos-26`, avoiding 15-minute
-#   runner-acquisition timeouts), builds/caches `airlean-bin` + `airlean-test`, and runs preflight
-#   checks, recorder sanitizers, and fuzzer FP guards. Main-branch Lean cache warming runs separately
-#   in `.github/workflows/lean-cache.yml` only when `lean/**` changes.
+# - `checks` runs on `macos-26` (Xcode 26 / Metal 4 SDK required by `interpose.m` and Metal 4
+#   texture AIR tests), builds/caches `airlean-bin` + `airlean-test`, and runs preflight checks,
+#   recorder sanitizers, and fuzzer FP guards. Main-branch Lean cache warming runs separately in
+#   `.github/workflows/lean-cache.yml` only when `lean/**` changes so merges to `main` do not
+#   queue redundant `macos-26` runners.
 # - `tests` runs the full fast suite unsharded on Python 3.13 in parallel with `checks`, restoring
-#   the read-only `lean-bins-macos15` cache. (Python 3.11 + 3.13 full matrix runs in `release.yml`
+#   the read-only `lean-bins-macos26` cache. (Python 3.11 + 3.13 full matrix runs in `release.yml`
 #   and on demand via `workflow_dispatch`.)
 # - Full Lean proof builds, `AxiomAudit.lean`, `leanchecker`, and mutants run on `ubuntu-latest`
 #   in `.github/workflows/lean.yml` whenever `lean/**` changes (0 macOS slots).
 jobs:
   checks:
     name: Checks, recorder & fuzzer (no GPU)
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 45
     env:
       AIRLEAN_NO_GPU: "1"
@@ -56,9 +57,9 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: lean/.lake/build
-          key: lean-bins-macos15-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain', 'lean/lakefile.toml', 'lean/lake-manifest.json') }}-${{ hashFiles('lean/**/*.lean') }}
+          key: lean-bins-macos26-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain', 'lean/lakefile.toml', 'lean/lake-manifest.json') }}-${{ hashFiles('lean/**/*.lean') }}
           restore-keys: |
-            lean-bins-macos15-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain', 'lean/lakefile.toml', 'lean/lake-manifest.json') }}-
+            lean-bins-macos26-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain', 'lean/lakefile.toml', 'lean/lake-manifest.json') }}-
             lean-bins-macos-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain', 'lean/lakefile.toml', 'lean/lake-manifest.json') }}-
       - name: Build and SHA-256 stamp airlean-bin + airlean-test
         env:
@@ -99,7 +100,7 @@ jobs:
 
   tests:
     name: Tests (py3.13)
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 90
     env:
       AIRLEAN_NO_GPU: "1"
@@ -129,9 +130,9 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: lean/.lake/build
-          key: lean-bins-macos15-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain', 'lean/lakefile.toml', 'lean/lake-manifest.json') }}-${{ hashFiles('lean/**/*.lean') }}
+          key: lean-bins-macos26-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain', 'lean/lakefile.toml', 'lean/lake-manifest.json') }}-${{ hashFiles('lean/**/*.lean') }}
           restore-keys: |
-            lean-bins-macos15-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain', 'lean/lakefile.toml', 'lean/lake-manifest.json') }}-
+            lean-bins-macos26-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain', 'lean/lakefile.toml', 'lean/lake-manifest.json') }}-
             lean-bins-macos-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain', 'lean/lakefile.toml', 'lean/lake-manifest.json') }}-
       - name: Ensure Lean binaries and shims
         env:

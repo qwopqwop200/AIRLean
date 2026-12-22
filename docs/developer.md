@@ -332,11 +332,11 @@ write declarative profiles under `airlean/hw/profiles/`, and sync `HwProfiles.le
 parser `airparse --json` by default, or `--parser ref`, against llvmlite on a folder of `.ll`
 files), and `scripts/prepublish_audit.py` (local paths, private names, secrets and e-mail addresses
 in a tree before it is published). CI workflows live in `.github/workflows/ci.yml` (`Checks,
-recorder & fuzzer (no GPU)` and `Tests (py3.13)` on `macos-15`), `.github/workflows/lean-cache.yml`
-(`main`-branch `macos-15` Lean executable cache warming when `lean/**` changes), `.github/workflows/lean.yml`
+recorder & fuzzer (no GPU)` and `Tests (py3.13)` on `macos-26`), `.github/workflows/lean-cache.yml`
+(`main`-branch `macos-26` Lean executable cache warming when `lean/**` changes), `.github/workflows/lean.yml`
 (`build` on `ubuntu-latest`: `lean_forbidden`, `lake build`, `AxiomAudit.lean`, `leanchecker`,
 `lean_interp_crosscheck.py`, and 8-mutant `lean_mutants.py --proof-only` across 7 deciders; plus
-`mutants-weekly` on `macos-15` for the full mutant campaign), and `.github/workflows/release.yml`.
+`mutants-weekly` on `macos-26` for the full mutant campaign), and `.github/workflows/release.yml`.
 
 ## Tests
 
