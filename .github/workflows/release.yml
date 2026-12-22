@@ -192,12 +192,18 @@ jobs:
             dist/*
             release-meta/*.cdx.json
             release-meta/SHA256SUMS.txt
+      - name: Locate CycloneDX SBOM file
+        id: sbom
+        run: |
+          sbom_file="$(ls release-meta/*.cdx.json | head -n 1)"
+          test -f "$sbom_file"
+          echo "path=$sbom_file" >> "$GITHUB_OUTPUT"
       - name: Attest CycloneDX SBOM
         uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e  # v4.1.0
         with:
           subject-path: |
             dist/*
-          sbom-path: release-meta/*.cdx.json
+          sbom-path: ${{ steps.sbom.outputs.path }}
       - name: Publish GitHub Release with wheel, SBOM, and checksums
         env:
           GH_TOKEN: ${{ github.token }}
