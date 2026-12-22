@@ -56,7 +56,7 @@ jobs:
           use-github-cache: false
       - name: Lean proof check (leanchecker) and interpreter crosscheck
         run: |
-          (cd lean && lake env leanchecker AIRLean)
+          (cd lean && lake env leanchecker AIRLean && lake env leanchecker Cmd)
           uv run --no-project --python 3.12 python scripts/lean_interp_crosscheck.py
       - name: Pre-flight
         run: scripts/preflight.sh
