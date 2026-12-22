@@ -900,7 +900,7 @@ def writtenRoots (mod : Module) (gv : String → Option Val) (f : Function) :
         | .atomicrmw _ p _ _ => pure [p]
         | .cmpxchg p _ _ _ _ _ => pure [p]
         | .call name _ args _ =>
-          if (mod.function? name).any (!·.isDecl) then none
+          if (mod.function? name).any (!·.isDecl) || name == Parse.indirectCallee then none
           else if name.startsWith "llvm.lifetime" || readOnlyName name || texReadName name then pure []
           else if name.startsWith "llvm.memcpy" || name.startsWith "llvm.memmove" ||
               name.startsWith "llvm.memset" then pure (args.take 1)
@@ -1125,7 +1125,7 @@ def load (dir : System.FilePath) (rcp? : Option ByteArray := none)
   let noMem := optBool case "no_memory" false
   let s := if noMem then { s with init := {} } else s
   let gv (n : String) : Option Val :=
-    s.globals.get? n <|> (if (mod.function? n).isSome then some (.ptr 0 Ptr.null) else none)
+    s.globals.get? n <|> (if (mod.function? n).isSome then some (.ptr 0 ⟨Eval.unlinkedFnAlloc, 0⟩) else none)
   let prep ← match cached? with
     | some p => pure p
     | none =>

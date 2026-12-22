@@ -1712,6 +1712,11 @@ def afterFault (th : GroupEval.Th P) (f : Fault) : After P :=
       .cont (skip p th (some u)) true
     else .stop
   | .fault .unreachable => if f matches .unreachable then .exit else .stop
+  | .ext name _ _ =>
+    if f matches .nullDeref false &&
+        (name == "airlean.function_table_entry_not_set" || name == "airlean.indirect_call") then
+      .exit
+    else .stop
   | .condbr .. =>
     if f matches .poisonUse "branch condition" then
       match PoisonBranch.merge ops p t th.pm noteSpecUlp with
@@ -1958,7 +1963,8 @@ def runEventSpecUlp {P : Type} (ops : Ops P) (q : Eval.Prog) (ftz : Bool) (fuel 
       continue
     let clearIvs (m : Std.HashMap Nat SpecUlp.Interval) : Std.HashMap Nat SpecUlp.Interval :=
       if m.isEmpty then m
-      else if ins.op matches .call .. || ins.op matches .ret .. then {}
+      else if ins.op matches .call .. || ins.op matches .ret .. ||
+          (match ins.op with | .ext name _ _ => name == "airlean.indirect_call" | _ => false) then {}
       else
         let m1 := if ins.dst != 0 then m.erase ins.dst else m
         match ins.op with
@@ -3373,6 +3379,7 @@ def replayWrittenAllocs (mod : IR.Module) (f : Function) (fn : Eval.PFn) (regs :
               let some wk := addPtr a wkeys | return none
               wkeys := wk
     | .ext name _ args =>
+      if name == Parse.indirectCallee then return none
       if name.startsWith "llvm.memcpy" || name.startsWith "llvm.memmove" || name.startsWith "llvm.memset" then
         let some dst := args[0]? | return none
         let some wk := addPtr dst wkeys | return none
@@ -4045,7 +4052,9 @@ def replay (fill : String) (d : Dispatch) (line : Json) (bytesOf : Binding → B
   let texs := la.texs.map (Texture.snapshot mach.lax la.mem)
   let un (w : String) : Outcome × Bool := (.unsupported w, la.gen)
   let ftz := mach.ftz
-  let rawProg := approxNotes (Eval.prepare mach.ops mod (la.globals.lookup ·))
+  let gv (n : String) : Option Val :=
+    la.globals.lookup n <|> (if (mod.function? n).isSome then some (.ptr 0 ⟨Eval.unlinkedFnAlloc, 0⟩) else none)
+  let rawProg := approxNotes (Eval.prepare mach.ops mod gv)
     (if mach.measured then some (ftz, mach.measuredExp2, mach.measuredTableFtz) else none)
   let prog := unknowns mod rawProg
   let some fi := prog.find? d.kernel | return un "the kernel was not compiled"

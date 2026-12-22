@@ -661,10 +661,13 @@ table).
 - **Stage C:** for `undef-use` claims and unknown values in private memory or vectors the
   decision is on a translated formula (`Tab.query`) whose translation is not proved (`int-overflow`
   claims are handled by `checkAir`).
-- **Indirect command buffers and visible functions** where the recording lacks the data: a
-  `[[visible]]` function chosen at run time (a select of function pointers), a table the
-  recorder could not describe or that changed after the launch was encoded, a table entry not
-  set or past the table.
+- **Indirect command buffers and visible functions** where the recording lacks the data: an
+  unlinked external function pointer the recorder did not record, or a visible function table the
+  recorder could not describe or that changed after the launch was encoded (`table-changed`).
+  *(Runtime `select`/`phi` of linked `[[visible]]` function pointers, dynamic table indexing, and
+  concrete out-of-bounds or unset table slots are evaluated by `leaneval` and replayed by
+  `airlean-check`, conservatively downgrading tainted or approximate selectors and indices to
+  SUSPECT.)*
 - **Links from the Lean scheduler** (`Sem/GroupSpec.lean`) to `Model/Atomics.lean` (`GroupSafe` accepts the `AtomicOK` class
   only at bytes a clean run does not touch), `Model/SimdPhases.lean` (the weaker SIMD-phase race
   check) and `Model/Grid.lean` (across threadgroups).

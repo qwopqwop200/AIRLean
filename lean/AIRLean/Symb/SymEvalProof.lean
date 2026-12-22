@@ -163,7 +163,9 @@ theorem step_ret (s : SThread) (regs : Array Val) (st : List Frame) (m : σ) {v 
 
 theorem step_ext (s : SThread) (regs : Array Val) (st : List Frame) (m : σ) {name : String}
     {rty : Ty} {args : Array Opnd} (hop : (insAt p s.fn s.pc).op = .ext name rty args)
-    (hu : (args.map (fetch regs)).any hasUndef = false) :
+    (hu : (args.map (fetch regs)).any hasUndef = false)
+    (hni1 : (name == "airlean.function_table_entry_not_set") = false)
+    (hni2 : (name == "airlean.indirect_call") = false) :
     step ops p nh (s.th regs st) m () =
       if (args.map (fetch regs)).any isUnset then
         cfault s regs st (insAt p s.fn s.pc) m (.unsupported "use of a local before its definition")
@@ -180,7 +182,7 @@ theorem step_ext (s : SThread) (regs : Array Val) (st : List Frame) (m : σ) {na
   unfold step SThread.th; simp only [insAt] at hop ⊢
   generalize (p.fns.getD s.fn default).code.getD s.pc default = ins at *
   obtain ⟨op, dst, line, note⟩ := ins; simp only at hop; subst hop
-  simp only [hu, Bool.and_false, Bool.false_eq_true, ite_false, undefNote, UInt8.or_zero]
+  simp only [hu, hni1, hni2, Bool.and_false, Bool.false_eq_true, ite_false, undefNote, UInt8.or_zero]
   rfl
 
 /-- `Eval.step` on a `sync` instruction whose operands `vs` are set. -/
@@ -4356,7 +4358,9 @@ theorem sext_ok {hP : PrivOK ops E.layout} (s : SThread) (m : σ) (b : B)
     {name : String} {rty : Ty} {args : Array Opnd}
     (hop : (insAt p s.fn s.pc).op = .ext name rty args) :
     StepOK ops p E tgt ans fa V bF hP s m b
-      (let vs := args.map (sfetch s.regs)
+      (if name == "airlean.function_table_entry_not_set" || name == "airlean.indirect_call" then
+         .stop "indirect call" else
+       let vs := args.map (sfetch s.regs)
        if !vs.all (·.isConc) then .stop "call with unknown arguments" else
        let vs := vs.map (·.val)
        if vs.any hasUndef then .stop "undef argument" else
@@ -4390,6 +4394,12 @@ theorem sext_ok {hP : PrivOK ops E.layout} (s : SThread) (m : σ) (b : B)
          else .stop "lifetime.start on allocation with symbolic slots"
        | _, _ => .stop "call while symbolic private memory is live") := by
   dsimp only
+  by_cases hni : (name == "airlean.function_table_entry_not_set" || name == "airlean.indirect_call") = true
+  · simp only [hni, ↓reduceIte]; trivial
+  have hniF : (name == "airlean.function_table_entry_not_set" || name == "airlean.indirect_call") = false :=
+    Bool.eq_false_iff.mpr hni
+  simp only [hniF, Bool.false_eq_true, ↓reduceIte]
+  obtain ⟨hni1, hni2⟩ := Bool.or_eq_false_iff.mp hniF
   let svs := args.map (sfetch s.regs)
   by_cases hc : (!svs.all (·.isConc)) = true
   · simp only [svs] at hc; simp only [hc, ↓reduceIte]; trivial
@@ -4405,7 +4415,7 @@ theorem sext_ok {hP : PrivOK ops E.layout} (s : SThread) (m : σ) (b : B)
       · simp only [vs] at hun; simp only [hun, ↓reduceIte]
         exact sfault_ok (B.le_refl _) fun _ regs st cm hr _ _ => by
           have hm := map_val hconc hr
-          rw [step_ext ops p s regs st cm hop (by rw [hm]; exact hudF), hm]
+          rw [step_ext ops p s regs st cm hop (by rw [hm]; exact hudF) hni1 hni2, hm]
           simp only [hun, ↓reduceIte]
       · have hunF : vs.any isUnset = false := Bool.eq_false_iff.mpr hun
         simp only [vs] at hun; simp only [hun, Bool.false_eq_true, ↓reduceIte]
@@ -4427,7 +4437,7 @@ theorem sext_ok {hP : PrivOK ops E.layout} (s : SThread) (m : σ) (b : B)
                   | .error f => cfault s regs st (insAt p s.fn s.pc) cm f := by
               intro regs st cm hr
               have hm := map_val hconc hr
-              rw [step_ext ops p s regs st cm hop (by rw [hm]; exact hudF), hm]
+              rw [step_ext ops p s regs st cm hop (by rw [hm]; exact hudF) hni1 hni2, hm]
               simp only [vs] at hunF hshF
               simp only [hunF, hshF, Bool.false_eq_true, ↓reduceIte]; rfl
             by_cases hok1 : (s.sm.isEmpty || isNoopExt name) = true

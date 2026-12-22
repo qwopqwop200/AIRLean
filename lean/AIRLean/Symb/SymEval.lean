@@ -1496,6 +1496,8 @@ def sstep (s : SThread) (m : σ) (b : B) : SOut σ :=
         | .error e => sfault E tgt ins b e
     | .call g args => scall p E tgt ins s m b g args
     | .ext name rty args =>
+      if name == "airlean.function_table_entry_not_set" || name == "airlean.indirect_call" then
+        .stop "indirect call" else
       let vs := args.map f
       if !vs.all (·.isConc) then .stop "call with unknown arguments" else
       let vs := vs.map (·.val)

@@ -117,11 +117,13 @@ def _table(kernel, off, entries, linked=("twice", "inc")):
 
 
 @pytest.mark.toolchain
-def test_calls_through_function_pointers_are_not_modelled():
-    """A call through a pointer the recording does not resolve (a select of function references)
-    stops the run there: the store before it is SUSPECT. A launch with a table the recorder could
-    not describe is not analysed."""
+def test_calls_through_function_pointers_are_resolved_when_linked():
+    """A call through a select of linked [[visible]] function references is resolved dynamically
+    when the selector is exact (DEFINITE); an unlinked function pointer stops the run (SUSPECT).
+    A launch with a table the recorder could not describe is not analysed."""
     fs, why = _run(_dispatch("vis_pointer", FAR, linked=["twice", "inc"], origin=" linked-functions", src=PTR))
+    assert fs == [("oob-write", DEFINITE)] and why == []
+    fs, why = _run(_dispatch("vis_pointer", FAR, linked=[], origin=" linked-functions", src=PTR))
     assert fs == [("oob-write", SUSPECT)] and "indirect call" in why[0]
     fs, why = _run(_dispatch("vis_table", FAR, linked=["twice", "inc"],
                              origin=" linked-functions function-table(unsupported)", src=PTR))
@@ -147,11 +149,11 @@ def test_a_recorded_function_table_call_is_a_direct_call(engine, monkeypatch):
 
 @pytest.mark.toolchain
 @pytest.mark.parametrize("off, entries", [(0, ["at", None]), (1, ["at", "at"]), (0, ["at"])])
-def test_an_unset_entry_or_an_index_outside_the_table_cannot_be_checked(off, entries):
-    """A thread that calls an entry the recording has not set, or one past the table, stops the
-    run: nothing is DEFINITE ("cannot check")."""
+def test_an_unset_entry_or_an_index_outside_the_table_is_detected(off, entries):
+    """A thread that calls an entry the recording has not set, or one past the table, with an
+    exact index reports DEFINITE oob-read (null-access) verified by airlean-check."""
     fs, why = _run(_table("vis_table_read", off, entries, ("at", "far")))
-    assert fs == [] and "visible function table entry the recording has not set" in why[0]
+    assert fs == [("oob-read", DEFINITE)] and why == []
 
 
 @pytest.mark.toolchain
@@ -296,9 +298,9 @@ def test_recorded_visible_calls(tmp_path):
     a = analyze_dispatches(ds[:2] + ds[3:], gpu=False, workers=1)
     assert sorted((f.kernel, f.kind, f.tier) for f in a.findings) == [
         ("vis_direct", "oob-read", DEFINITE), ("vis_dylib", "oob-write", DEFINITE),
-        ("vis_pointer", "oob-write", SUSPECT), ("vis_table", "oob-write", DEFINITE)]
+        ("vis_pointer", "oob-write", DEFINITE), ("vis_table", "oob-write", DEFINITE)]
     why = dict(a.not_analysed)
-    assert "indirect call" in why["vis_pointer"] and "function-table" in why["vis_table"]
+    assert "vis_pointer" not in why and "function-table" in why["vis_table"]
     # stage A: the same launches with an offset in bounds, on the GPU
     for d, want in ((ds[1], [g + 1 for g in range(64)]), (ds[2], [g + 1 for g in range(64)]),
                     (ds[4], [g + 1 if g & 1 else 2 * g for g in range(64)])):

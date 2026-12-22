@@ -980,6 +980,12 @@ def faultFinding (pa : Path) (sh : Array Shd) (op : POp) (f : Fault) (line : Nat
   | .condbr c .., .poisonUse _ => use c (.branch true)
   | .switch c .., .poisonUse _ => use c (.branch true)
   | .fault _, .unreachable => #[Finding.unreachable line pa]
+  | .ext name _ args, .nullDeref false =>
+    if name == "airlean.function_table_entry_not_set" then
+      #[Finding.access "oob-read" line pa {}]
+    else if name == "airlean.indirect_call" then
+      access "oob-read" (args.getD 0 (.const unset))
+    else #[Finding.suspect "fault" line]
   | _, .unsupported _ | _, .budget => #[]
   | _, _ => #[Finding.suspect "fault" line]
 where
@@ -1000,6 +1006,7 @@ equality, pointers inside two allocations of different MTLBuffers. -/
 def addrExact (m : σ) (p q : Ptr) (eq : Bool) : Bool :=
   let (p, q) := if p.alloc > q.alloc then (q, p) else (p, q)
   if q.alloc < firstId || p.alloc == q.alloc then true else
+  if eq && q.alloc ≥ Eval.unlinkedFnAlloc && p.alloc == 0 && p.off == 0 then true else
   match env.alloc? m q.alloc, env.store? q.alloc with
   | some (bsize, bsp), some (bkind, bstore) =>
     if p.alloc < firstId then
@@ -1398,6 +1405,23 @@ operands are the same, the IR being SSA; its pc is the one before the new pc). -
         (Array.replicate callee.nregs Shd.exact)
       ⟨o, { ts with regs, stack := sh :: ts.stack }, ms, out⟩
     | .ext name _ args =>
+      if name == "airlean.indirect_call" then
+        let callee := p.fns.getD t'.fn default
+        let fpSh := (shOf sh (args.getD 0 (.const unset))).summary
+        let callArgs := args.extract 1 args.size
+        let taintedPtr := !fpSh.isExact || fpSh.bad.isSome
+        let (pa', ms, mw) : Path × MemShs × UInt8 :=
+          if taintedPtr then
+            let pa' := if pa.high then pa else { pc := some (t'.depth, none) }
+            (pa', taintEverything ms, 2)
+          else (pa, ms, 0)
+        let regs := (List.range callArgs.size).foldl
+          (fun r i =>
+            let s := shOf sh callArgs[i]!
+            r.setIfInBounds (i + 1) (if taintedPtr then s.raise else s))
+          (Array.replicate callee.nregs Shd.exact)
+        ⟨o, ({ ts with regs, stack := sh :: ts.stack, path := pa' }).raiseMw mw, ms, out⟩
+      else
       let (ms, mw) := callWrites env mf regs sh pa name args ms
       let ts := ts.raiseMw mw
       if ins.dst == 0 then ⟨o, ts, ms, out⟩

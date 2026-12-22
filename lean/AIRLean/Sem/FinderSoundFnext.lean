@@ -902,6 +902,17 @@ theorem fnextFaulted_resOK {P : Fnd → Prop} (hR : RuleOK P) {c : Cfg}
            | _ => exact fail_resOK hfs)
   | unreachable =>
     cases ins.op <;> exact done_resOK hfs hft
+  | nullDeref w =>
+    cases w with
+    | true => cases ins.op <;> exact fail_resOK hfs
+    | false =>
+      cases ins.op with
+      | ext name _ args =>
+        dsimp only
+        apply ite_resOK (fun _ => done_resOK (FndOK.of_array_push hfs (FndOK.of_rule hR rfl (by simp [isFinderDefRule]))) hft); intro _
+        apply ite_resOK (fun _ => done_resOK (FndOK.of_array_push hfs (FndOK.of_rule hR rfl (by simp [isFinderDefRule]))) hft); intro _
+        exact fail_resOK hfs
+      | _ => exact fail_resOK hfs
   | unsupported w =>
     cases ins.op with
     | ext name _ _ =>
@@ -1839,6 +1850,9 @@ theorem fnextGoTail_resOK {P : Fnd → Prop} (hR : RuleOK P) {c : Cfg}
         | .store _ v a _ =>
           go { ft1 with g := { ft1.g with t := t', pm }, sh := sh' } ms (nanStore fs (fetch t'.regs v) (fetch t'.regs a))
         | .ext name _ as =>
+          if name == "airlean.indirect_call" then
+            go { ft1 with g := { ft1.g with t := t', pm }, sh := sh' } ms fs
+          else
           let assumeFalse := name.startsWith "llvm.assume" &&
             (as[0]?.map (fetch t'.regs) matches some (.int _ 0)) &&
             (as[0]?.map fun x => (shOf sh'.regs x).summary.bad.isNone).getD false
@@ -1921,16 +1935,18 @@ theorem fnextGoTail_resOK {P : Fnd → Prop} (hR : RuleOK P) {c : Cfg}
           | none => exact hgo _ ms _ hft1' (by rw [nanStore_fs]; exact hfs)
           | some al => exact hgo _ ms _ hft1' (by rw [nanStore_fs]; exact hmis_some ty a al)
         | ext name _ as =>
-          have hfs7 : ∀ (b : Bool), ∀ f ∈ (if !b then fs
-            else { fs with fs := fs.fs.push { kind := "undef-use", line := ins.line, tg := t'.ctx.tg,
-                                              lid := t'.ctx.lid, rule := "", definite := false } }).fs, FndOK P f := by
-            intro b; cases b with
-            | false => exact hfs
-            | true => exact FndOK.of_array_push hfs (FndOK.of_suspect rfl)
           dsimp only
-          cases memWrites c _ ins _ ms false with
-          | ok ms' => exact hgo _ ms' _ hft1' (by rw [nanCopy_fs]; exact hfs7 _)
-          | error _ => exact fail_resOK (hfs7 _)
+          split
+          · exact hgo _ ms fs hft1' hfs
+          · have hfs7 : ∀ (b : Bool), ∀ f ∈ (if !b then fs
+              else { fs with fs := fs.fs.push { kind := "undef-use", line := ins.line, tg := t'.ctx.tg,
+                                                lid := t'.ctx.lid, rule := "", definite := false } }).fs, FndOK P f := by
+              intro b; cases b with
+              | false => exact hfs
+              | true => exact FndOK.of_array_push hfs (FndOK.of_suspect rfl)
+            cases memWrites c _ ins _ ms false with
+            | ok ms' => exact hgo _ ms' _ hft1' (by rw [nanCopy_fs]; exact hfs7 _)
+            | error _ => exact fail_resOK (hfs7 _)
         | load ty a al =>
           have hfs7 : ∀ (fsa : Acc), (∀ f ∈ fsa.fs, FndOK P f) →
               ∀ f ∈ (if fsa.rt then fsa else match fetch t'.regs a with
@@ -2024,7 +2040,10 @@ theorem fnextGoStep_resOK {P : Fnd → Prop} (hR : RuleOK P) {c : Cfg}
       | some w =>
         if w.hit || !w.cur then fs else
         let reg := match o with
-          | .next .. => if ins.op matches .ret .. then 0 else ins.dst
+          | .next .. =>
+            if ins.op matches .ret .. ||
+                (match ins.op with | .ext name _ _ => name == "airlean.indirect_call" | _ => false)
+            then 0 else ins.dst
           | .stop e .. => match e with | .load .. | .atomic .. => ins.dst | _ => 0
         { fs with tr := some { w with pend := some (ins.line, reg, w.n0) } }
       | none => fs).fs, FndOK P f := by

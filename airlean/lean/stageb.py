@@ -654,8 +654,15 @@ def _finding(L, f) -> Finding:
             msg += L.tg_window_note(o)
     elif rule == "null-access":
         o, n = fact["offset"], fact["bytes"]
-        msg = (f"{'write' if kind == 'oob-write' else 'read'} of {n} bytes through null/invalid "
-               f"pointer (address 0x{(o + PTR_CENTER) & ((1 << 64) - 1):x})")
+        ins = L.instr(line)
+        callee = (ins.extra.get("callee") if ins is not None else None) or ""
+        if ins is not None and ins.op == "call" and callee == "airlean.function_table_entry_not_set":
+            msg = "call through unset or out-of-bounds visible function table entry (null function pointer)"
+        elif ins is not None and ins.op == "call" and not callee:
+            msg = "indirect call through null function pointer"
+        else:
+            msg = (f"{'write' if kind == 'oob-write' else 'read'} of {n} bytes through null/invalid "
+                   f"pointer (address 0x{(o + PTR_CENTER) & ((1 << 64) - 1):x})")
         address = "null"
         det = {"alloc": fact["alloc"], "size": fact["size"], "offset": o, "bytes": n}
         if x["gep_line"]:

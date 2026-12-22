@@ -594,6 +594,20 @@ def _textures_replayable(d: Dispatch) -> bool:
     return True
 
 
+def _function_tables_replayable(d: Dispatch) -> bool:
+    from airlean.dispatch import has_complete_function_tables
+    if not has_complete_function_tables(d):
+        return False
+    ex = d.extra or {}
+    linked = {e.get("name") for e in (ex.get("linked_functions") or ())
+              if isinstance(e, dict) and e.get("name")}
+    for t in ex.get("function_tables") or ():
+        for e in t.get("entries") or ():
+            if e is not None and e not in linked:
+                return False
+    return True
+
+
 def not_replayable(d: Dispatch) -> str:
     """Why stage A cannot replay launch d ("": it can): the replay rebuilds only direct
     dispatches of a pipeline whose code the recording names (source, or a metallib by path: for
@@ -604,6 +618,10 @@ def not_replayable(d: Dispatch) -> str:
         return render_not_replayable(d)
     if d.dispatch_kind not in ("threads", "threadgroups"):
         return f"dispatch kind {d.dispatch_kind}"
+    ex = d.extra or {}
+    if ex.get("table_changed") or any(isinstance(t, dict) and t.get("changed")
+                                      for t in (ex.get("function_tables") or ())):
+        return "function-table(table-changed)"
     if "(unsupported)" in d.origin:
         unsup = [w for w in d.origin.split() if w.endswith("(unsupported)")]
         if "textures-bound(unsupported)" in unsup and _textures_replayable(d):
@@ -612,6 +630,8 @@ def not_replayable(d: Dispatch) -> str:
             from airlean.gpu import raytrace
             if raytrace.is_replayable(d):
                 unsup = [w for w in unsup if w != "raytracing(unsupported)"]
+        if "function-table(unsupported)" in unsup and _function_tables_replayable(d):
+            unsup = [w for w in unsup if w != "function-table(unsupported)"]
         if unsup:
             return ", ".join(unsup) or "unsupported pipeline"
     if not (d.source or d.library_path):

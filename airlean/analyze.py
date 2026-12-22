@@ -1798,7 +1798,7 @@ def dismiss_benign_races(out: Analysis, ds: list, reps: list) -> None:
         if f.tier == SUSPECT and (f.details or {}).get("source", "sem") in ("sem", "symb") and _is_benign(f):
             r = rep_of.get(id(f))
             d = by_key.get(r.dispatch.key()) if r is not None else None
-            if d is not None and not not_interpreted(d.origin) and not _tensor_ops(r):
+            if d is not None and not not_interpreted(d.origin, d) and not _tensor_ops(r):
                 f.details = dict(f.details or {}, triage="dismissed: benign race (result does not depend on the order)")
                 out.dismissed.append(f)
                 out.stats["triage:dismissed-benign"] += 1
@@ -1843,7 +1843,7 @@ def triage_suspects(out: Analysis, ds: list, reps: list, gres: dict, *, gpu: boo
             continue
         r = rep_of.get(id(f))
         d = by_key.get(r.dispatch.key()) if r is not None else None
-        if d is None or not_interpreted(d.origin) or _tensor_ops(r):
+        if d is None or not_interpreted(d.origin, d) or _tensor_ops(r):
             keep.append(f)
             continue
         # (b)

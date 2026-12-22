@@ -37,7 +37,15 @@ from airlean.air.link import (  # noqa: F401
     linked_ll_for_dispatch,
     needs_link,
 )
-from airlean.dispatch import CONFIRMED, DEFINITE, SUSPECT, Dispatch, Finding, not_interpreted
+from airlean.dispatch import (
+    CONFIRMED,
+    DEFINITE,
+    SUSPECT,
+    Dispatch,
+    Finding,
+    has_complete_function_tables,
+    not_interpreted,
+)
 from airlean.engine.findings import merge_findings
 from airlean.errors import ToolError
 from airlean.lean.exe import Mismatch
@@ -549,12 +557,13 @@ def analyze_dispatch(d: Dispatch, index: AirIndex | None, prefer_index: bool = F
         rep = DispatchReport(dispatch=d, ll=None, how=APPLE_CODE)
         rep.unsupported = f"{APPLE_CODE} ({apple}): analysed only with --apple-air"
         return rep
-    if not_interpreted(d.origin):
+    unsup_words = not_interpreted(d.origin, d)
+    if unsup_words:
         # e.g. pipelines built with linked visible functions (Apple MPS internal kernels): their
         # behaviour depends on functions linked at pipeline creation, which the recorder and
         # the interpreter do not model. The GPU stage skips them too.
         rep0 = DispatchReport(dispatch=d, ll=None, how="not modelled")
-        rep0.unsupported = "pipeline not modelled: " + " ".join(not_interpreted(d.origin))
+        rep0.unsupported = "pipeline not modelled: " + " ".join(unsup_words)
         rep0.findings.extend(check_launch(d))
         return rep0
     if d.dispatch_kind not in ("threads", "threadgroups"):
@@ -607,10 +616,23 @@ def analyze_dispatch(d: Dispatch, index: AirIndex | None, prefer_index: bool = F
     tpg = (list(d.threadgroups_per_grid()) + [1, 1, 1])[:3]
     rep.tgs = (len(set(res.threadgroups_run)), tpg[0] * tpg[1] * tpg[2])
     rep.time_limited = any(n.startswith(("time limit", "dispatch stopped")) for n in res.notes)
+    origin_for_finding = (
+        d.origin.replace("function-table(unsupported)", "function-table")
+        if has_complete_function_tables(d) and "function-table(unsupported)" in (d.origin or "")
+        else d.origin
+    )
+    ex = d.extra or {}
+    table_invalidated = bool(ex.get("table_changed")) or any(
+        isinstance(t, dict) and t.get("changed") for t in (ex.get("function_tables") or ())
+    )
     for f in res.findings:
-        f.dispatch_origin = d.origin
+        f.dispatch_origin = origin_for_finding
         if how == "linked":         # preview (findings.gate_preview)
             f.details = dict(f.details or {}, via="linked-pipeline")
+        if table_invalidated and f.tier == DEFINITE:
+            f.tier = SUSPECT
+            f.details = dict(f.details or {}, table_changed=True)
+            f.message += " [SUSPECT: visible function table changed after encoding (table-changed)]"
     rep.findings.extend(res.findings)
     if how == "compiled-captured-source" and any(f.line for f in rep.findings):
         place_in_source(rep.findings, d, ll)

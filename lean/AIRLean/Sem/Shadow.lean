@@ -707,7 +707,7 @@ def writeTargets (m : Module) (i : Instr) : List (Option Value × Option Nat) :=
   | .atomicrmw _ p v _ => [(some p, size (valTy v))]
   | .cmpxchg p c _ _ _ _ => [(some p, size (valTy c))]
   | .call callee _ args _ =>
-    if (m.function? callee).any (!·.isDecl) then [(none, none)]
+    if (m.function? callee).any (!·.isDecl) || callee == "airlean.indirect_call" then [(none, none)]
     else if callee.startsWith "llvm.lifetime" || isReadOnly callee then []
     else if callee.startsWith "llvm.memcpy" || callee.startsWith "llvm.memmove" ||
         callee.startsWith "llvm.memset" then

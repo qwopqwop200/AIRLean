@@ -2812,6 +2812,12 @@ theorem sim_ext {s : STh} {t : Thread} (ht : ThOK e.V s t pm)
   unfold step
   simp only [hins]
   refine wp_unless fun _ => ?_
+  by_cases hni : (name == "airlean.function_table_entry_not_set" || name == "airlean.indirect_call") = true
+  · simp only [hni, ↓reduceIte]; exact wp_unsup
+  have hniF : (name == "airlean.function_table_entry_not_set" || name == "airlean.indirect_call") = false :=
+    Bool.eq_false_iff.mpr hni
+  simp only [hniF, Bool.false_eq_true, ↓reduceIte]
+  obtain ⟨hni1, hni2⟩ := Bool.or_eq_false_iff.mp hniF
   by_cases hms : isMatStore name = true
   · -- air.simdgroup_matrix_8x8_store
     simp only [hms, ↓reduceIte]
@@ -2930,7 +2936,7 @@ theorem sim_ext {s : STh} {t : Thread} (ht : ThOK e.V s t pm)
                         rfl
                       show StepSim e.V c pm _ (Eval.step (Concrete.ops c.L c.ftz) (yprog p) GroupEval.noHook _ pm ())
                       unfold Eval.step
-                      simp only [hci, e1_ok, e2_ok, Bool.false_eq_true, ite_false]
+                      simp only [hci, e1_ok, e2_ok, hni1, hni2, Bool.false_eq_true, ite_false]
                       have hys : (yprog p).yieldShared = true := rfl
                       simp only [hys, Bool.true_and, ite_true]
                       refine ⟨⟨k0, rfl, hk_nd⟩, _, name, rty, args.map (fetch regs), line, as, al,
@@ -2967,7 +2973,7 @@ theorem sim_ext {s : STh} {t : Thread} (ht : ThOK e.V s t pm)
       rw [← Array.any_toList, Array.toList_map]; exact svs_noShared _ hsvs hun hn
     unfold Eval.step
     simp only [hci]
-    simp only [e1, e2, e3, Bool.and_false, Bool.false_eq_true, ite_false]
+    simp only [e1, e2, e3, hni1, hni2, Bool.and_false, Bool.false_eq_true, ite_false]
     generalize (Concrete.ops c.L c.ftz).call ctx name rty (args.map (fetch regs)) pm = r
     rcases r with f | ⟨_ | v, m'⟩ <;> rfl
   have hA : args.map (fetch regs) = (svs.map (SV.toVal e.V)).toArray :=
@@ -3027,7 +3033,7 @@ theorem sim_ext {s : STh} {t : Thread} (ht : ThOK e.V s t pm)
                 rw [hA, ← Array.getElem?_toList]; simp [SV.toVal]
               show StepSim e.V c pm _ (Eval.step (Concrete.ops c.L c.ftz) (yprog p) GroupEval.noHook _ pm ())
               unfold Eval.step
-              simp only [hci, e1, e2_ok, Bool.false_eq_true, ite_false]
+              simp only [hci, e1, e2_ok, hni1, hni2, Bool.false_eq_true, ite_false]
               have hys : (yprog p).yieldShared = true := rfl
               simp only [hys, Bool.true_and, ite_true]
               refine ⟨hn2, ⟨k, rfl, hk_nd⟩, _, name, .vec n (.float k), args.map (fetch regs), line,
@@ -3131,7 +3137,7 @@ theorem sim_ext {s : STh} {t : Thread} (ht : ThOK e.V s t pm)
         by_cases e2 : (args.map (fetch regs)).any (yprog p).shared = true
         · show StepSim e.V c pm _ (Eval.step (Concrete.ops c.L c.ftz) (yprog p) GroupEval.noHook _ pm ())
           unfold Eval.step
-          simp only [hci, e1, e2, Bool.false_eq_true, ite_false]
+          simp only [hci, e1, e2, hni1, hni2, Bool.false_eq_true, ite_false]
           have hys : (yprog p).yieldShared = true := rfl
           simp only [hys, Bool.true_and, ite_true]
           exact Or.inr ⟨_, _, _, _, _, rfl, Or.inl hsw, ⟨rfl, rfl, hr, haux.allocs, rfl,
@@ -3152,7 +3158,7 @@ theorem sim_ext {s : STh} {t : Thread} (ht : ThOK e.V s t pm)
               · exfalso; simp [h0, h4] at hsh
           show StepSim e.V c pm _ (Eval.step (Concrete.ops c.L c.ftz) (yprog p) GroupEval.noHook _ pm ())
           unfold Eval.step
-          simp only [hci, e1, e2f, e3, Bool.and_false, Bool.false_eq_true, ite_false]
+          simp only [hci, e1, e2f, e3, hni1, hni2, Bool.and_false, Bool.false_eq_true, ite_false]
           rw [hA]
           simp only [List.map, SV.toVal, List.toArray]
           rw [c_lifetime_priv hlife has]
@@ -3189,7 +3195,7 @@ theorem sim_ext {s : STh} {t : Thread} (ht : ThOK e.V s t pm)
               simp [hm', pure, Except.pure]; rfl
             show StepSim e.V c pm _ (Eval.step (Concrete.ops c.L c.ftz) (yprog p) GroupEval.noHook _ pm ())
             unfold Eval.step
-            simp only [hci, e1, e2f, e3, Bool.and_false, Bool.false_eq_true, ite_false]
+            simp only [hci, e1, e2f, e3, hni1, hni2, Bool.and_false, Bool.false_eq_true, ite_false]
             rw [hA]
             simp only [List.map, SV.toVal, List.toArray]
             rw [hcall]
@@ -3237,7 +3243,7 @@ theorem sim_ext {s : STh} {t : Thread} (ht : ThOK e.V s t pm)
                 simp [hm', pure, Except.pure]; rfl
               show StepSim e.V c pm _ (Eval.step (Concrete.ops c.L c.ftz) (yprog p) GroupEval.noHook _ pm ())
               unfold Eval.step
-              simp only [hci, e1, e2f, e3, Bool.and_false, Bool.false_eq_true, ite_false]
+              simp only [hci, e1, e2f, e3, hni1, hni2, Bool.and_false, Bool.false_eq_true, ite_false]
               rw [hA]
               simp only [List.map, SV.toVal, List.toArray]
               rw [hcall]
@@ -3301,7 +3307,7 @@ theorem sim_ext {s : STh} {t : Thread} (ht : ThOK e.V s t pm)
             hms hrest' hn64 hq (by simp [Concrete.memset, pure, Except.pure])
           show StepSim e.V c pm _ (Eval.step (Concrete.ops c.L c.ftz) (yprog p) GroupEval.noHook _ pm ())
           unfold Eval.step
-          simp only [hci, e1, e2f, e3, Bool.and_false, Bool.false_eq_true, ite_false]
+          simp only [hci, e1, e2f, e3, hni1, hni2, Bool.and_false, Bool.false_eq_true, ite_false]
           rw [hA]
           simp only [List.map_cons, SV.toVal, hnu64]
           rw [hcall]
@@ -3316,7 +3322,7 @@ theorem sim_ext {s : STh} {t : Thread} (ht : ThOK e.V s t pm)
             (V := e.V) (w := w) (bv := u64 (bv.val e.V 8)) (n := n) (m' := m')
             hms hrest' hn64 hq hm'
           unfold Eval.step
-          simp only [hci, e1, e2f, e3, Bool.and_false, Bool.false_eq_true, ite_false]
+          simp only [hci, e1, e2f, e3, hni1, hni2, Bool.and_false, Bool.false_eq_true, ite_false]
           rw [hA]
           simp only [List.map_cons, SV.toVal, hnu64]
           rw [hcall]
@@ -3334,7 +3340,7 @@ theorem sim_ext {s : STh} {t : Thread} (ht : ThOK e.V s t pm)
           refine wp_pure fun _ => ?_
           show StepSim e.V c pm _ (Eval.step (Concrete.ops c.L c.ftz) (yprog p) GroupEval.noHook _ pm ())
           unfold Eval.step
-          simp only [hci, e1, e2t, Bool.false_eq_true, ite_false]
+          simp only [hci, e1, e2t, hni1, hni2, Bool.false_eq_true, ite_false]
           have hys : (yprog p).yieldShared = true := rfl
           simp only [hys, Bool.true_and, ite_true]
           refine Or.inr ⟨_, _, _, _, _, rfl, Or.inr ⟨Or.inr (Or.inr hms_sw), hno, w, ?_⟩,
@@ -3352,7 +3358,7 @@ theorem sim_ext {s : STh} {t : Thread} (ht : ThOK e.V s t pm)
               name, rty, args.map (fetch regs), line, w, ?_, hms_sw, hno,
               ?_, ?_, ?_, ⟨rfl, rfl, hr, haux.allocs, rfl, haux.stack, rfl, by simp only; omega, haux.priv⟩⟩
             · unfold Eval.step
-              simp only [hci, e1, e2t, Bool.false_eq_true, ite_false]
+              simp only [hci, e1, e2t, hni1, hni2, Bool.false_eq_true, ite_false]
               have hys : (yprog p).yieldShared = true := rfl
               simp only [hys, Bool.true_and, ite_true]
             · rw [hA]; simp [SV.toVal]
@@ -3425,7 +3431,7 @@ theorem sim_ext {s : STh} {t : Thread} (ht : ThOK e.V s t pm)
             hmc hrest' hn64 hqD hqS (by simp [Concrete.memcpy, pure, Except.pure])
           show StepSim e.V c pm _ (Eval.step (Concrete.ops c.L c.ftz) (yprog p) GroupEval.noHook _ pm ())
           unfold Eval.step
-          simp only [hci, e1, e2f, e3, Bool.and_false, Bool.false_eq_true, ite_false]
+          simp only [hci, e1, e2f, e3, hni1, hni2, Bool.and_false, Bool.false_eq_true, ite_false]
           rw [hA]
           simp only [List.map_cons, SV.toVal, hnu64]
           rw [hcall]
@@ -3439,7 +3445,7 @@ theorem sim_ext {s : STh} {t : Thread} (ht : ThOK e.V s t pm)
             · simp [SV.toVal, Prog.shared, yprog, hD0, show asD ≠ 4 by omega]
           show StepSim e.V c pm _ (Eval.step (Concrete.ops c.L c.ftz) (yprog p) GroupEval.noHook _ pm ())
           unfold Eval.step
-          simp only [hci, e1, e2t, Bool.false_eq_true, ite_false]
+          simp only [hci, e1, e2t, hni1, hni2, Bool.false_eq_true, ite_false]
           have hys : (yprog p).yieldShared = true := rfl
           simp only [hys, Bool.true_and, ite_true]
           refine Or.inr ⟨_, _, _, _, _, rfl, Or.inr ⟨?_, hno, w, ?_⟩,
@@ -3476,7 +3482,7 @@ theorem sim_ext {s : STh} {t : Thread} (ht : ThOK e.V s t pm)
             name, rty, args.map (fetch regs), line, w, ?_, hmc_sw, hnms, hno,
             ?_, ?_, ?_, ⟨rfl, rfl, hr, haux.allocs, rfl, haux.stack, rfl, by simp only; omega, haux.priv⟩⟩
           · unfold Eval.step
-            simp only [hci, e1, e2t, Bool.false_eq_true, ite_false]
+            simp only [hci, e1, e2t, hni1, hni2, Bool.false_eq_true, ite_false]
             have hys : (yprog p).yieldShared = true := rfl
             simp only [hys, Bool.true_and, ite_true]
           · rw [hA]; simp [SV.toVal]
@@ -3500,7 +3506,7 @@ theorem sim_ext {s : STh} {t : Thread} (ht : ThOK e.V s t pm)
               (V := e.V) (w := w) (n := n) (m' := m')
               hmc hrest' hn64 hqD hqS hm'
             unfold Eval.step
-            simp only [hci, e1, e2f, e3, Bool.and_false, Bool.false_eq_true, ite_false]
+            simp only [hci, e1, e2f, e3, hni1, hni2, Bool.and_false, Bool.false_eq_true, ite_false]
             rw [hA]
             simp only [List.map_cons, SV.toVal, hnu64]
             rw [hcall]
