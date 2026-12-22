@@ -129,9 +129,14 @@ def test_ci_test_shards_cover_every_test_directory():
 
     doc = yaml.safe_load((REPO / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))
     tests_job = doc["jobs"]["tests"]
+    checks_job = doc["jobs"]["checks"]
     shards = tests_job.get("strategy", {}).get("matrix", {}).get("shard")
     if shards is None:
         runs = "\n".join(s.get("run", "") for s in tests_job.get("steps", []))
+        if "preflight.sh --only tests" not in runs:
+            needs = tests_job.get("needs", [])
+            assert needs == "checks" or "checks" in needs
+            runs = "\n".join(s.get("run", "") for s in checks_job.get("steps", []))
         assert "preflight.sh --only tests" in runs
         assert "--paths" not in runs, "unsharded CI test job must not filter --paths"
         return

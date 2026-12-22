@@ -247,16 +247,19 @@ def test_bug143_lean_workflow_macos_cache_keys_match_ci():
     warm_wf = yaml.safe_load((REPO / ".github" / "workflows" / "lean-cache.yml").read_text(encoding="utf-8"))
 
     weekly = lean_wf["jobs"]["mutants-weekly"]
+    ci_macos = ci_wf["jobs"]["checks"]
     ci_tests = ci_wf["jobs"]["tests"]
     warm_job = warm_wf["jobs"]["warm-macos-lean-cache"]
 
-    assert ci_tests["runs-on"] == "macos-26"
-    assert weekly["runs-on"] == ci_tests["runs-on"]
-    assert warm_job["runs-on"] == ci_tests["runs-on"]
+    assert ci_macos["runs-on"] == "macos-26"
+    assert weekly["runs-on"] == ci_macos["runs-on"]
+    assert warm_job["runs-on"] == ci_macos["runs-on"]
+    needs = ci_tests.get("needs", [])
+    assert needs == "checks" or "checks" in needs
 
     lean_cache = next(s for s in weekly["steps"] if str(s.get("uses", "")).startswith("actions/cache/restore@"))
     ci_cache = next(
-        s for s in ci_tests["steps"] if str(s.get("uses", "")).startswith("actions/cache/restore@")
+        s for s in ci_macos["steps"] if str(s.get("uses", "")).startswith("actions/cache@")
     )
     warm_cache = next(s for s in warm_job["steps"] if str(s.get("uses", "")).startswith("actions/cache@"))
 
