@@ -28,10 +28,9 @@ GPU operations across launches.
 
 ## Install
 
-Follow the [README quick start](../README.md#quick-start) to install from a source checkout with
-`airlean setup --lean` (or, once a `v*` release tag is published via
-`.github/workflows/release.yml`, install the prebuilt macOS arm64 wheel, which bundles the
-`airlean-bin` multicall binary with shims for the 12 Lean tools and CaDiCaL so elan is not needed).
+Follow the [README quick start](../README.md#quick-start) to install the prebuilt macOS arm64
+wheel (which bundles the `airlean-bin` multicall binary with shims for the 12 Lean tools and
+CaDiCaL so elan is not needed), or install from a source checkout with `airlean setup --lean`.
 Xcode and the Metal toolchain are required (`xcrun metal --version`; on Xcode 26+, run
 `xcodebuild -downloadComponent MetalToolchain` if missing).
 
@@ -43,7 +42,7 @@ Homebrew, uv or conda. `check` and `record` refuse such an interpreter with a us
 (exit 2) that says so.
 
 **Lean executables.** Lean decides every verdict, so every analysis needs the Lean
-binaries. In a source checkout, `airlean setup --lean` builds them with elan (~193k lines of
+binaries. In a source checkout, `airlean setup --lean` builds them with elan (~202k lines of
 Lean, ~1.4 GB in `lean/.lake`): the proofs and `airlean-bin` (the default `lake build` target in
 `lean/`, a multicall binary for the 12 tools `airlean doctor` lists; Python invokes
 `airlean-bin <tool>` directly, and POSIX shell shims are also created in `bin/`). Run
@@ -382,7 +381,7 @@ Record and analyse separately when the program runs elsewhere or the analysis sh
 repeated:
 
 ```bash
-.venv/bin/airlean record [-q] [--timeout S] [--allow-empty] [--no-snapshot] [--no-torch-mode] [--resign-copy] run.jsonl -- .venv/bin/python script.py
+.venv/bin/airlean record [-q] [-c CODE] [--timeout S] [--allow-empty] [--no-snapshot] [--no-torch-mode] [--resign-copy] run.jsonl -- .venv/bin/python script.py
 .venv/bin/airlean analyze run.jsonl --report report.md
 ```
 
@@ -543,9 +542,10 @@ the current folder, as on the command line.
 ### Suppression file
 
 A suppression file holds `[[suppress]]` rules. A finding that a rule matches is still printed
-(in its own block after the findings, with the rule's reason) and written to every output,
-marked (`details.suppressed` in `--json`, a SARIF suppression, a skipped JUnit case), but it
-does not count for the exit status. It is never dropped silently.
+(in its own block after the findings, with the rule's reason) and written to structured outputs,
+marked (`details.suppressed` in `--json`, a SARIF suppression, a skipped JUnit case; omitted from
+`--format xcode`, `--format suppress`, and `github` inline annotations, while `$GITHUB_STEP_SUMMARY`
+counts suppressed entries), and it does not count for the exit status.
 
 ```toml
 [[suppress]]
@@ -620,8 +620,8 @@ baseline staleness warnings). Findings are matched by [fingerprint](#fingerprint
 
 Exit status: `1` when any added finding or upward tier move lands in `--fail-on` (default
 `confirmed,definite`), `3` when `--fail-on-coverage-drop` is set and coverage regressed (lower
-`full / launches` ratio, a new recording gap, or `crashed` became true), `2` on usage or invalid
-JSON errors, and `0` otherwise.
+`full / (launches - unchanged)` ratio, a new recording gap, or `crashed` became true), `2` on
+usage or invalid JSON errors, and `0` otherwise.
 
 ### `airlean osv`
 
@@ -669,7 +669,7 @@ airlean analyze run.jsonl --shard 2/2 --json shard2.json
 airlean merge shard1.json shard2.json -o merged.json
 ```
 
-`airlean merge` (`-o` / `--out` / `--output FILE`, default stdout) deduplicates findings, verifies strong
+`airlean merge` (`-o` / `--out` / `--output FILE`, default stdout; `--fail-on TIERS`) deduplicates findings, verifies strong
 tiers via `verdictcheck`, combines coverage counters and `not_analysed` reasons, preserves
 inter-dispatch hazards, and flags missing shards under `notes` (exiting `3` when incomplete).
 
@@ -680,7 +680,8 @@ inter-dispatch hazards, and flags missing shards under `notes` (exiting `3` when
 meta line, a newer segment, or `--settle` seconds of inactivity, default `0.25` s). Continuous
 polling (`--poll-interval`, default `0.1` s) is the default; pass `--once` for a single pass or
 `--duration SECONDS` for bounded polling (`--pattern`, default `*.jsonl`; `--max-pending`,
-default `8`; `--fail-on TIERS`, comma-separated, default `confirmed,definite`):
+default `8`; `--fail-on TIERS`, comma-separated, default `confirmed,definite`, plus common analysis
+and stage/time options such as `--no-gpu`, `--no-sem`, `--quick`, `--sem-time-limit`, `--workers`):
 
 ```bash
 airlean stream out/stream_dir --once --json stream.json
@@ -706,20 +707,14 @@ one `check` saves under `out/results/check/`; pass `--diagnostics DIAG.json|REC.
 | `suppress` | Draft `[[suppress]]` TOML entries for every unsuppressed finding |
 | `markdown` | Standalone Markdown report generated from a saved findings JSON, including grouped findings, source and AIR excerpts, remediation advice, and the coverage table |
 | `html` | Self-contained single-file HTML5 report (zero external assets, inline CSS only) with summary cards, expandable findings, highlighted source/AIR fault excerpts, and the coverage table |
-| `xcode` | Single-line Xcode Issue Navigator diagnostics (`/abs/path/file.metal:line:col: error\|warning: [AIRLean <TIER> <kind>] ...`): CONFIRMED and DEFINITE emit `error`, SUSPECT emits `warning`, relative paths resolve to absolute paths, and findings without a source file fall back to `<kernel>:1:1:` ([docs/xcode.md](xcode.md)) |
+| `xcode` | Single-line Xcode Issue Navigator diagnostics (`/abs/path/file.metal:line:col: error\|warning: [AIRLean <TIER> <kind>] in <kernel> ...`): CONFIRMED and DEFINITE emit `error`, SUSPECT emits `warning`, suppressed findings are omitted, untrustworthy-run notes emit `<airlean>:1:1: warning: [AIRLean NOTE] ...`, relative paths resolve to absolute paths, and findings without a source file fall back to `<kernel>:1:1:` ([docs/xcode.md](xcode.md)) |
 
 ### GitHub Action
 
-The standalone composite action lives in [qwopqwop200/airlean-action](https://github.com/qwopqwop200/airlean-action)
-(pin `@main` or a commit SHA until a `v1` tag is published; pass `airlean: source` until a PyPI
-wheel release is published) that installs AIRLean and runs `check`, `kernel --spec`, `pytest
---airlean`, or `osv check` (`mode: osv` also runs on non-macOS runners when `airlean: source` is
-set, since prebuilt wheels bundle macOS arm64 Lean binaries only). It writes GitHub
-annotations, a step summary, and a standalone HTML report by default, saves/restores PR-mode
-baselines via `actions/cache`, runs `airlean diff` against the restored baseline, optionally
-uploads SARIF 2.1.0 or the HTML artifact, and fails with the check's exit status. See
-[airlean-action `examples/airlean-pr.yml`](https://github.com/qwopqwop200/airlean-action/blob/main/examples/airlean-pr.yml) for a
-complete PR-mode workflow.
+AIRLean provides two composite GitHub Actions:
+
+1. **In-repo composite action ([`action.yml`](../action.yml), [docs/ci.md](ci.md))**: use `qwopqwop200/AIRLean@v1` directly for a drop-in `airlean record` + `airlean analyze` + SARIF 2.1.0 upload + GitHub annotations workflow (`command`, `fail-on`, `upload-sarif`, `python-version`, `extra-args`, `airlean-version`, `sarif-category`, `working-directory`, `no-gpu`). See [docs/ci.md](ci.md) for full inputs, outputs, and examples.
+2. **Standalone PR-mode action ([qwopqwop200/airlean-action](https://github.com/qwopqwop200/airlean-action))**: adds `kernel --spec`, `pytest --airlean`, and `osv check` modes, `actions/cache` baseline save/restore with `airlean diff`, and HTML report artifacts (`mode: osv` also runs on non-macOS runners when `airlean: source` is set, since prebuilt wheels bundle macOS arm64 Lean binaries only). See [airlean-action `examples/airlean-pr.yml`](https://github.com/qwopqwop200/airlean-action/blob/main/examples/airlean-pr.yml) for a complete PR-mode workflow.
 
 ```yaml
 on:
@@ -805,7 +800,7 @@ use, so apart from `--lean` in a checkout, `setup` is needed only for the extras
 **Math tables.** When the Metal toolchain and the GPU are present, `setup` also measures the
 GPU's math functions (about a second) into `out/cache/mathtab/`, one file of about 9 MB per GPU
 and macOS build (checklist line `math tables`). The tables are used only on a GPU AIRLean's
-math models were checked on (`airlean/gpu/mathtab.py` `KNOWN`, today the Apple M4 Pro) and only
+math models were checked on (`airlean/gpu/mathtab.py` `KNOWN`, today Apple M1, Apple M2, Apple M4 Pro, Apple M5 Pro, and Apple M6) and only
 when the measured tables have the hash recorded for it. They cover the half-precision
 transcendental functions (`exp`, `log`, `sin`, `tanh`, ... 21 in all) and fp32 `fast::rsqrt`,
 `fast::sqrt`, `exp2`, `fast::exp` and `fast::exp10` in code compiled with fp32 denormals off.
@@ -877,7 +872,7 @@ verdicts differ (a finding missed or new on this machine; the lines under the ca
 .venv/bin/airlean verify certs/*.json [--recording run.jsonl] [--max-bytes N] [--max-steps N] [--max-moves N] [--max-trace N] [--max-releases N]
 ```
 
-`--witness DIR` (`analyze`, `check`) writes a witness certificate for each DEFINITE finding;
+`--witness DIR` (`analyze`, `check`) writes a witness certificate for each DEFINITE finding (and CONFIRMED findings promoted from DEFINITE);
 `verify` re-checks them against the recording, which must still exist (`--recording` names it
 when it moved), and prints one verdict per file: verified (exit 0), refuted (exit 1) or cannot
 check (exit 3; the worst verdict wins). A file that is not a certificate is a usage error
@@ -1021,7 +1016,7 @@ usernames, or unrelated buffer weights.
 ### `airlean nan-origin`
 
 ```bash
-.venv/bin/airlean nan-origin -- .venv/bin/python train.py      # record, then look
+.venv/bin/airlean nan-origin [-c CODE] -- .venv/bin/python train.py  # record, then look
 .venv/bin/airlean nan-origin run.jsonl --instr                  # an existing recording
 ```
 
@@ -1113,8 +1108,11 @@ channel after the analysis; a failure of the channel is only reported on stderr.
 
 The notes go to `<rec>.perf.jsonl`: a header line (`"schema": "airlean-perf"`, version 1, the
 machine, and what was not measured), then one note per line with `kind`, `kernel`, `seq`, `pid`,
-`quantity` (numbers, units in the key names), `method`, `coverage` and `extra`. A table of them
-is printed after the findings.
+`quantity` (numbers, units in the key names), `method`, `coverage` and `extra`. `airlean perf`
+prints a formatted summary table (`perf.section()` renders the Markdown section for reports), and
+`airlean perf diff old.perf.jsonl new.perf.jsonl` compares two `.perf.jsonl` runs for timing,
+`maxTotalThreadsPerThreadgroup` (register-pressure) regressions, threadgroup memory growth, and
+SIMD lane utilization changes.
 
 **Facts from the evaluator.** Launches run in the evaluator as for the race checker's access
 sets: every threadgroup, 20 s per launch, at most 64 launches per recording (the header says
@@ -1134,6 +1132,11 @@ what was left out). Only accesses whose address does not depend on unknown data 
   ([apple-gpu.md](apple-gpu.md), section 11); they are counts of what this recording did, not
   predicted slowdowns.
 
+**Metal runtime pipeline & SIMD utilization facts** (recorded directly from `MTLComputePipelineState` and dispatch geometry — never heuristic AIR estimates):
+
+- `perf-occupancy`: official pipeline properties (`maxTotalThreadsPerThreadgroup`, `threadExecutionWidth`, `staticThreadgroupMemoryLength`, dynamic and total threadgroup memory bytes, and `tg_max_ratio` = dispatched threads / `maxTotalThreadsPerThreadgroup`).
+- `perf-simd-util`: deterministic SIMD lane utilization when a dispatch's threadgroup size (`x*y*z`) is not a multiple of `threadExecutionWidth` (reporting active lanes, total SIMD lanes, wasted lanes, and utilization ratio).
+
 **GPU time per launch** (`perf-time`; not with `--no-gpu`). One launch of each launch signature
 is replayed alone, with its recorded inputs and shader validation off: a warm-up run, then 5
 timed runs of `GPUEndTime - GPUStartTime`. The note gives the median, the range, the number of
@@ -1145,7 +1148,9 @@ not with other machines.
 a Metal GPU capture, written to a `.gputrace` document (default
 `out/results/gputrace/<kernel>-<seq>.gputrace`). Open it in Xcode to read Apple's counters, the
 shader cost per source line and, on M3 and later, the performance heat maps. AIRLean does not
-model bank conflicts, occupancy, registers or divergence; Xcode measures them.
+model hardware bank conflicts, register spills, or branch divergence (while `perf-occupancy` and
+`perf-simd-util` report Metal's pipeline limits and SIMD lane utilization); Xcode measures the
+hardware counters directly.
 
 ### `airlean completion`
 
@@ -1357,16 +1362,18 @@ fences, queue events, and blits are written to `.events.jsonl` (`mtl4-order`) an
 inter-dispatch checker (`cross-encoder-mtl4`, `concurrent-encoder`, `cross-command-buffer`,
 `cross-queue`). Unmeasured or mixed Metal 3/4 cases (such as `vis = 0` barriers, Metal 4 blits
 or ICBs, or mixed Metal 3/4 pairs) stay SUSPECT. A binding at an address no recorded buffer has,
-an argument-table texture, or arguments whose GPU-side copy is missing/unordered make the launch
-"not analysed". Metal 4 render and machine-learning encoders are recorded as opaque passes /
-detected (exit 3). MLX 0.32.5, PyTorch 2.15 and llama.cpp b13115 do not use the Metal 4 command
-API (`MTL4CommandQueue`), though PyTorch 2.15+ on M4 uses Metal 4 tensor ops inside shaders.
+an unresolved argument-table texture or unsupported resource ID, or arguments whose GPU-side copy
+is missing/unordered make the launch "not analysed". Metal 4 render and machine-learning encoders
+are recorded as opaque passes / detected (exit 3). MLX 0.32.5, PyTorch 2.15 and llama.cpp b13115
+do not use the Metal 4 command API (`MTL4CommandQueue`), though PyTorch 2.15+ on M4 uses Metal 4
+tensor ops inside shaders.
 
 Textures are described (`textures` in the dispatch line), not copied. The evaluator analyses a
 launch that binds them: reads of a texture made from a buffer the launch also binds are exact,
 reads of any other texture are unknown, so a launch that binds one never counts as analysed with
 exact inputs; `sample()` is approximate, and an access out of range is SUSPECT (MSL defines it).
-The GPU stages skip such launches. Formats, shader types and texture kinds outside
+Stage A replays launches whose texture descriptors and samplers are supported and skips
+non-replayable ones. Formats, shader types and texture kinds outside
 [apple-gpu.md](apple-gpu.md#8-textures) section 8 stop the launch as "not analysed".
 
 ### Tips for good recordings
@@ -1395,12 +1402,12 @@ Run `airlean doctor --probes` first: it names most setup problems and their fix.
 | `fail  Metal toolchain: not found: ...` from `doctor`; "not analysed: no AIR" for every kernel; exit 4 "the Metal toolchain is missing" for runtime-compiled kernels | Install Xcode, then `xcodebuild -downloadComponent MetalToolchain` (Xcode 26 and later ship the Metal compiler separately). AIR is extracted from metallibs with `metal-opt`, so without the toolchain no kernel is evaluated |
 | `fail  Lean deciders: ...` from `doctor`; exit 4 naming `airlean setup --lean` | The Lean executables are not built or are stale: run `airlean setup --lean` (needs elan). An installed package has them only from the macOS arm64 wheel |
 | `airlean: warning: ... is not a build AIRLean was tested on` | Your GPU family or macOS version is not in [compat.md](compat.md)'s tested list. Run `airlean doctor --probes`; if a probe fails, do not trust the results there |
-| "recorded 0 launches" and exit 3 "nothing was recorded" | The program did no GPU work, or the recorder was not injected: the system Python (`/usr/bin/python3`) and binaries with the hardened runtime ignore `DYLD_INSERT_LIBRARIES`. Use a Python from Homebrew, uv or conda. A `WARNING` line names GPU features the recorder does not capture (Metal 4 render and machine-learning encoders, GPU-encoded indirect command buffers) |
+| "recorded 0 launches" and exit 3 "nothing was recorded" | The program did no GPU work, or the recorder was not injected: the system Python (`/usr/bin/python3`) and binaries with the hardened runtime ignore `DYLD_INSERT_LIBRARIES`. Use a Python from Homebrew, uv or conda. A `WARNING` line names GPU features the recorder does not capture (Metal 4 render and machine-learning encoders, or indirect command buffers encoded outside a recorded session) |
 | Exit 3 ("run not trustworthy: ...") | The program failed or was stopped, nothing was recorded or analysed, GPU work is known to be missing, the recording has gaps, or `--require-coverage` was not met. The stderr line says which ([Program status](#program-status), [usage.md#exit-codes](#exit-codes)). Findings still give exit 1 |
 | Exit 4 ("tool failure: ...") | AIRLean could not do its job: a missing tool; a Lean executable that is not built, stale, crashed, timed out or gave an answer AIRLean cannot read; Lean refuting a DEFINITE stage B found (an AIRLean bug: report it); the worker pool died twice; a missed per-run canary (do not set `MTL_SHADER_VALIDATION*` or `MTL_DEBUG_LAYER*` yourself); a damaged recording (`airlean rec validate` says where); a metallib changed since recording. A crash of AIRLean itself is exit 4 too: `--debug` prints the traceback |
 | "not analysed: Apple code" | The kernel belongs to an Apple framework (MPS, MPSGraph). It was replayed under GPU validation only; `check --live-validation` also checks it in a second run, `--apple-air` also evaluates it; its findings are capped at SUSPECT ([Apple code](#apple-code)) |
-| "not analysed: tensor ops (OOB not checked)" | A Metal 4 tensor operation (MPP) outside the evaluator's preview `matmul2d` and `convolution2d` models ([apple-gpu.md](apple-gpu.md) section 7): MLX uses tensor ops on M5, PyTorch 2.15 and later on M4 too. GPU validation does not see their out-of-bounds accesses. The API fuzzer still covers these operations |
-| "not analysed: unsupported construct" or "interpreter error" | Outside the evaluator's subset (texture formats and kinds outside [apple-gpu.md](apple-gpu.md#8-textures) section 8, Metal 4 argument-table textures, function pointers, GPU-driven indirect dispatch), or a bug in AIRLean: the `--json` document's `not_analysed` gives the reason per kernel |
+| "not analysed: tensor ops (OOB not checked)" | A Metal 4 tensor operation (MPP) outside the evaluator's `matmul2d`, `convolution2d`, slice, and element-pointer models ([apple-gpu.md](apple-gpu.md) section 7): MLX uses tensor ops on M5/M6, PyTorch 2.15 and later on M4 too. GPU validation does not see their out-of-bounds accesses. The API fuzzer still covers these operations |
+| "not analysed: unsupported construct" or "interpreter error" | Outside the evaluator's subset (texture formats and kinds outside [apple-gpu.md](apple-gpu.md#8-textures) section 8, unresolved Metal 4 argument-table textures/resources, unlinked or mutated function tables, or indirect/ICB dispatches missing an ordered snapshot), or a bug in AIRLean: the `--json` document's `not_analysed` gives the reason per kernel |
 | Many "part of the threadgroups" or "cut by the time or step limit" launches | Stage B samples large grids and stops at a time limit per launch. `--symbolic` checks such launches for all threads ([Coverage block](#coverage-block)) |
 | A PyTorch program gives other numbers only under the recorder | The recorder's dispatch mode ([`airlean record`](#airlean-record--airlean-analyze)); try `--no-torch-mode` |
 
@@ -1443,7 +1450,7 @@ End-to-end flow from initial detection to verified certificate, standalone repro
 - **CONFIRMED vs DEFINITE vs SUSPECT?** `CONFIRMED` is directly observed on the Apple GPU and accepted by Lean; `DEFINITE` is proved by a Lean decider on exact (or taint-proved input-independent) inputs; `SUSPECT` is a lead whose preconditions for `CONFIRMED` or `DEFINITE` were not met ([findings.md](findings.md)).
 - **Why does AIRLean refuse `/usr/bin/python3` or `/usr/bin/swift`?** macOS SIP strips `DYLD_INSERT_LIBRARIES` from system binaries. Use uv/Homebrew/conda Python, or build native targets first and record the compiled binary ([custom-kernels.md](custom-kernels.md#native-project-recipes)).
 - **How do I record a signed `.app` bundle or hardened-runtime binary?** Pass `--resign-copy` to `airlean record` or `airlean check`: AIRLean ad-hoc re-signs a temporary copy without touching the original binary.
-- **Why did GitHub Actions run with `--no-gpu`?** Free hosted `macos-latest` runners expose a paravirtual Metal device, not an Apple GPU, so [`qwopqwop200/airlean-action`](https://github.com/qwopqwop200/airlean-action) falls back to stage B (`--no-gpu`). Stage A GPU checks run locally on Apple silicon.
+- **Why did GitHub Actions run with `--no-gpu`?** Free hosted macOS runners expose a paravirtual Metal device, not an Apple GPU, so the in-repo [`action.yml`](../action.yml) (`no-gpu: auto`, [docs/ci.md](ci.md)) and [`qwopqwop200/airlean-action`](https://github.com/qwopqwop200/airlean-action) fall back to stage B (`--no-gpu`). Stage A GPU checks run on bare-metal Apple Silicon.
 - **How do I share a recording without leaking paths or weights?** Use `airlean rec pack run.jsonl --out run.pack.tar.gz --redact-weights`, and analyse untrusted packs with `airlean analyze --untrusted`.
 - **Telemetry / offline?** Analyses run offline with no telemetry ([compat.md](compat.md#offline-operation-and-telemetry)).
 - **False positive at CONFIRMED or DEFINITE?** Treat it as an AIRLean bug and run `airlean report-fp REC.jsonl --fingerprint ID`.
@@ -1513,9 +1520,9 @@ code is computed in one place, `airlean/errors.py`.
 
 Note on code `3` for coverage and Action GPU gates: `airlean diff --fail-on-coverage-drop` exits `3`
 (mirroring `--require-coverage`) because dropped exact coverage means the new run cannot be trusted
-at the baseline's level; [`qwopqwop200/airlean-action`](https://github.com/qwopqwop200/airlean-action) with `require-gpu: "true"` outputs `exit-code=3` when only
+at the baseline's level; the separate [`qwopqwop200/airlean-action`](https://github.com/qwopqwop200/airlean-action) with `require-gpu: "true"` outputs `exit-code=3` when only
 the GPU check fails (a runner without an Apple GPU cannot provide Stage A GPU coverage), while any
-non-GPU `airlean doctor` failure exits with `doctor`'s own code `4`.
+non-GPU `airlean doctor` failure exits with `doctor`'s own code `4` (the in-repo [`action.yml`](../action.yml) uses `no-gpu: auto|true|false` instead of `require-gpu`).
 
 ## Environment variables
 

@@ -4,11 +4,11 @@ Inline diagnostics, entry-point CodeLens, Lean 4 witness hover cards, and adviso
 
 ## Features
 
-- **Inline Diagnostics**: Loads AIRLean JSON (`findings-v1.json`) and SARIF 2.1.0 (`*.sarif`) reports and maps `DEFINITE` / `CONFIRMED` findings to editor errors and `SUSPECT` findings to warnings.
-- **Auto-Watch**: Watches `findings.json` and `*.sarif` files in your workspace so diagnostics refresh automatically whenever you re-run `airlean check`, `airlean analyze`, or `airlean kernel`.
+- **Inline Diagnostics**: Loads AIRLean JSON (`findings.json` conforming to [findings-v1.json](../../docs/schema/findings-v1.json)) and SARIF 2.1.0 (`*.sarif`, `*.sarif.json`) reports and maps `DEFINITE` / `CONFIRMED` findings to editor errors and `SUSPECT` findings to warnings.
+- **Auto-Watch**: Once activated (by opening a `.metal` file, opening a workspace containing `**/*.metal`, or running an `AIRLean:` command), watches `findings.json`, `*.sarif`, and `*.sarif.json` files in your workspace so diagnostics refresh automatically whenever you re-run `airlean check`, `airlean analyze`, or `airlean kernel`.
 - **Metal Entry-Point CodeLens**: Places a `Check with AIRLean` action above every `kernel`, `vertex`, `fragment`, `mesh`, and `object` function in `.metal` files.
 - **Witness Hover Cards**: Hovering over a diagnostic shows the finding tier, bug kind, CWE, witness threadgroup and lane/thread coordinates, partner thread (for races), memory address/offset, AIR line, and Lean verification status.
-- **Advisory Quick Fixes**: Offers Quick Fix code actions to apply structured/unified-diff fixes cleanly or inspect Lean Stage B-verified advisory patches from `airlean explain --patch`.
+- **Advisory Quick Fixes**: Offers Quick Fix code actions to apply structured/unified-diff fixes cleanly, or (when a finding carries a recording path and sequence number) invoke `airlean explain --patch` to inspect Lean Stage B-verified advisory AIR patches.
 
 ## Requirements
 
@@ -46,8 +46,8 @@ cursor --install-extension airlean-0.1.0.vsix    # Cursor
 |---|---|---|
 | `airlean.checkKernel` | **AIRLean: Check Kernel** | Run `airlean kernel` on a specific Metal entry point (invoked by CodeLens or Command Palette). |
 | `airlean.checkFile` | **AIRLean: Check Current File** | Run `airlean kernel` across all Metal entry points in the active `.metal` file. |
-| `airlean.loadFindings` | **AIRLean: Load Findings / SARIF** | Open and load an AIRLean `findings.json` or `*.sarif` report into the Problems panel. |
-| `airlean.applyPatch` | **AIRLean: Apply Suggested Fix** | Apply a structured/unified-diff fix or display a Stage B-verified advisory AIR patch. |
+| `airlean.loadFindings` | **AIRLean: Load Findings / SARIF** | Open and load an AIRLean `findings.json`, `*.sarif`, or `*.sarif.json` report into the Problems panel. |
+| `airlean.applyPatch` | **AIRLean: Apply Suggested Fix** | Apply a structured/unified-diff fix, or display a Stage B-verified advisory AIR patch via `airlean explain --patch` when recording metadata is present. |
 
 ## Settings
 

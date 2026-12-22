@@ -4,6 +4,10 @@ One-command recipes for recording, analysing, and baseline-diffing the upstream 
 of MLX, PyTorch MPS (`test_mps.py`), and llama.cpp (`test-backend-ops`) via
 [scripts/upstream_suite.py](../../scripts/upstream_suite.py).
 
+> **Note:** The committed files under `examples/upstream-suites/baselines/` are minimal `--no-gpu`
+> starter snapshots (not exhaustive baselines for every `-k` / `--ops` filter below). Regenerate a
+> baseline for your own filter with `--update-baseline` after verifying a clean run.
+
 ## 1. MLX unit tests
 
 ```bash
@@ -36,7 +40,8 @@ of MLX, PyTorch MPS (`test_mps.py`), and llama.cpp (`test-backend-ops`) via
 
 ## Updating a baseline
 
-Pass `--update-baseline PATH.json` after verifying a clean run on your target release; future
-runs using that file (via `--baseline PATH.json`, or by updating the default
+Pass `--update-baseline PATH.json` **only after verifying a clean run** on your target release
+(`scripts/upstream_suite.py` overwrites `PATH.json` on exit `0` or exit `1`, skipping only on exit
+`2`/`3`/`4`). Future runs using that file (via `--baseline PATH.json`, or by updating the default
 `examples/upstream-suites/baselines/<suite>.json`) pass `--new-since` and run `airlean diff`
 automatically.

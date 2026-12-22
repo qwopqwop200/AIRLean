@@ -7,15 +7,14 @@ What AIRLean runs on, in three tiers:
 - **expected**: should work, but nobody has run the suite there; verdicts are not validated;
 - **unsupported**: does not work, or AIRLean refuses.
 
-Only `main` (currently version `1.0.0`, first tagged release pending) and, once published, the
-latest `1.x` release are supported (see [Support windows](#support-windows)).
+Only `main` and the latest `1.x` release are supported (see [Support windows](#support-windows)).
 
 ## Chips and macOS
 
 | Tier | Builds | Notes |
 |---|---|---|
 | tested | Builds with a committed profile under `airlean/hw/profiles/*.json` (table below) | Single source of truth: loaded dynamically by `airlean.tools.doctor.TESTED` and `airlean.gpu.mathtab.KNOWN` (via `airlean.hw.registry`), and synced into `lean/AIRLean/Verdict/HwProfiles.lean` and this table via `scripts/sync_hw_profiles.py` |
-| expected | other Apple-silicon GPU families (M3, M5, unprofiled M1/M2/M4 variants) and other macOS versions or builds | undefined behaviour (out-of-bounds values, races, uninitialised memory) may look different there ([apple-gpu.md](apple-gpu.md) "Open questions"), and the evaluator's bit-exact agreement with the GPU was checked on the tested builds only. Findings resting on unverified MEASURED hardware rules (`verdictcheck` `hwGate`) are capped at SUSPECT; specification-only rules stay DEFINITE/CONFIRMED |
+| expected | other Apple-silicon GPU families (M3, unprofiled M1/M2/M4/M5/M6 variants) and other macOS versions or builds | undefined behaviour (out-of-bounds values, races, uninitialised memory) may look different there ([apple-gpu.md](apple-gpu.md) "Open questions"), and the evaluator's bit-exact agreement with the GPU was checked on the tested builds only. Findings resting on unverified MEASURED hardware rules (`verdictcheck` `hwGate`) are capped at SUSPECT; specification-only rules stay DEFINITE/CONFIRMED |
 | unsupported | Intel Macs and other non-Apple GPUs, Linux, hosted macOS CI runners (paravirtual Metal device; unsupported for GPU replay — use `--no-gpu`) | `airlean doctor` fails the GPU check when there is no Metal device or it is not an Apple GPU family |
 
 ### Tested hardware profiles
@@ -34,8 +33,8 @@ latest `1.x` release are supported (see [Support windows](#support-windows)).
 
 ### Adding a new Apple Silicon chip or macOS build
 
-Any contributor with another Apple Silicon Mac (M1–M3, M4 Max/Ultra, M5, or a newer/older macOS
-build) can add a profile in one PR without editing Lean or docs by hand:
+Any contributor with another Apple Silicon Mac (M1–M3, M4 Max/Ultra, M5/M6 variants, or a
+newer/older macOS build) can add a profile in one PR without editing Lean or docs by hand:
 
 ```bash
 # 1. Inspect your chip/macOS and measure hardware probes (or add --fast for a quick partial profile)
@@ -62,7 +61,7 @@ open a **Hardware validation report** issue on GitHub.
 On a build that is not tested, `airlean doctor` warns and `airlean check` prints one line:
 
 ```
-airlean: warning: Apple8 (Apple M2) on macOS 26.1 (25A100) is not a build AIRLean was tested on (Apple9 (Apple M4 Pro) on macOS 27.2 (26B123)); verdicts are not validated here (docs/compat.md)
+airlean: warning: Apple8 (Apple M2) on macOS 26.1 (25A100) is not a build AIRLean was tested on (Apple9 (Apple M4 Pro) on macOS 27.2 (26B123), ...); verdicts are not validated here (docs/compat.md)
 ```
 
 Run `airlean doctor --probes` there: the probes check that a planted GPU-validation out-of-bounds
@@ -70,24 +69,24 @@ write, an ordering-checker race, and a Stage B evaluator OOB kernel are reported
 in-bounds control kernel stays clean (plus a Metal 4.1 packed FP8 numeric sanity check in source
 checkouts).
 
-On M5 (GPU generation 17 and macOS 26.2 or later), MLX runs its tensor-op (`*_nax`) kernels;
-the evaluator models `matmul2d` and `convolution2d` (preview checkers: their findings are
-SUSPECT without `--preview`); forms outside the models are reported as not analysed. PyTorch 2.15
-and later uses tensor ops on M4 too ([apple-gpu.md](apple-gpu.md) section 7).
+On M5/M6 (GPU generation 17+ and macOS 26.2 or later), MLX runs its tensor-op (`*_nax`) kernels;
+the evaluator models `matmul2d`, `convolution2d`, slices, and element pointers (graduated out of
+`--preview`, with unmeasured layouts/non-exact types kept `SUSPECT` or reported as not analysed).
+PyTorch 2.15 and later uses tensor ops on M4 too ([apple-gpu.md](apple-gpu.md) section 7).
 
 ## Toolchain
 
 Xcode with the Metal toolchain (`metal`, `metal-as`, `metal-opt`, `metallib`); Xcode 26 and
 later ship it separately (`xcodebuild -downloadComponent MetalToolchain`). Tested with Metal
-toolchain 32023.922 (Metal 4.1). The recorder is built on first use with `clang` from the
-command line tools. `airlean doctor` checks both.
+toolchains 32023.922 and 32023.928 (Metal 4.1). The recorder is built on first use with `clang`
+from the command line tools. `airlean doctor` checks both.
 
 Lean decides every verdict. In a source checkout that needs elan with the toolchain in
 `lean/lean-toolchain` (Lean 4.34.1, no Mathlib): `airlean setup --lean` builds the executables
 and `airlean doctor` checks them. The macOS arm64 wheel (`py3-none-macosx_15_0_arm64`, built on
-macOS 26 (`macos-26` runner, targeting macOS 15+) by `.github/workflows/release.yml`; first tagged
-release and PyPI wheel pending) carries them prebuilt and needs no elan; other wheels and the sdist
-have none, and every analysis there stops with exit 4.
+macOS 26 (`macos-26` runner, targeting macOS 15+) by `.github/workflows/release.yml`) carries them
+prebuilt and needs no elan; other wheels and the sdist have none, and every analysis there stops
+with exit 4.
 
 ## Python
 
@@ -140,8 +139,8 @@ not interpreted unless `--apple-air` is given; their findings are capped at SUSP
 |---|---|---|
 | Python | Active CPython minor versions `>=3.11` | Older minor versions are dropped no earlier than their upstream security end-of-life (with a release note). |
 | macOS | Wheel deployment target is macOS 15+ (`macosx_15_0_arm64`); best-effort on the current and previous major releases on Apple Silicon (`expected` tier above) | Only builds listed in `airlean.tools.doctor.TESTED` (currently full profiles on Apple M4 Pro & M6 / macOS 27.2 (26B123) and Apple M5 Pro / macOS 27.3 (26C62), and partial 7/9 profiles on Apple M1 & M2 / macOS 26.7 (25G342) & 27.2 (26B131)) are tested and validated for their verified MEASURED rules; unverified rules and other builds cap MEASURED rules at `SUSPECT`. |
-| Xcode / Metal toolchain | Current major Xcode release and the previous major release | Tested with Metal toolchain 32023.922 (Metal 4.1). |
-| AIRLean releases | `main` (version `1.0.0`; first tagged release pending) / latest `1.x` release once published | Security fixes and false-positive demotions ship on `main` and the latest `1.x` release line. |
+| Xcode / Metal toolchain | Current major Xcode release and the previous major release | Tested with Metal toolchains 32023.922 and 32023.928 (Metal 4.1). |
+| AIRLean releases | `main` and latest `1.x` release | Security fixes and false-positive demotions ship on `main` and the latest `1.x` release line. |
 
 ## Offline operation and telemetry
 
@@ -160,8 +159,7 @@ By default, AIRLean runs offline and collects no telemetry:
 
 ## Stability
 
-AIRLean's version is MAJOR.MINOR.PATCH (currently `1.0.0` on `main`, with the first tagged release
-pending). From `1.0.0` on, the contracts below are enforced on `main` via
+AIRLean's version is MAJOR.MINOR.PATCH. From `1.0.0` on, the contracts below are enforced on `main` via
 `tests/cli/test_contracts.py` and change only compatibly within a major version: a minor release may
 add to them, and only a new major version may break them (with the narrow soundness exception noted
 under *Breaking changes* below). A patch release fixes bugs (including false-positive demotions,
@@ -256,18 +254,16 @@ Recordings created under the untagged pre-1.0 `0.1.0b1` development line (source
 so results reflect the hardened Lean verdict seals, `hwGate` build checks, and recorder
 commit-recheck rules.
 
-### 1.0 stability and preview checkers
+### 1.x stability and preview checkers
 
-On `main` (version `1.0.0`; first tagged release pending) and from `1.0.0` on, all contracts in the
-stability table above — the command line, exit codes, findings schema v1, recording format
-readability, Python API, recorder C exports, and gate snapshots — apply in full and are enforced on
-every commit by `tests/cli/test_contracts.py`.
+From `1.0.0` on, all contracts in the stability table above — the command line, exit codes,
+findings schema v1, recording format readability, Python API, recorder C exports, and gate
+snapshots — apply in full and are enforced on every commit by `tests/cli/test_contracts.py`.
 
-The 15 checkers listed in [findings.md](findings.md#preview-gate-findingsgate_preview) (including
-Metal 4 `tensor-op`) remain explicitly in preview for `1.0.0`: without `--preview`, their
+The 14 checkers listed in [findings.md](findings.md#preview-gate-findingsgate_preview) remain
+explicitly in preview: without `--preview`, their
 CONFIRMED and DEFINITE verdicts stay capped at SUSPECT — or at their earlier tier for checkers
 that only promote an already-confirmed/definite finding (`previewCap` in `lean/AIRLean/Verdict/Guards.lean`) —
 so they cannot affect default `CONFIRMED`/`DEFINITE` verdicts (gated per hardware build by the
 declarative profiles under `airlean/hw/profiles/`, currently full on Apple M4 Pro & M6 / macOS 27.2
-(26B123) and Apple M5 Pro / macOS 27.3 (26C62), and partial 7/9 on Apple M1 & M2 / macOS 26.7 (25G342) & 27.2 (26B131); see [findings.md](findings.md)) until they are graduated in a `1.x` minor release (review
-target `1.1.0`).
+(26B123) and Apple M5 Pro / macOS 27.3 (26C62), and partial 7/9 on Apple M1 & M2 / macOS 26.7 (25G342) & 27.2 (26B131); see [findings.md](findings.md)) until they are graduated in a `1.x` minor release.

@@ -4,7 +4,7 @@
 
 | Version | Supported |
 |---|---|
-| `1.x` (`main`; first tagged `1.0.0` release pending) | Yes |
+| `1.x` | Yes |
 | `< 1.0` | No |
 
 ## Threat model
@@ -39,9 +39,9 @@ being checked and every file it reads.
   strong finding.
 - **Do not attach raw recordings to issues.** They contain buffer contents. Instead, attach
   either a small public-API repro script or a redacted bundle made with
-  `airlean report-fp REC.jsonl --fingerprint ID` (which zeroes every buffer not needed to
-  reproduce the finding and strips local paths and usernames; review `bundle/buffers/` before
-  sharing).
+  `airlean report-fp REC.jsonl --fingerprint ID` (which replaces buffers not needed to
+  reproduce the finding with synthetic placeholder data and strips local paths and usernames;
+  always review `bundle/buffers/` before sharing).
 
 ## Analysing a recording from someone else
 
@@ -60,18 +60,20 @@ being checked and every file it reads.
 - A metallib is read only from the recording's own `libs/` folder (symbolic links followed;
   a `libs/` that is itself a link is refused), and dynamic libraries are refused. Under `--untrusted`,
   a `library_path` outside `libs/` or a `blobs_path` outside the recording's directory is
-  ignored/skipped (not read), so a recording cannot point AIRLean at local files.
-- Hard DoS caps are enforced: source above 4 MiB, metallib above 256 MiB, single JSONL line above
-  128 MiB (`AIRLEAN_MAX_LINE_BYTES`), single decompressed `.blobs` record above 64 MiB
-  (`AIRLEAN_MAX_BLOB_RECORD_BYTES`), and manifest nesting/node caps (depth 16, 65,536 nodes).
+  not read (note that path resolution may still `stat` the path while checking confinement).
+- Hard DoS caps are enforced in the Python reader: source above 4 MiB, metallib above 256 MiB,
+  single JSONL line above 128 MiB (`AIRLEAN_MAX_LINE_BYTES`), single decompressed `.blobs` record
+  above 64 MiB (`AIRLEAN_MAX_BLOB_RECORD_BYTES`), and manifest nesting/node caps (depth 16,
+  65,536 nodes).
 - The Lean deciders (`airlean-bin` subcommands: `airlean-check`, `monitorcheck`, `leaneval`, ...) run with scrubbed
   environments (`sandbox.scrub_env`, stripping host secrets/tokens) and, under `--untrusted`,
   POSIX rlimits (`CPU 600 s`, `FSIZE 512 MiB`, `AS 16 GiB`). Subcommands launched via
-  `airlean/lean/exe.py` enforce a 120 s per-request timeout, whereas `leaneval` (launched via
-  `airlean/lean/stageb.py`) caps its per-request timeout at 600 s (`UNTRUSTED_CPU_LIMIT`).
-  `airlean-check` reads recordings itself with its fail-closed Lean reader (`lean/AIRLean/Rec/`),
-  which also enforces `libs/` confinement and the 256 MiB metallib cap and runs `metal-opt -S`
-  under its own deny-default `sandbox-exec` profile (`env -i PATH=/usr/bin:/bin`, 120 s limit).
+  `airlean/lean/exe.py` and `airlean/engine/verify.py` enforce a 120 s per-request timeout, whereas
+  `leaneval` (launched via `airlean/lean/stageb.py`) caps its per-request timeout at 600 s
+  (`UNTRUSTED_CPU_LIMIT`). `airlean-check` reads recordings itself with its fail-closed Lean reader
+  (`lean/AIRLean/Rec/`), which enforces `libs/` confinement, the 256 MiB metallib cap, and
+  `sandbox-exec` isolation for `metal-opt -S` (`env -i PATH=/usr/bin:/bin`, 120 s limit); the
+  Python-side 128 MiB line cap applies when reading recordings through Python (`airlean/record/reader.py`).
 - Stage A (GPU replay, its canaries, the GPU checks of `--triage` and stage D) does not run
   unless `--allow-gpu`. It would run the recorded kernels with the recorded launch sizes on
   your GPU, where a crafted kernel can hang or fault the GPU of the whole machine, not just

@@ -43,8 +43,8 @@ Start with the [README's quick start](../README.md#quick-start), then [usage.md]
 
 - [BUGS.md](../BUGS.md): public bug ledger and removed false-positive cases
 - [benchmark.md](benchmark.md): re-detection, held-out, and planted-defect benchmarks, validation,
-  reproduction levels, and library kernel coverage (`eval/bench/` holds committed benchmark data)
-- [developer.md](developer.md): developer commands, test markers, snapshots, hunt tools,
+  reproduction levels, snapshot format, and library kernel coverage (`eval/bench/` holds committed benchmark data)
+- [developer.md](developer.md): developer commands, test markers, hunt tools,
   Lean differential tests, and releasing checklist
 - [scripts/README.md](../scripts/README.md): CI/release gates, verification scripts, and local
   scheduled runs

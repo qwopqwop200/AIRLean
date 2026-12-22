@@ -122,7 +122,7 @@ program can call them unconditionally.
 | `mark(label)` | A mark at the current dispatch position; `airlean analyze REC --after-mark LABEL` / `--before-mark LABEL` select launches by marks |
 | `region(label)` | Context manager: marks `LABEL` and `LABEL:end` around the block |
 | `paused()` | Context manager: this thread's Metal calls in the block are not recorded, and the recording has no note of them. Use it only around work that is not to be checked |
-| `extent(buffer, offset, nbytes)` | Context manager: for launches encoded in the block, a binding of MTLBuffer `buffer` whose offset lies in `[offset, offset + nbytes)` (with `offset + nbytes < 2^64`) may address only those bytes (below) |
+| `extent(buffer, offset, nbytes)` | Context manager: for launches encoded in the block, a binding of MTLBuffer `buffer` whose offset lies in `[offset, offset + nbytes)` (with `addr`, `offset`, `nbytes`, and `offset + nbytes` in `[0, 2^64)`, else `ValueError`; silently ignored if `offset + nbytes` exceeds the buffer's allocation length) may address only those bytes (below) |
 | `rotate(path)` | Move the recorder to another recording, as `check` does; raises `RuntimeError` when not recorded or when rotation fails |
 
 `buffer` is the MTLBuffer's address as an `int` (PyTorch MPS: `t.untyped_storage().data_ptr()`)
@@ -151,7 +151,7 @@ not part of the frozen C API.
 | `void mtlrec_pause(void)`, `void mtlrec_resume(void)` | Pause and resume recording on the calling thread (they nest) |
 | `void mtlrec_extent_range(unsigned long long buf, unsigned long long offset, unsigned long long nbytes)` | Declare a range extent of MTLBuffer `buf` |
 | `void mtlrec_extent_range_end(unsigned long long buf, unsigned long long offset)` | End the newest range of `buf` that starts at `offset` |
-| `int mtlrec_rotate(const char *path)` | Go on recording into `path` as a new process image; 0, or -1 not recording or `path` is `NULL`/empty, -2 GPU work recorded earlier still running after 5 s, -3 cannot open `path` |
+| `int mtlrec_rotate(const char *path)` | Go on recording into `path` as a new process image; 0, or -1 not recording (not started, ended, or fork child) or `path` is `NULL`/empty, -2 GPU work recorded earlier still running after 5 s (or opaque encoder active / pending-table OOM), -3 cannot open `path` or an active side file (or allocate its path) |
 
 `mtlrec_rotate` ends the current files with a `rotated` note and the image's `exit` line and starts `path` with a
 start line (a new epoch, counters from 0, a fresh snapshot budget), the library manifest lines
@@ -218,7 +218,7 @@ Then:
 
 When the plugin restarted pytest itself under the recorder, GPU work outside checked tests goes to
 an idle recording that is deleted and replaced after each checked test, so it does not grow; the session folder
-(`<out>/recordings/pytest/`) is deleted at the end unless `--airlean-keep` is passed.
+(under `<out>/recordings/pytest/`) is deleted at the end unless `--airlean-keep` is passed.
 
 ### Overhead
 

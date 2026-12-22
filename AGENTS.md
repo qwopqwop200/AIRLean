@@ -22,7 +22,8 @@ before changing the pipeline.
 ## Setup
 
 Requires an Apple silicon Mac running macOS 15+ with Xcode and the Metal toolchain (hardware-measured
-rules are currently validated on Apple M4 Pro / macOS 27.2 (26B123)), a non-system Python (uv,
+rules are validated via declarative profiles in `airlean/hw/profiles/` — see
+[docs/compat.md](docs/compat.md#tested-hardware-profiles)), a non-system Python (uv,
 Homebrew or conda; `/usr/bin/python3` cannot be recorded) and elan.
 
 ```bash
@@ -37,7 +38,7 @@ uv pip install --python .venv/bin/python -e ".[test]"
 .venv/bin/python -m pytest -m "not gpu and not corpus and not slow"  # fast suite (run before every commit)
 .venv/bin/python -m pytest -m gpu                                    # needs a Metal device
 .venv/bin/python -m pytest tests/cli/test_doc_links.py               # after editing any .md
-scripts/preflight.sh                                                 # local superset of CI checks (checks, AxiomAudit, py3.11+py3.13 tests, recorder; ci.yml runs checks+recorder + py3.13, lean.yml runs Lean proofs)
+scripts/preflight.sh                                                 # local superset of CI checks (checks, AxiomAudit, py3.11+py3.13 tests, recorder; ci.yml runs checks+recorder+fuzzer+py3.13 on 1 macos-26 VM + ubuntu-latest Tests gate; lean.yml runs Lean proofs)
 cd lean && lake build && lake env lean AxiomAudit.lean               # after any change under lean/
 python3 scripts/lean_forbidden.py lean                               # after any change under lean/
 .venv/bin/python scripts/prepublish_audit.py                         # before pushing
@@ -59,7 +60,8 @@ and `scripts/gpu_gate.sh` when a change touches recording, replay, the GPU runne
 | `airlean/air/`, `airlean/hazard/`, `airlean/symb/` | Metal/AIR compiler & linker wrapper, inter-dispatch hazards, stage C symbolic search |
 | `airlean/checks/`, `airlean/report/`, `airlean/cli/`, `airlean/tools/` | specialized analyses (`kernel`, `nan`, `overflow`, `prove`, ...), reporting/export/explain, CLI, shipped user tools (`clean`, `doctor`, `report_fp`, `selftest`, `setup`) |
 | `airlean/dev/`, `airlean/fuzz/`, `airlean/hunt/`, `airlean/targets/` | dev-only benchmarks, repros, fuzzing, hunting, and target drivers (**excluded from wheels** — shipped modules may not import these packages except inside functions in the `scripts/arch_lint.py` allowlist: `airlean/cli/dev.py`, `airlean/tools/selftest.py`) |
-| `lean/AIRLean/`, `lean/Cmd/` | semantics (`Sem/`), witness replay (`Check/`), verdict rules (`Verdict/`), proofs, and multicall subcommand entrypoints |
+| `lean/AIRLean/`, `lean/Cmd/` | Lean 4 IR, semantics (`Sem/`), witness replay (`Check/`), verdict rules (`Verdict/`), symbolic/prove/overflow/hazard/API/access/fuzz/monitor/nan/rec/taint modules, proofs, and multicall subcommand entrypoints |
+| `action.yml`, `editors/vscode/` | composite GitHub Action (`docs/ci.md`) and VS Code / Cursor extension (both excluded from Python wheels) |
 | `tests/` | unit, golden and GPU tests across 9 domain subdirs (`cli`, `core`, `fuzz`, `hazard`, `lean`, `recorder`, `sem`, `symb`, `targets`), plus `contracts/`, `data/`, `fixtures/`, `golden/`, `kernels/`; `tests/*_ref*` and `tests/*_reference.py` are test references only |
 | `scripts/`, `eval/`, `examples/` | CI/release/verification scripts, historical benchmarks & GPU probes, and runnable examples |
 | `docs/`, `llms.txt`, `skills/` | user and contributor docs ([docs/README.md](docs/README.md)), LLM summary (`llms.txt`), and agent skill (`skills/airlean/SKILL.md`) |
@@ -70,8 +72,10 @@ and `scripts/gpu_gate.sh` when a change touches recording, replay, the GPU runne
 **Git workflow**
 - Never commit or push directly to `main`. Always work on a dedicated branch and open a pull
   request.
-- Every pull request must pass all required CI checks (`Checks, recorder & fuzzer (no GPU)` and
-  `Tests (py3.13)`) and be up to date with `main` before merging. PRs touching Lean files
+- Every pull request must pass all required CI checks (`Checks, recorder & fuzzer (no GPU)` on a
+  single `macos-26` VM — which also runs the Python 3.13 fast test suite and fuzzer FP guards —
+  and the `Tests (py3.13)` `ubuntu-latest` status gate) and be up to date with `main` before
+  merging. PRs touching Lean files
   (`lean/**`, `airlean/lean/exe.py`, `scripts/lean_forbidden.py`, `scripts/lean_interp_crosscheck.py`, `scripts/lean_mutants.py`, `.github/workflows/lean.yml`) also run
   `Lean proofs` (`.github/workflows/lean.yml`). `main` is protected by a repository ruleset with no
   bypass.

@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <strong>Bug finder for Apple Metal GPU compute kernels</strong> — MLX, PyTorch MPS, llama.cpp/ggml, and custom <code>.metal</code> shaders.<br>
+  <strong>Bug finder for Apple Metal GPU shaders &amp; compute kernels</strong> — MLX, PyTorch MPS, llama.cpp/ggml, and custom <code>.metal</code> shaders.<br>
   <a href="#quick-start">Quick start</a> ·
   <a href="#how-it-works">How it works</a> ·
   <a href="#bugs-found">Bugs found</a> ·
@@ -50,7 +50,7 @@ airlean demo
 <details>
 <summary><strong>Install from source (contributors / development)</strong></summary>
 
-Requires [elan](https://github.com/leanprover/elan) (`brew install elan-init`). The first `airlean setup --lean` builds ~193k lines / 285 Lean files (~1.4 GB in `lean/.lake`).
+Requires [elan](https://github.com/leanprover/elan) (`brew install elan-init`). The first `airlean setup --lean` builds ~202k lines / 291 Lean files (~1.4 GB in `lean/.lake`).
 
 ```bash
 git clone https://github.com/qwopqwop200/AIRLean && cd AIRLean
@@ -94,8 +94,8 @@ flowchart LR
     V --> O["CONFIRMED / DEFINITE + Coverage"]
 ```
 
-- **Stage A — Real GPU replay:** runs launches under Metal's shader validation layer (catching OOB memory accesses) and repeats launches with identical inputs (catching nondeterministic races).
-- **Stage B — Lean 4 AIR evaluator:** interprets Apple's compiled LLVM IR from the shipped library to catch undefined behaviour shader validation cannot see — thread-local `alloca` OOB, missing-barrier races, uninitialised reads, integer overflow, and barrier divergence.
+- **Stage A — Real GPU replay:** runs compute, offscreen render (vertex/fragment/mesh/object), hardware ray-tracing, and GPU-written ICB launches under Metal's shader validation layer (catching OOB memory accesses, stack overflows, and tensor-alignment faults) and repeats launches with identical inputs (catching nondeterministic races).
+- **Stage B — Lean 4 AIR evaluator:** interprets Apple's compiled LLVM IR from the shipped library to catch undefined behaviour shader validation cannot see — thread-local `alloca` OOB, missing-barrier and fence/ordered-atomic races (`Check/SyncRace.lean`), uninitialised reads, integer overflow, barrier divergence, Metal 4 tensor ops, visible function tables, and conservative taint models for graphics/ray-tracing built-ins.
 - **Additional checkers:** Stage C (`--symbolic` all-threads SAT check), Stage D (`--diffexec` GPU-vs-interpreter differential execution), launch checks (grids > 2<sup>32</sup> threads, threadgroup memory limits, inter-dispatch/API hazards), and an API-level differential fuzzer against float64 references all feed the same Lean verdict deciders.
 
 ### Verdict tiers
@@ -165,7 +165,7 @@ airlean analyze run.jsonl --report report.md
 
 - **Custom kernels:** check `mx.fast.metal_kernel`, `torch.mps.compile_shader`, or standalone `.metal` files ([docs/custom-kernels.md](docs/custom-kernels.md)).
 - **Python API & pytest:** use `airlean.check(fn, ...)`, `with airlean.capture():`, or `pytest --airlean` ([docs/api.md](docs/api.md)).
-- **GitHub Action:** [`qwopqwop200/airlean-action`](https://github.com/qwopqwop200/airlean-action) supports `check`, `kernel`, `pytest`, and `osv` modes ([docs/usage.md#github-action](docs/usage.md#github-action); hosted macOS runners degrade to `--no-gpu`, while full GPU replay runs on bare-metal Apple Silicon).
+- **GitHub Action, Xcode &amp; VS Code / Cursor:** run AIRLean in CI with the in-repo composite [`action.yml`](action.yml) ([docs/ci.md](docs/ci.md)) or [`qwopqwop200/airlean-action`](https://github.com/qwopqwop200/airlean-action) ([docs/usage.md#github-action](docs/usage.md#github-action)), emit native Xcode Issue Navigator diagnostics with `--format xcode` ([docs/xcode.md](docs/xcode.md)), or inspect `.metal` shaders inline with the VS Code / Cursor extension ([editors/vscode/README.md](editors/vscode/README.md)).
 - **Exit codes & outputs:** `0` no finding at `--fail-on` tiers (check the coverage block), `1` finding, `2` usage error, `3` untrusted run, `4` tool/Lean error ([docs/usage.md#exit-codes](docs/usage.md#exit-codes)). Artifacts go under `out/` in a checkout or `~/.cache/airlean` for wheel installs ([docs/usage.md#output-directory](docs/usage.md#output-directory)); list them with `airlean clean` (add `--yes` to delete).
 
 <details>
@@ -181,11 +181,11 @@ airlean analyze run.jsonl --report report.md
 | `airlean nan-origin` | Pinpoint the first launch that produced a `NaN` or `Inf` |
 | `airlean export` / `report-fp` | Package a single launch into a self-contained repro or redacted false-positive bundle |
 | `airlean verify` | Re-check exported witness certificates in Lean 4 |
-| `airlean report` | Convert findings into SARIF, JUnit XML, Markdown, HTML, GitHub annotations, or suppression TOML |
+| `airlean report` | Convert findings into SARIF, JUnit XML, Markdown, HTML, GitHub annotations, Xcode diagnostics, or suppression TOML |
 | `airlean diff` | Compare two saved findings JSON documents (added, resolved, tier/coverage deltas) |
 | `airlean merge` / `stream` | Merge `--shard K/N` reports or incrementally analyse rotated recording segments |
 | `airlean rec` | Inspect, validate, rotate, pack (with weight redaction), or unpack recordings |
-| `airlean perf` | Report non-tiered performance facts (GPU timing, dead/no-op writes, SIMD access patterns, `perf diff`) |
+| `airlean perf` | Report non-tiered performance facts (GPU timing, dead/no-op writes, SIMD access patterns, pipeline occupancy, SIMD lane utilization, `perf diff`) |
 | `airlean osv` | Export public known bugs in OSV 1.6.0 format or check installed library versions offline |
 | `airlean diagnose` | Run non-tiered operational diagnostics (GPU timeouts, buffer growth, selection drift, utilization) |
 | `airlean setup` / `doctor` / `demo` / `env` | Build the recorder / `airlean-bin` (`--lean`) / toolchain setup, check host/probes, run the guided demo, or print shell exports to record commands |
@@ -212,8 +212,8 @@ Representative local `airlean check --keep` timings (median of 3 warm-cache runs
 
 - **Lean proofs vs. trust base:** `airlean-bin` ships 12 Lean 4 runtime subcommands (8 writing verdict seals). Theorems about the Lean models and guard predicates use zero `sorry` and only `propext`, `Classical.choice`, and `Quot.sound`; the DYLD recorder, Metal compiler, AIR parser, Python/C glue, concrete `EvalDriver.runTg` execution, and hardware probes remain in the empirical trust base ([docs/lean.md](docs/lean.md)).
 - **Hardware profiles:** hardware-measured rules and bit-exact GPU agreement are gated per build by `airlean/hw/profiles/*.json` — currently full (9/9 rules + math tables) profiles on **Apple M4 Pro** (`Apple9`, FTZ, macOS 27.2), **Apple M5 Pro** (`Apple10`, FTZ + NAX, macOS 27.3), and **Apple M6** (`Apple11`, non-FTZ + NAX, macOS 27.2), and partial (7/9 rules + `AIRLMT02` math tables, 48 KiB threadgroup cliff) profiles on **Apple M1** and **Apple M2** on both **macOS 26.7 (25G342)** and **macOS 27.2 (26B131)**. For unverified rules or other Apple Silicon chips (M3) and macOS builds, `hwGate` caps measured rules at `SUSPECT` while specification-only rules remain `DEFINITE`/`CONFIRMED`. Submit full or partial profiles with `scripts/hw_profile.py --write` or `airlean selftest --share` ([docs/compat.md](docs/compat.md)).
-- **1.x stability (once `1.0.0` is tagged):** CLI commands/flags, exit codes (`0`–`4`), `findings-v1` and frozen `docs/schema/*-v1.json` outputs, recording format `2.x` readability, the Python API, `pytest --airlean*`, and public `mtlrec_*` C exports stay backward-compatible across `1.x` ([docs/compat.md#stability](docs/compat.md#stability)). Other JSON outputs (`perf`, `prove --json`, `--witness`) are provisional, verdicts are not frozen, and the 15 `--preview` checkers stay capped at `SUSPECT` (or at their prior tier for promotion-only rules like `neighbour-fill`) by default until graduated.
-- **Recorded executions & framework boundaries:** findings apply to the shapes and launch configs that ran (the differential fuzzer explores unseen shapes). Apple MPS/MPSGraph kernels get GPU replay only and stay `SUSPECT` (`--live-validation` and `--apple-air` expand coverage); Metal 4 tensors have preview models; buffer-backed 2D textures replay with exact inputs while standalone textures (`1D`/`2D`/`3D`/`Cube`/`Array`/`Depth`) replay zero-initialized; `--no-torch-mode` disables PyTorch `TorchDispatchMode`; numeric fuzzer tolerances loosen on larger `f16`/`bf16` inputs ([docs/findings.md](docs/findings.md#tolerances-of-the-numeric-oracles)); driver compiler differential execution (`--diffexec`) samples 4 launches by default (up to 50, `--no-diffexec` disables it).
+- **1.x stability:** CLI commands/flags, exit codes (`0`–`4`), `findings-v1` and frozen `docs/schema/*-v1.json` outputs, recording format `2.x` readability, the Python API, `pytest --airlean*`, and public `mtlrec_*` C exports stay backward-compatible across `1.x` ([docs/compat.md#stability](docs/compat.md#stability)). Other JSON outputs (`perf`, `prove --json`, `--witness`) are provisional, verdicts are not frozen, and the 14 `--preview` checkers stay capped at `SUSPECT` (or at their prior tier for promotion-only rules like `neighbour-fill`) by default until graduated.
+- **Recorded executions & framework boundaries:** findings apply to the shapes and launch configs that ran (the differential fuzzer explores unseen shapes). Apple MPS/MPSGraph kernels get GPU replay only and stay `SUSPECT` (`--live-validation` and `--apple-air` expand coverage); Metal 4 `matmul2d`/`convolution2d` tensor ops (plus slices and element pointers) have graduated out of `--preview` while unmeasured layouts/forms remain `SUSPECT` or not analysed; graphics render draws and ray-tracing launches replay in Stage A with conservative `Lvl.apx` taint modelling in Stage B; buffer-backed 2D textures replay with exact inputs while standalone textures (`1D`/`2D`/`3D`/`Cube`/`Array`/`Depth`) replay zero-initialized; `--no-torch-mode` disables PyTorch `TorchDispatchMode`; numeric fuzzer tolerances loosen on larger `f16`/`bf16` inputs ([docs/findings.md](docs/findings.md#tolerances-of-the-numeric-oracles)); driver compiler differential execution (`--diffexec`) samples 4 launches by default (up to 50, `--no-diffexec` disables it).
 
 ## Documentation
 
@@ -227,7 +227,8 @@ Full index in [docs/README.md](docs/README.md).
 | [docs/architecture.md](docs/architecture.md) & [docs/lean.md](docs/lean.md) | Pipeline architecture, trust base, and Lean 4 proofs |
 | [docs/benchmark.md](docs/benchmark.md) | Benchmarks, validation, reproduction levels, and library kernel coverage |
 | [docs/compat.md](docs/compat.md) | Tested hardware/OS/library matrix and stability rules |
-| [BUGS.md](BUGS.md) & [GitHub Releases](https://github.com/qwopqwop200/AIRLean/releases) | 49-bug ledger and release/verdict history (no releases published yet) |
+| [docs/ci.md](docs/ci.md), [docs/xcode.md](docs/xcode.md) & [editors/vscode/README.md](editors/vscode/README.md) | GitHub Action (`action.yml`), Xcode Issue Navigator integration, and VS Code / Cursor extension |
+| [BUGS.md](BUGS.md) & [GitHub Releases](https://github.com/qwopqwop200/AIRLean/releases) | 49-bug ledger and release/verdict history |
 
 ## Related work
 

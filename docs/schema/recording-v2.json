@@ -310,6 +310,15 @@
             "static_threadgroup_memory_length": {"$ref": "#/$defs/u64"}
           }
         },
+        "acceleration_structures": {"type": "array", "items": {"type": "object"}},
+        "rt_has_ift": {"type": "boolean"},
+        "icb_exec": {"type": "object"},
+        "icb_fixups": {"type": "array", "items": {"type": "object"}},
+        "pso_fixups": {"type": "array", "items": {"type": "object"}},
+        "icb_pipelines": {"type": "array", "items": {"type": "object"}},
+        "icb_resources": {"type": "array", "items": {"$ref": "#/$defs/buffer_binding"}},
+        "stage": {"$ref": "#/$defs/short_str"},
+        "render": {"type": "object"},
         "icb_call": {"$ref": "#/$defs/u64"},
         "icb_cmd": {"$ref": "#/$defs/u64"},
         "caller_image": {"oneOf": [{"$ref": "#/$defs/short_str"}, {"type": "null"}]},
@@ -640,6 +649,8 @@
         "mtl4": {"oneOf": [{"type": "boolean"}, {"type": "integer"}]},
         "concurrent": {"oneOf": [{"type": "boolean"}, {"type": "integer"}]},
         "unretained": {"oneOf": [{"type": "boolean"}, {"type": "integer"}]},
+        "icb_exec": {"oneOf": [{"type": "boolean"}, {"type": "integer"}]},
+        "bufs": {"type": "array"},
         "via": {"$ref": "#/$defs/short_str"}
       }
     },

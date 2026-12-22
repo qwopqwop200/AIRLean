@@ -13,10 +13,10 @@ keep their CLI under `if __name__ == "__main__":` (checked by
 | [arch_lint.py](arch_lint.py) | Architecture & packaging boundary linter: Lean `partial def` ratchet, shipped-vs-dev wheel import boundary, and `ToolError`/`Mismatch` re-raise pairing |
 | [sync_hw_profiles.py](sync_hw_profiles.py) | Regenerates or `--check`s `lean/AIRLean/Verdict/HwProfiles.lean` and the hardware table in `docs/compat.md` from `airlean/hw/profiles/*.json` |
 | [hw_profile.py](hw_profile.py) | Generates a draft declarative Apple Silicon hardware profile JSON from local probes / results (`--write` to `airlean/hw/profiles/`) |
-| [check_skips.py](check_skips.py) | Verifies recorded pytest skips (`AIRLEAN_SKIP_LOG`) against the allowed nodeid/glob lists in `tests/skip_baseline.json` (used by `preflight.sh` and `scheduled.py`) |
+| [check_skips.py](check_skips.py) | Verifies recorded pytest skips (`AIRLEAN_SKIP_LOG`) against the allowed nodeid/`*`-glob lists in `tests/skip_baseline.json` (used by `preflight.sh` and `scheduled.py`) |
 | [prepublish_audit.py](prepublish_audit.py) | Audits a directory or git-tracked tree for forbidden top-level paths (`FORBIDDEN_TOP_DIRS`), machine-local paths, private repo names, secrets, personal emails, and unreported leads (`--fail-on-leads`) |
-| [lean_forbidden.py](lean_forbidden.py) | Scans `lean/` and fails on forbidden constructs (`sorry`, `admit`, `native_decide`, `ofReduceBool`, `ofReduceNat`, `trustCompiler`, `skipKernelTC`, new `axiom`, `bv_decide`, `implemented_by`, `extern`, `unsafe`, or debug options) |
-| [sanitize_recorder.sh](sanitize_recorder.sh), [tsan_stress.m](tsan_stress.m) | Builds `airlean/record/interpose.m` with ASan/UBSan and ThreadSanitizer (`tsan_stress.m`) and runs `clang --analyze` |
+| [lean_forbidden.py](lean_forbidden.py) | Scans `lean/` (including `lean/lakefile.toml`) and fails on forbidden constructs (`sorry`, `sorryAx`, `mkSorry`, `byAsSorry`, `admit`, `admitGoal`, `native_decide`, `ofReduceBool`, `ofReduceNat`, `trustCompiler`, `skipKernelTC`, new `axiom`/`axiomDecl`, `addDecl*`, `bv_decide`, `csimp`, `implemented_by`, `extern`, `unsafe`, or `debug.*` options) |
+| [sanitize_recorder.sh](sanitize_recorder.sh), [tsan_stress.m](tsan_stress.m) | Builds `airlean/record/interpose.m` with ASan/UBSan and runs ThreadSanitizer (`tsan_stress.m`) and `clang --analyze` |
 | [build_wheel.py](build_wheel.py) | Builds the `macosx_15_0_arm64` wheel bundling the `airlean-bin` multicall Lean binary (12 runtime decider shims) and MIT-licensed `cadical` (with `--verify-reproducible`, used by [.github/workflows/release.yml](../.github/workflows/release.yml)) |
 | [generate_sbom.py](generate_sbom.py) | Generates a deterministic CycloneDX 1.5 SBOM and `SHA256SUMS.txt` from `pyproject.toml`, `uv.lock`, `lean/lean-toolchain`, and built release artifacts |
 
@@ -25,15 +25,15 @@ keep their CLI under `if __name__ == "__main__":` (checked by
 | Script | Purpose |
 |---|---|
 | [golden_update.py](golden_update.py) | Refreshes GPU-free golden verdict snapshots in `tests/golden/` (and report text snapshots with `--reports`); note intentional verdict changes in the PR and release notes |
-| [gpu_gate.sh](gpu_gate.sh), [gpu_gate.py](gpu_gate.py) | Compares or updates (`--update`) GPU gate golden snapshots for bench bug cases and controls in `tests/golden/gpu/` and `bugdb/` |
+| [gpu_gate.sh](gpu_gate.sh), [gpu_gate.py](gpu_gate.py) | Compares or updates (`--update`) GPU gate golden snapshots for bench bug cases and controls in `tests/golden/gpu/` (and optional `bugdb/` when present) |
 | [ledger.py](ledger.py) | Runs and compares/updates (`--update`) the real-recording inference verdict ledger (`tests/golden/ledger.json`) across MLX, PyTorch MPS, and llama.cpp |
 | [fp_sweep/](fp_sweep/run.py) | False-positive sweep running `airlean check --json` across small real MLX (`mlx_lm.py`, `mlx_ops.py`, `mlx_train.py`), PyTorch MPS (`torch_compile.py`, `torch_ops.py`, `torch_train.py`), and llama.cpp workloads |
 | [parse_crosscheck.py](parse_crosscheck.py) | Cross-checks the Lean AIR parser (`airparse --json`, default) or reference parser (`--parser ref`) against `llvmlite` on `.ll` modules |
-| [lean_interp_crosscheck.py](lean_interp_crosscheck.py) | Cross-checks 10 compiled Lean decider binaries (excluding `monitorcheck` and `leaneval`) against `lake env lean --run` across golden cases (run in [.github/workflows/lean.yml](../.github/workflows/lean.yml)) |
+| [lean_interp_crosscheck.py](lean_interp_crosscheck.py) | Cross-checks 10 compiled `airlean-bin` decider subcommands (excluding `monitorcheck` and `leaneval`) against `lake env lean --run` across golden cases (run in [.github/workflows/lean.yml](../.github/workflows/lean.yml) and [.github/workflows/release.yml](../.github/workflows/release.yml)) |
 | [lean_soak.py](lean_soak.py) | Adversarial input soak feeding mutated recordings, AIR `.ll` files, certificates, and JSON requests to all 12 runtime Lean deciders (`airlean-bin`) |
-| [lean_mutants.py](lean_mutants.py) | Mutant testing harness across all 12 runtime Lean deciders/checkers (`Verdict/`, `Sem/`, `Coverage/`, `HazardRules`, `ApiRules`, `Fuzz/`, `Overflow/`, `Nan/`, `Rec/`, `AirCheck`, `Symb/`, `ProveCheck`; CI runs an 8-mutant `--proof-only` subset on push/PR and the full 60-mutant campaign weekly) |
+| [lean_mutants.py](lean_mutants.py) | Mutant testing harness across all 12 runtime Lean deciders/checkers (`Verdict/`, `Sem/`, `Coverage/`, `HazardRules`, `ApiRules`, `Fuzz/`, `Overflow/`, `Nan/`, `Rec/`, `AirCheck`, `Symb/`, `SymbCheck`, `ProveCheck`; CI runs an 8-mutant `--proof-only` subset on push/PR and the full 60-mutant campaign weekly) |
 | [prove_mutants.py](prove_mutants.py) | Mutant testing harness for `airlean prove` soundness gates (`lean/AIRLean/Prove/Goal.lean` and `lean/Cmd/ProveCheck.lean`) |
-| [model_targets.py](model_targets.py) | Runs `airlean check` on model-level targets (`airlean/targets/models.py`) and prints a summary table |
+| [model_targets.py](model_targets.py) | Runs `airlean check` on model-level targets (`airlean/targets/models.py`) and prints JSON-lines results |
 | [upstream_suite.py](upstream_suite.py) | One-command runner to record, analyse, and baseline-diff upstream MLX, PyTorch `test_mps.py`, and llama.cpp `test-backend-ops` suites |
 | [make_regression_fixtures.py](make_regression_fixtures.py) | Rebuilds the committed minimal dispatch/AIR fixtures in `tests/fixtures/regress/` |
 

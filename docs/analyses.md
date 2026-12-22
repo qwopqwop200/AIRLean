@@ -25,7 +25,8 @@ Everything else stays SUSPECT.
 **Where it runs.** Lean searches, confirms and proves: `lake exe airlean-bin leaneval --symb`
 (or `lean/.lake/build/bin/leaneval --symb`; `lean/AIRLean/Symb/`: `Term.lean` the terms, `Enum.lean` the solver, `SVal.lean`,
 `Engine.lean`, `Intr.lean`, `Exec.lean` the executor, `Search.lean` the check, its confirmation
-and proofs, `Sizes.lean` size mode). `airlean/symb/check.py` writes the launch directory, as for
+and proofs, `Sizes.lean` size mode, `TabSound.lean` term-table/SVal/`AMem.cut`/`undef-use`
+soundness proofs, and `SymEvalProof.lean` `SymEval` soundness proofs). `airlean/symb/check.py` writes the launch directory, as for
 stage B, and turns the answer into findings. `tests/symb_ref/` is a Python reference engine that
 the Lean engine is tested against (`tests/symb/test_symb_reference.py`; affine loop summarization is
 Lean-only, while the Python reference stops at the loop unroll bound); names below such as
@@ -153,15 +154,19 @@ The properties match stage B's finding kinds, so that confirmation can match on 
   over what its conjuncts `v == e`, `v <= e`, `v < e` allow once `e` is known (else over its
   whole domain), so a size an equation defines adds one value per row. This is exact while a
   join evaluates at most `ENUM_LIMIT` rows times term nodes and keeps at most `ROWS_CAP` bytes
-  of rows. The rest go to the in-process solver (`Symb/Solve.lean`, shared with `symbcheck`): Lean
-  bit-blasts the conjunction, CaDiCaL solves it under a conflict limit (50,000; twice that in
-  size mode), an unsatisfiable answer counts only when Lean's verified LRAT checker accepts the
+  of rows. The rest go to the in-process solver (`Symb/Solve.lean`, shared with `symbcheck`): by
+  default (`plain = false`), `optProg` simplifies (`simpProg`), prunes via cone of influence
+  (`Prove.prune`), adds division facts (`withDivFacts`), and simplifies again — short-circuiting to
+  `valid` without invoking CaDiCaL when the goal simplifies to constant `1` (`Prog.holds_of_opt_imm`).
+  Otherwise Lean bit-blasts the conjunction, CaDiCaL solves it under a conflict limit (50,000; twice
+  that in size mode), an unsatisfiable answer counts only when Lean's verified LRAT checker accepts the
   proof, and a model is evaluated against the query before it is used. The term builder
   (`Term.lean`) computes an operation on zero-extended values at the width its result needs and
   turns division by a power of two into a shift (`Symb/Narrow.lean` proves each rewrite).
   The solver (`Symb/DivFact.lean`) adds, for each quotient `x * y / m` of a product no wider than it, the proved fact
   that `x < m` and `0 < y` give `x * y / m < y`, together with ceil-division bounds
-  `(x * y + m - 1) / m <= y` and `tg * m < a` when `tg < (a + m - 1) / m`
+  `(x * y + m - 1) / m <= y` (requiring `x <= m` and `0 < m`) and `tg * m < a` when
+  `tg < (a + m - 1) / m` (requiring `0 < m`)
   (`Symb/DivFact.lean`: `addFact_sound`, `addCeilFact_sound`, `addCeilMulFact_sound`); it bounds
   indexes such as `gid * n / m`, which CaDiCaL does not find through multiplier and divider
   circuits.
@@ -257,8 +262,9 @@ fallback (using `faultQuery` in `Symb/Search.lean`; `checkFault` runs two querie
 the implication plus satisfiability of the witness hypotheses): the launch's constraints with the
 witness thread (and size values) fixed, and not the candidate's path and fault condition.
 - `valid` (unsatisfiable, with a proof Lean's LRAT checker accepts) on the `checkAir` (`air`) path
-  makes the finding DEFINITE; the `checkFault` (`to_query`) fallback, whose formula is not proved
-  sound against the AIR, stays SUSPECT even when `valid`.
+  makes the finding DEFINITE; the `checkFault` (`to_query`) fallback — whose `Tab.query` translation
+  into `Symb.Formula` is proved in `Symb/TabSound.lean`, while the full Stage C search engine
+  (`Symb/Exec.lean` / `Tab.cone`) is not end-to-end proved against the AIR — stays SUSPECT even when `valid`.
 - `invalid` keeps it SUSPECT: the fault depends on data the search does not know, and the
   finder's reproduction used one value of it (a misaligned load, for one).
 - `unknown` keeps it SUSPECT.
@@ -271,9 +277,11 @@ faults for every value of them. Lean refuting a claim whose query the search pro
 bug; the reverse is not, since Lean's evaluator reads bytes the search treats as unknown.
 `details.symbcheck_path` is `air` (supporting `oob-read`, `oob-write`, `div-by-zero`, and
 `int-overflow`). When `SymEval.formula` does not support the kernel or finding kind
-(e.g. `undef-use`), Stage C falls back to `to_query` (`Tab.query`), which is not proved and
-is therefore capped to SUSPECT rather than promoted to DEFINITE. [lean.md](lean.md)
-(`Symb/SymEval.lean`) has the theorems.
+(e.g. `undef-use`), Stage C falls back to `to_query` (`Tab.query`); although `Symb/TabSound.lean`
+proves `Tab.query`'s translation, `undef-use`, `SVal`, `AMem.cut`, and aggregate/vector ops,
+`Search.lean` still caps `to_query` to SUSPECT because full search exploration is not end-to-end
+proved against the AIR. [lean.md](lean.md) (`Symb/SymEvalProof.lean`, `Symb/TabSound.lean`) has
+the theorems.
 
 `AIRLEAN_SYMB_DUMP=DIR` writes every query of `Engine.query` to `DIR` as a symbcheck input file
 (`.q`) whose first line is the search's answer and time; `lake exe airlean-bin symbcheck`
@@ -318,6 +326,7 @@ The answer is one of:
 | `PROVED` | 0 | The goal *requires imply obligations and ensures* holds for every input: either it simplified directly to the constant true (`mode: "trivial"`, no solver needed; without `--cert`, prints `certificate: none: the goal is the constant true` or `none: the goal simplified to true`), or CaDiCaL showed its negation unsatisfiable and Lean's verified LRAT checker accepted the proof. Unsatisfiable `require` clauses yield a vacuous proof (still exit 0, with a `WARNING:` line and `vacuous` in JSON). `--cert DIR` saves `DIR/manifest.json` plus, for non-trivial proofs, the CNF and LRAT proof (`DIR/formula.cnf`, `DIR/proof.lrat`, or `DIR/slices/<i>.{cnf,lrat}` with `--slice`); `--check-cert DIR` checks a saved proof instead of solving |
 | `REFUTED` | 1 | Inputs that satisfy every `require` on which the Lean semantics faults (an out-of-bounds read, a division by zero, ...) or ends with memory that breaks an `ensure`. The inputs and outputs are printed (truncated to 64 hex chars in text; `--json FILE` has the full buffers). A kernel prove mode cannot evaluate symbolically (see Limits) is still run on the random inputs, so it can be refuted too (`symbolic` in the JSON says why it cannot be proved). With `--gpu` a wrong-result counterexample is replayed on the GPU: `gpu: confirmed` when the GPU returns the same buffers as the Lean semantics |
 | `UNKNOWN` | 3 | Not decided: an unsupported construct, a possible race, threads that wait at different barriers, the solver's time limit, or a solver model the concrete semantics does not confirm. Never a guess |
+| `PARTIAL` | 3 | Filtered check (`--only PATTERN`): matching obligation/ensure slices passed, but unchecked slices remain, so `PROVED` is never claimed |
 
 Exit 2 is a usage error (a spec that does not parse or type-check, a `.metal` file that does not
 compile). Exit 4 is a tool failure: `proveCheck` (`lean/Cmd/ProveCheck.lean`) is not built or is
@@ -383,9 +392,12 @@ ensure for i in 0..N: out[i] == (i < n ? a[i] + b[i] : old(out[i]))
   `fma(a, b, c)` rounds once, `< <= > >=` are IEEE ordered comparisons, and `==` / `!=` compare
   **bit patterns** (so a NaN equals the same NaN, and `-0 != 0`). `bits(x)` is the pattern as an
   unsigned integer. Instructions flagged as approximate by `Sem/ApproxRules.lean` (including
-  fast/relaxed `fcmp`, fast-math float contractions, and `udiv`/`urem` under the constant-dividend
-  hardware anomaly) are not treated as exact: prove mode returns `UNKNOWN` rather than proving or
-  refuting through them.
+  fast/relaxed `fcmp` and fast-math float contractions) are not treated as exact: prove mode returns
+  `UNKNOWN` rather than proving or refuting through them. For non-loaded 32/64-bit `udiv`/`urem`
+  (the Apple GPU dividend anomaly in `[2^32 - 128, 2^32)`), `markProveApprox` leaves foldable
+  dividends outside that range exact, marks foldable dividends inside it approximate (`UNKNOWN`),
+  and emits a symbolic exclusion obligation (`noteUdivCond` / `udivSafeLane`) for non-foldable
+  non-loaded dividends.
 * `sum(k, lo, hi, e)` adds `e` for `k = lo .. hi-1`; `min`, `max`, `select(c, a, b)`; float
   built-ins `fabs`, `fmin`, `fmax`, `floor`, `ceil`, `trunc`, `rint`, `round`, `saturate`, and
   `sqrt`.
@@ -497,8 +509,8 @@ Still trusted:
 
 * The Lean model of AIR (`Sem`), its approximation gate (`Sem/ApproxRules.lean`, `withRules`/`analyze`),
   its parser, and Apple's compiler producing the AIR that runs.
-* The spec's meaning: the elaborator (`Prove/Spec.lean`) turns the spec into conditions over the
-  bytes before and after the launch (`specPart`); the theorem is about those conditions.
+* The spec's meaning: the elaborator (`Prove/Spec.lean` `elabCond`, assembled via `Prove/Goal.lean` `specPart`) turns the spec into conditions over the
+  bytes before and after the launch; the theorem is about those conditions.
 * Executions in which some thread faults or waits forever are outside the theorem (it covers
   executions in which every thread halts; the scheduler's clean runs are such executions,
   `Group.loop_star`).
@@ -525,8 +537,9 @@ loads or stores at computed offsets of elements whose size is not a power of two
 pointer-integer casts (`ptrtoint`/`inttoptr`), `memcpy`/`memset` with non-constant lengths or offsets,
 `llvm.lifetime.start` with non-constant size or offset,
 approximate float functions and instructions flagged by `Sem/ApproxRules.lean` (such as
-fast/relaxed `fcmp`, fast-math float contractions, and `udiv`/`urem` subject to the
-constant-dividend hardware anomaly), `double`, loops whose
+fast/relaxed `fcmp`, fast-math float contractions, and foldable `udiv`/`urem` dividends in the
+`[2^32 - 128, 2^32)` hardware anomaly range — non-foldable non-loaded dividends stay symbolic with
+an exclusion obligation via `noteUdivCond`), `double`, loops whose
 trip count depends on the inputs, more than 512 paths per thread and interval. Proved constructs
 include vector and aggregate values in registers and memory (`float4`, `half4`, `uint4`, packed
 `<N x i1>`, structs, arrays, `extractelement`/`insertelement` with constant or dynamic indices,

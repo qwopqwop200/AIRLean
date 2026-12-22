@@ -273,7 +273,7 @@ where kernels change behaviour or cross a limit: 1024 threads per threadgroup, 3
 threadgroup memory, 16-bit fields, 2^24, 2^31 and 2^32 element or byte offsets, and grids of
 more than 2^32 threads. The shape parameters are the size draws of the op's own generator, and
 the memory of every case is estimated before it runs (`--max-gb`, default half of the free
-memory). Half of the budget goes to each source:
+memory, capped at 8 GiB). Half of the budget goes to each source:
 
 - **size**: one size draw of the generator is pinned to a power of two or a neighbour
   (2^4 ... 2^22), the others stay small. The cases go through the differential oracle and its
@@ -332,7 +332,8 @@ write declarative profiles under `airlean/hw/profiles/`, and sync `HwProfiles.le
 parser `airparse --json` by default, or `--parser ref`, against llvmlite on a folder of `.ll`
 files), and `scripts/prepublish_audit.py` (local paths, private names, secrets and e-mail addresses
 in a tree before it is published). CI workflows live in `.github/workflows/ci.yml` (`Checks,
-recorder & fuzzer (no GPU)` and `Tests (py3.13)` on `macos-26`), `.github/workflows/lean-cache.yml`
+recorder & fuzzer (no GPU)` on a single `macos-26` VM — also running the Python 3.13 fast test
+suite — plus the lightweight `ubuntu-latest` `Tests (py3.13)` status gate), `.github/workflows/lean-cache.yml`
 (`main`-branch `macos-26` Lean executable cache warming when `lean/**` changes), `.github/workflows/lean.yml`
 (`build` on `ubuntu-latest`: `lean_forbidden`, `lake build`, `AxiomAudit.lean`, `leanchecker`,
 `lean_interp_crosscheck.py`, and 8-mutant `lean_mutants.py --proof-only` across 7 deciders; plus
@@ -409,13 +410,13 @@ Checklist before pushing a `vX.Y.Z` tag:
    git tag -a vX.Y.Z -m "AIRLean vX.Y.Z"
    git push origin vX.Y.Z
    ```
-   For stable `v1.Y.Z` releases, move the floating `@v1` GitHub Action tag in the separate
-   `qwopqwop200/airlean-action` repository (not in `AIRLean`).
+   For stable `v1.Y.Z` releases, update the floating `@v1` tag for the in-repo composite action
+   (`action.yml`, [docs/ci.md](ci.md)) and in the separate `qwopqwop200/airlean-action` repository.
    `release.yml` builds the reproducible `py3-none-macosx_15_0_arm64` wheel (wheel-only on PyPI so
    unsupported platforms fail at resolution time), runs `preflight` + `leanchecker` +
    `lean_interp_crosscheck.py`, generates CycloneDX 1.5 SBOM + `SHA256SUMS.txt`, and publishes to
-   PyPI and GitHub Releases with build provenance attestations (`shasum -a 256 -c SHA256SUMS.txt`
-   and `gh attestation verify airlean-*.whl --repo qwopqwop200/AIRLean`).
+   PyPI and GitHub Releases with build provenance and SBOM attestations (`actions/attest-sbom`;
+   verify with `shasum -a 256 -c SHA256SUMS.txt` and `gh attestation verify airlean-*.whl --repo qwopqwop200/AIRLean`).
 
 ---
 
@@ -453,7 +454,7 @@ and `--math FILE` for measured transcendental math tables.
   agree (0 unsupported), and without it at least 91 must agree (at most 1 unsupported). Run it
   with `pytest -m lean tests/lean/test_leandiff.py`.
 - `test_committed_cases_replay_in_the_interpreter` checks that the interpreter still gives each
-  committed case's recorded results. A change to the interpreter that changes a value, a finding
+  committed case's recorded results (skipping `idx_div-d670b59f5f`, which uses Lean's `SpecUlp`/fast-div path). A change to the interpreter that changes a value, a finding
   or the trace fails there; when the change is intended, run `refresh` in the same commit. Step
   counts are left out of that test (`eval --no-steps`): they can change with the interpreter's
   accounting while nothing it reports does. They stay in the cases for `leaneval`; when its
