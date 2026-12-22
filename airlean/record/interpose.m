@@ -292,6 +292,8 @@ static void drop_gpu_snaps(NSArray *gs);
     BOOL heaps;
     BOOL tables;               // visible function tables: calls the replay cannot rebuild
     NSMutableIndexSet *rtSlots; // buffer indices holding intersection function tables / accel structs
+    NSMutableDictionary *rtAccels; // NSNumber(index) -> captured acceleration structure descriptor
+    BOOL rtIft;                // non-nil intersection function table bound on this encoder
     BOOL stageIn;              // setStageInRegion: called on this encoder
     NSMutableArray *used;      // resources from useResource(s):usage:
     NSMutableArray *usedHeaps; // heaps from useHeap(s):
@@ -2928,6 +2930,7 @@ static void set_buf(id enc, id buf, NSUInteger off, NSUInteger stride, NSUIntege
     e->nilset[idx] = buf == nil;
     vft_unbind(e, idx);
     [e->rtSlots removeIndex:idx];
+    [e->rtAccels removeObjectForKey:@(idx)];
     if (buf) { register_buffer(buf); [e->everBound addObject:buf]; }
 }
 static void set_bytes(id enc, const void *p, NSUInteger len, NSUInteger stride, NSUInteger idx) {
@@ -2937,8 +2940,157 @@ static void set_bytes(id enc, const void *p, NSUInteger len, NSUInteger stride, 
     e->nilset[idx] = NO;
     vft_unbind(e, idx);
     [e->rtSlots removeIndex:idx];
+    [e->rtAccels removeObjectForKey:@(idx)];
 }
-static void rt_bind(id enc, id obj, NSUInteger idx) {
+static const void *kAccelDesc = &kAccelDesc; // associated NSDictionary geometry capture on MTLAccelerationStructure
+
+static NSString *snap_rt_buf_b64(id<MTLBuffer> buf, NSUInteger off, NSUInteger maxLen) {
+    if (!buf || buf.storageMode == MTLStorageModePrivate) return nil;
+    NSUInteger blen = buf.length;
+    if (off > blen) return nil;
+    NSUInteger avail = blen - off;
+    NSUInteger n = (maxLen > 0 && maxLen < avail) ? maxLen : avail;
+    if (n == 0 || n > (16u * 1024u * 1024u)) return nil;
+    const void *p = buf.contents;
+    if (!p) return nil;
+    NSData *data = [NSData dataWithBytes:(const uint8_t *)p + off length:n];
+    return [data base64EncodedStringWithOptions:0];
+}
+
+static NSUInteger rt_attr_format_size(MTLAttributeFormat fmt) {
+    switch (fmt) {
+        case MTLAttributeFormatFloat3: return 12;
+        case MTLAttributeFormatFloat4: return 16;
+        case MTLAttributeFormatHalf3:  return 6;
+        case MTLAttributeFormatHalf4:  return 8;
+        default: return 0;
+    }
+}
+
+static NSDictionary *capture_accel_desc(id desc) {
+    if (!desc) return nil;
+    if ([desc isKindOfClass:[MTLPrimitiveAccelerationStructureDescriptor class]]) {
+        MTLPrimitiveAccelerationStructureDescriptor *pd = (MTLPrimitiveAccelerationStructureDescriptor *)desc;
+        NSMutableArray *geoms = [NSMutableArray array];
+        for (MTLAccelerationStructureGeometryDescriptor *gd in pd.geometryDescriptors) {
+            if (![gd isKindOfClass:[MTLAccelerationStructureTriangleGeometryDescriptor class]]) {
+                return @{@"kind": @"unsupported_geom"};
+            }
+            MTLAccelerationStructureTriangleGeometryDescriptor *tg =
+                (MTLAccelerationStructureTriangleGeometryDescriptor *)gd;
+            NSUInteger triCount = tg.triangleCount;
+            MTLAttributeFormat vfmt = tg.vertexFormat;
+            NSUInteger vfmtSize = rt_attr_format_size(vfmt);
+            NSUInteger stride = tg.vertexStride ? tg.vertexStride : vfmtSize;
+            if (stride == 0 || vfmtSize == 0) return @{@"kind": @"unsupported_geom"};
+            id<MTLBuffer> vbuf = tg.vertexBuffer;
+            id<MTLBuffer> ibuf = tg.indexBuffer;
+            NSString *ib64 = nil;
+            NSUInteger vBytes = 0;
+            if (ibuf) {
+                NSUInteger idxElem = (tg.indexType == MTLIndexTypeUInt16) ? 2 : 4;
+                NSUInteger iBytes = triCount * 3 * idxElem;
+                ib64 = snap_rt_buf_b64(ibuf, tg.indexBufferOffset, iBytes);
+                if (!ib64 && triCount > 0) return @{@"kind": @"private_buf"};
+                // Snapshot remaining vertex buffer from vertexBufferOffset (bounded to 16 MiB)
+                vBytes = 0;
+            } else {
+                vBytes = triCount * 3 * stride;
+            }
+            NSString *vb64 = triCount > 0 ? snap_rt_buf_b64(vbuf, tg.vertexBufferOffset, vBytes) : @"";
+            if (!vb64 && triCount > 0) return @{@"kind": @"private_buf"};
+            NSMutableDictionary *g = [@{
+                @"triangle_count": @(triCount),
+                @"vertex_stride": @(stride),
+                @"vertex_format": @((NSUInteger)vfmt),
+                @"vertex_b64": vb64 ?: @"",
+                @"opaque": @(tg.opaque),
+            } mutableCopy];
+            if (ibuf) {
+                g[@"index_type"] = @((NSUInteger)tg.indexType);
+                g[@"index_b64"] = ib64 ?: @"";
+            }
+            if (@available(macOS 13.0, *)) {
+                id<MTLBuffer> xbuf = tg.transformationMatrixBuffer;
+                if (xbuf) {
+                    NSString *xb64 = snap_rt_buf_b64(xbuf, tg.transformationMatrixBufferOffset, 48);
+                    if (!xb64) return @{@"kind": @"private_buf"};
+                    g[@"transform_b64"] = xb64;
+                }
+            }
+            [geoms addObject:g];
+        }
+        return @{@"kind": @"primitive", @"geometries": geoms};
+    }
+    if ([desc isKindOfClass:[MTLInstanceAccelerationStructureDescriptor class]]) {
+        MTLInstanceAccelerationStructureDescriptor *idsc = (MTLInstanceAccelerationStructureDescriptor *)desc;
+        NSUInteger ic = idsc.instanceCount;
+        NSUInteger itype = 0;
+        if (@available(macOS 12.0, *)) itype = (NSUInteger)idsc.instanceDescriptorType;
+        if (itype != 0) return @{@"kind": @"unsupported_instance_type"};
+        NSUInteger stride = idsc.instanceDescriptorStride ? idsc.instanceDescriptorStride : 64;
+        NSString *instb64 = ic > 0 ? snap_rt_buf_b64(idsc.instanceDescriptorBuffer,
+                                                     idsc.instanceDescriptorBufferOffset, ic * stride) : @"";
+        if (!instb64 && ic > 0) return @{@"kind": @"private_buf"};
+        NSMutableArray *blases = [NSMutableArray array];
+        LOCK;
+        for (id child in idsc.instancedAccelerationStructures) {
+            NSDictionary *cd = objc_getAssociatedObject(child, kAccelDesc);
+            [blases addObject:cd ?: @{@"kind": @"unknown"}];
+        }
+        UNLOCK;
+        return @{
+            @"kind": @"instance",
+            @"instance_count": @(ic),
+            @"instance_stride": @(stride),
+            @"instance_type": @(itype),
+            @"instances_b64": instb64 ?: @"",
+            @"blases": blases,
+        };
+    }
+    return @{@"kind": @"unsupported_desc"};
+}
+
+static void record_accel_build(id accel, id desc) {
+    if (!accel || !desc) return;
+    NSDictionary *d = capture_accel_desc(desc);
+    if (!d) return;
+    LOCK;
+    objc_setAssociatedObject(accel, kAccelDesc, d, OBJC_ASSOCIATION_RETAIN);
+    UNLOCK;
+}
+
+static void hook_accel_encoder_class(Class c) {
+    if (!c || !claim(@"accel_enc", c)) return;
+    HOOK(c, "buildAccelerationStructure:descriptor:scratchBuffer:scratchBufferOffset:",
+         ^void(id self, id accel, id desc, id scratch, NSUInteger off) {
+        ENTER(_n);
+        if (outer) record_accel_build(accel, desc);
+        ((void (*)(id, SEL, id, id, id, NSUInteger))_o)(self, _s, accel, desc, scratch, off);
+        LEAVE;
+    });
+    HOOK(c, "refitAccelerationStructure:descriptor:destination:scratchBuffer:scratchBufferOffset:",
+         ^void(id self, id src, id desc, id dst, id scratch, NSUInteger off) {
+        ENTER(_n);
+        if (outer) record_accel_build(dst ?: src, desc);
+        ((void (*)(id, SEL, id, id, id, id, NSUInteger))_o)(self, _s, src, desc, dst, scratch, off);
+        LEAVE;
+    });
+    HOOK(c, "copyAndCompactAccelerationStructure:toAccelerationStructure:",
+         ^void(id self, id src, id dst) {
+        ENTER(_n);
+        if (outer && src && dst) {
+            LOCK;
+            NSDictionary *cd = objc_getAssociatedObject(src, kAccelDesc);
+            if (cd) objc_setAssociatedObject(dst, kAccelDesc, cd, OBJC_ASSOCIATION_RETAIN);
+            UNLOCK;
+        }
+        ((void (*)(id, SEL, id, id))_o)(self, _s, src, dst);
+        LEAVE;
+    });
+}
+
+static void rt_bind_accel(id enc, id obj, NSUInteger idx) {
     RecEnc *e = enc_state(enc);
     if (!e || idx >= MAXB) return;
     e->bufs[idx] = nil; e->bytes[idx] = nil; e->nilset[idx] = NO;
@@ -2946,6 +3098,31 @@ static void rt_bind(id enc, id obj, NSUInteger idx) {
     if (obj) {
         if (!e->rtSlots) e->rtSlots = [NSMutableIndexSet indexSet];
         [e->rtSlots addIndex:idx];
+        LOCK;
+        NSDictionary *cd = objc_getAssociatedObject(obj, kAccelDesc);
+        UNLOCK;
+        if (cd) {
+            if (!e->rtAccels) e->rtAccels = [NSMutableDictionary dictionary];
+            e->rtAccels[@(idx)] = cd;
+        } else {
+            [e->rtAccels removeObjectForKey:@(idx)];
+        }
+    } else {
+        [e->rtSlots removeIndex:idx];
+        [e->rtAccels removeObjectForKey:@(idx)];
+    }
+}
+
+static void rt_bind(id enc, id obj, NSUInteger idx) {
+    RecEnc *e = enc_state(enc);
+    if (!e || idx >= MAXB) return;
+    e->bufs[idx] = nil; e->bytes[idx] = nil; e->nilset[idx] = NO;
+    vft_unbind(e, idx);
+    [e->rtAccels removeObjectForKey:@(idx)];
+    if (obj) {
+        if (!e->rtSlots) e->rtSlots = [NSMutableIndexSet indexSet];
+        [e->rtSlots addIndex:idx];
+        e->rtIft = YES;
     } else {
         [e->rtSlots removeIndex:idx];
     }
@@ -3897,6 +4074,15 @@ static void record_dispatch_state(RecEnc *e, NSString *kind, MTLSize grid, MTLSi
     if (tables) [origin appendString:@" function-table(unsupported)"];
     if (e->tables) put_function_tables(d, e, seq);
     if (e->rtSlots.count) [origin appendString:@" raytracing(unsupported)"];
+    if (e->rtAccels.count) {
+        NSMutableArray *accelsOut = [NSMutableArray array];
+        NSArray *keys = [e->rtAccels.allKeys sortedArrayUsingSelector:@selector(compare:)];
+        for (NSNumber *k in keys) {
+            [accelsOut addObject:@{@"index": k, @"descriptor": e->rtAccels[k]}];
+        }
+        d[@"acceleration_structures"] = accelsOut;
+    }
+    if (e->rtIft) d[@"rt_has_ift"] = @YES;
     if (e->stageIn) [origin appendString:@" stage-in(unsupported)"];
     d[@"origin"] = origin;
     // Test suites and models repeat the same launch many times: after N snapshots of a launch
@@ -5103,7 +5289,10 @@ static void hook_cb_class(Class c) {
         HOOK(c, opaque0[i], ^void *(id self) {
             ENTER(_n);
             void *r = ((IMP_o)_o)(self, _s);
-            if (outer && r) opaque_encoder(self, kind);
+            if (outer && r) {
+                opaque_encoder(self, kind);
+                if ([kind isEqualToString:@"accel"]) hook_accel_encoder_class(object_getClass((__bridge id)r));
+            }
             LEAVE; return r;
         });
     }
@@ -5112,7 +5301,10 @@ static void hook_cb_class(Class c) {
         HOOK(c, opaque1[i], ^void *(id self, id desc) {
             ENTER(_n);
             void *r = ((IMP_oo)_o)(self, _s, desc);
-            if (outer && r) opaque_encoder(self, kind);
+            if (outer && r) {
+                opaque_encoder(self, kind);
+                if ([kind isEqualToString:@"accel"]) hook_accel_encoder_class(object_getClass((__bridge id)r));
+            }
             LEAVE; return r;
         });
     }
@@ -5873,6 +6065,8 @@ static long icb_record(id enc, RecEnc *e, RecICB *s, RecICmd *cm, NSUInteger i, 
     id vftBind = objc_getAssociatedObject(e, kVftBind);
     if (vftBind) objc_setAssociatedObject(st, kVftBind, vftBind, OBJC_ASSOCIATION_RETAIN);
     st->rtSlots = e->rtSlots;
+    st->rtAccels = e->rtAccels;
+    st->rtIft = e->rtIft;
     st->stageIn = e->stageIn;
     st->used = e->used;
     st->usedHeaps = e->usedHeaps;
@@ -6636,7 +6830,7 @@ static void hook_compute_encoder_class(Class c) {
     });
     HOOK(c, "setAccelerationStructure:atBufferIndex:", ^void(id self, id a, NSUInteger idx) {
         ENC_ENTER(_n);
-        if (outer) rt_bind(self, a, idx);
+        if (outer) rt_bind_accel(self, a, idx);
         ((void (*)(id, SEL, id, NSUInteger))_o)(self, _s, a, idx);
         ENC_LEAVE;
     });

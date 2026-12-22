@@ -662,7 +662,8 @@ def _execute_mtl4(st, pso, d: Dispatch, groups: dict, mtlbufs: dict, timeout_s: 
     or Metal 4 APIs are unavailable, allowing fallback to the Metal 3 encoder."""
     Metal, dev = st["Metal"], st["dev"]
     ex = d.extra or {}
-    if d.bytes_args or ex.get("textures") or ex.get("function_tables") or ex.get("samplers"):
+    if d.bytes_args or ex.get("textures") or ex.get("function_tables") or ex.get("samplers") \
+            or ex.get("acceleration_structures"):
         return None
     q = _mtl4_queue(st)
     if q is None or not (hasattr(Metal, "MTL4CommitOptions") and hasattr(q, "commit_count_options_")):
@@ -958,6 +959,10 @@ def _execute_in_pool(st, d: Dispatch, pso, groups: dict, preloaded: dict, timeou
             linked_map = st["linked"].get(id(pso), {})
         terr = _bind_textures(Metal, dev, enc, d, mtlbufs) or \
             _bind_tables(Metal, enc, pso, linked_map, d)
+        rt_keep: list = []
+        if not terr and (d.extra or {}).get("acceleration_structures"):
+            from airlean.gpu import raytrace
+            terr, rt_keep = raytrace.bind_metal_accel_structures(Metal, dev, st["queue"], enc, d)
         if terr:
             enc.endEncoding()
             completed = True
