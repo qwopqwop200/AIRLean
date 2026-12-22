@@ -1379,3 +1379,70 @@ def test_packed_float_fp8_replays_exact_in_airlean_check(bins, tmp_path):
     ).to_json() + "\n")
     got = replay_all(bins, tmp_path, rec, ll, [(0, 0, 0)])
     assert got and all(k == "oob-write" and v == "verified" for k, v, _ in got), got
+
+
+def test_undef_store_replays_definite_and_clean_controls(bins, tmp_path):
+    """Storing an uninitialised local (IR `undef` constant) to device memory replays to `verified`
+    DEFINITE via differential concretisation, while initialised paths and `undef * 0.0f` produce no
+    finding and data-only integer overflow stores stay SUSPECT."""
+    src_tpl = (
+        H + "kernel void k(device float* o [[buffer(0)]], device const int* a [[buffer(1)]], "
+        "uint i [[thread_position_in_grid]]) {{ {body} }}"
+    )
+    bug_body = (
+        "float r; if (a[i] > 0) { r = float(a[i]) + 1.0f; } "
+        "else if (a[i] < 0) { r = -float(a[i]); } o[i] = r;"
+    )
+    zero_body = (
+        "float r; if (a[i] > 0) { r = float(a[i]) + 1.0f; } "
+        "else if (a[i] < 0) { r = -float(a[i]); } o[i] = r * 0.0f;"
+    )
+
+    def _run(tag: str, body: str, vals: list[int]):
+        rec = tmp_path / f"{tag}.jsonl"
+        d = Dispatch(
+            kernel="k", library_kind="source", source=src_tpl.format(body=body),
+            dispatch_kind="threads", grid=(64, 1, 1), threads_per_threadgroup=(32, 1, 1),
+            pid=1, seq=0,
+            buffers=[
+                BufferBinding(0, 256, buffer_id="0xa", alloc_length=256, data=bytes(256), data_valid=True),
+                BufferBinding(1, 256, buffer_id="0xb", alloc_length=256, data=struct.pack("<64i", *vals),
+                              data_valid=True),
+            ],
+        )
+        rec.write_text(d.to_json() + "\n")
+        return analyze_dispatches(load_jsonl(str(rec)), gpu=False, workers=1, rec=str(rec), witness=True)
+
+    out_bug = _run("undef_bug", bug_body, [0] * 64)
+    (f,) = [x for x in out_bug.findings if x.kind == "undef-use"]
+    assert f.tier == DEFINITE and f.details.get("rule") == "poison-use"
+    assert str(f.details.get("lean", "")).startswith("verified:"), f.details
+    verdict, why = check(bins, cert_of(out_bug, "undef-use"), tmp_path)
+    assert verdict == "verified", why
+
+    out_clean = _run("undef_clean", bug_body, [2] * 64)
+    assert [x for x in out_clean.findings if x.kind == "undef-use"] == []
+
+    out_zero = _run("undef_zero", zero_body, [0] * 64)
+    assert [x for x in out_zero.findings if x.kind == "undef-use"] == []
+
+    # Data-only signed integer overflow stored to device memory stays SUSPECT (wraps on hardware).
+    ovf_src = (
+        H + "kernel void k(device int* o [[buffer(0)]], device const int* a [[buffer(1)]], "
+        "uint i [[thread_position_in_grid]]) { o[i] = a[i] * a[i]; }"
+    )
+    rec_ovf = tmp_path / "ovf.jsonl"
+    d_ovf = Dispatch(
+        kernel="k", library_kind="source", source=ovf_src,
+        dispatch_kind="threads", grid=(64, 1, 1), threads_per_threadgroup=(32, 1, 1),
+        pid=1, seq=0,
+        buffers=[
+            BufferBinding(0, 256, buffer_id="0xa", alloc_length=256, data=bytes(256), data_valid=True),
+            BufferBinding(1, 256, buffer_id="0xb", alloc_length=256, data=struct.pack("<64i", *([100000] * 64)),
+                          data_valid=True),
+        ],
+    )
+    rec_ovf.write_text(d_ovf.to_json() + "\n")
+    out_ovf = analyze_dispatches(load_jsonl(str(rec_ovf)), gpu=False, workers=1, rec=str(rec_ovf), witness=True)
+    assert all(x.tier == SUSPECT for x in out_ovf.findings), out_ovf.findings
+

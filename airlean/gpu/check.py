@@ -54,7 +54,9 @@ class GpuCheck:
 
 
 _STACK_RE = re.compile(r"Stack Overflow executing (?:compute|kernel) function")
-_FUNCTION_RE = re.compile(r'executing (?:compute|kernel) function:? "([^"]+)"')
+_TENSOR_ALIGN_RE = re.compile(r"Tensor [^\n]*? is not aligned to \d+ bytes?")
+_FUNCTION_RE = re.compile(
+    r'(?:(?:executing|used in) (?:compute|kernel) function:?|(?:^|\n)(?:compute|kernel) function:) "([^"]+)"')
 
 
 _FRAME_RE = re.compile(r"^\* frame #0: .*? - (.+?):(\d+)(?::\d+)?$")
@@ -80,6 +82,13 @@ def _parse_validation(msgs: list) -> list:
         if _STACK_RE.search(m) and "stack" not in seen:
             seen.add("stack")
             out.append(dict(op="stack", space="", offset=None, address=None, function=fn, frame=None))
+        if _TENSOR_ALIGN_RE.search(m):
+            key = ("tensor-align", fn)
+            if key not in seen:
+                seen.add(key)
+                out.append(dict(op="tensor-align", space="tensor", offset=None, address=None,
+                                function=fn, frame=None))
+                last.append(out[-1])
         for g in _VAL_RE.finditer(m):
             op = g.group("op1") or g.group("op2")
             space1 = g.group("s1") or g.group("s3")
@@ -97,10 +106,10 @@ def _parse_validation(msgs: list) -> list:
 
 
 def _has_unclassified_validation(msgs: list) -> bool:
-    """Whether `msgs` contains a non-empty validation message not matched by `_VAL_RE`/`_STACK_RE`."""
+    """Whether `msgs` contains a non-empty validation message not matched by `_VAL_RE`/`_STACK_RE`/`_TENSOR_ALIGN_RE`."""
     return any(
         isinstance(m, str) and m.strip() and not m.startswith("* frame #")
-        and not _STACK_RE.search(m) and not _VAL_RE.search(m)
+        and not _STACK_RE.search(m) and not _TENSOR_ALIGN_RE.search(m) and not _VAL_RE.search(m)
         for m in msgs
     )
 
@@ -148,11 +157,14 @@ def about(v: dict, d: Dispatch) -> bool:
 
 
 def finding_kind(op: str) -> str:
-    """Finding kind of one parsed validation report (`op` from _parse_validation). Only a
-    parsed invalid load, store or atomic is an out-of-bounds kind; anything else is
-    `gpu-validation` (unclassified)."""
+    """Finding kind of one parsed validation report (`op` from _parse_validation). Parsed invalid
+    load, store or atomic reports are out-of-bounds kinds, stack overflows are `stack-overflow`,
+    Metal 4 tensor alignment errors are `misaligned`, and anything else is `gpu-validation`
+    (unclassified)."""
     if op == "stack":
         return "stack-overflow"
+    if op == "tensor-align":
+        return "misaligned"
     if op == "store":
         return "oob-write"
     if op == "load" or op.startswith("atomic"):
@@ -769,14 +781,50 @@ def validation_findings(d: Dispatch, val, exact: bool, plain_status: str = "ok")
         for v in validation_reports(d, val, exact):
             kind = v["kind"]
             if kind == "stack-overflow":
-                # recursion deeper than the pipeline's maxCallStackDepth (default 1): undefined
-                # per Metal; validation enforces it, the hardware may still compute correctly
+                # recursion deeper than the pipeline's maxCallStackDepth (recorded and restored
+                # faithfully on replay): undefined per Metal; CONFIRMED when exact, about, !late, sure
                 out.append(Finding(
-                    kind="stack-overflow", tier=SUSPECT, kernel=d.kernel,
+                    kind="stack-overflow", tier=v["tier"], kernel=d.kernel,
                     message=("GPU shader validation: call stack overflow (recursion deeper than "
-                             "the pipeline's maxCallStackDepth; undefined per the Metal spec)"),
+                             "the pipeline's maxCallStackDepth; undefined per the Metal spec)"
+                             + ("" if exact else " (inputs not fully reconstructed)")
+                             + ("" if about(v, d) else f" (the report names compute function "
+                                                       f"{v['function']!r}, not this kernel)")
+                             + (" (possibly a late report of an earlier replay of this kernel in the "
+                                "same validation worker: a replay in a fresh process did not report it)"
+                                if val.late else "")
+                             + ("" if sure else " (the replay rewrote recorded GPU addresses in "
+                                                "memory that may hold data instead)")),
+                    src=frame_src(d, v["frame"]),
                     dispatch_origin=d.origin,
-                    details=dict(source="gpu-validation", raw=val.validation_messages[:2])))
+                    details=dict(source="gpu-validation", inputs_exact=exact, grid=list(d.grid),
+                                 tpt=list(d.threads_per_threadgroup), kind=d.dispatch_kind,
+                                 raw=val.validation_messages[:2],
+                                 **({"gpu_frame": v["frame"]} if v["frame"] else {}))))
+                continue
+            if kind == "misaligned":
+                first = next(
+                    (ln.strip()[:200] for m in val.validation_messages for ln in m.splitlines()
+                     if _TENSOR_ALIGN_RE.search(ln)),
+                    val.validation_messages[0][:200] if val.validation_messages else "tensor alignment error",
+                )
+                out.append(Finding(
+                    kind="misaligned", tier=v["tier"], kernel=d.kernel,
+                    message=(f"GPU shader validation: {first}"
+                             + ("" if exact else " (inputs not fully reconstructed)")
+                             + ("" if about(v, d) else f" (the report names compute function "
+                                                       f"{v['function']!r}, not this kernel)")
+                             + (" (possibly a late report of an earlier replay of this kernel in the "
+                                "same validation worker: a replay in a fresh process did not report it)"
+                                if val.late else "")
+                             + ("" if sure else " (the replay rewrote recorded GPU addresses in "
+                                                "memory that may hold data instead)")),
+                    src=frame_src(d, v["frame"]),
+                    dispatch_origin=d.origin,
+                    details=dict(source="gpu-validation", inputs_exact=exact, grid=list(d.grid),
+                                 tpt=list(d.threads_per_threadgroup), kind=d.dispatch_kind,
+                                 raw=val.validation_messages[:2],
+                                 **({"gpu_frame": v["frame"]} if v["frame"] else {}))))
                 continue
             if kind == "gpu-validation":
                 # a validation report this parser does not understand: keep it, unclassified

@@ -65,6 +65,7 @@ def Finding.ofJson (j : Json) : Except String Finding := do
 def Finding.d (f : Finding) (k : String) : Json := get f.details k
 
 def OOB : List String := ["oob-read", "oob-write"]
+def GPU_VALIDATION_KINDS : List String := ["oob-read", "oob-write", "stack-overflow", "misaligned"]
 
 /-- The value of a details field the rule compares as an integer; `none` when it is not one
 (Python would compare or fail on it; the guard fails closed, `malformed`). -/
@@ -318,8 +319,8 @@ def hazardUnwrittenRule (f : Finding) : Option String :=
   else none
 
 def gpuValidationRule (f : Finding) : Option String :=
-  if !OOB.contains f.kind || f.tier != CONFIRMED then
-    some s!"validation gives only CONFIRMED oob-read/oob-write, not {f.tier} {f.kind}"
+  if !GPU_VALIDATION_KINDS.contains f.kind || f.tier != CONFIRMED then
+    some s!"validation gives only CONFIRMED oob-read/oob-write/stack-overflow/misaligned, not {f.tier} {f.kind}"
   else if !isTrue (f.d "inputs_exact") then some "validation replay on inputs that were not exact"
   else if !truthy (f.d "raw") then some "no validation message"
   else none
@@ -529,7 +530,7 @@ version that added them (copied for the tests in `tests/verdict_tables_ref.py`).
 entered under the untagged `0.1.0` pre-1.0 development series and is scheduled for graduation review at `1.1.0` once it
 has shipped one minor release with zero false positives on controls and a library suite. -/
 def previewTable : List (String × String) :=
-  [("tensor-op", "0.1.0"), ("hazard-sem", "0.1.0"),
+  [("hazard-sem", "0.1.0"),
    ("dispatch-race-war-waw", "0.1.0"), ("neighbour-fill", "0.1.0"), ("host-race", "0.1.0"),
    ("hazard-unwritten", "0.1.0"), ("oob-annotated", "0.1.0"), ("api-lifetime", "0.1.0"),
    ("api-concurrent", "0.1.0"), ("api-validation", "0.1.0"),
@@ -1018,11 +1019,12 @@ theorem diffexec_pass (f : Finding) (hs : source f = .str "diffexec") (ha : appl
           · simp [hsig, hm] at h
   · simp [diffexecRule, hc] at h
 
-/-- Stage A's out-of-bounds CONFIRMED passes only with exact inputs and a validation message. -/
+/-- Stage A's shader-validation CONFIRMED passes only for a parsed validation kind with exact
+inputs and a validation message. -/
 theorem gpu_validation_pass (f : Finding) (hs : source f = .str "gpu-validation")
     (ha : appleCode f = false) (ht : f.tier = CONFIRMED ∨ f.tier = DEFINITE)
     (h : violation f = none) :
-    f.kind ∈ OOB ∧ f.tier = CONFIRMED ∧ isTrue (f.d "inputs_exact") = true ∧ truthy (f.d "raw") = true := by
+    f.kind ∈ GPU_VALIDATION_KINDS ∧ f.tier = CONFIRMED ∧ isTrue (f.d "inputs_exact") = true ∧ truthy (f.d "raw") = true := by
   rw [violation_rule f "gpu-validation" gpuValidationRule ht ha hs (by simp [rules])] at h
   unfold gpuValidationRule at h
   split at h

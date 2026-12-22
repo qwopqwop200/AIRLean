@@ -97,6 +97,8 @@ inductive Expect where
   | unreachable
   /-- Poison or undef used as `use`: `address`, `divisor` or `branch` (a branch or switch). -/
   | poison (use : String)
+  /-- An `undef` or `poison` IR constant reaches a value stored to device memory (`undef-use`). -/
+  | undefStore
   /-- A race of the witness's access at the line, in allocation `alloc` (its binding name),
   with the access the finding names (threadgroup, thread, line), if it names one. -/
   | race (alloc : String) (other : Option (Array Nat × Array Nat × Nat))
@@ -178,6 +180,7 @@ def claimOf (f : Json) : Except String Claim := do
     if use == "memory address" then mk (.poison "address") at_
     else if use == "divisor" then mk (.poison "divisor") at_
     else if use.startsWith "branch condition" then mk (.poison "branch") at_
+    else if kind == "undef-use" && use.startsWith "value stored" then mk .undefStore at_
     else throw s!"poison used as {use}: not a fault of the evaluator"
   | "race-threadgroup" | "race-device" | "race-relaxed-flag" =>
     if kind != "race" then throw s!"{kind} with rule {rule}"
@@ -2180,6 +2183,7 @@ def expectText : Expect → String
   | .barrier => "barrier divergence"
   | .simdBarrier => "SIMD-group barrier divergence"
   | .misaligned a => s!"access misaligned for align {a}"
+  | .undefStore => "undef or poison constant stored to device memory"
   | .inactive => "use of a value read from an inactive lane"
   | .uninit => "use of threadgroup bytes never written"
   | .stale => "use of bytes read outside the bound tensor's storage"
@@ -2550,27 +2554,39 @@ theorem judgeTensorUniform_confirmed {P : Type} {c : Claim} {wit : Nat} {ths : A
     · split at h <;> cases h
     · split at h <;> cases h
 
-/-- Two runs that differ only in the value of what the claim says is undefined (all zero bits,
-then all one bits): each the bytes of every device allocation at the end, or why it is no
-evidence (`replay`: a run that did not finish, made a choice or went past a fault). Confirmed
-when the bytes differ: the kernel's output depends on the undefined value. -/
-def judgeDiff (what : String) (a b : Except String (Array (Array UInt8))) : Outcome :=
+/-- Two runs that differ only in two concrete instantiations of what the claim says is undefined
+(`values`: human-readable description of the two concretizations): each the bytes of every device
+allocation at the end, or why it is no evidence (`replay`: a run that did not finish, made a choice
+or went past a fault). Confirmed when the bytes differ: the kernel's output depends on the undefined
+value. -/
+def judgeDiffWith (what values : String) (a b : Except String (Array (Array UInt8))) : Outcome :=
   match a, b with
   | .ok x, .ok y =>
     if x != y then
-      .confirmed s!"the device memory the threadgroup leaves differs between runs that give {what} all zero bits and all one bits"
-    else .unsupported s!"the device memory the threadgroup leaves is the same in runs that give {what} all zero bits and all one bits"
+      .confirmed s!"the device memory the threadgroup leaves differs between runs that give {what} {values}"
+    else .unsupported s!"the device memory the threadgroup leaves is the same in runs that give {what} {values}"
   | .error w, _ | _, .error w => .unsupported w
 
-theorem judgeDiff_confirmed {what w : String} {a b : Except String (Array (Array UInt8))}
-    (h : judgeDiff what a b = .confirmed w) : ∃ x y, a = .ok x ∧ b = .ok y ∧ x ≠ y := by
-  unfold judgeDiff at h
+theorem judgeDiffWith_confirmed {what values w : String} {a b : Except String (Array (Array UInt8))}
+    (h : judgeDiffWith what values a b = .confirmed w) : ∃ x y, a = .ok x ∧ b = .ok y ∧ x ≠ y := by
+  unfold judgeDiffWith at h
   split at h
   · split at h
     · rename_i x y hne; exact ⟨x, y, rfl, rfl, by simpa using hne⟩
     · cases h
   · cases h
   · cases h
+
+/-- Two runs that differ only in the value of what the claim says is undefined (all zero bits,
+then all one bits): each the bytes of every device allocation at the end, or why it is no
+evidence (`replay`: a run that did not finish, made a choice or went past a fault). Confirmed
+when the bytes differ: the kernel's output depends on the undefined value. -/
+def judgeDiff (what : String) (a b : Except String (Array (Array UInt8))) : Outcome :=
+  judgeDiffWith what "all zero bits and all one bits" a b
+
+theorem judgeDiff_confirmed {what w : String} {a b : Except String (Array (Array UInt8))}
+    (h : judgeDiff what a b = .confirmed w) : ∃ x y, a = .ok x ∧ b = .ok y ∧ x ≠ y :=
+  judgeDiffWith_confirmed h
 
 /-- Every load of the run answered exactly the bytes it asked for: none read a byte never written
 (the `lax` memory of `Check/Machine.lean` appends the byte states then). The trace's access
@@ -2914,6 +2930,82 @@ def fillValList (ones : Bool) : List Val → Option (List Val)
     let vs' ← fillValList ones vs
     pure (v' :: vs')
 end
+
+/-- A finite non-zero scalar of type `t`, strictly distinct from `Eval.zeroLeaf t` (byte pattern
+`0x3f` gives finite positive normal floats in half/bfloat/float/double and non-zero integers of
+every width `1..128`, so `undef * 0.0` stays `0.0` in both runs). -/
+def altLeaf : Ty → Option Val
+  | .int w =>
+    if 1 ≤ w ∧ w ≤ 64 then some (.int w (0x3f3f3f3f3f3f3f3f &&& mask w))
+    else if 64 < w ∧ w ≤ 128 then
+      some (.wide w 0x3f3f3f3f3f3f3f3f (0x3f3f3f3f3f3f3f3f &&& mask (w - 64)))
+    else none
+  | .float .half => some (.flt .half 0x3f3f)
+  | .float .bfloat => some (.flt .bfloat 0x3f3f)
+  | .float .float => some (.flt .float 0x3f3f3f3f)
+  | .float .double => some (.flt .double 0x3f3f3f3f3f3f3f3f)
+  | _ => none
+
+mutual
+/-- Concretize literal scalar `.undef` / `.poison` constants in an IR constant `Val` to either
+all-zero (`alt = false`) or finite non-zero (`alt = true`), leaving non-scalar/pointer/metadata
+constants unchanged. -/
+def concretizeVal (alt : Bool) : Val → Val
+  | v@(.undef t) => (if alt then altLeaf t else Eval.zeroLeaf t).getD v
+  | v@(.poison t) => (if alt then altLeaf t else Eval.zeroLeaf t).getD v
+  | .vec es => .vec (concretizeValList alt es.toList).toArray
+  | .agg es => .agg (concretizeValList alt es.toList).toArray
+  | v => v
+
+def concretizeValList (alt : Bool) : List Val → List Val
+  | [] => []
+  | v :: vs => concretizeVal alt v :: concretizeValList alt vs
+end
+
+def concretizeOpnd (alt : Bool) : Eval.Opnd → Eval.Opnd
+  | .const v => .const (concretizeVal alt v)
+  | o => o
+
+def concretizeEdge (alt : Bool) (e : Eval.Edge) : Eval.Edge :=
+  { e with moves := e.moves.map fun (d, o) => (d, concretizeOpnd alt o) }
+
+/-- Replace literal IR `undef` / `poison` constant operands in `op` before `unknowns` runs,
+preserving `.freeze` (handled by `unknowns`) and instruction fallback `pz`/`ud` values. -/
+def concretizePOp (alt : Bool) : Eval.POp → Eval.POp
+  | .ibin op fl lane a b => .ibin op fl lane (concretizeOpnd alt a) (concretizeOpnd alt b)
+  | .fbin op fl k a b => .fbin op fl k (concretizeOpnd alt a) (concretizeOpnd alt b)
+  | .fneg fl k a => .fneg fl k (concretizeOpnd alt a)
+  | .icmp p lane a b => .icmp p lane (concretizeOpnd alt a) (concretizeOpnd alt b)
+  | .fcmp p fl k a b => .fcmp p fl k (concretizeOpnd alt a) (concretizeOpnd alt b)
+  | .freeze a => .freeze a
+  | .select c t f pz => .select (concretizeOpnd alt c) (concretizeOpnd alt t) (concretizeOpnd alt f) pz
+  | .cast op fl src dst a pz => .cast op fl src dst (concretizeOpnd alt a) pz
+  | .gep srcTy fl base idx pz => .gep srcTy fl (concretizeOpnd alt base) (idx.map (concretizeOpnd alt)) pz
+  | .load ty p align => .load ty (concretizeOpnd alt p) align
+  | .store ty v p align => .store ty (concretizeOpnd alt v) (concretizeOpnd alt p) align
+  | .alloca ty cnt align => .alloca ty (cnt.map (concretizeOpnd alt)) align
+  | .call fn args => .call fn (args.map (concretizeOpnd alt))
+  | .ext nm ret args => .ext nm ret (args.map (concretizeOpnd alt))
+  | .sync k ret args prio => .sync k ret (args.map (concretizeOpnd alt)) prio
+  | .br e => .br (concretizeEdge alt e)
+  | .condbr c t f => .condbr (concretizeOpnd alt c) (concretizeEdge alt t) (concretizeEdge alt f)
+  | .switch c d cs =>
+    .switch (concretizeOpnd alt c) (concretizeEdge alt d) (cs.map fun (k, e) => (k, concretizeEdge alt e))
+  | .ret v => .ret (v.map (concretizeOpnd alt))
+  | .extractelement v i pz => .extractelement (concretizeOpnd alt v) (concretizeOpnd alt i) pz
+  | .insertelement v e i pz =>
+    .insertelement (concretizeOpnd alt v) (concretizeOpnd alt e) (concretizeOpnd alt i) pz
+  | .shufflevector a b mask ud => .shufflevector (concretizeOpnd alt a) (concretizeOpnd alt b) mask ud
+  | .extractvalue a idx => .extractvalue (concretizeOpnd alt a) idx
+  | .insertvalue a e idx => .insertvalue (concretizeOpnd alt a) (concretizeOpnd alt e) idx
+  | .atomicrmw op ord ty p v => .atomicrmw op ord ty (concretizeOpnd alt p) (concretizeOpnd alt v)
+  | .cmpxchg succ fail weak ty p c n =>
+    .cmpxchg succ fail weak ty (concretizeOpnd alt p) (concretizeOpnd alt c) (concretizeOpnd alt n)
+  | op@(.fence _) => op
+  | op@(.fault _) => op
+
+def concretizeUndef (alt : Bool) (p : Eval.Prog) : Eval.Prog :=
+  { p with fns := p.fns.map fun f => { f with code := f.code.map fun i => { i with op := concretizePOp alt i.op } } }
 
 /-- Access byte width and type of an atomic `ThreadEvent` (matching `Finder.fnextAtomic`). -/
 def atomicAlignInfo (cd : GroupEval.Codec) (op : AtomicOp) (ty : Ty) (vals : Array Val) : Nat × Ty :=
@@ -3873,8 +3965,9 @@ def replay (fill : String) (d : Dispatch) (line : Json) (bytesOf : Binding → B
   let texs := la.texs.map (Texture.snapshot mach.lax la.mem)
   let un (w : String) : Outcome × Bool := (.unsupported w, la.gen)
   let ftz := mach.ftz
-  let prog := unknowns mod (approxNotes (Eval.prepare mach.ops mod (la.globals.lookup ·))
-    (if mach.measured then some (ftz, mach.measuredExp2, mach.measuredTableFtz) else none))
+  let rawProg := approxNotes (Eval.prepare mach.ops mod (la.globals.lookup ·))
+    (if mach.measured then some (ftz, mach.measuredExp2, mach.measuredTableFtz) else none)
+  let prog := unknowns mod rawProg
   let some fi := prog.find? d.kernel | return un "the kernel was not compiled"
   let (genericSet, sharedSet, spaceMap) : Std.HashSet Nat × Std.HashSet Nat × Std.HashMap Nat AddrSpace :=
     la.allocs.foldl (fun (g, sh, sp) (as, a, _) =>
@@ -4009,8 +4102,57 @@ def replay (fill : String) (d : Dispatch) (line : Json) (bytesOf : Binding → B
   -- a NaN stored as computed: one that differs between the runs rests on the undefined value,
   -- so it is computed at run time, where the GPU gives the canonical NaN as the evaluator does;
   -- one the compiler folds keeps other bits but is the same in both runs (`arithNaN`)
-  let diffRun (bytes : Group.Mem M) (hk : Hooks) : Except String (Array (Array UInt8)) := do
-    match ← runTgWith (approxOps mach.ops poisonOf (nanStores := false)) true bytes never known hk 0 c.tg mem with
+  let diffRunOn (p0 : Eval.Prog) (bytes : Group.Mem M) (hk : Hooks) : Except String (Array (Array UInt8)) := do
+    let q0 : Eval.Prog := { p0 with yieldShared := true, sharedAlloc := sharedSet.contains }
+    let hasSpecUlp0 := q0.fns.any fun fn => fn.code.any fun ins => ins.note &&& noteSpecUlp != 0
+    let ops0 := approxOps mach.ops poisonOf (nanStores := false)
+    let bytes0 := roCheck bytes
+    let runOne0 (tg : Array Nat) (m : M) :
+        Except String (Except (Group.Stopped (RTh P) M) (Group.St (RTh P) M × Bool)) := do
+      let tsz := tszOf tg
+      let n := tsz[0]! * tsz[1]! * tsz[2]!
+      if n == 0 then throw "the witness threadgroup has no threads"
+      let mut ths : Array (RTh P) := #[]
+      for j in [0:n] do
+        let lid : Dim3 := ⟨j % tsz[0]!, (j / tsz[0]!) % tsz[1]!, j / (tsz[0]! * tsz[1]!)⟩
+        let ctx : ThreadCtx :=
+          { tg := d3 tg, lid, tsz := d3 tsz, dispatchTsz := d3 T, tgs := d3 tpg, grid := d3 G, tidx := j }
+        let mut args : Array Val := #[]
+        for a in la.args do
+          args := args.push (a.getD default)
+        for (i, nm, ty) in la.builtins do
+          match ctx.builtin nm ty with
+          | .ok v => args := args.set! i v
+          | .error e => throw s!"builtin {nm}: {faultText e}"
+        match Eval.start p0 ctx fi args with
+        | .ok t => ths := ths.push { th := { t, pm := mach.priv j }, idx := j, nanExact := true }
+        | .error e => throw s!"the kernel cannot start: {faultText e}"
+      let nx := fun rt => rgo (M := M) ops0 p0 cd lim.stepCap poisonOf probe never known la.slots la.ga
+        { hk with unknownAt := mma.contains, tex := Texture.answer texs poisonOf,
+                  texEv := Texture.event? texs, tprios }
+        q0 hasSpecUlp0 (lim.stepCap + 1) rt
+      let port := replayPort ops0 cd bytes0 poisonOf probe never known la.slots mach.isPrivate la.allocs hk mach.nax
+      let st := Group.start nx (fun j => ths.getD j default) ths.size (tgLinOf tg) m
+      pure (replayLoop nx bytes0 port poisonOf lim.moveCap { st with traceCap := 0 } [])
+    let r ← match ← runOne0 c.tg mem with
+      | .ok (_, false) =>
+        if tgLinOf c.tg == 0 then pure (.ok (Group.start (go ops0 probe never known hk) (fun _ => default) 0 0 mem, false))
+        else if tgLinOf c.tg > lim.releaseCap then
+          throw s!"cannot check (limit): the threadgroup spin-waits, and the {tgLinOf c.tg} threadgroups launched before it are more than the replay runs to release it ({lim.releaseCap})"
+        else do
+          let mut m := mem
+          for lin in [0:tgLinOf c.tg] do
+            let other := coordOf lin
+            let rs ← match ← runOne0 other m with
+              | .ok (rs, true) => pure rs
+              | _ => throw s!"threadgroup {other.toList}, launched before the spin-waiting threadgroup {c.tg.toList}, does not run to its end alone"
+            let fin := rs.ths.map (·.state)
+            if (choices fin rs.notes).isSome || fin.any (fun r => r.chose || r.dropped || !r.past.isEmpty) then
+              throw s!"threadgroup {other.toList}, launched before the spin-waiting threadgroup {c.tg.toList}, makes a choice, computes a value the replay does not know or goes past a fault"
+            m := freshTg rs.mem
+          runOne0 c.tg m
+      | other => pure other
+    match r with
     | .ok (st, true) =>
       let fin := st.ths.map (·.state)
       if let some why := valueChoices fin then throw s!"{why} in the witness threadgroup"
@@ -4018,6 +4160,8 @@ def replay (fill : String) (d : Dispatch) (line : Json) (bytesOf : Binding → B
       pure (outs st.mem)
     | .ok (_, false) => throw parkedText
     | .error (e, _) => throw s!"the witness threadgroup stops: {stopText e}"
+  let diffRun (bytes : Group.Mem M) (hk : Hooks) : Except String (Array (Array UInt8)) :=
+    diffRunOn prog bytes hk
   match c.expect with
   | .race alloc other =>
     -- the other access's threadgroup first (as the interpreter ran them), then the witness's;
@@ -4124,6 +4268,12 @@ def replay (fill : String) (d : Dispatch) (line : Json) (bytesOf : Binding → B
     | .error w => return un w
     | .ok (.ok (st, fin)) => return (judgeMisaligned c wit (st.ths.map (·.state)) fin, la.gen)
     | .ok (.error (_, st)) => return (judgeMisaligned c wit (st.ths.map (·.state)) false, la.gen)
+  | .undefStore =>
+    let p0 := unknowns mod (concretizeUndef false rawProg)
+    let p1 := unknowns mod (concretizeUndef true rawProg)
+    return (judgeDiffWith s!"an undef/poison constant reaching the store at line {c.line}"
+      "zero and finite non-zero values"
+      (diffRunOn p0 mach.bytes {}) (diffRunOn p1 mach.bytes {}), la.gen)
   | .inactive =>
     let fillOut (ones : Bool) (_ site : Nat) (o : Group.Out) : Group.Out :=
       if site == c.line && o.inactive then
