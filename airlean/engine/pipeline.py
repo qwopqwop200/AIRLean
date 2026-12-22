@@ -480,7 +480,36 @@ def launch_signature(d: Dispatch) -> tuple:
             json.dumps((d.extra or {}).get("function_tables") or [], sort_keys=True, default=str),
             # what the recorder could not capture (a Metal 4 address no buffer has): such a
             # launch is not analysed, so no analysed launch stands for it
-            tuple(sorted(w for w in (d.origin or "").split() if w.endswith("(unsupported)"))))
+            tuple(sorted(w for w in (d.origin or "").split() if w.endswith("(unsupported)"))),
+            # render pipeline stage functions, draw parameters & stage buffer shapes
+            _render_signature(d))
+
+
+def _render_signature(d: Dispatch):
+    render = (d.extra or {}).get("render")
+    if not isinstance(render, dict):
+        return None
+    fns = tuple(
+        (k, (render.get(k) or {}).get("kernel"), (render.get(k) or {}).get("library_path"),
+         hashlib.sha256(str((render.get(k) or {}).get("source") or "").encode()).hexdigest()[:16])
+        for k in ("vertex_function", "fragment_function", "object_function", "mesh_function")
+        if isinstance(render.get(k), dict)
+    )
+    stage_bufs = tuple(
+        (sk, tuple(
+            (b.get("index"), b.get("length"), b.get("offset"), b.get("alloc_length"))
+            for b in (render.get(sk) or ()) if isinstance(b, dict)
+        ))
+        for sk in ("vertex_buffers", "fragment_buffers", "object_buffers", "mesh_buffers")
+    )
+    return (
+        render.get("draw_kind"), render.get("primitive_type"),
+        render.get("vertex_start"), render.get("vertex_count"),
+        render.get("instance_count"), render.get("base_vertex"), render.get("base_instance"),
+        render.get("index_count"), render.get("index_type"),
+        fns, stage_bufs,
+        json.dumps(render.get("vertex_descriptor"), sort_keys=True, default=str),
+    )
 
 
 def check_launch(d: Dispatch) -> list:

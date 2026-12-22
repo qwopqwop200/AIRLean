@@ -13,6 +13,7 @@ import AIRLean.Check.PoisonBranch
 import AIRLean.Sem.Tensor
 import AIRLean.Sem.SpecUlp
 import AIRLean.Sem.Raytracing
+import AIRLean.Sem.Render
 
 /-!
 # Replaying a stage-B witness
@@ -658,7 +659,17 @@ def setup (fill : String) (d : Dispatch) (line : Json) (bytesOf : Binding → By
     match ka.kind with
     | .builtin =>
       let some nm := ka.builtin | throw "a builtin argument without a name"
-      builtins := builtins.push (ka.index, nm, pty)
+      if Render.isHandleBuiltin nm then
+        let as : AddrSpace := if nm == "air.payload" then 3 else match pty with | .ptr _ s => s | _ => 3
+        let size := if nm == "air.payload" then ka.typeSize.getD 64 else 0
+        let init : Option ByteArray := some (ByteArray.mk (Array.replicate size 0))
+        let (m', ptr) := mach.alloc m as size init
+        m := m'
+        allocs := allocs.push (as, ptr.alloc, size)
+        names := names.push (ptr.alloc, s!"{nm}({ka.index})")
+        args := args.set! ka.index (some (.ptr as ptr))
+      else
+        builtins := builtins.push (ka.index, nm, pty)
     | .threadgroup =>
       let some idx := ka.location | throw "a threadgroup argument without an index"
       -- no recorded length: a null pointer if unused, else 0 bytes (Machine._setup_args)
@@ -2103,6 +2114,16 @@ def rgo (q : Eval.Prog) (hasSpecUlp : Bool := false) : Nat → RTh P → Group.Y
           | _ => none
         match fcDefAns with
         | some (.ok b) => rgo q hasSpecUlp k { rt with th := GroupEval.resumed rt.th (some (.int 1 (if b then 1 else 0))) }
+        | some (.error w) => .fault (.unsupported w) line rt
+        | none =>
+        let meshAns : Option (Except String Unit) := match e with
+          | .call name rty _ _ =>
+            if !Render.isMeshIntrinsic name then none
+            else if rty == .void then some (.ok ())
+            else some (.error s!"{name}: non-void render intrinsic")
+          | _ => none
+        match meshAns with
+        | some (.ok ()) => rgo q hasSpecUlp k { rt with th := GroupEval.resumed rt.th none }
         | some (.error w) => .fault (.unsupported w) line rt
         | none =>
         let rtAns : Option (Except String (Option Val × Bool)) := match e with
@@ -4020,7 +4041,7 @@ def replay (fill : String) (d : Dispatch) (line : Json) (bytesOf : Binding → B
   let poisonOf (t : Ty) : Option Val := (Eval.poisonOf mod t).toOption
   -- views of one MTLBuffer read and write its bytes; addresses as numbers are the GPU's
   let mach := { mach with bytes := aliasMem la.alias mach.bytes, lax := aliasMem la.alias mach.lax,
-                          ops := gaOps la.ga poisonOf (Raytracing.rtOps (fun ty => Eval.build mod Eval.zeroLeaf 32 ty) (Texture.samplerOps mach.ops)) }
+                          ops := gaOps la.ga poisonOf (Render.renderOps (Raytracing.rtOps (fun ty => Eval.build mod Eval.zeroLeaf 32 ty) (Texture.samplerOps mach.ops))) }
   let texs := la.texs.map (Texture.snapshot mach.lax la.mem)
   let un (w : String) : Outcome × Bool := (.unsupported w, la.gen)
   let ftz := mach.ftz
@@ -4102,7 +4123,10 @@ def replay (fill : String) (d : Dispatch) (line : Json) (bytesOf : Binding → B
       for a in la.args do
         args := args.push (a.getD default)
       for (i, nm, ty) in la.builtins do
-        match ctx.builtin nm ty with
+        let r := match Render.replayBuiltinVal (Eval.poisonOf mod) ctx nm ty with
+          | some r => r
+          | none => ctx.builtin nm ty
+        match r with
         | .ok v => args := args.set! i v
         | .error e => throw s!"builtin {nm}: {faultText e}"
       match Eval.start prog ctx fi args with
@@ -4180,7 +4204,10 @@ def replay (fill : String) (d : Dispatch) (line : Json) (bytesOf : Binding → B
         for a in la.args do
           args := args.push (a.getD default)
         for (i, nm, ty) in la.builtins do
-          match ctx.builtin nm ty with
+          let r := match Render.replayBuiltinVal (Eval.poisonOf mod) ctx nm ty with
+            | some r => r
+            | none => ctx.builtin nm ty
+          match r with
           | .ok v => args := args.set! i v
           | .error e => throw s!"builtin {nm}: {faultText e}"
         match Eval.start p0 ctx fi args with

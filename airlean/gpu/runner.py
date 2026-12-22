@@ -150,6 +150,9 @@ def resolve_code(d: Dispatch, code=None) -> tuple[str, str]:
         if d.library_path:
             from airlean.engine import sandbox
             return "metallib", str(sandbox.library(d.library_path)) if sandbox.untrusted() else d.library_path
+        from airlean.gpu.render_replay import is_render_dispatch
+        if is_render_dispatch(d):
+            return "render", ""
         raise ValueError(f"dispatch {d.kernel!r} has no source and no library_path; pass code=")
     p = Path(code)
     suf = p.suffix.lower()
@@ -876,6 +879,10 @@ def _normalize_outputs(outputs) -> set[int] | None:
 def _execute(d: Dispatch, kind: str, payload: str, inputs: dict, timeout_s: float,
              outputs: bool | set[int] | list[int] | tuple[int, ...] = True) -> GpuResult:
     st = _metal()
+    from airlean.gpu.render_replay import execute_render, is_render_dispatch
+    if is_render_dispatch(d):
+        with _EXEC_LOCK, _autorelease_pool():
+            return execute_render(st, d, inputs, timeout_s)
     with _autorelease_pool():
         try:
             lib = _library(st, kind, payload, d.compile_options or {})

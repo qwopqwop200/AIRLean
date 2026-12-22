@@ -226,6 +226,7 @@ import AIRLean.Sem.PerfFacts
 import AIRLean.Sem.PyRandom
 import AIRLean.Sem.RaceDet
 import AIRLean.Sem.Raytracing
+import AIRLean.Sem.Render
 import AIRLean.Sem.RuleIdsCited
 import AIRLean.Sem.Rules
 import AIRLean.Sem.Shadow

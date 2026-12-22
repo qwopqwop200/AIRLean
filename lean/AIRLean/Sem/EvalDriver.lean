@@ -6,6 +6,7 @@ import AIRLean.Sem.Concrete
 import AIRLean.Sem.FastGep
 import AIRLean.Sem.GroupEval
 import AIRLean.Sem.Finder
+import AIRLean.Sem.Render
 import AIRLean.Sem.MathTab
 import AIRLean.Sem.ApproxRules
 import AIRLean.Sem.DiffExec
@@ -113,9 +114,10 @@ def ok {α : Type} (r : R α) : E α :=
 
 /-! ## Memory setup -/
 
-/-- A kernel parameter's value: fixed, or a builtin computed per thread. -/
+/-- A kernel parameter's value: fixed, approximate (e.g. interpolated graphics input), or a builtin computed per thread. -/
 inductive Arg where
   | val (v : Val)
+  | approxVal (v : Val)
   | builtin (name : String) (ty : Ty)
 
 structure Setup where
@@ -305,7 +307,25 @@ def setupArgs (files : Files) (case : Json) (mod : Module) (L : Layout) (kfn : F
       s := { s' with tgAllocs := s'.tgAllocs.push q.alloc, tgSizes := s'.tgSizes.insert q.alloc size }
       let as := match L.resolve p.ty with | .ptr _ as => as | _ => 3
       args := args.set! ka.index (.val (.ptr as q))
-    | .builtin => args := args.set! ka.index (.builtin (ka.builtin.getD "") (L.resolve p.ty))
+    | .builtin =>
+      let nm := ka.builtin.getD ""
+      let pty := L.resolve p.ty
+      if Render.isApproxBuiltin nm then
+        args := args.set! ka.index (.approxVal (← ok (Eval.build mod zeroLeaf 32 pty)))
+      else if Render.isHandleBuiltin nm then
+        -- `air.payload` (`object_data`, IR `addrspace(6)`) maps to shared space 3 (per-object-TG
+        -- memory, avoiding collision with `Sparse`'s `s + 4` state channels).
+        let as := if nm == "air.payload" then 3 else match pty with | .ptr _ as => as | _ => 3
+        let size := if nm == "air.payload" then ka.typeSize.getD 64 else 0
+        let init : Option ByteArray := some (ByteArray.mk (Array.replicate size 0))
+        let (s', q) := newAlloc s (.buffer ka.index) as size init (name := s!"{nm}({ka.index})")
+          (pyName := s!"{nm} '{ka.name}'")
+        s := if nm == "air.payload" && ka.access != some "write" then
+            { s' with genGlobals := s'.genGlobals.push q.alloc }
+          else s'
+        args := args.set! ka.index (.val (.ptr as q))
+      else
+        args := args.set! ka.index (.builtin nm pty)
     | .sampler => pure ()
     | .texture => pure ()   -- `setupTextures`
     | .raytracing =>
@@ -1077,9 +1097,8 @@ def makeOps (mod : Module) (L : Layout) (ftz : Bool) (rcp? : Option ByteArray) (
   let ops := match math? with
     | some t => MathTab.ops t ftz ops
     | none => ops
-  -- `air.get_read_sampler()` and local raytracing intrinsics (`air.get_null_intersection_function_table`,
-  -- `air.*_intersection_query.*`)
-  Raytracing.rtOps (fun ty => Eval.build mod zeroLeaf 32 ty) (AIRLean.Check.Texture.samplerOps ops)
+  -- `air.get_read_sampler()`, local raytracing intrinsics, and render/mesh output intrinsics
+  Render.renderOps (Raytracing.rtOps (fun ty => Eval.build mod zeroLeaf 32 ty) (AIRLean.Check.Texture.samplerOps ops))
 
 def load (dir : System.FilePath) (rcp? : Option ByteArray := none)
     (math? : Option MathTab.Tab := none) : E Case := do
@@ -1194,8 +1213,11 @@ def groupAtDim (c : Case) (gs : GroupSpec) (tg : Dim3) : E (Option (Dim3 × Nat 
     let ctx : ThreadCtx :=
       { tg, lid, tsz, dispatchTsz := gs.T, tgs := gs.tpg, grid := gs.G, tidx := t }
     let vs ← c.args.mapM fun
-      | .val v => pure v
-      | .builtin nm ty => ok (ctx.builtin nm ty)
+      | .val v | .approxVal v => pure v
+      | .builtin nm ty =>
+        match Render.builtinVal (fun ty => Eval.build c.mod zeroLeaf 32 ty) ctx nm ty with
+        | some r => ok r
+        | none => ok (ctx.builtin nm ty)
     init := init.push (thread (← ok (Eval.start c.prog ctx gs.kfi vs)) t)
   return some (tg, lin, init)
 
@@ -1276,8 +1298,11 @@ def plain (c : Case) (trace : Bool) : E Json := do
       let ctx : ThreadCtx :=
         { tg := c, lid := lid, tsz := tsz, dispatchTsz := T, tgs := tpg, grid := G, tidx := t }
       let vs ← args.mapM fun
-        | .val v => pure v
-        | .builtin nm ty => ok (ctx.builtin nm ty)
+        | .val v | .approxVal v => pure v
+        | .builtin nm ty =>
+          match Render.builtinVal (fun ty => Eval.build mod zeroLeaf 32 ty) ctx nm ty with
+          | some r => ok r
+          | none => ok (ctx.builtin nm ty)
       init := init.push (thread (← ok (Eval.start prog ctx kfi vs)) t)
     ran := ran.push (coords c)
     let idx := g.perTg.size
@@ -1867,9 +1892,12 @@ def makeTgInit (prog : Prog) (args : Array Arg) (gs : GroupSpec) (tg : Dim3) :
     let mut vs : Array Val := Array.mkEmpty args.size
     for a in args do
       match a with
-      | .val v => vs := vs.push v
+      | .val v | .approxVal v => vs := vs.push v
       | .builtin nm ty =>
-        match ctx.builtin nm ty with
+        let r := match Render.builtinVal (fun _ => throw (.unsupported s!"builtin {nm}")) ctx nm ty with
+          | some r => r
+          | none => ctx.builtin nm ty
+        match r with
         | .ok v => vs := vs.push v
         | .error _ => none
     match Eval.start prog ctx gs.kfi vs with
@@ -1964,7 +1992,13 @@ def runParChunk (cfg : Finder.Cfg) (s : Setup) (args : Array Arg) (gs : GroupSpe
   let start (ths : Array Th) (lin : Nat) (m : Mem) : Finder.GSt :=
     let init (j : Nat) : Finder.FT :=
       let th := ths[j]!
-      { g := th, sh := Monitor.TSh.start ((q.fns.getD th.t.fn default).nregs) }
+      let sh0 := Monitor.TSh.start ((q.fns.getD th.t.fn default).nregs)
+      let regs := if th.t.fn == gsLocal.kfi then
+          args.zipIdx.foldl (fun rs (a, i) => match a with
+            | .approxVal _ => rs.setIfInBounds (i + 1) (.one Render.approxSh)
+            | _ => rs) sh0.regs
+        else sh0.regs
+      { g := th, sh := { sh0 with regs } }
     Group.start Finder.lazyNext init ths.size lin m
   let mut out := Array.mkEmpty slice.size
   for i in [0 : slice.size] do
@@ -2203,7 +2237,13 @@ def finder (c : Case) (dir : System.FilePath := ".") (dx : Option DiffExec.Opts 
   let start (ths : Array Th) (lin : Nat) (m : Mem) : Finder.GSt :=
     let init (j : Nat) : Finder.FT :=
       let th := ths[j]!
-      { g := th, sh := Monitor.TSh.start ((q.fns.getD th.t.fn default).nregs) }
+      let sh0 := Monitor.TSh.start ((q.fns.getD th.t.fn default).nregs)
+      let regs := if th.t.fn == cfg.kfn then
+          args.zipIdx.foldl (fun rs (a, i) => match a with
+            | .approxVal _ => rs.setIfInBounds (i + 1) (.one Render.approxSh)
+            | _ => rs) sh0.regs
+        else sh0.regs
+      { g := th, sh := { sh0 with regs } }
     Group.start Finder.lazyNext init ths.size lin m
   let mut g : FGrid := { m := m0, r }
   for th in ← inits c do
@@ -2795,7 +2835,7 @@ def symbInput (dir : System.FilePath) (c : Case) (cadical : String) : E AIRLean.
   return { mod := c.mod, kernel := c.kernel, L := c.L, ops := c.ops, ftz := c.ftz, gv := c.gv,
            mem, names := c.s.pyNames, case := c.case, info := c.info,
            args := c.args.map fun a => match a with
-             | .val v => .inl v
+             | .val v | .approxVal v => .inl v
              | .builtin n t => .inr (n, t),
            caseIds := c.s.caseIds, sparse := c.s.sparse.fold (fun m id sp => m.insert id sp.size) {},
            tgAllocs := c.s.tgAllocs, finder := finderOn, cadical, dispatch }

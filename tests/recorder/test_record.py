@@ -1192,14 +1192,17 @@ print("ok", struct.unpack("<4I", bytes(b.contents().as_buffer(16))))
 
 
 def test_writes_of_encoders_the_recorder_does_not_follow_are_pending(tmp_path):
-    """The recorder does not track what a render (or acceleration-structure, resource-state)
-    encoder writes: all memory is pending until its command buffer completes. The encode-time
-    bytes of `a` were zeros, not what the dispatch read."""
+    """A render pass marks memory pending until its command buffer completes for subsequent
+    compute encoders: the encode-time bytes of `a` were zeros, not what `copy` read."""
     p = tmp_path / "render.jsonl"
-    (d,) = record([sys.executable, "-c", RENDER_PROG], p)
+    ds = record([sys.executable, "-c", RENDER_PROG], p)
+    (d_render,) = [x for x in ds if x.dispatch_kind == "render"]
+    (d,) = [x for x in ds if x.kernel == "copy"]
+    assert d_render.kernel == "fill" and d_render.extra.get("stage") == "render"
     assert d.buffer(0).extra.get("snap") == "gpu" and d.buffer(0).exact()
     assert d.buffer(0).data == struct.pack("<64I", *[3 * v + 1 for v in range(64)])
-    (d,) = record([sys.executable, "-c", RENDER_PROG], p, env={"MTLREC_GPU_SNAPSHOT": "0"})
+    ds2 = record([sys.executable, "-c", RENDER_PROG], p, env={"MTLREC_GPU_SNAPSHOT": "0"})
+    (d,) = [x for x in ds2 if x.kernel == "copy"]
     assert not d.buffer(0).data_valid
 
 

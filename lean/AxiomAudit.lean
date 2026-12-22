@@ -971,3 +971,4 @@ end AxiomAudit
   AIRLean.Sem.TensorProof.slice_elemPtrAddr_bounds
   AIRLean.Sem.TensorProof.slice_oob_witness
   AIRLean.Sem.MathTab.ops_noExp2_untabled
+  AIRLean.Sem.Render.approxBuiltin_not_exact

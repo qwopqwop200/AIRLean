@@ -7,6 +7,7 @@ import AIRLean.Sem.Sparse
 import AIRLean.Sem.Tensor
 import AIRLean.Sem.Texture
 import AIRLean.Sem.Raytracing
+import AIRLean.Sem.Render
 import AIRLean.Sem.DiffExec
 import AIRLean.Sem.WitTrace
 import AIRLean.Sem.PerfFacts
@@ -2166,6 +2167,9 @@ def fnextCall (nextF go : FT → MemShs → Acc → Res) (ft : FT) (ins : PI) (e
     else if name.startsWith "air.simdgroup_matrix_8x8_load" then fnextMatLoad c nextF ft ins ty args line ms fs
     else if name.startsWith "air.simdgroup_matrix_8x8_store" then fnextMatStore c go ft ins args line ms fs
     else if args.any (Texture.isHandle c.tex) then fnextTexCall c go ft ins name ty args line ms fs
+    else if Render.isMeshIntrinsic name then
+      if ty == .void then go (answer ft none) ms fs
+      else fail s!"{name}: non-void render intrinsic" ms fs
     else if Raytracing.isHandleCall name then
       match Raytracing.checkNoCustomIft c.rtHandles name args with
       | .error why => fail why ms fs

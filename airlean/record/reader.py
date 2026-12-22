@@ -959,14 +959,31 @@ def apply_validity(d: Dispatch, recorder_line: bool, starts, checked, invalid,
     if icb_changed:
         d.origin = f"{d.origin} icb(changed-before-commit)".strip()
     bs = d.buffers + d.resources
+    render = (d.extra or {}).get("render") if isinstance(d.extra, dict) else None
+    r_bufs: list[dict] = []
+    if isinstance(render, dict):
+        for rk in ("vertex_buffers", "fragment_buffers", "object_buffers", "mesh_buffers"):
+            for rb in render.get(rk) or ():
+                if isinstance(rb, dict):
+                    r_bufs.append(rb)
+        ib = render.get("index_buffer")
+        if isinstance(ib, dict):
+            r_bufs.append(ib)
     if uncommitted or icb_changed:
         for b in bs:
             b.data_valid = False
+        for rb in r_bufs:
+            rb["data_valid"] = False
         return
     for b, why in zip(bs, validity_reasons(image, d.seq, [b.buffer_id for b in bs],
                                            recorder_line, starts, checked, invalid)):
         if why:
             b.data_valid = False
+    if r_bufs:
+        for rb, why in zip(r_bufs, validity_reasons(image, d.seq, [str(rb.get("buffer_id") or "") for rb in r_bufs],
+                                                    recorder_line, starts, checked, invalid)):
+            if why:
+                rb["data_valid"] = False
 
 
 def attach_views(dispatches: list, views: dict) -> int:
@@ -1037,6 +1054,41 @@ def _linked(v, blobs: Store | None, texts: dict) -> dict:
     return texts[key]
 
 
+def _resolve_render_blobs(obj: dict, blobs: Store | None, sources: dict) -> None:
+    """Resolve `source_blob` and buffer `blob` references inside a recorded `render` dict."""
+    render = obj.get("render")
+    if not isinstance(render, dict):
+        return
+    for fnk in ("vertex_function", "fragment_function", "object_function", "mesh_function"):
+        fn = render.get(fnk)
+        if isinstance(fn, dict) and "source_blob" in fn:
+            fn["source"] = _text(fn.pop("source_blob"), blobs, sources)
+    buf_dicts = []
+    for bk in ("vertex_buffers", "fragment_buffers", "object_buffers", "mesh_buffers"):
+        for b in render.get(bk) or ():
+            if isinstance(b, dict):
+                buf_dicts.append(b)
+    if isinstance(render.get("index_buffer"), dict):
+        buf_dicts.append(render["index_buffer"])
+    for b in buf_dicts:
+        if "blob" not in b:
+            continue
+        r = b.pop("blob")
+        if blobs is None:
+            raise ValueError("a render snapshot is in the blob store, which is missing")
+        start, n, off = r["start"], r["len"], b["offset"]
+        if not all(type(x) is int and x >= 0 for x in (start, n, off)) or not start <= off <= start + n:
+            raise ValueError(f"bad blob reference {r!r}")
+        bid = _blob_id(r["id"])
+        vis = blobs.read(bid, off - start, min(b["length"], start + n - off))
+        b["data"] = base64.b64encode(vis).decode("ascii")
+        if start == 0 and off:
+            pre = blobs.read(bid, 0, off)
+            b["data_before"] = base64.b64encode(pre).decode("ascii")
+        else:
+            b["data_before"] = None
+
+
 def _dispatch(file: tuple, blobs: Store | None, no: int, obj: dict, at: int, meta: tuple,
               sources: dict) -> Dispatch:
     """The dispatch of line `no`, at byte `at`, of recording file `file` (Blob; blobs: its Store;
@@ -1067,6 +1119,7 @@ def _dispatch(file: tuple, blobs: Store | None, no: int, obj: dict, at: int, met
                 for lib in dynamic_library_entries(spec):
                     if "source_blob" in lib:
                         lib["source"] = _text(lib.pop("source_blob"), blobs, sources)
+        _resolve_render_blobs(obj, blobs, sources)
         d = Dispatch.from_json(obj)
     except (KeyError, TypeError, ValueError) as e:  # binascii.Error is a ValueError
         raise ToolError(f"corrupt recording: {rec}:{no}: not a dispatch: {e!r}") from None

@@ -2608,6 +2608,130 @@ static id lookup_rid_kind(uint64_t rid, int kind) {
     return obj;
 }
 
+// --------------------------------------------------------------------------- render pipelines
+// Graphics pipeline state provenance (vertex + fragment + stage-in vertexDescriptor, or
+// object + mesh + fragment for mesh pipelines, plus attachment pixel formats).
+static NSDictionary *render_fn_prov(id fn, NSString *img) {
+    if (!fn) return nil;
+    NSMutableDictionary *p = [NSMutableDictionary dictionary];
+    NSDictionary *fp = get_prov(fn);
+    if (fp) [p addEntriesFromDictionary:fp];
+    if (!p[@"kernel"]) {
+        NSString *nm = nil;
+        @try { nm = [(id<MTLFunction>)fn name]; } @catch (NSException *ex) {}
+        p[@"kernel"] = nm ?: @"";
+    }
+    if (!p[@"library_kind"]) p[@"library_kind"] = @"unknown";
+    if (!p[@"compile_options"]) p[@"compile_options"] = @{};
+    if (!p[@"function_constants"]) p[@"function_constants"] = @{};
+    if (img && !p[@"caller_image"]) p[@"caller_image"] = img;
+    return p;
+}
+
+static NSDictionary *vertex_descriptor_dict(MTLVertexDescriptor *vd) {
+    if (!vd) return nil;
+    NSMutableArray *attrs = [NSMutableArray array];
+    NSMutableArray *lays = [NSMutableArray array];
+    @try {
+        for (NSUInteger i = 0; i < 31; i++) {
+            MTLVertexAttributeDescriptor *a = vd.attributes[i];
+            if (!a || a.format == MTLVertexFormatInvalid) continue;
+            [attrs addObject:@{
+                @"index": @(i),
+                @"format": @((NSUInteger)a.format),
+                @"offset": @(a.offset),
+                @"buffer_index": @(a.bufferIndex),
+            }];
+        }
+        for (NSUInteger i = 0; i < 31; i++) {
+            MTLVertexBufferLayoutDescriptor *l = vd.layouts[i];
+            if (!l || l.stride == 0) continue;
+            [lays addObject:@{
+                @"buffer_index": @(i),
+                @"stride": @(l.stride),
+                @"step_function": @((NSUInteger)l.stepFunction),
+                @"step_rate": @(l.stepRate),
+            }];
+        }
+    } @catch (NSException *ex) {}
+    if (!attrs.count && !lays.count) return nil;
+    return @{@"attributes": attrs, @"layouts": lays};
+}
+
+static void render_pso_created(id pso, MTLRenderPipelineDescriptor *desc, NSString *img) {
+    if (!pso || !desc) return;
+    NSMutableDictionary *p = [NSMutableDictionary dictionary];
+    p[@"stage"] = @"render";
+    NSDictionary *vp = render_fn_prov(desc.vertexFunction, img);
+    NSDictionary *fp = render_fn_prov(desc.fragmentFunction, img);
+    if (vp) p[@"vertex_function"] = vp;
+    if (fp) p[@"fragment_function"] = fp;
+    NSDictionary *primary = vp ?: fp;
+    if (primary) {
+        for (NSString *k in @[@"kernel", @"library_kind", @"library_path", @"source",
+                              @"compile_options", @"function_constants", @"caller_image", @"loader_image"])
+            if (primary[k]) p[k] = primary[k];
+    }
+    NSDictionary *vd = vertex_descriptor_dict(desc.vertexDescriptor);
+    if (vd) p[@"vertex_descriptor"] = vd;
+    NSMutableArray *colors = [NSMutableArray array];
+    @try {
+        for (NSUInteger i = 0; i < 8; i++) {
+            MTLRenderPipelineColorAttachmentDescriptor *ca = desc.colorAttachments[i];
+            if (!ca || ca.pixelFormat == MTLPixelFormatInvalid) continue;
+            [colors addObject:@{@"index": @(i), @"pixel_format": @((NSUInteger)ca.pixelFormat)}];
+        }
+    } @catch (NSException *ex) {}
+    NSMutableDictionary *pipe = [NSMutableDictionary dictionary];
+    pipe[@"color_attachments"] = colors;
+    pipe[@"depth_attachment_pixel_format"] = @((NSUInteger)desc.depthAttachmentPixelFormat);
+    pipe[@"stencil_attachment_pixel_format"] = @((NSUInteger)desc.stencilAttachmentPixelFormat);
+    pipe[@"raster_sample_count"] = @(desc.rasterSampleCount ?: 1);
+    pipe[@"rasterization_enabled"] = @(desc.isRasterizationEnabled);
+    pipe[@"input_primitive_topology"] = @((NSUInteger)desc.inputPrimitiveTopology);
+    p[@"pipeline"] = pipe;
+    set_prov(pso, p);
+}
+
+static void mesh_pso_created(id pso, id descObj, NSString *img) {
+    if (!pso || !descObj) return;
+    if (@available(macOS 13.0, *)) {
+        MTLMeshRenderPipelineDescriptor *desc = (MTLMeshRenderPipelineDescriptor *)descObj;
+        NSMutableDictionary *p = [NSMutableDictionary dictionary];
+        p[@"stage"] = @"render";
+        NSDictionary *op = render_fn_prov(desc.objectFunction, img);
+        NSDictionary *mp = render_fn_prov(desc.meshFunction, img);
+        NSDictionary *fp = render_fn_prov(desc.fragmentFunction, img);
+        if (op) p[@"object_function"] = op;
+        if (mp) p[@"mesh_function"] = mp;
+        if (fp) p[@"fragment_function"] = fp;
+        NSDictionary *primary = mp ?: (op ?: fp);
+        if (primary) {
+            for (NSString *k in @[@"kernel", @"library_kind", @"library_path", @"source",
+                                  @"compile_options", @"function_constants", @"caller_image", @"loader_image"])
+                if (primary[k]) p[k] = primary[k];
+        }
+        NSMutableArray *colors = [NSMutableArray array];
+        @try {
+            for (NSUInteger i = 0; i < 8; i++) {
+                MTLRenderPipelineColorAttachmentDescriptor *ca = desc.colorAttachments[i];
+                if (!ca || ca.pixelFormat == MTLPixelFormatInvalid) continue;
+                [colors addObject:@{@"index": @(i), @"pixel_format": @((NSUInteger)ca.pixelFormat)}];
+            }
+        } @catch (NSException *ex) {}
+        NSMutableDictionary *pipe = [NSMutableDictionary dictionary];
+        pipe[@"color_attachments"] = colors;
+        pipe[@"depth_attachment_pixel_format"] = @((NSUInteger)desc.depthAttachmentPixelFormat);
+        pipe[@"stencil_attachment_pixel_format"] = @((NSUInteger)desc.stencilAttachmentPixelFormat);
+        pipe[@"raster_sample_count"] = @(desc.rasterSampleCount ?: 1);
+        pipe[@"rasterization_enabled"] = @YES;
+        pipe[@"payload_memory_length"] = @(desc.payloadMemoryLength);
+        pipe[@"max_total_threads_per_object_threadgroup"] = @(desc.maxTotalThreadsPerObjectThreadgroup);
+        pipe[@"max_total_threads_per_mesh_threadgroup"] = @(desc.maxTotalThreadsPerMeshThreadgroup);
+        p[@"pipeline"] = pipe;
+        set_prov(pso, p);
+    }
+}
 // --------------------------------------------------------------------------- function tables
 // Visible function tables: a table made from a pipeline
 // (newVisibleFunctionTableWithDescriptor:) keeps its size and the name of the linked function
@@ -5083,6 +5207,56 @@ static void hook_device_class(Class c) {
         LEAVE;
     });
 
+    // ---- render & mesh pipelines
+    HOOK(c, "newRenderPipelineStateWithDescriptor:error:", ^void *(id self, MTLRenderPipelineDescriptor *desc, void *err) {
+        ENTER(_n); CALLER;
+        void *r = ((IMP_oe)_o)(self, _s, desc, err);
+        if (outer && r) render_pso_created((__bridge id)r, desc, _img);
+        LEAVE; return r;
+    });
+    HOOK(c, "newRenderPipelineStateWithDescriptor:options:reflection:error:", ^void *(id self, MTLRenderPipelineDescriptor *desc, NSUInteger opt, void *refl, void *err) {
+        ENTER(_n); CALLER;
+        void *r = ((void *(*)(id, SEL, id, NSUInteger, void *, void *))_o)(self, _s, desc, opt, refl, err);
+        if (outer && r) render_pso_created((__bridge id)r, desc, _img);
+        LEAVE; return r;
+    });
+    HOOK(c, "newRenderPipelineStateWithDescriptor:completionHandler:", ^void(id self, MTLRenderPipelineDescriptor *desc, MTLNewRenderPipelineStateCompletionHandler h) {
+        ENTER(_n); CALLER;
+        MTLRenderPipelineDescriptor *dc = outer ? [desc copy] : nil;
+        MTLNewRenderPipelineStateCompletionHandler w = ^(id<MTLRenderPipelineState> p, NSError *e) {
+            if (p) render_pso_created(p, dc, _img);
+            AS_PROGRAM(h(p, e));
+        };
+        ((void (*)(id, SEL, id, id))_o)(self, _s, desc, outer ? w : h);
+        LEAVE;
+    });
+    HOOK(c, "newRenderPipelineStateWithDescriptor:options:completionHandler:", ^void(id self, MTLRenderPipelineDescriptor *desc, NSUInteger opt, MTLNewRenderPipelineStateWithReflectionCompletionHandler h) {
+        ENTER(_n); CALLER;
+        MTLRenderPipelineDescriptor *dc = outer ? [desc copy] : nil;
+        MTLNewRenderPipelineStateWithReflectionCompletionHandler w = ^(id<MTLRenderPipelineState> p, MTLRenderPipelineReflection *rf, NSError *e) {
+            if (p) render_pso_created(p, dc, _img);
+            AS_PROGRAM(h(p, rf, e));
+        };
+        ((void (*)(id, SEL, id, NSUInteger, id))_o)(self, _s, desc, opt, outer ? w : h);
+        LEAVE;
+    });
+    HOOK(c, "newRenderPipelineStateWithMeshDescriptor:options:reflection:error:", ^void *(id self, id desc, NSUInteger opt, void *refl, void *err) {
+        ENTER(_n); CALLER;
+        void *r = ((void *(*)(id, SEL, id, NSUInteger, void *, void *))_o)(self, _s, desc, opt, refl, err);
+        if (outer && r) mesh_pso_created((__bridge id)r, desc, _img);
+        LEAVE; return r;
+    });
+    HOOK(c, "newRenderPipelineStateWithMeshDescriptor:options:completionHandler:", ^void(id self, id desc, NSUInteger opt, MTLNewRenderPipelineStateWithReflectionCompletionHandler h) {
+        ENTER(_n); CALLER;
+        id dc = outer ? [desc copy] : nil;
+        MTLNewRenderPipelineStateWithReflectionCompletionHandler w = ^(id<MTLRenderPipelineState> p, MTLRenderPipelineReflection *rf, NSError *e) {
+            if (p) mesh_pso_created(p, dc, _img);
+            AS_PROGRAM(h(p, rf, e));
+        };
+        ((void (*)(id, SEL, id, NSUInteger, id))_o)(self, _s, desc, opt, outer ? w : h);
+        LEAVE;
+    });
+
     // ---- buffers (registry for GPU-pointer resolution) and heaps
     HOOK(c, "newBufferWithLength:options:", ^void *(id self, NSUInteger len, NSUInteger opt) {
         ENTER(_n);
@@ -5837,9 +6011,698 @@ static void recheck_snapshots(RecCB *s) {
     write_line(&g_meta, @{@"phase": @"cb-checked", @"cb": @(s->cbid)});
 }
 
-// An encoder whose work the recorder does not follow (render, acceleration structures, resource
-// state, ML) writes memory it cannot name: all memory is pending (is_dirty) until its command
-// buffer completes, and an opaque_pass event is emitted into the ordering trace.
+// --------------------------------------------------------------------------- render command encoder
+static void opaque_encoder(id cb, NSString *kind);
+
+@interface RecRenderEnc : NSObject {
+@public
+    id pso;
+    __weak id vbufs[MAXB];
+    NSUInteger voffs[MAXB];
+    NSUInteger vstrides[MAXB];
+    NSData *__strong vbytes[MAXB];
+    BOOL vnil[MAXB];
+    __weak id fbufs[MAXB];
+    NSUInteger foffs[MAXB];
+    NSData *__strong fbytes[MAXB];
+    BOOL fnil[MAXB];
+    __weak id obufs[MAXB];
+    NSUInteger ooffs[MAXB];
+    NSData *__strong obytes[MAXB];
+    BOOL onil[MAXB];
+    __weak id mbufs[MAXB];
+    NSUInteger moffs[MAXB];
+    NSData *__strong mbytes[MAXB];
+    BOOL mnil[MAXB];
+    BOOL hasTextures;
+    NSDictionary *passInfo;
+    BOOL hasViewport;
+    MTLViewport viewport;
+    BOOL hasCullMode;
+    NSUInteger cullMode;
+    BOOL hasWinding;
+    NSUInteger frontFacingWinding;
+    RecCB *cb;
+    __weak id cbObj;
+    long eid;
+    os_unfair_lock lock;
+}
+@end
+@implementation RecRenderEnc
+@end
+
+static const void *kRenderEnc = &kRenderEnc;
+
+static RecRenderEnc *render_enc_state(id enc) {
+    return enc ? objc_getAssociatedObject(enc, kRenderEnc) : nil;
+}
+
+static NSDictionary *render_pass_info(MTLRenderPassDescriptor *desc) {
+    NSMutableDictionary *info = [NSMutableDictionary dictionary];
+    NSMutableArray *colors = [NSMutableArray array];
+    NSUInteger w = 0, h = 0;
+    @try {
+        if ([desc respondsToSelector:@selector(renderTargetWidth)]) w = desc.renderTargetWidth;
+        if ([desc respondsToSelector:@selector(renderTargetHeight)]) h = desc.renderTargetHeight;
+        for (NSUInteger i = 0; i < 8; i++) {
+            MTLRenderPassColorAttachmentDescriptor *ca = desc.colorAttachments[i];
+            id<MTLTexture> tex = ca ? ca.texture : nil;
+            if (!tex) continue;
+            if (!w) w = tex.width;
+            if (!h) h = tex.height;
+            [colors addObject:@{
+                @"index": @(i),
+                @"pixel_format": @((NSUInteger)tex.pixelFormat),
+                @"width": @(tex.width),
+                @"height": @(tex.height),
+                @"sample_count": @(tex.sampleCount ?: 1),
+            }];
+        }
+        id<MTLTexture> dtex = desc.depthAttachment ? desc.depthAttachment.texture : nil;
+        if (dtex) {
+            if (!w) w = dtex.width;
+            if (!h) h = dtex.height;
+            info[@"depth_attachment"] = @{
+                @"pixel_format": @((NSUInteger)dtex.pixelFormat),
+                @"width": @(dtex.width),
+                @"height": @(dtex.height),
+                @"sample_count": @(dtex.sampleCount ?: 1),
+            };
+        }
+        id<MTLTexture> stex = desc.stencilAttachment ? desc.stencilAttachment.texture : nil;
+        if (stex) {
+            if (!w) w = stex.width;
+            if (!h) h = stex.height;
+            info[@"stencil_attachment"] = @{
+                @"pixel_format": @((NSUInteger)stex.pixelFormat),
+                @"width": @(stex.width),
+                @"height": @(stex.height),
+                @"sample_count": @(stex.sampleCount ?: 1),
+            };
+        }
+    } @catch (NSException *ex) {}
+    info[@"color_attachments"] = colors;
+    info[@"width"] = @(w ?: 64);
+    info[@"height"] = @(h ?: 64);
+    return info;
+}
+
+static NSDictionary *render_fn_for_json(NSDictionary *fn) {
+    if (!fn) return nil;
+    NSMutableDictionary *out = [NSMutableDictionary dictionary];
+    for (NSString *k in @[@"kernel", @"library_kind", @"library_path", @"compile_options",
+                          @"function_constants", @"caller_image", @"loader_image"])
+        if (fn[k]) out[k] = fn[k];
+    if ([fn[@"source"] isKindOfClass:[NSString class]]) put_source(out, fn[@"source"]);
+    return out;
+}
+
+static void render_snapshot_stage(id __weak *bufs, const NSUInteger *offs, const NSUInteger *strides,
+                                  NSData *__strong *bytes, const BOOL *nils,
+                                  RecCB *cb, long seq,
+                                  NSMutableArray *outBufs, NSMutableArray *outBytes,
+                                  NSMutableArray *outNils, NSMutableArray *touchedBufs) {
+    for (int i = 0; i < MAXB; i++) {
+        if (bytes[i]) {
+            NSMutableDictionary *bd = [@{
+                @"index": @(i),
+                @"data": [bytes[i] base64EncodedStringWithOptions:0],
+            } mutableCopy];
+            if (strides && strides[i] != NOSTRIDE) bd[@"attribute_stride"] = @(strides[i]);
+            [outBytes addObject:bd];
+            continue;
+        }
+        if (nils[i]) {
+            if (outNils) [outNils addObject:@(i)];
+            continue;
+        }
+        id<MTLBuffer> b = bufs[i];
+        if (!b) continue;
+        NSMutableDictionary *bd = binding_dict(b, i, offs[i], NULL, cb, seq);
+        if (strides && strides[i] != NOSTRIDE) bd[@"attribute_stride"] = @(strides[i]);
+        [outBufs addObject:bd];
+        [touchedBufs addObject:b];
+    }
+}
+
+static void record_render_draw(id enc, NSString *drawKind, NSUInteger primType,
+                               NSUInteger vStart, NSUInteger vCount, NSUInteger instCount,
+                               NSInteger baseVertex, NSUInteger baseInstance,
+                               NSUInteger indexCount, NSUInteger indexType,
+                               id<MTLBuffer> indexBuffer, NSUInteger indexOffset,
+                               MTLSize meshGrid, MTLSize objectTpt, MTLSize meshTpt) {
+    RecRenderEnc *e = render_enc_state(enc);
+    if (!e) return;
+    @autoreleasepool {
+        os_unfair_lock_lock(&e->lock);
+        NSDictionary *prov = get_prov(e->pso);
+        if (!prov) { os_unfair_lock_unlock(&e->lock); return; }
+        RecCB *cb = e->cb;
+        cb_active(cb);
+        long seq = atomic_fetch_add_explicit(&g_seq, 1, memory_order_acq_rel);
+
+        t_nosnap = NO;
+        t_waitpend = g_snapshot && (waits_pending() || enqueued_ahead(cb));
+        t_enc = nil;
+        t_copies = nil;
+
+        NSMutableArray *vBufs = [NSMutableArray array], *vByts = [NSMutableArray array], *vNils = [NSMutableArray array];
+        NSMutableArray *fBufs = [NSMutableArray array], *fByts = [NSMutableArray array];
+        NSMutableArray *oBufs = [NSMutableArray array], *oByts = [NSMutableArray array];
+        NSMutableArray *mBufs = [NSMutableArray array], *mByts = [NSMutableArray array], *mNils = [NSMutableArray array];
+        NSMutableArray *touched = [NSMutableArray array];
+
+        render_snapshot_stage(e->vbufs, e->voffs, e->vstrides, e->vbytes, e->vnil, cb, seq, vBufs, vByts, vNils, touched);
+        render_snapshot_stage(e->fbufs, e->foffs, NULL, e->fbytes, e->fnil, cb, seq, fBufs, fByts, nil, touched);
+        render_snapshot_stage(e->obufs, e->ooffs, NULL, e->obytes, e->onil, cb, seq, oBufs, oByts, nil, touched);
+        render_snapshot_stage(e->mbufs, e->moffs, NULL, e->mbytes, e->mnil, cb, seq, mBufs, mByts, mNils, touched);
+
+        NSMutableDictionary *idxBufDict = nil;
+        if (indexBuffer) {
+            idxBufDict = binding_dict(indexBuffer, -1, indexOffset, NULL, cb, seq);
+            [touched addObject:indexBuffer];
+        }
+
+        BOOL isMesh = [drawKind isEqualToString:@"mesh_threadgroups"] || [drawKind isEqualToString:@"mesh_threads"];
+        NSMutableDictionary *render = [NSMutableDictionary dictionary];
+        render[@"draw_kind"] = drawKind;
+        render[@"primitive_type"] = @(primType);
+        render[@"vertex_start"] = @(vStart);
+        render[@"vertex_count"] = @(vCount);
+        render[@"instance_count"] = @(instCount);
+        render[@"base_vertex"] = @(baseVertex);
+        render[@"base_instance"] = @(baseInstance);
+        if ([drawKind isEqualToString:@"indexed"]) {
+            render[@"index_count"] = @(indexCount);
+            render[@"index_type"] = @(indexType);
+            if (idxBufDict) render[@"index_buffer"] = idxBufDict;
+        }
+        if (isMesh) {
+            render[@"mesh_grid"] = size3(meshGrid);
+            render[@"object_tpt"] = size3(objectTpt);
+            render[@"mesh_tpt"] = size3(meshTpt);
+        }
+        NSDictionary *vf = render_fn_for_json(prov[@"vertex_function"]);
+        NSDictionary *ff = render_fn_for_json(prov[@"fragment_function"]);
+        NSDictionary *of = render_fn_for_json(prov[@"object_function"]);
+        NSDictionary *mf = render_fn_for_json(prov[@"mesh_function"]);
+        if (vf) render[@"vertex_function"] = vf;
+        if (ff) render[@"fragment_function"] = ff;
+        if (of) render[@"object_function"] = of;
+        if (mf) render[@"mesh_function"] = mf;
+        if (prov[@"vertex_descriptor"]) render[@"vertex_descriptor"] = prov[@"vertex_descriptor"];
+        if (prov[@"pipeline"]) render[@"pipeline"] = prov[@"pipeline"];
+        if (e->passInfo) render[@"pass"] = e->passInfo;
+        if (e->hasViewport) {
+            render[@"viewport"] = @{
+                @"originX": @(e->viewport.originX), @"originY": @(e->viewport.originY),
+                @"width": @(e->viewport.width), @"height": @(e->viewport.height),
+                @"znear": @(e->viewport.znear), @"zfar": @(e->viewport.zfar),
+            };
+        }
+        if (e->hasCullMode) render[@"cull_mode"] = @(e->cullMode);
+        if (e->hasWinding) render[@"front_facing_winding"] = @(e->frontFacingWinding);
+        if (e->hasTextures) render[@"has_textures"] = @YES;
+        render[@"vertex_buffers"] = vBufs;
+        render[@"vertex_bytes"] = vByts;
+        render[@"fragment_buffers"] = fBufs;
+        render[@"fragment_bytes"] = fByts;
+        render[@"object_buffers"] = oBufs;
+        render[@"object_bytes"] = oByts;
+        render[@"mesh_buffers"] = mBufs;
+        render[@"mesh_bytes"] = mByts;
+
+        NSMutableDictionary *d = [NSMutableDictionary dictionary];
+        d[@"stage"] = @"render";
+        d[@"kernel"] = prov[@"kernel"] ?: @"<unknown>";
+        d[@"library_kind"] = prov[@"library_kind"] ?: @"unknown";
+        d[@"library_path"] = prov[@"library_path"] ?: [NSNull null];
+        put_source(d, prov[@"source"]);
+        d[@"compile_options"] = prov[@"compile_options"] ?: @{};
+        d[@"function_constants"] = prov[@"function_constants"] ?: @{};
+        if (prov[@"caller_image"]) d[@"caller_image"] = prov[@"caller_image"];
+        if (prov[@"loader_image"]) d[@"loader_image"] = prov[@"loader_image"];
+        d[@"dispatch_kind"] = @"render";
+        if (isMesh) {
+            d[@"grid"] = size3(meshGrid);
+            d[@"threads_per_threadgroup"] = size3(meshTpt);
+        } else {
+            d[@"grid"] = @[@(vCount ?: indexCount), @(instCount ?: 1), @1];
+            d[@"threads_per_threadgroup"] = @[@1, @1, @1];
+        }
+        d[@"threadgroup_memory"] = @{};
+        d[@"buffers"] = isMesh ? mBufs : vBufs;
+        d[@"bytes_args"] = isMesh ? mByts : vByts;
+        NSMutableArray *primNils = isMesh ? mNils : vNils;
+        if (primNils.count) d[@"nil_buffers"] = primNils;
+        d[@"resources"] = @[];
+        d[@"pointer_fixups"] = @[];
+        d[@"origin"] = [NSString stringWithFormat:@"rec:pid=%d render",
+                        atomic_load_explicit(&g_pid, memory_order_relaxed)];
+        d[@"render"] = render;
+        d[@"seq"] = @(seq);
+        d[@"command_buffer"] = @(cb ? cb->cbid : 0);
+        d[@"fmt"] = @(atoi(MTLREC_FORMAT_VERSION));
+        os_unfair_lock_unlock(&e->lock);
+
+        write_line(&g_out, d);
+        if (cb) {
+            for (id<MTLBuffer> b in touched) touch(cb, b);
+        }
+    }
+}
+
+static void hook_render_encoder_class(Class c) {
+    if (!claim(@"renderencoder", c)) return;
+    HOOK(c, "setRenderPipelineState:", ^void(id self, id pso) {
+        ENTER(_n);
+        if (outer) {
+            RecRenderEnc *e = render_enc_state(self);
+            if (e) { os_unfair_lock_lock(&e->lock); e->pso = pso; os_unfair_lock_unlock(&e->lock); }
+        }
+        ((void (*)(id, SEL, id))_o)(self, _s, pso);
+        LEAVE;
+    });
+    // ---- vertex buffers / bytes
+    HOOK(c, "setVertexBuffer:offset:atIndex:", ^void(id self, id buf, NSUInteger off, NSUInteger idx) {
+        ENTER(_n);
+        if (outer) {
+            RecRenderEnc *e = render_enc_state(self);
+            if (e && idx < MAXB) {
+                os_unfair_lock_lock(&e->lock);
+                e->vbufs[idx] = buf; e->voffs[idx] = off; e->vstrides[idx] = NOSTRIDE;
+                e->vbytes[idx] = nil; e->vnil[idx] = (buf == nil);
+                os_unfair_lock_unlock(&e->lock);
+            }
+        }
+        ((void (*)(id, SEL, id, NSUInteger, NSUInteger))_o)(self, _s, buf, off, idx);
+        LEAVE;
+    });
+    HOOK(c, "setVertexBuffer:offset:attributeStride:atIndex:", ^void(id self, id buf, NSUInteger off, NSUInteger st, NSUInteger idx) {
+        ENTER(_n);
+        if (outer) {
+            RecRenderEnc *e = render_enc_state(self);
+            if (e && idx < MAXB) {
+                os_unfair_lock_lock(&e->lock);
+                e->vbufs[idx] = buf; e->voffs[idx] = off; e->vstrides[idx] = st;
+                e->vbytes[idx] = nil; e->vnil[idx] = (buf == nil);
+                os_unfair_lock_unlock(&e->lock);
+            }
+        }
+        ((void (*)(id, SEL, id, NSUInteger, NSUInteger, NSUInteger))_o)(self, _s, buf, off, st, idx);
+        LEAVE;
+    });
+    HOOK(c, "setVertexBufferOffset:atIndex:", ^void(id self, NSUInteger off, NSUInteger idx) {
+        ENTER(_n);
+        if (outer) {
+            RecRenderEnc *e = render_enc_state(self);
+            if (e && idx < MAXB) { os_unfair_lock_lock(&e->lock); e->voffs[idx] = off; os_unfair_lock_unlock(&e->lock); }
+        }
+        ((void (*)(id, SEL, NSUInteger, NSUInteger))_o)(self, _s, off, idx);
+        LEAVE;
+    });
+    HOOK(c, "setVertexBufferOffset:attributeStride:atIndex:", ^void(id self, NSUInteger off, NSUInteger st, NSUInteger idx) {
+        ENTER(_n);
+        if (outer) {
+            RecRenderEnc *e = render_enc_state(self);
+            if (e && idx < MAXB) {
+                os_unfair_lock_lock(&e->lock);
+                e->voffs[idx] = off; e->vstrides[idx] = st;
+                os_unfair_lock_unlock(&e->lock);
+            }
+        }
+        ((void (*)(id, SEL, NSUInteger, NSUInteger, NSUInteger))_o)(self, _s, off, st, idx);
+        LEAVE;
+    });
+    HOOK(c, "setVertexBuffers:offsets:withRange:", ^void(id self, const __unsafe_unretained id *bs, const NSUInteger *os, NSRange rg) {
+        ENTER(_n);
+        if (outer) {
+            RecRenderEnc *e = render_enc_state(self);
+            if (e) {
+                os_unfair_lock_lock(&e->lock);
+                for (NSUInteger i = 0; i < rg.length; i++) {
+                    NSUInteger idx = rg.location + i;
+                    if (idx < MAXB) {
+                        id b = bs ? bs[i] : nil;
+                        e->vbufs[idx] = b; e->voffs[idx] = os ? os[i] : 0; e->vstrides[idx] = NOSTRIDE;
+                        e->vbytes[idx] = nil; e->vnil[idx] = (b == nil);
+                    }
+                }
+                os_unfair_lock_unlock(&e->lock);
+            }
+        }
+        ((void (*)(id, SEL, const __unsafe_unretained id *, const NSUInteger *, NSRange))_o)(self, _s, bs, os, rg);
+        LEAVE;
+    });
+    HOOK(c, "setVertexBytes:length:atIndex:", ^void(id self, const void *p, NSUInteger len, NSUInteger idx) {
+        ENTER(_n);
+        if (outer) {
+            RecRenderEnc *e = render_enc_state(self);
+            if (e && idx < MAXB) {
+                NSData *data = (p && len) ? [NSData dataWithBytes:p length:len] : [NSData data];
+                os_unfair_lock_lock(&e->lock);
+                e->vbufs[idx] = nil; e->voffs[idx] = 0; e->vstrides[idx] = NOSTRIDE;
+                e->vbytes[idx] = data; e->vnil[idx] = NO;
+                os_unfair_lock_unlock(&e->lock);
+            }
+        }
+        ((void (*)(id, SEL, const void *, NSUInteger, NSUInteger))_o)(self, _s, p, len, idx);
+        LEAVE;
+    });
+    HOOK(c, "setVertexBytes:length:attributeStride:atIndex:", ^void(id self, const void *p, NSUInteger len, NSUInteger st, NSUInteger idx) {
+        ENTER(_n);
+        if (outer) {
+            RecRenderEnc *e = render_enc_state(self);
+            if (e && idx < MAXB) {
+                NSData *data = (p && len) ? [NSData dataWithBytes:p length:len] : [NSData data];
+                os_unfair_lock_lock(&e->lock);
+                e->vbufs[idx] = nil; e->voffs[idx] = 0; e->vstrides[idx] = st;
+                e->vbytes[idx] = data; e->vnil[idx] = NO;
+                os_unfair_lock_unlock(&e->lock);
+            }
+        }
+        ((void (*)(id, SEL, const void *, NSUInteger, NSUInteger, NSUInteger))_o)(self, _s, p, len, st, idx);
+        LEAVE;
+    });
+    // ---- fragment buffers / bytes
+    HOOK(c, "setFragmentBuffer:offset:atIndex:", ^void(id self, id buf, NSUInteger off, NSUInteger idx) {
+        ENTER(_n);
+        if (outer) {
+            RecRenderEnc *e = render_enc_state(self);
+            if (e && idx < MAXB) {
+                os_unfair_lock_lock(&e->lock);
+                e->fbufs[idx] = buf; e->foffs[idx] = off;
+                e->fbytes[idx] = nil; e->fnil[idx] = (buf == nil);
+                os_unfair_lock_unlock(&e->lock);
+            }
+        }
+        ((void (*)(id, SEL, id, NSUInteger, NSUInteger))_o)(self, _s, buf, off, idx);
+        LEAVE;
+    });
+    HOOK(c, "setFragmentBufferOffset:atIndex:", ^void(id self, NSUInteger off, NSUInteger idx) {
+        ENTER(_n);
+        if (outer) {
+            RecRenderEnc *e = render_enc_state(self);
+            if (e && idx < MAXB) { os_unfair_lock_lock(&e->lock); e->foffs[idx] = off; os_unfair_lock_unlock(&e->lock); }
+        }
+        ((void (*)(id, SEL, NSUInteger, NSUInteger))_o)(self, _s, off, idx);
+        LEAVE;
+    });
+    HOOK(c, "setFragmentBuffers:offsets:withRange:", ^void(id self, const __unsafe_unretained id *bs, const NSUInteger *os, NSRange rg) {
+        ENTER(_n);
+        if (outer) {
+            RecRenderEnc *e = render_enc_state(self);
+            if (e) {
+                os_unfair_lock_lock(&e->lock);
+                for (NSUInteger i = 0; i < rg.length; i++) {
+                    NSUInteger idx = rg.location + i;
+                    if (idx < MAXB) {
+                        id b = bs ? bs[i] : nil;
+                        e->fbufs[idx] = b; e->foffs[idx] = os ? os[i] : 0;
+                        e->fbytes[idx] = nil; e->fnil[idx] = (b == nil);
+                    }
+                }
+                os_unfair_lock_unlock(&e->lock);
+            }
+        }
+        ((void (*)(id, SEL, const __unsafe_unretained id *, const NSUInteger *, NSRange))_o)(self, _s, bs, os, rg);
+        LEAVE;
+    });
+    HOOK(c, "setFragmentBytes:length:atIndex:", ^void(id self, const void *p, NSUInteger len, NSUInteger idx) {
+        ENTER(_n);
+        if (outer) {
+            RecRenderEnc *e = render_enc_state(self);
+            if (e && idx < MAXB) {
+                NSData *data = (p && len) ? [NSData dataWithBytes:p length:len] : [NSData data];
+                os_unfair_lock_lock(&e->lock);
+                e->fbufs[idx] = nil; e->foffs[idx] = 0;
+                e->fbytes[idx] = data; e->fnil[idx] = NO;
+                os_unfair_lock_unlock(&e->lock);
+            }
+        }
+        ((void (*)(id, SEL, const void *, NSUInteger, NSUInteger))_o)(self, _s, p, len, idx);
+        LEAVE;
+    });
+    // ---- object buffers / bytes
+    HOOK(c, "setObjectBuffer:offset:atIndex:", ^void(id self, id buf, NSUInteger off, NSUInteger idx) {
+        ENTER(_n);
+        if (outer) {
+            RecRenderEnc *e = render_enc_state(self);
+            if (e && idx < MAXB) {
+                os_unfair_lock_lock(&e->lock);
+                e->obufs[idx] = buf; e->ooffs[idx] = off;
+                e->obytes[idx] = nil; e->onil[idx] = (buf == nil);
+                os_unfair_lock_unlock(&e->lock);
+            }
+        }
+        ((void (*)(id, SEL, id, NSUInteger, NSUInteger))_o)(self, _s, buf, off, idx);
+        LEAVE;
+    });
+    HOOK(c, "setObjectBufferOffset:atIndex:", ^void(id self, NSUInteger off, NSUInteger idx) {
+        ENTER(_n);
+        if (outer) {
+            RecRenderEnc *e = render_enc_state(self);
+            if (e && idx < MAXB) { os_unfair_lock_lock(&e->lock); e->ooffs[idx] = off; os_unfair_lock_unlock(&e->lock); }
+        }
+        ((void (*)(id, SEL, NSUInteger, NSUInteger))_o)(self, _s, off, idx);
+        LEAVE;
+    });
+    HOOK(c, "setObjectBuffers:offsets:withRange:", ^void(id self, const __unsafe_unretained id *bs, const NSUInteger *os, NSRange rg) {
+        ENTER(_n);
+        if (outer) {
+            RecRenderEnc *e = render_enc_state(self);
+            if (e) {
+                os_unfair_lock_lock(&e->lock);
+                for (NSUInteger i = 0; i < rg.length; i++) {
+                    NSUInteger idx = rg.location + i;
+                    if (idx < MAXB) {
+                        id b = bs ? bs[i] : nil;
+                        e->obufs[idx] = b; e->ooffs[idx] = os ? os[i] : 0;
+                        e->obytes[idx] = nil; e->onil[idx] = (b == nil);
+                    }
+                }
+                os_unfair_lock_unlock(&e->lock);
+            }
+        }
+        ((void (*)(id, SEL, const __unsafe_unretained id *, const NSUInteger *, NSRange))_o)(self, _s, bs, os, rg);
+        LEAVE;
+    });
+    HOOK(c, "setObjectBytes:length:atIndex:", ^void(id self, const void *p, NSUInteger len, NSUInteger idx) {
+        ENTER(_n);
+        if (outer) {
+            RecRenderEnc *e = render_enc_state(self);
+            if (e && idx < MAXB) {
+                NSData *data = (p && len) ? [NSData dataWithBytes:p length:len] : [NSData data];
+                os_unfair_lock_lock(&e->lock);
+                e->obufs[idx] = nil; e->ooffs[idx] = 0;
+                e->obytes[idx] = data; e->onil[idx] = NO;
+                os_unfair_lock_unlock(&e->lock);
+            }
+        }
+        ((void (*)(id, SEL, const void *, NSUInteger, NSUInteger))_o)(self, _s, p, len, idx);
+        LEAVE;
+    });
+    // ---- mesh buffers / bytes
+    HOOK(c, "setMeshBuffer:offset:atIndex:", ^void(id self, id buf, NSUInteger off, NSUInteger idx) {
+        ENTER(_n);
+        if (outer) {
+            RecRenderEnc *e = render_enc_state(self);
+            if (e && idx < MAXB) {
+                os_unfair_lock_lock(&e->lock);
+                e->mbufs[idx] = buf; e->moffs[idx] = off;
+                e->mbytes[idx] = nil; e->mnil[idx] = (buf == nil);
+                os_unfair_lock_unlock(&e->lock);
+            }
+        }
+        ((void (*)(id, SEL, id, NSUInteger, NSUInteger))_o)(self, _s, buf, off, idx);
+        LEAVE;
+    });
+    HOOK(c, "setMeshBufferOffset:atIndex:", ^void(id self, NSUInteger off, NSUInteger idx) {
+        ENTER(_n);
+        if (outer) {
+            RecRenderEnc *e = render_enc_state(self);
+            if (e && idx < MAXB) { os_unfair_lock_lock(&e->lock); e->moffs[idx] = off; os_unfair_lock_unlock(&e->lock); }
+        }
+        ((void (*)(id, SEL, NSUInteger, NSUInteger))_o)(self, _s, off, idx);
+        LEAVE;
+    });
+    HOOK(c, "setMeshBuffers:offsets:withRange:", ^void(id self, const __unsafe_unretained id *bs, const NSUInteger *os, NSRange rg) {
+        ENTER(_n);
+        if (outer) {
+            RecRenderEnc *e = render_enc_state(self);
+            if (e) {
+                os_unfair_lock_lock(&e->lock);
+                for (NSUInteger i = 0; i < rg.length; i++) {
+                    NSUInteger idx = rg.location + i;
+                    if (idx < MAXB) {
+                        id b = bs ? bs[i] : nil;
+                        e->mbufs[idx] = b; e->moffs[idx] = os ? os[i] : 0;
+                        e->mbytes[idx] = nil; e->mnil[idx] = (b == nil);
+                    }
+                }
+                os_unfair_lock_unlock(&e->lock);
+            }
+        }
+        ((void (*)(id, SEL, const __unsafe_unretained id *, const NSUInteger *, NSRange))_o)(self, _s, bs, os, rg);
+        LEAVE;
+    });
+    HOOK(c, "setMeshBytes:length:atIndex:", ^void(id self, const void *p, NSUInteger len, NSUInteger idx) {
+        ENTER(_n);
+        if (outer) {
+            RecRenderEnc *e = render_enc_state(self);
+            if (e && idx < MAXB) {
+                NSData *data = (p && len) ? [NSData dataWithBytes:p length:len] : [NSData data];
+                os_unfair_lock_lock(&e->lock);
+                e->mbufs[idx] = nil; e->moffs[idx] = 0;
+                e->mbytes[idx] = data; e->mnil[idx] = NO;
+                os_unfair_lock_unlock(&e->lock);
+            }
+        }
+        ((void (*)(id, SEL, const void *, NSUInteger, NSUInteger))_o)(self, _s, p, len, idx);
+        LEAVE;
+    });
+    // ---- textures (marks render draw inexact if unrecorded textures are bound)
+    static const char *const texSels[] = {
+        "setVertexTexture:atIndex:", "setFragmentTexture:atIndex:",
+        "setObjectTexture:atIndex:", "setMeshTexture:atIndex:",
+    };
+    for (size_t i = 0; i < 4; i++) {
+        HOOK(c, texSels[i], ^void(id self, id tex, NSUInteger idx) {
+            ENTER(_n);
+            if (outer && tex) {
+                RecRenderEnc *e = render_enc_state(self);
+                if (e) { os_unfair_lock_lock(&e->lock); e->hasTextures = YES; os_unfair_lock_unlock(&e->lock); }
+            }
+            ((void (*)(id, SEL, id, NSUInteger))_o)(self, _s, tex, idx);
+            LEAVE;
+        });
+    }
+    // ---- viewport & raster state
+    HOOK(c, "setViewport:", ^void(id self, MTLViewport vp) {
+        ENTER(_n);
+        if (outer) {
+            RecRenderEnc *e = render_enc_state(self);
+            if (e) {
+                os_unfair_lock_lock(&e->lock);
+                e->viewport = vp; e->hasViewport = YES;
+                os_unfair_lock_unlock(&e->lock);
+            }
+        }
+        ((void (*)(id, SEL, MTLViewport))_o)(self, _s, vp);
+        LEAVE;
+    });
+    HOOK(c, "setCullMode:", ^void(id self, NSUInteger mode) {
+        ENTER(_n);
+        if (outer) {
+            RecRenderEnc *e = render_enc_state(self);
+            if (e) {
+                os_unfair_lock_lock(&e->lock);
+                e->cullMode = mode; e->hasCullMode = YES;
+                os_unfair_lock_unlock(&e->lock);
+            }
+        }
+        ((void (*)(id, SEL, NSUInteger))_o)(self, _s, mode);
+        LEAVE;
+    });
+    HOOK(c, "setFrontFacingWinding:", ^void(id self, NSUInteger winding) {
+        ENTER(_n);
+        if (outer) {
+            RecRenderEnc *e = render_enc_state(self);
+            if (e) {
+                os_unfair_lock_lock(&e->lock);
+                e->frontFacingWinding = winding; e->hasWinding = YES;
+                os_unfair_lock_unlock(&e->lock);
+            }
+        }
+        ((void (*)(id, SEL, NSUInteger))_o)(self, _s, winding);
+        LEAVE;
+    });
+    // ---- draw calls
+    HOOK(c, "drawPrimitives:vertexStart:vertexCount:", ^void(id self, NSUInteger ptype, NSUInteger vstart, NSUInteger vcount) {
+        ENTER(_n);
+        if (outer) record_render_draw(self, @"primitives", ptype, vstart, vcount, 1, 0, 0, 0, 0, nil, 0,
+                                      MTLSizeMake(0, 0, 0), MTLSizeMake(0, 0, 0), MTLSizeMake(0, 0, 0));
+        ((void (*)(id, SEL, NSUInteger, NSUInteger, NSUInteger))_o)(self, _s, ptype, vstart, vcount);
+        LEAVE;
+    });
+    HOOK(c, "drawPrimitives:vertexStart:vertexCount:instanceCount:", ^void(id self, NSUInteger ptype, NSUInteger vstart, NSUInteger vcount, NSUInteger icount) {
+        ENTER(_n);
+        if (outer) record_render_draw(self, @"primitives", ptype, vstart, vcount, icount, 0, 0, 0, 0, nil, 0,
+                                      MTLSizeMake(0, 0, 0), MTLSizeMake(0, 0, 0), MTLSizeMake(0, 0, 0));
+        ((void (*)(id, SEL, NSUInteger, NSUInteger, NSUInteger, NSUInteger))_o)(self, _s, ptype, vstart, vcount, icount);
+        LEAVE;
+    });
+    HOOK(c, "drawPrimitives:vertexStart:vertexCount:instanceCount:baseInstance:", ^void(id self, NSUInteger ptype, NSUInteger vstart, NSUInteger vcount, NSUInteger icount, NSUInteger binst) {
+        ENTER(_n);
+        if (outer) record_render_draw(self, @"primitives", ptype, vstart, vcount, icount, 0, binst, 0, 0, nil, 0,
+                                      MTLSizeMake(0, 0, 0), MTLSizeMake(0, 0, 0), MTLSizeMake(0, 0, 0));
+        ((void (*)(id, SEL, NSUInteger, NSUInteger, NSUInteger, NSUInteger, NSUInteger))_o)(self, _s, ptype, vstart, vcount, icount, binst);
+        LEAVE;
+    });
+    HOOK(c, "drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:", ^void(id self, NSUInteger ptype, NSUInteger icount, NSUInteger itype, id<MTLBuffer> ibuf, NSUInteger ioff) {
+        ENTER(_n);
+        if (outer) record_render_draw(self, @"indexed", ptype, 0, 0, 1, 0, 0, icount, itype, ibuf, ioff,
+                                      MTLSizeMake(0, 0, 0), MTLSizeMake(0, 0, 0), MTLSizeMake(0, 0, 0));
+        ((void (*)(id, SEL, NSUInteger, NSUInteger, NSUInteger, id, NSUInteger))_o)(self, _s, ptype, icount, itype, ibuf, ioff);
+        LEAVE;
+    });
+    HOOK(c, "drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:instanceCount:", ^void(id self, NSUInteger ptype, NSUInteger icount, NSUInteger itype, id<MTLBuffer> ibuf, NSUInteger ioff, NSUInteger inst) {
+        ENTER(_n);
+        if (outer) record_render_draw(self, @"indexed", ptype, 0, 0, inst, 0, 0, icount, itype, ibuf, ioff,
+                                      MTLSizeMake(0, 0, 0), MTLSizeMake(0, 0, 0), MTLSizeMake(0, 0, 0));
+        ((void (*)(id, SEL, NSUInteger, NSUInteger, NSUInteger, id, NSUInteger, NSUInteger))_o)(self, _s, ptype, icount, itype, ibuf, ioff, inst);
+        LEAVE;
+    });
+    HOOK(c, "drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:instanceCount:baseVertex:baseInstance:", ^void(id self, NSUInteger ptype, NSUInteger icount, NSUInteger itype, id<MTLBuffer> ibuf, NSUInteger ioff, NSUInteger inst, NSInteger bvert, NSUInteger binst) {
+        ENTER(_n);
+        if (outer) record_render_draw(self, @"indexed", ptype, 0, 0, inst, bvert, binst, icount, itype, ibuf, ioff,
+                                      MTLSizeMake(0, 0, 0), MTLSizeMake(0, 0, 0), MTLSizeMake(0, 0, 0));
+        ((void (*)(id, SEL, NSUInteger, NSUInteger, NSUInteger, id, NSUInteger, NSUInteger, NSInteger, NSUInteger))_o)(self, _s, ptype, icount, itype, ibuf, ioff, inst, bvert, binst);
+        LEAVE;
+    });
+    HOOK(c, "drawMeshThreadgroups:threadsPerObjectThreadgroup:threadsPerMeshThreadgroup:", ^void(id self, MTLSize g, MTLSize ot, MTLSize mt) {
+        ENTER(_n);
+        if (outer) record_render_draw(self, @"mesh_threadgroups", 0, 0, 0, 1, 0, 0, 0, 0, nil, 0, g, ot, mt);
+        ((void (*)(id, SEL, MTLSize, MTLSize, MTLSize))_o)(self, _s, g, ot, mt);
+        LEAVE;
+    });
+    HOOK(c, "drawMeshThreads:threadsPerObjectThreadgroup:threadsPerMeshThreadgroup:", ^void(id self, MTLSize g, MTLSize ot, MTLSize mt) {
+        ENTER(_n);
+        if (outer) record_render_draw(self, @"mesh_threads", 0, 0, 0, 1, 0, 0, 0, 0, nil, 0, g, ot, mt);
+        ((void (*)(id, SEL, MTLSize, MTLSize, MTLSize))_o)(self, _s, g, ot, mt);
+        LEAVE;
+    });
+    HOOK(c, "endEncoding", ^void(id self) {
+        ENTER(_n);
+        if (outer) {
+            RecRenderEnc *e = render_enc_state(self);
+            if (e) {
+                id cbObj = e->cbObj;
+                if (cbObj) opaque_encoder(cbObj, @"render");
+            }
+        }
+        ((void (*)(id, SEL))_o)(self, _s);
+        LEAVE;
+    });
+}
+
+static void render_encoder_created(id enc, id cb, id desc) {
+    if (!enc) return;
+    RecRenderEnc *e = [RecRenderEnc new];
+    e->cb = cb_state(cb);
+    e->cbObj = cb;
+    LOCK; e->eid = ++g_objid; UNLOCK;
+    e->lock = OS_UNFAIR_LOCK_INIT;
+    for (int i = 0; i < MAXB; i++) e->vstrides[i] = NOSTRIDE;
+    if ([desc isKindOfClass:[MTLRenderPassDescriptor class]])
+        e->passInfo = render_pass_info((MTLRenderPassDescriptor *)desc);
+    objc_setAssociatedObject(enc, kRenderEnc, e, OBJC_ASSOCIATION_RETAIN);
+    hook_render_encoder_class(object_getClass(enc));
+}
+
+// An encoder whose work the recorder does not follow (parallel render, acceleration structures,
+// resource state, ML) writes memory it cannot name: all memory is pending (is_dirty) until its
+// command buffer completes, and an opaque_pass event is emitted into the ordering trace.
 static void opaque_encoder(id cb, NSString *kind) {
     RecCB *s = cb_state(cb);
     uint64_t cbid = s ? s->cbid : 0;
@@ -5853,10 +6716,16 @@ static void hook_cb_class(Class c) {
     if (!claim(@"commandbuffer", c)) return;
     static const char *const opaque0[] = {"accelerationStructureCommandEncoder", "resourceStateCommandEncoder"};
     static const char *const opaque0k[] = {"accel", "resource_state"};
-    static const char *const opaque1[] = {"renderCommandEncoderWithDescriptor:",
+    static const char *const opaque1[] = {
         "parallelRenderCommandEncoderWithDescriptor:", "accelerationStructureCommandEncoderWithDescriptor:",
         "resourceStateCommandEncoderWithDescriptor:"};
-    static const char *const opaque1k[] = {"render", "parallel_render", "accel", "resource_state"};
+    static const char *const opaque1k[] = {"parallel_render", "accel", "resource_state"};
+    HOOK(c, "renderCommandEncoderWithDescriptor:", ^void *(id self, id desc) {
+        ENTER(_n);
+        void *r = ((IMP_oo)_o)(self, _s, desc);
+        if (outer && r) render_encoder_created((__bridge id)r, self, desc);
+        LEAVE; return r;
+    });
     for (size_t i = 0; i < 2; i++) {
         NSString *kind = [NSString stringWithUTF8String:opaque0k[i]];
         HOOK(c, opaque0[i], ^void *(id self) {
@@ -5869,7 +6738,7 @@ static void hook_cb_class(Class c) {
             LEAVE; return r;
         });
     }
-    for (size_t i = 0; i < 4; i++) {
+    for (size_t i = 0; i < 3; i++) {
         NSString *kind = [NSString stringWithUTF8String:opaque1k[i]];
         HOOK(c, opaque1[i], ^void *(id self, id desc) {
             ENTER(_n);

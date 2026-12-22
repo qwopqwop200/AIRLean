@@ -134,12 +134,17 @@ def valMatches (m : String) : List ValMatch :=
       | none => go f rest
   go (m.length + 1) m.toList
 
-/-- `_FUNCTION_RE.search` / `live._KERNEL`: the compute or kernel function a message names:
-either `(?:executing|used in) (?:compute|kernel) function:? "([^"]+)"` anywhere, or a line
-starting with `(?:compute|kernel) function: "([^"]+)"` (Metal 4 tensor validation format). -/
+/-- `_FUNCTION_RE.search` / `live._KERNEL`: the shader function a message names:
+either `(?:executing|used in) (?:compute|kernel|vertex|fragment|mesh|object) function:? "([^"]+)"`
+anywhere, or a line starting with
+`(?:compute|kernel|vertex|fragment|mesh|object) function: "([^"]+)"` (Metal 4 tensor validation format). -/
 def functionOf (m : String) : Option String :=
+  let stageNames : List String :=
+    ["compute", "kernel", "vertex", "fragment", "mesh", "object"]
+  let stageFn (suffix : String) (cs : List Char) : Option (List Char) :=
+    stageNames.findSome? fun st => lit (st ++ suffix) cs
   let quotedFn (cs : List Char) : Option String := do
-    let cs ← (lit "compute function" cs).orElse fun _ => lit "kernel function" cs
+    let cs ← stageFn " function" cs
     let cs := (lit ":" cs).getD cs
     let cs ← lit " \"" cs
     let (name, cs) ← plus (· != '"') cs
@@ -149,7 +154,7 @@ def functionOf (m : String) : Option String :=
     let cs ← (lit "executing " cs).orElse fun _ => lit "used in " cs
     quotedFn cs
   let lineFn (cs : List Char) : Option String := do
-    let cs ← (lit "compute function: \"" cs).orElse fun _ => lit "kernel function: \"" cs
+    let cs ← stageFn " function: \"" cs
     let (name, cs) ← plus (· != '"') cs
     let _ ← lit "\"" cs
     pure (String.ofList name)
@@ -196,8 +201,8 @@ def parseValidation (msgs : List String) : List Report := Id.run do
       continue
     last := []
     let fn := functionOf m
-    if (contains m "Stack Overflow executing compute function" ||
-        contains m "Stack Overflow executing kernel function") && !seen.contains "stack" then
+    if (["compute", "kernel", "vertex", "fragment", "mesh", "object"].any fun st =>
+        contains m s!"Stack Overflow executing {st} function") && !seen.contains "stack" then
       seen := "stack" :: seen
       out := out.push { op := "stack", space := "", offset := none, address := none, function := fn,
                         frame := none }

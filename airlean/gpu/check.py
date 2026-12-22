@@ -53,10 +53,11 @@ class GpuCheck:
     outputs: dict = field(default_factory=dict)  # plain-run outputs (only with keep_outputs)
 
 
-_STACK_RE = re.compile(r"Stack Overflow executing (?:compute|kernel) function")
+_STACK_RE = re.compile(r"Stack Overflow executing (?:compute|kernel|vertex|fragment|mesh|object) function")
 _TENSOR_ALIGN_RE = re.compile(r"Tensor [^\n]*? is not aligned to \d+ bytes?")
 _FUNCTION_RE = re.compile(
-    r'(?:(?:executing|used in) (?:compute|kernel) function:?|(?:^|\n)(?:compute|kernel) function:) "([^"]+)"')
+    r'(?:(?:executing|used in) (?:compute|kernel|vertex|fragment|mesh|object) function:?'
+    r'|(?:^|\n)(?:compute|kernel|vertex|fragment|mesh|object) function:) "([^"]+)"')
 
 
 _FRAME_RE = re.compile(r"^\* frame #0: .*? - (.+?):(\d+)(?::\d+)?$")
@@ -150,10 +151,16 @@ _UNPARSED = dict(op="?", space="?", offset=None, address=None, function=None, fr
 
 
 def about(v: dict, d: Dispatch) -> bool:
-    """Whether validation report v can be about launch d: it names d's kernel or no function.
+    """Whether validation report v can be about launch d: it names d's kernel (or any shader
+    function in a render pipeline) or no function.
     A warm worker's report of an earlier replay that the layer wrote late (ValidationWorker)
     names that replay's kernel."""
-    return v["function"] in (None, d.kernel)
+    from airlean.gpu.render_replay import is_render_dispatch, render_function_names
+    if v["function"] is None or v["function"] == d.kernel:
+        return True
+    if is_render_dispatch(d):
+        return v["function"] in render_function_names(d)
+    return False
 
 
 def finding_kind(op: str) -> str:
@@ -426,6 +433,9 @@ def chained_inputs(state: dict, d: Dispatch) -> tuple:
     and whether all of them are known. The bytes of one buffer are copied once and its bindings
     get memoryviews into them: llama.cpp binds one large buffer at several offsets of a launch,
     each binding reaching the buffer's end."""
+    from airlean.gpu.render_replay import is_render_dispatch, render_inputs_exact
+    if is_render_dispatch(d):
+        return {}, render_inputs_exact(d)
     def chained(bid):
         return state.get((d.pid, d.epoch, d.command_buffer, bid)) if bid else None
     want = [(b.index, b) for b in d.buffers if not b.exact()]
@@ -589,6 +599,9 @@ def not_replayable(d: Dispatch) -> str:
     dispatches of a pipeline whose code the recording names (source, or a metallib by path: for
     Apple code the metallib under /System/, by function name and constants) and whose linked
     functions, function tables and textures it can rebuild (the recorder marks those it cannot)."""
+    from airlean.gpu.render_replay import is_render_dispatch, render_not_replayable
+    if is_render_dispatch(d):
+        return render_not_replayable(d)
     if d.dispatch_kind not in ("threads", "threadgroups"):
         return f"dispatch kind {d.dispatch_kind}"
     if "(unsupported)" in d.origin:
@@ -626,6 +639,9 @@ def _may_form_pointers(d: Dispatch) -> bool:
 def _writable_indices(d: Dispatch, code=None) -> set[int] | None:
     """Binding indices of `d` that the kernel may modify (or alias a writable buffer), from
     Lean's `HazardAir` binding modes; None when unknown (read back every binding conservatively)."""
+    from airlean.gpu.render_replay import is_render_dispatch
+    if is_render_dispatch(d):
+        return None
     if code is not None or (d.extra or {}).get("textures") or (d.extra or {}).get("linked_functions") \
             or (d.extra or {}).get("acceleration_structures"):
         return None
@@ -760,11 +776,15 @@ def replay_view(d: Dispatch) -> tuple:
 def validation_reports(d: Dispatch, val, exact: bool) -> list:
     """The reports of validation replay `val` of `d` with their finding kind and tier
     (validation_findings), decided by verdictcheck (Verdict.parseValidation, validationTier)."""
+    from airlean.gpu.render_replay import is_render_dispatch, render_function_names
     msgs = val.validation_messages
     addressed = any(v["address"] is not None for v in _parse_validation(msgs))
+    is_render = is_render_dispatch(d)
     req = {"op": "validation", "messages": msgs, "kernel": d.kernel, "exact": exact,
            "late": bool(val.late), "sure": replay_view(d)[1],
-           "may_form_pointers": _may_form_pointers(d) if addressed else None}
+           "may_form_pointers": (None if is_render else _may_form_pointers(d)) if addressed else None}
+    if is_render:
+        req["functions"] = render_function_names(d)
     return verdict.decide(f"stage A's validation reports of {d.kernel}", req)["reports"]
 
 
