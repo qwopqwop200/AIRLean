@@ -9,8 +9,8 @@ Semantic Versioning ([compatibility & stability policy](docs/compat.md#stability
 
 ### Added
 
-- **Expanded mechanized Lean 4 proofs** — `lean/AxiomAudit.lean` now audits `1,040` listed theorems
-  (up from `918`) and `63,105` library constants across `296` `.lean` files (~213k lines) using
+- **Expanded mechanized Lean 4 proofs** — `lean/AxiomAudit.lean` now audits `1,043` listed theorems
+  (up from `918`) and `63,177` library constants across `296` `.lean` files (~213k lines) using
   only Lean's three standard axioms (`propext`, `Classical.choice`, `Quot.sound`):
   - Stage C symbolic query soundness (`lean/AIRLean/Symb/TabSound.lean`)
   - Monitor and Stage B finder bridge proofs (`lean/AIRLean/Sem/FinderBridgeSound.lean`)

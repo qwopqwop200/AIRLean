@@ -965,6 +965,9 @@ end AxiomAudit
   AIRLean.Sem.TensorProof.frag_bounds
   AIRLean.Sem.TensorProof.index_injective
   AIRLean.Sem.TensorProof.coopCoord_injective
+  AIRLean.Sem.TensorProof.fragNax_injective
+  AIRLean.Sem.TensorProof.fragNax_bounds
+  AIRLean.Sem.TensorProof.coopCoordNax_injective
   AIRLean.Sem.TensorProof.slice_positiveStrided
   AIRLean.Sem.TensorProof.slice_inBounds_parent
   AIRLean.Sem.TensorProof.elemOff_addCoord

@@ -283,9 +283,9 @@ open AIRLean.Sem.Tensor
 
 def test_tensor_xcode273_v3_end_to_end_air_and_ext_flag_guard(tmp_path):
     """End-to-end Lean finder execution on Xcode 27.3 `_v3` matmul2d AIR:
-    zeroed `__matmul2d_ext` runs cleanly and detects downstream OOB (DEFINITE on non-NAX),
-    under NAX `cT.store` stops conservatively on inexact lane layout (zero false positives),
-    and any non-zero extension flag byte stops conservatively."""
+    zeroed `__matmul2d_ext` runs cleanly and detects downstream OOB (`DEFINITE` on both non-NAX
+    8x8 and NAX 16x16 for measured `u8×u8→i32`), while any non-zero extension flag byte stops
+    conservatively."""
     import numpy as np
     from test_sem_ir import mod
 
@@ -391,10 +391,158 @@ declare void @air.wg.barrier(i32, i32)
     assert any(f.kind == "oob-write" and f.tier == DEFINITE for f in r_ok.findings), r_ok.findings
 
     r_nax = run_dispatch(ll_ok, d, options=SemOptions(ftz=True, nax=True))
-    assert r_nax.unsupported and "inexact address" in r_nax.unsupported, r_nax
-    assert r_nax.findings == [], r_nax.findings
+    assert not r_nax.unsupported, r_nax.unsupported
+    assert any(f.kind == "oob-write" and f.tier == DEFINITE for f in r_nax.findings), r_nax.findings
 
     ll_ext = tmp_path / "mm_v3_ext.ll"
     ll_ext.write_text(_v3_air(ext_byte1=1))
     r_ext = run_dispatch(ll_ext, d, options=SemOptions(ftz=True, nax=False))
     assert r_ext.unsupported and "non-default extension flag" in r_ext.unsupported, r_ext
+
+
+def test_tensor_nax_16x16_coop_and_conv_layouts_exact():
+    """Verify M5 Pro (Apple10) NAX 16x16 `layoutNax` and `convLayoutNax` formulas, dtype gating
+    (`f16`/`bf16->f32` = 16x16 NAX, `f32->f32` = 8x8 Apple9, unmeasured = fail-closed), and idle
+    SIMD groups (`64x32` over 8 SIMD groups)."""
+    lean_code = """
+import AIRLean.Sem.Tensor
+open AIRLean.Sem.Tensor
+#eval
+  let okMode :=
+    -- All 13 measured matmul2d destination dtype triples on Apple10 NAX:
+    naxLayoutMode true 2 .f16 .f16 .f32 == .tile16Nax &&
+    naxLayoutMode true 2 .f16 .f16 .f16 == .tile16Nax &&
+    naxLayoutMode true 2 .bf16 .bf16 .f32 == .tile16Nax &&
+    naxLayoutMode true 2 .bf16 .bf16 .bf16 == .tile16Nax &&
+    naxLayoutMode true 2 .f16 .bf16 .f32 == .tile16Nax &&
+    naxLayoutMode true 2 .bf16 .f16 .f32 == .tile16Nax &&
+    naxLayoutMode true 2 .i8 .i8 .i32 == .tile16Nax &&
+    naxLayoutMode true 2 .u8 .u8 .i32 == .tile16Nax &&
+    naxLayoutMode true 2 .f32 .f32 .f32 == .tile8 &&
+    naxLayoutMode true 2 .f32 .f16 .f32 == .tile8 &&
+    naxLayoutMode true 2 .f16 .f32 .f32 == .tile8 &&
+    naxLayoutMode true 2 .f32 .bf16 .f32 == .tile8 &&
+    naxLayoutMode true 2 .bf16 .f32 .f32 == .tile8 &&
+    -- Measured Metal 4.1 FP8/FP4 destination triples and cooperative inputs (op=0, op=1):
+    naxLayoutMode true 2 .fp8e4m3 .fp8e4m3 .f32 == .tile16Nax &&
+    naxLayoutMode true 2 .fp8e5m2 .fp8e5m2 .f32 == .tile16Nax &&
+    naxLayoutMode true 2 .fp4e2m1 .fp4e2m1 .f32 == .tile16Nax &&
+    naxLayoutMode true 0 .f16 .f16 .f32 == .tile16Nax &&
+    naxLayoutMode true 1 .bf16 .bf16 .f32 == .tile16Nax &&
+    naxLayoutMode true 0 .f32 .f32 .f32 == .tile8 &&
+    naxLayoutMode true 1 .i8 .i8 .i32 == .tile16Nax &&
+    -- Unmeasured mixed packed inputs and packed cooperative inputs stay fail-closed:
+    naxLayoutMode true 0 .fp8e4m3 .fp8e4m3 .f32 == .unmeasuredNax &&
+    naxLayoutMode true 2 .fp8e4m3 .fp8e5m2 .f32 == .unmeasuredNax &&
+    -- All 9 measured convolution2d destination dtype triples on Apple10 NAX:
+    convNaxLayoutMode true .f16 .f16 .f32 == .tile16Nax &&
+    convNaxLayoutMode true .f16 .f16 .f16 == .tile16Nax &&
+    convNaxLayoutMode true .bf16 .bf16 .f32 == .tile16Nax &&
+    convNaxLayoutMode true .bf16 .bf16 .bf16 == .tile16Nax &&
+    convNaxLayoutMode true .i8 .i8 .i32 == .tile16Nax &&
+    convNaxLayoutMode true .u8 .i8 .i32 == .tile16Nax &&
+    convNaxLayoutMode true .u8 .u8 .i32 == .tile16Nax &&
+    convNaxLayoutMode true .i8 .u8 .i32 == .tile16Nax &&
+    convNaxLayoutMode true .f32 .f32 .f32 == .tile8 &&
+    convNaxLayoutMode true .fp8e4m3 .fp8e4m3 .f32 == .unmeasuredNax
+  -- 16x16 1sg lane 0 and lane 1
+  let ok16 := match layoutNax 16 16 1 0, layoutNax 16 16 1 1 with
+    | some (a0, true), some (a1, true) =>
+      a0 == #[some (0,0), some (0,1), some (0,2), some (0,3), some (8,0), some (8,1), some (8,2), some (8,3)] &&
+      a1 == #[some (0,4), some (0,5), some (0,6), some (0,7), some (8,4), some (8,5), some (8,6), some (8,7)]
+    | _, _ => false
+  -- 64x32 8sg: grid (2,4), sg 0 active (16 valid), sg 2 idle (16 none), sg 4 active at rows 16/24/48/56
+  let ok64x32 := match layoutNax 64 32 8 0, layoutNax 64 32 8 64, layoutNax 64 32 8 128 with
+    | some (a0, true), some (a64, true), some (a128, true) =>
+      a0.size == 16 && a0.all Option.isSome && a0[0]! == some (0, 0) && a0[8]! == some (32, 0) &&
+      a64.size == 16 && a64.all Option.isNone &&
+      a128.size == 16 && a128.all Option.isSome && a128[0]! == some (16, 0) && a128[8]! == some (48, 0)
+    | _, _, _ => false
+  -- convLayoutNax: 8x5x3x1 1sg (120 valid, 392 invalid), 16x4x4x2 2sg (512 valid, 512 invalid), 32x16x8x1 8sg (4096 valid)
+  let countValid (O W H N nsg : Nat) : Nat × Nat := Id.run do
+    let mut v := 0
+    let mut inv := 0
+    for t in [0:nsg * 32] do
+      for (_, _, _, _, ok) in (convLayoutNax O W H N nsg t).getD #[] do
+        if ok then v := v + 1 else inv := inv + 1
+    return (v, inv)
+  let okConv :=
+    countValid 8 5 3 1 1 == (120, 392) &&
+    countValid 16 4 4 2 2 == (512, 512) &&
+    countValid 32 16 8 1 8 == (4096, 0)
+  if okMode && ok16 && ok64x32 && okConv then "OK" else "FAIL"
+"""
+    r = subprocess.run(
+        ["lake", "env", "lean", "--stdin"],
+        cwd=REPO / "lean",
+        input=lean_code,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert r.returncode == 0, r.stderr
+    assert '"OK"' in r.stdout, r.stdout
+
+
+def test_tensor_nax_f16_coord_oob_buggy_fixed_pair(tmp_path):
+    """End-to-end Lean finder buggy/fixed pair under `nax=True` on measured `f16×f16→f32` 16×16
+    `matmul2d`: NAX 16×16 `get_coordinate` is exact so a buggy OOB store using the returned
+    `(col, row)` coordinates produces `DEFINITE` `oob-write` while the fixed kernel is clean."""
+    import numpy as np
+    from test_sem_ir import mod
+
+    from airlean.engine.runopts import SemOptions
+    from airlean.lean.stageb import run_dispatch
+
+    f16, f32, i32_mpp = 0x10000010, 0x10000020, 0x20000020
+    pre = "i32 2, i32 16, i32 16, i32 16, i8 0, i8 0, i8 0, i32 0"
+
+    def _air(oob_bias: int) -> str:
+        body = f"""
+  %ct = alloca [8 x float], align 4
+  %ctp = bitcast [8 x float]* %ct to i8*
+  call void @__tensorops_impl_matmul2d_op_cooperative_tensor_init({pre}, i8* %ctp, i32 {f16}, i32 {f16}, i32 {f32}, i32 32)
+  %coord = alloca [2 x i32], align 4
+  %coordp = bitcast [2 x i32]* %coord to i8*
+  call void @__tensorops_impl_matmul2d_op_cooperative_tensor_get_coordinate({pre}, i8* %ctp, i16 4, i8* %coordp, i32 {i32_mpp}, i32 32, i32 {f16}, i32 {f16}, i32 {f32})
+  %cp0 = getelementptr [2 x i32], [2 x i32]* %coord, i64 0, i64 0
+  %cp1 = getelementptr [2 x i32], [2 x i32]* %coord, i64 0, i64 1
+  %col = load i32, i32* %cp0, align 4
+  %row = load i32, i32* %cp1, align 4
+  %r16 = mul i32 %row, 16
+  %lin0 = add i32 %r16, %col
+  %lin = add i32 %lin0, {oob_bias}
+  %idx = sext i32 %lin to i64
+  %op = getelementptr i32, i32 addrspace(1)* %out, i64 %idx
+  store i32 7, i32 addrspace(1)* %op, align 4
+  ret void"""
+        extra = """
+declare void @__tensorops_impl_matmul2d_op_cooperative_tensor_init(i32, i32, i32, i32, i8, i8, i8, i32, i8*, i32, i32, i32, i32)
+declare void @__tensorops_impl_matmul2d_op_cooperative_tensor_get_coordinate(i32, i32, i32, i32, i8, i8, i8, i32, i8*, i16, i8*, i32, i32, i32, i32, i32)
+"""
+        return mod(body, extra).text
+
+    out = np.zeros(256, dtype=np.uint32)
+    dummy = np.zeros(4, dtype=np.uint32)
+    d = Dispatch(
+        kernel="k",
+        dispatch_kind="threads",
+        grid=(32, 1, 1),
+        threads_per_threadgroup=(32, 1, 1),
+        buffers=[
+            BufferBinding(0, out.nbytes, data=out.tobytes(), data_valid=True, buffer_id="b0"),
+            BufferBinding(1, dummy.nbytes, data=dummy.tobytes(), data_valid=True, buffer_id="b1"),
+        ],
+    )
+    ll_fixed = tmp_path / "nax_f16_fixed.ll"
+    ll_fixed.write_text(_air(oob_bias=0))
+    r_fixed = run_dispatch(ll_fixed, d, options=SemOptions(ftz=True, nax=True))
+    assert not r_fixed.unsupported, r_fixed.unsupported
+    assert r_fixed.findings == [], r_fixed.findings
+
+    # Under NAX 16x16, slot 4 on lane 31 is (row=15, col=12) -> lin0=252; +4 hits 256 (OOB!).
+    ll_buggy = tmp_path / "nax_f16_buggy.ll"
+    ll_buggy.write_text(_air(oob_bias=4))
+    r_buggy = run_dispatch(ll_buggy, d, options=SemOptions(ftz=True, nax=True))
+    assert not r_buggy.unsupported, r_buggy.unsupported
+    assert any(f.kind == "oob-write" and f.tier == DEFINITE for f in r_buggy.findings), r_buggy.findings

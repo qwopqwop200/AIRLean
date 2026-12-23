@@ -224,13 +224,21 @@ def test_default_ftz_and_nax_helpers():
 
 
 def test_nax_layout_verified_hooks_are_conservative_and_fail_closed(tmp_path: Path):
-    """All committed profiles keep NAX layout verification hooks strictly false (fail-closed),
-    unprofiled builds (even Apple10+/Apple11+) stay false, and non-NAX profiles cannot set them true."""
+    """Committed M5 Pro (Apple10) profile unlocks NAX layout verification (measured via
+    eval/research/probes/tensor.py --nax --full-dump: 27/27 coop + 10/10 conv2d bit-exact);
+    M6 (Apple11), non-NAX chips, and unprofiled builds stay strictly false (fail-closed)."""
     for p in registry.load_profiles():
-        assert p.nax_coop_tensor_layout_verified is False, p.id
-        assert p.nax_conv2d_layout_verified is False, p.id
-        assert registry.is_nax_coop_tensor_layout_verified(p.build_key) is False
-        assert registry.is_nax_conv2d_layout_verified(p.build_key) is False
+        if p.id == "apple-m5-pro-macos-27.3-26c62":
+            assert p.tensor_nax is True, p.id
+            assert p.nax_coop_tensor_layout_verified is True, p.id
+            assert p.nax_conv2d_layout_verified is True, p.id
+            assert registry.is_nax_coop_tensor_layout_verified(p.build_key) is True
+            assert registry.is_nax_conv2d_layout_verified(p.build_key) is True
+        else:
+            assert p.nax_coop_tensor_layout_verified is False, p.id
+            assert p.nax_conv2d_layout_verified is False, p.id
+            assert registry.is_nax_coop_tensor_layout_verified(p.build_key) is False
+            assert registry.is_nax_conv2d_layout_verified(p.build_key) is False
 
     # Unprofiled Apple10/Apple11/Apple12 builds must fail closed (unlike is_nax_build)
     for build in (

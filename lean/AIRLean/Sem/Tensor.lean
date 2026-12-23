@@ -80,6 +80,7 @@ def DT.code : DT → Nat
 /-- `MPP_DTYPE`: MetalPerformancePrimitives data type codes. -/
 def ofMpp : Nat → Option DT
   | 0x10000020 => some .f32 | 0x10000010 => some .f16 | 0x90000010 => some .bf16
+  | 0x10000008 => some .fp8e4m3 | 0x90000008 => some .fp8e5m2 | 0x10000004 => some .fp4e2m1
   | 0x20000008 => some .i8 | 8 => some .u8 | 0x20000010 => some .i16 | 16 => some .u16
   | 0x20000020 => some .i32 | 32 => some .u32
   | 0x50000008 => some .ue8m0 | _ => none
@@ -145,6 +146,8 @@ def guessGrid (R C nsg : Nat) : Nat × Nat := Id.run do
 def stepRange (a b s : Nat) : List Nat :=
   if s == 0 || a ≥ b then [] else (List.range ((b - a + s - 1) / s)).map (a + s * ·)
 
+def cdiv (a b : Nat) : Nat := (a + b - 1) / b
+
 /-- `layout`: (row, col) of each element of thread `t` (index in the execution scope) of a
 cooperative `R × C` operand over `nsg` SIMD-groups, and whether the layout is MEASURED. -/
 def layout (R C nsg t : Nat) : Option (Array (Nat × Nat) × Bool) :=
@@ -159,6 +162,110 @@ def layout (R C nsg t : Nat) : Option (Array (Nat × Nat) × Bool) :=
       (stepRange sc (C / 8) gc).foldl (fun acc bc =>
         acc.push (br * 8 + fr, bc * 8 + fc) |>.push (br * 8 + fr, bc * 8 + fc + 1)) acc) #[]
     some (out, g.isSome)
+
+/-- NAX (Apple10+) 16×16 tile base fragment offset `(fr, fc)` for `lane ∈ [0, 32)`.
+Each 16×16 block contributes 8 elements per lane: `dr ∈ {0, 8}` and `dc ∈ {0, 1, 2, 3}`,
+covering `fr + dr ∈ [0, 16)` and `fc + dc ∈ [0, 16)`. MEASURED on Apple M5 Pro (Apple10, 26C91). -/
+def fragNax (lane : Nat) : Nat × Nat :=
+  let q := lane >>> 2
+  ((q &&& 4) + (lane >>> 1) % 4, (q &&& 2) * 4 + (lane &&& 1) * 4)
+
+/-- `GRIDS_NAX`: (rows, cols, SIMD-groups) → (grid rows, grid cols) on Apple10 NAX 16×16 tiles,
+MEASURED on Apple M5 Pro (Apple10, macOS 27.3 26C91) across all 27 cooperative tensor cases. -/
+def gridsNax : List ((Nat × Nat × Nat) × (Nat × Nat)) :=
+  [((16, 32, 2), (1, 2)), ((32, 16, 2), (2, 1)), ((32, 32, 2), (2, 1)),
+   ((32, 64, 2), (1, 2)), ((64, 32, 2), (2, 1)), ((64, 64, 2), (2, 1)),
+   ((16, 64, 4), (1, 4)), ((64, 16, 4), (4, 1)), ((32, 32, 4), (2, 2)),
+   ((32, 64, 4), (2, 2)), ((64, 32, 4), (2, 2)), ((64, 64, 4), (2, 2)),
+   ((32, 64, 8), (2, 4)), ((64, 32, 8), (2, 4)), ((64, 64, 8), (2, 4)),
+   ((64, 128, 8), (2, 4)), ((128, 64, 8), (4, 2))]
+
+/-- NAX 16×16 cooperative tensor layout: returns per-slot `Option (row, col)` (`none` for invalid
+slots on idle SIMD groups, e.g. `64×32` over `8` SIMD groups where `(gr, gc) = (2, 4)` leaves
+SIMD groups 2, 3, 6, 7 with `capacity = 16` invalid slots) and whether the grid is MEASURED. -/
+def layoutNax (R C nsg t : Nat) : Option (Array (Option (Nat × Nat)) × Bool) :=
+  if R == 0 || C == 0 || R % 16 != 0 || C % 16 != 0 || nsg == 0 then none
+  else
+    let g := if nsg == 1 then some (1, 1) else gridsNax.lookup (R, C, nsg)
+    let (gr, gc) := g.getD (guessGrid (R / 16) (C / 16) nsg)
+    if gr == 0 || gc == 0 || gr * gc != nsg then none
+    else
+      let (rb, cb) := (R / 16, C / 16)
+      let cap := cdiv rb gr * cdiv cb gc * 8
+      let s := t / SIMD
+      let (sr, sc) := (s / gc, s % gc)
+      let (fr, fc) := fragNax (t % SIMD)
+      let valid := (stepRange sr rb gr).foldl (fun acc br =>
+        (stepRange sc cb gc).foldl (fun acc bc =>
+          #[0, 8].foldl (fun acc dr =>
+            #[0, 1, 2, 3].foldl (fun acc dc =>
+              acc.push (some (br * 16 + fr + dr, bc * 16 + fc + dc))) acc) acc) acc) #[]
+      let out :=
+        if valid.size < cap then valid ++ Array.replicate (cap - valid.size) none
+        else valid
+      some (out, g.isSome)
+
+/-- Cooperative tensor tiling mode selected by hardware (`nax`) and operand element types `(lt, rt, dt)`.
+On non-NAX GPUs (Apple7–Apple9), every dtype uses Apple9's 8×8 `simdgroup_matrix` tiling (`tile8`).
+On NAX GPUs (Apple10+), all 13 `matmul2d` destination dtype triples are MEASURED on Apple M5 Pro
+(`Apple10`, `26C91`):
+- 8×8 `simdgroup_matrix` (`tile8`) when either input is `f32` (`f32×f32→f32`, `f32×f16→f32`,
+  `f16×f32→f32`, `f32×bf16→f32`, `bf16×f32→f32`);
+- 16×16 NAX (`tile16Nax`) for low-precision inputs (`f16×f16→{f32,f16}`, `bf16×bf16→{f32,bf16}`,
+  `f16×bf16→f32`, `bf16×f16→f32`, `i8×i8→i32`, `u8×u8→i32`);
+- unmeasured dtype triples (e.g. packed FP8/FP4) or cooperative inputs (`op < 2`) stay
+  `unmeasuredNax` (fail-closed `exact = false`). -/
+inductive LayoutMode where
+  | tile8
+  | tile16Nax
+  | unmeasuredNax
+  deriving BEq, Repr, Inhabited
+
+def naxLayoutMode (nax : Bool) (op : Nat) (lt rt dt : DT) : LayoutMode :=
+  if !nax then .tile8
+  else if op > 2 then .unmeasuredNax
+  else match (lt, rt, dt) with
+    | (.f16, .f16, .f32) | (.f16, .f16, .f16)
+    | (.bf16, .bf16, .f32) | (.bf16, .bf16, .bf16)
+    | (.f16, .bf16, .f32) | (.bf16, .f16, .f32)
+    | (.i8, .i8, .i32) | (.u8, .u8, .i32) => .tile16Nax
+    | (.fp8e4m3, .fp8e4m3, .f32) | (.fp8e5m2, .fp8e5m2, .f32) | (.fp4e2m1, .fp4e2m1, .f32) =>
+      if op == 2 then .tile16Nax else .unmeasuredNax
+    | (.f32, .f32, .f32) | (.f32, .f16, .f32) | (.f16, .f32, .f32)
+    | (.f32, .bf16, .f32) | (.bf16, .f32, .f32) => .tile8
+    | _ => .unmeasuredNax
+
+/-- Layout mode for `cooperative_tensor_num_elements`, which carries `(op, lt, rt)` without `dt`. -/
+def naxNumElemMode (nax : Bool) (op : Nat) (lt rt : DT) : LayoutMode :=
+  if !nax then .tile8
+  else if op > 2 then .unmeasuredNax
+  else match (lt, rt) with
+    | (.f16, .f16) | (.bf16, .bf16) | (.f16, .bf16) | (.bf16, .f16)
+    | (.i8, .i8) | (.u8, .u8) => .tile16Nax
+    | (.fp8e4m3, .fp8e4m3) | (.fp8e5m2, .fp8e5m2) | (.fp4e2m1, .fp4e2m1) =>
+      if op == 2 then .tile16Nax else .unmeasuredNax
+    | (.f32, .f32) | (.f32, .f16) | (.f16, .f32)
+    | (.f32, .bf16) | (.bf16, .f32) => .tile8
+    | _ => .unmeasuredNax
+
+/-- All 9 `convolution2d` cooperative destination dtype triples MEASURED on Apple M5 Pro (`26C91`):
+`f32×f32→f32` uses 8×8 (`tile8`); all 8 low-precision float/int8 triples use 16×16 NAX (`tile16Nax`). -/
+def convNaxLayoutMode (nax : Bool) (ta tw td : DT) : LayoutMode :=
+  if !nax then .tile8
+  else match (ta, tw, td) with
+    | (.f16, .f16, .f32) | (.f16, .f16, .f16)
+    | (.bf16, .bf16, .f32) | (.bf16, .bf16, .bf16)
+    | (.i8, .i8, .i32) | (.u8, .i8, .i32)
+    | (.u8, .u8, .i32) | (.i8, .u8, .i32) => .tile16Nax
+    | (.f32, .f32, .f32) => .tile8
+    | _ => .unmeasuredNax
+
+/-- Dispatch cooperative tensor layout according to `LayoutMode`. -/
+def layoutFor (mode : LayoutMode) (R C nsg t : Nat) : Option (Array (Option (Nat × Nat)) × Bool) :=
+  match mode with
+  | .tile8 => (layout R C nsg t).map fun (l, ex) => (l.map some, ex)
+  | .tile16Nax => layoutNax R C nsg t
+  | .unmeasuredNax => (layout R C nsg t).map fun (l, _) => (l.map some, false)
 
 /-- `_index`: the tensor index (innermost first) of logical (row, col). -/
 def index (rc : Nat × Nat) (trans : Bool) : Array Int :=
@@ -618,9 +725,18 @@ def operand (a : Array Val) (types : Nat × Nat × Nat) (nsgArg : Option Nat) (l
 where
   hex (n : Nat) : String := "0x" ++ String.ofList (Nat.toDigits 16 n)
 
-def layoutOf (R C nsg t line : Nat) (nax : Bool := false) : TProg (Array (Nat × Nat) × Bool) :=
-  match layout R C nsg t with
-  | some (l, exact) => pure (l, exact && !nax)
+/-- Determine `LayoutMode` from a `matmul2d` cooperative-tensor helper's `(op, lt, rt, dt)` args. -/
+def operandMode (a : Array Val) (types : Nat × Nat × Nat) (nax : Bool) : TProg LayoutMode := do
+  if !nax then return .tile8
+  let op ← natOf a[0]!
+  match ofMpp (← natOf a[types.1]!), ofMpp (← natOf a[types.2.1]!), ofMpp (← natOf a[types.2.2]!) with
+  | some lt, some rt, some dt => pure (naxLayoutMode true op lt rt dt)
+  | _, _, _ => pure .unmeasuredNax
+
+def layoutOf (R C nsg t line : Nat) (mode : LayoutMode := .tile8) :
+    TProg (Array (Option (Nat × Nat)) × Bool) :=
+  match layoutFor mode R C nsg t with
+  | some (l, exact) => pure (l, exact)
   | none => stp s!"cooperative tensor of {R} x {C} over {nsg} SIMD-groups (line {line})"
 
 /-- `_scope_index`. -/
@@ -935,12 +1051,15 @@ def call (j : Nat) (c : Call) (nax : Bool := false) : TProg (Option (Val × Sh))
     match baseRest with
     | "cooperative_tensor_init" =>
       let (R, C, _, _, nsg) ← operand a (9, 10, 11) (some 12) line
-      let _ ← layoutOf R C nsg 0 line
+      let mode ← operandMode a (9, 10, 11) nax
+      let _ ← layoutOf R C nsg 0 line mode
       return none
     | "cooperative_tensor_data_size" =>
       let (R, C, _, dt, nsg) ← operand a (8, 9, 10) (some 11) line
-      let (lay, _) ← layoutOf R C nsg 0 line
-      return some (← intRes c.rty (lay.size * dt.size), {})
+      let mode ← operandMode a (8, 9, 10) nax
+      let (lay, exact) ← layoutOf R C nsg 0 line mode
+      let sh : Sh := if exact then {} else ({} : Sh).approx
+      return some (← intRes c.rty (lay.size * dt.size), sh)
     | "cooperative_tensor_num_elements" =>
       let (op, m, n', k, _, _) ← prefixOf a
       let dims : Option (Int × Int) := match op with
@@ -948,25 +1067,35 @@ def call (j : Nat) (c : Call) (nax : Bool := false) : TProg (Option (Val × Sh))
       let t ← natOf a[11]!
       let some (r, c') := dims | stp s!"num_elements of operand {op} (line {line})"
       if min r c' ≤ 0 || t == 0 || t % SIMD != 0 then stp s!"num_elements of operand {op} (line {line})"
-      let (lay, _) ← layoutOf r.toNat c'.toNat (t / SIMD) 0 line
-      return some (← intRes c.rty lay.size, {})
+      let mode ← if !nax then pure LayoutMode.tile8 else do
+        match ofMpp (← natOf a[9]!), ofMpp (← natOf a[10]!) with
+        | some lt, some rt => pure (naxNumElemMode true op lt rt)
+        | _, _ => pure .unmeasuredNax
+      let (lay, exact) ← layoutOf r.toNat c'.toNat (t / SIMD) 0 line mode
+      let sh : Sh := if exact then {} else ({} : Sh).approx
+      return some (← intRes c.rty lay.size, sh)
     | "cooperative_tensor_get_element_pointer" =>
       let (_, _, _, dt, _) ← operand a (10, 11, 12) none line
       let i ← natOf a[9]!
       return some (GroupEval.offsetPtr a[8]! (if i == 0xFFFF then 0 else i * dt.size), comb S[8]! S[9]!)
     | "cooperative_tensor_is_valid_element" =>
       let (R, C, _, _, nsg) ← operand a (10, 11, 12) (some 13) line
-      let (lay, _) ← layoutOf R C nsg 0 line
-      return some (← intRes c.rty (if (← natOf a[9]!) < lay.size then 1 else 0), S[9]!)
+      let mode ← operandMode a (10, 11, 12) nax
+      let (lay, exact) ← layoutOf R C nsg (scopeIndex c.lane c.tidx nsg) line mode
+      let i ← natOf a[9]!
+      let valid := match lay[i]? with | some (some _) => true | _ => false
+      let sh := if exact then S[9]! else S[9]!.approx
+      return some (← intRes c.rty (if valid then 1 else 0), sh)
     | _ =>   -- cooperative_tensor_get_coordinate
       let (R, C, trans, _, nsg) ← operand a (13, 14, 15) (some 12) line
+      let mode ← operandMode a (13, 14, 15) nax
       let code ← natOf a[11]!
       let ct ← match ofMpp code with
         | some d@(.i32) | some d@(.u32) | some d@(.i16) | some d@(.u16) => pure d
         | _ => stp s!"coordinate type {operand.hex code} (line {line})"
-      let (lay, exact) ← layoutOf R C nsg (scopeIndex c.lane c.tidx nsg) line nax
+      let (lay, exact) ← layoutOf R C nsg (scopeIndex c.lane c.tidx nsg) line mode
       let i ← natOf a[9]!
-      let some rc := lay[i]? | stp s!"coordinate of element {i} of {lay.size} (line {line})"
+      let some (some rc) := lay[i]? | stp s!"coordinate of element {i} of {lay.size} (line {line})"
       let sh := if exact then S[9]! else S[9]!.approx
       for (x, k) in (index rc trans).zipIdx do
         st P j line a[10]! (k * ct.size) S[10]! ct.ty (← intRes ct.ty x) sh
@@ -978,6 +1107,7 @@ def call (j : Nat) (c : Call) (nax : Bool := false) : TProg (Option (Val × Sh))
   -- `_ct_load_store`: each thread moves its own elements
   let t0 := if load then 12 else 11
   let (R, C, trans, dt, nsg) ← operand a (t0, t0 + 1, t0 + 2) (some (t0 + 3)) line
+  let mode ← operandMode a (t0, t0 + 1, t0 + 2) nax
   let what := if load then "load" else "store"
   let kind ← natOf a[10]!
   if kind != 2 || !(dt == tdt) then
@@ -985,20 +1115,21 @@ def call (j : Nat) (c : Call) (nax : Bool := false) : TProg (Option (Val × Sh))
   let desc ← readDesc P j line a[9]! S[9]!
   if desc.rank != 2 || !(desc.dt == tdt) then
     stp s!"cooperative {what} with a rank {desc.rank} {desc.dt.name} tensor (line {line})"
-  let (lay, exact) ← layoutOf R C nsg (scopeIndex c.lane c.tidx nsg) line nax
+  let (lay, exact) ← layoutOf R C nsg (scopeIndex c.lane c.tidx nsg) line mode
   let ty := dt.ty
   let sp := if exact then desc.sh else desc.sh.approx
   let store := a[8]!
-  for (rc, i) in lay.zipIdx do
-    let addr ← desc.addr (index rc trans) line
-    if load then
-      let (v, sv) ← match addr with
-        | none => do pure (← zero dt, sp)
-        | some x => do P.ld j line (← ptrAt x) sp ty
-      st P j line store (i * dt.size) S[8]! ty (← copyable v) sv
-    else if let some x := addr then
-      let (v, sv) ← ld P j line store (i * dt.size) S[8]! ty
-      P.st j line (← ptrAt x) sp ty (← copyable v) sv
+  for (rc?, i) in lay.zipIdx do
+    if let some rc := rc? then
+      let addr ← desc.addr (index rc trans) line
+      if load then
+        let (v, sv) ← match addr with
+          | none => do pure (← zero dt, sp)
+          | some x => do P.ld j line (← ptrAt x) sp ty
+        st P j line store (i * dt.size) S[8]! ty (← copyable v) sv
+      else if let some x := addr then
+        let (v, sv) ← ld P j line store (i * dt.size) S[8]! ty
+        P.st j line (← ptrAt x) sp ty (← copyable v) sv
   return none
 
 end
@@ -1070,19 +1201,20 @@ variable (P : PPort)
 /-- `operand` of `_run_impl`: the values (row-major), the shadows that are set, whether the
 layout is MEASURED, and the descriptor. -/
 def mmOperand (ls : Array Lane) (slot : Nat) (kind : K) (et : DT) (rows cols : Nat)
-    (trans v2 : Bool) (line : Nat) (nax : Bool := false) :
+    (trans v2 : Bool) (line : Nat) (ctMode : LayoutMode := .tile8) :
     TProg (Array Val × Std.HashMap Nat Sh × Bool × Option Desc) := do
   let mut vals := Array.replicate (rows * cols) (← zero et)
   let mut shs : Std.HashMap Nat Sh := {}
   if kind == .ct then
     let mut exact := true
     for t in ls do
-      let (lay, ex) ← layoutOf rows cols 1 t.lane line nax
+      let (lay, ex) ← layoutOf rows cols 1 t.lane line ctMode
       exact := exact && ex
-      for ((r, c), i) in lay.zipIdx do
-        let (v, sv) ← ld P t.j line t.args[slot]! (i * et.size) t.shs[slot]! et.ty
-        vals := vals.set! (r * cols + c) v
-        if isSet sv then shs := shs.insert (r * cols + c) sv
+      for (rc?, i) in lay.zipIdx do
+        if let some (r, c) := rc? then
+          let (v, sv) ← ld P t.j line t.args[slot]! (i * et.size) t.shs[slot]! et.ty
+          vals := vals.set! (r * cols + c) v
+          if isSet sv then shs := shs.insert (r * cols + c) sv
     return (vals, shs, exact, none)
   let t0 := ls[0]!
   let kd ← natOf t0.args[slot + 1]!
@@ -1263,26 +1395,28 @@ private def runMatmulProg (ops : Array (K × DT)) (slots : Array Nat) (v2 : Bool
     approx := approx || (ka.isSome && kb.isSome && ka != kb)
   if k ≤ 0 then stp s!"matmul2d with k = {k} (line {line})"
   let (m, n, kn) := (m.toNat, n.toNat, k.toNat)
-  let (A, ash, ea, da) ← mmOperand P ls slots[0]! lk lt m kn tl v2 line nax
-  let (B, bsh, eb, db) ← mmOperand P ls slots[1]! rk rt kn n tr v2 line nax
+  let (A, ash, ea, da) ← mmOperand P ls slots[0]! lk lt m kn tl v2 line (naxLayoutMode nax 0 lt rt dt)
+  let (B, bsh, eb, db) ← mmOperand P ls slots[1]! rk rt kn n tr v2 line (naxLayoutMode nax 1 lt rt dt)
   approx := approx || !(ea && eb)
   let ltEff := if lt.isPackedFloat then DT.f32 else lt
   let rtEff := if rt.isPackedFloat then DT.f32 else rt
   -- the destination: cooperative tensor (per-thread elements) or non-cooperative `dv`/`tg` tensor
   let mut Cm := Array.replicate (m * n) (← zero dt)
   let mut csh : Std.HashMap Nat Sh := {}
-  let mut places : Array (Lane × Array (Nat × Nat)) := #[]
+  let mut places : Array (Lane × Array (Option (Nat × Nat))) := #[]
   let mut dc? : Option Desc := none
   if dk == .ct then
+    let dstMode := naxLayoutMode nax 2 lt rt dt
     for t in ls do
-      let (lay, ex) ← layoutOf m n nsg (scopeIndex t.lane t.tidx nsg) line nax
+      let (lay, ex) ← layoutOf m n nsg (scopeIndex t.lane t.tidx nsg) line dstMode
       approx := approx || !ex
       places := places.push (t, lay)
       if mode == 1 then
-        for ((r, c), i) in lay.zipIdx do
-          let (v, sv) ← ld P t.j line t.args[slots[2]!]! (i * dt.size) t.shs[slots[2]!]! dt.ty
-          Cm := Cm.set! (r * n + c) v
-          if isSet sv then csh := csh.insert (r * n + c) sv
+        for (rc?, i) in lay.zipIdx do
+          if let some (r, c) := rc? then
+            let (v, sv) ← ld P t.j line t.args[slots[2]!]! (i * dt.size) t.shs[slots[2]!]! dt.ty
+            Cm := Cm.set! (r * n + c) v
+            if isSet sv then csh := csh.insert (r * n + c) sv
   else
     let slot := slots[2]!
     let kd ← natOf t0.args[slot + 1]!
@@ -1320,12 +1454,13 @@ private def runMatmulProg (ops : Array (K × DT)) (slots : Array Nat) (v2 : Bool
   let mut pairs : Array (Val × _root_.Float) := #[]
   if dk == .ct then
     for (t, lay) in places do
-      for ((r, c), i) in lay.zipIdx do
-        let sv := comb (comb (comb rsh[r]! csb[c]!) (csh.getD (r * n + c) {})) allsh
-        let sv := if approx then sv.approx else sv
-        let ov := out[r * n + c]!
-        pairs := pairs.push (ov, refs.getD (r * n + c) 0.0)
-        st P t.j line t.args[slots[2]!]! (i * dt.size) t.shs[slots[2]!]! dt.ty ov sv
+      for (rc?, i) in lay.zipIdx do
+        if let some (r, c) := rc? then
+          let sv := comb (comb (comb rsh[r]! csb[c]!) (csh.getD (r * n + c) {})) allsh
+          let sv := if approx then sv.approx else sv
+          let ov := out[r * n + c]!
+          pairs := pairs.push (ov, refs.getD (r * n + c) 0.0)
+          st P t.j line t.args[slots[2]!]! (i * dt.size) t.shs[slots[2]!]! dt.ty ov sv
   else if let some dc := dc? then
     for r in [0:m] do
       for c in [0:n] do
@@ -1377,8 +1512,6 @@ structure Conv where
 
 def Conv.key (c : Conv) : List Int := (c.dst ++ c.src ++ c.k ++ c.st ++ c.dl).toList ++ [c.mode]
 
-def cdiv (a b : Nat) : Nat := (a + b - 1) / b
-
 /-- `conv_layout`: (o, x, y, n, valid) of each element of thread `t` (index in the threadgroup) of
 the cooperative destination of an (O, W, H, N) convolution over `nsg` SIMD-groups; none when
 `nsg` is not a power of two. -/
@@ -1410,17 +1543,59 @@ def convLayout (O W H N nsg t : Nat) : Option (Array (Nat × Nat × Nat × Nat �
                 out := out.push (o + j, x, y, n, x < W && y < H && o + j < O)
   return some out
 
+/-- NAX (Apple10+) 16×16 cooperative destination layout for `convolution2d`: uses 16-element
+spatial blocks (`pw = 2 ^ log2(min W 16)`, `ph = 16 / pw`), `dr ∈ {0, 8}`, and 16-channel output
+tiles (`step 16`, `4` contiguous channels per lane). MEASURED 10/10 bit-exact on Apple M5 Pro
+(Apple10, macOS 27.3 26C91). -/
+def convLayoutNax (O W H N nsg t : Nat) : Option (Array (Nat × Nat × Nat × Nat × Bool)) := Id.run do
+  if nsg &&& (nsg - 1) != 0 || nsg == 0 || t ≥ nsg * SIMD || W == 0 then return none
+  let pw := 2 ^ (Nat.log2 (min W 16))
+  let ph := 16 / pw
+  let (bx, by_) := (cdiv W pw, cdiv H ph)
+  let gx := min nsg bx
+  let gy := min (nsg / gx) by_
+  if gy == 0 then return none
+  let gx := cdiv nsg gy
+  let (sx, sy) := ((t / SIMD) / gy, (t / SIMD) % gy)
+  let (cx, cy) := (cdiv bx gx, cdiv by_ gy)
+  let (tx, ty) := if cx ≥ 2 then (2, min 2 by_) else (1, min 4 cy)
+  if tx == 0 || ty == 0 then return none
+  let (nxt, nyt) := (cdiv (cdiv bx tx) gx, cdiv (cdiv by_ ty) gy)
+  let (fr, fc) := fragNax (t % SIMD)
+  let mut out := #[]
+  for n in [0:N] do
+    for ky in [0:nyt] do
+      for kx in [0:nxt] do
+        for yy in [0:ty] do
+          for xx in [0:tx] do
+            for dr in [0, 8] do
+              let r := fr + dr
+              let x := ((kx * gx + sx) * tx + xx) * pw + r % pw
+              let y := ((ky * gy + sy) * ty + yy) * ph + r / pw
+              for o in stepRange fc (cdiv O 16 * 16) 16 do
+                for j in [0:4] do
+                  out := out.push (o + j, x, y, n, x < W && y < H && o + j < O)
+  return some out
+
+def convLayoutFor (mode : LayoutMode) (O W H N nsg t : Nat) :
+    Option (Array (Nat × Nat × Nat × Nat × Bool)) :=
+  match mode with
+  | .tile16Nax => convLayoutNax O W H N nsg t
+  | .tile8 | .unmeasuredNax => convLayout O W H N nsg t
+
 /-- `conv_sg_kinds`: whether some SIMD-group's positions are all inside W × H ("in"), all outside
 ("out") or both ("mixed"). -/
-def convKinds (O W H N nsg : Nat) : List String := Id.run do
+def convKindsFor (mode : LayoutMode) (O W H N nsg : Nat) : List String := Id.run do
   let mut kinds := []
   for sg in [0:nsg] do
     let mut (i, o) := (false, false)
     for t in [sg * SIMD:(sg + 1) * SIMD] do
-      for (_, x, y, _, _) in (convLayout O W H N nsg t).getD #[] do
+      for (_, x, y, _, _) in (convLayoutFor mode O W H N nsg t).getD #[] do
         if x < W && y < H then i := true else o := true
     kinds := kinds ++ [if i && o then "mixed" else if i then "in" else "out"]
   return kinds
+
+def convKinds (O W H N nsg : Nat) : List String := convKindsFor .tile8 O W H N nsg
 
 section
 variable (P : PPort)
@@ -1441,13 +1616,16 @@ def readConv (j line : Nat) (p : Val) (sp : Sh) : TProg Conv := do
 
 /-- `_conv_layout_of`: thread `t`'s layout; stops when it is not known or a SIMD-group is of kind
 `bad`. -/
-def convLayoutOf (cv : Conv) (threads t line : Nat) (bad : Option String := none) :
-    TProg (Array (Nat × Nat × Nat × Nat × Bool)) := do
+def convLayoutOf (cv : Conv) (threads t line : Nat) (bad : Option String := none)
+    (mode : LayoutMode := .tile8) :
+    TProg (Array (Nat × Nat × Nat × Nat × Bool) × Bool) := do
   let d := cv.dst.map Int.toNat
-  let lay := if threads % SIMD == 0 then convLayout d[0]! d[1]! d[2]! d[3]! (threads / SIMD) t else none
+  let lay := if threads % SIMD == 0 then convLayoutFor mode d[0]! d[1]! d[2]! d[3]! (threads / SIMD) t else none
   let msg := s!"convolution2d destination {pyList cv.dst} over {threads} threads (line {line})"
   match lay with
-  | some l => if bad.any (convKinds d[0]! d[1]! d[2]! d[3]! (threads / SIMD)).contains then stp msg else pure l
+  | some l =>
+    if bad.any (convKindsFor mode d[0]! d[1]! d[2]! d[3]! (threads / SIMD)).contains then stp msg
+    else pure (l, mode != .unmeasuredNax)
   | none => stp msg
 
 /-- `_conv_edge`: the SUSPECT finding, then the stop. -/
@@ -1456,13 +1634,18 @@ def convEdge {α : Type} (j line : Nat) (what : String) : TProg α := do
   stp s!"convolution2d {what} (line {line})"
 
 /-- The cooperative destination helpers, loads and stores of `convolution2d` (`_conv_make`). -/
-def convCall (j : Nat) (c : Call) : TProg (Option (Val × Sh)) := do
+def convCall (j : Nat) (c : Call) (nax : Bool := false) : TProg (Option (Val × Sh)) := do
   let a := c.args
   let S := c.shs
   let line := c.line
   let n := a.size
   let R (i : Nat) : TProg Nat := natOf a[i]!
   let hex := operand.hex
+  let convMode (td : DT) : TProg LayoutMode := do
+    if !nax then return .tile8
+    match ofMpp (← R (n - 3)), ofMpp (← R (n - 2)) with
+    | some ta, some tw => pure (convNaxLayoutMode true ta tw td)
+    | _, _ => pure .unmeasuredNax
   if c.name.startsWith CONVCT then
     let what := (c.name.drop CONVCT.length).toString
     let helpers := [("data_size", 5), ("tensor_init", 6), ("tensor_num_elements", 6),
@@ -1480,13 +1663,17 @@ def convCall (j : Nat) (c : Call) : TProg (Option (Val × Sh)) := do
     let dt ← match ofMpp (← R (n - 4)) with
       | some d@(.f32) | some d@(.f16) | some d@(.bf16) | some d@(.i32) => pure d
       | _ => stp s!"cooperative destination element type {hex (← R (n - 4))} (line {line})"
-    let lay ← convLayoutOf cv (← R (n - 1)) c.tidx line
+    let mode ← convMode dt
+    let (lay, exact) ← convLayoutOf cv (← R (n - 1)) c.tidx line none mode
     match what with
-    | "data_size" => return some (← intRes c.rty (lay.size * dt.size), {})
-    | "tensor_num_elements" => return some (← intRes c.rty lay.size, {})
+    | "data_size" =>
+      return some (← intRes c.rty (lay.size * dt.size), if exact then {} else ({} : Sh).approx)
+    | "tensor_num_elements" =>
+      return some (← intRes c.rty lay.size, if exact then {} else ({} : Sh).approx)
     | "tensor_is_valid_element" =>
       let i ← R 2
-      return some (← intRes c.rty (if (lay[i]?.map (·.2.2.2.2)).getD false then 1 else 0), S[2]!)
+      let sh := if exact then S[2]! else S[2]!.approx
+      return some (← intRes c.rty (if (lay[i]?.map (·.2.2.2.2)).getD false then 1 else 0), sh)
     | "tensor_get_coordinate" =>
       let i ← R 2
       let ct := ofMpp (← R 5)
@@ -1494,13 +1681,14 @@ def convCall (j : Nat) (c : Call) : TProg (Option (Val × Sh)) := do
       let ct ← match ct with
         | some d@(.i32) | some d@(.u32) | some d@(.i16) | some d@(.u16) => pure d
         | _ => stp s!"coordinate {i} of {lay.size} as type {hex (← R 5)} (line {line})"
+      let sh := if exact then S[2]! else S[2]!.approx
       for (x, k) in [o, x, y, nn].zipIdx do
-        st P j line a[4]! (k * ct.size) S[4]! ct.ty (← intRes ct.ty x) S[2]!
+        st P j line a[4]! (k * ct.size) S[4]! ct.ty (← intRes ct.ty x) sh
       return none
     | "tensor_copy" | "tensor_move" =>
       for i in [0:lay.size] do
         let (v, sv) ← ld P j line a[1]! (i * dt.size) S[1]! dt.ty
-        st P j line a[0]! (i * dt.size) S[0]! dt.ty (← copyable v) sv
+        st P j line a[0]! (i * dt.size) S[0]! dt.ty (← copyable v) (if exact then sv else sv.approx)
       return none
     | _ => return none          -- tensor_init
   -- `_conv_load_store`
@@ -1520,21 +1708,23 @@ def convCall (j : Nat) (c : Call) : TProg (Option (Val × Sh)) := do
   if desc.rank != 4 || !(desc.dt == tdt) then
     stp s!"cooperative destination {what} with a rank {desc.rank} {desc.dt.name} tensor (line {line})"
   let threads ← R (n - 1)
-  let lay ← convLayoutOf cv threads c.tidx line (if load then some "out" else none)
+  let mode ← convMode tdt
+  let (lay, exact) ← convLayoutOf cv threads c.tidx line (if load then some "out" else none) mode
   let d := cv.dst.map Int.toNat
-  if !load && (convKinds d[0]! d[1]! d[2]! d[3]! (threads / SIMD)).contains "out" then
+  if !load && (convKindsFor mode d[0]! d[1]! d[2]! d[3]! (threads / SIMD)).contains "out" then
     convEdge P j line s!"cooperative store over {threads / SIMD} SIMD-groups, some holding no position of {pyList cv.dst}"
   let (ty, esz) := (tdt.ty, tdt.size)
+  let sp := if exact then desc.sh else desc.sh.approx
   for ((o, x, y, nn, valid), i) in lay.zipIdx do
     let addr ← if valid then desc.addr #[o, x, y, nn] line [3] else pure none
     if load then
       let (v, sv) ← match addr with
-        | none => do pure (← zero tdt, desc.sh)
-        | some ad => do P.ld j line (← ptrAt ad) desc.sh ty
+        | none => do pure (← zero tdt, sp)
+        | some ad => do P.ld j line (← ptrAt ad) sp ty
       st P j line a[1]! (i * esz) S[1]! ty (← copyable v) sv
     else if let some ad := addr then
       let (v, sv) ← ld P j line a[1]! (i * esz) S[1]! ty
-      P.st j line (← ptrAt ad) desc.sh ty (← copyable v) sv
+      P.st j line (← ptrAt ad) sp ty (← copyable v) sv
   return none
 
 end
@@ -1690,7 +1880,8 @@ variable (P : PPort)
 private def runConvProg (ta tw td : DT) (coop : Bool) (line : Nat) (ls : Array Lane)
     (nax : Bool := false) :
     TProg (Array (Val × _root_.Float)) := do
-  let exact := (convExactFor nax).contains (ta, tw, td)
+  let convMode := convNaxLayoutMode nax ta tw td
+  let mut exact := (convExactFor nax).contains (ta, tw, td) && (convMode != .unmeasuredNax)
   let (ty, esz) := (td.ty, td.size)
   let operands (t : Lane) : TProg (Conv × Array Int × Array Desc × Sh) := do
     let (R, S) := (t.args, t.shs)
@@ -1724,15 +1915,17 @@ private def runConvProg (ta tw td : DT) (coop : Bool) (line : Nat) (ls : Array L
   let mut ob := O
   if coop then
     for t in ls do
-      for ((o, x, y, n, valid), i) in (← convLayoutOf cv ls.size t.tidx line).zipIdx do
+      let (lay, ex) ← convLayoutOf cv ls.size t.tidx line none convMode
+      exact := exact && ex
+      for ((o, x, y, n, valid), i) in lay.zipIdx do
         places := places.push (t, GroupEval.offsetPtr t.args[5]! (i * esz), t.shs[5]!,
           if valid then some (n, y, x, o) else none)
   else
     let dst := ds[2]!
-    let _ ← convLayoutOf cv ls.size 0 line
+    let _ ← convLayoutOf cv ls.size 0 line none convMode
     if dst.rank != 4 || !(dst.dt == td) then
       stp s!"convolution2d into a rank {dst.rank} {dst.dt.name} tensor (line {line})"
-    if (convKinds O W H N (ls.size / SIMD)).contains "mixed" then
+    if (convKindsFor convMode O W H N (ls.size / SIMD)).contains "mixed" then
       convEdge P t0.j line s!"run into a tensor: tiles of {ls.size / SIMD} SIMD-groups straddle the edge of {pyList cv.dst}"
     if (List.range 3).any fun i => dst.ext[i + 1]! < cv.dst[i + 1]! then
       convEdge P t0.j line s!"run into a tensor of extents {pyList dst.ext} for dimensions {pyList cv.dst}"
@@ -1766,7 +1959,7 @@ private def runConvProg (ta tw td : DT) (coop : Bool) (line : Nat) (ls : Array L
 
 /-- A tensor operation that is no `run` (`make`). -/
 private def anyCallProg (j : Nat) (c : Call) (nax : Bool := false) : TProg (Option (Val × Sh)) :=
-  if c.name.startsWith CONV || c.name.startsWith CONVCT then convCall P j c else call P j c nax
+  if c.name.startsWith CONV || c.name.startsWith CONVCT then convCall P j c nax else call P j c nax
 
 end
 
