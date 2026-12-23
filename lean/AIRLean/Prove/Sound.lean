@@ -251,7 +251,7 @@ theorem launch_runs {c : Ctx} {res : GRes} {d d' : Dag} (M : Type) [Inhabited M]
 /-- Shared soundness core: given `symGoal`, `wfB`, `specTyped`, and validity of obligations +
 copied `ensure`s under `Requires`, constructs the canonical runs `ms'` with pairwise disjoint
 device footprints and proves `Ensures s m0 (ms' c.groups.size)`. -/
-private theorem prove_sound_core {c : Ctx} {s : Sym}
+theorem prove_sound_core {c : Ctx} {s : Sym}
     (hs : symGoal c = .ok s) (hwf : s.dag.wfB = true) (hty : specTyped s = true)
     (hvalid : ∀ V m0 mf, s.dag.Cons V m0 mf → (∀ x ∈ s.reqs.toList, holds V x) →
       ∀ d2 map d3, (symLaunch c).run s.specDag = .ok (s.res, d2) →
@@ -345,7 +345,7 @@ private theorem prove_sound_core {c : Ctx} {s : Sym}
       · cases ht
   exact ⟨ms', Rg, Wg, h0', hens_ms, hout, hdisj, hgr, hgrTm⟩
 
-private theorem proveOKSym_valid {c : Ctx} {s : Sym} {proof : Array Std.Tactic.BVDecide.LRAT.IntAction}
+theorem proveOKSym_valid {c : Ctx} {s : Sym} {proof : Array Std.Tactic.BVDecide.LRAT.IntAction}
     (hs : symGoal c = .ok s) (hok : proveOKSym s proof = true) :
     s.dag.wfB = true ∧ specTyped s = true ∧
     ∀ V m0 mf, s.dag.Cons V m0 mf → (∀ x ∈ s.reqs.toList, holds V x) →
@@ -360,7 +360,7 @@ private theorem proveOKSym_valid {c : Ctx} {s : Sym} {proof : Array Std.Tactic.B
   rw [hcp] at hcp'; cases hcp'
   exact (hgoal V m0 mf hV).mp (goal_holds hc hV) hreq
 
-private theorem proveOKSliced_valid {c : Ctx} {s : Sym}
+theorem proveOKSliced_valid {c : Ctx} {s : Sym}
     {proofs : Array (Array Std.Tactic.BVDecide.LRAT.IntAction)}
     (hs : symGoal c = .ok s) (hok : proveOKSliced s proofs = true) :
     s.dag.wfB = true ∧ specTyped s = true ∧

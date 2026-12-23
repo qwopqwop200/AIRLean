@@ -1056,3 +1056,46 @@ end AxiomAudit
   AIRLean.Symb.Poly.eval_norm
   AIRLean.Barriers.same_sites_no_report
   AIRLean.Verdict.violation_unknown_source
+  AIRLean.Symb.TabSound.coneTotal_ok
+  AIRLean.Symb.TabSound.coneOKB_iff
+  AIRLean.Symb.TabSound.tabQuery_unsat_of_coneOKB
+  AIRLean.Symb.TabSound.tabQuery_implies_of_coneOKB
+  AIRLean.Symb.TabSound.tab_not_rule_sound
+  AIRLean.Symb.TabSound.tab_zext_rule_sound
+  AIRLean.Symb.TabSound.tab_bin_mk_sound
+  AIRLean.Symb.TabSound.tab_narrow_op_sound
+  AIRLean.Sem.FinderBridgeSound.byteTainted_load_inexact
+  AIRLean.Sem.FinderBridgeSound.taintRange_cover
+  AIRLean.Sem.FinderBridgeSound.taintWhole_cover
+  AIRLean.Sem.FinderBridgeSound.taintEverything_cover
+  AIRLean.Sem.FinderBridgeSound.taintRoots_cover
+  AIRLean.Sem.FinderBridgeSound.taintDescs_cover
+  AIRLean.Sem.FinderBridgeSound.regionWrites_covers_targets
+  AIRLean.Sem.FinderBridgeSound.regionWrites_covers_store
+  AIRLean.Sem.FinderBridgeSound.regionWrites_covers_defined_call
+  AIRLean.Sem.FinderBridgeSound.mstep_findings_prefix
+  AIRLean.Sem.FinderBridgeSound.mrun_sim_eval
+  AIRLean.Sem.FinderBridgeSound.mrun_findings_sound
+  AIRLean.Sem.GroupModelBridge.runP_of_run
+  AIRLean.Sem.GroupModelBridge.tablePhaseExcl_of_tableExcl
+  AIRLean.Sem.GroupModelBridge.phaseRaceFree_of_phaseTable
+  AIRLean.Sem.GroupModelBridge.loopP_eq_loop
+  AIRLean.Sem.GroupModelBridge.loopP_runP
+  AIRLean.Sem.GroupModelBridge.loopP_unique_sg
+  AIRLean.Sem.GroupModelBridge.loopP_sched_indep_sg
+  AIRLean.Sem.GroupModelBridge.tg_det_sg
+  AIRLean.Sem.GroupModelBridge.grid_phased_det_sg
+  AIRLean.Sem.GroupModelBridge.sched_tg_det
+  AIRLean.Sem.GroupModelBridge.sched_tg_det_sg
+  AIRLean.Sem.GroupModelBridge.sched_grid_det
+  AIRLean.Sem.GroupModelBridge.sched_grid_det_sg
+  AIRLean.Sem.GroupModelBridge.sched_runGrid_seqRun
+  AIRLean.Sem.GroupModelBridge.sched_runGrid_det
+  AIRLean.Prove.epoch_step_bound
+  AIRLean.Prove.run_step_bound
+  AIRLean.Prove.epoch_progress
+  AIRLean.Prove.run_progress
+  AIRLean.Prove.run_terminates_all
+  AIRLean.Prove.prove_sound_terminates_seq
+  AIRLean.Prove.prove_sound_terminates_order
+  AIRLean.Prove.prove_sound_terminates_grid

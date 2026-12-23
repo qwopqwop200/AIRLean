@@ -2,6 +2,7 @@ import AIRLean.Symb.Term
 import AIRLean.Symb.SVal
 import AIRLean.Symb.Exec
 import AIRLean.Symb.Solve
+import AIRLean.Symb.Narrow
 import AIRLean.Sem.IntSpec
 import AIRLean.Sem.Eval
 
@@ -1853,5 +1854,589 @@ theorem vec_extract_insert_sound {ses : Array SV} {ves : Array Val}
       rw [Array.getElem_setIfInBounds_ne (by omega) (Ne.symm heq),
           Array.getElem_set_ne (by omega) (by omega) (Ne.symm heq)]
       exact helem i hi'
+
+/-! ## Section 5: Total cone builder, executable `ConeOK` checker, and builder-rule soundness -/
+
+/-- Mark a node operand in a boolean reachability array. -/
+def markArg (need : Array Bool) : Arg → Array Bool
+  | .node i => need.setIfInBounds i true
+  | .imm _ => need
+
+/-- Mark the operand dependencies of node `k` if `k` is currently marked. -/
+def markNode (nodes : Array Node) (need : Array Bool) (k : Nat) : Array Bool :=
+  if need.getD k false then
+    let n := nodes[k]!
+    let need := if n.op == .var then need else markArg need n.a
+    markArg (markArg need n.b) n.c
+  else need
+
+/-- Structural top-down backward pass over `0 ..< m` marking all transitive operand dependencies. -/
+def markDown (nodes : Array Node) : Nat → Array Bool → Array Bool
+  | 0, need => need
+  | k + 1, need => markDown nodes k (markNode nodes need k)
+
+/-- Collect all marked indices in strictly increasing order. -/
+def collectMarked (need : Array Bool) : Array Nat :=
+  ((List.range need.size).filter (fun i => need.getD i false)).toArray
+
+/-- **Total topological cone builder** (structural on `t.nodes.size`, fail-closed, no `while` or
+`qsort`). For any well-formed `Tab`, produces a strictly increasing, dependency-closed cone
+containing every root in `cs`. -/
+def coneTotal (t : Tab) (cs : Array Tm) : Array Nat :=
+  let init := cs.toList.foldl (fun acc c => markArg acc c.a) (Array.replicate t.nodes.size false)
+  collectMarked (markDown t.nodes t.nodes.size init)
+
+private theorem size_markArg (need : Array Bool) (a : Arg) :
+    (markArg need a).size = need.size := by
+  cases a with
+  | imm _ => rfl
+  | node i => exact Array.size_setIfInBounds
+
+private theorem getD_markArg (need : Array Bool) (a : Arg) (i : Nat) :
+    (markArg need a).getD i false =
+      match a with
+      | .node j => if j = i ∧ j < need.size then true else need.getD i false
+      | .imm _ => need.getD i false := by
+  cases a with
+  | imm _ => rfl
+  | node j =>
+    simp only [markArg, Array.getD_eq_getD_getElem?, Array.getElem?_setIfInBounds]
+    by_cases hji : j = i
+    · subst hji
+      by_cases hlt : j < need.size
+      · simp [hlt]
+      · simp [hlt]
+    · simp [hji]
+
+private theorem markArg_mono {need : Array Bool} {a : Arg} {i : Nat}
+    (h : need.getD i false = true) : (markArg need a).getD i false = true := by
+  rw [getD_markArg]
+  cases a with
+  | imm _ => exact h
+  | node j => simp [h]
+
+private theorem markArg_self {need : Array Bool} {j : Nat} (hj : j < need.size) :
+    (markArg need (.node j)).getD j false = true := by
+  rw [getD_markArg]; simp [hj]
+
+private theorem markArg_ge {need : Array Bool} {a : Arg} {k i : Nat}
+    (hb : a.before k = true) (hki : k ≤ i) :
+    (markArg need a).getD i false = need.getD i false := by
+  rw [getD_markArg]
+  cases a with
+  | imm _ => rfl
+  | node j =>
+    simp only [Arg.before, decide_eq_true_eq] at hb
+    have hne : ¬ (j = i ∧ j < need.size) := fun h => by omega
+    simp [hne]
+
+private theorem size_markNode (nodes : Array Node) (need : Array Bool) (k : Nat) :
+    (markNode nodes need k).size = need.size := by
+  unfold markNode
+  split
+  · dsimp only
+    rw [size_markArg, size_markArg]
+    split <;> simp [size_markArg]
+  · rfl
+
+private theorem markNode_mono {nodes : Array Node} {need : Array Bool} {k i : Nat}
+    (h : need.getD i false = true) : (markNode nodes need k).getD i false = true := by
+  unfold markNode
+  split
+  · dsimp only
+    apply markArg_mono
+    apply markArg_mono
+    split
+    · exact h
+    · exact markArg_mono h
+  · exact h
+
+private theorem markNode_ge {t : Tab} (hwf : t.WF) {need : Array Bool} {k i : Nat}
+    (hk : k < t.nodes.size) (hki : k ≤ i) :
+    (markNode t.nodes need k).getD i false = need.getD i false := by
+  unfold markNode
+  split
+  · dsimp only
+    have hget : t.nodes[k]! = t.nodes[k] := by simp [hk]
+    obtain ⟨ha, hb, hc, _⟩ := hwf.1 k hk
+    rw [hget, markArg_ge hc hki, markArg_ge hb hki]
+    split
+    · rfl
+    · exact markArg_ge ha hki
+  · rfl
+
+private theorem size_markDown (nodes : Array Node) : ∀ (m : Nat) (need : Array Bool),
+    (markDown nodes m need).size = need.size
+  | 0, _ => rfl
+  | m + 1, need => (size_markDown nodes m _).trans (size_markNode nodes need m)
+
+private theorem markDown_mono (nodes : Array Node) : ∀ (m : Nat) {need : Array Bool} {i : Nat},
+    need.getD i false = true → (markDown nodes m need).getD i false = true
+  | 0, _, _, h => h
+  | m + 1, _, _, h => markDown_mono nodes m (markNode_mono h)
+
+private theorem markDown_ge {t : Tab} (hwf : t.WF) :
+    ∀ (m : Nat), m ≤ t.nodes.size → ∀ (need : Array Bool) {i : Nat}, m ≤ i →
+      (markDown t.nodes m need).getD i false = need.getD i false
+  | 0, _, _, _, _ => rfl
+  | m + 1, hm, need, i, hmi => by
+    unfold markDown
+    rw [markDown_ge hwf m (by omega) _ (by omega)]
+    exact markNode_ge hwf (by omega) (by omega)
+
+private theorem markDown_closed {t : Tab} (hwf : t.WF) :
+    ∀ (m : Nat), m ≤ t.nodes.size → ∀ (need : Array Bool), need.size = t.nodes.size →
+      ∀ {i : Nat}, i < m → (markDown t.nodes m need).getD i false = true →
+        let n := t.nodes[i]!
+        (n.op ≠ .var → ∀ j, n.a = .node j → (markDown t.nodes m need).getD j false = true) ∧
+        (∀ j, n.b = .node j → (markDown t.nodes m need).getD j false = true) ∧
+        (∀ j, n.c = .node j → (markDown t.nodes m need).getD j false = true)
+  | 0, _, _, _, _, hi, _ => absurd hi (Nat.not_lt_zero _)
+  | m + 1, hm, need, hsz, i, hi, hmark => by
+    unfold markDown at hmark ⊢
+    by_cases hlt : i < m
+    · exact markDown_closed hwf m (by omega) (markNode t.nodes need m)
+        ((size_markNode t.nodes need m).trans hsz) hlt hmark
+    · have him : i = m := by omega
+      subst i
+      have hmid : (markNode t.nodes need m).getD m false = true := by
+        rwa [markDown_ge hwf m (by omega) _ (Nat.le_refl m)] at hmark
+      have hpre : need.getD m false = true := by
+        rwa [markNode_ge hwf (by omega) (Nat.le_refl m)] at hmid
+      have hget : t.nodes[m]! = t.nodes[m] := by simp [show m < t.nodes.size by omega]
+      obtain ⟨ha, hb, hc, _⟩ := hwf.1 m (by omega)
+      have hmn : markNode t.nodes need m =
+          markArg (markArg (if t.nodes[m].op == .var then need else markArg need t.nodes[m].a) t.nodes[m].b)
+            t.nodes[m].c := by
+        unfold markNode; simp only [hpre, ↓reduceIte, hget]
+      refine ⟨?_, ?_, ?_⟩
+      · intro hnv j hja
+        rw [hget] at hnv hja
+        have hjlt : j < m := by rw [hja] at ha; simpa [Arg.before] using ha
+        apply markDown_mono
+        rw [hmn]
+        apply markArg_mono
+        apply markArg_mono
+        simp only [beq_eq_false_iff_ne.2 hnv, Bool.false_eq_true, ↓reduceIte, hja]
+        exact markArg_self (by omega)
+      · intro j hjb
+        rw [hget] at hjb
+        have hjlt : j < m := by rw [hjb] at hb; simpa [Arg.before] using hb
+        apply markDown_mono
+        rw [hmn]
+        apply markArg_mono
+        rw [hjb]
+        apply markArg_self
+        split
+        · omega
+        · rw [size_markArg]; omega
+      · intro j hjc
+        rw [hget] at hjc
+        have hjlt : j < m := by rw [hjc] at hc; simpa [Arg.before] using hc
+        apply markDown_mono
+        rw [hmn, hjc]
+        apply markArg_self
+        rw [size_markArg]
+        split
+        · omega
+        · rw [size_markArg]; omega
+
+private theorem foldl_markArg_spec (cs : List Tm) (init : Array Bool) :
+    (cs.foldl (fun acc c => markArg acc c.a) init).size = init.size ∧
+    (∀ i, init.getD i false = true → (cs.foldl (fun acc c => markArg acc c.a) init).getD i false = true) ∧
+    (∀ c ∈ cs, ∀ j, c.a = .node j → j < init.size →
+      (cs.foldl (fun acc c => markArg acc c.a) init).getD j false = true) := by
+  induction cs generalizing init with
+  | nil => exact ⟨rfl, fun _ h => h, fun _ hm => nomatch hm⟩
+  | cons c tl ih =>
+    simp only [List.foldl_cons]
+    obtain ⟨hsz, hmono, hmem⟩ := ih (markArg init c.a)
+    refine ⟨hsz.trans (size_markArg init c.a), fun i hi => hmono i (markArg_mono hi), fun c' hc' j hj hlt => ?_⟩
+    rcases List.mem_cons.1 hc' with rfl | htl
+    · exact hmono j (by rw [hj]; exact markArg_self hlt)
+    · exact hmem c' htl j hj (by rw [size_markArg]; exact hlt)
+
+private theorem pairwise_getElem_lt : ∀ {l : List Nat}, l.Pairwise (· < ·) →
+    ∀ {i j : Nat} (hi : i < l.length) (hj : j < l.length), i < j → l[i] < l[j]
+  | [], _, _, _, hi, _, _ => absurd hi (Nat.not_lt_zero _)
+  | a :: tl, hpw, i, j, hi, hj, hij => by
+    rw [List.pairwise_cons] at hpw
+    cases i with
+    | zero =>
+      cases j with
+      | zero => omega
+      | succ j' =>
+        have hj' : j' < tl.length := by simpa using hj
+        exact hpw.1 tl[j'] (List.getElem_mem hj')
+    | succ i' =>
+      cases j with
+      | zero => omega
+      | succ j' => exact pairwise_getElem_lt hpw.2 (by simpa using hi) (by simpa using hj) (by omega)
+
+private theorem mem_collectMarked_iff (need : Array Bool) (j : Nat) :
+    j ∈ collectMarked need ↔ j < need.size ∧ need.getD j false = true := by
+  unfold collectMarked
+  rw [← Array.mem_toList_iff, List.toList_toArray, List.mem_filter, List.mem_range]
+
+/-- **Total topological cone soundness (`ConeOK`).** For any well-formed `Tab` and root terms
+`cs` referencing existing nodes, `coneTotal t cs` satisfies `ConeOK t cs (coneTotal t cs)`. -/
+theorem coneTotal_ok {t : Tab} (hwf : t.WF) (cs : Array Tm)
+    (hcs : ∀ c, c ∈ cs → c.a.before t.nodes.size = true) :
+    ConeOK t cs (coneTotal t cs) := by
+  unfold coneTotal
+  dsimp only
+  let init := cs.toList.foldl (fun acc c => markArg acc c.a) (Array.replicate t.nodes.size false)
+  let marked := markDown t.nodes t.nodes.size init
+  change ConeOK t cs (collectMarked marked)
+  have hinit := foldl_markArg_spec cs.toList (Array.replicate t.nodes.size false)
+  have hinit_sz : init.size = t.nodes.size := by
+    simpa [init, Array.size_replicate] using hinit.1
+  have hmarked_sz : marked.size = t.nodes.size := (size_markDown t.nodes t.nodes.size init).trans hinit_sz
+  refine ⟨?_, ?_, ?_, ?_⟩
+  · intro idx hidx
+    have hm : (collectMarked marked)[idx] ∈ collectMarked marked := Array.getElem_mem hidx
+    have hlt := ((mem_collectMarked_iff marked _).1 hm).1
+    omega
+  · intro idx1 idx2 h1 h2 hlt
+    have hpw : ((List.range marked.size).filter (fun i => marked.getD i false)).Pairwise (· < ·) :=
+      List.pairwise_lt_range.filter _
+    simp only [collectMarked, List.size_toArray] at h1 h2
+    simp only [collectMarked, List.getElem_toArray]
+    exact pairwise_getElem_lt hpw h1 h2 hlt
+  · intro idx hidx
+    have hm : (collectMarked marked)[idx] ∈ collectMarked marked := Array.getElem_mem hidx
+    obtain ⟨hlt, htrue⟩ := (mem_collectMarked_iff marked _).1 hm
+    have hlt' : (collectMarked marked)[idx] < t.nodes.size := by omega
+    obtain ⟨ha, hb, hc⟩ := markDown_closed hwf t.nodes.size (Nat.le_refl _) init hinit_sz hlt' htrue
+    obtain ⟨hba, hbb, hbc, _⟩ := hwf.1 _ hlt'
+    have hget : t.nodes[(collectMarked marked)[idx]]! = t.nodes[(collectMarked marked)[idx]] := by
+      simp [hlt']
+    refine ⟨?_, ?_, ?_⟩
+    · intro hnv j hja
+      have hjlt : j < (collectMarked marked)[idx] := by
+        rw [hget] at hja; rw [hja] at hba; simpa [Arg.before] using hba
+      exact (mem_collectMarked_iff marked j).2 ⟨by omega, ha hnv j hja⟩
+    · intro j hjb
+      have hjlt : j < (collectMarked marked)[idx] := by
+        rw [hget] at hjb; rw [hjb] at hbb; simpa [Arg.before] using hbb
+      exact (mem_collectMarked_iff marked j).2 ⟨by omega, hb j hjb⟩
+    · intro j hjc
+      have hjlt : j < (collectMarked marked)[idx] := by
+        rw [hget] at hjc; rw [hjc] at hbc; simpa [Arg.before] using hbc
+      exact (mem_collectMarked_iff marked j).2 ⟨by omega, hc j hjc⟩
+  · intro c hc j hca
+    have hbef := hcs c hc
+    rw [hca] at hbef
+    have hjlt : j < t.nodes.size := by simpa [Arg.before] using hbef
+    have h1 : init.getD j false = true :=
+      hinit.2.2 c (Array.mem_toList_iff.2 hc) j hca (by simp [hjlt])
+    exact (mem_collectMarked_iff marked j).2 ⟨by omega, markDown_mono t.nodes t.nodes.size h1⟩
+
+/-- Executable check that operand `a` (if a `.node`) belongs to `cone`. -/
+def argInCone (cone : Array Nat) : Arg → Bool
+  | .node j => cone.contains j
+  | .imm _ => true
+
+/-- Executable Boolean certificate checker for `ConeOK t cs cone`. -/
+def coneOKB (t : Tab) (cs : Array Tm) (cone : Array Nat) : Bool :=
+  cone.all (fun i => decide (i < t.nodes.size)) &&
+  (List.range (cone.size - 1)).all (fun idx => decide (cone[idx]! < cone[idx + 1]!)) &&
+  cone.all (fun i =>
+    let n := t.nodes[i]!
+    (n.op == .var || argInCone cone n.a) && argInCone cone n.b && argInCone cone n.c) &&
+  cs.all (fun c => argInCone cone c.a)
+
+private theorem adj_lt_implies_lt (a : Array Nat)
+    (hadj : ∀ k (hk : k + 1 < a.size), a[k] < a[k + 1]) :
+    ∀ {i j : Nat} (hi : i < a.size) (hj : j < a.size), i < j → a[i] < a[j] := by
+  intro i j hi hj hij
+  induction j with
+  | zero => omega
+  | succ j' ih =>
+    by_cases he : i = j'
+    · subst he; exact hadj i hj
+    · exact Nat.lt_trans (ih (by omega) (by omega)) (hadj j' hj)
+
+private theorem argInCone_iff (cone : Array Nat) (a : Arg) :
+    argInCone cone a = true ↔ ∀ j, a = .node j → j ∈ cone := by
+  cases a with
+  | imm _ => simp [argInCone]
+  | node j =>
+    simp only [argInCone, Arg.node.injEq, forall_eq', Array.contains_iff_mem]
+
+/-- **Equivalence of executable `coneOKB` and `ConeOK`.** -/
+theorem coneOKB_iff (t : Tab) (cs : Array Tm) (cone : Array Nat) :
+    coneOKB t cs cone = true ↔ ConeOK t cs cone := by
+  unfold coneOKB ConeOK
+  simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq, List.all_eq_true, List.mem_range,
+    Array.all_eq_true, decide_eq_true_eq]
+  constructor
+  · rintro ⟨⟨⟨hb, hord⟩, hcl⟩, hroots⟩
+    refine ⟨hb, ?_, ?_, ?_⟩
+    · intro idx1 idx2 h1 h2 hlt
+      apply adj_lt_implies_lt cone _ h1 h2 hlt
+      intro k hk
+      have h := hord k (by omega)
+      have hget1 : cone[k]! = cone[k] := by simp [show k < cone.size by omega]
+      have hget2 : cone[k + 1]! = cone[k + 1] := by simp [hk]
+      rwa [hget1, hget2] at h
+    · intro idx hidx
+      obtain ⟨⟨ha, hb'⟩, hc⟩ := hcl idx hidx
+      refine ⟨fun hnv => ?_, (argInCone_iff cone _).1 hb', (argInCone_iff cone _).1 hc⟩
+      rcases ha with hvar | ha
+      · exact absurd hvar hnv
+      · exact (argInCone_iff cone _).1 ha
+    · intro c hc
+      obtain ⟨idx, hidx, rfl⟩ := Array.getElem_of_mem hc
+      exact (argInCone_iff cone _).1 (hroots idx hidx)
+  · rintro ⟨hb, hord, hcl, hroots⟩
+    refine ⟨⟨⟨hb, ?_⟩, ?_⟩, ?_⟩
+    · intro idx hidx
+      have hget1 : cone[idx]! = cone[idx] := by simp [show idx < cone.size by omega]
+      have hget2 : cone[idx + 1]! = cone[idx + 1] := by simp [show idx + 1 < cone.size by omega]
+      rw [hget1, hget2]
+      exact hord idx (idx + 1) (by omega) (by omega) (by omega)
+    · intro idx hidx
+      obtain ⟨ha, hb', hc⟩ := hcl idx hidx
+      refine ⟨⟨?_, (argInCone_iff cone _).2 hb'⟩, (argInCone_iff cone _).2 hc⟩
+      by_cases hv : (t.nodes[cone[idx]]!).op = .var
+      · exact .inl hv
+      · exact .inr ((argInCone_iff cone _).2 (ha hv))
+    · intro idx hidx
+      exact (argInCone_iff cone _).2 (hroots cs[idx] (Array.getElem_mem hidx))
+
+/-- **End-to-end LRAT soundness of `Tab.query` with executable `coneOKB` certificate.** -/
+theorem tabQuery_unsat_of_coneOKB {t : Tab} {cs : Array Tm} (hwf : t.WF)
+    (hcone : coneOKB t cs (t.cone cs) = true) (proof : Array LRAT.IntAction)
+    (hcheck : LRAT.check proof (t.query cs).1.optProg.1.cnfS = true) :
+    ∀ env, ¬ (∀ c, c ∈ cs → (t.evalArg env 1 c.a).getLsbD 0 = true) :=
+  tabQuery_unsat_of_check_opt hwf ((coneOKB_iff t cs (t.cone cs)).1 hcone) proof hcheck
+
+/-- **End-to-end entailment soundness of `Tab.query` with executable `coneOKB` certificate.** -/
+theorem tabQuery_implies_of_coneOKB {t : Tab} {hyps : Array Tm} {claim nc : Tm}
+    (hwf : t.WF) (hcone : coneOKB t (hyps.push nc) (t.cone (hyps.push nc)) = true)
+    (hneg : ∀ env, (t.evalArg env 1 nc.a).getLsbD 0 = !(t.evalArg env 1 claim.a).getLsbD 0)
+    (proof : Array LRAT.IntAction)
+    (hcheck : LRAT.check proof (t.query (hyps.push nc)).1.optProg.1.cnfS = true) :
+    ∀ env, (∀ h, h ∈ hyps → (t.evalArg env 1 h.a).getLsbD 0 = true) →
+      (t.evalArg env 1 claim.a).getLsbD 0 = true :=
+  tabQuery_implies_of_check_opt hwf ((coneOKB_iff t (hyps.push nc) (t.cone (hyps.push nc))).1 hcone)
+    hneg proof hcheck
+
+/-- **Effective-width bound of `Tab.zextArg`.** Whenever `t.zextArg x = some a` on a well-formed
+table `t` (with node width matching `x.w`), `a` is an earlier narrow term (`a.w ≤ x.w`) whose
+unsigned value equals `x`'s and lies strictly below `2 ^ a.w`. -/
+theorem tab_zextArg_bound {t : Tab} (hwf : t.WF) {x a : Tm} {i : Nat}
+    (hx : x.a = .node i) (hi : i < t.nodes.size) (hw : t.nodes[i].w = x.w)
+    (hz : t.zextArg x = some a) :
+    a.w ≤ x.w ∧ a.a.before t.nodes.size = true ∧
+    ∀ env, (t.evalTm env x).toNat = (t.evalTm env a).toNat ∧ (t.evalTm env x).toNat < 2 ^ a.w := by
+  rcases x with ⟨xw, xa⟩
+  dsimp only at hx hw ⊢
+  subst hx
+  unfold Tab.zextArg at hz
+  simp only [Bind.bind, Option.bind, Tm.node?, show t.nodes[i]! = t.nodes[i] by simp [hi]] at hz
+  split at hz
+  · next hop =>
+    simp only [Option.some.injEq] at hz
+    subst hz
+    simp only [beq_iff_eq] at hop
+    obtain ⟨ha_bef, _, _, hsh⟩ := hwf.1 i hi
+    have haw_le : t.nodes[i].aw ≤ t.nodes[i].w := by
+      unfold Node.shapeOK at hsh; rw [hop] at hsh; exact of_decide_eq_true hsh
+    have ha_bef' : t.nodes[i].a.before t.nodes.size = true := by
+      cases hna : t.nodes[i].a with
+      | imm _ => rfl
+      | node j =>
+        rw [hna] at ha_bef
+        simp only [Arg.before, decide_eq_true_eq] at ha_bef ⊢
+        omega
+    refine ⟨by dsimp only; omega, ha_bef', fun env => ?_⟩
+    have hev := tab_eval_node hwf env hi
+    have hval : (t.evalTm env ⟨xw, .node i⟩).toNat = (t.evalTm env ⟨t.nodes[i].aw, t.nodes[i].a⟩).toNat := by
+      simp only [Tab.evalTm, Tab.evalArg, Arg.val]
+      rw [hev]
+      dsimp only
+      have hsem : (t.nodes[i].sem i env (getA (t.eval env))).toNat =
+          (t.nodes[i].a.val (getA (t.eval env)) t.nodes[i].aw).toNat := by
+        generalize t.nodes[i] = nd at hop haw_le ⊢
+        rcases nd with ⟨op, w, aw, aa, bb, cc⟩
+        dsimp only at hop haw_le ⊢
+        subst hop
+        simp only [Node.sem, BitVec.toNat_setWidth]
+        have hlt := (aa.val (getA (t.eval env)) aw).isLt
+        have hpow : 2 ^ aw ≤ 2 ^ w := Nat.pow_le_pow_right (by omega) haw_le
+        exact Nat.mod_eq_of_lt (Nat.lt_of_lt_of_le hlt hpow)
+      rw [BitVec.toNat_setWidth, hsem]
+      have hlt := (t.nodes[i].a.val (getA (t.eval env)) t.nodes[i].aw).isLt
+      have hpow : 2 ^ t.nodes[i].aw ≤ 2 ^ xw := Nat.pow_le_pow_right (by omega) (by omega)
+      exact Nat.mod_eq_of_lt (Nat.lt_of_lt_of_le hlt hpow)
+    exact ⟨hval, hval ▸ (t.evalTm env ⟨t.nodes[i].aw, t.nodes[i].a⟩).isLt⟩
+  · cases hz
+
+/-- **Soundness of Stage C's `not` builder rules (`notT`).** Both double-negation elimination
+(`not (not a) = a`) and fresh `.not` node insertion preserve `Tab.WF`, preserve all existing node
+values, and evaluate to `~~~(t.evalArg env 1 x.a)`. -/
+theorem tab_not_rule_sound {t : Tab} (hwf : t.WF) {x : Tm}
+    (hxb : x.a.before t.nodes.size = true) :
+    (∀ i (hi : i < t.nodes.size), x.a = .node i → t.nodes[i].op = .not → t.nodes[i].w = 1 →
+      t.nodes[i].a.before t.nodes.size = true ∧
+      ∀ env, t.evalArg env 1 t.nodes[i].a = ~~~(t.evalArg env 1 x.a)) ∧
+    (let (r, t') := (Search.mk { op := .not, w := 1, a := x.a }).run t
+     r.w = 1 ∧ t'.WF ∧
+     (∀ env k, k < t.nodes.size → getA (t'.eval env) k = getA (t.eval env) k) ∧
+     (∀ env, t'.evalArg env 1 r.a = ~~~(t.evalArg env 1 x.a))) := by
+  constructor
+  · intro i hi hxa hop hw1
+    obtain ⟨ha_bef, _, _, _⟩ := hwf.1 i hi
+    have ha_bef' : t.nodes[i].a.before t.nodes.size = true := by
+      cases hna : t.nodes[i].a with
+      | imm _ => rfl
+      | node j =>
+        rw [hna] at ha_bef
+        simp only [Arg.before, decide_eq_true_eq] at ha_bef ⊢
+        omega
+    refine ⟨ha_bef', fun env => ?_⟩
+    have hev := tab_eval_node hwf env hi
+    simp only [Tab.evalArg, hxa, Arg.val]
+    rw [hev]
+    dsimp only
+    generalize t.nodes[i] = nd at hop hw1 ⊢
+    rcases nd with ⟨op, w, aw, aa, bb, cc⟩
+    dsimp only at hop hw1 ⊢
+    subst hop; subst hw1
+    simp only [Node.sem, BitVec.setWidth_eq]
+    apply BitVec.eq_of_getLsbD_eq
+    intro k hk
+    simp only [hk, BitVec.getLsbD_not, decide_true, Bool.true_and, Bool.not_not]
+    rfl
+  · have hmk := tab_mk_sound hwf { op := .not, w := 1, a := x.a } hxb rfl rfl rfl
+    rcases hm : (Search.mk { op := .not, w := 1, a := x.a }).run t with ⟨r, t'⟩
+    rw [hm] at hmk
+    exact ⟨hmk.1, hmk.2.1, hmk.2.2.1, fun env => by
+      rw [hmk.2.2.2 env]
+      rfl⟩
+
+/-- **Soundness of Stage C's `zext` builder rules (`zextT`).** Both `zext`-fusion
+(`zext (zext a) = zext a`) and direct `.zext` node insertion preserve `Tab.WF`, preserve existing
+node values, and evaluate to `(t.evalTm env x).setWidth (x.w + k)`. -/
+theorem tab_zext_rule_sound {t : Tab} (hwf : t.WF) {x : Tm} (k : Nat)
+    (hxb : x.a.before t.nodes.size = true) :
+    (∀ i (hi : i < t.nodes.size), x.a = .node i → t.nodes[i].op = .zext → t.nodes[i].w = x.w →
+      let (r, t') := (Search.mk { op := .zext, w := x.w + k, aw := t.nodes[i].aw, a := t.nodes[i].a }).run t
+      r.w = x.w + k ∧ t'.WF ∧
+      (∀ env j, j < t.nodes.size → getA (t'.eval env) j = getA (t.eval env) j) ∧
+      (∀ env, t'.evalArg env (x.w + k) r.a = (t.evalTm env x).setWidth (x.w + k))) ∧
+    (let (r, t') := (Search.mk { op := .zext, w := x.w + k, aw := x.w, a := x.a }).run t
+     r.w = x.w + k ∧ t'.WF ∧
+     (∀ env j, j < t.nodes.size → getA (t'.eval env) j = getA (t.eval env) j) ∧
+     (∀ env, t'.evalArg env (x.w + k) r.a = (t.evalTm env x).setWidth (x.w + k))) := by
+  constructor
+  · intro i hi hxa hop hwx
+    obtain ⟨ha_bef, _, _, hsh⟩ := hwf.1 i hi
+    have haw_le : t.nodes[i].aw ≤ x.w := by
+      unfold Node.shapeOK at hsh; rw [hop] at hsh; have := of_decide_eq_true hsh; omega
+    have ha_bef' : t.nodes[i].a.before t.nodes.size = true := by
+      cases hna : t.nodes[i].a with
+      | imm _ => rfl
+      | node j =>
+        rw [hna] at ha_bef
+        simp only [Arg.before, decide_eq_true_eq] at ha_bef ⊢
+        omega
+    have hsh' : ({ op := .zext, w := x.w + k, aw := t.nodes[i].aw, a := t.nodes[i].a } : Node).shapeOK = true := by
+      simp only [Node.shapeOK, decide_eq_true_eq]; omega
+    have hmk := tab_mk_sound hwf { op := .zext, w := x.w + k, aw := t.nodes[i].aw, a := t.nodes[i].a }
+      ha_bef' rfl rfl hsh'
+    rcases hm : (Search.mk { op := .zext, w := x.w + k, aw := t.nodes[i].aw, a := t.nodes[i].a }).run t with ⟨r, t'⟩
+    rw [hm] at hmk
+    refine ⟨hmk.1, hmk.2.1, hmk.2.2.1, fun env => ?_⟩
+    rw [hmk.2.2.2 env]
+    have hev := tab_eval_node hwf env hi
+    simp only [Tab.evalTm, Tab.evalArg, hxa, Arg.val]
+    rw [hev]
+    dsimp only
+    generalize t.nodes[i] = nd at hop hwx haw_le ⊢
+    rcases nd with ⟨op, w, aw, aa, bb, cc⟩
+    dsimp only at hop hwx haw_le ⊢
+    subst hop; subst hwx
+    simp only [Node.sem, BitVec.setWidth_eq]
+    apply BitVec.eq_of_toNat_eq
+    simp only [BitVec.toNat_setWidth]
+    have hlt := (aa.val (getA (t.eval env)) aw).isLt
+    have hpow : 2 ^ aw ≤ 2 ^ x.w := Nat.pow_le_pow_right (by omega) haw_le
+    rw [Nat.mod_eq_of_lt (Nat.lt_of_lt_of_le hlt hpow)]
+  · have hsh' : ({ op := .zext, w := x.w + k, aw := x.w, a := x.a } : Node).shapeOK = true := by
+      simp only [Node.shapeOK, decide_eq_true_eq]; omega
+    have hmk := tab_mk_sound hwf { op := .zext, w := x.w + k, aw := x.w, a := x.a } hxb rfl rfl hsh'
+    rcases hm : (Search.mk { op := .zext, w := x.w + k, aw := x.w, a := x.a }).run t with ⟨r, t'⟩
+    rw [hm] at hmk
+    exact ⟨hmk.1, hmk.2.1, hmk.2.2.1, fun env => by rw [hmk.2.2.2 env]; rfl⟩
+
+/-- **Soundness of Stage C's binary node construction (`bin`'s `mk` path).** For any binary
+operation `op` (arithmetic, bitwise, shift, or comparison), constructing the node via `Search.mk`
+preserves `Tab.WF`, preserves existing node values, and evaluates to `Node.sem`. -/
+theorem tab_bin_mk_sound {t : Tab} (hwf : t.WF) (op : Op) {x y : Tm}
+    (hop : op = .add ∨ op = .sub ∨ op = .mul ∨ op = .udiv ∨ op = .urem ∨
+           op = .sdiv ∨ op = .srem ∨ op = .smod ∨ op = .and ∨ op = .or ∨ op = .xor ∨
+           op = .shl ∨ op = .lshr ∨ op = .ashr ∨
+           op = .eq ∨ op = .ult ∨ op = .ule ∨ op = .slt ∨ op = .sle)
+    (hxb : x.a.before t.nodes.size = true) (hyb : y.a.before t.nodes.size = true) :
+    let rw := if isCmp op then 1 else x.w
+    let n : Node := { op, w := rw, aw := if isCmp op then x.w else 0, a := x.a, b := y.a }
+    let (r, t') := (Search.mk n).run t
+    r.w = rw ∧ t'.WF ∧
+    (∀ env k, k < t.nodes.size → getA (t'.eval env) k = getA (t.eval env) k) ∧
+    (∀ env, t'.evalArg env rw r.a = n.sem (r.node?.getD 0) env (getA (t.eval env))) := by
+  let rw := if isCmp op then 1 else x.w
+  let n : Node := { op, w := rw, aw := if isCmp op then x.w else 0, a := x.a, b := y.a }
+  have hsh : n.shapeOK = true := by
+    rcases hop with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
+      rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> rfl
+  exact tab_mk_sound hwf n hxb hyb rfl hsh
+
+/-- **Soundness of Stage C's width-narrowing optimization (`narrow`) lifted to `Tab.evalArg`.**
+For every narrowable arithmetic, bitwise, division/remainder, and unsigned-comparison operator,
+evaluating the operation at narrowed width `k ≤ w` on zero-extended/bounded `Tab` terms and
+extending the result back to `w` matches the wide operation bit-for-bit. -/
+theorem tab_narrow_op_sound {t : Tab} (env : Nat → Nat) {x y : Tm} {w ex ey k : Nat}
+    (hbx : (t.evalArg env w x.a).toNat < 2 ^ ex)
+    (hby : (t.evalArg env w y.a).toNat < 2 ^ ey)
+    (hkw : k ≤ w) :
+    let u := t.evalArg env w x.a
+    let v := t.evalArg env w y.a
+    (max ex ey + 1 ≤ k → (u.setWidth k + v.setWidth k).setWidth w = u + v) ∧
+    (ex + ey ≤ k → (u.setWidth k * v.setWidth k).setWidth w = u * v) ∧
+    (max ex ey ≤ k → v ≠ 0#w → ((u.setWidth k).smtUDiv (v.setWidth k)).setWidth w = u.smtUDiv v) ∧
+    (max ex ey ≤ k → (u.setWidth k % v.setWidth k).setWidth w = u % v) ∧
+    (max ex ey ≤ k → (u.setWidth k &&& v.setWidth k).setWidth w = u &&& v) ∧
+    (max ex ey ≤ k → (u.setWidth k ||| v.setWidth k).setWidth w = u ||| v) ∧
+    (max ex ey ≤ k → (u.setWidth k ^^^ v.setWidth k).setWidth w = u ^^^ v) ∧
+    (max ex ey ≤ k → (u.setWidth k == v.setWidth k) = (u == v)) ∧
+    (max ex ey ≤ k → (u.setWidth k).ult (v.setWidth k) = u.ult v) ∧
+    (max ex ey ≤ k → (u.setWidth k).ule (v.setWidth k) = u.ule v) := by
+  dsimp only
+  have hle_x : ∀ {m}, ex ≤ m → (t.evalArg env w x.a).toNat < 2 ^ m := fun h =>
+    Nat.lt_of_lt_of_le hbx (Narrow.pow_le_of_le h)
+  have hle_y : ∀ {m}, ey ≤ m → (t.evalArg env w y.a).toNat < 2 ^ m := fun h =>
+    Nat.lt_of_lt_of_le hby (Narrow.pow_le_of_le h)
+  refine ⟨fun hk => Narrow.narrow_add _ _ hbx hby hk hkw,
+    fun hk => Narrow.narrow_mul _ _ hbx hby hk hkw,
+    fun hk hne => ?_,
+    fun hk => Narrow.narrow_urem _ _ (hle_x (by omega)) (hle_y (by omega)) hkw,
+    fun hk => Narrow.narrow_and _ _ (hle_x (by omega)) (hle_y (by omega)) hkw,
+    fun hk => Narrow.narrow_or _ _ (hle_x (by omega)) (hle_y (by omega)) hkw,
+    fun hk => Narrow.narrow_xor _ _ (hle_x (by omega)) (hle_y (by omega)) hkw,
+    fun hk => Narrow.narrow_eq _ _ (hle_x (by omega)) (hle_y (by omega)),
+    fun hk => Narrow.narrow_ult _ _ (hle_x (by omega)) (hle_y (by omega)),
+    fun hk => Narrow.narrow_ule _ _ (hle_x (by omega)) (hle_y (by omega))⟩
+  have hvk : (t.evalArg env w y.a).setWidth k ≠ 0#k := by
+    intro h0
+    apply hne
+    apply BitVec.eq_of_toNat_eq
+    have ht := congrArg BitVec.toNat h0
+    rw [Narrow.toNat_setWidth_of_lt _ (hle_y (by omega))] at ht
+    simpa using ht
+  rw [Narrow.smtUDiv_of_ne _ _ hvk, Narrow.smtUDiv_of_ne _ _ hne]
+  exact Narrow.narrow_udiv _ _ (hle_x (by omega)) (hle_y (by omega)) hkw
 
 end AIRLean.Symb.TabSound
