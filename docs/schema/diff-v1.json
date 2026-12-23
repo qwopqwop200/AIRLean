@@ -121,7 +121,8 @@
         "message": {"type": "string"},
         "old_tier": {"$ref": "#/$defs/tier"},
         "new_tier": {"$ref": "#/$defs/tier"},
-        "direction": {"enum": ["upgraded", "downgraded"]}
+        "direction": {"enum": ["upgraded", "downgraded"]},
+        "suppressed": {"type": ["string", "boolean", "null"]}
       }
     }
   }

@@ -33,11 +33,11 @@ guards](#tier-guards-airleanenginefindingspy)); otherwise it is SUSPECT with `de
 `no checker: <why>`. Some findings stay SUSPECT whatever the evidence: [SUSPECT by
 design](#suspect-by-design).
 
-Only CONFIRMED and DEFINITE findings fail the run by default (except that findings labelled
-`documented behaviour` describe documented library behaviour rather than a library bug while
-keeping their tier): they are printed by default and give exit status 1
-([usage.md#exit-codes](usage.md#exit-codes); `--fail-on` chooses the tiers). SUSPECT findings are
-printed with `--all`.
+Only CONFIRMED and DEFINITE findings fail the run by default: they are printed by default and
+give exit status 1 ([usage.md#exit-codes](usage.md#exit-codes); `--fail-on` chooses the tiers).
+Findings labelled `documented behaviour` still keep their tier and exit 1 unless suppressed (only
+their label and advice change to note documented library behaviour rather than a library bug).
+SUSPECT findings are printed with `--all`.
 
 ## What to do with a finding
 
@@ -119,7 +119,7 @@ done"):
 | Class | Why it is SUSPECT now |
 |---|---|
 | A stage B finding of a rule `airlean-check` does not replay | Only the rules of `verify.REPLAYED_RULES` are replayed (22 rules covering faults, memory and texture races, barrier and `simdgroup_barrier` divergence, misaligned accesses, inactive-lane/uninit/stale uses, tensor-op scope/uniform checks, `non-resident`, and `infinite-loop`); any other rule ends SUSPECT, with the tier it had in `details.lean_tier` |
-| A fault that rests on a fast fp32 division | The witness replay has no reciprocal table, so it keeps the quotient unknown |
+| A fault that rests on a fast fp32 division (off index paths, or without a verified FTZ `--rcp` table) | Witness replay (`airlean-check`) accepts `--rcp` on verified `allows_measured_tags=True, fp32_ftz=True` profiles (marking computed-divisor index-path fast fp32 divisions exact and tagging `details.math_tables = True`); off index paths, without `--rcp`, or on unverified/non-FTZ profiles it stays unknown/SUSPECT |
 | A race in a kernel with fences or ordered (non-relaxed) atomics when incomplete/truncated/ordered | `airlean-check` judges fence and ordered-atomic races via `Check/SyncRace.lean` (`judgeSync`, certified non-reachability `checkCutB`) on complete, exact, untruncated runs; runs that stop early, truncate the sync trace (`traceCap`), have tainted control before a fence, or are ordered/unconfirmed stay "cannot check" / SUSPECT |
 | A finding in a launch that writes a texture made from a buffer it reaches | The witness replay does not model the texture's writes to that buffer: "cannot check" |
 | A value-dependent `simdgroup_matrix` claim | The witness replay and the taint monitor compute the products only with the measured tables (`--math`); without them (no `airlean setup` on this GPU) a product is unknown |
@@ -178,7 +178,7 @@ capped at SUSPECT before that (`pipeline.cap_apple`, [Apple code](#apple-code)).
 | `live-validation` (preview) | `oob-read` / `oob-write`, CONFIRMED | `Guards.lean` (`liveRule`) checks the first shader-validation report of the second run (`order` 0), OOB kind, and non-Apple code; code-uniqueness across both runs is decided by `verdictcheck` `live` (`airlean/gpu/live.py`) |
 | `non-interference` | `outside-view-read`, CONFIRMED | `inputs_exact`, `differs` and `reps >= 3` (checked by `Observed.lean`), A/B/A/B outside-view fill stability (`abab_stable`), and fresh-process reproduction (`fresh` = `REPRODUCED`) |
 | `layout-replay` | `layout-mismatch`, CONFIRMED | `exact_op`, no NaN/Inf inputs (`specials` false), `differs` and `reps >= 3` (checked by `Observed.lean`), A/B/A/B stability (`abab_stable`), and fresh-process reproduction (`fresh` = `REPRODUCED`) |
-| `build-fail` | `kernel-build-failed`, DEFINITE | non-Apple library (`apple` false) and program exit matching the recorded build error (`matched_exit`) |
+| `build-fail` | `kernel-build-failed`, DEFINITE | non-Apple library and caller (`apple` false: neither under `/System/` nor `/usr/lib/`) and program exit matching the recorded build error (`matched_exit`) |
 | `op-cpu-check` | `numeric`, CONFIRMED | non-Apple code, a single bracketed dispatch (`dispatches_in_call` 1), 3/3 GPU reproduction (`reps` 3), CPU value within Lean bound (`cpu_within`), Lean `fuzzcheck` confirmation (`lean_confirmed`), and fresh-process reproduction (`fresh` = `REPRODUCED`) |
 | `kernel-identity` | `kernel-identity-mismatch`, DEFINITE | non-Apple code, eager execution (`lazy` false), unambiguous mark bracket (`ambiguous` false), and exactly one bracketed dispatch (`dispatches_in_call` 1) |
 
@@ -354,7 +354,7 @@ rules or builds without a matching profile are capped at `SUSPECT` by `hwGate`.
 | A racing read matters only where its value is used | PyTorch `torch.fft.fftn` runs in place, and surplus threads read rows their owners write, with their own stores gated off. A plain load that races with an earlier write of another thread is SUSPECT until its value reaches an observable use (a device store, an address, a branch, a divisor), then DEFINITE; a finding that depends on that value is SUSPECT. A read that comes first in the evaluator's order stays DEFINITE. |
 | Cross-threadgroup accesses ordered by release/acquire atomics or fences are not races | Device-wide synchronisation (decoupled look-back scans, "last block" reductions, split-K semaphores) would otherwise be DEFINITE races, because threadgroups run one after another in the evaluator. Happens-before is tracked with vector clocks: release/acq_rel/seq_cst atomics and fences of device or system scope with `mem_device` in their `mem_flags` order the plain accesses around them; orderings Metal does not guarantee (threadgroup scope, missing `mem_device`, `threadgroup_barrier(mem_device)` used as a fence, LLVM IR fences) give SUSPECT; plain data published by a *relaxed* flag with no fence is a race (rule `race-relaxed-flag`; weak outcomes measured on M4 Pro, [apple-gpu.md](apple-gpu.md) 2). |
 | A threadgroup waiting for a later threadgroup is SUSPECT `occupancy-hang`, not a race or a hang | Threadgroups run in index order in the evaluator. A thread that keeps reading the same value of an atomic, coherent or volatile location yields; when nothing in its threadgroup can change the location the threadgroup is parked and the next ones run. If a later threadgroup releases it, the kernel depends on co-residency ([apple-gpu.md](apple-gpu.md) 1.3). A spin on a location nothing in the dispatch writes (MLX `fence_wait`, written by the host) is SUSPECT `nonterminating` after a short budget. |
-| Approximate values are taint | Fast-math division (`fdiv` with `fast`/`arcp`, computed as `a * rcp(b)` on the GPU, up to 1.74 ulp), `air.fast_*`, every transcendental (precise variants too: they are not correctly rounded on the GPU) and `air.dot`; also two Apple back-end deviations measured on M4 Pro ([apple-gpu.md](apple-gpu.md) 4.1): fp32 precise sqrt, rsqrt and 1/x of a half converted to float, and the half conversion of a min / max / clamp upper bound / select with a float constant half cannot represent. A finding whose address, branch or divisor depends on such a value is SUSPECT; data-only dependence is unaffected. Exact: + - * (fp32, half, bfloat), fma, sqrt/rsqrt/divide in precise form, min/max, abs, copysign, rounding functions, conversions. Two measured exceptions make an approximate operation exact on a GPU whose tables were measured ([apple-gpu.md](apple-gpu.md) 4.6): the math functions of the measured tables (`airlean setup`, [usage.md](usage.md#airlean-setup)) wherever the compiler cannot rewrite the code around the call; and a fast fp32 division computed as `x * rcp(y)` with the measured reciprocal table, in the evaluator and the taint monitor. In addition, `lean/AIRLean/Sem/SpecUlp.lean` encloses float and half transcendentals in sound ULP intervals so ordered comparisons and integer conversions (`fptosi`/`fptoui`) whose interval lies strictly on one side of the threshold (or converts to one unique integer) remain DEFINITE while straddling comparisons or conversions stay SUSPECT. Packed FP8/FP4 and MX scale ops (`lean/AIRLean/Sem/PackedFloat.lean`) and verified bit-exact tensor-op types (`lean/AIRLean/Sem/Tensor.lean`; note `exactTypesNax` on Apple10/Apple11 NAX where half/bfloat→f32 and half→half accumulation stay approximate) are exact; unmeasured tensor layouts stay SUSPECT (`simdgroup_barrier` divergence and intra-threadgroup texture races are DEFINITE when inputs are exact and witness-replayed). Ray-tracing intersection outputs (`lean/AIRLean/Sem/Raytracing.lean`) and rasterizer-interpolated / `[[stage_in]]` render built-ins (`lean/AIRLean/Sem/Render.lean`, while deterministic IDs like `vertex_id`/`instance_id` stay exact) also carry `Lvl.apx` taint (`Val.poison` in witness replay). The witness replay does not take the reciprocal table, so a fault that rests on such a division stays SUSPECT. |
+| Approximate values are taint | Fast-math division (`fdiv` with `fast`/`arcp`, computed as `a * rcp(b)` on the GPU, up to 1.74 ulp), `air.fast_*`, every transcendental (precise variants too: they are not correctly rounded on the GPU) and `air.dot`; also two Apple back-end deviations measured on M4 Pro ([apple-gpu.md](apple-gpu.md) 4.1): fp32 precise sqrt, rsqrt and 1/x of a half converted to float, and the half conversion of a min / max / clamp upper bound / select with a float constant half cannot represent. A finding whose address, branch or divisor depends on such a value is SUSPECT; data-only dependence is unaffected. Exact: + - * (fp32, half, bfloat), fma, sqrt/rsqrt/divide in precise form, min/max, abs, copysign, rounding functions, conversions. Two measured exceptions make an approximate operation exact on a GPU whose tables were measured ([apple-gpu.md](apple-gpu.md) 4.6): the math functions of the measured tables (`airlean setup`, [usage.md](usage.md#airlean-setup)) wherever the compiler cannot rewrite the code around the call; and a fast fp32 division computed as `x * rcp(y)` with the measured reciprocal table, in the evaluator, the taint monitor, and (on verified `allows_measured_tags=True, fp32_ftz=True` profiles) the witness replay. In addition, `lean/AIRLean/Sem/SpecUlp.lean` encloses float and half transcendentals in sound ULP intervals so ordered comparisons and integer conversions (`fptosi`/`fptoui`) whose interval lies strictly on one side of the threshold (or converts to one unique integer) remain DEFINITE while straddling comparisons or conversions stay SUSPECT. Packed FP8/FP4 and MX scale ops (`lean/AIRLean/Sem/PackedFloat.lean`) and verified bit-exact tensor-op types (`lean/AIRLean/Sem/Tensor.lean`; note `exactTypesNax` on Apple10/Apple11 NAX where half/bfloat→f32 and half→half accumulation stay approximate) are exact; unmeasured tensor layouts stay SUSPECT (`simdgroup_barrier` divergence and intra-threadgroup texture races are DEFINITE when inputs are exact and witness-replayed). Ray-tracing intersection outputs (`lean/AIRLean/Sem/Raytracing.lean`) and rasterizer-interpolated / `[[stage_in]]` render built-ins (`lean/AIRLean/Sem/Render.lean`, while deterministic IDs like `vertex_id`/`instance_id` stay exact) also carry `Lvl.apx` taint (`Val.poison` in witness replay). Witness replay (`airlean-check`) accepts `--rcp` on verified `allows_measured_tags=True, fp32_ftz=True` profiles (marking computed-divisor index-path fast fp32 divisions exact and tagging `details.math_tables = True`), staying unknown/SUSPECT otherwise. |
 | An fp32 product, quotient or fma below 2^-126 is a zero of its sign | Measured on M4 Pro ([apple-gpu.md](apple-gpu.md) 4.3): with fp32 denormals off, the GPU flushes a product, quotient or fma on its exact value, before rounding. The evaluator does the same (`Float.tinyFix`), so no value-based claim rests on a `2^-126` the GPU does not produce. |
 | Same-SIMD-group conflicts are SUSPECT, and say whether they are convergent | Convergent store-then-load inside one SIMD group was never stale on M4 Pro; accesses in different arms of a divergent branch run in a back-end-chosen order that can differ from the evaluator's. A collective orders two lanes' accesses only if both took part in it. |
 | Two-word int64 atomic adds are SUSPECT `atomic64-emulation` | PyTorch `c10::metal::AtomicType<long>::atomic_add` adds the low and the high word separately: the final sum is right, but the 64-bit update is not atomic. Reported when two threads do it on the same 8-byte slot. |
@@ -529,7 +529,7 @@ bytes. At most 8 findings per run are checked (stats `fill:observed`, `fill:not-
 
 ## SUSPECT auto-triage (`--triage`)
 
-`analyze_dispatches(..., triage=True)` (`airlean analyze|check|dev suite analyze|dev fuzzsan
+`analyze_dispatches(..., triage=True)` (`airlean analyze|check|stream|dev suite analyze|dev fuzzsan
 --triage`) re-examines SUSPECT stage B findings. Promotion needs the evidence the target tier
 needs; dismissed findings leave the report (`Analysis.dismissed`, reason in
 `details["triage"]`).
@@ -695,7 +695,7 @@ that applies to them:
 | Buffer | `dispatch-race` on the same MTLBuffer of one process | one missing ordering around that buffer |
 | Other access | `race` in one kernel and code whose other access is on the same line, a different line from its own | one missing barrier before that access |
 | Witness threads | the same pair of witness threads in the same launch, in one kernel and code (barrier divergence at every barrier after one early return, same-value writes) | one divergence or one access pattern |
-| Family | SUSPECT findings (without a witness thread pair) of the same kind and kernel family | collapses noisy per-specialisation SUSPECT leads into one family |
+| Family | SUSPECT findings (without a witness thread pair) of the same kind, owner, rule, and kernel family | collapses noisy per-specialisation SUSPECT leads into one family |
 | Place | CONFIRMED/DEFINITE findings in one kernel and code at the same source location or AIR line | the same code across launches |
 
 Each entry ends with one line of what to do about its kind (`findings.ADVICE`). For SUSPECT
@@ -789,7 +789,7 @@ beyond a tolerance. Their assumptions:
 
 | Assumption | Where |
 |---|---|
-| **Input-dtype rounding.** The float64 reference is computed from the inputs as the library received them, already rounded to their dtype; a second reference with flushed subnormal inputs is accepted too (Apple GPUs flush float32 and bfloat16 subnormals), and an error up to the smallest normal number is tolerated for those dtypes | `airlean/fuzz/core.py` `compute_refs`, `airlean/fuzz/tolerance.py` |
+| **Input-dtype rounding.** The float64 reference is computed from the inputs as the library received them, already rounded to their dtype; a second reference with flushed subnormal inputs is accepted too (`fp32_ftz: true` on Apple M1–M5 Pro, `fp32_ftz: false` on Apple M6, while the fuzzer oracle tolerance still applies flush slack), and an error up to the smallest normal number is tolerated for those dtypes | `airlean/fuzz/core.py` `compute_refs`, `airlean/fuzz/tolerance.py` |
 | **Error bounds hold for any implementation.** Each op's bound B allows any summation order and any accumulator at least as wide as the **input** dtype (unit roundoff `u` of the input dtype, `airlean/fuzz/opbase.py` `acc_u`), e.g. `(n+2) u sum\|x\|` for a sum, 16 ulp for library math functions. The bounds are proved in Lean and generated from it (`airlean/fuzz/bounds_gen.py`; `lean/AIRLean/Fuzz/Bounds.lean`, [lean.md](lean.md)) | each op module's docstring under `airlean/fuzz/` |
 | **Default precision.** The bounds assume the libraries' default float precision. Fuzz workers drop `MLX_ENABLE_TF32`, `PYTORCH_MPS_FAST_MATH` and `TORCH_ALLOW_TF32_CUBLAS_OVERRIDE` from their environment (`airlean/fuzz/driver.py` `PRECISION_ENV`); a run under such settings is not judged by these bounds | `airlean/fuzz/driver.py` |
 | **The margin.** A value mismatch is a candidate only when `\|got - ref\| / B >= 10` (`MARGIN`); special values (NaN, infinity, sign of infinity), indices, integers and unwritten outputs are compared exactly | `airlean/fuzz/tolerance.py` |
@@ -823,10 +823,11 @@ the reporter's script:
    preview table again by the rule of the [Preview gate](#preview-gate-findingsgate_preview).
 
 Do not attach raw recordings: they contain buffer contents
-([SECURITY.md](../.github/SECURITY.md#threat-model)). Instead, run `airlean report-fp REC.jsonl --fingerprint ID`
-to produce a redacted, minimized repro bundle alongside a path-free environment summary and
-pre-filled `ISSUE.md`, and review `bundle/buffers/` before attaching. A report that cannot be
-reproduced gets the `needs-repro` label.
+([SECURITY.md](../.github/SECURITY.md#threat-model)). Instead, run
+`airlean report-fp REC.jsonl --fingerprint ID` (or `--seq N`, optionally with `--archive`) to
+produce a redacted, minimized repro bundle alongside a path-free environment summary, a
+ready-to-use `suppress.toml`, and pre-filled `ISSUE.md`, and review `bundle/buffers/` before
+attaching. A report that cannot be reproduced gets the `needs-repro` label.
 
 ## Confirming a new finding
 

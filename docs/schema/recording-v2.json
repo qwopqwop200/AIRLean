@@ -215,6 +215,16 @@
         }
       ]
     },
+    "icb_resource": {
+      "type": "object",
+      "required": ["icb", "usage", "descriptor"],
+      "properties": {
+        "icb": {"type": "string"},
+        "usage": {"$ref": "#/$defs/u64"},
+        "descriptor": {"type": "object"}
+      },
+      "additionalProperties": true
+    },
     "dispatch_line": {
       "type": "object",
       "required": ["kernel"],
@@ -315,8 +325,11 @@
         "icb_exec": {"type": "object"},
         "icb_fixups": {"type": "array", "items": {"type": "object"}},
         "pso_fixups": {"type": "array", "items": {"type": "object"}},
-        "icb_pipelines": {"type": "array", "items": {"type": "object"}},
-        "icb_resources": {"type": "array", "items": {"$ref": "#/$defs/buffer_binding"}},
+        "icb_pipelines": {
+          "type": "object",
+          "additionalProperties": {"type": "object"}
+        },
+        "icb_resources": {"type": "array", "items": {"$ref": "#/$defs/icb_resource"}},
         "stage": {"$ref": "#/$defs/short_str"},
         "render": {"type": "object"},
         "icb_call": {"$ref": "#/$defs/u64"},
@@ -393,7 +406,10 @@
               "dispatches": {"$ref": "#/$defs/u64"},
               "command_buffers": {"$ref": "#/$defs/u64"},
               "signal": {"$ref": "#/$defs/short_str"},
-              "census": {"type": "object"}
+              "census": {"type": "object"},
+              "classes": {"type": "object"},
+              "counts": {"type": "object"},
+              "unsupported": {"type": "array", "items": {"type": "string"}}
             }
           }
         },
@@ -651,7 +667,70 @@
         "unretained": {"oneOf": [{"type": "boolean"}, {"type": "integer"}]},
         "icb_exec": {"oneOf": [{"type": "boolean"}, {"type": "integer"}]},
         "bufs": {"type": "array"},
-        "via": {"$ref": "#/$defs/short_str"}
+        "via": {"$ref": "#/$defs/short_str"},
+        "allocator": {"$ref": "#/$defs/u64"},
+        "compute": {"oneOf": [{"type": "boolean"}, {"type": "integer"}]},
+        "count": {"$ref": "#/$defs/u64"},
+        "hazard": {"$ref": "#/$defs/short_str"},
+        "heap_uid": {"$ref": "#/$defs/u64"},
+        "icb": {
+          "oneOf": [
+            {"type": "boolean"},
+            {"$ref": "#/$defs/u64"},
+            {"$ref": "#/$defs/short_str"}
+          ]
+        },
+        "io": {"oneOf": [{"type": "boolean"}, {"type": "integer"}]},
+        "other_sel": {"$ref": "#/$defs/short_str"},
+        "other_tid": {"$ref": "#/$defs/u64"},
+        "sel": {"$ref": "#/$defs/short_str"},
+        "seq": {"$ref": "#/$defs/u64"},
+        "stages": {"$ref": "#/$defs/u64"},
+        "storage": {"$ref": "#/$defs/u32"},
+        "tex": {
+          "oneOf": [
+            {"type": "boolean"},
+            {"$ref": "#/$defs/short_str"},
+            {
+              "type": "array",
+              "minItems": 2,
+              "maxItems": 2,
+              "prefixItems": [
+                {"oneOf": [{"$ref": "#/$defs/short_str"}, {"type": "null"}]},
+                {"$ref": "#/$defs/u64"}
+              ]
+            }
+          ]
+        },
+        "untracked": {"oneOf": [{"type": "boolean"}, {"type": "integer"}]},
+        "cbs": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 2,
+            "prefixItems": [
+              {"$ref": "#/$defs/u64"},
+              {"type": "integer"}
+            ]
+          }
+        },
+        "pipeline": {"$ref": "#/$defs/u64"},
+        "label": {"$ref": "#/$defs/short_str"},
+        "arg_table": {"$ref": "#/$defs/u64"},
+        "domain": {"$ref": "#/$defs/short_str"},
+        "code": {"type": "integer"},
+        "error": {"$ref": "#/$defs/short_str"},
+        "encoder_info": {"type": "array", "items": {"type": "object"}},
+        "pso": {"type": "object"},
+        "icb_call": {"$ref": "#/$defs/u64"},
+        "icb_pending": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 2,
+          "items": {"$ref": "#/$defs/u64"}
+        },
+        "resources": {"type": "array"}
       }
     },
     "gpu_line": {

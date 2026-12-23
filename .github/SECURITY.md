@@ -39,9 +39,11 @@ being checked and every file it reads.
   strong finding.
 - **Do not attach raw recordings to issues.** They contain buffer contents. Instead, attach
   either a small public-API repro script or a redacted bundle made with
-  `airlean report-fp REC.jsonl --fingerprint ID` (which replaces buffers not needed to
-  reproduce the finding with synthetic placeholder data and strips local paths and usernames;
-  always review `bundle/buffers/` before sharing).
+  `airlean report-fp REC.jsonl --fingerprint ID` (which omits buffers not needed to reproduce the
+  finding as `file: null` so they are zero-filled at replay time, strips local paths and usernames,
+  and strips `#line` directives from `kernel.metal` via `without_line_markers` while leaving the
+  remaining kernel source verbatim; always review `bundle/` — including buffers and kernel source
+  — before sharing).
 
 ## Analysing a recording from someone else
 

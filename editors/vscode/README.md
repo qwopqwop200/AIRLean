@@ -5,10 +5,10 @@ Inline diagnostics, entry-point CodeLens, Lean 4 witness hover cards, and adviso
 ## Features
 
 - **Inline Diagnostics**: Loads AIRLean JSON (`findings.json` conforming to [findings-v1.json](../../docs/schema/findings-v1.json)) and SARIF 2.1.0 (`*.sarif`, `*.sarif.json`) reports and maps `DEFINITE` / `CONFIRMED` findings to editor errors and `SUSPECT` findings to warnings.
-- **Auto-Watch**: Once activated (by opening a `.metal` file, opening a workspace containing `**/*.metal`, or running an `AIRLean:` command), watches `findings.json`, `*.sarif`, and `*.sarif.json` files in your workspace so diagnostics refresh automatically whenever you re-run `airlean check`, `airlean analyze`, or `airlean kernel`.
+- **Auto-Watch**: Once activated (by opening a `.metal` file, opening a workspace containing `**/*.metal`, or running an `AIRLean:` command), watches `findings.json`, `*.sarif`, and `*.sarif.json` files in your workspace so diagnostics refresh automatically whenever you re-run `airlean check`, `airlean analyze`, or `airlean kernel` with `--json <file>` or `--format sarif:<file>`.
 - **Metal Entry-Point CodeLens**: Places a `Check with AIRLean` action above every `kernel`, `vertex`, `fragment`, `mesh`, and `object` function in `.metal` files.
 - **Witness Hover Cards**: Hovering over a diagnostic shows the finding tier, bug kind, CWE, witness threadgroup and lane/thread coordinates, partner thread (for races), memory address/offset, AIR line, and Lean verification status.
-- **Advisory Quick Fixes**: Offers Quick Fix code actions to apply structured/unified-diff fixes cleanly, or (when a finding carries a recording path and sequence number) invoke `airlean explain --patch` to inspect Lean Stage B-verified advisory AIR patches.
+- **Advisory Quick Fixes**: Offers Quick Fix code actions to apply structured/unified-diff fixes cleanly, or (when a finding carries a recording path and fingerprint or sequence number) invoke `airlean explain --patch` to inspect Lean Stage B-verified advisory AIR patches.
 
 ## Requirements
 
@@ -25,8 +25,13 @@ npm install
 npm run compile
 ```
 
-1. Open `editors/vscode` in VS Code or Cursor.
-2. Press `F5` (Run Extension) to launch an Extension Development Host with AIRLean active.
+Launch an Extension Development Host with AIRLean active directly from `editors/vscode`:
+
+```bash
+code --extensionDevelopmentPath="$(pwd)"
+```
+
+(Or create a `.vscode/launch.json` `extensionHost` configuration pointing at `${workspaceFolder}` to launch with `F5`.)
 
 ### Package & Install a Local `.vsix`
 

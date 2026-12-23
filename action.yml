@@ -39,7 +39,7 @@ inputs:
   airlean-version:
     description: >-
       AIRLean package specifier to install (empty installs `airlean`; pass e.g.
-      `1.0.0`, `airlean==1.0.0`, or a local path such as `.`).
+      `1.1.0`, `airlean==1.1.0`, or a local path such as `.`).
     required: false
     default: ""
   sarif-category:

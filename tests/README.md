@@ -1,18 +1,24 @@
 # Tests
 
 ```bash
-.venv/bin/python -m pytest -m "not gpu and not corpus and not slow"   # the fast suite, what CI runs
+.venv/bin/python -m pytest -m "not gpu and not corpus and not slow"   # the fast suite
 .venv/bin/python -m pytest -m gpu                                      # needs a Metal device
 ```
 
-The session builds `airlean-bin` before the first test (`tests/conftest.py`),
-since Lean decides every verdict; no test is skipped because Lean is missing. More on running them and
-on writing new ones: [docs/developer.md](../docs/developer.md#tests) and
-[CONTRIBUTING.md](../.github/CONTRIBUTING.md).
+In CI and pre-merge checks, `scripts/preflight.sh` adds `AIRLEAN_REQUIRE_TOOLCHAIN=1` and xdist
+(`-n auto --dist loadscope`), and deselects `test_axiom_audit` (checked directly via
+`lake env lean AxiomAudit.lean`) while keeping `test_axiom_audit_theorems_and_modules_are_in_docs`.
+
+The session fixture `_lean_built` (`tests/conftest.py`) builds `airlean-bin` before the first test
+when `lake` is present (decider tests fail with `ToolError` without `lake` or prebuilt binaries),
+and `lean_bin()` builds `airlean-test` targets on demand; no test is skipped because Lean is
+missing. More on running them and on writing new ones: [docs/developer.md](../docs/developer.md#tests)
+and [CONTRIBUTING.md](../.github/CONTRIBUTING.md).
 
 ## Markers
 
-Registered in `pyproject.toml`; `gpu`, `corpus`, and `toolchain` tests are skipped automatically
+Registered in `pyproject.toml` (except `airlean`, which is dynamically registered by
+`airlean/pytest_plugin.py`); `gpu`, `corpus`, and `toolchain` tests are skipped automatically
 when their requirement is missing (`conftest.py`; setting `AIRLEAN_REQUIRE_TOOLCHAIN=1`, as in
 `scripts/preflight.sh`, turns a missing toolchain into a failure instead of a skip).
 
@@ -25,7 +31,7 @@ when their requirement is missing (`conftest.py`; setting `AIRLEAN_REQUIRE_TOOLC
 | `toolchain` | needs the Metal compiler (`xcrun metal`), no GPU |
 | `lean` | builds Lean targets of its own or runs `lake` itself |
 | `golden` | the verdict snapshots of `tests/golden/` (GPU-free, part of the fast suite) |
-| `airlean` | opt-in marker for tests checked by AIRLean's pytest plugin (`airlean/pytest_plugin.py`) |
+| `airlean` | opt-in marker for tests checked by AIRLean's pytest plugin (dynamically registered by `airlean/pytest_plugin.py`, not in `pyproject.toml`) |
 
 ## Layout
 
@@ -43,6 +49,9 @@ when their requirement is missing (`conftest.py`; setting `AIRLEAN_REQUIRE_TOOLC
   `golden_cases.py` (how a golden case is computed and compared), `forged.py` (hand-made findings
   for report and exit-code tests), `hazard_programs.py` (recorded Metal programs of the
   inter-dispatch tests), `leancheck.py`, `air_dump.py`, `rule_ids.py`.
+- `data/`: committed differential and coverage datasets — `leandiff.tar.gz` (differential test
+  cases of the Lean evaluator) and `coverage/` (`coverage-exercised.txt.gz`,
+  `stageb-support.json`).
 - `kernels/`: Metal sources of the GPU and toolchain tests.
 - `fixtures/`: committed inputs. `regress/` holds the single-kernel AIR of known upstream bugs,
   buggy and fixed, with a recorded launch (`manifest.json`; rebuilt by
@@ -59,8 +68,9 @@ when their requirement is missing (`conftest.py`; setting `AIRLEAN_REQUIRE_TOOLC
 - `contracts/`: frozen copies of the stable contracts (`cli/test_contracts.py`,
   [docs/compat.md](../docs/compat.md#stability)).
 - `skip_baseline.json`: allowlist of expected skipped test nodeids/`*`-globs enforced by
-  `scripts/check_skips.py` for `scripts/preflight.sh` (per Python minor version, falling back to
-  `"default"`) and `scripts/scheduled.py gpu-suite` (`"gpu"`).
+  `scripts/check_skips.py`; currently defines `"default"` (used by `scripts/preflight.sh`, which
+  also supports per-Python-minor keys falling back to `"default"`) and `"gpu"` (used by
+  `scripts/scheduled.py gpu-suite`).
 
 ## Bug-folder tests
 

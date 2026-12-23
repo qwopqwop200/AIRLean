@@ -7,7 +7,7 @@ report to GitHub Code Scanning, and enforces your chosen `--fail-on` tier thresh
 
 ## Minimal drop-in workflow
 
-Add a step to any macOS job in `.github/workflows/metal-ci.yml`:
+Run `airlean init --ci` to scaffold `.github/workflows/airlean.yml`, or add a step to any macOS job in `.github/workflows/metal-ci.yml`:
 
 ```yaml
 - uses: qwopqwop200/AIRLean@v1
@@ -40,7 +40,7 @@ jobs:
   airlean:
     runs-on: macos-26
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -67,7 +67,7 @@ jobs:
   ```yaml
   - uses: qwopqwop200/AIRLean@v1
     with:
-      command: ./build/bin/test-backend-ops -b Metal
+      command: ./build/bin/test-backend-ops test -b MTL0
       fail-on: definite
       extra-args: --sem-time-limit 30
   ```
@@ -90,7 +90,7 @@ jobs:
 | `upload-sarif` | `"true"` | Upload the generated SARIF 2.1.0 file via `github/codeql-action/upload-sarif`. Set `"false"` if the repository does not use Code Scanning or lacks `security-events: write`. |
 | `python-version` | `"3.12"` | Non-system Python version provisioned via `uv` for AIRLean's isolated virtual environment. |
 | `extra-args` | `""` | Extra flags forwarded to `airlean analyze` (parsed with `shlex.split`, e.g. `--quick --symbolic --allow-empty --suppress .airlean-suppress.toml`). If `--allow-empty` is present, it is also forwarded to `airlean record`. |
-| `airlean-version` | `""` | Package specifier to install (`""` installs `airlean`; pass a PyPI version such as `1.1.0` or requirement such as `airlean==1.1.0`; for a local source checkout you must also provide prebuilt Lean binaries or run `airlean setup --lean`). |
+| `airlean-version` | `""` | Package specifier to install (`""` installs `airlean`; pass a PyPI version such as `1.1.0`, a requirement such as `airlean==1.1.0`, or a local path such as `.`; for a local source checkout you must also provide prebuilt Lean binaries or run `airlean setup --lean`). |
 | `sarif-category` | `airlean` | Category passed to `github/codeql-action/upload-sarif` (set distinct categories when running multiple AIRLean jobs in a matrix). |
 | `working-directory` | `"."` | Directory in which `airlean record` and `airlean analyze` execute. |
 | `no-gpu` | `auto` | Controls Stage A GPU validation replay: `auto` probes `airlean doctor --json` and disables Stage A (`AIRLEAN_NO_GPU=1 --no-gpu`) when no Apple GPU is present; `true` always disables Stage A; `false` keeps Stage A enabled. |
@@ -149,8 +149,9 @@ GitHub Code Scanning and PR annotations even when the workflow fails on `fail-on
 ## Suppressions and configuration
 
 `airlean analyze` automatically discovers `.airlean.toml` / `airlean.toml` / `[tool.airlean]` in
-`pyproject.toml` and `.airlean-suppress.toml` starting from `working-directory` and walking upward
-to the repository root ([usage.md#in-ci](usage.md#in-ci)). Suppressed findings remain visible in
+`pyproject.toml` starting from `working-directory` and walking upward to the filesystem root
+([usage.md#in-ci](usage.md#in-ci)). `.airlean-suppress.toml` is auto-discovered only in
+`working-directory` (otherwise pass `--suppress PATH` via `extra-args`). Suppressed findings remain visible in
 SARIF and JSON outputs
 with their suppression reason, but are excluded from `definite-count`, `confirmed-count`,
 `suspect-count`, and the `fail-on` exit status.

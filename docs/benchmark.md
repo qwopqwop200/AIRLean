@@ -34,12 +34,13 @@ Options: `--cases` (case ids, bug ids or globs), `--max-mem-gb` (default 8; a ca
 more is `skipped-memory`), `--timeout` (per case, default 1800 s), `--out` (JSONL, appended; the
 last line per case wins), `--workers` (cases in parallel, default 1; at most two analysis
 processes in total), `--max-load` (wait before a case while the 1-minute load average is above
-it; sets `AIRLEAN_MAX_LOAD`; default: no waiting). Every case runs in its own child process, so a
+it; sets `AIRLEAN_MAX_LOAD`; default: `$AIRLEAN_MAX_LOAD`; unset or 0 = no waiting). Every case runs in its own child process, so a
 crash or timeout stays with the case; fuzz cases run in the library's own venv
-(`out/venvs/...`). The bench runs only from a source checkout.
+(`out/venvs/...`). Running cases needs a source checkout (`airlean.dev*` is excluded from wheels;
+`--list` and `--summary` bypass the checkout guard in non-checkout source imports).
 
 Every result line carries an environment manifest: AIRLean commit (`+dirty` with uncommitted
-changes), Python, macOS build, GPU, the library versions of every venv, and the llama.cpp
+changes to tracked files only, via `--untracked-files=no`), Python, macOS build, GPU, the library versions of every venv, and the llama.cpp
 commit. `--summary` refuses to merge lines whose manifests differ and names the fields.
 
 Exit code: 1 when a control has a CONFIRMED/DEFINITE finding (a false positive), 2 when
@@ -74,7 +75,7 @@ compared.
   analysed and exact-input shares of the launches, and time-limited launches (with `scripts/ledger.py`
   also tracking throughput, `lean_cannot_check`, `lean_no_checker` and `disagreements` on fresh
   updates). It prints the diff
-  from the committed ledger; exit 1 on a difference, 4 when a run failed.
+  from the committed ledger; exit 1 on a difference (taking precedence over 4 when running without `--update`), 4 when a run failed.
 
 ### Snapshot format
 
@@ -110,7 +111,7 @@ have cases (42 of 49 BUGS.md rows total; the remaining 7 without cases are `B-ml
 | `fuzz` | the API fuzzer's `evaluate` + `Triage` (3/3 reproduction, CPU cross-check, minimisation, fresh-process repro, known-bug labelling) on fixed case seeds and/or a short deterministic campaign of the op family; with `oracle: metamorphic` in the case params, the metamorphic oracle ([developer.md](developer.md#metamorphic-oracle)) instead | a CONFIRMED record attributed to the bug |
 | `san` | a short program recorded with the dispatch recorder, then the pipeline of `airlean analyze` (stage A GPU validation and nondeterminism, stage B, the AIR lint, the inter-dispatch checks) | a CONFIRMED/DEFINITE finding of the expected kind (and kernel) |
 | `fixture` | stage B on the committed regression fixtures (`tests/fixtures/regress`) | DEFINITE of the expected kind |
-| `target` | `airlean/targets/{inductor,tinygrad,candle}.py` cases: functional check (triaged via `airlean/targets/triage.py`), or recorder + pipeline, or stage D on the generated kernels | sanitize/diffexec/triaged harness: CONFIRMED/DEFINITE of the expected kind; untiered non-exact float functional mismatch: see "Statuses" |
+| `target` | `airlean/targets/{inductor,tinygrad,mlx_jit,candle}.py` cases: functional check (triaged via `airlean/targets/triage.py` for `inductor`, `tinygrad`, and `mlx_jit`), or recorder + pipeline (`sanitize` mode, as used by `candle`), or stage D on the generated kernels | sanitize/diffexec/triaged harness: CONFIRMED/DEFINITE of the expected kind; untiered non-exact float functional mismatch: see "Statuses" |
 | `ggml_audit` | one shared run of `python -m airlean.targets.ggml audit` over the ops of all ggml cases | a finding re-run alone with the same outcome, labelled with the audit's signature |
 | `boundary` | `airlean dev fuzz --oracle boundary` row-replication checks (`boundary-rows`) | a CONFIRMED `boundary-rows` finding attributed to the bug |
 | `sentinel_variant` | Lean `sentinel-leads` -> beyond-sentinel fuzz query -> `CONFIRMED` verification | a CONFIRMED finding attributed to the bug |
@@ -400,8 +401,8 @@ python -m airlean.dev.bench_hist --clean                        # delete the bui
 - **Judgement.** `airlean check` with default settings on the trigger at both sides. *detected*:
   a CONFIRMED or DEFINITE finding at the parent on one of the case's kernels whose (kind, kernel)
   does not appear at the fix. *missed*: the run was analysed and no such finding. A failing
-  trigger makes check exit 3 ("the program exited with status 1"); when that is the only reason
-  and launches were recorded, check analysed every recorded launch and the run counts.
+  trigger makes check exit 3 (the program exited with a non-zero status or signal); when that is
+  the only reason and launches were recorded, check analysed every recorded launch and the run counts.
   *not-analysed*: check could not finish (time limit, a cut recording, a tool error, only Apple
   kernels, no launch). Recall = detected / (detected + missed + not-analysed), with a Wilson 95%
   interval.
@@ -559,7 +560,7 @@ Three levels from the repository root (reference machine: Apple M4 Pro 48 GB, ma
   `exit 0` = `NOT REPRODUCED`, `exit 2` = `CANNOT RUN`), or run `airlean dev repro known` /
   `airlean dev versions REPRO` ([developer.md](developer.md#known-bug-regression-and-fixed-kernel-comparison)).
 - **Level 3 (full benchmark, ~30 min):** run `nice -n 20 .venv/bin/python -m airlean.dev.bench --out results.jsonl`
-  (or a 2-minute smoke subset with `--cases 'B-mlx4772,B-mlx4966,B-torch207900,C-mlx4966-main,C-torch200266-nightly,C-regress-mlx-softmax_rows'`).
+  (or a 2-minute smoke subset with `--cases 'B-mlx4772,B-mlx4966,B-torch207900,C-mlx4966-main,C-torch200266-nightly,C-regress-mlx-softmax_rows'`, where those 6 patterns select 8 cases including `B-mlx4772/fixture` and `B-torch207900/fixture`).
   Missing interpreters mark their cases `skipped-unavailable`.
 
 ### Interpreters

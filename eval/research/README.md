@@ -17,7 +17,7 @@ measured it; this folder holds the probes and the committed result of the last f
 | `intrinsics.py` | `intrinsics` | dot-product FMA chains (`dot_fma_chain`), `nextafter` bit semantics, the constant-zero `mad_sat` anomaly, non-trapping integer division/remainder by zero, 8x8 `simdgroup_matrix` MAC, and `simdgroup_barrier` visibility/exited-lane safety |
 | `atomics.py` | `atomics`, `atomics.misaligned_validation`, `atomics.float_cmpxchg` | float atomic add, float compare-exchange bit semantics, 64-bit atomics, misaligned atomic and plain accesses |
 | `limits.py` | `limits` | device and pipeline limits, threadgroup memory size, grids of more than 2^32 threads |
-| `tensor.py` | `tensor` | Metal 4 `matmul2d` fragment layout and numerics (`tensor.exact_types` is defined in `run_probes.py` for on-demand runs) |
+| `tensor.py` | `tensor` | Metal 4 `matmul2d` and `convolution2d` fragment layout and numerics, plus portable NAX (Apple10/Apple11) layout probes (`exact_types` is a subkey returned by `tensor.py:run_all()`, absent from committed `results.json`); also runnable directly as a CLI |
 | `anomalies.py` | `anomalies` | back-end compilations whose GPU result differs from what the AIR says (for example a uniform float -> bfloat conversion compiled as float -> half) |
 | `driver_bugs.py` | `driver_bugs` | Metal compiler and driver regression probes |
 | `hazards.py` | `hazards.*` | which host-side constructs order two dispatches (encoders, command buffers, queues, blits, indirect command buffers, Metal 4 barriers/fences), launch limits, what a wild device store reports |
@@ -38,12 +38,14 @@ They need a Metal device and the repository's virtual environment (numpy and PyO
 .venv/bin/python eval/research/run_probes.py fp execution.lockstep   # a module or a result key
 .venv/bin/python eval/research/run_probes.py --compare --fast    # drift check against committed baseline
 .venv/bin/python eval/research/run_probes.py --compare --baseline FILE
+.venv/bin/python eval/research/probes/tensor.py --nax [-o FILE]  # portable NAX probes (--dry-run, --force, --only {coop,conv2d}, --full-dump)
 ```
 
 `PROBES` in `run_probes.py` lists every result key with its module, function, arguments,
-whether it runs under validation, and its timeout (note: `execution.lockstep_shapes`,
-`hazards.ordering_blits`, and `tensor.exact_types` are defined in `run_probes.py` and run on demand,
-not yet in the committed `results.json` snapshot). A full run writes a new `results.json`; a
+whether it runs under validation, and its timeout (note: `execution.lockstep_shapes` and
+`hazards.ordering_blits` are defined in `run_probes.py` and run on demand, not yet in the committed
+`results.json` snapshot; `exact_types` is a subkey returned by `tensor.py:run_all()`, also absent
+from committed `results.json`). A full run writes a new `results.json`; a
 run of selected probes updates their keys in the existing file and keeps the others. `--compare`
 compares a fresh run against the committed baseline (`--baseline FILE` overrides; `--fast`
 selects the quick drift subset used by `scripts/scheduled.py`). Every
@@ -54,7 +56,8 @@ measured facts still hold there ([docs/compat.md](../../docs/compat.md) lists th
 ## Who reads `results.json`
 
 The analysis pipeline does not read `results.json` at run time (only
-`eval/research/run_probes.py --compare` and tests such as `tests/lean/test_assumptions.py`,
+`eval/research/run_probes.py --compare`, `scripts/hw_profile.py --from-results FILE`, and tests
+such as `tests/lean/test_assumptions.py`,
 `tests/cli/test_hw_profiles.py`, `tests/core/test_bug_audit_air_hw.py`, `tests/core/test_hw_drift.py`,
 and `tests/sem/test_packed_probes.py` read it;
 `airlean doctor --probes` runs live checks from `airlean/gpu/canary.py` and

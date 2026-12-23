@@ -144,11 +144,14 @@ def detect_project(root: Path) -> ProjectInfo:
     elif kind == "swift":
         label = "Swift / Xcode"
         if has_package_swift:
-            suggested_cmd = "swift test"
-            next_cmd = "airlean check -- swift test"
+            suggested_cmd = ".build/debug/<YourTarget>"
+            next_cmd = "swift build && airlean check -- .build/debug/<YourTarget>"
         else:
-            suggested_cmd = "xcodebuild test"
-            next_cmd = "airlean check -- xcodebuild test"
+            suggested_cmd = "./build/Build/Products/Debug/<YourApp>"
+            next_cmd = (
+                "xcodebuild build-for-testing -derivedDataPath build && "
+                "airlean check -- ./build/Build/Products/Debug/<YourApp>"
+            )
     elif kind == "cmake":
         label = "CMake / C++"
         suggested_cmd = "./build/test"
@@ -208,6 +211,19 @@ def render_workflow(info: ProjectInfo) -> str:
             "      # Build your CMake target before running AIRLean, e.g.:\n"
             "      # - run: cmake -B build && cmake --build build\n\n"
         )
+    elif info.kind == "swift":
+        if info.suggested_command.startswith(".build/"):
+            build_hint = (
+                "      # Build your Swift target first (avoid SIP-protected `/usr/bin/swift`; see docs/xcode.md):\n"
+                "      # - run: swift build\n\n"
+            )
+        else:
+            build_hint = (
+                "      # Build your Xcode product first (avoid SIP-protected `/usr/bin/xcodebuild`;"
+                " see docs/xcode.md):\n"
+                "      # - run: xcodebuild build-for-testing -derivedDataPath build"
+                " CODE_SIGN_IDENTITY='-' ENABLE_HARDENED_RUNTIME=NO\n\n"
+            )
     elif info.kind == "metal":
         build_hint = (
             "      # Replace `command` with the test harness that dispatches your Metal shaders.\n\n"
@@ -231,9 +247,9 @@ def render_workflow(info: ProjectInfo) -> str:
         "\n"
         "jobs:\n"
         "  airlean:\n"
-        "    runs-on: macos-15\n"
+        "    runs-on: macos-26\n"
         "    steps:\n"
-        "      - uses: actions/checkout@v4\n"
+        "      - uses: actions/checkout@v7\n"
         "\n"
         f"{build_hint}"
         "      - name: Run AIRLean\n"

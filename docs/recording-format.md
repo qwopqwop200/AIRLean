@@ -42,7 +42,7 @@ for a binding the recorder copied on the GPU, its line in `REC.gpu.jsonl` does, 
 `MTLREC_AFTER=1` its line in `REC.after.jsonl` does too (`blob`, falling back to inline `data`
 base64 only when no blob store is open). `setBytes` arguments stay base64 in their lines. The
 reader loads snapshot bytes only when the analysis uses them (`airlean.record.reader.Blob`), and keeps at
-most 256 MiB of them loaded. It reads the dispatch file as a stream (`airlean.record.reader.iter_dispatches`,
+most 256 MiB of them loaded in Python (64 MiB in Lean). It reads the dispatch file as a stream (`airlean.record.reader.iter_dispatches`,
 1024 dispatches completed at a time); what a reader keeps is the dispatches' lines without
 their snapshots, the meta file's marks and an index of the GPU lines.
 
@@ -104,7 +104,7 @@ indirect command buffers. Core fields map to `Dispatch` attributes in `airlean/d
 | `nil_buffers` | list of ints, optional | indices bound with `setBuffer:nil` (the kernel sees a null pointer there); an index in neither `buffers`, `bytes_args` nor this list was never bound |
 | `origin` | string | `rec:pid=N`, then words: `mtl4` (a Metal 4 dispatch), `render(...)` (a Metal 3 render draw), `indirect(...)` (how the grid of an indirect dispatch was found), `icb(HOW cmd=N call=K)` (command `N` of an indirect command buffer, run by the process image's `K`-th `executeCommandsInBuffer` call; `HOW` is `range`, `indirect-range`, or `gpu-range`; `call` from format 2.2), `linked-functions` (linked functions with complete provenance), and a word ending in `(unsupported)` for each construct the recorder could not capture (`textures-bound`, `function-table`, `raytracing`, `linked-functions` when one cannot be rebuilt, `unknown-gpu-address` and `argument-table-resource` for an argument-table address or `MTLResourceID` no recorded buffer has, ...): unresolved `(unsupported)` words stop analysis (while Stage A/B still handle supported `textures-bound(unsupported)`, `raytracing(unsupported)`, and complete `function-table(unsupported)` launches) |
 | `textures` | list, optional | the textures bound (`setTexture*`, an argument table): `{index, type, pixel_format, width, height, depth, mipmap_levels, array_length, storage, usage}`, plus optional fields such as `uid`, `tex_id`, `sample_count`, `sparse`, `swizzle` (4-int array), view fields, `heap`, `hazard`, and `buffer`, `buffer_uid`, `buffer_offset`, `buffer_length`, `bytes_per_row` for a texture made from a buffer (its writes make that buffer pending). The launch's origin has `textures-bound(unsupported)`: stage B analyses it ([apple-gpu.md](apple-gpu.md#8-textures)), every other stage skips it. Dedupe signatures compare only `index` and the 9 texture layout keys (`TEX_SIG_KEYS`: `type`, `pixel_format`, `width`, `height`, `depth`, `mipmap_levels`, `array_length`, `buffer_offset`, `bytes_per_row`; `sample_count`, `swizzle`, and view fields are recorded on the texture object but excluded from dedupe signatures) |
-| `samplers` | list of ints, optional | the sampler indices bound |
+| `samplers` | list of ints, optional | the sampler indices bound (emitted as a list of ints by the recorder; schema and validator also accept `{index}` objects) |
 | `seq` | int | dispatch counter of the image |
 | `command_buffer` | int | command buffer id in the image |
 | `pid`, `epoch` | int | the process image |
@@ -116,12 +116,12 @@ indirect command buffers. Core fields map to `Dispatch` attributes in `airlean/d
 | `function_tables` | list, optional | the visible function tables bound to the encoder (`setVisibleFunctionTable*`): `{index, size, entries}`, `entries` the name of the linked function set at each entry (`setFunction:atIndex:`, `setFunctions:withRange:` with a handle from `functionHandleWithFunction:`) or null; written only when every bound table was made by the launch's pipeline from handles the recorder saw made, and none is reached through `useResource`. The origin keeps `function-table(unsupported)`; a 2.1 reader makes it `function-table` unless a `table-changed` line names the launch, and else drops the field |
 | `preloaded_libraries` | list, optional | the pipeline's `preloadedLibraries`: [dynamic libraries](#dynamic-libraries) |
 | `linked_libraries` | list, optional | the libraries of the linked functions: path, or the `/System/` image that created them |
-| `binary_archives` | int, optional | binary archives in the pipeline's descriptor (shader validation may not instrument a pipeline taken from one) |
+| `binary_archives` | int, optional | binary archives in the pipeline's descriptor, emitted as an int count by the recorder (schema also accepts an array form; shader validation may not instrument a pipeline taken from one) |
 | `pipeline_options` | object, optional | compute pipeline descriptor options: optional `maxTotalThreadsPerThreadgroup` (int, when > 0), `threadGroupSizeIsMultipleOfThreadExecutionWidth` (bool, when true), `supportIndirectCommandBuffers` (bool, when true), and `maxCallStackDepth` (int, when > 1); omitted when none is set |
 | `pipeline_stats` | object, optional | official `MTLComputePipelineState` runtime metrics (`max_total_threads_per_threadgroup`, `thread_execution_width`, `static_threadgroup_memory_length`) consumed by `airlean perf` (`perf-occupancy`, `perf-simd-util`) |
 | `acceleration_structures`, `rt_has_ift` | list / bool, optional | recorded ray-tracing `MTLAccelerationStructure` bindings and whether a non-null intersection function table was bound |
-| `icb_exec`, `icb_fixups`, `pso_fixups`, `icb_pipelines`, `icb_resources` | object / lists, optional | GPU-written indirect command buffer execution metadata, ICB/PSO handle fixups, pipelines, and resources for Stage A chained replay |
-| `stage`, `render` | string / object, optional | shader stage (`vertex`, `fragment`, `mesh`, `object`) and render-pass/draw descriptor metadata for `dispatch_kind == "render"` draws (render draws emit dispatch lines without corresponding compute `dispatch` event lines) |
+| `icb_exec`, `icb_fixups`, `pso_fixups`, `icb_pipelines`, `icb_resources` | objects / arrays, optional | GPU-written indirect command buffer execution metadata for Stage A chained replay: `icb_exec` and `icb_pipelines` are objects (`icb_pipelines` maps pipeline id -> spec), while `icb_fixups`, `pso_fixups`, and `icb_resources` are arrays (`icb_resources` items are `{icb, usage, descriptor}`) |
+| `stage`, `render` | string / object, optional | `stage` is always emitted as `"render"` by the recorder, and `render` holds per-stage functions/buffers and render-pass/draw descriptor metadata for `dispatch_kind == "render"` draws (render draws emit dispatch lines without corresponding compute `dispatch` event lines) |
 | `skipped` | `dedupe` / `budget`, optional | the snapshots of this launch were not taken: its launch signature was already snapshotted `MTLREC_DEDUPE_N` times, or the recording reached its byte budget (`MTLREC_MAX_BYTES`). Every binding then has `data` null |
 
 ### Dynamic libraries
@@ -190,7 +190,7 @@ Each has `phase`, `pid` and `epoch`.
 |---|---|---|
 | `start` | `format` (`airlean-recording`), `format_version` (`"2.5"`), `requires` (`["snapshot-validity", "blob-store", "icb-range", "mtl4-order", "aligned-chunks"]`), `classes`, `counts`, `unsupported`, `dispatches`, `command_buffers`, `commit_recheck` (optional bool), `blobs_path` (optional string, when `MTLREC_BLOB_FILE` is set), `env` (optional, see below) | first, when the recorder starts in an image |
 | `exit` | `classes`, `counts` (calls per hooked selector), `unsupported` (API the recorder saw but does not record, e.g. Metal 4 render and machine-learning encoders), `dispatches` (the image's dispatch count), `command_buffers`; with `MTLREC_CENSUS=1`, `census` (below) | at `exit` and `_exit`, after waiting up to 2 s for the completion handlers of committed command buffers; on SIGTERM (when the program left its default action) only `unsupported` (empty), `dispatches`, `command_buffers` and `signal: "SIGTERM"`, and only when no recorded command buffer has work open, `unsupported` would be empty and the census is off: otherwise the image has no exit line |
-| `crashed` | `signal` (`SIGABRT`, `SIGSEGV`, `SIGBUS`), `dispatches`, `command_buffers`, `active_cbs` (uncompleted recorded command buffers) | async-signal-safe record written on a crash signal before re-raising with `SIG_DFL`; analysis trusts only completed command buffers of that image and marks the run untrusted (`coverage.crashed: true`) |
+| `crashed` | `signal` (`SIGABRT`, `SIGSEGV`, `SIGBUS` registered in `crash_sigs`; `crash_sig_name` also has labels for `SIGINT`, `SIGHUP`, `SIGNAL`), `dispatches`, `command_buffers`, `active_cbs` (uncompleted recorded command buffers) | async-signal-safe record written on a crash signal before re-raising with `SIG_DFL`; analysis trusts only completed command buffers of that image and marks the run untrusted (`coverage.crashed: true`) |
 | `exec` | `path`, `dispatches` | before an `exec` replaces the image |
 | `exec-failed` | | the `exec` returned: the image goes on, its `exit` line comes later |
 | `note` | `what` plus variant-specific fields (listed below) | when it happens |
@@ -224,8 +224,8 @@ Each has `phase`, `pid` and `epoch`.
   `useResource` or `useHeap`).
 - `rotated`: `path` (the next segment written by `mtlrec_rotate`).
 - `rotate-failed`: `path` and `why` (`"rc=<code>"` when a `SIGUSR1`-triggered rotation failed).
-- `guard-unprotect-failed`: `pages` and `errno` (`mprotect(RW)` failed while unprotecting guarded
-  buffer pages).
+- `guard-unprotect-failed`: `pages` and `errno` (`mprotect(orig_prot)` failed while restoring saved
+  `orig_prot` on guarded buffer pages).
 
 `env` says where the image ran: `executable` (the path it was started as), `python` (the
 version, when the executable is a Python; absent otherwise), `macos` and `macos_build`
@@ -294,7 +294,7 @@ distinguishes buffers that reuse an address.
 
 | `ev` | Fields | API |
 |---|---|---|
-| `buffer` | `buf`, `uid`, `len`, `storage`, `heap`, `hazard_raw`, `hazard` (`tracked` / `untracked`), `gpu_addr`, optional `heap_uid`, `heap_type`, `heap_offset`, `aliasable` (or `tex: true` / `icb: true` for textures/ICBs) | first time a buffer, texture, or ICB is bound |
+| `buffer` | `buf`, `uid`, `len`, `storage`, `heap`, `hazard` (`tracked` / `untracked`), buffer-only `hazard_raw` and `gpu_addr` (omitted for `tex: true` and `icb: true`), optional `heap_uid`, `heap_type`, `heap_offset`, `aliasable` (or `tex: true` / `icb: true` for textures/ICBs) | first time a buffer, texture, or ICB is bound |
 | `cb` | `cb`, `q`, `unretained`, optional `mtl4` (format 2.4: `1` for an `MTL4CommandBuffer`, whose `q` is `0` until `commit`), optional `allocator` (Metal 4), optional `io` (`1` for `MTLIOCommandBuffer`) | a command buffer is created (or begun with `beginCommandBufferWithAllocator:`) |
 | `enc` | `enc`, `cb`, `kind` (`compute` / `blit` / `ml`), `concurrent`, optional `mtl4` (format 2.4: `1` for an `MTL4ComputeCommandEncoder`) | an encoder is created |
 | `dispatch` | `seq`, `enc`, `cb`, `bufs`, `pso` (`max_threads`, `exec_width`, `static_tg`); optional `icb_exec` (bool, GPU-written ICB); `icb_call` (format 2.2) for a command of an indirect command buffer: the number `K` of its `executeCommandsInBuffer` call, as in its origin; `icb_pending` `[i, i + 1]` (format 2.3) for a candidate command (`icb_range_pending`): dropped unless it ran | a dispatch (its dispatch line has the same `seq`). Commands of one call run concurrently, also in a serial encoder, unless a `setBarrier` (a `barrier` event) orders them (measured; see [apple-gpu.md](apple-gpu.md), section 6); without `icb_call` (older recordings) the hazard checker takes them as ordered in a serial encoder |
@@ -303,7 +303,7 @@ distinguishes buffers that reuse an address.
 | `fence_update`, `fence_wait` | `enc`, `fence`, optional `stages` (format 2.4: `MTLStages`) | `updateFence:`, `waitForFence:`, `updateFence:afterEncoderStages:`, `waitForFence:beforeEncoderStages:` |
 | `signal`, `wait` | `cb`, `event`, `value` | `encodeSignalEvent:value:`, `encodeWaitForEvent:value:` |
 | `q_signal`, `q_wait` | `q`, `event`, `value` (format 2.4) | `MTL4CommandQueue` `signalEvent:value:`, `waitForEvent:value:` |
-| `blit` | `enc`, `cb`, `op` (`copy` / `fill` / `icb_reset` / `icb_copy` / `icb_optimize`), `src`, `src_off`, `dst`, `dst_off`, `size`, `value`, optional `io` (`true` for `MTLIOCommandBuffer` loads) | `copyFromBuffer:...`, `fillBuffer:range:value:`, ICB blit ops, texture/tensor copies (`tex_ref`/`bref`), or `generateMipmapsForTexture:` |
+| `blit` | `enc`, `cb`, `op` (`copy` / `fill` / `icb_reset` / `icb_copy` / `icb_optimize`), `src`, `src_off`, `dst`, `dst_off`, `size`, `value`, optional `io` (`true` for `MTLIOCommandBuffer` loads) | `copyFromBuffer:...`, `fillBuffer:range:value:`, ICB blit ops, texture/tensor copies (`tex_ref`/`bref`), or `generateMipmapsForTexture:` (emits `op: "copy"` with `src == dst`, and `size: 1` for non-buffer-backed textures or remaining buffer length for buffer-backed textures) |
 | `mtl4` | `q` | a Metal 4 command queue was created. In format 2.4 Metal 4 work writes ordering events (`cb`, `enc`, `commit`, `dispatch`, `blit`, `barrier`, `q_barrier`, `q_signal`, `q_wait`, `fence_update`, `fence_wait`, `complete`, `host_wait`); pure Metal 4 compute-dispatch pairs in measured relations (`concurrent-encoder`, `cross-encoder-mtl4`, `cross-command-buffer`, `cross-queue`) without partial/`vis = 0` barriers can reach DEFINITE (see [apple-gpu.md](apple-gpu.md), section 6), while mixed Metal 3/4 pairs, Metal 4 blits/ICBs, `vis = 0` barriers, and Metal 3 cross-CB/queue pairs alongside a Metal 4 queue remain capped at SUSPECT |
 | `end` | `enc` | `endEncoding` |
 | `enqueue` | `cb` | an explicit `enqueue` |
@@ -328,7 +328,7 @@ Opt-in live host-GPU race detection (`MTLREC_GUARD=1`, `airlean.record.recorder.
 consumed by `airlean/hazard/host.py` (`host-race`). At each commit the recorder protects the
 CPU pages of the command buffer's CPU-visible buffers (`mprotect(..., PROT_NONE)`) and
 unprotects them on completion or host wait; the first CPU access to a protected page traps
-once per flight, restores `PROT_READ | PROT_WRITE`, and records a `host_access` event.
+once per flight, restores saved `orig_prot` via `mprotect(orig_prot)`, and records a `host_access` event.
 
 | `ev` | Fields | Meaning |
 |---|---|---|
