@@ -142,15 +142,20 @@ def test_ci_workflow_valid_yaml_and_required_job_names():
     wf = yaml.safe_load(CI_PATH.read_text(encoding="utf-8"))
     assert isinstance(wf, dict)
     jobs = wf["jobs"]
+    assert jobs["route"]["runs-on"] == "ubuntu-latest"
     assert jobs["checks"]["name"] == "Checks, recorder & fuzzer (no GPU)"
+    assert jobs["checks"]["needs"] == "route"
+    assert jobs["checks"]["runs-on"] == "${{ needs.route.outputs.runner }}"
     assert jobs["tests"]["name"] == "Tests (py3.13)"
     assert jobs["tests"]["needs"] == "checks"
+
+    route_steps = jobs["route"]["steps"]
+    assert any(s.get("id") == "changes" for s in route_steps)
 
     steps = jobs["checks"]["steps"]
     by_id = {s["id"]: i for i, s in enumerate(steps) if "id" in s}
     by_name = {s["name"]: i for i, s in enumerate(steps) if "name" in s}
 
-    assert "changes" in by_id
     assert "lean-cache" in by_id
     assert "lean-fresh" in by_id
     assert "Install Lean toolchain" in by_name
@@ -161,5 +166,13 @@ def test_ci_workflow_valid_yaml_and_required_job_names():
     assert "steps.lean-fresh.outputs.fresh != 'true'" in build_step["if"]
 
     docs_step = steps[by_name["Docs & packaging fast checks"]]
-    assert "steps.changes.outputs.docs_only == 'true'" in docs_step["if"]
+    assert "needs.route.outputs.linux_ok == 'true'" in docs_step["if"]
     assert "test_homebrew_formula.py" in docs_step["run"]
+
+    retry_path = REPO / ".github" / "workflows" / "retry-macos-queue.yml"
+    retry_wf = yaml.safe_load(retry_path.read_text(encoding="utf-8"))
+    assert isinstance(retry_wf, dict)
+    retry_job = retry_wf["jobs"]["retry-if-queue-timeout"]
+    assert retry_job["runs-on"] == "ubuntu-latest"
+    assert "run_attempt < 4" in retry_job["if"]
+    assert all("uses" not in s for s in retry_job["steps"])  # zero untrusted checkout/actions
