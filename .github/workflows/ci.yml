@@ -21,10 +21,13 @@ concurrency:
 #
 # Single macOS runner budget (1 macos-26 VM per PR, halving hosted macOS arm64 queue contention):
 # - `checks` runs on `macos-26` (Xcode 26 / Metal 4 SDK required by `interpose.m` and Metal 4
-#   texture AIR tests), builds/caches `airlean-bin` + `airlean-test`, and runs preflight checks,
+#   texture AIR tests), restores/builds `airlean-bin` + `airlean-test`, and runs preflight checks,
 #   recorder sanitizers, fuzzer FP guards, and the full Python 3.13 fast test suite on the same VM
 #   (reusing the built Lean binaries without a second macos-26 VM allocation). Main-branch Lean
 #   cache warming runs separately in `.github/workflows/lean-cache.yml` only when `lean/**` changes.
+#   When a PR only touches prose docs / editor / packaging files (no code, tests, schemas, scripts,
+#   Lean, or workflows), `checks` takes a fast path running static preflight checks plus doc &
+#   packaging tests; any code/test/Lean/script/workflow change runs the full suite.
 # - `tests` (`Tests (py3.13)`) is a lightweight `ubuntu-latest` status gate (`needs: checks`) that
 #   only succeeds once the `macos-26` fast suite step inside `checks` passes, preserving both
 #   required branch-protection check names without requesting a second macos-26 VM. (Python 3.11 +
@@ -43,7 +46,132 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
+      - name: Classify changed files
+        id: changes
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          python3 - <<'PY'
+          import os, subprocess
+          from pathlib import Path
+
+          out_path = Path(os.environ["GITHUB_OUTPUT"])
+          summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+          event = os.environ.get("EVENT_NAME", "")
+          base_sha = os.environ.get("BASE_SHA", "").strip()
+
+          def emit(docs_only: bool, recorder_changed: bool, fuzz_relevant: bool, note: str) -> None:
+              vals = {
+                  "docs_only": "true" if docs_only else "false",
+                  "recorder_changed": "true" if recorder_changed else "false",
+                  "fuzz_relevant": "true" if fuzz_relevant else "false",
+              }
+              with out_path.open("a", encoding="utf-8") as fh:
+                  for k, v in vals.items():
+                      fh.write(f"{k}={v}\n")
+              msg = (
+                  f"CI classification ({note}): docs_only={vals['docs_only']}, "
+                  f"recorder_changed={vals['recorder_changed']}, fuzz_relevant={vals['fuzz_relevant']}"
+              )
+              print(msg)
+              if summary_path:
+                  with open(summary_path, "a", encoding="utf-8") as sf:
+                      sf.write(f"- {msg}\n")
+
+          if event != "pull_request" or not base_sha:
+              emit(False, True, True, f"event={event or 'unknown'}")
+              raise SystemExit(0)
+
+          r = subprocess.run(
+              ["git", "diff", "--name-only", f"{base_sha}...HEAD"],
+              capture_output=True,
+              text=True,
+          )
+          if r.returncode != 0:
+              emit(False, True, True, "git diff failed; running full suite")
+              raise SystemExit(0)
+
+          files = [line.strip() for line in r.stdout.splitlines() if line.strip()]
+          if not files:
+              emit(False, True, True, "empty diff; running full suite")
+              raise SystemExit(0)
+
+          NEVER_DOCS_PREFIXES = ("scripts/", "airlean/", "lean/", "tests/", ".github/", "docs/schema/")
+          NEVER_DOCS_FILES = {"pyproject.toml", "uv.lock"}
+          DOCS_PREFIXES = ("docs/", "editors/vscode/", "packaging/", "skills/")
+          DOCS_FILES = {"CHANGELOG.md", "llms.txt"}
+          RECORDER_PATHS = {
+              "airlean/record/interpose.m",
+              "airlean/record/build.sh",
+              "scripts/sanitize_recorder.sh",
+              "scripts/tsan_stress.m",
+              "scripts/preflight.sh",
+              ".github/workflows/ci.yml",
+          }
+
+          def is_docs_only_file(path: str) -> bool:
+              if path in NEVER_DOCS_FILES or path.startswith(NEVER_DOCS_PREFIXES):
+                  return False
+              return path.endswith(".md") or path in DOCS_FILES or path.startswith(DOCS_PREFIXES)
+
+          docs_only = all(is_docs_only_file(p) for p in files)
+          recorder_changed = any(p in RECORDER_PATHS for p in files)
+          fuzz_relevant = not docs_only
+          emit(docs_only, recorder_changed, fuzz_relevant, f"{len(files)} changed file(s)")
+          PY
+      - name: Cache macOS Lean executable build
+        id: lean-cache
+        if: steps.changes.outputs.docs_only != 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: lean/.lake/build
+          key: lean-bins-macos26-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain', 'lean/lakefile.toml', 'lean/lake-manifest.json') }}-${{ hashFiles('lean/**/*.lean') }}
+          restore-keys: |
+            lean-bins-macos26-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain', 'lean/lakefile.toml', 'lean/lake-manifest.json') }}-
+            lean-bins-macos-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain', 'lean/lakefile.toml', 'lean/lake-manifest.json') }}-
+      - name: Check cached Lean executables freshness
+        id: lean-fresh
+        if: steps.changes.outputs.docs_only != 'true'
+        env:
+          CACHE_HIT: ${{ steps.lean-cache.outputs.cache-hit }}
+        run: |
+          PYTHONPATH=. python3 - <<'PY'
+          import os
+          from pathlib import Path
+          from airlean.lean import exe
+
+          out_path = Path(os.environ["GITHUB_OUTPUT"])
+          cache_hit = os.environ.get("CACHE_HIT") == "true"
+          prod = exe.path(exe.PROD_BIN)
+          test = exe.path(exe.TEST_BIN)
+          bins_ok = (
+              prod.is_file()
+              and os.access(prod, os.X_OK)
+              and test.is_file()
+              and os.access(test, os.X_OK)
+          )
+          fresh = False
+          if cache_hit and bins_ok:
+              why_prod = exe.stale(exe.PROD_BIN)
+              why_test = exe.stale(exe.TEST_BIN)
+              if not why_prod and not why_test:
+                  exe.ensure_shims()
+                  fresh = True
+              else:
+                  print(f"cached Lean binaries stale: prod={why_prod!r}, test={why_test!r}")
+          else:
+              print(f"Lean build required: cache_hit={cache_hit}, bins_ok={bins_ok}")
+          with out_path.open("a", encoding="utf-8") as fh:
+              fh.write(f"fresh={'true' if fresh else 'false'}\n")
+          print(f"lean-fresh={fresh}")
+          PY
       - name: Install Lean toolchain
+        # Kept on non-docs runs even on cache hit: fast tests (test_hw_profiles,
+        # test_cross_gen_hw_rules, test_leanexe) invoke `lake`, `cadical` lives in elan,
+        # and checkout-built `airlean-bin` links against elan's `libleanshared.dylib`.
+        if: steps.changes.outputs.docs_only != 'true'
         uses: leanprover/lean-action@ba3fdfe5c4476c925da13bf11a005ddb47e47aee  # v1.7.1
         with:
           lake-package-directory: lean
@@ -53,15 +181,8 @@ jobs:
           lint: false
           use-mathlib-cache: false
           use-github-cache: false
-      - name: Cache macOS Lean executable build
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
-        with:
-          path: lean/.lake/build
-          key: lean-bins-macos26-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain', 'lean/lakefile.toml', 'lean/lake-manifest.json') }}-${{ hashFiles('lean/**/*.lean') }}
-          restore-keys: |
-            lean-bins-macos26-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain', 'lean/lakefile.toml', 'lean/lake-manifest.json') }}-
-            lean-bins-macos-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain', 'lean/lakefile.toml', 'lean/lake-manifest.json') }}-
       - name: Build and SHA-256 stamp airlean-bin + airlean-test
+        if: steps.changes.outputs.docs_only != 'true' && steps.lean-fresh.outputs.fresh != 'true'
         env:
           LEAN_NUM_THREADS: "2"   # avoid OOM on 7 GB free macOS hosted runners
         run: |
@@ -71,6 +192,7 @@ jobs:
         with:
           enable-cache: false     # preserve the 10 GB free repo cache budget for lean/.lake
       - name: Metal toolchain
+        if: steps.changes.outputs.docs_only != 'true'
         run: |
           xcrun -sdk macosx metal --version || xcodebuild -downloadComponent MetalToolchain
           {
@@ -79,13 +201,18 @@ jobs:
             echo "- Xcode: $(xcodebuild -version | tr '\n' ' ')"
             echo "- Metal: $(xcrun -sdk macosx metal --version 2>&1 | head -n 1)"
           } | tee -a "$GITHUB_STEP_SUMMARY"
-      - name: Pre-flight checks & recorder sanitizers
-        # ruff, uv.lock, lean_forbidden, prepublish_audit, arch_lint, hw_profiles sync, ASan/UBSan/TSan + clang --analyze
+      - name: Pre-flight checks
+        # ruff, uv.lock, lean_forbidden, prepublish_audit, arch_lint, hw_profiles sync
         # (Full Lean AxiomAudit + leanchecker run in .github/workflows/lean.yml on ubuntu-latest.)
         env:
           AIRLEAN_SKIP_AXIOM_AUDIT: "1"
-        run: scripts/preflight.sh --only checks,recorder
+        run: scripts/preflight.sh --only checks
+      - name: Recorder sanitizers
+        # ASan/UBSan/TSan + clang --analyze (required whenever recorder/CI harness changes)
+        if: steps.changes.outputs.docs_only != 'true' && steps.changes.outputs.recorder_changed == 'true'
+        run: scripts/preflight.sh --only recorder
       - name: Fuzzer FP guards (mlx + torch, CPU, 0 skips)
+        if: steps.changes.outputs.fuzz_relevant == 'true'
         run: |
           uv venv -q --python 3.12 .venv-fuzz
           uv pip install -q --python .venv-fuzz/bin/python -e ".[test]" mlx torch
@@ -99,7 +226,16 @@ jobs:
           assert not skips, f"unexpected skips in fuzz FP guards: {skips}"
           ' "$skip_log"
           rm -rf "$skip_log" .venv-fuzz
+      - name: Docs & packaging fast checks
+        if: steps.changes.outputs.docs_only == 'true'
+        run: |
+          uv venv -q --python 3.13 .venv-docs
+          uv pip install -q --python .venv-docs/bin/python -e ".[test]"
+          .venv-docs/bin/python -m pytest -q -m "not gpu and not corpus and not slow" \
+            tests/cli/test_doc_links.py tests/cli/test_packaging.py tests/cli/test_homebrew_formula.py
+          rm -rf .venv-docs
       - name: Pre-flight fast suite
+        if: steps.changes.outputs.docs_only != 'true'
         env:
           PY_VERSIONS: ${{ inputs.python || '3.13' }}
         run: |

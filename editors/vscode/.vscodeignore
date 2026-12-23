@@ -5,7 +5,9 @@ test/**
 dist/test/**
 node_modules/**
 tsconfig.json
+package-lock.json
 .gitignore
 **/*.map
 **/*.ts
 *.vsix
+**/*.vsix

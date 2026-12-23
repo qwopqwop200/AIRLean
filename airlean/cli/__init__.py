@@ -29,10 +29,12 @@ Commands:
   perf     REC.jsonl | diff OLD NEW [--no-gpu]     performance facts (GPU time, dead/no-op writes, SIMD accesses), not findings
   diagnose REC.jsonl [--compare REC2] [--json]     non-tiered operational diagnostics (GPU timeouts, growth)
   prove    FILE.metal SPEC [--cert DIR] [--gpu]    prove a kernel meets a spec, or refute it (docs/analyses.md#prove-mode-airlean-prove)
+  init     [--ci] [--force] [--dir DIR]            generate .airlean.toml (and optional GitHub Actions CI)
+  mcp                                              run a read-only stdio MCP server (doctor, kernel, analyze, explain, verify)
   completion bash|zsh|fish                         print shell completion script for bash, zsh, or fish
 
-Always name the interpreter: `airlean check -- .venv/bin/python my_script.py`, not
-`airlean check my_script.py`. `-c CODE` instead of `-- ...` runs a line of Python.
+Python scripts (`airlean check my_script.py`) automatically use this non-SIP Python interpreter;
+pass `-- .venv/bin/python my_script.py` to choose another. `-c CODE` runs a line of Python.
 
 Developer commands (source checkout only — `airlean dev --help`):
   dev      suite|regress|fuzz|fuzz-model|fuzzsan|upstream-check|repro|versions|facts|hunt
@@ -508,6 +510,49 @@ def coverage_warning(out, n_dispatches: int) -> str | None:
             f"launches made that way were NOT analysed")
 
 
+_SIP_EXTRA = ("/Library/Developer/CommandLineTools/",)
+
+
+def _is_sip_python(exe: str) -> bool:
+    """True when `exe` (or its resolved realpath) is a SIP-protected system Python."""
+    if not exe:
+        return False
+    from ..record.recorder import _PROTECTED
+    prefixes = (*_PROTECTED, *_SIP_EXTRA)
+    real = os.path.realpath(exe)
+    return exe.startswith(prefixes) or real.startswith(prefixes)
+
+
+def wrap_python_command(cmd, verb: str):
+    """If `cmd` is a command sequence starting with a `.py` script, prepend `sys.executable`
+    when the script exists and `sys.executable` is a non-SIP, executable interpreter. Raises
+    `UsageError` if the `.py` file is missing/unreadable or `sys.executable` cannot be used."""
+    if isinstance(cmd, str) or not cmd:
+        return cmd
+    w = cmd[0]
+    if not w.endswith(".py"):
+        return cmd
+    if not os.path.isfile(w):
+        raise UsageError(f"Python script not found: {w}")
+    if not os.access(w, os.R_OK):
+        raise UsageError(f"Python script is not readable: {w}")
+    exe = sys.executable or ""
+    if _is_sip_python(exe):
+        raise UsageError(
+            f"{w} is a Python script and {shown_path(exe)} is a SIP-protected system Python "
+            f"that cannot be recorded: pass a non-system Python interpreter explicitly, e.g. "
+            f"{airlean_command()} {verb} -- .venv/bin/python {shlex.join(cmd)}"
+        )
+    real = os.path.realpath(exe) if exe else ""
+    if not real or not os.path.isfile(real) or not os.access(real, os.X_OK):
+        raise UsageError(
+            f"{w} is a Python script and {shown_path(exe) if exe else 'sys.executable'} is not "
+            f"an executable Python interpreter: pass a non-system Python interpreter explicitly, e.g. "
+            f"{airlean_command()} {verb} -- .venv/bin/python {shlex.join(cmd)}"
+        )
+    return [exe, *cmd]
+
+
 def check_program(cmd, verb: str, *, resign_copy: bool = False) -> None:
     """Raise UsageError when the program's first word cannot run under the recorder: a script
     named without its interpreter, a command that does not exist, or an executable whose
@@ -515,8 +560,14 @@ def check_program(cmd, verb: str, *, resign_copy: bool = False) -> None:
     the command line the message suggests."""
     if isinstance(cmd, str):
         return
+    if cmd and cmd[0].endswith(".py"):
+        wrapped = wrap_python_command(cmd, verb)
+        if isinstance(cmd, list):
+            cmd[:] = wrapped
+        else:
+            cmd = wrapped
     w = cmd[0]
-    if w.endswith(".py") or (os.path.isfile(w) and not os.access(w, os.X_OK)):
+    if os.path.isfile(w) and not os.access(w, os.X_OK):
         raise UsageError(f"{w} is not a command: name the interpreter that runs it, e.g. "
                          f"{airlean_command()} {verb} -- {shown_path(sys.executable)} "
                          f"{shlex.join(cmd)}")
@@ -540,6 +591,8 @@ def cmd_record(a) -> int:
     cmd = a.code if a.code is not None else a.cmd
     if not cmd:
         raise UsageError("nothing to record: give -c CODE or -- COMMAND")
+    if not isinstance(cmd, str):
+        cmd = wrap_python_command(cmd, f"record {a.out}")
     KEPT[:] = [f"; the recording so far is kept: {a.out}"]
     ds, st = _record(cmd, a.out, a, snapshot=not a.no_snapshot)
     print(f"recorded {len(ds)} launches -> {a.out}")
@@ -750,6 +803,8 @@ def cmd_check(a) -> int:
     cmd = a.code if a.code is not None else a.cmd
     if not cmd:
         raise UsageError("nothing to check: give -c CODE or -- COMMAND")
+    if not isinstance(cmd, str):
+        cmd = wrap_python_command(cmd, "check")
     if a.out and Path(a.out).suffix != ".jsonl":
         raise UsageError(f"--out {a.out}: a recording's name ends in .jsonl")
     if a.symbolic:
@@ -1118,6 +1173,8 @@ def cmd_kernel(a) -> int:
         import contextlib
         import io
 
+        from . import watch
+
         def _run_watch_once():
             d, fp, _ = _build_and_opts()
             with contextlib.redirect_stdout(io.StringIO()):
@@ -1128,17 +1185,21 @@ def cmd_kernel(a) -> int:
         def _get_watch_paths():
             sp = kernel.load_spec(a.spec) if a.spec else {}
             fp = a.file or sp.get("file")
+            extra = tuple(getattr(a, "watch_includes", None) or ())
             if not fp:
-                return [Path(a.spec).resolve()] if a.spec else []
+                base = [Path(a.spec).resolve()] if a.spec else []
+                return base + [Path(p).expanduser().resolve() for p in extra]
             proj = kernel.discover_project_flags(
                 fp,
                 compile_commands=getattr(a, "compile_commands", None),
                 xcconfigs=getattr(a, "xcconfigs", None) or (),
             )
             includes = list(proj["include_dirs"]) + list(sp.get("include") or ()) + list(a.includes or ())
-            return kernel.watch_paths(fp, includes, a.spec)
+            return watch.discover_watched_files(fp, includes, extra_paths=extra, spec_path=a.spec)
 
-        return kernel.watch_loop(_run_watch_once, _get_watch_paths, interval=a.watch_interval)
+        if getattr(kernel.watch_loop, "__module__", "") != "airlean.checks.kernel":
+            return kernel.watch_loop(_run_watch_once, _get_watch_paths, interval=a.watch_interval)
+        return watch.watch_kernel(_run_watch_once, _get_watch_paths, interval=a.watch_interval)
 
     d, file_path, _ = _build_and_opts()
     res = _analyze_and_print([d], a, f"airlean kernel {file_path}")
@@ -1374,6 +1435,11 @@ def cmd_rec(a) -> int:
 
 
 def _nan_origin(a) -> int:
+    if a.code is None:
+        words = ([a.input] if a.input else []) + list(a.cmd or [])
+        if words and not words[0].endswith(".jsonl") and words[0].endswith(".py"):
+            wrapped = wrap_python_command(words, "nan-origin")
+            a.input, a.cmd = wrapped[0], wrapped[1:]
     from airlean.checks.nan import cmd_nan_origin
     return cmd_nan_origin(a)
 
@@ -1430,6 +1496,16 @@ def cmd_osv_check(a) -> int:
 def cmd_completion(a) -> int:
     sys.stdout.write(generate_completion(a.shell))
     return 0
+
+
+def cmd_init(a) -> int:
+    from .init_cmd import cmd_init as _cmd_init
+    return _cmd_init(a)
+
+
+def cmd_mcp(a) -> int:
+    from .mcp import cmd_mcp as _cmd_mcp
+    return _cmd_mcp(a)
 
 
 

@@ -16,10 +16,19 @@ from airlean.record.recorder import ProgramStatus
 
 def test_script_without_interpreter_is_a_usage_error(tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
+    (tmp_path / "prog.sh").write_text("echo hi\n")
+    assert cli.main(["check", "prog.sh"]) == USAGE
+    err = capsys.readouterr().err
+    assert "prog.sh is not a command" in err and f"check -- {sys.executable} prog.sh" in err
+    assert not list(paths.recordings("check").glob(f"prog-*-{os.getpid()}*"))   # no folder left
+    assert cli.main(["record", "r.jsonl", "prog.sh"]) == USAGE
+    assert "record r.jsonl -- " in capsys.readouterr().err
+
     (tmp_path / "prog.py").write_text("pass\n")
+    monkeypatch.setattr(sys, "executable", "/usr/bin/python3")
     assert cli.main(["check", "prog.py"]) == USAGE
     err = capsys.readouterr().err
-    assert "prog.py is not a command" in err and f"check -- {sys.executable} prog.py" in err
+    assert "SIP-protected" in err and "check -- " in err
     assert not list(paths.recordings("check").glob(f"prog-*-{os.getpid()}*"))   # no folder left
     assert cli.main(["record", "r.jsonl", "prog.py"]) == USAGE
     assert "record r.jsonl -- " in capsys.readouterr().err

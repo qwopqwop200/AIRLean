@@ -30,14 +30,16 @@ npm run compile
 
 ### Package & Install a Local `.vsix`
 
+Build a self-contained `.vsix` under `dist/` (ignored by git) and install it into VS Code or Cursor:
+
 ```bash
 cd editors/vscode
 npm install
-npm run compile
-npx @vscode/vsce package
-code --install-extension airlean-0.1.0.vsix      # VS Code
+npm run package:check                                  # preview files included in the .vsix
+npm run package                                        # builds dist/airlean-0.1.0.vsix
+code --install-extension dist/airlean-0.1.0.vsix       # VS Code
 # or:
-cursor --install-extension airlean-0.1.0.vsix    # Cursor
+cursor --install-extension dist/airlean-0.1.0.vsix     # Cursor
 ```
 
 ## Commands

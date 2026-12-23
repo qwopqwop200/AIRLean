@@ -7,7 +7,7 @@ from airlean.errors import OK
 
 USER = ["check", "analyze", "record", "kernel", "export", "setup", "doctor", "demo", "selftest", "clean",
         "rec", "verify", "report", "diff", "merge", "stream", "osv", "report-fp", "nan-origin", "explain",
-        "env", "perf", "diagnose", "prove", "completion"]
+        "env", "perf", "diagnose", "prove", "init", "mcp", "completion"]
 DEVELOPER = ["suite", "regress", "fuzz", "fuzz-model", "fuzzsan", "upstream-check", "repro", "versions", "facts",
              "hunt"]
 

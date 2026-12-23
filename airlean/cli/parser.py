@@ -185,8 +185,9 @@ def _fraction(s: str) -> float:
 
 
 def _seconds(s: str) -> float:
+    import math
     x = float(s)
-    if not x > 0:
+    if not math.isfinite(x) or not x > 0:
         raise argparse.ArgumentTypeError(f"{s} is not a positive number of seconds")
     return x
 
@@ -304,7 +305,8 @@ def _record_opts(p):
     _timeout(p)
     _allow_empty(p)
     p.add_argument("cmd", nargs=argparse.REMAINDER, metavar="-- COMMAND ...",
-                   help="the program to run, after --: `-- .venv/bin/python script.py ARGS`")
+                   help="the program to run (a .py script uses this non-SIP Python automatically, "
+                        "or pass `-- .venv/bin/python script.py ARGS`)")
 
 
 def _options_after_out(a) -> None:
@@ -650,7 +652,8 @@ def build_parser() -> argparse.ArgumentParser:
     _preview(ck_out)
     _report_opts(ck_out)
     ck.add_argument("cmd", nargs=argparse.REMAINDER, metavar="-- COMMAND ...",
-                    help="the program to run, after --: `-- .venv/bin/python script.py ARGS`")
+                    help="the program to run (a .py script uses this non-SIP Python automatically, "
+                         "or pass `-- .venv/bin/python script.py ARGS`)")
     ck.set_defaults(fn=_cli().cmd_check)
 
     kn = sub.add_parser("kernel", description="check one kernel (one launch built from the grid, buffers, "
@@ -713,10 +716,12 @@ def build_parser() -> argparse.ArgumentParser:
                          help="Xcode .xcconfig file to extract Metal -I/-D/std/math flags from (repeatable)")
     kn_run = kn.add_argument_group("Analysis, watch, and output")
     kn_run.add_argument("--watch", action="store_true",
-                        help="re-run whenever the shader, its local #include headers, or --spec change, "
-                             "printing only findings that changed")
-    kn_run.add_argument("--watch-interval", type=_seconds, default=0.3, metavar="SEC",
-                        help="poll interval in seconds for --watch (default: 0.3)")
+                        help="re-run whenever the shader, its local #include headers, --spec, or "
+                             "--watch-include paths change")
+    kn_run.add_argument("--watch-interval", type=_seconds, default=0.5, metavar="SEC",
+                        help="poll interval in seconds for --watch (default: 0.5)")
+    kn_run.add_argument("--watch-include", action="append", dest="watch_includes", metavar="PATH",
+                        help="extra file or directory to watch for changes with --watch (repeatable)")
     _common(kn_run)
     _time_opts(kn_run)
     _preview(kn_run)
@@ -1159,6 +1164,20 @@ def build_parser() -> argparse.ArgumentParser:
     comp = sub.add_parser("completion", description="print shell completion script for bash, zsh, or fish")
     comp.add_argument("shell", choices=("bash", "zsh", "fish"), help="target shell")
     comp.set_defaults(fn=_cli().cmd_completion)
+
+    ini = sub.add_parser("init", description="detect project type and generate .airlean.toml "
+                                             "(and optional GitHub Actions CI with --ci)")
+    ini.add_argument("--ci", action="store_true",
+                     help="also generate .github/workflows/airlean.yml using qwopqwop200/AIRLean@v1")
+    ini.add_argument("--force", action="store_true",
+                     help="overwrite existing .airlean.toml or .github/workflows/airlean.yml")
+    ini.add_argument("--dir", default=".", metavar="DIR",
+                     help="target project directory (default: current directory)")
+    ini.set_defaults(fn=_cli().cmd_init)
+
+    mc = sub.add_parser("mcp", description="run a read-only stdio MCP server exposing doctor, kernel, "
+                                           "analyze, explain, and verify")
+    mc.set_defaults(fn=_cli().cmd_mcp)
 
     seen_parsers: dict[int, argparse.ArgumentParser] = {}
 

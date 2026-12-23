@@ -402,7 +402,7 @@
   "airlean stream": ["--apple-air", "--budget", "--config", "--debug", "--duration", "--fail-on", "--help", "--json", "--max-pending", "--max-per-kernel", "--no-config", "--no-gpu", "--no-hazard", "--no-sem", "--once", "--pattern", "--poll-interval", "--quick", "--repeats", "--sem-time-limit", "--settle", "--symbolic", "--threadgroups", "--triage", "--workers", "-h"],
   "airlean verify": ["--debug", "--help", "--max-bytes", "--max-moves", "--max-releases", "--max-steps", "--max-trace", "--recording", "-h"],
   "airlean check": ["--after-mark", "--all", "--allow-empty", "--apple-air", "--before-mark", "--budget", "--changed-since", "--code", "--config", "--debug", "--diffexec", "--diffexec-max", "--diffexec-time-limit", "--fail-on", "--format", "--help", "--json", "--keep", "--kernel", "--live-validation", "--max-per-kernel", "--new-since", "--no-cache", "--no-config", "--no-diffexec", "--no-gpu", "--no-hazard", "--no-sem", "--no-torch-mode", "--out", "--preview", "--quick", "--quiet", "--repeats", "--report", "--require-coverage", "--resign-copy", "--sem-time-limit", "--skip-kernel", "--suppress", "--symbolic", "--threadgroups", "--timeout", "--triage", "--witness", "--workers", "-c", "-h", "-q"],
-  "airlean kernel": ["--all", "--allow-empty", "--batch", "--budget", "--buf", "--compile-commands", "--compile-flag", "--config", "--debug", "--define", "--dispatch-kind", "--fail-on", "--fc", "--format", "--fp32-math", "--grid", "--help", "--include", "--json", "--kernel", "--list-kernels", "--math-mode", "--matrix-fast-math", "--matrix-lean-parse", "--matrix-stds", "--matrix-verify", "--max-per-kernel", "--msl-matrix", "--no-config", "--no-gpu", "--no-sem", "--preview", "--quick", "--repeats", "--report", "--require-coverage", "--sem-time-limit", "--spec", "--std", "--suppress", "--tex", "--tgmem", "--threadgroup", "--threadgroups", "--watch", "--watch-interval", "--witness", "--workers", "--xcconfig", "-D", "-I", "-h"],
+  "airlean kernel": ["--all", "--allow-empty", "--batch", "--budget", "--buf", "--compile-commands", "--compile-flag", "--config", "--debug", "--define", "--dispatch-kind", "--fail-on", "--fc", "--format", "--fp32-math", "--grid", "--help", "--include", "--json", "--kernel", "--list-kernels", "--math-mode", "--matrix-fast-math", "--matrix-lean-parse", "--matrix-stds", "--matrix-verify", "--max-per-kernel", "--msl-matrix", "--no-config", "--no-gpu", "--no-sem", "--preview", "--quick", "--repeats", "--report", "--require-coverage", "--sem-time-limit", "--spec", "--std", "--suppress", "--tex", "--tgmem", "--threadgroup", "--threadgroups", "--watch", "--watch-include", "--watch-interval", "--witness", "--workers", "--xcconfig", "-D", "-I", "-h"],
   "airlean export": ["--air", "--debug", "--fingerprint", "--gputrace", "--help", "--no-minimise", "--out", "--pid", "--relation", "--seq", "--seq-b", "-h"],
   "airlean setup": ["--debug", "--force", "--help", "--jobs", "--lean", "--mlx-air", "--python", "--rebuild", "-h"],
   "airlean doctor": ["--debug", "--help", "--json", "--probes", "-h"],
@@ -425,7 +425,9 @@
   "airlean nan-origin": ["--code", "--debug", "--help", "--instr", "--keep", "--quiet", "--timeout", "-c", "-h", "-q"],
   "airlean prove": ["--cert", "--check-cert", "--debug", "--define", "--fc", "--gpu", "--help", "--jobs", "--json", "--no-slice", "--samples", "--seed", "--slice", "--timeout", "-D", "-h"],
   "airlean explain": ["--debug", "--finding", "--fingerprint", "--help", "--json", "--last", "--patch", "--pid", "--seq", "-h"],
-  "airlean completion": ["--debug", "--help", "-h"]
+  "airlean completion": ["--debug", "--help", "-h"],
+  "airlean init": ["--ci", "--debug", "--dir", "--force", "--help", "-h"],
+  "airlean mcp": ["--debug", "--help", "-h"]
  },
  "pytest": ["--airlean", "--airlean-fail-on", "--airlean-html", "--airlean-json", "--airlean-keep", "--airlean-no-gpu", "--airlean-no-hazard", "--airlean-quick", "--airlean-sarif", "--airlean-suppress"]
 }
