@@ -30,6 +30,12 @@
 - **Dual replay + Lean 4 verdicts:** combines Metal shader validation and repeat replay (Stage A) with a compiled-AIR Lean 4 evaluator (Stage B) plus symbolic, differential, hazard, and API checks.
 - **Explicit hardware & proof scope:** hardware-measured rules are currently validated via declarative profiles under `airlean/hw/profiles/` (full 9/9 profiles + math tables on **Apple M4 Pro**, **Apple M5 Pro**, and **Apple M6**; partial 7/9 profiles + `AIRLMT02` math tables on **Apple M1** and **Apple M2 / macOS 26.7 & 27.2**); for unverified rules or untested chips/OS builds, `hwGate` caps measured rules at `SUSPECT` automatically (see [Scope & limitations](#scope--limitations)).
 
+<!-- pypi-img: AIRLean demo — Metal GPU replay and Lean 4 AIR evaluator catching an out-of-bounds read | docs/assets/airlean-demo-promo.gif | 780 -->
+
+https://github.com/user-attachments/assets/a3d786cb-1d70-4104-8e31-624e3a3e94ce
+
+<!-- /pypi-img -->
+
 ## Quick start
 
 **Prerequisites:** Apple Silicon Mac on **macOS 15+** with Xcode's Metal toolchain and a non-system Python 3.11+ (uv, Homebrew, or conda — `/usr/bin/python3` is SIP-protected). The `macosx_15_0_arm64` PyPI wheel bundles prebuilt `airlean-bin` and CaDiCaL — **no `elan` or Lean build required**.

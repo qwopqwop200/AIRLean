@@ -227,11 +227,23 @@ def test_build_wheel_rewrites_all_readme_relative_links_for_pypi():
 
     rewritten = bw.rewrite_readme_for_pypi((REPO / "README.md").read_text(encoding="utf-8"), "v1.0.0")
     assert "raw.githubusercontent.com/qwopqwop200/AIRLean/v1.0.0/docs/assets/airlean-banner.svg" in rewritten
+    assert "raw.githubusercontent.com/qwopqwop200/AIRLean/v1.0.0/docs/assets/airlean-demo-promo.gif" in rewritten
+    assert "user-attachments/assets/" not in rewritten
+    assert "<!-- pypi-img:" not in rewritten
     assert "github.com/qwopqwop200/AIRLean/blob/v1.0.0/docs/lean.md" in rewritten
     assert "github.com/qwopqwop200/AIRLean/blob/v1.0.0/.github/CONTRIBUTING.md" in rewritten
     assert "github.com/qwopqwop200/AIRLean/blob/v1.0.0/.github/SECURITY.md" in rewritten
     assert "/blob/v1.0.0/github/" not in rewritten
     assert "```mermaid" not in rewritten
+    video_sample = (
+        "<!-- pypi-img: Demo | docs/assets/airlean-demo-promo.gif | 780 -->\n"
+        "https://github.com/user-attachments/assets/00000000-0000-0000-0000-000000000000\n"
+        "<!-- /pypi-img -->\n"
+    )
+    video_out = bw.rewrite_readme_for_pypi(video_sample, "v1.1.0")
+    assert "user-attachments/assets/" not in video_out
+    assert 'src="https://raw.githubusercontent.com/qwopqwop200/AIRLean/v1.1.0/docs/assets/airlean-demo-promo.gif"' in video_out
+    assert 'width="780"' in video_out
     fenced_sample = "See [a](docs/a.md)\n```md\n[keep](docs/b.md)\n```\n"
     fenced_out = bw.rewrite_readme_for_pypi(fenced_sample, "v1.0.0")
     assert "github.com/qwopqwop200/AIRLean/blob/v1.0.0/docs/a.md" in fenced_out
