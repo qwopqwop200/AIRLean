@@ -40,6 +40,10 @@ def test_release_workflow_has_pinned_sbom_and_provenance_attestations_and_source
     assert len(sbom_attest_steps) == 1
     assert sbom_attest_steps[0]["with"]["sbom-path"] == "${{ steps.sbom.outputs.path }}"
     assert "dist/*" in str(sbom_attest_steps[0]["with"]["subject-path"])
+    # github-release runs without actions/checkout, so `gh release create` must pass `--repo` explicitly.
+    gh_release_steps = [s for s in rel_job["steps"] if "gh release create" in str(s.get("run", ""))]
+    assert len(gh_release_steps) == 1
+    assert '--repo "$GITHUB_REPOSITORY"' in str(gh_release_steps[0]["run"])
 
 
 def test_canonicalize_wheel_is_byte_identical_across_two_builds_and_sbom_lists_bundled_binaries(tmp_path: Path):

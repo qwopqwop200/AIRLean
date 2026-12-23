@@ -3841,8 +3841,11 @@ def replayPort {P M : Type} (ops : Ops P) (cd : GroupEval.Codec) (bytes : Group.
     (poisonOf : Ty → Option Val) (probe : Ptr → Nat → Bool → Option Fault)
     (want : Nat → Nat → Fault → Bool) (unknownMem : Nat → Bool)
     (slots : Array (Nat × Nat × ByteArray)) (isPrivate : Nat → Bool)
-    (allocs : Array (AddrSpace × Nat × Nat)) (hk : Hooks) (nax : Bool := false) : Tensor.Port (TensorSt P M) where
+    (allocs : Array (AddrSpace × Nat × Nat)) (hk : Hooks) (nax : Bool := false)
+    (naxCoopVerified : Bool := false) (naxConvVerified : Bool := false) : Tensor.Port (TensorSt P M) where
   nax := nax
+  naxCoopVerified := naxCoopVerified
+  naxConvVerified := naxConvVerified
   ld j line p sp ty := do
     let s ← get
     let some rt := s.rts.get? j | Tensor.fb "a tensor operation's thread"
@@ -4312,7 +4315,8 @@ def replay (fill : String) (d : Dispatch) (line : Json) (bytesOf : Binding → B
     let bytes := roCheck bytes
     let ths := (← threadsOf tg).map ({ · with nanExact })
     let nx := go ops probe want unk hk
-    let port := replayPort ops cd bytes poisonOf probe want unk la.slots mach.isPrivate la.allocs hk mach.nax
+    let port := replayPort ops cd bytes poisonOf probe want unk la.slots mach.isPrivate la.allocs hk
+      mach.nax mach.naxCoopVerified mach.naxConvVerified
     let st := Group.start nx (fun j => ths.getD j default) ths.size (tgLinOf tg) m
     pure (replayLoop nx bytes port poisonOf lim.moveCap { st with traceCap := cap } sch)
   -- a threadgroup that parks on a spin-wait runs again after the threadgroups launched before
@@ -4388,7 +4392,8 @@ def replay (fill : String) (d : Dispatch) (line : Json) (bytesOf : Binding → B
         { hk with unknownAt := mma.contains, tex := Texture.answer texs poisonOf,
                   texEv := Texture.event? texs, tprios }
         q0 hasSpecUlp0 (lim.stepCap + 1) rt
-      let port := replayPort ops0 cd bytes0 poisonOf probe never known la.slots mach.isPrivate la.allocs hk mach.nax
+      let port := replayPort ops0 cd bytes0 poisonOf probe never known la.slots mach.isPrivate la.allocs hk
+        mach.nax mach.naxCoopVerified mach.naxConvVerified
       let st := Group.start nx (fun j => ths.getD j default) ths.size (tgLinOf tg) m
       pure (replayLoop nx bytes0 port poisonOf lim.moveCap { st with traceCap := 0 } [])
     let r ← match ← runOne0 c.tg mem with

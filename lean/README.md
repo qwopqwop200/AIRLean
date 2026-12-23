@@ -57,7 +57,7 @@ Each subcommand root lives under `lean/Cmd/<Root>.lean`.
 | `drtest` | `airlean-test` | `Drtest` | data-race / memory-model test helper for `lean/AIRLean/Model/` | `tests/core/test_pr10_parser_drt_fuseddag.py` |
 
 `AxiomAudit.lean` is not an executable: `lake env lean AxiomAudit.lean` fails unless every
-listed theorem exists (`1,040` listed theorems), every constant of the library depends only on
+listed theorem exists (`1,043` listed theorems), every constant of the library depends only on
 `propext`, `Classical.choice` and `Quot.sound`, and no constant carries `unsafe`, `extern`,
 `implemented_by`, or `csimp` attributes ([docs/lean.md](../docs/lean.md#axioms)). Separately,
 `scripts/arch_lint.py` enforces `0` `partial def` declarations under `lean/AIRLean/`

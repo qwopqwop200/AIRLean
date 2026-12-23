@@ -211,8 +211,10 @@ structure Cfg where
   index holds: an access through it is SUSPECT (`unboundFnd`). -/
   unbound : Std.HashMap Nat Nat := {}
   /-- True on Neural Accelerator GPUs (Apple10+/Apple11 M6): cooperative tensor layouts and
-  half/bfloat `matmul2d`/`convolution2d` accumulation are approximate. -/
+  half/bfloat `matmul2d`/`convolution2d` accumulation are approximate unless verified. -/
   nax : Bool := false
+  naxCoopVerified : Bool := false
+  naxConvVerified : Bool := false
   kfn : Nat := 0
 
 /-- A raw GPU address (`Machine.is_raw_gpu_address`): id 0 from `2^32` on (the null region's
@@ -3413,6 +3415,8 @@ Thread memory through exact addresses (else the run falls back); shared memory a
 never makes. -/
 def tport : Tensor.Port TS where
   nax := c.nax
+  naxCoopVerified := c.naxCoopVerified
+  naxConvVerified := c.naxConvVerified
   ld j line p sp ty := do
     let s ← get
     let some ft := s.fts.get? j | Tensor.fb "a tensor operation's thread"

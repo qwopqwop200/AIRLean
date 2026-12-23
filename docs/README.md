@@ -35,7 +35,7 @@ Start with the [README's quick start](../README.md#quick-start), then [usage.md]
 ## Architecture & formal verification
 
 - [architecture.md](architecture.md): design, pipeline stages, module map, and trust base
-- [lean.md](lean.md): what the Lean 4 proofs establish (~213k lines across 296 `.lean` files, `1,040` listed theorems and `63,105` library constants audited by `AxiomAudit.lean` with standard 3 axioms only, `0` `partial def` declarations under `lean/AIRLean/`), theorem tables, trust base, and axioms
+- [lean.md](lean.md): what the Lean 4 proofs establish (~213k lines across 296 `.lean` files, `1,043` listed theorems and `63,193` library constants audited by `AxiomAudit.lean` with standard 3 axioms only, `0` `partial def` declarations under `lean/AIRLean/`), theorem tables, trust base, and axioms
 - [analyses.md](analyses.md): symbolic all-threads stage (`--symbolic`), specification proving (`airlean prove`), and 32-bit address-overflow audit
 - [apple-gpu.md](apple-gpu.md): measured Apple GPU behaviour that the finding rules rely on
 
