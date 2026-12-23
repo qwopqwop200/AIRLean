@@ -69,18 +69,8 @@ kernel void mm_exact(device {ta}* a [[buffer(0)]], device {tb}* b [[buffer(1)]],
 
     if not std_supported("metal4.0"):
         pytest.skip("Metal 4.0 toolchain required")
-    if is_nax_build():
-        if (lt, rt, dt) in {("f16", "bf16", "f32"), ("bf16", "f16", "f32")}:
-            pytest.skip(f"{lt}x{rt}->{dt} uses approximate NAX accumulation on Apple10+/11")
-        # On Apple10+/11 NAX, cooperative_tensor_store stops conservatively because per-lane
-        # layout differs from Apple9's 8x8 simdgroup_matrix; test non-cooperative run(A, B, C).
-        src = src.replace(
-            f"  auto cT = op.template get_destination_cooperative_tensor<decltype(A), decltype(B), {tc}>();\n"
-            f"  for (uint16_t i = 0; i < cT.get_capacity(); ++i) if (cT.is_valid_element(i)) cT[i] = 0;\n"
-            f"  op.run(A, B, cT);\n"
-            f"  cT.store(C);",
-            "  op.run(A, B, C);",
-        )
+    if is_nax_build() and (lt, rt, dt) in {("f16", "bf16", "f32"), ("bf16", "f16", "f32")}:
+        pytest.skip(f"{lt}x{rt}->{dt} uses approximate NAX accumulation on Apple10+/11")
     g = gpu()
     r_gpu = g.run(src, "mm_exact", (1,), (32,), [A, B, C], kind="threadgroups", std="4.0")
     assert r_gpu.ok, r_gpu.error
@@ -333,15 +323,6 @@ kernel void mm_idx_ok(device uint8_t* a [[buffer(0)]], device uint8_t* b [[buffe
   }
 }
 """
-    if is_nax_build():
-        # NAX uses non-cooperative run(A, B, C) for exact destination writes (cT.store stops conservatively).
-        src = src.replace(
-            "  auto cT = op.template get_destination_cooperative_tensor<decltype(A), decltype(B), int32_t>();\n"
-            "  for (uint16_t i = 0; i < cT.get_capacity(); ++i) if (cT.is_valid_element(i)) cT[i] = 0;\n"
-            "  op.run(A, B, cT);\n"
-            "  cT.store(C);",
-            "  op.run(A, B, C);",
-        )
     ll = compile_metal(text=src, std="metal4.0")
 
     def _d(name: str) -> Dispatch:
