@@ -171,6 +171,11 @@ def specUlp (name : String) (k : FKind) (fastMath : Bool := false) : Option Nat 
     | "atan2", true  => some 16
     | "sinh", false | "cosh", false | "tanh", false => some 5
     | "sinh", true  | "cosh", true  | "tanh", true  => none
+    | "asinh", false | "acosh", false | "atanh", false => some 8  -- MSL Table 8.1: 4/4/5 ULP; M4 Pro max 3.88/3.26/3.80 ULP
+    | "asinh", true  | "acosh", true  | "atanh", true  => none    -- fast_asinh inf, fast_atanh 793k ULP, fast_acosh uses fast_log
+    | "sinpi", false | "cospi", false => some 6                   -- MSL Table 8.1: 4 ULP; M4 Pro max 2.04/1.99 ULP away from zeros
+    | "tanpi", false => some 8                                    -- MSL Table 8.1: 6 ULP; M4 Pro max 3.47 ULP away from zeros/poles
+    | "sinpi", true  | "cospi", true  | "tanpi", true  => none    -- cross-gen M1/M2 fast trig SFU safety
     | "pow", false  | "powr", false => some 16
     | "pow", true   | "powr", true  => some 64      -- M1/M2/M4 measured: fast pow 37.4 ULP on |y*log2(x)| <= 32
     | "sqrt", false | "rsqrt", false => some 2
@@ -184,6 +189,8 @@ def specUlp (name : String) (k : FKind) (fastMath : Bool := false) : Option Nat 
     | "sin", _ | "cos", _  | "tan", _
     | "asin", _ | "acos", _ | "atan", _ | "atan2", _
     | "sinh", _ | "cosh", _ | "tanh", _
+    | "asinh", _ | "acosh", _ | "atanh", _
+    | "sinpi", _ | "cospi", _ | "tanpi", _
     | "pow", _ | "powr", _ | "sqrt", _ | "rsqrt", _ => some (if fast then 8 else 4)
     | _, _ => none
   | _, _ => none
@@ -305,6 +312,15 @@ where small absolute range-reduction error amplifies into unbounded ULP error). 
 def nearZero (iv : Fuzz.Iv) : Bool :=
   decide (iv.lo ≤ (1 : Rat) / 8 ∧ -(1 : Rat) / 8 ≤ iv.hi)
 
+/-- Exact period-2 rational reduction for `sinpi(x) = sin(πx)` and `cospi(x) = cos(πx)`:
+`r = x - 2 * floor((x + 1) / 2) ∈ [-1, 1)` avoids irrational range-reduction error before
+multiplying by `Fuzz.piIv`. -/
+def trigPiIv (isSin : Bool) (x : Rat) : Option Fuzz.Iv := do
+  let k : Int := ((x + 1) / 2).floor
+  let r : Rat := x - 2 * (k : Rat)
+  let theta : Fuzz.Iv := Fuzz.piIv.cmul r
+  Fuzz.trigAt isSin theta.lo theta.hi
+
 /-- Certified rational interval oracle for supported Metal math intrinsics, backed by
 `Fuzz.Num`, `Fuzz.Series`, `Fuzz.Check`, and `Fuzz.OpsExt` (any uncovered function or unsafe
 domain returns `none`, failing closed to `SUSPECT`). -/
@@ -314,6 +330,7 @@ def evalRatIv (fn : String) (fast : Bool) (k : FKind) (xs : List Rat) : Option F
     -- MSL §7.4: fast trig accuracy is guaranteed only on [-π, π]; precise trig probed on [-100, 100]
     if fast && (fn == "sin" || fn == "cos" || fn == "tan") && decide (Fuzz.piIv.lo < ab x) then none
     else if !fast && (fn == "sin" || fn == "cos" || fn == "tan") && decide (100 < ab x) then none
+    else if (fn == "sinpi" || fn == "cospi" || fn == "tanpi") && decide (1000000 < ab x) then none
     -- Fast exp/exp10 near overflow/underflow boundaries can flush or overflow unpredictably
     else if fast && fn == "exp" && ((k == .half && decide ((19 : Rat) / 2 < ab x)) ||
         (k != .half && decide (87 < ab x))) then none
@@ -349,6 +366,19 @@ def evalRatIv (fn : String) (fast : Bool) (k : FKind) (xs : List Rat) : Option F
     | "sinh" => if 90 < ab x then none else Fuzz.sinhIv x
     | "cosh" => if 90 < ab x then none else Fuzz.coshIv x
     | "tanh" => Fuzz.tanhIv x
+    | "asinh" => if pow2 120 < ab x then none else Fuzz.asinhIv x
+    | "acosh" => if x < 1 ∨ pow2 120 < x then none else Fuzz.acoshIv x
+    | "atanh" => if 1 ≤ ab x then none else Fuzz.atanhIv x
+    | "sinpi" => do
+      let iv ← trigPiIv true x
+      if nearZero iv then none else some iv
+    | "cospi" => do
+      let iv ← trigPiIv false x
+      if nearZero iv then none else some iv
+    | "tanpi" => do
+      let s ← trigPiIv true x
+      let c ← trigPiIv false x
+      if nearZero s || nearZero c then none else Fuzz.ivDiv s c
     | _ => none
   | [x, y] =>
     match fn with

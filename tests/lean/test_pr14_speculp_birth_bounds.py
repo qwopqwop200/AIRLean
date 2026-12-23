@@ -39,10 +39,22 @@ declare float @air.fast_sin.f32(float)
 declare float @air.sqrt.f32(float)
 declare float @air.rsqrt.f32(float)
 declare float @air.tanh.f32(float)
+declare float @air.asinh.f32(float)
+declare float @air.acosh.f32(float)
+declare float @air.atanh.f32(float)
+declare float @air.sinpi.f32(float)
+declare float @air.cospi.f32(float)
+declare float @air.tanpi.f32(float)
+declare float @air.fast_asinh.f32(float)
+declare float @air.fast_acosh.f32(float)
+declare float @air.fast_atanh.f32(float)
+declare float @air.fast_sinpi.f32(float)
 declare float @air.pow.f32(float, float)
 declare float @air.atan2.f32(float, float)
 declare float @air.divide.f32(float, float)
 declare half @air.exp.f16(half)
+declare half @air.asinh.f16(half)
+declare half @air.sinpi.f16(half)
 """
 
 
@@ -94,6 +106,19 @@ def test_v20_speculp_has_no_host_libm_calls():
         ("%r = call float @air.pow.f32(float %x, float 3.0)", (2.0,), "5.0", True),
         # atan2(1.0, 1.0) ~= 0.7854 > 0.5 -> DEFINITE OOB
         ("%r = call float @air.atan2.f32(float %x, float 1.0)", (1.0,), "0.5", True),
+        # Extended precise transcendentals (asinh/acosh/atanh/sinpi/cospi/tanpi): buggy + clean pairs
+        ("%r = call float @air.asinh.f32(float %x)", (2.0,), "1.0", True),
+        ("%r = call float @air.asinh.f32(float %x)", (2.0,), "2.0", False),
+        ("%r = call float @air.acosh.f32(float %x)", (2.0,), "1.0", True),
+        ("%r = call float @air.acosh.f32(float %x)", (2.0,), "2.0", False),
+        ("%r = call float @air.atanh.f32(float %x)", (0.5,), "0.25", True),
+        ("%r = call float @air.atanh.f32(float %x)", (0.5,), "0.75", False),
+        ("%r = call float @air.sinpi.f32(float %x)", (0.25,), "0.5", True),
+        ("%r = call float @air.sinpi.f32(float %x)", (0.25,), "0.875", False),
+        ("%r = call float @air.cospi.f32(float %x)", (0.25,), "0.5", True),
+        ("%r = call float @air.cospi.f32(float %x)", (0.25,), "0.875", False),
+        ("%r = call float @air.tanpi.f32(float %x)", (0.25,), "0.5", True),
+        ("%r = call float @air.tanpi.f32(float %x)", (0.25,), "1.5", False),
     ],
 )
 def test_v20_speculp_rat_oracle_definite_and_clean_pairs(call_ir, inp, thresh, expect_oob):
@@ -159,6 +184,61 @@ def test_v20_speculp_half_precision():
         + "  ret void"
     )
     m, d = _launch(body, (2.0,), n_out=4)
+    findings = leanstageb.run_dispatch(air_file(m), d).findings
+    assert any(f.kind == "oob-write" and f.tier == DEFINITE for f in findings), findings
+
+
+@pytest.mark.parametrize(
+    "call_ir,inp,thresh",
+    [
+        # fast_asinh/fast_acosh/fast_atanh/fast_sinpi have unbounded/cross-gen error -> SUSPECT
+        ("%r = call float @air.fast_asinh.f32(float %x)", (2.0,), "1.0"),
+        ("%r = call float @air.fast_acosh.f32(float %x)", (2.0,), "1.0"),
+        ("%r = call float @air.fast_atanh.f32(float %x)", (0.5,), "0.25"),
+        ("%r = call float @air.fast_sinpi.f32(float %x)", (0.25,), "0.5"),
+        # Near zero crossings (sinpi(0), cospi(0.5)) and out-of-domain (acosh(0.5), atanh(1.0)) -> SUSPECT
+        ("%r = call float @air.sinpi.f32(float %x)", (0.0,), "-0.5"),
+        ("%r = call float @air.cospi.f32(float %x)", (0.5,), "-0.5"),
+        ("%r = call float @air.acosh.f32(float %x)", (0.5,), "0.0"),
+        ("%r = call float @air.atanh.f32(float %x)", (1.0,), "0.0"),
+    ],
+)
+def test_v20_speculp_extended_fast_and_unsafe_domains_fail_closed(call_ir, inp, thresh):
+    """Fast inverse hyperbolic / *pi variants and near-zero / out-of-domain inputs fail closed."""
+    body = (
+        LOAD
+        + f"  {call_ir}\n"
+        + f"  %c = fcmp ogt float %r, {thresh}\n"
+        + "  %idx = select i1 %c, i32 10, i32 0\n"
+        + "  %p = getelementptr inbounds float, float addrspace(1)* %out, i32 %idx\n"
+        + "  store float 1.0, float addrspace(1)* %p, align 4\n"
+        + "  ret void"
+    )
+    m, d = _launch(body, inp, n_out=4)
+    findings = leanstageb.run_dispatch(air_file(m), d).findings
+    assert not any(f.tier == DEFINITE for f in findings), findings
+
+
+@pytest.mark.parametrize(
+    "callee,inp,thresh_hex",
+    [
+        ("@air.asinh.f16", (2.0,), "0xH3C00"),   # asinh(2.0) ~= 1.4436 > 1.0
+        ("@air.sinpi.f16", (0.25,), "0xH3800"),  # sinpi(0.25) ~= 0.7071 > 0.5
+    ],
+)
+def test_v20_speculp_extended_half_precision(callee, inp, thresh_hex):
+    """Half-precision `asinh` and `sinpi` enclose soundly via `encloseRat .half`."""
+    body = (
+        LOAD
+        + "  %h = fptrunc float %x to half\n"
+        + f"  %r = call half {callee}(half %h)\n"
+        + f"  %c = fcmp ogt half %r, {thresh_hex}\n"
+        + "  %idx = select i1 %c, i32 10, i32 0\n"
+        + "  %p = getelementptr inbounds float, float addrspace(1)* %out, i32 %idx\n"
+        + "  store float 1.0, float addrspace(1)* %p, align 4\n"
+        + "  ret void"
+    )
+    m, d = _launch(body, inp, n_out=4)
     findings = leanstageb.run_dispatch(air_file(m), d).findings
     assert any(f.kind == "oob-write" and f.tier == DEFINITE for f in findings), findings
 

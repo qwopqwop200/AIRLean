@@ -10,6 +10,7 @@ import AIRLean.Sem.Mem
 import AIRLean.Sem.ApproxRules
 import AIRLean.Check.Texture
 import AIRLean.Sem.MathTab
+import AIRLean.Sem.FastDiv
 import AIRLean.Check.PoisonBranch
 import AIRLean.Sem.Tensor
 import AIRLean.Sem.SpecUlp
@@ -1009,7 +1010,9 @@ The replay makes unknown at least what they make approximate:
 
 A lane is computed apart from the others on the GPU, so poison in the lanes whose operands meet
 a rule covers what the GPU may compute differently. A fast fp32 `fdiv` stays approximate
-(`Ops.approx`): the replay has no reciprocal table (`Sem/FastDiv.lean`). -/
+(`Ops.approx`) unless the GPU's reciprocal table (`--rcp`, `Sem/FastDiv.lean`) is supplied with
+`ftz = true`, in which case `FastDiv.mark` marks computed-divisor index-path divisions while
+preserving `noteUnknown` so `approxOps` still poisons subnormal operands and results. -/
 
 /-- The lane type of a type. -/
 def laneOf : Ty → Ty
@@ -1059,15 +1062,24 @@ def alwaysApprox (folds : Eval.Opnd → Bool) (r : Option ApproxRules.ARule) (op
 /-- The program `p` with the notes of the approximate results its instructions may give (see
 above); `unknowns` then rewrites the `noteApprox` ones. With `tab` (the machine computes the
 tabled math functions from the GPU's tables, `ftz` its flag) a call `MathTab.decided` keeps its
-value, and so does a `simdgroup_matrix` operation (the GPU's fma chain, `Combine.mma8`). -/
-def approxNotes (p : Eval.Prog) (tab : Option (Bool × Bool × Bool) := none) : Eval.Prog :=
+value, and so does a `simdgroup_matrix` operation (the GPU's fma chain, `Combine.mma8`). With
+`rcp = true` (`ftz && mach.measuredRcp`), `FastDiv.mark` clears `noteApprox` on computed-divisor
+index-path fast fp32 divisions and marks them `FastDiv.fastFlag` (keeping `noteUnknown` so
+`approxOps` still poisons subnormal operands and results). -/
+def approxNotes (p : Eval.Prog) (tab : Option (Bool × Bool × Bool) := none)
+    (rcp : Bool := false) : Eval.Prog :=
   { p with fns := p.fns.map fun f =>
     let (rs, folds) := ApproxRules.rules f
+    let f := if rcp then FastDiv.mark folds f else f
     let dec := match tab with
       | some (ftz, hasExp2, tableFtz) => MathTab.decided ftz f hasExp2 tableFtz
       | none => #[]
     { f with code := f.code.mapIdx fun pc i =>
-      if dec.getD pc false then { i with note := i.note &&& ~~~Eval.noteApprox }
+      let isFastDiv := rcp && match i.op with
+        | .fbin .fdiv fl .float _ _ => fl.contains FastDiv.fastFlag
+        | _ => false
+      if isFastDiv then { i with note := i.note ||| noteUnknown }
+      else if dec.getD pc false then { i with note := i.note &&& ~~~Eval.noteApprox }
       else if tab.isSome && (match i.op with
           | .ext n _ _ => n.startsWith "air.simdgroup_matrix_8x8_multiply_accumulate"
           | _ => false) then i
@@ -4205,6 +4217,7 @@ def replay (fill : String) (d : Dispatch) (line : Json) (bytesOf : Binding → B
     la.globals.lookup n <|> (if (mod.function? n).isSome then some (.ptr 0 ⟨Eval.unlinkedFnAlloc, 0⟩) else none)
   let rawProg := approxNotes (Eval.prepare mach.ops mod gv)
     (if mach.measured then some (ftz, mach.measuredExp2, mach.measuredTableFtz) else none)
+    (ftz && mach.measuredRcp)
   let prog := unknowns mod rawProg
   let some fi := prog.find? d.kernel | return un "the kernel was not compiled"
   let (genericSet, sharedSet, spaceMap) : Std.HashSet Nat × Std.HashSet Nat × Std.HashMap Nat AddrSpace :=
