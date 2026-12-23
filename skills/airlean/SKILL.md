@@ -57,6 +57,7 @@ Requires an Apple Silicon Mac running macOS 15+ with Xcode, Metal toolchain, a n
    ```
 
 6. **Additional commands**:
+   - `airlean mcp` — read-only stdio JSON-RPC 2.0 MCP server exposing `doctor`, `kernel`, `analyze`, `explain`, and `verify` for MCP-compatible agents ([API & MCP docs](../../docs/api.md#mcp-stdio-server-airlean-mcp)).
    - `airlean perf out/run.jsonl [--diff BASE.perf.jsonl]` — non-tiered GPU timing, dead/no-op writes, SIMD access patterns, pipeline occupancy (`perf-occupancy`), and SIMD lane utilization (`perf-simd-util`).
    - `airlean prove FILE.metal SPEC`, `airlean nan-origin`, `airlean diff`, `airlean diagnose`, `airlean export`, `airlean rec`, `airlean osv`, `airlean stream`, `airlean merge`, `airlean env`, plus the composite GitHub Action (`action.yml`).
 

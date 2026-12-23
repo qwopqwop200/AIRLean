@@ -130,6 +130,8 @@
     "compile": "tsc -p ./",
     "watch": "tsc -watch -p ./",
     "test": "npm run compile && node --test dist/test/*.test.js",
+    "package": "npm run compile && npx --yes @vscode/vsce package --no-dependencies --out dist/",
+    "package:check": "npm run compile && npx --yes @vscode/vsce ls --no-dependencies",
     "vscode:prepublish": "npm run compile"
   },
   "devDependencies": {
