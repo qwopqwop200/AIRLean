@@ -1,5 +1,5 @@
 name = "AIRLean"
-version = "1.1.0"
+version = "1.2.0"
 # Keep autoImplicit off and deprecation/soundness warnings enabled; silence noisy proof-style
 # linters that emit ~400 hints on every lake build without affecting kernel verification.
 leanOptions = { autoImplicit = false, linter.unusedSimpArgs = false, linter.unusedVariables = false, linter.unnecessarySimpa = false }

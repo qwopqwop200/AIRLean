@@ -7,6 +7,8 @@ Semantic Versioning ([compatibility & stability policy](docs/compat.md#stability
 
 ## [Unreleased]
 
+## [1.2.0]
+
 ### Added
 
 - **Expanded mechanized Lean 4 proofs** — `lean/AxiomAudit.lean` now audits `1,043` listed theorems
@@ -102,6 +104,7 @@ Semantic Versioning ([compatibility & stability policy](docs/compat.md#stability
   Python API (`airlean.check`, `airlean.capture`), `pytest --airlean`, and public `mtlrec_*` C
   exports.
 
-[Unreleased]: https://github.com/qwopqwop200/AIRLean/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/qwopqwop200/AIRLean/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/qwopqwop200/AIRLean/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/qwopqwop200/AIRLean/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/qwopqwop200/AIRLean/releases/tag/v1.0.0
