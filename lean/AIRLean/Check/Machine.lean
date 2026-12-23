@@ -61,6 +61,8 @@ structure Machine (P M : Type) where
   /-- Whether `measured` fp32 tables were measured under FTZ (`AIRLMT01`/`AIRLMT02` = true,
   `AIRLMT03` = false). -/
   measuredTableFtz : Bool := true
+  /-- Whether the GPU's fast fp32 reciprocal table (`--rcp`, `Sem.FastDiv`) is attached to `ops`. -/
+  measuredRcp : Bool := false
   /-- Whether fp32/bf16 hardware flushes subnormals to zero (`true` on Apple7–Apple9,
   `false` on Apple11 M6 even when `air.compile.denorms_disable` is present). -/
   ftz : Bool := true

@@ -147,7 +147,7 @@ rule behind each.
 | Class | The Lean rule |
 |---|---|
 | Apple code (MPS, MPSGraph) | `pipeline.cap_apple` caps it before any decider, and the guard fails every CONFIRMED or DEFINITE about Apple code (`violation_apple`) |
-| A value from an approximate operation in an address, branch or divisor | The replay makes it poison (`unknowns`, `approxOps`; theorems `unknown_approx`, `approxOps_udiv`, `approxOps_denormal`) and the monitor taints it (`apx`); only the GPU's measured tables (`--math`, `Sem/MathTab.lean`) and, in the monitor and the finder, the reciprocal table (`--rcp`) make such a value exact |
+| A value from an approximate operation in an address, branch or divisor | The replay makes it poison (`unknowns`, `approxOps`; theorems `unknown_approx`, `approxOps_udiv`, `approxOps_denormal`) and the monitor taints it (`apx`); only the GPU's measured tables (`--math`, `Sem/MathTab.lean`), reciprocal table (`--rcp`, `Sem/FastDiv.lean`, on verified FTZ profiles), and `Sem/SpecUlp.lean`'s conservative ULP intervals for ordered comparisons and integer conversions make such a value exact |
 | A fault whose address or condition rests on memory read after an out-of-bounds store | A-REPLAY: the replay drops the store, then runs the threadgroup again with every load unknown (`unknownLoads_load`); a fault reached before the store, or one that rests on no loaded value, is still confirmed |
 | A spin-wait released only by a later threadgroup | `obe_hang`: with room for one threadgroup it never ends, and the recording does not bound how many fit; the replay answers "cannot check" (`Model/Progress.lean`, `Check/Replay.lean`) |
 | Schedule-dependent values | An atomic's returned value is tainted (`Atomics.rmw_old_values_differ`); a write/write of identical bytes is benign (`BenignRaces.flush_sound`) and never confirmed as a race; two accesses of one SIMD group are not taken (A-SIMD); a thread that returns before a barrier does not block it ([apple-gpu.md](apple-gpu.md) 1.4) |
@@ -160,7 +160,7 @@ Not by design, SUSPECT until the work is done ("Not done"):
 
 | Class | Why it is SUSPECT now |
 |---|---|
-| A fault that rests on a fast fp32 division | The replay has no reciprocal table (`airlean-check` takes `--math`, not `--rcp`; `leaneval` and `monitorcheck` take both), so it keeps the quotient unknown |
+| A fault that rests on a fast fp32 division without a verified reciprocal table | Without `--rcp` (or on an unverified / non-FTZ hardware profile, or outside computed-divisor index paths), `airlean-check` keeps the quotient unknown; with `--rcp` on a verified FTZ profile it replays `FastDiv.fdiv` (`Sem/FastDiv.lean`) |
 | A race in a kernel with incomplete/truncated sync traces, tainted control before a fence, or hardware-unobserved `mem_flags` mismatches | The replay judges races beside fences and ordered atomics (`Check/SyncRace.lean`, `judgeSync_sound`) whenever every replayed threadgroup finishes cleanly and the sync trace is complete; incomplete runs, truncated sync traces, and `mem_flags` without `mem_device` stay conservatively SUSPECT |
 | A value-dependent `simdgroup_matrix` claim without the GPU's measured tables | Without `--math` the replay and the monitor take a product as unknown (`mmaUnknown`, `unknownSh`) |
 | A replay past its limits | Configurable via `AIRLEAN_REPLAY_MAX_BYTES` (`--max-bytes`, default 256 MiB), `AIRLEAN_REPLAY_MAX_STEPS` (`--max-steps`, default 2,000,000), `AIRLEAN_REPLAY_MAX_MOVES` (`--max-moves`, default 2^28), `AIRLEAN_REPLAY_MAX_TRACE` (`--max-trace`, default 2^20), and `AIRLEAN_REPLAY_MAX_RELEASES` (`--max-releases`, default 1,024); call depth is hard-capped at 256 (`Prog.maxDepth`): "cannot check (limit: ...)" |
@@ -652,9 +652,7 @@ table).
   By contrast, `hazard-sem` certificates (routed in `lean/Cmd/AirCheck.lean`) and the finding kinds
   `race-relaxed-flag`, `race-texture`, `simdgroup-barrier-divergence`, `non-resident`, and
   `infinite-loop` (`Check/Replay.lean`) are all replayed by `airlean-check`.
-- **Approximate values:** precise fp32 `exp`, `log`, `sin`, `cos`, `tan`, `tanh` and `pow` (no
-  table model fits them), the replay's coarse conversion to half or bfloat, and the replay's
-  fast fp32 division without the reciprocal table.
+- **Approximate values:** bit-exact evaluation of non-tabled precise fp32 transcendentals (`exp`, `log`, `sin`, `cos`, `tan`, `tanh`, `pow`, `asinh`, `acosh`, `atanh`, `sinpi`, `cospi`, `tanpi`: no table model fits them; `Sem/SpecUlp.lean` encloses all 21 unary and 3 binary MSL transcendentals — including precise `asinh`/`acosh`/`atanh`/`sinpi`/`cospi`/`tanpi` on safe domains and their `half` variants — in conservative ULP intervals for ordered comparisons and integer conversions, while straddling intervals stay approximate), the replay's coarse conversion to half or bfloat, and fast fp32 division without `--rcp` or on an unverified / non-FTZ hardware profile (`airlean-check --rcp` now replays computed-divisor index-path fast fp32 divisions using the verified GPU reciprocal table).
 - **Metal 4 tensor operations:** `tensor-op` (covering `matmul2d`, `convolution2d`,
   `tensor-op-scope`, `tensor-op-uniform`, tensor `slice`, element pointers, and tensor
   load/store intrinsics across signed/unsigned `i8`/`i16`/`i32`/`i64` index types and

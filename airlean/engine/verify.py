@@ -338,8 +338,51 @@ def _limit_args(limits: dict | None = None) -> list[str]:
     return out
 
 
+def _verified_rcp_file() -> Path | None:
+    """Return this host GPU's raw reciprocal table (`airlean/lean/monitor.py`) ONLY when the running
+    hardware build matches a verified profile with `allows_measured_tags=True` and `fp32_ftz=True`
+    (and host tables are not disabled via `AIRLEAN_NO_HOST_TABLES`). Fails closed to None otherwise."""
+    from airlean.hw import registry
+    from airlean.lean import monitor as monitorlean
+    from airlean.tools import doctor
+    rcp = monitorlean.rcp_file()
+    if rcp is None:
+        return None
+    try:
+        build = doctor.current_build()
+    except Exception:  # noqa: BLE001 - no Metal device / PyObjC
+        return None
+    if not build or not any(build):
+        return None
+    prof = registry.profile_for(*build)
+    if prof is None or not prof.allows_measured_tags or not prof.fp32_ftz:
+        return None
+    return rcp
+
+
+def _cert_uses_tables(cert: dict | None, *, has_math: bool, has_rcp: bool) -> bool:
+    """True when `airlean-check` received `--math`/`--rcp` and the certificate's AIR calls a tabled
+    math function or fast fp32 division (so `details.math_tables` triggers `cap_untested`)."""
+    if not cert or (not has_math and not has_rcp):
+        return False
+    air_path = cert.get("air_path")
+    if not air_path:
+        return False
+    import os
+
+    from airlean.lean import stageb as leanstageb
+    try:
+        st = os.stat(air_path)
+    except OSError:
+        return False
+    return (
+        (has_math and leanstageb._tabled(str(air_path), st.st_size, st.st_mtime_ns))
+        or (has_rcp and leanstageb._uses_fast_fdiv(str(air_path), st.st_size, st.st_mtime_ns))
+    )
+
+
 def lean_check_serve(cert_path=None, rec=None, *, cert_json: dict | None = None,
-                     limits: dict | None = None, retries: int = 1) -> tuple:
+                     limits: dict | None = None, retries: int = 1, rcp=...) -> tuple:
     """(verdict, reason) using `airlean-check --serve` persistent JSONL server mode (`V29a`).
 
     Reuses one `airlean-check --serve` worker process per `(argv, seal_log, untrusted)` via
@@ -350,9 +393,12 @@ def lean_check_serve(cert_path=None, rec=None, *, cert_json: dict | None = None,
     from airlean.lean import exe as leanexe
     leanexe.require("airlean-check", "the witness replay")
     math = mathtab.table_file(measure_missing=False)
+    rcp_path = _verified_rcp_file() if rcp is ... else (Path(rcp) if rcp else None)
     server_args: list[str] = ["--serve"]
     if math:
         server_args.extend(["--math", str(math)])
+    if rcp_path:
+        server_args.extend(["--rcp", str(rcp_path)])
     req: dict = {}
     if cert_json is not None:
         req["cert_json"] = cert_json
@@ -382,19 +428,20 @@ def lean_check_serve(cert_path=None, rec=None, *, cert_json: dict | None = None,
     raise ToolError(f"airlean-check --serve failed ({type(last_err).__name__}: {last_err})") from None
 
 
-def lean_check(cert_path, rec=None, *, limits: dict | None = None, serve: bool = False) -> tuple:
+def lean_check(cert_path, rec=None, *, limits: dict | None = None, serve: bool = False, rcp=...) -> tuple:
     """(verdict, reason) of `airlean-check` (lean/Cmd/AirCheck.lean) on a certificate file. Its
     output is one line `VERDICT: REASON`; anything else, or an executable that is not built or
     is stale (leanexe.require), is a tool failure (ToolError). When `serve=True`, delegates to
     persistent `airlean-check --serve` mode (`lean_check_serve`) with exact verdict parity."""
     if serve:
-        return lean_check_serve(cert_path, rec, limits=limits)
+        return lean_check_serve(cert_path, rec, limits=limits, rcp=rcp)
     from airlean.engine import sandbox
     from airlean.errors import ToolError
     from airlean.gpu import mathtab
     from airlean.lean import exe as leanexe
     leanexe.require("airlean-check", "the witness replay")
     math = mathtab.table_file(measure_missing=False)     # as stage B's finder measured them
+    rcp_path = _verified_rcp_file() if rcp is ... else (Path(rcp) if rcp else None)
     untrusted = sandbox.untrusted()
     timeout = min(3600, sandbox.TIMEOUT) if untrusted else 3600
     preexec = (
@@ -408,7 +455,8 @@ def lean_check(cert_path, rec=None, *, limits: dict | None = None, serve: bool =
     )
     try:
         r = subprocess.run([*leanexe.cmd("airlean-check"), str(cert_path), *(["--recording", str(rec)] if rec else []),
-                            *(["--math", str(math)] if math else []), *_limit_args(limits)],
+                            *(["--math", str(math)] if math else []),
+                            *(["--rcp", str(rcp_path)] if rcp_path else []), *_limit_args(limits)],
                            capture_output=True, text=True, timeout=timeout,
                            env=sandbox.scrub_env({"LEAN_ABORT_ON_PANIC": "1"}, allow_airlean=True),
                            preexec_fn=preexec)
@@ -430,8 +478,11 @@ def lean_replay(findings: list, certs: list, stats, failures: list | None = None
     under pytest). Without the built executable a ToolError (exit 4)."""
     if not findings:
         return
+    from airlean.gpu import mathtab
     from airlean.lean import exe as leanexe
     leanexe.require("airlean-check", "the witness replay of the interpreter's findings")
+    math_path = mathtab.table_file(measure_missing=False)
+    rcp_path = _verified_rcp_file()
     cert_of = {id(f): c for f, c in certs}
     with tempfile.TemporaryDirectory(prefix="airlean-replay-") as tmp:
         for k, f in enumerate(findings):
@@ -441,13 +492,15 @@ def lean_replay(findings: list, certs: list, stats, failures: list | None = None
             else:
                 p = Path(tmp) / f"{k}.json"
                 p.write_text(json.dumps(c))
-                verdict, why = lean_check(p, serve=True)
+                verdict, why = lean_check(p, serve=True, rcp=rcp_path)
             stats[f"lean:{verdict}"] += 1
             if verdict == UNCHECKED:
                 key = " ".join((why or "unknown").split())[:120]
                 stats[f"lean:cannot check:{key}"] += 1
             f.details = dict(f.details or {}, lean=f"{verdict}: {why}")
             if verdict == VERIFIED:
+                if _cert_uses_tables(c, has_math=math_path is not None, has_rcp=rcp_path is not None):
+                    f.details["math_tables"] = True
                 continue
             definite = _from_definite(f)
             f.tier = SUSPECT

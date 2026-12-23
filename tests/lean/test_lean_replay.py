@@ -432,10 +432,12 @@ def test_kernel_renamed_by_the_target_driver(bins, tmp_path):
     assert check(bins, bad, tmp_path)[0] == "cannot check"
 
 
-def check(bins: Path, cert: dict, tmp: Path, math=None) -> tuple:
+def check(bins: Path, cert: dict, tmp: Path, math=None, rcp=None) -> tuple:
     p = tmp / "cert.json"
     p.write_text(json.dumps(cert))
-    r = subprocess.run([str(bins / "airlean-check"), str(p), *(["--math", str(math)] if math else [])],
+    r = subprocess.run([str(bins / "airlean-check"), str(p),
+                        *(["--math", str(math)] if math else []),
+                        *(["--rcp", str(rcp)] if rcp else [])],
                        capture_output=True, text=True, timeout=300)
     verdict, _, why = r.stdout.strip().partition(": ")
     assert r.returncode == {"verified": 0, "refuted": 1, "cannot check": 3}[verdict], r.stdout + r.stderr
@@ -1445,4 +1447,114 @@ def test_undef_store_replays_definite_and_clean_controls(bins, tmp_path):
     rec_ovf.write_text(d_ovf.to_json() + "\n")
     out_ovf = analyze_dispatches(load_jsonl(str(rec_ovf)), gpu=False, workers=1, rec=str(rec_ovf), witness=True)
     assert all(x.tier == SUSPECT for x in out_ovf.findings), out_ovf.findings
+
+
+def test_verified_rcp_file_guard(monkeypatch, tmp_path):
+    """`verify._verified_rcp_file()` returns the reciprocal table ONLY when the host hardware build
+    has a verified profile with `allows_measured_tags=True` and `fp32_ftz=True`."""
+    from airlean.hw import registry
+    from airlean.lean import monitor as monitorlean
+    from airlean.tools import doctor
+
+    fake_rcp = tmp_path / "rcp.raw"
+    fake_rcp.write_bytes(b"\x00" * 16)
+    monkeypatch.setattr(monitorlean, "rcp_file", lambda: fake_rcp)
+
+    # Verified FTZ profile (Apple M4 Pro) -> allowed
+    monkeypatch.setattr(doctor, "current_build", lambda: ("Apple9", "27.2", "26B123", "Apple M4 Pro"))
+    assert verify._verified_rcp_file() == fake_rcp
+
+    # Untested build -> fail closed
+    monkeypatch.setattr(doctor, "current_build", lambda: ("Apple99", "99.0", "99Z999", "Apple M99"))
+    assert verify._verified_rcp_file() is None
+
+    # Partial profile (allows_measured_tags=False, e.g. Apple M1/M2) -> fail closed
+    monkeypatch.setattr(doctor, "current_build", lambda: ("Apple7", "27.2", "26B131", "Apple M1"))
+    assert verify._verified_rcp_file() is None
+
+    # Non-FTZ profile (fp32_ftz=False, Apple M6) -> fail closed (FastDiv is FTZ-only)
+    monkeypatch.setattr(doctor, "current_build", lambda: ("Apple11", "27.2", "26B123", "Apple M6"))
+    assert verify._verified_rcp_file() is None
+
+    # Missing reciprocal table -> fail closed even on verified profile
+    monkeypatch.setattr(doctor, "current_build", lambda: ("Apple9", "27.2", "26B123", "Apple M4 Pro"))
+    monkeypatch.setattr(monitorlean, "rcp_file", lambda: None)
+    assert verify._verified_rcp_file() is None
+
+    # Profile lookup returning None -> fail closed
+    monkeypatch.setattr(monitorlean, "rcp_file", lambda: fake_rcp)
+    monkeypatch.setattr(registry, "profile_for", lambda *a, **k: None)
+    assert verify._verified_rcp_file() is None
+
+
+@pytest.mark.gpu
+@pytest.mark.toolchain
+def test_fast_div_rcp_replay_buggy_and_fixed(bins, tmp_path, monkeypatch):
+    """With `--rcp` on a verified FTZ GPU profile, `airlean-check` replays computed-divisor
+    index-path fast fp32 divisions to `verified` (and tags `details.math_tables = True`); without
+    `--rcp` or on an unverified profile it stays `cannot check` / SUSPECT. The bounds-checked fixed
+    kernel produces no OOB finding."""
+    from airlean.gpu import fastdiv
+    from airlean.hw import registry
+    from airlean.lean import monitor as monitorlean
+
+    if fastdiv.table() is None:
+        pytest.skip("no GPU reciprocal table available")
+    monitorlean.rcp_file.cache_clear()
+    rcp = verify._verified_rcp_file()
+    if rcp is None:
+        pytest.skip("host GPU does not have a verified FTZ profile for --rcp")
+
+    bug_src = (
+        H + "kernel void k(device int* o [[buffer(0)]], device const float* a [[buffer(1)]], "
+        "device const float* b [[buffer(2)]], uint i [[thread_position_in_grid]]) { "
+        "int idx = int(a[i] / b[i]); o[idx] = 1; }"
+    )
+    fix_src = (
+        H + "kernel void k(device int* o [[buffer(0)]], device const float* a [[buffer(1)]], "
+        "device const float* b [[buffer(2)]], uint i [[thread_position_in_grid]]) { "
+        "int idx = int(a[i] / b[i]); if (idx >= 0 && idx < 16) o[idx] = 1; }"
+    )
+
+    def _run(tag: str, src: str):
+        rec = tmp_path / f"{tag}.jsonl"
+        d = Dispatch(
+            kernel="k", library_kind="source", source=src, dispatch_kind="threads",
+            grid=(32, 1, 1), threads_per_threadgroup=(32, 1, 1), pid=1, seq=0,
+            compile_options={"fastMathEnabled": True},
+            buffers=[
+                BufferBinding(0, 64, buffer_id="0xa", alloc_length=64, data=bytes(64), data_valid=True),
+                BufferBinding(1, 128, buffer_id="0xb", alloc_length=128,
+                              data=struct.pack("<32f", *([100.0] * 32)), data_valid=True),
+                BufferBinding(2, 128, buffer_id="0xc", alloc_length=128,
+                              data=struct.pack("<32f", *([3.0] * 32)), data_valid=True),
+            ],
+        )
+        rec.write_text(d.to_json() + "\n")
+        return analyze_dispatches(load_jsonl(str(rec)), gpu=False, workers=1, rec=str(rec), witness=True)
+
+    # Buggy kernel: DEFINITE with verified --rcp and tagged math_tables=True
+    out_bug = _run("fdiv_bug", bug_src)
+    (f,) = [x for x in out_bug.findings if x.kind == "oob-write"]
+    assert f.tier == DEFINITE, f.details
+    assert f.details.get("math_tables") is True, f.details
+    assert str(f.details.get("lean", "")).startswith("verified:"), f.details
+    cert = cert_of(out_bug, "oob-write")
+
+    # Direct CLI check: without --rcp fails closed ("cannot check"), with --rcp verifies
+    assert check(bins, cert, tmp_path)[0] == "cannot check"
+    verdict, why = check(bins, cert, tmp_path, rcp=rcp)
+    assert verdict == "verified", why
+
+    # Persistent --serve mode with verified profile verifies; on unverified profile stays cannot check
+    cert_path = tmp_path / "fdiv_cert.json"
+    cert_path.write_text(json.dumps(cert))
+    assert verify.lean_check(cert_path, serve=True)[0] == verify.VERIFIED
+    monkeypatch.setattr(registry, "profile_for", lambda *a, **k: None)
+    assert verify.lean_check(cert_path, serve=True)[0] == verify.UNCHECKED
+
+    # Fixed kernel: no OOB finding
+    monkeypatch.undo()
+    out_fix = _run("fdiv_fix", fix_src)
+    assert [x for x in out_fix.findings if x.kind == "oob-write"] == []
 
