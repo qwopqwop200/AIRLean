@@ -68,6 +68,10 @@ structure Machine (P M : Type) where
   ftz : Bool := true
   /-- True on Neural Accelerator GPUs (Apple10+/Apple11 M6). -/
   nax : Bool := false
+  /-- True only when the running NAX GPU has a verified `matmul2d`/`cooperative_tensor` NAX layout profile. -/
+  naxCoopVerified : Bool := false
+  /-- True only when the running NAX GPU has a verified `convolution2d` NAX layout profile. -/
+  naxConvVerified : Bool := false
 
 namespace Machine
 open Concrete
@@ -106,7 +110,8 @@ def strictBytes : Group.Mem Mem where
 
 /-- The concrete machine for module `mod` (fp32 denormals flushed as `ftz?` or its compile
 options say, as `Machine.ftz`). -/
-def concrete (mod : IR.Module) (ftz? : Option Bool := none) (nax : Bool := false) : Machine Priv Mem :=
+def concrete (mod : IR.Module) (ftz? : Option Bool := none) (nax : Bool := false)
+    (naxCoopVerified : Bool := false) (naxConvVerified : Bool := false) : Machine Priv Mem :=
   let L := Layout.ofModule mod
   let ftz := ftz?.getD (mod.compileOptions.contains "air.compile.denorms_disable")
   { ops := strictOps L ftz
@@ -126,7 +131,9 @@ def concrete (mod : IR.Module) (ftz? : Option Bool := none) (nax : Bool := false
       | .error f => some f
     allocSize := fun m a => (m.get? a).map (·.size)
     ftz
-    nax }
+    nax
+    naxCoopVerified
+    naxConvVerified }
 
 end Machine
 

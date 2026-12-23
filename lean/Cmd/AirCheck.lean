@@ -91,8 +91,10 @@ def checkCertJson (tab? : Option AIRLean.Sem.MathTab.Tab) (rcp? : Option ByteArr
     IO (Verdict × String × Option AIRLean.Verdict.Seal.Record) := do
   let certFtz? : Option Bool := (cert.getObjValAs? Bool "ftz").toOption
   let certNax : Bool := (cert.getObjValAs? Bool "nax").toOption.getD false
+  let certNaxCoop : Bool := certNax && (cert.getObjValAs? Bool "nax_coop_verified").toOption.getD false
+  let certNaxConv : Bool := certNax && (cert.getObjValAs? Bool "nax_conv2d_verified").toOption.getD false
   let mach (mod : AIRLean.IR.Module) : Machine _ _ :=
-    let m := Machine.concrete mod certFtz? certNax
+    let m := Machine.concrete mod certFtz? certNax certNaxCoop certNaxConv
     let m := match tab? with
       | none => m
       | some t =>

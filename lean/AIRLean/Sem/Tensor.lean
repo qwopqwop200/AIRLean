@@ -221,8 +221,9 @@ inductive LayoutMode where
   | unmeasuredNax
   deriving BEq, Repr, Inhabited
 
-def naxLayoutMode (nax : Bool) (op : Nat) (lt rt dt : DT) : LayoutMode :=
+def naxLayoutMode (nax : Bool) (op : Nat) (lt rt dt : DT) (verified : Bool := true) : LayoutMode :=
   if !nax then .tile8
+  else if !verified then .unmeasuredNax
   else if op > 2 then .unmeasuredNax
   else match (lt, rt, dt) with
     | (.f16, .f16, .f32) | (.f16, .f16, .f16)
@@ -236,8 +237,9 @@ def naxLayoutMode (nax : Bool) (op : Nat) (lt rt dt : DT) : LayoutMode :=
     | _ => .unmeasuredNax
 
 /-- Layout mode for `cooperative_tensor_num_elements`, which carries `(op, lt, rt)` without `dt`. -/
-def naxNumElemMode (nax : Bool) (op : Nat) (lt rt : DT) : LayoutMode :=
+def naxNumElemMode (nax : Bool) (op : Nat) (lt rt : DT) (verified : Bool := true) : LayoutMode :=
   if !nax then .tile8
+  else if !verified then .unmeasuredNax
   else if op > 2 then .unmeasuredNax
   else match (lt, rt) with
     | (.f16, .f16) | (.bf16, .bf16) | (.f16, .bf16) | (.bf16, .f16)
@@ -250,8 +252,9 @@ def naxNumElemMode (nax : Bool) (op : Nat) (lt rt : DT) : LayoutMode :=
 
 /-- All 9 `convolution2d` cooperative destination dtype triples MEASURED on Apple M5 Pro (`26C91`):
 `f32×f32→f32` uses 8×8 (`tile8`); all 8 low-precision float/int8 triples use 16×16 NAX (`tile16Nax`). -/
-def convNaxLayoutMode (nax : Bool) (ta tw td : DT) : LayoutMode :=
+def convNaxLayoutMode (nax : Bool) (ta tw td : DT) (verified : Bool := true) : LayoutMode :=
   if !nax then .tile8
+  else if !verified then .unmeasuredNax
   else match (ta, tw, td) with
     | (.f16, .f16, .f32) | (.f16, .f16, .f16)
     | (.bf16, .bf16, .f32) | (.bf16, .bf16, .bf16)
@@ -302,8 +305,15 @@ structure Port (σ : Type) where
   edge : Nat → Nat → String → TM σ Unit
   /-- True on Neural Accelerator GPUs (Apple10+/Apple11 M6): cooperative tensor tiles differ from
   Apple9's 8×8 `simdgroup_matrix` layout and half/bfloat `matmul2d`/`convolution2d` accumulation is
-  not bit-exact, so coordinates and low-precision products stay approximate. -/
+  not bit-exact, so coordinates and low-precision products stay approximate unless the running
+  hardware profile has verified NAX layout tables. -/
   nax : Bool := false
+  /-- True only when the running NAX GPU has a verified `matmul2d`/`cooperative_tensor` NAX
+  layout profile (fail-closed `false` on unverified NAX GPUs such as Apple M6 before full dump). -/
+  naxCoopVerified : Bool := false
+  /-- True only when the running NAX GPU has a verified `convolution2d` NAX layout profile
+  (fail-closed `false` on unverified NAX GPUs such as Apple M6 before full dump). -/
+  naxConvVerified : Bool := false
 
 /-- Free-monad program over the three `Port` primitives (`ld`, `st`, `edge`). Executing via
 `TProg.exec P` runs tail-recursively on `EStateM Err σ` while supporting structural induction over
@@ -726,11 +736,12 @@ where
   hex (n : Nat) : String := "0x" ++ String.ofList (Nat.toDigits 16 n)
 
 /-- Determine `LayoutMode` from a `matmul2d` cooperative-tensor helper's `(op, lt, rt, dt)` args. -/
-def operandMode (a : Array Val) (types : Nat × Nat × Nat) (nax : Bool) : TProg LayoutMode := do
+def operandMode (a : Array Val) (types : Nat × Nat × Nat) (nax : Bool) (verified : Bool := false) : TProg LayoutMode := do
   if !nax then return .tile8
+  if !verified then return .unmeasuredNax
   let op ← natOf a[0]!
   match ofMpp (← natOf a[types.1]!), ofMpp (← natOf a[types.2.1]!), ofMpp (← natOf a[types.2.2]!) with
-  | some lt, some rt, some dt => pure (naxLayoutMode true op lt rt dt)
+  | some lt, some rt, some dt => pure (naxLayoutMode true op lt rt dt true)
   | _, _, _ => pure .unmeasuredNax
 
 def layoutOf (R C nsg t line : Nat) (mode : LayoutMode := .tile8) :
@@ -827,7 +838,7 @@ def checkMatmulExt (j line : Nat) (p : Val) (sp : Sh) : TProg Unit := do
 
 /-- A tensor operation that is no `run`, in thread `j` (`make`): the result, if the call has
 one. -/
-def call (j : Nat) (c : Call) (nax : Bool := false) : TProg (Option (Val × Sh)) := do
+def call (j : Nat) (c : Call) (nax : Bool := false) (coopVerified : Bool := false) : TProg (Option (Val × Sh)) := do
   let a := c.args
   let S := c.shs
   let line := c.line
@@ -1051,12 +1062,12 @@ def call (j : Nat) (c : Call) (nax : Bool := false) : TProg (Option (Val × Sh))
     match baseRest with
     | "cooperative_tensor_init" =>
       let (R, C, _, _, nsg) ← operand a (9, 10, 11) (some 12) line
-      let mode ← operandMode a (9, 10, 11) nax
+      let mode ← operandMode a (9, 10, 11) nax coopVerified
       let _ ← layoutOf R C nsg 0 line mode
       return none
     | "cooperative_tensor_data_size" =>
       let (R, C, _, dt, nsg) ← operand a (8, 9, 10) (some 11) line
-      let mode ← operandMode a (8, 9, 10) nax
+      let mode ← operandMode a (8, 9, 10) nax coopVerified
       let (lay, exact) ← layoutOf R C nsg 0 line mode
       let sh : Sh := if exact then {} else ({} : Sh).approx
       return some (← intRes c.rty (lay.size * dt.size), sh)
@@ -1067,10 +1078,12 @@ def call (j : Nat) (c : Call) (nax : Bool := false) : TProg (Option (Val × Sh))
       let t ← natOf a[11]!
       let some (r, c') := dims | stp s!"num_elements of operand {op} (line {line})"
       if min r c' ≤ 0 || t == 0 || t % SIMD != 0 then stp s!"num_elements of operand {op} (line {line})"
-      let mode ← if !nax then pure LayoutMode.tile8 else do
-        match ofMpp (← natOf a[9]!), ofMpp (← natOf a[10]!) with
-        | some lt, some rt => pure (naxNumElemMode true op lt rt)
-        | _, _ => pure .unmeasuredNax
+      let mode ← if !nax then pure LayoutMode.tile8
+        else if !coopVerified then pure LayoutMode.unmeasuredNax
+        else do
+          match ofMpp (← natOf a[9]!), ofMpp (← natOf a[10]!) with
+          | some lt, some rt => pure (naxNumElemMode true op lt rt true)
+          | _, _ => pure .unmeasuredNax
       let (lay, exact) ← layoutOf r.toNat c'.toNat (t / SIMD) 0 line mode
       let sh : Sh := if exact then {} else ({} : Sh).approx
       return some (← intRes c.rty lay.size, sh)
@@ -1080,7 +1093,7 @@ def call (j : Nat) (c : Call) (nax : Bool := false) : TProg (Option (Val × Sh))
       return some (GroupEval.offsetPtr a[8]! (if i == 0xFFFF then 0 else i * dt.size), comb S[8]! S[9]!)
     | "cooperative_tensor_is_valid_element" =>
       let (R, C, _, _, nsg) ← operand a (10, 11, 12) (some 13) line
-      let mode ← operandMode a (10, 11, 12) nax
+      let mode ← operandMode a (10, 11, 12) nax coopVerified
       let (lay, exact) ← layoutOf R C nsg (scopeIndex c.lane c.tidx nsg) line mode
       let i ← natOf a[9]!
       let valid := match lay[i]? with | some (some _) => true | _ => false
@@ -1088,7 +1101,7 @@ def call (j : Nat) (c : Call) (nax : Bool := false) : TProg (Option (Val × Sh))
       return some (← intRes c.rty (if valid then 1 else 0), sh)
     | _ =>   -- cooperative_tensor_get_coordinate
       let (R, C, trans, _, nsg) ← operand a (13, 14, 15) (some 12) line
-      let mode ← operandMode a (13, 14, 15) nax
+      let mode ← operandMode a (13, 14, 15) nax coopVerified
       let code ← natOf a[11]!
       let ct ← match ofMpp code with
         | some d@(.i32) | some d@(.u32) | some d@(.i16) | some d@(.u16) => pure d
@@ -1107,7 +1120,7 @@ def call (j : Nat) (c : Call) (nax : Bool := false) : TProg (Option (Val × Sh))
   -- `_ct_load_store`: each thread moves its own elements
   let t0 := if load then 12 else 11
   let (R, C, trans, dt, nsg) ← operand a (t0, t0 + 1, t0 + 2) (some (t0 + 3)) line
-  let mode ← operandMode a (t0, t0 + 1, t0 + 2) nax
+  let mode ← operandMode a (t0, t0 + 1, t0 + 2) nax coopVerified
   let what := if load then "load" else "store"
   let kind ← natOf a[10]!
   if kind != 2 || !(dt == tdt) then
@@ -1337,7 +1350,7 @@ def matmul (A B Cm : Array Val) (m n k : Nat) (lt rt dt : DT) : TProg (Array Val
 
 /-- `_do_run` after `_uniform` (the caller checks that every thread of the scope is there). -/
 private def runMatmulProg (ops : Array (K × DT)) (slots : Array Nat) (v2 : Bool) (line : Nat)
-    (ls : Array Lane) (nax : Bool := false) : TProg (Array (Val × _root_.Float)) := do
+    (ls : Array Lane) (nax : Bool := false) (coopVerified : Bool := false) : TProg (Array (Val × _root_.Float)) := do
   let t0 := ls[0]!
   let (lk, lt) := ops[0]!
   let (rk, rt) := ops[1]!
@@ -1395,8 +1408,8 @@ private def runMatmulProg (ops : Array (K × DT)) (slots : Array Nat) (v2 : Bool
     approx := approx || (ka.isSome && kb.isSome && ka != kb)
   if k ≤ 0 then stp s!"matmul2d with k = {k} (line {line})"
   let (m, n, kn) := (m.toNat, n.toNat, k.toNat)
-  let (A, ash, ea, da) ← mmOperand P ls slots[0]! lk lt m kn tl v2 line (naxLayoutMode nax 0 lt rt dt)
-  let (B, bsh, eb, db) ← mmOperand P ls slots[1]! rk rt kn n tr v2 line (naxLayoutMode nax 1 lt rt dt)
+  let (A, ash, ea, da) ← mmOperand P ls slots[0]! lk lt m kn tl v2 line (naxLayoutMode nax 0 lt rt dt coopVerified)
+  let (B, bsh, eb, db) ← mmOperand P ls slots[1]! rk rt kn n tr v2 line (naxLayoutMode nax 1 lt rt dt coopVerified)
   approx := approx || !(ea && eb)
   let ltEff := if lt.isPackedFloat then DT.f32 else lt
   let rtEff := if rt.isPackedFloat then DT.f32 else rt
@@ -1406,7 +1419,7 @@ private def runMatmulProg (ops : Array (K × DT)) (slots : Array Nat) (v2 : Bool
   let mut places : Array (Lane × Array (Option (Nat × Nat))) := #[]
   let mut dc? : Option Desc := none
   if dk == .ct then
-    let dstMode := naxLayoutMode nax 2 lt rt dt
+    let dstMode := naxLayoutMode nax 2 lt rt dt coopVerified
     for t in ls do
       let (lay, ex) ← layoutOf m n nsg (scopeIndex t.lane t.tidx nsg) line dstMode
       approx := approx || !ex
@@ -1634,7 +1647,7 @@ def convEdge {α : Type} (j line : Nat) (what : String) : TProg α := do
   stp s!"convolution2d {what} (line {line})"
 
 /-- The cooperative destination helpers, loads and stores of `convolution2d` (`_conv_make`). -/
-def convCall (j : Nat) (c : Call) (nax : Bool := false) : TProg (Option (Val × Sh)) := do
+def convCall (j : Nat) (c : Call) (nax : Bool := false) (convVerified : Bool := false) : TProg (Option (Val × Sh)) := do
   let a := c.args
   let S := c.shs
   let line := c.line
@@ -1643,8 +1656,9 @@ def convCall (j : Nat) (c : Call) (nax : Bool := false) : TProg (Option (Val × 
   let hex := operand.hex
   let convMode (td : DT) : TProg LayoutMode := do
     if !nax then return .tile8
+    if !convVerified then return .unmeasuredNax
     match ofMpp (← R (n - 3)), ofMpp (← R (n - 2)) with
-    | some ta, some tw => pure (convNaxLayoutMode true ta tw td)
+    | some ta, some tw => pure (convNaxLayoutMode true ta tw td true)
     | _, _ => pure .unmeasuredNax
   if c.name.startsWith CONVCT then
     let what := (c.name.drop CONVCT.length).toString
@@ -1878,9 +1892,9 @@ variable (P : PPort)
 
 /-- `_conv_impl` after `_uniform` (the caller checks that the whole threadgroup is there). -/
 private def runConvProg (ta tw td : DT) (coop : Bool) (line : Nat) (ls : Array Lane)
-    (nax : Bool := false) :
+    (nax : Bool := false) (convVerified : Bool := false) :
     TProg (Array (Val × _root_.Float)) := do
-  let convMode := convNaxLayoutMode nax ta tw td
+  let convMode := convNaxLayoutMode nax ta tw td convVerified
   let mut exact := (convExactFor nax).contains (ta, tw, td) && (convMode != .unmeasuredNax)
   let (ty, esz) := (td.ty, td.size)
   let operands (t : Lane) : TProg (Conv × Array Int × Array Desc × Sh) := do
@@ -1958,8 +1972,10 @@ private def runConvProg (ta tw td : DT) (coop : Bool) (line : Nat) (ls : Array L
   return pairs
 
 /-- A tensor operation that is no `run` (`make`). -/
-private def anyCallProg (j : Nat) (c : Call) (nax : Bool := false) : TProg (Option (Val × Sh)) :=
-  if c.name.startsWith CONV || c.name.startsWith CONVCT then convCall P j c nax else call P j c nax
+private def anyCallProg (j : Nat) (c : Call) (nax : Bool := false)
+    (coopVerified : Bool := false) (convVerified : Bool := false) : TProg (Option (Val × Sh)) :=
+  if c.name.startsWith CONV || c.name.startsWith CONVCT then convCall P j c nax convVerified
+  else call P j c nax coopVerified
 
 end
 
@@ -1968,26 +1984,26 @@ end
 /-- Execute `_do_run` (`matmul2d`) on `P : Port σ`. -/
 def runMatmul {σ : Type} (P : Port σ) (ops : Array (K × DT)) (slots : Array Nat) (v2 : Bool)
     (line : Nat) (ls : Array Lane) : TM σ Unit :=
-  ((runMatmulProg progPort ops slots v2 line ls P.nax).bind fun _ => pure ()).exec P
+  ((runMatmulProg progPort ops slots v2 line ls P.nax P.naxCoopVerified).bind fun _ => pure ()).exec P
 
 /-- Execute `matmul2d` and return `(gpuOutputVal, f64Reference)` pairs for `Nan.ShadowRun`. -/
 def runMatmulWithRef {σ : Type} (P : Port σ) (ops : Array (K × DT)) (slots : Array Nat) (v2 : Bool)
     (line : Nat) (ls : Array Lane) : TM σ (Array (Val × _root_.Float)) :=
-  (runMatmulProg progPort ops slots v2 line ls P.nax).exec P
+  (runMatmulProg progPort ops slots v2 line ls P.nax P.naxCoopVerified).exec P
 
 /-- Execute `_conv_impl` (`convolution2d`) on `P : Port σ`. -/
 def runConv {σ : Type} (P : Port σ) (ta tw td : DT) (coop : Bool) (line : Nat)
     (ls : Array Lane) : TM σ Unit :=
-  ((runConvProg progPort ta tw td coop line ls P.nax).bind fun _ => pure ()).exec P
+  ((runConvProg progPort ta tw td coop line ls P.nax P.naxConvVerified).bind fun _ => pure ()).exec P
 
 /-- Execute `convolution2d` and return `(gpuOutputVal, f64Reference)` pairs for `Nan.ShadowRun`. -/
 def runConvWithRef {σ : Type} (P : Port σ) (ta tw td : DT) (coop : Bool) (line : Nat)
     (ls : Array Lane) : TM σ (Array (Val × _root_.Float)) :=
-  (runConvProg progPort ta tw td coop line ls P.nax).exec P
+  (runConvProg progPort ta tw td coop line ls P.nax P.naxConvVerified).exec P
 
 /-- Execute a non-`run` tensor operation (`make`) on `P : Port σ`. -/
 def anyCall {σ : Type} (P : Port σ) (j : Nat) (c : Call) : TM σ (Option (Val × Sh)) :=
-  (anyCallProg progPort j c P.nax).exec P
+  (anyCallProg progPort j c P.nax P.naxCoopVerified P.naxConvVerified).exec P
 
 /-- `anyCall` preserves any invariant `I` and reflexive-transitive relation `R` preserved by `P`. -/
 theorem anyCall_preserves {σ : Type} (I : σ → Prop) (R : σ → σ → Prop)
@@ -1998,7 +2014,8 @@ theorem anyCall_preserves {σ : Type} (I : σ → Prop) (R : σ → σ → Prop)
     (hedge : ∀ j l w s, I s → ResPres I R s ((P.edge j l w).run s))
     (j : Nat) (c : Call) (s : σ) (hs : I s) :
     ResPres I R s ((anyCall P j c).run s) :=
-  TProg.exec_preserves I R hrefl htrans P hld hst hedge (anyCallProg progPort j c P.nax) s hs
+  TProg.exec_preserves I R hrefl htrans P hld hst hedge
+    (anyCallProg progPort j c P.nax P.naxCoopVerified P.naxConvVerified) s hs
 
 /-- `runMatmul` preserves any invariant `I` and reflexive-transitive relation `R` preserved by `P`. -/
 theorem runMatmul_preserves {σ : Type} (I : σ → Prop) (R : σ → σ → Prop)
@@ -2011,7 +2028,7 @@ theorem runMatmul_preserves {σ : Type} (I : σ → Prop) (R : σ → σ → Pro
     (s : σ) (hs : I s) :
     ResPres I R s ((runMatmul P ops slots v2 line ls).run s) :=
   TProg.exec_preserves I R hrefl htrans P hld hst hedge
-    ((runMatmulProg progPort ops slots v2 line ls P.nax).bind fun _ => pure ()) s hs
+    ((runMatmulProg progPort ops slots v2 line ls P.nax P.naxCoopVerified).bind fun _ => pure ()) s hs
 
 /-- `runConv` preserves any invariant `I` and reflexive-transitive relation `R` preserved by `P`. -/
 theorem runConv_preserves {σ : Type} (I : σ → Prop) (R : σ → σ → Prop)
@@ -2023,6 +2040,6 @@ theorem runConv_preserves {σ : Type} (I : σ → Prop) (R : σ → σ → Prop)
     (ta tw td : DT) (coop : Bool) (line : Nat) (ls : Array Lane) (s : σ) (hs : I s) :
     ResPres I R s ((runConv P ta tw td coop line ls).run s) :=
   TProg.exec_preserves I R hrefl htrans P hld hst hedge
-    ((runConvProg progPort ta tw td coop line ls P.nax).bind fun _ => pure ()) s hs
+    ((runConvProg progPort ta tw td coop line ls P.nax P.naxConvVerified).bind fun _ => pure ()) s hs
 
 end AIRLean.Sem.Tensor

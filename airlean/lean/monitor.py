@@ -209,15 +209,35 @@ def write_launch(path: Path, ll, d, tgs, max_steps: int, seed: int, opt, case=No
         files.append([bid, f"gap{k}.bin"])
     opts_out = {k: getattr(opt, k, None) for k in OPTION_KEYS}
     opt_nax = getattr(opt, "nax", None)
+    opt_nax_coop = getattr(opt, "nax_coop_verified", None)
+    opt_nax_conv = getattr(opt, "nax_conv2d_verified", None)
     if opts_out.get("ftz") is None or opt_nax is None:
-        from airlean.hw.registry import default_ftz_for, is_nax_build
+        from airlean.hw.registry import (
+            default_ftz_for,
+            is_nax_build,
+            is_nax_conv2d_layout_verified,
+            is_nax_coop_tensor_layout_verified,
+        )
         hw_build = (getattr(d, "extra", None) or {}).get("_hw_build")
         if opts_out.get("ftz") is None:
             opts_out["ftz"] = default_ftz_for(hw_build)
         if opt_nax is None:
             opt_nax = is_nax_build(hw_build)
+            if opt_nax_coop is None:
+                opt_nax_coop = is_nax_coop_tensor_layout_verified(hw_build)
+            if opt_nax_conv is None:
+                opt_nax_conv = is_nax_conv2d_layout_verified(hw_build)
+    if opt_nax is True:
+        # Explicit SemOptions(nax=True) override: default layout verification flags to True
+        # unless explicitly set to False; Lean itself remains fail-closed if omitted in JSON.
+        if opt_nax_coop is None:
+            opt_nax_coop = True
+        if opt_nax_conv is None:
+            opt_nax_conv = True
     if opt_nax:
         opts_out["nax"] = True
+        opts_out["nax_coop_verified"] = bool(opt_nax_coop)
+        opts_out["nax_conv2d_verified"] = bool(opt_nax_conv)
     (path / "launch.json").write_text(json.dumps({
         "air": str(Path(ll).resolve()), "dispatch": "dispatch.json", "kernel": d.kernel,
         "threadgroups": [list(c) for c in tgs], "seed": seed, "max_steps_per_thread": max_steps,

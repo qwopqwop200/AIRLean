@@ -444,7 +444,13 @@ open AIRLean.Sem.Tensor
     convNaxLayoutMode true .u8 .u8 .i32 == .tile16Nax &&
     convNaxLayoutMode true .i8 .u8 .i32 == .tile16Nax &&
     convNaxLayoutMode true .f32 .f32 .f32 == .tile8 &&
-    convNaxLayoutMode true .fp8e4m3 .fp8e4m3 .f32 == .unmeasuredNax
+    convNaxLayoutMode true .fp8e4m3 .fp8e4m3 .f32 == .unmeasuredNax &&
+    -- Unverified NAX profiles (e.g. Apple M6 before NAX dump) fail closed to .unmeasuredNax:
+    naxLayoutMode true 2 .f16 .f16 .f32 false == .unmeasuredNax &&
+    naxLayoutMode true 2 .f32 .f32 .f32 false == .unmeasuredNax &&
+    naxNumElemMode true 2 .f16 .f16 false == .unmeasuredNax &&
+    convNaxLayoutMode true .f16 .f16 .f32 false == .unmeasuredNax &&
+    convNaxLayoutMode true .f32 .f32 .f32 false == .unmeasuredNax
   -- 16x16 1sg lane 0 and lane 1
   let ok16 := match layoutNax 16 16 1 0, layoutNax 16 16 1 1 with
     | some (a0, true), some (a1, true) =>
@@ -546,3 +552,104 @@ declare void @__tensorops_impl_matmul2d_op_cooperative_tensor_get_coordinate(i32
     r_buggy = run_dispatch(ll_buggy, d, options=SemOptions(ftz=True, nax=True))
     assert not r_buggy.unsupported, r_buggy.unsupported
     assert any(f.kind == "oob-write" and f.tier == DEFINITE for f in r_buggy.findings), r_buggy.findings
+
+
+def test_tensor_nax_unverified_m6_profile_fails_closed_to_suspect(tmp_path):
+    """Runtime NAX gating via hardware profiles:
+    - M5 Pro (`tensor_nax=True, nax_coop_tensor_layout_verified=True`): emits `DEFINITE` `oob-write`.
+    - M6 (`tensor_nax=True, nax_coop_tensor_layout_verified=False`): fails closed to `.unmeasuredNax`
+      (`APPROX`), capping the finding at `SUSPECT` (0 `DEFINITE`).
+    - Explicit `SemOptions(nax=True, nax_coop_verified=False)`: also caps at `SUSPECT`.
+    - `verify.certificate()` records matching `nax` / `nax_coop_verified` / `nax_conv2d_verified`
+      flags on NAX profiles and omits them on non-NAX profiles."""
+    import dataclasses
+
+    import numpy as np
+    from test_sem_ir import mod
+
+    from airlean.dispatch import SUSPECT
+    from airlean.engine import verify
+    from airlean.engine.runopts import SemOptions
+    from airlean.lean.stageb import run_dispatch
+
+    f16, f32, i32_mpp = 0x10000010, 0x10000020, 0x20000020
+    pre = "i32 2, i32 16, i32 16, i32 16, i8 0, i8 0, i8 0, i32 0"
+    body = f"""
+  %ct = alloca [8 x float], align 4
+  %ctp = bitcast [8 x float]* %ct to i8*
+  call void @__tensorops_impl_matmul2d_op_cooperative_tensor_init({pre}, i8* %ctp, i32 {f16}, i32 {f16}, i32 {f32}, i32 32)
+  %coord = alloca [2 x i32], align 4
+  %coordp = bitcast [2 x i32]* %coord to i8*
+  call void @__tensorops_impl_matmul2d_op_cooperative_tensor_get_coordinate({pre}, i8* %ctp, i16 4, i8* %coordp, i32 {i32_mpp}, i32 32, i32 {f16}, i32 {f16}, i32 {f32})
+  %cp0 = getelementptr [2 x i32], [2 x i32]* %coord, i64 0, i64 0
+  %cp1 = getelementptr [2 x i32], [2 x i32]* %coord, i64 0, i64 1
+  %col = load i32, i32* %cp0, align 4
+  %row = load i32, i32* %cp1, align 4
+  %r16 = mul i32 %row, 16
+  %lin0 = add i32 %r16, %col
+  %lin = add i32 %lin0, 16
+  %idx = sext i32 %lin to i64
+  %op = getelementptr i32, i32 addrspace(1)* %out, i64 %idx
+  store i32 7, i32 addrspace(1)* %op, align 4
+  ret void"""
+    extra = """
+declare void @__tensorops_impl_matmul2d_op_cooperative_tensor_init(i32, i32, i32, i32, i8, i8, i8, i32, i8*, i32, i32, i32, i32)
+declare void @__tensorops_impl_matmul2d_op_cooperative_tensor_get_coordinate(i32, i32, i32, i32, i8, i8, i8, i32, i8*, i16, i8*, i32, i32, i32, i32, i32)
+"""
+    ll = tmp_path / "nax_profile_gate.ll"
+    ll.write_text(mod(body, extra).text)
+
+    out = np.zeros(256, dtype=np.uint32)
+    dummy = np.zeros(4, dtype=np.uint32)
+    base = Dispatch(
+        kernel="k",
+        dispatch_kind="threads",
+        grid=(32, 1, 1),
+        threads_per_threadgroup=(32, 1, 1),
+        buffers=[
+            BufferBinding(0, out.nbytes, data=out.tobytes(), data_valid=True, buffer_id="b0"),
+            BufferBinding(1, dummy.nbytes, data=dummy.tobytes(), data_valid=True, buffer_id="b1"),
+        ],
+    )
+    m5_build = ("Apple10", "27.3", "26C91", "Apple M5 Pro")
+    m6_build = ("Apple11", "27.2", "26B123", "Apple M6")
+    m4_build = ("Apple9", "27.2", "26B123", "Apple M4 Pro")
+
+    d_m5 = dataclasses.replace(base, extra={"_hw_build": m5_build})
+    r_m5 = run_dispatch(ll, d_m5, options=SemOptions(ftz=None, nax=None))
+    assert not r_m5.unsupported, r_m5.unsupported
+    m5_def = [f for f in r_m5.findings if f.kind == "oob-write" and f.tier == DEFINITE]
+    assert m5_def, r_m5.findings
+
+    # On M6 (`tensor_nax=True`, `nax_coop_tensor_layout_verified=False`), coordinates must be
+    # approximate so any downstream OOB stays capped at SUSPECT (never DEFINITE).
+    d_m6 = dataclasses.replace(base, extra={"_hw_build": m6_build})
+    r_m6 = run_dispatch(ll, d_m6, options=SemOptions(ftz=None, nax=None))
+    assert not r_m6.unsupported, r_m6.unsupported
+    assert not any(f.tier == DEFINITE for f in r_m6.findings), r_m6.findings
+    assert any(f.kind == "oob-write" and f.tier == SUSPECT for f in r_m6.findings), r_m6.findings
+
+    # Explicit unverified NAX options also fail closed to SUSPECT.
+    r_unver = run_dispatch(
+        ll,
+        base,
+        options=SemOptions(ftz=False, nax=True, nax_coop_verified=False, nax_conv2d_verified=False),
+    )
+    assert not r_unver.unsupported, r_unver.unsupported
+    assert not any(f.tier == DEFINITE for f in r_unver.findings), r_unver.findings
+    assert any(f.kind == "oob-write" and f.tier == SUSPECT for f in r_unver.findings), r_unver.findings
+
+    # Witness certificate serialization matches hardware profile NAX flags.
+    c_m5 = verify.certificate(m5_def[0], d_m5, None, str(ll), None)
+    assert c_m5["nax"] is True
+    assert c_m5["nax_coop_verified"] is True
+    assert c_m5["nax_conv2d_verified"] is True
+
+    c_m6 = verify.certificate(m5_def[0], d_m6, None, str(ll), None)
+    assert c_m6["nax"] is True
+    assert c_m6["nax_coop_verified"] is False
+    assert c_m6["nax_conv2d_verified"] is False
+
+    d_m4 = dataclasses.replace(base, extra={"_hw_build": m4_build})
+    c_m4 = verify.certificate(m5_def[0], d_m4, None, str(ll), None)
+    assert "nax" not in c_m4

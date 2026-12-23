@@ -207,8 +207,24 @@ def certificate(f, d: Dispatch, recorded: Dispatch | None, ll: str | None, rec,
     shown = old or d
     bc_sha = _bitcode_sha256(shown, shown.kernel)
     trust = det.get("trust")
+    hw_build = (getattr(d, "extra", None) or {}).get("_hw_build")
+    from airlean.hw.registry import (
+        is_nax_build,
+        is_nax_conv2d_layout_verified,
+        is_nax_coop_tensor_layout_verified,
+    )
+    nax_fields = (
+        {
+            "nax": True,
+            "nax_coop_verified": is_nax_coop_tensor_layout_verified(hw_build),
+            "nax_conv2d_verified": is_nax_conv2d_layout_verified(hw_build),
+        }
+        if is_nax_build(hw_build)
+        else {}
+    )
     return {"schema": SCHEMA, "schema_version": VERSION, "airlean_version": __version__,
             "recording": str(Path(rec).resolve()) if rec else None,
+            **nax_fields,
             "dispatch": {"pid": d.pid, "epoch": d.epoch, "seq": d.seq, "kernel": shown.kernel,
                          "code": code_id(shown), "kind": d.dispatch_kind, "grid": list(d.grid),
                          "tpt": list(d.threads_per_threadgroup), "line": line,
