@@ -131,12 +131,18 @@ def rootsOk (lines : OMap FnLines) (m : Module) (kernel : String) : Bool :=
 def closed (lines : OMap FnLines) (m : Module) : Bool :=
   m.functions.all fun f => (fnRefs f).all fun n => !defines lines n || defined m n
 
+private def mdRefsAux (fuel : Nat) (md : MD) : List String × List Nat :=
+  match fuel with
+  | 0 => ([], [])
+  | fuel + 1 =>
+    match md with
+    | .val v => (valueRefs v, [])
+    | .ref r => ([], [r])
+    | .tuple xs => xs.foldl (fun (a, b) x => let (c, d) := mdRefsAux fuel x; (a ++ c, b ++ d)) ([], [])
+    | _ => ([], [])
+
 /-- The global names in a metadata node's values, and the node references in it. -/
-partial def mdRefs : MD → List String × List Nat
-  | .val v => (valueRefs v, [])
-  | .ref r => ([], [r])
-  | .tuple xs => xs.foldl (fun (a, b) x => let (c, d) := mdRefs x; (a ++ c, b ++ d)) ([], [])
-  | _ => ([], [])
+def mdRefs (md : MD) : List String × List Nat := mdRefsAux 10000 md
 
 /-- The module of `kernel`: what it reaches, parsed, with the top-level items of `t`. -/
 def build (t : Top) (lines : OMap FnLines) (kernel : String) : Except Err Module := do

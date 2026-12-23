@@ -104,18 +104,20 @@ def callStop (mod : Module) (L : Layout) (ops : Ops Concrete.Priv) (name : Strin
     | .error (.unsupported m) => if namesCallee name m then some (callText name) else none
     | _ => none
 
+private def reachAux (p : Prog) : Nat → List Nat → Std.HashSet Nat → Std.HashSet Nat
+  | 0, _, s => s
+  | _, [], s => s
+  | fuel + 1, f :: rest, s =>
+    if s.contains f then reachAux p fuel rest s else
+    let callees := ((p.fns.getD f default).code.toList.filterMap fun i => match i.op with
+      | .call g _ => some g
+      | _ => none)
+    reachAux p fuel (callees ++ rest) (s.insert f)
+
 /-- The functions kernel `k` of program `p` reaches by direct calls (indices). -/
-partial def reach (p : Prog) (k : Nat) : Std.HashSet Nat :=
-  go [k] {}
-where
-  go : List Nat → Std.HashSet Nat → Std.HashSet Nat
-    | [], s => s
-    | f :: rest, s =>
-      if s.contains f then go rest s else
-      let callees := ((p.fns.getD f default).code.toList.filterMap fun i => match i.op with
-        | .call g _ => some g
-        | _ => none)
-      go (callees ++ rest) (s.insert f)
+def reach (p : Prog) (k : Nat) : Std.HashSet Nat :=
+  let fuel := p.fns.foldl (fun acc fn => acc + fn.code.size) 2
+  reachAux p fuel [k] {}
 
 /-- Drop a trailing ` (line N)`. -/
 def noLine (s : String) : String :=

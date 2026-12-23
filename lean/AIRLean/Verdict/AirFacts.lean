@@ -47,19 +47,31 @@ def opValues : Op → List Value
   | .br _ | .unreachable | .fence _ => []
 
 mutual
-/-- The globals (functions and variables) a value names. -/
-partial def valueGlobals : Value → List String
-  | .global n _ => [n]
-  | .agg _ es => es.flatMap valueGlobals
-  | .cexpr _ e => exprGlobals e
-  | _ => []
+private def valueGlobalsAux (fuel : Nat) (v : Value) : List String :=
+  match fuel with
+  | 0 => []
+  | fuel + 1 =>
+    match v with
+    | .global n _ => [n]
+    | .agg _ es => es.flatMap (valueGlobalsAux fuel)
+    | .cexpr _ e => exprGlobalsAux fuel e
+    | _ => []
 
-partial def exprGlobals : ConstExpr → List String
-  | .gep _ _ b idx => (b :: idx).flatMap valueGlobals
-  | .cast _ v => valueGlobals v
-  | .bin _ _ a b | .icmp _ a b | .fcmp _ a b => valueGlobals a ++ valueGlobals b
-  | .select c a b => valueGlobals c ++ valueGlobals a ++ valueGlobals b
+private def exprGlobalsAux (fuel : Nat) (e : ConstExpr) : List String :=
+  match fuel with
+  | 0 => []
+  | fuel + 1 =>
+    match e with
+    | .gep _ _ b idx => (b :: idx).flatMap (valueGlobalsAux fuel)
+    | .cast _ v => valueGlobalsAux fuel v
+    | .bin _ _ a b | .icmp _ a b | .fcmp _ a b => valueGlobalsAux fuel a ++ valueGlobalsAux fuel b
+    | .select c a b => valueGlobalsAux fuel c ++ valueGlobalsAux fuel a ++ valueGlobalsAux fuel b
 end
+
+/-- The globals (functions and variables) a value names. -/
+def valueGlobals (v : Value) : List String := valueGlobalsAux 10000 v
+
+def exprGlobals (e : ConstExpr) : List String := exprGlobalsAux 10000 e
 
 /-- The names an instruction refers to: its callee and the globals of its operands. -/
 def instrRefs (i : Instr) : List String :=

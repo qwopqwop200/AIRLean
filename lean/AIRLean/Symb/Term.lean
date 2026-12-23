@@ -246,9 +246,7 @@ def Tab.ew (t : Tab) (x : Tm) : Nat :=
     | some a => a.w
     | none => x.w
 
-mutual
-
-partial def notT (x : Tm) : TM Tm := do
+def notT (x : Tm) : TM Tm := do
   match x.cv? with
   | some v => pure (Tm.c (v ^^^ 1) 1)
   | none =>
@@ -256,7 +254,7 @@ partial def notT (x : Tm) : TM Tm := do
     let n := t.nodes[x.node?.get!]!
     if n.op == .not then pure ⟨1, n.a⟩ else mk { op := .not, w := 1, a := x.a }
 
-partial def zextT (k : Nat) (x : Tm) : TM Tm := do
+def zextT (k : Nat) (x : Tm) : TM Tm := do
   if k == 0 then return x
   match x.cv? with
   | some v => pure (Tm.c v (x.w + k))
@@ -265,123 +263,141 @@ partial def zextT (k : Nat) (x : Tm) : TM Tm := do
     | some a => mk { op := .zext, w := x.w + k, aw := a.w, a := a.a }
     | none => mk { op := .zext, w := x.w + k, aw := x.w, a := x.a }
 
-partial def sextT (k : Nat) (x : Tm) : TM Tm := do
+def sextT (k : Nat) (x : Tm) : TM Tm := do
   if k == 0 then return x
   match x.cv? with
   | some v => pure (Tm.c (toW (sx v x.w) (x.w + k)) (x.w + k))
   | none => mk { op := .sext, w := x.w + k, aw := x.w, a := x.a }
 
-/-- Bits `lo .. hi` of `x`. -/
-partial def extractT (hi lo : Nat) (x : Tm) : TM Tm := do
+private def extractTAux (fuel : Nat) (hi lo : Nat) (x : Tm) : TM Tm := do
   let w := hi - lo + 1
-  if lo == 0 && w == x.w then return x
-  match x.cv? with
-  | some v => return Tm.c (v >>> lo) w
-  | none => pure ()
-  let t ← get
-  let n := t.nodes[x.node?.get!]!
-  let a : Tm := ⟨n.aw, n.a⟩
-  match n.op with
-  | .extract p => extractT (hi + p) (lo + p) a
-  | .zext | .sext =>
-    if hi < a.w then extractT hi lo a
-    else if n.op == .zext && lo ≥ a.w then pure (Tm.c 0 w)
-    else if n.op == .zext then do
-      let e ← extractT (a.w - 1) lo a
-      zextT (hi + 1 - a.w) e
-    else mk { op := .extract lo, w, aw := x.w, a := x.a }
-  | .concat =>
-    let h : Tm := ⟨n.aw, n.a⟩
-    let l : Tm := ⟨n.w - n.aw, n.b⟩
-    if hi < l.w then extractT hi lo l
-    else if lo ≥ l.w then extractT (hi - l.w) (lo - l.w) h
-    else mk { op := .extract lo, w, aw := x.w, a := x.a }
-  | _ => mk { op := .extract lo, w, aw := x.w, a := x.a }
+  match fuel with
+  | 0 => mk { op := .extract lo, w, aw := x.w, a := x.a }
+  | fuel + 1 =>
+    if lo == 0 && w == x.w then return x
+    match x.cv? with
+    | some v => return Tm.c (v >>> lo) w
+    | none => pure ()
+    let t ← get
+    let n := t.nodes[x.node?.get!]!
+    let a : Tm := ⟨n.aw, n.a⟩
+    match n.op with
+    | .extract p => extractTAux fuel (hi + p) (lo + p) a
+    | .zext | .sext =>
+      if hi < a.w then extractTAux fuel hi lo a
+      else if n.op == .zext && lo ≥ a.w then pure (Tm.c 0 w)
+      else if n.op == .zext then do
+        let e ← extractTAux fuel (a.w - 1) lo a
+        zextT (hi + 1 - a.w) e
+      else mk { op := .extract lo, w, aw := x.w, a := x.a }
+    | .concat =>
+      let h : Tm := ⟨n.aw, n.a⟩
+      let l : Tm := ⟨n.w - n.aw, n.b⟩
+      if hi < l.w then extractTAux fuel hi lo l
+      else if lo ≥ l.w then extractTAux fuel (hi - l.w) (lo - l.w) h
+      else mk { op := .extract lo, w, aw := x.w, a := x.a }
+    | _ => mk { op := .extract lo, w, aw := x.w, a := x.a }
+
+/-- Bits `lo .. hi` of `x`. -/
+def extractT (hi lo : Nat) (x : Tm) : TM Tm := do
+  extractTAux ((← get).nodes.size + 1) hi lo x
 
 /-- `x` (with `ew x ≤ k`) as a `k`-bit term. -/
-partial def low (x : Tm) (k : Nat) : TM Tm := do
+def low (x : Tm) (k : Nat) : TM Tm := do
   match x.cv? with
   | some v => pure (Tm.c v k)
   | none =>
     let a := ((← get).zextArg x).getD x
     zextT (k - a.w) a
 
-/-- `op` of `w`-bit `x`, `y`, one zero-extended, at the width its result needs. -/
-partial def narrow (op : Op) (x y : Tm) (w : Nat) : TM (Option Tm) := do
-  let t ← get
-  let ex := t.ew x
-  let ey := t.ew y
-  if (op == .eq || op == .ult || op == .ule) && (x.isC || y.isC) then
-    if let some yv := y.cv? then
-      if yv > mask ex then return some (Tm.c (if op != .eq then 1 else 0) 1)
-    if let some xv := x.cv? then
-      if xv > mask ey then return some Tm.ff
-  let k? : Option Nat := match op with
-    | .add => some (max ex ey + 1)
-    | .mul => some (ex + ey)
-    | .shl => y.cv?.map (ex + ·)
-    | .udiv => if (y.cv?.getD 0) != 0 then some (max ex ey) else none
-    | _ => some (max ex ey)
-  let some k := k? | return none
-  if k ≥ w then return none
-  let r ← bin op (← low x k) (← low y k)
-  if isCmp op then return some r
-  return some (← zextT (w - k) r)
+mutual
 
-/-- A binary operation (`bv._bin`): comparisons give a 1-bit term. -/
-partial def bin (op : Op) (x y : Tm) : TM Tm := do
+private def narrowAux (fuel : Nat) (op : Op) (x y : Tm) (w : Nat) : TM (Option Tm) := do
+  match fuel with
+  | 0 => return none
+  | fuel + 1 =>
+    let t ← get
+    let ex := t.ew x
+    let ey := t.ew y
+    if (op == .eq || op == .ult || op == .ule) && (x.isC || y.isC) then
+      if let some yv := y.cv? then
+        if yv > mask ex then return some (Tm.c (if op != .eq then 1 else 0) 1)
+      if let some xv := x.cv? then
+        if xv > mask ey then return some Tm.ff
+    let k? : Option Nat := match op with
+      | .add => some (max ex ey + 1)
+      | .mul => some (ex + ey)
+      | .shl => y.cv?.map (ex + ·)
+      | .udiv => if (y.cv?.getD 0) != 0 then some (max ex ey) else none
+      | _ => some (max ex ey)
+    let some k := k? | return none
+    if k ≥ w then return none
+    let r ← binAux fuel op (← low x k) (← low y k)
+    if isCmp op then return some r
+    return some (← zextT (w - k) r)
+
+private def binAux (fuel : Nat) (op : Op) (x y : Tm) : TM Tm := do
   let w := x.w
   let rw := if isCmp op then 1 else w
-  match x.cv?, y.cv? with
-  | some xv, some yv =>
-    return Tm.c (apply { op, w := rw, aw := w } xv yv 0) rw
-  | _, _ => pure ()
-  let (x, y) :=
-    if isComm op && (x.isC || (!y.isC && x.node?.getD 0 > y.node?.getD 0)) then (y, x) else (x, y)
-  let t ← get
-  if isNarrowOp op && ((t.zextArg x).isSome || (t.zextArg y).isSome) then
-    if let some r ← narrow op x y w then return r
-  let m := mask w
-  let yv := y.cv?
-  let same := x == y
-  let r? : Option Tm ← match op with
-    | .add => pure (if yv == some 0 then some x else none)
-    | .sub => pure (if yv == some 0 then some x else if same then some (Tm.c 0 w) else none)
-    | .mul => pure (if yv == some 0 then some y else if yv == some 1 then some x else none)
-    | .and => pure (if yv == some 0 then some y else if yv == some m || same then some x else none)
-    | .or => pure (if yv == some 0 || same then some x else if yv == some m then some y else none)
-    | .xor =>
-      if yv == some 0 then pure (some x) else if same then pure (some (Tm.c 0 w))
-      else if yv == some m && w == 1 then some <$> notT x else pure none
-    | .shl | .lshr => pure (if yv == some 0 then some x
-        else if (yv.map (fun v => decide (v ≥ w))).getD false then some (Tm.c 0 w) else none)
-    | .ashr => pure (if yv == some 0 then some x else none)
-    | .udiv | .sdiv =>
-      if yv == some 1 then pure (some x)
-      else match yv with
-        | some v => if op == .udiv && v != 0 && v &&& (v - 1) == 0 then
-            some <$> bin .lshr x (Tm.c (Nat.log2 v) w) else pure none
-        | none => pure none
-    | .urem | .srem | .smod =>
-      if yv == some 1 then pure (some (Tm.c 0 w))
-      else match yv with
-        | some v => if op == .urem && v != 0 && v &&& (v - 1) == 0 then
-            some <$> bin .and x (Tm.c (v - 1) w) else pure none
-        | none => pure none
-    | .eq =>
-      if same then pure (some Tm.tt)
-      else if w == 1 && y.isC then (if yv == some 1 then pure (some x) else some <$> notT x)
-      else pure none
-    | .ult | .slt => pure (if same then some Tm.ff
-        else if op == .ult && yv == some 0 then some Tm.ff else none)
-    | .ule | .sle => pure (if same then some Tm.tt
-        else if op == .ule && (yv == some m || x.cv? == some 0) then some Tm.tt else none)
-    | _ => pure none
-  match r? with
-  | some r => pure r
-  | none => mk { op, w := rw, aw := if isCmp op then w else 0, a := x.a, b := y.a }
+  match fuel with
+  | 0 => mk { op, w := rw, aw := if isCmp op then w else 0, a := x.a, b := y.a }
+  | fuel + 1 =>
+    match x.cv?, y.cv? with
+    | some xv, some yv =>
+      return Tm.c (apply { op, w := rw, aw := w } xv yv 0) rw
+    | _, _ => pure ()
+    let (x, y) :=
+      if isComm op && (x.isC || (!y.isC && x.node?.getD 0 > y.node?.getD 0)) then (y, x) else (x, y)
+    let t ← get
+    if isNarrowOp op && ((t.zextArg x).isSome || (t.zextArg y).isSome) then
+      if let some r ← narrowAux fuel op x y w then return r
+    let m := mask w
+    let yv := y.cv?
+    let same := x == y
+    let r? : Option Tm ← match op with
+      | .add => pure (if yv == some 0 then some x else none)
+      | .sub => pure (if yv == some 0 then some x else if same then some (Tm.c 0 w) else none)
+      | .mul => pure (if yv == some 0 then some y else if yv == some 1 then some x else none)
+      | .and => pure (if yv == some 0 then some y else if yv == some m || same then some x else none)
+      | .or => pure (if yv == some 0 || same then some x else if yv == some m then some y else none)
+      | .xor =>
+        if yv == some 0 then pure (some x) else if same then pure (some (Tm.c 0 w))
+        else if yv == some m && w == 1 then some <$> notT x else pure none
+      | .shl | .lshr => pure (if yv == some 0 then some x
+          else if (yv.map (fun v => decide (v ≥ w))).getD false then some (Tm.c 0 w) else none)
+      | .ashr => pure (if yv == some 0 then some x else none)
+      | .udiv | .sdiv =>
+        if yv == some 1 then pure (some x)
+        else match yv with
+          | some v => if op == .udiv && v != 0 && v &&& (v - 1) == 0 then
+              some <$> binAux fuel .lshr x (Tm.c (Nat.log2 v) w) else pure none
+          | none => pure none
+      | .urem | .srem | .smod =>
+        if yv == some 1 then pure (some (Tm.c 0 w))
+        else match yv with
+          | some v => if op == .urem && v != 0 && v &&& (v - 1) == 0 then
+              some <$> binAux fuel .and x (Tm.c (v - 1) w) else pure none
+          | none => pure none
+      | .eq =>
+        if same then pure (some Tm.tt)
+        else if w == 1 && y.isC then (if yv == some 1 then pure (some x) else some <$> notT x)
+        else pure none
+      | .ult | .slt => pure (if same then some Tm.ff
+          else if op == .ult && yv == some 0 then some Tm.ff else none)
+      | .ule | .sle => pure (if same then some Tm.tt
+          else if op == .ule && (yv == some m || x.cv? == some 0) then some Tm.tt else none)
+      | _ => pure none
+    match r? with
+    | some r => pure r
+    | none => mk { op, w := rw, aw := if isCmp op then w else 0, a := x.a, b := y.a }
 
 end
+
+/-- `op` of `w`-bit `x`, `y`, one zero-extended, at the width its result needs. -/
+def narrow (op : Op) (x y : Tm) (w : Nat) : TM (Option Tm) := narrowAux 256 op x y w
+
+/-- A binary operation (`bv._bin`): comparisons give a 1-bit term. -/
+def bin (op : Op) (x y : Tm) : TM Tm := binAux 256 op x y
 
 def andT (xs : List Tm) : TM Tm := xs.foldlM (bin .and) Tm.tt
 def orT (xs : List Tm) : TM Tm := xs.foldlM (bin .or) Tm.ff

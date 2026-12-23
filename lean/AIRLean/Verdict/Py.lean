@@ -83,22 +83,28 @@ def cmpJsonNumber (a b : JsonNumber) : Ordering :=
       | .gt => .lt
     else magOrd
 
+private def pyEqAux (fuel : Nat) (x y : Json) : Bool :=
+  match fuel with
+  | 0 => false
+  | fuel + 1 =>
+    match x, y with
+    | .num a, .num b => cmpJsonNumber a b == .eq
+    | .num a, .bool b => cmpJsonNumber a ⟨if b then 1 else 0, 0⟩ == .eq
+    | .bool a, .num b => cmpJsonNumber ⟨if a then 1 else 0, 0⟩ b == .eq
+    | .bool a, .bool b => a == b
+    | .null, .null => true
+    | .str a, .str b => a == b
+    | .arr a, .arr b => a.size == b.size && (a.toList.zip b.toList).all fun (u, v) => pyEqAux fuel u v
+    | .obj a, .obj b =>
+      a.toList.length == b.toList.length &&
+        a.toList.all fun (k, v) => match b.get? k with
+          | some w => pyEqAux fuel v w
+          | none => false
+    | _, _ => false
+
 /-- Python `==` on JSON values: numbers (and bools) by value, lists element-wise, objects by
 their key-value sets. -/
-partial def pyEq : Json → Json → Bool
-  | .num a, .num b => cmpJsonNumber a b == .eq
-  | .num a, .bool b => pyEq (.num a) (.num ⟨if b then 1 else 0, 0⟩)
-  | .bool a, .num b => pyEq (.num ⟨if a then 1 else 0, 0⟩) (.num b)
-  | .bool a, .bool b => a == b
-  | .null, .null => true
-  | .str a, .str b => a == b
-  | .arr a, .arr b => a.size == b.size && (a.toList.zip b.toList).all fun (x, y) => pyEq x y
-  | .obj a, .obj b =>
-    a.toList.length == b.toList.length &&
-      a.toList.all fun (k, v) => match b.get? k with
-        | some w => pyEq v w
-        | none => false
-  | _, _ => false
+def pyEq (x y : Json) : Bool := pyEqAux 10000 x y
 
 /-- `x in xs` for a list of JSON values. -/
 def pyIn (x : Json) (xs : List Json) : Bool := xs.any (pyEq x)
@@ -162,20 +168,32 @@ def numStr (n : JsonNumber) : String :=
   | none => toString n
 
 mutual
+private def pyReprAux (fuel : Nat) (j : Json) : String :=
+  match fuel with
+  | 0 => "..."
+  | fuel + 1 =>
+    match j with
+    | .str s => reprStr s
+    | j => pyStrAux fuel j
+
+private def pyStrAux (fuel : Nat) (j : Json) : String :=
+  match fuel with
+  | 0 => "..."
+  | fuel + 1 =>
+    match j with
+    | .null => "None"
+    | .bool b => if b then "True" else "False"
+    | .num n => numStr n
+    | .str s => s
+    | .arr a => "[" ++ ", ".intercalate (a.toList.map (pyReprAux fuel)) ++ "]"
+    | .obj o => "{" ++ ", ".intercalate (o.toList.map fun (k, v) => reprStr k ++ ": " ++ pyReprAux fuel v) ++ "}"
+end
+
 /-- `repr(x)` of the Python value a JSON value stands for. -/
-partial def pyRepr : Json → String
-  | .str s => reprStr s
-  | j => pyStr j
+def pyRepr (j : Json) : String := pyReprAux 10000 j
 
 /-- `str(x)`. -/
-partial def pyStr : Json → String
-  | .null => "None"
-  | .bool b => if b then "True" else "False"
-  | .num n => numStr n
-  | .str s => s
-  | .arr a => "[" ++ ", ".intercalate (a.toList.map pyRepr) ++ "]"
-  | .obj o => "{" ++ ", ".intercalate (o.toList.map fun (k, v) => reprStr k ++ ": " ++ pyRepr v) ++ "}"
-end
+def pyStr (j : Json) : String := pyStrAux 10000 j
 
 /-! ## `fnmatch.fnmatchcase` -/
 
@@ -189,21 +207,27 @@ def setItems : List Char → Bool → Option (List (Char × Char) × List Char)
     else (setItems rest false).map fun (it, r) => ((a, b) :: it, r)
   | a :: rest, _ => (setItems rest false).map fun (it, r) => ((a, a) :: it, r)
 
+private def globLAux (fuel : Nat) (pat name : List Char) : Bool :=
+  match fuel with
+  | 0 => false
+  | fuel + 1 =>
+    match pat, name with
+    | [], n => n.isEmpty
+    | '*' :: p, n => globLAux fuel p n || (match n with | [] => false | _ :: n' => globLAux fuel ('*' :: p) n')
+    | '?' :: p, n => match n with | [] => false | _ :: n' => globLAux fuel p n'
+    | '[' :: p, n =>
+      let (neg, body) := match p with | '!' :: b => (true, b) | b => (false, b)
+      match setItems body true with
+      | none => match n with | '[' :: n' => globLAux fuel p n' | _ => false
+      | some (items, rest) => match n with
+        | [] => false
+        | c :: n' =>
+          let hit := items.any fun (lo, hi) => lo ≤ c && c ≤ hi
+          hit != neg && globLAux fuel rest n'
+    | c :: p, n => match n with | d :: n' => c == d && globLAux fuel p n' | [] => false
+
 /-- `fnmatchcase(name, pat)` on character lists: `*`, `?`, sets. -/
-partial def globL : List Char → List Char → Bool
-  | [], n => n.isEmpty
-  | '*' :: p, n => globL p n || (match n with | [] => false | _ :: n' => globL ('*' :: p) n')
-  | '?' :: p, n => match n with | [] => false | _ :: n' => globL p n'
-  | '[' :: p, n =>
-    let (neg, body) := match p with | '!' :: b => (true, b) | b => (false, b)
-    match setItems body true with
-    | none => match n with | '[' :: n' => globL p n' | _ => false
-    | some (items, rest) => match n with
-      | [] => false
-      | c :: n' =>
-        let hit := items.any fun (lo, hi) => lo ≤ c && c ≤ hi
-        hit != neg && globL rest n'
-  | c :: p, n => match n with | d :: n' => c == d && globL p n' | [] => false
+def globL (pat name : List Char) : Bool := globLAux (pat.length + name.length + 1) pat name
 
 /-- `fnmatch.fnmatchcase(name, pat)`. -/
 def fnmatch (name pat : String) : Bool := globL pat.toList name.toList

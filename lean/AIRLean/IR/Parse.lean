@@ -152,76 +152,93 @@ def resolve (t : Ty) : P Ty := do
     | none => err s!"undefined type %{n}"
   | t => pure t
 
+private def parseFuel : P Nat := do
+  let s ← get
+  pure ((s.toks.size - s.i) * 4 + 64)
+
 mutual
-partial def ty : P Ty := do
-  let t ← next
-  let c := tb t 0
-  let base ←
-    if c == 105 && digitsFrom t 1 then
-      let w := (slice t 1 t.utf8ByteSize).toNat!
-      if t.utf8ByteSize - 1 > 8 || w == 0 || w > 2 ^ 23 then err s!"bad integer type '{t}'"
-      pure (Ty.int w)
-    else if c == 37 then pure (Ty.named (← nameTok t))
-    else if let some k := fkind? t then pure (Ty.float k)
-    else if t == "void" then pure .void
-    else if t == "{" then structBody false
-    else if t == "<" then
-      if (← peek) == "{" then
-        skip
-        let s ← structBody true
-        expect ">"
-        pure s
-      else
+private def tyAux (fuel : Nat) : P Ty := do
+  match fuel with
+  | 0 => err "type nesting depth exceeded"
+  | fuel + 1 =>
+    let t ← next
+    let c := tb t 0
+    let base ←
+      if c == 105 && digitsFrom t 1 then
+        let w := (slice t 1 t.utf8ByteSize).toNat!
+        if t.utf8ByteSize - 1 > 8 || w == 0 || w > 2 ^ 23 then err s!"bad integer type '{t}'"
+        pure (Ty.int w)
+      else if c == 37 then pure (Ty.named (← nameTok t))
+      else if let some k := fkind? t then pure (Ty.float k)
+      else if t == "void" then pure .void
+      else if t == "{" then structBodyAux fuel false
+      else if t == "<" then
+        if (← peek) == "{" then
+          skip
+          let s ← structBodyAux fuel true
+          expect ">"
+          pure s
+        else
+          let n ← natTok
+          if (← peek) == "vscale" then err "scalable vectors are not supported"
+          expect "x"
+          let e ← tyAux fuel
+          expect ">"
+          pure (.vec n e)
+      else if t == "[" then
         let n ← natTok
-        if (← peek) == "vscale" then err "scalable vectors are not supported"
         expect "x"
-        let e ← ty
-        expect ">"
-        pure (.vec n e)
-    else if t == "[" then
-      let n ← natTok
-      expect "x"
-      let e ← ty
-      expect "]"
-      pure (.arr n e)
-    else if t == "label" then pure .label
-    else if t == "metadata" then pure .metadata
-    else if t == "ptr" then
-      err "opaque pointer type 'ptr' is not supported (expected LLVM 14 typed pointers)"
-    else err s!"unknown type '{t}'"
-  suffix base
+        let e ← tyAux fuel
+        expect "]"
+        pure (.arr n e)
+      else if t == "label" then pure .label
+      else if t == "metadata" then pure .metadata
+      else if t == "ptr" then
+        err "opaque pointer type 'ptr' is not supported (expected LLVM 14 typed pointers)"
+      else err s!"unknown type '{t}'"
+    suffixAux fuel base
 
-partial def suffix (base : Ty) : P Ty := do
-  let k ← peek
-  if k == "*" then
-    skip
-    suffix (.ptr base 0)
-  else if k == "addrspace" && (← peekK 1) == "(" && digitsFrom (← peekK 2) 0 && (← peekK 3) == ")"
-      && (← peekK 4) == "*" then
-    let a := (← peekK 2).toNat!
-    skip 5
-    suffix (.ptr base a)
-  else if k == "(" then
-    skip
-    let mut ps := #[]
-    let mut va := false
-    if !(← accept ")") then
+private def suffixAux (fuel : Nat) (base : Ty) : P Ty := do
+  match fuel with
+  | 0 => err "type nesting depth exceeded"
+  | fuel + 1 =>
+    let k ← peek
+    if k == "*" then
+      skip
+      suffixAux fuel (.ptr base 0)
+    else if k == "addrspace" && (← peekK 1) == "(" && digitsFrom (← peekK 2) 0 && (← peekK 3) == ")"
+        && (← peekK 4) == "*" then
+      let a := (← peekK 2).toNat!
+      skip 5
+      suffixAux fuel (.ptr base a)
+    else if k == "(" then
+      skip
+      let mut ps := #[]
+      let mut va := false
+      if !(← accept ")") then
+        repeat
+          if ← accept "..." then va := true else ps := ps.push (← tyAux fuel)
+          if ← accept ")" then break
+          expect ","
+      suffixAux fuel (.func base ps.toList va)
+    else pure base
+
+private def structBodyAux (fuel : Nat) (packed : Bool) : P Ty := do
+  match fuel with
+  | 0 => err "type nesting depth exceeded"
+  | fuel + 1 =>
+    let mut fs := #[]
+    if !(← accept "}") then
       repeat
-        if ← accept "..." then va := true else ps := ps.push (← ty)
-        if ← accept ")" then break
+        fs := fs.push (← tyAux fuel)
+        if ← accept "}" then break
         expect ","
-    suffix (.func base ps.toList va)
-  else pure base
-
-partial def structBody (packed : Bool) : P Ty := do
-  let mut fs := #[]
-  if !(← accept "}") then
-    repeat
-      fs := fs.push (← ty)
-      if ← accept "}" then break
-      expect ","
-  pure (.struct fs.toList packed)
+    pure (.struct fs.toList packed)
 end
+
+def ty : P Ty := do tyAux (← parseFuel)
+def suffix (base : Ty) : P Ty := do suffixAux (← parseFuel) base
+def structBody (packed : Bool) : P Ty := do structBodyAux (← parseFuel) packed
 
 /-! ## Attributes and metadata operands -/
 
@@ -390,138 +407,165 @@ def gepType (src : Ty) (args : List Value) : P Ty := do
   | t => err s!"getelementptr base is not a pointer: {Dump.ty t}"
 
 mutual
-partial def tv : P Value := do value (← ty)
+private def tvAux (fuel : Nat) : P Value := do
+  match fuel with
+  | 0 => err "value nesting depth exceeded"
+  | fuel + 1 => valueAux fuel (← ty)
 
-partial def value (tyv : Ty) : P Value := do
-  let t ← next
-  let c := tb t 0
-  if c == 37 then return .local (← nameTok t) tyv
-  if c == 64 then return .global (← nameTok t) tyv
-  if isDigit c || c == 45 || c == 43 then return ← num t tyv
-  if t == "undef" then return .undef tyv
-  if t == "poison" then return .poison tyv
-  if t == "zeroinitializer" then return .zero tyv
-  if t == "null" then
-    match tyv with
-    | .ptr .. => return .null tyv
-    | _ => err s!"null constant of non-pointer type {Dump.ty tyv}"
-  if t == "true" || t == "false" then
-    if tyv != .int 1 then err s!"boolean constant of type {Dump.ty tyv}"
-    return .int tyv (if t == "true" then 1 else 0)
-  if t == "<" then
-    if (← peek) == "{" then
-      skip
-      let es ← aggElems "}"
-      expect ">"
-      return .agg tyv es
-    return .agg tyv (← aggElems ">")
-  if t == "[" then return .agg tyv (← aggElems "]")
-  if t == "{" then return .agg tyv (← aggElems "}")
-  if c == 99 && tb t 1 == 34 then return ← cstring t tyv
-  if (c == 115 || c == 117) && tb t 1 == 48 && tb t 2 == 120 then
-    let .int bits := tyv | err s!"integer literal {t} for type {Dump.ty tyv}"
-    let some v := hexNat? (slice t 3 t.utf8ByteSize) | err s!"bad integer literal '{t}'"
-    if bits == 0 || v ≥ 2 ^ bits then err s!"integer literal '{t}' out of range for {Dump.ty tyv}"
-    let v : Int := if c == 115 && v ≥ 2 ^ (bits - 1) then v - 2 ^ bits else v
-    return .int tyv v
-  if (castop? t).isSome || t == "getelementptr" || (binop? t).isSome || t == "icmp"
-      || t == "fcmp" || t == "select" then
-    return ← constexpr t
-  if valueKw t then err s!"unsupported constant '{t}'"
-  err s!"unexpected token '{t}' where a value of type {Dump.ty tyv} was expected"
+private def valueAux (fuel : Nat) (tyv : Ty) : P Value := do
+  match fuel with
+  | 0 => err "value nesting depth exceeded"
+  | fuel + 1 =>
+    let t ← next
+    let c := tb t 0
+    if c == 37 then return .local (← nameTok t) tyv
+    if c == 64 then return .global (← nameTok t) tyv
+    if isDigit c || c == 45 || c == 43 then return ← num t tyv
+    if t == "undef" then return .undef tyv
+    if t == "poison" then return .poison tyv
+    if t == "zeroinitializer" then return .zero tyv
+    if t == "null" then
+      match tyv with
+      | .ptr .. => return .null tyv
+      | _ => err s!"null constant of non-pointer type {Dump.ty tyv}"
+    if t == "true" || t == "false" then
+      if tyv != .int 1 then err s!"boolean constant of type {Dump.ty tyv}"
+      return .int tyv (if t == "true" then 1 else 0)
+    if t == "<" then
+      if (← peek) == "{" then
+        skip
+        let es ← aggElemsAux fuel "}"
+        expect ">"
+        return .agg tyv es
+      return .agg tyv (← aggElemsAux fuel ">")
+    if t == "[" then return .agg tyv (← aggElemsAux fuel "]")
+    if t == "{" then return .agg tyv (← aggElemsAux fuel "}")
+    if c == 99 && tb t 1 == 34 then return ← cstring t tyv
+    if (c == 115 || c == 117) && tb t 1 == 48 && tb t 2 == 120 then
+      let .int bits := tyv | err s!"integer literal {t} for type {Dump.ty tyv}"
+      let some v := hexNat? (slice t 3 t.utf8ByteSize) | err s!"bad integer literal '{t}'"
+      if bits == 0 || v ≥ 2 ^ bits then err s!"integer literal '{t}' out of range for {Dump.ty tyv}"
+      let v : Int := if c == 115 && v ≥ 2 ^ (bits - 1) then v - 2 ^ bits else v
+      return .int tyv v
+    if (castop? t).isSome || t == "getelementptr" || (binop? t).isSome || t == "icmp"
+        || t == "fcmp" || t == "select" then
+      return ← constexprAux fuel t
+    if valueKw t then err s!"unsupported constant '{t}'"
+    err s!"unexpected token '{t}' where a value of type {Dump.ty tyv} was expected"
 
-partial def aggElems (close : String) : P (List Value) := do
-  let mut es := #[]
-  if !(← accept close) then
-    repeat
-      es := es.push (← tv)
-      if ← accept close then break
+private def aggElemsAux (fuel : Nat) (close : String) : P (List Value) := do
+  match fuel with
+  | 0 => err "value nesting depth exceeded"
+  | fuel + 1 =>
+    let mut es := #[]
+    if !(← accept close) then
+      repeat
+        es := es.push (← tvAux fuel)
+        if ← accept close then break
+        expect ","
+    pure es.toList
+
+private def constexprAux (fuel : Nat) (op : String) : P Value := do
+  match fuel with
+  | 0 => err "value nesting depth exceeded"
+  | fuel + 1 =>
+    if (castop? op).isSome then
+      expect "("
+      let v ← tvAux fuel
+      expect "to"
+      let dst ← ty
+      expect ")"
+      return .cexpr dst (.cast op v)
+    if op == "getelementptr" then
+      let inb ← accept "inbounds"
+      expect "("
+      let src ← ty
       expect ","
-  pure es.toList
-
-partial def constexpr (op : String) : P Value := do
-  if (castop? op).isSome then
+      let base ← tvAux fuel
+      let mut idx := #[]
+      while ← accept "," do
+        if (← peek) == "inrange" then err "getelementptr 'inrange' is not supported"
+        idx := idx.push (← tvAux fuel)
+      expect ")"
+      let rty ← gepType src (base :: idx.toList)
+      return .cexpr rty (.gep src inb base idx.toList)
+    if op == "icmp" || op == "fcmp" then
+      let p ← next
+      expect "("
+      let a ← tvAux fuel
+      expect ","
+      let b ← tvAux fuel
+      expect ")"
+      if op == "icmp" then
+        let some p := icmp? p | err s!"unknown icmp predicate '{p}'"
+        return .cexpr (cmpTy (valTy a)) (.icmp p a b)
+      let some p := fcmp? p | err s!"unknown fcmp predicate '{p}'"
+      return .cexpr (cmpTy (valTy a)) (.fcmp p a b)
+    if op == "select" then
+      expect "("
+      let c ← tvAux fuel
+      expect ","
+      let a ← tvAux fuel
+      expect ","
+      let b ← tvAux fuel
+      expect ")"
+      return .cexpr (valTy a) (.select c a b)
+    let some bop := binop? op | err s!"unsupported constant '{op}'"
+    let mut fl := #[]
+    while intFlags.contains (← peek) do
+      let f ← next
+      if !fl.contains f then fl := fl.push f
     expect "("
-    let v ← tv
-    expect "to"
-    let dst ← ty
-    expect ")"
-    return .cexpr dst (.cast op v)
-  if op == "getelementptr" then
-    let inb ← accept "inbounds"
-    expect "("
-    let src ← ty
+    let a ← tvAux fuel
     expect ","
-    let base ← tv
-    let mut idx := #[]
-    while ← accept "," do
-      if (← peek) == "inrange" then err "getelementptr 'inrange' is not supported"
-      idx := idx.push (← tv)
+    let b ← tvAux fuel
     expect ")"
-    let rty ← gepType src (base :: idx.toList)
-    return .cexpr rty (.gep src inb base idx.toList)
-  if op == "icmp" || op == "fcmp" then
-    let p ← next
-    expect "("
-    let a ← tv
-    expect ","
-    let b ← tv
-    expect ")"
-    if op == "icmp" then
-      let some p := icmp? p | err s!"unknown icmp predicate '{p}'"
-      return .cexpr (cmpTy (valTy a)) (.icmp p a b)
-    let some p := fcmp? p | err s!"unknown fcmp predicate '{p}'"
-    return .cexpr (cmpTy (valTy a)) (.fcmp p a b)
-  if op == "select" then
-    expect "("
-    let c ← tv
-    expect ","
-    let a ← tv
-    expect ","
-    let b ← tv
-    expect ")"
-    return .cexpr (valTy a) (.select c a b)
-  let some bop := binop? op | err s!"unsupported constant '{op}'"
-  let mut fl := #[]
-  while intFlags.contains (← peek) do
-    let f ← next
-    if !fl.contains f then fl := fl.push f
-  expect "("
-  let a ← tv
-  expect ","
-  let b ← tv
-  expect ")"
-  return .cexpr (valTy a) (.bin bop (fl.qsort (· < ·)).toList a b)
+    return .cexpr (valTy a) (.bin bop (fl.qsort (· < ·)).toList a b)
 end
+
+def tv : P Value := do tvAux (← parseFuel)
+def value (tyv : Ty) : P Value := do valueAux (← parseFuel) tyv
+def aggElems (close : String) : P (List Value) := do aggElemsAux (← parseFuel) close
+def constexpr (op : String) : P Value := do constexprAux (← parseFuel) op
 
 mutual
-/-- One element of a generic metadata tuple (`_P.md_item`). -/
-partial def mdItem : P MD := do
-  let t ← peek
-  if t == "null" then skip; return .null
-  if tb t 0 == 33 && tb t 1 == 34 then
-    skip
-    return .str (unesc (slice t 2 (t.utf8ByteSize - 1)))
-  if t == "!" then
-    skip
-    expect "{"
-    return .tuple (← mdTupleBody)
-  if tb t 0 == 33 then
-    if digitsFrom t 1 then
+private def mdItemAux (fuel : Nat) : P MD := do
+  match fuel with
+  | 0 => err "metadata nesting depth exceeded"
+  | fuel + 1 =>
+    let t ← peek
+    if t == "null" then skip; return .null
+    if tb t 0 == 33 && tb t 1 == 34 then
       skip
-      return .ref (slice t 1 t.utf8ByteSize).toNat!
-    return .str (← mdOperandText)
-  return .val (← tv)
+      return .str (unesc (slice t 2 (t.utf8ByteSize - 1)))
+    if t == "!" then
+      skip
+      expect "{"
+      return .tuple (← mdTupleBodyAux fuel)
+    if tb t 0 == 33 then
+      if digitsFrom t 1 then
+        skip
+        return .ref (slice t 1 t.utf8ByteSize).toNat!
+      return .str (← mdOperandText)
+    return .val (← tv)
 
-partial def mdTupleBody : P (Array MD) := do
-  let mut items := #[]
-  if !(← accept "}") then
-    repeat
-      items := items.push (← mdItem)
-      if ← accept "}" then break
-      expect ","
-  pure items
+private def mdTupleBodyAux (fuel : Nat) : P (Array MD) := do
+  match fuel with
+  | 0 => err "metadata nesting depth exceeded"
+  | fuel + 1 =>
+    let mut items := #[]
+    if !(← accept "}") then
+      repeat
+        items := items.push (← mdItemAux fuel)
+        if ← accept "}" then break
+        expect ","
+    pure items
 end
+
+/-- One element of a generic metadata tuple (`_P.md_item`). -/
+def mdItem : P MD := do mdItemAux (← parseFuel)
+
+def mdTupleBody : P (Array MD) := do mdTupleBodyAux (← parseFuel)
 
 /-! ## Instructions -/
 
@@ -1013,13 +1057,19 @@ def MD.isStr : MD → Bool
   | .str _ => true
   | _ => false
 
+private def MD.renderAux (fuel : Nat) (m : MD) : String :=
+  match fuel with
+  | 0 => "..."
+  | fuel + 1 =>
+    match m with
+    | .null => "null"
+    | .str s => s
+    | .ref n => s!"!{n}"
+    | .tuple xs => "!{" ++ ", ".intercalate (xs.toList.map (MD.renderAux fuel)) ++ "}"
+    | .val v => Dump.value v
+
 /-- A metadata item as Python's `str()` of its parsed form would read in the dump. -/
-partial def MD.render : MD → String
-  | .null => "null"
-  | .str s => s
-  | .ref n => s!"!{n}"
-  | .tuple xs => "!{" ++ ", ".intercalate (xs.toList.map MD.render) ++ "}"
-  | .val v => Dump.value v
+def MD.render (m : MD) : String := m.renderAux 10000
 
 /-- `_md_val`, then rendered: integers in decimal, globals as `@name`. -/
 def MD.rawText : MD → String

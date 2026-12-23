@@ -398,27 +398,32 @@ def base64? (t : String) : Option ByteArray := Id.run do
       out := out.push (acc >>> bits).toUInt8
   return some out
 
+private def fcValueAux (fuel : Nat) (L : Layout) (t : Ty) (v : Json) : M Val := do
+  match fuel with
+  | 0 => throw "unsupported: function constant nesting depth exceeded"
+  | fuel + 1 =>
+    match L.resolve t, v with
+    | .int w, .bool b =>
+      if 1 ≤ w ∧ w ≤ 64 then pure (.int w (if b then 1 else 0))
+      else if 64 < w ∧ w ≤ 128 then pure (wideOfInt w (if b then 1 else 0))
+      else throw s!"unsupported: function constant integer width i{w}"
+    | .int w, .num n =>
+      if n.exponent = 0 then
+        if 1 ≤ w ∧ w ≤ 64 then pure (.int w (Float.intBits w n.mantissa))
+        else if 64 < w ∧ w ≤ 128 then pure (wideOfInt w n.mantissa)
+        else throw s!"unsupported: function constant integer width i{w}"
+      else throw "unsupported: non-integral function constant for an integer"
+    | .float k, .num n => pure (.flt k (Float.cvtR .double k (Float.rndFor k) n.toFloat.toBits))
+    | .float k, .bool b => pure (.flt k (Float.cvtR .double k (Float.rndFor k) (if b then (1.0 : _root_.Float) else 0).toBits))
+    | .vec n e, .arr xs =>
+      let xs := (xs.toList ++ List.replicate n (Json.num 0)).take n
+      pure (.vec (← xs.toArray.mapM (fcValueAux fuel L e)))
+    | .vec n e, x => pure (.vec (Array.replicate n (← fcValueAux fuel L e x)))
+    | _, _ => throw "unsupported: function constant type"
+
 /-- The value of function constant `v` for a global of type `t` (`Machine._init_function_constant`
 `conv`; `LeanEval.fcValue`). -/
-partial def fcValue (L : Layout) (t : Ty) (v : Json) : M Val := do
-  match L.resolve t, v with
-  | .int w, .bool b =>
-    if 1 ≤ w ∧ w ≤ 64 then pure (.int w (if b then 1 else 0))
-    else if 64 < w ∧ w ≤ 128 then pure (wideOfInt w (if b then 1 else 0))
-    else throw s!"unsupported: function constant integer width i{w}"
-  | .int w, .num n =>
-    if n.exponent = 0 then
-      if 1 ≤ w ∧ w ≤ 64 then pure (.int w (Float.intBits w n.mantissa))
-      else if 64 < w ∧ w ≤ 128 then pure (wideOfInt w n.mantissa)
-      else throw s!"unsupported: function constant integer width i{w}"
-    else throw "unsupported: non-integral function constant for an integer"
-  | .float k, .num n => pure (.flt k (Float.cvtR .double k (Float.rndFor k) n.toFloat.toBits))
-  | .float k, .bool b => pure (.flt k (Float.cvtR .double k (Float.rndFor k) (if b then (1.0 : _root_.Float) else 0).toBits))
-  | .vec n e, .arr xs =>
-    let xs := (xs.toList ++ List.replicate n (Json.num 0)).take n
-    pure (.vec (← xs.toArray.mapM (fcValue L e)))
-  | .vec n e, x => pure (.vec (Array.replicate n (← fcValue L e x)))
-  | _, _ => throw "unsupported: function constant type"
+def fcValue (L : Layout) (t : Ty) (v : Json) : M Val := fcValueAux 1024 L t v
 
 def jget (j : Json) (k : String) : M Json := match j.getObjVal? k with
   | .ok v => pure v
@@ -454,11 +459,17 @@ def tagSh (s : Sh) : String :=
   | none => match s.lvl with
     | .exact => "" | .apx => "a" | _ => "t"
 
-partial def tag : Shd → String
-  | .one x => tagSh x
-  | .many xs =>
-    let ts := xs.map fun x => match tag x with | "" => "0" | t => t
-    if ts.all (· == "0") then "" else ",".intercalate ts.toList
+private def tagAux (fuel : Nat) (s : Shd) : String :=
+  match fuel with
+  | 0 => "t"
+  | fuel + 1 =>
+    match s with
+    | .one x => tagSh x
+    | .many xs =>
+      let ts := xs.map fun x => match tagAux fuel x with | "" => "0" | t => t
+      if ts.all (· == "0") then "" else ",".intercalate ts.toList
+
+def tag (s : Shd) : String := tagAux 10000 s
 
 structure Run where
   findings : Std.HashMap (String × Nat) Tier := {}
@@ -785,7 +796,7 @@ def matRun (env : Env Mem) (mf : MFn) (peers : Peers) (t : Thread) (m : Mem) (sh
     pure (next t, m, sh0.raiseMw mw, ms, out ++ fs)
 
 /-- Run every thread of one threadgroup. -/
-partial def runGroup (env : Env Mem) (o : Ops Mem) (p : Prog) (mp : MProg) (budget : Nat)
+def runGroup (env : Env Mem) (o : Ops Mem) (p : Prog) (mp : MProg) (budget : Nat)
     (traced : Option Nat) (ths : Array TH) (m : Mem) (ms : MemShs) (r : Run)
     (annotated : Nat → Bool := fun _ => false) (unbound : Nat → Nat → Bool := fun _ _ => false)
     (anyUnbound : Bool := false)

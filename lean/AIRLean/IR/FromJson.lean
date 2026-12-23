@@ -32,22 +32,27 @@ def fkind : String → M FKind
   | "half" => pure .half | "bfloat" => pure .bfloat | "float" => pure .float
   | "double" => pure .double | k => throw s!"float kind {k}"
 
-partial def ty (j : Json) : M Ty := do
-  let tag ← str (← at! j 0)
-  match tag with
-  | "i" => return .int (← nat (← at! j 1))
-  | "f" => return .float (← fkind (← str (← at! j 1)))
-  | "void" => return .void
-  | "label" => return .label
-  | "md" => return .metadata
-  | "p" => return .ptr (← ty (← at! j 1)) (← nat (← at! j 2))
-  | "vec" => return .vec (← nat (← at! j 1)) (← ty (← at! j 2))
-  | "arr" => return .arr (← nat (← at! j 1)) (← ty (← at! j 2))
-  | "s" => return .struct ((← (← arr (← at! j 1)).mapM ty).toList) (← (← at! j 2).getBool?)
-  | "n" => return .named (← str (← at! j 1))
-  | "fn" => return .func (← ty (← at! j 1)) ((← (← arr (← at! j 2)).mapM ty).toList)
-                (← (← at! j 3).getBool?)
-  | t => throw s!"type tag {t}"
+private def tyAux (fuel : Nat) (j : Json) : M Ty := do
+  match fuel with
+  | 0 => throw "type nesting depth exceeded"
+  | fuel + 1 =>
+    let tag ← str (← at! j 0)
+    match tag with
+    | "i" => return .int (← nat (← at! j 1))
+    | "f" => return .float (← fkind (← str (← at! j 1)))
+    | "void" => return .void
+    | "label" => return .label
+    | "md" => return .metadata
+    | "p" => return .ptr (← tyAux fuel (← at! j 1)) (← nat (← at! j 2))
+    | "vec" => return .vec (← nat (← at! j 1)) (← tyAux fuel (← at! j 2))
+    | "arr" => return .arr (← nat (← at! j 1)) (← tyAux fuel (← at! j 2))
+    | "s" => return .struct ((← (← arr (← at! j 1)).mapM (tyAux fuel)).toList) (← (← at! j 2).getBool?)
+    | "n" => return .named (← str (← at! j 1))
+    | "fn" => return .func (← tyAux fuel (← at! j 1)) ((← (← arr (← at! j 2)).mapM (tyAux fuel)).toList)
+                  (← (← at! j 3).getBool?)
+    | t => throw s!"type tag {t}"
+
+def ty (j : Json) : M Ty := tyAux 10000 j
 
 def icmp : String → M ICmp
   | "eq" => pure .eq | "ne" => pure .ne | "ugt" => pure .ugt | "uge" => pure .uge
@@ -61,39 +66,44 @@ def fcmp : String → M FCmp
   | "ule" => pure .ule | "une" => pure .une | "uno" => pure .uno | "true" => pure .true
   | p => throw s!"fcmp {p}"
 
-partial def value (j : Json) : M Value := do
-  let tag ← str (← at! j 0)
-  match tag with
-  | "l" => return .local (← str (← at! j 1)) (← ty (← at! j 2))
-  | "g" => return .global (← str (← at! j 1)) (← ty (← at! j 2))
-  | "i" => return .int (← ty (← at! j 1)) (← int (← at! j 2))
-  | "f" => return .float (← ty (← at! j 1)) (← nat (← at! j 2))
-  | "null" => return .null (← ty (← at! j 1))
-  | "undef" => return .undef (← ty (← at! j 1))
-  | "poison" => return .poison (← ty (← at! j 1))
-  | "zero" => return .zero (← ty (← at! j 1))
-  | "agg" => return .agg (← ty (← at! j 1)) ((← (← arr (← at! j 2)).mapM value).toList)
-  | "gep" => do
-      let e := ConstExpr.gep (← ty (← at! j 2)) (← (← at! j 3).getBool?) (← value (← at! j 4))
-        ((← (← arr (← at! j 5)).mapM value).toList)
-      return .cexpr (← ty (← at! j 1)) e
-  | "cast" => return .cexpr (← ty (← at! j 1)) (.cast (← str (← at! j 2)) (← value (← at! j 3)))
-  | "bin" => do
-      let some op := binop? (← str (← at! j 2)) | throw "constant expression opcode"
-      let fl := (← (← arr (← at! j 3)).mapM str).toList
-      let e := ConstExpr.bin op fl (← value (← at! j 4)) (← value (← at! j 5))
-      return .cexpr (← ty (← at! j 1)) e
-  | "icmp" => do
-      let e := ConstExpr.icmp (← icmp (← str (← at! j 2))) (← value (← at! j 3)) (← value (← at! j 4))
-      return .cexpr (← ty (← at! j 1)) e
-  | "fcmp" => do
-      let e := ConstExpr.fcmp (← fcmp (← str (← at! j 2))) (← value (← at! j 3)) (← value (← at! j 4))
-      return .cexpr (← ty (← at! j 1)) e
-  | "select" => do
-      let e := ConstExpr.select (← value (← at! j 2)) (← value (← at! j 3)) (← value (← at! j 4))
-      return .cexpr (← ty (← at! j 1)) e
-  | "mdv" => return .md (← str (← at! j 1))
-  | t => throw s!"value tag {t}"
+private def valueAux (fuel : Nat) (j : Json) : M Value := do
+  match fuel with
+  | 0 => throw "value nesting depth exceeded"
+  | fuel + 1 =>
+    let tag ← str (← at! j 0)
+    match tag with
+    | "l" => return .local (← str (← at! j 1)) (← ty (← at! j 2))
+    | "g" => return .global (← str (← at! j 1)) (← ty (← at! j 2))
+    | "i" => return .int (← ty (← at! j 1)) (← int (← at! j 2))
+    | "f" => return .float (← ty (← at! j 1)) (← nat (← at! j 2))
+    | "null" => return .null (← ty (← at! j 1))
+    | "undef" => return .undef (← ty (← at! j 1))
+    | "poison" => return .poison (← ty (← at! j 1))
+    | "zero" => return .zero (← ty (← at! j 1))
+    | "agg" => return .agg (← ty (← at! j 1)) ((← (← arr (← at! j 2)).mapM (valueAux fuel)).toList)
+    | "gep" => do
+        let e := ConstExpr.gep (← ty (← at! j 2)) (← (← at! j 3).getBool?) (← valueAux fuel (← at! j 4))
+          ((← (← arr (← at! j 5)).mapM (valueAux fuel)).toList)
+        return .cexpr (← ty (← at! j 1)) e
+    | "cast" => return .cexpr (← ty (← at! j 1)) (.cast (← str (← at! j 2)) (← valueAux fuel (← at! j 3)))
+    | "bin" => do
+        let some op := binop? (← str (← at! j 2)) | throw "constant expression opcode"
+        let fl := (← (← arr (← at! j 3)).mapM str).toList
+        let e := ConstExpr.bin op fl (← valueAux fuel (← at! j 4)) (← valueAux fuel (← at! j 5))
+        return .cexpr (← ty (← at! j 1)) e
+    | "icmp" => do
+        let e := ConstExpr.icmp (← icmp (← str (← at! j 2))) (← valueAux fuel (← at! j 3)) (← valueAux fuel (← at! j 4))
+        return .cexpr (← ty (← at! j 1)) e
+    | "fcmp" => do
+        let e := ConstExpr.fcmp (← fcmp (← str (← at! j 2))) (← valueAux fuel (← at! j 3)) (← valueAux fuel (← at! j 4))
+        return .cexpr (← ty (← at! j 1)) e
+    | "select" => do
+        let e := ConstExpr.select (← valueAux fuel (← at! j 2)) (← valueAux fuel (← at! j 3)) (← valueAux fuel (← at! j 4))
+        return .cexpr (← ty (← at! j 1)) e
+    | "mdv" => return .md (← str (← at! j 1))
+    | t => throw s!"value tag {t}"
+
+def value (j : Json) : M Value := valueAux 10000 j
 
 def rmw : String → M RmwOp
   | "xchg" => pure .xchg | "add" => pure .add | "sub" => pure .sub | "and" => pure .and

@@ -171,13 +171,19 @@ def birthOp (op : POp) (callFlags : Flags := []) : Option (String × String × O
       | _ => none, name.startsWith "air.fast_" || hasFastMathFlag callFlags)
   | _ => none
 
+private def nonfiniteAux (fuel : Nat) (v : Val) : Bool :=
+  match fuel with
+  | 0 => false
+  | fuel + 1 =>
+    match v with
+    | .flt k b => match decodeK k b with
+      | .num _ => false
+      | _ => true
+    | .vec es => es.any (nonfiniteAux fuel)
+    | _ => false
+
 /-- A NaN or infinite float lane (`diffexec._nonfinite`). -/
-partial def nonfinite : Val → Bool
-  | .flt k b => match decodeK k b with
-    | .num _ => false
-    | _ => true
-  | .vec es => es.any nonfinite
-  | _ => false
+def nonfinite (v : Val) : Bool := nonfiniteAux 10000 v
 
 /-- Record a birth at the step's line. -/
 def G.birth (g : G) (s : Step) (inst callee : String) (kind : Option FKind) (exact : Bool)
@@ -320,13 +326,19 @@ def obs : Obs T G where
 
 /-! ## Output -/
 
+private def valJsonAux (fuel : Nat) (v : Val) : Json :=
+  match fuel with
+  | 0 => .null
+  | fuel + 1 =>
+    match v with
+    | .flt k b => Json.arr #["f", (toF64 k b).toBits.toNat]
+    | .int _ b => Json.arr #["i", b.toNat]
+    | .vec es => Json.arr (es.map (valJsonAux fuel))
+    | _ => .null
+
 /-- A register value: `["f", binary64 bits]` for a float lane, `["i", bits]` for an integer
 lane, a list for a vector, null for anything else. -/
-partial def valJson : Val → Json
-  | .flt k b => Json.arr #["f", (toF64 k b).toBits.toNat]
-  | .int _ b => Json.arr #["i", b.toNat]
-  | .vec es => Json.arr (es.map valJson)
-  | _ => .null
+def valJson (v : Val) : Json := valJsonAux 10000 v
 
 def kindJson : Option FKind → Json
   | some .float => "float" | some .half => "half" | some .bfloat => "bfloat"

@@ -870,21 +870,25 @@ def pureOperands : Op → Option (List Value)
   | .select c t f => some [c, t, f]
   | _ => none
 
-/-- The region's pure instructions value `v` is computed by, in an order to run them, and the
-registers defined before the region they read (`FnCompiler._chain`); none: another
-instruction of the region. -/
-partial def FnInfo.chain (fi : FnInfo) (defs : Std.HashMap Nat Op) (rr : Array Nat) (v : Value) :
-    Option (Array Nat × Array Nat) :=
-  go v (#[], #[])
-where
-  go (v : Value) (acc : Array Nat × Array Nat) : Option (Array Nat × Array Nat) := do
+private def FnInfo.chainAux (fuel : Nat) (fi : FnInfo) (defs : Std.HashMap Nat Op) (rr : Array Nat)
+    (v : Value) (acc : Array Nat × Array Nat) : Option (Array Nat × Array Nat) := do
+  match fuel with
+  | 0 => none
+  | fuel + 1 =>
     let some r := fi.reg? v | return acc
     if acc.1.contains r || acc.2.contains r then return acc
     if !rr.contains r then return (acc.1, acc.2.push r)
     let xs ← (defs.get? r).bind pureOperands
     if acc.1.size ≥ 1024 then none
-    let (c, l) ← xs.foldlM (fun acc x => go x acc) acc
+    let (c, l) ← xs.foldlM (fun acc x => fi.chainAux fuel defs rr x acc) acc
     return (c.push r, l)
+
+/-- The region's pure instructions value `v` is computed by, in an order to run them, and the
+registers defined before the region they read (`FnCompiler._chain`); none: another
+instruction of the region. -/
+def FnInfo.chain (fi : FnInfo) (defs : Std.HashMap Nat Op) (rr : Array Nat) (v : Value) :
+    Option (Array Nat × Array Nat) :=
+  fi.chainAux 10000 defs rr v (#[], #[])
 
 /-- May-write descriptors of the region of block `bb`'s branch (`FnCompiler.region_writes`). -/
 def FnInfo.regionWrites (fi : FnInfo) (m : Module) (f : Function) (bb : Nat) : Array Desc := Id.run do

@@ -170,23 +170,10 @@ def lazyNext (ot : OT τ) : Yield (OT τ) Mem :=
 /-- The marker of a run stopped by its observer (`Obs.full`). -/
 def fullMark : String := "observer: enough seen"
 
-/-- Run thread `ot` one observed step at a time to its next request. -/
-partial def orun (ot : OT τ) (g : γ) : Yield (OT τ) Mem × γ :=
-  let (ot, g, stopNow) := match ot.pending, ot.gotColl with
-    | some stp, some res =>
-      let (g', oo) := o.collResult g ot.o stp res
-      ({ ot with o := oo, pending := none, gotColl := none }, g', o.full g')
-    | _, _ => (ot, g, false)
-  if stopNow then (.fault (.unsupported fullMark) 0 ot, g) else
-  let th := ot.g
-  if th.spinning then (lift ot none (GroupEval.next (M := Mem) c.ops c.prog c.cd c.cap th), g) else
-  match th.stage with
-  | .run => go ot g
-  | .mload ety n _ [] got =>
-    go { ot with g := GroupEval.resumed th (some (.vec (got ++ Array.replicate (n - got.size) (.undef ety)))) } g
-  | _ => (lift ot none (GroupEval.next (M := Mem) c.ops c.prog c.cd c.cap th), g)
-where
-  go (ot : OT τ) (g : γ) : Yield (OT τ) Mem × γ :=
+private def orunGo (fuel : Nat) (ot : OT τ) (g : γ) : Yield (OT τ) Mem × γ :=
+  match fuel with
+  | 0 => (.fault .budget 0 ot, g)
+  | fuel + 1 =>
     let lim := match ot.g.stepCap with
       | some k => min k c.cap
       | none => c.cap
@@ -231,7 +218,7 @@ where
       let (g, oo) := o.step g ot.o (after t' false)
       let t' := { t' with notes := notes0 ||| t'.notes }
       let ot := { ot with g := { ot.g with t := t', pm := pm' }, o := oo }
-      if o.full g then (.fault (.unsupported fullMark) 0 ot, g) else go ot g
+      if o.full g then (.fault (.unsupported fullMark) 0 ot, g) else orunGo fuel ot g
     | .stop e t' pm' _ =>
       let stp := after t' true
       let (g, oo) := o.step g ot.o stp
@@ -240,7 +227,24 @@ where
       if o.full g then (.fault (.unsupported fullMark) 0 ot, g) else
       match GroupEval.request (M := Mem) c.ops c.cd ot.g e with
       | .inl y => (lift ot (some stp) y, g)
-      | .inr th => go { ot with g := th } g
+      | .inr th => orunGo fuel { ot with g := th } g
+
+/-- Run thread `ot` one observed step at a time to its next request. -/
+def orun (ot : OT τ) (g : γ) : Yield (OT τ) Mem × γ :=
+  let (ot, g, stopNow) := match ot.pending, ot.gotColl with
+    | some stp, some res =>
+      let (g', oo) := o.collResult g ot.o stp res
+      ({ ot with o := oo, pending := none, gotColl := none }, g', o.full g')
+    | _, _ => (ot, g, false)
+  if stopNow then (.fault (.unsupported fullMark) 0 ot, g) else
+  let th := ot.g
+  if th.spinning then (lift ot none (GroupEval.next (M := Mem) c.ops c.prog c.cd c.cap th), g) else
+  let fuel := 2 * c.cap + 64
+  match th.stage with
+  | .run => orunGo c o fuel ot g
+  | .mload ety n _ [] got =>
+    orunGo c o fuel { ot with g := GroupEval.resumed th (some (.vec (got ++ Array.replicate (n - got.size) (.undef ety)))) } g
+  | _ => (lift ot none (GroupEval.next (M := Mem) c.ops c.prog c.cd c.cap th), g)
 
 /-- A fault in words. -/
 def faultText : Fault → String
@@ -429,30 +433,36 @@ def act (st : St τ) (g : γ) (j : Nat) : Except String (St τ × γ) :=
   | .fault f line _ => .error (if line == 0 then faultText f else s!"{faultText f} at line {line}")
   | _ => .error "bad choice"
 
+private def runTgAux (fuel : Nat) (st : St τ) (g : γ) : St τ × γ × Option String :=
+  match fuel with
+  | 0 => (st, g, some "the step budget")
+  | fuel + 1 =>
+    match Group.firstFrom st.ths st.cur with
+    | some j => match act c o st g j with
+      | .ok (st, g) => runTgAux fuel st g
+      | .error w => (st, g, some w)
+    | none =>
+      if let some st := Group.wake lazyNext Concrete.bytes st then runTgAux fuel st g else
+      if st.ths.any (·.isColl) then
+        match nanTensorRun c o st g with
+        | .ok (some (st', g')) =>
+          if o.full g' then (st', g', some fullMark) else runTgAux fuel st' g'
+        | .error w => (st, g, some s!"tensor: {w}")
+        | .ok none =>
+          match Group.fireRound lazyNext st with
+          | .ok st => runTgAux fuel st g
+          | .error (.fault _ _ _ f, st) => (st, g, some s!"collective: {faultText f}")
+          | .error (_, st) => (st, g, some "collective: bad choice")
+      else if st.ths.any (·.isSpin) then (st, g, some "a spin-wait on another threadgroup")
+      else if st.ths.all (·.isDone) then (st, g, none)
+      else match Group.fireBarrier lazyNext st with
+        | .ok st => runTgAux fuel st g
+        | .error (.fault _ _ _ f, st) => (st, g, some s!"barrier: {faultText f}")
+        | .error (_, st) => (st, g, some "barrier: bad choice")
+
 /-- Run a threadgroup to its end (`Machine.run_tg`); the reason when the run stops early. -/
-partial def runTg (st : St τ) (g : γ) : St τ × γ × Option String :=
-  match Group.firstFrom st.ths st.cur with
-  | some j => match act c o st g j with
-    | .ok (st, g) => runTg st g
-    | .error w => (st, g, some w)
-  | none =>
-    if let some st := Group.wake lazyNext Concrete.bytes st then runTg st g else
-    if st.ths.any (·.isColl) then
-      match nanTensorRun c o st g with
-      | .ok (some (st', g')) =>
-        if o.full g' then (st', g', some fullMark) else runTg st' g'
-      | .error w => (st, g, some s!"tensor: {w}")
-      | .ok none =>
-        match Group.fireRound lazyNext st with
-        | .ok st => runTg st g
-        | .error (.fault _ _ _ f, st) => (st, g, some s!"collective: {faultText f}")
-        | .error (_, st) => (st, g, some "collective: bad choice")
-    else if st.ths.any (·.isSpin) then (st, g, some "a spin-wait on another threadgroup")
-    else if st.ths.all (·.isDone) then (st, g, none)
-    else match Group.fireBarrier lazyNext st with
-      | .ok st => runTg st g
-      | .error (.fault _ _ _ f, st) => (st, g, some s!"barrier: {faultText f}")
-      | .error (_, st) => (st, g, some "barrier: bad choice")
+def runTg (st : St τ) (g : γ) : St τ × γ × Option String :=
+  runTgAux c o 100000000 st g
 
 /-- What a run gives: the observer's state, and why the run stopped early (`none`: it ran every
 threadgroup to its end; `fullMark`: the observer had seen enough). -/

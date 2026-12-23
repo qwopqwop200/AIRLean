@@ -113,72 +113,82 @@ def syms : List String :=
   ["..", "<<", ">>", "<=", ">=", "==", "!=", "&&", "||", "+", "-", "*", "/", "%", "&", "|", "^",
    "~", "!", "<", ">", "?", ":", "(", ")", "[", "]", ",", "="]
 
-partial def tokenize (s : String) : Except String (Array Tok) :=
-  go s.toList #[]
-where
-  scanExpTail : List Char → List Char × List Char
-    | e :: sgn :: r =>
-      if (e == 'e' || e == 'E') && (sgn == '+' || sgn == '-') then
-        let (ed, r') := r.span fun ch => ch.isAlphanum || ch == '_'
-        (e :: sgn :: ed, r')
-      else
-        (e :: sgn :: r).span fun ch => ch.isAlphanum || ch == '_'
-    | r => r.span fun ch => ch.isAlphanum || ch == '_'
-  go : List Char → Array Tok → Except String (Array Tok)
-    | [], acc => .ok acc
-    | c :: cs, acc =>
-      if c.isWhitespace then go cs acc
-      else if c == '#' then .ok acc
-      else if c.isDigit then
-        match c :: cs with
-        | '0' :: x :: rest =>
-          if x == 'x' || x == 'X' then
-            let (hx, rest') := rest.span fun d => d.isAlphanum || d == '_'
-            let t := String.ofList ('0' :: x :: hx)
-            if hx.isEmpty then .error s!"bad number {t}"
-            else
-              let v := hx.foldl (fun a ch => a.bind fun a =>
-                if ch.isDigit then some (16 * a + (ch.toNat - '0'.toNat))
-                else if 'a' ≤ ch ∧ ch ≤ 'f' then some (16 * a + (ch.toNat - 'a'.toNat + 10))
-                else if 'A' ≤ ch ∧ ch ≤ 'F' then some (16 * a + (ch.toNat - 'A'.toNat + 10))
-                else none) (some 0)
-              match v with
-              | some v => go rest' (acc.push (.num v))
-              | none => .error s!"bad number {t}"
+private def scanExpTail : List Char → List Char × List Char
+  | e :: sgn :: r =>
+    if (e == 'e' || e == 'E') && (sgn == '+' || sgn == '-') then
+      let (ed, r') := r.span fun ch => ch.isAlphanum || ch == '_'
+      (e :: sgn :: ed, r')
+    else
+      (e :: sgn :: r).span fun ch => ch.isAlphanum || ch == '_'
+  | r => r.span fun ch => ch.isAlphanum || ch == '_'
+
+private def tokenizeNum (ds : List Char) : Except String Tok :=
+  let t := String.ofList ds
+  let v := if t.endsWith "f" then none else t.toNat?
+  match v with
+  | some v => .ok (.num v)
+  | none =>
+    -- `1f`, `2e3`, `2E3`, `1e-3`: float literals without a point
+    if t.endsWith "f" || t.contains 'e' || t.contains 'E' then .ok (.flit t)
+    else .error s!"bad number {t}"
+
+private def tokenizeDec (cs : List Char) : Except String (Tok × List Char) :=
+  let (intDs, r0) := cs.span Char.isDigit
+  -- a float literal: digits '.' digit ... (not the range `..`)
+  match r0 with
+  | '.' :: d :: r1 =>
+    if d.isDigit then
+      let (fd, r2) := (d :: r1).span Char.isDigit
+      let (exp, r3) := scanExpTail r2
+      .ok (.flit (String.ofList (intDs ++ '.' :: (fd ++ exp))), r3)
+    else
+      (·, r0) <$> tokenizeNum intDs
+  | _ =>
+    let (exp, r1) := scanExpTail r0
+    if exp.isEmpty then (·, r0) <$> tokenizeNum intDs
+    else (·, r1) <$> tokenizeNum (intDs ++ exp)
+
+private def tokenizeGo : Nat → List Char → Array Tok → Except String (Array Tok)
+  | 0, _, _ => .error "spec tokenizer limit exceeded"
+  | _, [], acc => .ok acc
+  | fuel + 1, c :: cs, acc =>
+    if c.isWhitespace then tokenizeGo fuel cs acc
+    else if c == '#' then .ok acc
+    else if c.isDigit then
+      match c :: cs with
+      | '0' :: x :: rest =>
+        if x == 'x' || x == 'X' then
+          let (hx, rest') := rest.span fun d => d.isAlphanum || d == '_'
+          let t := String.ofList ('0' :: x :: hx)
+          if hx.isEmpty then .error s!"bad number {t}"
           else
-            scanDec (c :: cs) acc
-        | _ => scanDec (c :: cs) acc
-      else if c.isAlpha || c == '_' then
-        let (ds, rest) := (c :: cs).span fun d => d.isAlphanum || d == '_'
-        go rest (acc.push (.id (String.ofList ds)))
-      else
-        match syms.find? fun t => (c :: cs).take t.length == t.toList with
-        | some t => go ((c :: cs).drop t.length) (acc.push (.sym t))
-        | none => .error s!"unexpected character '{c}'"
-  scanDec (cs : List Char) (acc : Array Tok) : Except String (Array Tok) :=
-    let (intDs, r0) := cs.span Char.isDigit
-    -- a float literal: digits '.' digit ... (not the range `..`)
-    match r0 with
-    | '.' :: d :: r1 =>
-      if d.isDigit then
-        let (fd, r2) := (d :: r1).span Char.isDigit
-        let (exp, r3) := scanExpTail r2
-        go r3 (acc.push (.flit (String.ofList (intDs ++ '.' :: (fd ++ exp)))))
-      else
-        num intDs r0 acc
-    | _ =>
-      let (exp, r1) := scanExpTail r0
-      if exp.isEmpty then num intDs r0 acc
-      else num (intDs ++ exp) r1 acc
-  num (ds : List Char) (rest : List Char) (acc : Array Tok) : Except String (Array Tok) :=
-    let t := String.ofList ds
-    let v := if t.endsWith "f" then none else t.toNat?
-    match v with
-    | some v => go rest (acc.push (.num v))
-    | none =>
-      -- `1f`, `2e3`, `2E3`, `1e-3`: float literals without a point
-      if t.endsWith "f" || t.contains 'e' || t.contains 'E' then go rest (acc.push (.flit t))
-      else .error s!"bad number {t}"
+            let v := hx.foldl (fun a ch => a.bind fun a =>
+              if ch.isDigit then some (16 * a + (ch.toNat - '0'.toNat))
+              else if 'a' ≤ ch ∧ ch ≤ 'f' then some (16 * a + (ch.toNat - 'a'.toNat + 10))
+              else if 'A' ≤ ch ∧ ch ≤ 'F' then some (16 * a + (ch.toNat - 'A'.toNat + 10))
+              else none) (some 0)
+            match v with
+            | some v => tokenizeGo fuel rest' (acc.push (.num v))
+            | none => .error s!"bad number {t}"
+        else
+          match tokenizeDec (c :: cs) with
+          | .ok (tok, rest') => tokenizeGo fuel rest' (acc.push tok)
+          | .error e => .error e
+      | _ =>
+        match tokenizeDec (c :: cs) with
+        | .ok (tok, rest') => tokenizeGo fuel rest' (acc.push tok)
+        | .error e => .error e
+    else if c.isAlpha || c == '_' then
+      let (ds, rest) := (c :: cs).span fun d => d.isAlphanum || d == '_'
+      tokenizeGo fuel rest (acc.push (.id (String.ofList ds)))
+    else
+      match syms.find? fun t => (c :: cs).take t.length == t.toList with
+      | some t => tokenizeGo fuel ((c :: cs).drop t.length) (acc.push (.sym t))
+      | none => .error s!"unexpected character '{c}'"
+
+def tokenize (s : String) : Except String (Array Tok) :=
+  let cs := s.toList
+  tokenizeGo (cs.length + 1) cs #[]
 
 abbrev P := StateT (List Tok) (Except String)
 
@@ -199,77 +209,101 @@ def levels : List (List String) :=
    ["+", "-"], ["*", "/", "%"]]
 
 mutual
-partial def pExpr : P Ex := do
-  let c ← pBin levels
-  match ← peek with
-  | some (.sym "?") =>
-    advance
-    let a ← pExpr
-    expectSym ":"
-    let b ← pExpr
-    pure (.cond c a b)
-  | _ => pure c
+private def pExprAux (fuel : Nat) : P Ex := do
+  match fuel with
+  | 0 => throw "expression nesting depth exceeded"
+  | fuel + 1 =>
+    let c ← pBinAux fuel levels
+    match ← peek with
+    | some (.sym "?") =>
+      advance
+      let a ← pExprAux fuel
+      expectSym ":"
+      let b ← pExprAux fuel
+      pure (.cond c a b)
+    | _ => pure c
 
-partial def pBin : List (List String) → P Ex
-  | [] => pUnary
-  | ops :: rest => do
-    let mut l ← pBin rest
+private def pBinAux (fuel : Nat) (lvls : List (List String)) : P Ex := do
+  match fuel with
+  | 0 => throw "expression nesting depth exceeded"
+  | fuel + 1 =>
+    match lvls with
+    | [] => pUnaryAux fuel
+    | ops :: rest =>
+      let mut l ← pBinAux fuel rest
+      repeat
+        match ← peek with
+        | some (.sym s) =>
+          if ops.contains s then
+            advance
+            let r ← pBinAux fuel rest
+            l := .bin s l r
+          else break
+        | _ => break
+      pure l
+
+private def pUnaryAux (fuel : Nat) : P Ex := do
+  match fuel with
+  | 0 => throw "expression nesting depth exceeded"
+  | fuel + 1 =>
+    match ← peek with
+    | some (.sym "-") => advance; pure (.un "-" (← pUnaryAux fuel))
+    | some (.sym "!") => advance; pure (.un "!" (← pUnaryAux fuel))
+    | some (.sym "~") => advance; pure (.un "~" (← pUnaryAux fuel))
+    | _ => pPrimaryAux fuel
+
+private def pArgsAux (fuel : Nat) : P (List Ex) := do
+  match fuel with
+  | 0 => throw "expression nesting depth exceeded"
+  | fuel + 1 =>
+    expectSym "("
+    if (← peek) == some (.sym ")") then advance; return []
+    let mut xs := [← pExprAux fuel]
     repeat
       match ← peek with
-      | some (.sym s) =>
-        if ops.contains s then
-          advance
-          let r ← pBin rest
-          l := .bin s l r
-        else break
+      | some (.sym ",") => advance; xs := xs ++ [← pExprAux fuel]
       | _ => break
-    pure l
-
-partial def pUnary : P Ex := do
-  match ← peek with
-  | some (.sym "-") => advance; pure (.un "-" (← pUnary))
-  | some (.sym "!") => advance; pure (.un "!" (← pUnary))
-  | some (.sym "~") => advance; pure (.un "~" (← pUnary))
-  | _ => pPrimary
-
-partial def pArgs : P (List Ex) := do
-  expectSym "("
-  if (← peek) == some (.sym ")") then advance; return []
-  let mut xs := [← pExpr]
-  repeat
-    match ← peek with
-    | some (.sym ",") => advance; xs := xs ++ [← pExpr]
-    | _ => break
-  expectSym ")"
-  pure xs
-
-partial def pPrimary : P Ex := do
-  match ← peek with
-  | some (.num n) => advance; pure (.num n)
-  | some (.flit s) => advance; pure (.flit s)
-  | some (.sym "(") =>
-    advance
-    let e ← pExpr
     expectSym ")"
-    pure e
-  | some (.id s) =>
-    advance
+    pure xs
+
+private def pPrimaryAux (fuel : Nat) : P Ex := do
+  match fuel with
+  | 0 => throw "expression nesting depth exceeded"
+  | fuel + 1 =>
     match ← peek with
-    | some (.sym "[") =>
-      advance
-      let i ← pExpr
-      expectSym "]"
-      pure (.index s i)
+    | some (.num n) => advance; pure (.num n)
+    | some (.flit s) => advance; pure (.flit s)
     | some (.sym "(") =>
-      let args ← pArgs
-      if s == "old" then
-        match args with
-        | [e] => pure (.old e)
-        | _ => throw "old takes one argument"
-      else pure (.call s args)
-    | _ => pure (.var s)
-  | _ => throw "expected an expression"
+      advance
+      let e ← pExprAux fuel
+      expectSym ")"
+      pure e
+    | some (.id s) =>
+      advance
+      match ← peek with
+      | some (.sym "[") =>
+        advance
+        let i ← pExprAux fuel
+        expectSym "]"
+        pure (.index s i)
+      | some (.sym "(") =>
+        let args ← pArgsAux fuel
+        if s == "old" then
+          match args with
+          | [e] => pure (.old e)
+          | _ => throw "old takes one argument"
+        else pure (.call s args)
+      | _ => pure (.var s)
+    | _ => throw "expected an expression"
 end
+
+private def pFuel : P Nat := do pure (((← get).length + 1) * 16 + 64)
+
+def pExpr : P Ex := do pExprAux (← pFuel)
+def pBin (lvls : List (List String)) : P Ex := do pBinAux (← pFuel) lvls
+def pUnary : P Ex := do pUnaryAux (← pFuel)
+def pArgs : P (List Ex) := do pArgsAux (← pFuel)
+def pPrimary : P Ex := do pPrimaryAux (← pFuel)
 
 def runP {α : Type} (p : P α) (toks : Array Tok) : Except String α := do
   let (a, rest) ← p.run toks.toList
@@ -286,20 +320,26 @@ def parseDim (ws : List String) : Except String Dim3 := do
   | [x, y, z] => pure ⟨x, y, z⟩
   | _ => throw "expected 1 to 3 dimensions"
 
+private def pCondAux (fuel : Nat) : P (List (String × Ex × Ex) × Ex) := do
+  match fuel with
+  | 0 => throw "too many nested for clauses"
+  | fuel + 1 =>
+    match ← peek with
+    | some (.id "for") =>
+      advance
+      let v ← ident
+      unless (← ident) == "in" do throw "expected 'in'"
+      let lo ← pExpr
+      expectSym ".."
+      let hi ← pExpr
+      expectSym ":"
+      let (ls, b) ← pCondAux fuel
+      pure ((v, lo, hi) :: ls, b)
+    | _ => pure ([], ← pExpr)
+
 /-- `for v in lo..hi: body` (any number of `for`s), or `body`. -/
-partial def pCond : P (List (String × Ex × Ex) × Ex) := do
-  match ← peek with
-  | some (.id "for") =>
-    advance
-    let v ← ident
-    unless (← ident) == "in" do throw "expected 'in'"
-    let lo ← pExpr
-    expectSym ".."
-    let hi ← pExpr
-    expectSym ":"
-    let (ls, b) ← pCond
-    pure ((v, lo, hi) :: ls, b)
-  | _ => pure ([], ← pExpr)
+def pCond : P (List (String × Ex × Ex) × Ex) := do
+  pCondAux ((← get).length + 1)
 
 def parseSpec (text : String) : Except String Spec := do
   let mut s : Spec := {}
@@ -526,170 +566,180 @@ def castTo (E : Env) (to : STy) (x : TV) : DM TV := do
     else pure ⟨to, ← dm (·.opaque (.fptrunc k ko E.ftz) x.a)⟩
   | _, _ => fail s!"no conversion from {x.ty.name} to {to.name}"
 
-/-- The value of a spec expression. -/
-partial def elabE (E : Env) (e : Ex) : DM TV := do
-  match e with
-  | .num n =>
-    if n ≥ 2 ^ 64 then fail s!"{n} does not fit 64 bits"
-    pure (constTV (if n < 2 ^ 32 then .int 32 false else .int 64 false) n)
-  | .flit s => match floatLit .float s with
-    | some b => pure (constTV (.flt .float) b)
-    | none => fail s!"bad float literal {s}"
-  | .var x =>
-    match E.vars.lookup x with
-    | some (ty, v) => pure (constTV ty v)
-    | none => elabE E (.index x (.num 0))
-  | .index b i =>
-    let buf ← lookup E b
-    let some (as, al) := E.allocOf b | fail s!"buffer {b} is not bound"
-    let iv ← elabE E i
-    let .int w _ := iv.ty | fail "an index must be an integer"
-    let sz := buf.ty.size
-    match iv.a with
-    | .imm j =>
-      if j ≥ buf.count then return constTV buf.ty 0
-      ofRaw buf.ty (← rawElem E buf.ty { space := as, alloc := al, off := j * sz })
-    | x =>
-      -- every element, 0 past the end (the shape of a load at a computed index, `explore`)
-      let mut acc : Arg := .imm 0
-      for jj in [0:buf.count] do
-        let j := buf.count - 1 - jj
-        if j ≥ 2 ^ w then continue
-        let v ← rawElem E buf.ty { space := as, alloc := al, off := j * sz }
-        let hit ← dm (·.eq w x (.imm j))
-        acc ← dm (·.ite (8 * sz) hit v acc)
-      ofRaw buf.ty acc
-  | .old x => elabE { E with final := false } x
-  | .un op x =>
-    if isLit e then
-      match x with
-      | .flit s =>
-        match literalAs (.flt .float) e with
-        | some v => return v
-        | none => fail s!"bad float literal -{s}"
-      | _ => pure ()
-    let v ← elabE E x
-    match op, v.ty with
-    | "-", .int w _ => pure ⟨v.ty, ← dm (·.un .neg w v.a)⟩
-    | "-", .flt k => pure ⟨v.ty, ← dm (FloatBV.opq · (.fneg k) v.a)⟩
-    | "~", .int w _ => pure ⟨v.ty, ← dm (·.un .not w v.a)⟩
-    | "!", .bool => pure ⟨.bool, ← dm (·.not1 v.a)⟩
-    | _, _ => fail s!"operator {op} on {v.ty.name}"
-  | .bin op x y =>
-    let (a, b) ← pair E x y
-    match op with
-    | "&&" | "||" =>
-      unless a.ty == .bool && b.ty == .bool do fail s!"{op} on non-truth values"
-      pure ⟨.bool, ← dm (if op == "&&" then (·.and1 a.a b.a) else (·.or1 a.a b.a))⟩
-    | "==" | "!=" =>
-      let eq ← dm (·.eq a.ty.width a.a b.a)
-      if op == "==" then pure ⟨.bool, eq⟩ else pure ⟨.bool, ← dm (·.not1 eq)⟩
-    | "<" | "<=" | ">" | ">=" =>
-      match a.ty with
-      | .int w s =>
-        let (o, l, r) := match op with
-          | "<" => (if s then Symb.Op.slt else .ult, a.a, b.a)
-          | "<=" => (if s then Symb.Op.sle else .ule, a.a, b.a)
-          | ">" => (if s then Symb.Op.slt else .ult, b.a, a.a)
-          | _ => (if s then Symb.Op.sle else .ule, b.a, a.a)
-        pure ⟨.bool, ← dm (·.cmp o w l r)⟩
-      | .flt k => pure ⟨.bool, ← dm (FloatBV.opq · (.fcmp (fltCmp op).get! k E.ftz) a.a b.a)⟩
-      | .bool => fail s!"{op} on truth values"
-    | _ =>
-      match a.ty with
-      | .int w s =>
-        let some o := intOp op s | fail s!"operator {op} on integers"
-        pure ⟨a.ty, ← dm (·.bin o w a.a b.a)⟩
-      | .flt k =>
-        let some f := fltOp op | fail s!"operator {op} on floats"
-        pure ⟨a.ty, ← dm (·.opaque (.fbin f k E.ftz) a.a b.a)⟩
-      | .bool => fail s!"operator {op} on truth values"
-  | .cond c x y =>
-    let cv ← elabE E c
-    unless cv.ty == .bool do fail "a condition must be a truth value"
-    let (a, b) ← pair E x y
-    pure ⟨a.ty, ← dm (·.ite a.ty.width cv.a a.a b.a)⟩
-  | .call f args =>
-    match f, args with
-    | "sum", [.var k, lo, hi, body] =>
-      let lo ← natOf E lo
-      let hi ← natOf E hi
-      let mut acc : Option TV := none
-      for j in [lo:hi] do
-        let jty : STy := if j < 2 ^ 32 then .int 32 false else .int 64 false
-        let v ← elabE { E with vars := (k, jty, j) :: E.vars } body
-        acc ← match acc, v.ty with
-          | _, .bool => fail "sum of truth values"
-          | none, _ => pure (some v)
-          | some s, .int w _ =>
-            unless s.ty == v.ty do fail s!"sum terms have different types: {s.ty.name} and {v.ty.name}"
-            pure (some ⟨s.ty, ← dm (·.bin .add w s.a v.a)⟩)
-          | some s, .flt k =>
-            unless s.ty == v.ty do fail s!"sum terms have different types: {s.ty.name} and {v.ty.name}"
-            pure (some ⟨s.ty, ← dm (·.opaque (.fbin .add k E.ftz) s.a v.a)⟩)
-      match acc with
-      | some s => pure s
-      | none => pure (constTV (.int 32 false) 0)
-    | "fma", [x, y, z] =>
-      let a ← elabE E x
-      let .flt k := a.ty | fail "fma of non-floats"
-      let b ← elabAs E a.ty y
-      let c ← elabAs E a.ty z
-      pure ⟨a.ty, ← dm (·.opaque (.fma k E.ftz) a.a b.a c.a)⟩
-    | "min", [x, y] | "max", [x, y] =>
-      let (a, b) ← pair E x y
-      let .int w s := a.ty | fail s!"{f} of non-integers"
-      let lt ← dm (·.cmp (if s then .slt else .ult) w a.a b.a)
-      pure ⟨a.ty, ← dm (if f == "min" then (·.ite w lt a.a b.a) else (·.ite w lt b.a a.a))⟩
-    | "select", [c, x, y] => elabE E (.cond c x y)
-    | "fabs", [x] =>
-      let a ← elabE E x
-      let .flt k := a.ty | fail "fabs of a non-float"
-      pure ⟨a.ty, ← dm (FloatBV.opq · (.fabs k) a.a)⟩
-    | "fmin", [x, y] | "fmax", [x, y] =>
-      let (a, b) ← pair E x y
-      let .flt k := a.ty | fail s!"{f} of non-floats"
-      pure ⟨a.ty, ← dm (FloatBV.opq · (.fminmax (f == "fmax") k E.ftz) a.a b.a)⟩
-    | "floor", [x] | "ceil", [x] | "trunc", [x] | "rint", [x] | "round", [x] =>
-      let a ← elabE E x
-      let .flt k := a.ty | fail s!"{f} of a non-float"
-      pure ⟨a.ty, ← dm (·.opaque (.fround (Float.rmodeOf f) false k E.ftz) a.a)⟩
-    | "saturate", [x] =>
-      let a ← elabE E x
-      let .flt k := a.ty | fail "saturate of a non-float"
-      pure ⟨a.ty, ← dm (FloatBV.opq · (.fsat k E.ftz) a.a)⟩
-    | "sqrt", [x] =>
-      let a ← elabE E x
-      let .flt k := a.ty | fail "sqrt of a non-float"
-      pure ⟨a.ty, ← dm (·.opaque (.fsqrt k E.ftz) a.a)⟩
-    | "bits", [x] =>
-      let a ← elabE E x
-      let .flt k := a.ty | fail "bits of a non-float"
-      pure ⟨.int k.bits false, a.a⟩
-    | t, [x] =>
-      match STy.parse t with
-      | some to =>
-        if isLit x then
-          match literalAs to x with
+mutual
+private def elabEAux (fuel : Nat) (E : Env) (e : Ex) : DM TV := do
+  match fuel with
+  | 0 => fail "expression evaluation depth exceeded"
+  | fuel + 1 =>
+    match e with
+    | .num n =>
+      if n ≥ 2 ^ 64 then fail s!"{n} does not fit 64 bits"
+      pure (constTV (if n < 2 ^ 32 then .int 32 false else .int 64 false) n)
+    | .flit s => match floatLit .float s with
+      | some b => pure (constTV (.flt .float) b)
+      | none => fail s!"bad float literal {s}"
+    | .var x =>
+      match E.vars.lookup x with
+      | some (ty, v) => pure (constTV ty v)
+      | none => elabEAux fuel E (.index x (.num 0))
+    | .index b i =>
+      let buf ← lookup E b
+      let some (as, al) := E.allocOf b | fail s!"buffer {b} is not bound"
+      let iv ← elabEAux fuel E i
+      let .int w _ := iv.ty | fail "an index must be an integer"
+      let sz := buf.ty.size
+      match iv.a with
+      | .imm j =>
+        if j ≥ buf.count then return constTV buf.ty 0
+        ofRaw buf.ty (← rawElem E buf.ty { space := as, alloc := al, off := j * sz })
+      | x =>
+        -- every element, 0 past the end (the shape of a load at a computed index, `explore`)
+        let mut acc : Arg := .imm 0
+        for jj in [0:buf.count] do
+          let j := buf.count - 1 - jj
+          if j ≥ 2 ^ w then continue
+          let v ← rawElem E buf.ty { space := as, alloc := al, off := j * sz }
+          let hit ← dm (·.eq w x (.imm j))
+          acc ← dm (·.ite (8 * sz) hit v acc)
+        ofRaw buf.ty acc
+    | .old x => elabEAux fuel { E with final := false } x
+    | .un op x =>
+      if isLit e then
+        match x with
+        | .flit s =>
+          match literalAs (.flt .float) e with
           | some v => return v
-          | none => pure ()
-        castTo E to (← elabE E x)
-      | none => fail s!"unknown function {f}"
-    | _, _ => fail s!"unknown function {f} with {args.length} arguments"
-where
-  /-- Two operands of one type: a literal takes the other's type. -/
-  pair (E : Env) (x y : Ex) : DM (TV × TV) := do
+          | none => fail s!"bad float literal -{s}"
+        | _ => pure ()
+      let v ← elabEAux fuel E x
+      match op, v.ty with
+      | "-", .int w _ => pure ⟨v.ty, ← dm (·.un .neg w v.a)⟩
+      | "-", .flt k => pure ⟨v.ty, ← dm (FloatBV.opq · (.fneg k) v.a)⟩
+      | "~", .int w _ => pure ⟨v.ty, ← dm (·.un .not w v.a)⟩
+      | "!", .bool => pure ⟨.bool, ← dm (·.not1 v.a)⟩
+      | _, _ => fail s!"operator {op} on {v.ty.name}"
+    | .bin op x y =>
+      let (a, b) ← elabEPairAux fuel E x y
+      match op with
+      | "&&" | "||" =>
+        unless a.ty == .bool && b.ty == .bool do fail s!"{op} on non-truth values"
+        pure ⟨.bool, ← dm (if op == "&&" then (·.and1 a.a b.a) else (·.or1 a.a b.a))⟩
+      | "==" | "!=" =>
+        let eq ← dm (·.eq a.ty.width a.a b.a)
+        if op == "==" then pure ⟨.bool, eq⟩ else pure ⟨.bool, ← dm (·.not1 eq)⟩
+      | "<" | "<=" | ">" | ">=" =>
+        match a.ty with
+        | .int w s =>
+          let (o, l, r) := match op with
+            | "<" => (if s then Symb.Op.slt else .ult, a.a, b.a)
+            | "<=" => (if s then Symb.Op.sle else .ule, a.a, b.a)
+            | ">" => (if s then Symb.Op.slt else .ult, b.a, a.a)
+            | _ => (if s then Symb.Op.sle else .ule, b.a, a.a)
+          pure ⟨.bool, ← dm (·.cmp o w l r)⟩
+        | .flt k => pure ⟨.bool, ← dm (FloatBV.opq · (.fcmp (fltCmp op).get! k E.ftz) a.a b.a)⟩
+        | .bool => fail s!"{op} on truth values"
+      | _ =>
+        match a.ty with
+        | .int w s =>
+          let some o := intOp op s | fail s!"operator {op} on integers"
+          pure ⟨a.ty, ← dm (·.bin o w a.a b.a)⟩
+        | .flt k =>
+          let some f := fltOp op | fail s!"operator {op} on floats"
+          pure ⟨a.ty, ← dm (·.opaque (.fbin f k E.ftz) a.a b.a)⟩
+        | .bool => fail s!"operator {op} on truth values"
+    | .cond c x y =>
+      let cv ← elabEAux fuel E c
+      unless cv.ty == .bool do fail "a condition must be a truth value"
+      let (a, b) ← elabEPairAux fuel E x y
+      pure ⟨a.ty, ← dm (·.ite a.ty.width cv.a a.a b.a)⟩
+    | .call f args =>
+      match f, args with
+      | "sum", [.var k, lo, hi, body] =>
+        let lo ← elabENatOfAux fuel E lo
+        let hi ← elabENatOfAux fuel E hi
+        let mut acc : Option TV := none
+        for j in [lo:hi] do
+          let jty : STy := if j < 2 ^ 32 then .int 32 false else .int 64 false
+          let v ← elabEAux fuel { E with vars := (k, jty, j) :: E.vars } body
+          acc ← match acc, v.ty with
+            | _, .bool => fail "sum of truth values"
+            | none, _ => pure (some v)
+            | some s, .int w _ =>
+              unless s.ty == v.ty do fail s!"sum terms have different types: {s.ty.name} and {v.ty.name}"
+              pure (some ⟨s.ty, ← dm (·.bin .add w s.a v.a)⟩)
+            | some s, .flt k =>
+              unless s.ty == v.ty do fail s!"sum terms have different types: {s.ty.name} and {v.ty.name}"
+              pure (some ⟨s.ty, ← dm (·.opaque (.fbin .add k E.ftz) s.a v.a)⟩)
+        match acc with
+        | some s => pure s
+        | none => pure (constTV (.int 32 false) 0)
+      | "fma", [x, y, z] =>
+        let a ← elabEAux fuel E x
+        let .flt k := a.ty | fail "fma of non-floats"
+        let b ← elabEAsAux fuel E a.ty y
+        let c ← elabEAsAux fuel E a.ty z
+        pure ⟨a.ty, ← dm (·.opaque (.fma k E.ftz) a.a b.a c.a)⟩
+      | "min", [x, y] | "max", [x, y] =>
+        let (a, b) ← elabEPairAux fuel E x y
+        let .int w s := a.ty | fail s!"{f} of non-integers"
+        let lt ← dm (·.cmp (if s then .slt else .ult) w a.a b.a)
+        pure ⟨a.ty, ← dm (if f == "min" then (·.ite w lt a.a b.a) else (·.ite w lt b.a a.a))⟩
+      | "select", [c, x, y] => elabEAux fuel E (.cond c x y)
+      | "fabs", [x] =>
+        let a ← elabEAux fuel E x
+        let .flt k := a.ty | fail "fabs of a non-float"
+        pure ⟨a.ty, ← dm (FloatBV.opq · (.fabs k) a.a)⟩
+      | "fmin", [x, y] | "fmax", [x, y] =>
+        let (a, b) ← elabEPairAux fuel E x y
+        let .flt k := a.ty | fail s!"{f} of non-floats"
+        pure ⟨a.ty, ← dm (FloatBV.opq · (.fminmax (f == "fmax") k E.ftz) a.a b.a)⟩
+      | "floor", [x] | "ceil", [x] | "trunc", [x] | "rint", [x] | "round", [x] =>
+        let a ← elabEAux fuel E x
+        let .flt k := a.ty | fail s!"{f} of a non-float"
+        pure ⟨a.ty, ← dm (·.opaque (.fround (Float.rmodeOf f) false k E.ftz) a.a)⟩
+      | "saturate", [x] =>
+        let a ← elabEAux fuel E x
+        let .flt k := a.ty | fail "saturate of a non-float"
+        pure ⟨a.ty, ← dm (FloatBV.opq · (.fsat k E.ftz) a.a)⟩
+      | "sqrt", [x] =>
+        let a ← elabEAux fuel E x
+        let .flt k := a.ty | fail "sqrt of a non-float"
+        pure ⟨a.ty, ← dm (·.opaque (.fsqrt k E.ftz) a.a)⟩
+      | "bits", [x] =>
+        let a ← elabEAux fuel E x
+        let .flt k := a.ty | fail "bits of a non-float"
+        pure ⟨.int k.bits false, a.a⟩
+      | t, [x] =>
+        match STy.parse t with
+        | some to =>
+          if isLit x then
+            match literalAs to x with
+            | some v => return v
+            | none => pure ()
+          castTo E to (← elabEAux fuel E x)
+        | none => fail s!"unknown function {f}"
+      | _, _ => fail s!"unknown function {f} with {args.length} arguments"
+
+/-- Two operands of one type: a literal takes the other's type. -/
+private def elabEPairAux (fuel : Nat) (E : Env) (x y : Ex) : DM (TV × TV) := do
+  match fuel with
+  | 0 => fail "expression evaluation depth exceeded"
+  | fuel + 1 =>
     if isLit x && !isLit y then
-      let b ← elabE E y
-      pure (← elabAs E b.ty x, b)
+      let b ← elabEAux fuel E y
+      pure (← elabEAsAux fuel E b.ty x, b)
     else
-      let a ← elabE E x
-      let b ← elabAs E a.ty y
+      let a ← elabEAux fuel E x
+      let b ← elabEAsAux fuel E a.ty y
       pure (a, b)
-  elabAs (E : Env) (ty : STy) (x : Ex) : DM TV := do
+
+private def elabEAsAux (fuel : Nat) (E : Env) (ty : STy) (x : Ex) : DM TV := do
+  match fuel with
+  | 0 => fail "expression evaluation depth exceeded"
+  | fuel + 1 =>
     if isLit x then
       if let some v := literalAs ty x then return v
-    let v ← elabE E x
+    let v ← elabEAux fuel E x
     -- a loop variable or constant takes a compatible integer type without losing signedness or range
     let v ← match x, ty with
       | .var y, .int w s => match E.vars.lookup y with
@@ -709,8 +759,12 @@ where
       | _, _ => pure v
     unless v.ty == ty do fail s!"operands of different types: {ty.name} and {v.ty.name}"
     pure v
-  natOf (E : Env) (x : Ex) : DM Nat := do
-    let v ← elabE E x
+
+private def elabENatOfAux (fuel : Nat) (E : Env) (x : Ex) : DM Nat := do
+  match fuel with
+  | 0 => fail "expression evaluation depth exceeded"
+  | fuel + 1 =>
+    let v ← elabEAux fuel E x
     match v.ty, v.a with
     | .int w s, .imm n =>
       let n := n % 2 ^ w
@@ -718,6 +772,16 @@ where
         fail "a loop bound must be a non-negative integer constant"
       else pure n
     | _, _ => fail "a loop bound must be a non-negative integer constant"
+end
+
+/-- The value of a spec expression. -/
+def elabE (E : Env) (e : Ex) : DM TV := elabEAux 10000 E e
+
+def elabE.pair (E : Env) (x y : Ex) : DM (TV × TV) := elabEPairAux 10000 E x y
+
+def elabE.elabAs (E : Env) (ty : STy) (x : Ex) : DM TV := elabEAsAux 10000 E ty x
+
+def elabE.natOf (E : Env) (x : Ex) : DM Nat := elabENatOfAux 10000 E x
 
 /-- The truth value of a condition, for every value of its loop variables. -/
 def elabCond (E : Env) (c : Cond) : DM Arg := do

@@ -84,13 +84,18 @@ def sextInt (x w : Nat) : Int := if w > 0 && x >>> (w - 1) % 2 == 1 then (x : In
 
 def toU (x : Int) (w : Nat) : Nat := (x % (2 ^ w : Int)).toNat
 
-partial def ddOf (vs : Array SV) : Bool :=
-  vs.any fun
-    | .s x => x.dd
-    | .fs d => d
-    | .t es => ddOf es
-    | .p _ (.s x) => x.dd
-    | _ => false
+private def ddOfAux (fuel : Nat) (vs : Array SV) : Bool :=
+  match fuel with
+  | 0 => true
+  | fuel + 1 =>
+    vs.any fun
+      | .s x => x.dd
+      | .fs d => d
+      | .t es => ddOfAux fuel es
+      | .p _ (.s x) => x.dd
+      | _ => false
+
+def ddOf (vs : Array SV) : Bool := ddOfAux 10000 vs
 
 def np2m1 (x : Nat) : Nat := if x == 0 then 0 else 2 ^ (Nat.log2 x + 1) - 1
 

@@ -107,13 +107,19 @@ inductive PV where
   | bad
   deriving Inhabited
 
+private def rawAux (fuel : Nat) (v : Val) : PV :=
+  match fuel with
+  | 0 => .bad
+  | fuel + 1 =>
+    match v with
+    | .flt k b => match decodeK k b with
+      | .num q => .num (.q q)
+      | _ => .num (.nf (toF64 k b))
+    | .vec es => .tup (es.map (rawAux fuel))
+    | _ => .bad
+
 /-- A register value as its own shadow. -/
-partial def raw : Val → PV
-  | .flt k b => match decodeK k b with
-    | .num q => .num (.q q)
-    | _ => .num (.nf (toF64 k b))
-  | .vec es => .tup (es.map raw)
-  | _ => .bad
+def raw (v : Val) : PV := rawAux 10000 v
 
 /-- A shadow's rational value (an estimate's when finite); `none` when not finite. -/
 def Sh.rat : Sh → Option Rat
@@ -130,25 +136,37 @@ def lanRat : Val → Option Rat
     | _ => none
   | _ => none
 
+private def PV.sameAux (fuel : Nat) (p : PV) (v : Val) : Bool :=
+  match fuel with
+  | 0 => false
+  | fuel + 1 =>
+    match p, v with
+    | .num (.q r), .flt k b => match decodeK k b with
+      | .num r' => r == r'
+      | _ => false
+    | .num (.ap f), .flt k b | .num (.nf f), .flt k b => f == toF64 k b
+    | .tup ls, .vec es => ls.size == es.size && (ls.zip es).all fun (l, e) => l.sameAux fuel e
+    | _, _ => false
+
 /-- `s == x` in Python: a shadow equal to the register's value is no shadow. -/
-partial def PV.same : PV → Val → Bool
-  | .num (.q r), .flt k b => match decodeK k b with
-    | .num r' => r == r'
-    | _ => false
-  | .num (.ap f), .flt k b | .num (.nf f), .flt k b => f == toF64 k b
-  | .tup ls, .vec es => ls.size == es.size && (ls.zip es).all fun (l, e) => l.same e
-  | _, _ => false
+def PV.same (p : PV) (v : Val) : Bool := p.sameAux 10000 v
 
 def Sh.neg : Sh → Sh
   | .q r => .q (-r)
   | .ap x => .ap (-x)
   | .nf x => .nf (-x)
 
+private def PV.negAux (fuel : Nat) (p : PV) : Option PV :=
+  match fuel with
+  | 0 => none
+  | fuel + 1 =>
+    match p with
+    | .num s => some (.num s.neg)
+    | .tup ls => (ls.mapM (PV.negAux fuel)).map .tup
+    | .packed _ | .bad => none
+
 /-- `fneg` of a shadow; `none` when a lane is not a number. -/
-partial def PV.neg : PV → Option PV
-  | .num s => some (.num s.neg)
-  | .tup ls => (ls.mapM PV.neg).map .tup
-  | .packed _ | .bad => none
+def PV.neg (p : PV) : Option PV := p.negAux 10000
 
 /-- The operations that are rational on rationals (`nan_search_reference._EXACT`, plus `divide`). -/
 def exactOps : List String := ["fadd", "fsub", "fmul", "fdiv", "divide", "fabs", "fma", "fmuladd"]

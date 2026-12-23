@@ -223,12 +223,17 @@ def mcTerm (o : Opts) (ins : PI) (regs : Array Val) : Option _root_.Float :=
   | .cast .fptrunc .. => if o.truncs.contains ins.line then some 0 else none
   | _ => none
 
-/-- Every non-exact element of `s` is approximate only, and there is one (`state.is_approx`). -/
-partial def apxOnly (s : Shd) : Bool :=
-  let rec leaves : Shd → Array Sh
+private def apxLeavesAux (fuel : Nat) (s : Shd) : Array Sh :=
+  match fuel with
+  | 0 => #[{ lvl := .gen }]
+  | fuel + 1 =>
+    match s with
     | .one x => #[x]
-    | .many xs => xs.foldl (· ++ leaves ·) #[]
-  let xs := (leaves s).filter fun x => x.lvl != .exact || x.bad.isSome
+    | .many xs => xs.foldl (fun acc x => acc ++ apxLeavesAux fuel x) #[]
+
+/-- Every non-exact element of `s` is approximate only, and there is one (`state.is_approx`). -/
+def apxOnly (s : Shd) : Bool :=
+  let xs := (apxLeavesAux 10000 s).filter fun x => x.lvl != .exact || x.bad.isSome
   !xs.isEmpty && xs.all fun x => x.lvl == .apx && x.bad.isNone
 
 /-- splitmix64. -/

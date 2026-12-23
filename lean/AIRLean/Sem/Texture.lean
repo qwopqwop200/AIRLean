@@ -268,15 +268,27 @@ structure Out where
   /-- A backed read in range that is not exact (`Machine.read_tainted`). -/
   rt : Bool := false
 
+private def firstBadAux (fuel : Nat) (s : Shd) : Option Sh :=
+  match fuel with
+  | 0 => none
+  | fuel + 1 =>
+    match s with
+    | .one x => if x.bad.isSome then some x else none
+    | .many xs => xs.findSome? (firstBadAux fuel)
+
 /-- The first poison-like value of a shadow (`first_bad`). -/
-partial def firstBad : Shd → Option Sh
-  | .one x => if x.bad.isSome then some x else none
-  | .many xs => xs.findSome? firstBad
+def firstBad (s : Shd) : Option Sh := firstBadAux 10000 s
+
+private def taintedAux (fuel : Nat) (s : Shd) : Bool :=
+  match fuel with
+  | 0 => true
+  | fuel + 1 =>
+    match s with
+    | .one x => !x.isExact || x.bad.any (·.taint)
+    | .many xs => xs.any (taintedAux fuel)
 
 /-- Does a shadow make a value tainted (`is_tainted`)? -/
-partial def tainted : Shd → Bool
-  | .one x => !x.isExact || x.bad.any (·.taint)
-  | .many xs => xs.any tainted
+def tainted (s : Shd) : Bool := taintedAux 10000 s
 
 /-- A read's result shadow, `(1 if sh or tainted else 0, 1)`. -/
 def readSh (t : Bool) : Shd := .many #[.one (if t then { lvl := .gen } else {}), .one { lvl := .gen }]

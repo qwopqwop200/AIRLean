@@ -44,47 +44,62 @@ def floatLit (k : FKind) (b : Nat) : String :=
     "0x" ++ hex 16 d
 
 mutual
-/-- A value without its type. -/
-partial def bare (v : Value) (resolve : Ty → Ty := id) : String :=
-  match v with
-  | .local n _ => "%" ++ q n
-  | .global n _ => "@" ++ q n
-  | .int _ v => toString v
-  | .float (.float k) b => floatLit k b
-  | .float _ b => toString b
-  | .null _ => "null"
-  | .undef _ => "undef"
-  | .poison _ => "poison"
-  | .zero _ => "zeroinitializer"
-  | .agg t es =>
-    let inner := ", ".intercalate (es.map (typed · resolve))
-    match resolve t with
-    | .vec .. => "<" ++ inner ++ ">"
-    | .arr .. => "[" ++ inner ++ "]"
-    | .struct _ true => "<{ " ++ inner ++ " }>"
-    | _ => "{ " ++ inner ++ " }"
-  | .cexpr t e => cexpr t e resolve
-  | .md s => s
+private def bareAux (fuel : Nat) (v : Value) (resolve : Ty → Ty) : String :=
+  match fuel with
+  | 0 => "..."
+  | fuel + 1 =>
+    match v with
+    | .local n _ => "%" ++ q n
+    | .global n _ => "@" ++ q n
+    | .int _ v => toString v
+    | .float (.float k) b => floatLit k b
+    | .float _ b => toString b
+    | .null _ => "null"
+    | .undef _ => "undef"
+    | .poison _ => "poison"
+    | .zero _ => "zeroinitializer"
+    | .agg t es =>
+      let inner := ", ".intercalate (es.map (typedAux fuel · resolve))
+      match resolve t with
+      | .vec .. => "<" ++ inner ++ ">"
+      | .arr .. => "[" ++ inner ++ "]"
+      | .struct _ true => "<{ " ++ inner ++ " }>"
+      | _ => "{ " ++ inner ++ " }"
+    | .cexpr t e => cexprAux fuel t e resolve
+    | .md s => s
 
-partial def typed (v : Value) (resolve : Ty → Ty := id) : String :=
-  match v with
-  | .md s => "metadata " ++ s
-  | .local _ t | .global _ t | .int t _ | .float t _ | .null t | .undef t | .poison t
-  | .zero t | .agg t _ | .cexpr t _ => ty t ++ " " ++ bare v resolve
+private def typedAux (fuel : Nat) (v : Value) (resolve : Ty → Ty) : String :=
+  match fuel with
+  | 0 => "..."
+  | fuel + 1 =>
+    match v with
+    | .md s => "metadata " ++ s
+    | .local _ t | .global _ t | .int t _ | .float t _ | .null t | .undef t | .poison t
+    | .zero t | .agg t _ | .cexpr t _ => ty t ++ " " ++ bareAux fuel v resolve
+
+private def cexprAux (fuel : Nat) (t : Ty) (e : ConstExpr) (resolve : Ty → Ty) : String :=
+  match fuel with
+  | 0 => "..."
+  | fuel + 1 =>
+    match e with
+    | .gep src inb base idx =>
+      "getelementptr" ++ (if inb then " inbounds" else "") ++ " (" ++ ty src ++ ", "
+        ++ ", ".intercalate ((base :: idx).map (typedAux fuel · resolve)) ++ ")"
+    | .cast op v => op ++ " (" ++ typedAux fuel v resolve ++ " to " ++ ty t ++ ")"
+    | .bin op fl a b =>
+      Dump.binop op ++ String.join (fl.map (" " ++ ·)) ++ " (" ++ typedAux fuel a resolve ++ ", " ++ typedAux fuel b resolve ++ ")"
+    | .icmp p a b => "icmp " ++ Dump.icmp p ++ " (" ++ typedAux fuel a resolve ++ ", " ++ typedAux fuel b resolve ++ ")"
+    | .fcmp p a b => "fcmp " ++ Dump.fcmp p ++ " (" ++ typedAux fuel a resolve ++ ", " ++ typedAux fuel b resolve ++ ")"
+    | .select c a b => "select (" ++ typedAux fuel c resolve ++ ", " ++ typedAux fuel a resolve ++ ", " ++ typedAux fuel b resolve ++ ")"
+end
+
+/-- A value without its type. -/
+def bare (v : Value) (resolve : Ty → Ty := id) : String := bareAux 10000 v resolve
+
+def typed (v : Value) (resolve : Ty → Ty := id) : String := typedAux 10000 v resolve
 
 /-- A constant expression of type `t`. -/
-partial def cexpr (t : Ty) (e : ConstExpr) (resolve : Ty → Ty := id) : String :=
-  match e with
-  | .gep src inb base idx =>
-    "getelementptr" ++ (if inb then " inbounds" else "") ++ " (" ++ ty src ++ ", "
-      ++ ", ".intercalate ((base :: idx).map (typed · resolve)) ++ ")"
-  | .cast op v => op ++ " (" ++ typed v resolve ++ " to " ++ ty t ++ ")"
-  | .bin op fl a b =>
-    Dump.binop op ++ String.join (fl.map (" " ++ ·)) ++ " (" ++ typed a resolve ++ ", " ++ typed b resolve ++ ")"
-  | .icmp p a b => "icmp " ++ Dump.icmp p ++ " (" ++ typed a resolve ++ ", " ++ typed b resolve ++ ")"
-  | .fcmp p a b => "fcmp " ++ Dump.fcmp p ++ " (" ++ typed a resolve ++ ", " ++ typed b resolve ++ ")"
-  | .select c a b => "select (" ++ typed c resolve ++ ", " ++ typed a resolve ++ ", " ++ typed b resolve ++ ")"
-end
+def cexpr (t : Ty) (e : ConstExpr) (resolve : Ty → Ty := id) : String := cexprAux 10000 t e resolve
 
 def flags (fl : Flags) : String := String.join (fl.map (" " ++ ·))
 

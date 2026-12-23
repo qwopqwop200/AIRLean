@@ -27,13 +27,23 @@ namespace AIRLean.IR.Lex
 /-- The byte at `i` if `i < e`, else 0. -/
 @[inline] def byteAt (b : ByteArray) (i e : Nat) : UInt8 := if i < e then b.get! i else 0
 
+@[specialize] private def skipWhileAux (b : ByteArray) (p : UInt8 → Bool) (fuel i e : Nat) : Nat :=
+  match fuel with
+  | 0 => i
+  | fuel + 1 => if i < e && p (b.get! i) then skipWhileAux b p fuel (i + 1) e else i
+
 /-- The first index in `[i, e)` whose byte fails `p` (or `e`). -/
-@[specialize] partial def skipWhile (b : ByteArray) (p : UInt8 → Bool) (i e : Nat) : Nat :=
-  if i < e && p (b.get! i) then skipWhile b p (i + 1) e else i
+@[specialize] def skipWhile (b : ByteArray) (p : UInt8 → Bool) (i e : Nat) : Nat :=
+  skipWhileAux b p (e - i) i e
+
+private def findQuoteAux (b : ByteArray) (fuel i e : Nat) : Option Nat :=
+  match fuel with
+  | 0 => none
+  | fuel + 1 => if i < e then (if b.get! i == 34 then some i else findQuoteAux b fuel (i + 1) e) else none
 
 /-- The index of the next `"` in `[i, e)`. -/
-partial def findQuote (b : ByteArray) (i e : Nat) : Option Nat :=
-  if i < e then (if b.get! i == 34 then some i else findQuote b (i + 1) e) else none
+def findQuote (b : ByteArray) (i e : Nat) : Option Nat :=
+  findQuoteAux b (e - i) i e
 
 /-- The end of the token starting at `i` (`i < e`, `b[i]` not a space). -/
 def tokEnd (b : ByteArray) (i e : Nat) : Nat := Id.run do
@@ -83,17 +93,19 @@ def tokEnd (b : ByteArray) (i e : Nat) : Nat := Id.run do
 
 @[inline] def str (b : ByteArray) (i j : Nat) : String := String.fromUTF8! (b.extract i j)
 
-/-- The tokens of bytes `[s, e)`, without a trailing comment. -/
-partial def tokenize (b : ByteArray) (s e : Nat) : Array String :=
-  go s (Array.mkEmpty 16)
-where
-  go (i : Nat) (acc : Array String) : Array String :=
+private def tokenizeAux (b : ByteArray) (e : Nat) : Nat → Nat → Array String → Array String
+  | 0, _, acc => acc
+  | fuel + 1, i, acc =>
     let i := skipWhile b isSpace i e
     if i ≥ e then acc
     else if b.get! i == 59 then acc
     else
       let j := tokEnd b i e
-      go j (acc.push (str b i j))
+      tokenizeAux b e fuel j (acc.push (str b i j))
+
+/-- The tokens of bytes `[s, e)`, without a trailing comment. -/
+def tokenize (b : ByteArray) (s e : Nat) : Array String :=
+  tokenizeAux b e (e - s + 1) s (Array.mkEmpty 16)
 
 /-! ## Token text -/
 

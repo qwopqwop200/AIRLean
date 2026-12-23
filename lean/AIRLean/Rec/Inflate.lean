@@ -166,50 +166,58 @@ def copyMatch (out : ByteArray) (dst n : Nat) : ByteArray :=
       done := done + k
     return out
 
-/-- The symbols of one compressed block after `out`, up to its end code; refused past `limit`
-bytes or for a distance past the `window` the header declares. Returns the output and the bit
-reader (`pos`, `buf`, `cnt`) after the block. A call refills the bit buffer to 48 bits, the most
-one length/distance pair takes, while `src` lasts. -/
-partial def codesLoop (src : ByteArray) (lit dist : Huff) (limit window : Nat) (out : ByteArray)
-    (pos : Nat) (buf cnt : UInt64) : Except String (ByteArray × Nat × UInt64 × UInt64) :=
-  if cnt < 48 && pos < src.size then
-    codesLoop src lit dist limit window out (pos + 1) (buf ||| (src.get! pos).toUInt64 <<< cnt) (cnt + 8)
-  else
-    let e := lit.peek buf
-    let n := (e &&& 15).toUInt64
-    if n == 0 then .error "bad Huffman code" else
-    if n > cnt then .error endsEarly else
-    let buf := buf >>> n
-    let cnt := cnt - n
-    let sym := (e >>> 4).toNat
-    if sym < 256 then
-      if out.size ≥ limit then .error "longer than its length" else
-      codesLoop src lit dist limit window (out.push sym.toUInt8) pos buf cnt
-    else if sym == 256 then .ok (out, pos, buf, cnt)
+private def codesLoopAux (fuel : Nat) (src : ByteArray) (lit dist : Huff) (limit window : Nat)
+    (out : ByteArray) (pos : Nat) (buf cnt : UInt64) :
+    Except String (ByteArray × Nat × UInt64 × UInt64) :=
+  match fuel with
+  | 0 => .error "inflate loop limit exceeded"
+  | fuel + 1 =>
+    if cnt < 48 && pos < src.size then
+      codesLoopAux fuel src lit dist limit window out (pos + 1) (buf ||| (src.get! pos).toUInt64 <<< cnt) (cnt + 8)
     else
-      let i := sym - 257
-      if i ≥ 29 then .error "bad length symbol" else
-      let eb := (lext.get! i).toUInt64
-      if eb > cnt then .error endsEarly else
-      let len := lbase[i]! + (buf &&& ((1 <<< eb) - 1)).toNat
-      let buf := buf >>> eb
-      let cnt := cnt - eb
-      let e := dist.peek buf
+      let e := lit.peek buf
       let n := (e &&& 15).toUInt64
       if n == 0 then .error "bad Huffman code" else
       if n > cnt then .error endsEarly else
       let buf := buf >>> n
       let cnt := cnt - n
-      let d := (e >>> 4).toNat
-      if d ≥ 30 then .error "bad distance symbol" else
-      let eb := (dext.get! d).toUInt64
-      if eb > cnt then .error endsEarly else
-      let dst := dbase[d]! + (buf &&& ((1 <<< eb) - 1)).toNat
-      let buf := buf >>> eb
-      let cnt := cnt - eb
-      if dst > out.size || dst > window then .error "distance too far back" else
-      if out.size + len > limit then .error "longer than its length" else
-      codesLoop src lit dist limit window (copyMatch out dst len) pos buf cnt
+      let sym := (e >>> 4).toNat
+      if sym < 256 then
+        if out.size ≥ limit then .error "longer than its length" else
+        codesLoopAux fuel src lit dist limit window (out.push sym.toUInt8) pos buf cnt
+      else if sym == 256 then .ok (out, pos, buf, cnt)
+      else
+        let i := sym - 257
+        if i ≥ 29 then .error "bad length symbol" else
+        let eb := (lext.get! i).toUInt64
+        if eb > cnt then .error endsEarly else
+        let len := lbase[i]! + (buf &&& ((1 <<< eb) - 1)).toNat
+        let buf := buf >>> eb
+        let cnt := cnt - eb
+        let e := dist.peek buf
+        let n := (e &&& 15).toUInt64
+        if n == 0 then .error "bad Huffman code" else
+        if n > cnt then .error endsEarly else
+        let buf := buf >>> n
+        let cnt := cnt - n
+        let d := (e >>> 4).toNat
+        if d ≥ 30 then .error "bad distance symbol" else
+        let eb := (dext.get! d).toUInt64
+        if eb > cnt then .error endsEarly else
+        let dst := dbase[d]! + (buf &&& ((1 <<< eb) - 1)).toNat
+        let buf := buf >>> eb
+        let cnt := cnt - eb
+        if dst > out.size || dst > window then .error "distance too far back" else
+        if out.size + len > limit then .error "longer than its length" else
+        codesLoopAux fuel src lit dist limit window (copyMatch out dst len) pos buf cnt
+
+/-- The symbols of one compressed block after `out`, up to its end code; refused past `limit`
+bytes or for a distance past the `window` the header declares. Returns the output and the bit
+reader (`pos`, `buf`, `cnt`) after the block. A call refills the bit buffer to 48 bits, the most
+one length/distance pair takes, while `src` lasts. -/
+def codesLoop (src : ByteArray) (lit dist : Huff) (limit window : Nat) (out : ByteArray)
+    (pos : Nat) (buf cnt : UInt64) : Except String (ByteArray × Nat × UInt64 × UInt64) :=
+  codesLoopAux ((src.size - pos) + (limit - out.size) + 2) src lit dist limit window out pos buf cnt
 
 def codes (lit dist : Huff) (out : ByteArray) (limit window : Nat) : M ByteArray := do
   let s ← get
