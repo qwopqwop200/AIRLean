@@ -4,13 +4,14 @@ Most users need only the first two sections: [Install](#install) and
 [Checking a program](#checking-a-program). The rest is reference.
 
 - [Install](#install)
+- [2-minute walkthrough](#2-minute-walkthrough)
 - [Checking a program](#checking-a-program): `airlean check`, reading the output,
   `airlean record` / `airlean analyze`, `airlean env`, notebooks
 - [In CI](#in-ci): configuration file, suppression file, PR mode, `diff`, `osv`, `diagnose`,
   sharding/`merge`, `stream`, output formats, GitHub Action
-- [Other commands](#other-commands): `setup`, `doctor`, `demo`, `selftest`, `verify`, `prove`,
-  `rec`, `analyze --untrusted`, `export`, `report`, `report-fp`, `nan-origin`, `explain`, `perf`,
-  `clean`, `completion`
+- [Other commands](#other-commands): `init`, `mcp`, `setup`, `doctor`, `demo`, `selftest`,
+  `verify`, `prove`, `rec`, `analyze --untrusted`, `export`, `report`, `report-fp`, `nan-origin`,
+  `explain`, `perf`, `clean`, `completion`
 - [How the analysis runs](#how-the-analysis-runs): recordings, time limits, filters, the
   findings document, fingerprints, the result cache, memory, canaries, Apple code
 - [Troubleshooting](#troubleshooting), [FAQ](#faq), [Exit codes](#exit-codes),
@@ -42,14 +43,22 @@ Homebrew, uv or conda. `check` and `record` refuse such an interpreter with a us
 (exit 2) that says so.
 
 **Lean executables.** Lean decides every verdict, so every analysis needs the Lean
-binaries. In a source checkout, `airlean setup --lean` builds them with elan (~202k lines of
-Lean, ~1.4 GB in `lean/.lake`): the proofs and `airlean-bin` (the default `lake build` target in
+binaries. In a source checkout, `airlean setup --lean` builds them with elan (~207k lines across
+296 `.lean` files, `0` `partial def` declarations under `lean/AIRLean/`, ~1.4 GB in `lean/.lake`):
+the proofs and `airlean-bin` (the default `lake build` target in
 `lean/`, a multicall binary for the 12 tools `airlean doctor` lists; Python invokes
 `airlean-bin <tool>` directly, and POSIX shell shims are also created in `bin/`). Run
 it once, and again after `lean/` changes; a run whose Lean binary is missing or stale stops with
 exit 4 and names that command. `lean/lakefile.toml` defines a second multicall target,
 `airlean-test`, which dispatches 12 test drivers; the tests that need one build `airlean-test`
 (`cd lean && lake build airlean-test` builds it by hand).
+
+**Homebrew & VS Code / Cursor `.vsix`.** A Homebrew formula template for the prebuilt macOS arm64
+wheel lives at [packaging/homebrew/airlean.rb](../packaging/homebrew/airlean.rb) (stamp a release
+wheel's SHA-256 with `scripts/update_homebrew_formula.py` before installing via
+`brew install --formula`). For editor diagnostics, build a local `.vsix` under `editors/vscode/`
+with `npm install && npm run package` and install it via `code --install-extension` or
+`cursor --install-extension` ([editors/vscode/README.md](../editors/vscode/README.md#package--install-a-local-vsix)).
 
 **Wheels.** The macOS arm64 wheel (`scripts/build_wheel.py`, built by
 `.github/workflows/release.yml` on `v*` tags; about 65–70 MB) carries `airlean-bin` (with its 12 shims)
@@ -68,25 +77,78 @@ and `--json` file names it too. Give it in issue reports.
 `python -m airlean ...` is the same command line as `airlean ...`; with `PYTHONPATH` set to a
 checkout it runs that checkout's code (a git worktree, for example).
 
+## 2-minute walkthrough
+
+Catch, explain, fix, and re-verify a real GPU out-of-bounds bug end to end (uses
+[examples/mlx_oob.py](../examples/mlx_oob.py), or run `airlean demo` / `airlean kernel` for a
+standalone `.metal` file without MLX):
+
+1. **Check the buggy script** (passing a `.py` script automatically uses the active non-SIP Python
+   interpreter; `--keep` preserves the recording for `explain`):
+   ```bash
+   airlean check --out out/recordings/walkthrough.jsonl --keep examples/mlx_oob.py
+   ```
+   ```text
+   [CONFIRMED] oob-read in custom_kernel_diff_float_float [your kernel (mx.fast.metal_kernel)] (examples/mlx_oob.py:9): GPU shader validation: invalid load at device/constant offset 16384 [seq 1, id ...]
+   [DEFINITE] oob-read in custom_kernel_diff_float_float [your kernel (mx.fast.metal_kernel)] (examples/mlx_oob.py:9, AIR line 12) thread (255, 0, 0) of threadgroup (15, 0, 0): read of 4 bytes at offset 16384 of buffer(0) 'inp', size 16384 ... [seq 1, id ...]
+   ```
+   Exit code is `1`: the last thread (`i = 4095`) reads `inp[4096]` past the 4096-element buffer.
+
+2. **Inspect the witness thread and advisory patch** (`--seq 1`, or `--fingerprint <ID>`):
+   ```bash
+   airlean explain out/recordings/walkthrough.jsonl --seq 1 --patch
+   ```
+   `explain` prints the witness thread's AIR instruction trace leading to the OOB load and
+   `--patch` checks an advisory bounds guard in Stage B to confirm it eliminates the finding.
+
+3. **Apply the bounds fix** (guard the tail thread and size the output to 4095 elements, as in
+   [examples/mlx_oob_fixed.py](../examples/mlx_oob_fixed.py)):
+   ```metal
+   uint i = thread_position_in_grid.x;
+   if (i + 1 >= inp_shape[0]) return;
+   out[i] = inp[i + 1] - inp[i];
+   ```
+
+4. **Re-run `airlean check` to confirm 0 findings (exit `0`):**
+   ```bash
+   airlean check examples/mlx_oob_fixed.py
+   ```
+   ```text
+   coverage: 2 launches recorded
+     every threadgroup analysed with exact inputs: 2
+     inter-dispatch: checked
+     GPU validation: ran; self-check passed
+   no findings in 2 of 2 launches
+   ```
+
+For certificate verification, standalone repro bundles, and baseline diffs, see
+[Walkthrough: finding to bug report](#walkthrough-finding-to-bug-report).
+
 ## Checking a program
 
 To check a kernel you wrote yourself (`mx.fast.metal_kernel`, `torch.mps.compile_shader`), run
 the program that launches it under `check`; [custom-kernels.md](custom-kernels.md) walks through
-examples, and shows `airlean kernel`, which checks a kernel without a program.
+examples, and shows `airlean kernel`, which checks a kernel without a program (and supports
+`--watch`, `--watch-interval`, and `--watch-include` to re-run automatically when `.metal` files,
+local `#include` headers, or `--spec` change).
 
 ### `airlean check`
 
 Record a program and analyse it in one step:
 
 ```bash
+.venv/bin/airlean check script.py arg1
 .venv/bin/airlean check -- .venv/bin/python script.py arg1
 .venv/bin/airlean check -c "<python code>"
 .venv/bin/airlean check --out run.jsonl --keep --report report.md -- .venv/bin/python script.py
 ```
 
-Always name the interpreter after `--`: `airlean check script.py` is a usage error (exit 2)
-whose message gives the command to use. A program that is not found, or an interpreter the
-recorder cannot enter (the system Python), is a usage error too.
+When the command starts with a `.py` file (`airlean check script.py arg1`), AIRLean automatically
+prepends the active non-SIP Python interpreter (`sys.executable`); pass `-- /path/to/python ...`
+to choose a different interpreter or a non-Python executable. A missing or unreadable `.py` file,
+a non-`.py` non-executable file named without its interpreter, a command that is not found, or an
+interpreter the recorder cannot enter (the SIP-protected system Python `/usr/bin/python3`) is a
+usage error (exit 2).
 
 Exit status: 0 = no finding at the `--fail-on` tiers, 1 = at least one, 2 = usage error,
 3 = untrustworthy run, 4 = tool failure ([usage.md#exit-codes](#exit-codes)). Suppressed findings
@@ -381,7 +443,8 @@ Record and analyse separately when the program runs elsewhere or the analysis sh
 repeated:
 
 ```bash
-.venv/bin/airlean record [-q] [-c CODE] [--timeout S] [--allow-empty] [--no-snapshot] [--no-torch-mode] [--resign-copy] run.jsonl -- .venv/bin/python script.py
+.venv/bin/airlean record [-q] [-c CODE] [--timeout S] [--allow-empty] [--no-snapshot] [--no-torch-mode] [--resign-copy] run.jsonl script.py
+.venv/bin/airlean record run.jsonl -- .venv/bin/python script.py
 .venv/bin/airlean analyze run.jsonl --report report.md
 ```
 
@@ -779,6 +842,30 @@ ever runs `airlean-action` on its own Mac runner, never attach it to untrusted `
 
 ## Other commands
 
+### `airlean init`
+
+```bash
+airlean init [--ci] [--force] [--dir DIR]
+```
+
+Inspects the target project directory (default `.`) for Python (`mlx`, `pytorch`, `pytest`),
+Swift / Xcode (`Package.swift`, `.xcodeproj`, `.xcworkspace`), CMake (`CMakeLists.txt`), or
+standalone `.metal` shaders and writes a valid `.airlean.toml`. Passing `--ci` also generates
+`.github/workflows/airlean.yml` using `qwopqwop200/AIRLean@v1` ([docs/ci.md](ci.md)). Existing
+files are never overwritten unless `--force` is given (usage error, exit `2`).
+
+### `airlean mcp`
+
+```bash
+airlean mcp
+```
+
+Runs a read-only Model Context Protocol (MCP) server over stdio using JSON-RPC 2.0, exposing
+`doctor`, `kernel`, `analyze`, `explain`, and `verify` for MCP-compatible agents without executing
+arbitrary shell commands or user programs. See
+[api.md#mcp-stdio-server-airlean-mcp](api.md#mcp-stdio-server-airlean-mcp) for the tool schemas
+and client configuration snippet.
+
 ### `airlean setup`
 
 Builds the recorder dylib, checks the Metal toolchain (`xcrun metal`), the Metal device, that
@@ -1016,8 +1103,9 @@ usernames, or unrelated buffer weights.
 ### `airlean nan-origin`
 
 ```bash
+.venv/bin/airlean nan-origin train.py                                # `.py` auto-wraps with non-SIP Python
 .venv/bin/airlean nan-origin [-c CODE] -- .venv/bin/python train.py  # record, then look
-.venv/bin/airlean nan-origin run.jsonl --instr                  # an existing recording
+.venv/bin/airlean nan-origin run.jsonl --instr                       # an existing recording
 ```
 
 Where does a NaN or Inf come from? The command names, per process, the first launch whose
@@ -1465,7 +1553,7 @@ coverage regressed, 2 on usage or invalid JSON errors, and 0 otherwise.
 
 | Code | Meaning |
 |---|---|
-| 2 | Usage error: unknown command or flag, unknown name, bad argument, a bad configuration or suppression file or `AIRLEAN_CACHE_MAX_GB`, a recording that does not exist, or a program that cannot run under the recorder (a script named without its interpreter, as in `airlean check prog.py`; a command not found; a SIP-protected or hardened-runtime executable such as `/usr/bin/python3`). Nothing was analysed |
+| 2 | Usage error: unknown command or flag, unknown name, bad argument, a bad configuration or suppression file or `AIRLEAN_CACHE_MAX_GB`, a recording that does not exist, or a program that cannot run under the recorder (a missing/unreadable `.py` script, a non-`.py` non-executable file named without its interpreter, a command not found, or a SIP-protected or hardened-runtime executable such as `/usr/bin/python3`). Nothing was analysed |
 | 1 | At least one finding in the `--fail-on` tiers (comma-separated set; default `confirmed,definite`; `--fail-on confirmed,definite,suspect` adds SUSPECT, `--fail-on confirmed` keeps only CONFIRMED). A finding the suppression file matches does not count ([usage.md](#suppression-file)) |
 | 4 | AIRLean could not do its job: a needed tool is missing (the Metal toolchain when a recorded kernel source must be compiled); a Lean executable that decides a verdict is not built or is stale (`airlean setup --lean` builds them in a checkout, `airlean doctor` lists them; an installed package has them only from the macOS arm64 wheel, and only when they match the Lean sources it carries), or it crashed, timed out, answered with an error or gave an answer AIRLean cannot read; a CONFIRMED or DEFINITE finding has no matching Lean seal record (`seal.verify_seals`); Lean refutes a DEFINITE stage B found (an AIRLean bug: the witness replay or the taint monitor disagrees with the evaluator); stage B's worker pool died twice (it is retried once), the symbolic stage or the inter-dispatch checker could not run, a per-run canary was missed (the GPU validation layer or the ordering checker did not report a planted bug; [usage.md](#per-run-canaries)), the recording is damaged or of a newer major format, a metallib changed since it was recorded |
 | 3 | The recorded run is not trustworthy as a whole: the program exited nonzero, was killed by a signal, or hit `--timeout`; AIRLean was interrupted (Ctrl-C or SIGTERM; in stage B the findings so far are still reported, [usage.md](#program-status)); nothing was recorded (unless `--allow-empty`); none of the recorded launches was analysed (with `--no-sem`: no GPU replay of stage A completed); GPU work is known to be missing (a process that did GPU work crashed or was killed before the recorder's exit line, a child process ran without the recorder, the recorder was loaded after the program started, or the program used GPU features the recorder sees but does not record: Metal 4 render and machine-learning encoders, indirect commands it did not see encoded); a child left out on purpose by `MTLREC_CHILDREN` is named in the coverage block instead ([usage.md](#program-status)); the recorder could not write some lines, or the recording has gaps (lines lost, [recording-format.md](recording-format.md#reader-policy)); or fewer launches were fully analysed than `--require-coverage` asks for; or `--budget` was exhausted before analysis finished |
@@ -1504,7 +1592,7 @@ code is computed in one place, `airlean/errors.py`.
 
 | Command | Codes | Meaning |
 |---|---|---|
-| `airlean kernel` | `0`, `1`, `2`, `3`, `4` | Same precedence as `check`/`analyze` for single-kernel or `--batch` runs; `--list-kernels` exits `0`/`2`/`4`; `--msl-matrix` exits `0` when all cells pass, `1` on compile/verify failure, `2`/`4` on usage/tool error |
+| `airlean kernel` | `0`, `1`, `2`, `3`, `4` | Same precedence as `check`/`analyze` for single-kernel, `--watch`, or `--batch` runs; `--list-kernels` exits `0`/`2`/`4`; `--msl-matrix` exits `0` when all cells pass, `1` on compile/verify failure, `2`/`4` on usage/tool error |
 | `airlean demo` | `0`, `1`, `2`, `3`, `4` | Same precedence as `check` (`1` on the bundled buggy example) |
 | `airlean setup` | `0`, `4` | `0` when all setup steps succeed; `4` if a check or build fails |
 | `airlean doctor` | `0`, `4` | `0` when all required checks pass (`warn` stays `0`); `4` when any required check fails |
@@ -1516,7 +1604,7 @@ code is computed in one place, `airlean/errors.py`.
 | `airlean prove` | `0`, `1`, `2`, `3`, `4` | `0` on `PROVED`; `1` on `REFUTED`; `3` on `UNKNOWN` / resource limit; `2`/`4` on usage/tool error |
 | `airlean rec validate` | `0`, `2`, `3`, `4` | `0` valid; `3` incomplete (gaps/missing exit lines); `4` corrupt; `2` usage error |
 | `airlean nan-origin` | `0`, `2`, `3`, `4` | `0` whatever was found (a lead, not a finding); `3` if the recorded program failed; `2`/`4` on usage/tool error |
-| `airlean env`, `osv export`, `rec info\|rotate\|pack\|unpack`, `report`, `explain`, `export`, `report-fp`, `perf`, `diagnose`, `clean`, `completion` | `0`, `2`, `4` | `0` on success (`perf`/`diagnose` are non-tiered and never exit 1); `2` usage error; `4` tool error |
+| `airlean init`, `mcp`, `env`, `osv export`, `rec info\|rotate\|pack\|unpack`, `report`, `explain`, `export`, `report-fp`, `perf`, `diagnose`, `clean`, `completion` | `0`, `2`, `4` | `0` on success (`perf`/`diagnose` are non-tiered and never exit 1); `2` usage error; `4` tool error |
 
 Note on code `3` for coverage and Action GPU gates: `airlean diff --fail-on-coverage-drop` exits `3`
 (mirroring `--require-coverage`) because dropped exact coverage means the new run cannot be trusted

@@ -21,21 +21,21 @@ If Lean binaries are missing or stale (exit `4`), build them:
 airlean setup --lean
 ```
 
-Requires an Apple Silicon Mac running macOS 15+ with Xcode, Metal toolchain, a non-system Python (`/usr/bin/python3` is SIP-protected and cannot be recorded with `DYLD_INSERT_LIBRARIES`), and `elan` for source checkouts (wheel installs bundle `airlean-bin`). Hardware-measured rules are validated via declarative profiles in `airlean/hw/profiles/` ([docs/compat.md](../../docs/compat.md#tested-hardware-profiles)); unverified rules or untested chips/OS builds are automatically capped at `SUSPECT` by `hwGate`.
+Requires an Apple Silicon Mac running macOS 15+ with Xcode, Metal toolchain, a non-system Python (`/usr/bin/python3` is SIP-protected and cannot be recorded with `DYLD_INSERT_LIBRARIES`), and `elan` for source checkouts (wheel installs bundle `airlean-bin` built from ~207k lines across 296 `.lean` files, `0` `partial def` declarations under `lean/AIRLean/`, and `1,040` listed theorems / `63,105` library constants audited by `lean/AxiomAudit.lean` with standard 3 axioms only). Hardware-measured rules are validated via declarative profiles in `airlean/hw/profiles/` ([docs/compat.md](../../docs/compat.md#tested-hardware-profiles)); unverified rules or untested chips/OS builds are automatically capped at `SUSPECT` by `hwGate`.
 
 ## Standard Workflow
 
-1. **One-shot check** (record + analyze; pass `--keep` if following up with `airlean explain`):
+1. **One-shot check** (record + analyze; `.py` scripts automatically use the active non-SIP Python interpreter, or pass `-- .venv/bin/python ...` to choose another; pass `--keep` if following up with `airlean explain`):
    ```bash
-   airlean check --json findings.json -- .venv/bin/python your_script.py
+   airlean check --json findings.json your_script.py
    ```
    Or split recording and analysis to re-run analysis without re-executing the workload:
    ```bash
-   airlean record out/run.jsonl -- .venv/bin/python your_script.py
+   airlean record out/run.jsonl your_script.py
    airlean analyze out/run.jsonl --json out/findings.json --witness out/certs/
    ```
 
-2. **Check a standalone Metal kernel** (or pass `--spec LAUNCH.json`, or `--list-kernels` to list kernels):
+2. **Check a standalone Metal kernel** (or pass `--spec LAUNCH.json`, `--watch` to re-check on edits, or `--list-kernels` to list kernels):
    ```bash
    airlean kernel path/to/kernel.metal --kernel my_kernel --grid 1024 --threadgroup 256 --buf out=1024:float32
    ```
@@ -57,6 +57,7 @@ Requires an Apple Silicon Mac running macOS 15+ with Xcode, Metal toolchain, a n
    ```
 
 6. **Additional commands**:
+   - `airlean init [--ci] [--force]` — detect project type and generate `.airlean.toml` (plus optional `.github/workflows/airlean.yml` with `--ci`).
    - `airlean mcp` — read-only stdio JSON-RPC 2.0 MCP server exposing `doctor`, `kernel`, `analyze`, `explain`, and `verify` for MCP-compatible agents ([API & MCP docs](../../docs/api.md#mcp-stdio-server-airlean-mcp)).
    - `airlean perf out/run.jsonl [--diff BASE.perf.jsonl]` — non-tiered GPU timing, dead/no-op writes, SIMD access patterns, pipeline occupancy (`perf-occupancy`), and SIMD lane utilization (`perf-simd-util`).
    - `airlean prove FILE.metal SPEC`, `airlean nan-origin`, `airlean diff`, `airlean diagnose`, `airlean export`, `airlean rec`, `airlean osv`, `airlean stream`, `airlean merge`, `airlean env`, plus the composite GitHub Action (`action.yml`).
@@ -65,7 +66,7 @@ Requires an Apple Silicon Mac running macOS 15+ with Xcode, Metal toolchain, a n
 
 - `CONFIRMED` (GPU-observed under the producer's Lean-checked rule) / `DEFINITE` (undefined behavior on the recorded launch's real inputs, decided by Lean 4): exit `1` by default (controlled by `--fail-on`, default `confirmed,definite`). Investigate the root cause; if a finding looks like a false positive, generate a redacted bundle with `airlean report-fp` rather than guessing, or use `--suppress` / `.airlean-suppress.toml` for accepted findings.
 - `SUSPECT` (hidden by default; pass `--all` to display; exit `0` by itself): advisory leads only; investigate before modifying code. Exit `0` is not a proof of absence of bugs — check coverage (`--require-coverage`).
-- Exit `2`: Usage or argument error (bad flag, missing interpreter, SIP-protected binary, missing recording).
+- Exit `2`: Usage or argument error (bad flag, missing interpreter for non-`.py` scripts, missing/unreadable `.py` script, SIP-protected binary, missing recording).
 - Exit `3`: Run not trustworthy as a whole (recorded program exited nonzero/crashed/timed out, interrupted, empty recording without `--allow-empty`, zero launches analysed, `--budget` exhausted, recording gaps/missing exits/torn lines, or coverage below `--require-coverage`). Inspect `coverage.full`, `coverage.launches`, and `coverage.recording` in `--json` output before trusting an exit `0` run.
 - Exit `4`: Fatal tool failure (corrupt recording, missing/stale Lean binary, or unrecoverable tool error). Precedence: fatal `ToolError` exits `4` immediately; otherwise exit `1` takes precedence over in-run `tool_failures` and exit `3`. (For `airlean verify`, refutation exits `1` and `cannot check` exits `3`.)
 
@@ -74,7 +75,7 @@ Requires an Apple Silicon Mac running macOS 15+ with Xcode, Metal toolchain, a n
 - Never bypass or re-implement a Lean tier decision in Python.
 - Never commit files under `out/`, `corpus/`, or machine-local paths.
 - For deep details, consult:
-  - [Usage guide](../../docs/usage.md)
+  - [Usage guide](../../docs/usage.md) & [2-minute walkthrough](../../docs/usage.md#2-minute-walkthrough)
   - [Custom kernels](../../docs/custom-kernels.md)
   - [Findings and tiers](../../docs/findings.md)
   - [Architecture](../../docs/architecture.md)
@@ -82,4 +83,4 @@ Requires an Apple Silicon Mac running macOS 15+ with Xcode, Metal toolchain, a n
   - [Specialized analyses](../../docs/analyses.md)
   - [Compatibility & hardware profiles](../../docs/compat.md)
   - [CI GitHub Action](../../docs/ci.md) & [Xcode integration](../../docs/xcode.md)
-  - [Upstream bugs](../../BUGS.md)
+  - [Changelog](../../CHANGELOG.md) & [Upstream bugs](../../BUGS.md)

@@ -10,6 +10,7 @@ import hashlib
 import json
 import sys
 import tomllib
+import uuid
 import zipfile
 from collections.abc import Iterable
 from pathlib import Path
@@ -242,7 +243,7 @@ def build_sbom(repo: Path = REPO, artifacts: Iterable[Path] = ()) -> dict:
         })
         dep_graph.append({"ref": pref, "dependsOn": child_refs})
 
-    return {
+    body: dict = {
         "bomFormat": "CycloneDX",
         "specVersion": "1.5",
         "version": 1,
@@ -256,6 +257,20 @@ def build_sbom(repo: Path = REPO, artifacts: Iterable[Path] = ()) -> dict:
         },
         "components": components,
         "dependencies": dep_graph,
+    }
+    digest_str = hashlib.sha256(
+        json.dumps(body, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+    serial_number = f"urn:uuid:{uuid.uuid5(uuid.NAMESPACE_URL, digest_str)}"
+
+    return {
+        "bomFormat": body["bomFormat"],
+        "specVersion": body["specVersion"],
+        "serialNumber": serial_number,
+        "version": body["version"],
+        "metadata": body["metadata"],
+        "components": body["components"],
+        "dependencies": body["dependencies"],
     }
 
 
@@ -274,24 +289,42 @@ def write_checksums(files: Iterable[Path], out: Path) -> str:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Generate CycloneDX 1.5 SBOM and SHA-256 checksums for AIRLean")
     ap.add_argument("-o", "--output", type=Path, required=True, help="Output CycloneDX JSON path")
-    ap.add_argument("--artifacts-dir", type=Path, default=None,
-                    help="Optional directory of built release artifacts (.whl, .tar.gz) to record in SBOM")
-    ap.add_argument("--checksums", type=Path, default=None,
-                    help="Optional SHA256SUMS.txt path covering --artifacts-dir files and the generated SBOM")
+    ap.add_argument(
+        "--artifacts-dir",
+        type=Path,
+        action="append",
+        default=None,
+        help=(
+            "Optional directory of built release artifacts (.whl, .tar.gz, .rb, .vsix) to record in SBOM "
+            "(may be passed multiple times)"
+        ),
+    )
+    ap.add_argument(
+        "--checksums",
+        type=Path,
+        default=None,
+        help="Optional SHA256SUMS.txt path covering --artifacts-dir files and the generated SBOM",
+    )
     args = ap.parse_args(argv)
 
     exclude = {args.output.resolve()}
     if args.checksums is not None:
         exclude.add(args.checksums.resolve())
     arts: list[Path] = []
-    if args.artifacts_dir is not None:
-        if not args.artifacts_dir.is_dir():
-            print(f"error: artifacts directory not found: {args.artifacts_dir}", file=sys.stderr)
+    seen_resolved = set(exclude)
+    for art_dir in args.artifacts_dir or ():
+        if not art_dir.is_dir():
+            print(f"error: artifacts directory not found: {art_dir}", file=sys.stderr)
             return 2
-        arts = sorted(
-            p for p in args.artifacts_dir.iterdir()
-            if p.is_file() and not p.name.startswith(".") and p.resolve() not in exclude
-        )
+        for p in sorted(art_dir.iterdir(), key=lambda x: x.name):
+            if not p.is_file() or p.name.startswith("."):
+                continue
+            resolved = p.resolve()
+            if resolved in seen_resolved:
+                continue
+            seen_resolved.add(resolved)
+            arts.append(p)
+    arts.sort(key=lambda p: p.name)
 
     sbom = build_sbom(REPO, artifacts=arts)
     args.output.parent.mkdir(parents=True, exist_ok=True)

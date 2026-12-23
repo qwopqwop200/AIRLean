@@ -115,17 +115,37 @@ jobs:
           print(len(leanexe.EXES), "Lean executables current; bundled cadical:", cad_sha[:12],
                 verdict.ask([{"op": "tables"}])[0].keys())
           '
+      - name: Render Homebrew formula
+        run: |
+          ver=$(uv run --no-project --python 3.12 python -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
+          mkdir -p release-meta
+          uv run --no-project --python 3.12 python scripts/update_homebrew_formula.py \
+            --version "$ver" \
+            --wheel-path dist/*.whl \
+            --output release-meta/airlean.rb
+      - name: Package VS Code extension (.vsix)
+        run: |
+          mkdir -p release-meta
+          if command -v npm >/dev/null; then
+            (cd editors/vscode && npm ci && npm run package && cp dist/*.vsix "$GITHUB_WORKSPACE/release-meta/")
+          fi
       - name: Generate SBOM and SHA-256 checksums
         run: |
           ver=$(uv run --no-project --python 3.12 python -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
           mkdir -p release-meta
           uv run --no-project --python 3.12 python scripts/generate_sbom.py \
             --artifacts-dir dist \
+            --artifacts-dir release-meta \
             --output "release-meta/airlean-${ver}.cdx.json" \
             --checksums release-meta/SHA256SUMS.txt
           tmp_verify="$(mktemp -d)"
           trap 'rm -rf "$tmp_verify"' EXIT
-          cp dist/* release-meta/*.cdx.json "$tmp_verify/"
+          cp dist/* "$tmp_verify/"
+          for f in release-meta/*; do
+            [ -f "$f" ] || continue
+            [ "$(basename "$f")" = "SHA256SUMS.txt" ] && continue
+            cp "$f" "$tmp_verify/"
+          done
           (cd "$tmp_verify" && shasum -a 256 -c "$GITHUB_WORKSPACE/release-meta/SHA256SUMS.txt")
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
@@ -183,15 +203,19 @@ jobs:
         run: |
           tmp_verify="$(mktemp -d)"
           trap 'rm -rf "$tmp_verify"' EXIT
-          cp dist/* release-meta/*.cdx.json "$tmp_verify/"
+          cp dist/* "$tmp_verify/"
+          for f in release-meta/*; do
+            [ -f "$f" ] || continue
+            [ "$(basename "$f")" = "SHA256SUMS.txt" ] && continue
+            cp "$f" "$tmp_verify/"
+          done
           (cd "$tmp_verify" && sha256sum -c "$GITHUB_WORKSPACE/release-meta/SHA256SUMS.txt")
       - name: Attest build provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # v4.2.2
         with:
           subject-path: |
             dist/*
-            release-meta/*.cdx.json
-            release-meta/SHA256SUMS.txt
+            release-meta/*
       - name: Locate CycloneDX SBOM file
         id: sbom
         run: |
@@ -199,12 +223,11 @@ jobs:
           test -f "$sbom_file"
           echo "path=$sbom_file" >> "$GITHUB_OUTPUT"
       - name: Attest CycloneDX SBOM
-        uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e  # v4.1.0
+        uses: actions/attest@59d89421af93a897026c735860bf21b6eb4f7b26  # v4.1.0
         with:
-          subject-path: |
-            dist/*
+          subject-path: dist/*
           sbom-path: ${{ steps.sbom.outputs.path }}
-      - name: Publish GitHub Release with wheel, SBOM, and checksums
+      - name: Publish GitHub Release with wheel, SBOM, checksums, Homebrew formula, and VSIX
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

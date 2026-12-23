@@ -7,6 +7,9 @@ import re
 import subprocess
 import sys
 import tomllib
+import uuid
+
+import yaml
 
 from airlean.paths import REPO
 
@@ -46,7 +49,11 @@ def test_generate_sbom_and_checksums_deterministic(tmp_path):
 
     assert out1.read_text(encoding="utf-8") == out2.read_text(encoding="utf-8")
     sbom = json.loads(out1.read_text(encoding="utf-8"))
+    sbom2 = json.loads(out2.read_text(encoding="utf-8"))
     assert sbom["bomFormat"] == "CycloneDX" and sbom["specVersion"] == "1.5"
+    assert re.fullmatch(r"urn:uuid:[0-9a-f-]{36}", sbom["serialNumber"])
+    assert uuid.UUID(sbom["serialNumber"].removeprefix("urn:uuid:")).version == 5
+    assert sbom["serialNumber"] == sbom2["serialNumber"]
     names = {c["name"] for c in sbom["components"]}
     assert {"numpy", "pyobjc-framework-metal", "lean4", whl.name, sdist.name} <= names
 
@@ -56,11 +63,60 @@ def test_generate_sbom_and_checksums_deterministic(tmp_path):
     assert entries[whl.name] == hashlib.sha256(whl.read_bytes()).hexdigest()
     assert entries[out1.name] == hashlib.sha256(out1.read_bytes()).hexdigest()
 
+    # Multiple --artifacts-dir flags include .rb and .vsix files from release-meta/ without hashing output/checksums twice.
+    meta_dir = tmp_path / "release-meta"
+    meta_dir.mkdir()
+    formula = meta_dir / "airlean.rb"
+    formula.write_text("class Airlean < Formula\nend\n", encoding="utf-8")
+    vsix = meta_dir / "airlean-0.1.0.vsix"
+    vsix.write_bytes(b"fake-vsix-bytes")
+    meta_sbom = meta_dir / "airlean-1.1.0.cdx.json"
+    meta_sums = meta_dir / "SHA256SUMS.txt"
+
+    multi_cmd = [
+        sys.executable,
+        str(REPO / "scripts" / "generate_sbom.py"),
+        "--artifacts-dir",
+        str(art_dir),
+        "--artifacts-dir",
+        str(meta_dir),
+        "--output",
+        str(meta_sbom),
+        "--checksums",
+        str(meta_sums),
+    ]
+    subprocess.run(multi_cmd, check=True, timeout=120)
+    first_sbom_text = meta_sbom.read_text(encoding="utf-8")
+    first_sums_text = meta_sums.read_text(encoding="utf-8")
+    subprocess.run(multi_cmd, check=True, timeout=120)
+    assert meta_sbom.read_text(encoding="utf-8") == first_sbom_text
+    assert meta_sums.read_text(encoding="utf-8") == first_sums_text
+
+    meta_entries = {
+        line.split("  ", 1)[1]: line.split("  ", 1)[0]
+        for line in first_sums_text.strip().splitlines()
+    }
+    assert set(meta_entries) == {whl.name, sdist.name, formula.name, vsix.name, meta_sbom.name}
+    assert meta_entries[formula.name] == hashlib.sha256(formula.read_bytes()).hexdigest()
+    assert meta_entries[vsix.name] == hashlib.sha256(vsix.read_bytes()).hexdigest()
+
 
 def test_release_workflow_has_sbom_checksums_and_attestation():
     text = (REPO / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
+    doc = yaml.safe_load(text)
+    assert isinstance(doc, dict) and "jobs" in doc
     assert "scripts/generate_sbom.py" in text
+    assert "scripts/update_homebrew_formula.py" in text
+    assert "release-meta/airlean.rb" in text
     assert "SHA256SUMS.txt" in text
     assert "actions/attest-build-provenance@" in text
+    assert "actions/attest@" in text
+    assert "actions/attest-sbom" not in text
     assert "attestations: write" in text
     assert "id-token: write" in text
+    for job in doc["jobs"].values():
+        for step in job.get("steps", []):
+            uses = step.get("uses")
+            if uses:
+                _, sha = uses.split("@", 1)
+                assert re.fullmatch(r"[0-9a-f]{40}", sha), f"unpinned action in release.yml: {uses}"

@@ -1,0 +1,95 @@
+# Changelog
+
+All notable changes to AIRLean are documented in this file.
+
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and AIRLean adheres to
+Semantic Versioning ([compatibility & stability policy](docs/compat.md#stability)).
+
+## [Unreleased]
+
+### Added
+
+- **Expanded mechanized Lean 4 proofs** — `lean/AxiomAudit.lean` now audits `1,040` listed theorems
+  (up from `918`) and `63,105` library constants across `296` `.lean` files (~207k lines) using
+  only Lean's three standard axioms (`propext`, `Classical.choice`, `Quot.sound`):
+  - Stage C symbolic query soundness (`lean/AIRLean/Symb/TabSound.lean`)
+  - Monitor and Stage B finder bridge proofs (`lean/AIRLean/Sem/FinderBridgeSound.lean`)
+  - Scheduler-to-model bridges (`lean/AIRLean/Sem/GroupModelBridge.lean`)
+  - Prove-mode termination and auxiliary soundness proofs (`lean/AIRLean/Prove/SoundExtra.lean`)
+  - AIR lexer, canonical parser/printer, and module well-formedness proofs (`lean/AIRLean/IR/ParseProof.lean`)
+  - Recording reader path/bounds and decider certificate invariants (`lean/AIRLean/Rec/ReaderProof.lean`)
+- **`airlean-check --rcp` and expanded `SpecUlp.lean` bounds**: GPU-measured fast-fp32 reciprocal
+  table promotion in Lean witness replay (`airlean-check --rcp`), plus safe-domain ULP interval
+  bounds in `lean/AIRLean/Sem/SpecUlp.lean` for precise `asinh`, `acosh`, `atanh`, `sinpi`,
+  `cospi`, and `tanpi` (and their `half` variants).
+- **Portable NAX 16×16 tensor layout probe**: `eval/research/probes/tensor.py --nax` measures
+  `cooperative_tensor` (`matmul2d`) and `convolution2d` layouts on Apple10/Apple11 NAX silicon,
+  paired with opt-in fail-closed hardware profile hooks (`nax_coop_tensor_layout_verified`,
+  `nax_conv2d_layout_verified`; both default to `false`).
+- **Developer experience, MCP server, and packaging**:
+  - Automatic `.py` interpreter wrapping for `airlean check`, `airlean record`, and
+    `airlean nan-origin` (`airlean check script.py` uses the active non-SIP Python interpreter).
+  - `airlean init [--ci] [--force] [--dir DIR]` project scaffolding for `.airlean.toml` and
+    optional `.github/workflows/airlean.yml`.
+  - `airlean kernel --watch [--watch-interval SEC] [--watch-include PATH]` live re-checking when
+    a `.metal` shader, local `#include` header, or `--spec` changes.
+  - `airlean mcp` read-only stdio JSON-RPC 2.0 MCP server exposing `doctor`, `kernel`, `analyze`,
+    `explain`, and `verify`.
+  - VS Code / Cursor `.vsix` packaging workflow (`editors/vscode/npm run package`) and Homebrew
+    formula (`packaging/homebrew/airlean.rb`).
+
+### Changed
+
+- **Zero `partial def` declarations under `lean/AIRLean/`**: eliminated all `121` `partial def`s
+  and locked the ratchet at `MAX_PARTIAL_DEFS = 0` in `scripts/arch_lint.py`.
+- **10.7× Lean 4 proof build speedup** across the top 4 proof modules (`Prove/RunSem.lean`,
+  `Prove/SimdSem.lean`, `Prove/RunSemAux.lean`, `Sem/FinderSound.lean`).
+- **CI and documentation improvements**: faster CI paths, a 2-minute walkthrough in
+  [docs/usage.md](docs/usage.md#2-minute-walkthrough), synchronized Lean metrics, and community
+  contribution instructions for Apple Silicon hardware profiles and NAX layouts in
+  [docs/compat.md](docs/compat.md#contributing-hardware-profiles-and-nax-layouts).
+
+### Fixed
+
+- Deterministic CycloneDX SBOM `serialNumber` generation in `scripts/generate_sbom.py` and
+  `actions/attest` compatibility in the release workflow.
+
+## [1.1.0]
+
+### Added
+
+- **Declarative Apple Silicon hardware profiles** under `airlean/hw/profiles/*.json`, synced into
+  `lean/AIRLean/Verdict/HwProfiles.lean` and [docs/compat.md](docs/compat.md) via
+  `scripts/sync_hw_profiles.py`, covering full 9/9 profiles + math tables on Apple M4 Pro, Apple M5
+  Pro, and Apple M6 and partial 7/9 profiles + `AIRLMT02` math tables on Apple M1 and Apple M2.
+- **Metal 4 tensor ops & synchronization checking**: graduated Metal 4 `matmul2d`, `convolution2d`,
+  tensor slices, and element pointers (`tensor-op`, `oob-tensor`) out of `--preview`, and added
+  Lean fence / ordered-atomic race checking (`Check/SyncRace.lean`).
+- **IDE, CI, and operational workflows**: in-repo composite GitHub Action (`action.yml`,
+  [docs/ci.md](docs/ci.md)), Xcode Issue Navigator diagnostics (`--format xcode`,
+  [docs/xcode.md](docs/xcode.md)), VS Code / Cursor extension
+  ([editors/vscode/README.md](editors/vscode/README.md)), `airlean diagnose`, `airlean osv`,
+  `airlean stream`, `airlean merge` / `--shard K/N`, `airlean rec rotate|pack|unpack`,
+  `--resign-copy` for hardened-runtime binaries and `.app` bundles, and `perf-occupancy` /
+  `perf-simd-util` / `perf diff`.
+
+## [1.0.0]
+
+### Added
+
+- **Initial stable 1.x release** of AIRLean: `DYLD_INSERT_LIBRARIES` Metal recorder (`interpose.m`)
+  paired with Stage A real GPU replay (shader validation + repeat nondeterminism), Stage B Lean 4
+  compiled-AIR evaluator (`leaneval` + `airlean-check` + `monitorcheck`), Stage C symbolic
+  all-threads checking (`--symbolic`), Stage D differential execution (`--diffexec`),
+  inter-dispatch hazard and Metal API checking, and standalone specification proving
+  (`airlean prove`).
+- **Prebuilt macOS arm64 wheel** (`macosx_15_0_arm64`) bundling `airlean-bin` (12 Lean 4 runtime
+  subcommands) and CaDiCaL with SHA-256 source/binary verification, requiring no `elan` installation.
+- **Frozen 1.x contracts** enforced by `tests/cli/test_contracts.py`: CLI commands/flags, exit
+  codes `0`–`4`, `findings-v1` and auxiliary JSON schemas, recording format `2.x` readability,
+  Python API (`airlean.check`, `airlean.capture`), `pytest --airlean`, and public `mtlrec_*` C
+  exports.
+
+[Unreleased]: https://github.com/qwopqwop200/AIRLean/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/qwopqwop200/AIRLean/compare/v1.0.0...v1.1.0
+[1.0.0]: https://github.com/qwopqwop200/AIRLean/releases/tag/v1.0.0
