@@ -35,7 +35,7 @@ def valTy : Value → Ty
 def fkind : FKind → String
   | .half => "half" | .bfloat => "bfloat" | .float => "float" | .double => "double"
 
-private def tyAux (fuel : Nat) (t : Ty) : String :=
+def tyAux (fuel : Nat) (t : Ty) : String :=
   match fuel with
   | 0 => "..."
   | fuel + 1 =>

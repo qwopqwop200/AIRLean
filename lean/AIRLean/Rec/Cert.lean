@@ -98,6 +98,28 @@ def bufferOf (alloc : String) : Option Nat :=
     else (String.ofList digits).toNat?
   else none
 
+/-- Pure launch-limit arithmetic check (`factFalse` for `kind = "launch-limit"`,
+`source = "launch"`): returns `none` iff the recorded launch has valid dispatch kind, positive
+grid/tpt, at least one grid axis ≥ 2^32, and wrapped 32-bit threadgroup loss. -/
+def launchLimitFalse (d : Dispatch) : Option String :=
+  if d.dispatchKind != "threads" && d.dispatchKind != "threadgroups" then
+    some s!"dispatch kind {d.dispatchKind} is not threads or threadgroups"
+  else if d.grid.isEmpty || d.tpt.isEmpty || !d.grid.all (· > 0) || !d.tpt.all (· > 0) then
+    some "grid and threads_per_threadgroup must be positive"
+  else
+    let wrap : Nat := 1 <<< 32
+    let tpg := pad3 d.threadsPerGrid
+    let tpt := pad3 d.tpt
+    if !tpg.any (· ≥ wrap) then
+      some "no axis of the grid has more than 2^32-1 threads"
+    else
+      let ceilDiv (a b : Nat) : Nat := (a + b - 1) / b
+      let loses := (tpg.zip tpt).any fun (n, t) =>
+        n ≥ wrap && ceilDiv (n % wrap) t < ceilDiv n t
+      if !loses then
+        some "the recorded grid loses no threadgroups"
+      else none
+
 /-- Checks of the fact that need no semantics (`verify_ref._fact_ok`); why it is false, or none. -/
 def factFalse (d : Dispatch) (f : Json) : Option String := Id.run do
   let kind := (get? f "kind").getD .null
@@ -118,20 +140,8 @@ def factFalse (d : Dispatch) (f : Json) : Option String := Id.run do
           if !sizes.contains (some size) then
             return some s!"size {size} is not a size the recording gives buffer({i})"
   if kind == .str "launch-limit" && get? f "source" == some (.str "launch") then
-    if d.dispatchKind != "threads" && d.dispatchKind != "threadgroups" then
-      return some s!"dispatch kind {d.dispatchKind} is not threads or threadgroups"
-    if d.grid.isEmpty || d.tpt.isEmpty || !d.grid.all (· > 0) || !d.tpt.all (· > 0) then
-      return some "grid and threads_per_threadgroup must be positive"
-    let wrap : Nat := 1 <<< 32
-    let tpg := pad3 d.threadsPerGrid
-    let tpt := pad3 d.tpt
-    if !tpg.any (· ≥ wrap) then
-      return some "no axis of the grid has more than 2^32-1 threads"
-    let ceilDiv (a b : Nat) : Nat := (a + b - 1) / b
-    let loses := (tpg.zip tpt).any fun (n, t) =>
-      n ≥ wrap && ceilDiv (n % wrap) t < ceilDiv n t
-    if !loses then
-      return some "the recorded grid loses no threadgroups"
+    if let some why := launchLimitFalse d then
+      return some why
   if kind == .str "launch-limit" && get? fact "rule" == some (.str "tensor-op-scope") then
     if let (some s, some l) := (num "scope_simdgroups", num "launch_simdgroups") then
       if s == l then

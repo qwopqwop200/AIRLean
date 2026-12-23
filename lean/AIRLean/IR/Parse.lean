@@ -152,12 +152,12 @@ def resolve (t : Ty) : P Ty := do
     | none => err s!"undefined type %{n}"
   | t => pure t
 
-private def parseFuel : P Nat := do
+def parseFuel : P Nat := do
   let s ← get
   pure ((s.toks.size - s.i) * 4 + 64)
 
 mutual
-private def tyAux (fuel : Nat) : P Ty := do
+def tyAux (fuel : Nat) : P Ty := do
   match fuel with
   | 0 => err "type nesting depth exceeded"
   | fuel + 1 =>
@@ -198,7 +198,7 @@ private def tyAux (fuel : Nat) : P Ty := do
       else err s!"unknown type '{t}'"
     suffixAux fuel base
 
-private def suffixAux (fuel : Nat) (base : Ty) : P Ty := do
+def suffixAux (fuel : Nat) (base : Ty) : P Ty := do
   match fuel with
   | 0 => err "type nesting depth exceeded"
   | fuel + 1 =>
@@ -223,7 +223,7 @@ private def suffixAux (fuel : Nat) (base : Ty) : P Ty := do
       suffixAux fuel (.func base ps.toList va)
     else pure base
 
-private def structBodyAux (fuel : Nat) (packed : Bool) : P Ty := do
+def structBodyAux (fuel : Nat) (packed : Bool) : P Ty := do
   match fuel with
   | 0 => err "type nesting depth exceeded"
   | fuel + 1 =>
@@ -407,12 +407,12 @@ def gepType (src : Ty) (args : List Value) : P Ty := do
   | t => err s!"getelementptr base is not a pointer: {Dump.ty t}"
 
 mutual
-private def tvAux (fuel : Nat) : P Value := do
+def tvAux (fuel : Nat) : P Value := do
   match fuel with
   | 0 => err "value nesting depth exceeded"
   | fuel + 1 => valueAux fuel (← ty)
 
-private def valueAux (fuel : Nat) (tyv : Ty) : P Value := do
+def valueAux (fuel : Nat) (tyv : Ty) : P Value := do
   match fuel with
   | 0 => err "value nesting depth exceeded"
   | fuel + 1 =>
@@ -453,7 +453,7 @@ private def valueAux (fuel : Nat) (tyv : Ty) : P Value := do
     if valueKw t then err s!"unsupported constant '{t}'"
     err s!"unexpected token '{t}' where a value of type {Dump.ty tyv} was expected"
 
-private def aggElemsAux (fuel : Nat) (close : String) : P (List Value) := do
+def aggElemsAux (fuel : Nat) (close : String) : P (List Value) := do
   match fuel with
   | 0 => err "value nesting depth exceeded"
   | fuel + 1 =>
@@ -465,7 +465,7 @@ private def aggElemsAux (fuel : Nat) (close : String) : P (List Value) := do
         expect ","
     pure es.toList
 
-private def constexprAux (fuel : Nat) (op : String) : P Value := do
+def constexprAux (fuel : Nat) (op : String) : P Value := do
   match fuel with
   | 0 => err "value nesting depth exceeded"
   | fuel + 1 =>
@@ -1391,7 +1391,8 @@ def scan (b : ByteArray) (lazy : Bool) : Except Err (Top × OMap Function × OMa
   let types : Std.HashMap String Ty := tys.items.foldl
     (fun m (nm, t) => m.insert nm (t.getD (.struct [] false))) {}
   let mut k := 0
-  while k < n do
+  for _ in [0:n] do
+    if k ≥ n then break
     let line := k
     k := k + 1
     let (s, e) := L.range line

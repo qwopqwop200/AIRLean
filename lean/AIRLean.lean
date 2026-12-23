@@ -75,6 +75,7 @@ import AIRLean.IR.Kernel
 import AIRLean.IR.Lex
 import AIRLean.IR.Parse
 import AIRLean.IR.ParseJson
+import AIRLean.IR.ParseProof
 import AIRLean.IR.Print
 import AIRLean.IR.Syntax
 import AIRLean.IR.WF
@@ -171,6 +172,7 @@ import AIRLean.Rec.Inflate
 import AIRLean.Rec.Launches
 import AIRLean.Rec.Metallib
 import AIRLean.Rec.Observe
+import AIRLean.Rec.ReaderProof
 import AIRLean.Rec.Recording
 import AIRLean.Rec.Sha256
 import AIRLean.Rec.Sha256Proof
