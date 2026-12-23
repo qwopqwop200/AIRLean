@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "airlean"
-version = "1.0.0"
+version = "1.1.0"
 description = "Bug finder for Apple Metal GPU compute kernels (MLX, PyTorch MPS, llama.cpp/ggml, custom Metal) on Apple silicon that replays real launches on the GPU and in a Lean 4 evaluator of compiled AIR"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -50,7 +50,7 @@ Homepage = "https://github.com/qwopqwop200/AIRLean"
 Repository = "https://github.com/qwopqwop200/AIRLean"
 Documentation = "https://github.com/qwopqwop200/AIRLean/blob/main/docs/README.md"
 Issues = "https://github.com/qwopqwop200/AIRLean/issues"
-Changelog = "https://github.com/qwopqwop200/AIRLean/releases"  # populated once v1.0.0 is tagged
+Changelog = "https://github.com/qwopqwop200/AIRLean/releases"
 
 [project.scripts]
 airlean = "airlean.cli:main"
