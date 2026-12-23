@@ -228,6 +228,7 @@ def test_build_wheel_rewrites_all_readme_relative_links_for_pypi():
     rewritten = bw.rewrite_readme_for_pypi((REPO / "README.md").read_text(encoding="utf-8"), "v1.0.0")
     assert "raw.githubusercontent.com/qwopqwop200/AIRLean/v1.0.0/docs/assets/airlean-banner.svg" in rewritten
     assert "raw.githubusercontent.com/qwopqwop200/AIRLean/v1.0.0/docs/assets/airlean-demo-promo.gif" in rewritten
+    assert "user-attachments/assets/" not in rewritten
     assert "<!-- pypi-img:" not in rewritten
     assert "github.com/qwopqwop200/AIRLean/blob/v1.0.0/docs/lean.md" in rewritten
     assert "github.com/qwopqwop200/AIRLean/blob/v1.0.0/.github/CONTRIBUTING.md" in rewritten
