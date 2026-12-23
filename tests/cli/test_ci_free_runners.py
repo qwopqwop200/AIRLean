@@ -43,6 +43,16 @@ def test_all_workflows_use_only_free_hosted_runners():
         for job_id, job in jobs.items():
             runs_on = job.get("runs-on")
             assert isinstance(runs_on, str), f"{wf_path.name}:{job_id} must target a single free hosted runner"
+            if runs_on == "${{ needs.route.outputs.runner }}" and "route" in jobs:
+                route_run = "\n".join(str(s.get("run", "")) for s in jobs["route"].get("steps", []))
+                m = re.search(r'runner\s*=\s*"([^"]+)"\s+if\s+.+\s+else\s+"([^"]+)"', route_run)
+                assert m is not None, f"{wf_path.name}:{job_id} dynamic runner must be statically bounded in route"
+                for target in m.groups():
+                    assert target in ALLOWED_FREE_RUNNERS, (
+                        f"{wf_path.name}:{job_id} dynamic target {target!r} not in {sorted(ALLOWED_FREE_RUNNERS)}"
+                    )
+                    assert "-large" not in target and "-xlarge" not in target
+                continue
             assert runs_on in ALLOWED_FREE_RUNNERS, (
                 f"{wf_path.name}:{job_id} uses {runs_on!r}; allowed free runners: {sorted(ALLOWED_FREE_RUNNERS)}"
             )
