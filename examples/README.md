@@ -41,7 +41,7 @@ See [docs/custom-kernels.md](../docs/custom-kernels.md) for checking your own cu
 ## Proof examples (`prove/`)
 
 Complete `.metal` kernels and `.spec` specifications for `airlean prove`
-(see [docs/analyses.md#prove-mode](../docs/analyses.md#prove-mode-airlean-prove)):
+(see [docs/analyses.md#prove-mode-airlean-prove](../docs/analyses.md#prove-mode-airlean-prove)):
 
 | Kernel | Spec | Expected | Description |
 |---|---|---|---|
@@ -88,6 +88,7 @@ Examples for CMake/`ctest` + `.metallib` build phase ([native/cmake_metal/](nati
 SwiftPM ([native/swift_metal/](native/swift_metal/)), Rust `cargo test`
 ([native/cargo_metal/](native/cargo_metal/)), and Xcode Run Script build phases
 ([native/xcode_build_phase.sh](native/xcode_build_phase.sh)). See
+[native/README.md](native/README.md) and
 [docs/custom-kernels.md](../docs/custom-kernels.md#native-project-recipes).
 
 ## Upstream test suite recipes (`upstream-suites/`)

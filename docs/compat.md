@@ -65,14 +65,16 @@ unprofiled M1/M2/M4 variants or new macOS builds) help expand the validated hard
 keeping unverified rules fail-closed at `SUSPECT`:
 
 1. **Hardware rule profiles (M3, M5, M6, or new macOS builds):**
-   - From any installation (PyPI wheel or source checkout), run:
+   - From a wheel installation (runs `doctor --probes` and bundled examples) or a source checkout
+     (where `airlean selftest --share` requires `mlx==0.32.4` in `.venv`), run:
      ```bash
      airlean doctor --probes
      airlean selftest --share
      ```
-     Attach the resulting summary (or JSON output from `scripts/hw_profile.py --write` in a source
-     checkout) to a GitHub Issue or PR so maintainers can verify and promote the chip profile under
-     `airlean/hw/profiles/`.
+     Attach the resulting summary — or, in a source checkout, the stdout JSON from
+     `scripts/hw_profile.py` (without `--write`, for a GitHub Issue) or the written
+     `airlean/hw/profiles/<slug>.json` from `scripts/hw_profile.py --write` (for a PR) — so
+     maintainers can verify and promote the chip profile under `airlean/hw/profiles/`.
 2. **NAX 16×16 `cooperative_tensor` & `convolution2d` layouts (M5 / M6 Apple10+ NAX silicon):**
    - From a source checkout on Apple10 (`M5`) or Apple11 (`M6`) hardware, run the portable NAX
      measurement probe:
@@ -87,7 +89,7 @@ keeping unverified rules fail-closed at `SUSPECT`:
 On a build that is not tested, `airlean doctor` warns and `airlean check` prints one line:
 
 ```
-airlean: warning: Apple8 (Apple M2) on macOS 26.1 (25A100) is not a build AIRLean was tested on (Apple9 (Apple M4 Pro) on macOS 27.2 (26B123), ...); verdicts are not validated here (docs/compat.md)
+airlean: warning: Apple8 (Apple M2) on macOS 26.1 (25A100) is not a build AIRLean was tested on (Apple10 (Apple M5 Pro) on macOS 27.3 (26C62), ...); verdicts are not validated here (docs/compat.md)
 ```
 
 Run `airlean doctor --probes` there: the probes check that a planted GPU-validation out-of-bounds

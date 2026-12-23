@@ -415,7 +415,7 @@ def registry() -> list:
     C.append(_fz("B-mlx5079", "B-mlx5079", "B", "memory", "mlx0325", "conv_general3d", [3313870049519856220],
                  known="mlx#5079"))
     C.append(_san("B-mlx5079/san", "B-mlx5079", "B", "memory", "mlx0325", SNIP_MLX5079, ["oob-read"], "conv",
-                  reason="example from PR #4965's description"))
+                  reason="example from PR #5079's description"))
     C.append(_tgt("B-torch208128", "B-torch208128", "B", "race", "torch215", "kind=misc/n=1/op=bn_train",
                   "sanitize", kinds=["race"]))
     C.append(_tgt("B-inductor-misc", "B-inductor-misc", "B", "numeric", "torch215", "op=const_sum_big",

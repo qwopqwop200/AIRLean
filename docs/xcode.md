@@ -3,12 +3,14 @@
 AIRLean's `--format xcode` output emits single-line diagnostics in the format Xcode's Issue Navigator parses:
 
 ```text
-/abs/path/to/file.metal:line:col: error|warning: [AIRLean <TIER> <kind>] in <kernel> [(<context>)]: <message>
+/abs/path/to/file.metal:line:col: error|warning: [AIRLean <TIER> <kind>] [in <kernel>] [(<context>)][: <message>]
 <airlean>:1:1: warning: [AIRLean NOTE] <untrustworthy-run note>
 ```
 
+(The `: ` separator is omitted if either the prefix or `<message>` is empty.)
+
 - **Severity**: `CONFIRMED` and `DEFINITE` findings emit `error`; `SUSPECT` findings and run notes (`<airlean>:1:1: warning: [AIRLean NOTE] ...`) emit `warning`. Suppressed findings are omitted.
-- **Paths & columns**: relative paths are resolved against the document's `cwd` (or the current working directory) to absolute paths so clicking an issue in Xcode jumps directly to the `.metal` line. Missing columns and lines default to `1`. Findings without a source file fall back to `<kernel>:1:1:` (or `<airlean>:1:1:` if no kernel name is present) so no finding is silently dropped.
+- **Paths & columns**: relative paths are resolved against the document's `cwd` (or the current working directory) to absolute paths so clicking an issue in Xcode jumps directly to the `.metal` line. Missing columns and lines default to `1`. Location resolution follows the fallback order `src` -> `file`/`details.file` -> `details.python.at` -> `<kernel>:1:1:` (with `:` replaced by `_`) -> `<airlean>:1:1:` so no finding is silently dropped.
 - **Commands**: `--format xcode` (stdout) and `--format xcode:FILE` work with `airlean check`, `airlean analyze`, `airlean kernel`, and `airlean report` ([Output formats](usage.md#output-formats)).
 
 > **Note on Xcode's stripped environment**: Xcode runs build phases and scheme scripts with a minimal `PATH` that excludes Homebrew, `uv`, and project virtualenvs, and `/usr/bin/python3` cannot be recorded. In Run Script phases and scheme actions, either invoke `.venv/bin/airlean` by absolute path or prepend your toolchain directory to `PATH` (for example `export PATH="/opt/homebrew/bin:$HOME/.local/bin:$PATH"`).
@@ -35,7 +37,7 @@ airlean record out/recordings/xcode-tests.jsonl -- "$XCTEST" "$TEST_BUNDLE"
 airlean analyze out/recordings/xcode-tests.jsonl --format xcode
 ```
 
-To drive tests via `xcodebuild test-without-building` instead (for example when a test target requires an app host), export AIRLean's recorder variables into the scheme's **Test → Arguments → Environment Variables** using `airlean env --out out/recordings/xcode-tests.jsonl` (see [Native project recipes](custom-kernels.md#native-project-recipes)), run `xcodebuild test-without-building ...`, and then run `airlean analyze out/recordings/xcode-tests.jsonl --format xcode`.
+To drive tests via `xcodebuild test-without-building` instead (for example when a test target requires an app host), run `airlean env --out out/recordings/xcode-tests.jsonl` (using a concrete writable `--out` path rather than an unset `$TEMP_DIR`), copy the raw `KEY`/`VALUE` pairs from its shell `export` lines (dropping `export`, surrounding quotes, and shell expansion suffixes such as `${PYTHONPATH:+:$PYTHONPATH}`) into the scheme's **Test → Arguments → Environment Variables** (see [Native project recipes](custom-kernels.md#native-project-recipes)), run `xcodebuild test-without-building ...`, and then run `airlean analyze out/recordings/xcode-tests.jsonl --format xcode`.
 
 You can also convert any previously saved findings JSON into Xcode diagnostics at any time:
 
@@ -91,11 +93,12 @@ if [ ! -x "$AIRLEAN" ]; then
 fi
 
 # --format xcode prints single-line diagnostics to stdout (parsed by Xcode Issue Navigator);
-# progress and status lines go to stderr. Exit 1 fails the build on CONFIRMED/DEFINITE bugs.
+# progress and status lines go to stderr. With --no-gpu, exit 1 fails the build on DEFINITE bugs
+# (CONFIRMED findings require GPU validation without --no-gpu).
 "$AIRLEAN" kernel "$METALLIB" --spec "$SPEC" --no-gpu --format xcode
 ```
 
-A reusable wrapper script is also available at [examples/native/xcode_build_phase.sh](../examples/native/xcode_build_phase.sh):
+A reusable wrapper script is also available at [examples/native/xcode_build_phase.sh](../examples/native/xcode_build_phase.sh) (note that unlike the inline snippet's soft exit-0 warning above, `xcode_build_phase.sh` fails hard if `$AIRLEAN` is missing):
 
 ```bash
 export PATH="/opt/homebrew/bin:/usr/local/bin:${HOME}/.local/bin:${PATH}"
@@ -107,7 +110,7 @@ METALLIB="${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/default.metal
 
 ### Scheme Test Post-action
 
-When recording during Xcode's **Test** action (via `airlean env --out "${TEMP_DIR}/airlean.jsonl"` copied into **Scheme → Test → Arguments → Environment Variables**), add a **Scheme → Test → Post-actions** Run Script (with *Provide build settings from* set to your target):
+When recording during Xcode's **Test** action, run `airlean env --out /path/to/airlean.jsonl` with a concrete writable path (rather than an unset `$TEMP_DIR`) and copy the raw `KEY`/`VALUE` pairs from its shell `export` lines (dropping `export`, quotes, and shell suffixes such as `${PYTHONPATH:+:$PYTHONPATH}`) into **Scheme → Test → Arguments → Environment Variables** (matching `REC` below), then add a **Scheme → Test → Post-actions** Run Script (with *Provide build settings from* set to your target):
 
 ```bash
 #!/usr/bin/env bash

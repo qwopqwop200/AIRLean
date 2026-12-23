@@ -46,7 +46,7 @@ stops with exit 4 without them, and the API raises `ToolError`. The Python terms
 
 ### Use
 
-`--symbolic` (of `airlean check`, `analyze` and the other analysing commands) runs stage C on every launch whose
+`--symbolic` (supported on `airlean analyze`, `check`, `stream`, `dev suite analyze`, and `dev fuzzsan`; not `airlean kernel`) runs stage C on every launch whose
 threadgroups stage B did not all run: a sampled grid, or one cut by the time limit. The API:
 
 ```python
@@ -197,7 +197,7 @@ the witness depends on unknown data.
 
 **Size mode.** The model is first turned into a concrete launch: the setBytes fields, grid and
 threadgroup size are patched and the buffers resized, their contents the recorded bytes repeated
-and marked valid. Small sizes are preferred (1 MiB, 64 MiB, 1 GiB caps). A witness whose path
+and marked valid. Small sizes are preferred (1 MiB, 64 MiB, 1 GiB caps; Lean confirmation `REPLAY_LIMIT` allows up to 1 GiB, while Python `airlean.symb.check.concretize()` enforces a 256 MiB cap). A witness whose path
 depends on buffer contents is never DEFINITE in size mode, because the data was synthesised.
 Size mode splits on the feasible threadgroup sizes (at most 256 of them, otherwise it does not
 split), which keeps `tg * T + lid` linear. Before that it narrows the 64-bit host values: upper
@@ -261,7 +261,8 @@ consistency query against the search on the `invalid` branch) or the `checkFault
 fallback (using `faultQuery` in `Symb/Search.lean`; `checkFault` runs two queries — validity of
 the implication plus satisfiability of the witness hypotheses): the launch's constraints with the
 witness thread (and size values) fixed, and not the candidate's path and fault condition.
-- `valid` (unsatisfiable, with a proof Lean's LRAT checker accepts) on the `checkAir` (`air`) path
+- `valid` (unsatisfiable, with a proof Lean's LRAT checker accepts, or simplified directly to
+  constant true without invoking CaDiCaL, `concrete_sound_of_opt_imm`) on the `checkAir` (`air`) path
   makes the finding DEFINITE; the `checkFault` (`to_query`) fallback — whose `Tab.query` translation
   into `Symb.Formula` is proved in `Symb/TabSound.lean`, while the full Stage C search engine
   (`Symb/Exec.lean` / `Tab.cone`) is not end-to-end proved against the AIR — stays SUSPECT even when `valid`.
@@ -272,7 +273,7 @@ witness thread (and size values) fixed, and not the candidate's path and fault c
 
 When it can, Lean builds the formula itself from the AIR (`checkAir`, as `symbcheck --air`
 does): it runs the witness thread with its own evaluator on symbolic integers for the unknown
-bytes, and `AIRLean.Symb.SymEval.concrete_sound_of_check` says a valid formula means the thread
+bytes, and `AIRLean.Symb.SymEval.concrete_sound_of_check_opt` (and `concrete_sound_of_opt_imm`) says a valid formula means the thread
 faults for every value of them. Lean refuting a claim whose query the search proved is a tool
 bug; the reverse is not, since Lean's evaluator reads bytes the search treats as unknown.
 `details.symbcheck_path` is `air` (supporting `oob-read`, `oob-write`, `div-by-zero`, and
@@ -394,9 +395,10 @@ ensure for i in 0..N: out[i] == (i < n ? a[i] + b[i] : old(out[i]))
   unsigned integer. Instructions flagged as approximate by `Sem/ApproxRules.lean` (including
   fast/relaxed `fcmp` and fast-math float contractions) are not treated as exact: prove mode returns
   `UNKNOWN` rather than proving or refuting through them. For non-loaded 32/64-bit `udiv`/`urem`
-  (the Apple GPU dividend anomaly in `[2^32 - 128, 2^32)`), `markProveApprox` leaves foldable
-  dividends outside that range exact, marks foldable dividends inside it approximate (`UNKNOWN`),
-  and emits a symbolic exclusion obligation (`noteUdivCond` / `udivSafeLane`) for non-foldable
+  (the Apple GPU dividend anomaly in `[2^32 - 128, 2^32)`), `markProveApprox` leaves literal
+  constant dividends outside that range exact, marks literal constant dividends inside it — as well
+  as non-constant foldable dividends (`folds a`, unconditionally) — approximate (`UNKNOWN`), and
+  emits a symbolic exclusion obligation (`noteUdivCond` / `udivSafeLane`) for non-foldable
   non-loaded dividends.
 * `sum(k, lo, hi, e)` adds `e` for `k = lo .. hi-1`; `min`, `max`, `select(c, a, b)`; float
   built-ins `fabs`, `fmin`, `fmax`, `floor`, `ceil`, `trunc`, `rint`, `round`, `saturate`, and
@@ -537,9 +539,10 @@ loads or stores at computed offsets of elements whose size is not a power of two
 pointer-integer casts (`ptrtoint`/`inttoptr`), `memcpy`/`memset` with non-constant lengths or offsets,
 `llvm.lifetime.start` with non-constant size or offset,
 approximate float functions and instructions flagged by `Sem/ApproxRules.lean` (such as
-fast/relaxed `fcmp`, fast-math float contractions, and foldable `udiv`/`urem` dividends in the
-`[2^32 - 128, 2^32)` hardware anomaly range — non-foldable non-loaded dividends stay symbolic with
-an exclusion obligation via `noteUdivCond`), `double`, loops whose
+fast/relaxed `fcmp`, fast-math float contractions, literal constant `udiv`/`urem` dividends in the
+`[2^32 - 128, 2^32)` hardware anomaly range, and non-constant foldable dividends (`folds a`), which
+are marked approximate unconditionally — non-foldable non-loaded dividends stay symbolic with an
+exclusion obligation via `noteUdivCond`), `double`, loops whose
 trip count depends on the inputs, more than 512 paths per thread and interval. Proved constructs
 include vector and aggregate values in registers and memory (`float4`, `half4`, `uint4`, packed
 `<N x i1>`, structs, arrays, `extractelement`/`insertelement` with constant or dynamic indices,
@@ -626,10 +629,11 @@ A DEFINITE report names the kernel, the access, its argument and AIR line, the w
 exact 64-bit offset, and the thread of the recorded launch where it happens.
 
 A summary line on stderr counts kernels, accesses, reports, hidden reports, undecided accesses,
-kernels with errors and accesses Lean proved clean. `--json` writes JSON lines (JSONL), one JSON
-object per analysed kernel (`lean_definite`, `lean_clean`, `lean_error`, `accesses`,
-`narrow_accesses`, `unknown`, `error`, `seconds`, `ll`, plus its `reports` array of SUSPECT
-reports). Exit status: `1` if any DEFINITE overflow is found, `0` otherwise (`2` on usage error;
+kernels with errors, accesses Lean proved clean, and (when non-zero) `, N kernels Lean could not
+analyse`. `--json` writes JSON lines (JSONL), one JSON object per analysed kernel (`kernel`,
+`lean_definite`, `lean_clean`, `lean_error`, `accesses`, `narrow_accesses`, `unknown`, `error`,
+`seconds`, `ll`, plus its `reports` array of SUSPECT reports). Exit status: `1` if any DEFINITE
+overflow is found, `0` otherwise (`2` on usage error;
 a missing or stale `overflowcheck`, a crash or a timeout stops the run with exit `4`,
 [usage.md#exit-codes](usage.md#exit-codes)).
 
@@ -720,9 +724,12 @@ and reports against frozen Lean answers in `tests/fixtures/lean_answers/overflow
    fixed, so the reported offsets and trigger are a thread's. If no thread has those values,
    the access is undecided.
 4. **Realism constraints** (assumptions, not proofs):
-   - lane < 32 and SIMD-group index < 32;
-   - 1 <= threads per threadgroup <= 1024 along each axis, and their product is at most 1024;
-   - `lid < tptg`, `tgid < tgpg`, `tid < tpg`, `tid = tgid * tptg + lid`;
+   - lane < 32, SIMD-group index < 32, quad lane `qlane < 4`, quadgroup index `qgid < 256`,
+     linear thread index `lindex < 1024`, and `lid < 1024`;
+   - 1 <= threads per threadgroup <= 1024 along each axis (with `>= 1` lower bounds on grid/dispatch
+     size builtins `tptg`, `tgpg`, `tpg`, `spg`, `qpg`), and their product is at most 1024;
+   - `lid < tptg`, `tgid < tgpg`, `tid < tpg`, `tid = tgid * tptg + lid`, and `tgid * tptg < 2^32`
+     per axis;
    - each grid dimension is below 2^31, and the whole grid has at most `cap` threads;
    - signed scalar arguments, constant-buffer scalars and function constants are >= 0;
    - 64-bit scalars, and every other 64-bit leaf (loaded data and call results included), are

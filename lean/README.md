@@ -31,13 +31,13 @@ Each subcommand root lives under `lean/Cmd/<Root>.lean`.
 
 | Subcommand | Binary | Root (`lean/Cmd/`) | Decides or does | Called from |
 |---|---|---|---|---|
-| `verdictcheck` | `airlean-bin` | `VerdictCheck` | tier guards, preview gate, hardware-gate caps, known-bug labels, stage A/D tiers, float-CAS and sentinel lints, kernel identity, AIR info, CONFIRMED from GPU observations | `airlean/lean/verdict.py`, `airlean/lean/observed.py`, `airlean/lean/airinfo.py` |
+| `verdictcheck` | `airlean-bin` | `VerdictCheck` | tier guards, preview gate, hardware-gate caps, known-bug labels, stage A/D tiers, float-CAS, sentinel, and barrier-uniformity lints, seal verification, patch acceptance and fixups, kernel identity, AIR info, CONFIRMED from GPU observations | `airlean/lean/verdict.py`, `airlean/lean/seal.py`, `airlean/lean/observed.py`, `airlean/lean/airinfo.py` |
 | `airlean-check` | `airlean-bin` | `AirCheck` | witness replay of stage B findings; `airlean verify` | `airlean/engine/verify.py` |
 | `monitorcheck` | `airlean-bin` | `MonitorCheck` | the taint monitor's tier of stage B DEFINITE findings, for launches whose finder run did not already stand for it (`airlean.lean.stageb.monitor_covers`) | `airlean/lean/monitor.py` |
 | `hazardcheck` | `airlean-bin` | `HazardCheck` | inter-dispatch candidate pairs, Metal 4 ordering/barriers, heap aliasing, unwritten-read and perf-write notes, and tiers | `airlean/hazard/lean.py` |
 | `apicheck` | `airlean-bin` | `ApiCheck` | Metal API rules | `airlean/hazard/apicheck.py` |
 | `symbcheck` | `airlean-bin` | `SymbCheck` | standalone formula and `--air` CaDiCaL LRAT proof verification in Lean (production stage C runs inside `leaneval --symb`) | `airlean/symb/lean.py` |
-| `coveragecheck` | `airlean-bin` | `CoverageCheck` | the coverage block, `--require-coverage`, and kernel coverage tables | `airlean/lean/covcheck.py`, `airlean/record/reader.py`, `airlean/dev/coverage.py` |
+| `coveragecheck` | `airlean-bin` | `CoverageCheck` | the coverage block, `--require-coverage`, data-dependency analysis, and kernel coverage tables | `airlean/lean/covcheck.py`, `airlean/record/reader.py`, `airlean/dev/coverage.py` |
 | `nancheck` | `airlean-bin` | `NanCheck` | NaN origin and precision sites | `airlean/lean/nan.py` |
 | `fuzzcheck` | `airlean-bin` | `FuzzCheck` | fuzz value CONFIRMED | `airlean/lean/fuzzwire.py`, `airlean/fuzz/leanfuzz.py` |
 | `overflowcheck` | `airlean-bin` | `OverflowCheck` | 32-bit index overflow | `airlean/checks/overflow.py` |
@@ -51,18 +51,21 @@ Each subcommand root lives under `lean/Cmd/<Root>.lean`.
 | `floatcheck` | `airlean-test` | `FloatCheck` | float operations against the interpreter | `tests/lean/test_lean_float.py` |
 | `grouptest` | `airlean-test` | `GroupTest` | the threadgroup scheduler | `tests/lean/test_lean_group.py` |
 | `shadowcheck` | `airlean-test` | `ShadowCheck` | post-dominators, regions and memory shadows of the taint monitor | `tests/lean/test_lean_shadow.py` |
-| `symbenum` | `airlean-test` | `SymbEnum` | stage C's solver (`Symb/Enum.lean`) on the Python solver's calls | `tests/lean/test_lean_symb_enum.py` |
-| `airparse` | `airlean-test` | `AirParse` | the Lean AIR parser against the reference parser in `tests/air_ref/` | `tests/lean/test_lean_parse.py`, `tests/lean/test_lean_kernel.py`, `tests/lean/test_parse_crosscheck_lean.py`, `tests/core/test_pr10_parser_drt_fuseddag.py`, `scripts/parse_crosscheck.py` |
+| `symbenum` | `airlean-test` | `SymbEnum` | stage C's solver (`Symb/Enum.lean`) on the Python solver's calls | `tests/lean/test_lean_symb_enum.py`, `tests/symb/test_stage_c_enum_divfact_sizes.py` |
+| `airparse` | `airlean-test` | `AirParse` | the Lean AIR parser against the reference parser in `tests/air_ref/` and `llvmlite` (LLVM 14) | `tests/lean/test_lean_parse.py`, `tests/lean/test_lean_kernel.py`, `tests/lean/test_parse_crosscheck_lean.py`, `tests/core/test_pr10_parser_drt_fuseddag.py`, `scripts/parse_crosscheck.py` |
 | `boundsgen` | `airlean-test` | `BoundsGen` | prints `airlean/fuzz/bounds_gen.py` from `AIRLean/Bounds/Fuzz.lean` | `lake exe airlean-test boundsgen`; checked by `tests/lean/test_lean.py` |
 | `drtest` | `airlean-test` | `Drtest` | data-race / memory-model test helper for `lean/AIRLean/Model/` | `tests/core/test_pr10_parser_drt_fuseddag.py` |
 
 `AxiomAudit.lean` is not an executable: `lake env lean AxiomAudit.lean` fails unless every
-listed theorem exists and every constant of the library depends only on `propext`,
-`Classical.choice` and `Quot.sound` ([docs/lean.md](../docs/lean.md#axioms)).
+listed theorem exists (`1,040` listed theorems), every constant of the library depends only on
+`propext`, `Classical.choice` and `Quot.sound`, and no constant carries `unsafe`, `extern`,
+`implemented_by`, or `csimp` attributes ([docs/lean.md](../docs/lean.md#axioms)). Separately,
+`scripts/arch_lint.py` enforces `0` `partial def` declarations under `lean/AIRLean/`
+(`MAX_PARTIAL_DEFS = 0`).
 
 ## Sources
 
-`AIRLean.lean` imports every module (263 files across 17 subdirectories under `AIRLean/`):
+`AIRLean.lean` imports every module (268 files across 17 subdirectories under `AIRLean/`):
 
 | Directory | What |
 |---|---|
@@ -79,7 +82,7 @@ listed theorem exists and every constant of the library depends only on `propext
 | `Verdict/` | verdict rules, tier guards, seal records, and lints (`verdictcheck`) |
 | `Coverage/` | the coverage block (`coveragecheck`) |
 | `Nan/` | NaN-origin and precision rules (`nancheck`) |
-| `Symb/` | bit-vector formulas, their CNF encoding, LRAT checking, and symbolic evaluation (`symbcheck`) |
+| `Symb/` | bit-vector formulas, their CNF encoding, LRAT checking, and symbolic evaluation (`leaneval --symb`, `symbcheck`) |
 | `Overflow/` | the 32-bit index overflow model and analysis (`overflowcheck`) |
 | `Fuzz/` | exact values and error bounds of fuzzed operations (`fuzzcheck`) |
 | `Prove/` | prove mode and its soundness theorem (`proveCheck`) |

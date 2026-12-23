@@ -5,7 +5,7 @@
 ## Core Design Rule
 
 - **No false positives by design**: Every `CONFIRMED` or `DEFINITE` finding is intended to be a real bug, subject to the trust base (recorder, AIR parser, Lean runtime, and hardware-profile-gated measured facts; see [docs/findings.md](docs/findings.md) and [docs/lean.md](docs/lean.md)).
-- **Python searches, Lean decides**: Python (`airlean/`) records programs, proposes candidates, runs GPU replays, and formats reports. Every tier decision, witness replay, coverage verdict, and hazard/API/overflow/prove rule lives in Lean 4 (`lean/AIRLean/`, ~207k lines across 296 `.lean` files total, `0` `partial def` declarations under `lean/AIRLean/`, `1,040` listed theorems and `63,105` library constants audited by `lean/AxiomAudit.lean` using only `propext`, `Classical.choice`, and `Quot.sound`), built into `airlean-bin`.
+- **Python searches, Lean decides**: Python (`airlean/`) records programs, proposes candidates, runs GPU replays, and formats reports. Every tier decision, witness replay, coverage verdict, and hazard/API/overflow/prove rule lives in Lean 4 (`lean/AIRLean/`, ~213k lines across 296 `.lean` files total, `0` `partial def` declarations under `lean/AIRLean/`, `1,040` listed theorems and `63,105` library constants audited by `lean/AxiomAudit.lean` using only `propext`, `Classical.choice`, and `Quot.sound`), built into `airlean-bin`.
 - **Fail closed**: Never add Python fallbacks for Lean decisions; a missing or stale Lean binary exits `4`.
 
 ## Finding Tiers & Exit Codes
@@ -17,7 +17,7 @@
   - `0`: No findings at the `--fail-on` tiers (default `confirmed,definite`) and run complete (check the coverage block).
   - `1`: One or more findings at the `--fail-on` tiers, or a refuted spec/certificate in `airlean prove` / `airlean verify`.
   - `2`: Usage or argument error.
-  - `3`: Untrustworthy or incomplete run (recorded program failed/stopped, 0 launches recorded, gaps/missing exits/torn records, coverage below `--require-coverage`, or `cannot check` in `verify`).
+  - `3`: Untrustworthy or incomplete run (recorded program failed/stopped, 0 launches recorded, gaps/missing exits/torn records, coverage below `--require-coverage`, `cannot check` in `verify`, or unknown/partial in `airlean prove`).
   - `4`: Tool failure (missing/stale Lean binary, corrupt recording, or fatal tool error).
 
 ## CLI Quick Reference
@@ -33,8 +33,8 @@
 - `airlean explain REC.jsonl --seq N [--causal-slice] [--patch] [--json -]` — Inspect the witness thread's AIR instruction trace and optional minimal causal slice.
 - `airlean verify CERT.json [--recording REC.jsonl]` — Independently re-check a witness certificate in Lean (`airlean-check`).
 - `airlean report FINDINGS.json --format html:report.html --format markdown:report.md [--format xcode]` — Render offline HTML (with SVG dispatch timeline when timeline data is present), Markdown, SARIF, JUnit, GitHub, Xcode diagnostics, or suppression outputs.
-- `airlean perf REC.jsonl [--diff BASE.perf.jsonl]` — Report non-tiered performance facts (`perf-time`, `perf-dead-write`, `perf-noop-write`, `perf-access`, `perf-occupancy`, `perf-simd-util`).
-- `airlean prove FILE.metal SPEC [--cert DIR] [--gpu]` — Formally prove a kernel meets a specification (or refute it) via Lean (`proveCheck`) + CaDiCaL LRAT proofs.
+- `airlean perf REC.jsonl [--no-gpu]` (or `airlean perf diff OLD.perf.jsonl NEW.perf.jsonl [--json [FILE]]`) — Report non-tiered performance facts (`perf-time`, `perf-dead-write`, `perf-noop-write`, `perf-access`, `perf-occupancy`, `perf-simd-util`).
+- `airlean prove FILE.metal SPEC [--cert DIR] [--gpu]` — Formally prove a kernel meets a specification within model bounds (`--max-unroll`, deterministic SIMD/quad schedules), or refute it, via Lean (`proveCheck`) + CaDiCaL LRAT proofs.
 
 ## Documentation
 

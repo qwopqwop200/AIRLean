@@ -94,7 +94,7 @@
     },
     "fp32_ftz": {
       "type": "boolean",
-      "description": "Whether fp32/bf16 hardware flushes subnormals to zero under `air.compile.denorms_disable` (true on Apple7–Apple9, false on Apple11)."
+      "description": "Whether fp32/bf16 hardware flushes subnormals to zero under `air.compile.denorms_disable` (true on Apple7–Apple10, false on Apple11)."
     },
     "tensor_nax": {
       "type": "boolean",
@@ -112,5 +112,23 @@
       "type": "string",
       "description": "Short provenance note (no machine-local paths or usernames)."
     }
-  }
+  },
+  "allOf": [
+    {
+      "if": {
+        "not": {
+          "required": ["tensor_nax"],
+          "properties": {
+            "tensor_nax": { "const": true }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "nax_coop_tensor_layout_verified": { "const": false },
+          "nax_conv2d_layout_verified": { "const": false }
+        }
+      }
+    }
+  ]
 }

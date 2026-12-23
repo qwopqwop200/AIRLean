@@ -161,7 +161,8 @@ Results accumulate in `out/results/fuzz/findings_<lib>.jsonl` and `summary_<lib>
 finding gets a minimal script in `out/results/fuzz/repros/` that reproduces it in a fresh
 process. `--lib` accepts `mlx`, `torch`, or `candle`; `--python` fuzzes another interpreter,
 `--ops` restricts to ops or families, and `--directed-shapes REC.jsonl` / `--directed-cmd ARG ...`
-extract and mutate shapes from a recording (making `--lib` optional). Additional `--oracle`
+extract and mutate shapes from a recording (making `--lib` optional; `--oracle cross-framework`
+also makes `--lib` optional). Additional `--oracle`
 values include `views`, `exhaustive`, `call-order`, `fused-optim`, `random-ops`,
 `layout-mismatch`, and `cross-framework`. The
 CONFIRMED conditions are in [findings.md](findings.md#fuzzer-confirmed-conditions).
@@ -249,7 +250,7 @@ exact; there is no float tolerance. MLX ops: `matmul`, `addmm`, `bmm` (`block_ma
 `compile`, `sort`, `qmm` and `gather_qmm`; PyTorch ops: `sdpa`, `intmm`, `generic` and `qmm`,
 the hand-written Metal kernels that take raw strides.
 
-Each run is a fresh `nice -n 20` process, one at a time, after waiting while the 1-minute load
+Each run is a fresh `os.setpriority` nice-20 process (avoids SIP stripping `DYLD_INSERT_LIBRARIES`), one at a time, after waiting while the 1-minute load
 is above `$AIRLEAN_MAX_LOAD` (or `--max-load` when invoking `python -m airlean.fuzz.large_stride[_torch]` directly). A finding is CONFIRMED only when the trigger
 stride gives a wrong result, the control stride is exact, the CPU stream or a small contiguous
 copy of the same data is exact, a second fresh process gives the same wrong output positions,
@@ -330,10 +331,14 @@ interpreters), `scripts/hw_profile.py` and `scripts/sync_hw_profiles.py` (measur
 write declarative profiles under `airlean/hw/profiles/`, and sync `HwProfiles.lean` + `docs/compat.md`),
 `scripts/make_regression_fixtures.py`, `scripts/parse_crosscheck.py` (the Lean AIR
 parser `airparse --json` by default, or `--parser ref`, against llvmlite on a folder of `.ll`
-files), and `scripts/prepublish_audit.py` (local paths, private names, secrets and e-mail addresses
-in a tree before it is published). CI workflows live in `.github/workflows/ci.yml` (`Checks,
-recorder & fuzzer (no GPU)` on a single `macos-26` VM — also running the Python 3.13 fast test
-suite — plus the lightweight `ubuntu-latest` `Tests (py3.13)` status gate), `.github/workflows/lean-cache.yml`
+files), `scripts/arch_lint.py` (`MAX_PARTIAL_DEFS = 0`), and `scripts/prepublish_audit.py` (local paths,
+private names, secrets and e-mail addresses across working trees, archives/`.gz`, or `--git-ref`, with
+`--fail-on-leads`). `scripts/preflight.sh` bundles these checks with `sync_hw_profiles.py --check`,
+`lean_forbidden.py`, and `AxiomAudit.lean`. CI workflows live in `.github/workflows/ci.yml` (`route`
+with an `ubuntu-latest` fast path for docs/packaging/SBOM/Homebrew PRs; `Checks, recorder & fuzzer
+(no GPU)` on a single `macos-26` VM — running the Python 3.13 fast test suite and conditional
+`Recorder sanitizers` when `recorder_changed == 'true'` — plus the lightweight `ubuntu-latest`
+`Tests (py3.13)` status gate), `.github/workflows/retry-macos-queue.yml`, `.github/workflows/lean-cache.yml`
 (`main`-branch `macos-26` Lean executable cache warming when `lean/**` changes), `.github/workflows/lean.yml`
 (`build` on `ubuntu-latest`: `lean_forbidden`, `lake build`, `AxiomAudit.lean`, `leanchecker`,
 `lean_interp_crosscheck.py`, and 8-mutant `lean_mutants.py --proof-only` across 7 deciders; plus
@@ -399,7 +404,8 @@ Checklist before pushing a `vX.Y.Z` tag:
    .venv/bin/python scripts/prepublish_audit.py --fail-on-leads
    ```
    Confirm zero failures and zero unexpected verdict moves (`scripts/preflight.sh` already runs
-   `lean_forbidden.py`, `AxiomAudit.lean`, and `prepublish_audit.py`; the standalone
+   `lean_forbidden.py`, `AxiomAudit.lean`, `scripts/arch_lint.py` (`MAX_PARTIAL_DEFS = 0`),
+   `scripts/sync_hw_profiles.py --check`, and `prepublish_audit.py`; the standalone
    `prepublish_audit.py --fail-on-leads` run adds `--fail-on-leads`).
 3. **TestPyPI dry run:** configure PyPI and TestPyPI Trusted Publishing (OIDC) for
    `qwopqwop200/AIRLean` / `.github/workflows/release.yml` (environments `testpypi` and `pypi`),
@@ -412,11 +418,15 @@ Checklist before pushing a `vX.Y.Z` tag:
    ```
    For stable `v1.Y.Z` releases, update the floating `@v1` tag for the in-repo composite action
    (`action.yml`, [docs/ci.md](ci.md)) and in the separate `qwopqwop200/airlean-action` repository.
-   `release.yml` builds the reproducible `py3-none-macosx_15_0_arm64` wheel (wheel-only on PyPI so
-   unsupported platforms fail at resolution time), runs `preflight` + `leanchecker` +
-   `lean_interp_crosscheck.py`, generates CycloneDX 1.5 SBOM + `SHA256SUMS.txt`, and publishes to
-   PyPI and GitHub Releases with build provenance and SBOM attestations (`actions/attest-sbom`;
-   verify with `shasum -a 256 -c SHA256SUMS.txt` and `gh attestation verify airlean-*.whl --repo qwopqwop200/AIRLean`).
+   `release.yml` builds and verifies the reproducible `py3-none-macosx_15_0_arm64` wheel
+   (`build_wheel.py --verify-reproducible`, wheel-only on PyPI so unsupported platforms fail at
+   resolution time), checks it with `twine check --strict` and `prepublish_audit.py dist`, runs
+   `preflight` + `leanchecker` + `lean_interp_crosscheck.py`, packages the VS Code `.vsix`
+   extension, updates the Homebrew formula via `update_homebrew_formula.py` (`release-meta/airlean.rb`),
+   generates a CycloneDX 1.5 SBOM + `SHA256SUMS.txt`, and publishes to PyPI and GitHub Releases
+   with build provenance (`SHA256SUMS.txt` and build provenance cover both `dist/*` and
+   `release-meta/*`) and SBOM attestation (`actions/attest` `v4.1.0`, targeting `dist/*`; verify
+   with `shasum -a 256 -c SHA256SUMS.txt` and `gh attestation verify airlean-*.whl --repo qwopqwop200/AIRLean`).
 
 ---
 
@@ -454,7 +464,7 @@ and `--math FILE` for measured transcendental math tables.
   agree (0 unsupported), and without it at least 91 must agree (at most 1 unsupported). Run it
   with `pytest -m lean tests/lean/test_leandiff.py`.
 - `test_committed_cases_replay_in_the_interpreter` checks that the interpreter still gives each
-  committed case's recorded results (skipping `idx_div-d670b59f5f`, which uses Lean's `SpecUlp`/fast-div path). A change to the interpreter that changes a value, a finding
+  committed case's recorded results (skipping `idx_div-d670b59f5f` only when `airlean.lean.monitor.rcp_file()` is absent, since it needs the measured GPU reciprocal table). A change to the interpreter that changes a value, a finding
   or the trace fails there; when the change is intended, run `refresh` in the same commit. Step
   counts are left out of that test (`eval --no-steps`): they can change with the interpreter's
   accounting while nothing it reports does. They stay in the cases for `leaneval`; when its

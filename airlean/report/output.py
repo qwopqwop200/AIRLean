@@ -624,11 +624,14 @@ def xcode(doc: dict, *, cwd: str | Path | None = None) -> str:
     """Xcode Issue Navigator diagnostics: one single-line diagnostic per unsuppressed finding.
 
     Line format:
-      `/abs/path/to/file.metal:line:col: error|warning: [AIRLean <TIER> <kind>] <message>`
+      `/abs/path/to/file.metal:line:col: error|warning: [AIRLean <TIER> <kind>] [in <kernel>] [(<context>)]: <message>`
+      `<airlean>:1:1: warning: [AIRLean NOTE] <note>`
 
     CONFIRMED and DEFINITE findings emit `error`; SUSPECT (and any other tier) emits `warning`.
     Relative paths resolve against `cwd` (else `doc["cwd"]`, else the current working directory).
-    Findings without a source file fall back to `<kernel>:1:1:` so no finding is silently dropped.
+    Findings without a source file fall back to `<kernel>:1:1:` (or `<airlean>:1:1:` when no
+    kernel name is present) so no finding is silently dropped; non-empty entries in `doc["notes"]`
+    are emitted as `<airlean>:1:1: warning: [AIRLean NOTE]` lines.
     """
     if cwd is not None:
         raw_base = str(cwd)

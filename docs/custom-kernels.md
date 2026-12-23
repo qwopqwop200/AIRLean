@@ -106,20 +106,25 @@ threadgroup. [tests/kernels/kernel_cmd.metal](../tests/kernels/kernel_cmd.metal)
   `64,64` or `64x64`. `--threadgroup` is the threads per threadgroup.
 - `--buf NAME=SHAPE:DTYPE[:FILL]` binds one buffer argument, by its name in the source or its
   `[[buffer(i)]]` number. DTYPE is `float32`, `float16`, `bfloat16`, `int8` to `int64`,
-  `uint8` to `uint64` or `bool`; FILL is a number for every element (default 0), `arange` or
-  `rand` (seeded: [0, 1) for floats, [0, 100) for integers). `NAME=FILE.npy` binds the bytes
+  `uint8` to `uint64` or `bool` (`bool` takes integer fills `0`/`1`, and `rand` draws `[0, 100)`
+  cast to `bool`); FILL is a number for every element (default 0), `arange` or
+  `rand` (seeded: `[0, 1)` for floats, `[0, 100)` for integers). `NAME=FILE.npy` binds the bytes
   of a NumPy file. A scalar argument such as `constant uint& n [[buffer(2)]]` is a buffer of one
   element: `--buf n=1:uint32:4096`.
 - Every buffer, threadgroup-memory, and texture argument the kernel uses needs a `--buf`,
   `--tgmem INDEX=BYTES`, or `--tex INDEX=WxH[xD][:FORMAT[:TYPE]]` binding (and the kernel must use
-  at least one buffer or texture argument). Bind function constants with `--fc INDEX=TYPE:VALUE`
-  (e.g. `--fc 0=bool:false`). The buffer is exactly as long as its data, so the first byte past
+  at least one buffer or texture argument); `sampler` arguments need no CLI flag (they are
+  auto-bound with a default `MTLSamplerDescriptor`, which marks replay inexact). Bind function
+  constants with `--fc INDEX=TYPE:VALUE` (e.g. `--fc 0=bool:false`). The buffer is exactly as long
+  as its data, so the first byte past
   the end counts as out of bounds. Note that `buffer_1d` textures are not GPU-replayable (use
   `--no-gpu`).
-- Multi-file shader projects and prebuilt libraries are supported: pass `-I DIR` for local
-  `#include` search paths, `-D NAME[=VALUE]` for preprocessor macros, `--compile-commands FILE`
-  or `--xcconfig FILE` to import build flags, `--std`, `--math-mode` (`safe`/`relaxed`/`fast`),
-  `--fp32-math` (`fast`/`precise`), `--compile-flag`, `--msl-matrix` (compile across MSL
+- Multi-file shader projects and prebuilt libraries are supported: pass repeatable `-I DIR` for
+  local `#include` search paths, `-D NAME[=VALUE]` for preprocessor macros, `--compile-commands
+  FILE|DIR` (auto-discovered upward for `compile_commands.json` and `build/compile_commands.json`
+  by default) or repeatable `--xcconfig FILE` to import build flags, `--std`, `--math-mode`
+  (`safe`/`relaxed`/`fast`, default `fast`), `--fp32-math` (`fast`/`precise`), repeatable
+  `--compile-flag`, `--msl-matrix` (compile across MSL
   versions in strict math mode by default; add `--matrix-fast-math` to also compile fast-math
   cells, and optionally narrow or check with `--matrix-stds`, `--matrix-verify`, and
   `--matrix-lean-parse`), `--list-kernels` (lists compute kernels for `.metallib`/metallib-backed
@@ -129,15 +134,19 @@ threadgroup. [tests/kernels/kernel_cmd.metal](../tests/kernels/kernel_cmd.metal)
   `--batch SPECS.jsonl` to run multiple launch specs from a JSONL file (one spec object per line,
   emitting an `airlean-kernel-batch` JSON document, or a schema-v1 findings document with
   `--findings-v1`).
-- Pass `--watch` (with optional `--watch-interval`) to re-check automatically whenever the
-  `.metal` file, a `#include` header under the source directory / `-I` / spec `"include"`, or the
-  `--spec` file is saved; after the initial run, only findings that were added or resolved
-  (`+` / `-`) are printed.
+- Pass `--watch` (with optional `--watch-interval`, default `0.5` s, and repeatable
+  `--watch-include PATH` for extra files or directories, capped at 2,000 non-hidden files per
+  directory) to re-check automatically whenever the `.metal` file, a quoted `#include "..."`
+  header discovered via the source directory / `-I` / spec `"include"` / `compile_commands.json`
+  / `--xcconfig` include dirs, or the `--spec` file is saved; after the initial run, only findings
+  that were added or resolved (`+` / `-`) are printed.
 
 In single-kernel mode, the exit status and the output options (`--json`, `--report`, `--fail-on`,
-`--no-gpu`, the time limits) are those of `check` (`--batch` supports `--json` and `--format` but
-not `--report`; `--msl-matrix` exits `0` or `1` and ignores `--report`, `--format`, and
-`--fail-on`).
+`--no-gpu`, the time limits) are those of `check` (`--batch` writes JSON to stdout by default,
+uses a 30 s default `--sem-time-limit`, gives exit `2` precedence over `1`, reads per-spec compile
+flags only, and supports `--json` and `--format` but not `--report`; `--msl-matrix` is
+compile-only, exits `0` or `1`, and ignores `--std`, `--math-mode`, `--fp32-math`, `--report`,
+`--format`, and `--fail-on`).
 The fixed twin (`--kernel diff_fixed ... --buf n=1:uint32:4096`)
 prints `no findings in 1 of 1 launches` and exits 0.
 

@@ -516,9 +516,13 @@ bit, and fast `x / y` is exactly `fl(x · rcp(y))` with FTZ (`fp.rcp_model`). **
 under `out/cache/rcp/` (or `<AIRLEAN_OUT>/cache/rcp/`); `lean/AIRLean/Sem/FastDiv.lean` (and `tests/sem_ref/fastdiv.py`) model
 the division. An fp32 `fdiv fast` whose result reaches an address, a branch or an integer
 conversion is computed as `fl(x · rcp(y))` and is exact; other fast divisions stay APPROX, as does
-every fast division when no GPU can measure the table. The Lean evaluator and the taint monitor
-take the table (`--rcp`); the witness replay does not, so a fault that rests on a fast division
-stays SUSPECT. Test: `tests/sem/test_sem_fastdiv_hw.py`.
+every fast division when no GPU can measure the table. The Lean evaluator, the taint monitor,
+and the witness replay (`airlean-check`) take the table (`--rcp`, passed by
+`airlean/engine/verify.py::_verified_rcp_file` on verified `allows_measured_tags && fp32_ftz`
+profiles): when `ftz && measuredRcp`, computed-divisor index-path fast fp32 divisions are exact in
+witness replay while subnormal operands/results stay unknown (and fast divisions stay
+unknown/SUSPECT without `--rcp` or on unverified/non-FTZ profiles). Test:
+`tests/sem/test_sem_fastdiv_hw.py`.
 
 **Measured tables** (`airlean/gpu/mathtab.py` measures them on the running GPU and caches them
 under `out/cache/mathtab/`, or `<AIRLEAN_OUT>/cache/mathtab/`; `tests/sem/test_mathtab_hw.py` checks every model on every input):
@@ -841,8 +845,9 @@ Measured on Apple M4 Pro with Metal 4.1 (`eval/research/probes/packed.py`, `pack
   for scale bytes `e` in `1..254`, `matmul2d` applies `2^(e - 127)` bit-exactly; `e = 0`
   (`2^-127`, subnormal in fp32) flushes to `0.0` under FTZ; `e = 255` (`0xff`) behaves as `+Inf`
   (`0x7f800000`) on a nonzero block dot product and `qNaN` (`0x7fc00000`) on a zero block dot
-  product (`0 * Inf`; in Lean's `Sem/Tensor.lean`, `decodeUe8m0` returns `qNaN` for `e = 255` and
-  all `_v2`/`_v3` packed/scaled `matmul2d` runs stay conservatively `APPROX`).
+  product (`0 * Inf`; in Lean's `Sem/PackedFloat.lean`, `PackedFloat.fp8UE8M0ToF32` — called from
+  `Sem/Tensor.lean` — returns `qNaN` for `e = 255`, and all `_v2`/`_v3` packed/scaled `matmul2d`
+  runs stay conservatively `APPROX`).
   Multi-block (`K = 64`) MX `matmul2d` is deterministic across runs; FP4 `e2m1 x e2m1 -> float` is
   bit-exact (`0` ULP vs exact `float64` rounded to `float32`), while FP8 (`e4m3 x e4m3`,
   `e5m2 x e5m2`, `half x e4m3`) differs from exact `float64` rounded to `float32` by up to
@@ -1024,14 +1029,15 @@ MEASURED (probe `tensor`; `tests/sem/test_sem_tensor_hw.py`, `tests/sem/test_sem
   current toolchain); `air.get_extent_private_tensor.*`, `air.slice_private_tensor_private_tensor.*`,
   and `air.get_data_pointer_private_tensor` read it. Extents and strides are innermost first, in
   elements; element type codes (`Tensor.ofCode`) map 0 f32, 1 f16, 2 bf16, 3 i8, 4 u8, 5 i16, 6
-  u16, 7 i32, 8 u32 (plus packed FP8/FP4/UE8M0 codes in Metal 4.1 `_v2`/`_v3` descriptors).
+  u16, 7 i32, 8 u32, plus sub-byte integer codes (16 int2b, 17 uint2b, 20 int4b, 21 uint4b) and
+  packed FP8/FP4/UE8M0 codes in Metal 4.1 `_v2`/`_v3` descriptors.
 - Cooperative tensor helpers `__tensorops_impl_matmul2d_op_cooperative_tensor_{init,
   num_elements, data_size, is_valid_element, get_coordinate, get_element_pointer, load_dv_<T>,
   store_dv_<T>}` take the operand index (0 left, 1 right, 2 destination), m, n, k, the three flags
   and mode first, then the storage, and the element types of all three operands as MPP data type
   codes (`Tensor.ofMpp`: float bits | `0x10000000`, signed integer bits | `0x20000000`, unsigned
-  integer bits | `0x30000000` / `0x40000000`, bfloat `0x90000010`, and Metal 4.1 FP8/FP4/UE8M0
-  codes).
+  8/16/32-bit integer bits | `0x30000000` / `0x40000000`, bfloat `0x90000010`, and Metal 4.1
+  `UE8M0` `0x50000008` — FP8/FP4 codes live in `Tensor.ofCode`).
 
 **Fragment layout (cooperative tensors)**, measured on every operand (left M×K, right K×N,
 destination M×N), 1-8 SIMD-groups, f32 / f16 / bf16 / i8 / i32:
@@ -1168,15 +1174,16 @@ Useful flags:
 
 - `host`: detected `chip`, `family`, `family_number`, `macos`, `os_build`, `is_nax`,
   `metal_available`.
-- `cooperative_tensor`: dumps `(R, C, nsg, lane, elem_idx) -> (row, col)` across square and
-  rectangular shapes (`16x16`, `16x32`, `32x16`, `32x32`, `32x64`, `64x32`, `64x64`, `16x64`,
-  `64x16`, `64x128`, `128x64`) and `nsg ∈ {1, 2, 4, 8}` for `f16×f16→f32` (plus `f32`/`bf16`
-  cross-checks). `cooperative_tensor.summary` reports `all_invariants_ok`,
+- `cooperative_tensor`: dumps `(R, C, nsg, lane, elem_idx) -> (row, col)` across 27 cases
+  spanning square and rectangular shapes (`16x16`, `16x32`, `32x16`, `32x32`, `32x64`, `64x32`,
+  `64x64`, `16x64`, `64x16`, `64x128`, `128x64`) and `nsg ∈ {1, 2, 4, 8}` for `f16×f16→f32`
+  (plus `f32`/`bf16` cross-checks). `cooperative_tensor.summary` reports `all_invariants_ok`,
   `tile_16x16_periodic_all_f16`, `base_tile_16x16_f16` (the 32-lane 16×16 fragment map),
   `deduced_sg_grids_16x16`, `simdgroup_matrix_mapping_fraction_f16_16x16`, and
   `lean_table_ready`.
 - `convolution2d`: dumps `(o, x, y, n, valid)` and verifies element values and `cT.store`
-  across aligned, ragged (`8x5x3x1`), multi-batch (`N=2`), and `nsg ∈ {1, 2, 4, 8}` cases.
+  across 10 cases spanning aligned, ragged (`8x5x3x1`), multi-batch (`N=2`), and
+  `nsg ∈ {1, 2, 4, 8}`.
   `convolution2d.summary` reports `all_invariants_ok`, `apple9_conv_layout_match_min`, and
   `lean_table_ready`.
 - `profile_hooks_recommendation`: always keeps `nax_coop_tensor_layout_verified` and
@@ -1281,11 +1288,11 @@ modelled directly in Lean and `airlean/hw/profiles/*.json`:
 
 | Behaviour | M1/M2 (`Apple7`/`8`) / macOS 26.7 & 27.2 | M4 Pro (`Apple9`) / macOS 27.2 | M5 Pro (`Apple10`) / macOS 27.3 | M6 (`Apple11`) / macOS 27.2 | AIRLean rule |
 |---|---|---|---|---|---|
-| FP32 & BF16 subnormals under `air.compile.denorms_disable` | FP32 **FTZ**; software BF16 **no input FTZ** (`bf16_eq_rne = 1.0`, NaN→`0x7fff`/`0xffff`) | FP32 & BF16 **FTZ** (`1.0`, NaN→`0x7fc0`) | FP32 & BF16 **FTZ** (`1.0`, NaN→`0x7fc0`, same as M4 Pro) | **NO FTZ** (`fp32_ftz: false`) — full IEEE-754 gradual underflow on FP32, BF16, `atomic_fetch_add(float)`, `fmin`, `dot`, `fract`, `sign`, `rsqrt`, `sqrt`, `exp2` | `fp32_ftz` per profile (`monitor.py`, `MathTab.lean`, `Machine.lean`); `ApproxRules.lean` marks `float→bfloat` subnormal/NaN `APPROX` |
-| Fast SFU ULP bounds (`fp.math_ulp`) | `fast_{log,log2,log10,sin,cos,tan}` up to 14.48M ULP / `inf` | Tight bounds | Matches M4 Pro | Matches M4 Pro | `SpecUlp.lean` returns `none` for those 6 fast fns (plus `fast_powr`/`fast_exp*` where unbounded); all `precise` fns keep sound bounds |
-| Dynamic threadgroup memory cliff (`hazards.limits`) | **48 KiB** (`65536 B`: 4/512 mismatches on 26.7 & 27.2) | **64 KiB** (`65536 B`: 0 mismatches) | **64 KiB** (`65536 B`: 0 mismatches; `> 64 KiB` skipped on Apple10+) | **64 KiB** (`65536 B`: 0 mismatches; `> 64 KiB` triggers `AGXk` kernel panic in `agxk_usc_priv_mem_pool_sma.cpp:826`) | Per-profile `tgMemoryWorks` in `HazardRules.lean`, `HazardCheck.lean`, `Guards.lean`; `eval/research/probes/hazards.py` skips `> 64 KiB` on Apple10+ |
+| FP32 & BF16 subnormals under `air.compile.denorms_disable` | FP32 **FTZ**; software BF16 **no input FTZ** (`bf16_eq_rne = 1.0`, NaN→`0x7fff`/`0xffff`) | FP32 & BF16 **FTZ** (`1.0`, NaN→`0x7fc0`) | FP32 & BF16 **FTZ** (`1.0`, NaN→`0x7fc0`, same as M4 Pro) | **NO FTZ** (`fp32_ftz: false`) — full IEEE-754 gradual underflow on FP32, BF16, `atomic_fetch_add(float)`, `fmin`, `dot`, `fract`, `sign`, `rsqrt`, `sqrt`, `exp2` | `fp32_ftz` per profile (`monitor.py`, `MathTab.lean`, `Check/Machine.lean`); `ApproxRules.lean` marks `float→bfloat` subnormal/NaN `APPROX` |
+| Fast SFU ULP bounds (`fp.math_ulp`) | `fast_{log,log2,log10,sin,cos,tan}` up to 14.48M ULP / `inf` | Tight bounds | Matches M4 Pro | Matches M4 Pro | `SpecUlp.lean` (`specUlp`) returns `none` on `.float` for `fast_{log,log2,log10,sin,cos,tan,sinh,cosh,tanh,asinh,acosh,atanh,sinpi,cospi,tanpi}` (while `fast_exp2`/`fast_exp`/`fast_exp10`/`fast_pow`/`fast_powr` carry finite `6`/`128`/`128`/`64`/`64` ULP bounds with domain cutoffs in `evalRatIv`); all `precise` fns keep sound bounds |
+| Dynamic threadgroup memory cliff (`hazards.limits`) | **48 KiB** (`65536 B`: 4/512 mismatches on 26.7 & 27.2) | **64 KiB** (`65536 B`: 0 mismatches) | **64 KiB** (`65536 B`: 0 mismatches; `> 64 KiB` skipped on Apple10+) | **64 KiB** (`65536 B`: 0 mismatches; `> 64 KiB` triggers `AGXk` kernel panic in `agxk_usc_priv_mem_pool_sma.cpp:826`) | Per-profile `tgMemoryWorks` in `HwProfiles.lean`, `Guards.lean`, `Cmd/HazardCheck.lean`, and `Cmd/VerdictCheck.lean` (passed as `tgLimit` to `HazardRules.lean`); `eval/research/probes/hazards.py` skips `> 64 KiB` on Apple10+ |
 | Hardware math tables (`MathTab.lean`) | Negative `exp2` differs on **60,991,094** of $2^{32}$ inputs (`exp2(-1.0f) = 0x3efffffe`); `half` (21 fns), `fast_rsqrt`, `fast_sqrt` match 0/$2^{32}$ (`AIRLMT02` `163c4d59...`) | **0 / $2^{32}$** FTZ (`AIRLMT01` `cf56e876...`) | **0 / $2^{32}$** FTZ (`AIRLMT01` `cf56e876...`, identical to M4 Pro) | **0 / $2^{32}$** non-FTZ (`AIRLMT03` `7eceb344...` — identical LUT bytes, subnormal `clz` scaling & truncating `exp2` shift) | `MathTab.lean` supports `AIRLMT01` (FTZ), `AIRLMT02` (FTZ partial, `ops_noExp2_untabled`), and `AIRLMT03` (non-FTZ, `ftz == tableFtz`) |
-| Metal 4 `matmul2d` / `cooperative_tensor` (`tensor`) | Unavailable on 26.7; on **27.2**: 8×8 `simdgroup_matrix` (`1.0`), **13/13 `exactTypes` bit-exact** (`tensor_nax: false`) | 8×8 `simdgroup_matrix` tiles (`1.0`); all 13 `exactTypes` bit-exact | **NAX** (`tensor_nax: true`): 16×16 tiles (`0.25`, identical layout to M6); exact same 5 half/bf16 matmul combos not bit-exact (`bit_exact: false`) | **NAX** (`tensor_nax: true`): 16×16 tiles (`0.25`); 5 half/bf16 matmul combos not bit-exact (`bit_exact: false`) | `Tensor.lean` checks `Port.nax` (`exactTypesFor` / `convExactFor`, cooperative `matmul2d` values `APPROX` and `convLayoutOf` conservative on NAX) and supports Xcode 27.3 `_v3` matmul2d ABI |
+| Metal 4 `matmul2d` / `cooperative_tensor` (`tensor`) | Unavailable on 26.7; on **27.2**: 8×8 `simdgroup_matrix` (`1.0`), **13/13 `exactTypes` bit-exact** (`tensor_nax: false`) | 8×8 `simdgroup_matrix` tiles (`1.0`); all 13 `exactTypes` bit-exact | **NAX** (`tensor_nax: true`): 16×16 tiles (`0.25`, identical layout to M6); exact same 5 half/bf16 matmul combos not bit-exact (`bit_exact: false`) | **NAX** (`tensor_nax: true`): 16×16 tiles (`0.25`); 5 half/bf16 matmul combos not bit-exact (`bit_exact: false`) | `Tensor.lean` checks `Port.nax` (`exactTypesFor` / `convExactFor`, and `layoutOf` so `matmul2d` cooperative layout/values stay `APPROX` on NAX) and supports Xcode 27.3 `_v3` matmul2d ABI |
 | Convergent intra-SIMD-group tg store→load (`ls_tg` / `ls_tg_plain`) | **10,331 / 3,064** (M1), **2,102 / 3,364** (M2) stale reads | 0 stale reads | 0 stale reads | 0 stale reads | Same-SIMD-group races stay `SUSPECT` |
 | Uniform float→bf16 anomaly (`anomalies`) | Not reproduced (even on macOS 27.2 — software BF16) | Reproduced | Reproduced | Reproduced | `format-signature` verified on M4 Pro, M5 Pro & M6; capped on M1/M2 |
 | Message passing (`plain_data+relaxed_atomic_flag` / `relaxed_atomics`) | 0 / 163,840 weak on 26.7 & 27.2 (SB: 126 M1 / 143 M2) | 51,335 / 163,840 weak (SB: 903; relaxed atomics: 0) | **48** / 163,840 weak (SB: 1,104; relaxed atomics: 0; `corr` intermediate: 4,853) | **116,486** / 163,840 weak (SB: 0; **relaxed atomics: 2**; `corr` intermediate: 4,734) | `race-relaxed-flag` verified on M4 Pro, M5 Pro & M6; capped on M1/M2 |

@@ -24,7 +24,7 @@ holds the frozen signatures, which `tests/cli/test_contracts.py` checks.
 | `KINDS`, `CONFIRMED`, `DEFINITE`, `SUSPECT` | Finding kinds and tiers ([findings.md](findings.md)) |
 | `airlean.analyze.Coverage`, `airlean.errors.RunStatus` | `Analysis.coverage` and `Analysis.status` |
 | `airlean.errors.exit_code(findings, status=None, fail_on=FAIL_ON)`, `FAIL_ON`, `OK`, `FINDINGS`, `USAGE`, `UNTRUSTED`, `TOOL`, `ToolError` | The command line's exit status of a result and tool-failure exception ([usage.md#exit-codes](usage.md#exit-codes)) |
-| `airlean.client`: `running`, `seq`, `mark`, `region`, `paused`, `extent`, `rotate` | Marks, regions, pauses and range extents from inside a recorded program |
+| `airlean.client`: `running`, `seq`, `mark`, `region`, `paused`, `extent`, `rotate`, `END` | Marks, regions, pauses, range extents, and the `END` (`":end"`) region-suffix constant from inside a recorded program |
 | `airlean.record.recorder.record(cmd, out_path, ...)` | Run a command under the recorder (with keyword-only options) |
 
 `Analysis.findings` is sorted most severe first; `Analysis.bugs()` are the CONFIRMED and DEFINITE
@@ -121,8 +121,9 @@ program can call them unconditionally.
 | `seq()` | Sequence number of the next dispatch of this process image |
 | `mark(label)` | A mark at the current dispatch position; `airlean analyze REC --after-mark LABEL` / `--before-mark LABEL` select launches by marks |
 | `region(label)` | Context manager: marks `LABEL` and `LABEL:end` around the block |
+| `END` | Exported helper constant (`":end"`) appended to `label` by `region(label)` |
 | `paused()` | Context manager: this thread's Metal calls in the block are not recorded, and the recording has no note of them. Use it only around work that is not to be checked |
-| `extent(buffer, offset, nbytes)` | Context manager: for launches encoded in the block, a binding of MTLBuffer `buffer` whose offset lies in `[offset, offset + nbytes)` (with `addr`, `offset`, `nbytes`, and `offset + nbytes` in `[0, 2^64)`, else `ValueError`; silently ignored if `offset + nbytes` exceeds the buffer's allocation length) may address only those bytes (below) |
+| `extent(buffer, offset, nbytes)` | Context manager: for launches encoded in the block, a binding of MTLBuffer `buffer` whose offset lies in `[offset, offset + nbytes)` (range validation runs only while recorded: `addr`, `offset`, `nbytes`, and `offset + nbytes` must be in `[0, 2^64)`, else `ValueError`; `buffer` address `0` and ranges where `offset + nbytes` exceeds the buffer's allocation length are silently ignored by the recorder) may address only those bytes (below) |
 | `rotate(path)` | Move the recorder to another recording, as `check` does; raises `RuntimeError` when not recorded or when rotation fails |
 
 `buffer` is the MTLBuffer's address as an `int` (PyTorch MPS: `t.untyped_storage().data_ptr()`)
@@ -246,10 +247,12 @@ commands or user programs:
 | Tool | What |
 |---|---|
 | `doctor` | Environment diagnostics (`probes`: optional boolean) — Metal toolchain, GPU, hardware profile, recorder, and Lean deciders |
-| `kernel` | Check one standalone `.metal`/`.metallib` file (`path`) or inline Metal source (`source`) with `kernel`, optional `grid`, `threadgroup`, `buffers`, `no_gpu`, and `stage` |
-| `analyze` | Analyse an existing `.jsonl` `recording` (optional `no_gpu`, `stage`, `seq`, `max_launches`) and return structured findings, coverage, and summary |
-| `explain` | Explain finding index `finding` (0-based, default `0`) of `seq` in `recording` with its witness trace and optional verified advisory `patch` |
+| `kernel` | Check one standalone `.metal`/`.metallib` file (`path`) or inline Metal source (`source`, mutually exclusive with `path`) with `kernel`, optional `grid` (default `[64, 1, 1]`), `threadgroup` (default `[min(grid[0], 64), 1, 1]`), `buffers`, `no_gpu`, and `stage` (`all\|a\|b`); runs with `diffexec=False, canaries=False, workers=1` |
+| `analyze` | Analyse an existing `.jsonl` `recording` (optional `no_gpu`, `stage` in `all\|a\|b\|hazard`, `seq`, `max_launches`; runs with `diffexec=False, canaries=False, workers=1`) and return structured findings, coverage, and summary |
+| `explain` | Explain finding index `finding` (0-based, default `0`) of `seq` in `recording` with its witness trace (optional `last`, default `30`; `causal_slice`, default `false`) and optional verified advisory `patch` |
 | `verify` | Independently re-verify one or more witness certificate JSON `paths` in Lean (optional `rcp` table and `recording` override) |
+
+Every `tools/call` response returns a `content` text block containing serialized JSON alongside `structuredContent`, and sets `isError: true` with `{"error", "error_type"}` on failure.
 
 Example MCP client configuration (Claude Desktop, Cursor, or any stdio MCP host):
 

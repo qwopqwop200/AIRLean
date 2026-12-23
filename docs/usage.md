@@ -37,14 +37,16 @@ Xcode and the Metal toolchain are required (`xcrun metal --version`; on Xcode 26
 
 Install the libraries you want to analyse (`mlx`, `torch`) into the same venv, and use
 `-e ".[test]"` instead of `-e .` in a checkout to run AIRLean's own tests. The recorder is
-injected with `DYLD_INSERT_LIBRARIES`, which macOS ignores for the SIP-protected system Python
-(`/usr/bin/python3`) and for binaries signed with the hardened runtime; use a Python from
+injected with `DYLD_INSERT_LIBRARIES`, which macOS ignores for SIP-protected system binaries
+(including `/usr/bin/python3` and any interpreter under `/usr/bin/`, `/bin/`, `/sbin/`,
+`/usr/sbin/`, `/usr/libexec/`, `/System/`, or `/Library/Developer/CommandLineTools/`) and for
+binaries signed with the hardened runtime; use a Python from
 Homebrew, uv or conda. `check` and `record` refuse such an interpreter with a usage error
 (exit 2) that says so.
 
 **Lean executables.** Lean decides every verdict, so every analysis needs the Lean
-binaries. In a source checkout, `airlean setup --lean` builds them with elan (~207k lines across
-296 `.lean` files, `0` `partial def` declarations under `lean/AIRLean/`, ~1.4 GB in `lean/.lake`):
+binaries. In a source checkout, `airlean setup --lean` builds them with elan (~213k lines across
+296 `.lean` files, `0` `partial def` declarations under `lean/AIRLean/`, ~1.5 GB in `lean/.lake`):
 the proofs and `airlean-bin` (the default `lake build` target in
 `lean/`, a multicall binary for the 12 tools `airlean doctor` lists; Python invokes
 `airlean-bin <tool>` directly, and POSIX shell shims are also created in `bin/`). Run
@@ -129,8 +131,9 @@ For certificate verification, standalone repro bundles, and baseline diffs, see
 To check a kernel you wrote yourself (`mx.fast.metal_kernel`, `torch.mps.compile_shader`), run
 the program that launches it under `check`; [custom-kernels.md](custom-kernels.md) walks through
 examples, and shows `airlean kernel`, which checks a kernel without a program (and supports
-`--watch`, `--watch-interval`, and `--watch-include` to re-run automatically when `.metal` files,
-local `#include` headers, or `--spec` change).
+`--watch`, `--watch-interval` (default `0.5` s), and repeatable `--watch-include PATH` (extra files
+or directories, capped at 2,000 non-hidden files per directory) to re-run automatically when
+`.metal` files, local `#include` headers, or `--spec` change).
 
 ### `airlean check`
 
@@ -147,8 +150,9 @@ When the command starts with a `.py` file (`airlean check script.py arg1`), AIRL
 prepends the active non-SIP Python interpreter (`sys.executable`); pass `-- /path/to/python ...`
 to choose a different interpreter or a non-Python executable. A missing or unreadable `.py` file,
 a non-`.py` non-executable file named without its interpreter, a command that is not found, or an
-interpreter the recorder cannot enter (the SIP-protected system Python `/usr/bin/python3`) is a
-usage error (exit 2).
+interpreter the recorder cannot enter (`/usr/bin/python3` or any interpreter under `/usr/bin/`,
+`/bin/`, `/sbin/`, `/usr/sbin/`, `/usr/libexec/`, `/System/`, or
+`/Library/Developer/CommandLineTools/`) is a usage error (exit 2).
 
 Exit status: 0 = no finding at the `--fail-on` tiers, 1 = at least one, 2 = usage error,
 3 = untrustworthy run, 4 = tool failure ([usage.md#exit-codes](#exit-codes)). Suppressed findings
@@ -171,13 +175,13 @@ All options (`analyze` takes the same analysis options):
 
 | Option | Meaning |
 |---|---|
-| `--keep` | `check` only: keep the recording after the analysis even when no findings are reported (recordings with findings, interrupts, or uncaught analysis errors are kept automatically) |
+| `--keep` | `check` only: keep the recording after the analysis even when no findings are reported (the main recording is kept automatically on findings, interrupts, or uncaught analysis errors; without `--keep`, the secondary `--live-validation` recording (`*-live.jsonl`) is still deleted even when findings are present) |
 | `--out F` | `check` only: write the recording to F, a `.jsonl` name (default: a new folder `out/recordings/check/<program>-<time>-<pid>/`, under `~/.cache/airlean/` for a wheel or `$AIRLEAN_OUT`; [Output directory](#output-directory)) |
 | `-c`, `--code CODE` | `check` / `record` only: run a Python snippet instead of a command |
 | `--resign-copy` | `check` / `record` only: copy and ad-hoc re-sign a hardened-runtime binary or `.app` bundle before recording |
 | `-q`, `--quiet` | `check` / `record` only: do not show the program's output |
 | `--no-torch-mode` | `check` / `record` only: do not run PyTorch ops under the recorder's dispatch mode, which changes a few PyTorch results ([`airlean record`](#airlean-record--airlean-analyze)); their launches then get no tensor extents and no Python lines |
-| `--timeout S` | `check` / `record` only: stop the program after S seconds and analyse what it recorded until then (default: no limit). Exit 3 unless findings win |
+| `--timeout S` | `check` / `record` only: stop the program after S seconds and (for `check`) analyse what it recorded until then (default: no limit); exit 3 (unless `check` finds a fail-on finding) |
 | `--allow-empty` | A run that recorded no launch exits 0 instead of 3 (for a program that may do no GPU work) |
 | `--no-gpu` | Skip stage A. Faster, but no validation layer, no nondeterminism check and no input reconstruction |
 | `--no-sem` | Skip stage B (the evaluator) |
@@ -582,7 +586,8 @@ or the `[tool.airlean]` table of `pyproject.toml`, in the current folder or the 
 above it that has one of those files (`.airlean.toml` first, then `airlean.toml`, then
 `pyproject.toml`). Pass `--config FILE` to load an explicit file or `--no-config` to ignore
 config files. Per-command TOML sub-tables (`[check]`, `[analyze]`, `[kernel]`, `[stream]`) are
-also supported. The keys are the long options without the dashes;
+also supported. The keys are the long options without the dashes (boolean flags take `true`/`false`
+in TOML, while `resume` takes a journal path string);
 an option given on the command line wins, and a repeatable option given there replaces the
 file's list. Each run prints the configuration in effect on stderr
 (`airlean: config pyproject.toml: fail-on=confirmed kernel=softmax*`).
@@ -594,12 +599,14 @@ kernel = ["softmax*", "custom_kernel_*"]    # repeatable options take a list
 skip-kernel = ["copy*"]
 format = ["sarif:out/airlean.sarif"]
 suppress = ".airlean-suppress.toml"
-quick = true                                # flags take true or false
+quick = true                                # boolean flags take true or false; resume takes a journal path string
 timeout = 600
 ```
 
 `code`, `out`, `json`, `report`, `help`, `debug`, `config`, and `no-config` cannot be set there.
-An unknown key or a bad value is a usage error (exit 2) naming the file. Paths are relative to
+Shared top-level keys belonging to another command (and `kernel = [...]` or non-matching top-level
+keys when running `kernel` or `stream`) are silently skipped; any other unknown key or bad value is
+a usage error (exit 2) naming the file. Paths are relative to
 the current folder, as on the command line.
 
 ### Suppression file
@@ -671,8 +678,9 @@ airlean diff main.json pr.json --json diff.json --markdown pr-diff.md --fail-on-
 
 Pass `--format text|markdown` (default `text`), `--markdown FILE` to write a PR-comment Markdown
 summary, `--json -` for JSON on stdout, or `--max-baseline-age DAYS` (default `30`; `0` disables
-baseline staleness warnings). Findings are matched by [fingerprint](#fingerprints) (unsuppressed by default; pass
-`--include-suppressed` to include suppressed entries). The report lists:
+baseline staleness warnings). Findings are matched by [fingerprint](#fingerprints) (user-suppressed
+entries are excluded by default; pass `--include-suppressed` to include them, while
+baseline-suppressed `--new-since` entries are always included). The report lists:
 
 - **added findings** present in `B.json` and absent from `A.json`,
 - **tier changes** where the same fingerprint moved between tiers (`upgraded` when more severe,
@@ -740,7 +748,8 @@ inter-dispatch hazards, and flags missing shards under `notes` (exiting `3` when
 
 `airlean stream DIR` incrementally analyses rotated recording segments written into `DIR` (using
 `MTLREC_ROTATE_SIGNAL` or `mtlrec_rotate`), waiting for each segment to close (`exit`/`crashed`
-meta line, a newer segment, or `--settle` seconds of inactivity, default `0.25` s). Continuous
+meta line, a newer segment, or `--settle` seconds of inactivity when the segment has no `.meta.jsonl`
+file, default `0.25` s). Continuous
 polling (`--poll-interval`, default `0.1` s) is the default; pass `--once` for a single pass or
 `--duration SECONDS` for bounded polling (`--pattern`, default `*.jsonl`; `--max-pending`,
 default `8`; `--fail-on TIERS`, comma-separated, default `confirmed,definite`, plus common analysis
@@ -1080,8 +1089,9 @@ written, and leaves no folder behind when it fails.
 recording names: for a recording made with a library that is not installed here, or for a
 fixed build of the kernel (the clean twin of a bundle).
 
-`export` exits 4 for unsupported `dispatch_kind` values, empty grids/threadgroups, unknown prefix
-bytes, or unrecorded pointer targets.
+`export` exits 4 for unsupported `dispatch_kind` values, empty grids/threadgroups, textures,
+sampler states, `attribute_stride` bindings, unknown prefix bytes, unrecorded pointer-fixup
+holders, or unrecorded pointer targets.
 
 **Apple code.** Apple's code is never copied into a bundle. For a launch of an Apple library
 under `/System/` (an MPS kernel), the bundle names that library and `run.py` loads it from its
@@ -1163,22 +1173,25 @@ The same module has helpers for a Python session (`airlean.checks.nan`):
 ```
 
 Shows how the witness thread of a finding got there. Launch `seq` is analysed again (stage B,
-as `analyze` does; `--preview` enables preview checkers during re-analysis and `--causal-slice`
-restricts the printed trace to the backward data/control slice of the faulting instruction); finding `K` (default 1) among those that name a thread is printed, then its
+as `analyze` does; `--preview` enables preview checkers during re-analysis, and `--causal-slice`
+prints the full trace and appends the backward SSA/data-and-sync causal chain of the faulting
+instruction while adding `causal_slice` to `--json`); finding `K` (default 1) among those that name a thread is printed, then its
 threadgroups run once more and the witness thread's last instructions before the finding are
 listed: AIR line and text, the value each produced, and the source line when known. For a race
 the partner's access follows. Only the witness threadgroups run, so a finding that depends on
 another threadgroup may not occur again; a note then says so. `--pid` picks the process when
 the recording holds several.
 
-`--patch` adds an advisory AIR patch: for a race between threads of one threadgroup, a
-threadgroup barrier before the later access; for an out-of-bounds read or write of a buffer
-argument `buf[i]`, a guard that skips the access when `i` is not below the buffer's element
-count in this launch. The patched kernel runs again with the same launch, and the patch is shown
-only if the patched run is complete, no longer reports the finding and reports nothing new.
-Otherwise `advisory patch: none` is printed. A patch is advice: it never changes a finding,
-tier or exit status, and its guard uses this launch's size; the real fix compares against the
-kernel's own bound.
+`--patch` adds an advisory AIR patch using four strategies: (1) for races between threads of one
+threadgroup, barrier widening or insertion (or `simdgroup_barrier` when both threads are in the
+same SIMD group); (2) for an out-of-bounds read or write of a buffer argument `buf[i]`, a bounds
+guard that skips the access when `i` is not below the buffer's element count in this launch;
+(3) for misaligned accesses, relaxing the alignment to `, align 1`; and (4) for uninitialised reads,
+zero-initialising local `alloca` or threadgroup memory. The patched kernel runs again with the same
+launch, and the patch is shown only if the patched run is complete, no longer reports the finding
+and reports nothing new. Otherwise `advisory patch: none` is printed. A patch is advice: it never
+changes a finding, tier or exit status, and its OOB guard uses this launch's size; the real fix
+compares against the kernel's own bound.
 
 ### Performance channel
 

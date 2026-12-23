@@ -208,13 +208,13 @@ def _assert_generated_config_loads_for_all_commands(project_dir: Path, monkeypat
             {"Package.swift": "// swift-tools-version: 5.9\n"},
             "swift",
             (),
-            "swift test",
+            ".build/debug/<YourTarget>",
         ),
         (
             {"App.xcodeproj/project.pbxproj": "// xcode\n"},
             "swift",
             (),
-            "xcodebuild test",
+            "./build/Build/Products/Debug/<YourApp>",
         ),
         (
             {"CMakeLists.txt": "cmake_minimum_required(VERSION 3.20)\n"},
@@ -270,6 +270,8 @@ def test_init_ci_matches_action_yml_and_respects_force(tmp_path: Path, monkeypat
     _assert_generated_config_loads_for_all_commands(tmp_path, monkeypatch)
 
     wf = (tmp_path / ".github" / "workflows" / "airlean.yml").read_text(encoding="utf-8")
+    assert "runs-on: macos-26" in wf
+    assert "uses: actions/checkout@v7" in wf
     assert "uses: qwopqwop200/AIRLean@v1" in wf
     assert "security-events: write" in wf
     with_block = wf.split("        with:\n", 1)[1]

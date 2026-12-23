@@ -10,7 +10,7 @@ Semantic Versioning ([compatibility & stability policy](docs/compat.md#stability
 ### Added
 
 - **Expanded mechanized Lean 4 proofs** — `lean/AxiomAudit.lean` now audits `1,040` listed theorems
-  (up from `918`) and `63,105` library constants across `296` `.lean` files (~207k lines) using
+  (up from `918`) and `63,105` library constants across `296` `.lean` files (~213k lines) using
   only Lean's three standard axioms (`propext`, `Classical.choice`, `Quot.sound`):
   - Stage C symbolic query soundness (`lean/AIRLean/Symb/TabSound.lean`)
   - Monitor and Stage B finder bridge proofs (`lean/AIRLean/Sem/FinderBridgeSound.lean`)
@@ -35,8 +35,9 @@ Semantic Versioning ([compatibility & stability policy](docs/compat.md#stability
     a `.metal` shader, local `#include` header, or `--spec` changes.
   - `airlean mcp` read-only stdio JSON-RPC 2.0 MCP server exposing `doctor`, `kernel`, `analyze`,
     `explain`, and `verify`.
-  - VS Code / Cursor `.vsix` packaging workflow (`editors/vscode/npm run package`) and Homebrew
-    formula (`packaging/homebrew/airlean.rb`).
+  - VS Code / Cursor `.vsix` packaging workflow (`cd editors/vscode && npm run package`) and
+    Homebrew formula template (`packaging/homebrew/airlean.rb`, stamped at release time by
+    `scripts/update_homebrew_formula.py`).
 
 ### Changed
 
@@ -58,20 +59,16 @@ Semantic Versioning ([compatibility & stability policy](docs/compat.md#stability
 
 ### Added
 
-- **Declarative Apple Silicon hardware profiles** under `airlean/hw/profiles/*.json`, synced into
-  `lean/AIRLean/Verdict/HwProfiles.lean` and [docs/compat.md](docs/compat.md) via
-  `scripts/sync_hw_profiles.py`, covering full 9/9 profiles + math tables on Apple M4 Pro, Apple M5
-  Pro, and Apple M6 and partial 7/9 profiles + `AIRLMT02` math tables on Apple M1 and Apple M2.
 - **Metal 4 tensor ops & synchronization checking**: graduated Metal 4 `matmul2d`, `convolution2d`,
-  tensor slices, and element pointers (`tensor-op`, `oob-tensor`) out of `--preview`, and added
-  Lean fence / ordered-atomic race checking (`Check/SyncRace.lean`).
-- **IDE, CI, and operational workflows**: in-repo composite GitHub Action (`action.yml`,
+  tensor slices, and element pointers (`tensor-op`) out of `--preview`, and added Lean fence /
+  ordered-atomic race checking (`Check/SyncRace.lean`).
+- **IDE, CI, and performance workflows**: in-repo composite GitHub Action (`action.yml`,
   [docs/ci.md](docs/ci.md)), Xcode Issue Navigator diagnostics (`--format xcode`,
   [docs/xcode.md](docs/xcode.md)), VS Code / Cursor extension
-  ([editors/vscode/README.md](editors/vscode/README.md)), `airlean diagnose`, `airlean osv`,
-  `airlean stream`, `airlean merge` / `--shard K/N`, `airlean rec rotate|pack|unpack`,
-  `--resign-copy` for hardened-runtime binaries and `.app` bundles, and `perf-occupancy` /
-  `perf-simd-util` / `perf diff`.
+  ([editors/vscode/README.md](editors/vscode/README.md)), `perf-occupancy` and `perf-simd-util`
+  performance facts, and occupancy/SIMD delta tracking in `perf.diff()`.
+- **Hardware profile sync hardening**: hardened `scripts/sync_hw_profiles.py` validation and sync
+  checks.
 
 ## [1.0.0]
 
@@ -83,6 +80,15 @@ Semantic Versioning ([compatibility & stability policy](docs/compat.md#stability
   all-threads checking (`--symbolic`), Stage D differential execution (`--diffexec`),
   inter-dispatch hazard and Metal API checking, and standalone specification proving
   (`airlean prove`).
+- **Declarative Apple Silicon hardware profiles** under `airlean/hw/profiles/*.json`, synced into
+  `lean/AIRLean/Verdict/HwProfiles.lean` and [docs/compat.md](docs/compat.md) via
+  `scripts/sync_hw_profiles.py`, covering full (9/9 rules) profiles + math tables on Apple M4 Pro,
+  Apple M5 Pro, and Apple M6 and partial (7/9 rules) profiles + `AIRLMT02` math tables on Apple M1
+  and Apple M2.
+- **Operational, reporting, and recording CLI commands**: `airlean diagnose`, `airlean osv`,
+  `airlean stream`, `airlean merge` / `--shard K/N`, `airlean rec rotate|pack|unpack`,
+  `--resign-copy` for hardened-runtime binaries and `.app` bundles, and `airlean perf` /
+  `airlean perf diff`.
 - **Prebuilt macOS arm64 wheel** (`macosx_15_0_arm64`) bundling `airlean-bin` (12 Lean 4 runtime
   subcommands) and CaDiCaL with SHA-256 source/binary verification, requiring no `elan` installation.
 - **Frozen 1.x contracts** enforced by `tests/cli/test_contracts.py`: CLI commands/flags, exit
