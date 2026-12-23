@@ -223,6 +223,108 @@ def test_default_ftz_and_nax_helpers():
     assert registry.is_nax_build(("Apple10", "27.2", "26B123", "Apple M5")) is True
 
 
+def test_nax_layout_verified_hooks_are_conservative_and_fail_closed(tmp_path: Path):
+    """All committed profiles keep NAX layout verification hooks strictly false (fail-closed),
+    unprofiled builds (even Apple10+/Apple11+) stay false, and non-NAX profiles cannot set them true."""
+    for p in registry.load_profiles():
+        assert p.nax_coop_tensor_layout_verified is False, p.id
+        assert p.nax_conv2d_layout_verified is False, p.id
+        assert registry.is_nax_coop_tensor_layout_verified(p.build_key) is False
+        assert registry.is_nax_conv2d_layout_verified(p.build_key) is False
+
+    # Unprofiled Apple10/Apple11/Apple12 builds must fail closed (unlike is_nax_build)
+    for build in (
+        ("Apple10", "27.4", "26D1", "Apple M5 Max"),
+        ("Apple11", "27.4", "26D1", "Apple M6 Pro"),
+        ("Apple12", "28.0", "27A1", "Apple M7"),
+        ("", "", "", ""),
+    ):
+        assert registry.is_nax_coop_tensor_layout_verified(build) is False
+        assert registry.is_nax_conv2d_layout_verified(build) is False
+
+    # Validation rejects non-bool values and rejects verified=True when tensor_nax=False
+    base_m4 = json.loads(
+        (registry.PROFILES_DIR / "apple-m4-pro-macos-27.2-26b123.json").read_text(encoding="utf-8")
+    )
+    bad_coop = dict(base_m4, nax_coop_tensor_layout_verified=True)
+    errs = registry.validate_profile(bad_coop)
+    assert any("nax_coop_tensor_layout_verified cannot be true when tensor_nax is false" in e for e in errs)
+
+    bad_conv = dict(base_m4, nax_conv2d_layout_verified=True)
+    errs = registry.validate_profile(bad_conv)
+    assert any("nax_conv2d_layout_verified cannot be true when tensor_nax is false" in e for e in errs)
+
+    bad_type = dict(base_m4, nax_coop_tensor_layout_verified="yes")
+    errs = registry.validate_profile(bad_type)
+    assert any("nax_coop_tensor_layout_verified must be a boolean" in e for e in errs)
+
+    # An opt-in NAX profile with explicit verified=True unlocks ONLY its own verified flag(s)
+    pdir = tmp_path / "profiles"
+    pdir.mkdir()
+    m5_verified = json.loads(
+        (registry.PROFILES_DIR / "apple-m5-pro-macos-27.3-26c62.json").read_text(encoding="utf-8")
+    )
+    m5_verified["nax_coop_tensor_layout_verified"] = True
+    m5_verified["nax_conv2d_layout_verified"] = False
+    assert registry.validate_profile(m5_verified) == []
+    (pdir / f"{m5_verified['id']}.json").write_text(json.dumps(m5_verified, indent=2) + "\n", encoding="utf-8")
+    registry.load_profiles.cache_clear()
+    try:
+        key = ("Apple10", "27.3", "26C62", "Apple M5 Pro")
+        assert registry.is_nax_coop_tensor_layout_verified(key, profiles_dir=pdir) is True
+        assert registry.is_nax_conv2d_layout_verified(key, profiles_dir=pdir) is False
+    finally:
+        registry.load_profiles.cache_clear()
+
+
+def test_nax_tensor_probe_non_nax_skip_and_dry_run(tmp_path: Path):
+    """Portable NAX probe (`eval/research/probes/tensor.py`) handles non-NAX hosts, missing Metal,
+    dry-run, and CLI output cleanly without crashing or claiming verified layouts."""
+    from eval.research.probes import tensor as tensor_probe
+
+    non_nax_host = {
+        "chip": "Apple M4 Pro",
+        "family": "Apple9",
+        "family_number": 9,
+        "macos": "27.2",
+        "os_build": "26B123",
+        "is_nax": False,
+        "metal_available": True,
+    }
+    res = tensor_probe.nax_probe(require_nax=True, host=non_nax_host)
+    assert res["status"] == "skipped_non_nax"
+    assert res["host"] == non_nax_host
+    assert res["profile_hooks_recommendation"]["nax_coop_tensor_layout_verified"] is False
+    assert res["profile_hooks_recommendation"]["nax_conv2d_layout_verified"] is False
+
+    no_metal = dict(non_nax_host, chip="", family="", family_number=None, metal_available=False)
+    res_nm = tensor_probe.nax_probe(require_nax=True, host=no_metal)
+    assert res_nm["status"] == "skipped_no_metal"
+    assert res_nm["profile_hooks_recommendation"]["tensor_nax"] is False
+
+    dry = tensor_probe.nax_probe(dry_run=True, host=non_nax_host)
+    assert dry["status"] == "dry_run"
+    shapes = {(tuple(c["shape"]), c["nsg"]) for c in dry["planned_matmul_cases"]}
+    for want in (
+        ((16, 16), 1),
+        ((32, 32), 1),
+        ((64, 64), 1),
+        ((32, 64), 2),
+        ((64, 32), 4),
+        ((64, 64), 8),
+    ):
+        assert want in shapes
+    assert {c["nsg"] for c in dry["planned_matmul_cases"]} >= {1, 2, 4, 8}
+    assert {c["nsg"] for c in dry["planned_conv2d_cases"]} >= {1, 2, 4, 8}
+
+    out_file = tmp_path / "nax_dry.json"
+    assert tensor_probe.main(["--nax", "--dry-run", "-o", str(out_file)]) == 0
+    written = json.loads(out_file.read_text(encoding="utf-8"))
+    assert written["status"] == "dry_run"
+    assert written["profile_hooks_recommendation"]["nax_coop_tensor_layout_verified"] is False
+    assert written["profile_hooks_recommendation"]["nax_conv2d_layout_verified"] is False
+
+
 def test_m1_m2_shipped_profiles_have_airlmt02_and_7of9_rules():
     for macos, build in (("26.7", "25G342"), ("27.2", "26B131")):
         for chip, fam in (("Apple M1", "Apple7"), ("Apple M2", "Apple8")):

@@ -100,6 +100,14 @@
       "type": "boolean",
       "description": "Whether the GPU executes Metal 4 `matmul2d`/`convolution2d` via Neural Accelerators (false on Apple7–Apple9, true on Apple10+/Apple11)."
     },
+    "nax_coop_tensor_layout_verified": {
+      "type": "boolean",
+      "description": "Opt-in gate (default false / fail-closed): true only after `eval/research/probes/tensor.py --nax` has measured and verified the NAX 16x16 `cooperative_tensor` `(R, C, nsg, lane, elem_idx) -> (row, col)` layout table in `lean/AIRLean/Sem/Tensor.lean` for this build. Must be false when `tensor_nax` is false."
+    },
+    "nax_conv2d_layout_verified": {
+      "type": "boolean",
+      "description": "Opt-in gate (default false / fail-closed): true only after `eval/research/probes/tensor.py --nax` has measured and verified the NAX `convolution2d` cooperative destination layout table in `lean/AIRLean/Sem/Tensor.lean` for this build. Must be false when `tensor_nax` is false."
+    },
     "notes": {
       "type": "string",
       "description": "Short provenance note (no machine-local paths or usernames)."

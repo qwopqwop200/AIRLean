@@ -31,5 +31,7 @@
   "allows_measured_tags": false,
   "fp32_ftz": true,
   "tensor_nax": false,
+  "nax_coop_tensor_layout_verified": false,
+  "nax_conv2d_layout_verified": false,
   "notes": "Measured via all 44 probes (eval/research/run_probes.py) + live GPU validation canary + AIRLMT02 mathtab.measure() + live GPU-vs-Lean diffexec (11 kernels, 0 exact mismatches) on Apple M1 (macOS 27.2.1 26B131). Metal 4 matmul2d 13/13 exact_types bit-exact (8x8 simdgroup_matrix, tensor_nax=false) and Metal 4.1 FP8 verified; 48 KiB tg memory cliff, software BF16, and AIRLMT02 unchanged vs macOS 26.7. race-relaxed-flag (0/163,840 weak) and format-signature (bf16_uniform_conversion=false on software BF16) stay capped."
 }
