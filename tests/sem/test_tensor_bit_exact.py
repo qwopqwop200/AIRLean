@@ -264,17 +264,20 @@ def test_exact_matmul2d_u8_u8_i32_downstream_oob_is_definite_and_fixed_is_clean(
     assert not r_ir_bug.unsupported, r_ir_bug.unsupported
     assert any(f.kind == "oob-write" and f.tier == DEFINITE for f in r_ir_bug.findings), r_ir_bug.findings
 
-    # Under NAX (Apple10+/11), cooperative_tensor_store has an inexact per-lane address and must
-    # stop conservatively with zero false-positive findings.
+    # Under NAX (Apple10+), `u8 x u8 -> i32` uses the measured 16x16 NAX layout and bit-exact
+    # integer accumulation, so the buggy kernel produces DEFINITE OOB and the fixed kernel is clean.
     r_ir_nax = run_dispatch(bug_ll, d_ir, options=SemOptions(ftz=True, nax=True))
-    assert r_ir_nax.unsupported and "inexact address" in r_ir_nax.unsupported, r_ir_nax
-    assert r_ir_nax.findings == [], r_ir_nax.findings
+    assert not r_ir_nax.unsupported, r_ir_nax.unsupported
+    assert any(f.kind == "oob-write" and f.tier == DEFINITE for f in r_ir_nax.findings), r_ir_nax.findings
 
     ok_ll = tmp_path / "mm_ok.ll"
     ok_ll.write_text(_u8_matmul2d_air(guarded=True).text)
     r_ir_ok = run_dispatch(ok_ll, d_ir, options=SemOptions(ftz=True, nax=False))
     assert not r_ir_ok.unsupported, r_ir_ok.unsupported
     assert r_ir_ok.findings == [], r_ir_ok.findings
+    r_ir_ok_nax = run_dispatch(ok_ll, d_ir, options=SemOptions(ftz=True, nax=True))
+    assert not r_ir_ok_nax.unsupported, r_ir_ok_nax.unsupported
+    assert r_ir_ok_nax.findings == [], r_ir_ok_nax.findings
 
 
 def test_exact_matmul2d_u8_u8_i32_downstream_oob_metal41_compile():

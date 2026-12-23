@@ -40,7 +40,7 @@ a registered constant.
 
 Measurements currently cover the builds listed in `airlean.tools.doctor.TESTED` (populated from
 `airlean/hw/profiles/*.json`: full 9/9 profiles on **Apple M4 Pro** (`Apple9`) and **Apple M6**
-(`Apple11`) on macOS 27.2 `26B123`, **Apple M5 Pro** (`Apple10`) on macOS 27.3 `26C62`, plus partial 7/9 profiles (with `AIRLMT02` tables and live `diffexec`) on **Apple M1** (`Apple7`) and
+(`Apple11`) on macOS 27.2 `26B123`, **Apple M5 Pro** (`Apple10`) on macOS 27.3 `26C62` and `26C91`, plus partial 7/9 profiles (with `AIRLMT02` tables and live `diffexec`) on **Apple M1** (`Apple7`) and
 **Apple M2** (`Apple8`) on both macOS 26.7 `25G342` and macOS 27.2.1 `26B131`; cross-generation differences are summarised in
 [Section 10](#10-open-questions)). Behaviour the spec leaves undefined (out-of-bounds access, races,
 uninitialised memory) can differ on unprofiled chips (such as M3) and other OS versions. AIRLean therefore never drops
@@ -1162,7 +1162,9 @@ low-precision `matmul2d` / `convolution2d` paths use 16×16 NAX cooperative tile
   `ph = 16 / pw`, `dr ∈ {0, 8}`, 16-channel tiles), and all 9/9 `convolution2d` dtype triples
   (`f16`/`bf16`/`i8`/`u8` → 16×16 NAX; `f32×f32→f32` → 8×8). `lean/AIRLean/Sem/Tensor.lean`
   implements `layoutNax` and `convLayoutNax` (with injectivity proved in `Sem/TensorProof.lean`),
-  and `apple-m5-pro-macos-27.3-26c62.json` has `nax_coop_tensor_layout_verified: true` and
+  verified against live M5 Pro GPU execution via `diffexec.lean_run` (44/44 `matmul2d` and
+  `convolution2d` cases, 0 mismatches), and both `apple-m5-pro-macos-27.3-26c62.json` and
+  `apple-m5-pro-macos-27.3-26c91.json` have `nax_coop_tensor_layout_verified: true` and
   `nax_conv2d_layout_verified: true`. Unmeasured mixed packed inputs and packed cooperative inputs
   remain fail-closed (`LayoutMode.unmeasuredNax` → `APPROX`).
 - **Apple M6 (`Apple11`) and unprofiled NAX chips:** `apple-m6-macos-27.2-26b123.json` keeps
@@ -1298,7 +1300,7 @@ Not modelled:
 Running `eval/research/run_probes.py`, live GPU validation canaries, and exhaustive $2^{32}$ fp32 /
 $2^{16}$ fp16 math-table checks across five Apple Silicon generations — AWS EC2 `mac2.metal` (Apple
 M1) and `mac2-m2.metal` (Apple M2) on both macOS 26.7.3 (`25G342`) and macOS 27.2.1 (`26B131`),
-Apple M4 Pro (`Apple9`) on macOS 27.2 (`26B123`), Apple M5 Pro (`Apple10`) on macOS 27.3 (`26C62`),
+Apple M4 Pro (`Apple9`) on macOS 27.2 (`26B123`), Apple M5 Pro (`Apple10`) on macOS 27.3 (`26C62` & `26C91`),
 and Apple M6 (`Apple11`) on macOS 27.2 (`26B123`) — surfaced concrete architectural differences now
 modelled directly in Lean and `airlean/hw/profiles/*.json`:
 
@@ -1308,7 +1310,7 @@ modelled directly in Lean and `airlean/hw/profiles/*.json`:
 | Fast SFU ULP bounds (`fp.math_ulp`) | `fast_{log,log2,log10,sin,cos,tan}` up to 14.48M ULP / `inf` | Tight bounds | Matches M4 Pro | Matches M4 Pro | `SpecUlp.lean` (`specUlp`) returns `none` on `.float` for `fast_{log,log2,log10,sin,cos,tan,sinh,cosh,tanh,asinh,acosh,atanh,sinpi,cospi,tanpi}` (while `fast_exp2`/`fast_exp`/`fast_exp10`/`fast_pow`/`fast_powr` carry finite `6`/`128`/`128`/`64`/`64` ULP bounds with domain cutoffs in `evalRatIv`); all `precise` fns keep sound bounds |
 | Dynamic threadgroup memory cliff (`hazards.limits`) | **48 KiB** (`65536 B`: 4/512 mismatches on 26.7 & 27.2) | **64 KiB** (`65536 B`: 0 mismatches) | **64 KiB** (`65536 B`: 0 mismatches; `> 64 KiB` skipped on Apple10+) | **64 KiB** (`65536 B`: 0 mismatches; `> 64 KiB` triggers `AGXk` kernel panic in `agxk_usc_priv_mem_pool_sma.cpp:826`) | Per-profile `tgMemoryWorks` in `HwProfiles.lean`, `Guards.lean`, `Cmd/HazardCheck.lean`, and `Cmd/VerdictCheck.lean` (passed as `tgLimit` to `HazardRules.lean`); `eval/research/probes/hazards.py` skips `> 64 KiB` on Apple10+ |
 | Hardware math tables (`MathTab.lean`) | Negative `exp2` differs on **60,991,094** of $2^{32}$ inputs (`exp2(-1.0f) = 0x3efffffe`); `half` (21 fns), `fast_rsqrt`, `fast_sqrt` match 0/$2^{32}$ (`AIRLMT02` `163c4d59...`) | **0 / $2^{32}$** FTZ (`AIRLMT01` `cf56e876...`) | **0 / $2^{32}$** FTZ (`AIRLMT01` `cf56e876...`, identical to M4 Pro) | **0 / $2^{32}$** non-FTZ (`AIRLMT03` `7eceb344...` — identical LUT bytes, subnormal `clz` scaling & truncating `exp2` shift) | `MathTab.lean` supports `AIRLMT01` (FTZ), `AIRLMT02` (FTZ partial, `ops_noExp2_untabled`), and `AIRLMT03` (non-FTZ, `ftz == tableFtz`) |
-| Metal 4 `matmul2d` / `cooperative_tensor` (`tensor`) | Unavailable on 26.7; on **27.2**: 8×8 `simdgroup_matrix` (`1.0`), **13/13 `exactTypes` bit-exact** (`tensor_nax: false`) | 8×8 `simdgroup_matrix` tiles (`1.0`); all 13 `exactTypes` bit-exact | **NAX** (`tensor_nax: true`, layout verified): 16×16 tiles (`0.25`) for low-precision `f16`/`bf16`/`i8`/`u8` (27/27 + 13/13 matmul2d & 10/10 + 9/9 conv2d bit-exact), 8×8 (`1.0`) when either input is `f32`; 5 half/bf16 matmul value combos not bit-exact (`bit_exact: false`) | **NAX** (`tensor_nax: true`, layout unverified): 16×16 tiles (`0.25`); 5 half/bf16 matmul combos not bit-exact (`bit_exact: false`) | `Tensor.lean` checks `Port.nax` (`exactTypesFor` / `convExactFor`, plus `layoutNax` / `convLayoutNax` across all 13/13 `matmul2d` & 9/9 `convolution2d` measured dtype triples, with fail-closed `APPROX` for unmeasured packed dtypes/cooperative inputs) and supports Xcode 27.3 `_v3` matmul2d ABI |
+| Metal 4 `matmul2d` / `cooperative_tensor` (`tensor`) | Unavailable on 26.7; on **27.2**: 8×8 `simdgroup_matrix` (`1.0`), **13/13 `exactTypes` bit-exact** (`tensor_nax: false`) | 8×8 `simdgroup_matrix` tiles (`1.0`); all 13 `exactTypes` bit-exact | **NAX** (`tensor_nax: true`, layout verified): 16×16 tiles (`0.25`) for low-precision `f16`/`bf16`/`i8`/`u8`/FP8/FP4 (27/27 shapes, 13/13 `matmul2d` dtypes, 10/10 `op=0/1` coop inputs, 6/6 FP8/FP4, 10/10 + 9/9 `conv2d`, and 44/44 live `diffexec` bit-exact), 8×8 (`1.0`) when either input is `f32`; 5 half/bf16 matmul value combos not bit-exact (`bit_exact: false`) | **NAX** (`tensor_nax: true`, layout unverified): 16×16 tiles (`0.25`); 5 half/bf16 matmul combos not bit-exact (`bit_exact: false`) | `Tensor.lean` checks `Port.nax` (`exactTypesFor` / `convExactFor`, plus `layoutNax` / `convLayoutNax` across all 13/13 `matmul2d` dtypes, `op=0/1/2`, FP8/FP4 destinations, and 9/9 `convolution2d` dtypes, with fail-closed `APPROX` for unmeasured mixed/packed inputs) and supports Xcode 27.3 `_v3` matmul2d ABI |
 | Convergent intra-SIMD-group tg store→load (`ls_tg` / `ls_tg_plain`) | **10,331 / 3,064** (M1), **2,102 / 3,364** (M2) stale reads | 0 stale reads | 0 stale reads | 0 stale reads | Same-SIMD-group races stay `SUSPECT` |
 | Uniform float→bf16 anomaly (`anomalies`) | Not reproduced (even on macOS 27.2 — software BF16) | Reproduced | Reproduced | Reproduced | `format-signature` verified on M4 Pro, M5 Pro & M6; capped on M1/M2 |
 | Message passing (`plain_data+relaxed_atomic_flag` / `relaxed_atomics`) | 0 / 163,840 weak on 26.7 & 27.2 (SB: 126 M1 / 143 M2) | 51,335 / 163,840 weak (SB: 903; relaxed atomics: 0) | **48** / 163,840 weak (SB: 1,104; relaxed atomics: 0; `corr` intermediate: 4,853) | **116,486** / 163,840 weak (SB: 0; **relaxed atomics: 2**; `corr` intermediate: 4,734) | `race-relaxed-flag` verified on M4 Pro, M5 Pro & M6; capped on M1/M2 |

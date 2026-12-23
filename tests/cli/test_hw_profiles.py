@@ -224,11 +224,15 @@ def test_default_ftz_and_nax_helpers():
 
 
 def test_nax_layout_verified_hooks_are_conservative_and_fail_closed(tmp_path: Path):
-    """Committed M5 Pro (Apple10) profile unlocks NAX layout verification (measured via
+    """Committed M5 Pro (Apple10) profiles unlock NAX layout verification (measured via
     eval/research/probes/tensor.py --nax --full-dump: 27/27 coop + 10/10 conv2d bit-exact);
     M6 (Apple11), non-NAX chips, and unprofiled builds stay strictly false (fail-closed)."""
+    m5_verified_ids = {
+        "apple-m5-pro-macos-27.3-26c62",
+        "apple-m5-pro-macos-27.3-26c91",
+    }
     for p in registry.load_profiles():
-        if p.id == "apple-m5-pro-macos-27.3-26c62":
+        if p.id in m5_verified_ids:
             assert p.tensor_nax is True, p.id
             assert p.nax_coop_tensor_layout_verified is True, p.id
             assert p.nax_conv2d_layout_verified is True, p.id
@@ -348,13 +352,16 @@ def test_m1_m2_shipped_profiles_have_airlmt02_and_7of9_rules():
             assert p.fp32_ftz is True
             assert p.tensor_nax is False
 
-    m5 = registry.profile_for("Apple10", "27.3", "26C62", "Apple M5 Pro")
-    assert m5 is not None
-    assert m5.is_full
-    assert m5.fp32_ftz is True
-    assert m5.tensor_nax is True
-    assert m5.limits.tg_memory_works == 65536
-    assert m5.mathtab_sha256 == "cf56e8762301c7f3c630c91642a60b276870920e49381f64aad1a7f70acb8032"
+    for build in ("26C62", "26C91"):
+        m5 = registry.profile_for("Apple10", "27.3", build, "Apple M5 Pro")
+        assert m5 is not None
+        assert m5.is_full
+        assert m5.fp32_ftz is True
+        assert m5.tensor_nax is True
+        assert m5.nax_coop_tensor_layout_verified is True
+        assert m5.nax_conv2d_layout_verified is True
+        assert m5.limits.tg_memory_works == 65536
+        assert m5.mathtab_sha256 == "cf56e8762301c7f3c630c91642a60b276870920e49381f64aad1a7f70acb8032"
 
 
 def test_hw_profile_run_live_probes_uses_args_kwarg(monkeypatch):

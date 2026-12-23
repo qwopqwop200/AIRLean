@@ -22,10 +22,16 @@ Semantic Versioning ([compatibility & stability policy](docs/compat.md#stability
   table promotion in Lean witness replay (`airlean-check --rcp`), plus safe-domain ULP interval
   bounds in `lean/AIRLean/Sem/SpecUlp.lean` for precise `asinh`, `acosh`, `atanh`, `sinpi`,
   `cospi`, and `tanpi` (and their `half` variants).
-- **Portable NAX 16×16 tensor layout probe**: `eval/research/probes/tensor.py --nax` measures
-  `cooperative_tensor` (`matmul2d`) and `convolution2d` layouts on Apple10/Apple11 NAX silicon,
-  paired with opt-in fail-closed hardware profile hooks (`nax_coop_tensor_layout_verified`,
-  `nax_conv2d_layout_verified`; both default to `false`).
+- **Apple M5 (`Apple10`) NAX 16×16 tensor layouts, hardware profile `26C91`, and portable NAX probe**:
+  - Added measured NAX 16×16 `cooperative_tensor` (`matmul2d`, `op = 0, 1, 2`, all 13/13 dtypes +
+    Metal 4.1 FP8/FP4 destinations) and `convolution2d` (all 9/9 dtypes) layouts in
+    `lean/AIRLean/Sem/Tensor.lean`, with injectivity proofs in `lean/AIRLean/Sem/TensorProof.lean`
+    (`fragNax_injective`, `fragNax_bounds`, `coopCoordNax_injective`) and live 44/44 GPU-vs-Lean
+    verification on Apple M5 Pro (`26C91`).
+  - Added full 9/9 hardware profile `airlean/hw/profiles/apple-m5-pro-macos-27.3-26c91.json` and
+    enabled `nax_coop_tensor_layout_verified` / `nax_conv2d_layout_verified` on M5 Pro profiles
+    (M6 and unprofiled builds remain fail-closed `false`).
+  - Added `eval/research/probes/tensor.py --nax` portable probe for Apple10/Apple11 NAX silicon.
 - **Developer experience, MCP server, and packaging**:
   - Automatic `.py` interpreter wrapping for `airlean check`, `airlean record`, and
     `airlean nan-origin` (`airlean check script.py` uses the active non-SIP Python interpreter).
