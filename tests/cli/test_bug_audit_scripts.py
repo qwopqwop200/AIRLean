@@ -251,9 +251,12 @@ def test_bug143_lean_workflow_macos_cache_keys_match_ci():
     ci_tests = ci_wf["jobs"]["tests"]
     warm_job = warm_wf["jobs"]["warm-macos-lean-cache"]
 
-    assert ci_macos["runs-on"] == "macos-26"
-    assert weekly["runs-on"] == ci_macos["runs-on"]
-    assert warm_job["runs-on"] == ci_macos["runs-on"]
+    assert ci_macos["runs-on"] in {"macos-26", "${{ needs.route.outputs.runner }}"}
+    if ci_macos["runs-on"] == "${{ needs.route.outputs.runner }}":
+        route_run = "\n".join(str(s.get("run", "")) for s in ci_wf["jobs"]["route"]["steps"])
+        assert '"macos-26"' in route_run
+    assert weekly["runs-on"] == "macos-26"
+    assert warm_job["runs-on"] == "macos-26"
     needs = ci_tests.get("needs", [])
     assert needs == "checks" or "checks" in needs
 

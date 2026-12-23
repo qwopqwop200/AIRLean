@@ -1,9 +1,10 @@
-"""Free GitHub Actions supply-chain attestations (`attest-sbom`, `attest-build-provenance`),
+"""Free GitHub Actions supply-chain attestations (`attest`, `attest-build-provenance`),
 bundled native/Lean SBOM components, and `SOURCE_DATE_EPOCH` byte-identical reproducible wheels."""
 from __future__ import annotations
 
 import hashlib
 import importlib.util
+import re
 import zipfile
 from pathlib import Path
 
@@ -22,13 +23,23 @@ def test_release_workflow_has_pinned_sbom_and_provenance_attestations_and_source
     doc = yaml.safe_load((REPO / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8"))
     build_steps = doc["jobs"]["build"]["steps"]
     assert any("SOURCE_DATE_EPOCH" in str(s.get("run", "")) for s in build_steps)
+    assert any(
+        "scripts/update_homebrew_formula.py" in str(s.get("run", ""))
+        and "release-meta/airlean.rb" in str(s.get("run", ""))
+        for s in build_steps
+    )
 
     rel_job = doc["jobs"]["github-release"]
     assert rel_job["permissions"]["attestations"] == "write"
     assert rel_job["permissions"]["id-token"] == "write"
     uses = [s.get("uses", "") for s in rel_job["steps"] if "uses" in s]
     assert any(u.startswith("actions/attest-build-provenance@") and len(u.split("@")[1]) == 40 for u in uses)
-    assert any(u.startswith("actions/attest-sbom@") and len(u.split("@")[1]) == 40 for u in uses)
+    assert any(u.startswith("actions/attest@") and len(u.split("@")[1]) == 40 for u in uses)
+    assert not any(u.startswith("actions/attest-sbom") for u in uses)
+    sbom_attest_steps = [s for s in rel_job["steps"] if str(s.get("uses", "")).startswith("actions/attest@")]
+    assert len(sbom_attest_steps) == 1
+    assert sbom_attest_steps[0]["with"]["sbom-path"] == "${{ steps.sbom.outputs.path }}"
+    assert "dist/*" in str(sbom_attest_steps[0]["with"]["subject-path"])
 
 
 def test_canonicalize_wheel_is_byte_identical_across_two_builds_and_sbom_lists_bundled_binaries(tmp_path: Path):
@@ -61,6 +72,11 @@ def test_canonicalize_wheel_is_byte_identical_across_two_builds_and_sbom_lists_b
 
     # SBOM accurately records libmtlrec.dylib, bundled Lean executables, cadical (MIT), and libleanshared.dylib
     sbom = sbom_mod.build_sbom(REPO, artifacts=[w1])
+    sbom_repeat = sbom_mod.build_sbom(REPO, artifacts=[w1])
+    assert sbom["bomFormat"] == "CycloneDX"
+    assert sbom["specVersion"] == "1.5"
+    assert re.fullmatch(r"urn:uuid:[0-9a-f-]{36}", sbom["serialNumber"])
+    assert sbom["serialNumber"] == sbom_repeat["serialNumber"]
     by_ref = {c["bom-ref"]: c for c in sbom["components"]}
     assert "native:libmtlrec.dylib" in by_ref
     assert "bundled-bin:verdictcheck" in by_ref

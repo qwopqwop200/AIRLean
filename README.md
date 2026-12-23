@@ -56,7 +56,7 @@ airlean demo
 <details>
 <summary><strong>Install from source (contributors / development)</strong></summary>
 
-Requires [elan](https://github.com/leanprover/elan) (`brew install elan-init`). The first `airlean setup --lean` builds ~202k lines / 291 Lean files (~1.4 GB in `lean/.lake`).
+Requires [elan](https://github.com/leanprover/elan) (`brew install elan-init`). The first `airlean setup --lean` builds ~207k lines across 296 `.lean` files (~1.4 GB in `lean/.lake`, `0` `partial def` declarations under `lean/AIRLean/`).
 
 ```bash
 git clone https://github.com/qwopqwop200/AIRLean && cd AIRLean
@@ -64,6 +64,18 @@ uv venv --python 3.12 .venv && source .venv/bin/activate
 uv pip install -e ".[test]" mlx
 airlean setup --lean
 ```
+
+</details>
+
+<details>
+<summary><strong>Homebrew formula &amp; VS Code / Cursor <code>.vsix</code></strong></summary>
+
+- **Homebrew:** a formula template for the prebuilt Apple Silicon wheel lives at [packaging/homebrew/airlean.rb](packaging/homebrew/airlean.rb) (stamp a release wheel's SHA-256 with `scripts/update_homebrew_formula.py` before installing via `brew install --formula`).
+- **VS Code / Cursor `.vsix`:** build and install the local extension package directly from `editors/vscode/` ([editors/vscode/README.md](editors/vscode/README.md#package--install-a-local-vsix)):
+  ```bash
+  cd editors/vscode && npm install && npm run package
+  code --install-extension dist/airlean-0.1.0.vsix     # or: cursor --install-extension ...
+  ```
 
 </details>
 
@@ -157,21 +169,25 @@ On MLX 0.32.5+, the same command prints `no findings in 11 of 13 launches` and e
 
 ## Usage
 
-Always pass a non-system interpreter (e.g. `python` from your activated `.venv`, never `/usr/bin/python3`):
+Passing a `.py` script automatically uses the active non-SIP Python interpreter; pass `-- .venv/bin/python ...` to select another interpreter or a compiled binary (never `/usr/bin/python3`). See the [2-minute walkthrough](docs/usage.md#2-minute-walkthrough) for a complete bug-to-fix session.
 
 ```bash
-# Record and analyse in one command
-airlean check -- python my_training_step.py
+# Record and analyse in one command (`.py` scripts auto-wrap with the active non-SIP Python)
+airlean check my_training_step.py
 airlean check --report report.md -- python -m my_package.train
 
 # Or record once and analyse separately / repeatedly
-airlean record run.jsonl -- python my_script.py
+airlean record run.jsonl my_script.py
 airlean analyze run.jsonl --report report.md
+
+# Scaffold `.airlean.toml` (and optional GitHub Actions CI) or watch a `.metal` shader live
+airlean init --ci
+airlean kernel shader.metal --kernel my_kernel --grid 1024 --threadgroup 256 --watch
 ```
 
-- **Custom kernels:** check `mx.fast.metal_kernel`, `torch.mps.compile_shader`, or standalone `.metal` files ([docs/custom-kernels.md](docs/custom-kernels.md)).
-- **Python API & pytest:** use `airlean.check(fn, ...)`, `with airlean.capture():`, or `pytest --airlean` ([docs/api.md](docs/api.md)).
-- **GitHub Action, Xcode &amp; VS Code / Cursor:** run AIRLean in CI with the in-repo composite [`action.yml`](action.yml) ([docs/ci.md](docs/ci.md)) or [`qwopqwop200/airlean-action`](https://github.com/qwopqwop200/airlean-action) ([docs/usage.md#github-action](docs/usage.md#github-action)), emit native Xcode Issue Navigator diagnostics with `--format xcode` ([docs/xcode.md](docs/xcode.md)), or inspect `.metal` shaders inline with the VS Code / Cursor extension ([editors/vscode/README.md](editors/vscode/README.md)).
+- **Custom kernels:** check `mx.fast.metal_kernel`, `torch.mps.compile_shader`, or standalone `.metal` files (including `--watch` live re-checks) ([docs/custom-kernels.md](docs/custom-kernels.md)).
+- **Python API, pytest &amp; MCP server:** use `airlean.check(fn, ...)`, `with airlean.capture():`, `pytest --airlean`, or the read-only stdio MCP server `airlean mcp` ([docs/api.md](docs/api.md)).
+- **GitHub Action, Xcode &amp; VS Code / Cursor:** scaffold `.airlean.toml` and CI with `airlean init --ci`, run AIRLean in CI with the in-repo composite [`action.yml`](action.yml) ([docs/ci.md](docs/ci.md)) or [`qwopqwop200/airlean-action`](https://github.com/qwopqwop200/airlean-action) ([docs/usage.md#github-action](docs/usage.md#github-action)), emit native Xcode Issue Navigator diagnostics with `--format xcode` ([docs/xcode.md](docs/xcode.md)), or inspect `.metal` shaders inline with the VS Code / Cursor `.vsix` extension ([editors/vscode/README.md](editors/vscode/README.md)).
 - **Exit codes & outputs:** `0` no finding at `--fail-on` tiers (check the coverage block), `1` finding, `2` usage error, `3` untrusted run, `4` tool/Lean error ([docs/usage.md#exit-codes](docs/usage.md#exit-codes)). Artifacts go under `out/` in a checkout or `~/.cache/airlean` for wheel installs ([docs/usage.md#output-directory](docs/usage.md#output-directory)); list them with `airlean clean` (add `--yes` to delete).
 
 <details>
@@ -179,9 +195,11 @@ airlean analyze run.jsonl --report report.md
 
 | Command | Purpose |
 |---|---|
-| `airlean check` | Record a program and run the full analysis pipeline in one step |
+| `airlean check` | Record a program (`.py` scripts auto-wrap with non-SIP Python) and run the full analysis pipeline in one step |
 | `airlean record` / `analyze` (alias: `analyse`) | Record launches to `.jsonl` and analyse them separately or repeatedly |
-| `airlean kernel` | Analyse a single kernel from a `.metal` file without a host program |
+| `airlean kernel` | Analyse a single kernel from a `.metal` file without a host program (supports `--watch`, `--spec`, `--batch`, `--msl-matrix`) |
+| `airlean init` | Detect project type and generate `.airlean.toml` (and optional `.github/workflows/airlean.yml` with `--ci`) |
+| `airlean mcp` | Run a read-only stdio MCP server exposing `doctor`, `kernel`, `analyze`, `explain`, and `verify` |
 | `airlean prove` | Prove a kernel meets a specification within its model bounds, or refute it ([docs/analyses.md#prove-mode](docs/analyses.md#prove-mode-airlean-prove)) |
 | `airlean explain` | Step through a finding's witness thread instruction by instruction |
 | `airlean nan-origin` | Pinpoint the first launch that produced a `NaN` or `Inf` |
@@ -216,8 +234,8 @@ Representative local `airlean check --keep` timings (median of 3 warm-cache runs
 
 ## Scope & limitations
 
-- **Lean proofs vs. trust base:** `airlean-bin` ships 12 Lean 4 runtime subcommands (8 writing verdict seals). Theorems about the Lean models and guard predicates use zero `sorry` and only `propext`, `Classical.choice`, and `Quot.sound`; the DYLD recorder, Metal compiler, AIR parser, Python/C glue, concrete `EvalDriver.runTg` execution, and hardware probes remain in the empirical trust base ([docs/lean.md](docs/lean.md)).
-- **Hardware profiles:** hardware-measured rules and bit-exact GPU agreement are gated per build by `airlean/hw/profiles/*.json` — currently full (9/9 rules + math tables) profiles on **Apple M4 Pro** (`Apple9`, FTZ, macOS 27.2), **Apple M5 Pro** (`Apple10`, FTZ + NAX, macOS 27.3), and **Apple M6** (`Apple11`, non-FTZ + NAX, macOS 27.2), and partial (7/9 rules + `AIRLMT02` math tables, 48 KiB threadgroup cliff) profiles on **Apple M1** and **Apple M2** on both **macOS 26.7 (25G342)** and **macOS 27.2 (26B131)**. For unverified rules or other Apple Silicon chips (M3) and macOS builds, `hwGate` caps measured rules at `SUSPECT` while specification-only rules remain `DEFINITE`/`CONFIRMED`. Submit full or partial profiles with `scripts/hw_profile.py --write` or `airlean selftest --share` ([docs/compat.md](docs/compat.md)).
+- **Lean proofs vs. trust base:** `airlean-bin` ships 12 Lean 4 runtime subcommands (8 writing verdict seals), built from ~207k lines across 296 `.lean` files with `0` `partial def` declarations under `lean/AIRLean/`. `lean/AxiomAudit.lean` audits `1,040` listed theorems and `63,105` library constants with zero `sorry` and only `propext`, `Classical.choice`, and `Quot.sound`; the DYLD recorder, Metal compiler, AIR parser, Python/C glue, concrete `EvalDriver.runTg` execution, and hardware probes remain in the empirical trust base ([docs/lean.md](docs/lean.md)).
+- **Hardware profiles:** hardware-measured rules and bit-exact GPU agreement are gated per build by `airlean/hw/profiles/*.json` — currently full (9/9 rules + math tables) profiles on **Apple M4 Pro** (`Apple9`, FTZ, macOS 27.2), **Apple M5 Pro** (`Apple10`, FTZ + NAX, macOS 27.3), and **Apple M6** (`Apple11`, non-FTZ + NAX, macOS 27.2), and partial (7/9 rules + `AIRLMT02` math tables, 48 KiB threadgroup cliff) profiles on **Apple M1** and **Apple M2** on both **macOS 26.7 (25G342)** and **macOS 27.2 (26B131)**. For unverified rules or other Apple Silicon chips (M3) and macOS builds, `hwGate` caps measured rules at `SUSPECT` while specification-only rules remain `DEFINITE`/`CONFIRMED`. **Have an M3, M5, or M6 Mac?** Contribute a hardware profile via `airlean selftest --share` (or `scripts/hw_profile.py --write`) and/or NAX 16×16 tensor layouts via `.venv/bin/python eval/research/probes/tensor.py --nax --full-dump -o nax_probe.json` ([docs/compat.md](docs/compat.md#contributing-hardware-profiles-and-nax-layouts)).
 - **1.x stability:** CLI commands/flags, exit codes (`0`–`4`), `findings-v1` and frozen `docs/schema/*-v1.json` outputs, recording format `2.x` readability, the Python API, `pytest --airlean*`, and public `mtlrec_*` C exports stay backward-compatible across `1.x` ([docs/compat.md#stability](docs/compat.md#stability)). Other JSON outputs (`perf`, `prove --json`, `--witness`) are provisional, verdicts are not frozen, and the 14 `--preview` checkers stay capped at `SUSPECT` (or at their prior tier for promotion-only rules like `neighbour-fill`) by default until graduated.
 - **Recorded executions & framework boundaries:** findings apply to the shapes and launch configs that ran (the differential fuzzer explores unseen shapes). Apple MPS/MPSGraph kernels get GPU replay only and stay `SUSPECT` (`--live-validation` and `--apple-air` expand coverage); Metal 4 `matmul2d`/`convolution2d` tensor ops (plus slices and element pointers) have graduated out of `--preview` while unmeasured layouts/forms remain `SUSPECT` or not analysed; graphics render draws and ray-tracing launches replay in Stage A with conservative `Lvl.apx` taint modelling in Stage B; buffer-backed 2D textures replay with exact inputs while standalone textures (`1D`/`2D`/`3D`/`Cube`/`Array`/`Depth`) replay zero-initialized; `--no-torch-mode` disables PyTorch `TorchDispatchMode`; numeric fuzzer tolerances loosen on larger `f16`/`bf16` inputs ([docs/findings.md](docs/findings.md#tolerances-of-the-numeric-oracles)); driver compiler differential execution (`--diffexec`) samples 4 launches by default (up to 50, `--no-diffexec` disables it).
 
@@ -227,14 +245,14 @@ Full index in [docs/README.md](docs/README.md).
 
 | Page | Covers |
 |---|---|
-| [docs/usage.md](docs/usage.md) & [docs/custom-kernels.md](docs/custom-kernels.md) | CLI options, CI, `out/`, troubleshooting, and custom Metal kernels |
+| [docs/usage.md](docs/usage.md) & [docs/custom-kernels.md](docs/custom-kernels.md) | 2-minute walkthrough, CLI options, CI, `out/`, troubleshooting, and custom Metal kernels |
 | [docs/findings.md](docs/findings.md) & [docs/usage.md#exit-codes](docs/usage.md#exit-codes) | Finding tiers, false-positive rules, and exit-status contracts |
-| [docs/api.md](docs/api.md) & [docs/analyses.md#prove-mode](docs/analyses.md#prove-mode-airlean-prove) | Python API, `pytest --airlean`, and specification proofs (`airlean prove`) |
+| [docs/api.md](docs/api.md) & [docs/analyses.md#prove-mode](docs/analyses.md#prove-mode-airlean-prove) | Python API, `pytest --airlean`, MCP server (`airlean mcp`), and specification proofs (`airlean prove`) |
 | [docs/architecture.md](docs/architecture.md) & [docs/lean.md](docs/lean.md) | Pipeline architecture, trust base, and Lean 4 proofs |
 | [docs/benchmark.md](docs/benchmark.md) | Benchmarks, validation, reproduction levels, and library kernel coverage |
-| [docs/compat.md](docs/compat.md) | Tested hardware/OS/library matrix and stability rules |
-| [docs/ci.md](docs/ci.md), [docs/xcode.md](docs/xcode.md) & [editors/vscode/README.md](editors/vscode/README.md) | GitHub Action (`action.yml`), Xcode Issue Navigator integration, and VS Code / Cursor extension |
-| [BUGS.md](BUGS.md) & [GitHub Releases](https://github.com/qwopqwop200/AIRLean/releases) | 49-bug ledger and release/verdict history |
+| [docs/compat.md](docs/compat.md) | Tested hardware/OS/library matrix, community profile/NAX contributions, and stability rules |
+| [docs/ci.md](docs/ci.md), [docs/xcode.md](docs/xcode.md) & [editors/vscode/README.md](editors/vscode/README.md) | GitHub Action (`action.yml`), Xcode Issue Navigator integration, and VS Code / Cursor `.vsix` extension |
+| [BUGS.md](BUGS.md), [CHANGELOG.md](CHANGELOG.md) & [GitHub Releases](https://github.com/qwopqwop200/AIRLean/releases) | 49-bug ledger, changelog, and release/verdict history |
 
 ## Related work
 

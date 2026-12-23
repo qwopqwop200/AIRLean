@@ -5,7 +5,7 @@
 ## Core Design Rule
 
 - **No false positives by design**: Every `CONFIRMED` or `DEFINITE` finding is intended to be a real bug, subject to the trust base (recorder, AIR parser, Lean runtime, and hardware-profile-gated measured facts; see [docs/findings.md](docs/findings.md) and [docs/lean.md](docs/lean.md)).
-- **Python searches, Lean decides**: Python (`airlean/`) records programs, proposes candidates, runs GPU replays, and formats reports. Every tier decision, witness replay, coverage verdict, and hazard/API/overflow/prove rule lives in Lean 4 (`lean/AIRLean/`), built into `airlean-bin`.
+- **Python searches, Lean decides**: Python (`airlean/`) records programs, proposes candidates, runs GPU replays, and formats reports. Every tier decision, witness replay, coverage verdict, and hazard/API/overflow/prove rule lives in Lean 4 (`lean/AIRLean/`, ~207k lines across 296 `.lean` files total, `0` `partial def` declarations under `lean/AIRLean/`, `1,040` listed theorems and `63,105` library constants audited by `lean/AxiomAudit.lean` using only `propext`, `Classical.choice`, and `Quot.sound`), built into `airlean-bin`.
 - **Fail closed**: Never add Python fallbacks for Lean decisions; a missing or stale Lean binary exits `4`.
 
 ## Finding Tiers & Exit Codes
@@ -24,10 +24,12 @@
 
 - `airlean doctor` — Check the Metal toolchain, GPU and tested-build profile, recorder build, Lean deciders, CaDiCaL, and sandbox.
 - `airlean setup --lean` — Run environment and recorder setup, then build Lean proofs and `airlean-bin` (or verify bundled wheel executables).
-- `airlean check -- <cmd>` — Record and analyze a program in one step.
-- `airlean record REC.jsonl -- <cmd>` — Record Metal launches to `REC.jsonl` (+ sidecars).
+- `airlean check script.py` (or `airlean check -- <cmd>`) — Record and analyze a program in one step (`.py` scripts automatically wrap with the active non-SIP Python interpreter).
+- `airlean record REC.jsonl script.py` (or `airlean record REC.jsonl -- <cmd>`) — Record Metal launches to `REC.jsonl` (+ sidecars).
 - `airlean analyze REC.jsonl [--json out.json] [--witness DIR] [--symbolic]` — Analyze a recording across stage A GPU replay, Lean stage-B evaluator, stage D differential execution, inter-dispatch hazards, and Metal API rules.
-- `airlean kernel FILE.metal [--spec SPEC.json] [--format xcode]` — Check a standalone `.metal` shader or `.metallib` without a host program.
+- `airlean kernel FILE.metal [--spec SPEC.json] [--watch] [--format xcode]` — Check a standalone `.metal` shader or `.metallib` without a host program (`--watch` re-checks on shader/header/spec changes).
+- `airlean init [--ci] [--force] [--dir DIR]` — Detect project type and scaffold `.airlean.toml` (plus optional `.github/workflows/airlean.yml` with `--ci`).
+- `airlean mcp` — Run a read-only stdio JSON-RPC 2.0 MCP server exposing `doctor`, `kernel`, `analyze`, `explain`, and `verify`.
 - `airlean explain REC.jsonl --seq N [--causal-slice] [--patch] [--json -]` — Inspect the witness thread's AIR instruction trace and optional minimal causal slice.
 - `airlean verify CERT.json [--recording REC.jsonl]` — Independently re-check a witness certificate in Lean (`airlean-check`).
 - `airlean report FINDINGS.json --format html:report.html --format markdown:report.md [--format xcode]` — Render offline HTML (with SVG dispatch timeline when timeline data is present), Markdown, SARIF, JUnit, GitHub, Xcode diagnostics, or suppression outputs.
@@ -46,6 +48,8 @@
 - [docs/compat.md](docs/compat.md): Stability and schema compatibility policy.
 - [docs/ci.md](docs/ci.md) & [action.yml](action.yml): Composite GitHub Action for automated CI checks and SARIF uploads.
 - [docs/xcode.md](docs/xcode.md): Xcode Issue Navigator diagnostics (`--format xcode`) and build-phase / `xcodebuild` recipes.
-- [editors/vscode/README.md](editors/vscode/README.md): VS Code / Cursor extension for inline `.metal` diagnostics, CodeLens, and Quick Fix patches.
+- [editors/vscode/README.md](editors/vscode/README.md): VS Code / Cursor extension (`.vsix` packaging via `npm run package`) for inline `.metal` diagnostics, CodeLens, and Quick Fix patches.
+- [packaging/homebrew/airlean.rb](packaging/homebrew/airlean.rb): Homebrew formula template for the prebuilt macOS arm64 wheel.
+- [CHANGELOG.md](CHANGELOG.md): Release history and unreleased changes.
 - [BUGS.md](BUGS.md): Public bug ledger (MLX, mlx-lm, PyTorch, llama.cpp/ggml, tinygrad, candle), re-found validation bugs, and removed false positives.
 - [skills/airlean/SKILL.md](skills/airlean/SKILL.md): Agent skill guide for running AIRLean end-to-end.

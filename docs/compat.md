@@ -58,6 +58,32 @@ that build and keeps the rest at `SUSPECT`.
 If you prefer not to open a PR, run `airlean doctor --probes` and `airlean selftest --share` and
 open a **Hardware validation report** issue on GitHub.
 
+### Contributing hardware profiles and NAX layouts
+
+Community measurements from **Apple M3**, **Apple M5**, and **Apple M6** owners (as well as
+unprofiled M1/M2/M4 variants or new macOS builds) help expand the validated hardware matrix while
+keeping unverified rules fail-closed at `SUSPECT`:
+
+1. **Hardware rule profiles (M3, M5, M6, or new macOS builds):**
+   - From any installation (PyPI wheel or source checkout), run:
+     ```bash
+     airlean doctor --probes
+     airlean selftest --share
+     ```
+     Attach the resulting summary (or JSON output from `scripts/hw_profile.py --write` in a source
+     checkout) to a GitHub Issue or PR so maintainers can verify and promote the chip profile under
+     `airlean/hw/profiles/`.
+2. **NAX 16×16 `cooperative_tensor` & `convolution2d` layouts (M5 / M6 Apple10+ NAX silicon):**
+   - From a source checkout on Apple10 (`M5`) or Apple11 (`M6`) hardware, run the portable NAX
+     measurement probe:
+     ```bash
+     .venv/bin/python eval/research/probes/tensor.py --nax --full-dump -o nax_probe.json
+     ```
+   - Attach `nax_probe.json` to a GitHub Issue or PR. Maintainers verify the 16×16 cooperative tile
+     mappings and promote them into `airlean/hw/profiles/` and `lean/AIRLean/Sem/Tensor.lean`
+     (leaving `nax_coop_tensor_layout_verified` and `nax_conv2d_layout_verified` at `false` until
+     bit-exact agreement is confirmed).
+
 On a build that is not tested, `airlean doctor` warns and `airlean check` prints one line:
 
 ```
@@ -158,11 +184,11 @@ not interpreted unless `--apple-air` is given; their findings are capped at SUSP
 
 By default, AIRLean runs offline and collects no telemetry:
 
-- `check`, `record`, `analyze` (and its `analyse` alias), `kernel`, `explain`, `export`, `report`,
-  `report-fp`, `diff`, `merge`, `stream`, `osv`, `diagnose`, `verify`, `prove`, `doctor`, `demo`,
-  `selftest`, `rec`, `perf`, `nan-origin`, `env`, `clean`, `completion`, `setup` (without
-  `--mlx-air`), and `airlean dev` subcommands other than `hunt` make no network connections and
-  collect no telemetry.
+- `check`, `record`, `analyze` (and its `analyse` alias), `kernel`, `init`, `mcp`, `explain`,
+  `export`, `report`, `report-fp`, `diff`, `merge`, `stream`, `osv`, `diagnose`, `verify`, `prove`,
+  `doctor`, `demo`, `selftest`, `rec`, `perf`, `nan-origin`, `env`, `clean`, `completion`, `setup`
+  (without `--mlx-air`), and `airlean dev` subcommands other than `hunt` make no network
+  connections and collect no telemetry.
 - Recordings, caches, and findings stay local under `out/` (or `~/.cache/airlean` for an installed
   wheel, or `$AIRLEAN_OUT`).
 - Network access occurs only when you explicitly invoke commands that fetch external sources or
