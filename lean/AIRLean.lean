@@ -155,6 +155,7 @@ import AIRLean.Prove.Simd
 import AIRLean.Prove.SimdSem
 import AIRLean.Prove.Sound
 import AIRLean.Prove.SoundAux
+import AIRLean.Prove.SoundExtra
 import AIRLean.Prove.Spec
 
 -- Rec
@@ -190,6 +191,7 @@ import AIRLean.Sem.Events
 import AIRLean.Sem.FastDiv
 import AIRLean.Sem.FastGep
 import AIRLean.Sem.Finder
+import AIRLean.Sem.FinderBridgeSound
 import AIRLean.Sem.FinderSound
 import AIRLean.Sem.FinderSoundFnext
 import AIRLean.Sem.FinderSoundSh
@@ -206,6 +208,7 @@ import AIRLean.Sem.FloatSpec
 import AIRLean.Sem.Group
 import AIRLean.Sem.GroupAll
 import AIRLean.Sem.GroupEval
+import AIRLean.Sem.GroupModelBridge
 import AIRLean.Sem.GroupSafe
 import AIRLean.Sem.GroupSpec
 import AIRLean.Sem.GroupTable
