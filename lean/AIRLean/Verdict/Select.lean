@@ -92,27 +92,33 @@ theorem gridLossAxes_pass {g t : List Int} {th : Bool} {x : Loss} (h : x ∈ gri
 
 /-! ## Merges -/
 
+private def cmpJsonKindIx : Json → Nat
+  | .null => 0 | .bool _ => 1 | .num _ => 2 | .str _ => 3 | .arr _ => 4 | .obj _ => 5
+
+private def cmpJsonList (cmp : Json → Json → Ordering) : List Json → List Json → Ordering
+  | [], [] => .eq
+  | [], _ => .lt
+  | _, [] => .gt
+  | x :: xs, y :: ys => match cmp x y with
+    | .eq => cmpJsonList cmp xs ys
+    | o => o
+
+private def cmpJsonAux (fuel : Nat) (a b : Json) : Ordering :=
+  match fuel with
+  | 0 => .eq
+  | fuel + 1 =>
+    match a, b with
+    | .null, .null => .eq
+    | .bool a, .bool b => compare a b
+    | .num a, .num b => cmpJsonNumber a b
+    | .str a, .str b => compare a b
+    | .arr a, .arr b => cmpJsonList (cmpJsonAux fuel) a.toList b.toList
+    | a, b => compare (cmpJsonKindIx a) (cmpJsonKindIx b)
+
 /-- `dispatch.finding_order` past the tier: Python's `<` on `(witness is None, witness or (),
 message)` for the values findings carry (bools, integers, strings, lists of them); any other
 pair of kinds by a fixed order of the kinds, where Python would raise. -/
-partial def cmpJson : Json → Json → Ordering
-  | .null, .null => .eq
-  | .bool a, .bool b => compare a b
-  | .num a, .num b => cmpJsonNumber a b
-  | .str a, .str b => compare a b
-  | .arr a, .arr b =>
-    let rec go : List Json → List Json → Ordering
-      | [], [] => .eq
-      | [], _ => .lt
-      | _, [] => .gt
-      | x :: xs, y :: ys => match cmpJson x y with
-        | .eq => go xs ys
-        | o => o
-    go a.toList b.toList
-  | a, b => compare (kindIx a) (kindIx b)
-where
-  kindIx : Json → Nat
-    | .null => 0 | .bool _ => 1 | .num _ => 2 | .str _ => 3 | .arr _ => 4 | .obj _ => 5
+def cmpJson (a b : Json) : Ordering := cmpJsonAux 10000 a b
 
 /-- One finding to merge: its position, key (compact JSON), tier rank and the rest of its report
 order. -/

@@ -235,30 +235,31 @@ def Store.record (s : Store) (id : String) : IO (UInt8 × ByteArray) := do
 def chunkIds (manifest : ByteArray) : Array String :=
   (Array.range (manifest.size / 16)).map fun i => Sha256.hex (manifest.extract (16 * i) (16 * i + 16))
 
-private partial def Store.sizeAux (s : Store) (id : String) (depth : Nat) (visiting : List String)
+private def Store.sizeAux (s : Store) (id : String) (fuel : Nat) (visiting : List String)
     (nodes : IO.Ref Nat) : IO Nat := do
   if let some sz := (← s.sizes.get).get? id then return sz
-  if depth > maxManifestDepth then
-    corrupt s!"manifest depth exceeds {maxManifestDepth} in {s.path}"
-  if visiting.contains id then
-    corrupt s!"cyclic blob manifest {id} in {s.path}"
-  let cnt ← nodes.modifyGet fun n => (n + 1, n + 1)
-  if cnt > maxManifestNodes then
-    corrupt s!"manifest traversal exceeds {maxManifestNodes} nodes in {s.path}"
-  let e ← s.entry id
-  if e.kind == 0 then
-    s.sizes.modify (·.insert id e.n)
-    return e.n
-  let (_, m) ← s.record id
-  if m.size / 16 > maxManifestNodes then
-    corrupt s!"manifest traversal exceeds {maxManifestNodes} nodes in {s.path}"
-  let total ← (chunkIds m).foldlM (fun acc c => return acc + (← s.sizeAux c (depth + 1) (id :: visiting) nodes)) 0
-  s.sizes.modify (·.insert id total)
-  return total
+  match fuel with
+  | 0 => corrupt s!"manifest depth exceeds {maxManifestDepth} in {s.path}"
+  | fuel + 1 =>
+    if visiting.contains id then
+      corrupt s!"cyclic blob manifest {id} in {s.path}"
+    let cnt ← nodes.modifyGet fun n => (n + 1, n + 1)
+    if cnt > maxManifestNodes then
+      corrupt s!"manifest traversal exceeds {maxManifestNodes} nodes in {s.path}"
+    let e ← s.entry id
+    if e.kind == 0 then
+      s.sizes.modify (·.insert id e.n)
+      return e.n
+    let (_, m) ← s.record id
+    if m.size / 16 > maxManifestNodes then
+      corrupt s!"manifest traversal exceeds {maxManifestNodes} nodes in {s.path}"
+    let total ← (chunkIds m).foldlM (fun acc c => return acc + (← s.sizeAux c fuel (id :: visiting) nodes)) 0
+    s.sizes.modify (·.insert id total)
+    return total
 
 def Store.size (s : Store) (id : String) : IO Nat := do
   let nodes ← IO.mkRef 0
-  s.sizeAux id 0 [] nodes
+  s.sizeAux id (maxManifestDepth + 1) [] nodes
 
 /-- Bytes `[lo, lo + n)` of blob `id`. A chunk of a manifest that is not in the store is
 corruption even outside the range (its length is unknown, so the positions after it are). -/

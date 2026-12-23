@@ -319,15 +319,22 @@ where
         | [] => go q k (GroupEval.resumed th (some (.vec (got ++ Array.replicate (n - got.size) (.undef ety)))))
       | .fail f line => .fault f line th
 
+private def runTgAux (fuel : Nat) (nx : Th → Group.Yield Th Mem) (st : GSt)
+    (mem : Group.Mem Mem) : Except (Group.Stopped Th Mem) (GSt × Bool) :=
+  match fuel with
+  | 0 => .error (.fault st.tg none 0 .budget, st)
+  | fuel + 1 =>
+    match Group.move nx mem { st with log := #[] } [] with
+    | .ok (.step st _) => runTgAux fuel nx st mem
+    | .ok (.stop st b) => .ok (st, b)
+    | .error e => .error e
+
 /-- `Group.loop` under the default schedule (as `lake exe airlean-bin leaneval` runs it): the final state,
 and whether every thread returned (`false`: parked on a spin-wait). -/
-partial def runTg (nx : Th → Group.Yield Th Mem) (st : GSt)
+def runTg (nx : Th → Group.Yield Th Mem) (st : GSt)
     (mem : Group.Mem Mem := Concrete.bytes) :
     Except (Group.Stopped Th Mem) (GSt × Bool) :=
-  match Group.move nx mem { st with log := #[] } [] with
-  | .ok (.step st _) => runTg nx st mem
-  | .ok (.stop st b) => .ok (st, b)
-  | .error e => .error e
+  runTgAux 100000000 nx st mem
 
 /-- Run `mod.staticInits` (one thread each, deterministic, before the kernel starts — as Metal
 initialises `[[function_constant]]` globals via `air.static_init`) on the setup memory `m`. -/

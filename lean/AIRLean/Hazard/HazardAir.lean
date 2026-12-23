@@ -30,18 +30,22 @@ they replaced (frozen in `tests/fixtures/lean_answers/hazard_air.json`).
 namespace AIRLean.HazardAir
 open Lean AIRLean.IR AIRLean.Sem
 
-/-- `has_ptr`: a type that holds a pointer; deeper than 8 levels, or a named type the module
-does not define, counts as one. An opaque struct holds none. -/
-partial def hasPtr (m : IR.Module) (depth : Nat) : Ty → Bool
-  | t => if depth > 8 then true else match t with
+private def hasPtrAux (m : IR.Module) : Nat → Ty → Bool
+  | 0, _ => true
+  | fuel + 1, t => match t with
     | .named n => if m.opaqueTypes.contains n then false else
         match m.types.lookup n with
-        | some t' => hasPtr m (depth + 1) t'
+        | some t' => hasPtrAux m fuel t'
         | none => true
     | .ptr .. => true
-    | .vec _ e | .arr _ e => hasPtr m (depth + 1) e
-    | .struct fs _ => fs.any (hasPtr m (depth + 1))
+    | .vec _ e | .arr _ e => hasPtrAux m fuel e
+    | .struct fs _ => fs.any (hasPtrAux m fuel)
     | _ => false
+
+/-- `has_ptr`: a type that holds a pointer; deeper than 8 levels, or a named type the module
+does not define, counts as one. An opaque struct holds none. -/
+def hasPtr (m : IR.Module) (depth : Nat) (t : Ty) : Bool :=
+  if depth > 8 then true else hasPtrAux m (9 - depth) t
 
 /-- `const_inttoptr`: a constant value or expression that is, or contains, an `inttoptr`. -/
 def constIntToPtr : Value → Bool

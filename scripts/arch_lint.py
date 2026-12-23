@@ -3,7 +3,7 @@
 
 Enforces three repository invariants:
 1. Lean `partial def` ratchet: total `partial def ` declarations under `lean/AIRLean/` must not
-   exceed `MAX_PARTIAL_DEFS` (123).
+   exceed `MAX_PARTIAL_DEFS` (0).
 2. Wheel packaging boundary: shipped modules under `airlean/` (outside `dev/`, `fuzz/`, `hunt/`,
    `targets/`) must not import dev-only packages at module top level, and only allowlisted
    checkout-guarded entrypoints (`airlean/cli/dev.py`, `airlean/tools/selftest.py`) may import them
@@ -19,7 +19,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-MAX_PARTIAL_DEFS = 123
+MAX_PARTIAL_DEFS = 0
 DEV_ONLY_PACKAGES = ("airlean.dev", "airlean.fuzz", "airlean.hunt", "airlean.targets")
 DEV_ONLY_DIRS = ("dev", "fuzz", "hunt", "targets")
 DEV_IMPORT_ALLOWLIST = {

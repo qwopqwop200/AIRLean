@@ -35,21 +35,27 @@ def valTy : Value → Ty
 def fkind : FKind → String
   | .half => "half" | .bfloat => "bfloat" | .float => "float" | .double => "double"
 
-partial def ty : Ty → String
-  | .int b => s!"i{b}"
-  | .float k => fkind k
-  | .void => "void"
-  | .label => "label"
-  | .metadata => "metadata"
-  | .ptr p a => ty p ++ (if a == 0 then "" else s!" addrspace({a})") ++ "*"
-  | .vec n e => s!"<{n} x {ty e}>"
-  | .arr n e => s!"[{n} x {ty e}]"
-  | .struct fs packed =>
-    let body := if fs.isEmpty then "{}" else "{ " ++ ", ".intercalate (fs.map ty) ++ " }"
-    if packed then "<" ++ body ++ ">" else body
-  | .named n => "%" ++ q n
-  | .func r ps va =>
-    ty r ++ " (" ++ ", ".intercalate (ps.map ty ++ if va then ["..."] else []) ++ ")"
+private def tyAux (fuel : Nat) (t : Ty) : String :=
+  match fuel with
+  | 0 => "..."
+  | fuel + 1 =>
+    match t with
+    | .int b => s!"i{b}"
+    | .float k => fkind k
+    | .void => "void"
+    | .label => "label"
+    | .metadata => "metadata"
+    | .ptr p a => tyAux fuel p ++ (if a == 0 then "" else s!" addrspace({a})") ++ "*"
+    | .vec n e => s!"<{n} x {tyAux fuel e}>"
+    | .arr n e => s!"[{n} x {tyAux fuel e}]"
+    | .struct fs packed =>
+      let body := if fs.isEmpty then "{}" else "{ " ++ ", ".intercalate (fs.map (tyAux fuel)) ++ " }"
+      if packed then "<" ++ body ++ ">" else body
+    | .named n => "%" ++ q n
+    | .func r ps va =>
+      tyAux fuel r ++ " (" ++ ", ".intercalate (ps.map (tyAux fuel) ++ if va then ["..."] else []) ++ ")"
+
+def ty (t : Ty) : String := tyAux 10000 t
 
 def hexU (n : Nat) : String := (String.ofList (Nat.toDigits 16 n)).toUpper
 
@@ -91,29 +97,41 @@ def flags (fl : Flags) : String :=
   String.join (s.map (" " ++ ·))
 
 mutual
-partial def value : Value → String
-  | .local n t => ty t ++ " %" ++ q n
-  | .global n t => ty t ++ " @" ++ q n
-  | .int t v => ty t ++ " " ++ toString v
-  | .float t b => ty t ++ " 0x" ++ hexU b
-  | .null t => ty t ++ " null"
-  | .undef t => ty t ++ " undef"
-  | .poison t => ty t ++ " poison"
-  | .zero t => ty t ++ " zeroinitializer"
-  | .agg t es => ty t ++ " [" ++ ", ".intercalate (es.map value) ++ "]"
-  | .cexpr t e => ty t ++ " (" ++ cexpr e ++ ")"
-  | .md s => "metadata " ++ q s
+private def valueAux (fuel : Nat) (v : Value) : String :=
+  match fuel with
+  | 0 => "..."
+  | fuel + 1 =>
+    match v with
+    | .local n t => ty t ++ " %" ++ q n
+    | .global n t => ty t ++ " @" ++ q n
+    | .int t v => ty t ++ " " ++ toString v
+    | .float t b => ty t ++ " 0x" ++ hexU b
+    | .null t => ty t ++ " null"
+    | .undef t => ty t ++ " undef"
+    | .poison t => ty t ++ " poison"
+    | .zero t => ty t ++ " zeroinitializer"
+    | .agg t es => ty t ++ " [" ++ ", ".intercalate (es.map (valueAux fuel)) ++ "]"
+    | .cexpr t e => ty t ++ " (" ++ cexprAux fuel e ++ ")"
+    | .md s => "metadata " ++ q s
 
-partial def cexpr : ConstExpr → String
-  | .gep src inb base idx =>
-    "getelementptr" ++ (if inb then " inbounds" else "") ++ " " ++ ty src ++ ", "
-      ++ ", ".intercalate ((base :: idx).map value)
-  | .cast op v => op ++ " " ++ value v
-  | .bin op fl a b => binop op ++ flags fl ++ " " ++ value a ++ ", " ++ value b
-  | .icmp p a b => "icmp " ++ icmp p ++ " " ++ value a ++ ", " ++ value b
-  | .fcmp p a b => "fcmp " ++ fcmp p ++ " " ++ value a ++ ", " ++ value b
-  | .select c a b => "select " ++ value c ++ ", " ++ value a ++ ", " ++ value b
+private def cexprAux (fuel : Nat) (e : ConstExpr) : String :=
+  match fuel with
+  | 0 => "..."
+  | fuel + 1 =>
+    match e with
+    | .gep src inb base idx =>
+      "getelementptr" ++ (if inb then " inbounds" else "") ++ " " ++ ty src ++ ", "
+        ++ ", ".intercalate ((base :: idx).map (valueAux fuel))
+    | .cast op v => op ++ " " ++ valueAux fuel v
+    | .bin op fl a b => binop op ++ flags fl ++ " " ++ valueAux fuel a ++ ", " ++ valueAux fuel b
+    | .icmp p a b => "icmp " ++ icmp p ++ " " ++ valueAux fuel a ++ ", " ++ valueAux fuel b
+    | .fcmp p a b => "fcmp " ++ fcmp p ++ " " ++ valueAux fuel a ++ ", " ++ valueAux fuel b
+    | .select c a b => "select " ++ valueAux fuel c ++ ", " ++ valueAux fuel a ++ ", " ++ valueAux fuel b
 end
+
+def value (v : Value) : String := valueAux 10000 v
+
+def cexpr (e : ConstExpr) : String := cexprAux 10000 e
 
 def vals (vs : List Value) : String := ", ".intercalate (vs.map value)
 

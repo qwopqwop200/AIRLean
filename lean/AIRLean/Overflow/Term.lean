@@ -237,27 +237,33 @@ def signExt (k x : Nat) : m Nat := do
   if n.op == .const then return ← const (sx n.p n.w) (n.w + k)
   mk .sext (n.w + k) #[x]
 
-partial def extract (hi lo x : Nat) : m Nat := do
+private def extractAux (fuel : Nat) (hi lo x : Nat) : m Nat := do
   let w := hi - lo + 1
-  let n ← nd x
-  if lo == 0 && w == n.w then return x
-  if n.op == .const then return ← const (n.p >>> lo : Nat) w
-  if n.op == .extract then return ← extract (hi + n.p) (lo + n.p) n.a[0]!
-  if n.op == .zext || n.op == .sext then
-    let aw ← wd n.a[0]!
-    if hi < aw then return ← extract hi lo n.a[0]!
-  if n.op == .zext then
-    let a := n.a[0]!
-    let aw ← wd a
-    if lo ≥ aw then return ← const 0 w
-    return ← zeroExt (hi + 1 - aw) (← extract (aw - 1) lo a)
-  if n.op == .concat then
-    let h := n.a[0]!
-    let l := n.a[1]!
-    let lw ← wd l
-    if hi < lw then return ← extract hi lo l
-    if lo ≥ lw then return ← extract (hi - lw) (lo - lw) h
-  mk .extract w #[x] lo
+  match fuel with
+  | 0 => mk .extract w #[x] lo
+  | fuel + 1 =>
+    let n ← nd x
+    if lo == 0 && w == n.w then return x
+    if n.op == .const then return ← const (n.p >>> lo : Nat) w
+    if n.op == .extract then return ← extractAux fuel (hi + n.p) (lo + n.p) n.a[0]!
+    if n.op == .zext || n.op == .sext then
+      let aw ← wd n.a[0]!
+      if hi < aw then return ← extractAux fuel hi lo n.a[0]!
+    if n.op == .zext then
+      let a := n.a[0]!
+      let aw ← wd a
+      if lo ≥ aw then return ← const 0 w
+      return ← zeroExt (hi + 1 - aw) (← extractAux fuel (aw - 1) lo a)
+    if n.op == .concat then
+      let h := n.a[0]!
+      let l := n.a[1]!
+      let lw ← wd l
+      if hi < lw then return ← extractAux fuel hi lo l
+      if lo ≥ lw then return ← extractAux fuel (hi - lw) (lo - lw) h
+    mk .extract w #[x] lo
+
+def extract (hi lo x : Nat) : m Nat := do
+  extractAux ((← getThe TS).nodes.size + 1) hi lo x
 
 /-- `bv._ew`: the bits `t`'s value needs (a zero extension or a constant: fewer than its width). -/
 def ew (t : Nat) : m Nat := do
@@ -273,8 +279,7 @@ def low (t k : Nat) : m Nat := do
   let a := if n.op == .zext then n.a[0]! else t
   zeroExt (k - (← wd a)) a
 
-/-- A binary operation (`bv._bin`), simplified; `x` gives the width, else `y`. -/
-partial def bin (op : TOp) (x y : X) : m Nat := do
+private def binAux (fuel : Nat) (op : TOp) (x y : X) : m Nat := do
   let w ← match x, y with
     | .t i, _ => wd i
     | _, .t j => wd j
@@ -284,80 +289,81 @@ partial def bin (op : TOp) (x y : X) : m Nat := do
   let nx ← nd x
   let ny ← nd y
   if nx.w != ny.w then throwThe Err (.type s!"{op.str} of widths {nx.w} and {ny.w}")
-  let cx := nx.op == .const
-  let cy := ny.op == .const
   let rw := if op.isCmp then 1 else w
-  if cx && cy then return ← const (applyOp op rw 0 #[w, w] #[nx.p, ny.p] : Nat) rw
-  let swap := op.comm && (cx || (!cy && x > y))
-  let (x, y, nx, ny, cx, cy) := if swap then (y, x, ny, nx, cy, cx) else (x, y, nx, ny, cx, cy)
-  if op.narrows && (nx.op == .zext || ny.op == .zext) then
-    if let some r ← narrow x y nx ny w then return r
-  let m := mask w
-  let yv : Option Nat := if cy then some ny.p else none
-  match op with
-  | .add => if yv == some 0 then return x
-  | .sub =>
-    if yv == some 0 then return x
-    if x == y then return ← const 0 w
-  | .mul =>
-    if yv == some 0 then return y
-    if yv == some 1 then return x
-  | .and =>
-    if yv == some 0 then return y
-    if yv == some m || x == y then return x
-  | .or =>
-    if yv == some 0 || x == y then return x
-    if yv == some m then return y
-  | .xor =>
-    if yv == some 0 then return x
-    if x == y then return ← const 0 w
-    if yv == some m && w == 1 then return ← notT x
-  | .shl | .lshr =>
-    if yv == some 0 then return x
-    if let some v := yv then if v ≥ w then return ← const 0 w
-  | .ashr => if yv == some 0 then return x
-  | .udiv | .sdiv =>
-    if yv == some 1 then return x
-    if let some v := yv then
-      if op == .udiv && v != 0 && v &&& (v - 1) == 0 then return ← bin .lshr (.t x) (.n v.log2)
-  | .urem | .srem | .smod =>
-    if yv == some 1 then return ← const 0 w
-    if let some v := yv then
-      if op == .urem && v != 0 && v &&& (v - 1) == 0 then return ← bin .and (.t x) (.n (v - 1 : Nat))
-  | .eq =>
-    if x == y then return ← const 1 1
-    if w == 1 && cy then return ← if yv != some 0 then pure x else notT x
-  | .ult | .slt =>
-    if x == y then return ← const 0 1
-    if op == .ult && yv == some 0 then return ← const 0 1
-  | .ule | .sle =>
-    if x == y then return ← const 1 1
-    if op == .ule && (yv == some m || (cx && nx.p == 0)) then return ← const 1 1
-  | _ => pure ()
-  mk op rw #[x, y]
-where
-  /-- `bv._narrow`: `op` at the width `k < w` its result needs, zero-extended (a comparison:
-  of the operands at width `k`); none if that is `w`. -/
-  narrow (x y : Nat) (nx ny : TNode) (w : Nat) : m (Option Nat) := do
-    let ex ← ew x
-    let ey ← ew y
-    if op == .eq || op == .ult || op == .ule then
-      if nx.op == .const || ny.op == .const then
-        if ny.op == .const && ny.p > mask ex then return some (← bool (op != .eq))
-        if nx.op == .const && nx.p > mask ey then return some (← const 0 1)
-    let k ← match op with
-      | .add => pure (some (max ex ey + 1))
-      | .mul => pure (some (ex + ey))
-      | .shl => pure (if ny.op != .const then none else some (ex + ny.p))
-      | .udiv => pure (if ny.op == .const && ny.p != 0 then some (max ex ey) else none)
-      | _ => pure (some (max ex ey))
-    let some k := k | return none
-    if k ≥ w then return none
-    let lx ← low x k
-    let ly ← low y k
-    let r ← bin op (.t lx) (.t ly)
-    if op.isCmp then return some r
-    return some (← zeroExt (w - k) r)
+  match fuel with
+  | 0 => mk op rw #[x, y]
+  | fuel + 1 =>
+    let cx := nx.op == .const
+    let cy := ny.op == .const
+    if cx && cy then return ← const (applyOp op rw 0 #[w, w] #[nx.p, ny.p] : Nat) rw
+    let swap := op.comm && (cx || (!cy && x > y))
+    let (x, y, nx, ny, cx, cy) := if swap then (y, x, ny, nx, cy, cx) else (x, y, nx, ny, cx, cy)
+    if op.narrows && (nx.op == .zext || ny.op == .zext) then
+      let ex ← ew x
+      let ey ← ew y
+      if op == .eq || op == .ult || op == .ule then
+        if nx.op == .const || ny.op == .const then
+          if ny.op == .const && ny.p > mask ex then return ← bool (op != .eq)
+          if nx.op == .const && nx.p > mask ey then return ← const 0 1
+      let k? : Option Nat := match op with
+        | .add => some (max ex ey + 1)
+        | .mul => some (ex + ey)
+        | .shl => if ny.op != .const then none else some (ex + ny.p)
+        | .udiv => if ny.op == .const && ny.p != 0 then some (max ex ey) else none
+        | _ => some (max ex ey)
+      if let some k := k? then
+        if k < w then
+          let lx ← low x k
+          let ly ← low y k
+          let r ← binAux fuel op (.t lx) (.t ly)
+          if op.isCmp then return r
+          return ← zeroExt (w - k) r
+    let m := mask w
+    let yv : Option Nat := if cy then some ny.p else none
+    match op with
+    | .add => if yv == some 0 then return x
+    | .sub =>
+      if yv == some 0 then return x
+      if x == y then return ← const 0 w
+    | .mul =>
+      if yv == some 0 then return y
+      if yv == some 1 then return x
+    | .and =>
+      if yv == some 0 then return y
+      if yv == some m || x == y then return x
+    | .or =>
+      if yv == some 0 || x == y then return x
+      if yv == some m then return y
+    | .xor =>
+      if yv == some 0 then return x
+      if x == y then return ← const 0 w
+      if yv == some m && w == 1 then return ← notT x
+    | .shl | .lshr =>
+      if yv == some 0 then return x
+      if let some v := yv then if v ≥ w then return ← const 0 w
+    | .ashr => if yv == some 0 then return x
+    | .udiv | .sdiv =>
+      if yv == some 1 then return x
+      if let some v := yv then
+        if op == .udiv && v != 0 && v &&& (v - 1) == 0 then return ← binAux fuel .lshr (.t x) (.n v.log2)
+    | .urem | .srem | .smod =>
+      if yv == some 1 then return ← const 0 w
+      if let some v := yv then
+        if op == .urem && v != 0 && v &&& (v - 1) == 0 then return ← binAux fuel .and (.t x) (.n (v - 1 : Nat))
+    | .eq =>
+      if x == y then return ← const 1 1
+      if w == 1 && cy then return ← if yv != some 0 then pure x else notT x
+    | .ult | .slt =>
+      if x == y then return ← const 0 1
+      if op == .ult && yv == some 0 then return ← const 0 1
+    | .ule | .sle =>
+      if x == y then return ← const 1 1
+      if op == .ule && (yv == some m || (cx && nx.p == 0)) then return ← const 1 1
+    | _ => pure ()
+    mk op rw #[x, y]
+
+/-- A binary operation (`bv._bin`), simplified; `x` gives the width, else `y`. -/
+def bin (op : TOp) (x y : X) : m Nat := binAux 256 op x y
 
 def andT (xs : Array Nat) : m Nat := do
   let mut r ← const 1 1

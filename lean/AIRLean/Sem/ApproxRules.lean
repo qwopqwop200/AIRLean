@@ -364,46 +364,27 @@ def directArms (I : Info) (o : Opnd) : Option (Array Opnd) :=
   | .const _ => some #[]
 
 /-- `_arms`: the values `o` may take as an arm, followed `d` levels; `#[o]` when it has none. -/
-partial def arms (I : Info) (o : Opnd) (d : Nat) : Option (Array Opnd) :=
-  if d == 0 then some #[o] else
-  match directArms I o with
-  | Option.none => Option.none
-  | some xs =>
-    if xs.isEmpty then some #[o]
-    else xs.foldlM (fun acc x => (acc ++ ·) <$> arms I x (d - 1)) #[]
-
-mutual
-/-- `minmax_const_operand`: `o`, the float operand of a conversion to half, is (a lane of) a min
-or max with a float constant half cannot represent, through `select`, phi and private variables;
-or an integer such value converted to float; or a call of a function not inlined. -/
-partial def mco (I : Info) (o : Opnd) (d : Nat := 4) : Bool :=
-  let o := match o with
-    | .reg r => match I.defOf r with
-      | some (.extractelement a@(.reg _) _ _) => a
-      | _ => o
-    | _ => o
-  match o with
-  | .const _ => false
-  | .reg r =>
-    if I.isParam r || d == 0 || (!I.isPhi r && (I.defOf r).isNone) then false else
-    match (if I.isPhi r then Option.none else I.defOf r) with
-    | some (.call ..) => true
-    | some (.cast .uitofp _ _ _ a _) | some (.cast .sitofp _ _ _ a _) => convArms I a d
-    | some (.ext n _ as) =>
-      if n.startsWith "air.convert.f." then (as[0]?).any (convArms I · d) else mcoTail I o d
-    | _ => mcoTail I o d
+def arms (I : Info) (o : Opnd) (d : Nat) : Option (Array Opnd) :=
+  match d with
+  | 0 => some #[o]
+  | d + 1 =>
+    match directArms I o with
+    | Option.none => Option.none
+    | some xs =>
+      if xs.isEmpty then some #[o]
+      else xs.foldlM (fun acc x => (acc ++ ·) <$> arms I x d) #[]
 
 /-- The operand `a` of a conversion to float: an integer half need not represent. -/
-partial def convArms (I : Info) (a : Opnd) (d : Nat) : Bool :=
+def convArms (I : Info) (a : Opnd) (d : Nat) : Bool :=
   match arms I a d with
   | Option.none => true
   | some xs => xs.any (intHalfInexact I)
 
-partial def mcoTail (I : Info) (o : Opnd) (d : Nat) : Bool :=
+private def mcoTailWith (I : Info) (go : Opnd → Bool) (o : Opnd) : Bool :=
   match directArms I o with
   | Option.none => true
   | some xs =>
-    if !xs.isEmpty then xs.any fun a => halfInexact I a || mco I a (d - 1)
+    if !xs.isEmpty then xs.any fun a => halfInexact I a || go a
     else match o with
       | .reg r => match I.defOf r with
         | some (.ext n _ as) => match parts n with
@@ -413,7 +394,32 @@ partial def mcoTail (I : Info) (o : Opnd) (d : Nat) : Bool :=
           | _ => false
         | _ => false
       | .const _ => false
-end
+
+/-- `minmax_const_operand`: `o`, the float operand of a conversion to half, is (a lane of) a min
+or max with a float constant half cannot represent, through `select`, phi and private variables;
+or an integer such value converted to float; or a call of a function not inlined. -/
+def mco (I : Info) (o : Opnd) (d : Nat := 4) : Bool :=
+  match d with
+  | 0 => false
+  | d + 1 =>
+    let o := match o with
+      | .reg r => match I.defOf r with
+        | some (.extractelement a@(.reg _) _ _) => a
+        | _ => o
+      | _ => o
+    match o with
+    | .const _ => false
+    | .reg r =>
+      if I.isParam r || (!I.isPhi r && (I.defOf r).isNone) then false else
+      match (if I.isPhi r then Option.none else I.defOf r) with
+      | some (.call ..) => true
+      | some (.cast .uitofp _ _ _ a _) | some (.cast .sitofp _ _ _ a _) => convArms I a (d + 1)
+      | some (.ext n _ as) =>
+        if n.startsWith "air.convert.f." then (as[0]?).any (convArms I · (d + 1)) else mcoTailWith I (fun a => mco I a d) o
+      | _ => mcoTailWith I (fun a => mco I a d) o
+
+def mcoTail (I : Info) (o : Opnd) (d : Nat) : Bool :=
+  mcoTailWith I (fun a => mco I a (d - 1)) o
 
 /-! ### `compile._nan_tests_only` -/
 
@@ -475,8 +481,17 @@ def nanTestsOnly (f : PFn) (us : Array (Array (Option Nat))) (r : Nat) (k : FKin
 
 /-! ### The rules -/
 
+private def contractSource (I : Info) (contractFl : Flags → Bool) : Nat → Opnd → Option (Bool × Opnd × Opnd)
+  | 0, _ => Option.none
+  | d + 1, .reg r => match I.defOf r with
+    | some (.fneg _ _ a) => contractSource I contractFl d a
+    | some (.fbin .fmul fl _ x y) => if contractFl fl then some (false, x, y) else Option.none
+    | some (.fbin .fdiv fl _ x y) => if contractFl fl then some (true, x, y) else Option.none
+    | _ => Option.none
+  | _ + 1, .const _ => Option.none
+
 /-- The rule of each instruction of a function, and `folds` (depth 8). -/
-partial def analyze (f : PFn) : Array ARule × (Opnd → Bool) := Id.run do
+def analyze (f : PFn) : Array ARule × (Opnd → Bool) := Id.run do
   let I := info f
   let us := usersOf f
   let folds (o : Opnd) : Bool := I.folds o
@@ -484,13 +499,7 @@ partial def analyze (f : PFn) : Array ARule × (Opnd → Bool) := Id.run do
   let isReg (o : Opnd) : Bool := o matches .reg _
   let contractFl (fl : Flags) : Bool := fl.any fun x => x == "fast" || x == "contract"
   -- the fast `fmul`/`fdiv` an operand is, also through `fneg` (`compile._contract_source`)
-  let rec source (d : Nat) : Opnd → Option (Bool × Opnd × Opnd)
-    | .reg r => if d == 0 then Option.none else match I.defOf r with
-      | some (.fneg _ _ a) => source (d - 1) a
-      | some (.fbin .fmul fl _ x y) => if contractFl fl then some (false, x, y) else Option.none
-      | some (.fbin .fdiv fl _ x y) => if contractFl fl then some (true, x, y) else Option.none
-      | _ => Option.none
-    | .const _ => Option.none
+  let source := contractSource I contractFl
   let mk (cs : Array Cond) (exact : Bool) : ARule :=
     if cs.isEmpty && !exact then .none else .when cs exact
   let fbinRule (op : BinOp) (fl : Flags) (k : FKind) (a b : Opnd) : ARule := Id.run do

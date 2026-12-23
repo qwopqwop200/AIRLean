@@ -173,28 +173,33 @@ def f64Bits (j : Json) : E UInt64 :=
   | .str "nan" => pure 0x7FF8000000000000
   | _ => unsupported "function constant value"
 
+private def fcValueAux (fuel : Nat) (L : Layout) (t : Ty) (v : Json) : E Val := do
+  match fuel with
+  | 0 => unsupported "function constant nesting depth exceeded"
+  | fuel + 1 =>
+    match L.resolve t, v with
+    | .int w, .bool b =>
+      if 1 ≤ w ∧ w ≤ 64 then pure (.int w (if b then 1 else 0))
+      else if 64 < w ∧ w ≤ 128 then pure (wideOfInt w (if b then 1 else 0))
+      else unsupported s!"function constant integer width i{w}"
+    | .int w, .num n =>
+      if n.exponent = 0 then
+        if 1 ≤ w ∧ w ≤ 64 then pure (.int w (Float.intBits w n.mantissa))
+        else if 64 < w ∧ w ≤ 128 then pure (wideOfInt w n.mantissa)
+        else unsupported s!"function constant integer width i{w}"
+      else unsupported "non-integral function constant for an integer"
+    | .float k, _ =>
+      let b ← f64Bits v
+      pure (.flt k (if k == .double then b else Float.cvtR .double k (Float.rndFor k) b))
+    | .vec n e, .arr xs =>
+      let xs := (xs.toList ++ List.replicate n (Json.num 0)).take n
+      pure (.vec (← xs.toArray.mapM (fcValueAux fuel L e)))
+    | .vec n e, x => pure (.vec (Array.replicate n (← fcValueAux fuel L e x)))
+    | _, _ => unsupported "function constant type"
+
 /-- The value of function constant `v` for a global of type `t` (`Machine._init_function_constant`
 `conv`). -/
-partial def fcValue (L : Layout) (t : Ty) (v : Json) : E Val := do
-  match L.resolve t, v with
-  | .int w, .bool b =>
-    if 1 ≤ w ∧ w ≤ 64 then pure (.int w (if b then 1 else 0))
-    else if 64 < w ∧ w ≤ 128 then pure (wideOfInt w (if b then 1 else 0))
-    else unsupported s!"function constant integer width i{w}"
-  | .int w, .num n =>
-    if n.exponent = 0 then
-      if 1 ≤ w ∧ w ≤ 64 then pure (.int w (Float.intBits w n.mantissa))
-      else if 64 < w ∧ w ≤ 128 then pure (wideOfInt w n.mantissa)
-      else unsupported s!"function constant integer width i{w}"
-    else unsupported "non-integral function constant for an integer"
-  | .float k, _ =>
-    let b ← f64Bits v
-    pure (.flt k (if k == .double then b else Float.cvtR .double k (Float.rndFor k) b))
-  | .vec n e, .arr xs =>
-    let xs := (xs.toList ++ List.replicate n (Json.num 0)).take n
-    pure (.vec (← xs.toArray.mapM (fcValue L e)))
-  | .vec n e, x => pure (.vec (Array.replicate n (← fcValue L e x)))
-  | _, _ => unsupported "function constant type"
+def fcValue (L : Layout) (t : Ty) (v : Json) : E Val := fcValueAux 1024 L t v
 
 /-- Store `v : t` into allocation `p` as initialised bytes. -/
 def initStore (L : Layout) (s : Setup) (t : Ty) (v : Val) (p : Ptr) : E Setup := do
@@ -522,14 +527,21 @@ abbrev GSt := Group.St Th Mem
 /-- Thread `j`'s start state. -/
 def thread (t : Thread) (j : Nat) : Th := { t, pm := { base := 2 ^ 23 + Concrete.privMax * j } }
 
+private def runTgAux (fuel : Nat) (nx : Th → Group.Yield Th Mem) (st : GSt) :
+    Except (Group.Stopped Th Mem) (GSt × Bool) :=
+  match fuel with
+  | 0 => .error (.fault st.tg none 0 .budget, st)
+  | fuel + 1 =>
+    match Group.move nx Concrete.bytes { st with log := #[] } [] with
+    | .ok (.step st _) => runTgAux fuel nx st
+    | .ok (.stop st b) => .ok (st, b)
+    | .error e => .error e
+
 /-- `Group.loop` under the default schedule, without the access log (not compared, and it would
 grow with every access): the final state, and whether every thread returned (`false`: the
 threadgroup is parked on a spin-wait). -/
-partial def runTg (nx : Th → Group.Yield Th Mem) (st : GSt) : Except (Group.Stopped Th Mem) (GSt × Bool) :=
-  match Group.move nx Concrete.bytes { st with log := #[] } [] with
-  | .ok (.step st _) => runTg nx st
-  | .ok (.stop st b) => .ok (st, b)
-  | .error e => .error e
+def runTg (nx : Th → Group.Yield Th Mem) (st : GSt) : Except (Group.Stopped Th Mem) (GSt × Bool) :=
+  runTgAux 100000000 nx st
 
 /-! ## Threadgroups waiting for others (`Machine._run`'s parking) -/
 
@@ -612,19 +624,25 @@ def Grid.run (nx : Th → Group.Yield Th Mem) (tgAllocs : Array Nat) (g : Grid) 
   | .error (.fault _ j line f, st) => faulted (faultOf st j f) line
   | .error (.badChoice .., _) => unsupported "scheduler: bad choice"
 
+private def Grid.resumeAux (fuel : Nat) (nx : Th → Group.Yield Th Mem) (tgAllocs : Array Nat) (g : Grid) : E Grid := do
+  match fuel with
+  | 0 => unsupported "parked threadgroup resume limit exceeded"
+  | fuel + 1 =>
+    let mut g := g
+    let mut progress := false
+    for p in g.parked do
+      unless p.st.ths.any (·.woken Concrete.bytes (restore g.m p.tgMem)) do continue
+      progress := true
+      let (m, g') := g.take
+      g := { g' with parked := g'.parked.filter (·.idx != p.idx) }
+      g ← g.run nx tgAllocs p.idx { p.st with mem := restore m p.tgMem, cur := 0 }
+    if progress then g.resumeAux fuel nx tgAllocs else pure g
+
 /-- Resume parked threadgroups whose polled bytes changed, until none does
 (`Machine._resume_parked`: in parking order, a threadgroup parked again goes to the end). A
 threadgroup's spin on its own threadgroup memory reads its own copy. -/
-partial def Grid.resume (nx : Th → Group.Yield Th Mem) (tgAllocs : Array Nat) (g : Grid) : E Grid := do
-  let mut g := g
-  let mut progress := false
-  for p in g.parked do
-    unless p.st.ths.any (·.woken Concrete.bytes (restore g.m p.tgMem)) do continue
-    progress := true
-    let (m, g') := g.take
-    g := { g' with parked := g'.parked.filter (·.idx != p.idx) }
-    g ← g.run nx tgAllocs p.idx { p.st with mem := restore m p.tgMem, cur := 0 }
-  if progress then g.resume nx tgAllocs else pure g
+def Grid.resume (nx : Th → Group.Yield Th Mem) (tgAllocs : Array Nat) (g : Grid) : E Grid :=
+  g.resumeAux 1000000 nx tgAllocs
 
 /-- Nothing left can change what a parked threadgroup polls (`Machine._finish_stuck`): its
 spinning threads go on without counting polls for `spinBudget` more steps; a threadgroup still
@@ -768,15 +786,21 @@ def rawJson (st : Stored) (j : Json) (f : Finder.Fnd) : Json :=
     "offset" f.offset).setObjVal! "bytes" f.bytes
   (j.setObjVal! "fact" (Json.mkObj fact)).setObjVal! "extra" extra
 
+private def hasPtrToIntAux (fuel : Nat) (v : Value) : Bool :=
+  match fuel with
+  | 0 => true
+  | fuel + 1 =>
+    match v with
+    | .cexpr _ (.cast op v) => op == "ptrtoint" || hasPtrToIntAux fuel v
+    | .cexpr _ (.gep _ _ b idx) => hasPtrToIntAux fuel b || idx.any (hasPtrToIntAux fuel)
+    | .cexpr _ (.bin _ _ a b) | .cexpr _ (.icmp _ a b) | .cexpr _ (.fcmp _ a b) =>
+      hasPtrToIntAux fuel a || hasPtrToIntAux fuel b
+    | .cexpr _ (.select x a b) => hasPtrToIntAux fuel x || hasPtrToIntAux fuel a || hasPtrToIntAux fuel b
+    | .agg _ es => es.any (hasPtrToIntAux fuel)
+    | _ => false
+
 /-- Does `v` hold a `ptrtoint` constant expression? -/
-partial def hasPtrToInt : Value → Bool
-  | .cexpr _ (.cast op v) => op == "ptrtoint" || hasPtrToInt v
-  | .cexpr _ (.gep _ _ b idx) => hasPtrToInt b || idx.any hasPtrToInt
-  | .cexpr _ (.bin _ _ a b) | .cexpr _ (.icmp _ a b) | .cexpr _ (.fcmp _ a b) =>
-    hasPtrToInt a || hasPtrToInt b
-  | .cexpr _ (.select x a b) => hasPtrToInt x || hasPtrToInt a || hasPtrToInt b
-  | .agg _ es => es.any hasPtrToInt
-  | _ => false
+def hasPtrToInt (v : Value) : Bool := hasPtrToIntAux 10000 v
 
 /-- The lines of the instructions with a `ptrtoint` constant operand, the interpreter's address of
 a global (`Machine.const_expr` taints it): integer operations whose result's shadow joins the
@@ -972,18 +996,13 @@ structure Case where
 /-- The indices after the first of a GEP into `t` (`Layout.gepRest`): the constant offset they
 add, and the others with the stride each is scaled by; none if one is not an integer of a width
 `Concrete.gep` takes. -/
-partial def gepTerms (L : Layout) (t : Ty) : List Opnd → Option (Int × List (Opnd × Nat))
+def gepTerms (L : Layout) (t : Ty) : List Opnd → Option (Int × List (Opnd × Nat))
   | [] => some (0, [])
   | x :: rest => do
     let w ← match x with
       | .const (.int w _) => if Concrete.okW w then some w else none
       | .reg _ => some 0
       | .const _ => none
-    let seq (e : Ty) (s : Nat) : Option (Int × List (Opnd × Nat)) := do
-      let (c, rs) ← gepTerms L e rest
-      match x with
-      | .const (.int _ b) => some (sextIdx w b * s + c, rs)
-      | _ => some (c, (x, s) :: rs)
     match L.resolve t with
     | .struct fs packed => do
       let .const (.int _ b) := x | none
@@ -992,11 +1011,21 @@ partial def gepTerms (L : Layout) (t : Ty) : List Opnd → Option (Int × List (
       let offs ← (L.fieldOffsets fs packed).toOption
       let (c, rs) ← gepTerms L f rest
       some (offs.getD k 0 + c, rs)
-    | .arr _ e => seq e (← (L.info e).toOption).alloc
+    | .arr _ e => do
+      let s := (← (L.info e).toOption).alloc
+      let (c, rs) ← gepTerms L e rest
+      match x with
+      | .const (.int _ b) => some (sextIdx w b * s + c, rs)
+      | _ => some (c, (x, s) :: rs)
     | .vec _ e =>
       match L.resolve e with
       | .int 1 => none
-      | _ => seq e (← (L.info e).toOption).size
+      | _ => do
+        let s := (← (L.info e).toOption).size
+        let (c, rs) ← gepTerms L e rest
+        match x with
+        | .const (.int _ b) => some (sextIdx w b * s + c, rs)
+        | _ => some (c, (x, s) :: rs)
     | _ => none
 
 /-- `prog` with each GEP made one with the same offset (`Layout.gepOffset`) into nested byte
@@ -1342,19 +1371,32 @@ def plain (c : Case) (trace : Bool) : E Json := do
 
 
 mutual
+private def hasUndefAux (fuel : Nat) (v : Value) : Bool :=
+  match fuel with
+  | 0 => true
+  | fuel + 1 =>
+    match v with
+    | .undef _ | .poison _ => true
+    | .agg _ es => es.any (hasUndefAux fuel)
+    | .cexpr _ e => cexprUndefAux fuel e
+    | _ => false
+
+private def cexprUndefAux (fuel : Nat) (e : ConstExpr) : Bool :=
+  match fuel with
+  | 0 => true
+  | fuel + 1 =>
+    match e with
+    | .gep _ _ b is => hasUndefAux fuel b || is.any (hasUndefAux fuel)
+    | .cast _ v => hasUndefAux fuel v
+    | .bin _ _ a b | .icmp _ a b | .fcmp _ a b => hasUndefAux fuel a || hasUndefAux fuel b
+    | .select x a b => hasUndefAux fuel x || hasUndefAux fuel a || hasUndefAux fuel b
+end
+
 /-- Does a constant hold `undef` or `poison` (`Machine._init_from_const` leaves such leaves
 uninitialised, the evaluator's memory holds them as values)? -/
-partial def hasUndef : Value → Bool
-  | .undef _ | .poison _ => true
-  | .agg _ es => es.any hasUndef
-  | .cexpr _ e => cexprUndef e
-  | _ => false
-partial def cexprUndef : ConstExpr → Bool
-  | .gep _ _ b is => hasUndef b || is.any hasUndef
-  | .cast _ v => hasUndef v
-  | .bin _ _ a b | .icmp _ a b | .fcmp _ a b => hasUndef a || hasUndef b
-  | .select x a b => hasUndef x || hasUndef a || hasUndef b
-end
+def hasUndef (v : Value) : Bool := hasUndefAux 10000 v
+
+def cexprUndef (e : ConstExpr) : Bool := cexprUndefAux 10000 e
 
 /-! ## The finder's threadgroups (`Machine._run`, with parking) -/
 
@@ -1452,31 +1494,37 @@ def FGrid.run (g : FGrid) (idx lin : Nat) (st : Finder.GSt)
     let g := { g with total := g.total + parkedSteps }
     pure { g with stopped := true, cut := (g.parked.map (·.idx)).push idx, parked := #[] }
 
+private def FGrid.resumeAux (fuel : Nat) (g : FGrid) : Except String FGrid := do
+  match fuel with
+  | 0 => throw "parked threadgroup resume limit exceeded"
+  | fuel + 1 =>
+    let mut g := g
+    let mut progress := false
+    for p in g.parked do
+      if g.r.done then return g
+      let mem := restore g.m p.tgMem
+      let woken := (List.range p.st.ths.size).filter fun j => p.st.ths[j]!.woken Concrete.bytes mem
+      if woken.isEmpty then continue
+      progress := true
+      let mut r := g.r
+      for j in woken do
+        let some w := spinOf p.st.ths[j]! | continue
+        let (l, _, _) := w
+        let key := (if l.space == 3 then p.part.rd.tg + 1 else 0, l.alloc, l.off)
+        -- released by an earlier threadgroup (or a static initialiser): launch order is fine
+        let earlier := match r.rd.sync.get? key with
+          | some (_, _, some ser) => (g.lins.getD ser none).all (· < p.lin)
+          | _ => false
+        if !earlier then r ← r.addAll #[spinFnd "occupancy-hang" p.st.ths[j]!.state w]
+      g := { g with r := r.unpark p.part, parked := g.parked.filter (·.idx != p.idx) }
+      g ← FGrid.run cfg tgAllocs g p.idx p.lin { p.st with mem := mem, cur := 0 }
+      if g.stopped then return g
+    if progress && !g.r.done then FGrid.resumeAux fuel g else pure g
+
 /-- Resume parked threadgroups whose polled bytes changed (`Machine._resume_parked`), each
 spinner woken by a threadgroup launched after it an `occupancy-hang`. -/
-partial def FGrid.resume (g : FGrid) : Except String FGrid := do
-  let mut g := g
-  let mut progress := false
-  for p in g.parked do
-    if g.r.done then return g
-    let mem := restore g.m p.tgMem
-    let woken := (List.range p.st.ths.size).filter fun j => p.st.ths[j]!.woken Concrete.bytes mem
-    if woken.isEmpty then continue
-    progress := true
-    let mut r := g.r
-    for j in woken do
-      let some w := spinOf p.st.ths[j]! | continue
-      let (l, _, _) := w
-      let key := (if l.space == 3 then p.part.rd.tg + 1 else 0, l.alloc, l.off)
-      -- released by an earlier threadgroup (or a static initialiser): launch order is fine
-      let earlier := match r.rd.sync.get? key with
-        | some (_, _, some ser) => (g.lins.getD ser none).all (· < p.lin)
-        | _ => false
-      if !earlier then r ← r.addAll #[spinFnd "occupancy-hang" p.st.ths[j]!.state w]
-    g := { g with r := r.unpark p.part, parked := g.parked.filter (·.idx != p.idx) }
-    g ← FGrid.run cfg tgAllocs g p.idx p.lin { p.st with mem := mem, cur := 0 }
-    if g.stopped then return g
-  if progress && !g.r.done then FGrid.resume g else pure g
+def FGrid.resume (g : FGrid) : Except String FGrid :=
+  FGrid.resumeAux cfg tgAllocs 1000000 g
 
 /-- Nothing left can change what a parked threadgroup polls (`Machine._finish_stuck`): its
 spinners go on without counting polls for `spinBudget` more steps. -/
@@ -1492,8 +1540,9 @@ def FGrid.finishStuck (g : FGrid) (p : FParked) : Except String FGrid :=
 end
 
 /-- The length of `b` without its trailing zero bytes. -/
-partial def lenNZ (b : ByteArray) (i : Nat) : Nat :=
-  if i == 0 then 0 else if b.get! (i - 1) != 0 then i else lenNZ b (i - 1)
+def lenNZ (b : ByteArray) : Nat → Nat
+  | 0 => 0
+  | i + 1 => if b.get! i != 0 then i + 1 else lenNZ b i
 
 /-- An access-set run's masks and final bytes (`Finder.Hz`, for `airlean/hazard/access.py`):
 per tracked case allocation `k`, the files `hz{k}r.bin`, `hz{k}w.bin` and `hz{k}x.bin` hold its
@@ -1599,19 +1648,25 @@ def divergentJson (mod : Module) (j : Json) (line other : Nat) : Json :=
 
 /-! ## The trace of one thread (`airlean explain`, `Sem.WitTrace`) -/
 
+private def traceValAux (fuel : Nat) (v : Val) : Json :=
+  match fuel with
+  | 0 => Json.null
+  | fuel + 1 =>
+    match v with
+    | .int _ b => (b.toNat : Json)
+    | .wide w lo hi => (wideToNat w lo hi : Json)
+    | .flt k b => Json.mkObj [("f", (b.toNat : Json)), ("k", match k with
+        | .half => "half" | .bfloat => "bfloat" | .float => "float" | .double => "double")]
+    | .ptr _ p => match p.toAddr? with
+      | some x => (x.toNat : Json)
+      | none => if p.alloc == 0 then (p.off : Json) else Json.null
+    | .poison _ | .undef _ => (0 : Nat)
+    | .vec es | .agg es => Json.arr (es.map (traceValAux fuel))
+
 /-- A register value as `airlean/report/explain.py` prints it: an integer's bits, a float's bits and
 format, a pointer's address (`Ptr.toAddr?`, the interpreter's; a raw or wild one its offset),
 undef and poison as 0 (the interpreter's register holds 0 there), lanes and elements as lists. -/
-partial def traceVal : Val → Json
-  | .int _ b => (b.toNat : Json)
-  | .wide w lo hi => (wideToNat w lo hi : Json)
-  | .flt k b => Json.mkObj [("f", (b.toNat : Json)), ("k", match k with
-      | .half => "half" | .bfloat => "bfloat" | .float => "float" | .double => "double")]
-  | .ptr _ p => match p.toAddr? with
-    | some x => (x.toNat : Json)
-    | none => if p.alloc == 0 then (p.off : Json) else Json.null
-  | .poison _ | .undef _ => (0 : Nat)
-  | .vec es | .agg es => Json.arr (es.map traceVal)
+def traceVal (v : Val) : Json := traceValAux 10000 v
 
 /-- The case's `trace`: {"thread": [[tg], [lid]], "last": N, "stop": [kind, line] or null}. -/
 def traceOf (c : Case) : E (Option WitTrace) := do

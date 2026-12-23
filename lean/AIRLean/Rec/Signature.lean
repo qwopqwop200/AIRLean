@@ -119,28 +119,34 @@ def withLinked (store : Option Store) (w : String) (t : SigTab) (o : Json) : IO 
   let o := kv.foldl (fun o k x => o.setObjVal! k x) (dropKey o "linked_blob")
   return (o, t)
 
+private def expandDynLibsAux (fuel : Nat) (store : Option Store) (w : String) (v : Json) : IO Json := do
+  match fuel with
+  | 0 => corrupt s!"{w}: dynamic library nesting exceeds depth limit"
+  | fuel + 1 =>
+    match v with
+    | .arr xs =>
+      pure (.arr (← xs.mapM fun e => do
+        let .obj _ := e | corrupt s!"{w}: a dynamic library is not an object"
+        let mut e := e
+        if let some sb := get? e "source_blob" then
+          e := dropKey (e.setObjVal! "source" (.str (← blobText store w sb))) "source_blob"
+        match get? e "compile_options" with
+        | some co@(.obj _) =>
+          match get? co "libraries" with
+          | some libs@(.arr _) =>
+            e := e.setObjVal! "compile_options" (co.setObjVal! "libraries" (← expandDynLibsAux fuel store w libs))
+          | some .null | none => pure ()
+          | _ => corrupt s!"{w}: libraries is not a list"
+        | some .null | none => pure ()
+        | _ => corrupt s!"{w}: compile_options is not an object"
+        pure e))
+    | .null => pure .null
+    | _ => corrupt s!"{w}: dynamic libraries is not a list"
+
 /-- Expand `source_blob` inside dynamic library entries (`airlean/record/reader.py` `dynamic_library_entries`):
 `compile_options.libraries`, `preloaded_libraries`, and nested `compile_options.libraries`. -/
-partial def expandDynLibs (store : Option Store) (w : String) (v : Json) : IO Json := do
-  match v with
-  | .arr xs =>
-    pure (.arr (← xs.mapM fun e => do
-      let .obj _ := e | corrupt s!"{w}: a dynamic library is not an object"
-      let mut e := e
-      if let some sb := get? e "source_blob" then
-        e := dropKey (e.setObjVal! "source" (.str (← blobText store w sb))) "source_blob"
-      match get? e "compile_options" with
-      | some co@(.obj _) =>
-        match get? co "libraries" with
-        | some libs@(.arr _) =>
-          e := e.setObjVal! "compile_options" (co.setObjVal! "libraries" (← expandDynLibs store w libs))
-        | some .null | none => pure ()
-        | _ => corrupt s!"{w}: libraries is not a list"
-      | some .null | none => pure ()
-      | _ => corrupt s!"{w}: compile_options is not an object"
-      pure e))
-  | .null => pure .null
-  | _ => corrupt s!"{w}: dynamic libraries is not a list"
+def expandDynLibs (store : Option Store) (w : String) (v : Json) : IO Json :=
+  expandDynLibsAux 1000 store w v
 
 def withDynLibs (store : Option Store) (w : String) (o : Json) : IO Json := do
   let mut o := o

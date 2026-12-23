@@ -191,12 +191,17 @@ def ofString (s : String) : MT :=
     return w
   initByArray (if key.isEmpty then #[0] else key)
 
+private def MT.belowAux (fuel : Nat) (g : MT) (n : Nat) : Nat × MT :=
+  match fuel with
+  | 0 => (0, g)
+  | fuel + 1 =>
+    let k := n.log2 + 1
+    let (x, g) := g.next
+    let r := (x >>> (32 - k).toUInt32).toNat
+    if r < n then (r, g) else g.belowAux fuel n
+
 /-- `randint(0, n - 1)` for `0 < n ≤ 2^31`. -/
-partial def MT.below (g : MT) (n : Nat) : Nat × MT :=
-  let k := n.log2 + 1
-  let (x, g) := g.next
-  let r := (x >>> (32 - k).toUInt32).toNat
-  if r < n then (r, g) else g.below n
+def MT.below (g : MT) (n : Nat) : Nat × MT := g.belowAux 1024 n
 
 /-! ## Rounding `uniform(-1, 1)` -/
 

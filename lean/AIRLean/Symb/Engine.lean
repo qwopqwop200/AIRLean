@@ -290,19 +290,25 @@ def freshInt (w : Nat) (tag : String := "d") (dd : Bool := true) : EM SV := do
 def tySize (L : Layout) (t : Ty) : Nat := ((L.info t).toOption.map (·.size)).getD 0
 def tyAlloc (L : Layout) (t : Ty) : Nat := ((L.info t).toOption.map (·.alloc)).getD 0
 
-partial def fresh (t : Ty) (dd : Bool := true) (tag : String := "d") : EM SV := do
-  let L := (← read).inp.L
-  match L.resolve t with
-  | .int w => freshInt w tag dd
-  | .float _ => return .fs dd
-  | .ptr .. => return .pu "pointer value from unknown data"
-  | .vec n e | .arr n e => do
-    let mut out := #[]
-    for _ in [0:n] do out := out.push (← fresh e dd tag)
-    return .t out
-  | .struct fs _ => return .t (← fs.toArray.mapM fun f => fresh f dd tag)
-  | .void => return .none
-  | t => abort s!"fresh value of type {repr t}"
+private def freshAux (fuel : Nat) (t : Ty) (dd : Bool) (tag : String) : EM SV := do
+  match fuel with
+  | 0 => abort "type nesting depth exceeded"
+  | fuel + 1 =>
+    let L := (← read).inp.L
+    match L.resolve t with
+    | .int w => freshInt w tag dd
+    | .float _ => return .fs dd
+    | .ptr .. => return .pu "pointer value from unknown data"
+    | .vec n e | .arr n e => do
+      let mut out := #[]
+      for _ in [0:n] do out := out.push (← freshAux fuel e dd tag)
+      return .t out
+    | .struct fs _ => return .t (← fs.toArray.mapM fun f => freshAux fuel f dd tag)
+    | .void => return .none
+    | t => abort s!"fresh value of type {repr t}"
+
+def fresh (t : Ty) (dd : Bool := true) (tag : String := "d") : EM SV :=
+  freshAux 1024 t dd tag
 
 /-! ## Size mode's parameters (`check.SymSpec`) -/
 
@@ -418,14 +424,19 @@ def fieldLoad (sp : Spec) (idx : Nat) (off : SV) (t : Ty) : EM (Option SV) := do
       if o' < o + bits / 8 && o < o' + n then return some (← fresh t)
     return none
 
-partial def zeroOf (L : Layout) (t : Ty) : SV :=
-  match L.resolve t with
-  | .int _ => .i 0
-  | .float k => .f k 0
-  | .ptr .. => .p 0 (.i 0)
-  | .vec n e | .arr n e => .t (Array.replicate n (zeroOf L e))
-  | .struct fs _ => .t (fs.toArray.map (zeroOf L))
-  | _ => .none
+private def zeroOfAux (fuel : Nat) (L : Layout) (t : Ty) : SV :=
+  match fuel with
+  | 0 => .none
+  | fuel + 1 =>
+    match L.resolve t with
+    | .int _ => .i 0
+    | .float k => .f k 0
+    | .ptr .. => .p 0 (.i 0)
+    | .vec n e | .arr n e => .t (Array.replicate n (zeroOfAux fuel L e))
+    | .struct fs _ => .t (fs.toArray.map (zeroOfAux fuel L))
+    | _ => .none
+
+def zeroOf (L : Layout) (t : Ty) : SV := zeroOfAux 1024 L t
 
 def hex (n : Nat) : String := String.ofList (Nat.toDigits 16 n)
 
@@ -436,68 +447,93 @@ def ptrOfInt (nAllocs : Nat) (p : Nat) : SV :=
   if nAllocs ≤ uid && uid < ALLOCA_UID0 then .pu s!"invalid address 0x{hex p}" else
   .p uid (.i (toU ((p : Int) - (uid * 2 ^ 40 + PTR_CENTER)) 64))
 
+private def fromValAux (fuel : Nat) (L : Layout) (nAllocs : Nat) (v : Val) : SV :=
+  match fuel with
+  | 0 => .none
+  | fuel + 1 =>
+    match v with
+    | .int _ b => .i b.toNat
+    | .wide w lo hi => .i (wideToNat w lo hi)
+    | .flt k b => .f k b
+    | .ptr _ p =>
+      if p.alloc == 0 then ptrOfInt nAllocs (toU p.off 64)
+      else if nAllocs ≤ p.alloc && p.alloc < ALLOCA_UID0 then .pu s!"invalid address"
+      else .p p.alloc (.i (toU p.off 64))
+    | .poison t | .undef t => zeroOf L t
+    | .vec es | .agg es => .t (es.map (fromValAux fuel L nAllocs))
+
 /-- A value of the evaluator as the engine's. -/
-partial def fromVal (L : Layout) (nAllocs : Nat) (v : Val) : SV :=
-  match v with
-  | .int _ b => .i b.toNat
-  | .wide w lo hi => .i (wideToNat w lo hi)
-  | .flt k b => .f k b
-  | .ptr _ p =>
-    if p.alloc == 0 then ptrOfInt nAllocs (toU p.off 64)
-    else if nAllocs ≤ p.alloc && p.alloc < ALLOCA_UID0 then .pu s!"invalid address"
-    else .p p.alloc (.i (toU p.off 64))
-  | .poison t | .undef t => zeroOf L t
-  | .vec es | .agg es => .t (es.map (fromVal L nAllocs))
+def fromVal (L : Layout) (nAllocs : Nat) (v : Val) : SV := fromValAux 1024 L nAllocs v
+
+private def toValTAux (fuel : Nat) (L : Layout) (t : Ty) (v : SV) : Option Val :=
+  match fuel with
+  | 0 => none
+  | fuel + 1 =>
+    match L.resolve t, v with
+    | .vec _ e, .t es => (es.mapM (toValTAux fuel L e)).map .vec
+    | .arr _ e, .t es => (es.mapM (toValTAux fuel L e)).map .agg
+    | .struct fs _, .t es =>
+      if fs.length != es.size then none else
+      ((fs.toArray.zip es).mapM fun (f, x) => toValTAux fuel L f x).map .agg
+    | .ptr _ as, .p uid (.i off) => if uid < ALLOCA_UID0 then some (.ptr as ⟨uid, sextInt off 64⟩) else none
+    | .int w, .i n =>
+      if w ≤ 64 then some (.int w (UInt64.ofNat n))
+      else if okWide w then some (wideOfNat w n)
+      else none
+    | .float k, .f _ b => some (.flt k b)
+    | _, _ => none
 
 /-- The evaluator's value of a concrete engine value of type `t` (`Engine.to_codec`). -/
-partial def toValT (L : Layout) (t : Ty) (v : SV) : Option Val :=
-  match L.resolve t, v with
-  | .vec _ e, .t es => (es.mapM (toValT L e)).map .vec
-  | .arr _ e, .t es => (es.mapM (toValT L e)).map .agg
-  | .struct fs _, .t es =>
-    if fs.length != es.size then none else
-    ((fs.toArray.zip es).mapM fun (f, x) => toValT L f x).map .agg
-  | .ptr _ as, .p uid (.i off) => if uid < ALLOCA_UID0 then some (.ptr as ⟨uid, sextInt off 64⟩) else none
-  | .int w, .i n =>
-    if w ≤ 64 then some (.int w (UInt64.ofNat n))
-    else if okWide w then some (wideOfNat w n)
-    else none
-  | .float k, .f _ b => some (.flt k b)
-  | _, _ => none
+def toValT (L : Layout) (t : Ty) (v : SV) : Option Val := toValTAux 1024 L t v
+
+private def flatAux (fuel : Nat) (L : Layout) (t : Ty) (off : Nat) : Array (Nat × Ty) :=
+  match fuel with
+  | 0 => #[(off, t)]
+  | fuel + 1 =>
+    match L.resolve t with
+    | .vec n e => (List.range n).foldl (fun acc i => acc ++ flatAux fuel L e (off + i * tySize L e)) #[]
+    | .arr n e => (List.range n).foldl (fun acc i => acc ++ flatAux fuel L e (off + i * tyAlloc L e)) #[]
+    | .struct fs p =>
+      let offs := (L.fieldOffsets fs p).toOption.getD []
+      ((fs.zip offs).foldl (fun acc (f, o) => acc ++ flatAux fuel L f (off + o)) #[])
+    | t => #[(off, t)]
 
 /-- `[(offset, leaf type)]` of a type. -/
-partial def flat (L : Layout) (t : Ty) (off : Nat := 0) : Array (Nat × Ty) :=
-  match L.resolve t with
-  | .vec n e => (List.range n).foldl (fun acc i => acc ++ flat L e (off + i * tySize L e)) #[]
-  | .arr n e => (List.range n).foldl (fun acc i => acc ++ flat L e (off + i * tyAlloc L e)) #[]
-  | .struct fs p =>
-    let offs := (L.fieldOffsets fs p).toOption.getD []
-    ((fs.zip offs).foldl (fun acc (f, o) => acc ++ flat L f (off + o)) #[])
-  | t => #[(off, t)]
+def flat (L : Layout) (t : Ty) (off : Nat := 0) : Array (Nat × Ty) := flatAux 1024 L t off
 
-partial def flatVals (L : Layout) (t : Ty) (v : SV) : Array SV :=
-  match L.resolve t, v with
-  | .vec _ e, .t es | .arr _ e, .t es => es.foldl (fun acc x => acc ++ flatVals L e x) #[]
-  | .struct fs _, .t es => (fs.toArray.zip es).foldl (fun acc (f, x) => acc ++ flatVals L f x) #[]
-  | _, v => #[v]
+private def flatValsAux (fuel : Nat) (L : Layout) (t : Ty) (v : SV) : Array SV :=
+  match fuel with
+  | 0 => #[v]
+  | fuel + 1 =>
+    match L.resolve t, v with
+    | .vec _ e, .t es | .arr _ e, .t es => es.foldl (fun acc x => acc ++ flatValsAux fuel L e x) #[]
+    | .struct fs _, .t es => (fs.toArray.zip es).foldl (fun acc (f, x) => acc ++ flatValsAux fuel L f x) #[]
+    | _, v => #[v]
 
-partial def unflatGo (L : Layout) (t : Ty) (vs : Array SV) (i : Nat) : SV × Nat :=
-  match L.resolve t with
-  | .vec n e | .arr n e => Id.run do
-    let mut out := #[]
-    let mut i := i
-    for _ in [0:n] do
-      let (x, j) := unflatGo L e vs i
-      out := out.push x; i := j
-    return (.t out, i)
-  | .struct fs _ => Id.run do
-    let mut out := #[]
-    let mut i := i
-    for f in fs do
-      let (x, j) := unflatGo L f vs i
-      out := out.push x; i := j
-    return (.t out, i)
-  | _ => (vs.getD i .none, i + 1)
+def flatVals (L : Layout) (t : Ty) (v : SV) : Array SV := flatValsAux 1024 L t v
+
+private def unflatGoAux (fuel : Nat) (L : Layout) (t : Ty) (vs : Array SV) (i : Nat) : SV × Nat :=
+  match fuel with
+  | 0 => (vs.getD i .none, i + 1)
+  | fuel + 1 =>
+    match L.resolve t with
+    | .vec n e | .arr n e => Id.run do
+      let mut out := #[]
+      let mut i := i
+      for _ in [0:n] do
+        let (x, j) := unflatGoAux fuel L e vs i
+        out := out.push x; i := j
+      return (.t out, i)
+    | .struct fs _ => Id.run do
+      let mut out := #[]
+      let mut i := i
+      for f in fs do
+        let (x, j) := unflatGoAux fuel L f vs i
+        out := out.push x; i := j
+      return (.t out, i)
+    | _ => (vs.getD i .none, i + 1)
+
+def unflatGo (L : Layout) (t : Ty) (vs : Array SV) (i : Nat) : SV × Nat := unflatGoAux 1024 L t vs i
 
 def unflat (L : Layout) (t : Ty) (vs : Array SV) : SV := (unflatGo L t vs 0).1
 
@@ -806,135 +842,140 @@ def isNonNegHint (tab : Tab) (m : Std.HashMap Tm (Nat × Nat)) (t : Tm) : Bool :
         | _ => false
       | none => false
 
-partial def addBound (tab : Tab) (m : Std.HashMap Tm (Nat × Nat)) (t : Tm) (lo hi : Nat)
+def addBound (tab : Tab) (m : Std.HashMap Tm (Nat × Nat)) (t : Tm) (lo hi : Nat)
     (fuel : Nat := 8) : Std.HashMap Tm (Nat × Nat) :=
-  if fuel == 0 || lo > hi then m else
-  let m := intersectBound m t lo hi
-  match t.node? with
-  | none => m
-  | some i =>
-    let n := tab.node! i
-    match n.op with
-    | .zext =>
-      let a := argTm n.aw n.a
-      addBound tab m a lo (min hi (mask n.aw)) (fuel - 1)
-    | .sext =>
-      if n.aw > 0 && hi < 2 ^ (n.aw - 1) then
-        addBound tab m (argTm n.aw n.a) lo hi (fuel - 1)
-      else m
-    | .add =>
-      let a := argTm n.w n.a
-      let b := argTm n.w n.b
-      match a.cv?, b.cv? with
-      | none, some k =>
-        if k ≤ lo && hi ≤ mask n.w then addBound tab m a (lo - k) (hi - k) (fuel - 1) else m
-      | some k, none =>
-        if k ≤ lo && hi ≤ mask n.w then addBound tab m b (lo - k) (hi - k) (fuel - 1) else m
-      | _, _ => m
-    | _ => m
+  match fuel with
+  | 0 => m
+  | fuel + 1 =>
+    if lo > hi then m else
+    let m := intersectBound m t lo hi
+    match t.node? with
+    | none => m
+    | some i =>
+      let n := tab.node! i
+      match n.op with
+      | .zext =>
+        let a := argTm n.aw n.a
+        addBound tab m a lo (min hi (mask n.aw)) fuel
+      | .sext =>
+        if n.aw > 0 && hi < 2 ^ (n.aw - 1) then
+          addBound tab m (argTm n.aw n.a) lo hi fuel
+        else m
+      | .add =>
+        let a := argTm n.w n.a
+        let b := argTm n.w n.b
+        match a.cv?, b.cv? with
+        | none, some k =>
+          if k ≤ lo && hi ≤ mask n.w then addBound tab m a (lo - k) (hi - k) fuel else m
+        | some k, none =>
+          if k ≤ lo && hi ≤ mask n.w then addBound tab m b (lo - k) (hi - k) fuel else m
+        | _, _ => m
+      | _ => m
 
-partial def learnBounds (tab : Tab) (m : Std.HashMap Tm (Nat × Nat)) (c : Tm) (pos : Bool := true)
+def learnBounds (tab : Tab) (m : Std.HashMap Tm (Nat × Nat)) (c : Tm) (pos : Bool := true)
     (fuel : Nat := 16) : Std.HashMap Tm (Nat × Nat) :=
-  if fuel == 0 then m else
-  match c.node? with
-  | none => m
-  | some i =>
-    let n := tab.node! i
-    match n.op with
-    | .not => learnBounds tab m (argTm 1 n.a) (!pos) (fuel - 1)
-    | .and =>
-      if pos then
-        let m1 := learnBounds tab m (argTm 1 n.a) true (fuel - 1)
-        let m2 := learnBounds tab m1 (argTm 1 n.b) true (fuel - 1)
-        learnBounds tab m2 (argTm 1 n.a) true (fuel - 1)
-      else m
-    | .or =>
-      if !pos then
-        let m1 := learnBounds tab m (argTm 1 n.a) false (fuel - 1)
-        let m2 := learnBounds tab m1 (argTm 1 n.b) false (fuel - 1)
-        learnBounds tab m2 (argTm 1 n.a) false (fuel - 1)
-      else m
-    | .eq =>
-      let a := argTm n.aw n.a
-      let b := argTm n.aw n.b
-      let top := mask n.aw
-      match a.cv?, b.cv? with
-      | none, some k =>
-        if pos then addBound tab m a k k
-        else if k == 0 && top > 0 then addBound tab m a 1 top
-        else if k == top && top > 0 then addBound tab m a 0 (top - 1)
+  match fuel with
+  | 0 => m
+  | fuel + 1 =>
+    match c.node? with
+    | none => m
+    | some i =>
+      let n := tab.node! i
+      match n.op with
+      | .not => learnBounds tab m (argTm 1 n.a) (!pos) fuel
+      | .and =>
+        if pos then
+          let m1 := learnBounds tab m (argTm 1 n.a) true fuel
+          let m2 := learnBounds tab m1 (argTm 1 n.b) true fuel
+          learnBounds tab m2 (argTm 1 n.a) true fuel
         else m
-      | some k, none =>
-        if pos then addBound tab m b k k
-        else if k == 0 && top > 0 then addBound tab m b 1 top
-        else if k == top && top > 0 then addBound tab m b 0 (top - 1)
+      | .or =>
+        if !pos then
+          let m1 := learnBounds tab m (argTm 1 n.a) false fuel
+          let m2 := learnBounds tab m1 (argTm 1 n.b) false fuel
+          learnBounds tab m2 (argTm 1 n.a) false fuel
         else m
-      | _, _ => m
-    | .ult =>
-      let a := argTm n.aw n.a
-      let b := argTm n.aw n.b
-      let top := mask n.aw
-      match a.cv?, b.cv? with
-      | none, some k =>
-        if pos then (if k > 0 then addBound tab m a 0 (k - 1) else m)
-        else addBound tab m a k top
-      | some k, none =>
-        if pos then (if k < top then addBound tab m b (k + 1) top else m)
-        else addBound tab m b 0 k
-      | _, _ => m
-    | .ule =>
-      let a := argTm n.aw n.a
-      let b := argTm n.aw n.b
-      let top := mask n.aw
-      match a.cv?, b.cv? with
-      | none, some k =>
-        if pos then addBound tab m a 0 k
-        else if k < top then addBound tab m a (k + 1) top else m
-      | some k, none =>
-        if pos then addBound tab m b k top
-        else if k > 0 then addBound tab m b 0 (k - 1) else m
-      | _, _ => m
-    | .slt =>
-      if n.aw == 0 then m else
-      let a := argTm n.aw n.a
-      let b := argTm n.aw n.b
-      let half := 2 ^ (n.aw - 1)
-      match a.cv?, b.cv? with
-      | none, some k =>
-        if pos then
-          if 0 < k && k < half && isNonNegHint tab m a then addBound tab m a 0 (k - 1) else m
-        else
-          -- !(a <s k) <-> k <=s a
-          if k < half then addBound tab m a k (half - 1) else m
-      | some k, none =>
-        if pos then
-          -- k <s b
-          if k + 1 < half then addBound tab m b (k + 1) (half - 1) else m
-        else
-          -- !(k <s b) <-> b <=s k
-          if k < half && isNonNegHint tab m b then addBound tab m b 0 k else m
-      | _, _ => m
-    | .sle =>
-      if n.aw == 0 then m else
-      let a := argTm n.aw n.a
-      let b := argTm n.aw n.b
-      let half := 2 ^ (n.aw - 1)
-      match a.cv?, b.cv? with
-      | none, some k =>
-        if pos then
-          if k < half && isNonNegHint tab m a then addBound tab m a 0 k else m
-        else
-          -- !(a <=s k) <-> k <s a
-          if k + 1 < half then addBound tab m a (k + 1) (half - 1) else m
-      | some k, none =>
-        if pos then
-          -- k <=s b
-          if k < half then addBound tab m b k (half - 1) else m
-        else
-          -- !(k <=s b) <-> b <s k
-          if 0 < k && k < half && isNonNegHint tab m b then addBound tab m b 0 (k - 1) else m
-      | _, _ => m
-    | _ => m
+      | .eq =>
+        let a := argTm n.aw n.a
+        let b := argTm n.aw n.b
+        let top := mask n.aw
+        match a.cv?, b.cv? with
+        | none, some k =>
+          if pos then addBound tab m a k k
+          else if k == 0 && top > 0 then addBound tab m a 1 top
+          else if k == top && top > 0 then addBound tab m a 0 (top - 1)
+          else m
+        | some k, none =>
+          if pos then addBound tab m b k k
+          else if k == 0 && top > 0 then addBound tab m b 1 top
+          else if k == top && top > 0 then addBound tab m b 0 (top - 1)
+          else m
+        | _, _ => m
+      | .ult =>
+        let a := argTm n.aw n.a
+        let b := argTm n.aw n.b
+        let top := mask n.aw
+        match a.cv?, b.cv? with
+        | none, some k =>
+          if pos then (if k > 0 then addBound tab m a 0 (k - 1) else m)
+          else addBound tab m a k top
+        | some k, none =>
+          if pos then (if k < top then addBound tab m b (k + 1) top else m)
+          else addBound tab m b 0 k
+        | _, _ => m
+      | .ule =>
+        let a := argTm n.aw n.a
+        let b := argTm n.aw n.b
+        let top := mask n.aw
+        match a.cv?, b.cv? with
+        | none, some k =>
+          if pos then addBound tab m a 0 k
+          else if k < top then addBound tab m a (k + 1) top else m
+        | some k, none =>
+          if pos then addBound tab m b k top
+          else if k > 0 then addBound tab m b 0 (k - 1) else m
+        | _, _ => m
+      | .slt =>
+        if n.aw == 0 then m else
+        let a := argTm n.aw n.a
+        let b := argTm n.aw n.b
+        let half := 2 ^ (n.aw - 1)
+        match a.cv?, b.cv? with
+        | none, some k =>
+          if pos then
+            if 0 < k && k < half && isNonNegHint tab m a then addBound tab m a 0 (k - 1) else m
+          else
+            -- !(a <s k) <-> k <=s a
+            if k < half then addBound tab m a k (half - 1) else m
+        | some k, none =>
+          if pos then
+            -- k <s b
+            if k + 1 < half then addBound tab m b (k + 1) (half - 1) else m
+          else
+            -- !(k <s b) <-> b <=s k
+            if k < half && isNonNegHint tab m b then addBound tab m b 0 k else m
+        | _, _ => m
+      | .sle =>
+        if n.aw == 0 then m else
+        let a := argTm n.aw n.a
+        let b := argTm n.aw n.b
+        let half := 2 ^ (n.aw - 1)
+        match a.cv?, b.cv? with
+        | none, some k =>
+          if pos then
+            if k < half && isNonNegHint tab m a then addBound tab m a 0 k else m
+          else
+            -- !(a <=s k) <-> k <s a
+            if k + 1 < half then addBound tab m a (k + 1) (half - 1) else m
+        | some k, none =>
+          if pos then
+            -- k <=s b
+            if k < half then addBound tab m b k (half - 1) else m
+          else
+            -- !(k <=s b) <-> b <s k
+            if 0 < k && k < half && isNonNegHint tab m b then addBound tab m b 0 (k - 1) else m
+        | _, _ => m
+      | _ => m
 
 /-- Evaluate a sound unsigned interval for term `e` using learned path-condition bounds. -/
 def evalInterval (tab : Tab) (bounds : Std.HashMap Tm (Nat × Nat)) (e : Tm) : Nat × Nat :=
@@ -1454,7 +1495,7 @@ def viaOps (r : R Val) : EM SV := do
   | .ok v@(.flt ..) | .ok v@(.int ..) => return fromVal c.inp.L c.nAllocs v
   | _ => return .fs true
 
-partial def reinterpret (x : SV) (st dt : Ty) : EM SV := do
+def reinterpret (x : SV) (st dt : Ty) : EM SV := do
   let c ← read
   let L := c.inp.L
   if let some v := toValT L st x then
@@ -1480,60 +1521,66 @@ partial def reinterpret (x : SV) (st dt : Ty) : EM SV := do
     return unflat L dt outs
   fresh dt true
 
+private def castAux (fuel : Nat) (op : CastOp) (x : SV) (st dt : Ty) (line : Nat) : EM (SV × Poi) := do
+  match fuel with
+  | 0 => abort "cast nesting depth exceeded"
+  | fuel + 1 =>
+    let c ← read
+    let L := c.inp.L
+    let st := L.resolve st
+    let dt := L.resolve dt
+    match st, x with
+    | .vec _ se, .t es =>
+      if op != .bitcast then
+        let de := match dt with | .vec _ e => e | t => t
+        let mut out := #[]
+        let mut p : Poi := #[]
+        for e in es do
+          let (r, q) ← castAux fuel op e se de line
+          out := out.push r
+          if !q.isEmpty then p ← pmerge p q
+        return (.t out, p)
+    | _, _ => pure ()
+    let bits (t : Ty) : Nat := match t with | .int b => b | _ => 64
+    match op with
+    | .zext => return (← tm (resize x (bits st) (bits dt)), #[])
+    | .sext => return (← tm (resize x (bits st) (bits dt) true), #[])
+    | .trunc => return (← tm (truncV x (bits st) (bits dt)), #[])
+    | .addrspacecast => return (x, #[])
+    | .ptrtoint => return (← tm (resize (← ptrToInt x) 64 (bits dt)), #[])
+    | .inttoptr => return (← ptrFromInt (← tm (resize x (bits st) 64)), #[])
+    | .bitcast =>
+      if (st matches .ptr ..) && (dt matches .ptr ..) then return (x, #[])
+      if st == dt then return (x, #[])
+      return (← reinterpret x st dt, #[])
+    | .fpext | .fptrunc =>
+      match x with
+      | .f k b => return (← viaOps (c.inp.ops.fcast op [] st dt (.flt k b)), #[])
+      | _ => return (x, #[])
+    | .sitofp | .uitofp =>
+      match x with
+      | .s sx => return (.fs sx.dd, #[])
+      | .i v => return (← viaOps (c.inp.ops.fcast op [] st dt (.int (bits st) (UInt64.ofNat v))), #[])
+      | _ => return (.fs true, #[])
+    | .fptosi | .fptoui =>
+      let w := bits dt
+      match x, st with
+      | .f _ b, .float k =>
+        let v := AIRLean.Sem.Float.truncI k (← fz k b)
+        let (lo, hi) : Int × Int := if op == .fptosi then (-(2 ^ (w - 1) : Int), 2 ^ (w - 1) - 1)
+          else (0, 2 ^ w - 1)
+        match v with
+        | some v =>
+          if v < lo || v > hi then
+            return (.i (toU v w), #[(line, .t, s!"{if op == .fptosi then "fptosi" else "fptoui"} out of range")])
+          return (.i (toU v w), #[])
+        | none => return (.i 0, #[(line, .t, s!"{if op == .fptosi then "fptosi" else "fptoui"} out of range")])
+      | .fs dd, _ => return (← freshInt w "f" dd, #[])
+      | _, _ => return (← freshInt w "f" true, #[])
+
 /-- A cast (`Engine.cast`): the value and its poison. -/
-partial def cast (op : CastOp) (x : SV) (st dt : Ty) (line : Nat) : EM (SV × Poi) := do
-  let c ← read
-  let L := c.inp.L
-  let st := L.resolve st
-  let dt := L.resolve dt
-  match st, x with
-  | .vec _ se, .t es =>
-    if op != .bitcast then
-      let de := match dt with | .vec _ e => e | t => t
-      let mut out := #[]
-      let mut p : Poi := #[]
-      for e in es do
-        let (r, q) ← cast op e se de line
-        out := out.push r
-        if !q.isEmpty then p ← pmerge p q
-      return (.t out, p)
-  | _, _ => pure ()
-  let bits (t : Ty) : Nat := match t with | .int b => b | _ => 64
-  match op with
-  | .zext => return (← tm (resize x (bits st) (bits dt)), #[])
-  | .sext => return (← tm (resize x (bits st) (bits dt) true), #[])
-  | .trunc => return (← tm (truncV x (bits st) (bits dt)), #[])
-  | .addrspacecast => return (x, #[])
-  | .ptrtoint => return (← tm (resize (← ptrToInt x) 64 (bits dt)), #[])
-  | .inttoptr => return (← ptrFromInt (← tm (resize x (bits st) 64)), #[])
-  | .bitcast =>
-    if (st matches .ptr ..) && (dt matches .ptr ..) then return (x, #[])
-    if st == dt then return (x, #[])
-    return (← reinterpret x st dt, #[])
-  | .fpext | .fptrunc =>
-    match x with
-    | .f k b => return (← viaOps (c.inp.ops.fcast op [] st dt (.flt k b)), #[])
-    | _ => return (x, #[])
-  | .sitofp | .uitofp =>
-    match x with
-    | .s sx => return (.fs sx.dd, #[])
-    | .i v => return (← viaOps (c.inp.ops.fcast op [] st dt (.int (bits st) (UInt64.ofNat v))), #[])
-    | _ => return (.fs true, #[])
-  | .fptosi | .fptoui =>
-    let w := bits dt
-    match x, st with
-    | .f _ b, .float k =>
-      let v := AIRLean.Sem.Float.truncI k (← fz k b)
-      let (lo, hi) : Int × Int := if op == .fptosi then (-(2 ^ (w - 1) : Int), 2 ^ (w - 1) - 1)
-        else (0, 2 ^ w - 1)
-      match v with
-      | some v =>
-        if v < lo || v > hi then
-          return (.i (toU v w), #[(line, .t, s!"{if op == .fptosi then "fptosi" else "fptoui"} out of range")])
-        return (.i (toU v w), #[])
-      | none => return (.i 0, #[(line, .t, s!"{if op == .fptosi then "fptosi" else "fptoui"} out of range")])
-    | .fs dd, _ => return (← freshInt w "f" dd, #[])
-    | _, _ => return (← freshInt w "f" true, #[])
+def cast (op : CastOp) (x : SV) (st dt : Ty) (line : Nat) : EM (SV × Poi) :=
+  castAux 1024 op x st dt line
 
 /-! ## Threads (`Engine._setup_threads`) -/
 

@@ -56,23 +56,25 @@ def resourceMax : Nat := 256 <<< 20
 
 /-- (has a leaf, every leaf a non-pointer narrower than 8 bytes, some leaf wider than a byte) of
 the scalar leaves of `t` (`Codec._flatten`); none where the codec has none. -/
-partial def leafStats (L : Layout) (fuel : Nat) (t : Ty) : Option (Bool × Bool × Bool) := do
-  if fuel = 0 then none
-  match L.resolve t with
-  | .int b =>
-    let n := if b == 1 then 1 else (b + 7) / 8
-    some (true, n < 8, n > 1)
-  | .float k => let n := k.bits / 8; some (true, n < 8, n > 1)
-  | .ptr .. => some (true, false, true)
-  | .vec n e =>
-    if L.resolve e == .int 1 then none
-    if n == 0 then some (false, true, false) else leafStats L (fuel - 1) e
-  | .arr n e => if n == 0 then some (false, true, false) else leafStats L (fuel - 1) e
-  | .struct fs _ =>
-    fs.foldlM (fun (a, b, c) f => do
-      let (a', b', c') ← leafStats L (fuel - 1) f
-      pure (a || a', b && b', c || c')) (false, true, false)
-  | _ => none
+def leafStats (L : Layout) (fuel : Nat) (t : Ty) : Option (Bool × Bool × Bool) := do
+  match fuel with
+  | 0 => none
+  | fuel + 1 =>
+    match L.resolve t with
+    | .int b =>
+      let n := if b == 1 then 1 else (b + 7) / 8
+      some (true, n < 8, n > 1)
+    | .float k => let n := k.bits / 8; some (true, n < 8, n > 1)
+    | .ptr .. => some (true, false, true)
+    | .vec n e =>
+      if L.resolve e == .int 1 then none
+      if n == 0 then some (false, true, false) else leafStats L fuel e
+    | .arr n e => if n == 0 then some (false, true, false) else leafStats L fuel e
+    | .struct fs _ =>
+      fs.foldlM (fun (a, b, c) f => do
+        let (a', b', c') ← leafStats L fuel f
+        pure (a || a', b && b', c || c')) (false, true, false)
+    | _ => none
 
 def narrowStruct : String := "<struct of numbers narrower than a pointer>"
 
