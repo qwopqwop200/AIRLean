@@ -62,12 +62,12 @@ def shuffle4 (bs : ByteArray) : ByteArray := ⟨shuffle4Arr bs.data⟩
 /-- Inverse of `shuffle4` (codec 2 post-filter). -/
 def unshuffle4 (bs : ByteArray) : ByteArray := ⟨unshuffle4Arr bs.data⟩
 
-private theorem shuffle4Arr_size (a : Array UInt8) : (shuffle4Arr a).size = a.size := by
+theorem shuffle4Arr_size (a : Array UInt8) : (shuffle4Arr a).size = a.size := by
   unfold shuffle4Arr
   dsimp only
   split <;> simp
 
-private theorem unshuffle4Arr_size (a : Array UInt8) : (unshuffle4Arr a).size = a.size := by
+theorem unshuffle4Arr_size (a : Array UInt8) : (unshuffle4Arr a).size = a.size := by
   unfold unshuffle4Arr
   dsimp only
   split <;> simp
@@ -171,6 +171,23 @@ def decompressLz4Raw (raw : ByteArray) (expected : Nat) : Option ByteArray := Id
       out := out.push out[start + j]!
   return some out
 
+/-- Pure blob header validity check (`kind ∈ {0, 1}`, `codec ∈ {0, 1, 2, 3}`). -/
+def blobHeaderOk (kind codec : UInt8) : Bool := kind ≤ 1 && codec ≤ 3
+
+/-- Pure blob record bounds check: content and stored lengths within `maxRecordBytes`, and
+uncompressed records (`codec = 0`) have matching stored and content lengths. -/
+def checkBlobRec (id : String) (path : System.FilePath) (e : BlobRec) : Except String Unit :=
+  if e.n > maxRecordBytes then
+    .error s!"blob {id} of {path} claims {e.n} bytes, above cap of {maxRecordBytes}"
+  else if e.sn > maxRecordBytes then
+    .error s!"blob {id} of {path} stored length {e.sn} bytes, above cap of {maxRecordBytes}"
+  else if e.codec == 0 && e.sn != e.n then
+    .error s!"uncompressed blob {id} of {path} has stored length {e.sn} != length {e.n}"
+  else .ok ()
+
+/-- Pure manifest chunk-count bound check. -/
+def manifestCountOk (m : ByteArray) : Bool := m.size / 16 ≤ maxManifestNodes
+
 structure Store where
   path : System.FilePath
   index : HashMap String BlobRec
@@ -187,7 +204,7 @@ def Store.open (path : System.FilePath) (notes : IO.Ref (Array String)) : IO Sto
     if hd.size < 28 then break
     let kind := hd[24]!
     let codec := hd[25]!
-    if kind > 1 || codec > 3 then corrupt s!"{path}: bad blob record at byte {pos}"
+    if !blobHeaderOk kind codec then corrupt s!"{path}: bad blob record at byte {pos}"
     let sn := Codec.le32 hd 20
     let before ← r.pos.get
     r.seek (before + sn)
@@ -209,12 +226,7 @@ def Store.entry (s : Store) (id : String) : IO BlobRec :=
 /-- (kind, content) of record `id`, checked against its id. -/
 def Store.record (s : Store) (id : String) : IO (UInt8 × ByteArray) := do
   let e ← s.entry id
-  if e.n > maxRecordBytes then
-    corrupt s!"blob {id} of {s.path} claims {e.n} bytes, above cap of {maxRecordBytes}"
-  if e.sn > maxRecordBytes then
-    corrupt s!"blob {id} of {s.path} stored length {e.sn} bytes, above cap of {maxRecordBytes}"
-  if e.codec == 0 && e.sn != e.n then
-    corrupt s!"uncompressed blob {id} of {s.path} has stored length {e.sn} != length {e.n}"
+  if let .error msg := checkBlobRec id s.path e then corrupt msg
   if let some v := (← s.cache.get).1.get? id then return (e.kind, v)
   s.reader.seek e.ofs
   let raw ← s.reader.read e.sn
@@ -251,7 +263,7 @@ private def Store.sizeAux (s : Store) (id : String) (fuel : Nat) (visiting : Lis
       s.sizes.modify (·.insert id e.n)
       return e.n
     let (_, m) ← s.record id
-    if m.size / 16 > maxManifestNodes then
+    if !manifestCountOk m then
       corrupt s!"manifest traversal exceeds {maxManifestNodes} nodes in {s.path}"
     let total ← (chunkIds m).foldlM (fun acc c => return acc + (← s.sizeAux c fuel (id :: visiting) nodes)) 0
     s.sizes.modify (·.insert id total)
@@ -269,7 +281,7 @@ def Store.read (s : Store) (id : String) (lo n : Nat) : IO ByteArray := do
   if kind == 0 then
     out := v.extract lo (lo + n)
   else
-    if v.size / 16 > maxManifestNodes then
+    if !manifestCountOk v then
       corrupt s!"manifest traversal exceeds {maxManifestNodes} nodes in {s.path}"
     let mut pos := 0
     for c in chunkIds v do

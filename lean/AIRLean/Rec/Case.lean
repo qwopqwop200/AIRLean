@@ -754,11 +754,23 @@ def caseOf (mod : IR.Module) (kname : String) (d : Rec.Dispatch) (o : Json) (s :
     header mod kname d o run ++ [("allocs", Json.arr allocs), ("bindings", bindingsJson d s)]
   return (c, files)
 
-def safeRelPath (label s : String) : IO System.FilePath := do
+/-- Pure path-confinement predicate for relative paths in launch.json: rejects empty strings,
+absolute paths (including leading `/` or `\`), `..` parent-traversal components across `/` or `\`,
+and NUL / ASCII control characters (`< 0x20` or `0x7F`). -/
+def safeRelPathPure (s : String) : Bool :=
   let p : System.FilePath := s
-  if s.isEmpty || p.isAbsolute || (s.splitOn "/").any (· == "..") || (s.splitOn "\\").any (· == "..") then
+  !s.isEmpty &&
+  !p.isAbsolute &&
+  !s.startsWith "/" &&
+  !s.startsWith "\\" &&
+  !(s.splitOn "/").any (· == "..") &&
+  !(s.splitOn "\\").any (· == "..") &&
+  s.toList.all fun c => 32 ≤ c.toNat && c.toNat != 127
+
+def safeRelPath (label s : String) : IO System.FilePath := do
+  if !safeRelPathPure s then
     throw (IO.userError s!"launch.json: unsafe {label} path {s}")
-  return p
+  return (s : System.FilePath)
 
 /-- The run's launch: launch.json in `dir`, its dispatch line and the dispatch read from it. -/
 def readLaunch (dir : System.FilePath) : IO (Json × Json × Rec.Dispatch) := do

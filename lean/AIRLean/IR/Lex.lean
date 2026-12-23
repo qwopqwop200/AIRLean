@@ -27,7 +27,7 @@ namespace AIRLean.IR.Lex
 /-- The byte at `i` if `i < e`, else 0. -/
 @[inline] def byteAt (b : ByteArray) (i e : Nat) : UInt8 := if i < e then b.get! i else 0
 
-@[specialize] private def skipWhileAux (b : ByteArray) (p : UInt8 → Bool) (fuel i e : Nat) : Nat :=
+@[specialize] def skipWhileAux (b : ByteArray) (p : UInt8 → Bool) (fuel i e : Nat) : Nat :=
   match fuel with
   | 0 => i
   | fuel + 1 => if i < e && p (b.get! i) then skipWhileAux b p fuel (i + 1) e else i
@@ -36,7 +36,7 @@ namespace AIRLean.IR.Lex
 @[specialize] def skipWhile (b : ByteArray) (p : UInt8 → Bool) (i e : Nat) : Nat :=
   skipWhileAux b p (e - i) i e
 
-private def findQuoteAux (b : ByteArray) (fuel i e : Nat) : Option Nat :=
+def findQuoteAux (b : ByteArray) (fuel i e : Nat) : Option Nat :=
   match fuel with
   | 0 => none
   | fuel + 1 => if i < e then (if b.get! i == 34 then some i else findQuoteAux b fuel (i + 1) e) else none
@@ -93,7 +93,7 @@ def tokEnd (b : ByteArray) (i e : Nat) : Nat := Id.run do
 
 @[inline] def str (b : ByteArray) (i j : Nat) : String := String.fromUTF8! (b.extract i j)
 
-private def tokenizeAux (b : ByteArray) (e : Nat) : Nat → Nat → Array String → Array String
+def tokenizeAux (b : ByteArray) (e : Nat) : Nat → Nat → Array String → Array String
   | 0, _, acc => acc
   | fuel + 1, i, acc =>
     let i := skipWhile b isSpace i e

@@ -32,13 +32,13 @@ inductive Status where
 
 abbrev Outcome := Status × String
 
-private def get? (j : Json) (k : String) : Option Json :=
+def get? (j : Json) (k : String) : Option Json :=
   match j.getObjVal? k with | .ok v => some v | .error _ => none
 
 /-- Public JSON object lookup used in `DeciderCert` specifications. -/
 def field? (j : Json) (k : String) : Option Json := get? j k
 
-private def strOf (j : Json) (k : String) : String :=
+def strOf (j : Json) (k : String) : String :=
   match get? j k with | some (.str s) => s | _ => ""
 
 /-- Does `finding.tier` explicitly name `"definite"` or `"confirmed"`? Missing or non-string tiers
@@ -62,7 +62,7 @@ private def intOf : Json → Option Int
 private def natOf (j : Json) : Option Nat :=
   (intOf j).bind fun i => if i ≥ 0 then some i.toNat else none
 
-private def boolOf (j : Json) (k : String) (d : Bool := false) : Bool :=
+def boolOf (j : Json) (k : String) (d : Bool := false) : Bool :=
   match get? j k with | some (.bool b) => b | _ => d
 
 private def optBool (j : Json) (k : String) : Except String Bool :=
@@ -1009,7 +1009,7 @@ def checkObservedWithSeal (finding payload : Json) : Outcome × Option AIRLean.V
     (checkObserved finding payload, none)
   | other => ((.cannotCheck, s!"unsupported observed certificate op '{other}'"), none)
 
-private def checkApiPureWithSeal (finding : Json) (table : Json) (trusted : Bool) :
+def checkApiPureWithSeal (finding : Json) (table : Json) (trusted : Bool) :
     Outcome × Option AIRLean.Verdict.Seal.Record :=
   let src := strOf finding "source"
   let kind := strOf finding "kind"
@@ -1082,7 +1082,7 @@ private def checkApiWithSeal (finding payload : Json) (recArg : Option String) :
     | none => return ((.cannotCheck, "apicheck certificate is missing recording events"), none)
   return checkApiPureWithSeal finding table trusted
 
-private def checkHazardWithSeal (finding payload : Json) :
+def checkHazardWithSeal (finding payload : Json) :
     Outcome × Option AIRLean.Verdict.Seal.Record :=
   let src := strOf finding "source"
   let kind := strOf finding "kind"
@@ -1185,7 +1185,7 @@ private def checkHazardWithSeal (finding payload : Json) :
                        tier := sealTier, rule })
   | other => ((.cannotCheck, s!"unknown hazardcheck certificate kind '{other}'"), none)
 
-private def checkOverflowPureWithSeal (airBytes : ByteArray) (cert finding payload : Json) :
+def checkOverflowPureWithSeal (airBytes : ByteArray) (cert finding payload : Json) :
     Outcome × Option AIRLean.Verdict.Seal.Record :=
   let src := strOf finding "source"
   let kind := strOf finding "kind"

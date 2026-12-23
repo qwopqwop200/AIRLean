@@ -763,12 +763,33 @@ def overlay (b : Binding) (c : Copy) : Option Binding :=
                     valid := c.unordered.isEmpty,
                     unordered := if c.unordered.isEmpty then none else some c.unordered }
 
-private def copyCovers (b : Binding) (c : Copy) : Option Nat :=
+def copyCovers (b : Binding) (c : Copy) : Option Nat :=
   if b.offset < c.start then none
   else
     let k := b.offset - c.start
     if k > c.src.size || (b.length > 0 && k == c.src.size) then none
     else some (min b.length (c.src.size - k))
+
+/-- Pure per-binding GPU snapshot overlay pass of `applyGpu`. -/
+def applyGpuBindings (marked : Binding → Bool) (indirectSpec : Option (String × Nat × Nat))
+    (copies : Array Copy) (bs : Array Binding) : Array Binding :=
+  bs.map fun b =>
+    if !marked b then b
+    else
+      let touching : Array (Copy × Nat) := copies.filterMap fun c =>
+        if c.buffer == b.bufferId then (copyCovers b c).map (c, ·) else none
+      let maxCov : Nat := touching.foldl (fun acc (_, cov) => max acc cov) 0
+      (touching.foldl (fun (acc : Option Nat × Binding) (x : Copy × Nat) =>
+        let (c, cov) := x
+        let isIa := match indirectSpec with
+          | some (buf, off, n) => c.buffer == buf && c.start == off && c.src.size == n
+          | none => false
+        if isIa && maxCov > cov then acc
+        else if acc.1.all (· < c.start) then
+          match overlay b c with
+          | some nb => (some c.start, nb)
+          | none => acc
+        else acc) (none, b)).2
 
 /-- `airlean/record/reader.py` `apply_gpu_snapshots` for one dispatch and its copies in GPU-file order; `read`
 gives the bytes of a copy (for an indirect grid). -/
@@ -795,23 +816,7 @@ def applyGpu (m : Meta) (read : Src → IO ByteArray) (copies : Array Copy) (d :
                       tpt := if n == 24 then #[Codec.le32 g 12, Codec.le32 g 16, Codec.le32 g 20] else d.tpt,
                       dispatchKind := if n == 24 then "threads" else "threadgroups",
                       origin := d.origin.replace "indirect(unresolved)" "indirect(resolved-on-gpu)" }
-  let apply (bs : Array Binding) : Array Binding := bs.map fun b => Id.run do
-    if !marked b then return b
-    let touching : Array (Copy × Nat) := copies.filterMap fun c =>
-      if c.buffer == b.bufferId then (copyCovers b c).map (c, ·) else none
-    let maxCov : Nat := touching.foldl (fun acc (_, cov) => max acc cov) 0
-    let mut best : Option Nat := none
-    let mut out := b
-    for (c, cov) in touching do
-      let isIa := match indirectSpec with
-        | some (buf, off, n) => c.buffer == buf && c.start == off && c.src.size == n
-        | none => false
-      if isIa && maxCov > cov then continue
-      if best.all (· < c.start) then
-        if let some nb := overlay b c then
-          out := nb
-          best := some c.start
-    return out
+  let apply := applyGpuBindings marked indirectSpec copies
   return { d with buffers := apply d.buffers, resources := apply d.resources }
 
 /-! ## Indirect command buffer calls whose range the GPU wrote (format 2.3)

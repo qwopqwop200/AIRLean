@@ -41,7 +41,7 @@ cd lean && lake build airlean-test   # test-only helpers and boundsgen
 ```
 
 `lean/` is a Lake project on Lean 4.34.1 (~196k lines across 266 files under `lean/AIRLean/`,
-~204k lines across 294 `.lean` files total; a cold `lake build` takes several minutes on Apple
+~207k lines across 296 `.lean` files total; a cold `lake build` takes several minutes on Apple
 Silicon and uses ~1.4 GB in `lean/.lake`) with no dependency beyond Lean core (no Mathlib).
 `lean/lakefile.toml` defines **2 multicall `[[lean_exe]]` binaries** (listed in
 [lean/README.md](../lean/README.md)):
@@ -59,9 +59,9 @@ Silicon and uses ~1.4 GB in `lean/.lake`) with no dependency beyond Lean core (n
   `boundsgen`, `airparse`, `grouptest`, `floatcheck`, `shadowcheck`, `symbenum`, and `drtest`.
 
 To reproduce the axiom audit counts directly on any checkout, run
-`cd lean && lake env lean AxiomAudit.lean` (currently auditing `961` listed theorems and `62,542`
+`cd lean && lake env lean AxiomAudit.lean` (currently auditing `1,040` listed theorems and `63,100`
 library constants across the compiled `AIRLean` library; `scripts/lean_forbidden.py lean` checks
-all `294` `.lean` files including `lean/Cmd/`). Note that guard-level lemmas in
+all `296` `.lean` files including `lean/Cmd/`). Note that guard-level lemmas in
 `Verdict/Guards.lean` (such as `violation_rule`, `diffexec_pass`, and `gpu_validation_pass`) are
 rule-restatement theorems proving properties of the Lean guard predicates themselves rather than
 end-to-end hardware soundness.
@@ -238,9 +238,20 @@ CaDiCaL are not on the list: a wrong proposal or a wrong SAT answer is rejected 
    "Assumptions and gaps"; most are measured ([apple-gpu.md](apple-gpu.md)).
 6. **The links that are tested, not proved:**
    - the recording reader (`Rec/`), against the Python reader (`airlean/record/reader.py`) and the
-     format specification ([recording-format.md](recording-format.md));
+     format specification ([recording-format.md](recording-format.md)) — pure path confinement
+     (`Case.safeRelPathPure`), `.blobs` header/record/manifest bounds and `shuffle4` involution,
+     `Recording` byte-slice/`overlay`/`applyGpuBindings` bounds, SHA-256 compression, and
+     certificate-decider tier/seal invariants are proved (`Rec/ReaderProof.lean`,
+     `Rec/Sha256Proof.lean`, `Rec/Blobs.lean`, `Rec/DeciderCert.lean`, `Rec/Cert.lean`), while
+     filesystem I/O, gzip/LZ4 decompression parity, and full Python-reader equivalence remain
+     tested;
    - the AIR parser (`IR/Parse.lean`), against the reference parser in `tests/air_ref` and by
-     printing and parsing again (`tests/lean/test_lean_parse.py`);
+     printing and parsing again (`tests/lean/test_lean_parse.py`) — lexer bounds/progress/fuel
+     sufficiency/determinism, keyword bijections, canonical `Ty`/`Value`/`InstrCore` roundtrips,
+     and module-level well-formedness (`parseModule` UTF-8 validity, non-empty terminated blocks,
+     unique function/global names, opaque/defined type disjointness) are proved
+     (`IR/ParseProof.lean`), while the full LLVM 14 instruction/constant-expression/metadata
+     grammar and semantic equivalence with `tests/air_ref` remain differential-tested;
    - the Lean evaluator, against the reference interpreter `tests/sem_ref` (`python
      tests/leandiff.py compare`, [developer.md#leandiff](developer.md#differential-tests-of-the-lean-evaluator)) and bit-exact against the GPU
      (`tests/sem/test_sem_gpu.py`);
@@ -256,8 +267,8 @@ CaDiCaL are not on the list: a wrong proposal or a wrong SAT answer is rejected 
 
 ## Theorems
 
-All theorems in the compiled `AIRLean` library (`961` listed in `AxiomAudit.lean`, `62,542` library
-constants audited) use only the three standard axioms, and all `294` `.lean` files (including
+All theorems in the compiled `AIRLean` library (`1,040` listed in `AxiomAudit.lean`, `63,100` library
+constants audited) use only the three standard axioms, and all `296` `.lean` files (including
 `lean/Cmd/`) pass `scripts/lean_forbidden.py` with no `sorry` and no `native_decide`
 ([Axioms](#axioms)). Each table row names a file under `lean/AIRLean/` and headline theorems in it.
 
@@ -303,6 +314,9 @@ constants audited) use only the three standard axioms, and all `294` `.lean` fil
 | `IR/Kernel.lean` | `parseKernel_roots`, `parseKernel_closed`, `parseKernel_ok`, `checked_ok` | The module `parseKernel` extracts for a kernel (the functions reachable from that kernel in the whole `.ll`) contains the body of the kernel, every static initialiser, and every callee named by its functions whenever the `.ll` defines them: a run starting at the kernel or a static initialiser and calling only named functions never misses a definition present in the file. |
 | `IR/Devirt.lean` | `cases_iff` | The `switch` a call through a recorded visible function table becomes has a case `k` calling `e` exactly when entry `k` of the recorded table is set to `e`: an entry not set, or an index past the table, reaches the default, which stops the run. |
 | `IR/CFG.lean` | `closedB_iff`, `trivial_closed` | The check every region (branch to immediate post-dominator) passes before the monitor uses it is the closure `TaintNIFull.ni` needs; the post-dominator computation itself is not trusted. |
+| `IR/ParseProof.lean` | `skipWhile_bounds`, `skipWhile_all_true`, `skipWhile_stop`, `findQuote_bounds`, `findQuote_first`, `tokEnd_bounds`, `tokenize_fuel_sufficient`, `tokenize_empty`, `tokenize_whitespace`, `tokenize_comment`, `tokenize_size_le`, `skipWhile_congr`, `findQuote_congr` | Lexer totality, span bounds, strict forward progress (`i < tokEnd b i e ≤ e`), fuel sufficiency (`e - s + 1` never truncates token streams), empty/whitespace/comment handling, output size bound `(tokenize b s e).size ≤ e - s`, and slice-local determinism for `IR/Lex.lean`. |
+| `IR/ParseProof.lean` | `fkind_roundtrip`, `binop_roundtrip`, `castop_roundtrip`, `icmp_roundtrip`, `fcmp_roundtrip`, `rmw_roundtrip`, `ordering_roundtrip`, `parseTy_runText_fkind`, `parseTy_runText_prim`, `parseTy_tokens_roundtrip`, `parseValue_undef_roundtrip`, `parseValue_poison_roundtrip`, `parseValue_zero_roundtrip`, `parseValue_null_roundtrip`, `parseValue_int_roundtrip`, `parseValue_float_hex_roundtrip`, `parseValue_local_tok_roundtrip`, `parseValue_global_tok_roundtrip`, `parseInstrCore_term_roundtrip`, `parseInstrCore_cast_roundtrip`, `parseInstrCore_icmp_roundtrip`, `parseInstrCore_freeze_roundtrip` | Printer-parser roundtrip soundness (`IR/Dump.lean`, `IR/Print.lean`, `IR/Parse.lean`): exact keyword bijections across all `FKind`/`BinOp`/`CastOp`/`ICmp`/`FCmp`/`RmwOp`/`Ordering` tables; `Parse.runText (Dump.ty t)` roundtrips on primitive types and `FKind`s; universal inductive token-stream roundtrip (`parseTy_tokens_roundtrip`) for arbitrarily nested canonical types (pointers, vectors, arrays); canonical `Value` roundtrips (`undef`, `poison`, `zeroinitializer`, `null`, signed/unsigned integer literals at every bit width, IEEE hex float literals, `%local`/`@global` identifiers); and `Parse.instrCore` roundtrips for terminators (`br`, `ret void`, `ret float`, `unreachable`), all 13 `CastOp`s, all 10 `ICmp` predicates, and `freeze`. |
+| `IR/ParseProof.lean` | `parse_isTerminator_eq_wf`, `body_blocks_terminated`, `fnHeader_blocks_empty`, `parseFn_blocks_terminated`, `callInstr_op_is_call`, `parseInstr_void_no_res`, `omap_empty_wf`, `omap_insert_wf`, `omap_insert_all`, `parseModule_valid_utf8`, `scan_invariants`, `parseModule_blocks_terminated`, `parseModule_fn_names_nodup`, `parseModule_globals_nodup`, `parseModule_types_disjoint_opaque` | Structural well-formedness of every module accepted by `Parse.parseModule`: valid UTF-8 input (`parseModule_valid_utf8`), `Parse.isTerminator = WF.isTerminator`, every block of every parsed function is non-empty and ends in a terminator (`body_blocks_terminated`, `parseFn_blocks_terminated`, `parseModule_blocks_terminated`), definitions have non-empty bodies and declarations empty blocks, `callInstr` always yields `.call`, void/terminator/store/fence instructions never bind an SSA result (`parseInstr_void_no_res`), `OMap` key uniqueness (`omap_insert_wf`), distinct function and global names (`parseModule_fn_names_nodup`, `parseModule_globals_nodup`), and disjointness between `mod.opaqueTypes` and `mod.types` (`parseModule_types_disjoint_opaque`). |
 | `Sem/Paged.lean` | `flat_get`, `flat_setByte`, `get_touch`, `mem_segs`, `segs_covers` | A store of lazily filled pages reads as its flat bytes, a byte written is the flat store's `set!`, filling a page changes no byte read, and an access's page pieces lie in its range and cover it. |
 | `Sem/Sparse.lean` | `flat_store`, `load_eq`, `allInit_eq`, `get_touch` | A sparse buffer's paged store and load are `Concrete.bytes`' store and load on the flat data and byte states; filling its pages changes no byte read. |
 | `Sem/FastGep.lean` | `gep_eq`, `ops_gep`, `allocF_eq`, `sext_eq`, `wrap_eq` | The finder's GEP (64-bit indices through `Int64`, no wrap of an offset already in range, element sizes of floats, pointers, i8 and arrays of them without the layout tables) is `Concrete.gep`, so `leaneval`'s operations are `Concrete.ops`. |
@@ -405,6 +419,9 @@ constants audited) use only the three standard axioms, and all `294` `.lean` fil
 | `Rec/Sha256Proof.lean` | `ch_eq`, `maj_eq`, `rotr_spec`, `word_big_endian`, `toBytes_size`, `finish_size`, `hash_size`, `hexDigit_valid`, `block_eq_compressWords`, `nist_empty_block`, `nist_abc_block`, `nist_448bit_blocks`, `nist_896bit_blocks` | Verification of `Rec/Sha256.lean`: proves FIPS 180-4 round identities (`Ch`, `Maj`, 32-bit `rotr`), big-endian word packing, 32-byte digest length and lowercase hex-digit invariants, and kernel-checked NIST FIPS 180-4 compression vectors on `Sha256.rounds` / `Sha256.block`. |
 | `Rec/Blobs.lean` | `unshuffle4_shuffle4` | The 4-byte transpose codec (`shuffle4`/`unshuffle4`) used by `.blobs` storage is a lossless involution on every byte array. |
 | `Rec/Recording.lean` | `missingSeqRuns_valid` | Every inclusive missing-sequence run `(a, b)` emitted by the non-rejecting structured gap collector (`Recording.gaps` / `recordingGaps`) is non-empty (`a ≤ b`). |
+| `Rec/ReaderProof.lean` | `walkPath_no_parent_never_escapes`, `safeRelPathPure_nonempty`, `safeRelPathPure_relative`, `safeRelPathPure_no_parent_traversal`, `safeRelPathPure_no_control`, `safeRelPathPure_confined` | Path-confinement verification of `Case.safeRelPathPure` (called by `Case.safeRelPath`): every accepted path is non-empty, relative (no leading `/` or `\`), free of `..` parent-traversal components and ASCII NUL/control bytes, and never escapes the root directory under component normalization (`walkPath`). |
+| `Rec/ReaderProof.lean` | `blobHeaderOk_sound`, `checkBlobRec_sound`, `chunkIds_size`, `manifestCountOk_sound`, `decompressLz4Raw_zero`, `shuffle4_size`, `unshuffle4_size`, `src_sub_size`, `overlay_isSome_iff_copyCovers`, `overlay_rejects_before_start`, `overlay_rejects_right_edge`, `overlay_bounds`, `applyGpuBindings_size`, `applyGpuBindings_unmarked`, `applyGpuBindings_preserves_identity` | Bounds safety and determinism of `.blobs` and `Recording` byte-slice operations: header magic/version validation (`blobHeaderOk_sound`), record limits (`e.sn ≤ maxRecordBytes`, `e.codec == 0 → e.sn == e.n`, `checkBlobRec_sound`), manifest node limit (`manifestCountOk_sound`), `chunkIds` / `shuffle4` / `unshuffle4` / `decompressLz4Raw` size preservation, `Src.sub` length preservation, exact `overlay` coverage characterization (`overlay_isSome_iff_copyCovers`) including strict left-edge and right-edge (`k == len`) rejection and offset/length bounds (`overlay_bounds`), and `applyGpuBindings` array-length, identity, and unmarked-binding preservation. |
+| `Rec/ReaderProof.lean` | `checkOverflowPureWithSeal_rejects_unrecorded`, `checkOverflowPureWithSeal_sound`, `checkFuzzWithSeal_never_definite`, `checkObservedWithSeal_observed_never_definite`, `checkObservedWithSeal_guard_no_seal`, `checkHazardWithSeal_gpuError_never_definite`, `checkApiPureWithSeal_sound`, `launchLimitFalse_none_sound` | Certificate-decider soundness and tier-bound invariants (`Rec/DeciderCert.lean`, `Rec/Cert.lean`): `checkOverflowPureWithSeal` rejects `!recorded` for `DEFINITE` and derives matching `overflowcheck` seal provenance; `checkFuzzWithSeal`, `checkObservedWithSeal` (`op = "observed"`), and `checkHazardWithSeal` (`gpu-error`) never certify `DEFINITE`; `checkObservedWithSeal` never mints a seal for `op = "guard"`; `checkApiPureWithSeal` verifies `apicheck` seal provenance; and `Cert.launchLimitFalse = none` implies a valid `dispatchKind`, positive grid and threads-per-threadgroup dimensions, and at least one axis with wrapped threadgroup loss (`n < launched`). |
 | `Sem/RaceDet.lean` | `vcCovers_empty`, `vcCovers_singleton_iff`, `vcCovers_singleton_self`, `WordSlot.size_eq_toArray`, `WordSlot.toArray_push`, `WordSlot.any_eq_toArray`, `WordSlot.foldl_eq_toArray` | Equivalence of the inline `WordSlot` (0/1/2-record inline fast path) and singleton `VC` vector-clock representation with array/map semantics. |
 | `Sem/RaceDetSound.lean` | `vcCovers_join_iff`, `vcCovers_mono`, `hbLevel_mono`, `syncFence_hb_mono`, `syncFence_local_no_cross_tg`, `syncAtomic_hb_mono`, `barrier_hb_mono`, `sameValue_iff`, `byte_mergeSnap`, `recMerge_eq_recNew`, `flushWW_agree_implies_flushOK`, `flushWW_benign_sound`, `pairwise_sameValue_sound`, `info_benign_not_full`, `info_benign_same_not_aread`, `conflict_benign_not_definite`, `conflict_definite_sound`, `recStep_detects_conflict` | Soundness of `Sem/RaceDet.lean`: vector-clock join/monotonicity and happens-before monotonicity across fences (`syncFence_hb_mono`, plus `syncFence_local_no_cross_tg` showing threadgroup-scoped fences never add cross-threadgroup happens-before), atomics (`syncAtomic_hb_mono`), and barriers (`barrier_hb_mono`); direct bridge of `RaceDet.recMerge`, `RaceDet.sameValue`, and `RaceDet.flushWW` to `Model/BenignRaces.lean` (`recMerge_eq_recNew`, `flushWW_benign_sound`, `pairwise_sameValue_sound`); and conflict-detection / classification soundness (`info_benign_not_full`, `info_benign_same_not_aread`, `conflict_benign_not_definite`, `conflict_definite_sound`, `recStep_detects_conflict`). |
 | `Sem/TensorProof.lean` | `contiguousStrides_positive`, `elemOff_lt_span`, `elemOff_injective`, `elemOff_contiguous_injective`, `bitOff_injective`, `frag_injective`, `frag_bounds`, `index_injective`, `coopCoord_injective`, `slice_positiveStrided`, `slice_inBounds_parent`, `elemOff_addCoord`, `slice_backingElemOff_eq`, `slice_elemOff_lt_parent_span`, `slice_elemOff_injective`, `slice_compose_inBounds`, `slice_compose_baseOff`, `elemByteOff_byteSized`, `elemPtrAddr_bounds`, `elemPtrAddr_aligned_injective`, `elemPtrAddr_injective`, `slice_elemPtrAddr_eq`, `slice_elemPtrAddr_bounds`, `slice_oob_witness` | Injectivity and bounds soundness of Metal 4 tensor layouts: positive non-overlapping strided and contiguous layouts (`TensorLayout`, `elemOff`, `bitOff_injective` across all `DT` formats), cooperative tensor layouts (`Tensor.frag`, `Tensor.index`, `coopCoord_injective`), tensor `slice` layout preservation, composition, injectivity, and OOB-slice witness existence (`slice_positiveStrided`, `slice_elemOff_lt_parent_span`, `slice_compose_baseOff`, `slice_oob_witness`), and element-pointer backing-address bounds and injectivity (`elemPtrAddr_bounds`, `elemPtrAddr_injective`, `slice_elemPtrAddr_eq`, `slice_elemPtrAddr_bounds`). |
@@ -685,6 +702,14 @@ table).
   only at bytes a clean run does not touch). *(The bridges from the Lean scheduler to
   `Model/SimdPhases.lean` via `loopP`/`TablePhaseExcl` and to `Model/Grid.lean` via `liftKernel`/`Grid.dispatch`
   and `Group.runGrid` are proved in `Sem/GroupModelBridge.lean`.)*
+- **AIR parser and recording reader pieces still tested only:** `IR/ParseProof.lean` proves lexer
+  bounds/progress/fuel sufficiency/determinism, canonical `Ty`/`Value`/`InstrCore` roundtrips, and
+  module-level well-formedness (`parseModule` UTF-8 validity, non-empty terminated blocks, unique
+  function/global names, opaque/defined type disjointness), while `Rec/ReaderProof.lean` proves
+  `Case.safeRelPathPure` path confinement, `.blobs` header/record/manifest bounds, `Recording`
+  `overlay`/`applyGpuBindings` bounds, and `DeciderCert`/`Cert` tier-bound and launch-limit
+  invariants. Full LLVM 14 instruction/constant-expression/metadata parser roundtrips, filesystem
+  I/O, and gzip/LZ4 decompression parity with Python remain differential-tested.
 - **Links from the code to the models.** The measured-footprint bridge of `Model/Grid.lean` and the
   AIR-CFG-to-`Simd.Prog` correspondence are not mechanised. `Taint/TaintNI.lean` is not compiled into
   a checker: the Lean monitor on `Taint/TaintNIFull.lean`'s model decides instead (`Sem/Monitor.lean`). The executable links are the differential tests in `tests/lean/test_lean_*.py` and

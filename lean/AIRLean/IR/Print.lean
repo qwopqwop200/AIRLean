@@ -44,7 +44,7 @@ def floatLit (k : FKind) (b : Nat) : String :=
     "0x" ++ hex 16 d
 
 mutual
-private def bareAux (fuel : Nat) (v : Value) (resolve : Ty → Ty) : String :=
+def bareAux (fuel : Nat) (v : Value) (resolve : Ty → Ty) : String :=
   match fuel with
   | 0 => "..."
   | fuel + 1 =>
@@ -68,7 +68,7 @@ private def bareAux (fuel : Nat) (v : Value) (resolve : Ty → Ty) : String :=
     | .cexpr t e => cexprAux fuel t e resolve
     | .md s => s
 
-private def typedAux (fuel : Nat) (v : Value) (resolve : Ty → Ty) : String :=
+def typedAux (fuel : Nat) (v : Value) (resolve : Ty → Ty) : String :=
   match fuel with
   | 0 => "..."
   | fuel + 1 =>
@@ -77,7 +77,7 @@ private def typedAux (fuel : Nat) (v : Value) (resolve : Ty → Ty) : String :=
     | .local _ t | .global _ t | .int t _ | .float t _ | .null t | .undef t | .poison t
     | .zero t | .agg t _ | .cexpr t _ => ty t ++ " " ++ bareAux fuel v resolve
 
-private def cexprAux (fuel : Nat) (t : Ty) (e : ConstExpr) (resolve : Ty → Ty) : String :=
+def cexprAux (fuel : Nat) (t : Ty) (e : ConstExpr) (resolve : Ty → Ty) : String :=
   match fuel with
   | 0 => "..."
   | fuel + 1 =>
