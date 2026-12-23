@@ -56,6 +56,8 @@ class HardwareProfile:
     allows_measured_tags: bool
     fp32_ftz: bool = True
     tensor_nax: bool = False
+    nax_coop_tensor_layout_verified: bool = False
+    nax_conv2d_layout_verified: bool = False
     notes: str = ""
 
     @property
@@ -94,6 +96,8 @@ class HardwareProfile:
             "allows_measured_tags": self.allows_measured_tags,
             "fp32_ftz": self.fp32_ftz,
             "tensor_nax": self.tensor_nax,
+            "nax_coop_tensor_layout_verified": self.nax_coop_tensor_layout_verified,
+            "nax_conv2d_layout_verified": self.nax_conv2d_layout_verified,
         }
         if self.notes:
             d["notes"] = self.notes
@@ -215,6 +219,12 @@ def validate_profile(
     if "tensor_nax" in data and type(data["tensor_nax"]) is not bool:
         errors.append("tensor_nax must be a boolean")
 
+    for flag in ("nax_coop_tensor_layout_verified", "nax_conv2d_layout_verified"):
+        if flag in data and type(data[flag]) is not bool:
+            errors.append(f"{flag} must be a boolean")
+        elif data.get(flag) is True and data.get("tensor_nax", False) is not True:
+            errors.append(f"{flag} cannot be true when tensor_nax is false")
+
     notes = data.get("notes", "")
     if not isinstance(notes, str):
         errors.append("notes must be a string")
@@ -247,6 +257,8 @@ def _parse_profile(path: Path) -> HardwareProfile:
         allows_measured_tags=raw["allows_measured_tags"],
         fp32_ftz=raw.get("fp32_ftz", True),
         tensor_nax=raw.get("tensor_nax", False),
+        nax_coop_tensor_layout_verified=raw.get("nax_coop_tensor_layout_verified", False),
+        nax_conv2d_layout_verified=raw.get("nax_conv2d_layout_verified", False),
         notes=raw.get("notes", ""),
     )
 
@@ -351,3 +363,41 @@ def is_nax_build(
         return prof.tensor_nax
     num = _family_number(build[0])
     return num is not None and num >= 10
+
+
+def _resolve_profile(
+    build: tuple[str, str, str, str] | None = None,
+    *,
+    profiles_dir: Path = PROFILES_DIR,
+) -> HardwareProfile | None:
+    if build is None:
+        try:
+            from airlean.tools import doctor
+            build = doctor.current_build()
+        except Exception:  # noqa: BLE001
+            return None
+    if not build or not any(build):
+        return None
+    return profile_for(*build, profiles_dir=profiles_dir)
+
+
+def is_nax_coop_tensor_layout_verified(
+    build: tuple[str, str, str, str] | None = None,
+    *,
+    profiles_dir: Path = PROFILES_DIR,
+) -> bool:
+    """Strictly fail-closed gate: True only when `build` has a committed profile with both
+    `tensor_nax` and `nax_coop_tensor_layout_verified` set to True."""
+    prof = _resolve_profile(build, profiles_dir=profiles_dir)
+    return bool(prof is not None and prof.tensor_nax and prof.nax_coop_tensor_layout_verified)
+
+
+def is_nax_conv2d_layout_verified(
+    build: tuple[str, str, str, str] | None = None,
+    *,
+    profiles_dir: Path = PROFILES_DIR,
+) -> bool:
+    """Strictly fail-closed gate: True only when `build` has a committed profile with both
+    `tensor_nax` and `nax_conv2d_layout_verified` set to True."""
+    prof = _resolve_profile(build, profiles_dir=profiles_dir)
+    return bool(prof is not None and prof.tensor_nax and prof.nax_conv2d_layout_verified)

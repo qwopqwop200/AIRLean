@@ -72,7 +72,19 @@ checkouts).
 On M5/M6 (GPU generation 17+ and macOS 26.2 or later), MLX runs its tensor-op (`*_nax`) kernels;
 the evaluator models `matmul2d`, `convolution2d`, slices, and element pointers (graduated out of
 `--preview`, with unmeasured layouts/non-exact types kept `SUSPECT` or reported as not analysed).
-PyTorch 2.15 and later uses tensor ops on M4 too ([apple-gpu.md](apple-gpu.md) section 7).
+Every committed profile — including Apple M5 Pro (`Apple10`) and Apple M6 (`Apple11`) where
+`tensor_nax` is `true` — keeps the conservative opt-in hooks `nax_coop_tensor_layout_verified`
+and `nax_conv2d_layout_verified` set to `false` (fail-closed) until the full 16×16 NAX layout
+tables are measured and promoted into `lean/AIRLean/Sem/Tensor.lean`. To measure NAX layouts on
+M5/M6 hardware, run:
+
+```bash
+.venv/bin/python eval/research/probes/tensor.py --nax -o /tmp/nax_tensor_probe.json
+```
+
+See [apple-gpu.md](apple-gpu.md#71-nax-apple10apple11-layout-probe-and-promotion-checklist) for
+the expected JSON format and promotion checklist. PyTorch 2.15 and later uses tensor ops on M4
+too ([apple-gpu.md](apple-gpu.md#7-metal-4-tensor-ops-matmul2d-convolution2d-cooperative_tensor)).
 
 ## Toolchain
 

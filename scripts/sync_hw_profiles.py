@@ -79,7 +79,9 @@ def render_lean(profiles: tuple[HardwareProfile, ...]) -> str:
             "    verifiedSources := " + _lean_str_list(p.verified_sources, 6) + "\n"
             f"    allowsMeasuredTags := {'true' if p.allows_measured_tags else 'false'}\n"
             f"    fp32Ftz := {'true' if p.fp32_ftz else 'false'}\n"
-            f"    tensorNax := {'true' if p.tensor_nax else 'false'} }}"
+            f"    tensorNax := {'true' if p.tensor_nax else 'false'}\n"
+            f"    naxCoopTensorLayoutVerified := {'true' if p.nax_coop_tensor_layout_verified else 'false'}\n"
+            f"    naxConv2dLayoutVerified := {'true' if p.nax_conv2d_layout_verified else 'false'} }}"
         )
     body = "[\n" + ",\n".join(entries) + "\n]" if entries else "[]"
     sources_lit = ", ".join(_lean_str(s) for s in MEASURED_SOURCES)
@@ -119,6 +121,8 @@ def render_lean(profiles: tuple[HardwareProfile, ...]) -> str:
         "  allowsMeasuredTags : Bool := true\n"
         "  fp32Ftz : Bool := true\n"
         "  tensorNax : Bool := false\n"
+        "  naxCoopTensorLayoutVerified : Bool := false\n"
+        "  naxConv2dLayoutVerified : Bool := false\n"
         "  deriving Repr, BEq\n"
         "\n"
         "def normFamily (s : String) : String :=\n"
@@ -163,6 +167,12 @@ def render_lean(profiles: tuple[HardwareProfile, ...]) -> str:
         "/-- Every `verifiedSources` entry in every committed profile is a declared `measuredSources` id. -/\n"
         "theorem testedProfiles_sources_subset :\n"
         "    ∀ p ∈ testedProfiles, ∀ s ∈ p.verifiedSources, s ∈ measuredSources := by decide\n"
+        "\n"
+        "/-- No committed profile may claim verified NAX layouts unless `tensorNax` is enabled. -/\n"
+        "theorem testedProfiles_nax_layouts_require_nax :\n"
+        "    ∀ p ∈ testedProfiles,\n"
+        "      (p.naxCoopTensorLayoutVerified = true ∨ p.naxConv2dLayoutVerified = true) →\n"
+        "        p.tensorNax = true := by decide\n"
         "\n"
         "end AIRLean.Verdict\n"
     )

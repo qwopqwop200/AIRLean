@@ -1137,6 +1137,73 @@ cooperative inputs over more than one SIMD-group, older `cooperative_destination
 forms, and tensors of rank other than 2 in a `matmul2d` run (except rank-1 dynamic-`k` fallback
 paths handled conservatively in `Sem/Tensor.lean`).
 
+### 7.1 NAX (Apple10/Apple11) layout probe and promotion checklist
+
+On Neural Accelerator GPUs (`Apple10` M5 Pro, `Apple11` M6), `tensor_nax` is `true` and
+`matmul2d` / `convolution2d` use 16×16 NAX cooperative tiles instead of Apple9's 8×8
+`simdgroup_matrix` layout (`simdgroup_matrix_mapping_fraction` = `0.25` vs `1.0`). Until full
+NAX layout tables are measured and verified bit-exact against `lean/AIRLean/Sem/Tensor.lean`,
+every committed hardware profile keeps `nax_coop_tensor_layout_verified: false` and
+`nax_conv2d_layout_verified: false` (fail-closed, zero false positives), and NAX cooperative
+coordinates/products remain `APPROX`.
+
+**Portable NAX probe command** (run directly on an Apple10/Apple11 Mac):
+
+```bash
+.venv/bin/python eval/research/probes/tensor.py --nax -o /tmp/nax_tensor_probe.json
+```
+
+Useful flags:
+
+- `--dry-run`: prints detected host GPU metadata and the planned `matmul2d` / `convolution2d`
+  case matrix without dispatching GPU kernels.
+- `--only coop|conv2d`: runs only the `cooperative_tensor` (`matmul2d`) or `convolution2d`
+  subset.
+- `--full-dump`: includes every thread's full coordinate list (default output records all 32
+  lanes of SIMD-group 0 plus lane 0 of every SIMD-group and deduced block grids).
+- `--force`: runs the probe shaders on a non-NAX Mac (Apple7/8/9) for baseline cross-checking;
+  without `--force`, non-NAX Macs exit `0` with `"status": "skipped_non_nax"`.
+
+**Expected JSON output** (`schema_version: 1`, `probe: "nax_tensor_layout"`):
+
+- `host`: detected `chip`, `family`, `family_number`, `macos`, `os_build`, `is_nax`,
+  `metal_available`.
+- `cooperative_tensor`: dumps `(R, C, nsg, lane, elem_idx) -> (row, col)` across square and
+  rectangular shapes (`16x16`, `16x32`, `32x16`, `32x32`, `32x64`, `64x32`, `64x64`, `16x64`,
+  `64x16`, `64x128`, `128x64`) and `nsg ∈ {1, 2, 4, 8}` for `f16×f16→f32` (plus `f32`/`bf16`
+  cross-checks). `cooperative_tensor.summary` reports `all_invariants_ok`,
+  `tile_16x16_periodic_all_f16`, `base_tile_16x16_f16` (the 32-lane 16×16 fragment map),
+  `deduced_sg_grids_16x16`, `simdgroup_matrix_mapping_fraction_f16_16x16`, and
+  `lean_table_ready`.
+- `convolution2d`: dumps `(o, x, y, n, valid)` and verifies element values and `cT.store`
+  across aligned, ragged (`8x5x3x1`), multi-batch (`N=2`), and `nsg ∈ {1, 2, 4, 8}` cases.
+  `convolution2d.summary` reports `all_invariants_ok`, `apple9_conv_layout_match_min`, and
+  `lean_table_ready`.
+- `profile_hooks_recommendation`: always keeps `nax_coop_tensor_layout_verified` and
+  `nax_conv2d_layout_verified` set to `false` until the promotion checklist below is completed.
+
+**Promotion checklist (once measured on M5/M6 hardware):**
+
+1. Capture the JSON dump on the target M5/M6 machine with
+   `.venv/bin/python eval/research/probes/tensor.py --nax --full-dump -o /tmp/nax_tensor_probe.json`
+   and confirm `status == "ok"`, `cooperative_tensor.summary.all_invariants_ok == true`, and
+   `convolution2d.summary.all_invariants_ok == true`.
+2. Encode the measured NAX 16×16 fragment mapping (`base_tile_16x16_f16`) and SIMD-group grid
+   table (`deduced_sg_grids_16x16`), and/or the measured NAX `convolution2d` cooperative
+   destination mapping, in `lean/AIRLean/Sem/Tensor.lean` (gated behind explicit NAX-verified
+   profile flags so unverified shapes and unprofiled chips stay `APPROX`).
+3. Add and run GPU bit-exactness tests (`tests/sem/test_sem_tensor_hw.py`,
+   `tests/sem/test_sem_conv.py`, `tests/sem/test_cross_gen_hw_rules.py`) on the M5/M6 machine
+   with 0 mismatches and 0 false positives.
+4. Set `nax_coop_tensor_layout_verified: true` and/or `nax_conv2d_layout_verified: true` only in
+   the measured `airlean/hw/profiles/<slug>.json` profile(s) (never when `tensor_nax` is
+   `false`), then regenerate `lean/AIRLean/Verdict/HwProfiles.lean` and `docs/compat.md` via
+   `.venv/bin/python scripts/sync_hw_profiles.py`.
+5. Rebuild Lean and verify all gates:
+   `cd lean && lake build && lake env lean AxiomAudit.lean && cd ..`,
+   `python3 scripts/lean_forbidden.py lean`,
+   `.venv/bin/python scripts/sync_hw_profiles.py --check`, and the full pytest suite.
+
 ## 8. Textures
 
 | Fact | Tag | Evidence |

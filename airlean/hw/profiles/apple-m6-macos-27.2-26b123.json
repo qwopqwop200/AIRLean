@@ -33,5 +33,7 @@
   "allows_measured_tags": true,
   "fp32_ftz": false,
   "tensor_nax": true,
+  "nax_coop_tensor_layout_verified": false,
+  "nax_conv2d_layout_verified": false,
   "notes": "Measured via eval/research/run_probes.py + exhaustive 2^32 fp32 / 2^16 fp16 MathTab verification (0 mismatches non-FTZ) + live GPU validation canary on Apple M6 (Apple11, macOS 27.2 26B123). Hardware preserves fp32/bf16 subnormals even under air.compile.denorms_disable (fp32_ftz=false), uses 16x16 NAX cooperative tensors (tensor_nax=true), and >64 KiB threadgroup memory triggers AGXk kernel panic."
 }

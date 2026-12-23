@@ -33,6 +33,8 @@ structure HardwareProfile where
   allowsMeasuredTags : Bool := true
   fp32Ftz : Bool := true
   tensorNax : Bool := false
+  naxCoopTensorLayoutVerified : Bool := false
+  naxConv2dLayoutVerified : Bool := false
   deriving Repr, BEq
 
 def normFamily (s : String) : String :=
@@ -81,7 +83,9 @@ def testedProfiles : List HardwareProfile := [
     ]
     allowsMeasuredTags := true
     fp32Ftz := true
-    tensorNax := true },
+    tensorNax := true
+    naxCoopTensorLayoutVerified := false
+    naxConv2dLayoutVerified := false },
   { id := "apple-m6-macos-27.2-26b123"
     family := "Apple11"
     macos := "27.2"
@@ -110,7 +114,9 @@ def testedProfiles : List HardwareProfile := [
     ]
     allowsMeasuredTags := true
     fp32Ftz := false
-    tensorNax := true },
+    tensorNax := true
+    naxCoopTensorLayoutVerified := false
+    naxConv2dLayoutVerified := false },
   { id := "apple-m1-macos-26.7-25g342"
     family := "Apple7"
     macos := "26.7"
@@ -137,7 +143,9 @@ def testedProfiles : List HardwareProfile := [
     ]
     allowsMeasuredTags := false
     fp32Ftz := true
-    tensorNax := false },
+    tensorNax := false
+    naxCoopTensorLayoutVerified := false
+    naxConv2dLayoutVerified := false },
   { id := "apple-m1-macos-27.2-26b131"
     family := "Apple7"
     macos := "27.2"
@@ -164,7 +172,9 @@ def testedProfiles : List HardwareProfile := [
     ]
     allowsMeasuredTags := false
     fp32Ftz := true
-    tensorNax := false },
+    tensorNax := false
+    naxCoopTensorLayoutVerified := false
+    naxConv2dLayoutVerified := false },
   { id := "apple-m2-macos-26.7-25g342"
     family := "Apple8"
     macos := "26.7"
@@ -191,7 +201,9 @@ def testedProfiles : List HardwareProfile := [
     ]
     allowsMeasuredTags := false
     fp32Ftz := true
-    tensorNax := false },
+    tensorNax := false
+    naxCoopTensorLayoutVerified := false
+    naxConv2dLayoutVerified := false },
   { id := "apple-m2-macos-27.2-26b131"
     family := "Apple8"
     macos := "27.2"
@@ -218,7 +230,9 @@ def testedProfiles : List HardwareProfile := [
     ]
     allowsMeasuredTags := false
     fp32Ftz := true
-    tensorNax := false },
+    tensorNax := false
+    naxCoopTensorLayoutVerified := false
+    naxConv2dLayoutVerified := false },
   { id := "apple-m4-pro-macos-27.2-26b123"
     family := "Apple9"
     macos := "27.2"
@@ -247,7 +261,9 @@ def testedProfiles : List HardwareProfile := [
     ]
     allowsMeasuredTags := true
     fp32Ftz := true
-    tensorNax := false }
+    tensorNax := false
+    naxCoopTensorLayoutVerified := false
+    naxConv2dLayoutVerified := false }
 ]
 
 /-- Builds `(GPU family, macOS major.minor, OS build, chip)` with a committed hardware profile. -/
@@ -273,5 +289,11 @@ theorem testedProfiles_rules_subset :
 /-- Every `verifiedSources` entry in every committed profile is a declared `measuredSources` id. -/
 theorem testedProfiles_sources_subset :
     ∀ p ∈ testedProfiles, ∀ s ∈ p.verifiedSources, s ∈ measuredSources := by decide
+
+/-- No committed profile may claim verified NAX layouts unless `tensorNax` is enabled. -/
+theorem testedProfiles_nax_layouts_require_nax :
+    ∀ p ∈ testedProfiles,
+      (p.naxCoopTensorLayoutVerified = true ∨ p.naxConv2dLayoutVerified = true) →
+        p.tensorNax = true := by decide
 
 end AIRLean.Verdict

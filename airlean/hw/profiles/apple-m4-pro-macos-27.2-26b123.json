@@ -33,5 +33,7 @@
   "allows_measured_tags": true,
   "fp32_ftz": true,
   "tensor_nax": false,
+  "nax_coop_tensor_layout_verified": false,
+  "nax_conv2d_layout_verified": false,
   "notes": "Baseline measurement build (eval/research/results.json, docs/apple-gpu.md)."
 }
