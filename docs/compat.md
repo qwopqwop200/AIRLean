@@ -23,6 +23,7 @@ Only `main` and the latest `1.x` release are supported (see [Support windows](#s
 | Chip | GPU family | macOS (build) | Metal toolchain | Coverage | Profile |
 |---|---|---|---|---|---|
 | Apple M5 Pro | Apple10 GPU family | macOS 27.3 (26C62) | 32023.928 | full (9/9 rules) + math tables | `airlean/hw/profiles/apple-m5-pro-macos-27.3-26c62.json` |
+| Apple M5 Pro | Apple10 GPU family | macOS 27.3 (26C91) | 32023.928 | full (9/9 rules) + math tables | `airlean/hw/profiles/apple-m5-pro-macos-27.3-26c91.json` |
 | Apple M6 | Apple11 GPU family | macOS 27.2 (26B123) | unknown | full (9/9 rules) + math tables | `airlean/hw/profiles/apple-m6-macos-27.2-26b123.json` |
 | Apple M1 | Apple7 GPU family | macOS 26.7 (25G342) | unknown | partial (7/9 rules) + math tables | `airlean/hw/profiles/apple-m1-macos-26.7-25g342.json` |
 | Apple M1 | Apple7 GPU family | macOS 27.2 (26B131) | unknown | partial (7/9 rules) + math tables | `airlean/hw/profiles/apple-m1-macos-27.2-26b131.json` |
@@ -100,11 +101,14 @@ checkouts).
 On M5/M6 (GPU generation 17+ and macOS 26.2 or later), MLX runs its tensor-op (`*_nax`) kernels;
 the evaluator models `matmul2d`, `convolution2d`, slices, and element pointers (graduated out of
 `--preview`, with unmeasured layouts/non-exact types kept `SUSPECT` or reported as not analysed).
-Every committed profile — including Apple M5 Pro (`Apple10`) and Apple M6 (`Apple11`) where
-`tensor_nax` is `true` — keeps the conservative opt-in hooks `nax_coop_tensor_layout_verified`
-and `nax_conv2d_layout_verified` set to `false` (fail-closed) until the full 16×16 NAX layout
-tables are measured and promoted into `lean/AIRLean/Sem/Tensor.lean`. To measure NAX layouts on
-M5/M6 hardware, run:
+Apple M5 Pro (`Apple10`) now has `nax_coop_tensor_layout_verified: true` and
+`nax_conv2d_layout_verified: true` backed by full 16×16 NAX layout tables (`layoutNax` and
+`convLayoutNax` in `lean/AIRLean/Sem/Tensor.lean`, measured 27/27 + 13/13 `matmul2d`, 10/10
+cooperative inputs `op=0,1`, 6/6 Metal 4.1 FP8/FP4, and 10/10 + 9/9 `convolution2d` bit-exact on
+Apple M5 Pro `26C91`, using 16×16 NAX for low-precision inputs and 8×8 whenever either input is
+`f32`, with unmeasured combinations kept fail-closed `APPROX`). Apple M6 (`Apple11`) keeps both NAX
+layout verification flags `false` until M6 hardware is dumped. To measure NAX layouts on M5/M6
+hardware, run:
 
 ```bash
 .venv/bin/python eval/research/probes/tensor.py --nax -o /tmp/nax_tensor_probe.json
@@ -178,7 +182,7 @@ not interpreted unless `--apple-air` is given; their findings are capped at SUSP
 | Dependency | Support window | Policy |
 |---|---|---|
 | Python | Active CPython minor versions `>=3.11` | Older minor versions are dropped no earlier than their upstream security end-of-life (with a release note). |
-| macOS | Wheel deployment target is macOS 15+ (`macosx_15_0_arm64`); best-effort on the current and previous major releases on Apple Silicon (`expected` tier above) | Only builds listed in `airlean.tools.doctor.TESTED` (currently full profiles on Apple M4 Pro & M6 / macOS 27.2 (26B123) and Apple M5 Pro / macOS 27.3 (26C62), and partial 7/9 profiles on Apple M1 & M2 / macOS 26.7 (25G342) & 27.2 (26B131)) are tested and validated for their verified MEASURED rules; unverified rules and other builds cap MEASURED rules at `SUSPECT`. |
+| macOS | Wheel deployment target is macOS 15+ (`macosx_15_0_arm64`); best-effort on the current and previous major releases on Apple Silicon (`expected` tier above) | Only builds listed in `airlean.tools.doctor.TESTED` (currently full profiles on Apple M4 Pro & M6 / macOS 27.2 (26B123) and Apple M5 Pro / macOS 27.3 (26C62 & 26C91), and partial 7/9 profiles on Apple M1 & M2 / macOS 26.7 (25G342) & 27.2 (26B131)) are tested and validated for their verified MEASURED rules; unverified rules and other builds cap MEASURED rules at `SUSPECT`. |
 | Xcode / Metal toolchain | Current major Xcode release and the previous major release | Tested with Metal toolchains 32023.922 and 32023.928 (Metal 4.1). |
 | AIRLean releases | `main` and latest `1.x` release | Security fixes and false-positive demotions ship on `main` and the latest `1.x` release line. |
 
@@ -306,4 +310,4 @@ CONFIRMED and DEFINITE verdicts stay capped at SUSPECT — or at their earlier t
 that only promote an already-confirmed/definite finding (`previewCap` in `lean/AIRLean/Verdict/Guards.lean`) —
 so they cannot affect default `CONFIRMED`/`DEFINITE` verdicts (gated per hardware build by the
 declarative profiles under `airlean/hw/profiles/`, currently full on Apple M4 Pro & M6 / macOS 27.2
-(26B123) and Apple M5 Pro / macOS 27.3 (26C62), and partial 7/9 on Apple M1 & M2 / macOS 26.7 (25G342) & 27.2 (26B131); see [findings.md](findings.md)) until they are graduated in a `1.x` minor release.
+(26B123) and Apple M5 Pro / macOS 27.3 (26C62 & 26C91), and partial 7/9 on Apple M1 & M2 / macOS 26.7 (25G342) & 27.2 (26B131); see [findings.md](findings.md)) until they are graduated in a `1.x` minor release.

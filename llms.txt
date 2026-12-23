@@ -5,7 +5,7 @@
 ## Core Design Rule
 
 - **No false positives by design**: Every `CONFIRMED` or `DEFINITE` finding is intended to be a real bug, subject to the trust base (recorder, AIR parser, Lean runtime, and hardware-profile-gated measured facts; see [docs/findings.md](docs/findings.md) and [docs/lean.md](docs/lean.md)).
-- **Python searches, Lean decides**: Python (`airlean/`) records programs, proposes candidates, runs GPU replays, and formats reports. Every tier decision, witness replay, coverage verdict, and hazard/API/overflow/prove rule lives in Lean 4 (`lean/AIRLean/`, ~213k lines across 296 `.lean` files total, `0` `partial def` declarations under `lean/AIRLean/`, `1,040` listed theorems and `63,105` library constants audited by `lean/AxiomAudit.lean` using only `propext`, `Classical.choice`, and `Quot.sound`), built into `airlean-bin`.
+- **Python searches, Lean decides**: Python (`airlean/`) records programs, proposes candidates, runs GPU replays, and formats reports. Every tier decision, witness replay, coverage verdict, and hazard/API/overflow/prove rule lives in Lean 4 (`lean/AIRLean/`, ~213k lines across 296 `.lean` files total, `0` `partial def` declarations under `lean/AIRLean/`, `1,043` listed theorems and `63,177` library constants audited by `lean/AxiomAudit.lean` using only `propext`, `Classical.choice`, and `Quot.sound`), built into `airlean-bin`.
 - **Fail closed**: Never add Python fallbacks for Lean decisions; a missing or stale Lean binary exits `4`.
 
 ## Finding Tiers & Exit Codes

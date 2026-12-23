@@ -298,6 +298,73 @@ theorem coopCoord_injective {gr gc : Nat} (hgc : 0 < gc)
     rw [← Nat.div_add_mod t₁ SIMD, ← Nat.div_add_mod t₂ SIMD, hs, hlane]
   exact ⟨ht, hkr, hkc, hp⟩
 
+/-- All 32 SIMD lanes map to distinct `(row, col)` base origins in `Tensor.fragNax`. -/
+theorem fragNax_injective : ∀ a b : Fin 32, fragNax a.val = fragNax b.val → a = b := by
+  decide
+
+/-- Every SIMD lane's NAX 16×16 base origin lies in `[0, 8) × {0, 4, 8, 12}`. -/
+theorem fragNax_bounds : ∀ a : Fin 32,
+    (fragNax a.val).1 < 8 ∧ (fragNax a.val).2 < 16 ∧ (fragNax a.val).2 % 4 = 0 := by
+  decide
+
+/-- The NAX 16×16 cooperative tile coordinate formula used in `Tensor.layoutNax`: thread `t`
+(in `0 .. 32*gr*gc-1`), block-row index `kr`, block-col index `kc`, half-tile row bit `dr ∈ {0, 1}`,
+and lane-local column offset `dc ∈ {0, 1, 2, 3}` map to `(row, col)`. -/
+def coopCoordNax (gr gc t kr kc dr dc : Nat) : Nat × Nat :=
+  let s := t / SIMD
+  let sr := s / gc
+  let sc := s % gc
+  let (fr, fc) := fragNax (t % SIMD)
+  ((sr + gr * kr) * 16 + fr + dr * 8, (sc + gc * kc) * 16 + fc + dc)
+
+/-- NAX 16×16 cooperative tile coordinate injectivity: no two distinct
+`(thread, kr, kc, dr, dc)` tuples map to the same `(row, col)` matrix element in `Tensor.layoutNax`. -/
+theorem coopCoordNax_injective {gr gc : Nat} (hgc : 0 < gc)
+    {t₁ t₂ kr₁ kr₂ kc₁ kc₂ dr₁ dr₂ dc₁ dc₂ : Nat}
+    (ht₁ : t₁ < SIMD * (gr * gc)) (ht₂ : t₂ < SIMD * (gr * gc))
+    (hdr₁ : dr₁ < 2) (hdr₂ : dr₂ < 2)
+    (hdc₁ : dc₁ < 4) (hdc₂ : dc₂ < 4)
+    (heq : coopCoordNax gr gc t₁ kr₁ kc₁ dr₁ dc₁ = coopCoordNax gr gc t₂ kr₂ kc₂ dr₂ dc₂) :
+    t₁ = t₂ ∧ kr₁ = kr₂ ∧ kc₁ = kc₂ ∧ dr₁ = dr₂ ∧ dc₁ = dc₂ := by
+  unfold coopCoordNax at heq
+  have hrow : ((t₁ / SIMD / gc + gr * kr₁) * 16 + (fragNax (t₁ % SIMD)).1 + dr₁ * 8) =
+              ((t₂ / SIMD / gc + gr * kr₂) * 16 + (fragNax (t₂ % SIMD)).1 + dr₂ * 8) :=
+    congrArg Prod.fst heq
+  have hcol : ((t₁ / SIMD % gc + gc * kc₁) * 16 + (fragNax (t₁ % SIMD)).2 + dc₁) =
+              ((t₂ / SIMD % gc + gc * kc₂) * 16 + (fragNax (t₂ % SIMD)).2 + dc₂) :=
+    congrArg Prod.snd heq
+  have hl₁ : t₁ % SIMD < 32 := Nat.mod_lt t₁ (by decide)
+  have hl₂ : t₂ % SIMD < 32 := Nat.mod_lt t₂ (by decide)
+  have hb₁ := fragNax_bounds ⟨t₁ % SIMD, hl₁⟩
+  have hb₂ := fragNax_bounds ⟨t₂ % SIMD, hl₂⟩
+  dsimp only at hb₁ hb₂
+  have hfr : (fragNax (t₁ % SIMD)).1 = (fragNax (t₂ % SIMD)).1 := by omega
+  have hdr : dr₁ = dr₂ := by omega
+  have hbr : t₁ / SIMD / gc + gr * kr₁ = t₂ / SIMD / gc + gr * kr₂ := by omega
+  have hdc : dc₁ = dc₂ := by omega
+  have hfc : (fragNax (t₁ % SIMD)).2 = (fragNax (t₂ % SIMD)).2 := by omega
+  have hbc : t₁ / SIMD % gc + gc * kc₁ = t₂ / SIMD % gc + gc * kc₂ := by omega
+  have hfragEq : fragNax (t₁ % SIMD) = fragNax (t₂ % SIMD) := Prod.ext hfr hfc
+  have hlane : t₁ % SIMD = t₂ % SIMD :=
+    congrArg Fin.val (fragNax_injective ⟨t₁ % SIMD, hl₁⟩ ⟨t₂ % SIMD, hl₂⟩ hfragEq)
+  have hs₁ : t₁ / SIMD < gr * gc := Nat.div_lt_of_lt_mul (by unfold SIMD at ht₁ ⊢; omega)
+  have hs₂ : t₂ / SIMD < gr * gc := Nat.div_lt_of_lt_mul (by unfold SIMD at ht₂ ⊢; omega)
+  have hsr₁ : t₁ / SIMD / gc < gr := Nat.div_lt_of_lt_mul (by rw [Nat.mul_comm]; exact hs₁)
+  have hsr₂ : t₂ / SIMD / gc < gr := Nat.div_lt_of_lt_mul (by rw [Nat.mul_comm]; exact hs₂)
+  have hsc₁ : t₁ / SIMD % gc < gc := Nat.mod_lt _ hgc
+  have hsc₂ : t₂ / SIMD % gc < gc := Nat.mod_lt _ hgc
+  have hbr' : t₁ / SIMD / gc + kr₁ * gr = t₂ / SIMD / gc + kr₂ * gr := by
+    rw [Nat.mul_comm kr₁ gr, Nat.mul_comm kr₂ gr]; exact hbr
+  have hbc' : t₁ / SIMD % gc + kc₁ * gc = t₂ / SIMD % gc + kc₂ * gc := by
+    rw [Nat.mul_comm kc₁ gc, Nat.mul_comm kc₂ gc]; exact hbc
+  obtain ⟨hsr, hkr⟩ := div_mod_unique hsr₁ hsr₂ hbr'
+  obtain ⟨hsc, hkc⟩ := div_mod_unique hsc₁ hsc₂ hbc'
+  have hs : t₁ / SIMD = t₂ / SIMD := by
+    rw [← Nat.div_add_mod (t₁ / SIMD) gc, ← Nat.div_add_mod (t₂ / SIMD) gc, hsr, hsc]
+  have ht : t₁ = t₂ := by
+    rw [← Nat.div_add_mod t₁ SIMD, ← Nat.div_add_mod t₂ SIMD, hs, hlane]
+  exact ⟨ht, hkr, hkc, hdr, hdc⟩
+
 /-! ## Tensor slice layout preservation and element-pointer soundness -/
 
 /-- Element-wise coordinate addition (`offs + idx`). -/
