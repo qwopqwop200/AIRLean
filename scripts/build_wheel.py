@@ -304,9 +304,23 @@ def rewrite_readme_for_pypi(text: str, ref: str) -> str:
     out_lines: list[str] = []
     in_fence: str | None = None
     mermaid_buf: list[str] | None = None
+    pypi_img_active = False
     for line in text.splitlines():
         stripped = line.lstrip()
         if in_fence is None:
+            if pypi_img_active:
+                if stripped.strip() == "<!-- /pypi-img -->":
+                    pypi_img_active = False
+                continue
+            pm = re.match(r"^<!--\s*pypi-img:\s*(.+?)\s*\|\s*(\S+?)(?:\s*\|\s*(\d+))?\s*-->$", stripped.strip())
+            if pm:
+                alt, img_path, width = pm.group(1), pm.group(2), pm.group(3)
+                w_attr = f' width="{width}"' if width else ""
+                out_lines.append('<p align="center">')
+                out_lines.append(f'  <img alt="{alt}" src="{_abs_raw(img_path)}"{w_attr}>')
+                out_lines.append("</p>")
+                pypi_img_active = True
+                continue
             m = re.match(r"^(`{3,}|~{3,})(.*)$", stripped)
             if m:
                 in_fence = m.group(1)
