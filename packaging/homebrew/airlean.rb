@@ -1,12 +1,12 @@
 # Homebrew formula for AIRLean (Apple silicon macOS 15+ prebuilt wheel with Lean 4 deciders).
 # Update URL and SHA-256 for a release with:
 #   python3 scripts/update_homebrew_formula.py \
-#     --version 1.2.0 \
-#     --wheel-path dist/airlean-1.2.0-py3-none-macosx_15_0_arm64.whl
+#     --version 1.2.1 \
+#     --wheel-path dist/airlean-1.2.1-py3-none-macosx_15_0_arm64.whl
 class Airlean < Formula
   desc "Bug finder for Apple Metal GPU compute kernels with Lean 4 AIR evaluator"
   homepage "https://github.com/qwopqwop200/AIRLean"
-  url "https://github.com/qwopqwop200/AIRLean/releases/download/v1.2.0/airlean-1.2.0-py3-none-macosx_15_0_arm64.whl",
+  url "https://github.com/qwopqwop200/AIRLean/releases/download/v1.2.1/airlean-1.2.1-py3-none-macosx_15_0_arm64.whl",
       using: :nounzip
   # Placeholder SHA-256 — stamp from the built release wheel via scripts/update_homebrew_formula.py
   sha256 "0000000000000000000000000000000000000000000000000000000000000000"
