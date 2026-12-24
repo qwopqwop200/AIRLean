@@ -1,4 +1,5 @@
 import AIRLean.Symb.Search
+import AIRLean.Rec.Sha256
 
 /-!
 # Stage C's symbolic-size mode (`airlean/symb/check.py` `check_symbolic_sizes`)
@@ -333,9 +334,16 @@ def findingKey (f : Json) : String × Nat :=
 
 def isDefinite (f : Json) : Bool := (f.getObjValAs? String "tier").toOption == some "definite"
 
+/-- SHA-256 hex digest of the symbolic-sizes host launch-contract (`pre`), or `none` when absent. -/
+def preSha256 (pre : Option String) : Option String :=
+  pre.map fun text => AIRLean.Rec.Sha256.hex (AIRLean.Rec.Sha256.hash text.toUTF8)
+
 /-- `check.check_symbolic_sizes`. -/
 def checkSymbolicSizes (inp : Input) (o : SOpts) (so : SizeOpts) (reload : Reload) : IO Json := do
   let t0 ← IO.monoMsNow
+  let preDigestJson : Json := match preSha256 so.pre with
+    | some h => Json.str h
+    | none => Json.null
   let mut r : SizeRun := { tab := {}, cadical := inp.cadical }
   let (V, r') := r.tm (so.sym.mapM fun (n, _) => var n 64)
   r := r'
@@ -354,7 +362,9 @@ def checkSymbolicSizes (inp : Input) (o : SOpts) (so : SizeOpts) (reload : Reloa
   r := r'
   if let some #[] := shapes then
     return Json.mkObj [("status", "ok"), ("mode", "symbolic-sizes"), ("verdict", "incomplete"),
-      ("stats", Json.mkObj [("incomplete_reasons", Json.mkObj [("precondition unsat", (1 : Nat))])]),
+      ("pre_sha256", preDigestJson),
+      ("stats", Json.mkObj [("incomplete_reasons", Json.mkObj [("precondition unsat", (1 : Nat))]),
+        ("pre_sha256", preDigestJson)]),
       ("findings", Json.arr #[])]
   let specs := match shapes with
     | some vs => vs.map fun v => { spec with fixed := v }
@@ -420,7 +430,10 @@ def checkSymbolicSizes (inp : Input) (o : SOpts) (so : SizeOpts) (reload : Reloa
     match best.findIdx? (·.1 == k) with
     | none => best := best.push (k, f)
     | some i => if !isDefinite best[i]!.2 && isDefinite f then best := best.set! i (k, f)
-  let fsOut := best.map (·.2)
+  let fsOut := best.map fun (_, f) =>
+    match f with
+    | .obj _ => f.setObjVal! "pre_sha256" preDigestJson
+    | _ => f
   let verdict := if fsOut.any isDefinite then "violation-confirmed"
     else if inc.isEmpty && ncand == 0 && explored == specs.size then "safe-for-this-launch"
     else "incomplete"
@@ -429,10 +442,12 @@ def checkSymbolicSizes (inp : Input) (o : SOpts) (so : SizeOpts) (reload : Reloa
   st := st ++ [("incomplete_reasons", countsJson inc),
     ("launch_shapes", if shapes.isSome then (specs.size : Json) else Json.null),
     ("shapes_explored", (explored : Json)), ("candidates", (ncand : Json)),
+    ("pre_sha256", preDigestJson),
     ("elapsed_s", roundMs (t1 - t0))]
   let runs := (← confRef.get).concreteRuns
   if runs > 0 then st := st ++ [("confirm:concrete-runs", (runs : Json))]
   return Json.mkObj [("status", "ok"), ("mode", "symbolic-sizes"), ("verdict", verdict),
+    ("pre_sha256", preDigestJson),
     ("stats", Json.mkObj st), ("findings", Json.arr fsOut)]
 
 end AIRLean.Symb.Search

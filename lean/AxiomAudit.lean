@@ -1330,3 +1330,42 @@ end AxiomAudit
   AIRLean.Fuzz.elemLibBound_exp_ge_base
   AIRLean.Fuzz.elemLibBound_gelu_ge_mag
   AIRLean.Fuzz.elemLibBound_mono_z
+  AIRLean.Check.Replay.aliasPtr_view
+  AIRLean.Check.Replay.aliasLoc_neg_off
+  AIRLean.Check.Replay.aliasPtr_neg_off_oob
+  AIRLean.Check.Replay.heapAlias_shared_byte
+  AIRLean.Check.Replay.memcpyStrictOps_memmove
+  AIRLean.Check.Replay.memcpyStrictOps_overlap_err
+  AIRLean.Sem.Concrete.memcpyChecked_overlap_err
+  AIRLean.Sem.Concrete.memcpyChecked_disjoint
+  AIRLean.Sem.GroupEval.memcpyLocOverlap_disjoint
+  AIRLean.Sem.GroupEval.checkMemcpyOverlap_memmove_ok
+  AIRLean.Sem.GroupEval.checkMemcpyOverlap_zero_ok
+  AIRLean.Sem.FinderSoundFnext.memcpyOverlapFnd_fndOK
+  AIRLean.Sem.TensorProof.sliceBase_preserves_alloc_window
+  AIRLean.Sem.TensorProof.sliceBaseOk_rejects_wrap
+  AIRLean.Sem.TensorProof.sliceBaseOk_rejects_slot_escape
+  AIRLean.Sem.TensorProof.sliceBaseOk_in_window
+  AIRLean.Verdict.Assumptions.registry_count
+  AIRLean.Verdict.Trust.citedTheorems_nodup
+  AIRLean.Verdict.Trust.defaultTriggerState_unknown_unregistered
+  AIRLean.Verdict.Trust.refineTriggerStates_ids
+  AIRLean.Verdict.Trust.refineOne_atomicsFree_notApplicable
+  AIRLean.Verdict.Trust.refineOne_preserves_triggered
+  AIRLean.Verdict.Trust.refineTriggerStates_preserves_triggered
+  AIRLean.Verdict.Trust.forFinding_theorems_in_cited
+  AIRLean.Verdict.Trust.forFinding_symb_sizes_has_host_contract
+  AIRLean.Verdict.Trust.forFinding_sem_has_replay
+  AIRLean.Verdict.ProfileMonotone.ProfileLe.refl
+  AIRLean.Verdict.ProfileMonotone.ProfileLe.trans
+  AIRLean.Verdict.ProfileMonotone.profile_supports_monotone
+  AIRLean.Verdict.ProfileMonotone.profile_monotone
+  AIRLean.Verdict.ProfileMonotone.untested_profile_caps_measured
+  AIRLean.Verdict.ProfileMonotone.untested_le_any_profile
+  AIRLean.Verdict.ProfileMonotone.empty_profile_rejects_measured
+  AIRLean.Verdict.ProfileMonotone.empty_profile_caps_measured
+  AIRLean.Verdict.ProfileMonotone.testedProfiles_wellFormed
+  AIRLean.Verdict.ProfileMonotone.verified_nax_layout_implies_tensorNax
+  AIRLean.Rec.Cert.metallibBitcodeRequiredOk_v2_missing
+  AIRLean.Verdict.Seal.record_mismatch_nonce_rejected
+  AIRLean.Verdict.Seal.record_mismatch_dispatchKey_rejected

@@ -1,0 +1,392 @@
+# Curated headline soundness statement contracts for AIRLean.
+#
+# Checked mechanically by `lean/StatementsAudit.lean` (`cd lean && lake env lean StatementsAudit.lean`)
+# and cross-checked by `tests/lean/test_audit27_tcb_audit_seal.py`.
+#
+# Every theorem listed below must:
+#   1. Exist in the compiled `AIRLean` environment as a `.thmInfo` in `Prop`.
+#   2. Depend exclusively on the standard three axioms (`propext`, `Classical.choice`, `Quot.sound`).
+#   3. Have a non-trivial conclusion (never `True`, never reflexive `x = x`).
+#   4. Carry zero vacuous/contradictory hypotheses (`False`, `¬ True`, `true = false`, `false = true`,
+#      `x ≠ x`, or direct `P` / `¬ P` pairs) and never trivially restate a hypothesis.
+
+[meta]
+schema_version = 1
+audit_file = "lean/StatementsAudit.lean"
+allowed_axioms = ["propext", "Classical.choice", "Quot.sound"]
+default_forbidden_hypotheses = ["False", "Not True", "true = false", "false = true", "x ≠ x"]
+forbidden_conclusions = ["True", "x = x"]
+
+# ---------------------------------------------------------------------------
+# Verdict & Seal Soundness
+# ---------------------------------------------------------------------------
+
+[[theorem]]
+name = "AIRLean.Verdict.decide_confirmed"
+module = "AIRLean.Verdict.Guards"
+category = "verdict"
+required_conclusion = "CONFIRMED verdict satisfies guard invariants"
+
+[[theorem]]
+name = "AIRLean.Verdict.violation_rule"
+module = "AIRLean.Verdict.Guards"
+category = "verdict"
+required_conclusion = "Every violation maps to a named verdict rule"
+
+[[theorem]]
+name = "AIRLean.Verdict.hwGate_tested"
+module = "AIRLean.Verdict.Guards"
+category = "verdict"
+required_conclusion = "Tested hardware profile preserves measured tier"
+
+[[theorem]]
+name = "AIRLean.Verdict.hwGate_untested_measured"
+module = "AIRLean.Verdict.Guards"
+category = "verdict"
+required_conclusion = "Untested hardware caps measured rules at SUSPECT"
+
+[[theorem]]
+name = "AIRLean.Verdict.StageD.found_confirmed"
+module = "AIRLean.Verdict.StageD"
+category = "verdict"
+required_conclusion = "Stage D CONFIRMED finding witnesses an exact discrepancy"
+
+[[theorem]]
+name = "AIRLean.Verdict.triage_confirmed"
+module = "AIRLean.Verdict.Guards"
+category = "verdict"
+required_conclusion = "Triage promotion to CONFIRMED requires verified observation"
+
+[[theorem]]
+name = "AIRLean.Verdict.Lint.findings_sound"
+module = "AIRLean.Verdict.Lint"
+category = "verdict"
+required_conclusion = "Every emitted lint finding satisfies the semantic lint predicate"
+
+[[theorem]]
+name = "AIRLean.Verdict.Seal.verifySeals_ok"
+module = "AIRLean.Verdict.Seal"
+category = "verdict"
+required_conclusion = "Every strong claim is witnessed by a matching authorized Lean seal record"
+
+[[theorem]]
+name = "AIRLean.Verdict.Seal.verifySeals_empty_rejects"
+module = "AIRLean.Verdict.Seal"
+category = "verdict"
+required_conclusion = "Empty seal log rejects any report containing a strong claim"
+
+[[theorem]]
+name = "AIRLean.Verdict.Seal.verifySeals_confirmed_needs_confirmed"
+module = "AIRLean.Verdict.Seal"
+category = "verdict"
+required_conclusion = "CONFIRMED claim requires a CONFIRMED seal record"
+
+# ---------------------------------------------------------------------------
+# Check.Replay Soundness
+# ---------------------------------------------------------------------------
+
+[[theorem]]
+name = "AIRLean.Check.Replay.judge_confirmed"
+module = "AIRLean.Check.Replay"
+category = "replay"
+required_conclusion = "Confirmed fault replay witnesses an actual evaluator fault"
+
+[[theorem]]
+name = "AIRLean.Check.Replay.judgeRace_confirmed"
+module = "AIRLean.Check.Replay"
+category = "replay"
+required_conclusion = "Confirmed race replay witnesses a conflicting unordered access pair"
+
+[[theorem]]
+name = "AIRLean.Check.Replay.judgeRaceScoped_confirmed"
+module = "AIRLean.Check.Replay"
+category = "replay"
+required_conclusion = "Confirmed scoped race replay witnesses a scope-unordered conflict"
+
+[[theorem]]
+name = "AIRLean.Check.Replay.judgeRaceSync_confirmed"
+module = "AIRLean.Check.Replay"
+category = "replay"
+required_conclusion = "Confirmed sync-race replay witnesses a conflict not ordered by sync HB"
+
+[[theorem]]
+name = "AIRLean.Check.Replay.judgeBarrier_confirmed"
+module = "AIRLean.Check.Replay"
+category = "replay"
+required_conclusion = "Confirmed barrier divergence replay witnesses divergent barrier reach"
+
+[[theorem]]
+name = "AIRLean.Check.Replay.judgeSimdBarrier_confirmed"
+module = "AIRLean.Check.Replay"
+category = "replay"
+required_conclusion = "Confirmed SIMD barrier divergence replay witnesses divergent SIMD reach"
+
+[[theorem]]
+name = "AIRLean.Check.Replay.judgeTexRace_confirmed"
+module = "AIRLean.Check.Replay"
+category = "replay"
+required_conclusion = "Confirmed texture race replay witnesses unordered conflicting texel access"
+
+[[theorem]]
+name = "AIRLean.Check.Replay.judgeMisaligned_confirmed"
+module = "AIRLean.Check.Replay"
+category = "replay"
+required_conclusion = "Confirmed misaligned replay witnesses an unaligned memory access"
+
+[[theorem]]
+name = "AIRLean.Check.Replay.judgeTensorScope_confirmed"
+module = "AIRLean.Check.Replay"
+category = "replay"
+required_conclusion = "Confirmed tensor-op scope replay witnesses scope/launch mismatch"
+
+[[theorem]]
+name = "AIRLean.Check.Replay.judgeTensorUniform_confirmed"
+module = "AIRLean.Check.Replay"
+category = "replay"
+required_conclusion = "Confirmed tensor-op uniform replay witnesses non-uniform tensor call"
+
+[[theorem]]
+name = "AIRLean.Check.Replay.judgeStale_confirmed"
+module = "AIRLean.Check.Replay"
+category = "replay"
+required_conclusion = "Confirmed stale-tensor replay witnesses slack-dependent output divergence"
+
+[[theorem]]
+name = "AIRLean.Check.Replay.judgeNonResident_confirmed"
+module = "AIRLean.Check.Replay"
+category = "replay"
+required_conclusion = "Confirmed non-resident replay witnesses access to a non-resident resource"
+
+[[theorem]]
+name = "AIRLean.Check.Replay.proveCycleReplay_confirmed"
+module = "AIRLean.Check.Replay"
+category = "replay"
+required_conclusion = "Confirmed infinite-loop replay witnesses a non-terminating cycle"
+
+# ---------------------------------------------------------------------------
+# Check.Race & Check.SyncRace Soundness
+# ---------------------------------------------------------------------------
+
+[[theorem]]
+name = "AIRLean.Check.Race.judge_confirmed"
+module = "AIRLean.Check.Race"
+category = "race"
+required_conclusion = "Confirmed race judge implies an unordered conflicting access pair"
+
+[[theorem]]
+name = "AIRLean.Check.Race.judgeScoped_confirmed"
+module = "AIRLean.Check.Race"
+category = "race"
+required_conclusion = "Confirmed scoped race judge implies a scoped-unordered conflict"
+
+[[theorem]]
+name = "AIRLean.Check.Race.racy_unordered"
+module = "AIRLean.Check.Race"
+category = "race"
+required_conclusion = "Racy pair is unordered in happens-before"
+
+[[theorem]]
+name = "AIRLean.Check.SyncRace.judgeSync_confirmed"
+module = "AIRLean.Check.SyncRace"
+category = "sync_race"
+required_conclusion = "Confirmed sync-race judge implies a real sync-unordered race"
+
+[[theorem]]
+name = "AIRLean.Check.SyncRace.judgeSync_sound"
+module = "AIRLean.Check.SyncRace"
+category = "sync_race"
+required_conclusion = "Sync-race judge soundness against over-approximated happens-before"
+
+[[theorem]]
+name = "AIRLean.Check.SyncRace.checkCutB_sound"
+module = "AIRLean.Check.SyncRace"
+category = "sync_race"
+required_conclusion = "Cut check soundness for release/acquire synchronization"
+
+# ---------------------------------------------------------------------------
+# ApiRules Soundness
+# ---------------------------------------------------------------------------
+
+[[theorem]]
+name = "AIRLean.ApiRules.definite_sound"
+module = "AIRLean.ApiRules"
+category = "api"
+required_conclusion = "DEFINITE Metal API UAF verdict implies an actual lifetime violation"
+
+[[theorem]]
+name = "AIRLean.ApiRules.concurrent_sound"
+module = "AIRLean.ApiRules"
+category = "api"
+required_conclusion = "Concurrent encoder race verdict implies unordered conflicting ops"
+
+[[theorem]]
+name = "AIRLean.ApiRules.uafRows_sound"
+module = "AIRLean.ApiRules"
+category = "api"
+required_conclusion = "Every emitted UAF row satisfies the API lifetime violation predicate"
+
+[[theorem]]
+name = "AIRLean.ApiRules.validationRows_sound"
+module = "AIRLean.ApiRules"
+category = "api"
+required_conclusion = "Every emitted API validation row corresponds to a classified message"
+
+[[theorem]]
+name = "AIRLean.ApiRules.aliasable_definite_requires_exact_overlap"
+module = "AIRLean.ApiRules"
+category = "api"
+required_conclusion = "DEFINITE makeAliasable finding requires exact heap overlap"
+
+# ---------------------------------------------------------------------------
+# Overflow Soundness
+# ---------------------------------------------------------------------------
+
+[[theorem]]
+name = "AIRLean.Overflow.run_sound"
+module = "AIRLean.Overflow"
+category = "overflow"
+required_conclusion = "Overflow evaluator run preserves exact modular/overflow semantics"
+
+[[theorem]]
+name = "AIRLean.Overflow.definite_sound"
+module = "AIRLean.Overflow"
+category = "overflow"
+required_conclusion = "DEFINITE 32-bit index overflow witnesses a real wraparound"
+
+[[theorem]]
+name = "AIRLean.Overflow.definiteWrap_guarded_sound"
+module = "AIRLean.Overflow"
+category = "overflow"
+required_conclusion = "Guarded definite wrap downgrades under guard and remains sound"
+
+# ---------------------------------------------------------------------------
+# Prove.Sound & Prove.EquivSound
+# ---------------------------------------------------------------------------
+
+[[theorem]]
+name = "AIRLean.Prove.prove_sound"
+module = "AIRLean.Prove.Sound"
+category = "prove"
+required_conclusion = "Proved specification holds for concrete threadgroup execution"
+
+[[theorem]]
+name = "AIRLean.Prove.prove_sound_sliced"
+module = "AIRLean.Prove.Sound"
+category = "prove"
+required_conclusion = "Sliced proof obligations imply full specification soundness"
+
+[[theorem]]
+name = "AIRLean.Prove.prove_sound_order_indep"
+module = "AIRLean.Prove.Sound"
+category = "prove"
+required_conclusion = "Proved kernel specification holds independently of threadgroup order"
+
+[[theorem]]
+name = "AIRLean.Prove.prove_sound_grid"
+module = "AIRLean.Prove.Sound"
+category = "prove"
+required_conclusion = "Grid-level proof soundness across all threadgroups"
+
+[[theorem]]
+name = "AIRLean.Prove.prove_sound_terminates_grid"
+module = "AIRLean.Prove.Sound"
+category = "prove"
+required_conclusion = "Grid-level proof soundness with termination guarantee"
+
+[[theorem]]
+name = "AIRLean.Prove.proveEquiv_sound"
+module = "AIRLean.Prove.EquivSound"
+category = "prove_equiv"
+required_conclusion = "Kernel equivalence proof implies concrete output equality"
+
+[[theorem]]
+name = "AIRLean.Prove.proveEquiv_sound_sliced"
+module = "AIRLean.Prove.EquivSound"
+category = "prove_equiv"
+required_conclusion = "Sliced kernel equivalence proof implies concrete output equality"
+
+# ---------------------------------------------------------------------------
+# Rec.DeciderCert & Rec.Cert Soundness
+# ---------------------------------------------------------------------------
+
+[[theorem]]
+name = "AIRLean.Rec.DeciderCert.checkFuzz_verified"
+module = "AIRLean.Rec.DeciderCert"
+category = "decider_cert"
+required_conclusion = "Verified fuzz decider certificate satisfies fuzz soundness"
+
+[[theorem]]
+name = "AIRLean.Rec.DeciderCert.checkFuzzWithSeal_sound"
+module = "AIRLean.Rec.DeciderCert"
+category = "decider_cert"
+required_conclusion = "Fuzz decider certificate seal is derived directly from verified Lean verdict"
+
+[[theorem]]
+name = "AIRLean.Rec.DeciderCert.checkObserved_verified"
+module = "AIRLean.Rec.DeciderCert"
+category = "decider_cert"
+required_conclusion = "Verified observed decider certificate satisfies observed verdict rules"
+
+[[theorem]]
+name = "AIRLean.Rec.DeciderCert.checkApiPure_verified"
+module = "AIRLean.Rec.DeciderCert"
+category = "decider_cert"
+required_conclusion = "Verified API decider certificate satisfies API rules"
+
+[[theorem]]
+name = "AIRLean.Rec.DeciderCert.checkHazard_verified"
+module = "AIRLean.Rec.DeciderCert"
+category = "decider_cert"
+required_conclusion = "Verified hazard decider certificate satisfies hazard rules"
+
+[[theorem]]
+name = "AIRLean.Rec.DeciderCert.checkOverflowPure_verified"
+module = "AIRLean.Rec.DeciderCert"
+category = "decider_cert"
+required_conclusion = "Verified overflow decider certificate satisfies overflow rules"
+
+[[theorem]]
+name = "AIRLean.Rec.Cert.inputBindingOk_sound"
+module = "AIRLean.Rec.Cert"
+category = "cert"
+required_conclusion = "Certificate input binding check pins index, buffer_id, and v2 length"
+
+[[theorem]]
+name = "AIRLean.Rec.Cert.tierFieldOk_v2_sound"
+module = "AIRLean.Rec.Cert"
+category = "cert"
+required_conclusion = "v2 certificate tier check accepts only DEFINITE or CONFIRMED"
+
+[[theorem]]
+name = "AIRLean.Rec.Cert.metallibBitcodeRequiredOk_v2_sound"
+module = "AIRLean.Rec.Cert"
+category = "cert"
+required_conclusion = "v2 metallib certificate check requires non-empty bitcode_sha256"
+
+# ---------------------------------------------------------------------------
+# Hazard, CmdOrder, Symb, Monitor Headline Soundness
+# ---------------------------------------------------------------------------
+
+[[theorem]]
+name = "AIRLean.HazardRules.race_definite"
+module = "AIRLean.HazardRules"
+category = "hazard"
+required_conclusion = "DEFINITE inter-dispatch race implies an unordered conflicting pair"
+
+[[theorem]]
+name = "AIRLean.CmdOrder.definite_sound"
+module = "AIRLean.CmdOrder"
+category = "hazard"
+required_conclusion = "DEFINITE command-order verdict implies absence of happens-before"
+
+[[theorem]]
+name = "AIRLean.Symb.SymEval.concrete_sound_of_check_opt"
+module = "AIRLean.Symb.SymEval"
+category = "symb"
+required_conclusion = "Optimized symbolic check implies concrete semantic validity"
+
+[[theorem]]
+name = "AIRLean.Sem.Monitor.finding_definite_holds"
+module = "AIRLean.Sem.Monitor"
+category = "monitor"
+required_conclusion = "DEFINITE taint monitor finding is independent of unknown/tainted values"

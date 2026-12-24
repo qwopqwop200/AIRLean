@@ -144,7 +144,7 @@ def sel1 (c : SV) (x y : SV) (t : Ty) : EM (Option SV) := sel1Aux 1024 c x y t
 /-! ## Path merging (`ops.try_merge`) -/
 
 def PURE_CALL_PREFIXES : List String :=
-  ["llvm.memset", "llvm.memcpy", "llvm.memmove", "llvm.assume", "air.atomic", "airlean.",
+  ["llvm.memset", "llvm.memcpy", "llvm.memmove", "llvm.lifetime", "llvm.assume", "air.atomic", "airlean.",
    "air.wg.barrier", "air.simdgroup_matrix", "air.store", "air.load"]
 
 def isPureOp : IR.Op → Bool
@@ -159,6 +159,7 @@ def guardOf (pc : Array Tm) (baseLen : Nat) : EM Tm := do
 def mergeMem (mems : Array AMem) (guards : Array Tm) (guardDds : Array Bool) : EM AMem := do
   let m0 := mems[0]!
   if mems.size == 1 then return m0
+  if !mems.all (·.live == m0.live) then throw .noMerge
   let L ← ctxL
   let mut out := { m0 with cells := {} }
   let mut offs : Array Int := #[]
@@ -969,7 +970,12 @@ private def stepAux (fuel : Nat) (ins : Instr) : EM Bool := do
         | none => pure none
       let st ← getSt
       let fr := st.frames.back!
-      modSt fun s => { s with frames := s.frames.pop }
+      modSt fun s =>
+        let mem := fr.allocs.foldl (fun m uid =>
+          match m.get? uid with
+          | some am => m.insert uid { am with live := false, cells := {}, fills := #[] }
+          | none => m) s.mem
+        { s with frames := s.frames.pop, mem }
       if (← getSt).frames.isEmpty then
         stat "paths-completed"
         return true
@@ -1102,6 +1108,7 @@ private def stepAux (fuel : Nat) (ins : Instr) : EM Bool := do
       let fname := (← read).fis[st.frames.back!.fi]!.fn.name
       modSt fun s => { s with nextUid := s.nextUid + 1,
                               mem := s.mem.insert uid { size := sz, name := s!"alloca %{res} ({tyStr aty}) in {fname}" } }
+      modFrame fun fr => { fr with allocs := fr.allocs.push uid }
       setReg res (.p uid (.i 0), #[])
       return false
     | .atomicrmw _ ptr v _ =>

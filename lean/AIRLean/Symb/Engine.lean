@@ -85,6 +85,7 @@ structure Frame where
   regs : Std.HashMap String (SV × Poi)
   retDst : Option String
   iters : Std.HashMap (Nat × Nat) Nat := {}
+  allocs : Array Nat := #[]
   deriving Inhabited
 
 /-- A leaf cell; `stamp` stands for the Python tuple's identity (`_merge_mem` compares cells
@@ -103,6 +104,7 @@ structure AMem where
   cells : Std.HashMap Int Cell := {}
   fills : Array (Int × Int × Nat) := #[]
   name : String
+  live : Bool := true
   deriving Inhabited
 
 def AMem.cut (m : AMem) (lo hi : Int) : AMem := Id.run do
@@ -1184,6 +1186,11 @@ def access (pv : SV) (pp : Poi) (n : SV) (write : Bool) (line : Nat) : EM Unit :
   if uid == 0 then
     check kind line .t false "access through null pointer" (some "null pointer")
     return
+  if let some m := (← getSt).mem.get? uid then
+    if !m.live then
+      let dmsg := s!"{if write then "write" else "read"} of {match n with | .i k => toString k | _ => "?"} bytes of dead {m.name}"
+      check "dead-object" line .t false dmsg (some m.name)
+      return
   let name ← regionName uid
   let size ← sizeOf uid
   let msg := s!"{if write then "write" else "read"} of {match n with | .i k => toString k | _ => "?"} bytes outside {name}"
@@ -1431,6 +1438,7 @@ def amemStore (m : AMem) (off : SV) (t : Ty) (v : SV) (p : Poi) (align : Option 
 def storeValue (pv : SV) (t : Ty) (v : SV) (p : Poi) (align : Option Nat) : EM Unit := do
   let .p uid off := pv | return
   let some m := (← getSt).mem.get? uid | return
+  if !m.live then return
   let m ← amemStore m off t v p align
   modSt fun s => { s with mem := s.mem.insert uid m }
 

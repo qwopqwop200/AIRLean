@@ -587,6 +587,24 @@ def constWriteFnd (ctx : ThreadCtx) (line : Nat) (pa : Path) (a : Sh) (q : Ptr) 
     Except String Fnd :=
   (accessFnd ctx "oob-write" line pa a q n).map fun f => { f with rule := "constant-write" }
 
+/-- `llvm.memcpy` with overlapping source and destination ranges on the same canonical allocation
+is immediate UB (LLVM LangRef `llvm.memcpy`). DEFINITE only on an untainted path when both
+addresses and length are exact and non-poison-like. -/
+def memcpyOverlapFnd (ctx : ThreadCtx) (line : Nat) (pa : Path) (sd ss sn : Sh) : Fnd :=
+  let j := (sd.join ss).join sn
+  let exact := !pa.high && j.isExact && j.bad.isNone
+  { kind := "memcpy-overlap", line, tg := ctx.tg, lid := ctx.lid, rule := "poison-use",
+    definite := exact, useWhat := "overlapping llvm.memcpy", useLine := line, originLine := line }
+
+/-- Whether `name` is an `llvm.memcpy` whose canonicalized `(dst, src)` ranges overlap on a
+non-null allocation (`llvm.memmove` always returns `false`). -/
+def isOverlappingMemcpy (c : Cfg) (name : String) (args : Array Val) : Bool :=
+  if !name.startsWith "llvm.memcpy" then false
+  else match args[0]?.map c.home, args[1]?.map c.home, GroupEval.natArg args[2]? with
+    | some (.ptr _ qd), some (.ptr _ qs), some n =>
+      Concrete.rangesOverlap qd.alloc qd.off qs.alloc qs.off n
+    | _, _, _ => false
+
 /-- The interpreter's `WILD` address (`state.WILD`), as a raw pointer. -/
 def wild : Int := -2 ^ 63
 
@@ -2258,6 +2276,11 @@ def fnextCall (nextF go : FT → MemShs → Acc → Res) (ft : FT) (ins : PI) (e
         | .ok x => go (answer ft none) ms { fs with fs := fs.fs.push x }
         | .error why => fail why ms fs
       | _, _ => fail s!"{name} destination at line {line}" ms fs
+    else if isOverlappingMemcpy c name args then
+      let opnds := match ins.op with | .ext _ _ as => as | _ => #[]
+      let sa (i : Nat) : Sh := (shOf ft.sh.regs (opnds.getD i (.const unset))).summary
+      let x := memcpyOverlapFnd ft.g.t.ctx line ft.sh.path (sa 0) (sa 1) (sa 2)
+      go (answer ft none) ms { fs with fs := fs.fs.push x }
     else match memWrites c ft ins args ms true with
       | .ok ms =>
         let opnds := match ins.op with | .ext _ _ as => as | _ => #[]
@@ -2585,6 +2608,9 @@ def fnextGoTail (nextF go : FT → MemShs → Acc → Res) (ft : FT) (ins : PI)
                                      lid := t'.ctx.lid, rule := "", definite := false } }
       let ft := { ft with g := { ft.g with t := t', pm }, sh := sh' }
       let args := as.map (fetch t'.regs)
+      let fs := if !isOverlappingMemcpy c name args then fs else
+        let sa (i : Nat) : Sh := (shOf sh'.regs (as.getD i (.const unset))).summary
+        { fs with fs := fs.fs.push (memcpyOverlapFnd t'.ctx ins.line sh'.path (sa 0) (sa 1) (sa 2)) }
       match memWrites c ft ins args ms false with
       | .ok ms => go ft ms (nanCopy fs ins args)
       | .error why => fail why ms fs

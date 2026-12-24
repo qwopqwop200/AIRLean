@@ -673,4 +673,182 @@ theorem slice_oob_witness :
       intro ⟨hlt, _⟩
       omega
 
+/-! ## 64-bit pointer-window and `Ptr.ofAddr` slot preservation (`P0-11a`) -/
+
+private theorem ofAddr_alloc_of_lt {n : Nat} (hn : n < 2 ^ 64) :
+    (Ptr.ofAddr (UInt64.ofNat n)).alloc = if n / 2 ^ 40 < firstId then 0 else n / 2 ^ 40 := by
+  unfold Ptr.ofAddr
+  dsimp only
+  have hx : (UInt64.ofNat n).toNat = n := by
+    rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt hn]
+  have hu : ((UInt64.ofNat n) >>> 40).toNat = n / 2 ^ 40 := by
+    simp [UInt64.toNat_shiftRight, hx, Nat.shiftRight_eq_div_pow]
+  rw [hu]
+  split <;> rfl
+
+private theorem ofAddr_off_tracked {n : Nat} (hn : n < 2 ^ 64) (hge : firstId ≤ n / 2 ^ 40) :
+    (Ptr.ofAddr (UInt64.ofNat n)).off = (n : Int) - (((n / 2 ^ 40 : Nat) : Int) * 2 ^ 40 + 2 ^ 39) := by
+  unfold Ptr.ofAddr
+  dsimp only
+  have hx : (UInt64.ofNat n).toNat = n := by
+    rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt hn]
+  have hu : ((UInt64.ofNat n) >>> 40).toNat = n / 2 ^ 40 := by
+    simp [UInt64.toNat_shiftRight, hx, Nat.shiftRight_eq_div_pow]
+  rw [hu, ite_eq_right (by omega), hx]
+
+/-- **Pointer-window & slot-preservation soundness (`P0-11a`)**: whenever `sliceBaseOk oldBase newBase`
+accepts a slice base shift, both coordinates stay within `[0, 2^64)`, `Ptr.ofAddr` preserves the
+exact allocation ID (never escaping across a `2^40` slot boundary or wrapping mod `2^64` into
+`alloc = 0` or an adjacent buffer), and for any tracked allocation (`alloc ≥ firstId`), the shifted
+offset equals `oldPtr.off + (newBase - oldBase)` strictly inside `[-2^39, 2^39)`. -/
+theorem sliceBase_preserves_alloc_window {oldBase newBase : Int}
+    (h : sliceBaseOk oldBase newBase = true) :
+    (0 ≤ oldBase ∧ oldBase < 2 ^ 64) ∧
+    (0 ≤ newBase ∧ newBase < 2 ^ 64) ∧
+    (Ptr.ofAddr (UInt64.ofNat newBase.toNat)).alloc =
+      (Ptr.ofAddr (UInt64.ofNat oldBase.toNat)).alloc ∧
+    (firstId ≤ (Ptr.ofAddr (UInt64.ofNat oldBase.toNat)).alloc →
+      (Ptr.ofAddr (UInt64.ofNat newBase.toNat)).off =
+        (Ptr.ofAddr (UInt64.ofNat oldBase.toNat)).off + (newBase - oldBase) ∧
+      -(2 ^ 39 : Int) ≤ (Ptr.ofAddr (UInt64.ofNat newBase.toNat)).off ∧
+      (Ptr.ofAddr (UInt64.ofNat newBase.toNat)).off < 2 ^ 39) := by
+  unfold sliceBaseOk at h
+  split at h
+  · cases h
+  · rename_i hbounds
+    dsimp only at h
+    simp only [Bool.or_eq_true, decide_eq_true_eq, not_or] at hbounds
+    obtain ⟨⟨⟨ho0, ho64⟩, hn0⟩, hn64⟩ := hbounds
+    have ho0' : 0 ≤ oldBase := by omega
+    have ho64' : oldBase < 2 ^ 64 := by omega
+    have hn0' : 0 ≤ newBase := by omega
+    have hn64' : newBase < 2 ^ 64 := by omega
+    have hoNat : oldBase.toNat < 2 ^ 64 := by omega
+    have hnNat : newBase.toNat < 2 ^ 64 := by omega
+    have haOld := ofAddr_alloc_of_lt hoNat
+    have haNew := ofAddr_alloc_of_lt hnNat
+    refine ⟨⟨ho0', ho64'⟩, ⟨hn0', hn64'⟩, ?_, ?_⟩
+    · split at h
+      · exact beq_iff_eq.mp h
+      · rename_i hlt
+        have hlt' : (Ptr.ofAddr (UInt64.ofNat oldBase.toNat)).alloc < firstId := by omega
+        have hnewlt : (Ptr.ofAddr (UInt64.ofNat newBase.toNat)).alloc < firstId := by
+          simpa using h
+        rw [haOld] at hlt' ⊢
+        rw [haNew] at hnewlt ⊢
+        split at hlt' <;> split at hnewlt <;> simp_all
+    · intro hge
+      have heq : (Ptr.ofAddr (UInt64.ofNat newBase.toNat)).alloc =
+          (Ptr.ofAddr (UInt64.ofNat oldBase.toNat)).alloc := by
+        split at h
+        · exact beq_iff_eq.mp h
+        · omega
+      have hdivOld : firstId ≤ oldBase.toNat / 2 ^ 40 := by
+        rw [haOld] at hge
+        split at hge
+        · simp [firstId] at hge
+        · exact hge
+      have hdivNew : firstId ≤ newBase.toNat / 2 ^ 40 := by
+        rw [← heq] at hge
+        rw [haNew] at hge
+        split at hge
+        · simp [firstId] at hge
+        · exact hge
+      have hdivEq : newBase.toNat / 2 ^ 40 = oldBase.toNat / 2 ^ 40 := by
+        rw [haOld, haNew, ite_eq_right (by omega), ite_eq_right (by omega)] at heq
+        exact heq
+      rw [ofAddr_off_tracked hoNat hdivOld, ofAddr_off_tracked hnNat hdivNew, hdivEq]
+      have hmodNew : newBase.toNat % 2 ^ 40 < 2 ^ 40 := Nat.mod_lt _ (by decide)
+      have hdm : newBase.toNat = (newBase.toNat / 2 ^ 40) * 2 ^ 40 + newBase.toNat % 2 ^ 40 := by
+        have := Nat.div_add_mod newBase.toNat (2 ^ 40)
+        omega
+      rw [hdivEq] at hdm
+      refine ⟨by omega, by omega, by omega⟩
+
+/-- `sliceBaseOk` rejects any 64-bit underflow or overflow (`newBase < 0` or `newBase ≥ 2^64`). -/
+theorem sliceBaseOk_rejects_wrap {oldBase newBase : Int}
+    (hw : newBase < 0 ∨ newBase ≥ 2 ^ 64) :
+    sliceBaseOk oldBase newBase = false := by
+  unfold sliceBaseOk
+  have hc : (oldBase < 0 || oldBase ≥ 2 ^ 64 || newBase < 0 || newBase ≥ 2 ^ 64) = true := by
+    simp only [Bool.or_eq_true, decide_eq_true_eq]
+    omega
+  rw [ite_eq_left hc]
+
+/-- `sliceBaseOk` rejects any tracked-allocation shift that crosses a `2^40` slot boundary. -/
+theorem sliceBaseOk_rejects_slot_escape {oldBase newBase : Int}
+    (ho0 : 0 ≤ oldBase) (ho64 : oldBase < 2 ^ 64)
+    (hn0 : 0 ≤ newBase) (hn64 : newBase < 2 ^ 64)
+    (htrk : firstId ≤ oldBase.toNat / 2 ^ 40)
+    (hesc : newBase.toNat / 2 ^ 40 ≠ oldBase.toNat / 2 ^ 40) :
+    sliceBaseOk oldBase newBase = false := by
+  unfold sliceBaseOk
+  have hnb : ¬ (oldBase < 0 || oldBase ≥ 2 ^ 64 || newBase < 0 || newBase ≥ 2 ^ 64) = true := by
+    simp only [Bool.or_eq_true, decide_eq_true_eq]
+    omega
+  rw [ite_eq_right hnb]
+  dsimp only
+  have haOld := ofAddr_alloc_of_lt (n := oldBase.toNat) (by omega)
+  have haNew := ofAddr_alloc_of_lt (n := newBase.toNat) (by omega)
+  rw [ite_eq_right (by omega)] at haOld
+  rw [haOld, ite_eq_left htrk, haNew]
+  split
+  · simp [firstId] at htrk ⊢; omega
+  · simp [hesc]
+
+/-- Any tracked-buffer slice shift whose resulting offset stays inside `[-2^39, 2^39)` (including
+valid empty boundary slices where `oi ≥ ext[i]` and `ei ≤ 0`) passes `sliceBaseOk` and decodes via
+`Ptr.ofAddr` to the exact shifted pointer inside the same allocation. -/
+theorem sliceBaseOk_in_window {p : Ptr} {a : UInt64} {delta : Int}
+    (ht : p.toAddr? = some a) (htrk : firstId ≤ p.alloc)
+    (hlo : -(2 ^ 39 : Int) ≤ p.off + delta) (hhi : p.off + delta < 2 ^ 39) :
+    sliceBaseOk (a.toNat : Int) ((a.toNat : Int) + delta) = true ∧
+      Ptr.ofAddr (UInt64.ofNat ((a.toNat : Int) + delta).toNat) = ⟨p.alloc, p.off + delta⟩ := by
+  obtain ⟨u, off⟩ := p
+  unfold Ptr.toAddr? at ht
+  dsimp only at ht htrk hlo hhi ⊢
+  have hu0 : u ≠ 0 := by simp [firstId] at htrk; omega
+  rw [ite_eq_right hu0] at ht
+  split at ht
+  · rename_i hwin
+    obtain ⟨_, hu24, hoffLo, hoffHi⟩ := hwin
+    cases ht
+    have haNat : (UInt64.ofNat (u * 2 ^ 40 + (2 ^ 39 + off).toNat)).toNat =
+        u * 2 ^ 40 + (2 ^ 39 + off).toNat := by
+      rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]
+    have hnewVal : ((u * 2 ^ 40 + (2 ^ 39 + off).toNat : Nat) : Int) + delta =
+        ((u * 2 ^ 40 + (2 ^ 39 + (off + delta)).toNat : Nat) : Int) := by
+      omega
+    have hnewPtr : (⟨u, off + delta⟩ : Ptr).toAddr? =
+        some (UInt64.ofNat (u * 2 ^ 40 + (2 ^ 39 + (off + delta)).toNat)) := by
+      unfold Ptr.toAddr?
+      rw [ite_eq_right hu0, ite_eq_left ⟨htrk, hu24, hlo, hhi⟩]
+    have hofOld : Ptr.ofAddr (UInt64.ofNat (u * 2 ^ 40 + (2 ^ 39 + off).toNat)) = ⟨u, off⟩ :=
+      ofAddr_toAddr ⟨u, off⟩ _ (by
+        unfold Ptr.toAddr?
+        rw [ite_eq_right hu0, ite_eq_left ⟨htrk, hu24, hoffLo, hoffHi⟩])
+    have hofNew : Ptr.ofAddr (UInt64.ofNat (u * 2 ^ 40 + (2 ^ 39 + (off + delta)).toNat)) =
+        ⟨u, off + delta⟩ :=
+      ofAddr_toAddr ⟨u, off + delta⟩ _ hnewPtr
+    have htoNatOld : (((u * 2 ^ 40 + (2 ^ 39 + off).toNat : Nat) : Int)).toNat =
+        u * 2 ^ 40 + (2 ^ 39 + off).toNat := Int.toNat_natCast _
+    have htoNatNew : (((u * 2 ^ 40 + (2 ^ 39 + off).toNat : Nat) : Int) + delta).toNat =
+        u * 2 ^ 40 + (2 ^ 39 + (off + delta)).toNat := by
+      rw [hnewVal]; exact Int.toNat_natCast _
+    rw [haNat]
+    refine ⟨?_, ?_⟩
+    · unfold sliceBaseOk
+      have hnb : ¬ (((u * 2 ^ 40 + (2 ^ 39 + off).toNat : Nat) : Int) < 0 ||
+          ((u * 2 ^ 40 + (2 ^ 39 + off).toNat : Nat) : Int) ≥ 2 ^ 64 ||
+          ((u * 2 ^ 40 + (2 ^ 39 + off).toNat : Nat) : Int) + delta < 0 ||
+          ((u * 2 ^ 40 + (2 ^ 39 + off).toNat : Nat) : Int) + delta ≥ 2 ^ 64) = true := by
+        simp only [Bool.or_eq_true, decide_eq_true_eq]
+        omega
+      rw [ite_eq_right hnb]
+      dsimp only
+      rw [htoNatOld, htoNatNew, hofOld, hofNew]
+      simp [htrk]
+    · rw [htoNatNew, hofNew]
+  · cases ht
+
 end AIRLean.Sem.TensorProof

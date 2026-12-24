@@ -223,6 +223,11 @@ theorem metallibBitcodeRequiredOk_v2_sound {cert : Json}
     exact ⟨s, hs, by simpa using h⟩
   · cases h
 
+theorem metallibBitcodeRequiredOk_v2_missing {cert : Json}
+    (h : get? cert "bitcode_sha256" = none) :
+    metallibBitcodeRequiredOk true "metallib" cert = false := by
+  simp [metallibBitcodeRequiredOk, h]
+
 /-- Check one input entry against binding `b` of the recording. -/
 def checkInput (r : Recording) (v2 : Bool) (x : Json) (b : Binding) : CheckM Unit := do
   let w := s!"input buffer({b.index}) {b.bufferId}"
@@ -385,19 +390,19 @@ def check (cert : Json) (recArg : Option String) (replay : Hook) : CheckM Unit :
     | .ok bs => pure bs
   if some (.str (Sha256.hex (Sha256.hash airBytes))) != get? cert "air_sha256" then
     unchecked "the AIR differs from the certificate's"
-  -- AIR provenance binding: for a metallib launch whose library is present on disk, bind the
-  -- certificate and AIR file directly to the recorded library's bitcode (Rec/Metallib.lean,
-  -- docs/lean.md "Trust base"). When a certificate names `bitcode_sha256`, a missing metallib
-  -- also fails closed; offline fixture replays without the original metallib on disk fall back
-  -- to the verified `air_sha256` above.
+  -- AIR provenance binding: for a metallib launch whose recording names a library path, enforce
+  -- `metallibBitcodeRequiredOk` unconditionally BEFORE checking `libExists` so a v2 certificate
+  -- missing `bitcode_sha256` never silently degrades to `air_sha256`-only when the metallib is
+  -- absent on disk (Rec/Metallib.lean, docs/lean.md "Trust base"). When the metallib is present,
+  -- bind both `bitcode_sha256` and the disassembled AIR directly to the recorded library's bitcode.
   if d.libraryKind == "metallib" then
     let wantBc := match get? cert "bitcode_sha256" with | some (.str s) => some s | _ => none
     match d.libraryPath with
     | some libPath =>
+      if !metallibBitcodeRequiredOk v2 d.libraryKind cert then
+        unchecked "metallib certificate omits bitcode_sha256"
       let libExists ← System.FilePath.pathExists libPath
       if libExists then
-        if !metallibBitcodeRequiredOk v2 d.libraryKind cert then
-          unchecked "metallib certificate omits bitcode_sha256"
         match ← (Metallib.extractBitcode libPath d.kernel : IO _) with
         | .error e =>
           if v2 || wantBc.isSome then unchecked s!"metallib bitcode check failed: {e}"

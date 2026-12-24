@@ -800,6 +800,59 @@ def callY (th : Th P) (name : String) (ty : Ty) (args : Array Val) (line : Nat) 
       | .ok pm => resumed { th with pm } none
       | .error f => failed th f line)
 
+/-- Do two `n`-byte shared locations overlap on the same non-null canonical allocation? -/
+def memcpyLocOverlap (ld ls : Loc) (n : Nat) : Bool :=
+  ld.alloc != 0 && ld.alloc == ls.alloc && n > 0 && ld.off < ls.off + n && ls.off < ld.off + n
+
+/-- Distinguish `llvm.memcpy` from `llvm.memmove` on shared memory, canonicalizing both locations
+through `canon` (such as `Replay.aliasLoc`) when present: overlapping `llvm.memcpy` raises
+`Fault.poisonUse "overlapping llvm.memcpy"`, while `llvm.memmove`, zero-length copies, and disjoint
+ranges return `.ok ()`. -/
+def checkMemcpyOverlap (canon : Loc → Nat → Loc) (cd : Codec) (name : String) (args : Array Val) :
+    R Unit := do
+  if !name.startsWith "llvm.memcpy" then return ()
+  let some n := natArg args[2]? | return ()
+  if n = 0 then return ()
+  let dst := args[0]?.getD default
+  let src := args[1]?.getD default
+  if !(sharedPtr cd dst && sharedPtr cd src) then return ()
+  let loc (v : Val) : Option Loc := match v with
+    | .ptr as ⟨a, off⟩ =>
+      let sp := if as == 0 || 3 < as then (cd.allocSpace a).getD as else as
+      if sp == 0 && cd.generic a && 0 ≤ off then some ⟨0, a, off.toNat⟩
+      else (locOf (.ptr sp ⟨a, off⟩)).toOption
+    | _ => none
+  match loc dst, loc src with
+  | some ld, some ls =>
+    let cd' := canon ld n
+    let cs' := canon ls n
+    if memcpyLocOverlap cd' cs' n then throw (.poisonUse "overlapping llvm.memcpy")
+    else return ()
+  | _, _ => return ()
+
+theorem memcpyLocOverlap_disjoint {ld ls : Loc} {n : Nat}
+    (h : ld.alloc ≠ ls.alloc ∨ n = 0 ∨ ld.off + n ≤ ls.off ∨ ls.off + n ≤ ld.off) :
+    memcpyLocOverlap ld ls n = false := by
+  unfold memcpyLocOverlap
+  rcases h with h | h | h | h
+  · simp [h]
+  · simp [h]
+  · simp [show ¬ ls.off < ld.off + n by omega]
+  · simp [show ¬ ld.off < ls.off + n by omega]
+
+theorem checkMemcpyOverlap_memmove_ok (canon : Loc → Nat → Loc) (cd : Codec) (name : String)
+    (args : Array Val) (h : name.startsWith "llvm.memcpy" = false) :
+    checkMemcpyOverlap canon cd name args = .ok () := by
+  simp [checkMemcpyOverlap, h, pure, Except.pure]
+
+theorem checkMemcpyOverlap_zero_ok (canon : Loc → Nat → Loc) (cd : Codec) (name : String)
+    (args : Array Val) (h : natArg args[2]? = some 0) :
+    checkMemcpyOverlap canon cd name args = .ok () := by
+  unfold checkMemcpyOverlap
+  split
+  · rfl
+  · simp [h, pure, Except.pure]
+
 /-- The request for event `e` (`.inr`: answered at once, run the evaluator again). -/
 def request (th : Th P) (e : ThreadEvent) : Yield (Th P) M ⊕ Th P :=
   let lift (line : Nat) (r : R (Yield (Th P) M)) : Yield (Th P) M ⊕ Th P := match r with

@@ -530,7 +530,24 @@ def llvmCall (ins : Instr) (name : String) (parts : List String) (tys : Array Ty
   let args := evs.map (·.1)
   let base := parts.getD 1 ""
   let line := ins.line
-  if base == "lifetime" then return none
+  if base == "lifetime" then
+    let dir := parts.getD 2 ""
+    if let .p uid off := args.getD 1 .none then
+      if let some m := (← getSt).mem.get? uid then
+        if dir == "end" then
+          modSt fun s => { s with mem := s.mem.insert uid { m with live := false, cells := {}, fills := #[] } }
+        else if dir == "start" then
+          let m' : AMem := match args.getD 0 .none, off with
+            | .i sz, .i o =>
+              let oI := sextInt o 64
+              let szI : Int := if sz ≥ 0x8000000000000000 then (m.size : Int) - oI else (sz : Int)
+              if 0 ≤ oI && oI + szI ≤ (m.size : Int) then
+                { m.cut oI (oI + szI) with live := true }
+              else
+                { m with live := true }
+            | _, _ => { m with live := true, cells := {}, fills := #[] }
+          modSt fun s => { s with mem := s.mem.insert uid m' }
+    return none
   if base == "memset" || base == "memcpy" || base == "memmove" then
     memops base line (tys.getD 2 (.int 64)) evs
     return none

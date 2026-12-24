@@ -66,7 +66,7 @@ AIRLean enforces a strict type-level separation between bit-exact IEEE-754 equiv
 
 ## Canonical Assumption IDs
 
-Single source of truth: `AIRLean.Verdict.Assumptions.registry` in `lean/AIRLean/Verdict/Assumptions.lean` (21 IDs; mirrored in `airlean.report.lint_report.CANONICAL_ASSUMPTION_IDS`). Any report prose citing an `A-...` ID outside this table is flagged as `unknown-assumption-id` by `airlean.report.lint_report.check_report`.
+Single source of truth: `AIRLean.Verdict.Assumptions.registry` in `lean/AIRLean/Verdict/Assumptions.lean` (24 IDs; mirrored in `airlean.report.lint_report.CANONICAL_ASSUMPTION_IDS`). Any report prose citing an `A-...` ID outside this table is flagged as `unknown-assumption-id` by `airlean.report.lint_report.check_report`.
 
 | ID | Category | Summary |
 |---|---|---|
@@ -91,3 +91,6 @@ Single source of truth: `AIRLean.Verdict.Assumptions.registry` in `lean/AIRLean/
 | `A-GPU-VALIDATION` | `runtime` | Apple Metal Shader Validation reports out-of-bounds, misaligned, or stack-overflow GPU faults faithfully. |
 | `A-DETERMINISTIC-NO-ATOMICS` | `hardware` | A race-free, atomic-free Metal compute kernel produces identical output bytes across repeated runs with identical exact inputs. |
 | `A-GPU-OBSERVATION` | `runtime` | Recorded GPU execution outputs and driver status codes faithfully reflect hardware execution of the replayed launch. |
+| `A-HOST-CONTRACT` | `api` | Stage C `symbolic-sizes` findings depend on host launch-contract preconditions matching actual host runtime invariants. |
+| `A-IDEAL-REAL` | `numeric` | Opt-in exact-real algebraic equivalence (`Prove.IdealReal`) ignores IEEE-754 rounding, NaN payloads, and overflow (never promoted to bit-exact). |
+| `A-PROVE-DISJOINT-BUFS` | `memory-model` | Prove-mode proofs without explicit `alias` declarations assume distinct `[[buffer(n)]]` parameters do not overlap in backing memory. |

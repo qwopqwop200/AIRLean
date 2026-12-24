@@ -43,6 +43,13 @@ def TriggerState.toJson : TriggerState → Json
   | .notTriggered => .bool false
   | .unknown => .null
 
+/-- Alias for `TriggerState` used in trust-record refinement. -/
+abbrev AssumptionState := TriggerState
+
+/-- Semantic alias for `TriggerState.notTriggered` when runtime facts prove an assumption
+does not apply to the kernel/launch. -/
+abbrev TriggerState.notApplicable : TriggerState := .notTriggered
+
 /-- Canonical specification entry for one assumption ID. -/
 structure AssumptionSpec where
   id : String
@@ -121,7 +128,16 @@ def registry : List AssumptionSpec := [
     summary := "A race-free, atomic-free Metal compute kernel produces identical output bytes across repeated runs with identical exact inputs." },
   { id := "A-GPU-OBSERVATION",
     category := .runtime,
-    summary := "Recorded GPU execution outputs and driver status codes faithfully reflect hardware execution of the replayed launch." }
+    summary := "Recorded GPU execution outputs and driver status codes faithfully reflect hardware execution of the replayed launch." },
+  { id := "A-HOST-CONTRACT",
+    category := .api,
+    summary := "Stage C symbolic-sizes verdicts rest on the caller-supplied host launch-contract precondition (bound by pre_sha256)." },
+  { id := "A-IDEAL-REAL",
+    category := .numeric,
+    summary := "Opt-in exact-real algebraic equivalence tier (Prove.IdealReal) models floating-point arithmetic over exact reals and is never bit-exact." },
+  { id := "A-PROVE-DISJOINT-BUFS",
+    category := .memoryModel,
+    summary := "Prove-mode equivalence assumes distinct unaliased [[buffer(n)]] device buffer slots do not overlap in GPU memory." }
 ]
 
 /-- All canonical assumption IDs in `registry`. -/
@@ -139,6 +155,8 @@ def registryJson : Json :=
   .arr (registry.map AssumptionSpec.toJson).toArray
 
 theorem registry_nonempty : registry ≠ [] := by decide
+
+theorem registry_count : registry.length = 24 := by decide
 
 theorem registry_ids_nodup : validIds.Nodup := by decide
 
