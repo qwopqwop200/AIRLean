@@ -1181,3 +1181,20 @@ end AxiomAudit
   AIRLean.Rec.ReaderProof.checkHazardWithSeal_gpuError_never_definite
   AIRLean.Rec.ReaderProof.checkApiPureWithSeal_sound
   AIRLean.Rec.ReaderProof.launchLimitFalse_none_sound
+  AIRLean.Sem.RaceDetSound.atomicExempt_false_of_mixed_size
+  AIRLean.Sem.RaceDetSound.atomicExempt_false_of_narrow_scope_cross_tg
+  AIRLean.Sem.RaceDetSound.atomicExempt_false_of_thread_scope
+  AIRLean.Sem.RaceDetSound.recStep_detects_non_exempt_atomic
+  AIRLean.Check.Race.atomicPairExempt_false_of_mixed_size
+  AIRLean.Check.Race.atomicPairExempt_false_of_narrow_scope_cross_tg
+  AIRLean.Check.Race.atomicPairExempt_false_of_thread_scope
+  AIRLean.Check.SyncRace.atomicSyncExempt_iff
+  AIRLean.CmdOrder.dualRank_not_plus
+  AIRLean.CmdOrder.dualRank_not_ge_plus
+  AIRLean.CmdOrder.graph_dualRank_ok
+  AIRLean.Verdict.Assumptions.registry_nonempty
+  AIRLean.Verdict.Assumptions.registry_ids_nodup
+  AIRLean.Verdict.Assumptions.isKnown_iff_mem
+  AIRLean.Verdict.Trust.ruleAssumptions_known
+  AIRLean.Verdict.Trust.forFinding_assumptions_known
+  AIRLean.Verdict.Trust.forFinding_assumptionStates_ids

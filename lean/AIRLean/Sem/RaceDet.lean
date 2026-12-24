@@ -59,6 +59,11 @@ structure Rec where
   and the thread's clock (`Thread.clk`), at the access: for happens-before (`hbLevel`). -/
   mep : Nat := 0
   clk : Nat := 0
+  /-- Byte offset, byte size, and synchronization scope (`0` = thread, `1` = threadgroup,
+  `2+` = device/system/unknown; default `2` is conservative) of the access. -/
+  off : Nat := 0
+  size : Nat := 4
+  scope : Nat := 2
   deriving Inhabited
 
 /-- Which message (`Machine._conflict`): of one threadgroup or of two, a plain race, writes of
@@ -643,6 +648,11 @@ structure Access where
   /-- Through a view (`Rec.Views`): the view and where it starts in the allocation; a race names
   the view, at the word's offset there (`Machine._race`: `w * 4 - a.sbase`). -/
   view : Option (Nat × Nat) := none
+  /-- Byte offset, byte size, and synchronization scope (`0` = thread, `1` = threadgroup,
+  `2+` = device/system/unknown; default `2` is conservative) of the access. -/
+  off : Nat := 0
+  size : Nat := 4
+  scope : Nat := 2
 
 /-- Two plain writes of identical bytes (`_same_value`). -/
 def sameValue (r : Rec) (mask : UInt8) (a : Access) (snap : UInt32) : Bool :=
@@ -737,13 +747,23 @@ def conflict (C : Cfg) (S : St) (space alloc w : Nat) (r : Rec) (a : Access) (ma
     return (S, some { info := { info .dev with syncNote := note, relaxed },
                       definite := !(tierT || note), deferrable := a.plain })
 
+/-- Two overlapping atomic accesses are exempt from racing only when they cover the exact
+same byte range (`aOff == rOff && aSize == rSize`) and both scopes mutually cover the pair
+(`≥ 1` within a threadgroup, `≥ 2` across threadgroups). -/
+def atomicExempt (aScope aOff aSize rScope rOff rSize : Nat) (sameTg : Bool) : Bool :=
+  aOff == rOff && aSize == rSize &&
+    (if sameTg then decide (1 ≤ aScope) && decide (1 ≤ rScope)
+     else decide (2 ≤ aScope) && decide (2 ≤ rScope))
+
 /-- One comparison step of `recWord` against recorded access `r` at slot index `i`. -/
 def recStep (C : Cfg) (space alloc w : Nat) (mask : UInt8) (a : Access) (snap : UInt32)
     (full : Bool) (S : St) (outs : Array Out) (mine : Option Nat) (i : Nat) (r : Rec) :
     Except String (St × Array Out × Option Nat) := do
   if r.tg == S.tg && r.th == a.th then
-    return (S, outs, if r.write == a.write && r.atomic == a.atomic then some i else mine)
-  if r.mask &&& mask == 0 || !(a.write || r.write) || (a.atomic && r.atomic) then
+    return (S, outs, if r.write == a.write && r.atomic == a.atomic &&
+        (!a.atomic || (r.off == a.off && r.size == a.size && r.scope == a.scope)) then some i else mine)
+  if r.mask &&& mask == 0 || !(a.write || r.write) ||
+      (a.atomic && r.atomic && atomicExempt a.scope a.off a.size r.scope r.off r.size (r.tg == S.tg)) then
     return (S, outs, mine)
   let (S', o) ← conflict C S space alloc w r a mask snap full
   return (S', match o with | some o => outs.push o | none => outs, mine)
@@ -767,7 +787,7 @@ def recWord (C : Cfg) (S : St) (space alloc w : Nat) (ent : WordSlot) (mask : UI
   let clk := match S.hb[a.th]? with | some h => h.clk | none => 0
   let fresh : Rec := { tg := S.tg, th := a.th, wit := a.wit, epoch := S.epoch, mask, write := a.write,
                        atomic := a.atomic, line := a.line, taint := a.taint, phase := ph, snap, mep,
-                       clk }
+                       clk, off := a.off, size := a.size, scope := a.scope }
   match ent with
   | .empty => return (S, .one fresh, outs)
   | _ =>

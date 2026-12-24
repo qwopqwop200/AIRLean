@@ -333,38 +333,88 @@ def spec_launch(spec_path) -> tuple[str, tuple, tuple, dict]:
 
 
 def gpu_replay(source, spec, result: dict, *, defines: Sequence[str] | None = None,
-               fcs: Sequence[str] | None = None) -> str:
-    """Run a `wrong result` counterexample on the GPU: `confirmed` when every buffer the GPU
-    returns equals the Lean semantics' output, else which differ."""
+               fcs: Sequence[str] | None = None, equiv=None, kernel2: str | None = None) -> str:
+    """Run a `wrong result` or `equiv-mismatch` counterexample on the GPU: `confirmed` when every
+    buffer the GPU returns equals the Lean semantics' output (and, for `equiv-mismatch`, both
+    kernels' GPU outputs diverge on `diff_buffers`), else which differ."""
     if os.environ.get("AIRLEAN_NO_GPU"):
         return "not run: AIRLEAN_NO_GPU is set"
     cex = result.get("counterexample") or {}
-    if cex.get("kind") == "equiv-mismatch":
-        return "not applicable: GPU replay is not supported for equivalence mismatches"
-    if cex.get("kind") != "wrong result":
+    kind = cex.get("kind")
+    if kind not in ("wrong result", "equiv-mismatch"):
         return "not applicable: the counterexample is a fault"
-    if Path(source).suffix != ".metal":
+    src_path = Path(source)
+    if src_path.suffix != ".metal":
         return "not applicable: no Metal source"
+    eq_path = Path(equiv) if equiv is not None else None
+    if kind == "equiv-mismatch":
+        if eq_path is None:
+            return "not applicable: equivalence replay requires --equiv Metal source"
+        if eq_path.suffix != ".metal":
+            return "not applicable: equivalence replay requires .metal source for --equiv"
     from airlean.dispatch import BufferBinding, Dispatch
     from airlean.gpu.runner import run_on_gpu
     defs = _parse_defines(defines)
     parsed_fcs, _ = _parse_fcs(fcs)
     kernel, grid, tg, tgmem = spec_launch(spec)
     ins = {b["slot"]: bytes.fromhex(b["hex"]) for b in cex["inputs"].values()}
-    outs = {b["slot"]: bytes.fromhex(b["hex"]) for b in cex["outputs"].values()}
-    # the launch `airlean kernel` builds, with the spec's threadgroup memory
-    d = Dispatch(kernel=kernel, library_kind="source", source=Path(source).read_text(),
-                 compile_options=_compile_options(defs), function_constants=parsed_fcs,
-                 dispatch_kind="threads", grid=grid,
-                 threads_per_threadgroup=tg, threadgroup_memory=tgmem, origin="airlean prove",
-                 buffers=[BufferBinding(index=i, length=len(b), buffer_id=f"buf{i}",
-                                        alloc_length=len(b), data=b, data_valid=True)
-                          for i, b in sorted(ins.items())])
-    g = run_on_gpu(d)
-    if g.status != "ok":
-        return f"not run: {g.status}"
-    diff = [f"buffer({i})" for i, want in sorted(outs.items())
-            if bytes(g.buffers_out.get(i, b"")) != want]
+    compile_opts = _compile_options(defs)
+
+    def _mk_dispatch(path: Path, kname: str) -> Dispatch:
+        # the launch `airlean kernel` builds, with the spec's threadgroup memory
+        return Dispatch(
+            kernel=kname, library_kind="source", source=path.read_text(),
+            compile_options=dict(compile_opts), function_constants=dict(parsed_fcs),
+            dispatch_kind="threads", grid=grid,
+            threads_per_threadgroup=tg, threadgroup_memory=dict(tgmem), origin="airlean prove",
+            buffers=[BufferBinding(index=i, length=len(b), buffer_id=f"buf{i}",
+                                   alloc_length=len(b), data=b, data_valid=True)
+                     for i, b in sorted(ins.items())],
+        )
+
+    if kind == "equiv-mismatch":
+        assert eq_path is not None
+        outs1 = {b["slot"]: bytes.fromhex(b["hex"]) for b in (cex.get("outputs1") or {}).values()}
+        outs2 = {b["slot"]: bytes.fromhex(b["hex"]) for b in (cex.get("outputs2") or {}).values()}
+        k2 = kernel2 or result.get("kernel2") or kernel
+        g1 = run_on_gpu(_mk_dispatch(src_path, kernel))
+        if g1.status != "ok":
+            return f"not run: kernel1={g1.status}"
+        g2 = run_on_gpu(_mk_dispatch(eq_path, k2))
+        if g2.status != "ok":
+            return f"not run: kernel2={g2.status}"
+        diff = [f"kernel1 buffer({i})" for i, want in sorted(outs1.items())
+                if bytes(g1.buffers_out.get(i, b"")) != want]
+        diff += [f"kernel2 buffer({i})" for i, want in sorted(outs2.items())
+                 if bytes(g2.buffers_out.get(i, b"")) != want]
+        if not outs1:
+            diff.append("missing outputs1")
+        if not outs2:
+            diff.append("missing outputs2")
+        name_to_slot: dict[str, int] = {}
+        for tbl in (cex.get("inputs"), cex.get("outputs1"), cex.get("outputs2")):
+            if isinstance(tbl, dict):
+                for name, b in tbl.items():
+                    if isinstance(b, dict) and "slot" in b:
+                        name_to_slot[name] = int(b["slot"])
+        diff_bufs = list(cex.get("diff_buffers") or [])
+        if not diff_bufs:
+            diff.append("no diff_buffers in counterexample")
+        else:
+            diverged = any(
+                (slot := name_to_slot.get(name)) is not None
+                and bytes(g1.buffers_out.get(slot, b"")) != bytes(g2.buffers_out.get(slot, b""))
+                for name in diff_bufs
+            )
+            if not diverged:
+                diff.append("no GPU divergence on diff_buffers (" + ", ".join(str(n) for n in diff_bufs) + ")")
+    else:
+        outs = {b["slot"]: bytes.fromhex(b["hex"]) for b in cex["outputs"].values()}
+        g = run_on_gpu(_mk_dispatch(src_path, kernel))
+        if g.status != "ok":
+            return f"not run: {g.status}"
+        diff = [f"buffer({i})" for i, want in sorted(outs.items())
+                if bytes(g.buffers_out.get(i, b"")) != want]
     return "confirmed" if not diff else "differs: " + ", ".join(diff)
 
 
@@ -484,7 +534,9 @@ def cmd_prove(a) -> int:
         raise UsageError(r.get("reason", "proveCheck failed"))
     if a.gpu and r.get("status") == "refuted":
         r["gpu"] = gpu_replay(a.source, a.spec, r, defines=getattr(a, "defines", None),
-                              fcs=getattr(a, "fcs", None))
+                              fcs=getattr(a, "fcs", None),
+                              equiv=getattr(a, "equiv", None),
+                              kernel2=getattr(a, "kernel2", None))
     if a.json == "-":
         import sys
         getattr(a, "json_to", sys.stdout).write(json.dumps(r, indent=1) + "\n")
@@ -603,20 +655,38 @@ class SpecBuilder:
         p.write_text(self.render())
         return p
 
-    def prove(self, source: str | Path, **kwargs) -> dict:
+    def prove(self, source: str | Path, *, gpu: bool = False, **kwargs) -> dict:
         """Write the spec to a temporary file and invoke `airlean.checks.prove.prove(...)`."""
         import tempfile
         with tempfile.TemporaryDirectory(prefix="airlean_spec_") as td:
             sp = Path(td) / f"{self._kernel}.spec"
             self.write(sp)
-            return prove(source, sp, **kwargs)
+            r = prove(source, sp, **kwargs)
+            if gpu and r.get("status") == "refuted":
+                r["gpu"] = gpu_replay(
+                    source, sp, r,
+                    defines=kwargs.get("defines"),
+                    fcs=kwargs.get("fcs"),
+                    equiv=kwargs.get("equiv"),
+                    kernel2=kwargs.get("kernel2"),
+                )
+            return r
 
     def prove_equiv(self, source1: str | Path, source2: str | Path, *,
-                    kernel2: str | None = None, **kwargs) -> dict:
+                    kernel2: str | None = None, gpu: bool = False, **kwargs) -> dict:
         """Write the spec to a temporary file and prove bit-exact equivalence between
         `source1` and `source2`."""
         import tempfile
         with tempfile.TemporaryDirectory(prefix="airlean_spec_") as td:
             sp = Path(td) / f"{self._kernel}.spec"
             self.write(sp)
-            return prove_equiv(source1, source2, sp, kernel2=kernel2, **kwargs)
+            r = prove_equiv(source1, source2, sp, kernel2=kernel2, **kwargs)
+            if gpu and r.get("status") == "refuted":
+                r["gpu"] = gpu_replay(
+                    source1, sp, r,
+                    defines=kwargs.get("defines"),
+                    fcs=kwargs.get("fcs"),
+                    equiv=source2,
+                    kernel2=kernel2,
+                )
+            return r

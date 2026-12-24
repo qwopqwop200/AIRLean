@@ -3179,8 +3179,14 @@ def Run.access (r : Run) (j : Nat) (s : FT) (l : Loc) (n : Nat) (write atomic : 
     | .mload _ _ _ _ got => if write || atomic then none else some got.size
     | _ => none
   let plain := !write && !atomic && (s.plain || elem.isSome)
+  let scope : Nat := if atomic then
+      match s.pendAt with
+      | some p => if p.sem.2.2.2 then 2 else p.sem.2.1
+      | none => 2
+    else 2
   let a : RaceDet.Access := { th := j, wit := (ctx.tg, ctx.lid), write, atomic, line,
-                              taint := s.rtaint, plain, view := via.map fun (v, _, at_) => (v, at_) }
+                              taint := s.rtaint, plain, view := via.map fun (v, _, at_) => (v, at_),
+                              off := l.off, size := n, scope }
   let data := ((m.get? l.alloc).map (·.data)).getD .empty
   let sp := r.sparse.get? l.alloc
   let byte (i : Nat) : UInt8 := match sp with

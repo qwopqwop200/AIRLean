@@ -361,6 +361,16 @@ def _sarif_coverage_summary(cov: dict) -> str:
         parts.append(f"replay failed ({rf_s})")
     elif isinstance(rf, int) and not isinstance(rf, bool) and rf > 0:
         parts.append(f"replay failed: {rf}")
+    if cov.get("crashed"):
+        parts.append("recorded process crashed")
+    lcc = cov.get("lean_cannot_check")
+    if isinstance(lcc, dict):
+        lcc_items = [(k, v) for k, v in sorted(lcc.items()) if v]
+        if lcc_items:
+            lcc_s = ", ".join(f"{k}: {v}" for k, v in lcc_items)
+            parts.append(f"lean cannot check ({lcc_s})")
+    elif isinstance(lcc, int) and not isinstance(lcc, bool) and lcc > 0:
+        parts.append(f"lean cannot check: {lcc}")
     gaps = cov.get("gaps") or {}
     if isinstance(gaps, dict) and gaps:
         gap_s = ", ".join(f"{k}: {v}" for k, v in sorted(gaps.items()))
@@ -391,6 +401,23 @@ def sarif(doc: dict) -> dict:
             props["input-controllable"] = bool(det["input_controllable"])
             if det["input_controllable"]:
                 props["tags"] = ["input-controllable"]
+        if det.get("preview"):
+            props["preview"] = True
+        if det.get("untested_hardware"):
+            props["untested_hardware"] = True
+        if isinstance(det.get("trust"), dict) and det["trust"]:
+            trust = det["trust"]
+            trust_prop: dict = {}
+            if "decider" in trust:
+                trust_prop["decider"] = trust["decider"]
+            if "theorems" in trust:
+                trust_prop["theorems"] = list(trust["theorems"])
+            if "assumptions" in trust:
+                trust_prop["assumptions"] = list(trust["assumptions"])
+            if "assumption_states" in trust:
+                trust_prop["assumption_states"] = list(trust["assumption_states"])
+            if trust_prop:
+                props["trust"] = trust_prop
         r = {"ruleId": f["kind"], "ruleIndex": kinds.index(f["kind"]),
              "level": "error" if f["tier"] in BUGS else "note",
              "message": {"text": f"{_title(f)}{' at ' + _where(f) if _where(f) else ''}: {f['message']}"},

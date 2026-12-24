@@ -51,6 +51,9 @@ structure Acc where
   atomic : Bool
   val : ByteArray
   via : Nat
+  /-- Synchronization scope for atomic accesses (`0` = thread, `1` = threadgroup, `2+` =
+  device/system/unknown; default `2` is conservative). -/
+  scope : Nat := 2
 
 /-- An item of the run, in the scheduler's order: an access, or a barrier of threadgroup `tg`
 firing. -/
@@ -127,13 +130,54 @@ theorem noBarB_spec {t : Array Item} {g i k : Nat} (h : noBarB t g i k = true) :
   have := List.all_eq_true.mp h b (List.mem_range'_1.mpr ⟨by omega, by omega⟩)
   simp [hb] at this
 
+/-- Two overlapping accesses are exempt from racing as an atomic-vs-atomic pair only when both
+are atomic, cover the exact same byte range (`a.loc == b.loc && a.size == b.size`), and both
+scopes mutually cover the pair (`≥ 1` within a threadgroup, `≥ 2` across threadgroups). -/
+def atomicPairExempt (a b : Acc) : Bool :=
+  a.atomic && b.atomic && a.loc == b.loc && a.size == b.size &&
+    (if a.tg == b.tg then decide (1 ≤ a.scope) && decide (1 ≤ b.scope)
+     else decide (2 ≤ a.scope) && decide (2 ≤ b.scope))
+
+/-- Mixed-size or partially-overlapping atomics are never exempt from racing. -/
+theorem atomicPairExempt_false_of_mixed_size {a b : Acc} (h : a.loc ≠ b.loc ∨ a.size ≠ b.size) :
+    atomicPairExempt a b = false := by
+  unfold atomicPairExempt
+  rcases h with hloc | hsz
+  · have hne : (a.loc == b.loc) = false := beq_false_of_ne hloc
+    simp [hne]
+  · have hne : (a.size == b.size) = false := beq_false_of_ne hsz
+    simp [hne]
+
+/-- Narrow-scope (`scope < 2`, i.e. thread or threadgroup) atomics across different threadgroups
+are never exempt from racing. -/
+theorem atomicPairExempt_false_of_narrow_scope_cross_tg {a b : Acc}
+    (htg : a.tg ≠ b.tg) (hsc : a.scope < 2 ∨ b.scope < 2) :
+    atomicPairExempt a b = false := by
+  unfold atomicPairExempt
+  have hne : (a.tg == b.tg) = false := beq_false_of_ne htg
+  rcases hsc with h | h
+  · simp [hne, show ¬ 2 ≤ a.scope by omega]
+  · simp [hne, show ¬ 2 ≤ b.scope by omega]
+
+/-- Thread-scope (`scope = 0`) atomics are never exempt from racing with another thread. -/
+theorem atomicPairExempt_false_of_thread_scope {a b : Acc} (hsc : a.scope = 0 ∨ b.scope = 0) :
+    atomicPairExempt a b = false := by
+  unfold atomicPairExempt
+  cases (a.tg == b.tg)
+  · rcases hsc with h | h
+    · simp [show ¬ 2 ≤ a.scope by omega]
+    · simp [show ¬ 2 ≤ b.scope by omega]
+  · rcases hsc with h | h
+    · simp [show ¬ 1 ≤ a.scope by omega]
+    · simp [show ¬ 1 ≤ b.scope by omega]
+
 /-- Items `i < k` are a race on byte `x`: two accesses touching `x`, one of them a write, not
-both atomic, of different threadgroups, or of different threads (of different SIMD groups) of
-one threadgroup with no barrier of it in between. -/
+exempted by `atomicPairExempt`, of different threadgroups, or of different threads (of different
+SIMD groups) of one threadgroup with no barrier of it in between. -/
 def racyB (t : Array Item) (i k : Nat) (x : Loc) : Bool :=
   match t[i]?, t[k]? with
   | some (.acc a), some (.acc b) =>
-    decide (i < k) && a.covers x && b.covers x && (a.write || b.write) && !(a.atomic && b.atomic) &&
+    decide (i < k) && a.covers x && b.covers x && (a.write || b.write) && !atomicPairExempt a b &&
       ((a.tg != b.tg && x.space == 1) || (a.tg == b.tg && a.th / SIMD != b.th / SIMD && noBarB t a.tg i k))
   | _, _ => false
 
@@ -276,7 +320,7 @@ def search (t : Array Item) (c : Claim) (cap : Nat := 64) : Option (Array Pair �
           let some (.acc a) := t[i]? | continue
           let cross := a.tg != b.tg && x.space == 1
           let inside := a.tg == b.tg && a.th != b.th && ep[i]?.getD 0 == ep[k]?.getD 1
-          let conflict := (a.write || b.write) && !(a.atomic && b.atomic)
+          let conflict := (a.write || b.write) && !atomicPairExempt a b
           if conflict && (cross || inside) then any := true
           if conflict && (cross || (inside && a.th / SIMD != b.th / SIMD)) then
             let p : Pair := if i < k then ⟨i, k, x, i⟩ else ⟨k, i, x, i⟩
@@ -386,7 +430,8 @@ open AIRLean.Sem.Group in
 def item (e : Event) (row : Row) : Item :=
   let atomic := row.kind == .a || row.kind == .l
   let val := if row.kind == .w then row.val else .empty
-  .acc ⟨row.tg, row.thread, e.line, row.loc, row.size, row.kind.mods, atomic, val, row.loc.alloc⟩
+  .acc { tg := row.tg, th := row.thread, line := e.line, loc := row.loc, size := row.size,
+         write := row.kind.mods, atomic, val, via := row.loc.alloc }
 
 open AIRLean.Sem.Group in
 /-- The items of one threadgroup's run from its trace and log: every access event of the trace

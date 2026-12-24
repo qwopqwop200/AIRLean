@@ -1896,6 +1896,68 @@ theorem conflict_definite_sound {C : Cfg} {S S' : St} {space alloc w : Nat}
             fun he => absurd he htg, fun _ => ⟨hst, rfl⟩⟩
           intro hua; simpa [hua] using hhb
 
+/-- Mixed-size or partially-overlapping atomics are never exempt from racing. -/
+theorem atomicExempt_false_of_mixed_size {aScope aOff aSize rScope rOff rSize : Nat}
+    {sameTg : Bool} (h : aOff ≠ rOff ∨ aSize ≠ rSize) :
+    atomicExempt aScope aOff aSize rScope rOff rSize sameTg = false := by
+  unfold atomicExempt
+  rcases h with hoff | hsz
+  · have hne : (aOff == rOff) = false := beq_false_of_ne hoff
+    simp [hne]
+  · have hne : (aSize == rSize) = false := beq_false_of_ne hsz
+    simp [hne]
+
+/-- Cross-threadgroup atomics where either side has narrow scope (`scope < 2`: thread or
+threadgroup) are never exempt from racing. -/
+theorem atomicExempt_false_of_narrow_scope_cross_tg {aScope aOff aSize rScope rOff rSize : Nat}
+    (h : aScope < 2 ∨ rScope < 2) :
+    atomicExempt aScope aOff aSize rScope rOff rSize false = false := by
+  unfold atomicExempt
+  rcases h with h1 | h2
+  · simp [show ¬ 2 ≤ aScope by omega]
+  · simp [show ¬ 2 ≤ rScope by omega]
+
+/-- Thread-scope (`scope = 0`) atomics are never exempt from racing with another thread. -/
+theorem atomicExempt_false_of_thread_scope {aScope aOff aSize rScope rOff rSize : Nat}
+    {sameTg : Bool} (h : aScope = 0 ∨ rScope = 0) :
+    atomicExempt aScope aOff aSize rScope rOff rSize sameTg = false := by
+  unfold atomicExempt
+  cases sameTg
+  · rcases h with h1 | h2
+    · simp [show ¬ 2 ≤ aScope by omega]
+    · simp [show ¬ 2 ≤ rScope by omega]
+  · rcases h with h1 | h2
+    · simp [show ¬ 1 ≤ aScope by omega]
+    · simp [show ¬ 1 ≤ rScope by omega]
+
+/-- `recStep` invokes `conflict` on every cross-thread overlapping pair with at least one write
+that is not exempted by `atomicExempt` (including mixed-size/partially-overlapping atomics and
+narrow-scope cross-TG atomics). -/
+theorem recStep_detects_non_exempt_atomic (C : Cfg) (space alloc w : Nat) (mask : UInt8)
+    (a : Access) (snap : UInt32) (full : Bool) (S : St) (outs : Array Out) (mine : Option Nat)
+    (i : Nat) (r : RaceDet.Rec)
+    (hdiff : !(r.tg == S.tg && r.th == a.th) = true)
+    (hov : (r.mask &&& mask != 0) = true)
+    (hw : (a.write || r.write) = true)
+    (hnotEx : !(a.atomic && r.atomic &&
+      atomicExempt a.scope a.off a.size r.scope r.off r.size (r.tg == S.tg)) = true) :
+    recStep C space alloc w mask a snap full S outs mine i r =
+      match conflict C S space alloc w r a mask snap full with
+      | .error e => .error e
+      | .ok (S', o) => .ok (S', (match o with | some o => outs.push o | none => outs), mine) := by
+  unfold recStep
+  have h1 : (r.tg == S.tg && r.th == a.th) = false := by
+    cases h : (r.tg == S.tg && r.th == a.th) <;> simp_all
+  have h2 : (r.mask &&& mask == 0) = false := by
+    simp only [bne_iff_ne] at hov; exact beq_false_of_ne hov
+  have h4 : (a.atomic && r.atomic &&
+      atomicExempt a.scope a.off a.size r.scope r.off r.size (r.tg == S.tg)) = false := by
+    cases h : (a.atomic && r.atomic &&
+      atomicExempt a.scope a.off a.size r.scope r.off r.size (r.tg == S.tg)) <;> simp_all
+  simp only [h1, h2, hw, h4, Bool.not_true, Bool.false_or, Bool.false_eq_true, ↓reduceIte, bind,
+    Except.bind, pure, Except.pure]
+  cases conflict C S space alloc w r a mask snap full <;> rfl
+
 /-- `recStep` always invokes `conflict` on every pair of accesses from distinct threads that
 overlap in bytes, have at least one write, and are not both atomic. -/
 theorem recStep_detects_conflict (C : Cfg) (space alloc w : Nat) (mask : UInt8) (a : Access)
@@ -1909,15 +1971,9 @@ theorem recStep_detects_conflict (C : Cfg) (space alloc w : Nat) (mask : UInt8) 
       match conflict C S space alloc w r a mask snap full with
       | .error e => .error e
       | .ok (S', o) => .ok (S', (match o with | some o => outs.push o | none => outs), mine) := by
-  unfold recStep
-  have h1 : (r.tg == S.tg && r.th == a.th) = false := by
-    cases h : (r.tg == S.tg && r.th == a.th) <;> simp_all
-  have h2 : (r.mask &&& mask == 0) = false := by
-    simp only [bne_iff_ne] at hov; exact beq_false_of_ne hov
+  apply recStep_detects_non_exempt_atomic C space alloc w mask a snap full S outs mine i r hdiff hov hw
   have h4 : (a.atomic && r.atomic) = false := by
     cases h : (a.atomic && r.atomic) <;> simp_all
-  simp only [h1, h2, hw, h4, Bool.not_true, Bool.false_or, Bool.false_eq_true, ↓reduceIte, bind,
-    Except.bind, pure, Except.pure]
-  cases conflict C S space alloc w r a mask snap full <;> rfl
+  simp [h4]
 
 end AIRLean.Sem.RaceDetSound

@@ -239,6 +239,39 @@ def _fmt_source_context(ctx: list[dict] | None, src: str | None) -> list[str]:
     return out
 
 
+def _fmt_trust_assumptions(trust: dict) -> str:
+    assumptions = [str(a) for a in (trust.get("assumptions") or []) if a]
+    raw_states = trust.get("assumption_states")
+    if isinstance(raw_states, list) and raw_states:
+        state_map: dict[str, str] = {}
+        ordered = list(assumptions)
+        for item in raw_states:
+            if isinstance(item, dict) and item.get("id"):
+                aid = str(item["id"])
+                trig = item.get("triggered")
+                state_map[aid] = "triggered" if trig is True else ("not triggered" if trig is False else "unknown")
+                if aid not in ordered:
+                    ordered.append(aid)
+        parts = [f"{aid} ({state_map[aid]})" if aid in state_map else aid for aid in ordered]
+        return ", ".join(parts) if parts else "none"
+    return ", ".join(assumptions) if assumptions else "none"
+
+
+def _format_trust_lines(trust: dict) -> list[str]:
+    decider = str(trust.get("decider") or "")
+    theorems = [str(t) for t in (trust.get("theorems") or []) if t]
+    has_assumptions = "assumptions" in trust or bool(trust.get("assumption_states"))
+    if not (decider or theorems or has_assumptions):
+        return []
+    lines = ["trust:"]
+    if decider:
+        lines.append(f"  decider: {decider}")
+    if theorems:
+        lines.append(f"  theorems: {', '.join(theorems)}")
+    lines.append(f"  assumptions: {_fmt_trust_assumptions(trust)}")
+    return lines
+
+
 def explain_non_thread(f, *, rec=None, ll=None, d: Dispatch | None = None) -> tuple[list[str], dict]:
     """Structured explanation (text lines, JSON details) for findings without a witness thread:
     inter-dispatch hazards, Metal API findings, fuzz/numeric findings, and static lint."""
@@ -298,6 +331,18 @@ def explain_non_thread(f, *, rec=None, ll=None, d: Dispatch | None = None) -> tu
         for key in ("rule", "cas_line", "buffer", "cb", "seq"):
             if det.get(key) is not None:
                 add(key, str(det[key]))
+
+    trust = det.get("trust")
+    if isinstance(trust, dict) and trust:
+        kind_details["trust"] = trust
+        decider = str(trust.get("decider") or "")
+        theorems = [str(t) for t in (trust.get("theorems") or []) if t]
+        if decider:
+            add("trust decider", decider)
+        if theorems:
+            add("trust theorems", ", ".join(theorems))
+        if "assumptions" in trust or trust.get("assumption_states"):
+            add("trust assumptions", _fmt_trust_assumptions(trust))
 
     src_text = d.source if d is not None and isinstance(d.source, str) else None
     src_ctx = source_context(f.src, source_text=src_text)
@@ -504,6 +549,8 @@ def explain(rec, seq: int, *, pid: int | None = None, finding: int = 1, last: in
         out.append(f"partner: thread {tuple(f.other_thread[1])} of threadgroup "
                    f"{tuple(f.other_thread[0])} at AIR line {det['other_line']}: "
                    f"{ll_text(ll, det['other_line'])}")
+    if isinstance(det.get("trust"), dict) and det["trust"]:
+        out += _format_trust_lines(det["trust"])
     if not hit:
         out.append("note: the finding did not occur again when only the witness threadgroups ran "
                    "(it may depend on another threadgroup); the trace shows the thread's last "
@@ -561,6 +608,7 @@ def explain_data(rec, seq: int, *, pid: int | None = None, finding: int = 1,
                 label="stage B finding", finding_fingerprint=finding_fingerprint,
             )
             _, kd = explain_non_thread(non_th, rec=rec, ll=Path(rep.ll), d=d)
+            nt_trust = (non_th.details or {}).get("trust")
             return {
                 "schema": "airlean-explain",
                 "schema_version": 1,
@@ -577,6 +625,7 @@ def explain_data(rec, seq: int, *, pid: int | None = None, finding: int = 1,
                     "message": tidy(non_th.message),
                     "thread": None,
                     "other_thread": None,
+                    **({"trust": nt_trust} if isinstance(nt_trust, dict) and nt_trust else {}),
                 },
                 "hit": False,
                 "steps": [],
@@ -675,6 +724,7 @@ def explain_data(rec, seq: int, *, pid: int | None = None, finding: int = 1,
             "message": tidy(f.message),
             "thread": [list(f.thread[0]), list(f.thread[1])],
             "other_thread": ([list(f.other_thread[0]), list(f.other_thread[1])] if f.other_thread else None),
+            **({"trust": det["trust"]} if isinstance(det.get("trust"), dict) and det["trust"] else {}),
         },
         "hit": bool(hit),
         "steps": steps,
@@ -700,6 +750,7 @@ def explain_non_thread_data(rec, f, *, seq: int | None = None) -> dict:
     from airlean.cli import tidy
     from airlean.report.output import finding_fingerprint
     _, kd = explain_non_thread(f, rec=rec)
+    f_trust = (f.details or {}).get("trust")
     return {
         "schema": "airlean-explain",
         "schema_version": 1,
@@ -716,6 +767,7 @@ def explain_non_thread_data(rec, f, *, seq: int | None = None) -> dict:
             "message": tidy(f.message),
             "thread": None,
             "other_thread": None,
+            **({"trust": f_trust} if isinstance(f_trust, dict) and f_trust else {}),
         },
         "hit": False,
         "steps": [],

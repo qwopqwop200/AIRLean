@@ -276,6 +276,7 @@ import AIRLean.Taint.TaintNIFull
 -- Verdict
 import AIRLean.Verdict.AirFacts
 import AIRLean.Verdict.AirInfo
+import AIRLean.Verdict.Assumptions
 import AIRLean.Verdict.BarrierLint
 import AIRLean.Verdict.BuildFail
 import AIRLean.Verdict.Diffexec

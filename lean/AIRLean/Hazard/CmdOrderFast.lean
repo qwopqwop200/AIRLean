@@ -330,28 +330,84 @@ def topoRank (es : List (Node × Node)) : HashMap Node Nat := Id.run do
         if d' == 0 then q := q.push v
   return rank
 
+/-- Compute a second candidate topological rank map on `es` via Kahn's algorithm using a LIFO
+stack (popping ready nodes in reverse order so independent branches receive inverted relative
+ranks compared to `topoRank`; untrusted, verified by `checkAcyclicRank`). -/
+def topoRankRev (es : List (Node × Node)) : HashMap Node Nat := Id.run do
+  let mut adj : HashMap Node (List Node) := {}
+  let mut indeg : HashMap Node Nat := {}
+  for (u, v) in es do
+    adj := adj.insert u (v :: adj.getD u [])
+    if !indeg.contains u then indeg := indeg.insert u 0
+    indeg := indeg.insert v (indeg.getD v 0 + 1)
+  let mut stk : Array Node := #[]
+  for (u, d) in indeg.toList do
+    if d == 0 then stk := stk.push u
+  let mut rank : HashMap Node Nat := {}
+  let mut nextR : Nat := 0
+  let mut fuel := indeg.size + es.length + 1
+  while h : 0 < stk.size do
+    if fuel == 0 then break
+    fuel := fuel - 1
+    let u := stk[stk.size - 1]
+    stk := stk.pop
+    rank := rank.insert u nextR
+    nextR := nextR + 1
+    for v in adj.getD u [] do
+      let d := indeg.getD v 0
+      if d > 0 then
+        let d' := d - 1
+        indeg := indeg.insert v d'
+        if d' == 0 then stk := stk.push v
+  return rank
+
 /-- Certified DAG check: every edge `(u, v) ∈ es` strictly increases `rank`. -/
 def checkAcyclicRank (es : List (Node × Node)) (rank : HashMap Node Nat) : Bool :=
   es.all fun e => match rank[e.1]?, rank[e.2]? with
     | some ru, some rv => decide (ru < rv)
     | _, _ => false
 
+/-- Pair of certified topological rank maps on a DAG. -/
+structure DualRank where
+  r1 : HashMap Node Nat
+  r2 : HashMap Node Nat
+
+/-- Certified dual-rank check: every edge `(u, v) ∈ es` strictly increases both `dr.r1` and `dr.r2`. -/
+def checkDualRank (es : List (Node × Node)) (dr : DualRank) : Bool :=
+  checkAcyclicRank es dr.r1 && checkAcyclicRank es dr.r2
+
+/-- O(1) proved non-reachability query from a certified `DualRank`:
+if either rank map assigns `rank[v] ≤ rank[u]`, then no non-empty path from `u` to `v` exists. -/
+def dualRankUnreachable (dr : DualRank) (u v : Node) : Bool :=
+  (match dr.r1[u]?, dr.r1[v]? with | some a, some b => decide (b ≤ a) | _, _ => false) ||
+  (match dr.r2[u]?, dr.r2[v]? with | some a, some b => decide (b ≤ a) | _, _ => false)
+
 /-- Whether the exact graph `edgeList t mw ix false` is certified acyclic. -/
 def acyclicB (t : Trace) (mw : Op → Nat → Bool) (ix : Index) : Bool :=
   let es := edgeList t mw ix false
   checkAcyclicRank es (topoRank es)
 
-/-- Successors and predecessors, plus `acyclic` (certified DAG check on `bv = false`). -/
+/-- Successors and predecessors, plus `acyclic` (certified DAG check on `bv = false`) and
+optional certified `dualRank` for O(1) non-reachability queries. -/
 structure Graph where
   succ : HashMap Node (List Node)
   pred : HashMap Node (List Node)
   fuel : Nat
   acyclic : Bool := true
+  dualRank : Option DualRank := none
 
 def graph (t : Trace) (mw : Op → Nat → Bool) (ix : Index) (bv : Bool) : Graph :=
   let es := edgeList t mw ix bv
+  let r1 := topoRank es
+  let ac := checkAcyclicRank es r1
+  let dr :=
+    if ac then
+      let r2 := topoRankRev es
+      if checkAcyclicRank es r2 then some { r1 := r1, r2 := r2 } else none
+    else none
   { succ := group es, pred := group (es.map fun e => (e.2, e.1)), fuel := es.length + 1,
-    acyclic := if bv then true else checkAcyclicRank es (topoRank es) }
+    acyclic := if bv then true else ac,
+    dualRank := dr }
 
 /-- Breadth-first search (its result is checked by `closedB`, not trusted). -/
 def search (adj : HashMap Node (List Node)) : Nat → List Node → HashSet Node → HashSet Node
@@ -1445,6 +1501,52 @@ theorem acyclic_of_acyclicB (t : Trace) (mw : Op → Nat → Bool)
 
 theorem graph_acyclic_eq (t : Trace) (mw : Op → Nat → Bool) (ix : Index) :
     (graph t mw ix false).acyclic = acyclicB t mw ix := rfl
+
+/-- **O(1) dual-rank non-reachability on `es`.** If `dr` is certified by `checkDualRank es dr`
+and `dualRankUnreachable dr u v = true`, then no non-empty path from `u` to `v` exists in `es`. -/
+theorem dualRank_not_plus {es : List (Node × Node)} {dr : DualRank} {u v : Node}
+    (hc : checkDualRank es dr = true) (hu : dualRankUnreachable dr u v = true) :
+    ¬ Plus (fun a b => (a, b) ∈ es) u v := by
+  unfold checkDualRank at hc
+  simp only [Bool.and_eq_true] at hc
+  unfold dualRankUnreachable at hu
+  intro hpath
+  rcases Bool.or_eq_true_iff.mp hu with h1 | h2
+  · obtain ⟨ru, rv, hru, hrv, hlt⟩ := rank_lt_of_plus hc.1 hpath
+    rw [hru, hrv] at h1
+    have hle : rv ≤ ru := decide_eq_true_eq.mp h1
+    omega
+  · obtain ⟨ru, rv, hru, hrv, hlt⟩ := rank_lt_of_plus hc.2 hpath
+    rw [hru, hrv] at h2
+    have hle : rv ≤ ru := decide_eq_true_eq.mp h2
+    omega
+
+/-- **O(1) dual-rank non-reachability on `GE t mw bv`.** If `trackedOk` holds, `dr` is certified
+for `edgeList t mw (index t) bv`, and `dualRankUnreachable dr u v = true`, then no non-empty path
+from `u` to `v` exists in `GE t mw bv`. -/
+theorem dualRank_not_ge_plus {t : Trace} {mw : Op → Nat → Bool} {bv : Bool}
+    {dr : DualRank} {u v : Node}
+    (hok : trackedOk t (index t) = true)
+    (hc : checkDualRank (edgeList t mw (index t) bv) dr = true)
+    (hu : dualRankUnreachable dr u v = true) :
+    ¬ Plus (GE t mw bv) u v := by
+  intro hpath
+  exact dualRank_not_plus hc hu (Plus.bind (fun _ _ he => ge_plus t mw hok he) hpath)
+
+/-- Every `dualRank` stored by `graph` passes `checkDualRank`. -/
+theorem graph_dualRank_ok {t : Trace} {mw : Op → Nat → Bool} {ix : Index} {bv : Bool}
+    {dr : DualRank} (h : (graph t mw ix bv).dualRank = some dr) :
+    checkDualRank (edgeList t mw ix bv) dr = true := by
+  unfold graph at h
+  dsimp only at h
+  split at h
+  · rename_i hac1
+    split at h
+    · rename_i hac2
+      cases h
+      simp [checkDualRank, hac1, hac2]
+    · cases h
+  · cases h
 
 theorem ReachCache.empty_ok (gt gf : Graph) : ReachCache.empty.Ok gt gf :=
   ⟨fun _ _ h => by simp [ReachCache.empty] at h,
