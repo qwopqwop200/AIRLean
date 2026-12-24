@@ -224,11 +224,17 @@ def prove(source, spec, *, timeout: int = 60, samples: int = 16, seed: int = 1,
           use_cache: bool = True, cache_dir: str | Path | None = None,
           conflicts: int | None = None, only: Sequence[str] | None = None,
           max_unroll: int | None = None, equiv: str | Path | None = None,
-          kernel2: str | None = None, uncompared: Sequence[str] | None = None) -> dict:
+          kernel2: str | None = None, uncompared: Sequence[str] | None = None,
+          equiv_tier: str = "bit-exact") -> dict:
     """proveCheck's result for the kernel of `source` (.metal or AIR .ll) and the spec file.
-    When `equiv` is given, proves bit-exact equivalence between `source` and `equiv` under `spec`."""
+    When `equiv` is given, proves equivalence between `source` and `equiv` under `spec`
+    (`equiv_tier`: `'bit-exact'` default or opt-in `'ideal-real'`)."""
     if cert and check_cert:
         raise UsageError("--cert and --check-cert cannot be used together")
+    if equiv_tier not in ("bit-exact", "ideal-real"):
+        raise UsageError(f"invalid --equiv-tier {equiv_tier!r} (expected 'bit-exact' or 'ideal-real')")
+    if equiv_tier != "bit-exact" and equiv is None:
+        raise UsageError("--equiv-tier requires --equiv")
     exe = require()
     src_path = Path(source)
     spec_path = Path(spec)
@@ -248,6 +254,8 @@ def prove(source, spec, *, timeout: int = 60, samples: int = 16, seed: int = 1,
             "--samples", str(samples), "--seed", str(seed), "--jobs", str(n_jobs)]
     if eq_ll is not None:
         args += ["--equiv", str(eq_ll)]
+        if equiv_tier != "bit-exact":
+            args += ["--equiv-tier", equiv_tier]
     if kernel2 is not None:
         args += ["--kernel2", str(kernel2)]
     for buf in (uncompared or ()):
@@ -299,9 +307,11 @@ def prove(source, spec, *, timeout: int = 60, samples: int = 16, seed: int = 1,
     return doc
 
 
-def prove_equiv(source1, source2, spec, *, kernel2: str | None = None, **kwargs) -> dict:
-    """Prove bit-exact equivalence between `source1` and `source2` under `spec`."""
-    return prove(source1, spec, equiv=source2, kernel2=kernel2, **kwargs)
+def prove_equiv(source1, source2, spec, *, kernel2: str | None = None,
+                equiv_tier: str = "bit-exact", **kwargs) -> dict:
+    """Prove equivalence between `source1` and `source2` under `spec`
+    (`equiv_tier`: `'bit-exact'` default or opt-in `'ideal-real'`)."""
+    return prove(source1, spec, equiv=source2, kernel2=kernel2, equiv_tier=equiv_tier, **kwargs)
 
 
 def spec_launch(spec_path) -> tuple[str, tuple, tuple, dict]:
@@ -495,13 +505,17 @@ def render(source, spec, r: dict) -> str:
         elif cex["kind"] == "equiv-mismatch":
             diffs = ", ".join(cex.get("diff_buffers", []))
             lines.append(f"  equiv mismatch in buffers: {diffs}")
+        elif cex["kind"] == "ideal-real-mismatch":
+            buf = cex.get("buffer", "")
+            elem = cex.get("element", "")
+            lines.append(f"  ideal-real algebraic mismatch at {buf}[{elem}]")
         else:
             for f in cex.get("failed", []):
                 lines.append(f"  fails: ensure {f}")
         lines.append(f"  found by: {cex['origin']}")
         if r.get("symbolic"):
             lines.append(f"  not modelled symbolically: {r['symbolic']}")
-        for name, b in cex["inputs"].items():
+        for name, b in (cex.get("inputs") or {}).items():
             lines.append(f"  input {name} ({b['type']}): {b['hex'][:64]}"
                          f"{'...' if len(b['hex']) > 64 else ''}{_fmt_decoded_buf(b)}")
         for name, b in (cex.get("outputs") or {}).items():
@@ -534,7 +548,8 @@ def cmd_prove(a) -> int:
               max_unroll=getattr(a, "max_unroll", None),
               equiv=getattr(a, "equiv", None),
               kernel2=getattr(a, "kernel2", None),
-              uncompared=getattr(a, "uncompared", None))
+              uncompared=getattr(a, "uncompared", None),
+              equiv_tier=getattr(a, "equiv_tier", "bit-exact"))
     if r.get("status") == "error":
         raise UsageError(r.get("reason", "proveCheck failed"))
     if a.gpu and r.get("status") == "refuted":

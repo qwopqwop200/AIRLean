@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "description": "Curated offline ML-kernel AIR corpus (42 synthetic benchmark kernels across MLX, ggml, and MPS styles).",
+  "description": "Curated offline ML-kernel AIR corpus (52 synthetic benchmark kernels across MLX, ggml, MPS, and LLM-generated kernel styles).",
   "cases": [
     {
       "id": "mlx_rmsnorm_clean",
@@ -1946,6 +1946,344 @@
           "length": 16,
           "dtype": "f32",
           "fill": "ramp"
+        }
+      ],
+      "tgmem": {},
+      "expected_status": "clean",
+      "expected_kind": null,
+      "expected_rule": null
+    },
+    {
+      "id": "llm_gemm_backedge_race",
+      "stack": "llm",
+      "file": "llm_gemm_backedge_race.ll.gz",
+      "kernel": "llm_gemm_tiled",
+      "dispatch_kind": "threadgroups",
+      "grid": [
+        1,
+        1,
+        1
+      ],
+      "threadgroup": [
+        64,
+        1,
+        1
+      ],
+      "buffers": [
+        {
+          "index": 0,
+          "length": 256,
+          "dtype": "f32",
+          "fill": 0.0
+        },
+        {
+          "index": 1,
+          "length": 512,
+          "dtype": "f32",
+          "fill": "ramp"
+        },
+        {
+          "index": 2,
+          "length": 512,
+          "dtype": "f32",
+          "fill": "ramp"
+        }
+      ],
+      "tgmem": {},
+      "expected_status": "definite",
+      "expected_kind": "race",
+      "expected_rule": "race-threadgroup"
+    },
+    {
+      "id": "llm_gemm_backedge_clean",
+      "stack": "llm",
+      "file": "llm_gemm_backedge_clean.ll.gz",
+      "kernel": "llm_gemm_tiled",
+      "dispatch_kind": "threadgroups",
+      "grid": [
+        1,
+        1,
+        1
+      ],
+      "threadgroup": [
+        64,
+        1,
+        1
+      ],
+      "buffers": [
+        {
+          "index": 0,
+          "length": 256,
+          "dtype": "f32",
+          "fill": 0.0
+        },
+        {
+          "index": 1,
+          "length": 512,
+          "dtype": "f32",
+          "fill": "ramp"
+        },
+        {
+          "index": 2,
+          "length": 512,
+          "dtype": "f32",
+          "fill": "ramp"
+        }
+      ],
+      "tgmem": {},
+      "expected_status": "clean",
+      "expected_kind": null,
+      "expected_rule": null
+    },
+    {
+      "id": "llm_ragged_tile_oob",
+      "stack": "llm",
+      "file": "llm_ragged_tile_oob.ll.gz",
+      "kernel": "llm_ragged_tile",
+      "dispatch_kind": "threads",
+      "grid": [
+        32,
+        1,
+        1
+      ],
+      "threadgroup": [
+        32,
+        1,
+        1
+      ],
+      "buffers": [
+        {
+          "index": 0,
+          "length": 80,
+          "dtype": "f32",
+          "fill": 0.0
+        },
+        {
+          "index": 1,
+          "length": 80,
+          "dtype": "f32",
+          "fill": "ramp"
+        }
+      ],
+      "tgmem": {},
+      "expected_status": "definite",
+      "expected_kind": "oob-write",
+      "expected_rule": "out-of-bounds"
+    },
+    {
+      "id": "llm_ragged_tile_clean",
+      "stack": "llm",
+      "file": "llm_ragged_tile_clean.ll.gz",
+      "kernel": "llm_ragged_tile",
+      "dispatch_kind": "threads",
+      "grid": [
+        32,
+        1,
+        1
+      ],
+      "threadgroup": [
+        32,
+        1,
+        1
+      ],
+      "buffers": [
+        {
+          "index": 0,
+          "length": 80,
+          "dtype": "f32",
+          "fill": 0.0
+        },
+        {
+          "index": 1,
+          "length": 80,
+          "dtype": "f32",
+          "fill": "ramp"
+        }
+      ],
+      "tgmem": {},
+      "expected_status": "clean",
+      "expected_kind": null,
+      "expected_rule": null
+    },
+    {
+      "id": "llm_memcpy_overlap_bug",
+      "stack": "llm",
+      "file": "llm_memcpy_overlap_bug.ll.gz",
+      "kernel": "llm_shift_buf",
+      "dispatch_kind": "threads",
+      "grid": [
+        8,
+        1,
+        1
+      ],
+      "threadgroup": [
+        8,
+        1,
+        1
+      ],
+      "buffers": [
+        {
+          "index": 0,
+          "length": 32,
+          "dtype": "i32",
+          "fill": "arange"
+        }
+      ],
+      "tgmem": {},
+      "expected_status": "definite",
+      "expected_kind": "memcpy-overlap",
+      "expected_rule": "poison-use"
+    },
+    {
+      "id": "llm_memmove_overlap_clean",
+      "stack": "llm",
+      "file": "llm_memmove_overlap_clean.ll.gz",
+      "kernel": "llm_shift_buf",
+      "dispatch_kind": "threads",
+      "grid": [
+        8,
+        1,
+        1
+      ],
+      "threadgroup": [
+        8,
+        1,
+        1
+      ],
+      "buffers": [
+        {
+          "index": 0,
+          "length": 32,
+          "dtype": "i32",
+          "fill": "arange"
+        }
+      ],
+      "tgmem": {},
+      "expected_status": "clean",
+      "expected_kind": null,
+      "expected_rule": null
+    },
+    {
+      "id": "llm_uninit_scratch_bug",
+      "stack": "llm",
+      "file": "llm_uninit_scratch_bug.ll.gz",
+      "kernel": "llm_uninit_scratch",
+      "dispatch_kind": "threadgroups",
+      "grid": [
+        1,
+        1,
+        1
+      ],
+      "threadgroup": [
+        8,
+        1,
+        1
+      ],
+      "buffers": [
+        {
+          "index": 0,
+          "length": 32,
+          "dtype": "f32",
+          "fill": 0.0
+        },
+        {
+          "index": 1,
+          "length": 32,
+          "dtype": "f32",
+          "fill": "ramp"
+        }
+      ],
+      "tgmem": {},
+      "expected_status": "definite",
+      "expected_kind": "uninit-read",
+      "expected_rule": "uninit-use"
+    },
+    {
+      "id": "llm_prefix_neginf_softmax_clean",
+      "stack": "llm",
+      "file": "llm_prefix_neginf_softmax_clean.ll.gz",
+      "kernel": "llm_prefix_neginf_softmax",
+      "dispatch_kind": "threads",
+      "grid": [
+        32,
+        1,
+        1
+      ],
+      "threadgroup": [
+        32,
+        1,
+        1
+      ],
+      "buffers": [
+        {
+          "index": 0,
+          "length": 128,
+          "dtype": "f32",
+          "fill": 0.0
+        },
+        {
+          "index": 1,
+          "length": 128,
+          "dtype": "f32",
+          "fill": "ramp"
+        }
+      ],
+      "tgmem": {},
+      "expected_status": "clean",
+      "expected_kind": null,
+      "expected_rule": null
+    },
+    {
+      "id": "llm_coherent_cross_tg_clean",
+      "stack": "llm",
+      "file": "llm_coherent_cross_tg_clean.ll.gz",
+      "kernel": "llm_coherent_cross_tg",
+      "dispatch_kind": "threadgroups",
+      "grid": [
+        2,
+        1,
+        1
+      ],
+      "threadgroup": [
+        32,
+        1,
+        1
+      ],
+      "buffers": [
+        {
+          "index": 0,
+          "length": 16,
+          "dtype": "i32",
+          "fill": 0
+        }
+      ],
+      "tgmem": {},
+      "expected_status": "clean",
+      "expected_kind": null,
+      "expected_rule": null
+    },
+    {
+      "id": "llm_release_seq_clean",
+      "stack": "llm",
+      "file": "llm_release_seq_clean.ll.gz",
+      "kernel": "llm_release_seq",
+      "dispatch_kind": "threadgroups",
+      "grid": [
+        2,
+        1,
+        1
+      ],
+      "threadgroup": [
+        64,
+        1,
+        1
+      ],
+      "buffers": [
+        {
+          "index": 0,
+          "length": 32,
+          "dtype": "i32",
+          "fill": 0
         }
       ],
       "tgmem": {},

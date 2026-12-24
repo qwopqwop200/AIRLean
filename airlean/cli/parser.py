@@ -939,7 +939,10 @@ def build_parser() -> argparse.ArgumentParser:
     pv.add_argument("--max-unroll", type=int, default=None, metavar="K",
                     help="symbolic loop unroll bound per branch PC before emitting an exit obligation (default 32)")
     pv.add_argument("--equiv", default=None, metavar="FILE2.metal",
-                    help="prove bit-exact equivalence against a second kernel source (or AIR .ll)")
+                    help="prove equivalence against a second kernel source (or AIR .ll)")
+    pv.add_argument("--equiv-tier", choices=("bit-exact", "ideal-real"), default="bit-exact",
+                    help="equivalence tier for --equiv: bit-exact (default, IEEE-754 bit-exact) "
+                         "or ideal-real (opt-in algebraic + exponential equivalence over reals with PrecisionGate)")
     pv.add_argument("--kernel2", default=None, metavar="NAME",
                     help="kernel entry point name in --equiv (defaults to the spec's kernel name)")
     pv.add_argument("--uncompared", action="append", default=[], metavar="NAME",

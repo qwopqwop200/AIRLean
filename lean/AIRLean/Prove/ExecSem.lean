@@ -815,7 +815,7 @@ theorem sim_sync {s : STh} {t : Thread} (ht : ThOK e.V s t pm) {k : Sync} {rty :
         ⟨rfl, rfl, hr, haux.allocs, rfl, haux.stack, rfl, by simp only; omega, haux.priv⟩⟩
     | false =>
       simp only [hins]
-      refine wp_bind (wp_discard (wp_mapM_fetch e hr args.toList fun svs hsvs hun => ?_))
+      refine wp_bind (wp_mapM_fetch e hr args.toList fun svs hsvs hun => ?_)
       refine wp_pure fun g => ?_
       obtain ⟨c1, -⟩ := svs_clean hsvs hun
       have e1 : (args.map (fetch regs)).any isUnset = false := by

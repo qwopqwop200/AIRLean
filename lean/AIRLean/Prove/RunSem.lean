@@ -178,7 +178,7 @@ theorem ex_diamond (hc : ProgOK c p) (hcap : 0 < L.cap) (hinit : InitOK init tg 
       exact hkeys.symm.trans hcf.symm
     let pmVal : Path := Path.mk thM p0.conds acc.obls wmap worder wcond acc.reads rcond acc.regions
       (acc.live.foldl (fun (acc : Std.HashMap (Nat × Nat) Nat) (q, _) =>
-        q.visits.fold (fun m k v => m.insert k (max (m.getD k 0) v)) acc) p0.visits)
+        q.visits.fold (fun m k v => m.insert k (max (m.getD k 0) v)) acc) p0.visits) 3
     have hpm_ext : Ext pa pmVal := by
       refine ⟨⟨#[], by simp [pmVal, p0]⟩, fun o ho => hO0 o (hobl o ho), fun l hl => ?_,
         fun l hl => hR0 l hl, fun r hr => hG0 r hr, fun _ => hwmap_inv⟩
@@ -2121,10 +2121,10 @@ theorem exploreUntil_sim (hc : ProgOK c p) (hcap : 0 < L.cap)
       obtain ⟨rfl, rfl⟩ := DM.pure_ok hx
       exact ex_end (th1 := pa.th) hc hcap hstep hsteps (by simp)
         fun V mf hV hob hnf => (hnf _ rfl).elim
-    | barrier prio line th1 =>
+    | barrier prio line th1 memFlags =>
       rw [ho] at hstep hx
       obtain ⟨rfl, rfl⟩ := DM.pure_ok hx
-      refine ex_end hc hcap hstep hsteps (by simp)
+      refine ex_end (bf := memFlags) hc hcap hstep hsteps (by simp)
         fun V mf hV hob hnf th hth hlt hs => ?_
       obtain ⟨t', args, he, hok⟩ := hs
       have := GroupLink.next_barrier (M := M) (Concrete.ops c.L c.ftz) p (Concrete.codec c.L c.ftz)
@@ -2270,8 +2270,10 @@ theorem thread_sim {M : Type} [Inhabited M] {c : Code} {p : Eval.Prog}
           let rcs := a.live.map fun (p, _) => p.rcond.getD l (.imm 0)
           let g ← if rcs.all (· == .imm 1) then pure (.imm 1) else chain 1 (a.live.map (·.2)) rcs
           pure (rc.insert l g)) {}
+        let barFlags := a.live.foldl (fun acc (p, _) => acc &&& p.barFlags) 3
         pure ({ endAt, th := thM, writes := writes.toArray
-                reads := a.reads, wset := a.wset, wcond, rcond, regions := a.regions, obls := a.obls } : TSum) : DM TSum).run d4' =
+                reads := a.reads, wset := a.wset, wcond, rcond, regions := a.regions, obls := a.obls,
+                barFlags } : TSum) : DM TSum).run d4' =
         .ok (ts, d2) := by
     cases h0 : endAt0 with
     | done =>

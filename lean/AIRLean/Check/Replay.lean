@@ -5063,27 +5063,7 @@ def replay (fill : String) (d : Dispatch) (line : Json) (bytesOf : Binding → B
     | .error w => return un w
   let o := verdictOf r
   let dropped := match r with
-    | .ok (st, _) | .error (_, st) =>
-      if st.ths.any (·.state.dropped) then true
-      else if !(o matches .confirmed _) then false
-      else
-        -- If the witness path read shared/device memory before faulting, probe remaining threads
-        -- in the same barrier interval (`st.epoch`) to catch dropped stores from threads that had
-        -- not yet run under the default thread-index schedule.
-        let witReadShared := st.log.any fun row =>
-          row.thread == wit && (row.loc.space == 1 || row.loc.space == 3) && row.kind != .w
-        if !witReadShared then false
-        else
-          let bytes := roCheck mach.lax
-          let nx := go ops probe never (fun _ => false) { uninitUnknown := true }
-          let port := replayPort ops cd bytes poisonOf probe never (fun _ => false) la.slots
-            mach.isPrivate la.allocs { uninitUnknown := true } mach.nax mach.naxCoopVerified
-            mach.naxConvVerified
-          let st0 := { st with
-            ths := st.ths.setIfInBounds wit (.done ((st.ths[wit]?.map (·.state)).getD default))
-            cur := 0 }
-          match replayLoop nx bytes port poisonOf lim.moveCap st0 [] (some st.epoch) with
-          | .ok (st', _) | .error (_, st') => st'.ths.any (·.state.dropped)
+    | .ok (st, _) | .error (_, st) => st.ths.any (·.state.dropped)
   if !(dropped && o matches .confirmed _) then return (o, la.gen)
   -- a thread went past a store the replay drops: confirmed only by a run with every load unknown
   match (loop (unknownLoads ops poisonOf) (fun _ => true)).map verdictOf with

@@ -1,5 +1,7 @@
 import AIRLean.Prove.Goal
 import AIRLean.Prove.Equiv
+import AIRLean.Prove.PrecisionGate
+import AIRLean.Prove.RealBridge
 import AIRLean.Prove.Prune
 import AIRLean.Rec.Sha256
 import AIRLean.Symb.DivFact
@@ -62,6 +64,7 @@ structure Opts where
   equiv : Option String := none
   kernel2 : Option String := none
   uncompared : List String := []
+  equivTier : String := "bit-exact"
 
 def hexNibble (c : Char) : Option Nat :=
   if '0' ≤ c && c ≤ '9' then some (c.toNat - '0'.toNat)
@@ -627,14 +630,18 @@ def assumptionFields (sp : Spec) : List (String × Json) :=
 /-- Enforce optional `ensure_written BUF[LO..HI]` coverage on symbolic final memory `res`. -/
 def checkEnsureWritten (c : Ctx) (res : GRes) (tag : String) : Option String := Id.run do
   for (bname, lo, hi) in c.spec.ensureWritten do
-    match c.setup.bufAt.find? (·.1.name == bname) with
+    let hit : Option (Buf × Nat × Nat × Nat) :=
+      match c.setup.bufAt.find? (·.1.name == bname) with
+      | some (b, as, al) => some (b, as, al, 0)
+      | none => c.setup.aliasAt.find? (·.1.name == bname)
+    match hit with
     | none => return some s!"ensure_written: unknown buffer {bname}"
-    | some (b, as, al) =>
+    | some (b, as, al, baseOff) =>
       if hi > b.count then
         return some s!"ensure_written: range {bname}[{lo}..{hi}] exceeds buffer count {b.count}"
       for elem in [lo:hi] do
         for bi in [0:b.ty.size] do
-          let loc : Loc := { space := as, alloc := al, off := elem * b.ty.size + bi }
+          let loc : Loc := { space := as, alloc := al, off := baseOff + elem * b.ty.size + bi }
           if !res.mem.contains loc then
             return some s!"ensure_written violated ({tag}): {bname}[{elem}] was not written"
   none
@@ -951,7 +958,327 @@ def modelCheckEquiv (c1 c2 : Ctx) (uncompared : List String) (s : EquivSym) (old
   | .ok _ => unknown "the solver's counterexample is not confirmed by the concrete semantics (float operations are unknowns of the formula)" base
   | .error e => unknown e base
 
+/-- Collect all defined functions in `mod` reachable via direct calls from `entry` (fuel-bounded). -/
+def reachableFunctions (mod : Module) (entry : String) : List IR.Function := Id.run do
+  let mut visited : Std.HashSet String := {}
+  let mut work : List String := [entry]
+  let mut out : List IR.Function := []
+  let mut fuel := mod.functions.length + 1
+  while fuel > 0 do
+    fuel := fuel - 1
+    match work with
+    | [] => break
+    | name :: rest =>
+      work := rest
+      if visited.contains name then continue
+      visited := visited.insert name
+      match mod.function? name with
+      | none => pure ()
+      | some fn =>
+        out := out ++ [fn]
+        for blk in fn.blocks do
+          for ins in blk.instrs do
+            match ins.op with
+            | .call callee _ _ _ =>
+              if !visited.contains callee && (mod.function? callee).isSome then
+                work := callee :: work
+            | _ => pure ()
+  out
+
+def precisionFindingJson (f : PrecisionFinding) : Json :=
+  Json.mkObj [
+    ("function", Json.str f.function),
+    ("block", Json.str f.block),
+    ("line", (f.line : Json)),
+    ("pattern", Json.str f.pattern.code),
+    ("fkind", Json.str (fkindLabel f.fkind)),
+    ("trunc_line", (f.truncLine : Json)),
+    ("detail", Json.str f.detail)
+  ]
+
+/-- Run `AIRLean.Prove.precGateOk` on `entry` and all defined helper functions reachable from it. -/
+def checkPrecisionGate (mod : Module) (entry : String) : List PrecisionFinding :=
+  (reachableFunctions mod entry).flatMap fun fn =>
+    if precGateOk fn then [] else analyzeFunction fn
+
+/-- Deterministic multi-seed `RealBridge.ExpEnv` list for `schwartzZippelRefuteExpB`. -/
+def defaultExpSeeds (count : Nat := 8) : List RealBridge.ExpEnv :=
+  (RealBridge.defaultSchwartzZippelSeeds count).map fun f =>
+    { varVal := f
+      atomVal := fun id => f (id + 1)
+      expFn := fun _ => 1
+      exp2Fn := fun _ => 1
+      rsqrtFn := fun x => x + 1
+      exp_zero := rfl
+      exp_add := fun _ _ => by simp
+      exp2_zero := rfl
+      exp2_add := fun _ _ => by simp }
+
+def diffNonFloatBuffers (c1 c2 : Ctx) (uncompared : List String) (m1 m2 : Mem) : Array String := Id.run do
+  let mut out : Array String := #[]
+  for (b1, as1, al1) in c1.setup.bufAt do
+    if !comparedBuf uncompared b1 then continue
+    if b1.ty matches .flt _ then continue
+    let some (_, as2, al2) := findBufByName c2 b1.name | continue
+    let n := b1.count * b1.ty.size
+    let mut bad := false
+    for off in [0:n] do
+      let l1 : Loc := { space := as1, alloc := al1, off }
+      let l2 : Loc := { space := as2, alloc := al2, off }
+      if memByte m1 l1 != memByte m2 l2 then
+        bad := true
+        break
+    if bad then out := out.push b1.name
+  out
+
+def cexOfEquivIdealReal (c1 c2 : Ctx) (uncompared : List String) (m0 : Mem) (r1 r2 : CEnd)
+    (origin : String) (broken : Array String) : Option Json :=
+  match r1, r2 with
+  | .fault w, _ =>
+    some (Json.mkObj [("kind", "fault"), ("fault", s!"kernel1: {w}"), ("origin", origin),
+      ("inputs", bufJson c1 m0), ("obligations", Json.arr (broken.map Json.str))])
+  | _, .fault w =>
+    some (Json.mkObj [("kind", "fault"), ("fault", s!"kernel2: {w}"), ("origin", origin),
+      ("inputs", bufJson c1 m0), ("obligations", Json.arr (broken.map Json.str))])
+  | .ok m1 u1, .ok m2 u2 =>
+    if u1 || u2 then none
+    else
+      let diffs := diffNonFloatBuffers c1 c2 uncompared m1 m2
+      if diffs.isEmpty then none
+      else
+        some (Json.mkObj [("kind", "equiv-mismatch"), ("origin", origin),
+          ("diff_buffers", Json.arr (diffs.map Json.str)),
+          ("inputs", bufJson c1 m0), ("outputs1", bufJson c1 m1), ("outputs2", bufJson c2 m2)])
+  | _, _ => none
+
+def runOnEquivIdealReal (c1 c2 : Ctx) (uncompared : List String) (s : EquivSym)
+    (data : Std.HashMap Nat ByteArray) (origin : String) :
+    Except String (Bool × Shown) := do
+  let m0_1 ← withInputs c1 data
+  let m0_2 ← withInputs c2 (remapInputs c1 c2 data)
+  let vals := evalCEquiv c1 s m0_1
+  let reqOk ← reqsHold c1 m0_1
+  let r1 := concreteRun c1 m0_1
+  let r2 := concreteRun c2 m0_2
+  if let some why := checkSymConcrete c1 m0_1 vals s.res1 r1 "kernel1" then
+    return (reqOk, .disagree why)
+  if let some why := checkSymConcrete c2 m0_2 vals s.res2 r2 "kernel2" then
+    return (reqOk, .disagree why)
+  if !reqOk then return (reqOk, .nothing)
+  let b1 := s.res1.obls.filterMap fun (o, w) => if argNat vals 1 o == 1 then none else some s!"kernel1: {w}"
+  let b2 := s.res2.obls.filterMap fun (o, w) => if argNat vals 1 o == 1 then none else some s!"kernel2: {w}"
+  let broken := (b1.toList ++ b2.toList).eraseDups.toArray
+  if b1.any (· == s!"kernel1: {udivCondWhy}") || b2.any (· == s!"kernel2: {udivCondWhy}") then
+    return (reqOk, .nothing)
+  match cexOfEquivIdealReal c1 c2 uncompared m0_1 r1 r2 origin broken with
+  | some j => pure (reqOk, .cex j)
+  | none => pure (reqOk, if (r1 matches .ok ..) && (r2 matches .ok ..) then .fine else .nothing)
+
+def assumptionFieldsIdealReal (sp : Spec) : List (String × Json) :=
+  let extra := if sp.bufs.size >= 2 && sp.aliases.isEmpty then #[Json.str "A-PROVE-DISJOINT-BUFS"] else #[]
+  [("assumptions", Json.arr (#[Json.str "A-IDEAL-REAL"] ++ extra))]
+
+/-- Opt-in `--equiv-tier ideal-real` equivalence pipeline:
+1. `PrecisionGate.precGateOk` on both kernels (fail closed on loop-carried or exp-input narrowing).
+2. Symbolic evaluation + safety obligations & non-float byte checks.
+3. For each compared float output element `(a1, a2)`: lift via `RealBridge.dagPairToExpReal`,
+   fast-refute via `RealBridge.schwartzZippelRefuteExpB`, and prove exact algebraic + exponential
+   equivalence via `RealBridge.expPolyEquivB`. -/
+def runEquivIdealReal (o : Opts) (air2 : String) : M Json := do
+  let t0 ← IO.monoMsNow
+  let fcs ← match parseFcs o.fcs with
+    | .ok m => pure m
+    | .error e => throw (result "error" [("reason", Json.str e)])
+  let sp ← match parseSpec (← IO.FS.readFile o.spec) with
+    | .ok s => pure s
+    | .error e => throw (result "error" [("reason", Json.str s!"spec: {e}")])
+  for u in o.uncompared do
+    unless sp.bufs.any (·.name == u) do
+      throw (result "error" [("reason", Json.str s!"unknown --uncompared buffer: {u}")])
+  let mod1 ← match Parse.parseModule (← IO.FS.readBinFile o.air) with
+    | .ok m => pure m
+    | .error e => unknown s!"kernel1 parse error at line {e.line}: {e.msg}"
+  let mod2 ← match Parse.parseModule (← IO.FS.readBinFile air2) with
+    | .ok m => pure m
+    | .error e => unknown s!"kernel2 parse error at line {e.line}: {e.msg}"
+  let k2Name := o.kernel2.getD sp.kernel
+  let sp2 : Spec := { sp with kernel := k2Name }
+  let c1 ← match mkCtx sp mod1 o.maxSteps fcs o.maxUnroll with
+    | .ok c => pure c
+    | .error e => throw (result "error" [("reason", Json.str s!"kernel1: {e}")])
+  let c2 ← match mkCtx sp2 mod2 o.maxSteps fcs o.maxUnroll with
+    | .ok c => pure c
+    | .error e => throw (result "error" [("reason", Json.str s!"kernel2: {e}")])
+  unless equivLayoutOK c1 c2 do
+    unknown "kernels have incompatible memory layouts (spec buffer bindings differ)"
+      [("kernel", Json.str sp.kernel), ("kernel2", Json.str k2Name),
+       ("equiv", Json.bool true), ("equiv_tier", Json.str "ideal-real")]
+  -- Step 1: PrecisionGate on both kernels (fail closed on narrowing fptrunc in loops or exp inputs).
+  let pfind1 := checkPrecisionGate mod1 sp.kernel
+  let pfind2 := checkPrecisionGate mod2 k2Name
+  if !pfind1.isEmpty || !pfind2.isEmpty then
+    unknown "precision gate failed: loop-carried or exp-input narrowing fptrunc detected"
+      ([("kernel", Json.str sp.kernel), ("kernel2", Json.str k2Name),
+        ("equiv", Json.bool true), ("equiv_tier", Json.str "ideal-real"),
+        ("precision_findings", Json.arr ((pfind1 ++ pfind2).toArray.map precisionFindingJson))] ++
+       assumptionFieldsIdealReal sp)
+  -- Step 2: Symbolic equivalence evaluation.
+  let s ← if hasApproxUdiv c1.prog || hasApproxUdiv c2.prog then
+      let e := "integer division subject to hardware constant-dividend anomaly"
+      let fields := [("kernel", Json.str sp.kernel), ("kernel2", Json.str k2Name),
+        ("equiv", Json.bool true), ("equiv_tier", Json.str "ideal-real"), ("symbolic", Json.str e)]
+      unknown e fields
+    else match symEquiv c1 c2 o.uncompared with
+    | .ok s => pure s
+    | .error e =>
+      if e.startsWith "spec: " then throw (result "error" [("reason", Json.str e)])
+      let fields := [("kernel", Json.str sp.kernel), ("kernel2", Json.str k2Name),
+        ("equiv", Json.bool true), ("equiv_tier", Json.str "ideal-real"), ("symbolic", Json.str e)]
+      unknown e fields
+  let t1 ← IO.monoMsNow
+  let base : List (String × Json) := [("kernel", Json.str sp.kernel), ("kernel2", Json.str k2Name),
+    ("equiv", Json.bool true), ("equiv_tier", Json.str "ideal-real"),
+    ("out_bytes", (s.outLocs.size : Json)),
+    ("dag_nodes", (s.dag.nodes.size : Json)),
+    ("obligations", ((s.res1.obls.size + s.res2.obls.size : Nat) : Json))] ++
+    assumptionFieldsIdealReal sp ++
+    (if o.uncompared.isEmpty then [] else [("uncompared", Json.arr (o.uncompared.toArray.map Json.str))])
+  -- Step 3: Concrete fault & symbolic-agreement samples (do not refute on float ULP differences).
+  let mut eqCex : Option Json := none
+  let mut samplesPassedReq : Nat := 0
+  if !sp.witnesses.isEmpty then
+    match runOnEquivIdealReal c1 c2 o.uncompared s (witnessInputs c1) "witness" with
+    | .ok (reqOk, .cex j) =>
+      if reqOk then samplesPassedReq := samplesPassedReq + 1
+      eqCex := some j
+    | .ok (_, .disagree why) => unknown s!"the symbolic evaluation disagrees with the semantics: {why}" base
+    | .ok (reqOk, _) =>
+      if reqOk then samplesPassedReq := samplesPassedReq + 1
+    | .error e => unknown e base
+  if eqCex.isNone then
+    for k in [0:o.samples] do
+      match runOnEquivIdealReal c1 c2 o.uncompared s (sampleInputs c1 o.seed k) s!"sample {k}" with
+      | .ok (reqOk, .cex j) =>
+        if reqOk then samplesPassedReq := samplesPassedReq + 1
+        eqCex := some j
+        break
+      | .ok (_, .disagree why) => unknown s!"the symbolic evaluation disagrees with the semantics: {why}" base
+      | .ok (reqOk, _) =>
+        if reqOk then samplesPassedReq := samplesPassedReq + 1
+      | .error e => unknown e base
+  let base := base ++ [("samples_passed_req", (samplesPassedReq : Json))]
+  let t2 ← IO.monoMsNow
+  let times (more : List (String × Json)) : Json :=
+    Json.mkObj ([("symbolic_ms", ((t1 - t0 : Nat) : Json)), ("samples_ms", ((t2 - t1 : Nat) : Json))] ++ more)
+  if let some j := eqCex then
+    return result "refuted" (base ++ [("counterexample", j), ("times", times [])])
+  -- Hard non-vacuity gate.
+  let (isVac, vac) ← vacuityFieldsRaw o s.dag s.reqs samplesPassedReq
+  if isVac then
+    unknown "precondition (requires) is unsatisfiable (vacuous)" (base ++ vac ++ [("times", times [])])
+  -- Empty-write guard.
+  if s.emptyWrites && !sp.allowNoop then
+    unknown "both kernels produced zero writes to compared buffers (add allow_noop to permit)"
+      (base ++ [("empty_writes", Json.bool true), ("times", times [])])
+  -- Optional `ensure_written` coverage enforcement.
+  if !sp.ensureWritten.isEmpty then
+    if let some err := checkEnsureWritten c1 s.res1 "kernel1" then
+      unknown err (base ++ [("times", times [])])
+    if let some err := checkEnsureWritten c2 s.res2 "kernel2" then
+      unknown err (base ++ [("times", times [])])
+  unless proveEquivHeaderOK s do
+    unknown "internal: symbolic DAG well-formedness check failed" base
+  -- Step 4: Verify all safety obligations and non-float compared buffer byte equalities via SAT/LRAT.
+  let init1 := equivInitByte c1 c1 s.canonBase
+  let init2 := equivInitByte c1 c2 s.canonBase
+  let buildSafeGoal : DM Arg := do
+    let mut nonFloatEqs : List Arg := []
+    for (l1, l2) in s.outPairs do
+      let isFlt := match findBufByAlloc c1 l1.alloc with
+        | some (b1, _, _) => (b1.ty matches .flt _)
+        | none => false
+      if !isFlt then
+        let b1 ← finalByteWith init1 s.res1 l1
+        let b2 ← finalByteWith init2 s.res2 l2
+        nonFloatEqs := nonFloatEqs ++ [← dm (·.eq 8 b1 b2)]
+    let pre ← dm (·.all s.reqs.toList)
+    let obl1 := s.res1.obls.toList.map (·.1)
+    let obl2 := s.res2.obls.toList.map (·.1)
+    let concl ← dm (·.all (obl1 ++ obl2 ++ nonFloatEqs))
+    dm (·.imp pre concl)
+  let (safeGoal, dag1) ← match buildSafeGoal.run s.dag with
+    | .ok r => pure r
+    | .error e => unknown s!"ideal-real safety goal construction failed: {e}" base
+  let (pSafe, oldSafe) := prune dag1.nodes safeGoal
+  unless pSafe.wf do
+    unknown "internal: ideal-real safety formula is not well formed" base
+  let mut satPassed := false
+  if let .imm v := pSafe.goal then
+    if v % 2 == 1 then satPassed := true
+  if !satPassed then
+    match ← solve o pSafe with
+    | .constTrue _ | .valid .. => satPassed := true
+    | .unknown why => unknown why base
+    | .model env =>
+      let envOld : Std.HashMap Nat Nat := (List.range oldSafe.size).foldl
+        (fun m k => m.insert oldSafe[k]! (env k)) {}
+      match runOnEquivIdealReal c1 c2 o.uncompared s (modelInputsEquiv c1 s (envOld.getD · 0)) "solver" with
+      | .ok (_, .cex j) => return result "refuted" (base ++ [("counterexample", j), ("times", times [])])
+      | .ok (_, .disagree why) => unknown s!"the symbolic evaluation disagrees with the semantics: {why}" base
+      | .ok _ => unknown "safety obligation or non-float buffer equivalence not confirmed" base
+      | .error e => unknown e base
+  -- Step 5: Check every compared float output element via RealBridge (`schwartzZippelRefuteExpB` + `expPolyEquivB`).
+  let seeds := defaultExpSeeds 8
+  let mut curDag := dag1
+  let mut checkedFloatElems : Nat := 0
+  for (b1, as1, al1) in c1.setup.bufAt do
+    if !comparedBuf o.uncompared b1 then continue
+    let .flt fk := b1.ty | continue
+    let some (_, as2, al2) := findBufByName c2 b1.name | continue
+    let sz := fk.bits / 8
+    for elem in [0:b1.count] do
+      let mut touched := false
+      for bi in [0:sz] do
+        let l1 : Loc := { space := as1, alloc := al1, off := elem * sz + bi }
+        let l2 : Loc := { space := as2, alloc := al2, off := elem * sz + bi }
+        if s.res1.mem.contains l1 || s.res2.mem.contains l2 then
+          touched := true
+          break
+      if !touched then continue
+      let mkElem : DM (Arg × Arg) := do
+        let bs1 ← (Array.range sz).mapM fun bi =>
+          finalByteWith init1 s.res1 { space := as1, alloc := al1, off := elem * sz + bi }
+        let bs2 ← (Array.range sz).mapM fun bi =>
+          finalByteWith init2 s.res2 { space := as2, alloc := al2, off := elem * sz + bi }
+        let a1 ← concatBytes bs1
+        let a2 ← concatBytes bs2
+        pure (a1, a2)
+      let ((a1, a2), dagNext) ← match mkElem.run curDag with
+        | .ok r => pure r
+        | .error e => unknown s!"ideal-real float output reconstruction failed for {b1.name}[{elem}]: {e}" base
+      curDag := dagNext
+      let (_, e1, e2) := RealBridge.dagPairToExpReal curDag a1 curDag a2 (some fk)
+      if (RealBridge.schwartzZippelRefuteExpB e1 e2 seeds).isSome then
+        let cex := Json.mkObj [
+          ("kind", Json.str "ideal-real-mismatch"),
+          ("origin", Json.str "schwartz-zippel"),
+          ("buffer", Json.str b1.name),
+          ("element", (elem : Json)),
+          ("diff_buffers", Json.arr #[Json.str b1.name])
+        ]
+        return result "refuted" (base ++ [("counterexample", cex), ("times", times [])])
+      if !RealBridge.expPolyEquivB e1 e2 then
+        unknown s!"ideal-real equivalence not proved for {b1.name}[{elem}]" (base ++ [("times", times [])])
+      checkedFloatElems := checkedFloatElems + 1
+  let t3 ← IO.monoMsNow
+  return result "proved" (base ++ vac ++ [("mode", Json.str "ideal-real"),
+    ("ideal_real_elements", (checkedFloatElems : Json)),
+    ("certificate", Json.str "none: ideal-real algebraic equivalence"),
+    ("times", times [("ideal_real_ms", ((t3 - t2 : Nat) : Json))])])
+
 def runEquiv (o : Opts) (air2 : String) : M Json := do
+  if o.equivTier == "ideal-real" then
+    return ← runEquivIdealReal o air2
   let t0 ← IO.monoMsNow
   let fcs ← match parseFcs o.fcs with
     | .ok m => pure m
@@ -1493,6 +1820,12 @@ def main (args : List String) : IO UInt32 := do
     | "--check-cert" :: d :: r, o => do let d ← checkVal "--check-cert" d; opts r { o with checkCert := some d }
     | "--cache-dir" :: d :: r, o => do let d ← checkVal "--cache-dir" d; opts r { o with cacheDir := some d }
     | "--equiv" :: p :: r, o => do let p ← checkVal "--equiv" p; opts r { o with equiv := some p }
+    | "--equiv-tier" :: t :: r, o => do
+      let t ← checkVal "--equiv-tier" t
+      if t == "bit-exact" || t == "ideal-real" then
+        opts r { o with equivTier := t }
+      else
+        .error s!"invalid --equiv-tier: {t} (expected bit-exact or ideal-real)"
     | "--kernel2" :: k :: r, o => do let k ← checkVal "--kernel2" k; opts r { o with kernel2 := some k }
     | "--uncompared" :: u :: r, o => do let u ← checkVal "--uncompared" u; opts r { o with uncompared := o.uncompared ++ [u] }
     | a :: r, o =>
@@ -1501,7 +1834,7 @@ def main (args : List String) : IO UInt32 := do
       else if o.air.isEmpty then opts r { o with air := a }
       else .error s!"unexpected positional argument: {a}"
     | [], o => .ok o
-  let usage := "usage: proveCheck SPEC KERNEL.ll [--equiv KERNEL2.ll] [--kernel2 NAME] [--uncompared NAME] [--cadical PATH] [--timeout S] [--conflicts N] [--samples N] [--seed N] [--jobs N] [--slice|--no-slice] [--only PAT] [--fc INDEX=HEX] [--cert DIR] [--check-cert DIR] [--cache-dir DIR] [--max-steps N] [--max-unroll K]"
+  let usage := "usage: proveCheck SPEC KERNEL.ll [--equiv KERNEL2.ll] [--equiv-tier bit-exact|ideal-real] [--kernel2 NAME] [--uncompared NAME] [--cadical PATH] [--timeout S] [--conflicts N] [--samples N] [--seed N] [--jobs N] [--slice|--no-slice] [--only PAT] [--fc INDEX=HEX] [--cert DIR] [--check-cert DIR] [--cache-dir DIR] [--max-steps N] [--max-unroll K]"
   let o ← match opts args { cadical := (sysroot.map (· ++ "/bin/cadical")).getD "cadical" } with
     | .ok o => pure o
     | .error e =>
@@ -1517,6 +1850,14 @@ def main (args : List String) : IO UInt32 := do
   if !o.only.isEmpty && (o.cert.isSome || o.checkCert.isSome) then
     IO.println (ProveCheck.result "error"
       [("reason", Json.str "--only cannot be combined with --cert or --check-cert")]).compress
+    return 0
+  if o.equivTier != "bit-exact" && o.equiv.isNone then
+    IO.println (ProveCheck.result "error"
+      [("reason", Json.str "--equiv-tier requires --equiv")]).compress
+    return 0
+  if o.equivTier == "ideal-real" && (o.cert.isSome || o.checkCert.isSome) then
+    IO.println (ProveCheck.result "error"
+      [("reason", Json.str "--cert and --check-cert are only supported for --equiv-tier bit-exact")]).compress
     return 0
   let r ← try
       (match o.equiv with

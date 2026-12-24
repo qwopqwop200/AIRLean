@@ -572,8 +572,10 @@ KINDS = frozenset({
     "misaligned",                          # access violates the alignment the IR claims
     "inactive-lane-read",                  # simd_shuffle/broadcast from a lane that is not active
     "undef-use",                           # undef/poison flows into address/branch/store
+    "memcpy-overlap",                      # overlapping llvm.memcpy source and destination ranges
     "nonterminating",                      # step budget exhausted in a loop (suspected hang)
     "output-not-written",                  # spec'd output element never written
+    "unwritten-output",                    # output buffer byte range left untouched under A/B/A/B differential
     "numeric",                             # result outside tolerance vs reference
     "nan-introduced",                      # NaN/Inf produced from finite inputs where the spec forbids
     "launch-limit",                        # launch exceeds a hardware limit (e.g. >2^32 threads per grid dimension)

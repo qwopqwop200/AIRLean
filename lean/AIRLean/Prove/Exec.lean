@@ -189,7 +189,7 @@ inductive SOut where
   | matLoad (ety : Ty) (n : Nat) (p0 p1 : SV) (dst : Nat) (th : STh)
   /-- `air.simdgroup_matrix_8x8_store` of a lane's two elements to shared memory. -/
   | matStore (ety : Ty) (v0 v1 p0 p1 : SV) (th : STh)
-  | barrier (prio line : Nat) (th : STh)
+  | barrier (prio line : Nat) (th : STh) (memFlags : Nat := 3)
   | done
   /-- The concrete step faults on every input that reaches it. -/
   | fault (why : String)
@@ -1460,8 +1460,12 @@ def step (c : Code) (th : STh) : SM SOut := do
       unless vs.all (fun x => !x.hasPtr) do unsup s!"{name} on a pointer"
       pure (put (← extPure c rty name vs))
   | .sync (.barrier false) _ args prio =>
-    discard (args.toList.mapM fetch)
-    pure (.barrier prio ins.line { th with pc := th.pc + 1, steps })
+    let vs ← args.toList.mapM fetch
+    let memFlags : Nat := match vs with
+      | [] => 3
+      | .int _ (.imm k) :: _ => k
+      | _ => 0
+    pure (.barrier prio ins.line { th with pc := th.pc + 1, steps } memFlags)
   | .sync (.barrier true) _ args prio =>
     discard (args.toList.mapM fetch)
     pure (.coll ins.line prio { kind := .sync } #[] none { th with pc := th.pc + 1, steps })

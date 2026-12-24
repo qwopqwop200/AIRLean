@@ -1455,3 +1455,9 @@ end AxiomAudit
   AIRLean.Prove.FastDivmod.divR_one_non_nan
   AIRLean.Prove.FastDivmod.binop_mul_one_non_nan
   AIRLean.Prove.FastDivmod.binop_div_one_non_nan
+  AIRLean.Prove.carrySums_ok
+  AIRLean.Prove.runFromFlags_sim
+  AIRLean.Prove.runFromFlags_iv_coll
+  AIRLean.Prove.runGroupFlags_blocks
+  AIRLean.Prove.groupsFromFlags_runs_fp
+  AIRLean.Prove.crossRaceCheckSweep_disjoint

@@ -16,6 +16,7 @@ from pathlib import Path
 
 from airlean import analyze
 from airlean.engine import pipeline
+from airlean.gpu.uninit_diff import view_offset_perturbations as _view_offset_perturbations
 
 from ..dispatch import Dispatch, Finding, load_jsonl
 from ..record import record
@@ -246,6 +247,12 @@ def synthesize_shapes(
         if inner <= 512:
             _push((*lead, 3, inner), f"3x inner {ep.reason}", ep.source_const)
     return proposals
+
+
+def view_offset_perturbations(elem_bytes: int, total_bytes: int) -> list[dict]:
+    """Generate `offset_1elem`, `offset_16b`, and `padded_stride` buffer layouts for misaligned
+    vector-load, base-offset, and padding-leak testing."""
+    return _view_offset_perturbations(elem_bytes, total_bytes)
 
 
 def run_directed_campaign(
