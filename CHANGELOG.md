@@ -7,6 +7,26 @@ Semantic Versioning ([compatibility & stability policy](docs/compat.md#stability
 
 ## [Unreleased]
 
+## [1.2.1]
+
+### Fixed
+
+- **Fail-closed runtime NAX layout gating on unverified NAX GPUs (Zero-FP)**: wired
+  `is_nax_coop_tensor_layout_verified` and `is_nax_conv2d_layout_verified` from
+  `airlean/hw/registry.py` through `airlean/engine/runopts.py`, `airlean/lean/monitor.py`, and
+  `airlean/engine/verify.py` (`certificate()`) into Lean (`Sem/Tensor.lean`, `Sem/Finder.lean`,
+  `Sem/EvalDriver.lean`, `Check/Machine.lean`, `Check/Replay.lean`, `Cmd/AirCheck.lean`). Lean
+  defaults both flags to `false`, so unverified NAX profiles (such as Apple M6 `26B123` before a
+  full NAX tensor dump) route directly to `.unmeasuredNax` (`APPROX`, capped at `SUSPECT`) while
+  verified M5 Pro (`26C62` / `26C91`) profiles keep `DEFINITE` verdicts.
+- **GitHub Release publishing in `.github/workflows/release.yml`**: passed
+  `--repo "$GITHUB_REPOSITORY"` to `gh release create` so the `github-release` job (which runs
+  without `actions/checkout`) publishes GitHub Releases automatically after PyPI, provenance, and
+  CycloneDX SBOM attestations succeed.
+- **Documentation audit-count sync**: aligned `README.md`, `docs/README.md`, `docs/lean.md`,
+  `lean/README.md`, `llms.txt`, and `skills/airlean/SKILL.md` with the live `AxiomAudit.lean`
+  counts (`1,043` listed theorems and `63,193` library constants).
+
 ## [1.2.0]
 
 ### Added
@@ -104,7 +124,8 @@ Semantic Versioning ([compatibility & stability policy](docs/compat.md#stability
   Python API (`airlean.check`, `airlean.capture`), `pytest --airlean`, and public `mtlrec_*` C
   exports.
 
-[Unreleased]: https://github.com/qwopqwop200/AIRLean/compare/v1.2.0...HEAD
+[Unreleased]: https://github.com/qwopqwop200/AIRLean/compare/v1.2.1...HEAD
+[1.2.1]: https://github.com/qwopqwop200/AIRLean/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/qwopqwop200/AIRLean/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/qwopqwop200/AIRLean/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/qwopqwop200/AIRLean/releases/tag/v1.0.0
