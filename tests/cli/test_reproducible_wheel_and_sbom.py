@@ -23,11 +23,6 @@ def test_release_workflow_has_pinned_sbom_and_provenance_attestations_and_source
     doc = yaml.safe_load((REPO / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8"))
     build_steps = doc["jobs"]["build"]["steps"]
     assert any("SOURCE_DATE_EPOCH" in str(s.get("run", "")) for s in build_steps)
-    assert any(
-        "scripts/update_homebrew_formula.py" in str(s.get("run", ""))
-        and "release-meta/airlean.rb" in str(s.get("run", ""))
-        for s in build_steps
-    )
 
     rel_job = doc["jobs"]["github-release"]
     assert rel_job["permissions"]["attestations"] == "write"

@@ -4,17 +4,16 @@ Start with the [README's quick start](../README.md#quick-start), then [usage.md]
 
 ## Getting started & usage
 
-- [Quick start](../README.md#quick-start): prerequisites, installation (PyPI wheel, source checkout, Homebrew formula `packaging/homebrew/airlean.rb`, VS Code / Cursor `.vsix`), and your first check
-- [usage.md](usage.md): [2-minute walkthrough](usage.md#2-minute-walkthrough), `airlean check` (with automatic `.py` wrapping), `airlean init`, `airlean mcp`, and the other commands, reading the output, CI,
+- [Quick start](../README.md#quick-start): prerequisites, installation (PyPI wheel, source checkout), and your first check
+- [usage.md](usage.md): [2-minute walkthrough](usage.md#2-minute-walkthrough), `airlean check` (with automatic `.py` wrapping), `airlean init`, `airlean verify-opt`, and the other commands, reading the output, CI,
   configuration, [finding-to-bug-report walkthrough](usage.md#walkthrough-finding-to-bug-report), FAQ, troubleshooting, environment variables, and `out/`
 - [custom-kernels.md](custom-kernels.md): checking `mx.fast.metal_kernel`, `torch.mps.compile_shader`,
   standalone `.metal`/`.metallib` files (`airlean kernel`, including `--watch`), framework recipes (MLX, PyTorch MPS,
   llama.cpp), and native project recipes (`swift test`, `xcodebuild`, `cargo test`, CMake/`ctest`)
 - [api.md](api.md): the Python API (`airlean.check`, `airlean.capture`, `airlean.client`), the pytest plugin,
-  the read-only stdio MCP server (`airlean mcp`), and the recorder's C functions
+  and the recorder's C functions
 - [ci.md](ci.md): composite GitHub Action (`action.yml`), SARIF code scanning upload, and CI recipes
 - [xcode.md](xcode.md): Xcode Issue Navigator diagnostics (`--format xcode`), `xcodebuild`/`swift test`, and build-phase recipes
-- [VS Code & Cursor extension](../editors/vscode/README.md): inline `.metal` diagnostics, CodeLens, witness hover, Quick Fix patches, and `.vsix` packaging
 - [findings.md](findings.md): the tiers, the false-positive rules, and what to do with a finding
 - [compat.md](compat.md): tested chips, macOS, Python, and libraries; contributing M3/M5/M6 hardware profiles and NAX layouts; what stays stable
 
@@ -49,5 +48,3 @@ Start with the [README's quick start](../README.md#quick-start), then [usage.md]
   Lean differential tests, and releasing checklist
 - [scripts/README.md](../scripts/README.md): CI/release gates, verification scripts, and local
   scheduled runs
-- [llms.txt](../llms.txt): concise repository summary and CLI quick reference for LLMs
-- [skills/airlean/SKILL.md](../skills/airlean/SKILL.md): end-to-end agent skill guide for running AIRLean

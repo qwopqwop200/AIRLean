@@ -106,8 +106,6 @@ def test_release_workflow_has_sbom_checksums_and_attestation():
     doc = yaml.safe_load(text)
     assert isinstance(doc, dict) and "jobs" in doc
     assert "scripts/generate_sbom.py" in text
-    assert "scripts/update_homebrew_formula.py" in text
-    assert "release-meta/airlean.rb" in text
     assert "SHA256SUMS.txt" in text
     assert "actions/attest-build-provenance@" in text
     assert "actions/attest@" in text

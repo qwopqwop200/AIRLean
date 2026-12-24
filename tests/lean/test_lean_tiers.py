@@ -62,7 +62,6 @@ SITES = {
     "airlean/hazard/access.py:decide": (2, LEAN),
     "airlean/hazard/lean.py:None": (4, LEAN),
     "airlean/report/html.py:_counts": (2, READ),
-    "airlean/cli/mcp.py:_analysis_to_dict": (2, READ),
     "airlean/report/html.py:html_report": (2, READ),
     "airlean/report/html.py:markdown_report": (2, READ),
     "airlean/report/lint_report.py:check_report": (6, READ),

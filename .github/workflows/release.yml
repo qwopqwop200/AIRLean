@@ -115,20 +115,6 @@ jobs:
           print(len(leanexe.EXES), "Lean executables current; bundled cadical:", cad_sha[:12],
                 verdict.ask([{"op": "tables"}])[0].keys())
           '
-      - name: Render Homebrew formula
-        run: |
-          ver=$(uv run --no-project --python 3.12 python -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
-          mkdir -p release-meta
-          uv run --no-project --python 3.12 python scripts/update_homebrew_formula.py \
-            --version "$ver" \
-            --wheel-path dist/*.whl \
-            --output release-meta/airlean.rb
-      - name: Package VS Code extension (.vsix)
-        run: |
-          mkdir -p release-meta
-          if command -v npm >/dev/null; then
-            (cd editors/vscode && npm ci && npm run package && cp dist/*.vsix "$GITHUB_WORKSPACE/release-meta/")
-          fi
       - name: Generate SBOM and SHA-256 checksums
         run: |
           ver=$(uv run --no-project --python 3.12 python -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
@@ -227,7 +213,7 @@ jobs:
         with:
           subject-path: dist/*
           sbom-path: ${{ steps.sbom.outputs.path }}
-      - name: Publish GitHub Release with wheel, SBOM, checksums, Homebrew formula, and VSIX
+      - name: Publish GitHub Release with wheel, SBOM, and checksums
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

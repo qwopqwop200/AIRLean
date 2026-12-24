@@ -84,18 +84,6 @@ airlean setup --lean
 
 </details>
 
-<details>
-<summary><strong>Homebrew formula &amp; VS Code / Cursor <code>.vsix</code></strong></summary>
-
-- **Homebrew:** a formula template for the prebuilt Apple Silicon wheel lives at [packaging/homebrew/airlean.rb](packaging/homebrew/airlean.rb) (stamp a release wheel's SHA-256 with `scripts/update_homebrew_formula.py` before installing via `brew install --formula`).
-- **VS Code / Cursor `.vsix`:** build and install the local extension package directly from `editors/vscode/` ([editors/vscode/README.md](editors/vscode/README.md#package--install-a-local-vsix)):
-  ```bash
-  cd editors/vscode && npm install && npm run package
-  code --install-extension dist/airlean-0.1.0.vsix     # or: cursor --install-extension ...
-  ```
-
-</details>
-
 `airlean doctor --probes` finishes with `all checks passed` on a tested build (or `0 failed, 1 warning(s)` with a `tested build` note on other Apple Silicon chips/OS builds; see [troubleshooting](docs/usage.md#troubleshooting)).
 
 `airlean demo` runs [examples/mlx_oob.py](examples/mlx_oob.py) (falling back to PyTorch or a bundled Metal kernel), whose last thread reads one element past `inp`, and exits `1`:
@@ -203,8 +191,8 @@ airlean kernel shader.metal --kernel my_kernel --grid 1024 --threadgroup 256 --w
 ```
 
 - **Custom kernels:** check `mx.fast.metal_kernel`, `torch.mps.compile_shader`, or standalone `.metal` files (including `--watch` live re-checks) ([docs/custom-kernels.md](docs/custom-kernels.md)).
-- **Python API, pytest &amp; MCP server:** use `airlean.check(fn, ...)`, `with airlean.capture():`, `pytest --airlean`, or the read-only stdio MCP server `airlean mcp` ([docs/api.md](docs/api.md)).
-- **GitHub Action, Xcode &amp; VS Code / Cursor:** scaffold `.airlean.toml` and CI with `airlean init --ci`, run AIRLean in CI with the in-repo composite [`action.yml`](action.yml) ([docs/ci.md](docs/ci.md)) or [`qwopqwop200/airlean-action`](https://github.com/qwopqwop200/airlean-action) ([docs/usage.md#github-action](docs/usage.md#github-action)), emit native Xcode Issue Navigator diagnostics with `--format xcode` ([docs/xcode.md](docs/xcode.md)), or inspect `.metal` shaders inline with the VS Code / Cursor `.vsix` extension ([editors/vscode/README.md](editors/vscode/README.md)).
+- **Python API &amp; pytest:** use `airlean.check(fn, ...)`, `with airlean.capture():`, or `pytest --airlean` ([docs/api.md](docs/api.md)).
+- **GitHub Action &amp; Xcode:** scaffold `.airlean.toml` and CI with `airlean init --ci`, run AIRLean in CI with the in-repo composite [`action.yml`](action.yml) ([docs/ci.md](docs/ci.md)) or [`qwopqwop200/airlean-action`](https://github.com/qwopqwop200/airlean-action) ([docs/usage.md#github-action](docs/usage.md#github-action)), or emit native Xcode Issue Navigator diagnostics with `--format xcode` ([docs/xcode.md](docs/xcode.md)).
 - **Exit codes & outputs:** `0` no finding at `--fail-on` tiers (check the coverage block), `1` finding, `2` usage error, `3` untrusted run, `4` tool/Lean error ([docs/usage.md#exit-codes](docs/usage.md#exit-codes)). Artifacts go under `out/` in a checkout or `~/.cache/airlean` for wheel installs ([docs/usage.md#output-directory](docs/usage.md#output-directory)); list them with `airlean clean` (add `--yes` to delete).
 
 <details>
@@ -216,8 +204,8 @@ airlean kernel shader.metal --kernel my_kernel --grid 1024 --threadgroup 256 --w
 | `airlean record` / `analyze` (alias: `analyse`) | Record launches to `.jsonl` and analyse them separately or repeatedly |
 | `airlean kernel` | Analyse a single kernel from a `.metal` file without a host program (supports `--watch`, `--spec`, `--batch`, `--msl-matrix`) |
 | `airlean init` | Detect project type and generate `.airlean.toml` (and optional `.github/workflows/airlean.yml` with `--ci`) |
-| `airlean mcp` | Run a read-only stdio MCP server exposing `doctor`, `kernel`, `analyze`, `explain`, and `verify` |
 | `airlean prove` | Prove a kernel meets a specification within its model bounds, or refute it ([docs/analyses.md#prove-mode](docs/analyses.md#prove-mode-airlean-prove)) |
+| `airlean verify-opt` | Lean-decided verification oracle for AI kernel auto-optimization loops (lint, Stage B safety, concrete diff, formal equivalence) |
 | `airlean explain` | Step through a finding's witness thread instruction by instruction |
 | `airlean nan-origin` | Pinpoint the first launch that produced a `NaN` or `Inf` |
 | `airlean export` / `report-fp` | Package a single launch into a self-contained repro or redacted false-positive bundle |
@@ -264,11 +252,11 @@ Full index in [docs/README.md](docs/README.md).
 |---|---|
 | [docs/usage.md](docs/usage.md) & [docs/custom-kernels.md](docs/custom-kernels.md) | 2-minute walkthrough, CLI options, CI, `out/`, troubleshooting, and custom Metal kernels |
 | [docs/findings.md](docs/findings.md) & [docs/usage.md#exit-codes](docs/usage.md#exit-codes) | Finding tiers, false-positive rules, and exit-status contracts |
-| [docs/api.md](docs/api.md) & [docs/analyses.md#prove-mode](docs/analyses.md#prove-mode-airlean-prove) | Python API, `pytest --airlean`, MCP server (`airlean mcp`), and specification proofs (`airlean prove`) |
+| [docs/api.md](docs/api.md) & [docs/analyses.md#prove-mode](docs/analyses.md#prove-mode-airlean-prove) | Python API, `pytest --airlean`, and specification proofs (`airlean prove`) |
 | [docs/architecture.md](docs/architecture.md) & [docs/lean.md](docs/lean.md) | Pipeline architecture, trust base, and Lean 4 proofs |
 | [docs/benchmark.md](docs/benchmark.md) | Benchmarks, validation, reproduction levels, and library kernel coverage |
 | [docs/compat.md](docs/compat.md) | Tested hardware/OS/library matrix, community profile/NAX contributions, and stability rules |
-| [docs/ci.md](docs/ci.md), [docs/xcode.md](docs/xcode.md) & [editors/vscode/README.md](editors/vscode/README.md) | GitHub Action (`action.yml`), Xcode Issue Navigator integration, and VS Code / Cursor `.vsix` extension |
+| [docs/ci.md](docs/ci.md) & [docs/xcode.md](docs/xcode.md) | GitHub Action (`action.yml`) and Xcode Issue Navigator integration |
 | [BUGS.md](BUGS.md), [CHANGELOG.md](CHANGELOG.md) & [GitHub Releases](https://github.com/qwopqwop200/AIRLean/releases) | 49-bug ledger, changelog, and release/verdict history |
 
 ## Related work

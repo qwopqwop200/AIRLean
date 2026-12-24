@@ -60,7 +60,7 @@ airlean = "airlean.pytest_plugin"     # inert unless --airlean or @pytest.mark.a
 
 [tool.setuptools.packages.find]
 include = ["airlean*"]
-exclude = ["airlean.dev*", "airlean.fuzz*", "airlean.hunt*", "airlean.targets*", "editors*", "packaging*"]
+exclude = ["airlean.dev*", "airlean.fuzz*", "airlean.hunt*", "airlean.targets*"]
 
 [tool.setuptools.package-data]
 # the recorder is built on first use from these sources; the pyhook folder goes on recorded

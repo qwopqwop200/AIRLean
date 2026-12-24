@@ -61,10 +61,10 @@ and `scripts/gpu_gate.sh` when a change touches recording, replay, the GPU runne
 | `airlean/checks/`, `airlean/report/`, `airlean/cli/`, `airlean/tools/` | specialized analyses (`kernel`, `nan`, `overflow`, `prove`, ...), reporting/export/explain, CLI, shipped user tools (`clean`, `doctor`, `report_fp`, `selftest`, `setup`) |
 | `airlean/dev/`, `airlean/fuzz/`, `airlean/hunt/`, `airlean/targets/` | dev-only benchmarks, repros, fuzzing, hunting, and target drivers (**excluded from wheels** — shipped modules may not import these packages except inside functions in the `scripts/arch_lint.py` allowlist: `airlean/cli/dev.py`, `airlean/tools/selftest.py`) |
 | `lean/AIRLean/`, `lean/Cmd/` | Lean 4 IR, semantics (`Sem/`, including `Monitor*.lean`), witness replay (`Check/`), verdict rules (`Verdict/`), access/API/bounds/coverage/fuzz/hazard/model/nan/overflow/prove/rec/symbolic/taint modules, proofs, and multicall subcommand entrypoints (including `Cmd/MonitorCheck.lean`) |
-| `action.yml`, `editors/vscode/`, `packaging/` | composite GitHub Action (`docs/ci.md`), VS Code / Cursor extension, and Homebrew packaging template (all three excluded from Python wheels) |
+| `action.yml` | composite GitHub Action (`docs/ci.md`; excluded from Python wheels) |
 | `tests/` | unit, golden and GPU tests across 9 domain subdirs (`cli`, `core`, `fuzz`, `hazard`, `lean`, `recorder`, `sem`, `symb`, `targets`), plus `contracts/`, `data/`, `fixtures/`, `golden/`, `kernels/`; `tests/*_ref*` and `tests/*_reference.py` are test references only |
 | `scripts/`, `eval/`, `examples/` | CI/release/verification scripts, historical benchmarks & GPU probes, and runnable examples |
-| `docs/`, `llms.txt`, `skills/` | user and contributor docs ([docs/README.md](docs/README.md)), LLM summary (`llms.txt`), and agent skill (`skills/airlean/SKILL.md`) |
+| `docs/` | user and contributor docs ([docs/README.md](docs/README.md)) |
 | `BUGS.md` | public upstream bug list (standalone repros live in `qwopqwop200/AIRLean-bugs`) |
 
 ## Rules

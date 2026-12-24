@@ -193,7 +193,7 @@ Areas intentionally out of scope for AIRLean (revisited only with strong new evi
 - **Unrecorded indirect commands:** indirect command buffers whose encoding was not observed by the recorder stay reported as `cannot check` (GPU-written ICBs encoded within a recorded session are replayed in Stage A as `icb_exec`).
 - **Non-Apple-silicon targets:** non-Apple GPUs, older macOS versions, iOS Simulator, Mac Catalyst, and Rosetta.
 - **Noisy or speculative checks:** LLM-as-judge oracles, data-independent result caching (risks false cleans), invalid-argument crash fuzzing, ported CUDA race detectors, and performance verdicts in the exit code.
-- **Extra packaging & hosted GPU infra:** third-party/official Homebrew tap maintenance, conda, Docker (the repo ships `packaging/homebrew/airlean.rb`), standalone docs sites, hosted/self-hosted GPU CI servers, and automated upstream issue filing.
+- **Extra packaging & hosted GPU infra:** Homebrew taps/formulas, conda, Docker, standalone docs sites, hosted/self-hosted GPU CI servers, and automated upstream issue filing.
 
 ## License
 
