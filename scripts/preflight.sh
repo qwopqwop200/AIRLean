@@ -95,6 +95,11 @@ if want checks; then
     else
       fail "Lean AxiomAudit"
     fi
+    if run statements-audit bash -c 'cd lean && lake env lean StatementsAudit.lean'; then
+      pass "Lean StatementsAudit"
+    else
+      fail "Lean StatementsAudit"
+    fi
   fi
   if run prepublish-audit python3 scripts/prepublish_audit.py; then
     pass "prepublish audit"
@@ -133,11 +138,12 @@ if want tests; then
     if "$venv/bin/python" -c "import xdist" >/dev/null 2>&1; then
       xdist_args=(-n auto --dist loadscope)
     fi
-    # AxiomAudit.lean already runs directly in `checks` (and in .github/workflows/lean.yml);
-    # deselecting the duplicate pytest wrapper avoids re-running it per Python version.
+    # AxiomAudit.lean and StatementsAudit.lean already run directly in `checks` (and in
+    # .github/workflows/lean.yml); deselecting their duplicate pytest wrappers avoids
+    # re-running them per Python version and timing out on 7 GB macOS CI VMs.
     if AIRLEAN_REQUIRE_TOOLCHAIN=1 AIRLEAN_SKIP_LOG="$skip_log" \
          run "tests-$py" "$venv/bin/python" -m pytest -q -rsfE ${xdist_args[@]+"${xdist_args[@]}"} \
-         -k "not test_axiom_audit or test_axiom_audit_theorems_and_modules_are_in_docs" \
+         -k "(not test_axiom_audit or test_axiom_audit_theorems_and_modules_are_in_docs) and not test_statements_audit_passes_and_matches_toml" \
          --durations=25 -p no:cacheprovider -m "$markers" ${path_args[@]+"${path_args[@]}"}; then
       slow_lines="$(awk '$1 ~ /^[0-9.]+s$/ && $1 + 0 >= 30 { print $0 }' "$LOGS/tests-$py.log")"
       if [ -n "$slow_lines" ]; then
