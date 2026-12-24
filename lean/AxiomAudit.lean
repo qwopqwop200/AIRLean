@@ -1228,3 +1228,36 @@ end AxiomAudit
   AIRLean.Prove.FloatBV.bf16ToF32_val
   AIRLean.Prove.FloatBV.f32ToBf16_val
   AIRLean.Prove.equivPairs_mem
+  AIRLean.Prove.UnitLifting.intervalsDisjointB_sound
+  AIRLean.Prove.UnitLifting.unitDisjointB_sound
+  AIRLean.Prove.UnitLifting.unitDisjoint_implies_gridIndep
+  AIRLean.Prove.UnitLifting.unitDisjoint_implies_gridDet_of_runFp
+  AIRLean.Prove.SegmentCensus.boundedPtrDisjointB_sound
+  AIRLean.Prove.SegmentCensus.hullDisjointB_sound
+  AIRLean.Prove.SegmentCensus.gcdDisjointB_sound
+  AIRLean.Prove.SegmentCensus.slotsSeparatedB_sound
+  AIRLean.Prove.SegmentCensus.digitsSeparatedB_sound
+  AIRLean.Prove.SegmentCensus.censusDisjointB_sound
+  AIRLean.Prove.AtomicRedOp.eval_comm
+  AIRLean.Prove.AtomicRedOp.eval_assoc
+  AIRLean.Prove.AtomicRedOp.eval_ident_left
+  AIRLean.Prove.AtomicRedOp.eval_ident_right
+  AIRLean.Prove.foldRed_perm
+  AIRLean.Prove.AtomicRedOp.dagApply_val
+  AIRLean.Prove.evalReducedCell_val
+  AIRLean.Prove.evalReducedCell_perm_eq
+  AIRLean.Prove.atomicOK_of_redOp
+  AIRLean.Prove.benignWriteObl_same_dag
+  AIRLean.Prove.benignWriteObl_iff
+  AIRLean.Prove.benignWriteObl_sound
+  AIRLean.Prove.benignWrite_final_unique
+  AIRLean.Sem.ReplayPrefix.fromJson_toJson
+  AIRLean.Sem.ReplayPrefix.replayWithPrefix_clean_det
+  AIRLean.Sem.AffineRun.AffineWordRun.expand_size
+  AIRLean.Sem.AffineRun.AffineWordRun.expand_extend
+  AIRLean.Sem.AffineRun.AffineWordRun.hasConflictWith_iff
+  AIRLean.Sem.AffineRun.CompressedWordSlot.expand_pushRec
+  AIRLean.Sem.AffineRun.CompressedWordSlot.hasConflictWith_iff
+  AIRLean.Sem.AffineRun.AffineTraceRun.expand_size
+  AIRLean.Sem.AffineRun.expandTrace_pushEvent
+  AIRLean.Sem.AffineRun.expandTrace_compressTrace
