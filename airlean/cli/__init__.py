@@ -990,20 +990,24 @@ def cmd_kernel(a) -> int:
         )
         includes = list(proj["include_dirs"]) + list(sp.get("include") or ()) + list(a.includes or ())
         defines = dict(proj["defines"])
-        spec_defs = sp.get("define") or ()
-        if isinstance(spec_defs, dict):
-            for k, v in spec_defs.items():
-                defines[str(k)] = None if v is None else str(v)
-        else:
-            for item in spec_defs:
-                k, v = kernel.parse_define(str(item))
-                defines[k] = v
+        for def_key in ("define", "defines"):
+            spec_defs = sp.get(def_key) or ()
+            if isinstance(spec_defs, dict):
+                for k, v in spec_defs.items():
+                    defines[str(k)] = None if v is None else str(v)
+            else:
+                for item in spec_defs:
+                    k, v = kernel.parse_define(str(item))
+                    defines[k] = v
         for item in a.defines or ():
             k, v = kernel.parse_define(item)
             defines[k] = v
         compile_flags = list(proj["compile_flags"]) + list(sp.get("compile_flags") or ()) + list(a.compile_flags or ())
         std = a.std if a.std is not None else (sp.get("std") or proj["std"])
-        math_mode = a.math_mode if a.math_mode is not None else (sp.get("math_mode") or proj["math_mode"])
+        sp_math = sp.get("math_mode")
+        if sp_math is None and "fast_math" in sp:
+            sp_math = "fast" if sp["fast_math"] else "safe"
+        math_mode = a.math_mode if a.math_mode is not None else (sp_math or proj["math_mode"])
         fp32_math = a.fp32_math if a.fp32_math is not None else (sp.get("fp32_math") or proj["fp32_math"])
         return includes, defines, compile_flags, std, math_mode, fp32_math
 
@@ -1157,15 +1161,17 @@ def cmd_kernel(a) -> int:
             tex_by_idx[int(t["index"])] = t
 
         dispatch_kind = a.dispatch_kind or sp.get("dispatch_kind") or "threads"
+        effective_spec = ({**sp, "buffers": buf_specs, "function_constants": fcs} if a.spec else None)
 
         d = kernel.build_dispatch(
             fp, nm, _to_dims(gs), _to_dims(ts),
-            [kernel.buffer_bytes(s) for s in buf_specs],
+            [kernel.buffer_entry_bytes(s) for s in buf_specs],
             include_dirs=includes, defines=defines, std=std, math_mode=math_mode,
             fp32_math=fp32_math, compile_flags=compile_flags,
             function_constants=fcs, threadgroup_memory=tgmem,
             textures=[tex_by_idx[i] for i in sorted(tex_by_idx)],
             dispatch_kind=dispatch_kind,
+            spec=effective_spec,
         )
         return d, fp, includes
 
@@ -1516,6 +1522,29 @@ APPLE_AIR_NOTICE = ("airlean: --apple-air disassembles Apple's metallibs on this
                     "the law allows. The result stays in the local cache: do not share it")
 
 
+def _json_error_stream(a, argv: list[str]):
+    """Return `sys.stdout` when `--json` or `--json -` is requested, `sys.stderr` when
+    `--json FILE` is requested, or `None` when `--json` was not passed."""
+    if a is not None:
+        j = getattr(a, "json", None)
+        if j in ("-", True):
+            return sys.stdout
+        if isinstance(j, str) and j:
+            return sys.stderr
+        return None
+    pre = argv[:argv.index("--")] if "--" in argv else argv
+    for i, tok in enumerate(pre):
+        if tok == "--json":
+            nxt = pre[i + 1] if i + 1 < len(pre) else None
+            if nxt is None or nxt == "-" or nxt.startswith("-"):
+                return sys.stdout
+            return sys.stderr
+        if tok.startswith("--json="):
+            val = tok.split("=", 1)[1]
+            return sys.stdout if val in ("", "-") else sys.stderr
+    return None
+
+
 def main(argv=None) -> int:
     p = build_parser()
     argv = list(sys.argv[1:] if argv is None else argv)
@@ -1574,7 +1603,20 @@ def main(argv=None) -> int:
         msg += "" if getattr(a, "debug", False) else " (--debug prints the traceback)"
     if getattr(a, "debug", False):
         traceback.print_exception(err)
-    print(f"airlean: {msg}", file=sys.stderr)
+    json_stream = _json_error_stream(a, argv)
+    if json_stream is not None:
+        envelope = {
+            "schema": "airlean-error-v1",
+            "status": "error",
+            "error": {
+                "type": type(err).__name__,
+                "message": str(err),
+                "exit_code": code,
+            },
+        }
+        print(json.dumps(envelope), file=json_stream)
+    else:
+        print(f"airlean: {msg}", file=sys.stderr)
     return code
 
 if __name__ == "__main__":

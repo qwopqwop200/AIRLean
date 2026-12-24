@@ -19,6 +19,7 @@ in a new process under `airlean check` and return its findings document.
 from __future__ import annotations
 
 import base64
+import difflib
 import hashlib
 import json
 import math
@@ -30,6 +31,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+from collections.abc import Sequence
 from pathlib import Path
 
 from airlean.dispatch import BufferBinding, Dispatch
@@ -339,20 +341,699 @@ def _slots_from_info(info: dict, kernel: str) -> tuple[dict, dict, dict, list[in
     return bufs, tgs, texs, sorted(set(samps))
 
 
-def kernel_slots(ll, kernel: str) -> tuple[dict, dict, dict, list[int]]:
-    """Return `(buffers, tg_slots, tex_slots, sampler_slots)` of `kernel`'s used arguments in `ll`."""
+def _kernel_info(ll, kernel: str) -> dict:
+    """Return Lean `airinfo.kernel(ll, kernel)`, raising UsageError when unavailable."""
     from airlean.errors import Unsupported
     from airlean.lean import airinfo
     try:
-        info = airinfo.kernel(ll, kernel)
+        return airinfo.kernel(ll, kernel)
     except Unsupported as e:
         raise UsageError(f"no kernel {kernel!r} in the source ({e})") from None
-    return _slots_from_info(info, kernel)
+
+
+def kernel_slots(ll, kernel: str) -> tuple[dict, dict, dict, list[int]]:
+    """Return `(buffers, tg_slots, tex_slots, sampler_slots)` of `kernel`'s used arguments in `ll`."""
+    return _slots_from_info(_kernel_info(ll, kernel), kernel)
+
+
+# --------------------------------------------------------------------------- LAUNCH.json schema, struct packing & AirInfo validation
+
+# MSL scalar and vector layout table for `pack_struct_fields`:
+# type -> (size_bytes, align_bytes, struct_fmt_or_special, lanes, kind)
+# MSL 3-component vectors (`float3`, `uint3`, `int3`) have sizeof == alignof == 16 (4-byte trailing pad).
+_STRUCT_FIELD_SPECS: dict[str, tuple[int, int, str, int, str]] = {
+    "bool": (1, 1, "<?", 1, "bool"),
+    "i8": (1, 1, "<b", 1, "int"),
+    "u8": (1, 1, "<B", 1, "int"),
+    "i16": (2, 2, "<h", 1, "int"),
+    "u16": (2, 2, "<H", 1, "int"),
+    "f16": (2, 2, "<e", 1, "float"),
+    "bf16": (2, 2, "bf16", 1, "float"),
+    "i32": (4, 4, "<i", 1, "int"),
+    "u32": (4, 4, "<I", 1, "int"),
+    "f32": (4, 4, "<f", 1, "float"),
+    "i64": (8, 8, "<q", 1, "int"),
+    "u64": (8, 8, "<Q", 1, "int"),
+    "f64": (8, 8, "<d", 1, "float"),
+    "float2": (8, 8, "<2f", 2, "float"),
+    "float3": (16, 16, "<3f", 3, "float"),
+    "float4": (16, 16, "<4f", 4, "float"),
+    "uint2": (8, 8, "<2I", 2, "int"),
+    "uint3": (16, 16, "<3I", 3, "int"),
+    "uint4": (16, 16, "<4I", 4, "int"),
+    "int2": (8, 8, "<2i", 2, "int"),
+    "int3": (16, 16, "<3i", 3, "int"),
+    "int4": (16, 16, "<4i", 4, "int"),
+}
+
+_STRUCT_FIELD_KEYS = frozenset({"name", "type", "value"})
+
+_LAUNCH_SPEC_KEYS = frozenset({
+    "$schema",
+    "file",
+    "source",
+    "kernel",
+    "grid",
+    "threadgroup",
+    "dispatch_kind",
+    "buffers",
+    "threadgroup_memory",
+    "function_constants",
+    "textures",
+    "include",
+    "define",
+    "defines",
+    "fast_math",
+    "std",
+    "math_mode",
+    "fp32_math",
+    "compile_flags",
+})
+
+_BUFFER_OBJ_KEYS = frozenset({
+    "name",
+    "index",
+    "constant",
+    "fields",
+    "hex",
+    "values",
+    "dtype",
+    "type",
+    "shape",
+    "fill",
+    "file",
+    "access",
+    "type_name",
+})
+
+_BUFFER_PAYLOAD_KEYS = ("fields", "hex", "values", "shape", "file")
+
+_ACCESS_CANON: dict[str, str] = {
+    "read": "read_only",
+    "read_only": "read_only",
+    "readonly": "read_only",
+    "write": "write_only",
+    "write_only": "write_only",
+    "writeonly": "write_only",
+    "read_write": "read_write",
+    "readwrite": "read_write",
+}
+
+_CANON_TYPE_NAMES: dict[str, str] = {
+    "bool": "bool",
+    "char": "i8", "signed char": "i8", "int8": "i8", "int8_t": "i8", "i8": "i8",
+    "uchar": "u8", "unsigned char": "u8", "uint8": "u8", "uint8_t": "u8", "u8": "u8",
+    "short": "i16", "int16": "i16", "int16_t": "i16", "i16": "i16",
+    "ushort": "u16", "unsigned short": "u16", "uint16": "u16", "uint16_t": "u16", "u16": "u16",
+    "half": "f16", "float16": "f16", "f16": "f16",
+    "bfloat": "bf16", "bfloat16": "bf16", "bf16": "bf16",
+    "int": "i32", "int32": "i32", "int32_t": "i32", "i32": "i32",
+    "uint": "u32", "unsigned int": "u32", "uint32": "u32", "uint32_t": "u32", "u32": "u32",
+    "float": "f32", "float32": "f32", "f32": "f32",
+    "long": "i64", "int64": "i64", "int64_t": "i64", "i64": "i64",
+    "ulong": "u64", "unsigned long": "u64", "uint64": "u64", "uint64_t": "u64", "u64": "u64",
+    "double": "f64", "float64": "f64", "f64": "f64",
+    "float2": "float2", "float3": "float3", "float4": "float4",
+    "uint2": "uint2", "uint3": "uint3", "uint4": "uint4",
+    "int2": "int2", "int3": "int3", "int4": "int4",
+}
+
+_SCALAR_PACK_MAP: dict[str, tuple[str, str]] = {
+    "bool": ("<?", "bool"),
+    "i8": ("<b", "int"), "int8": ("<b", "int"),
+    "u8": ("<B", "int"), "uint8": ("<B", "int"),
+    "i16": ("<h", "int"), "int16": ("<h", "int"),
+    "u16": ("<H", "int"), "uint16": ("<H", "int"),
+    "f16": ("<e", "float"), "float16": ("<e", "float"),
+    "bf16": ("bf16", "float"), "bfloat16": ("bf16", "float"),
+    "i32": ("<i", "int"), "int32": ("<i", "int"),
+    "u32": ("<I", "int"), "uint32": ("<I", "int"),
+    "f32": ("<f", "float"), "float32": ("<f", "float"),
+    "i64": ("<q", "int"), "int64": ("<q", "int"),
+    "u64": ("<Q", "int"), "uint64": ("<Q", "int"),
+    "f64": ("<d", "float"), "float64": ("<d", "float"),
+}
+
+
+def _pack_bf16_scalar(v: float) -> bytes:
+    return struct.pack("<H", struct.unpack("<I", struct.pack("<f", float(v)))[0] >> 16)
+
+
+def pack_struct_fields(fields: Sequence[dict]) -> bytes:
+    """Pack MSL-aligned struct fields for a `constant` parameter buffer into little-endian bytes.
+
+    Supports scalar and vector types (`bool, i8, u8, i16, u16, f16, bf16, i32, u32, f32, i64,
+    u64, f64, float2..4, uint2..4, int2..4`) with natural MSL member alignment, 16-byte size and
+    alignment for 3-component vectors, and final struct tail alignment to `max_align`.
+    """
+    if not isinstance(fields, Sequence) or isinstance(fields, (str, bytes, bytearray)):
+        raise UsageError(f"struct fields must be a list of field objects, got {type(fields).__name__}")
+    out = bytearray()
+    max_align = 1
+    for idx, f in enumerate(fields):
+        if not isinstance(f, dict):
+            raise UsageError(f"fields[{idx}]: expected an object, got {type(f).__name__}")
+        bad_keys = sorted(set(f) - _STRUCT_FIELD_KEYS)
+        if bad_keys:
+            raise UsageError(
+                f"fields[{idx}]: unknown key(s) {', '.join(bad_keys)} "
+                f"(valid: {', '.join(sorted(_STRUCT_FIELD_KEYS))})"
+            )
+        label = f"fields[{idx}] ({f['name']})" if isinstance(f.get("name"), str) and f.get("name") else f"fields[{idx}]"
+        if "name" in f and (not isinstance(f["name"], str) or not f["name"]):
+            raise UsageError(f"fields[{idx}]: 'name' must be a non-empty string")
+        ftype = f.get("type")
+        if not isinstance(ftype, str) or ftype not in _STRUCT_FIELD_SPECS:
+            raise UsageError(
+                f"{label}: unknown field type {ftype!r} "
+                f"(valid: {', '.join(_STRUCT_FIELD_SPECS)})"
+            )
+        if "value" not in f:
+            raise UsageError(f"{label}: missing required 'value'")
+        val = f["value"]
+        size, align, fmt, lanes, kind = _STRUCT_FIELD_SPECS[ftype]
+        pad = (align - (len(out) % align)) % align
+        if pad:
+            out.extend(b"\x00" * pad)
+        if align > max_align:
+            max_align = align
+        try:
+            if lanes == 1:
+                if kind == "bool":
+                    if not isinstance(val, bool):
+                        raise UsageError(f"{label}: 'bool' field requires a boolean value, got {val!r}")
+                    raw = struct.pack(fmt, val)
+                elif kind == "int":
+                    if isinstance(val, bool) or not isinstance(val, int):
+                        raise UsageError(f"{label}: {ftype!r} field requires an integer value, got {val!r}")
+                    raw = struct.pack(fmt, val)
+                else:
+                    if isinstance(val, bool) or not isinstance(val, (int, float)):
+                        raise UsageError(f"{label}: {ftype!r} field requires a numeric value, got {val!r}")
+                    raw = _pack_bf16_scalar(val) if fmt == "bf16" else struct.pack(fmt, float(val))
+            else:
+                if not isinstance(val, (list, tuple)) or len(val) != lanes:
+                    raise UsageError(
+                        f"{label}: {ftype!r} field requires a list of {lanes} numbers, got {val!r}"
+                    )
+                coerced = []
+                for li, item in enumerate(val):
+                    if kind == "int":
+                        if isinstance(item, bool) or not isinstance(item, int):
+                            raise UsageError(
+                                f"{label}[{li}]: {ftype!r} lane requires an integer, got {item!r}"
+                            )
+                        coerced.append(item)
+                    else:
+                        if isinstance(item, bool) or not isinstance(item, (int, float)):
+                            raise UsageError(
+                                f"{label}[{li}]: {ftype!r} lane requires a number, got {item!r}"
+                            )
+                        coerced.append(float(item))
+                raw = struct.pack(fmt, *coerced)
+                if len(raw) < size:
+                    raw += b"\x00" * (size - len(raw))
+        except (struct.error, OverflowError, ValueError) as exc:
+            raise UsageError(f"{label}: cannot pack {val!r} as {ftype}: {exc}") from None
+        out.extend(raw)
+    tail = (max_align - (len(out) % max_align)) % max_align
+    if tail:
+        out.extend(b"\x00" * tail)
+    return bytes(out)
+
+
+def _pack_values_list(values: Sequence, dtype: str, label: str) -> bytes:
+    """Pack a JSON list of scalar values according to `dtype`."""
+    spec = _SCALAR_PACK_MAP.get(dtype.lower())
+    if spec is None:
+        raise UsageError(f"{label}: unsupported dtype {dtype!r} for 'values'")
+    fmt, kind = spec
+    out = bytearray()
+    for i, val in enumerate(values):
+        try:
+            if kind == "bool":
+                if not isinstance(val, bool):
+                    raise UsageError(f"{label}.values[{i}]: expected bool, got {val!r}")
+                out.extend(struct.pack(fmt, val))
+            elif kind == "int":
+                if isinstance(val, bool) or not isinstance(val, int):
+                    raise UsageError(f"{label}.values[{i}]: expected integer for {dtype}, got {val!r}")
+                out.extend(struct.pack(fmt, val))
+            else:
+                if isinstance(val, bool) or not isinstance(val, (int, float)):
+                    raise UsageError(f"{label}.values[{i}]: expected number for {dtype}, got {val!r}")
+                out.extend(_pack_bf16_scalar(val) if fmt == "bf16" else struct.pack(fmt, float(val)))
+        except (struct.error, OverflowError, ValueError) as exc:
+            raise UsageError(f"{label}.values[{i}]: cannot pack {val!r} as {dtype}: {exc}") from None
+    return bytes(out)
+
+
+def _validate_buf_string(spec: str, label: str) -> None:
+    """Validate a string buffer spec without allocating large numpy arrays."""
+    name, eq, rest = spec.partition("=")
+    if not eq or not name:
+        raise UsageError(f"{label}: bad buffer spec {spec!r}: give NAME=SHAPE:DTYPE[:FILL] or NAME=FILE.npy")
+    if rest.endswith(".npy"):
+        return
+    shape, _, tail = rest.partition(":")
+    dtype, _, fill = tail.partition(":")
+    if dtype not in DTYPES:
+        raise UsageError(f"{label} ({name}): unknown dtype {dtype!r} (dtypes: {', '.join(DTYPES)})")
+    if not shape:
+        raise UsageError(f"{label} ({name}): no shape, e.g. {name}=4096:{dtype}")
+    dims(shape)
+    if fill not in ("", "0", "arange", "rand"):
+        is_float = dtype in ("float32", "float16", "bfloat16")
+        try:
+            float(fill) if is_float else int(fill)
+        except ValueError:
+            raise UsageError(f"{label} ({name}): bad fill {fill!r} ({FILLS})") from None
+
+
+def buffer_entry_bytes(entry: str | dict, *, base_dir: Path | None = None) -> tuple[str, bytes]:
+    """Convert a `LAUNCH.json` buffer entry (string spec or object with `fields`/`hex`/`values`/
+    `shape`/`file`) into `(name_or_index, bytes)`."""
+    if isinstance(entry, str):
+        return buffer_bytes(entry)
+    if not isinstance(entry, dict):
+        raise UsageError(f"buffer entry must be a string or object, got {type(entry).__name__}")
+    key = entry["name"] if isinstance(entry.get("name"), str) and entry.get("name") else str(entry["index"])
+    if "fields" in entry:
+        return key, pack_struct_fields(entry["fields"])
+    if "hex" in entry:
+        try:
+            return key, bytes.fromhex(entry["hex"])
+        except ValueError as exc:
+            raise UsageError(f"buffer {key!r}: invalid hex data: {exc}") from None
+    if "file" in entry:
+        fp = Path(entry["file"])
+        if base_dir is not None and not fp.is_absolute():
+            fp = base_dir / fp
+        return buffer_bytes(f"{key}={fp}")
+    if "values" in entry:
+        dtype = entry.get("dtype") or entry.get("type")
+        if not isinstance(dtype, str) or not dtype:
+            raise UsageError(f"buffer {key!r}: 'values' requires 'dtype' or 'type'")
+        return key, _pack_values_list(entry["values"], dtype, f"buffer {key!r}")
+    if "shape" in entry:
+        dtype = entry.get("dtype") or entry.get("type")
+        if not isinstance(dtype, str) or dtype not in DTYPES:
+            raise UsageError(f"buffer {key!r}: unknown or missing dtype {dtype!r} (dtypes: {', '.join(DTYPES)})")
+        sh = entry["shape"]
+        sh_str = sh if isinstance(sh, str) else "x".join(str(x) for x in _parse_dims_value(sh, f"buffer {key!r}.shape"))
+        fill = entry.get("fill")
+        spec_str = f"{key}={sh_str}:{dtype}" + (f":{fill}" if fill is not None else "")
+        return buffer_bytes(spec_str)
+    raise UsageError(
+        f"buffer {key!r}: object entry must specify one of {', '.join(_BUFFER_PAYLOAD_KEYS)}"
+    )
+
+
+def _validate_defines_spec(raw, key_name: str) -> None:
+    if isinstance(raw, list):
+        for i, item in enumerate(raw):
+            if not isinstance(item, str) or not item.strip():
+                raise UsageError(f"{key_name}[{i}]: expected non-empty macro string")
+            parse_define(item)
+    elif isinstance(raw, dict):
+        for k, v in raw.items():
+            if not isinstance(k, str) or not re.fullmatch(r"[A-Za-z_]\w*", k):
+                raise UsageError(f"{key_name}: invalid macro name {k!r}")
+            if v is not None and not isinstance(v, (str, int, float, bool)):
+                raise UsageError(f"{key_name}[{k!r}]: expected string, number, bool, or null")
+    else:
+        raise UsageError(f"{key_name}: expected a list of macro strings or an object mapping names to values")
+
+
+def validate_launch_spec(spec: dict, *, require_required: bool = True) -> dict:
+    """Strictly validate a `LAUNCH.json` launch specification against `docs/schema/kernel-spec-v1.json`.
+
+    Raises `UsageError` with actionable messages on unknown keys, invalid types, non-positive
+    dimensions, duplicate/negative buffer indices, or invalid struct `fields`.
+    """
+    if not isinstance(spec, dict):
+        raise UsageError(f"launch spec must be a JSON object, got {type(spec).__name__}")
+
+    unknown = sorted(set(spec) - _LAUNCH_SPEC_KEYS)
+    if unknown:
+        hints = []
+        for k in unknown:
+            near = difflib.get_close_matches(k, sorted(_LAUNCH_SPEC_KEYS), n=1)
+            hints.append(f"{k!r} (did you mean {near[0]!r}?)" if near else repr(k))
+        raise UsageError(
+            f"unknown launch spec key(s): {', '.join(hints)}; "
+            f"valid keys: {', '.join(sorted(_LAUNCH_SPEC_KEYS))}"
+        )
+
+    if require_required:
+        missing_req = [k for k in ("kernel", "grid", "threadgroup") if k not in spec]
+        if missing_req:
+            raise UsageError(f"launch spec missing required key(s): {', '.join(missing_req)}")
+
+    for sk in ("$schema", "file", "source", "kernel", "std"):
+        if sk in spec:
+            v = spec[sk]
+            if not isinstance(v, str) or (sk != "$schema" and not v.strip()):
+                raise UsageError(f"launch spec {sk!r} must be a non-empty string")
+
+    if "grid" in spec:
+        _parse_dims_value(spec["grid"], "grid")
+    if "threadgroup" in spec:
+        _parse_dims_value(spec["threadgroup"], "threadgroup")
+
+    if "dispatch_kind" in spec and spec["dispatch_kind"] not in ("threads", "threadgroups"):
+        raise UsageError(
+            f"launch spec 'dispatch_kind' must be 'threads' or 'threadgroups', got {spec['dispatch_kind']!r}"
+        )
+    if "fast_math" in spec and not isinstance(spec["fast_math"], bool):
+        raise UsageError(f"launch spec 'fast_math' must be a boolean, got {type(spec['fast_math']).__name__}")
+    if "math_mode" in spec and spec["math_mode"] not in _MATH_MODE_INT:
+        raise UsageError(
+            f"launch spec 'math_mode' must be one of safe, relaxed, fast; got {spec['math_mode']!r}"
+        )
+    if "fp32_math" in spec and spec["fp32_math"] not in _FP32_MATH_INT:
+        raise UsageError(
+            f"launch spec 'fp32_math' must be 'fast' or 'precise'; got {spec['fp32_math']!r}"
+        )
+
+    for lk in ("include", "compile_flags"):
+        if lk in spec:
+            val = spec[lk]
+            if not isinstance(val, list) or any(not isinstance(x, str) or not x for x in val):
+                raise UsageError(f"launch spec {lk!r} must be a list of non-empty strings")
+
+    if "define" in spec:
+        _validate_defines_spec(spec["define"], "define")
+    if "defines" in spec:
+        _validate_defines_spec(spec["defines"], "defines")
+
+    if "threadgroup_memory" in spec:
+        tgm = spec["threadgroup_memory"]
+        if isinstance(tgm, dict):
+            for k, v in tgm.items():
+                if not isinstance(k, str) or not k.isdigit():
+                    raise UsageError(f"threadgroup_memory: slot key {k!r} must be a non-negative integer string")
+                if isinstance(v, bool) or not isinstance(v, int) or v < 1:
+                    raise UsageError(f"threadgroup_memory[{k!r}]: byte length must be a positive integer, got {v!r}")
+        elif isinstance(tgm, list):
+            for i, item in enumerate(tgm):
+                if not isinstance(item, str):
+                    raise UsageError(f"threadgroup_memory[{i}]: expected 'INDEX=BYTES' string")
+                parse_tgmem(item)
+        else:
+            raise UsageError("launch spec 'threadgroup_memory' must be an object or list of 'INDEX=BYTES' strings")
+
+    if "function_constants" in spec:
+        fcs = spec["function_constants"]
+        if isinstance(fcs, dict):
+            for k, v in fcs.items():
+                if not isinstance(k, str) or not k.isdigit():
+                    raise UsageError(f"function_constants: index key {k!r} must be a non-negative integer string")
+                if isinstance(v, str):
+                    parse_fc(f"{k}={v}")
+                elif isinstance(v, dict):
+                    bad_fc = sorted(set(v) - {"type", "value", "raw"})
+                    if bad_fc or not isinstance(v.get("type"), str) or not isinstance(v.get("raw"), str):
+                        raise UsageError(
+                            f"function_constants[{k!r}]: encoded object must have string 'type' and 'raw' "
+                            f"(optional 'value')"
+                        )
+                else:
+                    raise UsageError(
+                        f"function_constants[{k!r}]: expected 'TYPE:VALUE' string or encoded object"
+                    )
+        elif isinstance(fcs, list):
+            for i, item in enumerate(fcs):
+                if not isinstance(item, str):
+                    raise UsageError(f"function_constants[{i}]: expected 'INDEX=TYPE:VALUE' string")
+                parse_fc(item)
+        else:
+            raise UsageError(
+                "launch spec 'function_constants' must be an object or list of 'INDEX=TYPE:VALUE' strings"
+            )
+
+    if "textures" in spec:
+        texs = spec["textures"]
+        if not isinstance(texs, list):
+            raise UsageError("launch spec 'textures' must be a list")
+        for i, t in enumerate(texs):
+            if isinstance(t, str):
+                parse_tex(t)
+            elif isinstance(t, dict):
+                for rk in ("index", "type", "pixel_format", "width", "height"):
+                    val = t.get(rk)
+                    if isinstance(val, bool) or not isinstance(val, int):
+                        raise UsageError(f"textures[{i}].{rk}: expected integer")
+                    if rk in ("width", "height") and val < 1:
+                        raise UsageError(f"textures[{i}].{rk}: must be positive")
+                    if rk in ("index", "type", "pixel_format") and val < 0:
+                        raise UsageError(f"textures[{i}].{rk}: must be non-negative")
+            else:
+                raise UsageError(f"textures[{i}]: expected string or object")
+
+    if "buffers" in spec:
+        bufs = spec["buffers"]
+        if not isinstance(bufs, list):
+            raise UsageError("launch spec 'buffers' must be a list")
+        seen_indices: set[int] = set()
+        for i, b in enumerate(bufs):
+            label = f"buffers[{i}]"
+            if isinstance(b, str):
+                _validate_buf_string(b, label)
+                bkey = b.partition("=")[0]
+                if bkey.isdigit():
+                    idx = int(bkey)
+                    if idx in seen_indices:
+                        raise UsageError(f"{label}: duplicate buffer index {idx}")
+                    seen_indices.add(idx)
+            elif isinstance(b, dict):
+                bad_b = sorted(set(b) - _BUFFER_OBJ_KEYS)
+                if bad_b:
+                    raise UsageError(
+                        f"{label}: unknown buffer key(s) {', '.join(bad_b)} "
+                        f"(valid: {', '.join(sorted(_BUFFER_OBJ_KEYS))})"
+                    )
+                if "name" not in b and "index" not in b:
+                    raise UsageError(f"{label}: buffer object must set 'name' or 'index'")
+                if "name" in b and (not isinstance(b["name"], str) or not b["name"].strip()):
+                    raise UsageError(f"{label}.name: must be a non-empty string")
+                if "index" in b:
+                    bi = b["index"]
+                    if isinstance(bi, bool) or not isinstance(bi, int) or bi < 0:
+                        raise UsageError(f"{label}.index: must be a non-negative integer, got {bi!r}")
+                    if bi in seen_indices:
+                        raise UsageError(f"{label}: duplicate buffer index {bi}")
+                    seen_indices.add(bi)
+                if "constant" in b and not isinstance(b["constant"], bool):
+                    raise UsageError(f"{label}.constant: must be a boolean")
+                if "access" in b and b["access"] not in ("read_only", "write_only", "read_write"):
+                    raise UsageError(
+                        f"{label}.access: must be one of read_only, write_only, read_write; got {b['access']!r}"
+                    )
+                if "type_name" in b and (not isinstance(b["type_name"], str) or not b["type_name"].strip()):
+                    raise UsageError(f"{label}.type_name: must be a non-empty string")
+                payloads = [k for k in _BUFFER_PAYLOAD_KEYS if k in b]
+                if len(payloads) == 0:
+                    raise UsageError(
+                        f"{label}: buffer object must specify one of {', '.join(_BUFFER_PAYLOAD_KEYS)}"
+                    )
+                if len(payloads) > 1:
+                    raise UsageError(
+                        f"{label}: buffer object specifies conflicting payload keys: {', '.join(payloads)}"
+                    )
+                if "fields" in b:
+                    if not isinstance(b["fields"], list) or len(b["fields"]) == 0:
+                        raise UsageError(f"{label}.fields: must be a non-empty list of struct field objects")
+                    pack_struct_fields(b["fields"])
+                elif "hex" in b:
+                    hx = b["hex"]
+                    if not isinstance(hx, str) or len(hx) % 2 != 0:
+                        raise UsageError(f"{label}.hex: must be an even-length hexadecimal string")
+                    try:
+                        bytes.fromhex(hx)
+                    except ValueError as exc:
+                        raise UsageError(f"{label}.hex: invalid hexadecimal data: {exc}") from None
+                elif "values" in b:
+                    if not isinstance(b["values"], list):
+                        raise UsageError(f"{label}.values: must be a list")
+                    dt = b.get("dtype") or b.get("type")
+                    if not isinstance(dt, str) or dt.lower() not in _SCALAR_PACK_MAP:
+                        raise UsageError(f"{label}: 'values' requires a valid scalar 'dtype' or 'type'")
+                    _pack_values_list(b["values"], dt, label)
+                elif "shape" in b:
+                    _parse_dims_value(b["shape"], f"{label}.shape")
+                    dt = b.get("dtype") or b.get("type")
+                    if not isinstance(dt, str) or dt not in DTYPES:
+                        raise UsageError(f"{label}: 'shape' requires 'dtype' in {', '.join(DTYPES)}")
+                    if "fill" in b and (isinstance(b["fill"], bool) or not isinstance(b["fill"], (str, int, float))):
+                        raise UsageError(f"{label}.fill: must be a string or number")
+                elif "file" in b:
+                    if not isinstance(b["file"], str) or not b["file"].strip():
+                        raise UsageError(f"{label}.file: must be a non-empty string")
+            else:
+                raise UsageError(f"{label}: expected a string or object, got {type(b).__name__}")
+
+    return spec
+
+
+def _normalize_access(raw: str | None) -> str | None:
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    return _ACCESS_CANON.get(raw.strip().lower(), raw.strip().lower())
+
+
+def _normalize_type_name(raw: str) -> str:
+    s = raw.strip()
+    s = s.replace("*", " ").replace("&", " ")
+    toks = [t for t in s.split() if t.lower() not in ("const", "volatile", "device", "constant",
+                                                      "threadgroup", "struct", "class")]
+    cleaned = " ".join(toks)
+    if cleaned.lower().startswith("metal::"):
+        cleaned = cleaned[7:]
+    return _CANON_TYPE_NAMES.get(cleaned.lower(), cleaned)
+
+
+def validate_spec_against_airinfo(spec: dict, air_info: dict) -> list[str]:
+    """Validate `LAUNCH.json` spec entries against Lean `AirInfo` metadata (`function_constants`,
+    buffer `access`, and buffer `type_name`).
+
+    Returns a list of actionable warning strings (empty when all declared metadata matches).
+    """
+    warnings: list[str] = []
+    if not isinstance(spec, dict) or not isinstance(air_info, dict):
+        return warnings
+
+    # 1. Function constants: check every required (non-optional) FC declared in AIR is provided.
+    provided_fcs: dict[str, str | None] = {}
+    spec_fcs = spec.get("function_constants")
+    if isinstance(spec_fcs, dict):
+        for k, v in spec_fcs.items():
+            ks = str(int(k)) if str(k).isdigit() else str(k)
+            if isinstance(v, dict):
+                provided_fcs[ks] = str(v.get("type")) if v.get("type") else None
+            elif isinstance(v, str):
+                dt, sep, _ = v.partition(":")
+                provided_fcs[ks] = dt.strip() if sep else None
+            else:
+                provided_fcs[ks] = None
+    elif isinstance(spec_fcs, list):
+        for item in spec_fcs:
+            if isinstance(item, str) and "=" in item:
+                idx_s, _, rest = item.partition("=")
+                if idx_s.strip().isdigit():
+                    dt, sep, _ = rest.partition(":")
+                    provided_fcs[str(int(idx_s.strip()))] = dt.strip() if sep else None
+
+    for fc in air_info.get("function_constants") or ():
+        if not isinstance(fc, dict) or fc.get("optional"):
+            continue
+        idx = fc.get("index")
+        if idx is None:
+            continue
+        idx_s = str(int(idx))
+        fc_name = fc.get("name") or fc.get("global")
+        fc_type = fc.get("type")
+        if idx_s not in provided_fcs:
+            name_part = f" ({fc_name})" if fc_name else ""
+            type_part = f" of type {fc_type}" if fc_type else ""
+            warnings.append(f"missing required function_constant index {idx_s}{name_part}{type_part}")
+        elif fc_type and provided_fcs[idx_s]:
+            want_t = _normalize_type_name(str(fc_type))
+            got_t = _normalize_type_name(str(provided_fcs[idx_s]))
+            if want_t != got_t:
+                name_part = f" ({fc_name})" if fc_name else ""
+                warnings.append(
+                    f"function_constant index {idx_s}{name_part}: type mismatch "
+                    f"(spec provides {provided_fcs[idx_s]!r}, AIR declares {fc_type!r})"
+                )
+
+    # 2. Buffer args: validate access (`read_only` / `write_only` / `read_write`) and `type_name`.
+    by_name: dict[str, dict] = {}
+    by_slot: dict[int, dict] = {}
+    for a in air_info.get("args") or ():
+        if not isinstance(a, dict) or a.get("unused") or a.get("kind") != "buffer":
+            continue
+        if a.get("name"):
+            by_name[str(a["name"])] = a
+        if a.get("location_index") is not None:
+            by_slot[int(a["location_index"])] = a
+
+    known_canon_types = set(_CANON_TYPE_NAMES.values())
+    for b in spec.get("buffers") or ():
+        air_arg: dict | None = None
+        label = ""
+        spec_access: str | None = None
+        spec_type_explicit: str | None = None
+        spec_dtype: str | None = None
+        is_constant = False
+
+        if isinstance(b, str) and "=" in b:
+            key, _, rest = b.partition("=")
+            label = key
+            air_arg = by_slot.get(int(key)) if key.isdigit() else by_name.get(key)
+            if not rest.endswith(".npy"):
+                _, _, tail = rest.partition(":")
+                dt, _, _ = tail.partition(":")
+                if dt:
+                    spec_dtype = dt
+        elif isinstance(b, dict):
+            bname = b.get("name")
+            bidx = b.get("index")
+            label = str(bname) if bname else str(bidx)
+            if bidx is not None and bname and bname in by_name:
+                if by_name[bname].get("location_index") != int(bidx):
+                    warnings.append(
+                        f"buffer {bname!r}: spec index {bidx} disagrees with AIR [[buffer("
+                        f"{by_name[bname].get('location_index')})]]"
+                    )
+            air_arg = by_slot.get(int(bidx)) if bidx is not None else (by_name.get(str(bname)) if bname else None)
+            spec_access = _normalize_access(b.get("access"))
+            if isinstance(b.get("type_name"), str) and b["type_name"].strip():
+                spec_type_explicit = b["type_name"].strip()
+            elif "fields" not in b:
+                dt = b.get("dtype") or b.get("type")
+                if isinstance(dt, str) and dt.strip():
+                    spec_dtype = dt.strip()
+            is_constant = bool(b.get("constant"))
+
+        if air_arg is None:
+            continue
+        slot = air_arg.get("location_index")
+        air_access = _normalize_access(air_arg.get("access"))
+        if spec_access and air_access and spec_access != air_access:
+            warnings.append(
+                f"buffer {label!r} (slot {slot}): access mismatch "
+                f"(spec declares {spec_access!r}, AIR declares {air_access!r})"
+            )
+        if is_constant and air_access == "write_only":
+            warnings.append(
+                f"buffer {label!r} (slot {slot}): constant buffer cannot bind to write_only AIR parameter"
+            )
+
+        air_type_raw = str(air_arg.get("type_name") or "").strip()
+        if air_type_raw:
+            air_norm = _normalize_type_name(air_type_raw)
+            if spec_type_explicit is not None:
+                spec_norm = _normalize_type_name(spec_type_explicit)
+                if spec_norm != air_norm:
+                    warnings.append(
+                        f"buffer {label!r} (slot {slot}): type_name mismatch "
+                        f"(spec declares {spec_type_explicit!r}, AIR declares {air_type_raw!r})"
+                    )
+            elif spec_dtype is not None:
+                spec_norm = _normalize_type_name(spec_dtype)
+                if spec_norm in known_canon_types and air_norm in known_canon_types and spec_norm != air_norm:
+                    warnings.append(
+                        f"buffer {label!r} (slot {slot}): type_name mismatch "
+                        f"(spec dtype {spec_dtype!r}, AIR declares {air_type_raw!r})"
+                    )
+
+    return warnings
 
 
 def load_spec(path: str | Path) -> dict:
-    """Load a JSON launch-spec file for `airlean kernel --spec`. Relative paths inside the spec
-    resolve relative to the spec file's parent directory."""
+    """Load and validate a JSON launch-spec file for `airlean kernel --spec`. Relative paths
+    inside the spec resolve relative to the spec file's parent directory."""
     p = Path(path)
     try:
         data = json.loads(p.read_text())
@@ -360,6 +1041,7 @@ def load_spec(path: str | Path) -> dict:
         raise UsageError(f"cannot read launch spec {path}: {e}") from None
     if not isinstance(data, dict):
         raise UsageError(f"launch spec {path} must be a JSON object")
+    validate_launch_spec(data, require_required=False)
     base = p.resolve().parent
     out = dict(data)
     if isinstance(out.get("file"), str):
@@ -374,6 +1056,10 @@ def load_spec(path: str | Path) -> dict:
                 k, _, v = b.partition("=")
                 if v.endswith(".npy") and not Path(v).is_absolute():
                     b = f"{k}={base / v}"
+            elif isinstance(b, dict) and isinstance(b.get("file"), str):
+                bfp = Path(b["file"])
+                if not bfp.is_absolute():
+                    b = {**b, "file": str(base / bfp)}
             resolved_bufs.append(b)
         out["buffers"] = resolved_bufs
     return out
@@ -454,7 +1140,8 @@ def build_dispatch(path, kernel: str, grid: tuple, threadgroup: tuple, bufs: lis
                    function_constants: dict | None = None,
                    threadgroup_memory: dict[str, int] | None = None,
                    textures: list[dict] | None = None,
-                   dispatch_kind: str = "threads") -> Dispatch:
+                   dispatch_kind: str = "threads",
+                   spec: dict | None = None) -> Dispatch:
     """The launch `airlean kernel` checks: `kernel` of a `.metal` source file or `.metallib`
     library over `grid`, with buffers, optional `-I`/`-D`/compile options, function constants,
     threadgroup memory, and textures."""
@@ -514,7 +1201,14 @@ def build_dispatch(path, kernel: str, grid: tuple, threadgroup: tuple, bufs: lis
                 raise ToolError(f"the Metal toolchain is missing: `{tool}` cannot be run") from e
             raise UsageError(f"{path} does not compile:\n{getattr(e, 'stderr', '') or e}") from None
 
-    slots, tg_slots, tex_slots, sampler_slots = kernel_slots(ll, kernel)
+    info = _kernel_info(ll, kernel)
+    slots, tg_slots, tex_slots, sampler_slots = _slots_from_info(info, kernel)
+    if spec is not None:
+        spec_warnings = validate_spec_against_airinfo(spec, info)
+        if spec_warnings:
+            extra_meta["spec_warnings"] = spec_warnings
+            for w in spec_warnings:
+                print(f"airlean: warning: {w}", file=sys.stderr)
     given = {}
     for name, data in bufs:
         slot = int(name) if name.isdigit() else slots.get(name)
@@ -883,7 +1577,7 @@ def check_batch(
                 if isinstance(item, (str, Path)):
                     sp = load_spec(item)
                 elif isinstance(item, dict):
-                    sp = dict(item)
+                    sp = validate_launch_spec(dict(item), require_required=False)
                 else:
                     raise UsageError(f"batch spec #{i} must be a JSON object or path, got {type(item).__name__}")
                 kname = str(sp.get("kernel") or "")
@@ -904,17 +1598,18 @@ def check_batch(
                 tg = _parse_dims_value(sp["threadgroup"], "threadgroup")
 
                 buf_specs = sp.get("buffers") or []
-                buf_pairs = [buffer_bytes(b if isinstance(b, str) else str(b)) for b in buf_specs]
+                buf_pairs = [buffer_entry_bytes(b) for b in buf_specs]
                 includes = list(sp.get("include") or ())
                 defines: dict[str, str | None] = {}
-                sdefs = sp.get("define") or ()
-                if isinstance(sdefs, dict):
-                    for dk, dv in sdefs.items():
-                        defines[str(dk)] = None if dv is None else str(dv)
-                else:
-                    for dk_item in sdefs:
-                        dk, dv = parse_define(str(dk_item))
-                        defines[dk] = dv
+                for def_key in ("define", "defines"):
+                    sdefs = sp.get(def_key) or ()
+                    if isinstance(sdefs, dict):
+                        for dk, dv in sdefs.items():
+                            defines[str(dk)] = None if dv is None else str(dv)
+                    else:
+                        for dk_item in sdefs:
+                            dk, dv = parse_define(str(dk_item))
+                            defines[dk] = dv
                 fcs = {}
                 sfcs = sp.get("function_constants") or ()
                 if isinstance(sfcs, dict):
@@ -942,6 +1637,9 @@ def check_batch(
                     t if isinstance(t, dict) else parse_tex(str(t))
                     for t in (sp.get("textures") or ())
                 ]
+                sp_math = sp.get("math_mode")
+                if sp_math is None and "fast_math" in sp:
+                    sp_math = "fast" if sp["fast_math"] else "safe"
 
                 d = build_dispatch(
                     fpath,
@@ -952,13 +1650,14 @@ def check_batch(
                     include_dirs=includes,
                     defines=defines,
                     std=sp.get("std"),
-                    math_mode=sp.get("math_mode"),
+                    math_mode=sp_math,
                     fp32_math=sp.get("fp32_math"),
                     compile_flags=list(sp.get("compile_flags") or ()),
                     dispatch_kind=sp.get("dispatch_kind") or "threads",
                     function_constants=fcs,
                     threadgroup_memory=tgmem,
                     textures=textures,
+                    spec=sp,
                 )
                 ana = run_pipeline(
                     [d],

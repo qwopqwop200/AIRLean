@@ -620,6 +620,26 @@ def castTo (E : Env) (to : STy) (x : TV) : DM TV := do
     else pure ⟨to, ← dm (·.opaque (.fptrunc k ko E.ftz) x.a)⟩
   | _, _ => fail s!"no conversion from {x.ty.name} to {to.name}"
 
+/-- Bit-exact `QF_BV` lowering of IEEE-754-2019 NaN-propagating `Sem.Float.minmaxNaN`:
+flushes fp32 subnormals when `ftz`, returns canonical `Float.qnan k` if either operand is NaN,
+orders `-0.0 < +0.0`, and delegates non-NaN non-both-zero comparisons to `FloatBV.fminmax`. -/
+def fminmaxNaNDag (d : Dag) (mx : Bool) (k : FKind) (ftz : Bool) (a b : Arg) : Dag × Arg :=
+  let w := k.bits
+  let (d, af) := FloatBV.fz32 d k ftz a
+  let (d, bf) := FloatBV.fz32 d k ftz b
+  let (d, na) := FloatBV.isNaN d k af
+  let (d, nb) := FloatBV.isNaN d k bf
+  let (d, eitherNaN) := d.or1 na nb
+  let (d, magA) := d.bin .and w af (.imm (Float.absMask k).toNat)
+  let (d, magB) := d.bin .and w bf (.imm (Float.absMask k).toNat)
+  let (d, za) := d.cmp .eq w magA (.imm 0)
+  let (d, zb) := d.cmp .eq w magB (.imm 0)
+  let (d, bothZero) := d.and1 za zb
+  let (d, zeroRes) := if mx then d.bin .and w af bf else d.bin .or w af bf
+  let (d, cmpRes) := FloatBV.fminmax d mx k false af bf
+  let (d, nonNaN) := d.ite w bothZero zeroRes cmpRes
+  d.ite w eitherNaN (.imm (Float.qnan k).toNat) nonNaN
+
 mutual
 private def elabEAux (fuel : Nat) (E : Env) (e : Ex) : DM TV := do
   match fuel with
@@ -727,6 +747,48 @@ private def elabEAux (fuel : Nat) (E : Env) (e : Ex) : DM TV := do
         match acc with
         | some s => pure s
         | none => pure (constTV (.int 32 false) 0)
+      | "prod", [.var k, lo, hi, body] =>
+        let lo ← elabENatOfAux fuel E lo
+        let hi ← elabENatOfAux fuel E hi
+        let mut acc : Option TV := none
+        for j in [lo:hi] do
+          let jty : STy := if j < 2 ^ 32 then .int 32 false else .int 64 false
+          let v ← elabEAux fuel { E with vars := (k, jty, j) :: E.vars } body
+          let .int w _ := v.ty | fail "prod of non-integers"
+          acc ← match acc with
+            | none => pure (some v)
+            | some s =>
+              unless s.ty == v.ty do fail s!"prod terms have different types: {s.ty.name} and {v.ty.name}"
+              pure (some ⟨s.ty, ← dm (·.bin .mul w s.a v.a)⟩)
+        match acc with
+        | some s => pure s
+        | none =>
+          let jty : STy := if lo < 2 ^ 32 then .int 32 false else .int 64 false
+          match (elabEAux fuel { E with vars := (k, jty, lo) :: E.vars } body).run default with
+          | .ok (v, _) =>
+            match v.ty with
+            | .int _ _ => pure (constTV v.ty 1)
+            | _ => fail "prod of non-integers"
+          | .error _ => pure (constTV (.int 32 false) 1)
+      | "min_over", [.var k, lo, hi, body] | "max_over", [.var k, lo, hi, body] =>
+        let lo ← elabENatOfAux fuel E lo
+        let hi ← elabENatOfAux fuel E hi
+        unless lo < hi do fail s!"{f} requires a non-empty range"
+        let isMin := f == "min_over"
+        let mut acc : Option TV := none
+        for j in [lo:hi] do
+          let jty : STy := if j < 2 ^ 32 then .int 32 false else .int 64 false
+          let v ← elabEAux fuel { E with vars := (k, jty, j) :: E.vars } body
+          let .int w s := v.ty | fail s!"{f} of non-integers"
+          acc ← match acc with
+            | none => pure (some v)
+            | some cur =>
+              unless cur.ty == v.ty do fail s!"{f} terms have different types: {cur.ty.name} and {v.ty.name}"
+              let lt ← dm (·.cmp (if s then .slt else .ult) w cur.a v.a)
+              pure (some ⟨cur.ty, ← dm (if isMin then (·.ite w lt cur.a v.a) else (·.ite w lt v.a cur.a))⟩)
+        match acc with
+        | some r => pure r
+        | none => fail s!"{f} requires a non-empty range"
       | "fma", [x, y, z] =>
         let a ← elabEAux fuel E x
         let .flt k := a.ty | fail "fma of non-floats"
@@ -747,6 +809,10 @@ private def elabEAux (fuel : Nat) (E : Env) (e : Ex) : DM TV := do
         let (a, b) ← elabEPairAux fuel E x y
         let .flt k := a.ty | fail s!"{f} of non-floats"
         pure ⟨a.ty, ← dm (FloatBV.opq · (.fminmax (f == "fmax") k E.ftz) a.a b.a)⟩
+      | "fmin_nan", [x, y] | "fmax_nan", [x, y] =>
+        let (a, b) ← elabEPairAux fuel E x y
+        let .flt k := a.ty | fail s!"{f} of non-floats"
+        pure ⟨a.ty, ← dm (fminmaxNaNDag · (f == "fmax_nan") k E.ftz a.a b.a)⟩
       | "floor", [x] | "ceil", [x] | "trunc", [x] | "rint", [x] | "round", [x] =>
         let a ← elabEAux fuel E x
         let .flt k := a.ty | fail s!"{f} of a non-float"
@@ -763,6 +829,17 @@ private def elabEAux (fuel : Nat) (E : Env) (e : Ex) : DM TV := do
         let a ← elabEAux fuel E x
         let .flt k := a.ty | fail "bits of a non-float"
         pure ⟨.int k.bits false, a.a⟩
+      | "signbit", [x] =>
+        let a ← elabEAux fuel E x
+        let .flt k := a.ty | fail "signbit of a non-float"
+        pure ⟨.bool, ← dm (·.extract k.bits (k.bits - 1) 1 a.a)⟩
+      | "bitcast", [.var t, x] =>
+        let some to := STy.parse t | fail s!"bitcast: unknown target type {t}"
+        let a ← elabEAux fuel E x
+        unless a.ty.width == to.width do
+          fail s!"bitcast width mismatch: cannot bitcast {a.ty.name} ({a.ty.width} bits) to {to.name} ({to.width} bits)"
+        pure ⟨to, a.a⟩
+      | "bitcast", [_, _] => fail "bitcast: first argument must be a type name"
       | t, [x] =>
         match STy.parse t with
         | some to =>

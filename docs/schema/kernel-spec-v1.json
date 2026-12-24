@@ -1,0 +1,239 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/qwopqwop200/AIRLean/blob/main/docs/schema/kernel-spec-v1.json",
+  "title": "AIRLean kernel launch specification, schema version 1",
+  "description": "Strict schema for `airlean kernel --spec LAUNCH.json` launch specifications.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "kernel",
+    "grid",
+    "threadgroup"
+  ],
+  "properties": {
+    "$schema": {"type": "string"},
+    "file": {"type": "string", "minLength": 1},
+    "source": {"type": "string", "minLength": 1},
+    "kernel": {"type": "string", "minLength": 1},
+    "grid": {"$ref": "#/$defs/dims"},
+    "threadgroup": {"$ref": "#/$defs/dims"},
+    "dispatch_kind": {"enum": ["threads", "threadgroups"]},
+    "buffers": {
+      "type": "array",
+      "items": {"$ref": "#/$defs/bufferEntry"}
+    },
+    "threadgroup_memory": {
+      "oneOf": [
+        {
+          "type": "object",
+          "propertyNames": {"pattern": "^[0-9]+$"},
+          "additionalProperties": {"type": "integer", "minimum": 1}
+        },
+        {
+          "type": "array",
+          "items": {"type": "string", "pattern": "^[0-9]+=.+$"}
+        }
+      ]
+    },
+    "function_constants": {
+      "oneOf": [
+        {
+          "type": "object",
+          "propertyNames": {"pattern": "^[0-9]+$"},
+          "additionalProperties": {
+            "oneOf": [
+              {"type": "string", "minLength": 1},
+              {"$ref": "#/$defs/fcEncoded"}
+            ]
+          }
+        },
+        {
+          "type": "array",
+          "items": {"type": "string", "pattern": "^[0-9]+=.+$"}
+        }
+      ]
+    },
+    "textures": {
+      "type": "array",
+      "items": {"$ref": "#/$defs/textureEntry"}
+    },
+    "include": {
+      "type": "array",
+      "items": {"type": "string", "minLength": 1}
+    },
+    "define": {"$ref": "#/$defs/definesSpec"},
+    "defines": {"$ref": "#/$defs/definesSpec"},
+    "fast_math": {"type": "boolean"},
+    "std": {"type": "string", "minLength": 1},
+    "math_mode": {"enum": ["safe", "relaxed", "fast"]},
+    "fp32_math": {"enum": ["fast", "precise"]},
+    "compile_flags": {
+      "type": "array",
+      "items": {"type": "string", "minLength": 1}
+    }
+  },
+  "$defs": {
+    "dims": {
+      "oneOf": [
+        {
+          "type": "string",
+          "pattern": "^\\s*[1-9][0-9]*(?:[,x][1-9][0-9]*){0,2}\\s*$"
+        },
+        {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 3,
+          "items": {"type": "integer", "minimum": 1}
+        }
+      ]
+    },
+    "structFieldType": {
+      "enum": [
+        "bool",
+        "i8",
+        "u8",
+        "i16",
+        "u16",
+        "f16",
+        "bf16",
+        "i32",
+        "u32",
+        "f32",
+        "i64",
+        "u64",
+        "f64",
+        "float2",
+        "float3",
+        "float4",
+        "uint2",
+        "uint3",
+        "uint4",
+        "int2",
+        "int3",
+        "int4"
+      ]
+    },
+    "structField": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "value"],
+      "properties": {
+        "name": {"type": "string", "minLength": 1},
+        "type": {"$ref": "#/$defs/structFieldType"},
+        "value": {
+          "oneOf": [
+            {"type": "boolean"},
+            {"type": "number"},
+            {
+              "type": "array",
+              "minItems": 2,
+              "maxItems": 4,
+              "items": {"type": "number"}
+            }
+          ]
+        }
+      }
+    },
+    "bufferEntry": {
+      "oneOf": [
+        {
+          "type": "string",
+          "minLength": 3,
+          "pattern": "^[^=]+=.+$"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "anyOf": [
+            {"required": ["name"]},
+            {"required": ["index"]}
+          ],
+          "properties": {
+            "name": {"type": "string", "minLength": 1},
+            "index": {"type": "integer", "minimum": 0},
+            "constant": {"type": "boolean"},
+            "fields": {
+              "type": "array",
+              "minItems": 1,
+              "items": {"$ref": "#/$defs/structField"}
+            },
+            "hex": {
+              "type": "string",
+              "pattern": "^([0-9a-fA-F]{2})*$"
+            },
+            "values": {
+              "type": "array",
+              "items": {
+                "oneOf": [
+                  {"type": "boolean"},
+                  {"type": "number"}
+                ]
+              }
+            },
+            "dtype": {"type": "string", "minLength": 1},
+            "type": {"type": "string", "minLength": 1},
+            "shape": {"$ref": "#/$defs/dims"},
+            "fill": {
+              "oneOf": [
+                {"type": "string"},
+                {"type": "number"}
+              ]
+            },
+            "file": {"type": "string", "minLength": 1},
+            "access": {"enum": ["read_only", "write_only", "read_write"]},
+            "type_name": {"type": "string", "minLength": 1}
+          }
+        }
+      ]
+    },
+    "fcEncoded": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "raw"],
+      "properties": {
+        "type": {"type": "string", "minLength": 1},
+        "value": {"type": ["boolean", "number", "string"]},
+        "raw": {"type": "string", "minLength": 1}
+      }
+    },
+    "textureEntry": {
+      "oneOf": [
+        {
+          "type": "string",
+          "minLength": 3,
+          "pattern": "^[0-9]+=.+$"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["index", "type", "pixel_format", "width", "height"],
+          "properties": {
+            "index": {"type": "integer", "minimum": 0},
+            "type": {"type": "integer", "minimum": 0},
+            "pixel_format": {"type": "integer", "minimum": 0},
+            "width": {"type": "integer", "minimum": 1},
+            "height": {"type": "integer", "minimum": 1},
+            "depth": {"type": "integer", "minimum": 1},
+            "mipmap_levels": {"type": "integer", "minimum": 1},
+            "array_length": {"type": "integer", "minimum": 1},
+            "storage": {"type": "integer", "minimum": 0},
+            "usage": {"type": "integer", "minimum": 0}
+          }
+        }
+      ]
+    },
+    "definesSpec": {
+      "oneOf": [
+        {
+          "type": "array",
+          "items": {"type": "string", "minLength": 1}
+        },
+        {
+          "type": "object",
+          "propertyNames": {"pattern": "^[A-Za-z_][A-Za-z0-9_]*$"},
+          "additionalProperties": {"type": ["string", "number", "boolean", "null"]}
+        }
+      ]
+    }
+  }
+}
