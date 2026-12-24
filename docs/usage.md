@@ -862,18 +862,19 @@ files are never overwritten unless `--force` is given (usage error, exit `2`).
 airlean verify-opt BASELINE.metal CANDIDATE.metal \
   --kernel NAME --grid 64 --threadgroup 64 \
   --buf a=64:int32 --buf b=64:int32 --buf out=64:int32 \
-  [--mode strict|fast] [--equiv-tier bit-exact|ideal-real] \
+  [--mode strict|fast] [--equiv-tier bit-exact|ideal-real|bounded-error] \
+  [--spec-sha256 HEX] [--report-bound] \
   [--extra-shape 63/32] [--json -]
 ```
 
 Lean-decided verification oracle for AI kernel auto-optimization loops (CLI and `airlean.checks.opt.verify_opt`):
 
-1. **Tier 0 (Compile & Lean static lint)**: compiles both kernels and runs `verdictcheck` `opt_lint` (`PrecisionLint`, `BarrierLint`, `ShiftAlignCheck`, `FeatureCheck`) on the candidate AIR.
+1. **Tier 0 (Compile, provenance & Lean static lint)**: hashes baseline, candidate, AIR, and effective `.spec` artifacts (failing closed with `spec_digest_mismatch` before Tiers 1–3 when `--spec-sha256` or `AIRLEAN_OPT_SPEC_SHA256` does not match), compiles both kernels, and runs `verdictcheck` `opt_lint` (`PrecisionLint`, `BarrierLint`, `ShiftAlignCheck`, `FeatureCheck`) on the candidate AIR.
 2. **Tier 1 (Stage B safety)**: runs Lean `leaneval` across user, edge, and random fills (with non-zero sentinel prefills on writable outputs to catch no-op/skipped-tail shortcuts) plus any `--extra-shape` tail grids to catch OOB accesses, data races, barrier divergence, uninitialized reads, and UB.
-3. **Tier 2 (Concrete differential)**: compares baseline vs candidate output bytes in Lean `leaneval` to fail fast on semantic drift before invoking SAT.
+3. **Tier 2 (Concrete differential)**: compares baseline vs candidate output bytes in Lean `leaneval` to fail fast on semantic drift before invoking SAT (with optional `--report-bound` diagnostic tightest observed float error bound, explicitly marked `proved: false`).
 4. **Tier 3 (Formal equivalence proof)**: auto-generates a `.spec` from the AIR buffer metadata (or uses `--spec`) and proves equivalence with Lean `proveCheck --equiv`.
 
-Lean (`AIRLean.Verdict.OptGate`, `verdictcheck` `opt_gate`) decides the final verdict and exit code: `0` (`accept`), `1` (`reject`), or `3` (`unverified`, only in `--mode fast` when no bug was found and formal proof was skipped or returned `unknown`).
+Lean (`AIRLean.Verdict.OptGate`, `verdictcheck` `opt_gate`) decides the final verdict, `assurance_badge` (`[OK]` / `[SCOPED]` / `[WARN]` / `[TAINTED]` / `[FAIL]`), `tainted`, `disclosed_gaps`, `assumptions`, and exit code: `0` (`accept`), `1` (`reject`), or `3` (`unverified`, only in `--mode fast` when no bug was found and formal proof was skipped or returned `unknown`).
 
 ### `airlean setup`
 
@@ -1654,6 +1655,7 @@ recorder as it is), *overwritten* (yours has no effect there), *not used* (other
 | `AIRLEAN_NO_HOST_TABLES` | Any non-empty value disables this host GPU's measured math and fast-division reciprocal tables (`mathtab`/`rcp`); set automatically by `analyze.run_pipeline` when analysing a recording captured on a different chip or OS build | used |
 | `AIRLEAN_CADICAL` | Optional path to the `cadical` SAT solver executable used by Stage C (`--symbolic`) and `airlean prove` (overrides bundled/toolchain lookup) | used |
 | `AIRLEAN_PROVE_NO_CACHE` | When set to any non-empty value, disables the local untrusted LRAT proof cache (`out/cache/prove_lrat/`) for `airlean prove` (equivalent to `--no-cache`) | used |
+| `AIRLEAN_OPT_SPEC_SHA256` | Optional SHA-256 hex digest pinning the effective specification of `airlean verify-opt` (overridden by `--spec-sha256`; fails closed with `spec_digest_mismatch` before Tiers 1–3 on mismatch) | not used |
 | `ELAN_HOME` | Standard `elan` root directory (default `~/.elan`), consulted by `airlean/lean/exe.py` when locating `cadical` in the pinned Lean toolchain | used |
 | `AIRLEAN_MEM_BUDGET_MB` | Memory budget in MiB for concurrent stage B workers (default: dynamic up to 50% of physical RAM, bounded by 75% of live available RAM, floor `min(25% physical, 2 GiB)`, fallback 8 GiB); caps worker concurrency on large-buffer launches | used |
 | `NO_COLOR` | Any non-empty value disables terminal ANSI escape sequences (e.g. progress line erasure on stderr) | used |

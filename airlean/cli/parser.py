@@ -978,10 +978,12 @@ def build_parser() -> argparse.ArgumentParser:
                     help="scratch buffer excluded from output comparison (repeatable)")
     vo.add_argument("--spec", default=None, metavar="FILE",
                     help="optional explicit .spec file (auto-generated from AIR buffer metadata when omitted)")
+    vo.add_argument("--spec-sha256", default=None, metavar="HEX",
+                    help="pin expected effective spec SHA-256 hex digest (fail closed on mismatch; overrides AIRLEAN_OPT_SPEC_SHA256)")
     vo.add_argument("--mode", choices=("strict", "fast"), default="strict",
                     help="strict (default, requires Lean proof for accept) or fast (returns unverified if unproved)")
-    vo.add_argument("--equiv-tier", choices=("bit-exact", "ideal-real"), default="bit-exact",
-                    help="equivalence tier: bit-exact (default) or opt-in ideal-real")
+    vo.add_argument("--equiv-tier", choices=("bit-exact", "ideal-real", "bounded-error"), default="bit-exact",
+                    help="equivalence tier: bit-exact (default), opt-in ideal-real, or opt-in bounded-error")
     vo.add_argument("-D", "--define", action="append", dest="defines", default=[], metavar="NAME[=VAL]",
                     help="preprocessor macro for baseline (and candidate unless --define2 is given)")
     vo.add_argument("--define2", action="append", dest="defines2", default=None, metavar="NAME[=VAL]",
@@ -1003,6 +1005,8 @@ def build_parser() -> argparse.ArgumentParser:
     vo.add_argument("--skip-prove", action="store_true", help="skip Tier 3 formal proof (useful with --mode fast)")
     vo.add_argument("--atol", type=float, default=1e-4, help="abs tolerance for non-bit-exact concrete diff")
     vo.add_argument("--rtol", type=float, default=1e-3, help="rel tolerance for non-bit-exact concrete diff")
+    vo.add_argument("--report-bound", action="store_true",
+                    help="emit diagnostic tightest observed float error bound (unproved until re-checked under that declared bound)")
     vo.add_argument("--json", nargs="?", const="-", default=None, metavar="FILE",
                     help="write structured JSON verdict to FILE (or stdout when omitted or '-')")
     vo.set_defaults(fn=_cli()._verify_opt)

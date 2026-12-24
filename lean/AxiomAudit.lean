@@ -98,7 +98,52 @@ def axiomsOf (env : Environment) (n : Name) : StateM AuditState NameSet := do
 
 def bad (s : NameSet) : List Name := s.toList.filter (!allowed.contains ·)
 
-/-- Check the listed theorems, then every safe constant of the `AIRLean` modules. -/
+/-- The only permitted `regularInitAttr` (`initialize`) declarations in `AIRLean.*` are the 4 pure
+runtime `IO.Ref` caches (which `StatementsAudit.lean`'s `TrustedClosure` proves are unreachable
+from any user-written `AIRLean.*` theorem). Any other `initialize` or any codegen hook fails. -/
+def allowedRuntimeInitCaches : NameSet :=
+  NameSet.empty
+    |>.insert `AIRLean.Symb.Search.dumped
+    |>.insert `LeanEval.airCache
+    |>.insert `LeanEval.prepCache
+    |>.insert `AIRLean.Verdict.AirInfo.cache
+
+/-- Audit the 6 Lean 4 codegen-hook `PersistentEnvExtension`s across all modules matching `modPred`:
+`exportAttr.ext`, `regularInitAttr.ext`, `builtinInitAttr.ext`, `Compiler.LCNF.passManagerExt`,
+`Compiler.LCNF.Simp.ConstantFold.folderExt`, and `Compiler.LCNF.postponedCompileDeclsExt`. -/
+def auditCodegenHooks (env : Environment) (modPred : Name → Bool)
+    (allowRuntimeInit : Bool := false) : Array String := Id.run do
+  let mut errs : Array String := #[]
+  for i in [:env.header.moduleNames.size] do
+    let mod := env.header.moduleNames[i]!
+    unless modPred mod do continue
+    for (decl, _) in Lean.exportAttr.ext.getModuleEntries env i do
+      errs := errs.push s!"{decl} (in {mod}): has export attribute"
+    for (decl, _) in Lean.regularInitAttr.ext.getModuleEntries env i do
+      let isAllowedCache : Bool :=
+        if allowRuntimeInit && allowedRuntimeInitCaches.contains decl then
+          match env.find? decl with
+          | some ci => ci.type.getAppFn.constName? == some ``IO.Ref
+          | none => false
+        else
+          false
+      unless isAllowedCache do
+        errs := errs.push s!"{decl} (in {mod}): has unapproved init attribute"
+    for (decl, _) in Lean.builtinInitAttr.ext.getModuleEntries env i do
+      errs := errs.push s!"{decl} (in {mod}): has builtin_init attribute"
+    for decl in Lean.Compiler.LCNF.passManagerExt.getModuleEntries env i do
+      errs := errs.push s!"{decl} (in {mod}): registers LCNF compiler pass"
+    for entry in Lean.Compiler.LCNF.Simp.ConstantFold.folderExt.getModuleEntries env i do
+      errs := errs.push s!"{entry.declName} (in {mod}): registers LCNF constant folder"
+    for entry in Lean.Compiler.LCNF.postponedCompileDeclsExt.getModuleEntries env i do
+      if entry.declNames.isEmpty then
+        errs := errs.push s!"{mod}: has postponed LCNF compilation entry"
+      else
+        for decl in entry.declNames do
+          errs := errs.push s!"{decl} (in {mod}): has postponed LCNF compilation entry"
+  return errs
+
+/-- Check the listed theorems, then every safe constant and codegen-hook extension of `AIRLean`. -/
 elab "#audit_axioms " ids:ident* : command => do
   let env ← getEnv
   let mut st : AuditState := {}
@@ -130,6 +175,8 @@ elab "#audit_axioms " ids:ident* : command => do
     st := st'
     checked := checked + 1
     if !(bad s).isEmpty then errs := errs.push s!"{n}: depends on {bad s}"
+  for e in auditCodegenHooks env lib (allowRuntimeInit := true) do
+    errs := errs.push e
   if errs.isEmpty then
     logInfo m!"axiom audit: {ids.size} listed theorems and {checked} library constants use only propext, Classical.choice, Quot.sound"
   else
@@ -1586,3 +1633,119 @@ end AxiomAudit
   AIRLean.Verdict.OptGate.decide_equiv_refuted_rejects
   AIRLean.Verdict.OptGate.decide_strict_unproved_never_accepts
   AIRLean.Verdict.OptGate.decide_monotone_strict
+  AIRLean.Verdict.OptGate.decide_spec_digest_mismatch_rejects
+  AIRLean.Verdict.OptGate.badge_ok_implies_accepted_clean
+  AIRLean.Verdict.OptGate.untainted_implies_strict_no_bypass
+  AIRLean.Verdict.OptGate.assumptions_all_known
+  -- Inverse reciprocal-division recovery & Symb/Simp canonicalization
+  AIRLean.Prove.FastDivmod.recoverUnsignedDiv32_sound
+  AIRLean.Prove.FastDivmod.recoverUnsignedDiv32Add_sound
+  AIRLean.Prove.FastDivmod.fastSDivBV32_sound
+  AIRLean.Prove.FastDivmod.recoverSignedDiv32_sound
+  AIRLean.Symb.SState.matchRecipDivU32_ok
+  -- Relational segment simulation & LoopSummary -> EquivSound wiring
+  AIRLean.Prove.RelSim.RelSim.refl
+  AIRLean.Prove.RelSim.RelSim.trans
+  AIRLean.Prove.RelSim.RelSim.match_finished_run
+  AIRLean.Prove.RelSim.RelSim.totalRefine
+  AIRLean.Prove.RelSim.RelSim.regionRefines
+  AIRLean.Prove.RelSim.Run.splitAtExit
+  AIRLean.Prove.RelSim.RegionRefines.totalRefineFunction
+  AIRLean.Prove.RelSim.pairedLoop
+  AIRLean.Prove.RelSim.pairedLoop_unroll
+  AIRLean.Prove.RelSim.pairedLoop_unroll_with_tail
+  AIRLean.Prove.RelSim.rebaseMem_disjoint_reads
+  AIRLean.Prove.RelSim.rebaseMem_commutes_disjoint
+  AIRLean.Prove.RelSim.sweepDisjoint_rebaseMem_comm
+  AIRLean.Prove.RelSim.iterBijection_map_equiv
+  AIRLean.Prove.RelSim.iterBijection_mapFrame_equiv
+  AIRLean.Prove.RelSim.iterBijection_reduce_equiv
+  AIRLean.Prove.RelSim.affineLoop_summary_relSim
+  AIRLean.Prove.RelSim.affineLoop_summary_regionRefines
+  AIRLean.Prove.RelSim.affineLoop_chunks_regionRefines
+  AIRLean.Prove.RelSim.pingPong_relSim
+  AIRLean.Prove.RelSim.pingPong_regionRefines
+  AIRLean.Prove.RelSim.pingPongUnrolled2_regionRefines
+  AIRLean.Prove.proveEquiv_sound_regionRefines
+  AIRLean.Prove.proveEquiv_sound_sliced_regionRefines
+  AIRLean.Prove.equiv_of_regionRefines
+  AIRLean.Prove.equiv_of_prefix_loopSummary_continuation
+  AIRLean.Prove.equiv_of_prefix_pingPong_continuation
+  -- Pure Lean Metallib & LLVM Bitcode bitstream parser
+  AIRLean.IR.Metallib.parseHeader_magic_ok
+  AIRLean.IR.Metallib.parseMetallib_magic_ok
+  AIRLean.IR.Metallib.parseMetallib_magic_bytes
+  AIRLean.IR.Metallib.parseMetallib_slices_in_bounds
+  AIRLean.IR.Metallib.parseMetallib_bitcode_size_eq
+  AIRLean.IR.Metallib.findKernel_mem
+  AIRLean.IR.Metallib.parseMetallib_unique_check
+  AIRLean.IR.Bitcode.unwrapBitcode_magic_ok
+  AIRLean.IR.Bitcode.decodeBitcode_magic_ok
+  AIRLean.IR.Bitcode.BitReader.pos_le_end
+  AIRLean.IR.Bitcode.BitReader.align32_pos_le_end
+  AIRLean.IR.Bitcode.bitReader_vbr_terminates
+  AIRLean.IR.Bitcode.parseAbbrev_sound
+  -- Pure Lean ReportLint & DiffCheck native CLI core
+  AIRLean.Verdict.ReportLint.checkReportGT_ok_implies_valid_assumptions
+  AIRLean.Verdict.ReportLint.checkReport_ok_implies_valid_assumptions
+  AIRLean.Verdict.ReportLint.verifyOptReceipt_ok_badge_implies_clean
+  AIRLean.Verdict.ReportLint.verifyOptReceipt_ok_assumptions_valid
+  AIRLean.Verdict.DiffCheck.diff_identical_no_regressions
+  AIRLean.Verdict.DiffCheck.decideDiffExit_added_strong_exits_one
+  AIRLean.Verdict.DiffCheck.decideDiffExit_escalated_strong_exits_one
+  AIRLean.Verdict.DiffCheck.decideDiffExit_coverage_drop_exits_three
+  -- Proof-carrying FP error certificates & Arbitrary-N RelSimCheck
+  AIRLean.Prove.FpCert.EvalExact.det
+  AIRLean.Prove.FpCert.evalEstRounded?_sound
+  AIRLean.Prove.FpCert.evalEstExact?_sound
+  AIRLean.Prove.FpCert.exactEquivB_sound
+  AIRLean.Prove.FpCert.evalAffine?_sound
+  AIRLean.Prove.FpCert.boundAlgDiff_sound
+  AIRLean.Prove.FpCert.diffEnvelope_sound
+  AIRLean.Prove.FpCert.withinRatTolB_sound
+  AIRLean.Prove.FpCert.checkSingleBox_sound
+  AIRLean.Prove.FpCert.checkBoxSubdiv_sound
+  AIRLean.Prove.FpCert.checkFpErrorCert_sound
+  AIRLean.Prove.FpCert.fpErrorCert_tier_separation
+  AIRLean.Prove.RelSimCheck.chunkList_flatten
+  AIRLean.Prove.RelSimCheck.unrolledAffine_equiv_all_n
+  AIRLean.Prove.RelSimCheck.affineLoop_chunkList_regionRefines
+  AIRLean.Prove.RelSimCheck.spansCommute_of_allDisjointSweep
+  AIRLean.Prove.RelSimCheck.checkParamNCert_sound
+  -- All-input, all-thread Universal Safety Prover (OOB / DRF / Termination)
+  AIRLean.Prove.UniversalSafety.checkAffineBoundsB_sound
+  AIRLean.Prove.UniversalSafety.checkAllAffineBoundsB_sound
+  AIRLean.Prove.UniversalSafety.checkAffineAlignB_sound
+  AIRLean.Prove.UniversalSafety.checkDiffBoundOobB_sound
+  AIRLean.Prove.UniversalSafety.checkAffineDrfB_sound
+  AIRLean.Prove.UniversalSafety.checkSweepDrfB_sound
+  AIRLean.Prove.UniversalSafety.checkUniversalDrfB_sound
+  AIRLean.Prove.UniversalSafety.barrierSeparatedB_sound
+  AIRLean.Prove.UniversalSafety.checkEpochDrfB_sound
+  AIRLean.Prove.UniversalSafety.barrierSeparated_implies_barOrd
+  AIRLean.Prove.UniversalSafety.LoopMeasureCert.rank_eq_zero_iff_exited
+  AIRLean.Prove.UniversalSafety.checkLoopTerminatesB_wf_decreases
+  AIRLean.Prove.UniversalSafety.checkLoopTerminatesB_sound
+  AIRLean.Prove.UniversalSafety.checkLoopTerminatesB_terminates_any_init
+  AIRLean.Prove.UniversalSafety.checkLoopTerminatesB_no_i32_wrap
+  AIRLean.Prove.UniversalSafety.checkTopoOrderB_sound
+  AIRLean.Prove.UniversalSafety.isAcyclicCfgB_sound
+  AIRLean.Prove.UniversalSafety.acyclicCfg_terminates
+  AIRLean.Prove.UniversalSafety.checkFuncLoopMeasuresB_certs_sound
+  AIRLean.Prove.UniversalSafety.checkUniversalSafetyB_sound
+  AIRLean.Prove.UniversalSafety.analyzeModuleUniversalSafety_safe_sound
+  -- Verified GPU kernel optimization rewrite rules & chain verifier
+  AIRLean.Prove.VerifiedRewrites.mulPow2ToShl_sound
+  AIRLean.Prove.VerifiedRewrites.udivPow2ToLshr_sound
+  AIRLean.Prove.VerifiedRewrites.uremPow2ToAnd_sound
+  AIRLean.Prove.VerifiedRewrites.fastDivmod32_sound
+  AIRLean.Prove.VerifiedRewrites.fmaContraction_sound
+  AIRLean.Prove.VerifiedRewrites.treeReductionReassoc_sound
+  AIRLean.Prove.VerifiedRewrites.simdShuffleReduction_sound
+  AIRLean.Prove.VerifiedRewrites.redundantBarrierElim_sound
+  AIRLean.Prove.VerifiedRewrites.redundantBarrierElim_epoch_final_unique
+  AIRLean.Prove.VerifiedRewrites.deadStoreElim_sound
+  AIRLean.Prove.VerifiedRewrites.loopUnrollK_sound
+  AIRLean.Prove.VerifiedRewrites.checkRewriteStepB_sound
+  AIRLean.Prove.VerifiedRewrites.checkRewriteCertB_sound
+  AIRLean.Prove.VerifiedRewrites.checkRewriteCertB_exact_sound

@@ -13,6 +13,7 @@ import base64
 import hashlib
 import json
 import os
+import signal
 import subprocess
 from collections.abc import Sequence
 from pathlib import Path
@@ -225,14 +226,17 @@ def prove(source, spec, *, timeout: int = 60, samples: int = 16, seed: int = 1,
           conflicts: int | None = None, only: Sequence[str] | None = None,
           max_unroll: int | None = None, equiv: str | Path | None = None,
           kernel2: str | None = None, uncompared: Sequence[str] | None = None,
-          equiv_tier: str = "bit-exact") -> dict:
+          equiv_tier: str = "bit-exact", atol: float | None = None,
+          rtol: float | None = None) -> dict:
     """proveCheck's result for the kernel of `source` (.metal or AIR .ll) and the spec file.
     When `equiv` is given, proves equivalence between `source` and `equiv` under `spec`
-    (`equiv_tier`: `'bit-exact'` default or opt-in `'ideal-real'`)."""
+    (`equiv_tier`: `'bit-exact'` default, opt-in `'ideal-real'`, or opt-in `'bounded-error'`)."""
     if cert and check_cert:
         raise UsageError("--cert and --check-cert cannot be used together")
-    if equiv_tier not in ("bit-exact", "ideal-real"):
-        raise UsageError(f"invalid --equiv-tier {equiv_tier!r} (expected 'bit-exact' or 'ideal-real')")
+    if equiv_tier not in ("bit-exact", "ideal-real", "bounded-error"):
+        raise UsageError(
+            f"invalid --equiv-tier {equiv_tier!r} (expected 'bit-exact', 'ideal-real', or 'bounded-error')"
+        )
     if equiv_tier != "bit-exact" and equiv is None:
         raise UsageError("--equiv-tier requires --equiv")
     exe = require()
@@ -256,6 +260,11 @@ def prove(source, spec, *, timeout: int = 60, samples: int = 16, seed: int = 1,
         args += ["--equiv", str(eq_ll)]
         if equiv_tier != "bit-exact":
             args += ["--equiv-tier", equiv_tier]
+        if equiv_tier == "bounded-error":
+            if atol is not None:
+                args += ["--atol", repr(float(atol))]
+            if rtol is not None:
+                args += ["--rtol", repr(float(rtol))]
     if kernel2 is not None:
         args += ["--kernel2", str(kernel2)]
     for buf in (uncompared or ()):
@@ -282,21 +291,59 @@ def prove(source, spec, *, timeout: int = 60, samples: int = 16, seed: int = 1,
         args += ["--cache-dir", str(cdir)]
     from airlean.engine import sandbox
     wall = max(int(timeout) * 4 + 30, 60)
+    proc = subprocess.Popen(
+        args,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+        env=sandbox.scrub_env({"LEAN_ABORT_ON_PANIC": "1"}, allow_airlean=True),
+        preexec_fn=sandbox.rlimit_preexec(cpu_seconds=wall * n_jobs, fsize_bytes=sandbox.UNTRUSTED_FSIZE_LIMIT),
+    )
     try:
-        r = subprocess.run(
-            args,
-            capture_output=True,
-            text=True,
-            timeout=wall,
-            env=sandbox.scrub_env({"LEAN_ABORT_ON_PANIC": "1"}, allow_airlean=True),
-            preexec_fn=sandbox.rlimit_preexec(cpu_seconds=wall * n_jobs, fsize_bytes=sandbox.UNTRUSTED_FSIZE_LIMIT),
-        )
+        stdout, stderr = proc.communicate(timeout=wall)
     except subprocess.TimeoutExpired:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        except OSError:
+            proc.kill()
+        try:
+            proc.communicate(timeout=5)
+        except Exception:  # noqa: BLE001 - best-effort reap after SIGKILL
+            proc.kill()
+            proc.wait()
         raise ToolError(f"proveCheck timed out after {wall}s") from None
+    except BaseException:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            pass
+        proc.wait()
+        raise
+    if (
+        equiv_tier == "bounded-error"
+        and proc.returncode == 2
+        and not stdout.strip()
+        and ("invalid --equiv-tier" in stderr or "unknown or incomplete option" in stderr)
+    ):
+        kname, _, _, _ = spec_launch(spec_path)
+        first_err = stderr.splitlines()[0] if stderr.strip() else "unsupported"
+        return {
+            "status": "unknown",
+            "kernel": kname,
+            "kernel2": kernel2 or kname,
+            "equiv": True,
+            "equiv_tier": "bounded-error",
+            "atol": atol,
+            "rtol": rtol,
+            "reason": f"proveCheck does not support formal --equiv-tier bounded-error ({first_err})",
+        }
     try:
-        doc = json.loads(r.stdout)
+        doc = json.loads(stdout)
     except json.JSONDecodeError:
-        raise ToolError(f"proveCheck: {r.stdout[-500:]} {r.stderr[-500:]}") from None
+        raise ToolError(f"proveCheck: {stdout[-500:]} {stderr[-500:]}") from None
     if cert and not check_cert and doc.get("status") == "proved":
         cert_dir = Path(cert)
         if cert_dir.is_dir():
@@ -478,60 +525,96 @@ def _fmt_decoded_buf(b: dict) -> str:
     return "  [" + ", ".join(parts) + "]"
 
 
+def assurance_badge(r: dict) -> str:
+    """Fail-closed assurance badge for a `prove` result dict.
+
+    Reserves `[OK]` for non-vacuous, zero-warning, bit-exact `proved` results;
+    `[WARN]` when `vacuous` or `weak_spec_warning` / `warning` is present;
+    `[SCOPED]` for `unknown`, `partial`, or non-bit-exact equivalence tiers;
+    `[FAIL]` for `refuted`, `error`, or unrecognized statuses.
+    """
+    st = str(r.get("status", "error"))
+    if st in ("refuted", "error"):
+        return "[FAIL]"
+    vac = r.get("vacuous")
+    if vac is True or vac == "unknown" or r.get("weak_spec_warning") or r.get("warning"):
+        return "[WARN]"
+    if st in ("unknown", "partial"):
+        return "[SCOPED]"
+    if st == "proved":
+        if r.get("equiv_tier") not in (None, "", "bit-exact"):
+            return "[SCOPED]"
+        return "[OK]"
+    return "[FAIL]"
+
+
 def render(source, spec, r: dict) -> str:
-    """A short text report of a result."""
-    st = r.get("status", "error")
-    lines = [f"{st.upper()}: {r.get('kernel', '')} ({source}, {spec})"]
-    if st in ("unknown", "error", "partial"):
+    """A short text report of a result, with fail-closed assurance badge and terminal sanitization."""
+    from airlean.cli.formatting import sanitize_inline
+
+    st = sanitize_inline(str(r.get("status", "error")))
+    badge = assurance_badge(r)
+    lines = [
+        f"{badge} {st.upper()}: {sanitize_inline(str(r.get('kernel', '')))} "
+        f"({sanitize_inline(str(source))}, {sanitize_inline(str(spec))})"
+    ]
+    if r.get("status", "error") in ("unknown", "error", "partial"):
         if r.get("reason"):
-            lines.append(f"  reason: {r.get('reason', '')}")
-        if st == "partial":
+            lines.append(f"  reason: {sanitize_inline(str(r.get('reason', '')))}")
+        if r.get("status") == "partial":
             sel = r.get("selected_slices", 0)
             tot = r.get("total_slices", 0)
             lines.append(f"  slices: {sel}/{tot} checked (--only filter; not a full proof)")
-    if st == "proved":
+    if r.get("status") == "proved":
         c = r.get("certificate")
-        lines.append(f"  certificate: {c}" if c else "  certificate: checked, not saved (--cert DIR)")
+        lines.append(
+            f"  certificate: {sanitize_inline(str(c))}" if c else "  certificate: checked, not saved (--cert DIR)"
+        )
     if r.get("vacuous"):
-        lines.append(f"  WARNING: {r.get('warning', 'precondition (requires) is unsatisfiable (vacuous)')}")
+        warn_msg = r.get("warning", "precondition (requires) is unsatisfiable (vacuous)")
+        lines.append(f"  WARNING: {sanitize_inline(str(warn_msg))}")
     if r.get("weak_spec_warning"):
-        lines.append(f"  WARNING: {r['weak_spec_warning']}")
+        lines.append(f"  WARNING: {sanitize_inline(str(r['weak_spec_warning']))}")
     cex = r.get("counterexample")
     if cex:
         if cex["kind"] == "fault":
-            lines.append(f"  fault: {cex['fault']}")
+            lines.append(f"  fault: {sanitize_inline(str(cex['fault']))}")
             for o in cex.get("obligations", []):
-                lines.append(f"  broken: {o}")
+                lines.append(f"  broken: {sanitize_inline(str(o))}")
         elif cex["kind"] == "equiv-mismatch":
-            diffs = ", ".join(cex.get("diff_buffers", []))
+            diffs = ", ".join(sanitize_inline(str(x)) for x in cex.get("diff_buffers", []))
             lines.append(f"  equiv mismatch in buffers: {diffs}")
         elif cex["kind"] == "ideal-real-mismatch":
-            buf = cex.get("buffer", "")
-            elem = cex.get("element", "")
+            buf = sanitize_inline(str(cex.get("buffer", "")))
+            elem = sanitize_inline(str(cex.get("element", "")))
             lines.append(f"  ideal-real algebraic mismatch at {buf}[{elem}]")
         else:
             for f in cex.get("failed", []):
-                lines.append(f"  fails: ensure {f}")
-        lines.append(f"  found by: {cex['origin']}")
+                lines.append(f"  fails: ensure {sanitize_inline(str(f))}")
+        lines.append(f"  found by: {sanitize_inline(str(cex['origin']))}")
         if r.get("symbolic"):
-            lines.append(f"  not modelled symbolically: {r['symbolic']}")
+            lines.append(f"  not modelled symbolically: {sanitize_inline(str(r['symbolic']))}")
         for name, b in (cex.get("inputs") or {}).items():
-            lines.append(f"  input {name} ({b['type']}): {b['hex'][:64]}"
-                         f"{'...' if len(b['hex']) > 64 else ''}{_fmt_decoded_buf(b)}")
+            hx = sanitize_inline(str(b["hex"]))
+            lines.append(f"  input {sanitize_inline(str(name))} ({sanitize_inline(str(b['type']))}): {hx[:64]}"
+                         f"{'...' if len(hx) > 64 else ''}{_fmt_decoded_buf(b)}")
         for name, b in (cex.get("outputs") or {}).items():
-            lines.append(f"  output {name} ({b['type']}): {b['hex'][:64]}"
-                         f"{'...' if len(b['hex']) > 64 else ''}{_fmt_decoded_buf(b)}")
+            hx = sanitize_inline(str(b["hex"]))
+            lines.append(f"  output {sanitize_inline(str(name))} ({sanitize_inline(str(b['type']))}): {hx[:64]}"
+                         f"{'...' if len(hx) > 64 else ''}{_fmt_decoded_buf(b)}")
         for name, b in (cex.get("outputs1") or {}).items():
-            lines.append(f"  output1 {name} ({b['type']}): {b['hex'][:64]}"
-                         f"{'...' if len(b['hex']) > 64 else ''}{_fmt_decoded_buf(b)}")
+            hx = sanitize_inline(str(b["hex"]))
+            lines.append(f"  output1 {sanitize_inline(str(name))} ({sanitize_inline(str(b['type']))}): {hx[:64]}"
+                         f"{'...' if len(hx) > 64 else ''}{_fmt_decoded_buf(b)}")
         for name, b in (cex.get("outputs2") or {}).items():
-            lines.append(f"  output2 {name} ({b['type']}): {b['hex'][:64]}"
-                         f"{'...' if len(b['hex']) > 64 else ''}{_fmt_decoded_buf(b)}")
+            hx = sanitize_inline(str(b["hex"]))
+            lines.append(f"  output2 {sanitize_inline(str(name))} ({sanitize_inline(str(b['type']))}): {hx[:64]}"
+                         f"{'...' if len(hx) > 64 else ''}{_fmt_decoded_buf(b)}")
     if "gpu" in r:
-        lines.append(f"  gpu: {r['gpu']}")
+        lines.append(f"  gpu: {sanitize_inline(str(r['gpu']))}")
     t = r.get("times")
     if t:
-        lines.append("  times (ms): " + ", ".join(f"{k[:-3]} {v}" for k, v in t.items()
+        lines.append("  times (ms): " + ", ".join(f"{sanitize_inline(str(k[:-3]))} {v}" for k, v in t.items()
                                                  if k.endswith("_ms")))
     return "\n".join(lines)
 
