@@ -188,4 +188,102 @@ theorem sub_value (f : IntSpec.IntFlags) {w : Nat} (x y : BitVec w)
     · simp [sub_nuw_of x y (hu hn)]
   simp [a, b]
 
+/-! ## Disjoint bit-packing & bf16 promotion rewrites -/
+
+/-- Packing two disjoint fields via `(zext (w - k) w hi <<< k) ||| zext k w lo` equals
+`concat (w - k) w hi lo` for `0 < k < w`. -/
+theorem or_shl_zext_concat {w k : Nat} (_hk0 : 0 < k) (_hkw : k < w)
+    (hi : BitVec (w - k)) (lo : BitVec k) :
+    (hi.setWidth w <<< k) ||| lo.setWidth w = (hi ++ lo).setWidth w := by
+  apply BitVec.eq_of_getLsbD_eq; intro i hi'
+  simp only [BitVec.getLsbD_or, BitVec.getLsbD_shiftLeft, BitVec.getLsbD_setWidth,
+    BitVec.getLsbD_append, hi', decide_true, Bool.true_and]
+  by_cases hik : i < k
+  · simp [hik]
+  · have hge : k ≤ i := Nat.le_of_not_lt hik
+    have hlt : i - k < w := by omega
+    simp [hik, hlt, BitVec.getLsbD_of_ge lo i hge]
+
+/-- Symmetric operand order of `or_shl_zext_concat`:
+`zext k w lo ||| (zext (w - k) w hi <<< k) = concat (w - k) w hi lo`. -/
+theorem or_zext_shl_concat {w k : Nat} (hk0 : 0 < k) (hkw : k < w)
+    (hi : BitVec (w - k)) (lo : BitVec k) :
+    lo.setWidth w ||| (hi.setWidth w <<< k) = (hi ++ lo).setWidth w := by
+  rw [BitVec.or_comm]
+  exact or_shl_zext_concat hk0 hkw hi lo
+
+/-- Packing two disjoint fields via `(zext (w - k) w hi <<< k) + zext k w lo` equals
+`concat (w - k) w hi lo` for `0 < k < w` (no carry across bit `k`). -/
+theorem add_shl_zext_concat {w k : Nat} (hk0 : 0 < k) (hkw : k < w)
+    (hi : BitVec (w - k)) (lo : BitVec k) :
+    (hi.setWidth w <<< k) + lo.setWidth w = (hi ++ lo).setWidth w := by
+  have hdisj : (hi.setWidth w <<< k) &&& lo.setWidth w = 0#w := by
+    apply BitVec.eq_of_getLsbD_eq; intro i hi'
+    simp only [BitVec.getLsbD_and, BitVec.getLsbD_shiftLeft, BitVec.getLsbD_setWidth,
+      BitVec.getLsbD_zero, hi', decide_true, Bool.true_and]
+    by_cases hik : i < k
+    · simp [hik]
+    · simp [BitVec.getLsbD_of_ge lo i (Nat.le_of_not_lt hik)]
+  rw [BitVec.add_eq_or_of_and_eq_zero _ _ hdisj]
+  exact or_shl_zext_concat hk0 hkw hi lo
+
+/-- Symmetric operand order of `add_shl_zext_concat`:
+`zext k w lo + (zext (w - k) w hi <<< k) = concat (w - k) w hi lo`. -/
+theorem add_zext_shl_concat {w k : Nat} (hk0 : 0 < k) (hkw : k < w)
+    (hi : BitVec (w - k)) (lo : BitVec k) :
+    lo.setWidth w + (hi.setWidth w <<< k) = (hi ++ lo).setWidth w := by
+  rw [BitVec.add_comm]
+  exact add_shl_zext_concat hk0 hkw hi lo
+
+/-- Extracting bits strictly below a left-shift amount `k` yields zero. -/
+theorem extract_shl_lo {w : Nat} (x : BitVec w) (k lo ew : Nat) (h : lo + ew ≤ k) :
+    (x <<< k).extractLsb' lo ew = 0#ew := by
+  apply BitVec.eq_of_getLsbD_eq; intro i hi
+  simp only [BitVec.getLsbD_extractLsb', BitVec.getLsbD_shiftLeft, BitVec.getLsbD_zero, hi,
+    decide_true, show lo + i < k by omega, Bool.not_true, Bool.and_false, Bool.false_and]
+
+/-- Extracting bits at or above a left-shift amount `k` shifts the extraction window down by `k`. -/
+theorem extract_shl_hi {w : Nat} (x : BitVec w) (k lo ew : Nat) (hk : k ≤ lo) (hlw : lo + ew ≤ w) :
+    (x <<< k).extractLsb' lo ew = x.extractLsb' (lo - k) ew := by
+  apply BitVec.eq_of_getLsbD_eq; intro i hi
+  simp only [BitVec.getLsbD_extractLsb', BitVec.getLsbD_shiftLeft, hi, decide_true, Bool.true_and,
+    show lo + i < w by omega, show ¬ lo + i < k by omega, decide_false, Bool.not_false,
+    show lo + i - k = lo - k + i by omega]
+
+/-- `bf16` promotion upper half extraction: `extract 16 16 (zext 16 32 x <<< 16) = x`. -/
+theorem extract_shl_zext_bf16 (x : BitVec 16) :
+    (x.setWidth 32 <<< 16).extractLsb' 16 16 = x := by
+  rw [extract_shl_hi _ 16 16 16 (by omega) (by omega), Nat.sub_self,
+    extract_zext x 32 0 16 (by omega) (by omega), BitVec.extractLsb'_eq_self]
+
+/-- `bf16` promotion lower half extraction: `extract 0 16 (zext 16 32 x <<< 16) = 0`. -/
+theorem extract_shl_zext_bf16_lo (x : BitVec 16) :
+    (x.setWidth 32 <<< 16).extractLsb' 0 16 = 0#16 :=
+  extract_shl_lo _ 16 0 16 (by omega)
+
+/-- General upper-bit mask absorption for left shifts: if `m` at width `w` has all bits
+`k .. w - 1` set (`(m % 2 ^ w) >>> k = 2 ^ (w - k) - 1`), then `(x <<< k) &&& m = x <<< k`. -/
+theorem and_shl_mask_of_upper {w k m : Nat} (_hk : k < w)
+    (hm : (m % 2 ^ w) >>> k = 2 ^ (w - k) - 1) (x : BitVec w) :
+    (x <<< k) &&& BitVec.ofNat w m = x <<< k := by
+  apply BitVec.eq_of_getLsbD_eq; intro i hi
+  simp only [BitVec.getLsbD_and, BitVec.getLsbD_shiftLeft, hi, decide_true, Bool.true_and]
+  by_cases hik : i < k
+  · simp [hik]
+  · have hbit : (BitVec.ofNat w m).getLsbD i = true := by
+      rw [BitVec.getLsbD_ofNat, decide_eq_true hi, Bool.true_and]
+      have hmod : m.testBit i = (m % 2 ^ w).testBit i := by
+        rw [Nat.testBit_mod_two_pow, decide_eq_true hi, Bool.true_and]
+      rw [hmod]
+      have hsh : (m % 2 ^ w).testBit i = ((m % 2 ^ w) >>> k).testBit (i - k) := by
+        rw [Nat.testBit_shiftRight, show k + (i - k) = i by omega]
+      rw [hsh, hm, Nat.testBit_two_pow_sub_one]
+      exact decide_eq_true (by omega)
+    simp [hik, hbit]
+
+/-- `bf16` promotion mask absorption: `((zext 16 32 x <<< 16) &&& 0xFFFF0000) = (zext 16 32 x <<< 16)`. -/
+theorem and_shl_mask (x : BitVec 16) :
+    ((x.setWidth 32 <<< 16) &&& (0xFFFF0000#32)) = (x.setWidth 32 <<< 16) :=
+  and_shl_mask_of_upper (w := 32) (k := 16) (m := 0xFFFF0000) (by omega) (by decide) _
+
 end AIRLean.Prove.Rewrite

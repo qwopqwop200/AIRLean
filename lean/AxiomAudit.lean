@@ -1198,3 +1198,33 @@ end AxiomAudit
   AIRLean.Verdict.Trust.ruleAssumptions_known
   AIRLean.Verdict.Trust.forFinding_assumptions_known
   AIRLean.Verdict.Trust.forFinding_assumptionStates_ids
+  AIRLean.KnownBits.sound_sub
+  AIRLean.KnownBits.sound_mulPow2
+  AIRLean.KnownBits.sound_sext
+  AIRLean.KnownBits.sound_extract
+  AIRLean.KnownBits.sound_concat
+  AIRLean.KnownBits.sound_concatW
+  AIRLean.KnownBits.disjoint_or_eq_add
+  AIRLean.KnownBits.and_redundant_right
+  AIRLean.KnownBits.and_mask_eq_self
+  AIRLean.Symb.SState.kbRule_ok
+  AIRLean.Prove.Opq.eval_commAB
+  AIRLean.Prove.Opq.evalA_commAB
+  AIRLean.Prove.Rewrite.or_shl_zext_concat
+  AIRLean.Prove.Rewrite.add_shl_zext_concat
+  AIRLean.Prove.Rewrite.extract_shl_zext_bf16
+  AIRLean.Prove.Rewrite.and_shl_mask
+  AIRLean.Prove.PackedDecode.evalTable_sound
+  AIRLean.Prove.PackedDecode.tablesEq_sound
+  AIRLean.Prove.PackedDecode.tablesEq4_sound
+  AIRLean.Prove.PackedDecode.tablesEq8_sound
+  AIRLean.Prove.PackedDecode.matchesTable_sound
+  AIRLean.Prove.FloatBV.fflush_val
+  AIRLean.Prove.FloatBV.fclamp_val
+  AIRLean.Prove.FloatBV.fmax3_val
+  AIRLean.Prove.FloatBV.fmedian3_val
+  AIRLean.Prove.FloatBV.fpick_val
+  AIRLean.Prove.FloatBV.fstep_val
+  AIRLean.Prove.FloatBV.bf16ToF32_val
+  AIRLean.Prove.FloatBV.f32ToBf16_val
+  AIRLean.Prove.equivPairs_mem

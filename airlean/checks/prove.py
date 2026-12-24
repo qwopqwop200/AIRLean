@@ -224,7 +224,7 @@ def prove(source, spec, *, timeout: int = 60, samples: int = 16, seed: int = 1,
           use_cache: bool = True, cache_dir: str | Path | None = None,
           conflicts: int | None = None, only: Sequence[str] | None = None,
           max_unroll: int | None = None, equiv: str | Path | None = None,
-          kernel2: str | None = None) -> dict:
+          kernel2: str | None = None, uncompared: Sequence[str] | None = None) -> dict:
     """proveCheck's result for the kernel of `source` (.metal or AIR .ll) and the spec file.
     When `equiv` is given, proves bit-exact equivalence between `source` and `equiv` under `spec`."""
     if cert and check_cert:
@@ -250,6 +250,8 @@ def prove(source, spec, *, timeout: int = 60, samples: int = 16, seed: int = 1,
         args += ["--equiv", str(eq_ll)]
     if kernel2 is not None:
         args += ["--kernel2", str(kernel2)]
+    for buf in (uncompared or ()):
+        args += ["--uncompared", str(buf)]
     if conflicts is not None:
         args += ["--conflicts", str(int(conflicts))]
     if max_unroll is not None:
@@ -529,7 +531,8 @@ def cmd_prove(a) -> int:
               only=getattr(a, "only", None),
               max_unroll=getattr(a, "max_unroll", None),
               equiv=getattr(a, "equiv", None),
-              kernel2=getattr(a, "kernel2", None))
+              kernel2=getattr(a, "kernel2", None),
+              uncompared=getattr(a, "uncompared", None))
     if r.get("status") == "error":
         raise UsageError(r.get("reason", "proveCheck failed"))
     if a.gpu and r.get("status") == "refuted":

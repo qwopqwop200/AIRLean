@@ -62,6 +62,21 @@ def Node.kb (n : Node) (get : Nat → PKB) : AIRLean.KnownBits n.w :=
   match n.op with
   | .const v => KnownBits.const (BitVec.ofNat n.w v)
   | .add => KnownBits.add x y
+  | .sub => KnownBits.sub x y
+  | .mul =>
+    if x.isConst && y.isConst then KnownBits.const (x.oneMask * y.oneMask)
+    else if y.isConst then
+      if y.oneMask == 0#n.w then KnownBits.const 0#n.w
+      else match exactPow2? n.w y.oneMask.toNat with
+        | some k => KnownBits.mulPow2 x k
+        | none => KnownBits.top n.w
+    else if x.isConst then
+      if x.oneMask == 0#n.w then KnownBits.const 0#n.w
+      else match exactPow2? n.w x.oneMask.toNat with
+        | some k => KnownBits.mulPow2 y k
+        | none => KnownBits.top n.w
+    else KnownBits.top n.w
+  | .neg => KnownBits.sub (KnownBits.const 0#n.w) x
   | .and => KnownBits.and x y
   | .or => KnownBits.or x y
   | .xor => KnownBits.xor x y
@@ -69,6 +84,9 @@ def Node.kb (n : Node) (get : Nat → PKB) : AIRLean.KnownBits n.w :=
   | .shl => if y.isConst then KnownBits.shl x y.oneMask.toNat else KnownBits.top n.w
   | .lshr => if y.isConst then KnownBits.lshr x y.oneMask.toNat else KnownBits.top n.w
   | .zext => if n.aw ≤ n.w then KnownBits.zext xa n.w else KnownBits.trunc xa n.w
+  | .sext => KnownBits.sext xa n.w
+  | .extract lo => KnownBits.extract xa lo n.w
+  | .concat => KnownBits.concatW n.aw n.w xa (n.b.kb get (n.w - n.aw))
   | .ite => KnownBits.join x y
   | _ => KnownBits.top n.w
 
@@ -84,14 +102,54 @@ theorem Node.kb_sound (n : Node) (k : Nat) (env : Nat → Nat)
   · exact KnownBits.sound_top _
   · exact KnownBits.sound_const _
   · exact KnownBits.sound_add hx hy
+  · exact KnownBits.sound_sub hx hy
+  · split
+    · next hxy =>
+      simp only [Bool.and_eq_true] at hxy
+      rw [KnownBits.sound_isConst hx hxy.1, KnownBits.sound_isConst hy hxy.2]
+      exact KnownBits.sound_const _
+    · split
+      · next hyc =>
+        have hyEq := KnownBits.sound_isConst hy hyc
+        split
+        · next hy0 =>
+          simp only [beq_iff_eq] at hy0
+          rw [hyEq, hy0, BitVec.mul_zero]
+          exact KnownBits.sound_const _
+        · split
+          · next k2 hk2 =>
+            obtain ⟨_, hpow⟩ := exactPow2?_ok hk2
+            have hyPow : (n.b.kb getKB n.w).oneMask = BitVec.ofNat n.w (2 ^ k2) := by
+              apply BitVec.eq_of_toNat_eq
+              simp [← hpow, Nat.mod_eq_of_lt (n.b.kb getKB n.w).oneMask.isLt]
+            rw [hyEq, hyPow]
+            exact KnownBits.sound_mulPow2 k2 hx
+          · exact KnownBits.sound_top _
+      · split
+        · next hxc =>
+          have hxEq := KnownBits.sound_isConst hx hxc
+          split
+          · next hx0 =>
+            simp only [beq_iff_eq] at hx0
+            rw [hxEq, hx0, BitVec.zero_mul]
+            exact KnownBits.sound_const _
+          · split
+            · next k2 hk2 =>
+              obtain ⟨_, hpow⟩ := exactPow2?_ok hk2
+              have hxPow : (n.a.kb getKB n.w).oneMask = BitVec.ofNat n.w (2 ^ k2) := by
+                apply BitVec.eq_of_toNat_eq
+                simp [← hpow, Nat.mod_eq_of_lt (n.a.kb getKB n.w).oneMask.isLt]
+              rw [BitVec.mul_comm, hxEq, hxPow]
+              exact KnownBits.sound_mulPow2 k2 hy
+            · exact KnownBits.sound_top _
+        · exact KnownBits.sound_top _
   · exact KnownBits.sound_top _
   · exact KnownBits.sound_top _
   · exact KnownBits.sound_top _
   · exact KnownBits.sound_top _
   · exact KnownBits.sound_top _
-  · exact KnownBits.sound_top _
-  · exact KnownBits.sound_top _
-  · exact KnownBits.sound_top _
+  · rw [← BitVec.zero_sub]
+    exact KnownBits.sound_sub (KnownBits.sound_const 0#n.w) hx
   · exact KnownBits.sound_and hx hy
   · exact KnownBits.sound_or hx hy
   · exact KnownBits.sound_xor hx hy
@@ -112,9 +170,9 @@ theorem Node.kb_sound (n : Node) (k : Nat) (env : Nat → Nat)
   · split
     · next hle => exact KnownBits.sound_zext hle hxa
     · next hgt => exact KnownBits.sound_trunc (by omega) hxa
-  · exact KnownBits.sound_top _
-  · exact KnownBits.sound_top _
-  · exact KnownBits.sound_top _
+  · exact KnownBits.sound_sext hxa
+  · exact KnownBits.sound_extract _ _ hxa
+  · exact KnownBits.sound_concatW hxa (n.b.kb_sound (n.w - n.aw) hb)
   · cases ((n.c.val getV 1).getLsbD 0)
     · simpa using KnownBits.sound_join_right hy
     · simpa using KnownBits.sound_join_left hx
