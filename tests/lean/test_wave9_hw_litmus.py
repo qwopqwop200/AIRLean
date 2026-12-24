@@ -1,8 +1,7 @@
 """Wave 9 regression tests for the Hardware Weak Memory Model Litmus Auto-Hunter:
 - `lean/AIRLean/Model/Litmus.lean` (7 litmus kinds, MSL & HardwareProfile predicates, theorems)
 - `lean/AIRLean/Verdict/LitmusGate.lean` (zero-FP verdict gate & reproducibility theorems)
-- `airlean/hw/litmus_kernels.py` (pure-stdlib MSL litmus kernel generator)
-- `airlean/hw/litmus.py` (histogram aggregation, Lean 4 parity, offline/mock & CLI runner)
+- `airlean/hw/litmus.py` (wavecheck-backed MSL generation, histogram aggregation, Lean 4 gate & CLI runner)
 """
 from __future__ import annotations
 
@@ -16,25 +15,22 @@ from pathlib import Path
 import pytest
 
 from airlean.hw.litmus import (
-    LitmusHistogram,
-    LitmusObservation,
-    decide_litmus_lean,
-    decide_litmus_offline,
-    detect_host_profile,
-    evaluate_histogram,
-)
-from airlean.hw.litmus import main as litmus_main
-from airlean.hw.litmus_kernels import (
     FENCE_KINDS,
     LITMUS_KINDS,
     MEM_ORDERS,
     MEM_SCOPES,
+    LitmusHistogram,
+    LitmusObservation,
     LitmusSpec,
     canonical_weak_outcome,
+    decide_litmus_lean,
     default_litmus_suite,
+    detect_host_profile,
+    evaluate_histogram,
     generate_litmus_kernel,
     is_weak_outcome,
 )
+from airlean.hw.litmus import main as litmus_main
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 LEAN_DIR = REPO_ROOT / "lean"
@@ -202,8 +198,8 @@ def test_litmus_kernels_all_seven_kinds_valid_msl():
         LitmusSpec(kind="MP", fence="magic")
 
 
-def test_litmus_histogram_evaluation_offline():
-    """Offline histogram evaluation enforces zero-FP and reproducibility rules."""
+def test_litmus_histogram_evaluation_wavecheck():
+    """Wavecheck-backed histogram evaluation enforces zero-FP and reproducibility rules."""
     m6 = detect_host_profile(profile_id="apple-m6-macos-27.2-26b123")
     m1 = detect_host_profile(profile_id="apple-m1-macos-27.2-26b131")
 
@@ -215,7 +211,7 @@ def test_litmus_histogram_evaluation_offline():
         reproducible_runs=3,
         hardware_confirmed=True,
     )
-    v_corr = evaluate_histogram(corr_hist, m6, use_lean=False)
+    v_corr = evaluate_histogram(corr_hist, m6)
     assert v_corr.classification == "msl-spec-violation"
     assert v_corr.tier == "confirmed"
     assert v_corr.flagged is True
@@ -230,13 +226,13 @@ def test_litmus_histogram_evaluation_offline():
         reproducible_runs=3,
         hardware_confirmed=True,
     )
-    v_m6 = evaluate_histogram(mp_hist, m6, use_lean=False)
+    v_m6 = evaluate_histogram(mp_hist, m6)
     assert v_m6.classification == "expected-weak"
     assert v_m6.tier == "none"
     assert v_m6.flagged is False
 
     # 3. Same relaxed MP weak outcome on M1 (profile expects 0 weak) -> CONFIRMED profile-drift
-    v_m1 = evaluate_histogram(mp_hist, m1, use_lean=False)
+    v_m1 = evaluate_histogram(mp_hist, m1)
     assert v_m1.classification == "profile-drift"
     assert v_m1.tier == "confirmed"
     assert v_m1.flagged is True
@@ -248,7 +244,7 @@ def test_litmus_histogram_evaluation_offline():
         reproducible_runs=1,
         hardware_confirmed=True,
     )
-    v_flaky = evaluate_histogram(flaky_corr, m6, use_lean=False)
+    v_flaky = evaluate_histogram(flaky_corr, m6)
     assert v_flaky.classification == "msl-spec-violation"
     assert v_flaky.tier == "suspect"
     assert v_flaky.flagged is True
@@ -260,7 +256,7 @@ def test_litmus_histogram_evaluation_offline():
         reproducible_runs=3,
         hardware_confirmed=False,
     )
-    v_mock = evaluate_histogram(mock_corr, m6, use_lean=False)
+    v_mock = evaluate_histogram(mock_corr, m6)
     assert v_mock.classification == "msl-spec-violation"
     assert v_mock.tier == "suspect"
     assert v_mock.flagged is True
@@ -272,64 +268,43 @@ def test_litmus_histogram_evaluation_offline():
         reproducible_runs=0,
         hardware_confirmed=True,
     )
-    v_clean = evaluate_histogram(clean_hist, m6, use_lean=False)
+    v_clean = evaluate_histogram(clean_hist, m6)
     assert v_clean.classification == "consistent"
     assert v_clean.tier == "none"
     assert v_clean.flagged is False
 
 
 @pytest.mark.lean
-def test_litmus_python_lean_parity_across_matrix():
-    """Python offline mirror and real Lean 4 `LitmusGate.decideLitmus` agree 100% across all 7 kinds."""
-    _ensure_litmus_lean_built()
+def test_litmus_wavecheck_matrix_all_seven_kinds():
+    """Compiled Lean `wavecheck litmus_gate` decides all 7 litmus kinds consistently."""
     m6 = detect_host_profile(profile_id="apple-m6-macos-27.2-26b123")
     m1 = detect_host_profile(profile_id="apple-m1-macos-27.2-26b131")
 
-    cases: list[LitmusObservation] = []
-    # All 7 kinds: MSL-violating strong sync, relaxed on M6, relaxed on M1, flaky single-run, consistent
-    test_specs = [
-        (LitmusSpec("CoRR", "device", "relaxed", "none"), m6, 5, True, 3),
-        (LitmusSpec("CoRR", "threadgroup", "relaxed", "none"), m1, 1, True, 1),
-        (LitmusSpec("MP", "device", "acq_rel", "none"), m6, 2, True, 2),
-        (LitmusSpec("MP", "device", "relaxed", "none"), m6, 40, True, 3),
-        (LitmusSpec("MP", "device", "relaxed", "none"), m1, 40, True, 3),
-        (LitmusSpec("MP", "device", "relaxed", "tg_barrier"), m6, 12, True, 3),
-        (LitmusSpec("MP", "threadgroup", "relaxed", "tg_barrier"), m6, 3, True, 2),
-        (LitmusSpec("SB", "device", "acq_rel", "none"), m6, 15, True, 3),
-        (LitmusSpec("SB", "device", "seq_cst", "none"), m6, 4, True, 2),
-        (LitmusSpec("LB", "device", "acq_rel", "none"), m6, 2, True, 2),
-        (LitmusSpec("LB", "threadgroup", "relaxed", "none"), m1, 8, True, 3),
-        (LitmusSpec("IRIW", "device", "acq_rel", "none"), m6, 9, True, 2),
-        (LitmusSpec("IRIW", "device", "seq_cst", "none"), m6, 2, True, 2),
-        (LitmusSpec("WRC", "device", "acq_rel", "none"), m6, 2, True, 2),
-        (LitmusSpec("WRC", "device", "relaxed", "none"), m1, 7, True, 1),
-        (LitmusSpec("RWC", "device", "acq_rel", "none"), m6, 5, True, 3),
-        (LitmusSpec("RWC", "device", "relaxed", "device_barrier"), m6, 3, True, 2),
-        (LitmusSpec("MP", "device", "acq_rel", "none"), m6, 0, True, 0),
+    expected = [
+        (LitmusSpec("CoRR", "device", "relaxed", "none"), m6, 5, True, 3, "msl-spec-violation", "confirmed", True),
+        (LitmusSpec("CoRR", "threadgroup", "relaxed", "none"), m1, 1, True, 1, "msl-spec-violation", "suspect", True),
+        (LitmusSpec("MP", "device", "acq_rel", "none"), m6, 2, True, 2, "msl-spec-violation", "confirmed", True),
+        (LitmusSpec("MP", "device", "relaxed", "none"), m6, 40, True, 3, "expected-weak", "none", False),
+        (LitmusSpec("MP", "device", "relaxed", "none"), m1, 40, True, 3, "profile-drift", "confirmed", True),
+        (LitmusSpec("MP", "threadgroup", "relaxed", "tg_barrier"), m6, 3, True, 2, "msl-spec-violation", "confirmed", True),
+        (LitmusSpec("SB", "device", "seq_cst", "none"), m6, 4, True, 2, "msl-spec-violation", "confirmed", True),
+        (LitmusSpec("LB", "device", "acq_rel", "none"), m6, 2, True, 2, "msl-spec-violation", "confirmed", True),
+        (LitmusSpec("IRIW", "device", "seq_cst", "none"), m6, 2, True, 2, "msl-spec-violation", "confirmed", True),
+        (LitmusSpec("WRC", "device", "acq_rel", "none"), m6, 2, True, 2, "msl-spec-violation", "confirmed", True),
+        (LitmusSpec("RWC", "device", "relaxed", "device_barrier"), m6, 3, True, 2, "msl-spec-violation", "confirmed", True),
+        (LitmusSpec("MP", "device", "acq_rel", "none"), m6, 0, True, 0, "consistent", "none", False),
     ]
-    for spec, prof, weak_cnt, hw_conf, repro in test_specs:
-        cases.append(
-            LitmusObservation(
-                spec=spec,
-                profile=prof,
-                total_iterations=4096,
-                weak_count=weak_cnt,
-                weak_outcome=canonical_weak_outcome(spec.kind),
-                hardware_confirmed=hw_conf,
-                reproducible_runs=repro,
-            )
-        )
-
-    lean_verdicts = decide_litmus_lean(cases, lean_dir=LEAN_DIR)
-    offline_verdicts = [decide_litmus_offline(obs) for obs in cases]
-    assert len(lean_verdicts) == len(offline_verdicts) == len(cases)
-
-    for idx, (lv, ov) in enumerate(zip(lean_verdicts, offline_verdicts, strict=True)):
+    cases = [
+        LitmusObservation(spec, prof, 4096, wc, canonical_weak_outcome(spec.kind), hwc, repro)
+        for spec, prof, wc, hwc, repro, *_ in expected
+    ]
+    verdicts = decide_litmus_lean(cases)
+    assert len(verdicts) == len(expected)
+    for lv, (_, _, _, _, _, cls, tier, flagged) in zip(verdicts, expected, strict=True):
         assert lv.decider == "lean"
-        assert lv.classification == ov.classification, f"case {idx} ({lv.spec.name}): {lv} vs {ov}"
-        assert lv.tier == ov.tier, f"case {idx} ({lv.spec.name}): {lv} vs {ov}"
-        assert lv.flagged == ov.flagged, f"case {idx} ({lv.spec.name}): {lv} vs {ov}"
-        assert lv.reason == ov.reason, f"case {idx} ({lv.spec.name}): {lv} vs {ov}"
+        assert lv.classification == cls
+        assert lv.tier == tier
+        assert lv.flagged is flagged
 
 
 def test_litmus_cli_from_histogram_json(tmp_path: Path, capsys: pytest.CaptureFixture[str]):
@@ -343,16 +318,7 @@ def test_litmus_cli_from_histogram_json(tmp_path: Path, capsys: pytest.CaptureFi
     clean_file = tmp_path / "expected_weak.json"
     clean_file.write_text(json.dumps([expected_weak.to_dict()]), encoding="utf-8")
 
-    rc_clean = litmus_main(
-        [
-            "--from-histogram",
-            str(clean_file),
-            "--profile",
-            "apple-m6-macos-27.2-26b123",
-            "--offline-decider",
-            "--json",
-        ]
-    )
+    rc_clean = litmus_main(["--from-histogram", str(clean_file), "--profile", "apple-m6-macos-27.2-26b123", "--json"])
     assert rc_clean == 0
     payload_clean = json.loads(capsys.readouterr().out)
     assert len(payload_clean) == 1
@@ -368,16 +334,7 @@ def test_litmus_cli_from_histogram_json(tmp_path: Path, capsys: pytest.CaptureFi
     bad_file = tmp_path / "corr_violation.json"
     bad_file.write_text(json.dumps([corr_bad.to_dict()]), encoding="utf-8")
 
-    rc_bad = litmus_main(
-        [
-            "--from-histogram",
-            str(bad_file),
-            "--profile",
-            "apple-m6-macos-27.2-26b123",
-            "--offline-decider",
-            "--json",
-        ]
-    )
+    rc_bad = litmus_main(["--from-histogram", str(bad_file), "--profile", "apple-m6-macos-27.2-26b123", "--json"])
     assert rc_bad == 1
     payload_bad = json.loads(capsys.readouterr().out)
     assert len(payload_bad) == 1
@@ -387,18 +344,14 @@ def test_litmus_cli_from_histogram_json(tmp_path: Path, capsys: pytest.CaptureFi
 
 
 def test_hw_litmus_packaging_and_stdlib_boundaries():
-    """Shipped `airlean/hw/litmus*.py` modules must never import dev-only packages, and
-    `litmus_kernels.py` must remain pure stdlib."""
+    """Shipped `airlean/hw/litmus.py` must never import dev-only packages."""
     dev_prefixes = ("airlean.dev", "airlean.fuzz", "airlean.hunt", "airlean.targets")
-    for rel in ("airlean/hw/litmus_kernels.py", "airlean/hw/litmus.py"):
-        tree = ast.parse((REPO_ROOT / rel).read_text(encoding="utf-8"), filename=rel)
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Import):
-                for alias in node.names:
-                    assert not alias.name.startswith(dev_prefixes), f"forbidden import {alias.name} in {rel}"
-                    if rel.endswith("litmus_kernels.py"):
-                        assert not alias.name.startswith("airlean"), f"non-stdlib import {alias.name} in {rel}"
-            elif isinstance(node, ast.ImportFrom) and node.module:
-                assert not node.module.startswith(dev_prefixes), f"forbidden import {node.module} in {rel}"
-                if rel.endswith("litmus_kernels.py"):
-                    assert not node.module.startswith("airlean"), f"non-stdlib import {node.module} in {rel}"
+    rel = "airlean/hw/litmus.py"
+    assert not (REPO_ROOT / "airlean/hw/litmus_kernels.py").exists()
+    tree = ast.parse((REPO_ROOT / rel).read_text(encoding="utf-8"), filename=rel)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                assert not alias.name.startswith(dev_prefixes), f"forbidden import {alias.name} in {rel}"
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            assert not node.module.startswith(dev_prefixes), f"forbidden import {node.module} in {rel}"

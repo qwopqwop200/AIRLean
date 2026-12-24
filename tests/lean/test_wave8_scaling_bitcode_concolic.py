@@ -433,8 +433,7 @@ def test_air_reduce_slice_fold_ddmin_and_witness_guard():
 
 @pytest.mark.lean
 def test_air_reduce_lean_bridge():
-    """`verify_reduce_via_lean` verifies CFG well-formedness & monotone size in Lean `IR.Reduce`."""
-    _ensure_wave8_built()
+    """`reduce_air_lean` verifies CFG well-formedness & monotone size directly via `wavecheck air_reduce`."""
     sample_ir = (
         "define void @k(i32 %x) {\n"
         "entry:\n"
@@ -446,9 +445,9 @@ def test_air_reduce_lean_bridge():
         "  ret void\n"
         "}\n"
     )
-    fn = air_reduce.parse_air_function(sample_ir)
-    ok, out = air_reduce.verify_reduce_via_lean(fn, target_block="entry", target_idx=2, lean_dir=LEAN_DIR)
-    assert ok, out
+    ans = air_reduce.reduce_air_lean(sample_ir, target_block="entry", target_idx=2)
+    assert ans.get("ok") is True, ans
+    assert int(ans["after_instrs"]) <= int(ans["before_instrs"])
 
 
 def test_eqsat_diff_certified_variants_and_miscompile_detection():

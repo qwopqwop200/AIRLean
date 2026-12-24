@@ -150,6 +150,7 @@ class Analysis:
     kernels: list = field(default_factory=list)      # (kernel, cache.code_hash) of the selected launches
     skipped: Counter = field(default_factory=Counter)  # the same -> launches --changed-since left out
     disagreements: list = field(default_factory=list)  # exact-input stage A vs stage B disagreements
+    portability: list = field(default_factory=list)    # --target-profile portability reports (wavecheck)
 
     def by_tier(self, tier: str) -> list:
         return [f for f in self.findings if f.tier == tier]
@@ -1197,6 +1198,7 @@ class Options:
     unchanged: frozenset = frozenset()  # --changed-since: (kernel, cache.code_hash) not analysed
     changed_code: frozenset = frozenset()  # risk-ordering priority tier 0: (kernel, code_hash) changed since baseline
     live: object | None = None     # --live-validation: the second run (airlean.gpu.live.LiveRun)
+    target_profile: str | None = None  # --target-profile SLUG|"all" (wavecheck portability_check)
     progress: Callable | None = None   # the interpreter's progress callback
     log: Callable = _silent           # one line per stage (print, for the command line)
 
@@ -1382,6 +1384,8 @@ def _run_pipeline(ds: list, rec, opts: Options | None, seal_log) -> Analysis:
         _run_diffexec_sample(ds, o, res, rec, only, deadline=deadline, builds=builds)
     if o.precision and whole:
         run_precision(ds, o, res, rec, only)
+    if o.target_profile and whole:
+        _run_portability(ds, o, res, only)
     from airlean.hazard.apicheck import promote_residency
     promote_residency(res.findings, {d.key(): d for d in ds}, meta_images(rec) if rec else {},
                       rec if rec and Path(rec).is_file() else None)
@@ -1734,6 +1738,65 @@ def run_precision(ds, o: Options, res: Analysis, rec=None, only: set | None = No
     kept, won = merge_new(list(res.findings), new)
     res.findings = sorted(kept + won, key=finding_order)
     o.log(f"precision: {n} launches in {time.time() - t0:.1f}s, {len(new)} precision-loss finding(s)")
+
+
+def _run_portability(ds, o: Options, res: Analysis, only: set | None = None) -> None:
+    """Run Lean `wavecheck portability_check` on selected launches when `--target-profile` is set."""
+    from airlean.lean import wavecheck
+
+    target = str(o.target_profile or "").strip()
+    if not target:
+        return
+    seen: set[tuple[str, str, int, int]] = set()
+    reports: list[dict[str, Any]] = []
+    for d in ds:
+        if only is not None and d.key() not in only:
+            continue
+        tg_dyn = sum(int(v) for v in (d.threadgroup_memory or {}).values() if isinstance(v, int))
+        tpt = (list(d.threads_per_threadgroup) + [1, 1, 1])[:3]
+        max_threads = max(1, int(tpt[0]) * int(tpt[1]) * int(tpt[2]))
+        ck = code_id(d)
+        sig = (d.kernel, ck, tg_dyn, max_threads)
+        if sig in seen:
+            continue
+        seen.add(sig)
+        air_text = ""
+        if (ll_path := res.air.get((d.kernel, ck))) and Path(ll_path).is_file():
+            with contextlib.suppress(OSError, UnicodeDecodeError):
+                air_text = Path(ll_path).read_text(encoding="utf-8")
+        ans = wavecheck.ask(
+            "portability_check",
+            static_tg_bytes=0,
+            dynamic_tg_bytes=tg_dyn,
+            uses_bfloat16=("bfloat" in air_text),
+            uses_f32_subnormal_sensitive=False,
+            uses_tg_lockstep=False,
+            uses_relaxed_mp=("atomicrmw" in air_text),
+            uses_nax=("air.nax" in air_text or "mpp_tensor" in air_text),
+            max_threads_per_tg=max_threads,
+            source_ftz=("fast_math_enable" in air_text),
+        )
+        results = list(ans.get("results") or [])
+        if target.lower() != "all":
+            tl = target.lower()
+            results = [
+                r for r in results
+                if str(r.get("profile_id", "")).lower() == tl
+                or str(r.get("chip", "")).lower() == tl
+                or str(r.get("family", "")).lower() == tl
+            ]
+        incompat = [str(r.get("profile_id")) for r in results if not r.get("compatible", True)]
+        reports.append({
+            "kernel": d.kernel,
+            "seq": d.seq,
+            "target_profile": target,
+            "all_compatible": len(incompat) == 0,
+            "incompatible_profiles": incompat,
+            "results": results,
+        })
+    res.portability = reports
+    o.log(f"portability ({target}): checked {len(reports)} unique launch profile(s), "
+          f"{sum(not r['all_compatible'] for r in reports)} with incompatibilities")
 
 
 def _require_symbcheck() -> None:

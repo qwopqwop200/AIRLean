@@ -1,4 +1,4 @@
-import AIRLean.Hazard.CmdOrderFast
+import AIRLean.Hazard.CmdOrderKeys
 
 /-!
 # The fast inter-dispatch verdict equals the specification
@@ -30,15 +30,6 @@ and binds each buffer once). An error is never a verdict: it fails closed.
 namespace AIRLean.CmdOrder
 open Std
 
-/-- Command buffer and encoder ids are not repeated (true of `hazard.Trace`'s dicts). -/
-def KeysUnique (t : Trace) : Prop :=
-  (t.cbs.map Prod.fst).Nodup ∧ (t.encs.map Prod.fst).Nodup
-
-/-- Strictly increasing. -/
-def ascB : List Nat → Bool
-  | a :: b :: l => decide (a < b) && ascB (b :: l)
-  | _ => true
-
 theorem ascB_pairwise : ∀ l : List Nat, ascB l = true → l.Pairwise (· < ·)
   | [], _ | [_], _ => by simp
   | a :: b :: l, h => by
@@ -49,14 +40,8 @@ theorem ascB_pairwise : ∀ l : List Nat, ascB l = true → l.Pairwise (· < ·)
     · exact h.1
     · exact Nat.lt_trans h.1 (List.rel_of_pairwise_cons ih hc)
 
-/-- No id twice (sorting, so linear-logarithmic). -/
-def nodupB (l : List Nat) : Bool := ascB (l.mergeSort fun a b => decide (a ≤ b))
-
 theorem nodup_of_nodupB {l : List Nat} (h : nodupB l = true) : l.Nodup :=
   (List.mergeSort_perm l _).nodup_iff.mp ((ascB_pairwise _ h).imp Nat.ne_of_lt)
-
-/-- The check of `KeysUnique` `hazardcheck` makes. -/
-def keysUniqueB (t : Trace) : Bool := nodupB (t.cbs.map Prod.fst) && nodupB (t.encs.map Prod.fst)
 
 theorem keysUnique_of {t : Trace} (h : keysUniqueB t = true) : KeysUnique t := by
   simp only [keysUniqueB, Bool.and_eq_true] at h

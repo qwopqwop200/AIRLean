@@ -30,6 +30,13 @@ Commands:
   diagnose REC.jsonl [--compare REC2] [--json]     non-tiered operational diagnostics (GPU timeouts, growth)
   prove    FILE.metal SPEC [--cert DIR] [--gpu]    prove a kernel meets a spec, or refute it (docs/analyses.md#prove-mode-airlean-prove)
   verify-opt BASE.metal CAND.metal --kernel ...    verify an optimized candidate kernel against a baseline (AI opt loops)
+  metallib-audit FILE.metallib [--kernel REGEX]    audit a compiled .metallib archive via Lean wavecheck
+  hw-litmus [--from-histogram FILE] [--profile P]  run or decide Apple Silicon weak-memory litmus tests via Lean wavecheck
+  verify-det FILE.ll [--mode strict|bounded]       verify bit-exact or bounded-drift determinism via Lean wavecheck
+  webgpu-gate FILE.ll [--json [FILE]]              WebGPU/Vulkan robustness & termination gate via Lean wavecheck
+  const-time FILE.ll [--secret-buf NAME]           check constant-time secret non-interference via Lean wavecheck
+  air-reduce FILE.ll --target-line N [-o OUT.ll]   minimize an AIR kernel around a target line via Lean wavecheck
+  check-batch-invariant B1.jsonl BK.jsonl          check batch-size dispatch invariance across B=1 and B=K recordings
   init     [--ci] [--force] [--dir DIR]            generate .airlean.toml (and optional GitHub Actions CI)
   completion bash|zsh|fish                         print shell completion script for bash, zsh, or fish
 
@@ -385,7 +392,8 @@ def pipeline_options(a):
                    cache=not getattr(a, "no_cache", True),
                    resume=getattr(a, "resume", None),
                    unchanged=getattr(a, "unchanged", frozenset()),
-                   live=getattr(a, "live", None))
+                   live=getattr(a, "live", None),
+                   target_profile=getattr(a, "target_profile", None))
 
 
 def _analyze_and_print(ds, a, title, path=None, untrusted=(), save=None, rerecord_cmd=None):
@@ -445,6 +453,10 @@ def _analyze_and_print(ds, a, title, path=None, untrusted=(), save=None, rerecor
         if bad_stages:
             res.status.untrusted.append(f"--strict-complete: incomplete stage(s): {', '.join(bad_stages)}")
     print("\n".join(coverage_lines(c)))
+    if getattr(res, "portability", None):
+        for pr in res.portability:
+            status = "compatible" if pr["all_compatible"] else f"incompatible with {', '.join(pr['incompatible_profiles'])}"
+            print(f"portability ({pr['target_profile']}): {pr['kernel']} -> {status}")
     if not res.bugs() and (c.launches or not res.status.untrusted):
         print(summary_line(res, a.all or SUSPECT in a.fail_on))
     if getattr(a, "witness", None):
@@ -1256,6 +1268,29 @@ def cmd_kernel(a) -> int:
         ts = a.threadgroup if a.threadgroup is not None else sp.get("threadgroup")
         if not fp:
             raise UsageError("give FILE.metal / FILE.metallib or set 'file' in --spec")
+        includes, defines, compile_flags, std, math_mode, fp32_math = _resolve_compile_flags(fp, sp)
+        if getattr(a, "auto", False):
+            from airlean.checks import harness
+            if not nm:
+                listed = kernel.list_kernels(
+                    fp, include_dirs=includes, defines=defines, std=std,
+                    math_mode=math_mode, fp32_math=fp32_math, compile_flags=compile_flags,
+                )
+                if not listed:
+                    raise UsageError(f"no compute kernels found in {fp}")
+                nm = str(listed[0]["name"])
+            auto_sp = harness.synthesize_auto_spec(
+                fp, nm,
+                grid=kernel.dims(str(gs)) if gs is not None else (64, 1, 1),
+                threadgroup=kernel.dims(str(ts)) if ts is not None else (32, 1, 1),
+                dispatch_kind=a.dispatch_kind or sp.get("dispatch_kind") or "threads",
+                fast_math=(math_mode != "safe"),
+                std=std,
+                validate=False,
+            )
+            sp = {**auto_sp, **sp}
+            gs = gs if gs is not None else auto_sp["grid"]
+            ts = ts if ts is not None else auto_sp["threadgroup"]
         if not nm:
             raise UsageError("give --kernel NAME or set 'kernel' in --spec")
         if gs is None:
@@ -1272,7 +1307,6 @@ def cmd_kernel(a) -> int:
             return kernel.dims(str(v))
 
         buf_specs = list(sp.get("buffers") or ()) + list(a.bufs or ())
-        includes, defines, compile_flags, std, math_mode, fp32_math = _resolve_compile_flags(fp, sp)
 
         fcs = {}
         spec_fcs = sp.get("function_constants") or ()
@@ -1364,6 +1398,51 @@ def cmd_kernel(a) -> int:
 
     d, file_path, _ = _build_and_opts()
     res = _analyze_and_print([d], a, f"airlean kernel {file_path}")
+    if getattr(a, "abi_schema", None):
+        from airlean.checks import abi
+        from airlean.dispatch import Finding
+        ap = Path(a.abi_schema)
+        if not ap.is_file():
+            raise UsageError(f"--abi-schema file not found: {ap}")
+        schemas: list[tuple[abi.HostStructLayout, abi.AirStructLayout]] = []
+        if ap.suffix == ".json":
+            raw = json.loads(ap.read_text(encoding="utf-8"))
+            items = raw if isinstance(raw, list) else [raw]
+            for item in items:
+                h_src = item["host"] if isinstance(item, dict) and "host" in item else item
+                host_l = abi.extract_from_schema(h_src)
+                if isinstance(item, dict) and "air" in item:
+                    af = item["air"]
+                    air_l = abi.compute_msl_struct_layout(af["name"], af["fields"], packed=bool(af.get("packed", False)))
+                else:
+                    air_l = abi.compute_msl_struct_layout(
+                        host_l.name,
+                        [(f.get("name", f"f{i}"), str(f.get("msl_type") or f.get("type") or "uint32"))
+                         for i, f in enumerate(h_src.get("fields") or ())],
+                        packed=bool(h_src.get("packed", False)),
+                    )
+                schemas.append((host_l, air_l))
+        else:
+            for sname, host_l in abi.extract_from_clang(ap).items():
+                air_l = abi.compute_msl_struct_layout(sname, [(f.name, "uint32") for f in host_l.fields])
+                schemas.append((host_l, air_l))
+        for host_l, air_l in schemas:
+            for mm in abi.check_struct_abi(host_l, air_l):
+                res.findings.append(Finding(
+                    kind=f"abi-{mm.kind}", tier=DEFINITE if mm.tier == "definite" else SUSPECT, kernel=d.kernel,
+                    message=f"ABI mismatch ({mm.kind}) in struct {mm.struct_name}.{mm.field_name}: host={mm.host_value} vs air={mm.air_value}",
+                    details={"source": "abi_layout", **mm.details},
+                ))
+    if getattr(a, "tg_sweep", False):
+        from airlean.checks import tg_sweep
+        ll_p = next(iter(res.air.values()), None)
+        if ll_p and Path(ll_p).is_file():
+            sw = tg_sweep.run_tg_sweep(d, ll_p)
+            seen_k = {(f.kind, f.line, f.tier) for f in res.findings}
+            for f in sw.all_findings:
+                if (f.kind, f.line, f.tier) not in seen_k:
+                    seen_k.add((f.kind, f.line, f.tier))
+                    res.findings.append(f)
     return _finish(res.findings, res.status, a.fail_on,
                    checks=getattr(res, "_strict_checks", None),
                    strict_complete=bool(getattr(a, "strict_complete", False)))
@@ -1620,6 +1699,178 @@ def _prove(a) -> int:
 def _verify_opt(a) -> int:
     from airlean.checks.opt import cmd_verify_opt
     return cmd_verify_opt(a)
+
+
+def cmd_metallib_audit(a) -> int:
+    from airlean.checks.metallib_audit import audit_metallib
+    doc = audit_metallib(a.metallib, kernel_regex=a.kernel, kinds=a.kinds, run_lints=not a.no_lints)
+    if a.json:
+        write_json(a.json, doc, stream=getattr(a, "json_to", None), indent=2)
+    else:
+        st = doc["stats"]
+        print(f"metallib-audit {a.metallib}: {st['selected_functions']}/{st['total_functions']} function(s), "
+              f"{st['integrity_issues']} integrity issue(s), {st['findings']} finding(s)")
+        for f in doc["findings"]:
+            print(f"  [{f['tier'].upper()}] {f['kind']} in {f['kernel']}: {f['message']}")
+    return int(doc["exit_code"])
+
+
+def cmd_hw_litmus(a) -> int:
+    from airlean.hw import litmus
+    profile = litmus.detect_host_profile(profile_id=a.profile)
+    if a.from_histogram:
+        hp = Path(a.from_histogram)
+        if not hp.is_file():
+            raise UsageError(f"histogram file not found: {hp}")
+        raw = json.loads(hp.read_text(encoding="utf-8"))
+        items = raw if isinstance(raw, list) else [raw]
+        verdicts = litmus.evaluate_histograms([litmus.LitmusHistogram.from_dict(x) for x in items], profile)
+    else:
+        specs = litmus.default_litmus_suite(
+            kinds=litmus._parse_csv(a.kinds, litmus.LITMUS_KINDS, "--kinds"),
+            scopes=litmus._parse_csv(a.scopes, litmus.MEM_SCOPES, "--scopes"),
+            orders=litmus._parse_csv(a.orders, litmus.MEM_ORDERS, "--orders"),
+            fences=litmus._parse_csv(a.fences, litmus.FENCE_KINDS, "--fences"),
+            cache_thrash=not a.no_cache_thrash,
+        )
+        verdicts = litmus.run_suite(specs, profile=profile, trials_per_run=a.iterations, runs=a.runs)
+    if a.json:
+        write_json(a.json, [v.to_dict() for v in verdicts], stream=getattr(a, "json_to", None), indent=2)
+    else:
+        for v in verdicts:
+            tag = f"[{v.tier.upper()}]" if v.flagged else "[OK]"
+            print(f"{tag} {v.spec.name}: {v.classification} "
+                  f"(weak={v.weak_count}/{v.total_iterations}, runs={v.reproducible_runs})")
+    return FINDINGS if any(v.flagged and v.tier == "confirmed" for v in verdicts) else OK
+
+
+def _maybe_compile_ll(path: Path) -> Path:
+    if not path.is_file():
+        raise UsageError(f"file not found: {path}")
+    if path.suffix == ".metal":
+        from airlean.air.compile import compile_metal
+        return compile_metal(path)
+    return path
+
+
+def cmd_verify_det(a) -> int:
+    from dataclasses import asdict
+
+    from airlean.checks import verify_det
+    p = _maybe_compile_ll(Path(a.input))
+    spec = (
+        verify_det.spec_from_ll(p, mode=a.mode)
+        if p.suffix == ".ll"
+        else verify_det._spec_from_json(json.loads(p.read_text(encoding="utf-8")))
+    )
+    rep = verify_det.verify_determinism(spec)
+    if a.json:
+        write_json(a.json, asdict(rep), stream=getattr(a, "json_to", None), indent=2)
+    else:
+        print(f"{rep.kernel}: {rep.status} ({rep.mode})")
+    return OK if rep.status == "certified" else (FINDINGS if rep.status == "refuted" else UNTRUSTED)
+
+
+def cmd_webgpu_gate(a) -> int:
+    from dataclasses import asdict
+
+    from airlean.checks import webgpu_gate
+    p = _maybe_compile_ll(Path(a.input))
+    req = (
+        webgpu_gate.request_from_ll(p)
+        if p.suffix == ".ll"
+        else webgpu_gate.request_from_json(json.loads(p.read_text(encoding="utf-8")))
+    )
+    verdict = webgpu_gate.admit_shader(req)
+    if a.json:
+        write_json(a.json, asdict(verdict), stream=getattr(a, "json_to", None), indent=2)
+    else:
+        print(f"{verdict.kernel}: {'ADMITTED' if verdict.admitted else 'REJECTED'} "
+              f"(budget {verdict.step_budget}/{verdict.max_step_budget})")
+    return OK if verdict.admitted else FINDINGS
+
+
+def cmd_const_time(a) -> int:
+    from dataclasses import asdict
+
+    from airlean.checks import const_time
+    p = _maybe_compile_ll(Path(a.input))
+    if p.suffix == ".ll":
+        label = p.stem
+        findings = const_time.scan_ll_static_leads(p, a.secret_buf)
+    else:
+        data = json.loads(p.read_text(encoding="utf-8"))
+        label = str(data.get("kernel", "kernel"))
+        sbufs = (tuple(int(x) for x in a.secret_buf) if a.secret_buf
+                 else tuple(int(x) for x in data.get("secret_bufs", ())))
+        lead = const_time.SecretTaintLead(**data["static_lead"]) if data.get("static_lead") is not None else None
+        pair = (const_time.TwoRunPair(data["kernel"], sbufs,
+                                      const_time._trace_from_json(data["run1"]),
+                                      const_time._trace_from_json(data["run2"]))
+                if data.get("run1") is not None and data.get("run2") is not None else None)
+        findings = const_time.verify_const_time(pair=pair, static_lead=lead)
+    if a.json:
+        write_json(a.json, [asdict(f) for f in findings], stream=getattr(a, "json_to", None), indent=2)
+    else:
+        if not findings:
+            print(f"{label}: clean")
+        for f in findings:
+            print(f"{f.kernel}: {f.tier.upper()} {f.kind}")
+    return FINDINGS if any(f.tier == DEFINITE for f in findings) else (UNTRUSTED if findings else OK)
+
+
+def cmd_air_reduce(a) -> int:
+    from airlean.checks import air_reduce
+    p = Path(a.input)
+    if not p.is_file():
+        raise UsageError(f"AIR file not found: {p}")
+    ir_text = p.read_text(encoding="utf-8")
+    blk, idx = air_reduce.locate_target_line(ir_text, a.target_line)
+    steps = [
+        {"kind": "backward_slice", "target_block": blk, "target_idx": idx},
+        {"kind": "simplify_branches"},
+        {"kind": "elim_dead", "keep_vars": []},
+    ]
+    ans = air_reduce.reduce_air_lean(ir_text, function=a.function, steps=steps)
+    reduced_text = str(ans.get("text") or ir_text)
+    if a.out:
+        out_p = Path(a.out)
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        out_p.write_text(reduced_text, encoding="utf-8")
+    summary = {
+        "input": str(p), "out": a.out, "target_line": a.target_line,
+        "target_block": blk, "target_idx": idx,
+        "original_instrs": int(ans.get("before_instrs", ans.get("original_instrs", 0))),
+        "reduced_instrs": int(ans.get("after_instrs", ans.get("reduced_instrs", 0))),
+        "well_formed": bool(ans.get("well_formed", True)),
+        "reduced_ir": reduced_text,
+    }
+    if a.json:
+        write_json(a.json, summary, stream=getattr(a, "json_to", None), indent=2)
+    elif not a.out:
+        sys.stdout.write(reduced_text)
+    else:
+        print(f"air-reduce: {summary['original_instrs']} -> {summary['reduced_instrs']} instr(s) -> {a.out}")
+    return OK
+
+
+def cmd_check_batch_invariant(a) -> int:
+    from dataclasses import asdict
+
+    from airlean.gpu import batch_invariant
+    p1, pk = existing_recording(a.b1), existing_recording(a.bk)
+    fp1 = batch_invariant.fingerprint_recording(p1, 1)
+    fpk = batch_invariant.fingerprint_recording(pk, a.batch_size)
+    diff = batch_invariant.compare_batch_fingerprints(fp1, fpk, a.batch_size)
+    doc = {**asdict(diff), "switch_detected": diff.switch_detected}
+    if a.json:
+        write_json(a.json, doc, stream=getattr(a, "json_to", None), indent=2)
+    else:
+        tag = "[SWITCH]" if diff.switch_detected else "[OK]"
+        print(f"{tag} batch_size={a.batch_size}: b1={diff.dispatch_count_b1} vs bk={diff.dispatch_count_bk} "
+              f"(pso_switched={diff.pso_switched}, tg_changed={diff.tg_size_changed}, "
+              f"grid_non_linear={diff.grid_non_linear_scale})")
+    return FINDINGS if diff.switch_detected else OK
 
 
 def cmd_osv_export(a) -> int:

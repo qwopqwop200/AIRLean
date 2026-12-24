@@ -1,4 +1,5 @@
 import AIRLean.Prove.Roundoff
+import AIRLean.Prove.RoundoffExtDefs
 
 /-!
 # Extended GCD-free dyadic round-off envelopes (`Prove/RoundoffExt.lean`)
@@ -28,12 +29,15 @@ Extensions to `AIRLean.Prove.Roundoff` covering:
      satisfies a boolean certificate predicate (`checkDichotomyB_sound`).
 -/
 
+
 namespace AIRLean.Prove
 open AIRLean.IR
 
 /-! ## Local rational and dyadic helpers -/
 
+
 private theorem two_rat_ne_zero' : (2 : Rat) ≠ 0 := by decide
+
 
 private theorem two_zpow_pos' (k : Int) : (0 : Rat) < (2 : Rat) ^ k := by
   cases k with
@@ -54,8 +58,10 @@ private theorem two_zpow_pos' (k : Int) : (0 : Rat) < (2 : Rat) ^ k := by
         exact Rat.mul_pos ih (by decide : (0 : Rat) < 2)
     exact Rat.inv_pos.mpr hpow
 
+
 private theorem two_zpow_nonneg' (k : Int) : (0 : Rat) ≤ (2 : Rat) ^ k :=
   Rat.le_of_lt (two_zpow_pos' k)
+
 
 private theorem rat_abs_neg' (x : Rat) : (-x).abs = x.abs := by
   unfold Rat.abs
@@ -67,17 +73,21 @@ private theorem rat_abs_neg' (x : Rat) : (-x).abs = x.abs := by
   · have hneg : 0 ≤ -x := by grind
     simp [h, hneg]
 
+
 private theorem rat_abs_le_iff' (x b : Rat) : x.abs ≤ b ↔ -b ≤ x ∧ x ≤ b := by
   unfold Rat.abs
   split <;> grind
+
 
 private theorem rat_le_abs' (x : Rat) : x ≤ x.abs := by
   unfold Rat.abs
   split <;> grind
 
+
 private theorem rat_neg_le_abs' (x : Rat) : -x ≤ x.abs := by
   unfold Rat.abs
   split <;> grind
+
 
 private theorem rat_abs_add_le' (x y : Rat) : (x + y).abs ≤ x.abs + y.abs := by
   rw [rat_abs_le_iff']
@@ -87,10 +97,12 @@ private theorem rat_abs_add_le' (x y : Rat) : (x + y).abs ≤ x.abs + y.abs := b
   have hy2 := rat_neg_le_abs' y
   grind
 
+
 private theorem rat_abs_sub_le' (x y z : Rat) : (x - z).abs ≤ (x - y).abs + (y - z).abs := by
   have h : x - z = (x - y) + (y - z) := by grind
   rw [h]
   exact rat_abs_add_le' (x - y) (y - z)
+
 
 private theorem rat_abs_mul' (x y : Rat) : (x * y).abs = x.abs * y.abs := by
   unfold Rat.abs
@@ -129,8 +141,10 @@ private theorem rat_abs_mul' (x y : Rat) : (x * y).abs = x.abs * y.abs := by
       simp only [hx, hy, hxy, ↓reduceIte]
       grind
 
+
 private theorem rat_abs_of_nonneg' {x : Rat} (h : 0 ≤ x) : x.abs = x := by
   simp [Rat.abs, h]
+
 
 private theorem rat_abs_of_nonpos' {x : Rat} (h : x ≤ 0) : x.abs = -x := by
   unfold Rat.abs
@@ -138,6 +152,7 @@ private theorem rat_abs_of_nonpos' {x : Rat} (h : x ≤ 0) : x.abs = -x := by
   · have : x = 0 := by grind
     subst this; decide
   · simp [h0]
+
 
 private theorem rat_inv_le_of_one_le_mul {x y : Rat} (hx : 0 < x) (h : 1 ≤ y * x) :
     x⁻¹ ≤ y := by
@@ -149,6 +164,7 @@ private theorem rat_inv_le_of_one_le_mul {x y : Rat} (hx : 0 < x) (h : 1 ≤ y *
   rw [Rat.one_mul, h2] at h1
   exact h1
 
+
 private theorem rat_le_inv_of_mul_le_one {x y : Rat} (hx : 0 < x) (h : y * x ≤ 1) :
     y ≤ x⁻¹ := by
   have hxinv : 0 < x⁻¹ := Rat.inv_pos.mpr hx
@@ -159,12 +175,14 @@ private theorem rat_le_inv_of_mul_le_one {x y : Rat} (hx : 0 < x) (h : y * x ≤
   rw [Rat.one_mul, h2] at h1
   exact h1
 
+
 private theorem rat_inv_antitone {a b : Rat} (ha : 0 < a) (hab : a ≤ b) : b⁻¹ ≤ a⁻¹ := by
   have hb : 0 < b := by grind
   have hbne : b ≠ 0 := by grind
   have h1 : b⁻¹ * a ≤ b⁻¹ * b := Rat.mul_le_mul_of_nonneg_left hab (Rat.le_of_lt (Rat.inv_pos.mpr hb))
   rw [Rat.inv_mul_cancel b hbne] at h1
   exact rat_le_inv_of_mul_le_one ha h1
+
 
 private theorem rat_abs_inv {x : Rat} (hx : x ≠ 0) : x⁻¹.abs = (x.abs)⁻¹ := by
   by_cases hpos : 0 < x
@@ -183,6 +201,7 @@ private theorem rat_abs_inv {x : Rat} (hx : x ≠ 0) : x⁻¹.abs = (x.abs)⁻¹
     have hinv_pos : 0 < (-x)⁻¹ := Rat.inv_pos.mpr hnx
     rw [rat_abs_of_nonpos' (Rat.le_of_lt hneg), rat_abs_of_nonpos' (by grind : x⁻¹ ≤ 0), hinv_neg]
 
+
 private theorem rat_sq_le_iff {a b : Rat} (ha : 0 ≤ a) (hb : 0 ≤ b) (h : a * a ≤ b * b) :
     a ≤ b := by
   by_cases hgt : b < a
@@ -194,13 +213,11 @@ private theorem rat_sq_le_iff {a b : Rat} (ha : 0 ≤ a) (hb : 0 ≤ b) (h : a *
     grind
   · grind
 
+
 private theorem rat_div_eq_mul_inv (a b : Rat) : a / b = a * b⁻¹ := rfl
 
-namespace Dy
 
-/-- Exact division by 2 (`m * 2^(e - 1)`), O(1), zero GCD. -/
-def half (d : Dy) : Dy :=
-  if d.m == 0 then zero else ⟨d.m, d.e - 1⟩
+namespace Dy
 
 @[simp] theorem half_toRat (d : Dy) : d.half.toRat = d.toRat * ((2 : Rat) ^ (-1 : Int)) := by
   unfold half
@@ -216,6 +233,7 @@ def half (d : Dy) : Dy :=
     rw [hpow]
     grind
 
+
 theorem half_toRat_mul_two (d : Dy) : d.half.toRat * 2 = d.toRat := by
   rw [half_toRat]
   have h : ((2 : Rat) ^ (-1 : Int)) * 2 = 1 := by
@@ -227,8 +245,10 @@ theorem half_toRat_mul_two (d : Dy) : d.half.toRat * 2 = d.toRat := by
     _ = d.toRat * 1 := by rw [h]
     _ = d.toRat := by grind
 
+
 theorem zero_m_toRat {d : Dy} (h : d.m = 0) : d.toRat = 0 := by
   simp [toRat, h]
+
 
 theorem add_neg_self_m (d : Dy) : (d.add d.neg).m = 0 := by
   unfold add neg
@@ -243,57 +263,11 @@ theorem add_neg_self_m (d : Dy) : (d.add d.neg).m = 0 := by
     · simp only [Int.le_refl, ↓reduceIte, Int.sub_self, Int.toNat_zero, Nat.pow_zero]
       omega
 
-/-- GCD-free outward lower-bound reciprocal `invLo d prec ≤ 1 / d` for `d > 0` (`d.m > 0`). -/
-def invLo (d : Dy) (prec : Nat := 64) : Dy :=
-  if d.m ≤ 0 then zero
-  else
-    let k : Nat := d.m.natAbs.log2 + prec
-    let num : Int := ((2 : Nat) ^ k : Int)
-    ⟨num.ediv d.m, -d.e - (k : Int)⟩
-
-/-- GCD-free outward upper-bound reciprocal `1 / d ≤ invHi d prec` for `d > 0` (`d.m > 0`). -/
-def invHi (d : Dy) (prec : Nat := 64) : Dy :=
-  if d.m ≤ 0 then zero
-  else
-    let k : Nat := d.m.natAbs.log2 + prec
-    let num : Int := ((2 : Nat) ^ k : Int)
-    let q := num.ediv d.m
-    let r := num.emod d.m
-    ⟨if r == 0 then q else q + 1, -d.e - (k : Int)⟩
-
-/-- GCD-free outward lower-bound square root `sqrtLo d prec ≤ √d` for `d ≥ 0`. -/
-def sqrtLo (d : Dy) (prec : Nat := 32) : Dy :=
-  if d.m ≤ 0 then zero
-  else
-    let odd := d.e % 2 != 0
-    let shift : Nat := if odd then 2 * prec + 1 else 2 * prec
-    let f : Int := (d.e - (shift : Int)) / 2
-    let M : Nat := d.m.natAbs * (2 : Nat) ^ shift
-    ⟨(Nat.sqrt M : Int), f⟩
-
-/-- GCD-free outward upper-bound square root `√d ≤ sqrtHi d prec` for `d ≥ 0`. -/
-def sqrtHi (d : Dy) (prec : Nat := 32) : Dy :=
-  if d.m ≤ 0 then zero
-  else
-    let odd := d.e % 2 != 0
-    let shift : Nat := if odd then 2 * prec + 1 else 2 * prec
-    let f : Int := (d.e - (shift : Int)) / 2
-    let M : Nat := d.m.natAbs * (2 : Nat) ^ shift
-    let s : Nat := Nat.sqrt M
-    ⟨(if s * s == M then s else s + 1 : Int), f⟩
 
 end Dy
 
 /-! ## 1. Correlated affine arithmetic (`DyAffine`, Daisy `AffineForm`) -/
 
-/-- Correlated noise-symbol affine form representing
-`∃ ε : Nat → Rat, (∀ i, |ε i| ≤ 1) ∧ |v - (x0 + Σ_{(i, c) ∈ noise} c * ε i)| ≤ rem`
-with `0 ≤ rem`. -/
-structure DyAffine where
-  x0 : Dy
-  noise : List (Nat × Dy)
-  rem : Dy
-  deriving DecidableEq, BEq, Repr, Inhabited
 
 namespace DyAffine
 
@@ -301,15 +275,6 @@ namespace DyAffine
 def ValidEps (ε : Nat → Rat) : Prop :=
   ∀ i : Nat, (ε i).abs ≤ 1
 
-/-- Linear evaluation of the noise terms `Σ_{(i, c) ∈ noise} c * ε i`. -/
-def evalNoise : List (Nat × Dy) → (Nat → Rat) → Rat
-  | [], _ => 0
-  | (i, c) :: rest, ε => c.toRat * ε i + evalNoise rest ε
-
-/-- Sum of absolute values of noise coefficients `Σ |c_i|`. -/
-def noiseRad : List (Nat × Dy) → Dy
-  | [] => Dy.zero
-  | (_, c) :: rest => c.abs.add (noiseRad rest)
 
 /-- Correlated invariant: `v` is represented by `a` under the shared noise assignment `ε`. -/
 def HoldsWith (a : DyAffine) (ε : Nat → Rat) (v : Rat) : Prop :=
@@ -317,103 +282,14 @@ def HoldsWith (a : DyAffine) (ε : Nat → Rat) (v : Rat) : Prop :=
   0 ≤ a.rem.toRat ∧
   (v - (a.x0.toRat + evalNoise a.noise ε)).abs ≤ a.rem.toRat
 
+
 /-- Existential invariant: there exists a valid noise assignment `ε ∈ [-1, 1]^ℕ` witnessing `v`. -/
 def Holds (a : DyAffine) (v : Rat) : Prop :=
   ∃ ε : Nat → Rat, a.HoldsWith ε v
 
-/-- Add one noise term `(i, c)` into an association list, coalescing and cancelling matching
-indices (`c + (-c) = 0` drops the term completely). -/
-def addTerm (i : Nat) (c : Dy) : List (Nat × Dy) → List (Nat × Dy)
-  | [] => if c.m == 0 then [] else [(i, c)]
-  | (j, d) :: rest =>
-    if i == j then
-      let s := d.add c
-      if s.m == 0 then rest else (j, s) :: rest
-    else
-      (j, d) :: addTerm i c rest
-
-/-- Combine two noise lists by coalescing matching indices. -/
-def addNoise (xs ys : List (Nat × Dy)) : List (Nat × Dy) :=
-  ys.foldl (fun acc p => addTerm p.1 p.2 acc) xs
-
-/-- Negate all noise coefficients. -/
-def negNoise (xs : List (Nat × Dy)) : List (Nat × Dy) :=
-  xs.map fun (i, c) => (i, c.neg)
-
-/-- Scale all noise coefficients by a constant `k`. -/
-def scaleNoise (k : Dy) (xs : List (Nat × Dy)) : List (Nat × Dy) :=
-  if k.m == 0 then []
-  else xs.foldr (fun (i, c) acc => addTerm i (k.mul c) acc) []
-
-/-- Exact dyadic constant affine form. -/
-def const (c : Dy) : DyAffine :=
-  { x0 := c, noise := [], rem := Dy.zero }
-
-/-- Input variable on `[lo, hi]` with fresh noise symbol `idx`:
-midpoint `x0 = (lo + hi)/2`, linear radius `r = (hi - lo)/2`, zero remainder. -/
-def var (idx : Nat) (lo hi : Dy) : DyAffine :=
-  let mid := (lo.add hi).half
-  let rad := (hi.sub lo).half
-  { x0 := mid
-    noise := if rad.m == 0 then [] else [(idx, rad)]
-    rem := Dy.zero }
-
-/-- Exact negation of an affine form (preserves correlation across noise symbols). -/
-def neg (a : DyAffine) : DyAffine :=
-  { x0 := a.x0.neg, noise := negNoise a.noise, rem := a.rem }
-
-/-- Exact correlated addition of two affine forms. -/
-def add (a b : DyAffine) : DyAffine :=
-  { x0 := a.x0.add b.x0
-    noise := addNoise a.noise b.noise
-    rem := a.rem.add b.rem }
-
-/-- Exact correlated subtraction (`a + (-b)`): matching noise indices cancel identically! -/
-def sub (a b : DyAffine) : DyAffine :=
-  a.add b.neg
-
-/-- Inner quadratic accumulator for one term `(i, ca)` against `ys`:
-returns `(diagShift, quadRem)` where diagonal pairs (`i == j`) apply Daisy's O(1) midpoint shift
-`(ca * cb).half` (since `ε_i^2 ∈ [0, 1] ⇒ |ε_i^2 - 1/2| ≤ 1/2`) and off-diagonal pairs (`i ≠ j`)
-contribute `|(ca * cb)|` to `quadRem`. -/
-def quadPairAux (i : Nat) (ca : Dy) : List (Nat × Dy) → Dy × Dy
-  | [] => (Dy.zero, Dy.zero)
-  | (j, cb) :: rest =>
-    let (sh, rm) := quadPairAux i ca rest
-    let p := ca.mul cb
-    if i == j then
-      let h := p.half
-      (h.add sh, h.abs.add rm)
-    else
-      (sh, p.abs.add rm)
-
-/-- Quadratic accumulator for `xs × ys` returning `(diagShift, quadRem)`. -/
-def quadAccum : List (Nat × Dy) → List (Nat × Dy) → Dy × Dy
-  | [], _ => (Dy.zero, Dy.zero)
-  | (i, ca) :: rest, ys =>
-    let (sh1, rm1) := quadPairAux i ca ys
-    let (sh2, rm2) := quadAccum rest ys
-    (sh1.add sh2, rm1.add rm2)
-
-/-- Correlated affine multiplication with Daisy's O(1) diagonal quadratic midpoint shift
-(`ε_i^2 ∈ [0, 1]` shifted by `⟨m, e - 1⟩`). -/
-def mul (a b : DyAffine) : DyAffine :=
-  let (diagShift, quadRem) := quadAccum a.noise b.noise
-  let x0' := (a.x0.mul b.x0).add diagShift
-  let linA := scaleNoise b.x0 a.noise
-  let linB := scaleNoise a.x0 b.noise
-  let noise' := addNoise linA linB
-  let magA := a.x0.abs.add (noiseRad a.noise)
-  let magB := b.x0.abs.add (noiseRad b.noise)
-  let rem' := quadRem.add ((a.rem.mul magB).add ((b.rem.mul magA).add (a.rem.mul b.rem)))
-  { x0 := x0', noise := noise', rem := rem' }
-
-/-- Convert an affine form to a sound interval enclosure `(lo, hi)`. -/
-def toInterval (a : DyAffine) : Dy × Dy :=
-  let r := (noiseRad a.noise).add a.rem
-  (a.x0.sub r, a.x0.add r)
 
 /-! ### Soundness proofs for `DyAffine` -/
+
 
 theorem noiseRad_nonneg (xs : List (Nat × Dy)) : (0 : Rat) ≤ (noiseRad xs).toRat := by
   induction xs with
@@ -423,6 +299,7 @@ theorem noiseRad_nonneg (xs : List (Nat × Dy)) : (0 : Rat) ≤ (noiseRad xs).to
     simp only [noiseRad, Dy.add_toRat, Dy.abs_toRat]
     have h1 : (0 : Rat) ≤ c.toRat.abs := Rat.abs_nonneg
     grind
+
 
 theorem evalNoise_abs_le (xs : List (Nat × Dy)) {ε : Nat → Rat} (hε : ValidEps ε) :
     (evalNoise xs ε).abs ≤ (noiseRad xs).toRat := by
@@ -436,6 +313,7 @@ theorem evalNoise_abs_le (xs : List (Nat × Dy)) {ε : Nat → Rat} (hε : Valid
     have h1 : c.toRat.abs * (ε i).abs ≤ c.toRat.abs * 1 :=
       Rat.mul_le_mul_of_nonneg_left (hε i) Rat.abs_nonneg
     grind
+
 
 theorem evalNoise_addTerm (i : Nat) (c : Dy) (xs : List (Nat × Dy)) (ε : Nat → Rat) :
     evalNoise (addTerm i c xs) ε = evalNoise xs ε + c.toRat * ε i := by
@@ -467,6 +345,7 @@ theorem evalNoise_addTerm (i : Nat) (c : Dy) (xs : List (Nat × Dy)) (ε : Nat �
     · simp only [evalNoise, ih]
       grind
 
+
 theorem evalNoise_addNoise (xs ys : List (Nat × Dy)) (ε : Nat → Rat) :
     evalNoise (addNoise xs ys) ε = evalNoise xs ε + evalNoise ys ε := by
   induction ys generalizing xs with
@@ -478,6 +357,7 @@ theorem evalNoise_addNoise (xs ys : List (Nat × Dy)) (ε : Nat → Rat) :
     rw [ih (addTerm i c xs), evalNoise_addTerm]
     grind
 
+
 theorem evalNoise_negNoise (xs : List (Nat × Dy)) (ε : Nat → Rat) :
     evalNoise (negNoise xs) ε = -evalNoise xs ε := by
   induction xs with
@@ -488,6 +368,7 @@ theorem evalNoise_negNoise (xs : List (Nat × Dy)) (ε : Nat → Rat) :
       -(c.toRat * ε i + evalNoise rest ε)
     rw [Dy.neg_toRat, ih]
     grind
+
 
 theorem evalNoise_scaleNoise (k : Dy) (xs : List (Nat × Dy)) (ε : Nat → Rat) :
     evalNoise (scaleNoise k xs) ε = k.toRat * evalNoise xs ε := by
@@ -503,6 +384,7 @@ theorem evalNoise_scaleNoise (k : Dy) (xs : List (Nat × Dy)) (ε : Nat → Rat)
       simp only [List.foldr_cons, evalNoise_addTerm, ih, evalNoise, Dy.mul_toRat]
       grind
 
+
 theorem addNoise_negNoise_self (xs : List (Nat × Dy)) :
     addNoise xs (negNoise xs) = [] := by
   induction xs with
@@ -515,17 +397,20 @@ theorem addNoise_negNoise_self (xs : List (Nat × Dy)) :
     rw [hstep]
     exact ih
 
+
 /-- Soundness of `DyAffine.const`. -/
 theorem const_sound (c : Dy) : (const c).Holds c.toRat := by
   refine ⟨fun _ => 0, fun _ => by change (0 : Rat).abs ≤ 1; decide, by simp [const], ?_⟩
   simp only [const, evalNoise, Dy.zero_toRat, Rat.abs]
   grind
 
+
 theorem const_sound_with (c : Dy) {ε : Nat → Rat} (hε : ValidEps ε) :
     (const c).HoldsWith ε c.toRat := by
   refine ⟨hε, by simp [const], ?_⟩
   simp only [const, evalNoise, Dy.zero_toRat, Rat.abs]
   grind
+
 
 /-- Soundness of `DyAffine.var`: every `x ∈ [lo, hi]` is exactly represented by `var idx lo hi`. -/
 theorem var_sound (idx : Nat) {lo hi : Dy} {x : Rat}
@@ -594,6 +479,7 @@ theorem var_sound (idx : Nat) {lo hi : Dy} {x : Rat}
     have : x - (mid.toRat + (rad.toRat * t + 0)) = 0 := by grind
     rw [this]; decide
 
+
 /-- Soundness of `DyAffine.neg` (correlated). -/
 theorem neg_sound_with {a : DyAffine} {ε : Nat → Rat} {v : Rat}
     (ha : a.HoldsWith ε v) :
@@ -606,10 +492,12 @@ theorem neg_sound_with {a : DyAffine} {ε : Nat → Rat} {v : Rat}
   rw [h1, rat_abs_neg']
   exact herr
 
+
 /-- Soundness of `DyAffine.neg` (existential). -/
 theorem neg_sound {a : DyAffine} {v : Rat} (ha : a.Holds v) : a.neg.Holds (-v) := by
   rcases ha with ⟨ε, h⟩
   exact ⟨ε, neg_sound_with h⟩
+
 
 /-- Soundness of `DyAffine.add` (correlated under shared noise assignment `ε`). -/
 theorem add_sound {a b : DyAffine} {ε : Nat → Rat} {v1 v2 : Rat}
@@ -628,6 +516,7 @@ theorem add_sound {a b : DyAffine} {ε : Nat → Rat} {v1 v2 : Rat}
       (v2 - (b.x0.toRat + evalNoise b.noise ε))
     grind
 
+
 /-- Soundness of `DyAffine.sub` (correlated under shared noise assignment `ε`). -/
 theorem sub_sound {a b : DyAffine} {ε : Nat → Rat} {v1 v2 : Rat}
     (ha : a.HoldsWith ε v1) (hb : b.HoldsWith ε v2) :
@@ -635,6 +524,7 @@ theorem sub_sound {a b : DyAffine} {ε : Nat → Rat} {v1 v2 : Rat}
   have h := add_sound ha (neg_sound_with hb)
   have hv : v1 + -v2 = v1 - v2 := by grind
   simpa [sub, hv] using h
+
 
 /-- **Exact linear cancellation (`x - x = 0`)**: subtracting an affine form from itself cancels the
 center and EVERY correlated noise symbol identically! When `a.rem = 0`, the resulting interval is
@@ -658,6 +548,7 @@ theorem sub_self_zero (a : DyAffine) :
     grind
   · simp only [toInterval, hnoise, hrem0, noiseRad, Dy.add_toRat, Dy.zero_toRat, hx0]
     grind
+
 
 private theorem quadPairAux_sound (i : Nat) (ca : Dy) (ys : List (Nat × Dy))
     {ε : Nat → Rat} (hε : ValidEps ε) :
@@ -751,6 +642,7 @@ private theorem quadPairAux_sound (i : Nat) (ca : Dy) (ys : List (Nat × Dy))
         (ca.toRat * ε i * evalNoise rest ε - (quadPairAux i ca rest).1.toRat)
       grind
 
+
 private theorem quadAccum_sound (xs ys : List (Nat × Dy))
     {ε : Nat → Rat} (hε : ValidEps ε) :
     let (sh, rm) := quadAccum xs ys
@@ -783,6 +675,7 @@ private theorem quadAccum_sound (xs ys : List (Nat × Dy))
       (ca.toRat * ε i * evalNoise ys ε - (quadPairAux i ca ys).1.toRat)
       (evalNoise rest ε * evalNoise ys ε - (quadAccum rest ys).1.toRat)
     grind
+
 
 /-- **Soundness of `DyAffine.mul`** (including Daisy's O(1) diagonal quadratic midpoint shift). -/
 theorem mul_sound {a b : DyAffine} {ε : Nat → Rat} {v1 v2 : Rat}
@@ -854,6 +747,7 @@ theorem mul_sound {a b : DyAffine} {ε : Nat → Rat} {v1 v2 : Rat}
   rw [Dy.add_toRat, Dy.abs_toRat] at h1 h2
   grind
 
+
 /-- Soundness of `DyAffine.toInterval`. -/
 theorem toInterval_sound {a : DyAffine} {v : Rat} (ha : a.Holds v) :
     a.toInterval.1.toRat ≤ v ∧ v ≤ a.toInterval.2.toRat := by
@@ -869,39 +763,17 @@ theorem toInterval_sound {a : DyAffine} {v : Rat} (ha : a.Holds v) :
   simp only [toInterval, Dy.sub_toRat, Dy.add_toRat]
   grind
 
+
 end DyAffine
 
 /-! ## 2. Extended `DyEst` combinators (`inv?`, `div?`, `sqrt?`, `approxUlp`,
 `permInvariantSum`, `tighten`, `RoundDir`) -/
 
-/-- IEEE-754 rounding direction modes. -/
-inductive RoundDir where
-  | rne
-  | rtz
-  | rtp
-  | rtn
-  deriving DecidableEq, BEq, Repr, Inhabited
 
 namespace Dy
 
-/-- Unit roundoff for directed rounding modes (`u` for `rne`, `2 * u` for `rtz`/`rtp`/`rtn`). -/
-def dirUnitRoundoff (mode : RoundDir) (fk : FKind) : Dy :=
-  match mode with
-  | .rne => unitRoundoff fk
-  | .rtz | .rtp | .rtn => (ofInt 2).mul (unitRoundoff fk)
-
-/-- Additive underflow/FTZ margin for directed rounding modes:
-* `rne`: `appleRoundEta fk ftz`
-* directed (`rtz`/`rtp`/`rtn`): `appleRoundEta fk ftz` under FTZ / `.bfloat`, `2 * appleRoundEta`
-  under IEEE subnormals (where 1 full subnormal ULP is `2 * subnormalEta`). -/
-def dirRoundEta (mode : RoundDir) (fk : FKind) (ftz : Bool := false) : Dy :=
-  match mode with
-  | .rne => appleRoundEta fk ftz
-  | .rtz | .rtp | .rtn =>
-    if (ftz && fk != .half) || fk == .bfloat then appleRoundEta fk ftz
-    else (ofInt 2).mul (appleRoundEta fk ftz)
-
 theorem dirUnitRoundoff_rne (fk : FKind) : dirUnitRoundoff .rne fk = unitRoundoff fk := rfl
+
 
 theorem dirUnitRoundoff_directed {mode : RoundDir} (hne : mode ≠ .rne) (fk : FKind) :
     (dirUnitRoundoff mode fk).toRat = 2 * (unitRoundoff fk).toRat := by
@@ -910,6 +782,7 @@ theorem dirUnitRoundoff_directed {mode : RoundDir} (hne : mode ≠ .rne) (fk : F
   · simp [dirUnitRoundoff, mul_toRat, ofInt_toRat]
   · simp [dirUnitRoundoff, mul_toRat, ofInt_toRat]
   · simp [dirUnitRoundoff, mul_toRat, ofInt_toRat]
+
 
 theorem dirUnitRoundoff_nonneg (mode : RoundDir) (fk : FKind) :
     (0 : Rat) ≤ (dirUnitRoundoff mode fk).toRat := by
@@ -922,6 +795,7 @@ theorem dirUnitRoundoff_nonneg (mode : RoundDir) (fk : FKind) :
   · simp only [dirUnitRoundoff, mul_toRat, ofInt_toRat]
     exact Rat.mul_nonneg (by decide) (unitRoundoff_nonneg fk)
 
+
 theorem dirRoundEta_nonneg (mode : RoundDir) (fk : FKind) (ftz : Bool) :
     (0 : Rat) ≤ (dirRoundEta mode fk ftz).toRat := by
   cases mode
@@ -933,51 +807,13 @@ theorem dirRoundEta_nonneg (mode : RoundDir) (fk : FKind) (ftz : Bool) :
     · rw [mul_toRat, ofInt_toRat]
       exact Rat.mul_nonneg (by decide) (appleRoundEta_nonneg fk ftz)
 
+
 end Dy
 
 namespace DyEst
 
 /-! ### 2a. Outward-rounded GCD-free reciprocal (`inv?`) and division (`div?`) -/
 
-/-- Outward-rounded GCD-free dyadic reciprocal `1 / a`: returns `none` unless `0 ∉ [implLo, implHi]`
-and every outward-rounded dyadic reciprocal bound is verified by dyadic multiplication. -/
-def inv? (a : DyEst) (prec : Nat := 64) : Option DyEst :=
-  if Dy.zero.ltB a.implLo && Dy.zero.ltB a.lo && a.lo.leB a.hi then
-    let invLo := Dy.invLo a.hi prec
-    let invHi := Dy.invHi a.lo prec
-    let invMinImpl := Dy.invHi a.implLo prec
-    if invLo.nonnegB && invHi.nonnegB && invMinImpl.nonnegB &&
-       (invLo.mul a.hi).leB Dy.one &&
-       Dy.one.leB (invHi.mul a.lo) &&
-       Dy.one.leB (invMinImpl.mul a.implLo) then
-      some { lo := invLo
-             hi := invHi
-             absErr := a.relErr.mul invMinImpl
-             relErr := a.absErr.mul invMinImpl }
-    else none
-  else if a.implHi.ltB Dy.zero && a.hi.ltB Dy.zero && a.lo.leB a.hi then
-    let posLo := a.hi.neg
-    let posHi := a.lo.neg
-    let posImplMin := a.implHi.neg
-    let invLo := Dy.invLo posHi prec
-    let invHi := Dy.invHi posLo prec
-    let invMinImpl := Dy.invHi posImplMin prec
-    if invLo.nonnegB && invHi.nonnegB && invMinImpl.nonnegB &&
-       (invLo.mul posHi).leB Dy.one &&
-       Dy.one.leB (invHi.mul posLo) &&
-       Dy.one.leB (invMinImpl.mul posImplMin) then
-      some { lo := invHi.neg
-             hi := invLo.neg
-             absErr := a.relErr.mul invMinImpl
-             relErr := a.absErr.mul invMinImpl }
-    else none
-  else none
-
-/-- Outward-rounded GCD-free division `a / b = a * inv?(b)`. -/
-def div? (a b : DyEst) (prec : Nat := 64) : Option DyEst :=
-  match b.inv? prec with
-  | some bi => some (a.mul bi)
-  | none => none
 
 /-- **Soundness of `DyEst.inv?`**: when `inv?` returns `some e'`, both `impl` and `exact` are
 strictly nonzero and `e'.Holds impl⁻¹ exact⁻¹`. -/
@@ -1161,6 +997,7 @@ theorem inv?_sound {a e' : DyEst} {prec : Nat} {impl exact : Rat}
       · cases hinv
     · cases hinv
 
+
 /-- **Soundness of `DyEst.div?`**: when `div?` returns `some e'`, both denominators are nonzero
 and `e'.Holds (impl1 / impl2) (exact1 / exact2)`. -/
 theorem div?_sound {a b e' : DyEst} {prec : Nat} {impl1 exact1 impl2 exact2 : Rat}
@@ -1176,45 +1013,9 @@ theorem div?_sound {a b e' : DyEst} {prec : Nat} {impl1 exact1 impl2 exact2 : Ra
     obtain ⟨hi, he, hbi⟩ := inv?_sound hb hinv
     exact ⟨hi, he, by simpa [rat_div_eq_mul_inv] using mul_sound ha hbi⟩
 
+
 /-! ### 2b. Guarded verified square root (`sqrt?`) -/
 
-/-- Guarded square-root combinator (`implLo ≥ 0`) with a verified dyadic square-root enclosure
-witness:
-* When `0 < implLo`: uses the tight Lipschitz/conjugate derivative bound
-  `|√impl - √exact| = |impl - exact| / (√impl + √exact)`, halving `relErr` on narrow intervals.
-* When `implLo = 0` (`0 ≤ implLo`): falls back to the sound Hölder-1/2 bound
-  `|√impl - √exact| ≤ √(totalErr)` verified via `totalErr ≤ errHi^2`. -/
-def sqrt? (a : DyEst) (prec : Nat := 32) : Option DyEst :=
-  if a.implLo.nonnegB && a.lo.nonnegB && a.lo.leB a.hi then
-    let sLo := Dy.sqrtLo a.lo prec
-    let sHi := Dy.sqrtHi a.hi prec
-    if sLo.nonnegB && sHi.nonnegB &&
-       (sLo.mul sLo).leB a.lo && a.hi.leB (sHi.mul sHi) then
-      if Dy.zero.ltB a.implLo then
-        let iLo := Dy.sqrtLo a.implLo prec
-        let denom := iLo.add sLo
-        if Dy.zero.ltB iLo && (iLo.mul iLo).leB a.implLo && Dy.zero.ltB denom then
-          let invSum := Dy.invHi denom prec
-          if invSum.nonnegB && Dy.one.leB (invSum.mul denom) then
-            let rScale := Dy.one.min (sHi.mul invSum)
-            some { lo := sLo
-                   hi := sHi
-                   absErr := a.absErr.mul invSum
-                   relErr := a.relErr.mul rScale }
-          else none
-        else
-          -- Fallback to Hölder-1/2 bound if `iLo = 0` due to very low `prec`
-          let errHi := Dy.sqrtHi a.totalErr prec
-          if errHi.nonnegB && a.totalErr.leB (errHi.mul errHi) then
-            some { lo := sLo, hi := sHi, absErr := errHi, relErr := Dy.zero }
-          else none
-      else
-        let errHi := Dy.sqrtHi a.totalErr prec
-        if errHi.nonnegB && a.totalErr.leB (errHi.mul errHi) then
-          some { lo := sLo, hi := sHi, absErr := errHi, relErr := Dy.zero }
-        else none
-    else none
-  else none
 
 /-- **Soundness of `DyEst.sqrt?`**: for any non-negative exact/implemented square roots
 (`implSqrt^2 = impl`, `exactSqrt^2 = exact`), `sqrt?` preserves `Holds`. -/
@@ -1373,16 +1174,9 @@ theorem sqrt?_sound {a e' : DyEst} {prec : Nat} {impl exact implSqrt exactSqrt :
     · cases hsqrt
   · cases hsqrt
 
+
 /-! ### 2c. `k`-ULP approximate operation bound (`approxUlp`, TensorLean `Approximate.lean`) -/
 
-/-- `k`-ULP approximate operation bound (`u_k = k * u`, `eta_k = k * eta`), modelling Metal
-fast-math intrinsics (`fast_sqrt`, `fast_rsqrt`, `exp2`, `sin`, `cos`, etc.). -/
-def approxUlp (e : DyEst) (k : Nat) (u eta : Dy) : DyEst :=
-  e.round ((Dy.ofInt k).mul u) ((Dy.ofInt k).mul eta)
-
-/-- Format-specialized `k`-ULP approximate operation bound. -/
-def approxUlpFmt (e : DyEst) (k : Nat) (fk : FKind) (ftz : Bool := false) : DyEst :=
-  e.approxUlp k (Dy.unitRoundoff fk) (Dy.appleRoundEta fk ftz)
 
 /-- **Soundness of `DyEst.approxUlp`**. -/
 theorem approxUlp_sound {e : DyEst} {k : Nat} {u eta : Dy} {impl impl' exact : Rat}
@@ -1400,6 +1194,7 @@ theorem approxUlp_sound {e : DyEst} {k : Nat} {u eta : Dy} {impl impl' exact : R
   refine round_sound he huk_nn hetak_nn ?_
   simpa [Dy.mul_toRat, Dy.ofInt_toRat, Rat.intCast_natCast] using hrnd
 
+
 /-- Soundness of `DyEst.approxUlpFmt`. -/
 theorem approxUlpFmt_sound {e : DyEst} {k : Nat} {fk : FKind} {ftz : Bool}
     {impl impl' exact : Rat}
@@ -1410,89 +1205,17 @@ theorem approxUlpFmt_sound {e : DyEst} {k : Nat} {fk : FKind} {ftz : Bool}
     (e.approxUlpFmt k fk ftz).Holds impl' exact :=
   approxUlp_sound he (Dy.unitRoundoff_nonneg fk) (Dy.appleRoundEta_nonneg fk ftz) hrnd
 
+
 /-! ### 2d. Permutation-invariant unordered sum (`permInvariantSum`, TensorLean §4.4) -/
 
-/-- Minimum exponent of a list of dyadics (invariant under `List.Perm`). -/
-def minExpList : List Dy → Int
-  | [] => 0
-  | d :: rest => min d.e (minExpList rest)
-
-/-- Exact canonical dyadic sum of a list of dyadics aligned at `minExpList xs`:
-syntactically invariant under ANY `List.Perm` reordering! -/
-def sumDyCanonical (xs : List Dy) : Dy :=
-  let e0 := minExpList xs
-  let m := xs.foldr (fun d acc => d.m * ((2 : Nat) ^ (d.e - e0).toNat : Int) + acc) 0
-  ⟨m, e0⟩
-
-/-- `(1 + u)^n` in GCD-free dyadic arithmetic. -/
-def scalePow (u : Dy) : Nat → Dy
-  | 0 => Dy.one
-  | n + 1 => (Dy.one.add u).mul (scalePow u n)
-
-/-- Higham's `γ_n = (1 + u)^n - 1` in GCD-free dyadic arithmetic. -/
-def gammaDy (u : Dy) (n : Nat) : Dy :=
-  (scalePow u n).sub Dy.one
-
-/-- Cumulative additive underflow factor `Σ_{j=0}^{n-1} (1 + u)^j` for `n` additions. -/
-def etaFactor (u : Dy) : Nat → Dy
-  | 0 => Dy.zero
-  | n + 1 => Dy.one.add ((Dy.one.add u).mul (etaFactor u n))
-
-/-- `m`-way unordered sum envelope syntactically invariant under `List.Perm` reorderings and
-sound for EVERY permutation and EVERY binary reduction tree parenthesization (TensorLean §4.4). -/
-def permInvariantSum (es : List DyEst) (u eta : Dy) : DyEst :=
-  let n := es.length - 1
-  let lo := sumDyCanonical (es.map (·.lo))
-  let hi := sumDyCanonical (es.map (·.hi))
-  let sumErr := sumDyCanonical (es.map (·.totalErr))
-  let sumImpl := sumDyCanonical (es.map (·.implMaxAbs))
-  let absErr := sumErr.add (((gammaDy u n).mul sumImpl).add (eta.mul (etaFactor u n)))
-  { lo, hi, absErr, relErr := Dy.zero }
-
-/-- Arbitrary binary reduction tree over `(impl, exact)` leaves. -/
-inductive SumTree where
-  | leaf (impl exact : Rat)
-  | node (l r : SumTree) (implOut : Rat)
-  deriving Repr, Inhabited
 
 namespace SumTree
-
-/-- Leaves of the reduction tree in left-to-right order. -/
-def leaves : SumTree → List (Rat × Rat)
-  | .leaf impl exact => [(impl, exact)]
-  | .node l r _ => l.leaves ++ r.leaves
-
-/-- Implemented output value at the root of the reduction tree. -/
-def val : SumTree → Rat
-  | .leaf impl _ => impl
-  | .node _ _ out => out
-
-/-- Exact mathematical sum of all leaves. -/
-def exactSum : SumTree → Rat
-  | .leaf _ exact => exact
-  | .node l r _ => l.exactSum + r.exactSum
-
-/-- Unrounded sum of implemented leaf values. -/
-def implSum : SumTree → Rat
-  | .leaf impl _ => impl
-  | .node l r _ => l.implSum + r.implSum
-
-/-- Sum of magnitudes of implemented leaf values (`Σ |impl_i|`). -/
-def implAbsSum : SumTree → Rat
-  | .leaf impl _ => impl.abs
-  | .node l r _ => l.implAbsSum + r.implAbsSum
-
-/-- Every internal addition node satisfies the rounding error model `|out - (l + r)| ≤ u*|l+r| + eta`. -/
-def Rounded (u eta : Rat) : SumTree → Prop
-  | .leaf _ _ => True
-  | .node l r out =>
-    l.Rounded u eta ∧ r.Rounded u eta ∧
-    (out - (l.val + r.val)).abs ≤ u * (l.val + r.val).abs + eta
 
 theorem leaves_length_pos (t : SumTree) : 0 < t.leaves.length := by
   induction t with
   | leaf _ _ => simp [leaves]
   | node l r _ ihl ihr => simp [leaves]; omega
+
 
 end SumTree
 
@@ -1504,6 +1227,7 @@ private theorem minExpList_perm {xs ys : List Dy} (h : xs.Perm ys) :
   | swap x y l => simp [minExpList]; omega
   | trans _ _ ih1 ih2 => exact ih1.trans ih2
 
+
 private theorem foldr_int_add_perm {α : Type} (f : α → Int) {xs ys : List α} (h : xs.Perm ys) :
     xs.foldr (fun x acc => f x + acc) 0 = ys.foldr (fun x acc => f x + acc) 0 := by
   induction h with
@@ -1512,6 +1236,7 @@ private theorem foldr_int_add_perm {α : Type} (f : α → Int) {xs ys : List α
   | swap x y l => simp; omega
   | trans _ _ ih1 ih2 => exact ih1.trans ih2
 
+
 private theorem sumDyCanonical_perm {xs ys : List Dy} (h : xs.Perm ys) :
     sumDyCanonical xs = sumDyCanonical ys := by
   unfold sumDyCanonical
@@ -1519,6 +1244,7 @@ private theorem sumDyCanonical_perm {xs ys : List Dy} (h : xs.Perm ys) :
   rw [minExpList_perm h]
   congr 1
   exact foldr_int_add_perm _ h
+
 
 private theorem minExpList_le_mem {xs : List Dy} {d : Dy} (hd : d ∈ xs) :
     minExpList xs ≤ d.e := by
@@ -1530,6 +1256,7 @@ private theorem minExpList_le_mem {xs : List Dy} {d : Dy} (hd : d ∈ xs) :
     · omega
     · have := ih hmem; omega
 
+
 private theorem ratSum_list_map_perm {α : Type} (f : α → Rat) {xs ys : List α} (h : xs.Perm ys) :
     (xs.map f).foldr (· + ·) 0 = (ys.map f).foldr (· + ·) 0 := by
   induction h with
@@ -1537,6 +1264,7 @@ private theorem ratSum_list_map_perm {α : Type} (f : α → Rat) {xs ys : List 
   | cons x _ ih => simp [ih]
   | swap x y l => simp; grind
   | trans _ _ ih1 ih2 => exact ih1.trans ih2
+
 
 private theorem two_nat_pow_cast' {k : Int} (hk : 0 ≤ k) :
     (((2 : Nat) ^ k.toNat : Int) : Rat) = (2 : Rat) ^ k := by
@@ -1547,6 +1275,7 @@ private theorem two_nat_pow_cast' {k : Int} (hk : 0 ≤ k) :
     rfl
   rw [hcast, Rat.natCast_pow]
   rfl
+
 
 private theorem sumDyCanonical_toRat_aux (e0 : Int) (xs : List Dy) (hle : ∀ d ∈ xs, e0 ≤ d.e) :
     ((xs.foldr (fun d acc => d.m * ((2 : Nat) ^ (d.e - e0).toNat : Int) + acc) 0 : Int) : Rat) *
@@ -1571,11 +1300,13 @@ private theorem sumDyCanonical_toRat_aux (e0 : Int) (xs : List Dy) (hle : ∀ d 
           (2 : Rat) ^ e0 := by grind
       _ = (d.m : Rat) * (2 : Rat) ^ d.e + (rest.map Dy.toRat).foldr (· + ·) 0 := by rw [hpow, hih]
 
+
 private theorem sumDyCanonical_toRat (xs : List Dy) :
     (sumDyCanonical xs).toRat = (xs.map Dy.toRat).foldr (· + ·) 0 := by
   unfold sumDyCanonical
   simp only [Dy.toRat]
   exact sumDyCanonical_toRat_aux (minExpList xs) xs (fun _ hd => minExpList_le_mem hd)
+
 
 /-- **Permutation invariance of `DyEst.permInvariantSum`**: any permutation `es₁.Perm es₂`
 produces the EXACT same `DyEst` envelope! -/
@@ -1588,6 +1319,7 @@ theorem permInvariantSum_perm {es₁ es₂ : List DyEst} (u eta : Dy) (h : es₁
     sumDyCanonical_perm (h.map (·.totalErr)),
     sumDyCanonical_perm (h.map (·.implMaxAbs))]
 
+
 private theorem scalePow_ge_one {u : Dy} (hu : 0 ≤ u.toRat) (n : Nat) :
     (1 : Rat) ≤ (scalePow u n).toRat := by
   induction n with
@@ -1597,6 +1329,7 @@ private theorem scalePow_ge_one {u : Dy} (hu : 0 ≤ u.toRat) (n : Nat) :
     have h1 : (1 : Rat) ≤ 1 + u.toRat := by grind
     have h2 := Rat.mul_le_mul_of_nonneg_left ih (by grind : 0 ≤ 1 + u.toRat)
     grind
+
 
 private theorem scalePow_mono {u : Dy} (hu : 0 ≤ u.toRat) {a b : Nat} (hab : a ≤ b) :
     (scalePow u a).toRat ≤ (scalePow u b).toRat := by
@@ -1611,6 +1344,7 @@ private theorem scalePow_mono {u : Dy} (hu : 0 ≤ u.toRat) {a b : Nat} (hab : a
       grind
     exact Rat.le_trans ih h2
 
+
 private theorem etaFactor_nonneg {u : Dy} (hu : 0 ≤ u.toRat) (n : Nat) :
     (0 : Rat) ≤ (etaFactor u n).toRat := by
   induction n with
@@ -1619,6 +1353,7 @@ private theorem etaFactor_nonneg {u : Dy} (hu : 0 ≤ u.toRat) (n : Nat) :
     simp only [etaFactor, Dy.add_toRat, Dy.mul_toRat, Dy.one_toRat]
     have h1 := Rat.mul_nonneg (by grind : 0 ≤ 1 + u.toRat) ih
     grind
+
 
 private theorem etaFactor_add_le {u : Dy} (hu : 0 ≤ u.toRat) (a b : Nat) :
     (etaFactor u a).toRat + (etaFactor u b).toRat ≤ (etaFactor u (a + b)).toRat := by
@@ -1635,6 +1370,7 @@ private theorem etaFactor_add_le {u : Dy} (hu : 0 ≤ u.toRat) (a b : Nat) :
       have hm := Rat.mul_le_mul_of_nonneg_right (by grind : 1 ≤ 1 + u.toRat) hnn
       grind
     grind
+
 
 private theorem sumTree_round_bounds {u eta : Dy} (hu : 0 ≤ u.toRat) (heta : 0 ≤ eta.toRat)
     (t : SumTree) (hr : t.Rounded u.toRat eta.toRat) :
@@ -1735,17 +1471,13 @@ private theorem sumTree_round_bounds {u eta : Dy} (hu : 0 ≤ u.toRat) (heta : 0
       simp only [gammaDy, Dy.sub_toRat, Dy.one_toRat] at hlErr hrErr ⊢
       grind
 
-/-- Pointwise relation between two equal-length lists (pure Lean 4 core). -/
-inductive ListRel {α β : Type} (R : α → β → Prop) : List α → List β → Prop where
-  | nil : ListRel R [] []
-  | cons {a : α} {b : β} {as : List α} {bs : List β} :
-      R a b → ListRel R as bs → ListRel R (a :: as) (b :: bs)
 
 theorem ListRel.length_eq {α β : Type} {R : α → β → Prop} {as : List α} {bs : List β}
     (h : ListRel R as bs) : as.length = bs.length := by
   induction h with
   | nil => rfl
   | cons _ _ ih => simp [ih]
+
 
 private theorem list_sum_leaves_rel (es : List DyEst) (ps : List (Rat × Rat))
     (h : ListRel (fun e p => e.Holds p.1 p.2) es ps) :
@@ -1782,6 +1514,7 @@ private theorem list_sum_leaves_rel (es : List DyEst) (ps : List (Rat × Rat))
       rw [heq]; exact rat_abs_add_le' _ _
     exact ⟨by grind, by grind, by grind, by grind, by grind, by grind⟩
 
+
 private theorem sumTree_exactSum_eq (t : SumTree) :
     t.exactSum = (t.leaves.map Prod.snd).foldr (· + ·) 0 := by
   induction t with
@@ -1792,6 +1525,7 @@ private theorem sumTree_exactSum_eq (t : SumTree) :
     induction (l.leaves.map Prod.snd) with
     | nil => simp; grind
     | cons x xs ih => simp [ih]; grind
+
 
 private theorem sumTree_implSum_eq (t : SumTree) :
     t.implSum = (t.leaves.map Prod.fst).foldr (· + ·) 0 := by
@@ -1804,6 +1538,7 @@ private theorem sumTree_implSum_eq (t : SumTree) :
     | nil => simp; grind
     | cons x xs ih => simp [ih]; grind
 
+
 private theorem sumTree_implAbsSum_eq (t : SumTree) :
     t.implAbsSum = (t.leaves.map (fun p => p.1.abs)).foldr (· + ·) 0 := by
   induction t with
@@ -1814,6 +1549,7 @@ private theorem sumTree_implAbsSum_eq (t : SumTree) :
     induction (l.leaves.map (fun p => p.1.abs)) with
     | nil => simp; grind
     | cons x xs ih => simp [ih]; grind
+
 
 /-- **Soundness of `DyEst.permInvariantSum`**: for EVERY permutation `es'.Perm es` and EVERY
 binary reduction tree `t` whose leaves match `es'` via `Holds` and whose internal additions satisfy
@@ -1857,13 +1593,9 @@ theorem permInvariantSum_sound {es es' : List DyEst} {u eta : Dy} {t : SumTree}
     rw [sumDyCanonical_toRat] at hgamma_mul
     grind
 
+
 /-! ### 2e. Frama-C Numerors bidirectional `absErr ↔ relErr` tightening (`tighten`) -/
 
-/-- Lower bound on `|exact|` over `[e.lo, e.hi]` (positive when `0 ∉ [lo, hi]`, else `0`). -/
-def minAbs (e : DyEst) : Dy :=
-  if e.lo.nonnegB then e.lo
-  else if e.hi.leB Dy.zero then e.hi.neg
-  else Dy.zero
 
 theorem minAbs_nonneg (e : DyEst) : (0 : Rat) ≤ e.minAbs.toRat := by
   unfold minAbs
@@ -1874,6 +1606,7 @@ theorem minAbs_nonneg (e : DyEst) : (0 : Rat) ≤ e.minAbs.toRat := by
       have hle : e.hi.toRat ≤ 0 := by simpa using Dy.leB_sound h
       rw [Dy.neg_toRat]; grind
     · simp
+
 
 theorem minAbs_le_abs {e : DyEst} {exact : Rat}
     (hlo : e.lo.toRat ≤ exact) (hhi : exact ≤ e.hi.toRat) :
@@ -1889,23 +1622,6 @@ theorem minAbs_le_abs {e : DyEst} {exact : Rat}
       rw [Dy.neg_toRat, rat_abs_of_nonpos' h0]; grind
     · simp
 
-/-- Bidirectional `absErr ↔ relErr` conversion/narrowing (Frama-C Numerors):
-* When `preferRel = true` and `minAbs > 0`, folds `absErr` into `relErr` using a verified
-  outward upper bound on `1 / minAbs` (`absErr → 0`, `relErr' = relErr + absErr / minAbs`),
-  preserving pure relative-error propagation through subsequent multiplications.
-* When `preferRel = false`, folds `relErr` into `absErr` using `maxAbs`
-  (`absErr' = absErr + relErr * maxAbs`, `relErr → 0`). -/
-def tighten (e : DyEst) (preferRel : Bool := true) (prec : Nat := 64) : DyEst :=
-  if preferRel then
-    let m := e.minAbs
-    if Dy.zero.ltB m && !(e.absErr.m == 0) then
-      let invM := Dy.invHi m prec
-      if invM.nonnegB && Dy.one.leB (invM.mul m) then
-        { e with absErr := Dy.zero, relErr := e.relErr.add (e.absErr.mul invM) }
-      else e
-    else e
-  else
-    { e with absErr := e.totalErr, relErr := Dy.zero }
 
 /-- **Soundness of `DyEst.tighten`** in both directions (`absErr → relErr` when `minAbs > 0`
 and `relErr → absErr`). -/
@@ -1949,20 +1665,6 @@ theorem tighten_sound {e : DyEst} {impl exact : Rat} (preferRel : Bool) (prec : 
     · simp only [tighten, ↓reduceIte, hcond]
       exact ⟨hlo, hhi, habs, hrel, herr⟩
 
-/-- Frama-C Numerors dual `(absCap, relCap)` bidirectional narrowing step: given valid bounds
-`|impl - exact| ≤ absCap` and `|impl - exact| ≤ relCap * |exact|` on `e`, returns the narrowed
-pair `(min(absCap, relCap * maxAbs), min(relCap, absCap / minAbs))`. -/
-def tightenDual (e : DyEst) (absCap relCap : Dy) (prec : Nat := 64) : Dy × Dy :=
-  let abs1 := (e.totalErr.min absCap).min (relCap.mul e.maxAbs)
-  let m := e.minAbs
-  let rel1 :=
-    if Dy.zero.ltB m then
-      let invM := Dy.invHi m prec
-      if invM.nonnegB && Dy.one.leB (invM.mul m) then
-        relCap.min (abs1.mul invM)
-      else relCap
-    else relCap
-  (abs1, rel1)
 
 /-- Soundness of `DyEst.tightenDual`: both narrowed absolute and relative bounds hold simultaneously. -/
 theorem tightenDual_sound {e : DyEst} {absCap relCap : Dy} {prec : Nat} {impl exact : Rat}
@@ -2020,11 +1722,9 @@ theorem tightenDual_sound {e : DyEst} {absCap relCap : Dy} {prec : Nat} {impl ex
   · simp only [hmPos, ↓reduceIte]
     exact hR
 
+
 /-! ### 2f. Directed rounding combinator (`roundDir`) -/
 
-/-- Rounding combinator supporting IEEE-754 directed rounding modes (`rne`, `rtz`, `rtp`, `rtn`). -/
-def roundDir (e : DyEst) (mode : RoundDir) (fk : FKind) (ftz : Bool := false) : DyEst :=
-  e.round (Dy.dirUnitRoundoff mode fk) (Dy.dirRoundEta mode fk ftz)
 
 /-- **Soundness of `DyEst.roundDir`**: propagates directed-rounding error (`u` for `rne`,
 `2*u` for `rtz`/`rtp`/`rtn`) while preserving `Holds`. -/
@@ -2036,26 +1736,11 @@ theorem roundDir_sound {e : DyEst} {mode : RoundDir} {fk : FKind} {ftz : Bool}
     (e.roundDir mode fk ftz).Holds impl' exact :=
   round_sound he (Dy.dirUnitRoundoff_nonneg mode fk) (Dy.dirRoundEta_nonneg mode fk ftz) hrnd
 
+
 end DyEst
 
 /-! ## 3. Gappa certified interval dichotomy cover checker (`checkDichotomyB`) -/
 
-/-- Check that a suffix `splits` covers `[prevHi, hi]` continuously (`a_{i+1} ≤ prevHi`,
-`a_i ≤ b_i`, `pred a_i b_i = true`, and final `b_last ≥ hi`). -/
-def checkDichotomyChain (prevHi hi : Dy) (pred : Dy → Dy → Bool) : List (Dy × Dy) → Bool
-  | [] => hi.leB prevHi
-  | (a, b) :: rest =>
-    a.leB prevHi && a.leB b && pred a b && checkDichotomyChain b hi pred rest
-
-/-- Gappa-style certified interval dichotomy cover checker:
-verifies that `splits` is non-empty, starts at `≤ lo`, ends at `≥ hi`, consecutive intervals
-overlap or touch (`a_{i+1} ≤ b_i`), every sub-box is non-empty (`a_i ≤ b_i`), and every sub-box
-satisfies `pred a_i b_i = true`. -/
-def checkDichotomyB (lo hi : Dy) (splits : List (Dy × Dy)) (pred : Dy → Dy → Bool) : Bool :=
-  match splits with
-  | [] => false
-  | (a, b) :: rest =>
-    a.leB lo && a.leB b && pred a b && checkDichotomyChain b hi pred rest
 
 private theorem checkDichotomyChain_sound {prevHi hi : Dy} {pred : Dy → Dy → Bool}
     {rest : List (Dy × Dy)} {x : Rat}
@@ -2078,6 +1763,7 @@ private theorem checkDichotomyChain_sound {prevHi hi : Dy} {pred : Dy → Dy →
       obtain ⟨q, hqmem, hqlo, hqhi, hqpred⟩ := ih htl hbx
       exact ⟨q, List.mem_cons_of_mem _ hqmem, hqlo, hqhi, hqpred⟩
 
+
 /-- **Soundness of `checkDichotomyB`**: for every `x ∈ [lo, hi]`, there exists a sub-box
 `(a, b) ∈ splits` covering `x` (`a ≤ x ≤ b`) with `pred a b = true`. -/
 theorem checkDichotomyB_sound {lo hi : Dy} {splits : List (Dy × Dy)} {pred : Dy → Dy → Bool}
@@ -2098,6 +1784,7 @@ theorem checkDichotomyB_sound {lo hi : Dy} {splits : List (Dy × Dy)} {pred : Dy
       obtain ⟨q, hqmem, hqlo, hqhi, hqpred⟩ := checkDichotomyChain_sound hchain hbx hhi
       exact ⟨q, List.mem_cons_of_mem _ hqmem, hqlo, hqhi, hqpred⟩
 
+
 /-- Corollary: if `checkDichotomyB` certifies that a `DyEst` transfer function `build a b`
 passes `withinTolB atol rtol` on every sub-box of `[lo, hi]`, then for every `x ∈ [lo, hi]` and
 any sound evaluation `(impl, exact)` of `build a b` on the covering sub-box, the global tolerance
@@ -2112,5 +1799,6 @@ theorem checkDichotomyB_withinTol_sound {lo hi atol rtol : Dy} {splits : List (D
         (impl - exact).abs ≤ atol.toRat + rtol.toRat * exact.abs := by
   obtain ⟨p, hp, hplo, hphi, htol⟩ := checkDichotomyB_sound hchk hlo hhi
   exact ⟨p, hp, hplo, hphi, fun _ _ he => DyEst.withinTolB_sound he htol⟩
+
 
 end AIRLean.Prove

@@ -1,16 +1,9 @@
-"""Dev-only PolyJuice-style certified e-graph differential fuzzer (`airlean.fuzz.eqsat_diff`).
-
-Generates semantically equivalent Metal GPU kernel variants via equality saturation, emitting a
-candidate ONLY when its rewrite sequence is certified by Lean `AIRLean.Prove.VerifiedRewrites`
-(`checkRewriteCertB`). Any bit-level divergence between the original kernel and a Lean-certified
-equivalent variant on Apple AGX hardware flags a genuine compiler/backend miscompile with zero
-spurious diffs from unsound transformations.
-
-Dev-only module (excluded from shipped wheels).
-"""
+"""Dev-only certified e-graph differential fuzzer backed by `airlean-bin proveCheck --verify-rewrite`."""
 from __future__ import annotations
 
+import json
 import subprocess
+import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -18,68 +11,45 @@ from typing import Any
 
 import numpy as np
 
+from airlean.lean import exe as leanexe
+
 
 @dataclass(frozen=True)
 class BvExpr:
-    """Bitvector expression mirroring `AIRLean.Prove.VerifiedRewrites.OptBvExpr`."""
-
     op: str
     width: int
     args: tuple[Any, ...] = ()
 
-    @staticmethod
-    def var(name: str, w: int = 32) -> BvExpr:
-        return BvExpr("var", w, (name,))
+    var = staticmethod(lambda name, w=32: BvExpr("var", w, (name,)))
+    const = staticmethod(lambda val, w=32: BvExpr("const", w, (val & ((1 << w) - 1),)))
+    add = staticmethod(lambda a, b, w=32: BvExpr("add", w, (a, b)))
+    sub = staticmethod(lambda a, b, w=32: BvExpr("sub", w, (a, b)))
+    mul = staticmethod(lambda a, b, w=32: BvExpr("mul", w, (a, b)))
+    udiv = staticmethod(lambda a, b, w=32: BvExpr("udiv", w, (a, b)))
+    urem = staticmethod(lambda a, b, w=32: BvExpr("urem", w, (a, b)))
+    shl = staticmethod(lambda a, k, w=32: BvExpr("shl", w, (a, k)))
+    lshr = staticmethod(lambda a, k, w=32: BvExpr("lshr", w, (a, k)))
+    band = staticmethod(lambda a, b, w=32: BvExpr("band", w, (a, b)))
+    zext = staticmethod(lambda a, src_w, dst_w: BvExpr("zext", dst_w, (src_w, dst_w, a)))
+    trunc = staticmethod(lambda a, src_w, dst_w: BvExpr("trunc", dst_w, (src_w, dst_w, a)))
 
-    @staticmethod
-    def const(val: int, w: int = 32) -> BvExpr:
-        return BvExpr("const", w, (val & ((1 << w) - 1),))
-
-    @staticmethod
-    def add(a: BvExpr, b: BvExpr, w: int = 32) -> BvExpr:
-        return BvExpr("add", w, (a, b))
-
-    @staticmethod
-    def sub(a: BvExpr, b: BvExpr, w: int = 32) -> BvExpr:
-        return BvExpr("sub", w, (a, b))
-
-    @staticmethod
-    def mul(a: BvExpr, b: BvExpr, w: int = 32) -> BvExpr:
-        return BvExpr("mul", w, (a, b))
-
-    @staticmethod
-    def udiv(a: BvExpr, b: BvExpr, w: int = 32) -> BvExpr:
-        return BvExpr("udiv", w, (a, b))
-
-    @staticmethod
-    def urem(a: BvExpr, b: BvExpr, w: int = 32) -> BvExpr:
-        return BvExpr("urem", w, (a, b))
-
-    @staticmethod
-    def shl(a: BvExpr, k: int, w: int = 32) -> BvExpr:
-        return BvExpr("shl", w, (a, k))
-
-    @staticmethod
-    def lshr(a: BvExpr, k: int, w: int = 32) -> BvExpr:
-        return BvExpr("lshr", w, (a, k))
-
-    @staticmethod
-    def band(a: BvExpr, b: BvExpr, w: int = 32) -> BvExpr:
-        return BvExpr("band", w, (a, b))
-
-    @staticmethod
-    def zext(a: BvExpr, src_w: int, dst_w: int) -> BvExpr:
-        return BvExpr("zext", dst_w, (src_w, dst_w, a))
-
-    @staticmethod
-    def trunc(a: BvExpr, src_w: int, dst_w: int) -> BvExpr:
-        return BvExpr("trunc", dst_w, (src_w, dst_w, a))
+    def to_json(self) -> dict[str, Any]:
+        op, w = self.op, self.width
+        if op == "var":
+            return {"op": "var", "name": str(self.args[0]), "w": w}
+        if op == "const":
+            return {"op": "const", "w": w, "val": int(self.args[0])}
+        if op in ("add", "sub", "mul", "udiv", "urem", "band"):
+            return {"op": op, "w": w, "a": self.args[0].to_json(), "b": self.args[1].to_json()}
+        if op in ("shl", "lshr"):
+            return {"op": op, "w": w, "a": self.args[0].to_json(), "shift": int(self.args[1])}
+        if op in ("zext", "trunc"):
+            return {"op": op, "srcW": int(self.args[0]), "dstW": int(self.args[1]), "a": self.args[2].to_json()}
+        raise ValueError(f"Unsupported BvExpr op: {op}")
 
 
 @dataclass(frozen=True)
 class RewriteStepSpec:
-    """Single certified rewrite step matching `VerifiedRewrites.RewriteStep`."""
-
     rule: str
     witness: tuple[Any, ...]
     src: BvExpr
@@ -87,20 +57,7 @@ class RewriteStepSpec:
 
 
 @dataclass(frozen=True)
-class CertifiedVariant:
-    """An e-graph-extracted equivalent variant backed by an explicit Lean rewrite certificate."""
-
-    original: BvExpr
-    variant: BvExpr
-    steps: tuple[RewriteStepSpec, ...]
-    certified: bool
-    cert_note: str = ""
-
-
-@dataclass(frozen=True)
 class MiscompileFinding:
-    """Bit-level divergence between original kernel and a Lean-certified equivalent variant."""
-
     variant_index: int
     rules_used: tuple[str, ...]
     mismatch_count: int
@@ -113,8 +70,6 @@ class MiscompileFinding:
 
 @dataclass
 class EqSatDiffReport:
-    """Summary of a certified e-graph differential fuzzing run."""
-
     original: BvExpr
     egraph_nodes: int
     candidates_generated: int
@@ -124,357 +79,176 @@ class EqSatDiffReport:
 
 
 def _exact_pow2(n: int, width: int) -> int | None:
-    if n <= 0 or (n & (n - 1)) != 0:
-        return None
-    k = n.bit_length() - 1
-    return k if k < width else None
+    return (n.bit_length() - 1) if (n > 0 and (n & (n - 1)) == 0 and n.bit_length() - 1 < width) else None
 
 
 def compute_fast_udiv32_magic(d: int) -> tuple[int, int] | None:
-    """Compute `(m, s)` such that `((uint64(x) * m) >> (32 + s)) == x // d` for all uint32 `x`."""
     if d <= 1 or d >= (1 << 32):
         return None
-    for s in range(0, 32):
-        two_pow = 1 << (32 + s)
-        m = (two_pow + d - 1) // d
-        if m >= (1 << 32):
-            continue
-        rem = m * d - two_pow
-        if 0 <= rem and rem * ((1 << 32) - 1) < two_pow:
+    for s in range(32):
+        tp = 1 << (32 + s)
+        m = (tp + d - 1) // d
+        if m < (1 << 32) and 0 <= (rem := m * d - tp) and rem * ((1 << 32) - 1) < tp:
             return m, s
     return None
 
 
 def eval_bv_expr(expr: BvExpr, env: dict[str, int]) -> int:
-    """Reference exact modular bitvector evaluator for `BvExpr`."""
-    mask = (1 << expr.width) - 1
-    op = expr.op
+    mask, op = (1 << expr.width) - 1, expr.op
     if op == "var":
         return env.get(expr.args[0], 0) & mask
     if op == "const":
         return int(expr.args[0]) & mask
-    if op == "add":
-        return (eval_bv_expr(expr.args[0], env) + eval_bv_expr(expr.args[1], env)) & mask
-    if op == "sub":
-        return (eval_bv_expr(expr.args[0], env) - eval_bv_expr(expr.args[1], env)) & mask
-    if op == "mul":
-        return (eval_bv_expr(expr.args[0], env) * eval_bv_expr(expr.args[1], env)) & mask
+    if op in ("zext", "trunc"):
+        sw, dw, inner = expr.args
+        return (eval_bv_expr(inner, env) & ((1 << sw) - 1)) & ((1 << dw) - 1)
+    if op in ("shl", "lshr"):
+        v, k = eval_bv_expr(expr.args[0], env), int(expr.args[1])
+        return ((v << k) if op == "shl" else (v >> k)) & mask
+    a, b = eval_bv_expr(expr.args[0], env), eval_bv_expr(expr.args[1], env)
     if op == "udiv":
-        a = eval_bv_expr(expr.args[0], env)
-        b = eval_bv_expr(expr.args[1], env)
         return 0 if b == 0 else (a // b) & mask
     if op == "urem":
-        a = eval_bv_expr(expr.args[0], env)
-        b = eval_bv_expr(expr.args[1], env)
         return a if b == 0 else (a % b) & mask
-    if op == "shl":
-        return (eval_bv_expr(expr.args[0], env) << int(expr.args[1])) & mask
-    if op == "lshr":
-        return (eval_bv_expr(expr.args[0], env) >> int(expr.args[1])) & mask
-    if op == "band":
-        return (eval_bv_expr(expr.args[0], env) & eval_bv_expr(expr.args[1], env)) & mask
-    if op == "zext":
-        src_w, dst_w, inner = expr.args
-        return (eval_bv_expr(inner, env) & ((1 << src_w) - 1)) & ((1 << dst_w) - 1)
-    if op == "trunc":
-        src_w, dst_w, inner = expr.args
-        return (eval_bv_expr(inner, env) & ((1 << src_w) - 1)) & ((1 << dst_w) - 1)
-    raise ValueError(f"Unsupported BvExpr op: {op}")
-
-
-def bv_expr_to_lean(expr: BvExpr) -> str:
-    """Serialize `BvExpr` to Lean `AIRLean.Prove.VerifiedRewrites.OptBvExpr` syntax."""
-    op = expr.op
-    w = expr.width
-    if op == "var":
-        return f'OptBvExpr.var "{expr.args[0]}" {w}'
-    if op == "const":
-        return f"OptBvExpr.const {w} {expr.args[0]}"
-    if op in ("add", "sub", "mul", "udiv", "urem", "band"):
-        return f"OptBvExpr.{op} {w} ({bv_expr_to_lean(expr.args[0])}) ({bv_expr_to_lean(expr.args[1])})"
-    if op in ("shl", "lshr"):
-        return f"OptBvExpr.{op} {w} ({bv_expr_to_lean(expr.args[0])}) {expr.args[1]}"
-    if op in ("zext", "trunc"):
-        src_w, dst_w, inner = expr.args
-        return f"OptBvExpr.{op} {src_w} {dst_w} ({bv_expr_to_lean(inner)})"
-    raise ValueError(f"Unsupported BvExpr op: {op}")
+    return {"add": a + b, "sub": a - b, "mul": a * b, "band": a & b}[op] & mask
 
 
 def bv_expr_to_msl(expr: BvExpr) -> str:
-    """Render `BvExpr` into a Metal Shading Language (MSL) unsigned expression."""
     op = expr.op
     if op == "var":
         return str(expr.args[0])
     if op == "const":
-        suffix = "UL" if expr.width > 32 else "u"
-        return f"{expr.args[0]}{suffix}"
-    if op == "add":
-        return f"({bv_expr_to_msl(expr.args[0])} + {bv_expr_to_msl(expr.args[1])})"
-    if op == "sub":
-        return f"({bv_expr_to_msl(expr.args[0])} - {bv_expr_to_msl(expr.args[1])})"
-    if op == "mul":
-        return f"({bv_expr_to_msl(expr.args[0])} * {bv_expr_to_msl(expr.args[1])})"
-    if op == "udiv":
-        return f"({bv_expr_to_msl(expr.args[0])} / {bv_expr_to_msl(expr.args[1])})"
-    if op == "urem":
-        return f"({bv_expr_to_msl(expr.args[0])} % {bv_expr_to_msl(expr.args[1])})"
-    if op == "shl":
-        return f"({bv_expr_to_msl(expr.args[0])} << {expr.args[1]}u)"
-    if op == "lshr":
-        return f"({bv_expr_to_msl(expr.args[0])} >> {expr.args[1]}u)"
-    if op == "band":
-        return f"({bv_expr_to_msl(expr.args[0])} & {bv_expr_to_msl(expr.args[1])})"
-    if op == "zext":
-        _, dst_w, inner = expr.args
-        ctype = "ulong" if dst_w == 64 else "uint"
-        return f"static_cast<{ctype}>({bv_expr_to_msl(inner)})"
-    if op == "trunc":
-        _, dst_w, inner = expr.args
-        ctype = "uint" if dst_w == 32 else "ulong"
-        return f"static_cast<{ctype}>({bv_expr_to_msl(inner)})"
+        return f"{expr.args[0]}{'UL' if expr.width > 32 else 'u'}"
+    if op in ("add", "sub", "mul", "udiv", "urem", "band"):
+        sym = {"add": "+", "sub": "-", "mul": "*", "udiv": "/", "urem": "%", "band": "&"}[op]
+        return f"({bv_expr_to_msl(expr.args[0])} {sym} {bv_expr_to_msl(expr.args[1])})"
+    if op in ("shl", "lshr"):
+        return f"({bv_expr_to_msl(expr.args[0])} {'<<' if op == 'shl' else '>>'} {expr.args[1]}u)"
+    if op in ("zext", "trunc"):
+        return f"static_cast<{'ulong' if expr.args[1] == 64 else 'uint'}>({bv_expr_to_msl(expr.args[2])})"
     raise ValueError(f"Unsupported BvExpr op: {op}")
 
 
 def render_msl_kernel(expr: BvExpr, *, kernel_name: str = "eqsat_k") -> str:
-    """Wrap `expr` (using variables `x`, `y`) in a complete Metal compute kernel."""
-    body_expr = bv_expr_to_msl(expr)
-    return (
-        "#include <metal_stdlib>\n"
-        "using namespace metal;\n"
-        f"kernel void {kernel_name}(\n"
-        "    device const uint* in_x [[buffer(0)]],\n"
-        "    device const uint* in_y [[buffer(1)]],\n"
-        "    device uint* out [[buffer(2)]],\n"
-        "    uint gid [[thread_position_in_grid]]) {\n"
-        "  uint x = in_x[gid];\n"
-        "  uint y = in_y[gid];\n"
-        f"  out[gid] = {body_expr};\n"
-        "}\n"
-    )
+    return (f"#include <metal_stdlib>\nusing namespace metal;\nkernel void {kernel_name}(\n"
+            "    device const uint* in_x [[buffer(0)]], device const uint* in_y [[buffer(1)]],\n"
+            "    device uint* out [[buffer(2)]], uint gid [[thread_position_in_grid]]) {\n"
+            f"  uint x = in_x[gid]; uint y = in_y[gid]; out[gid] = {bv_expr_to_msl(expr)};\n}}\n")
 
 
 def _single_step_rewrites(expr: BvExpr) -> list[RewriteStepSpec]:
-    """Generate all single-step candidate rewrites matching `VerifiedRewrites` rules (root + congruent)."""
     out: list[RewriteStepSpec] = []
-    w = expr.width
-    op = expr.op
-
-    # Root rules matching AIRLean.Prove.VerifiedRewrites.checkBvRewriteRootB
-    if op == "mul" and expr.args[1].op == "const":
-        k = _exact_pow2(expr.args[1].args[0], w)
-        if k is not None:
-            dst = BvExpr.shl(expr.args[0], k, w)
-            out.append(RewriteStepSpec("mulPow2ToShl", ("shiftPow2", k), expr, dst))
-    elif op == "shl":
-        k = int(expr.args[1])
-        if 0 <= k < w:
-            dst = BvExpr.mul(expr.args[0], BvExpr.const(1 << k, w), w)
-            out.append(RewriteStepSpec("mulPow2ToShl", ("shiftPow2", k), expr, dst))
+    w, op = expr.width, expr.op
+    if op == "mul" and expr.args[1].op == "const" and (k := _exact_pow2(expr.args[1].args[0], w)) is not None:
+        out.append(RewriteStepSpec("mulPow2ToShl", ("shiftPow2", k), expr, BvExpr.shl(expr.args[0], k, w)))
+    elif op == "shl" and 0 <= (k := int(expr.args[1])) < w:
+        out.append(RewriteStepSpec("mulPow2ToShl", ("shiftPow2", k), expr, BvExpr.mul(expr.args[0], BvExpr.const(1 << k, w), w)))
     elif op == "udiv" and expr.args[1].op == "const":
         d = int(expr.args[1].args[0])
-        k = _exact_pow2(d, w)
-        if k is not None:
-            dst = BvExpr.lshr(expr.args[0], k, w)
-            out.append(RewriteStepSpec("udivPow2ToLshr", ("shiftPow2", k), expr, dst))
-        elif w == 32:
-            magic = compute_fast_udiv32_magic(d)
-            if magic is not None:
-                m, s = magic
-                z = BvExpr.zext(expr.args[0], 32, 64)
-                prod = BvExpr.mul(z, BvExpr.const(m, 64), 64)
-                shifted = BvExpr.lshr(prod, 32 + s, 64)
-                dst = BvExpr.trunc(shifted, 64, 32)
-                out.append(RewriteStepSpec("fastDivmod32", ("fastDiv32", d, m, s), expr, dst))
-    elif op == "lshr":
-        k = int(expr.args[1])
-        if 0 <= k < w:
-            dst = BvExpr.udiv(expr.args[0], BvExpr.const(1 << k, w), w)
-            out.append(RewriteStepSpec("udivPow2ToLshr", ("shiftPow2", k), expr, dst))
-    elif op == "urem" and expr.args[1].op == "const":
-        k = _exact_pow2(expr.args[1].args[0], w)
-        if k is not None:
-            dst = BvExpr.band(expr.args[0], BvExpr.const((1 << k) - 1, w), w)
-            out.append(RewriteStepSpec("uremPow2ToAnd", ("shiftPow2", k), expr, dst))
-    elif op == "band" and expr.args[1].op == "const":
-        mask_val = int(expr.args[1].args[0])
-        k = _exact_pow2(mask_val + 1, w)
-        if k is not None:
-            dst = BvExpr.urem(expr.args[0], BvExpr.const(1 << k, w), w)
-            out.append(RewriteStepSpec("uremPow2ToAnd", ("shiftPow2", k), expr, dst))
-
-    # Congruent single-subexpression rewrites
+        if (k := _exact_pow2(d, w)) is not None:
+            out.append(RewriteStepSpec("udivPow2ToLshr", ("shiftPow2", k), expr, BvExpr.lshr(expr.args[0], k, w)))
+        elif w == 32 and (magic := compute_fast_udiv32_magic(d)) is not None:
+            m, s = magic
+            dst = BvExpr.trunc(BvExpr.lshr(BvExpr.mul(BvExpr.zext(expr.args[0], 32, 64), BvExpr.const(m, 64), 64), 32 + s, 64), 64, 32)
+            out.append(RewriteStepSpec("fastDivmod32", ("fastDiv32", d, m, s), expr, dst))
+    elif op == "lshr" and 0 <= (k := int(expr.args[1])) < w:
+        out.append(RewriteStepSpec("udivPow2ToLshr", ("shiftPow2", k), expr, BvExpr.udiv(expr.args[0], BvExpr.const(1 << k, w), w)))
+    elif op == "urem" and expr.args[1].op == "const" and (k := _exact_pow2(expr.args[1].args[0], w)) is not None:
+        out.append(RewriteStepSpec("uremPow2ToAnd", ("shiftPow2", k), expr, BvExpr.band(expr.args[0], BvExpr.const((1 << k) - 1, w), w)))
+    elif op == "band" and expr.args[1].op == "const" and (k := _exact_pow2(int(expr.args[1].args[0]) + 1, w)) is not None:
+        out.append(RewriteStepSpec("uremPow2ToAnd", ("shiftPow2", k), expr, BvExpr.urem(expr.args[0], BvExpr.const(1 << k, w), w)))
     if op in ("add", "sub", "mul", "udiv", "urem", "band"):
         lhs, rhs = expr.args
-        for step in _single_step_rewrites(lhs):
-            dst = BvExpr(op, w, (step.dst, rhs))
-            out.append(RewriteStepSpec(step.rule, step.witness, expr, dst))
-        for step in _single_step_rewrites(rhs):
-            dst = BvExpr(op, w, (lhs, step.dst))
-            out.append(RewriteStepSpec(step.rule, step.witness, expr, dst))
+        out.extend(RewriteStepSpec(s.rule, s.witness, expr, BvExpr(op, w, (s.dst, rhs))) for s in _single_step_rewrites(lhs))
+        out.extend(RewriteStepSpec(s.rule, s.witness, expr, BvExpr(op, w, (lhs, s.dst))) for s in _single_step_rewrites(rhs))
     elif op in ("shl", "lshr"):
-        inner, shift = expr.args
-        for step in _single_step_rewrites(inner):
-            dst = BvExpr(op, w, (step.dst, shift))
-            out.append(RewriteStepSpec(step.rule, step.witness, expr, dst))
+        out.extend(RewriteStepSpec(s.rule, s.witness, expr, BvExpr(op, w, (s.dst, expr.args[1]))) for s in _single_step_rewrites(expr.args[0]))
     elif op in ("zext", "trunc"):
-        src_w, dst_w, inner = expr.args
-        for step in _single_step_rewrites(inner):
-            dst = BvExpr(op, dst_w, (src_w, dst_w, step.dst))
-            out.append(RewriteStepSpec(step.rule, step.witness, expr, dst))
-
+        sw, dw, inner = expr.args
+        out.extend(RewriteStepSpec(s.rule, s.witness, expr, BvExpr(op, dw, (sw, dw, s.dst))) for s in _single_step_rewrites(inner))
     return out
 
 
 class CertifiedEGraph:
-    """Lightweight equality-saturation e-graph recording explicit rewrite provenance chains."""
-
     def __init__(self, root: BvExpr) -> None:
         self.root = root
         self.paths: dict[BvExpr, tuple[RewriteStepSpec, ...]] = {root: ()}
 
     def saturate(self, *, max_depth: int = 2, max_nodes: int = 32) -> int:
-        """Expand the e-graph up to `max_depth` rewrite rounds / `max_nodes` equivalent terms."""
         frontier = [self.root]
         for _ in range(max_depth):
-            next_frontier: list[BvExpr] = []
-            for expr in frontier:
-                cur_path = self.paths[expr]
-                for step in _single_step_rewrites(expr):
-                    if step.dst not in self.paths and len(self.paths) < max_nodes:
-                        self.paths[step.dst] = cur_path + (step,)
-                        next_frontier.append(step.dst)
-            if not next_frontier or len(self.paths) >= max_nodes:
+            nxt = []
+            for e in frontier:
+                for st in _single_step_rewrites(e):
+                    if st.dst not in self.paths and len(self.paths) < max_nodes:
+                        self.paths[st.dst] = self.paths[e] + (st,)
+                        nxt.append(st.dst)
+            if not nxt or len(self.paths) >= max_nodes:
                 break
-            frontier = next_frontier
+            frontier = nxt
         return len(self.paths)
 
     def candidate_variants(self, *, limit: int = 16) -> list[tuple[BvExpr, tuple[RewriteStepSpec, ...]]]:
-        """Return non-trivial candidate variants with their rewrite chains."""
-        items = [(e, p) for e, p in self.paths.items() if e != self.root and p]
-        return items[:limit]
+        return [(e, p) for e, p in self.paths.items() if e != self.root and p][:limit]
 
 
-def _witness_to_lean(wit: tuple[Any, ...]) -> str:
+def _wit_json(wit: tuple[Any, ...]) -> dict[str, Any]:
     if not wit:
-        return "RewriteWitness.none"
-    tag = wit[0]
-    if tag == "shiftPow2":
-        return f"RewriteWitness.shiftPow2 {wit[1]}"
-    if tag == "fastDiv32":
-        return f"RewriteWitness.fastDiv32 {wit[1]} {wit[2]} {wit[3]}"
-    raise ValueError(f"Unsupported witness tag: {tag}")
+        return {"kind": "none"}
+    if wit[0] == "shiftPow2":
+        return {"kind": "shiftPow2", "k": int(wit[1])}
+    if wit[0] == "fastDiv32":
+        return {"kind": "fastDiv32", "d": int(wit[1]), "m": int(wit[2]), "s": int(wit[3])}
+    raise ValueError(f"Unsupported witness tag: {wit[0]}")
 
 
 def certify_steps_in_lean(
-    original: BvExpr,
-    variant: BvExpr,
-    steps: tuple[RewriteStepSpec, ...],
-    *,
-    lean_dir: Path | None = None,
-    timeout: int = 120,
+    original: BvExpr, variant: BvExpr, steps: tuple[RewriteStepSpec, ...], *, timeout: int = 120, **_kw: object,
 ) -> tuple[bool, str]:
-    """Verify a rewrite chain using Lean `AIRLean.Prove.VerifiedRewrites.checkRewriteCertB`."""
-    root = lean_dir or (Path(__file__).resolve().parents[2] / "lean")
-    if not (root / "AIRLean" / "Prove" / "VerifiedRewrites.lean").exists():
-        return False, "VerifiedRewrites.lean not found"
-
-    step_strs: list[str] = []
-    for st in steps:
-        src_stmt = f'OptStmt.bvAssign "out" {st.src.width} ({bv_expr_to_lean(st.src)})'
-        dst_stmt = f'OptStmt.bvAssign "out" {st.dst.width} ({bv_expr_to_lean(st.dst)})'
-        step_strs.append(
-            f"{{ rule := RewriteRuleId.{st.rule}, witness := {_witness_to_lean(st.witness)}, "
-            f"src := {src_stmt}, dst := {dst_stmt} }}"
-        )
-
-    src_top = f'OptStmt.bvAssign "out" {original.width} ({bv_expr_to_lean(original)})'
-    dst_top = f'OptStmt.bvAssign "out" {variant.width} ({bv_expr_to_lean(variant)})'
-    snippet = (
-        "import AIRLean.Prove.VerifiedRewrites\n"
-        "open AIRLean.Prove.VerifiedRewrites\n"
-        "def _cert : RewriteCert := {\n"
-        f"  src := {src_top},\n"
-        f"  dst := {dst_top},\n"
-        f"  steps := [{', '.join(step_strs)}]\n"
-        "}\n"
-        '#eval IO.println s!"CERT_OK:{checkRewriteCertB _cert}"\n'
-    )
+    stmt = lambda e: {"op": "bvAssign", "dst": "out", "w": e.width, "expr": e.to_json()}  # noqa: E731
+    cert = {
+        "fpBounds": [], "src": stmt(original), "dst": stmt(variant),
+        "steps": [{"rule": st.rule, "witness": _wit_json(st.witness), "src": stmt(st.src), "dst": stmt(st.dst)} for st in steps],
+    }
+    exe_path = leanexe.require("proveCheck", "VerifiedRewrites certificate check")
+    with tempfile.TemporaryDirectory(prefix="airlean_rwcert_") as td:
+        p = Path(td) / "cert.json"
+        p.write_text(json.dumps(cert), encoding="utf-8")
+        proc = subprocess.run([str(exe_path), "--verify-rewrite", str(p)], capture_output=True, text=True, timeout=timeout)
+    out = (proc.stdout or "").strip()
+    if proc.returncode != 0 or not out:
+        return False, (out + "\n" + (proc.stderr or "")).strip()
     try:
-        proc = subprocess.run(
-            ["lake", "env", "lean", "--stdin"],
-            input=snippet,
-            cwd=root,
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-        )
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        return False, str(exc)
-
-    out = (proc.stdout or "") + (proc.stderr or "")
-    if proc.returncode != 0:
-        return False, out.strip()
-    return "CERT_OK:true" in out, out.strip()
+        return json.loads(out.splitlines()[-1]).get("status") == "proved", out
+    except json.JSONDecodeError:
+        return False, out
 
 
 def run_eqsat_differential(
-    original: BvExpr,
-    *,
-    inputs: tuple[np.ndarray, np.ndarray],
+    original: BvExpr, *, inputs: tuple[np.ndarray, np.ndarray],
     runner: Callable[[str, tuple[np.ndarray, np.ndarray]], np.ndarray],
     certify_fn: Callable[[BvExpr, BvExpr, tuple[RewriteStepSpec, ...]], tuple[bool, str]] | None = None,
-    max_depth: int = 2,
-    max_variants: int = 8,
-    lean_dir: Path | None = None,
+    max_depth: int = 2, max_variants: int = 8, **_kw: object,
 ) -> EqSatDiffReport:
-    """Run PolyJuice-style certified e-graph differential fuzzing.
-
-    Only variants certified by `certify_fn` (default: Lean `VerifiedRewrites.checkRewriteCertB`)
-    are executed against `original`; uncertified variants are strictly rejected.
-    """
-    certifier = certify_fn or (
-        lambda orig, var, st: certify_steps_in_lean(orig, var, st, lean_dir=lean_dir)
-    )
+    certifier = certify_fn or (lambda o, v, s: certify_steps_in_lean(o, v, s))
     eg = CertifiedEGraph(original)
-    total_nodes = eg.saturate(max_depth=max_depth, max_nodes=max(16, max_variants * 4))
+    nodes = eg.saturate(max_depth=max_depth, max_nodes=max(16, max_variants * 4))
     cands = eg.candidate_variants(limit=max_variants)
-
     orig_msl = render_msl_kernel(original, kernel_name="eqsat_orig")
     orig_out = np.asarray(runner(orig_msl, inputs), dtype=np.uint32)
-
-    certified_count = 0
-    rejected = 0
+    cert_cnt = rej_cnt = 0
     findings: list[MiscompileFinding] = []
-
-    for idx, (var_expr, steps) in enumerate(cands):
-        ok, _note = certifier(original, var_expr, steps)
+    for idx, (var_e, steps) in enumerate(cands):
+        ok, _ = certifier(original, var_e, steps)
         if not ok:
-            rejected += 1
+            rej_cnt += 1
             continue
-        certified_count += 1
-        var_msl = render_msl_kernel(var_expr, kernel_name=f"eqsat_var_{idx}")
+        cert_cnt += 1
+        var_msl = render_msl_kernel(var_e, kernel_name=f"eqsat_var_{idx}")
         var_out = np.asarray(runner(var_msl, inputs), dtype=np.uint32)
         if not np.array_equal(orig_out, var_out):
-            diff_idx = np.flatnonzero(orig_out != var_out)
-            first = int(diff_idx[0])
-            findings.append(
-                MiscompileFinding(
-                    variant_index=idx,
-                    rules_used=tuple(s.rule for s in steps),
-                    mismatch_count=int(diff_idx.size),
-                    first_index=first,
-                    expected_val=int(orig_out.flat[first]),
-                    actual_val=int(var_out.flat[first]),
-                    original_msl=orig_msl,
-                    variant_msl=var_msl,
-                )
-            )
-
-    return EqSatDiffReport(
-        original=original,
-        egraph_nodes=total_nodes,
-        candidates_generated=len(cands),
-        certified_count=certified_count,
-        rejected_uncertified=rejected,
-        findings=findings,
-    )
+            di = np.flatnonzero(orig_out != var_out)
+            first = int(di[0])
+            findings.append(MiscompileFinding(idx, tuple(s.rule for s in steps), int(di.size), first,
+                                              int(orig_out.flat[first]), int(var_out.flat[first]), orig_msl, var_msl))
+    return EqSatDiffReport(original, nodes, len(cands), cert_cnt, rej_cnt, findings)

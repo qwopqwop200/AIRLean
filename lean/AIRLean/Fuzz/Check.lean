@@ -1,5 +1,5 @@
 import Std.Data.HashMap
-import AIRLean.Fuzz.Flush
+import AIRLean.Fuzz.FlushDefs
 
 /-!
 # Fuzz CONFIRMED decided by Lean

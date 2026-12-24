@@ -543,6 +543,8 @@ def build_parser() -> argparse.ArgumentParser:
     an_stages.add_argument("--diagnostics", action="store_true",
                            help="then run non-tiered operational diagnostics (as `airlean diagnose`): "
                                 "never affects findings or exit status")
+    an_stages.add_argument("--target-profile", metavar="SLUG", default=None,
+                           help="check cross-GPU portability via Lean wavecheck against SLUG or 'all'")
     an_scope = an.add_argument_group("Scope, caching, and budgets")
     _incremental(an_scope)
     _time_opts(an_scope)
@@ -651,6 +653,8 @@ def build_parser() -> argparse.ArgumentParser:
                            help="[preview] run the program a second time under Metal's shader and API validation, "
                                 "which also checks launches stage A cannot replay (MPS, MPSGraph, Core ML); "
                                 "slower, and its findings stay gated under --preview (docs/findings.md)")
+    ck_stages.add_argument("--target-profile", metavar="SLUG", default=None,
+                           help="check cross-GPU portability via Lean wavecheck against SLUG or 'all'")
     ck_scope = ck.add_argument_group("Scope, caching, and budgets")
     _incremental(ck_scope)
     _time_opts(ck_scope)
@@ -673,6 +677,12 @@ def build_parser() -> argparse.ArgumentParser:
     kn_launch = kn.add_argument_group("Launch specification")
     kn_launch.add_argument("--spec", metavar="LAUNCH.json",
                            help="JSON launch-spec file (CLI flags override spec values)")
+    kn_launch.add_argument("--auto", action="store_true",
+                           help="synthesize grid, threadgroup, and buffers from AIR ABI (makes --grid/--threadgroup/--buf optional)")
+    kn_launch.add_argument("--abi-schema", metavar="FILE", default=None,
+                           help="host struct ABI schema (.json or C/C++ header) to check via Lean wavecheck abi_layout")
+    kn_launch.add_argument("--tg-sweep", action="store_true",
+                           help="sweep legal threadgroup sizes {1, 7, 16, 32, 64, 256, 1024} in Stage B")
     kn_launch.add_argument("--batch", metavar="SPECS.jsonl",
                            help="check a JSONL stream of launch specs (inline 'source' or 'file') in one run")
     kn_launch.add_argument("--findings-v1", action="store_true",
@@ -1007,9 +1017,92 @@ def build_parser() -> argparse.ArgumentParser:
     vo.add_argument("--rtol", type=float, default=1e-3, help="rel tolerance for non-bit-exact concrete diff")
     vo.add_argument("--report-bound", action="store_true",
                     help="emit diagnostic tightest observed float error bound (unproved until re-checked under that declared bound)")
+    vo.add_argument("--trace", metavar="DIR", default=None,
+                    help="validate candidate harness trace directory/JSON via Lean opt_trace_gate (rejects unawaited CBs / phantom kernels)")
+    vo.add_argument("--cpu-ref", metavar="PATH", default=None,
+                    help="sandboxed CPU reference CLI or .dylib for differential verification via Lean cpu_ref_gate")
+    vo.add_argument("--cpu-ref-symbol", metavar="SYM", default=None,
+                    help="exported C symbol name when --cpu-ref points to a .dylib (default: --kernel)")
+    vo.add_argument("--dual-ad", action="store_true",
+                    help="check forward/adjoint derivative consistency via Lean wavecheck dual_ad")
+    vo.add_argument("--fp-cert", metavar="FILE", default=None,
+                    help="optional explicit FP error certificate for --equiv-tier bounded-error (auto-extracted via wavecheck fp_extract when omitted)")
     vo.add_argument("--json", nargs="?", const="-", default=None, metavar="FILE",
                     help="write structured JSON verdict to FILE (or stdout when omitted or '-')")
     vo.set_defaults(fn=_cli()._verify_opt)
+
+    ma = sub.add_parser("metallib-audit", allow_abbrev=False,
+                        description="whole-archive .metallib integrity & static AIR lint audit via Lean wavecheck")
+    ma.add_argument("metallib", metavar="FILE.metallib", help="compiled Metal library (.metallib)")
+    ma.add_argument("-k", "--kernel", default=None, metavar="REGEX", help="regex filter on function names")
+    ma.add_argument("--kind", action="append", dest="kinds", default=None, metavar="KIND",
+                    help="filter by shader kind (kernel, vertex, fragment, mesh, ...)")
+    ma.add_argument("--no-lints", action="store_true", help="skip static AIR lints (container integrity only)")
+    ma.add_argument("--json", nargs="?", const="-", default=None, metavar="FILE",
+                    help="write findings-v1 JSON to FILE (or stdout when omitted or '-')")
+    ma.set_defaults(fn=_cli().cmd_metallib_audit)
+
+    hl = sub.add_parser("hw-litmus", allow_abbrev=False,
+                        description="Apple Silicon Metal weak-memory litmus suite decided by Lean wavecheck")
+    hl.add_argument("--from-histogram", type=str, default=None, metavar="FILE",
+                    help="evaluate recorded JSON litmus histogram(s) without running GPU")
+    hl.add_argument("--profile", default=None, metavar="SLUG", help="hardware profile slug (default: auto-detect host)")
+    hl.add_argument("--iterations", "--trials", dest="iterations", type=_pos_int, default=4096, metavar="N",
+                    help="litmus trials per GPU dispatch (default: 4096)")
+    hl.add_argument("--runs", type=_pos_int, default=3, metavar="N", help="independent GPU runs (default: 3)")
+    hl.add_argument("--kinds", default="MP,SB,LB,IRIW,CoRR,WRC,RWC", help="comma-separated litmus kinds")
+    hl.add_argument("--scopes", default="threadgroup,device", help="comma-separated memory scopes")
+    hl.add_argument("--orders", default="relaxed,acq_rel,seq_cst", help="comma-separated memory orders")
+    hl.add_argument("--fences", default="none,tg_barrier,device_barrier", help="comma-separated fence kinds")
+    hl.add_argument("--no-cache-thrash", action="store_true", help="disable cache-line thrashing scratchpad")
+    hl.add_argument("--json", nargs="?", const="-", default=None, metavar="FILE",
+                    help="write JSON verdicts to FILE (or stdout when omitted or '-')")
+    hl.set_defaults(fn=_cli().cmd_hw_litmus)
+
+    vd = sub.add_parser("verify-det", allow_abbrev=False,
+                        description="verify bit-exact or bounded-drift float-atomic kernel determinism via Lean wavecheck")
+    vd.add_argument("input", metavar="FILE.ll", help="AIR .ll file (or .metal / JSON determinism spec)")
+    vd.add_argument("--mode", choices=("strict", "bounded"), default="strict",
+                    help="strict (bit-exact DRF) or bounded (bounded-drift float atomics)")
+    vd.add_argument("--json", nargs="?", const="-", default=None, metavar="FILE",
+                    help="write JSON report to FILE (or stdout when omitted or '-')")
+    vd.set_defaults(fn=_cli().cmd_verify_det)
+
+    wg = sub.add_parser("webgpu-gate", allow_abbrev=False,
+                        description="WebGPU / Vulkan translated-AIR robustness & termination admission gate via Lean wavecheck")
+    wg.add_argument("input", metavar="FILE.ll", help="AIR .ll file (or .metal / JSON admission request)")
+    wg.add_argument("--json", nargs="?", const="-", default=None, metavar="FILE",
+                    help="write JSON verdict to FILE (or stdout when omitted or '-')")
+    wg.set_defaults(fn=_cli().cmd_webgpu_gate)
+
+    ct = sub.add_parser("const-time", allow_abbrev=False,
+                        description="check constant-time secret non-interference via Lean wavecheck")
+    ct.add_argument("input", metavar="FILE.ll", help="AIR .ll file (or .metal / JSON two-run witness)")
+    ct.add_argument("--secret-buf", action="append", default=[], metavar="NAME",
+                    help="secret buffer name or index (repeatable)")
+    ct.add_argument("--json", nargs="?", const="-", default=None, metavar="FILE",
+                    help="write JSON findings to FILE (or stdout when omitted or '-')")
+    ct.set_defaults(fn=_cli().cmd_const_time)
+
+    ar = sub.add_parser("air-reduce", allow_abbrev=False,
+                        description="minimize an AIR .ll kernel around a target line via Lean wavecheck air_reduce")
+    ar.add_argument("input", metavar="FILE.ll", help="input AIR .ll file")
+    ar.add_argument("--target-line", required=True, type=_pos_int, metavar="N",
+                    help="1-based target instruction line to preserve via backward slicing")
+    ar.add_argument("-o", "--out", default=None, metavar="OUT.ll", help="write reduced AIR to OUT.ll")
+    ar.add_argument("--function", default=None, metavar="NAME", help="target function name in FILE.ll")
+    ar.add_argument("--json", nargs="?", const="-", default=None, metavar="FILE",
+                    help="write reduction summary JSON to FILE (or stdout when omitted or '-')")
+    ar.set_defaults(fn=_cli().cmd_air_reduce)
+
+    bi = sub.add_parser("check-batch-invariant", allow_abbrev=False,
+                        description="check batch-size invariance across B=1 and B=K recordings via Lean wavecheck")
+    bi.add_argument("b1", metavar="B1.jsonl", help="recording for batch size 1")
+    bi.add_argument("bk", metavar="BK.jsonl", help="recording for batch size K")
+    bi.add_argument("--batch-size", type=_pos_int, default=4, metavar="K", help="batch size K (default: 4)")
+    bi.add_argument("--json", nargs="?", const="-", default=None, metavar="FILE",
+                    help="write JSON diff to FILE (or stdout when omitted or '-')")
+    bi.set_defaults(fn=_cli().cmd_check_batch_invariant)
 
     ex = sub.add_parser("explain", allow_abbrev=False, description="the instructions a finding's witness thread ran "
                         "before the finding (docs/usage.md#airlean-explain)")

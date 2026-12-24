@@ -9,7 +9,7 @@ import AIRLean.Verdict.KernelIdentity
 import AIRLean.Verdict.Guards
 import AIRLean.Verdict.Seal
 import AIRLean.Hazard.HazardRules
-import AIRLean.Hazard.CmdOrderFastComplete
+import AIRLean.Hazard.CmdOrderKeys
 import AIRLean.IR.Parse
 import AIRLean.Overflow.Analyze
 import AIRLean.Overflow.RunNI

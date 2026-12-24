@@ -1,6 +1,6 @@
-import AIRLean.Hazard.CmdOrderFastComplete
+import AIRLean.Hazard.CmdOrderKeys
 import AIRLean.Hazard.HazardRules
-import AIRLean.Hazard.HazardPairs
+import AIRLean.Hazard.HazardPairsDefs
 import AIRLean.Hazard.HazardWhy
 
 /-!

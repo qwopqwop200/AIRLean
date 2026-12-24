@@ -1,6 +1,6 @@
 import AIRLean.Symb.Formula
 import AIRLean.Sem.Concrete
-import AIRLean.Sem.Monitor
+import AIRLean.Sem.MonitorCore
 
 /-!
 # Symbolic evaluation of one thread

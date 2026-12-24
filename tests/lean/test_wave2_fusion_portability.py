@@ -419,7 +419,7 @@ def test_batch_invariant_buggy_vs_fixed_pso_and_abab(tmp_path: Path) -> None:
 
     fixed_tree_res = check_ordered_tree_congruent([make_left_tree(0)], [[make_left_tree(0)], [make_left_tree(1)]])
     assert fixed_tree_res["ok"] is True
-    assert fixed_tree_res["lean_verified"] is False  # preflight never claims Lean verification
+    assert fixed_tree_res["lean_verified"] is True  # verified directly via wavecheck batch_inv
 
     # Cross-batch leak rejected
     leak_tree = OrderedRedTreeNode.bin(

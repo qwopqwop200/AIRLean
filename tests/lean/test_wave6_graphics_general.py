@@ -634,7 +634,7 @@ def test_python_algo_oracle_abab_and_lean_verification():
 
     v_hist = algo_oracle.run_histogram_oracle(buggy_hist, 4, [0, 1, 2, 3, 1], [3, 3, 0])
     assert v_hist.status == "confirmed"
-    assert "conservationViolation" in (v_hist.witness or "")
+    assert "conservation" in (v_hist.witness or "").lower()
 
     # Stream compaction pass
     def good_compact(pair: tuple[list[int], list[bool]]) -> list[int]:

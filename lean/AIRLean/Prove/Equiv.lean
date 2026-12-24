@@ -1,5 +1,4 @@
 import AIRLean.Prove.Goal
-import AIRLean.Prove.RelSim
 
 /-!
 # Bit-exact kernel equivalence checking (`proveEquiv`, V40b / Wave 2D)

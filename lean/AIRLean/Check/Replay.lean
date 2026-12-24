@@ -3,8 +3,8 @@ import AIRLean.IR.Parse
 import AIRLean.Sem.GroupEval
 import AIRLean.Check.Machine
 import AIRLean.Check.Race
-import AIRLean.Check.SyncRace
-import AIRLean.Sem.GroupAll
+import AIRLean.Check.SyncRaceDefs
+import AIRLean.Sem.GroupTableDefs
 import AIRLean.Check.GpuAddr
 import AIRLean.Sem.Mem
 import AIRLean.Sem.ApproxRules

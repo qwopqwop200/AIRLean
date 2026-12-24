@@ -1,7 +1,6 @@
 import AIRLean.Prove.RelSim
 import AIRLean.Prove.LoopSummary
-import AIRLean.Prove.SweepDisjoint
-import Lean.Data.Json
+import AIRLean.Prove.RelSimCheckDefs
 
 /-!
 # Arbitrary-`N` Parameterized Loop / Tile / Interchange / Ping-Pong Verifier (`Prove/RelSimCheck.lean`)
@@ -38,6 +37,7 @@ theorems in `Prove/RelSim.lean`, `Prove/LoopSummary.lean`, and `Prove/SweepDisjo
 * `checkParamNCert_sound` — end-to-end soundness: `checkParamNCert cert = true → ParamNSafe cert`
 -/
 
+
 namespace AIRLean.Prove.RelSimCheck
 
 open AIRLean.Prove.RelSim
@@ -47,13 +47,6 @@ open Lean (Json)
 
 /-! ## Concrete semiring selection (`SemiringKind`) -/
 
-/-- Verified algebraic semiring carriers supported by `ParamNCert`. -/
-inductive SemiringKind where
-  | rat
-  | int
-  | bv (width : Nat)
-  | tropMax
-  deriving BEq, DecidableEq, Repr, Inhabited
 
 /-- Carrier type for each `SemiringKind`. -/
 def SemiringKind.Carrier : SemiringKind → Type
@@ -62,6 +55,7 @@ def SemiringKind.Carrier : SemiringKind → Type
   | .bv w => BitVec w
   | .tropMax => Option Int
 
+
 /-- `LoopSummary.SemiringOps` for each `SemiringKind`. -/
 def SemiringKind.ops : (k : SemiringKind) → SemiringOps k.Carrier
   | .rat => ratSemiringOps
@@ -69,12 +63,14 @@ def SemiringKind.ops : (k : SemiringKind) → SemiringOps k.Carrier
   | .bv w => bvSemiringOps w
   | .tropMax => tropMaxSemiringOps
 
+
 /-- Verified `SemiringLaw` witness for every `SemiringKind`. -/
 theorem SemiringKind.law : (k : SemiringKind) → SemiringLaw k.ops
   | .rat => ratSemiringLaw
   | .int => intSemiringLaw
   | .bv w => bvSemiringLaw w
   | .tropMax => tropMaxSemiringLaw
+
 
 /-- Verified additive commutativity witness for every `SemiringKind`. -/
 theorem SemiringKind.add_comm : (k : SemiringKind) →
@@ -84,12 +80,9 @@ theorem SemiringKind.add_comm : (k : SemiringKind) →
   | .bv w => bvSemiring_add_comm w
   | .tropMax => tropMaxSemiring_add_comm
 
-/-- Structural validity check on `SemiringKind` (rejects degenerate 0-bit bitvectors). -/
-def SemiringKind.validB : SemiringKind → Bool
-  | .bv w => decide (0 < w)
-  | _ => true
 
 /-! ## Arbitrary-length list chunking & `k`-way unrolled + tail affine loop machine -/
+
 
 /-- Partition an arbitrary list `xs` into contiguous chunks of size `k` (with a trailing chunk of
 size `xs.length % k` when `k ∤ xs.length`). Total, zero `partial def`. -/
@@ -103,6 +96,7 @@ decreasing_by
   have hk : k ≠ 0 := by intro h; simp [h] at *
   simp only [List.length_drop, List.length_cons]
   omega
+
 
 /-- **Chunk reconstruction**: flattening `chunkList k xs` recovers `xs` identically for ALL lists
 `xs` (and thus ALL trip counts `n = xs.length`). -/
@@ -123,6 +117,7 @@ decreasing_by
   simp only [List.length_drop, List.length_cons]
   omega
 
+
 /-- `k`-way unrolled + scalar remainder tail transition step on `AffineLoopState`:
 * when `k ≤ s.pending.length` (and `0 < k`), consumes `k` steps in ONE transition via
   `applySummary ops (summarizeSteps ops (s.pending.take k)) s.acc`;
@@ -134,6 +129,7 @@ def unrolledAffineStep {α : Type} (ops : SemiringOps α) (k : Nat)
            acc := applySummary ops (summarizeSteps ops (s.pending.take k)) s.acc }
   else
     affineLoopStep ops s s'
+
 
 private theorem affineLoop_reachIter_take {α : Type} (ops : SemiringOps α) :
     ∀ (m : Nat) (steps : List (α × α)) (acc : α),
@@ -156,6 +152,7 @@ private theorem affineLoop_reachIter_take {α : Type} (ops : SemiringOps α) :
     refine ⟨⟨rest, ops.add (ops.mul st.1 acc) st.2⟩, hstep, ?_⟩
     simpa [List.take_succ_cons, List.drop_succ_cons, runAffineLoop] using
       affineLoop_reachIter_take ops m rest (ops.add (ops.mul st.1 acc) st.2) (by omega)
+
 
 /-- **Universal `∀ n : Nat` unroll+tail equivalence** directly proved via
 `RelSim.pairedLoop_unroll_with_tail`: for ANY `SemiringLaw ops`, ANY unroll factor `k > 0`, ANY
@@ -274,6 +271,7 @@ theorem unrolledAffine_equiv_all_n {α : Type} {ops : SemiringOps α} (law : Sem
   rw [hnilL, hnilR] at hAcc0
   exact ⟨l', r', hL, hR, hnilL, hnilR, hAcc0⟩
 
+
 /-- **Universal `RegionRefines` for `chunkList`**: lifts `RelSim.affineLoop_chunks_regionRefines`
 to any flat loop partitioned by `chunkList k` (for ALL trip counts `n = steps.length`). -/
 theorem affineLoop_chunkList_regionRefines {α : Type} {ops : SemiringOps α} (law : SemiringLaw ops)
@@ -286,7 +284,9 @@ theorem affineLoop_chunkList_regionRefines {α : Type} {ops : SemiringOps α} (l
   have hflat : (chunkList k steps).flatten = steps := chunkList_flatten k steps
   exact hbase (.flat steps x) (.tiled (chunkList k steps) x) ⟨chunkList k steps, x, by rw [hflat], rfl⟩
 
+
 /-! ## Parameterized bijections (`transposeBijection`, `tileOrderBijection`) -/
+
 
 /-- Exact 2D loop-interchange transpose bijection `Fin (rows * cols) ≃ Fin (rows * cols)` mapping
 row-major index `i * cols + j` to column-major index `j * rows + i` for ALL `rows, cols : Nat`. -/
@@ -359,6 +359,7 @@ def transposeBijection (rows cols : Nat) : IterBijection (rows * cols) where
     have hdm := Nat.div_add_mod k.val rows
     rw [Nat.mul_comm] at hdm
     exact hdm
+
 
 /-- Arbitrary-`N` strip-mine / tiled-lane bijection `Fin n ≃ Fin n` for ANY `n : Nat` and ANY
 `tileSize > 0` (including non-multiple trip counts `tileSize ∤ n`):
@@ -448,24 +449,9 @@ def tileOrderBijection (n tileSize : Nat) (hT : 0 < tileSize) : IterBijection n 
         exact hdm
       · rfl }
 
+
 /-! ## Parameterized-`N` certificate (`ParamNCert`), semantic contract (`ParamNSafe`), and checker -/
 
-/-- Self-contained, JSON-serializable certificate for arbitrary-`N` GPU loop optimizations. -/
-inductive ParamNCert where
-  /-- `factor`-way loop unrolling with scalar tail over a lawful semiring for ALL `n : Nat`. -/
-  | unroll (factor : Nat) (semiring : SemiringKind)
-  /-- 2D loop interchange over disjoint write footprints / commutative semiring reductions for ALL `n : Nat`. -/
-  | interchange (dimOuter dimInner : Nat) (semiring : SemiringKind := .int)
-      (writeSpans : List SpanItem := [])
-  /-- Strip-mining / tiling with tile size `tileSize` (+ remainder tail) for ALL `n : Nat`. -/
-  | tile (tileSize : Nat) (semiring : SemiringKind := .int)
-      (writeSpans : List SpanItem := [])
-  /-- 2-slot double-buffered ping-pong staged loop (`unroll2 = false`: 1-step parity; `true`:
-  2-phase even/odd unrolled + parity tail) for ALL `n : Nat`. -/
-  | pingPong (unroll2 : Bool) (slots : Nat := 2) (stageSpans : List SpanItem := [])
-  deriving BEq, DecidableEq, Repr
-
-instance : Inhabited ParamNCert := ⟨.pingPong false 2 []⟩
 
 /-- Disjoint-write rebasing commutativity over a declared list of memory byte spans
 (bridging `SweepDisjoint.allDisjointSweep` to `RelSim.sweepDisjoint_rebaseMem_comm`). -/
@@ -478,10 +464,12 @@ def SpansCommute (spans : List SpanItem) : Prop :=
       ∀ (base : (Nat × Nat) → B),
         rebaseMem f2 (rebaseMem f1 base) = rebaseMem f1 (rebaseMem f2 base)
 
+
 theorem spansCommute_of_allDisjointSweep {spans : List SpanItem}
     (h : allDisjointSweep spans = true) : SpansCommute spans :=
   fun _ _ _ h1 h2 hne hw _ _ hf1 hf2 base =>
     sweepDisjoint_rebaseMem_comm h h1 h2 hne hw hf1 hf2 base
+
 
 /-- Universal `∀ n : Nat` semantic soundness contract guaranteed by a verified `ParamNCert`. -/
 def ParamNSafe : ParamNCert → Prop
@@ -546,16 +534,7 @@ def ParamNSafe : ParamNCert → Prop
           (runPingPong loadTile consume init n).acc = runSequential loadTile consume init n)) ∧
     SpansCommute stageSpans
 
-/-- Pure executable Lean checker for an arbitrary-`N` `ParamNCert`. -/
-def checkParamNCert : ParamNCert → Bool
-  | .unroll factor sr =>
-    decide (0 < factor) && sr.validB
-  | .interchange dimOuter dimInner sr writeSpans =>
-    decide (0 < dimOuter) && decide (0 < dimInner) && sr.validB && allDisjointSweep writeSpans
-  | .tile tileSize sr writeSpans =>
-    decide (0 < tileSize) && sr.validB && allDisjointSweep writeSpans
-  | .pingPong _ slots stageSpans =>
-    decide (slots = 2) && allDisjointSweep stageSpans
+
 
 /-- **Headline soundness theorem (`checkParamNCert_sound`)**:
 if `checkParamNCert cert = true`, then `ParamNSafe cert` holds — universally for ALL `n : Nat` —
@@ -603,165 +582,8 @@ theorem checkParamNCert_sound {cert : ParamNCert} (hchk : checkParamNCert cert =
       exact ⟨pingPong_regionRefines loadTile consume,
         pingPong_parity_equiv loadTile consume⟩
 
+
 /-! ## JSON serialization & parsing (`ParamNCert.toJson`, `ParamNCert.ofJson?`) -/
 
-def semiringKindToJson : SemiringKind → Json
-  | .rat => Json.str "rat"
-  | .int => Json.str "int"
-  | .bv w => Json.str s!"bv{w}"
-  | .tropMax => Json.str "tropMax"
-
-private def jsonToNat? : Json → Except String Nat
-  | .num n =>
-    if n.exponent == 0 && n.mantissa ≥ 0 then .ok n.mantissa.toNat
-    else .error s!"expected non-negative integer, got {n}"
-  | other => .error s!"expected non-negative integer, got {other.compress}"
-
-def semiringKindOfJson? : Json → Except String SemiringKind
-  | .str "rat" => .ok .rat
-  | .str "int" => .ok .int
-  | .str "tropMax" | .str "tropical" | .str "maxPlus" => .ok .tropMax
-  | .str s =>
-    if s.startsWith "bv" then
-      let rest := (s.drop 2).toString
-      match rest.toNat? with
-      | some w => .ok (.bv w)
-      | none => .error s!"invalid bitvector semiring width: {s}"
-    else
-      .error s!"unknown semiring kind: {s}"
-  | j => do
-    let kind ← j.getObjValAs? String "kind"
-    match kind with
-    | "rat" => .ok .rat
-    | "int" => .ok .int
-    | "tropMax" => .ok .tropMax
-    | "bv" =>
-      let w ← j.getObjVal? "width" >>= jsonToNat?
-      .ok (.bv w)
-    | other => .error s!"unknown semiring kind: {other}"
-
-def spanItemToJson (s : SpanItem) : Json :=
-  Json.mkObj
-    [ ("alloc", Json.num s.alloc)
-    , ("lo", Json.num s.lo)
-    , ("hi", Json.num s.hi)
-    , ("owner", Json.num s.owner)
-    , ("isWrite", Json.bool s.isWrite)
-    ]
-
-def spanItemOfJson? (j : Json) : Except String SpanItem := do
-  let alloc ← j.getObjVal? "alloc" >>= jsonToNat?
-  let lo ← j.getObjVal? "lo" >>= jsonToNat?
-  let hi ← j.getObjVal? "hi" >>= jsonToNat?
-  let owner ← j.getObjVal? "owner" >>= jsonToNat?
-  let isWrite ← j.getObjValAs? Bool "isWrite"
-  .ok { alloc, lo, hi, owner, isWrite }
-
-private def parseSpanList : List Json → Except String (List SpanItem)
-  | [] => .ok []
-  | j :: rest => do
-    let hd ← spanItemOfJson? j
-    let tl ← parseSpanList rest
-    .ok (hd :: tl)
-
-private def optSpansField (j : Json) (key : String) : Except String (List SpanItem) :=
-  match j.getObjVal? key with
-  | .error _ => .ok []
-  | .ok .null => .ok []
-  | .ok (.arr arr) => parseSpanList arr.toList
-  | .ok other => .error s!"expected array for {key}, got {other.compress}"
-
-private def optSemiringField (j : Json) (key : String) (default : SemiringKind) :
-    Except String SemiringKind :=
-  match j.getObjVal? key with
-  | .error _ => .ok default
-  | .ok .null => .ok default
-  | .ok v => semiringKindOfJson? v
-
-private def optNatField (j : Json) (key : String) (default : Nat) : Except String Nat :=
-  match j.getObjVal? key with
-  | .error _ => .ok default
-  | .ok .null => .ok default
-  | .ok v => jsonToNat? v
-
-/-- Serialize a `ParamNCert` to canonical JSON. -/
-def ParamNCert.toJson : ParamNCert → Json
-  | .unroll factor sr =>
-    Json.mkObj
-      [ ("kind", Json.str "unroll")
-      , ("factor", Json.num factor)
-      , ("semiring", semiringKindToJson sr)
-      ]
-  | .interchange dimOuter dimInner sr writeSpans =>
-    Json.mkObj
-      [ ("kind", Json.str "interchange")
-      , ("dimOuter", Json.num dimOuter)
-      , ("dimInner", Json.num dimInner)
-      , ("semiring", semiringKindToJson sr)
-      , ("writeSpans", Json.arr (writeSpans.map spanItemToJson).toArray)
-      ]
-  | .tile tileSize sr writeSpans =>
-    Json.mkObj
-      [ ("kind", Json.str "tile")
-      , ("tileSize", Json.num tileSize)
-      , ("semiring", semiringKindToJson sr)
-      , ("writeSpans", Json.arr (writeSpans.map spanItemToJson).toArray)
-      ]
-  | .pingPong unroll2 slots stageSpans =>
-    Json.mkObj
-      [ ("kind", Json.str "pingPong")
-      , ("unroll2", Json.bool unroll2)
-      , ("slots", Json.num slots)
-      , ("stageSpans", Json.arr (stageSpans.map spanItemToJson).toArray)
-      ]
-
-/-- Parse a `ParamNCert` from JSON. -/
-def ParamNCert.ofJson? (j : Json) : Except String ParamNCert := do
-  let kind ← j.getObjValAs? String "kind"
-  match kind with
-  | "unroll" =>
-    let factor ← j.getObjVal? "factor" >>= jsonToNat?
-    let sr ← j.getObjVal? "semiring" >>= semiringKindOfJson?
-    .ok (.unroll factor sr)
-  | "interchange" =>
-    let dimOuter ← j.getObjVal? "dimOuter" >>= jsonToNat?
-    let dimInner ← j.getObjVal? "dimInner" >>= jsonToNat?
-    let sr ← optSemiringField j "semiring" .int
-    let writeSpans ← optSpansField j "writeSpans"
-    .ok (.interchange dimOuter dimInner sr writeSpans)
-  | "tile" =>
-    let tileSize ← j.getObjVal? "tileSize" >>= jsonToNat?
-    let sr ← optSemiringField j "semiring" .int
-    let writeSpans ← optSpansField j "writeSpans"
-    .ok (.tile tileSize sr writeSpans)
-  | "pingPong" | "ping-pong" =>
-    let unroll2 ← j.getObjValAs? Bool "unroll2"
-    let slots ← optNatField j "slots" 2
-    let stageSpans ← optSpansField j "stageSpans"
-    .ok (.pingPong unroll2 slots stageSpans)
-  | other => .error s!"unknown ParamNCert kind: {other}"
-
-/-- Parse a `ParamNCert` from a JSON string. -/
-def ParamNCert.parseJson? (s : String) : Except String ParamNCert :=
-  Json.parse s >>= ParamNCert.ofJson?
-
-/-- High-level JSON-in / JSON-out entry point for CLI integration (`proveCheck --param-n-cert`). -/
-def verifyParamNCertJson (j : Json) : Json :=
-  match ParamNCert.ofJson? j with
-  | .error err =>
-    Json.mkObj [("ok", Json.bool false), ("status", Json.str "invalid"), ("error", Json.str err)]
-  | .ok cert =>
-    let ok := checkParamNCert cert
-    let kindStr := match cert with
-      | .unroll _ _ => "unroll"
-      | .interchange _ _ _ _ => "interchange"
-      | .tile _ _ _ => "tile"
-      | .pingPong _ _ _ => "pingPong"
-    Json.mkObj
-      [ ("ok", Json.bool ok)
-      , ("status", Json.str (if ok then "proved" else "rejected"))
-      , ("kind", Json.str kindStr)
-      , ("universalN", Json.bool ok)
-      ]
 
 end AIRLean.Prove.RelSimCheck

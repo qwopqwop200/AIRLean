@@ -4,7 +4,7 @@ import AIRLean.IR.Kernel
 import AIRLean.Sem.Mem
 import AIRLean.Sem.Int
 import AIRLean.Sem.Float
-import AIRLean.Sem.Monitor
+import AIRLean.Sem.MonitorCore
 import AIRLean.Sem.FastDiv
 import AIRLean.Sem.Concrete
 import AIRLean.Sem.GroupEval
