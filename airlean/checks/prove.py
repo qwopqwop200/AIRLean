@@ -577,6 +577,121 @@ class SpecBuilder:
         self._tgmem: list[tuple[int, int]] = []
         self._requires: list[str] = []
         self._ensures: list[str] = []
+        self._properties: list[tuple[str, str]] = []
+
+    @staticmethod
+    def _trim_dims(dims: Sequence[int]) -> tuple[int, ...]:
+        out = [int(d) for d in dims]
+        while len(out) > 1 and out[-1] == 1:
+            out.pop()
+        return tuple(out)
+
+    @classmethod
+    def from_dispatch(
+        cls,
+        dispatch,
+        *,
+        name_map: dict[int, str] | None = None,
+        dtypes: dict[int, str] | None = None,
+    ) -> SpecBuilder:
+        """Construct a `SpecBuilder` directly from an `airlean.dispatch.Dispatch`."""
+        import math
+        import struct
+
+        spec_ty_bytes = {
+            "u8": 1, "i8": 1,
+            "u16": 2, "i16": 2, "f16": 2, "bf16": 2,
+            "u32": 4, "i32": 4, "f32": 4,
+            "u64": 8, "i64": 8,
+        }
+        int_fmt = {
+            "u8": "<B", "i8": "<b",
+            "u16": "<H", "i16": "<h",
+            "u32": "<I", "i32": "<i",
+            "u64": "<Q", "i64": "<q",
+        }
+        names = name_map or {}
+        tys = dtypes or {}
+
+        sb = cls(dispatch.kernel)
+        sb.grid(*cls._trim_dims(dispatch.threads_per_grid()))
+        sb.threadgroup(*cls._trim_dims(dispatch.threads_per_threadgroup))
+
+        seen_slots: set[int] = set()
+        for b in sorted(dispatch.buffers, key=lambda x: x.index):
+            slot = int(b.index)
+            seen_slots.add(slot)
+            name = names.get(slot, f"buf{slot}")
+            ty = tys.get(slot, "u8")
+            elem_bytes = spec_ty_bytes.get(ty)
+            if elem_bytes is None:
+                raise UsageError(f"SpecBuilder.from_dispatch: unknown dtype {ty!r} for buffer slot {slot}")
+            nbytes = b.logical_length if (b.logical_length is not None and 0 < b.logical_length <= b.length) else b.length
+            if nbytes <= 0 or nbytes % elem_bytes != 0:
+                raise UsageError(
+                    f"SpecBuilder.from_dispatch: buffer slot {slot} length {nbytes} is not a positive multiple "
+                    f"of {ty} ({elem_bytes} bytes)"
+                )
+            sb.buf(name, slot, ty, nbytes // elem_bytes)
+
+        for bb in sorted(getattr(dispatch, "bytes_args", ()) or (), key=lambda x: x.index):
+            slot = int(bb.index)
+            if slot in seen_slots:
+                continue
+            seen_slots.add(slot)
+            name = names.get(slot, f"buf{slot}")
+            ty = tys.get(slot, "u8")
+            elem_bytes = spec_ty_bytes.get(ty)
+            if elem_bytes is None:
+                raise UsageError(f"SpecBuilder.from_dispatch: unknown dtype {ty!r} for bytes slot {slot}")
+            raw = bytes(bb.data)
+            nbytes = len(raw)
+            if nbytes <= 0 or nbytes % elem_bytes != 0:
+                raise UsageError(
+                    f"SpecBuilder.from_dispatch: bytes slot {slot} length {nbytes} is not a positive multiple "
+                    f"of {ty} ({elem_bytes} bytes)"
+                )
+            count = nbytes // elem_bytes
+            fixed: object | None = None
+            if ty in int_fmt:
+                vals = [struct.unpack_from(int_fmt[ty], raw, i * elem_bytes)[0] for i in range(count)]
+                fixed = vals[0] if count == 1 else vals
+            elif ty in ("f32", "f16", "bf16"):
+                vals_f, _ = decode_buffer_hex(raw.hex(), ty, max_elems=count)
+                if len(vals_f) == count and all(math.isfinite(float(v)) for v in vals_f):
+                    fmt_vals = [repr(float(v)) for v in vals_f]
+                    fixed = fmt_vals[0] if count == 1 else fmt_vals
+            sb.buf(name, slot, ty, count, fixed=fixed)
+
+        for slot_k, nbytes in sorted((int(k), int(v)) for k, v in (dispatch.threadgroup_memory or {}).items()):
+            if nbytes > 0:
+                sb.tgmem(slot_k, nbytes)
+        return sb
+
+    @classmethod
+    def from_reference(
+        cls,
+        fn_source: str,
+        inputs: dict[str, tuple[int, str, int]],
+        *,
+        kernel: str,
+        grid,
+        threadgroup,
+        **kwargs,
+    ) -> SpecBuilder:
+        """Build a `SpecBuilder` by capturing a Python/NumPy/torch reference inside an isolated
+        subprocess (`airlean.checks.refcapture.capture_reference`) and cross-checking on concrete
+        random samples before returning."""
+        from airlean.checks.refcapture import capture_reference
+        res = capture_reference(
+            fn_source,
+            inputs,
+            kernel=kernel,
+            grid=grid,
+            threadgroup=threadgroup,
+            **kwargs,
+        )
+        return res.spec
 
     def grid(self, x: int, y: int | None = None, z: int | None = None) -> SpecBuilder:
         dims = [int(x)]
@@ -625,6 +740,16 @@ class SpecBuilder:
         self._ensures.append(expr.strip())
         return self
 
+    def property(self, buf: str, prop: str) -> SpecBuilder:
+        b = buf.strip()
+        p = prop.strip()
+        if not b or any(ch.isspace() for ch in b):
+            raise UsageError(f"SpecBuilder.property: invalid buffer name {buf!r}")
+        if not p:
+            raise UsageError("SpecBuilder.property: property text must be non-empty")
+        self._properties.append((b, p))
+        return self
+
     @staticmethod
     def _fmt_fixed(val: object) -> str:
         if isinstance(val, (list, tuple)):
@@ -651,6 +776,8 @@ class SpecBuilder:
             lines.append(f"require {req}")
         for ens in self._ensures:
             lines.append(f"ensure {ens}")
+        for buf, prop in self._properties:
+            lines.append(f"property {buf} {prop}")
         return "\n".join(lines) + "\n"
 
     def write(self, path: str | Path) -> Path:

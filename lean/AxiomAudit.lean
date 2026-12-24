@@ -1287,3 +1287,6 @@ end AxiomAudit
   AIRLean.Prove.RedundantBarrier.barrierRedundant_preserves_epoch_raceFree
   AIRLean.Prove.RedundantBarrier.barrierRedundant_preserves_epoch_final_unique
   AIRLean.Prove.RedundantBarrier.barrierRedundant_preserves_phases_raceFree
+  AIRLean.Verdict.StopReasons.StopReason.code_injective
+  AIRLean.Verdict.StopReasons.StopReason.ok_not_resourceLimit
+  AIRLean.Verdict.StopReasons.CheckStatus.toString_injective
