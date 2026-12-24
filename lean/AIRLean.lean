@@ -319,6 +319,7 @@ import AIRLean.Verdict.JsonLax
 import AIRLean.Verdict.KernelIdentity
 import AIRLean.Verdict.Lint
 import AIRLean.Verdict.Observed
+import AIRLean.Verdict.OptGate
 import AIRLean.Verdict.PatchAccept
 import AIRLean.Verdict.PrecisionLint
 import AIRLean.Verdict.ProfileMonotone

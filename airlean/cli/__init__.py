@@ -1617,6 +1617,11 @@ def _prove(a) -> int:
     return cmd_prove(a)
 
 
+def _verify_opt(a) -> int:
+    from airlean.checks.opt import cmd_verify_opt
+    return cmd_verify_opt(a)
+
+
 def cmd_osv_export(a) -> int:
     from airlean.report import osv
     recs = osv.to_osv_records()

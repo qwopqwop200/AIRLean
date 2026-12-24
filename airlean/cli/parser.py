@@ -958,6 +958,55 @@ def build_parser() -> argparse.ArgumentParser:
                     help="also write the result as JSON to FILE (or stdout when omitted or '-')")
     pv.set_defaults(fn=_cli()._prove)
 
+    vo = sub.add_parser("verify-opt", allow_abbrev=False,
+                        description="verify an optimized candidate Metal/AIR kernel against a baseline "
+                        "kernel for AI auto-optimization loops (Tier 0 lint -> Tier 1 Stage B safety -> "
+                        "Tier 2 concrete diff -> Tier 3 Lean formal equivalence proof); "
+                        "exit 0 accept, 1 reject, 3 unverified")
+    vo.add_argument("baseline", metavar="BASELINE.metal", help="baseline Metal source (or AIR .ll)")
+    vo.add_argument("candidate", metavar="CANDIDATE.metal", help="candidate optimized Metal source (or AIR .ll)")
+    vo.add_argument("--kernel", required=True, metavar="NAME", help="baseline kernel entry point name")
+    vo.add_argument("--kernel2", default=None, metavar="NAME",
+                    help="candidate kernel entry point name (defaults to --kernel)")
+    vo.add_argument("--grid", required=True, metavar="X[,Y[,Z]]", help="grid dimensions (threads)")
+    vo.add_argument("--threadgroup", required=True, metavar="X[,Y[,Z]]", help="threadgroup dimensions")
+    vo.add_argument("--buf", action="append", required=True, default=[], metavar="NAME=SHAPE:DTYPE[:FILL]",
+                    help="buffer binding specification (repeatable)")
+    vo.add_argument("--extra-shape", action="append", default=[], metavar="GRID/THREADGROUP",
+                    help="additional edge/tail launch shape to test in Tiers 1-2 (repeatable, e.g. 63/32)")
+    vo.add_argument("--uncompared", action="append", default=[], metavar="NAME",
+                    help="scratch buffer excluded from output comparison (repeatable)")
+    vo.add_argument("--spec", default=None, metavar="FILE",
+                    help="optional explicit .spec file (auto-generated from AIR buffer metadata when omitted)")
+    vo.add_argument("--mode", choices=("strict", "fast"), default="strict",
+                    help="strict (default, requires Lean proof for accept) or fast (returns unverified if unproved)")
+    vo.add_argument("--equiv-tier", choices=("bit-exact", "ideal-real"), default="bit-exact",
+                    help="equivalence tier: bit-exact (default) or opt-in ideal-real")
+    vo.add_argument("-D", "--define", action="append", dest="defines", default=[], metavar="NAME[=VAL]",
+                    help="preprocessor macro for baseline (and candidate unless --define2 is given)")
+    vo.add_argument("--define2", action="append", dest="defines2", default=None, metavar="NAME[=VAL]",
+                    help="preprocessor macro for candidate only (repeatable)")
+    vo.add_argument("--fc", action="append", dest="fcs", default=[], metavar="INDEX=TYPE:VAL",
+                    help="Metal function constant value (repeatable)")
+    vo.add_argument("--tgmem", action="append", default=[], metavar="INDEX=BYTES",
+                    help="threadgroup memory allocation size in bytes (repeatable)")
+    vo.add_argument("-I", "--include", action="append", dest="include_dirs", default=[], metavar="DIR",
+                    help="include directory for .metal compilation (repeatable)")
+    vo.add_argument("--no-fast-math", action="store_true", help="compile with -fno-fast-math")
+    vo.add_argument("--timeout", type=_pos_int, default=60, metavar="S", help="per-stage timeout in seconds (default 60)")
+    vo.add_argument("--samples", type=int, default=16, metavar="N", help="random pre-SAT samples (default 16)")
+    vo.add_argument("--seed", type=int, default=1, help="random seed (default 1)")
+    vo.add_argument("--max-unroll", type=int, default=None, metavar="K", help="symbolic loop unroll bound")
+    vo.add_argument("--reject-suspect", action="store_true", help="also reject on SUSPECT safety findings")
+    vo.add_argument("--reject-precision-risk", action="store_true", help="also reject on PrecisionLint risks")
+    vo.add_argument("--allow-noop", action="store_true", help="allow kernels with no output writes in prove spec")
+    vo.add_argument("--skip-prove", action="store_true", help="skip Tier 3 formal proof (useful with --mode fast)")
+    vo.add_argument("--atol", type=float, default=1e-4, help="abs tolerance for non-bit-exact concrete diff")
+    vo.add_argument("--rtol", type=float, default=1e-3, help="rel tolerance for non-bit-exact concrete diff")
+    vo.add_argument("--json", nargs="?", const="-", default=None, metavar="FILE",
+                    help="write structured JSON verdict to FILE (or stdout when omitted or '-')")
+    vo.set_defaults(fn=_cli()._verify_opt)
+
     ex = sub.add_parser("explain", allow_abbrev=False, description="the instructions a finding's witness thread ran "
                         "before the finding (docs/usage.md#airlean-explain)")
     ex.add_argument("input", help="a recording (REC.jsonl)")

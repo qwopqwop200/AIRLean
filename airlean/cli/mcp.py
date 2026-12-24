@@ -4,11 +4,11 @@ Implements JSON-RPC 2.0 over stdio using Python's standard library only. Support
 MCP newline-delimited JSON (NDJSON) and `Content-Length`-framed input, replying in whichever
 framing each request used.
 
-Security: strictly read/check-only. Exposes only nine diagnostic/checking tools (`doctor`,
-`kernel`, `analyze`, `explain`, `verify`, `prove`, `prove_equiv`, `capture_spec`, `check_report`)
-and never executes arbitrary shell commands or user programs (and `capture_spec` runs inside its
-existing isolated subprocess sandbox). Tool handlers execute with `sys.stdout` redirected so
-accidental `print()` calls in wrapped APIs can never corrupt the JSON-RPC stdio stream.
+Security: strictly read/check-only. Exposes only ten diagnostic/checking tools (`doctor`,
+`kernel`, `analyze`, `explain`, `verify`, `prove`, `prove_equiv`, `capture_spec`, `check_report`,
+`verify_opt`) and never executes arbitrary shell commands or user programs (and `capture_spec` runs
+inside its existing isolated subprocess sandbox). Tool handlers execute with `sys.stdout` redirected
+so accidental `print()` calls in wrapped APIs can never corrupt the JSON-RPC stdio stream.
 """
 from __future__ import annotations
 
@@ -490,6 +490,137 @@ TOOLS: list[dict[str, Any]] = [
                 },
             },
             "required": ["report_markdown"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "verify_opt",
+        "description": (
+            "Verify an optimized candidate Metal/AIR kernel against a baseline kernel for AI "
+            "auto-optimization loops (Lean static lint -> Stage B safety -> concrete differential -> "
+            "Lean proveCheck --equiv -> Lean OptGate verdict) with actionable repair feedback."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "baseline": {
+                    "type": "string",
+                    "description": "Baseline .metal/.ll file path or inline Metal/AIR source code.",
+                },
+                "candidate": {
+                    "type": "string",
+                    "description": "Candidate optimized .metal/.ll file path or inline Metal/AIR source code.",
+                },
+                "kernel": {
+                    "type": "string",
+                    "description": "Baseline Metal kernel entry point name.",
+                },
+                "kernel2": {
+                    "type": "string",
+                    "description": "Optional candidate kernel entry point name (defaults to kernel).",
+                },
+                "grid": {
+                    "description": "Grid dimensions (threads), e.g. 64, '64,1,1', or [64, 1, 1].",
+                    "oneOf": [
+                        {"type": "integer", "minimum": 1},
+                        {"type": "string"},
+                        {"type": "array", "items": {"type": "integer", "minimum": 1}, "minItems": 1, "maxItems": 3},
+                    ],
+                },
+                "threadgroup": {
+                    "description": "Threadgroup dimensions, e.g. 64, '64,1,1', or [64, 1, 1].",
+                    "oneOf": [
+                        {"type": "integer", "minimum": 1},
+                        {"type": "string"},
+                        {"type": "array", "items": {"type": "integer", "minimum": 1}, "minItems": 1, "maxItems": 3},
+                    ],
+                },
+                "buffers": {
+                    "description": "Buffer bindings as ['NAME=SHAPE:DTYPE[:FILL]', ...] or {'NAME': 'SHAPE:DTYPE[:FILL]'}.",
+                    "oneOf": [
+                        {"type": "array", "items": {"type": "string"}},
+                        {"type": "object", "additionalProperties": {"type": "string"}},
+                    ],
+                },
+                "mode": {
+                    "type": "string",
+                    "enum": ["strict", "fast"],
+                    "description": "Gate policy: 'strict' (default, requires Lean proof) or 'fast'.",
+                    "default": "strict",
+                },
+                "equiv_tier": {
+                    "type": "string",
+                    "enum": ["bit-exact", "ideal-real"],
+                    "description": "Equivalence tier: 'bit-exact' (default) or opt-in 'ideal-real'.",
+                    "default": "bit-exact",
+                },
+                "spec": {
+                    "type": "string",
+                    "description": "Optional .spec file path or inline spec text (auto-generated when omitted).",
+                },
+                "extra_shapes": {
+                    "type": "array",
+                    "items": {
+                        "type": "array",
+                        "minItems": 2,
+                        "maxItems": 2,
+                    },
+                    "description": "Optional list of [grid, threadgroup] edge/tail shapes to check in Tiers 1-2.",
+                },
+                "uncompared": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Optional scratch buffer names excluded from comparison.",
+                },
+                "defines": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Optional preprocessor macro definitions for baseline (and candidate).",
+                },
+                "defines2": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Optional preprocessor macro definitions for candidate only.",
+                },
+                "timeout": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "Per-stage timeout in seconds (default 60).",
+                    "default": 60,
+                },
+                "samples": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Random concrete samples before SAT solving (default 16).",
+                    "default": 16,
+                },
+                "seed": {
+                    "type": "integer",
+                    "description": "Random seed (default 1).",
+                    "default": 1,
+                },
+                "max_unroll": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "Optional symbolic loop unroll bound.",
+                },
+                "reject_suspect": {
+                    "type": "boolean",
+                    "description": "Also reject on SUSPECT safety findings.",
+                    "default": False,
+                },
+                "reject_precision_risk": {
+                    "type": "boolean",
+                    "description": "Also reject on PrecisionLint risks.",
+                    "default": False,
+                },
+                "skip_prove": {
+                    "type": "boolean",
+                    "description": "Skip Tier 3 formal proof (for fast pre-filtering with mode='fast').",
+                    "default": False,
+                },
+            },
+            "required": ["baseline", "candidate", "kernel", "grid", "threadgroup", "buffers"],
             "additionalProperties": False,
         },
     },
@@ -1117,6 +1248,62 @@ def _tool_check_report(args: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _tool_verify_opt(args: dict[str, Any]) -> dict[str, Any]:
+    from airlean.checks import opt as opt_mod
+
+    baseline = _req_str(args, "baseline")
+    candidate = _req_str(args, "candidate")
+    kernel = _req_str(args, "kernel")
+    kernel2 = _opt_str(args, "kernel2")
+    if "grid" not in args or "threadgroup" not in args or "buffers" not in args:
+        raise UsageError("missing required argument: 'grid', 'threadgroup', and 'buffers' are required")
+    grid = args["grid"]
+    threadgroup = args["threadgroup"]
+    buffers = args["buffers"]
+    mode = _opt_str(args, "mode") or "strict"
+    equiv_tier = _opt_str(args, "equiv_tier") or "bit-exact"
+    spec = _opt_str(args, "spec")
+    extra_raw = args.get("extra_shapes") or []
+    if not isinstance(extra_raw, list):
+        raise UsageError("'extra_shapes' must be a list of [grid, threadgroup] pairs")
+    extra_shapes = [(pair[0], pair[1]) for pair in extra_raw]
+    uncompared = _opt_str_list(args, "uncompared") or ()
+    defines = _opt_str_list(args, "defines")
+    defines2 = _opt_str_list(args, "defines2")
+    timeout = _opt_int(args, "timeout", 60, min_value=1)
+    samples = _opt_int(args, "samples", 16, min_value=0)
+    seed = _opt_int(args, "seed", 1)
+    max_unroll = _opt_int(args, "max_unroll", None, min_value=1)
+    reject_suspect = _opt_bool(args, "reject_suspect", False)
+    reject_precision_risk = _opt_bool(args, "reject_precision_risk", False)
+    skip_prove = _opt_bool(args, "skip_prove", False)
+
+    res = opt_mod.verify_opt(
+        baseline,
+        candidate,
+        kernel=kernel,
+        kernel2=kernel2,
+        grid=grid,
+        threadgroup=threadgroup,
+        buffers=buffers,
+        spec=spec,
+        mode=mode,
+        equiv_tier=equiv_tier,
+        extra_shapes=extra_shapes,
+        uncompared=uncompared,
+        defines=defines,
+        defines2=defines2,
+        timeout=60 if timeout is None else timeout,
+        samples=16 if samples is None else samples,
+        seed=1 if seed is None else seed,
+        max_unroll=max_unroll,
+        reject_suspect=reject_suspect,
+        reject_precision_risk=reject_precision_risk,
+        skip_prove=skip_prove,
+    )
+    return res.to_dict()
+
+
 _TOOL_HANDLERS = {
     "doctor": _tool_doctor,
     "kernel": _tool_kernel,
@@ -1127,6 +1314,7 @@ _TOOL_HANDLERS = {
     "prove_equiv": _tool_prove_equiv,
     "capture_spec": _tool_capture_spec,
     "check_report": _tool_check_report,
+    "verify_opt": _tool_verify_opt,
 }
 
 
