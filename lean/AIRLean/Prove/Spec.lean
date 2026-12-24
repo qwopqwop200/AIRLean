@@ -89,6 +89,15 @@ structure Cond where
   text : String
   deriving Inhabited
 
+/-- A declared buffer-level data property (range bounds, injectivity, row-wise injectivity,
+or paged KV-cache mixed-radix layout). -/
+inductive BufProp where
+  | range (lo hi : Nat)
+  | injective
+  | injectiveWithinRows (rowElems distinctElems : Nat)
+  | pagedDigits (slotsPerPage elemBytes pageStride : Nat)
+  deriving BEq, Repr, Inhabited, DecidableEq
+
 structure Spec where
   kernel : String := ""
   grid : Dim3 := ⟨1, 1, 1⟩
@@ -98,6 +107,7 @@ structure Spec where
   consts : List (String × Ex) := []
   requires : Array Cond := #[]
   ensures : Array Cond := #[]
+  properties : Array (String × BufProp) := #[]
   deriving Inhabited
 
 /-! ## Parser -/
@@ -341,6 +351,102 @@ private def pCondAux (fuel : Nat) : P (List (String × Ex × Ex) × Ex) := do
 def pCond : P (List (String × Ex × Ex) × Ex) := do
   pCondAux ((← get).length + 1)
 
+private def isValidBufName (s : String) : Bool :=
+  match s.toList with
+  | [] => false
+  | c :: cs => (c.isAlpha || c == '_') && cs.all fun d => d.isAlphanum || d == '_'
+
+def parseProperty (ws : List String) : Except String (String × BufProp) := do
+  match ws with
+  | buf :: kind :: args =>
+    unless isValidBufName buf do
+      throw s!"property: invalid buffer name '{buf}'"
+    match kind, args with
+    | "injective", [] => pure (buf, .injective)
+    | "range", [loS, hiS] =>
+      let some lo := loS.toNat? | throw s!"property {buf} range: bad lower bound '{loS}'"
+      let some hi := hiS.toNat? | throw s!"property {buf} range: bad upper bound '{hiS}'"
+      unless lo ≤ hi do throw s!"property {buf} range: lower bound {lo} > upper bound {hi}"
+      pure (buf, .range lo hi)
+    | "injective_within_rows", [rS, dS] =>
+      let some rowElems := rS.toNat? | throw s!"property {buf} injective_within_rows: bad row size '{rS}'"
+      let some distinctElems := dS.toNat? | throw s!"property {buf} injective_within_rows: bad distinct count '{dS}'"
+      unless rowElems > 0 do throw s!"property {buf} injective_within_rows: row size must be > 0"
+      unless distinctElems > 0 && distinctElems ≤ rowElems do
+        throw s!"property {buf} injective_within_rows: distinct count {distinctElems} must be in 1..{rowElems}"
+      pure (buf, .injectiveWithinRows rowElems distinctElems)
+    | "paged_digits", [sS, eS, pS] =>
+      let some slotsPerPage := sS.toNat? | throw s!"property {buf} paged_digits: bad slots_per_page '{sS}'"
+      let some elemBytes := eS.toNat? | throw s!"property {buf} paged_digits: bad elem_bytes '{eS}'"
+      let some pageStride := pS.toNat? | throw s!"property {buf} paged_digits: bad page_stride '{pS}'"
+      unless slotsPerPage > 0 do throw s!"property {buf} paged_digits: slots_per_page must be > 0"
+      unless elemBytes > 0 do throw s!"property {buf} paged_digits: elem_bytes must be > 0"
+      unless slotsPerPage * elemBytes ≤ pageStride do
+        throw s!"property {buf} paged_digits: slots_per_page * elem_bytes ({slotsPerPage * elemBytes}) > page_stride ({pageStride})"
+      pure (buf, .pagedDigits slotsPerPage elemBytes pageStride)
+    | _, _ =>
+      throw s!"bad property '{kind}': expected injective | range LO HI | injective_within_rows R D | paged_digits S E P"
+  | _ =>
+    throw "property BUF (injective | range LO HI | injective_within_rows R D | paged_digits S E P)"
+
+def parseLine (s : Spec) (line : String) : Except String Spec := do
+  let words := (line.splitOn " ").filter (· ≠ "")
+  let rest := (line.drop (words.headD "").length).trimAscii.toString
+  match words with
+  | ["kernel", k] => pure { s with kernel := k }
+  | "grid" :: ws => pure { s with grid := ← parseDim ws }
+  | "threadgroup" :: ws => pure { s with tg := ← parseDim ws }
+  | ["threadgroup_memory", i, b] =>
+    match i.toNat?, b.toNat? with
+    | some i, some b => do
+      if s.tgmem.any (·.1 == i) then
+        throw s!"threadgroup_memory index {i} given twice"
+      pure { s with tgmem := s.tgmem.push (i, b) }
+    | _, _ => throw "threadgroup_memory INDEX BYTES"
+  | "buffer" :: slot :: name :: tyw :: more =>
+    let some slot := slot.toNat? | throw "buffer INDEX NAME TYPE[COUNT]"
+    let (tn, count) ← match tyw.splitOn "[" with
+      | [t] => pure (t, 1)
+      | [t, c] => do
+        unless c.endsWith "]" do throw "bad buffer type"
+        match (c.dropEnd 1).toString.toNat? with
+        | some c => if c > 0 then pure (t, c) else throw "empty buffer"
+        | none => throw "bad element count"
+      | _ => throw "bad buffer type"
+    let some ty := STy.parse tn | throw s!"unknown element type {tn}"
+    let fixed ← match more with
+      | [] => pure none
+      | "=" :: _ =>
+        let vtext := ((line.splitOn "=").drop 1 |> "=".intercalate)
+        let toks ← tokenize vtext
+        let vs ← runP (do
+          let mut xs := [← pExpr]
+          repeat
+            match ← peek with
+            | some (.sym ",") => advance; xs := xs ++ [← pExpr]
+            | _ => break
+          pure xs) toks
+        unless vs.length == count do throw s!"{vs.length} values for {count} elements"
+        pure (some vs)
+      | _ => throw "expected '= values'"
+    if s.bufs.any (fun b => b.name == name || b.slot == slot) then
+      throw s!"buffer {name} or index {slot} given twice"
+    pure { s with bufs := s.bufs.push { slot, name, ty, count, fixed } }
+  | "const" :: name :: "=" :: _ =>
+    let e ← runP pExpr (← tokenize ((line.splitOn "=").drop 1 |> "=".intercalate))
+    pure { s with consts := s.consts ++ [(name, e)] }
+  | "require" :: _ =>
+    let (loops, body) ← runP pCond (← tokenize rest)
+    pure { s with requires := s.requires.push { loops, body, text := rest } }
+  | "ensure" :: _ =>
+    let (loops, body) ← runP pCond (← tokenize rest)
+    pure { s with ensures := s.ensures.push { loops, body, text := rest } }
+  | "property" :: ws =>
+    let prop ← parseProperty ws
+    pure { s with properties := s.properties.push prop }
+  | w :: _ => throw s!"unknown statement {w}"
+  | [] => pure s
+
 def parseSpec (text : String) : Except String Spec := do
   let mut s : Spec := {}
   let mut n := 0
@@ -348,66 +454,14 @@ def parseSpec (text : String) : Except String Spec := do
     n := n + 1
     let line := ((raw.splitOn "#").headD "").trimAscii.toString
     if line.isEmpty then continue
-    let words := (line.splitOn " ").filter (· ≠ "")
-    let rest := (line.drop (words.headD "").length).trimAscii.toString
     let ctx (e : String) : String := s!"line {n}: {e}"
-    let r : Except String Spec := do
-      match words with
-      | ["kernel", k] => pure { s with kernel := k }
-      | "grid" :: ws => pure { s with grid := ← parseDim ws }
-      | "threadgroup" :: ws => pure { s with tg := ← parseDim ws }
-      | ["threadgroup_memory", i, b] =>
-        match i.toNat?, b.toNat? with
-        | some i, some b => do
-          if s.tgmem.any (·.1 == i) then
-            throw s!"threadgroup_memory index {i} given twice"
-          pure { s with tgmem := s.tgmem.push (i, b) }
-        | _, _ => throw "threadgroup_memory INDEX BYTES"
-      | "buffer" :: slot :: name :: tyw :: more =>
-        let some slot := slot.toNat? | throw "buffer INDEX NAME TYPE[COUNT]"
-        let (tn, count) ← match tyw.splitOn "[" with
-          | [t] => pure (t, 1)
-          | [t, c] => do
-            unless c.endsWith "]" do throw "bad buffer type"
-            match (c.dropEnd 1).toString.toNat? with
-            | some c => if c > 0 then pure (t, c) else throw "empty buffer"
-            | none => throw "bad element count"
-          | _ => throw "bad buffer type"
-        let some ty := STy.parse tn | throw s!"unknown element type {tn}"
-        let fixed ← match more with
-          | [] => pure none
-          | "=" :: _ =>
-            let vtext := ((line.splitOn "=").drop 1 |> "=".intercalate)
-            let toks ← tokenize vtext
-            let vs ← runP (do
-              let mut xs := [← pExpr]
-              repeat
-                match ← peek with
-                | some (.sym ",") => advance; xs := xs ++ [← pExpr]
-                | _ => break
-              pure xs) toks
-            unless vs.length == count do throw s!"{vs.length} values for {count} elements"
-            pure (some vs)
-          | _ => throw "expected '= values'"
-        if s.bufs.any (fun b => b.name == name || b.slot == slot) then
-          throw s!"buffer {name} or index {slot} given twice"
-        pure { s with bufs := s.bufs.push { slot, name, ty, count, fixed } }
-      | "const" :: name :: "=" :: _ =>
-        let e ← runP pExpr (← tokenize ((line.splitOn "=").drop 1 |> "=".intercalate))
-        pure { s with consts := s.consts ++ [(name, e)] }
-      | "require" :: _ =>
-        let (loops, body) ← runP pCond (← tokenize rest)
-        pure { s with requires := s.requires.push { loops, body, text := rest } }
-      | "ensure" :: _ =>
-        let (loops, body) ← runP pCond (← tokenize rest)
-        pure { s with ensures := s.ensures.push { loops, body, text := rest } }
-      | w :: _ => throw s!"unknown statement {w}"
-      | [] => pure s
-    match r with
+    match parseLine s line with
     | .ok s' => s := s'
     | .error e => throw (ctx e)
   if s.kernel.isEmpty then throw "no kernel line"
   pure s
+
+abbrev Spec.parse := parseSpec
 
 /-! ## Meaning -/
 
