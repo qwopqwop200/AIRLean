@@ -2,6 +2,7 @@ import Lean.Data.Json
 import AIRLean.Verdict.JsonLax
 import AIRLean.Verdict.ReportLint
 import AIRLean.Verdict.DiffCheck
+import Cmd.WaveCheck
 
 /-!
 # Pure Lean 4 Native CLI Dispatcher (`AIRLean.Cmd.NativeCli`)
@@ -32,7 +33,9 @@ private def usageText : String :=
     "  report-lint <findings.json> <report.md>",
     "  verify-receipt <receipt.json>",
     "  diff <old.json> <new.json> [--fail-on-coverage-drop] [--fail-on <t1,t2>] [--include-suppressed]",
-    "  metal-info [--host-bin <path>]"
+    "  metal-info [--host-bin <path>]",
+    "  metallib-audit <file.metallib>",
+    "  wavecheck <op> <json-file>"
   ]
 
 private def readJsonFile (path : String) : IO (Except String Json) := do
@@ -218,6 +221,36 @@ private def runMetalInfo (explicitBin? : Option String) : IO UInt32 := do
       ])
       pure 1
 
+private def runMetallibAudit (path : String) : IO UInt32 := do
+  let res ← AIRLean.Cmd.WaveCheck.auditMetallibPath path
+  emitJson res
+  match res.getObjVal? "ok" with
+  | .ok (.bool true) => pure 0
+  | _ => pure 1
+
+private def attachOp (op : String) (j : Json) : Json :=
+  match j with
+  | .obj kv => .obj (kv.insert "op" (.str op))
+  | _ => Json.mkObj [("op", .str op)]
+
+private def runWavecheckOneShot (op : String) (jsonPath? : Option String) : IO UInt32 := do
+  let req? : Except String Json ← match jsonPath? with
+    | none => pure (.ok (Json.mkObj [("op", .str op)]))
+    | some p => do
+      match ← readJsonFile p with
+      | .error e => pure (.error e)
+      | .ok j => pure (.ok (attachOp op j))
+  match req? with
+  | .error e =>
+    emitJson (Json.mkObj [("ok", .bool false), ("error", .str e)])
+    pure 2
+  | .ok req =>
+    let res ← AIRLean.Cmd.WaveCheck.answerIO req
+    emitJson res
+    match res.getObjVal? "error" with
+    | .ok _ => pure 1
+    | .error _ => pure 0
+
 /-- Main entrypoint for the pure Lean 4 native CLI dispatcher. -/
 def main (args : List String) : IO UInt32 := do
   match args with
@@ -245,6 +278,18 @@ def main (args : List String) : IO UInt32 := do
     runMetalInfo (some hostBin)
   | "metal-info" :: _ =>
     IO.eprintln "usage: nativecli metal-info [--host-bin <path>]"
+    pure 2
+  | ["metallib-audit", path] =>
+    runMetallibAudit path
+  | "metallib-audit" :: _ =>
+    IO.eprintln "usage: nativecli metallib-audit <file.metallib>"
+    pure 2
+  | ["wavecheck", op] =>
+    runWavecheckOneShot op none
+  | ["wavecheck", op, jsonPath] =>
+    runWavecheckOneShot op (some jsonPath)
+  | "wavecheck" :: _ =>
+    IO.eprintln "usage: nativecli wavecheck <op> <json-file>"
     pure 2
   | _ =>
     IO.eprintln usageText

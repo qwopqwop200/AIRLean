@@ -70,6 +70,7 @@ EXES = {
     "leaneval": "stage B, stage D's reference run, the inter-dispatch access sets; the "
                 "nan-origin --instr and --precision searches",
     "proveCheck": "airlean prove",
+    "wavecheck": "Wave 1-9 compiled Lean decision, audit, reduction, and litmus RPCs",
 }
 
 PROD_BIN = "airlean-bin"

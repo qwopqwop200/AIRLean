@@ -119,9 +119,12 @@ def allowed (c : Claim) : List (String × String) :=
   | "fuzz" => [("fuzzcheck", "fuzz"), ("verdictcheck", "observed")]
   | "overflow" => [("overflowcheck", "overflow")]
   | "prove" => [("proveCheck", "prove")]
+  | "wavecheck" => [("wavecheck", "wavecheck")]
+  | "opt_gate" => [("verdictcheck", "opt_gate")]
+  | "litmus_gate" => [("verdictcheck", "litmus_gate"), ("wavecheck", "litmus_gate")]
   | "observed" | "gpu-error" | "worker-crash" | "metamorphic" | "boundary-rows"
   | "large-stride" | "large-tensor" | "ggml" | "harness" | "call-order"
-  | "random-invariant" | "ggml-exact" | "fused-dag" => [("verdictcheck", "observed")]
+  | "random-invariant" | "ggml-exact" | "fused-dag" | "cross-framework" => [("verdictcheck", "observed")]
   | _ => []
 
 /-- Trace-level or non-kernel sources whose decider may legitimately omit a single kernel name. -/
@@ -129,7 +132,8 @@ def kernelOptional (source : String) : Bool :=
   ["api-lifetime", "api-concurrent", "hazard", "hazard-launch", "hazard-gpu-error",
    "hazard-host", "hazard-unwritten", "fuzz", "observed", "gpu-error", "worker-crash",
    "metamorphic", "boundary-rows", "large-stride", "large-tensor", "ggml", "harness",
-   "call-order", "random-invariant", "ggml-exact", "fused-dag"].contains source
+   "call-order", "random-invariant", "ggml-exact", "fused-dag", "cross-framework",
+   "wavecheck", "opt_gate", "litmus_gate"].contains source
 
 /-- Deciders/sources that always know an AIR line and must never wildcard-match `line = none`. -/
 def lineRequired (decider source : String) : Bool :=

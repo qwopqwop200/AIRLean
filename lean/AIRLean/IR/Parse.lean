@@ -900,6 +900,42 @@ def instr (res : Option String) : P Instr := do
     | _ => res
   pure { res, ty := t, op := o, flags := fl, md, line }
 
+/-- Match the exact empty volatile inline-asm compiler barrier
+`[tail|musttail|notail] call void asm sideeffect "", ""() [attrs] [, !md ...]`
+emitted by Naga/wgpu and Tint WebGPU Metal AIR to prevent bounds-check hoisting.
+Returns `none` on any other instruction so non-empty inline asm still fails closed
+with `"inline asm is not supported"`. -/
+def emptyAsmBarrier? : P (Option Instr) := do
+  let s0 ← get
+  let line := s0.line
+  let mut k := s0.i
+  let t0 := s0.toks.getD k ""
+  if t0 == "tail" || t0 == "musttail" || t0 == "notail" then
+    k := k + 1
+  if s0.toks.getD k "" == "call"
+      && s0.toks.getD (k + 1) "" == "void"
+      && s0.toks.getD (k + 2) "" == "asm"
+      && s0.toks.getD (k + 3) "" == "sideeffect"
+      && s0.toks.getD (k + 4) "" == "\"\""
+      && s0.toks.getD (k + 5) "" == ","
+      && s0.toks.getD (k + 6) "" == "\"\""
+      && s0.toks.getD (k + 7) "" == "("
+      && s0.toks.getD (k + 8) "" == ")" then
+    set { s0 with i := k + 9 }
+    let fattrs ← attrs
+    if (← peek) == "[" then err "call operand bundles are not supported"
+    let (_, md) ← mdTail "call" false
+    pure (some {
+      res := none,
+      ty := .void,
+      op := .call "llvm.dbg.asm_barrier" (.func .void [] false) [] fattrs,
+      flags := [],
+      md,
+      line
+    })
+  else
+    pure none
+
 /-- A whole instruction line (`_parse_instr_toks`). -/
 def instrLine : P Instr := do
   let s ← get
@@ -909,7 +945,9 @@ def instrLine : P Instr := do
     let res ← nameTok r
     skip 2
     instr (some res)
-  else instr none
+  else
+    if let some ins ← emptyAsmBarrier? then pure ins
+    else instr none
 
 /-! ## Top-level entities -/
 

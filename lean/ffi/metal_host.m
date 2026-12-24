@@ -15,13 +15,19 @@
  *   airlean-metal-host --info
  *   airlean-metal-host --run <file.metallib> --kernel <name> --grid <N|WxHxD> --tg <T|TxTyTz>
  *                      [--buffers <K>] [--buf-bytes <B>]
+ *   airlean-metal-host --record <out-dir> [--dylib <path>] -- <cmd> [args...]
  */
 
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
+#include <crt_externs.h>
+#include <errno.h>
+#include <spawn.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 static void print_json(NSDictionary *dict) {
     NSError *err = nil;
@@ -237,12 +243,171 @@ static int cmd_run(const char *libPath, const char *kernelName,
     return completed ? 0 : 1;
 }
 
+static NSString *resolve_interpose_dylib(const char *explicitPath) {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    if (explicitPath && *explicitPath) {
+        NSString *p = [NSString stringWithUTF8String:explicitPath];
+        if ([fm isReadableFileAtPath:p]) {
+            return p;
+        }
+        return nil;
+    }
+    NSArray<NSString *> *candidates = @[
+        @"out/recorder/libairlean_interpose.dylib",
+        @"airlean/record/libairlean_interpose.dylib",
+        @"out/cache/record/libmtlrec.dylib",
+        @"../out/recorder/libairlean_interpose.dylib",
+        @"../airlean/record/libairlean_interpose.dylib",
+    ];
+    for (NSString *cand in candidates) {
+        if ([fm isReadableFileAtPath:cand]) {
+            return cand;
+        }
+    }
+    return nil;
+}
+
+static int cmd_record(const char *outDir, const char *dylibOpt,
+                      int cmdArgc, const char *cmdArgv[]) {
+    if (!outDir || !*outDir || cmdArgc <= 0 || !cmdArgv || !cmdArgv[0] || !*cmdArgv[0]) {
+        print_json(@{
+            @"ok": @NO,
+            @"error": @"--record requires <out-dir> and -- <cmd> [args...]",
+        });
+        return 2;
+    }
+
+    NSString *outDirStr = [NSString stringWithUTF8String:outDir];
+    NSString *dylibPath = resolve_interpose_dylib(dylibOpt);
+    if (!dylibPath) {
+        NSString *msg = dylibOpt
+            ? [NSString stringWithFormat:@"interpose dylib not found: %s", dylibOpt]
+            : @"interpose dylib not found in default paths (out/recorder/libairlean_interpose.dylib, airlean/record/libairlean_interpose.dylib); pass --dylib <path>";
+        print_json(@{
+            @"ok": @NO,
+            @"out_dir": outDirStr,
+            @"error": msg,
+        });
+        return 1;
+    }
+
+    // Ensure parent directory exists for MTLREC_OUT without colliding if outDir is a file path.
+    NSString *parentDir = [outDirStr stringByDeletingLastPathComponent];
+    if (parentDir.length > 0 && ![parentDir isEqualToString:@"."]) {
+        [[NSFileManager defaultManager] createDirectoryAtPath:parentDir
+                                  withIntermediateDirectories:YES
+                                                   attributes:nil
+                                                        error:nil];
+    }
+
+    // Build child environment with DYLD_INSERT_LIBRARIES and MTLREC_OUT=<out-dir>.
+    NSMutableArray<NSString *> *envList = [NSMutableArray array];
+    NSString *existingInsert = nil;
+    char **env = *_NSGetEnviron();
+    if (env) {
+        for (char **ep = env; *ep; ep++) {
+            NSString *entry = [NSString stringWithUTF8String:*ep];
+            if (!entry) {
+                continue;
+            }
+            if ([entry hasPrefix:@"DYLD_INSERT_LIBRARIES="]) {
+                existingInsert = [entry substringFromIndex:[@"DYLD_INSERT_LIBRARIES=" length]];
+                continue;
+            }
+            if ([entry hasPrefix:@"MTLREC_OUT="]) {
+                continue;
+            }
+            [envList addObject:entry];
+        }
+    }
+
+    NSString *insertVal = (existingInsert && existingInsert.length > 0)
+        ? [NSString stringWithFormat:@"%@:%@", dylibPath, existingInsert]
+        : dylibPath;
+    [envList addObject:[NSString stringWithFormat:@"DYLD_INSERT_LIBRARIES=%@", insertVal]];
+    [envList addObject:[NSString stringWithFormat:@"MTLREC_OUT=%@", outDirStr]];
+
+    size_t nArg = (size_t)cmdArgc;
+    size_t nEnv = (size_t)envList.count;
+    char **spawnArgv = (char **)calloc(nArg + 1, sizeof(char *));
+    char **spawnEnvp = (char **)calloc(nEnv + 1, sizeof(char *));
+    if (!spawnArgv || !spawnEnvp) {
+        free(spawnArgv);
+        free(spawnEnvp);
+        print_json(@{
+            @"ok": @NO,
+            @"out_dir": outDirStr,
+            @"error": @"out of memory preparing posix_spawn arguments",
+        });
+        return 1;
+    }
+
+    for (size_t i = 0; i < nArg; i++) {
+        spawnArgv[i] = strdup(cmdArgv[i]);
+    }
+    for (size_t i = 0; i < nEnv; i++) {
+        spawnEnvp[i] = strdup(envList[i].UTF8String);
+    }
+
+    pid_t pid = 0;
+    int rc = posix_spawnp(&pid, spawnArgv[0], NULL, NULL, spawnArgv, spawnEnvp);
+
+    for (size_t i = 0; i < nArg; i++) free(spawnArgv[i]);
+    for (size_t i = 0; i < nEnv; i++) free(spawnEnvp[i]);
+    free(spawnArgv);
+    free(spawnEnvp);
+
+    if (rc != 0) {
+        print_json(@{
+            @"ok": @NO,
+            @"out_dir": outDirStr,
+            @"dylib": dylibPath,
+            @"error": [NSString stringWithFormat:@"posix_spawnp failed: %s", strerror(rc)],
+        });
+        return 1;
+    }
+
+    int status = 0;
+    pid_t w = -1;
+    do {
+        w = waitpid(pid, &status, 0);
+    } while (w < 0 && errno == EINTR);
+
+    if (w < 0) {
+        print_json(@{
+            @"ok": @NO,
+            @"out_dir": outDirStr,
+            @"dylib": dylibPath,
+            @"error": [NSString stringWithFormat:@"waitpid failed: %s", strerror(errno)],
+        });
+        return 1;
+    }
+
+    int exitCode = 0;
+    NSMutableDictionary *res = [@{
+        @"ok": @YES,
+        @"out_dir": outDirStr,
+        @"dylib": dylibPath,
+    } mutableCopy];
+    if (WIFEXITED(status)) {
+        exitCode = WEXITSTATUS(status);
+    } else if (WIFSIGNALED(status)) {
+        int sig = WTERMSIG(status);
+        exitCode = -sig;
+        res[@"signal"] = @(sig);
+    }
+    res[@"exit_code"] = @(exitCode);
+    print_json(res);
+    return 0;
+}
+
 static void print_usage(void) {
     fprintf(stderr,
             "usage:\n"
             "  airlean-metal-host --info\n"
             "  airlean-metal-host --run <file.metallib> --kernel <name> --grid <N|WxHxD> --tg <T|TxTyTz>"
-            " [--buffers <K>] [--buf-bytes <B>]\n");
+            " [--buffers <K>] [--buf-bytes <B>]\n"
+            "  airlean-metal-host --record <out-dir> [--dylib <path>] -- <cmd> [args...]\n");
 }
 
 int main(int argc, const char *argv[]) {
@@ -261,6 +426,45 @@ int main(int argc, const char *argv[]) {
         if (strcmp(argv[1], "--help") == 0 || strcmp(argv[1], "-h") == 0) {
             print_usage();
             return 0;
+        }
+
+        // Check if --record mode was requested (before any `--` separator).
+        BOOL isRecord = NO;
+        for (int i = 1; i < argc; i++) {
+            if (strcmp(argv[i], "--") == 0) break;
+            if (strcmp(argv[i], "--record") == 0) {
+                isRecord = YES;
+                break;
+            }
+        }
+        if (isRecord) {
+            const char *outDir = NULL;
+            const char *dylibPath = NULL;
+            int sepIdx = -1;
+            for (int i = 1; i < argc; i++) {
+                if (strcmp(argv[i], "--") == 0) {
+                    sepIdx = i;
+                    break;
+                } else if (strcmp(argv[i], "--record") == 0 && i + 1 < argc && strcmp(argv[i + 1], "--") != 0) {
+                    outDir = argv[++i];
+                } else if (strcmp(argv[i], "--dylib") == 0 && i + 1 < argc && strcmp(argv[i + 1], "--") != 0) {
+                    dylibPath = argv[++i];
+                } else {
+                    print_json(@{
+                        @"ok": @NO,
+                        @"error": [NSString stringWithFormat:@"invalid --record argument: %s", argv[i]],
+                    });
+                    return 2;
+                }
+            }
+            if (!outDir || !*outDir || sepIdx < 0 || sepIdx + 1 >= argc) {
+                print_json(@{
+                    @"ok": @NO,
+                    @"error": @"--record requires <out-dir> and -- <cmd> [args...]",
+                });
+                return 2;
+            }
+            return cmd_record(outDir, dylibPath, argc - (sepIdx + 1), &argv[sepIdx + 1]);
         }
 
         const char *libPath = NULL;
