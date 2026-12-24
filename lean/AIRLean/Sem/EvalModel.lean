@@ -51,19 +51,44 @@ def valTyOf : Val → Option Ty
     | none => none
   | v => scalarTyOf v
 
-/-- Encode one byte-leaf value using `Layout.encode`. -/
-def encByteLeaf (L : Layout) (v : Val) : UInt8 × UInt8 :=
-  match L.encode (.int 8) v 1 with
-  | .ok (d, s) => (d.get! 0, s.get! 0)
-  | .error _ => (0, stUndef)
+/-- Pack one `(data, state)` byte pair losslessly into an `i16` value. -/
+def packBytePair (p : UInt8 × UInt8) : Val :=
+  .int 16 (p.1.toUInt64 + p.2.toUInt64 * 256)
 
-/-- Encode `v` as `n` `(data, state)` byte pairs through `Layout.encode`.
-An `n`-element byte-leaf aggregate encodes element-by-element via `Layout.encode (.int 8)`;
+/-- Unpack a `(data, state)` byte pair from `packBytePair` (else `(0, stUndef)`). -/
+def unpackBytePair : Val → UInt8 × UInt8
+  | .int 16 w => (w.toUInt8, (w / 256).toUInt8)
+  | _ => (0, stUndef)
+
+private theorem unpackBytePair_pack (p : UInt8 × UInt8) :
+    unpackBytePair (packBytePair p) = p := by
+  rcases p with ⟨d, s⟩
+  unfold unpackBytePair packBytePair
+  dsimp only
+  have hd : d.toNat < 256 := d.toNat_lt
+  have hs : s.toNat < 256 := s.toNat_lt
+  have hsum : (d.toUInt64 + s.toUInt64 * 256).toNat = d.toNat + s.toNat * 256 := by
+    simp only [UInt64.toNat_add, UInt64.toNat_mul, UInt8.toNat_toUInt64]
+    change (d.toNat + s.toNat * 256 % 2 ^ 64) % 2 ^ 64 = d.toNat + s.toNat * 256
+    omega
+  change ((d.toUInt64 + s.toUInt64 * 256).toUInt8, ((d.toUInt64 + s.toUInt64 * 256) / 256).toUInt8) = (d, s)
+  apply Prod.ext
+  · apply UInt8.toNat_inj.mp
+    rw [UInt64.toNat_toUInt8, hsum]
+    change (d.toNat + s.toNat * 256) % 256 = d.toNat
+    omega
+  · apply UInt8.toNat_inj.mp
+    rw [UInt64.toNat_toUInt8, UInt64.toNat_div, hsum]
+    change (d.toNat + s.toNat * 256) / 256 % 256 = s.toNat
+    omega
+
+/-- Encode `v` as `n` `(data, state)` byte pairs.
+An `n`-element packed byte-pair aggregate unpacks losslessly element-by-element;
 other values encode through `Layout.encode` directly. Length is always `n`. -/
 def encBytes (L : Layout) (n : Nat) (v : Val) : List (UInt8 × UInt8) :=
   match v with
   | .agg es =>
-    if es.size == n then (List.range n).map fun i => encByteLeaf L (es.getD i (.undef (.int 8)))
+    if es.size == n then (List.range n).map fun i => unpackBytePair (es.getD i (.undef (.int 8)))
     else List.replicate n (0, stUndef)
   | _ =>
     match valTyOf v with
@@ -73,19 +98,17 @@ def encBytes (L : Layout) (n : Nat) (v : Val) : List (UInt8 × UInt8) :=
       | .error _ => List.replicate n (0, stUndef)
     | none => List.replicate n (0, stUndef)
 
-/-- Decode `n` `(data, state)` byte pairs through `Layout.decode (.int 8)` into an `n`-element
-byte-leaf aggregate (lossless for `Layout.decode` at any type). -/
-def decBytes (L : Layout) (n : Nat) (bs : List (UInt8 × UInt8)) : Val :=
-  let d : ByteArray := ⟨(bs.map Prod.fst).toArray⟩
-  let s : ByteArray := ⟨(bs.map Prod.snd).toArray⟩
-  .agg ((Array.range n).map fun i => (L.decode (.int 8) d s i).toOption.getD (.undef (.int 8)))
+/-- Decode `n` `(data, state)` byte pairs losslessly into an `n`-element byte-pair aggregate
+(preserving all byte states including pointer fragment provenance tags). -/
+def decBytes (_L : Layout) (n : Nat) (bs : List (UInt8 × UInt8)) : Val :=
+  .agg ((Array.range n).map fun i => packBytePair (bs.getD i (0, stUndef)))
 
-/-- Unpack an `n`-element byte-leaf aggregate back into `(data, state)` `ByteArray`s. -/
-def unpackBytes (L : Layout) (n : Nat) (v : Val) : Option (ByteArray × ByteArray) :=
+/-- Unpack an `n`-element byte-pair aggregate back into `(data, state)` `ByteArray`s. -/
+def unpackBytes (_L : Layout) (n : Nat) (v : Val) : Option (ByteArray × ByteArray) :=
   match v with
   | .agg es =>
     if es.size == n then
-      let ps := (Array.range n).map fun i => encByteLeaf L (es.getD i (.undef (.int 8)))
+      let ps := (Array.range n).map fun i => unpackBytePair (es.getD i (.undef (.int 8)))
       some (⟨ps.map Prod.fst⟩, ⟨ps.map Prod.snd⟩)
     else none
   | _ => none
@@ -98,324 +121,8 @@ theorem encBytes_length (L : Layout) (n : Nat) (v : Val) : (encBytes L n v).leng
     · split <;> simp
     · simp
 
-private theorem u8_toUInt64_and_mask8 (b : UInt8) : b.toUInt64 &&& mask 8 = b.toUInt64 := by
-  apply UInt64.toNat_inj.mp
-  rw [toNat_and_mask _ 8 (by decide), UInt8.toNat_toUInt64]
-  exact Nat.mod_eq_of_lt b.toNat_lt
-
-private theorem decode_int8 (L : Layout) (d s : ByteArray) (i : Nat) :
-    L.decode (.int 8) d s i =
-      if s.get! i == stPoison then .ok (.poison (.int 8))
-      else if s.get! i == stUndef then .ok (.undef (.int 8))
-      else .ok (.int 8 (d.get! i).toUInt64) := by
-  rw [decode_leaf L (.int 8) d s i (.inl ⟨8, rfl⟩)]
-  simp only [leafSize, anyEq, Bool.or_false, readLeaf, show (8 : Nat) ≤ 64 by decide, ite_true,
-    getLE, UInt64.zero_mul, UInt64.add_zero, u8_toUInt64_and_mask8, pure, Except.pure]
-
-private theorem encByteLeaf_poison (L : Layout) :
-    encByteLeaf L (.poison (.int 8)) = (0, stPoison) := by
-  simp [encByteLeaf, Layout.encode, layoutFuel, Layout.writeF, Layout.info, Layout.infoF,
-    bind, Except.bind, pure, Except.pure, fill, zeros, ByteArray.set!, ByteArray.get!]
-
-private theorem encByteLeaf_undef (L : Layout) :
-    encByteLeaf L (.undef (.int 8)) = (0, stUndef) := by
-  simp [encByteLeaf, Layout.encode, layoutFuel, Layout.writeF, Layout.info, Layout.infoF,
-    bind, Except.bind, pure, Except.pure, fill, zeros, ByteArray.set!, ByteArray.get!]
-
-private theorem encByteLeaf_int8 (L : Layout) (b : UInt8) :
-    encByteLeaf L (.int 8 b.toUInt64) = (b, stInit) := by
-  have hb : b.toUInt64.toUInt8 = b := by
-    apply UInt8.toNat_inj.mp
-    rw [UInt64.toNat_toUInt8, UInt8.toNat_toUInt64, Nat.mod_eq_of_lt b.toNat_lt]
-  simp [encByteLeaf, Layout.encode, layoutFuel, Layout.writeF, Layout.resolve, leafBits,
-    u8_toUInt64_and_mask8, bind, Except.bind, pure, Except.pure, putLE, fill, zeros,
-    ByteArray.set!, ByteArray.get!, hb]
-
-/-- Invariant on `(data, state)` pairs produced by `Layout.encode`: fixed length `n`, state bytes
-are in `{stInit, stUndef, stPoison}`, and non-initialised bytes carry data `0`. -/
-def EncodeInv (n : Nat) (d s : ByteArray) : Prop :=
-  d.size = n ∧ s.size = n ∧
-  ∀ j < n, (s.get! j = stInit ∨ s.get! j = stUndef ∨ s.get! j = stPoison) ∧
-    (s.get! j ≠ stInit → d.get! j = 0)
-
-private theorem encodeInv_fill_zero {n : Nat} {d s : ByteArray} (h : EncodeInv n d s)
-    (o m : Nat) (st : UInt8) (hst : st = stInit ∨ st = stUndef ∨ st = stPoison) :
-    EncodeInv n (fill d o 0 m) (fill s o st m) := by
-  obtain ⟨hd, hs, hi⟩ := h
-  refine ⟨by rw [size_fill, hd], by rw [size_fill, hs], fun j hj => ?_⟩
-  rw [get!_fill, get!_fill, hd, hs]
-  split
-  · exact ⟨hst, fun _ => rfl⟩
-  · exact hi j hj
-
-private theorem encodeInv_putLE_init {n : Nat} {d s : ByteArray} (h : EncodeInv n d s)
-    (o : Nat) (x : UInt64) (m : Nat) :
-    EncodeInv n (putLE d o x m) (fill s o stInit m) := by
-  obtain ⟨hd, hs, hi⟩ := h
-  refine ⟨by rw [size_putLE, hd], by rw [size_fill, hs], fun j hj => ?_⟩
-  rw [get!_fill, hs]
-  by_cases hc : o ≤ j ∧ j < o + m ∧ j < n
-  · rw [ite_eq_left hc]; exact ⟨.inl rfl, fun hn => absurd rfl hn⟩
-  · rw [ite_eq_right hc]
-    have hout : j < o ∨ o + m ≤ j := by omega
-    rw [get!_putLE_out _ _ _ _ _ hout]
-    exact hi j hj
-
-private theorem foldM_nat_inv {α : Type} (P : α → Prop)
-    (k : Nat) (f : (i : Nat) → i < k → α → R α) (init res : α)
-    (hi : P init)
-    (hf : ∀ i (hi : i < k) a b, P a → f i hi a = .ok b → P b)
-    (h : Nat.foldM (m := R) k f init = .ok res) : P res := by
-  have helper : ∀ (F : ∀ i, i ≤ k → α → R α),
-      (∀ h a, F 0 h a = .ok a) →
-      (∀ i h a, F (i + 1) h a = (f (k - i - 1) (by omega) a >>= F i (Nat.le_of_succ_le h))) →
-      ∀ (j : Nat) (hj : j ≤ k) (a : α), P a → F j hj a = .ok res → P res := by
-    intro F h0 hs j
-    induction j with
-    | zero =>
-      intro _ a ha h'
-      rw [h0] at h'
-      exact (Except.ok.inj h') ▸ ha
-    | succ j ih =>
-      intro hj a ha h'
-      rw [hs] at h'
-      simp only [bind, Except.bind] at h'
-      cases hfa : f (k - j - 1) (by omega) a with
-      | error _ => rw [hfa] at h'; cases h'
-      | ok b =>
-        rw [hfa] at h'
-        exact ih (Nat.le_of_succ_le hj) b (hf _ _ _ _ ha hfa) h'
-  unfold Nat.foldM at h
-  exact helper _ (fun _ _ => rfl) (fun _ _ _ => rfl) k (Nat.le_refl k) init hi h
-
-private theorem foldlM_list_inv {α β : Type} (P : α → Prop) :
-    ∀ (l : List β) (f : α → β → R α) (init res : α),
-      P init →
-      (∀ a x b, x ∈ l → P a → f a x = .ok b → P b) →
-      l.foldlM f init = .ok res → P res
-  | [], _, init, res, hi, _, h => by
-    simp only [List.foldlM, pure, Except.pure, Except.ok.injEq] at h
-    exact h ▸ hi
-  | x :: l, f, init, res, hi, hf, h => by
-    simp only [List.foldlM, bind, Except.bind] at h
-    cases hf' : f init x with
-    | error e => rw [hf'] at h; cases h
-    | ok acc =>
-      rw [hf'] at h
-      exact foldlM_list_inv P l f acc res (hf init x acc (by simp) hi hf')
-        (fun a y b hy => hf a y b (List.mem_cons_of_mem _ hy)) h
-
-private theorem packVecI1Byte_st (es : Array Val) (b : Nat) {byte st : UInt8}
-    (h : packVecI1Byte es b = .ok (byte, st)) :
-    st = stInit ∨ st = stUndef ∨ st = stPoison := by
-  unfold packVecI1Byte at h
-  split at h
-  · cases h
-  exact foldM_nat_inv (fun p : UInt8 × UInt8 => p.2 = stInit ∨ p.2 = stUndef ∨ p.2 = stPoison)
-    8 _ (0, stInit) (byte, st) (.inl rfl)
-    (fun k _ a r ha hf => by
-      by_cases hlt : b * 8 + k < es.size
-      · simp only [hlt, dite_true] at hf
-        cases hv : es[b * 8 + k] with
-        | int w v =>
-          rw [hv] at hf
-          by_cases hw : w = 1
-          · subst hw; simp only [pure, Except.pure, Except.ok.injEq] at hf; subst hf; exact ha
-          · cases w with
-            | zero => simp at hf
-            | succ w' => cases w' with
-              | zero => exact absurd rfl hw
-              | succ _ => simp at hf
-        | poison _ =>
-          rw [hv] at hf; simp only [pure, Except.pure, Except.ok.injEq] at hf; subst hf; exact .inr (.inr rfl)
-        | undef _ =>
-          rw [hv] at hf; simp only [pure, Except.pure, Except.ok.injEq] at hf; subst hf
-          by_cases hp : (a.2 == stPoison) = true
-          · simp [hp]
-          · simp [hp]
-        | _ => rw [hv] at hf; simp at hf
-      · simp only [hlt, dite_false, pure, Except.pure, Except.ok.injEq] at hf; subst hf; exact ha) h
-
-private theorem encodeInv_set_byte {n : Nat} {d s : ByteArray} (h : EncodeInv n d s)
-    (pos : Nat) (byte st : UInt8) (hst : st = stInit ∨ st = stUndef ∨ st = stPoison) :
-    EncodeInv n (d.set! pos (if st == stInit then byte else 0)) (s.set! pos st) := by
-  obtain ⟨hd, hs, hi⟩ := h
-  refine ⟨by rw [size_set!, hd], by rw [size_set!, hs], fun j hj => ?_⟩
-  rw [get!_set!, get!_set!, hd, hs]
-  by_cases hp : pos = j
-  · subst hp
-    simp only [hj]
-    refine ⟨hst, fun hne => ?_⟩
-    have hbeq : (st == stInit) = false := beq_false_of_ne hne
-    simp [hbeq]
-  · simp only [hp, false_and, ite_false]
-    exact hi j hj
-
-private theorem encodeInv_putLE2_init {n : Nat} {d s : ByteArray} (h : EncodeInv n d s)
-    (o : Nat) (lo hi_bits : UInt64) (m : Nat) (hm : 8 ≤ m) :
-    EncodeInv n (putLE (putLE d o lo 8) (o + 8) hi_bits (m - 8)) (fill s o stInit m) := by
-  obtain ⟨hd, hs, hi⟩ := h
-  refine ⟨by rw [size_putLE, size_putLE, hd], by rw [size_fill, hs], fun j hj => ?_⟩
-  rw [get!_fill, hs]
-  by_cases hc : o ≤ j ∧ j < o + m ∧ j < n
-  · rw [ite_eq_left hc]; exact ⟨.inl rfl, fun hn => absurd rfl hn⟩
-  · rw [ite_eq_right hc]
-    have hout : j < o ∨ o + m ≤ j := by omega
-    rw [get!_putLE_out _ _ _ _ _ (by omega), get!_putLE_out _ _ _ _ _ (by omega)]
-    exact hi j hj
-
-private theorem writeF_inv (L : Layout) (n : Nat) :
-    ∀ (fuel : Nat) (t : Ty) (v : Val) (d s : ByteArray) (o : Nat) (d' s' : ByteArray),
-      EncodeInv n d s → L.writeF fuel t v d s o = .ok (d', s') → EncodeInv n d' s'
-  | 0, _, _, _, _, _, _, _, _, h => by simp [Layout.writeF] at h
-  | fuel + 1, t, v, d, s, o, d', s', hi, h => by
-    unfold Layout.writeF at h
-    split at h
-    · cases hinfo : L.info t with
-      | error _ => simp [hinfo, bind, Except.bind] at h
-      | ok info =>
-        simp only [hinfo, bind, Except.bind, pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h
-        obtain ⟨rfl, rfl⟩ := h
-        exact encodeInv_fill_zero hi o info.size stUndef (.inr (.inl rfl))
-    · cases hinfo : L.info t with
-      | error _ => simp [hinfo, bind, Except.bind] at h
-      | ok info =>
-        simp only [hinfo, bind, Except.bind, pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h
-        obtain ⟨rfl, rfl⟩ := h
-        exact encodeInv_fill_zero hi o info.size stPoison (.inr (.inr rfl))
-    · split at h
-      · next w _ =>
-        match v with
-        | .wide w' lo hi_bits =>
-          dsimp only at h
-          by_cases hw : w = w' ∧ 64 < w ∧ w ≤ 128
-          · rw [ite_eq_left hw] at h
-            simp only [pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h
-            obtain ⟨rfl, rfl⟩ := h
-            exact encodeInv_putLE2_init hi o lo (hi_bits &&& mask (w - 64)) ((w + 7) / 8) (by omega)
-          · rw [ite_eq_right hw] at h; cases h
-        | .int w' b =>
-          dsimp only at h
-          cases hlb : leafBits (.int w) (.int w' b) with
-          | error _ => simp [hlb, bind, Except.bind] at h
-          | ok x =>
-            simp only [hlb, bind, Except.bind, pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h
-            obtain ⟨rfl, rfl⟩ := h
-            exact encodeInv_putLE_init hi o x ((w + 7) / 8)
-        | .flt _ _ | .ptr _ _ | .poison _ | .undef _ | .vec _ | .agg _ =>
-          simp [leafBits, bind, Except.bind] at h
-      · next k _ =>
-        cases hlb : leafBits (.float k) v with
-        | error _ => simp [hlb, bind, Except.bind] at h
-        | ok x =>
-          simp only [hlb, bind, Except.bind, pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h
-          obtain ⟨rfl, rfl⟩ := h
-          exact encodeInv_putLE_init hi o x (k.bits / 8)
-      · next pt sp _ =>
-        cases hlb : leafBits (.ptr pt sp) v with
-        | error _ => simp [hlb, bind, Except.bind] at h
-        | ok x =>
-          simp only [hlb, bind, Except.bind, pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h
-          obtain ⟨rfl, rfl⟩ := h
-          exact encodeInv_putLE_init hi o x 8
-      · next k e _ =>
-        cases v with
-        | vec es =>
-          cases hre : L.resolve e with
-          | int w =>
-            by_cases hw : w = 1
-            · subst hw; simp only [hre] at h
-              by_cases hsz : es.size ≠ k
-              · simp [hsz, bind, Except.bind] at h
-              · simp only [hsz, ite_false] at h
-                exact foldM_nat_inv (fun p : ByteArray × ByteArray => EncodeInv n p.1 p.2)
-                  _ _ (d, s) (d', s') hi
-                  (fun b _ a r ha hf => by
-                    simp only [bind, Except.bind] at hf
-                    cases hp : packVecI1Byte es b with
-                    | error _ => rw [hp] at hf; cases hf
-                    | ok p =>
-                      rw [hp] at hf
-                      simp only [pure, Except.pure, Except.ok.injEq] at hf
-                      subst hf
-                      exact encodeInv_set_byte ha (o + b) p.1 p.2 (packVecI1Byte_st es b hp)) h
-            · simp only [hre] at h
-              split at h
-              · next heq _ => exact absurd (Ty.int.inj heq) hw
-              · split at h
-                · cases h
-                · simp only [bind, Except.bind] at h
-                  cases hinfo : L.info e with
-                  | error _ => simp [hinfo] at h
-                  | ok info =>
-                    simp only [hinfo] at h
-                    exact foldM_nat_inv (fun p : ByteArray × ByteArray => EncodeInv n p.1 p.2)
-                      _ _ (d, s) (d', s') hi
-                      (fun i _ a b ha hstep => writeF_inv L n fuel e _ a.1 a.2 _ b.1 b.2 ha hstep) h
-              · cases h
-          | _ =>
-            rw [hre] at h; dsimp only at h
-            split at h
-            · cases h
-            · simp only [bind, Except.bind] at h
-              cases hinfo : L.info e with
-              | error _ => simp [hinfo] at h
-              | ok info =>
-                simp only [hinfo] at h
-                exact foldM_nat_inv (fun p : ByteArray × ByteArray => EncodeInv n p.1 p.2)
-                  es.size _ (d, s) (d', s') hi
-                  (fun i _ a b ha hstep => writeF_inv L n fuel e es[i] a.1 a.2 _ b.1 b.2 ha hstep) h
-        | _ =>
-          cases hre : L.resolve e with
-          | int w => simp [hre] at h
-          | _ => simp [hre] at h
-      · next k e _ =>
-        cases v with
-        | agg es =>
-          dsimp only at h
-          split at h
-          · cases h
-          · cases hinfo : L.info e with
-            | error _ => simp [hinfo, bind, Except.bind] at h
-            | ok info =>
-              simp only [hinfo, bind, Except.bind] at h
-              exact foldM_nat_inv (fun p : ByteArray × ByteArray => EncodeInv n p.1 p.2)
-                es.size _ (d, s) (d', s') hi
-                (fun i _ a b ha hstep => writeF_inv L n fuel e es[i] a.1 a.2 _ b.1 b.2 ha hstep) h
-        | _ => cases h
-      · next fs packed _ =>
-        cases v with
-        | agg es =>
-          dsimp only at h
-          split at h
-          · cases h
-          · cases hoff : L.fieldOffsets fs packed with
-            | error _ => simp [hoff, bind, Except.bind] at h
-            | ok offs =>
-              simp only [hoff, bind, Except.bind] at h
-              exact foldlM_list_inv (fun p : ByteArray × ByteArray => EncodeInv n p.1 p.2)
-                (fs.zip (offs.zip es.toList)) _ (d, s) (d', s') hi
-                (fun a x b _ ha hstep => writeF_inv L n fuel x.1 x.2.2 a.1 a.2 _ b.1 b.2 ha hstep) h
-        | _ => cases h
-      · cases h
-
-theorem encode_inv (L : Layout) (t : Ty) (v : Val) (n : Nat) (d s : ByteArray)
-    (h : L.encode t v n = .ok (d, s)) : EncodeInv n d s := by
-  refine writeF_inv L n layoutFuel t v (zeros n) ⟨Array.replicate n stUndef⟩ 0 d s ?_ h
-  refine ⟨by simp [zeros, ByteArray.size], by simp [ByteArray.size], fun j hj => ?_⟩
-  have h1 : (zeros n).get! j = 0 := by
-    simp [zeros, ByteArray.get!, hj]
-  have h2 : (⟨Array.replicate n stUndef⟩ : ByteArray).get! j = stUndef := by
-    simp [ByteArray.get!, hj]
-  rw [h1, h2]
-  exact ⟨.inr (.inl rfl), fun _ => rfl⟩
-
-private theorem byteArray_get!_of_list {l : List UInt8} {i : Nat} (hi : i < l.length) :
-    (⟨l.toArray⟩ : ByteArray).get! i = l[i] := by
-  simp [ByteArray.get!, hi]
-
-/-- Round-tripping an `EncodeInv` `(d, s)` through `decBytes` and `encBytes` is the identity. -/
-theorem encBytes_decBytes_inv (L : Layout) (n : Nat) (d s : ByteArray) (hi : EncodeInv n d s) :
+/-- Round-tripping any `n`-byte chunk `(d, s)` through `decBytes` and `encBytes` is the identity. -/
+theorem encBytes_decBytes_inv (L : Layout) (n : Nat) (d s : ByteArray) :
     let bs := (List.range n).map fun i => (d.get! i, s.get! i)
     encBytes L n (decBytes L n bs) = bs := by
   intro bs
@@ -425,83 +132,37 @@ theorem encBytes_decBytes_inv (L : Layout) (n : Nat) (d s : ByteArray) (hi : Enc
   refine List.ext_getElem (by simp [bs]) fun i h1 h2 => ?_
   have hin : i < n := by simpa using h1
   simp only [List.getElem_map, List.getElem_range, bs]
-  have hget : (((Array.range n).map fun i =>
-      (L.decode (.int 8) ⟨(bs.map Prod.fst).toArray⟩ ⟨(bs.map Prod.snd).toArray⟩ i).toOption.getD
-        (.undef (.int 8))).getD i (.undef (.int 8))) =
-      (L.decode (.int 8) ⟨(bs.map Prod.fst).toArray⟩ ⟨(bs.map Prod.snd).toArray⟩ i).toOption.getD
-        (.undef (.int 8)) := by
+  have hget : (((Array.range n).map fun i => packBytePair (bs.getD i (0, stUndef))).getD i (.undef (.int 8))) =
+      packBytePair (bs.getD i (0, stUndef)) := by
     simp [Array.getD_eq_getD_getElem?, hin]
-  rw [hget, decode_int8]
-  have hd_eq : (⟨(bs.map Prod.fst).toArray⟩ : ByteArray).get! i = d.get! i := by
-    rw [byteArray_get!_of_list (by simp [bs, hin])]; simp [bs]
-  have hs_eq : (⟨(bs.map Prod.snd).toArray⟩ : ByteArray).get! i = s.get! i := by
-    rw [byteArray_get!_of_list (by simp [bs, hin])]; simp [bs]
-  rw [hd_eq, hs_eq]
-  obtain ⟨_, _, hinv⟩ := hi
-  obtain ⟨hst, hzero⟩ := hinv i hin
-  rcases hst with hs | hs | hs
-  · rw [hs]
-    have h1' : (stInit == stPoison) = false := rfl
-    have h2' : (stInit == stUndef) = false := rfl
-    simp only [h1', h2', Bool.false_eq_true, ite_false, Except.toOption, Option.getD_some]
-    exact encByteLeaf_int8 L (d.get! i)
-  · rw [hs]
-    have h1' : (stUndef == stPoison) = false := rfl
-    have h2' : (stUndef == stUndef) = true := rfl
-    simp only [h1', h2', Bool.false_eq_true, ite_false, ite_true, Except.toOption, Option.getD_some]
-    rw [encByteLeaf_undef, hzero (by rw [hs]; decide)]
-  · rw [hs]
-    have h1' : (stPoison == stPoison) = true := rfl
-    simp only [h1', ite_true, Except.toOption, Option.getD_some]
-    rw [encByteLeaf_poison, hzero (by rw [hs]; decide)]
+  rw [hget, unpackBytePair_pack]
+  have hgetL : bs.getD i (0, stUndef) = (d.get! i, s.get! i) := by
+    simp [bs, List.getD_eq_getElem?_getD, hin]
+  exact hgetL
 
-/-- Unpacking `decBytes L n bs` preserves `stPoison`, `stUndef`, and data of non-poison/non-undef
-bytes at every index `i < n`. -/
+/-- Unpacking `decBytes L n bs` preserves every byte's data and state exactly at every index `i < n`. -/
 theorem unpackBytes_decBytes (L : Layout) (n : Nat) (bs : List (UInt8 × UInt8)) (hl : bs.length = n) :
     ∃ d' s', unpackBytes L n (decBytes L n bs) = some (d', s') ∧
       ∀ i (hi : i < n),
-        (s'.get! i == stPoison) = ((bs[i]'(hl ▸ hi)).2 == stPoison) ∧
-        (s'.get! i == stUndef) = ((bs[i]'(hl ▸ hi)).2 == stUndef) ∧
-        ((bs[i]'(hl ▸ hi)).2 ≠ stPoison → (bs[i]'(hl ▸ hi)).2 ≠ stUndef →
-          d'.get! i = (bs[i]'(hl ▸ hi)).1) := by
-  let d0 : ByteArray := ⟨(bs.map Prod.fst).toArray⟩
-  let s0 : ByteArray := ⟨(bs.map Prod.snd).toArray⟩
-  let es := (Array.range n).map fun i => (L.decode (.int 8) d0 s0 i).toOption.getD (.undef (.int 8))
-  let ps := (Array.range n).map fun i => encByteLeaf L (es.getD i (.undef (.int 8)))
+        d'.get! i = (bs[i]'(hl ▸ hi)).1 ∧
+        s'.get! i = (bs[i]'(hl ▸ hi)).2 := by
+  let es := (Array.range n).map fun i => packBytePair (bs.getD i (0, stUndef))
+  let ps := (Array.range n).map fun i => unpackBytePair (es.getD i (.undef (.int 8)))
   refine ⟨⟨ps.map Prod.fst⟩, ⟨ps.map Prod.snd⟩, ?_, fun i hi => ?_⟩
   · unfold unpackBytes decBytes
-    simp only [Array.size_map, Array.size_range, beq_self_eq_true, ite_true, d0, s0, es, ps]
-  · have hpi : ps[i]'(by simp [ps, hi]) = encByteLeaf L (es.getD i (.undef (.int 8))) := by
+    simp only [Array.size_map, Array.size_range, beq_self_eq_true, ite_true, es, ps]
+  · have hpi : ps[i]'(by simp [ps, hi]) = unpackBytePair (es.getD i (.undef (.int 8))) := by
       simp [ps]
-    have hei : es.getD i (.undef (.int 8)) =
-        (L.decode (.int 8) d0 s0 i).toOption.getD (.undef (.int 8)) := by
+    have hei : es.getD i (.undef (.int 8)) = packBytePair (bs.getD i (0, stUndef)) := by
       simp [es, Array.getD_eq_getD_getElem?, hi]
     have hd_get : (⟨ps.map Prod.fst⟩ : ByteArray).get! i = (ps[i]'(by simp [ps, hi])).1 := by
       simp [ByteArray.get!, Array.getD_eq_getD_getElem?, ps, hi]
     have hs_get : (⟨ps.map Prod.snd⟩ : ByteArray).get! i = (ps[i]'(by simp [ps, hi])).2 := by
       simp [ByteArray.get!, Array.getD_eq_getD_getElem?, ps, hi]
-    have hd0 : d0.get! i = (bs[i]'(hl ▸ hi)).1 := by
-      rw [show d0 = ⟨(bs.map Prod.fst).toArray⟩ from rfl,
-        byteArray_get!_of_list (by simp [hl, hi])]; simp
-    have hs0 : s0.get! i = (bs[i]'(hl ▸ hi)).2 := by
-      rw [show s0 = ⟨(bs.map Prod.snd).toArray⟩ from rfl,
-        byteArray_get!_of_list (by simp [hl, hi])]; simp
-    rw [hd_get, hs_get, hpi, hei, decode_int8, hd0, hs0]
-    by_cases hp : (bs[i]'(hl ▸ hi)).2 = stPoison
-    · rw [hp]
-      simp only [beq_self_eq_true, ite_true, Except.toOption, Option.getD_some, encByteLeaf_poison]
-      exact ⟨by decide, by decide, fun h => absurd rfl h⟩
-    · have hpf : ((bs[i]'(hl ▸ hi)).2 == stPoison) = false := beq_false_of_ne hp
-      rw [hpf]
-      simp only [Bool.false_eq_true, ite_false]
-      by_cases hu : (bs[i]'(hl ▸ hi)).2 = stUndef
-      · rw [hu]
-        simp only [beq_self_eq_true, ite_true, Except.toOption, Option.getD_some, encByteLeaf_undef]
-        exact ⟨by decide, by decide, fun _ h => absurd rfl h⟩
-      · have huf : ((bs[i]'(hl ▸ hi)).2 == stUndef) = false := beq_false_of_ne hu
-        rw [huf]
-        simp only [Bool.false_eq_true, ite_false, Except.toOption, Option.getD_some, encByteLeaf_int8]
-        exact ⟨by simp [stInit, stPoison], by simp [stInit, stUndef], fun _ _ => trivial⟩
+    have hgetL : bs.getD i (0, stUndef) = bs[i]'(hl ▸ hi) := by
+      simp [List.getD_eq_getElem?_getD, hl ▸ hi]
+    rw [hd_get, hs_get, hpi, hei, unpackBytePair_pack, hgetL]
+    exact ⟨rfl, rfl⟩
 
 /-- `Layout.readF` at type `t` reads only bytes within `[o, o + n)`. -/
 def FitsRead (L : Layout) : Nat → Ty → Nat → Prop
@@ -554,13 +215,24 @@ private theorem anyEq_false_get (s : ByteArray) (o : Nat) (c : UInt8) :
       have := anyEq_false_get s (o + 1) c m h.2 j (by omega)
       rwa [show o + 1 + j = o + (j + 1) by omega] at this
 
+private theorem anyPtrFrag_congr (s s' : ByteArray) (o o' n : Nat)
+    (h : ∀ j, j < n → s.get! (o + j) = s'.get! (o' + j)) :
+    anyPtrFrag s o n = anyPtrFrag s' o' n := by
+  induction n generalizing o o' with
+  | zero => rfl
+  | succ n ih =>
+    simp only [anyPtrFrag]
+    have h0 := h 0 (by omega); simp at h0
+    rw [h0, ih (o + 1) (o' + 1) fun j hj => by
+      have := h (j + 1) (by omega)
+      rwa [show o + (j + 1) = o + 1 + j by omega,
+        show o' + (j + 1) = o' + 1 + j by omega] at this]
+
 private theorem readF_congr (L : Layout) (d₁ s₁ d₂ s₂ : ByteArray) :
     ∀ (fuel : Nat) (t : Ty) (o₁ o₂ n : Nat),
       (∀ j < n,
-        (s₁.get! (o₁ + j) == stPoison) = (s₂.get! (o₂ + j) == stPoison) ∧
-        (s₁.get! (o₁ + j) == stUndef) = (s₂.get! (o₂ + j) == stUndef) ∧
-        (s₁.get! (o₁ + j) ≠ stPoison → s₁.get! (o₁ + j) ≠ stUndef →
-          d₁.get! (o₁ + j) = d₂.get! (o₂ + j))) →
+        d₁.get! (o₁ + j) = d₂.get! (o₂ + j) ∧
+        s₁.get! (o₁ + j) = s₂.get! (o₂ + j)) →
       FitsRead L fuel t n →
       L.readF fuel t d₁ s₁ o₁ = L.readF fuel t d₂ s₂ o₂
   | 0, _, _, _, _, _, _ => rfl
@@ -600,16 +272,8 @@ private theorem readF_congr (L : Layout) (d₁ s₁ d₂ s₂ : ByteArray) :
               have hij : i / 8 < n := by
                 have hk : i < k := by simpa using h1
                 omega
-              obtain ⟨hp, hu, hd⟩ := hbyte (i / 8) hij
-              rw [hp, hu]
-              cases hsp : (s₂.get! (o₂ + i / 8) == stPoison)
-              · cases hsu : (s₂.get! (o₂ + i / 8) == stUndef)
-                · simp only [Bool.false_eq_true, ite_false]
-                  have hne1 : s₁.get! (o₁ + i / 8) ≠ stPoison := beq_eq_false_iff_ne.mp (hp.trans hsp)
-                  have hne2 : s₁.get! (o₁ + i / 8) ≠ stUndef := beq_eq_false_iff_ne.mp (hu.trans hsu)
-                  rw [hd hne1 hne2]
-                · rfl
-              · rfl
+              obtain ⟨hd, hs⟩ := hbyte (i / 8) hij
+              rw [hd, hs]
           | succ w =>
             cases hi : L.info e with
             | error _ => rfl
@@ -665,16 +329,14 @@ private theorem readF_congr (L : Layout) (d₁ s₁ d₂ s₂ : ByteArray) :
           rwa [← Nat.add_assoc, ← Nat.add_assoc] at this) hfp
     | int w =>
       rw [hrt] at hfit; dsimp only at hfit ⊢
-      have hp := anyEq_congr_iff s₁ s₂ o₁ o₂ stPoison (leafSize (.int w)) (fun j hj => (hbyte j (by omega)).1)
-      have hu := anyEq_congr_iff s₁ s₂ o₁ o₂ stUndef (leafSize (.int w)) (fun j hj => (hbyte j (by omega)).2.1)
+      have hp := anyEq_congr s₁ s₂ o₁ o₂ stPoison (leafSize (.int w)) (fun j hj => (hbyte j (by omega)).2)
+      have hu := anyEq_congr s₁ s₂ o₁ o₂ stUndef (leafSize (.int w)) (fun j hj => (hbyte j (by omega)).2)
       rw [hp, hu]
-      cases hpf : anyEq s₂ o₂ stPoison (leafSize (.int w))
-      · cases huf : anyEq s₂ o₂ stUndef (leafSize (.int w))
+      cases anyEq s₂ o₂ stPoison (leafSize (.int w))
+      · cases anyEq s₂ o₂ stUndef (leafSize (.int w))
         · simp only [Bool.false_eq_true, ite_false, readLeaf]
-          have hbyte_data : ∀ j < (w + 7) / 8, d₁.get! (o₁ + j) = d₂.get! (o₂ + j) := fun j hj => by
-            have h1 := anyEq_false_get s₁ o₁ stPoison _ (hp.trans hpf) j hj
-            have h2 := anyEq_false_get s₁ o₁ stUndef _ (hu.trans huf) j hj
-            exact (hbyte j (by simp [leafSize] at hfit; omega)).2.2 h1 h2
+          have hbyte_data : ∀ j < (w + 7) / 8, d₁.get! (o₁ + j) = d₂.get! (o₂ + j) := fun j hj =>
+            (hbyte j (by simp [leafSize] at hfit; omega)).1
           by_cases hw64 : w ≤ 64
           · simp only [hw64, ite_true]
             rw [getLE_congr d₁ d₂ o₁ o₂ ((w + 7) / 8) hbyte_data]
@@ -693,44 +355,35 @@ private theorem readF_congr (L : Layout) (d₁ s₁ d₂ s₂ : ByteArray) :
       · simp only [ite_true]
     | float k =>
       rw [hrt] at hfit; dsimp only at hfit ⊢
-      have hp := anyEq_congr_iff s₁ s₂ o₁ o₂ stPoison (leafSize (.float k)) (fun j hj => (hbyte j (by omega)).1)
-      have hu := anyEq_congr_iff s₁ s₂ o₁ o₂ stUndef (leafSize (.float k)) (fun j hj => (hbyte j (by omega)).2.1)
+      have hp := anyEq_congr s₁ s₂ o₁ o₂ stPoison (leafSize (.float k)) (fun j hj => (hbyte j (by omega)).2)
+      have hu := anyEq_congr s₁ s₂ o₁ o₂ stUndef (leafSize (.float k)) (fun j hj => (hbyte j (by omega)).2)
       rw [hp, hu]
-      cases hpf : anyEq s₂ o₂ stPoison (leafSize (.float k))
-      · cases huf : anyEq s₂ o₂ stUndef (leafSize (.float k))
+      cases anyEq s₂ o₂ stPoison (leafSize (.float k))
+      · cases anyEq s₂ o₂ stUndef (leafSize (.float k))
         · simp only [Bool.false_eq_true, ite_false, readLeaf]
           have hd : getLE d₁ o₁ (k.bits / 8) = getLE d₂ o₂ (k.bits / 8) :=
-            getLE_congr d₁ d₂ o₁ o₂ (k.bits / 8) fun j hj => by
-              have h1 := anyEq_false_get s₁ o₁ stPoison _ (hp.trans hpf) j hj
-              have h2 := anyEq_false_get s₁ o₁ stUndef _ (hu.trans huf) j hj
-              exact (hbyte j (by simp [leafSize] at hfit; omega)).2.2 h1 h2
+            getLE_congr d₁ d₂ o₁ o₂ (k.bits / 8) fun j hj => (hbyte j (by simp [leafSize] at hfit; omega)).1
           rw [hd]
         · rfl
       · rfl
     | ptr pt sp =>
       rw [hrt] at hfit; dsimp only at hfit ⊢
-      have hp := anyEq_congr_iff s₁ s₂ o₁ o₂ stPoison (leafSize (.ptr pt sp)) (fun j hj => (hbyte j (by omega)).1)
-      have hu := anyEq_congr_iff s₁ s₂ o₁ o₂ stUndef (leafSize (.ptr pt sp)) (fun j hj => (hbyte j (by omega)).2.1)
-      rw [hp, hu]
-      cases hpf : anyEq s₂ o₂ stPoison (leafSize (.ptr pt sp))
-      · cases huf : anyEq s₂ o₂ stUndef (leafSize (.ptr pt sp))
-        · simp only [Bool.false_eq_true, ite_false, readLeaf]
-          have hd : getLE d₁ o₁ 8 = getLE d₂ o₂ 8 :=
-            getLE_congr d₁ d₂ o₁ o₂ 8 fun j hj => by
-              have h1 := anyEq_false_get s₁ o₁ stPoison _ (hp.trans hpf) j hj
-              have h2 := anyEq_false_get s₁ o₁ stUndef _ (hu.trans huf) j hj
-              exact (hbyte j (by simp [leafSize] at hfit; omega)).2.2 h1 h2
-          rw [hd]
-        · simp only [Bool.false_eq_true, ite_false, ite_true]
-      · simp only [ite_true]
+      have hfit8 : 8 ≤ n := by simpa [leafSize] using hfit
+      have hp := anyEq_congr s₁ s₂ o₁ o₂ stPoison (leafSize (.ptr pt sp)) (fun j hj => (hbyte j (by omega)).2)
+      have hu := anyEq_congr s₁ s₂ o₁ o₂ stUndef (leafSize (.ptr pt sp)) (fun j hj => (hbyte j (by omega)).2)
+      have hd : getLE d₁ o₁ 8 = getLE d₂ o₂ 8 :=
+        getLE_congr d₁ d₂ o₁ o₂ 8 fun j hj => (hbyte j (by omega)).1
+      have hpf : ptrFragOk d₁ s₁ o₁ = ptrFragOk d₂ s₂ o₂ := by
+        unfold ptrFragOk
+        rw [anyPtrFrag_congr s₁ s₂ o₁ o₂ 8 (fun j hj => (hbyte j (by omega)).2), hd,
+          allPtrFrag_congr s₁ s₂ o₁ o₂ _ 8 (fun j hj => (hbyte j (by omega)).2)]
+      simp only [hp, hu, hpf, readLeaf, hd]
     | void | label | metadata | func _ _ _ | named _ => rfl
 
 theorem decode_congr (L : Layout) (t : Ty) (d₁ s₁ d₂ s₂ : ByteArray) (o₁ o₂ n : Nat)
     (hbyte : ∀ j < n,
-      (s₁.get! (o₁ + j) == stPoison) = (s₂.get! (o₂ + j) == stPoison) ∧
-      (s₁.get! (o₁ + j) == stUndef) = (s₂.get! (o₂ + j) == stUndef) ∧
-      (s₁.get! (o₁ + j) ≠ stPoison → s₁.get! (o₁ + j) ≠ stUndef →
-        d₁.get! (o₁ + j) = d₂.get! (o₂ + j)))
+      d₁.get! (o₁ + j) = d₂.get! (o₂ + j) ∧
+      s₁.get! (o₁ + j) = s₂.get! (o₂ + j))
     (hfit : FitsRead L layoutFuel t n) :
     L.decode t d₁ s₁ o₁ = L.decode t d₂ s₂ o₂ :=
   readF_congr L d₁ s₁ d₂ s₂ layoutFuel t o₁ o₂ n hbyte hfit
@@ -1265,29 +918,47 @@ private theorem concrete_ibin_divByZero {op : BinOp} {fl : Flags} {x : Val} {w :
 
 private theorem ibin_divByZero_zero {L : Layout} {ftz : Bool} {ctx : ThreadCtx}
     {op : BinOp} {fl : Flags} {lane : Ty} {ap : Bool} {x : Val} {w : Nat} {b : UInt64}
-    (hd : Eval.isDiv op = true)
+    (hd : Eval.isDiv op = true) (hok : Concrete.okW w = true)
     (h : evalOpDet L ftz ctx (.ibin op fl lane ap) [x, .int w b] = .error .divByZero) :
     isZeroInt (.int w b) = true := by
   simp only [evalOpDet, hd, Bool.true_and] at h
   split at h
   · assumption
-  · split at h
+  · rename_i hnz
+    have hbne : b ≠ 0 := by
+      intro hb0; subst hb0
+      exact hnz (by simp [isZeroInt, hok])
+    split at h
     · cases h
     · cases x with
       | int w' a => exact concrete_ibin_divByZero h
       | vec _ => simp [Eval.lift2, throw, throwThe, MonadExceptOf.throw] at h
-      | poison _ => simp [Eval.lift2, Eval.ibinLane, pure, Except.pure] at h
+      | poison _ =>
+        unfold Eval.lift2 Eval.ibinLane at h
+        dsimp only at h
+        split at h
+        · contradiction
+        · contradiction
+        · rename_i h1 h2
+          injection h2 with _ h0
+          exact absurd h0 hbne
+        · contradiction
+        · simp [pure, Except.pure] at h
+        · rename_i hnp _ _ _ _
+          exact absurd rfl (hnp _)
       | _ =>
         simp only [Eval.lift2, Eval.ibinLane, Concrete.ops] at h
         exact concrete_ibin_divByZero h
 
-/-- Fault dependencies of `evalSem`: scalar division by zero depends only on operand `[1]` (the
-divisor), `sdiv`/`srem` overflow on `[0, 1]`, and every other fault on all operands. -/
+/-- Fault dependencies of `evalSem`: scalar division by zero (of valid width) depends only on
+operand `[1]` (the divisor), `sdiv`/`srem` overflow on `[0, 1]`, and every other fault on all
+operands. -/
 def evalDeps (L : Layout) (ftz : Bool) (ctx : ThreadCtx) (sizes : Nat → Int) :
     MonitorSound.Deps (evalSem L ftz ctx sizes) where
   dep k vs f :=
     match k, vs, f with
-    | .ibin op _ _ _, [_, .int _ _], .divByZero => if Eval.isDiv op then [1] else [0, 1]
+    | .ibin op _ _ _, [_, .int w _], .divByZero =>
+      if Eval.isDiv op && Concrete.okW w then [1] else [0, 1]
     | .ibin _ _ _ _, [_, _], .divOverflow => [0, 1]
     | _, vs, _ => List.range vs.length
   sound := by
@@ -1312,15 +983,16 @@ def evalDeps (L : Layout) (ftz : Bool) (ctx : ThreadCtx) (sizes : Nat → Int) :
         | int w b =>
           cases f with
           | divByZero =>
-            cases hd : Eval.isDiv op with
+            cases hd : (Eval.isDiv op && Concrete.okW w) with
             | true =>
+              obtain ⟨hdiv, hok⟩ := Bool.and_eq_true _ _ |>.mp hd
               match ws with
               | [x', y'] =>
                 have hy : (some (.int w b) : Option Val) = some y' := hdep 1 (by simp [hd])
                 simp only [Option.some.injEq] at hy
                 subst hy
-                have hz := ibin_divByZero_zero hd hdet
-                simp [evalSem, evalOpDet, hd, hz]
+                have hz := ibin_divByZero_zero hdiv hok hdet
+                simp [evalSem, evalOpDet, hdiv, hz]
               | [] | [_] | _ :: _ :: _ :: _ => simp at hlen
             | false =>
               refine hfull fun i hi => hdep i ?_
@@ -2255,9 +1927,7 @@ private theorem sim_load_step {α : Type} {L : Layout} {ftz : Bool} {p : Eval.Pr
             rw [show bs[j]'(by rw [rd_length]; exact hj) = c.s.mem ptr'.alloc (ptr'.off + j) from h1,
               hpal, h2, hcfg.state.mem_eq k hklt (o + j) h3, hgetk]
           rw [hrd] at hb
-          refine ⟨hb.1, hb.2.1, fun hp' hu' => hb.2.2 ?_ ?_⟩
-          · intro hc; exact hp' (by have := hb.1; rw [hc] at this; exact beq_iff_eq.1 (by simpa using this))
-          · intro hc; exact hu' (by have := hb.2.1; rw [hc] at this; exact beq_iff_eq.1 (by simpa using this))
+          exact hb
         have hdet2 : evalOpDet L ftz ctx (.decode ty info.size) [c1.s.reg tmp] =
             L.decode ty alloc.data alloc.state o := by
           simp [c1, TaintNIFull.St.setReg, evalOpDet, hunp, hdec_eq]
@@ -2438,7 +2108,7 @@ private theorem sim_store_step {α : Type} {L : Layout} {ftz : Bool} {p : Eval.P
                 · simp [hb] at hs
             have hrt : encBytes L info.size (c1.s.reg tmp) = bs := by
               simp only [c1, TaintNIFull.St.setReg, ite_true, packed, bs]
-              exact encBytes_decBytes_inv L info.size dc sc (encode_inv L ty _ info.size dc sc henc)
+              exact encBytes_decBytes_inv L info.size dc sc
             let c2 : TaintNIFull.Cf Val (UInt8 × UInt8) :=
               ⟨c.b, c.i + 2, c1.s.wr ptr'.alloc ptr'.off bs⟩
             have hstep2 : TaintNIFull.step (evalSem L ftz ctx (privSizes pm0)) P

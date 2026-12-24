@@ -885,15 +885,85 @@ theorem c_memset_priv {L : Layout} {ftz : Bool} {ctx : ThreadCtx} {name : String
   have h1 : (Val.ptr 0 q :: .int 8 bv :: .int w (UInt64.ofNat n) :: rest.map (SV.toVal V)).toArray[1]? = some (.int 8 bv) := rfl
   have h2 : (Val.ptr 0 q :: .int 8 bv :: .int w (UInt64.ofNat n) :: rest.map (SV.toVal V)).toArray[2]? = some (.int w (UInt64.ofNat n)) := rfl
   simp only [Concrete.ops, hmap, bind, Except.bind, Concrete.call, hsp]
-  cases restNm with
-  | nil => simp [h0, h1, h2, hnt, hm, pure, Except.pure]; rfl
-  | cons _ _ => simp [h0, h1, h2, hnt, hm, pure, Except.pure]; rfl
+  by_cases hn0 : n = 0
+  · subst hn0
+    have hm0 : m' = pm.mem := by
+      simp [Concrete.memset, pure, Except.pure] at hm
+      exact hm.symm
+    subst hm0
+    cases restNm with
+    | nil => simp [h0, h1, h2, hnt, pure, Except.pure]; rfl
+    | cons _ _ => simp [h0, h1, h2, hnt, pure, Except.pure]; rfl
+  · cases restNm with
+    | nil => simp [h0, h1, h2, hnt, hn0, hm, pure, Except.pure]; rfl
+    | cons _ _ => simp [h0, h1, h2, hnt, hn0, hm, pure, Except.pure]; rfl
+
+theorem privMemcpyDisjoint_no_overlap {pm : Concrete.Priv} {V : Nat → PBV}
+    {alD alS n : Nat} {offD offS : Arg} {qD qS : Ptr}
+    (hlocD : pm.loc ⟨alD, (offD.val V 64).toInt⟩ = .ok qD)
+    (hlocS : pm.loc ⟨alS, (offS.val V 64).toInt⟩ = .ok qS)
+    (hdisj : privMemcpyDisjoint alD offD alS offS n = true) :
+    Concrete.rangesOverlap qD.alloc qD.off qS.alloc qS.off n = false := by
+  have hloc_spec : ∀ (al : Nat) (off : Int) (q : Ptr), pm.loc ⟨al, off⟩ = .ok q →
+      q.off = off ∧
+      ((al < firstId ∧ q.alloc = al) ∨
+       (firstId ≤ al ∧ pm.base ≤ al ∧ al < pm.base + pm.mem.allocs.size ∧
+        q.alloc = al - pm.base + firstId)) := by
+    intro al off q h
+    unfold Concrete.Priv.loc at h
+    split at h
+    · rename_i hlt
+      simp only [pure, Except.pure, Except.ok.injEq] at h
+      subst h
+      exact ⟨rfl, Or.inl ⟨hlt, rfl⟩⟩
+    · rename_i hge
+      dsimp only at hge
+      split at h
+      · rename_i hrg
+        dsimp only at hrg
+        simp only [pure, Except.pure, Except.ok.injEq] at h
+        subst h
+        exact ⟨rfl, Or.inr ⟨by omega, hrg.1, hrg.2, rfl⟩⟩
+      · simp [Concrete.unsup] at h
+  obtain ⟨hqDo, hqDa⟩ := hloc_spec alD _ qD hlocD
+  obtain ⟨hqSo, hqSa⟩ := hloc_spec alS _ qS hlocS
+  unfold privMemcpyDisjoint at hdisj
+  simp only [Bool.or_eq_true, bne_iff_ne] at hdisj
+  rcases hdisj with hne | hoffs
+  · have hqne : qD.alloc ≠ qS.alloc := by
+      rcases hqDa with ⟨h1, h2⟩ | ⟨h1, h2, h3, h4⟩ <;>
+      rcases hqSa with ⟨k1, k2⟩ | ⟨k1, k2, k3, k4⟩ <;> omega
+    unfold Concrete.rangesOverlap
+    simp [hqne]
+  · cases offD with
+    | imm oD =>
+      cases offS with
+      | imm oS =>
+        simp only [Bool.and_eq_true, Bool.or_eq_true, decide_eq_true_eq] at hoffs
+        obtain ⟨⟨hD63, hS63⟩, hsep⟩ := hoffs
+        have hDint : ((Arg.imm oD).val V 64).toInt = (oD : Int) := by
+          simp only [Arg.val, BitVec.toInt_eq_toNat_cond, BitVec.toNat_ofNat]
+          rw [Nat.mod_eq_of_lt (by omega : oD < 2 ^ 64)]
+          split <;> omega
+        have hSint : ((Arg.imm oS).val V 64).toInt = (oS : Int) := by
+          simp only [Arg.val, BitVec.toInt_eq_toNat_cond, BitVec.toNat_ofNat]
+          rw [Nat.mod_eq_of_lt (by omega : oS < 2 ^ 64)]
+          split <;> omega
+        rw [hDint] at hqDo
+        rw [hSint] at hqSo
+        simp only [Concrete.rangesOverlap, hqDo, hqSo, Bool.and_eq_false_iff,
+          bne_eq_false_iff_eq, beq_eq_false_iff_ne, decide_eq_false_iff_not]
+        omega
+      | _ => simp at hoffs
+    | _ => simp at hoffs
 
 theorem c_memcpy_priv {L : Layout} {ftz : Bool} {ctx : ThreadCtx} {name : String} {rty : Ty}
     {pm : Concrete.Priv} {V : Nat → PBV} {alD alS w n : Nat} {offD offS : Int}
     {rest : List SV} {qD qS : Ptr} {m' : Mem}
     (hmc : isMemcpy name = true) (hrest : rest.all notPtr = true) (hn64 : n < 2 ^ 64)
     (hlocD : pm.loc ⟨alD, offD⟩ = .ok qD) (hlocS : pm.loc ⟨alS, offS⟩ = .ok qS)
+    (hdisj : isMemcpyStrict name = true → n > 0 →
+      Concrete.rangesOverlap qD.alloc qD.off qS.alloc qS.off n = false)
     (hm : Concrete.memcpy pm.mem qD qS n = .ok m') :
     (Concrete.ops L ftz).call ctx name rty
       ((Val.ptr 0 ⟨alD, offD⟩ :: Val.ptr 0 ⟨alS, offS⟩ :: .int w (UInt64.ofNat n) :: rest.map (SV.toVal V)).toArray) pm =
@@ -911,11 +981,30 @@ theorem c_memcpy_priv {L : Layout} {ftz : Bool} {ctx : ThreadCtx} {name : String
   have h0 : (Val.ptr 0 qD :: Val.ptr 0 qS :: .int w (UInt64.ofNat n) :: rest.map (SV.toVal V)).toArray[0]? = some (.ptr 0 qD) := rfl
   have h1 : (Val.ptr 0 qD :: Val.ptr 0 qS :: .int w (UInt64.ofNat n) :: rest.map (SV.toVal V)).toArray[1]? = some (.ptr 0 qS) := rfl
   have h2 : (Val.ptr 0 qD :: Val.ptr 0 qS :: .int w (UInt64.ofNat n) :: rest.map (SV.toVal V)).toArray[2]? = some (.int w (UInt64.ofNat n)) := rfl
-  rcases hb with rfl | rfl <;>
-    (simp only [Concrete.ops, hmap, bind, Except.bind, Concrete.call, hsp]
-     cases restNm with
-     | nil => simp [h0, h1, h2, hnt, hm, pure, Except.pure]; rfl
-     | cons _ _ => simp [h0, h1, h2, hnt, hm, pure, Except.pure]; rfl)
+  by_cases hn0 : n = 0
+  · subst hn0
+    have hm0 : m' = pm.mem := by
+      simp [Concrete.memcpy, pure, Except.pure] at hm
+      exact hm.symm
+    subst hm0
+    rcases hb with rfl | rfl <;>
+      (simp only [Concrete.ops, hmap, bind, Except.bind, Concrete.call, hsp]
+       cases restNm with
+       | nil => simp [h0, h1, h2, hnt, pure, Except.pure]; rfl
+       | cons _ _ => simp [h0, h1, h2, hnt, pure, Except.pure]; rfl)
+  · have hn_pos : n > 0 := Nat.pos_of_ne_zero hn0
+    rcases hb with rfl | rfl
+    · have hst : isMemcpyStrict name = true := by simp [isMemcpyStrict, hsp]
+      have hchk : Concrete.memcpyChecked pm.mem qD qS n = .ok m' := by
+        rw [Concrete.memcpyChecked_disjoint (hdisj hst hn_pos), hm]
+      simp only [Concrete.ops, hmap, bind, Except.bind, Concrete.call, hsp]
+      cases restNm with
+      | nil => simp [h0, h1, h2, hnt, hn0, hchk, pure, Except.pure]; rfl
+      | cons _ _ => simp [h0, h1, h2, hnt, hn0, hchk, pure, Except.pure]; rfl
+    · simp only [Concrete.ops, hmap, bind, Except.bind, Concrete.call, hsp]
+      cases restNm with
+      | nil => simp [h0, h1, h2, hnt, hn0, hm, pure, Except.pure]; rfl
+      | cons _ _ => simp [h0, h1, h2, hnt, hn0, hm, pure, Except.pure]; rfl
 
 private theorem wp_cond_unsup {cond p : Bool} {msg : String} {α : Type} {body : SM α} {s : SS}
     {Q : α → SS → Prop}
@@ -3428,7 +3517,7 @@ theorem sim_ext {s : STh} {t : Thread} (ht : ThOK e.V s t pm)
           obtain ⟨qS, hqS⟩ := hlocS
           have hcall := c_memcpy_priv (L := c.L) (ftz := c.ftz) (ctx := ctx) (rty := rty)
             (V := e.V) (w := w) (n := 0) (m' := pm.mem)
-            hmc hrest' hn64 hqD hqS (by simp [Concrete.memcpy, pure, Except.pure])
+            hmc hrest' hn64 hqD hqS (fun _ h => by omega) (by simp [Concrete.memcpy, pure, Except.pure])
           show StepSim e.V c pm _ (Eval.step (Concrete.ops c.L c.ftz) (yprog p) GroupEval.noHook _ pm ())
           unfold Eval.step
           simp only [hci, e1, e2f, e3, hni1, hni2, Bool.and_false, Bool.false_eq_true, ite_false]
@@ -3456,7 +3545,8 @@ theorem sim_ext {s : STh} {t : Thread} (ht : ThOK e.V s t pm)
           · rw [hA]; simp only [List.map_cons, SV.toVal, hnu64]; rfl
       · have hn_pos : 0 < n := Nat.pos_of_ne_zero hn0
         simp only [beq_false_of_ne hn0, Bool.false_eq_true, ↓reduceIte]
-        refine wp_cond_unsup fun hi8 => wp_pure fun _ => ?_
+        refine wp_cond_unsup fun hi8 => ?_
+        refine wp_cond_unsup fun hdisj => wp_pure fun _ => ?_
         refine ⟨hn_pos, hn64, ?_⟩
         have hshared : (0 < asD ∨ 0 < asS) →
             asD ≤ 3 ∧ asS ≤ 3 ∧ (0 < asD ∨ 0 < asS) ∧
@@ -3504,7 +3594,8 @@ theorem sim_ext {s : STh} {t : Thread} (ht : ThOK e.V s t pm)
             subst hpm'
             have hcall := c_memcpy_priv (L := c.L) (ftz := c.ftz) (ctx := ctx) (rty := rty)
               (V := e.V) (w := w) (n := n) (m' := m')
-              hmc hrest' hn64 hqD hqS hm'
+              hmc hrest' hn64 hqD hqS
+              (fun hst _ => privMemcpyDisjoint_no_overlap hqD hqS (hdisj (by simp [hst]))) hm'
             unfold Eval.step
             simp only [hci, e1, e2f, e3, hni1, hni2, Bool.and_false, Bool.false_eq_true, ite_false]
             rw [hA]

@@ -918,8 +918,31 @@ theorem fnextFaulted_resOK {P : Fnd → Prop} (hR : RuleOK P) {c : Cfg}
         apply ite_resOK (fun _ => done_resOK (FndOK.of_array_push hfs (FndOK.of_rule hR rfl (by simp [isFinderDefRule]))) hft); intro _
         exact fail_resOK hfs
       | _ => exact fail_resOK hfs
+  | poisonUse w =>
+    cases ins.op with
+    | ext _ _ args =>
+      dsimp only
+      apply ite_resOK
+      · intro _
+        exact hgo _ ms _ (hskip ft _ _ hft) (FndOK.of_array_push hfs (memcpyOverlapFnd_fndOK hR))
+      · intro _; exact fail_resOK hfs
+    | _ => exact fail_resOK hfs
   | unsupported w =>
     cases ins.op with
+    | load ty a _ =>
+      dsimp only
+      apply ite_resOK
+      · intro _
+        split
+        · split
+          · split
+            · split
+              · exact hgo _ ms _ (hskip ft _ _ hft) hfs
+              · exact fail_resOK hfs
+            · exact fail_resOK hfs
+          · exact fail_resOK hfs
+        · exact fail_resOK hfs
+      · intro _; exact fail_resOK hfs
     | ext name _ _ =>
       dsimp only
       apply ite_resOK (fun _ => done_resOK hfs hft); intro _

@@ -770,6 +770,20 @@ def isMemcpy (name : String) : Bool :=
   | "llvm" :: "memmove" :: _ => true
   | _ => false
 
+/-- Strict `llvm.memcpy.*` (not `llvm.memmove.*`), which forbids overlapping source and destination. -/
+def isMemcpyStrict (name : String) : Bool :=
+  match name.splitOn "." with
+  | "llvm" :: "memcpy" :: _ => true
+  | _ => false
+
+/-- Check that private-to-private `llvm.memcpy` destination and source byte ranges are provably
+disjoint (distinct allocations, or same allocation with non-overlapping non-negative constant
+offsets). -/
+def privMemcpyDisjoint (alD : Nat) (offD : Arg) (alS : Nat) (offS : Arg) (n : Nat) : Bool :=
+  alD != alS || match offD, offS with
+    | .imm oD, .imm oS => oD < 2 ^ 63 && oS < 2 ^ 63 && (oD + n ≤ oS || oS + n ≤ oD)
+    | _, _ => false
+
 def isMatLoad (name : String) : Bool :=
   name.startsWith "air.simdgroup_matrix_8x8_load" && !name.startsWith "llvm.lifetime"
 
@@ -1451,6 +1465,9 @@ def step (c : Code) (th : STh) : SM SOut := do
           if (asD == 0) != (asS == 0) then
             unless ((c.L.info (.int 8)).toOption.map (·.alloc)) == some 1 do
               unsup s!"{name} i8 layout"
+          if asD == 0 && asS == 0 && isMemcpyStrict name then
+            unless privMemcpyDisjoint alD offD alS offS n do
+              unsup s!"{name} possibly overlapping private ranges"
           pure (.memcpy (.ptr asD alD offD) (.ptr asS alS offS) n { th with pc := th.pc + 1, steps })
       | _ => unsup s!"{name} operands"
     else if isNop name then

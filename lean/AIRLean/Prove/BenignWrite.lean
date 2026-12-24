@@ -42,9 +42,23 @@ def benignWriteObl (d : Dag) (wc1 wc2 v1 v2 : Arg) : Dag × Arg :=
     let (d, eq) := d.eq 8 v1 v2
     d.imp both eq
 
-/-- Map each byte location in `s.writes` to its final symbolic byte expression. -/
-def writeValMap (s : TSum) : Std.HashMap Loc Arg :=
-  s.writes.foldl (fun m (l, v) => m.insert l v) {}
+/-- Insert one `(loc, val)` write into the per-location value map:
+* first write to `l`: records `some v`;
+* repeated write of the exact same `Arg` to `l`: preserves `some v`;
+* conflicting write of a distinct `Arg` to `l`: maps `l` to `none` (fail-closed to strict disjointness). -/
+def insertWriteVal (m : Std.HashMap Loc (Option Arg)) (e : Loc × Arg) :
+    Std.HashMap Loc (Option Arg) :=
+  let (l, v) := e
+  match m.get? l with
+  | none => m.insert l (some v)
+  | some (some v0) => if v0 == v then m else m.insert l none
+  | some none => m
+
+/-- Map each byte location in `s.writes` to its unique symbolic byte expression (`some v`), or
+`none` (failing closed to strict disjointness) if `s.writes` contains two distinct `Arg`s for
+the same `Loc`. -/
+def writeValMap (s : TSum) : Std.HashMap Loc (Option Arg) :=
+  s.writes.foldl insertWriteVal {}
 
 /-- Accumulator for write-write benign/disjoint checking across threads `0 .. k-1`. -/
 structure BenignWWAcc where
@@ -90,7 +104,7 @@ def benignRaceWWThread (ts : Array TSum) (acc : BenignWWAcc) (j : Nat) : DM Beni
     let gj := s.wcond.getD l (.imm 0)
     if gj == .imm 0 then pure acc
     else
-      let vj? := vmap.get? l
+      let vj? := (vmap.get? l).join
       let prior := acc.writers.getD l #[]
       let obls' ← prior.toList.foldlM (benignWWPair l j gj vj?) acc.obls
       let ws := prior.push (j, gj, vj?)
@@ -112,6 +126,135 @@ def benignRaceCheck (ts : Array TSum) : DM (Array (Arg × String)) := do
         raceWRCheck l j (.imm 1) obls (i, gi)) obls) obls) ww.obls
 
 /-! ## Soundness proofs -/
+
+private theorem insertWriteVal_get?_ne (m : Std.HashMap Loc (Option Arg))
+    (l' : Loc) (v' : Arg) {l : Loc} (hne : l' ≠ l) :
+    (insertWriteVal m (l', v')).get? l = m.get? l := by
+  have hbeq : (l' == l) = false := by
+    cases hb : (l' == l)
+    · rfl
+    · exact absurd (beq_iff_eq.mp hb) hne
+  unfold insertWriteVal
+  dsimp only
+  cases hm : m.get? l' with
+  | none =>
+    simp only [Std.HashMap.get?_eq_getElem?, Std.HashMap.getElem?_insert, hbeq, Bool.false_eq_true, ↓reduceIte]
+  | some opt =>
+    cases opt with
+    | none => rfl
+    | some v0 =>
+      dsimp only
+      by_cases hv : (v0 == v') = true
+      · simp [hv]
+      · simp only [hv, ↓reduceIte, Std.HashMap.get?_eq_getElem?, Std.HashMap.getElem?_insert,
+          hbeq, Bool.false_eq_true]
+
+private theorem insertWriteVal_get?_eq_ne_none (m : Std.HashMap Loc (Option Arg))
+    (l : Loc) (v' : Arg) :
+    (insertWriteVal m (l, v')).get? l ≠ none := by
+  unfold insertWriteVal
+  dsimp only
+  cases hm : m.get? l with
+  | none =>
+    simp only [Std.HashMap.get?_eq_getElem?, Std.HashMap.getElem?_insert, beq_self_eq_true, ↓reduceIte]
+    intro h; cases h
+  | some opt =>
+    cases opt with
+    | none => rw [hm]; intro h; cases h
+    | some v0 =>
+      dsimp only
+      by_cases hv : (v0 == v') = true
+      · simp only [hv, ↓reduceIte, hm]; intro h; cases h
+      · simp only [hv, Bool.false_eq_true, ↓reduceIte, Std.HashMap.get?_eq_getElem?,
+          Std.HashMap.getElem?_insert, beq_self_eq_true]
+        intro h; cases h
+
+private theorem insertWriteVal_get?_some_some (m : Std.HashMap Loc (Option Arg))
+    (e : Loc × Arg) {l : Loc} {v : Arg}
+    (h : (insertWriteVal m e).get? l = some (some v)) :
+    (m.get? l = none ∨ m.get? l = some (some v)) ∧ (e.1 = l → e.2 = v) := by
+  rcases e with ⟨l', v'⟩
+  dsimp only
+  by_cases heq : l' = l
+  · subst heq
+    unfold insertWriteVal at h
+    dsimp only at h
+    cases hm : m.get? l' with
+    | none =>
+      rw [hm] at h
+      simp only [Std.HashMap.get?_eq_getElem?, Std.HashMap.getElem?_insert, beq_self_eq_true, ↓reduceIte] at h
+      cases h
+      exact ⟨Or.inl rfl, fun _ => rfl⟩
+    | some opt =>
+      cases opt with
+      | none =>
+        rw [hm] at h
+        dsimp only at h
+        rw [hm] at h
+        cases h
+      | some v0 =>
+        rw [hm] at h
+        dsimp only at h
+        split at h
+        · rename_i hv
+          have hv' : v0 = v' := beq_iff_eq.mp hv
+          rw [hm] at h
+          cases h
+          exact ⟨Or.inr rfl, fun _ => hv'.symm⟩
+        · simp only [Std.HashMap.get?_eq_getElem?, Std.HashMap.getElem?_insert, beq_self_eq_true, ↓reduceIte] at h
+          cases h
+  · rw [insertWriteVal_get?_ne m l' v' heq] at h
+    exact ⟨Or.inr h, fun hc => absurd hc heq⟩
+
+private theorem foldl_insertWriteVal_unique :
+    ∀ (xs : List (Loc × Arg)) (m : Std.HashMap Loc (Option Arg)) {l : Loc} {v : Arg},
+      (xs.foldl insertWriteVal m).get? l = some (some v) →
+      (m.get? l = none ∨ m.get? l = some (some v)) ∧
+      (∀ p ∈ xs, p.1 = l → p.2 = v)
+  | [], m, _, _, h => ⟨Or.inr h, fun _ hp => by cases hp⟩
+  | e :: rest, m, l, v, h => by
+    have ⟨hmid, hrest⟩ := foldl_insertWriteVal_unique rest (insertWriteVal m e) h
+    rcases hmid with hnone | hsome
+    · rcases e with ⟨l', v'⟩
+      by_cases heq : l' = l
+      · subst heq
+        exact absurd hnone (insertWriteVal_get?_eq_ne_none m l' v')
+      · rw [insertWriteVal_get?_ne m l' v' heq] at hnone
+        refine ⟨Or.inl hnone, fun p hp => ?_⟩
+        cases hp with
+        | head => intro hc; exact absurd hc heq
+        | tail _ hmem => exact hrest p hmem
+    · have ⟨hm0, he0⟩ := insertWriteVal_get?_some_some m e hsome
+      refine ⟨hm0, fun p hp => ?_⟩
+      cases hp with
+      | head => exact he0
+      | tail _ hmem => exact hrest p hmem
+
+/-- **Uniqueness of `writeValMap`**: whenever `writeValMap s` returns `some (some v)` for byte
+location `l`, EVERY write to `l` in `s.writes` carries that exact same `Arg` `v`. If `s.writes`
+contains two distinct `Arg`s for `l`, `writeValMap` fails closed to `some none` (forcing strict
+disjointness `¬(gi ∧ gj)`). -/
+theorem writeValMap_unique_of_some {s : TSum} {l : Loc} {v : Arg}
+    (h : (writeValMap s).get? l = some (some v)) :
+    ∀ p ∈ s.writes.toList, p.1 = l → p.2 = v := by
+  unfold writeValMap at h
+  rw [← Array.foldl_toList] at h
+  exact (foldl_insertWriteVal_unique s.writes.toList {} h).2
+
+/-- **Fail-closed conflict corollary**: if `s.writes` contains two distinct values `v1 ≠ v2` for
+the same location `l`, `((writeValMap s).get? l).join` is `none`. -/
+theorem writeValMap_conflict_none {s : TSum} {l : Loc} {v1 v2 : Arg}
+    (h1 : (l, v1) ∈ s.writes.toList) (h2 : (l, v2) ∈ s.writes.toList) (hne : v1 ≠ v2) :
+    ((writeValMap s).get? l).join = none := by
+  cases hg : (writeValMap s).get? l with
+  | none => rfl
+  | some opt =>
+    cases opt with
+    | none => rfl
+    | some v =>
+      have hv1 := writeValMap_unique_of_some hg (l, v1) h1 rfl
+      have hv2 := writeValMap_unique_of_some hg (l, v2) h2 rfl
+      exact absurd (hv1.trans hv2.symm) hne
 
 /-- **Fast path**: identical hash-consed DAG operands short-circuit to `.imm 1` with zero new nodes. -/
 theorem benignWriteObl_same_dag (d : Dag) (wc1 wc2 v1 v2 : Arg) (h : v1 = v2) :

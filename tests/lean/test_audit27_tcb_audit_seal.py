@@ -69,12 +69,15 @@ def test_statements_audit_passes_and_matches_toml():
     )
     assert r.returncode == 0, f"StatementsAudit.lean failed:\n{r.stdout}\n{r.stderr}"
     m = re.search(
-        r"statements audit: (\d+) headline theorems and (\d+) Cmd constants verified",
+        r"statements audit: (\d+) headline theorems, (\d+) Trust\.citedTheorems, "
+        r"(\d+) core theorems \(TrustedClosure\), and (\d+) Cmd constants verified",
         r.stdout,
     )
     assert m is not None, f"missing summary line in output:\n{r.stdout}"
     assert int(m.group(1)) == len(lean_theorems)
     assert int(m.group(2)) > 0
+    assert int(m.group(3)) > 0
+    assert int(m.group(4)) > 0
 
 
 def test_arch_lint_no_wildcard_passes_and_catches_wildcard_mutant(tmp_path: Path):

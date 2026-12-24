@@ -107,6 +107,52 @@ def checkProof (cnf : CNF Nat) (proof : ByteArray) (trim : Bool) : Bool :=
     LRAT.check steps cnf
   | .error _ => false
 
+/-- Veil narrow LRAT-verified fallback ladder: when `trim` is enabled and trimmed LRAT replay
+(`checkProof cnf proof true`) fails, immediately retry untrimmed LRAT replay
+(`checkProof cnf proof false`) on the same proof buffer. Both paths perform a full
+Lean-verified `LRAT.check` against `cnf`. -/
+def checkProofWithFallback (cnf : CNF Nat) (proof : ByteArray) (trim : Bool) : Bool :=
+  if checkProof cnf proof trim then true
+  else if trim then checkProof cnf proof false
+  else false
+
+/-- `checkProof` returning `true` witnesses a Lean-verified `LRAT.check` proof for `cnf`. -/
+theorem exists_lrat_of_checkProof (cnf : CNF Nat) (proof : ByteArray) (trim : Bool)
+    (h : checkProof cnf proof trim = true) :
+    ∃ steps : Array LRAT.IntAction, LRAT.check steps cnf = true := by
+  unfold checkProof at h
+  cases hp : LRAT.parseLRATProof proof with
+  | error _ => rw [hp] at h; cases h
+  | ok steps =>
+    rw [hp] at h
+    exact ⟨if trim then (Lean.Meta.Tactic.BVDecide.LRAT.trim steps).toOption.getD steps else steps, h⟩
+
+/-- `checkProofWithFallback` returning `true` witnesses a Lean-verified `LRAT.check` proof for
+`cnf` whether the trimmed or untrimmed replay pass accepted it. -/
+theorem exists_lrat_of_checkProofWithFallback (cnf : CNF Nat) (proof : ByteArray) (trim : Bool)
+    (h : checkProofWithFallback cnf proof trim = true) :
+    ∃ steps : Array LRAT.IntAction, LRAT.check steps cnf = true := by
+  unfold checkProofWithFallback at h
+  split at h
+  · rename_i h1; exact exists_lrat_of_checkProof cnf proof trim h1
+  · split at h
+    · exact exists_lrat_of_checkProof cnf proof false h
+    · cases h
+
+/-- End-to-end soundness of `checkProofWithFallback` on `optProg`. -/
+theorem Prog.holds_of_checkProofWithFallback_opt (p : Prog) (hwf : p.wf = true)
+    (proof : ByteArray) (trim : Bool)
+    (h : checkProofWithFallback p.optProg.1.cnfS proof trim = true) : ∀ env, p.holds env := by
+  obtain ⟨steps, hchk⟩ := exists_lrat_of_checkProofWithFallback _ proof trim h
+  exact p.holds_of_check_opt hwf steps hchk
+
+/-- End-to-end soundness of `checkProofWithFallback` on plain `p.cnf`. -/
+theorem Prog.holds_of_checkProofWithFallback (p : Prog) (hwf : p.wf = true)
+    (proof : ByteArray) (trim : Bool)
+    (h : checkProofWithFallback p.cnf proof trim = true) : ∀ env, p.holds env := by
+  obtain ⟨steps, hchk⟩ := exists_lrat_of_checkProofWithFallback _ proof trim h
+  exact holds_of_check p hwf steps hchk
+
 def solve (o : Opts) (p : Prog) : IO Answer := do
   unless p.wf do return .error "not well formed"
   let t0 ← IO.monoMsNow
@@ -147,9 +193,10 @@ def solve (o : Opts) (p : Prog) : IO Answer := do
       match out.exitCode with
       | 20 =>
         let proof ← IO.FS.readBinFile lratPath
-        -- `holds_of_check_opt` (`holds_of_check` with --plain): `p.wf` and this check give
-        -- the goal for every environment
-        let ok ← IO.lazyPure fun _ => checkProof cnf proof o.trim
+        -- `holds_of_checkProofWithFallback_opt` (`holds_of_checkProofWithFallback` with --plain):
+        -- `p.wf` and this check give the goal for every environment; if trimmed LRAT replay fails,
+        -- immediately retry untrimmed LRAT replay on the same proof buffer.
+        let ok ← IO.lazyPure fun _ => checkProofWithFallback cnf proof o.trim
         let t3 ← IO.monoMsNow
         let times := s!"{times} check={t3 - t2} clauses={n} proof={proof.size}"
         return if ok then .valid times n else .unknown s!"proof rejected {times}" n

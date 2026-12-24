@@ -871,3 +871,188 @@ class SpecBuilder:
                     kernel2=kernel2,
                 )
             return r
+
+
+def diff_output_footprints(declared: Sequence[int], written: Sequence[int]) -> dict:
+    """Revolta two-pointer sorted merge diff of declared vs actually written output indices.
+
+    Returns `{"unwritten": [...], "unexpected": [...], "exact": bool}` where:
+    - `unwritten` lists sorted declared indices missing from `written`,
+    - `unexpected` lists sorted written indices not in `declared`,
+    - `exact` is True iff both lists are empty.
+    """
+    dec = sorted({int(x) for x in declared})
+    wrt = sorted({int(x) for x in written})
+    i = 0
+    j = 0
+    unwritten: list[int] = []
+    unexpected: list[int] = []
+    while i < len(dec) and j < len(wrt):
+        if dec[i] == wrt[j]:
+            i += 1
+            j += 1
+        elif dec[i] < wrt[j]:
+            unwritten.append(dec[i])
+            i += 1
+        else:
+            unexpected.append(wrt[j])
+            j += 1
+    if i < len(dec):
+        unwritten.extend(dec[i:])
+    if j < len(wrt):
+        unexpected.extend(wrt[j:])
+    return {
+        "unwritten": unwritten,
+        "unexpected": unexpected,
+        "exact": not unwritten and not unexpected,
+    }
+
+
+def minimize_counterexample(
+    model: dict[str, int],
+    check_fn,
+    *,
+    max_steps: int = 32,
+) -> dict[str, int]:
+    """CrossHair/Alive2-style untrusted binary-search / greedy shrinking of integer counterexample
+    inputs while `check_fn(candidate)` continues to refute.
+
+    Every accepted candidate is checked by `check_fn`; never claims or promotes a proof verdict.
+    """
+    best = dict(model)
+    budget = max(0, int(max_steps))
+    if budget == 0 or not best:
+        return best
+
+    steps = 0
+    for key in sorted(best.keys()):
+        if steps >= budget:
+            break
+        val = best[key]
+        if isinstance(val, bool) or not isinstance(val, int) or val == 0:
+            continue
+
+        # Greedy test of 0 first (drops irrelevant counterexample variables in 1 query).
+        cand = dict(best)
+        cand[key] = 0
+        steps += 1
+        if check_fn(cand):
+            best = cand
+            continue
+
+        if val > 0:
+            lo = 0
+            hi = val
+            while lo + 1 < hi and steps < budget:
+                mid = (lo + hi) // 2
+                cand = dict(best)
+                cand[key] = mid
+                steps += 1
+                if check_fn(cand):
+                    best = cand
+                    hi = mid
+                else:
+                    lo = mid
+        else:
+            hi = val
+            lo = 0
+            while hi + 1 < lo and steps < budget:
+                mid = hi + (lo - hi) // 2
+                cand = dict(best)
+                cand[key] = mid
+                steps += 1
+                if check_fn(cand):
+                    best = cand
+                    hi = mid
+                else:
+                    lo = mid
+
+    return best
+
+
+_POSTCONDITION_DIRECTIVES = frozenset({"ensure", "property", "ensure_written", "witness"})
+
+
+def build_exit_vacuity_probe_spec(spec_text: str) -> str:
+    """Build a Prusti-style exit-point vacuity probe spec by stripping postconditions and
+    appending `ensure false`.
+
+    If `prove` proves this probe spec, the kernel's exit point is unreachable under the given
+    `require` preconditions (vacuous); if `prove` refutes it, the exit point is reachable.
+    """
+    kept: list[str] = []
+    for line in spec_text.splitlines():
+        head = line.split("#", 1)[0].strip()
+        first = head.split(None, 1)[0] if head else ""
+        if first in _POSTCONDITION_DIRECTIVES:
+            continue
+        kept.append(line)
+    while kept and not kept[-1].strip():
+        kept.pop()
+    kept.append("ensure false")
+    return "\n".join(kept) + "\n"
+
+
+def build_postcondition_sat_probe_spec(spec_text: str) -> str:
+    """Build a VerCors-style postcondition satisfiability probe spec.
+
+    Extracts all `ensure <expr>` clauses and replaces them with a negated conjunction
+    `ensure !(<e1> && <e2> ...)` (or `ensure false` if none exist) so a refutation witnesses
+    an execution satisfying every postcondition.
+    """
+    kept: list[str] = []
+    ensures: list[str] = []
+    for line in spec_text.splitlines():
+        head = line.split("#", 1)[0].strip()
+        parts = head.split(None, 1) if head else []
+        first = parts[0] if parts else ""
+        if first == "ensure" and len(parts) == 2:
+            ensures.append(parts[1].strip())
+            continue
+        if first in _POSTCONDITION_DIRECTIVES:
+            continue
+        kept.append(line)
+    while kept and not kept[-1].strip():
+        kept.pop()
+    if ensures:
+        conj = " && ".join(f"({e})" for e in ensures)
+        kept.append(f"ensure !({conj})")
+    else:
+        kept.append("ensure false")
+    return "\n".join(kept) + "\n"
+
+
+def classify_induction_phase(entry_ok: bool, step_ok: bool) -> dict:
+    """GPUVerify `SBASE`/`SSTEP` loop-invariant induction failure attribution."""
+    e_ok = bool(entry_ok)
+    s_ok = bool(step_ok)
+    if e_ok and s_ok:
+        phase = "proved"
+        summary = "both base case (SBASE) and inductive step (SSTEP) hold"
+    elif not e_ok and s_ok:
+        phase = "base_case_failed"
+        summary = "invariant fails on loop entry (SBASE)"
+    elif e_ok and not s_ok:
+        phase = "inductive_step_failed"
+        summary = "invariant is not preserved across loop iteration (SSTEP)"
+    else:
+        phase = "both_failed"
+        summary = "invariant fails both on entry (SBASE) and across loop iteration (SSTEP)"
+    return {
+        "phase": phase,
+        "sbase": "ok" if e_ok else "failed",
+        "sstep": "ok" if s_ok else "failed",
+        "entry_ok": e_ok,
+        "step_ok": s_ok,
+        "proved": e_ok and s_ok,
+        "summary": summary,
+    }
+
+
+def check_sometimes_verdict(witness_found: bool, exhaustive: bool) -> str:
+    """Stateright three-valued existential `sometimes` verdict: `'satisfied' | 'violated' | 'unknown'`."""
+    if witness_found:
+        return "satisfied"
+    if exhaustive:
+        return "violated"
+    return "unknown"

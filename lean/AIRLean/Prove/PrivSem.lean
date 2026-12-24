@@ -574,7 +574,7 @@ theorem toNat_get!_putLE_in (d : ByteArray) (o : Nat) (x : UInt64) :
 /-- `Layout.readF` on a scalar leaf with no poison/undef states is `readLeaf`. -/
 theorem decode_scalar_of_clean (L : Layout) (t : Ty) (d s : ByteArray) (o : Nat)
     (hr : L.resolve t = t) (hv : ∀ n e, t ≠ .vec n e) (ha : ∀ n e, t ≠ .arr n e)
-    (hst : ∀ fs pk, t ≠ .struct fs pk)
+    (hst : ∀ fs pk, t ≠ .struct fs pk) (hpt : ∀ pt sp, t ≠ .ptr pt sp)
     (hclean : ∀ j < leafSize t, s.get! (o + j) ≠ stPoison ∧ s.get! (o + j) ≠ stUndef) :
     L.decode t d s o = readLeaf t d o := by
   have hp : anyEq s o stPoison (leafSize t) = false :=
@@ -587,6 +587,7 @@ theorem decode_scalar_of_clean (L : Layout) (t : Ty) (d s : ByteArray) (o : Nat)
   | vec n e => exact (hv n e rfl).elim
   | arr n e => exact (ha n e rfl).elim
   | struct fs pk => exact (hst fs pk rfl).elim
+  | ptr pt sp => exact (hpt pt sp rfl).elim
   | _ => simp [hp, hu]
 
 /-- Private `Concrete.ops.load` of an integer scalar `i w` at offset `o`. -/
@@ -609,7 +610,7 @@ theorem priv_load_int {V : Nat → PBV} {sp : SPriv} {pm : Concrete.Priv} (hp : 
   have hdec : L.decode (.int w) pm.mem.allocs[al - sp.base]!.data pm.mem.allocs[al - sp.base]!.state o =
       readLeaf (.int w) pm.mem.allocs[al - sp.base]!.data o := by
     apply decode_scalar_of_clean L (.int w) _ _ _ rfl
-      (fun _ _ h => by cases h) (fun _ _ h => by cases h) (fun _ _ h => by cases h)
+      (fun _ _ h => by cases h) (fun _ _ h => by cases h) (fun _ _ h => by cases h) (fun _ _ h => by cases h)
     intro j hj
     simp only [leafSize] at hj
     rw [getElem!_pos pm.mem.allocs (al - sp.base) hk2,
@@ -659,7 +660,7 @@ theorem priv_load_flt {V : Nat → PBV} {sp : SPriv} {pm : Concrete.Priv} (hp : 
   have hdec : L.decode (.float k) pm.mem.allocs[al - sp.base]!.data pm.mem.allocs[al - sp.base]!.state o =
       readLeaf (.float k) pm.mem.allocs[al - sp.base]!.data o := by
     apply decode_scalar_of_clean L (.float k) _ _ _ rfl
-      (fun _ _ h => by cases h) (fun _ _ h => by cases h) (fun _ _ h => by cases h)
+      (fun _ _ h => by cases h) (fun _ _ h => by cases h) (fun _ _ h => by cases h) (fun _ _ h => by cases h)
     intro j hj
     simp only [leafSize] at hj
     rw [getElem!_pos pm.mem.allocs (al - sp.base) hk2,
@@ -1089,7 +1090,7 @@ theorem decode_bytesTy (L : Layout) (hi8 : (L.info (.int 8)).toOption.map (·.al
     intro i hi
     rw [Nat.mul_one]
     have h1 := decode_scalar_of_clean L (.int 8) d s (o + i) rfl
-      (fun _ _ h => by cases h) (fun _ _ h => by cases h) (fun _ _ h => by cases h)
+      (fun _ _ h => by cases h) (fun _ _ h => by cases h) (fun _ _ h => by cases h) (fun _ _ h => by cases h)
       (fun j hj => by simp [leafSize] at hj; subst hj; simpa using hclean i hi)
     have h2 : L.readF 255 (.int 8) d s (o + i) = L.decode (.int 8) d s (o + i) := by
       show L.readF (254 + 1) (.int 8) d s (o + i) = L.readF (255 + 1) (.int 8) d s (o + i)

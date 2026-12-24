@@ -118,11 +118,13 @@ import AIRLean.Overflow.Model
 import AIRLean.Overflow.Run
 import AIRLean.Overflow.RunNI
 import AIRLean.Overflow.Search
+import AIRLean.Overflow.ShiftAlignCheck
 import AIRLean.Overflow.Solve
 import AIRLean.Overflow.Term
 
 -- Prove
 import AIRLean.Prove.AtomicCell
+import AIRLean.Prove.AtomicSlotAxioms
 import AIRLean.Prove.BenignWrite
 import AIRLean.Prove.Codec
 import AIRLean.Prove.CodecSem
@@ -142,6 +144,7 @@ import AIRLean.Prove.FloatBV
 import AIRLean.Prove.FloatBVSem
 import AIRLean.Prove.FloatBounds
 import AIRLean.Prove.Fold
+import AIRLean.Prove.FoldExt
 import AIRLean.Prove.Goal
 import AIRLean.Prove.GroupLink
 import AIRLean.Prove.GroupSem
@@ -158,6 +161,8 @@ import AIRLean.Prove.RealBridge
 import AIRLean.Prove.RedundantBarrier
 import AIRLean.Prove.Rewrite
 import AIRLean.Prove.Roundoff
+import AIRLean.Prove.RoundoffBridge
+import AIRLean.Prove.RoundoffExt
 import AIRLean.Prove.Run
 import AIRLean.Prove.RunSem
 import AIRLean.Prove.RunSemAux
@@ -267,6 +272,8 @@ import AIRLean.Sem.Value
 import AIRLean.Sem.WitTrace
 
 -- Symb
+import AIRLean.Symb.Congruence
+import AIRLean.Symb.DiffBound
 import AIRLean.Symb.DivFact
 import AIRLean.Symb.Encode
 import AIRLean.Symb.Engine
@@ -282,11 +289,13 @@ import AIRLean.Symb.Search
 import AIRLean.Symb.Simp
 import AIRLean.Symb.Sizes
 import AIRLean.Symb.Solve
+import AIRLean.Symb.SolverOpts
 import AIRLean.Symb.SymEval
 import AIRLean.Symb.SymEvalAux
 import AIRLean.Symb.SymEvalProof
 import AIRLean.Symb.TabSound
 import AIRLean.Symb.Term
+import AIRLean.Symb.WrappedInterval
 
 -- Taint
 import AIRLean.Taint.TaintNI
@@ -298,7 +307,9 @@ import AIRLean.Verdict.AirInfo
 import AIRLean.Verdict.Assumptions
 import AIRLean.Verdict.BarrierLint
 import AIRLean.Verdict.BuildFail
+import AIRLean.Verdict.Corollaries
 import AIRLean.Verdict.Diffexec
+import AIRLean.Verdict.FeatureCheck
 import AIRLean.Verdict.Fixups
 import AIRLean.Verdict.FuzzGate
 import AIRLean.Verdict.Ggml

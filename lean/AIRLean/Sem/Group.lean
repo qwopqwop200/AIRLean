@@ -191,7 +191,7 @@ inductive SyncEv where
   | acc (tg th line : Nat) (loc : Loc) (size : Nat) (write atomic : Bool) (val : ByteArray)
       (ord : IR.Ordering) (scope : Nat) (isRmw : Bool := false)
   | fence (tg th : Nat) (ord : IR.Ordering) (scope : Nat) (flags : Nat := 3)
-  | bar (tg : Nat) (flags : Nat := 3)
+  | bar (tg : Nat) (flags : Nat := 3) (part : Option (Array Bool) := none)
   | sgBar (tg sg : Nat) (flags : Nat := 3) (isMemBarrier : Bool := true)
       (laneMask : UInt32 := 0xFFFFFFFF)
   deriving Inhabited
@@ -446,11 +446,13 @@ def fireBarrier (st : St σ M) : Except (Stopped σ M) (St σ M) :=
         | .barrier site prio _ _ => addSite acc prio site
         | _ => acc) []
       st.notes.push (.barrierDivergence st.tg st.epoch (sites.map (·.2)))
+    let allWait := js.all (fun j => st.ths[j]!.isBar)
     let waiting := (js.filter fun j => st.ths[j]!.isBar).length
-    let notes := if js.all (fun j => st.ths[j]!.isBar) then notes else
+    let part : Option (Array Bool) := if allWait then none else some (st.ths.map (·.isBar))
+    let notes := if allWait then notes else
       notes.push (.exitBeforeBarrier st.tg st.epoch (st.ths.size - waiting) waiting)
     .ok (({ st with notes, epoch := st.epoch + 1, cur := 0,
-                    ths := js.foldl (fun a j => a.modify j (barSlot next)) st.ths }.sev (.bar st.tg fl)).ev
+                    ths := js.foldl (fun a j => a.modify j (barSlot next)) st.ths }.sev (.bar st.tg fl part)).ev
           none .barrier default .empty .empty t0 fl)
 
 /-- The first thread from `j` on that can run. -/

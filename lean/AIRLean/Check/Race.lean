@@ -57,11 +57,13 @@ structure Acc where
 
 /-- Does barrier/fence `mem_flags` cover address space `space`?
 `space = 1` (`device`) requires bit 0 (`mem_device = 1`);
-`space = 3` (`threadgroup`) requires bit 1 (`mem_threadgroup = 2`).
-`flags = 0` (`mem_none`) covers neither. -/
+`space = 3` (`threadgroup`) requires bit 1 (`mem_threadgroup = 2`);
+`space = 4` (texture proxy space) requires bit 2 (`mem_texture = 4`).
+`flags = 0` (`mem_none`) covers none of them. -/
 def flagsCover (flags space : Nat) : Bool :=
   if space == 1 then flags &&& 1 != 0
   else if space == 3 then flags &&& 2 != 0
+  else if space == 4 then flags &&& 4 != 0
   else false
 
 /-- An item of the run, in the scheduler's order: an access, or a barrier of threadgroup `tg`
@@ -197,6 +199,32 @@ def racyB (t : Array Item) (i k : Nat) (x : Loc) : Bool :=
     decide (i < k) && a.covers x && b.covers x && (a.write || b.write) && !atomicPairExempt a b &&
       ((a.tg != b.tg && x.space == 1) || (a.tg == b.tg && a.th / SIMD != b.th / SIMD && noBarB t a.tg x.space i k))
   | _, _ => false
+
+/-- Items `i < k` form a same-SIMD-group atomic conflict on byte `x`: distinct threads of the same
+SIMD group (`a.tg == b.tg && a.th != b.th && a.th / SIMD == b.th / SIMD`), covering `x`, at least
+one writing, at least one atomic (`a.atomic || b.atomic`), not exempted by `atomicPairExempt`
+(atomic-vs-plain, mixed-size atomic, or thread-scope atomic), with no `x.space`-covering barrier
+in between. Identifiable for `SUSPECT` reporting; never promoted to `CONFIRMED` by `racyB`. -/
+def sameSimdAtomicConflict (t : Array Item) (i k : Nat) (x : Loc) : Bool :=
+  match t[i]?, t[k]? with
+  | some (.acc a), some (.acc b) =>
+    decide (i < k) && a.covers x && b.covers x && (a.write || b.write) &&
+      (a.atomic || b.atomic) && !atomicPairExempt a b &&
+      a.tg == b.tg && a.th != b.th && a.th / SIMD == b.th / SIMD &&
+      noBarB t a.tg x.space i k
+  | _, _ => false
+
+/-- Same-SIMD atomic conflicts are never promoted to `CONFIRMED` by `racyB`. -/
+theorem sameSimdAtomicConflict_not_racyB {t : Array Item} {i k : Nat} {x : Loc}
+    (h : sameSimdAtomicConflict t i k x = true) : racyB t i k x = false := by
+  unfold sameSimdAtomicConflict at h
+  unfold racyB
+  split at h
+  · rename_i a b hi hk
+    simp only [Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq, bne_iff_ne] at h
+    obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨_, _⟩, _⟩, _⟩, _⟩, _⟩, htg⟩, _⟩, hsg⟩, _⟩ := h
+    simp [htg, hsg]
+  · simp at h
 
 /-- **A race is unordered.** -/
 theorem racy_unordered {t : Array Item} {i k : Nat} {x : Loc} (h : racyB t i k x = true) :

@@ -25,13 +25,62 @@ import os
 import platform
 import subprocess
 import threading
+from collections.abc import Iterable
 from pathlib import Path
 
 from airlean import paths
 from airlean.dispatch import DiskBytes, Dispatch, Finding, LazyBytes, stored
 
 ROOT = paths.cache("results")
-NOT_KEYED = {"AIRLEAN_OUT", "AIRLEAN_CACHE_MAX_GB", "AIRLEAN_SEAL_LOG", "AIRLEAN_CONTENT_STORE"}     # variables that do not change a result
+CACHE_MODE_ENV = "AIRLEAN_CACHE_MODE"
+CACHE_MODES = ("none", "update", "replay", "rebuild", "offline", "cleanup")
+NOT_KEYED = {
+    "AIRLEAN_OUT",
+    "AIRLEAN_CACHE_MAX_GB",
+    "AIRLEAN_CACHE_MODE",
+    "AIRLEAN_SEAL_LOG",
+    "AIRLEAN_CONTENT_STORE",
+}     # variables that do not change a result
+
+_ACCESSED_LOCK = threading.Lock()
+_ACCESSED_KEYS: set[str] = set()
+
+
+class CacheMissError(RuntimeError):
+    """Raised in `AIRLEAN_CACHE_MODE=offline` when a requested cache entry is missing."""
+
+    def __init__(self, key: str | None, *, part: str | None = None):
+        self.key = key
+        self.part = part
+        suffix = f" (part={part!r})" if part else ""
+        super().__init__(f"offline cache miss for key {key!r}{suffix}")
+
+
+def cache_mode(mode: str | None = None) -> str:
+    """Resolve and validate the active Frama-C-style cache lifecycle mode."""
+    raw = os.environ.get(CACHE_MODE_ENV, "") if mode is None else mode
+    resolved = (raw or "").strip().lower() or "update"
+    if resolved not in CACHE_MODES:
+        valid = ", ".join(CACHE_MODES)
+        raise ValueError(f"invalid {CACHE_MODE_ENV}={raw!r} (expected one of: {valid})")
+    return resolved
+
+
+def _record_accessed(key: str) -> None:
+    with _ACCESSED_LOCK:
+        _ACCESSED_KEYS.add(key)
+
+
+def accessed_keys() -> set[str]:
+    """Snapshot of cache keys accessed under `cleanup` mode."""
+    with _ACCESSED_LOCK:
+        return set(_ACCESSED_KEYS)
+
+
+def reset_accessed_keys() -> None:
+    """Clear the tracked accessed-key set used by `cleanup` mode."""
+    with _ACCESSED_LOCK:
+        _ACCESSED_KEYS.clear()
 
 
 @functools.cache
@@ -290,17 +339,47 @@ def _path(key: str) -> Path:
     return ROOT / key[:2] / f"{key}.json"
 
 
-def get(key: str | None) -> dict:
-    """The entry stored under `key`: {"a": stage A, "b": stages B and C}, each part when stored;
-    {} for none (or a damaged entry)."""
-    if not key:
-        return {}
+def _read_raw(key: str) -> dict:
     try:
-        e = json.loads(_path(key).read_text())
-        os.utime(_path(key))        # a used entry is the last to be trimmed
+        p = _path(key)
+        e = json.loads(p.read_text())
+        os.utime(p)        # a used entry is the last to be trimmed
         return e if isinstance(e, dict) else {}
     except (OSError, ValueError):
         return {}
+
+
+def get(key: str | None, *, mode: str | None = None, part: str | None = None) -> dict:
+    """The entry stored under `key`: {"a": stage A, "b": stages B and C}, each part when stored;
+    {} for none (or a damaged entry). Honours `AIRLEAN_CACHE_MODE`."""
+    m = cache_mode(mode)
+    if not key:
+        return {}
+    if m in ("none", "rebuild"):
+        return {}
+    e = _read_raw(key)
+    if m == "cleanup":
+        _record_accessed(key)
+    if m == "offline":
+        if not e or (part is not None and part not in e):
+            raise CacheMissError(key, part=part)
+    return e
+
+
+def lookup(key: str | None, *, mode: str | None = None, part: str | None = None) -> dict:
+    """Structured cache lookup helper that never raises `CacheMissError` in `offline` mode."""
+    m = cache_mode(mode)
+    if not key:
+        return {"hit": False, "entry": {}, "key": key, "mode": m, "reason": "unkeyable"}
+    if m in ("none", "rebuild"):
+        return {"hit": False, "entry": {}, "key": key, "mode": m, "reason": f"mode:{m}"}
+    e = _read_raw(key)
+    if m == "cleanup":
+        _record_accessed(key)
+    hit = bool(e) and (part is None or part in e)
+    if not hit:
+        return {"hit": False, "entry": {}, "key": key, "mode": m, "reason": "miss"}
+    return {"hit": True, "entry": e, "key": key, "mode": m, "reason": None}
 
 
 def _acquire_put_lock(lock_path: Path) -> int:
@@ -324,14 +403,15 @@ def _acquire_put_lock(lock_path: Path) -> int:
         os.close(fd)
 
 
-def put(key: str | None, part: str, value: dict) -> None:
+def put(key: str | None, part: str, value: dict, *, mode: str | None = None) -> None:
     """Store `value` as part `part` ("a" or "b") of the entry under `key`."""
-    if not key:
+    m = cache_mode(mode)
+    if not key or m in ("none", "replay", "offline"):
         return
     p = _path(key)
     fd = _acquire_put_lock(p.parent / ".put.lock")
     try:
-        e = get(key)
+        e = {} if m == "rebuild" else _read_raw(key)
         e[part] = value
         tmp = p.with_name(f"{p.name}.{os.getpid()}.{threading.get_ident()}.tmp")
         try:
@@ -340,8 +420,96 @@ def put(key: str | None, part: str, value: dict) -> None:
         except BaseException:
             tmp.unlink(missing_ok=True)
             raise
+        if m == "cleanup":
+            _record_accessed(key)
     finally:
         os.close(fd)
+
+
+def cleanup_cache(
+    used_keys: Iterable[str] | None = None,
+    *,
+    root: Path | None = None,
+    dry_run: bool = False,
+) -> dict:
+    """Mark-and-sweep GC for result cache entries not in `used_keys`.
+
+    When `used_keys` is omitted, sweeps against the keys recorded during `cleanup` mode.
+    """
+    keep = accessed_keys() if used_keys is None else set(used_keys)
+    base = ROOT if root is None else Path(root)
+    kept = 0
+    removed = 0
+    freed_bytes = 0
+    removed_keys: list[str] = []
+    if base.is_dir():
+        for entry in sorted(base.rglob("*.json")):
+            if not entry.is_file():
+                continue
+            k = entry.stem
+            if k in keep:
+                kept += 1
+                continue
+            try:
+                sz = entry.stat().st_size
+            except OSError:
+                sz = 0
+            if not dry_run:
+                try:
+                    entry.unlink()
+                except OSError:
+                    continue
+            removed += 1
+            freed_bytes += sz
+            removed_keys.append(k)
+    return {
+        "kept": kept,
+        "removed": removed,
+        "freed_bytes": freed_bytes,
+        "removed_keys": removed_keys,
+        "dry_run": dry_run,
+    }
+
+
+def promote_cached_result(
+    entry: dict,
+    *,
+    timeout_s: float | None = None,
+    step_limit: int | None = None,
+) -> dict | None:
+    """Budget-decoupled cache promotion helper.
+
+    - A cached entry that finished cleanly (`not budget_hit`) can be promoted across changed
+      budget knobs whenever its recorded `elapsed_s <= timeout_s` and `steps <= step_limit`.
+    - A cached entry that hit a budget (`budget_hit=True`) can be promoted only when the new
+      budget is tighter than or equal to the cached limits (`timeout_s <= cached_timeout` and
+      `step_limit <= cached_steps`); a strictly looser budget returns `None` to trigger a re-run.
+    """
+    if not isinstance(entry, dict) or not entry:
+        return None
+    budget_hit = bool(entry.get("budget_hit", False))
+    if not budget_hit:
+        elapsed_s = entry.get("elapsed_s")
+        steps = entry.get("steps")
+        if timeout_s is not None:
+            if elapsed_s is None or float(elapsed_s) > float(timeout_s):
+                return None
+        if step_limit is not None:
+            if steps is None or int(steps) > int(step_limit):
+                return None
+        return dict(entry)
+
+    cached_timeout = entry.get("timeout_s", entry.get("cached_timeout"))
+    cached_steps = entry.get("step_limit", entry.get("cached_steps"))
+    if cached_timeout is None and cached_steps is None:
+        return None
+    if cached_timeout is not None:
+        if timeout_s is None or float(timeout_s) > float(cached_timeout):
+            return None
+    if cached_steps is not None:
+        if step_limit is None or int(step_limit) > int(cached_steps):
+            return None
+    return dict(entry)
 
 
 def finding(x: dict, d: Dispatch) -> Finding:

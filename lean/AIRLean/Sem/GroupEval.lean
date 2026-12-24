@@ -1,5 +1,6 @@
 import AIRLean.Sem.Eval
 import AIRLean.Sem.Group
+import AIRLean.Sem.Mem
 
 /-!
 # The evaluator under the threadgroup scheduler
@@ -565,6 +566,7 @@ def atomicY (th : Th P) (op : AtomicOp) (ty : Ty) (ptr : Val) (vals : Array Val)
   | .cmpxchg succ _ _ =>
     let some cv := vals[0]? | throw (.unsupported "cmpxchg operands")
     match cv with
+    | .poison _ => throw (.poisonUse "cmpxchg compare operand")
     | .int w _ =>
       let n ← atomicBytes w
       let l ← locN n true
@@ -771,10 +773,15 @@ def callY (th : Th P) (name : String) (ty : Ty) (args : Array Val) (line : Nat) 
     return storesYRet th line (some sv) (← storeOf l (cd.size cty) (← cd.enc cty cv))
   unless pre "llvm.memcpy" || pre "llvm.memmove" || pre "llvm.memset" do
     throw (.unsupported s!"{name} with a shared pointer")
-  let some n := natArg args[2]? | throw (.unsupported s!"{name}: length")
+  let n ← match (args[2]? : Option Val) with
+    | some (.int _ b) => pure b.toNat
+    | some (.poison _) => throw (.poisonUse "memory intrinsic length")
+    | _ => throw (.unsupported s!"{name}: length")
   if n = 0 then return .inr (resumed th none)
   let dst := args[0]?.getD default
   let src := args[1]?.getD default
+  if dst matches .poison _ then
+    throw (.poisonUse "memory intrinsic pointer")
   -- a copy at a negative offset is not modelled (`locOf`)
   let loc (v : Val) : R Loc := match v with
     | .ptr as ⟨a, off⟩ =>
@@ -783,8 +790,15 @@ def callY (th : Th P) (name : String) (ty : Ty) (args : Array Val) (line : Nat) 
       else locOf (.ptr sp ⟨a, off⟩)
     | _ => locOf v
   if pre "llvm.memset" then
-    let .int 8 c := src | throw (.unsupported s!"{name}: fill byte")
-    return .inl (.store (← loc dst) ⟨Array.replicate n c.toUInt8⟩ line (resumed th none))
+    match src with
+    | .int 8 c =>
+      return .inl (.store (← loc dst) ⟨Array.replicate n c.toUInt8⟩ line (resumed th none))
+    | .poison _ =>
+      let bs : ByteArray := ⟨Array.replicate n 0⟩ ++ ⟨Array.replicate n stPoison⟩
+      return storesY th line (storesOf (← loc dst) n bs)
+    | _ => throw (.unsupported s!"{name}: fill byte")
+  if src matches .poison _ then
+    throw (.poisonUse "memory intrinsic pointer")
   -- a copy copies the byte states too (`Machine.memcpy`)
   match sharedPtr cd dst, sharedPtr cd src with
   | true, true =>

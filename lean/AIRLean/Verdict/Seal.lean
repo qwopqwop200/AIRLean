@@ -118,6 +118,7 @@ def allowed (c : Claim) : List (String × String) :=
   | "hazard-unwritten" => [("hazardcheck", "hazard-unwritten")]
   | "fuzz" => [("fuzzcheck", "fuzz"), ("verdictcheck", "observed")]
   | "overflow" => [("overflowcheck", "overflow")]
+  | "prove" => [("proveCheck", "prove")]
   | "observed" | "gpu-error" | "worker-crash" | "metamorphic" | "boundary-rows"
   | "large-stride" | "large-tensor" | "ggml" | "harness" | "call-order"
   | "random-invariant" | "ggml-exact" | "fused-dag" => [("verdictcheck", "observed")]
@@ -330,6 +331,11 @@ theorem verifySeals_empty_rejects {claims : List Claim} {c : Claim}
   intro h
   have ⟨r, hr, _⟩ := verifySeals_ok h c hc hs
   cases hr
+
+/-- Prove-mode claims are authorized exclusively for `proveCheck`. -/
+theorem allowed_prove {c : Claim} (h : c.source = "prove") :
+    allowed c = [("proveCheck", "prove")] := by
+  simp [allowed, h]
 
 /-- A `CONFIRMED` finding requires a `CONFIRMED` seal record (a `DEFINITE` record never suffices). -/
 theorem verifySeals_confirmed_needs_confirmed {records : List Record} {claims : List Claim}

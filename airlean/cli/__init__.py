@@ -355,6 +355,11 @@ def read_baselines(a, command=None) -> None:
     if a.new_since:
         a.baseline = output.baseline(a.new_since, _tidy_all(command))
         print(f"--new-since: baseline {shown_path(a.baseline[0])}")
+    a._assumptions_baseline = None
+    if getattr(a, "compare_assumptions", None):
+        from airlean.report.assumptions_diff import load_assumption_baseline
+        a._assumptions_baseline = load_assumption_baseline(a.compare_assumptions)
+        print(f"--compare-assumptions: baseline {shown_path(a.compare_assumptions)}")
 
 
 def pipeline_options(a):
@@ -444,7 +449,37 @@ def _analyze_and_print(ds, a, title, path=None, untrusted=(), save=None, rerecor
         print(summary_line(res, a.all or SUSPECT in a.fail_on))
     if getattr(a, "witness", None):
         write_certificates(Path(a.witness), res.certificates)
-    env = environment(ds, path) if a.report or a.json or a.format or save else None
+    compare_assump = getattr(a, "compare_assumptions", None)
+    env = environment(ds, path) if a.report or a.json or a.format or save or compare_assump else None
+    if compare_assump:
+        from airlean.report.assumptions_diff import (
+            compare_assumption_footprints,
+            extract_assumption_footprint,
+            format_assumption_diff,
+            load_assumption_baseline,
+        )
+        baseline_fp = getattr(a, "_assumptions_baseline", None)
+        if baseline_fp is None:
+            baseline_fp = load_assumption_baseline(compare_assump)
+        probe_doc = findings_document(
+            res, env,
+            exit_code(res.findings, res.status, a.fail_on, checks=checks, strict_complete=strict_complete),
+            getattr(a, "run_info", None),
+        )
+        cur_fp = extract_assumption_footprint(probe_doc)
+        adiff = compare_assumption_footprints(cur_fp, baseline_fp)
+        print(format_assumption_diff(adiff))
+        if adiff["regressed"]:
+            actual_path = Path(f"{compare_assump}.actual")
+            actual_path.parent.mkdir(parents=True, exist_ok=True)
+            actual_path.write_text(
+                json.dumps({"assumptions": cur_fp}, indent=2, sort_keys=True) + "\n",
+                encoding="utf-8",
+            )
+            print(f"airlean: assumption footprint regressed; wrote {actual_path}", file=sys.stderr)
+            res.status.untrusted.append(
+                f"--compare-assumptions: assumption footprint regressed vs {shown_path(compare_assump)}"
+            )
     if a.report:
         write_report(Path(a.report), res, title, env)
         print(f"report: {a.report}")

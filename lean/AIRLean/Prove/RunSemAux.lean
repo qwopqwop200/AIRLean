@@ -806,7 +806,7 @@ private theorem step_grows_ext {c : Code} {th : STh} {dst line : Nat} {note : UI
           · refine SPres.cond' (SPres.cond_nested_unsup' (SPres.cond_nested_unsup' ?_)) SPres.bind_unsup'
             exact SPres.cond'
               (SPres.cond_nested_unsup' (SPres.cond_nested_unsup' (SPres.pure' rfl)))
-              (SPres.cond_nested_unsup' (SPres.pure' rfl))
+              (SPres.cond_nested_unsup' (SPres.cond_nested_unsup' (SPres.pure' rfl)))
           · exact SPres.unsup'
         · -- isNop
           exact SPres.cond' (SPres.pure' rfl) SPres.bind_unsup'

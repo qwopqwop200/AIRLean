@@ -263,6 +263,10 @@ def _report_opts(p):
                         "threadgroup analysed with exact inputs")
     p.add_argument("--strict-complete", action="store_true",
                    help="exit 3 (UNTRUSTED) whenever any active analysis stage is incomplete or not_run")
+    p.add_argument("--compare-assumptions", metavar="BASELINE.json",
+                   help="compare per-target trust assumption footprints against BASELINE.json; "
+                        "exit non-zero and write BASELINE.json.actual if new triggered or "
+                        "violated assumptions appear")
 
 
 def _output_format(s: str) -> tuple:

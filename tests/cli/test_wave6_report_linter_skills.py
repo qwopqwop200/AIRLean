@@ -230,8 +230,8 @@ def _sample_suspect_only_doc(*, untested_hw: bool = False, preview: bool = False
 def test_canonical_assumption_ids_match_lean_assumptions_registry():
     lean_text = ASSUMPTIONS_LEAN.read_text(encoding="utf-8")
     lean_ids = re.findall(r'id\s*:=\s*"(A-[A-Z0-9-]+)"', lean_text)
-    assert len(lean_ids) == 24
-    assert len(set(lean_ids)) == 24
+    assert len(lean_ids) == 25
+    assert len(set(lean_ids)) == 25
     assert set(lean_ids) == CANONICAL_ASSUMPTION_IDS
 
 

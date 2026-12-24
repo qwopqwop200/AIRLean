@@ -131,8 +131,8 @@ def shrunkInB (m : Module) (defs : Std.HashMap String Instr) (d : Nat)
           let (na, ea, ca, ⟨fa, hfa⟩) := shrunkInB m defs d vis' fuel a
           (na, ea, ca, ⟨fa, Nat.le_trans hfa (Nat.le_succ _)⟩)
         | .phi inc =>
-          let (n, e, ⟨f, hf⟩) := shrunkInPhi m defs d vis' fuel 0 false inc
-          (n, e, false, ⟨f, Nat.le_trans hf (Nat.le_succ _)⟩)
+          let (n, e, cyc', ⟨f, hf⟩) := shrunkInPhi m defs d vis' fuel 0 false false inc
+          (n, e, cyc', ⟨f, Nat.le_trans hf (Nat.le_succ _)⟩)
         | _ => (0, false, false, ⟨fuel, Nat.le_succ _⟩)
   | 0, .cexpr _ _ => (0, true, false, ⟨0, Nat.le_refl 0⟩)
   | fuel + 1, .cexpr _ ce =>
@@ -151,16 +151,18 @@ termination_by fuel _ => (fuel, 0)
 
 /-- Fold `shrunkInB` over a `phi`'s incoming branches. A cyclic back-edge that adds zero shrunk
 constants contributes `0` without exhausting the budget; one that adds a shrunk constant on every
-iteration conservatively marks `exhausted = true`. -/
+iteration conservatively marks `exhausted = true`. Threads `cycAcc` out so multi-phi cycles
+propagate their cycle flag to outer phis. -/
 def shrunkInPhi (m : Module) (defs : Std.HashMap String Instr) (d : Nat)
-    (visiting : Std.HashSet String) (fuel : Nat) (acc : Nat) (exh : Bool) :
-    List (Value × String) → Nat × Bool × { r : Nat // r ≤ fuel }
-  | [] => (acc, exh, ⟨fuel, Nat.le_refl _⟩)
+    (visiting : Std.HashSet String) (fuel : Nat) (acc : Nat) (exh : Bool) (cycAcc : Bool) :
+    List (Value × String) → Nat × Bool × Bool × { r : Nat // r ≤ fuel }
+  | [] => (acc, exh, cycAcc, ⟨fuel, Nat.le_refl _⟩)
   | (v, _) :: rest =>
     let (nv, ev, cyc, ⟨fv, hfv⟩) := shrunkInB m defs d visiting fuel v
     let exh' := exh || ev || (cyc && nv > 0)
-    let (nr, er, ⟨fr, hfr⟩) := shrunkInPhi m defs d visiting fv (max acc nv) exh' rest
-    (nr, er, ⟨fr, Nat.le_trans hfr hfv⟩)
+    let cycAcc' := cycAcc || cyc
+    let (nr, er, cr, ⟨fr, hfr⟩) := shrunkInPhi m defs d visiting fv (max acc nv) exh' cycAcc' rest
+    (nr, er, cr, ⟨fr, Nat.le_trans hfr hfv⟩)
 termination_by inc => (fuel, inc.length + 1)
 decreasing_by
   all_goals simp_wf
@@ -209,8 +211,8 @@ def zextInB (m : Module) (defs : Std.HashMap String Instr) (w : Nat)
           let (na, ea, ca, ⟨fa, hfa⟩) := zextInB m defs w vis' fuel a
           (na, ea, ca, ⟨fa, Nat.le_trans hfa (Nat.le_succ _)⟩)
         | .phi inc =>
-          let (n, e, ⟨f, hf⟩) := zextInPhi m defs w vis' fuel 0 false inc
-          (n, e, false, ⟨f, Nat.le_trans hf (Nat.le_succ _)⟩)
+          let (n, e, cyc', ⟨f, hf⟩) := zextInPhi m defs w vis' fuel 0 false false inc
+          (n, e, cyc', ⟨f, Nat.le_trans hf (Nat.le_succ _)⟩)
         | _ => (0, false, false, ⟨fuel, Nat.le_succ _⟩)
   | 0, .cexpr _ _ => (0, true, false, ⟨0, Nat.le_refl 0⟩)
   | fuel + 1, .cexpr _ ce =>
@@ -231,16 +233,18 @@ def zextInB (m : Module) (defs : Std.HashMap String Instr) (w : Nat)
 termination_by fuel _ => (fuel, 0)
 
 /-- Fold `zextInB` over a `phi`'s incoming branches (handles promoted 64-bit induction variables
-initialised from `zext(base)` and stepped by `+1` without spuriously exhausting the budget). -/
+initialised from `zext(base)` and stepped by `+1` without spuriously exhausting the budget).
+Threads `cycAcc` out so multi-phi cycles propagate their cycle flag to outer phis. -/
 def zextInPhi (m : Module) (defs : Std.HashMap String Instr) (w : Nat)
-    (visiting : Std.HashSet String) (fuel : Nat) (acc : Nat) (exh : Bool) :
-    List (Value × String) → Nat × Bool × { r : Nat // r ≤ fuel }
-  | [] => (acc, exh, ⟨fuel, Nat.le_refl _⟩)
+    (visiting : Std.HashSet String) (fuel : Nat) (acc : Nat) (exh : Bool) (cycAcc : Bool) :
+    List (Value × String) → Nat × Bool × Bool × { r : Nat // r ≤ fuel }
+  | [] => (acc, exh, cycAcc, ⟨fuel, Nat.le_refl _⟩)
   | (v, _) :: rest =>
     let (nv, ev, cyc, ⟨fv, hfv⟩) := zextInB m defs w visiting fuel v
     let exh' := exh || ev || (cyc && nv > 0)
-    let (nr, er, ⟨fr, hfr⟩) := zextInPhi m defs w visiting fv (max acc nv) exh' rest
-    (nr, er, ⟨fr, Nat.le_trans hfr hfv⟩)
+    let cycAcc' := cycAcc || cyc
+    let (nr, er, cr, ⟨fr, hfr⟩) := zextInPhi m defs w visiting fv (max acc nv) exh' cycAcc' rest
+    (nr, er, cr, ⟨fr, Nat.le_trans hfr hfv⟩)
 termination_by inc => (fuel, inc.length + 1)
 decreasing_by
   all_goals simp_wf
@@ -503,5 +507,126 @@ theorem shiftOf_sound {op : BinOp} {bk ak : Option Int} {w k : Nat} {left : Bool
     have hmem := List.mem_of_find?_eq_some hfind
     simp only [Bool.and_eq_true, decide_eq_true_eq, List.mem_range] at hp hmem
     exact ⟨hp.1, hmem, Or.inr ⟨rfl, Or.inr ⟨rfl, by rw [hp.2]⟩⟩⟩
+
+/-! ### Regression theorems for 2-phi cycles (`P0-4`) -/
+
+private def mkTestInstr (res : String) (ty : Ty) (op : Op) : Instr :=
+  { res := some res, ty, op, line := 0 }
+
+/-- Regression (P0-4): a 2-phi cycle adding a shrunk constant on each iteration
+(`%p1 = phi [0, %entry], [%step, %latch]`, `%p2 = phi [%p1, %header]`,
+`%step = add %p2, 2^29`) must cause `shrunkIn` to return `none` rather than `some 1`. -/
+theorem shrunkIn_two_phi_cycle_none (m : Module) (defs : Std.HashMap String Instr)
+    (hp1 : defs.get? "p1" = some (mkTestInstr "p1" (.int 32)
+      (.phi [(.int (.int 32) 0, "entry"), (.local "step" (.int 32), "latch")])))
+    (hp2 : defs.get? "p2" = some (mkTestInstr "p2" (.int 32)
+      (.phi [(.local "p1" (.int 32), "header")])))
+    (hstep : defs.get? "step" = some (mkTestInstr "step" (.int 32)
+      (.bin .add (.local "p2" (.int 32)) (.int (.int 32) 536870912)))) :
+    shrunkIn m defs 30 (.local "p1" (.int 32)) 32 = none := by
+  have hc0 : shrunkConst 30 32 0 = false := by decide
+  have hc1 : shrunkConst 30 32 536870912 = true := by decide
+  have h0 : ∀ vis f, shrunkInB m defs 30 vis f (.int (.int 32) 0) =
+      (0, false, false, ⟨f, Nat.le_refl f⟩) := by
+    intro vis f; simp [shrunkInB, bitsOfTy, hc0]
+  have h1 : ∀ vis f, shrunkInB m defs 30 vis f (.int (.int 32) 536870912) =
+      (1, false, false, ⟨f, Nat.le_refl f⟩) := by
+    intro vis f; simp [shrunkInB, bitsOfTy, hc1]
+  let vis1 : Std.HashSet String := ({} : Std.HashSet String).insert "p1"
+  let vis2 : Std.HashSet String := vis1.insert "step"
+  let vis3 : Std.HashSet String := vis2.insert "p2"
+  have h_p1_in : vis3.contains "p1" = true := by
+    simp [vis3, vis2, vis1, Std.HashSet.contains_insert]
+  have h_p2_not : vis2.contains "p2" = false := by
+    simp [vis2, vis1, Std.HashSet.contains_insert, Std.HashSet.contains_empty]
+  have h_step_not : vis1.contains "step" = false := by
+    simp [vis1, Std.HashSet.contains_insert, Std.HashSet.contains_empty]
+  have h_eval_p1_back : shrunkInB m defs 30 vis3 29 (.local "p1" (.int 32)) =
+      (0, false, true, ⟨28, by omega⟩) := by
+    simp [shrunkInB, h_p1_in]
+  have h_eval_p2 : shrunkInB m defs 30 vis2 30 (.local "p2" (.int 32)) =
+      (0, false, true, ⟨28, by omega⟩) := by
+    rw [shrunkInB]
+    simp only [h_p2_not, Bool.false_eq_true, ↓reduceIte, hp2, mkTestInstr, shrunkInPhi]
+    have hb : shrunkInB m defs 30 (vis2.insert "p2") 29 (.local "p1" (.int 32)) =
+        (0, false, true, ⟨28, by omega⟩) := h_eval_p1_back
+    simp [hb]
+  have h_eval_step : shrunkInB m defs 30 vis1 31 (.local "step" (.int 32)) =
+      (1, false, true, ⟨28, by omega⟩) := by
+    rw [shrunkInB]
+    simp only [h_step_not, Bool.false_eq_true, ↓reduceIte, hstep, mkTestInstr]
+    have h2 : shrunkInB m defs 30 (vis1.insert "step") 30 (.local "p2" (.int 32)) =
+        (0, false, true, ⟨28, by omega⟩) := h_eval_p2
+    simp [h2, h1]
+  unfold shrunkIn
+  rw [shrunkInB]
+  simp only [Std.HashSet.contains_empty, Bool.false_eq_true, ↓reduceIte, hp1, mkTestInstr,
+    shrunkInPhi]
+  rw [h0]
+  have hs : shrunkInB m defs 30 (({} : Std.HashSet String).insert "p1") 31 (.local "step" (.int 32)) =
+      (1, false, true, ⟨28, by omega⟩) := h_eval_step
+  simp [hs]
+
+/-- Regression (P0-4): a 2-phi cycle adding a `zext`-from-`i16` term on each iteration
+(`%p1 = phi [0, %entry], [%step, %latch]`, `%p2 = phi [%p1, %header]`,
+`%z = zext i16 %x to i32`, `%step = add %p2, %z`) must cause `zextIn` to return `none`
+rather than `some 1`. -/
+theorem zextIn_two_phi_cycle_none (m : Module) (defs : Std.HashMap String Instr)
+    (hp1 : defs.get? "p1" = some (mkTestInstr "p1" (.int 32)
+      (.phi [(.int (.int 32) 0, "entry"), (.local "step" (.int 32), "latch")])))
+    (hp2 : defs.get? "p2" = some (mkTestInstr "p2" (.int 32)
+      (.phi [(.local "p1" (.int 32), "header")])))
+    (hz : defs.get? "z" = some (mkTestInstr "z" (.int 32)
+      (.cast .zext (.local "x" (.int 16)) (.int 32))))
+    (hstep : defs.get? "step" = some (mkTestInstr "step" (.int 32)
+      (.bin .add (.local "p2" (.int 32)) (.local "z" (.int 32))))) :
+    zextIn m defs 16 (.local "p1" (.int 32)) 32 = none := by
+  have h0 : ∀ vis f, zextInB m defs 16 vis f (.int (.int 32) 0) =
+      (0, false, false, ⟨f, Nat.le_refl f⟩) := by
+    intro vis f; simp [zextInB]
+  let vis1 : Std.HashSet String := ({} : Std.HashSet String).insert "p1"
+  let vis2 : Std.HashSet String := vis1.insert "step"
+  let vis3 : Std.HashSet String := vis2.insert "p2"
+  have h_p1_in : vis3.contains "p1" = true := by
+    simp [vis3, vis2, vis1, Std.HashSet.contains_insert]
+  have h_p2_not : vis2.contains "p2" = false := by
+    simp [vis2, vis1, Std.HashSet.contains_insert, Std.HashSet.contains_empty]
+  have h_z_not : vis2.contains "z" = false := by
+    simp [vis2, vis1, Std.HashSet.contains_insert, Std.HashSet.contains_empty]
+  have h_step_not : vis1.contains "step" = false := by
+    simp [vis1, Std.HashSet.contains_insert, Std.HashSet.contains_empty]
+  have h_eval_p1_back : zextInB m defs 16 vis3 29 (.local "p1" (.int 32)) =
+      (0, false, true, ⟨28, by omega⟩) := by
+    simp [zextInB, h_p1_in]
+  have h_eval_p2 : zextInB m defs 16 vis2 30 (.local "p2" (.int 32)) =
+      (0, false, true, ⟨28, by omega⟩) := by
+    rw [zextInB]
+    simp only [h_p2_not, Bool.false_eq_true, ↓reduceIte, hp2, mkTestInstr, zextInPhi]
+    have hb : zextInB m defs 16 (vis2.insert "p2") 29 (.local "p1" (.int 32)) =
+        (0, false, true, ⟨28, by omega⟩) := h_eval_p1_back
+    simp [hb]
+  have h_eval_z : zextInB m defs 16 vis2 28 (.local "z" (.int 32)) =
+      (1, false, false, ⟨27, by omega⟩) := by
+    rw [zextInB]
+    simp only [h_z_not, Bool.false_eq_true, ↓reduceIte, hz, mkTestInstr, bitsOfTy, valTy]
+    rfl
+  have h_eval_step : zextInB m defs 16 vis1 31 (.local "step" (.int 32)) =
+      (1, false, true, ⟨27, by omega⟩) := by
+    rw [zextInB]
+    simp only [h_step_not, Bool.false_eq_true, ↓reduceIte, hstep, mkTestInstr]
+    have h2 : zextInB m defs 16 (vis1.insert "step") 30 (.local "p2" (.int 32)) =
+        (0, false, true, ⟨28, by omega⟩) := h_eval_p2
+    have hz' : zextInB m defs 16 (vis1.insert "step") 28 (.local "z" (.int 32)) =
+        (1, false, false, ⟨27, by omega⟩) := h_eval_z
+    rw [h2]
+    simp [hz']
+  unfold zextIn
+  rw [zextInB]
+  simp only [Std.HashSet.contains_empty, Bool.false_eq_true, ↓reduceIte, hp1, mkTestInstr,
+    zextInPhi]
+  rw [h0]
+  have hs : zextInB m defs 16 (({} : Std.HashSet String).insert "p1") 31 (.local "step" (.int 32)) =
+      (1, false, true, ⟨27, by omega⟩) := h_eval_step
+  simp [hs]
 
 end AIRLean.Overflow

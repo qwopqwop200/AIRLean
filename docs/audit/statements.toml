@@ -364,6 +364,40 @@ category = "cert"
 required_conclusion = "v2 metallib certificate check requires non-empty bitcode_sha256"
 
 # ---------------------------------------------------------------------------
+# Top-Level Pipeline Corollaries
+# ---------------------------------------------------------------------------
+
+[[theorem]]
+name = "AIRLean.Verdict.Corollaries.confirmed_or_definite_has_authorized_seal"
+module = "AIRLean.Verdict.Corollaries"
+category = "corollaries"
+required_conclusion = "Every CONFIRMED or DEFINITE finding in a verified report has an authorized Lean seal"
+
+[[theorem]]
+name = "AIRLean.Verdict.Corollaries.violated_assumption_never_strong"
+module = "AIRLean.Verdict.Corollaries"
+category = "corollaries"
+required_conclusion = "A finding with a violated assumption is never kept at DEFINITE or CONFIRMED"
+
+[[theorem]]
+name = "AIRLean.Verdict.Corollaries.untested_hw_caps_measured_only"
+module = "AIRLean.Verdict.Corollaries"
+category = "corollaries"
+required_conclusion = "Untested hardware caps measured findings at SUSPECT while preserving unmeasured rules"
+
+[[theorem]]
+name = "AIRLean.Verdict.Corollaries.proved_kernel_terminates_and_ensures"
+module = "AIRLean.Verdict.Corollaries"
+category = "corollaries"
+required_conclusion = "Proved kernel terminates cleanly and satisfies all postconditions across the grid"
+
+[[theorem]]
+name = "AIRLean.Verdict.Corollaries.proved_equiv_terminates_and_agrees"
+module = "AIRLean.Verdict.Corollaries"
+category = "corollaries"
+required_conclusion = "Proved kernel equivalence terminates cleanly and agrees byte-for-byte on compared buffers"
+
+# ---------------------------------------------------------------------------
 # Hazard, CmdOrder, Symb, Monitor Headline Soundness
 # ---------------------------------------------------------------------------
 

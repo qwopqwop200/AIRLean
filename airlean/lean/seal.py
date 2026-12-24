@@ -11,6 +11,7 @@ from __future__ import annotations
 import contextlib
 import os
 import tempfile
+from collections.abc import Mapping
 from pathlib import Path
 
 from airlean.dispatch import CONFIRMED, DEFINITE
@@ -20,6 +21,14 @@ from airlean.lean import verdict
 
 ENV = "AIRLEAN_SEAL_LOG"
 NONCE_ENV = "AIRLEAN_SEAL_NONCE"
+REQUIRE_NONCE_ENV = "AIRLEAN_SEAL_REQUIRE_NONCE"
+_TRUTHY = frozenset({"1", "true", "yes", "on"})
+
+
+def require_session_nonce(env: Mapping[str, str] | None = None) -> bool:
+    """True when `AIRLEAN_SEAL_REQUIRE_NONCE` is enabled in `env` (default: `os.environ`)."""
+    src = os.environ if env is None else env
+    return (src.get(REQUIRE_NONCE_ENV) or "").strip().lower() in _TRUTHY
 
 
 def active() -> str | None:
@@ -36,9 +45,18 @@ def active_nonce() -> str | None:
 def session(nonce: str | None = None):
     """Create a fresh per-run seal log, export `AIRLEAN_SEAL_LOG` (and optional
     `AIRLEAN_SEAL_NONCE` when `nonce` is provided) for all child Lean deciders, and clean up the
-    temporary file and session-scoped Lean processes on exit."""
+    temporary file and session-scoped Lean processes on exit.
+
+    When `AIRLEAN_SEAL_REQUIRE_NONCE=1` is set, raises `ToolError` if no non-empty session nonce
+    is supplied or inherited via `AIRLEAN_SEAL_NONCE`.
+    """
     prev = os.environ.get(ENV)
     prev_nonce = os.environ.get(NONCE_ENV)
+    eff_nonce = (nonce if nonce is not None else prev_nonce) or None
+    if require_session_nonce() and not eff_nonce:
+        raise ToolError(
+            f"{REQUIRE_NONCE_ENV} is set, but no seal session nonce ({NONCE_ENV}) was provided"
+        )
     with tempfile.TemporaryDirectory(prefix="airlean-seal-") as tmp:
         log_path = Path(tmp) / "seals.jsonl"
         log_path.touch()
@@ -101,6 +119,10 @@ def verify_dict_records(records: list[dict], seal_log: Path | str, *, source: st
     has a matching seal record in `seal_log`."""
     claims = []
     eff_nonce = nonce if nonce is not None else active_nonce()
+    if require_session_nonce() and not eff_nonce:
+        raise ToolError(
+            f"{REQUIRE_NONCE_ENV} is set, but no seal session nonce ({NONCE_ENV}) is active"
+        )
     for r in records:
         t = str(r.get("tier") or "").lower()
         if t not in (CONFIRMED, DEFINITE):
@@ -155,6 +177,10 @@ def verify_seals(findings: list, seal_log: Path | str, *, nonce: str | None = No
     if not strong:
         return
     eff_nonce = nonce if nonce is not None else active_nonce()
+    if require_session_nonce() and not eff_nonce:
+        raise ToolError(
+            f"{REQUIRE_NONCE_ENV} is set, but no seal session nonce ({NONCE_ENV}) is active"
+        )
     req = {
         "op": "verify_seals",
         "seal_log": str(seal_log),

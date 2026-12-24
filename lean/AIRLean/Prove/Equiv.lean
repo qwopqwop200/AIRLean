@@ -131,9 +131,44 @@ def equivPairs (c1 c2 : Ctx) (uncompared : List String) (res1 res2 : GRes) :
 def equivLocs (c1 c2 : Ctx) (uncompared : List String := []) (res1 res2 : GRes) : Array Loc :=
   (equivPairs c1 c2 uncompared res1 res2).map Prod.fst
 
-/-- Check that two contexts share compatible spec buffer bindings and initial buffer contents.
-Threadgroup allocations (`tgAllocs`), non-buffer module globals, total allocation counts, and
-buffer allocation IDs may differ (e.g., naive vs threadgroup-tiled kernels). -/
+/-- Look up `(Buf, as, baseAlloc, byteOff)` in `c.setup.aliasAt` by aliased view buffer name. -/
+def findAliasByName (c : Ctx) (name : String) : Option (Buf × Nat × Nat × Nat) :=
+  c.setup.aliasAt.toList.find? (fun e => e.1.name == name)
+
+/-- Check that `c1` and `c2` have matching aliased view bindings (`setup.aliasAt`): equal count,
+distinct view names, identical slot/count/type/address-space/byte-offset, non-threadgroup backing
+allocations strictly below `equivCanonBase c1 c2`, and identical canonical backing buffer index
+(`equivCanonIdx`). -/
+def equivAliasLayoutOK (c1 c2 : Ctx) : Bool :=
+  let base := equivCanonBase c1 c2
+  c1.setup.aliasAt.size == c2.setup.aliasAt.size &&
+  distinctBy c1.setup.aliasAt (·.1.name) &&
+  distinctBy c2.setup.aliasAt (·.1.name) &&
+  (List.range c1.setup.aliasAt.size).all (fun i =>
+    let (b1, as1, al1, off1) := c1.setup.aliasAt[i]!
+    match findAliasByName c2 b1.name with
+    | none => false
+    | some (b2, as2, al2, off2) =>
+      b1.slot == b2.slot && b1.count == b2.count && b1.ty == b2.ty &&
+      as1 == as2 && off1 == off2 &&
+      decide (al1 < base) && decide (al2 < base) &&
+      !c1.setup.tgAllocs.contains al1 && !c2.setup.tgAllocs.contains al2 &&
+      match equivCanonIdx c1 c1 al1, equivCanonIdx c1 c2 al2 with
+      | some idx1, some idx2 => idx1 == idx2
+      | _, _ => false) &&
+  (List.range c2.setup.aliasAt.size).all fun j =>
+    (findAliasByName c1 c2.setup.aliasAt[j]!.1.name).isSome
+
+/-- Reverse backing-buffer coverage plus canonicalized `setup.aliasAt` compatibility. -/
+def equivBufs2AndAliasOK (c1 c2 : Ctx) : Bool :=
+  ((List.range c2.setup.bufAt.size).all fun j =>
+    (findBufByName c1 c2.setup.bufAt[j]!.1.name).isSome) &&
+  equivAliasLayoutOK c1 c2
+
+/-- Check that two contexts share compatible spec buffer bindings (both backing `setup.bufAt`
+and aliased views `setup.aliasAt`) and initial buffer contents. Threadgroup allocations
+(`tgAllocs`), non-buffer module globals, total allocation counts, and buffer allocation IDs may
+differ (e.g., naive vs threadgroup-tiled kernels). -/
 def equivLayoutOK (c1 c2 : Ctx) : Bool :=
   let base := equivCanonBase c1 c2
   c1.setup.bufAt.size == c2.setup.bufAt.size &&
@@ -157,8 +192,16 @@ def equivLayoutOK (c1 c2 : Ctx) : Bool :=
         a1.live == a2.live && a1.data.size == a2.data.size &&
         a1.data.data == a2.data.data && a1.state.data == a2.state.data
       | _, _ => false) &&
-  (List.range c2.setup.bufAt.size).all fun j =>
-    (findBufByName c1 c2.setup.bufAt[j]!.1.name).isSome
+  equivBufs2AndAliasOK c1 c2
+
+theorem equivLayoutOK_implies_aliasLayoutOK {c1 c2 : Ctx} (h : equivLayoutOK c1 c2 = true) :
+    equivAliasLayoutOK c1 c2 = true := by
+  unfold equivLayoutOK at h
+  simp only [Bool.and_eq_true] at h
+  have htail := h.2
+  unfold equivBufs2AndAliasOK at htail
+  simp only [Bool.and_eq_true] at htail
+  exact htail.2
 
 /-- Initial byte of `l` in context `c` during equivalence checking: fixed bytes (globals, constant
 tables, fixed buffers) fold to constants; non-fixed spec buffers map to canonical input nodes

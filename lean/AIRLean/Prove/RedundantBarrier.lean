@@ -48,11 +48,13 @@ open AIRLean.Phases
 
 /-- Per-thread concrete memory footprint within one barrier interval: byte-exact `reads` and
 `writes`, plus allocations `(space, alloc)` accessed via dynamic/non-constant read offsets
-(`regions`). -/
+(`regions`) or dynamic/non-constant write offsets (`writeRegions`, failing closed on any cross-thread
+read, write, or region overlap in that allocation). -/
 structure ThreadFp where
   reads : List Group.Loc := []
   writes : List Group.Loc := []
   regions : List (Nat × Nat) := []
+  writeRegions : List (Nat × Nat) := []
   deriving BEq, Repr, Inhabited, DecidableEq
 
 /-- Per-thread footprints for all threads in one barrier interval. -/
@@ -62,7 +64,8 @@ abbrev IntervalFp := Array ThreadFp
 def mergeThreadFp (a b : ThreadFp) : ThreadFp :=
   { reads := a.reads ++ b.reads
     writes := a.writes ++ b.writes
-    regions := a.regions ++ b.regions }
+    regions := a.regions ++ b.regions
+    writeRegions := a.writeRegions ++ b.writeRegions }
 
 /-- Merge two consecutive barrier intervals pointwise per thread. -/
 def mergeIntervalFp (e1 e2 : IntervalFp) : IntervalFp :=
@@ -83,16 +86,23 @@ def mergeIntervalFp (e1 e2 : IntervalFp) : IntervalFp :=
         (e2[i]'(Nat.lt_of_lt_of_le (by simpa using hi) (Nat.min_le_right _ _))) := by
   simp [mergeIntervalFp]
 
-/-- One-sided conflict check: no byte written by `a` is read, written, or covered by a dynamic
-read region of `b`. -/
+/-- One-sided conflict check: no byte written by `a` (directly in `a.writes` or dynamically in
+`a.writeRegions`) is read, written, or covered by a dynamic read/write region of `b`. -/
 def writesDisjointFromB (a b : ThreadFp) : Bool :=
-  a.writes.all fun w =>
+  (a.writes.all fun w =>
     !(b.reads.any fun r => r == w) &&
     !(b.writes.any fun w2 => w2 == w) &&
-    !(b.regions.any fun (sp, al) => sp == w.space && al == w.alloc)
+    !(b.regions.any fun (sp, al) => sp == w.space && al == w.alloc) &&
+    !(b.writeRegions.any fun (sp, al) => sp == w.space && al == w.alloc)) &&
+  (a.writeRegions.all fun (sp, al) =>
+    !(b.reads.any fun r => r.space == sp && r.alloc == al) &&
+    !(b.writes.any fun w2 => w2.space == sp && w2.alloc == al) &&
+    !(b.regions.any fun (sp2, al2) => sp2 == sp && al2 == al) &&
+    !(b.writeRegions.any fun (sp2, al2) => sp2 == sp && al2 == al))
 
-/-- Symmetric cross-thread disjointness check: no byte written by `a` appears in `b.reads`,
-`b.writes`, or any allocation in `b.regions`, and symmetrically for `b.writes` against `a`. -/
+/-- Symmetric cross-thread disjointness check: no byte written by `a` (exact or dynamic
+`writeRegions`) appears in `b.reads`, `b.writes`, `b.regions`, or `b.writeRegions`, and
+symmetrically for `b` against `a`. -/
 def pairDisjointB (a b : ThreadFp) : Bool :=
   writesDisjointFromB a b && writesDisjointFromB b a
 
@@ -111,6 +121,28 @@ def intervalRaceFreeB (e : IntervalFp) : Bool :=
 the same thread count and their pointwise merged interval is race-free. -/
 def barrierRedundantB (e1 e2 : IntervalFp) : Bool :=
   e1.size == e2.size && intervalRaceFreeB (mergeIntervalFp e1 e2)
+
+/-- Filter a `ThreadFp` to accesses belonging to address spaces satisfying `inSpace`. -/
+def ThreadFp.filterSpace (inSpace : Nat → Bool) (fp : ThreadFp) : ThreadFp :=
+  { reads := fp.reads.filter fun l => inSpace l.space
+    writes := fp.writes.filter fun l => inSpace l.space
+    regions := fp.regions.filter fun p => inSpace p.1
+    writeRegions := fp.writeRegions.filter fun p => inSpace p.1 }
+
+/-- Filter an `IntervalFp` to accesses belonging to address spaces satisfying `inSpace`. -/
+def IntervalFp.filterSpace (inSpace : Nat → Bool) (e : IntervalFp) : IntervalFp :=
+  e.map (ThreadFp.filterSpace inSpace)
+
+/-- Standard Metal `mem_flags` to AIR address-space predicate:
+bit 0 (`mem_device = 1`) selects address space 1; bit 1 (`mem_threadgroup = 2`) selects address space 3. -/
+def memFlagsMatchSpace (memFlags space : Nat) : Bool :=
+  (space == 1 && (memFlags &&& 1) != 0) || (space == 3 && (memFlags &&& 2) != 0)
+
+/-- Per-address-space redundant-barrier check: checks whether merging `(e1, e2)` is conflict-free
+on all address spaces matching `inSpace` (e.g., `memFlagsMatchSpace 2` for `mem_threadgroup`,
+`memFlagsMatchSpace 1` for `mem_device`, or `fun _ => true` for all spaces). -/
+def barrierRedundantForSpaceB (inSpace : Nat → Bool) (e1 e2 : IntervalFp) : Bool :=
+  barrierRedundantB (e1.filterSpace inSpace) (e2.filterSpace inSpace)
 
 /-! ## Symbolic `Dag` obligation builder -/
 
@@ -143,36 +175,49 @@ def barrierRedundantObls (ts1 ts2 : Array TSum) : DM (Array (Arg × String)) := 
 
 /-! ## Soundness specifications and proofs -/
 
-/-- Two thread footprints `a` and `b` have no W-R (including dynamic read regions), R-W, or
+/-- Two thread footprints `a` and `b` have no W-R (including dynamic read/write regions), R-W, or
 W-W conflict on any byte `l`. -/
 def PairConflictFree (a b : ThreadFp) : Prop :=
-  (∀ l, l ∈ a.writes → l ∉ b.reads ∧ l ∉ b.writes ∧ (l.space, l.alloc) ∉ b.regions) ∧
-  (∀ l, l ∈ b.writes → l ∉ a.reads ∧ l ∉ a.writes ∧ (l.space, l.alloc) ∉ a.regions)
+  (∀ l, (l ∈ a.writes ∨ (l.space, l.alloc) ∈ a.writeRegions) →
+    l ∉ b.reads ∧ l ∉ b.writes ∧ (l.space, l.alloc) ∉ b.regions ∧ (l.space, l.alloc) ∉ b.writeRegions) ∧
+  (∀ l, (l ∈ b.writes ∨ (l.space, l.alloc) ∈ b.writeRegions) →
+    l ∉ a.reads ∧ l ∉ a.writes ∧ (l.space, l.alloc) ∉ a.regions ∧ (l.space, l.alloc) ∉ a.writeRegions)
 
 /-- Per-thread read/write predicates `(R, W)` are conservatively bounded by `IntervalFp` `e`:
 every byte read by thread `i` is either in `e[i].reads` or its `(space, alloc)` is in
-`e[i].regions`, and every byte written by thread `i` is in `e[i].writes`. -/
+`e[i].regions`, and every byte written by thread `i` is either in `e[i].writes` or its
+`(space, alloc)` is in `e[i].writeRegions`. -/
 def IntervalBounded (e : IntervalFp) (R W : Nat → Group.Loc → Prop) : Prop :=
   ∀ i (hi : i < e.size) (l : Group.Loc),
     (R i l → l ∈ e[i].reads ∨ (l.space, l.alloc) ∈ e[i].regions) ∧
-    (W i l → l ∈ e[i].writes)
+    (W i l → l ∈ e[i].writes ∨ (l.space, l.alloc) ∈ e[i].writeRegions)
 
 theorem writesDisjointFromB_sound {a b : ThreadFp} (h : writesDisjointFromB a b = true) :
-    ∀ l, l ∈ a.writes → l ∉ b.reads ∧ l ∉ b.writes ∧ (l.space, l.alloc) ∉ b.regions := by
+    ∀ l, (l ∈ a.writes ∨ (l.space, l.alloc) ∈ a.writeRegions) →
+      l ∉ b.reads ∧ l ∉ b.writes ∧ (l.space, l.alloc) ∉ b.regions ∧ (l.space, l.alloc) ∉ b.writeRegions := by
   intro l hl
   unfold writesDisjointFromB at h
-  rw [List.all_eq_true] at h
-  have h1 := h l hl
-  simp only [Bool.and_eq_true, Bool.not_eq_true', List.any_eq_false, beq_iff_eq] at h1
-  obtain ⟨⟨hr, hw⟩, hreg⟩ := h1
-  refine ⟨?_, ?_, ?_⟩
-  · intro hmem
-    exact hr l hmem rfl
-  · intro hmem
-    exact hw l hmem rfl
-  · intro hmem
-    have hneq := hreg (l.space, l.alloc) hmem
-    simp at hneq
+  rw [Bool.and_eq_true] at h
+  obtain ⟨hwAll, hwrAll⟩ := h
+  rcases hl with hl | hl
+  · rw [List.all_eq_true] at hwAll
+    have h1 := hwAll l hl
+    simp only [Bool.and_eq_true, Bool.not_eq_true', List.any_eq_false, beq_iff_eq] at h1
+    obtain ⟨⟨⟨hr, hw⟩, hreg⟩, hwreg⟩ := h1
+    refine ⟨?_, ?_, ?_, ?_⟩
+    · intro hmem; exact hr l hmem rfl
+    · intro hmem; exact hw l hmem rfl
+    · intro hmem; have hneq := hreg (l.space, l.alloc) hmem; simp at hneq
+    · intro hmem; have hneq := hwreg (l.space, l.alloc) hmem; simp at hneq
+  · rw [List.all_eq_true] at hwrAll
+    have h1 := hwrAll (l.space, l.alloc) hl
+    simp only [Bool.and_eq_true, Bool.not_eq_true', List.any_eq_false, beq_iff_eq] at h1
+    obtain ⟨⟨⟨hr, hw⟩, hreg⟩, hwreg⟩ := h1
+    refine ⟨?_, ?_, ?_, ?_⟩
+    · intro hmem; have hneq := hr l hmem; simp at hneq
+    · intro hmem; have hneq := hw l hmem; simp at hneq
+    · intro hmem; have hneq := hreg (l.space, l.alloc) hmem; simp at hneq
+    · intro hmem; have hneq := hwreg (l.space, l.alloc) hmem; simp at hneq
 
 theorem pairDisjointB_symm {a b : ThreadFp} (h : pairDisjointB a b = true) :
     pairDisjointB b a = true := by
@@ -258,13 +303,18 @@ theorem barrierRedundant_preserves_epoch_raceFree
   have hi2 : i < e2.size := hsz ▸ hi1
   have hj2 : j < e2.size := hsz ▸ hj1
   have hcf := barrierRedundantB_sound hred hi1 hj1 hne
-  have hwiM : l ∈ (mergeThreadFp e1[i] (e2[i]'hi2)).writes := by
+  have hwiM : l ∈ (mergeThreadFp e1[i] (e2[i]'hi2)).writes ∨
+      (l.space, l.alloc) ∈ (mergeThreadFp e1[i] (e2[i]'hi2)).writeRegions := by
     simp only [mergeThreadFp, List.mem_append]
     rcases hMergeW i hi l hwi with hw1 | hw2
-    · exact Or.inl ((hb1 i hi1 l).2 hw1)
-    · exact Or.inr ((hb2 i hi2 l).2 hw2)
-  obtain ⟨hnr, hnw, hnreg⟩ := hcf.1 l hwiM
-  simp only [mergeThreadFp, List.mem_append, not_or] at hnr hnw hnreg
+    · rcases (hb1 i hi1 l).2 hw1 with h | h
+      · exact Or.inl (Or.inl h)
+      · exact Or.inr (Or.inl h)
+    · rcases (hb2 i hi2 l).2 hw2 with h | h
+      · exact Or.inl (Or.inr h)
+      · exact Or.inr (Or.inr h)
+  obtain ⟨hnr, hnw, hnreg, hnwreg⟩ := hcf.1 l hwiM
+  simp only [mergeThreadFp, List.mem_append, not_or] at hnr hnw hnreg hnwreg
   refine ⟨?_, ?_⟩
   · intro hrj
     rcases hMergeR j hj l hrj with hr1 | hr2
@@ -276,8 +326,12 @@ theorem barrierRedundant_preserves_epoch_raceFree
       · exact hnreg.2 h
   · intro hwj
     rcases hMergeW j hj l hwj with hw1 | hw2
-    · exact hnw.1 ((hb1 j hj1 l).2 hw1)
-    · exact hnw.2 ((hb2 j hj2 l).2 hw2)
+    · rcases (hb1 j hj1 l).2 hw1 with h | h
+      · exact hnw.1 h
+      · exact hnwreg.1 h
+    · rcases (hb2 j hj2 l).2 hw2 with h | h
+      · exact hnw.2 h
+      · exact hnwreg.2 h
 
 /-- **Corollary (schedule independence of the barrier-free merged epoch).**
 Combines `barrierRedundant_preserves_epoch_raceFree` with `Epoch.final_unique`:
@@ -324,13 +378,18 @@ theorem barrierRedundant_preserves_phases_raceFree
   have hi2 : i < e2.size := hsz ▸ hi1
   have hj2 : j < e2.size := hsz ▸ hj1
   have hcf := barrierRedundantB_sound hred hi1 hj1 hne
-  have hwiM : l ∈ (mergeThreadFp e1[i] (e2[i]'hi2)).writes := by
+  have hwiM : l ∈ (mergeThreadFp e1[i] (e2[i]'hi2)).writes ∨
+      (l.space, l.alloc) ∈ (mergeThreadFp e1[i] (e2[i]'hi2)).writeRegions := by
     simp only [mergeThreadFp, List.mem_append]
     rcases hMergeW i hi l hwi with hw1 | hw2
-    · exact Or.inl ((hb1 i hi1 l).2 hw1)
-    · exact Or.inr ((hb2 i hi2 l).2 hw2)
-  obtain ⟨hnr, hnw, hnreg⟩ := hcf.1 l hwiM
-  simp only [mergeThreadFp, List.mem_append, not_or] at hnr hnw hnreg
+    · rcases (hb1 i hi1 l).2 hw1 with h | h
+      · exact Or.inl (Or.inl h)
+      · exact Or.inr (Or.inl h)
+    · rcases (hb2 i hi2 l).2 hw2 with h | h
+      · exact Or.inl (Or.inr h)
+      · exact Or.inr (Or.inr h)
+  obtain ⟨hnr, hnw, hnreg, hnwreg⟩ := hcf.1 l hwiM
+  simp only [mergeThreadFp, List.mem_append, not_or] at hnr hnw hnreg hnwreg
   refine ⟨?_, ?_⟩
   · intro hrj
     rcases hMergeR j hj l hrj with hr1 | hr2
@@ -342,7 +401,87 @@ theorem barrierRedundant_preserves_phases_raceFree
       · exact hnreg.2 h
   · intro hwj
     rcases hMergeW j hj l hwj with hw1 | hw2
-    · exact hnw.1 ((hb1 j hj1 l).2 hw1)
-    · exact hnw.2 ((hb2 j hj2 l).2 hw2)
+    · rcases (hb1 j hj1 l).2 hw1 with h | h
+      · exact hnw.1 h
+      · exact hnwreg.1 h
+    · rcases (hb2 j hj2 l).2 hw2 with h | h
+      · exact hnw.2 h
+      · exact hnwreg.2 h
+
+theorem barrierRedundantForSpaceB_size {inSpace : Nat → Bool} {e1 e2 : IntervalFp}
+    (h : barrierRedundantForSpaceB inSpace e1 e2 = true) : e1.size = e2.size := by
+  have hs := barrierRedundantB_size h
+  simpa [IntervalFp.filterSpace] using hs
+
+private theorem filterSpace_getElem (inSpace : Nat → Bool) (e : IntervalFp) (i : Nat)
+    (hi : i < (e.filterSpace inSpace).size) :
+    (e.filterSpace inSpace)[i] = (e[i]'(by simpa [IntervalFp.filterSpace] using hi)).filterSpace inSpace := by
+  unfold IntervalFp.filterSpace
+  exact Array.getElem_map ..
+
+/-- **Per-address-space soundness (`barrierRedundantForSpaceB_sound`)**: when
+`barrierRedundantForSpaceB inSpace e1 e2 = true`, no distinct pair of threads `i ≠ j` has any
+read/write/region/writeRegion conflict on any location `l` whose address space satisfies `inSpace`. -/
+theorem barrierRedundantForSpaceB_sound {inSpace : Nat → Bool} {e1 e2 : IntervalFp}
+    (h : barrierRedundantForSpaceB inSpace e1 e2 = true)
+    {i j : Nat} (hi : i < e1.size) (hj : j < e1.size) (hne : i ≠ j)
+    {l : Group.Loc} (hsp : inSpace l.space = true) :
+    (l ∈ (mergeThreadFp e1[i] (e2[i]'(barrierRedundantForSpaceB_size h ▸ hi))).writes ∨
+      (l.space, l.alloc) ∈ (mergeThreadFp e1[i] (e2[i]'(barrierRedundantForSpaceB_size h ▸ hi))).writeRegions) →
+    l ∉ (mergeThreadFp e1[j] (e2[j]'(barrierRedundantForSpaceB_size h ▸ hj))).reads ∧
+    l ∉ (mergeThreadFp e1[j] (e2[j]'(barrierRedundantForSpaceB_size h ▸ hj))).writes ∧
+    (l.space, l.alloc) ∉ (mergeThreadFp e1[j] (e2[j]'(barrierRedundantForSpaceB_size h ▸ hj))).regions ∧
+    (l.space, l.alloc) ∉ (mergeThreadFp e1[j] (e2[j]'(barrierRedundantForSpaceB_size h ▸ hj))).writeRegions := by
+  have hi' : i < (e1.filterSpace inSpace).size := by simpa [IntervalFp.filterSpace] using hi
+  have hj' : j < (e1.filterSpace inSpace).size := by simpa [IntervalFp.filterSpace] using hj
+  have hcf := barrierRedundantB_sound h hi' hj' hne
+  intro hw
+  have hwF : l ∈ (mergeThreadFp (e1.filterSpace inSpace)[i]
+        ((e2.filterSpace inSpace)[i]'(barrierRedundantB_size h ▸ hi'))).writes ∨
+      (l.space, l.alloc) ∈ (mergeThreadFp (e1.filterSpace inSpace)[i]
+        ((e2.filterSpace inSpace)[i]'(barrierRedundantB_size h ▸ hi'))).writeRegions := by
+    rw [filterSpace_getElem, filterSpace_getElem]
+    simp only [mergeThreadFp, ThreadFp.filterSpace, List.mem_append, List.mem_filter]
+    simp only [mergeThreadFp, List.mem_append] at hw
+    rcases hw with (h1 | h2) | (h1 | h2)
+    · exact Or.inl (Or.inl ⟨h1, hsp⟩)
+    · exact Or.inl (Or.inr ⟨h2, hsp⟩)
+    · exact Or.inr (Or.inl ⟨h1, hsp⟩)
+    · exact Or.inr (Or.inr ⟨h2, hsp⟩)
+  obtain ⟨hnr, hnw, hnreg, hnwreg⟩ := hcf.1 l hwF
+  rw [filterSpace_getElem, filterSpace_getElem] at hnr hnw hnreg hnwreg
+  simp only [mergeThreadFp, ThreadFp.filterSpace, List.mem_append, List.mem_filter, not_or] at hnr hnw hnreg hnwreg
+  refine ⟨?_, ?_, ?_, ?_⟩
+  · intro hmem; simp only [mergeThreadFp, List.mem_append] at hmem
+    rcases hmem with h1 | h2
+    · exact hnr.1 ⟨h1, hsp⟩
+    · exact hnr.2 ⟨h2, hsp⟩
+  · intro hmem; simp only [mergeThreadFp, List.mem_append] at hmem
+    rcases hmem with h1 | h2
+    · exact hnw.1 ⟨h1, hsp⟩
+    · exact hnw.2 ⟨h2, hsp⟩
+  · intro hmem; simp only [mergeThreadFp, List.mem_append] at hmem
+    rcases hmem with h1 | h2
+    · exact hnreg.1 ⟨h1, hsp⟩
+    · exact hnreg.2 ⟨h2, hsp⟩
+  · intro hmem; simp only [mergeThreadFp, List.mem_append] at hmem
+    rcases hmem with h1 | h2
+    · exact hnwreg.1 ⟨h1, hsp⟩
+    · exact hnwreg.2 ⟨h2, hsp⟩
+
+private theorem list_filter_true {α : Type} : ∀ (xs : List α), xs.filter (fun _ => true) = xs
+  | [] => rfl
+  | x :: xs => by simp [list_filter_true xs]
+
+theorem barrierRedundantForSpaceB_all (e1 e2 : IntervalFp) :
+    barrierRedundantForSpaceB (fun _ => true) e1 e2 = barrierRedundantB e1 e2 := by
+  have hf : ∀ e : IntervalFp, e.filterSpace (fun _ => true) = e := by
+    intro e
+    unfold IntervalFp.filterSpace
+    apply Array.ext
+    · simp
+    · intro i hi1 hi2
+      simp only [Array.getElem_map, ThreadFp.filterSpace, list_filter_true]
+  simp [barrierRedundantForSpaceB, hf]
 
 end AIRLean.Prove.RedundantBarrier

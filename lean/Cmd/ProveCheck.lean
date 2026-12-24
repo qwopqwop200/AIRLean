@@ -65,6 +65,7 @@ structure Opts where
   kernel2 : Option String := none
   uncompared : List String := []
   equivTier : String := "bit-exact"
+  allowUnprovenSat : Bool := false
 
 def hexNibble (c : Char) : Option Nat :=
   if '0' ≤ c && c ≤ '9' then some (c.toNat - '0'.toNat)
@@ -607,23 +608,44 @@ def checkVacuousRaw (o : Opts) (dag : Dag) (reqs : Array Arg) : IO (Option Bool)
   | .model .. => return some false
   | .unknown .. => return none
 
+/-- Return `(failReason?, extraFields)` for non-vacuity checking:
+- `none`: `requires` is proved satisfiable (empty, concrete sample/witness passed, or SAT model
+  found) or `--allow-unproven-sat` explicitly permitted an unknown SAT check;
+- `some reason`: fail closed because `requires` is proved unsatisfiable (`vacuous: true`) or
+  could not be proved satisfiable (`vacuous: "unknown"`). -/
 def vacuityFieldsRaw (o : Opts) (dag : Dag) (reqs : Array Arg) (samplesPassedReq : Nat) :
-    IO (Bool × List (String × Json)) := do
+    IO (Option String × List (String × Json)) := do
   if reqs.isEmpty || samplesPassedReq > 0 then
-    return (false, [("vacuous", Json.bool false)])
+    return (none, [("vacuous", Json.bool false)])
   match ← checkVacuousRaw o dag reqs with
   | some true =>
-    return (true, [("vacuous", Json.bool true),
-      ("warning", Json.str "precondition (requires) is unsatisfiable (vacuous)")])
-  | some false => return (false, [("vacuous", Json.bool false)])
-  | none => return (false, [])
+    return (some "precondition (requires) is unsatisfiable (vacuous)",
+      [("vacuous", Json.bool true),
+       ("warning", Json.str "precondition (requires) is unsatisfiable (vacuous)")])
+  | some false => return (none, [("vacuous", Json.bool false)])
+  | none =>
+    if o.allowUnprovenSat then
+      return (none, [("vacuous", Json.str "unknown"),
+        ("warning", Json.str "precondition (requires) satisfiability could not be proved (allowed by --allow-unproven-sat)")])
+    else
+      return (some "precondition (requires) satisfiability could not be proved (vacuous: unknown; add a witness or pass --allow-unproven-sat)",
+        [("vacuous", Json.str "unknown"),
+         ("warning", Json.str "precondition (requires) satisfiability could not be proved")])
 
-def vacuityFields (o : Opts) (s : Sym) (samplesPassedReq : Nat) : IO (Bool × List (String × Json)) :=
+def vacuityFields (o : Opts) (s : Sym) (samplesPassedReq : Nat) :
+    IO (Option String × List (String × Json)) :=
   vacuityFieldsRaw o s.dag s.reqs samplesPassedReq
 
-/-- Explicit modeling assumptions emitted in prove JSON results. -/
+/-- Backing (non-aliased-view) buffers declared in `sp`: excludes any `buffer` whose name is
+declared as an aliased view (`alias VIEW = BASE + OFF`). -/
+def backingBufs (sp : Spec) : Array Buf :=
+  sp.bufs.filter fun b => !sp.aliases.any (·.1 == b.name)
+
+/-- Explicit modeling assumptions emitted in prove JSON results: emits `"A-PROVE-DISJOINT-BUFS"`
+whenever at least 2 distinct backing buffers exist (filtering out aliased view names), NOT only
+when `sp.aliases.isEmpty`. -/
 def assumptionFields (sp : Spec) : List (String × Json) :=
-  if sp.bufs.size >= 2 && sp.aliases.isEmpty then
+  if (backingBufs sp).size >= 2 then
     [("assumptions", Json.arr #[Json.str "A-PROVE-DISJOINT-BUFS"])]
   else []
 
@@ -1001,18 +1023,11 @@ def checkPrecisionGate (mod : Module) (entry : String) : List PrecisionFinding :
   (reachableFunctions mod entry).flatMap fun fn =>
     if precGateOk fn then [] else analyzeFunction fn
 
-/-- Deterministic multi-seed `RealBridge.ExpEnv` list for `schwartzZippelRefuteExpB`. -/
-def defaultExpSeeds (count : Nat := 8) : List RealBridge.ExpEnv :=
-  (RealBridge.defaultSchwartzZippelSeeds count).map fun f =>
-    { varVal := f
-      atomVal := fun id => f (id + 1)
-      expFn := fun _ => 1
-      exp2Fn := fun _ => 1
-      rsqrtFn := fun x => x + 1
-      exp_zero := rfl
-      exp_add := fun _ _ => by simp
-      exp2_zero := rfl
-      exp2_add := fun _ _ => by simp }
+/-- Deterministic multi-seed non-constant `RealBridge.ExpDualEnv` list over `Dual3 = Q[ε]/(ε³)`
+for `schwartzZippelRefuteExpDualB` (so `exp(a) ≠ exp(b)`, `exp2(a) ≠ exp2(b)`, and
+`exp(a) ≠ exp2(a)` are actually refuted instead of collapsing `exp`/`exp2` to `1`). -/
+def defaultExpSeeds (count : Nat := 8) : List RealBridge.ExpDualEnv :=
+  RealBridge.defaultExpDualSeeds count
 
 def diffNonFloatBuffers (c1 c2 : Ctx) (uncompared : List String) (m1 m2 : Mem) : Array String := Id.run do
   let mut out : Array String := #[]
@@ -1075,7 +1090,7 @@ def runOnEquivIdealReal (c1 c2 : Ctx) (uncompared : List String) (s : EquivSym)
   | none => pure (reqOk, if (r1 matches .ok ..) && (r2 matches .ok ..) then .fine else .nothing)
 
 def assumptionFieldsIdealReal (sp : Spec) : List (String × Json) :=
-  let extra := if sp.bufs.size >= 2 && sp.aliases.isEmpty then #[Json.str "A-PROVE-DISJOINT-BUFS"] else #[]
+  let extra := if (backingBufs sp).size >= 2 then #[Json.str "A-PROVE-DISJOINT-BUFS"] else #[]
   [("assumptions", Json.arr (#[Json.str "A-IDEAL-REAL"] ++ extra))]
 
 /-- Opt-in `--equiv-tier ideal-real` equivalence pipeline:
@@ -1173,13 +1188,16 @@ def runEquivIdealReal (o : Opts) (air2 : String) : M Json := do
   if let some j := eqCex then
     return result "refuted" (base ++ [("counterexample", j), ("times", times [])])
   -- Hard non-vacuity gate.
-  let (isVac, vac) ← vacuityFieldsRaw o s.dag s.reqs samplesPassedReq
-  if isVac then
-    unknown "precondition (requires) is unsatisfiable (vacuous)" (base ++ vac ++ [("times", times [])])
-  -- Empty-write guard.
+  let (vacErr?, vac) ← vacuityFieldsRaw o s.dag s.reqs samplesPassedReq
+  if let some why := vacErr? then
+    unknown why (base ++ vac ++ [("times", times [])])
+  -- Empty-write and asymmetric-empty-write guards.
   if s.emptyWrites && !sp.allowNoop then
     unknown "both kernels produced zero writes to compared buffers (add allow_noop to permit)"
       (base ++ [("empty_writes", Json.bool true), ("times", times [])])
+  if s.asymmetricEmptyWrites && !sp.allowNoop then
+    unknown "only one kernel produced memory writes (asymmetric empty writes; add allow_noop to permit)"
+      (base ++ [("asymmetric_empty_writes", Json.bool true), ("times", times [])])
   -- Optional `ensure_written` coverage enforcement.
   if !sp.ensureWritten.isEmpty then
     if let some err := checkEnsureWritten c1 s.res1 "kernel1" then
@@ -1257,8 +1275,11 @@ def runEquivIdealReal (o : Opts) (air2 : String) : M Json := do
         | .ok r => pure r
         | .error e => unknown s!"ideal-real float output reconstruction failed for {b1.name}[{elem}]: {e}" base
       curDag := dagNext
-      let (_, e1, e2) := RealBridge.dagPairToExpReal curDag a1 curDag a2 (some fk)
-      if (RealBridge.schwartzZippelRefuteExpB e1 e2 seeds).isSome then
+      let (_, e1, e2) ← match RealBridge.dagPairToExpReal? curDag a1 curDag a2 (some fk) with
+        | .ok r => pure r
+        | .error e =>
+          unknown s!"ideal-real lifting failed for {b1.name}[{elem}]: {e}" (base ++ [("times", times [])])
+      if (RealBridge.schwartzZippelRefuteExpDualB e1 e2 seeds).isSome then
         let cex := Json.mkObj [
           ("kind", Json.str "ideal-real-mismatch"),
           ("origin", Json.str "schwartz-zippel"),
@@ -1364,14 +1385,17 @@ def runEquiv (o : Opts) (air2 : String) : M Json := do
     Json.mkObj ([("symbolic_ms", ((t1 - t0 : Nat) : Json)), ("samples_ms", ((t2 - t1 : Nat) : Json))] ++ more)
   if let some j := eqCex then
     return result "refuted" (base ++ [("counterexample", j), ("times", times [])])
-  -- Hard non-vacuity gate: fail closed (status: unknown, no cert written) if requires is UNSAT.
-  let (isVac, vac) ← vacuityFieldsRaw o s.dag s.reqs samplesPassedReq
-  if isVac then
-    unknown "precondition (requires) is unsatisfiable (vacuous)" (base ++ vac ++ [("times", times [])])
-  -- Empty-write guard: fail closed unless `allow_noop` is explicitly declared in the spec.
+  -- Hard non-vacuity gate: fail closed (status: unknown, no cert written) if requires is UNSAT or unproven SAT.
+  let (vacErr?, vac) ← vacuityFieldsRaw o s.dag s.reqs samplesPassedReq
+  if let some why := vacErr? then
+    unknown why (base ++ vac ++ [("times", times [])])
+  -- Empty-write and asymmetric-empty-write guards: fail closed unless `allow_noop` is declared.
   if s.emptyWrites && !sp.allowNoop then
     unknown "both kernels produced zero writes to compared buffers (add allow_noop to permit)"
       (base ++ [("empty_writes", Json.bool true), ("times", times [])])
+  if s.asymmetricEmptyWrites && !sp.allowNoop then
+    unknown "only one kernel produced memory writes (asymmetric empty writes; add allow_noop to permit)"
+      (base ++ [("asymmetric_empty_writes", Json.bool true), ("times", times [])])
   -- Optional `ensure_written` coverage enforcement.
   if !sp.ensureWritten.isEmpty then
     if let some err := checkEnsureWritten c1 s.res1 "kernel1" then
@@ -1610,10 +1634,10 @@ def run (o : Opts) : M Json := do
     Json.mkObj ([("symbolic_ms", ((t1 - t0 : Nat) : Json)), ("samples_ms", ((t2 - t1 : Nat) : Json))] ++ more)
   if let some j := cex then
     return result "refuted" (base ++ [("counterexample", j), ("times", times [])])
-  -- Hard non-vacuity gate: fail closed (status: unknown, no cert written) if requires is UNSAT.
-  let (isVac, vac) ← vacuityFields o s samplesPassedReq
-  if isVac then
-    unknown "precondition (requires) is unsatisfiable (vacuous)" (base ++ vac ++ [("times", times [])])
+  -- Hard non-vacuity gate: fail closed (status: unknown, no cert written) if requires is UNSAT or unproven SAT.
+  let (vacErr?, vac) ← vacuityFields o s samplesPassedReq
+  if let some why := vacErr? then
+    unknown why (base ++ vac ++ [("times", times [])])
   -- Optional `ensure_written` coverage enforcement.
   if !sp.ensureWritten.isEmpty then
     if let some err := checkEnsureWritten c s.res sp.kernel then
@@ -1828,13 +1852,14 @@ def main (args : List String) : IO UInt32 := do
         .error s!"invalid --equiv-tier: {t} (expected bit-exact or ideal-real)"
     | "--kernel2" :: k :: r, o => do let k ← checkVal "--kernel2" k; opts r { o with kernel2 := some k }
     | "--uncompared" :: u :: r, o => do let u ← checkVal "--uncompared" u; opts r { o with uncompared := o.uncompared ++ [u] }
+    | "--allow-unproven-sat" :: r, o => opts r { o with allowUnprovenSat := true }
     | a :: r, o =>
       if a.startsWith "-" then .error s!"unknown or incomplete option: {a}"
       else if o.spec.isEmpty then opts r { o with spec := a }
       else if o.air.isEmpty then opts r { o with air := a }
       else .error s!"unexpected positional argument: {a}"
     | [], o => .ok o
-  let usage := "usage: proveCheck SPEC KERNEL.ll [--equiv KERNEL2.ll] [--equiv-tier bit-exact|ideal-real] [--kernel2 NAME] [--uncompared NAME] [--cadical PATH] [--timeout S] [--conflicts N] [--samples N] [--seed N] [--jobs N] [--slice|--no-slice] [--only PAT] [--fc INDEX=HEX] [--cert DIR] [--check-cert DIR] [--cache-dir DIR] [--max-steps N] [--max-unroll K]"
+  let usage := "usage: proveCheck SPEC KERNEL.ll [--equiv KERNEL2.ll] [--equiv-tier bit-exact|ideal-real] [--kernel2 NAME] [--uncompared NAME] [--allow-unproven-sat] [--cadical PATH] [--timeout S] [--conflicts N] [--samples N] [--seed N] [--jobs N] [--slice|--no-slice] [--only PAT] [--fc INDEX=HEX] [--cert DIR] [--check-cert DIR] [--cache-dir DIR] [--max-steps N] [--max-unroll K]"
   let o ← match opts args { cadical := (sysroot.map (· ++ "/bin/cadical")).getD "cadical" } with
     | .ok o => pure o
     | .error e =>

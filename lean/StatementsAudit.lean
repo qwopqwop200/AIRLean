@@ -107,6 +107,78 @@ def badAxioms (s : NameSet) : List Name :=
 def isCmdModule (mod : Name) : Bool :=
   mod == `AirleanBin || mod == `Cmd || (`Cmd).isPrefixOf mod
 
+/-- True iff `mod` is `AIRLean` or an `AIRLean.*` core library module. -/
+def isCoreModule (mod : Name) : Bool :=
+  mod == `AIRLean || (`AIRLean).isPrefixOf mod
+
+/-- True iff constant `n` belongs to a `Cmd.*`/`AirleanBin` module. -/
+def isCmdConst (env : Environment) (n : Name) : Bool :=
+  match env.getModuleIdxFor? n with
+  | some idx => isCmdModule env.header.moduleNames[idx.toNat]!
+  | none => false
+
+/-- True iff constant `n` belongs to `IO`/`EIO`/`BaseIO`/`IO.RealWorld`. -/
+def isIoConst (n : Name) : Bool :=
+  n == ``IO || n == ``EIO || n == ``BaseIO || n == ``IO.RealWorld ||
+  (`IO).isPrefixOf n
+
+/-- True iff constant `n` belongs to `IO`/`EIO`/`BaseIO`/`IO.RealWorld` or a `Cmd.*`/`AirleanBin`
+module (forbidden inside the transitive closure of any `AIRLean.*` core theorem). -/
+def isUntrustedRuntimeConst (env : Environment) (n : Name) : Bool :=
+  isCmdConst env n || isIoConst n
+
+/-- True iff `n` is a Lean compiler-generated auxiliary lemma on a runtime I/O driver struct or
+definition (`*.mk.inj`, `*.mk.injEq`, `*.mk.sizeOf_spec`, `*._proof_*`). These are still checked
+against `Cmd.*`/`AirleanBin`, while all user-written theorems and all `#audit_statements` /
+`Trust.citedTheorems` entries are additionally checked against `IO`. -/
+def isCompilerAuxTheorem (n : Name) : Bool :=
+  match n with
+  | .str (.str _ "mk") "inj"
+  | .str (.str _ "mk") "injEq"
+  | .str (.str _ "mk") "sizeOf_spec" => true
+  | .str _ s => s.startsWith "_proof_"
+  | _ => false
+
+/-- Convert a dotted constant string (e.g. `"AIRLean.Prove.prove_sound"`) to a `Lean.Name`. -/
+def parseDottedName (s : String) : Name :=
+  (s.splitOn ".").foldl (fun acc part => Name.str acc part) Name.anonymous
+
+structure ClosureState where
+  memo : Std.HashMap Name (Option Name) := {}
+  visiting : Std.HashSet Name := {}
+
+/-- One-way `TrustedClosure` DFS: returns `some badConst` iff `n` transitively references a
+`Cmd.*`/`AirleanBin` or `IO` constant, else `none` (memoized across the environment). -/
+private partial def findUntrustedDep (env : Environment) (n : Name) :
+    StateM ClosureState (Option Name) := do
+  if isUntrustedRuntimeConst env n then
+    return some n
+  let st ← get
+  if let some res := st.memo[n]? then
+    return res
+  if st.visiting.contains n then
+    return none
+  set { st with visiting := st.visiting.insert n }
+  let uses (e : Expr) : NameSet := e.getUsedConstantsAsSet
+  let deps : NameSet := match env.find? n with
+    | some (.axiomInfo _) => {}
+    | some (.defnInfo v) => (uses v.type).append (uses v.value)
+    | some (.thmInfo v) => (uses v.type).append (uses v.value)
+    | some (.opaqueInfo v) => (uses v.type).append (uses v.value)
+    | some (.inductInfo v) => v.ctors.foldl (·.insert ·) (uses v.type)
+    | some (.recInfo rv) => rv.rules.foldl (fun acc r => acc.append (uses r.rhs)) (uses rv.type)
+    | some ci => uses ci.type
+    | none => {}
+  let mut found : Option Name := none
+  for m in deps do
+    if let some bad ← findUntrustedDep env m then
+      found := some bad
+      break
+  modify fun st => { st with
+    visiting := st.visiting.erase n
+    memo := st.memo.insert n found }
+  return found
+
 /-- True iff `n` is the compiler-generated `_unsafe_rec` helper paired with a `partial def`
 constant `base` in `env`. -/
 def isPartialDefHelper (env : Environment) (n : Name) : Bool :=
@@ -246,10 +318,48 @@ elab "#audit_statements " ids:ident* : command => do
     cmdChecked := cmdChecked + 1
     if !(badAxioms s).isEmpty then
       errs := errs.push s!"{n}: Cmd constant depends on forbidden axioms {badAxioms s}"
+  -- 3. One-way TrustedClosure check: NO `AIRLean.*` core theorem may transitively depend on
+  --    `Cmd.*`/`AirleanBin`, and NO user-written `AIRLean.*` core theorem may depend on `IO`.
+  let mut closureSt : ClosureState := {}
+  let mut coreTheoremsChecked := 0
+  for (n, ci) in env.constants.map₁ do
+    let .thmInfo _ := ci | continue
+    let some idx := env.getModuleIdxFor? n | continue
+    unless isCoreModule env.header.moduleNames[idx.toNat]! do continue
+    let (bad?, closureSt') := (findUntrustedDep env n).run closureSt
+    closureSt := closureSt'
+    coreTheoremsChecked := coreTheoremsChecked + 1
+    if let some bad := bad? then
+      if isCmdConst env bad || !isCompilerAuxTheorem n then
+        errs := errs.push s!"{n}: TrustedClosure violation — core theorem transitively depends on `{bad}`"
+  if coreTheoremsChecked == 0 then
+    errs := errs.push "TrustedClosure: no AIRLean.* core theorems found in environment"
+  -- 4. Verify every entry in `AIRLean.Verdict.Trust.citedTheorems` exists as a theorem in Prop,
+  --    uses only the 3 standard axioms, and satisfies TrustedClosure.
+  let cited := AIRLean.Verdict.Trust.citedTheorems
+  for thmStr in cited do
+    let n := parseDottedName thmStr
+    match env.find? n with
+    | none =>
+      errs := errs.push s!"Trust.citedTheorems: `{thmStr}` does not exist in environment"
+    | some (.thmInfo ci) =>
+      let isP ← liftTermElabM (isProp ci.type)
+      unless isP do
+        errs := errs.push s!"Trust.citedTheorems: `{thmStr}` is not in Prop"
+      let (s, st') := (axiomsOf env n).run st
+      st := st'
+      if !(badAxioms s).isEmpty then
+        errs := errs.push s!"Trust.citedTheorems: `{thmStr}` depends on forbidden axioms {badAxioms s}"
+      let (bad?, closureSt') := (findUntrustedDep env n).run closureSt
+      closureSt := closureSt'
+      if let some bad := bad? then
+        errs := errs.push s!"Trust.citedTheorems: `{thmStr}` violates TrustedClosure via `{bad}`"
+    | some _ =>
+      errs := errs.push s!"Trust.citedTheorems: `{thmStr}` is not a theorem declaration"
   if cmdChecked == 0 then
     errs := errs.push "no Cmd or AirleanBin constants found in environment"
   if errs.isEmpty then
-    logInfo m!"statements audit: {ids.size} headline theorems and {cmdChecked} Cmd constants verified"
+    logInfo m!"statements audit: {ids.size} headline theorems, {cited.length} Trust.citedTheorems, {coreTheoremsChecked} core theorems (TrustedClosure), and {cmdChecked} Cmd constants verified"
   else
     throwError m!"statements audit: {errs.size} failure(s):\n{"\n".intercalate (errs.toList.take 50)}"
 
@@ -317,6 +427,12 @@ end StatementsAudit
   AIRLean.Rec.Cert.inputBindingOk_sound
   AIRLean.Rec.Cert.tierFieldOk_v2_sound
   AIRLean.Rec.Cert.metallibBitcodeRequiredOk_v2_sound
+  -- Top-level pipeline corollaries
+  AIRLean.Verdict.Corollaries.confirmed_or_definite_has_authorized_seal
+  AIRLean.Verdict.Corollaries.violated_assumption_never_strong
+  AIRLean.Verdict.Corollaries.untested_hw_caps_measured_only
+  AIRLean.Verdict.Corollaries.proved_kernel_terminates_and_ensures
+  AIRLean.Verdict.Corollaries.proved_equiv_terminates_and_agrees
   -- Hazard, CmdOrder, Symb, Monitor headline soundness
   AIRLean.HazardRules.race_definite
   AIRLean.CmdOrder.definite_sound

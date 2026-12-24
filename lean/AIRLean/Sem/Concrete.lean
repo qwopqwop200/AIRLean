@@ -163,6 +163,12 @@ def memset (m : Mem) (dst : Ptr) (v : UInt8) (n : Nat) : R Mem := do
   let (kd, od) ← m.access dst n true
   setBytes m kd (fun x => fill x od v n) (fun x => fill x od stInit n)
 
+/-- `llvm.memset` with a poison fill byte: writes `n` poison bytes (`stPoison`). -/
+def memsetPoison (m : Mem) (dst : Ptr) (n : Nat) : R Mem := do
+  if n = 0 then return m
+  let (kd, od) ← m.access dst n true
+  setBytes m kd (fun x => fill x od 0 n) (fun x => fill x od stPoison n)
+
 /-- `llvm.lifetime.start` (the bytes become uninitialised, the allocation live) and `.end` (dead)
 of an `alloca` (`Machine.lifetime`); other allocations are left alone. -/
 def lifetime (m : Mem) (start : Bool) (sz : UInt64) (p : Ptr) : R Mem := do
@@ -694,10 +700,24 @@ def call (L : Layout) (ftz : Bool) (ctx : ThreadCtx) (name : String) (rty : Ty)
   | "llvm" :: "lifetime" :: dir :: _ =>
     return (none, ← lifetime m (dir == "start") (← natArg 0) (← ptrArg 1))
   | "llvm" :: b :: rest =>
-    if b == "memcpy" || b == "memmove" then
-      return (none, ← memcpy m (← ptrArg 0) (← ptrArg 1) (← natArg 2).toNat)
-    if b == "memset" then
-      return (none, ← memset m (← ptrArg 0) (← natArg 1).toUInt8 (← natArg 2).toNat)
+    if b == "memcpy" || b == "memmove" || b == "memset" then
+      let n ← match (args[2]? : Option Val) with
+        | some (.int _ x) => pure x.toNat
+        | some (.poison _) => .error (.poisonUse "memory intrinsic length")
+        | _ => unsup s!"{name}: integer operand"
+      if n = 0 then return (none, m)
+      if (args[0]? : Option Val) matches some (.poison _) then
+        return ← .error (.poisonUse "memory intrinsic pointer")
+      if b == "memset" then
+        match (args[1]? : Option Val) with
+        | some (.int _ x) => return (none, ← memset m (← ptrArg 0) x.toUInt8 n)
+        | some (.poison _) => return (none, ← memsetPoison m (← ptrArg 0) n)
+        | _ => return ← unsup s!"{name}: integer operand"
+      if (args[1]? : Option Val) matches some (.poison _) then
+        return ← .error (.poisonUse "memory intrinsic pointer")
+      if b == "memcpy" then
+        return (none, ← memcpyChecked m (← ptrArg 0) (← ptrArg 1) n)
+      return (none, ← memcpy m (← ptrArg 0) (← ptrArg 1) n)
     if b == "assume" || b == "dbg" then return (none, m)
     if b == "powi" then
       return ← ret (← llvmPowi L ftz name rty args)

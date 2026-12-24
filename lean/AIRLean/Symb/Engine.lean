@@ -449,23 +449,32 @@ def ptrOfInt (nAllocs : Nat) (p : Nat) : SV :=
   if nAllocs ≤ uid && uid < ALLOCA_UID0 then .pu s!"invalid address 0x{hex p}" else
   .p uid (.i (toU ((p : Int) - (uid * 2 ^ 40 + PTR_CENTER)) 64))
 
-private def fromValAux (fuel : Nat) (L : Layout) (nAllocs : Nat) (v : Val) : SV :=
+private def fromValAux (fuel : Nat) (L : Layout) (nAllocs : Nat) (v : Val) : SV × Bool :=
   match fuel with
-  | 0 => .none
+  | 0 => (.none, false)
   | fuel + 1 =>
     match v with
-    | .int _ b => .i b.toNat
-    | .wide w lo hi => .i (wideToNat w lo hi)
-    | .flt k b => .f k b
+    | .int _ b => (.i b.toNat, false)
+    | .wide w lo hi => (.i (wideToNat w lo hi), false)
+    | .flt k b => (.f k b, false)
     | .ptr _ p =>
-      if p.alloc == 0 then ptrOfInt nAllocs (toU p.off 64)
-      else if nAllocs ≤ p.alloc && p.alloc < ALLOCA_UID0 then .pu s!"invalid address"
-      else .p p.alloc (.i (toU p.off 64))
-    | .poison t | .undef t => zeroOf L t
-    | .vec es | .agg es => .t (es.map (fromValAux fuel L nAllocs))
+      if p.alloc == 0 then (ptrOfInt nAllocs (toU p.off 64), false)
+      else if nAllocs ≤ p.alloc && p.alloc < ALLOCA_UID0 then (.pu s!"invalid address", false)
+      else (.p p.alloc (.i (toU p.off 64)), false)
+    | .poison t | .undef t => (zeroOf L t, true)
+    | .vec es | .agg es =>
+      let pairs := es.map (fromValAux fuel L nAllocs)
+      (.t (pairs.map (·.1)), pairs.any (·.2))
 
-/-- A value of the evaluator as the engine's. -/
-def fromVal (L : Layout) (nAllocs : Nat) (v : Val) : SV := fromValAux 1024 L nAllocs v
+/-- A value of the evaluator as the engine's (pure projection). -/
+def fromVal (L : Layout) (nAllocs : Nat) (v : Val) : SV := (fromValAux 1024 L nAllocs v).1
+
+/-- Convert an evaluator `Val` into `SV`, calling `mark "concretized-poison-undef"` whenever
+any `.poison` or `.undef` leaf is concretized to `zeroOf`. -/
+def fromValM (L : Layout) (nAllocs : Nat) (v : Val) : EM SV := do
+  let (sv, hitPU) := fromValAux 1024 L nAllocs v
+  if hitPU then mark "concretized-poison-undef"
+  return sv
 
 private def toValTAux (fuel : Nat) (L : Layout) (t : Ty) (v : SV) : Option Val :=
   match fuel with
@@ -1088,8 +1097,16 @@ def assume (c : Tm) (m : Option Model) : EM Unit := do
 /-! ## Poison -/
 
 def pmerge (a b : Poi) : EM Poi := do
-  if a.isEmpty then return b
-  if b.isEmpty then return a
+  if a.isEmpty then
+    if b.size > POISON_CAP then
+      mark "poison-cap-truncated"
+      return b.extract 0 POISON_CAP
+    return b
+  if b.isEmpty then
+    if a.size > POISON_CAP then
+      mark "poison-cap-truncated"
+      return a.extract 0 POISON_CAP
+    return a
   let mut out := a
   for (ln, c, m) in b do
     match out.findIdx? (·.1 == ln) with
@@ -1100,7 +1117,7 @@ def pmerge (a b : Poi) : EM Poi := do
       | .t, _ | _, .t => out := out.set! i (ln, .t, om)
       | .c x, .c y => if x != y then out := out.set! i (ln, .c (← tm (orT [x, y])), om)
   if out.size > POISON_CAP then
-    mark "poison-set-cap"
+    mark "poison-cap-truncated"
     out := out.extract 0 POISON_CAP
   return out
 
@@ -1227,7 +1244,7 @@ def readBytes (a : AInfo) (so n : Nat) (t : Ty) : EM (Option SV) := do
   for k in [so:so + n] do
     if a.state[k]! != 1 then return none
   match c.codec.dec t (a.data.extract so (so + n)) with
-  | .ok v => return some (fromVal c.inp.L c.nAllocs v)
+  | .ok v => return some (← fromValM c.inp.L c.nAllocs v)
   | .error _ => return none
 
 def leU (data : ByteArray) (o n : Nat) : Nat := Id.run do
@@ -1253,6 +1270,18 @@ def dataRange (uid : Nat) (a : AInfo) (bits n : Nat) : EM (Option (Nat × Nat)) 
   modify fun e => { e with ranges := e.ranges.insert (uid, bits) r }
   return r
 
+/-- Scan all cells in `m` overlapping `[o, o + n)` (`o' < o + n && o' + cl.n > o`), merging
+their poison conditions and reporting whether any overlapping cell existed. -/
+private def overlapPoi (m : AMem) (o : Int) (n : Nat) : EM (Poi × Bool) := do
+  let mut poi : Poi := #[]
+  let mut hit := false
+  for (o', cl) in m.cells.toList do
+    if o' < o + n && o' + cl.n > o then
+      hit := true
+      if !cl.p.isEmpty then
+        poi ← pmerge poi cl.p
+  return (poi, hit)
+
 def amemGet (m : AMem) (o : Int) (lt : Ty) : EM (SV × Poi) := do
   let c ← read
   let L := c.inp.L
@@ -1263,17 +1292,35 @@ def amemGet (m : AMem) (o : Int) (lt : Ty) : EM (SV × Poi) := do
       if cl.lt == lt || leafKind cl.lt == leafKind lt then return (cl.v, cl.p)
       if let some x := toValT L cl.lt cl.v then
         if let .ok (d, _) := L.encode cl.lt x n then
-          if let .ok v := c.codec.dec lt d then return (fromVal L c.nAllocs v, cl.p)
+          if let .ok v := c.codec.dec lt d then return (← fromValM L c.nAllocs v, cl.p)
       return (← fresh lt, cl.p)
-    return (← fresh lt, #[])
+    let (poi, hit) ← overlapPoi m o n
+    if hit then mark "poison-overlap-imprecise"
+    return (← fresh lt, poi)
   | none =>
+    let (poi, hit) ← overlapPoi m o n
+    if hit then
+      mark "poison-overlap-imprecise"
+      return (← fresh lt, poi)
     for (a, b, byte) in m.fills do
       if a ≤ o && o + n ≤ b then
         if let .ok v := c.codec.dec lt ⟨Array.replicate n (UInt8.ofNat byte)⟩ then
-          return (fromVal L c.nAllocs v, #[])
+          return (← fromValM L c.nAllocs v, #[])
     return (← fresh lt, #[])
 
 def ceilTo (lo al : Nat) : Nat := (lo + al - 1) / al * al
+
+/-- Check whether symbolic 64-bit offset `ox` may take a value not divisible by `al > 1`. -/
+private def mayBeUnaligned (ox : S) (al : Nat) : EM Bool := do
+  if al ≤ 1 then return false
+  if ox.lo == ox.hi then return ox.lo % al != 0
+  let rem ← if (al &&& (al - 1)) == 0 then
+      tm (bin .and ox.e (Tm.c (al - 1) 64))
+    else
+      tm (bin .urem ox.e (Tm.c al 64))
+  let unal ← tm (neT rem (Tm.c 0 64))
+  let (r, _) ← satModel unal
+  return r != .unsat
 
 def amemLoad (m : AMem) (off : SV) (t : Ty) (align : Option Nat) : EM (SV × Poi) := do
   let L ← ctxL
@@ -1284,9 +1331,16 @@ def amemLoad (m : AMem) (off : SV) (t : Ty) (align : Option Nat) : EM (SV × Poi
     if leaves.size == 1 then
       let lt := leaves[0]!.2
       let n := tySize L lt
-      let al := max (align.getD 1) 1
+      let reqAl := max (align.getD 1) 1
       let hi : Int := min (ox.hi : Int) ((m.size : Int) - n)
-      let lo := ceilTo ox.lo al
+      let unaligned ← mayBeUnaligned ox reqAl
+      let (al, lo) ← if unaligned then
+          if (ox.lo : Int) ≤ hi && hi.toNat - ox.lo < 64 then
+            pure (1, ox.lo)
+          else do
+            mark "symbolic-unaligned-offset"
+            return (← fresh t, #[])
+        else pure (reqAl, ceilTo ox.lo reqAl)
       if (lo : Int) ≤ hi && (hi.toNat - lo) / al < 64 then
         let mut cands := #[]
         let mut o := lo
@@ -1500,7 +1554,7 @@ def fz (k : FKind) (b : UInt64) : EM UInt64 := do
 def viaOps (r : R Val) : EM SV := do
   let c ← read
   match r with
-  | .ok v@(.flt ..) | .ok v@(.int ..) => return fromVal c.inp.L c.nAllocs v
+  | .ok v@(.flt ..) | .ok v@(.int ..) => fromValM c.inp.L c.nAllocs v
   | _ => return .fs true
 
 def reinterpret (x : SV) (st dt : Ty) : EM SV := do
@@ -1509,7 +1563,7 @@ def reinterpret (x : SV) (st dt : Ty) : EM SV := do
   if let some v := toValT L st x then
     let n := max (tySize L st) (tySize L dt)
     if let .ok (d, _) := L.encode st v n then
-      if let .ok r := c.codec.dec dt (d.extract 0 (tySize L dt)) then return fromVal L c.nAllocs r
+      if let .ok r := c.codec.dec dt (d.extract 0 (tySize L dt)) then return ← fromValM L c.nAllocs r
   let sl := flat L st
   let dl := flat L dt
   let intLeaf (lt : Ty) : Bool := match lt with | .int b => b > 1 | _ => false
@@ -1724,7 +1778,7 @@ def initialState : EM St := do
   let mut regs : Std.HashMap String (SV × Poi) := {}
   for (p, i) in fi.fn.params.zipIdx do
     let v ← match c.inp.args[i]? with
-      | some (.inl v) => pure (fromVal c.inp.L c.nAllocs v)
+      | some (.inl v) => fromValM c.inp.L c.nAllocs v
       | some (.inr (nm, ty)) => builtin nm ty
       | none => fresh p.ty
     regs := regs.insert p.name (v, #[])

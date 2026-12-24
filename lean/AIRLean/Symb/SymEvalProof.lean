@@ -1694,23 +1694,83 @@ theorem sibinLane_ok (hI : IntOK ops) {env : Nat → Nat} (G : Good env V bF ans
       simp only [hdF, Bool.false_eq_true, ↓reduceIte]
       refine ⟨B.le_refl _, rfl, fun _ => ⟨.poison lane, ?_, RegOK.mkConc _⟩⟩
       cases vx <;> (simp [ibinLane, hdF]; try rfl)
-  have hpx : ∀ t, RegOK V (.conc (.poison t)) vx → (∀ t', sy ≠ .conc (.poison t')) →
-      LaneOK E tgt ins V bF b (ibinLane ops op fl lane vx vy) (.ok b (.conc (.poison lane))) := by
-    intro t h hny; simp only [RegOK] at h; subst h
-    have hny' : ∀ ty, vy ≠ .poison ty ∧ vy ≠ .undef ty := by
-      intro ty
+  have hpx_zero : ∀ t, RegOK V (.conc (.poison t)) vx →
+      ((∃ w, vy = .int w 0) ∨ (∃ w, vy = .wide w 0 0)) →
+      LaneOK E tgt ins V bF b (ibinLane ops op fl lane vx vy)
+        (if Eval.isDiv op then .fault b .divByZero else .ok b (.conc (.poison lane))) := by
+    intro t h hz; simp only [RegOK] at h; subst h
+    by_cases hd : Eval.isDiv op = true
+    · simp only [hd, ↓reduceIte]
+      refine ⟨B.le_refl _, rfl, fun _ => ?_⟩
+      rcases hz with ⟨w, rfl⟩ | ⟨w, rfl⟩ <;> (simp [ibinLane, hd]; rfl)
+    · have hdF : Eval.isDiv op = false := by cases h' : Eval.isDiv op <;> simp_all
+      simp only [hdF, Bool.false_eq_true, ↓reduceIte]
+      refine ⟨B.le_refl _, rfl, fun _ => ⟨.poison lane, ?_, RegOK.mkConc _⟩⟩
+      rcases hz with ⟨w, rfl⟩ | ⟨w, rfl⟩ <;> (simp [ibinLane, hdF]; rfl)
+  have hpx_int : ∀ t, RegOK V (.conc (.poison t)) vx →
+      LaneOK E tgt ins V bF b (ibinLane ops op fl lane vx vy)
+        (if Eval.isDiv op then .stop "symbolic divisor with poison dividend"
+         else .ok b (.conc (.poison lane))) := by
+    intro t h; simp only [RegOK] at h; subst h
+    by_cases hd : Eval.isDiv op = true
+    · simp only [hd, ↓reduceIte]; trivial
+    · have hdF : Eval.isDiv op = false := by cases h' : Eval.isDiv op <;> simp_all
+      simp only [hdF, Bool.false_eq_true, ↓reduceIte]
       have hvu : valHasUndef vy = false := hy.valHasUndef ▸ huy
-      refine ⟨?_, fun heq => by rw [heq] at hvu; simp [valHasUndef] at hvu⟩
-      intro heq
+      refine ⟨B.le_refl _, rfl, fun _ => ⟨.poison lane, ?_, RegOK.mkConc _⟩⟩
+      unfold ibinLane; dsimp only
+      split
+      · simp [hdF]; rfl
+      · simp [hdF]; rfl
+      · simp [hdF]; rfl
+      · simp [hdF]; rfl
+      · rfl
+      · simp_all
+  have hpx : ∀ t, RegOK V (.conc (.poison t)) vx →
+      (∀ t', sy ≠ .conc (.poison t')) →
+      (∀ w, sy ≠ .conc (.int w 0)) →
+      (∀ w, sy ≠ .conc (.wide w 0 0)) →
+      (∀ w a, sy ≠ .int w a) →
+      LaneOK E tgt ins V bF b (ibinLane ops op fl lane vx vy) (.ok b (.conc (.poison lane))) := by
+    intro t h hny hnz1 hnz2 hnint; simp only [RegOK] at h; subst h
+    have hvu : valHasUndef vy = false := hy.valHasUndef ▸ huy
+    have hny_p : ∀ ty, vy ≠ .poison ty := by
+      intro ty heq
       cases sy with
       | conc u => simp only [RegOK] at hy; rw [heq] at hy; exact hny ty (by rw [hy])
-      | int _ _ => simp only [RegOK] at hy; rw [heq] at hy; cases hy
+      | int w a => exact hnint w a rfl
+      | flt _ => simp only [RegOK] at hy; obtain ⟨_, h'⟩ := hy; rw [heq] at h'; cases h'
+      | ptr _ _ _ _ => simp only [RegOK] at hy; rw [heq] at hy; cases hy
+      | vec _ => simp only [RegOK] at hy; obtain ⟨_, h', _⟩ := hy; rw [heq] at h'; cases h'
+      | agg _ => simp only [RegOK] at hy; obtain ⟨_, h', _⟩ := hy; rw [heq] at h'; cases h'
+    have hny_u : ∀ ty, vy ≠ .undef ty := fun ty heq => by rw [heq] at hvu; simp [valHasUndef] at hvu
+    have hny_i0 : ∀ w, vy ≠ .int w 0 := by
+      intro w heq
+      cases sy with
+      | conc u => simp only [RegOK] at hy; rw [heq] at hy; exact hnz1 w (by rw [hy])
+      | int w' a => exact hnint w' a rfl
+      | flt _ => simp only [RegOK] at hy; obtain ⟨_, h'⟩ := hy; rw [heq] at h'; cases h'
+      | ptr _ _ _ _ => simp only [RegOK] at hy; rw [heq] at hy; cases hy
+      | vec _ => simp only [RegOK] at hy; obtain ⟨_, h', _⟩ := hy; rw [heq] at h'; cases h'
+      | agg _ => simp only [RegOK] at hy; obtain ⟨_, h', _⟩ := hy; rw [heq] at h'; cases h'
+    have hny_w0 : ∀ w, vy ≠ .wide w 0 0 := by
+      intro w heq
+      cases sy with
+      | conc u => simp only [RegOK] at hy; rw [heq] at hy; exact hnz2 w (by rw [hy])
+      | int w' a => exact hnint w' a rfl
       | flt _ => simp only [RegOK] at hy; obtain ⟨_, h'⟩ := hy; rw [heq] at h'; cases h'
       | ptr _ _ _ _ => simp only [RegOK] at hy; rw [heq] at hy; cases hy
       | vec _ => simp only [RegOK] at hy; obtain ⟨_, h', _⟩ := hy; rw [heq] at h'; cases h'
       | agg _ => simp only [RegOK] at hy; obtain ⟨_, h', _⟩ := hy; rw [heq] at h'; cases h'
     refine ⟨B.le_refl _, rfl, fun _ => ⟨.poison lane, ?_, RegOK.mkConc _⟩⟩
-    cases vy <;> first | (simp [ibinLane]; rfl) | exact absurd rfl (hny' _).1 | exact absurd rfl (hny' _).2
+    unfold ibinLane; dsimp only
+    split
+    · simp_all
+    · simp_all
+    · simp_all
+    · simp_all
+    · rfl
+    · simp_all
   have hgen : LaneOK E tgt ins V bF b (ibinLane ops op fl lane vx vy)
       (match SV.width2 sx sy with
        | none => .stop "operands"
@@ -1738,24 +1798,13 @@ theorem sibinLane_ok (hI : IntOK ops) {env : Nat → Nat} (G : Good env V bF ans
             rw [hvx, hvy]; simp only [ibinLane, choose]
             rw [hI.bin op fl lane w _ _ hw.1 hw.2]
             exact sibinWLane_ok G ins b op fl hw xa ya
-  cases sy with
-  | conc uy =>
-    cases uy with
-    | poison ty => exact hpy ty hy
-    | _ =>
-      cases sx with
-      | conc ux =>
-        cases ux with
-        | poison tx => exact hpx tx hx (fun _ h => by cases h)
-        | _ => exact hgen
-      | _ => exact hgen
-  | _ =>
-    cases sx with
-    | conc ux =>
-      cases ux with
-      | poison tx => exact hpx tx hx (fun _ h => by cases h)
-      | _ => exact hgen
-    | _ => exact hgen
+  split
+  · exact hpy _ hy
+  · exact hpx_zero _ hx (.inl ⟨_, by simpa [RegOK] using hy⟩)
+  · exact hpx_zero _ hx (.inr ⟨_, by simpa [RegOK] using hy⟩)
+  · exact hpx_int _ hx
+  · exact hpx _ hx (by simp_all) (by simp_all) (by simp_all) (by simp_all)
+  · exact hgen
 
 private theorem step_ibin_eq (s : SThread) (regs : Array Val) (st : List Frame) (cm : σ)
     {op : BinOp} {fl : Flags} {lane : Ty} {a c : Opnd}
@@ -3794,7 +3843,7 @@ private theorem sloadPriv_ok {hP : PrivOK ops E.layout} (s : SThread) (m : σ) {
         | error f =>
           simp only [hml]
           exact sfault_ok hle0 fun hle regs st cm hr _ hm => by
-            rw [hstep regs st cm hr hle, hP.load_slot_err V m s.sm cm ty as q al sl f hm hmem hty hml]
+            rw [hstep regs st cm hr hle, hP.load_slot_err V m s.sm cm ty as q al sl f hm hmem htyB hml]
             rfl
   | none =>
     by_cases hcln : s.sm.all (·.alloc != q.alloc) = true

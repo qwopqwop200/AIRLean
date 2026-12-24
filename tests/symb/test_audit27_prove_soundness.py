@@ -310,7 +310,8 @@ def test_disjoint_bufs_assumption_and_optional_spec_directives(tmp_path: Path):
     assert r_multi.get("assumptions") == ["A-PROVE-DISJOINT-BUFS"], r_multi
     assert "weak_spec_warning" not in r_multi, r_multi
 
-    # Multi-buffer spec with explicit `alias` omits A-PROVE-DISJOINT-BUFS.
+    # Multi-buffer spec with an aliased view still has 2 distinct backing buffers (`a`, `out`),
+    # so A-PROVE-DISJOINT-BUFS is still emitted.
     spec_alias = _write(
         tmp_path,
         "aliased.spec",
@@ -326,7 +327,7 @@ def test_disjoint_bufs_assumption_and_optional_spec_directives(tmp_path: Path):
     )
     r_alias = prove.prove(ll_copy, spec_alias, use_cache=False)
     assert r_alias["status"] == "proved", r_alias
-    assert "assumptions" not in r_alias, r_alias
+    assert r_alias.get("assumptions") == ["A-PROVE-DISJOINT-BUFS"], r_alias
 
     # Single-buffer spec omits A-PROVE-DISJOINT-BUFS, and constant-zero ensure gets advisory warning.
     spec_weak = _write(

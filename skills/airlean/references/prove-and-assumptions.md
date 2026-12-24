@@ -94,3 +94,4 @@ Single source of truth: `AIRLean.Verdict.Assumptions.registry` in `lean/AIRLean/
 | `A-HOST-CONTRACT` | `api` | Stage C `symbolic-sizes` findings depend on host launch-contract preconditions matching actual host runtime invariants. |
 | `A-IDEAL-REAL` | `numeric` | Opt-in exact-real algebraic equivalence (`Prove.IdealReal`) ignores IEEE-754 rounding, NaN payloads, and overflow (never promoted to bit-exact). |
 | `A-PROVE-DISJOINT-BUFS` | `memory-model` | Prove-mode proofs without explicit `alias` declarations assume distinct `[[buffer(n)]]` parameters do not overlap in backing memory. |
+| `A-OPAQUE-POINTWISE` | `numerics` | Opaque/uninterpreted external or transcendental calls in prove mode are treated as deterministic pure functions of their bit-level operands. |

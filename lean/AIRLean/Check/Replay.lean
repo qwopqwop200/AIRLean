@@ -186,6 +186,9 @@ def claimOf (f : Json) : Except String Claim := do
     else if use == "divisor" then mk (.poison "divisor") at_
     else if use.startsWith "branch condition" then mk (.poison "branch") at_
     else if use == "overlapping llvm.memcpy" then mk (.poison "overlapping llvm.memcpy") at_
+    else if use == "cmpxchg compare operand" then mk (.poison "cmpxchg compare operand") at_
+    else if use == "memory intrinsic length" then mk (.poison "memory intrinsic length") at_
+    else if use == "memory intrinsic pointer" then mk (.poison "memory intrinsic pointer") at_
     else if kind == "undef-use" && use.startsWith "value stored" then mk .undefStore at_
     else throw s!"poison used as {use}: not a fault of the evaluator"
   | "race-threadgroup" | "race-device" | "race-relaxed-flag" =>
@@ -1677,7 +1680,7 @@ def syncItemOf (al : Array Alias) (rmwLines : Std.HashSet Nat := {}) :
            scope := if atomic then sc else 2 } ord
       (SyncRace.SyncScope.fromNat sc) rmw
   | .fence tg th ord sc flags => .fence tg th ord (SyncRace.SyncScope.fromNat sc) flags
-  | .bar tg flags => .bar tg flags
+  | .bar tg flags part => .bar tg flags part
   | .sgBar tg sg flags isMemBar laneMask => .sgBar tg sg flags isMemBar laneMask
 
 /-- **Views share their `MTLBuffer`'s bytes.** An access in the bounds of a view (`0 ≤ l.off` and
@@ -3298,7 +3301,7 @@ preserving `isMemBarrier` and `laneMask` on `sgBar`. Used in `judgeRaceSync` to 
 wrong-`mem_flags` races conservatively `.unsupported` (`docs/apple-gpu.md`). -/
 def relaxMemFlags (u : Array SyncRace.SyncItem) : Array SyncRace.SyncItem :=
   u.map fun
-    | .bar tg _ => .bar tg 3
+    | .bar tg _ part => .bar tg 3 part
     | .fence tg th o sc _ => .fence tg th o sc 3
     | .sgBar tg sg _ imb mask => .sgBar tg sg 3 imb mask
     | it => it

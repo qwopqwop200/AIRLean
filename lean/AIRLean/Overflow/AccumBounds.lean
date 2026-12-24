@@ -97,10 +97,21 @@ def IntAccumSpec.ofKind (kind : AccumStepKind) (tripCount : Nat) (initVal : Int 
   let (lo, hi) := kind.stepRange
   { initVal, tripCount, maxStep := kind.maxStep, stepLo := lo, stepHi := hi }
 
+/-- Negate the per-iteration step interval for a subtracting accumulator
+`acc_{j+1} = acc_j - step_j = acc_j + (-step_j)`, mapping `[stepLo, stepHi]` to
+`[-stepHi, -stepLo]` while preserving `maxStep` and well-formedness. -/
+def IntAccumSpec.negateStep (s : IntAccumSpec) : IntAccumSpec :=
+  { s with stepLo := -s.stepHi, stepHi := -s.stepLo }
+
 /-- Concrete recurrence `acc_{k+1} = acc_k + steps k` starting at `initVal`. -/
 def accumRun (initVal : Int) (steps : Nat → Int) : Nat → Int
   | 0 => initVal
   | k + 1 => accumRun initVal steps k + steps k
+
+/-- Concrete subtracting recurrence `acc_{k+1} = acc_k - steps k` starting at `initVal`. -/
+def accumRunSub (initVal : Int) (steps : Nat → Int) : Nat → Int
+  | 0 => initVal
+  | k + 1 => accumRunSub initVal steps k - steps k
 
 /-- Inductive worst-case magnitude bound: `|acc_0| + tripCount * maxStep`. -/
 def accumBound (s : IntAccumSpec) : Nat :=
@@ -225,6 +236,40 @@ theorem IntAccumSpec.ofKind_wf (kind : AccumStepKind) (tripCount : Nat) (initVal
     (IntAccumSpec.ofKind kind tripCount initVal).wf := by
   cases kind <;> simp [IntAccumSpec.ofKind, IntAccumSpec.wf, AccumStepKind.stepRange,
     AccumStepKind.maxStep] <;> omega
+
+/-- Negating the step interval preserves well-formedness. -/
+theorem IntAccumSpec.negateStep_wf (s : IntAccumSpec) (hwf : s.wf) : s.negateStep.wf := by
+  obtain ⟨hlo_le_hi, hlo_abs, hhi_abs⟩ := hwf
+  refine ⟨by simp only [IntAccumSpec.negateStep]; omega, ?_, ?_⟩
+  · simpa [IntAccumSpec.negateStep] using hhi_abs
+  · simpa [IntAccumSpec.negateStep] using hlo_abs
+
+/-- Subtracting `steps k` each iteration equals adding `-steps k` each iteration. -/
+theorem accumRunSub_eq_neg (initVal : Int) (steps : Nat → Int) :
+    ∀ k, accumRunSub initVal steps k = accumRun initVal (fun j => -steps j) k := by
+  intro k
+  induction k with
+  | zero => rfl
+  | succ k ih =>
+    simp only [accumRunSub, accumRun, ih]
+    omega
+
+/-- **Concrete witness for subtracting accumulators**: whenever `accumExceedsSigned32B s.negateStep`
+holds on a well-formed spec `s`, there exists a concrete step `step ∈ [s.stepLo, s.stepHi]` with
+`|step| ≤ s.maxStep` whose subtracting recurrence strictly exceeds `i32Max` or falls below `i32Min`. -/
+theorem accumExceedsSigned32B_negateStep_witness (s : IntAccumSpec) (hwf : s.wf)
+    (hex : accumExceedsSigned32B s.negateStep = true) :
+    ∃ step : Int, s.stepLo ≤ step ∧ step ≤ s.stepHi ∧ step.natAbs ≤ s.maxStep ∧
+      (accumRunSub s.initVal (fun _ => step) s.tripCount > i32Max ∨
+       accumRunSub s.initVal (fun _ => step) s.tripCount < i32Min) := by
+  obtain ⟨negStep, hlo, hhi, habs, hover⟩ :=
+    accumExceedsSigned32B_witness s.negateStep (s.negateStep_wf hwf) hex
+  refine ⟨-negStep, ?_, ?_, ?_, ?_⟩
+  · simp only [IntAccumSpec.negateStep] at hhi; omega
+  · simp only [IntAccumSpec.negateStep] at hlo; omega
+  · simpa [IntAccumSpec.negateStep] using habs
+  · rw [accumRunSub_eq_neg]
+    simpa [IntAccumSpec.negateStep] using hover
 
 /-- Extremal `i8 * i8 -> i32` step values (`16384` and `-16256`) are achieved by concrete signed
 8-bit inputs `(-128, -128)` and `(-128, 127)`. -/
@@ -440,29 +485,33 @@ def detectIntAccums (m : Module) (f : Function) : Array DetectedAccum := Id.run 
       if back.length != 1 || entry.length != 1 then continue
       let (initVal?, _) := entry.head!
       let (backVal, backLbl) := back.head!
-      let initC : Int := match initVal? with
-        | .int _ c => c
-        | .zero _ => 0
-        | _ => 0
+      let initC? : Option Int := match initVal? with
+        | .int _ c =>
+          let r := c % (2 ^ 32)
+          some (if r ≥ 2 ^ 31 then r - 2 ^ 32 else r)
+        | .zero _ => some 0
+        | _ => none
+      let some initC := initC? | continue
       let some backBi := labels.get? backLbl | continue
       let some trip := latchTripCount defs hdr.label f.blocks[backBi]! ivs | continue
       let .local nextName _ := backVal | continue
       let some nextIns := defs.get? nextName | continue
-      let stepVal? : Option Value := match nextIns.op with
-        | .bin .add (.local a _) b => if a == pname then some b else
+      let stepInfo? : Option (Value × Bool) := match nextIns.op with
+        | .bin .add a@(.local an _) b => if an == pname then some (b, false) else
             match b with
-            | .local b' _ => if b' == pname then some (.local a (accumValTy (.local a i.ty))) else none
+            | .local bn _ => if bn == pname then some (a, false) else none
             | _ => none
-        | .bin .add a (.local b _) => if b == pname then some a else none
-        | .bin .sub (.local a _) b => if a == pname then some b else none
+        | .bin .add a (.local bn _) => if bn == pname then some (a, false) else none
+        | .bin .sub (.local an _) b => if an == pname then some (b, true) else none
         | _ => none
-      let some stepVal := stepVal? | continue
+      let some (stepVal, isSub) := stepInfo? | continue
       -- Skip trivial loop-invariant constant steps (those are IVs, not data reductions)
       match stepVal with
       | .int _ _ => continue
       | _ =>
         let kind := classifyAccumStep m defs 6 stepVal
-        let spec := IntAccumSpec.ofKind kind trip initC
+        let baseSpec := IntAccumSpec.ofKind kind trip initC
+        let spec := if isSub then baseSpec.negateStep else baseSpec
         let verdict := classifyAccum spec
         out := out.push { phi := pname, line := i.line, kind, spec, verdict }
   return out

@@ -15,7 +15,7 @@ from airlean.report.html import markdown_report
 from airlean.report.output import _suppressed, groups
 
 #: Canonical assumption IDs mirroring `AIRLean.Verdict.Assumptions.registry` in
-#: `lean/AIRLean/Verdict/Assumptions.lean` (24 IDs).
+#: `lean/AIRLean/Verdict/Assumptions.lean` (25 IDs).
 CANONICAL_ASSUMPTION_IDS: frozenset[str] = frozenset({
     "A-MEM",
     "A-SIMD",
@@ -41,6 +41,7 @@ CANONICAL_ASSUMPTION_IDS: frozenset[str] = frozenset({
     "A-HOST-CONTRACT",
     "A-IDEAL-REAL",
     "A-PROVE-DISJOINT-BUFS",
+    "A-OPAQUE-POINTWISE",
 })
 
 _FENCED_CODE_RE = re.compile(r"```.*?```", re.DOTALL)

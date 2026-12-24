@@ -1638,6 +1638,7 @@ recorder as it is), *overwritten* (yours has no effect there), *not used* (other
 |---|---|---|
 | `AIRLEAN_OUT` | Root of everything AIRLean writes ([Output directory](#output-directory)) | used |
 | `AIRLEAN_CACHE_MAX_GB` | Size cap of the rebuildable caches under `out/cache/` in GiB (default 5, 0 = no cap) | used |
+| `AIRLEAN_CACHE_MODE` | Result cache lifecycle mode: `none`, `update` (default), `replay` (read-only), `rebuild` (ignore reads, overwrite), `offline` (read-only, fail on miss), or `cleanup` (track accessed keys for mark-and-sweep GC) | used |
 | `AIRLEAN_CONTENT_STORE` | Internal spill directory for `DiskBytes` snapshots shared with spawned worker processes (`analyze_dispatches()` creates a per-run temp dir) | overwritten |
 | `MTLREC_GUARD` | Opt-in live host-GPU race guard mode (`1` enables `mprotect`/signal tracking on recorded shared buffers) | yours |
 | `AIRLEAN_PRIVATE_BUGS` | A folder of per-bug folders loaded after optional `bugdb/` (defaults to an untracked local private bug root if present; empty for none) | used |
@@ -1667,6 +1668,7 @@ recorder as it is), *overwritten* (yours has no effect there), *not used* (other
 | `AIRLEAN_VERDICT_DUMP` | A file to which every verdict-rule request (tier guards, preview gate, known-bug labels, stage A and D tiers, the lint, GPU observations) is appended as one JSON line ([lean.md](lean.md)). For AIRLean's own testing | used |
 | `AIRLEAN_SEAL_LOG` | Set internally by `analyze.run_pipeline` to a per-run temporary JSONL file where Lean deciders append verdict seal records verified by `verdictcheck` (`verify_seals`) before the report is returned. Do not set it yourself | overwritten |
 | `AIRLEAN_SEAL_NONCE` | Optional per-session nonce bound into verdict seal records (`Verdict/Seal.lean`) and checked by `verdictcheck` to prevent stale seal-log replay across runs | used |
+| `AIRLEAN_SEAL_REQUIRE_NONCE` | When set to `1`/`true`, requires a non-empty `AIRLEAN_SEAL_NONCE` on every verdict seal session and verification (raises `ToolError` if missing) | used |
 | `AIRLEAN_VENVS` | Folder of the extra interpreters (default `out/venvs` of the checkout; in a git worktree, of the main checkout) | not used |
 | `AIRLEAN_HUNT_GB` | Disk budget of `airlean dev hunt` builds under `out/venvs/hunt/` in GiB (default 10) | not used |
 | `AIRLEAN_GPU_LOCK` | Lock file of `airlean dev hunt` GPU jobs (default `out/venvs/hunt/gpu.lock`) | not used |

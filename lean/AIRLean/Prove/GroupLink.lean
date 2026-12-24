@@ -446,7 +446,7 @@ theorem go_mem_zero {th : Th P} (hst : th.stage = .run) (hsp : th.spinning = fal
       name.startsWith "llvm.memset") = true := by
     rcases hmem with h1 | h1 | h1 <;> simp [h1]
   simp [request, callY, hno.1, hno.2.1, hno.2.2.1, hno.2.2.2.1, hno.2.2.2.2.1,
-    hno.2.2.2.2.2.1, hno.2.2.2.2.2.2.1, hno.2.2.2.2.2.2.2, hdisj, hn0, natArg, pure, Except.pure]
+    hno.2.2.2.2.2.1, hno.2.2.2.2.2.2.1, hno.2.2.2.2.2.2.2, hdisj, hn0, natArg, pure, Except.pure, bind, Except.bind]
 
 /-- Shared `air.simdgroup_matrix_8x8_load` transitions in one `go` step into `.mload` for its
 two element locations. -/
@@ -1038,6 +1038,20 @@ theorem dec_leaf (L : Layout) (ftz : Bool) (t : Ty) (bs : ByteArray) (hs : bs.si
   | vec n e => exact absurd rfl (hv n e)
   | arr n e => exact absurd rfl (ha n e)
   | struct fs pk => exact absurd rfl (hst fs pk)
+  | ptr pt sp =>
+    have hpf : ptrFragOk bs ⟨Array.replicate bs.size stInit⟩ 0 = true := by
+      have hgo : ∀ (o k : Nat), o + k ≤ bs.size → anyPtrFrag ⟨Array.replicate bs.size stInit⟩ o k = false := by
+        intro o k hok
+        induction k generalizing o with
+        | zero => rfl
+        | succ m ih =>
+          have hlt : o < bs.size := by omega
+          rw [anyPtrFrag, get!_replicate bs.size o stInit hlt]
+          simpa [isPtrFrag, stInit, stPtrBase] using ih (o + 1) (by omega)
+      have hno : anyPtrFrag ⟨Array.replicate bs.size stInit⟩ 0 8 = false :=
+        hgo 0 8 (by simp only [leafSize] at hl; omega)
+      simp [ptrFragOk, hno]
+    simp [hl, hp, hu, hpf]
   | _ => simp [hl, hp, hu]
 
 /-- Decoding `w`-bit integer bytes. -/

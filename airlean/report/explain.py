@@ -15,6 +15,7 @@ from __future__ import annotations
 import linecache
 import re
 import struct
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from airlean.dispatch import Dispatch
@@ -124,6 +125,607 @@ def format_causal_slice(slice_steps: list[dict], total_steps: int) -> list[str]:
         tag = "<- fault" if role == "fault" else f"[{role}]"
         out.append(f"  {tag:8s} AIR line {s['line']}: {s['instruction']}{val}{src}")
     return out
+
+
+# --------------------------------------------------------------------------- Dartagnan-style witness DOT graph
+
+_WITNESS_EDGE_STYLE: dict[str, tuple[str, str, str]] = {
+    "po": ("#1f2937", "solid", "po"),
+    "rf": ("#1d4ed8", "solid", "rf"),
+    "sw": ("#059669", "bold", "sw"),
+    "bar": ("#7c3aed", "dashed", "bar"),
+    "race": ("#dc2626", "bold,dashed", "race"),
+}
+
+
+def _dot_escape(text: str) -> str:
+    return (
+        str(text)
+        .replace("\\", "\\\\")
+        .replace('"', '\\"')
+        .replace("\r", "")
+        .replace("\n", "\\n")
+    )
+
+
+def _dot_id(prefix: str, raw: object) -> str:
+    clean = re.sub(r"[^A-Za-z0-9_]", "_", str(raw))
+    return f"{prefix}_{clean}"
+
+
+def _norm_coord(val: object) -> tuple[int, ...]:
+    if isinstance(val, int):
+        return (val,)
+    if isinstance(val, (list, tuple)) and val and all(isinstance(x, int) for x in val):
+        return tuple(val)
+    return (0,)
+
+
+def _fmt_coord(coord: tuple[int, ...]) -> str:
+    return str(coord[0]) if len(coord) == 1 else f"({','.join(str(x) for x in coord)})"
+
+
+def _parse_thread_scope(
+    raw: object,
+    *,
+    default_tg: tuple[int, ...] = (0, 0, 0),
+    simd_width: int = 32,
+    tptg: Sequence[int] | None = None,
+) -> tuple[tuple[int, ...], int, tuple[int, ...]]:
+    """Return `(tg, simdgroup, tid)` from a finding/trace thread descriptor."""
+    tg = default_tg
+    tid: tuple[int, ...] = (0, 0, 0)
+    explicit_sg: int | None = None
+    if isinstance(raw, Mapping):
+        if "tg" in raw or "threadgroup" in raw:
+            tg = _norm_coord(raw.get("tg", raw.get("threadgroup")))
+        if "tid" in raw or "thread" in raw:
+            tid = _norm_coord(raw.get("tid", raw.get("thread")))
+        if raw.get("simdgroup") is not None:
+            explicit_sg = int(raw["simdgroup"])
+        elif raw.get("sg") is not None:
+            explicit_sg = int(raw["sg"])
+    elif isinstance(raw, (list, tuple)):
+        if len(raw) == 2 and isinstance(raw[0], (list, tuple, int)) and isinstance(raw[1], (list, tuple, int)):
+            tg = _norm_coord(raw[0])
+            tid = _norm_coord(raw[1])
+        else:
+            tid = _norm_coord(raw)
+    elif isinstance(raw, int):
+        tid = (raw,)
+
+    if explicit_sg is not None:
+        sg = explicit_sg
+    else:
+        if len(tid) == 1:
+            linear = tid[0]
+        else:
+            tx = tid[0]
+            ty = tid[1] if len(tid) > 1 else 0
+            tz = tid[2] if len(tid) > 2 else 0
+            if tptg and len(tptg) >= 2 and int(tptg[0]) > 0 and int(tptg[1]) > 0:
+                dx, dy = int(tptg[0]), int(tptg[1])
+                linear = tx + dx * (ty + dy * tz)
+            else:
+                linear = tx + 32 * ty + 1024 * tz
+        sg = linear // max(1, int(simd_width))
+    return tg, sg, tid
+
+
+def _is_barrier_instr(instr: str) -> bool:
+    low = (instr or "").lower()
+    return any(tok in low for tok in ("air.wg.barrier", "air.simdgroup.barrier", "air.threadgroup.barrier", "barrier"))
+
+
+def export_witness_dot(finding: dict, trace: dict | None = None) -> str:
+    """Export a Dartagnan-style cross-thread witness relation graph in Graphviz DOT.
+
+    Nodes are nested by the Metal execution scope hierarchy (`threadgroup` -> `simdgroup` ->
+    `thread`), and edges are colored by relation kind (`po`, `rf`, `sw`, `bar`, `race`).
+    Purely explanatory: never creates or modifies finding tiers.
+    """
+    f = dict(finding or {})
+    tr = dict(trace or {})
+    det = dict(f.get("details") or {}) if isinstance(f.get("details"), Mapping) else {}
+    simd_width = int(tr.get("simd_width") or det.get("simd_width") or f.get("simd_width") or 32)
+    tptg = tr.get("threads_per_threadgroup") or det.get("threads_per_threadgroup") or f.get("tptg")
+
+    nodes: dict[str, dict] = {}
+    node_order: list[str] = []
+    edges: list[tuple[str, str, str, str]] = []
+    seen_edges: set[tuple[str, str, str, str]] = set()
+
+    def add_node(
+        node_id: str,
+        *,
+        tg: tuple[int, ...],
+        sg: int,
+        tid: tuple[int, ...],
+        label: str,
+        is_fault: bool = False,
+        is_barrier: bool = False,
+    ) -> None:
+        if node_id not in nodes:
+            node_order.append(node_id)
+        nodes[node_id] = {
+            "id": node_id,
+            "tg": tg,
+            "sg": sg,
+            "tid": tid,
+            "label": label,
+            "is_fault": is_fault,
+            "is_barrier": is_barrier,
+        }
+
+    def add_edge(src: str, dst: str, kind: str, label: str | None = None) -> None:
+        k = kind.lower()
+        if k not in _WITNESS_EDGE_STYLE:
+            k = "sw"
+        lbl = label if label is not None else _WITNESS_EDGE_STYLE[k][2]
+        key = (src, dst, k, lbl)
+        if key not in seen_edges:
+            seen_edges.add(key)
+            edges.append(key)
+
+    primary_scope = _parse_thread_scope(
+        f.get("thread"), simd_width=simd_width, tptg=tptg
+    )
+    partner_raw = f.get("other_thread")
+    if partner_raw is None and isinstance(tr.get("partner"), Mapping):
+        partner_raw = tr["partner"].get("thread")
+    if partner_raw is None and isinstance(f.get("partner"), Mapping):
+        partner_raw = f["partner"].get("thread")
+    partner_scope = (
+        _parse_thread_scope(partner_raw, default_tg=primary_scope[0], simd_width=simd_width, tptg=tptg)
+        if partner_raw is not None
+        else None
+    )
+
+    explicit_events = tr.get("events") if isinstance(tr.get("events"), list) else None
+    explicit_edges = (
+        tr.get("edges")
+        if isinstance(tr.get("edges"), list)
+        else (tr.get("relations") if isinstance(tr.get("relations"), list) else None)
+    )
+
+    if explicit_events:
+        by_thread: dict[tuple[tuple[int, ...], int, tuple[int, ...]], list[str]] = {}
+        for idx, ev in enumerate(explicit_events):
+            if not isinstance(ev, Mapping):
+                continue
+            eid = str(ev.get("id") or f"e{idx}")
+            if "thread" in ev or "tid" in ev or "tg" in ev:
+                tg, sg, tid = _parse_thread_scope(ev, default_tg=primary_scope[0], simd_width=simd_width, tptg=tptg)
+            else:
+                tg, sg, tid = primary_scope
+            line = ev.get("line")
+            op = str(ev.get("op") or ev.get("instruction") or ev.get("kind") or "op")
+            addr = f" @{ev['address']}" if ev.get("address") is not None else ""
+            lbl = f"L{line}: {op}{addr}" if line is not None else f"{op}{addr}"
+            add_node(
+                eid,
+                tg=tg,
+                sg=sg,
+                tid=tid,
+                label=lbl,
+                is_fault=bool(ev.get("fault")),
+                is_barrier=bool(ev.get("barrier")) or _is_barrier_instr(op),
+            )
+            by_thread.setdefault((tg, sg, tid), []).append(eid)
+
+        has_explicit_po = any(
+            (isinstance(e, Mapping) and str(e.get("kind", "")).lower() == "po")
+            or (isinstance(e, (list, tuple)) and len(e) >= 3 and str(e[2]).lower() == "po")
+            for e in (explicit_edges or ())
+        )
+        if not has_explicit_po:
+            for seq_ids in by_thread.values():
+                for a, b in zip(seq_ids, seq_ids[1:]):
+                    add_edge(a, b, "po")
+    else:
+        steps = tr.get("steps") if isinstance(tr.get("steps"), list) else []
+        prev_by_scope: dict[tuple[tuple[int, ...], int, tuple[int, ...]], str] = {}
+        barriers_by_tg: dict[tuple[int, ...], list[str]] = {}
+        primary_last: str | None = None
+        for idx, st in enumerate(steps):
+            if not isinstance(st, Mapping):
+                continue
+            scope = (
+                _parse_thread_scope(st, default_tg=primary_scope[0], simd_width=simd_width, tptg=tptg)
+                if any(k in st for k in ("thread", "tid", "tg"))
+                else primary_scope
+            )
+            nid = str(st.get("id") or f"s{idx}")
+            line = st.get("line")
+            instr = str(st.get("instruction") or st.get("op") or "step")
+            val = f" = {st['value']}" if st.get("value") is not None else ""
+            lbl = f"L{line}: {instr}{val}" if line is not None else f"{instr}{val}"
+            is_bar = _is_barrier_instr(instr)
+            add_node(nid, tg=scope[0], sg=scope[1], tid=scope[2], label=lbl, is_barrier=is_bar)
+            if scope in prev_by_scope:
+                add_edge(prev_by_scope[scope], nid, "po")
+            prev_by_scope[scope] = nid
+            if scope == primary_scope:
+                primary_last = nid
+            if is_bar:
+                barriers_by_tg.setdefault(scope[0], []).append(nid)
+
+        fault_info = tr.get("fault") if isinstance(tr.get("fault"), Mapping) else None
+        fault_line = fault_info.get("line") if fault_info else f.get("line")
+        fault_instr = (
+            str(fault_info.get("instruction"))
+            if fault_info and fault_info.get("instruction")
+            else str(f.get("instruction") or f.get("kind") or "fault")
+        )
+        fault_kind = str((fault_info or {}).get("kind") or f.get("kind") or "finding")
+        fault_lbl = (
+            f"L{fault_line}: {fault_instr}\\n[{fault_kind}]"
+            if fault_line is not None
+            else f"{fault_instr}\\n[{fault_kind}]"
+        )
+        fault_id = "fault"
+        add_node(
+            fault_id,
+            tg=primary_scope[0],
+            sg=primary_scope[1],
+            tid=primary_scope[2],
+            label=fault_lbl,
+            is_fault=True,
+            is_barrier=_is_barrier_instr(fault_instr),
+        )
+        if primary_last is not None:
+            add_edge(primary_last, fault_id, "po")
+
+        partner_steps = tr.get("partner_steps") or tr.get("other_steps") or []
+        partner_last: str | None = None
+        if partner_scope is not None:
+            for idx, st in enumerate(partner_steps):
+                if not isinstance(st, Mapping):
+                    continue
+                nid = str(st.get("id") or f"p{idx}")
+                line = st.get("line")
+                instr = str(st.get("instruction") or st.get("op") or "step")
+                lbl = f"L{line}: {instr}" if line is not None else instr
+                is_bar = _is_barrier_instr(instr)
+                add_node(nid, tg=partner_scope[0], sg=partner_scope[1], tid=partner_scope[2], label=lbl,
+                         is_barrier=is_bar)
+                if partner_last is not None:
+                    add_edge(partner_last, nid, "po")
+                partner_last = nid
+                if is_bar:
+                    barriers_by_tg.setdefault(partner_scope[0], []).append(nid)
+
+            partner_obj = tr.get("partner") if isinstance(tr.get("partner"), Mapping) else (
+                f.get("partner") if isinstance(f.get("partner"), Mapping) else {}
+            )
+            p_line = partner_obj.get("line", det.get("other_line"))
+            p_instr = str(partner_obj.get("instruction") or det.get("other_instruction") or "partner access")
+            p_lbl = f"L{p_line}: {p_instr}" if p_line is not None else p_instr
+            partner_id = "partner"
+            add_node(
+                partner_id,
+                tg=partner_scope[0],
+                sg=partner_scope[1],
+                tid=partner_scope[2],
+                label=p_lbl,
+                is_fault=True,
+                is_barrier=_is_barrier_instr(p_instr),
+            )
+            if partner_last is not None:
+                add_edge(partner_last, partner_id, "po")
+            edge_kind = "bar" if "barrier" in fault_kind.lower() else "race"
+            addr = f.get("address") or det.get("address")
+            edge_lbl = f"{edge_kind} ({addr})" if addr else edge_kind
+            add_edge(fault_id, partner_id, edge_kind, label=edge_lbl)
+
+        for b_nodes in barriers_by_tg.values():
+            for a, b in zip(b_nodes, b_nodes[1:]):
+                if nodes[a]["tid"] != nodes[b]["tid"]:
+                    add_edge(a, b, "bar")
+
+    if explicit_edges:
+        for e in explicit_edges:
+            if isinstance(e, Mapping):
+                src, dst = str(e.get("src", "")), str(e.get("dst", ""))
+                kind = str(e.get("kind") or e.get("rel") or "sw")
+                lbl = e.get("label")
+            elif isinstance(e, (list, tuple)) and len(e) >= 3:
+                src, dst, kind = str(e[0]), str(e[1]), str(e[2])
+                lbl = str(e[3]) if len(e) >= 4 else None
+            else:
+                continue
+            if src and dst:
+                add_edge(src, dst, kind, label=str(lbl) if lbl is not None else None)
+
+    # Group nodes into Metal scope hierarchy: threadgroup -> simdgroup -> thread.
+    hierarchy: dict[tuple[int, ...], dict[int, dict[tuple[int, ...], list[str]]]] = {}
+    for nid in node_order:
+        nd = nodes[nid]
+        hierarchy.setdefault(nd["tg"], {}).setdefault(nd["sg"], {}).setdefault(nd["tid"], []).append(nid)
+
+    title = f"{f.get('kind', 'witness')} in {f.get('kernel', 'kernel')}"
+    lines = [
+        "digraph witness_graph {",
+        "  rankdir=TB;",
+        "  compound=true;",
+        f'  label="{_dot_escape(title)}";',
+        '  labelloc="t";',
+        '  fontname="Helvetica";',
+        '  node [shape=box, fontname="monospace", fontsize=10];',
+        '  edge [fontname="Helvetica", fontsize=9];',
+    ]
+
+    for tg in sorted(hierarchy):
+        tg_cluster = _dot_id("cluster_tg", "_".join(str(x) for x in tg))
+        lines.append(f"  subgraph {tg_cluster} {{")
+        lines.append(f'    label="threadgroup {_dot_escape(_fmt_coord(tg))}";')
+        lines.append('    style="rounded"; color="#475569";')
+        for sg in sorted(hierarchy[tg]):
+            sg_cluster = _dot_id(f"{tg_cluster}_sg", sg)
+            lines.append(f"    subgraph {sg_cluster} {{")
+            lines.append(f'      label="simdgroup {sg}";')
+            lines.append('      style="dashed"; color="#64748b";')
+            for tid in sorted(hierarchy[tg][sg]):
+                th_cluster = _dot_id(f"{sg_cluster}_th", "_".join(str(x) for x in tid))
+                lines.append(f"      subgraph {th_cluster} {{")
+                lines.append(f'        label="thread {_dot_escape(_fmt_coord(tid))}";')
+                lines.append('        style="dotted"; color="#94a3b8";')
+                for nid in hierarchy[tg][sg][tid]:
+                    nd = nodes[nid]
+                    attrs = [f'label="{_dot_escape(nd["label"])}"']
+                    if nd["is_fault"]:
+                        attrs.append('style="filled", fillcolor="#fee2e2", color="#dc2626"')
+                    elif nd["is_barrier"]:
+                        attrs.append('style="filled", fillcolor="#ede9fe", color="#7c3aed"')
+                    lines.append(f'        "{_dot_escape(nid)}" [{", ".join(attrs)}];')
+                lines.append("      }")
+            lines.append("    }")
+        lines.append("  }")
+
+    for src, dst, kind, lbl in edges:
+        color, style, _ = _WITNESS_EDGE_STYLE[kind]
+        extra = ', dir="both"' if kind == "race" else ""
+        lines.append(
+            f'  "{_dot_escape(src)}" -> "{_dot_escape(dst)}" '
+            f'[label="{_dot_escape(lbl)}", color="{color}", fontcolor="{color}", style="{style}"{extra}];'
+        )
+    lines.append("}")
+    return "\n".join(lines) + "\n"
+
+
+# --------------------------------------------------------------------------- Stateright-style witness schedule token
+
+_SCHED_SEGMENT_RE = re.compile(r"^(?P<kind>t|f|sg)(?P<id>\d+)(?:@(?P<at>\d+))?(?:\*(?P<count>\d+))?$")
+_SCHED_TG_RE = re.compile(r"^tg(?P<tg>\d+)$")
+
+
+def _normalize_choice_entry(item: object, default_tg: int) -> dict:
+    if isinstance(item, Mapping):
+        tg = int(item.get("tg", item.get("targetTg", default_tg)))
+        kind = str(item.get("kind", "run")).lower()
+        if kind == "fire" or ("simdgroup" in item or "sg" in item) and "thread" not in item:
+            entry: dict = {"tg": tg, "kind": "fire", "simdgroup": int(item.get("simdgroup", item.get("sg", 0)))}
+        else:
+            entry = {"tg": tg, "kind": "run", "thread": int(item.get("thread", item.get("tid", 0)))}
+        for k in ("at", "line", "step", "pc"):
+            if item.get(k) is not None:
+                entry["at"] = int(item[k])
+                break
+        if item.get("count") is not None and int(item["count"]) > 1:
+            entry["count"] = int(item["count"])
+        return entry
+    if isinstance(item, (list, tuple)):
+        if len(item) >= 2 and isinstance(item[0], str):
+            tag = item[0].lower()
+            idx = int(item[1])
+            if tag in ("fire", "f", "sg"):
+                entry = {"tg": default_tg, "kind": "fire", "simdgroup": idx}
+            elif tag in ("run", "t", "thread"):
+                entry = {"tg": default_tg, "kind": "run", "thread": idx}
+            else:
+                raise ValueError(f"unsupported schedule choice tag: {item[0]!r}")
+            if len(item) >= 3 and item[2] is not None:
+                entry["at"] = int(item[2])
+            return entry
+        if len(item) == 2 and all(isinstance(x, int) for x in item):
+            return {"tg": default_tg, "kind": "run", "thread": int(item[0]), "at": int(item[1])}
+    if isinstance(item, int):
+        return {"tg": default_tg, "kind": "run", "thread": int(item)}
+    raise ValueError(f"unsupported schedule choice entry: {item!r}")
+
+
+def format_schedule_token(choices: object, *, tg: int | None = None) -> str:
+    """Format a witness schedule into a compact Stateright-style canonical token.
+
+    Examples:
+        - `[{"tg": 0, "thread": 0, "at": 12}, {"tg": 0, "thread": 1, "at": 18}]`
+          -> `"tg0:t0@12/t1@18"`
+        - `{"targetTg": 1, "choices": [["run", 0], ["run", 1], ["fire", 0]]}`
+          -> `"tg1:t0/t1/f0"`
+    """
+    default_tg = 0 if tg is None else int(tg)
+    raw_items: Sequence[object]
+    if isinstance(choices, Mapping):
+        if tg is None and "targetTg" in choices:
+            default_tg = int(choices["targetTg"])
+        elif tg is None and "tg" in choices:
+            default_tg = int(choices["tg"])
+        raw_items = choices.get("choices", choices.get("steps", ()))
+    else:
+        raw_items = list(choices) if choices is not None else []
+
+    if not raw_items:
+        return "" if tg is None else f"tg{default_tg}:"
+
+    groups: list[tuple[int, list[str]]] = []
+    for raw in raw_items:
+        entry = _normalize_choice_entry(raw, default_tg)
+        e_tg = int(entry["tg"])
+        if entry["kind"] == "fire":
+            seg = f"f{entry['simdgroup']}"
+        else:
+            seg = f"t{entry['thread']}"
+        if "at" in entry:
+            seg += f"@{entry['at']}"
+        if "count" in entry and int(entry["count"]) > 1:
+            seg += f"*{entry['count']}"
+        if not groups or groups[-1][0] != e_tg:
+            groups.append((e_tg, [seg]))
+        else:
+            groups[-1][1].append(seg)
+
+    return ";".join(f"tg{g_tg}:{'/'.join(segs)}" for g_tg, segs in groups)
+
+
+def parse_schedule_token(token: str) -> list[dict]:
+    """Parse a Stateright-style canonical schedule token (e.g. `tg0:t0@12/t1@18`) into choice dicts.
+
+    Exact round-trip inverse of `format_schedule_token`. Raises `ValueError` on malformed tokens.
+    """
+    text = (token or "").strip()
+    if not text:
+        return []
+    out: list[dict] = []
+    for block in text.split(";"):
+        block = block.strip()
+        if not block:
+            raise ValueError(f"empty threadgroup block in schedule token: {token!r}")
+        if ":" in block:
+            tg_part, body = block.split(":", 1)
+            m_tg = _SCHED_TG_RE.fullmatch(tg_part.strip())
+            if not m_tg:
+                raise ValueError(f"invalid threadgroup prefix {tg_part!r} in schedule token {token!r}")
+            cur_tg = int(m_tg.group("tg"))
+        else:
+            cur_tg = 0
+            body = block
+        body = body.strip()
+        if not body:
+            continue
+        for seg in body.split("/"):
+            seg = seg.strip()
+            m = _SCHED_SEGMENT_RE.fullmatch(seg)
+            if not m:
+                raise ValueError(f"invalid schedule segment {seg!r} in token {token!r}")
+            kind_tok = m.group("kind")
+            idx = int(m.group("id"))
+            if kind_tok == "t":
+                entry: dict = {"tg": cur_tg, "kind": "run", "thread": idx}
+            else:
+                entry = {"tg": cur_tg, "kind": "fire", "simdgroup": idx}
+            if m.group("at") is not None:
+                entry["at"] = int(m.group("at"))
+            if m.group("count") is not None:
+                cnt = int(m.group("count"))
+                if cnt < 1:
+                    raise ValueError(f"repeat count must be >= 1 in segment {seg!r}")
+                if cnt > 1:
+                    entry["count"] = cnt
+            out.append(entry)
+    return out
+
+
+# --------------------------------------------------------------------------- GPUVerify-style loop-boundary summary
+
+_BOUNDARY_ORDER = {"entry": 0, "head": 1, "back_edge": 2}
+
+
+def _norm_boundary_name(raw: object) -> str:
+    s = str(raw or "head").strip().lower().replace("-", "_").replace(" ", "_")
+    if s in ("entry", "preheader", "loop_entry"):
+        return "entry"
+    if s in ("head", "header", "loop_head"):
+        return "head"
+    if s in ("back_edge", "backedge", "latch", "loop_back_edge"):
+        return "back_edge"
+    return s
+
+
+def _fmt_access_flags(flags: object) -> str:
+    if not flags:
+        return "none"
+    if isinstance(flags, Mapping):
+        parts: list[str] = []
+        for name in sorted(flags, key=str):
+            val = flags[name]
+            if isinstance(val, Mapping):
+                bits = "".join(
+                    tag for key, tag in (("read", "R"), ("write", "W"), ("atomic", "A"), ("race", "!"))
+                    if val.get(key)
+                )
+                parts.append(f"{name}={bits or '-'}")
+            elif isinstance(val, bool):
+                if val:
+                    parts.append(str(name))
+            elif isinstance(val, (list, tuple, set)):
+                parts.append(f"{name}={','.join(sorted(str(x) for x in val))}")
+            else:
+                parts.append(f"{name}={val}")
+        return ", ".join(parts) if parts else "none"
+    if isinstance(flags, (list, tuple, set)):
+        return ", ".join(sorted(str(x) for x in flags)) or "none"
+    return str(flags)
+
+
+def format_loop_boundary_summary(snapshots: list[dict]) -> str:
+    """Render GPUVerify-style loop-boundary state snapshots (`entry`, `head`, `back_edge`).
+
+    Shows per-boundary variable states, changed-variable deltas across boundaries, and memory
+    access flags (`read`/`write`/`atomic`/`race`). Purely explanatory.
+    """
+    if not snapshots:
+        return "loop boundary summary: (none)"
+
+    indexed = list(enumerate(snapshots))
+    indexed.sort(
+        key=lambda pair: (
+            str(pair[1].get("loop", pair[1].get("loop_id", ""))),
+            int(pair[1].get("iteration", pair[1].get("iter", 0)) or 0),
+            _BOUNDARY_ORDER.get(_norm_boundary_name(pair[1].get("boundary", pair[1].get("phase"))), 99),
+            pair[0],
+        )
+    )
+
+    lines = [f"loop boundary summary ({len(snapshots)} snapshot(s)):"]
+    prev_vars: dict[str, str] = {}
+    for _, snap in indexed:
+        boundary = _norm_boundary_name(snap.get("boundary", snap.get("phase", snap.get("kind", "head"))))
+        meta_bits: list[str] = []
+        loop_id = snap.get("loop", snap.get("loop_id"))
+        if loop_id is not None:
+            meta_bits.append(f"loop={loop_id}")
+        if snap.get("iteration", snap.get("iter")) is not None:
+            meta_bits.append(f"iter={snap.get('iteration', snap.get('iter'))}")
+        if snap.get("line") is not None:
+            meta_bits.append(f"line={snap['line']}")
+        if snap.get("thread") is not None:
+            meta_bits.append(f"thread={snap['thread']}")
+        meta = f" ({', '.join(meta_bits)})" if meta_bits else ""
+
+        raw_vars = snap.get("vars", snap.get("variables", snap.get("state", snap.get("registers", {}))))
+        cur_vars: dict[str, str] = {}
+        var_parts: list[str] = []
+        if isinstance(raw_vars, Mapping):
+            for k in sorted(raw_vars, key=str):
+                v_str = fmt_value(raw_vars[k])
+                cur_vars[str(k)] = v_str
+                if str(k) in prev_vars and prev_vars[str(k)] != v_str:
+                    var_parts.append(f"{k}={v_str} (was {prev_vars[str(k)]})")
+                else:
+                    var_parts.append(f"{k}={v_str}")
+        vars_text = ", ".join(var_parts) if var_parts else "(no vars)"
+        access_raw = snap.get("access_flags", snap.get("accesses", snap.get("flags")))
+        access_text = _fmt_access_flags(access_raw)
+
+        lines.append(f"  [{boundary:9s}]{meta}")
+        lines.append(f"    vars:   {vars_text}")
+        lines.append(f"    access: {access_text}")
+        invariants = snap.get("invariants") or snap.get("predicates")
+        if isinstance(invariants, (list, tuple)) and invariants:
+            lines.append(f"    inv:    {'; '.join(str(x) for x in invariants)}")
+        if cur_vars:
+            prev_vars = cur_vars
+    return "\n".join(lines)
 
 
 def fmt_value(v, limit: int = 4) -> str:

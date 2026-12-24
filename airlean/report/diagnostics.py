@@ -18,8 +18,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import time
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Callable, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -500,6 +502,230 @@ def format_diagnostics(diags: list[Diagnostic]) -> str:
     lines = [f"diagnostics: {len(diags)} note(s) (non-tiered, exit status unchanged)"]
     for d in diags:
         lines.append(f"  [{d.channel}] {d.summary}")
+    return "\n".join(lines)
+
+
+# --------------------------------------------------------------------------- VerCors-style no-progress stall watchdog
+
+DEFAULT_STALL_THRESHOLD_S = 10.0
+
+
+def stall_breadcrumb(
+    stage: str,
+    elapsed_s: float,
+    scope_frames: list[str],
+    extra: dict | None = None,
+) -> dict:
+    """Emit a VerCors-style non-tiered operational breadcrumb for a stalled analysis phase.
+
+    Always sets `kind="no-progress-stall"` and `tiered=False`; never emits a bug tier.
+    """
+    frames = [str(f) for f in scope_frames]
+    trail = " > ".join(frames) if frames else str(stage)
+    elapsed = round(max(0.0, float(elapsed_s)), 3)
+    details = {
+        "stage": str(stage),
+        "elapsed_s": elapsed,
+        "scope_frames": frames,
+        "breadcrumb": trail,
+        **(dict(extra) if isinstance(extra, Mapping) else {}),
+    }
+    return {
+        "kind": "no-progress-stall",
+        "channel": "no-progress-stall",
+        "tiered": False,
+        "stage": str(stage),
+        "elapsed_s": elapsed,
+        "scope_frames": frames,
+        "breadcrumb": trail,
+        "summary": f"no progress in {stage} for {elapsed:.1f}s at {trail}",
+        "details": details,
+    }
+
+
+class NoProgressWatchdog:
+    """VerCors-style 10s no-progress stall detector with hierarchical scope breadcrumbs.
+
+    Tracks the last progress timestamp and current scope stack. Whenever `check()` observes
+    elapsed time >= `stall_threshold_s` (default 10.0s), it emits a non-tiered
+    `kind="no-progress-stall"` breadcrumb diagnostic (at most once per `repeat_interval_s`).
+    """
+
+    def __init__(
+        self,
+        stage: str,
+        *,
+        stall_threshold_s: float = DEFAULT_STALL_THRESHOLD_S,
+        repeat_interval_s: float | None = None,
+        clock: Callable[[], float] = time.monotonic,
+        on_stall: Callable[[dict], None] | None = None,
+    ) -> None:
+        if stall_threshold_s <= 0:
+            raise ValueError("stall_threshold_s must be positive")
+        self.stage = str(stage)
+        self.stall_threshold_s = float(stall_threshold_s)
+        self.repeat_interval_s = (
+            float(repeat_interval_s) if repeat_interval_s is not None else float(stall_threshold_s)
+        )
+        self._clock = clock
+        self._on_stall = on_stall
+        self._scope_frames: list[str] = []
+        self._last_progress_t: float = float(self._clock())
+        self._last_emit_t: float | None = None
+        self.breadcrumbs: list[dict] = []
+
+    @property
+    def scope_frames(self) -> list[str]:
+        return list(self._scope_frames)
+
+    def push_scope(self, frame: str) -> None:
+        self._scope_frames.append(str(frame))
+
+    def pop_scope(self) -> str | None:
+        return self._scope_frames.pop() if self._scope_frames else None
+
+    @contextmanager
+    def scope(self, frame: str):
+        self.push_scope(frame)
+        try:
+            yield self
+        finally:
+            self.pop_scope()
+
+    def heartbeat(self, *, stage: str | None = None) -> None:
+        """Record forward progress and reset the stall timer."""
+        if stage is not None:
+            self.stage = str(stage)
+        self._last_progress_t = float(self._clock())
+        self._last_emit_t = None
+
+    def elapsed_s(self) -> float:
+        return max(0.0, float(self._clock()) - self._last_progress_t)
+
+    def check(self, *, stage: str | None = None, extra: dict | None = None) -> dict | None:
+        """Check whether no-progress time has reached `stall_threshold_s`; emit breadcrumb if so."""
+        now = float(self._clock())
+        elapsed = max(0.0, now - self._last_progress_t)
+        if elapsed < self.stall_threshold_s:
+            return None
+        if self._last_emit_t is not None and (now - self._last_emit_t) < self.repeat_interval_s:
+            return None
+        cur_stage = str(stage) if stage is not None else self.stage
+        crumb = stall_breadcrumb(cur_stage, elapsed, self._scope_frames, extra=extra)
+        self._last_emit_t = now
+        self.breadcrumbs.append(crumb)
+        if self._on_stall is not None:
+            self._on_stall(crumb)
+        return crumb
+
+    def to_diagnostics(self) -> list[Diagnostic]:
+        return [
+            Diagnostic(
+                channel="no-progress-stall",
+                summary=b["summary"],
+                details=b["details"],
+            )
+            for b in self.breadcrumbs
+        ]
+
+
+# --------------------------------------------------------------------------- UPPAAL-style feature compatibility matrix
+
+CANONICAL_ENGINES: tuple[str, ...] = ("stageB", "stageC", "prove", "overflow", "nan")
+
+
+def _normalize_engine_support(raw: object) -> tuple[str, list[str]]:
+    if raw is None:
+        return "unknown", []
+    if isinstance(raw, bool):
+        return ("applicable" if raw else "disqualified"), []
+    if isinstance(raw, str):
+        low = raw.strip().lower()
+        if low in ("ok", "yes", "true", "applicable", "supported"):
+            return "applicable", []
+        if low in ("partial", "limited"):
+            return "partial", []
+        if low in ("unknown", "n/a", "na"):
+            return "unknown", []
+        return "disqualified", [raw] if low not in ("no", "false", "disqualified", "unsupported") else []
+    if isinstance(raw, Mapping):
+        disq_raw = (
+            raw.get("disqualifiers")
+            or raw.get("disqualifying_constructs")
+            or raw.get("unsupported")
+            or raw.get("reasons")
+            or raw.get("blockers")
+            or []
+        )
+        if isinstance(disq_raw, str):
+            disq = [disq_raw] if disq_raw.strip() else []
+        elif isinstance(disq_raw, (list, tuple, set)):
+            disq = [str(x) for x in disq_raw if str(x).strip()]
+        else:
+            disq = [str(disq_raw)]
+
+        status_raw = raw.get("status")
+        if isinstance(status_raw, str) and status_raw.strip():
+            status = status_raw.strip().lower()
+        else:
+            flag = None
+            for key in ("applicable", "supported", "ok", "enabled"):
+                if key in raw and raw[key] is not None:
+                    flag = bool(raw[key])
+                    break
+            if flag is True:
+                status = "partial" if disq else "applicable"
+            elif flag is False:
+                status = "disqualified"
+            else:
+                status = "disqualified" if disq else "applicable"
+        return status, disq
+    return "unknown", []
+
+
+def format_feature_matrix(support: dict) -> str:
+    """Format an UPPAAL-style pre-flight feature-compatibility matrix across AIRLean engines.
+
+    Always displays the five core engines (`stageB`, `stageC`, `prove`, `overflow`, `nan`) plus
+    any additional engine entries present in `support`, listing applicability status and
+    disqualifying IR constructs. Non-tiered informational summary only.
+    """
+    sup = dict(support or {})
+    engines_map = sup.get("engines") if isinstance(sup.get("engines"), Mapping) else sup
+    meta_keys = {"kernel", "engines", "ir_constructs", "constructs", "notes"}
+    extra_engines = sorted(
+        str(k) for k in engines_map if str(k) not in CANONICAL_ENGINES and str(k) not in meta_keys
+    )
+    engine_names = [*CANONICAL_ENGINES, *extra_engines]
+
+    rows: list[tuple[str, str, str]] = []
+    applicable: list[str] = []
+    disqualified: list[str] = []
+    for eng in engine_names:
+        status, disq = _normalize_engine_support(engines_map.get(eng))
+        if status in ("applicable", "supported", "partial"):
+            applicable.append(eng)
+        elif status in ("disqualified", "unsupported"):
+            disqualified.append(eng)
+        disq_str = ", ".join(disq) if disq else ("-" if status == "unknown" else "none")
+        rows.append((eng, status, disq_str))
+
+    eng_w = max(len("engine"), *(len(r[0]) for r in rows))
+    st_w = max(len("status"), *(len(r[1]) for r in rows))
+    hdr_kernel = f" ({sup['kernel']})" if sup.get("kernel") else ""
+    lines = [
+        f"pre-flight feature compatibility matrix{hdr_kernel}:",
+        f"  {'engine':<{eng_w}}  {'status':<{st_w}}  disqualifying IR constructs",
+        f"  {'-' * eng_w}  {'-' * st_w}  {'-' * 27}",
+    ]
+    for eng, status, disq_str in rows:
+        lines.append(f"  {eng:<{eng_w}}  {status:<{st_w}}  {disq_str}")
+
+    app_text = ", ".join(applicable) if applicable else "none"
+    disq_text = ", ".join(disqualified) if disqualified else "none"
+    lines.append(
+        f"summary: {len(applicable)}/{len(rows)} applicable ({app_text}); disqualified: {disq_text}"
+    )
     return "\n".join(lines)
 
 

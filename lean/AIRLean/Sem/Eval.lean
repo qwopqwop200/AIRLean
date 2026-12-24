@@ -337,8 +337,20 @@ def ibinLane {σ} (ops : Ops σ) (op : BinOp) (fl : Flags) (lane : Ty) (x y : Va
       | _ => match x with
         | .poison _ => pure (.poison lane)
         | _ => ops.ibin op fl lane (choose x) (choose y)
+  | .poison _, .int _ 0 | .poison _, .wide _ 0 0 =>
+      if isDiv op then throw .divByZero else pure (.poison lane)
   | .poison _, _ => pure (.poison lane)
   | _, _ => ops.ibin op fl lane (choose x) y
+
+theorem ibinLane_poison_div_zero {σ} (ops : Ops σ) {op : BinOp} (hd : isDiv op = true)
+    (fl : Flags) (lane ty : Ty) (w : Nat) :
+    ibinLane ops op fl lane (.poison ty) (.int w 0) = .error .divByZero := by
+  simp [ibinLane, hd]; rfl
+
+theorem ibinLane_poison_div_zero_wide {σ} (ops : Ops σ) {op : BinOp} (hd : isDiv op = true)
+    (fl : Flags) (lane ty : Ty) (w : Nat) :
+    ibinLane ops op fl lane (.poison ty) (.wide w 0 0) = .error .divByZero := by
+  simp [ibinLane, hd]; rfl
 
 def icmpLane {σ} (ops : Ops σ) (p : ICmp) (lane : Ty) (x y : Val) : R Val :=
   match x, y with

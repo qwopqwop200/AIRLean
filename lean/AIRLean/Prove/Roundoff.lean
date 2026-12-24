@@ -210,6 +210,9 @@ def leB (a b : Dy) : Bool :=
   else
     decide (a.m * ((2 : Nat) ^ (a.e - b.e).toNat : Int) ≤ b.m)
 
+/-- Exact `<` comparison (`¬ (b ≤ a)`), zero GCD. -/
+def ltB (a b : Dy) : Bool := !(b.leB a)
+
 /-- Non-negativity check (`0 ≤ m`). -/
 def nonnegB (a : Dy) : Bool := decide (0 ≤ a.m)
 
@@ -252,9 +255,56 @@ def ftzTau : FKind → Dy
   | .float => pow2 (-126)
   | .double => pow2 (-1022)
 
-/-- Combined additive underflow/FTZ margin (`τ` under FTZ, `η` under IEEE subnormals). -/
+/-- Combined additive underflow/FTZ margin (`τ` under FTZ, `η` under IEEE subnormals) for pure
+IEEE-754 formats. For Apple Silicon hardware semantics (where `.bfloat` always flushes via fp32 and
+`.half` never flushes), see `Dy.appleRoundEta`. -/
 def roundEta (fk : FKind) (ftz : Bool := false) : Dy :=
   if ftz then ftzTau fk else subnormalEta fk
+
+/-- Apple Silicon GPU additive underflow/FTZ margin matching `Sem/Float.lean`:
+* `.bfloat` ALWAYS flushes subnormals to zero via fp32 (`roundBf`, `Sem/Float.lean:130-132,373-376`),
+  regardless of the `ftz` flag, so it always returns `ftzTau .bfloat` (`2^-126`).
+* `.half` NEVER flushes subnormals (`Sem/Float.lean:368`), so it always returns `subnormalEta .half` (`2^-25`).
+* `.float` and `.double` follow the `ftz` flag (`ftzTau` if `ftz`, `subnormalEta` otherwise). -/
+def appleRoundEta (fk : FKind) (ftz : Bool := false) : Dy :=
+  match fk with
+  | .bfloat => ftzTau .bfloat
+  | .half => subnormalEta .half
+  | .float => roundEta .float ftz
+  | .double => roundEta .double ftz
+
+/-- Maximum finite representable magnitude `(2^p - 1) * 2^(emax - (p - 1))` for IEEE-754 format `fk`. -/
+def maxFinite : FKind → Dy
+  | .half => ⟨2047, 5⟩
+  | .bfloat => ⟨255, 120⟩
+  | .float => ⟨16777215, 104⟩
+  | .double => ⟨9007199254740991, 971⟩
+
+/-- Exact IEEE-754 round-to-nearest-even (RNE) overflow threshold `2^(emax + 1) - 2^(emax - p)`:
+any real magnitude strictly below `rneOverflow fk` rounds to a finite value in format `fk`,
+whereas `≥ rneOverflow fk` overflows to `±∞`.
+* `.half`: `65520 = 4095 * 2^4`
+* `.bfloat`: `2^128 - 2^119 = 511 * 2^119`
+* `.float`: `2^128 - 2^103 = 33554431 * 2^103`
+* `.double`: `2^1024 - 2^970 = 18014398509481983 * 2^970` -/
+def rneOverflow : FKind → Dy
+  | .half => ⟨4095, 4⟩
+  | .bfloat => ⟨511, 119⟩
+  | .float => ⟨33554431, 103⟩
+  | .double => ⟨18014398509481983, 970⟩
+
+/-- Maximum unbiased exponent `emax` of IEEE-754 format `fk`. -/
+def emaxBits : FKind → Nat
+  | .half => 15
+  | .bfloat => 127
+  | .float => 127
+  | .double => 1023
+
+/-- True when converting an integer whose unsigned magnitude takes `magnitudeBits` bits
+(i.e. values up to `2^magnitudeBits - 1`) to format `fk` can overflow to `±∞`
+(`magnitudeBits > emax`, e.g., `u16` → `half` where `65535 ≥ 65520`). -/
+def intToFloatCanOverflow (magnitudeBits : Nat) (fk : FKind) : Bool :=
+  decide (magnitudeBits > emaxBits fk)
 
 /-! ### Exact denotation and soundness proofs for `Dy` -/
 
@@ -298,6 +348,28 @@ theorem roundEta_nonneg (fk : FKind) (ftz : Bool) : (0 : Rat) ≤ (roundEta fk f
   split
   · exact ftzTau_nonneg fk
   · exact subnormalEta_nonneg fk
+
+theorem appleRoundEta_bfloat_eq_ftzTau (ftz : Bool) :
+    appleRoundEta .bfloat ftz = ftzTau .bfloat := rfl
+
+theorem appleRoundEta_half_eq_subnormalEta (ftz : Bool) :
+    appleRoundEta .half ftz = subnormalEta .half := rfl
+
+theorem appleRoundEta_nonneg (fk : FKind) (ftz : Bool) :
+    (0 : Rat) ≤ (appleRoundEta fk ftz).toRat := by
+  cases fk
+  · exact subnormalEta_nonneg .half
+  · exact ftzTau_nonneg .bfloat
+  · exact roundEta_nonneg .float ftz
+  · exact roundEta_nonneg .double ftz
+
+theorem rneOverflow_half_val : (rneOverflow .half).toRat = 65520 := by
+  simp only [rneOverflow, toRat]
+  have h1 : ((2 : Rat) ^ (4 : Int)) = 16 := by
+    change (2 : Rat) ^ (4 : Nat) = 16
+    grind
+  rw [h1]
+  grind
 
 /-- Exactness of GCD-free dyadic multiplication. -/
 theorem mul_toRat (a b : Dy) : (a.mul b).toRat = a.toRat * b.toRat := by
@@ -459,6 +531,104 @@ theorem leB_false_sound {a b : Dy} (h : a.leB b = false) : b.toRat ≤ a.toRat :
           _ = (a.m : Rat) * ((2 : Rat) ^ (a.e - b.e) * (2 : Rat) ^ b.e) := by grind
           _ = (a.m : Rat) * (2 : Rat) ^ a.e := by rw [hpow]
 
+private theorem rat_mul_lt_mul_of_pos_right {x y z : Rat} (hxy : x < y) (hz : 0 < z) :
+    x * z < y * z := by
+  have hdiff : 0 < y - x := by grind
+  have hpos : 0 < (y - x) * z := Rat.mul_pos hdiff hz
+  grind
+
+/-- Soundness of GCD-free dyadic strict `<` comparison: `a.ltB b = true → a.toRat < b.toRat`. -/
+theorem ltB_sound {a b : Dy} (h : a.ltB b = true) : a.toRat < b.toRat := by
+  unfold ltB at h
+  have hf : b.leB a = false := by
+    cases hb : b.leB a <;> simp [hb] at h ⊢
+  unfold leB at hf
+  split at hf
+  · rename_i hb
+    have hb0 : b.m = 0 := beq_iff_eq.mp hb
+    simp only [decide_eq_false_iff_not] at hf
+    have ha_lt : a.m < 0 := by omega
+    have haR : (a.m : Rat) < 0 := by
+      have hc := (Rat.intCast_lt_intCast (a := a.m) (b := 0)).mpr ha_lt
+      simpa using hc
+    simp only [toRat, hb0, Rat.intCast_zero, Rat.zero_mul]
+    have hmul := rat_mul_lt_mul_of_pos_right haR (two_zpow_pos a.e)
+    simpa using hmul
+  · split at hf
+    · rename_i ha
+      have ha0 : a.m = 0 := beq_iff_eq.mp ha
+      simp only [decide_eq_false_iff_not] at hf
+      have hb_gt : 0 < b.m := by omega
+      have hbR : (0 : Rat) < (b.m : Rat) := by
+        have hc := (Rat.intCast_lt_intCast (a := 0) (b := b.m)).mpr hb_gt
+        simpa using hc
+      simp only [toRat, ha0, Rat.intCast_zero, Rat.zero_mul]
+      exact Rat.mul_pos hbR (two_zpow_pos b.e)
+    · split at hf
+      · rename_i hba
+        simp only [decide_eq_false_iff_not] at hf
+        have hlt : a.m * ((2 : Nat) ^ (a.e - b.e).toNat : Int) < b.m := by omega
+        have hnn : 0 ≤ a.e - b.e := by omega
+        have hR : (a.m : Rat) * (2 : Rat) ^ (a.e - b.e) < (b.m : Rat) := by
+          have hc := (Rat.intCast_lt_intCast).mpr hlt
+          rw [Rat.intCast_mul, two_nat_pow_cast hnn] at hc
+          exact hc
+        have hmul := rat_mul_lt_mul_of_pos_right hR (two_zpow_pos b.e)
+        have hpow : (2 : Rat) ^ (a.e - b.e) * (2 : Rat) ^ b.e = (2 : Rat) ^ a.e := by
+          rw [← Rat.zpow_add two_rat_ne_zero]; congr 1; omega
+        simp only [toRat]
+        calc (a.m : Rat) * (2 : Rat) ^ a.e
+            = (a.m : Rat) * ((2 : Rat) ^ (a.e - b.e) * (2 : Rat) ^ b.e) := by rw [hpow]
+          _ = (a.m : Rat) * (2 : Rat) ^ (a.e - b.e) * (2 : Rat) ^ b.e := by grind
+          _ < (b.m : Rat) * (2 : Rat) ^ b.e := hmul
+      · rename_i hnot
+        simp only [decide_eq_false_iff_not] at hf
+        have hlt : a.m < b.m * ((2 : Nat) ^ (b.e - a.e).toNat : Int) := by omega
+        have hnn : 0 ≤ b.e - a.e := by omega
+        have hR : (a.m : Rat) < (b.m : Rat) * (2 : Rat) ^ (b.e - a.e) := by
+          have hc := (Rat.intCast_lt_intCast).mpr hlt
+          rw [Rat.intCast_mul, two_nat_pow_cast hnn] at hc
+          exact hc
+        have hmul := rat_mul_lt_mul_of_pos_right hR (two_zpow_pos a.e)
+        have hpow : (2 : Rat) ^ (b.e - a.e) * (2 : Rat) ^ a.e = (2 : Rat) ^ b.e := by
+          rw [← Rat.zpow_add two_rat_ne_zero]; congr 1; omega
+        simp only [toRat]
+        calc (a.m : Rat) * (2 : Rat) ^ a.e
+            < (b.m : Rat) * (2 : Rat) ^ (b.e - a.e) * (2 : Rat) ^ a.e := hmul
+          _ = (b.m : Rat) * ((2 : Rat) ^ (b.e - a.e) * (2 : Rat) ^ a.e) := by grind
+          _ = (b.m : Rat) * (2 : Rat) ^ b.e := by rw [hpow]
+
+theorem maxFinite_lt_rneOverflow (fk : FKind) :
+    (maxFinite fk).toRat < (rneOverflow fk).toRat := by
+  apply ltB_sound
+  cases fk <;> decide
+
+theorem pow2_emax_lt_rneOverflow (fk : FKind) :
+    (pow2 (emaxBits fk : Int)).toRat < (rneOverflow fk).toRat := by
+  apply ltB_sound
+  cases fk <;> decide
+
+/-- Soundness of `intToFloatCanOverflow`: when `intToFloatCanOverflow bits fk = false`, every
+unsigned integer `n < 2^bits` is strictly below `rneOverflow fk` and therefore cannot overflow
+to `±∞` under IEEE-754 RNE. -/
+theorem intToFloatCanOverflow_false_no_overflow {bits : Nat} {fk : FKind} {n : Nat}
+    (hno : intToFloatCanOverflow bits fk = false) (hn : n < 2 ^ bits) :
+    (n : Rat) < (rneOverflow fk).toRat := by
+  unfold intToFloatCanOverflow at hno
+  simp only [decide_eq_false_iff_not, Nat.not_lt] at hno
+  have hpow_le : 2 ^ bits ≤ 2 ^ emaxBits fk := Nat.pow_le_pow_right (by omega) hno
+  have hn_lt : n < 2 ^ emaxBits fk := Nat.lt_of_lt_of_le hn hpow_le
+  have hrat_lt : (n : Rat) < ((2 ^ emaxBits fk : Nat) : Rat) := by
+    have h1 : (n : Int) < ((2 ^ emaxBits fk : Nat) : Int) := by omega
+    have h2 := (Rat.intCast_lt_intCast).mpr h1
+    simpa only [Rat.intCast_natCast] using h2
+  have hpow_eq : ((2 ^ emaxBits fk : Nat) : Rat) = (pow2 (emaxBits fk : Int)).toRat := by
+    rw [pow2_toRat, Rat.natCast_pow]
+    rfl
+  rw [hpow_eq] at hrat_lt
+  have hlt2 := pow2_emax_lt_rneOverflow fk
+  grind
+
 theorem max_ge_left (a b : Dy) : a.toRat ≤ (a.max b).toRat := by
   unfold max
   cases h : a.leB b
@@ -550,6 +720,19 @@ namespace DyEst
 
 /-- Upper bound on `|exact|` over the interval `[lo, hi]`. -/
 def maxAbs (e : DyEst) : Dy := e.lo.abs.max e.hi.abs
+
+/-- Sound worst-case total error bound `absErr + relErr * maxAbs` over `[lo, hi]`. -/
+def totalErr (e : DyEst) : Dy := e.absErr.add (e.relErr.mul e.maxAbs)
+
+/-- Sound upper bound on `|impl|` (`maxAbs + absErr + relErr * maxAbs`) used for IEEE RNE
+overflow gating (`roundFmtChecked?`). -/
+def implMaxAbs (e : DyEst) : Dy := e.maxAbs.add (e.absErr.add (e.relErr.mul e.maxAbs))
+
+/-- Sound lower bound on the implemented value `impl` (`actualRange` lower endpoint `lo - totalErr`). -/
+def implLo (e : DyEst) : Dy := e.lo.sub e.totalErr
+
+/-- Sound upper bound on the implemented value `impl` (`actualRange` upper endpoint `hi + totalErr`). -/
+def implHi (e : DyEst) : Dy := e.hi.add e.totalErr
 
 /-- Semantic invariant relating an implemented value `impl` and its ideal exact value `exact`
 to the envelope `e`. -/
@@ -643,9 +826,111 @@ def round (e : DyEst) (u eta : Dy) : DyEst :=
     absErr := (scale.mul e.absErr).add eta
     relErr := (scale.mul e.relErr).add u }
 
-/-- Convenience rounding combinator for AIR float format `fk` with optional Apple FTZ (`ftz`). -/
+/-- Convenience rounding combinator for pure IEEE-754 float format `fk` with optional FTZ (`ftz`). -/
 def roundFmt (e : DyEst) (fk : FKind) (ftz : Bool := false) : DyEst :=
   e.round (Dy.unitRoundoff fk) (Dy.roundEta fk ftz)
+
+/-- Apple Silicon rounding combinator using `Dy.appleRoundEta` (`.bfloat` always flushes via fp32,
+`.half` never flushes, `.float`/`.double` follow `ftz`). -/
+def appleRoundFmt (e : DyEst) (fk : FKind) (ftz : Bool := false) : DyEst :=
+  e.round (Dy.unitRoundoff fk) (Dy.appleRoundEta fk ftz)
+
+/-- Overflow-checked Apple Silicon rounding combinator: returns `none` (fails closed) unless
+`e.implMaxAbs < Dy.rneOverflow fk`, guaranteeing the rounded result cannot overflow to `±∞`. -/
+def roundFmtChecked? (e : DyEst) (fk : FKind) (ftz : Bool := false) : Option DyEst :=
+  if e.implMaxAbs.ltB (Dy.rneOverflow fk) then
+    some (e.appleRoundFmt fk ftz)
+  else
+    none
+
+/-- Apple Silicon FMA rounding combinator:
+* For `.bfloat`, Apple GPUs execute `viaF32` double-rounding (round to `.float` with FTZ, then
+  round to `.bfloat` with FTZ), so this composes `(e.roundFmt .float true).roundFmt .bfloat true`.
+* For `.half`/`.float`/`.double`, performs a single `appleRoundFmt`. -/
+def fmaRoundFmt (e : DyEst) (fk : FKind) (ftz : Bool := false) : DyEst :=
+  match fk with
+  | .bfloat => (e.roundFmt .float true).roundFmt .bfloat true
+  | _ => e.appleRoundFmt fk ftz
+
+/-- Overflow-checked Apple Silicon FMA rounding combinator (checking both the intermediate `.float`
+stage and the final `.bfloat` stage for `.bfloat` `viaF32`). -/
+def fmaRoundFmtChecked? (e : DyEst) (fk : FKind) (ftz : Bool := false) : Option DyEst :=
+  match fk with
+  | .bfloat =>
+    if e.implMaxAbs.ltB (Dy.rneOverflow .float) then
+      let e32 := e.roundFmt .float true
+      if e32.implMaxAbs.ltB (Dy.rneOverflow .bfloat) then
+        some (e32.roundFmt .bfloat true)
+      else none
+    else none
+  | _ => e.roundFmtChecked? fk ftz
+
+/-- True when `e`'s implemented value `impl` is guaranteed subnormal-free in format `fk`
+(`impl ≥ τ`, `impl ≤ -τ`, or `impl = 0` over `[implLo, implHi]`), so FTZ input flushing is a no-op. -/
+def subnormalFreeB (e : DyEst) (fk : FKind) : Bool :=
+  (Dy.ftzTau fk).leB e.implLo ||
+  e.implHi.leB (Dy.ftzTau fk).neg ||
+  (e.implLo.nonnegB && e.implHi.leB .zero)
+
+/-- Soundly model Apple Silicon FTZ input flushing on an operand of `mul`/`div`/`fma`:
+when `ftz = true` and `fk` flushes inputs (`.float` or `.bfloat`, never `.half` or `.double`),
+if `e` is not proved `subnormalFreeB`, add `Dy.ftzTau fk` to `absErr` to cover flushing subnormal
+inputs to `±0`. -/
+def flushInput (e : DyEst) (fk : FKind) (ftz : Bool) : DyEst :=
+  if !ftz || fk == .half || fk == .double || e.subnormalFreeB fk then e
+  else { e with absErr := e.absErr.add (Dy.ftzTau fk) }
+
+/-- Rounding combinator for floating-point addition/subtraction:
+under IEEE-754 without FTZ (`ftz = false`, and not `.bfloat` which always flushes via fp32 on
+Apple GPUs; `.half` never flushes), addition/subtraction in the subnormal range is exact
+(zero additive underflow margin `eta = 0`). Under FTZ or `.bfloat`, uses `Dy.appleRoundEta`. -/
+def roundAddFmt (e : DyEst) (fk : FKind) (ftz : Bool := false) : DyEst :=
+  let eta := if fk == .half || (!ftz && fk != .bfloat) then Dy.zero else Dy.appleRoundEta fk ftz
+  e.round (Dy.unitRoundoff fk) eta
+
+/-- Overflow-checked addition/subtraction rounding combinator. -/
+def roundAddFmtChecked? (e : DyEst) (fk : FKind) (ftz : Bool := false) : Option DyEst :=
+  if e.implMaxAbs.ltB (Dy.rneOverflow fk) then
+    some (e.roundAddFmt fk ftz)
+  else
+    none
+
+/-- Branch-selection combinator avoiding Daisy's unstable-test `IfExpr` bug:
+* When `condStable = true`, both the implemented and exact programs are proved to take the same
+  branch, so the hull takes pointwise `min`/`max` of intervals and error bounds.
+* When `condStable = false` (unstable test: implemented and exact programs may diverge across
+  branches), adds the full cross-branch discontinuity bound `max(iHi - eLo, eHi - iLo)` into
+  `absErr` with `relErr = 0`. -/
+def select (a b : DyEst) (condStable : Bool) : DyEst :=
+  let eLo := a.lo.min b.lo
+  let eHi := a.hi.max b.hi
+  if condStable then
+    { lo := eLo, hi := eHi, absErr := a.absErr.max b.absErr, relErr := a.relErr.max b.relErr }
+  else
+    let iLo := a.implLo.min b.implLo
+    let iHi := a.implHi.max b.implHi
+    let disc := (iHi.sub eLo).max (eHi.sub iLo)
+    { lo := eLo, hi := eHi, absErr := disc, relErr := .zero }
+
+/-- Guarded Sterbenz exact-subtraction test over `actualRange` (`[implLo, implHi]`):
+requires no-FTZ (`fk = .half` or `ftz = false ∧ fk ≠ .bfloat`) AND both implemented operands
+strictly on the same side of `0` with `y/2 ≤ x ≤ 2*y` (positive) or `2*y ≤ x ≤ y/2` (negative). -/
+def sterbenzExactB (a b : DyEst) (fk : FKind) (ftz : Bool) : Bool :=
+  let noFtz := fk == .half || (!ftz && fk != .bfloat)
+  let two := Dy.ofInt 2
+  let posCase :=
+    a.implLo.nonnegB && b.implLo.nonnegB &&
+    b.implHi.leB (two.mul a.implLo) && a.implHi.leB (two.mul b.implLo)
+  let negCase :=
+    a.implHi.leB .zero && b.implHi.leB .zero &&
+    (two.mul a.implHi).leB b.implLo && (two.mul b.implHi).leB a.implLo
+  noFtz && (posCase || negCase)
+
+/-- Guarded floating-point subtraction: skips rounding error when `sterbenzExactB` certifies
+exact Sterbenz cancellation over `actualRange` with no FTZ; otherwise applies `roundAddFmt`. -/
+def subRoundFmt (a b : DyEst) (fk : FKind) (ftz : Bool := false) : DyEst :=
+  if sterbenzExactB a b fk ftz then a.sub b
+  else (a.sub b).roundAddFmt fk ftz
 
 /-- Soundly compress `absErr` and `relErr` mantissas by rounding up `shiftBits` bits. -/
 def compressErr (e : DyEst) (shiftBits : Nat) : DyEst :=
@@ -954,6 +1239,366 @@ theorem withinTolB_sound {e : DyEst} {atol rtol : Dy} {impl exact : Rat}
     have hm1 := Rat.mul_le_mul_of_nonneg_left hmax hrel
     have hm2 := Rat.mul_nonneg hRnn' (Rat.abs_nonneg (x := exact))
     grind
+
+/-! ### Soundness of overflow gating, Apple `viaF32` FMA, FTZ input flushing, `select`, and Sterbenz -/
+
+theorem err_le_totalErr {e : DyEst} {impl exact : Rat} (he : e.Holds impl exact) :
+    (impl - exact).abs ≤ e.totalErr.toRat := by
+  rcases he with ⟨hlo, hhi, _, hrel, herr⟩
+  have hmax := abs_le_maxAbs hlo hhi
+  have hm := Rat.mul_le_mul_of_nonneg_left hmax hrel
+  simp only [totalErr, Dy.add_toRat, Dy.mul_toRat]
+  grind
+
+theorem totalErr_nonneg {e : DyEst} {impl exact : Rat} (he : e.Holds impl exact) :
+    (0 : Rat) ≤ e.totalErr.toRat :=
+  Rat.le_trans Rat.abs_nonneg (err_le_totalErr he)
+
+theorem impl_bounds {e : DyEst} {impl exact : Rat} (he : e.Holds impl exact) :
+    e.implLo.toRat ≤ impl ∧ impl ≤ e.implHi.toRat := by
+  have herr := err_le_totalErr he
+  have hiff := (rat_abs_le_iff (impl - exact) e.totalErr.toRat).mp herr
+  rcases he with ⟨hlo, hhi, _, _, _⟩
+  simp only [implLo, implHi, Dy.sub_toRat, Dy.add_toRat]
+  grind
+
+/-- Soundness of `DyEst.implMaxAbs`: `|impl| ≤ e.implMaxAbs.toRat`. -/
+theorem implMaxAbs_sound {e : DyEst} {impl exact : Rat} (he : e.Holds impl exact) :
+    impl.abs ≤ e.implMaxAbs.toRat := by
+  have herr := err_le_totalErr he
+  rcases he with ⟨hlo, hhi, _, _, _⟩
+  have hmax := abs_le_maxAbs hlo hhi
+  have htri : impl.abs ≤ (impl - exact).abs + exact.abs := by
+    have h1 := rat_abs_add_le (impl - exact) exact
+    have h2 : (impl - exact) + exact = impl := by grind
+    rw [h2] at h1
+    exact h1
+  simp only [implMaxAbs, Dy.add_toRat, Dy.mul_toRat]
+  simp only [totalErr, Dy.add_toRat, Dy.mul_toRat] at herr
+  grind
+
+/-- **Soundness of `DyEst.roundFmtChecked?`**: when `roundFmtChecked?` succeeds with `some e'`,
+`impl` is strictly below `Dy.rneOverflow fk` (cannot overflow to `±∞`) and every rounded `impl'`
+satisfying the Apple Silicon rounding model satisfies `e'.Holds impl' exact`. -/
+theorem roundFmtChecked?_sound {e e' : DyEst} {fk : FKind} {ftz : Bool} {impl exact : Rat}
+    (he : e.Holds impl exact)
+    (hchk : e.roundFmtChecked? fk ftz = some e') :
+    impl.abs < (Dy.rneOverflow fk).toRat ∧
+    ∀ impl', (impl' - impl).abs ≤ (Dy.unitRoundoff fk).toRat * impl.abs + (Dy.appleRoundEta fk ftz).toRat →
+      e'.Holds impl' exact := by
+  unfold roundFmtChecked? at hchk
+  split at hchk
+  · rename_i hlt
+    simp only [Option.some.injEq] at hchk
+    subst hchk
+    have hltR := Dy.ltB_sound hlt
+    have himpl := implMaxAbs_sound he
+    refine ⟨by grind, fun impl' hrnd => ?_⟩
+    exact round_sound he (Dy.unitRoundoff_nonneg fk) (Dy.appleRoundEta_nonneg fk ftz) hrnd
+  · cases hchk
+
+/-- Apple Silicon FMA rounding relation:
+* for `.bfloat`: two-step `viaF32` double-rounding (fp32 FTZ then bf16 FTZ);
+* for all other formats: single Apple rounding step. -/
+def AppleFmaRoundStep (fk : FKind) (ftz : Bool) (impl impl' : Rat) : Prop :=
+  match fk with
+  | .bfloat =>
+    ∃ impl32 : Rat,
+      (impl32 - impl).abs ≤ (Dy.unitRoundoff .float).toRat * impl.abs + (Dy.ftzTau .float).toRat ∧
+      (impl' - impl32).abs ≤ (Dy.unitRoundoff .bfloat).toRat * impl32.abs + (Dy.ftzTau .bfloat).toRat
+  | _ =>
+    (impl' - impl).abs ≤ (Dy.unitRoundoff fk).toRat * impl.abs + (Dy.appleRoundEta fk ftz).toRat
+
+/-- **Soundness of `DyEst.fmaRoundFmt`** (including Apple `.bfloat` `viaF32` double-rounding). -/
+theorem fmaRoundFmt_sound {e : DyEst} {fk : FKind} {ftz : Bool} {impl impl' exact : Rat}
+    (he : e.Holds impl exact) (hstep : AppleFmaRoundStep fk ftz impl impl') :
+    (e.fmaRoundFmt fk ftz).Holds impl' exact := by
+  cases fk with
+  | bfloat =>
+    rcases hstep with ⟨impl32, h32, hbf⟩
+    have he32 : (e.roundFmt .float true).Holds impl32 exact :=
+      round_sound he (Dy.unitRoundoff_nonneg .float) (Dy.roundEta_nonneg .float true) (by
+        simpa [Dy.roundEta] using h32)
+    exact round_sound he32 (Dy.unitRoundoff_nonneg .bfloat) (Dy.roundEta_nonneg .bfloat true) (by
+      simpa [Dy.roundEta] using hbf)
+  | half =>
+    exact round_sound he (Dy.unitRoundoff_nonneg .half) (Dy.appleRoundEta_nonneg .half ftz) hstep
+  | float =>
+    exact round_sound he (Dy.unitRoundoff_nonneg .float) (Dy.appleRoundEta_nonneg .float ftz) hstep
+  | double =>
+    exact round_sound he (Dy.unitRoundoff_nonneg .double) (Dy.appleRoundEta_nonneg .double ftz) hstep
+
+/-- **Soundness of `DyEst.fmaRoundFmtChecked?`**: proves no-overflow at every rounding stage
+(including both fp32 and bf16 stages for `.bfloat` `viaF32`) and envelope preservation. -/
+theorem fmaRoundFmtChecked?_sound {e e' : DyEst} {fk : FKind} {ftz : Bool} {impl impl' exact : Rat}
+    (he : e.Holds impl exact)
+    (hchk : e.fmaRoundFmtChecked? fk ftz = some e')
+    (hstep : AppleFmaRoundStep fk ftz impl impl') :
+    e'.Holds impl' exact ∧
+    (fk = .bfloat → impl.abs < (Dy.rneOverflow .float).toRat) ∧
+    (fk ≠ .bfloat → impl.abs < (Dy.rneOverflow fk).toRat) := by
+  cases fk with
+  | bfloat =>
+    unfold fmaRoundFmtChecked? at hchk
+    dsimp only at hchk
+    split at hchk
+    · rename_i hlt32
+      split at hchk
+      · simp only [Option.some.injEq] at hchk
+        subst hchk
+        have hholds : ((e.roundFmt .float true).roundFmt .bfloat true).Holds impl' exact :=
+          fmaRoundFmt_sound (fk := .bfloat) (ftz := ftz) he hstep
+        have hlt32R := Dy.ltB_sound hlt32
+        have himpl := implMaxAbs_sound he
+        exact ⟨hholds, (fun _ => by grind), (fun hne => absurd rfl hne)⟩
+      · cases hchk
+    · cases hchk
+  | half =>
+    have ⟨hovf, hholds⟩ := roundFmtChecked?_sound he hchk
+    exact ⟨hholds impl' hstep, (fun h => by cases h), (fun _ => hovf)⟩
+  | float =>
+    have ⟨hovf, hholds⟩ := roundFmtChecked?_sound he hchk
+    exact ⟨hholds impl' hstep, (fun h => by cases h), (fun _ => hovf)⟩
+  | double =>
+    have ⟨hovf, hholds⟩ := roundFmtChecked?_sound he hchk
+    exact ⟨hholds impl' hstep, (fun h => by cases h), (fun _ => hovf)⟩
+
+/-- **Soundness of `DyEst.flushInput`**: models FTZ input-flushing (`|impl| < τ → impl' = 0`,
+else `impl' = impl`) on `.float`/`.bfloat` when `ftz = true`, preserving zero extra error when
+`subnormalFreeB` holds and adding `τ` to `absErr` otherwise. -/
+theorem flushInput_sound {e : DyEst} {fk : FKind} {ftz : Bool} {impl impl' exact : Rat}
+    (he : e.Holds impl exact)
+    (hflush :
+      if ftz && (fk == .float || fk == .bfloat) then
+        (impl.abs < (Dy.ftzTau fk).toRat → impl' = 0) ∧
+        (¬ (impl.abs < (Dy.ftzTau fk).toRat) → impl' = impl)
+      else impl' = impl) :
+    (e.flushInput fk ftz).Holds impl' exact := by
+  have hcases : (ftz && (fk == .float || fk == .bfloat)) = false ∨
+      (ftz = true ∧ (fk = .float ∨ fk = .bfloat)) := by
+    cases ftz <;> cases fk <;> decide
+  rcases hcases with hno | ⟨rfl, hfk⟩
+  · have heq : impl' = impl := by simpa [hno] using hflush
+    subst heq
+    have hcond : (!ftz || fk == .half || fk == .double || e.subnormalFreeB fk) = true := by
+      cases ftz <;> cases fk
+      · simp
+      · simp
+      · simp
+      · simp
+      · change (false || true || false || e.subnormalFreeB .half) = true; simp
+      · exfalso; revert hno; decide
+      · exfalso; revert hno; decide
+      · change (false || false || true || e.subnormalFreeB .double) = true; simp
+    simpa [flushInput, hcond] using he
+  · have hfl : (impl.abs < (Dy.ftzTau fk).toRat → impl' = 0) ∧
+        (¬ (impl.abs < (Dy.ftzTau fk).toRat) → impl' = impl) := by
+      have ht : (true && (fk == .float || fk == .bfloat)) = true := by
+        rcases hfk with rfl | rfl <;> decide
+      simpa [ht] using hflush
+    unfold flushInput
+    by_cases hsf : e.subnormalFreeB fk = true
+    · have hcond : (!true || fk == .half || fk == .double || e.subnormalFreeB fk) = true := by
+        simp [hsf]
+      simp only [hcond, ↓reduceIte]
+      have ⟨hilo, hihi⟩ := impl_bounds he
+      unfold subnormalFreeB at hsf
+      simp only [Bool.or_eq_true, Bool.and_eq_true] at hsf
+      have heq : impl' = impl := by
+        rcases hsf with (hpos | hneg) | ⟨hge0, hle0⟩
+        · have htau := Dy.leB_sound hpos
+          have hnn := Dy.ftzTau_nonneg fk
+          have habs : (Dy.ftzTau fk).toRat ≤ impl.abs := by
+            have hle : (Dy.ftzTau fk).toRat ≤ impl := Rat.le_trans htau hilo
+            have h0 : 0 ≤ impl := Rat.le_trans hnn hle
+            rw [rat_abs_of_nonneg h0]; exact hle
+          exact hfl.2 (by grind)
+        · have htau := Dy.leB_sound hneg
+          rw [Dy.neg_toRat] at htau
+          have hnn := Dy.ftzTau_nonneg fk
+          have hle : impl ≤ -(Dy.ftzTau fk).toRat := Rat.le_trans hihi htau
+          have habs : (Dy.ftzTau fk).toRat ≤ impl.abs := by
+            have h1 := rat_neg_le_abs impl
+            grind
+          exact hfl.2 (by grind)
+        · have h0a := Rat.le_trans (Dy.nonnegB_sound hge0) hilo
+          have h0b := Rat.le_trans hihi (by simpa using Dy.leB_sound hle0)
+          have hzero : impl = 0 := by grind
+          by_cases hlt : impl.abs < (Dy.ftzTau fk).toRat
+          · rw [hfl.1 hlt, hzero]
+          · exact hfl.2 hlt
+      simpa [heq] using he
+    · have hsfF : e.subnormalFreeB fk = false := by
+        cases hb : e.subnormalFreeB fk
+        · rfl
+        · exact absurd hb hsf
+      have hcond : (!true || fk == .half || fk == .double || e.subnormalFreeB fk) = false := by
+        rcases hfk with rfl | rfl <;> simp [hsfF] <;> decide
+      simp only [hcond, Bool.false_eq_true, ↓reduceIte]
+      rcases he with ⟨hlo, hhi, habs, hrel, herr⟩
+      have htauNN := Dy.ftzTau_nonneg fk
+      have hAbsNN : 0 ≤ (e.absErr.add (Dy.ftzTau fk)).toRat := by
+        rw [Dy.add_toRat]; grind
+      refine ⟨hlo, hhi, hAbsNN, hrel, ?_⟩
+      have hdiff : (impl' - impl).abs ≤ (Dy.ftzTau fk).toRat := by
+        by_cases hlt : impl.abs < (Dy.ftzTau fk).toRat
+        · rw [hfl.1 hlt]
+          have : (0 - impl).abs = impl.abs := by
+            have h1 : (0 : Rat) - impl = -impl := by grind
+            rw [h1, rat_abs_neg]
+          rw [this]; exact Rat.le_of_lt hlt
+        · rw [hfl.2 hlt]
+          have h0 : (impl - impl).abs = 0 := by simp only [Rat.abs]; grind
+          rw [h0]; exact htauNN
+      have htri := rat_abs_sub_le impl' impl exact
+      rw [Dy.add_toRat]
+      grind
+
+/-- **Soundness of `DyEst.roundAddFmt`**: IEEE `ftz = false` add/sub (and `.half`) needs `eta = 0`;
+FTZ add/sub and `.bfloat` use `Dy.appleRoundEta`. -/
+theorem roundAddFmt_sound {e : DyEst} {fk : FKind} {ftz : Bool} {impl impl' exact : Rat}
+    (he : e.Holds impl exact)
+    (hrnd : (impl' - impl).abs ≤ (Dy.unitRoundoff fk).toRat * impl.abs +
+      (if fk == .half || (!ftz && fk != .bfloat) then Dy.zero else Dy.appleRoundEta fk ftz).toRat) :
+    (e.roundAddFmt fk ftz).Holds impl' exact := by
+  have hetaNN : (0 : Rat) ≤
+      (if fk == .half || (!ftz && fk != .bfloat) then Dy.zero else Dy.appleRoundEta fk ftz).toRat := by
+    split
+    · simp
+    · exact Dy.appleRoundEta_nonneg fk ftz
+  exact round_sound he (Dy.unitRoundoff_nonneg fk) hetaNN hrnd
+
+/-- **Soundness of `DyEst.select` (stable test)**: when `impl` and `exact` take the same branch,
+the stable hull preserves `Holds`. -/
+theorem select_stable_sound {a b : DyEst} {implA exactA implB exactB : Rat}
+    (ha : a.Holds implA exactA) (hb : b.Holds implB exactB) (c : Bool) :
+    (select a b true).Holds (if c then implA else implB) (if c then exactA else exactB) := by
+  rcases ha with ⟨haLo, haHi, haAbs, haRel, haErr⟩
+  rcases hb with ⟨hbLo, hbHi, hbAbs, hbRel, hbErr⟩
+  have hAbsNN : 0 ≤ (a.absErr.max b.absErr).toRat := Rat.le_trans haAbs (Dy.max_ge_left _ _)
+  have hRelNN : 0 ≤ (a.relErr.max b.relErr).toRat := Rat.le_trans haRel (Dy.max_ge_left _ _)
+  cases c <;> simp only [select, ↓reduceIte, Bool.false_eq_true]
+  · refine ⟨Rat.le_trans (Dy.min_le_right _ _) hbLo, Rat.le_trans hbHi (Dy.max_ge_right _ _),
+      hAbsNN, hRelNN, ?_⟩
+    have h1 := Dy.max_ge_right a.absErr b.absErr
+    have h2 := Rat.mul_le_mul_of_nonneg_right (Dy.max_ge_right a.relErr b.relErr) (Rat.abs_nonneg (x := exactB))
+    grind
+  · refine ⟨Rat.le_trans (Dy.min_le_left _ _) haLo, Rat.le_trans haHi (Dy.max_ge_left _ _),
+      hAbsNN, hRelNN, ?_⟩
+    have h1 := Dy.max_ge_left a.absErr b.absErr
+    have h2 := Rat.mul_le_mul_of_nonneg_right (Dy.max_ge_left a.relErr b.relErr) (Rat.abs_nonneg (x := exactA))
+    grind
+
+/-- **Soundness of `DyEst.select` (unstable test)**: avoids Daisy's `IfExpr` bug by soundly
+bounding cross-branch divergence for EVERY pair `(cImpl, cExact)` of branch choices! -/
+theorem select_unstable_sound {a b : DyEst} {implA exactA implB exactB : Rat}
+    (ha : a.Holds implA exactA) (hb : b.Holds implB exactB) (cImpl cExact : Bool) :
+    (select a b false).Holds (if cImpl then implA else implB) (if cExact then exactA else exactB) := by
+  have ⟨hiALo, hiAHi⟩ := impl_bounds ha
+  have ⟨hiBLo, hiBHi⟩ := impl_bounds hb
+  rcases ha with ⟨haLo, haHi, _, _, _⟩
+  rcases hb with ⟨hbLo, hbHi, _, _, _⟩
+  let eLo := a.lo.min b.lo
+  let eHi := a.hi.max b.hi
+  let iLo := a.implLo.min b.implLo
+  let iHi := a.implHi.max b.implHi
+  have heLo : eLo.toRat ≤ (if cExact then exactA else exactB) := by
+    cases cExact
+    · exact Rat.le_trans (Dy.min_le_right _ _) hbLo
+    · exact Rat.le_trans (Dy.min_le_left _ _) haLo
+  have heHi : (if cExact then exactA else exactB) ≤ eHi.toRat := by
+    cases cExact
+    · exact Rat.le_trans hbHi (Dy.max_ge_right _ _)
+    · exact Rat.le_trans haHi (Dy.max_ge_left _ _)
+  have hiLo : iLo.toRat ≤ (if cImpl then implA else implB) := by
+    cases cImpl
+    · exact Rat.le_trans (Dy.min_le_right _ _) hiBLo
+    · exact Rat.le_trans (Dy.min_le_left _ _) hiALo
+  have hiHi : (if cImpl then implA else implB) ≤ iHi.toRat := by
+    cases cImpl
+    · exact Rat.le_trans hiBHi (Dy.max_ge_right _ _)
+    · exact Rat.le_trans hiAHi (Dy.max_ge_left _ _)
+  have h1 : (iHi.sub eLo).toRat ≤ ((iHi.sub eLo).max (eHi.sub iLo)).toRat := Dy.max_ge_left _ _
+  have h2 : (eHi.sub iLo).toRat ≤ ((iHi.sub eLo).max (eHi.sub iLo)).toRat := Dy.max_ge_right _ _
+  rw [Dy.sub_toRat] at h1 h2
+  have hdiff : ((if cImpl then implA else implB) - (if cExact then exactA else exactB)).abs ≤
+      ((iHi.sub eLo).max (eHi.sub iLo)).toRat := by
+    rw [rat_abs_le_iff]
+    grind
+  have hDiscNN : 0 ≤ ((iHi.sub eLo).max (eHi.sub iLo)).toRat :=
+    Rat.le_trans Rat.abs_nonneg hdiff
+  refine ⟨heLo, heHi, hDiscNN, by simp [select], ?_⟩
+  simp only [select, Bool.false_eq_true, ↓reduceIte, Dy.zero_toRat]
+  grind
+
+/-- **Soundness of `DyEst.sterbenzExactB`**: when `sterbenzExactB a b fk ftz = true`, FTZ is off
+(or `fk = .half`) and the implemented values `(impl1, impl2)` satisfy Sterbenz's exact-subtraction
+hypothesis (`impl2 / 2 ≤ impl1 ≤ 2 * impl2` for same-sign operands). -/
+theorem sterbenzExactB_sound {a b : DyEst} {fk : FKind} {ftz : Bool}
+    {impl1 exact1 impl2 exact2 : Rat}
+    (ha : a.Holds impl1 exact1) (hb : b.Holds impl2 exact2)
+    (hs : sterbenzExactB a b fk ftz = true) :
+    (fk = .half ∨ (ftz = false ∧ fk ≠ .bfloat)) ∧
+    ((0 ≤ impl1 ∧ 0 ≤ impl2 ∧ impl2 ≤ 2 * impl1 ∧ impl1 ≤ 2 * impl2) ∨
+     (impl1 ≤ 0 ∧ impl2 ≤ 0 ∧ 2 * impl1 ≤ impl2 ∧ 2 * impl2 ≤ impl1)) := by
+  have ⟨haLo, haHi⟩ := impl_bounds ha
+  have ⟨hbLo, hbHi⟩ := impl_bounds hb
+  have hnoFtzProp : (fk == .half || (!ftz && fk != .bfloat)) = true →
+      (fk = .half ∨ (ftz = false ∧ fk ≠ .bfloat)) := by
+    cases fk <;> cases ftz <;> decide
+  unfold sterbenzExactB at hs
+  simp only [Bool.and_eq_true, Bool.or_eq_true] at hs
+  rcases hs with ⟨hnoFtz, hpos | hneg⟩
+  · have hnf : fk = .half ∨ (ftz = false ∧ fk ≠ .bfloat) := by
+      apply hnoFtzProp
+      rcases hnoFtz with h | ⟨h1, h2⟩
+      · simp [h]
+      · simp [h1, h2]
+    refine ⟨hnf, .inl ?_⟩
+    rcases hpos with ⟨⟨⟨h1, h2⟩, h3⟩, h4⟩
+    have h1' := Rat.le_trans (Dy.nonnegB_sound h1) haLo
+    have h2' := Rat.le_trans (Dy.nonnegB_sound h2) hbLo
+    have h3' := Dy.leB_sound h3
+    have h4' := Dy.leB_sound h4
+    simp only [Dy.mul_toRat, Dy.ofInt_toRat] at h3' h4'
+    exact ⟨h1', h2', by grind, by grind⟩
+  · have hnf : fk = .half ∨ (ftz = false ∧ fk ≠ .bfloat) := by
+      apply hnoFtzProp
+      rcases hnoFtz with h | ⟨h1, h2⟩
+      · simp [h]
+      · simp [h1, h2]
+    refine ⟨hnf, .inr ?_⟩
+    rcases hneg with ⟨⟨⟨h1, h2⟩, h3⟩, h4⟩
+    have h1' := Rat.le_trans haHi (by simpa using Dy.leB_sound h1)
+    have h2' := Rat.le_trans hbHi (by simpa using Dy.leB_sound h2)
+    have h3' := Dy.leB_sound h3
+    have h4' := Dy.leB_sound h4
+    simp only [Dy.mul_toRat, Dy.ofInt_toRat] at h3' h4'
+    exact ⟨h1', h2', by grind, by grind⟩
+
+/-- **Soundness of `DyEst.subRoundFmt`**: combines guarded Sterbenz exact subtraction with
+`roundAddFmt`. -/
+theorem subRoundFmt_sound {a b : DyEst} {fk : FKind} {ftz : Bool}
+    {impl1 exact1 impl2 exact2 implOut : Rat}
+    (ha : a.Holds impl1 exact1) (hb : b.Holds impl2 exact2)
+    (hstep :
+      if sterbenzExactB a b fk ftz then implOut = impl1 - impl2
+      else (implOut - (impl1 - impl2)).abs ≤
+        (Dy.unitRoundoff fk).toRat * (impl1 - impl2).abs +
+        (if fk == .half || (!ftz && fk != .bfloat) then Dy.zero else Dy.appleRoundEta fk ftz).toRat) :
+    (subRoundFmt a b fk ftz).Holds implOut (exact1 - exact2) := by
+  unfold subRoundFmt
+  split
+  · rename_i hs
+    have heq : implOut = impl1 - impl2 := by simpa [hs] using hstep
+    subst heq
+    exact sub_sound ha hb
+  · rename_i hs
+    have hrnd : (implOut - (impl1 - impl2)).abs ≤
+        (Dy.unitRoundoff fk).toRat * (impl1 - impl2).abs +
+        (if fk == .half || (!ftz && fk != .bfloat) then Dy.zero else Dy.appleRoundEta fk ftz).toRat := by
+      simpa [hs] using hstep
+    exact roundAddFmt_sound (sub_sound ha hb) hrnd
 
 end DyEst
 

@@ -154,7 +154,8 @@ def run (L : Layout) (cmd : String) (args : List String) : Except String String 
     let ((t, v), _) ← (do pure ((← ty), (← val)) : P _).run args
     let n := (← lift (L.info t)).size
     let (d, s) ← lift (L.encode t v n)
-    pure s!"ok {hex d} {hex s}"
+    let sNorm : ByteArray := ⟨s.data.map fun b => if isPtrFrag b then stInit else b⟩
+    pure s!"ok {hex d} {hex sNorm}"
   | "dec" =>
     let (t, rest) ← ty.run args
     let d ← unhex (rest.headD "")

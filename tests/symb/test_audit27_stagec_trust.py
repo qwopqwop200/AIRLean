@@ -1,5 +1,5 @@
 """Audit-27 Wave 2B tests: Stage C alloca lifetime/post-return UAF (`dead-object`),
-`symbolic-sizes` `pre_sha256`, 24 canonical assumptions, exhaustive `Trust.lean`,
+`symbolic-sizes` `pre_sha256`, 25 canonical assumptions, exhaustive `Trust.lean`,
 `refineTriggerStates`, `Trust.citedTheorems`, and `ProfileMonotone.lean`.
 """
 from __future__ import annotations
@@ -29,6 +29,7 @@ NEW_ASSUMPTION_IDS = frozenset({
     "A-HOST-CONTRACT",
     "A-IDEAL-REAL",
     "A-PROVE-DISJOINT-BUFS",
+    "A-OPAQUE-POINTWISE",
 })
 
 
@@ -167,19 +168,19 @@ def test_stagec_symbolic_sizes_binds_pre_sha256():
     assert r_none.stats.get("pre_sha256") is None
 
 
-# --------------------------------------------------------------------------- 3. T1-11: 24 assumptions & lint parity
+# --------------------------------------------------------------------------- 3. T1-11: 25 assumptions & lint parity
 
 
 def test_canonical_assumption_ids_24_and_lint_parity():
-    """`Assumptions.lean` and `lint_report.CANONICAL_ASSUMPTION_IDS` declare the exact same 24 IDs."""
+    """`Assumptions.lean` and `lint_report.CANONICAL_ASSUMPTION_IDS` declare the exact same 25 IDs."""
     lean_text = ASSUMPTIONS_LEAN.read_text(encoding="utf-8")
     lean_ids = re.findall(r'id\s*:=\s*"(A-[A-Z0-9-]+)"', lean_text)
-    assert len(lean_ids) == 24
-    assert len(set(lean_ids)) == 24
+    assert len(lean_ids) == 25
+    assert len(set(lean_ids)) == 25
     assert NEW_ASSUMPTION_IDS <= set(lean_ids)
     assert set(lean_ids) == CANONICAL_ASSUMPTION_IDS
 
-    # Report linter accepts the 3 new canonical IDs without flagging unknown-assumption-id.
+    # Report linter accepts the canonical IDs without flagging unknown-assumption-id.
     doc = {
         "schema": "airlean-findings",
         "schema_version": 1,
@@ -188,7 +189,7 @@ def test_canonical_assumption_ids_24_and_lint_parity():
         "environment": {},
         "findings": [],
     }
-    prose = "Assumptions cited: A-HOST-CONTRACT, A-IDEAL-REAL, and A-PROVE-DISJOINT-BUFS."
+    prose = "Assumptions cited: A-HOST-CONTRACT, A-IDEAL-REAL, A-PROVE-DISJOINT-BUFS, and A-OPAQUE-POINTWISE."
     errs = [e for e in check_report(prose, doc) if e["code"] == "unknown-assumption-id"]
     assert errs == [], errs
 
@@ -197,12 +198,12 @@ def test_canonical_assumption_ids_24_and_lint_parity():
 
 
 def test_trust_exhaustive_default_trigger_states_and_cited_theorems():
-    """`Trust.lean` explicitly handles all 24 canonical IDs in `defaultTriggerState` (failing closed
+    """`Trust.lean` explicitly handles all 25 canonical IDs in `defaultTriggerState` (failing closed
     to `.unknown`), and `Trust.citedTheorems` lists every theorem cited across `Trust.forFinding`."""
     trust_text = TRUST_LEAN.read_text(encoding="utf-8")
     audit_text = AXIOM_AUDIT_LEAN.read_text(encoding="utf-8")
 
-    # Exhaustive defaultTriggerState covers all 24 canonical IDs and fails closed to `.unknown`.
+    # Exhaustive defaultTriggerState covers all 25 canonical IDs and fails closed to `.unknown`.
     m = re.search(r"def defaultTriggerState.*?(?=\n/--|\nstructure )", trust_text, re.S)
     assert m is not None
     dts_block = m.group(0)

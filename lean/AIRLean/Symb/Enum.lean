@@ -1214,21 +1214,253 @@ inductive Level where
 /-- Bytes of rows, and answers, `Solver.memo` keeps. -/
 def MEMO_CAP : Nat := ROWS_CAP
 def MEMO_ENTRIES : Nat := 1 <<< 14
-/-- Maximum cached SAT/UNSAT query results in `Solver.satCache`. -/
+/-- Maximum cached SAT/UNSAT query results in `Solver.satCache` and `Solver.alphaSatCache`. -/
 def SAT_CACHE_CAP : Nat := 4096
+/-- Maximum concrete SAT models retained in `Solver.modelPool` ring buffer. -/
+def SOLVER_MODEL_POOL_CAP : Nat := 64
+/-- Maximum small proven-UNSAT canonical conjunct subsets retained in `Solver.unsatCache`. -/
+def UNSAT_CACHE_CAP : Nat := 256
+/-- Maximum conjunct count for an UNSAT subset recorded in `Solver.unsatCache`. -/
+def UNSAT_SUBSET_MAX_LEN : Nat := 8
 
 /-- A model: a value per input node (a missing one is 0). -/
 abbrev Model := Std.HashMap Nat Nat
 
+/-- Deterministic strict order on `Tm` used by `Tab.canonKey` and `isSortedSubset`. -/
+def tmLt (a b : Tm) : Bool :=
+  if a.w != b.w then a.w < b.w
+  else match a.a, b.a with
+    | .imm x, .imm y => x < y
+    | .imm _, .node _ => true
+    | .node _, .imm _ => false
+    | .node x, .node y => x < y
+
 /-- Canonical, order-independent key for a conjunction of Boolean terms. -/
 def Tab.canonKey (t : Tab) (cs : Array Tm) : Array Tm :=
-  (t.conjSet cs).qsort fun a b =>
-    if a.w != b.w then a.w < b.w
-    else match a.a, b.a with
-      | .imm x, .imm y => x < y
-      | .imm _, .node _ => true
-      | .node _, .imm _ => false
-      | .node x, .node y => x < y
+  (t.conjSet cs).qsort tmLt
+
+private def isSortedSubsetAux (sub sup : Array Tm) (i j : Nat) : Bool :=
+  if hi : i < sub.size then
+    if hj : j < sup.size then
+      let a := sub[i]
+      let b := sup[j]
+      if a == b then isSortedSubsetAux sub sup (i + 1) (j + 1)
+      else if tmLt b a then isSortedSubsetAux sub sup i (j + 1)
+      else false
+    else false
+  else true
+termination_by (sub.size - i) + (sup.size - j)
+
+/-- Linear-time subset check on canonical sorted conjunct arrays (`sub ⊆ sup`). -/
+def isSortedSubset (sub sup : Array Tm) : Bool :=
+  if sub.size > sup.size then false
+  else isSortedSubsetAux sub sup 0 0
+
+private theorem isSortedSubsetAux_sound (sub sup : Array Tm) (i j : Nat)
+    (h : isSortedSubsetAux sub sup i j = true) :
+    ∀ k (hk : k < sub.size), i ≤ k → ∃ l, ∃ (_ : l < sup.size), (sub[k] == sup[l]) = true := by
+  unfold isSortedSubsetAux at h
+  split at h
+  · rename_i hi
+    split at h
+    · rename_i hj
+      dsimp only at h
+      split at h
+      · rename_i heq
+        intro k hk hik
+        by_cases hki : k = i
+        · subst hki; exact ⟨j, hj, heq⟩
+        · exact isSortedSubsetAux_sound sub sup (i + 1) (j + 1) h k hk (by omega)
+      · split at h
+        · exact isSortedSubsetAux_sound sub sup i (j + 1) h
+        · cases h
+    · cases h
+  · rename_i hni
+    intro k hk hik; omega
+termination_by (sub.size - i) + (sup.size - j)
+
+/-- Unconditional soundness of `isSortedSubset`: whenever `isSortedSubset sub sup = true`,
+every conjunct in `sub` appears in `sup` (`S ⊆ C ∧ UNSAT(S) → UNSAT(C)`). -/
+theorem isSortedSubset_sound (sub sup : Array Tm) (h : isSortedSubset sub sup = true) :
+    ∀ k (hk : k < sub.size), ∃ l, ∃ (_ : l < sup.size), (sub[k] == sup[l]) = true := by
+  unfold isSortedSubset at h
+  split at h
+  · cases h
+  · intro k hk
+    exact isSortedSubsetAux_sound sub sup 0 0 h k hk (Nat.zero_le k)
+
+/-- Alpha-canonical representation of a conjunction of terms: all `.var` nodes are renamed to
+canonical indices `0, 1, ...` in deterministic traversal order while preserving bit widths `w`,
+and all internal nodes are renumbered to `0, 1, ...`. -/
+structure AlphaKey where
+  nodes : Array Node
+  roots : Array (Nat × Arg)
+  deriving BEq, Hashable, Inhabited, Repr
+
+private def opRank : Op → Nat × Nat
+  | .var => (0, 0)
+  | .const v => (1, v)
+  | .add => (2, 0)
+  | .sub => (3, 0)
+  | .mul => (4, 0)
+  | .udiv => (5, 0)
+  | .urem => (6, 0)
+  | .sdiv => (7, 0)
+  | .srem => (8, 0)
+  | .smod => (9, 0)
+  | .neg => (10, 0)
+  | .and => (11, 0)
+  | .or => (12, 0)
+  | .xor => (13, 0)
+  | .not => (14, 0)
+  | .shl => (15, 0)
+  | .lshr => (16, 0)
+  | .ashr => (17, 0)
+  | .zext => (18, 0)
+  | .sext => (19, 0)
+  | .extract lo => (20, lo)
+  | .concat => (21, 0)
+  | .ite => (22, 0)
+  | .eq => (23, 0)
+  | .ult => (24, 0)
+  | .ule => (25, 0)
+  | .slt => (26, 0)
+  | .sle => (27, 0)
+
+private def argLt : Arg → Arg → Bool
+  | .imm x, .imm y => x < y
+  | .imm _, .node _ => true
+  | .node _, .imm _ => false
+  | .node x, .node y => x < y
+
+private def nodeLt (a b : Node) : Bool :=
+  let (ra1, ra2) := opRank a.op
+  let (rb1, rb2) := opRank b.op
+  if ra1 != rb1 then ra1 < rb1
+  else if ra2 != rb2 then ra2 < rb2
+  else if a.w != b.w then a.w < b.w
+  else if a.aw != b.aw then a.aw < b.aw
+  else if a.a != b.a then argLt a.a b.a
+  else if a.b != b.b then argLt a.b b.b
+  else argLt a.c b.c
+
+private def alphaKeyLt (a b : AlphaKey) : Bool := Id.run do
+  if a.nodes.size != b.nodes.size then return a.nodes.size < b.nodes.size
+  for i in [0:a.nodes.size] do
+    if a.nodes[i]! != b.nodes[i]! then
+      return nodeLt a.nodes[i]! b.nodes[i]!
+  if a.roots.size != b.roots.size then return a.roots.size < b.roots.size
+  for i in [0:a.roots.size] do
+    let (wa, aa) := a.roots[i]!
+    let (wb, ab) := b.roots[i]!
+    if wa != wb then return wa < wb
+    if aa != ab then return argLt aa ab
+  return false
+
+private structure AlphaState where
+  nodes : Array Node := #[]
+  nodeMap : Std.HashMap Nat Nat := {}
+  varOrder : Array Nat := #[]
+  ok : Bool := true
+
+private def alphaVisit (t : Tab) (i : Nat) (st : AlphaState) : Arg × AlphaState :=
+  match st.nodeMap.get? i with
+  | some ci => (.node ci, st)
+  | none =>
+    if hi : i < t.nodes.size then
+      let n := t.nodes[i]
+      if n.op == .var then
+        let vi := st.varOrder.size
+        let ci := st.nodes.size
+        let cn : Node := { op := .var, w := n.w, a := .imm vi }
+        (.node ci, {
+          nodes := st.nodes.push cn
+          nodeMap := st.nodeMap.insert i ci
+          varOrder := st.varOrder.push i
+          ok := st.ok
+        })
+      else
+        let ar := arity n.op
+        let (ca, st) :=
+          if ar ≥ 1 then
+            match n.a with
+            | .imm v => (.imm v, st)
+            | .node j => if _hj : j < i then alphaVisit t j st else (.imm 0, { st with ok := false })
+          else (.imm 0, st)
+        let (cb, st) :=
+          if ar ≥ 2 then
+            match n.b with
+            | .imm v => (.imm v, st)
+            | .node j => if _hj : j < i then alphaVisit t j st else (.imm 0, { st with ok := false })
+          else (.imm 0, st)
+        let (cc, st) :=
+          if ar ≥ 3 then
+            match n.c with
+            | .imm v => (.imm v, st)
+            | .node j => if _hj : j < i then alphaVisit t j st else (.imm 0, { st with ok := false })
+          else (.imm 0, st)
+        let ci := st.nodes.size
+        let cn : Node := { op := n.op, w := n.w, aw := n.aw, a := ca, b := cb, c := cc }
+        (.node ci, { st with nodes := st.nodes.push cn, nodeMap := st.nodeMap.insert i ci })
+    else (.imm 0, { st with ok := false })
+termination_by i
+
+private def alphaVisitTm (t : Tab) (c : Tm) (st : AlphaState) : (Nat × Arg) × AlphaState :=
+  match c.a with
+  | .imm v => ((c.w, .imm v), st)
+  | .node i =>
+    let (ca, st) := alphaVisit t i st
+    ((c.w, ca), st)
+
+private def alphaCanonSingle (t : Tab) (c : Tm) : AlphaKey × Nat × Bool :=
+  let (r, st) := alphaVisitTm t c {}
+  ({ nodes := st.nodes, roots := #[r] }, st.varOrder.size, st.ok)
+
+/-- Tamarin-style alpha-canonical key builder: flattens and sorts conjuncts by structural shape
+(independent of raw `.var` node IDs), then renames free `.var` indices to `0, 1, ...` in
+deterministic traversal order while preserving bit widths. Returns `(key, varOrder)` where
+`varOrder[vi]` is the original `.var` node ID for canonical variable `vi`, or `none` if the term
+table is not well-formed DAG order. -/
+def Tab.alphaCanonKey (t : Tab) (cs : Array Tm) : Option (AlphaKey × Array Nat) := Id.run do
+  let flat := t.canonKey cs
+  let mut tagged : Array (Tm × AlphaKey × Nat) := Array.mkEmpty flat.size
+  for c in flat do
+    let (sk, nvars, ok) := alphaCanonSingle t c
+    if !ok then return none
+    tagged := tagged.push (c, sk, nvars)
+  let sorted := tagged.qsort fun (c1, k1, v1) (c2, k2, v2) =>
+    if v1 != v2 then v1 > v2
+    else if k1 != k2 then alphaKeyLt k1 k2
+    else tmLt c1 c2
+  let mut st : AlphaState := {}
+  let mut roots : Array (Nat × Arg) := Array.mkEmpty sorted.size
+  for (c, _, _) in sorted do
+    let (r, st') := alphaVisitTm t c st
+    st := st'
+    roots := roots.push r
+  if !st.ok then return none
+  return some ({ nodes := st.nodes, roots }, st.varOrder)
+
+/-- Extract canonical variable values ordered by `varOrder` from a concrete `Model`. -/
+def extractCanonModel (varOrder : Array Nat) (m : Model) : Array Nat :=
+  varOrder.map (fun v => m.getD v 0)
+
+/-- Inverse-remap a canonical model back onto original `.var` node IDs using `varOrder`. -/
+def remapCanonModel (varOrder : Array Nat) (canonVals : Array Nat) : Model := Id.run do
+  let mut m : Model := {}
+  let lim := min varOrder.size canonVals.size
+  for i in [0:lim] do
+    m := m.insert varOrder[i]! canonVals[i]!
+  return m
+
+/-- Restrict `m` to the free variables actually occurring in `cs`. -/
+def Tab.restrictModel (t : Tab) (cs : Array Tm) (m : Model) : Model := Id.run do
+  let mut out : Model := {}
+  for c in cs do
+    for v in t.freeVars c do
+      if let some val := m.get? v then
+        out := out.insert v val
+  return out
 
 /-- A stack of Boolean constraints and satisfiability queries on it. -/
 structure Solver where
@@ -1254,10 +1486,22 @@ structure Solver where
   checkTables : Bool := false
   /-- recognize signed (`slt`/`sle`) and non-wrapping affine (`a * v + b`) enumeration bounds -/
   extBounds : Bool := true
-  /-- cache canonical SAT/UNSAT symbcheck answers across identical queries -/
+  /-- cache canonical SAT/UNSAT symbcheck answers across identical & alpha-equivalent queries -/
   useSatCache : Bool := true
   satCache : Std.HashMap (Array Tm) (Result × Model) := {}
+  /-- Tamarin-style alpha-canonical SAT/UNSAT cache (`AlphaKey → (Result, canonical var values)`) -/
+  alphaSatCache : Std.HashMap AlphaKey (Result × Array Nat) := {}
+  /-- bounded ring buffer of concrete SAT models (cap `SOLVER_MODEL_POOL_CAP = 64`), always verified via
+  `Tab.value` on every conjunct before acceptance -/
+  modelPool : Array Model := #[]
+  modelPoolNext : Nat := 0
+  /-- bounded ring buffer of small proven-UNSAT canonical conjunct subsets (cap `UNSAT_CACHE_CAP = 256`) -/
+  unsatCache : Array (Array Tm) := #[]
+  unsatCacheNext : Nat := 0
   satCacheHits : Nat := 0
+  alphaCacheHits : Nat := 0
+  modelPoolHits : Nat := 0
+  unsatCacheHits : Nat := 0
   kept : Nat := 0
   work : Nat := 0
   enumerated : Nat := 0
@@ -1365,12 +1609,130 @@ def Tab.independentComponents (t : Tab) (cs : Array Tm) : Option (Array (Array T
       comps := comps.push (t.canonKey comp)
   return some comps
 
-/-- Single-query symbcheck call with optional canonical cache lookup/storage. -/
+/-- KLEE constraint-independence slicer: given path constraints `cs` and a target query `target`,
+returns the canonical subset of conjuncts from `cs ++ #[target]` in the variable-connected
+component reachable from `target`'s free variables (plus `target`'s own conjuncts, or a single
+constant-false conjunct if one is present). -/
+def Tab.sliceIndependent (t : Tab) (cs : Array Tm) (target : Tm) : Array Tm := Id.run do
+  let targetConjs := t.canonKey #[target]
+  let csConjs := t.canonKey cs
+  for c in targetConjs do
+    if (t.freeVars c).isEmpty && t.value (fun _ => 0) c == 0 then
+      return #[c]
+  for c in csConjs do
+    if (t.freeVars c).isEmpty && t.value (fun _ => 0) c == 0 then
+      return #[c]
+  let mut varQueue : Array Nat := #[]
+  let mut seenVars : Std.HashSet Nat := {}
+  for c in targetConjs do
+    for v in t.freeVars c do
+      if !seenVars.contains v then
+        seenVars := seenVars.insert v
+        varQueue := varQueue.push v
+  if varQueue.isEmpty then
+    return targetConjs
+  let n := csConjs.size
+  let mut varToCs : Std.HashMap Nat (Array Nat) := {}
+  for i in [0:n] do
+    for v in t.freeVars csConjs[i]! do
+      varToCs := varToCs.insert v ((varToCs.getD v #[]).push i)
+  let mut seenCs : Array Bool := Array.replicate n false
+  let mut out : Array Tm := targetConjs
+  let mut head : Nat := 0
+  while head < varQueue.size do
+    let v := varQueue[head]!
+    head := head + 1
+    for idx in varToCs.getD v #[] do
+      if !seenCs[idx]! then
+        seenCs := seenCs.set! idx true
+        let c := csConjs[idx]!
+        out := out.push c
+        for w in t.freeVars c do
+          if !seenVars.contains w then
+            seenVars := seenVars.insert w
+            varQueue := varQueue.push w
+  return t.canonKey out
+
+/-- Insert into `s.satCache`, clearing on overflow past `SAT_CACHE_CAP`. -/
+def Solver.insertSatCache (s : Solver) (key : Array Tm) (res : Result) (m : Model) : Solver :=
+  let cache := if s.satCache.size ≥ SAT_CACHE_CAP then {} else s.satCache
+  { s with satCache := cache.insert key (res, m) }
+
+/-- Insert into `s.alphaSatCache`, clearing on overflow past `SAT_CACHE_CAP`. -/
+def Solver.insertAlphaCache (s : Solver) (key : AlphaKey) (res : Result) (canonVals : Array Nat) : Solver :=
+  let cache := if s.alphaSatCache.size ≥ SAT_CACHE_CAP then {} else s.alphaSatCache
+  { s with alphaSatCache := cache.insert key (res, canonVals) }
+
+/-- Record a concrete SAT model into the bounded ring buffer `s.modelPool` (cap `SOLVER_MODEL_POOL_CAP = 64`). -/
+def Solver.recordModel (s : Solver) (m : Model) : Solver :=
+  if m.isEmpty then s
+  else if s.modelPool.size < SOLVER_MODEL_POOL_CAP then
+    { s with modelPool := s.modelPool.push m }
+  else
+    let idx := s.modelPoolNext % SOLVER_MODEL_POOL_CAP
+    { s with
+      modelPool := s.modelPool.set! idx m
+      modelPoolNext := (idx + 1) % SOLVER_MODEL_POOL_CAP }
+
+/-- Search `s.modelPool` for a model that concretely satisfies every conjunct in `cs` via `Tab.value`.
+Zero-FP safe: a model is ONLY returned when `cs.all (t.value (m.getD · 0) · == 1)` holds. -/
+def Solver.tryModelPool (s : Solver) (t : Tab) (cs : Array Tm) : Option Model := Id.run do
+  let n := s.modelPool.size
+  for off in [0:n] do
+    let idx := (s.modelPoolNext + n - 1 - off) % n
+    let m := s.modelPool[idx]!
+    if cs.all (t.value (m.getD · 0) · == 1) then
+      return some m
+  return none
+
+/-- Record a small proven-UNSAT canonical conjunct subset into `s.unsatCache` (cap `UNSAT_CACHE_CAP = 256`).
+Never inserts empty subsets. -/
+def Solver.recordUnsat (s : Solver) (sub : Array Tm) : Solver :=
+  if sub.isEmpty || sub.size > UNSAT_SUBSET_MAX_LEN then s
+  else if s.unsatCache.any (· == sub) then s
+  else if s.unsatCache.size < UNSAT_CACHE_CAP then
+    { s with unsatCache := s.unsatCache.push sub }
+  else
+    let idx := s.unsatCacheNext % UNSAT_CACHE_CAP
+    { s with
+      unsatCache := s.unsatCache.set! idx sub
+      unsatCacheNext := (idx + 1) % UNSAT_CACHE_CAP }
+
+/-- True when some small proven-UNSAT subset `S ∈ s.unsatCache` satisfies `S ⊆ flat`
+(sound by `isSortedSubset_sound`: `S ⊆ C ∧ UNSAT(S) → UNSAT(C)`). -/
+def Solver.hasUnsatSubset (s : Solver) (flat : Array Tm) : Bool :=
+  s.unsatCache.any fun sub => !sub.isEmpty && isSortedSubset sub flat
+
+/-- Single-query symbcheck call with optional exact, UNSAT-subset, alpha-canonical, and concrete
+model-pool caching/reuse. -/
 private def Solver.solveRaw (s : Solver) (t : Tab) (cs : Array Tm) (cacheKey? : Option (Array Tm)) :
     IO (Result × Model × Solver) := do
   if let some key := cacheKey? then
     if let some (res, m) := s.satCache.get? key then
-      return (res, m, { s with satCacheHits := s.satCacheHits + 1 })
+      if res == .unsat then
+        return (.unsat, {}, { s with satCacheHits := s.satCacheHits + 1 })
+      else if res == .sat && cs.all (t.value (m.getD · 0) · == 1) then
+        return (.sat, m, { s with satCacheHits := s.satCacheHits + 1 })
+    if s.hasUnsatSubset key then
+      return (.unsat, {}, { s with satCacheHits := s.satCacheHits + 1, unsatCacheHits := s.unsatCacheHits + 1 })
+    if let some (akey, varOrder) := t.alphaCanonKey key then
+      if let some (res, canonVals) := s.alphaSatCache.get? akey then
+        if res == .unsat then
+          let s := (s.insertSatCache key .unsat {}).recordUnsat key
+          return (.unsat, {}, { s with satCacheHits := s.satCacheHits + 1, alphaCacheHits := s.alphaCacheHits + 1 })
+        else if res == .sat then
+          let m := remapCanonModel varOrder canonVals
+          if cs.all (t.value (m.getD · 0) · == 1) then
+            let s := (s.insertSatCache key .sat m).recordModel m
+            return (.sat, m, { s with satCacheHits := s.satCacheHits + 1, alphaCacheHits := s.alphaCacheHits + 1 })
+    if let some mRaw := s.tryModelPool t cs then
+      let m := t.restrictModel cs mRaw
+      if cs.all (t.value (m.getD · 0) · == 1) then
+        let s := s.insertSatCache key .sat m
+        let s := match t.alphaCanonKey key with
+          | some (akey, varOrder) => s.insertAlphaCache akey .sat (extractCanonModel varOrder m)
+          | none => s
+        return (.sat, m, { s with modelPoolHits := s.modelPoolHits + 1 })
   let (p, ins) := t.query cs
   let ans ← AIRLean.Symb.solve { s.opts with conflicts := some s.conflicts } p
   let w := QUERY_WORK + CLAUSE_WORK * ans.clauses
@@ -1378,8 +1740,15 @@ private def Solver.solveRaw (s : Solver) (t : Tab) (cs : Array Tm) (cacheKey? : 
   let store (s : Solver) (res : Result) (m : Model) : Solver :=
     match cacheKey? with
     | some key =>
-      let cache := if s.satCache.size ≥ SAT_CACHE_CAP then {} else s.satCache
-      { s with satCache := cache.insert key (res, m) }
+      let s := s.insertSatCache key res m
+      let s := match t.alphaCanonKey key with
+        | some (akey, varOrder) =>
+          let vals := if res == .sat then extractCanonModel varOrder m else #[]
+          s.insertAlphaCache akey res vals
+        | none => s
+      if res == .sat then s.recordModel m
+      else if res == .unsat then s.recordUnsat key
+      else s
     | none => s
   match ans with
   | .valid .. => return (.unsat, {}, store s .unsat {})
@@ -1396,26 +1765,48 @@ private def Solver.solveRaw (s : Solver) (t : Tab) (cs : Array Tm) (cacheKey? : 
     throw (IO.userError s!"tool bug, please report: symbcheck rejects a query of the symbolic engine: {e}")
 
 /-- symbcheck's answer to the conjunction of `cs`; a model that does not satisfy it, or an
-`error` answer, is a tool bug (an IO error). When `useSatCache` is enabled, partitions `cs` into
-variable-independent connected components (KLEE constraint independence) and caches per component. -/
+`error` answer, is a tool bug (an IO error). When `useSatCache` is enabled, checks exact `satCache`,
+`unsatCache` (UNSAT-subset pruning), `alphaSatCache` (alpha-canonical reuse with concrete model
+verification), `modelPool` (concrete pre-SAT model reuse), and partitions `cs` into
+variable-independent connected components (KLEE constraint independence) caching per component. -/
 def Solver.solve (s : Solver) (t : Tab) (cs : Array Tm) : IO (Result × Model × Solver) := do
   if !s.useSatCache then
     return ← s.solveRaw t cs none
   let flat := t.canonKey cs
   if let some (res, m) := s.satCache.get? flat then
-    return (res, m, { s with satCacheHits := s.satCacheHits + 1 })
+    if res == .unsat then
+      return (.unsat, {}, { s with satCacheHits := s.satCacheHits + 1 })
+    else if res == .sat && cs.all (t.value (m.getD · 0) · == 1) then
+      return (.sat, m, { s with satCacheHits := s.satCacheHits + 1 })
+  if s.hasUnsatSubset flat then
+    return (.unsat, {}, { s with satCacheHits := s.satCacheHits + 1, unsatCacheHits := s.unsatCacheHits + 1 })
+  if let some (akey, varOrder) := t.alphaCanonKey flat then
+    if let some (res, canonVals) := s.alphaSatCache.get? akey then
+      if res == .unsat then
+        let s := (s.insertSatCache flat .unsat {}).recordUnsat flat
+        return (.unsat, {}, { s with satCacheHits := s.satCacheHits + 1, alphaCacheHits := s.alphaCacheHits + 1 })
+      else if res == .sat then
+        let m := remapCanonModel varOrder canonVals
+        if cs.all (t.value (m.getD · 0) · == 1) then
+          let s := (s.insertSatCache flat .sat m).recordModel m
+          return (.sat, m, { s with satCacheHits := s.satCacheHits + 1, alphaCacheHits := s.alphaCacheHits + 1 })
   match t.independentComponents flat with
   | none =>
-    let cache := if s.satCache.size ≥ SAT_CACHE_CAP then {} else s.satCache
-    return (.unsat, {}, { s with satCache := cache.insert flat (.unsat, {}) })
+    let s := (s.insertSatCache flat .unsat {}).recordUnsat flat
+    return (.unsat, {}, s)
   | some comps =>
     if comps.isEmpty then
       return (.sat, {}, s)
     if comps.size == 1 then
       let (res, m, s) ← s.solveRaw t comps[0]! (some comps[0]!)
       if comps[0]! != flat && (res == .sat || res == .unsat) then
-        let cache := if s.satCache.size ≥ SAT_CACHE_CAP then {} else s.satCache
-        return (res, m, { s with satCache := cache.insert flat (res, m) })
+        let s := s.insertSatCache flat res m
+        let s := match t.alphaCanonKey flat with
+          | some (akey, varOrder) =>
+            let vals := if res == .sat then extractCanonModel varOrder m else #[]
+            s.insertAlphaCache akey res vals
+          | none => s
+        return (res, m, s)
       return (res, m, s)
     let mut s := s
     let mut merged : Model := {}
@@ -1424,8 +1815,8 @@ def Solver.solve (s : Solver) (t : Tab) (cs : Array Tm) : IO (Result × Model ×
       s := s'
       match res with
       | .unsat =>
-        let cache := if s.satCache.size ≥ SAT_CACHE_CAP then {} else s.satCache
-        return (.unsat, {}, { s with satCache := cache.insert flat (.unsat, {}) })
+        let s' := (s.insertSatCache flat .unsat {}).recordUnsat comp
+        return (.unsat, {}, s')
       | .unknown =>
         return (.unknown, {}, s)
       | .sat =>
@@ -1433,8 +1824,11 @@ def Solver.solve (s : Solver) (t : Tab) (cs : Array Tm) : IO (Result × Model ×
           merged := merged.insert k v
     unless cs.all (t.value (merged.getD · 0) · == 1) do
       throw (IO.userError s!"tool bug, please report: sliced symbcheck model does not satisfy the query")
-    let cache := if s.satCache.size ≥ SAT_CACHE_CAP then {} else s.satCache
-    return (.sat, merged, { s with satCache := cache.insert flat (.sat, merged) })
+    s := (s.insertSatCache flat .sat merged).recordModel merged
+    s := match t.alphaCanonKey flat with
+      | some (akey, varOrder) => s.insertAlphaCache akey .sat (extractCanonModel varOrder merged)
+      | none => s
+    return (.sat, merged, s)
 
 /-- `sat` with a model, `unsat` or `unknown` for the stack and `extra` (`Solver.check`). -/
 def Solver.check (s : Solver) (t : Tab) (extra : Option Tm := none) :
@@ -1457,7 +1851,47 @@ def Solver.check (s : Solver) (t : Tab) (extra : Option Tm := none) :
       s := { s with enumerated := s.enumerated + 1 }
       if r.n == 0 then return (.unsat, {}, s)
       let m : Model := (r.vars.zip r.cols).foldl (fun m (v, c) => m.insert v (c.get 0)) {}
+      if s.useSatCache then s := s.recordModel m
       return (.sat, m, s)
+  -- KLEE `sliceIndependent`: when checking a target `extra` against a non-empty stack `s.cs`,
+  -- solve the variable-connected slice of `extra` first so an UNSAT target immediately returns
+  -- `.unsat` without invoking CaDiCaL on disconnected stack constraints.
+  if s.useSatCache then
+    if let some x := extra then
+      if !s.cs.isEmpty then
+        let allCs := s.cs.push x
+        let flat := t.canonKey allCs
+        let slice := t.sliceIndependent s.cs x
+        if !slice.isEmpty && slice.size < flat.size then
+          let (resS, mS, s') ← s.solve t slice
+          match resS with
+          | .unsat =>
+            let s' := (s'.insertSatCache flat .unsat {}).recordUnsat slice
+            return (.unsat, {}, s')
+          | .unknown =>
+            return (.unknown, {}, s')
+          | .sat =>
+            let rest := flat.filter fun c => !isSortedSubset #[c] slice
+            if rest.isEmpty then
+              return (.sat, mS, s')
+            let (resR, mR, s'') ← s'.solve t rest
+            match resR with
+            | .unsat =>
+              let s'' := (s''.insertSatCache flat .unsat {}).recordUnsat rest
+              return (.unsat, {}, s'')
+            | .unknown =>
+              return (.unknown, {}, s'')
+            | .sat =>
+              let mut merged := mS
+              for (k, v) in mR.toList do
+                merged := merged.insert k v
+              unless allCs.all (t.value (merged.getD · 0) · == 1) do
+                throw (IO.userError s!"tool bug, please report: sliced check model does not satisfy the query")
+              let s'' := (s''.insertSatCache flat .sat merged).recordModel merged
+              let s'' := match t.alphaCanonKey flat with
+                | some (akey, varOrder) => s''.insertAlphaCache akey .sat (extractCanonModel varOrder merged)
+                | none => s''
+              return (.sat, merged, s'')
   s.solve t (s.cs ++ extra.toArray)
 
 end AIRLean.Symb.Search

@@ -100,10 +100,54 @@ def conj (f : Nat → L) (lo n : Nat) : L :=
 termination_by n
 decreasing_by all_goals omega
 
+/-- Check that an operand `arg` references only nodes `< k` and, if it is a node, has exact bit
+width `expectedW`. -/
+def checkArgFlavor (nodes : Array Node) (k expectedW : Nat) : Arg → Bool
+  | .imm _ => true
+  | .node i => decide (i < k) && (nodes[i]!.w == expectedW)
+
+/-- Post-lowering IR flavor gate for a single bit-vector node (Verus `check_ast_flavor` pattern):
+rejects zero-width nodes, out-of-range extracts, width-mismatched operands, non-1-bit comparison /
+ITE condition operands, and non-DAG node references fail-closed before CNF encoding. -/
+def checkNodeFlavor (nodes : Array Node) (k : Nat) (n : Node) : Bool :=
+  decide (0 < n.w) &&
+  n.a.before k && n.b.before k && n.c.before k &&
+  match n.op with
+  | .var | .const _ => true
+  | .neg | .not =>
+    checkArgFlavor nodes k n.w n.a
+  | .add | .sub | .mul | .udiv | .urem | .sdiv | .srem | .smod
+  | .and | .or | .xor | .shl | .lshr | .ashr =>
+    checkArgFlavor nodes k n.w n.a && checkArgFlavor nodes k n.w n.b
+  | .zext | .sext =>
+    decide (0 < n.aw) && decide (n.aw ≤ n.w) && checkArgFlavor nodes k n.aw n.a
+  | .extract lo =>
+    decide (lo + n.w ≤ n.aw) && checkArgFlavor nodes k n.aw n.a
+  | .concat =>
+    decide (0 < n.aw) && decide (n.aw < n.w) &&
+    checkArgFlavor nodes k n.aw n.a && checkArgFlavor nodes k (n.w - n.aw) n.b
+  | .ite =>
+    checkArgFlavor nodes k 1 n.c &&
+    checkArgFlavor nodes k n.w n.a && checkArgFlavor nodes k n.w n.b
+  | .eq | .ult | .ule | .slt | .sle =>
+    n.w == 1 && decide (0 < n.aw) &&
+    checkArgFlavor nodes k n.aw n.a && checkArgFlavor nodes k n.aw n.b
+
+/-- Decidable post-lowering IR flavor gate for a `Prog` (Verus `check_ast_flavor` pattern):
+every node passes `checkNodeFlavor` and the goal is a valid 1-bit argument in range. -/
+def checkProgFlavor (p : Prog) : Bool :=
+  (List.range p.nodes.size).all (fun k => checkNodeFlavor p.nodes k p.nodes[k]!) &&
+  p.goal.before p.nodes.size &&
+  checkArgFlavor p.nodes p.nodes.size 1 p.goal
+
 /-- Satisfiable iff some environment falsifies the goal (one direction is proved below). -/
 def Prog.encode (p : Prog) : L :=
   .gate .and (.not (.literal (.getLsbD (p.goal.expr 1) 0)))
     (conj (fun k => (p.nodes[k]!).constraint k) 0 p.nodes.size)
+
+/-- Fail-closed flavor-gated encoding: returns `none` if `p` fails `checkProgFlavor`. -/
+def Prog.encodeChecked (p : Prog) : Option L :=
+  if checkProgFlavor p then some p.encode else none
 
 def Prog.cnf (p : Prog) : CNF Nat := AIG.toCNF p.encode.bitblast.relabelNat
 
@@ -381,5 +425,63 @@ theorem holds_of_verify (p : Prog) (hwf : p.wf = true) (proof : ByteArray)
   split at h
   · exact LRAT.check_sound _ _ h
   · contradiction
+
+/-! ## Post-lowering IR flavor gate soundness -/
+
+/-- Any node passing `checkNodeFlavor` satisfies DAG ordering (`before`) and `Node.shapeOK`. -/
+theorem checkNodeFlavor_shapeOK {nodes : Array Node} {k : Nat} {n : Node}
+    (h : checkNodeFlavor nodes k n = true) :
+    n.a.before k = true ∧ n.b.before k = true ∧ n.c.before k = true ∧ n.shapeOK = true := by
+  unfold checkNodeFlavor at h
+  simp only [Bool.and_eq_true, decide_eq_true_eq] at h
+  obtain ⟨⟨⟨⟨_, ha⟩, hb⟩, hc⟩, hop⟩ := h
+  refine ⟨ha, hb, hc, ?_⟩
+  cases h_op : n.op <;> simp [h_op, Node.shapeOK] at hop ⊢
+  · exact hop.1.2
+  · exact hop.1.2
+  · exact Nat.le_of_lt hop.1.1.2
+  · exact hop.1.1.1
+  · exact hop.1.1.1
+  · exact hop.1.1.1
+  · exact hop.1.1.1
+  · exact hop.1.1.1
+
+/-- Any `Prog` passing the post-lowering flavor gate `checkProgFlavor` is well-formed (`Prog.wf`). -/
+theorem checkProgFlavor_wf {p : Prog} (h : checkProgFlavor p = true) : p.wf = true := by
+  simp only [checkProgFlavor, Bool.and_eq_true, List.all_eq_true, List.mem_range] at h
+  obtain ⟨⟨hnodes, hgoal⟩, _⟩ := h
+  simp only [Prog.wf, Bool.and_eq_true, List.all_eq_true, List.mem_range]
+  refine ⟨fun k hk => ?_, hgoal⟩
+  obtain ⟨ha, hb, hc, hs⟩ := checkNodeFlavor_shapeOK (hnodes k hk)
+  exact ⟨⟨⟨ha, hb⟩, hc⟩, hs⟩
+
+/-- **Soundness of `checkProgFlavor`**: if a program passes the post-lowering flavor gate and its
+encoding is unsatisfiable, then the goal holds under every environment. -/
+theorem checkProgFlavor_sound (p : Prog) (hfl : checkProgFlavor p = true) (hunsat : p.encode.Unsat) :
+    ∀ env, p.holds env :=
+  holds_of_unsat p (checkProgFlavor_wf hfl) hunsat
+
+/-- **End-to-end flavor-gated LRAT soundness** (`holds_of_check_flavor`): if `checkProgFlavor p`
+accepts the program and Lean's verified LRAT checker accepts `proof` for `p.cnf`, then `p.holds`
+for every environment. -/
+theorem holds_of_check_flavor (p : Prog) (hfl : checkProgFlavor p = true)
+    (proof : Array LRAT.IntAction) (h : LRAT.check proof p.cnf = true) : ∀ env, p.holds env :=
+  holds_of_check p (checkProgFlavor_wf hfl) proof h
+
+/-- End-to-end flavor-gated `verifyCnf` soundness. -/
+theorem holds_of_verify_flavor (p : Prog) (hfl : checkProgFlavor p = true)
+    (proof : ByteArray) (h : verifyCnf p.cnf proof = true) : ∀ env, p.holds env :=
+  holds_of_verify p (checkProgFlavor_wf hfl) proof h
+
+/-- Soundness of the fail-closed `Prog.encodeChecked` gate: if encoding succeeds and the resulting
+`BVLogicalExpr` is unsatisfiable, then `p.holds` for every environment. -/
+theorem encodeChecked_some_holds (p : Prog) (e : L) (hck : p.encodeChecked = some e)
+    (hunsat : e.Unsat) : ∀ env, p.holds env := by
+  unfold Prog.encodeChecked at hck
+  split at hck
+  · next hfl =>
+    cases hck
+    exact checkProgFlavor_sound p hfl hunsat
+  · cases hck
 
 end AIRLean.Symb

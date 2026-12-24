@@ -32,7 +32,7 @@ def TrustRecord.toJson (t : TrustRecord) : Json :=
       Json.mkObj [("id", .str id), ("triggered", st.toJson)]).toArray)
   ]
 
-/-- Exhaustive default tri-state status over all 24 canonical assumption IDs given `(source, rule)`.
+/-- Exhaustive default status over all 25 canonical assumption IDs given `(source, rule)`.
 `triggered` when the rule/producer unconditionally relies on the assumption, `unknown` when
 whether the assumption was exercised depends on runtime kernel/trace behaviour not visible from
 `(source, rule)` alone. Any unregistered ID fails closed to `unknown`. -/
@@ -66,6 +66,7 @@ def defaultTriggerState (source rule id : String) : Assumptions.TriggerState :=
   | "A-HOST-CONTRACT" => .triggered
   | "A-IDEAL-REAL" => if rule == "ideal-real" then .triggered else .unknown
   | "A-PROVE-DISJOINT-BUFS" => .triggered
+  | "A-OPAQUE-POINTWISE" => if source == "prove" then .triggered else .unknown
   | _ => .unknown
 
 /-- Observed runtime / static IR facts used to refine per-finding assumption trigger states. -/
@@ -76,6 +77,7 @@ structure RuntimeFacts where
   usedRcpTable : Bool := false
   idealReal : Bool := false
   aliasedBuffers : Bool := false
+  multiBackingBufs : Bool := true
   deriving Repr, DecidableEq, BEq
 
 def RuntimeFacts.ofJson (j : Json) : RuntimeFacts :=
@@ -88,19 +90,24 @@ def RuntimeFacts.ofJson (j : Json) : RuntimeFacts :=
     usedMathTable := flag "used_math_table" false
     usedRcpTable := flag "used_rcp_table" false
     idealReal := flag "ideal_real" false
-    aliasedBuffers := flag "aliased_buffers" false }
+    aliasedBuffers := flag "aliased_buffers" false
+    multiBackingBufs := flag "multi_backing_bufs" true }
 
-/-- True when `id`'s runtime dependency is active under `rf`. -/
+/-- True when `id`'s runtime dependency is active (and not violated) under `rf`. -/
 def factActive (rf : RuntimeFacts) (id : String) : Bool :=
   match id with
   | "A-RLX" => !rf.atomicsFree
   | "A-APPLE-FLOAT" => rf.usesFloat || rf.usedMathTable || rf.usedRcpTable
   | "A-IEEE754" => rf.usesFloat || rf.usedMathTable || rf.usedRcpTable
   | "A-IDEAL-REAL" => rf.idealReal
-  | "A-PROVE-DISJOINT-BUFS" => rf.aliasedBuffers
+  | "A-PROVE-DISJOINT-BUFS" => !rf.aliasedBuffers && rf.multiBackingBufs
   | _ => true
 
-/-- Refine one assumption's trigger state using observed runtime facts `rf`. -/
+/-- Refine one assumption's trigger state using observed runtime facts `rf`.
+For `A-PROVE-DISJOINT-BUFS`:
+* `aliasedBuffers = true` -> `.violated` (observed aliasing breaks disjointness and blocks strong tiers);
+* `multiBackingBufs = false` -> `.notApplicable` (single backing buffer cannot alias another);
+* otherwise preserves `st`. -/
 def refineOne (rf : RuntimeFacts) (id : String) (st : AssumptionState) : AssumptionState :=
   match id with
   | "A-RLX" => if rf.atomicsFree then .notApplicable else st
@@ -114,8 +121,20 @@ def refineOne (rf : RuntimeFacts) (id : String) (st : AssumptionState) : Assumpt
   | "A-IDEAL-REAL" =>
     if rf.idealReal then .triggered else .notApplicable
   | "A-PROVE-DISJOINT-BUFS" =>
-    if rf.aliasedBuffers then .triggered else st
+    if rf.aliasedBuffers then .violated
+    else if !rf.multiBackingBufs then .notApplicable
+    else st
   | _ => st
+
+/-- True when any assumption in `states` is in the `.violated` state. -/
+def hasViolatedState (states : List (String × AssumptionState)) : Bool :=
+  states.any fun p => p.2 == .violated
+
+/-- Gate a verdict tier against a trust record's `assumptionStates`: any `.violated` assumption
+blocks `CONFIRMED`/`DEFINITE` and caps the tier at `SUSPECT`. -/
+def gateTier (t : TrustRecord) (tier : String) : String :=
+  if hasViolatedState t.assumptionStates && (tier == CONFIRMED || tier == DEFINITE) then SUSPECT
+  else tier
 
 /-- Refine every `(id, state)` entry of a trust record using observed `RuntimeFacts`. -/
 def refineTriggerStates (rf : RuntimeFacts) (states : List (String × AssumptionState)) :
@@ -178,6 +197,10 @@ def citedTheorems : List String := [
   "AIRLean.Verdict.Observed.confirmed_all",
   "AIRLean.Overflow.definite_sound",
   "AIRLean.Overflow.run_ni",
+  "AIRLean.Prove.prove_sound",
+  "AIRLean.Prove.prove_sound_sliced",
+  "AIRLean.Prove.proveEquiv_sound",
+  "AIRLean.Prove.proveEquiv_sound_sliced",
   "AIRLean.Verdict.violation_unknown_source"
 ]
 
@@ -356,6 +379,16 @@ def forFinding (source kind rule : String) : TrustRecord :=
     mkTrust source rule "overflowcheck"
       ["AIRLean.Overflow.definite_sound", "AIRLean.Overflow.run_ni"]
       ["A-LLVM14"]
+  | "prove" =>
+    mkTrust source rule "proveCheck"
+      (if rule == "equiv" || rule == "ideal-real" then
+        ["AIRLean.Prove.proveEquiv_sound", "AIRLean.Prove.proveEquiv_sound_sliced"]
+      else
+        ["AIRLean.Prove.prove_sound", "AIRLean.Prove.prove_sound_sliced"])
+      (if rule == "ideal-real" then
+        ["A-IDEAL-REAL", "A-PROVE-DISJOINT-BUFS", "A-OPAQUE-POINTWISE"]
+      else
+        ["A-PROVE-DISJOINT-BUFS", "A-OPAQUE-POINTWISE"])
   | _ =>
     mkTrust source rule "verdictcheck"
       ["AIRLean.Verdict.violation_unknown_source"]
@@ -475,7 +508,7 @@ theorem forFinding_theorems_nonempty (source kind rule : String) :
   unfold forFinding
   split <;> first
     | (split <;> dsimp only [mkTrust] <;> (first | (split <;> simp) | simp))
-    | simp [mkTrust]
+    | (dsimp only [mkTrust]; first | (split <;> simp) | simp)
 
 theorem forFinding_theorems_in_cited (source kind rule : String) :
     ∀ t ∈ (forFinding source kind rule).theorems, t ∈ citedTheorems := by
@@ -483,7 +516,7 @@ theorem forFinding_theorems_in_cited (source kind rule : String) :
   dsimp only
   split <;> first
     | (split <;> dsimp only [mkTrust] <;> (first | (split <;> decide) | decide))
-    | (dsimp only [mkTrust]; decide)
+    | (dsimp only [mkTrust]; first | (split <;> decide) | decide)
 
 theorem forFinding_assumptions_known (source kind rule : String) :
     ∀ id ∈ (forFinding source kind rule).assumptions, Assumptions.isKnown id = true := by
@@ -531,5 +564,35 @@ theorem forFinding_sem_has_replay (kind rule : String) :
     "A-REPLAY" ∈ (forFinding "sem" kind rule).assumptions := by
   simp only [forFinding]
   split <;> simp [mkTrust, List.mem_eraseDups]
+
+theorem refineOne_disjointBufs_violated (rf : RuntimeFacts) (h : rf.aliasedBuffers = true)
+    (st : AssumptionState) :
+    refineOne rf "A-PROVE-DISJOINT-BUFS" st = .violated := by
+  simp [refineOne, h]
+
+theorem refineOne_disjointBufs_single_notApplicable (rf : RuntimeFacts)
+    (ha : rf.aliasedBuffers = false) (hm : rf.multiBackingBufs = false) (st : AssumptionState) :
+    refineOne rf "A-PROVE-DISJOINT-BUFS" st = .notApplicable := by
+  simp [refineOne, ha, hm]
+
+/-- **Soundness of `.violated` assumption gating**: any trust record containing a `.violated`
+assumption blocks `CONFIRMED` and `DEFINITE`, capping the tier at `SUSPECT`. -/
+theorem violated_blocks_strong_tier (t : TrustRecord) (id : String)
+    (hv : (id, .violated) ∈ t.assumptionStates) {tier : String}
+    (ht : tier = CONFIRMED ∨ tier = DEFINITE) :
+    gateTier t tier = SUSPECT := by
+  have hhas : hasViolatedState t.assumptionStates = true := by
+    unfold hasViolatedState
+    exact List.any_eq_true.mpr ⟨(id, .violated), hv, rfl⟩
+  have htier : (tier == CONFIRMED || tier == DEFINITE) = true := by
+    rcases ht with rfl | rfl <;> simp
+  simp [gateTier, hhas, htier]
+
+theorem forFinding_prove_idealReal_assumptions (kind : String) :
+    "A-IDEAL-REAL" ∈ (forFinding "prove" kind "ideal-real").assumptions ∧
+    "A-PROVE-DISJOINT-BUFS" ∈ (forFinding "prove" kind "ideal-real").assumptions ∧
+    "A-OPAQUE-POINTWISE" ∈ (forFinding "prove" kind "ideal-real").assumptions := by
+  simp only [forFinding, mkTrust]
+  decide
 
 end AIRLean.Verdict.Trust

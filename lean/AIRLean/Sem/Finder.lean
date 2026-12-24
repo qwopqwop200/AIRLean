@@ -1706,6 +1706,28 @@ def fnextFaulted (go : FT → MemShs → Acc → Res) (ft : FT) (ins : PI) (f : 
                        approx := a.bad.isNone && a.lvl == .apx }
       ⟨.done ft, ms, { fs with fs := fs.fs.push x }, ft⟩
     else fail s!"stopped at a fault (line {line}): {faultText f}" ms fs
+  | .poisonUse w, .ext _ _ args =>
+    if w == "overlapping llvm.memcpy" then
+      let sa (i : Nat) : Sh := (shOf ft.sh.regs (args.getD i (.const unset))).summary
+      let x := memcpyOverlapFnd ft.g.t.ctx line ft.sh.path (sa 0) (sa 1) (sa 2)
+      go (skip ft ins none .exact) ms { fs with fs := fs.fs.push x }
+    else fail s!"stopped at a fault (line {line}): {faultText f}" ms fs
+  | .unsupported w, .load ty a _ =>
+    if w == "partially overwritten pointer" then
+      match fetch ft.g.t.regs a with
+      | .ptr 0 q =>
+        match ft.g.pm.loc q with
+        | .ok q' =>
+          let n := c.cd.size ty
+          match ft.g.pm.mem.access q' n false with
+          | .ok (k, o) =>
+            match readLeaf (c.env.layout.resolve ty) ft.g.pm.mem.allocs[k]!.data o with
+            | .ok v => go (skip ft ins (some v) taintedSh) ms fs
+            | .error _ => fail s!"stopped at a fault (line {line}): {faultText f}" ms fs
+          | .error _ => fail s!"stopped at a fault (line {line}): {faultText f}" ms fs
+        | .error _ => fail s!"stopped at a fault (line {line}): {faultText f}" ms fs
+      | _ => fail s!"stopped at a fault (line {line}): {faultText f}" ms fs
+    else fail s!"stopped at a fault (line {line}): {faultText f}" ms fs
   | .unsupported w, .ext name _ _ =>
     if w == "air.discard_fragment" && Render.isDiscardFragment name then ⟨.done ft, ms, fs, ft⟩
     -- a call of a function outside the kernel's AIR, which no evaluator models: the

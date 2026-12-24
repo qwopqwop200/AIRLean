@@ -353,7 +353,7 @@ open AIRLean.Sem.Group AIRLean.Check.Race
         | some ev => ev.kind == EvKind.barrier && ev.flags == 0
         | none => false
       let sevFlagOk := match (st1.syncTrace[0]? : Option SyncEv) with
-        | some (.bar 0 0) => true
+        | some (.bar 0 0 (some #[false, true, true, true])) => true
         | _ => false
       let itemFlagOk := match items st1.trace st1.log with
         | some #[.bar 0 0] => true

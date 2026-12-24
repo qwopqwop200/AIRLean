@@ -761,6 +761,20 @@ def recordTruncGuard (e : Env) (inRemat : Bool) (v : Value) (ws wd : Nat) (x : O
         return .r d
   return x
 
+/-- Resolve pointer root of SSA name `n` without collapsing an explicit `mixed`/unknown root
+(`some none`) into `unvisited` (`none`): only fall back to `fallback` when `n` is absent from
+`roots`. -/
+def resolveRoot (roots : Std.HashMap String (Option Nat)) (n : String) (fallback : Option Nat) :
+    Option Nat :=
+  match roots.get? n with
+  | some known => known
+  | none => fallback
+
+theorem resolveRoot_mixed_stays_none (roots : Std.HashMap String (Option Nat)) (n : String)
+    (fallback : Option Nat) (h : roots.get? n = some none) :
+    resolveRoot roots n fallback = none := by
+  simp only [resolveRoot, h]
+
 /-- The value of `v` computed again here from the operands of its pure definitions (integer
 arithmetic, casts, `getelementptr`, `select`), down to phis, loads and other sources. In SSA
 the operands hold the values they held at the definitions, so this is the same value; the
@@ -793,7 +807,7 @@ def rematDef (e : Env) (again : Value → LM RV) (v : Value) (n : String) (t : T
           | _ => value e v
         | .bitcast | .addrspacecast =>
           match ← again a with
-          | .ptr r o => return .ptr ((e.roots.get? n).join |>.orElse fun _ => r) o
+          | .ptr r o => return .ptr (resolveRoot e.roots n r) o
           | .slot s o => return .slot s o
           | _ => value e v
         | _ => value e v
@@ -1130,7 +1144,8 @@ def instr (e : Env) (i : Instr) : LM Unit := do
       | x, y => defn (← selectRV cd x y)
   | .cast op v dst =>
     match ← value e v with
-    | .ptr r o => if op == .bitcast || op == .addrspacecast then defn (.ptr r o)
+    | .ptr r o => if op == .bitcast || op == .addrspacecast then
+                    defn (.ptr (resolveRoot e.roots res r) o)
                   else defn (← dataOf e dst)
     | .slot s o => if op == .bitcast || op == .addrspacecast then defn (.slot s o)
                    else defn (← dataOf e dst)
@@ -1331,11 +1346,15 @@ def computeRoots (m : Module) (f : Function) (k : KernelInfo) : Std.HashMap Stri
   let rec ofVal (r : Std.HashMap String (Option Nat)) (fuel : Nat) : Value → Option (Option Nat)
     | .local n _ => r.get? n
     | .cexpr _ (.gep _ _ b _) => if fuel = 0 then some none else ofVal r (fuel - 1) b
-    | .cexpr _ (.cast _ v) => if fuel = 0 then some none else ofVal r (fuel - 1) v
+    | .cexpr _ (.cast op v) =>
+      if fuel = 0 then some none
+      else if op == "bitcast" || op == "addrspacecast" then ofVal r (fuel - 1) v
+      else some none
     | _ => some none
   let merge : Option (Option Nat) → Option (Option Nat) → Option (Option Nat)
     | none, x | x, none => x
     | some a, some b => if a == b then some a else some none
+  let mut converged := false
   for _ in [0:64] do
     let mut changed := false
     for b in f.blocks do
@@ -1361,7 +1380,17 @@ def computeRoots (m : Module) (f : Function) (k : KernelInfo) : Std.HashMap Stri
                 changed := true
           | none => pure ()
         | _, _ => pure ()
-    if !changed then break
+    if !changed then
+      converged := true
+      break
+  if !converged then
+    -- Fail closed: when the 64-iteration fixpoint does not converge, mark all instruction-defined
+    -- SSA pointers as `none` (`mixed`/unknown) rather than returning partial roots.
+    for b in f.blocks do
+      for i in b.instrs do
+        match i.res, m.resolve i.ty with
+        | some n, .ptr _ _ => r := r.insert n none
+        | _, _ => pure ()
   return r
 
 /-! ### Loop counters (induction-variable step and signedness) -/
