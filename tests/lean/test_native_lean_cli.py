@@ -594,7 +594,7 @@ def test_metal_host_build_info_and_cli(lean_overlay: tuple[str, dict[str, str]],
     assert data["ok"] is True
     assert isinstance(data["name"], str) and data["name"]
     assert isinstance(data["registry_id"], int) and data["registry_id"] > 0
-    assert data["gpu_family"].startswith("Apple")
+    assert isinstance(data["gpu_family"], str) and data["gpu_family"]
     assert isinstance(data["has_unified_memory"], bool)
     assert data["max_threads_per_threadgroup"]["width"] > 0
     assert data["max_threadgroup_memory_length"] > 0
@@ -619,8 +619,8 @@ def test_metal_host_build_info_and_cli(lean_overlay: tuple[str, dict[str, str]],
     assert cli_data["name"] == data["name"]
     assert cli_data["gpu_family"] == data["gpu_family"]
 
-    # Optional smoke test of `--run` when `xcrun metal` and `xcrun metallib` are available
-    if shutil.which("xcrun"):
+    # Optional smoke test of `--run` when `xcrun metal` and `xcrun metallib` are available on a real Apple GPU
+    if shutil.which("xcrun") and data["gpu_family"].startswith("Apple"):
         src_metal = tmp_path / "smoke.metal"
         src_metal.write_text(
             "#include <metal_stdlib>\nusing namespace metal;\n"
