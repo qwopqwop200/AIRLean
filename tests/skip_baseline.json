@@ -1,6 +1,7 @@
 {
   "note": "Expected skipped test nodeids allowed by scripts/preflight.sh (per Python version, in a fresh checkout with only [test] installed: no mlx/torch, no measured GPU math tables, no private bug folders; LLVM 14 reference answers are frozen in tests/fixtures/llvm14_answers.json.gz so 3.11 and 3.13 have zero skip difference) and by scripts/scheduled.py gpu-suite (gpu). Any skipped test outside the relevant list fails the run.",
   "default": [
+    "tests/core/test_wave5_refcapture.py::test_capture_reference_torch_meta_backend",
     "tests/lean/test_cadical_wheel_doctor.py::test_build_wheel_bundles_cadical_reproducibly",
     "tests/fuzz/test_fuzz.py::test_affine_gather_qmm_reaches_every_index_layout",
     "tests/fuzz/test_fuzz.py::test_fp_quant_generators_reach_partial_groups_and_broadcast_gather",
