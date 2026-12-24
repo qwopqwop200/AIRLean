@@ -92,6 +92,16 @@ SITES = {
     "airlean/targets/ggml_audit/runner.py:format_summary": (2, READ),
     "airlean/targets/ggml_audit/exact.py:judge_exact": (1, LEAN),
     "airlean/targets/triage.py:triage_case": (2, FUZZ),
+    "airlean/checks/abi.py:None": (1, READ),
+    "airlean/checks/abi.py:check_struct_abi": (1, LEAN),
+    "airlean/checks/const_time.py:verify_const_time": (2, LEAN),
+    "airlean/checks/cpu_ref.py:None": (1, READ),
+    "airlean/checks/cpu_ref.py:decide_cpu_ref_with_lean": (2, LEAN),
+    "airlean/checks/metallib_audit.py:audit_metallib": (4, LEAN),
+    "airlean/checks/verify_det.py:verify_determinism": (1, LEAN),
+    "airlean/cli/__init__.py:cmd_kernel": (1, READ),
+    "airlean/gpu/algo_oracle.py:None": (1, READ),
+    "airlean/gpu/algo_oracle.py:_run_checked": (2, LEAN),
 }
 
 

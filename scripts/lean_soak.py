@@ -988,6 +988,8 @@ def run_soak(*, iterations: int = 50, seconds: float = 0.0, seed: int = 0) -> So
                  "bad": 0, "cross": 0, "worst": None},
             ], iterations, rng, report)
             _soak_air_modules(exes["leaneval"], exes["monitorcheck"], iterations, rng, tmp, report)
+            if "wavecheck" in exes:
+                _soak_json_decider("wavecheck", exes["wavecheck"], [{"op": "ping"}], iterations, rng, report)
             _soak_airlean_check(exes["airlean-check"], iterations, rng, tmp, report)
             _soak_symbcheck(exes["symbcheck"], iterations, rng, tmp, report)
             _soak_prove_check(exes["proveCheck"], iterations, rng, tmp, report)

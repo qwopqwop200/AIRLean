@@ -694,6 +694,17 @@ MUTANTS: tuple[Mutant, ...] = (
         tests=("tests/symb/test_prove.py::test_certificate",),
         why="accepts a damaged or forged LRAT certificate in proveCheck --check-cert",
     ),
+    # ---- lean/AIRLean/Verdict/LitmusGate.lean (wavecheck) ----
+    Mutant(
+        name="wavecheck-litmus-drop-repro",
+        group="deciders",
+        rel_path="lean/AIRLean/Verdict/LitmusGate.lean",
+        target_exe="wavecheck",
+        old='  obs.hardwareConfirmed && decide (obs.reproducibleRuns ≥ 2) && decide (obs.weakCount ≤ obs.totalIterations)',
+        new='  obs.hardwareConfirmed && decide (obs.reproducibleRuns ≥ 1) && decide (obs.weakCount ≤ obs.totalIterations)',
+        tests=("tests/lean/test_wavecheck_rpc.py", "tests/lean/test_wave9_hw_litmus.py"),
+        why="confirms a single flaky litmus run instead of requiring >=2 reproducible runs",
+    ),
 )
 
 
