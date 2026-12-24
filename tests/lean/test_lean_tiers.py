@@ -65,6 +65,8 @@ SITES = {
     "airlean/cli/mcp.py:_analysis_to_dict": (2, READ),
     "airlean/report/html.py:html_report": (2, READ),
     "airlean/report/html.py:markdown_report": (2, READ),
+    "airlean/report/lint_report.py:check_report": (6, READ),
+    "airlean/report/lint_report.py:extract_ground_truth": (6, READ),
     "airlean/checks/kernelid.py:findings": (1, LEAN),
     "airlean/lean/stageb.py:_finding": (1, GUARD),
     "airlean/lean/stageb.py:monitor_said": (1, READ),           # sets details only: the finder's monitor run
