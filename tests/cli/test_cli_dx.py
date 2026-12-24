@@ -1,5 +1,5 @@
 """CLI developer-experience tests: `.py` auto-interpreter wrapping, `airlean init`,
-`airlean kernel --watch`, and `init`/`mcp` parser + completion wiring. GPU-free."""
+`airlean kernel --watch`, and `init` parser + completion wiring. GPU-free."""
 from __future__ import annotations
 
 import io
@@ -476,14 +476,12 @@ def test_cli_kernel_watch_wires_watch_include_and_interval(tmp_path: Path, monke
     assert extra.resolve() in captured["paths"]
 
 
-# --------------------------------------------------------------------------- parser & completions for init / mcp
+# --------------------------------------------------------------------------- parser & completions for init
 
-def test_parser_and_completions_include_init_mcp_and_watch_include():
+def test_parser_and_completions_include_init_and_watch_include():
     p = cli.build_parser()
     sub = next(a for a in p._actions if isinstance(a, cli.argparse._SubParsersAction)).choices
     assert "init" in sub
-    assert "mcp" in sub
-    assert "read-only stdio MCP server" in (sub["mcp"].description or "")
 
     kn_args = p.parse_args(["kernel", "a.metal", "--watch"])
     assert kn_args.watch_interval == 0.5
@@ -492,5 +490,4 @@ def test_parser_and_completions_include_init_mcp_and_watch_include():
     for shell in ("bash", "zsh", "fish"):
         script = cli.generate_completion(shell, p)
         assert "init" in script
-        assert "mcp" in script
         assert "watch-include" in script

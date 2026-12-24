@@ -19,7 +19,6 @@ keep their CLI under `if __name__ == "__main__":` (checked by
 | [sanitize_recorder.sh](sanitize_recorder.sh), [tsan_stress.m](tsan_stress.m) | Builds `airlean/record/interpose.m` with ASan/UBSan and runs ThreadSanitizer (`tsan_stress.m`) and `clang --analyze` |
 | [build_wheel.py](build_wheel.py) | Builds the `macosx_15_0_arm64` wheel bundling the `airlean-bin` multicall Lean binary (12 runtime decider shims), `libleanshared.dylib`, Lean sources, MIT-licensed `cadical`, and third-party licenses (supports `--verify-reproducible`, `--allow-dirty`, and `--readme-ref`; used by [.github/workflows/release.yml](../.github/workflows/release.yml)) |
 | [generate_sbom.py](generate_sbom.py) | Generates a deterministic CycloneDX 1.5 SBOM and `SHA256SUMS.txt` from `pyproject.toml`, `uv.lock`, `lean/lean-toolchain`, and built release artifacts (hashing `libmtlrec.dylib` and wheel-bundled Lean binaries/`libleanshared.dylib`; supports repeatable `--artifacts-dir` and `--checksums`; used by [.github/workflows/release.yml](../.github/workflows/release.yml)) |
-| [update_homebrew_formula.py](update_homebrew_formula.py) | Renders or `--check`s `packaging/homebrew/airlean.rb` from `--wheel-path` or `--wheel-sha256` (used by [.github/workflows/release.yml](../.github/workflows/release.yml)) |
 
 ## Verification, snapshots & benchmarks
 

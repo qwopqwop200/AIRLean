@@ -29,8 +29,8 @@ Commands:
   perf     REC.jsonl | diff OLD NEW [--no-gpu]     performance facts (GPU time, dead/no-op writes, SIMD accesses), not findings
   diagnose REC.jsonl [--compare REC2] [--json]     non-tiered operational diagnostics (GPU timeouts, growth)
   prove    FILE.metal SPEC [--cert DIR] [--gpu]    prove a kernel meets a spec, or refute it (docs/analyses.md#prove-mode-airlean-prove)
+  verify-opt BASE.metal CAND.metal --kernel ...    verify an optimized candidate kernel against a baseline (AI opt loops)
   init     [--ci] [--force] [--dir DIR]            generate .airlean.toml (and optional GitHub Actions CI)
-  mcp                                              run a read-only stdio MCP server (doctor, kernel, analyze, explain, verify)
   completion bash|zsh|fish                         print shell completion script for bash, zsh, or fish
 
 Python scripts (`airlean check my_script.py`) automatically use this non-SIP Python interpreter;
@@ -1669,13 +1669,6 @@ def cmd_completion(a) -> int:
 def cmd_init(a) -> int:
     from .init_cmd import cmd_init as _cmd_init
     return _cmd_init(a)
-
-
-def cmd_mcp(a) -> int:
-    from .mcp import cmd_mcp as _cmd_mcp
-    return _cmd_mcp(a)
-
-
 
 
 #: printed once per run with --apple-air

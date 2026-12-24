@@ -1236,10 +1236,6 @@ def build_parser() -> argparse.ArgumentParser:
                      help="target project directory (default: current directory)")
     ini.set_defaults(fn=_cli().cmd_init)
 
-    mc = sub.add_parser("mcp", allow_abbrev=False, description="run a read-only stdio MCP server exposing doctor, kernel, "
-                                           "analyze, explain, and verify")
-    mc.set_defaults(fn=_cli().cmd_mcp)
-
     seen_parsers: dict[int, argparse.ArgumentParser] = {}
 
     def _walk_parsers(q: argparse.ArgumentParser) -> None:

@@ -9,7 +9,7 @@ Most users need only the first two sections: [Install](#install) and
   `airlean record` / `airlean analyze`, `airlean env`, notebooks
 - [In CI](#in-ci): configuration file, suppression file, PR mode, `diff`, `osv`, `diagnose`,
   sharding/`merge`, `stream`, output formats, GitHub Action
-- [Other commands](#other-commands): `init`, `mcp`, `setup`, `doctor`, `demo`, `selftest`,
+- [Other commands](#other-commands): `init`, `verify-opt`, `setup`, `doctor`, `demo`, `selftest`,
   `verify`, `prove`, `rec`, `analyze --untrusted`, `export`, `report`, `report-fp`, `nan-origin`,
   `explain`, `perf`, `clean`, `completion`
 - [How the analysis runs](#how-the-analysis-runs): recordings, time limits, filters, the
@@ -54,13 +54,6 @@ it once, and again after `lean/` changes; a run whose Lean binary is missing or 
 exit 4 and names that command. `lean/lakefile.toml` defines a second multicall target,
 `airlean-test`, which dispatches 12 test drivers; the tests that need one build `airlean-test`
 (`cd lean && lake build airlean-test` builds it by hand).
-
-**Homebrew & VS Code / Cursor `.vsix`.** A Homebrew formula template for the prebuilt macOS arm64
-wheel lives at [packaging/homebrew/airlean.rb](../packaging/homebrew/airlean.rb) (stamp a release
-wheel's SHA-256 with `scripts/update_homebrew_formula.py` before installing via
-`brew install --formula`). For editor diagnostics, build a local `.vsix` under `editors/vscode/`
-with `npm install && npm run package` and install it via `code --install-extension` or
-`cursor --install-extension` ([editors/vscode/README.md](../editors/vscode/README.md#package--install-a-local-vsix)).
 
 **Wheels.** The macOS arm64 wheel (`scripts/build_wheel.py`, built by
 `.github/workflows/release.yml` on `v*` tags; about 65–70 MB) carries `airlean-bin` (with its 12 shims)
@@ -873,7 +866,7 @@ airlean verify-opt BASELINE.metal CANDIDATE.metal \
   [--extra-shape 63/32] [--json -]
 ```
 
-Lean-decided verification oracle for AI kernel auto-optimization loops (CLI, `airlean.checks.opt.verify_opt`, and MCP `verify_opt`):
+Lean-decided verification oracle for AI kernel auto-optimization loops (CLI and `airlean.checks.opt.verify_opt`):
 
 1. **Tier 0 (Compile & Lean static lint)**: compiles both kernels and runs `verdictcheck` `opt_lint` (`PrecisionLint`, `BarrierLint`, `ShiftAlignCheck`, `FeatureCheck`) on the candidate AIR.
 2. **Tier 1 (Stage B safety)**: runs Lean `leaneval` across user, edge, and random fills (with non-zero sentinel prefills on writable outputs to catch no-op/skipped-tail shortcuts) plus any `--extra-shape` tail grids to catch OOB accesses, data races, barrier divergence, uninitialized reads, and UB.
@@ -881,19 +874,6 @@ Lean-decided verification oracle for AI kernel auto-optimization loops (CLI, `ai
 4. **Tier 3 (Formal equivalence proof)**: auto-generates a `.spec` from the AIR buffer metadata (or uses `--spec`) and proves equivalence with Lean `proveCheck --equiv`.
 
 Lean (`AIRLean.Verdict.OptGate`, `verdictcheck` `opt_gate`) decides the final verdict and exit code: `0` (`accept`), `1` (`reject`), or `3` (`unverified`, only in `--mode fast` when no bug was found and formal proof was skipped or returned `unknown`).
-
-### `airlean mcp`
-
-```bash
-airlean mcp
-```
-
-Runs a read-only Model Context Protocol (MCP) server over stdio using JSON-RPC 2.0, exposing
-`doctor`, `kernel`, `analyze`, `explain`, `verify`, `prove`, `prove_equiv`, `capture_spec`,
-`check_report`, and `verify_opt` for MCP-compatible agents without executing arbitrary shell
-commands or user programs. See
-[api.md#mcp-stdio-server-airlean-mcp](api.md#mcp-stdio-server-airlean-mcp) for the tool schemas
-and client configuration snippet.
 
 ### `airlean setup`
 
@@ -1635,9 +1615,10 @@ code is computed in one place, `airlean/errors.py`.
 | `airlean merge` | `0`, `1`, `2`, `3`, `4` | Same precedence as `analyze` across the merged shard documents (`3` when shards are missing or no launches were analysed) |
 | `airlean selftest` | `0`, `1`, `2`, `4` | `0` when all self-test cases match; `1` when a verdict differs; `2`/`4` on usage/tool error |
 | `airlean prove` | `0`, `1`, `2`, `3`, `4` | `0` on `PROVED`; `1` on `REFUTED`; `3` on `UNKNOWN` / resource limit; `2`/`4` on usage/tool error |
+| `airlean verify-opt` | `0`, `1`, `2`, `3`, `4` | `0` on `accept`; `1` on `reject`; `3` on `unverified` (`--mode fast`); `2`/`4` on usage/tool error |
 | `airlean rec validate` | `0`, `2`, `3`, `4` | `0` valid; `3` incomplete (gaps/missing exit lines); `4` corrupt; `2` usage error |
 | `airlean nan-origin` | `0`, `2`, `3`, `4` | `0` whatever was found (a lead, not a finding); `3` if the recorded program failed; `2`/`4` on usage/tool error |
-| `airlean init`, `mcp`, `env`, `osv export`, `rec info\|rotate\|pack\|unpack`, `report`, `explain`, `export`, `report-fp`, `perf`, `diagnose`, `clean`, `completion` | `0`, `2`, `4` | `0` on success (`perf`/`diagnose` are non-tiered and never exit 1); `2` usage error; `4` tool error |
+| `airlean init`, `env`, `osv export`, `rec info\|rotate\|pack\|unpack`, `report`, `explain`, `export`, `report-fp`, `perf`, `diagnose`, `clean`, `completion` | `0`, `2`, `4` | `0` on success (`perf`/`diagnose` are non-tiered and never exit 1); `2` usage error; `4` tool error |
 
 Note on code `3` for coverage and Action GPU gates: `airlean diff --fail-on-coverage-drop` exits `3`
 (mirroring `--require-coverage`) because dropped exact coverage means the new run cannot be trusted

@@ -1,11 +1,8 @@
-"""Wave 6B tests: deterministic fact-checked report linter (`airlean/report/lint_report.py`)
-and self-contained `skills/airlean/` references."""
+"""Wave 6B tests: deterministic fact-checked report linter (`airlean/report/lint_report.py`)."""
 from __future__ import annotations
 
 import re
-from pathlib import Path
 from typing import Any
-from urllib.parse import unquote
 
 import pytest
 
@@ -18,33 +15,6 @@ from airlean.report.lint_report import (
 )
 
 ASSUMPTIONS_LEAN = REPO / "lean" / "AIRLean" / "Verdict" / "Assumptions.lean"
-SKILL_DIR = REPO / "skills" / "airlean"
-SKILL_FILES = (
-    SKILL_DIR / "SKILL.md",
-    SKILL_DIR / "references" / "verdict-tiers.md",
-    SKILL_DIR / "references" / "cli-and-schemas.md",
-    SKILL_DIR / "references" / "prove-and-assumptions.md",
-)
-
-_LINK_RE = re.compile(r"!?\[[^\]]*\]\(\s*<?([^)\s>]+)>?(?:\s+\"[^\"]*\")?\s*\)")
-_CODE_RE = re.compile(r"```.*?```|`[^`\n]*`", re.S)
-_MACHINE_LOCAL_RE = re.compile(r"(?:/Users/[A-Za-z0-9_.-]+|/home/[A-Za-z0-9_.-]+|[A-Za-z]:\\Users\\)")
-
-
-def _slug(heading: str) -> str:
-    text = re.sub(r"[^\w\- ]", "", heading.strip().lower())
-    return text.replace(" ", "-")
-
-
-def _anchors(text: str) -> set[str]:
-    out: set[str] = set()
-    seen: dict[str, int] = {}
-    for h in re.findall(r"^#{1,6}\s+(.*?)\s*#*$", re.sub(r"```.*?```", "", text, flags=re.S), re.M):
-        s = _slug(h)
-        n = seen.get(s, 0)
-        seen[s] = n + 1
-        out.add(s if n == 0 else f"{s}-{n}")
-    return out
 
 
 def _base_doc(
@@ -447,41 +417,3 @@ def test_lint_ungrounded_finding_claim():
         "DEFINITE: race in reduce_sum\n"
     )
     assert check_report(grounded, doc) == []
-
-
-# --------------------------------------------------------------------------- Skills & self-contained references
-
-def test_skill_and_references_exist_links_resolve_and_no_machine_paths():
-    cache: dict[Path, set[str]] = {}
-    broken: list[str] = []
-
-    for path in SKILL_FILES:
-        assert path.is_file(), f"missing skill file: {path}"
-        text = path.read_text(encoding="utf-8")
-        assert len(text.strip()) > 200, f"skill file unexpectedly short: {path}"
-        assert not _MACHINE_LOCAL_RE.search(text), f"machine-local path found in {path}"
-
-        for target in _LINK_RE.findall(_CODE_RE.sub("", text)):
-            if re.match(r"[a-z][a-z0-9+.-]*:", target):
-                continue
-            rel_path, _, frag = unquote(target).partition("#")
-            dest = (path.parent / rel_path).resolve() if rel_path else path
-            if not dest.exists():
-                broken.append(f"{path.relative_to(REPO)}: {target} (no such file)")
-            elif frag and dest.suffix == ".md":
-                if dest not in cache:
-                    cache[dest] = _anchors(dest.read_text(encoding="utf-8"))
-                if frag not in cache[dest]:
-                    broken.append(f"{path.relative_to(REPO)}: {target} (no such heading)")
-
-    assert broken == []
-
-    # Verify SKILL.md links to all 3 local references.
-    skill_text = (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
-    for ref_name in ("verdict-tiers.md", "cli-and-schemas.md", "prove-and-assumptions.md"):
-        assert f"references/{ref_name}" in skill_text
-
-    # Verify prove-and-assumptions.md documents all 21 canonical assumption IDs.
-    prove_ref = (SKILL_DIR / "references" / "prove-and-assumptions.md").read_text(encoding="utf-8")
-    for aid in CANONICAL_ASSUMPTION_IDS:
-        assert f"`{aid}`" in prove_ref, f"missing canonical assumption ID {aid} in prove-and-assumptions.md"

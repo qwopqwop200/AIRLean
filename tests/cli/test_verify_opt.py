@@ -1,4 +1,4 @@
-"""End-to-end tests for `airlean verify-opt`, Lean `OptGate` (`opt_gate`/`opt_lint`), and MCP `verify_opt`."""
+"""End-to-end tests for `airlean verify-opt` and Lean `OptGate` (`opt_gate`/`opt_lint`)."""
 from __future__ import annotations
 
 import json
@@ -9,7 +9,6 @@ from pathlib import Path
 import pytest
 
 from airlean.checks import opt as opt_mod
-from airlean.cli import mcp
 from airlean.lean import verdict as lean_verdict
 
 # ---------------------------------------------------------------------------
@@ -413,26 +412,3 @@ def test_cli_verify_opt_and_mcp_verify_opt(tmp_path: Path):
     doc = json.loads(proc.stdout)
     assert doc["schema"] == "airlean-verify-opt"
     assert doc["verdict"] == "accept" and doc["accepted"] is True
-
-    # MCP tool end-to-end (inline source strings, zero files needed)
-    resp = mcp.handle_message({
-        "jsonrpc": "2.0",
-        "id": 99,
-        "method": "tools/call",
-        "params": {
-            "name": "verify_opt",
-            "arguments": {
-                "baseline": BASE_ADD,
-                "candidate": CAND_SKIPPED_TAIL,
-                "kernel": "vec_add",
-                "grid": 8,
-                "threadgroup": 8,
-                "buffers": ["a=8:int32", "b=8:int32", "out=8:int32"],
-            },
-        },
-    })
-    assert resp is not None
-    assert resp["result"]["isError"] is False
-    payload = resp["result"]["structuredContent"]
-    assert payload["verdict"] == "reject"
-    assert "diff_mismatch" in payload["reasons"]

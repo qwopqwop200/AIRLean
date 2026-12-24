@@ -21,7 +21,7 @@ concurrency:
 #
 # Dynamic runner routing + single macOS runner budget:
 # - `route` runs on `ubuntu-latest` (~5 s) and inspects changed files. When a PR only touches
-#   non-Metal files (docs, CHANGELOG, packaging, VS Code extension, release/SBOM/Homebrew scripts
+#   non-Metal files (docs, CHANGELOG, release/SBOM scripts
 #   and their pure-Python CLI tests — never `airlean/**`, `lean/**`, `pyproject.toml`, `uv.lock`,
 #   `scripts/preflight.sh`, or `.github/workflows/ci.yml`), `checks` routes directly to
 #   `ubuntu-latest` (zero macOS queue wait, ~1 min end-to-end).
@@ -46,7 +46,6 @@ jobs:
       docs_only: ${{ steps.changes.outputs.docs_only }}
       recorder_changed: ${{ steps.changes.outputs.recorder_changed }}
       fuzz_relevant: ${{ steps.changes.outputs.fuzz_relevant }}
-      vscode_changed: ${{ steps.changes.outputs.vscode_changed }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -72,7 +71,6 @@ jobs:
               docs_only: bool,
               recorder_changed: bool,
               fuzz_relevant: bool,
-              vscode_changed: bool,
               note: str,
           ) -> None:
               runner = "ubuntu-latest" if linux_ok else "macos-26"
@@ -82,7 +80,6 @@ jobs:
                   "docs_only": "true" if docs_only else "false",
                   "recorder_changed": "true" if recorder_changed else "false",
                   "fuzz_relevant": "true" if fuzz_relevant else "false",
-                  "vscode_changed": "true" if vscode_changed else "false",
               }
               with out_path.open("a", encoding="utf-8") as fh:
                   for k, v in vals.items():
@@ -90,7 +87,7 @@ jobs:
               msg = (
                   f"CI routing ({note}): runner={runner}, linux_ok={vals['linux_ok']}, "
                   f"docs_only={vals['docs_only']}, recorder_changed={vals['recorder_changed']}, "
-                  f"fuzz_relevant={vals['fuzz_relevant']}, vscode_changed={vals['vscode_changed']}"
+                  f"fuzz_relevant={vals['fuzz_relevant']}"
               )
               print(msg)
               if summary_path:
@@ -98,7 +95,7 @@ jobs:
                       sf.write(f"- {msg}\n")
 
           if event != "pull_request" or not base_sha:
-              emit(False, False, True, True, False, f"event={event or 'unknown'}")
+              emit(False, False, True, True, f"event={event or 'unknown'}")
               raise SystemExit(0)
 
           r = subprocess.run(
@@ -107,26 +104,24 @@ jobs:
               text=True,
           )
           if r.returncode != 0:
-              emit(False, False, True, True, False, "git diff failed; routing to macos-26")
+              emit(False, False, True, True, "git diff failed; routing to macos-26")
               raise SystemExit(0)
 
           files = [line.strip() for line in r.stdout.splitlines() if line.strip()]
           if not files:
-              emit(False, False, True, True, False, "empty diff; routing to macos-26")
+              emit(False, False, True, True, "empty diff; routing to macos-26")
               raise SystemExit(0)
 
           NEVER_DOCS_PREFIXES = ("scripts/", "airlean/", "lean/", "tests/", ".github/", "docs/schema/")
           NEVER_DOCS_FILES = {"pyproject.toml", "uv.lock"}
-          DOCS_PREFIXES = ("docs/", "editors/vscode/", "packaging/", "skills/")
-          DOCS_FILES = {"CHANGELOG.md", "llms.txt"}
+          DOCS_PREFIXES = ("docs/",)
+          DOCS_FILES = {"CHANGELOG.md"}
           LINUX_EXTRA_FILES = {
               "scripts/generate_sbom.py",
-              "scripts/update_homebrew_formula.py",
               ".github/workflows/release.yml",
               ".github/workflows/retry-macos-queue.yml",
               "tests/cli/test_doc_links.py",
               "tests/cli/test_env_doc.py",
-              "tests/cli/test_homebrew_formula.py",
               "tests/cli/test_packaging.py",
               "tests/cli/test_reproducible_wheel_and_sbom.py",
               "tests/cli/test_supply_chain.py",
@@ -152,8 +147,7 @@ jobs:
           linux_ok = all(is_linux_ok_file(p) for p in files)
           recorder_changed = any(p in RECORDER_PATHS for p in files)
           fuzz_relevant = not linux_ok
-          vscode_changed = any(p.startswith("editors/vscode/") for p in files)
-          emit(linux_ok, docs_only, recorder_changed, fuzz_relevant, vscode_changed, f"{len(files)} changed file(s)")
+          emit(linux_ok, docs_only, recorder_changed, fuzz_relevant, f"{len(files)} changed file(s)")
           PY
 
   checks:
@@ -281,17 +275,10 @@ jobs:
           .venv-docs/bin/python -m pytest -q -m "not gpu and not corpus and not slow" \
             tests/cli/test_doc_links.py \
             tests/cli/test_env_doc.py \
-            tests/cli/test_homebrew_formula.py \
             tests/cli/test_packaging.py \
             tests/cli/test_reproducible_wheel_and_sbom.py \
             tests/cli/test_supply_chain.py
           rm -rf .venv-docs
-      - name: VS Code extension tests
-        if: needs.route.outputs.linux_ok == 'true' && needs.route.outputs.vscode_changed == 'true'
-        run: |
-          cd editors/vscode
-          npm ci
-          npm test
       - name: Pre-flight fast suite
         if: needs.route.outputs.linux_ok != 'true'
         env:
