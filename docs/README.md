@@ -5,7 +5,7 @@ Start with the [README's quick start](../README.md#quick-start), then [usage.md]
 ## Getting started & usage
 
 - [Quick start](../README.md#quick-start): prerequisites, installation (PyPI wheel, source checkout), and your first check
-- [usage.md](usage.md): [2-minute walkthrough](usage.md#2-minute-walkthrough), `airlean check` (with automatic `.py` wrapping), `airlean init`, `airlean verify-opt`, and the other commands, reading the output, CI,
+- [usage.md](usage.md): [2-minute walkthrough](usage.md#2-minute-walkthrough), `airlean check` (with automatic `.py` wrapping and `--target-profile`), `airlean init`, `airlean verify-opt`, `metallib-audit`, `hw-litmus`, `verify-det`, `webgpu-gate`, `const-time`, `air-reduce`, `check-batch-invariant`, and the other commands, reading the output, CI,
   configuration, [finding-to-bug-report walkthrough](usage.md#walkthrough-finding-to-bug-report), FAQ, troubleshooting, environment variables, and `out/`
 - [custom-kernels.md](custom-kernels.md): checking `mx.fast.metal_kernel`, `torch.mps.compile_shader`,
   standalone `.metal`/`.metallib` files (`airlean kernel`, including `--watch`), framework recipes (MLX, PyTorch MPS,
@@ -33,9 +33,9 @@ Start with the [README's quick start](../README.md#quick-start), then [usage.md]
 
 ## Architecture & formal verification
 
-- [architecture.md](architecture.md): design, pipeline stages, module map, and trust base
-- [lean.md](lean.md): what the Lean 4 proofs establish (~213k lines across 296 `.lean` files, `1,043` listed theorems and `63,193` library constants audited by `AxiomAudit.lean` with standard 3 axioms only, `0` `partial def` declarations under `lean/AIRLean/`), theorem tables, trust base, and axioms
-- [analyses.md](analyses.md): symbolic all-threads stage (`--symbolic`), specification proving (`airlean prove`), and 32-bit address-overflow audit
+- [architecture.md](architecture.md): design, pipeline stages, compiled `airlean-bin` (`wavecheck` / `nativecli`) & `metal_host.m` boundary, module map, and trust base
+- [lean.md](lean.md): what the Lean 4 proofs establish (~292k lines across 441 `.lean` files — 408 under `lean/AIRLean/`, `1,890` listed theorems and `94,949` library constants audited by `AxiomAudit.lean` with standard 3 axioms only, `StatementsAudit.lean`, `0` `partial def` declarations under `lean/AIRLean/`, `*Defs` build-speed separation), theorem tables, trust base, and axioms
+- [analyses.md](analyses.md): symbolic all-threads stage (`--symbolic`), specification proving (`airlean prove`), 32-bit address-overflow audit, and Wave 1–9 formal/static analyses (`metallib-audit`, `hw-litmus`, `verify-det`, `webgpu-gate`, `const-time`, `air-reduce`, `check-batch-invariant`)
 - [apple-gpu.md](apple-gpu.md): measured Apple GPU behaviour that the finding rules rely on
 
 ## Results & contributor reference

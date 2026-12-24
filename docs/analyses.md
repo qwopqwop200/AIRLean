@@ -2,8 +2,11 @@
 
 Beyond concrete GPU replay (stage A) and stage B's Lean AIR evaluator, AIRLean provides two
 solver-backed formal analyses — symbolic all-threads execution (`--symbolic`, stage C) and
-specification proving (`airlean prove`) — plus the
-[static 32-bit address-overflow audit](#static-32-bit-address-overflow-analysis-airleanchecksoverflow).
+specification proving (`airlean prove`) — the
+[static 32-bit address-overflow audit](#static-32-bit-address-overflow-analysis-airleanchecksoverflow),
+and the [Wave 1–9 compiled Lean formal & static analyses](#wave-19-formal-and-static-analyses-airlean-bin-wavecheck)
+(`metallib-audit`, `hw-litmus`, `verify-det`, `webgpu-gate`, `const-time`, `air-reduce`,
+`check-batch-invariant`, cross-chip portability, ABI layout, and `verify-opt` extensions).
 
 ## Symbolic execution (stage C, `airlean.symb`)
 
@@ -824,3 +827,62 @@ CONFIRMED only when its control is exact (`runner.audit`).
   and offset 0 / unconstrained return values in the SAT search.
 - **Data-dependent addresses** (an index loaded from device memory) are reported but tagged; the
   loaded value is unconstrained.
+
+---
+
+## Wave 1–9 formal and static analyses (`airlean-bin wavecheck`)
+
+All Wave 1–9 static checkers, relational verifiers, and hardware litmus gates execute inside the
+compiled persistent Lean 4 JSON-RPC server `airlean-bin wavecheck` (57 ops at ~0.1 ms warm latency,
+zero `lake env lean --stdin` in production; `airlean/lean/wavecheck.py`):
+
+- **Whole-archive `.metallib` audit (`airlean metallib-audit`):** parses binary `MTLB` containers
+  in pure Lean (`IR/Metallib.lean`), verifies per-function `HASH` integrity across all 9 shader
+  kinds (`vertex`, `fragment`, `kernel`, `unspecialized`, `visible`, `stitchable`, `intersection`,
+  `mesh`, `object`), lifts bitcode (`IR/BitcodeLift.lean`), and runs static AIR lints
+  (`Verdict/Lint.lean`, `Verdict/MslUbLint.lean`, `Verdict/TileMaskLint.lean`,
+  `Verdict/FrontierLint.lean`).
+- **Determinism certification (`airlean verify-det`):** `Prove/DeterminismCert.lean` certifies
+  strict bit-exact data-race-free kernels (`--mode strict`, rejecting float atomics) or
+  bounded-drift float-atomic kernels (`--mode bounded`), and refutes nondeterministic witnesses.
+- **WebGPU / Vulkan translated-AIR admission gate (`airlean webgpu-gate`):** combines
+  `Prove/GuardAudit.lean` (catching zero-length underflow and signed bounds bypasses),
+  `Prove/RobustnessCert.lean`, `Prove/ExecBudget.lean`, and `Prove/SpinDeadlock.lean` on
+  Naga/Tint-translated AIR (`IR/Parse.lean` supports Naga/Tint empty `asm sideeffect "", ""()`
+  calls).
+- **Constant-time secret non-interference (`airlean const-time`):** `Taint/ConstTimeCheck.lean`
+  emits static secret-taint leads as `SUSPECT` (`taintOnly_never_definite`) and certifies `DEFINITE`
+  secret-dependent branch leaks, address leaks, and select regressions only from concrete two-run
+  relational witnesses.
+- **AIR minimization (`airlean air-reduce`):** `IR/Reduce.lean` applies backward slicing around a
+  target instruction line, branch simplification, and dead-code elimination while preserving CFG
+  well-formedness (`reduceStep_preserves_wfCFG`, `backwardSlice_preserves_target`).
+- **Batch-size invariance (`airlean check-batch-invariant`):** `Prove/BatchInv.lean` and
+  `airlean/gpu/batch_invariant.py` check whether `B=1` vs `B=K` recordings switch PSOs, change
+  threadgroup sizes, or scale grids non-linearly, and verify bit-exact ordered reduction tree
+  congruence.
+- **Cross-chip portability & host ABI checks:** `--target-profile SLUG|all` on `airlean check` /
+  `analyze` runs `Verdict/PortabilityCheck.lean` against `HwProfiles` (M1/M2 48 KiB TG cliff,
+  M5/M6 >64 KiB, M1–M5 vs M6 FTZ, `ls_tg`, NAX); `airlean kernel --abi-schema FILE` checks C/C++ or
+  JSON host struct layouts against AIR via `Verdict/AbiLayout.lean`, `--auto` synthesizes launch
+  specs from `AirInfo`, and `--tg-sweep` sweeps `{1, 7, 16, 32, 64, 256, 1024}` in Stage B.
+- **Optimization oracle extensions (`airlean verify-opt`):** adds `Verdict/OptTraceGate.lean`
+  (`--trace DIR`), `Verdict/CpuRefGate.lean` (`--cpu-ref PATH` / `--cpu-ref-symbol SYM`),
+  `Prove/DualAd.lean` (`--dual-ad` forward-mode symbolic AD adjoint check), `Prove/FpExtract.lean`
+  (automatic FP certificate extraction under `--equiv-tier bounded-error` when `--fp-cert` is
+  omitted), and `Verdict/RepairHint.lean` (automatic structured `repair_hints`).
+- **Hardware weak-memory litmus suite (`airlean hw-litmus`):** `Model/Litmus.lean` generates MSL
+  litmus tests (`MP`, `SB`, `LB`, `IRIW`, `CoRR`, `WRC`, `RWC`) across threadgroup/device scopes,
+  memory orders, and fences; `Verdict/LitmusGate.lean` separates MSL spec violations from
+  `HwProfiles` drift while enforcing multi-run reproducibility (`litmusGate_single_run_never_confirmed`).
+- **Generalized Metal domain checkers in `wavecheck`:** graphics/mesh/quad-uniformity/texel-race
+  (`Sem/MeshState.lean`, `Sem/QuadUniform.lean`, `Sem/TexelRace.lean`, `Hazard/RenderFeedback.lean`),
+  raytracing BLAS/TLAS/IFT/scratch ordering (`Hazard/AccelOrder.lean`), video/IOSurface NV12/P010
+  stride & plane checks (`Api/IosurfaceCheck.lean`), DSP/FFT bit-reversal known-bits
+  (`Overflow/BitRevKnownBits.lean`), parallel sort/scan/histogram/compaction/ring-allocator
+  oracles (`Verdict/SortCheck.lean`, `Verdict/AlgoOracle.lean`, `Check/AllocRing.lean`), Metal 4
+  stage-barrier/intermediates/allocator checks (`Hazard/Mtl4Order.lean`), bindless argument buffers
+  and frame-ring/remanence/fence/host-lifecycle rules (`Api/ArgBufCheck.lean`, `Api/FenceRules.lean`,
+  `Api/HostLifecycle.lean`, `Hazard/FrameRing.lean`, `Hazard/Remanence.lean`), and quantized block
+  packing/repacking (`Sem/QuantFormat.lean`, `Prove/BlockPack.lean`, `Prove/RepackRoundtrip.lean`).
+  All proofs are listed in [lean.md](lean.md).

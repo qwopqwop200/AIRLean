@@ -9,9 +9,10 @@ Most users need only the first two sections: [Install](#install) and
   `airlean record` / `airlean analyze`, `airlean env`, notebooks
 - [In CI](#in-ci): configuration file, suppression file, PR mode, `diff`, `osv`, `diagnose`,
   sharding/`merge`, `stream`, output formats, GitHub Action
-- [Other commands](#other-commands): `init`, `verify-opt`, `setup`, `doctor`, `demo`, `selftest`,
-  `verify`, `prove`, `rec`, `analyze --untrusted`, `export`, `report`, `report-fp`, `nan-origin`,
-  `explain`, `perf`, `clean`, `completion`
+- [Other commands](#other-commands): `init`, `verify-opt`, `metallib-audit`, `hw-litmus`,
+  `verify-det`, `webgpu-gate`, `const-time`, `air-reduce`, `check-batch-invariant`, `setup`,
+  `doctor`, `demo`, `selftest`, `verify`, `prove`, `rec`, `analyze --untrusted`, `export`,
+  `report`, `report-fp`, `nan-origin`, `explain`, `perf`, `clean`, `completion`
 - [How the analysis runs](#how-the-analysis-runs): recordings, time limits, filters, the
   findings document, fingerprints, the result cache, memory, canaries, Apple code
 - [Troubleshooting](#troubleshooting), [FAQ](#faq), [Exit codes](#exit-codes),
@@ -30,8 +31,9 @@ GPU operations across launches.
 ## Install
 
 Follow the [README quick start](../README.md#quick-start) to install the prebuilt macOS arm64
-wheel (which bundles the `airlean-bin` multicall binary with shims for the 12 Lean tools and
-CaDiCaL so elan is not needed), or install from a source checkout with `airlean setup --lean`.
+wheel (which bundles the `airlean-bin` multicall binary with shims for the 13 Lean runtime tools in
+`airlean.lean.exe.EXES` — including `wavecheck` — plus `metallibparse`, `nativecli`, and CaDiCaL so
+elan is not needed), or install from a source checkout with `airlean setup --lean`.
 Xcode and the Metal toolchain are required (`xcrun metal --version`; on Xcode 26+, run
 `xcodebuild -downloadComponent MetalToolchain` if missing).
 
@@ -45,19 +47,22 @@ Homebrew, uv or conda. `check` and `record` refuse such an interpreter with a us
 (exit 2) that says so.
 
 **Lean executables.** Lean decides every verdict, so every analysis needs the Lean
-binaries. In a source checkout, `airlean setup --lean` builds them with elan (~213k lines across
-296 `.lean` files, `0` `partial def` declarations under `lean/AIRLean/`, ~1.5 GB in `lean/.lake`):
-the proofs and `airlean-bin` (the default `lake build` target in
-`lean/`, a multicall binary for the 12 tools `airlean doctor` lists; Python invokes
-`airlean-bin <tool>` directly, and POSIX shell shims are also created in `bin/`). Run
-it once, and again after `lean/` changes; a run whose Lean binary is missing or stale stops with
-exit 4 and names that command. `lean/lakefile.toml` defines a second multicall target,
-`airlean-test`, which dispatches 12 test drivers; the tests that need one build `airlean-test`
-(`cd lean && lake build airlean-test` builds it by hand).
+binaries. In a source checkout, `airlean setup --lean` builds them with elan (~292k lines across
+441 `.lean` files — 408 under `lean/AIRLean/`, `0` `partial def` declarations under `lean/AIRLean/`,
+~1.5 GB in `lean/.lake`): the proofs and `airlean-bin` (the default `lake build` target in
+`lean/`, a multicall binary dispatching 15 subcommands: the 13 runtime deciders `airlean doctor`
+lists — including `wavecheck` with 57 compiled persistent JSON-RPC Wave 1–9 ops — plus
+`metallibparse` and `nativecli`; Python invokes `airlean-bin <tool>` directly, and POSIX shell
+shims are also created in `bin/`). Runtime `*Defs`/`*Core`/`*Keys` modules keep heavy proofs out
+of `airlean-bin`'s build closure. Run `airlean setup --lean` once, and again after `lean/`
+changes; a run whose Lean binary is missing or stale stops with exit 4 and names that command.
+`lean/lakefile.toml` defines a second multicall target, `airlean-test`, which dispatches 13 test
+drivers including `native-suite` (20 compiled native Lean test suites); the tests that need one
+build `airlean-test` (`cd lean && lake build airlean-test` builds it by hand).
 
 **Wheels.** The macOS arm64 wheel (`scripts/build_wheel.py`, built by
-`.github/workflows/release.yml` on `v*` tags; about 65–70 MB) carries `airlean-bin` (with its 12 shims)
-prebuilt, with the Lean sources it was built from; it needs no elan and runs the bundled
+`.github/workflows/release.yml` on `v*` tags; about 65–70 MB) carries `airlean-bin` (with its
+shims) prebuilt, with the Lean sources it was built from; it needs no elan and runs the bundled
 `airlean-bin` only when the executable, `libleanshared.dylib`, and bundled Lean sources match
 their SHA-256 stamps (otherwise exit 4). Any other wheel (or a locally built sdist) has no Lean
 binaries: every analysis stops with exit 4. An installed wheel runs every command except
@@ -123,10 +128,14 @@ For certificate verification, standalone repro bundles, and baseline diffs, see
 
 To check a kernel you wrote yourself (`mx.fast.metal_kernel`, `torch.mps.compile_shader`), run
 the program that launches it under `check`; [custom-kernels.md](custom-kernels.md) walks through
-examples, and shows `airlean kernel`, which checks a kernel without a program (and supports
-`--watch`, `--watch-interval` (default `0.5` s), and repeatable `--watch-include PATH` (extra files
-or directories, capped at 2,000 non-hidden files per directory) to re-run automatically when
-`.metal` files, local `#include` headers, or `--spec` change).
+examples, and shows `airlean kernel`, which checks a kernel without a program — supporting
+`--auto` (synthesizes grid, threadgroup, and buffers from `AirInfo` ABI metadata so
+`--grid`/`--threadgroup`/`--buf` become optional), `--abi-schema FILE` (checks host struct ABI
+layout `.json` or C/C++ header against AIR via Lean `wavecheck abi_layout`), `--tg-sweep` (sweeps
+legal threadgroup sizes `{1, 7, 16, 32, 64, 256, 1024}` in Stage B), and `--watch` /
+`--watch-interval` (default `0.5` s) / repeatable `--watch-include PATH` (extra files or
+directories, capped at 2,000 non-hidden files per directory) to re-run automatically when `.metal`
+files, local `#include` headers, or `--spec` change.
 
 ### `airlean check`
 
@@ -205,6 +214,7 @@ All options (`analyze` takes the same analysis options):
 | `--require-coverage FRACTION` | Exit 3 when fewer than FRACTION (0 to 1) of the recorded launches had every threadgroup analysed with exact inputs (N/M compared with FRACTION as written, exactly) |
 | `--apple-air` | Also disassemble and analyse Apple code ([Apple code](#apple-code)) |
 | `--live-validation` | `check` only: run the program a second time under Metal's shader and API validation, which also checks launches stage A cannot replay (MPS, MPSGraph, Core ML). Slower; its findings are preview ([findings.md](findings.md#live-validation)) |
+| `--target-profile SLUG` | Check cross-GPU portability via Lean `wavecheck portability_check` (`Verdict/PortabilityCheck.lean`) against a specific Apple Silicon profile slug or `all` (e.g. M1/M2 48 KiB TG cliff, M5/M6 >64 KiB, M1–M5 vs M6 FTZ, `ls_tg`, NAX) |
 | `--kernel GLOB` | Check and report only launches of kernels whose name matches GLOB (shell pattern, repeatable) ([Launch filters](#launch-filters)) |
 | `--skip-kernel GLOB` | Leave out launches of kernels matching GLOB (repeatable) |
 | `--after-mark LABEL`, `--before-mark LABEL` | Only launches after (from the first launch after) or before `mtlrec_mark(LABEL)`, in the process that set the mark |
@@ -863,18 +873,107 @@ airlean verify-opt BASELINE.metal CANDIDATE.metal \
   --kernel NAME --grid 64 --threadgroup 64 \
   --buf a=64:int32 --buf b=64:int32 --buf out=64:int32 \
   [--mode strict|fast] [--equiv-tier bit-exact|ideal-real|bounded-error] \
-  [--spec-sha256 HEX] [--report-bound] \
-  [--extra-shape 63/32] [--json -]
+  [--spec-sha256 HEX] [--report-bound] [--extra-shape 63/32] \
+  [--trace DIR] [--cpu-ref PATH [--cpu-ref-symbol SYM]] \
+  [--dual-ad] [--fp-cert FILE] [--json -]
 ```
 
 Lean-decided verification oracle for AI kernel auto-optimization loops (CLI and `airlean.checks.opt.verify_opt`):
 
 1. **Tier 0 (Compile, provenance & Lean static lint)**: hashes baseline, candidate, AIR, and effective `.spec` artifacts (failing closed with `spec_digest_mismatch` before Tiers 1–3 when `--spec-sha256` or `AIRLEAN_OPT_SPEC_SHA256` does not match), compiles both kernels, and runs `verdictcheck` `opt_lint` (`PrecisionLint`, `BarrierLint`, `ShiftAlignCheck`, `FeatureCheck`) on the candidate AIR.
 2. **Tier 1 (Stage B safety)**: runs Lean `leaneval` across user, edge, and random fills (with non-zero sentinel prefills on writable outputs to catch no-op/skipped-tail shortcuts) plus any `--extra-shape` tail grids to catch OOB accesses, data races, barrier divergence, uninitialized reads, and UB.
-3. **Tier 2 (Concrete differential)**: compares baseline vs candidate output bytes in Lean `leaneval` to fail fast on semantic drift before invoking SAT (with optional `--report-bound` diagnostic tightest observed float error bound, explicitly marked `proved: false`).
-4. **Tier 3 (Formal equivalence proof)**: auto-generates a `.spec` from the AIR buffer metadata (or uses `--spec`) and proves equivalence with Lean `proveCheck --equiv`.
+3. **Tier 2 (Concrete differential & optional oracles)**: compares baseline vs candidate output bytes in Lean `leaneval` to fail fast on semantic drift before invoking SAT (with optional `--report-bound` diagnostic tightest observed float error bound, explicitly marked `proved: false`). Optional Wave 2–3 extensions decided via `airlean-bin wavecheck`:
+   - `--trace DIR`: validates candidate harness traces via `OptTraceGate` (`opt_trace_gate`), rejecting unawaited command buffers, phantom kernels, stale runs, or receipt mismatches.
+   - `--cpu-ref PATH [--cpu-ref-symbol SYM]`: runs a sandboxed C/C++/Swift/Rust executable or `.dylib` reference oracle and checks differential agreement via `CpuRefGate` (`cpu_ref_gate`).
+   - `--dual-ad`: checks forward-mode symbolic AD adjoint consistency via `DualAd` (`dual_ad`).
+4. **Tier 3 (Formal equivalence proof & structured repair hints)**: auto-generates a `.spec` from the AIR buffer metadata (or uses `--spec`) and proves equivalence with Lean `proveCheck --equiv` (`--equiv-tier bounded-error` accepts an explicit `--fp-cert FILE` or auto-extracts an FP error certificate via `wavecheck fp_extract`). Rejected runs automatically attach structured `repair_hints` computed by `Verdict/RepairHint.lean` (`wavecheck repair_hint`).
 
 Lean (`AIRLean.Verdict.OptGate`, `verdictcheck` `opt_gate`) decides the final verdict, `assurance_badge` (`[OK]` / `[SCOPED]` / `[WARN]` / `[TAINTED]` / `[FAIL]`), `tainted`, `disclosed_gaps`, `assumptions`, and exit code: `0` (`accept`), `1` (`reject`), or `3` (`unverified`, only in `--mode fast` when no bug was found and formal proof was skipped or returned `unknown`).
+
+### `airlean metallib-audit`
+
+```bash
+airlean metallib-audit FILE.metallib [-k/--kernel REGEX] [--kind KIND] [--no-lints] [--json [FILE]]
+```
+
+Runs a whole-archive audit of a compiled `.metallib` across all 9 Metal shader kinds (`vertex`,
+`fragment`, `kernel`, `unspecialized`, `visible`, `stitchable`, `intersection`, `mesh`, `object`)
+via `airlean-bin wavecheck` (`metallib_audit`): validates `MTLB` container structure and per-function
+`HASH` integrity, lifts bitcode (`IR/BitcodeLift.lean`), and (unless `--no-lints` is passed) runs
+static AIR lints (`Lint`, `MslUbLint`, `TileMaskLint`, `FrontierLint`). Repeat `--kind` to restrict
+shader kinds or pass `-k/--kernel REGEX` to filter function names. Emits `findings-v1` JSON with
+`--json`; exits `1` on fail-on findings, `0` otherwise (`2`/`4` on usage/tool errors).
+
+### `airlean hw-litmus`
+
+```bash
+airlean hw-litmus [--from-histogram FILE] [--profile SLUG] \
+  [--iterations N] [--runs N] [--kinds MP,SB,LB,IRIW,CoRR,WRC,RWC] \
+  [--scopes threadgroup,device] [--orders relaxed,acq_rel,seq_cst] \
+  [--fences none,tg_barrier,device_barrier] [--no-cache-thrash] [--json [FILE]]
+```
+
+Generates MSL weak-memory litmus kernels (`MP`, `SB`, `LB`, `IRIW`, `CoRR`, `WRC`, `RWC`) directly
+from Lean (`Model/Litmus.lean` via `wavecheck litmus_kernel`), runs them on Apple Silicon Metal
+across `--runs` independent dispatches of `--iterations` trials (default `3` × `4096`) — or
+evaluates saved JSON histograms offline with `--from-histogram FILE` — and decides MSL specification
+violations vs `HwProfiles` hardware drift via `Verdict/LitmusGate.lean` (`wavecheck litmus_gate`).
+Exits `1` if any `CONFIRMED` violation or profile drift is detected, `0` otherwise.
+
+### `airlean verify-det`
+
+```bash
+airlean verify-det FILE.ll [--mode strict|bounded] [--json [FILE]]
+```
+
+Verifies kernel determinism via `Prove/DeterminismCert.lean` (`wavecheck determinism_cert`) on an
+AIR `.ll` file (or `.metal` source / JSON determinism spec): `--mode strict` (default) requires
+bit-exact data-race-free execution and rejects float atomics; `--mode bounded` checks bounded-drift
+float-atomic specs. Exits `0` (`certified`), `1` (`refuted`), or `3` (unverified/unknown).
+
+### `airlean webgpu-gate`
+
+```bash
+airlean webgpu-gate FILE.ll [--json [FILE]]
+```
+
+Runs the WebGPU / Vulkan (Naga/Tint) translated-AIR admission gate via `airlean-bin wavecheck`
+(`GuardAudit`, `RobustnessCert`, `ExecBudget`, `SpinDeadlock`; `IR/Parse.lean` accepts Naga/Tint
+empty `asm sideeffect "", ""()` calls). Checks bounds-guard completeness, robustness certificates,
+step budgets, and spin-deadlock freedom on a `.ll`, `.metal`, or JSON admission request. Exits `0`
+(`ADMITTED`) or `1` (`REJECTED`).
+
+### `airlean const-time`
+
+```bash
+airlean const-time FILE.ll [--secret-buf NAME] [--json [FILE]]
+```
+
+Checks constant-time secret non-interference via `Taint/ConstTimeCheck.lean` (`wavecheck const_time`):
+scans `.ll`/`.metal` inputs for static secret-taint leads (`SUSPECT`, exit `3`), or verifies JSON
+two-run relational witnesses for branch leaks, address leaks, and select regressions (`DEFINITE`,
+exit `1`; clean exits `0`). Repeat `--secret-buf` to name secret buffers by name or index.
+
+### `airlean air-reduce`
+
+```bash
+airlean air-reduce FILE.ll --target-line N [-o/--out OUT.ll] [--function NAME] [--json [FILE]]
+```
+
+Minimizes an AIR `.ll` file around 1-based instruction line `N` via Lean `IR/Reduce.lean`
+(`wavecheck air_reduce`: backward slicing, branch simplification, and dead-code elimination while
+preserving CFG well-formedness). Writes the reduced IR to stdout or `-o/--out OUT.ll` and optional
+JSON stats with `--json`; exits `0` on success.
+
+### `airlean check-batch-invariant`
+
+```bash
+airlean check-batch-invariant B1.jsonl BK.jsonl [--batch-size K] [--json [FILE]]
+```
+
+Compares two recordings (`B=1` vs `B=K`, default `--batch-size 4`) via `Prove/BatchInv.lean`
+(`wavecheck batch_inv`) to detect batch-size-dependent dispatch switches (PSO switch, threadgroup
+size change, or non-linear grid scaling). Exits `1` when a switch is detected, `0` otherwise.
 
 ### `airlean setup`
 
@@ -887,7 +986,7 @@ use, so apart from `--lean` in a checkout, `setup` is needed only for the extras
 
 | Option | Meaning |
 |---|---|
-| `--lean` | `lake build` in `lean/`: the proofs and `airlean-bin` (with shims for the 12 Lean tools `airlean doctor` lists in `airlean.lean.exe.EXES`), which decide the verdicts, the coverage block and the inter-dispatch, NaN, Metal API and symbolic findings, and run `airlean verify` (`airlean-check`) and `airlean prove` (`proveCheck`). Needs elan and the source repository (no Mathlib). In an installed package it only checks the wheel's Lean binary |
+| `--lean` | `lake build` in `lean/`: the proofs and `airlean-bin` (with shims for the 13 Lean runtime tools `airlean doctor` lists in `airlean.lean.exe.EXES`, including `wavecheck`), which decide verdicts, coverage, inter-dispatch/NaN/Metal API/symbolic findings, Wave 1–9 checks, `airlean verify` (`airlean-check`), and `airlean prove` (`proveCheck`). Needs elan and the source repository (no Mathlib). In an installed package it only checks the wheel's Lean binary |
 | `--mlx-air VERSION` | Fetch MLX's kernel sources at `VERSION` (`0.32.4`, ...) or `head` (blobless sparse clone in `corpus/mlx` of the checkout, or `$AIRLEAN_CORPUS`: only `mlx/backend/metal/kernels` and `python/tests`) and compile every kernel to textual AIR in `out/cache/air/mlx-<VERSION>/ll` with MLX's own compiler flags. Repeatable. Needed for `airlean dev regress --fixed-air`, `airlean dev upstream-check` and the `corpus` tests. Such an AIR index is used for a kernel only when it was built for the version of the package that installed the recorded library |
 | `--python PY` | Also check another interpreter (e.g. a venv with a different library version) |
 | `--rebuild` | Rebuild the recorder dylib |
@@ -923,7 +1022,7 @@ for machine-readable output ([schema/doctor-v1.json](schema/doctor-v1.json); def
 | GPU | There is no Metal device, PyObjC's Metal bindings do not load, or the GPU is not of an Apple family. Prints the GPU and its family (`Apple9` for M4) |
 | tested build | Warns when `(GPU family, macOS major.minor, OS build, chip)` is not in `airlean.tools.doctor.TESTED` ([compat.md](compat.md)): the measured GPU behaviour its rules rely on ([apple-gpu.md](apple-gpu.md)) may differ. `airlean check` prints the same warning as one line on stderr |
 | recorder build | The recorder dylib cannot be built from `airlean/record/interpose.m` |
-| Lean deciders | Lists the 12 Lean tools AIRLean runs (`Lean deciders: 12 of 12 built and current (sources sha256:...)`); fails for each one that is not built or is stale. Fix: `airlean setup --lean`; in an installed package, reinstall the macOS arm64 wheel |
+| Lean deciders | Lists the 13 Lean tools in `airlean.lean.exe.EXES` (`Lean deciders: 13 of 13 built and current (sources sha256:...)`, including `wavecheck`); fails for each one that is not built or is stale. Fix: `airlean setup --lean`; in an installed package, reinstall the macOS arm64 wheel |
 | CaDiCaL (SAT solver) | Warns if no `cadical` binary is found (wheel bundle, `elan which cadical`, or `PATH`); needed for `prove`, `--symbolic`, and `overflow` |
 | untrusted sandbox | Warns if `/usr/bin/sandbox-exec` is missing or fails (needed for `analyze --untrusted`) |
 | `--probes` | The [per-run canaries](#per-run-canaries) run now: GPU validation checks 4 kernels (in-bounds twin, device OOB write/read, threadgroup OOB write), the Stage B evaluator canary checks `canary_oob` (`DEFINITE` `oob-write`) and `canary_inb` (no findings) via `leaneval`, the ordering checker must report a planted race, and in source checkouts on Metal 4.1 a packed FP8 numeric sanity probe runs. A few seconds |
@@ -1617,9 +1716,15 @@ code is computed in one place, `airlean/errors.py`.
 | `airlean selftest` | `0`, `1`, `2`, `4` | `0` when all self-test cases match; `1` when a verdict differs; `2`/`4` on usage/tool error |
 | `airlean prove` | `0`, `1`, `2`, `3`, `4` | `0` on `PROVED`; `1` on `REFUTED`; `3` on `UNKNOWN` / resource limit; `2`/`4` on usage/tool error |
 | `airlean verify-opt` | `0`, `1`, `2`, `3`, `4` | `0` on `accept`; `1` on `reject`; `3` on `unverified` (`--mode fast`); `2`/`4` on usage/tool error |
+| `airlean metallib-audit` | `0`, `1`, `2`, `4` | `0` clean; `1` on fail-on findings or integrity issues; `2`/`4` on usage/tool error |
+| `airlean hw-litmus` | `0`, `1`, `2`, `4` | `0` consistent with MSL and profile; `1` on `CONFIRMED` MSL violation or `HwProfiles` drift; `2`/`4` on usage/tool error |
+| `airlean verify-det` | `0`, `1`, `2`, `3`, `4` | `0` `certified`; `1` `refuted`; `3` unverified/unknown; `2`/`4` on usage/tool error |
+| `airlean webgpu-gate` | `0`, `1`, `2`, `4` | `0` `ADMITTED`; `1` `REJECTED`; `2`/`4` on usage/tool error |
+| `airlean const-time` | `0`, `1`, `2`, `3`, `4` | `0` clean; `1` on `DEFINITE` two-run secret leak; `3` on `SUSPECT` static taint leads; `2`/`4` on usage/tool error |
+| `airlean check-batch-invariant` | `0`, `1`, `2`, `4` | `0` batch-invariant; `1` dispatch/PSO/TG/grid switch detected; `2`/`4` on usage/tool error |
 | `airlean rec validate` | `0`, `2`, `3`, `4` | `0` valid; `3` incomplete (gaps/missing exit lines); `4` corrupt; `2` usage error |
 | `airlean nan-origin` | `0`, `2`, `3`, `4` | `0` whatever was found (a lead, not a finding); `3` if the recorded program failed; `2`/`4` on usage/tool error |
-| `airlean init`, `env`, `osv export`, `rec info\|rotate\|pack\|unpack`, `report`, `explain`, `export`, `report-fp`, `perf`, `diagnose`, `clean`, `completion` | `0`, `2`, `4` | `0` on success (`perf`/`diagnose` are non-tiered and never exit 1); `2` usage error; `4` tool error |
+| `airlean init`, `air-reduce`, `env`, `osv export`, `rec info\|rotate\|pack\|unpack`, `report`, `explain`, `export`, `report-fp`, `perf`, `diagnose`, `clean`, `completion` | `0`, `2`, `4` | `0` on success (`perf`/`diagnose` are non-tiered and never exit 1); `2` usage error; `4` tool error |
 
 Note on code `3` for coverage and Action GPU gates: `airlean diff --fail-on-coverage-drop` exits `3`
 (mirroring `--require-coverage`) because dropped exact coverage means the new run cannot be trusted

@@ -27,7 +27,7 @@ Contents:
 - [Building](#building)
 - [What Lean decides](#what-lean-decides): [Deciders and what each rests on](#deciders-and-what-each-rests-on), [SUSPECT by design](#suspect-by-design), [Tool failures](#tool-failures-exit-4), [How the deciders are tested](#how-the-deciders-are-tested)
 - [Trust base](#trust-base)
-- [Theorems](#theorems): [Concurrency and scheduling](#concurrency-and-scheduling), [Evaluator semantics](#evaluator-semantics-integers-floats-memory-parser), [Taint monitor and stage B finder](#taint-monitor-and-stage-b-finder), [Witness replay](#witness-replay), [Verdict rules](#verdict-rules), [Inter-dispatch ordering and the Metal API](#inter-dispatch-ordering-and-the-metal-api), [Numerics](#numerics-error-bounds-fuzz-nan-and-precision), [32-bit index overflow](#32-bit-index-overflow), [Bit-vector validity and prove mode](#bit-vector-validity-and-prove-mode), [Coverage](#coverage)
+- [Theorems](#theorems): [Concurrency and scheduling](#concurrency-and-scheduling), [Evaluator semantics](#evaluator-semantics-integers-floats-memory-parser), [Taint monitor and stage B finder](#taint-monitor-and-stage-b-finder), [Witness replay](#witness-replay), [Verdict rules](#verdict-rules), [Inter-dispatch ordering and the Metal API](#inter-dispatch-ordering-and-the-metal-api), [Numerics](#numerics-error-bounds-fuzz-nan-and-precision), [32-bit index overflow](#32-bit-index-overflow), [Bit-vector validity and prove mode](#bit-vector-validity-and-prove-mode), [Coverage](#coverage), [Generalized Metal, Wave 1–9 checkers, and hardware litmus](#generalized-metal-wave-19-checkers-and-hardware-litmus)
 - [Conditions the stage B run must meet](#conditions-the-stage-b-run-must-meet)
 - [Assumptions and gaps](#assumptions-and-gaps)
 - [Per-finding trust records](#per-finding-trust-records), [Not done](#not-done), [Axioms](#axioms), and [Support modules](#support-modules)
@@ -35,33 +35,58 @@ Contents:
 ## Building
 
 ```bash
-airlean setup --lean            # lake build in lean/: the proofs and airlean-bin (12 runtime subcommands)
-airlean doctor                  # whether airlean-bin and its shims are built and current
-cd lean && lake build airlean-test   # test-only helpers and boundsgen
+airlean setup --lean                              # lake build in lean/: AIRLean proofs + airlean-bin
+airlean doctor                                    # whether all 13 airlean.lean.exe.EXES deciders are built and current
+cd lean && lake build airlean-test                # 13 test-only helpers, boundsgen, and native-suite
+cd lean && lake exe airlean-test native-suite     # 20 compiled native Lean test suites (~0.2 s CPU)
 ```
 
-`lean/` is a Lake project on Lean 4.34.1 (~205k lines across 268 files under `lean/AIRLean/`,
-~213k lines across 296 `.lean` files total; a cold `lake build` takes several minutes on Apple
-Silicon and uses ~1.4 GB in `lean/.lake`) with no dependency beyond Lean core (no Mathlib).
+`lean/` is a Lake project on Lean 4.34.1 (`408` files under `lean/AIRLean/`, `441` `.lean` files
+total, `~292k` lines; a cold `lake build` takes several minutes on Apple Silicon and uses ~1.5 GB
+in `lean/.lake`) with no dependency beyond Lean core (no Mathlib).
 `lean/lakefile.toml` defines **2 multicall `[[lean_exe]]` binaries** (listed in
 [lean/README.md](../lean/README.md)):
 
 - **`airlean-bin`** (the lakefile's `defaultTargets`, built by `airlean setup --lean` and
-  `lake build`, dispatching **12 runtime subcommands** in `airlean.lean.exe.EXES` via POSIX shims):
-  - **8 verdict-sealing subcommands** (write `AIRLEAN_SEAL_LOG` records verified by
-    `verdictcheck`): `verdictcheck`, `airlean-check`, `hazardcheck`, `apicheck`,
-    `symbcheck`, `fuzzcheck`, `overflowcheck`, and `leaneval` (`--symb`);
-  - **4 non-sealing evaluator / prover / checker subcommands** (coverage counting, lead-only
-    checks, taint monitoring, or standalone `airlean prove`): `coveragecheck`, `nancheck`,
-    `monitorcheck`, and `proveCheck`.
-- **`airlean-test`** (outside `defaultTargets`, not shipped in wheels, dispatching **12 test-only
+  `lake build`, dispatching **15 compiled subcommands**):
+  - **13 runtime deciders in `airlean.lean.exe.EXES`** (exposed via POSIX shims and checked by
+    `airlean doctor`):
+    - **8 verdict-sealing subcommands** (write `AIRLEAN_SEAL_LOG` records verified by
+      `verdictcheck`): `verdictcheck`, `airlean-check`, `hazardcheck`, `apicheck`,
+      `symbcheck`, `fuzzcheck`, `overflowcheck`, and `leaneval` (`--symb`);
+    - **5 non-sealing evaluator / prover / RPC subcommands**: `coveragecheck`, `nancheck`,
+      `monitorcheck`, `proveCheck`, and **`wavecheck`** (57 compiled persistent JSON-RPC ops
+      covering all Waves 1–9 at ~0.1 ms warm latency, with zero `lake env lean --stdin` in
+      production);
+  - **2 additional compiled CLI subcommands**: `metallibparse` and **`nativecli`** (`report-lint`,
+    `verify-receipt`, `diff`, `metal-info`, `metallib-audit`, `wavecheck`).
+- **`airlean-test`** (outside `defaultTargets`, not shipped in wheels, dispatching **13 test-only
   and code-generation subcommands**): `accesscheck`, `evaltest`, `memcheck`, `recread`, `intcheck`,
-  `boundsgen`, `airparse`, `grouptest`, `floatcheck`, `shadowcheck`, `symbenum`, and `drtest`.
+  `boundsgen`, `airparse`, `grouptest`, `floatcheck`, `shadowcheck`, `symbenum`, `drtest`, and
+  **`native-suite`** (20 compiled native Lean test suites running in ~0.2 s CPU).
 
-To reproduce the axiom audit counts directly on any checkout, run
-`cd lean && lake env lean AxiomAudit.lean` (currently auditing `1,043` listed theorems and `63,193`
-library constants across the compiled `AIRLean` library; `scripts/lean_forbidden.py lean` checks
-all `296` `.lean` files including `lean/Cmd/`). Note that guard-level lemmas in
+**Build-speed separation (`*Defs` / `*Core` / `*Keys` and proof splits).** Runtime `*Defs`, `*Core`,
+and `*Keys` modules decouple heavy proof modules from `airlean-bin`'s transitive closure — cutting
+theorems pulled into `airlean-bin` by ~50% (`2,765 → 1,390`) and ejecting `FloatProof*`,
+`TaintNIFull`, `CmdOrderFastComplete`, `RelSim`, and `LoopSummary` proofs from the binary build —
+while top compilation stragglers (`ExecSemExt{Pure,Mem,Conv}`, `SimdSem{Base,Reduce,Mma}`,
+`MemShadowSound{Core,Calls,Coll}`) are split for multi-core `lake build`. All OS/Metal FFI for the
+Python-free native CLI lives strictly outside Lean's TCB in the standalone Objective-C host binary
+`lean/ffi/metal_host.m` (`--info`, `--run`, and zero-Python `--record <out-dir> -- <cmd...>`),
+communicating with `nativecli` strictly via `IO.Process` JSON.
+
+To reproduce the audits directly on any checkout, run:
+- `cd lean && lake env lean AxiomAudit.lean` — audits **`1,890` listed theorems and `94,949`
+  library constants** across the compiled `AIRLean` library against only `propext`,
+  `Classical.choice`, and `Quot.sound` (`0` `sorry`, `0` `partial def` under `lean/AIRLean/`;
+  `scripts/lean_forbidden.py lean` scans all `441` `.lean` files including `lean/Cmd/`);
+- `cd lean && lake env lean StatementsAudit.lean` — audits headline theorem `Prop` contracts,
+  `Trust.citedTheorems`, `TrustedClosure`, `Cmd.*`/`AirleanBin` TCB invariants, and the 6 Lean 4
+  codegen-hook `PersistentEnvExtension`s (`exportAttr.ext`, `regularInitAttr.ext`,
+  `builtinInitAttr.ext`, `Compiler.LCNF.passManagerExt`,
+  `Compiler.LCNF.Simp.ConstantFold.folderExt`, `Compiler.LCNF.postponedCompileDeclsExt`).
+
+Note that guard-level lemmas in
 `Verdict/Guards.lean` (such as `violation_rule`, `diffexec_pass`, and `gpu_validation_pass`) are
 rule-restatement theorems proving properties of the Lean guard predicates themselves rather than
 end-to-end hardware soundness.
@@ -74,7 +99,7 @@ multicall binary is current (`airlean.lean.exe.require`); most callers run it th
 `lake build --no-build` says so (lake's content hashes of every module it imports). Each
 subcommand runs as one process per run and answers request after request.
 
-An installed AIRLean (no checkout) runs `airlean-bin` (with its 12 shims and `cadical`) carried by
+An installed AIRLean (no checkout) runs `airlean-bin` (with its shims and `cadical`) carried by
 its macOS arm64 wheel (`scripts/build_wheel.py`), and only when the SHA-256 hashes of the Lean
 sources shipped next to it, of `airlean-bin`, and of `libleanshared.dylib` match what was recorded
 at the build; it never runs lake.
@@ -122,6 +147,7 @@ by proof.
 | NaN origin, precision sites (leads and SUSPECT only) | `airlean/checks/nan.py` (snapshots); the instruction searches in Lean (`leaneval --births`, `--precision`) | `nancheck` | `origin_named`, `birth_impossible`, `site_reported` | none beyond Trust base | the snapshot counts; the Lean evaluator's values (`Nan/Run.lean`, not proved) |
 | The coverage block, `--require-coverage` | `airlean/analyze.py` (`coverage`) | `coveragecheck` | `full_iff`, `accounted`, `below_complete`, `appleReplayed_replayed` | none beyond Trust base | the stage B report of a launch |
 | `airlean prove`: PROVED | `proveCheck` | `proveCheck` | `prove_sound`, `prove_sound_sliced`, `prove_sound_order_indep`, `prove_sound_grid`, `prove_sound_terminates_seq`, `prove_sound_terminates_order`, `prove_sound_terminates_grid`, `run_terminates_all`, `proveEquiv_sound`, `proveEquiv_sound_sliced` | none beyond Trust base | the Lean AIR parser; the spec's elaboration |
+| Wave 1–9 compiled audits, gates & hardware litmus (`metallib-audit`, `hw-litmus`, `verify-det`, `webgpu-gate`, `const-time`, `air-reduce`, `check-batch-invariant`, `--target-profile`, `kernel --abi-schema`, `verify-opt` extensions, graphics/mesh/raytracing/IOSurface/Metal 4/bindless checkers) | `airlean/checks/`, `airlean/hw/litmus.py`, `airlean/lean/wavecheck.py` | `wavecheck` (57 compiled persistent JSON-RPC ops; `nativecli` exposes `report-lint`, `verify-receipt`, `diff`, `metal-info`, `metallib-audit`, `wavecheck`) | per-module soundness theorems in [Generalized Metal, Wave 1–9 checkers, and hardware litmus](#generalized-metal-wave-19-checkers-and-hardware-litmus) | hardware profiles (`Verdict/HwProfiles.lean`), GPU histograms (`hw-litmus`), sandboxed CPU oracle (`--cpu-ref`), recorded traces | `lean/Cmd/WaveCheck.lean` JSON wire codecs, `airlean/record/interpose.m`, and `lean/ffi/metal_host.m` (outside TCB) |
 
 No analysis uses an SMT solver: every SAT answer (stage C, the overflow search, prove mode) comes
 from CaDiCaL with an LRAT proof that Lean's verified checker accepts, or is a model Lean evaluates.
@@ -225,11 +251,13 @@ CaDiCaL are not on the list: a wrong proposal or a wrong SAT answer is rejected 
    (or `libraryPath` is unset), any certificate omitting `bitcode_sha256` falls back to `air_sha256`
    only. For runtime-compiled MSL source, the Metal compiler's source-to-AIR translation (`metal`) is
    likewise trusted.
-4. **The recorder and the macOS/Metal runtime and hardware.** Recordings are captured by
-   `airlean/record/interpose.m` (injected via `DYLD_INSERT_LIBRARIES`), which intercepts Metal
-   API calls, snapshots buffers, and logs ordering events; GPU-observed verdicts (`CONFIRMED`)
-   and hardware-measured tables/assumptions also trust the macOS/Metal driver, shader/API
-   validation layers, and Apple Silicon hardware executing recorded launches and replays.
+4. **The recorder, standalone ObjC host, and the macOS/Metal runtime and hardware.** Recordings are
+   captured by `airlean/record/interpose.m` (injected via `DYLD_INSERT_LIBRARIES`), which intercepts
+   Metal API calls, snapshots buffers, and logs ordering events; the standalone Objective-C host
+   binary `lean/ffi/metal_host.m` (`--info`, `--run`, `--record`) lives strictly outside Lean's TCB
+   and is invoked only over `IO.Process` JSON; GPU-observed verdicts (`CONFIRMED`) and
+   hardware-measured tables/assumptions also trust the macOS/Metal driver, shader/API validation
+   layers, and Apple Silicon hardware executing recorded launches and replays.
 5. **The models.** The theorems say that a decider's rule is sound for a Lean model: of AIR's
    integers (LLVM 14 semantics on `BitVec`), floats (IEEE 754 with Apple's flush and rounding
    rules), memory, a threadgroup's interleavings, Metal's command ordering and API, and the
@@ -267,10 +295,11 @@ CaDiCaL are not on the list: a wrong proposal or a wrong SAT answer is rejected 
 
 ## Theorems
 
-All theorems in the compiled `AIRLean` library (`1,043` listed in `AxiomAudit.lean`, `63,193` library
-constants audited) use only the three standard axioms, and all `296` `.lean` files (including
-`lean/Cmd/`) pass `scripts/lean_forbidden.py` with no `sorry` and no `native_decide`
-([Axioms](#axioms)). Each table row names a file under `lean/AIRLean/` and headline theorems in it.
+All theorems in the compiled `AIRLean` library (`1,890` listed in `AxiomAudit.lean`, `94,949` library
+constants audited) use only the three standard axioms, and all `441` `.lean` files (`408` under
+`lean/AIRLean/`, plus `lean/Cmd/` and top-level drivers) pass `scripts/lean_forbidden.py` with no
+`sorry` and no `native_decide` ([Axioms](#axioms)). Each table row names a file under `lean/AIRLean/`
+and headline theorems in it.
 
 ### Concurrency and scheduling
 
@@ -345,11 +374,10 @@ constants audited) use only the three standard axioms, and all `296` `.lean` fil
 | `Taint/TaintNI.lean` | `ni`, `definite_fault_real` | The interpreter's taint monitor (data taint, may-write taint of tainted branches' regions and of stores through tainted addresses, DEFINITE only with untainted condition and path): a fault it calls DEFINITE is a fault of every run that starts from the same exact bytes and finishes, whatever the generated bytes hold. |
 | `Taint/TaintNI.lean` | `needs_termination` | "Every valuation reaches the fault" is false: another valuation can loop forever before it. |
 | `Taint/TaintNIFull.lean` | `ni` | The same monitor on a small-step CFG semantics with any primitive operations, poison-like values, undetermined results (an oracle) and byte memory: a fault it calls DEFINITE ends every terminating run from a state that agrees on the exact registers and bytes, or that run faults earlier. |
-| `Sem/Rules.lean` | `tierOf_definite`, `oobTier_definite`, `divTier_definite`, `divOverflowTier_definite`, `unreachableTier_definite`, `badUseTier_definite`, `badUseTier_raise`, `badUseTier_garbage_branch`, `branch_enters` | Each verdict rule of the executable monitor says DEFINITE only with an untainted path and exact shadows (for a poison-like use: an untainted poison-like value), the condition under which `TaintNIFull.mstep` flags a fault DEFINITE. |
-| `Sem/Rules.lean` | `ni_join`, `mulSh_exact`, `freeze_exact` | The level monitor (`joinView`: exact when the operands are and the result is determined) meets `TaintNIFull`'s obligations for every semantics; approximate operations are their own non-exact class. |
-| `Sem/Monitor.lean` | `accessTier_definite`, `divTier'_definite`, `badUse_sound`, `finding_definite_holds` | Every finding the monitor run alongside the evaluator reports carries the path and shadows its tier was decided from, and a DEFINITE one holds `Basis.Holds`: an untainted path and an exact deciding shadow (the `Rules` conditions). |
-| `Sem/Monitor.lean` | `scalarSh_exact`, `scalarSh_refines_join`, `writeSh_high` | A scalar result shadow is exact only when its operands are and the operation is not approximate, so then `joinMon`'s level is exact too (the monitor is at least as tainted as `Rules.ni_join`'s view); every write under a tainted path is raised. |
-| `Sem/Monitor.lean` | `lvlCode_join`, `codeLvl_lvlCode` | The finder's fast path codes a shadow level as a byte: the join of two levels is the bitwise or of their codes, and decoding gives the level back. |
+| `Sem/RulesDefs.lean` | `tierOf_definite`, `oobTier_definite`, `divTier_definite`, `divOverflowTier_definite`, `unreachableTier_definite`, `badUseTier_definite`, `badUseTier_raise`, `badUseTier_garbage_branch`, `branch_enters`, `mulSh_exact`, `freeze_exact` | Each verdict rule of the executable monitor says DEFINITE only with an untainted path and exact shadows (for a poison-like use: an untainted poison-like value), the condition under which `TaintNIFull.mstep` flags a fault DEFINITE. |
+| `Sem/Rules.lean` | `ni_join` | The level monitor (`joinView`: exact when the operands are and the result is determined) meets `TaintNIFull`'s obligations for every semantics; approximate operations are their own non-exact class. |
+| `Sem/MonitorCore.lean` | `accessTier_definite`, `badUse_sound`, `finding_definite_holds`, `scalarSh_exact`, `writeSh_high`, `lvlCode_join`, `codeLvl_lvlCode` | Every finding the monitor run alongside the evaluator reports carries the path and shadows its tier was decided from, and a DEFINITE one holds `Basis.Holds`: an untainted path and an exact deciding shadow (the `Rules` conditions); every write under a tainted path is raised; the finder's fast path codes a shadow level as a byte whose join is bitwise or and decodes back cleanly. |
+| `Sem/Monitor.lean` | `divTier'_definite`, `scalarSh_refines_join` | Division-tier definiteness and refinement of scalar shadows to `joinMon`'s view (`Rules.ni_join`). |
 | `Sem/Finder.lean`, `Sem/FinderUnbound.lean` | `unboundFnd_definite`, `null_access_definite` | The stage B finder's access through null stays DEFINITE only when the null cannot be a buffer argument the launch never binds (`mayBeUnbound`: its address roots are known, in the kernel, and none is such an argument); a null from `setBuffer:nil` or a constant may be. Such a DEFINITE access faults `nullDeref` in the replay's memory and rests on the monitor's basis. |
 | `Sem/MonitorAddr.lean` | `gaSubst_ptr`, `comb_clean`, `matAddrSh_clean`, `unknownLvl_inexact` | The taint monitor moves a raw GPU address only into the recorded range that holds it, at the address minus the range's start; a `simdgroup_matrix` element address is untainted only when the pointer, origin and stride all are; a value not computed is never exact. |
 | `Sem/MonitorSound.lean` | `mstep_o`, `mfast_o`, `mslow_o` | A monitored step's evaluator outcome is `Eval.step`'s with the unit hook: the fault a finding reports happened in the concrete evaluator for the run's inputs. |
@@ -358,8 +386,9 @@ constants audited) use only the three standard axioms, and all `296` `.lean` fil
 | `Sem/FinderBridgeSound.lean` | `byteTainted_load_inexact`, `taintRange_cover`, `taintWhole_cover`, `taintEverything_cover`, `taintRoots_cover`, `taintDescs_cover`, `regionWrites_covers_targets`, `regionWrites_covers_store`, `regionWrites_covers_defined_call`, `mstep_findings_prefix`, `mrun_sim_eval`, `mrun_findings_sound` | Monotone tainting, may-write table coverage, and multi-step `mstep` induction bridges for `Sem/Monitor.lean`: `taintRange`, `taintWhole`, `taintEverything`, `taintRoots`, and `taintDescs` preserve `TaintMono`, mark every target byte generated/approximate (failing closed via `taintEverything` on unknown pointers or non-pointer/non-exact roots), and force any overlapping flat load to `bitsExact = false` (`byteTainted_load_inexact`); `FnInfo.regionWrites` covers every `writeTargets` entry of every instruction in every block of a branch region (`regionWrites_covers_targets`, including every `.store` and every defined/indirect call emitting `ptr = none`); and multi-step `mrun` preserves prior findings as a prefix, simulates `Eval.run` step-for-step unless a function lacks a CFG (`mrun_sim_eval`), and guarantees `Basis.Holds ∧ BitsHolds` on every emitted DEFINITE finding (`mrun_findings_sound`). |
 | `Sem/ShadowSound.lean` | `shd_clean_bitsExact`, `shd_summary_bitsExact`, `shd_map_not_bitsExact`, `shd_raise_not_bitsExact`, `shd_approx_not_bitsExact`, `shd_join_bitsExact`, `markNew_bitsExact`, `opSh_bitsExact`, `freezeSh_bitsExact`, `opndCode_lt4`, `fastLvl_spec` | Total vector and aggregate shadow operations preserve `allBitsExact` / never produce exact bits from inexact inputs (`Shd.join`, `markNew`, `opSh`, `freezeSh`, `Shd.map`, `Shd.raise`, `Shd.approx`); whenever `mfast` fires, the path is clean, every operand is a clean scalar, and `codeLvl (fastLvl ...)` equals the exact `Lvl.join` of operand levels. |
 | `Sem/ShadowSound.lean` | `selectSh_agree`, `extractElementSh_agree`, `insertElementSh_agree`, `shuffleSh_agree`, `extractValueSh_agree`, `insertValueSh_agree` | Lane-wise relational soundness (`ShdAgree`) of vector and aggregate shadow operations against concrete `Eval` values, covering scalar and vector `select`, `extractelement`, `insertelement`, `shufflevector`, `extractvalue`, and `insertvalue` (for matching-shape/size operands, `ValidCond` on `select`, and scalar elements on `insertelement`). |
-| `Sem/MemShadowSound.lean` | `byteAt_fillBytes`, `byteAt_setBytes`, `scanBytes_spec`, `pagedScan_spec`, `pagedSet_spec`, `memSh_store_byte`, `memSh_load_bitsExact`, `memSh_exactIn_iff`, `memSh_taint_inexact`, `memSh_store_load_bitsExact` | Exact byte-array and paged-buffer specifications for `MemSh` in flat mode (`ov = none`): stored bytes read back with their exact tag; `MemSh.exactIn` is exact iff every byte in range is initialized with no bad/stale/gen/apx flag; when `MemSh.load` returns exact bits, every loaded byte has no `fGen`/`fApx` flag (and when `fBad` is clear, is initialized and not stale); and `MemSh.taint` makes every byte in range inexact. |
-| `Sem/MemShadowSound.lean` | `leafFast_eq_load`, `loadSh_bitsExact`, `storeSh_sound`, `callWrites_sound`, `collShs_reduce_bitsExact`, `collShs_scan_bitsExact`, `collShs_mma_bitsExact` | Typed memory shadow soundness on flat memory maps (`ov = none`): `loadSh` / `leafFast`; `storeSh_sound` proves `MemSh.Flat` and backing-size preservation, outside-leaf framing (`lt.HasLeaf`), and single-`storeLeaf` collapse for a uniform shadow `.one x` without partial-init byte masks on a tiled tree (not non-uniform shadows, partial-init masks, or overlay mode); `callWrites_sound` proves `TaintedDiff` (modified bytes marked `fGen \|\|\| fApx`) when `pa.high = true` or `isSincos name = true` (not clean-path exact-value transfer for `memset`/`memcpy`/`frexp`); and `CollSh` soundness for SIMD-group reductions, scans, and `simdgroup_matrix` multiply-accumulate. |
+| `Sem/MemShadowSoundCore.lean` | `byteAt_fillBytes`, `byteAt_setBytes`, `scanBytes_spec`, `pagedScan_spec`, `pagedSet_spec`, `memSh_store_byte`, `memSh_load_bitsExact`, `memSh_exactIn_iff`, `memSh_taint_inexact`, `memSh_store_load_bitsExact`, `leafFast_eq_load`, `loadSh_bitsExact`, `storeSh_sound` | Exact byte-array, paged-buffer, and typed load/store specifications for `MemSh` in flat mode (`ov = none`, re-exported by `Sem/MemShadowSound.lean`): stored bytes read back with their exact tag; `MemSh.exactIn` is exact iff every byte in range is initialized with no bad/stale/gen/apx flag; `MemSh.load` / `loadSh` / `leafFast`; `MemSh.taint` makes every byte in range inexact; and `storeSh_sound` proves `MemSh.Flat`, backing-size preservation, outside-leaf framing (`lt.HasLeaf`), and single-`storeLeaf` collapse for a uniform shadow `.one x`. |
+| `Sem/MemShadowSoundCalls.lean` | `callWrites_sound` | `callWrites_sound` (re-exported by `Sem/MemShadowSound.lean`) proves `TaintedDiff` (modified bytes marked `fGen \|\|\| fApx`) when `pa.high = true` or `isSincos name = true` (not clean-path exact-value transfer for `memset`/`memcpy`/`frexp`). |
+| `Sem/MemShadowSoundColl.lean` | `collShs_reduce_bitsExact`, `collShs_scan_bitsExact`, `collShs_mma_bitsExact` | `CollSh` soundness (re-exported by `Sem/MemShadowSound.lean`) for SIMD-group reductions, scans, and `simdgroup_matrix` multiply-accumulate. |
 | `Sem/MemShadowOverlaySound.lean` | `ovScan_spec`, `ovSetRange_spec`, `size_ovFlatten`, `byteAt_ovFlatten`, `memSh_flatten_flat`, `memSh_ov_byte_eq_flatten`, `memSh_ov_load_eq_flat`, `memSh_ov_exactIn_eq_flat`, `memSh_ov_leafFast_eq_flat`, `memSh_ov_loadSh_eq_flat`, `memSh_ov_setRange`, `memSh_ov_store_byte`, `memSh_ov_load_bitsExact`, `memSh_ov_exactIn_iff`, `memSh_ov_taint_inexact`, `memSh_ov_store_load_bitsExact`, `memSh_ov_leafFast_eq_load`, `memSh_ov_loadSh_bitsExact`, `materializeOverlay_spec`, `hzRec_log_spec`, `hzRec_log_replay_equiv`, `replayHzLog_valid_mono`, `replayHzLog_sets`, `replayHzLog_exact_bit`, `access_hzLog` | Soundness of `MemSh` in parallel-TG overlay mode (`ov = some _`) and access-set log mode (`log = some _`): proves `ShOverlay` page scanning/writing (`ovScan_spec`, `ovSetRange_spec`), exact equivalence of overlay-mode `MemSh` reads (`load`, `exactIn`, `leafFast`, `loadSh`) to the flattened `MemSh` (`ovFlatten`), lifted `MemSh` store/load/taint/exactness theorems (`memSh_ov_*`), exact semantics of `EvalDriver.commitPar`'s shadow merge (`materializeOverlay_spec`), and exact replay equivalence of parallel-TG `Run.hzRec` / `Run.access` logging (`log = some _`) with direct-mode `Hz` updates (`hzRec_log_replay_equiv`, `replayHzLog_valid_mono`, `replayHzLog_sets`, `replayHzLog_exact_bit`, `access_hzLog`). |
 | `Sem/EvalModel.lean` | `evalSem_ok`, `regions_ok`, `rootsOKB_iff`, `eval_step_sim`, `eval_run_reach`, `eval_ni_bits`, `eval_ni_concrete` | Builds a total `TaintNIFull.Sem` instance (`evalSem`) directly from `Sem/Eval.lean` and `Sem/Concrete.lean` with proven byte encoding length, pointer provenance (`evalSem_ok`), exact divisor/overflow fault dependencies (`evalDeps`), CFG region closure (`regions_ok`), and decidable root-table checking (`rootsOKB_iff`); proves single-step and multi-step simulation of the single-function, private-memory evaluator fragment (`eval_step_sim`, `eval_run_reach`) and end-to-end `bitsMon` concrete noninterference (`eval_ni_bits`, `eval_ni_concrete`, under `StepOK`/`RunOK`, `ProgSim`, fixed private layout `pm0`, and `RootInv`/`SimCfg`/`rootsOKB`). |
 | `Sem/FinderSound.lean` | `accessFnd_definite`, `nullFnd_definite`, `misFnd_definite`, `conv_definite`, `rawAcc_suspect`, `texFnd_oob_suspect`, `texFnd_race_definite` | The findings the stage B finder makes outside the monitor (shared, null, misaligned and texture accesses, unmapped raw addresses, the monitor's findings converted) are DEFINITE only on the monitor's basis (a racing read's use: on an untainted path, the race being the replay's; a texture race only when `exact = true` with rule `"race-texture"`), and never for an unmapped raw address or a texture out of range; an access through null faults in the replay's memory. |
@@ -533,7 +562,8 @@ constants audited) use only the three standard axioms, and all `296` `.lean` fil
 | `Prove/GroupLink.lean` | `Steps.trans`, `footprint_of_halt`, `load_run`, `store_run`, `next_step`, `next_load`, `next_store`, `next_barrier`, `next_done`, `go_lifetime`, `go_mem_zero`, `go_memset`, `go_memcpy_ss`, `go_memcpy_ps`, `go_memcpy_sp`, `go_coll_barrier`, `go_coll_simd`, `go_matLoad`, `go_matStore`, `answer_ok`, `dec_int`, `enc_int`, `dec_flt`, `enc_flt` | The interpreter's threads in the threadgroup model: solo runs with footprints, a load or store as its byte steps, `GroupEval.next` one evaluator step at a time (including `llvm.lifetime.*` on shared pointers via `go_lifetime`, zero-length `memset`/`memcpy`/`memmove` via `go_mem_zero`, shared/mixed `memset`/`memcpy`/`memmove`, `simdgroup_barrier` / SIMD-group collectives via `go_coll_barrier` and `go_coll_simd`, and `simdgroup_matrix_8x8` loads/stores via `go_matLoad` and `go_matStore`), the codec on scalars as little-endian numbers. |
 | `Prove/PrivSem.lean` | `priv_alloc_ok`, `priv_free_fold_ok`, `priv_lifetime_ok`, `ptrAddr_ok`, `pcmp_of_toAddr`, `priv_load_int`, `priv_load_flt`, `priv_store_int`, `priv_store_flt`, `priv_memset_ok`, `priv_memcpy_ok`, `priv_loadBytes_ok`, `priv_storeBytes_ok` | Thread-private `alloca` memory (`SPriv` vs `Concrete.Priv`): allocation, frame cleanup on return, private `llvm.lifetime.{start,end}` (for non-negative offset on `lifetime.start`, using `startLife` in-range and `setLive` otherwise), pointer address comparison (`ptrAddr`/`Concrete.pcmp`), scalar private loads/stores, private `memset`/`memcpy`, and byte-array encoding/decoding across private and shared memory. |
 | `Prove/CodecSem.lean` | `codecSize_ok`, `decodeBytes_ok_codec`, `encodeBytes_ok_codec` | Composite vector (`<N x T>`, including packed `<N x i1>`) and aggregate (struct/array) byte encoding and decoding in `Prove/Codec.lean` match `Sem.Layout.decode` and `Sem.Layout.encode` (`Concrete.codec`). |
-| `Prove/SimdSem.lean` | `symCombine_ok`, `symCombine_sync`, `symMmaAll_ok` | Symbolic SIMD-group and quad-group collectives (`Prove/Simd.lean`: `simdgroup_barrier`, integer/float/vector reductions and prefix scans, votes/ballot/active-threads mask, `is_first`, broadcasts, shuffles, rotates, fill ops, and `simdgroup_matrix_8x8` multiply-accumulate `symMmaAll`) match `Sem.Group.collAll` (`Sem/Combine.lean`) on every active lane with `inactive = false` and `approx = false`. |
+| `Prove/SimdSem.lean` | `symCombine_ok`, `symCombine_sync` | Symbolic SIMD-group and quad-group collectives (`Prove/Simd.lean`, split across `SimdSemBase`/`SimdSemReduce`/`SimdSemMma`: `simdgroup_barrier`, integer/float/vector reductions and prefix scans, votes/ballot/active-threads mask, `is_first`, broadcasts, shuffles, rotates, fill ops) match `Sem.Group.collAll` (`Sem/Combine.lean`) on every active lane with `inactive = false` and `approx = false`. |
+| `Prove/SimdSemMma.lean` | `symMmaAll_ok` | Symbolic `simdgroup_matrix_8x8` multiply-accumulate (`symMmaAll`, re-exported by `Prove/SimdSem.lean`) matches `Sem.Group.collAll` on every active lane. |
 | `Prove/Prune.lean` | `prune_sound`, `prune_wf` | The formula prove mode checks (the goal's cone of the DAG, `var` nodes plain unknowns) is well formed, and its validity gives the goal under every consistent valuation of the DAG. |
 | `Prove/DagSem.lean` | `evalV_cons`, `evalV_sub`, `node_val`, `bin_val`, `extract_val`, `concat_val`, `ite_val`, `all_val`, `eq_val`, `eqImm_val`, `addImm_val`, `opaque_val`, `inputByte_val`, `outByte_val` | Every term-builder step of prove mode extends the DAG and gives the value of its operation (rewrites, constant folding, hash-consing and an equality with a constant taken at a narrower width included), under the node values `Dag.evalV` gives for the bytes before and after the launch. |
 | `Prove/ExecSemCore.lean`, `Prove/ExecSemOps.lean`, `Prove/ExecSemExt.lean`, `Prove/ExecSem.lean` | `step_sim`, `privMemcpyDisjoint_no_overlap` | Single-step simulation against `Sem.Eval.step` (split into core definitions/codec, scalar/vector ops/memory/calls, external intrinsics/`simdgroup_matrix` including strict private `llvm.memcpy` non-overlap via `privMemcpyDisjoint_no_overlap`, and top-level control-flow/collective dispatch for faster parallel builds): when prove mode's step succeeds and its obligations hold, the interpreter's step on a thread its symbolic thread stands for goes to the same place with registers, call stack and private memory that agree (including vectors/aggregates, `extractelement`/`insertelement`/`shufflevector`/`extractvalue`/`insertvalue`, `alloca`, helper calls/returns, pointer `icmp`, symbolic `switch`, `memset`/`memcpy`/`memmove`, and shared-memory requests, SIMD-group collectives, barriers or returns). |
@@ -558,7 +588,8 @@ constants audited) use only the three standard axioms, and all `296` `.lean` fil
 | `Prove/RoundoffBridge.lean` | `dy_unitRoundoff_eq_half_ulp`, `dy_maxFinite_eq_format`, `roundE_exact_error_bound`, `apple_bfloat_flush_bound`, `apple_bfloat_subnormalEta_insufficient`, `roundBf_exact_error_bound`, `roundE_fz32_exact_error_bound` | Formal bridge from `Sem/Float.lean` (`roundE`, `roundBf`, Apple FTZ) to `Prove/Roundoff.lean`'s `Dy` parameters: proves exact unit roundoff, overflow thresholds, IEEE/Apple rounding error bounds, and why `bfloat16` FTZ requires `ftzTau = 2^-126` rather than `subnormalEta` (`apple_bfloat_subnormalEta_insufficient`). |
 | `Prove/PrecisionGate.lean` | `precGateOk_iff_no_findings`, `precGateOk_clean_no_narrow_loop`, `precGateOk_clean_no_narrow_exp`, `no_narrow_fptrunc_implies_precGateOk` | Precision-risk gate (`precGateOk`) detecting narrow FP16/BF16 loop accumulators and narrow transcendental sites before opt-in `ideal_real` reasoning. |
 | `Prove/LoopSummary.lean` | `LoopSummary.runAffineLoop_eq_summary`, `LoopSummary.summarizeSteps_append`, `LoopSummary.summarizeSteps_chunks`, `LoopSummary.summarizePow_eq_replicate`, `LoopSummary.ratSemiringLaw`, `LoopSummary.bvSemiringLaw`, `LoopSummary.intSemiringLaw`, `LoopSummary.tropMaxSemiringLaw`, `LoopSummary.pingPong_disjoint_slots`, `LoopSummary.pingPong_steadyStep_comm`, `LoopSummary.pingPong_slotTrace_eq`, `LoopSummary.pingPongUnrolled2_slotTrace_eq`, `LoopSummary.pingPong_parity_equiv`, `LoopSummary.pingPongUnrolled2_parity_equiv` | Semiring-parametric affine loop summarization (`rat`, `bv`, `int`, tropical-max) and double-buffered ping-pong parity-cycle equivalence (`pingPong_parity_equiv`, `pingPongUnrolled2_parity_equiv`). |
-| `Prove/FastDivmod.lean` | `FastDivmod.fastDiv_sound`, `FastDivmod.fastRem_sound`, `FastDivmod.fastDivBV32_sound`, `FastDivmod.fastRemBV32_sound`, `FastDivmod.fastDivBV32Add_sound`, `FastDivmod.fastRemBV32Add_sound`, `FastDivmod.recoverUnsignedDiv32_sound`, `FastDivmod.recoverUnsignedDiv32Add_sound`, `FastDivmod.fastSDivBV32_sound`, `FastDivmod.recoverSignedDiv32_sound`, `FastDivmod.fneg_fneg_id`, `FastDivmod.fabs_fabs_id`, `FastDivmod.fabs_fneg_id`, `FastDivmod.pack_unpack_non_nan`, `FastDivmod.bf16_roundtrip_spec_non_nan`, `FastDivmod.bf16_roundtrip_non_nan`, `FastDivmod.bf16_roundtrip_apple_flush`, `FastDivmod.bf16_roundtrip_apple_non_sub`, `FastDivmod.spec_mul_one_non_nan`, `FastDivmod.spec_one_mul_non_nan`, `FastDivmod.spec_div_one_non_nan`, `FastDivmod.mulR_one_non_nan`, `FastDivmod.one_mulR_non_nan`, `FastDivmod.divR_one_non_nan`, `FastDivmod.binop_mul_one_non_nan`, `FastDivmod.binop_div_one_non_nan` | Bit-exact Granlund-Montgomery 32-bit unsigned/signed fast divmod rewrites and inverse divisor recovery (`recoverUnsignedDiv32_sound`, `recoverUnsignedDiv32Add_sound`, `fastSDivBV32_sound`, `recoverSignedDiv32_sound`) plus non-NaN IEEE-754 / Apple FTZ algebraic identities. |
+| `Prove/FastDivmodDefs.lean` | `FastDivmod.fastDiv_sound`, `FastDivmod.fastDivBV32_sound`, `FastDivmod.fastDivBV32Add_sound` | Core bit-exact Granlund-Montgomery 32-bit unsigned fast division rewrites (runtime definitions module decoupled from `Prove/FastDivmod.lean`). |
+| `Prove/FastDivmod.lean` | `FastDivmod.fastRem_sound`, `FastDivmod.fastRemBV32_sound`, `FastDivmod.fastRemBV32Add_sound`, `FastDivmod.recoverUnsignedDiv32_sound`, `FastDivmod.recoverUnsignedDiv32Add_sound`, `FastDivmod.fastSDivBV32_sound`, `FastDivmod.recoverSignedDiv32_sound`, `FastDivmod.fneg_fneg_id`, `FastDivmod.fabs_fabs_id`, `FastDivmod.fabs_fneg_id`, `FastDivmod.pack_unpack_non_nan`, `FastDivmod.bf16_roundtrip_spec_non_nan`, `FastDivmod.bf16_roundtrip_non_nan`, `FastDivmod.bf16_roundtrip_apple_flush`, `FastDivmod.bf16_roundtrip_apple_non_sub`, `FastDivmod.spec_mul_one_non_nan`, `FastDivmod.spec_one_mul_non_nan`, `FastDivmod.spec_div_one_non_nan`, `FastDivmod.mulR_one_non_nan`, `FastDivmod.one_mulR_non_nan`, `FastDivmod.divR_one_non_nan`, `FastDivmod.binop_mul_one_non_nan`, `FastDivmod.binop_div_one_non_nan` | Granlund-Montgomery remainder rewrites, signed 32-bit fast division, inverse divisor recovery (`recoverUnsignedDiv32_sound`, `recoverUnsignedDiv32Add_sound`, `fastSDivBV32_sound`, `recoverSignedDiv32_sound`), and non-NaN IEEE-754 / Apple FTZ algebraic identities. |
 | `Prove/Fold.lean` | `IntRedOp.eval_comm`, `IntRedOp.eval_assoc`, `IntRedOp.eval_ident_left`, `IntRedOp.eval_ident_right`, `foldBV_append`, `foldBV_perm`, `foldBV_chunks`, `evalIntFold_val`, `evalIntFold_split_eq`, `evalIntFold_perm_eq`, `evalIntFold_chunks_eq`, `OutputFamily.disjoint_sound` | Indexed exact `BitVec` integer reduction folds (`IntFold`) and multi-dimensional strided `OutputFamily` covering all 9 associative/commutative integer ops (`add`, `mul`, `and`, `or`, `xor`, `umin`, `umax`, `smin`, `smax`), proving bit-exact tile splitting (`evalIntFold_split_eq`, `evalIntFold_chunks_eq`) and permutation invariance (`evalIntFold_perm_eq`). |
 | `Prove/FoldExt.lean` | `doubleFoldBV_transpose`, `doubleFoldBV_eq_foldBV_flatten`, `transposePow2_involutive`, `transpose4x4_involutive`, `transpose8x8_involutive`, `doubleFoldBV_transposePow2` | 2D double-fold transposition (`doubleFoldBV_transpose`) and power-of-two / 4×4 / 8×8 recursive matrix transpose involutivity (`transposePow2_involutive`, `doubleFoldBV_transposePow2`). |
 | `Prove/AtomicSlotAxioms.lean` | `atomicFetchAdd_unique_returns`, `cas_single_winner`, `rclassCompatibleB_sound`, `freeKeyB_sound`, `ORun.contains_iff_mem_expand`, `Offs.contains_iff` | Atomic slot-allocation axioms (`atomicFetchAdd_unique_returns`, `cas_single_winner`), per-key compatibility (`rclassCompatibleB_sound`, `freeKeyB_sound`), and compressed offset-run membership (`ORun.contains_iff_mem_expand`, `Offs.contains_iff`). |
@@ -577,6 +608,81 @@ constants audited) use only the three standard axioms, and all `296` `.lean` fil
 | `Coverage/Proofs.lean` | `full_iff`, `accounted`, `launches_eq`, `complete_iff` | A launch counts toward N ("every threadgroup analysed with exact inputs") exactly when the interpreter ran, the filters chose it, its own report has no stop or error, every threadgroup of its grid ran, its inputs were exact and the recorder kept its snapshots; every launch is on exactly one line of the coverage block (the lines add up to M); N = M exactly when every launch counts toward N. |
 | `Coverage/Proofs.lean` | `look_gaps`, `gap_kept`, `tally_pos`, `apple_split`, `nothing_iff`, `below_zero`, `below_complete`, `below_mono` | Each "not analysed" reason is listed with the number of launches that have it, never 0, so no gap is dropped; the reasons stage A did not replay Apple code add up to its count; the count test of "none of the launches was analysed" means no launch got any analysis; `--require-coverage` is the exact fraction test (a complete run passes every threshold up to 1, a run below a threshold is below every larger one). |
 | `Coverage/Run.lean` | `runFacts_sel`, `appleReplayed_replayed`, `runFacts_length`, `replayGap_empty` | The facts of the coverage block are computed from what the run gathered: a launch the filters chose is counted by what the interpreter did with it, one they left out is a gap for that reason; an Apple launch counts as replayed by stage A only when a stage A result of that launch ran on exact inputs. |
+
+### Generalized Metal, Wave 1–9 checkers, and hardware litmus
+
+Soundness theorems backing the 57 compiled `airlean-bin wavecheck` RPCs across universal Metal ABI,
+portability, optimization anti-cheat, AD/FP extraction, quantized packing, Metal 4 / bindless /
+host-lifecycle hazards, graphics/mesh/raytracing/IOSurface/FFT/parallel algorithms, WebGPU
+robustness, constant-time, AIR reduction/WTO/SCEV/concolic/cube-tree, and hardware weak-memory
+litmus testing:
+
+| File | Theorem | Statement |
+|---|---|---|
+| `Verdict/AbiLayout.lean` | `airStructFromLayout_fields_fit`, `checkStructAbi_sound`, `checkStructAbiAll_sound`, `checkStructAbi_reflexive`, `dead_field_never_mismatches`, `dead_trailing_no_stride_skew` | Host-to-device struct ABI layout checker (`airlean kernel --abi-schema`): proves field offset/size/stride mismatch soundness, reflexivity, and zero false positives on dead/unused trailing fields. |
+| `Api/AllocMismatch.lean` | `u32_mod_eq`, `checkAllocExtent_sound`, `checkAllocExtent_complete`, `checkIndirectRange_sound`, `checkIndirectRange_exact_iff`, `detectWrap32_sound`, `detectWrap32_below_u32_none` | Host allocation extent mismatch, indirect dispatch range bounds, and 32-bit size-truncation wrap detection (`detectWrap32_sound`). |
+| `Verdict/FastMathElision.lean` | `strict_site_not_elided`, `strict_mode_never_elides`, `checkFastMathElision_definite_sound` | Detects fast-math NaN/Inf check elision (`nnan`/`ninf` guard stripping), never flagging strict-mode sites. |
+| `Verdict/CompilerTriangulate.lean` | `triangulate_miscompile_witness`, `triangulate_agree_iff`, `triangulate_evaluator_drift_iff`, `triangulate_disjoint`, `triangulateFc_miscompile_witness`, `triangulate_precond_fail_safe`, `triangulateFc_precond_fail_safe` | Three-way compiler/function-constant triangulation separating Apple backend miscompiles from evaluator drift under fail-safe preconditions. |
+| `Verdict/MslUbLint.lean` | `checkClampInt_sound`, `checkClampF32_sound`, `checkSmoothstepInt_sound`, `checkSmoothstepF32_sound`, `checkVectorLaneOob_sound`, `scanVectorLaneOob_sound`, `checkGridAttrTruncation_sound`, `checkConstantAddrspace64k_sound`, `checkMul24Truncation_sound`, `findCallCycleFrom_sound` | Static MSL undefined-behaviour lints (`clamp`/`smoothstep` inverted bounds, vector-lane OOB, grid-attribute truncation, >64 KiB `constant` address space, `mul24` truncation, and call-graph recursion cycles). |
+| `Symb/PartialTg.lean` | `partialTg_witness_oob`, `guarded_never_partial_oob`, `exact_fit_never_partial_oob`, `edgeTgActiveCount_lt_tpt` | Partial-threadgroup tail OOB witness checker, proving guarded and exact-fit grids never trigger false partial-TG OOB findings. |
+| `Check/PartialTgReduction.lean` | `partialTgRed_lead_sound`, `partialTgRed_witness_uninit`, `zeroInitTail_never_uninit`, `fullTg_never_partial_uninit` | Partial-threadgroup reduction uninitialized-tail witness checker, proving zero-initialized tails and full threadgroups stay clean. |
+| `Verdict/PortabilityCheck.lean` | `portabilityCheck_sound`, `portabilityCheckAll_sound`, `portabilityCheck_monotone_tg`, `portabilityCheck_monotone_tg_fail` | Cross-chip Apple Silicon portability checker (`--target-profile SLUG\|all`) against `HwProfiles` (M1/M2 48 KiB TG cliff, M5/M6 >64 KiB, FTZ, `ls_tg`, NAX) with monotone threadgroup-size guarantees. |
+| `Verdict/OptTraceGate.lean` | `optTraceGate_rejects_unawaited`, `optTraceGate_rejects_phantom`, `optTraceGate_rejects_stale`, `optTraceGate_rejects_receipt_mismatch`, `optTraceGate_accept_sound` | Anti-cheat trace gate (`verify-opt --trace`) rejecting unawaited command buffers, phantom kernels, stale runs, and receipt digest mismatches. |
+| `Verdict/RepairHint.lean` | `classifyDiff_zero_iff_eq`, `classifyDiff_sound`, `minimizeCounterexample_preserves_witness` | Automatic counterexample classification and minimization emitting structured `repair_hints` on rejected `verify-opt` runs. |
+| `Prove/ChainEquiv.lean` | `runChain_nil`, `runChain_cons`, `runChain_append`, `runChain_safe_false`, `runChain_safe_of_all`, `runChain_unsafe_step_fails`, `obsEq_refl`, `obsEq_symm`, `obsEq_trans`, `chainEquiv_refl`, `chainEquiv_symm`, `chainEquiv_trans`, `scratchElim_obsEq`, `chainEquiv_sound`, `chainSafety_conjoined` | Multi-dispatch kernel-chain fusion equivalence and scratch-buffer elimination soundness (`chainEquiv_sound`, `scratchElim_obsEq`). |
+| `Prove/OnlineSoftmax.lean` | `osMax_assoc`, `osMerge_empty_left`, `osMerge_empty_right`, `osMerge_assoc`, `runSinglePass_append`, `splitKv_state_equiv_singlePass`, `splitKv_equiv_singlePass`, `runSinglePass_eq_twoPass`, `kStage_inflight_disjoint`, `kStage_slot_disjoint`, `kStage_getSlot_setSlot_same`, `kStage_getSlot_setSlot_ne`, `kStage_steadyStep_comm`, `kStage_equiv_unpipelined` | Online-softmax monoid associativity, split-KV / single-pass vs two-pass attention equivalence, and K-stage software-pipelined slot-disjointness equivalence. |
+| `Prove/BatchInv.lean` | `orderedRedTree_congruent_bitExact`, `checkBatchIndependent_sound`, `reassoc_not_congruent`, `crossBatch_leak_not_congruent` | Bit-exact batch-size invariance (`airlean check-batch-invariant`), rejecting reassociated trees and cross-batch leaks. |
+| `Prove/FpExtract.lean` | `extractFpExpr_deterministic`, `extractFpExpr_rejects_unsummarized_cycle`, `fpext_widening_exact`, `reduceSum_bound_sound` | Automatic floating-point expression extraction from AIR (`verify-opt --equiv-tier bounded-error`) with fail-closed cycle rejection and exact `fpext` widening. |
+| `Prove/DualAd.lean` | `dualAd_tier_ne_bitExact`, `dExpr_linear`, `dExpr_product_rule`, `dExpr_chain_exp`, `dExpr_chain_inv`, `dExpr_fma`, `checkAdjointEquiv_sound`, `linear_adjoint_verified`, `quadratic_adjoint_verified`, `rmsnorm_adjoint_verified`, `rmsnorm_buggy_refuted`, `swiglu_adjoint_verified`, `softmax_adjoint_verified` | Forward-mode symbolic dual-number automatic differentiation adjoint checker (`verify-opt --dual-ad`) covering linear, quadratic, RMSNorm, SwiGLU, and softmax kernels. |
+| `Nan/CancelCert.lean` | `cancelWitness_sound`, `absorptionWitness_sound`, `exactVariance_nonneg`, `exactVariance_eq_secondMoment_sub_sq`, `negativeVariance_refutes_exact`, `checkVarianceRefutation_sound` | Certified catastrophic cancellation, absorption, and negative-variance refutation checks. |
+| `Nan/FastMathDiv.lean` | `identical_outputs_never_flagged`, `fastMathDiv_definite_sound`, `tainted_or_nondet_never_definite` | Definite fast-math vs IEEE division divergence witness checker (requiring untainted, deterministic differences). |
+| `Nan/BlameCert.lean` | `nodupB_iff_nodup`, `blameCert_sufficient`, `blameCert_minimal_necessary`, `blameCert_nonempty_of_failing`, `checkBlameCertWithOracle_iff_isMinimalBlame`, `blameCert_no_redundant_site` | Minimal-blame certificate verifier (`isMinimalBlame`: sufficient and necessary with no redundant sites). |
+| `Verdict/CrossFrameworkGate.lean` | `crossFramework_confirmed_sound`, `crossFramework_no_peer_stays_suspect`, `crossFramework_self_peer_rejected`, `crossFramework_soft_kind_stays_suspect` | Multi-framework cross-check confirmation gate requiring an independent peer framework and hard mismatch kind. |
+| `Sem/QuantFormat.lean` | `fp8UE4M3_nonnan`, `fp8UE4M3_nonneg`, `fp8UE4M3_finite`, `fp8UE4M3_roundtrip`, `ue4m3_vs_e4m3_differs_on_high_bit`, `ue4m3_agrees_e4m3_low_finite`, `fp6E2M3_nonnan`, `fp6E3M2_nonnan`, `fp6E2M3_finite`, `fp6E3M2_finite`, `mulF32_zero_right`, `mulF32_zero_left`, `addF32_zero_right`, `quantFormat_scale_zero_preserves_zero` | Quantized `FP8 UE4M3`, `FP6 E2M3`, and `FP6 E3M2` format semantics, round-trips, high-bit `UE4M3` vs `E4M3` distinction, and zero-scale preservation. |
+| `Prove/BlockPack.lean` | `evalByte_subset_dstMask`, `masked_disjoint_and_zero`, `evalSlicesOr_subset_mask`, `slice_eq_of_byteTable_eq`, `disjointSlices_recombine_sound`, `splitSlices_compositional_eq`, `q6k_split_disjoint`, `q5k_split_disjoint`, `q3k_split_disjoint`, `iq4xs_scale_split_disjoint`, `tq1_0_decode_range`, `tq1_0_roundtrip` | Bit-slice compositional packing/unpacking soundness for quantized block formats (`Q6_K`, `Q5_K`, `Q3_K`, `IQ4_XS`, ternary `TQ1_0`). |
+| `Prove/RepackRoundtrip.lean` | `checkRepackRoundtrip_sound`, `repack_counterexample_valid`, `checkLaneBijection_injective`, `checkLaneBijection_inBounds`, `lane_collision_valid`, `validSimd4BitLayout_roundtrip`, `validSimd4BitLayout_bijection` | Weight-repacking round-trip and SIMD 4-bit lane-bijection verification (`checkRepackRoundtrip_sound`, `checkLaneBijection_injective`). |
+| `Verdict/TileMaskLint.lean` | `tileMaskLint_never_definite`, `tileMaskLint_sound_dataflow` | Static tile-mask unmasked-tail dataflow lint (always `SUSPECT` lead). |
+| `Overflow/WidthGuard.lean` | `widthGuard_witness_sound`, `widthGuard_witness_sound_i32`, `empty_shape_never_witness`, `contiguous_maxElemOffset_eq`, `contiguous_never_exceeds_numel_stride` | Tensor index-width guard witness checker (`i32`/`u32` overflow bounds for strided and contiguous shapes). |
+| `Hazard/Remanence.lean` | `wf_clearIvs`, `mem_clearIvs_iff`, `wf_shiftSlice`, `mem_shiftSlice_iff`, `wf_lookupIvs`, `lookupIvs_setIvs_same`, `lookupIvs_setIvs_other`, `mapWF_setIvs`, `mapWF_evalStep`, `mapWF_evalChain`, `heapAlias_exact_physical`, `remanence_chain_sound`, `full_overwrite_clears_remanence`, `full_blitFill_clears_remanence`, `indirect_unwritten_sound` | Heap-memory remanence and indirect-buffer unwritten-read tracking across physical byte intervals and blit/overwrite chains. |
+| `Hazard/FrameRing.lean` | `directSync_implies_orderedBeforeB`, `frameRing_reuse_sound`, `cpuWriteDiff_definite_sound`, `frameRing_unchanged_never_definite`, `frameRing_sync_safe` | Multi-frame ring-buffer CPU/GPU reuse hazard checker driven by `present` epochs and synchronization ordering. |
+| `Hazard/Mtl4Order.lean` | `mtl4_stageBarrier_sound`, `mtl4_computeOnlyBarrier_misses_ml`, `mtl4_intermediates_exact_sound`, `mtl4_allocator_fsm_sound` | Metal 4 stage-barrier ordering (including compute-only barriers missing `MTL4MachineLearningCommandEncoder`), intermediates-heap exactness, and `MTL4CommandAllocator` FSM lifecycle soundness. |
+| `Api/ArgBufCheck.lean` | `argBuf_residency_sound`, `argBuf_uaf_requires_proven_access`, `argBuf_slotType_sound` | Bindless `MTLArgumentEncoder` (`[[id(N)]]`) residency, UAF (requiring proven access), and slot-type mismatch checks. |
+| `Api/HostLifecycle.lean` | `hasWaitEdgeB_iff`, `waitForCycle_deadlock_sound`, `uncommittedWait_definite_sound`, `purgeableEvicted_read_sound` | Host lifecycle checker over `wait_enter` and `purgeable` events: wait-for deadlock cycles, uncommitted waits, and reads of evicted purgeable buffers. |
+| `Api/FenceRules.lean` | `selfWait_always_illegal`, `hasFenceEdgeB_iff`, `fenceCycle_witness_sound`, `acyclic_never_flagged` | `MTLFence` self-wait and cross-encoder wait-cycle legality checks. |
+| `Sem/MeshState.lean` | `topology_arity_range`, `mesh_benign_uniform_primCount_safe`, `mesh_oob_vertex_detected`, `mesh_primCount_overflow_detected`, `mesh_conflicting_primCount_detected`, `mesh_oob_index_detected`, `object_unset_grid_detected` | Metal mesh/object shader state checker: primitive-count overflow/conflict, vertex/index OOB, and unset object-shader threadgroup grid. |
+| `Sem/QuadUniform.lean` | `quadFlow_join_comm`, `quadFlow_join_assoc`, `quadFlow_join_idem`, `quadFlow_join_mono`, `afterDiscard_deriv_definite_ub`, `discard_then_deriv_definite_ub`, `uniform_deriv_safe`, `explicitLod_always_safe` | Quad-uniformity lattice for fragment shaders: proves implicit derivatives after `discard_fragment()` are definite UB while uniform derivatives and explicit LOD remain safe. |
+| `Sem/TexelRace.lean` | `texelRace_disjoint_coords_safe`, `texelRace_barrierScope_sound`, `texelRace_unsync_detected` | Intra-threadgroup 2D/3D texel race checker validating coordinate disjointness and `mem_texture` barrier scope. |
+| `Hazard/AccelOrder.lean` | `accelOrder_missing_fence_sound`, `ift_unset_slot_detected`, `scratch_overlap_detected` | Hardware ray-tracing BLAS/TLAS build-to-trace ordering, unset intersection function table (IFT) slot detection, and overlapping scratch-buffer hazards. |
+| `Hazard/RenderFeedback.lean` | `renderFeedback_same_tex_rw_detected`, `memoryless_store_invalid`, `renderCompute_stageMask_sound` | Render-pass feedback loop (same texture bound as attachment and sampled read), `MTLStorageModeMemoryless` invalid store actions, and render/compute stage-mask hazards. |
+| `Api/IosurfaceCheck.lean` | `oddWidth_half_underalloc`, `iosurface_stride_sound` | Video / `IOSurface` multi-plane (NV12/P010) alignment, odd-width chroma under-allocation, and plane `bytes_per_row` stride checks. |
+| `Overflow/BitRevKnownBits.lean` | `getLsbD_bitReverse`, `bitrev_involutive`, `bitrev_knownBits_sound`, `bitrev_lshr_knownBits_sound`, `bitrev_lshr_lt_pow2`, `bitrev_fft_index_bound`, `bitrev_lshr_uMax_bound` | Exact known-bits and FFT index-bound proofs for `bitreverse` followed by logical right shift (`bitrev_fft_index_bound`). |
+| `Verdict/SortCheck.lean` | `sortCheck_valid_perm_sorted`, `sortCheck_inversion_witness_sound` | Parallel sort permutation and inversion-witness oracle (`sortCheck_valid_perm_sorted`). |
+| `Verdict/AlgoOracle.lean` | `scanOracle_sound`, `histogramOracle_conservation_sound`, `compactOracle_sound` | Parallel scan, histogram count-conservation, and stream-compaction oracles. |
+| `Verdict/FrontierLint.lean` | `frontierLint_never_definite` | Graph/BFS frontier-queue static lint (always `SUSPECT`). |
+| `Check/AllocRing.lean` | `allocRing_doubleAlloc_witness_sound`, `allocRing_wraparound_witness_sound` | GPU slab/ring-buffer allocator double-allocation and wraparound witness checkers. |
+| `Verdict/CpuRefGate.lean` | `cpuRefGate_mismatch_sound` | Sandboxed C/C++/Swift/Rust CPU reference differential gate (`verify-opt --cpu-ref`). |
+| `Prove/SpinDeadlock.lean` | `checkObeDeadlock_sound`, `backwardLookback_terminates`, `checkWaitCycle_deadlock_sound`, `boundedRetry_never_flagged` | Occupancy-bound execution (OBE) forward-progress spin-deadlock and wait-cycle checker (never flagging bounded-retry loops). |
+| `Prove/ExecBudget.lean` | `execBudget_pureExit_noSpin`, `execBudget_step_bound_sound` | Static loop-tree execution-step budget verifier for WebGPU/TDR watchdog limits. |
+| `Symb/NonTerm.lean` | `run_cycle_mul`, `stateCycle_nonterminating`, `nonTermWitness_sound` | Concrete state-cycle non-termination witness verifier (`nonTermWitness_sound`). |
+| `Check/BarUniform.lean` | `barUniform_cert_sound`, `barUniform_cert_implies_barrier_progress`, `divergentBarrier_witness_sound`, `divergentBarrier_exitWhilePeerParked_deadlock`, `staticOnly_never_definite` | Barrier uniformity certificates bridging to `Model/Barriers.lean` (`barrier_progress`) and concrete divergent-barrier deadlock witnesses. |
+| `Sem/CollContract.lean` | `collContract_violation_sound`, `fullMask_satisfies_all_contracts` | SIMD/quad collective active-mask contract checker (`fullMask_satisfies_all_contracts`). |
+| `Prove/TgSliceAlias.lean` | `tgSlices_disjoint_no_alias`, `tgSliceOverlap_witness_sound` | Threadgroup-memory slice disjointness and overlap witness checker. |
+| `Prove/DeterminismCert.lean` | `floatAtomic_rejected_by_strictDet`, `strictDet_rejects_spec_with_floatAtomic`, `strictDet_sound`, `boundedFloatDet_sound`, `nondetWitness_refutes_det` | Strict bit-exact DRF and bounded-drift float-atomic determinism certificates (`airlean verify-det`). |
+| `Prove/GuardAudit.lean` | `guardAudit_zeroLen_underflow_caught`, `guardAudit_signedBypass_caught`, `guardAudit_complete_implies_inBounds` | WebGPU bounds-guard audit catching `len - 1` zero-length underflow and signed comparison bypasses (`airlean webgpu-gate`). |
+| `Prove/RobustnessCert.lean` | `robustnessCert_sound` | Combined WebGPU/Vulkan shader robustness admission certificate (`airlean webgpu-gate`). |
+| `Taint/ConstTimeCheck.lean` | `taintOnly_never_definite`, `twoRunWitness_branchLeak_sound`, `twoRunWitness_addrLeak_sound`, `selectRegression_sound` | Constant-time secret non-interference (`airlean const-time`): static taint stays `SUSPECT`, while two-run relational witnesses certify branch leaks, address leaks, and select regressions. |
+| `IR/BitcodeLift.lean` | `liftType_total_sound`, `liftBitcode_failClosed_unknownOp`, `liftInstRecords_failClosed_unknownOp`, `liftBitcode_deterministic` | Pure-Lean deterministic LLVM bitcode-to-AIR lifter with fail-closed rejection of unknown opcodes (`airlean metallib-audit`). |
+| `IR/Reduce.lean` | `backwardSlice_preserves_target`, `reduceStep_monotone_size`, `reduceStep_preserves_wfCFG` | Monotone, CFG-well-formedness-preserving AIR backward slicing and reduction (`airlean air-reduce`). |
+| `IR/WTO.lean` | `checkWtoB_backedge_to_head`, `absEval_sound`, `checkLoopInvCertB_sound` | Bourdoncle weak topological ordering (WTO) backedge check and certified loop-invariant abstract evaluation. |
+| `Prove/ScalarEvol.lean` | `scev_closedForm_eq`, `scev_invariant_addRec_eq`, `scev_gridStride_noWrap_sound`, `scev_tail_bound_sound`, `scev_gridStride_evalAt_inBounds` | Scalar evolution (`AddRec`) closed-form and grid-stride loop no-wrap / tail-bounds proofs. |
+| `Prove/MultiDimBounds.lean` | `multiDimBounds_inRange`, `multiDimBounds_noWrap32`, `multiDimBounds_noWrap64`, `isContiguousStridesB_sound`, `telescoping_contiguous_bound` | Multi-dimensional strided tensor bounds and 32/64-bit no-wrap proofs (`telescoping_contiguous_bound`). |
+| `Prove/SliceMap.lean` | `disjointRangesB_iff`, `readAt_disjoint_writeRange`, `readAt_hit_writeRange`, `readAt_disjoint_copyRange`, `readAt_hit_copyRange`, `sliceMap_frame_preserved`, `sliceMap_compose_frame_preserved` | Byte-slice map framing and composition soundness across writes and range copies. |
+| `Prove/RegionSlice.lean` | `regionChain_sound`, `checkRegionPlanB_sound` | Compositional multi-region slicing plan soundness (`checkRegionPlanB_sound`). |
+| `Symb/CubeTree.lean` | `cubeTree_covers_all_assignments`, `cubeTree_complete_unsat`, `checkCubeTreeLratB_sound` | Parallel cube-and-conquer SAT tree completeness and LRAT leaf-certificate checking. |
+| `Sem/CovTrace.lean` | `covTrace_noninterfering`, `runObserved_noninterfering`, `covTrace_state_independent` | Proves coverage-trace instrumentation is strictly non-interfering and state-independent. |
+| `Symb/Concolic.lean` | `negateTraceAt_spec`, `negateTraceAt_none_of_ge`, `genNegatedPrefixes_sound` | Concolic path-prefix negation soundness for branch-exploration generation. |
+| `Model/Litmus.lean` | `canonicalWeakOutcome_isWeak`, `allowedUnderProfile_implies_msl`, `nonWeak_always_allowed`, `corr_never_reorders_under_msl`, `corr_never_reorders_under_profile`, `mp_acqRel_forbids_weak`, `mp_barrier_forbids_weak`, `mp_relaxed_allowed_when_profile_permits`, `litmus_specViolation_implies_not_allowed`, `sb_seqCst_forbids_weak`, `sb_acqRel_unfenced_allows_weak`, `lb_acqRel_forbids_weak`, `wrc_acqRel_forbids_weak`, `iriw_seqCst_forbids_weak`, `rwc_seqCst_forbids_weak`, `tgBarrier_does_not_forbid_device_mp`, `testedProfiles_m6_allows_relaxed_mp`, `testedProfiles_m1_flags_relaxed_device_mp_drift` | Formal MSL weak-memory litmus specification (`MP`, `SB`, `LB`, `IRIW`, `CoRR`, `WRC`, `RWC`), scope/order/fence rules, and `HwProfiles` per-chip expectations (`airlean hw-litmus`). |
+| `Verdict/LitmusGate.lean` | `litmusGate_zero_fp_allowed`, `litmusGate_confirmed_requires_repro`, `litmusGate_single_run_never_confirmed`, `litmusGate_consistent_when_zero`, `litmusGate_mslViolation_confirmed`, `litmusGate_profileDrift_confirmed`, `litmusGate_confirmed_implies_violation_or_drift`, `litmusGate_corr_weak_confirmed` | Zero-false-positive hardware litmus verdict gate separating MSL spec violations from `HwProfiles` drift and requiring multi-run reproducibility (`airlean hw-litmus`). |
 
 ## Conditions the stage B run must meet
 
@@ -801,26 +907,40 @@ To check that the proofs use nothing beyond Lean's kernel and the three standard
 
 ```bash
 python3 scripts/lean_forbidden.py lean   # no sorry, admit, native_decide, axiom, ... in any file
-cd lean && lake build && lake env lean AxiomAudit.lean
+cd lean && lake build && lake env lean AxiomAudit.lean && lake env lean StatementsAudit.lean
 ```
 
-`scripts/lean_forbidden.py` scans every Lean file (comments and string literals — preserving
-interpolated string `{...}` expressions — removed, plus `lean/lakefile.toml` for forbidden flags)
-for `sorry`, `sorryAx`, `mkSorry`, `byAsSorry`, `admit`, `admitGoal`, `native_decide`,
-`ofReduceBool`, `ofReduceNat`, `trustCompiler`, `skipKernelTC`, an `axiom` / `axiomDecl`
-declaration, `addDecl`, `addAndCompile`, `addDeclWithoutChecking`, `bv_decide`, `csimp`,
-`implemented_by`, `extern`, `unsafe`, and `debug.*` options; `tests/lean/test_lean_forbidden.py`
-runs the same scan in the fast suite.
+`scripts/lean_forbidden.py` scans every Lean file (`441` `.lean` files total, with comments and
+string literals — preserving interpolated string `{...}` expressions — removed, plus
+`lean/lakefile.toml` for forbidden flags) for `sorry`, `sorryAx`, `mkSorry`, `byAsSorry`, `admit`,
+`admitGoal`, `native_decide`, `ofReduceBool`, `ofReduceNat`, `trustCompiler`, `skipKernelTC`, an
+`axiom` / `axiomDecl` declaration, `addDecl`, `addAndCompile`, `addDeclWithoutChecking`,
+`bv_decide`, `csimp`, `implemented_by`, `extern`, `unsafe`, and `debug.*` options;
+`tests/lean/test_lean_forbidden.py` runs the same scan in the fast suite.
 
 `lean/AxiomAudit.lean` checks the theorems themselves. It checks that every theorem in its
-representative `#audit_axioms` list exists (and `tests/lean/test_lean.py::test_axiom_audit_theorems_and_modules_are_in_docs`
-checks that every listed theorem and library module appears in this page), and its second pass
-audits **every** safe (non-`unsafe`) constant of the library (all `AIRLean` and `AIRLean.*` modules
-— tens of thousands of constants, including theorems from the tables above that are not
-individually repeated in `#audit_axioms`) to ensure none depends on any axiom beyond `propext`,
-`Classical.choice`, and `Quot.sound` (while `scripts/lean_forbidden.py` forbids `unsafe` across all
-Lean files); on success it prints a line starting with `axiom audit:`. CI runs
-`lake env lean AxiomAudit.lean` after the build alongside `leanchecker` and
+representative `#audit_axioms` list (`1,890` listed theorems) exists (and
+`tests/lean/test_lean.py::test_axiom_audit_theorems_and_modules_are_in_docs` checks that every
+listed theorem and library module appears in this page), and its second pass audits **every** safe
+(non-`unsafe`) constant of the library (`94,949` library constants across all `AIRLean` and
+`AIRLean.*` modules, including theorems from the tables above not individually repeated in
+`#audit_axioms`) to ensure none depends on any axiom beyond `propext`, `Classical.choice`, and
+`Quot.sound` (while `scripts/lean_forbidden.py` forbids `unsafe` across all Lean files); on success
+it prints a line starting with `axiom audit:`.
+
+`lean/StatementsAudit.lean` adds four deeper TCB checks:
+1. Elaborated `Prop` contract auditing (`forallTelescope`) of headline soundness theorems
+   (non-trivial conclusions, non-vacuous / non-contradictory hypotheses, checker-internal head
+   denylist, and no unapproved hypothesis passthrough);
+2. `Cmd.*` and `AirleanBin` TCB auditing (standard 3 axioms only, no FFI `extern`, no `csimp`, no
+   custom `implemented_by` or unchecked definitions);
+3. Auditing all 6 Lean 4 codegen-hook `PersistentEnvExtension`s (`exportAttr.ext`,
+   `regularInitAttr.ext`, `builtinInitAttr.ext`, `Compiler.LCNF.passManagerExt`,
+   `Compiler.LCNF.Simp.ConstantFold.folderExt`, `Compiler.LCNF.postponedCompileDeclsExt`); and
+4. One-way `TrustedClosure` verification (no `AIRLean.*` core theorem transitively depends on
+   `Cmd.*`, `AirleanBin`, or `IO`) plus verifying every entry of `AIRLean.Verdict.Trust.citedTheorems`.
+
+CI runs `lake env lean AxiomAudit.lean` after the build alongside `leanchecker` and
 `scripts/lean_interp_crosscheck.py` (`.github/workflows/lean.yml`), and `tests/lean/test_lean.py::test_axiom_audit`
 runs `lake env lean AxiomAudit.lean` in the fast suite (`scripts/preflight.sh` runs it directly and
 deselects the duplicate pytest). Add each new headline theorem to the `#audit_axioms` list
@@ -828,17 +948,20 @@ at the end of `lean/AxiomAudit.lean`.
 
 ## Support modules
 
-Additional driver, parser, and support modules under `lean/AIRLean/` that feed the deciders and theorem tables above:
+Additional driver, parser, runtime `*Defs`/`*Core`/`*Keys` build-speed split, and split-proof
+support modules under `lean/AIRLean/` that feed the deciders and theorem tables above:
 
-- **`Check/`**: `Check/Machine.lean`
+- **`Bounds/`**: `Bounds/FormatBoundsDefs.lean`
+- **`Check/`**: `Check/Machine.lean`, `Check/RelaxedDefs.lean`, `Check/SyncRaceDefs.lean`
 - **`Coverage/`**: `Coverage/Rules.lean`, `Coverage/Support.lean`
+- **`Fuzz/`**: `Fuzz/BoundsDefs.lean`, `Fuzz/FlushDefs.lean`
 - **`IR/`**: `IR/DataDep.lean`, `IR/Diverge.lean`, `IR/Dump.lean`, `IR/FromJson.lean`, `IR/Lex.lean`, `IR/ParseJson.lean`, `IR/Print.lean`, `IR/Syntax.lean`
-- **`Nan/`**: `Nan/BirthRun.lean`, `Nan/Count.lean`
+- **`Nan/`**: `Nan/BirthDefs.lean`, `Nan/BirthRun.lean`, `Nan/Count.lean`, `Nan/OriginDefs.lean`
 - **`Overflow/`**: `Overflow/Analyze.lean`, `Overflow/Lower.lean`, `Overflow/Model.lean`, `Overflow/Solve.lean`, `Overflow/Term.lean`
-- **`Prove/`**: `Prove/Dag.lean`, `Prove/Exec.lean`, `Prove/ExecSemAux.lean`, `Prove/FloatBV.lean`, `Prove/Goal.lean`, `Prove/Launch.lean`, `Prove/Run.lean`, `Prove/RunSemAux.lean`, `Prove/Spec.lean`
+- **`Prove/`**: `Prove/Dag.lean`, `Prove/Exec.lean`, `Prove/ExecSemAux.lean`, `Prove/ExecSemExtConv.lean`, `Prove/ExecSemExtMem.lean`, `Prove/ExecSemExtPure.lean`, `Prove/FastDivmodDefs.lean`, `Prove/FloatBV.lean`, `Prove/FpCertDefs.lean`, `Prove/Goal.lean`, `Prove/IdealRealDefs.lean`, `Prove/Launch.lean`, `Prove/RealBridgeDefs.lean`, `Prove/RedundantBarrierDefs.lean`, `Prove/RelSimCheckDefs.lean`, `Prove/RoundoffDefs.lean`, `Prove/RoundoffExtDefs.lean`, `Prove/Run.lean`, `Prove/RunSemAux.lean`, `Prove/SimdSemBase.lean`, `Prove/SimdSemMma.lean`, `Prove/SimdSemReduce.lean`, `Prove/Spec.lean`, `Prove/UniversalSafetyDefs.lean`, `Prove/VerifiedRewritesDefs.lean`
 - **`Rec/`**: `Rec/Api.lean`, `Rec/Case.lean`, `Rec/Codec.lean`, `Rec/File.lean`, `Rec/Inflate.lean`, `Rec/Launches.lean`, `Rec/Metallib.lean`, `Rec/Observe.lean`, `Rec/Signature.lean`, `Rec/Trace.lean`, `Rec/Views.lean`
-- **`Sem/`**: `Sem/ApproxRules.lean`, `Sem/CollSh.lean`, `Sem/DiffExec.lean`, `Sem/Events.lean`, `Sem/FastDiv.lean`, `Sem/Ops.lean`, `Sem/PerfFacts.lean`, `Sem/PyRandom.lean`, `Sem/Raytracing.lean`, `Sem/Render.lean` (`approxBuiltin_not_exact`: interpolated graphics inputs start non-exact `Lvl.apx`), `Sem/Shadow.lean`, `Sem/Value.lean`, `Sem/WitTrace.lean`
+- **`Sem/`**: `Sem/ApproxRules.lean`, `Sem/CollSh.lean`, `Sem/DiffExec.lean`, `Sem/Events.lean`, `Sem/FastDiv.lean`, `Sem/GroupTableDefs.lean`, `Sem/MemShadowSoundCalls.lean`, `Sem/MemShadowSoundColl.lean`, `Sem/MemShadowSoundCore.lean`, `Sem/MonitorCore.lean`, `Sem/Ops.lean`, `Sem/PerfFacts.lean`, `Sem/PyRandom.lean`, `Sem/Raytracing.lean`, `Sem/Render.lean` (`approxBuiltin_not_exact`: interpolated graphics inputs start non-exact `Lvl.apx`), `Sem/RulesDefs.lean`, `Sem/Shadow.lean`, `Sem/Value.lean`, `Sem/WitTrace.lean`
 - **`Symb/`**: `Symb/Engine.lean`, `Symb/Exec.lean`, `Symb/Intr.lean`, `Symb/SVal.lean`, `Symb/SymEval.lean`, `Symb/Term.lean`
 - **`Verdict/`**: `Verdict/AirInfo.lean`, `Verdict/BarrierLint.lean`, `Verdict/Fixups.lean`, `Verdict/Ggml.lean`, `Verdict/JsonLax.lean`, `Verdict/PatchAccept.lean`, `Verdict/Requests.lean`
-- **`Hazard/`**: `Hazard/HazardAir.lean`, `Hazard/HazardAirFile.lean`, `Hazard/HazardBindRead.lean`, `Hazard/HazardUnwritten.lean`
+- **`Hazard/`**: `Hazard/CmdOrderExactDefs.lean`, `Hazard/CmdOrderKeys.lean`, `Hazard/HazardAir.lean`, `Hazard/HazardAirFile.lean`, `Hazard/HazardBindRead.lean`, `Hazard/HazardPairsDefs.lean`, `Hazard/HazardUnwritten.lean`
 - **`Access/`**: `Access/PerfWrites.lean`

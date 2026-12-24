@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <strong>Catch silent Apple Metal GPU kernel bugs that Shader Validation misses</strong> — missing barriers, thread-local <code>alloca</code> OOB, intra-threadgroup races, and inactive SIMD lane reads in MLX, PyTorch MPS, <code>llama.cpp</code>, and custom <code>.metal</code> shaders.<br>
+  <strong>Catch silent Apple Metal GPU bugs that Shader Validation misses</strong> — missing barriers, thread-local <code>alloca</code> OOB, intra-threadgroup races, inactive SIMD lane reads, and cross-chip drift across MLX, PyTorch MPS, <code>llama.cpp</code>, and general Metal workloads (compute, graphics/mesh, raytracing, video, WebGPU AIR, Metal 4).<br>
   <a href="#quick-start">Quick start</a> ·
   <a href="#what-shader-validation-misses">Why AIRLean</a> ·
   <a href="#bugs-found">Bugs found</a> ·
@@ -51,7 +51,8 @@ https://github.com/user-attachments/assets/a3d786cb-1d70-4104-8e31-624e3a3e94ce
 | Thread-local `alloca` OOB & per-variable threadgroup OOB | Misses | Stage B Lean evaluator (`DEFINITE`, e.g. [mlx#4772](https://github.com/ml-explore/mlx/pull/4772)) |
 | Inactive SIMD lane reads (`simd_shuffle*`, emulated 64-bit) | Misses | Stage B Lean evaluator (`DEFINITE`, e.g. [pytorch#207536](https://github.com/pytorch/pytorch/pull/207536)) |
 | Float-CAS signed-zero / subnormal update drops | Misses | Static AIR lint (`DEFINITE`) + fuzzer (`CONFIRMED`, e.g. [pytorch#202890](https://github.com/pytorch/pytorch/pull/202890)) |
-| Cross-chip drift (M1/M2 48 KiB vs M4–M6 64 KiB, M5 NAX, M6 non-FTZ) | Misses | Per-chip profiles + `--diffexec` ([docs/apple-gpu.md](docs/apple-gpu.md)) |
+| Cross-chip drift & weak-memory litmus (M1/M2 48 KiB vs M4–M6 64 KiB, M5 NAX, M6 non-FTZ) | Misses | Per-chip profiles, `--target-profile`, `--diffexec`, and `hw-litmus` ([docs/apple-gpu.md](docs/apple-gpu.md)) |
+| Whole-archive `.metallib`, WebGPU robustness, constant-time, and host ABI skew | Misses | Compiled Lean 4 `airlean-bin wavecheck` (`metallib-audit`, `webgpu-gate`, `const-time`, `kernel --abi-schema`) |
 
 ## Quick start
 
@@ -119,7 +120,7 @@ flowchart LR
 
 - **Stage A — Real GPU replay:** runs compute, offscreen render (vertex/fragment/mesh/object), hardware ray-tracing, and GPU-written ICB launches under Metal's shader validation layer (catching OOB memory accesses, stack overflows, and tensor-alignment faults) and repeats launches with identical inputs (catching nondeterministic races).
 - **Stage B — Lean 4 AIR evaluator:** interprets Apple's compiled LLVM IR from the shipped library to catch undefined behaviour shader validation cannot see — thread-local `alloca` OOB, missing-barrier and fence/ordered-atomic races (`Check/SyncRace.lean`), uninitialised reads, integer overflow, barrier divergence, Metal 4 tensor ops, visible function tables, and conservative taint models for graphics/ray-tracing built-ins.
-- **Additional checkers:** Stage C (`--symbolic` all-threads SAT check), Stage D (`--diffexec` GPU-vs-interpreter differential execution), launch checks (per-axis grids ≥ 2<sup>32</sup> threads, threadgroup memory limits, inter-dispatch/API hazards), and an API-level differential fuzzer against float64 references all feed the same Lean verdict deciders.
+- **Additional checkers (`airlean-bin wavecheck` & friends):** Stage C (`--symbolic` all-threads SAT check), Stage D (`--diffexec` GPU-vs-interpreter differential execution), launch/portability checks (`--target-profile`, per-axis grids ≥ 2<sup>32</sup>, threadgroup limits, inter-dispatch/Metal 4/bindless/API hazards), whole-archive `.metallib` audits (`metallib-audit`), determinism/WebGPU/constant-time checks (`verify-det`, `webgpu-gate`, `const-time`), hardware weak-memory litmus tests (`hw-litmus`), and an API-level differential fuzzer against float64 references all feed compiled Lean 4 deciders.
 
 ### Verdict tiers
 
@@ -200,12 +201,19 @@ airlean kernel shader.metal --kernel my_kernel --grid 1024 --threadgroup 256 --w
 
 | Command | Purpose |
 |---|---|
-| `airlean check` | Record a program (`.py` scripts auto-wrap with non-SIP Python) and run the full analysis pipeline in one step |
-| `airlean record` / `analyze` (alias: `analyse`) | Record launches to `.jsonl` and analyse them separately or repeatedly |
-| `airlean kernel` | Analyse a single kernel from a `.metal` file without a host program (supports `--watch`, `--spec`, `--batch`, `--msl-matrix`) |
+| `airlean check` | Record a program (`.py` scripts auto-wrap with non-SIP Python) and run the full analysis pipeline in one step (supports `--target-profile`) |
+| `airlean record` / `analyze` (alias: `analyse`) | Record launches to `.jsonl` and analyse them separately or repeatedly (supports `--target-profile`) |
+| `airlean kernel` | Analyse a single kernel from a `.metal`/`.metallib` file without a host program (supports `--auto`, `--abi-schema`, `--tg-sweep`, `--watch`, `--spec`, `--batch`, `--msl-matrix`) |
+| `airlean metallib-audit` | Whole-archive `.metallib` container/HASH integrity and static AIR lint audit across all 9 shader kinds via `airlean-bin wavecheck` |
+| `airlean hw-litmus` | Generate and run Apple Silicon Metal weak-memory litmus tests (MP, SB, LB, IRIW, CoRR, WRC, RWC) or evaluate saved histograms against `HwProfiles` |
 | `airlean init` | Detect project type and generate `.airlean.toml` (and optional `.github/workflows/airlean.yml` with `--ci`) |
 | `airlean prove` | Prove a kernel meets a specification within its model bounds, or refute it ([docs/analyses.md#prove-mode](docs/analyses.md#prove-mode-airlean-prove)) |
-| `airlean verify-opt` | Lean-decided verification oracle for AI kernel auto-optimization loops (lint, Stage B safety, concrete diff, formal equivalence) |
+| `airlean verify-opt` | Lean-decided verification oracle for kernel optimization loops (lint, Stage B safety, concrete diff, `--cpu-ref`, `--dual-ad`, `--trace`, `--fp-cert`, formal equivalence, structured `repair_hints`) |
+| `airlean verify-det` | Verify bit-exact DRF (`--mode strict`) or bounded-drift float-atomic (`--mode bounded`) kernel determinism |
+| `airlean webgpu-gate` | WebGPU / Vulkan (Naga/Tint) translated-AIR robustness, guard, step-budget, and spin-deadlock admission gate |
+| `airlean const-time` | Constant-time secret non-interference check (static taint leads + two-run relational witnesses) |
+| `airlean air-reduce` | Minimize an AIR `.ll` kernel around `--target-line N` via Lean backward slicing and dead-code elimination |
+| `airlean check-batch-invariant` | Check batch-size invariance (PSO switch, threadgroup, non-linear grid scaling) across `B=1` and `B=K` recordings |
 | `airlean explain` | Step through a finding's witness thread instruction by instruction |
 | `airlean nan-origin` | Pinpoint the first launch that produced a `NaN` or `Inf` |
 | `airlean export` / `report-fp` | Package a single launch into a self-contained repro or redacted false-positive bundle |
@@ -239,7 +247,7 @@ Representative local `airlean check --keep` timings (median of 3 warm-cache runs
 
 ## Scope & limitations
 
-- **Lean proofs vs. trust base:** `airlean-bin` ships 12 Lean 4 runtime subcommands (8 writing verdict seals) with `0` `sorry` and `0` `partial def` declarations under `lean/AIRLean/`. `lean/AxiomAudit.lean` audits `1,043` listed theorems and `63,193` library constants against only `propext`, `Classical.choice`, and `Quot.sound`, and CI re-checks the compiled environments with `lake env leanchecker`. The proofs cover the Lean models, not the whole tool end to end: the DYLD recorder (`interpose.m`), Apple's closed Metal compiler/driver/GPU, the AIR parser, Python/C glue, concrete `EvalDriver.runTg` execution, and empirical hardware probes remain in the trust base ([docs/lean.md](docs/lean.md)).
+- **Lean proofs vs. trust base:** `airlean-bin` ships 15 compiled Lean 4 subcommands — 13 runtime deciders in `airlean.lean.exe.EXES` (including `wavecheck`, hosting 57 compiled persistent JSON-RPC ops at ~0.1 ms warm latency, with 8 subcommands writing verdict seals) plus `metallibparse` and `nativecli` — with `0` `sorry` and `0` `partial def` declarations under `lean/AIRLean/`. Across `441` `.lean` files (`408` under `lean/AIRLean/`, `~292k` lines), `lean/AxiomAudit.lean` audits `1,890` listed theorems and `94,949` library constants against only `propext`, `Classical.choice`, and `Quot.sound`, `lean/StatementsAudit.lean` audits headline `Prop` contracts, `Trust.citedTheorems`, `TrustedClosure`, and 6 Lean 4 codegen-hook extensions, and CI re-checks compiled environments with `lake env leanchecker`. The proofs cover the Lean models, not the whole tool end to end: the DYLD recorder (`interpose.m`), the standalone ObjC host (`lean/ffi/metal_host.m`), Apple's closed Metal compiler/driver/GPU, the AIR parser, Python/C glue, concrete `EvalDriver.runTg` execution, and empirical hardware probes remain in the trust base ([docs/lean.md](docs/lean.md)).
 - **Hardware profiles:** hardware-measured rules and bit-exact GPU agreement are gated per build by `airlean/hw/profiles/*.json` — currently full (9/9 rules + math tables) profiles on **Apple M4 Pro** (`Apple9`, FTZ, macOS 27.2), **Apple M5 Pro** (`Apple10`, FTZ + NAX, macOS 27.3), and **Apple M6** (`Apple11`, non-FTZ + NAX, macOS 27.2), and partial (7/9 rules + `AIRLMT02` math tables, 48 KiB threadgroup cliff) profiles on **Apple M1** and **Apple M2** on both **macOS 26.7 (25G342)** and **macOS 27.2 (26B131)**. For unverified rules or other Apple Silicon chips (M3) and macOS builds, `hwGate` caps measured rules at `SUSPECT` while specification-only rules remain `DEFINITE`/`CONFIRMED`. **Have an M3, M5, or M6 Mac?** Contribute a hardware profile via `airlean selftest --share` (or `scripts/hw_profile.py --write`) and/or NAX 16×16 tensor layouts via `.venv/bin/python eval/research/probes/tensor.py --nax --full-dump -o nax_probe.json` ([docs/compat.md](docs/compat.md#contributing-hardware-profiles-and-nax-layouts)).
 - **1.x stability:** CLI commands/flags, exit codes (`0`–`4`), `findings-v1` and frozen `docs/schema/*-v1.json` outputs, recording format `2.x` readability, the Python API, `pytest --airlean*`, and public `mtlrec_*` C exports stay backward-compatible across `1.x` ([docs/compat.md#stability](docs/compat.md#stability)). Other JSON outputs (`perf`, `prove --json`, `--witness`) are provisional, verdicts are not frozen, and the 14 `--preview` checkers stay capped at `SUSPECT` (or at their prior tier for promotion-only rules like `neighbour-fill`) by default until graduated.
 - **Recorded executions & framework boundaries:** findings apply to the shapes and launch configs that ran (the differential fuzzer explores unseen shapes). Apple MPS/MPSGraph kernels get GPU replay only and stay `SUSPECT` (`--live-validation` and `--apple-air` expand coverage); Metal 4 `matmul2d`/`convolution2d` tensor ops (plus slices and element pointers) have graduated out of `--preview` while unmeasured layouts/forms remain `SUSPECT` or not analysed; graphics render draws and ray-tracing launches replay in Stage A with conservative `Lvl.apx` taint modelling in Stage B; buffer-backed 2D textures replay with exact inputs while standalone textures (`1D`/`2D`/`3D`/`Cube`/`Array`/`Depth`) replay zero-initialized; `--no-torch-mode` disables PyTorch `TorchDispatchMode`; numeric fuzzer tolerances loosen on larger `f16`/`bf16` inputs ([docs/findings.md](docs/findings.md#tolerances-of-the-numeric-oracles)); driver compiler differential execution (`--diffexec`) samples 4 launches by default (up to 50, `--no-diffexec` disables it).
