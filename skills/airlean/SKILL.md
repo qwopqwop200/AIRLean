@@ -59,7 +59,8 @@ Requires an Apple Silicon Mac running macOS 15+ with Xcode, Metal toolchain, a n
 
 6. **Additional commands**:
    - `airlean init [--ci] [--force] [--dir DIR]` — detect project type and generate `.airlean.toml` (plus optional `.github/workflows/airlean.yml` with `--ci`).
-   - `airlean mcp` — read-only stdio JSON-RPC 2.0 MCP server exposing `doctor`, `kernel`, `analyze`, `explain`, and `verify` for MCP-compatible agents ([API & MCP docs](../../docs/api.md#mcp-stdio-server-airlean-mcp)).
+   - `airlean verify-opt BASELINE.metal CANDIDATE.metal --kernel NAME --grid G --threadgroup TG --buf ... [--mode strict|fast] [--equiv-tier bit-exact|ideal-real] [--extra-shape G2/TG2] [--json -]` — Lean-decided acceptance gate for AI kernel auto-optimization loops (Tier 0 compile + Lean static lint, Tier 1 Stage B safety/UB check, Tier 2 concrete differential check, Tier 3 auto-spec Lean formal equivalence proof, decided by `verdictcheck` `opt_gate`; exit `0` accept, `1` reject, `3` unverified).
+   - `airlean mcp` — read-only stdio JSON-RPC 2.0 MCP server exposing `doctor`, `kernel`, `analyze`, `explain`, `verify`, `prove`, `prove_equiv`, `capture_spec`, `check_report`, and `verify_opt` for MCP-compatible agents ([API & MCP docs](../../docs/api.md#mcp-stdio-server-airlean-mcp)).
    - `airlean perf out/run.jsonl [--no-gpu]` and `airlean perf diff OLD.perf.jsonl NEW.perf.jsonl [--json [FILE]]` — non-tiered GPU timing, dead/no-op writes, SIMD access patterns, pipeline occupancy (`perf-occupancy`), and SIMD lane utilization (`perf-simd-util`).
    - `airlean prove FILE.metal SPEC`, `airlean nan-origin`, `airlean diff`, `airlean diagnose`, `airlean export`, `airlean rec`, `airlean osv`, `airlean stream`, `airlean merge`, `airlean env`, plus the composite GitHub Action (`action.yml`).
 

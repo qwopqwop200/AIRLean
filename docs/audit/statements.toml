@@ -397,6 +397,30 @@ module = "AIRLean.Verdict.Corollaries"
 category = "corollaries"
 required_conclusion = "Proved kernel equivalence terminates cleanly and agrees byte-for-byte on compared buffers"
 
+[[theorem]]
+name = "AIRLean.Verdict.OptGate.decide_accept_implies_safe"
+module = "AIRLean.Verdict.OptGate"
+category = "opt_gate"
+required_conclusion = "Accepted optimization candidate compiled cleanly with zero strong safety findings, zero diff mismatches, and non-refuted equivalence"
+
+[[theorem]]
+name = "AIRLean.Verdict.OptGate.decide_strict_accept_requires_proved"
+module = "AIRLean.Verdict.OptGate"
+category = "opt_gate"
+required_conclusion = "Strict-mode acceptance requires a Lean-proved equivalence verdict on an allowed tier"
+
+[[theorem]]
+name = "AIRLean.Verdict.OptGate.decide_safety_bug_rejects"
+module = "AIRLean.Verdict.OptGate"
+category = "opt_gate"
+required_conclusion = "Any strong safety finding unconditionally rejects the optimization candidate"
+
+[[theorem]]
+name = "AIRLean.Verdict.OptGate.decide_equiv_refuted_rejects"
+module = "AIRLean.Verdict.OptGate"
+category = "opt_gate"
+required_conclusion = "Any Lean-refuted equivalence counterexample unconditionally rejects the optimization candidate"
+
 # ---------------------------------------------------------------------------
 # Hazard, CmdOrder, Symb, Monitor Headline Soundness
 # ---------------------------------------------------------------------------

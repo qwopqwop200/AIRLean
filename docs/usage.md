@@ -863,6 +863,25 @@ standalone `.metal` shaders and writes a valid `.airlean.toml`. Passing `--ci` a
 `.github/workflows/airlean.yml` using `qwopqwop200/AIRLean@v1` ([docs/ci.md](ci.md)). Existing
 files are never overwritten unless `--force` is given (usage error, exit `2`).
 
+### `airlean verify-opt`
+
+```bash
+airlean verify-opt BASELINE.metal CANDIDATE.metal \
+  --kernel NAME --grid 64 --threadgroup 64 \
+  --buf a=64:int32 --buf b=64:int32 --buf out=64:int32 \
+  [--mode strict|fast] [--equiv-tier bit-exact|ideal-real] \
+  [--extra-shape 63/32] [--json -]
+```
+
+Lean-decided verification oracle for AI kernel auto-optimization loops (CLI, `airlean.checks.opt.verify_opt`, and MCP `verify_opt`):
+
+1. **Tier 0 (Compile & Lean static lint)**: compiles both kernels and runs `verdictcheck` `opt_lint` (`PrecisionLint`, `BarrierLint`, `ShiftAlignCheck`, `FeatureCheck`) on the candidate AIR.
+2. **Tier 1 (Stage B safety)**: runs Lean `leaneval` across user, edge, and random fills (with non-zero sentinel prefills on writable outputs to catch no-op/skipped-tail shortcuts) plus any `--extra-shape` tail grids to catch OOB accesses, data races, barrier divergence, uninitialized reads, and UB.
+3. **Tier 2 (Concrete differential)**: compares baseline vs candidate output bytes in Lean `leaneval` to fail fast on semantic drift before invoking SAT.
+4. **Tier 3 (Formal equivalence proof)**: auto-generates a `.spec` from the AIR buffer metadata (or uses `--spec`) and proves equivalence with Lean `proveCheck --equiv`.
+
+Lean (`AIRLean.Verdict.OptGate`, `verdictcheck` `opt_gate`) decides the final verdict and exit code: `0` (`accept`), `1` (`reject`), or `3` (`unverified`, only in `--mode fast` when no bug was found and formal proof was skipped or returned `unknown`).
+
 ### `airlean mcp`
 
 ```bash
@@ -870,8 +889,9 @@ airlean mcp
 ```
 
 Runs a read-only Model Context Protocol (MCP) server over stdio using JSON-RPC 2.0, exposing
-`doctor`, `kernel`, `analyze`, `explain`, and `verify` for MCP-compatible agents without executing
-arbitrary shell commands or user programs. See
+`doctor`, `kernel`, `analyze`, `explain`, `verify`, `prove`, `prove_equiv`, `capture_spec`,
+`check_report`, and `verify_opt` for MCP-compatible agents without executing arbitrary shell
+commands or user programs. See
 [api.md#mcp-stdio-server-airlean-mcp](api.md#mcp-stdio-server-airlean-mcp) for the tool schemas
 and client configuration snippet.
 

@@ -433,6 +433,10 @@ end StatementsAudit
   AIRLean.Verdict.Corollaries.untested_hw_caps_measured_only
   AIRLean.Verdict.Corollaries.proved_kernel_terminates_and_ensures
   AIRLean.Verdict.Corollaries.proved_equiv_terminates_and_agrees
+  AIRLean.Verdict.OptGate.decide_accept_implies_safe
+  AIRLean.Verdict.OptGate.decide_strict_accept_requires_proved
+  AIRLean.Verdict.OptGate.decide_safety_bug_rejects
+  AIRLean.Verdict.OptGate.decide_equiv_refuted_rejects
   -- Hazard, CmdOrder, Symb, Monitor headline soundness
   AIRLean.HazardRules.race_definite
   AIRLean.CmdOrder.definite_sound

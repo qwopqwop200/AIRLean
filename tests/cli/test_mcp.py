@@ -101,7 +101,7 @@ def test_initialize_ping_notification_and_tools_list():
     pong = mcp.handle_message({"jsonrpc": "2.0", "id": 0, "method": "ping"})
     assert pong == {"jsonrpc": "2.0", "id": 0, "result": {}}
 
-    # tools/list exposes ONLY the exact 9 read-only tools
+    # tools/list exposes ONLY the exact 10 read-only tools
     listed = mcp.handle_message({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
     assert listed is not None
     tools = listed["result"]["tools"]
@@ -116,6 +116,7 @@ def test_initialize_ping_notification_and_tools_list():
         "prove_equiv",
         "capture_spec",
         "check_report",
+        "verify_opt",
     ]
     forbidden = {"shell", "exec", "run", "command", "record", "check", "bash", "python"}
     assert forbidden.isdisjoint(names)
