@@ -1,4 +1,5 @@
 import AIRLean.Prove.Dag
+import AIRLean.Prove.Rewrite
 import AIRLean.Symb.Simp
 
 /-!
@@ -325,16 +326,6 @@ theorem node_val {n : Node} {r : Arg} (hn : n.op ≠ .var) (h : d.node n = (d', 
       · exact push_val hn h
     · exact push_val hn h
 
-theorem bin_val {op : Op} {w : Nat} {a b r : Arg} (hn : op ≠ .var) (h : d.bin op w a b = (d', r)) :
-    d.Sub d' ∧ ∀ V m0 mf, d'.Cons V m0 mf →
-      r.val V w = ({ op, w, a, b } : Node).sem 0 (fun _ => 0) V := by
-  unfold Dag.bin at h
-  split at h <;>
-    first
-    | exact node_val hn h
-    | (simp only [Prod.mk.injEq] at h; obtain ⟨rfl, rfl⟩ := h
-       exact ⟨Dag.Sub.refl _, fun V _ _ _ => by simp [Node.sem]⟩)
-
 theorem un_val {op : Op} {w : Nat} {a r : Arg} (hn : op ≠ .var) (h : d.un op w a = (d', r)) :
     d.Sub d' ∧ ∀ V m0 mf, d'.Cons V m0 mf →
       r.val V w = ({ op, w, a } : Node).sem 0 (fun _ => 0) V := node_val hn h
@@ -435,6 +426,17 @@ theorem Node.sem_ite {n : Node} (h : n.op = .ite) (k : Nat) (env : Nat → Nat)
     n.sem k env get = bif (n.c.val get 1).getLsbD 0 then n.a.val get n.w else n.b.val get n.w := by
   obtain ⟨op, w, aw, a, b, c⟩ := n; subst h; rfl
 
+theorem Node.sem_shl {n : Node} (h : n.op = .shl) (k : Nat) (env : Nat → Nat)
+    (get : Nat → PBV) :
+    n.sem k env get = n.a.val get n.w <<< n.b.val get n.w := by
+  obtain ⟨op, w, aw, a, b, c⟩ := n; subst h; rfl
+
+private theorem shl_ofNat_eq {w k : Nat} (hk : k < w) (x : BitVec w) :
+    x <<< BitVec.ofNat w k = x <<< k := by
+  have hk2 : k < 2 ^ w := Nat.lt_trans hk Nat.lt_two_pow_self
+  change x <<< (BitVec.ofNat w k).toNat = x <<< k
+  rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt hk2]
+
 theorem extract_node {aw lo w : Nat} {a r : Arg}
     (h : d.node { op := .extract lo, w, aw, a } = (d', r)) :
     d.Sub d' ∧ ∀ V m0 mf, d'.Cons V m0 mf → r.val V w = (a.val V aw).extractLsb' lo w :=
@@ -511,6 +513,27 @@ theorem extractF_val (fuel : Nat) : ∀ {d d' : Dag} {aw lo w : Nat} {a r : Arg}
                   rw [hv V m0 mf hc, hsem V m0 mf (hc.mono hs) (by simp [hop]),
                     Node.sem_concat hop, ex_hi _ _ hlo2 (by omega)]
                 · exact extract_node h
+            · exact extract_node h
+          · rename_i hop
+            split at h
+            · rename_i k hb
+              split at h
+              · rename_i hkw
+                split at h
+                · rename_i hlo
+                  simp only [Prod.mk.injEq] at h; obtain ⟨rfl, rfl⟩ := h
+                  refine ⟨Dag.Sub.refl _, fun V m0 mf hc => ?_⟩
+                  rw [hsem V m0 mf hc (by simp [hop]), Node.sem_shl hop, hb]
+                  simp only [Arg.val, shl_ofNat_eq hkw, Rewrite.extract_shl_lo _ k lo w hlo]
+                · split at h
+                  · rename_i _ hklo
+                    obtain ⟨hs, hv⟩ := ih h
+                    refine ⟨hs, fun V m0 mf hc => ?_⟩
+                    rw [hv V m0 mf hc, hsem V m0 mf (hc.mono hs) (by simp [hop]), Node.sem_shl hop,
+                      hb]
+                    simp only [Arg.val, shl_ofNat_eq hkw, Rewrite.extract_shl_hi _ k lo w hklo hlw]
+                  · exact extract_node h
+              · exact extract_node h
             · exact extract_node h
           · exact extract_node h
         · exact extract_node h
@@ -612,6 +635,178 @@ theorem concat_val {hw w : Nat} {hi lo r : Arg} (h : d.concat hw w hi lo = (d', 
     d.Sub d' ∧ ∀ V m0 mf, d'.Cons V m0 mf →
       r.val V w = (hi.val V hw ++ lo.val V (w - hw)).setWidth w :=
   concatF_val 1024 h
+
+/-! ### Bit-packing & binary operations -/
+
+theorem zextOf_val {w aw : Nat} {a x : Arg} (h : d.zextOf w a = some (aw, x))
+    (hs : d.Sub d') (hc : d'.Cons V m0 mf) :
+    aw < w ∧ a.val V w = (x.val V aw).setWidth w := by
+  unfold Dag.zextOf at h
+  split at h
+  rotate_left; · cases h
+  rename_i i
+  split at h
+  rotate_left; · cases h
+  rename_i n hn
+  split at h
+  rotate_left; · cases h
+  rename_i hcond
+  obtain ⟨hop, hw, hlt⟩ := hcond
+  simp only [Option.some.injEq, Prod.mk.injEq] at h
+  obtain ⟨rfl, rfl⟩ := h
+  subst hw
+  exact ⟨hlt, by rw [(hc.mono hs).val_node hn (by rw [hop]; nofun), Node.sem_zext hop]⟩
+
+theorem shlZextOf_val {w k : Nat} {a hi : Arg} (h : d.shlZextOf w a = some (k, hi))
+    (hs : d.Sub d') (hc : d'.Cons V m0 mf) :
+    0 < k ∧ k < w ∧ a.val V w = (hi.val V (w - k)).setWidth w <<< k := by
+  unfold Dag.shlZextOf at h
+  split at h
+  rotate_left; · cases h
+  rename_i i
+  split at h
+  rotate_left; · cases h
+  rename_i n hn
+  split at h
+  rotate_left; · cases h
+  rename_i hcond
+  obtain ⟨hop, hw⟩ := hcond
+  subst hw
+  split at h
+  rotate_left; · cases h
+  rename_i k0 hb
+  split at h
+  rotate_left; · cases h
+  rename_i hk
+  split at h
+  rotate_left; · cases h
+  rename_i aw hi0 hz
+  split at h
+  rotate_left; · cases h
+  rename_i haw
+  simp only [Option.some.injEq, Prod.mk.injEq] at h
+  obtain ⟨rfl, rfl⟩ := h
+  subst haw
+  obtain ⟨-, hza⟩ := zextOf_val hz hs hc
+  refine ⟨hk.1, hk.2, ?_⟩
+  rw [(hc.mono hs).val_node hn (by rw [hop]; nofun), Node.sem_shl hop, hb, Arg.val_imm,
+    shl_ofNat_eq hk.2, hza]
+
+theorem shlImmOf_val {w k : Nat} {a x : Arg} (h : d.shlImmOf w a = some (k, x))
+    (hs : d.Sub d') (hc : d'.Cons V m0 mf) :
+    k < w ∧ a.val V w = x.val V w <<< k := by
+  unfold Dag.shlImmOf at h
+  split at h
+  rotate_left; · cases h
+  rename_i i
+  split at h
+  rotate_left; · cases h
+  rename_i n hn
+  split at h
+  rotate_left; · cases h
+  rename_i hcond
+  obtain ⟨hop, hw⟩ := hcond
+  subst hw
+  split at h
+  rotate_left; · cases h
+  rename_i k0 hb
+  split at h
+  rotate_left; · cases h
+  rename_i hkw
+  simp only [Option.some.injEq, Prod.mk.injEq] at h
+  obtain ⟨rfl, rfl⟩ := h
+  exact ⟨hkw, by rw [(hc.mono hs).val_node hn (by rw [hop]; nofun), Node.sem_shl hop, hb, Arg.val_imm,
+    shl_ofNat_eq hkw]⟩
+
+private theorem concat_sub_lo_eq {w k : Nat} (hkw : k < w) (hi : BitVec (w - k)) (lo : Arg)
+    (V : Nat → PBV) :
+    (hi ++ lo.val V (w - (w - k))).setWidth w = (hi ++ lo.val V k).setWidth w := by
+  have hsub : w - (w - k) = k := by omega
+  apply BitVec.eq_of_getLsbD_eq; intro i hi'
+  simp only [BitVec.getLsbD_setWidth, BitVec.getLsbD_append, hi', decide_true, Bool.true_and, hsub]
+  split
+  · rename_i hik
+    cases lo with
+    | node j =>
+      simp only [Arg.val, BitVec.getLsbD_setWidth, hik, decide_true, Bool.true_and, hsub]
+    | imm v =>
+      simp only [Arg.val, BitVec.getLsbD_ofNat, hik, decide_true, Bool.true_and, hsub]
+  · rfl
+
+theorem bin_val {op : Op} {w : Nat} {a b r : Arg} (hn : op ≠ .var) (h : d.bin op w a b = (d', r)) :
+    d.Sub d' ∧ ∀ V m0 mf, d'.Cons V m0 mf →
+      r.val V w = ({ op, w, a, b } : Node).sem 0 (fun _ => 0) V := by
+  have hpack : ∀ (isOr : Bool),
+      (match d.shlZextOf w a, d.zextOf w b with
+       | some (k, hi), some (k', lo) =>
+         if k = k' then d.concat (w - k) w hi lo
+         else d.node { op := if isOr then .or else .add, w, a, b }
+       | _, _ =>
+         match d.shlZextOf w b, d.zextOf w a with
+         | some (k, hi), some (k', lo) =>
+           if k = k' then d.concat (w - k) w hi lo
+           else d.node { op := if isOr then .or else .add, w, a, b }
+         | _, _ => d.node { op := if isOr then .or else .add, w, a, b }) = (d', r) →
+      d.Sub d' ∧ ∀ V m0 mf, d'.Cons V m0 mf →
+        r.val V w = ({ op := if isOr then .or else .add, w, a, b } : Node).sem 0 (fun _ => 0) V := by
+    intro isOr hp
+    have hop_ne : (if isOr then Op.or else Op.add) ≠ .var := by cases isOr <;> simp
+    split at hp
+    · rename_i k hi k' lo hsh hz
+      split at hp
+      · rename_i hkk
+        subst hkk
+        obtain ⟨hs, hv⟩ := concat_val hp
+        refine ⟨hs, fun V m0 mf hc => ?_⟩
+        obtain ⟨hk0, hkw, ha⟩ := shlZextOf_val hsh hs hc
+        obtain ⟨-, hb⟩ := zextOf_val hz hs hc
+        rw [hv V m0 mf hc, concat_sub_lo_eq hkw]
+        cases isOr
+        · simp only [Bool.false_eq_true, ↓reduceIte, Node.sem, ha, hb]
+          exact (Rewrite.add_shl_zext_concat hk0 hkw _ _).symm
+        · simp only [↓reduceIte, Node.sem, ha, hb]
+          exact (Rewrite.or_shl_zext_concat hk0 hkw _ _).symm
+      · exact node_val hop_ne hp
+    · split at hp
+      · rename_i k hi k' lo hsh hz
+        split at hp
+        · rename_i hkk
+          subst hkk
+          obtain ⟨hs, hv⟩ := concat_val hp
+          refine ⟨hs, fun V m0 mf hc => ?_⟩
+          obtain ⟨hk0, hkw, hb⟩ := shlZextOf_val hsh hs hc
+          obtain ⟨-, ha⟩ := zextOf_val hz hs hc
+          rw [hv V m0 mf hc, concat_sub_lo_eq hkw]
+          cases isOr
+          · simp only [Bool.false_eq_true, ↓reduceIte, Node.sem, ha, hb]
+            exact (Rewrite.add_zext_shl_concat hk0 hkw _ _).symm
+          · simp only [↓reduceIte, Node.sem, ha, hb]
+            exact (Rewrite.or_zext_shl_concat hk0 hkw _ _).symm
+        · exact node_val hop_ne hp
+      · exact node_val hop_ne hp
+  unfold Dag.bin at h
+  split at h
+  all_goals
+    first
+    | exact node_val hn h
+    | exact hpack true h
+    | exact hpack false h
+    | (simp only [Prod.mk.injEq] at h; obtain ⟨rfl, rfl⟩ := h
+       exact ⟨Dag.Sub.refl _, fun V _ _ _ => by simp [Node.sem]⟩)
+    | (split at h
+       · rename_i k y hsh
+         split at h
+         · rename_i hm
+           simp only [Prod.mk.injEq] at h; obtain ⟨rfl, rfl⟩ := h
+           refine ⟨Dag.Sub.refl _, fun V m0 mf hc => ?_⟩
+           obtain ⟨hkw, hx⟩ := shlImmOf_val hsh (Dag.Sub.refl _) hc
+           simp only [maskCoversUpper, beq_iff_eq] at hm
+           simp only [Node.sem, Arg.val_imm, hx]
+           first
+           | exact (Rewrite.and_shl_mask_of_upper hkw hm (y.val V w)).symm
+           | (rw [BitVec.and_comm]; exact (Rewrite.and_shl_mask_of_upper hkw hm (y.val V w)).symm)
+         · exact node_val hn h
+       · exact node_val hn h)
 
 theorem holds_imm (v : Nat) (V : Nat → PBV) : holds V (.imm v) ↔ v % 2 = 1 := by
   simp only [holds, Arg.val_imm, getLsbD_ofNat_one, decide_eq_true_eq]
@@ -805,35 +1000,411 @@ theorem all_val {xs : List Arg} {r : Arg} (h : d.all xs = (d', r)) :
     · rintro ⟨⟨h1, h2⟩, h3⟩; exact ⟨h1, h2, h3⟩
     · rintro ⟨h1, h2, h3⟩; exact ⟨⟨h1, h2⟩, h3⟩
 
+/-! ### Bit-exact commutativity of opaque float operations (`Opq.commAB`) -/
+
+private theorem bool_bne_comm (a b : Bool) : (a != b) = (b != a) := by
+  cases a <;> cases b <;> rfl
+
+private theorem sign_mul_comm (a b : Float.Model.UnpackedFloat.Sign) : a * b = b * a := by
+  cases a <;> cases b <;> rfl
+
+private theorem unpacked_add_comm (f : Float.Model.Format)
+    (a b : Float.Model.UnpackedFloat) :
+    Float.Model.UnpackedFloat.add f a b = Float.Model.UnpackedFloat.add f b a := by
+  cases a <;> cases b <;> simp only [Float.Model.UnpackedFloat.add]
+  · rename_i s1 s2; cases s1 <;> cases s2 <;> rfl
+  · rename_i s1 s2; cases s1 <;> cases s2 <;> rfl
+  · rename_i s1 m1 e1 h1 s2 m2 e2 h2
+    simp only [Int.min_comm e1 e2, Int.add_comm]
+
+private theorem unpacked_mul_comm (f : Float.Model.Format)
+    (a b : Float.Model.UnpackedFloat) :
+    Float.Model.UnpackedFloat.mul f a b = Float.Model.UnpackedFloat.mul f b a := by
+  cases a <;> cases b <;>
+    simp only [Float.Model.UnpackedFloat.mul, sign_mul_comm, Nat.mul_comm, Int.add_comm]
+
+private theorem exactMul_comm (a b : Sem.FloatSpec.UF) :
+    Sem.FloatSpec.exactMul a b = Sem.FloatSpec.exactMul b a := by
+  cases a <;> cases b <;>
+    simp only [Sem.FloatSpec.exactMul, sign_mul_comm, Nat.mul_comm, Int.add_comm]
+
+private theorem addFin_comm (rnd : Sem.Float.Rnd) (sa : Bool) (ma : UInt64) (ea : Int)
+    (sb : Bool) (mb : UInt64) (eb : Int)
+    (hma : ma.log2.toNat + 1 ≤ 62) (hmb : mb.log2.toNat + 1 ≤ 62) :
+    Sem.Float.addFin rnd sa ma ea sb mb eb = Sem.Float.addFin rnd sb mb eb sa ma ea := by
+  have hsh0 : ∀ x : UInt64, x <<< (0 : Nat).toUInt64 = x := fun x => by
+    change x <<< (0 : UInt64) = x; exact UInt64.shiftLeft_zero
+  unfold Sem.Float.addFin
+  by_cases hma0 : (ma == 0) = true
+  · by_cases hmb0 : (mb == 0) = true
+    · simp only [hma0, hmb0, ↓reduceIte, Bool.and_comm]
+    · simp only [hma0, hmb0, Bool.false_eq_true, ↓reduceIte]
+  · by_cases hmb0 : (mb == 0) = true
+    · simp only [hma0, hmb0, Bool.false_eq_true, ↓reduceIte]
+    · simp only [hma0, hmb0, Bool.false_eq_true, ↓reduceIte]
+      rcases Int.lt_trichotomy ea eb with hlt | heq | hgt
+      · have hnot : ¬ (eb < ea) := by omega
+        simp only [hlt, hnot, ↓reduceIte]
+      · subst heq
+        have hnot : ¬ (ea < ea) := by omega
+        simp only [hnot, ↓reduceIte, Int.sub_self, Int.toNat_zero, Nat.add_zero, hma, hmb, hsh0]
+        by_cases hs : (sa == sb) = true
+        · have hs' : sa = sb := beq_iff_eq.mp hs
+          subst hs'
+          simp only [beq_self_eq_true, ↓reduceIte, UInt64.add_comm]
+        · have hs2 : (sb == sa) = false := by
+            cases sa <;> cases sb <;> simp_all
+          simp only [hs, hs2, Bool.false_eq_true, ↓reduceIte]
+          by_cases h1 : ma > mb
+          · have h2 : ¬ (mb > ma) := by
+              intro h2; exact Nat.lt_asymm h1 h2
+            simp only [h1, h2, ↓reduceIte]
+          · by_cases h2 : mb > ma
+            · simp only [h1, h2, ↓reduceIte]
+            · simp only [h1, h2, ↓reduceIte]
+      · have hnot : ¬ (ea < eb) := by omega
+        simp only [hgt, hnot, ↓reduceIte]
+
+private theorem mant_log2_le (k : IR.FKind) (hk : k ≠ .double) (x : UInt64) :
+    (Sem.Float.mant k x).log2.toNat + 1 ≤ 62 := by
+  have hlt : (Sem.Float.mant k x).toNat < 2 ^ 24 := by
+    have hfm : (x &&& Sem.Float.fracMask k).toNat ≤ (Sem.Float.fracMask k).toNat := by
+      simp only [UInt64.toNat_and]; exact Nat.and_le_right
+    cases k with
+    | half =>
+      dsimp only [Sem.Float.fracMask] at hfm
+      unfold Sem.Float.mant Sem.Float.fracMask
+      split
+      · exact Nat.lt_of_le_of_lt hfm (by decide)
+      · simp only [UInt64.toNat_add]
+        have : (0x3FF : UInt64).toNat = 1023 := rfl
+        have : (1 : UInt64).toNat = 1 := rfl
+        omega
+    | bfloat =>
+      dsimp only [Sem.Float.fracMask] at hfm
+      unfold Sem.Float.mant Sem.Float.fracMask
+      split
+      · exact Nat.lt_of_le_of_lt hfm (by decide)
+      · simp only [UInt64.toNat_add]
+        have : (0x7F : UInt64).toNat = 127 := rfl
+        have : (1 : UInt64).toNat = 1 := rfl
+        omega
+    | float =>
+      dsimp only [Sem.Float.fracMask] at hfm
+      unfold Sem.Float.mant Sem.Float.fracMask
+      split
+      · exact Nat.lt_of_le_of_lt hfm (by decide)
+      · simp only [UInt64.toNat_add]
+        have : (0x7FFFFF : UInt64).toNat = 8388607 := rfl
+        have : (1 : UInt64).toNat = 1 := rfl
+        omega
+    | double => exact absurd rfl hk
+  have hlog : (Sem.Float.mant k x).log2.toNat < 24 := by
+    have heq : (Sem.Float.mant k x).log2.toNat = (Sem.Float.mant k x).toNat.log2 := rfl
+    rw [heq]
+    rcases Nat.eq_zero_or_pos (Sem.Float.mant k x).toNat with h0 | hpos
+    · rw [h0]; decide
+    · exact (Nat.log2_lt (Nat.ne_of_gt hpos)).2 hlt
+  omega
+
+private theorem inf_eq_of_lt (k : IR.FKind) (hk : k ≠ .double) {a b : UInt64}
+    (ha : a.toNat < 2 ^ k.bits) (hb : b.toNat < 2 ^ k.bits)
+    (hia : Sem.Float.isInf k a = true) (hib : Sem.Float.isInf k b = true)
+    (hneg : Sem.Float.neg k a = Sem.Float.neg k b) : a = b := by
+  have hbits : ∀ (m : Nat) (sb am : UInt64),
+      m + 1 ≤ 64 →
+      sb = UInt64.ofNat (2 ^ m) →
+      am = UInt64.ofNat (2 ^ m - 1) →
+      a.toNat < 2 ^ (m + 1) → b.toNat < 2 ^ (m + 1) →
+      a &&& am = b &&& am →
+      (a &&& sb != 0) = (b &&& sb != 0) →
+      a = b := by
+    intro m sb am hm hsb ham ha' hb' hlow hsgn
+    apply UInt64.toBitVec_inj.mp
+    apply BitVec.eq_of_getLsbD_eq; intro i hi
+    by_cases hlt : i < m
+    · have h1 := congrArg (fun u : UInt64 => u.toBitVec.getLsbD i) hlow
+      have ham_bit : am.toBitVec.getLsbD i = true := by
+        rw [ham]
+        change (BitVec.ofNat 64 (2 ^ m - 1)).getLsbD i = true
+        rw [BitVec.getLsbD_ofNat, decide_eq_true hi, Bool.true_and, Nat.testBit_two_pow_sub_one]
+        exact decide_eq_true hlt
+      simpa [UInt64.toBitVec_and, BitVec.getLsbD_and, ham_bit] using h1
+    · by_cases heq : i = m
+      · subst heq
+        have hbit : ∀ x : UInt64, (x &&& sb != 0) = x.toBitVec.getLsbD i := by
+          intro x
+          have hmsb : ∀ j, j < 64 → (x &&& sb).toBitVec.getLsbD j =
+              (decide (j = i) && x.toBitVec.getLsbD i) := by
+            intro j hj
+            rw [UInt64.toBitVec_and, BitVec.getLsbD_and, hsb]
+            have hsb_j : (UInt64.ofNat (2 ^ i)).toBitVec.getLsbD j = decide (i = j) := by
+              change (BitVec.ofNat 64 (2 ^ i)).getLsbD j = decide (i = j)
+              rw [BitVec.getLsbD_ofNat, decide_eq_true hj, Bool.true_and, Nat.testBit_two_pow]
+            rw [hsb_j]
+            by_cases hji : j = i
+            · subst hji; simp
+            · have : i ≠ j := Ne.symm hji; simp [hji, this]
+          cases hx : x.toBitVec.getLsbD i
+          · have h0 : x &&& sb = 0 := by
+              apply UInt64.toBitVec_inj.mp
+              apply BitVec.eq_of_getLsbD_eq; intro j hj
+              rw [hmsb j hj, hx]; simp
+            simp [h0]
+          · have hne : x &&& sb ≠ 0 := by
+              intro h0
+              have := congrArg (fun u : UInt64 => u.toBitVec.getLsbD i) h0
+              rw [hmsb i hi, hx] at this
+              simp at this
+            simp [hne]
+        rw [← hbit a, ← hbit b, hsgn]
+      · have hge : m + 1 ≤ i := by omega
+        have hzero : ∀ x : UInt64, x.toNat < 2 ^ (m + 1) → x.toBitVec.getLsbD i = false := by
+          intro x hx
+          have htb : x.toBitVec.getLsbD i = x.toNat.testBit i := by
+            have hof : BitVec.ofNat 64 x.toBitVec.toNat = x.toBitVec := by
+              rw [BitVec.ofNat_toNat, BitVec.setWidth_eq]
+            rw [← hof, BitVec.getLsbD_ofNat, decide_eq_true hi, Bool.true_and]
+            rfl
+          rw [htb]
+          exact Nat.testBit_lt_two_pow (Nat.lt_of_lt_of_le hx (Nat.pow_le_pow_right (by omega) hge))
+        rw [hzero a ha', hzero b hb']
+  cases k with
+  | half =>
+    simp only [Sem.Float.isInf, Sem.Float.absMask, Sem.Float.infBits, beq_iff_eq] at hia hib
+    simp only [Sem.Float.neg, Sem.Float.signBit] at hneg
+    exact hbits 15 0x8000 0x7FFF (by omega) rfl rfl ha hb (hia.trans hib.symm) hneg
+  | bfloat =>
+    simp only [Sem.Float.isInf, Sem.Float.absMask, Sem.Float.infBits, beq_iff_eq] at hia hib
+    simp only [Sem.Float.neg, Sem.Float.signBit] at hneg
+    exact hbits 15 0x8000 0x7FFF (by omega) rfl rfl ha hb (hia.trans hib.symm) hneg
+  | float =>
+    simp only [Sem.Float.isInf, Sem.Float.absMask, Sem.Float.infBits, beq_iff_eq] at hia hib
+    simp only [Sem.Float.neg, Sem.Float.signBit] at hneg
+    exact hbits 31 0x80000000 0x7FFFFFFF (by omega) rfl rfl ha hb (hia.trans hib.symm) hneg
+  | double => exact absurd rfl hk
+
+private theorem flush_toNat_lt (k : IR.FKind) (x : UInt64) (hx : x.toNat < 2 ^ k.bits) :
+    (Sem.Float.flush k x).toNat < 2 ^ k.bits := by
+  unfold Sem.Float.flush
+  split
+  · rw [UInt64.toNat_and]
+    exact Nat.lt_of_le_of_lt Nat.and_le_left hx
+  · exact hx
+
+private theorem addR_comm (k : IR.FKind) (hk : k ≠ .double) (rnd : Sem.Float.Rnd) (a b : UInt64)
+    (ha : a.toNat < 2 ^ k.bits) (hb : b.toNat < 2 ^ k.bits) :
+    Sem.Float.addR k rnd a b = Sem.Float.addR k rnd b a := by
+  unfold Sem.Float.addR
+  rw [Bool.or_comm (Sem.Float.isNaN k b)]
+  by_cases hnan : (Sem.Float.isNaN k a || Sem.Float.isNaN k b) = true
+  · simp only [hnan, ↓reduceIte]
+  · simp only [hnan, Bool.false_eq_true, ↓reduceIte]
+    by_cases hia : Sem.Float.isInf k a = true
+    · by_cases hib : Sem.Float.isInf k b = true
+      · simp only [hia, hib, ↓reduceIte, Bool.true_and, bool_bne_comm (Sem.Float.neg k b)]
+        by_cases hne : (Sem.Float.neg k a != Sem.Float.neg k b) = true
+        · simp only [hne, ↓reduceIte]
+        · simp only [hne, Bool.false_eq_true, ↓reduceIte]
+          have hneg : Sem.Float.neg k a = Sem.Float.neg k b := by
+            cases h1 : Sem.Float.neg k a <;> cases h2 : Sem.Float.neg k b <;> simp_all
+          exact inf_eq_of_lt k hk ha hb hia hib hneg
+      · simp only [hia, hib, Bool.false_eq_true, ↓reduceIte, Bool.false_and]
+    · by_cases hib : Sem.Float.isInf k b = true
+      · simp only [hia, hib, Bool.false_eq_true, ↓reduceIte, Bool.false_and]
+      · simp only [hia, hib, Bool.false_eq_true, ↓reduceIte]
+        exact addFin_comm rnd _ _ _ _ _ _ (mant_log2_le k hk a) (mant_log2_le k hk b)
+
+private theorem mulR_comm (k : IR.FKind) (rnd : Sem.Float.Rnd) (a b : UInt64) :
+    Sem.Float.mulR k rnd a b = Sem.Float.mulR k rnd b a := by
+  unfold Sem.Float.mulR
+  simp only [Bool.or_comm (Sem.Float.isNaN k b), Bool.or_comm (Sem.Float.isInf k b),
+    Bool.or_comm (Sem.Float.isZero k b), bool_bne_comm (Sem.Float.neg k b),
+    UInt64.mul_comm (Sem.Float.mant k b), Int.add_comm (Sem.Float.expo k b)]
+
+private theorem fmaR_comm (k : IR.FKind) (rnd : Sem.Float.Rnd) (a b c : UInt64) :
+    Sem.Float.fmaR k rnd a b c = Sem.Float.fmaR k rnd b a c := by
+  unfold Sem.Float.fmaR
+  simp only [Bool.or_comm (Sem.Float.isNaN k b) (Sem.Float.isNaN k a),
+    Bool.or_comm (Sem.Float.isInf k b) (Sem.Float.isInf k a),
+    Bool.or_comm (Sem.Float.isZero k b) (Sem.Float.isZero k a),
+    bool_bne_comm (Sem.Float.neg k b),
+    UInt64.mul_comm (Sem.Float.mant k b), Int.add_comm (Sem.Float.expo k b)]
+
+private theorem tinyBin_mul_comm (k : IR.FKind) (a b : UInt64) :
+    Sem.Float.tinyBin .mul k a b = Sem.Float.tinyBin .mul k b a := by
+  simp only [Sem.Float.tinyBin, Nat.mul_comm, Int.add_comm]
+
+private theorem tinyFma_comm (k : IR.FKind) (a b c : UInt64) :
+    Sem.Float.tinyFma k a b c = Sem.Float.tinyFma k b a c := by
+  simp only [Sem.Float.tinyFma, Nat.mul_comm (Sem.Float.mant k b).toNat,
+    Int.add_comm (Sem.Float.expo k b), bool_bne_comm (Sem.Float.neg k b)]
+
+/-- Bit-exact commutativity in `(x, y)` for every `Opq` constructor with `Opq.commAB o = true`,
+across every valid `o.argWidth`-bit pattern (including NaNs, infinities, subnormals, and `-0.0`). -/
+theorem Opq.eval_commAB (o : Opq) (h : o.commAB = true) (x y z : UInt64)
+    (hx : x.toNat < 2 ^ o.argWidth 0) (hy : y.toNat < 2 ^ o.argWidth 1) :
+    o.eval x y z = o.eval y x z := by
+  cases o with
+  | fbin op k ftz =>
+    cases op with
+    | add =>
+      simp only [Opq.argWidth] at hx hy
+      cases k with
+      | half =>
+        simp only [Opq.eval, Sem.Float.binop, Sem.Float.ieeeBin]
+        exact addR_comm .half (by decide) _ x y hx hy
+      | bfloat =>
+        simp only [Opq.eval, Sem.Float.binop, Sem.Float.ieeeBin]
+        have hfx : (if ftz then Sem.Float.flush .bfloat x else x).toNat < 2 ^ IR.FKind.bfloat.bits := by
+          split; exact flush_toNat_lt .bfloat x hx; exact hx
+        have hfy : (if ftz then Sem.Float.flush .bfloat y else y).toNat < 2 ^ IR.FKind.bfloat.bits := by
+          split; exact flush_toNat_lt .bfloat y hy; exact hy
+        exact addR_comm .bfloat (by decide) _ _ _ hfx hfy
+      | float =>
+        simp only [Opq.eval, Sem.Float.binop, Sem.Float.ieeeBin]
+        cases ftz
+        · simp only [Bool.false_eq_true, ↓reduceIte]
+          exact addR_comm .float (by decide) _ x y hx hy
+        · simp only [↓reduceIte]
+          rw [addR_comm .float (by decide) _ _ _ (flush_toNat_lt .float x hx) (flush_toNat_lt .float y hy)]
+          simp only [Sem.Float.tinyBin]
+      | double =>
+        simp only [Opq.eval, Sem.Float.binop, Sem.Float.specBin, Sem.FloatSpec.add, unpacked_add_comm]
+    | mul =>
+      cases k with
+      | half =>
+        simp only [Opq.eval, Sem.Float.binop, Sem.Float.ieeeBin]
+        exact mulR_comm .half _ x y
+      | bfloat =>
+        simp only [Opq.eval, Sem.Float.binop, Sem.Float.ieeeBin]
+        exact mulR_comm .bfloat _ _ _
+      | float =>
+        simp only [Opq.eval, Sem.Float.binop, Sem.Float.ieeeBin]
+        cases ftz
+        · simp only [Bool.false_eq_true, ↓reduceIte]
+          exact mulR_comm .float _ x y
+        · simp only [↓reduceIte]
+          rw [mulR_comm .float _ (Sem.Float.flush .float x) (Sem.Float.flush .float y)]
+          congr 1; funext _; exact tinyBin_mul_comm .float _ _
+      | double =>
+        simp only [Opq.eval, Sem.Float.binop, Sem.Float.specBin, Sem.FloatSpec.mul, unpacked_mul_comm]
+    | sub => simp [Opq.commAB] at h
+    | div => simp [Opq.commAB] at h
+    | rem => simp [Opq.commAB] at h
+  | fma k ftz =>
+    cases k with
+    | double =>
+      simp only [Opq.eval, Sem.Float.fma, Sem.FloatSpec.fma, Sem.FloatSpec.fmaU, exactMul_comm]
+    | half =>
+      simp only [Opq.eval, Sem.Float.fma]
+      exact fmaR_comm .half _ x y z
+    | float =>
+      simp only [Opq.eval, Sem.Float.fma]
+      rw [fmaR_comm .float _ _ _ _]
+      congr 1; funext _; rw [tinyFma_comm .float]
+    | bfloat =>
+      simp only [Opq.eval, Sem.Float.fma]
+      rw [fmaR_comm .bfloat _ _ _ _]
+      congr 1; funext _; rw [tinyFma_comm .bfloat]
+  | fcmp p k ftz =>
+    have hfcmp : Sem.Float.fcmp p k ftz x y = Sem.Float.fcmp p k ftz y x := by
+      cases p with
+      | false | true => rfl
+      | oeq =>
+        simp only [Sem.Float.fcmp]
+        rw [Bool.or_comm (Sem.Float.isNaN k (Sem.Float.fz32 k ftz y)),
+          BEq.comm (a := Sem.Float.key k (Sem.Float.fz32 k ftz y))]
+      | one =>
+        simp only [Sem.Float.fcmp, bne]
+        rw [Bool.or_comm (Sem.Float.isNaN k (Sem.Float.fz32 k ftz y)),
+          BEq.comm (a := Sem.Float.key k (Sem.Float.fz32 k ftz y))]
+      | ord =>
+        simp only [Sem.Float.fcmp]
+        rw [Bool.or_comm (Sem.Float.isNaN k (Sem.Float.fz32 k ftz y))]
+      | ueq =>
+        simp only [Sem.Float.fcmp]
+        rw [Bool.or_comm (Sem.Float.isNaN k (Sem.Float.fz32 k ftz y)),
+          BEq.comm (a := Sem.Float.key k (Sem.Float.fz32 k ftz y))]
+      | une =>
+        simp only [Sem.Float.fcmp, bne]
+        rw [Bool.or_comm (Sem.Float.isNaN k (Sem.Float.fz32 k ftz y)),
+          BEq.comm (a := Sem.Float.key k (Sem.Float.fz32 k ftz y))]
+      | uno =>
+        simp only [Sem.Float.fcmp]
+        rw [Bool.or_comm (Sem.Float.isNaN k (Sem.Float.fz32 k ftz y))]
+      | _ => simp [Opq.commAB] at h
+    simp only [Opq.eval, hfcmp]
+  | _ => simp [Opq.commAB] at h
+
+/-- Unconditional bit-exact commutativity of `Opq.evalA` in `(a, b)` whenever `o.commAB = true`. -/
+theorem Opq.evalA_commAB (o : Opq) (h : o.commAB = true) (get : Nat → PBV) (a b c : Arg) :
+    o.evalA get a b c = o.evalA get b a c := by
+  have haw : o.argWidth 0 = o.argWidth 1 := by cases o <;> rfl
+  have hle : o.argWidth 0 ≤ 64 := by
+    cases o <;> try (simp [Opq.commAB] at h; done)
+    all_goals (rename_i k _; cases k <;> simp [Opq.argWidth, IR.FKind.bits])
+  have hlt : ∀ (x : Arg) (i : Nat), o.argWidth i = o.argWidth 0 →
+      (UInt64.ofNat (x.val get (o.argWidth i)).toNat).toNat < 2 ^ o.argWidth i := by
+    intro x i hi
+    rw [hi, UInt64.toNat_ofNat']
+    have h1 := (x.val get (o.argWidth 0)).isLt
+    have h2 : 2 ^ o.argWidth 0 ≤ 2 ^ 64 := Nat.pow_le_pow_right (by omega) hle
+    rw [Nat.mod_eq_of_lt (Nat.lt_of_lt_of_le h1 h2)]
+    exact h1
+  unfold Opq.evalA
+  have h0 := hlt a 0 rfl
+  have h1 := hlt b 1 haw.symm
+  have hcomm := Opq.eval_commAB o h
+    (UInt64.ofNat (a.val get (o.argWidth 0)).toNat)
+    (UInt64.ofNat (b.val get (o.argWidth 1)).toNat)
+    (UInt64.ofNat (c.val get (o.argWidth 2)).toNat) h0 h1
+  rw [← haw] at hcomm ⊢
+  exact hcomm
+
 theorem opaque_val {o : Opq} {a b c r : Arg} (h : d.opaque o a b c = (d', r)) :
     d.Sub d' ∧ ∀ V m0 mf, d'.Cons V m0 mf →
       (r.val V o.width).toNat = (o.evalA V a b c).toNat % 2 ^ o.width := by
-  have hnew : ∀ {d' r}, Dag.opaque.newOpaque d o a b c = (d', r) →
+  unfold Dag.opaque at h
+  dsimp only at h
+  have hswEq : ∀ V, o.evalA V (if o.commAB && b.lt a then b else a)
+      (if o.commAB && b.lt a then a else b) c = o.evalA V a b c := by
+    intro V
+    by_cases hsw : (o.commAB && b.lt a) = true
+    · simp only [hsw, ↓reduceIte]
+      have hcomm : o.commAB = true := (Bool.and_eq_true _ _).mp hsw |>.1
+      exact (Opq.evalA_commAB o hcomm V a b c).symm
+    · simp only [hsw, Bool.false_eq_true, ↓reduceIte]
+  have hp : (if (o.commAB && b.lt a) = true then (b, a) else (a, b)) =
+      (if (o.commAB && b.lt a) = true then b else a,
+       if (o.commAB && b.lt a) = true then a else b) := by
+    split <;> rfl
+  rw [hp] at h; dsimp only at h
+  generalize ha' : (if (o.commAB && b.lt a) = true then b else a) = a' at h hswEq
+  generalize hb' : (if (o.commAB && b.lt a) = true then a else b) = b' at h hswEq
+  have hnew : ∀ {d' r}, Dag.opaque.newOpaque d o a' b' c = (d', r) →
       d.Sub d' ∧ ∀ V m0 mf, d'.Cons V m0 mf →
         (r.val V o.width).toNat = (o.evalA V a b c).toNat % 2 ^ o.width := by
-    intro d' r h
-    simp only [Dag.opaque.newOpaque, Prod.mk.injEq] at h
-    obtain ⟨rfl, rfl⟩ := h
-    have hn : (d.nodes.push { op := .var, w := o.width, a, b, c })[d.nodes.size]? =
-        some { op := .var, w := o.width, a, b, c } := Array.getElem?_push_size
+    intro d' r hn'
+    simp only [Dag.opaque.newOpaque, Prod.mk.injEq] at hn'
+    obtain ⟨rfl, rfl⟩ := hn'
+    have hn : (d.nodes.push { op := .var, w := o.width, a := a', b := b', c })[d.nodes.size]? =
+        some { op := .var, w := o.width, a := a', b := b', c } := Array.getElem?_push_size
     refine ⟨Dag.sub_push rfl (fun _ _ => rfl) (fun _ _ => rfl)
       (fun k hk => get?_insert_ne _ (Nat.ne_of_lt hk)), fun V m0 mf hc => ?_⟩
-    rw [hc.toNat_node hn rfl]
-    exact (hc.at hn).2.2.2.2 o (by simp)
-  unfold Dag.opaque at h
+    rw [hc.toNat_node hn rfl, (hc.at hn).2.2.2.2 o (by simp), hswEq V]
   split at h
   · simp only [Prod.mk.injEq] at h; obtain ⟨rfl, rfl⟩ := h
     refine ⟨Dag.Sub.refl _, fun V _ _ _ => ?_⟩
     simp only [Arg.val_imm, BitVec.toNat_ofNat, Nat.mod_mod]
-    rfl
+    rw [← hswEq V]; rfl
   · split at h
     · split at h
-      · rename_i heq
+      · rename_i hcnd
         simp only [Prod.mk.injEq] at h; obtain ⟨rfl, rfl⟩ := h
-        simp only [Bool.and_eq_true, beq_iff_eq] at heq
+        simp only [Bool.and_eq_true, beq_iff_eq] at hcnd
         refine ⟨Dag.Sub.refl _, fun V m0 mf hc => ?_⟩
-        rw [hc.toNat_node heq.2 rfl]
-        exact (hc.at heq.2).2.2.2.2 o heq.1
+        rw [hc.toNat_node hcnd.2 rfl, (hc.at hcnd.2).2.2.2.2 o hcnd.1, hswEq V]
       · exact hnew h
     · exact hnew h
 

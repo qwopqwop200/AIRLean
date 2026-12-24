@@ -939,6 +939,8 @@ def build_parser() -> argparse.ArgumentParser:
                     help="prove bit-exact equivalence against a second kernel source (or AIR .ll)")
     pv.add_argument("--kernel2", default=None, metavar="NAME",
                     help="kernel entry point name in --equiv (defaults to the spec's kernel name)")
+    pv.add_argument("--uncompared", action="append", default=[], metavar="NAME",
+                    help="buffer name excluded from --equiv output comparison (repeatable; e.g. scratch buffers)")
     pv.add_argument("--samples", type=int, default=16, metavar="N",
                     help="random inputs run before solving (default 16)")
     pv.add_argument("--seed", type=int, default=1, help="seed of the random inputs")

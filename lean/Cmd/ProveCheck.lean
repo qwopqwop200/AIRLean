@@ -12,8 +12,8 @@ namespace AIRLean.Cmd.ProveCheck
 
 /-!
 `lake exe airlean-bin proveCheck SPEC KERNEL.ll [--equiv KERNEL2.ll] [--kernel2 NAME]
-[--cadical PATH] [--timeout S] [--conflicts N] [--samples N] [--seed N] [--jobs N]
-[--slice|--no-slice] [--only PAT] [--fc INDEX=HEX] [--cert DIR] [--check-cert DIR]
+[--uncompared NAME] [--cadical PATH] [--timeout S] [--conflicts N] [--samples N] [--seed N]
+[--jobs N] [--slice|--no-slice] [--only PAT] [--fc INDEX=HEX] [--cert DIR] [--check-cert DIR]
 [--cache-dir DIR] [--max-steps N] [--max-unroll K]`: prove mode (docs/analyses.md).
 
 Decides whether the kernel of `KERNEL.ll` (AIR text) meets the specification `SPEC` for every
@@ -61,6 +61,7 @@ structure Opts where
   cacheDir : Option String := none
   equiv : Option String := none
   kernel2 : Option String := none
+  uncompared : List String := []
 
 def hexNibble (c : Char) : Option Nat :=
   if '0' ≤ c && c ≤ '9' then some (c.toNat - '0'.toNat)
@@ -535,22 +536,74 @@ def checkSymConcrete (c : Ctx) (m0 : Mem) (vals : Array PBV) (res : GRes) (r : C
             return some s!"{tag}: byte {off} of {a.name}: symbolic {want}, concrete {memByte m1 l}"
     return none
 
-def diffBuffers (c : Ctx) (m1 m2 : Mem) : Array String := Id.run do
-  let mut out : Array String := #[]
-  for i in [0:c.setup.mem.allocs.size] do
-    let a := c.setup.mem.allocs[i]!
-    if a.kind == .threadgroup then continue
-    let mut bad := false
-    for off in [0:a.data.size] do
-      let l : Loc := { space := a.as, alloc := firstId + i, off }
-      if memByte m1 l != memByte m2 l then
-        bad := true
-        break
-    if bad then out := out.push a.name
+def remapInputs (c1 c2 : Ctx) (data1 : Std.HashMap Nat ByteArray) : Std.HashMap Nat ByteArray := Id.run do
+  let mut out : Std.HashMap Nat ByteArray := {}
+  for (b1, _, al1) in c1.setup.bufAt do
+    if let some bs := data1.get? al1 then
+      if let some (_, _, al2) := findBufByName c2 b1.name then
+        out := out.insert al2 bs
   out
 
-def cexOfEquiv (c1 : Ctx) (m0 : Mem) (r1 r2 : CEnd) (origin : String) (broken : Array String) :
-    Option Json :=
+def equivMemByte (c1 : Ctx) (base : Nat) (m0 : Mem) (l : Loc) : Nat :=
+  if base ≤ l.alloc then
+    match c1.setup.bufAt[l.alloc - base]? with
+    | some (_, _, al1) => memByte m0 { l with alloc := al1 }
+    | none => 0
+  else memByte m0 l
+
+def evalCEquiv (c1 : Ctx) (s : EquivSym) (m0 : Mem) : Array PBV := Id.run do
+  let mut vals : Array PBV := Array.mkEmpty s.dag.nodes.size
+  for k in [0:s.dag.nodes.size] do
+    let n := s.dag.nodes[k]!
+    let get := getA vals
+    let v : PBV := match n.op with
+      | .var =>
+        match s.dag.inputs.get? k, s.dag.opq.get? k with
+        | some l, _ => ⟨BitVec.ofNat n.w (equivMemByte c1 s.canonBase m0 l)⟩
+        | none, some o =>
+          let x := (n.a.val get (o.argWidth 0)).toNat
+          let y := (n.b.val get (o.argWidth 1)).toNat
+          let z := (n.c.val get (o.argWidth 2)).toNat
+          ⟨BitVec.ofNat n.w (o.eval (UInt64.ofNat x) (UInt64.ofNat y) (UInt64.ofNat z)).toNat⟩
+        | none, none => ⟨BitVec.ofNat n.w 0⟩
+      | _ => ⟨n.sem k (fun _ => 0) get⟩
+    vals := vals.push v
+  vals
+
+def modelInputsEquiv (c1 : Ctx) (s : EquivSym) (env : Nat → Nat) : Std.HashMap Nat ByteArray := Id.run do
+  let mut out : Std.HashMap Nat ByteArray := {}
+  for (b, _, al) in c1.setup.bufAt do
+    if b.fixed.isSome then continue
+    out := out.insert al (zeros (b.count * b.ty.size))
+  for (k, l) in s.dag.inputs.toList do
+    let al := if s.canonBase ≤ l.alloc then
+      match c1.setup.bufAt[l.alloc - s.canonBase]? with
+      | some (_, _, al1) => al1
+      | none => l.alloc
+    else l.alloc
+    match out.get? al with
+    | some bs => if l.off < bs.size then out := out.insert al (bs.set! l.off (env k).toUInt8)
+    | none => pure ()
+  out
+
+def diffBuffers (c1 c2 : Ctx) (uncompared : List String) (m1 m2 : Mem) : Array String := Id.run do
+  let mut out : Array String := #[]
+  for (b1, as1, al1) in c1.setup.bufAt do
+    if !comparedBuf uncompared b1 then continue
+    let some (_, as2, al2) := findBufByName c2 b1.name | continue
+    let n := b1.count * b1.ty.size
+    let mut bad := false
+    for off in [0:n] do
+      let l1 : Loc := { space := as1, alloc := al1, off }
+      let l2 : Loc := { space := as2, alloc := al2, off }
+      if memByte m1 l1 != memByte m2 l2 then
+        bad := true
+        break
+    if bad then out := out.push b1.name
+  out
+
+def cexOfEquiv (c1 c2 : Ctx) (uncompared : List String) (m0 : Mem) (r1 r2 : CEnd)
+    (origin : String) (broken : Array String) : Option Json :=
   match r1, r2 with
   | .fault w, _ =>
     some (Json.mkObj [("kind", "fault"), ("fault", s!"kernel1: {w}"), ("origin", origin),
@@ -561,24 +614,26 @@ def cexOfEquiv (c1 : Ctx) (m0 : Mem) (r1 r2 : CEnd) (origin : String) (broken : 
   | .ok m1 u1, .ok m2 u2 =>
     if u1 || u2 then none
     else
-      let diffs := diffBuffers c1 m1 m2
+      let diffs := diffBuffers c1 c2 uncompared m1 m2
       if diffs.isEmpty then none
       else
         some (Json.mkObj [("kind", "equiv-mismatch"), ("origin", origin),
           ("diff_buffers", Json.arr (diffs.map Json.str)),
-          ("inputs", bufJson c1 m0), ("outputs1", bufJson c1 m1), ("outputs2", bufJson c1 m2)])
+          ("inputs", bufJson c1 m0), ("outputs1", bufJson c1 m1), ("outputs2", bufJson c2 m2)])
   | _, _ => none
 
-def runOnEquiv (c1 c2 : Ctx) (s : EquivSym) (data : Std.HashMap Nat ByteArray) (origin : String) :
+def runOnEquiv (c1 c2 : Ctx) (uncompared : List String) (s : EquivSym)
+    (data : Std.HashMap Nat ByteArray) (origin : String) :
     Except String (Bool × Shown) := do
-  let m0 ← withInputs c1 data
-  let vals := s.dag.evalC m0
-  let reqOk ← reqsHold c1 m0
-  let r1 := concreteRun c1 m0
-  let r2 := concreteRun c2 m0
-  if let some why := checkSymConcrete c1 m0 vals s.res1 r1 "kernel1" then
+  let m0_1 ← withInputs c1 data
+  let m0_2 ← withInputs c2 (remapInputs c1 c2 data)
+  let vals := evalCEquiv c1 s m0_1
+  let reqOk ← reqsHold c1 m0_1
+  let r1 := concreteRun c1 m0_1
+  let r2 := concreteRun c2 m0_2
+  if let some why := checkSymConcrete c1 m0_1 vals s.res1 r1 "kernel1" then
     return (reqOk, .disagree why)
-  if let some why := checkSymConcrete c2 m0 vals s.res2 r2 "kernel2" then
+  if let some why := checkSymConcrete c2 m0_2 vals s.res2 r2 "kernel2" then
     return (reqOk, .disagree why)
   if !reqOk then return (reqOk, .nothing)
   let b1 := s.res1.obls.filterMap fun (o, w) => if argNat vals 1 o == 1 then none else some s!"kernel1: {w}"
@@ -586,23 +641,25 @@ def runOnEquiv (c1 c2 : Ctx) (s : EquivSym) (data : Std.HashMap Nat ByteArray) (
   let broken := (b1.toList ++ b2.toList).eraseDups.toArray
   if b1.any (· == s!"kernel1: {udivCondWhy}") || b2.any (· == s!"kernel2: {udivCondWhy}") then
     return (reqOk, .nothing)
-  match cexOfEquiv c1 m0 r1 r2 origin broken with
+  match cexOfEquiv c1 c2 uncompared m0_1 r1 r2 origin broken with
   | some j => pure (reqOk, .cex j)
   | none => pure (reqOk, if (r1 matches .ok ..) && (r2 matches .ok ..) then .fine else .nothing)
 
 def witnessEquiv (o : Opts) (c1 c2 : Ctx) : Except String (Option Json) := do
   for k in [0:o.samples] do
-    let m0 ← withInputs c1 (sampleInputs c1 o.seed k)
-    if !(← reqsHold c1 m0) then continue
-    if let some j := cexOfEquiv c1 m0 (concreteRun c1 m0) (concreteRun c2 m0) s!"sample {k}" #[] then
+    let data1 := sampleInputs c1 o.seed k
+    let m0_1 ← withInputs c1 data1
+    if !(← reqsHold c1 m0_1) then continue
+    let m0_2 ← withInputs c2 (remapInputs c1 c2 data1)
+    if let some j := cexOfEquiv c1 c2 o.uncompared m0_1 (concreteRun c1 m0_1) (concreteRun c2 m0_2) s!"sample {k}" #[] then
       return some j
   pure none
 
-def modelCheckEquiv (c1 c2 : Ctx) (s : EquivSym) (old : Array Nat) (env : Nat → Nat)
-    (base : List (String × Json)) (times : List (String × Json) → Json) : M Json := do
+def modelCheckEquiv (c1 c2 : Ctx) (uncompared : List String) (s : EquivSym) (old : Array Nat)
+    (env : Nat → Nat) (base : List (String × Json)) (times : List (String × Json) → Json) : M Json := do
   let envOld : Std.HashMap Nat Nat := (List.range old.size).foldl
     (fun m k => m.insert old[k]! (env k)) {}
-  match runOnEquiv c1 c2 s (modelInputs c1 s.dag (envOld.getD · 0)) "solver" with
+  match runOnEquiv c1 c2 uncompared s (modelInputsEquiv c1 s (envOld.getD · 0)) "solver" with
   | .ok (_, .cex j) => return result "refuted" (base ++ [("counterexample", j), ("times", times [])])
   | .ok (_, .disagree why) => unknown s!"the symbolic evaluation disagrees with the semantics: {why}" base
   | .ok _ => unknown "the solver's counterexample is not confirmed by the concrete semantics (float operations are unknowns of the formula)" base
@@ -616,6 +673,9 @@ def runEquiv (o : Opts) (air2 : String) : M Json := do
   let sp ← match parseSpec (← IO.FS.readFile o.spec) with
     | .ok s => pure s
     | .error e => throw (result "error" [("reason", Json.str s!"spec: {e}")])
+  for u in o.uncompared do
+    unless sp.bufs.any (·.name == u) do
+      throw (result "error" [("reason", Json.str s!"unknown --uncompared buffer: {u}")])
   let mod1 ← match Parse.parseModule (← IO.FS.readBinFile o.air) with
     | .ok m => pure m
     | .error e => unknown s!"kernel1 parse error at line {e.line}: {e.msg}"
@@ -631,7 +691,7 @@ def runEquiv (o : Opts) (air2 : String) : M Json := do
     | .ok c => pure c
     | .error e => throw (result "error" [("reason", Json.str s!"kernel2: {e}")])
   unless equivLayoutOK c1 c2 do
-    unknown "kernels have incompatible memory layouts (globals, threadgroup memory, or buffer bindings differ)"
+    unknown "kernels have incompatible memory layouts (spec buffer bindings differ)"
       [("kernel", Json.str sp.kernel), ("kernel2", Json.str k2Name)]
   let s ← if hasApproxUdiv c1.prog || hasApproxUdiv c2.prog then
       let e := "integer division subject to hardware constant-dividend anomaly"
@@ -640,7 +700,7 @@ def runEquiv (o : Opts) (air2 : String) : M Json := do
       | .ok (some j) => return result "refuted" (fields ++ [("counterexample", j)])
       | .ok none => unknown e fields
       | .error e' => unknown s!"{e}; {e'}" fields
-    else match symEquiv c1 c2 with
+    else match symEquiv c1 c2 o.uncompared with
     | .ok s => pure s
     | .error e =>
       if e.startsWith "spec: " then throw (result "error" [("reason", Json.str e)])
@@ -653,11 +713,12 @@ def runEquiv (o : Opts) (air2 : String) : M Json := do
   let base : List (String × Json) := [("kernel", Json.str sp.kernel), ("kernel2", Json.str k2Name),
     ("equiv", Json.bool true), ("out_bytes", (s.outLocs.size : Json)),
     ("dag_nodes", (s.dag.nodes.size : Json)),
-    ("obligations", ((s.res1.obls.size + s.res2.obls.size : Nat) : Json))]
+    ("obligations", ((s.res1.obls.size + s.res2.obls.size : Nat) : Json))] ++
+    (if o.uncompared.isEmpty then [] else [("uncompared", Json.arr (o.uncompared.toArray.map Json.str))])
   let mut eqCex : Option Json := none
   let mut samplesPassedReq : Nat := 0
   for k in [0:o.samples] do
-    match runOnEquiv c1 c2 s (sampleInputs c1 o.seed k) s!"sample {k}" with
+    match runOnEquiv c1 c2 o.uncompared s (sampleInputs c1 o.seed k) s!"sample {k}" with
     | .ok (reqOk, .cex j) =>
       if reqOk then samplesPassedReq := samplesPassedReq + 1
       if eqCex.isNone then eqCex := some j
@@ -742,7 +803,7 @@ def runEquiv (o : Opts) (air2 : String) : M Json := do
       ("total_slices", (s.sliceGoals.size : Json)), ("partial", Json.bool true)]
     for (_, out) in outs do
       match out with
-      | .model oldk env _ => return ← modelCheckEquiv c1 c2 s oldk env withDet times
+      | .model oldk env _ => return ← modelCheckEquiv c1 c2 o.uncompared s oldk env withDet times
       | .unknown why _ => unknown why withDet
       | _ => pure ()
     let totalClauses : Nat := outs.foldl (fun (acc : Nat) (_, x) => match x with | .valid _ _ _ cl _ _ _ => acc + cl | _ => acc) 0
@@ -766,7 +827,7 @@ def runEquiv (o : Opts) (air2 : String) : M Json := do
     let withDet := base ++ [("slice_details", details)]
     for (_, out) in outs do
       match out with
-      | .model oldk env _ => return ← modelCheckEquiv c1 c2 s oldk env withDet times
+      | .model oldk env _ => return ← modelCheckEquiv c1 c2 o.uncompared s oldk env withDet times
       | .unknown why _ => unknown why withDet
       | _ => pure ()
     if outs.size != s.sliceGoals.size then
@@ -820,7 +881,7 @@ def runEquiv (o : Opts) (air2 : String) : M Json := do
     return result "proved" (base ++ vac ++ [("mode", Json.str "single"), ("certificate", cert),
       ("times", times tm)])
   | .unknown why => unknown why base
-  | .model env => modelCheckEquiv c1 c2 s old env base times
+  | .model env => modelCheckEquiv c1 c2 o.uncompared s old env base times
 
 /-! ## Main -/
 
@@ -1083,13 +1144,14 @@ def main (args : List String) : IO UInt32 := do
     | "--cache-dir" :: d :: r, o => do let d ← checkVal "--cache-dir" d; opts r { o with cacheDir := some d }
     | "--equiv" :: p :: r, o => do let p ← checkVal "--equiv" p; opts r { o with equiv := some p }
     | "--kernel2" :: k :: r, o => do let k ← checkVal "--kernel2" k; opts r { o with kernel2 := some k }
+    | "--uncompared" :: u :: r, o => do let u ← checkVal "--uncompared" u; opts r { o with uncompared := o.uncompared ++ [u] }
     | a :: r, o =>
       if a.startsWith "-" then .error s!"unknown or incomplete option: {a}"
       else if o.spec.isEmpty then opts r { o with spec := a }
       else if o.air.isEmpty then opts r { o with air := a }
       else .error s!"unexpected positional argument: {a}"
     | [], o => .ok o
-  let usage := "usage: proveCheck SPEC KERNEL.ll [--equiv KERNEL2.ll] [--kernel2 NAME] [--cadical PATH] [--timeout S] [--conflicts N] [--samples N] [--seed N] [--jobs N] [--slice|--no-slice] [--only PAT] [--fc INDEX=HEX] [--cert DIR] [--check-cert DIR] [--cache-dir DIR] [--max-steps N] [--max-unroll K]"
+  let usage := "usage: proveCheck SPEC KERNEL.ll [--equiv KERNEL2.ll] [--kernel2 NAME] [--uncompared NAME] [--cadical PATH] [--timeout S] [--conflicts N] [--samples N] [--seed N] [--jobs N] [--slice|--no-slice] [--only PAT] [--fc INDEX=HEX] [--cert DIR] [--check-cert DIR] [--cache-dir DIR] [--max-steps N] [--max-unroll K]"
   let o ← match opts args { cadical := (sysroot.map (· ++ "/bin/cadical")).getD "cadical" } with
     | .ok o => pure o
     | .error e =>

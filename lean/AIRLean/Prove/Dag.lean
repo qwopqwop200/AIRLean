@@ -1,4 +1,5 @@
 import AIRLean.Symb.Formula
+import AIRLean.Symb.Simp
 import AIRLean.Sem.Float
 import AIRLean.Sem.Group
 import Std.Data.HashMap
@@ -265,10 +266,27 @@ def Opq.evalA (o : Opq) (get : Nat → Symb.PBV) (a b c : Arg) : UInt64 :=
   o.eval (UInt64.ofNat (a.val get (o.argWidth 0)).toNat) (UInt64.ofNat (b.val get (o.argWidth 1)).toNat)
     (UInt64.ofNat (c.val get (o.argWidth 2)).toNat)
 
+/-- Whether swapping operands `(a, b)` of `o` (keeping `c` fixed) is proved bit-exact in
+`Sem.Float` on every valid `o.argWidth`-bit input (`Opq.eval_commAB`).
+Note: `.mmaFma32` uses opaque `_root_.Float` multiplication in `Sem.Combine.fma32Fin` and cannot
+be proved commutative in Lean's kernel without an axiom, so it stays `false`; `.fminmax`, `.fpick`,
+`.fmax3`, and `.fmedian3` are not bit-exact commutative on ties (`+0`/`-0`, NaN payloads). -/
+def Opq.commAB : Opq → Bool
+  | .fbin .add _ _ => true
+  | .fbin .mul _ _ => true
+  | .fma _ _ => true
+  | .fcmp .false _ _ | .fcmp .true _ _
+  | .fcmp .oeq _ _ | .fcmp .one _ _
+  | .fcmp .ueq _ _ | .fcmp .une _ _
+  | .fcmp .ord _ _ | .fcmp .uno _ _ => true
+  | _ => false
+
 /-- An opaque operation on `a`, `b`, `c` (unused operands `.imm 0`): computed if they are
-immediates. -/
+immediates; operands `(a, b)` of bit-exact commutative operations (`Opq.commAB`) are ordered by
+`Symb.Arg.lt` so swapped calls share the same node ID. -/
 def Dag.opaque (d : Dag) (o : Opq) (a : Arg) (b : Arg := .imm 0) (c : Arg := .imm 0) :
     Dag × Arg :=
+  let (a, b) := if o.commAB && b.lt a then (b, a) else (a, b)
   match a, b, c with
   | .imm _, .imm _, .imm _ =>
     (d, .imm ((o.evalA (fun _ => ⟨0#0⟩) a b c).toNat % 2 ^ o.width))
@@ -289,14 +307,6 @@ where
 
 /-! ## Building blocks -/
 
-/-- A binary operation; adding 0, multiplying by 1 or 0 and the like give an operand. -/
-def Dag.bin (d : Dag) (op : Symb.Op) (w : Nat) (a b : Arg) : Dag × Arg :=
-  match op, a, b with
-  | .add, .imm 0, x | .add, x, .imm 0 | .sub, x, .imm 0 | .or, .imm 0, x | .or, x, .imm 0
-  | .xor, .imm 0, x | .xor, x, .imm 0 | .mul, .imm 1, x | .mul, x, .imm 1
-  | .shl, x, .imm 0 | .lshr, x, .imm 0 | .ashr, x, .imm 0 => (d, x)
-  | .mul, .imm 0, _ | .mul, _, .imm 0 | .and, .imm 0, _ | .and, _, .imm 0 => (d, .imm 0)
-  | _, _, _ => d.node { op, w, a, b }
 def Dag.un (d : Dag) (op : Symb.Op) (w : Nat) (a : Arg) : Dag × Arg := d.node { op, w, a }
 
 /-- A comparison (1 bit) of two `aw`-bit operands. -/
@@ -312,9 +322,10 @@ def Dag.ite (d : Dag) (w : Nat) (c a b : Arg) : Dag × Arg :=
   | _ => if a == b then (d, a) else d.node { op := .ite, w, a, b, c }
 
 /-- Bits `lo .. lo + w - 1` of the `aw`-bit operand `a`. Extracts of extracts, of zero
-extensions and of concatenations are taken from the operand underneath (when the operand node
-has width `aw`), so the bytes of a value stored and loaded again give back the value. `fuel`
-bounds the rewriting (then the plain node). -/
+extensions, of concatenations and of constant left shifts are taken from the operand underneath
+(when the operand node has width `aw`), so the bytes of a value stored and loaded again or
+shifted into place (`bf16` promotion) give back the value. `fuel` bounds the rewriting (then the
+plain node). -/
 def Dag.extractF (d : Dag) : Nat → Nat → Nat → Nat → Arg → Dag × Arg
   | fuel, aw, lo, w, a =>
     if lo = 0 ∧ aw = w then (d, a) else
@@ -338,6 +349,15 @@ def Dag.extractF (d : Dag) : Nat → Nat → Nat → Nat → Arg → Dag × Arg
               else if n.w - n.aw ≤ lo then d.extractF fuel n.aw (lo - (n.w - n.aw)) w n.a
               else d.node { op := .extract lo, w, aw, a }
             else d.node { op := .extract lo, w, aw, a }
+          | .shl =>
+            match n.b with
+            | .imm k =>
+              if k < n.w then
+                if lo + w ≤ k then (d, .imm 0)
+                else if k ≤ lo then d.extractF fuel n.w (lo - k) w n.a
+                else d.node { op := .extract lo, w, aw, a }
+              else d.node { op := .extract lo, w, aw, a }
+            | _ => d.node { op := .extract lo, w, aw, a }
           | _ => d.node { op := .extract lo, w, aw, a }
         else d.node { op := .extract lo, w, aw, a }
       | none => d.node { op := .extract lo, w, aw, a }
@@ -373,6 +393,81 @@ def Dag.concatF (d : Dag) : Nat → Nat → Nat → Arg → Arg → Dag × Arg
 
 def Dag.concat (d : Dag) (hw w : Nat) (hi lo : Arg) : Dag × Arg := d.concatF 1024 hw w hi lo
 
+/-- `a` as `zext x` from `aw < w` bits. -/
+def Dag.zextOf (d : Dag) (w : Nat) (a : Arg) : Option (Nat × Arg) :=
+  match a with
+  | .node i =>
+    match d.nodes[i]? with
+    | some n => if n.op = .zext ∧ n.w = w ∧ n.aw < w then some (n.aw, n.a) else none
+    | none => none
+  | .imm _ => none
+
+/-- `a` as `(zext (w - k) w hi) <<< k` with `0 < k < w`. -/
+def Dag.shlZextOf (d : Dag) (w : Nat) (a : Arg) : Option (Nat × Arg) :=
+  match a with
+  | .node i =>
+    match d.nodes[i]? with
+    | some n =>
+      if n.op = .shl ∧ n.w = w then
+        match n.b with
+        | .imm k =>
+          if 0 < k ∧ k < w then
+            match d.zextOf w n.a with
+            | some (aw, hi) => if aw = w - k then some (k, hi) else none
+            | none => none
+          else none
+        | _ => none
+      else none
+    | none => none
+  | .imm _ => none
+
+/-- `a` as `x <<< k` at width `w` with `k < w`. -/
+def Dag.shlImmOf (d : Dag) (w : Nat) (a : Arg) : Option (Nat × Arg) :=
+  match a with
+  | .node i =>
+    match d.nodes[i]? with
+    | some n =>
+      if n.op = .shl ∧ n.w = w then
+        match n.b with
+        | .imm k => if k < w then some (k, n.a) else none
+        | _ => none
+      else none
+    | none => none
+  | .imm _ => none
+
+/-- Whether `m` (at width `w`) has all bits `k .. w - 1` set (so `(x <<< k) &&& m = x <<< k`). -/
+def maskCoversUpper (w k m : Nat) : Bool :=
+  (m % 2 ^ w) >>> k == 2 ^ (w - k) - 1
+
+/-- A binary operation; algebraic identities (`+ 0`, `* 1`, `* 0`, ...), disjoint bit-packing
+(`(zext (w - k) w hi <<< k) | zext k w lo` and `+`, either operand order, normalizing to
+`concat (w - k) w hi lo`), and left-shift upper-mask absorption (`(x <<< k) &&& m`, e.g. `bf16`
+`(zext 16 32 x <<< 16) &&& 0xFFFF0000`) are simplified on construction. -/
+def Dag.bin (d : Dag) (op : Symb.Op) (w : Nat) (a b : Arg) : Dag × Arg :=
+  match op, a, b with
+  | .add, .imm 0, x | .add, x, .imm 0 | .sub, x, .imm 0 | .or, .imm 0, x | .or, x, .imm 0
+  | .xor, .imm 0, x | .xor, x, .imm 0 | .mul, .imm 1, x | .mul, x, .imm 1
+  | .shl, x, .imm 0 | .lshr, x, .imm 0 | .ashr, x, .imm 0 => (d, x)
+  | .mul, .imm 0, _ | .mul, _, .imm 0 | .and, .imm 0, _ | .and, _, .imm 0 => (d, .imm 0)
+  | .or, _, _ | .add, _, _ =>
+    match d.shlZextOf w a, d.zextOf w b with
+    | some (k, hi), some (k', lo) =>
+      if k = k' then d.concat (w - k) w hi lo else d.node { op, w, a, b }
+    | _, _ =>
+      match d.shlZextOf w b, d.zextOf w a with
+      | some (k, hi), some (k', lo) =>
+        if k = k' then d.concat (w - k) w hi lo else d.node { op, w, a, b }
+      | _, _ => d.node { op, w, a, b }
+  | .and, x, .imm m =>
+    match d.shlImmOf w x with
+    | some (k, _) => if maskCoversUpper w k m then (d, x) else d.node { op, w, a, b }
+    | none => d.node { op, w, a, b }
+  | .and, .imm m, x =>
+    match d.shlImmOf w x with
+    | some (k, _) => if maskCoversUpper w k m then (d, x) else d.node { op, w, a, b }
+    | none => d.node { op, w, a, b }
+  | _, _, _ => d.node { op, w, a, b }
+
 def Dag.not1 (d : Dag) (a : Arg) : Dag × Arg := d.un .not 1 a
 def Dag.and1 (d : Dag) (a b : Arg) : Dag × Arg :=
   match a, b with
@@ -400,15 +495,6 @@ def Dag.addImm (d : Dag) (w : Nat) (a : Arg) : Option (Arg × Nat) :=
         | .sub, x, .imm c => some (x, 2 ^ w - c % 2 ^ w)
         | _, _, _ => none
       else none
-    | none => none
-  | .imm _ => none
-
-/-- `a` as `zext x` from `aw < w` bits. -/
-def Dag.zextOf (d : Dag) (w : Nat) (a : Arg) : Option (Nat × Arg) :=
-  match a with
-  | .node i =>
-    match d.nodes[i]? with
-    | some n => if n.op = .zext ∧ n.w = w ∧ n.aw < w then some (n.aw, n.a) else none
     | none => none
   | .imm _ => none
 
