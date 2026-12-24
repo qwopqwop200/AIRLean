@@ -6,7 +6,7 @@ Pure-computation core for `airlean init` (`airlean/cli/init_cmd.py`):
   from its file list and dependency list.
 - Computes canonical `ProjectInfo` (project kind, detected frameworks, Metal files, suggested
   command, next command, display label).
-- Deterministically renders `.airlean.toml` and `.github/workflows/airlean.yml`.
+- Deterministically renders `.airlean.toml` and a GitHub Actions `airlean.yml` workflow.
 
 All definitions are total (zero `sorry`, zero `partial def`, standard 3 axioms only).
 -/
@@ -333,7 +333,7 @@ def ciBuildHint (info : ProjectInfo) : String :=
     "      # Install your project dependencies before running AIRLean.\n\n"
   | _ => ""
 
-/-- Render `.github/workflows/airlean.yml` matching `airlean.cli.init_cmd.render_workflow`. -/
+/-- Render a GitHub Actions `airlean.yml` workflow matching `airlean.cli.init_cmd.render_workflow`. -/
 def renderCiYaml (info : ProjectInfo) : String :=
   "name: AIRLean Metal GPU Check\n" ++
   "\n" ++

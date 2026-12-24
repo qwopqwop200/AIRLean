@@ -991,8 +991,10 @@ def run_soak(*, iterations: int = 50, seconds: float = 0.0, seed: int = 0) -> So
             _soak_airlean_check(exes["airlean-check"], iterations, rng, tmp, report)
             _soak_symbcheck(exes["symbcheck"], iterations, rng, tmp, report)
             _soak_prove_check(exes["proveCheck"], iterations, rng, tmp, report)
-            if "wavecheck" in exes:
-                _soak_json_decider("wavecheck", exes["wavecheck"], [{"op": "ping"}], iterations, rng, report)
+            for extra_cmd in ("wavecheck", "reportcmd", "enginecmd", "reccmd",
+                              "hazardextcmd", "explainperfcmd", "utilcmd"):
+                if extra_cmd in exes:
+                    _soak_json_decider(extra_cmd, exes[extra_cmd], [{"op": "ping"}], iterations, rng, report)
 
             if report.violations or seconds <= 0 or (time.monotonic() - t0) >= seconds:
                 break

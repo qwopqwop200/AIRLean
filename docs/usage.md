@@ -47,7 +47,7 @@ Homebrew, uv or conda. `check` and `record` refuse such an interpreter with a us
 (exit 2) that says so.
 
 **Lean executables.** Lean decides every verdict, so every analysis needs the Lean
-binaries. In a source checkout, `airlean setup --lean` builds them with elan (~292k lines across
+binaries. In a source checkout, `airlean setup --lean` builds them with elan (~311k lines across
 441 `.lean` files — 408 under `lean/AIRLean/`, `0` `partial def` declarations under `lean/AIRLean/`,
 ~1.5 GB in `lean/.lake`): the proofs and `airlean-bin` (the default `lake build` target in
 `lean/`, a multicall binary dispatching 15 subcommands: the 13 runtime deciders `airlean doctor`

@@ -1,7 +1,7 @@
 """Compare two saved AIRLean findings documents (`airlean diff A.json B.json`).
 
-Reports added findings, resolved findings, tier changes (upgrades and downgrades),
-and coverage deltas between a baseline document A and a newer document B.
+Delegates finding indexing, added/resolved/tier-change classification, and regression gating to
+compiled Lean 4 (`airlean-bin reportcmd`, op `diff`, backed by `AIRLean.Verdict.DiffCheck`).
 """
 from __future__ import annotations
 
@@ -12,17 +12,12 @@ from typing import Any
 
 from airlean.dispatch import tier_rank
 from airlean.errors import FAIL_ON, FINDINGS, OK, UNTRUSTED, UsageError
+from airlean.lean import corecmd
 from airlean.lean.covcheck import UNCHANGED
 from airlean.report.output import BASELINE_SUPPRESSED_PREFIX, _fp, _suppressed
 
-_COVERAGE_INT_FIELDS = (
-    "launches",
-    "full",
-    "generated_inputs",
-    "represented",
-    "from_cache",
-    "apple_replayed",
-)
+_COV_INTS = ("launches", "full", "generated_inputs", "represented", "from_cache", "apple_replayed")
+_LEAN_BASE_SUP = "baseline ("
 
 
 def load_findings_doc(path: str | Path) -> dict[str, Any]:
@@ -39,130 +34,101 @@ def load_findings_doc(path: str | Path) -> dict[str, Any]:
     return doc
 
 
-def _summary_item(f: dict[str, Any], fp: str) -> dict[str, Any]:
-    return {
-        "fingerprint": fp,
-        "tier": f["tier"],
-        "kind": f["kind"],
-        "kernel": f["kernel"],
-        "src": f.get("src", ""),
-        "line": int(f.get("line", 0) or 0),
-        "message": f.get("message", ""),
-        "suppressed": _suppressed(f),
-    }
-
-
-def _is_user_suppressed(f: dict[str, Any]) -> bool:
-    """True when `f` has a non-baseline suppression (e.g. `.airlean-suppress.toml`)."""
-    sup = _suppressed(f)
-    return bool(sup) and not sup.startswith(BASELINE_SUPPRESSED_PREFIX)
-
-
-def _index_findings(doc: dict[str, Any], *, include_suppressed: bool = False) -> dict[str, dict[str, Any]]:
-    """Map fingerprint -> strongest-tier finding summary in `doc`."""
-    out: dict[str, dict[str, Any]] = {}
-    for f in doc.get("findings", []):
-        if not include_suppressed and _is_user_suppressed(f):
-            continue
+def _prep_lean_doc(doc: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Normalize fingerprints and map Python baseline-suppression prefix onto Lean's `baseline (`."""
+    findings: list[dict[str, Any]] = []
+    orig_sup: dict[str, Any] = {}
+    for f in doc.get("findings") or ():
         fp = _fp(f)
-        item = _summary_item(f, fp)
-        prev = out.get(fp)
-        if prev is None or tier_rank(item["tier"]) < tier_rank(prev["tier"]):
-            out[fp] = item
-    return out
+        sup = _suppressed(f)
+        orig_sup.setdefault(fp, sup)
+        if sup and str(sup).startswith(BASELINE_SUPPRESSED_PREFIX):
+            lean_sup = f"{_LEAN_BASE_SUP}{sup})"
+        else:
+            lean_sup = str(sup) if sup else ""
+        findings.append({
+            "fingerprint": fp,
+            "tier": f["tier"],
+            "kind": f["kind"],
+            "kernel": f["kernel"],
+            "src": f.get("src") or "",
+            "line": int(f.get("line") or 0),
+            "message": f.get("message") or "",
+            "details": {"suppressed": lean_sup},
+        })
+    return {
+        "schema": "airlean-findings",
+        "schema_version": 1,
+        "findings": findings,
+        "coverage": doc.get("coverage") or {},
+        "exit_code": int(doc.get("exit_code") or 0),
+    }, orig_sup
+
+
+def _restore_sup(items: list[dict[str, Any]], orig: dict[str, Any]) -> list[dict[str, Any]]:
+    for x in items:
+        s = x.get("suppressed") or ""
+        if s.startswith(_LEAN_BASE_SUP) and x["fingerprint"] in orig:
+            x["suppressed"] = orig[x["fingerprint"]]
+        elif s == "":
+            x["suppressed"] = orig.get(x["fingerprint"])
+    return items
 
 
 def _ratio(full: int, launches: int) -> float | None:
-    if launches <= 0:
-        return None
-    return round(full / launches, 6)
+    return None if launches <= 0 else round(full / launches, 6)
 
 
 def _diff_coverage(old_doc: dict[str, Any], new_doc: dict[str, Any]) -> dict[str, Any]:
-    old_c = old_doc.get("coverage") or {}
-    new_c = new_doc.get("coverage") or {}
-
+    oc, nc = old_doc.get("coverage") or {}, new_doc.get("coverage") or {}
     counters: dict[str, dict[str, int]] = {}
-    for key in _COVERAGE_INT_FIELDS:
-        if key in old_c or key in new_c:
-            a = int(old_c.get(key, 0) or 0)
-            b = int(new_c.get(key, 0) or 0)
-            counters[key] = {"old": a, "new": b, "delta": b - a}
-
-    for list_key, count_key in (("sampled", "sampled_count"), ("time_limited", "time_limited_count")):
-        a = len(old_c.get(list_key) or [])
-        b = len(new_c.get(list_key) or [])
+    for k in _COV_INTS:
+        if k in oc or k in nc:
+            a, b = int(oc.get(k, 0) or 0), int(nc.get(k, 0) or 0)
+            counters[k] = {"old": a, "new": b, "delta": b - a}
+    for lk, ck in (("sampled", "sampled_count"), ("time_limited", "time_limited_count")):
+        a, b = len(oc.get(lk) or []), len(nc.get(lk) or [])
         if a or b:
-            counters[count_key] = {"old": a, "new": b, "delta": b - a}
+            counters[ck] = {"old": a, "new": b, "delta": b - a}
 
-    old_na = old_c.get("not_analysed") or {}
-    new_na = new_c.get("not_analysed") or {}
-    not_analysed: dict[str, dict[str, int]] = {}
-    for reason in sorted(set(old_na) | set(new_na)):
-        a = int(old_na.get(reason, 0) or 0)
-        b = int(new_na.get(reason, 0) or 0)
-        if a != b:
-            not_analysed[reason] = {"old": a, "new": b, "delta": b - a}
-
-    old_gaps = list(old_c.get("recording") or [])
-    new_gaps = list(new_c.get("recording") or [])
-    old_gap_set, new_gap_set = set(old_gaps), set(new_gaps)
-    recording_gaps = {
-        "old": old_gaps,
-        "new": new_gaps,
-        "added": [g for g in new_gaps if g not in old_gap_set],
-        "resolved": [g for g in old_gaps if g not in new_gap_set],
+    ona, nna = oc.get("not_analysed") or {}, nc.get("not_analysed") or {}
+    not_analysed = {
+        r: {"old": a, "new": b, "delta": b - a}
+        for r in sorted(set(ona) | set(nna))
+        if (a := int(ona.get(r, 0) or 0)) != (b := int(nna.get(r, 0) or 0))
     }
+    og, ng = list(oc.get("recording") or []), list(nc.get("recording") or [])
+    og_s, ng_s = set(og), set(ng)
+    gaps = {"old": og, "new": ng, "added": [g for g in ng if g not in og_s],
+            "resolved": [g for g in og if g not in ng_s]}
 
-    old_unchanged = int(old_na.get(UNCHANGED, 0) or 0)
-    new_unchanged = int(new_na.get(UNCHANGED, 0) or 0)
-    old_eff_launches = max(0, int(old_c.get("launches", 0) or 0) - old_unchanged)
-    new_eff_launches = max(0, int(new_c.get("launches", 0) or 0) - new_unchanged)
-    old_ratio = _ratio(int(old_c.get("full", 0) or 0), old_eff_launches)
-    new_ratio = _ratio(int(new_c.get("full", 0) or 0), new_eff_launches)
-    ratio_delta = round(new_ratio - old_ratio, 6) if (old_ratio is not None and new_ratio is not None) else None
+    ou, nu = int(ona.get(UNCHANGED, 0) or 0), int(nna.get(UNCHANGED, 0) or 0)
+    oratio = _ratio(int(oc.get("full", 0) or 0), max(0, int(oc.get("launches", 0) or 0) - ou))
+    nratio = _ratio(int(nc.get("full", 0) or 0), max(0, int(nc.get("launches", 0) or 0) - nu))
+    rdelta = round(nratio - oratio, 6) if (oratio is not None and nratio is not None) else None
 
-    old_crashed = bool(old_c.get("crashed", False))
-    new_crashed = bool(new_c.get("crashed", False))
-    old_gpu = str(old_c.get("gpu_validation", ""))
-    new_gpu = str(new_c.get("gpu_validation", ""))
-    old_inter = str(old_c.get("inter_dispatch", ""))
-    new_inter = str(new_c.get("inter_dispatch", ""))
-    old_exit = int(old_doc.get("exit_code", 0))
-    new_exit = int(new_doc.get("exit_code", 0))
+    ocr, ncr = bool(oc.get("crashed", False)), bool(nc.get("crashed", False))
+    ogv, ngv = str(oc.get("gpu_validation", "")), str(nc.get("gpu_validation", ""))
+    oid, nid = str(oc.get("inter_dispatch", "")), str(nc.get("inter_dispatch", ""))
+    oex, nex = int(old_doc.get("exit_code", 0)), int(new_doc.get("exit_code", 0))
 
-    dropped = False
-    if old_ratio is not None and new_ratio is not None and new_ratio < old_ratio:
-        dropped = True
-    elif old_ratio is not None and new_ratio is None and new_unchanged == 0:
-        dropped = True
-    if recording_gaps["added"]:
-        dropped = True
-    if new_crashed and not old_crashed:
-        dropped = True
-
+    dropped = (
+        (oratio is not None and nratio is not None and nratio < oratio)
+        or (oratio is not None and nratio is None and nu == 0)
+        or bool(gaps["added"])
+        or (ncr and not ocr)
+    )
     changed = (
         any(v["delta"] != 0 for v in counters.values())
-        or bool(not_analysed)
-        or bool(recording_gaps["added"])
-        or bool(recording_gaps["resolved"])
-        or old_crashed != new_crashed
-        or old_gpu != new_gpu
-        or old_inter != new_inter
-        or old_exit != new_exit
+        or bool(not_analysed) or bool(gaps["added"]) or bool(gaps["resolved"])
+        or ocr != ncr or ogv != ngv or oid != nid or oex != nex
     )
-
     return {
-        "changed": changed,
-        "dropped": dropped,
-        "counters": counters,
-        "full_ratio": {"old": old_ratio, "new": new_ratio, "delta": ratio_delta},
-        "not_analysed": not_analysed,
-        "recording_gaps": recording_gaps,
-        "crashed": {"old": old_crashed, "new": new_crashed},
-        "gpu_validation": {"old": old_gpu, "new": new_gpu},
-        "inter_dispatch": {"old": old_inter, "new": new_inter},
-        "exit_code": {"old": old_exit, "new": new_exit},
+        "changed": changed, "dropped": dropped, "counters": counters,
+        "full_ratio": {"old": oratio, "new": nratio, "delta": rdelta},
+        "not_analysed": not_analysed, "recording_gaps": gaps,
+        "crashed": {"old": ocr, "new": ncr}, "gpu_validation": {"old": ogv, "new": ngv},
+        "inter_dispatch": {"old": oid, "new": nid}, "exit_code": {"old": oex, "new": nex},
     }
 
 
@@ -175,29 +141,27 @@ def baseline_warnings(
 ) -> list[str]:
     """Return stale/mismatched baseline warnings for comparing `old_doc` against `new_doc`."""
     warnings: list[str] = []
-    old_ver = old_doc.get("airlean_version")
-    new_ver = new_doc.get("airlean_version")
-    if old_ver and new_ver and old_ver != new_ver:
-        warnings.append(f"baseline was produced by AIRLean {old_ver}, current run is {new_ver}")
-    old_env = old_doc.get("environment") if isinstance(old_doc.get("environment"), dict) else {}
-    new_env = new_doc.get("environment") if isinstance(new_doc.get("environment"), dict) else {}
-    if old_env.get("gpu") and new_env.get("gpu") and old_env["gpu"] != new_env["gpu"]:
-        warnings.append(f"baseline GPU ({old_env['gpu']}) differs from current GPU ({new_env['gpu']})")
-    if old_env.get("macos") and new_env.get("macos") and old_env["macos"] != new_env["macos"]:
-        warnings.append(f"baseline macOS ({old_env['macos']}) differs from current macOS ({new_env['macos']})")
-    old_launches = int((old_doc.get("coverage") or {}).get("launches", 0) or 0)
-    new_launches = int((new_doc.get("coverage") or {}).get("launches", 0) or 0)
-    if old_launches == 0 and new_launches > 0:
-        warnings.append(f"baseline recorded 0 launches while current run recorded {new_launches}")
+    ov, nv = old_doc.get("airlean_version"), new_doc.get("airlean_version")
+    if ov and nv and ov != nv:
+        warnings.append(f"baseline was produced by AIRLean {ov}, current run is {nv}")
+    oe = old_doc.get("environment") if isinstance(old_doc.get("environment"), dict) else {}
+    ne = new_doc.get("environment") if isinstance(new_doc.get("environment"), dict) else {}
+    for k, lbl in (("gpu", "GPU"), ("macos", "macOS")):
+        if oe.get(k) and ne.get(k) and oe[k] != ne[k]:
+            warnings.append(f"baseline {lbl} ({oe[k]}) differs from current {lbl} ({ne[k]})")
+    ol = int((old_doc.get("coverage") or {}).get("launches", 0) or 0)
+    nl = int((new_doc.get("coverage") or {}).get("launches", 0) or 0)
+    if ol == 0 and nl > 0:
+        warnings.append(f"baseline recorded 0 launches while current run recorded {nl}")
     if old_path is not None and max_age_days > 0:
         p = Path(old_path)
         try:
-            age_days = (time.time() - p.stat().st_mtime) / 86400.0
+            age = (time.time() - p.stat().st_mtime) / 86400.0
         except OSError:
-            age_days = 0.0
-        if age_days > max_age_days:
+            age = 0.0
+        if age > max_age_days:
             warnings.append(
-                f"baseline file {p.name} is {int(age_days)} days old (threshold: {max_age_days} days); "
+                f"baseline file {p.name} is {int(age)} days old (threshold: {max_age_days} days); "
                 "consider refreshing the baseline"
             )
     return warnings
@@ -211,66 +175,45 @@ def diff_documents(
     old_path: str | Path | None = None,
     max_age_days: int = 30,
 ) -> dict[str, Any]:
-    """Diff two `airlean-findings` schema-v1 documents."""
-    old_map = _index_findings(old_doc, include_suppressed=include_suppressed)
-    new_map = _index_findings(new_doc, include_suppressed=include_suppressed)
-
-    added: list[dict[str, Any]] = []
-    resolved: list[dict[str, Any]] = []
-    tier_changes: list[dict[str, Any]] = []
-    unchanged: list[dict[str, Any]] = []
-
-    for fp, item in new_map.items():
-        if fp not in old_map:
-            added.append(item)
-        else:
-            old_item = old_map[fp]
-            old_rank = tier_rank(old_item["tier"])
-            new_rank = tier_rank(item["tier"])
-            if old_rank != new_rank:
-                tier_changes.append({
-                    "fingerprint": fp,
-                    "kind": item["kind"],
-                    "kernel": item["kernel"],
-                    "src": item["src"],
-                    "line": item["line"],
-                    "message": item["message"],
-                    "old_tier": old_item["tier"],
-                    "new_tier": item["tier"],
-                    "direction": "upgraded" if new_rank < old_rank else "downgraded",
-                    "suppressed": item["suppressed"],
-                })
-            else:
-                unchanged.append(item)
-
-    for fp, item in old_map.items():
-        if fp not in new_map:
-            resolved.append(item)
-
-    added.sort(key=lambda x: (tier_rank(x["tier"]), x["kind"], x["kernel"], x["fingerprint"]))
-    resolved.sort(key=lambda x: (tier_rank(x["tier"]), x["kind"], x["kernel"], x["fingerprint"]))
-    tier_changes.sort(key=lambda x: (0 if x["direction"] == "upgraded" else 1, tier_rank(x["new_tier"]),
+    """Diff two `airlean-findings` schema-v1 documents via Lean `reportcmd`."""
+    lean_old, old_sup = _prep_lean_doc(old_doc)
+    lean_new, new_sup = _prep_lean_doc(new_doc)
+    raw = corecmd.ask(
+        "reportcmd", "diff", old=lean_old, new=lean_new, include_suppressed=include_suppressed,
+    )["diff"]
+    added = sorted(_restore_sup(raw["added"], new_sup),
+                   key=lambda x: (tier_rank(x["tier"]), x["kind"], x["kernel"], x["fingerprint"]))
+    resolved = sorted(_restore_sup(raw["resolved"], old_sup),
+                      key=lambda x: (tier_rank(x["tier"]), x["kind"], x["kernel"], x["fingerprint"]))
+    tchanges = sorted(_restore_sup(raw["tier_changes"], new_sup),
+                      key=lambda x: (0 if x["direction"] == "upgraded" else 1, tier_rank(x["new_tier"]),
                                      x["kind"], x["kernel"], x["fingerprint"]))
-    unchanged.sort(key=lambda x: (tier_rank(x["tier"]), x["kind"], x["kernel"], x["fingerprint"]))
-
+    unchanged = sorted(_restore_sup(raw["unchanged"], new_sup),
+                       key=lambda x: (tier_rank(x["tier"]), x["kind"], x["kernel"], x["fingerprint"]))
+    s = raw["summary"]
     return {
         "schema": "airlean-diff",
         "schema_version": 1,
         "summary": {
-            "added": len(added),
-            "resolved": len(resolved),
-            "tier_changed": len(tier_changes),
-            "tier_upgraded": sum(1 for t in tier_changes if t["direction"] == "upgraded"),
-            "tier_downgraded": sum(1 for t in tier_changes if t["direction"] == "downgraded"),
-            "unchanged": len(unchanged),
+            "added": s["added"],
+            "resolved": s["resolved"],
+            "tier_changed": s["tier_changed"],
+            "tier_upgraded": s["escalated"],
+            "tier_downgraded": s["demoted"],
+            "unchanged": s["unchanged"],
         },
         "added": added,
         "resolved": resolved,
-        "tier_changes": tier_changes,
+        "tier_changes": tchanges,
         "unchanged": unchanged,
         "coverage": _diff_coverage(old_doc, new_doc),
         "warnings": baseline_warnings(old_doc, new_doc, old_path=old_path, max_age_days=max_age_days),
     }
+
+
+def _is_user_sup(item: dict[str, Any]) -> bool:
+    sup = str(item.get("suppressed") or "")
+    return bool(sup) and not sup.startswith(BASELINE_SUPPRESSED_PREFIX)
 
 
 def diff_exit_code(
@@ -279,116 +222,72 @@ def diff_exit_code(
     fail_on: frozenset[str] = FAIL_ON,
     fail_on_coverage_drop: bool = False,
 ) -> int:
-    """Exit code for `airlean diff`:
-    1 if any added finding or upward tier move lands in `fail_on`;
-    3 if `fail_on_coverage_drop` is set and coverage regressed;
-    0 otherwise.
-    """
-    for f in result["added"]:
-        sup = str(f.get("suppressed") or "")
-        if sup and not sup.startswith(BASELINE_SUPPRESSED_PREFIX):
-            continue
-        if f["tier"] in fail_on:
-            return FINDINGS
-    for t in result["tier_changes"]:
-        sup = str(t.get("suppressed") or "")
-        if sup and not sup.startswith(BASELINE_SUPPRESSED_PREFIX):
-            continue
-        if t["direction"] == "upgraded" and t["new_tier"] in fail_on:
-            return FINDINGS
-    if fail_on_coverage_drop and result["coverage"]["dropped"]:
-        return UNTRUSTED
-    return OK
+    """Exit code for `airlean diff`: 1 on added/upgraded `fail_on`, 3 on coverage drop, else 0."""
+    if any(not _is_user_sup(f) and f["tier"] in fail_on for f in result["added"]):
+        return FINDINGS
+    if any(not _is_user_sup(t) and t["direction"] == "upgraded" and t["new_tier"] in fail_on
+           for t in result["tier_changes"]):
+        return FINDINGS
+    return UNTRUSTED if (fail_on_coverage_drop and result["coverage"]["dropped"]) else OK
 
 
 def _where(item: dict[str, Any]) -> str:
-    if item.get("src"):
-        return f" ({item['src']})"
-    if item.get("line"):
-        return f" (AIR line {item['line']})"
-    return ""
+    return f" ({item['src']})" if item.get("src") else (f" (AIR line {item['line']})" if item.get("line") else "")
 
 
 def _signed(n: int) -> str:
     return f"+{n}" if n > 0 else str(n)
 
 
+def _pct(v: float | None, *, signed: bool = False) -> str:
+    if v is None:
+        return "n/a"
+    return f"{v * 100:+.1f}%" if signed else f"{v * 100:.1f}%"
+
+
 def format_diff(result: dict[str, Any], old_label: str = "A", new_label: str = "B") -> str:
     """Format a human-readable diff report."""
-    s = result["summary"]
+    s, cov = result["summary"], result["coverage"]
     lines = [
         f"diff {old_label} -> {new_label}",
-        (
-            f"findings: +{s['added']} added, -{s['resolved']} resolved, "
-            f"~{s['tier_changed']} tier changed "
-            f"({s['tier_upgraded']} upgraded, {s['tier_downgraded']} downgraded), "
-            f"={s['unchanged']} unchanged"
-        ),
+        f"findings: +{s['added']} added, -{s['resolved']} resolved, ~{s['tier_changed']} tier changed "
+        f"({s['tier_upgraded']} upgraded, {s['tier_downgraded']} downgraded), ={s['unchanged']} unchanged",
     ]
-
-    if result["added"]:
-        lines.append("")
-        lines.append("added findings:")
-        for f in result["added"]:
-            lines.append(
-                f"  + [{f['tier'].upper()}] {f['kind']} in {f['kernel']}{_where(f)}: "
-                f"{f['message']} [id {f['fingerprint']}]"
-            )
-
+    for title, key, sym in (("added findings:", "added", "+"), ("resolved findings:", "resolved", "-")):
+        if result[key]:
+            lines += ["", title] + [
+                f"  {sym} [{f['tier'].upper()}] {f['kind']} in {f['kernel']}{_where(f)}: "
+                f"{f['message']} [id {f['fingerprint']}]" for f in result[key]
+            ]
     if result["tier_changes"]:
-        lines.append("")
-        lines.append("tier changes:")
-        for t in result["tier_changes"]:
-            arrow = f"{t['old_tier'].upper()} -> {t['new_tier'].upper()}"
-            lines.append(
-                f"  ~ [{arrow}] ({t['direction']}) {t['kind']} in {t['kernel']}{_where(t)}: "
-                f"{t['message']} [id {t['fingerprint']}]"
-            )
+        idx = len(lines) if not result["resolved"] else lines.index("resolved findings:") - 1
+        block = ["", "tier changes:"] + [
+            f"  ~ [{t['old_tier'].upper()} -> {t['new_tier'].upper()}] ({t['direction']}) "
+            f"{t['kind']} in {t['kernel']}{_where(t)}: {t['message']} [id {t['fingerprint']}]"
+            for t in result["tier_changes"]
+        ]
+        lines[idx:idx] = block
 
-    if result["resolved"]:
-        lines.append("")
-        lines.append("resolved findings:")
-        for f in result["resolved"]:
-            lines.append(
-                f"  - [{f['tier'].upper()}] {f['kind']} in {f['kernel']}{_where(f)}: "
-                f"{f['message']} [id {f['fingerprint']}]"
-            )
-
-    cov = result["coverage"]
     lines.append("")
     if not cov["changed"]:
         lines.append("coverage: unchanged")
     else:
         lines.append("coverage changes:" + (" (coverage dropped)" if cov["dropped"] else ""))
-        for name, entry in cov["counters"].items():
-            if entry["delta"] != 0:
-                lines.append(f"  {name}: {entry['old']} -> {entry['new']} ({_signed(entry['delta'])})")
+        lines += [f"  {k}: {e['old']} -> {e['new']} ({_signed(e['delta'])})"
+                  for k, e in cov["counters"].items() if e["delta"] != 0]
         fr = cov["full_ratio"]
         if fr["old"] != fr["new"]:
-            old_s = "n/a" if fr["old"] is None else f"{fr['old'] * 100:.1f}%"
-            new_s = "n/a" if fr["new"] is None else f"{fr['new'] * 100:.1f}%"
-            lines.append(f"  full_ratio: {old_s} -> {new_s}")
-        for reason, entry in cov["not_analysed"].items():
-            lines.append(f"  not_analysed[{reason}]: {entry['old']} -> {entry['new']} ({_signed(entry['delta'])})")
-        for g in cov["recording_gaps"]["added"]:
-            lines.append(f"  recording gap added: {g}")
-        for g in cov["recording_gaps"]["resolved"]:
-            lines.append(f"  recording gap resolved: {g}")
-        if cov["crashed"]["old"] != cov["crashed"]["new"]:
-            lines.append(f"  crashed: {cov['crashed']['old']} -> {cov['crashed']['new']}")
-        if cov["gpu_validation"]["old"] != cov["gpu_validation"]["new"]:
-            lines.append(f"  gpu_validation: {cov['gpu_validation']['old']!r} -> {cov['gpu_validation']['new']!r}")
-        if cov["inter_dispatch"]["old"] != cov["inter_dispatch"]["new"]:
-            lines.append(f"  inter_dispatch: {cov['inter_dispatch']['old']!r} -> {cov['inter_dispatch']['new']!r}")
-        if cov["exit_code"]["old"] != cov["exit_code"]["new"]:
-            lines.append(f"  exit_code: {cov['exit_code']['old']} -> {cov['exit_code']['new']}")
-
+            lines.append(f"  full_ratio: {_pct(fr['old'])} -> {_pct(fr['new'])}")
+        lines += [f"  not_analysed[{r}]: {e['old']} -> {e['new']} ({_signed(e['delta'])})"
+                  for r, e in cov["not_analysed"].items()]
+        lines += [f"  recording gap added: {g}" for g in cov["recording_gaps"]["added"]]
+        lines += [f"  recording gap resolved: {g}" for g in cov["recording_gaps"]["resolved"]]
+        for k, repr_v in (("crashed", False), ("gpu_validation", True), ("inter_dispatch", True), ("exit_code", False)):
+            if cov[k]["old"] != cov[k]["new"]:
+                a, b = (repr(cov[k]["old"]), repr(cov[k]["new"])) if repr_v else (cov[k]["old"], cov[k]["new"])
+                lines.append(f"  {k}: {a} -> {b}")
     if result.get("warnings"):
-        lines.append("")
-        lines.append("baseline warnings:")
-        for w in result["warnings"]:
-            lines.append(f"  ! {w}")
-
+        lines += ["", "baseline warnings:"] + [f"  ! {w}" for w in result["warnings"]]
     return "\n".join(lines) + "\n"
 
 
@@ -398,98 +297,53 @@ def _md_esc(text: Any) -> str:
 
 def format_diff_markdown(result: dict[str, Any], old_label: str = "baseline", new_label: str = "current") -> str:
     """Format a GitHub PR-ready Markdown summary of `diff_documents()`."""
-    s = result["summary"]
-    cov = result["coverage"]
-    warnings = result.get("warnings") or []
+    s, cov, warnings = result["summary"], result["coverage"], result.get("warnings") or []
+    cov_status = "REGRESSED" if cov["dropped"] else ("changed" if cov["changed"] else "unchanged")
     lines = [
         "<!-- airlean-diff -->",
-        f"## AIRLean Diff (`{_md_esc(old_label)}` → `{_md_esc(new_label)}`)",
-        "",
+        f"## AIRLean Diff (`{_md_esc(old_label)}` → `{_md_esc(new_label)}`)", "",
         "| Added | Resolved | Tier Upgraded | Tier Downgraded | Unchanged | Coverage |",
         "|---:|---:|---:|---:|---:|---|",
-        (
-            f"| **{s['added']}** | {s['resolved']} | {s['tier_upgraded']} | "
-            f"{s['tier_downgraded']} | {s['unchanged']} | "
-            f"{'REGRESSED' if cov['dropped'] else ('changed' if cov['changed'] else 'unchanged')} |"
-        ),
+        f"| **{s['added']}** | {s['resolved']} | {s['tier_upgraded']} | "
+        f"{s['tier_downgraded']} | {s['unchanged']} | {cov_status} |",
     ]
-
     if warnings:
-        lines += ["", "> [!WARNING]"]
-        for w in warnings:
-            lines.append(f"> - Stale/mismatched baseline: {_md_esc(w)}")
-
+        lines += ["", "> [!WARNING]"] + [f"> - Stale/mismatched baseline: {_md_esc(w)}" for w in warnings]
     if cov["dropped"]:
         fr = cov["full_ratio"]
-        old_s = "n/a" if fr["old"] is None else f"{fr['old'] * 100:.1f}%"
-        new_s = "n/a" if fr["new"] is None else f"{fr['new'] * 100:.1f}%"
         lines += [
-            "",
-            "> [!CAUTION]",
-            f"> Coverage regressed (`full_ratio`: {old_s} → {new_s}"
+            "", "> [!CAUTION]",
+            f"> Coverage regressed (`full_ratio`: {_pct(fr['old'])} → {_pct(fr['new'])}"
             + (f"; new recording gaps: {', '.join(_md_esc(g) for g in cov['recording_gaps']['added'])}"
                if cov["recording_gaps"]["added"] else "")
-            + ("; current run crashed" if cov["crashed"]["new"] and not cov["crashed"]["old"] else "")
-            + ").",
+            + ("; current run crashed" if cov["crashed"]["new"] and not cov["crashed"]["old"] else "") + ").",
         ]
-
     if result["added"]:
-        lines += [
-            "",
-            "### Added findings",
-            "",
-            "| Tier | Kind | Kernel | Where | Fingerprint | Message |",
-            "|---|---|---|---|---|---|",
+        lines += ["", "### Added findings", "", "| Tier | Kind | Kernel | Where | Fingerprint | Message |",
+                  "|---|---|---|---|---|---|"] + [
+            f"| `{f['tier'].upper()}` | `{_md_esc(f['kind'])}` | `{_md_esc(f['kernel'])}` | "
+            f"`{_md_esc(f.get('src') or (f'AIR line {ln}' if (ln := f.get('line')) else ''))}` | "
+            f"`{f['fingerprint']}` | {_md_esc(f['message'])} |" for f in result["added"]
         ]
-        for f in result["added"]:
-            loc = f.get("src") or (f"AIR line {f['line']}" if f.get("line") else "")
-            lines.append(
-                f"| `{f['tier'].upper()}` | `{_md_esc(f['kind'])}` | `{_md_esc(f['kernel'])}` | "
-                f"`{_md_esc(loc)}` | `{f['fingerprint']}` | {_md_esc(f['message'])} |"
-            )
-
     if result["tier_changes"]:
-        lines += [
-            "",
-            "### Tier changes",
-            "",
-            "| Move | Kind | Kernel | Fingerprint | Message |",
-            "|---|---|---|---|---|",
+        lines += ["", "### Tier changes", "", "| Move | Kind | Kernel | Fingerprint | Message |", "|---|---|---|---|---|"] + [
+            f"| `{t['old_tier'].upper()}` → `{t['new_tier'].upper()}` ({t['direction']}) | "
+            f"`{_md_esc(t['kind'])}` | `{_md_esc(t['kernel'])}` | `{t['fingerprint']}` | {_md_esc(t['message'])} |"
+            for t in result["tier_changes"]
         ]
-        for t in result["tier_changes"]:
-            move = f"`{t['old_tier'].upper()}` → `{t['new_tier'].upper()}` ({t['direction']})"
-            lines.append(
-                f"| {move} | `{_md_esc(t['kind'])}` | `{_md_esc(t['kernel'])}` | "
-                f"`{t['fingerprint']}` | {_md_esc(t['message'])} |"
-            )
-
     if result["resolved"]:
-        lines += [
-            "",
-            "<details>",
-            f"<summary>Resolved findings ({len(result['resolved'])})</summary>",
-            "",
-            "| Tier | Kind | Kernel | Fingerprint |",
-            "|---|---|---|---|",
-        ]
-        for f in result["resolved"]:
-            lines.append(
-                f"| `{f['tier'].upper()}` | `{_md_esc(f['kind'])}` | `{_md_esc(f['kernel'])}` | `{f['fingerprint']}` |"
-            )
-        lines += ["", "</details>"]
-
+        lines += ["", "<details>", f"<summary>Resolved findings ({len(result['resolved'])})</summary>", "",
+                  "| Tier | Kind | Kernel | Fingerprint |", "|---|---|---|---|"] + [
+            f"| `{f['tier'].upper()}` | `{_md_esc(f['kind'])}` | `{_md_esc(f['kernel'])}` | `{f['fingerprint']}` |"
+            for f in result["resolved"]
+        ] + ["", "</details>"]
     if cov["changed"]:
         lines += ["", "### Coverage changes", "", "| Metric | Baseline | Current | Delta |", "|---|---:|---:|---:|"]
-        for name, entry in cov["counters"].items():
-            if entry["delta"] != 0:
-                lines.append(f"| `{_md_esc(name)}` | {entry['old']} | {entry['new']} | {_signed(entry['delta'])} |")
+        lines += [f"| `{_md_esc(k)}` | {e['old']} | {e['new']} | {_signed(e['delta'])} |"
+                  for k, e in cov["counters"].items() if e["delta"] != 0]
         fr = cov["full_ratio"]
         if fr["old"] != fr["new"]:
-            old_s = "n/a" if fr["old"] is None else f"{fr['old'] * 100:.1f}%"
-            new_s = "n/a" if fr["new"] is None else f"{fr['new'] * 100:.1f}%"
-            delta_s = "n/a" if fr["delta"] is None else f"{fr['delta'] * 100:+.1f}%"
-            lines.append(f"| `full_ratio` | {old_s} | {new_s} | {delta_s} |")
-        for reason, entry in cov["not_analysed"].items():
-            lines.append(f"| `not_analysed[{_md_esc(reason)}]` | {entry['old']} | {entry['new']} | {_signed(entry['delta'])} |")
-
+            lines.append(f"| `full_ratio` | {_pct(fr['old'])} | {_pct(fr['new'])} | {_pct(fr['delta'], signed=True)} |")
+        lines += [f"| `not_analysed[{_md_esc(r)}]` | {e['old']} | {e['new']} | {_signed(e['delta'])} |"
+                  for r, e in cov["not_analysed"].items()]
     return "\n".join(lines).rstrip() + "\n"

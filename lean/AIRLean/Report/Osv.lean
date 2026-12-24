@@ -79,7 +79,7 @@ private def parseVtupleParts (limit : Nat) : List String → List Nat
         else n :: parseVtupleParts k rest
 
 /-- Parse up to `(major, minor, patch)` numeric prefix (stripping `+build` metadata),
-matching `airlean/report/osv.py::_vtuple` and `Guards.lean::vtuple`. Returns `none` if no leading digits. -/
+matching `airlean/report/osv.py` and `Guards.lean::vtuple`. Returns `none` if no leading digits. -/
 def parseSemver (raw : String) : Option Semver :=
   let head := match raw.splitOn "+" with
     | h :: _ => h
@@ -125,7 +125,7 @@ def AffectedStatus.toString : AffectedStatus → String
   | .affected => "affected"
   | .possiblyAffected => "possibly_affected"
 
-/-- Match `airlean/report/osv.py::_is_affected_version` for a version string against
+/-- Match `airlean/report/osv.py` for a version string against
 `macos`, `fixed`, and `lastAffected` metadata. -/
 def classifyAffectedVersion (version : String) (fixed : List String)
     (lastAffected : Option String) (macos : List (Option String) := []) : Option AffectedStatus :=

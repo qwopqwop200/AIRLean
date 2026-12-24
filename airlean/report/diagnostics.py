@@ -1,18 +1,9 @@
 """Non-tiered operational diagnostics.
 
-This module reports diagnostic signals that sit outside AIRLean's tiered bug verdicts:
-- `kernel-selection-nondeterminism`: two recordings of the same workload select
-  different kernel variants, sequences, or dispatch counts.
-- `gpu-timeout`: a recorded program triggered a Metal command-buffer timeout
-  (`MTLCommandBufferErrorTimeout`, code 2) or left committed command buffers uncompleted.
-- `resource-growth`: live Metal buffer count or bytes grow without bound across
-  dispatches in a recording (missing releases / allocator retention).
-- `zero-work-dispatch`, `threadgroup-underutilization`, `command-buffer-fragmentation`:
-  factual operational observations about empty launches, SIMD-unaligned threadgroups, and
-  highly fragmented command buffers.
-
-Diagnostics are NEVER assigned a bug tier (`DEFINITE`, `CONFIRMED`, `SUSPECT`) and never
-cause `airlean` to report a tiered finding or change an exit code.
+Delegates recording diagnostics (`gpu-timeout`, `resource-growth`, `zero-work-dispatch`,
+`threadgroup-underutilization`, `command-buffer-fragmentation`, `kernel-selection-nondeterminism`)
+to compiled Lean 4 (`airlean-bin reportcmd`, op `diagnostics`). Never assigns a bug tier or
+changes an exit code.
 """
 from __future__ import annotations
 
@@ -24,553 +15,325 @@ from collections.abc import Callable, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 from airlean.dispatch import Dispatch, load_jsonl
 from airlean.hazard.trace import events_path, load_traces
+from airlean.lean import corecmd
 
 MTL_COMMAND_BUFFER_ERROR_TIMEOUT = 2
+DEFAULT_STALL_THRESHOLD_S = 10.0
+CANONICAL_ENGINES: tuple[str, ...] = ("stageB", "stageC", "prove", "overflow", "nan")
 
 
 @dataclass(frozen=True)
 class Diagnostic:
     """One non-tiered diagnostic observation."""
-
     channel: str
     summary: str
     details: dict = field(default_factory=dict)
 
     def to_dict(self) -> dict:
-        return {
-            "channel": self.channel,
-            "tiered": False,
-            "summary": self.summary,
-            "details": self.details,
-        }
+        return {"channel": self.channel, "tiered": False, "summary": self.summary, "details": self.details}
 
 
 def _as_dispatches(rec: Path | str | Sequence[Dispatch]) -> list[Dispatch]:
-    if isinstance(rec, (Path, str)):
-        return load_jsonl(Path(rec))
-    return list(rec)
+    return load_jsonl(Path(rec)) if isinstance(rec, (Path, str)) else list(rec)
 
-
-# --------------------------------------------------------------------------- kernel-selection-nondeterminism
-
-def kernel_selection_nondeterminism(
-    rec_a: Path | str | Sequence[Dispatch],
-    rec_b: Path | str | Sequence[Dispatch],
-) -> list[Diagnostic]:
-    """Compare kernel selection across two recordings of the same workload."""
-    da = _as_dispatches(rec_a)
-    db = _as_dispatches(rec_b)
-    seq_a = [d.kernel for d in da]
-    seq_b = [d.kernel for d in db]
-    cnt_a = Counter(seq_a)
-    cnt_b = Counter(seq_b)
-
-    diags: list[Diagnostic] = []
-    if seq_a != seq_b:
-        first_diff = None
-        for i in range(min(len(seq_a), len(seq_b))):
-            if seq_a[i] != seq_b[i]:
-                first_diff = {
-                    "index": i,
-                    "run_a": seq_a[i],
-                    "run_b": seq_b[i],
-                }
-                break
-        added = sorted(k for k in cnt_b if k not in cnt_a)
-        removed = sorted(k for k in cnt_a if k not in cnt_b)
-        count_diffs = {
-            k: {"run_a": cnt_a.get(k, 0), "run_b": cnt_b.get(k, 0)}
-            for k in sorted(set(cnt_a) | set(cnt_b))
-            if cnt_a.get(k, 0) != cnt_b.get(k, 0)
-        }
-        diags.append(Diagnostic(
-            channel="kernel-selection-nondeterminism",
-            summary=(
-                f"kernel selection differed between runs "
-                f"({len(seq_a)} vs {len(seq_b)} dispatches, {len(count_diffs)} kernel count diff(s))"
-            ),
-            details={
-                "dispatches_a": len(seq_a),
-                "dispatches_b": len(seq_b),
-                "first_sequence_diff": first_diff,
-                "only_in_a": removed,
-                "only_in_b": added,
-                "count_diffs": count_diffs,
-            },
-        ))
-        return diags
-
-    # Same kernel sequence; check if launch geometry drifted for the same selected kernel.
-    geom_diffs = []
-    for i, (a, b) in enumerate(zip(da, db)):
-        if a.grid != b.grid or a.threads_per_threadgroup != b.threads_per_threadgroup:
-            geom_diffs.append({
-                "index": i,
-                "kernel": a.kernel,
-                "grid_a": list(a.grid),
-                "grid_b": list(b.grid),
-                "tptg_a": list(a.threads_per_threadgroup),
-                "tptg_b": list(b.threads_per_threadgroup),
-            })
-    if geom_diffs:
-        diags.append(Diagnostic(
-            channel="kernel-selection-nondeterminism",
-            summary=f"launch geometry differed for {len(geom_diffs)} dispatch(es) with identical kernel order",
-            details={"geometry_diffs": geom_diffs[:20], "total_geometry_diffs": len(geom_diffs)},
-        ))
-    return diags
-
-
-# --------------------------------------------------------------------------- gpu-timeout
 
 def _iter_jsonl_dicts(path: Path):
     with path.open("r", encoding="utf-8", errors="replace") as fh:
         for line in fh:
-            s = line.strip()
-            if not s:
-                continue
-            try:
-                obj = json.loads(s)
-            except json.JSONDecodeError:
-                continue
-            if isinstance(obj, dict):
-                yield obj
+            if s := line.strip():
+                try:
+                    obj = json.loads(s)
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(obj, dict):
+                    yield obj
 
 
-def _load_meta_rows(rec_path: Path) -> list[dict]:
-    meta = Path(str(rec_path) + ".meta.jsonl")
-    if not meta.exists():
-        return []
-    return list(_iter_jsonl_dicts(meta))
+def _dispatch_to_lean(d: Dispatch) -> dict[str, Any]:
+    return {
+        "seq": d.seq, "pid": int(d.pid or 0), "epoch": int(d.epoch or 0), "kernel": d.kernel,
+        "grid": list(d.grid), "threads_per_threadgroup": list(d.threads_per_threadgroup),
+        "threads_per_grid": list(d.threads_per_grid()), "command_buffer": int(d.command_buffer or 0),
+    }
+
+
+def _parse_lean_diags(res: dict[str, Any], *, channels: set[str] | None = None) -> list[Diagnostic]:
+    out = []
+    for d in res.get("diagnostics") or ():
+        ch = str(d.get("channel", ""))
+        if channels is None or ch in channels:
+            out.append(Diagnostic(channel=ch, summary=str(d.get("summary", "")), details=dict(d.get("details") or {})))
+    return out
+
+
+def _collect_cbs_and_events(
+    rec: Path, *, dispatches: list[Dispatch] | None = None,
+    raw_cb_kernels: dict[tuple[int, int], list[str]] | None = None,
+    want_cbs: bool = True, want_events: bool = True,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[tuple[int, int], Any]]:
+    evp = events_path(rec)
+    if not evp.exists():
+        return [], [], {}
+    events: list[dict[str, Any]] = []
+    cb_inline: dict[tuple[int, int], list[str]] = {} if raw_cb_kernels is None else raw_cb_kernels
+    if want_events or raw_cb_kernels is None:
+        for ev in _iter_jsonl_dicts(evp):
+            pid, kind = int(ev.get("pid") or 0), ev.get("ev")
+            if want_events and kind in ("buffer", "buffer_free", "release", "dispatch"):
+                events.append({
+                    "pid": pid, "ev": kind, "uid": ev.get("uid"),
+                    "len": int(ev.get("len", ev.get("size", 0)) or 0),
+                    "how": str(ev.get("how") or "free"),
+                    "cb": ev.get("cb"), "kernel": str(ev.get("kernel") or ""),
+                })
+            if raw_cb_kernels is None and kind == "dispatch" and ev.get("cb") is not None and ev.get("kernel"):
+                cb_inline.setdefault((pid, int(ev["cb"])), []).append(str(ev["kernel"]))
+    if not want_cbs:
+        return [], events, {}
+    seq_k = {(int(d.pid or 0), int(d.seq)): d.kernel for d in (dispatches or ()) if d.seq is not None}
+    cbs: list[dict[str, Any]] = []
+    enc_info: dict[tuple[int, int], Any] = {}
+    for tr in load_traces(evp).values():
+        cb_k: dict[int, list[str]] = {}
+        for op in tr.ops:
+            if op.kind == "dispatch" and op.cb is not None and op.seq is not None:
+                if kname := seq_k.get((tr.pid, op.seq)):
+                    cb_k.setdefault(op.cb, []).append(kname)
+        for cb_id, info in sorted(tr.cbs.items()):
+            enc_info[(tr.pid, cb_id)] = info.get("encoder_info", [])
+            cbs.append({
+                "pid": tr.pid, "cb": cb_id, "code": info.get("code"),
+                "error": str(info.get("error") or ""),
+                "committed": info.get("commit") is not None, "completed": info.get("complete") is not None,
+                "kernels": cb_k.get(cb_id) or cb_inline.get((tr.pid, cb_id), []),
+            })
+    return cbs, events, enc_info
+
+
+def _growth_stats(events: list[dict[str, Any]]) -> dict[int, dict[str, Any]]:
+    """Compute per-pid buffer-growth counters and float ratios from event stream."""
+    by_pid: dict[int, list[Any]] = {}
+    for ev in events:
+        pid, kind = int(ev.get("pid") or 0), ev.get("ev")
+        st = by_pid.setdefault(pid, [{}, 0, 0, 0, 0, 0, [], []])
+        live = st[0]
+        if kind == "buffer" and ev.get("uid") is not None:
+            uid, ln = ev["uid"], int(ev.get("len") or 0)
+            if uid not in live:
+                st[2] += 1
+            st[1] += ln - live.get(uid, 0)
+            live[uid] = ln
+            st[4], st[5] = max(st[4], len(live)), max(st[5], st[1])
+        elif kind == "buffer_free" or (kind == "release" and ev.get("how", "free") == "free"):
+            if ev.get("uid") in live:
+                st[1] -= live.pop(ev["uid"])
+                st[3] += 1
+        elif kind == "dispatch":
+            st[6].append(len(live))
+            st[7].append(st[1])
+    out: dict[int, dict[str, Any]] = {}
+    for pid, (live, lb, cr, rel, pc, pb, sc, sb) in by_pid.items():
+        if not (n := len(sc)):
+            continue
+        mid = n // 2
+        fm, sm = sum(sc[:mid]) / max(mid, 1), sum(sc[mid:]) / max(n - mid, 1)
+        fb, sb_m = sum(sb[:mid]) / max(mid, 1), sum(sb[mid:]) / max(n - mid, 1)
+        out[pid] = {
+            "pid": pid, "dispatches": n, "created_buffers": cr, "released_buffers": rel,
+            "peak_live_buffers": pc, "final_live_buffers": len(live), "peak_live_bytes": pb, "final_live_bytes": lb,
+            "first_half_mean_buffers": round(fm, 2), "second_half_mean_buffers": round(sm, 2),
+            "count_growth_ratio": round(sm / max(fm, 1.0), 2), "bytes_growth_ratio": round(sb_m / max(fb, 1.0), 2),
+        }
+    return out
+
+
+def _enrich_diags(diags: list[Diagnostic], events: list[dict[str, Any]],
+                  enc_info: dict[tuple[int, int], Any]) -> list[Diagnostic]:
+    stats = _growth_stats(events) if any(d.channel == "resource-growth" for d in diags) else {}
+    for d in diags:
+        if d.channel == "resource-growth" and (st := stats.get(d.details.get("pid"))):
+            for k in ("first_half_mean_buffers", "second_half_mean_buffers",
+                      "count_growth_ratio", "bytes_growth_ratio"):
+                d.details[k] = st[k]
+        elif d.channel == "gpu-timeout" and "cb" in d.details and "status" not in d.details:
+            d.details.setdefault("encoder_info", enc_info.get((d.details.get("pid", 0), d.details["cb"]), []))
+    return diags
+
+
+def _load_meta_rows(rec_path: Path) -> list[dict[str, Any]]:
+    meta = Path(f"{rec_path}.meta.jsonl")
+    return list(_iter_jsonl_dicts(meta)) if meta.exists() else []
+
+
+def kernel_selection_nondeterminism(
+    rec_a: Path | str | Sequence[Dispatch], rec_b: Path | str | Sequence[Dispatch],
+) -> list[Diagnostic]:
+    """Compare kernel selection across two recordings of the same workload via Lean `reportcmd`."""
+    res = corecmd.ask(
+        "reportcmd", "diagnostics",
+        recording={"dispatches": [_dispatch_to_lean(d) for d in _as_dispatches(rec_a)]},
+        compare_to={"dispatches": [_dispatch_to_lean(d) for d in _as_dispatches(rec_b)]},
+    )["result"]
+    return _parse_lean_diags(res, channels={"kernel-selection-nondeterminism"})
 
 
 def gpu_timeout_diagnostics(
-    rec_path: Path | str,
-    *,
-    dispatches: list | None = None,
+    rec_path: Path | str, *, dispatches: list | None = None,
     raw_cb_kernels: dict[tuple[int, int], list[str]] | None = None,
 ) -> list[Diagnostic]:
     """Attribute program-induced GPU command-buffer timeouts from events and meta logs."""
     rec = Path(rec_path)
-    evp = events_path(rec)
-    diags: list[Diagnostic] = []
-
-    seq_kernel: dict[tuple[int, int], str] = {}
-    ds_list = dispatches
-    if ds_list is None and rec.exists() and rec.stat().st_size > 0:
-        ds_list = load_jsonl(rec)
-    for d in (ds_list or ()):
-        if d.seq is not None:
-            seq_kernel[(int(d.pid or 0), int(d.seq))] = d.kernel
-
-    # Also read optional inline "kernel" labels from raw dispatch event lines.
-    if evp.exists():
-        cb_inline = raw_cb_kernels
-        if cb_inline is None:
-            cb_inline = {}
-            for ev in _iter_jsonl_dicts(evp):
-                if ev.get("ev") == "dispatch" and ev.get("cb") is not None:
-                    kname = ev.get("kernel")
-                    if kname:
-                        cb_inline.setdefault((int(ev.get("pid", 0) or 0), int(ev["cb"])), []).append(str(kname))
-
-        traces = load_traces(evp)
-        for tr in traces.values():
-            cb_kernels: dict[int, list[str]] = {}
-            for op in tr.ops:
-                if op.kind == "dispatch" and op.cb is not None:
-                    kname = seq_kernel.get((tr.pid, op.seq)) if op.seq is not None else None
-                    if kname:
-                        cb_kernels.setdefault(op.cb, []).append(kname)
-
-            for cb_id, info in sorted(tr.cbs.items()):
-                code = info.get("code")
-                err = str(info.get("error") or "")
-                low_err = err.lower()
-                is_timeout = (
-                    code == MTL_COMMAND_BUFFER_ERROR_TIMEOUT
-                    or "timeout" in low_err
-                    or "timed out" in low_err
-                    or "hung" in low_err
-                )
-                kernels = cb_kernels.get(cb_id) or cb_inline.get((tr.pid, cb_id), [])
-                if is_timeout:
-                    diags.append(Diagnostic(
-                        channel="gpu-timeout",
-                        summary=(
-                            f"command buffer {cb_id} timed out on GPU "
-                            f"(code={code}, {len(kernels)} dispatch(es))"
-                        ),
-                        details={
-                            "pid": tr.pid,
-                            "cb": cb_id,
-                            "code": code,
-                            "error": err,
-                            "kernels": kernels,
-                            "encoder_info": info.get("encoder_info", []),
-                        },
-                    ))
-                elif info.get("commit") is not None and info.get("complete") is None:
-                    diags.append(Diagnostic(
-                        channel="gpu-timeout",
-                        summary=(
-                            f"committed command buffer {cb_id} never completed before recording ended "
-                            f"({len(kernels)} dispatch(es))"
-                        ),
-                        details={
-                            "pid": tr.pid,
-                            "cb": cb_id,
-                            "status": "uncompleted",
-                            "kernels": kernels,
-                        },
-                    ))
-
-    # Also check recorder meta notes for process-level timeouts / unwaited exits.
-    for row in _load_meta_rows(rec):
-        phase = str(row.get("phase") or "")
-        if row.get("timed_out") or phase in ("timeout", "gpu-timeout"):
-            diags.append(Diagnostic(
-                channel="gpu-timeout",
-                summary=f"recorded program timed out ({phase or 'meta'})",
-                details={"meta": row},
-            ))
-    return diags
-
-
-# --------------------------------------------------------------------------- resource-growth
-
-def _scan_events_stream(evp: Path) -> tuple[dict[tuple[int, int], list[str]], dict[int, dict]]:
-    """Single streaming pass over `.events.jsonl` collecting inline dispatch kernels and
-    incremental per-pid buffer-growth state (O(1) per event, no full-file buffering)."""
-    raw_cb_kernels: dict[tuple[int, int], list[str]] = {}
-    states: dict[int, dict] = {}
-    for ev in _iter_jsonl_dicts(evp):
-        pid = int(ev.get("pid", 0) or 0)
-        kind = ev.get("ev")
-        st = states.get(pid)
-        if st is None:
-            st = {
-                "live": {},
-                "live_bytes": 0,
-                "created": 0,
-                "released": 0,
-                "peak_count": 0,
-                "peak_bytes": 0,
-                "samples_count": [],
-                "samples_bytes": [],
-            }
-            states[pid] = st
-        if kind == "buffer":
-            uid = ev.get("uid")
-            if uid is not None:
-                length = int(ev.get("len", ev.get("size", 0)) or 0)
-                live = st["live"]
-                prev = live.get(uid)
-                if prev is None:
-                    st["created"] += 1
-                    st["live_bytes"] += length
-                else:
-                    st["live_bytes"] += length - prev
-                live[uid] = length
-                if len(live) > st["peak_count"]:
-                    st["peak_count"] = len(live)
-                if st["live_bytes"] > st["peak_bytes"]:
-                    st["peak_bytes"] = st["live_bytes"]
-        elif kind == "buffer_free" or (kind == "release" and ev.get("how", "free") == "free"):
-            uid = ev.get("uid")
-            live = st["live"]
-            if uid in live:
-                st["live_bytes"] -= live.pop(uid)
-                st["released"] += 1
-        elif kind == "dispatch":
-            st["samples_count"].append(len(st["live"]))
-            st["samples_bytes"].append(st["live_bytes"])
-            if ev.get("cb") is not None and ev.get("kernel"):
-                raw_cb_kernels.setdefault((pid, int(ev["cb"])), []).append(str(ev["kernel"]))
-    return raw_cb_kernels, states
-
-
-def _resource_growth_from_states(
-    states: dict[int, dict],
-    *,
-    min_dispatches: int,
-    min_net_buffers: int,
-    min_growth_ratio: float,
-) -> list[Diagnostic]:
-    diags: list[Diagnostic] = []
-    for pid, st in sorted(states.items()):
-        live = st["live"]
-        created = st["created"]
-        released = st["released"]
-        peak_count = st["peak_count"]
-        peak_bytes = st["peak_bytes"]
-        samples_count = st["samples_count"]
-        samples_bytes = st["samples_bytes"]
-
-        n_disp = len(samples_count)
-        final_count = len(live)
-        final_bytes = st["live_bytes"]
-        if n_disp < min_dispatches or final_count < min_net_buffers:
-            continue
-
-        mid = n_disp // 2
-        first_mean = sum(samples_count[:mid]) / max(mid, 1)
-        second_mean = sum(samples_count[mid:]) / max(n_disp - mid, 1)
-        first_bytes = sum(samples_bytes[:mid]) / max(mid, 1)
-        second_bytes = sum(samples_bytes[mid:]) / max(n_disp - mid, 1)
-
-        count_ratio = second_mean / max(first_mean, 1.0)
-        bytes_ratio = second_bytes / max(first_bytes, 1.0)
-        near_peak = final_count >= int(peak_count * 0.8)
-
-        if near_peak and (count_ratio >= min_growth_ratio or bytes_ratio >= min_growth_ratio):
-            diags.append(Diagnostic(
-                channel="resource-growth",
-                summary=(
-                    f"live Metal buffers grew from {first_mean:.1f} to {second_mean:.1f} "
-                    f"across {n_disp} dispatches ({created} created, {released} released, "
-                    f"{final_count} live / {final_bytes} bytes at end)"
-                ),
-                details={
-                    "pid": pid,
-                    "dispatches": n_disp,
-                    "created_buffers": created,
-                    "released_buffers": released,
-                    "peak_live_buffers": peak_count,
-                    "final_live_buffers": final_count,
-                    "peak_live_bytes": peak_bytes,
-                    "final_live_bytes": final_bytes,
-                    "first_half_mean_buffers": round(first_mean, 2),
-                    "second_half_mean_buffers": round(second_mean, 2),
-                    "count_growth_ratio": round(count_ratio, 2),
-                    "bytes_growth_ratio": round(bytes_ratio, 2),
-                },
-            ))
-    return diags
+    ds = dispatches if dispatches is not None else (load_jsonl(rec) if rec.exists() and rec.stat().st_size > 0 else [])
+    cbs, _, enc = _collect_cbs_and_events(rec, dispatches=ds, raw_cb_kernels=raw_cb_kernels, want_events=False)
+    meta = _load_meta_rows(rec)
+    if not cbs and not meta:
+        return []
+    res = corecmd.ask("reportcmd", "diagnostics", recording={"cbs": cbs, "meta_rows": meta})["result"]
+    return _enrich_diags(_parse_lean_diags(res, channels={"gpu-timeout"}), [], enc)
 
 
 def resource_growth_diagnostics(
-    rec_path: Path | str,
-    *,
-    min_dispatches: int = 8,
-    min_net_buffers: int = 8,
-    min_growth_ratio: float = 1.5,
+    rec_path: Path | str, *, min_dispatches: int = 8, min_net_buffers: int = 8, min_growth_ratio: float = 1.5,
 ) -> list[Diagnostic]:
     """Detect unbounded Metal buffer growth across dispatches from `.events.jsonl`."""
-    rec = Path(rec_path)
-    evp = events_path(rec)
-    if not evp.exists():
+    _, events, _ = _collect_cbs_and_events(Path(rec_path), want_cbs=False)
+    if not events:
         return []
-    _, states = _scan_events_stream(evp)
-    return _resource_growth_from_states(
-        states,
-        min_dispatches=min_dispatches,
-        min_net_buffers=min_net_buffers,
-        min_growth_ratio=min_growth_ratio,
-    )
+    if (min_dispatches, min_net_buffers, min_growth_ratio) == (8, 8, 1.5):
+        res = corecmd.ask("reportcmd", "diagnostics", recording={"events": events})["result"]
+        return _enrich_diags(_parse_lean_diags(res, channels={"resource-growth"}), events, {})
+    return [
+        Diagnostic(
+            channel="resource-growth",
+            summary=f"live Metal buffers grew from {st['first_half_mean_buffers']:.1f} to "
+                    f"{st['second_half_mean_buffers']:.1f} across {st['dispatches']} dispatches "
+                    f"({st['created_buffers']} created, {st['released_buffers']} released, "
+                    f"{st['final_live_buffers']} live / {st['final_live_bytes']} bytes at end)",
+            details=st,
+        )
+        for _, st in sorted(_growth_stats(events).items())
+        if (st["dispatches"] >= min_dispatches and st["final_live_buffers"] >= min_net_buffers
+            and st["final_live_buffers"] >= int(st["peak_live_buffers"] * 0.8)
+            and (st["count_growth_ratio"] >= min_growth_ratio or st["bytes_growth_ratio"] >= min_growth_ratio))
+    ]
 
-
-# --------------------------------------------------------------------------- operational diagnostics
 
 def zero_work_dispatch_diagnostics(rec: Path | str | Sequence[Dispatch]) -> list[Diagnostic]:
-    """Report dispatches launched with a zero grid or threadgroup dimension (factual no-ops)."""
-    ds = _as_dispatches(rec)
-    zeros = [
-        {"seq": d.seq, "kernel": d.kernel, "grid": list(d.grid),
-         "threads_per_threadgroup": list(d.threads_per_threadgroup)}
-        for d in ds
-        if 0 in d.grid or 0 in d.threads_per_threadgroup
-    ]
-    if not zeros:
-        return []
-    return [Diagnostic(
-        channel="zero-work-dispatch",
-        summary=f"{len(zeros)} dispatch(es) launched with a zero grid or threadgroup dimension",
-        details={"count": len(zeros), "samples": zeros[:20]},
-    )]
+    """Report dispatches launched with a zero grid or threadgroup dimension."""
+    res = corecmd.ask("reportcmd", "diagnostics",
+                      recording={"dispatches": [_dispatch_to_lean(d) for d in _as_dispatches(rec)]})["result"]
+    return _parse_lean_diags(res, channels={"zero-work-dispatch"})
 
 
 def threadgroup_underutilization_diagnostics(
-    rec: Path | str | Sequence[Dispatch],
-    *,
-    simd_width: int = 32,
-    min_dispatches: int = 4,
+    rec: Path | str | Sequence[Dispatch], *, simd_width: int = 32, min_dispatches: int = 4,
 ) -> list[Diagnostic]:
-    """Report dispatches whose threads_per_threadgroup is a non-multiple of SIMD width (32) and
-    whose tail SIMD group has <= 50% active lanes (excluding trivial dispatches smaller than
-    two SIMD groups total or at most one SIMD group per threadgroup)."""
+    """Report dispatches with SIMD-unaligned threadgroups and <= 50% active tail lanes."""
     ds = _as_dispatches(rec)
+    if (simd_width, min_dispatches) == (32, 4):
+        res = corecmd.ask("reportcmd", "diagnostics",
+                          recording={"dispatches": [_dispatch_to_lean(d) for d in ds]})["result"]
+        return _parse_lean_diags(res, channels={"threadgroup-underutilization"})
     under = []
     for d in ds:
         tx, ty, tz = d.threads_per_threadgroup
         tptg = tx * ty * tz
         gx, gy, gz = d.threads_per_grid()
-        total = gx * gy * gz
-        if tptg <= 0 or total < simd_width * 2:
-            continue
-        rem = tptg % simd_width
-        if rem != 0 and tptg > simd_width and rem <= simd_width // 2:
-            wasted_ratio = (simd_width - rem) / (tptg + (simd_width - rem))
-            under.append({
-                "seq": d.seq, "kernel": d.kernel,
-                "threads_per_threadgroup": [tx, ty, tz],
-                "tptg_size": tptg, "simd_rem": rem,
-                "wasted_lane_fraction": round(wasted_ratio, 3),
-            })
+        if tptg > simd_width and gx * gy * gz >= simd_width * 2 and 0 < (rem := tptg % simd_width) <= simd_width // 2:
+            under.append({"seq": d.seq, "kernel": d.kernel, "threads_per_threadgroup": [tx, ty, tz],
+                          "tptg_size": tptg, "simd_rem": rem,
+                          "wasted_lane_fraction": round((simd_width - rem) / (tptg + simd_width - rem), 3)})
     if len(under) < min_dispatches:
         return []
     return [Diagnostic(
         channel="threadgroup-underutilization",
-        summary=(
-            f"{len(under)} dispatch(es) use threadgroup sizes not aligned to SIMD width {simd_width} "
-            f"(tail SIMD group <= {simd_width // 2} active lanes)"
-        ),
+        summary=f"{len(under)} dispatch(es) use threadgroup sizes not aligned to SIMD width {simd_width} "
+                f"(tail SIMD group <= {simd_width // 2} active lanes)",
         details={"count": len(under), "simd_width": simd_width, "samples": under[:20]},
     )]
 
 
 def command_buffer_fragmentation_diagnostics(
-    rec: Path | str | Sequence[Dispatch],
-    *,
-    min_command_buffers: int = 16,
-    max_dispatches_per_cb: float = 1.2,
+    rec: Path | str | Sequence[Dispatch], *, min_command_buffers: int = 16, max_dispatches_per_cb: float = 1.2,
 ) -> list[Diagnostic]:
     """Report recordings with many tiny command buffers (<= 1.2 dispatches/CB on average)."""
     ds = _as_dispatches(rec)
-    cb_counts: Counter = Counter()
-    for d in ds:
-        if d.command_buffer:
-            cb_counts[(d.pid, d.epoch, d.command_buffer)] += 1
-    n_cb = len(cb_counts)
-    if n_cb < min_command_buffers:
+    if (min_command_buffers, max_dispatches_per_cb) == (16, 1.2):
+        res = corecmd.ask("reportcmd", "diagnostics",
+                          recording={"dispatches": [_dispatch_to_lean(d) for d in ds]})["result"]
+        return _parse_lean_diags(res, channels={"command-buffer-fragmentation"})
+    cbs = Counter((d.pid, d.epoch, d.command_buffer) for d in ds if d.command_buffer)
+    n_cb, total_d = len(cbs), sum(cbs.values())
+    if n_cb < min_command_buffers or (avg := total_d / n_cb) > max_dispatches_per_cb:
         return []
-    total_d = sum(cb_counts.values())
-    avg = total_d / n_cb
-    if avg > max_dispatches_per_cb:
-        return []
-    single_cb = sum(1 for c in cb_counts.values() if c == 1)
+    single = sum(1 for c in cbs.values() if c == 1)
     return [Diagnostic(
         channel="command-buffer-fragmentation",
-        summary=(
-            f"{n_cb} command buffers hold {total_d} dispatches "
-            f"(avg {avg:.2f}/CB; {single_cb} single-dispatch CBs)"
-        ),
-        details={
-            "command_buffers": n_cb,
-            "dispatches": total_d,
-            "avg_dispatches_per_cb": round(avg, 3),
-            "single_dispatch_cbs": single_cb,
-        },
+        summary=f"{n_cb} command buffers hold {total_d} dispatches (avg {avg:.2f}/CB; {single} single-dispatch CBs)",
+        details={"command_buffers": n_cb, "dispatches": total_d, "avg_dispatches_per_cb": round(avg, 3),
+                 "single_dispatch_cbs": single},
     )]
 
 
-def diagnose_recording(
-    rec_path: Path | str,
-    *,
-    compare_to: Path | str | None = None,
-) -> list[Diagnostic]:
-    """Run all non-tiered diagnostics on `rec_path` (and optional `compare_to` recording)."""
-    diags: list[Diagnostic] = []
+def diagnose_recording(rec_path: Path | str, *, compare_to: Path | str | None = None) -> list[Diagnostic]:
+    """Run all non-tiered diagnostics on `rec_path` (and optional `compare_to`) via Lean `reportcmd`."""
     rec = Path(rec_path)
     ds = load_jsonl(rec) if (rec.exists() and rec.stat().st_size > 0) else []
-    evp = events_path(rec)
-    raw_cb_kernels: dict[tuple[int, int], list[str]] | None = None
-    growth_states: dict[int, dict] | None = None
-    if evp.exists():
-        raw_cb_kernels, growth_states = _scan_events_stream(evp)
-    diags.extend(gpu_timeout_diagnostics(rec_path, dispatches=ds, raw_cb_kernels=raw_cb_kernels))
-    if growth_states is not None:
-        diags.extend(_resource_growth_from_states(
-            growth_states, min_dispatches=8, min_net_buffers=8, min_growth_ratio=1.5
-        ))
-    if ds:
-        diags.extend(zero_work_dispatch_diagnostics(ds))
-        diags.extend(threadgroup_underutilization_diagnostics(ds))
-        diags.extend(command_buffer_fragmentation_diagnostics(ds))
+    cbs, events, enc = _collect_cbs_and_events(rec, dispatches=ds)
+    payload: dict[str, Any] = {
+        "recording": {
+            "dispatches": [_dispatch_to_lean(d) for d in ds],
+            "cbs": cbs, "events": events, "meta_rows": _load_meta_rows(rec),
+        }
+    }
     if compare_to is not None:
-        diags.extend(kernel_selection_nondeterminism(rec_path, compare_to))
-    return diags
+        payload["compare_to"] = {"dispatches": [_dispatch_to_lean(d) for d in _as_dispatches(compare_to)]}
+    res = corecmd.ask("reportcmd", "diagnostics", **payload)["result"]
+    allowed = {"gpu-timeout", "resource-growth", "zero-work-dispatch", "threadgroup-underutilization",
+               "command-buffer-fragmentation", "kernel-selection-nondeterminism"}
+    return _enrich_diags(_parse_lean_diags(res, channels=allowed), events, enc)
 
 
 def format_diagnostics(diags: list[Diagnostic]) -> str:
     """Human-readable summary of non-tiered operational diagnostics."""
     if not diags:
         return "diagnostics: none (non-tiered)"
-    lines = [f"diagnostics: {len(diags)} note(s) (non-tiered, exit status unchanged)"]
-    for d in diags:
-        lines.append(f"  [{d.channel}] {d.summary}")
-    return "\n".join(lines)
+    return "\n".join([f"diagnostics: {len(diags)} note(s) (non-tiered, exit status unchanged)"]
+                     + [f"  [{d.channel}] {d.summary}" for d in diags])
 
 
-# --------------------------------------------------------------------------- VerCors-style no-progress stall watchdog
+# --------------------------------------------------------------------------- stall watchdog & feature matrix
 
-DEFAULT_STALL_THRESHOLD_S = 10.0
-
-
-def stall_breadcrumb(
-    stage: str,
-    elapsed_s: float,
-    scope_frames: list[str],
-    extra: dict | None = None,
-) -> dict:
-    """Emit a VerCors-style non-tiered operational breadcrumb for a stalled analysis phase.
-
-    Always sets `kind="no-progress-stall"` and `tiered=False`; never emits a bug tier.
-    """
+def stall_breadcrumb(stage: str, elapsed_s: float, scope_frames: list[str], extra: dict | None = None) -> dict:
+    """Emit a VerCors-style non-tiered operational breadcrumb for a stalled analysis phase."""
     frames = [str(f) for f in scope_frames]
     trail = " > ".join(frames) if frames else str(stage)
     elapsed = round(max(0.0, float(elapsed_s)), 3)
-    details = {
-        "stage": str(stage),
-        "elapsed_s": elapsed,
-        "scope_frames": frames,
-        "breadcrumb": trail,
-        **(dict(extra) if isinstance(extra, Mapping) else {}),
-    }
-    return {
-        "kind": "no-progress-stall",
-        "channel": "no-progress-stall",
-        "tiered": False,
-        "stage": str(stage),
-        "elapsed_s": elapsed,
-        "scope_frames": frames,
-        "breadcrumb": trail,
-        "summary": f"no progress in {stage} for {elapsed:.1f}s at {trail}",
-        "details": details,
-    }
+    details = {"stage": str(stage), "elapsed_s": elapsed, "scope_frames": frames, "breadcrumb": trail,
+               **(dict(extra) if isinstance(extra, Mapping) else {})}
+    return {"kind": "no-progress-stall", "channel": "no-progress-stall", "tiered": False, "stage": str(stage),
+            "elapsed_s": elapsed, "scope_frames": frames, "breadcrumb": trail,
+            "summary": f"no progress in {stage} for {elapsed:.1f}s at {trail}", "details": details}
 
 
 class NoProgressWatchdog:
-    """VerCors-style 10s no-progress stall detector with hierarchical scope breadcrumbs.
+    """VerCors-style 10s no-progress stall detector with hierarchical scope breadcrumbs."""
 
-    Tracks the last progress timestamp and current scope stack. Whenever `check()` observes
-    elapsed time >= `stall_threshold_s` (default 10.0s), it emits a non-tiered
-    `kind="no-progress-stall"` breadcrumb diagnostic (at most once per `repeat_interval_s`).
-    """
-
-    def __init__(
-        self,
-        stage: str,
-        *,
-        stall_threshold_s: float = DEFAULT_STALL_THRESHOLD_S,
-        repeat_interval_s: float | None = None,
-        clock: Callable[[], float] = time.monotonic,
-        on_stall: Callable[[dict], None] | None = None,
-    ) -> None:
+    def __init__(self, stage: str, *, stall_threshold_s: float = DEFAULT_STALL_THRESHOLD_S,
+                 repeat_interval_s: float | None = None, clock: Callable[[], float] = time.monotonic,
+                 on_stall: Callable[[dict], None] | None = None) -> None:
         if stall_threshold_s <= 0:
             raise ValueError("stall_threshold_s must be positive")
         self.stage = str(stage)
         self.stall_threshold_s = float(stall_threshold_s)
-        self.repeat_interval_s = (
-            float(repeat_interval_s) if repeat_interval_s is not None else float(stall_threshold_s)
-        )
-        self._clock = clock
-        self._on_stall = on_stall
+        self.repeat_interval_s = float(stall_threshold_s if repeat_interval_s is None else repeat_interval_s)
+        self._clock, self._on_stall = clock, on_stall
         self._scope_frames: list[str] = []
-        self._last_progress_t: float = float(self._clock())
+        self._last_progress_t = float(clock())
         self._last_emit_t: float | None = None
         self.breadcrumbs: list[dict] = []
 
@@ -593,7 +356,6 @@ class NoProgressWatchdog:
             self.pop_scope()
 
     def heartbeat(self, *, stage: str | None = None) -> None:
-        """Record forward progress and reset the stall timer."""
         if stage is not None:
             self.stage = str(stage)
         self._last_progress_t = float(self._clock())
@@ -603,15 +365,13 @@ class NoProgressWatchdog:
         return max(0.0, float(self._clock()) - self._last_progress_t)
 
     def check(self, *, stage: str | None = None, extra: dict | None = None) -> dict | None:
-        """Check whether no-progress time has reached `stall_threshold_s`; emit breadcrumb if so."""
         now = float(self._clock())
         elapsed = max(0.0, now - self._last_progress_t)
-        if elapsed < self.stall_threshold_s:
+        if elapsed < self.stall_threshold_s or (
+            self._last_emit_t is not None and (now - self._last_emit_t) < self.repeat_interval_s
+        ):
             return None
-        if self._last_emit_t is not None and (now - self._last_emit_t) < self.repeat_interval_s:
-            return None
-        cur_stage = str(stage) if stage is not None else self.stage
-        crumb = stall_breadcrumb(cur_stage, elapsed, self._scope_frames, extra=extra)
+        crumb = stall_breadcrumb(self.stage if stage is None else str(stage), elapsed, self._scope_frames, extra=extra)
         self._last_emit_t = now
         self.breadcrumbs.append(crumb)
         if self._on_stall is not None:
@@ -619,19 +379,8 @@ class NoProgressWatchdog:
         return crumb
 
     def to_diagnostics(self) -> list[Diagnostic]:
-        return [
-            Diagnostic(
-                channel="no-progress-stall",
-                summary=b["summary"],
-                details=b["details"],
-            )
-            for b in self.breadcrumbs
-        ]
-
-
-# --------------------------------------------------------------------------- UPPAAL-style feature compatibility matrix
-
-CANONICAL_ENGINES: tuple[str, ...] = ("stageB", "stageC", "prove", "overflow", "nan")
+        return [Diagnostic(channel="no-progress-stall", summary=b["summary"], details=b["details"])
+                for b in self.breadcrumbs]
 
 
 def _normalize_engine_support(raw: object) -> tuple[str, list[str]]:
@@ -647,85 +396,48 @@ def _normalize_engine_support(raw: object) -> tuple[str, list[str]]:
             return "partial", []
         if low in ("unknown", "n/a", "na"):
             return "unknown", []
-        return "disqualified", [raw] if low not in ("no", "false", "disqualified", "unsupported") else []
+        return "disqualified", [] if low in ("no", "false", "disqualified", "unsupported") else [raw]
     if isinstance(raw, Mapping):
-        disq_raw = (
-            raw.get("disqualifiers")
-            or raw.get("disqualifying_constructs")
-            or raw.get("unsupported")
-            or raw.get("reasons")
-            or raw.get("blockers")
-            or []
+        disq_raw = next((raw[k] for k in ("disqualifiers", "disqualifying_constructs", "unsupported",
+                                          "reasons", "blockers") if raw.get(k)), [])
+        disq = ([disq_raw] if disq_raw.strip() else []) if isinstance(disq_raw, str) else (
+            [str(x) for x in disq_raw if str(x).strip()] if isinstance(disq_raw, (list, tuple, set)) else [str(disq_raw)]
         )
-        if isinstance(disq_raw, str):
-            disq = [disq_raw] if disq_raw.strip() else []
-        elif isinstance(disq_raw, (list, tuple, set)):
-            disq = [str(x) for x in disq_raw if str(x).strip()]
-        else:
-            disq = [str(disq_raw)]
-
-        status_raw = raw.get("status")
-        if isinstance(status_raw, str) and status_raw.strip():
-            status = status_raw.strip().lower()
-        else:
-            flag = None
-            for key in ("applicable", "supported", "ok", "enabled"):
-                if key in raw and raw[key] is not None:
-                    flag = bool(raw[key])
-                    break
-            if flag is True:
-                status = "partial" if disq else "applicable"
-            elif flag is False:
-                status = "disqualified"
-            else:
-                status = "disqualified" if disq else "applicable"
+        if isinstance(raw.get("status"), str) and raw["status"].strip():
+            return raw["status"].strip().lower(), disq
+        flag = next((bool(raw[k]) for k in ("applicable", "supported", "ok", "enabled")
+                     if k in raw and raw[k] is not None), None)
+        status = ("partial" if disq else "applicable") if flag is True else (
+            "disqualified" if flag is False or disq else "applicable"
+        )
         return status, disq
     return "unknown", []
 
 
 def format_feature_matrix(support: dict) -> str:
-    """Format an UPPAAL-style pre-flight feature-compatibility matrix across AIRLean engines.
-
-    Always displays the five core engines (`stageB`, `stageC`, `prove`, `overflow`, `nan`) plus
-    any additional engine entries present in `support`, listing applicability status and
-    disqualifying IR constructs. Non-tiered informational summary only.
-    """
+    """Format an UPPAAL-style pre-flight feature-compatibility matrix across AIRLean engines."""
     sup = dict(support or {})
-    engines_map = sup.get("engines") if isinstance(sup.get("engines"), Mapping) else sup
-    meta_keys = {"kernel", "engines", "ir_constructs", "constructs", "notes"}
-    extra_engines = sorted(
-        str(k) for k in engines_map if str(k) not in CANONICAL_ENGINES and str(k) not in meta_keys
-    )
-    engine_names = [*CANONICAL_ENGINES, *extra_engines]
-
-    rows: list[tuple[str, str, str]] = []
-    applicable: list[str] = []
-    disqualified: list[str] = []
-    for eng in engine_names:
-        status, disq = _normalize_engine_support(engines_map.get(eng))
-        if status in ("applicable", "supported", "partial"):
+    emap = sup["engines"] if isinstance(sup.get("engines"), Mapping) else sup
+    meta = {"kernel", "engines", "ir_constructs", "constructs", "notes"}
+    names = [*CANONICAL_ENGINES, *sorted(str(k) for k in emap if str(k) not in CANONICAL_ENGINES and str(k) not in meta)]
+    rows, applicable, disqualified = [], [], []
+    for eng in names:
+        st, disq = _normalize_engine_support(emap.get(eng))
+        if st in ("applicable", "supported", "partial"):
             applicable.append(eng)
-        elif status in ("disqualified", "unsupported"):
+        elif st in ("disqualified", "unsupported"):
             disqualified.append(eng)
-        disq_str = ", ".join(disq) if disq else ("-" if status == "unknown" else "none")
-        rows.append((eng, status, disq_str))
-
-    eng_w = max(len("engine"), *(len(r[0]) for r in rows))
-    st_w = max(len("status"), *(len(r[1]) for r in rows))
-    hdr_kernel = f" ({sup['kernel']})" if sup.get("kernel") else ""
+        rows.append((eng, st, ", ".join(disq) if disq else ("-" if st == "unknown" else "none")))
+    ew, sw = max(len("engine"), *(len(r[0]) for r in rows)), max(len("status"), *(len(r[1]) for r in rows))
+    hdr = f" ({sup['kernel']})" if sup.get("kernel") else ""
     lines = [
-        f"pre-flight feature compatibility matrix{hdr_kernel}:",
-        f"  {'engine':<{eng_w}}  {'status':<{st_w}}  disqualifying IR constructs",
-        f"  {'-' * eng_w}  {'-' * st_w}  {'-' * 27}",
+        f"pre-flight feature compatibility matrix{hdr}:",
+        f"  {'engine':<{ew}}  {'status':<{sw}}  disqualifying IR constructs",
+        f"  {'-' * ew}  {'-' * sw}  {'-' * 27}",
+        *(f"  {e:<{ew}}  {st:<{sw}}  {d}" for e, st, d in rows),
+        f"summary: {len(applicable)}/{len(rows)} applicable ({', '.join(applicable) or 'none'}); "
+        f"disqualified: {', '.join(disqualified) or 'none'}",
     ]
-    for eng, status, disq_str in rows:
-        lines.append(f"  {eng:<{eng_w}}  {status:<{st_w}}  {disq_str}")
-
-    app_text = ", ".join(applicable) if applicable else "none"
-    disq_text = ", ".join(disqualified) if disqualified else "none"
-    lines.append(
-        f"summary: {len(applicable)}/{len(rows)} applicable ({app_text}); disqualified: {disq_text}"
-    )
     return "\n".join(lines)
 
 
@@ -737,12 +449,8 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
     diags = diagnose_recording(args.recording, compare_to=args.compare)
     if args.json:
-        print(json.dumps({
-            "schema": "airlean-diagnostics",
-            "schema_version": 1,
-            "tiered": False,
-            "diagnostics": [d.to_dict() for d in diags],
-        }, indent=2))
+        print(json.dumps({"schema": "airlean-diagnostics", "schema_version": 1, "tiered": False,
+                          "diagnostics": [d.to_dict() for d in diags]}, indent=2))
     else:
         print(format_diagnostics(diags))
     return 0

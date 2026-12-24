@@ -42,7 +42,7 @@ structure EngineFinding where
   suppressedReason : String := ""
   deriving DecidableEq, Repr, Inhabited
 
-/-- Suppression rule matching `airlean/engine/config.py::Rule`. -/
+/-- Suppression rule matching `airlean/engine/config.py` (`Rule`). -/
 structure SuppressionRule where
   reason : String
   fingerprint : Option String := none

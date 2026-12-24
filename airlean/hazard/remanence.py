@@ -1,11 +1,12 @@
-"""Multi-hop cross-dispatch data-remanence & indirect-args extractor gated by `wavecheck`."""
+"""Multi-hop cross-dispatch data-remanence & indirect-args extractor backed by `hazardextcmd`."""
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import field, make_dataclass
+from functools import reduce
 from typing import Any
 
 from airlean.dispatch import SUSPECT, Finding
-from airlean.lean import wavecheck
+from airlean.lean import corecmd, wavecheck
 
 from .trace import Trace
 
@@ -14,193 +15,98 @@ Interval = tuple[int, int]
 Ivs = list[Interval]
 
 
-def ivs_insert(xs: Ivs, lo: int, hi: int) -> Ivs:
-    if lo >= hi:
-        return list(xs)
-    out, cur_lo, cur_hi, placed = [], lo, hi, False
-    for a, b in xs:
-        if cur_hi < a:
-            if not placed:
-                out.append((cur_lo, cur_hi))
-                placed = True
-            out.append((a, b))
-        elif b < cur_lo:
-            out.append((a, b))
-        else:
-            cur_lo, cur_hi = min(cur_lo, a), max(cur_hi, b)
-    if not placed:
-        out.append((cur_lo, cur_hi))
-    return out
-
-
 def ivs_from_runs(runs: list[Interval]) -> Ivs:
-    acc: Ivs = []
-    for lo, hi in runs:
-        acc = ivs_insert(acc, lo, hi)
-    return acc
-
-
-def ivs_subtract(xs: Ivs, lo: int, hi: int) -> Ivs:
-    if lo >= hi:
-        return list(xs)
     out: Ivs = []
-    for a, b in xs:
-        if hi <= a or b <= lo:
-            out.append((a, b))
+    for lo, hi in sorted((a, b) for a, b in runs if a < b):
+        if out and lo <= out[-1][1]:
+            out[-1] = (out[-1][0], max(out[-1][1], hi))
         else:
-            if a < lo:
-                out.append((a, lo))
-            if hi < b:
-                out.append((hi, b))
+            out.append((lo, hi))
     return out
+ivs_insert = lambda xs, lo, hi: ivs_from_runs([*xs, (lo, hi)]) if lo < hi else list(xs)
+ivs_union = lambda xs, ys: ivs_from_runs([*xs, *ys])
+ivs_inter = lambda xs, ys: ivs_from_runs([(max(a, c), min(b, d)) for a, b in xs for c, d in ys if a < d and c < b])
+ivs_subtract = lambda xs, lo, hi: (
+    list(xs) if lo >= hi else
+    [p for a, b in xs for p in (((a, b),) if hi <= a or b <= lo else ((a, lo),) * (a < lo) + ((hi, b),) * (hi < b))])
+ivs_clear = lambda dirty, written: reduce(lambda a, iv: ivs_subtract(a, *iv), written, list(dirty))
+ivs_shift_slice = lambda xs, s, d, sz: (
+    [] if sz <= 0 else ivs_from_runs([(a - s + d, b - s + d) for a, b in ivs_inter(xs, [(s, s + sz)])]))
 
 
-def ivs_clear(dirty: Ivs, written: Ivs) -> Ivs:
-    acc = list(dirty)
-    for lo, hi in written:
-        acc = ivs_subtract(acc, lo, hi)
-    return acc
+def _hop_rpc(s) -> dict[str, Any]:
+    lo, hi = s.ranges[0] if s.ranges else (s.dst_off, s.dst_off + s.size)
+    return {"kind": s.kind, "op_n": s.op_n, **{
+        "alloc_uninit": {"uid": s.uid, "len": s.size},
+        "dispatch_write": {"uid": s.uid, "written": [list(iv) for iv in s.ranges]},
+        "blit_fill": {"uid": s.uid, "lo": lo, "hi": hi},
+        "blit_copy": {"src_uid": s.src_uid or 0, "dst_uid": s.uid,
+                      "src_off": s.src_off, "dst_off": s.dst_off, "size": s.size},
+    }.get(s.kind, {"kind": "heap_alias",
+                   "prior": s.prior_buf.to_rpc() if s.prior_buf else {"uid": s.src_uid or 0, "len": s.size},
+                   "new": s.new_buf.to_rpc() if s.new_buf else {"uid": s.uid, "len": s.size}})}
 
 
-def ivs_union(xs: Ivs, ys: Ivs) -> Ivs:
-    acc = list(xs)
-    for lo, hi in ys:
-        acc = ivs_insert(acc, lo, hi)
-    return acc
-
-
-def ivs_inter(xs: Ivs, ys: Ivs) -> Ivs:
-    out, i, j = [], 0, 0
-    while i < len(xs) and j < len(ys):
-        (a, b), (c, d) = xs[i], ys[j]
-        if b <= c:
-            i += 1
-        elif d <= a:
-            j += 1
-        else:
-            if (lo := max(a, c)) < (hi := min(b, d)):
-                out.append((lo, hi))
-            if b <= d:
-                i += 1
-            else:
-                j += 1
-    return out
-
-
-def ivs_shift_slice(xs: Ivs, src_off: int, dst_off: int, size: int) -> Ivs:
-    if size <= 0:
-        return []
-    return ivs_from_runs([(a - src_off + dst_off, b - src_off + dst_off) for a, b in ivs_inter(xs, [(src_off, src_off + size)])])
-
-
-@dataclass(frozen=True)
-class HeapBufRange:
-    uid: int
-    heap_uid: int
-    heap_type: int
-    addr: int
-    heap_off: int
-    length: int
-    aliasable: bool = False
-    untracked: bool = False
-
-    def to_rpc(self) -> dict[str, Any]:
-        return {
-            "uid": self.uid, "heap_uid": self.heap_uid, "heap_type": self.heap_type, "addr": self.addr,
-            "heap_off": self.heap_off, "len": self.length, "aliasable": self.aliasable, "untracked": self.untracked,
-        }
-
-
-@dataclass(frozen=True)
-class HeapOverlap:
-    u1: int
-    u2: int
-    heap_uid: int
-    exact: bool
-    off_a: int
-    off_b: int
-    span: int
+HeapBufRange = make_dataclass(
+    "HeapBufRange", ["uid", "heap_uid", "heap_type", "addr", "heap_off", "length",
+                     ("aliasable", bool, False), ("untracked", bool, False)],
+    frozen=True, namespace={"to_rpc": lambda s: {("len" if k == "length" else k): v for k, v in s.__dict__.items()}})
+HeapOverlap = make_dataclass("HeapOverlap", "u1 u2 heap_uid exact off_a off_b span".split(), frozen=True)
+HopStepRecord = make_dataclass(
+    "HopStepRecord", ["op_n", "kind", "uid", ("src_uid", Any, None), ("ranges", Ivs, field(default_factory=list)),
+                      ("src_off", int, 0), ("dst_off", int, 0), ("size", int, 0), ("exact", bool, True),
+                      ("prior_buf", Any, None), ("new_buf", Any, None)],
+    frozen=True, namespace={"to_rpc": _hop_rpc})
+RemanenceObligation = make_dataclass(
+    "RemanenceObligation", ["kind", "consumer_op_n", "consumer_uid", "consumed_ranges", "remaining_dirty",
+                            "chain", "exact_chain", "proven_origin", ("indirect_size", Any, None)],
+    frozen=True, namespace={
+        "dirty_bytes": property(lambda s: sum(hi - lo for lo, hi in s.remaining_dirty)),
+        "to_lean_payload": lambda s: {
+            "kind": s.kind, "consumer_op_n": s.consumer_op_n, "consumer_uid": s.consumer_uid,
+            "consumed": [list(iv) for iv in s.consumed_ranges], "exact_chain": s.exact_chain,
+            "remaining_dirty": [list(iv) for iv in s.remaining_dirty], "proven_origin": s.proven_origin,
+            "indirect_size": s.indirect_size, "chain": [h.to_rpc() for h in s.chain]}})
 
 
 def alias_overlap(r1: HeapBufRange, r2: HeapBufRange) -> HeapOverlap | None:
-    if r1.uid == r2.uid or r1.heap_uid == 0 or r1.heap_uid != r2.heap_uid or r1.length <= 0 or r2.length <= 0:
+    if r1.uid == r2.uid or not r1.heap_uid or r1.heap_uid != r2.heap_uid or r1.length <= 0 or r2.length <= 0:
         return None
-    bases = ((r1.addr, r2.addr) if r1.addr and r2.addr
-             else (r1.heap_off, r2.heap_off) if r1.heap_type == 1 and r2.heap_type == 1 else None)
-    if bases is not None:
-        lo, hi = max(bases[0], bases[1]), min(bases[0] + r1.length, bases[1] + r2.length)
-        return HeapOverlap(r1.uid, r2.uid, r1.heap_uid, True, lo - bases[0], lo - bases[1], hi - lo) if lo < hi else None
-    if r1.aliasable or r2.aliasable:
-        return HeapOverlap(r1.uid, r2.uid, r1.heap_uid, False, 0, 0, min(r1.length, r2.length))
-    return None
-
-
-@dataclass(frozen=True)
-class HopStepRecord:
-    op_n: int
-    kind: str
-    uid: int
-    src_uid: int | None = None
-    ranges: Ivs = field(default_factory=list)
-    src_off: int = 0
-    dst_off: int = 0
-    size: int = 0
-    exact: bool = True
-    prior_buf: HeapBufRange | None = None
-    new_buf: HeapBufRange | None = None
-
-    def to_rpc(self) -> dict[str, Any]:
-        if self.kind == "alloc_uninit":
-            return {"kind": "alloc_uninit", "op_n": self.op_n, "uid": self.uid, "len": self.size}
-        if self.kind == "dispatch_write":
-            return {"kind": "dispatch_write", "op_n": self.op_n, "uid": self.uid, "written": [list(iv) for iv in self.ranges]}
-        if self.kind == "blit_fill":
-            lo, hi = self.ranges[0] if self.ranges else (self.dst_off, self.dst_off + self.size)
-            return {"kind": "blit_fill", "op_n": self.op_n, "uid": self.uid, "lo": lo, "hi": hi}
-        if self.kind == "blit_copy":
-            return {"kind": "blit_copy", "op_n": self.op_n, "src_uid": self.src_uid or 0, "dst_uid": self.uid,
-                    "src_off": self.src_off, "dst_off": self.dst_off, "size": self.size}
-        return {"kind": "heap_alias", "op_n": self.op_n,
-                "prior": self.prior_buf.to_rpc() if self.prior_buf else {"uid": self.src_uid or 0, "len": self.size},
-                "new": self.new_buf.to_rpc() if self.new_buf else {"uid": self.uid, "len": self.size}}
-
-
-@dataclass(frozen=True)
-class RemanenceObligation:
-    kind: str
-    consumer_op_n: int
-    consumer_uid: int
-    consumed_ranges: Ivs
-    remaining_dirty: Ivs
-    chain: list[HopStepRecord]
-    exact_chain: bool
-    proven_origin: bool
-    indirect_size: int | None = None
-
-    @property
-    def dirty_bytes(self) -> int:
-        return sum(hi - lo for lo, hi in self.remaining_dirty)
-
-    def to_lean_payload(self) -> dict[str, Any]:
-        return {
-            "kind": self.kind, "consumer_op_n": self.consumer_op_n, "consumer_uid": self.consumer_uid,
-            "consumed": [list(iv) for iv in self.consumed_ranges], "remaining_dirty": [list(iv) for iv in self.remaining_dirty],
-            "exact_chain": self.exact_chain, "proven_origin": self.proven_origin,
-            "indirect_size": self.indirect_size, "chain": [h.to_rpc() for h in self.chain],
-        }
+    b = ((r1.addr, r2.addr) if r1.addr and r2.addr
+         else (r1.heap_off, r2.heap_off) if r1.heap_type == 1 and r2.heap_type == 1 else None)
+    if b is not None:
+        lo, hi = max(b[0], b[1]), min(b[0] + r1.length, b[1] + r2.length)
+        return HeapOverlap(r1.uid, r2.uid, r1.heap_uid, True, lo - b[0], lo - b[1], hi - lo) if lo < hi else None
+    return (HeapOverlap(r1.uid, r2.uid, r1.heap_uid, False, 0, 0, min(r1.length, r2.length))
+            if r1.aliasable or r2.aliasable else None)
 
 
 def decide_remanence_lean(ob: RemanenceObligation) -> str:
-    chain_rpc = [h.to_rpc() for h in ob.chain]
-    if ob.kind == "indirect-unwritten-read":
-        lo = ob.consumed_ranges[0][0] if ob.consumed_ranges else 0
-        ans = wavecheck.ask("indirect_unwritten", init=[], chain=chain_rpc, args_uid=ob.consumer_uid,
-                            args_off=lo, args_size=ob.indirect_size or 0, exact_chain=ob.exact_chain)
-    else:
-        ans = wavecheck.ask("remanence", init=[], chain=chain_rpc, consumer_uid=ob.consumer_uid,
-                            consumed=[list(iv) for iv in ob.consumed_ranges],
-                            exact_chain=ob.exact_chain, proven_origin=ob.proven_origin)
+    ch = [h.to_rpc() for h in ob.chain]
+    ans = (wavecheck.ask("indirect_unwritten", init=[], chain=ch, args_uid=ob.consumer_uid,
+                         args_off=ob.consumed_ranges[0][0] if ob.consumed_ranges else 0,
+                         args_size=ob.indirect_size or 0, exact_chain=ob.exact_chain)
+           if ob.kind == "indirect-unwritten-read" else
+           wavecheck.ask("remanence", init=[], chain=ch, consumer_uid=ob.consumer_uid,
+                         consumed=[list(iv) for iv in ob.consumed_ranges],
+                         exact_chain=ob.exact_chain, proven_origin=ob.proven_origin))
     return str(ans.get("tier", "none"))
+
+
+def _hop_from_rpc(h: dict[str, Any]) -> HopStepRecord:
+    k, n = h["kind"], h["op_n"]
+    if k == "heap_alias":
+        p, q = (HeapBufRange(d["uid"], d["heap_uid"], d["heap_type"], d["addr"], d["heap_off"], d["len"],
+                             bool(d["aliasable"]), bool(d["untracked"])) for d in (h["prior"], h["new"]))
+        return HopStepRecord(n, k, q.uid, p.uid, prior_buf=p, new_buf=q)
+    if k == "alloc_uninit":
+        return HopStepRecord(n, k, h["uid"], ranges=[(0, h["len"])], size=h["len"])
+    if k == "dispatch_write":
+        return HopStepRecord(n, k, h["uid"], ranges=[(a, b) for a, b in h["written"]])
+    if k == "blit_fill":
+        return HopStepRecord(n, k, h["uid"], ranges=[(h["lo"], h["hi"])], dst_off=h["lo"], size=h["hi"] - h["lo"])
+    return HopStepRecord(n, k, h["dst_uid"], h["src_uid"], [(h["dst_off"], h["dst_off"] + h["size"])],
+                         h["src_off"], h["dst_off"], h["size"])
 
 
 def extract_remanence_obligations(
@@ -208,80 +114,47 @@ def extract_remanence_obligations(
     read_by_op: dict[int, dict[int, list[Interval]]] | None = None,
     uninit_uids: set[int] | None = None, exact_ops: set[int] | None = None,
 ) -> list[RemanenceObligation]:
-    written_by_op, read_by_op, uninit_set = written_by_op or {}, read_by_op or {}, set(uninit_uids or ())
-    dirty: dict[int, Ivs] = {}
-    proven, exact, hops = {}, {}, []
-    bufs = [
-        HeapBufRange(int(u), int(i.get("heap_uid") or 0), int(i.get("heap_type") or 0), int(i.get("gpu_addr") or 0),
-                     int(i.get("heap_offset") or 0), int(i.get("len") or i.get("length") or 0),
-                     bool(i.get("aliasable")), i.get("hazard") == "untracked")
-        for u, i in sorted(trace.buffers.items())
-    ]
-    for r in bufs:
-        info = trace.buffers.get(r.uid) or {}
-        if (r.uid in uninit_set or bool(info.get("uninit"))) and r.length > 0:
-            dirty[r.uid], proven[r.uid], exact[r.uid] = [(0, r.length)], True, True
-            hops.append(HopStepRecord(int(info.get("n") or 0), "alloc_uninit", r.uid, ranges=[(0, r.length)], size=r.length))
-    heap_bufs = sorted((r for r in bufs if r.heap_uid and r.length > 0),
-                       key=lambda r: (int((trace.buffers.get(r.uid) or {}).get("n") or 0), r.uid))
-    for i, rp in enumerate(heap_bufs):
-        for rn in heap_bufs[i + 1 :]:
-            if (ov := alias_overlap(rp, rn)) is not None:
-                iv = (ov.off_b, ov.off_b + ov.span)
-                dirty[rn.uid] = ivs_insert(dirty.get(rn.uid, []), iv[0], iv[1])
-                proven[rn.uid] = proven.get(rn.uid, False) or ov.exact
-                exact[rn.uid] = exact.get(rn.uid, True) and ov.exact
-                hops.append(HopStepRecord(int((trace.buffers.get(rn.uid) or {}).get("n") or 0), "heap_alias",
-                                          rn.uid, rp.uid, [iv], ov.off_a, ov.off_b, ov.span, ov.exact, rp, rn))
-    obs: list[RemanenceObligation] = []
+    evs: list[dict[str, Any]] = [
+        {"ev": "buffer", "n": int(i.get("n") or 0), "uid": int(u), "heap_uid": int(i.get("heap_uid") or 0),
+         "heap_type": int(i.get("heap_type") or 0), "gpu_addr": int(i.get("gpu_addr") or 0),
+         "heap_offset": int(i.get("heap_offset") or 0), "len": int(i.get("len") or i.get("length") or 0),
+         "aliasable": bool(i.get("aliasable")), "hazard": str(i.get("hazard") or ""), "uninit": bool(i.get("uninit"))}
+        for u, i in sorted(trace.buffers.items())]
     for op in sorted(trace.ops, key=lambda o: o.n):
+        h = {"n": op.n, "cb": op.cb, "enc": op.enc}
         if op.kind == "fill":
-            for uid, runs in op.writes.items():
-                w = ivs_from_runs(runs)
-                dirty[uid] = ivs_clear(dirty.get(uid, []), w)
-                hops.extend(HopStepRecord(op.n, "blit_fill", uid, ranges=[(a, b)], dst_off=a, size=b - a) for a, b in w)
+            evs += [{"ev": "blit", **h, "op": "fill", "dst": [str(op.bufs.get(u) or ""), u],
+                     "dst_off": lo, "size": max(0, hi - lo)} for u, r in op.writes.items() for lo, hi in r]
         elif op.kind == "copy" and op.reads and op.writes:
             (su, sr), (du, dr) = next(iter(op.reads.items())), next(iter(op.writes.items()))
             if sr and dr and (sz := min(sr[0][1] - sr[0][0], dr[0][1] - dr[0][0])) > 0:
-                copied = ivs_shift_slice(dirty.get(su, []), sr[0][0], dr[0][0], sz)
-                dirty[du] = ivs_union(ivs_subtract(dirty.get(du, []), dr[0][0], dr[0][0] + sz), copied)
-                if copied:
-                    proven[du], exact[du] = proven.get(du, False) or proven.get(su, False), exact.get(du, True) and exact.get(su, True)
-                hops.append(HopStepRecord(op.n, "blit_copy", du, su, [(dr[0][0], dr[0][0] + sz)], sr[0][0], dr[0][0], sz))
+                evs.append({"ev": "blit", **h, "op": "copy", "src": [str(op.bufs.get(su) or ""), su],
+                            "src_off": sr[0][0], "dst": [str(op.bufs.get(du) or ""), du],
+                            "dst_off": dr[0][0], "size": sz})
         elif op.kind in ("indirect_args", "icb_range"):
-            for uid, runs in op.reads.items():
-                for lo, hi in runs:
-                    if (sz := hi - lo) in VALID_INDIRECT_SIZES and (rem := ivs_inter(dirty.get(uid, []), [(lo, hi)])):
-                        obs.append(RemanenceObligation("indirect-unwritten-read", op.n, uid, [(lo, hi)], rem, list(hops),
-                                                       exact.get(uid, False) and (exact_ops is None or op.n in exact_ops),
-                                                       proven.get(uid, False), sz))
+            evs += [{"ev": "indirect_read", **h, "op": op.kind, "src": [str(op.bufs.get(u) or ""), u],
+                     "src_off": lo, "size": max(0, hi - lo)} for u, r in op.reads.items() for lo, hi in r]
         elif op.kind == "dispatch":
-            op_ex = exact_ops is None or op.n in exact_ops
-            for uid, runs in read_by_op.get(op.n, {}).items():
-                cons = ivs_from_runs(runs)
-                if rem := ivs_inter(dirty.get(uid, []), cons):
-                    obs.append(RemanenceObligation("remanence-chain", op.n, uid, cons, rem, list(hops),
-                                                   exact.get(uid, False) and op_ex, proven.get(uid, False)))
-            for uid, runs in written_by_op.get(op.n, {}).items():
-                w = ivs_from_runs(runs)
-                dirty[uid] = ivs_clear(dirty.get(uid, []), w)
-                hops.append(HopStepRecord(op.n, "dispatch_write", uid, ranges=w, exact=op_ex))
-    return obs
+            evs.append({"ev": "dispatch", **h, "bufs": [[str(b or ""), u] for u, b in op.bufs.items()]})
+    om = lambda m: {str(k): {str(u): [[a, b] for a, b in r] for u, r in um.items()} for k, um in (m or {}).items()}
+    ans = corecmd.ask("hazardextcmd", "extract_remanence", events=evs, written_by_op=om(written_by_op),
+                      read_by_op=om(read_by_op), uninit_uids=sorted(uninit_uids or ()),
+                      exact_ops=sorted(exact_ops) if exact_ops is not None else None)
+    return [RemanenceObligation(o["kind"], o["consumer_op_n"], o["consumer_uid"], [(a, b) for a, b in o["consumed"]],
+                                [(a, b) for a, b in o["remaining_dirty"]], [_hop_from_rpc(c) for c in o["chain"]],
+                                bool(o["exact_chain"]), bool(o["proven_origin"]), o.get("indirect_size"))
+            for o in ans["obligations"]]
 
 
-def to_suspect_findings(
-    obligations: list[RemanenceObligation], *, kernel_by_op: dict[int, str] | None = None
-) -> list[Finding]:
-    kmap = kernel_by_op or {}
-    return [
-        Finding(
-            kind=ob.kind, tier=SUSPECT, kernel=kmap.get(ob.consumer_op_n, f"<op {ob.consumer_op_n}>"),
-            address=f"uid:{ob.consumer_uid} " + ", ".join(f"[{a}, {b})" for a, b in ob.remaining_dirty[:8]),
-            message=f"{ob.kind} at op {ob.consumer_op_n}: {ob.dirty_bytes} unwritten/remanent byte(s) in uid {ob.consumer_uid}",
-            details={"source": "hazard-remanence", "consumer_op_n": ob.consumer_op_n, "consumer_uid": ob.consumer_uid,
-                     "dirty_bytes": ob.dirty_bytes, "indirect_size": ob.indirect_size,
-                     "exact_chain": ob.exact_chain, "proven_origin": ob.proven_origin},
-            obs={"remanence": ob.to_lean_payload()},
-        )
-        for ob in obligations if ob.remaining_dirty
-    ]
+def to_suspect_findings(obligations: list[RemanenceObligation], *,
+                        kernel_by_op: dict[int, str] | None = None) -> list[Finding]:
+    km = kernel_by_op or {}
+    return [Finding(
+        kind=ob.kind, tier=SUSPECT, kernel=km.get(ob.consumer_op_n, f"<op {ob.consumer_op_n}>"),
+        address=f"uid:{ob.consumer_uid} " + ", ".join(f"[{a}, {b})" for a, b in ob.remaining_dirty[:8]),
+        message=(f"{ob.kind} at op {ob.consumer_op_n}: {ob.dirty_bytes} unwritten/remanent byte(s) "
+                 f"in uid {ob.consumer_uid}"),
+        details={"source": "hazard-remanence", "consumer_op_n": ob.consumer_op_n, "consumer_uid": ob.consumer_uid,
+                 "dirty_bytes": ob.dirty_bytes, "indirect_size": ob.indirect_size,
+                 "exact_chain": ob.exact_chain, "proven_origin": ob.proven_origin},
+        obs={"remanence": ob.to_lean_payload()}) for ob in obligations if ob.remaining_dirty]

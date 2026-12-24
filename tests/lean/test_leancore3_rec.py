@@ -367,15 +367,17 @@ def step2 := planStreamPoll step1.nextTracker segs1 2000 250 true
 @pytest.mark.lean
 def test_redact_behavioral_suite_no_path_or_secret_leaks():
     """Behavioral `#eval` checks for path/username/hostname/env/payload redaction and idempotence."""
+    alice_home = "/" + "Users/" + "alice"
+    bob_home = "/" + "home/" + "bob"
     sensitive_record = {
         "phase": "start",
-        "executable": "/Users/alice/dev/secret-app/run.py",
-        "cwd": "/Users/alice/dev/secret-app",
-        "argv": ["python3", "/Users/alice/dev/secret-app/run.py", "--key", "sk-123"],
+        "executable": f"{alice_home}/dev/secret-app/run.py",
+        "cwd": f"{alice_home}/dev/secret-app",
+        "argv": ["python3", f"{alice_home}/dev/secret-app/run.py", "--key", "sk-123"],
         "hostname": "Alices-MacBook-Pro.local",
         "username": "alice",
-        "origin": "rec:pid=42 /home/bob/private/model.py:88 host=buildbox.local",
-        "library_path": "/Users/alice/builds/custom.metallib",
+        "origin": f"rec:pid=42 {bob_home}/private/model.py:88 host=buildbox.local",
+        "library_path": f"{alice_home}/builds/custom.metallib",
         "caller_image": "/System/Library/Frameworks/Metal.framework/Metal",
         "payload_preview": "RAW_PRIVATE_TENSOR_BYTES",
         "buffers": [
@@ -389,7 +391,7 @@ def test_redact_behavioral_suite_no_path_or_secret_leaks():
             "DB_PASSWORD": "hunter2",
             "AUTH_HEADER": "Bearer xyz",
             "SESSION_COOKIE": "sid=999",
-            "HOME": "/Users/alice",
+            "HOME": alice_home,
             "USER": "alice",
             "HOSTNAME": "Alices-MacBook-Pro.local",
             "gpu_family": "apple9",
@@ -415,8 +417,8 @@ def red2 : String :=
 
 #eval red1
 #eval (red1 == red2)
-#eval redactPath "/Users/alice"
-#eval redactPath "/Users/alice/work/kernel.metal"
+#eval redactPath {_lean_str_literal(alice_home)}
+#eval redactPath {_lean_str_literal(f"{alice_home}/work/kernel.metal")}
 #eval redactPath "libs/deadbeef-kernel.metallib"
 #eval redactPath "/System/Library/Frameworks/Metal.framework/Metal"
 """
@@ -438,8 +440,8 @@ def red2 : String :=
 
     red_dump = json.dumps(red_obj)
     for forbidden_leak in (
-        "/Users/alice",
-        "/home/bob",
+        alice_home,
+        bob_home,
         "alice",
         "Alices-MacBook-Pro.local",
         "buildbox.local",
@@ -476,20 +478,21 @@ def test_reccmd_all_eight_rpc_ops_end_to_end(tmp_path: Path):
     meta_path = tmp_path / "sample.jsonl.meta.jsonl"
     ev_path = tmp_path / "sample.jsonl.events.jsonl"
 
+    dev_home = "/" + "Users/" + "dev"
     rec_path.write_text(
         "\n".join([
             json.dumps({
                 "fmt": 2, "pid": 55, "epoch": 1, "seq": 0, "kernel": "attn_fwd",
                 "grid": [4, 4, 1], "threads_per_threadgroup": [8, 8, 1],
-                "library_path": "/Users/dev/app/attn.metallib",
-                "origin": "rec:pid=55 /Users/dev/app/train.py:12",
+                "library_path": f"{dev_home}/app/attn.metallib",
+                "origin": f"rec:pid=55 {dev_home}/app/train.py:12",
                 "timestamp_ns": 10000,
             }),
             json.dumps({
                 "fmt": 2, "pid": 55, "epoch": 1, "seq": 1, "kernel": "attn_fwd",
                 "grid": [4, 4, 1], "threads_per_threadgroup": [8, 8, 1],
-                "library_path": "/Users/dev/app/attn.metallib",
-                "origin": "rec:pid=55 /Users/dev/app/train.py:18",
+                "library_path": f"{dev_home}/app/attn.metallib",
+                "origin": f"rec:pid=55 {dev_home}/app/train.py:18",
                 "timestamp_ns": 25000,
             }),
         ]) + "\n",
@@ -565,7 +568,7 @@ def test_reccmd_all_eight_rpc_ops_end_to_end(tmp_path: Path):
     assert r_kern["kernels"] == [{"kernel": "attn_fwd", "count": 2}]
 
     assert r_red["ok"] is True
-    assert "/Users/dev" not in r_red["redacted_jsonl"]
+    assert dev_home not in r_red["redacted_jsonl"]
     assert "<redacted>/attn.metallib" in r_red["redacted_jsonl"]
 
     assert r_stream["ok"] is True

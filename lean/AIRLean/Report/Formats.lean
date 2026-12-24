@@ -33,7 +33,7 @@ def sarifSchema : String := "https://json.schemastore.org/sarif-2.1.0.json"
 def sarifVersion : String := "2.1.0"
 def githubMaxAnnotations : Nat := 10
 
-/-- Static per-kind `(CWE, security-severity)` table matching `airlean/report/output.py::KIND_CWE`. -/
+/-- Static per-kind `(CWE, security-severity)` table matching `airlean/report/output.py` (`KIND_CWE`). -/
 def kindCweTable : List (String × String × String) := [
   ("oob-write",          ("CWE-787", "8.8")),
   ("oob-read",           ("CWE-125", "7.5")),

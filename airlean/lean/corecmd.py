@@ -1,6 +1,6 @@
 """Persistent JSON-RPC client for compiled `airlean-bin` core native subcommands.
 
-Subcommands served natively by compiled Lean 4 (zero `lake env lean --stdin`, zero ObjC):
+Subcommands served natively by compiled Lean 4 (zero interpreted Lean subprocesses, zero ObjC):
 - `reportcmd`: SARIF/JUnit/GitHub/Markdown/Xcode/HTML/TOML, OSV, diff, report-lint, diagnostics
 - `enginecmd`: shard merge, TOML config, sampling, findings grouping/fingerprinting/telemetry
 - `reccmd`: recording-v2 validation, info/kernels/stream, deterministic redaction

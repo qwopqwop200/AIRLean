@@ -41,8 +41,8 @@ cd lean && lake build airlean-test                # 13 test-only helpers, bounds
 cd lean && lake exe airlean-test native-suite     # 20 compiled native Lean test suites (~0.2 s CPU)
 ```
 
-`lean/` is a Lake project on Lean 4.34.1 (`408` files under `lean/AIRLean/`, `441` `.lean` files
-total, `~292k` lines; a cold `lake build` takes several minutes on Apple Silicon and uses ~1.5 GB
+`lean/` is a Lake project on Lean 4.34.1 (`408` files under `lean/AIRLean/`, `469` `.lean` files
+total, `~311k` lines; a cold `lake build` takes several minutes on Apple Silicon and uses ~1.5 GB
 in `lean/.lake`) with no dependency beyond Lean core (no Mathlib).
 `lean/lakefile.toml` defines **2 multicall `[[lean_exe]]` binaries** (listed in
 [lean/README.md](../lean/README.md)):
@@ -76,10 +76,10 @@ Python-free native CLI lives strictly outside Lean's TCB in the standalone Objec
 communicating with `nativecli` strictly via `IO.Process` JSON.
 
 To reproduce the audits directly on any checkout, run:
-- `cd lean && lake env lean AxiomAudit.lean` — audits **`1,890` listed theorems and `94,949`
+- `cd lean && lake env lean AxiomAudit.lean` — audits **`2,038` listed theorems and `103,159`
   library constants** across the compiled `AIRLean` library against only `propext`,
   `Classical.choice`, and `Quot.sound` (`0` `sorry`, `0` `partial def` under `lean/AIRLean/`;
-  `scripts/lean_forbidden.py lean` scans all `441` `.lean` files including `lean/Cmd/`);
+  `scripts/lean_forbidden.py lean` scans all `469` `.lean` files including `lean/Cmd/`);
 - `cd lean && lake env lean StatementsAudit.lean` — audits headline theorem `Prop` contracts,
   `Trust.citedTheorems`, `TrustedClosure`, `Cmd.*`/`AirleanBin` TCB invariants, and the 6 Lean 4
   codegen-hook `PersistentEnvExtension`s (`exportAttr.ext`, `regularInitAttr.ext`,
@@ -295,8 +295,8 @@ CaDiCaL are not on the list: a wrong proposal or a wrong SAT answer is rejected 
 
 ## Theorems
 
-All theorems in the compiled `AIRLean` library (`1,890` listed in `AxiomAudit.lean`, `94,949` library
-constants audited) use only the three standard axioms, and all `441` `.lean` files (`408` under
+All theorems in the compiled `AIRLean` library (`2,038` listed in `AxiomAudit.lean`, `103,159` library
+constants audited) use only the three standard axioms, and all `469` `.lean` files (`408` under
 `lean/AIRLean/`, plus `lean/Cmd/` and top-level drivers) pass `scripts/lean_forbidden.py` with no
 `sorry` and no `native_decide` ([Axioms](#axioms)). Each table row names a file under `lean/AIRLean/`
 and headline theorems in it.
@@ -910,7 +910,7 @@ python3 scripts/lean_forbidden.py lean   # no sorry, admit, native_decide, axiom
 cd lean && lake build && lake env lean AxiomAudit.lean && lake env lean StatementsAudit.lean
 ```
 
-`scripts/lean_forbidden.py` scans every Lean file (`441` `.lean` files total, with comments and
+`scripts/lean_forbidden.py` scans every Lean file (`469` `.lean` files total, with comments and
 string literals — preserving interpolated string `{...}` expressions — removed, plus
 `lean/lakefile.toml` for forbidden flags) for `sorry`, `sorryAx`, `mkSorry`, `byAsSorry`, `admit`,
 `admitGoal`, `native_decide`, `ofReduceBool`, `ofReduceNat`, `trustCompiler`, `skipKernelTC`, an
@@ -919,10 +919,10 @@ string literals — preserving interpolated string `{...}` expressions — remov
 `tests/lean/test_lean_forbidden.py` runs the same scan in the fast suite.
 
 `lean/AxiomAudit.lean` checks the theorems themselves. It checks that every theorem in its
-representative `#audit_axioms` list (`1,890` listed theorems) exists (and
+representative `#audit_axioms` list (`2,038` listed theorems) exists (and
 `tests/lean/test_lean.py::test_axiom_audit_theorems_and_modules_are_in_docs` checks that every
 listed theorem and library module appears in this page), and its second pass audits **every** safe
-(non-`unsafe`) constant of the library (`94,949` library constants across all `AIRLean` and
+(non-`unsafe`) constant of the library (`103,159` library constants across all `AIRLean` and
 `AIRLean.*` modules, including theorems from the tables above not individually repeated in
 `#audit_axioms`) to ensure none depends on any axiom beyond `propext`, `Classical.choice`, and
 `Quot.sound` (while `scripts/lean_forbidden.py` forbids `unsafe` across all Lean files); on success
@@ -965,3 +965,32 @@ support modules under `lean/AIRLean/` that feed the deciders and theorem tables 
 - **`Verdict/`**: `Verdict/AirInfo.lean`, `Verdict/BarrierLint.lean`, `Verdict/Fixups.lean`, `Verdict/Ggml.lean`, `Verdict/JsonLax.lean`, `Verdict/PatchAccept.lean`, `Verdict/Requests.lean`
 - **`Hazard/`**: `Hazard/CmdOrderExactDefs.lean`, `Hazard/CmdOrderKeys.lean`, `Hazard/HazardAir.lean`, `Hazard/HazardAirFile.lean`, `Hazard/HazardBindRead.lean`, `Hazard/HazardPairsDefs.lean`, `Hazard/HazardUnwritten.lean`
 - **`Access/`**: `Access/PerfWrites.lean`
+
+### Pure-Lean Core Engines (`airlean-bin` `reportcmd` / `enginecmd` / `reccmd` / `hazardextcmd` / `explainperfcmd` / `utilcmd`)
+
+22 pure-Lean 4 modules (0 `sorry`, 0 `partial def`, standard 3 axioms only, 0 ObjC) moving report formatting, OSV, shard merging, TOML config parsing, grid sampling, recording validation/info/redaction, trace extraction, Clang ABI parsing, `--auto` harness synthesis, CPU-IR normalization, causal slicing, advisory patch generation, perf diffing, project init, mutant classification, cache keys, and CLI formatting into compiled `airlean-bin` subcommands:
+
+| Module | Audited theorems (`AxiomAudit.lean`) |
+|---|---|
+| `lean/AIRLean/Engine/CacheKey.lean` (`AIRLean.Engine.CacheKey`) | `cacheKey_deterministic`, `evictPlan_respects_budget`, `evictPlan_respects_budget_when_pinned_fits`, `evictPlan_preserves_pinned` |
+| `lean/AIRLean/Engine/CliFormat.lean` (`AIRLean.Engine.CliFormat`) | `sanitizeInline_no_esc_or_newline`, `sizeText_nonempty`, `demangle_plain_id` |
+| `lean/AIRLean/Engine/ConfigParse.lean` (`AIRLean.Engine.ConfigParse`) | `parseToml_deterministic`, `configValidate_rejects_unknown_key`, `overlayConfig_high`, `overlayConfig_low`, `configMerge_cli_overrides_file`, `configMerge_file_overrides_default`, `configMerge_falls_back_to_default` |
+| `lean/AIRLean/Engine/FindingsCore.lean` (`AIRLean.Engine.FindingsCore`) | `fingerprint_deterministic`, `suppress_preserves_count`, `suppress_preserves_tier`, `suppress_marks_when_matched`, `groupFindings_preserves_total`, `sortFindings_tier_ordered`, `sortFindings_length`, `computeStats_percentile_monotone` |
+| `lean/AIRLean/Engine/InitGen.lean` (`AIRLean.Engine.InitGen`) | `detectProject_deterministic`, `renderAirleanToml_nonempty`, `renderCiYaml_nonempty` |
+| `lean/AIRLean/Engine/MutateCore.lean` (`AIRLean.Engine.MutateCore`) | `classifyMutant_buildError_never_killed`, `classifyMutant_refuted_is_killed`, `generateMutants_deterministic` |
+| `lean/AIRLean/Engine/Sampling.lean` (`AIRLean.Engine.Sampling`) | `inBoundsB_iff`, `ceilDivNat_pos`, `gridTgDims_nonEmpty`, `sampleTgs_all_inBounds`, `sampleTgs_bounded_len`, `sampleTgs_nodup`, `sampleTgs_includes_origin_when_nonempty`, `sampleTgs_includes_last_corner` |
+| `lean/AIRLean/Engine/ShardMerge.lean` (`AIRLean.Engine.ShardMerge`) | `Tier`, `preferFinding_rank_le_left`, `preferFinding_rank_le_right`, `preferFinding_key`, `CoverageCounters`, `sumCoverage_append`, `shardMerge_tier_monotone`, `shardMerge_coverage_additive`, `shardComplete_all_present`, `shardComplete_range` |
+| `lean/AIRLean/Hazard/TraceExtract.lean` (`AIRLean.Hazard.TraceExtract`) | `wf_ivsFromRuns`, `extractRemanence_empty_clean`, `extractFrameRing_single_frame_no_reuse`, `classifyGpuError_timeout_never_definite`, `checkLaunchLimits_exceed_detected` |
+| `lean/AIRLean/IR/CpuIrNorm.lean` (`AIRLean.IR.CpuIrNorm`) | `normalizeWsChar_idem`, `normalizeWsChar_no_tab_cr`, `normalizeWs_of_clean`, `matchChars_len_le`, `matchChars_sub`, `dropParenSpan_len_lt`, `dropParenSpan_sub`, `dropDigits_len_le`, `dropDigits_sub`, `matchParamAttr_len_lt`, `matchParamAttr_sub`, `matchWordAttr_len_lt`, `matchWordAttr_sub`, `matchAlignAttr_len_lt`, `matchAlignAttr_sub`, `matchGroupAttr_len_lt`, `matchGroupAttr_sub`, `matchAlignOrGroupAttr_len_lt`, `matchAlignOrGroupAttr_sub`, `matchHostAttrAt_len_lt`, `matchHostAttrAt_sub`, `stripHostPassAux_len_le`, `stripHostPassAux_eq_of_len_eq`, `stripHostPassAux_sub`, `stripHostPass_len_le`, `stripHostPass_len_lt_of_ne`, `stripHostPass_sub`, `stripHostFix_fixed`, `stripHostFix_of_fixed`, `stripHostFix_sub`, `stripHostAttrs_idempotent`, `normalizeCpuIr_deterministic`, `typedPtr_zero` |
+| `lean/AIRLean/Rec/Info.lean` (`AIRLean.Rec.Info`) | `kernelCensus_sum_eq_launches`, `filterDispatches_subset`, `streamTracker_no_double_process` |
+| `lean/AIRLean/Rec/Redact.lean` (`AIRLean.Rec.Redact`) | `redactPath_idempotent`, `redactPath_removes_users_prefix`, `isSensitiveEnvKey_catches_secret_token`, `isSensitiveEnvKey_of_pattern`, `redactEnv_drops_all_sensitive`, `redactEmbeddedPaths_idempotent`, `redactHostname_idempotent`, `redactUsername_idempotent`, `redactEnvValue_idempotent`, `redactEnv_idempotent`, `redact_idempotent` |
+| `lean/AIRLean/Rec/Validate.lean` (`AIRLean.Rec.Validate`) | `validateRecords_empty_ok`, `validateRecords_strict_seq_gap_detected`, `validateRecords_duplicate_seq_detected`, `validateRecords_valid_has_no_errors` |
+| `lean/AIRLean/Report/AssumptionsDiff.lean` (`AIRLean.Report.AssumptionsDiff`) | `assumptionsDiff_refl_empty`, `assumptionsDiff_partition_complete` |
+| `lean/AIRLean/Report/Diagnostics.lean` (`AIRLean.Report.Diagnostics`) | `diagnostics_empty_ok`, `diagnostics_compare_refl_zero_delta`, `diagnoseRecording_all_non_tiered` |
+| `lean/AIRLean/Report/ExplainCore.lean` (`AIRLean.Report.ExplainCore`) | `stepUpdate_ne_fault`, `backwardSliceWalk_append`, `backwardSliceWalk_len_ge`, `backwardSliceWalk_mem`, `causalSlice_includes_target`, `causalSlice_subset_trace`, `causalSlice_monotone_len`, `causalSliceClipped_monotone_len` |
+| `lean/AIRLean/Report/Formats.lean` (`AIRLean.Report.Formats`) | `xmlEscape_no_raw_lt`, `htmlEscape_no_raw_lt`, `sarifLevel_definite_is_error`, `sarifLevel_confirmed_is_error`, `sarif_version_210`, `githubEscape_no_newline` |
+| `lean/AIRLean/Report/Osv.lean` (`AIRLean.Report.Osv`) | `semverLt_irrefl`, `semverLt_trans`, `osv_schema_version_160`, `checkInstalled_empty_clean` |
+| `lean/AIRLean/Report/PatchGen.lean` (`AIRLean.Report.PatchGen`) | `patchGen_barrier_inserts_call`, `patchGen_preserves_prefix`, `patchGen_guard_inserts_icmp` |
+| `lean/AIRLean/Report/PerfDiff.lean` (`AIRLean.Report.PerfDiff`) | `perfSummary_empty_zero`, `perfDiff_regression_iff_slower`, `perfDiff_speedup_iff_faster`, `classifyTimingDelta_refl`, `diffBytes_refl`, `diffAccess_refl`, `perfDiff_refl_zero_delta` |
+| `lean/AIRLean/Verdict/AutoHarness.lean` (`AIRLean.Verdict.AutoHarness`) | `fcMatrix_bounded_size`, `effectiveMaxTg_pos`, `effectiveMaxTg_le_device`, `clampThreadgroup_valid`, `autoHarness_tg_within_max`, `autoHarness_grid_positive` |
+| `lean/AIRLean/Verdict/ClangAbiParse.lean` (`AIRLean.Verdict.ClangAbiParse`) | `mslVecSpec_float3_align16`, `mslVecSpec_packedFloat3_size12`, `mslVecSpec_half3_align8`, `mslVecSpec_packedHalf3_size6`, `mslVecSpec_bool_align1`, `parseClangLayout_deterministic`, `checkClangVsAirAbi_sound` |

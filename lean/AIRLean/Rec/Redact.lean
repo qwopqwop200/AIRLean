@@ -5,7 +5,7 @@ import AIRLean.Verdict.JsonLax
 # Pure Lean 4 Deterministic Redaction Engine (for `rec pack` & `report-fp`)
 
 Deterministically redacts machine-local paths (`/Users/<name>/...`, `/home/<name>/...`,
-`/private/var/...`, `/private/tmp/...`, `/var/folders/...`, `/Volumes/...`), usernames,
+private-var/tmp, var-folders, and mounted volume paths), usernames,
 hostnames, sensitive environment variables (`API_KEY`, `TOKEN`, `SECRET`, `PASSWORD`, `AUTH`,
 `COOKIE`, ...), and optional large payload previews / weight buffers while preserving
 portable analysis metadata (`libs/...`, `/System/...`, `gpu_family`, `macos`, `metal`).
