@@ -482,8 +482,10 @@ def render(source, spec, r: dict) -> str:
     if st == "proved":
         c = r.get("certificate")
         lines.append(f"  certificate: {c}" if c else "  certificate: checked, not saved (--cert DIR)")
-        if r.get("vacuous"):
-            lines.append(f"  WARNING: {r.get('warning', 'precondition (requires) is unsatisfiable; proof is vacuous')}")
+    if r.get("vacuous"):
+        lines.append(f"  WARNING: {r.get('warning', 'precondition (requires) is unsatisfiable (vacuous)')}")
+    if r.get("weak_spec_warning"):
+        lines.append(f"  WARNING: {r['weak_spec_warning']}")
     cex = r.get("counterexample")
     if cex:
         if cex["kind"] == "fault":
@@ -578,6 +580,10 @@ class SpecBuilder:
         self._requires: list[str] = []
         self._ensures: list[str] = []
         self._properties: list[tuple[str, str]] = []
+        self._aliases: list[tuple[str, str, int]] = []
+        self._allow_noop: bool = False
+        self._ensure_written: list[tuple[str, int, int]] = []
+        self._witnesses: list[tuple[str, int, int]] = []
 
     @staticmethod
     def _trim_dims(dims: Sequence[int]) -> tuple[int, ...]:
@@ -750,6 +756,28 @@ class SpecBuilder:
         self._properties.append((b, p))
         return self
 
+    def alias(self, view_buf: str, base_buf: str, byte_offset: int = 0) -> SpecBuilder:
+        if int(byte_offset) < 0:
+            raise UsageError(f"SpecBuilder.alias: byte_offset must be non-negative, got {byte_offset}")
+        self._aliases.append((view_buf.strip(), base_buf.strip(), int(byte_offset)))
+        return self
+
+    def allow_noop(self, enabled: bool = True) -> SpecBuilder:
+        self._allow_noop = bool(enabled)
+        return self
+
+    def ensure_written(self, buf: str, lo: int, hi: int) -> SpecBuilder:
+        if int(lo) < 0 or int(hi) <= int(lo):
+            raise UsageError(f"SpecBuilder.ensure_written: expected 0 <= lo < hi, got {lo}..{hi}")
+        self._ensure_written.append((buf.strip(), int(lo), int(hi)))
+        return self
+
+    def witness(self, buf: str, idx: int, val: int) -> SpecBuilder:
+        if int(idx) < 0:
+            raise UsageError(f"SpecBuilder.witness: idx must be non-negative, got {idx}")
+        self._witnesses.append((buf.strip(), int(idx), int(val)))
+        return self
+
     @staticmethod
     def _fmt_fixed(val: object) -> str:
         if isinstance(val, (list, tuple)):
@@ -778,6 +806,14 @@ class SpecBuilder:
             lines.append(f"ensure {ens}")
         for buf, prop in self._properties:
             lines.append(f"property {buf} {prop}")
+        for view_buf, base_buf, off in self._aliases:
+            lines.append(f"alias {view_buf} = {base_buf} + {off}")
+        if self._allow_noop:
+            lines.append("allow_noop")
+        for buf, lo, hi in self._ensure_written:
+            lines.append(f"ensure_written {buf}[{lo}..{hi}]")
+        for buf, idx, val in self._witnesses:
+            lines.append(f"witness {buf}[{idx}] = {val}")
         return "\n".join(lines) + "\n"
 
     def write(self, path: str | Path) -> Path:

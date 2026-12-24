@@ -39,6 +39,10 @@ Lifts Metal 4 tensor semantics (`AIRLean.Sem.Tensor`, `AIRLean.Sem.TensorProof`,
   as `replicas.head!`.
 * `tileLayout_elemOff_lt_span` — bridges `TensorProof.elemOff_lt_span` into symbolic 2D tile
   memory safety.
+* `symMatmul2dTileChecked_nax_half_err` — NAX `half` (`f16 × f16 → f32/f16`) fails closed in
+  `symMatmul2dTileChecked` instead of lowering to bit-exact sequential `Opq.mmaFma32`.
+* `symMatmul2dTileChecked_exact_ok` — verified bit-exact `(lt, rt, dt)` triples in
+  `Sem.Tensor.exactTypesFor nax` lower cleanly through `symMatmul2dTileChecked`.
 -/
 
 namespace AIRLean.Prove.TensorBridge
@@ -348,6 +352,128 @@ def symMatmul2dTileCoop (mode : CoopMode) (d : Dag) (M N K : Nat)
   match mode with
   | .nax_16x16 false => .error "unverified NAX cooperative layout"
   | _ => .ok (symMatmul2dTile d M N K sliceA sliceB sliceC ftz useMmaFma)
+
+/-- Whether a `CoopMode` executes on NAX hardware (`Apple10+`). -/
+def CoopMode.isNax : CoopMode → Bool
+  | .apple9_8x8 => false
+  | .nax_16x16 _ => true
+
+/-- Hardware-profile bit-exactness gate for `matmul2d`: true iff `(lt, rt, dt)` is verified
+bit-exact on the target hardware profile (`Sem.Tensor.exactTypesFor nax`).
+On NAX (`nax = true`), `f16 × f16 → {f32, f16}` and `bf16 × bf16 → f32` use NAX accumulation and
+return `false`; packed FP8/FP4 triples return `false` on every hardware profile. -/
+def matmulExactOk (nax : Bool) (lt rt dt : Tensor.DT) : Bool :=
+  (Tensor.exactTypesFor nax).contains (lt, rt, dt)
+
+/-- Hardware-profile-checked `symMatmul2dTile`: **fails closed** with
+`Except.error "non-bit-exact matmul2d types for hardware profile"` whenever
+`(sliceA.dt, sliceB.dt, dstDt)` is not in `Sem.Tensor.exactTypesFor nax`, preventing NAX
+`half`/`bf16` or FP8/FP4 tiles from ever being silently lowered to bit-exact sequential
+`Opq.mmaFma32`. -/
+def symMatmul2dTileChecked (nax : Bool) (d : Dag) (M N K : Nat)
+    (sliceA sliceB : TileSlice)
+    (sliceC : Option TileSlice := none)
+    (dstDt : Tensor.DT := (sliceC.map (·.dt)).getD .f32)
+    (ftz : Bool := true)
+    (useMmaFma : Bool := true) : Except String MatmulTileResult :=
+  if !matmulExactOk nax sliceA.dt sliceB.dt dstDt then
+    .error "non-bit-exact matmul2d types for hardware profile"
+  else
+    .ok (symMatmul2dTile d M N K sliceA sliceB sliceC ftz useMmaFma)
+
+/-- Cooperative-mode- and hardware-profile-checked `symMatmul2dTile`:
+1. Fails closed on `.nax_16x16 false` (`"unverified NAX cooperative layout"`).
+2. Enforces `matmulExactOk (nax || mode.isNax) sliceA.dt sliceB.dt dstDt` before lowering, failing
+   closed with `"non-bit-exact matmul2d types for hardware profile"` on non-bit-exact type triples. -/
+def symMatmul2dTileCoopChecked (mode : CoopMode) (d : Dag) (M N K : Nat)
+    (sliceA sliceB : TileSlice)
+    (sliceC : Option TileSlice := none)
+    (dstDt : Tensor.DT := (sliceC.map (·.dt)).getD .f32)
+    (nax : Bool := mode.isNax)
+    (ftz : Bool := true)
+    (useMmaFma : Bool := true) : Except String MatmulTileResult :=
+  match mode with
+  | .nax_16x16 false => .error "unverified NAX cooperative layout"
+  | _ => symMatmul2dTileChecked (nax || mode.isNax) d M N K sliceA sliceB sliceC dstDt ftz useMmaFma
+
+/-- **Fail-closed NAX `half` gate**: on NAX hardware (`nax = true`), `f16 × f16 → f32` and
+`f16 × f16 → f16` tiles always fail closed in `symMatmul2dTileChecked`. -/
+theorem symMatmul2dTileChecked_nax_half_err (d : Dag) (M N K : Nat)
+    (sliceA sliceB : TileSlice) (sliceC : Option TileSlice)
+    (dstDt : Tensor.DT) (ftz useMmaFma : Bool)
+    (hA : sliceA.dt = .f16) (hB : sliceB.dt = .f16)
+    (hD : dstDt = .f32 ∨ dstDt = .f16) :
+    symMatmul2dTileChecked true d M N K sliceA sliceB sliceC dstDt ftz useMmaFma =
+      .error "non-bit-exact matmul2d types for hardware profile" := by
+  unfold symMatmul2dTileChecked
+  rcases hD with rfl | rfl <;> rw [hA, hB] <;> rfl
+
+/-- **Fail-closed NAX `bf16 → f32` gate**: on NAX hardware (`nax = true`), `bf16 × bf16 → f32`
+always fails closed in `symMatmul2dTileChecked`. -/
+theorem symMatmul2dTileChecked_nax_bf16_f32_err (d : Dag) (M N K : Nat)
+    (sliceA sliceB : TileSlice) (sliceC : Option TileSlice)
+    (ftz useMmaFma : Bool)
+    (hA : sliceA.dt = .bf16) (hB : sliceB.dt = .bf16) :
+    symMatmul2dTileChecked true d M N K sliceA sliceB sliceC .f32 ftz useMmaFma =
+      .error "non-bit-exact matmul2d types for hardware profile" := by
+  unfold symMatmul2dTileChecked
+  rw [hA, hB]
+  rfl
+
+/-- **Fail-closed packed FP8/FP4 gate**: packed float left operands (`fp8e4m3`, `fp8e5m2`,
+`fp4e2m1`) always fail closed in `symMatmul2dTileChecked` on every hardware profile (`nax : Bool`). -/
+theorem symMatmul2dTileChecked_packed_err (nax : Bool) (d : Dag) (M N K : Nat)
+    (sliceA sliceB : TileSlice) (sliceC : Option TileSlice)
+    (dstDt : Tensor.DT) (ftz useMmaFma : Bool)
+    (hPacked : sliceA.dt.isPackedFloat = true) :
+    symMatmul2dTileChecked nax d M N K sliceA sliceB sliceC dstDt ftz useMmaFma =
+      .error "non-bit-exact matmul2d types for hardware profile" := by
+  have hFalse : matmulExactOk nax sliceA.dt sliceB.dt dstDt = false := by
+    cases hdt : sliceA.dt <;> rw [hdt] at hPacked
+    all_goals try exact absurd hPacked (by decide)
+    all_goals cases nax <;> rfl
+  simp [symMatmul2dTileChecked, hFalse]
+
+/-- **General fail-closed gate**: any `(lt, rt, dt)` not in `exactTypesFor nax` returns `.error`. -/
+theorem symMatmul2dTileChecked_err_of_not_exact (nax : Bool) (d : Dag) (M N K : Nat)
+    (sliceA sliceB : TileSlice) (sliceC : Option TileSlice)
+    (dstDt : Tensor.DT) (ftz useMmaFma : Bool)
+    (hbad : matmulExactOk nax sliceA.dt sliceB.dt dstDt = false) :
+    symMatmul2dTileChecked nax d M N K sliceA sliceB sliceC dstDt ftz useMmaFma =
+      .error "non-bit-exact matmul2d types for hardware profile" := by
+  simp [symMatmul2dTileChecked, hbad]
+
+/-- **Exact-type pass-through**: whenever `(sliceA.dt, sliceB.dt, dstDt)` is in
+`Sem.Tensor.exactTypesFor nax`, `symMatmul2dTileChecked` returns `.ok (symMatmul2dTile ...)`. -/
+theorem symMatmul2dTileChecked_exact_ok (nax : Bool) (d : Dag) (M N K : Nat)
+    (sliceA sliceB : TileSlice) (sliceC : Option TileSlice)
+    (dstDt : Tensor.DT) (ftz useMmaFma : Bool)
+    (hok : matmulExactOk nax sliceA.dt sliceB.dt dstDt = true) :
+    symMatmul2dTileChecked nax d M N K sliceA sliceB sliceC dstDt ftz useMmaFma =
+      .ok (symMatmul2dTile d M N K sliceA sliceB sliceC ftz useMmaFma) := by
+  simp [symMatmul2dTileChecked, hok]
+
+/-- Unverified NAX cooperative mode always fails closed in `symMatmul2dTileCoopChecked`. -/
+theorem symMatmul2dTileCoopChecked_nax_unverified_err (d : Dag) (M N K : Nat)
+    (sliceA sliceB : TileSlice) (sliceC : Option TileSlice)
+    (dstDt : Tensor.DT) (nax ftz useMmaFma : Bool) :
+    symMatmul2dTileCoopChecked (.nax_16x16 false) d M N K sliceA sliceB sliceC dstDt nax ftz useMmaFma =
+      .error "unverified NAX cooperative layout" := rfl
+
+/-- Verified cooperative mode with an exact type triple passes through `symMatmul2dTileCoopChecked`. -/
+theorem symMatmul2dTileCoopChecked_exact_ok (mode : CoopMode) (d : Dag) (M N K : Nat)
+    (sliceA sliceB : TileSlice) (sliceC : Option TileSlice)
+    (dstDt : Tensor.DT) (nax ftz useMmaFma : Bool)
+    (hmode : mode ≠ .nax_16x16 false)
+    (hok : matmulExactOk (nax || mode.isNax) sliceA.dt sliceB.dt dstDt = true) :
+    symMatmul2dTileCoopChecked mode d M N K sliceA sliceB sliceC dstDt nax ftz useMmaFma =
+      .ok (symMatmul2dTile d M N K sliceA sliceB sliceC ftz useMmaFma) := by
+  cases mode with
+  | apple9_8x8 => exact symMatmul2dTileChecked_exact_ok _ d M N K sliceA sliceB sliceC dstDt ftz useMmaFma hok
+  | nax_16x16 v =>
+    cases v
+    · exact absurd rfl hmode
+    · exact symMatmul2dTileChecked_exact_ok _ d M N K sliceA sliceB sliceC dstDt ftz useMmaFma hok
 
 /-- **Symbolic tile layout bounds bridge**: any positive-strided `TensorLayout` and in-bounds 2D
 tile coordinate `(row, col)` has linear element offset strictly below the layout's backing span

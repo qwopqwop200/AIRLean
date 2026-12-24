@@ -81,11 +81,14 @@ entry:
             "ensure out[0] == 999",
         ]) + "\n",
     )
-    r_vac = prove.prove(ll, vac_spec, samples=8, use_cache=False)
-    assert r_vac["status"] == "proved", r_vac
+    vac_cert = tmp_path / "vac_cert"
+    r_vac = prove.prove(ll, vac_spec, samples=8, cert=str(vac_cert), use_cache=False)
+    assert r_vac["status"] == "unknown", r_vac
+    assert prove.EXIT[r_vac["status"]] != 0, r_vac
     assert r_vac["samples_passed_req"] == 0, r_vac
     assert r_vac["vacuous"] is True, r_vac
-    assert "vacuous" in r_vac.get("warning", "").lower(), r_vac
+    assert "vacuous" in r_vac.get("reason", "").lower(), r_vac
+    assert not vac_cert.exists(), "vacuous spec must not write --cert artifacts"
     rendered = prove.render(ll, vac_spec, r_vac)
     assert "WARNING:" in rendered and "vacuous" in rendered.lower(), rendered
 

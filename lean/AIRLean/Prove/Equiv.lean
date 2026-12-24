@@ -33,6 +33,10 @@ structure EquivSym where
   outLocs : Array Loc
   /-- Paired `(c1_loc, c2_loc)` output locations compared between `c1` and `c2`. -/
   outPairs : Array (Loc × Loc) := #[]
+  /-- True when neither kernel wrote to any compared spec buffer (`outPairs.isEmpty`). -/
+  emptyWrites : Bool := false
+  /-- True when exactly one kernel performed any memory write (`res1.mem.isEmpty != res2.mem.isEmpty`). -/
+  asymmetricEmptyWrites : Bool := false
   /-- First allocation ID strictly above all real allocations in both `c1` and `c2`. -/
   canonBase : Nat := firstId
   /-- Spec buffer names excluded from final-memory equivalence comparison. -/
@@ -252,6 +256,8 @@ def symEquivM (c1 c2 : Ctx) (uncompared : List String := []) : DM EquivSym := do
       | none => s!"alloc {l1.alloc}"
     s!"equiv[{i}]: {bname} byte {l1.off}"
   pure { dag := default, res1, res2, reqs, outLocs, outPairs,
+         emptyWrites := outPairs.isEmpty,
+         asymmetricEmptyWrites := res1.mem.isEmpty != res2.mem.isEmpty,
          canonBase := base, uncompared, goal,
          sliceGoals := sliceGoals.toArray,
          sliceLabels := (lbl1 ++ lbl2 ++ lblEq).toArray,

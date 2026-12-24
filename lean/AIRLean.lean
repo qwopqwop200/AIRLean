@@ -137,6 +137,7 @@ import AIRLean.Prove.ExecSemAux
 import AIRLean.Prove.ExecSemCore
 import AIRLean.Prove.ExecSemExt
 import AIRLean.Prove.ExecSemOps
+import AIRLean.Prove.FastDivmod
 import AIRLean.Prove.FloatBV
 import AIRLean.Prove.FloatBVSem
 import AIRLean.Prove.FloatBounds
@@ -148,11 +149,15 @@ import AIRLean.Prove.Groups
 import AIRLean.Prove.IdealReal
 import AIRLean.Prove.IntObl
 import AIRLean.Prove.Launch
+import AIRLean.Prove.LoopSummary
 import AIRLean.Prove.PackedDecode
+import AIRLean.Prove.PrecisionGate
 import AIRLean.Prove.PrivSem
 import AIRLean.Prove.Prune
+import AIRLean.Prove.RealBridge
 import AIRLean.Prove.RedundantBarrier
 import AIRLean.Prove.Rewrite
+import AIRLean.Prove.Roundoff
 import AIRLean.Prove.Run
 import AIRLean.Prove.RunSem
 import AIRLean.Prove.RunSemAux
@@ -167,6 +172,7 @@ import AIRLean.Prove.Sound
 import AIRLean.Prove.SoundAux
 import AIRLean.Prove.SoundExtra
 import AIRLean.Prove.Spec
+import AIRLean.Prove.SweepDisjoint
 import AIRLean.Prove.TensorBridge
 import AIRLean.Prove.UnitLifting
 
@@ -303,6 +309,7 @@ import AIRLean.Verdict.KernelIdentity
 import AIRLean.Verdict.Lint
 import AIRLean.Verdict.Observed
 import AIRLean.Verdict.PatchAccept
+import AIRLean.Verdict.PrecisionLint
 import AIRLean.Verdict.ProfileMonotone
 import AIRLean.Verdict.Py
 import AIRLean.Verdict.Replays
