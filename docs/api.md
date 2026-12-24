@@ -236,33 +236,3 @@ s. Almost all of the time is the analysis of each test's launches (stages A and 
 so it grows with the number of distinct launches a test makes, not with its data size. In this
 file `test_layer_norm` fails under the plugin: its 64-float rows hit a real MLX 0.32.4 bug
 (ml-explore/mlx#4772, a DEFINITE oob-write), which `airlean check` reports too.
-
-## MCP stdio server (`airlean mcp`)
-
-`airlean mcp` runs a read-only Model Context Protocol (MCP) server over stdio using JSON-RPC 2.0
-(newline-delimited JSON by default, or `Content-Length` framing when a client sends framed
-requests). It exposes five strictly read/check-only tools and never executes arbitrary shell
-commands or user programs:
-
-| Tool | What |
-|---|---|
-| `doctor` | Environment diagnostics (`probes`: optional boolean) — Metal toolchain, GPU, hardware profile, recorder, and Lean deciders |
-| `kernel` | Check one standalone `.metal`/`.metallib` file (`path`) or inline Metal source (`source`, mutually exclusive with `path`) with `kernel`, optional `grid` (default `[64, 1, 1]`), `threadgroup` (default `[min(grid[0], 64), 1, 1]`), `buffers`, `no_gpu`, and `stage` (`all\|a\|b`); runs with `diffexec=False, canaries=False, workers=1` |
-| `analyze` | Analyse an existing `.jsonl` `recording` (optional `no_gpu`, `stage` in `all\|a\|b\|hazard`, `seq`, `max_launches`; runs with `diffexec=False, canaries=False, workers=1`) and return structured findings, coverage, and summary |
-| `explain` | Explain finding index `finding` (0-based, default `0`) of `seq` in `recording` with its witness trace (optional `last`, default `30`; `causal_slice`, default `false`) and optional verified advisory `patch` |
-| `verify` | Independently re-verify one or more witness certificate JSON `paths` in Lean (optional `rcp` table and `recording` override) |
-
-Every `tools/call` response returns a `content` text block containing serialized JSON alongside `structuredContent`, and sets `isError: true` with `{"error", "error_type"}` on failure.
-
-Example MCP client configuration (Claude Desktop, Cursor, or any stdio MCP host):
-
-```json
-{
-  "mcpServers": {
-    "airlean": {
-      "command": "airlean",
-      "args": ["mcp"]
-    }
-  }
-}
-```

@@ -195,7 +195,7 @@ Commands, integrations and evaluation:
 
 | Path | Role |
 |---|---|
-| `airlean/cli/`, `airlean/tools/` | The `airlean` command (`parser.py`, `formatting.py`, `dev.py`, `init_cmd.py`, `mcp.py`, `watch.py`) and shipped user tool commands (`clean.py`, `doctor.py`, `report_fp.py`, `selftest.py`, `setup.py`). |
+| `airlean/cli/`, `airlean/tools/` | The `airlean` command (`parser.py`, `formatting.py`, `dev.py`, `init_cmd.py`, `watch.py`) and shipped user tool commands (`clean.py`, `doctor.py`, `report_fp.py`, `selftest.py`, `setup.py`). |
 | `airlean/errors.py`, `airlean/report/output.py`, `airlean/report/html.py`, `airlean/engine/config.py` | Exit codes; text, JSON, SARIF, JUnit, Markdown, standalone HTML, GitHub, and Xcode output; `airlean.toml` and the suppression file. |
 | `airlean/report/diff.py`, `airlean/engine/shard.py`, `airlean/record/stream.py`, `airlean/report/osv.py`, `airlean/report/diagnostics.py` | Findings diffing (`airlean diff`), sharded analysis and merging (`--shard`, `airlean merge`), rotated-segment streaming (`airlean stream`), OSV 1.6.0 export/check (`airlean osv`), and non-tiered operational diagnostics (`airlean diagnose`). |
 | `airlean/checks/kernel.py`, `airlean/report/{export,bundle_run,explain,patch,perf}.py` | The commands `kernel`, `export` (with standalone `bundle_run.py`), `explain` (`--patch`), and `perf` (including `perf-occupancy` and `perf-simd-util`). |

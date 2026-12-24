@@ -6,7 +6,7 @@
 - V53a: Hazard/Ivs.lean canonical interval set wired into `HazardUnwritten`
 - V54b: Sem/TensorProof.lean layout injectivity theorems
 - V62b: airlean/report/explain.py optional causal slice (`--causal-slice`)
-- V63e: llms.txt, skills/airlean/SKILL.md, and HTML SVG dispatch timeline (`render_timeline_svg`)
+- V63e: HTML SVG dispatch timeline (`render_timeline_svg`)
 """
 from __future__ import annotations
 
@@ -20,7 +20,6 @@ from airlean.cli.parser import build_parser
 from airlean.dispatch import CONFIRMED, DEFINITE, SUSPECT, BufferBinding, Dispatch
 from airlean.engine import verify
 from airlean.lean import exe as leanexe
-from airlean.paths import REPO
 from airlean.record.reader import lean_gaps
 from airlean.report.explain import causal_slice, format_causal_slice
 from airlean.report.html import html_report, render_timeline_svg
@@ -381,17 +380,7 @@ def test_v62b_explain_causal_slice_and_cli_flag():
 
 # --------------------------------------------------------------------------- V63e
 
-def test_v63e_agent_docs_and_html_svg_timeline():
-    llms = REPO / "llms.txt"
-    skill = REPO / "skills" / "airlean" / "SKILL.md"
-    assert llms.is_file() and skill.is_file()
-    llms_text = llms.read_text(encoding="utf-8")
-    assert "Python searches, Lean decides" in llms_text
-    assert "airlean check" in llms_text and "airlean verify" in llms_text
-    skill_text = skill.read_text(encoding="utf-8")
-    assert skill_text.startswith("---\nname: airlean\n")
-    assert "airlean explain" in skill_text
-
+def test_v63e_html_svg_timeline():
     # Empty findings doc produces empty SVG string.
     empty_doc = {
         "schema": "airlean-findings", "schema_version": 1, "airlean_version": "0.1.0",

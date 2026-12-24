@@ -93,7 +93,7 @@ Semantic Versioning ([compatibility & stability policy](docs/compat.md#stability
 - **IDE, CI, and performance workflows**: in-repo composite GitHub Action (`action.yml`,
   [docs/ci.md](docs/ci.md)), Xcode Issue Navigator diagnostics (`--format xcode`,
   [docs/xcode.md](docs/xcode.md)), VS Code / Cursor extension
-  ([editors/vscode/README.md](editors/vscode/README.md)), `perf-occupancy` and `perf-simd-util`
+  (`editors/vscode/README.md`, later removed), `perf-occupancy` and `perf-simd-util`
   performance facts, and occupancy/SIMD delta tracking in `perf.diff()`.
 - **Hardware profile sync hardening**: hardened `scripts/sync_hw_profiles.py` validation and sync
   checks.

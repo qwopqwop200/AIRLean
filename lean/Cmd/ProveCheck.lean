@@ -3,6 +3,10 @@ import AIRLean.Prove.Equiv
 import AIRLean.Prove.PrecisionGate
 import AIRLean.Prove.RealBridge
 import AIRLean.Prove.Prune
+import AIRLean.Prove.FpCert
+import AIRLean.Prove.RelSimCheck
+import AIRLean.Prove.UniversalSafety
+import AIRLean.Prove.VerifiedRewrites
 import AIRLean.Rec.Sha256
 import AIRLean.Symb.DivFact
 import AIRLean.IR.Parse
@@ -66,6 +70,16 @@ structure Opts where
   uncompared : List String := []
   equivTier : String := "bit-exact"
   allowUnprovenSat : Bool := false
+  fpCert : Option String := none
+  symbolicN : Option String := none
+  safetyCert : Option String := none
+  safetyAll : Option String := none
+  safetyKernel : Option String := none
+  safetyGrid : Nat := 1
+  safetyBufSizes : List (Nat × Nat) := []
+  verifyRewrite : Option String := none
+  atol : Option String := none
+  rtol : Option String := none
 
 def hexNibble (c : Char) : Option Nat :=
   if '0' ≤ c && c ≤ '9' then some (c.toNat - '0'.toNat)
@@ -1846,10 +1860,30 @@ def main (args : List String) : IO UInt32 := do
     | "--equiv" :: p :: r, o => do let p ← checkVal "--equiv" p; opts r { o with equiv := some p }
     | "--equiv-tier" :: t :: r, o => do
       let t ← checkVal "--equiv-tier" t
-      if t == "bit-exact" || t == "ideal-real" then
+      if t == "bit-exact" || t == "ideal-real" || t == "bounded-error" then
         opts r { o with equivTier := t }
       else
-        .error s!"invalid --equiv-tier: {t} (expected bit-exact or ideal-real)"
+        .error s!"invalid --equiv-tier: {t} (expected bit-exact, ideal-real, or bounded-error)"
+    | "--atol" :: v :: r, o => do let v ← checkVal "--atol" v; opts r { o with atol := some v }
+    | "--rtol" :: v :: r, o => do let v ← checkVal "--rtol" v; opts r { o with rtol := some v }
+    | "--fp-cert" :: p :: r, o => do let p ← checkVal "--fp-cert" p; opts r { o with fpCert := some p }
+    | "--symbolic-n" :: p :: r, o => do let p ← checkVal "--symbolic-n" p; opts r { o with symbolicN := some p }
+    | "--safety-cert" :: p :: r, o => do let p ← checkVal "--safety-cert" p; opts r { o with safetyCert := some p }
+    | "--safety-all" :: p :: r, o => do let p ← checkVal "--safety-all" p; opts r { o with safetyAll := some p }
+    | "--kernel" :: k :: r, o => do let k ← checkVal "--kernel" k; opts r { o with safetyKernel := some k }
+    | "--grid" :: g :: r, o =>
+      match g.toNat? with
+      | some n => opts r { o with safetyGrid := n }
+      | none => .error s!"invalid --grid: {g}"
+    | "--buf-size" :: b :: r, o => do
+      let b ← checkVal "--buf-size" b
+      match b.splitOn "=" with
+      | [idxS, szS] =>
+        match idxS.toNat?, szS.toNat? with
+        | some i, some sz => opts r { o with safetyBufSizes := o.safetyBufSizes ++ [(i, sz)] }
+        | _, _ => .error s!"invalid --buf-size: {b} (expected INDEX=BYTES)"
+      | _ => .error s!"invalid --buf-size: {b} (expected INDEX=BYTES)"
+    | "--verify-rewrite" :: p :: r, o => do let p ← checkVal "--verify-rewrite" p; opts r { o with verifyRewrite := some p }
     | "--kernel2" :: k :: r, o => do let k ← checkVal "--kernel2" k; opts r { o with kernel2 := some k }
     | "--uncompared" :: u :: r, o => do let u ← checkVal "--uncompared" u; opts r { o with uncompared := o.uncompared ++ [u] }
     | "--allow-unproven-sat" :: r, o => opts r { o with allowUnprovenSat := true }
@@ -1859,15 +1893,72 @@ def main (args : List String) : IO UInt32 := do
       else if o.air.isEmpty then opts r { o with air := a }
       else .error s!"unexpected positional argument: {a}"
     | [], o => .ok o
-  let usage := "usage: proveCheck SPEC KERNEL.ll [--equiv KERNEL2.ll] [--equiv-tier bit-exact|ideal-real] [--kernel2 NAME] [--uncompared NAME] [--allow-unproven-sat] [--cadical PATH] [--timeout S] [--conflicts N] [--samples N] [--seed N] [--jobs N] [--slice|--no-slice] [--only PAT] [--fc INDEX=HEX] [--cert DIR] [--check-cert DIR] [--cache-dir DIR] [--max-steps N] [--max-unroll K]"
+  let usage := "usage: proveCheck SPEC KERNEL.ll [--equiv KERNEL2.ll] [--equiv-tier bit-exact|ideal-real|bounded-error] [--atol V] [--rtol V] [--fp-cert FILE.json] [--symbolic-n FILE.json] [--safety-cert FILE.json] [--safety-all KERNEL.ll --kernel NAME --grid N --buf-size IDX=BYTES] [--verify-rewrite FILE.json] [--kernel2 NAME] [--uncompared NAME] [--allow-unproven-sat] [--cadical PATH] [--timeout S] [--conflicts N] [--samples N] [--seed N] [--jobs N] [--slice|--no-slice] [--only PAT] [--fc INDEX=HEX] [--cert DIR] [--check-cert DIR] [--cache-dir DIR] [--max-steps N] [--max-unroll K]"
   let o ← match opts args { cadical := (sysroot.map (· ++ "/bin/cadical")).getD "cadical" } with
     | .ok o => pure o
     | .error e =>
       IO.eprintln s!"proveCheck: {e}\n{usage}"
       return 2
+  -- Standalone proof-carrying certificate & universal safety modes (zero SAT needed)
+  if let some fpPath := o.fpCert then
+    let text ← IO.FS.readFile fpPath
+    IO.println (AIRLean.Prove.FpCert.verifyFpCertJson text).compress
+    return 0
+  if let some symNPath := o.symbolicN then
+    let text ← IO.FS.readFile symNPath
+    IO.println (AIRLean.Prove.RelSimCheck.verifyParamNCertJson text).compress
+    return 0
+  if let some rwPath := o.verifyRewrite then
+    let text ← IO.FS.readFile rwPath
+    let outJson := match Json.parse text with
+      | .error e => ProveCheck.result "error" [("reason", Json.str s!"invalid rewrite cert JSON: {e}")]
+      | .ok j =>
+        match AIRLean.Prove.VerifiedRewrites.RewriteCert.ofJson? j with
+        | .error e => ProveCheck.result "error" [("reason", Json.str s!"bad rewrite cert: {e}")]
+        | .ok cert =>
+          let ok := AIRLean.Prove.VerifiedRewrites.checkRewriteCertB cert
+          let errBound := AIRLean.Prove.VerifiedRewrites.totalErrorBound cert
+          ProveCheck.result (if ok then "proved" else "refuted") [
+            ("mode", Json.str "verified-rewrite"),
+            ("steps", (cert.steps.length : Json)),
+            ("exact", Json.bool (errBound.m == 0)),
+          ]
+    IO.println outJson.compress
+    return 0
+  if let some scPath := o.safetyCert then
+    let text ← IO.FS.readFile scPath
+    let outJson := match Json.parse text with
+      | .error e => ProveCheck.result "error" [("reason", Json.str s!"invalid safety cert JSON: {e}")]
+      | .ok j =>
+        match AIRLean.Prove.UniversalSafety.UniversalSafetyCert.ofJson? j with
+        | .error e => ProveCheck.result "error" [("reason", Json.str s!"bad safety cert: {e}")]
+        | .ok cert =>
+          let ok := AIRLean.Prove.UniversalSafety.checkUniversalSafetyB cert
+          ProveCheck.result (if ok then "proved" else "refuted") [
+            ("mode", Json.str "universal-safety-cert"),
+            ("grid_dim", (cert.gridDim : Json)),
+          ]
+    IO.println outJson.compress
+    return 0
+  if let some airPath := o.safetyAll then
+    let text ← IO.FS.readFile airPath
+    let kname := o.safetyKernel.getD ""
+    let outJson := match AIRLean.IR.Parse.parseModule text.toUTF8 with
+      | .error e => ProveCheck.result "error" [("reason", Json.str s!"AIR parse failed: {e.msg}")]
+      | .ok m =>
+        let rep := AIRLean.Prove.UniversalSafety.analyzeModuleUniversalSafety m kname o.safetyGrid o.safetyBufSizes
+        rep.toJson
+    IO.println outJson.compress
+    return 0
   if o.spec.isEmpty || o.air.isEmpty then
     IO.eprintln usage
     return 2
+  if o.equivTier == "bounded-error" then
+    IO.println (ProveCheck.result "unknown" [
+      ("equiv_tier", Json.str "bounded-error"),
+      ("reason", Json.str "bounded-error equivalence requires an explicit --fp-cert FpErrorCert JSON for Lean roundoff certification"),
+    ]).compress
+    return 0
   if o.cert.isSome && o.checkCert.isSome then
     IO.println (ProveCheck.result "error"
       [("reason", Json.str "--cert and --check-cert cannot be combined")]).compress

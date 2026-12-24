@@ -231,8 +231,125 @@ def isReflexiveNe (e : Expr) : Bool :=
   | some (_, l, r) => l == r
   | none => false
 
-/-- Inspect the elaborated `Prop` statement of headline theorem `n` for non-vacuity and
-non-triviality using `forallTelescope`. Returns a list of audit errors (empty = clean). -/
+/-- The only permitted `regularInitAttr` (`initialize`) declarations in `AIRLean.*` are the 4 pure
+runtime `IO.Ref` caches (which `TrustedClosure` below proves are unreachable from any user-written
+`AIRLean.*` theorem). `Cmd.*` and `AirleanBin` permit zero `regularInitAttr` entries. -/
+def allowedRuntimeInitCaches : NameSet :=
+  NameSet.empty
+    |>.insert `AIRLean.Symb.Search.dumped
+    |>.insert `LeanEval.airCache
+    |>.insert `LeanEval.prepCache
+    |>.insert `AIRLean.Verdict.AirInfo.cache
+
+/-- Audit the 6 Lean 4 codegen-hook `PersistentEnvExtension`s across all modules matching `modPred`:
+`exportAttr.ext`, `regularInitAttr.ext`, `builtinInitAttr.ext`, `Compiler.LCNF.passManagerExt`,
+`Compiler.LCNF.Simp.ConstantFold.folderExt`, and `Compiler.LCNF.postponedCompileDeclsExt`. -/
+def auditCodegenHooks (env : Environment) (modPred : Name → Bool)
+    (allowRuntimeInit : Bool := false) : Array String := Id.run do
+  let mut errs : Array String := #[]
+  for i in [:env.header.moduleNames.size] do
+    let mod := env.header.moduleNames[i]!
+    unless modPred mod do continue
+    for (decl, _) in Lean.exportAttr.ext.getModuleEntries env i do
+      errs := errs.push s!"{decl} (in {mod}): has export attribute"
+    for (decl, _) in Lean.regularInitAttr.ext.getModuleEntries env i do
+      let isAllowedCache : Bool :=
+        if allowRuntimeInit && allowedRuntimeInitCaches.contains decl then
+          match env.find? decl with
+          | some ci => ci.type.getAppFn.constName? == some ``IO.Ref
+          | none => false
+        else
+          false
+      unless isAllowedCache do
+        errs := errs.push s!"{decl} (in {mod}): has unapproved init attribute"
+    for (decl, _) in Lean.builtinInitAttr.ext.getModuleEntries env i do
+      errs := errs.push s!"{decl} (in {mod}): has builtin_init attribute"
+    for decl in Lean.Compiler.LCNF.passManagerExt.getModuleEntries env i do
+      errs := errs.push s!"{decl} (in {mod}): registers LCNF compiler pass"
+    for entry in Lean.Compiler.LCNF.Simp.ConstantFold.folderExt.getModuleEntries env i do
+      errs := errs.push s!"{entry.declName} (in {mod}): registers LCNF constant folder"
+    for entry in Lean.Compiler.LCNF.postponedCompileDeclsExt.getModuleEntries env i do
+      if entry.declNames.isEmpty then
+        errs := errs.push s!"{mod}: has postponed LCNF compilation entry"
+      else
+        for decl in entry.declNames do
+          errs := errs.push s!"{decl} (in {mod}): has postponed LCNF compilation entry"
+  return errs
+
+/-- Semantic conclusion predicates that AIRLean's checkers establish and therefore MUST NEVER appear
+as the head constant of a `Prop` hypothesis in any headline soundness theorem. Kept in lockstep
+with `[policy] checker_internal_heads` in `docs/audit/statements.toml`. -/
+def checkerInternalHeadNames : List String :=
+  [ "AIRLean.ApiRules.UseAfterFree"
+  , "AIRLean.Check.Race.HB"
+  , "AIRLean.Check.SyncRace.OverHb"
+  , "AIRLean.Check.SyncRace.SyncDataRace"
+  , "AIRLean.CmdOrder.M4Ord"
+  , "AIRLean.CmdOrder.Plus"
+  , "AIRLean.Overflow.Found"
+  , "AIRLean.Prove.Ensures"
+  , "AIRLean.Prove.EquivComparedEq"
+  , "AIRLean.Prove.RunIn"
+  , "AIRLean.Sem.Monitor.Basis.Holds"
+  , "AIRLean.Verdict.Lint.Holds"
+  ]
+
+def checkerInternalHeads : NameSet :=
+  checkerInternalHeadNames.foldl (fun acc s => acc.insert (parseDottedName s)) NameSet.empty
+
+/-- Explicit allowlist of `(theoremName, hypName)` pairs permitted to hand a single top-level
+conjunct of the conclusion through unchanged (`passthrough = true` in `docs/audit/statements.toml`).
+Currently empty: no headline soundness theorem passes a hypothesis through as a conclusion conjunct. -/
+def passthroughAllowed : List (Name × String) := []
+
+def binderKind : BinderInfo → String
+  | .default => "explicit"
+  | .implicit => "implicit"
+  | .strictImplicit => "strict-implicit"
+  | .instImplicit => "instance"
+
+/-- Pretty-print an expression with `pp.fullNames = true` on a single wide line. -/
+def renderFull (e : Expr) : MetaM String := do
+  let f ← withOptions (fun o => o.setBool `pp.fullNames true) <| ppExpr e
+  return f.pretty 100000
+
+/-- True iff `t` is a Boolean check `b = Bool.true` with `b : Bool`. -/
+def isBoolCheck (t : Expr) : Bool :=
+  match t.eq? with
+  | some (ty, _, rhs) => ty.isConstOf ``Bool && rhs.isConstOf ``Bool.true
+  | none => false
+
+/-- Emit the elaborated statement contract for theorem `n` as structured JSON (checked against
+`docs/audit/statements.toml` by `tests/lean/test_audit27_tcb_audit_seal.py`). -/
+def describeStatement (n : Name) : MetaM Json := do
+  let some ci := (← getEnv).find? n
+    | return Json.mkObj [("name", toJson n.toString), ("missing", true)]
+  forallTelescope ci.type fun xs body => do
+    let mut binders := #[]
+    for x in xs do
+      let d ← x.fvarId!.getDecl
+      let head := match d.type.getAppFn.constName? with
+        | some c => toJson c.toString
+        | none => Json.null
+      binders := binders.push <| Json.mkObj
+        [ ("name", toJson d.userName.eraseMacroScopes.toString)
+        , ("binder", toJson (binderKind d.binderInfo))
+        , ("prop", toJson (← isProp d.type))
+        , ("bool_check", toJson (isBoolCheck d.type))
+        , ("head", head)
+        , ("type", toJson (← renderFull d.type))
+        ]
+    let conjs ← (splitConjuncts 32 body).mapM renderFull
+    return Json.mkObj
+      [ ("name", toJson n.toString)
+      , ("binders", Json.arr binders)
+      , ("conclusion", toJson (← renderFull body))
+      , ("conjuncts", Json.arr (conjs.map toJson).toArray)
+      ]
+
+/-- Inspect the elaborated `Prop` statement of headline theorem `n` for non-vacuity,
+non-triviality, checker-internal head denylist, and single-conjunct passthrough using
+`forallTelescope`. Returns a list of audit errors (empty = clean). -/
 def checkStatement (n : Name) : MetaM (List String) := do
   let env ← getEnv
   let some ci := env.find? n | return [s!"{n}: missing constant"]
@@ -247,25 +364,32 @@ def checkStatement (n : Name) : MetaM (List String) := do
       errs := errs ++ [s!"{n}: trivial conclusion `True`"]
     if isReflexiveEq body then
       errs := errs ++ [s!"{n}: reflexive conclusion `x = x`"]
+    let conjs := splitConjuncts 32 body
     let mut propHyps : Array Expr := #[]
     for x in xs do
       let d ← x.fvarId!.getDecl
       let ty := d.type
+      let hypName := d.userName.eraseMacroScopes.toString
       if ← isProp ty then
         propHyps := propHyps.push ty
         if ty.isConstOf ``False then
-          errs := errs ++ [s!"{n}: contradictory hypothesis `False` ({d.userName})"]
+          errs := errs ++ [s!"{n}: contradictory hypothesis `False` ({hypName})"]
         if let some inner := negatedOf? ty then
           if inner.isConstOf ``True then
-            errs := errs ++ [s!"{n}: contradictory hypothesis `¬ True` ({d.userName})"]
+            errs := errs ++ [s!"{n}: contradictory hypothesis `¬ True` ({hypName})"]
         if isContradictoryBoolEq ty then
-          errs := errs ++ [s!"{n}: contradictory Bool equality hypothesis ({d.userName})"]
+          errs := errs ++ [s!"{n}: contradictory Bool equality hypothesis ({hypName})"]
         if isReflexiveNe ty then
-          errs := errs ++ [s!"{n}: contradictory reflexive disequality hypothesis ({d.userName})"]
+          errs := errs ++ [s!"{n}: contradictory reflexive disequality hypothesis ({hypName})"]
+        if let some head := ty.getAppFn.constName? then
+          if checkerInternalHeads.contains head then
+            errs := errs ++ [s!"{n}: hypothesis `{hypName}` is headed by checker-internal constant `{head}`"]
         if ty == body then
-          errs := errs ++ [s!"{n}: conclusion trivially restates hypothesis `{d.userName}`"]
+          errs := errs ++ [s!"{n}: conclusion trivially restates hypothesis `{hypName}`"]
+        else if conjs.length > 1 && conjs.any (· == ty) then
+          unless passthroughAllowed.contains (n, hypName) do
+            errs := errs ++ [s!"{n}: hypothesis `{hypName}` equals a conclusion conjunct without passthrough allowlist"]
     -- Check that not all top-level conjuncts of `body` are verbatim hypotheses.
-    let conjs := splitConjuncts 32 body
     if conjs.length > 1 && conjs.all (fun c => propHyps.any (· == c)) then
       errs := errs ++ [s!"{n}: every conjunct of conclusion is verbatim in hypotheses"]
     -- Check that no pair of hypotheses directly contradicts each other (`P` and `¬ P`).
@@ -279,6 +403,12 @@ elab "#audit_statements " ids:ident* : command => do
   let env ← getEnv
   let mut st : AuditState := {}
   let mut errs : Array String := #[]
+  let policyJson := Json.mkObj
+    [ ("checker_internal_heads", Json.arr (checkerInternalHeadNames.map toJson).toArray)
+    , ("passthrough_allowed", Json.arr (passthroughAllowed.map (fun (n, h) =>
+        Json.mkObj [("theorem", toJson n.toString), ("hypothesis", toJson h)])).toArray)
+    ]
+  IO.println s!"STATEMENT_POLICY_JSON: {policyJson.compress}"
   -- 1. Audit every headline soundness theorem: existence, axioms, and elaborated Prop structure.
   let mut seenTheorems : NameSet := {}
   for id in ids do
@@ -297,7 +427,10 @@ elab "#audit_statements " ids:ident* : command => do
     let stmtErrs ← liftTermElabM (checkStatement n)
     for e in stmtErrs do
       errs := errs.push e
-  -- 2. Audit every constant defined in `Cmd.*` and `AirleanBin`.
+    let stmtJson ← liftTermElabM (describeStatement n)
+    IO.println s!"STATEMENT_CONTRACT_JSON: {stmtJson.compress}"
+  -- 2. Audit every constant defined in `Cmd.*` and `AirleanBin`, plus all 6 codegen-hook
+  --    `PersistentEnvExtension`s across `AIRLean.*`, `Cmd.*`, and `AirleanBin`.
   let csimpState := Lean.Compiler.CSimp.ext.getState env
   let mut cmdChecked := 0
   for (n, ci) in env.constants.map₁ do
@@ -318,6 +451,10 @@ elab "#audit_statements " ids:ident* : command => do
     cmdChecked := cmdChecked + 1
     if !(badAxioms s).isEmpty then
       errs := errs.push s!"{n}: Cmd constant depends on forbidden axioms {badAxioms s}"
+  for e in auditCodegenHooks env isCoreModule (allowRuntimeInit := true) do
+    errs := errs.push e
+  for e in auditCodegenHooks env isCmdModule (allowRuntimeInit := false) do
+    errs := errs.push e
   -- 3. One-way TrustedClosure check: NO `AIRLean.*` core theorem may transitively depend on
   --    `Cmd.*`/`AirleanBin`, and NO user-written `AIRLean.*` core theorem may depend on `IO`.
   let mut closureSt : ClosureState := {}
@@ -433,6 +570,21 @@ end StatementsAudit
   AIRLean.Verdict.Corollaries.untested_hw_caps_measured_only
   AIRLean.Verdict.Corollaries.proved_kernel_terminates_and_ensures
   AIRLean.Verdict.Corollaries.proved_equiv_terminates_and_agrees
+  AIRLean.Verdict.OptGate.decide_accept_implies_safe
+  AIRLean.Verdict.OptGate.decide_strict_accept_requires_proved
+  AIRLean.Verdict.OptGate.decide_safety_bug_rejects
+  AIRLean.Verdict.OptGate.decide_equiv_refuted_rejects
+  AIRLean.Verdict.OptGate.decide_spec_digest_mismatch_rejects
+  AIRLean.Verdict.OptGate.badge_ok_implies_accepted_clean
+  AIRLean.Verdict.ReportLint.verifyOptReceipt_ok_badge_implies_clean
+  AIRLean.Verdict.DiffCheck.decideDiffExit_added_strong_exits_one
+  AIRLean.IR.Metallib.parseMetallib_slices_in_bounds
+  AIRLean.IR.Bitcode.decodeBitcode_magic_ok
+  AIRLean.Prove.FpCert.checkFpErrorCert_sound
+  AIRLean.Prove.RelSimCheck.checkParamNCert_sound
+  AIRLean.Prove.UniversalSafety.checkUniversalSafetyB_sound
+  AIRLean.Prove.VerifiedRewrites.checkRewriteCertB_sound
+  AIRLean.Prove.equiv_of_prefix_loopSummary_continuation
   -- Hazard, CmdOrder, Symb, Monitor headline soundness
   AIRLean.HazardRules.race_definite
   AIRLean.CmdOrder.definite_sound

@@ -9,7 +9,7 @@ Most users need only the first two sections: [Install](#install) and
   `airlean record` / `airlean analyze`, `airlean env`, notebooks
 - [In CI](#in-ci): configuration file, suppression file, PR mode, `diff`, `osv`, `diagnose`,
   sharding/`merge`, `stream`, output formats, GitHub Action
-- [Other commands](#other-commands): `init`, `mcp`, `setup`, `doctor`, `demo`, `selftest`,
+- [Other commands](#other-commands): `init`, `verify-opt`, `setup`, `doctor`, `demo`, `selftest`,
   `verify`, `prove`, `rec`, `analyze --untrusted`, `export`, `report`, `report-fp`, `nan-origin`,
   `explain`, `perf`, `clean`, `completion`
 - [How the analysis runs](#how-the-analysis-runs): recordings, time limits, filters, the
@@ -54,13 +54,6 @@ it once, and again after `lean/` changes; a run whose Lean binary is missing or 
 exit 4 and names that command. `lean/lakefile.toml` defines a second multicall target,
 `airlean-test`, which dispatches 12 test drivers; the tests that need one build `airlean-test`
 (`cd lean && lake build airlean-test` builds it by hand).
-
-**Homebrew & VS Code / Cursor `.vsix`.** A Homebrew formula template for the prebuilt macOS arm64
-wheel lives at [packaging/homebrew/airlean.rb](../packaging/homebrew/airlean.rb) (stamp a release
-wheel's SHA-256 with `scripts/update_homebrew_formula.py` before installing via
-`brew install --formula`). For editor diagnostics, build a local `.vsix` under `editors/vscode/`
-with `npm install && npm run package` and install it via `code --install-extension` or
-`cursor --install-extension` ([editors/vscode/README.md](../editors/vscode/README.md#package--install-a-local-vsix)).
 
 **Wheels.** The macOS arm64 wheel (`scripts/build_wheel.py`, built by
 `.github/workflows/release.yml` on `v*` tags; about 65–70 MB) carries `airlean-bin` (with its 12 shims)
@@ -863,17 +856,25 @@ standalone `.metal` shaders and writes a valid `.airlean.toml`. Passing `--ci` a
 `.github/workflows/airlean.yml` using `qwopqwop200/AIRLean@v1` ([docs/ci.md](ci.md)). Existing
 files are never overwritten unless `--force` is given (usage error, exit `2`).
 
-### `airlean mcp`
+### `airlean verify-opt`
 
 ```bash
-airlean mcp
+airlean verify-opt BASELINE.metal CANDIDATE.metal \
+  --kernel NAME --grid 64 --threadgroup 64 \
+  --buf a=64:int32 --buf b=64:int32 --buf out=64:int32 \
+  [--mode strict|fast] [--equiv-tier bit-exact|ideal-real|bounded-error] \
+  [--spec-sha256 HEX] [--report-bound] \
+  [--extra-shape 63/32] [--json -]
 ```
 
-Runs a read-only Model Context Protocol (MCP) server over stdio using JSON-RPC 2.0, exposing
-`doctor`, `kernel`, `analyze`, `explain`, and `verify` for MCP-compatible agents without executing
-arbitrary shell commands or user programs. See
-[api.md#mcp-stdio-server-airlean-mcp](api.md#mcp-stdio-server-airlean-mcp) for the tool schemas
-and client configuration snippet.
+Lean-decided verification oracle for AI kernel auto-optimization loops (CLI and `airlean.checks.opt.verify_opt`):
+
+1. **Tier 0 (Compile, provenance & Lean static lint)**: hashes baseline, candidate, AIR, and effective `.spec` artifacts (failing closed with `spec_digest_mismatch` before Tiers 1–3 when `--spec-sha256` or `AIRLEAN_OPT_SPEC_SHA256` does not match), compiles both kernels, and runs `verdictcheck` `opt_lint` (`PrecisionLint`, `BarrierLint`, `ShiftAlignCheck`, `FeatureCheck`) on the candidate AIR.
+2. **Tier 1 (Stage B safety)**: runs Lean `leaneval` across user, edge, and random fills (with non-zero sentinel prefills on writable outputs to catch no-op/skipped-tail shortcuts) plus any `--extra-shape` tail grids to catch OOB accesses, data races, barrier divergence, uninitialized reads, and UB.
+3. **Tier 2 (Concrete differential)**: compares baseline vs candidate output bytes in Lean `leaneval` to fail fast on semantic drift before invoking SAT (with optional `--report-bound` diagnostic tightest observed float error bound, explicitly marked `proved: false`).
+4. **Tier 3 (Formal equivalence proof)**: auto-generates a `.spec` from the AIR buffer metadata (or uses `--spec`) and proves equivalence with Lean `proveCheck --equiv`.
+
+Lean (`AIRLean.Verdict.OptGate`, `verdictcheck` `opt_gate`) decides the final verdict, `assurance_badge` (`[OK]` / `[SCOPED]` / `[WARN]` / `[TAINTED]` / `[FAIL]`), `tainted`, `disclosed_gaps`, `assumptions`, and exit code: `0` (`accept`), `1` (`reject`), or `3` (`unverified`, only in `--mode fast` when no bug was found and formal proof was skipped or returned `unknown`).
 
 ### `airlean setup`
 
@@ -1615,9 +1616,10 @@ code is computed in one place, `airlean/errors.py`.
 | `airlean merge` | `0`, `1`, `2`, `3`, `4` | Same precedence as `analyze` across the merged shard documents (`3` when shards are missing or no launches were analysed) |
 | `airlean selftest` | `0`, `1`, `2`, `4` | `0` when all self-test cases match; `1` when a verdict differs; `2`/`4` on usage/tool error |
 | `airlean prove` | `0`, `1`, `2`, `3`, `4` | `0` on `PROVED`; `1` on `REFUTED`; `3` on `UNKNOWN` / resource limit; `2`/`4` on usage/tool error |
+| `airlean verify-opt` | `0`, `1`, `2`, `3`, `4` | `0` on `accept`; `1` on `reject`; `3` on `unverified` (`--mode fast`); `2`/`4` on usage/tool error |
 | `airlean rec validate` | `0`, `2`, `3`, `4` | `0` valid; `3` incomplete (gaps/missing exit lines); `4` corrupt; `2` usage error |
 | `airlean nan-origin` | `0`, `2`, `3`, `4` | `0` whatever was found (a lead, not a finding); `3` if the recorded program failed; `2`/`4` on usage/tool error |
-| `airlean init`, `mcp`, `env`, `osv export`, `rec info\|rotate\|pack\|unpack`, `report`, `explain`, `export`, `report-fp`, `perf`, `diagnose`, `clean`, `completion` | `0`, `2`, `4` | `0` on success (`perf`/`diagnose` are non-tiered and never exit 1); `2` usage error; `4` tool error |
+| `airlean init`, `env`, `osv export`, `rec info\|rotate\|pack\|unpack`, `report`, `explain`, `export`, `report-fp`, `perf`, `diagnose`, `clean`, `completion` | `0`, `2`, `4` | `0` on success (`perf`/`diagnose` are non-tiered and never exit 1); `2` usage error; `4` tool error |
 
 Note on code `3` for coverage and Action GPU gates: `airlean diff --fail-on-coverage-drop` exits `3`
 (mirroring `--require-coverage`) because dropped exact coverage means the new run cannot be trusted
@@ -1653,6 +1655,7 @@ recorder as it is), *overwritten* (yours has no effect there), *not used* (other
 | `AIRLEAN_NO_HOST_TABLES` | Any non-empty value disables this host GPU's measured math and fast-division reciprocal tables (`mathtab`/`rcp`); set automatically by `analyze.run_pipeline` when analysing a recording captured on a different chip or OS build | used |
 | `AIRLEAN_CADICAL` | Optional path to the `cadical` SAT solver executable used by Stage C (`--symbolic`) and `airlean prove` (overrides bundled/toolchain lookup) | used |
 | `AIRLEAN_PROVE_NO_CACHE` | When set to any non-empty value, disables the local untrusted LRAT proof cache (`out/cache/prove_lrat/`) for `airlean prove` (equivalent to `--no-cache`) | used |
+| `AIRLEAN_OPT_SPEC_SHA256` | Optional SHA-256 hex digest pinning the effective specification of `airlean verify-opt` (overridden by `--spec-sha256`; fails closed with `spec_digest_mismatch` before Tiers 1–3 on mismatch) | not used |
 | `ELAN_HOME` | Standard `elan` root directory (default `~/.elan`), consulted by `airlean/lean/exe.py` when locating `cadical` in the pinned Lean toolchain | used |
 | `AIRLEAN_MEM_BUDGET_MB` | Memory budget in MiB for concurrent stage B workers (default: dynamic up to 50% of physical RAM, bounded by 75% of live available RAM, floor `min(25% physical, 2 GiB)`, fallback 8 GiB); caps worker concurrency on large-buffer launches | used |
 | `NO_COLOR` | Any non-empty value disables terminal ANSI escape sequences (e.g. progress line erasure on stderr) | used |

@@ -78,6 +78,7 @@ _PROD_TOOLS = frozenset(EXES)
 TEST_EXES = (
     "accesscheck", "evaltest", "memcheck", "recread", "intcheck",
     "boundsgen", "airparse", "grouptest", "floatcheck", "shadowcheck", "symbenum", "drtest",
+    "native-suite",
 )
 _TEST_TOOLS = frozenset(TEST_EXES)
 

@@ -335,7 +335,7 @@ files), `scripts/arch_lint.py` (`MAX_PARTIAL_DEFS = 0`), and `scripts/prepublish
 private names, secrets and e-mail addresses across working trees, archives/`.gz`, or `--git-ref`, with
 `--fail-on-leads`). `scripts/preflight.sh` bundles these checks with `sync_hw_profiles.py --check`,
 `lean_forbidden.py`, and `AxiomAudit.lean`. CI workflows live in `.github/workflows/ci.yml` (`route`
-with an `ubuntu-latest` fast path for docs/packaging/SBOM/Homebrew PRs; `Checks, recorder & fuzzer
+with an `ubuntu-latest` fast path for docs/SBOM PRs; `Checks, recorder & fuzzer
 (no GPU)` on a single `macos-26` VM — running the Python 3.13 fast test suite and conditional
 `Recorder sanitizers` when `recorder_changed == 'true'` — plus the lightweight `ubuntu-latest`
 `Tests (py3.13)` status gate), `.github/workflows/retry-macos-queue.yml`, `.github/workflows/lean-cache.yml`
@@ -421,8 +421,7 @@ Checklist before pushing a `vX.Y.Z` tag:
    `release.yml` builds and verifies the reproducible `py3-none-macosx_15_0_arm64` wheel
    (`build_wheel.py --verify-reproducible`, wheel-only on PyPI so unsupported platforms fail at
    resolution time), checks it with `twine check --strict` and `prepublish_audit.py dist`, runs
-   `preflight` + `leanchecker` + `lean_interp_crosscheck.py`, packages the VS Code `.vsix`
-   extension, updates the Homebrew formula via `update_homebrew_formula.py` (`release-meta/airlean.rb`),
+   `preflight` + `leanchecker` + `lean_interp_crosscheck.py`,
    generates a CycloneDX 1.5 SBOM + `SHA256SUMS.txt`, and publishes to PyPI and GitHub Releases
    with build provenance (`SHA256SUMS.txt` and build provenance cover both `dist/*` and
    `release-meta/*`) and SBOM attestation (`actions/attest` `v4.1.0`, targeting `dist/*`; verify

@@ -247,7 +247,7 @@
     <rect x="520" y="474" width="576" height="70" rx="8" fill="#FFFFFF" stroke="#6366F1" stroke-width="1.4"/>
     <rect x="520" y="474" width="5" height="70" rx="2.5" fill="#4F46E5"/>
     <text x="535" y="493" class="sans card-title">Reports, Integrations &amp; Verification Certificates</text>
-    <text x="535" y="513" class="mono mono-sm">HTML · Markdown (fact-checked by lint_report) · SARIF · CLI · MCP</text>
+    <text x="535" y="513" class="mono mono-sm">HTML · Markdown (fact-checked by lint_report) · SARIF · CLI</text>
     <text x="535" y="533" class="mono mono-sm" fill="#065F46">airlean verify v2 Certificates (replayable witness &amp; Lean seal bundles)</text>
   </g>
 </svg>

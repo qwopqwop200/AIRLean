@@ -1,4 +1,5 @@
 import AIRLean.Prove.Equiv
+import AIRLean.Prove.RelSim
 import AIRLean.Prove.Sound
 import AIRLean.Prove.SoundExtra
 
@@ -1452,5 +1453,468 @@ theorem proveEquiv_sound_sliced_terminates {c1 c2 : Ctx} {uncompared : List Stri
       have hck := hall k (List.mem_range.mpr hk)
       exact checkGoalArg_holds hwf hck hV)
     M m0_1 m0_2 hfix1 hfix2 hbuf hreq
+
+/-! ## Compositional Kernel Equivalence via `RelSim`, `RegionRefines` & `LoopSummary` -/
+
+/-- Concrete multi-threadgroup launch state: `(nextGroupIdx, globalMem)`. -/
+abbrev LaunchState := Nat × (Loc → UInt8)
+
+/-- Active domain of a launch `c`: threadgroup index `g < c.groups.size`. -/
+def LaunchIn (c : Ctx) (st : LaunchState) : Prop :=
+  st.1 < c.groups.size
+
+/-- One concrete AIR threadgroup transition of launch `c`: execute threadgroup `st.1` to a
+halting `PStep` configuration and advance to `(st.1 + 1, d.2)`. -/
+def LaunchStep (M : Type) [Inhabited M] (c : Ctx) (st st' : LaunchState) : Prop :=
+  st.1 < c.groups.size ∧ st'.1 = st.1 + 1 ∧
+    ∃ d, Star (PStep (c.kernelOf M st.1)) (c.start M st.1, st.2) d ∧
+      (∀ j ∈ (c.kernelOf M st.1).ids, (c.kernelOf M st.1).step (d.1 j) = .halt) ∧
+      d.2 = st'.2
+
+private theorem launchRun_of_seq_aux (M : Type) [Inhabited M] (c : Ctx)
+    (ms : Nat → Loc → UInt8)
+    (hrun : ∀ g < c.groups.size, ∃ d, Star (PStep (c.kernelOf M g)) (c.start M g, ms g) d ∧
+      (∀ j ∈ (c.kernelOf M g).ids, (c.kernelOf M g).step (d.1 j) = .halt) ∧ d.2 = ms (g + 1)) :
+    ∀ k g, g + k = c.groups.size →
+      RelSim.Run (LaunchStep M c) (LaunchIn c) (g, ms g) (c.groups.size, ms c.groups.size)
+  | 0, g, hg => by
+    have hge : g = c.groups.size := by omega
+    subst hge
+    exact .done (by simp [LaunchIn])
+  | k + 1, g, hg => by
+    have hlt : g < c.groups.size := by omega
+    have hstep : LaunchStep M c (g, ms g) (g + 1, ms (g + 1)) := ⟨hlt, rfl, hrun g hlt⟩
+    exact .step hlt hstep (launchRun_of_seq_aux M c ms hrun k (g + 1) (by omega))
+
+/-- Every sequential multi-threadgroup halting trace `ms` induces a finished `RelSim.Run` of
+`LaunchStep M c`. -/
+theorem launchRun_of_seq (M : Type) [Inhabited M] (c : Ctx) (m0 : Loc → UInt8)
+    (ms : Nat → Loc → UInt8) (h0 : ms 0 = m0)
+    (hrun : ∀ g < c.groups.size, ∃ d, Star (PStep (c.kernelOf M g)) (c.start M g, ms g) d ∧
+      (∀ j ∈ (c.kernelOf M g).ids, (c.kernelOf M g).step (d.1 j) = .halt) ∧ d.2 = ms (g + 1)) :
+    RelSim.Run (LaunchStep M c) (LaunchIn c) (0, m0) (c.groups.size, ms c.groups.size) := by
+  rw [← h0]
+  exact launchRun_of_seq_aux M c ms hrun c.groups.size 0 (Nat.zero_add _)
+
+private theorem launchRun_to_seq_aux (M : Type) [Inhabited M] (c : Ctx)
+    {st fin : LaunchState} (h : RelSim.Run (LaunchStep M c) (LaunchIn c) st fin) :
+    st.1 ≤ c.groups.size →
+    fin.1 = c.groups.size ∧
+    ∃ ms : Nat → Loc → UInt8, ms st.1 = st.2 ∧ ms c.groups.size = fin.2 ∧
+      ∀ g, st.1 ≤ g → g < c.groups.size →
+        ∃ d, Star (PStep (c.kernelOf M g)) (c.start M g, ms g) d ∧
+          (∀ j ∈ (c.kernelOf M g).ids, (c.kernelOf M g).step (d.1 j) = .halt) ∧
+          d.2 = ms (g + 1) := by
+  induction h with
+  | @done s hout =>
+    intro hle
+    rcases s with ⟨g, m⟩
+    have hge : g = c.groups.size := by
+      unfold LaunchIn at hout
+      dsimp only at hout
+      omega
+    refine ⟨hge, fun _ => m, rfl, rfl, fun k hk1 hk2 => by omega⟩
+  | @step s s1 fin hin hst _ ih =>
+    intro _
+    rcases s with ⟨g, m⟩
+    rcases hst with ⟨hlt, hg1, d, hstar, hhalt, hd2⟩
+    dsimp only at hlt hg1 hstar hhalt hd2
+    have hst1 : s1.1 ≤ c.groups.size := by omega
+    obtain ⟨hfin1, ms', hms'0, hms'end, hms'run⟩ := ih hst1
+    let ms : Nat → Loc → UInt8 := fun k => if k = g then m else ms' k
+    refine ⟨hfin1, ms, by simp [ms], ?_, ?_⟩
+    · have hne : c.groups.size ≠ g := by omega
+      simp [ms, hne, hms'end]
+    · intro k hk1 hk2
+      by_cases hkg : k = g
+      · subst hkg
+        have hne : k + 1 ≠ k := by omega
+        refine ⟨d, by simpa [ms] using hstar, hhalt, ?_⟩
+        simp only [ms, hne, ↓reduceIte]
+        rw [← hg1]
+        exact hd2.trans hms'0.symm
+      · have hne1 : k + 1 ≠ g := by omega
+        have hres := hms'run k (by omega) hk2
+        simpa [ms, hkg, hne1] using hres
+
+/-- Conversely, every finished `RelSim.Run` of `LaunchStep M c` from `(0, m0)` unpacks to a
+concrete sequential threadgroup trace `ms : Nat → Loc → UInt8`. -/
+theorem launchRun_to_seq (M : Type) [Inhabited M] (c : Ctx) (m0 : Loc → UInt8)
+    {fin : LaunchState} (h : RelSim.Run (LaunchStep M c) (LaunchIn c) (0, m0) fin) :
+    fin.1 = c.groups.size ∧
+    ∃ ms : Nat → Loc → UInt8, ms 0 = m0 ∧ ms c.groups.size = fin.2 ∧
+      ∀ g < c.groups.size,
+        ∃ d, Star (PStep (c.kernelOf M g)) (c.start M g, ms g) d ∧
+          (∀ j ∈ (c.kernelOf M g).ids, (c.kernelOf M g).step (d.1 j) = .halt) ∧
+          d.2 = ms (g + 1) := by
+  obtain ⟨hfin, ms, h0, hend, hrun⟩ := launchRun_to_seq_aux M c h (Nat.zero_le _)
+  exact ⟨hfin, ms, h0, hend, fun g hg => hrun g (Nat.zero_le _) hg⟩
+
+private theorem launchExec_of_unique_seq (M : Type) [Inhabited M] (c : Ctx)
+    (ms : Nat → Loc → UInt8)
+    (hstep : ∀ g < c.groups.size,
+      LaunchStep M c (g, ms g) (g + 1, ms (g + 1)) ∧
+      ∀ st', LaunchStep M c (g, ms g) st' → st' = (g + 1, ms (g + 1))) :
+    ∀ k g, g + k = c.groups.size →
+      RelSim.Exec (LaunchStep M c) (LaunchIn c) (fun _ => True) (g, ms g)
+  | 0, g, hg => by
+    have hge : g = c.groups.size := by omega
+    subst hge
+    exact .done ⟨by simp [LaunchIn], trivial⟩
+  | k + 1, g, hg => by
+    have hlt : g < c.groups.size := by omega
+    obtain ⟨hex, huniq⟩ := hstep g hlt
+    exact .step hlt ⟨(g + 1, ms (g + 1)), hex⟩ fun st' hst' => by
+      rw [huniq st' hst']
+      exact launchExec_of_unique_seq M c ms hstep k (g + 1) (by omega)
+
+/-- Concrete `RelSim.RegionContract` for an LRAT-certified kernel launch equivalence pair. -/
+def equivLaunchContract (c1 c2 : Ctx) (uncompared : List String) (s : EquivSym) :
+    RelSim.RegionContract LaunchState where
+  Rin st1 st2 :=
+    st1.1 = 0 ∧ st2.1 = 0 ∧
+    c1.Fixed st1.2 ∧ c2.Fixed st2.2 ∧
+    EquivBufAgree c1 c2 st1.2 st2.2 ∧
+    EquivRequires c1 s st1.2
+  Rout _ _ fin1 fin2 :=
+    fin1.1 = c1.groups.size ∧ fin2.1 = c2.groups.size ∧
+    EquivComparedEq c1 c2 uncompared fin1.2 fin2.2
+
+private theorem proveEquiv_sound_regionRefines_core {c1 c2 : Ctx} {uncompared : List String}
+    {s : EquivSym} (hs : symEquiv c1 c2 uncompared = .ok s)
+    (hhdr : proveEquivHeaderOK s = true)
+    (hvalid : ∀ V m0 mf, s.dag.Cons V m0 mf →
+      holds V s.goal ∨ ∀ k < s.sliceGoals.size, holds V s.sliceGoals[k]!)
+    (M : Type) [Inhabited M] :
+    RelSim.RegionRefines (LaunchStep M c1) (LaunchStep M c2) (LaunchIn c1) (LaunchIn c2)
+      (equivLaunchContract c1 c2 uncompared s) := by
+  rintro ⟨g1, m0_1⟩ ⟨g2, m0_2⟩ ⟨hg1, hg2, hfix1, hfix2, hbuf, hreq⟩
+  dsimp only at hg1 hg2 hfix1 hfix2 hbuf hreq
+  subst hg1; subst hg2
+  constructor
+  · intro _ fin1 fin2 _ hrunL hrunR
+    obtain ⟨hf1, ms1, h01, hend1, hseq1⟩ := launchRun_to_seq M c1 m0_1 hrunL
+    obtain ⟨hf2, ms2, h02, hend2, hseq2⟩ := launchRun_to_seq M c2 m0_2 hrunR
+    have heq := (proveEquiv_sound_of_core hs hhdr hvalid M m0_1 m0_2
+      hfix1 hfix2 hbuf hreq ms1 ms2 h01 h02 hseq1 hseq2).2.2
+    rw [hend1, hend2] at heq
+    exact ⟨hf1, hf2, heq⟩
+  · intro _
+    obtain ⟨ms1, ms2, h01, h02, hterm1, hterm2, _⟩ :=
+      proveEquiv_sound_terminates_core hs hhdr hvalid M m0_1 m0_2 hfix1 hfix2 hbuf hreq
+    have hseq1 : ∀ g < c1.groups.size,
+        ∃ d, Star (PStep (c1.kernelOf M g)) (c1.start M g, ms1 g) d ∧
+          (∀ j ∈ (c1.kernelOf M g).ids, (c1.kernelOf M g).step (d.1 j) = .halt) ∧
+          d.2 = ms1 (g + 1) := by
+      intro g hg
+      obtain ⟨fin, hf2, _, hstar, hdone, _⟩ := hterm1 g hg
+      refine ⟨fin, hstar, fun j hj => ?_, hf2⟩
+      obtain ⟨th, hth⟩ := hdone j (List.mem_range.mp hj)
+      rw [hth]; rfl
+    have hseq2 : ∀ g < c2.groups.size,
+        ∃ d, Star (PStep (c2.kernelOf M g)) (c2.start M g, ms2 g) d ∧
+          (∀ j ∈ (c2.kernelOf M g).ids, (c2.kernelOf M g).step (d.1 j) = .halt) ∧
+          d.2 = ms2 (g + 1) := by
+      intro g hg
+      obtain ⟨fin, hf2, _, hstar, hdone, _⟩ := hterm2 g hg
+      refine ⟨fin, hstar, fun j hj => ?_, hf2⟩
+      obtain ⟨th, hth⟩ := hdone j (List.mem_range.mp hj)
+      rw [hth]; rfl
+    have hdet2 := (proveEquiv_sound_of_core hs hhdr hvalid M m0_1 m0_2
+      hfix1 hfix2 hbuf hreq ms1 ms2 h01 h02 hseq1 hseq2).2.1
+    have huniq2 : ∀ g < c2.groups.size,
+        LaunchStep M c2 (g, ms2 g) (g + 1, ms2 (g + 1)) ∧
+        ∀ st', LaunchStep M c2 (g, ms2 g) st' → st' = (g + 1, ms2 (g + 1)) := by
+      intro g hg
+      refine ⟨⟨hg, rfl, hseq2 g hg⟩, ?_⟩
+      rintro ⟨g', m'⟩ ⟨_, hg', d, hstar, hhalt, hd2⟩
+      dsimp only at hg' hd2
+      have hm' := ((hdet2 g hg).2 d hstar hhalt).2
+      subst hg'
+      rw [← hd2, hm']
+    rw [← h02]
+    exact launchExec_of_unique_seq M c2 ms2 huniq2 c2.groups.size 0 (Nat.zero_add _)
+
+/-- **LRAT kernel equivalence lifts to `RelSim.RegionRefines` (monolithic certificate)**:
+any monolithic `proveEquivOKSym` proof is a certified `RegionRefines` contract over the concrete
+AIR `LaunchStep` semantics (both `PartialEquiv` and unconditional `TermPres`). -/
+theorem proveEquiv_sound_regionRefines {c1 c2 : Ctx} {uncompared : List String} {s : EquivSym}
+    {proof : Array Std.Tactic.BVDecide.LRAT.IntAction}
+    (hs : symEquiv c1 c2 uncompared = .ok s) (hok : proveEquivOKSym s proof = true)
+    (M : Type) [Inhabited M] :
+    RelSim.RegionRefines (LaunchStep M c1) (LaunchStep M c2) (LaunchIn c1) (LaunchIn c2)
+      (equivLaunchContract c1 c2 uncompared s) := by
+  simp only [proveEquivOKSym, Bool.and_eq_true] at hok
+  have hwf : s.dag.wfB = true := (Bool.and_eq_true _ _ |>.mp hok.1).1
+  exact proveEquiv_sound_regionRefines_core hs hok.1
+    (fun V m0 mf hV => .inl (checkGoalArg_holds hwf hok.2 hV)) M
+
+/-- **LRAT kernel equivalence lifts to `RelSim.RegionRefines` (sliced certificates)**:
+any sliced `proveEquivOKSliced` proof is a certified `RegionRefines` contract over `LaunchStep`. -/
+theorem proveEquiv_sound_sliced_regionRefines {c1 c2 : Ctx} {uncompared : List String}
+    {s : EquivSym} {proofs : Array (Array Std.Tactic.BVDecide.LRAT.IntAction)}
+    (hs : symEquiv c1 c2 uncompared = .ok s) (hok : proveEquivOKSliced s proofs = true)
+    (M : Type) [Inhabited M] :
+    RelSim.RegionRefines (LaunchStep M c1) (LaunchStep M c2) (LaunchIn c1) (LaunchIn c2)
+      (equivLaunchContract c1 c2 uncompared s) := by
+  simp only [proveEquivOKSliced, Bool.and_eq_true, beq_iff_eq, List.all_eq_true] at hok
+  obtain ⟨⟨hhdr, _⟩, hall⟩ := hok
+  have hwf : s.dag.wfB = true := (Bool.and_eq_true _ _ |>.mp hhdr).1
+  exact proveEquiv_sound_regionRefines_core hs hhdr
+    (fun V m0 mf hV => .inr fun k hk => checkGoalArg_holds hwf (hall k (List.mem_range.mpr hk)) hV)
+    M
+
+/-- **General `RegionRefines` → concrete `EquivComparedEq` bridge**:
+any two deterministic whole-kernel executions decomposed into `prefix` + certified `RegionRefines`
+region + `continuation` satisfy `TotalRefine` and produce bit-for-bit identical compared spec
+buffers (`EquivComparedEq c1 c2 uncompared`). -/
+theorem equiv_of_regionRefines {σ : Type} {c1 c2 : Ctx} {uncompared : List String}
+    {stepL stepR : σ → σ → Prop}
+    {wholeL wholeR prefixL prefixR regionL regionR : σ → Prop}
+    {contract : RelSim.RegionContract σ}
+    (memOf : σ → (Loc → UInt8)) {s t : σ}
+    (region : RelSim.RegionRefines stepL stepR regionL regionR contract)
+    (prefixInL : ∀ u, prefixL u → wholeL u)
+    (prefixInR : ∀ u, prefixR u → wholeR u)
+    (regionInL : ∀ u, regionL u → wholeL u)
+    (regionInR : ∀ u, regionR u → wholeR u)
+    (detL : RelSim.Det stepL wholeL) (detR : RelSim.Det stepR wholeR)
+    (original : RelSim.Exec stepL wholeL (fun _ => True) s)
+    (matchPrefix : ∀ a, RelSim.Run stepL prefixL s a →
+      ∃ b, RelSim.Run stepR prefixR t b ∧ contract.Rin a b)
+    (continuation : ∀ a b l r f,
+      RelSim.Run stepL prefixL s a → RelSim.Run stepR prefixR t b →
+      contract.Rout a b l r → RelSim.Run stepL wholeL l f →
+      ∃ g, RelSim.Run stepR wholeR r g ∧
+        EquivComparedEq c1 c2 uncompared (memOf f) (memOf g)) :
+    RelSim.TotalRefine stepL stepR wholeL wholeR
+      (fun f g => EquivComparedEq c1 c2 uncompared (memOf f) (memOf g)) s t ∧
+    (∃ f g, RelSim.Run stepL wholeL s f ∧ RelSim.Run stepR wholeR t g ∧
+      EquivComparedEq c1 c2 uncompared (memOf f) (memOf g)) := by
+  have ht := RelSim.RegionRefines.totalRefineFunction region
+    prefixInL prefixInR regionInL regionInR detL detR original matchPrefix continuation
+  obtain ⟨g, hg, _⟩ := (ht.2 original).run
+  obtain ⟨f, hf, hobs⟩ := ht.1 g hg
+  exact ⟨ht, f, g, hf, hg, hobs⟩
+
+/-- **Compositional 3-stage kernel equivalence (`prefix` LRAT + unbounded `LoopSummary` affine
+semiring loop + `continuation` LRAT)**:
+Composes:
+1. A bounded LRAT-certified prefix launch pair `(cPre1, cPre2)` (`proveEquiv_sound_regionRefines`),
+2. An arbitrary-length affine recurrence loop over ANY verified `LoopSummary.SemiringLaw ops`,
+   comparing flat execution (`runAffineLoop ops chunks.flatten`) against closed-form / chunked
+   tile summarization (`summarizeSteps` / `summarizeSteps_chunks`), and
+3. A bounded LRAT-certified continuation launch pair `(cPost1, cPost2)`
+   (`proveEquiv_sound_regionRefines`),
+yielding unconditional termination of both stages and bit-for-bit `EquivComparedEq` on the final
+compared spec buffers of `(cPost1, cPost2)`. -/
+theorem equiv_of_prefix_loopSummary_continuation
+    {α : Type} {ops : LoopSummary.SemiringOps α} (law : LoopSummary.SemiringLaw ops)
+    {cPre1 cPre2 cPost1 cPost2 : Ctx}
+    {uncomparedPre uncomparedPost : List String}
+    {sPre sPost : EquivSym}
+    {proofPre proofPost : Array Std.Tactic.BVDecide.LRAT.IntAction}
+    (hsPre : symEquiv cPre1 cPre2 uncomparedPre = .ok sPre)
+    (hokPre : proveEquivOKSym sPre proofPre = true)
+    (hsPost : symEquiv cPost1 cPost2 uncomparedPost = .ok sPost)
+    (hokPost : proveEquivOKSym sPost proofPost = true)
+    (M : Type) [Inhabited M] (m0_1 m0_2 : Loc → UInt8)
+    (hfixPre1 : cPre1.Fixed m0_1) (hfixPre2 : cPre2.Fixed m0_2)
+    (hbufPre : EquivBufAgree cPre1 cPre2 m0_1 m0_2)
+    (hreqPre : EquivRequires cPre1 sPre m0_1)
+    (extractAcc1 extractAcc2 : (Loc → UInt8) → α)
+    (commitAcc1 commitAcc2 : (Loc → UInt8) → α → (Loc → UInt8))
+    (chunks : List (List (α × α)))
+    (hExtract : ∀ m1 m2, EquivComparedEq cPre1 cPre2 uncomparedPre m1 m2 →
+      extractAcc1 m1 = extractAcc2 m2)
+    (hBridge : ∀ m1 m2 a1 a2,
+      EquivComparedEq cPre1 cPre2 uncomparedPre m1 m2 →
+      a1 = a2 →
+      cPost1.Fixed (commitAcc1 m1 a1) ∧
+      cPost2.Fixed (commitAcc2 m2 a2) ∧
+      EquivBufAgree cPost1 cPost2 (commitAcc1 m1 a1) (commitAcc2 m2 a2) ∧
+      EquivRequires cPost1 sPost (commitAcc1 m1 a1)) :
+    ∃ mPre1 mPre2 mPost1 mPost2 : Loc → UInt8,
+      RelSim.Run (LaunchStep M cPre1) (LaunchIn cPre1) (0, m0_1) (cPre1.groups.size, mPre1) ∧
+      RelSim.Run (LaunchStep M cPre2) (LaunchIn cPre2) (0, m0_2) (cPre2.groups.size, mPre2) ∧
+      let accL := LoopSummary.runAffineLoop ops chunks.flatten (extractAcc1 mPre1)
+      let accR := chunks.foldl
+        (fun acc ch => LoopSummary.applySummary ops (LoopSummary.summarizeSteps ops ch) acc)
+        (extractAcc2 mPre2)
+      accL = accR ∧
+      RelSim.Run (LaunchStep M cPost1) (LaunchIn cPost1)
+        (0, commitAcc1 mPre1 accL) (cPost1.groups.size, mPost1) ∧
+      RelSim.Run (LaunchStep M cPost2) (LaunchIn cPost2)
+        (0, commitAcc2 mPre2 accR) (cPost2.groups.size, mPost2) ∧
+      EquivComparedEq cPost1 cPost2 uncomparedPost mPost1 mPost2 := by
+  -- Stage 1: Prefix bounded LRAT equivalence
+  obtain ⟨msPre1, msPre2, h0Pre1, h0Pre2, htPre1, htPre2, hEqPre⟩ :=
+    proveEquiv_sound_terminates hsPre hokPre M m0_1 m0_2 hfixPre1 hfixPre2 hbufPre hreqPre
+  have hPreRun1 : RelSim.Run (LaunchStep M cPre1) (LaunchIn cPre1)
+      (0, m0_1) (cPre1.groups.size, msPre1 cPre1.groups.size) :=
+    launchRun_of_seq M cPre1 m0_1 msPre1 h0Pre1 (fun g hg => by
+      obtain ⟨fin, hf2, _, hstar, hdone, _⟩ := htPre1 g hg
+      refine ⟨fin, hstar, fun j hj => ?_, hf2⟩
+      obtain ⟨th, hth⟩ := hdone j (List.mem_range.mp hj)
+      rw [hth]; rfl)
+  have hPreRun2 : RelSim.Run (LaunchStep M cPre2) (LaunchIn cPre2)
+      (0, m0_2) (cPre2.groups.size, msPre2 cPre2.groups.size) :=
+    launchRun_of_seq M cPre2 m0_2 msPre2 h0Pre2 (fun g hg => by
+      obtain ⟨fin, hf2, _, hstar, hdone, _⟩ := htPre2 g hg
+      refine ⟨fin, hstar, fun j hj => ?_, hf2⟩
+      obtain ⟨th, hth⟩ := hdone j (List.mem_range.mp hj)
+      rw [hth]; rfl)
+  -- Stage 2: Unbounded chunked affine loop equivalence via `RelSim.affineLoop_chunks_regionRefines`
+  let mPre1 := msPre1 cPre1.groups.size
+  let mPre2 := msPre2 cPre2.groups.size
+  have hInitEq : extractAcc1 mPre1 = extractAcc2 mPre2 := hExtract mPre1 mPre2 hEqPre
+  let x0 := extractAcc1 mPre1
+  have hLoopRef := RelSim.affineLoop_chunks_regionRefines law
+  have hRunFlat : RelSim.Run (RelSim.tiledAffineStepL ops) RelSim.tiledAffineIn
+      (.flat chunks.flatten x0) (.flat [] (LoopSummary.runAffineLoop ops chunks.flatten x0)) :=
+    RelSim.tiledAffine_runL ops chunks.flatten x0
+  have hRunTiled : RelSim.Run (RelSim.tiledAffineStepR ops) RelSim.tiledAffineIn
+      (.tiled chunks x0)
+      (.tiled [] (chunks.foldl
+        (fun acc ch => LoopSummary.applySummary ops (LoopSummary.summarizeSteps ops ch) acc) x0)) :=
+    RelSim.tiledAffine_runR ops chunks x0
+  have hAccEq0 : LoopSummary.runAffineLoop ops chunks.flatten x0 =
+      chunks.foldl
+        (fun acc ch => LoopSummary.applySummary ops (LoopSummary.summarizeSteps ops ch) acc) x0 := by
+    have hpe := (hLoopRef (.flat chunks.flatten x0) (.tiled chunks x0) ⟨chunks, x0, rfl, rfl⟩).1
+    exact hpe (.flat chunks.flatten x0) _ _ trivial hRunFlat hRunTiled
+  have hAccEq : LoopSummary.runAffineLoop ops chunks.flatten (extractAcc1 mPre1) =
+      chunks.foldl
+        (fun acc ch => LoopSummary.applySummary ops (LoopSummary.summarizeSteps ops ch) acc)
+        (extractAcc2 mPre2) := by
+    simpa [x0, hInitEq] using hAccEq0
+  -- Stage 3: Continuation bounded LRAT equivalence
+  let accL := LoopSummary.runAffineLoop ops chunks.flatten (extractAcc1 mPre1)
+  let accR := chunks.foldl
+    (fun acc ch => LoopSummary.applySummary ops (LoopSummary.summarizeSteps ops ch) acc)
+    (extractAcc2 mPre2)
+  obtain ⟨hfixPost1, hfixPost2, hbufPost, hreqPost⟩ :=
+    hBridge mPre1 mPre2 accL accR hEqPre hAccEq
+  obtain ⟨msPost1, msPost2, h0Post1, h0Post2, htPost1, htPost2, hEqPost⟩ :=
+    proveEquiv_sound_terminates hsPost hokPost M
+      (commitAcc1 mPre1 accL) (commitAcc2 mPre2 accR) hfixPost1 hfixPost2 hbufPost hreqPost
+  have hPostRun1 : RelSim.Run (LaunchStep M cPost1) (LaunchIn cPost1)
+      (0, commitAcc1 mPre1 accL) (cPost1.groups.size, msPost1 cPost1.groups.size) :=
+    launchRun_of_seq M cPost1 (commitAcc1 mPre1 accL) msPost1 h0Post1 (fun g hg => by
+      obtain ⟨fin, hf2, _, hstar, hdone, _⟩ := htPost1 g hg
+      refine ⟨fin, hstar, fun j hj => ?_, hf2⟩
+      obtain ⟨th, hth⟩ := hdone j (List.mem_range.mp hj)
+      rw [hth]; rfl)
+  have hPostRun2 : RelSim.Run (LaunchStep M cPost2) (LaunchIn cPost2)
+      (0, commitAcc2 mPre2 accR) (cPost2.groups.size, msPost2 cPost2.groups.size) :=
+    launchRun_of_seq M cPost2 (commitAcc2 mPre2 accR) msPost2 h0Post2 (fun g hg => by
+      obtain ⟨fin, hf2, _, hstar, hdone, _⟩ := htPost2 g hg
+      refine ⟨fin, hstar, fun j hj => ?_, hf2⟩
+      obtain ⟨th, hth⟩ := hdone j (List.mem_range.mp hj)
+      rw [hth]; rfl)
+  exact ⟨mPre1, mPre2, msPost1 cPost1.groups.size, msPost2 cPost2.groups.size,
+    hPreRun1, hPreRun2, hAccEq, hPostRun1, hPostRun2, hEqPost⟩
+
+/-- **Compositional 3-stage kernel equivalence (`prefix` LRAT + unbounded double-buffered ping-pong
+tile loop + `continuation` LRAT)**:
+Composes a bounded LRAT prefix, an arbitrary-trip-count `n : Nat` double-buffered 2-slot ping-pong
+pipeline (`LoopSummary.runPingPong` vs `LoopSummary.runSequential`, bridged via
+`RelSim.pingPong_regionRefines` and `LoopSummary.pingPong_parity_equiv`), and a bounded LRAT
+continuation into bit-for-bit `EquivComparedEq`. -/
+theorem equiv_of_prefix_pingPong_continuation
+    {T Acc : Type} (loadTile : Nat → T) (consume : Acc → T → Acc)
+    {cPre1 cPre2 cPost1 cPost2 : Ctx}
+    {uncomparedPre uncomparedPost : List String}
+    {sPre sPost : EquivSym}
+    {proofPre proofPost : Array Std.Tactic.BVDecide.LRAT.IntAction}
+    (hsPre : symEquiv cPre1 cPre2 uncomparedPre = .ok sPre)
+    (hokPre : proveEquivOKSym sPre proofPre = true)
+    (hsPost : symEquiv cPost1 cPost2 uncomparedPost = .ok sPost)
+    (hokPost : proveEquivOKSym sPost proofPost = true)
+    (M : Type) [Inhabited M] (m0_1 m0_2 : Loc → UInt8)
+    (hfixPre1 : cPre1.Fixed m0_1) (hfixPre2 : cPre2.Fixed m0_2)
+    (hbufPre : EquivBufAgree cPre1 cPre2 m0_1 m0_2)
+    (hreqPre : EquivRequires cPre1 sPre m0_1)
+    (extractAcc1 extractAcc2 : (Loc → UInt8) → Acc)
+    (commitAcc1 commitAcc2 : (Loc → UInt8) → Acc → (Loc → UInt8))
+    (n : Nat)
+    (hExtract : ∀ m1 m2, EquivComparedEq cPre1 cPre2 uncomparedPre m1 m2 →
+      extractAcc1 m1 = extractAcc2 m2)
+    (hBridge : ∀ m1 m2 a1 a2,
+      EquivComparedEq cPre1 cPre2 uncomparedPre m1 m2 →
+      a1 = a2 →
+      cPost1.Fixed (commitAcc1 m1 a1) ∧
+      cPost2.Fixed (commitAcc2 m2 a2) ∧
+      EquivBufAgree cPost1 cPost2 (commitAcc1 m1 a1) (commitAcc2 m2 a2) ∧
+      EquivRequires cPost1 sPost (commitAcc1 m1 a1)) :
+    ∃ mPre1 mPre2 mPost1 mPost2 : Loc → UInt8,
+      RelSim.Run (LaunchStep M cPre1) (LaunchIn cPre1) (0, m0_1) (cPre1.groups.size, mPre1) ∧
+      RelSim.Run (LaunchStep M cPre2) (LaunchIn cPre2) (0, m0_2) (cPre2.groups.size, mPre2) ∧
+      let accL := LoopSummary.runSequential loadTile consume (extractAcc1 mPre1) n
+      let accR := (LoopSummary.runPingPong loadTile consume (extractAcc2 mPre2) n).acc
+      accL = accR ∧
+      RelSim.Run (LaunchStep M cPost1) (LaunchIn cPost1)
+        (0, commitAcc1 mPre1 accL) (cPost1.groups.size, mPost1) ∧
+      RelSim.Run (LaunchStep M cPost2) (LaunchIn cPost2)
+        (0, commitAcc2 mPre2 accR) (cPost2.groups.size, mPost2) ∧
+      EquivComparedEq cPost1 cPost2 uncomparedPost mPost1 mPost2 := by
+  obtain ⟨msPre1, msPre2, h0Pre1, h0Pre2, htPre1, htPre2, hEqPre⟩ :=
+    proveEquiv_sound_terminates hsPre hokPre M m0_1 m0_2 hfixPre1 hfixPre2 hbufPre hreqPre
+  have hPreRun1 : RelSim.Run (LaunchStep M cPre1) (LaunchIn cPre1)
+      (0, m0_1) (cPre1.groups.size, msPre1 cPre1.groups.size) :=
+    launchRun_of_seq M cPre1 m0_1 msPre1 h0Pre1 (fun g hg => by
+      obtain ⟨fin, hf2, _, hstar, hdone, _⟩ := htPre1 g hg
+      refine ⟨fin, hstar, fun j hj => ?_, hf2⟩
+      obtain ⟨th, hth⟩ := hdone j (List.mem_range.mp hj)
+      rw [hth]; rfl)
+  have hPreRun2 : RelSim.Run (LaunchStep M cPre2) (LaunchIn cPre2)
+      (0, m0_2) (cPre2.groups.size, msPre2 cPre2.groups.size) :=
+    launchRun_of_seq M cPre2 m0_2 msPre2 h0Pre2 (fun g hg => by
+      obtain ⟨fin, hf2, _, hstar, hdone, _⟩ := htPre2 g hg
+      refine ⟨fin, hstar, fun j hj => ?_, hf2⟩
+      obtain ⟨th, hth⟩ := hdone j (List.mem_range.mp hj)
+      rw [hth]; rfl)
+  let mPre1 := msPre1 cPre1.groups.size
+  let mPre2 := msPre2 cPre2.groups.size
+  have hInitEq : extractAcc1 mPre1 = extractAcc2 mPre2 := hExtract mPre1 mPre2 hEqPre
+  let initSt : LoopSummary.PingPongState T Acc :=
+    { slot0 := none, slot1 := none, acc := extractAcc2 mPre2, epoch := 0, readSlot := 0, writeSlot := 1 }
+  have hPPRef := RelSim.pingPong_regionRefines loadTile consume
+  have hpe := (hPPRef (.seq false n (extractAcc1 mPre1)) (.pp false n initSt)
+    ⟨false, n, extractAcc1 mPre1, initSt, rfl, rfl, hInitEq.symm⟩).1
+  have hRunSeq : RelSim.Run (RelSim.ppSeqStep loadTile consume) RelSim.ppMachineIn
+      (.seq false n (extractAcc1 mPre1))
+      (.seq true n (LoopSummary.runSequential loadTile consume (extractAcc1 mPre1) n)) :=
+    .step rfl rfl (.done (by simp [RelSim.ppMachineIn]))
+  have hRunPP : RelSim.Run (RelSim.ppPipeStep loadTile consume) RelSim.ppMachineIn
+      (.pp false n initSt)
+      (.pp true n (LoopSummary.runPingPong loadTile consume (extractAcc2 mPre2) n)) :=
+    .step rfl rfl (.done (by simp [RelSim.ppMachineIn]))
+  have hAccEq : LoopSummary.runSequential loadTile consume (extractAcc1 mPre1) n =
+      (LoopSummary.runPingPong loadTile consume (extractAcc2 mPre2) n).acc :=
+    hpe (.seq false n (extractAcc1 mPre1)) _ _ trivial hRunSeq hRunPP
+  let accL := LoopSummary.runSequential loadTile consume (extractAcc1 mPre1) n
+  let accR := (LoopSummary.runPingPong loadTile consume (extractAcc2 mPre2) n).acc
+  obtain ⟨hfixPost1, hfixPost2, hbufPost, hreqPost⟩ :=
+    hBridge mPre1 mPre2 accL accR hEqPre hAccEq
+  obtain ⟨msPost1, msPost2, h0Post1, h0Post2, htPost1, htPost2, hEqPost⟩ :=
+    proveEquiv_sound_terminates hsPost hokPost M
+      (commitAcc1 mPre1 accL) (commitAcc2 mPre2 accR) hfixPost1 hfixPost2 hbufPost hreqPost
+  have hPostRun1 : RelSim.Run (LaunchStep M cPost1) (LaunchIn cPost1)
+      (0, commitAcc1 mPre1 accL) (cPost1.groups.size, msPost1 cPost1.groups.size) :=
+    launchRun_of_seq M cPost1 (commitAcc1 mPre1 accL) msPost1 h0Post1 (fun g hg => by
+      obtain ⟨fin, hf2, _, hstar, hdone, _⟩ := htPost1 g hg
+      refine ⟨fin, hstar, fun j hj => ?_, hf2⟩
+      obtain ⟨th, hth⟩ := hdone j (List.mem_range.mp hj)
+      rw [hth]; rfl)
+  have hPostRun2 : RelSim.Run (LaunchStep M cPost2) (LaunchIn cPost2)
+      (0, commitAcc2 mPre2 accR) (cPost2.groups.size, msPost2 cPost2.groups.size) :=
+    launchRun_of_seq M cPost2 (commitAcc2 mPre2 accR) msPost2 h0Post2 (fun g hg => by
+      obtain ⟨fin, hf2, _, hstar, hdone, _⟩ := htPost2 g hg
+      refine ⟨fin, hstar, fun j hj => ?_, hf2⟩
+      obtain ⟨th, hth⟩ := hdone j (List.mem_range.mp hj)
+      rw [hth]; rfl)
+  exact ⟨mPre1, mPre2, msPost1 cPost1.groups.size, msPost2 cPost2.groups.size,
+    hPreRun1, hPreRun2, hAccEq, hPostRun1, hPostRun2, hEqPost⟩
 
 end AIRLean.Prove

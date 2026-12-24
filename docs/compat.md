@@ -190,7 +190,7 @@ not interpreted unless `--apple-air` is given; their findings are capped at SUSP
 
 By default, AIRLean runs offline and collects no telemetry:
 
-- `check`, `record`, `analyze` (and its `analyse` alias), `kernel`, `init`, `mcp`, `explain`,
+- `check`, `record`, `analyze` (and its `analyse` alias), `kernel`, `init`, `verify-opt`, `explain`,
   `export`, `report`, `report-fp`, `diff`, `merge`, `stream`, `osv`, `diagnose`, `verify`, `prove`,
   `doctor`, `demo`, `selftest`, `rec`, `perf`, `nan-origin`, `env`, `clean`, `completion`, `setup`
   (without `--mlx-air`), and `airlean dev` subcommands other than `hunt` make no network

@@ -16,6 +16,7 @@ import AIRLean.Verdict.Requests
 import AIRLean.Verdict.AirInfo
 import AIRLean.Verdict.Seal
 import AIRLean.Verdict.Trust
+import AIRLean.Verdict.OptGate
 
 namespace AIRLean.Cmd.VerdictCheck
 
@@ -223,6 +224,8 @@ def answer (j : Json) : Except String Json := do
   | .str "build-fail" => pure (BuildFail.answer j)
   | .str "kernel-identity" => pure (KernelIdentity.answer j)
   | .str "trust" => pure (Trust.answer j)
+  | .str "opt_gate" => OptGate.answerGate j
+  | .str "opt_lint" => OptGate.answerLint j
   | .str "tables" => pure (tables (← extraBugs j))
   | .str "echo" => pure (Json.mkObj [("value", get j "value")])
   | .str op => match Select.answer? op j with

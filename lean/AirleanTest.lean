@@ -10,11 +10,12 @@ import Cmd.FloatCheck
 import Cmd.ShadowCheck
 import Cmd.SymbEnum
 import Cmd.Drtest
+import Cmd.NativeSuite
 
-/-! Multicall Lean executable `airlean-test`: dispatches 12 test/reference subcommands (`accesscheck` .. `drtest`) by first argument. -/
+/-! Multicall Lean executable `airlean-test`: dispatches 13 test/reference subcommands (`accesscheck` .. `native-suite`) by first argument. -/
 
 private def expectedCmds : String :=
-  "accesscheck, evaltest, memcheck, recread, intcheck, boundsgen, airparse, grouptest, floatcheck, shadowcheck, symbenum, drtest"
+  "accesscheck, evaltest, memcheck, recread, intcheck, boundsgen, airparse, grouptest, floatcheck, shadowcheck, symbenum, drtest, native-suite"
 
 private def rejectArgs (cmd : String) : IO UInt32 := do
   IO.eprintln s!"airlean-test: {cmd} takes no arguments"
@@ -37,5 +38,6 @@ def main (args : List String) : IO UInt32 := do
   | "shadowcheck" :: _ => rejectArgs "shadowcheck"
   | "symbenum" :: rest => AIRLean.Cmd.SymbEnum.main rest
   | "drtest" :: rest => AIRLean.Cmd.Drtest.main rest
+  | "native-suite" :: rest => AIRLean.Cmd.NativeSuite.main rest
   | cmd :: _ => do IO.eprintln s!"airlean-test: unknown subcommand '{cmd}' (expected one of: {expectedCmds})"; pure 2
   | [] => do IO.eprintln s!"airlean-test: missing subcommand (expected one of: {expectedCmds})"; pure 2

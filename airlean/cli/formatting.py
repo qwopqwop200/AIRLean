@@ -84,11 +84,70 @@ def _tidy_all(x):
 CLIP_LINES, CLIP_CHARS = 6, 600     # of a not-analysed reason (compiler stderr can be long)
 
 
-def clip(text: str) -> str:
-    """The start of `text`: at most CLIP_LINES lines and CLIP_CHARS characters."""
+def _is_bidi_or_tag(cp: int) -> bool:
+    return (
+        cp == 0x061C
+        or 0x200E <= cp <= 0x200F
+        or 0x202A <= cp <= 0x202E
+        or 0x2066 <= cp <= 0x2069
+        or 0xE0000 <= cp <= 0xE007F
+    )
+
+
+def sanitize_inline(text: str) -> str:
+    """Escape ANSI/C0/DEL/C1 control characters, Unicode bidi overrides, and tag characters.
+
+    Plain printable ASCII (0x20..0x7e) and ordinary printable Unicode pass through unchanged.
+    """
+    out: list[str] = []
+    changed = False
+    for ch in text:
+        cp = ord(ch)
+        if cp < 0x20:
+            changed = True
+            if ch == "\r":
+                out.append("\\r")
+            elif ch == "\n":
+                out.append("\\n")
+            elif ch == "\t":
+                out.append("\\t")
+            else:
+                out.append(f"\\x{cp:02x}")
+        elif cp == 0x7F or 0x80 <= cp <= 0x9F:
+            changed = True
+            out.append(f"\\x{cp:02x}")
+        elif _is_bidi_or_tag(cp):
+            changed = True
+            if cp <= 0xFFFF:
+                out.append(f"\\u{cp:04x}")
+            else:
+                out.append(f"\\U{cp:08x}")
+        else:
+            out.append(ch)
+    return "".join(out) if changed else text
+
+
+def sanitize_block(text: str, gutter: str = "  | ") -> str:
+    """Render untrusted multi-line text inside a gutter with every line sanitized."""
+    if not text:
+        return ""
+    norm = text.replace("\r\n", "\n")
+    return "\n".join(f"{gutter}{sanitize_inline(line)}" for line in norm.split("\n"))
+
+
+def _clip_raw(text: str) -> str:
+    """Raw (unsanitized) clip for machine-readable JSON fields."""
     text = text.rstrip()
     out = "\n".join(text.splitlines()[:CLIP_LINES])[:CLIP_CHARS]
     return out if out == text else out + f" [... {len(text) - len(out)} more characters]"
+
+
+def clip(text: str) -> str:
+    """The start of `text`: at most CLIP_LINES lines and CLIP_CHARS characters, sanitized for display."""
+    text = text.rstrip().replace("\r\n", "\n")
+    raw_out = "\n".join(text.split("\n")[:CLIP_LINES])[:CLIP_CHARS]
+    sanitized = "\n".join(sanitize_inline(line) for line in raw_out.split("\n"))
+    return sanitized if raw_out == text else sanitized + f" [... {len(text) - len(raw_out)} more characters]"
 
 
 _MARKDOWN = re.compile(r"([\\`*_\[\]<>|~])")
@@ -150,7 +209,9 @@ def format_finding(f) -> str:
     seq, _ = _finding_launch(f)
     tag = ", ".join(x for x in (f"seq {seq}" if seq is not None else "",
                                 f"id {finding_fingerprint(f)}") if x)
-    return tidy(demangle(f"[{f.tier.upper()}] {f.kind} in {f.kernel}{owner}{loc}{who}: {f.message} [{tag}]"))
+    return sanitize_inline(
+        tidy(demangle(f"[{f.tier.upper()}] {f.kind} in {f.kernel}{owner}{loc}{who}: {f.message} [{tag}]"))
+    )
 
 
 def next_command(f, rec) -> str | None:
@@ -204,15 +265,15 @@ def format_group(g, rec=None) -> list:
     f = g[0]
     out = [format_finding(f)]
     if len(g) > 1:
-        out.append(tidy(f"  {len(g)} findings {_why(f)}: {_places(g)}"))
+        out.append(sanitize_inline(tidy(f"  {len(g)} findings {_why(f)}: {_places(g)}")))
     if known_line(f):
-        out.append(tidy(f"  {known_line(f)}"))
+        out.append(sanitize_inline(tidy(f"  {known_line(f)}")))
     if site := python_site((f.details or {}).get("python")):
-        out.append(tidy(f"  python: {site}"))
+        out.append(sanitize_inline(tidy(f"  python: {site}")))
     if advice(f):
-        out.append(tidy(f"  what to do: {advice(f)}"))
+        out.append(sanitize_inline(tidy(f"  what to do: {advice(f)}")))
     if nxt := next_command(f, rec):
-        out.append(f"  next: {nxt}")
+        out.append(sanitize_inline(f"  next: {nxt}"))
     return out
 
 
@@ -439,7 +500,7 @@ def findings_document(res, env: dict, code: int, run: dict | None = None) -> dic
                               **({"cwe": output.KIND_CWE[f.kind][0],
                                   "security_severity": output.KIND_CWE[f.kind][1]}
                                  if f.kind in output.KIND_CWE else {})) for f in res.findings],
-            "not_analysed": [{"kernel": k, "reason": clip(why)} for k, why in sorted(set(res.not_analysed))]})
+            "not_analysed": [{"kernel": k, "reason": _clip_raw(why)} for k, why in sorted(set(res.not_analysed))]})
 
 
 

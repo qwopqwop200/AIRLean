@@ -28,14 +28,119 @@ pytestmark = pytest.mark.lean
 
 # --------------------------------------------------------------------------- P0-9: StatementsAudit & --no-wildcard
 
+ALLOWED_HYP_CATEGORIES = frozenset({
+    "certificate-check",
+    "decider-output",
+    "input-contract",
+    "environment",
+})
+FORBIDDEN_HYP_CATEGORIES = frozenset({
+    "forbidden-checker-internal",
+    "forbidden-restated-conclusion",
+})
+
+
+def _norm_ws(s: str) -> str:
+    return " ".join(s.split())
+
+
+def audit_statement_contracts(doc: dict, stmts: dict[str, dict]) -> list[str]:
+    """Cross-check `docs/audit/statements.toml` against `STATEMENT_CONTRACT_JSON` emitted by
+    `lean/StatementsAudit.lean`. Returns a list of violations (empty = clean)."""
+    errs: list[str] = []
+    policy = doc.get("policy") or {}
+    checker_internal = set(policy.get("checker_internal_heads") or [])
+    seen: set[str] = set()
+
+    for thm in doc.get("theorem") or []:
+        name = thm["name"]
+        if name in seen:
+            errs.append(f"{name}: listed twice in statements.toml")
+            continue
+        seen.add(name)
+
+        stmt = stmts.get(name)
+        if stmt is None or stmt.get("missing"):
+            errs.append(f"{name}: missing from Lean StatementsAudit output")
+            continue
+
+        actual_hyps = [b for b in stmt.get("binders", []) if b.get("prop")]
+        listed_hyps = thm.get("hypothesis") or []
+        actual_names = [b["name"] for b in actual_hyps]
+        listed_names = [h["name"] for h in listed_hyps]
+        if listed_names != actual_names:
+            errs.append(
+                f"{name}: Prop hypotheses differ from Lean: "
+                f"Lean has {actual_names}, statements.toml lists {listed_names}"
+            )
+            continue
+
+        conclusion = _norm_ws(stmt.get("conclusion", ""))
+        conjuncts = [_norm_ws(c) for c in stmt.get("conjuncts", [])]
+
+        for h, b in zip(listed_hyps, actual_hyps, strict=True):
+            hname = h["name"]
+            cat = h.get("category", "")
+            if cat in FORBIDDEN_HYP_CATEGORIES:
+                errs.append(f"{name}: hypothesis {hname}: forbidden category {cat!r}")
+            elif cat not in ALLOWED_HYP_CATEGORIES:
+                errs.append(f"{name}: hypothesis {hname}: unknown category {cat!r}")
+            if not str(h.get("source", "")).strip():
+                errs.append(f"{name}: hypothesis {hname}: empty source")
+
+            actual_ty = _norm_ws(b["type"])
+            listed_ty = _norm_ws(h.get("type", ""))
+            if actual_ty != listed_ty:
+                errs.append(
+                    f"{name}: hypothesis {hname}: type differs from Lean: "
+                    f"Lean has `{actual_ty}`, statements.toml has `{listed_ty}`"
+                )
+            if cat == "certificate-check" and not b.get("bool_check", False):
+                errs.append(
+                    f"{name}: hypothesis {hname}: category 'certificate-check' requires a Boolean check `... = Bool.true`"
+                )
+            passthrough = bool(h.get("passthrough", False))
+            if actual_ty == conclusion:
+                errs.append(f"{name}: hypothesis {hname}: restates the full conclusion")
+            elif len(conjuncts) > 1 and actual_ty in conjuncts and not passthrough:
+                errs.append(
+                    f"{name}: hypothesis {hname}: equals a conjunct of the conclusion without `passthrough = true`"
+                )
+            elif passthrough and not (len(conjuncts) > 1 and actual_ty in conjuncts):
+                errs.append(
+                    f"{name}: hypothesis {hname}: marked `passthrough = true` but is not a conjunct of a multi-conjunct conclusion"
+                )
+            head = b.get("head")
+            if head is not None and head in checker_internal:
+                errs.append(
+                    f"{name}: hypothesis {hname}: headed by checker-internal constant `{head}` (policy.checker_internal_heads)"
+                )
+    return errs
+
 
 def test_statements_audit_passes_and_matches_toml():
-    """`cd lean && lake env lean StatementsAudit.lean` verifies all headline theorems and `Cmd.*`
-    constants, and stays in sync with `docs/audit/statements.toml`."""
+    """`cd lean && lake env lean StatementsAudit.lean` verifies all headline theorems, 6 codegen-hook
+    extensions, `Cmd.*` constants, and exact per-theorem `Prop` hypothesis contracts in
+    `docs/audit/statements.toml`."""
     toml_path = REPO / "docs" / "audit" / "statements.toml"
     lean_path = REPO / "lean" / "StatementsAudit.lean"
+    axiom_path = REPO / "lean" / "AxiomAudit.lean"
     assert toml_path.is_file(), f"missing {toml_path}"
     assert lean_path.is_file(), f"missing {lean_path}"
+    assert axiom_path.is_file(), f"missing {axiom_path}"
+
+    # Verify both AxiomAudit.lean and StatementsAudit.lean inspect all 6 codegen-hook extensions.
+    for path in (axiom_path, lean_path):
+        src = path.read_text(encoding="utf-8")
+        for ext in (
+            "Lean.exportAttr.ext",
+            "Lean.regularInitAttr.ext",
+            "Lean.builtinInitAttr.ext",
+            "Lean.Compiler.LCNF.passManagerExt",
+            "Lean.Compiler.LCNF.Simp.ConstantFold.folderExt",
+            "Lean.Compiler.LCNF.postponedCompileDeclsExt",
+        ):
+            assert ext in src, f"{path.name} missing codegen-hook audit for {ext}"
 
     doc = tomllib.loads(toml_path.read_text(encoding="utf-8"))
     toml_theorems = [t["name"] for t in doc["theorem"]]
@@ -78,6 +183,106 @@ def test_statements_audit_passes_and_matches_toml():
     assert int(m.group(2)) > 0
     assert int(m.group(3)) > 0
     assert int(m.group(4)) > 0
+
+    policy_line = next(
+        (ln[len("STATEMENT_POLICY_JSON: "):] for ln in r.stdout.splitlines() if ln.startswith("STATEMENT_POLICY_JSON: ")),
+        None,
+    )
+    assert policy_line is not None, "missing STATEMENT_POLICY_JSON line in StatementsAudit output"
+    lean_policy = json.loads(policy_line)
+    toml_heads = doc.get("policy", {}).get("checker_internal_heads", [])
+    assert toml_heads, "policy.checker_internal_heads must be non-empty in statements.toml"
+    assert sorted(toml_heads) == sorted(lean_policy["checker_internal_heads"]), (
+        f"checker_internal_heads drift: toml={toml_heads} vs lean={lean_policy['checker_internal_heads']}"
+    )
+
+    stmts: dict[str, dict] = {}
+    for ln in r.stdout.splitlines():
+        if ln.startswith("STATEMENT_CONTRACT_JSON: "):
+            obj = json.loads(ln[len("STATEMENT_CONTRACT_JSON: "):])
+            stmts[obj["name"]] = obj
+    assert len(stmts) == len(lean_theorems), (
+        f"expected {len(lean_theorems)} STATEMENT_CONTRACT_JSON lines, got {len(stmts)}"
+    )
+
+    errs = audit_statement_contracts(doc, stmts)
+    assert errs == [], "Statement contract violations:\n" + "\n".join(errs[:25])
+
+
+def test_statement_contract_auditor_rejects_violations():
+    """Unit-test `audit_statement_contracts` against every contract violation class."""
+    base_stmt = {
+        "name": "AIRLean.Demo.thm",
+        "binders": [
+            {"name": "x", "binder": "explicit", "prop": False, "bool_check": False, "head": "Nat", "type": "Nat"},
+            {"name": "hpre", "binder": "explicit", "prop": True, "bool_check": False, "head": "AIRLean.Demo.Pre", "type": "AIRLean.Demo.Pre  x"},
+            {"name": "hok", "binder": "explicit", "prop": True, "bool_check": True, "head": "Eq", "type": "AIRLean.Demo.ok x = Bool.true"},
+        ],
+        "conclusion": "AIRLean.Demo.Safe x ∧ AIRLean.Demo.Done x",
+        "conjuncts": ["AIRLean.Demo.Safe x", "AIRLean.Demo.Done x"],
+    }
+    base_doc = {
+        "policy": {"checker_internal_heads": ["AIRLean.Demo.Safe"]},
+        "theorem": [
+            {
+                "name": "AIRLean.Demo.thm",
+                "hypothesis": [
+                    {"name": "hpre", "category": "input-contract", "source": "caller", "type": "AIRLean.Demo.Pre x"},
+                    {"name": "hok", "category": "certificate-check", "source": "cert", "type": "AIRLean.Demo.ok x = Bool.true"},
+                ],
+            }
+        ],
+    }
+
+    # 1. Exact match (whitespace-insensitive) passes.
+    assert audit_statement_contracts(base_doc, {"AIRLean.Demo.thm": base_stmt}) == []
+
+    # 2. Type drift rejected.
+    bad_type = json.loads(json.dumps(base_doc))
+    bad_type["theorem"][0]["hypothesis"][0]["type"] = "AIRLean.Demo.Pre y"
+    assert any("type differs" in e for e in audit_statement_contracts(bad_type, {"AIRLean.Demo.thm": base_stmt}))
+
+    # 3. Missing or reordered hypothesis rejected.
+    bad_order = json.loads(json.dumps(base_doc))
+    bad_order["theorem"][0]["hypothesis"].reverse()
+    assert any("Prop hypotheses differ" in e for e in audit_statement_contracts(bad_order, {"AIRLean.Demo.thm": base_stmt}))
+
+    # 4. Forbidden & unknown categories rejected.
+    for cat, needle in [("forbidden-checker-internal", "forbidden category"), ("trusted", "unknown category")]:
+        bad_cat = json.loads(json.dumps(base_doc))
+        bad_cat["theorem"][0]["hypothesis"][0]["category"] = cat
+        assert any(needle in e for e in audit_statement_contracts(bad_cat, {"AIRLean.Demo.thm": base_stmt}))
+
+    # 5. Non-boolean certificate-check rejected.
+    non_bool_stmt = json.loads(json.dumps(base_stmt))
+    non_bool_stmt["binders"][2]["bool_check"] = False
+    assert any("Boolean check" in e for e in audit_statement_contracts(base_doc, {"AIRLean.Demo.thm": non_bool_stmt}))
+
+    # 6. Restated full conclusion rejected.
+    restate_stmt = json.loads(json.dumps(base_stmt))
+    restate_stmt["binders"][1]["type"] = base_stmt["conclusion"]
+    restate_doc = json.loads(json.dumps(base_doc))
+    restate_doc["theorem"][0]["hypothesis"][0]["type"] = base_stmt["conclusion"]
+    assert any("restates the full conclusion" in e for e in audit_statement_contracts(restate_doc, {"AIRLean.Demo.thm": restate_stmt}))
+
+    # 7. Single-conjunct passthrough requires explicit `passthrough = true`, and false `passthrough` fails.
+    conj_stmt = json.loads(json.dumps(base_stmt))
+    conj_stmt["binders"][1]["type"] = "AIRLean.Demo.Done x"
+    conj_stmt["binders"][1]["head"] = "AIRLean.Demo.Done"
+    conj_doc = json.loads(json.dumps(base_doc))
+    conj_doc["theorem"][0]["hypothesis"][0]["type"] = "AIRLean.Demo.Done x"
+    assert any("passthrough" in e for e in audit_statement_contracts(conj_doc, {"AIRLean.Demo.thm": conj_stmt}))
+    conj_doc["theorem"][0]["hypothesis"][0]["passthrough"] = True
+    assert audit_statement_contracts(conj_doc, {"AIRLean.Demo.thm": conj_stmt}) == []
+
+    false_pt = json.loads(json.dumps(base_doc))
+    false_pt["theorem"][0]["hypothesis"][0]["passthrough"] = True
+    assert any("not a conjunct" in e for e in audit_statement_contracts(false_pt, {"AIRLean.Demo.thm": base_stmt}))
+
+    # 8. Checker-internal head rejected regardless of listed category.
+    bad_head = json.loads(json.dumps(base_stmt))
+    bad_head["binders"][1]["head"] = "AIRLean.Demo.Safe"
+    assert any("checker-internal" in e for e in audit_statement_contracts(base_doc, {"AIRLean.Demo.thm": bad_head}))
 
 
 def test_arch_lint_no_wildcard_passes_and_catches_wildcard_mutant(tmp_path: Path):
