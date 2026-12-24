@@ -22,6 +22,9 @@ a section of their own on the terminal. Nothing here runs unless asked for: `air
                    dynamic threadgroup memory and threads_per_threadgroup.
   perf-simd-util   exact SIMD lane utilization when threads_per_threadgroup is not a multiple of
                    MTLComputePipelineState.threadExecutionWidth (active, total, and idle lanes).
+  perf-redundant-barrier
+                   advisory threadgroup barrier site whose adjacent intervals were checked for
+                   race-free merging (`AIRLean.Prove.RedundantBarrier`); strictly non-tiered.
 The facts come from the Lean finder's access-set run of every threadgroup (the race checker's,
 hazard.access.run_access), which with `simd` also groups lane accesses and counts them per IR
 line (lean/AIRLean/Sem/PerfFacts.lean), at most FACT_MAX_LAUNCHES launches per recording. Lean
@@ -36,6 +39,7 @@ import json
 import statistics
 import sys
 import threading
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -51,7 +55,9 @@ _WORKER_LOCAL = threading.local()
 
 @dataclass
 class PerfNote:
-    kind: str                   # perf-time, perf-dead-write, perf-noop-write, perf-access, perf-occupancy, perf-simd-util
+    # perf-time, perf-dead-write, perf-noop-write, perf-access,
+    # perf-occupancy, perf-simd-util, perf-redundant-barrier
+    kind: str
     kernel: str
     quantity: dict              # what was measured or counted, with units in the key names
     method: str                 # how
@@ -549,6 +555,13 @@ def section(notes: list, skipped: list) -> list:
             f"({q['utilization']:.1%}, {q['wasted_lanes']} idle lanes across {q['simd_groups']} "
             f"SIMD group(s) of width {q['thread_execution_width']}; {n.coverage})"
         )
+    for n in [n for n in notes if n.kind == "perf-redundant-barrier"][:15]:
+        q = n.quantity
+        status = "proved" if q.get("proved") else "candidate"
+        src = n.extra.get("src")
+        where = f"AIR line {q.get('line', 0)}" + (f" ({src})" if src else "")
+        cov = f" ({n.coverage})" if n.coverage else ""
+        out.append(f"  redundant barrier: {_who(n)} at {where} [{status}]{cov}")
     times = [n for n in notes if n.kind == "perf-time"]
     if times:
         total = sum(n.quantity["total_s"] for n in times) or 1.0
@@ -710,6 +723,64 @@ def occupancy(ds: list[Dispatch], *, fallback_stats: dict | None = None) -> list
             },
         ))
 
+    return notes
+
+
+# --------------------------------------------------------------------------- redundant barriers (advisory)
+
+
+def redundant_barrier_notes(kernel: str, sites: Sequence[dict]) -> list[dict]:
+    """Build strictly non-tiered `perf-redundant-barrier` advisory notes for `kernel`.
+
+    Each entry in `sites` describes a threadgroup barrier site analysed by
+    `AIRLean.Prove.RedundantBarrier` (e.g. `{"line": 42, "proved": True, "threads": 32}`).
+    Emitted dicts follow `PerfNote`'s exact note schema (`kind`, `kernel`, `quantity`, `method`,
+    and optional `seq`/`pid`/`coverage`/`extra`), never carry a `"tier"` field, are never added
+    to correctness findings, and never affect exit codes.
+    """
+    notes: list[dict] = []
+    for site in sites:
+        if not isinstance(site, dict):
+            continue
+        proved = bool(site.get("proved", False))
+        line_raw = site.get("line")
+        line = int(line_raw) if isinstance(line_raw, int) and not isinstance(line_raw, bool) else 0
+        quantity: dict = {"line": line, "proved": proved}
+        for key in ("pc", "threads", "interval", "obligations"):
+            val = site.get(key)
+            if isinstance(val, int) and not isinstance(val, bool):
+                quantity[key] = val
+        seq_raw = site.get("seq")
+        seq = seq_raw if isinstance(seq_raw, int) and not isinstance(seq_raw, bool) else None
+        pid_raw = site.get("pid", 0)
+        pid = pid_raw if isinstance(pid_raw, int) and not isinstance(pid_raw, bool) else 0
+        coverage = str(site.get("coverage") or "")
+        extra: dict = {}
+        if site.get("src"):
+            extra["src"] = str(site["src"])
+        if site.get("reason"):
+            extra["reason"] = str(site["reason"])
+        method = str(
+            site.get("method")
+            or (
+                "formally proved race-free merged barrier intervals "
+                "(AIRLean.Prove.RedundantBarrier)"
+                if proved
+                else "redundant-barrier interval analysis (unproved candidate; "
+                "AIRLean.Prove.RedundantBarrier)"
+            )
+        )
+        note = PerfNote(
+            kind="perf-redundant-barrier",
+            kernel=str(kernel),
+            quantity=quantity,
+            method=method,
+            seq=seq,
+            pid=pid,
+            coverage=coverage,
+            extra=extra,
+        )
+        notes.append(note.to_dict())
     return notes
 
 

@@ -138,15 +138,18 @@ import AIRLean.Prove.ExecSemOps
 import AIRLean.Prove.FloatBV
 import AIRLean.Prove.FloatBVSem
 import AIRLean.Prove.FloatBounds
+import AIRLean.Prove.Fold
 import AIRLean.Prove.Goal
 import AIRLean.Prove.GroupLink
 import AIRLean.Prove.GroupSem
 import AIRLean.Prove.Groups
+import AIRLean.Prove.IdealReal
 import AIRLean.Prove.IntObl
 import AIRLean.Prove.Launch
 import AIRLean.Prove.PackedDecode
 import AIRLean.Prove.PrivSem
 import AIRLean.Prove.Prune
+import AIRLean.Prove.RedundantBarrier
 import AIRLean.Prove.Rewrite
 import AIRLean.Prove.Run
 import AIRLean.Prove.RunSem
@@ -162,6 +165,7 @@ import AIRLean.Prove.Sound
 import AIRLean.Prove.SoundAux
 import AIRLean.Prove.SoundExtra
 import AIRLean.Prove.Spec
+import AIRLean.Prove.TensorBridge
 import AIRLean.Prove.UnitLifting
 
 -- Rec

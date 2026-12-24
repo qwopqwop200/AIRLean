@@ -1261,3 +1261,29 @@ end AxiomAudit
   AIRLean.Sem.AffineRun.AffineTraceRun.expand_size
   AIRLean.Sem.AffineRun.expandTrace_pushEvent
   AIRLean.Sem.AffineRun.expandTrace_compressTrace
+  AIRLean.Prove.TensorBridge.resolveCoopCoord_nax_unverified_err
+  AIRLean.Prove.TensorBridge.resolveCoopCoord_apple9_injective
+  AIRLean.Prove.TensorBridge.resolveCoopCoord_nax_injective
+  AIRLean.Prove.TensorBridge.scaleReplicaObls_same_dag
+  AIRLean.Prove.TensorBridge.scaleReplicaObls_sound
+  AIRLean.Prove.TensorBridge.tileLayout_elemOff_lt_span
+  AIRLean.Prove.IntRedOp.eval_comm
+  AIRLean.Prove.IntRedOp.eval_assoc
+  AIRLean.Prove.IntRedOp.eval_ident_left
+  AIRLean.Prove.IntRedOp.eval_ident_right
+  AIRLean.Prove.foldBV_append
+  AIRLean.Prove.foldBV_perm
+  AIRLean.Prove.foldBV_chunks
+  AIRLean.Prove.evalIntFold_val
+  AIRLean.Prove.evalIntFold_split_eq
+  AIRLean.Prove.evalIntFold_perm_eq
+  AIRLean.Prove.evalIntFold_chunks_eq
+  AIRLean.Prove.OutputFamily.disjoint_sound
+  AIRLean.Prove.RealPoly.eval_ofExpr
+  AIRLean.Prove.idealRealEquivB_sound
+  AIRLean.Prove.idealReal_never_bitExact
+  AIRLean.Prove.RedundantBarrier.pairDisjointB_sound
+  AIRLean.Prove.RedundantBarrier.barrierRedundantB_sound
+  AIRLean.Prove.RedundantBarrier.barrierRedundant_preserves_epoch_raceFree
+  AIRLean.Prove.RedundantBarrier.barrierRedundant_preserves_epoch_final_unique
+  AIRLean.Prove.RedundantBarrier.barrierRedundant_preserves_phases_raceFree
