@@ -14,7 +14,7 @@ import pytest
 from air_ref import air_file
 from air_ref.parse import parse_module
 
-from airlean.air.compile import compile_metal, std_supported
+from airlean.air.compile import compile_metal
 from airlean.dispatch import DEFINITE, BufferBinding, Dispatch
 from airlean.lean import stageb as leanstageb
 
@@ -247,19 +247,29 @@ kernel void mixed_size_atomic_ok(device uint* buf [[buffer(0)]],
 }
 """
 
-SCOPED_ATOMIC_METAL = """#include <metal_stdlib>
+PARTIAL_OVERLAP_ATOMIC_METAL = """#include <metal_stdlib>
 using namespace metal;
 
-kernel void narrow_scope_cross_tg_bug(device _atomic<uint, thread_scope_threadgroup>* buf [[buffer(0)]],
-                                      uint lid [[thread_position_in_threadgroup]]) {
+kernel void partial_overlap_atomic_bug(device uchar* buf [[buffer(0)]],
+                                       uint tg [[threadgroup_position_in_grid]],
+                                       uint lid [[thread_position_in_threadgroup]]) {
     if (lid != 0) return;
-    atomic_fetch_add_explicit(buf, 1u, memory_order_relaxed);
+    if (tg == 0) {
+        atomic_max_explicit((device atomic_ulong*)buf, 1ul, memory_order_relaxed);
+    } else {
+        atomic_fetch_add_explicit((device atomic_uint*)(buf + 4), 1u, memory_order_relaxed);
+    }
 }
 
-kernel void narrow_scope_cross_tg_ok(device _atomic<uint, thread_scope_device>* buf [[buffer(0)]],
-                                     uint lid [[thread_position_in_threadgroup]]) {
+kernel void partial_overlap_atomic_ok(device uchar* buf [[buffer(0)]],
+                                      uint tg [[threadgroup_position_in_grid]],
+                                      uint lid [[thread_position_in_threadgroup]]) {
     if (lid != 0) return;
-    atomic_fetch_add_explicit(buf, 1u, memory_order_relaxed);
+    if (tg == 0) {
+        atomic_max_explicit((device atomic_ulong*)buf, 1ul, memory_order_relaxed);
+    } else {
+        atomic_fetch_add_explicit((device atomic_uint*)(buf + 8), 1u, memory_order_relaxed);
+    }
 }
 """
 
@@ -289,22 +299,14 @@ def test_mixed_size_atomic_metal_pair(tmp_path: Path):
 
 
 @pytest.mark.toolchain
-def test_narrow_scope_cross_tg_metal_pair(tmp_path: Path):
-    """Pair 2 (compiled Metal): cross-TG relaxed atomic with thread_scope_threadgroup ->
-    DEFINITE race; thread_scope_device -> clean."""
-    from airlean.air.compile import CompileError
-    if not std_supported("metal4.0"):
-        pytest.skip("metal4.0 toolchain required for scoped _atomic<T, thread_scope_*>")
-    src = tmp_path / "scoped_atomic.metal"
-    src.write_text(SCOPED_ATOMIC_METAL)
-    try:
-        ll = str(compile_metal(src, std="metal4.0"))
-    except CompileError as exc:
-        if "template argument for template type parameter" in str(exc):
-            pytest.skip("Metal toolchain does not support two-parameter _atomic<T, scope>")
-        raise
+def test_partial_overlap_atomic_metal_pair(tmp_path: Path):
+    """Pair 2 (compiled Metal): cross-TG aligned 64-bit atomic at [0, 8) vs 32-bit atomic at
+    [4, 8) (partial overlap) -> DEFINITE race; disjoint [0, 8) vs [8, 12) -> clean."""
+    src = tmp_path / "partial_overlap_atomic.metal"
+    src.write_text(PARTIAL_OVERLAP_ATOMIC_METAL)
+    ll = str(compile_metal(src))
 
-    for k in ("narrow_scope_cross_tg_bug", "narrow_scope_cross_tg_ok"):
+    for k in ("partial_overlap_atomic_bug", "partial_overlap_atomic_ok"):
         d = Dispatch(
             kernel=k,
             dispatch_kind="threadgroups",
