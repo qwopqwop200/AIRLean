@@ -65,6 +65,7 @@ import AIRLean.Hazard.HeapAlias
 import AIRLean.Hazard.Ivs
 
 -- IR
+import AIRLean.IR.Bitcode
 import AIRLean.IR.CFG
 import AIRLean.IR.DataDep
 import AIRLean.IR.Devirt
@@ -73,6 +74,7 @@ import AIRLean.IR.Dump
 import AIRLean.IR.FromJson
 import AIRLean.IR.Kernel
 import AIRLean.IR.Lex
+import AIRLean.IR.Metallib
 import AIRLean.IR.Parse
 import AIRLean.IR.ParseJson
 import AIRLean.IR.ParseProof
@@ -145,6 +147,7 @@ import AIRLean.Prove.FloatBVSem
 import AIRLean.Prove.FloatBounds
 import AIRLean.Prove.Fold
 import AIRLean.Prove.FoldExt
+import AIRLean.Prove.FpCert
 import AIRLean.Prove.Goal
 import AIRLean.Prove.GroupLink
 import AIRLean.Prove.GroupSem
@@ -159,6 +162,8 @@ import AIRLean.Prove.PrivSem
 import AIRLean.Prove.Prune
 import AIRLean.Prove.RealBridge
 import AIRLean.Prove.RedundantBarrier
+import AIRLean.Prove.RelSim
+import AIRLean.Prove.RelSimCheck
 import AIRLean.Prove.Rewrite
 import AIRLean.Prove.Roundoff
 import AIRLean.Prove.RoundoffBridge
@@ -180,6 +185,8 @@ import AIRLean.Prove.Spec
 import AIRLean.Prove.SweepDisjoint
 import AIRLean.Prove.TensorBridge
 import AIRLean.Prove.UnitLifting
+import AIRLean.Prove.UniversalSafety
+import AIRLean.Prove.VerifiedRewrites
 
 -- Rec
 import AIRLean.Rec.Api
@@ -308,6 +315,7 @@ import AIRLean.Verdict.Assumptions
 import AIRLean.Verdict.BarrierLint
 import AIRLean.Verdict.BuildFail
 import AIRLean.Verdict.Corollaries
+import AIRLean.Verdict.DiffCheck
 import AIRLean.Verdict.Diffexec
 import AIRLean.Verdict.FeatureCheck
 import AIRLean.Verdict.Fixups
@@ -325,6 +333,7 @@ import AIRLean.Verdict.PrecisionLint
 import AIRLean.Verdict.ProfileMonotone
 import AIRLean.Verdict.Py
 import AIRLean.Verdict.Replays
+import AIRLean.Verdict.ReportLint
 import AIRLean.Verdict.Requests
 import AIRLean.Verdict.RuleIds
 import AIRLean.Verdict.Seal

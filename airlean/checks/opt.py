@@ -20,13 +20,17 @@ verdict and exit code (0 = accept, 1 = reject, 3 = unverified).
 """
 from __future__ import annotations
 
+import hashlib
 import math
+import os
 import tempfile
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
+from airlean.cli.formatting import sanitize_block, sanitize_inline
 from airlean.dispatch import CONFIRMED, DEFINITE, SUSPECT, BufferBinding, Dispatch
 from airlean.errors import UsageError
 from airlean.lean import verdict as lean_verdict
@@ -117,6 +121,12 @@ class OptVerifyResult:
     equiv: dict[str, Any] | None = None
     generated_spec: str | None = None
     decider: str = "verdictcheck:opt_gate"
+    tainted: bool = False
+    disclosed_gaps: list[str] = field(default_factory=list)
+    assumptions: list[str] = field(default_factory=list)
+    assurance_badge: str = "[FAIL]"
+    provenance: dict[str, Any] = field(default_factory=dict)
+    error_bound: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -125,6 +135,10 @@ class OptVerifyResult:
             "verdict": self.verdict,
             "accepted": self.accepted,
             "exit_code": self.exit_code,
+            "assurance_badge": self.assurance_badge,
+            "tainted": self.tainted,
+            "disclosed_gaps": list(self.disclosed_gaps),
+            "assumptions": list(self.assumptions),
             "reasons": list(self.reasons),
             "feedback": list(self.feedback),
             "kernel": self.kernel,
@@ -136,9 +150,19 @@ class OptVerifyResult:
             "safety_findings": self.safety_findings,
             "diff_mismatch": self.diff_mismatch,
             "equiv": self.equiv,
+            "error_bound": self.error_bound,
             "generated_spec": self.generated_spec,
+            "provenance": self.provenance,
             "decider": self.decider,
         }
+
+
+def _sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _sha256_file(path: Path) -> str:
+    return _sha256_bytes(path.read_bytes())
 
 
 def _norm_dims(v: int | str | Sequence[int]) -> tuple[int, int, int]:
@@ -473,10 +497,98 @@ def _compare_outputs(specs: list[BufferSpec], base_mem: dict[int, bytes], cand_m
     return None
 
 
+class _FloatBoundTracker:
+    """Tracks tightest observed exact rational float error across concrete differential runs."""
+
+    def __init__(self) -> None:
+        self.max_abs: Fraction = Fraction(0)
+        self.max_rel: Fraction | None = None
+        self.non_finite_mismatch: bool = False
+        self.worst_case: str | None = None
+        self.worst_buffer: str | None = None
+        self.worst_index: int | None = None
+        self.elements_compared: int = 0
+
+    def update(
+        self,
+        specs: list[BufferSpec],
+        base_mem: dict[int, bytes],
+        cand_mem: dict[int, bytes],
+        *,
+        uncompared: set[str],
+        case_name: str,
+    ) -> None:
+        for spec in specs:
+            if spec.read_only or spec.name in uncompared:
+                continue
+            if spec.dtype not in ("float32", "float16", "bfloat16"):
+                continue
+            b0 = base_mem.get(spec.slot, b"")
+            b1 = cand_mem.get(spec.slot, b"")
+            a0 = _decode_array(b0, spec.dtype)
+            a1 = _decode_array(b1, spec.dtype)
+            n = min(len(a0), len(a1))
+            for idx in range(n):
+                v0 = float(a0[idx])
+                v1 = float(a1[idx])
+                self.elements_compared += 1
+                if not (math.isfinite(v0) and math.isfinite(v1)):
+                    if not (math.isnan(v0) and math.isnan(v1)) and v0 != v1:
+                        self.non_finite_mismatch = True
+                        if self.worst_case is None:
+                            self.worst_case = case_name
+                            self.worst_buffer = spec.name
+                            self.worst_index = idx
+                    continue
+                f0 = Fraction(v0)
+                f1 = Fraction(v1)
+                abs_err = abs(f1 - f0)
+                if abs_err > self.max_abs or (self.worst_case is None and abs_err == 0):
+                    if abs_err > self.max_abs or self.worst_case is None:
+                        self.max_abs = abs_err
+                        self.worst_case = case_name
+                        self.worst_buffer = spec.name
+                        self.worst_index = idx
+                if f0 != 0:
+                    rel_err = abs_err / abs(f0)
+                    if self.max_rel is None or rel_err > self.max_rel:
+                        self.max_rel = rel_err
+                elif abs_err == 0 and self.max_rel is None:
+                    self.max_rel = Fraction(0)
+
+    def to_dict(self) -> dict[str, Any] | None:
+        if self.elements_compared == 0 and not self.non_finite_mismatch:
+            return None
+        return {
+            "bound": float(self.max_abs),
+            "max_abs": float(self.max_abs),
+            "max_rel": float(self.max_rel) if self.max_rel is not None else None,
+            "bound_exact": f"{self.max_abs.numerator}/{self.max_abs.denominator}",
+            "max_rel_exact": (
+                f"{self.max_rel.numerator}/{self.max_rel.denominator}"
+                if self.max_rel is not None
+                else None
+            ),
+            "non_finite_mismatch": self.non_finite_mismatch,
+            "worst_case": self.worst_case,
+            "worst_buffer": self.worst_buffer,
+            "worst_index": self.worst_index,
+            "samples_compared": self.elements_compared,
+            "proved": False,
+            "note": (
+                "diagnostic observed error bound across concrete inputs only; "
+                "unproved until formally re-checked under this declared bound"
+            ),
+        }
+
+
 def generate_equiv_spec(kernel: str, grid: tuple[int, int, int], tg: tuple[int, int, int],
                         specs: list[BufferSpec], *,
                         tgmem: dict[str, int] | None = None,
-                        allow_noop: bool = False) -> str:
+                        allow_noop: bool = False,
+                        equiv_tier: str = "bit-exact",
+                        atol: float | None = None,
+                        rtol: float | None = None) -> str:
     """Auto-generate a valid `proveCheck --equiv` specification from kernel launch + buffer specs."""
     lines = [
         f"kernel {kernel}",
@@ -498,12 +610,21 @@ def generate_equiv_spec(kernel: str, grid: tuple[int, int, int], tg: tuple[int, 
                     lines.append(f"require {b.name}[{i}] == {b.fill}")
     if allow_noop:
         lines.append("allow_noop")
+    if equiv_tier == "bounded-error":
+        a_val = 1e-4 if atol is None else float(atol)
+        r_val = 1e-3 if rtol is None else float(rtol)
+        lines.append(f"# equiv-tier bounded-error atol={a_val!r} rtol={r_val!r}")
     return "\n".join(lines) + "\n"
 
 
 def _build_feedback(res: OptVerifyResult) -> list[str]:
     """Produce concise, actionable repair feedback lines for an AI optimizer."""
     fb: list[str] = []
+    if "spec_digest_mismatch" in res.reasons:
+        got = (res.provenance or {}).get("spec_sha256")
+        want = (res.provenance or {}).get("expected_spec_sha256")
+        fb.append(f"Specification SHA-256 mismatch: expected {want}, got {got}")
+        return fb
     if res.compile_error:
         fb.append(f"Compilation failed: {res.compile_error[:400]}")
         return fb
@@ -536,6 +657,12 @@ def _build_feedback(res: OptVerifyResult) -> list[str]:
         fb.append(
             f"Precision risk at {p0.get('function')}:{p0.get('line')} ({p0.get('rule')}): {p0.get('detail')}"
         )
+    if res.error_bound is not None:
+        eb = res.error_bound
+        fb.append(
+            f"Diagnostic float error bound (unproved): max_abs={eb['max_abs']} "
+            f"(exact={eb['bound_exact']}), max_rel={eb['max_rel']}"
+        )
     if not fb and res.accepted:
         fb.append(f"ACCEPTED: candidate passed safety checks and Lean {res.equiv_tier} equivalence proof.")
     return fb
@@ -551,6 +678,7 @@ def verify_opt(
     buffers: Sequence[str] | dict[str, str],
     kernel2: str | None = None,
     spec: str | Path | None = None,
+    spec_sha256: str | None = None,
     mode: str = "strict",
     equiv_tier: str = "bit-exact",
     extra_shapes: Sequence[tuple[int | str | Sequence[int], int | str | Sequence[int]]] = (),
@@ -571,18 +699,25 @@ def verify_opt(
     skip_prove: bool = False,
     atol: float = 1e-4,
     rtol: float = 1e-3,
+    report_bound: bool = False,
 ) -> OptVerifyResult:
     """Verify an optimized candidate kernel against a baseline kernel and return Lean's verdict."""
     if mode not in ("strict", "fast"):
         raise UsageError(f"invalid mode {mode!r}: expected 'strict' or 'fast'")
-    if equiv_tier not in ("bit-exact", "ideal-real"):
-        raise UsageError(f"invalid equiv_tier {equiv_tier!r}: expected 'bit-exact' or 'ideal-real'")
+    if equiv_tier not in ("bit-exact", "ideal-real", "bounded-error"):
+        raise UsageError(
+            f"invalid equiv_tier {equiv_tier!r}: expected 'bit-exact', 'ideal-real', or 'bounded-error'"
+        )
 
     g0 = _norm_dims(grid)
     tg0 = _norm_dims(threadgroup)
     raw_bufs = _parse_buf_entries(buffers)
+    norm_extra_shapes = [(_norm_dims(eg), _norm_dims(etg)) for eg, etg in extra_shapes]
     uncompared_set = set(uncompared)
     k2 = kernel2 or kernel
+
+    pinned_raw = spec_sha256 if spec_sha256 is not None else os.environ.get("AIRLEAN_OPT_SPEC_SHA256")
+    pinned_spec_sha = pinned_raw.strip().lower() if pinned_raw and pinned_raw.strip() else None
 
     from airlean.checks.prove import _parse_defines, _parse_fcs
     from airlean.checks.prove import prove as run_prove
@@ -590,6 +725,40 @@ def verify_opt(
     defs1 = _parse_defines(defines)
     defs2 = _parse_defines(defines2 if defines2 is not None else defines)
     parsed_fcs, _ = _parse_fcs(fcs)
+
+    def _make_provenance(
+        *,
+        baseline_sha256: str | None = None,
+        candidate_sha256: str | None = None,
+        baseline_air_sha256: str | None = None,
+        candidate_air_sha256: str | None = None,
+        effective_spec_sha256: str | None = None,
+    ) -> dict[str, Any]:
+        prov: dict[str, Any] = {
+            "baseline_sha256": baseline_sha256,
+            "candidate_sha256": candidate_sha256,
+            "baseline_air_sha256": baseline_air_sha256,
+            "candidate_air_sha256": candidate_air_sha256,
+            "spec_sha256": effective_spec_sha256,
+            "fast_math": bool(fast_math),
+            "defines": dict(sorted(defs1.items())),
+            "defines2": dict(sorted(defs2.items())),
+            "fcs": {
+                idx: {"type": entry["type"], "value": entry["value"]}
+                for idx, entry in sorted(parsed_fcs.items(), key=lambda kv: int(kv[0]))
+            },
+            "buffers": [
+                {"name": name, "count": count, "dtype": dtype, "fill": fill}
+                for name, count, dtype, fill in raw_bufs
+            ],
+            "extra_shapes": [
+                {"grid": list(eg), "threadgroup": list(etg)}
+                for eg, etg in norm_extra_shapes
+            ],
+        }
+        if pinned_spec_sha is not None:
+            prov["expected_spec_sha256"] = pinned_spec_sha
+        return prov
 
     def _gate(
         *,
@@ -599,6 +768,10 @@ def verify_opt(
         diff_mismatch: bool = False,
         equiv_status: str = "skipped",
         precision_leads: int = 0,
+        baseline_sha256: str | None = None,
+        candidate_sha256: str | None = None,
+        effective_spec_sha256: str | None = None,
+        spec_sha256_mismatch: bool = False,
     ) -> dict[str, Any]:
         return lean_verdict.decide("opt-gate", {
             "op": "opt_gate",
@@ -611,38 +784,120 @@ def verify_opt(
             "precision_leads": precision_leads,
             "strict": mode == "strict",
             "allow_ideal_real": equiv_tier == "ideal-real",
-            "allow_bounded_error": False,
+            "allow_bounded_error": equiv_tier == "bounded-error",
             "reject_suspect": reject_suspect,
             "reject_precision_risk": reject_precision_risk,
+            "allow_noop": allow_noop,
+            "uncompared_count": len(uncompared_set),
+            "fast_math": fast_math,
+            "skip_prove": skip_prove,
+            "baseline_sha256": baseline_sha256,
+            "candidate_sha256": candidate_sha256,
+            "spec_sha256": effective_spec_sha256,
+            "spec_sha256_mismatch": spec_sha256_mismatch,
         })
+
+    def _result_from_gate(
+        g: dict[str, Any],
+        *,
+        provenance: dict[str, Any],
+        compile_error: str | None = None,
+        lint: dict[str, Any] | None = None,
+        safety_findings: list[dict[str, Any]] | None = None,
+        diff_mismatch: dict[str, Any] | None = None,
+        equiv: dict[str, Any] | None = None,
+        generated_spec: str | None = None,
+        error_bound: dict[str, Any] | None = None,
+    ) -> OptVerifyResult:
+        res = OptVerifyResult(
+            verdict=str(g["verdict"]),
+            accepted=bool(g["accepted"]),
+            exit_code=int(g["exit_code"]),
+            reasons=list(g["reasons"]),
+            kernel=kernel,
+            kernel2=k2,
+            mode=mode,
+            equiv_tier=equiv_tier,
+            compile_error=compile_error,
+            lint=lint if lint is not None else {},
+            safety_findings=safety_findings if safety_findings is not None else [],
+            diff_mismatch=diff_mismatch,
+            equiv=equiv,
+            generated_spec=generated_spec,
+            decider=str(g.get("decider", "verdictcheck:opt_gate")),
+            tainted=bool(g.get("tainted", False)),
+            disclosed_gaps=list(g.get("disclosed_gaps") or []),
+            assumptions=list(g.get("assumptions") or []),
+            assurance_badge=str(g.get("assurance_badge", "[FAIL]")),
+            provenance=provenance,
+            error_bound=error_bound,
+        )
+        res.feedback = _build_feedback(res)
+        return res
 
     with tempfile.TemporaryDirectory(prefix="airlean_opt_") as td:
         tmp = Path(td)
         base_src = _materialize_source(baseline, tmp, "baseline")
         cand_src = _materialize_source(candidate, tmp, "candidate")
+        baseline_sha256 = _sha256_file(base_src)
+        candidate_sha256 = _sha256_file(cand_src)
+
+        spec_path: Path | None = None
+        gen_spec_text: str | None = None
+        effective_spec_sha256: str | None = None
+
+        if spec is not None:
+            if isinstance(spec, Path) or ("\n" not in str(spec) and Path(str(spec)).is_file()):
+                spec_path = Path(spec)
+            else:
+                gen_spec_text = str(spec)
+                spec_path = tmp / "user.spec"
+                spec_path.write_text(gen_spec_text)
+            effective_spec_sha256 = _sha256_file(spec_path)
+            if pinned_spec_sha is not None and effective_spec_sha256 != pinned_spec_sha:
+                g = _gate(
+                    compile_ok=True,
+                    baseline_sha256=baseline_sha256,
+                    candidate_sha256=candidate_sha256,
+                    effective_spec_sha256=effective_spec_sha256,
+                    spec_sha256_mismatch=True,
+                )
+                return _result_from_gate(
+                    g,
+                    provenance=_make_provenance(
+                        baseline_sha256=baseline_sha256,
+                        candidate_sha256=candidate_sha256,
+                        effective_spec_sha256=effective_spec_sha256,
+                    ),
+                    generated_spec=gen_spec_text,
+                )
 
         # Tier 0a: Compile baseline & candidate
         base_ll, base_err = _compile_to_ll(base_src, defines=defs1, include_dirs=include_dirs, fast_math=fast_math)
         if base_err is not None or base_ll is None:
             raise UsageError(f"baseline kernel does not compile:\n{base_err}")
+        baseline_air_sha256 = _sha256_file(base_ll)
 
         cand_ll, cand_err = _compile_to_ll(cand_src, defines=defs2, include_dirs=include_dirs, fast_math=fast_math)
         if cand_err is not None or cand_ll is None:
-            g = _gate(compile_ok=False)
-            res = OptVerifyResult(
-                verdict=g["verdict"],
-                accepted=g["accepted"],
-                exit_code=int(g["exit_code"]),
-                reasons=list(g["reasons"]),
-                kernel=kernel,
-                kernel2=k2,
-                mode=mode,
-                equiv_tier=equiv_tier,
-                compile_error=cand_err or "candidate compilation failed",
-                decider=str(g.get("decider", "verdictcheck:opt_gate")),
+            g = _gate(
+                compile_ok=False,
+                baseline_sha256=baseline_sha256,
+                candidate_sha256=candidate_sha256,
+                effective_spec_sha256=effective_spec_sha256,
             )
-            res.feedback = _build_feedback(res)
-            return res
+            return _result_from_gate(
+                g,
+                provenance=_make_provenance(
+                    baseline_sha256=baseline_sha256,
+                    candidate_sha256=candidate_sha256,
+                    baseline_air_sha256=baseline_air_sha256,
+                    effective_spec_sha256=effective_spec_sha256,
+                ),
+                compile_error=cand_err or "candidate compilation failed",
+                generated_spec=gen_spec_text,
+            )
+        candidate_air_sha256 = _sha256_file(cand_ll)
 
         # Tier 0b: Lean static lint & feature check on candidate AIR
         lint_doc = lean_verdict.decide("opt-lint", {
@@ -652,18 +907,60 @@ def verify_opt(
         })
         prec_count = len(lint_doc.get("precision_leads") or [])
 
-        # Resolve buffer bindings from baseline AIR
+        # Resolve buffer bindings from baseline & candidate AIR
         base_specs = _resolve_buffer_specs(base_ll, kernel, raw_bufs)
         cand_specs = _resolve_buffer_specs(cand_ll, k2, raw_bufs)
 
+        # Materialize effective auto-generated spec before Tiers 1-3 so spec_sha256 pinning fails closed early.
+        if spec_path is None:
+            gen_spec_text = generate_equiv_spec(
+                kernel,
+                g0,
+                tg0,
+                base_specs,
+                tgmem=threadgroup_memory,
+                allow_noop=allow_noop,
+                equiv_tier=equiv_tier,
+                atol=atol if equiv_tier == "bounded-error" else None,
+                rtol=rtol if equiv_tier == "bounded-error" else None,
+            )
+            spec_path = tmp / "auto.spec"
+            spec_path.write_text(gen_spec_text)
+            effective_spec_sha256 = _sha256_file(spec_path)
+
+        prov = _make_provenance(
+            baseline_sha256=baseline_sha256,
+            candidate_sha256=candidate_sha256,
+            baseline_air_sha256=baseline_air_sha256,
+            candidate_air_sha256=candidate_air_sha256,
+            effective_spec_sha256=effective_spec_sha256,
+        )
+
+        if pinned_spec_sha is not None and effective_spec_sha256 != pinned_spec_sha:
+            g = _gate(
+                compile_ok=True,
+                precision_leads=prec_count,
+                baseline_sha256=baseline_sha256,
+                candidate_sha256=candidate_sha256,
+                effective_spec_sha256=effective_spec_sha256,
+                spec_sha256_mismatch=True,
+            )
+            return _result_from_gate(
+                g,
+                provenance=prov,
+                lint=lint_doc,
+                generated_spec=gen_spec_text,
+            )
+
         # Tier 1 + Tier 2: Stage B safety check + concrete differential output check
         shapes: list[tuple[str, tuple[int, int, int], tuple[int, int, int]]] = [("primary", g0, tg0)]
-        for idx, (eg, etg) in enumerate(extra_shapes, 1):
-            shapes.append((f"extra_{idx}", _norm_dims(eg), _norm_dims(etg)))
+        for idx, (eg, etg) in enumerate(norm_extra_shapes, 1):
+            shapes.append((f"extra_{idx}", eg, etg))
 
         all_safety: list[dict[str, Any]] = []
         seen_fnd: set[tuple[str, str, int, str]] = set()
         mismatch: dict[str, Any] | None = None
+        bound_tracker = _FloatBoundTracker() if report_bound else None
 
         patterns = ("user", "edge", "rand")
         for shape_name, sg, stg in shapes:
@@ -696,6 +993,14 @@ def verify_opt(
                         # Remap candidate memory onto baseline slot keys by buffer name for comparison
                         c_by_name = {cs.name: c_mem.get(cs.slot, b"") for cs in cand_specs}
                         c_aligned = {bs.slot: c_by_name[bs.name] for bs in base_specs}
+                        if bound_tracker is not None:
+                            bound_tracker.update(
+                                base_specs,
+                                b_mem,
+                                c_aligned,
+                                uncompared=uncompared_set,
+                                case_name=case_name,
+                            )
                         mismatch = _compare_outputs(
                             base_specs,
                             b_mem,
@@ -714,28 +1019,14 @@ def verify_opt(
 
         strong_cnt = sum(1 for f in all_safety if f["tier"] in (DEFINITE, CONFIRMED))
         suspect_cnt = sum(1 for f in all_safety if f["tier"] == SUSPECT)
+        error_bound_doc = bound_tracker.to_dict() if bound_tracker is not None else None
 
         # Tier 3: Formal equivalence proof in Lean `proveCheck --equiv`
         equiv_doc: dict[str, Any] | None = None
-        gen_spec_text: str | None = None
         equiv_status = "skipped"
 
         should_prove = (not skip_prove) and strong_cnt == 0 and mismatch is None
         if should_prove:
-            if spec is not None:
-                if isinstance(spec, Path) or ("\n" not in str(spec) and Path(str(spec)).is_file()):
-                    spec_path = Path(spec)
-                else:
-                    gen_spec_text = str(spec)
-                    spec_path = tmp / "user.spec"
-                    spec_path.write_text(gen_spec_text)
-            else:
-                gen_spec_text = generate_equiv_spec(
-                    kernel, g0, tg0, base_specs, tgmem=threadgroup_memory, allow_noop=allow_noop
-                )
-                spec_path = tmp / "auto.spec"
-                spec_path.write_text(gen_spec_text)
-
             equiv_doc = run_prove(
                 base_ll,
                 spec_path,
@@ -743,6 +1034,8 @@ def verify_opt(
                 kernel2=k2 if k2 != kernel else None,
                 uncompared=list(uncompared),
                 equiv_tier=equiv_tier,
+                atol=atol if equiv_tier == "bounded-error" else None,
+                rtol=rtol if equiv_tier == "bounded-error" else None,
                 timeout=timeout,
                 samples=samples,
                 seed=seed,
@@ -759,38 +1052,52 @@ def verify_opt(
             diff_mismatch=(mismatch is not None),
             equiv_status=equiv_status,
             precision_leads=prec_count,
+            baseline_sha256=baseline_sha256,
+            candidate_sha256=candidate_sha256,
+            effective_spec_sha256=effective_spec_sha256,
         )
-        res = OptVerifyResult(
-            verdict=g["verdict"],
-            accepted=bool(g["accepted"]),
-            exit_code=int(g["exit_code"]),
-            reasons=list(g["reasons"]),
-            kernel=kernel,
-            kernel2=k2,
-            mode=mode,
-            equiv_tier=equiv_tier,
+        return _result_from_gate(
+            g,
+            provenance=prov,
             lint=lint_doc,
             safety_findings=all_safety,
             diff_mismatch=mismatch,
             equiv=equiv_doc,
             generated_spec=gen_spec_text,
-            decider=str(g.get("decider", "verdictcheck:opt_gate")),
+            error_bound=error_bound_doc,
         )
-        res.feedback = _build_feedback(res)
-        return res
 
 
 def format_report(res: OptVerifyResult) -> str:
-    """Human- and LLM-readable concise summary for CLI stdout."""
-    head = f"airlean verify-opt: {res.verdict.upper()} ({res.kernel}"
+    """Human- and LLM-readable concise summary for CLI stdout (sanitized against terminal spoofing)."""
+    badge = sanitize_inline(res.assurance_badge)
+    k1 = sanitize_inline(res.kernel)
+    head = f"{badge} airlean verify-opt: {sanitize_inline(res.verdict.upper())} ({k1}"
     if res.kernel2 and res.kernel2 != res.kernel:
-        head += f" vs {res.kernel2}"
-    head += f", mode={res.mode}, tier={res.equiv_tier})"
+        head += f" vs {sanitize_inline(res.kernel2)}"
+    head += f", mode={sanitize_inline(res.mode)}, tier={sanitize_inline(res.equiv_tier)})"
     lines = [head]
+    if res.tainted:
+        lines.append("  tainted: true")
+    if res.disclosed_gaps:
+        lines.append("  disclosed gaps: " + ", ".join(sanitize_inline(g) for g in res.disclosed_gaps))
+    if res.assumptions:
+        lines.append("  assumptions: " + ", ".join(sanitize_inline(a) for a in res.assumptions))
     if res.reasons:
-        lines.append(f"  reasons: {', '.join(res.reasons)}")
+        lines.append("  reasons: " + ", ".join(sanitize_inline(r) for r in res.reasons))
+    if res.error_bound is not None:
+        eb = res.error_bound
+        lines.append(
+            f"  error bound (unproved): max_abs={eb['max_abs']} "
+            f"(exact={eb['bound_exact']}), max_rel={eb['max_rel']}"
+        )
     for line in res.feedback:
-        lines.append(f"  - {line}")
+        if "\n" in line:
+            head_line, _, rest = line.partition("\n")
+            lines.append(f"  - {sanitize_inline(head_line)}")
+            lines.append(sanitize_block(rest, gutter="    | "))
+        else:
+            lines.append(f"  - {sanitize_inline(line)}")
     return "\n".join(lines)
 
 
@@ -816,6 +1123,7 @@ def cmd_verify_opt(a) -> int:
         threadgroup=a.threadgroup,
         buffers=a.buf,
         spec=a.spec,
+        spec_sha256=getattr(a, "spec_sha256", None),
         mode=a.mode,
         equiv_tier=a.equiv_tier,
         extra_shapes=extra_shapes,
@@ -836,6 +1144,7 @@ def cmd_verify_opt(a) -> int:
         skip_prove=a.skip_prove,
         atol=a.atol,
         rtol=a.rtol,
+        report_bound=bool(getattr(a, "report_bound", False)),
     )
     if a.json:
         write_json(a.json, res.to_dict(), stream=getattr(a, "json_to", None), indent=2)

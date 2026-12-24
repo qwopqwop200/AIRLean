@@ -1,4 +1,5 @@
 import AIRLean.Prove.Goal
+import AIRLean.Prove.RelSim
 
 /-!
 # Bit-exact kernel equivalence checking (`proveEquiv`, V40b / Wave 2D)
@@ -327,5 +328,27 @@ def proveEquivOKSliced (s : EquivSym)
   proveEquivHeaderOK s && proofs.size == s.sliceGoals.size &&
     (List.range s.sliceGoals.size).all fun k =>
       checkGoalArg s.dag.nodes s.sliceGoals[k]! proofs[k]!
+
+/-- Loop/region summarization strategy used between bounded LRAT prefix and continuation segments. -/
+inductive EquivRegionKind where
+  | lratBounded
+  | affineSemiring
+  | affineChunks
+  | pingPong
+  | pingPongUnrolled2
+  | iterBijection
+  deriving Repr, BEq, DecidableEq
+
+/-- Compositional equivalence plan pairing a bounded prefix `EquivSym`, an unbounded
+`RelSim`/`LoopSummary` region strategy, and a bounded continuation `EquivSym`. -/
+structure EquivSegmentPlan where
+  prefixSym : EquivSym
+  regionKind : EquivRegionKind
+  contSym : EquivSym
+
+/-- Check both bounded LRAT segments (`prefixSym` and `contSym`) of a compositional equivalence plan. -/
+def proveEquivSegmentPlanOK (plan : EquivSegmentPlan)
+    (prefixProof contProof : Array Std.Tactic.BVDecide.LRAT.IntAction) : Bool :=
+  proveEquivOKSym plan.prefixSym prefixProof && proveEquivOKSym plan.contSym contProof
 
 end AIRLean.Prove

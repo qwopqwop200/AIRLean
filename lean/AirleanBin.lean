@@ -10,11 +10,13 @@ import Cmd.AirCheck
 import Cmd.MonitorCheck
 import Cmd.LeanEval
 import Cmd.ProveCheck
+import Cmd.MetallibParse
+import Cmd.NativeCli
 
-/-! Multicall Lean executable `airlean-bin`: dispatches `verdictcheck` .. `proveCheck` by first argument. -/
+/-! Multicall Lean executable `airlean-bin`: dispatches `verdictcheck` .. `proveCheck`, plus `metallibparse` and `nativecli`, by first argument. -/
 
 private def expectedCmds : String :=
-  "verdictcheck, coveragecheck, hazardcheck, nancheck, apicheck, symbcheck, fuzzcheck, overflowcheck, airlean-check, monitorcheck, leaneval, proveCheck"
+  "verdictcheck, coveragecheck, hazardcheck, nancheck, apicheck, symbcheck, fuzzcheck, overflowcheck, airlean-check, monitorcheck, leaneval, proveCheck, metallibparse, nativecli"
 
 private def rejectArgs (cmd : String) : IO UInt32 := do
   IO.eprintln s!"airlean-bin: {cmd} takes no arguments"
@@ -41,5 +43,7 @@ def main (args : List String) : IO UInt32 := do
   | "monitorcheck" :: rest => AIRLean.Cmd.MonitorCheck.main rest
   | "leaneval" :: rest => AIRLean.Cmd.LeanEval.main rest
   | "proveCheck" :: rest => AIRLean.Cmd.ProveCheck.main rest
+  | "metallibparse" :: rest => AIRLean.Cmd.MetallibParse.main rest
+  | "nativecli" :: rest => AIRLean.Cmd.NativeCli.main rest
   | cmd :: _ => do IO.eprintln s!"airlean-bin: unknown subcommand '{cmd}' (expected one of: {expectedCmds})"; pure 2
   | [] => do IO.eprintln s!"airlean-bin: missing subcommand (expected one of: {expectedCmds})"; pure 2

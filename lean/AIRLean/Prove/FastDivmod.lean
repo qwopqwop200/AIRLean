@@ -7,14 +7,19 @@ import AIRLean.Sem.FloatProofApple
 Formalizes two families of bit-exact compiler strength-reduction and algebraic rewrite rules
 ubiquitous in Metal / MLX / ggml GPU kernels:
 
-1. **Granlund-Montgomery unsigned 32-bit `FastDivmod`** (`fastDivCheckB`, `fastDiv_sound`,
-   `fastRem_sound`, `fastDivBV32_sound`, `fastRemBV32_sound`, `fastDivBV32Add_sound`,
-   `fastRemBV32Add_sound`):
+1. **Granlund-Montgomery 32-bit `FastDivmod` & inverse reciprocal recovery** (`fastDivCheckB`,
+   `fastDiv_sound`, `fastRem_sound`, `fastDivBV32_sound`, `fastRemBV32_sound`,
+   `fastDivBV32Add_sound`, `fastRemBV32Add_sound`, `candidateDivisor32`,
+   `recoverUnsignedDiv32`, `recoverUnsignedDiv32_sound`, `recoverUnsignedDiv32Add`,
+   `recoverUnsignedDiv32Add_sound`, `fastSDivCheckB`, `fastSDivBV32CheckB`, `fastSDivBV32`,
+   `fastSDivBV32_sound`, `recoverSignedDiv32`, `recoverSignedDiv32_sound`):
    Verifies that replacing `x / d` with `((x * m) >>> (32 + s))` (and `x % d` with
    `x - q * d`) is exact for ALL 32-bit unsigned dividends `x < 2^32` whenever
    `d > 0`, `2^(32 + s) ≤ d * m`, and `(2^32 - 1) * (d * m - 2^(32 + s)) < 2^(32 + s)`.
-   Covers both standard 32-bit magic multipliers (`m < 2^32`, e.g. `d = 3, 5, 10, 12, 64, 128`) and
-   the 33-bit Granlund-Montgomery add-shift variant (`m = 2^32 + mLow`, e.g. `d = 7`).
+   Covers standard 32-bit magic multipliers (`m < 2^32`, e.g. `d = 3, 5, 10, 12, 64, 128`),
+   the 33-bit Granlund-Montgomery add-shift variant (`m = 2^32 + mLow`, e.g. `d = 7`),
+   inverse divisor recovery (`candidateDivisor32`), and signed 32-bit reciprocal division
+   `((sext64 x * m) >>>a (32 + s)).trunc32 + (x >>> 31) = x.smtSDiv d`.
 
 2. **Bit-exact float sign-bit, `bf16 ↔ f32` cast round-trip, and `1.0` unit `mul`/`div` rules**
    (modeled on VeriTile `CastExact` over `AIRLean.Sem.Float` / `Sem.FloatSpec`):
@@ -265,6 +270,471 @@ theorem fastRemBV32Add_sound {d mLow s : Nat} (hchk : fastDivBV32AddCheckB d mLo
     omega
   rw [hrem]
   exact Nat.mod_eq_of_lt (Nat.lt_of_le_of_lt (Nat.mod_le _ _) hx)
+
+/-! ### Part 1B: Inverse Reciprocal-Divisor Recovery & Signed 32-bit `FastDivmod` -/
+
+/-- Unique candidate 32-bit divisor `d = ceil(2^(32 + s) / m) = (2^(32 + s) + m - 1) / m`
+that a reciprocal magic multiplier `m` and extra shift `s < 32` can stand for.
+Returns `none` when `m = 0`, `s ≥ 32`, or `d` falls outside `1 .. 2^32 - 1`. -/
+def candidateDivisor32 (m s : Nat) : Option Nat :=
+  if m == 0 || decide (32 ≤ s) then none
+  else
+    let d := (2 ^ (32 + s) + m - 1) / m
+    if decide (0 < d) && decide (d < 2 ^ 32) then some d else none
+
+/-- Recover and verify the unique 32-bit unsigned divisor `d` represented by standard
+32-bit Granlund-Montgomery multiply-shift `fastDivBV32 m s`. -/
+def recoverUnsignedDiv32 (m s : Nat) : Option Nat :=
+  match candidateDivisor32 m s with
+  | some d => if fastDivBV32CheckB d m s then some d else none
+  | none => none
+
+/-- **Inverse reciprocal unsigned 32-bit division soundness**: whenever
+`recoverUnsignedDiv32 m s = some d`, `fastDivBV32 m s x = x / BitVec.ofNat 32 d` for EVERY
+`x : BitVec 32`. -/
+theorem recoverUnsignedDiv32_sound {m s d : Nat}
+    (hrec : recoverUnsignedDiv32 m s = some d) (x : BitVec 32) :
+    fastDivBV32 m s x = x / BitVec.ofNat 32 d := by
+  unfold recoverUnsignedDiv32 at hrec
+  cases hc : candidateDivisor32 m s with
+  | none => simp [hc] at hrec
+  | some d0 =>
+    simp only [hc] at hrec
+    split at hrec
+    · next hchk =>
+      simp only [Option.some.injEq] at hrec
+      subst hrec
+      exact fastDivBV32_sound hchk x
+    · cases hrec
+
+/-- Recover and verify the unique 32-bit unsigned divisor `d` represented by the 33-bit
+Granlund-Montgomery add-shift pattern `fastDivBV32Add mLow s` (`m = 2^32 + mLow`). -/
+def recoverUnsignedDiv32Add (mLow s : Nat) : Option Nat :=
+  match candidateDivisor32 (2 ^ 32 + mLow) s with
+  | some d => if fastDivBV32AddCheckB d mLow s then some d else none
+  | none => none
+
+/-- **Inverse reciprocal 33-bit add-shift unsigned division soundness**: whenever
+`recoverUnsignedDiv32Add mLow s = some d`, `fastDivBV32Add mLow s x = x / BitVec.ofNat 32 d`
+for EVERY `x : BitVec 32`. -/
+theorem recoverUnsignedDiv32Add_sound {mLow s d : Nat}
+    (hrec : recoverUnsignedDiv32Add mLow s = some d) (x : BitVec 32) :
+    fastDivBV32Add mLow s x = x / BitVec.ofNat 32 d := by
+  unfold recoverUnsignedDiv32Add at hrec
+  cases hc : candidateDivisor32 (2 ^ 32 + mLow) s with
+  | none => simp [hc] at hrec
+  | some d0 =>
+    simp only [hc] at hrec
+    split at hrec
+    · next hchk =>
+      simp only [Option.some.injEq] at hrec
+      subst hrec
+      exact fastDivBV32Add_sound hchk x
+    · cases hrec
+
+/-- Decidable Granlund-Montgomery sufficient condition for signed 32-bit reciprocal division
+`((sext64 x * m) >>>a (32 + s)).trunc32 + (x >>> 31) = x.smtSDiv d` across ALL `x : BitVec 32`:
+* `0 < d < 2^31` (positive 32-bit signed divisor),
+* `2^(32 + s) < d * m` (strictly greater so exact negative multiples do not underflow the floor),
+* `(2^31 - 1) * (d * m - 2^(32 + s)) < 2^(32 + s)` (non-negative half `0 ≤ x < 2^31`),
+* `2^31 * (d * m - 2^(32 + s)) < 2^(32 + s) + d` (negative half `-2^31 ≤ x < 0`). -/
+def fastSDivCheckB (d m s : Nat) : Bool :=
+  decide (0 < d) &&
+  decide (d < 2 ^ 31) &&
+  decide (2 ^ (32 + s) < d * m) &&
+  decide ((2 ^ 31 - 1) * (d * m - 2 ^ (32 + s)) < 2 ^ (32 + s)) &&
+  decide (2 ^ 31 * (d * m - 2 ^ (32 + s)) < 2 ^ (32 + s) + d)
+
+/-- Decidable check for 32-bit signed reciprocal multiply-shift (`m < 2^32`, `s < 32`) where the
+64-bit signed product `x.toInt * m` never overflows `[-2^63, 2^63 - 1]`. -/
+def fastSDivBV32CheckB (d m s : Nat) : Bool :=
+  fastSDivCheckB d m s && decide (m < 2 ^ 32) && decide (s < 32)
+
+/-- Strength-reduced 32-bit signed division via 64-bit sign-extended multiply, arithmetic right
+shift, and sign-bit correction: `((sext64 x * m) >>>a (32 + s)).trunc32 + (x >>> 31)`. -/
+def fastSDivBV32 (m s : Nat) (x : BitVec 32) : BitVec 32 :=
+  ((x.signExtend 64 * BitVec.ofNat 64 m).sshiftRight (32 + s)).setWidth 32 + (x >>> 31)
+
+/-- Recover and verify the unique positive 32-bit signed divisor `d` represented by
+`fastSDivBV32 m s`. -/
+def recoverSignedDiv32 (m s : Nat) : Option Nat :=
+  match candidateDivisor32 m s with
+  | some d => if fastSDivBV32CheckB d m s then some d else none
+  | none => none
+
+private theorem fastSDivPos_nat {d m s x : Nat}
+    (hchk : fastSDivCheckB d m s = true) (hx : x < 2 ^ 31) :
+    (x * m) / 2 ^ (32 + s) = x / d := by
+  simp only [fastSDivCheckB, Bool.and_eq_true, decide_eq_true_eq] at hchk
+  obtain ⟨⟨⟨⟨hd, _⟩, hlo⟩, herrPos⟩, _⟩ := hchk
+  let P := 2 ^ (32 + s)
+  let e := d * m - P
+  have hPpos : 0 < P := Nat.two_pow_pos (32 + s)
+  have hdm : d * m = P + e := by omega
+  let q := x / d
+  let r := x % d
+  have hqr : x = q * d + r := by
+    have := Nat.div_add_mod x d
+    rw [Nat.mul_comm] at this
+    exact this.symm
+  have hr : r < d := Nat.mod_lt x hd
+  have hmul : x * m * d = q * P * d + (r * P + x * e) := by
+    calc x * m * d = x * (d * m) := by rw [Nat.mul_assoc, Nat.mul_comm m d]
+      _ = x * (P + e) := by rw [hdm]
+      _ = x * P + x * e := Nat.mul_add x P e
+      _ = (q * d + r) * P + x * e := by rw [hqr]
+      _ = q * d * P + r * P + x * e := by rw [Nat.add_mul]
+      _ = q * P * d + (r * P + x * e) := by
+        rw [Nat.mul_assoc q d P, Nat.mul_comm d P, ← Nat.mul_assoc q P d, Nat.add_assoc]
+  have hlower_d : q * P * d ≤ x * m * d := by omega
+  have hlower : q * P ≤ x * m := Nat.le_of_mul_le_mul_right hlower_d hd
+  have hxe : x * e < P := by
+    have hxle : x ≤ 2 ^ 31 - 1 := by omega
+    exact Nat.lt_of_le_of_lt (Nat.mul_le_mul_right e hxle) herrPos
+  have hrP : r * P + P ≤ d * P := by
+    have hr1 : r + 1 ≤ d := hr
+    have h1 := Nat.mul_le_mul_right P hr1
+    rw [Nat.add_mul, Nat.one_mul] at h1
+    exact h1
+  have hupper_d : x * m * d < (q + 1) * P * d := by
+    have h1 : (q + 1) * P * d = q * P * d + d * P := by
+      rw [Nat.add_mul, Nat.one_mul, Nat.add_mul, Nat.mul_comm P d]
+    omega
+  have hupper : x * m < (q + 1) * P := Nat.lt_of_mul_lt_mul_right hupper_d
+  have hdiv_ge : q ≤ (x * m) / P := (Nat.le_div_iff_mul_le hPpos).mpr hlower
+  have hdiv_lt : (x * m) / P < q + 1 := (Nat.div_lt_iff_lt_mul hPpos).mpr hupper
+  exact Nat.le_antisymm (Nat.le_of_lt_succ hdiv_lt) hdiv_ge
+
+private theorem fastSDivNeg_nat {d m s y : Nat}
+    (hchk : fastSDivCheckB d m s = true) (hy1 : 1 ≤ y) (hyle : y ≤ 2 ^ 31) :
+    (y * m - 1) / 2 ^ (32 + s) = y / d := by
+  simp only [fastSDivCheckB, Bool.and_eq_true, decide_eq_true_eq] at hchk
+  obtain ⟨⟨⟨⟨hd, hd31⟩, hlo⟩, _⟩, herrNeg⟩ := hchk
+  let P := 2 ^ (32 + s)
+  let e := d * m - P
+  have hPpos : 0 < P := Nat.two_pow_pos (32 + s)
+  have hPge32 : 2 ^ 32 ≤ P := Nat.pow_le_pow_right (by decide) (by omega)
+  have he1 : 1 ≤ e := by omega
+  have hdm : d * m = P + e := by omega
+  have hm1 : 1 ≤ m := by
+    cases m with
+    | zero => simp at hlo
+    | succ _ => omega
+  have hym1 : 1 ≤ y * m := Nat.mul_pos hy1 hm1
+  let q := y / d
+  let r := y % d
+  have hqr : y = q * d + r := by
+    have := Nat.div_add_mod y d
+    rw [Nat.mul_comm] at this
+    exact this.symm
+  have hr : r < d := Nat.mod_lt y hd
+  have hmul : y * m * d = q * P * d + (r * P + y * e) := by
+    calc y * m * d = y * (d * m) := by rw [Nat.mul_assoc, Nat.mul_comm m d]
+      _ = y * (P + e) := by rw [hdm]
+      _ = y * P + y * e := Nat.mul_add y P e
+      _ = (q * d + r) * P + y * e := by rw [hqr]
+      _ = q * d * P + r * P + y * e := by rw [Nat.add_mul]
+      _ = q * P * d + (r * P + y * e) := by
+        rw [Nat.mul_assoc q d P, Nat.mul_comm d P, ← Nat.mul_assoc q P d, Nat.add_assoc]
+  have hsubd : (y * m - 1) * d + d = y * m * d := by
+    have h1 : y * m - 1 + 1 = y * m := by omega
+    calc (y * m - 1) * d + d = (y * m - 1 + 1) * d := by rw [Nat.add_mul, Nat.one_mul]
+      _ = y * m * d := by rw [h1]
+  have hd_le_rem : d ≤ r * P + y * e := by
+    cases hr0 : r with
+    | zero =>
+      have hqr0 : y = q * d := by rw [hqr, hr0, Nat.add_zero]
+      have hq1 : 1 ≤ q := by
+        cases hq : q with
+        | zero => rw [hq, Nat.zero_mul] at hqr0; omega
+        | succ _ => omega
+      have hdy : d ≤ y := by
+        have h1 : 1 * d ≤ q * d := Nat.mul_le_mul_right d hq1
+        omega
+      have hye : y ≤ y * e := by
+        have h1 : y * 1 ≤ y * e := Nat.mul_le_mul_left y he1
+        omega
+      omega
+    | succ r' =>
+      have hrP : P ≤ (r' + 1) * P := by
+        have h1 : 1 * P ≤ (r' + 1) * P := Nat.mul_le_mul_right P (by omega)
+        omega
+      omega
+  have hlower_d : q * P * d ≤ (y * m - 1) * d := by omega
+  have hlower : q * P ≤ y * m - 1 := Nat.le_of_mul_le_mul_right hlower_d hd
+  have hye : y * e < P + d :=
+    Nat.lt_of_le_of_lt (Nat.mul_le_mul_right e hyle) herrNeg
+  have hrP : r * P + P ≤ d * P := by
+    have hr1 : r + 1 ≤ d := hr
+    have h1 := Nat.mul_le_mul_right P hr1
+    rw [Nat.add_mul, Nat.one_mul] at h1
+    exact h1
+  have hupper_d : (y * m - 1) * d < (q + 1) * P * d := by
+    have h1 : (q + 1) * P * d = q * P * d + d * P := by
+      rw [Nat.add_mul, Nat.one_mul, Nat.add_mul, Nat.mul_comm P d]
+    omega
+  have hupper : y * m - 1 < (q + 1) * P := Nat.lt_of_mul_lt_mul_right hupper_d
+  have hdiv_ge : q ≤ (y * m - 1) / P := (Nat.le_div_iff_mul_le hPpos).mpr hlower
+  have hdiv_lt : (y * m - 1) / P < q + 1 := (Nat.div_lt_iff_lt_mul hPpos).mpr hupper
+  exact Nat.le_antisymm (Nat.le_of_lt_succ hdiv_lt) hdiv_ge
+
+private theorem int_bmod_self {z : Int} {n : Nat}
+    (hlo : -((2 ^ n : Nat) : Int) ≤ z) (hhi : z < ((2 ^ n : Nat) : Int)) :
+    z.bmod (2 ^ (n + 1)) = z := by
+  have hpow : (2 ^ (n + 1) : Nat) = 2 * 2 ^ n := by rw [Nat.pow_succ, Nat.mul_comm]
+  have hhalf : ((2 ^ (n + 1) + 1) / 2 : Nat) = 2 ^ n := by omega
+  rw [Int.bmod_def]
+  by_cases hneg : z < 0
+  · have hmod : z % ((2 ^ (n + 1) : Nat) : Int) = z + ((2 ^ (n + 1) : Nat) : Int) := by
+      rw [← Int.add_emod_right z ((2 ^ (n + 1) : Nat) : Int)]
+      exact Int.emod_eq_of_lt (by omega) (by omega)
+    rw [hmod]
+    split <;> omega
+  · have hmod : z % ((2 ^ (n + 1) : Nat) : Int) = z :=
+      Int.emod_eq_of_lt (by omega) (by omega)
+    rw [hmod]
+    split <;> omega
+
+private theorem bv64_setWidth32_toInt (v : BitVec 64)
+    (hlo : -((2 ^ 31 : Nat) : Int) ≤ v.toInt) (hhi : v.toInt < ((2 ^ 31 : Nat) : Int)) :
+    (v.setWidth 32).toInt = v.toInt := by
+  rw [BitVec.toInt_setWidth]
+  have hmod : (v.toNat : Int) % ((2 ^ 32 : Nat) : Int) = v.toInt % ((2 ^ 32 : Nat) : Int) := by
+    rw [BitVec.toInt_eq_toNat_cond]
+    split
+    · rfl
+    · have hsub : (v.toNat : Int) =
+          ((v.toNat : Int) - ((2 ^ 64 : Nat) : Int)) + ((2 ^ 32 : Nat) : Int) * ((2 ^ 32 : Nat) : Int) := by
+        omega
+      calc (v.toNat : Int) % ((2 ^ 32 : Nat) : Int)
+          = (((v.toNat : Int) - ((2 ^ 64 : Nat) : Int)) + ((2 ^ 32 : Nat) : Int) * ((2 ^ 32 : Nat) : Int)) %
+              ((2 ^ 32 : Nat) : Int) := by rw [← hsub]
+        _ = ((v.toNat : Int) - ((2 ^ 64 : Nat) : Int)) % ((2 ^ 32 : Nat) : Int) :=
+            Int.add_mul_emod_self_left _ _ _
+  have hbmod : (v.toNat : Int).bmod (2 ^ 32) = v.toInt.bmod (2 ^ 32) := by
+    simp only [Int.bmod_def, hmod]
+  rw [hbmod]
+  exact int_bmod_self (n := 31) hlo hhi
+
+private theorem int_ediv_neg_pos (a P : Nat) (ha : 1 ≤ a) (hP : 0 < P) :
+    (-(a : Int)) / (P : Int) = -(((a - 1) / P + 1 : Nat) : Int) := by
+  let q : Nat := (a - 1) / P
+  let r : Nat := (a - 1) % P
+  have hdiv : P * q + r = a - 1 := Nat.div_add_mod (a - 1) P
+  have hmod : r < P := Nat.mod_lt (a - 1) hP
+  have hmul_int : (P : Int) * (-((q + 1 : Nat) : Int)) = -(((P * q + P : Nat) : Int)) := by
+    rw [Int.mul_neg, ← Int.natCast_mul, Nat.mul_add, Nat.mul_one]
+  have ha_eq : -(a : Int) = ((P - 1 - r : Nat) : Int) + (-((q + 1 : Nat) : Int)) * (P : Int) := by
+    rw [Int.mul_comm, hmul_int]
+    omega
+  rw [ha_eq, Int.add_mul_ediv_right _ _ (by omega)]
+  have hrem_nn : (0 : Int) ≤ ((P - 1 - r : Nat) : Int) := by omega
+  have hrem_lt : ((P - 1 - r : Nat) : Int) < (P : Int) := by omega
+  rw [Int.ediv_eq_zero_of_lt hrem_nn hrem_lt, Int.zero_add]
+
+/-- **BitVec 32 signed Granlund-Montgomery division soundness**: for every `x : BitVec 32`,
+`fastSDivBV32 m s x = x.smtSDiv (BitVec.ofNat 32 d)` whenever `fastSDivBV32CheckB d m s = true`. -/
+theorem fastSDivBV32_sound {d m s : Nat} (hchk : fastSDivBV32CheckB d m s = true)
+    (x : BitVec 32) :
+    fastSDivBV32 m s x = x.smtSDiv (BitVec.ofNat 32 d) := by
+  simp only [fastSDivBV32CheckB, Bool.and_eq_true, decide_eq_true_eq] at hchk
+  obtain ⟨⟨hsdiv, hm32⟩, hs32⟩ := hchk
+  have hsdiv0 := hsdiv
+  simp only [fastSDivCheckB, Bool.and_eq_true, decide_eq_true_eq] at hsdiv
+  obtain ⟨⟨⟨⟨hd0, hd31⟩, hlo⟩, herrPos⟩, herrNeg⟩ := hsdiv
+  have hPge32 : 2 ^ 32 ≤ 2 ^ (32 + s) := Nat.pow_le_pow_right (by decide) (by omega)
+  have hd2 : 2 ≤ d := by
+    match d with
+    | 0 => omega
+    | 1 => simp at hlo; omega
+    | _ + 2 => omega
+  have hd_nz : BitVec.ofNat 32 d ≠ 0#32 := by
+    intro h
+    have := congrArg BitVec.toNat h
+    simp only [BitVec.toNat_ofNat, Nat.mod_eq_of_lt (by omega : d < 2 ^ 32)] at this
+    omega
+  have hd_msb : (BitVec.ofNat 32 d).msb = false := by
+    rw [BitVec.msb_eq_decide]
+    simp only [BitVec.toNat_ofNat, Nat.mod_eq_of_lt (by omega : d < 2 ^ 32), decide_eq_false_iff_not]
+    omega
+  have hd_toInt : (BitVec.ofNat 32 d).toInt = (d : Int) := by
+    rw [BitVec.toInt_eq_toNat_cond]
+    simp only [BitVec.toNat_ofNat, Nat.mod_eq_of_lt (by omega : d < 2 ^ 32)]
+    split <;> omega
+  have hx_lo : -((2 ^ 31 : Nat) : Int) ≤ x.toInt := by
+    have := x.le_toInt; simpa using this
+  have hx_hi : x.toInt < ((2 ^ 31 : Nat) : Int) := by
+    have := x.toInt_lt; simpa using this
+  have hsext : (x.signExtend 64).toInt = x.toInt := by
+    rw [BitVec.toInt_signExtend]
+    simp only [show min 64 32 = 32 by decide]
+    exact int_bmod_self (n := 31) hx_lo hx_hi
+  have hm_toInt : (BitVec.ofNat 64 m).toInt = (m : Int) := by
+    rw [BitVec.toInt_eq_toNat_cond]
+    simp only [BitVec.toNat_ofNat, Nat.mod_eq_of_lt (by omega : m < 2 ^ 64)]
+    split <;> omega
+  have hprod_toInt : (x.signExtend 64 * BitVec.ofNat 64 m).toInt = x.toInt * (m : Int) := by
+    rw [BitVec.toInt_mul, hsext, hm_toInt]
+    have hlo64 : -((2 ^ 63 : Nat) : Int) ≤ x.toInt * (m : Int) := by
+      by_cases hneg : x.toInt < 0
+      · let y : Nat := (-x.toInt).toNat
+        have hxy : x.toInt = -(y : Int) := by omega
+        have hyle : y ≤ 2 ^ 31 := by omega
+        have hmul : y * m ≤ 2 ^ 31 * (2 ^ 32 - 1) :=
+          Nat.mul_le_mul hyle (by omega)
+        rw [hxy, Int.neg_mul, ← Int.natCast_mul]
+        omega
+      · have : 0 ≤ x.toInt * (m : Int) := Int.mul_nonneg (by omega) (by omega)
+        omega
+    have hhi64 : x.toInt * (m : Int) < ((2 ^ 63 : Nat) : Int) := by
+      by_cases hneg : x.toInt < 0
+      · have : x.toInt * (m : Int) ≤ 0 := Int.mul_nonpos_of_nonpos_of_nonneg (by omega) (by omega)
+        omega
+      · let y : Nat := x.toInt.toNat
+        have hxy : x.toInt = (y : Int) := by omega
+        have hyle : y < 2 ^ 31 := by omega
+        have hmul : y * m ≤ (2 ^ 31 - 1) * (2 ^ 32 - 1) :=
+          Nat.mul_le_mul (by omega) (by omega)
+        rw [hxy, ← Int.natCast_mul]
+        omega
+    exact int_bmod_self (n := 63) hlo64 hhi64
+  have hsh_toInt :
+      ((x.signExtend 64 * BitVec.ofNat 64 m).sshiftRight (32 + s)).toInt =
+        (x.toInt * (m : Int)) / ((2 ^ (32 + s) : Nat) : Int) := by
+    rw [BitVec.toInt_sshiftRight, hprod_toInt, Int.shiftRight_eq_div_pow, Int.natCast_pow]
+  have hsdiv_eq : (x.smtSDiv (BitVec.ofNat 32 d)).toInt = x.toInt.tdiv (d : Int) := by
+    have hsmt : x.smtSDiv (BitVec.ofNat 32 d) = x.sdiv (BitVec.ofNat 32 d) := by
+      unfold BitVec.smtSDiv BitVec.sdiv
+      cases x.msb <;> simp [hd_msb, BitVec.smtUDiv, hd_nz]
+    rw [hsmt, BitVec.toInt_sdiv, hd_toInt]
+    have hlo32 : -((2 ^ 31 : Nat) : Int) ≤ x.toInt.tdiv (d : Int) := by
+      by_cases hneg : x.toInt < 0
+      · let y : Nat := (-x.toInt).toNat
+        have hxy : x.toInt = -(y : Int) := by omega
+        have hyle : y ≤ 2 ^ 31 := by omega
+        have hle : y / d ≤ 2 ^ 31 := Nat.le_trans (Nat.div_le_self _ _) hyle
+        rw [hxy, Int.neg_tdiv]
+        have hdiv_cast : (y : Int).tdiv (d : Int) = ((y / d : Nat) : Int) := rfl
+        rw [hdiv_cast]
+        have hle' : ((y / d : Nat) : Int) ≤ ((2 ^ 31 : Nat) : Int) := Int.ofNat_le.mpr hle
+        omega
+      · have : 0 ≤ x.toInt.tdiv (d : Int) := Int.tdiv_nonneg (by omega) (by omega)
+        omega
+    have hhi32 : x.toInt.tdiv (d : Int) < ((2 ^ 31 : Nat) : Int) := by
+      by_cases hneg : x.toInt < 0
+      · let y : Nat := (-x.toInt).toNat
+        have hxy : x.toInt = -(y : Int) := by omega
+        rw [hxy, Int.neg_tdiv]
+        have hdiv_cast : (y : Int).tdiv (d : Int) = ((y / d : Nat) : Int) := rfl
+        rw [hdiv_cast]
+        have hnn : (0 : Int) ≤ ((y / d : Nat) : Int) := Int.natCast_nonneg _
+        omega
+      · let y : Nat := x.toInt.toNat
+        have hxy : x.toInt = (y : Int) := by omega
+        have hylt : y < 2 ^ 31 := by omega
+        have hlt : y / d < 2 ^ 31 := Nat.lt_of_le_of_lt (Nat.div_le_self _ _) hylt
+        rw [hxy]
+        have hdiv_cast : (y : Int).tdiv (d : Int) = ((y / d : Nat) : Int) := rfl
+        rw [hdiv_cast]
+        exact Int.ofNat_lt.mpr hlt
+    exact int_bmod_self (n := 31) hlo32 hhi32
+  apply BitVec.eq_of_toInt_eq
+  rw [hsdiv_eq]
+  unfold fastSDivBV32
+  by_cases hneg : x.toInt < 0
+  · -- Negative case: -2^31 ≤ x.toInt < 0
+    have hsign : (x >>> 31) = 1#32 := by
+      apply BitVec.eq_of_toNat_eq
+      have hxge : 2 ^ 31 ≤ x.toNat := by
+        rw [BitVec.toInt_eq_toNat_cond] at hneg
+        split at hneg <;> omega
+      have hxlt : x.toNat < 2 ^ 32 := x.isLt
+      simp only [BitVec.toNat_ushiftRight, BitVec.toNat_ofNat, Nat.shiftRight_eq_div_pow]
+      exact Nat.div_eq_of_lt_le hxge (by omega)
+    let y : Nat := (-x.toInt).toNat
+    have hy1 : 1 ≤ y := by omega
+    have hyle : y ≤ 2 ^ 31 := by omega
+    have hxy : x.toInt = -(y : Int) := by omega
+    have hm1 : 1 ≤ m := by
+      cases m with
+      | zero => simp at hlo
+      | succ _ => omega
+    have hq64 : ((x.signExtend 64 * BitVec.ofNat 64 m).sshiftRight (32 + s)).toInt =
+        -(((y / d + 1 : Nat) : Int)) := by
+      rw [hsh_toInt, hxy, Int.neg_mul, ← Int.natCast_mul,
+        int_ediv_neg_pos (y * m) (2 ^ (32 + s)) (Nat.mul_pos hy1 hm1) (Nat.two_pow_pos _),
+        fastSDivNeg_nat hsdiv0 hy1 hyle]
+    have hyd_le : y / d ≤ 2 ^ 30 := by
+      have h1 : y / d ≤ 2 ^ 31 / 2 := Nat.le_trans (Nat.div_le_div_right hyle) (Nat.div_le_div_left hd2 (by decide))
+      omega
+    have hyd_le_int : ((y / d : Nat) : Int) ≤ ((2 ^ 30 : Nat) : Int) := Int.ofNat_le.mpr hyd_le
+    have hyd_nn_int : (0 : Int) ≤ ((y / d : Nat) : Int) := Int.natCast_nonneg _
+    have hq_cast : ((y / d + 1 : Nat) : Int) = ((y / d : Nat) : Int) + 1 := Int.natCast_add _ 1
+    have hq64_lo : -((2 ^ 31 : Nat) : Int) ≤ ((x.signExtend 64 * BitVec.ofNat 64 m).sshiftRight (32 + s)).toInt := by
+      rw [hq64, hq_cast]; omega
+    have hq64_hi : ((x.signExtend 64 * BitVec.ofNat 64 m).sshiftRight (32 + s)).toInt < ((2 ^ 31 : Nat) : Int) := by
+      rw [hq64, hq_cast]; omega
+    have hq32 : (((x.signExtend 64 * BitVec.ofNat 64 m).sshiftRight (32 + s)).setWidth 32).toInt =
+        -(((y / d + 1 : Nat) : Int)) := by
+      rw [bv64_setWidth32_toInt _ hq64_lo hq64_hi, hq64]
+    rw [hsign, BitVec.toInt_add, hq32]
+    have h1int : (1#32 : BitVec 32).toInt = 1 := rfl
+    rw [h1int, hxy, Int.neg_tdiv]
+    have hdiv_cast : (y : Int).tdiv (d : Int) = ((y / d : Nat) : Int) := rfl
+    rw [hdiv_cast, hq_cast]
+    have hadd_bmod : (-(((y / d : Nat) : Int) + 1) + 1).bmod (2 ^ 32) = -(((y / d : Nat) : Int) + 1) + 1 :=
+      int_bmod_self (n := 31) (by omega) (by omega)
+    rw [hadd_bmod]
+    omega
+  · -- Non-negative case: 0 ≤ x.toInt < 2^31
+    have hsign : (x >>> 31) = 0#32 := by
+      apply BitVec.eq_of_toNat_eq
+      have hxlt : x.toNat < 2 ^ 31 := by
+        rw [BitVec.toInt_eq_toNat_cond] at hneg
+        split at hneg <;> omega
+      simp only [BitVec.toNat_ushiftRight, BitVec.toNat_ofNat, Nat.shiftRight_eq_div_pow]
+      exact Nat.div_eq_of_lt hxlt
+    have hxlt : x.toNat < 2 ^ 31 := by
+      rw [BitVec.toInt_eq_toNat_cond] at hneg
+      split at hneg <;> omega
+    have hxn : x.toInt = (x.toNat : Int) := by
+      rw [BitVec.toInt_eq_toNat_cond]; split <;> omega
+    have hq64 : ((x.signExtend 64 * BitVec.ofNat 64 m).sshiftRight (32 + s)).toInt =
+        ((x.toNat / d : Nat) : Int) := by
+      rw [hsh_toInt, hxn, ← Int.natCast_mul]
+      have hdiv_cast : ((x.toNat * m : Nat) : Int) / ((2 ^ (32 + s) : Nat) : Int) =
+          (((x.toNat * m) / 2 ^ (32 + s) : Nat) : Int) := rfl
+      rw [hdiv_cast, fastSDivPos_nat hsdiv0 hxlt]
+    have hxd_lt : x.toNat / d < 2 ^ 31 := Nat.lt_of_le_of_lt (Nat.div_le_self _ _) hxlt
+    have hxd_lt_int : ((x.toNat / d : Nat) : Int) < ((2 ^ 31 : Nat) : Int) := Int.ofNat_lt.mpr hxd_lt
+    have hxd_nn_int : (0 : Int) ≤ ((x.toNat / d : Nat) : Int) := Int.natCast_nonneg _
+    have hq64_lo : -((2 ^ 31 : Nat) : Int) ≤ ((x.signExtend 64 * BitVec.ofNat 64 m).sshiftRight (32 + s)).toInt := by
+      rw [hq64]; omega
+    have hq64_hi : ((x.signExtend 64 * BitVec.ofNat 64 m).sshiftRight (32 + s)).toInt < ((2 ^ 31 : Nat) : Int) := by
+      rw [hq64]; omega
+    have hq32 : (((x.signExtend 64 * BitVec.ofNat 64 m).sshiftRight (32 + s)).setWidth 32).toInt =
+        ((x.toNat / d : Nat) : Int) := by
+      rw [bv64_setWidth32_toInt _ hq64_lo hq64_hi, hq64]
+    rw [hsign, BitVec.add_zero, hq32, hxn]
+    rfl
+
+/-- **Inverse reciprocal signed 32-bit division soundness**: whenever
+`recoverSignedDiv32 m s = some d`, `fastSDivBV32 m s x = x.smtSDiv (BitVec.ofNat 32 d)` for EVERY
+`x : BitVec 32`. -/
+theorem recoverSignedDiv32_sound {m s d : Nat}
+    (hrec : recoverSignedDiv32 m s = some d) (x : BitVec 32) :
+    fastSDivBV32 m s x = x.smtSDiv (BitVec.ofNat 32 d) := by
+  unfold recoverSignedDiv32 at hrec
+  cases hc : candidateDivisor32 m s with
+  | none => simp [hc] at hrec
+  | some d0 =>
+    simp only [hc] at hrec
+    split at hrec
+    · next hchk =>
+      simp only [Option.some.injEq] at hrec
+      subst hrec
+      exact fastSDivBV32_sound hchk x
+    · cases hrec
 
 /-! ## Part 2: Bit-Exact Sign-Bit Involutions (`fneg`, `fabs`) -/
 
