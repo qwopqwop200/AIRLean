@@ -1,4 +1,5 @@
 import AIRLean.Check.Race
+import AIRLean.Check.RelaxedDefs
 
 /-!
 # Relaxed atomics: the memory model of a replayed run
@@ -70,14 +71,6 @@ def MItem.erase? : MItem → Option Item
   | .acc a _ => some (.acc a)
   | .bar g fl => some (.bar g fl)
   | .fence .. => none
-
-def isRel : IR.Ordering → Bool
-  | .release | .acq_rel | .seq_cst => true
-  | _ => false
-
-def isAcq : IR.Ordering → Bool
-  | .acquire | .acq_rel | .seq_cst => true
-  | _ => false
 
 section Model
 variable (u : Array MItem)

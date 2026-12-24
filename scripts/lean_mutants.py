@@ -346,11 +346,11 @@ MUTANTS: tuple[Mutant, ...] = (
         tests=("tests/sem/test_sem_extent.py", "tests/lean/test_lean_monitor.py"),
         why="lets LLVM freeze erase hardware inactive-lane or stale values",
     ),
-    # ---- lean/AIRLean/Sem/Rules.lean (monitor verdict rules) ----
+    # ---- lean/AIRLean/Sem/RulesDefs.lean (monitor verdict rules) ----
     Mutant(
         name="rules-tier-ignore-path",
         group="shadow",
-        rel_path="lean/AIRLean/Sem/Rules.lean",
+        rel_path="lean/AIRLean/Sem/RulesDefs.lean",
         target_exe="monitorcheck",
         old="def tierOf (p : Path) (s : Sh) : Tier := if !p.high && s.isExact then .definite else .suspect",
         new="def tierOf (p : Path) (s : Sh) : Tier := if s.isExact then .definite else .suspect",
@@ -360,7 +360,7 @@ MUTANTS: tuple[Mutant, ...] = (
     Mutant(
         name="rules-oob-ignore-roundtrip",
         group="shadow",
-        rel_path="lean/AIRLean/Sem/Rules.lean",
+        rel_path="lean/AIRLean/Sem/RulesDefs.lean",
         target_exe="monitorcheck",
         old="def oobTier (p : Path) (addr : Sh) (roundtrip : Bool) : Tier :=\n  if roundtrip then .suspect else tierOf p addr",
         new="def oobTier (p : Path) (addr : Sh) (roundtrip : Bool) : Tier :=\n  tierOf p addr",
@@ -370,7 +370,7 @@ MUTANTS: tuple[Mutant, ...] = (
     Mutant(
         name="rules-unreachable-ignore-path",
         group="shadow",
-        rel_path="lean/AIRLean/Sem/Rules.lean",
+        rel_path="lean/AIRLean/Sem/RulesDefs.lean",
         target_exe="monitorcheck",
         old="def unreachableTier (p : Path) : Tier := if p.high then .suspect else .definite",
         new="def unreachableTier (p : Path) : Tier := .definite",
@@ -583,11 +583,11 @@ MUTANTS: tuple[Mutant, ...] = (
         tests=("tests/symb/test_overflow.py",),
         why="promotes nsw/nuw-poisoned 32-bit wrap to DEFINITE overflow",
     ),
-    # ---- lean/AIRLean/Nan/Origin.lean & Precision.lean (nancheck) ----
+    # ---- lean/AIRLean/Nan/OriginDefs.lean & Precision.lean (nancheck) ----
     Mutant(
         name="nan-origin-ignore-inexact-bind",
         group="deciders",
-        rel_path="lean/AIRLean/Nan/Origin.lean",
+        rel_path="lean/AIRLean/Nan/OriginDefs.lean",
         target_exe="nancheck",
         old='  else if !b.exact then [s!"binding {b.index} is not exact"] else []',
         new="  else if false then [] else []",
@@ -597,7 +597,7 @@ MUTANTS: tuple[Mutant, ...] = (
     Mutant(
         name="nan-origin-witness-drop-changed",
         group="deciders",
-        rel_path="lean/AIRLean/Nan/Origin.lean",
+        rel_path="lean/AIRLean/Nan/OriginDefs.lean",
         target_exe="nancheck",
         old="  | some w => w.toNat < 2 ^ k.bits && (isNaN k w || isInf k w) && o.old != some w",
         new="  | some w => w.toNat < 2 ^ k.bits && (isNaN k w || isInf k w)",
@@ -693,6 +693,17 @@ MUTANTS: tuple[Mutant, ...] = (
         new='      if true then\n        return result "proved" (base ++ vac ++ [("mode", Json.str "single"), ("certificate", Json.str dir),',
         tests=("tests/symb/test_prove.py::test_certificate",),
         why="accepts a damaged or forged LRAT certificate in proveCheck --check-cert",
+    ),
+    # ---- lean/AIRLean/Verdict/LitmusGate.lean (wavecheck) ----
+    Mutant(
+        name="wavecheck-litmus-drop-repro",
+        group="deciders",
+        rel_path="lean/AIRLean/Verdict/LitmusGate.lean",
+        target_exe="wavecheck",
+        old='  obs.hardwareConfirmed && decide (obs.reproducibleRuns ≥ 2) && decide (obs.weakCount ≤ obs.totalIterations)',
+        new='  obs.hardwareConfirmed && decide (obs.reproducibleRuns ≥ 1) && decide (obs.weakCount ≤ obs.totalIterations)',
+        tests=("tests/lean/test_wavecheck_rpc.py", "tests/lean/test_wave9_hw_litmus.py"),
+        why="confirms a single flaky litmus run instead of requiring >=2 reproducible runs",
     ),
 )
 
@@ -907,13 +918,19 @@ def run_mutant(m: Mutant, *, py: str = sys.executable, build_timeout: float = 18
     sys.path.insert(0, str(REPO))
     from airlean.lean import exe as _lx
     build_target = _lx.host_bin(m.target_exe)
+    build_targets = [build_target]
+    if m.rel_path.startswith("lean/") and m.rel_path.endswith("Defs.lean"):
+        companion = m.rel_path.removesuffix("Defs.lean") + ".lean"
+        if (REPO / companion).is_file():
+            comp_mod = companion.removeprefix("lean/").removesuffix(".lean").replace("/", ".")
+            build_targets.append(comp_mod)
     t0 = time.monotonic()
     built_mutated = False
     try:
         p.write_text(orig.replace(m.old, m.new, 1))
         try:
             b = subprocess.run(
-                [lake, "build", build_target],
+                [lake, "build", *build_targets],
                 cwd=LEAN, capture_output=True, text=True, timeout=build_timeout,
             )
         except subprocess.TimeoutExpired:

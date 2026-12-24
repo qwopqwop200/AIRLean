@@ -1,4 +1,5 @@
 import AIRLean.Bounds.ErrorBounds
+import AIRLean.Bounds.FormatBoundsDefs
 
 /-!
 # Overflow conditions, any-length dot products, norms and quantized matmul
@@ -311,13 +312,6 @@ theorem affine_chunk {u m va pa Pa sa Aa vs ps Ps ss As sc bi ρ₁ ρ₂ ρ₃ 
   grind
 
 /-! ## Block-aligned truncating MMA / dot-product accumulators (FTZ-safe) -/
-
-/-- FTZ-safe error bound for a length-`K` dot product evaluated by a block-aligned truncating
-accumulator of block width `b` (unit roundoff `u`, truncation unit `2u`, FTZ underflow slack `tau`,
-absolute product sum `S_hat = Σ |a_k b_k|`):
-`((K + 2 * ceil(K / b)) * 2 * u) * S_hat + K * tau`. -/
-def truncBlockDotB (K b : Nat) (u tau S_hat : Rat) : Rat :=
-  ((K : Rat) + 2 * (((K + b - 1) / b : Nat) : Rat)) * (2 * u) * S_hat + (K : Rat) * tau
 
 /-- One block of `m` terms aligned to a shared exponent bound `M` (at most the block's absolute
 sum), where each product suffers truncation error at most `2 * u * M` plus FTZ slack `tau`. -/

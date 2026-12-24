@@ -71,6 +71,12 @@ def lean_overlay(tmp_path_factory: pytest.TempPathFactory) -> tuple[str, dict[st
         if not child.name.startswith(("ReportLint.", "DiffCheck.")):
             (overlay_verdict / child.name).symlink_to(child)
 
+    lake_cmd = LEAN_DIR / ".lake" / "build" / "lib" / "lean" / "Cmd"
+    if lake_cmd.is_dir():
+        for child in lake_cmd.iterdir():
+            if not child.name.startswith("NativeCli."):
+                (overlay_cmd / child.name).symlink_to(child)
+
     env = os.environ.copy()
     env["LEAN_PATH"] = f"{overlay}:{base_lp}"
 

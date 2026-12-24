@@ -1,6 +1,6 @@
 import Lean.Data.Json
-import AIRLean.Nan.Birth
-import AIRLean.Nan.Origin
+import AIRLean.Nan.BirthDefs
+import AIRLean.Nan.OriginDefs
 import AIRLean.Nan.Precision
 import AIRLean.Nan.Count
 

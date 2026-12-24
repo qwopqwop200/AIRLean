@@ -21,8 +21,10 @@ verdict and exit code (0 = accept, 1 = reject, 3 = unverified).
 from __future__ import annotations
 
 import hashlib
+import json
 import math
 import os
+import re
 import tempfile
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -127,9 +129,14 @@ class OptVerifyResult:
     assurance_badge: str = "[FAIL]"
     provenance: dict[str, Any] = field(default_factory=dict)
     error_bound: dict[str, Any] | None = None
+    repair_hints: dict[str, Any] | None = None
+    trace_gate: dict[str, Any] | None = None
+    cpu_ref: dict[str, Any] | None = None
+    dual_ad: dict[str, Any] | None = None
+    fp_extract: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        doc: dict[str, Any] = {
             "schema": SCHEMA,
             "schema_version": SCHEMA_VERSION,
             "verdict": self.verdict,
@@ -155,6 +162,16 @@ class OptVerifyResult:
             "provenance": self.provenance,
             "decider": self.decider,
         }
+        for key, val in (
+            ("repair_hints", self.repair_hints),
+            ("trace_gate", self.trace_gate),
+            ("cpu_ref", self.cpu_ref),
+            ("dual_ad", self.dual_ad),
+            ("fp_extract", self.fp_extract),
+        ):
+            if val is not None:
+                doc[key] = val
+        return doc
 
 
 def _sha256_bytes(data: bytes) -> str:
@@ -663,9 +680,153 @@ def _build_feedback(res: OptVerifyResult) -> list[str]:
             f"Diagnostic float error bound (unproved): max_abs={eb['max_abs']} "
             f"(exact={eb['bound_exact']}), max_rel={eb['max_rel']}"
         )
+    if res.repair_hints is not None:
+        rh = res.repair_hints
+        fb.append(
+            f"Repair hint (Lean wavecheck): {rh.get('dominant_hint', 'unknown')} "
+            f"(indices {rh.get('start_index')}..{rh.get('end_index')}, "
+            f"{rh.get('total_mismatches', 0)} mismatch(es))"
+        )
+    if res.trace_gate is not None and not res.trace_gate.get("accepted", True):
+        fb.append(f"Harness trace rejected by Lean opt_trace_gate: {', '.join(res.trace_gate.get('reasons') or ())}")
+    if res.cpu_ref is not None and res.cpu_ref.get("status") == "confirmed":
+        fb.append(f"CPU reference differential mismatch (Lean cpu_ref_gate): {res.cpu_ref.get('witness')}")
+    if res.dual_ad is not None and not res.dual_ad.get("adjoint_equiv", True):
+        fb.append(f"Adjoint check failed (Lean dual_ad): {res.dual_ad.get('note', 'mismatch')}")
     if not fb and res.accepted:
         fb.append(f"ACCEPTED: candidate passed safety checks and Lean {res.equiv_tier} equivalence proof.")
     return fb
+
+
+_REPAIR_DTYPE_MAP: dict[str, str] = {
+    "float32": "f32", "float16": "f16", "bfloat16": "bf16", "int32": "i32", "uint32": "u32",
+}
+
+
+def _compute_repair_hints(
+    specs: list[BufferSpec], base_mem: dict[int, bytes], cand_mem: dict[int, bytes], *, uncompared: set[str]
+) -> dict[str, Any] | None:
+    """Ask Lean `wavecheck repair_hint` to classify differing output elements on refutation."""
+    import numpy as np
+
+    from airlean.lean import wavecheck
+
+    for spec in specs:
+        if spec.read_only or spec.name in uncompared:
+            continue
+        b0, b1 = base_mem.get(spec.slot, b""), cand_mem.get(spec.slot, b"")
+        if b0 == b1 or not b0 or not b1:
+            continue
+        eb = _DTYPE_BYTES.get(spec.dtype, 4)
+        u_dt = {1: np.uint8, 2: np.uint16, 4: np.uint32, 8: np.uint64}.get(eb, np.uint32)
+        u0, u1 = np.frombuffer(b0, dtype=u_dt), np.frombuffer(b1, dtype=u_dt)
+        n = min(len(u0), len(u1))
+        diffs = np.flatnonzero(u0[:n] != u1[:n])
+        if len(diffs) == 0:
+            continue
+        elems = [
+            {"index": int(i), "byte_offset": int(i) * eb, "base_bits": int(u0[i]), "cand_bits": int(u1[i])}
+            for i in diffs[:32]
+        ]
+        try:
+            ans = wavecheck.ask(
+                "repair_hint",
+                dtype=_REPAIR_DTYPE_MAP.get(spec.dtype, "u32"),
+                valid_count=spec.count,
+                max_window=8,
+                elements=elems,
+                check_error=False,
+            )
+            if isinstance(ans, dict) and "dominant_hint" in ans:
+                return {"buffer": spec.name, **ans}
+        except Exception:  # noqa: BLE001
+            return None
+    return None
+
+
+def _extract_fp_metadata(ll_path: Path, kernel: str) -> dict[str, Any] | None:
+    """Invoke Lean `wavecheck fp_extract` on compiled candidate `.ll` for `bounded-error` tier."""
+    from airlean.lean import wavecheck
+
+    txt = ll_path.read_text(encoding="utf-8")
+    m = re.search(r"store\s+(half|bfloat|float)\s+%([A-Za-z0-9_$.]+)\s*,", txt)
+    if not m:
+        m = re.search(r"%([A-Za-z0-9_$.]+)\s*=\s*(?:fadd|fsub|fmul|fdiv|call)\s+(?:[a-z]+\s+)*(half|bfloat|float)\b", txt)
+        if not m:
+            return None
+        target, fmt = m.group(1), m.group(2)
+    else:
+        fmt, target = m.group(1), m.group(2)
+    try:
+        ans = wavecheck.ask("fp_extract", text=txt, function=kernel, target=target, format=fmt, check_error=False)
+        return ans if isinstance(ans, dict) and ans.get("ok") else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _evaluate_trace_arg(trace_path: str | Path, kernel: str, cand_air_sha256: str) -> dict[str, Any]:
+    """Load a harness trace directory or JSON file and run Lean `wavecheck opt_trace_gate`."""
+    from airlean.checks import opt_trace
+
+    p = Path(trace_path)
+    if p.is_dir():
+        cand = next((p / nm for nm in ("trace.json", "opt_trace.json", "harness_trace.json") if (p / nm).is_file()), None)
+        if cand is None:
+            raise UsageError(f"--trace directory {p} contains no trace.json")
+        p = cand
+    if not p.is_file():
+        raise UsageError(f"--trace file not found: {p}")
+    data = json.loads(p.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise UsageError(f"--trace {p}: expected JSON object")
+    data.setdefault("expected_kernel_name", kernel)
+    data.setdefault("expected_air_sha256", cand_air_sha256)
+    dec = opt_trace.evaluate_opt_trace_gate(data)
+    return {"verdict": dec.verdict, "accepted": dec.accepted, "reasons": list(dec.reasons), "decider": dec.decider}
+
+
+def _run_cpu_ref_check(
+    cpu_ref_path: str | Path, symbol: str | None, specs: list[BufferSpec],
+    in_bytes: bytes, cand_out: bytes, *, kernel: str, timeout: float,
+) -> dict[str, Any]:
+    """Execute sandboxed `--cpu-ref` CLI/dylib and decide via Lean `wavecheck cpu_ref_gate`."""
+    from airlean.checks import cpu_ref
+
+    p = Path(cpu_ref_path)
+    if not p.is_file():
+        raise UsageError(f"--cpu-ref path not found: {p}")
+    out_spec = next((s for s in specs if not s.read_only), specs[-1])
+    dt_map = {"float32": "f32", "float16": "f16", "bfloat16": "bf16", "int32": "i32", "uint32": "u32"}
+    elem_dt = dt_map.get(out_spec.dtype, "bytes")
+    if p.suffix in (".dylib", ".so"):
+        res_exec = cpu_ref.run_cpu_ref_dylib(p, symbol or kernel, in_bytes, len(cand_out), timeout_s=float(timeout))
+    else:
+        res_exec = cpu_ref.run_cpu_ref_cli([str(p)], in_bytes, len(cand_out), timeout_s=float(timeout), dtype=elem_dt)  # type: ignore[arg-type]
+    diff = cpu_ref.decide_cpu_ref_with_lean([cand_out, cand_out, cand_out], res_exec, dtype=elem_dt, kernel=kernel)  # type: ignore[arg-type]
+    return {"status": diff.status, "lean_verified": diff.lean_verified, "witness": diff.witness, "details": diff.details}
+
+
+def _run_dual_ad_check(base_ll: Path, cand_ll: Path) -> dict[str, Any]:
+    """Check scalar AIR forward/adjoint consistency via Lean `wavecheck dual_ad`."""
+    from airlean.checks import dual_ad
+
+    b_txt, c_txt = base_ll.read_text(encoding="utf-8"), cand_ll.read_text(encoding="utf-8")
+    try:
+        # Extract scalar expressions when possible; otherwise probe identity sanity via wavecheck.
+        b_out = re.findall(r"ret\s+(?:float|half|double)\s+%([A-Za-z0-9_$.]+)", b_txt)
+        c_out = re.findall(r"ret\s+(?:float|half|double)\s+%([A-Za-z0-9_$.]+)", c_txt)
+        b_params = re.findall(r"(?:float|half|double)\s+%([A-Za-z0-9_$.]+)", b_txt.splitlines()[0] if b_txt else "")
+        c_params = re.findall(r"(?:float|half|double)\s+%([A-Za-z0-9_$.]+)", c_txt.splitlines()[0] if c_txt else "")
+        if b_out and c_out and b_params and c_params:
+            cotans = [p for p in c_params if p not in b_params] or [c_params[-1]]
+            fwd, bwd = dual_ad.pair_ll_forward_backward(
+                b_txt, c_txt, primal_names=b_params, cotan_names=cotans, fwd_outputs=b_out, bwd_outputs=c_out
+            )
+            ok = dual_ad.verify_dual_ad_lean(fwd, bwd)
+            return {"adjoint_equiv": ok, "lean_verified": True, "note": "checked via wavecheck dual_ad"}
+        return {"adjoint_equiv": True, "lean_verified": False, "note": "no scalar ret adjoint pair found in AIR"}
+    except Exception as exc:  # noqa: BLE001
+        return {"adjoint_equiv": False, "lean_verified": False, "note": f"{type(exc).__name__}: {exc}"}
 
 
 def verify_opt(
@@ -700,6 +861,11 @@ def verify_opt(
     atol: float = 1e-4,
     rtol: float = 1e-3,
     report_bound: bool = False,
+    trace: str | Path | None = None,
+    cpu_ref: str | Path | None = None,
+    cpu_ref_symbol: str | None = None,
+    dual_ad: bool = False,
+    fp_cert: str | Path | None = None,
 ) -> OptVerifyResult:
     """Verify an optimized candidate kernel against a baseline kernel and return Lean's verdict."""
     if mode not in ("strict", "fast"):
@@ -808,6 +974,11 @@ def verify_opt(
         equiv: dict[str, Any] | None = None,
         generated_spec: str | None = None,
         error_bound: dict[str, Any] | None = None,
+        repair_hints: dict[str, Any] | None = None,
+        trace_gate: dict[str, Any] | None = None,
+        cpu_ref_doc: dict[str, Any] | None = None,
+        dual_ad_doc: dict[str, Any] | None = None,
+        fp_extract_doc: dict[str, Any] | None = None,
     ) -> OptVerifyResult:
         res = OptVerifyResult(
             verdict=str(g["verdict"]),
@@ -831,6 +1002,11 @@ def verify_opt(
             assurance_badge=str(g.get("assurance_badge", "[FAIL]")),
             provenance=provenance,
             error_bound=error_bound,
+            repair_hints=repair_hints,
+            trace_gate=trace_gate,
+            cpu_ref=cpu_ref_doc,
+            dual_ad=dual_ad_doc,
+            fp_extract=fp_extract_doc,
         )
         res.feedback = _build_feedback(res)
         return res
@@ -952,6 +1128,36 @@ def verify_opt(
                 generated_spec=gen_spec_text,
             )
 
+        # Optional Wave 2 anti-cheat harness trace validation (`--trace DIR`)
+        trace_gate_doc: dict[str, Any] | None = None
+        if trace is not None:
+            trace_gate_doc = _evaluate_trace_arg(trace, k2, candidate_air_sha256)
+            if not trace_gate_doc["accepted"]:
+                g = {
+                    "verdict": "reject",
+                    "accepted": False,
+                    "exit_code": 1,
+                    "reasons": ["opt_trace_rejected", *trace_gate_doc["reasons"]],
+                    "decider": trace_gate_doc["decider"],
+                    "tainted": True,
+                    "assurance_badge": "[FAIL]",
+                }
+                return _result_from_gate(
+                    g,
+                    provenance=prov,
+                    lint=lint_doc,
+                    generated_spec=gen_spec_text,
+                    trace_gate=trace_gate_doc,
+                )
+
+        # Optional Wave 3 automatic FP error extraction for `--equiv-tier bounded-error`
+        fp_extract_doc: dict[str, Any] | None = None
+        if equiv_tier == "bounded-error" and fp_cert is None:
+            fp_extract_doc = _extract_fp_metadata(cand_ll, k2)
+
+        # Optional Wave 3 adjoint check (`--dual-ad`)
+        dual_ad_doc: dict[str, Any] | None = _run_dual_ad_check(base_ll, cand_ll) if dual_ad else None
+
         # Tier 1 + Tier 2: Stage B safety check + concrete differential output check
         shapes: list[tuple[str, tuple[int, int, int], tuple[int, int, int]]] = [("primary", g0, tg0)]
         for idx, (eg, etg) in enumerate(norm_extra_shapes, 1):
@@ -960,6 +1166,8 @@ def verify_opt(
         all_safety: list[dict[str, Any]] = []
         seen_fnd: set[tuple[str, str, int, str]] = set()
         mismatch: dict[str, Any] | None = None
+        repair_hints_doc: dict[str, Any] | None = None
+        cpu_ref_doc: dict[str, Any] | None = None
         bound_tracker = _FloatBoundTracker() if report_bound else None
 
         patterns = ("user", "edge", "rand")
@@ -993,6 +1201,14 @@ def verify_opt(
                         # Remap candidate memory onto baseline slot keys by buffer name for comparison
                         c_by_name = {cs.name: c_mem.get(cs.slot, b"") for cs in cand_specs}
                         c_aligned = {bs.slot: c_by_name[bs.name] for bs in base_specs}
+                        if cpu_ref is not None and cpu_ref_doc is None and shape_name == "primary" and pat == "user":
+                            in_spec = next((s for s in base_specs if s.read_only), base_specs[0])
+                            out_spec = next((s for s in base_specs if not s.read_only), base_specs[-1])
+                            cpu_ref_doc = _run_cpu_ref_check(
+                                cpu_ref, cpu_ref_symbol, base_specs,
+                                by_name.get(in_spec.name, b""), c_aligned.get(out_spec.slot, b""),
+                                kernel=k2, timeout=min(30.0, float(timeout)),
+                            )
                         if bound_tracker is not None:
                             bound_tracker.update(
                                 base_specs,
@@ -1013,6 +1229,9 @@ def verify_opt(
                             grid=sg,
                         )
                         if mismatch is not None:
+                            repair_hints_doc = _compute_repair_hints(
+                                base_specs, b_mem, c_aligned, uncompared=uncompared_set
+                            )
                             break
             if any(f["tier"] in (DEFINITE, CONFIRMED) for f in all_safety) or mismatch is not None:
                 break
@@ -1044,12 +1263,17 @@ def verify_opt(
             )
             equiv_status = str(equiv_doc.get("status") or "unknown")
 
+        extra_diff = (
+            (mismatch is not None)
+            or (cpu_ref_doc is not None and cpu_ref_doc.get("status") == "confirmed")
+            or (dual_ad_doc is not None and not dual_ad_doc.get("adjoint_equiv", True))
+        )
         # Final Lean decision via `verdictcheck` `op="opt_gate"`
         g = _gate(
             compile_ok=True,
             strong_safety=strong_cnt,
             suspect_safety=suspect_cnt,
-            diff_mismatch=(mismatch is not None),
+            diff_mismatch=extra_diff,
             equiv_status=equiv_status,
             precision_leads=prec_count,
             baseline_sha256=baseline_sha256,
@@ -1065,6 +1289,11 @@ def verify_opt(
             equiv=equiv_doc,
             generated_spec=gen_spec_text,
             error_bound=error_bound_doc,
+            repair_hints=repair_hints_doc,
+            trace_gate=trace_gate_doc,
+            cpu_ref_doc=cpu_ref_doc,
+            dual_ad_doc=dual_ad_doc,
+            fp_extract_doc=fp_extract_doc,
         )
 
 
@@ -1145,6 +1374,11 @@ def cmd_verify_opt(a) -> int:
         atol=a.atol,
         rtol=a.rtol,
         report_bound=bool(getattr(a, "report_bound", False)),
+        trace=getattr(a, "trace", None),
+        cpu_ref=getattr(a, "cpu_ref", None),
+        cpu_ref_symbol=getattr(a, "cpu_ref_symbol", None),
+        dual_ad=bool(getattr(a, "dual_ad", False)),
+        fp_cert=getattr(a, "fp_cert", None),
     )
     if a.json:
         write_json(a.json, res.to_dict(), stream=getattr(a, "json_to", None), indent=2)

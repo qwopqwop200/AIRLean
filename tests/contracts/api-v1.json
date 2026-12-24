@@ -426,6 +426,13 @@
   "airlean prove": ["--cert", "--check-cert", "--debug", "--define", "--fc", "--gpu", "--help", "--jobs", "--json", "--no-slice", "--samples", "--seed", "--slice", "--timeout", "-D", "-h"],
   "airlean verify-opt": ["--allow-noop", "--atol", "--buf", "--debug", "--define", "--define2", "--equiv-tier", "--extra-shape", "--fc", "--grid", "--help", "--include", "--json", "--kernel", "--kernel2", "--max-unroll", "--mode", "--no-fast-math", "--reject-precision-risk", "--reject-suspect", "--report-bound", "--rtol", "--samples", "--seed", "--skip-prove", "--spec", "--spec-sha256", "--tgmem", "--threadgroup", "--timeout", "--uncompared", "-D", "-I", "-h"],
   "airlean explain": ["--debug", "--finding", "--fingerprint", "--help", "--json", "--last", "--patch", "--pid", "--seq", "-h"],
+  "airlean metallib-audit": ["--debug", "--help", "--json", "--kernel", "--kind", "--no-lints", "-h", "-k"],
+  "airlean hw-litmus": ["--debug", "--fences", "--from-histogram", "--help", "--iterations", "--json", "--kinds", "--no-cache-thrash", "--orders", "--profile", "--runs", "--scopes", "--trials", "-h"],
+  "airlean verify-det": ["--debug", "--help", "--json", "--mode", "-h"],
+  "airlean webgpu-gate": ["--debug", "--help", "--json", "-h"],
+  "airlean const-time": ["--debug", "--help", "--json", "--secret-buf", "-h"],
+  "airlean air-reduce": ["--debug", "--function", "--help", "--json", "--out", "--target-line", "-h", "-o"],
+  "airlean check-batch-invariant": ["--batch-size", "--debug", "--help", "--json", "-h"],
   "airlean completion": ["--debug", "--help", "-h"],
   "airlean init": ["--ci", "--debug", "--dir", "--force", "--help", "-h"]
  },

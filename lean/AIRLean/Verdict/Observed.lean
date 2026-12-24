@@ -2,6 +2,7 @@ import AIRLean.Verdict.Guards
 import AIRLean.Verdict.JsonLax
 import AIRLean.Verdict.Ggml
 import AIRLean.Verdict.FuzzGate
+import AIRLean.Verdict.CrossFrameworkGate
 
 /-!
 # CONFIRMED from GPU observations alone
@@ -449,7 +450,8 @@ def rules : List (String × (Json → List (String × Bool))) :=
    ("boundary-rows", boundaryRows), ("large-stride", largeStride), ("large-tensor", largeTensor),
    ("ggml", ggml), ("fuzz", FuzzGate.rule), ("harness", harness), ("call-order", callOrder),
    ("non-interference", nonInterference), ("layout-replay", layoutReplay),
-   ("random-invariant", randomInvariant), ("ggml-exact", ggmlExact), ("fused-dag", fusedDag)]
+   ("random-invariant", randomInvariant), ("ggml-exact", ggmlExact), ("fused-dag", fusedDag),
+   ("cross-framework", AIRLean.Verdict.CrossFrameworkGate.rule)]
 
 /-- The conditions of path `p` that fail on the observations `j`; `none` for an unknown path. -/
 def missing (p : String) (j : Json) : Option (List String) :=

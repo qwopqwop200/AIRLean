@@ -1,12 +1,12 @@
 import AIRLean.Prove.Goal
 import AIRLean.Prove.Equiv
 import AIRLean.Prove.PrecisionGate
-import AIRLean.Prove.RealBridge
+import AIRLean.Prove.RealBridgeDefs
 import AIRLean.Prove.Prune
-import AIRLean.Prove.FpCert
-import AIRLean.Prove.RelSimCheck
-import AIRLean.Prove.UniversalSafety
-import AIRLean.Prove.VerifiedRewrites
+import AIRLean.Prove.FpCertDefs
+import AIRLean.Prove.RelSimCheckDefs
+import AIRLean.Prove.UniversalSafetyDefs
+import AIRLean.Prove.VerifiedRewritesDefs
 import AIRLean.Rec.Sha256
 import AIRLean.Symb.DivFact
 import AIRLean.IR.Parse

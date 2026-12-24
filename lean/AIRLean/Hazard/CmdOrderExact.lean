@@ -1,4 +1,4 @@
-import AIRLean.Hazard.CmdOrderFast
+import AIRLean.Hazard.CmdOrderExactDefs
 
 /-!
 # "Ordered" from the fast verdict is "ordered" from `verdict`
@@ -77,10 +77,6 @@ end Search
 
 /-! ## Well-formed traces -/
 
-/-- `l` has no repeated element (decided with a hash set). -/
-def nodupB (l : List Nat) : Bool :=
-  (l.foldl (fun (p : HashSet Nat × Bool) x => (p.1.insert x, p.2 && !p.1.contains x)) (∅, true)).2
-
 theorem nodupB_go : ∀ (l : List Nat) (s : HashSet Nat) (ok : Bool),
     (l.foldl (fun (p : HashSet Nat × Bool) x => (p.1.insert x, p.2 && !p.1.contains x)) (s, ok)).2 = true →
       ok = true ∧ l.Nodup ∧ ∀ x ∈ l, s.contains x = false
@@ -96,9 +92,6 @@ theorem nodupB_go : ∀ (l : List Nat) (s : HashSet Nat) (ok : Bool),
       · have := h3 y hy; rw [HashSet.contains_insert] at this; simp_all
 
 theorem nodupB_nodup {l : List Nat} (h : nodupB l = true) : l.Nodup := (nodupB_go l ∅ true h).2.1
-
-/-- Command buffer and encoder ids are distinct (the Python's dicts guarantee it). -/
-def wfB (t : Trace) : Bool := nodupB (t.cbs.map Prod.fst) && nodupB (t.encs.map Prod.fst)
 
 theorem lookup_of_mem {β : Type} : ∀ {l : List (Nat × β)} {k : Nat} {v : β},
     (l.map Prod.fst).Nodup → (k, v) ∈ l → l.lookup k = some v

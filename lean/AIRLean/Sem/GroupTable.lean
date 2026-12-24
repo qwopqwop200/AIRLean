@@ -1,4 +1,4 @@
-import AIRLean.Access.AccessGroup
+import AIRLean.Sem.GroupTableDefs
 import AIRLean.Sem.GroupSafe
 
 /-!
@@ -15,12 +15,6 @@ tested by `tests/lean/test_lean_group.py`.
 
 namespace AIRLean.Sem.Group
 open AIRLean.AccessSets
-
-/-- A row as `accesscheck` reads it back. -/
-def Row.toLine (r : Row) : Line :=
-  { tg := r.tg, ep := r.epoch, space := r.loc.space, store := r.loc.alloc, off := r.loc.off,
-    size := r.size, kind := r.kind, val := fun i => (r.val.data[i]?.getD 0).toNat,
-    th := r.thread }
 
 theorem range_filter_add (off x : Nat) : ∀ n : Nat,
     (List.range n).filter (fun i => off + i = x) = if off ≤ x ∧ x < off + n then [x - off] else []

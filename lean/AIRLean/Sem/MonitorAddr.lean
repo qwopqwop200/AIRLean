@@ -1,4 +1,4 @@
-import AIRLean.Sem.Monitor
+import AIRLean.Sem.MonitorCore
 import AIRLean.Sem.CollSh
 import AIRLean.Check.GpuAddr
 

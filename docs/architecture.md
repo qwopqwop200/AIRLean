@@ -1,9 +1,15 @@
 # Architecture
 
-AIRLean finds bugs in compiled Apple Metal compute kernels, graphics render pipelines, and ray-tracing dispatches (AIR) as real programs launch them
-(MLX, PyTorch MPS, llama.cpp, ...); a CONFIRMED or DEFINITE finding is intended to be a real bug (subject to the trust base and hardware profiles). This page is for contributors: the
-goals, how a run flows through the modules, what Python does and what Lean decides, the
-semantics stage B uses, the design decisions, the trust base and the known risks.
+AIRLean finds bugs across Apple Metal GPU workloads — both ML frameworks (MLX, PyTorch MPS,
+llama.cpp/ggml, tinygrad, candle) and general Apple Metal shaders and pipelines (standalone
+`.metal`/`.metallib`, graphics/mesh/quad-uniformity, raytracing BLAS/TLAS/IFT/LBVH,
+video/IOSurface NV12/P010, DSP/FFT, parallel sort/scan/histogram, WebGPU/Naga/Tint translated AIR,
+crypto constant-time, Metal 4 `MTL4MachineLearningCommandEncoder`/`MTL4CommandAllocator`, bindless
+`MTLArgumentEncoder [[id(N)]]`/`MTLResidencySet`, and hardware weak-memory litmus tests) — as real
+programs launch them; a CONFIRMED or DEFINITE finding is intended to be a real bug (subject to the
+trust base and hardware profiles). This page is for contributors: the goals, how a run flows
+through the modules, what Python does and what Lean decides, the semantics stage B uses, the design
+decisions, the trust base and the known risks.
 
 - [Goals and non-goals](#goals-and-non-goals)
 - [Python searches, Lean decides](#python-searches-lean-decides)
@@ -17,8 +23,9 @@ semantics stage B uses, the design decisions, the trust base and the known risks
 ## Goals and non-goals
 
 Goals:
-1. Catch real defects in real Metal compute kernels, render pipelines, and ray-tracing dispatches ([BUGS.md](../BUGS.md) is the
-   yardstick).
+1. Catch real defects across Apple Metal compute kernels, graphics/mesh render pipelines,
+   ray-tracing dispatches, Metal 4 / bindless workflows, and translated WebGPU/Vulkan AIR
+   ([BUGS.md](../BUGS.md) is the yardstick).
 2. Analyse kernels as shipped, without changing their sources or the program that launches
    them.
 3. No false positives at strong tiers: a CONFIRMED or DEFINITE finding is intended to be a real bug (subject to the trust base and hardware profiles)
@@ -26,21 +33,39 @@ Goals:
 4. Show that it works by finding upstream-fixed bugs unaided on the versions before the fix,
    and showing that the finding disappears with the fixed kernel.
 
-Non-goals: texture filtering (`sample`/`gather`), custom ray-tracing intersection function tables
-and user payload pointers, Metal 4 render encoders, and tile shaders; verifying kernel generators
+Non-goals: bit-exact texture filtering (`sample`/`gather`), Stage B concrete evaluation of custom
+ray-tracing user payload pointers (while `Hazard/AccelOrder.lean` checks BLAS/TLAS/IFT/scratch
+ordering), Metal 4 render-encoder replay, and tile shaders; verifying kernel generators
 (MLX `mx.compile`, PyTorch Inductor) as such, rather than the kernels a program generates and
 launches; proving Apple's AIR-to-machine-code compiler correct (differential testing checks
-it: stage D and the random kernels of [apple-gpu.md](apple-gpu.md) 4.11).
+it: stage D, compiler triangulation, and the random kernels of [apple-gpu.md](apple-gpu.md) 4.11).
 
 ## Python searches, Lean decides
 
 Python records the program, finds candidate findings, runs the GPU and gathers observations.
-`lean/lakefile.toml` builds two multicall Lean 4 binaries: `airlean-bin` (built by default and
-bundled in the macOS arm64 wheel, hosting the 12 runtime deciders exposed via shims and checked by
-`airlean/lean/exe.py`; 8 of those write verdict seal records to `AIRLEAN_SEAL_LOG`) and
-`airlean-test` (hosting 12 auxiliary test/diagnostic subcommands). Every CONFIRMED
-or DEFINITE finding is decided by one of the `airlean-bin` Lean 4 subcommands (`coveragecheck`
-counts coverage; `proveCheck` decides `airlean prove`). There is no Python form
+`lean/lakefile.toml` builds two multicall Lean 4 binaries:
+
+- **`airlean-bin`** (built by default and bundled in the macOS arm64 wheel) dispatches **15
+  compiled subcommands**: the **13** runtime deciders in `airlean.lean.exe.EXES` (checked by
+  `airlean/lean/exe.py` and exposed via POSIX shims — including **`wavecheck`**, which hosts **57**
+  compiled persistent JSON-RPC ops covering all Waves 1–9 at ~0.1 ms warm latency with zero
+  `lake env lean --stdin` in production; 8 subcommands write verdict seal records to
+  `AIRLEAN_SEAL_LOG`), plus `metallibparse` and **`nativecli`** (`report-lint`, `verify-receipt`,
+  `diff`, `metal-info`, `metallib-audit`, `wavecheck`).
+- **`airlean-test`** dispatches **13** auxiliary test/diagnostic subcommands, including
+  **`native-suite`** (20 compiled native Lean test suites running in ~0.2 s CPU).
+
+Runtime `*Defs` / `*Core` / `*Keys` modules decouple heavy proof modules from `airlean-bin`'s
+transitive closure (cutting theorems pulled into `airlean-bin` by ~50%, `2,765 → 1,390`, keeping
+`FloatProof*`, `TaintNIFull`, `CmdOrderFastComplete`, `RelSim`, and `LoopSummary` proofs out of
+the binary build) and split heavy proof modules (`ExecSemExt`, `SimdSem`, `MemShadowSound`) for
+multi-core `lake build`. All OS/Metal FFI for the Python-free native CLI lives strictly outside
+Lean's TCB in the standalone Objective-C executable `lean/ffi/metal_host.m` (`--info`, `--run`,
+and zero-Python `--record <out-dir> -- <cmd...>`), called only over `IO.Process` JSON.
+
+Every CONFIRMED or DEFINITE finding is decided by one of the `airlean-bin` Lean 4 subcommands
+(`coveragecheck` counts coverage; `proveCheck` decides `airlean prove`; `wavecheck` decides Wave
+1–9 audits, gates, and hardware litmus verdicts). There is no Python form
 of those rules and no switch: a finding no executable decides is SUSPECT, and a missing or stale
 executable stops the run with exit 4 ([usage.md#exit-codes](usage.md#exit-codes)). Every `run_pipeline` run and
 every non-pipeline confirmation path (including `large-stride`, `targets.triage`, `ggml_audit`,
@@ -144,7 +169,10 @@ Both go through `analyze.run_pipeline`.
 
 Outside `check` and `analyze`, Lean also decides `airlean nan-origin` and `analyze --precision`
 (`nancheck`), `airlean dev fuzz` (`fuzzcheck` and the fuzz gate of `verdictcheck`),
-`python -m airlean.checks.overflow` (`overflowcheck`) and `airlean prove` (`proveCheck`).
+`python -m airlean.checks.overflow` (`overflowcheck`), `airlean prove` (`proveCheck`), and
+`airlean metallib-audit`, `hw-litmus`, `verify-det`, `webgpu-gate`, `const-time`, `air-reduce`,
+`check-batch-invariant`, `verify-opt` extensions, `kernel --abi-schema`, and `--target-profile`
+(`wavecheck`).
 
 ## Module map
 
@@ -179,8 +207,9 @@ Analysis:
 | `airlean/hazard/apicheck.py`, `airlean/gpu/live.py` | Metal API findings from the events and the API validation layer, decided by `apicheck` (`lean/Cmd/ApiCheck.lean`); the live validation run. |
 | `airlean/air/compile.py`, `airlean/air/link.py`, `airlean/air/lint.py`, `airlean/air/matrix.py` | `xcrun metal` wrapper (MSL to `.ll`, one function's AIR out of a metallib, `.ll` back to a metallib); visible/linked function and dynamic-library AIR stitching (`linked_ll_for_dispatch`); the float-CAS lint, barrier-uniformity leads, and sentinel leads (`sentinel_leads`), decided by `verdictcheck`; MSL version/SDK/fast-math compile matrix (exports failures via `verdictcheck` `build-fail`). |
 | `airlean/lean/airinfo.py` | What a kernel's AIR declares, asked of `verdictcheck`. Python parses no AIR for verdicts or semantics (helper extraction remains in `air/link.py` and `air/compile.py` for linking/compilation). |
-| `airlean/lean/verdict.py`, `airlean/lean/observed.py`, `airlean/lean/seal.py` | Requests to `verdictcheck`: tier guards, preview gate, known-bug labels, stage A and D tiers, selections, CONFIRMED verdicts from GPU observations, and per-run seal log management (`AIRLEAN_SEAL_LOG`) + verification via `verdictcheck` (`verify_seals`, raising `ToolError`/exit 4 on unsealed findings). |
-| `airlean/checks/buildfail.py`, `airlean/checks/kernelid.py`, `airlean/gpu/opcheck.py` | Kernel build-failure checks, custom/JIT kernel identity verification, and CPU-vs-GPU op checking. |
+| `airlean/lean/verdict.py`, `airlean/lean/wavecheck.py`, `airlean/lean/observed.py`, `airlean/lean/seal.py` | Requests to `verdictcheck` (tier guards, preview gate, known-bug labels, stage A/D tiers, selections, CONFIRMED verdicts from GPU observations, and per-run `AIRLEAN_SEAL_LOG` verification) and `wavecheck` (`airlean-bin wavecheck`: 57 persistent JSON-RPC ops covering Waves 1–9). |
+| `airlean/checks/buildfail.py`, `airlean/checks/kernelid.py`, `airlean/gpu/opcheck.py`, `airlean/gpu/batch_invariant.py` | Kernel build-failure checks, custom/JIT kernel identity verification, CPU-vs-GPU op checking, and batch-size invariance comparison (`airlean check-batch-invariant`). |
+| `airlean/checks/metallib_audit.py`, `airlean/checks/opt.py`, `airlean/checks/{opt_trace,cpu_ref,dual_ad,abi,tg_sweep,verify_det,webgpu_gate,const_time,air_reduce,auto_blame}.py` | Whole-archive `.metallib` audit, `verify-opt` (with trace anti-cheat, sandboxed CPU reference oracle, forward-mode dual-AD, automatic `fp_extract`, and structured `repair_hints`), host-ABI layout check, threadgroup-size sweep, determinism certification, WebGPU admission gate, constant-time non-interference, AIR backward slicing, and minimal-blame diagnostics (all decided by `airlean-bin wavecheck`). |
 | `airlean/checks/controllability.py`, `airlean/gpu/noninterference.py`, `airlean/record/rerecord.py` | Primitive and input-controllability labels for DEFINITE OOB findings, outside-view noninterference and layout-mismatch checks, and live re-recording helpers. |
 | `airlean/engine/findings.py`, `airlean/engine/bugdb.py` | Tier guards, preview gate, grouping, advice, known-bug database loader and matcher. |
 | `airlean/lean/covcheck.py` | The per-launch facts of the coverage block, counted by `coveragecheck`. |
@@ -189,7 +218,7 @@ Analysis:
 | `airlean/checks/prove.py` | `airlean prove`: a kernel against a specification, decided by `proveCheck` ([analyses.md#prove-mode](analyses.md#prove-mode-airlean-prove)). |
 | `airlean/lean/exe.py`, `airlean/lean/fuzzwire.py` | Finds each Lean subcommand and checks its host multicall binary (`airlean-bin` / `airlean-test`) is built from the current sources (`lake build --no-build`; in the wheel, SHA-256 hashes of the shipped sources, `airlean-bin`, and `libleanshared.dylib`); keeps one process per `(argv, seal_log, untrusted)` key per run. `fuzzwire.py` holds the shared `fuzzcheck` wire codec used by `gpu/opcheck.py` and `fuzz/`. |
 | `airlean/engine/cache.py`, `airlean/engine/journal.py`, `airlean/record/pack.py` | Per-launch result cache, incremental analysis journal, and recording bundle pack/unpack (`airlean rec pack` / `airlean rec unpack`). |
-| `airlean/hw/`, `airlean/gpu/canary.py`, `airlean/hazard/assumptions.py`, `airlean/tools/doctor.py` | Declarative Apple Silicon hardware profiles (`airlean/hw/profiles/*.json`, `registry.py`, synced into `Verdict/HwProfiles.lean` and `docs/compat.md`); per-run self-checks (`canary.py`); measured-assumptions registry; `airlean doctor`. |
+| `airlean/hw/`, `airlean/gpu/canary.py`, `airlean/hazard/assumptions.py`, `airlean/tools/doctor.py` | Declarative Apple Silicon hardware profiles (`airlean/hw/profiles/*.json`, `registry.py`, synced into `Verdict/HwProfiles.lean` and `docs/compat.md`), MSL weak-memory litmus suite (`airlean/hw/litmus.py`), per-run self-checks (`canary.py`), measured-assumptions registry, and `airlean doctor`. |
 
 Commands, integrations and evaluation:
 
@@ -205,7 +234,7 @@ Commands, integrations and evaluation:
 | `airlean/hunt/` | `airlean dev hunt`: library builds, fix verification, bisection, version differential. |
 | `airlean/dev/` | Dev-only benchmarks (`bench.py`, `bench_hist.py`), kernel coverage (`coverage.py`), regression workloads (`workloads_*.py`), standalone repro helpers (`repro_*.py`), and `airlean dev` helpers (`facts.py`, `regress.py`, `suite.py`, `upstream.py`, `versions.py`; excluded from wheels; [benchmark.md](benchmark.md)). |
 | `airlean/paths.py`, `airlean/engine/loadwait.py` | The output layout (`out/recordings`, `out/cache`, `out/results`); the load limit of long runs. |
-| `lean/` | The proofs, the Lean model of AIR (parser, evaluator, threadgroup scheduler, taint monitor, recording reader, `Sem/Raytracing.lean`, `Sem/Render.lean`, `Sem/RaceDetSound.lean`, `Sem/MemShadowOverlaySound.lean`, `Check/SyncRace.lean`, `Symb/TabSound.lean`) and the executables ([lean/README.md](../lean/README.md), [lean.md](lean.md)). |
+| `lean/` | The proofs (`408` files under `lean/AIRLean/`, `441` `.lean` files total, `~292k` lines), the Lean model of AIR (parser with Naga/Tint empty `asm sideeffect "", ""()` support, binary `.metallib`/bitcode lifter, evaluator, threadgroup scheduler, taint monitor, recording reader, Wave 1–9 formal checkers and hardware litmus model), multicall binaries (`airlean-bin` incl. `WaveCheck` & `NativeCli`, `airlean-test` incl. `NativeSuite`), and the standalone ObjC host `lean/ffi/metal_host.m` (outside Lean's TCB) ([lean/README.md](../lean/README.md), [lean.md](lean.md)). |
 
 Test references (in `tests/`, not in the package; nothing in `airlean` imports them):
 

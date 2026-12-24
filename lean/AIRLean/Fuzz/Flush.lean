@@ -1,4 +1,5 @@
 import AIRLean.Fuzz.Bounds
+import AIRLean.Fuzz.FlushDefs
 
 /-!
 # Underflow in the fuzz check's sum and dot bounds
@@ -80,9 +81,6 @@ theorem pow_mul' (b : Rat) (m n : Nat) : b ^ (m * n) = (b ^ m) ^ n := by
   | zero => simp
   | succ n ih => rw [Nat.mul_succ, pow_add', ih, Rat.pow_succ]
 
-/-- `b ^ n` rounded up at every step (to a multiple of `2^-64`): short numbers. -/
-def powUp (b : Rat) (n : Nat) : Rat := Nat.repeat (fun g => up 64 (g * b)) n 1
-
 theorem pow_le_powUp {b : Rat} (hb : 0 ≤ b) (n : Nat) : b ^ n ≤ powUp b n := by
   induction n with
   | zero => simp [powUp, Nat.repeat]
@@ -105,12 +103,6 @@ theorem chunk_ge {b : Rat} (hb : 1 ≤ b) (m c : Nat) (hc : 0 < c) :
   have h2 := pow_mono_base h0 hc' (m / c + 1)
   have h3 := pow_le_powUp (b := powUp b c) (Rat.le_trans h0 hc') (m / c + 1)
   exact Rat.le_trans h1 (Rat.le_trans h2 h3)
-
-/-- An upper bound of `(1 + 2u)^(n - 1)` in about `2 sqrt n` steps past `1024`: `(1 + 2u)^c`
-with `c = 1024`, raised to `⌈(n - 1) / c⌉`. -/
-def gUp (u : Rat) (n : Nat) : Rat :=
-  if n - 1 ≤ 1024 then powUp (1 + 2 * u) (n - 1)
-  else powUp (powUp (1 + 2 * u) 1024) ((n - 1) / 1024 + 1)
 
 theorem gUp_ge {u : Rat} (hu : 0 ≤ u) (n : Nat) : (1 + 2 * u) ^ (n - 1) ≤ gUp u n := by
   have hb : 1 ≤ 1 + 2 * u := by grind
@@ -221,9 +213,6 @@ theorem fma_step {u η N P G a p y δ : Rat} (hu : 0 ≤ u) (he : 0 ≤ η) (hN 
   have := mul_le_l (ab_add a y) hu
   grind
 
-/-- `(1 + 2u)^(n - 1)`: the growth of the absolute part over `n` leaves. -/
-def gU (u : Rat) (n : Nat) : Rat := (1 + 2 * u) ^ (n - 1)
-
 /-- **Any evaluation order, with underflow.** -/
 theorem treeU {u w η ηl : Rat} {n : Nat} {v p P s A : Rat} (hu : 0 ≤ u) (hu1 : u ≤ 1)
     (hw : 0 ≤ w) (hl : 0 ≤ ηl) (he : 0 ≤ η) (h : EvU u w η ηl n v p P s A) :
@@ -249,10 +238,6 @@ theorem treeU {u w η ηl : Rat} {n : Nat} {v p P s A : Rat} (hu : 0 ≤ u) (hu1
       unfold gU; rw [show n + 1 - 1 = (n - 1) + 1 by omega, Rat.pow_succ]
     rw [hg, Rat.natCast_add, show ((n : Nat) : Rat) + ((1 : Nat) : Rat) - 1 = n by push_cast; grind]
     exact fma_step hu he (by exact_mod_cast hn) (one_le_pow hb _) ih hp hδu hδy
-
-/-- The absolute part of `totalU`: `(n - 1) u n ηl + (n - 1) η G + n ηl`. -/
-def flushX (n : Nat) (u η ηl G : Rat) : Rat :=
-  ((n : Rat) - 1) * u * n * ηl + ((n : Rat) - 1) * η * G + n * ηl
 
 /-- Total error against the exact leaves: `ErrorBounds.total`'s bound plus `flushX`. -/
 theorem totalU {u w η ηl : Rat} {n : Nat} {v p P s A : Rat} (hu : 0 ≤ u) (hu1 : u ≤ 1)

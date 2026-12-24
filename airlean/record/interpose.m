@@ -100,6 +100,7 @@
 
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
+#import <IOSurface/IOSurface.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
 #import <CommonCrypto/CommonDigest.h>
@@ -165,6 +166,7 @@ static __thread BOOL t_ignore_self_opaque; // first clean draw of a render encod
 static NSMutableArray *g_waits;       // @[event, value, RecCB]: encodeWaitForEvent:value: calls
 static NSString *g_libdir;
 static _Atomic long g_seq, g_cbid;
+static _Atomic unsigned long long g_present_epoch;
 static NSMutableArray *g_enq;         // RecCBs enqueued explicitly and not yet committed
 static NSHashTable *g_live_cbs;       // every RecCB alive (weak), see buffer_released, recheck_snapshots
 static NSHashTable *g_rsets;          // every live RecRSet (weak), see residency
@@ -198,6 +200,18 @@ static __thread BOOL t_ind4_threads;             // ... dispatchThreadsWithIndir
 static const void *kProv = &kProv;     // associated provenance dict (library/function/pipeline)
 static const void *kState = &kState;   // associated RecEnc / RecCB
 static const void *kConst = &kConst;   // associated constant values dict on MTLFunctionConstantValues
+static const void *kTexIOSurfaceMeta = &kTexIOSurfaceMeta; // associated IOSurface plane geometry dict
+
+typedef size_t (*iosurf_plane_fn)(IOSurfaceRef, size_t);
+static iosurf_plane_fn g_iosurf_plane_w, g_iosurf_plane_h, g_iosurf_plane_bpr;
+static dispatch_once_t g_iosurf_once;
+static void iosurf_resolve_plane_fns(void) {
+    dispatch_once(&g_iosurf_once, ^{
+        g_iosurf_plane_w = (iosurf_plane_fn)dlsym(RTLD_DEFAULT, "IOSurfaceGetWidthOfPlane");
+        g_iosurf_plane_h = (iosurf_plane_fn)dlsym(RTLD_DEFAULT, "IOSurfaceGetHeightOfPlane");
+        g_iosurf_plane_bpr = (iosurf_plane_fn)dlsym(RTLD_DEFAULT, "IOSurfaceGetBytesPerRowOfPlane");
+    });
+}
 
 #define LOCK pthread_mutex_lock(&g_lock)
 #define UNLOCK pthread_mutex_unlock(&g_lock)
@@ -3229,6 +3243,25 @@ static void host_saw_via(id cb, NSString *via) {
 }
 static void host_saw(id cb) { host_saw_via(cb, nil); }
 
+// Pre-wait tracing: emit wait_enter right before blocking in waitUntilCompleted / waitUntilScheduled.
+static void emit_wait_enter(id cb, NSString *kind) {
+    if (!g_events_on) return;
+    RecCB *s = objc_getAssociatedObject(cb, kState);
+    long cbid = 0;
+    BOOL enq = NO, comm = NO;
+    if (s) {
+        LOCK;
+        cbid = s->cbid;
+        enq = (s->enq != 0);
+        comm = atomic_load(&s->committed);
+        UNLOCK;
+    }
+    uint64_t tid = 0;
+    if (pthread_threadid_np(NULL, &tid) != 0) tid = (uint64_t)(uintptr_t)pthread_self();
+    emit(@{@"ev": @"wait_enter", @"cb": @(cbid), @"tid": @(tid), @"kind": kind,
+           @"enqueued": @(enq), @"committed": @(comm)});
+}
+
 static RecEnc *enc_state(id enc) { return enc ? objc_getAssociatedObject(enc, kState) : nil; }
 
 // The state of a new encoder of the recorded command buffer `cb` (a Metal 3 or Metal 4 one).
@@ -4445,6 +4478,15 @@ static NSMutableDictionary *binding_dict(id<MTLBuffer> b, NSInteger index, NSUIn
     uint64_t ga = 0;
     @try { ga = b.gpuAddress; } @catch (NSException *e) {}
     bb[@"gpu_address"] = ga ? @(ga + off) : (id)[NSNull null];
+    @try {
+        id<MTLHeap> h = b.heap;
+        if (h) {
+            bb[@"heap_id"] = @(obj_uid(h));
+            bb[@"heap_offset"] = @(b.heapOffset);
+            bb[@"heap_size"] = @(h.size);
+            bb[@"heap_type"] = (h.type == MTLHeapTypePlacement) ? @"placement" : @"automatic";
+        }
+    } @catch (NSException *e) {}
     id blob = [NSNull null];
     BOOL valid = NO;
     NSData *bytes = nil;
@@ -5516,7 +5558,26 @@ static void hook_device_class(Class c) {
     HOOK(c, "newTextureWithDescriptor:iosurface:plane:", ^void *(id self, id desc, void *surf, NSUInteger plane) {
         ENTER(_n);
         void *r = ((void *(*)(id, SEL, id, void *, NSUInteger))_o)(self, _s, desc, surf, plane);
-        if (outer && r) register_rid_kind((__bridge id)r, RID_TEX);
+        if (outer && r) {
+            id tex = (__bridge id)r;
+            register_rid_kind(tex, RID_TEX);
+            if (surf) {
+                iosurf_resolve_plane_fns();
+                IOSurfaceRef sref = (IOSurfaceRef)surf;
+                size_t pw = g_iosurf_plane_w ? g_iosurf_plane_w(sref, plane) : 0;
+                size_t ph = g_iosurf_plane_h ? g_iosurf_plane_h(sref, plane) : 0;
+                size_t pbpr = g_iosurf_plane_bpr ? g_iosurf_plane_bpr(sref, plane) : 0;
+                NSDictionary *ioMeta = @{
+                    @"iosurface_plane": @(plane),
+                    @"plane_width": @(pw),
+                    @"plane_height": @(ph),
+                    @"plane_bytes_per_row": @(pbpr),
+                };
+                LOCK;
+                objc_setAssociatedObject(tex, kTexIOSurfaceMeta, ioMeta, OBJC_ASSOCIATION_RETAIN);
+                UNLOCK;
+            }
+        }
         LEAVE; return r;
     });
     HOOK(c, "newSharedTextureWithDescriptor:", ^void *(id self, id desc) {
@@ -5740,6 +5801,14 @@ static void hook_buffer_class(Class c) {
             if (t) buffer_released(t->uid, t->ptr, st == MTLPurgeableStateEmpty ? @"empty" : @"volatile");
         }
         NSUInteger r = ((NSUInteger (*)(id, SEL, NSUInteger))_o)(self, _s, st);
+        if (outer && g_events_on) {
+            RecBufTag *t = objc_getAssociatedObject(self, kTag);
+            if (!t) {
+                register_buffer(self);
+                t = objc_getAssociatedObject(self, kTag);
+            }
+            if (t) emit(@{@"ev": @"purgeable", @"uid": @(t->uid), @"state": @(st), @"purgeable_prev": @(r)});
+        }
         LEAVE;
         return r;
     });
@@ -5885,6 +5954,9 @@ static void hook_heap_class(Class c) {
             }
         }
         NSUInteger r = ((NSUInteger (*)(id, SEL, NSUInteger))_o)(self, _s, st);
+        if (outer && g_events_on) {
+            emit(@{@"ev": @"purgeable", @"heap_uid": @(obj_uid(self)), @"state": @(st), @"purgeable_prev": @(r)});
+        }
         LEAVE;
         return r;
     });
@@ -7071,8 +7143,25 @@ static void hook_cb_class(Class c) {
     });
     HOOK(c, "waitUntilCompleted", ^void(id self) {
         ENTER(_n);
+        if (outer) emit_wait_enter(self, @"completed");
         ((void (*)(id, SEL))_o)(self, _s);
         if (outer) host_saw(self);
+        LEAVE;
+    });
+    HOOK(c, "waitUntilScheduled", ^void(id self) {
+        ENTER(_n);
+        if (outer) emit_wait_enter(self, @"scheduled");
+        ((void (*)(id, SEL))_o)(self, _s);
+        LEAVE;
+    });
+    HOOK(c, "presentDrawable:", ^void(id self, id drawable) {
+        ENTER(_n);
+        if (outer) {
+            unsigned long long ep = atomic_fetch_add_explicit(&g_present_epoch, 1, memory_order_acq_rel) + 1;
+            RecCB *s = cb_state(self);
+            emit(@{@"ev": @"present", @"cb": @(s ? s->cbid : 0), @"present_epoch": @(ep)});
+        }
+        ((void (*)(id, SEL, id))_o)(self, _s, drawable);
         LEAVE;
     });
     HOOK(c, "status", ^NSInteger(id self) {
@@ -7426,6 +7515,7 @@ static void hook_iocb_class(Class c) {
     });
     HOOK(c, "waitUntilCompleted", ^void(id self) {
         ENTER(_n);
+        if (outer) emit_wait_enter(self, @"completed");
         ((void (*)(id, SEL))_o)(self, _s);
         if (outer) io_host_saw(self, nil);
         LEAVE;
@@ -7778,6 +7868,43 @@ static void hook_fn_class(Class c) {
     });
 }
 
+static void argenc_emit_slot(id self, NSString *kind, id target, NSUInteger slot, NSUInteger offset) {
+    if (!g_events_on) return;
+    id<MTLBuffer> ab = nil;
+    RecArgEnc *st = objc_getAssociatedObject(self, kArgEncState);
+    if (st) { LOCK; ab = st->buf; UNLOCK; }
+    long ab_uid = 0;
+    if (ab) {
+        RecBufTag *abt = objc_getAssociatedObject(ab, kTag);
+        if (!abt) {
+            register_buffer(ab);
+            abt = objc_getAssociatedObject(ab, kTag);
+        }
+        ab_uid = abt ? abt->uid : obj_uid(ab);
+    }
+    long tgt_uid = 0;
+    if (target) {
+        if ([target conformsToProtocol:@protocol(MTLBuffer)]) {
+            RecBufTag *tt = objc_getAssociatedObject(target, kTag);
+            if (!tt) {
+                register_buffer(target);
+                tt = objc_getAssociatedObject(target, kTag);
+            }
+            tgt_uid = tt ? tt->uid : obj_uid(target);
+        } else {
+            tgt_uid = obj_uid(target);
+        }
+    }
+    emit(@{
+        @"ev": @"argbuf_slot",
+        @"argbuf_uid": @(ab_uid),
+        @"slot": @(slot),
+        @"kind": kind,
+        @"target_uid": @(tgt_uid),
+        @"offset": @(offset),
+    });
+}
+
 static void hook_argenc_class(Class c) {
     if (!c || !claim(@"argenc", c)) return;
     HOOK(c, "setArgumentBuffer:offset:", ^void(id self, id<MTLBuffer> buf, NSUInteger off) {
@@ -7846,6 +7973,30 @@ static void hook_argenc_class(Class c) {
         }
         ((void (*)(id, SEL, id, NSUInteger))_o)(self, _s, pso, idx);
         if (outer && pso && ab && before) argbuf_record_write(ab, baseOff, before, elen, pso, YES);
+        LEAVE;
+    });
+    HOOK(c, "setBuffer:offset:atIndex:", ^void(id self, id<MTLBuffer> buf, NSUInteger off, NSUInteger idx) {
+        ENTER(_n);
+        ((void (*)(id, SEL, id, NSUInteger, NSUInteger))_o)(self, _s, buf, off, idx);
+        if (outer) argenc_emit_slot(self, @"buffer", buf, idx, off);
+        LEAVE;
+    });
+    HOOK(c, "setTexture:atIndex:", ^void(id self, id tex, NSUInteger idx) {
+        ENTER(_n);
+        ((void (*)(id, SEL, id, NSUInteger))_o)(self, _s, tex, idx);
+        if (outer) argenc_emit_slot(self, @"texture", tex, idx, 0);
+        LEAVE;
+    });
+    HOOK(c, "setSamplerState:atIndex:", ^void(id self, id smp, NSUInteger idx) {
+        ENTER(_n);
+        ((void (*)(id, SEL, id, NSUInteger))_o)(self, _s, smp, idx);
+        if (outer) argenc_emit_slot(self, @"sampler", smp, idx, 0);
+        LEAVE;
+    });
+    HOOK(c, "setAccelerationStructure:atIndex:", ^void(id self, id accel, NSUInteger idx) {
+        ENTER(_n);
+        ((void (*)(id, SEL, id, NSUInteger))_o)(self, _s, accel, idx);
+        if (outer) argenc_emit_slot(self, @"acceleration_structure", accel, idx, 0);
         LEAVE;
     });
 }
@@ -8886,6 +9037,15 @@ static NSDictionary *texture_dict(id<MTLTexture> t, NSUInteger idx) {
             d[@"heap_offset"] = @(t.heapOffset);
             d[@"aliasable"] = @(t.isAliasable);
         }
+        NSDictionary *ioMeta = nil;
+        LOCK;
+        ioMeta = objc_getAssociatedObject(t, kTexIOSurfaceMeta);
+        if (!ioMeta) {
+            id<MTLTexture> rt = root_tex(t);
+            if (rt && rt != t) ioMeta = objc_getAssociatedObject(rt, kTexIOSurfaceMeta);
+        }
+        UNLOCK;
+        if (ioMeta) [d addEntriesFromDictionary:ioMeta];
         NSInteger hz = (NSInteger)t.hazardTrackingMode;
         d[@"hazard"] = (hz == MTLHazardTrackingModeUntracked ||
                         (hz == MTLHazardTrackingModeDefault && h != nil)) ? @"untracked" : @"tracked";

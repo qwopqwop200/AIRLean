@@ -1,7 +1,7 @@
 import Lean.Data.Json
 import AIRLean.Hazard.HazardRules
-import AIRLean.Hazard.CmdOrderFastComplete
-import AIRLean.Hazard.HazardPairs
+import AIRLean.Hazard.CmdOrderKeys
+import AIRLean.Hazard.HazardPairsDefs
 import AIRLean.Rec.Trace
 import AIRLean.Hazard.HazardWhy
 import AIRLean.Hazard.HeapAlias

@@ -1,6 +1,6 @@
 import AIRLean.Bounds.FuzzSound
 import AIRLean.Bounds.KernelBounds
-import AIRLean.Fuzz.Num
+import AIRLean.Fuzz.BoundsDefs
 
 /-!
 # The fuzz check's error bounds
@@ -31,24 +31,15 @@ for the dot, sum and mean bounds in `Fuzz/Flush.lean`.
 namespace AIRLean.Fuzz
 open AIRLean.ErrorBounds AIRLean.FormatBounds AIRLean.KernelBounds
 
-/-- `FormatBounds.dot_any`: a dot product of length `K`, accumulator unit `u`. -/
-def dotB (K : Nat) (u A : Rat) : Rat := ((K + 2) * u + ((K : Rat) - 1) * u * u) * A
-
 theorem dotB_sound {u uo v p P s A r ρ : Rat} {K : Nat} (hu : 0 ≤ u) (huo : u ≤ uo) (huo1 : uo ≤ 1)
     (h : Ev u u K v p P s A) (hr : r = v + ρ) (hρ : ab ρ ≤ uo * ab v) (hcase : ρ = 0 ∨ 2 * u ≤ uo) :
     ab (r - s) ≤ dotB K uo A := by
   have := dot_any hu huo huo1 h hr hρ hcase
   unfold dotB; grind
 
-/-- `ErrorBounds.sum_python`: a sum of `n` terms. -/
-def sumB (n : Nat) (u A : Rat) : Rat := (n + 2) * u * A
-
 theorem sumB_sound {u uo v p P s A r ρ : Rat} {n : Nat} (hu : 0 ≤ u) (huo : u ≤ uo) (huo1 : uo ≤ 1)
     (h : Ev u 0 n v p P s A) (hr : r = v + ρ) (hρ : ab ρ ≤ uo * ab v) (hcase : ρ = 0 ∨ 2 * u ≤ uo) :
     ab (r - s) ≤ sumB n uo A := sum_python hu huo huo1 h hr hρ hcase
-
-/-- The mean of `n` terms: `mean_bound` (the sum and its division) and one more rounding. -/
-def meanB (n : Nat) (u A : Rat) : Rat := ((n + 2) * u + ((n : Rat) - 1) * u * u) * A / n
 
 /-- The mean of `n` terms rounded to the output type (`Bounds.meanBound_sound`): with the
 accumulator the output type (`ρo = 0`), or at least one wider bit (`2u ≤ uo`), within `meanB`. -/
@@ -63,16 +54,6 @@ theorem meanB_sound {u uo v p P s A m mh ρ r ρo : Rat} {n : Nat} (hu : 0 ≤ u
   rw [AIRLean.Bounds.pos_of_nonneg (by grind), AIRLean.Bounds.atLeastOne_of_one_le hn] at he
   unfold meanB
   grind
-
-/-- `KernelBounds.addmm_bound`: `α (A B) + β C` with the dot product within `E` of exact
-(`dot_bound`), relative errors `k = (1 + u)³ - 1` on each side, the sum's and the output's
-roundings; `s` bounds `|α (A B) + β C|`. -/
-def addmmB (K : Nat) (u A al be c s : Rat) : Rat :=
-  let k := (1 + u) ^ 3 - 1
-  let E := (K * u + ((K : Rat) - 1) * u * u) * A
-  let e := ab al * (E + k * (A + E)) + k * ab be * ab c
-  let e := e + u * (s + e)
-  e + u * (s + e)
 
 theorem round2_mono {u a S X : Rat} (hu : 0 ≤ u) (ha : a ≤ S) :
     (X + u * (a + X)) + u * (a + (X + u * (a + X))) ≤ (X + u * (S + X)) + u * (S + (X + u * (S + X))) := by
@@ -94,32 +75,7 @@ theorem addmmB_sound {u v sx A al be c z r ρa ρb ρ ρo S : Rat} {K : Nat} (hu
   unfold addmmB
   grind
 
-/-- Masked products (`block_masked_mm`): leaf error `w = (1 + u)³ - 1` (`ErrorBounds.total`),
-then the output mask's product and the output rounding (`round_out` twice). -/
-def maskedB (K : Nat) (u A : Rat) : Rat :=
-  let w := (1 + u) ^ 3 - 1
-  let e := ((K : Rat) - 1) * u * (1 + w) + w
-  let e := e + u * (1 + e)
-  (e + u * (1 + e)) * A
-
-/-- `bounds_gen.qmm_coef`: `affine_chunk` for a chunk of `m` terms sharing a scale (relative `g`),
-`tree_abs` over the other chunks and `round_out`. -/
-def qmmCoef (K m : Nat) (u : Rat) : Rat :=
-  let g := ((m * u + ((m : Rat) - 1) * u * u) * (1 + u) + u) * (1 + u) + u
-  let t := ((K : Rat) - m) * u * (1 + g) + g
-  t + u * (1 + t)
-
-/-- The largest `qmmCoef K m u` over the chunk lengths `1 ≤ m ≤ K`: the check does not take the
-group layout from the fuzzer. -/
-def qmmB (K : Nat) (u A : Rat) : Rat :=
-  ((List.range K).foldl (fun acc m => max acc (qmmCoef K (m + 1) u)) (qmmCoef K 1 u)) * A
-
 /-! ## Block-aligned truncating MMA bounds (`truncBlockDotB`) -/
-
-/-- FTZ-safe error bound for a block-aligned truncating MMA dot product of length `K` and block
-width `b`: `(K + 2 * ceil(K / b)) * 2 * u * S_hat + K * tau`. -/
-abbrev truncBlockDotB (K b : Nat) (u tau S_hat : Rat) : Rat :=
-  FormatBounds.truncBlockDotB K b u tau S_hat
 
 /-- `truncBlockDotB` dominates `dotB` for every non-empty dot product (`1 ≤ K`, `1 ≤ b`),
 unit roundoff `0 ≤ u ≤ 1`, FTZ slack `0 ≤ tau`, and absolute product sum `0 ≤ S_hat`. -/
@@ -157,18 +113,6 @@ theorem truncBlockDotB_sound {u tau v s S_hat : Rat} {C K b : Nat}
   FormatBounds.truncBlockDotB_sound hu hC h
 
 /-! ## Input-magnitude-aware library bounds (`LIB_f(z)`) -/
-
-/-- Input-magnitude-aware library error envelope `LIB_f(z)` for transcendental and activation ops
-(`exp`, `ex2`, `gelu`, `sigmoid`): accounts for argument-scaling error `O(u * |z| * |y|)` and an
-FTZ-safe floor `max(tau, 2^-96)`. Returns `none` for ops without a specialized `LIB_f(z)` rule. -/
-def elemLibBound (op : String) (u tau ulpY z yMag : Rat) : Option Rat :=
-  let floor96 := max tau (pow2 (-96))
-  match op with
-  | "exp" => some (max (128 * ulpY) ((4 + 4 * ab z) * u * yMag) + floor96)
-  | "ex2" => some (max (64 * ulpY) ((4 + 2 * ab z) * u * yMag) + floor96)
-  | "gelu" => some (8 * u * ab z + 8 * u * yMag + tau)
-  | "sigmoid" => some (max (16 * ulpY) ((4 + 4 * ab z) * u * yMag) + floor96)
-  | _ => none
 
 theorem elemLibBound_nonneg {op : String} {u tau ulpY z yMag B : Rat}
     (hu : 0 ≤ u) (htau : 0 ≤ tau) (hulp : 0 ≤ ulpY) (hy : 0 ≤ yMag)

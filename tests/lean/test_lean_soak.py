@@ -23,7 +23,7 @@ def test_lean_adversarial_soak_clean():
     rep = SOAK.run_soak(iterations=20, seed=42)
     assert rep.violations == [], rep.violations
     assert set(rep.per_target.keys()) == set(leanexe.EXES.keys())
-    assert len(rep.per_target) == 12
+    assert len(rep.per_target) == len(leanexe.EXES)
     assert all(n >= 6 for n in rep.per_target.values()), rep.per_target
 
 

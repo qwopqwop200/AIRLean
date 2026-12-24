@@ -161,10 +161,6 @@ end Sim
 
 /-! ## The check -/
 
-/-- `TableExcl` as the replay checks it: no byte of any barrier interval fails `exclB`, with the
-table grouped as `accesscheck` groups it. -/
-def tableExclB (log : Array Row) : Bool := (bad exclB (ivTable (log.toList.map Row.toLine))).isEmpty
-
 theorem tableExclB_iff (log : Array Row) : tableExclB log = true ↔ TableExcl log.toList := by
   have hk : ∀ k, k ∈ bad exclB (ivTable (log.toList.map Row.toLine)) ↔
       exclB (accsOf (log.toList.map Row.toLine) k) = false := by

@@ -500,7 +500,8 @@ def findings_document(res, env: dict, code: int, run: dict | None = None) -> dic
                               **({"cwe": output.KIND_CWE[f.kind][0],
                                   "security_severity": output.KIND_CWE[f.kind][1]}
                                  if f.kind in output.KIND_CWE else {})) for f in res.findings],
-            "not_analysed": [{"kernel": k, "reason": _clip_raw(why)} for k, why in sorted(set(res.not_analysed))]})
+            "not_analysed": [{"kernel": k, "reason": _clip_raw(why)} for k, why in sorted(set(res.not_analysed))],
+            **({"portability": list(res.portability)} if getattr(res, "portability", None) else {})})
 
 
 

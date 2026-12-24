@@ -1,7 +1,7 @@
 import AIRLean.Symb.Encode
 import AIRLean.Symb.Poly
 import AIRLean.Overflow.KnownBits
-import AIRLean.Prove.FastDivmod
+import AIRLean.Prove.FastDivmodDefs
 import Std.Data.HashMap
 
 /-!

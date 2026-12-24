@@ -82,7 +82,9 @@ def argJson (a : KernelArg) : Json :=
   Json.mkObj [("index", jnat a.index), ("kind", jstr (Dump.argKind a.kind)), ("name", jstr a.name),
     ("type_name", jstr a.typeName), ("address_space", jopt jnat a.addressSpace),
     ("location_index", jopt jnat a.location), ("access", jopt jstr a.access),
-    ("unused", .bool a.unused), ("elem", elem)]
+    ("unused", .bool a.unused), ("elem", elem),
+    ("type_size", jopt jnat a.typeSize), ("align_size", jopt jnat a.alignSize),
+    ("buffer_size", jopt jnat a.bufferSize), ("builtin", jopt jstr a.builtin)]
 
 /-- The globals the kernel reaches: from it, the static initialisers and the globals its
 arguments' metadata names (`air.function_constant` guards), through code and initialisers. -/
@@ -107,7 +109,8 @@ def kernelAnswer (b : ByteArray) (kernel : String) : Json :=
           ("type", jopt jstr c.type), ("name", jopt jstr c.name), ("index", jopt jnat c.index)]).toArray),
         ("ext_globals", .arr (((m.globals.filter fun g => g.externallyInitialized && r.contains g.name).map
           (·.name)).toArray.qsort (· < ·) |>.map jstr)),
-        ("store_kind", jopt (jstr ·.name) (deviceStoreKind m.functions))]
+        ("store_kind", jopt (jstr ·.name) (deviceStoreKind m.functions)),
+        ("max_work_group_size", jopt jnat ki.maxWorkGroupSize)]
 
 /-- The name of the first `@` token of a metadata node's text (`"quoted"` or plain). -/
 def firstGlobal? (t : String) : Option String :=
