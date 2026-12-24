@@ -1,5 +1,6 @@
 import Lean.Data.Json
 import AIRLean.Api.ApiRulesCheck
+import AIRLean.Hazard.HeapAlias
 import AIRLean.Rec.Api
 import AIRLean.Verdict.Seal
 
@@ -35,17 +36,24 @@ def rows (j : Json) (k : String) : Except String (List Json) :=
   | Json.null => pure []
   | v => return (← v.getArr?).toList
 
-def howOf : String → How
-  | "free" => .free | "allocator_reset" => .allocatorReset | "volatile" => .volatile
-  | "empty" => .empty | _ => .other
+def howOf (s : String) : How := (How.ofString? s).getD .other
+
+def optBoolAt (j : Json) (i : Nat) : Except String Bool :=
+  match j.getArrVal? i with
+  | .ok (.bool b) => pure b
+  | .ok .null => pure false
+  | .ok _ => throw s!"element {i} is not a bool"
+  | .error _ => pure false
 
 def parse (j : Json) : Except String Trace := do
   let cbs ← (← rows j "cbs").mapM fun r => do
     pure (← natAt r 0, ⟨← natAt r 1, ← boolAt r 2, ← optAt r 3, ← optAt r 4, ← optAt r 5,
       ← optAt r 6, ← boolAt r 7⟩)
   let releases ← (← rows j "releases").mapM fun r => do
+    let relOv ← optBoolAt r 4
     let ps ← (← (← r.getArrVal? 3).getArr?).toList.mapM fun p => do
-      pure ⟨← natAt p 0, ← (← p.getArrVal? 1).getInt?, ← boolAt p 2, ← boolAt p 3⟩
+      let pOv ← optBoolAt p 4
+      pure ⟨← natAt p 0, ← (← p.getArrVal? 1).getInt?, ← boolAt p 2, ← boolAt p 3, relOv || pOv⟩
     pure ⟨← natAt r 0, ← natAt r 1, howOf (← (← r.getArrVal? 2).getStr?), ps⟩
   return { cbs, releases }
 
@@ -88,6 +96,81 @@ def withResidency (j : Json) : IO Json := do
     let ims ← AIRLean.Rec.metaImages rec (← IO.mkRef #[])
     return j.setObjVal! "residency" (Json.arr (keys.map fun (p, e, q) => AIRLean.Rec.residencyRow ims p e q).toArray)
 
+/-- Scan `eventsPath` for `(pid, epoch)` and return the first event index `n` of each
+`"buffer"` event by `uid`. -/
+def readBufFirstN (eventsPath : String) (pid epoch : Nat) : IO (Std.HashMap Nat Nat) := do
+  let raw ← IO.FS.readFile eventsPath
+  let mut out : Std.HashMap Nat Nat := {}
+  for line in raw.splitOn "\n" do
+    if line.trimAscii.isEmpty then continue
+    let .ok j := Json.parse line | continue
+    let lpid := (j.getObjValD "pid").getNat?.toOption.getD 0
+    let lepoch := (j.getObjValD "epoch").getNat?.toOption.getD 0
+    if lpid != pid || lepoch != epoch then continue
+    if j.getObjValD "ev" != .str "buffer" then continue
+    let (.ok uid, .ok n) := ((j.getObjValD "uid").getNat?, (j.getObjValD "n").getNat?) | continue
+    if !out.contains uid then
+      out := out.insert uid n
+  return out
+
+/-- For `"aliasable"` releases in `tb`, compute `aliasOverlapExact` directly in Lean via
+`AIRLean.HeapAlias.aliasOverlap` (grounded in `HeapAlias.aliasOverlap_exact_sound`): true iff
+a distinct buffer on the same `MTLHeap` with exact physical overlap was allocated after the
+`makeAliasable` release and before the pending command buffer completed (with no intervening
+completion or signal on the command buffer or anything queued behind it). -/
+def enrichAliasOverlaps (tb : Json) (acc : AIRLean.Rec.TraceAcc) (eventsPath : String)
+    (pid epoch : Nat) : IO Json := do
+  let .ok relArr := (tb.getObjValD "releases").getArr? | return tb
+  let hasAliasable := relArr.any fun r => r.getArrVal? 2 matches .ok (.str "aliasable")
+  if !hasAliasable then return tb
+  let .ok t := parse tb | return tb
+  let bads := badReads t
+  let bufFirstN ← readBufFirstN eventsPath pid epoch
+  let mut ranges : Std.HashMap Nat AIRLean.HeapAlias.BufRange := {}
+  for (u, (hu, ht, ad, ho, ln, al, un)) in acc.bufRanges.toList do
+    ranges := ranges.insert u ⟨u, hu, ht, ad, ho, ln, al, un⟩
+  let allRanges := ranges.toList.map Prod.snd
+  let mut outRels : Array Json := #[]
+  for r in relArr do
+    if r.getArrVal? 2 matches .ok (.str "aliasable") then
+      let (.ok relN, .ok uid, .ok pendArr) :=
+        ((r.getArrVal? 0).bind Json.getNat?, (r.getArrVal? 1).bind Json.getNat?,
+         (r.getArrVal? 3).bind Json.getArr?)
+        | outRels := outRels.push r; continue
+      let overlapAllocs : List Nat := match ranges.get? uid with
+        | none => []
+        | some r1 =>
+          allRanges.filterMap fun r2 =>
+            match AIRLean.HeapAlias.aliasOverlap r1 r2 with
+            | some ov =>
+              if ov.exact then
+                match bufFirstN.get? r2.uid with
+                | some allocN => if relN < allocN then some allocN else none
+                | none => none
+              else none
+            | none => none
+      if overlapAllocs.isEmpty then
+        outRels := outRels.push r
+      else
+        let mut outPend : Array Json := #[]
+        for p in pendArr do
+          let .ok cb := (p.getArrVal? 0).bind Json.getNat? | outPend := outPend.push p; continue
+          let ci := (t.cb cb).getD CB.unknown
+          let exactBeforeDone := overlapAllocs.any fun allocN =>
+            ci.complete.all (allocN < ·) &&
+            ci.host.all (allocN < ·) &&
+            (commitAfter ci allocN || let fa := flags t bads cb ci allocN; !(fa.seen || fa.sig))
+          if exactBeforeDone then
+            let .ok pArr := p.getArr? | outPend := outPend.push p; continue
+            outPend := outPend.push (Json.arr (pArr.push (.bool true)))
+          else
+            outPend := outPend.push p
+        outRels := outRels.push (Json.arr #[r.getArrVal? 0 |>.toOption |>.getD .null,
+          r.getArrVal? 1 |>.toOption |>.getD .null, .str "aliasable", Json.arr outPend])
+    else
+      outRels := outRels.push r
+  return tb.setObjVal! "releases" (Json.arr outRels)
+
 /-- The answer to request `j`, reading the table from the recording its `events` names. -/
 def answer (j : Json) : IO Json := do
   let _ ← IO.ofExcept j.getObj?
@@ -103,6 +186,7 @@ def answer (j : Json) : IO Json := do
       | throw (IO.userError s!"{rec}: no events of process {pid} epoch {epoch}")
     let tb ← IO.ofExcept (AIRLean.Rec.apiTable s!"{rec}.events.jsonl" im.acc im.validation
       (Std.HashSet.ofList quiet) (Std.HashSet.ofList uses))
+    let tb ← enrichAliasOverlaps tb im.acc s!"{rec}.events.jsonl" pid epoch
     let trusted := im.acc.cbsUnique
     let a ← IO.ofExcept (decideLine (j.mergeObj tb))
     let cap : Json → Json

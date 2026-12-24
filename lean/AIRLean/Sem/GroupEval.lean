@@ -335,6 +335,11 @@ def isCoherentLoad (name : String) : Bool :=
 def isCoherentStore (name : String) : Bool :=
   name.startsWith "air.store.system_coherent." || name.startsWith "air.store.device_coherent."
 
+/-- Synchronization scope of an MSL 3.2 coherent load/store (`2` = device, `3` = system). -/
+def coherentScope (name : String) : Nat :=
+  if name.startsWith "air.load.system_coherent." || name.startsWith "air.store.system_coherent." then 3
+  else 2
+
 /-- Recover the IR type of a scalar or vector runtime value (for coherent stores). -/
 def valTyOf : Val → Option Ty
   | .int w _ => some (.int w)
@@ -582,7 +587,7 @@ def atomicY (th : Th P) (op : AtomicOp) (ty : Ty) (ptr : Val) (vals : Array Val)
       let n := cd.size ty
       if n == 0 then throw (.unsupported s!"{name}")
       let l ← locN n false
-      return (.atomic l n (fun _ => none) .monotonic 1 line th fun th old => answer cd th ty line old)
+      return (.atomic l n (fun _ => none) .monotonic (coherentScope name) line th fun th old => answer cd th ty line old)
     if isCoherentStore name then
       let v := vals[0]?.getD default
       let some vty := valTyOf v | throw (.unsupported s!"{name}")
@@ -591,7 +596,7 @@ def atomicY (th : Th P) (op : AtomicOp) (ty : Ty) (ptr : Val) (vals : Array Val)
       let l ← locN n true
       let raw ← cd.enc vty v
       if raw.size != n then throw (.unsupported s!"{name}: poison store")
-      return (.atomic l n (fun _ => some raw) .monotonic 1 line th fun th _ => resumed th none)
+      return (.atomic l n (fun _ => some raw) .monotonic (coherentScope name) line th fun th _ => resumed th none)
     let parts := name.splitOn "."
     let tyS := parts.getLastD ""
     let op := parts[3]?.getD ""

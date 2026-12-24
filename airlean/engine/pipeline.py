@@ -803,7 +803,34 @@ def analyze_all(dispatches: list, index: AirIndex | None, *, dedupe: bool = True
     return reports
 
 
-def summarize(reports: list, *, telemetry: RunTelemetry | None = None) -> dict:
+def record_stage_a_checks(gpu_checks: Iterable, telemetry: RunTelemetry) -> None:
+    """Update `telemetry.checks["stage_a"]` from Stage A `GpuCheck` results.
+
+    Any `GpuCheck` with `nondet_incomplete=True` or non-ok/non-validation replay status
+    (`timeout`, `error`, `not-replayable`) marks `stage_a` as `"incomplete"` (unless already
+    `"failed"` by a CONFIRMED/DEFINITE finding) and records a structured resource note when
+    nondeterminism repeats exited early.
+    """
+    for chk in gpu_checks:
+        findings = getattr(chk, "findings", None) or ()
+        status = getattr(chk, "status", "")
+        nondet_inc = bool(getattr(chk, "nondet_incomplete", False))
+        nondet_why = str(getattr(chk, "nondet_reason", "") or "")
+        if any(getattr(f, "tier", None) in (CONFIRMED, DEFINITE) for f in findings):
+            telemetry.update_check("stage_a", "failed")
+        elif nondet_inc or status in ("timeout", "error", "not-replayable"):
+            telemetry.update_check("stage_a", "incomplete")
+            if nondet_inc:
+                low = nondet_why.lower()
+                kind = "timeout" if ("deadline" in low or "timeout" in low) else "limit"
+                sr = "time_limit" if kind == "timeout" else "interpreter_error"
+                telemetry.record_resource(kind, "stage_a", sr, nondet_why or "nondeterminism repeats incomplete")
+        elif status in ("ok", "validation", "duplicate", "duplicate-exact"):
+            telemetry.update_check("stage_a", "passed")
+
+
+def summarize(reports: list, *, telemetry: RunTelemetry | None = None,
+              gpu_checks: Iterable | None = None) -> dict:
     counts = defaultdict(int)
     stop_reasons = defaultdict(int)
     for r in reports:
@@ -821,10 +848,14 @@ def summarize(reports: list, *, telemetry: RunTelemetry | None = None) -> dict:
     # smallest witness, so the result does not depend on that order
     findings = merge_findings(f for r in reports for f in r.findings)
     if telemetry is not None:
+        if gpu_checks is not None:
+            record_stage_a_checks(gpu_checks, telemetry)
         tel_dict = telemetry.to_dict()
         checks = dict(tel_dict["checks"])
     else:
         tel_agg = RunTelemetry(auto_gc=False)
+        if gpu_checks is not None:
+            record_stage_a_checks(gpu_checks, tel_agg)
         for r in reports:
             if any(f.tier in (CONFIRMED, DEFINITE) for f in r.findings):
                 tel_agg.update_check("stage_b", "failed")

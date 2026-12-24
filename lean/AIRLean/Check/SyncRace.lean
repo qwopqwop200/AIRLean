@@ -7,49 +7,47 @@ import Std.Data.HashSet
 
 Extends `Check/Race.lean` and `Check/Relaxed.lean` to decide races in runs that contain
 `atomic_thread_fence` (thread, threadgroup, or device scope; acquire, release, acq_rel, or
-seq_cst) and ordered atomic operations (`acquire`, `release`, `acq_rel`, `seq_cst`).
+seq_cst; `mem_flags` space-scoped), ordered atomic operations (`acquire`, `release`, `acq_rel`,
+`seq_cst`), release sequences across atomic RMW chains, threadgroup barriers with `mem_flags`,
+and SIMD-group memory barriers (`air.simdgroup.barrier`) with `mem_flags` and exact 32-bit
+participating `laneMask`.
 
 ## Memory model and all-`rf` soundness
 
 A replayed run is represented as `u : Array SyncItem` in scheduler order: memory accesses with
-their ordering and synchronization scope (`SyncScope`), fences, threadgroup barriers, and
-SIMD-group collectives/barriers.
+their ordering, synchronization scope (`SyncScope`), and RMW flag (`isRmw`), fences with
+`mem_flags`, threadgroup barriers with `mem_flags`, and SIMD-group barriers/collectives with
+`mem_flags`, `isMemBarrier`, and 32-bit `laneMask`.
 
-* `IntraOrd u i k` captures intra-threadgroup ordering: same-thread program order (`Po`), a
-  threadgroup barrier (`BarOrd`), or a SIMD-group collective/barrier (`SgBarOrd`).
-* `Release u p w sc` holds when `p = w` is a release/acq_rel/seq_cst atomic write at scope `sc`,
-  or `p` is a release/acq_rel/seq_cst fence at scope `sc` that is `IntraOrd`-before atomic write
-  `w` (covering both same-thread fence+store and cross-thread fence+barrier+store patterns such as
-  CUDA/Metal `threadFenceReduction`).
-* `Acquire u r q sc` is the dual for acquire/acq_rel/seq_cst atomic reads and fences.
-* `SyncSw u rf p q` requires mutual scope inclusion (`sw.includes gw tw gr tr` and
-  `sr.includes gw tw gr tr`) on an atomic write `w` read by atomic read `r` under reads-from `rf`.
-* `OverSw u p q` / `OverHb u` is the conservative `rf`-independent over-approximation across ALL
-  valid reads-from relations (`ValidRf u rf`), also conservatively covering release sequences.
-
-## Certified non-reachability (`checkCutB`)
-
-Rather than trusting a graph search, `judgeSync` computes candidate forward-closed reachable sets
-`R1`, `R2` (`reachOverHb`) and verifies them with `checkCutB u R i k`:
-
-* `inR R i = true` and `inR R k = false`;
-* `checkPoB u R`: `R` is closed under `Po`;
-* `checkBarB u R`: `R` is closed under `BarOrd`;
-* `checkSgBarB u R`: `R` is closed under `SgBarOrd`;
-* `checkOverSwB u R`: `R` is closed under `OverSw` (forward release collection + backward acquire
-  check, linear in trace length).
+* `BarOrd u sp i k` requires a threadgroup barrier whose `mem_flags` cover address space `sp`
+  (`Race.flagsCover fl sp = true`: `sp = 1` requires `mem_device` bit 0, `sp = 3` requires
+  `mem_threadgroup` bit 1; `flags = 0` orders neither).
+* `SgBarOrd u sp i k` requires `isMemBarrier = true` (true ONLY for `air.simdgroup.barrier`,
+  false for value collectives such as `simd_sum`, `simd_shuffle`, `quad_*`, `simdgroup_matrix_*`),
+  `Race.flagsCover fl sp = true`, AND both endpoints' lane bits set in `laneMask`.
+* `DirectRelease u sp p w sc` holds when `p = w` is a release/acq_rel/seq_cst atomic write at
+  scope `sc`, or `p` is a release/acq_rel/seq_cst fence at scope `sc` whose `mem_flags` cover `sp`
+  and `ExecIntraOrd u p w` (program order, execution barrier, or participating SIMD-group barrier).
+* `ReleaseSeq u rf sp p w x sw` closes `DirectRelease` transitively across atomic RMW chains
+  (`isRmw = true`, even `ord = .monotonic`) reading-from on byte `x` under mutually inclusive scopes.
+* `Acquire u sp r q sc` is the dual for acquire/acq_rel/seq_cst atomic reads and space-covering
+  acquire fences.
+* `SyncSw u rf sp p q` requires mutual scope inclusion (`sw.includes gw tw gr tr` and
+  `sr.includes gw tw gr tr`) from a release-sequence member `w` to atomic read `r` under `rf`.
+* `OverReleaseSeq u sp` / `OverSw u sp` / `OverHb u sp` are the conservative `rf`-independent
+  over-approximations across ALL valid reads-from relations (`ValidRf u rf`).
 
 ## Main theorems
-* `syncHb_le_overHb`: for every `ValidRf u rf`, `SyncHb u rf i k → OverHb u i k`.
-* `checkCutB_sound`: `checkCutB u R i k = true → ¬ OverHb u i k`.
+* `syncHb_le_overHb`: for every `ValidRf u rf`, `SyncHb u rf sp i k → OverHb u sp i k`.
+* `checkCutB_sound`: `checkCutB u sp R i k = true → ¬ OverHb u sp i k`.
 * `judgeSync_confirmed`: every confirmed pair passes `racySyncB`, `wwSyncOK`, `atClaimSync`, and
-  neither item happens before the other in `OverHb u`.
+  neither item happens before the other in `OverHb u p.x.space`.
 * `judgeSync_sound`: every pair confirmed by `judgeSync` is a `SyncDataRace u rf` under **every**
   valid reads-from relation `rf`.
 -/
 
 namespace AIRLean.Check.SyncRace
-open AIRLean.Check.Race (Acc Pair Claim)
+open AIRLean.Check.Race (Acc Pair Claim flagsCover)
 open AIRLean.Check.Relaxed (isRel isAcq)
 open AIRLean.Sem.Group (Loc SIMD)
 
@@ -94,6 +92,133 @@ private theorem hsInsertIf_self {α : Type} [BEq α] [Hashable α] [EquivBEq α]
     (hsInsertIf s c a).contains a = true := by
   unfold hsInsertIf; rw [ite_eq_left hc]; exact hs_insert_self s a
 
+/-- 32-bit lane mask bit for thread index `th` (`th % SIMD`). -/
+@[inline] def laneBit (th : Nat) : UInt32 :=
+  (1 : UInt32) <<< UInt32.ofNat (th % SIMD)
+
+/-- Does lane `th % SIMD` participate in `mask`? -/
+@[inline] def laneInMask (mask : UInt32) (th : Nat) : Bool :=
+  (mask &&& laneBit th) != 0
+
+private theorem laneBit_toBitVec (th : Nat) :
+    (laneBit th).toBitVec = (1#32) <<< (th % SIMD) := by
+  have hlt : th % SIMD < 32 := Nat.mod_lt th (by decide)
+  change (1#32 : BitVec 32) <<< ((BitVec.ofNat 32 (th % SIMD)).toNat % 32) = (1#32) <<< (th % SIMD)
+  simp [BitVec.toNat_ofNat, Nat.mod_eq_of_lt (by omega : th % SIMD < 2 ^ 32), Nat.mod_eq_of_lt hlt]
+
+private theorem laneInMask_iff_getLsbD (mask : UInt32) (th : Nat) :
+    laneInMask mask th = true ↔ mask.toBitVec.getLsbD (th % SIMD) = true := by
+  have hlt : th % SIMD < 32 := Nat.mod_lt th (by decide)
+  have hbit := laneBit_toBitVec th
+  unfold laneInMask
+  simp only [bne_iff_ne, ne_eq, ← UInt32.toBitVec_inj, UInt32.toBitVec_and, hbit,
+    UInt32.toBitVec_ofNat]
+  constructor
+  · intro hne
+    cases h0 : mask.toBitVec.getLsbD (th % SIMD)
+    · exfalso
+      apply hne
+      apply BitVec.eq_of_getLsbD_eq
+      intro i hi
+      simp only [BitVec.getLsbD_and, BitVec.getLsbD_shiftLeft, BitVec.getLsbD_ofNat,
+        Nat.zero_testBit, Bool.false_eq]
+      by_cases heq : i = th % SIMD
+      · subst heq; simp [h0]
+      · by_cases hge : th % SIMD ≤ i
+        · have hpos : i - th % SIMD ≠ 0 := by omega
+          have : (1 : Nat).testBit (i - th % SIMD) = false := by
+            cases hdiff : i - th % SIMD with
+            | zero => exact absurd hdiff hpos
+            | succ d => simp [Nat.testBit_succ]
+          simp [this]
+        · simp [show ¬ th % SIMD ≤ i by omega]
+    · rfl
+  · intro ht heq
+    have hget := congrArg (fun bv => bv.getLsbD (th % SIMD)) heq
+    simp [BitVec.getLsbD_and, BitVec.getLsbD_shiftLeft, hlt] at hget
+    rw [BitVec.getLsbD_eq_getElem hlt] at ht
+    rw [ht] at hget
+    cases hget
+
+private theorem laneInMask_self (th : Nat) : laneInMask (laneBit th) th = true := by
+  rw [laneInMask_iff_getLsbD, laneBit_toBitVec]
+  have hlt : th % SIMD < 32 := Nat.mod_lt th (by decide)
+  simp [BitVec.getLsbD_shiftLeft, hlt]
+
+private theorem laneInMask_or_left {a b : UInt32} {th : Nat} (h : laneInMask a th = true) :
+    laneInMask (a ||| b) th = true := by
+  rw [laneInMask_iff_getLsbD] at h ⊢
+  simp [UInt32.toBitVec_or, BitVec.getLsbD_or, h]
+
+private theorem laneInMask_or_right {a b : UInt32} {th : Nat} (h : laneInMask b th = true) :
+    laneInMask (a ||| b) th = true := by
+  rw [laneInMask_iff_getLsbD] at h ⊢
+  simp [UInt32.toBitVec_or, BitVec.getLsbD_or, h]
+
+private theorem and_ne_zero_of_laneInMask {a b : UInt32} {th : Nat}
+    (ha : laneInMask a th = true) (hb : laneInMask b th = true) :
+    ((a &&& b) != 0) = true := by
+  rw [laneInMask_iff_getLsbD] at ha hb
+  simp only [bne_iff_ne, ne_eq, ← UInt32.toBitVec_inj, UInt32.toBitVec_and, UInt32.toBitVec_ofNat]
+  intro heq
+  have hget := congrArg (fun bv => bv.getLsbD (th % SIMD)) heq
+  simp [BitVec.getLsbD_and, ha, hb] at hget
+
+@[inline] private def hmOr32 {α : Type} [BEq α] [Hashable α]
+    (m : Std.HashMap α UInt32) (k : α) (v : UInt32) : Std.HashMap α UInt32 :=
+  if v == 0 then m else m.insert k (m.getD k 0 ||| v)
+
+private theorem hmOr32_mono {α : Type} [BEq α] [Hashable α] [EquivBEq α] [LawfulHashable α]
+    {m : Std.HashMap α UInt32} {k k' : α} {v : UInt32} {th : Nat}
+    (h : laneInMask (m.getD k' 0) th = true) :
+    laneInMask ((hmOr32 m k v).getD k' 0) th = true := by
+  unfold hmOr32
+  split
+  · exact h
+  · rw [Std.HashMap.getD_insert]
+    split
+    · rename_i heq
+      have hsame : m.getD k 0 = m.getD k' 0 := by
+        simpa [Std.HashMap.getD_eq_getD_getElem?] using
+          congrArg (Option.getD · 0) (Std.HashMap.getElem?_congr heq)
+      rw [hsame]
+      exact laneInMask_or_left h
+    · exact h
+
+private theorem hmOr32_self {α : Type} [BEq α] [Hashable α] [EquivBEq α] [LawfulHashable α]
+    {m : Std.HashMap α UInt32} {k : α} {v : UInt32} {th : Nat}
+    (hv : laneInMask v th = true) :
+    laneInMask ((hmOr32 m k v).getD k 0) th = true := by
+  have hnz : (v == 0) = false := by
+    cases h : (v == 0)
+    · rfl
+    · have hv0 : v = 0 := by simpa using h
+      subst hv0
+      rw [laneInMask_iff_getLsbD] at hv
+      simp at hv
+  unfold hmOr32
+  rw [hnz]
+  simp only [Bool.false_eq_true, ↓reduceIte, Std.HashMap.getD_insert_self]
+  exact laneInMask_or_right hv
+
+private def hmOr32If {α : Type} [BEq α] [Hashable α]
+    (m : Std.HashMap α UInt32) (c : Bool) (k : α) (v : UInt32) : Std.HashMap α UInt32 :=
+  if c then hmOr32 m k v else m
+
+private theorem hmOr32If_mono {α : Type} [BEq α] [Hashable α] [EquivBEq α] [LawfulHashable α]
+    {m : Std.HashMap α UInt32} {c : Bool} {k k' : α} {v : UInt32} {th : Nat}
+    (h : laneInMask (m.getD k' 0) th = true) :
+    laneInMask ((hmOr32If m c k v).getD k' 0) th = true := by
+  unfold hmOr32If; split
+  · exact hmOr32_mono h
+  · exact h
+
+private theorem hmOr32If_self {α : Type} [BEq α] [Hashable α] [EquivBEq α] [LawfulHashable α]
+    {m : Std.HashMap α UInt32} {c : Bool} {k : α} {v : UInt32} {th : Nat}
+    (hc : c = true) (hv : laneInMask v th = true) :
+    laneInMask ((hmOr32If m c k v).getD k 0) th = true := by
+  unfold hmOr32If; rw [ite_eq_left hc]; exact hmOr32_self hv
+
 /-- Does scope `s` include cross-thread synchronization between `(g1, t1)` and `(g2, t2)`?
 `thread` (`thread_scope_thread`, scope 0) orders only within a single thread, which is already
 captured by program order `Po` — it never establishes a cross-thread synchronizes-with edge. -/
@@ -104,39 +229,43 @@ def SyncScope.includes : SyncScope → Nat → Nat → Nat → Nat → Bool
 
 /-- An item of a sync-annotated trace. -/
 inductive SyncItem where
-  | acc (a : Acc) (ord : IR.Ordering) (sc : SyncScope)
-  | fence (tg th : Nat) (ord : IR.Ordering) (sc : SyncScope)
-  | bar (tg : Nat)
-  | sgBar (tg sg : Nat)
+  | acc (a : Acc) (ord : IR.Ordering) (sc : SyncScope) (isRmw : Bool := false)
+  | fence (tg th : Nat) (ord : IR.Ordering) (sc : SyncScope) (flags : Nat := 3)
+  | bar (tg : Nat) (flags : Nat := 3)
+  | sgBar (tg sg : Nat) (flags : Nat := 3) (isMemBarrier : Bool := true)
+      (laneMask : UInt32 := 0xFFFFFFFF)
   deriving Inhabited
 
 def SyncItem.tg : SyncItem → Nat
-  | .acc a _ _ => a.tg
-  | .fence g _ _ _ => g
-  | .bar g => g
-  | .sgBar g _ => g
+  | .acc a _ _ _ => a.tg
+  | .fence g _ _ _ _ => g
+  | .bar g _ => g
+  | .sgBar g _ _ _ _ => g
 
 def SyncItem.thread? : SyncItem → Option (Nat × Nat)
-  | .acc a _ _ => some (a.tg, a.th)
-  | .fence g j _ _ => some (g, j)
-  | .bar _ | .sgBar _ _ => none
+  | .acc a _ _ _ => some (a.tg, a.th)
+  | .fence g j _ _ _ => some (g, j)
+  | .bar _ _ | .sgBar .. => none
 
-def SyncItem.simd? : SyncItem → Option (Nat × Nat)
-  | .acc a _ _ => some (a.tg, a.th / SIMD)
-  | .fence g j _ _ => some (g, j / SIMD)
-  | .sgBar g sg => some (g, sg)
-  | .bar _ => none
+def SyncItem.simdLane? : SyncItem → Option (Nat × Nat × Nat)
+  | .acc a _ _ _ => some (a.tg, a.th / SIMD, a.th % SIMD)
+  | .fence g j _ _ _ => some (g, j / SIMD, j % SIMD)
+  | .bar _ _ | .sgBar .. => none
 
-/-! ## Scoped memory model with fences and ordered atomics -/
+/-! ## Scoped, space-aware memory model with fences, ordered atomics, and release sequences -/
 
 section Model
 variable (u : Array SyncItem)
 
 def Writes (i : Nat) (x : Loc) : Prop :=
-  ∃ a o sc, u[i]? = some (.acc a o sc) ∧ a.write = true ∧ a.covers x = true
+  ∃ a o sc rmw, u[i]? = some (.acc a o sc rmw) ∧ a.write = true ∧ a.covers x = true
 
 def Reads (i : Nat) (x : Loc) : Prop :=
-  ∃ a o sc, u[i]? = some (.acc a o sc) ∧ (a.write = false ∨ a.atomic = true) ∧ a.covers x = true
+  ∃ a o sc rmw, u[i]? = some (.acc a o sc rmw) ∧ (a.write = false ∨ a.atomic = true) ∧ a.covers x = true
+
+/-- Item `w` is an atomic read-modify-write (`isRmw = true`) writing byte `x` at scope `sc`. -/
+def IsRmwAt (w : Nat) (x : Loc) (sc : SyncScope) : Prop :=
+  ∃ a o, u[w]? = some (.acc a o sc true) ∧ a.atomic = true ∧ a.write = true ∧ a.covers x = true
 
 /-- Any valid reads-from relation `rf` relates a write of byte `x` to a read of byte `x`. -/
 def ValidRf (rf : Nat → Nat → Loc → Prop) : Prop :=
@@ -146,66 +275,124 @@ def ValidRf (rf : Nat → Nat → Loc → Prop) : Prop :=
 def Po (i k : Nat) : Prop :=
   i < k ∧ ∃ p, (u[i]?.bind SyncItem.thread?) = some p ∧ (u[k]?.bind SyncItem.thread?) = some p
 
-/-- Threadgroup barrier order: a barrier of threadgroup `g` lies strictly between `i` and `k`. -/
-def BarOrd (i k : Nat) : Prop :=
-  ∃ b x y, i < b ∧ b < k ∧ u[i]? = some x ∧ u[k]? = some y ∧
-    x.tg = y.tg ∧ u[b]? = some (.bar x.tg)
+/-- Threadgroup barrier order for address space `sp`: a barrier of threadgroup `g` whose
+`mem_flags` cover `sp` lies strictly between `i` and `k`. -/
+def BarOrd (sp : Nat) (i k : Nat) : Prop :=
+  ∃ b x y fl, i < b ∧ b < k ∧ u[i]? = some x ∧ u[k]? = some y ∧
+    x.tg = y.tg ∧ u[b]? = some (.bar x.tg fl) ∧ flagsCover fl sp = true
 
-/-- SIMD-group collective/barrier order: a `.sgBar g sg` lies strictly between `i` and `k`. -/
-def SgBarOrd (i k : Nat) : Prop :=
-  ∃ b g sg, i < b ∧ b < k ∧ (u[i]?.bind SyncItem.simd?) = some (g, sg) ∧
-    (u[k]?.bind SyncItem.simd?) = some (g, sg) ∧ u[b]? = some (.sgBar g sg)
+/-- SIMD-group memory barrier order for address space `sp`: a `.sgBar g sg fl true mask`
+(`isMemBarrier = true`, `flagsCover fl sp = true`) lies strictly between two thread items of
+`(g, sg)` whose lanes both participate in `mask`. -/
+def SgBarOrd (sp : Nat) (i k : Nat) : Prop :=
+  ∃ b g sg fl mask li lk, i < b ∧ b < k ∧
+    (u[i]?.bind SyncItem.simdLane?) = some (g, sg, li) ∧
+    (u[k]?.bind SyncItem.simdLane?) = some (g, sg, lk) ∧
+    u[b]? = some (.sgBar g sg fl true mask) ∧
+    flagsCover fl sp = true ∧
+    laneInMask mask li = true ∧ laneInMask mask lk = true
 
-/-- Intra-threadgroup ordering: program order, threadgroup barrier, or SIMD-group collective. -/
-def IntraOrd (i k : Nat) : Prop :=
-  Po u i k ∨ BarOrd u i k ∨ SgBarOrd u i k
+/-- Execution-only threadgroup barrier order (used to sequence a fence that itself checks
+`flagsCover fl sp` with an atomic in another thread of the same threadgroup). -/
+def ExecBarOrd (i k : Nat) : Prop :=
+  ∃ b x y fl, i < b ∧ b < k ∧ u[i]? = some x ∧ u[k]? = some y ∧
+    x.tg = y.tg ∧ u[b]? = some (.bar x.tg fl)
 
-/-- `p` releases atomic access `w` at scope `sc`: either `p = w` is a release/acq_rel/seq_cst
-atomic, or `p` is a release/acq_rel/seq_cst fence `IntraOrd`-before `w`. -/
-def Release (p w : Nat) (sc : SyncScope) : Prop :=
-  ∃ a o s0, u[w]? = some (.acc a o s0) ∧ a.atomic = true ∧
+/-- Execution-only SIMD-group barrier order (`isMemBarrier = true` and participating `laneMask`
+for both endpoints). -/
+def ExecSgBarOrd (i k : Nat) : Prop :=
+  ∃ b g sg fl mask li lk, i < b ∧ b < k ∧
+    (u[i]?.bind SyncItem.simdLane?) = some (g, sg, li) ∧
+    (u[k]?.bind SyncItem.simdLane?) = some (g, sg, lk) ∧
+    u[b]? = some (.sgBar g sg fl true mask) ∧
+    laneInMask mask li = true ∧ laneInMask mask lk = true
+
+/-- Intra-threadgroup execution ordering between a fence and an atomic: program order,
+threadgroup barrier, or participating SIMD-group memory barrier. -/
+def ExecIntraOrd (i k : Nat) : Prop :=
+  Po u i k ∨ ExecBarOrd u i k ∨ ExecSgBarOrd u i k
+
+/-- `p` directly releases atomic access `w` at scope `sc` for address space `sp`: either `p = w`
+is a release/acq_rel/seq_cst atomic, or `p` is a release/acq_rel/seq_cst fence whose `mem_flags`
+cover `sp` and `ExecIntraOrd u p w`. -/
+def Release (sp : Nat) (p w : Nat) (sc : SyncScope) : Prop :=
+  ∃ a o s0 rmw, u[w]? = some (.acc a o s0 rmw) ∧ a.atomic = true ∧
     ((p = w ∧ isRel o = true ∧ sc = s0) ∨
-      (IntraOrd u p w ∧ ∃ g j o', u[p]? = some (.fence g j o' sc) ∧ isRel o' = true))
+      (ExecIntraOrd u p w ∧ ∃ g j o' fl, u[p]? = some (.fence g j o' sc fl) ∧
+        isRel o' = true ∧ flagsCover fl sp = true))
 
-/-- `q` acquires at atomic access `r` at scope `sc`: either `q = r` is an acquire/acq_rel/seq_cst
-atomic, or `q` is an acquire/acq_rel/seq_cst fence `IntraOrd`-after `r`. -/
-def Acquire (r q : Nat) (sc : SyncScope) : Prop :=
-  ∃ a o s0, u[r]? = some (.acc a o s0) ∧ a.atomic = true ∧
+/-- Release sequence under `rf` for address space `sp`: a `Release` head `w1` at scope `sw1` on
+byte `x` propagates release capability transitively through atomic RMWs `w2` (`isRmw = true`,
+even `ord = .monotonic`) at scope `sw2` reading-from on `x` when `sw1` and `sw2` mutually
+include `(w1, w2)`. -/
+inductive ReleaseSeq (rf : Nat → Nat → Loc → Prop) (sp : Nat) : Nat → Nat → Loc → SyncScope → Prop
+  | head {p w : Nat} {x : Loc} {sw : SyncScope} :
+      Writes u w x → Release u sp p w sw → ReleaseSeq rf sp p w x sw
+  | rmw {p w1 w2 : Nat} {x : Loc} {sw1 sw2 : SyncScope} {g1 t1 g2 t2 : Nat} :
+      ReleaseSeq rf sp p w1 x sw1 →
+      rf w1 w2 x →
+      IsRmwAt u w2 x sw2 →
+      (u[w1]?.bind SyncItem.thread?) = some (g1, t1) →
+      (u[w2]?.bind SyncItem.thread?) = some (g2, t2) →
+      sw1.includes g1 t1 g2 t2 = true →
+      sw2.includes g1 t1 g2 t2 = true →
+      ReleaseSeq rf sp p w2 x sw2
+
+/-- `q` acquires at atomic access `r` at scope `sc` for address space `sp`: either `q = r` is an
+acquire/acq_rel/seq_cst atomic, or `q` is an acquire/acq_rel/seq_cst fence whose `mem_flags`
+cover `sp` and `ExecIntraOrd u r q`. -/
+def Acquire (sp : Nat) (r q : Nat) (sc : SyncScope) : Prop :=
+  ∃ a o s0 rmw, u[r]? = some (.acc a o s0 rmw) ∧ a.atomic = true ∧
     ((q = r ∧ isAcq o = true ∧ sc = s0) ∨
-      (IntraOrd u r q ∧ ∃ g j o', u[q]? = some (.fence g j o' sc) ∧ isAcq o' = true))
+      (ExecIntraOrd u r q ∧ ∃ g j o' fl, u[q]? = some (.fence g j o' sc fl) ∧
+        isAcq o' = true ∧ flagsCover fl sp = true))
 
-/-- Scoped synchronises-with under a given reads-from relation `rf` (mutual scope inclusion). -/
-def SyncSw (rf : Nat → Nat → Loc → Prop) (p q : Nat) : Prop :=
+/-- Scoped synchronises-with under a given reads-from relation `rf` (with release sequences and
+mutual scope inclusion). -/
+def SyncSw (rf : Nat → Nat → Loc → Prop) (sp : Nat) (p q : Nat) : Prop :=
   ∃ w r x sw sr gw tw gr tr,
-    rf w r x ∧ Release u p w sw ∧ Acquire u r q sr ∧
+    rf w r x ∧ ReleaseSeq u rf sp p w x sw ∧ Acquire u sp r q sr ∧
     (u[w]?.bind SyncItem.thread?) = some (gw, tw) ∧
     (u[r]?.bind SyncItem.thread?) = some (gr, tr) ∧
     sw.includes gw tw gr tr = true ∧ sr.includes gw tw gr tr = true
 
-/-- Scoped happens-before parameterized by an arbitrary `rf`. -/
-inductive SyncHb (rf : Nat → Nat → Loc → Prop) : Nat → Nat → Prop
-  | po {i k : Nat} : Po u i k → SyncHb rf i k
-  | bar {i k : Nat} : BarOrd u i k → SyncHb rf i k
-  | sgBar {i k : Nat} : SgBarOrd u i k → SyncHb rf i k
-  | sw {i k : Nat} : SyncSw u rf i k → SyncHb rf i k
-  | trans {i j k : Nat} : SyncHb rf i j → SyncHb rf j k → SyncHb rf i k
+/-- Scoped happens-before parameterized by an arbitrary `rf` and address space `sp`. -/
+inductive SyncHb (rf : Nat → Nat → Loc → Prop) (sp : Nat) : Nat → Nat → Prop
+  | po {i k : Nat} : Po u i k → SyncHb rf sp i k
+  | bar {i k : Nat} : BarOrd u sp i k → SyncHb rf sp i k
+  | sgBar {i k : Nat} : SgBarOrd u sp i k → SyncHb rf sp i k
+  | sw {i k : Nat} : SyncSw u rf sp i k → SyncHb rf sp i k
+  | trans {i j k : Nat} : SyncHb rf sp i j → SyncHb rf sp j k → SyncHb rf sp i k
+
+/-- Conservative `rf`-independent over-approximation of `ReleaseSeq` across all valid `rf`. -/
+inductive OverReleaseSeq (sp : Nat) : Nat → Nat → Loc → SyncScope → Prop
+  | head {p w : Nat} {x : Loc} {sw : SyncScope} :
+      Writes u w x → Release u sp p w sw → OverReleaseSeq sp p w x sw
+  | rmw {p w1 w2 : Nat} {x : Loc} {sw1 sw2 : SyncScope} {g1 t1 g2 t2 : Nat} :
+      OverReleaseSeq sp p w1 x sw1 →
+      IsRmwAt u w2 x sw2 →
+      (u[w1]?.bind SyncItem.thread?) = some (g1, t1) →
+      (u[w2]?.bind SyncItem.thread?) = some (g2, t2) →
+      sw1.includes g1 t1 g2 t2 = true →
+      sw2.includes g1 t1 g2 t2 = true →
+      OverReleaseSeq sp p w2 x sw2
 
 /-- Conservative `rf`-independent over-approximation of `SyncSw` across all valid `rf`
-(also covering arbitrary release sequences). -/
-def OverSw (p q : Nat) : Prop :=
+(including arbitrary release sequences). -/
+def OverSw (sp : Nat) (p q : Nat) : Prop :=
   ∃ w r x sw sr gw tw gr tr,
-    Writes u w x ∧ Reads u r x ∧ Release u p w sw ∧ Acquire u r q sr ∧
+    Reads u r x ∧ OverReleaseSeq u sp p w x sw ∧ Acquire u sp r q sr ∧
     (u[w]?.bind SyncItem.thread?) = some (gw, tw) ∧
     (u[r]?.bind SyncItem.thread?) = some (gr, tr) ∧
     sw.includes gw tw gr tr = true ∧ sr.includes gw tw gr tr = true
 
 /-- Conservative `rf`-independent over-approximation of `SyncHb` across all valid `rf`. -/
-inductive OverHb : Nat → Nat → Prop
-  | po {i k : Nat} : Po u i k → OverHb i k
-  | bar {i k : Nat} : BarOrd u i k → OverHb i k
-  | sgBar {i k : Nat} : SgBarOrd u i k → OverHb i k
-  | sw {i k : Nat} : OverSw u i k → OverHb i k
-  | trans {i j k : Nat} : OverHb i j → OverHb j k → OverHb i k
+inductive OverHb (sp : Nat) : Nat → Nat → Prop
+  | po {i k : Nat} : Po u i k → OverHb sp i k
+  | bar {i k : Nat} : BarOrd u sp i k → OverHb sp i k
+  | sgBar {i k : Nat} : SgBarOrd u sp i k → OverHb sp i k
+  | sw {i k : Nat} : OverSw u sp i k → OverHb sp i k
+  | trans {i j k : Nat} : OverHb sp i j → OverHb sp j k → OverHb sp i k
 
 /-- Exact atomic-vs-atomic race exemption for a cross-thread pair of accesses:
 both are atomic, they touch the exact same base location and byte width (no mixed-size / torn
@@ -223,26 +410,34 @@ theorem atomicSyncExempt_iff (a b : Acc) (sa sb : SyncScope) :
 
 /-- A data race under reads-from `rf`: two accesses of byte `x`, one writing, not exempted by
 matching-location, matching-size, mutually-inclusive-scope atomics (`atomicSyncExempt`),
-neither happening before the other under `SyncHb u rf`. -/
+neither happening before the other under `SyncHb u rf x.space`. -/
 def SyncDataRace (rf : Nat → Nat → Loc → Prop) (i k : Nat) (x : Loc) : Prop :=
-  ∃ a b o o' sc sc', u[i]? = some (.acc a o sc) ∧ u[k]? = some (.acc b o' sc') ∧
+  ∃ a b o o' sc sc' rmw rmw', u[i]? = some (.acc a o sc rmw) ∧ u[k]? = some (.acc b o' sc' rmw') ∧
     a.covers x = true ∧ b.covers x = true ∧ (a.write = true ∨ b.write = true) ∧
     atomicSyncExempt a b sc sc' = false ∧
-    ¬ SyncHb u rf i k ∧ ¬ SyncHb u rf k i
+    ¬ SyncHb u rf x.space i k ∧ ¬ SyncHb u rf x.space k i
 
 end Model
 
-/-- **All-`rf` soundness**: for every valid `rf`, `SyncHb u rf` is contained in `OverHb u`. -/
+theorem releaseSeq_le_overReleaseSeq {u : Array SyncItem} {rf : Nat → Nat → Loc → Prop}
+    {sp p w : Nat} {x : Loc} {sw : SyncScope}
+    (h : ReleaseSeq u rf sp p w x sw) : OverReleaseSeq u sp p w x sw := by
+  induction h with
+  | head hw hr => exact .head hw hr
+  | rmw _ _ hrmw h1 h2 hi1 hi2 ih => exact .rmw ih hrmw h1 h2 hi1 hi2
+
+/-- **All-`rf` soundness**: for every valid `rf`, `SyncHb u rf sp` is contained in `OverHb u sp`. -/
 theorem syncHb_le_overHb {u : Array SyncItem} {rf : Nat → Nat → Loc → Prop} (hrf : ValidRf u rf)
-    {i k : Nat} (h : SyncHb u rf i k) : OverHb u i k := by
+    {sp i k : Nat} (h : SyncHb u rf sp i k) : OverHb u sp i k := by
   induction h with
   | po h => exact .po h
   | bar h => exact .bar h
   | sgBar h => exact .sgBar h
   | sw h =>
-    obtain ⟨w, r, x, sw, sr, gw, tw, gr, tr, hwr, hrel, hacq, hwt, hrt, hisw, hisr⟩ := h
-    obtain ⟨hw, hr⟩ := hrf w r x hwr
-    exact .sw ⟨w, r, x, sw, sr, gw, tw, gr, tr, hw, hr, hrel, hacq, hwt, hrt, hisw, hisr⟩
+    obtain ⟨w, r, x, sw, sr, gw, tw, gr, tr, hwr, hseq, hacq, hwt, hrt, hisw, hisr⟩ := h
+    obtain ⟨_, hr⟩ := hrf w r x hwr
+    exact .sw ⟨w, r, x, sw, sr, gw, tw, gr, tr, hr, releaseSeq_le_overReleaseSeq hseq,
+      hacq, hwt, hrt, hisw, hisr⟩
   | trans _ _ ih1 ih2 => exact .trans ih1 ih2
 
 /-! ## Certified non-reachability via forward-closed cuts (`checkCutB`) -/
@@ -250,16 +445,16 @@ theorem syncHb_le_overHb {u : Array SyncItem} {rf : Nat → Nat → Loc → Prop
 /-- Membership in candidate cut set `R`. -/
 @[inline] def inR (R : Array Bool) (j : Nat) : Bool := R.getD j false
 
-/-- If `R` contains `i`, excludes `k`, and is closed under every edge of `OverHb u`,
-then `k` is not reachable from `i` in `OverHb u`. -/
-theorem not_overHb_of_closed {u : Array SyncItem} {R : Array Bool} {i k : Nat}
+/-- If `R` contains `i`, excludes `k`, and is closed under every edge of `OverHb u sp`,
+then `k` is not reachable from `i` in `OverHb u sp`. -/
+theorem not_overHb_of_closed {u : Array SyncItem} {sp : Nat} {R : Array Bool} {i k : Nat}
     (hi : inR R i = true) (hk : inR R k = false)
     (hPo : ∀ a b, inR R a = true → Po u a b → inR R b = true)
-    (hBar : ∀ a b, inR R a = true → BarOrd u a b → inR R b = true)
-    (hSg : ∀ a b, inR R a = true → SgBarOrd u a b → inR R b = true)
-    (hSw : ∀ p q, inR R p = true → OverSw u p q → inR R q = true) :
-    ¬ OverHb u i k := by
-  have hcl : ∀ a b, OverHb u a b → inR R a = true → inR R b = true := by
+    (hBar : ∀ a b, inR R a = true → BarOrd u sp a b → inR R b = true)
+    (hSg : ∀ a b, inR R a = true → SgBarOrd u sp a b → inR R b = true)
+    (hSw : ∀ p q, inR R p = true → OverSw u sp p q → inR R q = true) :
+    ¬ OverHb u sp i k := by
+  have hcl : ∀ a b, OverHb u sp a b → inR R a = true → inR R b = true := by
     intro a b hab
     induction hab with
     | po h => exact fun ha => hPo _ _ ha h
@@ -362,9 +557,9 @@ theorem checkPoB_sound {u : Array SyncItem} {R : Array Bool} (h : checkPoB u R =
   fun a b ha hpo =>
     checkPoGo_sound 0 {} h (fun _ _ h0 => absurd h0 (Nat.not_lt_zero _)) a b (Nat.zero_le _) ha hpo
 
-/-! ### 2. Threadgroup barrier closure checker (`checkBarB`) -/
+/-! ### 2. Space-scoped threadgroup barrier closure checker (`checkBarB`) -/
 
-def checkBarGo (u : Array SyncItem) (R : Array Bool) (j : Nat)
+def checkBarGo (u : Array SyncItem) (sp : Nat) (R : Array Bool) (j : Nat)
     (seenTg barTg : Std.HashSet Nat) : Bool :=
   if h : j < u.size then
     let x := u[j]
@@ -373,22 +568,22 @@ def checkBarGo (u : Array SyncItem) (R : Array Bool) (j : Nat)
     else
       let seenTg' := if inR R j then seenTg.insert g else seenTg
       let barTg' := match x with
-        | .bar g' => if seenTg.contains g' then barTg.insert g' else barTg
+        | .bar g' fl => if flagsCover fl sp && seenTg.contains g' then barTg.insert g' else barTg
         | _ => barTg
-      checkBarGo u R (j + 1) seenTg' barTg'
+      checkBarGo u sp R (j + 1) seenTg' barTg'
   else true
 termination_by u.size - j
 
-def checkBarB (u : Array SyncItem) (R : Array Bool) : Bool :=
-  checkBarGo u R 0 {} {}
+def checkBarB (u : Array SyncItem) (sp : Nat) (R : Array Bool) : Bool :=
+  checkBarGo u sp R 0 {} {}
 
-private theorem checkBarGo_sound {u : Array SyncItem} {R : Array Bool} (j : Nat)
+private theorem checkBarGo_sound {u : Array SyncItem} {sp : Nat} {R : Array Bool} (j : Nat)
     (seenTg barTg : Std.HashSet Nat)
-    (h : checkBarGo u R j seenTg barTg = true)
+    (h : checkBarGo u sp R j seenTg barTg = true)
     (hSeen : ∀ a x, a < j → inR R a = true → u[a]? = some x → seenTg.contains x.tg = true)
-    (hBar : ∀ a c x, a < c → c < j → inR R a = true → u[a]? = some x →
-      u[c]? = some (.bar x.tg) → barTg.contains x.tg = true) :
-    ∀ a b, b ≥ j → inR R a = true → BarOrd u a b → inR R b = true := by
+    (hBar : ∀ a c x fl, a < c → c < j → inR R a = true → u[a]? = some x →
+      u[c]? = some (.bar x.tg fl) → flagsCover fl sp = true → barTg.contains x.tg = true) :
+    ∀ a b, b ≥ j → inR R a = true → BarOrd u sp a b → inR R b = true := by
   unfold checkBarGo at h
   split at h
   · rename_i hj
@@ -405,7 +600,7 @@ private theorem checkBarGo_sound {u : Array SyncItem} {R : Array Bool} (j : Nat)
       simp only [Bool.false_eq_true, ↓reduceIte] at h
       let seenTg' := if inR R j then seenTg.insert g0 else seenTg
       let barTg' := match x0 with
-        | .bar g' => if seenTg.contains g' then barTg.insert g' else barTg
+        | .bar g' fl => if flagsCover fl sp && seenTg.contains g' then barTg.insert g' else barTg
         | _ => barTg
       have hSeen' : ∀ a x, a < j + 1 → inR R a = true → u[a]? = some x →
           seenTg'.contains x.tg = true := by
@@ -419,18 +614,18 @@ private theorem checkBarGo_sound {u : Array SyncItem} {R : Array Bool} (j : Nat)
           split
           · simp [Std.HashSet.contains_insert, hprev]
           · exact hprev
-      have hBar' : ∀ a c x, a < c → c < j + 1 → inR R a = true → u[a]? = some x →
-          u[c]? = some (.bar x.tg) → barTg'.contains x.tg = true := by
-        intro a c x hac hcj har hax hcb
+      have hBar' : ∀ a c x fl, a < c → c < j + 1 → inR R a = true → u[a]? = some x →
+          u[c]? = some (.bar x.tg fl) → flagsCover fl sp = true → barTg'.contains x.tg = true := by
+        intro a c x fl hac hcj har hax hcb hfl
         by_cases hceq : c = j
         · subst hceq
           rw [hget] at hcb
-          have hx0 : x0 = .bar x.tg := Option.some.inj hcb
+          have hx0 : x0 = .bar x.tg fl := Option.some.inj hcb
           have hsx : seenTg.contains x.tg = true := hSeen a x hac har hax
           dsimp only [barTg']
           rw [hx0]
-          simp [hsx, Std.HashSet.contains_insert]
-        · have hprev := hBar a c x hac (by omega) har hax hcb
+          simp [hfl, hsx, Std.HashSet.contains_insert]
+        · have hprev := hBar a c x fl hac (by omega) har hax hcb hfl
           dsimp only [barTg']
           cases x0 <;> try exact hprev
           dsimp only
@@ -440,10 +635,10 @@ private theorem checkBarGo_sound {u : Array SyncItem} {R : Array Bool} (j : Nat)
       intro a b hbj ha hbo
       by_cases heq : b = j
       · subst heq
-        obtain ⟨c, x, y, hac, hcb, hax, hby, hxy, hbarc⟩ := hbo
+        obtain ⟨c, x, y, fl, hac, hcb, hax, hby, hxy, hbarc, hfl⟩ := hbo
         rw [hget] at hby; cases hby
         have hbt : barTg.contains g0 = true := by
-          have := hBar a c x hac hcb ha hax hbarc
+          have := hBar a c x fl hac hcb ha hax hbarc hfl
           simpa [g0, x0, hxy] using this
         cases hr : inR R b
         · exact absurd ⟨hbt, hr⟩ hbad
@@ -451,122 +646,149 @@ private theorem checkBarGo_sound {u : Array SyncItem} {R : Array Bool} (j : Nat)
       · exact checkBarGo_sound (j + 1) seenTg' barTg' h hSeen' hBar' a b (by omega) ha hbo
   · rename_i hge
     intro a b hbj _ hbo
-    obtain ⟨_, _, y, _, _, _, hby, _, _⟩ := hbo
+    obtain ⟨_, _, y, _, _, _, _, hby, _, _, _⟩ := hbo
     have hlt : b < u.size := (Array.getElem?_eq_some_iff.mp hby).1
     omega
 termination_by u.size - j
 
-theorem checkBarB_sound {u : Array SyncItem} {R : Array Bool} (h : checkBarB u R = true) :
-    ∀ a b, inR R a = true → BarOrd u a b → inR R b = true :=
+theorem checkBarB_sound {u : Array SyncItem} {sp : Nat} {R : Array Bool}
+    (h : checkBarB u sp R = true) :
+    ∀ a b, inR R a = true → BarOrd u sp a b → inR R b = true :=
   fun a b ha hbo =>
     checkBarGo_sound 0 {} {} h
       (fun _ _ h0 => absurd h0 (Nat.not_lt_zero _))
-      (fun _ _ _ _ h0 => absurd h0 (Nat.not_lt_zero _))
+      (fun _ _ _ _ _ h0 => absurd h0 (Nat.not_lt_zero _))
       a b (Nat.zero_le _) ha hbo
 
-/-! ### 3. SIMD-group barrier/collective closure checker (`checkSgBarB`) -/
+/-! ### 3. Space-scoped, lane-masked SIMD-group memory barrier closure checker (`checkSgBarB`) -/
 
-def checkSgBarGo (u : Array SyncItem) (R : Array Bool) (j : Nat)
-    (seenSg barSg : Std.HashSet (Nat × Nat)) : Bool :=
+def checkSgBarGo (u : Array SyncItem) (sp : Nat) (R : Array Bool) (j : Nat)
+    (seenLanes barLanes : Std.HashMap (Nat × Nat) UInt32) : Bool :=
   if h : j < u.size then
     let x := u[j]
-    let fail := match x.simd? with
-      | some p => barSg.contains p && !inR R j
+    let fail := match x.simdLane? with
+      | some (g, sg, l) => laneInMask (barLanes.getD (g, sg) 0) l && !inR R j
       | none => false
     if fail then false
     else
-      let seenSg' := match x.simd? with
-        | some p => if inR R j then seenSg.insert p else seenSg
-        | none => seenSg
-      let barSg' := match x with
-        | .sgBar g sg => if seenSg.contains (g, sg) then barSg.insert (g, sg) else barSg
-        | _ => barSg
-      checkSgBarGo u R (j + 1) seenSg' barSg'
+      let seenLanes' := match x.simdLane? with
+        | some (g, sg, l) => if inR R j then hmOr32 seenLanes (g, sg) (laneBit l) else seenLanes
+        | none => seenLanes
+      let barLanes' := match x with
+        | .sgBar g sg fl true mask =>
+          if flagsCover fl sp && ((seenLanes.getD (g, sg) 0 &&& mask) != 0) then
+            hmOr32 barLanes (g, sg) mask
+          else barLanes
+        | _ => barLanes
+      checkSgBarGo u sp R (j + 1) seenLanes' barLanes'
   else true
 termination_by u.size - j
 
-def checkSgBarB (u : Array SyncItem) (R : Array Bool) : Bool :=
-  checkSgBarGo u R 0 {} {}
+def checkSgBarB (u : Array SyncItem) (sp : Nat) (R : Array Bool) : Bool :=
+  checkSgBarGo u sp R 0 {} {}
 
-private theorem checkSgBarGo_sound {u : Array SyncItem} {R : Array Bool} (j : Nat)
-    (seenSg barSg : Std.HashSet (Nat × Nat))
-    (h : checkSgBarGo u R j seenSg barSg = true)
-    (hSeen : ∀ a p, a < j → inR R a = true → (u[a]?.bind SyncItem.simd?) = some p →
-      seenSg.contains p = true)
-    (hBar : ∀ a c g sg, a < c → c < j → inR R a = true →
-      (u[a]?.bind SyncItem.simd?) = some (g, sg) → u[c]? = some (.sgBar g sg) →
-      barSg.contains (g, sg) = true) :
-    ∀ a b, b ≥ j → inR R a = true → SgBarOrd u a b → inR R b = true := by
+private theorem checkSgBarGo_sound {u : Array SyncItem} {sp : Nat} {R : Array Bool} (j : Nat)
+    (seenLanes barLanes : Std.HashMap (Nat × Nat) UInt32)
+    (h : checkSgBarGo u sp R j seenLanes barLanes = true)
+    (hSeen : ∀ a g sg l, a < j → inR R a = true →
+      (u[a]?.bind SyncItem.simdLane?) = some (g, sg, l) →
+      laneInMask (seenLanes.getD (g, sg) 0) l = true)
+    (hBar : ∀ a c g sg fl mask li lk, a < c → c < j → inR R a = true →
+      (u[a]?.bind SyncItem.simdLane?) = some (g, sg, li) →
+      u[c]? = some (.sgBar g sg fl true mask) → flagsCover fl sp = true →
+      laneInMask mask li = true → laneInMask mask lk = true →
+      laneInMask (barLanes.getD (g, sg) 0) lk = true) :
+    ∀ a b, b ≥ j → inR R a = true → SgBarOrd u sp a b → inR R b = true := by
   unfold checkSgBarGo at h
   split at h
   · rename_i hj
     have hget : u[j]? = some u[j] := Array.getElem?_eq_getElem hj
     dsimp only at h
     let x0 := u[j]
-    have hnf : (match x0.simd? with | some p => barSg.contains p && !inR R j | none => false) = false := by
-      cases hf : (match x0.simd? with | some p => barSg.contains p && !inR R j | none => false)
+    have hnf : (match x0.simdLane? with
+      | some (g, sg, l) => laneInMask (barLanes.getD (g, sg) 0) l && !inR R j
+      | none => false) = false := by
+      cases hf : (match x0.simdLane? with
+        | some (g, sg, l) => laneInMask (barLanes.getD (g, sg) 0) l && !inR R j
+        | none => false)
       · rfl
       · simp [x0, hf] at h
-    change (if (match x0.simd? with | some p => barSg.contains p && !inR R j | none => false) = true then false else _) = true at h
+    change (if (match x0.simdLane? with
+        | some (g, sg, l) => laneInMask (barLanes.getD (g, sg) 0) l && !inR R j
+        | none => false) = true then false else _) = true at h
     rw [hnf] at h
     simp only [Bool.false_eq_true, ↓reduceIte] at h
-    let seenSg' := match x0.simd? with
-      | some p => if inR R j then seenSg.insert p else seenSg
-      | none => seenSg
-    let barSg' := match x0 with
-      | .sgBar g sg => if seenSg.contains (g, sg) then barSg.insert (g, sg) else barSg
-      | _ => barSg
-    have hSeen' : ∀ a p, a < j + 1 → inR R a = true → (u[a]?.bind SyncItem.simd?) = some p →
-        seenSg'.contains p = true := by
-      intro a p ha har has
+    let seenLanes' := match x0.simdLane? with
+      | some (g, sg, l) => if inR R j then hmOr32 seenLanes (g, sg) (laneBit l) else seenLanes
+      | none => seenLanes
+    let barLanes' := match x0 with
+      | .sgBar g sg fl true mask =>
+        if flagsCover fl sp && ((seenLanes.getD (g, sg) 0 &&& mask) != 0) then
+          hmOr32 barLanes (g, sg) mask
+        else barLanes
+      | _ => barLanes
+    have hSeen' : ∀ a g sg l, a < j + 1 → inR R a = true →
+        (u[a]?.bind SyncItem.simdLane?) = some (g, sg, l) →
+        laneInMask (seenLanes'.getD (g, sg) 0) l = true := by
+      intro a g sg l ha har has
       by_cases haeq : a = j
       · subst haeq
         rw [hget] at has; simp only [Option.bind_some] at has
-        dsimp only [seenSg']
+        dsimp only [seenLanes']
         rw [has]
-        simp [har, Std.HashSet.contains_insert]
-      · have hprev := hSeen a p (by omega) har has
-        dsimp only [seenSg']
-        cases x0.simd? with
+        simp only [har, ↓reduceIte]
+        exact hmOr32_self (laneInMask_self l)
+      · have hprev := hSeen a g sg l (by omega) har has
+        dsimp only [seenLanes']
+        cases x0.simdLane? with
         | none => exact hprev
         | some q =>
           dsimp only
           split
-          · exact hs_insert_mono hprev
+          · exact hmOr32_mono hprev
           · exact hprev
-    have hBar' : ∀ a c g sg, a < c → c < j + 1 → inR R a = true →
-        (u[a]?.bind SyncItem.simd?) = some (g, sg) → u[c]? = some (.sgBar g sg) →
-        barSg'.contains (g, sg) = true := by
-      intro a c g sg hac hcj har has hcsg
+    have hBar' : ∀ a c g sg fl mask li lk, a < c → c < j + 1 → inR R a = true →
+        (u[a]?.bind SyncItem.simdLane?) = some (g, sg, li) →
+        u[c]? = some (.sgBar g sg fl true mask) → flagsCover fl sp = true →
+        laneInMask mask li = true → laneInMask mask lk = true →
+        laneInMask (barLanes'.getD (g, sg) 0) lk = true := by
+      intro a c g sg fl mask li lk hac hcj har has hcsg hfl hmi hmk
       by_cases hceq : c = j
       · subst hceq
         rw [hget] at hcsg
-        have hx0 : x0 = .sgBar g sg := Option.some.inj hcsg
-        have hsg := hSeen a (g, sg) hac har has
-        dsimp only [barSg']
+        have hx0 : x0 = .sgBar g sg fl true mask := Option.some.inj hcsg
+        have hsi := hSeen a g sg li hac har has
+        have hhit := and_ne_zero_of_laneInMask hsi hmi
+        dsimp only [barLanes']
         rw [hx0]
-        simp [hsg, Std.HashSet.contains_insert]
-      · have hprev := hBar a c g sg hac (by omega) har has hcsg
-        dsimp only [barSg']
-        cases x0 <;> try exact hprev
-        dsimp only
-        split
-        · exact hs_insert_mono hprev
-        · exact hprev
+        simp only [hfl, hhit, Bool.and_self, ↓reduceIte]
+        exact hmOr32_self hmk
+      · have hprev := hBar a c g sg fl mask li lk hac (by omega) har has hcsg hfl hmi hmk
+        dsimp only [barLanes']
+        cases x0 with
+        | sgBar g' sg' fl' imb' mask' =>
+          cases imb' with
+          | false => exact hprev
+          | true =>
+            dsimp only
+            split
+            · exact hmOr32_mono hprev
+            · exact hprev
+        | _ => exact hprev
     intro a b hbj ha hsg
     by_cases heq : b = j
     · subst heq
-      obtain ⟨c, g, sg, hac, hcb, has, hbs, hcsg⟩ := hsg
+      obtain ⟨c, g, sg, fl, mask, li, lk, hac, hcb, has, hbs, hcsg, hfl, hmi, hmk⟩ := hsg
       rw [hget] at hbs; simp only [Option.bind_some] at hbs
-      have hbt := hBar a c g sg hac hcb ha has hcsg
+      have hbt := hBar a c g sg fl mask li lk hac hcb ha has hcsg hfl hmi hmk
       rw [hbs] at hnf
       cases hr : inR R b
       · simp [hbt, hr] at hnf
       · rfl
-    · exact checkSgBarGo_sound (j + 1) seenSg' barSg' h hSeen' hBar' a b (by omega) ha hsg
+    · exact checkSgBarGo_sound (j + 1) seenLanes' barLanes' h hSeen' hBar' a b (by omega) ha hsg
   · rename_i hge
     intro a b hbj _ hsg
-    obtain ⟨_, _, _, _, _, _, hbs, _⟩ := hsg
+    obtain ⟨_, _, _, _, _, _, _, _, _, _, hbs, _⟩ := hsg
     have hlt : b < u.size := by
       cases hget : u[b]? with
       | none => rw [hget] at hbs; cases hbs
@@ -574,15 +796,16 @@ private theorem checkSgBarGo_sound {u : Array SyncItem} {R : Array Bool} (j : Na
     omega
 termination_by u.size - j
 
-theorem checkSgBarB_sound {u : Array SyncItem} {R : Array Bool} (h : checkSgBarB u R = true) :
-    ∀ a b, inR R a = true → SgBarOrd u a b → inR R b = true :=
+theorem checkSgBarB_sound {u : Array SyncItem} {sp : Nat} {R : Array Bool}
+    (h : checkSgBarB u sp R = true) :
+    ∀ a b, inR R a = true → SgBarOrd u sp a b → inR R b = true :=
   fun a b ha hsg =>
     checkSgBarGo_sound 0 {} {} h
-      (fun _ _ h0 => absurd h0 (Nat.not_lt_zero _))
-      (fun _ _ _ _ _ h0 => absurd h0 (Nat.not_lt_zero _))
+      (fun _ _ _ _ h0 => absurd h0 (Nat.not_lt_zero _))
+      (fun _ _ _ _ _ _ _ _ _ h0 => absurd h0 (Nat.not_lt_zero _))
       a b (Nat.zero_le _) ha hsg
 
-/-! ### 4. Synchronizes-with closure checker (`checkOverSwB`) -/
+/-! ### 4. Synchronizes-with & release-sequence closure checker (`checkOverSwB`) -/
 
 /-- Published atomic releases reachable from `R`. -/
 structure Pub where
@@ -697,20 +920,210 @@ private theorem acc_covers_add {a : Acc} {x : Loc} (h : a.covers x = true) :
       simp only [Loc.add, Loc.mk.injEq]
       exact ⟨hsp, hal, by omega⟩
 
+/-- Propagate RMW release-sequence publications across `k` bytes starting at `base.add off`. -/
+def propRmwRange (P : Pub) (gw : Nat) (base : Loc) (off : Nat) : Nat → Pub
+  | 0 => P
+  | k + 1 =>
+    let x := base.add off
+    let P' := if P.hit .device gw x then P.addByte .device gw x else P
+    propRmwRange P' gw base (off + 1) k
+
+private theorem pubHas_propRmwRange_mono {P : Pub} {gw gw' : Nat} {sw' : SyncScope} {base x : Loc}
+    (off k : Nat) (h : PubHas P sw' gw' x) :
+    PubHas (propRmwRange P gw base off k) sw' gw' x := by
+  induction k generalizing P off with
+  | zero => exact h
+  | succ k ih =>
+    simp only [propRmwRange]
+    apply ih (off + 1)
+    split
+    · exact pubHas_addByte_mono h
+    · exact h
+
+/-- One linear pass over `u` propagating device-scope atomic RMW release sequences into `P`. -/
+def propRmwGo (u : Array SyncItem) (j : Nat) (P : Pub) : Pub :=
+  if h : j < u.size then
+    let P' := match u[j] with
+      | .acc a _ .device true =>
+        if a.atomic && a.write && a.size ≤ maxAtomicBytes then
+          propRmwRange P a.tg a.loc 0 a.size
+        else P
+      | _ => P
+    propRmwGo u (j + 1) P'
+  else P
+termination_by u.size - j
+
+private theorem pubHas_propRmwGo_mono {u : Array SyncItem} (j : Nat) {P : Pub}
+    {gw : Nat} {x : Loc} {s : SyncScope} (h : PubHas P s gw x) :
+    PubHas (propRmwGo u j P) s gw x := by
+  unfold propRmwGo
+  split
+  · rename_i hj
+    have hstep : PubHas (match u[j] with
+        | .acc a _ .device true =>
+          if a.atomic && a.write && a.size ≤ maxAtomicBytes then
+            propRmwRange P a.tg a.loc 0 a.size
+          else P
+        | _ => P) s gw x := by
+      cases u[j] with
+      | acc a o sc rmw =>
+        cases sc <;> cases rmw <;> try exact h
+        dsimp only
+        split
+        · exact pubHas_propRmwRange_mono 0 a.size h
+        · exact h
+      | _ => exact h
+    exact pubHas_propRmwGo_mono (j + 1) hstep
+  · exact h
+termination_by u.size - j
+
+/-- Two linear RMW passes over `u` reach the exact fixed point for arbitrary RMW chain lengths
+(pass 1 promotes any TG-released byte touched by a device RMW into `P.dev`; pass 2 propagates
+`P.dev` to every TG touching the byte with a device RMW). Certified by `checkRmwClosedB`. -/
+def propRmwPub (u : Array SyncItem) (P : Pub) : Pub :=
+  propRmwGo u 0 (propRmwGo u 0 P)
+
+private theorem pubHas_propRmwPub_mono {u : Array SyncItem} {P : Pub} {s : SyncScope} {gw : Nat}
+    {x : Loc} (h : PubHas P s gw x) : PubHas (propRmwPub u P) s gw x :=
+  pubHas_propRmwGo_mono 0 (pubHas_propRmwGo_mono 0 h)
+
+/-- Certified check that every byte in `[off, off + k)` of a device-scope RMW in `gw` hitting `P`
+is already published at `.device` in `gw`. -/
+def checkRmwRangeB (P : Pub) (gw : Nat) (base : Loc) (off : Nat) : Nat → Bool
+  | 0 => true
+  | k + 1 =>
+    let x := base.add off
+    (!P.hit .device gw x || (P.dev.contains x && P.tg.contains (x, gw))) &&
+      checkRmwRangeB P gw base (off + 1) k
+
+private theorem checkRmwRangeB_sound {P : Pub} {gw : Nat} {base : Loc} (off k d : Nat)
+    (hd : d < k) (h : checkRmwRangeB P gw base off k = true)
+    (hhit : P.hit .device gw (base.add (off + d)) = true) :
+    PubHas P .device gw (base.add (off + d)) := by
+  induction k generalizing off d with
+  | zero => omega
+  | succ k ih =>
+    unfold checkRmwRangeB at h
+    simp only [Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true'] at h
+    cases d with
+    | zero =>
+      simp only [Nat.add_zero] at hhit ⊢
+      rcases h.1 with hno | hboth
+      · rw [hhit] at hno; cases hno
+      · exact hboth
+    | succ d' =>
+      have heq : off + (d' + 1) = (off + 1) + d' := by omega
+      rw [heq] at hhit ⊢
+      exact ih (off + 1) d' (by omega) h.2 hhit
+
+/-- Certified linear scan verifying `P` is closed under all atomic RMW release-sequence steps. -/
+def checkRmwClosedGo (u : Array SyncItem) (P : Pub) (j : Nat) : Bool :=
+  if h : j < u.size then
+    match u[j] with
+    | .acc a _ .device true =>
+      if a.atomic && a.write then
+        if a.size > maxAtomicBytes then false
+        else checkRmwRangeB P a.tg a.loc 0 a.size && checkRmwClosedGo u P (j + 1)
+      else checkRmwClosedGo u P (j + 1)
+    | _ => checkRmwClosedGo u P (j + 1)
+  else true
+termination_by u.size - j
+
+def checkRmwClosedB (u : Array SyncItem) (P : Pub) : Bool :=
+  checkRmwClosedGo u P 0
+
+private theorem checkRmwClosedGo_sound {u : Array SyncItem} {P : Pub} (j : Nat)
+    (h : checkRmwClosedGo u P j = true) :
+    ∀ w x gw tw, j ≤ w → IsRmwAt u w x .device →
+      (u[w]?.bind SyncItem.thread?) = some (gw, tw) →
+      P.hit .device gw x = true → PubHas P .device gw x := by
+  unfold checkRmwClosedGo at h
+  split at h
+  · rename_i hj
+    have hget : u[j]? = some u[j] := Array.getElem?_eq_getElem hj
+    cases hu : u[j] with
+    | acc a o sc rmw =>
+      rw [hu] at h hget
+      cases sc with
+      | device =>
+        cases rmw with
+        | true =>
+          dsimp only at h
+          by_cases haw : a.atomic && a.write
+          · simp only [haw, ↓reduceIte] at h
+            by_cases hbig : a.size > maxAtomicBytes
+            · simp [hbig] at h
+            · simp only [hbig, ↓reduceIte, Bool.and_eq_true] at h
+              intro w x gw tw hw hrmw hwt hhit
+              by_cases hweq : w = j
+              · subst hweq
+                obtain ⟨a', o', hwu, _, _, hcov⟩ := hrmw
+                rw [hget] at hwu; cases hwu
+                rw [hget] at hwt
+                simp only [Option.bind_some, SyncItem.thread?, Option.some.injEq, Prod.mk.injEq] at hwt
+                obtain ⟨rfl, rfl⟩ := hwt
+                obtain ⟨d, hd, hdx⟩ := acc_covers_add hcov
+                rw [← hdx] at hhit ⊢
+                simpa using checkRmwRangeB_sound 0 a.size d hd h.1 (by simpa using hhit)
+              · exact checkRmwClosedGo_sound (j + 1) h.2 w x gw tw (by omega) hrmw hwt hhit
+          · simp only [haw, Bool.false_eq_true, ↓reduceIte] at h
+            intro w x gw tw hw hrmw hwt hhit
+            by_cases hweq : w = j
+            · subst hweq
+              obtain ⟨a', o', hwu, hat, hwr, _⟩ := hrmw
+              rw [hget] at hwu; cases hwu
+              simp [hat, hwr] at haw
+            · exact checkRmwClosedGo_sound (j + 1) h w x gw tw (by omega) hrmw hwt hhit
+        | false =>
+          dsimp only at h
+          intro w x gw tw hw hrmw hwt hhit
+          by_cases hweq : w = j
+          · subst hweq; obtain ⟨_, _, hwu, _⟩ := hrmw; rw [hget] at hwu; cases hwu
+          · exact checkRmwClosedGo_sound (j + 1) h w x gw tw (by omega) hrmw hwt hhit
+      | _ =>
+        dsimp only at h
+        intro w x gw tw hw hrmw hwt hhit
+        by_cases hweq : w = j
+        · subst hweq; obtain ⟨_, _, hwu, _⟩ := hrmw; rw [hget] at hwu; cases hwu
+        · exact checkRmwClosedGo_sound (j + 1) h w x gw tw (by omega) hrmw hwt hhit
+    | _ =>
+      rw [hu] at h hget
+      dsimp only at h
+      intro w x gw tw hw hrmw hwt hhit
+      by_cases hweq : w = j
+      · subst hweq; obtain ⟨_, _, hwu, _⟩ := hrmw; rw [hget] at hwu; cases hwu
+      · exact checkRmwClosedGo_sound (j + 1) h w x gw tw (by omega) hrmw hwt hhit
+  · rename_i hge
+    intro w x gw tw hw hrmw _ _
+    obtain ⟨_, _, hwu, _⟩ := hrmw
+    have hlt : w < u.size := (Array.getElem?_eq_some_iff.mp hwu).1
+    omega
+termination_by u.size - j
+
+private theorem checkRmwClosedB_sound {u : Array SyncItem} {P : Pub}
+    (h : checkRmwClosedB u P = true) :
+    ∀ w x sw gw tw, IsRmwAt u w x sw → (u[w]?.bind SyncItem.thread?) = some (gw, tw) →
+      P.hit sw gw x = true → PubHas P sw gw x := by
+  intro w x sw gw tw hrmw hwt hhit
+  cases sw with
+  | thread => trivial
+  | threadgroup => simpa [PubHas, Pub.hit] using hhit
+  | device => exact checkRmwClosedGo_sound 0 h w x gw tw (Nat.zero_le _) hrmw hwt hhit
+
 /-- Fence-tracking sets (reused symmetrically for forward release collection and backward
-acquire checking). -/
+acquire checking), with 32-bit lane masks for SIMD-group memory barriers. -/
 structure FTrack where
   th : Std.HashSet (Nat × Nat × SyncScope) := {}
   tgSeen : Std.HashSet (Nat × SyncScope) := {}
   tgBar : Std.HashSet (Nat × SyncScope) := {}
-  sgSeen : Std.HashSet (Nat × Nat × SyncScope) := {}
-  sgBar : Std.HashSet (Nat × Nat × SyncScope) := {}
+  sgSeen : Std.HashMap (Nat × Nat × SyncScope) UInt32 := {}
+  sgBar : Std.HashMap (Nat × Nat × SyncScope) UInt32 := {}
 
 def FTrack.addFence (ft : FTrack) (g j : Nat) (sc : SyncScope) : FTrack :=
   { ft with
     th := ft.th.insert (g, j, sc)
     tgSeen := ft.tgSeen.insert (g, sc)
-    sgSeen := ft.sgSeen.insert (g, j / SIMD, sc) }
+    sgSeen := hmOr32 ft.sgSeen (g, j / SIMD, sc) (laneBit j) }
 
 def FTrack.onBar (ft : FTrack) (g : Nat) : FTrack :=
   let b := hsInsertIf ft.tgBar (ft.tgSeen.contains (g, .thread)) (g, .thread)
@@ -718,14 +1131,16 @@ def FTrack.onBar (ft : FTrack) (g : Nat) : FTrack :=
   let b := hsInsertIf b (ft.tgSeen.contains (g, .device)) (g, .device)
   { ft with tgBar := b }
 
-def FTrack.onSgBar (ft : FTrack) (g sg : Nat) : FTrack :=
-  let b := hsInsertIf ft.sgBar (ft.sgSeen.contains (g, sg, .thread)) (g, sg, .thread)
-  let b := hsInsertIf b (ft.sgSeen.contains (g, sg, .threadgroup)) (g, sg, .threadgroup)
-  let b := hsInsertIf b (ft.sgSeen.contains (g, sg, .device)) (g, sg, .device)
+def FTrack.onSgBar (ft : FTrack) (g sg : Nat) (isMemBar : Bool) (mask : UInt32) : FTrack :=
+  if !isMemBar then ft else
+  let b := hmOr32If ft.sgBar ((ft.sgSeen.getD (g, sg, .thread) 0 &&& mask) != 0) (g, sg, .thread) mask
+  let b := hmOr32If b ((ft.sgSeen.getD (g, sg, .threadgroup) 0 &&& mask) != 0) (g, sg, .threadgroup) mask
+  let b := hmOr32If b ((ft.sgSeen.getD (g, sg, .device) 0 &&& mask) != 0) (g, sg, .device) mask
   { ft with sgBar := b }
 
 def FTrack.has (ft : FTrack) (g j : Nat) (sc : SyncScope) : Bool :=
-  ft.th.contains (g, j, sc) || ft.tgBar.contains (g, sc) || ft.sgBar.contains (g, j / SIMD, sc)
+  ft.th.contains (g, j, sc) || ft.tgBar.contains (g, sc) ||
+    laneInMask (ft.sgBar.getD (g, j / SIMD, sc) 0) j
 
 private theorem ft_onBar_mono {ft : FTrack} {g g' : Nat} {sc : SyncScope}
     (h : ft.tgBar.contains (g', sc) = true) : (ft.onBar g).tgBar.contains (g', sc) = true :=
@@ -738,31 +1153,57 @@ private theorem ft_onBar_hit {ft : FTrack} {g : Nat} {sc : SyncScope}
   · exact hsInsertIf_mono (hsInsertIf_self h)
   · exact hsInsertIf_self h
 
-private theorem ft_onSgBar_mono {ft : FTrack} {g sg g' sg' : Nat} {sc : SyncScope}
-    (h : ft.sgBar.contains (g', sg', sc) = true) :
-    (ft.onSgBar g sg).sgBar.contains (g', sg', sc) = true :=
-  hsInsertIf_mono (hsInsertIf_mono (hsInsertIf_mono h))
+private theorem ft_onSgBar_th (ft : FTrack) (g sg : Nat) (isMemBar : Bool) (mask : UInt32) :
+    (ft.onSgBar g sg isMemBar mask).th = ft.th := by
+  unfold FTrack.onSgBar; cases isMemBar <;> rfl
 
-private theorem ft_onSgBar_hit {ft : FTrack} {g sg : Nat} {sc : SyncScope}
-    (h : ft.sgSeen.contains (g, sg, sc) = true) :
-    (ft.onSgBar g sg).sgBar.contains (g, sg, sc) = true := by
+private theorem ft_onSgBar_tgSeen (ft : FTrack) (g sg : Nat) (isMemBar : Bool) (mask : UInt32) :
+    (ft.onSgBar g sg isMemBar mask).tgSeen = ft.tgSeen := by
+  unfold FTrack.onSgBar; cases isMemBar <;> rfl
+
+private theorem ft_onSgBar_tgBar (ft : FTrack) (g sg : Nat) (isMemBar : Bool) (mask : UInt32) :
+    (ft.onSgBar g sg isMemBar mask).tgBar = ft.tgBar := by
+  unfold FTrack.onSgBar; cases isMemBar <;> rfl
+
+private theorem ft_onSgBar_sgSeen (ft : FTrack) (g sg : Nat) (isMemBar : Bool) (mask : UInt32) :
+    (ft.onSgBar g sg isMemBar mask).sgSeen = ft.sgSeen := by
+  unfold FTrack.onSgBar; cases isMemBar <;> rfl
+
+private theorem ft_onSgBar_mono {ft : FTrack} {g sg g' sg' l : Nat} {isMemBar : Bool}
+    {mask : UInt32} {sc : SyncScope}
+    (h : laneInMask (ft.sgBar.getD (g', sg', sc) 0) l = true) :
+    laneInMask ((ft.onSgBar g sg isMemBar mask).sgBar.getD (g', sg', sc) 0) l = true := by
+  unfold FTrack.onSgBar
+  cases isMemBar
+  · exact h
+  · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+    exact hmOr32If_mono (hmOr32If_mono (hmOr32If_mono h))
+
+private theorem ft_onSgBar_hit {ft : FTrack} {g sg li lk : Nat} {mask : UInt32} {sc : SyncScope}
+    (hs : laneInMask (ft.sgSeen.getD (g, sg, sc) 0) li = true)
+    (hmi : laneInMask mask li = true) (hmk : laneInMask mask lk = true) :
+    laneInMask ((ft.onSgBar g sg true mask).sgBar.getD (g, sg, sc) 0) lk = true := by
+  have hhit := and_ne_zero_of_laneInMask hs hmi
+  unfold FTrack.onSgBar
+  simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
   cases sc
-  · exact hsInsertIf_mono (hsInsertIf_mono (hsInsertIf_self h))
-  · exact hsInsertIf_mono (hsInsertIf_self h)
-  · exact hsInsertIf_self h
+  · exact hmOr32If_mono (hmOr32If_mono (hmOr32If_self hhit hmk))
+  · exact hmOr32If_mono (hmOr32If_self hhit hmk)
+  · exact hmOr32If_self hhit hmk
 
-/-- Forward pass: collect all atomic writes released by some `p ∈ R` into `Pub`
-(`none` if an atomic exceeds `maxAtomicBytes`). -/
-def collectPubGo (u : Array SyncItem) (R : Array Bool) (j : Nat) (ft : FTrack) (P : Pub) :
-    Option Pub :=
+/-- Forward pass: collect all atomic writes directly released by some `p ∈ R` for space `sp`
+into `Pub` (`none` if an atomic exceeds `maxAtomicBytes`). -/
+def collectPubGo (u : Array SyncItem) (sp : Nat) (R : Array Bool) (j : Nat) (ft : FTrack)
+    (P : Pub) : Option Pub :=
   if h : j < u.size then
     match u[j] with
-    | .fence g th o sc =>
-      let ft' := if inR R j && isRel o then ft.addFence g th sc else ft
-      collectPubGo u R (j + 1) ft' P
-    | .bar g => collectPubGo u R (j + 1) (ft.onBar g) P
-    | .sgBar g sg => collectPubGo u R (j + 1) (ft.onSgBar g sg) P
-    | .acc a o s0 =>
+    | .fence g th o sc fl =>
+      let ft' := if inR R j && isRel o && flagsCover fl sp then ft.addFence g th sc else ft
+      collectPubGo u sp R (j + 1) ft' P
+    | .bar g _ => collectPubGo u sp R (j + 1) (ft.onBar g) P
+    | .sgBar g sg _ isMemBar mask =>
+      collectPubGo u sp R (j + 1) (ft.onSgBar g sg isMemBar mask) P
+    | .acc a o s0 _ =>
       if a.atomic && a.write then
         let has (sc : SyncScope) : Bool :=
           (inR R j && isRel o && s0 == sc) || ft.has a.tg a.th sc
@@ -771,135 +1212,154 @@ def collectPubGo (u : Array SyncItem) (R : Array Bool) (j : Nat) (ft : FTrack) (
         else
           let P := if has .threadgroup then P.addRange .threadgroup a.tg a.loc 0 a.size else P
           let P := if has .device then P.addRange .device a.tg a.loc 0 a.size else P
-          collectPubGo u R (j + 1) ft P
-      else collectPubGo u R (j + 1) ft P
+          collectPubGo u sp R (j + 1) ft P
+      else collectPubGo u sp R (j + 1) ft P
   else some P
 termination_by u.size - j
 
-/-- Backward pass: verify no atomic read `r` acquired by some `q ∉ R` hits `P`. -/
-def checkAcqGo (u : Array SyncItem) (R : Array Bool) (P : Pub) (ft : FTrack) : Nat → Bool
+/-- Backward pass: verify no atomic read `r` acquired by some `q ∉ R` for space `sp` hits `P`. -/
+def checkAcqGo (u : Array SyncItem) (sp : Nat) (R : Array Bool) (P : Pub) (ft : FTrack) : Nat → Bool
   | 0 => true
   | j + 1 =>
     if h : j < u.size then
       match u[j] with
-      | .fence g th o sc =>
-        let ft' := if !inR R j && isAcq o then ft.addFence g th sc else ft
-        checkAcqGo u R P ft' j
-      | .bar g => checkAcqGo u R P (ft.onBar g) j
-      | .sgBar g sg => checkAcqGo u R P (ft.onSgBar g sg) j
-      | .acc b o s0 =>
+      | .fence g th o sc fl =>
+        let ft' := if !inR R j && isAcq o && flagsCover fl sp then ft.addFence g th sc else ft
+        checkAcqGo u sp R P ft' j
+      | .bar g _ => checkAcqGo u sp R P (ft.onBar g) j
+      | .sgBar g sg _ isMemBar mask =>
+        checkAcqGo u sp R P (ft.onSgBar g sg isMemBar mask) j
+      | .acc b o s0 _ =>
         if b.atomic then
           let has (sr : SyncScope) : Bool :=
             (!inR R j && isAcq o && s0 == sr) || ft.has b.tg b.th sr
           let hit (sr : SyncScope) : Bool :=
             has sr && (b.size > maxAtomicBytes || P.hitRange sr b.tg b.loc 0 b.size)
           if hit .threadgroup || hit .device then false
-          else checkAcqGo u R P ft j
-        else checkAcqGo u R P ft j
-    else checkAcqGo u R P ft j
+          else checkAcqGo u sp R P ft j
+        else checkAcqGo u sp R P ft j
+    else checkAcqGo u sp R P ft j
 
-def checkOverSwB (u : Array SyncItem) (R : Array Bool) : Bool :=
-  match collectPubGo u R 0 {} {} with
+def checkOverSwB (u : Array SyncItem) (sp : Nat) (R : Array Bool) : Bool :=
+  match collectPubGo u sp R 0 {} {} with
   | none => false
-  | some P => checkAcqGo u R P {} u.size
+  | some P0 =>
+    let P := propRmwPub u P0
+    checkRmwClosedB u P && checkAcqGo u sp R P {} u.size
 
-/-- Invariant of `collectPubGo` at index `j`: `ft` captures every release fence in `R` before `j`
-(and barriers/sgBars after them before `j`), and `P` captures every released atomic write before `j`. -/
-private structure FwdInv (u : Array SyncItem) (R : Array Bool) (j : Nat) (ft : FTrack) (P : Pub) : Prop where
-  th : ∀ p g th o sc, p < j → inR R p = true → u[p]? = some (.fence g th o sc) → isRel o = true →
+/-- Invariant of `collectPubGo` at index `j`: `ft` captures every space-covering release fence in
+`R` before `j` (and execution barriers / participating SIMD-group barriers after them before `j`),
+and `P` captures every directly released atomic write before `j`. -/
+private structure FwdInv (u : Array SyncItem) (sp : Nat) (R : Array Bool) (j : Nat) (ft : FTrack)
+    (P : Pub) : Prop where
+  th : ∀ p g th o sc fl, p < j → inR R p = true → u[p]? = some (.fence g th o sc fl) →
+    isRel o = true → flagsCover fl sp = true →
     ft.th.contains (g, th, sc) = true ∧ ft.tgSeen.contains (g, sc) = true ∧
-    ft.sgSeen.contains (g, th / SIMD, sc) = true
-  bar : ∀ p c g th o sc, p < c → c < j → inR R p = true → u[p]? = some (.fence g th o sc) →
-    isRel o = true → u[c]? = some (.bar g) → ft.tgBar.contains (g, sc) = true
-  sg : ∀ p c g th o sc, p < c → c < j → inR R p = true → u[p]? = some (.fence g th o sc) →
-    isRel o = true → u[c]? = some (.sgBar g (th / SIMD)) → ft.sgBar.contains (g, th / SIMD, sc) = true
-  pub : ∀ p w x sw gw tw, w < j → inR R p = true → Writes u w x → Release u p w sw →
+    laneInMask (ft.sgSeen.getD (g, th / SIMD, sc) 0) (th % SIMD) = true
+  bar : ∀ p c g th o sc fl flb, p < c → c < j → inR R p = true →
+    u[p]? = some (.fence g th o sc fl) → isRel o = true → flagsCover fl sp = true →
+    u[c]? = some (.bar g flb) → ft.tgBar.contains (g, sc) = true
+  sg : ∀ p c g th o sc fl fls mask lk, p < c → c < j → inR R p = true →
+    u[p]? = some (.fence g th o sc fl) → isRel o = true → flagsCover fl sp = true →
+    u[c]? = some (.sgBar g (th / SIMD) fls true mask) →
+    laneInMask mask (th % SIMD) = true → laneInMask mask lk = true →
+    laneInMask (ft.sgBar.getD (g, th / SIMD, sc) 0) lk = true
+  pub : ∀ p w x sw gw tw, w < j → inR R p = true → Writes u w x → Release u sp p w sw →
     (u[w]?.bind SyncItem.thread?) = some (gw, tw) → PubHas P sw gw x
 
-private theorem fwdInv_addFence_step {u : Array SyncItem} {R : Array Bool} {j : Nat}
-    {ft : FTrack} {P : Pub} {g0 th0 : Nat} {o0 : IR.Ordering} {sc0 : SyncScope}
-    (hj : u[j]? = some (.fence g0 th0 o0 sc0)) (hI : FwdInv u R j ft P) :
-    FwdInv u R (j + 1) (if inR R j && isRel o0 then ft.addFence g0 th0 sc0 else ft) P := by
+private theorem laneInMask_mod (mask : UInt32) (th : Nat) :
+    laneInMask mask (th % SIMD) = laneInMask mask th := by
+  simp [laneInMask, laneBit, Nat.mod_mod]
+
+private theorem fwdInv_addFence_step {u : Array SyncItem} {sp : Nat} {R : Array Bool} {j : Nat}
+    {ft : FTrack} {P : Pub} {g0 th0 fl0 : Nat} {o0 : IR.Ordering} {sc0 : SyncScope}
+    (hj : u[j]? = some (.fence g0 th0 o0 sc0 fl0)) (hI : FwdInv u sp R j ft P) :
+    FwdInv u sp R (j + 1) (if inR R j && isRel o0 && flagsCover fl0 sp then ft.addFence g0 th0 sc0 else ft) P := by
   refine ⟨?_, ?_, ?_, ?_⟩
-  · intro p g th o sc hp hRp hup hrel
+  · intro p g th o sc fl hp hRp hup hrel hfl
     by_cases heq : p = j
     · subst heq
       rw [hj] at hup; cases hup
-      rw [ite_eq_left (by simp [hRp, hrel])]
-      exact ⟨hs_insert_self _ _, hs_insert_self _ _, hs_insert_self _ _⟩
-    · have h0 := hI.th p g th o sc (by omega) hRp hup hrel
+      rw [ite_eq_left (by simp [hRp, hrel, hfl])]
+      refine ⟨hs_insert_self _ _, hs_insert_self _ _, ?_⟩
+      simpa [FTrack.addFence, laneInMask_mod] using
+        hmOr32_self (m := ft.sgSeen) (k := (g0, th0 / SIMD, sc0)) (laneInMask_self th0)
+    · have h0 := hI.th p g th o sc fl (by omega) hRp hup hrel hfl
       split
-      · exact ⟨hs_insert_mono h0.1, hs_insert_mono h0.2.1, hs_insert_mono h0.2.2⟩
+      · exact ⟨hs_insert_mono h0.1, hs_insert_mono h0.2.1, hmOr32_mono h0.2.2⟩
       · exact h0
-  · intro p c g th o sc hpc hcj hRp hup hrel hcb
+  · intro p c g th o sc fl flb hpc hcj hRp hup hrel hfl hcb
     by_cases hceq : c = j
     · subst hceq; rw [hj] at hcb; cases hcb
-    · have h0 := hI.bar p c g th o sc hpc (by omega) hRp hup hrel hcb
+    · have h0 := hI.bar p c g th o sc fl flb hpc (by omega) hRp hup hrel hfl hcb
       split <;> exact h0
-  · intro p c g th o sc hpc hcj hRp hup hrel hcsg
+  · intro p c g th o sc fl fls mask lk hpc hcj hRp hup hrel hfl hcsg hmi hmk
     by_cases hceq : c = j
     · subst hceq; rw [hj] at hcsg; cases hcsg
-    · have h0 := hI.sg p c g th o sc hpc (by omega) hRp hup hrel hcsg
+    · have h0 := hI.sg p c g th o sc fl fls mask lk hpc (by omega) hRp hup hrel hfl hcsg hmi hmk
       split <;> exact h0
   · intro p w x sw gw tw hw hRp hwr hrel hwt
     by_cases hweq : w = j
-    · subst hweq; obtain ⟨_, _, _, hwu, _⟩ := hwr; rw [hj] at hwu; cases hwu
+    · subst hweq; obtain ⟨_, _, _, _, hwu, _⟩ := hwr; rw [hj] at hwu; cases hwu
     · exact hI.pub p w x sw gw tw (by omega) hRp hwr hrel hwt
 
-private theorem fwdInv_bar_step {u : Array SyncItem} {R : Array Bool} {j : Nat}
-    {ft : FTrack} {P : Pub} {g0 : Nat}
-    (hj : u[j]? = some (.bar g0)) (hI : FwdInv u R j ft P) :
-    FwdInv u R (j + 1) (ft.onBar g0) P := by
+private theorem fwdInv_bar_step {u : Array SyncItem} {sp : Nat} {R : Array Bool} {j : Nat}
+    {ft : FTrack} {P : Pub} {g0 fl0 : Nat}
+    (hj : u[j]? = some (.bar g0 fl0)) (hI : FwdInv u sp R j ft P) :
+    FwdInv u sp R (j + 1) (ft.onBar g0) P := by
   refine ⟨?_, ?_, ?_, ?_⟩
-  · intro p g th o sc hp hRp hup hrel
+  · intro p g th o sc fl hp hRp hup hrel hfl
     by_cases heq : p = j
     · subst heq; rw [hj] at hup; cases hup
-    · exact hI.th p g th o sc (by omega) hRp hup hrel
-  · intro p c g th o sc hpc hcj hRp hup hrel hcb
+    · exact hI.th p g th o sc fl (by omega) hRp hup hrel hfl
+  · intro p c g th o sc fl flb hpc hcj hRp hup hrel hfl hcb
     by_cases hceq : c = j
     · subst hceq
       rw [hj] at hcb; cases hcb
-      exact ft_onBar_hit (hI.th p g0 th o sc hpc hRp hup hrel).2.1
-    · exact ft_onBar_mono (hI.bar p c g th o sc hpc (by omega) hRp hup hrel hcb)
-  · intro p c g th o sc hpc hcj hRp hup hrel hcsg
+      exact ft_onBar_hit (hI.th p g0 th o sc fl hpc hRp hup hrel hfl).2.1
+    · exact ft_onBar_mono (hI.bar p c g th o sc fl flb hpc (by omega) hRp hup hrel hfl hcb)
+  · intro p c g th o sc fl fls mask lk hpc hcj hRp hup hrel hfl hcsg hmi hmk
     by_cases hceq : c = j
     · subst hceq; rw [hj] at hcsg; cases hcsg
-    · exact hI.sg p c g th o sc hpc (by omega) hRp hup hrel hcsg
+    · exact hI.sg p c g th o sc fl fls mask lk hpc (by omega) hRp hup hrel hfl hcsg hmi hmk
   · intro p w x sw gw tw hw hRp hwr hrel hwt
     by_cases hweq : w = j
-    · subst hweq; obtain ⟨_, _, _, hwu, _⟩ := hwr; rw [hj] at hwu; cases hwu
+    · subst hweq; obtain ⟨_, _, _, _, hwu, _⟩ := hwr; rw [hj] at hwu; cases hwu
     · exact hI.pub p w x sw gw tw (by omega) hRp hwr hrel hwt
 
-private theorem fwdInv_sgBar_step {u : Array SyncItem} {R : Array Bool} {j : Nat}
-    {ft : FTrack} {P : Pub} {g0 sg0 : Nat}
-    (hj : u[j]? = some (.sgBar g0 sg0)) (hI : FwdInv u R j ft P) :
-    FwdInv u R (j + 1) (ft.onSgBar g0 sg0) P := by
+private theorem fwdInv_sgBar_step {u : Array SyncItem} {sp : Nat} {R : Array Bool} {j : Nat}
+    {ft : FTrack} {P : Pub} {g0 sg0 fl0 : Nat} {imb0 : Bool} {mask0 : UInt32}
+    (hj : u[j]? = some (.sgBar g0 sg0 fl0 imb0 mask0)) (hI : FwdInv u sp R j ft P) :
+    FwdInv u sp R (j + 1) (ft.onSgBar g0 sg0 imb0 mask0) P := by
   refine ⟨?_, ?_, ?_, ?_⟩
-  · intro p g th o sc hp hRp hup hrel
+  · intro p g th o sc fl hp hRp hup hrel hfl
     by_cases heq : p = j
     · subst heq; rw [hj] at hup; cases hup
-    · exact hI.th p g th o sc (by omega) hRp hup hrel
-  · intro p c g th o sc hpc hcj hRp hup hrel hcb
+    · rw [ft_onSgBar_th, ft_onSgBar_tgSeen, ft_onSgBar_sgSeen]
+      exact hI.th p g th o sc fl (by omega) hRp hup hrel hfl
+  · intro p c g th o sc fl flb hpc hcj hRp hup hrel hfl hcb
     by_cases hceq : c = j
     · subst hceq; rw [hj] at hcb; cases hcb
-    · exact hI.bar p c g th o sc hpc (by omega) hRp hup hrel hcb
-  · intro p c g th o sc hpc hcj hRp hup hrel hcsg
+    · rw [ft_onSgBar_tgBar]
+      exact hI.bar p c g th o sc fl flb hpc (by omega) hRp hup hrel hfl hcb
+  · intro p c g th o sc fl fls mask lk hpc hcj hRp hup hrel hfl hcsg hmi hmk
     by_cases hceq : c = j
     · subst hceq
       rw [hj] at hcsg; cases hcsg
-      exact ft_onSgBar_hit (hI.th p g0 th o sc hpc hRp hup hrel).2.2
-    · exact ft_onSgBar_mono (hI.sg p c g th o sc hpc (by omega) hRp hup hrel hcsg)
+      exact ft_onSgBar_hit (hI.th p g0 th o sc fl hpc hRp hup hrel hfl).2.2 hmi hmk
+    · exact ft_onSgBar_mono (hI.sg p c g th o sc fl fls mask lk hpc (by omega) hRp hup hrel hfl hcsg hmi hmk)
   · intro p w x sw gw tw hw hRp hwr hrel hwt
     by_cases hweq : w = j
-    · subst hweq; obtain ⟨_, _, _, hwu, _⟩ := hwr; rw [hj] at hwu; cases hwu
+    · subst hweq; obtain ⟨_, _, _, _, hwu, _⟩ := hwr; rw [hj] at hwu; cases hwu
     · exact hI.pub p w x sw gw tw (by omega) hRp hwr hrel hwt
 
-private theorem fwdInv_ft_has {u : Array SyncItem} {R : Array Bool} {j : Nat}
-    {ft : FTrack} {P : Pub} {a : Acc} {o : IR.Ordering} {s0 : SyncScope}
-    (hj : u[j]? = some (.acc a o s0)) (hI : FwdInv u R j ft P)
+private theorem fwdInv_ft_has {u : Array SyncItem} {sp : Nat} {R : Array Bool} {j : Nat}
+    {ft : FTrack} {P : Pub} {a : Acc} {o : IR.Ordering} {s0 : SyncScope} {rmw : Bool}
+    (hj : u[j]? = some (.acc a o s0 rmw)) (hI : FwdInv u sp R j ft P)
     {p : Nat} {sw : SyncScope} (hRp : inR R p = true)
-    (hint : IntraOrd u p j) (g th : Nat) (o' : IR.Ordering)
-    (hfp : u[p]? = some (.fence g th o' sw)) (hro : isRel o' = true) :
+    (hint : ExecIntraOrd u p j) (g th fl : Nat) (o' : IR.Ordering)
+    (hfp : u[p]? = some (.fence g th o' sw fl)) (hro : isRel o' = true)
+    (hfl : flagsCover fl sp = true) :
     ft.has a.tg a.th sw = true := by
   unfold FTrack.has
   simp only [Bool.or_eq_true]
@@ -910,42 +1370,42 @@ private theorem fwdInv_ft_has {u : Array SyncItem} {R : Array Bool} {j : Nat}
     have heq : (g, th) = (a.tg, a.th) := hpq.trans hjq.symm
     obtain ⟨h1, h2⟩ := Prod.mk.inj heq
     rw [← h1, ← h2]
-    exact Or.inl (Or.inl (hI.th p g th o' sw hpj hRp hfp hro).1)
-  · obtain ⟨c, x, y, hpc, hcj, hpx, hjy, hxy, hcb⟩ := hbo
+    exact Or.inl (Or.inl (hI.th p g th o' sw fl hpj hRp hfp hro hfl).1)
+  · obtain ⟨c, x, y, flb, hpc, hcj, hpx, hjy, hxy, hcb⟩ := hbo
     rw [hfp] at hpx; cases hpx
     rw [hj] at hjy; cases hjy
     simp only [SyncItem.tg] at hxy hcb
     rw [← hxy]
-    exact Or.inl (Or.inr (hI.bar p c g th o' sw hpc hcj hRp hfp hro hcb))
-  · obtain ⟨c, g', sg', hpc, hcj, hps, hjs, hcsg⟩ := hsg
+    exact Or.inl (Or.inr (hI.bar p c g th o' sw fl flb hpc hcj hRp hfp hro hfl hcb))
+  · obtain ⟨c, g', sg', fls, mask, li, lk, hpc, hcj, hps, hjs, hcsg, hmi, hmk⟩ := hsg
     rw [hfp] at hps; rw [hj] at hjs
-    simp only [Option.bind_some, SyncItem.simd?, Option.some.injEq, Prod.mk.injEq] at hps hjs
-    obtain ⟨rfl, rfl⟩ := hps
-    obtain ⟨hg, hsg'⟩ := hjs
-    rw [hg, hsg']
-    exact Or.inr (hI.sg p c g th o' sw hpc hcj hRp hfp hro hcsg)
+    simp only [Option.bind_some, SyncItem.simdLane?, Option.some.injEq, Prod.mk.injEq] at hps hjs
+    obtain ⟨rfl, rfl, rfl⟩ := hps
+    obtain ⟨hg, hsg', hlk⟩ := hjs
+    rw [hg, hsg', ← laneInMask_mod, hlk]
+    exact Or.inr (hI.sg p c g th o' sw fl fls mask lk hpc hcj hRp hfp hro hfl hcsg hmi hmk)
 
-private theorem collectPubGo_sound {u : Array SyncItem} {R : Array Bool} (j : Nat)
+private theorem collectPubGo_sound {u : Array SyncItem} {sp : Nat} {R : Array Bool} (j : Nat)
     (ft : FTrack) (P Pout : Pub)
-    (h : collectPubGo u R j ft P = some Pout)
-    (hI : FwdInv u R j ft P) :
-    ∀ p w x sw gw tw, inR R p = true → Writes u w x → Release u p w sw →
+    (h : collectPubGo u sp R j ft P = some Pout)
+    (hI : FwdInv u sp R j ft P) :
+    ∀ p w x sw gw tw, inR R p = true → Writes u w x → Release u sp p w sw →
       (u[w]?.bind SyncItem.thread?) = some (gw, tw) → PubHas Pout sw gw x := by
   unfold collectPubGo at h
   split at h
   · rename_i hj
     have hget : u[j]? = some u[j] := Array.getElem?_eq_getElem hj
     cases hu : u[j] with
-    | fence g th o sc =>
+    | fence g th o sc fl =>
       rw [hu] at h hget
       exact collectPubGo_sound (j + 1) _ _ Pout h (fwdInv_addFence_step hget hI)
-    | bar g =>
+    | bar g fl =>
       rw [hu] at h hget
       exact collectPubGo_sound (j + 1) _ _ Pout h (fwdInv_bar_step hget hI)
-    | sgBar g sg =>
+    | sgBar g sg fl imb mask =>
       rw [hu] at h hget
       exact collectPubGo_sound (j + 1) _ _ Pout h (fwdInv_sgBar_step hget hI)
-    | acc a o s0 =>
+    | acc a o s0 rmw =>
       rw [hu] at h hget
       dsimp only at h
       by_cases haw : a.atomic && a.write
@@ -968,36 +1428,36 @@ private theorem collectPubGo_sound {u : Array SyncItem} {R : Array Bool} (j : Na
             intro sw gw x hp; dsimp only [P2]; split
             · exact pubHas_addRange_mono 0 a.size hp
             · exact hp
-          have hI' : FwdInv u R (j + 1) ft P2 := by
+          have hI' : FwdInv u sp R (j + 1) ft P2 := by
             refine ⟨?_, ?_, ?_, ?_⟩
-            · intro p g th o' sc hp hRp hup hrel
+            · intro p g th o' sc fl hp hRp hup hrel hfl
               by_cases heq : p = j
               · subst heq; rw [hget] at hup; cases hup
-              · exact hI.th p g th o' sc (by omega) hRp hup hrel
-            · intro p c g th o' sc hpc hcj hRp hup hrel hcb
+              · exact hI.th p g th o' sc fl (by omega) hRp hup hrel hfl
+            · intro p c g th o' sc fl flb hpc hcj hRp hup hrel hfl hcb
               by_cases hceq : c = j
               · subst hceq; rw [hget] at hcb; cases hcb
-              · exact hI.bar p c g th o' sc hpc (by omega) hRp hup hrel hcb
-            · intro p c g th o' sc hpc hcj hRp hup hrel hcsg
+              · exact hI.bar p c g th o' sc fl flb hpc (by omega) hRp hup hrel hfl hcb
+            · intro p c g th o' sc fl fls mask lk hpc hcj hRp hup hrel hfl hcsg hmi hmk
               by_cases hceq : c = j
               · subst hceq; rw [hget] at hcsg; cases hcsg
-              · exact hI.sg p c g th o' sc hpc (by omega) hRp hup hrel hcsg
+              · exact hI.sg p c g th o' sc fl fls mask lk hpc (by omega) hRp hup hrel hfl hcsg hmi hmk
             · intro p w x sw gw tw hw hRp hwr hrel hwt
               by_cases hweq : w = j
               · subst hweq
-                obtain ⟨a', o', s0', hwu, _, hcov⟩ := hwr
+                obtain ⟨a', o', s0', rmw', hwu, _, hcov⟩ := hwr
                 rw [hget] at hwu; cases hwu
                 rw [hget] at hwt; simp only [Option.bind_some, SyncItem.thread?, Option.some.injEq,
                   Prod.mk.injEq] at hwt
                 obtain ⟨rfl, rfl⟩ := hwt
                 have hhas : has sw = true := by
-                  obtain ⟨a2, o2, s2, hwu2, _, hcase⟩ := hrel
+                  obtain ⟨a2, o2, s2, rmw2, hwu2, _, hcase⟩ := hrel
                   rw [hget] at hwu2; cases hwu2
                   dsimp only [has]
                   simp only [Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq]
-                  rcases hcase with ⟨rfl, hro, rfl⟩ | ⟨hint, g', th', o', hfp, hro⟩
+                  rcases hcase with ⟨rfl, hro, rfl⟩ | ⟨hint, g', th', o', fl', hfp, hro, hfl⟩
                   · exact Or.inl ⟨⟨hRp, hro⟩, rfl⟩
-                  · exact Or.inr (fwdInv_ft_has hget hI hRp hint g' th' o' hfp hro)
+                  · exact Or.inr (fwdInv_ft_has hget hI hRp hint g' th' fl' o' hfp hro hfl)
                 obtain ⟨d, hd, hdx⟩ := acc_covers_add hcov
                 rw [← hdx]
                 have hmem : ∀ (Q : Pub), PubHas (Q.addRange sw a.tg a.loc 0 a.size) sw a.tg (a.loc.add d) := by
@@ -1014,25 +1474,25 @@ private theorem collectPubGo_sound {u : Array SyncItem} {R : Array Bool} (j : Na
                   (hI.pub p w x sw gw tw (by omega) hRp hwr hrel hwt))
           exact collectPubGo_sound (j + 1) ft P2 Pout h hI'
       · simp only [haw, Bool.false_eq_true, ↓reduceIte] at h
-        have hI' : FwdInv u R (j + 1) ft P := by
+        have hI' : FwdInv u sp R (j + 1) ft P := by
           refine ⟨?_, ?_, ?_, ?_⟩
-          · intro p g th o' sc hp hRp hup hrel
+          · intro p g th o' sc fl hp hRp hup hrel hfl
             by_cases heq : p = j
             · subst heq; rw [hget] at hup; cases hup
-            · exact hI.th p g th o' sc (by omega) hRp hup hrel
-          · intro p c g th o' sc hpc hcj hRp hup hrel hcb
+            · exact hI.th p g th o' sc fl (by omega) hRp hup hrel hfl
+          · intro p c g th o' sc fl flb hpc hcj hRp hup hrel hfl hcb
             by_cases hceq : c = j
             · subst hceq; rw [hget] at hcb; cases hcb
-            · exact hI.bar p c g th o' sc hpc (by omega) hRp hup hrel hcb
-          · intro p c g th o' sc hpc hcj hRp hup hrel hcsg
+            · exact hI.bar p c g th o' sc fl flb hpc (by omega) hRp hup hrel hfl hcb
+          · intro p c g th o' sc fl fls mask lk hpc hcj hRp hup hrel hfl hcsg hmi hmk
             by_cases hceq : c = j
             · subst hceq; rw [hget] at hcsg; cases hcsg
-            · exact hI.sg p c g th o' sc hpc (by omega) hRp hup hrel hcsg
+            · exact hI.sg p c g th o' sc fl fls mask lk hpc (by omega) hRp hup hrel hfl hcsg hmi hmk
           · intro p w x sw gw tw hw hRp hwr hrel hwt
             by_cases hweq : w = j
             · subst hweq
-              obtain ⟨a', o', s0', hwu, hwrite, _⟩ := hwr
-              obtain ⟨a2, o2, s2, hwu2, hat, _⟩ := hrel
+              obtain ⟨a', o', s0', rmw', hwu, hwrite, _⟩ := hwr
+              obtain ⟨a2, o2, s2, rmw2, hwu2, hat, _⟩ := hrel
               rw [hget] at hwu hwu2; cases hwu; cases hwu2
               simp [hat, hwrite] at haw
             · exact hI.pub p w x sw gw tw (by omega) hRp hwr hrel hwt
@@ -1041,28 +1501,36 @@ private theorem collectPubGo_sound {u : Array SyncItem} {R : Array Bool} (j : Na
     cases h
     intro p w x sw gw tw hRp hwr hrel hwt
     have hw : w < u.size := by
-      obtain ⟨_, _, _, hwu, _⟩ := hwr
+      obtain ⟨_, _, _, _, hwu, _⟩ := hwr
       exact (Array.getElem?_eq_some_iff.mp hwu).1
     exact hI.pub p w x sw gw tw (by omega) hRp hwr hrel hwt
 termination_by u.size - j
 
-/-- Dual backward invariant of `checkAcqGo` at index `j`: `ft` captures every acquire fence `q ∉ R`
-with `q ≥ j` (and barriers/sgBars before them with `c ≥ j`). -/
-private structure BwdInv (u : Array SyncItem) (R : Array Bool) (j : Nat) (ft : FTrack) : Prop where
-  th : ∀ q g th o sc, j ≤ q → inR R q = false → u[q]? = some (.fence g th o sc) → isAcq o = true →
+/-- Dual backward invariant of `checkAcqGo` at index `j`: `ft` captures every space-covering
+acquire fence `q ∉ R` with `q ≥ j` (and execution barriers / participating SIMD-group barriers
+before them with `c ≥ j`). -/
+private structure BwdInv (u : Array SyncItem) (sp : Nat) (R : Array Bool) (j : Nat)
+    (ft : FTrack) : Prop where
+  th : ∀ q g th o sc fl, j ≤ q → inR R q = false → u[q]? = some (.fence g th o sc fl) →
+    isAcq o = true → flagsCover fl sp = true →
     ft.th.contains (g, th, sc) = true ∧ ft.tgSeen.contains (g, sc) = true ∧
-    ft.sgSeen.contains (g, th / SIMD, sc) = true
-  bar : ∀ c q g th o sc, j ≤ c → c < q → inR R q = false → u[q]? = some (.fence g th o sc) →
-    isAcq o = true → u[c]? = some (.bar g) → ft.tgBar.contains (g, sc) = true
-  sg : ∀ c q g th o sc, j ≤ c → c < q → inR R q = false → u[q]? = some (.fence g th o sc) →
-    isAcq o = true → u[c]? = some (.sgBar g (th / SIMD)) → ft.sgBar.contains (g, th / SIMD, sc) = true
+    laneInMask (ft.sgSeen.getD (g, th / SIMD, sc) 0) (th % SIMD) = true
+  bar : ∀ c q g th o sc fl flb, j ≤ c → c < q → inR R q = false →
+    u[q]? = some (.fence g th o sc fl) → isAcq o = true → flagsCover fl sp = true →
+    u[c]? = some (.bar g flb) → ft.tgBar.contains (g, sc) = true
+  sg : ∀ c q g th o sc fl fls mask li, j ≤ c → c < q → inR R q = false →
+    u[q]? = some (.fence g th o sc fl) → isAcq o = true → flagsCover fl sp = true →
+    u[c]? = some (.sgBar g (th / SIMD) fls true mask) →
+    laneInMask mask (th % SIMD) = true → laneInMask mask li = true →
+    laneInMask (ft.sgBar.getD (g, th / SIMD, sc) 0) li = true
 
-private theorem bwdInv_ft_has {u : Array SyncItem} {R : Array Bool} {j : Nat}
-    {ft : FTrack} {b : Acc} {o : IR.Ordering} {s0 : SyncScope}
-    (hj : u[j]? = some (.acc b o s0)) (hI : BwdInv u R (j + 1) ft)
+private theorem bwdInv_ft_has {u : Array SyncItem} {sp : Nat} {R : Array Bool} {j : Nat}
+    {ft : FTrack} {b : Acc} {o : IR.Ordering} {s0 : SyncScope} {rmw : Bool}
+    (hj : u[j]? = some (.acc b o s0 rmw)) (hI : BwdInv u sp R (j + 1) ft)
     {q : Nat} {sr : SyncScope} (hRq : inR R q = false)
-    (hint : IntraOrd u j q) (g th : Nat) (o' : IR.Ordering)
-    (hfq : u[q]? = some (.fence g th o' sr)) (hao : isAcq o' = true) :
+    (hint : ExecIntraOrd u j q) (g th fl : Nat) (o' : IR.Ordering)
+    (hfq : u[q]? = some (.fence g th o' sr fl)) (hao : isAcq o' = true)
+    (hfl : flagsCover fl sp = true) :
     ft.has b.tg b.th sr = true := by
   unfold FTrack.has
   simp only [Bool.or_eq_true]
@@ -1073,26 +1541,26 @@ private theorem bwdInv_ft_has {u : Array SyncItem} {R : Array Bool} {j : Nat}
     have heq : (b.tg, b.th) = (g, th) := hjp.trans hqp.symm
     obtain ⟨h1, h2⟩ := Prod.mk.inj heq
     rw [h1, h2]
-    exact Or.inl (Or.inl (hI.th q g th o' sr (by omega) hRq hfq hao).1)
-  · obtain ⟨c, x, y, hjc, hcq, hjx, hqy, hxy, hcb⟩ := hbo
+    exact Or.inl (Or.inl (hI.th q g th o' sr fl (by omega) hRq hfq hao hfl).1)
+  · obtain ⟨c, x, y, flb, hjc, hcq, hjx, hqy, hxy, hcb⟩ := hbo
     rw [hj] at hjx; cases hjx
     rw [hfq] at hqy; cases hqy
     simp only [SyncItem.tg] at hxy hcb
     rw [hxy] at hcb ⊢
-    exact Or.inl (Or.inr (hI.bar c q g th o' sr (by omega) hcq hRq hfq hao hcb))
-  · obtain ⟨c, g', sg', hjc, hcq, hjs, hqs, hcsg⟩ := hsg
+    exact Or.inl (Or.inr (hI.bar c q g th o' sr fl flb (by omega) hcq hRq hfq hao hfl hcb))
+  · obtain ⟨c, g', sg', fls, mask, li, lk, hjc, hcq, hjs, hqs, hcsg, hmi, hmk⟩ := hsg
     rw [hj] at hjs; rw [hfq] at hqs
-    simp only [Option.bind_some, SyncItem.simd?, Option.some.injEq, Prod.mk.injEq] at hjs hqs
-    obtain ⟨rfl, rfl⟩ := hqs
-    obtain ⟨hg, hsg'⟩ := hjs
-    rw [hg, hsg']
-    exact Or.inr (hI.sg c q g th o' sr (by omega) hcq hRq hfq hao hcsg)
+    simp only [Option.bind_some, SyncItem.simdLane?, Option.some.injEq, Prod.mk.injEq] at hjs hqs
+    obtain ⟨rfl, rfl, rfl⟩ := hqs
+    obtain ⟨hg, hsg', hli⟩ := hjs
+    rw [hg, hsg', ← laneInMask_mod, hli]
+    exact Or.inr (hI.sg c q g th o' sr fl fls mask li (by omega) hcq hRq hfq hao hfl hcsg hmk hmi)
 
-private theorem checkAcqGo_sound {u : Array SyncItem} {R : Array Bool} {P : Pub}
+private theorem checkAcqGo_sound {u : Array SyncItem} {sp : Nat} {R : Array Bool} {P : Pub}
     (ft : FTrack) (n : Nat) (hn : n ≤ u.size)
-    (h : checkAcqGo u R P ft n = true)
-    (hI : BwdInv u R n ft) :
-    ∀ r q x sr gr tr, r < n → inR R q = false → Reads u r x → Acquire u r q sr →
+    (h : checkAcqGo u sp R P ft n = true)
+    (hI : BwdInv u sp R n ft) :
+    ∀ r q x sr gr tr, r < n → inR R q = false → Reads u r x → Acquire u sp r q sr →
       (u[r]?.bind SyncItem.thread?) = some (gr, tr) → P.hit sr gr x = false := by
   induction n generalizing ft with
   | zero => intro r _ _ _ _ _ hr; omega
@@ -1102,92 +1570,96 @@ private theorem checkAcqGo_sound {u : Array SyncItem} {R : Array Bool} {P : Pub}
     unfold checkAcqGo at h
     rw [dite_eq_left hj] at h
     cases hu : u[j] with
-    | fence g0 th0 o0 sc0 =>
+    | fence g0 th0 o0 sc0 fl0 =>
       rw [hu] at h hget
-      have hI' : BwdInv u R j (if !inR R j && isAcq o0 then ft.addFence g0 th0 sc0 else ft) := by
+      have hI' : BwdInv u sp R j (if !inR R j && isAcq o0 && flagsCover fl0 sp then ft.addFence g0 th0 sc0 else ft) := by
         refine ⟨?_, ?_, ?_⟩
-        · intro q g th o sc hq hRq huq hacq
+        · intro q g th o sc fl hq hRq huq hacq hfl
           by_cases heq : q = j
           · subst heq; rw [hget] at huq; cases huq
-            rw [ite_eq_left (by simp [hRq, hacq])]
-            exact ⟨hs_insert_self _ _, hs_insert_self _ _, hs_insert_self _ _⟩
-          · have h0 := hI.th q g th o sc (by omega) hRq huq hacq
+            rw [ite_eq_left (by simp [hRq, hacq, hfl])]
+            refine ⟨hs_insert_self _ _, hs_insert_self _ _, ?_⟩
+            simpa [FTrack.addFence, laneInMask_mod] using
+              hmOr32_self (m := ft.sgSeen) (k := (g0, th0 / SIMD, sc0)) (laneInMask_self th0)
+          · have h0 := hI.th q g th o sc fl (by omega) hRq huq hacq hfl
             split
-            · exact ⟨hs_insert_mono h0.1, hs_insert_mono h0.2.1, hs_insert_mono h0.2.2⟩
+            · exact ⟨hs_insert_mono h0.1, hs_insert_mono h0.2.1, hmOr32_mono h0.2.2⟩
             · exact h0
-        · intro c q g th o sc hcj hcq hRq huq hacq hcb
+        · intro c q g th o sc fl flb hcj hcq hRq huq hacq hfl hcb
           by_cases hceq : c = j
           · subst hceq; rw [hget] at hcb; cases hcb
-          · have h0 := hI.bar c q g th o sc (by omega) hcq hRq huq hacq hcb
+          · have h0 := hI.bar c q g th o sc fl flb (by omega) hcq hRq huq hacq hfl hcb
             split <;> exact h0
-        · intro c q g th o sc hcj hcq hRq huq hacq hcsg
+        · intro c q g th o sc fl fls mask li hcj hcq hRq huq hacq hfl hcsg hmk hmi
           by_cases hceq : c = j
           · subst hceq; rw [hget] at hcsg; cases hcsg
-          · have h0 := hI.sg c q g th o sc (by omega) hcq hRq huq hacq hcsg
+          · have h0 := hI.sg c q g th o sc fl fls mask li (by omega) hcq hRq huq hacq hfl hcsg hmk hmi
             split <;> exact h0
       intro r q x sr gr tr hr hRq hrd hacq hrt
       by_cases hreq : r = j
-      · subst hreq; obtain ⟨_, _, _, hru, _⟩ := hrd; rw [hget] at hru; cases hru
+      · subst hreq; obtain ⟨_, _, _, _, hru, _⟩ := hrd; rw [hget] at hru; cases hru
       · exact ih _ (by omega) h hI' r q x sr gr tr (by omega) hRq hrd hacq hrt
-    | bar g0 =>
+    | bar g0 fl0 =>
       rw [hu] at h hget
-      have hI' : BwdInv u R j (ft.onBar g0) := by
+      have hI' : BwdInv u sp R j (ft.onBar g0) := by
         refine ⟨?_, ?_, ?_⟩
-        · intro q g th o sc hq hRq huq hacq
+        · intro q g th o sc fl hq hRq huq hacq hfl
           by_cases heq : q = j
           · subst heq; rw [hget] at huq; cases huq
-          · exact hI.th q g th o sc (by omega) hRq huq hacq
-        · intro c q g th o sc hcj hcq hRq huq hacq hcb
+          · exact hI.th q g th o sc fl (by omega) hRq huq hacq hfl
+        · intro c q g th o sc fl flb hcj hcq hRq huq hacq hfl hcb
           by_cases hceq : c = j
           · subst hceq; rw [hget] at hcb; cases hcb
-            exact ft_onBar_hit (hI.th q g0 th o sc (by omega) hRq huq hacq).2.1
-          · exact ft_onBar_mono (hI.bar c q g th o sc (by omega) hcq hRq huq hacq hcb)
-        · intro c q g th o sc hcj hcq hRq huq hacq hcsg
+            exact ft_onBar_hit (hI.th q g0 th o sc fl (by omega) hRq huq hacq hfl).2.1
+          · exact ft_onBar_mono (hI.bar c q g th o sc fl flb (by omega) hcq hRq huq hacq hfl hcb)
+        · intro c q g th o sc fl fls mask li hcj hcq hRq huq hacq hfl hcsg hmk hmi
           by_cases hceq : c = j
           · subst hceq; rw [hget] at hcsg; cases hcsg
-          · exact hI.sg c q g th o sc (by omega) hcq hRq huq hacq hcsg
+          · exact hI.sg c q g th o sc fl fls mask li (by omega) hcq hRq huq hacq hfl hcsg hmk hmi
       intro r q x sr gr tr hr hRq hrd hacq hrt
       by_cases hreq : r = j
-      · subst hreq; obtain ⟨_, _, _, hru, _⟩ := hrd; rw [hget] at hru; cases hru
+      · subst hreq; obtain ⟨_, _, _, _, hru, _⟩ := hrd; rw [hget] at hru; cases hru
       · exact ih _ (by omega) h hI' r q x sr gr tr (by omega) hRq hrd hacq hrt
-    | sgBar g0 sg0 =>
+    | sgBar g0 sg0 fl0 imb0 mask0 =>
       rw [hu] at h hget
-      have hI' : BwdInv u R j (ft.onSgBar g0 sg0) := by
+      have hI' : BwdInv u sp R j (ft.onSgBar g0 sg0 imb0 mask0) := by
         refine ⟨?_, ?_, ?_⟩
-        · intro q g th o sc hq hRq huq hacq
+        · intro q g th o sc fl hq hRq huq hacq hfl
           by_cases heq : q = j
           · subst heq; rw [hget] at huq; cases huq
-          · exact hI.th q g th o sc (by omega) hRq huq hacq
-        · intro c q g th o sc hcj hcq hRq huq hacq hcb
+          · rw [ft_onSgBar_th, ft_onSgBar_tgSeen, ft_onSgBar_sgSeen]
+            exact hI.th q g th o sc fl (by omega) hRq huq hacq hfl
+        · intro c q g th o sc fl flb hcj hcq hRq huq hacq hfl hcb
           by_cases hceq : c = j
           · subst hceq; rw [hget] at hcb; cases hcb
-          · exact hI.bar c q g th o sc (by omega) hcq hRq huq hacq hcb
-        · intro c q g th o sc hcj hcq hRq huq hacq hcsg
+          · rw [ft_onSgBar_tgBar]
+            exact hI.bar c q g th o sc fl flb (by omega) hcq hRq huq hacq hfl hcb
+        · intro c q g th o sc fl fls mask li hcj hcq hRq huq hacq hfl hcsg hmk hmi
           by_cases hceq : c = j
           · subst hceq; rw [hget] at hcsg; cases hcsg
-            exact ft_onSgBar_hit (hI.th q g0 th o sc (by omega) hRq huq hacq).2.2
-          · exact ft_onSgBar_mono (hI.sg c q g th o sc (by omega) hcq hRq huq hacq hcsg)
+            exact ft_onSgBar_hit (hI.th q g0 th o sc fl (by omega) hRq huq hacq hfl).2.2 hmk hmi
+          · exact ft_onSgBar_mono (hI.sg c q g th o sc fl fls mask li (by omega) hcq hRq huq hacq hfl hcsg hmk hmi)
       intro r q x sr gr tr hr hRq hrd hacq hrt
       by_cases hreq : r = j
-      · subst hreq; obtain ⟨_, _, _, hru, _⟩ := hrd; rw [hget] at hru; cases hru
+      · subst hreq; obtain ⟨_, _, _, _, hru, _⟩ := hrd; rw [hget] at hru; cases hru
       · exact ih _ (by omega) h hI' r q x sr gr tr (by omega) hRq hrd hacq hrt
-    | acc b o s0 =>
+    | acc b o s0 rmw =>
       rw [hu] at h hget
       dsimp only at h
-      have hI' : BwdInv u R j ft := by
+      have hI' : BwdInv u sp R j ft := by
         refine ⟨?_, ?_, ?_⟩
-        · intro q g th o' sc hq hRq huq hacq
+        · intro q g th o' sc fl hq hRq huq hacq hfl
           by_cases heq : q = j
           · subst heq; rw [hget] at huq; cases huq
-          · exact hI.th q g th o' sc (by omega) hRq huq hacq
-        · intro c q g th o' sc hcj hcq hRq huq hacq hcb
+          · exact hI.th q g th o' sc fl (by omega) hRq huq hacq hfl
+        · intro c q g th o' sc fl flb hcj hcq hRq huq hacq hfl hcb
           by_cases hceq : c = j
           · subst hceq; rw [hget] at hcb; cases hcb
-          · exact hI.bar c q g th o' sc (by omega) hcq hRq huq hacq hcb
-        · intro c q g th o' sc hcj hcq hRq huq hacq hcsg
+          · exact hI.bar c q g th o' sc fl flb (by omega) hcq hRq huq hacq hfl hcb
+        · intro c q g th o' sc fl fls mask li hcj hcq hRq huq hacq hfl hcsg hmk hmi
           by_cases hceq : c = j
           · subst hceq; rw [hget] at hcsg; cases hcsg
-          · exact hI.sg c q g th o' sc (by omega) hcq hRq huq hacq hcsg
+          · exact hI.sg c q g th o' sc fl fls mask li (by omega) hcq hRq huq hacq hfl hcsg hmk hmi
       by_cases hat : b.atomic
       · simp only [hat, ↓reduceIte] at h
         let has (sr : SyncScope) : Bool :=
@@ -1204,19 +1676,19 @@ private theorem checkAcqGo_sound {u : Array SyncItem} {R : Array Bool} {P : Pub}
         intro r q x sr gr tr hr hRq hrd hacq hrt
         by_cases hreq : r = j
         · subst hreq
-          obtain ⟨b', o', s0', hru, _, hcov⟩ := hrd
+          obtain ⟨b', o', s0', rmw', hru, _, hcov⟩ := hrd
           rw [hget] at hru; cases hru
           rw [hget] at hrt; simp only [Option.bind_some, SyncItem.thread?, Option.some.injEq,
             Prod.mk.injEq] at hrt
           obtain ⟨rfl, rfl⟩ := hrt
           have hhas : has sr = true := by
-            obtain ⟨b2, o2, s2, hru2, _, hcase⟩ := hacq
+            obtain ⟨b2, o2, s2, rmw2, hru2, _, hcase⟩ := hacq
             rw [hget] at hru2; cases hru2
             dsimp only [has]
             simp only [Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq]
-            rcases hcase with ⟨rfl, hao, rfl⟩ | ⟨hint, g', th', o', hfq, hao⟩
+            rcases hcase with ⟨rfl, hao, rfl⟩ | ⟨hint, g', th', o', fl', hfq, hao, hfl⟩
             · exact Or.inl ⟨⟨by simp [hRq], hao⟩, rfl⟩
-            · exact Or.inr (bwdInv_ft_has hget hI hRq hint g' th' o' hfq hao)
+            · exact Or.inr (bwdInv_ft_has hget hI hRq hint g' th' fl' o' hfq hao hfl)
           obtain ⟨d, hd, hdx⟩ := acc_covers_add hcov
           cases hph : P.hit sr b.tg x
           · rfl
@@ -1233,39 +1705,56 @@ private theorem checkAcqGo_sound {u : Array SyncItem} {R : Array Bool} {P : Pub}
         intro r q x sr gr tr hr hRq hrd hacq hrt
         by_cases hreq : r = j
         · subst hreq
-          obtain ⟨b2, o2, s2, hru2, hat2, _⟩ := hacq
+          obtain ⟨b2, o2, s2, rmw2, hru2, hat2, _⟩ := hacq
           rw [hget] at hru2; cases hru2
           exact absurd hat2 hat
         · exact ih ft (by omega) h hI' r q x sr gr tr (by omega) hRq hrd hacq hrt
 
-theorem checkOverSwB_sound {u : Array SyncItem} {R : Array Bool} (h : checkOverSwB u R = true) :
-    ∀ p q, inR R p = true → OverSw u p q → inR R q = true := by
+theorem checkOverSwB_sound {u : Array SyncItem} {sp : Nat} {R : Array Bool}
+    (h : checkOverSwB u sp R = true) :
+    ∀ p q, inR R p = true → OverSw u sp p q → inR R q = true := by
   unfold checkOverSwB at h
-  cases hc : collectPubGo u R 0 {} {} with
+  cases hc : collectPubGo u sp R 0 {} {} with
   | none => rw [hc] at h; cases h
-  | some P =>
+  | some P0 =>
     rw [hc] at h
-    have hPub := collectPubGo_sound 0 {} {} P hc ⟨
-      fun _ _ _ _ _ h0 => absurd h0 (Nat.not_lt_zero _),
-      fun _ _ _ _ _ _ _ h0 => absurd h0 (Nat.not_lt_zero _),
-      fun _ _ _ _ _ _ _ h0 => absurd h0 (Nat.not_lt_zero _),
+    dsimp only at h
+    simp only [Bool.and_eq_true] at h
+    obtain ⟨hrmwCl, hacqB⟩ := h
+    let P := propRmwPub u P0
+    have hPub0 := collectPubGo_sound 0 {} {} P0 hc ⟨
+      fun _ _ _ _ _ _ h0 => absurd h0 (Nat.not_lt_zero _),
+      fun _ _ _ _ _ _ _ _ _ h0 => absurd h0 (Nat.not_lt_zero _),
+      fun _ _ _ _ _ _ _ _ _ _ _ h0 => absurd h0 (Nat.not_lt_zero _),
       fun _ _ _ _ _ _ h0 => absurd h0 (Nat.not_lt_zero _)⟩
-    have hBwd : BwdInv u R u.size {} := by
+    have hRmw := checkRmwClosedB_sound hrmwCl
+    have hPubSeq : ∀ p w x sw gw tw, inR R p = true → OverReleaseSeq u sp p w x sw →
+        (u[w]?.bind SyncItem.thread?) = some (gw, tw) → PubHas P sw gw x := by
+      intro p w x sw gw tw hRp hseq hwt
+      induction hseq generalizing gw tw with
+      | head hwr hrel =>
+        exact pubHas_propRmwPub_mono (hPub0 _ _ _ _ _ _ hRp hwr hrel hwt)
+      | rmw _ hrmwAt h1 h2 hi1 hi2 ih =>
+        have hp1 := ih _ _ h1
+        have hhit := pubHit_of_pubHas hp1 hi1 hi2
+        rw [h2] at hwt; cases hwt
+        exact hRmw _ _ _ _ _ hrmwAt h2 hhit
+    have hBwd : BwdInv u sp R u.size {} := by
       refine ⟨?_, ?_, ?_⟩
-      · intro q _ _ _ _ hq _ huq _
+      · intro q _ _ _ _ _ hq _ huq _ _
         have := (Array.getElem?_eq_some_iff.mp huq).1; omega
-      · intro c q _ _ _ _ hcj hcq _ huq _ _
+      · intro c q _ _ _ _ _ _ hcj hcq _ huq _ _ _
         have := (Array.getElem?_eq_some_iff.mp huq).1; omega
-      · intro c q _ _ _ _ hcj hcq _ huq _ _
+      · intro c q _ _ _ _ _ _ _ _ hcj hcq _ huq _ _ _ _ _
         have := (Array.getElem?_eq_some_iff.mp huq).1; omega
-    have hAcq := checkAcqGo_sound {} u.size (Nat.le_refl _) h hBwd
+    have hAcq := checkAcqGo_sound {} u.size (Nat.le_refl _) hacqB hBwd
     intro p q hRp hsw
     cases hRq : inR R q
-    · obtain ⟨w, r, x, sw, sr, gw, tw, gr, tr, hwr, hrd, hrel, hacq, hwt, hrt, hisw, hisr⟩ := hsw
-      have hp := hPub p w x sw gw tw hRp hwr hrel hwt
+    · obtain ⟨w, r, x, sw, sr, gw, tw, gr, tr, hrd, hseq, hacq, hwt, hrt, hisw, hisr⟩ := hsw
+      have hp := hPubSeq p w x sw gw tw hRp hseq hwt
       have hhit := pubHit_of_pubHas hp hisw hisr
       have hrlt : r < u.size := by
-        obtain ⟨_, _, _, hru, _⟩ := hrd
+        obtain ⟨_, _, _, _, hru, _⟩ := hrd
         exact (Array.getElem?_eq_some_iff.mp hru).1
       have hno := hAcq r q x sr gr tr hrlt hRq hrd hacq hrt
       rw [hhit] at hno; cases hno
@@ -1273,14 +1762,15 @@ theorem checkOverSwB_sound {u : Array SyncItem} {R : Array Bool} (h : checkOverS
 
 /-! ### Combined cut checker -/
 
-/-- Certified check that `R` separates `i` from `k` in `OverHb u`:
-`i ∈ R`, `k ∉ R`, and `R` is closed under `Po`, `BarOrd`, `SgBarOrd`, and `OverSw`. -/
-def checkCutB (u : Array SyncItem) (R : Array Bool) (i k : Nat) : Bool :=
-  inR R i && !inR R k && checkPoB u R && checkBarB u R && checkSgBarB u R && checkOverSwB u R
+/-- Certified check that `R` separates `i` from `k` in `OverHb u sp`:
+`i ∈ R`, `k ∉ R`, and `R` is closed under `Po`, `BarOrd sp`, `SgBarOrd sp`, and `OverSw sp`. -/
+def checkCutB (u : Array SyncItem) (sp : Nat) (R : Array Bool) (i k : Nat) : Bool :=
+  inR R i && !inR R k && checkPoB u R && checkBarB u sp R && checkSgBarB u sp R &&
+    checkOverSwB u sp R
 
-/-- **Certified cut soundness**: if `checkCutB u R i k = true`, then `¬ OverHb u i k`. -/
-theorem checkCutB_sound {u : Array SyncItem} {R : Array Bool} {i k : Nat}
-    (h : checkCutB u R i k = true) : ¬ OverHb u i k := by
+/-- **Certified cut soundness**: if `checkCutB u sp R i k = true`, then `¬ OverHb u sp i k`. -/
+theorem checkCutB_sound {u : Array SyncItem} {sp : Nat} {R : Array Bool} {i k : Nat}
+    (h : checkCutB u sp R i k = true) : ¬ OverHb u sp i k := by
   unfold checkCutB at h
   simp only [Bool.and_eq_true, Bool.not_eq_true'] at h
   obtain ⟨⟨⟨⟨⟨hi, hk⟩, hpo⟩, hbar⟩, hsg⟩, hsw⟩ := h
@@ -1289,28 +1779,31 @@ theorem checkCutB_sound {u : Array SyncItem} {R : Array Bool} {i k : Nat}
 
 /-! ## Untrusted reachability search (`reachOverHb`) -/
 
-/-- One forward propagation pass of `OverHb u` on `R`:
-1. Propagate `Po`, `BarOrd`, `SgBarOrd` and collect published releases `P`.
-2. Propagate `OverSw` from `P` to acquired atomic reads and acquire fences (`IntraOrd`). -/
-private def propStep (u : Array SyncItem) (R : Array Bool) : Array Bool × Bool := Id.run do
+/-- One forward propagation pass of `OverHb u sp` on `R`:
+1. Propagate `Po`, `BarOrd sp`, `SgBarOrd sp` and collect published releases `P`.
+2. Close `P` under atomic RMW release sequences (`propRmwPub`).
+3. Propagate `OverSw sp` from `P` to acquired atomic reads and acquire fences (`ExecIntraOrd`). -/
+private def propStep (u : Array SyncItem) (sp : Nat) (R : Array Bool) : Array Bool × Bool := Id.run do
   let n := u.size
   let mut R := R
   let mut changed := false
   let mut seenTh : Std.HashSet (Nat × Nat) := {}
   let mut seenTg : Std.HashSet Nat := {}
   let mut barTg : Std.HashSet Nat := {}
-  let mut seenSg : Std.HashSet (Nat × Nat) := {}
-  let mut barSg : Std.HashSet (Nat × Nat) := {}
+  let mut seenSg : Std.HashMap (Nat × Nat) UInt32 := {}
+  let mut barSg : Std.HashMap (Nat × Nat) UInt32 := {}
   let mut ft : FTrack := {}
   let mut P : Pub := {}
-  -- Pass 1: propagate IntraOrd and collect published releases
+  -- Pass 1: propagate IntraOrd and collect directly published releases
   for h : j in [0:n] do
     let x := u[j]
     let mut rj := inR R j
     if !rj then
       let hitPo := match x.thread? with | some p => seenTh.contains p | none => false
       let hitBar := barTg.contains x.tg
-      let hitSg := match x.simd? with | some p => barSg.contains p | none => false
+      let hitSg := match x.simdLane? with
+        | some (g, sg, l) => laneInMask (barSg.getD (g, sg) 0) l
+        | none => false
       if hitPo || hitBar || hitSg then
         rj := true
         R := R.setIfInBounds j true
@@ -1318,32 +1811,35 @@ private def propStep (u : Array SyncItem) (R : Array Bool) : Array Bool × Bool 
     if rj then
       if let some p := x.thread? then seenTh := seenTh.insert p
       seenTg := seenTg.insert x.tg
-      if let some p := x.simd? then seenSg := seenSg.insert p
+      if let some (g, sg, l) := x.simdLane? then seenSg := hmOr32 seenSg (g, sg) (laneBit l)
     match x with
-    | .bar g =>
-      if seenTg.contains g then barTg := barTg.insert g
+    | .bar g fl =>
+      if flagsCover fl sp && seenTg.contains g then barTg := barTg.insert g
       ft := ft.onBar g
-    | .sgBar g sg =>
-      if seenSg.contains (g, sg) then barSg := barSg.insert (g, sg)
-      ft := ft.onSgBar g sg
-    | .fence g th o sc =>
-      if rj && isRel o then ft := ft.addFence g th sc
-    | .acc a o s0 =>
+    | .sgBar g sg fl imb mask =>
+      if imb && flagsCover fl sp && ((seenSg.getD (g, sg) 0 &&& mask) != 0) then
+        barSg := hmOr32 barSg (g, sg) mask
+      ft := ft.onSgBar g sg imb mask
+    | .fence g th o sc fl =>
+      if rj && isRel o && flagsCover fl sp then ft := ft.addFence g th sc
+    | .acc a o s0 _ =>
       if a.atomic && a.write && a.size ≤ maxAtomicBytes then
         for sc in [SyncScope.threadgroup, .device] do
           if (rj && isRel o && s0 == sc) || ft.has a.tg a.th sc then
             P := P.addRange sc a.tg a.loc 0 a.size
+  -- Close P under atomic RMW release sequences
+  P := propRmwPub u P
   -- Pass 2: propagate OverSw from P to acquired atomic reads and subsequent acquire fences
   let mut aft : FTrack := {}
   for h : j in [0:n] do
     match u[j] with
-    | .bar g => aft := aft.onBar g
-    | .sgBar g sg => aft := aft.onSgBar g sg
-    | .fence g th o sc =>
-      if isAcq o && !inR R j && aft.has g th sc then
+    | .bar g _ => aft := aft.onBar g
+    | .sgBar g sg _ imb mask => aft := aft.onSgBar g sg imb mask
+    | .fence g th o sc fl =>
+      if isAcq o && flagsCover fl sp && !inR R j && aft.has g th sc then
         R := R.setIfInBounds j true
         changed := true
-    | .acc b o s0 =>
+    | .acc b o s0 _ =>
       if b.atomic && b.size ≤ maxAtomicBytes then
         for sr in [SyncScope.threadgroup, .device] do
           if P.hitRange sr b.tg b.loc 0 b.size then
@@ -1353,16 +1849,17 @@ private def propStep (u : Array SyncItem) (R : Array Bool) : Array Bool × Bool 
             aft := aft.addFence b.tg b.th sr
   return (R, changed)
 
-private def reachLoop (u : Array SyncItem) : Nat → Array Bool → Array Bool
+private def reachLoop (u : Array SyncItem) (sp : Nat) : Nat → Array Bool → Array Bool
   | 0, R => R
   | fuel + 1, R =>
-    let (R', changed) := propStep u R
-    if changed then reachLoop u fuel R' else R'
+    let (R', changed) := propStep u sp R
+    if changed then reachLoop u sp fuel R' else R'
 
-/-- Compute the forward closure of `{src}` under `OverHb u` (untrusted; verified by `checkCutB`). -/
-def reachOverHb (u : Array SyncItem) (src : Nat) (maxIter : Nat := 64) : Array Bool :=
+/-- Compute the forward closure of `{src}` under `OverHb u sp` (untrusted; verified by `checkCutB`). -/
+def reachOverHb (u : Array SyncItem) (src : Nat) (maxIter : Nat := 64) (sp : Nat := 1) :
+    Array Bool :=
   let R0 := (Array.replicate u.size false).setIfInBounds src true
-  reachLoop u maxIter R0
+  reachLoop u sp maxIter R0
 
 /-! ## 64-bit batched multi-source propagation (`reachOverHbBatch`) -/
 
@@ -1383,8 +1880,8 @@ private structure FTrackMask where
   th : Std.HashMap (Nat × Nat × SyncScope) UInt64 := {}
   tgSeen : Std.HashMap (Nat × SyncScope) UInt64 := {}
   tgBar : Std.HashMap (Nat × SyncScope) UInt64 := {}
-  sgSeen : Std.HashMap (Nat × Nat × SyncScope) UInt64 := {}
-  sgBar : Std.HashMap (Nat × Nat × SyncScope) UInt64 := {}
+  sgSeen : Std.HashMap (Nat × Nat × Nat × SyncScope) UInt64 := {}
+  sgBar : Std.HashMap (Nat × Nat × Nat × SyncScope) UInt64 := {}
 
 private def FTrackMask.addFence (ft : FTrackMask) (g j : Nat) (sc : SyncScope) (m : UInt64) :
     FTrackMask :=
@@ -1393,7 +1890,7 @@ private def FTrackMask.addFence (ft : FTrackMask) (g j : Nat) (sc : SyncScope) (
     { ft with
       th := hmOr ft.th (g, j, sc) m
       tgSeen := hmOr ft.tgSeen (g, sc) m
-      sgSeen := hmOr ft.sgSeen (g, j / SIMD, sc) m }
+      sgSeen := hmOr ft.sgSeen (g, j / SIMD, j % SIMD, sc) m }
 
 private def FTrackMask.onBar (ft : FTrackMask) (g : Nat) : FTrackMask :=
   let b := hmOr ft.tgBar (g, .thread) (ft.tgSeen.getD (g, .thread) 0)
@@ -1401,14 +1898,25 @@ private def FTrackMask.onBar (ft : FTrackMask) (g : Nat) : FTrackMask :=
   let b := hmOr b (g, .device) (ft.tgSeen.getD (g, .device) 0)
   { ft with tgBar := b }
 
-private def FTrackMask.onSgBar (ft : FTrackMask) (g sg : Nat) : FTrackMask :=
-  let b := hmOr ft.sgBar (g, sg, .thread) (ft.sgSeen.getD (g, sg, .thread) 0)
-  let b := hmOr b (g, sg, .threadgroup) (ft.sgSeen.getD (g, sg, .threadgroup) 0)
-  let b := hmOr b (g, sg, .device) (ft.sgSeen.getD (g, sg, .device) 0)
-  { ft with sgBar := b }
+private def FTrackMask.onSgBar (ft : FTrackMask) (g sg : Nat) (isMemBar : Bool) (mask : UInt32) :
+    FTrackMask :=
+  if !isMemBar || mask == 0 then ft
+  else Id.run do
+    let mut b := ft.sgBar
+    for sc in [SyncScope.thread, .threadgroup, .device] do
+      let mut uMask : UInt64 := 0
+      for l in [0:SIMD] do
+        if laneInMask mask l then
+          uMask := uMask ||| ft.sgSeen.getD (g, sg, l, sc) 0
+      if uMask != 0 then
+        for l in [0:SIMD] do
+          if laneInMask mask l then
+            b := hmOr b (g, sg, l, sc) uMask
+    return { ft with sgBar := b }
 
 private def FTrackMask.mask (ft : FTrackMask) (g j : Nat) (sc : SyncScope) : UInt64 :=
-  ft.th.getD (g, j, sc) 0 ||| ft.tgBar.getD (g, sc) 0 ||| ft.sgBar.getD (g, j / SIMD, sc) 0
+  ft.th.getD (g, j, sc) 0 ||| ft.tgBar.getD (g, sc) 0 |||
+    ft.sgBar.getD (g, j / SIMD, j % SIMD, sc) 0
 
 private structure PubMask where
   dev : Std.HashMap Loc UInt64 := {}
@@ -1438,17 +1946,31 @@ private def PubMask.hitRange (P : PubMask) (sr : SyncScope) (gr : Nat) (base : L
   | 0 => 0
   | k + 1 => P.hit sr gr (base.add off) ||| P.hitRange sr gr base (off + 1) k
 
-/-- One bit-parallel forward propagation pass of `OverHb u` across up to 64 sources:
-propagates `Po`, `BarOrd`, `SgBarOrd`, and `OverSw` via 64-bit `UInt64` bitwise OR. -/
-private def propStepBatch (u : Array SyncItem) (bits : Array UInt64) : Array UInt64 × Bool := Id.run do
+private def propRmwPubMaskOnce (u : Array SyncItem) (P0 : PubMask) : PubMask := Id.run do
+  let mut P := P0
+  for x in u do
+    if let .acc a _ .device true := x then
+      if a.atomic && a.write && a.size ≤ maxAtomicBytes then
+        for d in [0:a.size] do
+          let loc := a.loc.add d
+          let hm := P.hit .device a.tg loc
+          if hm != 0 then
+            P := P.addByte .device a.tg loc hm
+  return P
+
+/-- One bit-parallel forward propagation pass of `OverHb u sp` across up to 64 sources:
+propagates `Po`, `BarOrd sp`, `SgBarOrd sp`, RMW release sequences, and `OverSw sp` via 64-bit
+`UInt64` bitwise OR. -/
+private def propStepBatch (u : Array SyncItem) (sp : Nat) (bits : Array UInt64) :
+    Array UInt64 × Bool := Id.run do
   let n := u.size
   let mut bits := bits
   let mut changed := false
   let mut seenTh : Std.HashMap (Nat × Nat) UInt64 := {}
   let mut seenTg : Std.HashMap Nat UInt64 := {}
   let mut barTg : Std.HashMap Nat UInt64 := {}
-  let mut seenSg : Std.HashMap (Nat × Nat) UInt64 := {}
-  let mut barSg : Std.HashMap (Nat × Nat) UInt64 := {}
+  let mut seenSg : Std.HashMap (Nat × Nat × Nat) UInt64 := {}
+  let mut barSg : Std.HashMap (Nat × Nat × Nat) UInt64 := {}
   let mut ft : FTrackMask := {}
   let mut P : PubMask := {}
   -- Pass 1: propagate IntraOrd and collect published releases per lane
@@ -1457,7 +1979,7 @@ private def propStepBatch (u : Array SyncItem) (bits : Array UInt64) : Array UIn
     let cur := inBits bits j
     let hitPo := match x.thread? with | some p => seenTh.getD p 0 | none => 0
     let hitBar := barTg.getD x.tg 0
-    let hitSg := match x.simd? with | some p => barSg.getD p 0 | none => 0
+    let hitSg := match x.simdLane? with | some p => barSg.getD p 0 | none => 0
     let rj := cur ||| hitPo ||| hitBar ||| hitSg
     if rj != cur then
       bits := bits.setIfInBounds j rj
@@ -1465,32 +1987,42 @@ private def propStepBatch (u : Array SyncItem) (bits : Array UInt64) : Array UIn
     if rj != 0 then
       if let some p := x.thread? then seenTh := hmOr seenTh p rj
       seenTg := hmOr seenTg x.tg rj
-      if let some p := x.simd? then seenSg := hmOr seenSg p rj
+      if let some p := x.simdLane? then seenSg := hmOr seenSg p rj
     match x with
-    | .bar g =>
-      let sg := seenTg.getD g 0
-      if sg != 0 then barTg := hmOr barTg g sg
+    | .bar g fl =>
+      if flagsCover fl sp then
+        let sg := seenTg.getD g 0
+        if sg != 0 then barTg := hmOr barTg g sg
       ft := ft.onBar g
-    | .sgBar g sg =>
-      let ss := seenSg.getD (g, sg) 0
-      if ss != 0 then barSg := hmOr barSg (g, sg) ss
-      ft := ft.onSgBar g sg
-    | .fence g th o sc =>
-      if isRel o && rj != 0 then ft := ft.addFence g th sc rj
-    | .acc a o s0 =>
+    | .sgBar g sg fl imb mask =>
+      if imb && flagsCover fl sp && mask != 0 then
+        let mut uMask : UInt64 := 0
+        for l in [0:SIMD] do
+          if laneInMask mask l then
+            uMask := uMask ||| seenSg.getD (g, sg, l) 0
+        if uMask != 0 then
+          for l in [0:SIMD] do
+            if laneInMask mask l then
+              barSg := hmOr barSg (g, sg, l) uMask
+      ft := ft.onSgBar g sg imb mask
+    | .fence g th o sc fl =>
+      if isRel o && flagsCover fl sp && rj != 0 then ft := ft.addFence g th sc rj
+    | .acc a o s0 _ =>
       if a.atomic && a.write && a.size ≤ maxAtomicBytes then
         for sc in [SyncScope.threadgroup, .device] do
           let rm := (if isRel o && s0 == sc then rj else 0) ||| ft.mask a.tg a.th sc
           if rm != 0 then
             P := P.addRange sc a.tg a.loc 0 rm a.size
+  -- Close PubMask under atomic RMW release sequences (2 passes reach fixed point)
+  P := propRmwPubMaskOnce u (propRmwPubMaskOnce u P)
   -- Pass 2: propagate OverSw from P to acquired atomic reads and subsequent acquire fences
   let mut aft : FTrackMask := {}
   for h : j in [0:n] do
     match u[j] with
-    | .bar g => aft := aft.onBar g
-    | .sgBar g sg => aft := aft.onSgBar g sg
-    | .fence g th o sc =>
-      if isAcq o then
+    | .bar g _ => aft := aft.onBar g
+    | .sgBar g sg _ imb mask => aft := aft.onSgBar g sg imb mask
+    | .fence g th o sc fl =>
+      if isAcq o && flagsCover fl sp then
         let hm := aft.mask g th sc
         if hm != 0 then
           let cur := inBits bits j
@@ -1498,7 +2030,7 @@ private def propStepBatch (u : Array SyncItem) (bits : Array UInt64) : Array UIn
           if nxt != cur then
             bits := bits.setIfInBounds j nxt
             changed := true
-    | .acc b o s0 =>
+    | .acc b o s0 _ =>
       if b.atomic && b.size ≤ maxAtomicBytes then
         for sr in [SyncScope.threadgroup, .device] do
           let hm := P.hitRange sr b.tg b.loc 0 b.size
@@ -1512,16 +2044,17 @@ private def propStepBatch (u : Array SyncItem) (bits : Array UInt64) : Array UIn
             aft := aft.addFence b.tg b.th sr hm
   return (bits, changed)
 
-private def reachBatchLoop (u : Array SyncItem) : Nat → Array UInt64 → Array UInt64
+private def reachBatchLoop (u : Array SyncItem) (sp : Nat) : Nat → Array UInt64 → Array UInt64
   | 0, bits => bits
   | fuel + 1, bits =>
-    let (bits', changed) := propStepBatch u bits
-    if changed then reachBatchLoop u fuel bits' else bits'
+    let (bits', changed) := propStepBatch u sp bits
+    if changed then reachBatchLoop u sp fuel bits' else bits'
 
-/-- Compute forward closures of up to 64 sources in parallel under `OverHb u` using 64-bit
+/-- Compute forward closures of up to 64 sources in parallel under `OverHb u sp` using 64-bit
 bitmasks (untrusted; extracted cuts are verified by `checkCutB`). Lane `l < min srcs.size 64`
 tracks reachability from `srcs[l]`. -/
-def reachOverHbBatch (u : Array SyncItem) (srcs : Array Nat) (maxIter : Nat := 64) : Array UInt64 :=
+def reachOverHbBatch (u : Array SyncItem) (srcs : Array Nat) (maxIter : Nat := 64)
+    (sp : Nat := 1) : Array UInt64 :=
   let limit := min srcs.size 64
   let bits0 := Id.run do
     let mut b := Array.replicate u.size (0 : UInt64)
@@ -1530,7 +2063,7 @@ def reachOverHbBatch (u : Array SyncItem) (srcs : Array Nat) (maxIter : Nat := 6
         let src := srcs[l]
         b := b.setIfInBounds src (inBits b src ||| bitOf l)
     return b
-  reachBatchLoop u maxIter bits0
+  reachBatchLoop u sp maxIter bits0
 
 /-- Extract bit `lane` (`< 64`) from a bit-parallel reachability array as a Boolean cut. -/
 def extractBatchCut (bits : Array UInt64) (lane : Nat) : Array Bool :=
@@ -1545,19 +2078,19 @@ def extractBatchCut (bits : Array UInt64) (lane : Nat) : Array Bool :=
 `atomicSyncExempt`, either cross-threadgroup device memory or same-threadgroup distinct SIMD groups. -/
 def racySyncB (u : Array SyncItem) (i k : Nat) (x : Loc) : Bool :=
   match u[i]?, u[k]? with
-  | some (.acc a _ sa), some (.acc b _ sb) =>
+  | some (.acc a _ sa _), some (.acc b _ sb _) =>
     decide (i < k) && a.covers x && b.covers x && (a.write || b.write) &&
       !atomicSyncExempt a b sa sb &&
       ((a.tg != b.tg && x.space == 1) || (a.tg == b.tg && a.th / SIMD != b.th / SIMD))
   | _, _ => false
 
-/-- No plain write of byte `x` by the thread of `a` follows from `j` on, up to the next barrier
-of its threadgroup (`interval`) or the end of the run (`!interval`). -/
+/-- No plain write of byte `x` by the thread of `a` follows from `j` on, up to the next
+`x.space`-covering barrier of its threadgroup (`interval`) or the end of the run (`!interval`). -/
 def lastSyncB (u : Array SyncItem) (a : Acc) (x : Loc) (interval whole : Bool) (j : Nat) : Bool :=
   if h : j < u.size then
     match u[j] with
-    | .bar g => if interval && g == a.tg then true else lastSyncB u a x interval whole (j + 1)
-    | .acc b _ _ =>
+    | .bar g fl => if interval && g == a.tg && flagsCover fl x.space then true else lastSyncB u a x interval whole (j + 1)
+    | .acc b _ _ _ =>
       if b.tg == a.tg && b.th == a.th && b.write && b.covers x then false
       else lastSyncB u a x interval whole (j + 1)
     | .fence .. | .sgBar .. => lastSyncB u a x interval whole (j + 1)
@@ -1567,34 +2100,35 @@ termination_by u.size - j
 /-- Write-write non-benign check (identical semantics to `Race.wwOK`). -/
 def wwSyncOK (u : Array SyncItem) (whole : Bool) (i k : Nat) (x : Loc) : Bool :=
   match u[i]?, u[k]? with
-  | some (.acc a _ _), some (.acc b _ _) =>
+  | some (.acc a _ _ _), some (.acc b _ _ _) =>
     if a.write && b.write && !a.atomic && !b.atomic then
       let iv := a.tg == b.tg
       lastSyncB u a x iv whole (i + 1) && lastSyncB u b x iv whole (k + 1) &&
         (match a.byteAt x, b.byteAt x with
          | some b1, some b2 => b1 != b2
          | _, _ => false) &&
-        u.all fun | .acc c _ _ => decide (c.loc.space < 4) | _ => true
+        u.all fun | .acc c _ _ _ => decide (c.loc.space < 4) | _ => true
     else true
   | _, _ => false
 
 def atClaimSync (u : Array SyncItem) (c : Claim) (i : Nat) : Bool :=
   match u[i]? with
-  | some (.acc a _ _) => c.at a
+  | some (.acc a _ _ _) => c.at a
   | _ => false
 
-/-- Verified check of candidate pair `p` with separation cuts `R1` (`i ⊀ k`) and `R2` (`k ⊀ i`). -/
+/-- Verified check of candidate pair `p` with separation cuts `R1` (`i ⊀ k`) and `R2` (`k ⊀ i`)
+under `OverHb u p.x.space`. -/
 def checkPairSyncB (u : Array SyncItem) (whole : Bool) (c : Claim) (p : Pair)
     (R1 R2 : Array Bool) : Bool :=
   racySyncB u p.i p.k p.x && wwSyncOK u whole p.i p.k p.x &&
     (p.mine == p.i || p.mine == p.k) && atClaimSync u c p.mine &&
-    checkCutB u R1 p.i p.k && checkCutB u R2 p.k p.i
+    checkCutB u p.x.space R1 p.i p.k && checkCutB u p.x.space R2 p.k p.i
 
 /-- Candidate search on `u` (untrusted; `judgeSync` verifies every candidate with `checkPairSyncB`). -/
 def searchSync (u : Array SyncItem) (c : Claim) (cap : Nat := 64) : Option (Array Pair × Bool) := Id.run do
   let mut mine : Std.HashMap Loc (Array Nat) := {}
   for h : i in [0:u.size] do
-    if let .acc a _ _ := u[i] then
+    if let .acc a _ _ _ := u[i] then
       if c.at a then
         for d in [0:min a.size 4096] do
           let x := a.loc.add d
@@ -1605,13 +2139,13 @@ def searchSync (u : Array SyncItem) (c : Claim) (cap : Nat := 64) : Option (Arra
   let mut any := false
   for h : k in [0:u.size] do
     if pref.size ≥ cap then break
-    if let .acc b _ sb := u[k] then
+    if let .acc b _ sb _ := u[k] then
       if b.loc.space ≥ 4 then continue
       for d in [0:min b.size 4096] do
         let x := b.loc.add d
         for i in mine.getD x #[] do
           if i == k then continue
-          let some (.acc a _ sa) := u[i]? | continue
+          let some (.acc a _ sa _) := u[i]? | continue
           let cross := a.tg != b.tg && x.space == 1
           let inside := a.tg == b.tg && a.th != b.th
           let conflict := (a.write || b.write) && !atomicSyncExempt a b sa sb
@@ -1629,40 +2163,41 @@ inductive SyncOutcome where
   | benign (why : String)
   | none (why : String)
 
-/-- Scan candidates `idx .. endIdx - 1` against a single batched `reachOverHbBatch` result,
-verifying any apparently unordered candidate with `checkPairSyncB` (falling back safely to
-single-source `reachOverHb` if a batched cut fails `checkPairSyncB`). -/
+/-- Scan candidates `idx .. endIdx - 1` against a single batched `reachOverHbBatch` result for
+space `sp0`, verifying any apparently unordered candidate with `checkPairSyncB` (falling back
+safely to single-source `reachOverHb` if `p.x.space ≠ sp0` or a batched cut fails `checkPairSyncB`). -/
 private def checkBatchChunk (u : Array SyncItem) (whole : Bool) (c : Claim) (cands : Array Pair)
-    (bits : Array UInt64) (idx endIdx m : Nat) : Option (Pair × Array Bool × Array Bool) :=
+    (sp0 : Nat) (bits : Array UInt64) (idx endIdx m : Nat) :
+    Option (Pair × Array Bool × Array Bool) :=
   let pos := idx + m
   if h : pos < endIdx ∧ pos < cands.size then
     let p := cands[pos]
     let l1 := 2 * m
     let l2 := 2 * m + 1
-    if hasBit (inBits bits p.k) l1 || hasBit (inBits bits p.i) l2 then
-      checkBatchChunk u whole c cands bits idx endIdx (m + 1)
+    if p.x.space == sp0 && (hasBit (inBits bits p.k) l1 || hasBit (inBits bits p.i) l2) then
+      checkBatchChunk u whole c cands sp0 bits idx endIdx (m + 1)
     else
       let R1 := extractBatchCut bits l1
       let R2 := extractBatchCut bits l2
-      if checkPairSyncB u whole c p R1 R2 then
+      if p.x.space == sp0 && checkPairSyncB u whole c p R1 R2 then
         some (p, R1, R2)
       else if racySyncB u p.i p.k p.x && wwSyncOK u whole p.i p.k p.x &&
           (p.mine == p.i || p.mine == p.k) && atClaimSync u c p.mine then
-        let R1' := reachOverHb u p.i
+        let R1' := reachOverHb u p.i 64 p.x.space
         if !inR R1' p.k then
-          let R2' := reachOverHb u p.k
+          let R2' := reachOverHb u p.k 64 p.x.space
           if !inR R2' p.i && checkPairSyncB u whole c p R1' R2' then
             some (p, R1', R2')
-          else checkBatchChunk u whole c cands bits idx endIdx (m + 1)
-        else checkBatchChunk u whole c cands bits idx endIdx (m + 1)
-      else checkBatchChunk u whole c cands bits idx endIdx (m + 1)
+          else checkBatchChunk u whole c cands sp0 bits idx endIdx (m + 1)
+        else checkBatchChunk u whole c cands sp0 bits idx endIdx (m + 1)
+      else checkBatchChunk u whole c cands sp0 bits idx endIdx (m + 1)
   else none
 termination_by endIdx - (idx + m)
 
 private theorem checkBatchChunk_ok {u : Array SyncItem} {whole : Bool} {c : Claim}
-    {cands : Array Pair} {bits : Array UInt64} {idx endIdx m : Nat} {p : Pair}
+    {cands : Array Pair} {sp0 : Nat} {bits : Array UInt64} {idx endIdx m : Nat} {p : Pair}
     {R1 R2 : Array Bool}
-    (h : checkBatchChunk u whole c cands bits idx endIdx m = some (p, R1, R2)) :
+    (h : checkBatchChunk u whole c cands sp0 bits idx endIdx m = some (p, R1, R2)) :
     checkPairSyncB u whole c p R1 R2 = true := by
   unfold checkBatchChunk at h
   dsimp only at h
@@ -1670,7 +2205,9 @@ private theorem checkBatchChunk_ok {u : Array SyncItem} {whole : Bool} {c : Clai
   · split at h
     · exact checkBatchChunk_ok h
     · split at h
-      · cases h; assumption
+      · rename_i hc
+        cases h
+        exact (Bool.and_eq_true _ _ |>.mp hc).2
       · split at h
         · split at h
           · split at h
@@ -1689,6 +2226,7 @@ private def findVerified (u : Array SyncItem) (whole : Bool) (c : Claim) (cands 
     (idx : Nat) : Option (Pair × Array Bool × Array Bool) :=
   if h : idx < cands.size then
     let endIdx := min cands.size (idx + 32)
+    let sp0 := cands[idx].x.space
     let srcs := Id.run do
       let mut s : Array Nat := Array.mkEmpty ((endIdx - idx) * 2)
       for pos in [idx:endIdx] do
@@ -1697,8 +2235,8 @@ private def findVerified (u : Array SyncItem) (whole : Bool) (c : Claim) (cands 
           s := s.push p.i
           s := s.push p.k
       return s
-    let bits := reachOverHbBatch u srcs
-    match checkBatchChunk u whole c cands bits idx endIdx 0 with
+    let bits := reachOverHbBatch u srcs 64 sp0
+    match checkBatchChunk u whole c cands sp0 bits idx endIdx 0 with
     | some res => some res
     | none => findVerified u whole c cands endIdx
   else none
@@ -1714,7 +2252,7 @@ private theorem findVerified_ok {u : Array SyncItem} {whole : Bool} {c : Claim} 
   unfold findVerified at h
   split at h
   · dsimp only at h
-    cases hc : checkBatchChunk u whole c cands
+    cases hc : checkBatchChunk u whole c cands cands[idx].x.space
         (reachOverHbBatch u (Id.run do
           let mut s : Array Nat := Array.mkEmpty ((min cands.size (idx + 32) - idx) * 2)
           for pos in [idx:min cands.size (idx + 32)] do
@@ -1722,7 +2260,7 @@ private theorem findVerified_ok {u : Array SyncItem} {whole : Bool} {c : Claim} 
               let p := cands[pos]
               s := s.push p.i
               s := s.push p.k
-          return s))
+          return s) 64 cands[idx].x.space)
         idx (min cands.size (idx + 32)) 0 with
     | some res =>
       rw [hc] at h
@@ -1754,12 +2292,13 @@ def judgeSync (u : Array SyncItem) (whole : Bool) (c : Claim) : SyncOutcome :=
         .none s!"no access of another thread conflicts with the access at line {c.line}"
 
 /-- **What a sync-judge confirmation means.** The confirmed pair passes `racySyncB`, `wwSyncOK`,
-`atClaimSync`, and neither access happens before the other in `OverHb u` (across all valid `rf`). -/
+`atClaimSync`, and neither access happens before the other in `OverHb u p.x.space` (across all
+valid `rf`). -/
 theorem judgeSync_confirmed {u : Array SyncItem} {whole : Bool} {c : Claim} {p : Pair}
     (h : judgeSync u whole c = .confirmed p) :
     racySyncB u p.i p.k p.x = true ∧ wwSyncOK u whole p.i p.k p.x = true ∧
       (p.mine = p.i ∨ p.mine = p.k) ∧ atClaimSync u c p.mine = true ∧
-      ¬ OverHb u p.i p.k ∧ ¬ OverHb u p.k p.i := by
+      ¬ OverHb u p.x.space p.i p.k ∧ ¬ OverHb u p.x.space p.k p.i := by
   unfold judgeSync at h
   split at h
   · cases h
@@ -1777,9 +2316,9 @@ theorem judgeSync_confirmed {u : Array SyncItem} {whole : Bool} {c : Claim} {p :
       · cases h
       · split at h <;> cases h
 
-/-- **All-`rf` soundness for fences and ordered atomics.** If `judgeSync` confirms a pair `p` on
-a sync-annotated trace `u`, then for **every** valid reads-from relation `rf` (`ValidRf u rf`),
-`(p.i, p.k)` is a `SyncDataRace u rf` on byte `p.x`. -/
+/-- **All-`rf` soundness for fences, ordered atomics, and release sequences.** If `judgeSync`
+confirms a pair `p` on a sync-annotated trace `u`, then for **every** valid reads-from relation
+`rf` (`ValidRf u rf`), `(p.i, p.k)` is a `SyncDataRace u rf` on byte `p.x`. -/
 theorem judgeSync_sound {u : Array SyncItem} {whole : Bool} {c : Claim} {p : Pair}
     {rf : Nat → Nat → Loc → Prop}
     (h : judgeSync u whole c = .confirmed p)
@@ -1788,10 +2327,10 @@ theorem judgeSync_sound {u : Array SyncItem} {whole : Bool} {c : Claim} {p : Pai
   obtain ⟨hracy, _, _, _, hnik, hnki⟩ := judgeSync_confirmed h
   unfold racySyncB at hracy
   split at hracy
-  · rename_i a o sc b o' sc' hi hk
+  · rename_i a o sc rmw b o' sc' rmw' hi hk
     simp only [Bool.and_eq_true, decide_eq_true_eq, Bool.or_eq_true, Bool.not_eq_true'] at hracy
     obtain ⟨⟨⟨⟨⟨_, hax⟩, hbx⟩, hw⟩, hat⟩, _⟩ := hracy
-    exact ⟨a, b, o, o', sc, sc', hi, hk, hax, hbx, hw, hat,
+    exact ⟨a, b, o, o', sc, sc', rmw, rmw', hi, hk, hax, hbx, hw, hat,
       fun hhb => hnik (syncHb_le_overHb hrf hhb),
       fun hhb => hnki (syncHb_le_overHb hrf hhb)⟩
   · simp at hracy

@@ -1444,14 +1444,14 @@ def attachScopes (its : Array Race.Item) (sev : Array Group.SyncEv) (syncTrunc :
     Array Race.Item :=
   if syncTrunc then its else
   let accs := sev.filterMap fun
-    | .acc tg th line loc size _ atomic _ _ sc => some (tg, th, line, loc, size, atomic, sc)
+    | .acc tg th line loc size _ atomic _ _ sc _ => some (tg, th, line, loc, size, atomic, sc)
     | _ => none
   Id.run do
     let mut out : Array Race.Item := Array.mkEmpty its.size
     let mut k : Nat := 0
     for it in its do
       match it with
-      | .bar g => out := out.push (.bar g)
+      | .bar g fl => out := out.push (.bar g fl)
       | .acc a =>
         match accs[k]? with
         | some (tg, th, line, loc, size, atomic, sc) =>
@@ -1464,15 +1464,35 @@ def attachScopes (its : Array Race.Item) (sev : Array Group.SyncEv) (syncTrunc :
         | none => out := out.push (.acc a)
     return out
 
+/-- Collect IR line numbers of atomic read-modify-write instructions (`atomicrmw`, `cmpxchg`,
+`air.atomic.*.{add,sub,xchg,and,or,xor,min,max,cmpxchg}` — excluding plain atomic loads/stores
+and coherent loads/stores) for release-sequence tracking (`Check/SyncRace.lean`). -/
+def rmwLinesOf (p : Eval.Prog) : Std.HashSet Nat := Id.run do
+  let mut s : Std.HashSet Nat := {}
+  for fn in p.fns do
+    for ins in fn.code do
+      let isRmw := match ins.op with
+        | .atomicrmw .. | .cmpxchg .. => true
+        | .sync (.atomic name) .. =>
+          if GroupEval.isCoherentLoad name || GroupEval.isCoherentStore name then false
+          else
+            let op := (name.splitOn ".")[3]?.getD ""
+            op != "load" && op != "store"
+        | _ => false
+      if isRmw then s := s.insert ins.line
+  return s
+
 /-- A sync-annotated trace event mapped to its canonical `MTLBuffer` bytes for `SyncRace`. -/
-def syncItemOf (al : Array Alias) : Group.SyncEv → SyncRace.SyncItem
-  | .acc tg th line loc size write atomic val ord sc =>
+def syncItemOf (al : Array Alias) (rmwLines : Std.HashSet Nat := {}) :
+    Group.SyncEv → SyncRace.SyncItem
+  | .acc tg th line loc size write atomic val ord sc isRmw =>
+    let rmw := isRmw || (atomic && write && rmwLines.contains line)
     .acc { tg, th, line, loc := aliasLoc al loc size, size, write, atomic, val, via := loc.alloc,
            scope := if atomic then sc else 2 } ord
-      (SyncRace.SyncScope.fromNat sc)
-  | .fence tg th ord sc => .fence tg th ord (SyncRace.SyncScope.fromNat sc)
-  | .bar tg => .bar tg
-  | .sgBar tg sg => .sgBar tg sg
+      (SyncRace.SyncScope.fromNat sc) rmw
+  | .fence tg th ord sc flags => .fence tg th ord (SyncRace.SyncScope.fromNat sc) flags
+  | .bar tg flags => .bar tg flags
+  | .sgBar tg sg flags isMemBar laneMask => .sgBar tg sg flags isMemBar laneMask
 
 /-- **Views share their `MTLBuffer`'s bytes.** An access in the bounds of a view is made at its
 offset in the `MTLBuffer`'s allocation: two views of one `MTLBuffer` reach the same byte for the
@@ -2273,6 +2293,10 @@ def rgo (q : Eval.Prog) (hasSpecUlp : Bool := false) : Nat → RTh P → Group.Y
         | none =>
           match GroupEval.request (M := M) ops cd rt.th e with
           | .inl y =>
+            -- Preserve `air.simdgroup.barrier` `mem_flags` operand (`args`) for `Group.fireSg`
+            let y := match e, y with
+              | .barrier true args _ _, .coll site prio c _ s k => .coll site prio c args s k
+              | _, y => y
             match atomicAccess probe e y, pastAtomic p poisonOf rt.th with
             | some f, some th =>
               if want rt.idx line f then .fault f line rt
@@ -2588,7 +2612,8 @@ def judgeTexRace {P : Type} (c : Claim) (wit texIdx : Nat) (coord : Array Nat) (
         | _, _ => false
       if (List.range evs.size).any (fun i => (List.range evs.size).any (pairOk i)) then
         .confirmed s!"thread {c.lid.toList} of threadgroup {c.tg.toList} races on texture({texIdx}) at coord {coord.toList}, mip {lod}, slice {slice} at line {c.line} without threadgroup_barrier(mem_texture)"
-      else if finished && !ths.any (fun r => r.texUnknown || r.texChose) &&
+      else if finished && !notes.any (· matches .exitBeforeBarrier ..) &&
+          !ths.any (fun r => r.texUnknown || r.texChose) &&
           !evs.any (fun a => hasWit a && evs.any (texMaybeConflict a)) then
         .refuted s!"no unsynchronized texture race on texture({texIdx}) at coord {coord.toList}, mip {lod}, slice {slice} at line {c.line}"
       else .unsupported s!"no texture race at line {c.line} in the part of the run replayed"
@@ -2722,9 +2747,7 @@ def judgeTensorUniform {P : Type} (c : Claim) (wit : Nat) (ths : Array (RTh P))
         .refuted s!"non-uniform tensor operation entry occurs at line {site}, not line {c.line}"
       else .unsupported s!"non-uniform tensor operation entry occurs at line {site}, past unknown values"
     | some (site, false) =>
-      if !ths.any (·.chose) then
-        .refuted s!"the other threads of the tensor operation's execution scope at line {site} have returned"
-      else .unsupported s!"the other threads of the tensor operation's execution scope at line {site} have returned"
+      .unsupported s!"the other threads of the tensor operation's execution scope at line {site} have returned (unverified on hardware)"
     | none =>
       if finished && !ths.any (·.chose) then
         .refuted "every tensor operation in the witness threadgroup is entered uniformly by its execution scope"
@@ -2746,7 +2769,7 @@ theorem judgeTensorUniform_confirmed {P : Type} {c : Claim} {wit : Nat} {ths : A
         subst heq
         exact ⟨hv, r, hr, htu⟩
       · split at h <;> cases h
-    · split at h <;> cases h
+    · cases h
     · split at h <;> cases h
 
 /-- Two runs that differ only in two concrete instantiations of what the claim says is undefined
@@ -2804,6 +2827,8 @@ load of bytes never written (then the memory is not `Lawful` on the run), or a b
 writes that another accesses in one barrier interval (`tableExclB`). -/
 def everyText {P M : Type} (st : Group.St (RTh P) M) (aliased : Bool) : Option String :=
   if st.syncs != 0 then some "the run has atomics, fences or spin-waits"
+  else if st.notes.any (· matches .exitBeforeBarrier ..) then
+    some "a thread returned before a threadgroup barrier"
   else if !st.notes.isEmpty then some "the scheduler noted a barrier divergence or a partial collective"
   else if st.ths.any (·.state.chose) then some "a thread computed a value the replay does not know"
   else if aliased then some "an MTLBuffer is accessed through two views"
@@ -2812,6 +2837,15 @@ def everyText {P M : Type} (st : Group.St (RTh P) M) (aliased : Bool) : Option S
   else if !Group.tableExclB st.log then
     some "a byte one thread writes is accessed by another thread in one barrier interval"
   else none
+
+/-- Is `p` an intra-threadgroup pair separated by a barrier whose `mem_flags` do not cover
+`p.x.space` (e.g. `mem_none` or `mem_threadgroup` on device memory, which M4 hardware currently
+orders; `docs/apple-gpu.md`)? Used to keep intra-TG `mem_none` / wrong-`mem_flags` barrier
+confirmations conservatively `.unsupported` while preventing unsound `.refuted`. -/
+def intraHiddenBar (t : Array Race.Item) (p : Race.Pair) : Bool :=
+  match t[p.i]?, t[p.k]? with
+  | some (.acc a), some (.acc b) => a.tg == b.tg && Race.hasAnyBarBetween t a.tg p.i p.k
+  | _, _ => false
 
 /-- Scoped race verdict on the items of the replayed run (`Race.judgeScoped`): extends `judgeRace`
 by confirming cross-threadgroup device races even when threadgroup-scoped fences or ordered atomics
@@ -2822,7 +2856,10 @@ def judgeRaceScoped (t : Array Race.Item) (orders devOrders : Nat) (rc : Race.Cl
   | some why => .unsupported s!"{why} in a replayed threadgroup"
   | none =>
     match Race.judgeScoped t orders devOrders complete rc with
-    | .confirmed p => .confirmed (raceText t orders p)
+    | .confirmed p =>
+      if intraHiddenBar t p then
+        .unsupported "separated by a threadgroup barrier whose mem_flags do not cover the accessed address space (hardware-dependent visibility; not confirmed, not refuted)"
+      else .confirmed (raceText t orders p)
     | .none why =>
       if !complete then .unsupported s!"{why} in the part of the run replayed" else
       match every () with
@@ -2848,7 +2885,9 @@ theorem judgeRaceScoped_confirmed {t : Array Race.Item} {orders devOrders : Nat}
   split at h
   · cases h
   · split at h
-    · exact ⟨rfl, _, by assumption⟩
+    · split at h
+      · cases h
+      · exact ⟨rfl, _, by assumption⟩
     · split at h
       · cases h
       · split at h <;> cases h
@@ -2864,7 +2903,7 @@ theorem judgeRaceScoped_refuted {t : Array Race.Item} {orders devOrders : Nat} {
   · cases h
   · rename_i hex
     split at h
-    · cases h
+    · split at h <;> cases h
     · rename_i why hj
       split at h
       · cases h
@@ -2909,7 +2948,10 @@ def judgeRace (t : Array Race.Item) (orders : Nat) (rc : Race.Claim) (exact : Op
   | some why => .unsupported s!"{why} in a replayed threadgroup"
   | none =>
     match Race.judge t orders complete rc with
-    | .confirmed p => .confirmed (raceText t p)
+    | .confirmed p =>
+      if intraHiddenBar t p then
+        .unsupported "separated by a threadgroup barrier whose mem_flags do not cover the accessed address space (hardware-dependent visibility; not confirmed, not refuted)"
+      else .confirmed (raceText t p)
     | .none why =>
       if !complete then .unsupported s!"{why} in the part of the run replayed" else
       match every () with
@@ -2932,7 +2974,9 @@ theorem judgeRace_confirmed {t : Array Race.Item} {orders : Nat} {rc : Race.Clai
   split at h
   · cases h
   · split at h
-    · exact ⟨rfl, _, by assumption⟩
+    · split at h
+      · cases h
+      · exact ⟨rfl, _, by assumption⟩
     · split at h
       · cases h
       · split at h <;> cases h
@@ -2950,7 +2994,7 @@ theorem judgeRace_refuted {t : Array Race.Item} {orders : Nat} {rc : Race.Claim}
   · cases h
   · rename_i hex
     split at h
-    · cases h
+    · split at h <;> cases h
     · rename_i why hj
       split at h
       · cases h
@@ -2962,11 +3006,22 @@ theorem judgeRace_refuted {t : Array Race.Item} {orders : Nat} {rc : Race.Claim}
           exact ⟨rfl, by simpa using hc, he, hj⟩
     all_goals cases h
 
+/-- Relax `mem_flags` on barriers and fences to `3` (`mem_device | mem_threadgroup`) while
+preserving `isMemBarrier` and `laneMask` on `sgBar`. Used in `judgeRaceSync` to keep M4-unobserved
+wrong-`mem_flags` races conservatively `.unsupported` (`docs/apple-gpu.md`). -/
+def relaxMemFlags (u : Array SyncRace.SyncItem) : Array SyncRace.SyncItem :=
+  u.map fun
+    | .bar tg _ => .bar tg 3
+    | .fence tg th o sc _ => .fence tg th o sc 3
+    | .sgBar tg sg _ imb mask => .sgBar tg sg 3 imb mask
+    | it => it
+
 /-- Full fence and ordered-atomic race verdict (`SyncRace.judgeSync`):
 - When `orders == 0` (no fences and only relaxed atomics), delegates to `judgeRace`.
 - When `orders > 0`, requires an exact, complete run (`allDone = true`, `!syncTrunc`) and
   decides unordered races via `SyncRace.judgeSync` (`SyncRace.judgeSync_sound`: sound across all
-  valid `rf` relations). -/
+  valid `rf` relations). Races that are only unordered due to hardware-unverified `mem_flags`
+  mismatches (ordered under `relaxMemFlags`) stay conservatively `.unsupported`. -/
 def judgeRaceSync (t : Array Race.Item) (u : Array SyncRace.SyncItem) (orders : Nat)
     (rc : Race.Claim) (exact : Option String) (complete allDone syncTrunc : Bool)
     (every : Unit → Option String) : Outcome :=
@@ -2981,14 +3036,18 @@ def judgeRaceSync (t : Array Race.Item) (u : Array SyncRace.SyncItem) (orders : 
         .unsupported "the sync trace reached its limit (cannot check fences or atomics that are not relaxed)"
       else
         match SyncRace.judgeSync u complete rc with
-        | .confirmed p => .confirmed (syncRaceText u p)
+        | .confirmed p =>
+          match SyncRace.judgeSync (relaxMemFlags u) complete rc with
+          | .confirmed _ => .confirmed (syncRaceText u p)
+          | _ =>
+            .unsupported s!"the conflicting accesses at line {rc.line} are ordered by barriers, fences or atomics if mem_flags are relaxed (hardware-unverified mem_flags mismatch)"
         | .ordered why => .unsupported why
         | .noAccess why | .benign why | .none why =>
           .unsupported s!"{why} (the run has fences or atomics that are not relaxed)"
 where
   syncRaceText (u : Array SyncRace.SyncItem) (p : Race.Pair) : String :=
     let one (i : Nat) : String := match u[i]? with
-      | some (.acc a _ _) =>
+      | some (.acc a _ _ _) =>
         s!"thread {a.th} of threadgroup {a.tg} {if a.write then "writes" else "reads"} at line {a.line}"
       | _ => "?"
     s!"{one p.i} and {one p.k}, byte {p.x.off} of allocation {p.x.alloc}, unordered by barriers, fences and ordered atomics across all valid reads-from relations"
@@ -3019,7 +3078,9 @@ theorem judgeRaceSync_confirmed {t : Array Race.Item} {u : Array SyncRace.SyncIt
         · rename_i htr
           split at h
           · rename_i p hp
-            exact ⟨rfl, .inr ⟨hne, by simpa using had, by simpa using htr, p, hp⟩⟩
+            split at h
+            · exact ⟨rfl, .inr ⟨hne, by simpa using had, by simpa using htr, p, hp⟩⟩
+            · cases h
           all_goals cases h
 
 theorem judgeRaceSync_refuted {t : Array Race.Item} {u : Array SyncRace.SyncItem}
@@ -3040,7 +3101,9 @@ theorem judgeRaceSync_refuted {t : Array Race.Item} {u : Array SyncRace.SyncItem
       · cases h
       · split at h
         · cases h
-        · split at h <;> cases h
+        · split at h
+          · split at h <;> cases h
+          all_goals cases h
 
 /-! ## Tensor extents
 
@@ -4054,10 +4117,11 @@ def stepTexBar {P M : Type} (ths : Array (Group.Yield (RTh P) M)) :
 
 def replayLoop {P M : Type} [Inhabited P] [Inhabited M] (next : RTh P → Group.Yield (RTh P) M)
     (bytes : Group.Mem M) (port : Tensor.Port (TensorSt P M)) (poisonOf : Ty → Option Val) :
-    Nat → Group.St (RTh P) M → (sch : List Group.Choice := []) →
+    Nat → Group.St (RTh P) M → (sch : List Group.Choice := []) → (maxEpoch : Option Nat := none) →
     Except (Group.Stopped (RTh P) M) (Group.St (RTh P) M × Bool)
-  | 0, st, _ => .error (.fault st.tg none 0 .budget, st)
-  | fuel + 1, st, sch =>
+  | 0, st, _, _ => .error (.fault st.tg none 0 .budget, st)
+  | fuel + 1, st, sch, maxEpoch =>
+    if maxEpoch.isSome && st.ths.any (·.state.dropped) then .ok (st, false) else
     let stepWith (st : Group.St (RTh P) M) (sch : List Group.Choice) :
         Except (Group.Stopped (RTh P) M) (Group.Move (RTh P) M) :=
       if sch.isEmpty then Group.move next bytes st []
@@ -4146,21 +4210,21 @@ def replayLoop {P M : Type} [Inhabited P] [Inhabited M] (next : RTh P → Group.
         match rt.tens with
         | some tw =>
           match runCall st j rt tw with
-          | .ok st' => replayLoop next bytes port poisonOf fuel st' sch
+          | .ok st' => replayLoop next bytes port poisonOf fuel st' sch maxEpoch
           | .error e => .error e
         | none =>
           match stepWith st sch with
           | .error e => .error e
           | .ok (.stop st' b) => .ok (st', b)
-          | .ok (.step st' sch') => replayLoop next bytes port poisonOf fuel st' sch'
+          | .ok (.step st' sch') => replayLoop next bytes port poisonOf fuel st' sch' maxEpoch
       | _ =>
         match stepWith st sch with
         | .error e => .error e
         | .ok (.stop st' b) => .ok (st', b)
-        | .ok (.step st' sch') => replayLoop next bytes port poisonOf fuel st' sch'
+        | .ok (.step st' sch') => replayLoop next bytes port poisonOf fuel st' sch' maxEpoch
     | none =>
       match Group.wake next bytes st with
-      | some st' => replayLoop next bytes port poisonOf fuel st' sch
+      | some st' => replayLoop next bytes port poisonOf fuel st' sch maxEpoch
       | none =>
       if st.ths.any (fun y => y.isColl && y.state.tens.isSome) then
         let n := st.ths.size
@@ -4180,7 +4244,7 @@ def replayLoop {P M : Type} [Inhabited P] [Inhabited M] (next : RTh P → Group.
             | some err => .error err
             | none =>
               match runGroup st js site with
-              | .ok st' => replayLoop next bytes port poisonOf fuel st' sch
+              | .ok st' => replayLoop next bytes port poisonOf fuel st' sch maxEpoch
               | .error e => .error e
         else
           let stepSgs : Except (Group.Stopped (RTh P) M) (Option (Group.St (RTh P) M)) := do
@@ -4202,21 +4266,31 @@ def replayLoop {P M : Type} [Inhabited P] [Inhabited M] (next : RTh P → Group.
             pure (if any then some st else none)
           match stepSgs with
           | .error e => .error e
-          | .ok (some st') => replayLoop next bytes port poisonOf fuel st' sch
+          | .ok (some st') => replayLoop next bytes port poisonOf fuel st' sch maxEpoch
           | .ok none =>
-            let st := if st.ths.any (·.isColl) then { st with ths := checkSimdBar st.ths }
-              else { st with ths := stepTexBar st.ths }
-            match stepWith st sch with
-            | .error e => .error e
-            | .ok (.stop st' b) => .ok (st', b)
-            | .ok (.step st' sch') => replayLoop next bytes port poisonOf fuel st' sch'
+            let hasColl := st.ths.any (·.isColl)
+            if !hasColl && !st.ths.any (·.isSpin) && !st.ths.all (·.isDone) &&
+                maxEpoch.any (st.epoch ≥ ·) then
+              .ok (st, false)
+            else
+              let st := if hasColl then { st with ths := checkSimdBar st.ths }
+                else { st with ths := stepTexBar st.ths }
+              match stepWith st sch with
+              | .error e => .error e
+              | .ok (.stop st' b) => .ok (st', b)
+              | .ok (.step st' sch') => replayLoop next bytes port poisonOf fuel st' sch' maxEpoch
       else
-        let st := if st.ths.any (·.isColl) then { st with ths := checkSimdBar st.ths }
-          else { st with ths := stepTexBar st.ths }
-        match stepWith st sch with
-        | .error e => .error e
-        | .ok (.stop st' b) => .ok (st', b)
-        | .ok (.step st' sch') => replayLoop next bytes port poisonOf fuel st' sch'
+        let hasColl := st.ths.any (·.isColl)
+        if !hasColl && !st.ths.any (·.isSpin) && !st.ths.all (·.isDone) &&
+            maxEpoch.any (st.epoch ≥ ·) then
+          .ok (st, false)
+        else
+          let st := if hasColl then { st with ths := checkSimdBar st.ths }
+            else { st with ths := stepTexBar st.ths }
+          match stepWith st sch with
+          | .error e => .error e
+          | .ok (.stop st' b) => .ok (st', b)
+          | .ok (.step st' sch') => replayLoop next bytes port poisonOf fuel st' sch' maxEpoch
 
 section
 variable {P M : Type} [Inhabited P] [Inhabited M] (mach : Machine P M) (mod : IR.Module)
@@ -4507,7 +4581,8 @@ def replay (fill : String) (d : Dispatch) (line : Json) (bytesOf : Binding → B
           | throw "the trace and the access log of the run differ"
         let its := attachScopes its st.syncTrace (st.syncTrace.size ≥ lim.traceCap)
         items := items ++ its.map (aliasItem la.alias)
-        syncItems := syncItems ++ st.syncTrace.map (syncItemOf la.alias)
+        let rmwLines := rmwLinesOf q
+        syncItems := syncItems ++ st.syncTrace.map (syncItemOf la.alias rmwLines)
         match r with
         | .ok (_, true) => m := st.mem
         | _ => break
@@ -4697,7 +4772,27 @@ def replay (fill : String) (d : Dispatch) (line : Json) (bytesOf : Binding → B
     | .error w => return un w
   let o := verdictOf r
   let dropped := match r with
-    | .ok (st, _) | .error (_, st) => st.ths.any (·.state.dropped)
+    | .ok (st, _) | .error (_, st) =>
+      if st.ths.any (·.state.dropped) then true
+      else if !(o matches .confirmed _) then false
+      else
+        -- If the witness path read shared/device memory before faulting, probe remaining threads
+        -- in the same barrier interval (`st.epoch`) to catch dropped stores from threads that had
+        -- not yet run under the default thread-index schedule.
+        let witReadShared := st.log.any fun row =>
+          row.thread == wit && (row.loc.space == 1 || row.loc.space == 3) && row.kind != .w
+        if !witReadShared then false
+        else
+          let bytes := roCheck mach.lax
+          let nx := go ops probe never (fun _ => false) { uninitUnknown := true }
+          let port := replayPort ops cd bytes poisonOf probe never (fun _ => false) la.slots
+            mach.isPrivate la.allocs { uninitUnknown := true } mach.nax mach.naxCoopVerified
+            mach.naxConvVerified
+          let st0 := { st with
+            ths := st.ths.setIfInBounds wit (.done ((st.ths[wit]?.map (·.state)).getD default))
+            cur := 0 }
+          match replayLoop nx bytes port poisonOf lim.moveCap st0 [] (some st.epoch) with
+          | .ok (st', _) | .error (_, st') => st'.ths.any (·.state.dropped)
   if !(dropped && o matches .confirmed _) then return (o, la.gen)
   -- a thread went past a store the replay drops: confirmed only by a run with every load unknown
   match (loop (unknownLoads ops poisonOf) (fun _ => true)).map verdictOf with

@@ -81,7 +81,8 @@ def render_lean(profiles: tuple[HardwareProfile, ...]) -> str:
             f"    fp32Ftz := {'true' if p.fp32_ftz else 'false'}\n"
             f"    tensorNax := {'true' if p.tensor_nax else 'false'}\n"
             f"    naxCoopTensorLayoutVerified := {'true' if p.nax_coop_tensor_layout_verified else 'false'}\n"
-            f"    naxConv2dLayoutVerified := {'true' if p.nax_conv2d_layout_verified else 'false'} }}"
+            f"    naxConv2dLayoutVerified := {'true' if p.nax_conv2d_layout_verified else 'false'}\n"
+            f"    mmaBlockWidth := {f'some {p.mma_block_width}' if p.mma_block_width is not None else 'none'} }}"
         )
     body = "[\n" + ",\n".join(entries) + "\n]" if entries else "[]"
     sources_lit = ", ".join(_lean_str(s) for s in MEASURED_SOURCES)
@@ -123,6 +124,7 @@ def render_lean(profiles: tuple[HardwareProfile, ...]) -> str:
         "  tensorNax : Bool := false\n"
         "  naxCoopTensorLayoutVerified : Bool := false\n"
         "  naxConv2dLayoutVerified : Bool := false\n"
+        "  mmaBlockWidth : Option Nat := none\n"
         "  deriving Repr, BEq\n"
         "\n"
         "def normFamily (s : String) : String :=\n"

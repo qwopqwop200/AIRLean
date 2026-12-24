@@ -1290,3 +1290,43 @@ end AxiomAudit
   AIRLean.Verdict.StopReasons.StopReason.code_injective
   AIRLean.Verdict.StopReasons.StopReason.ok_not_resourceLimit
   AIRLean.Verdict.StopReasons.CheckStatus.toString_injective
+  AIRLean.Check.SyncRace.releaseSeq_le_overReleaseSeq
+  AIRLean.ApiRules.how_ofString_aliasable
+  AIRLean.ApiRules.how_isDestroy_aliasable
+  AIRLean.ApiRules.aliasable_standalone_not_definite
+  AIRLean.ApiRules.aliasable_definite_requires_exact_overlap
+  AIRLean.ApiRules.aliasable_completed_none
+  AIRLean.Overflow.shrunkConst_rep_mod
+  AIRLean.Overflow.shrunkFits_sound_mod
+  AIRLean.Overflow.shrunkFitsU_sound_mod
+  AIRLean.Overflow.shrunkFits_zero
+  AIRLean.Overflow.shrunkFitsU_zero
+  AIRLean.Overflow.zextFits_sound_mod
+  AIRLean.Overflow.zextFits_zero
+  AIRLean.Overflow.shiftOf_sound
+  AIRLean.Overflow.accumRun_abs_le
+  AIRLean.Overflow.accumSafeSigned32B_sound
+  AIRLean.Overflow.accumExceedsSigned32B_witness
+  AIRLean.Overflow.accumSafe_disjoint_exceeds
+  AIRLean.Overflow.IntAccumSpec.ofKind_wf
+  AIRLean.Overflow.i8MulI8_extremal_achievable
+  AIRLean.Overflow.i16MulI16_extremal_achievable
+  AIRLean.Overflow.classifyAccum_safe_sound
+  AIRLean.Overflow.classifyAccum_suspect_exceeds
+  AIRLean.Overflow.definiteWrap_downgrades_on_guard
+  AIRLean.Overflow.runGuarded_findings_eq
+  AIRLean.Overflow.definiteWrap_guarded_sound
+  AIRLean.Verdict.StageD.filterMixedNan_drops_aligned_nan
+  AIRLean.Verdict.StageD.mcTolerance_rejects_spurious_inf
+  AIRLean.Verdict.StageD.mcTolerance_rejects_inf_sign_mismatch
+  AIRLean.Verdict.StageD.mcJudge_rejects_spurious_inf
+  AIRLean.FormatBounds.truncBlock_of_terms
+  AIRLean.FormatBounds.truncBlockChain_bound
+  AIRLean.FormatBounds.truncBlockDotB_sound
+  AIRLean.FormatBounds.truncBlockDotB_nonneg
+  AIRLean.Fuzz.truncBlockDotB_ge_dotB
+  AIRLean.Fuzz.truncBlockDotB_sound
+  AIRLean.Fuzz.elemLibBound_nonneg
+  AIRLean.Fuzz.elemLibBound_exp_ge_base
+  AIRLean.Fuzz.elemLibBound_gelu_ge_mag
+  AIRLean.Fuzz.elemLibBound_mono_z

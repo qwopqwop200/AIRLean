@@ -174,7 +174,7 @@ def EvKind.str : EvKind → String
 
 /-- An event of the trace: thread `thread` (`none`: the threadgroup, for a barrier) of
 threadgroup `tg` accessed `loc`, reading `read` and writing `wrote`, at program line `line`
-(a barrier's site). -/
+(a barrier's site), with `mem_flags` `flags` (default `3` for non-barrier events). -/
 structure Event where
   tg : Nat
   thread : Option Nat
@@ -183,15 +183,17 @@ structure Event where
   read : ByteArray
   wrote : ByteArray
   line : Nat
+  flags : Nat := 3
 
 /-- An item of the sync-annotated trace recorded alongside `trace`/`log` when `traceCap > 0`,
 for the fence and ordered-atomic race judge (`Check/SyncRace.lean`). -/
 inductive SyncEv where
   | acc (tg th line : Nat) (loc : Loc) (size : Nat) (write atomic : Bool) (val : ByteArray)
-      (ord : IR.Ordering) (scope : Nat)
-  | fence (tg th : Nat) (ord : IR.Ordering) (scope : Nat)
-  | bar (tg : Nat)
-  | sgBar (tg sg : Nat)
+      (ord : IR.Ordering) (scope : Nat) (isRmw : Bool := false)
+  | fence (tg th : Nat) (ord : IR.Ordering) (scope : Nat) (flags : Nat := 3)
+  | bar (tg : Nat) (flags : Nat := 3)
+  | sgBar (tg sg : Nat) (flags : Nat := 3) (isMemBarrier : Bool := true)
+      (laneMask : UInt32 := 0xFFFFFFFF)
   deriving Inhabited
 
 /-- A threadgroup being run. Thread `j` is its current request `ths[j]` (computed once, when
@@ -269,8 +271,8 @@ def St.store [Inhabited M] (st : St σ M) (l : Loc) (bs : ByteArray) : Except (F
 
 /-- Add an event to the trace, if it is on and not full. -/
 @[inline] def St.ev (st : St σ M) (j : Option Nat) (k : EvKind) (l : Loc) (rd wr : ByteArray)
-    (line : Nat) : St σ M :=
-  { st with trace := if st.trace.size < st.traceCap then st.trace.push ⟨st.tg, j, k, l, rd, wr, line⟩
+    (line : Nat) (flags : Nat := 3) : St σ M :=
+  { st with trace := if st.trace.size < st.traceCap then st.trace.push ⟨st.tg, j, k, l, rd, wr, line, flags⟩
                      else st.trace }
 
 /-- Why a run stopped, and the state it stopped in. -/
@@ -305,7 +307,7 @@ def act [Inhabited M] (st : St σ M) (j : Nat) : Except (Stopped σ M) (St σ M)
         match st.store mem l new with
         | .error (f, st) => .error (.fault tg (some j) line f, st)
         | .ok st => .ok ((((st.rowA j l n .a).sev (.acc tg j line l n true true .empty ord sc)).ev (some j) .atomic l old new line).answer next j old)
-  | .fence _ ord sc _ => .ok (({ st with syncs := st.syncs + 1 }.sev (.fence tg j ord sc)).answer next j .empty)
+  | .fence fl ord sc _ => .ok (({ st with syncs := st.syncs + 1 }.sev (.fence tg j ord sc fl)).answer next j .empty)
   | .fault f line _ => .error (.fault tg (some j) line f, st)
   | _ => .error (.badChoice tg (.run j), st)
 
@@ -334,6 +336,40 @@ def fireSlot (site : Nat) (outs : Array Out) (j : Nat) (y : Yield σ M) : Yield 
   | .coll s' _ _ _ s k => if s' = site then next (k s outs[j % SIMD]!) else y
   | _ => y
 
+/-- Extract the `mem_flags` operand of an `air.simdgroup.barrier` collective (default `3` when
+no explicit flags operand is supplied). -/
+def collFlags (args : Array Val) : Nat :=
+  match (args[0]? : Option Val) with
+  | some (.int _ b) => b.toNat
+  | _ => 3
+
+/-- 32-bit participating lane mask for `collLanes` (excludes `.done _` and non-participating lanes). -/
+def sgMask (cs : List (Nat × (Coll × Array Val))) : UInt32 :=
+  cs.foldl (fun m (j, _) => m ||| ((1 : UInt32) <<< UInt32.ofNat (j % SIMD))) 0
+
+/-- Effective `(flags, isMemBarrier, isQuad, laneMask)` of a firing SIMD-group collective:
+`isMemBarrier` is true ONLY for non-quad `air.simdgroup.barrier` (`.sync`), false for all value
+collectives (`simd_sum`, `simd_shuffle`, `simdgroup_matrix_*`, `quad_*`). -/
+def sgBarInfo (cs : List (Nat × (Coll × Array Val))) : Nat × Bool × Bool × UInt32 :=
+  let mask := sgMask cs
+  match cs with
+  | [] => (0, false, false, 0)
+  | (_, c, args) :: rest =>
+    let isMemBar := c.kind == .sync && !c.quad && rest.all fun (_, c', _) => c'.kind == .sync && !c'.quad
+    let fl := if isMemBar then rest.foldl (fun acc (_, _, a) => acc &&& collFlags a) (collFlags args) else 0
+    (fl, isMemBar, c.quad, mask)
+
+/-- Non-empty 4-lane quad masks within a 32-lane SIMD group mask. -/
+def sgQuadMasks (mask : UInt32) : List UInt32 :=
+  (List.range 8).filterMap fun q =>
+    let qm := mask &&& ((0xF : UInt32) <<< UInt32.ofNat (4 * q))
+    if qm != 0 then some qm else none
+
+/-- Push additional quad `SyncEv.sgBar` records (all quads after the first) when tracing is on. -/
+def pushQuadSync (tr : Array SyncEv) (cap tg g : Nat) (cond : Bool) (qs : List UInt32) : Array SyncEv :=
+  if !cond then tr else
+  qs.foldl (fun a m => if a.size < cap then a.push (.sgBar tg g 0 false m) else a) tr
+
 /-- Fire the collective SIMD group `g` waits at (no change if no lane of `g` waits at one). -/
 def fireSg (st : St σ M) (g : Nat) : Except (Stopped σ M) (St σ M) :=
   let lanes := sgLanes st.ths.size g
@@ -344,13 +380,22 @@ def fireSg (st : St σ M) (g : Nat) : Except (Stopped σ M) (St σ M) :=
       | .done _ => false
       | .coll s .. => s != site
       | _ => true
-    match combine (collLanes st.ths lanes site) with
+    let cs := collLanes st.ths lanes site
+    let (fl, isMemBar, isQuad, mask) := sgBarInfo cs
+    let qMasks := if isQuad then sgQuadMasks mask else []
+    let (firstEv, restSync) := match isQuad, qMasks with
+      | true, q0 :: qs =>
+        (SyncEv.sgBar st.tg g 0 false q0, pushQuadSync st.syncTrace st.traceCap st.tg g (!part) qs)
+      | true, [] => (SyncEv.sgBar st.tg g 0 false 0, st.syncTrace)
+      | false, _ => (SyncEv.sgBar st.tg g fl isMemBar mask, st.syncTrace)
+    match combine cs with
     | .error f => .error (.fault st.tg none site f, st)
     | .ok outs =>
       .ok ({ st with
         ths := lanes.foldl (fun a j => a.modify j (fireSlot next site outs j)) st.ths
         cur := 0
-        notes := if part then st.notes.push (.partialColl st.tg g site) else st.notes }.sev (.sgBar st.tg g) (!part))
+        notes := if part then st.notes.push (.partialColl st.tg g site) else st.notes
+        syncTrace := restSync }.sev firstEv (!part))
 
 /-- No thread can run and lanes wait at collectives: every SIMD group fires one, in order. -/
 def fireRound (st : St σ M) : Except (Stopped σ M) (St σ M) :=
@@ -373,6 +418,19 @@ def barSlot (y : Yield σ M) : Yield σ M :=
   | .barrier _ _ _ s => next s
   | _ => y
 
+def Yield.barFlags? {σ M : Type} : Yield σ M → Option Nat
+  | .barrier _ _ fl _ => some fl
+  | _ => none
+
+/-- Effective `mem_flags` of a firing threadgroup barrier: bitwise AND of `flags` across all
+waiting threads (default `3` if no waiting thread is found). -/
+def barFlags {σ M : Type} (ths : Array (Yield σ M)) : Nat :=
+  match ths.foldl (fun acc y => match y.barFlags? with
+    | some fl => some (match acc with | some a => a &&& fl | none => fl)
+    | none => acc) none with
+  | some fl => fl
+  | none => 3
+
 /-- No thread can run and no lane waits at a collective: the barrier fires for the threads
 waiting at one. -/
 def fireBarrier (st : St σ M) : Except (Stopped σ M) (St σ M) :=
@@ -382,6 +440,7 @@ def fireBarrier (st : St σ M) : Except (Stopped σ M) (St σ M) :=
     .error (.fault st.tg (some j) 0 (.unsupported "scheduler: a thread neither waits nor returned"), st)
   | none =>
     let t0 := (js.findSome? fun j => st.ths[j]!.barSite?).getD 0
+    let fl := barFlags st.ths
     let notes := if js.all (fun j => st.ths[j]!.barSite?.all (· == t0)) then st.notes else
       let sites := js.foldl (fun acc j => match st.ths[j]! with
         | .barrier site prio _ _ => addSite acc prio site
@@ -391,8 +450,8 @@ def fireBarrier (st : St σ M) : Except (Stopped σ M) (St σ M) :=
     let notes := if js.all (fun j => st.ths[j]!.isBar) then notes else
       notes.push (.exitBeforeBarrier st.tg st.epoch (st.ths.size - waiting) waiting)
     .ok (({ st with notes, epoch := st.epoch + 1, cur := 0,
-                    ths := js.foldl (fun a j => a.modify j (barSlot next)) st.ths }.sev (.bar st.tg)).ev
-          none .barrier default .empty .empty t0)
+                    ths := js.foldl (fun a j => a.modify j (barSlot next)) st.ths }.sev (.bar st.tg fl)).ev
+          none .barrier default .empty .empty t0 fl)
 
 /-- The first thread from `j` on that can run. -/
 def firstFrom (ths : Array (Yield σ M)) (j : Nat) : Option Nat :=

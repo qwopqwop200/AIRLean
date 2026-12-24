@@ -90,24 +90,37 @@ def CB.queued (c : CB) : Option Nat :=
   | none => c.commit
 
 /-- How a buffer or command allocator went away: freed (its dealloc), a Metal 4 command allocator
-reset (`allocator_reset`), or made purgeable. -/
+reset (`allocator_reset`), marked aliasable on a heap (`makeAliasable`), or made purgeable. -/
 inductive How where
-  | free | allocatorReset | volatile | empty | other
+  | free | allocatorReset | aliasable | volatile | empty | other
   deriving DecidableEq, Repr
 
-/-- Whether `how` immediately destroys or reclaims the underlying memory (not deferred purging). -/
+/-- Parse the recorded `how` string into `How`. -/
+def How.ofString? : String → Option How
+  | "free" => some .free
+  | "allocator_reset" => some .allocatorReset
+  | "aliasable" => some .aliasable
+  | "volatile" => some .volatile
+  | "empty" => some .empty
+  | _ => none
+
+/-- Whether `how` immediately destroys or reclaims the underlying memory on its own
+(not deferred purging or standalone `makeAliasable` without overlapping heap reuse). -/
 def How.isDestroy : How → Bool
   | .free | .allocatorReset => true
   | _ => false
 
 /-- A command buffer that used the buffer, as the release event names it: its status read at
-the release (-1: the object was gone), whether the recorder had seen it committed, and whether a
-command of it reads or writes the buffer (A-ACCESS; `apicheck.table` adds it). -/
+the release (-1: the object was gone), whether the recorder had seen it committed, whether a
+command of it reads or writes the buffer (A-ACCESS; `apicheck.table` adds it), and (for
+`how = .aliasable`) whether a distinct heap allocation with exact physical overlap
+(grounded in `AIRLean.HeapAlias.aliasOverlap_exact_sound`) occurred before completion. -/
 structure Pending where
   cb : Nat
   status : Int
   committed : Bool
   access : Bool
+  aliasOverlapExact : Bool := false
   deriving DecidableEq, Repr
 
 /-- A "release" event at position `n`. -/
@@ -202,14 +215,24 @@ inductive Tier where
   | none | suspect | definite
   deriving DecidableEq, Repr
 
+/-- Whether release `r` on pending command buffer `p` immediately destroys/reclaims or
+provably aliases the buffer's backing memory before completion:
+* `r.how.isDestroy = true` (`free`, `allocator_reset`), or
+* `r.how = .aliasable` with a proven exact overlapping heap allocation (`p.aliasOverlapExact = true`,
+  grounded in `AIRLean.HeapAlias.aliasOverlap_exact_sound`).
+Standalone `makeAliasable` (`p.aliasOverlapExact = false`) returns `false` and stays capped at
+`SUSPECT` (zero false positives). -/
+def reclaims (r : Release) (p : Pending) : Bool :=
+  r.how.isDestroy || (r.how == .aliasable && p.aliasOverlapExact)
+
 /-- The rule for one command buffer of a release (`bads := badReads t`, computed once). -/
 def uafTier (t : Trace) (bads : List (Nat × Nat)) (r : Release) (p : Pending) : Tier × Flags :=
   let ci := (t.cb p.cb).getD CB.unknown
   let f := flags t bads p.cb ci r.n
   if !(p.committed || ci.commit.isSome) || badStatus p.status then (.none, f)
-  else if !r.how.isDestroy then (.suspect, f)
-  else if !ci.unretained then (.none, f)
-  else if p.access && (commitAfter ci r.n || !(f.seen || f.sig)) then (.definite, f)
+  else if !reclaims r p then (.suspect, f)
+  else if r.how.isDestroy && !ci.unretained then (.none, f)
+  else if (t.cb p.cb).isSome && p.access && (commitAfter ci r.n || !(f.seen || f.sig)) then (.definite, f)
   else (.suspect, f)
 
 /-! ## Executions -/
@@ -253,12 +276,14 @@ structure Consistent (t : Trace) (Q : Nat → Nat) (K : List Obs) (g : Nat → N
       (∃ h ∈ t.hostSets, h.ev = w.ev ∧ w.v ≤ h.v ∧ h.n ≤ g w.cb)
   obs : ∀ o ∈ K, Explained t g o
 
-/-- **The bug.** Release `r` freed the buffer while command buffer `p.cb`, which the program
-keeps alive itself, which runs and whose work reads or writes the buffer (A-ACCESS), used it;
-and whatever the program learnt (admissible `K`), on any real queues, if the run it saw is
-possible (`g0`), so is one that runs `p.cb`'s work after the free. -/
+/-- **The bug.** Release `r` freed, reset, or provably aliased (with exact physical heap overlap
+before completion) the buffer while command buffer `p.cb`, which runs and whose work reads or
+writes the buffer (A-ACCESS) — and which has unretained references whenever `r.how.isDestroy`
+(A-RETAIN) — used it; and whatever the program learnt (admissible `K`), on any real queues, if
+the run it saw is possible (`g0`), so is one that runs `p.cb`'s work after the release. -/
 def UseAfterFree (t : Trace) (r : Release) (p : Pending) : Prop :=
-  r.how.isDestroy = true ∧ p.access = true ∧ (∃ ci, t.cb p.cb = some ci ∧ ci.unretained = true ∧
+  reclaims r p = true ∧ p.access = true ∧
+  (∃ ci, t.cb p.cb = some ci ∧ (r.how.isDestroy = true → ci.unretained = true) ∧
     (p.committed = true ∨ ci.commit.isSome = true)) ∧
   ∀ Q, Agrees t Q → ∀ K : List Obs, (∀ o ∈ K, Admissible t Q o) →
     ∀ g0, Consistent t Q K g0 → ∃ g, Consistent t Q K g ∧ r.n < g p.cb
@@ -326,8 +351,9 @@ theorem mem_badReads {t : Trace} {x m : Nat} :
 /-- The facts a DEFINITE verdict gives. -/
 theorem definite_facts {t : Trace} {r : Release} {p : Pending}
     (hd : (uafTier t (badReads t) r p).1 = .definite) :
-    ∃ ci, t.cb p.cb = some ci ∧ ci.unretained = true ∧ (p.committed = true ∨ ci.commit.isSome = true) ∧
-      badStatus p.status = false ∧ r.how.isDestroy = true ∧ p.access = true ∧
+    ∃ ci, t.cb p.cb = some ci ∧ (r.how.isDestroy = true → ci.unretained = true) ∧
+      (p.committed = true ∨ ci.commit.isSome = true) ∧
+      badStatus p.status = false ∧ reclaims r p = true ∧ p.access = true ∧
       (commitAfter ci r.n = true ∨ flags t (badReads t) p.cb ci r.n = ⟨false, false⟩) := by
   unfold uafTier at hd
   simp only at hd
@@ -344,11 +370,15 @@ theorem definite_facts {t : Trace} {r : Release} {p : Pending}
   rename_i h3
   split at hd
   · rename_i h4
-    have hu : ci.unretained = true := by simpa using h3
+    have hsome : (t.cb p.cb).isSome = true := by
+      cases hs : (t.cb p.cb).isSome <;> simp_all
     have hcb : t.cb p.cb = some ci := by
       cases h : t.cb p.cb with
-      | none => rw [h] at hci; simp [Option.getD] at hci; subst hci; simp [CB.unknown] at hu
+      | none => rw [h] at hsome; simp at hsome
       | some c' => rw [h] at hci; simp [Option.getD] at hci; rw [hci]
+    have hu : r.how.isDestroy = true → ci.unretained = true := by
+      intro hd'
+      cases hcu : ci.unretained <;> simp_all
     have ha : p.access = true := by cases hacc : p.access <;> simp_all
     refine ⟨ci, hcb, hu, ?_, ?_, by simpa using h2, ha, ?_⟩
     · cases hp : p.committed <;> cases hc : ci.commit.isSome <;> simp_all
@@ -357,6 +387,39 @@ theorem definite_facts {t : Trace} {r : Release} {p : Pending}
       · right; rw [hf]; cases f with | mk a b => cases a <;> cases b <;> simp_all
       · exact Or.inl rfl
   · cases hd
+
+theorem how_ofString_aliasable : How.ofString? "aliasable" = some .aliasable := rfl
+
+theorem how_isDestroy_aliasable : How.isDestroy .aliasable = false := rfl
+
+/-- **Zero-FP for standalone `makeAliasable`**: without a proven exact overlapping heap
+allocation (`aliasOverlapExact = false`), an `.aliasable` release never produces `DEFINITE`. -/
+theorem aliasable_standalone_not_definite {t : Trace} {bads : List (Nat × Nat)}
+    {r : Release} {p : Pending}
+    (hhow : r.how = .aliasable) (hno : p.aliasOverlapExact = false) :
+    (uafTier t bads r p).1 ≠ .definite := by
+  unfold uafTier
+  have hrec : reclaims r p = false := by simp [reclaims, hhow, How.isDestroy, hno]
+  simp only [hrec, Bool.not_false]
+  split <;> simp
+
+/-- **An `.aliasable` DEFINITE verdict requires exact heap overlap and buffer access**:
+whenever `r.how = .aliasable` yields `DEFINITE`, both `p.aliasOverlapExact = true`
+(grounded in `AIRLean.HeapAlias.aliasOverlap_exact_sound`) and `p.access = true` hold. -/
+theorem aliasable_definite_requires_exact_overlap {t : Trace} {r : Release} {p : Pending}
+    (hhow : r.how = .aliasable) (hd : (uafTier t (badReads t) r p).1 = .definite) :
+    p.aliasOverlapExact = true ∧ p.access = true := by
+  obtain ⟨_, _, _, _, _, hrec, hacc, _⟩ := definite_facts hd
+  simp [reclaims, hhow, How.isDestroy] at hrec
+  exact ⟨hrec, hacc⟩
+
+/-- **Clean after completion**: a release on an already-completed command buffer
+(`badStatus p.status = true`) produces `.none`. -/
+theorem aliasable_completed_none {t : Trace} {bads : List (Nat × Nat)}
+    {r : Release} {p : Pending} (hb : badStatus p.status = true) :
+    (uafTier t bads r p).1 = .none := by
+  unfold uafTier
+  simp [hb]
 
 /-! ## Soundness of DEFINITE -/
 

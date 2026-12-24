@@ -31,6 +31,7 @@ __all__ = [
     "UsageError",
     "check_names",
     "exit_code",
+    "incomplete_stages",
 ]
 
 
@@ -67,14 +68,36 @@ class RunStatus:
                 + [f"run not trustworthy: {r}" for r in self.untrusted])
 
 
-def exit_code(findings: Iterable[Any], status: RunStatus | None = None, fail_on: Collection[str] = FAIL_ON) -> int:
+def incomplete_stages(checks: dict[str, str] | None) -> list[str]:
+    """Return sorted `stage=status` labels for any active stage in `checks` whose status is
+    `"incomplete"` or `"not_run"` (as opposed to `"passed"`, `"failed"`, or `"not_requested"`)."""
+    if not checks:
+        return []
+    return [f"{stage}={st}" for stage, st in sorted(checks.items()) if st in ("incomplete", "not_run")]
+
+
+def exit_code(
+    findings: Iterable[Any],
+    status: RunStatus | None = None,
+    fail_on: Collection[str] = FAIL_ON,
+    *,
+    checks: dict[str, str] | None = None,
+    strict_complete: bool = False,
+) -> int:
     """Exit code of a finished run: 1, 4, 3 or 0, the first that applies. A finding the
-    suppression file marked (details.suppressed, airlean/engine/config.py) does not count."""
+    suppression file marked (details.suppressed, airlean/engine/config.py) does not count.
+
+    When `strict_complete=True` and `checks` is provided, any active stage whose status is
+    `"incomplete"` or `"not_run"` returns `UNTRUSTED` (3) so incomplete runs cannot exit 0
+    silently.
+    """
     if any(f.tier in fail_on and not (f.details or {}).get("suppressed") for f in findings):
         return FINDINGS
     if status and status.tool_failures:
         return TOOL
     if status and status.untrusted:
+        return UNTRUSTED
+    if strict_complete and incomplete_stages(checks):
         return UNTRUSTED
     return OK
 

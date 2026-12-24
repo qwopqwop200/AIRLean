@@ -3,6 +3,7 @@ import AIRLean.IR.Parse
 import AIRLean.Overflow.Analyze
 import AIRLean.Overflow.Inline
 import AIRLean.Overflow.RunNI
+import AIRLean.Overflow.AccumBounds
 import AIRLean.Overflow.Search
 import AIRLean.Verdict.Seal
 
@@ -169,6 +170,75 @@ def airBytes (j : Json) : IO (Except String ByteArray) := do
       catch e => return .error s!"cannot read {p}: {e}"
   | _, _ => return .error "no air or text"
 
+def accumSpecJson (kindLabel : String) (spec : IntAccumSpec) : Json :=
+  let v := classifyAccum spec
+  let safe := accumSafeSigned32B spec
+  let exceeds := accumExceedsSigned32B spec
+  let (vStr, tierStr, reason) := match v with
+    | .safe => ("safe", "SAFE", Json.null)
+    | .suspect r => ("suspect", "SUSPECT", Json.str r)
+    | .unknown => ("unknown", "UNKNOWN", Json.null)
+  let (wStep, wEnd) := match accumWitness spec with
+    | some (st, ev) => (jint st, jint ev)
+    | none => (Json.null, Json.null)
+  Json.mkObj [
+    ("kind", Json.str kindLabel),
+    ("init", jint spec.initVal),
+    ("trip_count", toJson spec.tripCount),
+    ("max_step", toJson spec.maxStep),
+    ("step_lo", jint spec.stepLo),
+    ("step_hi", jint spec.stepHi),
+    ("bound", toJson (accumBound spec)),
+    ("safe", Json.bool safe),
+    ("exceeds", Json.bool exceeds),
+    ("verdict", Json.str vStr),
+    ("tier", Json.str tierStr),
+    ("definite", Json.bool false),
+    ("reason", reason),
+    ("witness_step", wStep),
+    ("witness_end", wEnd)
+  ]
+
+def detectedAccumJson (d : DetectedAccum) : Json :=
+  (accumSpecJson d.kind.label d.spec)
+    |>.setObjVal! "phi" (Json.str d.phi)
+    |>.setObjVal! "line" (toJson d.line)
+
+def handleAccumCheck (j : Json) : Except String Json := do
+  let _ ← j.getObj?
+  let tripCount ← natOf "trip_count" (← j.getObjVal? "trip_count")
+  let initVal : Int ← match j.getObjVal? "init" with
+    | .error _ | .ok .null => pure 0
+    | .ok v => v.getInt?
+  let kindStr := ((j.getObjVal? "kind").toOption.bind (·.getStr?.toOption)).getD "custom"
+  let (label, spec) ← match kindStr with
+    | "i8_mul_i8" | "i8*i8->i32" =>
+      pure (AccumStepKind.i8MulI8.label, IntAccumSpec.ofKind .i8MulI8 tripCount initVal)
+    | "u8_mul_u8" | "u8*u8->i32" =>
+      pure (AccumStepKind.u8MulU8.label, IntAccumSpec.ofKind .u8MulU8 tripCount initVal)
+    | "i8_mul_u8" | "i8*u8->i32" =>
+      pure (AccumStepKind.i8MulU8.label, IntAccumSpec.ofKind .i8MulU8 tripCount initVal)
+    | "i16_mul_i16" | "i16*i16->i32" =>
+      pure (AccumStepKind.i16MulI16.label, IntAccumSpec.ofKind .i16MulI16 tripCount initVal)
+    | "i32_sum" | "i32->i32" =>
+      pure (AccumStepKind.i32Sum.label, IntAccumSpec.ofKind .i32Sum tripCount initVal)
+    | "bounded" =>
+      let m ← natOf "max_step" (← j.getObjVal? "max_step")
+      pure ((AccumStepKind.bounded m).label, IntAccumSpec.ofKind (.bounded m) tripCount initVal)
+    | "custom" =>
+      let m ← natOf "max_step" (← j.getObjVal? "max_step")
+      let lo : Int ← match j.getObjVal? "step_lo" with
+        | .error _ | .ok .null => pure (-(m : Int))
+        | .ok v => v.getInt?
+      let hi : Int ← match j.getObjVal? "step_hi" with
+        | .error _ | .ok .null => pure (m : Int)
+        | .ok v => v.getInt?
+      if !(lo ≤ hi && lo.natAbs ≤ m && hi.natAbs ≤ m) then
+        throw s!"invalid accum step range [{lo}, {hi}] for max_step {m}"
+      pure ("custom", { initVal, tripCount, maxStep := m, stepLo := lo, stepHi := hi })
+    | other => throw s!"unknown accum_check kind: {other}"
+  return accumSpecJson label spec
+
 def handleCore (j : Json) (m : Module) : Except String Json := do
   let kname ← (← j.getObjVal? "kernel").getStr?
   let recorded ← optBool j "recorded" false
@@ -183,6 +253,7 @@ def handleCore (j : Json) (m : Module) : Except String Json := do
   let fuel ← optNat j "fuel" 300000
   let l ← lowerKernel m kname ctx
   let r := verdicts l
+  let accSlices := accSliceRegs l
   let dataArr := l.data.foldl (fun (a : Array Bool) d => a.setIfInBounds d true)
     (Array.replicate l.prog.nregs false)
   let data := fun d => dataArr.getD d false
@@ -195,35 +266,48 @@ def handleCore (j : Json) (m : Module) : Except String Json := do
             | .ok i => m.insert k i
             | .error _ => m) {}
         | .error _ => {})
-  -- the best finding per access: untainted and inside the buffer first
-  let mut best : Std.HashMap Nat (Finding × Nat) := {}
+  -- the best finding per access: untainted, in-buffer, and unguarded (no DemandedBits FP) first
+  let mut best : Std.HashMap Nat (GuardedFinding × Nat) := {}
   let mut stops : Array Json := #[]
   for (w, wi) in witnesses.zipIdx do
-    let (found, stop) := run l.prog (picker l w) data fuel l.prog.init
-      (Array.replicate l.prog.nregs false) #[]
+    let (found, stop) := runGuarded l.prog (picker l w) data l.demandedGuards accSlices fuel
+      l.prog.init (Array.replicate l.prog.nregs false) #[]
     stops := stops.push (Json.mkObj [("stop", Json.str stop), ("found", Json.arr (found.map fun x =>
-      Json.mkObj [("id", toJson x.id), ("ir", jint x.ir), ("ex", jint x.ex),
-                  ("tainted", Json.bool x.tainted)]))])
-    for fnd in found do
+      Json.mkObj [("id", toJson x.finding.id), ("ir", jint x.finding.ir), ("ex", jint x.finding.ex),
+                  ("tainted", Json.bool x.finding.tainted),
+                  ("demanded_reasons", toJson x.demandedReasons)]))])
+    for gf in found do
+      let fnd := gf.finding
       let size := ((l.accs[fnd.id]?).map (·.size)).getD 1
-      let good (x : Finding) := !x.tainted && 0 ≤ x.ex && x.ex + size ≤ cap
+      let rank (x : GuardedFinding) : Nat :=
+        let inCap := !x.finding.tainted && 0 ≤ x.finding.ex && x.finding.ex + size ≤ cap
+        if inCap && x.demandedReasons.isEmpty then 2
+        else if inCap then 1
+        else 0
       match best.get? fnd.id with
-      | some (old, _) => if !good old && good fnd then best := best.insert fnd.id (fnd, wi)
-      | none => best := best.insert fnd.id (fnd, wi)
+      | some (old, _) => if rank gf > rank old then best := best.insert fnd.id (gf, wi)
+      | none => best := best.insert fnd.id (gf, wi)
   let accs := r.accs.map fun v =>
-    let wrap := match best.get? v.info.id with
-      | some (fnd, wi) => Json.mkObj [("ir", jint fnd.ir), ("ex", jint fnd.ex),
-          ("tainted", Json.bool fnd.tainted), ("run", toJson wi),
-          ("thread", Json.mkObj ((witnesses.getD wi {}).toList.map fun (k, x) => (k, jint x)))]
-      | none => Json.null
+    let (wrap, undecidedReasons, isDef) := match best.get? v.info.id with
+      | some (gf, wi) =>
+        let fnd := gf.finding
+        let wj := Json.mkObj [("ir", jint fnd.ir), ("ex", jint fnd.ex),
+            ("tainted", Json.bool fnd.tainted), ("run", toJson wi),
+            ("demanded_reasons", toJson gf.demandedReasons),
+            ("undecided", Json.bool (!gf.demandedReasons.isEmpty)),
+            ("thread", Json.mkObj ((witnesses.getD wi {}).toList.map fun (k, x) => (k, jint x)))]
+        (wj, gf.demandedReasons, recorded && definiteWrap cap v.info.size v.flags fnd gf.demandedReasons)
+      | none => (Json.null, [], false)
     Json.mkObj [("id", toJson v.info.id), ("line", toJson v.info.line),
       ("kind", Json.str v.info.kind), ("arg", toJson v.info.arg), ("size", toJson v.info.size),
       ("verdict", Json.str (if v.clean then "clean" else "maywrap")),
       ("fits64", Json.bool v.fits64), ("off", avJson v.off),
-      ("points", toJson v.points), ("flags", toJson v.flags), ("wrap", wrap),
-      ("definite", Json.bool (recorded && match best.get? v.info.id with
-        | some (fnd, _) => definiteWrap cap v.info.size v.flags fnd
-        | none => false))]
+      ("points", toJson v.points), ("flags", toJson v.flags),
+      ("undecided_reasons", toJson undecidedReasons), ("wrap", wrap),
+      ("definite", Json.bool isDef)]
+  let accumChecks : Array Json := match m.function? kname with
+    | some fn => (detectIntAccums m fn).map detectedAccumJson
+    | none => #[]
   let dump ← optBool j "dump" false
   let prog := if dump then (l.prog.blocks.zipIdx.map fun (b, bi) =>
       Json.mkObj [("ins", Json.arr ((b.ins.zip ((l.lines.getD bi #[]).zip (l.flags.getD bi #[]))).map
@@ -232,7 +316,8 @@ def handleCore (j : Json) (m : Module) : Except String Json := do
     else []
   return Json.mkObj <| [("kernel", Json.str kname), ("checked", Json.bool r.checked),
     ("iters", toJson r.iters), ("nregs", toJson l.prog.nregs),
-    ("blocks", toJson l.prog.blocks.size), ("accesses", Json.arr accs), ("runs", Json.arr stops)]
+    ("blocks", toJson l.prog.blocks.size), ("accesses", Json.arr accs),
+    ("accum_checks", Json.arr accumChecks), ("runs", Json.arr stops)]
     ++ (if dump then [("prog", Json.arr prog.toArray)] else [])
 
 def handle (j : Json) (m : Module) : Except String Json := do
@@ -341,6 +426,11 @@ def answer (last : IO.Ref (Option (ByteArray × Module))) (line : String) : IO J
   let err (e : String) := Json.mkObj [("error", Json.str e)]
   try
     let j ← IO.ofExcept (Json.parse line)
+    if let .ok ac := j.getObjVal? "accum_check" then
+      if ac != .null then
+        return match handleAccumCheck ac with
+          | .ok a => a
+          | .error e => err e
     let b ← IO.ofExcept (← airBytes j)
     let m ← match ← last.get with
       | some (b', m) => if b' == b then pure m else parse b

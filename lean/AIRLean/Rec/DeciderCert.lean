@@ -268,7 +268,7 @@ private def apiRows (j : Json) (k : String) : Except String (List Json) :=
 
 private def apiHowOf : String → AIRLean.ApiRules.How
   | "free" => .free | "allocator_reset" => .allocatorReset | "volatile" => .volatile
-  | "empty" => .empty | _ => .other
+  | "empty" => .empty | "aliasable" => .aliasable | _ => .other
 
 private def parseApiTrace (j : Json) : Except String AIRLean.ApiRules.Trace := do
   let cbs ← (← apiRows j "cbs").mapM fun r => do
@@ -276,7 +276,10 @@ private def parseApiTrace (j : Json) : Except String AIRLean.ApiRules.Trace := d
       ← optAt r 6, ← boolAt r 7⟩)
   let releases ← (← apiRows j "releases").mapM fun r => do
     let ps ← (← (← r.getArrVal? 3).getArr?).toList.mapM fun p => do
-      pure ⟨← natAt p 0, ← (← p.getArrVal? 1).getInt?, ← boolAt p 2, ← boolAt p 3⟩
+      let ov ← match p.getArrVal? 4 with
+        | .ok v => v.getBool?
+        | .error _ => pure false
+      pure ⟨← natAt p 0, ← (← p.getArrVal? 1).getInt?, ← boolAt p 2, ← boolAt p 3, ov⟩
     pure ⟨← natAt r 0, ← natAt r 1, apiHowOf (← (← r.getArrVal? 2).getStr?), ps⟩
   return { cbs, releases }
 

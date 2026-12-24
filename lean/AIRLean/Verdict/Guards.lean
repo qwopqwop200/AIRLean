@@ -401,7 +401,8 @@ def apiResidencyRule (f : Finding) : Option String :=
 def apiLifetimeRule (f : Finding) : Option String :=
   if f.kind != "use-after-free" || f.tier != DEFINITE then
     some s!"the lifetime check gives no {f.tier} {f.kind}"
-  else if !pyEq (f.d "how") (.str "free") || !isTrue (f.d "unretained") then
+  else if !((pyEq (f.d "how") (.str "free") && isTrue (f.d "unretained"))
+      || (pyEq (f.d "how") (.str "aliasable") && isTrue (f.d "alias_overlap_exact"))) then
     some "not a free under an unretained command buffer"
   else
     let status := match get? f.details "status" with | none => some (-1) | some j => strictInt j

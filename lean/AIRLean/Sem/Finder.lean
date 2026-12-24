@@ -1877,6 +1877,9 @@ def fnextAtomic (nextF go : FT → MemShs → Acc → Res) (ft : FT) (ins : PI) 
   let isCoh := match op with
     | .air name => GroupEval.isCoherentLoad name || GroupEval.isCoherentStore name
     | _ => false
+  let cohScope := match op with
+    | .air name => GroupEval.coherentScope name
+    | _ => 2
   -- the address, the value stored (the new one of a compare-exchange), the value compared,
   -- the address of the expected value (`air.atomic` compare-exchange)
   let none' : Option Opnd := none
@@ -2090,7 +2093,7 @@ def fnextAtomic (nextF go : FT → MemShs → Acc → Res) (ft : FT) (ins : PI) 
       | .atomicrmw _ o .. => (llvmOrd o, 3, 3, true)
       | .cmpxchg o .. => (llvmOrd o, 3, 3, true)
       | .sync _ _ as _ =>
-        if isCoh then (0, 1, 0, false)
+        if isCoh then (0, cohScope, 0, false)
         else match airOp with
           | "load" => airSem as 1 2 3
           | "cmpxchg" => airSem as 3 5 6

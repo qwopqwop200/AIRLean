@@ -55,21 +55,38 @@ structure Acc where
   device/system/unknown; default `2` is conservative). -/
   scope : Nat := 2
 
+/-- Does barrier/fence `mem_flags` cover address space `space`?
+`space = 1` (`device`) requires bit 0 (`mem_device = 1`);
+`space = 3` (`threadgroup`) requires bit 1 (`mem_threadgroup = 2`).
+`flags = 0` (`mem_none`) covers neither. -/
+def flagsCover (flags space : Nat) : Bool :=
+  if space == 1 then flags &&& 1 != 0
+  else if space == 3 then flags &&& 2 != 0
+  else false
+
 /-- An item of the run, in the scheduler's order: an access, or a barrier of threadgroup `tg`
-firing. -/
+firing with `mem_flags` `flags`. -/
 inductive Item where
   | acc (a : Acc)
-  | bar (tg : Nat)
+  | bar (tg : Nat) (flags : Nat := 3)
 
-instance : Inhabited Item := ⟨.bar 0⟩
+instance : Inhabited Item := ⟨.bar 0 3⟩
 
 def Item.tg : Item → Nat
   | .acc a => a.tg
-  | .bar g => g
+  | .bar g _ => g
 
-def Item.isBarOf (g : Nat) : Item → Bool
-  | .bar g' => g' == g
+def Item.isBarOf (g space : Nat) : Item → Bool
+  | .bar g' fl => g' == g && flagsCover fl space
   | .acc _ => false
+
+def Item.isAnyBarOf (g : Nat) : Item → Bool
+  | .bar g' _ => g' == g
+  | .acc _ => false
+
+/-- Any barrier of threadgroup `g` (regardless of `mem_flags`) fires strictly between `i` and `k`. -/
+def hasAnyBarBetween (t : Array Item) (g i k : Nat) : Bool :=
+  (List.range' (i + 1) (k - (i + 1))).any fun b => (t[b]?.map (·.isAnyBarOf g)) == some true
 
 /-- Access `a` touches byte `x`. -/
 def Acc.covers (a : Acc) (x : Loc) : Bool :=
@@ -77,28 +94,28 @@ def Acc.covers (a : Acc) (x : Loc) : Bool :=
 
 /-! ## Happens-before -/
 
-/-- The model's happens-before on positions of the run `t`: program order, barrier order, and
-their transitive closure. -/
-inductive HB (t : Array Item) : Nat → Nat → Prop
+/-- The model's happens-before on positions of the run `t` for address space `space`: program order,
+space-covering barrier order, and their transitive closure. -/
+inductive HB (t : Array Item) (space : Nat) : Nat → Nat → Prop
   | po {i k : Nat} {a b : Acc} : i < k → t[i]? = some (.acc a) → t[k]? = some (.acc b) →
-      a.tg = b.tg → a.th = b.th → HB t i k
+      a.tg = b.tg → a.th = b.th → HB t space i k
   | bar {i b k : Nat} {x y : Item} : i < b → b < k → t[i]? = some x → t[k]? = some y →
-      x.tg = y.tg → (t[b]?.map (·.isBarOf x.tg)) = some true → HB t i k
-  | trans {i j k : Nat} : HB t i j → HB t j k → HB t i k
+      x.tg = y.tg → (t[b]?.map (·.isBarOf x.tg space)) = some true → HB t space i k
+  | trans {i j k : Nat} : HB t space i j → HB t space j k → HB t space i k
 
 /-- Items `i` and `k` are accesses of one thread. -/
 def SameThread (t : Array Item) (i k : Nat) : Prop :=
   ∃ a b, t[i]? = some (.acc a) ∧ t[k]? = some (.acc b) ∧ a.th = b.th
 
-/-- A barrier of threadgroup `g` fires strictly between `i` and `k`. -/
-def BarBetween (t : Array Item) (g i k : Nat) : Prop :=
-  ∃ b, i < b ∧ b < k ∧ (t[b]?.map (·.isBarOf g)) = some true
+/-- A barrier of threadgroup `g` whose `mem_flags` cover `space` fires strictly between `i` and `k`. -/
+def BarBetween (t : Array Item) (g space i k : Nat) : Prop :=
+  ∃ b, i < b ∧ b < k ∧ (t[b]?.map (·.isBarOf g space)) = some true
 
-/-- **The closure collapses**: `HB t i k` means `i < k`, one threadgroup, and one thread or a
-barrier of that threadgroup in between. -/
-theorem hb_char {t : Array Item} {i k : Nat} (h : HB t i k) :
+/-- **The closure collapses**: `HB t space i k` means `i < k`, one threadgroup, and one thread or a
+space-covering barrier of that threadgroup in between. -/
+theorem hb_char {t : Array Item} {space i k : Nat} (h : HB t space i k) :
     i < k ∧ ∃ x y, t[i]? = some x ∧ t[k]? = some y ∧ x.tg = y.tg ∧
-      (SameThread t i k ∨ BarBetween t x.tg i k) := by
+      (SameThread t i k ∨ BarBetween t x.tg space i k) := by
   induction h with
   | po hik hi hk htg hth =>
     exact ⟨hik, _, _, hi, hk, htg, .inl ⟨_, _, hi, hk, hth⟩⟩
@@ -120,12 +137,12 @@ theorem hb_char {t : Array Item} {i k : Nat} (h : HB t i k) :
 
 /-! ## Races -/
 
-/-- No barrier of threadgroup `g` fires strictly between `i` and `k`. -/
-def noBarB (t : Array Item) (g i k : Nat) : Bool :=
-  (List.range' (i + 1) (k - (i + 1))).all fun b => (t[b]?.map (·.isBarOf g)) != some true
+/-- No barrier of threadgroup `g` whose `mem_flags` cover `space` fires strictly between `i` and `k`. -/
+def noBarB (t : Array Item) (g space i k : Nat) : Bool :=
+  (List.range' (i + 1) (k - (i + 1))).all fun b => (t[b]?.map (·.isBarOf g space)) != some true
 
-theorem noBarB_spec {t : Array Item} {g i k : Nat} (h : noBarB t g i k = true) :
-    ¬ BarBetween t g i k := by
+theorem noBarB_spec {t : Array Item} {g space i k : Nat} (h : noBarB t g space i k = true) :
+    ¬ BarBetween t g space i k := by
   rintro ⟨b, hib, hbk, hb⟩
   have := List.all_eq_true.mp h b (List.mem_range'_1.mpr ⟨by omega, by omega⟩)
   simp [hb] at this
@@ -173,17 +190,17 @@ theorem atomicPairExempt_false_of_thread_scope {a b : Acc} (hsc : a.scope = 0 �
 
 /-- Items `i < k` are a race on byte `x`: two accesses touching `x`, one of them a write, not
 exempted by `atomicPairExempt`, of different threadgroups, or of different threads (of different
-SIMD groups) of one threadgroup with no barrier of it in between. -/
+SIMD groups) of one threadgroup with no `x.space`-covering barrier of it in between. -/
 def racyB (t : Array Item) (i k : Nat) (x : Loc) : Bool :=
   match t[i]?, t[k]? with
   | some (.acc a), some (.acc b) =>
     decide (i < k) && a.covers x && b.covers x && (a.write || b.write) && !atomicPairExempt a b &&
-      ((a.tg != b.tg && x.space == 1) || (a.tg == b.tg && a.th / SIMD != b.th / SIMD && noBarB t a.tg i k))
+      ((a.tg != b.tg && x.space == 1) || (a.tg == b.tg && a.th / SIMD != b.th / SIMD && noBarB t a.tg x.space i k))
   | _, _ => false
 
 /-- **A race is unordered.** -/
 theorem racy_unordered {t : Array Item} {i k : Nat} {x : Loc} (h : racyB t i k x = true) :
-    ¬ HB t i k ∧ ¬ HB t k i := by
+    ¬ HB t x.space i k ∧ ¬ HB t x.space k i := by
   unfold racyB at h
   split at h
   · rename_i a b hi hk
@@ -212,7 +229,7 @@ the whole run (else reaching its end says nothing). -/
 def lastB (t : Array Item) (a : Acc) (x : Loc) (interval whole : Bool) (j : Nat) : Bool :=
   if h : j < t.size then
     match t[j] with
-    | .bar g => if interval && g == a.tg then true else lastB t a x interval whole (j + 1)
+    | .bar g fl => if interval && g == a.tg && flagsCover fl x.space then true else lastB t a x interval whole (j + 1)
     | .acc b =>
       if b.tg == a.tg && b.th == a.th && b.write && b.covers x then false
       else lastB t a x interval whole (j + 1)
@@ -235,7 +252,7 @@ def wwOK (t : Array Item) (whole : Bool) (i k : Nat) (x : Loc) : Bool :=
         (match a.byteAt x, b.byteAt x with
          | some u, some v => u != v
          | _, _ => false) &&
-        t.all fun | .acc c => decide (c.loc.space < 4) | .bar _ => true
+        t.all fun | .acc c => decide (c.loc.space < 4) | .bar _ _ => true
     else true
   | _, _ => false
 
@@ -280,14 +297,19 @@ inductive Outcome where
   /-- Fences or atomics that are not relaxed in the run: the judge has no happens-before for them. -/
   | unsupported (why : String)
 
-/-- The barriers of its threadgroup fired before each item (for the search only). -/
-def epochs (t : Array Item) : Array Nat := Id.run do
-  let mut seen : Std.HashMap Nat Nat := {}
-  let mut out : Array Nat := Array.mkEmpty t.size
+/-- The space-covering barriers of its threadgroup fired before each item (`(devEpoch, tgEpoch)`,
+for the search only). -/
+def epochs (t : Array Item) : Array (Nat × Nat) := Id.run do
+  let mut seen1 : Std.HashMap Nat Nat := {}
+  let mut seen3 : Std.HashMap Nat Nat := {}
+  let mut out : Array (Nat × Nat) := Array.mkEmpty t.size
   for it in t do
     match it with
-    | .bar g => seen := seen.insert g (seen.getD g 0 + 1); out := out.push 0
-    | .acc a => out := out.push (seen.getD a.tg 0)
+    | .bar g fl =>
+      if fl &&& 1 != 0 then seen1 := seen1.insert g (seen1.getD g 0 + 1)
+      if fl &&& 2 != 0 then seen3 := seen3.insert g (seen3.getD g 0 + 1)
+      out := out.push (0, 0)
+    | .acc a => out := out.push (seen1.getD a.tg 0, seen3.getD a.tg 0)
   return out
 
 /-- Candidate pairs: the claimed accesses against every access sharing a byte with one, unordered
@@ -319,7 +341,11 @@ def search (t : Array Item) (c : Claim) (cap : Nat := 64) : Option (Array Pair �
           if i == k then continue
           let some (.acc a) := t[i]? | continue
           let cross := a.tg != b.tg && x.space == 1
-          let inside := a.tg == b.tg && a.th != b.th && ep[i]?.getD 0 == ep[k]?.getD 1
+          let sameEp :=
+            if x.space == 1 then (ep[i]?.getD (0, 0)).1 == (ep[k]?.getD (1, 1)).1
+            else if x.space == 3 then (ep[i]?.getD (0, 0)).2 == (ep[k]?.getD (1, 1)).2
+            else true
+          let inside := a.tg == b.tg && a.th != b.th && sameEp
           let conflict := (a.write || b.write) && !atomicPairExempt a b
           if conflict && (cross || inside) then any := true
           if conflict && (cross || (inside && a.th / SIMD != b.th / SIMD)) then
@@ -352,7 +378,7 @@ theorem judge_confirmed {t : Array Item} {orders : Nat} {whole : Bool} {c : Clai
     (h : judge t orders whole c = .confirmed p) :
     orders = 0 ∧ racyB t p.i p.k p.x = true ∧ wwOK t whole p.i p.k p.x = true ∧
       (p.mine = p.i ∨ p.mine = p.k) ∧ atClaim t c p.mine = true ∧
-      ¬ HB t p.i p.k ∧ ¬ HB t p.k p.i := by
+      ¬ HB t p.x.space p.i p.k ∧ ¬ HB t p.x.space p.k p.i := by
   unfold judge at h
   split at h
   · cases h
@@ -401,7 +427,7 @@ theorem judgeScoped_confirmed {t : Array Item} {orders devOrders : Nat} {whole :
     (orders = 0 ∨ (devOrders = 0 ∧ isCrossTg t p = true)) ∧
       racyB t p.i p.k p.x = true ∧ wwOK t whole p.i p.k p.x = true ∧
       (p.mine = p.i ∨ p.mine = p.k) ∧ atClaim t c p.mine = true ∧
-      ¬ HB t p.i p.k ∧ ¬ HB t p.k p.i := by
+      ¬ HB t p.x.space p.i p.k ∧ ¬ HB t p.x.space p.k p.i := by
   unfold judgeScoped at h
   split at h
   · rename_i ho
@@ -443,7 +469,7 @@ where
   go (i r : Nat) (out : Array Item) : Option (Array Item) :=
     if h : i < trace.size then
       let e := trace[i]
-      if e.kind == .barrier then go (i + 1) r (out.push (.bar e.tg)) else
+      if e.kind == .barrier then go (i + 1) r (out.push (.bar e.tg e.flags)) else
       match log[r]? with
       | none => none
       | some row =>

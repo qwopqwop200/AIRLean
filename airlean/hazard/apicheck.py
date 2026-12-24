@@ -137,6 +137,83 @@ def _accessed(t, uses: set, cb: int, uid: int) -> bool:
     return False
 
 
+def _exact_heap_overlap(b1: dict, b2: dict) -> bool:
+    """Exact physical range overlap between two distinct buffers on the same MTLHeap,
+    matching AIRLean.HeapAlias.aliasOverlap with exact = true."""
+    u1, u2 = int(b1.get("uid") or 0), int(b2.get("uid") or 0)
+    h1, h2 = int(b1.get("heap_uid") or 0), int(b2.get("heap_uid") or 0)
+    l1, l2 = int(b1.get("len") or 0), int(b2.get("len") or 0)
+    if u1 == u2 or h1 == 0 or h1 != h2 or l1 <= 0 or l2 <= 0:
+        return False
+    a1, a2 = int(b1.get("gpu_addr") or 0), int(b2.get("gpu_addr") or 0)
+    if a1 != 0 and a2 != 0:
+        base1, base2 = a1, a2
+    elif int(b1.get("heap_type") or 0) == 1 and int(b2.get("heap_type") or 0) == 1:
+        base1, base2 = int(b1.get("heap_offset") or 0), int(b2.get("heap_offset") or 0)
+    else:
+        return False
+    return max(base1, base2) < min(base1 + l1, base2 + l2)
+
+
+def _alias_overlap_exact(t, rel_n: int, uid: int, cb: int, sig: set, bads: list) -> bool:
+    """Whether a distinct heap buffer with exact physical overlap was allocated after `rel_n`
+    and before command buffer `cb` completed (mirroring Cmd/ApiCheck.lean's enrichAliasOverlaps
+    for in-memory traces)."""
+    b1 = t.buffers.get(uid)
+    if not b1:
+        return False
+    alloc_ns = [
+        int(b2["n"])
+        for u2, b2 in t.buffers.items()
+        if u2 != uid and b2.get("n") is not None and int(b2["n"]) > rel_n and _exact_heap_overlap(b1, b2)
+    ]
+    if not alloc_ns:
+        return False
+    ci = t.cbs.get(cb) or {}
+    cq = ci.get("q") or 0
+    c_queued = ci.get("enqueue") if ci.get("enqueue") is not None else ci.get("commit")
+
+    def _down(ocb: int, oi: dict) -> bool:
+        if ocb == cb:
+            return True
+        oq = oi.get("q") or 0
+        if cq != 0 and oq != 0 and cq != oq:
+            return False
+        o_queued = oi.get("enqueue") if oi.get("enqueue") is not None else oi.get("commit")
+        if o_queued is None:
+            return False
+        return c_queued is None or c_queued < o_queued
+
+    for alloc_n in alloc_ns:
+        comp = ci.get("complete")
+        host = ci.get("host")
+        if comp is not None and alloc_n >= comp:
+            continue
+        if host is not None and alloc_n >= host:
+            continue
+        commit = ci.get("commit")
+        if commit is not None and alloc_n < commit:
+            return True
+        seen = any(
+            _down(ocb, oi)
+            and (
+                (oi.get("host") is not None and oi["host"] <= alloc_n)
+                or (oi.get("complete") is not None and oi["complete"] <= alloc_n)
+                or any(bcb == ocb and bn <= alloc_n for bcb, bn in bads)
+            )
+            for ocb, oi in t.cbs.items()
+        )
+        signalled = any(
+            _down(ocb, oi)
+            and ocb in sig
+            and not (oi.get("commit") is not None and alloc_n < oi["commit"])
+            for ocb, oi in t.cbs.items()
+        )
+        if not seen and not signalled:
+            return True
+    return False
+
+
 def table(t, dmap: dict, im: dict | None = None) -> dict:
     """The observations the rules read (lean/Cmd/ApiCheck.lean's input) of one process image's
     Trace `t`; im: its recording.meta_images entry. Lean reads the same table from a recording
@@ -145,13 +222,26 @@ def table(t, dmap: dict, im: dict | None = None) -> dict:
     air = _air_rows(t, dmap)
     sig = _signalling(t, set(air["quiet"])) if rel else set()
     uses = {tuple(x) for x in air["uses"]}
+    bads = [
+        (int(cb), n)
+        for n, e in rel
+        for cb, st, _cm in e.get("pending") or ()
+        if int(st) < 0 or int(st) >= 4
+    ]
+
+    def _pend_row(n: int, e: dict, how: str, cb: int, st: int, cm: bool) -> list:
+        acc = True if e.get("ev") == "allocator_reset" else _accessed(t, uses, cb, int(e["uid"]))
+        row = [cb, st, cm, acc]
+        if how == "aliasable" and _alias_overlap_exact(t, n, int(e["uid"]), cb, sig, bads):
+            row.append(True)
+        return row
+
     return dict(
         cbs=[[cb, c.get("q") or 0, c.get("unretained") == 1, c.get("commit"), c.get("enqueue"),
               c.get("host"), c.get("complete"), cb in sig] for cb, c in t.cbs.items()] if rel else [],
         releases=[[n, int(e["uid"]),
-                   "allocator_reset" if e.get("ev") == "allocator_reset" else str(e.get("how", "")),
-                   [[int(cb), int(st), bool(cm),
-                     True if e.get("ev") == "allocator_reset" else _accessed(t, uses, int(cb), int(e["uid"]))]
+                   how := ("allocator_reset" if e.get("ev") == "allocator_reset" else str(e.get("how", ""))),
+                   [_pend_row(n, e, how, int(cb), int(st), bool(cm))
                     for cb, st, cm in e.get("pending") or ()]] for n, e in rel],
         concurrent=[[int(e.get("tid") or 0), int(e.get("other_tid") or 0), n]
                     for n, e in t.api if e.get("ev") == "concurrent"],
@@ -188,8 +278,12 @@ def _lifetime(t, dmap: dict, tb: dict, rows: list, trusted: bool = True) -> list
     for i, j, tier, seen, sig in rows:
         if tier == "-":
             continue
-        n, uid, how, pend = tb["releases"][i]
-        cb, status, committed, access = pend[j]
+        rel_row = tb["releases"][i]
+        n, uid, how, pend = rel_row[:4]
+        rel_ov = bool(rel_row[4]) if len(rel_row) > 4 else False
+        pend_row = pend[j]
+        cb, status, committed, access = pend_row[:4]
+        alias_ov = rel_ov or (bool(pend_row[4]) if len(pend_row) > 4 else False)
         _cb, _q, unretained, commit, *_ = cbs.get(cb) or [cb, 0, False, None]
         definite = tier == "d"
         is_alloc = how == "allocator_reset"
@@ -199,29 +293,35 @@ def _lifetime(t, dmap: dict, tb: dict, rows: list, trusted: bool = True) -> list
                  if is_alloc else _kernels(t, dmap, cb, uid))
         kern = kerns[0] if len(kerns) == 1 else "<command buffer>"
         buf = f"allocator uid {uid}" if is_alloc else (t.buffers.get(uid) or {}).get("buf", f"uid {uid}")
-        what = {"free": "freed", "allocator_reset": "reset", "empty": "made purgeable (Empty)",
-                "volatile": "made purgeable (Volatile)"}.get(how, how)
+        what = {"free": "freed", "allocator_reset": "reset", "aliasable": "marked aliasable",
+                "empty": "made purgeable (Empty)", "volatile": "made purgeable (Volatile)"}.get(how, how)
         subj = f"Metal 4 command allocator {buf}" if is_alloc else f"buffer {buf}"
         why = ("" if definite else
                "; the trace repeats a command buffer id (an exec recorded before format 1.1), so "
                "the order of its events is not known" if not trusted else
-               "; Metal may defer purging until the GPU is done (not measured)" if how not in ("free", "allocator_reset") else
+               "; no exact overlapping heap allocation occurred before completion"
+               if how == "aliasable" and not alias_ov else
+               "; Metal may defer purging until the GPU is done (not measured)"
+               if how not in ("free", "allocator_reset", "aliasable") else
                "; no kernel of it is known to read or write it (it may only stay bound as encoder "
                "state)" if not access else
                "; it, or a command buffer queued behind it, signals an event or runs a kernel that "
                "may hand data to the CPU, which the program may have waited for" if sig else
                "; it, or a command buffer queued behind it, was seen complete before")
+        det = dict(source="api-lifetime", pid=t.pid, epoch=t.epoch, uid=uid, buffer=buf,
+                   how=how, cb=cb, status=status, committed=committed or commit is not None,
+                   unretained=unretained, signals=sig, seen_later=seen, accessed=access,
+                   committed_after_free=commit is not None and commit > n,
+                   code=f"uaf:{kern}")
+        if how == "aliasable":
+            det["alias_overlap_exact"] = alias_ov
         out.append(Finding(
             kind="use-after-free", tier=DEFINITE if definite else SUSPECT, kernel=kern,
             message=(f"{subj} was {what} while command buffer {cb}"
                      f"{' (unretained references)' if unretained else ''}, which uses it"
                      f"{' in ' + ', '.join(kerns[:5]) if kerns else ''}, had not completed "
                      f"(status {status}){why}"),
-            details=dict(source="api-lifetime", pid=t.pid, epoch=t.epoch, uid=uid, buffer=buf,
-                         how=how, cb=cb, status=status, committed=committed or commit is not None,
-                         unretained=unretained, signals=sig, seen_later=seen, accessed=access,
-                         committed_after_free=commit is not None and commit > n,
-                         code=f"uaf:{kern}")))
+            details=det))
     return out
 
 

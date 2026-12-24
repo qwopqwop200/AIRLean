@@ -1,5 +1,6 @@
 import AIRLean.Overflow.Check
 import AIRLean.Overflow.Run
+import AIRLean.Overflow.DemandedGuard
 
 /-!
 # The taint of a thread run
@@ -354,10 +355,13 @@ theorem run_ni (p : Prog) (pick pick' : Nat → Int) (data : Nat → Bool)
             · left; exact hf
 
 /-- `overflowcheck`'s DEFINITE for a recorded launch: the wrap is untainted, its exact offset is
-inside a buffer of at most `cap` bytes, and no `nsw`/`nuw` flag is on the offset's computation
-(a wrap there is undefined behaviour the compiler may evaluate in 64 bits). -/
-def definiteWrap (cap size : Int) (flags : List String) (f : Finding) : Bool :=
-  !f.tainted && decide (0 ≤ f.ex) && decide (f.ex + size ≤ cap) && flags.isEmpty
+inside a buffer of at most `cap` bytes, no `nsw`/`nuw` flag is on the offset's computation
+(a wrap there is undefined behaviour the compiler may evaluate in 64 bits), and no DemandedBits
+guard (`demandedReasons`) downgraded the wrap to undecided/SUSPECT. -/
+def definiteWrap (cap size : Int) (flags : List String) (f : Finding)
+    (demandedReasons : List String := []) : Bool :=
+  !f.tainted && decide (0 ≤ f.ex) && decide (f.ex + size ≤ cap) && flags.isEmpty &&
+    demandedReasons.isEmpty
 
 /-- **DEFINITE overflow.** A wrap `definiteWrap` accepts from a thread run is found by the run
 with every other value of the data havocs in their ranges (the same thread ids and recorded
@@ -371,12 +375,154 @@ theorem definite_sound (p : Prog) (pick pick' : Nat → Int) (data : Nat → Boo
     f ∈ (run p pick' data fuel p.init t #[]).1 ∧ Found p f ∧ 0 ≤ f.ex ∧ f.ex + size ≤ cap ∧
       flags = [] := by
   simp only [definiteWrap, Bool.and_eq_true, Bool.not_eq_true', decide_eq_true_eq,
-    List.isEmpty_iff] at hd
-  obtain ⟨⟨⟨hft, h0⟩, hcap⟩, hfl⟩ := hd
+    List.isEmpty_iff, List.isEmpty_nil] at hd
+  obtain ⟨⟨⟨⟨hft, h0⟩, hcap⟩, hfl⟩, _⟩ := hd
   have hag : Agree t p.init.regs p.init.regs := by
     refine ⟨by simp [Prog.init, ht], rfl, fun _ _ => rfl⟩
   have h2 := run_ni p pick pick' data hp hr fuel p.init p.init t #[] #[] rfl rfl hag f hf hft
   have h2 : f ∈ (run p pick' data fuel p.init t #[]).1 := by simpa using h2
   exact ⟨h2, run_sound p pick' data fuel p.init t #[] Reach.init (by simp) f h2, h0, hcap, hfl⟩
+
+/-- Any DemandedBits guard downgrade reason forces `definiteWrap` to `false` (undecided/SUSPECT). -/
+theorem definiteWrap_downgrades_on_guard (cap size : Int) (flags : List String) (f : Finding)
+    {demandedReasons : List String} (h : demandedReasons ≠ []) :
+    definiteWrap cap size flags f demandedReasons = false := by
+  cases demandedReasons with
+  | nil => exact False.elim (h rfl)
+  | cons _ _ => simp [definiteWrap]
+
+/-- A thread-run finding annotated with any DemandedBits guard downgrade reasons evaluated at the
+exact register state when `.acc` executed. -/
+structure GuardedFinding where
+  finding : Finding
+  demandedReasons : List String := []
+  deriving Repr, Inhabited
+
+/-- Run one thread identically to `run`, additionally evaluating `demandedReasonsAt` at each
+access where a wrap is recorded. -/
+def runGuarded (p : Prog) (pick : Nat → Int) (data : Nat → Bool)
+    (guards : Array DemandedSite) (accSlices : Std.HashMap Nat (Std.HashSet Nat)) :
+    Nat → St → Array Bool → Array GuardedFinding → Array GuardedFinding × String
+  | 0, _, _, found => (found, "fuel")
+  | fuel + 1, s, t, found =>
+    match p.blocks[s.blk]? with
+    | none => (found, "stuck")
+    | some b =>
+      match b.ins[s.pc]? with
+      | some i =>
+        if taintedAssume t i then (found, "tainted assume") else
+        let found := match i with
+          | .acc id a =>
+            if canonS 64 (a.ir s.regs) ≠ a.ex s.regs then
+              let f : Finding := ⟨id, canonS 64 (a.ir s.regs), a.ex s.regs, a.taint t⟩
+              let rs := demandedReasonsAt guards (accSlices.getD id {}) id s.regs
+              found.push ⟨f, rs⟩
+            else found
+          | _ => found
+        match p.step s (havocOf pick i) 0 with
+        | some s' => runGuarded p pick data guards accSlices fuel s' (taintIns data s.regs t i) found
+        | none => (found, "stuck")
+      | none =>
+        match firstEdge s.regs b.term 0 with
+        | none => (found, "ret")
+        | some k =>
+          if (b.term.take (k + 1)).any (fun ce => ce.1.taint t) then (found, "tainted branch")
+          else match p.step s 0 k with
+            | some s' =>
+              runGuarded p pick data guards accSlices fuel s'
+                (taintMoves t ((b.term[k]?.map (·.2.moves)).getD [])) found
+            | none => (found, "stuck")
+
+private theorem map_accStep (guards : Array DemandedSite)
+    (accSlices : Std.HashMap Nat (Std.HashSet Nat)) (s : St) (t : Array Bool)
+    (found : Array GuardedFinding) (i : Ins) :
+    (match i with
+     | .acc id a =>
+       if canonS 64 (a.ir s.regs) ≠ a.ex s.regs then
+         found.push ⟨⟨id, canonS 64 (a.ir s.regs), a.ex s.regs, a.taint t⟩,
+           demandedReasonsAt guards (accSlices.getD id {}) id s.regs⟩
+       else found
+     | _ => found).map GuardedFinding.finding =
+    (match i with
+     | .acc id a =>
+       if canonS 64 (a.ir s.regs) ≠ a.ex s.regs then
+         (found.map GuardedFinding.finding).push
+           ⟨id, canonS 64 (a.ir s.regs), a.ex s.regs, a.taint t⟩
+       else found.map GuardedFinding.finding
+     | _ => found.map GuardedFinding.finding) := by
+  cases i with
+  | acc id a =>
+    dsimp only
+    split
+    · simp [Array.map_push]
+    · rfl
+  | _ => rfl
+
+/-- `runGuarded` produces the exact same sequence of underlying `Finding`s as `run`. -/
+theorem runGuarded_findings_eq (p : Prog) (pick : Nat → Int) (data : Nat → Bool)
+    (guards : Array DemandedSite) (accSlices : Std.HashMap Nat (Std.HashSet Nat)) :
+    ∀ (fuel : Nat) (s : St) (t : Array Bool) (found : Array GuardedFinding),
+      (runGuarded p pick data guards accSlices fuel s t found).1.map GuardedFinding.finding =
+        (run p pick data fuel s t (found.map GuardedFinding.finding)).1 := by
+  intro fuel
+  induction fuel with
+  | zero => intro s t found; rfl
+  | succ fuel ih =>
+    intro s t found
+    simp only [runGuarded, run]
+    cases hb : p.blocks[s.blk]? with
+    | none => simp
+    | some b =>
+      simp only
+      cases hi : b.ins[s.pc]? with
+      | some i =>
+        simp only
+        by_cases hta : taintedAssume t i = true
+        · simp [hta]
+        · simp only [hta, Bool.false_eq_true, ↓reduceIte]
+          cases hs : p.step s (havocOf pick i) 0 with
+          | none => exact map_accStep guards accSlices s t found i
+          | some s' =>
+            simp only
+            rw [ih, map_accStep]
+            rfl
+      | none =>
+        simp only
+        cases hfe : firstEdge s.regs b.term 0 with
+        | none => simp
+        | some k =>
+          simp only
+          by_cases htb : ((b.term.take (k + 1)).any (fun ce => ce.1.taint t)) = true
+          · simp [htb]
+          · simp only [htb, Bool.false_eq_true, ↓reduceIte]
+            cases hs : p.step s 0 k with
+            | none => simp
+            | some s' => exact ih _ _ _
+
+/-- **DEFINITE overflow with DemandedBits guards.** Any guarded finding accepted by `definiteWrap`
+has `demandedReasons = []` and inherits full `definite_sound` guarantees. -/
+theorem definiteWrap_guarded_sound (p : Prog) (pick pick' : Nat → Int) (data : Nat → Bool)
+    (guards : Array DemandedSite) (accSlices : Std.HashMap Nat (Std.HashSet Nat)) (fuel : Nat)
+    (hp : ∀ r, data r = false → pick' r = pick r)
+    (hr : ∀ d lo hi, HavocIn p d lo hi → data d = true → lo ≤ pick' d ∧ pick' d ≤ hi)
+    {t : Array Bool} (ht : t.size = p.nregs) {cap size : Int} {flags : List String}
+    {gf : GuardedFinding}
+    (hf : gf ∈ (runGuarded p pick data guards accSlices fuel p.init t #[]).1)
+    (hd : definiteWrap cap size flags gf.finding gf.demandedReasons = true) :
+    gf.finding ∈ (run p pick' data fuel p.init t #[]).1 ∧ Found p gf.finding ∧
+      0 ≤ gf.finding.ex ∧ gf.finding.ex + size ≤ cap ∧ flags = [] ∧ gf.demandedReasons = [] := by
+  have hmem : gf.finding ∈ (run p pick data fuel p.init t #[]).1 := by
+    have hmap := runGuarded_findings_eq p pick data guards accSlices fuel p.init t #[]
+    simp only [Array.map_empty] at hmap
+    rw [← hmap]
+    exact Array.mem_map.mpr ⟨gf, hf, rfl⟩
+  have hgr : gf.demandedReasons = [] := by
+    simp only [definiteWrap, Bool.and_eq_true, List.isEmpty_iff] at hd
+    exact hd.2
+  have hd0 : definiteWrap cap size flags gf.finding = true := by
+    rw [hgr] at hd
+    exact hd
+  obtain ⟨h1, h2, h3, h4, h5⟩ := definite_sound p pick pick' data fuel hp hr ht hmem hd0
+  exact ⟨h1, h2, h3, h4, h5, hgr⟩
 
 end AIRLean.Overflow

@@ -51,6 +51,8 @@ class GpuCheck:
     error: str = ""
     inputs: dict = field(default_factory=dict)   # reconstructed inputs (index -> bytes)
     outputs: dict = field(default_factory=dict)  # plain-run outputs (only with keep_outputs)
+    nondet_incomplete: bool = False
+    nondet_reason: str = ""
 
 
 _STACK_RE = re.compile(r"Stack Overflow executing (?:compute|kernel|vertex|fragment|mesh|object) function")
@@ -1508,10 +1510,11 @@ def check_dispatches(dispatches: list, *, timeout_s: float = 120, repeats: int =
 
     # 2) validation runs (phase 2), started as phase 1 hands them over
     def finish(job, val):
-        k, _rd, code, inputs, exact, plain_status, nondet, d, ll, sig, icb_ctx = job
+        k, _rd, code, inputs, exact, plain_status, nondet, d, ll, sig, icb_ctx, nondet_incomplete, nondet_reason = job
         # late reports may be another launch's: not this launch's messages (analyze triage)
         chk = GpuCheck(d, val.status, exact, messages=[] if val.late else list(val.validation_messages),
-                       error=val.error, inputs=inputs)
+                       error=val.error, inputs=inputs,
+                       nondet_incomplete=nondet_incomplete, nondet_reason=nondet_reason)
         if icb_ctx is not None:
             chk.findings = icb_validation_findings(d, val, exact, icb_ctx["target_kernels"], plain_status)
         else:
@@ -1824,6 +1827,8 @@ def check_dispatches(dispatches: list, *, timeout_s: float = 120, repeats: int =
 
         # 3) nondeterminism (race / uninitialised-read evidence)
         nondet = []
+        nondet_incomplete = False
+        nondet_reason = ""
         ll = None
         if icb_ctx is None and repeats > 1 and exact and plain.status == "ok":
             # the repeats run only where verdictcheck can confirm a race (no atomics); the
@@ -1842,13 +1847,23 @@ def check_dispatches(dispatches: list, *, timeout_s: float = 120, repeats: int =
                     b.index: _masked(plain_before.get(b.index), patched_before.get(b.index))
                     for b in checked_bufs if b.index in plain_before
                 }
-                for _ in range(repeats - 1):
+                for rep_i in range(repeats - 1):
                     if _expired():
+                        nondet_incomplete = True
+                        nondet_reason = (
+                            f"deadline expired after {rep_i} of {repeats - 1} nondeterminism repeat(s)"
+                        )
                         break
                     again = run_on_gpu(rd, code=code, inputs=inputs, timeout_s=_rem_timeout(),
                                        isolate=plain_isolate,
                                        outputs=True if out_spec is None else out_spec)
                     if again.status != "ok":
+                        nondet_incomplete = True
+                        err_detail = f" ({again.error})" if getattr(again, "error", None) else ""
+                        nondet_reason = (
+                            f"nondeterminism repeat {rep_i + 1} of {repeats - 1} failed with "
+                            f"status {again.status!r}{err_detail}"
+                        )
                         break
                     again_before = getattr(again, "buffers_before", None) or {}
                     diff = [b.index for b in checked_bufs
@@ -1884,9 +1899,13 @@ def check_dispatches(dispatches: list, *, timeout_s: float = 120, repeats: int =
                 nondet += check_dispatch_noninterference(
                     d, inputs, plain.buffers_out, inputs_exact=exact, timeout_s=_rem_timeout())
         if _expired():
+            if nondet_incomplete:
+                put(GpuCheck(d, "timeout", exact, findings=list(nondet), error=nondet_reason,
+                             inputs=inputs, nondet_incomplete=True, nondet_reason=nondet_reason))
             return
         slots.append(None)
-        validate_later((len(slots) - 1, rd, code, inputs, exact, plain.status, nondet, d, ll, sig, icb_ctx))
+        validate_later((len(slots) - 1, rd, code, inputs, exact, plain.status, nondet, d, ll, sig, icb_ctx,
+                        nondet_incomplete, nondet_reason))
 
     drained = True
     try:

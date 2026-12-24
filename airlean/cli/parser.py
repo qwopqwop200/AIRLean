@@ -261,6 +261,8 @@ def _report_opts(p):
     p.add_argument("--require-coverage", type=_fraction, metavar="FRACTION",
                    help="exit 3 when fewer than this fraction of the recorded launches had every "
                         "threadgroup analysed with exact inputs")
+    p.add_argument("--strict-complete", action="store_true",
+                   help="exit 3 (UNTRUSTED) whenever any active analysis stage is incomplete or not_run")
 
 
 def _output_format(s: str) -> tuple:

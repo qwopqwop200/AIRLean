@@ -245,19 +245,22 @@ def readOnlyCall (c : String) : Bool :=
   ["llvm.lifetime", "llvm.prefetch", "llvm.assume", "llvm.dbg"].any (startsWith c ·) ||
     (startsWith c "air." && contains c ".load" && !contains c "atomic")
 
+/-- Float kind stored by `v` (scalar or vector), or `none` for non-float / double stores. -/
+def storeFloatKind (v : Value) : Option Fk :=
+  let t := match Dump.valTy v with
+    | .vec _ e => e
+    | t => t
+  match t with
+  | .float k => Fk.ofIR? k
+  | _ => none
+
 /-- What a device write of one instruction stores: `some (some k)` a store of float type `k`
 (scalar or vector), `some none` any other device write (including stores/calls through address
 space 0/4 pointers not proven to come from a local `alloca`), `none` no device write. -/
 def deviceWrite (defined : String → Bool) (allocas : Std.HashSet String) (i : Instr) : Option (Option Fk) :=
   match i.op with
   | .store v p _ =>
-    if devPtr p then
-      let t := match Dump.valTy v with
-        | .vec _ e => e
-        | t => t
-      match t with
-      | .float k => some (Fk.ofIR? k)
-      | _ => some none
+    if devPtr p then some (storeFloatKind v)
     else if ambiguousDevPtr allocas p then some none
     else none
   | .atomicrmw .. | .cmpxchg .. => some none
@@ -284,6 +287,183 @@ def deviceStoreKind (fs : List Function) : Option Fk := Id.run do
   match kinds with
   | [k] => return some k
   | _ => return none
+
+/-- Provenance of an SSA pointer value: either a known finite set of `[[buffer(n)]]` binding
+indices (empty for local `alloca` / null) or `unknown` (may alias any device binding). -/
+inductive PtrOrigin where
+  | known (locs : List Nat)
+  | unknown
+  deriving BEq, Repr, Inhabited
+
+def PtrOrigin.join : PtrOrigin → PtrOrigin → PtrOrigin
+  | .unknown, _ | _, .unknown => .unknown
+  | .known a, .known b =>
+    .known (b.foldl (fun acc x => if acc.contains x then acc else x :: acc) a)
+
+def PtrOrigin.equiv : PtrOrigin → PtrOrigin → Bool
+  | .unknown, .unknown => true
+  | .known a, .known b => a.length == b.length && a.all (b.contains ·)
+  | _, _ => false
+
+/-- Per-binding summary of device writes reaching a buffer binding: the distinct float kinds
+stored to it, and whether any non-float or unknown device write may reach it. -/
+structure BindingStoreInfo where
+  floatKinds : List Fk := []
+  hasOther : Bool := false
+  deriving BEq, Repr, DecidableEq, Inhabited
+
+def BindingStoreInfo.addWrite (info : BindingStoreInfo) : Option Fk → BindingStoreInfo
+  | some k =>
+    { info with floatKinds := if info.floatKinds.contains k then info.floatKinds else k :: info.floatKinds }
+  | none => { info with hasOther := true }
+
+def BindingStoreInfo.merge (a b : BindingStoreInfo) : BindingStoreInfo :=
+  let fks := b.floatKinds.foldl (fun acc k => if acc.contains k then acc else k :: acc) a.floatKinds
+  { floatKinds := fks, hasOther := a.hasOther || b.hasOther }
+
+/-- Unique float kind written to a binding when every device write reaching it is of that one float
+type (`none` if no float write, multiple float kinds, or any non-float/unknown write). -/
+def BindingStoreInfo.singleKind? (info : BindingStoreInfo) : Option Fk :=
+  if !info.hasOther then
+    match info.floatKinds with
+    | [k] => some k
+    | _ => none
+  else none
+
+private def valOrigin (env : Std.HashMap String PtrOrigin) : Value → PtrOrigin
+  | .local n _ => env.getD n .unknown
+  | .null _ | .undef _ | .poison _ | .zero _ => .known []
+  | _ => .unknown
+
+/-- Intraprocedural pointer-provenance fixpoint for `f`, given initial parameter origins `init`.
+Pointers not proven to derive from `init` or local `alloca` (e.g. `load`, `inttoptr`, external call
+results) stay `.unknown` (fail-closed). -/
+def ptrOriginsInFn (f : Function) (init : Std.HashMap String PtrOrigin) : Std.HashMap String PtrOrigin := Id.run do
+  let mut env := init
+  let mut deps : Array (String × List Value) := #[]
+  for b in f.blocks do
+    for i in b.instrs do
+      if let some r := i.res then
+        let ds? : Option (List Value) := match i.op with
+          | .alloca .. => some []
+          | .gep _ base _ => some [base]
+          | .cast .bitcast v _ | .cast .addrspacecast v _ | .freeze v => some [v]
+          | .select _ t e => some [t, e]
+          | .phi inc => if inc.isEmpty then none else some (inc.map (·.1))
+          | _ => none
+        if let some ds := ds? then
+          deps := deps.push (r, ds)
+          if !env.contains r then
+            env := env.insert r (.known [])
+  let mut stabilized := false
+  for _ in [0:deps.size + 1] do
+    let mut changed := false
+    for (r, ds) in deps do
+      let cur := env.getD r .unknown
+      let nxt := ds.foldl (fun acc v => acc.join (valOrigin env v)) (.known [])
+      let joined := cur.join nxt
+      if !PtrOrigin.equiv cur joined then
+        env := env.insert r joined
+        changed := true
+    if !changed then
+      stabilized := true
+      break
+  if !stabilized then
+    for (r, _) in deps do
+      env := env.insert r .unknown
+  return env
+
+/-- Per-binding device store float-kind summary for `kernel` over all reached functions.
+Attributes each device store / atomic / external call to its target buffer binding(s) via pointer
+provenance; writes through pointers of `.unknown` origin are merged conservatively into every
+buffer binding. -/
+def bindingStoreKinds (m : Module) (kernel : String) : List (Nat × BindingStoreInfo) := Id.run do
+  let some ki := m.kernels.find? (·.name == kernel) | return []
+  let fs := kernelFunctions m kernel
+  let definedFns : Std.HashMap String Function :=
+    fs.foldl (fun acc f => if f.isDecl then acc else acc.insert f.name f) {}
+  let mut fnInit : Std.HashMap String (Std.HashMap String PtrOrigin) := {}
+  if let some kfn := definedFns[kernel]? then
+    let mut kinit : Std.HashMap String PtrOrigin := {}
+    for a in ki.args do
+      if a.kind == .buffer then
+        if let (some loc, some param) := (a.location, kfn.params[a.index]?) then
+          let cur := kinit.getD param.name (.known [])
+          kinit := kinit.insert param.name (cur.join (.known [loc]))
+    fnInit := fnInit.insert kernel kinit
+  let mut called : Std.HashSet String := ({} : Std.HashSet String).insert kernel
+  -- Interprocedural parameter-origin propagation (bounded by `fs.length + 1`, fail-closed).
+  for _ in [0:fs.length + 1] do
+    let mut changed := false
+    for f in fs do
+      if f.isDecl then continue
+      let env := ptrOriginsInFn f (fnInit.getD f.name {})
+      for b in f.blocks do
+        for i in b.instrs do
+          if let .call callee _ args _ := i.op then
+            if let some g := definedFns[callee]? then
+              if !called.contains callee then
+                called := called.insert callee
+                changed := true
+              let mut ginit := fnInit.getD callee {}
+              for (param, arg) in g.params.zip args do
+                let argOrig := valOrigin env arg
+                let cur := ginit.getD param.name (.known [])
+                let joined := cur.join argOrig
+                if !ginit.contains param.name || !PtrOrigin.equiv cur joined then
+                  ginit := ginit.insert param.name joined
+                  changed := true
+              fnInit := fnInit.insert callee ginit
+    if !changed then break
+  -- Any reached defined helper not called directly (e.g., via global init) gets `.unknown` params.
+  for f in fs do
+    if !f.isDecl && !called.contains f.name then
+      let mut finit : Std.HashMap String PtrOrigin := {}
+      for param in f.params do
+        finit := finit.insert param.name .unknown
+      fnInit := fnInit.insert f.name finit
+  let mut perBinding : Std.HashMap Nat BindingStoreInfo := {}
+  let mut unattributed : BindingStoreInfo := {}
+  let record (orig : PtrOrigin) (wk : Option Fk)
+      (pb : Std.HashMap Nat BindingStoreInfo) (ua : BindingStoreInfo) :
+      Std.HashMap Nat BindingStoreInfo × BindingStoreInfo :=
+    match orig with
+    | .known locs =>
+      let pb' := locs.foldl (fun acc loc => acc.insert loc ((acc.getD loc {}).addWrite wk)) pb
+      (pb', ua)
+    | .unknown => (pb, ua.addWrite wk)
+  for f in fs do
+    if f.isDecl then continue
+    let allocas := allocaPtrs f
+    let env := ptrOriginsInFn f (fnInit.getD f.name {})
+    for b in f.blocks do
+      for i in b.instrs do
+        match i.op with
+        | .store v p _ =>
+          if devPtr p then
+            let (pb', ua') := record (valOrigin env p) (storeFloatKind v) perBinding unattributed
+            perBinding := pb'; unattributed := ua'
+          else if ambiguousDevPtr allocas p then
+            let (pb', ua') := record (valOrigin env p) none perBinding unattributed
+            perBinding := pb'; unattributed := ua'
+        | .atomicrmw _ p _ _ | .cmpxchg p .. =>
+          let (pb', ua') := record (valOrigin env p) none perBinding unattributed
+          perBinding := pb'; unattributed := ua'
+        | .call c _ args _ =>
+          if !definedFns.contains c && !readOnlyCall c then
+            for a in args do
+              if devPtr a || ambiguousDevPtr allocas a then
+                let (pb', ua') := record (valOrigin env a) none perBinding unattributed
+                perBinding := pb'; unattributed := ua'
+        | _ => pure ()
+  let locs := (bufferArgs m kernel).map (·.1) |>.eraseDups
+  return locs.map fun loc =>
+    let info := (perBinding.getD loc {}).merge unattributed
+    (loc, info)
+
+/-- Per-binding inferred float store kind for each buffer binding of `kernel`. -/
+def deviceStoreKindByBinding (m : Module) (kernel : String) : List (Nat × Option Fk) :=
+  (bindingStoreKinds m kernel).map fun (loc, info) => (loc, info.singleKind?)
 
 /-- `stage_d_ref._buffer_types` through `binding_float_kinds` and `binding_elem_sizes`: binding index
 to (float type, element size) of each buffer argument with a known scalar element type. -/

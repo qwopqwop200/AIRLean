@@ -448,9 +448,14 @@ def kElem (r : Req) (f : Fmt) (op : String) : M Model := do
   let vars := if f.flush x = x ∧ f.flush y = y then [(x, y)] else [(x, y), (f.flush x, f.flush y)]
   let encl ← vars.mapM fun (a, b) => elemIv op a b
   let mag := encl.foldl (fun m I => max m I.mag) 0
-  -- remainder: `ops_elem.fmod_bound`, 2 ulp of the divisor and 2 of the result
-  let B := if op = "remainder" then 2 * f.ulp (vars.foldl (fun m (_, b) => max m (ab b)) 0) + k * f.ulp mag + f.tau
-    else (if k = 0 then 0 else k * f.ulp mag + f.tau)
+  let zMag := vars.foldl (fun m (a, _) => max m (ab a)) 0
+  -- remainder: `ops_elem.fmod_bound`, 2 ulp of the divisor and 2 of the result;
+  -- transcendental/activation ops use `elemLibBound` (`LIB_f(z)`) when available.
+  let B := match elemLibBound op f.u f.tau (f.ulp mag) zMag mag with
+    | some lb => lb
+    | none =>
+      if op = "remainder" then 2 * f.ulp (vars.foldl (fun m (_, b) => max m (ab b)) 0) + k * f.ulp mag + f.tau
+      else (if k = 0 then 0 else k * f.ulp mag + f.tau)
   if f.mx < mag + B then throw "the result may overflow"
   return ⟨encl, B, true, f.mx, B / 16⟩
 

@@ -105,8 +105,10 @@ import AIRLean.Nan.Run
 import AIRLean.Nan.ShadowRun
 
 -- Overflow
+import AIRLean.Overflow.AccumBounds
 import AIRLean.Overflow.Analyze
 import AIRLean.Overflow.Check
+import AIRLean.Overflow.DemandedGuard
 import AIRLean.Overflow.Inline
 import AIRLean.Overflow.KnownBits
 import AIRLean.Overflow.Lower

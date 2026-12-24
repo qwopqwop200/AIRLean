@@ -52,23 +52,23 @@ plain access), a fence of thread `th` of threadgroup `tg`, or a barrier of threa
 inductive MItem where
   | acc (a : Acc) (ord : IR.Ordering)
   | fence (tg th : Nat) (ord : IR.Ordering)
-  | bar (tg : Nat)
+  | bar (tg : Nat) (flags : Nat := 3)
 
 def MItem.tg : MItem → Nat
   | .acc a _ => a.tg
   | .fence g _ _ => g
-  | .bar g => g
+  | .bar g _ => g
 
 /-- The thread (threadgroup, index) of an access or a fence. -/
 def MItem.thread? : MItem → Option (Nat × Nat)
   | .acc a _ => some (a.tg, a.th)
   | .fence g j _ => some (g, j)
-  | .bar _ => none
+  | .bar _ _ => none
 
-/-- The item the race judge sees: the access without its order, the barrier; no fence. -/
+/-- The item the race judge sees: the access without its order, the barrier with its `mem_flags`; no fence. -/
 def MItem.erase? : MItem → Option Item
   | .acc a _ => some (.acc a)
-  | .bar g => some (.bar g)
+  | .bar g fl => some (.bar g fl)
   | .fence .. => none
 
 def isRel : IR.Ordering → Bool
@@ -120,13 +120,13 @@ def Acquire (r q : Nat) : Prop :=
 /-- Synchronises-with: a release whose write an acquire reads. -/
 def Sw (p q : Nat) : Prop := ∃ w r x, Rf u w r x ∧ Release u p w ∧ Acquire u r q
 
-/-- Happens-before of the model. -/
-inductive Hb : Nat → Nat → Prop
-  | po {i k : Nat} : Po u i k → Hb i k
-  | bar {i b k : Nat} {x y : MItem} : i < b → b < k → u[i]? = some x → u[k]? = some y →
-      x.tg = y.tg → u[b]? = some (.bar x.tg) → Hb i k
-  | sw {i k : Nat} : Sw u i k → Hb i k
-  | trans {i j k : Nat} : Hb i j → Hb j k → Hb i k
+/-- Happens-before of the model for address space `space`. -/
+inductive Hb (space : Nat) : Nat → Nat → Prop
+  | po {i k : Nat} : Po u i k → Hb space i k
+  | bar {i b k : Nat} {x y : MItem} {fl : Nat} : i < b → b < k → u[i]? = some x → u[k]? = some y →
+      x.tg = y.tg → u[b]? = some (.bar x.tg fl) → flagsCover fl space = true → Hb space i k
+  | sw {i k : Nat} : Sw u i k → Hb space i k
+  | trans {i j k : Nat} : Hb space i j → Hb space j k → Hb space i k
 
 /-- Extended coherence order: reads-from, modification order and from-read, transitively
 closed. -/
@@ -142,7 +142,7 @@ def DataRace (i k : Nat) (x : Loc) : Prop :=
   ∃ a b o o', u[i]? = some (.acc a o) ∧ u[k]? = some (.acc b o') ∧ a.covers x = true ∧
     b.covers x = true ∧ (a.write = true ∨ b.write = true) ∧
     atomicPairExempt a b = false ∧
-    ¬ Hb u i k ∧ ¬ Hb u k i
+    ¬ Hb u x.space i k ∧ ¬ Hb u x.space k i
 
 /-- No fence in the run. -/
 def NoFence : Prop := ∀ (i g j : Nat) (o : IR.Ordering), u[i]? ≠ some (MItem.fence g j o)
@@ -172,7 +172,7 @@ theorem acquire_le {r q : Nat} (h : Acquire u r q) : r ≤ q := by
   · exact Nat.le_of_lt hp.1
 
 /-- **Happens-before goes forward** in the run. -/
-theorem hb_fwd {i k : Nat} (h : Hb u i k) : i < k := by
+theorem hb_fwd {space i k : Nat} (h : Hb u space i k) : i < k := by
   induction h with
   | po h => exact h.1
   | bar hib hbk => omega
@@ -199,7 +199,7 @@ theorem eco_fwd {i k : Nat} (h : Eco u i k) : i < k := by
 
 /-- **Coherence**: no item happens before an item that precedes it in the coherence order, and
 happens-before is irreflexive. -/
-theorem coherent {i k : Nat} (h : Hb u i k) : ¬ Eco u k i ∧ i ≠ k := by
+theorem coherent {space i k : Nat} (h : Hb u space i k) : ¬ Eco u k i ∧ i ≠ k := by
   have := hb_fwd h
   exact ⟨fun he => by have := eco_fwd he; omega, by omega⟩
 
@@ -225,7 +225,7 @@ theorem erase_at (hf : NoFence u) (ht : ∀ i : Nat, t[i]? = (u[i]?).bind MItem.
     {m : MItem} (hm : u[i]? = some m) : ∃ it, m.erase? = some it ∧ t[i]? = some it := by
   cases m with
   | acc a o => exact ⟨_, rfl, by rw [ht, hm]; rfl⟩
-  | bar g => exact ⟨_, rfl, by rw [ht, hm]; rfl⟩
+  | bar g fl => exact ⟨_, rfl, by rw [ht, hm]; rfl⟩
   | fence g j o => exact absurd hm (hf i g j o)
 
 theorem no_release (hf : NoFence u) (hr : RelaxedOnly u) {p w : Nat} : ¬ Release u p w := by
@@ -236,8 +236,8 @@ theorem no_release (hf : NoFence u) (hr : RelaxedOnly u) {p w : Nat} : ¬ Releas
 /-- **Relaxed atomics give no happens-before.** In a run with no fence whose atomics are all
 relaxed, the model's happens-before is `Race.HB` of the run without its orders. -/
 theorem hb_relaxed (hf : NoFence u) (hr : RelaxedOnly u)
-    (ht : ∀ i : Nat, t[i]? = (u[i]?).bind MItem.erase?) {i k : Nat} (h : Hb u i k) :
-    HB t i k := by
+    (ht : ∀ i : Nat, t[i]? = (u[i]?).bind MItem.erase?) {space i k : Nat} (h : Hb u space i k) :
+    HB t space i k := by
   induction h with
   | @po i k hpo =>
     obtain ⟨hik, ⟨g, j⟩, hi, hk⟩ := hpo
@@ -251,21 +251,21 @@ theorem hb_relaxed (hf : NoFence u) (hr : RelaxedOnly u)
     rw [hmk] at hk
     cases mi with
     | fence g' j' o => exact absurd hmi (hf i g' j' o)
-    | bar _ => cases hi
+    | bar _ _ => cases hi
     | acc a o =>
     cases mk with
     | fence g' j' o => exact absurd hmk (hf k g' j' o)
-    | bar _ => cases hk
+    | bar _ _ => cases hk
     | acc b o' =>
     simp only [Option.bind_some, MItem.thread?, Option.some.injEq, Prod.mk.injEq] at hi hk
     exact .po hik (by rw [ht, hmi]; rfl) (by rw [ht, hmk]; rfl) (hi.1.trans hk.1.symm)
       (hi.2.trans hk.2.symm)
-  | @bar i b k x y hib hbk hx hy hxy hb =>
+  | @bar i b k x y fl hib hbk hx hy hxy hb hfl =>
     obtain ⟨x', hex, htx⟩ := erase_at hf ht hx
     obtain ⟨y', hey, hty⟩ := erase_at hf ht hy
     refine .bar hib hbk htx hty (by rw [erase_tg hex, erase_tg hey, hxy]) ?_
     rw [ht, hb, erase_tg hex]
-    simp [MItem.erase?, Item.isBarOf]
+    simp [MItem.erase?, Item.isBarOf, hfl]
   | sw h =>
     obtain ⟨w, r, x, -, hrel, -⟩ := h
     exact absurd hrel (no_release hf hr)
@@ -299,7 +299,7 @@ theorem judge_relaxed {syncs : Nat} {whole : Bool} {c : Claim} {p : Pair}
           subst hj
           exact ⟨o, rfl⟩
         | fence g j' o => exact absurd hm (hf j g j' o)
-        | bar _ => cases hj
+        | bar _ _ => cases hj
     obtain ⟨o, ho⟩ := lift hi
     obtain ⟨o', ho'⟩ := lift hk
     exact ⟨a, b, o, o', ho, ho', hax, hbx, hw, hat, fun h => hnik (hb_relaxed hf hr ht h),
@@ -341,21 +341,21 @@ def Scope.includes : Scope → Nat → Nat → Bool
 inductive SItem where
   | acc (a : Acc) (ord : IR.Ordering) (sc : Scope)
   | fence (tg th : Nat) (ord : IR.Ordering) (sc : Scope)
-  | bar (tg : Nat)
+  | bar (tg : Nat) (flags : Nat := 3)
 
 def SItem.tg : SItem → Nat
   | .acc a _ _ => a.tg
   | .fence g _ _ _ => g
-  | .bar g => g
+  | .bar g _ => g
 
 def SItem.thread? : SItem → Option (Nat × Nat)
   | .acc a _ _ => some (a.tg, a.th)
   | .fence g j _ _ => some (g, j)
-  | .bar _ => none
+  | .bar _ _ => none
 
 def SItem.erase? : SItem → Option Item
   | .acc a _ _ => some (.acc a)
-  | .bar g => some (.bar g)
+  | .bar g fl => some (.bar g fl)
   | .fence .. => none
 
 section Scoped
@@ -394,13 +394,13 @@ def ScopedSw (rf : Nat → Nat → Loc → Prop) (p q : Nat) : Prop :=
     (u[w]?.map SItem.tg) = some gw ∧ (u[r]?.map SItem.tg) = some gr ∧
     sw.includes gw gr = true ∧ sr.includes gw gr = true
 
-/-- Scoped happens-before parameterized by an arbitrary `rf`. -/
-inductive ScopedHb (rf : Nat → Nat → Loc → Prop) : Nat → Nat → Prop
-  | po {i k : Nat} : SPo u i k → ScopedHb rf i k
-  | bar {i b k : Nat} {x y : SItem} : i < b → b < k → u[i]? = some x → u[k]? = some y →
-      x.tg = y.tg → u[b]? = some (.bar x.tg) → ScopedHb rf i k
-  | sw {i k : Nat} : ScopedSw u rf i k → ScopedHb rf i k
-  | trans {i j k : Nat} : ScopedHb rf i j → ScopedHb rf j k → ScopedHb rf i k
+/-- Scoped happens-before parameterized by an arbitrary `rf` and address space `space`. -/
+inductive ScopedHb (rf : Nat → Nat → Loc → Prop) (space : Nat) : Nat → Nat → Prop
+  | po {i k : Nat} : SPo u i k → ScopedHb rf space i k
+  | bar {i b k : Nat} {x y : SItem} {fl : Nat} : i < b → b < k → u[i]? = some x → u[k]? = some y →
+      x.tg = y.tg → u[b]? = some (.bar x.tg fl) → flagsCover fl space = true → ScopedHb rf space i k
+  | sw {i k : Nat} : ScopedSw u rf i k → ScopedHb rf space i k
+  | trans {i j k : Nat} : ScopedHb rf space i j → ScopedHb rf space j k → ScopedHb rf space i k
 
 /-- Conservative `rf`-independent over-approximation of `ScopedSw` across all valid `rf`. -/
 def OverSw (p q : Nat) : Prop :=
@@ -410,12 +410,12 @@ def OverSw (p q : Nat) : Prop :=
     sw.includes gw gr = true ∧ sr.includes gw gr = true
 
 /-- Conservative `rf`-independent over-approximation of `ScopedHb` across all valid `rf`. -/
-inductive OverHb : Nat → Nat → Prop
-  | po {i k : Nat} : SPo u i k → OverHb i k
-  | bar {i b k : Nat} {x y : SItem} : i < b → b < k → u[i]? = some x → u[k]? = some y →
-      x.tg = y.tg → u[b]? = some (.bar x.tg) → OverHb i k
-  | sw {i k : Nat} : OverSw u i k → OverHb i k
-  | trans {i j k : Nat} : OverHb i j → OverHb j k → OverHb i k
+inductive OverHb (space : Nat) : Nat → Nat → Prop
+  | po {i k : Nat} : SPo u i k → OverHb space i k
+  | bar {i b k : Nat} {x y : SItem} {fl : Nat} : i < b → b < k → u[i]? = some x → u[k]? = some y →
+      x.tg = y.tg → u[b]? = some (.bar x.tg fl) → flagsCover fl space = true → OverHb space i k
+  | sw {i k : Nat} : OverSw u i k → OverHb space i k
+  | trans {i j k : Nat} : OverHb space i j → OverHb space j k → OverHb space i k
 
 /-- No device-scope fence or non-relaxed atomic occurs in `u`. -/
 def NoDevSync : Prop :=
@@ -436,7 +436,7 @@ def ScopedDataRace (rf : Nat → Nat → Loc → Prop) (i k : Nat) (x : Loc) : P
   ∃ a b o o' sc sc', u[i]? = some (.acc a o sc) ∧ u[k]? = some (.acc b o' sc') ∧
     a.covers x = true ∧ b.covers x = true ∧ (a.write = true ∨ b.write = true) ∧
     atomicPairExempt a b = false ∧
-    ¬ ScopedHb u rf i k ∧ ¬ ScopedHb u rf k i
+    ¬ ScopedHb u rf x.space i k ∧ ¬ ScopedHb u rf x.space k i
 
 end Scoped
 
@@ -457,11 +457,11 @@ section ScopedProofs
 variable {u : Array SItem} {t : Array Item}
 
 /-- **All-`rf` soundness**: for every valid `rf`, `ScopedHb u rf` is contained in `OverHb u`. -/
-theorem scopedHb_le_overHb {rf : Nat → Nat → Loc → Prop} (hrf : ValidRf u rf) {i k : Nat}
-    (h : ScopedHb u rf i k) : OverHb u i k := by
+theorem scopedHb_le_overHb {rf : Nat → Nat → Loc → Prop} (hrf : ValidRf u rf) {space i k : Nat}
+    (h : ScopedHb u rf space i k) : OverHb u space i k := by
   induction h with
   | po h => exact .po h
-  | bar h1 h2 hx hy htg hb => exact .bar h1 h2 hx hy htg hb
+  | bar h1 h2 hx hy htg hb hfl => exact .bar h1 h2 hx hy htg hb hfl
   | sw h =>
     obtain ⟨w, r, x, sw, sr, gw, gr, hwr, hrel, hacq, hwg, hrg, hisw, hisr⟩ := h
     obtain ⟨hw, hr⟩ := hrf w r x hwr
@@ -503,11 +503,11 @@ private theorem rel_tg_scope (hnd : NoDevSync u) {p w : Nat} {sc : Scope}
 
 /-- **Threadgroup-scope isolation**: with no device-scope sync (`NoDevSync u`), every `OverHb`
 edge stays inside one threadgroup. -/
-theorem overHb_same_tg (hnd : NoDevSync u) {i k : Nat} (h : OverHb u i k) :
+theorem overHb_same_tg (hnd : NoDevSync u) {space i k : Nat} (h : OverHb u space i k) :
     ∃ x y, u[i]? = some x ∧ u[k]? = some y ∧ x.tg = y.tg := by
   induction h with
   | po h => exact spo_same_tg h
-  | bar _ _ hx hy htg _ => exact ⟨_, _, hx, hy, htg⟩
+  | bar _ _ hx hy htg _ _ => exact ⟨_, _, hx, hy, htg⟩
   | sw h =>
     obtain ⟨w, r, _, sw, _, gw, gr, _, _, hrel, hacq, hwg, hrg, hisw, _⟩ := h
     have hsw : sw = .threadgroup := rel_tg_scope hnd hrel
@@ -527,7 +527,7 @@ theorem overHb_same_tg (hnd : NoDevSync u) {i k : Nat} (h : OverHb u i k) :
 /-- **Cross-threadgroup isolation across ALL valid `rf`**: when `NoDevSync u`, no execution's
 `rf` can create a cross-threadgroup `ScopedHb` edge. -/
 theorem scopedHb_same_tg {rf : Nat → Nat → Loc → Prop} (hrf : ValidRf u rf) (hnd : NoDevSync u)
-    {i k : Nat} (h : ScopedHb u rf i k) :
+    {space i k : Nat} (h : ScopedHb u rf space i k) :
     ∃ x y, u[i]? = some x ∧ u[k]? = some y ∧ x.tg = y.tg :=
   overHb_same_tg hnd (scopedHb_le_overHb hrf h)
 
@@ -555,7 +555,7 @@ private theorem serase_nonfence (hf : SNoFence u) {j : Nat} {m : SItem} (hm : u[
     ∃ it, m.erase? = some it := by
   cases m with
   | acc a o sc => exact ⟨.acc a, rfl⟩
-  | bar g => exact ⟨.bar g, rfl⟩
+  | bar g fl => exact ⟨.bar g fl, rfl⟩
   | fence g th o sc => exact absurd hm (hf j g th o sc)
 
 private theorem no_srelease (hf : SNoFence u) (hr : SRelaxedOnly u) {p w : Nat} {sc : Scope} :
@@ -565,8 +565,8 @@ private theorem no_srelease (hf : SNoFence u) (hr : SRelaxedOnly u) {p w : Nat} 
   · exact hf p g j o' sc hp
 
 private theorem scopedHb_relaxed_ex {rf : Nat → Nat → Loc → Prop} (hf : SNoFence u)
-    (hr : SRelaxedOnly u) {f : Nat → Nat} (he : ErasesTo u t f) {j1 j2 : Nat}
-    (h : ScopedHb u rf j1 j2) : ∃ i1 i2, f i1 = j1 ∧ f i2 = j2 ∧ HB t i1 i2 := by
+    (hr : SRelaxedOnly u) {f : Nat → Nat} (he : ErasesTo u t f) {space j1 j2 : Nat}
+    (h : ScopedHb u rf space j1 j2) : ∃ i1 i2, f i1 = j1 ∧ f i2 = j2 ∧ HB t space i1 i2 := by
   induction h with
   | @po j1 j2 hpo =>
     obtain ⟨hj12, ⟨g, j⟩, h1, h2⟩ := hpo
@@ -579,28 +579,28 @@ private theorem scopedHb_relaxed_ex {rf : Nat → Nat → Loc → Prop} (hf : SN
     rw [hm1] at h1; rw [hm2] at h2
     cases m1 with
     | fence g' j' o sc => exact absurd hm1 (hf j1 g' j' o sc)
-    | bar _ => cases h1
+    | bar _ _ => cases h1
     | acc a o sc =>
     cases m2 with
     | fence g' j' o' sc' => exact absurd hm2 (hf j2 g' j' o' sc')
-    | bar _ => cases h2
+    | bar _ _ => cases h2
     | acc b o' sc' =>
     simp only [Option.bind_some, SItem.thread?, Option.some.injEq, Prod.mk.injEq] at h1 h2
     obtain ⟨i1, hfi1, ht1⟩ := he.surj hm1 (show (SItem.acc a o sc).erase? = some (.acc a) from rfl)
     obtain ⟨i2, hfi2, ht2⟩ := he.surj hm2 (show (SItem.acc b o' sc').erase? = some (.acc b) from rfl)
     have hi12 : i1 < i2 := he.lt_of_lt (by omega)
     exact ⟨i1, i2, hfi1, hfi2, .po hi12 ht1 ht2 (h1.1.trans h2.1.symm) (h1.2.trans h2.2.symm)⟩
-  | @bar j1 b j2 x y h1b hb2 hx hy hxy hb =>
+  | @bar j1 b j2 x y fl h1b hb2 hx hy hxy hb hfl =>
     obtain ⟨x', hex⟩ := serase_nonfence hf hx
     obtain ⟨y', hey⟩ := serase_nonfence hf hy
     obtain ⟨i1, hfi1, ht1⟩ := he.surj hx hex
     obtain ⟨i2, hfi2, ht2⟩ := he.surj hy hey
-    obtain ⟨ib, hfib, htb⟩ := he.surj hb (show (SItem.bar x.tg).erase? = some (.bar x.tg) from rfl)
+    obtain ⟨ib, hfib, htb⟩ := he.surj hb (show (SItem.bar x.tg fl).erase? = some (.bar x.tg fl) from rfl)
     have h1ib : i1 < ib := he.lt_of_lt (by omega)
     have hib2 : ib < i2 := he.lt_of_lt (by omega)
     refine ⟨i1, i2, hfi1, hfi2, .bar h1ib hib2 ht1 ht2 (by rw [serase_tg hex, serase_tg hey, hxy]) ?_⟩
     rw [htb, serase_tg hex]
-    simp [Item.isBarOf]
+    simp [Item.isBarOf, hfl]
   | sw h =>
     obtain ⟨_, _, _, _, _, _, _, _, hrel, _⟩ := h
     exact absurd hrel (no_srelease hf hr)
@@ -614,8 +614,8 @@ private theorem scopedHb_relaxed_ex {rf : Nat → Nat → Loc → Prop} (hf : SN
 /-- With no fences and relaxed atomics only, `ScopedHb u rf` on lifted positions collapses to
 `Race.HB t` for every `rf`. -/
 theorem scopedHb_relaxed {rf : Nat → Nat → Loc → Prop} (hf : SNoFence u) (hr : SRelaxedOnly u)
-    {f : Nat → Nat} (he : ErasesTo u t f) {i k : Nat} (h : ScopedHb u rf (f i) (f k)) :
-    HB t i k := by
+    {f : Nat → Nat} (he : ErasesTo u t f) {space i k : Nat} (h : ScopedHb u rf space (f i) (f k)) :
+    HB t space i k := by
   obtain ⟨i1, i2, hfi1, hfi2, hhb⟩ := scopedHb_relaxed_ex hf hr he h
   have h1 : i1 = i := he.inj hfi1
   have h2 : i2 = k := he.inj hfi2
@@ -650,7 +650,7 @@ theorem judgeScoped_relaxed {orders devOrders : Nat} {whole : Bool} {c : Claim} 
         simp only [SItem.erase?, Option.some.injEq, Item.acc.injEq] at hme
         subst hme; exact ⟨o, sc, hm⟩
       | fence _ _ _ _ => simp [SItem.erase?] at hme
-      | bar _ => simp [SItem.erase?] at hme
+      | bar _ _ => simp [SItem.erase?] at hme
     obtain ⟨o, sc, ho⟩ := lift hi
     obtain ⟨o', sc', ho'⟩ := lift hk
     rcases hmode with h0 | ⟨hd0, hct⟩

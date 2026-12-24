@@ -1137,7 +1137,7 @@ theorem fnextAtomic_ptr_resOK {P : Fnd → Prop} (hR : RuleOK P) {c : Cfg}
     {line : Nat} {ms : MemShs} {fs : Acc}
     {pa : Path} {a sv sc : Sh} {aout : Array Monitor.Finding} {taint writes isCoh : Bool}
     {airOp : String} {cO eO : Option Opnd} {cohTy ret : Option Ty} {fk : Option FKind}
-    {w n : Nat} {leaf : LTree}
+    {w n cohScope : Nat} {leaf : LTree}
     (hft : PendAtOK P ft) (hfs : ∀ f ∈ fs.fs, FndOK P f) :
     ResOK P (
       if (c.view q.alloc).isSome then fail s!"atomic on a view of an MTLBuffer at line {line}" ms fs else
@@ -1263,7 +1263,7 @@ theorem fnextAtomic_ptr_resOK {P : Fnd → Prop} (hR : RuleOK P) {c : Cfg}
           | .atomicrmw _ o .. => (llvmOrd o, 3, 3, true)
           | .cmpxchg o .. => (llvmOrd o, 3, 3, true)
           | .sync _ _ as _ =>
-            if isCoh then (0, 1, 0, false)
+            if isCoh then (0, cohScope, 0, false)
             else match airOp with
               | "load" => airSem as 1 2 3
               | "cmpxchg" => airSem as 3 5 6
@@ -1470,7 +1470,7 @@ theorem fnextAtomic_ptr_resOK {P : Fnd → Prop} (hR : RuleOK P) {c : Cfg}
                 | .atomicrmw _ o .. => (llvmOrd o, 3, 3, true)
                 | .cmpxchg o .. => (llvmOrd o, 3, 3, true)
                 | .sync _ _ as _ =>
-                  if isCoh then (0, 1, 0, false)
+                  if isCoh then (0, cohScope, 0, false)
                   else match airOp with
                     | "load" => airSem as 1 2 3
                     | "cmpxchg" => airSem as 3 5 6

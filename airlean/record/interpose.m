@@ -278,6 +278,7 @@ static void drop_gpu_snaps(NSArray *gs);
 @public
     id pso;
     __weak id bufs[MAXB];      // weak: the recorder must not keep a freed buffer alive
+    uint64_t buf_uids[MAXB];   // recorded buffer uid even if the weak ref later becomes nil
     NSUInteger offs[MAXB];
     NSUInteger strides[MAXB];  // attributeStride of setBuffer / setBytes (NOSTRIDE: none)
     NSData *__strong bytes[MAXB];
@@ -2937,6 +2938,7 @@ static void vft_bind(RecEnc *e, id table, NSUInteger idx) {
     if (!e) return;
     if (idx < MAXB) {
         e->bufs[idx] = nil;
+        e->buf_uids[idx] = 0;
         e->bytes[idx] = nil;
         e->nilset[idx] = NO;
         [e->rtSlots removeIndex:idx];
@@ -3298,6 +3300,7 @@ static void enc_event(id enc, NSString *ev, NSDictionary *extra) {
 }
 
 static void register_buffer(id<MTLBuffer> b);
+static uint64_t buf_pend_key_existing(id buf);
 static void set_buf(id enc, id buf, NSUInteger off, NSUInteger stride, NSUInteger idx) {
     RecEnc *e = enc_state(enc);
     if (!e || idx >= MAXB) return;
@@ -3306,12 +3309,18 @@ static void set_buf(id enc, id buf, NSUInteger off, NSUInteger stride, NSUIntege
     vft_unbind(e, idx);
     [e->rtSlots removeIndex:idx];
     [e->rtAccels removeObjectForKey:@(idx)];
-    if (buf) { register_buffer(buf); [e->everBound addObject:buf]; }
+    if (buf) {
+        register_buffer(buf);
+        e->buf_uids[idx] = buf_pend_key_existing(buf);
+        [e->everBound addObject:buf];
+    } else {
+        e->buf_uids[idx] = 0;
+    }
 }
 static void set_bytes(id enc, const void *p, NSUInteger len, NSUInteger stride, NSUInteger idx) {
     RecEnc *e = enc_state(enc);
     if (!e || idx >= MAXB) return;
-    e->bufs[idx] = nil; e->strides[idx] = stride; e->bytes[idx] = [NSData dataWithBytes:p length:len];
+    e->bufs[idx] = nil; e->buf_uids[idx] = 0; e->strides[idx] = stride; e->bytes[idx] = [NSData dataWithBytes:p length:len];
     e->nilset[idx] = NO;
     vft_unbind(e, idx);
     [e->rtSlots removeIndex:idx];
@@ -3785,7 +3794,7 @@ static void hook_accel_encoder_class(Class c) {
 static void rt_bind_accel(id enc, id obj, NSUInteger idx) {
     RecEnc *e = enc_state(enc);
     if (!e || idx >= MAXB) return;
-    e->bufs[idx] = nil; e->bytes[idx] = nil; e->nilset[idx] = NO;
+    e->bufs[idx] = nil; e->buf_uids[idx] = 0; e->bytes[idx] = nil; e->nilset[idx] = NO;
     vft_unbind(e, idx);
     if (obj) {
         if (!e->rtSlots) e->rtSlots = [NSMutableIndexSet indexSet];
@@ -3808,7 +3817,7 @@ static void rt_bind_accel(id enc, id obj, NSUInteger idx) {
 static void rt_bind(id enc, id obj, NSUInteger idx) {
     RecEnc *e = enc_state(enc);
     if (!e || idx >= MAXB) return;
-    e->bufs[idx] = nil; e->bytes[idx] = nil; e->nilset[idx] = NO;
+    e->bufs[idx] = nil; e->buf_uids[idx] = 0; e->bytes[idx] = nil; e->nilset[idx] = NO;
     vft_unbind(e, idx);
     [e->rtAccels removeObjectForKey:@(idx)];
     if (obj) {
@@ -4082,10 +4091,10 @@ static uint64_t buf_pend_key(id buf) {
     long u = obj_uid(buf);
     return u > 0 ? (uint64_t)u : (PEND_RAW_BIT | (uint64_t)(uintptr_t)(__bridge void *)buf);
 }
-// Metal API lifetime: a buffer was freed (how "free") or made purgeable
-// ("volatile", "empty") while command buffers that use it (bound, blitted, made resident) had
-// not completed. Writes a "release" event {uid, how, pending: [[cb, live status, committed]]}
-// naming them, with each one's status read now; none when no such command buffer exists.
+// Metal API lifetime: a buffer was freed (how "free"), marked aliasable ("aliasable"), or made
+// purgeable ("volatile", "empty") while command buffers that use it (bound, blitted, made
+// resident) had not completed. Writes a "release" event {uid, how, pending: [[cb, live status,
+// committed]]} naming them, with each one's status read now; none when no such command buffer exists.
 static void buffer_released(long uid, const void *ptr, NSString *how) {
     (void)ptr;
     if (!g_events_on || !g_live_cbs) return;
@@ -4849,6 +4858,7 @@ static void record_dispatch_state(RecEnc *e, NSString *kind, MTLSize grid, MTLSi
     NSMutableArray *scan = [NSMutableArray array];        // @[@"bytes"|@"buffer", index, NSData]
     NSMutableArray *unscannedPriv = [NSMutableArray array];
     NSMutableArray *unscannedPrivRes = [NSMutableArray array];
+    NSMutableArray *freedUids = nil; // @[index, @(uid)] for weak bindings already deallocated
     for (int i = 0; i < MAXB; i++) {
         if (e->bytes[i]) {
             NSMutableDictionary *bd = [@{@"index": @(i), @"data": [e->bytes[i] base64EncodedStringWithOptions:0]} mutableCopy];
@@ -4859,7 +4869,13 @@ static void record_dispatch_state(RecEnc *e, NSString *kind, MTLSize grid, MTLSi
         }
         if (e->nilset[i]) { [nils addObject:@(i)]; continue; }
         id<MTLBuffer> b = e->bufs[i];
-        if (!b) continue;
+        if (!b) {
+            if (e->buf_uids[i] != 0) {
+                if (!freedUids) freedUids = [NSMutableArray array];
+                [freedUids addObject:@[@(i), @(e->buf_uids[i])]];
+            }
+            continue;
+        }
         NSData *raw = nil;
         NSMutableDictionary *bd = binding_dict(b, i, e->offs[i], &raw, cb, seq);
         if (e->strides[i] != NOSTRIDE) bd[@"attribute_stride"] = @(e->strides[i]);
@@ -5067,6 +5083,12 @@ static void record_dispatch_state(RecEnc *e, NSString *kind, MTLSize grid, MTLSi
     if (g_events_on) {
         NSMutableArray *refs = [NSMutableArray array];
         for (NSArray *a in bound) [refs addObject:bref(a[1])];
+        if (freedUids) {
+            for (NSArray *fu in freedUids) {
+                uint64_t fuid = [fu[1] unsignedLongLongValue];
+                [refs addObject:@[[NSString stringWithFormat:@"freed_%llu", (unsigned long long)fuid], @(fuid)]];
+            }
+        }
         if (e->texObjs.count) {
             NSMutableSet *seenTex = [NSMutableSet set];
             for (NSNumber *k in [e->texObjs.allKeys sortedArrayUsingSelector:@selector(compare:)]) {
@@ -5095,6 +5117,38 @@ static void record_dispatch_state(RecEnc *e, NSString *kind, MTLSize grid, MTLSi
     }
     if (cb) {
         record_dispatch_state_post_touch(cb, e, bound, seq);
+        if (freedUids) {
+            NSMutableArray *freshFreed = [NSMutableArray array];
+            LOCK;
+            BOOL c_committed = cb->committed;
+            if (!cb->released) {
+                for (NSArray *fu in freedUids) {
+                    if (![cb->touchedUids containsObject:fu[1]]) {
+                        [cb->touchedUids addObject:fu[1]];
+                        [freshFreed addObject:fu[1]];
+                    }
+                }
+            }
+            UNLOCK;
+            if (g_events_on && freshFreed.count) {
+                NSInteger st;
+                if (cb->isMtl4) {
+                    st = atomic_load(&cb->finished) ? (NSInteger)MTLCommandBufferStatusCompleted
+                        : (c_committed ? (NSInteger)MTLCommandBufferStatusCommitted
+                                       : (NSInteger)MTLCommandBufferStatusNotEnqueued);
+                } else {
+                    id cbo = cb->obj;
+                    t_depth++;
+                    st = (cbo && [cbo respondsToSelector:@selector(status)])
+                        ? (NSInteger)[(id<MTLCommandBuffer>)cbo status] : -1;
+                    t_depth--;
+                }
+                for (NSNumber *fuid in freshFreed) {
+                    emit(@{@"ev": @"release", @"uid": fuid, @"how": @"free",
+                           @"pending": @[@[@(cb->cbid), @(st), @(c_committed)]]});
+                }
+            }
+        }
     }
 }
 
@@ -5699,6 +5753,7 @@ static void hook_buffer_class(Class c) {
                 id<MTLHeap> h = nil;
                 @try { h = [(id<MTLBuffer>)self heap]; } @catch (NSException *ex) {}
                 emit(@{@"ev": @"aliasable", @"uid": @(t->uid), @"heap_uid": @(h ? obj_uid(h) : 0)});
+                buffer_released(t->uid, t->ptr, @"aliasable");
             }
         }
         LEAVE;
@@ -7435,7 +7490,8 @@ static void hook_ioqueue_class(Class c) {
 @public
     __weak id owner;
     id pso;
-    __strong id bufs[MAXB];
+    __weak id bufs[MAXB];      // weak: the recorder must not keep a freed buffer alive
+    uint64_t buf_uids[MAXB];   // recorded buffer uid so executeCommandsInBuffer: knows it even after dealloc
     NSUInteger offs[MAXB];
     NSUInteger strides[MAXB];
     NSUInteger tgmem[MAXB];
@@ -8090,14 +8146,14 @@ static BOOL icmd_has_state_locked(RecICmd *c) {
     if (!c) return NO;
     if (c->kind != 0 || c->pso != nil || c->barrier) return YES;
     for (int i = 0; i < MAXB; i++) {
-        if (c->bufs[i] != nil || c->tgset[i]) return YES;
+        if (c->bufs[i] != nil || c->buf_uids[i] != 0 || c->tgset[i]) return YES;
     }
     return NO;
 }
 static void icmd_reset_locked(RecICmd *c) {
     c->pso = nil;
     for (int i = 0; i < MAXB; i++) {
-        c->bufs[i] = nil; c->offs[i] = 0; c->strides[i] = NOSTRIDE; c->tgmem[i] = 0; c->tgset[i] = NO;
+        c->bufs[i] = nil; c->buf_uids[i] = 0; c->offs[i] = 0; c->strides[i] = NOSTRIDE; c->tgmem[i] = 0; c->tgset[i] = NO;
     }
     c->kind = 0; c->barrier = NO;
 }
@@ -8169,9 +8225,13 @@ static void hook_icmd_class(Class c) {
     HOOK(c, "setKernelBuffer:offset:atIndex:", ^void(id self, id b, NSUInteger off, NSUInteger idx) {
         ENTER(_n);
         if (outer && idx < MAXB) {
+            uint64_t buid = 0;
+            if (b) {
+                register_buffer(b);
+                buid = buf_pend_key_existing(b);
+            }
             RecICmd *cm = icmd_state(self);
-            if (cm) { LOCK; cm->bufs[idx] = b; cm->offs[idx] = off; cm->strides[idx] = NOSTRIDE; icmd_bump_locked(cm); UNLOCK; }
-            if (b) register_buffer(b);
+            if (cm) { LOCK; cm->bufs[idx] = b; cm->buf_uids[idx] = buid; cm->offs[idx] = off; cm->strides[idx] = NOSTRIDE; icmd_bump_locked(cm); UNLOCK; }
         }
         ((void (*)(id, SEL, id, NSUInteger, NSUInteger))_o)(self, _s, b, off, idx);
         LEAVE;
@@ -8179,9 +8239,13 @@ static void hook_icmd_class(Class c) {
     HOOK(c, "setKernelBuffer:offset:attributeStride:atIndex:", ^void(id self, id b, NSUInteger off, NSUInteger st, NSUInteger idx) {
         ENTER(_n);
         if (outer && idx < MAXB) {
+            uint64_t buid = 0;
+            if (b) {
+                register_buffer(b);
+                buid = buf_pend_key_existing(b);
+            }
             RecICmd *cm = icmd_state(self);
-            if (cm) { LOCK; cm->bufs[idx] = b; cm->offs[idx] = off; cm->strides[idx] = st; icmd_bump_locked(cm); UNLOCK; }
-            if (b) register_buffer(b);
+            if (cm) { LOCK; cm->bufs[idx] = b; cm->buf_uids[idx] = buid; cm->offs[idx] = off; cm->strides[idx] = st; icmd_bump_locked(cm); UNLOCK; }
         }
         ((void (*)(id, SEL, id, NSUInteger, NSUInteger, NSUInteger))_o)(self, _s, b, off, st, idx);
         LEAVE;
@@ -8254,12 +8318,14 @@ static long icb_record(id enc, RecEnc *e, RecICB *s, RecICmd *cm, NSUInteger i, 
     for (int k = 0; k < MAXB; k++) {
         if (s->inheritBuffers) {
             st->bufs[k] = e->bufs[k];
+            st->buf_uids[k] = e->buf_uids[k];
             st->offs[k] = e->offs[k];
             st->strides[k] = e->strides[k];
             st->bytes[k] = e->bytes[k];
             st->nilset[k] = e->nilset[k];
         } else {
             st->bufs[k] = cm->bufs[k];
+            st->buf_uids[k] = cm->buf_uids[k];
             st->offs[k] = cm->offs[k];
             st->strides[k] = cm->strides[k];
             st->nilset[k] = NO;
@@ -9785,12 +9851,13 @@ static NSString *mtl4_bind(id enc, RecEnc *e) {
     e->tables = NO;
     objc_setAssociatedObject(e, kVftBind, nil, OBJC_ASSOCIATION_RETAIN);
     for (int i = 0; i < MAXB; i++) {
-        e->bufs[i] = nil; e->bytes[i] = nil; e->offs[i] = 0; e->strides[i] = strides[i];
+        e->bufs[i] = nil; e->buf_uids[i] = 0; e->bytes[i] = nil; e->offs[i] = 0; e->strides[i] = strides[i];
         if (!addr[i]) continue;
         uint64_t base = 0;
         id<MTLBuffer> b = lookup_gpu_address(addr[i], &base);
         if (!b) { unknown = YES; continue; }
         e->bufs[i] = b;
+        e->buf_uids[i] = buf_pend_key_existing(b);
         e->offs[i] = (NSUInteger)(addr[i] - base);
     }
     if (texRids.count) {
