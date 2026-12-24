@@ -313,3 +313,147 @@ def place_special(case, rng):
     store = D.round_to(a, d).astype(case.inputs[n].dtype)
     views = {k: w for k, w in case.views.items() if k != n}
     return replace(case, inputs=dict(case.inputs, **{n: store}), views=views, tag=case.tag + "+sv")
+
+
+# ----------------------------------------------------------------------------- adversarial regimes
+
+E8M0_EDGE_LOW: tuple[int, ...] = tuple(range(103, 116))
+E8M0_EDGE_HIGH: tuple[int, ...] = tuple(range(139, 152))
+E8M0_EDGE_SPECIAL: tuple[int, ...] = (0, 255)
+_E8M0_EDGE_POOL = np.array(E8M0_EDGE_LOW + E8M0_EDGE_HIGH + E8M0_EDGE_SPECIAL, dtype=np.uint8)
+
+
+def _norm_shape(shape) -> tuple[int, ...]:
+    if isinstance(shape, (int, np.integer)):
+        sh = (int(shape),)
+    else:
+        sh = tuple(int(d) for d in shape)
+    if any(d < 0 for d in sh):
+        raise ValueError(f"negative dimension in shape {sh!r}")
+    return sh
+
+
+def gen_prefix_masked(rng: np.random.Generator, shape, dtype=np.float32) -> np.ndarray:
+    """Generate float tensor with contiguous leading `-inf` masked prefix blocks along the last axis.
+
+    Targets online softmax, logsumexp, cross-entropy, and SDPA kernels where an all-`-inf`
+    leading tile triggers `(-inf) - (-inf) = NaN` if running-max transitions are unguarded.
+    """
+    sh = _norm_shape(shape)
+    dt = np.dtype(dtype)
+    if not np.issubdtype(dt, np.floating):
+        raise ValueError(f"gen_prefix_masked requires a floating dtype, got {dt}")
+    if len(sh) == 0:
+        return np.asarray(-np.inf, dtype=dt)
+    if 0 in sh:
+        return np.empty(sh, dtype=dt)
+
+    n = sh[-1]
+    rows = int(math.prod(sh[:-1]))
+    # Finite suffix values in a safe range across f16/f32/f64.
+    out = np.clip(rng.standard_normal((rows, n)) * 2.0, -20.0, 20.0).astype(dt)
+    if n == 1:
+        out[:, 0] = dt.type(-np.inf)
+        return out.reshape(sh)
+
+    # Structural prefix lengths hitting SIMD (32), tile (64/128), half-row, and edge boundaries.
+    struct_k = sorted({k for k in (1, 2, 16, 31, 32, 33, 64, 128, n // 2, n - 1) if 1 <= k < n})
+    for r in range(rows):
+        if r == 0 or not struct_k or rng.random() < 0.75:
+            # Guarantee a contiguous leading `-inf` prefix followed by finite tail.
+            if struct_k and rng.random() < 0.7:
+                k = int(struct_k[int(rng.integers(len(struct_k)))])
+            else:
+                k = int(rng.integers(1, n))
+        else:
+            # For multi-row tensors, occasionally mask an entire row to test all-masked handling.
+            k = n
+        out[r, :k] = dt.type(-np.inf)
+    return out.reshape(sh)
+
+
+def gen_steep_log_decay(rng: np.random.Generator, shape, dtype=np.float32) -> np.ndarray:
+    """Generate steep/bimodal log-decay sequences with dynamic-range span > 80.
+
+    Targets chunked linear attention, Mamba, and GLA kernels where extreme log-decay spans
+    trigger `exp(S_i - S_j)` overflow/underflow (`inf * 0 = NaN`). All values are finite and <= 0.
+    """
+    sh = _norm_shape(shape)
+    dt = np.dtype(dtype)
+    if not np.issubdtype(dt, np.floating):
+        raise ValueError(f"gen_steep_log_decay requires a floating dtype, got {dt}")
+    if len(sh) == 0:
+        return np.asarray(-95.0, dtype=dt)
+    if 0 in sh:
+        return np.empty(sh, dtype=dt)
+
+    size = int(math.prod(sh))
+    if size == 1:
+        val = float(rng.uniform(-120.0, -85.0))
+        return np.full(sh, val, dtype=dt)
+
+    # Bimodal log-decays: near-zero retention in [-0.5, -1e-3] and steep decay in [-120.0, -85.0].
+    steep_mask = rng.random(size) < 0.5
+    if not np.any(steep_mask):
+        steep_mask[int(rng.integers(size))] = True
+    if np.all(steep_mask):
+        steep_mask[int(rng.integers(size))] = False
+
+    near_zero = rng.uniform(-0.5, -1e-3, size=size)
+    steep = rng.uniform(-120.0, -85.0, size=size)
+    vals = np.where(steep_mask, steep, near_zero).astype(dt)
+    return vals.reshape(sh)
+
+
+def gen_raw_e8m0_edge(rng: np.random.Generator, count: int) -> np.ndarray:
+    """Generate raw uint8 E8M0 scale exponent bytes concentrated at boundary exponents.
+
+    Concentrates samples in `[103..115]` (underflow/subnormal edge), `[139..151]` (overflow edge),
+    plus `0` and `255` (E8M0 extreme/NaN) for MXFP4/FP8 dequantization and QMM kernels.
+    """
+    n = int(count)
+    if n < 0:
+        raise ValueError(f"count must be non-negative, got {count!r}")
+    if n == 0:
+        return np.empty((0,), dtype=np.uint8)
+    if n < 4:
+        idx = rng.integers(len(_E8M0_EDGE_POOL), size=n)
+        return _E8M0_EDGE_POOL[idx].astype(np.uint8, copy=False)
+
+    # Guarantee coverage of all three edge regimes (low, high, and 0/255 specials).
+    out = np.empty(n, dtype=np.uint8)
+    out[0] = E8M0_EDGE_LOW[int(rng.integers(len(E8M0_EDGE_LOW)))]
+    out[1] = E8M0_EDGE_HIGH[int(rng.integers(len(E8M0_EDGE_HIGH)))]
+    out[2] = 0
+    out[3] = 255
+    if n > 4:
+        idx = rng.integers(len(_E8M0_EDGE_POOL), size=n - 4)
+        out[4:] = _E8M0_EDGE_POOL[idx]
+    rng.shuffle(out)
+    return out
+
+
+def gen_inner_stride0_2p31_meta(block_size: int = 256) -> dict[str, object]:
+    """Return descriptor metadata for inner-axis stride-0 replication near `2^31 - block_size`.
+
+    Exercises 32-bit signed loop-counter wraparound (`i + block_size >= 2^31`) using a 1-element
+    stride-0 broadcast view instead of allocating ~8 GiB of backing memory.
+    """
+    bs = int(block_size)
+    if bs <= 0 or bs >= (1 << 31):
+        raise ValueError(f"block_size must be in [1, 2^31 - 1], got {block_size!r}")
+    limit_i32 = (1 << 31) - 1
+    wrap_start = (1 << 31) - bs
+    return {
+        "regime": "inner_stride0_2p31",
+        "block_size": bs,
+        "base_shape": (1, 1),
+        "logical_shape": (1, limit_i32),
+        "strides": (1, 0),
+        "inner_axis": 1,
+        "inner_stride": 0,
+        "wrap_start": wrap_start,
+        "logical_inner": limit_i32,
+        "physical_elems": 1,
+        "view_ops": [("broadcast", [1, limit_i32])],
+    }

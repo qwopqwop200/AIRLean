@@ -51,6 +51,9 @@ jobs:
       - name: Axiom audit (every library constant, the listed theorems)
         working-directory: lean
         run: lake env lean AxiomAudit.lean
+      - name: Statements & TrustedClosure audit
+        working-directory: lean
+        run: lake env lean StatementsAudit.lean
       - name: Independent kernel proof re-check (leanchecker)
         working-directory: lean
         run: |

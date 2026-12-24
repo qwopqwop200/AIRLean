@@ -173,7 +173,7 @@ def StepSim (V : Nat → PBV) (c : Code) (pm : Concrete.Priv) :
           vs[2]? = some (.int w (UInt64.ofNat n)) ∧
           ThOK V s' t' pm
       | _, _ => False
-  | .barrier prio line s', out => ∃ t' args,
+  | .barrier prio line s' _, out => ∃ t' args,
       out = .stop (.barrier false args prio line) t' pm () ∧ ThOK V s' t' pm
   | .coll site prio coll args dst s', out =>
       ∃ t' cargs,

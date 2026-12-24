@@ -1,4 +1,5 @@
 import AIRLean.Prove.Spec
+import AIRLean.Prove.SweepDisjoint
 import AIRLean.Sem.ApproxRules
 import AIRLean.Sem.GroupEval
 import Std.Data.HashSet
@@ -28,8 +29,10 @@ structure Setup where
   mem : Mem := {}
   globals : Std.HashMap String Val := {}
   tgAllocs : Array Nat := #[]
-  /-- The spec's buffers: name, address space, allocation id. -/
+  /-- The spec's backing (non-aliased) buffers: name, address space, allocation id. -/
   bufAt : Array (Buf × Nat × Nat) := #[]
+  /-- Aliased view buffers (`alias VIEW = BASE + OFF`): view buf, address space, base allocation id, byte offset. -/
+  aliasAt : Array (Buf × Nat × Nat × Nat) := #[]
 
 def Setup.alloc (s : Setup) (kind : AllocKind) (as size : Nat) (init : Option ByteArray := none)
     (name : String := "") : Setup × Ptr :=
@@ -81,6 +84,15 @@ def setupGlobals (mod : Module) (L : Layout) (ops : Ops Concrete.Priv)
       s := { s with mem := ← okR (Mem.store L s.mem g.ty v p) }
   pure s
 
+/-- Resolve an alias chain `view -> base + off` within `fuel` steps, rejecting cycles. -/
+private def resolveAliasChain (amap : Std.HashMap String (String × Nat)) :
+    Nat → String → Nat → Except String (String × Nat)
+  | 0, name, _ => .error s!"alias cycle involving buffer {name}"
+  | fuel + 1, name, acc =>
+    match amap.get? name with
+    | none => .ok (name, acc)
+    | some (base, off) => resolveAliasChain amap fuel base (acc + off)
+
 /-- The kernel's arguments: threadgroup memory first, then the buffers, as the spec binds them. -/
 def setupArgs (sp : Spec) (E : Env) (mod : Module) (L : Layout) (kfn : Function) (ki : KernelInfo)
     (s : Setup) : Except String (Setup × Array KArg) := do
@@ -89,6 +101,36 @@ def setupArgs (sp : Spec) (E : Env) (mod : Module) (L : Layout) (kfn : Function)
   for p in params do
     args := args.push (.val (← okR (Eval.build mod zeroLeaf 32 p.ty)))
   let mut s := s
+  -- Validate `alias VIEW = BASE + BYTE_OFFSET` declarations up front.
+  -- When `VIEW` is a declared `buffer` slot, it is bound to `BASE`'s backing allocation at offset
+  -- `BYTE_OFFSET` (catching cross-binding races). When `VIEW` is a logical alias not bound to a
+  -- separate `buffer` slot, it is accepted after validating that `BASE` exists and is acyclic.
+  let mut rawAlias : Std.HashMap String (String × Nat) := {}
+  for (viewName, baseName, byteOff) in sp.aliases do
+    unless sp.bufs.any (·.name == baseName) || sp.aliases.any (·.1 == baseName) do
+      throw s!"alias {viewName} = {baseName} + {byteOff}: unknown base buffer {baseName}"
+    if viewName == baseName then
+      throw s!"alias {viewName} = {baseName} + {byteOff}: buffer cannot alias itself"
+    if rawAlias.contains viewName then
+      throw s!"alias {viewName}: declared twice"
+    if let some vb := sp.bufs.find? (·.name == viewName) then
+      if vb.fixed.isSome then
+        throw s!"alias {viewName}: aliased view buffer cannot have fixed contents"
+    rawAlias := rawAlias.insert viewName (baseName, byteOff)
+  let mut resolvedAlias : Std.HashMap String (String × Nat) := {}
+  for (viewName, _, _) in sp.aliases do
+    let (rootName, totalOff) ← resolveAliasChain rawAlias (sp.aliases.length + 1) viewName 0
+    let some bb := sp.bufs.find? (·.name == rootName)
+      | throw s!"alias {viewName}: unknown base buffer {rootName}"
+    let baseBytes := bb.count * bb.ty.size
+    if let some vb := sp.bufs.find? (·.name == viewName) then
+      let viewBytes := vb.count * vb.ty.size
+      unless totalOff + viewBytes ≤ baseBytes do
+        throw s!"alias {viewName} = {rootName} + {totalOff}: exceeds base buffer {rootName} size ({baseBytes} bytes)"
+      resolvedAlias := resolvedAlias.insert viewName (rootName, totalOff)
+    else
+      unless totalOff ≤ baseBytes do
+        throw s!"alias {viewName} = {rootName} + {totalOff}: offset exceeds base buffer {rootName} size ({baseBytes} bytes)"
   let mut bufs : Array KernelArg := #[]
   let mut activeTg : Std.HashSet Nat := {}
   let mut activeBuf : Std.HashSet Nat := {}
@@ -102,6 +144,8 @@ def setupArgs (sp : Spec) (E : Env) (mod : Module) (L : Layout) (kfn : Function)
   let mut seenBuf : Std.HashSet Nat := {}
   let mut tgBySlot : Std.HashMap Nat Ptr := {}
   let mut bufBySlot : Std.HashMap Nat Ptr := {}
+  let mut baseByName : Std.HashMap String (Nat × Ptr) := {}
+  let mut aliasedBufs : Array (KernelArg × Nat × Nat × Buf) := #[]
   for ka in ki.args do
     let some p := params[ka.index]? | throw "kernel argument index"
     match ka.kind with
@@ -126,6 +170,7 @@ def setupArgs (sp : Spec) (E : Env) (mod : Module) (L : Layout) (kfn : Function)
         args := args.set! ka.index (.val (.ptr as q))
     | .builtin => args := args.set! ka.index (.builtin (ka.builtin.getD "") (L.resolve p.ty))
     | _ => if !ka.unused then throw s!"kernel argument {ka.name} of an unsupported kind"
+  -- Pass 1: allocate backing (non-aliased) buffers.
   for ka in bufs do
     let p := params[ka.index]!
     let as := match L.resolve p.ty with | .ptr _ as => as | _ => 1
@@ -140,16 +185,36 @@ def setupArgs (sp : Spec) (E : Env) (mod : Module) (L : Layout) (kfn : Function)
       if ka.unused then continue
       throw s!"buffer({idx}) ({ka.name}) is not in the spec"
     | some b =>
-      match bufBySlot.get? idx with
-      | some q => args := args.set! ka.index (.val (.ptr as q))
-      | none =>
-        let data ← fixedBytes E b
-        let (s', q) := s.alloc (.buffer idx) as (b.count * b.ty.size) data (name := b.name)
-        s := { s' with bufAt := s'.bufAt.push (b, as, q.alloc) }
-        bufBySlot := bufBySlot.insert idx q
-        args := args.set! ka.index (.val (.ptr as q))
+      if resolvedAlias.contains b.name then
+        aliasedBufs := aliasedBufs.push (ka, as, idx, b)
+      else
+        match bufBySlot.get? idx with
+        | some q => args := args.set! ka.index (.val (.ptr as q))
+        | none =>
+          let data ← fixedBytes E b
+          let (s', q) := s.alloc (.buffer idx) as (b.count * b.ty.size) data (name := b.name)
+          s := { s' with bufAt := s'.bufAt.push (b, as, q.alloc) }
+          bufBySlot := bufBySlot.insert idx q
+          baseByName := baseByName.insert b.name (as, q)
+          args := args.set! ka.index (.val (.ptr as q))
+  -- Pass 2: bind aliased view buffers to their base buffer's backing allocation + byte offset.
+  for (ka, as, idx, b) in aliasedBufs do
+    let some (rootName, totalOff) := resolvedAlias.get? b.name
+      | throw s!"alias {b.name}: internal resolution error"
+    let some (baseAs, baseQ) := baseByName.get? rootName
+      | throw s!"alias {b.name} = {rootName} + {totalOff}: base buffer {rootName} is not bound by kernel"
+    unless as == baseAs do
+      throw s!"alias {b.name}: address space {as} differs from base buffer {rootName} ({baseAs})"
+    match bufBySlot.get? idx with
+    | some q => args := args.set! ka.index (.val (.ptr as q))
+    | none =>
+      let q : Ptr := { alloc := baseQ.alloc, off := baseQ.off + (totalOff : Int) }
+      s := { s with aliasAt := s.aliasAt.push (b, as, baseQ.alloc, totalOff) }
+      bufBySlot := bufBySlot.insert idx q
+      args := args.set! ka.index (.val (.ptr as q))
   for b in sp.bufs do
-    unless s.bufAt.any (·.1.name == b.name) do throw s!"buffer {b.name}: no argument of the kernel is [[buffer({b.slot})]]"
+    unless s.bufAt.any (·.1.name == b.name) || s.aliasAt.any (·.1.name == b.name) do
+      throw s!"buffer {b.name}: no argument of the kernel is [[buffer({b.slot})]]"
   pure (s, args)
 
 /-- Everything a prove run needs about the kernel and its launch. -/
@@ -495,7 +560,12 @@ def Ctx.initByte (c : Ctx) (l : Loc) : DM Arg := do
   | none => dm (·.inputByte l)
 
 def Ctx.allocOf (c : Ctx) (name : String) : Option (Nat × Nat) :=
-  (c.setup.bufAt.find? (·.1.name == name)).map fun (_, as, al) => (as, al)
+  match c.setup.bufAt.find? (·.1.name == name) with
+  | some (_, as, al) => some (as, al)
+  | none =>
+    match c.setup.aliasAt.find? (·.1.name == name) with
+    | some (_, as, al, 0) => some (as, al)
+    | _ => none
 
 /-- The concrete start of thread `t` of threadgroup `g` (`Eval.start`). -/
 def Ctx.startThread (c : Ctx) (g : Dim3 × Dim3) (t : Nat) : Except String Thread := do
@@ -576,23 +646,64 @@ def Ctx.crossRaceCheck (c : Ctx) (fps : Array Fp) : DM (Array (Arg × String)) :
       else msg
     .error msg'
 
+/-- Threadgroups `g ..< g + n` one after another, enforcing barrier `mem_flags` inside each
+threadgroup (`runFromFlags`). -/
+def Ctx.groupsFromFlags (c : Ctx) (L : Launch) : Nat → Nat → GRes → Array Fp → DM (GRes × Array Fp)
+  | 0, _, r, fps => pure (r, fps)
+  | n + 1, g, r, fps => do
+    let ths ← match c.groupThreads g with
+      | .ok ths => pure ths
+      | .error e => throw e
+    let r' ← runFromFlags c.code L c.initByte L.maxIntervals 0 ths (dropTg c.isTg r.mem) r.obls {} false #[]
+    c.groupsFromFlags L n (g + 1)
+      { r' with intervals := r.intervals + r'.intervals, stuck := r.stuck || r'.stuck,
+                usedColl := r.usedColl || r'.usedColl } (fps.push r'.fp)
+
+/-- Whether threadgroup footprint `fp` has any dynamic-offset read region in device memory. -/
+def Fp.hasDevRegions (c : Ctx) (fp : Fp) : Bool :=
+  fp.regions.any fun (_, al) => !c.setup.tgAllocs.contains al
+
+/-- Project one threadgroup `g`'s concrete device-memory byte accesses into `SweepDisjoint.SpanItem`s. -/
+def fpDevSpans (c : Ctx) (g : Nat) (fp : Fp) : List SweepDisjoint.SpanItem :=
+  let ws := (fp.writes.toList.filter fun l => !c.isTg l).map fun l =>
+    ({ alloc := l.alloc, lo := l.off, hi := l.off + 1, owner := g, isWrite := true } : SweepDisjoint.SpanItem)
+  let rs := (fp.reads.toList.filter fun l => !c.isTg l).map fun l =>
+    ({ alloc := l.alloc, lo := l.off, hi := l.off + 1, owner := g, isWrite := false } : SweepDisjoint.SpanItem)
+  ws ++ rs
+
+/-- Collect all per-threadgroup concrete device-memory byte spans across `fps`. -/
+def crossRaceSpans (c : Ctx) (fps : Array Fp) : List SweepDisjoint.SpanItem :=
+  (List.range fps.size).flatMap fun g => fpDevSpans c g fps[g]!
+
+/-- Inter-threadgroup race check with O(N log N) `SweepDisjoint.allDisjointSweep` fast-path:
+when no threadgroup has dynamic device read regions and all concrete device byte spans are
+pairwise disjoint across distinct threadgroups (`allDisjointSweep = true`, backed by
+`SweepDisjoint.allDisjointSweep_sound`), short-circuit in O(N log N); otherwise fall back to
+full symbolic `c.crossRaceCheck fps`. -/
+def Ctx.crossRaceCheckSweep (c : Ctx) (fps : Array Fp) : DM (Array (Arg × String)) :=
+  if fps.all (fun fp => !fp.hasDevRegions c) &&
+     SweepDisjoint.allDisjointSweep (crossRaceSpans c fps) then
+    pure #[]
+  else
+    c.crossRaceCheck fps
+
 /-- Evaluate the launch symbolically. Without barriers and threadgroup memory the threads of all
 threadgroups run as one group (they share only device memory, and the race check covers all of
 them); otherwise the threadgroups run one after another, and must not touch a device byte
-another one writes (`crossRaceCheck`). -/
+another one writes (`crossRaceCheckSweep`). -/
 def symLaunch (c : Ctx) : DM GRes := do
   if c.cap = 0 then throw "no step budget"
   unless c.sizes.toList.all (·.2 ≤ 2 ^ 63) do throw "an allocation of 2^63 bytes or more"
   let L : Launch := { sizes := c.sizes, cap := c.cap, maxVisits := c.maxUnroll }
   if c.groups.size > 1 && (c.hasBarrier || !c.setup.tgAllocs.isEmpty) then
-    let (res, fps) ← c.groupsFrom L c.groups.size 0 { mem := {}, obls := #[], intervals := 0 } #[]
-    let robs ← c.crossRaceCheck fps
+    let (res, fps) ← c.groupsFromFlags L c.groups.size 0 { mem := {}, obls := #[], intervals := 0 } #[]
+    let robs ← c.crossRaceCheckSweep fps
     pure { res with obls := res.obls ++ robs }
   else
     let init ← match c.symThreads with
       | .ok ths => pure ths
       | .error e => throw e
-    let res ← runGroup c.code L c.initByte init
+    let res ← runGroupFlags c.code L c.initByte init
     -- threadgroups run one after another: one interval (no barrier or collective) splits into them
     if c.groups.size != 1 && (res.intervals != 1 || res.usedColl) then
       throw "threadgroups that wait at barriers or collectives"

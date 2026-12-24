@@ -183,7 +183,7 @@ theorem phaseRaceFree_of_phaseTable {σ M : Type} [Inhabited σ] {next : σ → 
 /-! ### Phase-tracking mirror of `Group.loop` -/
 
 section PhaseLoop
-variable {σ M : Type} [Inhabited σ] [Inhabited M] (next : σ → Yield σ M) (mem : Mem M)
+variable {σ M : Type} [Inhabited σ] [Inhabited M] (next : σ → Yield σ M) (mem : Group.Mem M)
   (get : M → Loc → UInt8)
 
 /-- Phase-tagged result of one scheduler move. -/
@@ -1362,7 +1362,7 @@ def initS {σ M : Type} [Inhabited σ] (next : σ → Yield σ M) (init : Nat �
 /-- **Scheduler → `Grid.single` determinism (`TableExcl`).** A clean `Group.loop` run passing
 `TableExcl` makes the lifted threadgroup deterministic in `Grid.single`. -/
 theorem sched_tg_det {σ M : Type} [Inhabited σ] [Inhabited M]
-    (next : σ → Yield σ M) (mem : Mem M) (get : M → Loc → UInt8)
+    (next : σ → Yield σ M) (mem : Group.Mem M) (get : M → Loc → UInt8)
     (isTg : Loc → Bool) {n : Nat} (hn : 0 < n) (hL : Lawful mem get)
     {init : Nat → σ} {tg : Nat} {m : M} {log : Array Row} {notes : Array Note}
     {syncs fuel : Nat} {sch : List Choice} {st : St σ M}
@@ -1384,7 +1384,7 @@ theorem sched_tg_det {σ M : Type} [Inhabited σ] [Inhabited M]
 phase-tracked `loopP` run passing `TablePhaseExcl` makes the lifted threadgroup deterministic in
 `Grid.single`. -/
 theorem sched_tg_det_sg {σ M : Type} [Inhabited σ] [Inhabited M]
-    (next : σ → Yield σ M) (mem : Mem M) (get : M → Loc → UInt8)
+    (next : σ → Yield σ M) (mem : Group.Mem M) (get : M → Loc → UInt8)
     (isTg : Loc → Bool) {n : Nat} (hn : 0 < n) (hL : Lawful mem get)
     {init : Nat → σ} {tg : Nat} {m : M} {log : Array Row} {notes : Array Note}
     {syncs fuel : Nat} {sch : List Choice} {st : St σ M} {plog : Array PhaseRow}
@@ -1409,7 +1409,7 @@ a clean `Group.loop` run from `(tm0 k, D0)` passing `TableExcl` and the lifted `
 passes `Grid.Indep`, every complete concurrent `Grid.GStep` execution ends in the same
 per-threadgroup states and device memory. -/
 theorem sched_grid_det {σ M : Type} [Inhabited σ] [Inhabited M]
-    (next : σ → Yield σ M) (mem : Mem M) (get : M → Loc → UInt8) (isTg : Loc → Bool)
+    (next : σ → Yield σ M) (mem : Group.Mem M) (get : M → Loc → UInt8) (isTg : Loc → Bool)
     (hL : Lawful mem get) (init : Nat → Nat → σ) (tgSize : Nat → Nat)
     (tm0 : Nat → TgLoc isTg → UInt8) (D0 : DevLoc isTg → UInt8) (tgs : List Nat)
     (hne : ∀ k ∈ tgs, 0 < tgSize k)
@@ -1439,7 +1439,7 @@ theorem sched_grid_det {σ M : Type} [Inhabited σ] [Inhabited M]
 /-- **Scheduler → `Grid.dispatch` determinism (`TablePhaseExcl` / `Model/SimdPhases`).** Same as
 `sched_grid_det`, using the weaker intra-SIMD-group phase race check `TablePhaseExcl`. -/
 theorem sched_grid_det_sg {σ M : Type} [Inhabited σ] [Inhabited M]
-    (next : σ → Yield σ M) (mem : Mem M) (get : M → Loc → UInt8) (isTg : Loc → Bool)
+    (next : σ → Yield σ M) (mem : Group.Mem M) (get : M → Loc → UInt8) (isTg : Loc → Bool)
     (hL : Lawful mem get) (init : Nat → Nat → σ) (tgSize : Nat → Nat)
     (tm0 : Nat → TgLoc isTg → UInt8) (D0 : DevLoc isTg → UInt8) (tgs : List Nat)
     (hne : ∀ k ∈ tgs, 0 < tgSize k)
@@ -1470,7 +1470,7 @@ theorem sched_grid_det_sg {σ M : Type} [Inhabited σ] [Inhabited M]
 /-! ### Sequential `Group.runGrid` ↔ `Grid.SeqRun` and `Grid.grid_seq_det` -/
 
 private theorem runGrid_go_mono {σ M α : Type} [Inhabited σ] [Inhabited M]
-    (next : σ → Yield σ M) (mem : Mem M) (init : Nat → Nat → σ) (fresh : Nat → M → M)
+    (next : σ → Yield σ M) (mem : Group.Mem M) (init : Nat → Nat → σ) (fresh : Nat → M → M)
     (sched : Nat → List Choice) (fuel : Nat) (keep : α → Nat → Array (Yield σ M) → α) :
     ∀ (tgs : List (Nat × Nat)) (r : GridRes M α),
       (runGrid.go next mem init fresh sched fuel keep tgs r).stop = none →
@@ -1496,7 +1496,7 @@ private theorem runGrid_go_mono {σ M α : Type} [Inhabited σ] [Inhabited M]
         exact ⟨Nat.le_trans he.2.1 hr.1, Nat.le_trans he.2.2.1 hr.2⟩
 
 private theorem runGrid_go_seqRun {σ M α : Type} [Inhabited σ] [Inhabited M]
-    (next : σ → Yield σ M) (mem : Mem M) (get : M → Loc → UInt8) (isTg : Loc → Bool)
+    (next : σ → Yield σ M) (mem : Group.Mem M) (get : M → Loc → UInt8) (isTg : Loc → Bool)
     (hL : Lawful mem get) (init : Nat → Nat → σ) (fresh : Nat → M → M)
     (sched : Nat → List Choice) (fuel : Nat) (keep : α → Nat → Array (Yield σ M) → α)
     (tgSize : Nat → Nat) (tm0 : Nat → TgLoc isTg → UInt8) (allTgs : List Nat)
@@ -1577,7 +1577,7 @@ cleanly (`stop = none`, `syncs = 0`, `notes.size = 0`) over distinct threadgroup
 that resets threadgroup memory to `tm0` while preserving device memory, it is a valid
 `Grid.SeqRun` of `Grid.dispatch` ending in device memory `devView isTg (get res.mem)`. -/
 theorem sched_runGrid_seqRun {σ M α : Type} [Inhabited σ] [Inhabited M]
-    (next : σ → Yield σ M) (mem : Mem M) (get : M → Loc → UInt8) (isTg : Loc → Bool)
+    (next : σ → Yield σ M) (mem : Group.Mem M) (get : M → Loc → UInt8) (isTg : Loc → Bool)
     (hL : Lawful mem get) (init : Nat → Nat → σ) (fresh : Nat → M → M)
     (sched : Nat → List Choice) (fuel : Nat) (keep : α → Nat → Array (Yield σ M) → α)
     (out0 : α) (tgs : List (Nat × Nat)) (m0 : M)
@@ -1603,7 +1603,7 @@ per-threadgroup `Det` (established by `sched_tg_det` or `sched_tg_det_sg`), a cl
 `Group.runGrid` run produces the exact final device memory of every complete concurrent
 `Grid.GStep` execution of the dispatch (`Grid.grid_seq_det`). -/
 theorem sched_runGrid_det {σ M α : Type} [Inhabited σ] [Inhabited M]
-    (next : σ → Yield σ M) (mem : Mem M) (get : M → Loc → UInt8) (isTg : Loc → Bool)
+    (next : σ → Yield σ M) (mem : Group.Mem M) (get : M → Loc → UInt8) (isTg : Loc → Bool)
     (hL : Lawful mem get) (init : Nat → Nat → σ) (fresh : Nat → M → M)
     (sched : Nat → List Choice) (fuel : Nat) (keep : α → Nat → Array (Yield σ M) → α)
     (out0 : α) (tgs : List (Nat × Nat)) (m0 : M)

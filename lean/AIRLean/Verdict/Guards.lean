@@ -1,6 +1,7 @@
 import AIRLean.Verdict.Py
 import AIRLean.Verdict.RuleIds
 import AIRLean.Verdict.HwProfiles
+import AIRLean.Verdict.Assumptions
 import AIRLean.Api.ApiRules
 
 /-!
@@ -401,7 +402,8 @@ def apiResidencyRule (f : Finding) : Option String :=
 def apiLifetimeRule (f : Finding) : Option String :=
   if f.kind != "use-after-free" || f.tier != DEFINITE then
     some s!"the lifetime check gives no {f.tier} {f.kind}"
-  else if !pyEq (f.d "how") (.str "free") || !isTrue (f.d "unretained") then
+  else if !((pyEq (f.d "how") (.str "free") && isTrue (f.d "unretained"))
+      || (pyEq (f.d "how") (.str "aliasable") && isTrue (f.d "alias_overlap_exact"))) then
     some "not a free under an unretained command buffer"
   else
     let status := match get? f.details "status" with | none => some (-1) | some j => strictInt j
@@ -616,6 +618,29 @@ def hwGateWith (f : Finding) (prof : Option HardwareProfile) : Bool × String :=
 measured evidence `f` rests on, CONFIRMED/DEFINITE findings are capped at SUSPECT. -/
 def hwGate (f : Finding) (family macos osBuild chip : String) : Bool × String :=
   hwGateWith f (profileFor family macos osBuild chip)
+
+/-! ## Assumption-violation gate (`assumptionGate`) -/
+
+/-- True when `details.trust.assumption_states` marks any assumption as `"violated"`. -/
+def hasViolatedAssumptionJson (f : Finding) : Bool :=
+  match get (get f.details "trust") "assumption_states" with
+  | .arr a => a.toList.any fun entry => pyEq (get entry "triggered") (.str "violated")
+  | _ => false
+
+/-- Assumption-violation gate over typed `Assumptions.TriggerState` records: any `.violated`
+assumption blocks `CONFIRMED` and `DEFINITE`, capping the verdict at `SUSPECT`. -/
+def assumptionGate (f : Finding) (states : List (String × Assumptions.TriggerState)) : Bool × String :=
+  if states.any (fun p => p.2 == .violated) && (f.tier == CONFIRMED || f.tier == DEFINITE) then
+    (true, SUSPECT)
+  else
+    (false, f.tier)
+
+/-- JSON-level assumption-violation gate reading `details.trust.assumption_states`. -/
+def assumptionGateJson (f : Finding) : Bool × String :=
+  if hasViolatedAssumptionJson f && (f.tier == CONFIRMED || f.tier == DEFINITE) then
+    (true, SUSPECT)
+  else
+    (false, f.tier)
 
 /-! ## Known-bug labels (`findings.label_known`)
 
@@ -1229,5 +1254,37 @@ theorem hwGate_unmeasured (f : Finding) (fam mac bld chip : String)
   cases profileFor fam mac bld chip with
   | none => simp [hm]
   | some p => simp [HardwareProfile.supports_unmeasured p f hm]
+
+/-- The assumption-violation gate never makes a verdict stronger. -/
+theorem assumptionGate_rank (f : Finding) (states : List (String × Assumptions.TriggerState)) :
+    rank f.tier ≤ rank (assumptionGate f states).2 := by
+  unfold assumptionGate
+  split
+  · rename_i h
+    simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at h
+    rcases h.2 with ht | ht <;> simp [ht, rank, CONFIRMED, DEFINITE, SUSPECT]
+  · exact Nat.le_refl _
+
+/-- **Soundness of `.violated` assumption gating in `Guards`**: whenever any assumption in `states`
+is `.violated`, every `CONFIRMED` or `DEFINITE` finding is blocked and capped at `SUSPECT`. -/
+theorem assumptionGate_violated_blocks_strong (f : Finding)
+    (states : List (String × Assumptions.TriggerState)) (id : String)
+    (hv : (id, .violated) ∈ states)
+    (ht : f.tier = CONFIRMED ∨ f.tier = DEFINITE) :
+    assumptionGate f states = (true, SUSPECT) := by
+  have hhas : states.any (fun p => p.2 == .violated) = true :=
+    List.any_eq_true.mpr ⟨(id, .violated), hv, rfl⟩
+  have htier : (f.tier == CONFIRMED || f.tier == DEFINITE) = true := by
+    rcases ht with h | h <;> simp [h]
+  simp [assumptionGate, hhas, htier]
+
+/-- JSON-level `.violated` assumption gating blocks `CONFIRMED` and `DEFINITE`. -/
+theorem assumptionGateJson_violated_blocks_strong (f : Finding)
+    (hv : hasViolatedAssumptionJson f = true)
+    (ht : f.tier = CONFIRMED ∨ f.tier = DEFINITE) :
+    assumptionGateJson f = (true, SUSPECT) := by
+  have htier : (f.tier == CONFIRMED || f.tier == DEFINITE) = true := by
+    rcases ht with h | h <;> simp [h]
+  simp [assumptionGateJson, hv, htier]
 
 end AIRLean.Verdict

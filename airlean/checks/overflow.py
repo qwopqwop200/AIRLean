@@ -64,6 +64,7 @@ class KernelResult:
     lean_definite: list = field(default_factory=list)   # wraps at the recorded sizes
     lean_error: str | None = None    # Lean's interval check could not analyse the kernel
     searched: list = field(default_factory=list)        # (AIR line, access) of the searched
+    accum_checks: list = field(default_factory=list)    # Lean loop-carried i32 accumulator checks (SUSPECT/SAFE)
 
 
 # --------------------------------------------------------------------------- Lean
@@ -102,6 +103,15 @@ def lean_definite(ans) -> list:
     data, inside a buffer of at most `cap` bytes, with no `nsw`/`nuw` on the offset's computation
     (a wrap there would be undefined behaviour, which the compiler may evaluate in 64 bits)."""
     return [a for a in ans.get("accesses", []) if a.get("definite")]
+
+
+def lean_accum_check(specs) -> list:
+    """Evaluate loop-carried integer reduction accumulator bounds via Lean's `overflowcheck`
+    (`AIRLean.Overflow.AccumBounds`, theorems `accumSafeSigned32B_sound` and
+    `accumExceedsSigned32B_witness`). Each spec is a dict with `kind`, `trip_count`, optional
+    `init`, and optional `max_step`/`step_lo`/`step_hi`. Results are strictly SAFE / SUSPECT /
+    UNKNOWN (never promoted by Python)."""
+    return lean_run([{"accum_check": dict(s)} for s in specs])
 
 
 def _search(*, conflicts, kernel_work, budget_s, recorded, launch, lean_clean) -> dict:

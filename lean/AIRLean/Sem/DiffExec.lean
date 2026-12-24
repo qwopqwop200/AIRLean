@@ -193,8 +193,21 @@ def mark (o : Opts) (ins : PI) (regs : Array Val) : Bool :=
   | .ext name ret args => callInexact o ins.line name ret (args.map v) res
   | _ => false
 
+private def fkindUnit : FKind → _root_.Float
+  | .half => 2.0 ^ (-11 : _root_.Float)
+  | .bfloat => 2.0 ^ (-8 : _root_.Float)
+  | .float => 2.0 ^ (-24 : _root_.Float)
+  | .double => 2.0 ^ (-53 : _root_.Float)
+
+private def fkindEta : FKind → _root_.Float
+  | .half => 2.0 ^ (-24 : _root_.Float)
+  | .bfloat => 2.0 ^ (-133 : _root_.Float)
+  | .float => 2.0 ^ (-149 : _root_.Float)
+  | .double => 2.0 ^ (-1074 : _root_.Float)
+
 /-- The absolute term of a call's perturbation (`_dx_call.mc_abs`): trigonometric functions,
-fast ones absolute 2^-10 on [-pi, pi] and unbounded outside, logs. -/
+fast ones absolute 2^-10 on [-pi, pi] and unbounded outside, logs, `gelu` (`8 * u * |z|`), and
+non-`fast_` `sigmoid`/`exp` floor (`max(eta, 2^-96)`). -/
 def mcAbs (o : Opts) (line : Nat) (name : String) (x : Val) : _root_.Float :=
   let (fam, base) := family name
   let trig := ["sin", "cos", "tan"].any fun t => base.startsWith t || base.startsWith ("a" ++ t)
@@ -210,6 +223,28 @@ def mcAbs (o : Opts) (line : Nat) (name : String) (x : Val) : _root_.Float :=
     else 2.0 ^ (-20 : _root_.Float)
   else if base.startsWith "log" then
     if fast then 2.0 ^ (-16 : _root_.Float) else 2.0 ^ (-20 : _root_.Float)
+  else if base.startsWith "gelu" || Monitor.hasSub base "gelu" then
+    let geluTerm := (lanes x).foldl (fun acc v => match v with
+      | .flt k b =>
+        if Float.isNaN k b || Float.isInf k b then acc
+        else
+          let t := 8.0 * fkindUnit k * (Float.toF64 k b).abs
+          if acc < t then t else acc
+      | _ => acc) 0.0
+    if fast then
+      let flr := 2.0 ^ (-12 : _root_.Float)
+      if geluTerm < flr then flr else geluTerm
+    else geluTerm
+  else if base.startsWith "exp" || base.startsWith "sigmoid" then
+    if fast then 2.0 ^ (-12 : _root_.Float)
+    else
+      let floor96 := 2.0 ^ (-96 : _root_.Float)
+      let eta := (lanes x).foldl (fun acc v => match v with
+        | .flt k _ =>
+          let e := fkindEta k
+          if acc < e then e else acc
+        | _ => acc) 0.0
+      if eta < floor96 then floor96 else eta
   else if fast then 2.0 ^ (-12 : _root_.Float) else 0
 
 /-- The instruction's result is perturbed in a Monte-Carlo run, with this absolute term. -/

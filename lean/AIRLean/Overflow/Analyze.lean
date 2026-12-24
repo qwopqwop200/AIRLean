@@ -304,4 +304,40 @@ def verdicts (l : Lowered) : Result := Id.run do
     out := out.push ⟨a, clean, clean && fitsS 64 off, off, points.eraseDups, flags.eraseDups, truncated⟩
   return ⟨checked, f.iters, out⟩
 
+/-- Backward register dependency slice per access id (used to match non-rematted DemandedBits
+guard sites to the accesses that actually depend on them). -/
+def accSliceRegs (l : Lowered) : Std.HashMap Nat (Std.HashSet Nat) := Id.run do
+  let p := l.prog
+  let mut sites : Std.HashMap Nat (List (List Opnd)) := {}
+  for b in [0:p.blocks.size] do
+    let ins := p.insOf b
+    for pc in [0:ins.size] do
+      if let some d := ins[pc]!.dst then
+        sites := sites.insert d (ins[pc]!.sliceSrcs :: sites.getD d [])
+    for (_, e) in p.termOf b do
+      for (d, a) in e.moves do sites := sites.insert d ([a] :: sites.getD d [])
+  let mut out : Std.HashMap Nat (Std.HashSet Nat) := {}
+  for a in l.accs do
+    let regs : Std.HashSet Nat := match a.off with
+      | .k _ => {}
+      | .r r => Id.run do
+        let mut seen : Std.HashSet Nat := ({} : Std.HashSet Nat).insert r
+        let mut work := [r]
+        let mut steps := 0
+        while !work.isEmpty && steps < 200000 do
+          steps := steps + 1
+          match work with
+          | [] => break
+          | x :: rest =>
+            work := rest
+            for srcs in sites.getD x [] do
+              for src in srcs do
+                if let some y := src.reg? then
+                  if !seen.contains y then
+                    seen := seen.insert y
+                    work := y :: work
+        return seen
+    out := out.insert a.id regs
+  return out
+
 end AIRLean.Overflow

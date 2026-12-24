@@ -1454,7 +1454,7 @@ structure PrivOK {σ : Type} (ops : Ops σ) (L : Layout) where
     (ops.load m ty (.ptr as q) al).isOk = true →
     ∃ v, ops.load cm ty (.ptr as q) al = .ok v ∧ RegOK V sv v
   load_slot_err : ∀ V m sm cm ty as q al sl f, rel V m sm cm → sl ∈ sm →
-    sl.ty = ty → ops.load m ty (.ptr as q) al = .error f →
+    slotTyEq sl.ty ty = true → ops.load m ty (.ptr as q) al = .error f →
     ops.load cm ty (.ptr as q) al = .error f
   load_alloc_clean : ∀ V m sm cm ty as q al, rel V m sm cm →
     sm.all (·.alloc != q.alloc) = true →
@@ -1619,14 +1619,23 @@ private theorem readLeaf_isOk {t : Ty} (ht : isScalarLeaf t = true) (d : ByteArr
   | ptr pt sp => exact ⟨_, rfl⟩
   | _ => simp [isScalarLeaf] at ht
 
+private theorem anyPtrFrag_congr (s s' : ByteArray) (o o' n : Nat)
+    (h : ∀ j, j < n → s.get! (o + j) = s'.get! (o' + j)) :
+    anyPtrFrag s o n = anyPtrFrag s' o' n := by
+  induction n generalizing o o' with
+  | zero => rfl
+  | succ n ih =>
+    simp only [anyPtrFrag]
+    have h0 := h 0 (by omega); simp at h0
+    rw [h0, ih (o + 1) (o' + 1) fun j hj => by
+      have := h (j + 1) (by omega)
+      rwa [show o + (j + 1) = o + 1 + j by omega,
+        show o' + (j + 1) = o' + 1 + j by omega] at this]
+
 private theorem decode_leaf_isOk (L : Layout) {t : Ty} (ht : isScalarLeaf t = true)
+    (hnp : (∃ w, t = .int w) ∨ (∃ k, t = .float k))
     (d s : ByteArray) (o : Nat) : ∃ v, L.decode t d s o = .ok v := by
-  have hshape : (∃ w, t = .int w) ∨ (∃ k, t = .float k) ∨ (∃ pt sp, t = .ptr pt sp) := by
-    cases t <;> simp [isScalarLeaf] at ht
-    · exact .inl ⟨_, rfl⟩
-    · exact .inr (.inl ⟨_, rfl⟩)
-    · exact .inr (.inr ⟨_, _, rfl⟩)
-  rw [decode_leaf L t d s o hshape]
+  rw [decode_leaf L t d s o hnp]
   split
   · exact ⟨_, rfl⟩
   · split
@@ -1654,15 +1663,29 @@ private theorem decode_leaf_congr (L : Layout) {t : Ty} (ht : isScalarLeaf t = t
     (hd : ∀ j, j < leafSize t → d1.get! (o + j) = d2.get! (o + j))
     (hs : ∀ j, j < leafSize t → s1.get! (o + j) = s2.get! (o + j)) :
     L.decode t d1 s1 o = L.decode t d2 s2 o := by
-  have hshape : (∃ w, t = .int w) ∨ (∃ k, t = .float k) ∨ (∃ pt sp, t = .ptr pt sp) := by
-    cases t <;> simp [isScalarLeaf] at ht
-    · exact .inl ⟨_, rfl⟩
-    · exact .inr (.inl ⟨_, rfl⟩)
-    · exact .inr (.inr ⟨_, _, rfl⟩)
-  rw [decode_leaf L t d1 s1 o hshape, decode_leaf L t d2 s2 o hshape]
-  rw [anyEq_congr s1 s2 o o stPoison (leafSize t) hs,
-      anyEq_congr s1 s2 o o stUndef (leafSize t) hs,
-      readLeaf_congr ht d1 d2 o hd]
+  cases t with
+  | int w =>
+    rw [decode_leaf L _ d1 s1 o (.inl ⟨w, rfl⟩), decode_leaf L _ d2 s2 o (.inl ⟨w, rfl⟩)]
+    rw [anyEq_congr s1 s2 o o stPoison (leafSize (.int w)) hs,
+        anyEq_congr s1 s2 o o stUndef (leafSize (.int w)) hs,
+        readLeaf_congr ht d1 d2 o hd]
+  | float k =>
+    rw [decode_leaf L _ d1 s1 o (.inr ⟨k, rfl⟩), decode_leaf L _ d2 s2 o (.inr ⟨k, rfl⟩)]
+    rw [anyEq_congr s1 s2 o o stPoison (leafSize (.float k)) hs,
+        anyEq_congr s1 s2 o o stUndef (leafSize (.float k)) hs,
+        readLeaf_congr ht d1 d2 o hd]
+  | ptr pt sp =>
+    rw [decode_ptr L pt sp d1 s1 o, decode_ptr L pt sp d2 s2 o]
+    have hd8 : ∀ j < 8, d1.get! (o + j) = d2.get! (o + j) := by simpa [leafSize] using hd
+    have hs8 : ∀ j < 8, s1.get! (o + j) = s2.get! (o + j) := by simpa [leafSize] using hs
+    have hpf : ptrFragOk d1 s1 o = ptrFragOk d2 s2 o := by
+      unfold ptrFragOk
+      rw [anyPtrFrag_congr s1 s2 o o 8 hs8, getLE_congr d1 d2 o o 8 hd8,
+          allPtrFrag_congr s1 s2 o o _ 8 hs8]
+    rw [anyEq_congr s1 s2 o o stPoison 8 hs8,
+        anyEq_congr s1 s2 o o stUndef 8 hs8,
+        hpf, readLeaf_congr ht d1 d2 o hd]
+  | _ => simp [isScalarLeaf] at ht
 
 private theorem load_store_flt_any (L : Layout) (m m' : Mem) (p : Ptr) (k : FKind) (b : UInt64)
     (h : m.store L (.float k) (.flt k b) p = .ok m') :
@@ -1672,7 +1695,7 @@ private theorem load_store_flt_any (L : Layout) (m m' : Mem) (p : Ptr) (k : FKin
     (by simp [Layout.info, layoutFuel, Layout.infoF, pure, Except.pure]) rfl
     (by simp [Layout.encode, layoutFuel, Layout.writeF, Layout.resolve, leafBits, bind,
       Except.bind, pure, Except.pure])
-    (decode_leaf L _ · · · (.inr (.inl ⟨k, rfl⟩)))
+    (decode_leaf L _ · · · (.inr ⟨k, rfl⟩))
   exact ⟨getLE d p.off.toNat (k.bits / 8), by rw [hl]; rfl⟩
 
 private theorem PrivRel.load_leaf_eq {L : Layout} {m1 m2 : Mem} {t : Ty} {p : Ptr}
@@ -2354,7 +2377,11 @@ def privOK_concrete (L : Layout) (ftz : Bool) : PrivOK (Concrete.ops L ftz) L wh
             (h.meta_ _ hlt hlt').2.2.2.1.trans hlive0
           obtain ⟨v, hcl, hrok⟩ := hld sv hsv _ ha_cm hlive_cm
           exact ⟨v, by simp [hcl, Except.mapError, pure, Except.pure], hrok⟩
-  load_slot_err V m sm cm ty as q al sl f h hsl ht herr := by
+  load_slot_err V m sm cm ty as q al sl f h hsl hteq herr := by
+    have ⟨ht, hnp⟩ : sl.ty = ty ∧ ((∃ w, ty = .int w) ∨ (∃ k, ty = .float k)) := by
+      cases hslt : sl.ty <;> cases hty : ty <;> simp [slotTyEq, hslt, hty] at hteq
+      · exact ⟨by subst hteq; rfl, .inl ⟨_, rfl⟩⟩
+      · rename_i k1 k2; cases k1 <;> cases k2 <;> first | exact ⟨rfl, .inr ⟨_, rfl⟩⟩ | cases hteq
     have hlf : isScalarLeaf ty = true := ht ▸ (h.slots sl hsl).1
     obtain ⟨info, hi, his⟩ := leaf_info_size L hlf
     change (do pure (← (Mem.load L m.mem ty (← m.loc q)).mapError m.fault).1) = .error f at herr
@@ -2370,7 +2397,7 @@ def privOK_concrete (L : Layout) (ftz : Bool) : PrivOK (Concrete.ops L ftz) L wh
       cases hac : m.mem.access q' (leafSize ty) false with
       | error e => simp [hac, Except.mapError] at herr ⊢; exact herr
       | ok ko =>
-        obtain ⟨v, hv⟩ := decode_leaf_isOk L hlf (m.mem.allocs[ko.1]!).data (m.mem.allocs[ko.1]!).state ko.2
+        obtain ⟨v, hv⟩ := decode_leaf_isOk L hlf hnp (m.mem.allocs[ko.1]!).data (m.mem.allocs[ko.1]!).state ko.2
         simp [hac, hv, Except.mapError, pure, Except.pure] at herr
   load_alloc_clean V m sm cm ty as q al h hall := by
     change (do pure (← (Mem.load L cm.mem ty (← cm.loc q)).mapError cm.fault).1) =

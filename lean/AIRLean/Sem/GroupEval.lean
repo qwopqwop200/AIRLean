@@ -1,5 +1,6 @@
 import AIRLean.Sem.Eval
 import AIRLean.Sem.Group
+import AIRLean.Sem.Mem
 
 /-!
 # The evaluator under the threadgroup scheduler
@@ -335,6 +336,11 @@ def isCoherentLoad (name : String) : Bool :=
 def isCoherentStore (name : String) : Bool :=
   name.startsWith "air.store.system_coherent." || name.startsWith "air.store.device_coherent."
 
+/-- Synchronization scope of an MSL 3.2 coherent load/store (`2` = device, `3` = system). -/
+def coherentScope (name : String) : Nat :=
+  if name.startsWith "air.load.system_coherent." || name.startsWith "air.store.system_coherent." then 3
+  else 2
+
 /-- Recover the IR type of a scalar or vector runtime value (for coherent stores). -/
 def valTyOf : Val → Option Ty
   | .int w _ => some (.int w)
@@ -560,6 +566,7 @@ def atomicY (th : Th P) (op : AtomicOp) (ty : Ty) (ptr : Val) (vals : Array Val)
   | .cmpxchg succ _ _ =>
     let some cv := vals[0]? | throw (.unsupported "cmpxchg operands")
     match cv with
+    | .poison _ => throw (.poisonUse "cmpxchg compare operand")
     | .int w _ =>
       let n ← atomicBytes w
       let l ← locN n true
@@ -582,7 +589,7 @@ def atomicY (th : Th P) (op : AtomicOp) (ty : Ty) (ptr : Val) (vals : Array Val)
       let n := cd.size ty
       if n == 0 then throw (.unsupported s!"{name}")
       let l ← locN n false
-      return (.atomic l n (fun _ => none) .monotonic 1 line th fun th old => answer cd th ty line old)
+      return (.atomic l n (fun _ => none) .monotonic (coherentScope name) line th fun th old => answer cd th ty line old)
     if isCoherentStore name then
       let v := vals[0]?.getD default
       let some vty := valTyOf v | throw (.unsupported s!"{name}")
@@ -591,7 +598,7 @@ def atomicY (th : Th P) (op : AtomicOp) (ty : Ty) (ptr : Val) (vals : Array Val)
       let l ← locN n true
       let raw ← cd.enc vty v
       if raw.size != n then throw (.unsupported s!"{name}: poison store")
-      return (.atomic l n (fun _ => some raw) .monotonic 1 line th fun th _ => resumed th none)
+      return (.atomic l n (fun _ => some raw) .monotonic (coherentScope name) line th fun th _ => resumed th none)
     let parts := name.splitOn "."
     let tyS := parts.getLastD ""
     let op := parts[3]?.getD ""
@@ -766,10 +773,15 @@ def callY (th : Th P) (name : String) (ty : Ty) (args : Array Val) (line : Nat) 
     return storesYRet th line (some sv) (← storeOf l (cd.size cty) (← cd.enc cty cv))
   unless pre "llvm.memcpy" || pre "llvm.memmove" || pre "llvm.memset" do
     throw (.unsupported s!"{name} with a shared pointer")
-  let some n := natArg args[2]? | throw (.unsupported s!"{name}: length")
+  let n ← match (args[2]? : Option Val) with
+    | some (.int _ b) => pure b.toNat
+    | some (.poison _) => throw (.poisonUse "memory intrinsic length")
+    | _ => throw (.unsupported s!"{name}: length")
   if n = 0 then return .inr (resumed th none)
   let dst := args[0]?.getD default
   let src := args[1]?.getD default
+  if dst matches .poison _ then
+    throw (.poisonUse "memory intrinsic pointer")
   -- a copy at a negative offset is not modelled (`locOf`)
   let loc (v : Val) : R Loc := match v with
     | .ptr as ⟨a, off⟩ =>
@@ -778,8 +790,15 @@ def callY (th : Th P) (name : String) (ty : Ty) (args : Array Val) (line : Nat) 
       else locOf (.ptr sp ⟨a, off⟩)
     | _ => locOf v
   if pre "llvm.memset" then
-    let .int 8 c := src | throw (.unsupported s!"{name}: fill byte")
-    return .inl (.store (← loc dst) ⟨Array.replicate n c.toUInt8⟩ line (resumed th none))
+    match src with
+    | .int 8 c =>
+      return .inl (.store (← loc dst) ⟨Array.replicate n c.toUInt8⟩ line (resumed th none))
+    | .poison _ =>
+      let bs : ByteArray := ⟨Array.replicate n 0⟩ ++ ⟨Array.replicate n stPoison⟩
+      return storesY th line (storesOf (← loc dst) n bs)
+    | _ => throw (.unsupported s!"{name}: fill byte")
+  if src matches .poison _ then
+    throw (.poisonUse "memory intrinsic pointer")
   -- a copy copies the byte states too (`Machine.memcpy`)
   match sharedPtr cd dst, sharedPtr cd src with
   | true, true =>
@@ -794,6 +813,59 @@ def callY (th : Th P) (name : String) (ty : Ty) (args : Array Val) (line : Nat) 
       match cd.dec (bytesTy n) bs >>= fun v => ops.store th.pm (bytesTy n) v dst none with
       | .ok pm => resumed { th with pm } none
       | .error f => failed th f line)
+
+/-- Do two `n`-byte shared locations overlap on the same non-null canonical allocation? -/
+def memcpyLocOverlap (ld ls : Loc) (n : Nat) : Bool :=
+  ld.alloc != 0 && ld.alloc == ls.alloc && n > 0 && ld.off < ls.off + n && ls.off < ld.off + n
+
+/-- Distinguish `llvm.memcpy` from `llvm.memmove` on shared memory, canonicalizing both locations
+through `canon` (such as `Replay.aliasLoc`) when present: overlapping `llvm.memcpy` raises
+`Fault.poisonUse "overlapping llvm.memcpy"`, while `llvm.memmove`, zero-length copies, and disjoint
+ranges return `.ok ()`. -/
+def checkMemcpyOverlap (canon : Loc → Nat → Loc) (cd : Codec) (name : String) (args : Array Val) :
+    R Unit := do
+  if !name.startsWith "llvm.memcpy" then return ()
+  let some n := natArg args[2]? | return ()
+  if n = 0 then return ()
+  let dst := args[0]?.getD default
+  let src := args[1]?.getD default
+  if !(sharedPtr cd dst && sharedPtr cd src) then return ()
+  let loc (v : Val) : Option Loc := match v with
+    | .ptr as ⟨a, off⟩ =>
+      let sp := if as == 0 || 3 < as then (cd.allocSpace a).getD as else as
+      if sp == 0 && cd.generic a && 0 ≤ off then some ⟨0, a, off.toNat⟩
+      else (locOf (.ptr sp ⟨a, off⟩)).toOption
+    | _ => none
+  match loc dst, loc src with
+  | some ld, some ls =>
+    let cd' := canon ld n
+    let cs' := canon ls n
+    if memcpyLocOverlap cd' cs' n then throw (.poisonUse "overlapping llvm.memcpy")
+    else return ()
+  | _, _ => return ()
+
+theorem memcpyLocOverlap_disjoint {ld ls : Loc} {n : Nat}
+    (h : ld.alloc ≠ ls.alloc ∨ n = 0 ∨ ld.off + n ≤ ls.off ∨ ls.off + n ≤ ld.off) :
+    memcpyLocOverlap ld ls n = false := by
+  unfold memcpyLocOverlap
+  rcases h with h | h | h | h
+  · simp [h]
+  · simp [h]
+  · simp [show ¬ ls.off < ld.off + n by omega]
+  · simp [show ¬ ld.off < ls.off + n by omega]
+
+theorem checkMemcpyOverlap_memmove_ok (canon : Loc → Nat → Loc) (cd : Codec) (name : String)
+    (args : Array Val) (h : name.startsWith "llvm.memcpy" = false) :
+    checkMemcpyOverlap canon cd name args = .ok () := by
+  simp [checkMemcpyOverlap, h, pure, Except.pure]
+
+theorem checkMemcpyOverlap_zero_ok (canon : Loc → Nat → Loc) (cd : Codec) (name : String)
+    (args : Array Val) (h : natArg args[2]? = some 0) :
+    checkMemcpyOverlap canon cd name args = .ok () := by
+  unfold checkMemcpyOverlap
+  split
+  · rfl
+  · simp [h, pure, Except.pure]
 
 /-- The request for event `e` (`.inr`: answered at once, run the evaluator again). -/
 def request (th : Th P) (e : ThreadEvent) : Yield (Th P) M ⊕ Th P :=

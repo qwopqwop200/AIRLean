@@ -177,6 +177,7 @@ def compile_flags_for_options(opts: dict) -> tuple[str | None, bool, list]:
 
 APPLE_AIR_ENV = "AIRLEAN_APPLE_AIR"   # "1": --apple-air (read by every stage and spawned worker)
 APPLE_CODE = "Apple code"             # DispatchReport.how of an Apple dispatch left unanalysed
+SEAL_NONCE_ENV = "AIRLEAN_SEAL_NONCE"  # optional per-session seal nonce propagated to Lean deciders
 
 
 def apple_air() -> bool:
@@ -184,6 +185,11 @@ def apple_air() -> bool:
     environment variable, so that spawned interpreter workers and every stage that locates AIR
     (hazard, symbolic, diffexec) see it."""
     return os.environ.get(APPLE_AIR_ENV) == "1"
+
+
+def seal_nonce() -> str | None:
+    """Optional active per-session seal nonce (`AIRLEAN_SEAL_NONCE`), or None when unset."""
+    return os.environ.get(SEAL_NONCE_ENV) or None
 
 
 def _under_system(v) -> str | None:
@@ -580,6 +586,7 @@ def check_launch(d: Dispatch) -> list:
                                                "kind": d.dispatch_kind, "kernel": d.kernel})
     # MEASURED on M4 (docs/apple-gpu.md 6): the thread count along the axis wraps modulo
     # 2^32, so only ceil((N mod 2^32) / T) threadgroups run along it, silently
+    nonce = seal_nonce()
     return [Finding(
         kind="launch-limit", tier=x["tier"], kernel=d.kernel,
         message=(f"grid has {x['threads']} threads along {x['axis']} (> 2^32-1); thread positions "
@@ -589,7 +596,8 @@ def check_launch(d: Dispatch) -> list:
                  f"written"),
         dispatch_origin=d.origin,
         details=dict(source="launch", rule="grid-axis-wrap", grid=grid, tpt=tpt, kind=d.dispatch_kind,
-                     threadgroups_executed=x["executed"], threadgroups_launched=x["launched"]))
+                     threadgroups_executed=x["executed"], threadgroups_launched=x["launched"],
+                     **({"nonce": nonce} if nonce else {})))
         for x in got["losses"]]
 
 
@@ -664,6 +672,9 @@ def analyze_dispatch(d: Dispatch, index: AirIndex | None, prefer_index: bool = F
         f.dispatch_origin = origin_for_finding
         if how == "linked":         # preview (findings.gate_preview)
             f.details = dict(f.details or {}, via="linked-pipeline")
+        if (nonce := seal_nonce()):
+            f.details = dict(f.details or {})
+            f.details.setdefault("nonce", nonce)
         if table_invalidated and f.tier == DEFINITE:
             f.tier = SUSPECT
             f.details = dict(f.details or {}, table_changed=True)
@@ -803,7 +814,34 @@ def analyze_all(dispatches: list, index: AirIndex | None, *, dedupe: bool = True
     return reports
 
 
-def summarize(reports: list, *, telemetry: RunTelemetry | None = None) -> dict:
+def record_stage_a_checks(gpu_checks: Iterable, telemetry: RunTelemetry) -> None:
+    """Update `telemetry.checks["stage_a"]` from Stage A `GpuCheck` results.
+
+    Any `GpuCheck` with `nondet_incomplete=True` or non-ok/non-validation replay status
+    (`timeout`, `error`, `not-replayable`) marks `stage_a` as `"incomplete"` (unless already
+    `"failed"` by a CONFIRMED/DEFINITE finding) and records a structured resource note when
+    nondeterminism repeats exited early.
+    """
+    for chk in gpu_checks:
+        findings = getattr(chk, "findings", None) or ()
+        status = getattr(chk, "status", "")
+        nondet_inc = bool(getattr(chk, "nondet_incomplete", False))
+        nondet_why = str(getattr(chk, "nondet_reason", "") or "")
+        if any(getattr(f, "tier", None) in (CONFIRMED, DEFINITE) for f in findings):
+            telemetry.update_check("stage_a", "failed")
+        elif nondet_inc or status in ("timeout", "error", "not-replayable"):
+            telemetry.update_check("stage_a", "incomplete")
+            if nondet_inc:
+                low = nondet_why.lower()
+                kind = "timeout" if ("deadline" in low or "timeout" in low) else "limit"
+                sr = "time_limit" if kind == "timeout" else "interpreter_error"
+                telemetry.record_resource(kind, "stage_a", sr, nondet_why or "nondeterminism repeats incomplete")
+        elif status in ("ok", "validation", "duplicate", "duplicate-exact"):
+            telemetry.update_check("stage_a", "passed")
+
+
+def summarize(reports: list, *, telemetry: RunTelemetry | None = None,
+              gpu_checks: Iterable | None = None) -> dict:
     counts = defaultdict(int)
     stop_reasons = defaultdict(int)
     for r in reports:
@@ -821,10 +859,14 @@ def summarize(reports: list, *, telemetry: RunTelemetry | None = None) -> dict:
     # smallest witness, so the result does not depend on that order
     findings = merge_findings(f for r in reports for f in r.findings)
     if telemetry is not None:
+        if gpu_checks is not None:
+            record_stage_a_checks(gpu_checks, telemetry)
         tel_dict = telemetry.to_dict()
         checks = dict(tel_dict["checks"])
     else:
         tel_agg = RunTelemetry(auto_gc=False)
+        if gpu_checks is not None:
+            record_stage_a_checks(gpu_checks, tel_agg)
         for r in reports:
             if any(f.tier in (CONFIRMED, DEFINITE) for f in r.findings):
                 tel_agg.update_check("stage_b", "failed")

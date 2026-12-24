@@ -19,6 +19,7 @@ in a new process under `airlean check` and return its findings document.
 from __future__ import annotations
 
 import base64
+import copy
 import difflib
 import hashlib
 import json
@@ -31,10 +32,10 @@ import subprocess
 import sys
 import tempfile
 import threading
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
-from airlean.dispatch import BufferBinding, Dispatch
+from airlean.dispatch import BufferBinding, Dispatch, Finding
 from airlean.errors import FAIL_ON, ToolError, UsageError
 
 # numpy dtype of each --buf dtype; bfloat16 is kept as the top half of a float32
@@ -2237,3 +2238,253 @@ def metal_kernel(**make) -> MetalKernel:
 def compile_shader(source: str) -> ShaderLibrary:
     """Use like torch.mps.compile_shader."""
     return ShaderLibrary(source)
+
+
+# --------------------------------------------------------------------------- view-offset variants & A/B/A/B check
+
+_DTYPE_ITEMSIZE: dict[str, int] = {
+    "bool": 1,
+    "i8": 1, "int8": 1, "u8": 1, "uint8": 1,
+    "i16": 2, "int16": 2, "u16": 2, "uint16": 2,
+    "f16": 2, "float16": 2, "half": 2,
+    "bf16": 2, "bfloat16": 2, "bfloat": 2,
+    "i32": 4, "int32": 4, "u32": 4, "uint32": 4,
+    "f32": 4, "float32": 4, "float": 4,
+    "i64": 8, "int64": 8, "u64": 8, "uint64": 8,
+    "f64": 8, "float64": 8, "double": 8,
+    "float2": 8, "uint2": 8, "int2": 8,
+    "float3": 16, "float4": 16, "uint3": 16, "uint4": 16, "int3": 16, "int4": 16,
+}
+
+
+def _buffer_entry_elem_bytes(entry: str | dict, raw_bytes: bytes, *, base_dir: Path | None = None) -> int:
+    if isinstance(entry, str):
+        _, _, rest = entry.partition("=")
+        if rest.endswith(".npy"):
+            import numpy as np
+            fp = Path(rest)
+            if base_dir is not None and not fp.is_absolute():
+                fp = base_dir / fp
+            arr = np.load(fp, allow_pickle=False, mmap_mode="r")
+            return max(1, int(arr.dtype.itemsize))
+        _, _, tail = rest.partition(":")
+        dt, _, _ = tail.partition(":")
+        return _DTYPE_ITEMSIZE.get(dt.strip().lower(), 4)
+    dt = entry.get("dtype") or entry.get("type")
+    if isinstance(dt, str) and dt.strip().lower() in _DTYPE_ITEMSIZE:
+        return _DTYPE_ITEMSIZE[dt.strip().lower()]
+    tn = entry.get("type_name")
+    if isinstance(tn, str) and tn.strip():
+        norm = _normalize_type_name(tn)
+        if norm.lower() in _DTYPE_ITEMSIZE:
+            return _DTYPE_ITEMSIZE[norm.lower()]
+    if isinstance(entry.get("file"), str) and entry["file"].endswith(".npy"):
+        import numpy as np
+        fp = Path(entry["file"])
+        if base_dir is not None and not fp.is_absolute():
+            fp = base_dir / fp
+        arr = np.load(fp, allow_pickle=False, mmap_mode="r")
+        return max(1, int(arr.dtype.itemsize))
+    return 4 if len(raw_bytes) >= 4 else 1
+
+
+def _pad_rows(raw: bytes, rows: int, row_bytes: int, pad: bytes) -> bytes:
+    if rows <= 1 or row_bytes <= 0:
+        return raw + pad
+    out = bytearray()
+    pos = 0
+    for r in range(rows):
+        end = len(raw) if r == rows - 1 else min(len(raw), pos + row_bytes)
+        out.extend(raw[pos:end])
+        out.extend(pad)
+        pos = end
+    return bytes(out)
+
+
+def build_view_offset_variants(
+    spec: dict,
+    *,
+    base_dir: Path | None = None,
+    guard_pattern: bytes | None = None,
+) -> list[dict]:
+    """Generate valid offset and stride-padded launch spec variants from a kernel spec JSON.
+
+    Emits `offset_1elem`, `offset_16b`, and `padded_stride` variants for every non-constant
+    data buffer in `spec["buffers"]` while preserving `constant: true` / struct `fields` buffers
+    unchanged. Each variant's `"spec"` passes `validate_launch_spec` and `kernel-spec-v1.json`.
+    """
+    from airlean.gpu.uninit_diff import (
+        POISON_A_NONFLOAT_BYTES,
+        make_poison_buffer,
+        view_offset_perturbations,
+    )
+
+    validate_launch_spec(spec, require_required=True)
+    bufs = spec.get("buffers") or []
+    if not bufs:
+        return []
+
+    pat = POISON_A_NONFLOAT_BYTES if guard_pattern is None else bytes(guard_pattern)
+    resolved: list[tuple[int, str | dict, str, bytes, int, bool]] = []
+    any_perturbable = False
+    for idx, entry in enumerate(bufs):
+        is_const_or_struct = isinstance(entry, dict) and (bool(entry.get("constant")) or "fields" in entry)
+        if is_const_or_struct:
+            resolved.append((idx, entry, "", b"", 0, False))
+            continue
+        key, raw = buffer_entry_bytes(entry, base_dir=base_dir)
+        if not raw:
+            resolved.append((idx, entry, key, raw, 0, False))
+            continue
+        elem_bytes = _buffer_entry_elem_bytes(entry, raw, base_dir=base_dir)
+        resolved.append((idx, entry, key, raw, elem_bytes, True))
+        any_perturbable = True
+
+    if not any_perturbable:
+        return []
+
+    variants: list[dict] = []
+    for pert_name in ("offset_1elem", "offset_16b", "padded_stride"):
+        variant_spec = copy.deepcopy(spec)
+        new_buffers: list[str | dict] = []
+        buffer_offsets: dict[str, int] = {}
+        buffer_layouts: dict[str, dict] = {}
+
+        for _idx, orig, key, raw, elem_bytes, perturb in resolved:
+            if not perturb:
+                new_buffers.append(copy.deepcopy(orig))
+                continue
+            perts = {p["name"]: p for p in view_offset_perturbations(elem_bytes, len(raw))}
+            pert = perts[pert_name]
+            off = int(pert["offset_bytes"])
+            if off > 0:
+                backing = make_poison_buffer(off, pat) + raw
+            else:
+                pad = make_poison_buffer(int(pert["stride_pad_bytes"]), pat)
+                backing = _pad_rows(raw, int(pert["rows"]), int(pert["row_bytes"]), pad)
+
+            if isinstance(orig, str):
+                bobj: dict = {"index": int(key)} if key.isdigit() else {"name": key}
+                _, _, rest = orig.partition("=")
+                if not rest.endswith(".npy"):
+                    _, _, tail = rest.partition(":")
+                    dt, _, _ = tail.partition(":")
+                    if dt in DTYPES:
+                        bobj["dtype"] = dt
+            else:
+                bobj = {
+                    k: copy.deepcopy(orig[k])
+                    for k in ("name", "index", "access", "type_name", "dtype", "type")
+                    if k in orig
+                }
+            bobj["hex"] = backing.hex()
+            new_buffers.append(bobj)
+            buffer_offsets[key] = off
+            buffer_layouts[key] = pert
+
+        variant_spec["buffers"] = new_buffers
+        validate_launch_spec(variant_spec, require_required=True)
+        variants.append({
+            "name": pert_name,
+            "spec": variant_spec,
+            "buffer_offsets": buffer_offsets,
+            "buffer_layouts": buffer_layouts,
+        })
+
+    return variants
+
+
+def ab_ab_check(
+    dispatch: Dispatch,
+    output_indices: Sequence[int] | None = None,
+    *,
+    runner_fn: Callable | None = None,
+    poison_mode: str = "f32",
+    poison_a: bytes | None = None,
+    poison_b: bytes | None = None,
+    elem_bytes: int | None = None,
+    timeout_s: float = 60.0,
+    isolate: bool = False,
+) -> tuple[dict[int, object], list[Finding]]:
+    """Run an A/B/A/B uninitialized output-buffer check on `dispatch` using `uninit_diff`.
+
+    `runner_fn(dispatch, inputs_map)` may return either a `dict[int, bytes]` mapping buffer
+    indices to output bytes or a `GpuResult` (with `.status` and `.buffers_out`). When
+    `runner_fn` is None, runs on Metal via `airlean.gpu.runner.run_on_gpu`.
+
+    Emits `SUSPECT` findings only (`unwritten-output` / `uninit-read`).
+    """
+    from airlean.gpu.uninit_diff import (
+        poison_pair,
+        run_ab_ab_differential,
+        to_suspect_findings,
+    )
+
+    base_inputs: dict[int, bytes] = {
+        b.index: (bytes(b.data) if b.data is not None else bytes(b.length))
+        for b in dispatch.buffers
+    }
+    if poison_a is not None and poison_b is not None:
+        pat_a, pat_b = bytes(poison_a), bytes(poison_b)
+    else:
+        pat_a, pat_b = poison_pair(poison_mode)
+
+    def _invoke(inputs_map: dict[int, bytes]) -> dict[int, bytes]:
+        if runner_fn is None:
+            from airlean.gpu.runner import run_on_gpu
+            res = run_on_gpu(dispatch, inputs=inputs_map, timeout_s=timeout_s, isolate=isolate)
+        else:
+            res = runner_fn(dispatch, inputs_map)
+        if hasattr(res, "buffers_out") and hasattr(res, "status"):
+            if res.status != "ok":
+                raise ToolError(f"ab_ab_check runner failed ({res.status}): {getattr(res, 'error', '')}")
+            return {int(k): bytes(v) for k, v in res.buffers_out.items()}
+        if isinstance(res, dict):
+            return {int(k): bytes(v) for k, v in res.items()}
+        raise TypeError(f"ab_ab_check runner returned unexpected type {type(res).__name__}")
+
+    if output_indices is not None:
+        targets: list[int] = []
+        seen: set[int] = set()
+        for raw_idx in output_indices:
+            idx = int(raw_idx)
+            if idx not in base_inputs:
+                raise UsageError(f"ab_ab_check: buffer index {idx} not bound on dispatch {dispatch.kernel!r}")
+            if idx not in seen:
+                seen.add(idx)
+                targets.append(idx)
+    else:
+        extra_outs = (dispatch.extra or {}).get("output_indices")
+        if isinstance(extra_outs, list) and extra_outs:
+            targets = [int(i) for i in extra_outs if int(i) in base_inputs]
+        else:
+            probe = _invoke(base_inputs)
+            targets = [
+                b.index
+                for b in dispatch.buffers
+                if b.index in probe and probe[b.index] != base_inputs[b.index]
+            ]
+
+    reports: dict[int, object] = {}
+    findings: list[Finding] = []
+    for idx in targets:
+        nbytes = len(base_inputs[idx])
+
+        def _run_one(poison_buf: bytes, *, _idx: int = idx) -> bytes:
+            out_map = _invoke({**base_inputs, _idx: poison_buf})
+            if _idx not in out_map:
+                raise ToolError(f"ab_ab_check runner omitted output buffer {_idx}")
+            return out_map[_idx]
+
+        rep = run_ab_ab_differential(
+            _run_one,
+            nbytes,
+            poison_a=pat_a,
+            poison_b=pat_b,
+            elem_bytes=elem_bytes,
+            mode=poison_mode,
+        )
+        reports[idx] = rep
+        findings.extend(to_suspect_findings(dispatch.kernel, idx, rep, dispatch_origin=dispatch.origin))
+
+    return reports, findings

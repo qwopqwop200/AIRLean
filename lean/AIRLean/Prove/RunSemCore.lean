@@ -575,6 +575,7 @@ theorem ex_switch (hc : ProgOK c p) (hcap : 0 < L.cap)
 /-- A path that ends at the step (`done`, a fault or a barrier). -/
 theorem ex_end (hc : ProgOK c p) (hcap : 0 < L.cap)
     {pa : Path} {d d' : Dag} {o : SOut} {obls' : Array (Arg × String)} {th1 : STh} {e : PEnd}
+    {bf : Nat}
     (hstep : (step c pa.th).run { dag := d, obls := pa.obls } = .ok (o, { dag := d', obls := obls' }))
     (hsteps : ¬ 2 * pa.th.steps > L.cap)
     (hpc : (∀ prio line pc, e = .barrier prio line pc → pc = th1.pc) ∧ (∀ fn pc dp, e ≠ .join fn pc dp))
@@ -584,10 +585,10 @@ theorem ex_end (hc : ProgOK c p) (hcap : 0 < L.cap)
       (∀ f, L.cap - th.t.steps < f →
         GroupEval.next.go (M := M) (Concrete.ops c.L c.ftz) (Concrete.codec c.L c.ftz)
           L.cap (yprog p) f th = nxOf M c p L.cap th) ∧
-      EndOK (nxOf M c p L.cap) V { pa with th := th1, obls := obls' } e (⟨nxOf M c p L.cap th, 0, #[]⟩ : MTh CTh M)) :
-    ExOK M c p L shared tg m0 stop pa d d' #[({ pa with th := th1, obls := obls' }, e)] := by
+      EndOK (nxOf M c p L.cap) V { pa with th := th1, obls := obls', barFlags := bf } e (⟨nxOf M c p L.cap th, 0, #[]⟩ : MTh CTh M)) :
+    ExOK M c p L shared tg m0 stop pa d d' #[({ pa with th := th1, obls := obls', barFlags := bf }, e)] := by
   obtain ⟨hsub, hobl⟩ := step_ext hstep
-  have e0 : Ext pa { pa with th := th1, obls := obls' } :=
+  have e0 : Ext pa { pa with th := th1, obls := obls', barFlags := bf } :=
     ⟨⟨#[], by simp⟩, hobl, fun _ h => h, fun _ h => h, fun _ h => h, id⟩
   refine ⟨hsub, fun q hq => ?_, fun V mf hV => ⟨fun h => ⟨_, Array.mem_singleton.mpr rfl, h⟩,
     by simp, fun q hq l => by rw [Array.mem_singleton.mp hq]; exact ⟨id, id⟩,

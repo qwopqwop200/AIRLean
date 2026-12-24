@@ -321,6 +321,62 @@ def isInfVal : Val → Bool
     | _ => false
   | _ => false
 
+/-- Returns `some neg` when scalar float `v` encodes `±Inf` (`neg = true` for `-Inf`). -/
+def infSign : Val → Option Bool
+  | .flt k b => match decodeK k b with
+    | .inf neg => some neg
+    | _ => none
+  | _ => none
+
+/-- True when scalar float value `v` encodes `NaN`. -/
+def isNaNVal : Val → Bool
+  | .flt k b => match decodeK k b with
+    | .nan => true
+    | _ => false
+  | _ => false
+
+/-- True when scalar float value `v` is a non-zero subnormal (`e == 0 && m != 0`). -/
+def isSubnormalVal : Val → Bool
+  | .flt k b =>
+    let (eb, mb) : Nat × Nat := match k with
+      | .half => (5, 10) | .bfloat => (8, 7) | .float => (8, 23) | .double => (11, 52)
+    let e := (b >>> mb.toUInt64).toNat % 2 ^ eb
+    let m := b.toNat % 2 ^ mb
+    e == 0 && m != 0
+  | _ => false
+
+/-- True when scalar float value `v` is zero (`±0.0`) or subnormal (`e == 0`), i.e. flushes to
+`±0.0` under FTZ. -/
+def isZeroOrSubnormalVal : Val → Bool
+  | .flt k b =>
+    let (eb, mb) : Nat × Nat := match k with
+      | .half => (5, 10) | .bfloat => (8, 7) | .float => (8, 23) | .double => (11, 52)
+    let e := (b >>> mb.toUInt64).toNat % 2 ^ eb
+    e == 0
+  | _ => false
+
+/-- True when `fsub` cancels same-sign infinities (`+inf - (+inf)`, `-inf - (-inf)`) or `fadd`
+cancels opposite-sign infinities (`+inf + (-inf)`, `-inf + (+inf)`), producing `NaN`. -/
+def isInfCancel (name : String) (x : Val) (vals : Array Val) : Bool :=
+  isNaNVal x &&
+  match vals[0]?, vals[1]? with
+  | some a, some b =>
+    match infSign a, infSign b with
+    | some sa, some sb =>
+      (name == "fsub" && sa == sb) || (name == "fadd" && sa != sb)
+    | _, _ => false
+  | _, _ => false
+
+/-- True when a division (`fdiv`/`divide`) produces `NaN` from operands that both flush to zero
+under FTZ (`0/0`), with at least one operand being a non-zero subnormal. -/
+def isFtzZeroDivZero (name : String) (x : Val) (vals : Array Val) : Bool :=
+  (name == "fdiv" || name == "divide") && isNaNVal x &&
+  match vals[0]?, vals[1]? with
+  | some a, some b =>
+    isZeroOrSubnormalVal a && isZeroOrSubnormalVal b &&
+    (isSubnormalVal a || isSubnormalVal b)
+  | _, _ => false
+
 /-- Exact rational comparison for finite operands (no NaN). -/
 def fcmpRat (p : FCmp) (a b : Rat) : Bool :=
   match p with
@@ -350,9 +406,20 @@ def G.addPrecursor (g : G) (ctx : ThreadCtx) (line : Nat) (tag op : String) (kd 
       let p : Precursor := { line, tag, op, kind := kd, count := 1, tg := ctx.tg, lid := ctx.lid, detail }
       { g with precursors := g.precursors.insert key p }
 
+/-- Record non-tier-changing `"nan-precursor"` tags for infinity cancellation
+(`±inf - ±inf`, `±inf + ∓inf`) and FTZ subnormal-flush `0/0` division. -/
+def recordNanPrecursors (g : G) (ctx : ThreadCtx) (line : Nat) (name : String) (kd : Nan.PKind)
+    (x : Val) (vals : Array Val) : G :=
+  if isInfCancel name x vals then
+    g.addPrecursor ctx line "nan-precursor" name kd "inf-cancel"
+  else if isFtzZeroDivZero name x vals then
+    g.addPrecursor ctx line "nan-precursor" name kd "ftz-subnormal-zero-div-zero"
+  else g
+
 /-- Record a single float lane `x` against its computed shadow `s` at `line`. -/
 def recordLane (g : G) (ctx : ThreadCtx) (line : Nat) (name : String) (kd : Nan.PKind) (x : Val)
     (vals : Array Val) (nums : Array Sh) (s : Sh) : G × Option PV :=
+  let g := recordNanPrecursors g ctx line name kd x vals
   let allOpsFin := vals.all fun v => (lanRat v).isSome
   let g :=
     if !allOpsFin then g
@@ -394,7 +461,7 @@ def lane (g : G) (ctx : ThreadCtx) (line : Nat) (name : String) (kd : Nan.PKind)
     let nums := shs.toList.filterMap fun | .num s => some s | _ => none
     if nums.length != shs.size then (g, none) else
     match shadowOf name nums with
-    | none => (g, none)
+    | none => (recordNanPrecursors g ctx line name kd x vals, none)
     | some s => recordLane g ctx line name kd x vals nums.toArray s
   | _ => (g, none)
 
@@ -757,5 +824,25 @@ theorem unstableBranchLane_exact_false (pred : FCmp) (got : Bool) (a b : Rat) :
 theorem nearOvf_iff (kd : Nan.PKind) (q : Rat) :
     nearOvf kd q = true ↔ pow2 (emaxOf kd) ≤ ab q := by
   simp [nearOvf]
+
+/-- `-inf - (-inf) -> NaN` triggers `isInfCancel`. -/
+theorem isInfCancel_fsub_neg_inf :
+    isInfCancel "fsub" (.flt .float 0x7fc00000) #[.flt .float 0xff800000, .flt .float 0xff800000] = true := by
+  decide
+
+/-- `+inf + (-inf) -> NaN` triggers `isInfCancel`. -/
+theorem isInfCancel_fadd_opp_inf :
+    isInfCancel "fadd" (.flt .float 0x7fc00000) #[.flt .float 0x7f800000, .flt .float 0xff800000] = true := by
+  decide
+
+/-- `fdiv` of two non-zero subnormals flushing to `0/0 = NaN` triggers `isFtzZeroDivZero`. -/
+theorem isFtzZeroDivZero_subnormal_true :
+    isFtzZeroDivZero "fdiv" (.flt .float 0x7fc00000) #[.flt .float 0x00000001, .flt .float 0x00000001] = true := by
+  decide
+
+/-- Plain `0.0 / 0.0 -> NaN` (no subnormal operand) does not trigger `isFtzZeroDivZero`. -/
+theorem isFtzZeroDivZero_zero_zero_false :
+    isFtzZeroDivZero "fdiv" (.flt .float 0x7fc00000) #[.flt .float 0x00000000, .flt .float 0x00000000] = false := by
+  decide
 
 end AIRLean.Nan.ShadowRun

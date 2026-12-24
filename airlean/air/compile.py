@@ -60,7 +60,7 @@ from airlean.engine import sandbox
 
 __all__ = ["CompileError", "compile_metal", "std_supported", "supported_stds", "available_sdks",
            "source_lines", "without_line_markers", "compile_ll_to_metallib", "verify_air",
-           "ll_from_metallib", "list_metallib_functions", "toolchain_version",
+           "verify_ll_roundtrip", "ll_from_metallib", "list_metallib_functions", "toolchain_version",
            "MetallibFunction", "load_metallib_functions"]
 
 
@@ -504,6 +504,116 @@ def verify_air(ll_path: str | Path, level: str = "full", *, sdk: str = "macosx")
                            "-o", os.devnull], check=False, reads=[Path(ll_path).parent], sdk=sdk)
     msg = (r.stderr + r.stdout).strip()
     return r.returncode == 0, msg or "ok"
+
+
+def _extract_ll_roundtrip_info(text: str, kernel: str) -> dict:
+    """Extract structural kernel ABI & math-mode invariants from textual AIR `.ll`."""
+    md = dict(_MD.findall(text))
+    escaped = re.escape(kernel)
+    defined = bool(
+        re.search(rf'^define\b[^@]*@(?:{escaped}|"{escaped}")\(', text, re.M)
+    )
+    in_air_kernel = kernel in _kernel_names_in_ll(text)
+
+    args: list[str] = []
+    km = re.search(r"^!air\.kernel = !\{(.*)\}$", text, re.M)
+    if km:
+        for ref in re.findall(r"!(\d+)", km.group(1)):
+            entry = md.get(ref, "")
+            mm = re.search(r'@("[^"]*"|[-A-Za-z$._0-9]+)', entry)
+            if not mm or mm.group(1).strip('"') != kernel:
+                continue
+            md_refs = re.findall(r"!(\d+)", entry)
+            # !air.kernel entry has shape: !{<fn_ty> @kernel, !<fn_md>, !<arg_list>}
+            if len(md_refs) >= 2:
+                arg_list = md.get(md_refs[-1], "")
+                for aref in re.findall(r"!(\d+)", arg_list):
+                    abody = md.get(aref, "").strip()
+                    if abody:
+                        # Normalize whitespace and internal metadata indices
+                        norm = re.sub(r"\s+", " ", re.sub(r"!\d+", "!", abody))
+                        args.append(norm)
+            break
+
+    math_flags: set[str] = set()
+    cm = re.search(r"^!air\.compile_options = !\{(.*)\}$", text, re.M)
+    if cm:
+        for ref in re.findall(r"!(\d+)", cm.group(1)):
+            body = md.get(ref, "")
+            for s in re.findall(r'!"([^"]*)"', body):
+                if "math" in s or "denorm" in s:
+                    math_flags.add(s)
+    fm = re.search(r"^!llvm\.module\.flags = !\{(.*)\}$", text, re.M)
+    if fm:
+        for ref in re.findall(r"!(\d+)", fm.group(1)):
+            body = md.get(ref, "")
+            if "air.math_mode" in body or "fast_math" in body:
+                math_flags.add(re.sub(r"\s+", " ", body.strip()))
+
+    return {
+        "defined": defined,
+        "in_air_kernel": in_air_kernel,
+        "arg_count": len(args),
+        "args": args,
+        "math_mode": sorted(math_flags),
+    }
+
+
+def verify_ll_roundtrip(ll_path: str | Path, kernel: str, *, verify_load: bool = True,
+                        level: str = "full", sdk: str = "macosx") -> tuple[bool, dict]:
+    """Assemble textual AIR `.ll` -> `.metallib` (`compile_ll_to_metallib`), disassemble `kernel`
+    back to `.ll` (`ll_from_metallib`), run Apple's `verify_air`, and check structural round-trip
+    fidelity (function name, `!air.kernel` arg count/ABI, and `air.math_mode` / compile options).
+
+    Returns `(ok, report)` where `ok` is True iff verification succeeds with zero mismatches.
+    """
+    ll_p = Path(ll_path)
+    orig_text = ll_p.read_text(encoding="utf-8")
+    orig_info = _extract_ll_roundtrip_info(orig_text, kernel)
+
+    with tempfile.TemporaryDirectory(prefix="airlean_rt_") as td:
+        td_path = Path(td)
+        mlib = td_path / "roundtrip.metallib"
+        compile_ll_to_metallib(ll_p, mlib, verify_load=verify_load, functions=[kernel])
+        rt_ll = ll_from_metallib(mlib, kernel, out_dir=td_path / "disasm")
+        verify_ok, verify_msg = verify_air(rt_ll, level=level, sdk=sdk)
+        rt_text = rt_ll.read_text(encoding="utf-8")
+        rt_info = _extract_ll_roundtrip_info(rt_text, kernel)
+
+    mismatches: list[str] = []
+    if not verify_ok:
+        mismatches.append(f"verify_air failed: {verify_msg}")
+    if not orig_info["defined"] or not rt_info["defined"]:
+        mismatches.append(
+            f"function @{kernel} definition missing (orig={orig_info['defined']}, roundtrip={rt_info['defined']})"
+        )
+    if not orig_info["in_air_kernel"] or not rt_info["in_air_kernel"]:
+        mismatches.append(
+            f"!air.kernel entry for {kernel!r} missing "
+            f"(orig={orig_info['in_air_kernel']}, roundtrip={rt_info['in_air_kernel']})"
+        )
+    if orig_info["arg_count"] != rt_info["arg_count"]:
+        mismatches.append(
+            f"!air.kernel arg count changed: orig={orig_info['arg_count']} vs roundtrip={rt_info['arg_count']}"
+        )
+    elif orig_info["args"] != rt_info["args"]:
+        mismatches.append("!air.kernel argument ABI descriptors differ after round-trip")
+    if orig_info["math_mode"] != rt_info["math_mode"]:
+        mismatches.append(
+            f"air.math_mode / compile options differ: orig={orig_info['math_mode']} vs "
+            f"roundtrip={rt_info['math_mode']}"
+        )
+
+    ok = len(mismatches) == 0
+    return ok, {
+        "ok": ok,
+        "kernel": kernel,
+        "verify_air_ok": verify_ok,
+        "verify_air_message": verify_msg,
+        "orig": orig_info,
+        "roundtrip": rt_info,
+        "mismatches": mismatches,
+    }
 
 
 # --------------------------------------------------------------------------- metallib -> .ll

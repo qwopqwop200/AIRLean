@@ -910,3 +910,107 @@ done:
     r = run(m, dispatch(1, inp=inp))
     assert bugs(r) == [], r.findings
     assert any(f.kind == "oob-write" and f.tier == SUSPECT for f in r.findings), r.findings
+
+
+def test_cross_tg_device_coherent_atomic_pair_is_not_a_bug(engine):
+    """P0-2: cross-threadgroup `air.{store,load}.device_coherent.*` have device scope (2), not
+    threadgroup scope (1), so matching-location same-size coherent pairs must not report a race."""
+    tg_md = '!{i32 2, !"air.threadgroup_position_in_grid", !"air.arg_type_name", !"uint", !"air.arg_name", !"tg"}'
+    decls = (
+        "declare void @air.store.device_coherent.i32(i32, i32 addrspace(1)*, i32, i32)\n"
+        "declare i32 @air.load.device_coherent.i32(i32 addrspace(1)*, i32, i32)\n"
+    )
+    m = kernel(
+        """  %is0 = icmp eq i32 %tg, 0
+  br i1 %is0, label %w, label %r
+w:
+  %c0 = icmp eq i32 %gid, 0
+  br i1 %c0, label %do_w, label %done
+do_w:
+  call void @air.store.device_coherent.i32(i32 42, i32 addrspace(1)* %out, i32 0, i32 1)
+  br label %done
+r:
+  %c32 = icmp eq i32 %gid, 32
+  br i1 %c32, label %do_r, label %done
+do_r:
+  %v = call i32 @air.load.device_coherent.i32(i32 addrspace(1)* %out, i32 0, i32 1)
+  %p1 = getelementptr inbounds i32, i32 addrspace(1)* %out, i32 1
+  store i32 %v, i32 addrspace(1)* %p1, align 4
+  br label %done
+done:
+  ret void""",
+        extra_params="i32 %tg",
+        extra_md=(tg_md,),
+        decls=decls,
+    )
+    d = Dispatch(
+        kernel="k",
+        dispatch_kind="threadgroups",
+        grid=(2, 1, 1),
+        threads_per_threadgroup=(32, 1, 1),
+        buffers=[
+            BufferBinding(0, 16, data=bytes(16), data_valid=True, buffer_id="out"),
+            BufferBinding(1, 16, data=bytes(16), data_valid=True, buffer_id="in"),
+        ],
+    )
+    r = run(m, d)
+    assert bugs(r) == [], r.findings
+
+
+def test_valid_release_sequence_rmw_to_tg_acquire_is_not_a_bug(engine):
+    """P0-1: valid release sequence (TG 0 device release store -> TG 1 lane 0 device relaxed RMW ->
+    TG 1 lane 32 threadgroup acquire load) must not be falsely confirmed as a race."""
+    tg_md = '!{i32 2, !"air.threadgroup_position_in_grid", !"air.arg_type_name", !"uint", !"air.arg_name", !"tg"}'
+    lid_md = '!{i32 3, !"air.thread_position_in_threadgroup", !"air.arg_type_name", !"uint", !"air.arg_name", !"lid"}'
+    decls = (
+        "declare void @air.atomic.global.store.i32(i32 addrspace(1)*, i32, i32, i32, i32, i1)\n"
+        "declare i32 @air.atomic.global.add.i32(i32 addrspace(1)*, i32, i32, i32, i32, i1)\n"
+        "declare i32 @air.atomic.global.load.i32(i32 addrspace(1)*, i32, i32, i32, i1)\n"
+    )
+    m = kernel(
+        """  %flag = getelementptr inbounds i32, i32 addrspace(1)* %out, i32 1
+  %dst = getelementptr inbounds i32, i32 addrspace(1)* %out, i32 2
+  %is0 = icmp eq i32 %tg, 0
+  br i1 %is0, label %tg0, label %tg1
+tg0:
+  %l0 = icmp eq i32 %lid, 0
+  br i1 %l0, label %pub, label %done
+pub:
+  store i32 42, i32 addrspace(1)* %out, align 4
+  call void @air.atomic.global.store.i32(i32 addrspace(1)* %flag, i32 1, i32 3, i32 2, i32 1, i1 false)
+  br label %done
+tg1:
+  %r0 = icmp eq i32 %lid, 0
+  br i1 %r0, label %rmw, label %chk32
+rmw:
+  %old = call i32 @air.atomic.global.add.i32(i32 addrspace(1)* %flag, i32 1, i32 0, i32 2, i32 1, i1 false)
+  br label %done
+chk32:
+  %r32 = icmp eq i32 %lid, 32
+  br i1 %r32, label %acq, label %done
+acq:
+  %f = call i32 @air.atomic.global.load.i32(i32 addrspace(1)* %flag, i32 2, i32 2, i32 1, i1 false)
+  %ok = icmp eq i32 %f, 2
+  br i1 %ok, label %rd, label %done
+rd:
+  %v = load i32, i32 addrspace(1)* %out, align 4
+  store i32 %v, i32 addrspace(1)* %dst, align 4
+  br label %done
+done:
+  ret void""",
+        extra_params="i32 %tg, i32 %lid",
+        extra_md=(tg_md, lid_md),
+        decls=decls,
+    )
+    d = Dispatch(
+        kernel="k",
+        dispatch_kind="threadgroups",
+        grid=(2, 1, 1),
+        threads_per_threadgroup=(64, 1, 1),
+        buffers=[
+            BufferBinding(0, 32, data=bytes(32), data_valid=True, buffer_id="out"),
+            BufferBinding(1, 32, data=bytes(32), data_valid=True, buffer_id="in"),
+        ],
+    )
+    r = run(m, d)
+    assert bugs(r) == [], r.findings

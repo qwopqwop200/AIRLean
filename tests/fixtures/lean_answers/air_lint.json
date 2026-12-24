@@ -841,7 +841,14 @@
       "dlb_scan_relacq": []
     },
     "early_return-2c2d2a3431/kernel.ll": {
-      "early_return": []
+      "early_return": [
+        [
+          164,
+          [
+            172
+          ]
+        ]
+      ]
     },
     "fc_disabled_arg-c66b2fddf3/kernel.ll": {
       "fc_disabled_arg": []

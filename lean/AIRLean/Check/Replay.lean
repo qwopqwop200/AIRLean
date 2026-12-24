@@ -16,6 +16,7 @@ import AIRLean.Sem.Tensor
 import AIRLean.Sem.SpecUlp
 import AIRLean.Sem.Raytracing
 import AIRLean.Sem.Render
+import AIRLean.Hazard.HeapAlias
 
 /-!
 # Replaying a stage-B witness
@@ -184,6 +185,10 @@ def claimOf (f : Json) : Except String Claim := do
     if use == "memory address" then mk (.poison "address") at_
     else if use == "divisor" then mk (.poison "divisor") at_
     else if use.startsWith "branch condition" then mk (.poison "branch") at_
+    else if use == "overlapping llvm.memcpy" then mk (.poison "overlapping llvm.memcpy") at_
+    else if use == "cmpxchg compare operand" then mk (.poison "cmpxchg compare operand") at_
+    else if use == "memory intrinsic length" then mk (.poison "memory intrinsic length") at_
+    else if use == "memory intrinsic pointer" then mk (.poison "memory intrinsic pointer") at_
     else if kind == "undef-use" && use.startsWith "value stored" then mk .undefStore at_
     else throw s!"poison used as {use}: not a fault of the evaluator"
   | "race-threadgroup" | "race-device" | "race-relaxed-flag" =>
@@ -341,6 +346,9 @@ structure Launch (M : Type) where
   fcDefined : Std.HashMap Nat Bool := {}
   /-- Raytracing acceleration-structure handle allocation ids (`Sem.Raytracing`). -/
   rtHandles : Std.HashSet Nat := {}
+  /-- True when distinct bound buffers share an aliasable automatic `MTLHeap` without exact
+  physical coordinates (`HeapAlias.aliasOverlap` with `exact = false`): replay fails closed. -/
+  inexactHeapAlias : Bool := false
 
 /-- The fills of the bytes the recording does not give (`runopts.FILLS`). -/
 def fills : List String := ["zero", "ones", "max"]
@@ -574,6 +582,161 @@ def gaTable (d : Dispatch) (binds : Array Bound) (names : Array (Nat × String))
       if !out.any (·.alloc == a) then out := out.push { lo, hi, alloc := a, space := sp }
   return out
 
+/-- Extract optional `MTLHeap` placement metadata `(heapUid, heapType, heapOff, aliasable)` for
+`buffer_id = bid` from a raw recording dispatch JSON line (`buffers` / `resources`). -/
+def jsonHeapMeta (line : Json) (bid : String) : Nat × Nat × Nat × Bool := Id.run do
+  let mut huid : Nat := 0
+  let mut htype : Nat := 0
+  let mut hoff : Nat := 0
+  let mut aliasable : Bool := false
+  let arr (k : String) : Array Json := match get? line k with | some (.arr a) => a | _ => #[]
+  for e in arr "buffers" ++ arr "resources" do
+    if get? e "buffer_id" == some (.str bid) then
+      if huid == 0 then huid := ((get? e "heap_uid").bind natOf).getD 0
+      if htype == 0 then htype := ((get? e "heap_type").bind natOf).getD 0
+      if hoff == 0 then hoff := ((get? e "heap_offset").bind natOf).getD 0
+      match get? e "aliasable" with
+      | some (.bool true) => aliasable := true
+      | some (.num n) => if n.exponent == 0 && n.mantissa != 0 then aliasable := true
+      | _ => pure ()
+  return (huid, htype, hoff, aliasable)
+
+/-- Build `HeapAlias.BufRange` records for every distinct non-empty `MTLBuffer` bound or referenced
+in the dispatch. -/
+def heapRangesOf (d : Dispatch) (line : Json) (binds : Array Bound) (names : Array (Nat × String))
+    (allocs : Array (AddrSpace × Nat × Nat)) : Array (String × HeapAlias.BufRange) := Id.run do
+  let mut bids : Array String := #[]
+  for bd in binds do
+    if !bd.bytes && bd.buffer != "" && !bids.contains bd.buffer then
+      bids := bids.push bd.buffer
+  for (_, nm) in names do
+    if nm.startsWith "resource " then
+      let bid := (nm.drop 9).toString
+      if bid != "" && !bids.contains bid then bids := bids.push bid
+  let allRecs := d.buffers ++ d.resources
+  let mut out : Array (String × HeapAlias.BufRange) := #[]
+  for h : i in [0:bids.size] do
+    let bid := bids[i]
+    let recs := allRecs.filter (·.bufferId == bid)
+    let addrs := recs.filterMap fun b => do
+      let a ← b.gpuAddress
+      if a == 0 || a < b.offset then none else pure (a - b.offset)
+    let addr := match addrs[0]? with
+      | some lo => if addrs.all (· == lo) then lo else 0
+      | none => 0
+    let mut len : Nat := recs.foldl (fun h b => max h (max (b.allocLength.getD 0) (b.offset + b.length))) 0
+    for bd in binds do
+      if !bd.bytes && bd.buffer == bid then
+        if let some (_, _, sz) := allocs.find? (·.2.1 == bd.ptr.alloc) then
+          len := max len sz
+    let (huid, htype, hoff, aliasable) := jsonHeapMeta line bid
+    out := out.push (bid, { uid := i + 1, heapUid := huid, heapType := htype, addr,
+                            heapOff := hoff, len, aliasable, untracked := false })
+  return out
+
+/-- Pairwise physical overlap between two bound `MTLBuffer` ranges via `HeapAlias.aliasOverlap`.
+When both buffers omit `heap_uid` yet carry exact GPU virtual addresses, still detect physical
+virtual-address overlap via `HeapAlias.aliasOverlap`. -/
+def heapPairOverlap (r1 r2 : HeapAlias.BufRange) : Option HeapAlias.AliasOverlap :=
+  if r1.heapUid != 0 || r2.heapUid != 0 then HeapAlias.aliasOverlap r1 r2
+  else if r1.addr != 0 && r2.addr != 0 then
+    HeapAlias.aliasOverlap { r1 with heapUid := 1 } { r2 with heapUid := 1 }
+  else none
+
+/-- Link distinct `MTLBuffer`s sharing physical `MTLHeap` memory (`P0-8b`) via
+`HeapAlias.aliasOverlap`: exact overlaps share one backing allocation in `la.alias`; inexact
+`makeAliasable` automatic-heap overlaps set `la.inexactHeapAlias = true` so replay fails closed. -/
+def linkHeapAliases (d : Dispatch) (line : Json) (binds : Array Bound) (total : Nat)
+    (la : Launch M) (byteCap : Nat := maxBytes) : Except String (Launch M) := do
+  let ranges := heapRangesOf d line binds la.names la.allocs
+  if ranges.size < 2 then return la
+  let mut edges : Array (Nat × Nat) := #[]
+  let mut inexact := false
+  for i in [0:ranges.size] do
+    for j in [i + 1:ranges.size] do
+      match heapPairOverlap ranges[i]!.2 ranges[j]!.2 with
+      | some ov =>
+        if ov.exact then edges := edges.push (i, j)
+        else inexact := true
+      | none => pure ()
+  if inexact then return { la with inexactHeapAlias := true }
+  if edges.isEmpty then return la
+  -- Connected components over `0 .. ranges.size - 1` (bounded total relaxation).
+  let mut compId : Array Nat := Array.range ranges.size
+  for _ in [0:ranges.size] do
+    for (u, v) in edges do
+      let cu := compId[u]!
+      let cv := compId[v]!
+      if cu != cv then
+        let loC := min cu cv
+        let hiC := max cu cv
+        compId := compId.map fun c => if c == hiC then loC else c
+  let mut la := la
+  let mut total := total
+  let mut visited : Array Nat := #[]
+  for root in compId do
+    if visited.contains root then continue
+    visited := visited.push root
+    let mut members : Array Nat := #[]
+    for k in [0:ranges.size] do
+      if compId[k]! == root then members := members.push k
+    if members.size < 2 then continue
+    let useAddr := members.all fun k => ranges[k]!.2.addr != 0
+    let useHeapOff := members.all fun k => ranges[k]!.2.heapType == 1
+    if !useAddr && !useHeapOff then
+      return { la with inexactHeapAlias := true }
+    let baseOf (k : Nat) : Nat := if useAddr then ranges[k]!.2.addr else ranges[k]!.2.heapOff
+    let lo := members.foldl (fun acc k => min acc (baseOf k)) (baseOf members[0]!)
+    let hi := members.foldl (fun acc k => max acc (baseOf k + ranges[k]!.2.len)) lo
+    let span := hi - lo
+    total := total + span
+    if total > byteCap then throw s!"more than {byteCap} bytes of memory"
+    -- Gather all allocations `(aid, sp, sz, physOffInSpan)` belonging to buffers in this component.
+    let mut compAllocs : Array (Nat × AddrSpace × Nat × Nat) := #[]
+    for k in members do
+      let bid := ranges[k]!.1
+      let bOff := baseOf k - lo
+      for bd in binds do
+        if !bd.bytes && bd.buffer == bid then
+          if let some (_, _, sz) := la.allocs.find? (·.2.1 == bd.ptr.alloc) then
+            let vOff := if bd.whole then 0 else ((d.buffer? bd.index).map (·.offset)).getD 0
+            if !compAllocs.any (·.1 == bd.ptr.alloc) then
+              compAllocs := compAllocs.push (bd.ptr.alloc, bd.space, sz, bOff + vOff)
+      for (aid, nm) in la.names do
+        if nm == s!"resource {bid}" then
+          if let some (_, _, sz) := la.allocs.find? (·.2.1 == aid) then
+            if !compAllocs.any (·.1 == aid) then
+              compAllocs := compAllocs.push (aid, (1 : AddrSpace), sz, bOff)
+    if compAllocs.isEmpty then continue
+    -- Stored-pointer holder slots inside an aliased heap buffer fail closed.
+    let touchedIds : Array Nat := compAllocs.map (·.1)
+    if la.slots.any fun s => touchedIds.contains s.1 ||
+        la.alias.any (fun a => touchedIds.contains a.view && a.base == s.1) then
+      throw "a stored pointer in an aliased MTLHeap buffer"
+    let baseSp : AddrSpace :=
+      if compAllocs.any (·.2.1 == 1) then 1 else (compAllocs[0]?.map (·.2.1)).getD 1
+    let mut data := zeros span
+    let readMem (m : M) (l : Group.Loc) (n : Nat) : R ByteArray :=
+      match la.alias.find? (·.view == l.alloc) with
+      | some a =>
+        if l.off + n ≤ a.size then mach.lax.load m ⟨a.space, a.base, a.at_ + l.off⟩ n
+        else mach.lax.load m l n
+      | none => mach.lax.load m l n
+    for (aid, sp, sz, pOff) in compAllocs do
+      if let .ok bs := readMem la.mem ⟨sp, aid, 0⟩ sz then
+        data := copyAt data pOff (bs.extract 0 sz)
+    let (m', hbase) := mach.alloc la.mem baseSp span (some data)
+    let mut newAlias : Array Alias := #[]
+    for a in la.alias do
+      match compAllocs.find? (·.1 == a.view) with
+      | some (_, _, sz, pOff) => newAlias := newAlias.push ⟨a.view, sz, hbase.alloc, pOff, baseSp⟩
+      | none => newAlias := newAlias.push a
+    for (aid, _, sz, pOff) in compAllocs do
+      if !newAlias.any (·.view == aid) then
+        newAlias := newAlias.push ⟨aid, sz, hbase.alloc, pOff, baseSp⟩
+    la := { la with mem := m', alias := newAlias, allocs := la.allocs.push (baseSp, hbase.alloc, span) }
+  return la
+
 /-- The launch's memory and kernel arguments (`Machine.setup`) with the unknown bytes under fill
 `fill`, or why it is not modelled. Under `zero` an inexact snapshot keeps its bytes (as the
 interpreter's runs do); under another fill it is unknown bytes too. -/
@@ -585,11 +748,11 @@ def setup (fill : String) (d : Dispatch) (line : Json) (bytesOf : Binding → By
   let mut names : Array (Nat × String) := #[]
   let mut alias : Array Alias := #[]
   -- the bindings of the kernel's memory arguments; the MTLBuffers bound as views with logical
-  -- lengths (buffer id, element type name and size) and their views (allocation, size, buffer id,
-  -- offset in the buffer)
+  -- lengths keyed by `(bufferId, as)` (buffer id, address space, element type name and size) and
+  -- their views (allocation, size, buffer id, address space, offset in the buffer)
   let mut binds : Array Bound := #[]
-  let mut viewBufs : Array (String × String × Nat) := #[]
-  let mut pending : Array (Nat × Nat × String × Nat) := #[]
+  let mut viewBufs : Array (String × AddrSpace × String × Nat) := #[]
+  let mut pending : Array (Nat × Nat × String × AddrSpace × Nat) := #[]
   let mut allocs : Array (AddrSpace × Nat × Nat) := #[]
   let mut abase : Array (Nat × Nat) := #[]
   let mut texArgs : Array (KernelArg × Nat) := #[]
@@ -797,14 +960,14 @@ def setup (fill : String) (d : Dispatch) (line : Json) (bytesOf : Binding → By
           let mut ptr : Ptr := default
           if views.length > 1 then
             -- one of several views of an MTLBuffer with logical lengths: an allocation of its own
-            -- (its bounds) whose bytes are the MTLBuffer's (made below)
+            -- (its bounds) whose bytes are the MTLBuffer's (made below), keyed by `(bufferId, as)`
             if views.any (fun v => !(bytesOf v).exact) then gen := true
-            if !viewBufs.any (·.1 == b.bufferId) then
-              viewBufs := viewBufs.push (b.bufferId, ka.typeName, ka.typeSize.getD 4)
+            if !viewBufs.any (fun x => x.1 == b.bufferId && x.2.1 == as) then
+              viewBufs := viewBufs.push (b.bufferId, as, ka.typeName, ka.typeSize.getD 4)
             let (m', p) := mach.alloc m as size none
             m := m'
             ptr := p
-            pending := pending.push (p.alloc, size, b.bufferId, b.offset)
+            pending := pending.push (p.alloc, size, b.bufferId, as, b.offset)
           else
             let base := fillBytes fill ka.typeName (ka.typeSize.getD 4) size
             let (m', p) := mach.alloc m as size (some (if mine.exact || fill == "zero" then copyAt base 0 given else base))
@@ -838,30 +1001,39 @@ def setup (fill : String) (d : Dispatch) (line : Json) (bytesOf : Binding → By
     | k =>
       if ka.unused then args := args.set! ka.index (some (← zero))
       else throw s!"kernel argument kind {repr k} ({ka.name})"
-  -- the bytes of the views of each MTLBuffer with logical lengths (`Machine._link_views`): one
-  -- allocation over their span, each view's snapshot in parameter order, then every exact one
-  -- (`exact_windows`), generated bytes elsewhere; a view's bytes in its bounds are these
-  for (bid, tn, es) in viewBufs do
-    let vs := bound.filter (·.bufferId == bid)
-    let lo := vs.foldl (fun l v => min l v.offset) ((vs.head?.map (·.offset)).getD 0)
-    let hi := vs.foldl (fun h v => max h (v.offset + max v.length (((bytesOf v).data.map (·.size)).getD 0))) lo
-    total := total + (hi - lo)
-    if total > byteCap then throw s!"more than {byteCap} bytes of memory"
-    let put (data : ByteArray) (v : Binding) : ByteArray :=
-      let x := bytesOf v
-      match x.data with
-      | some dd => if x.exact || fill == "zero" then copyAt data (v.offset - lo) dd else data
-      | none => data
-    let mut data := fillBytes fill tn es (hi - lo)
-    for v in vs do
-      data := put data v
-    for v in vs do
-      if (bytesOf v).exact then data := put data v
-    let (m', base) := mach.alloc m 1 (hi - lo) (some data)
-    m := m'
-    allocs := allocs.push (1, base.alloc, hi - lo)
-    for (a, size, b, o) in pending do
-      if b == bid then alias := alias.push ⟨a, size, base.alloc, o - lo, 1⟩
+  -- the bytes of the views of each MTLBuffer with logical lengths (`Machine._link_views`): keyed
+  -- by `(bufferId, as)` to preserve address space `sp` (instead of hardcoding device space `1`),
+  -- while sharing one backing allocation when the same MTLBuffer has views across multiple spaces.
+  let mut viewBase : List (String × Nat × AddrSpace × Nat) := []
+  for (bid, sp, tn, es) in viewBufs do
+    match viewBase.lookup bid with
+    | some (baseAlloc, baseSp, lo0) =>
+      for (a, size, b, vsp, o) in pending do
+        if b == bid && vsp == sp then alias := alias.push ⟨a, size, baseAlloc, o - lo0, baseSp⟩
+    | none =>
+      let vs := bound.filter (·.bufferId == bid)
+      let lo := vs.foldl (fun l v => min l v.offset) ((vs.head?.map (·.offset)).getD 0)
+      let hi := vs.foldl (fun h v => max h (v.offset + max v.length (((bytesOf v).data.map (·.size)).getD 0))) lo
+      total := total + (hi - lo)
+      if total > byteCap then throw s!"more than {byteCap} bytes of memory"
+      let put (data : ByteArray) (v : Binding) : ByteArray :=
+        let x := bytesOf v
+        match x.data with
+        | some dd => if x.exact || fill == "zero" then copyAt data (v.offset - lo) dd else data
+        | none => data
+      let mut data := fillBytes fill tn es (hi - lo)
+      for v in vs do
+        data := put data v
+      for v in vs do
+        if (bytesOf v).exact then data := put data v
+      let baseSp : AddrSpace :=
+        if pending.any (fun x => x.2.2.1 == bid && x.2.2.2.1 == 1) then 1 else sp
+      let (m', base) := mach.alloc m baseSp (hi - lo) (some data)
+      m := m'
+      allocs := allocs.push (baseSp, base.alloc, hi - lo)
+      viewBase := (bid, (base.alloc, baseSp, lo)) :: viewBase
+      for (a, size, b, vsp, o) in pending do
+        if b == bid && vsp == sp then alias := alias.push ⟨a, size, base.alloc, o - lo, baseSp⟩
   -- the textures, placed in the allocations of the bound MTLBuffers they are made from
   let views := binds.filterMap fun bd => if bd.bytes then none else do
     let (_, _, size) ← allocs.find? (·.2.1 == bd.ptr.alloc)
@@ -874,6 +1046,7 @@ def setup (fill : String) (d : Dispatch) (line : Json) (bytesOf : Binding → By
   let texs ← Texture.make line texArgs views reached fixed
   let la ← storedPointers mach fill d bytesOf binds total
     { mem := m, args, builtins, names, globals, gen, alias, allocs, abase, texs, fcDefined, rtHandles } allowNonRes byteCap
+  let la ← linkHeapAliases mach d line binds total la byteCap
   return { la with ga := gaTable d binds la.names, nonres := nonresTable d }
 
 end
@@ -1420,11 +1593,27 @@ memory, where each view has its own size) says first. The race judge sees every 
 bytes it touches (`aliasItem`), through whichever view it was made. -/
 
 /-- Location `l` of an `n`-byte access, in the bytes of its `MTLBuffer` if it is in the bounds
-of a view (`al`). The byte states (`GroupEval.stateLoc`) go along with the bytes. -/
+of a view (`al`, `0 ≤ l.off ∧ l.off + n ≤ a.size`). The byte states (`GroupEval.stateLoc`) go
+along with the bytes. -/
 def aliasLoc (al : Array Alias) (l : Group.Loc) (n : Nat) : Group.Loc :=
   match al.find? (·.view == l.alloc) with
-  | some a => if l.off + n ≤ a.size then ⟨if l.space ≥ 4 then a.space + 4 else a.space, a.base, a.at_ + l.off⟩ else l
+  | some a =>
+    if 0 ≤ l.off ∧ l.off + n ≤ a.size then
+      ⟨if l.space ≥ 4 then a.space + 4 else a.space, a.base, a.at_ + l.off⟩
+    else l
   | none => l
+
+/-- Pointer `p` (with signed offset `p.off : Int`) of an `n`-byte access, translated to its backing
+`MTLBuffer` allocation only when `0 ≤ p.off ∧ p.off + n ≤ a.size`. Negative offsets stay on the
+view (`p`) so `Mem.access` faults on them as OOB instead of aliasing into an earlier offset of the
+backing buffer (`P0-8a`). -/
+def aliasPtr (al : Array Alias) (p : Ptr) (n : Nat) : Ptr :=
+  match al.find? (·.view == p.alloc) with
+  | some a =>
+    if 0 ≤ p.off ∧ p.off + (n : Int) ≤ (a.size : Int) then
+      ⟨a.base, (a.at_ : Int) + p.off⟩
+    else p
+  | none => p
 
 /-- Shared memory `mm` with the views `al` reading and writing their `MTLBuffer`'s bytes. -/
 def aliasMem {M : Type} (al : Array Alias) (mm : Group.Mem M) : Group.Mem M :=
@@ -1444,14 +1633,14 @@ def attachScopes (its : Array Race.Item) (sev : Array Group.SyncEv) (syncTrunc :
     Array Race.Item :=
   if syncTrunc then its else
   let accs := sev.filterMap fun
-    | .acc tg th line loc size _ atomic _ _ sc => some (tg, th, line, loc, size, atomic, sc)
+    | .acc tg th line loc size _ atomic _ _ sc _ => some (tg, th, line, loc, size, atomic, sc)
     | _ => none
   Id.run do
     let mut out : Array Race.Item := Array.mkEmpty its.size
     let mut k : Nat := 0
     for it in its do
       match it with
-      | .bar g => out := out.push (.bar g)
+      | .bar g fl => out := out.push (.bar g fl)
       | .acc a =>
         match accs[k]? with
         | some (tg, th, line, loc, size, atomic, sc) =>
@@ -1464,29 +1653,139 @@ def attachScopes (its : Array Race.Item) (sev : Array Group.SyncEv) (syncTrunc :
         | none => out := out.push (.acc a)
     return out
 
+/-- Collect IR line numbers of atomic read-modify-write instructions (`atomicrmw`, `cmpxchg`,
+`air.atomic.*.{add,sub,xchg,and,or,xor,min,max,cmpxchg}` — excluding plain atomic loads/stores
+and coherent loads/stores) for release-sequence tracking (`Check/SyncRace.lean`). -/
+def rmwLinesOf (p : Eval.Prog) : Std.HashSet Nat := Id.run do
+  let mut s : Std.HashSet Nat := {}
+  for fn in p.fns do
+    for ins in fn.code do
+      let isRmw := match ins.op with
+        | .atomicrmw .. | .cmpxchg .. => true
+        | .sync (.atomic name) .. =>
+          if GroupEval.isCoherentLoad name || GroupEval.isCoherentStore name then false
+          else
+            let op := (name.splitOn ".")[3]?.getD ""
+            op != "load" && op != "store"
+        | _ => false
+      if isRmw then s := s.insert ins.line
+  return s
+
 /-- A sync-annotated trace event mapped to its canonical `MTLBuffer` bytes for `SyncRace`. -/
-def syncItemOf (al : Array Alias) : Group.SyncEv → SyncRace.SyncItem
-  | .acc tg th line loc size write atomic val ord sc =>
+def syncItemOf (al : Array Alias) (rmwLines : Std.HashSet Nat := {}) :
+    Group.SyncEv → SyncRace.SyncItem
+  | .acc tg th line loc size write atomic val ord sc isRmw =>
+    let rmw := isRmw || (atomic && write && rmwLines.contains line)
     .acc { tg, th, line, loc := aliasLoc al loc size, size, write, atomic, val, via := loc.alloc,
            scope := if atomic then sc else 2 } ord
-      (SyncRace.SyncScope.fromNat sc)
-  | .fence tg th ord sc => .fence tg th ord (SyncRace.SyncScope.fromNat sc)
-  | .bar tg => .bar tg
-  | .sgBar tg sg => .sgBar tg sg
+      (SyncRace.SyncScope.fromNat sc) rmw
+  | .fence tg th ord sc flags => .fence tg th ord (SyncRace.SyncScope.fromNat sc) flags
+  | .bar tg flags part => .bar tg flags part
+  | .sgBar tg sg flags isMemBar laneMask => .sgBar tg sg flags isMemBar laneMask
 
-/-- **Views share their `MTLBuffer`'s bytes.** An access in the bounds of a view is made at its
-offset in the `MTLBuffer`'s allocation: two views of one `MTLBuffer` reach the same byte for the
-same offset in it, so what one writes the other reads. -/
+/-- **Views share their `MTLBuffer`'s bytes.** An access in the bounds of a view (`0 ≤ l.off` and
+`l.off + n ≤ a.size`) is made at its offset in the `MTLBuffer`'s allocation: two views of one
+`MTLBuffer` reach the same byte for the same offset in it, so what one writes the other reads. -/
 theorem aliasLoc_view {al : Array Alias} {l : Group.Loc} {n : Nat} {a : Alias}
-    (h : al.find? (·.view == l.alloc) = some a) (hn : l.off + n ≤ a.size) (hs : l.space < 4) :
+    (h : al.find? (·.view == l.alloc) = some a) (h0 : 0 ≤ l.off := Nat.zero_le _)
+    (hn : l.off + n ≤ a.size) (hs : l.space < 4) :
     aliasLoc al l n = ⟨a.space, a.base, a.at_ + l.off⟩ := by
-  simp [aliasLoc, h, hn, show ¬ 4 ≤ l.space by omega]
+  simp [aliasLoc, h, h0, hn, show ¬ 4 ≤ l.space by omega]
 
 /-- An access not in the bounds of its view is the view's own: it faults with the view's bounds. -/
 theorem aliasLoc_out {al : Array Alias} {l : Group.Loc} {n : Nat} {a : Alias}
     (h : al.find? (·.view == l.alloc) = some a) (hn : ¬ l.off + n ≤ a.size) :
     aliasLoc al l n = l := by
   simp [aliasLoc, h, hn]
+
+/-- Signed pointer translation within a view's bounds `[0, a.size]`. -/
+theorem aliasPtr_view {al : Array Alias} {p : Ptr} {n : Nat} {a : Alias}
+    (h : al.find? (·.view == p.alloc) = some a) (h0 : 0 ≤ p.off)
+    (hn : p.off + (n : Int) ≤ (a.size : Int)) :
+    aliasPtr al p n = ⟨a.base, (a.at_ : Int) + p.off⟩ := by
+  simp [aliasPtr, h, h0, hn]
+
+/-- **Negative offsets stay on the view (`P0-8a`)**: a pointer with `p.off < 0` is never translated
+into its backing buffer (`aliasPtr al p n = p`), so `Mem.access` faults on it as OOB instead of
+aliasing into an earlier offset of the backing buffer. -/
+theorem aliasLoc_neg_off {al : Array Alias} {p : Ptr} {n : Nat} (hneg : p.off < 0) :
+    aliasPtr al p n = p := by
+  unfold aliasPtr
+  cases al.find? (·.view == p.alloc) with
+  | none => rfl
+  | some a =>
+    simp only [show ¬ (0 ≤ p.off ∧ p.off + (n : Int) ≤ (a.size : Int)) by omega, ↓reduceIte]
+
+/-- Corollary: `Mem.access` on a live view pointer with negative offset always faults `.oob` on the
+view's own bounds even after `aliasPtr`. -/
+theorem aliasPtr_neg_off_oob {al : Array Alias} {m : Mem} {p : Ptr} {n : Nat} {w : Bool}
+    {a : Alloc} (hneg : p.off < 0) (ha : m.get? p.alloc = some a) (hl : a.live = true) :
+    m.access (aliasPtr al p n) n w = .error (.oob p.alloc p.off n a.size w) := by
+  rw [aliasLoc_neg_off hneg, access_oob_iff m p n w a ha hl]
+  omega
+
+/-- **Exact `MTLHeap` cross-buffer aliasing (`P0-8b`)**: when `HeapAlias.aliasOverlap r1 r2 = some ov`
+with `ov.exact = true` and `al` maps `a1` and `a2` into their shared backing allocation `base` at
+`b1 - lo` and `b2 - lo`, every overlapping byte `k < ov.span` resolves to the exact same canonical
+`Group.Loc`. -/
+theorem heapAlias_shared_byte {r1 r2 : HeapAlias.BufRange} {ov : HeapAlias.AliasOverlap}
+    (hov : HeapAlias.aliasOverlap r1 r2 = some ov) (hex : ov.exact = true)
+    {b1 b2 lo base sp1 sp2 baseSp a1 a2 k : Nat} {al : Array Alias}
+    (hb : HeapAlias.pairBases? r1 r2 = some (b1, b2))
+    (hlo1 : lo ≤ b1) (hlo2 : lo ≤ b2)
+    (hs1 : sp1 < 4) (hs2 : sp2 < 4)
+    (hf1 : al.find? (·.view == a1) = some ⟨a1, r1.len, base, b1 - lo, baseSp⟩)
+    (hf2 : al.find? (·.view == a2) = some ⟨a2, r2.len, base, b2 - lo, baseSp⟩)
+    (hk : k < ov.span) :
+    aliasLoc al ⟨sp1, a1, ov.offA + k⟩ 1 = aliasLoc al ⟨sp2, a2, ov.offB + k⟩ 1 := by
+  obtain ⟨_, b1', b2', hb', hall⟩ := HeapAlias.aliasOverlap_exact_sound hov hex
+  rw [hb] at hb'
+  injection hb' with hpair
+  cases hpair
+  obtain ⟨hphys, hlt1, hlt2⟩ := hall k hk
+  rw [aliasLoc_view hf1 (Nat.zero_le _) (by dsimp; omega) hs1,
+      aliasLoc_view hf2 (Nat.zero_le _) (by dsimp; omega) hs2]
+  have hoff : b1 - lo + (ov.offA + k) = b2 - lo + (ov.offB + k) := by omega
+  rw [hoff]
+
+/-- Primitives `o` that reject overlapping `llvm.memcpy` (LLVM LangRef UB) on private memory while
+keeping `llvm.memmove` and disjoint `llvm.memcpy` clean. -/
+def memcpyStrictOps {P : Type} (o : Ops P) : Ops P :=
+  { o with
+    call := fun ctx name rty args m =>
+      if name.startsWith "llvm.memcpy" then
+        match (args[0]? : Option Val), (args[1]? : Option Val), GroupEval.natArg args[2]? with
+        | some (.ptr _ dst), some (.ptr _ src), some n =>
+          if Concrete.rangesOverlap dst.alloc dst.off src.alloc src.off n then
+            .error (.poisonUse "overlapping llvm.memcpy")
+          else o.call ctx name rty args m
+        | _, _, _ => o.call ctx name rty args m
+      else o.call ctx name rty args m }
+
+theorem memcpyStrictOps_memmove {P : Type} (o : Ops P) (ctx : ThreadCtx) (name : String)
+    (rty : Ty) (args : Array Val) (m : P) (h : name.startsWith "llvm.memcpy" = false) :
+    (memcpyStrictOps o).call ctx name rty args m = o.call ctx name rty args m := by
+  unfold memcpyStrictOps
+  simp only [h, Bool.false_eq_true, ↓reduceIte]
+
+theorem memcpyStrictOps_overlap_err {P : Type} (o : Ops P) (ctx : ThreadCtx) (name : String)
+    (rty : Ty) (asD asS : AddrSpace) (dst src : Ptr) (w n : Nat) (m : P)
+    (hmc : name.startsWith "llvm.memcpy" = true)
+    (hn64 : n < 2 ^ 64)
+    (hov : Concrete.rangesOverlap dst.alloc dst.off src.alloc src.off n = true) :
+    (memcpyStrictOps o).call ctx name rty
+      #[.ptr asD dst, .ptr asS src, .int w (UInt64.ofNat n)] m =
+      .error (.poisonUse "overlapping llvm.memcpy") := by
+  have hnt : (UInt64.ofNat n).toNat = n := by
+    rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt hn64]
+  have h0 : (#[Val.ptr asD dst, Val.ptr asS src, Val.int w (UInt64.ofNat n)])[0]? =
+      some (.ptr asD dst) := rfl
+  have h1 : (#[Val.ptr asD dst, Val.ptr asS src, Val.int w (UInt64.ofNat n)])[1]? =
+      some (.ptr asS src) := rfl
+  have h2 : (#[Val.ptr asD dst, Val.ptr asS src, Val.int w (UInt64.ofNat n)])[2]? =
+      some (.int w (UInt64.ofNat n)) := rfl
+  unfold memcpyStrictOps
+  simp only [hmc, ↓reduceIte, h0, h1, h2, GroupEval.natArg, hnt, hov]
 
 /-- Memory with views reads (and writes) every access at `aliasLoc`. -/
 theorem aliasMem_load {M : Type} (al : Array Alias) (mm : Group.Mem M) (m : M) (l : Group.Loc) (n : Nat) :
@@ -1673,6 +1972,11 @@ structure Hooks where
   fcDefined : Std.HashMap Nat Bool := {}
   /-- Raytracing acceleration-structure handle allocation ids (`Sem.Raytracing`). -/
   rtHandles : Std.HashSet Nat := {}
+  /-- View / `MTLHeap` alias table for canonicalizing shared `llvm.memcpy` overlap checks. -/
+  alias : Array Alias := #[]
+  /-- True when distinct bound buffers share an aliasable automatic `MTLHeap` without exact
+  physical coordinates (`HeapAlias.aliasOverlap` with `exact = false`): replay fails closed. -/
+  inexactHeapAlias : Bool := false
 
 /-- Is `e` a plain atomic store (`air.atomic.*.store`), whose result and new value do not rest
 on the bytes it replaces? -/
@@ -2271,8 +2575,18 @@ def rgo (q : Eval.Prog) (hasSpecUlp : Bool := false) : Nat → RTh P → Group.Y
           | .inl y => liftY hk { rt with chose := true } y
           | .inr th => rgo q hasSpecUlp k { rt with th, chose := true }
         | none =>
+          let mcRes : R Unit := match e with
+            | .call name _ args _ => GroupEval.checkMemcpyOverlap (aliasLoc hk.alias) cd name args
+            | _ => .ok ()
+          match mcRes with
+          | .error f => .fault f line rt
+          | .ok () =>
           match GroupEval.request (M := M) ops cd rt.th e with
           | .inl y =>
+            -- Preserve `air.simdgroup.barrier` `mem_flags` operand (`args`) for `Group.fireSg`
+            let y := match e, y with
+              | .barrier true args _ _, .coll site prio c _ s k => .coll site prio c args s k
+              | _, y => y
             match atomicAccess probe e y, pastAtomic p poisonOf rt.th with
             | some f, some th =>
               if want rt.idx line f then .fault f line rt
@@ -2588,7 +2902,8 @@ def judgeTexRace {P : Type} (c : Claim) (wit texIdx : Nat) (coord : Array Nat) (
         | _, _ => false
       if (List.range evs.size).any (fun i => (List.range evs.size).any (pairOk i)) then
         .confirmed s!"thread {c.lid.toList} of threadgroup {c.tg.toList} races on texture({texIdx}) at coord {coord.toList}, mip {lod}, slice {slice} at line {c.line} without threadgroup_barrier(mem_texture)"
-      else if finished && !ths.any (fun r => r.texUnknown || r.texChose) &&
+      else if finished && !notes.any (· matches .exitBeforeBarrier ..) &&
+          !ths.any (fun r => r.texUnknown || r.texChose) &&
           !evs.any (fun a => hasWit a && evs.any (texMaybeConflict a)) then
         .refuted s!"no unsynchronized texture race on texture({texIdx}) at coord {coord.toList}, mip {lod}, slice {slice} at line {c.line}"
       else .unsupported s!"no texture race at line {c.line} in the part of the run replayed"
@@ -2722,9 +3037,7 @@ def judgeTensorUniform {P : Type} (c : Claim) (wit : Nat) (ths : Array (RTh P))
         .refuted s!"non-uniform tensor operation entry occurs at line {site}, not line {c.line}"
       else .unsupported s!"non-uniform tensor operation entry occurs at line {site}, past unknown values"
     | some (site, false) =>
-      if !ths.any (·.chose) then
-        .refuted s!"the other threads of the tensor operation's execution scope at line {site} have returned"
-      else .unsupported s!"the other threads of the tensor operation's execution scope at line {site} have returned"
+      .unsupported s!"the other threads of the tensor operation's execution scope at line {site} have returned (unverified on hardware)"
     | none =>
       if finished && !ths.any (·.chose) then
         .refuted "every tensor operation in the witness threadgroup is entered uniformly by its execution scope"
@@ -2746,7 +3059,7 @@ theorem judgeTensorUniform_confirmed {P : Type} {c : Claim} {wit : Nat} {ths : A
         subst heq
         exact ⟨hv, r, hr, htu⟩
       · split at h <;> cases h
-    · split at h <;> cases h
+    · cases h
     · split at h <;> cases h
 
 /-- Two runs that differ only in two concrete instantiations of what the claim says is undefined
@@ -2804,6 +3117,8 @@ load of bytes never written (then the memory is not `Lawful` on the run), or a b
 writes that another accesses in one barrier interval (`tableExclB`). -/
 def everyText {P M : Type} (st : Group.St (RTh P) M) (aliased : Bool) : Option String :=
   if st.syncs != 0 then some "the run has atomics, fences or spin-waits"
+  else if st.notes.any (· matches .exitBeforeBarrier ..) then
+    some "a thread returned before a threadgroup barrier"
   else if !st.notes.isEmpty then some "the scheduler noted a barrier divergence or a partial collective"
   else if st.ths.any (·.state.chose) then some "a thread computed a value the replay does not know"
   else if aliased then some "an MTLBuffer is accessed through two views"
@@ -2812,6 +3127,15 @@ def everyText {P M : Type} (st : Group.St (RTh P) M) (aliased : Bool) : Option S
   else if !Group.tableExclB st.log then
     some "a byte one thread writes is accessed by another thread in one barrier interval"
   else none
+
+/-- Is `p` an intra-threadgroup pair separated by a barrier whose `mem_flags` do not cover
+`p.x.space` (e.g. `mem_none` or `mem_threadgroup` on device memory, which M4 hardware currently
+orders; `docs/apple-gpu.md`)? Used to keep intra-TG `mem_none` / wrong-`mem_flags` barrier
+confirmations conservatively `.unsupported` while preventing unsound `.refuted`. -/
+def intraHiddenBar (t : Array Race.Item) (p : Race.Pair) : Bool :=
+  match t[p.i]?, t[p.k]? with
+  | some (.acc a), some (.acc b) => a.tg == b.tg && Race.hasAnyBarBetween t a.tg p.i p.k
+  | _, _ => false
 
 /-- Scoped race verdict on the items of the replayed run (`Race.judgeScoped`): extends `judgeRace`
 by confirming cross-threadgroup device races even when threadgroup-scoped fences or ordered atomics
@@ -2822,7 +3146,10 @@ def judgeRaceScoped (t : Array Race.Item) (orders devOrders : Nat) (rc : Race.Cl
   | some why => .unsupported s!"{why} in a replayed threadgroup"
   | none =>
     match Race.judgeScoped t orders devOrders complete rc with
-    | .confirmed p => .confirmed (raceText t orders p)
+    | .confirmed p =>
+      if intraHiddenBar t p then
+        .unsupported "separated by a threadgroup barrier whose mem_flags do not cover the accessed address space (hardware-dependent visibility; not confirmed, not refuted)"
+      else .confirmed (raceText t orders p)
     | .none why =>
       if !complete then .unsupported s!"{why} in the part of the run replayed" else
       match every () with
@@ -2848,7 +3175,9 @@ theorem judgeRaceScoped_confirmed {t : Array Race.Item} {orders devOrders : Nat}
   split at h
   · cases h
   · split at h
-    · exact ⟨rfl, _, by assumption⟩
+    · split at h
+      · cases h
+      · exact ⟨rfl, _, by assumption⟩
     · split at h
       · cases h
       · split at h <;> cases h
@@ -2864,7 +3193,7 @@ theorem judgeRaceScoped_refuted {t : Array Race.Item} {orders devOrders : Nat} {
   · cases h
   · rename_i hex
     split at h
-    · cases h
+    · split at h <;> cases h
     · rename_i why hj
       split at h
       · cases h
@@ -2909,7 +3238,10 @@ def judgeRace (t : Array Race.Item) (orders : Nat) (rc : Race.Claim) (exact : Op
   | some why => .unsupported s!"{why} in a replayed threadgroup"
   | none =>
     match Race.judge t orders complete rc with
-    | .confirmed p => .confirmed (raceText t p)
+    | .confirmed p =>
+      if intraHiddenBar t p then
+        .unsupported "separated by a threadgroup barrier whose mem_flags do not cover the accessed address space (hardware-dependent visibility; not confirmed, not refuted)"
+      else .confirmed (raceText t p)
     | .none why =>
       if !complete then .unsupported s!"{why} in the part of the run replayed" else
       match every () with
@@ -2932,7 +3264,9 @@ theorem judgeRace_confirmed {t : Array Race.Item} {orders : Nat} {rc : Race.Clai
   split at h
   · cases h
   · split at h
-    · exact ⟨rfl, _, by assumption⟩
+    · split at h
+      · cases h
+      · exact ⟨rfl, _, by assumption⟩
     · split at h
       · cases h
       · split at h <;> cases h
@@ -2950,7 +3284,7 @@ theorem judgeRace_refuted {t : Array Race.Item} {orders : Nat} {rc : Race.Claim}
   · cases h
   · rename_i hex
     split at h
-    · cases h
+    · split at h <;> cases h
     · rename_i why hj
       split at h
       · cases h
@@ -2962,11 +3296,22 @@ theorem judgeRace_refuted {t : Array Race.Item} {orders : Nat} {rc : Race.Claim}
           exact ⟨rfl, by simpa using hc, he, hj⟩
     all_goals cases h
 
+/-- Relax `mem_flags` on barriers and fences to `3` (`mem_device | mem_threadgroup`) while
+preserving `isMemBarrier` and `laneMask` on `sgBar`. Used in `judgeRaceSync` to keep M4-unobserved
+wrong-`mem_flags` races conservatively `.unsupported` (`docs/apple-gpu.md`). -/
+def relaxMemFlags (u : Array SyncRace.SyncItem) : Array SyncRace.SyncItem :=
+  u.map fun
+    | .bar tg _ part => .bar tg 3 part
+    | .fence tg th o sc _ => .fence tg th o sc 3
+    | .sgBar tg sg _ imb mask => .sgBar tg sg 3 imb mask
+    | it => it
+
 /-- Full fence and ordered-atomic race verdict (`SyncRace.judgeSync`):
 - When `orders == 0` (no fences and only relaxed atomics), delegates to `judgeRace`.
 - When `orders > 0`, requires an exact, complete run (`allDone = true`, `!syncTrunc`) and
   decides unordered races via `SyncRace.judgeSync` (`SyncRace.judgeSync_sound`: sound across all
-  valid `rf` relations). -/
+  valid `rf` relations). Races that are only unordered due to hardware-unverified `mem_flags`
+  mismatches (ordered under `relaxMemFlags`) stay conservatively `.unsupported`. -/
 def judgeRaceSync (t : Array Race.Item) (u : Array SyncRace.SyncItem) (orders : Nat)
     (rc : Race.Claim) (exact : Option String) (complete allDone syncTrunc : Bool)
     (every : Unit → Option String) : Outcome :=
@@ -2981,14 +3326,18 @@ def judgeRaceSync (t : Array Race.Item) (u : Array SyncRace.SyncItem) (orders : 
         .unsupported "the sync trace reached its limit (cannot check fences or atomics that are not relaxed)"
       else
         match SyncRace.judgeSync u complete rc with
-        | .confirmed p => .confirmed (syncRaceText u p)
+        | .confirmed p =>
+          match SyncRace.judgeSync (relaxMemFlags u) complete rc with
+          | .confirmed _ => .confirmed (syncRaceText u p)
+          | _ =>
+            .unsupported s!"the conflicting accesses at line {rc.line} are ordered by barriers, fences or atomics if mem_flags are relaxed (hardware-unverified mem_flags mismatch)"
         | .ordered why => .unsupported why
         | .noAccess why | .benign why | .none why =>
           .unsupported s!"{why} (the run has fences or atomics that are not relaxed)"
 where
   syncRaceText (u : Array SyncRace.SyncItem) (p : Race.Pair) : String :=
     let one (i : Nat) : String := match u[i]? with
-      | some (.acc a _ _) =>
+      | some (.acc a _ _ _) =>
         s!"thread {a.th} of threadgroup {a.tg} {if a.write then "writes" else "reads"} at line {a.line}"
       | _ => "?"
     s!"{one p.i} and {one p.k}, byte {p.x.off} of allocation {p.x.alloc}, unordered by barriers, fences and ordered atomics across all valid reads-from relations"
@@ -3019,7 +3368,9 @@ theorem judgeRaceSync_confirmed {t : Array Race.Item} {u : Array SyncRace.SyncIt
         · rename_i htr
           split at h
           · rename_i p hp
-            exact ⟨rfl, .inr ⟨hne, by simpa using had, by simpa using htr, p, hp⟩⟩
+            split at h
+            · exact ⟨rfl, .inr ⟨hne, by simpa using had, by simpa using htr, p, hp⟩⟩
+            · cases h
           all_goals cases h
 
 theorem judgeRaceSync_refuted {t : Array Race.Item} {u : Array SyncRace.SyncItem}
@@ -3040,7 +3391,9 @@ theorem judgeRaceSync_refuted {t : Array Race.Item} {u : Array SyncRace.SyncItem
       · cases h
       · split at h
         · cases h
-        · split at h <;> cases h
+        · split at h
+          · split at h <;> cases h
+          all_goals cases h
 
 /-! ## Tensor extents
 
@@ -4054,10 +4407,11 @@ def stepTexBar {P M : Type} (ths : Array (Group.Yield (RTh P) M)) :
 
 def replayLoop {P M : Type} [Inhabited P] [Inhabited M] (next : RTh P → Group.Yield (RTh P) M)
     (bytes : Group.Mem M) (port : Tensor.Port (TensorSt P M)) (poisonOf : Ty → Option Val) :
-    Nat → Group.St (RTh P) M → (sch : List Group.Choice := []) →
+    Nat → Group.St (RTh P) M → (sch : List Group.Choice := []) → (maxEpoch : Option Nat := none) →
     Except (Group.Stopped (RTh P) M) (Group.St (RTh P) M × Bool)
-  | 0, st, _ => .error (.fault st.tg none 0 .budget, st)
-  | fuel + 1, st, sch =>
+  | 0, st, _, _ => .error (.fault st.tg none 0 .budget, st)
+  | fuel + 1, st, sch, maxEpoch =>
+    if maxEpoch.isSome && st.ths.any (·.state.dropped) then .ok (st, false) else
     let stepWith (st : Group.St (RTh P) M) (sch : List Group.Choice) :
         Except (Group.Stopped (RTh P) M) (Group.Move (RTh P) M) :=
       if sch.isEmpty then Group.move next bytes st []
@@ -4146,21 +4500,21 @@ def replayLoop {P M : Type} [Inhabited P] [Inhabited M] (next : RTh P → Group.
         match rt.tens with
         | some tw =>
           match runCall st j rt tw with
-          | .ok st' => replayLoop next bytes port poisonOf fuel st' sch
+          | .ok st' => replayLoop next bytes port poisonOf fuel st' sch maxEpoch
           | .error e => .error e
         | none =>
           match stepWith st sch with
           | .error e => .error e
           | .ok (.stop st' b) => .ok (st', b)
-          | .ok (.step st' sch') => replayLoop next bytes port poisonOf fuel st' sch'
+          | .ok (.step st' sch') => replayLoop next bytes port poisonOf fuel st' sch' maxEpoch
       | _ =>
         match stepWith st sch with
         | .error e => .error e
         | .ok (.stop st' b) => .ok (st', b)
-        | .ok (.step st' sch') => replayLoop next bytes port poisonOf fuel st' sch'
+        | .ok (.step st' sch') => replayLoop next bytes port poisonOf fuel st' sch' maxEpoch
     | none =>
       match Group.wake next bytes st with
-      | some st' => replayLoop next bytes port poisonOf fuel st' sch
+      | some st' => replayLoop next bytes port poisonOf fuel st' sch maxEpoch
       | none =>
       if st.ths.any (fun y => y.isColl && y.state.tens.isSome) then
         let n := st.ths.size
@@ -4180,7 +4534,7 @@ def replayLoop {P M : Type} [Inhabited P] [Inhabited M] (next : RTh P → Group.
             | some err => .error err
             | none =>
               match runGroup st js site with
-              | .ok st' => replayLoop next bytes port poisonOf fuel st' sch
+              | .ok st' => replayLoop next bytes port poisonOf fuel st' sch maxEpoch
               | .error e => .error e
         else
           let stepSgs : Except (Group.Stopped (RTh P) M) (Option (Group.St (RTh P) M)) := do
@@ -4202,21 +4556,31 @@ def replayLoop {P M : Type} [Inhabited P] [Inhabited M] (next : RTh P → Group.
             pure (if any then some st else none)
           match stepSgs with
           | .error e => .error e
-          | .ok (some st') => replayLoop next bytes port poisonOf fuel st' sch
+          | .ok (some st') => replayLoop next bytes port poisonOf fuel st' sch maxEpoch
           | .ok none =>
-            let st := if st.ths.any (·.isColl) then { st with ths := checkSimdBar st.ths }
-              else { st with ths := stepTexBar st.ths }
-            match stepWith st sch with
-            | .error e => .error e
-            | .ok (.stop st' b) => .ok (st', b)
-            | .ok (.step st' sch') => replayLoop next bytes port poisonOf fuel st' sch'
+            let hasColl := st.ths.any (·.isColl)
+            if !hasColl && !st.ths.any (·.isSpin) && !st.ths.all (·.isDone) &&
+                maxEpoch.any (st.epoch ≥ ·) then
+              .ok (st, false)
+            else
+              let st := if hasColl then { st with ths := checkSimdBar st.ths }
+                else { st with ths := stepTexBar st.ths }
+              match stepWith st sch with
+              | .error e => .error e
+              | .ok (.stop st' b) => .ok (st', b)
+              | .ok (.step st' sch') => replayLoop next bytes port poisonOf fuel st' sch' maxEpoch
       else
-        let st := if st.ths.any (·.isColl) then { st with ths := checkSimdBar st.ths }
-          else { st with ths := stepTexBar st.ths }
-        match stepWith st sch with
-        | .error e => .error e
-        | .ok (.stop st' b) => .ok (st', b)
-        | .ok (.step st' sch') => replayLoop next bytes port poisonOf fuel st' sch'
+        let hasColl := st.ths.any (·.isColl)
+        if !hasColl && !st.ths.any (·.isSpin) && !st.ths.all (·.isDone) &&
+            maxEpoch.any (st.epoch ≥ ·) then
+          .ok (st, false)
+        else
+          let st := if hasColl then { st with ths := checkSimdBar st.ths }
+            else { st with ths := stepTexBar st.ths }
+          match stepWith st sch with
+          | .error e => .error e
+          | .ok (.stop st' b) => .ok (st', b)
+          | .ok (.step st' sch') => replayLoop next bytes port poisonOf fuel st' sch' maxEpoch
 
 section
 variable {P M : Type} [Inhabited P] [Inhabited M] (mach : Machine P M) (mod : IR.Module)
@@ -4236,11 +4600,13 @@ def replay (fill : String) (d : Dispatch) (line : Json) (bytesOf : Binding → B
   let la ← match setup mach mod L fill d line bytesOf f ki (c.expect matches .nonResident) lim.maxBytes with
     | .ok la => pure la
     | .error w => return (.unsupported s!"the launch has {w}", false)
+  if la.inexactHeapAlias then
+    return (.unsupported "the launch binds aliasable MTLHeap buffers without exact physical addresses", la.gen)
   -- views of one MTLBuffer read and write its bytes
   let poisonOf (t : Ty) : Option Val := (Eval.poisonOf mod t).toOption
   -- views of one MTLBuffer read and write its bytes; addresses as numbers are the GPU's
   let mach := { mach with bytes := aliasMem la.alias mach.bytes, lax := aliasMem la.alias mach.lax,
-                          ops := gaOps la.ga poisonOf (Render.renderOps (Raytracing.rtOps (fun ty => Eval.build mod Eval.zeroLeaf 32 ty) (Texture.samplerOps mach.ops))) }
+                          ops := memcpyStrictOps (gaOps la.ga poisonOf (Render.renderOps (Raytracing.rtOps (fun ty => Eval.build mod Eval.zeroLeaf 32 ty) (Texture.samplerOps mach.ops)))) }
   let texs := la.texs.map (Texture.snapshot mach.lax la.mem)
   let un (w : String) : Outcome × Bool := (.unsupported w, la.gen)
   let ftz := mach.ftz
@@ -4281,7 +4647,8 @@ def replay (fill : String) (d : Dispatch) (line : Json) (bytesOf : Binding → B
       (unk : Nat → Bool) (hk : Hooks) (rt : RTh P) : Group.Yield (RTh P) M :=
     rgo (M := M) ops prog cd lim.stepCap poisonOf prb want unk la.slots la.ga
       { hk with unknownAt := mma.contains, tex := Texture.answer texs poisonOf,
-                texEv := Texture.event? texs, tprios, fcDefined := la.fcDefined, rtHandles := la.rtHandles }
+                texEv := Texture.event? texs, tprios, fcDefined := la.fcDefined,
+                rtHandles := la.rtHandles, alias := la.alias }
       q hasSpecUlp (lim.stepCap + 1) rt
   -- static initialisers: one thread each, to their end (Machine.run_static_inits)
   let mut mem := la.mem
@@ -4418,7 +4785,8 @@ def replay (fill : String) (d : Dispatch) (line : Json) (bytesOf : Binding → B
         | .error e => throw s!"the kernel cannot start: {faultText e}"
       let nx := fun rt => rgo (M := M) ops0 p0 cd lim.stepCap poisonOf probe never known la.slots la.ga
         { hk with unknownAt := mma.contains, tex := Texture.answer texs poisonOf,
-                  texEv := Texture.event? texs, tprios }
+                  texEv := Texture.event? texs, tprios, fcDefined := la.fcDefined,
+                  rtHandles := la.rtHandles, alias := la.alias }
         q0 hasSpecUlp0 (lim.stepCap + 1) rt
       let port := replayPort ops0 cd bytes0 poisonOf probe never known la.slots mach.isPrivate la.allocs hk
         mach.nax mach.naxCoopVerified mach.naxConvVerified
@@ -4507,7 +4875,8 @@ def replay (fill : String) (d : Dispatch) (line : Json) (bytesOf : Binding → B
           | throw "the trace and the access log of the run differ"
         let its := attachScopes its st.syncTrace (st.syncTrace.size ≥ lim.traceCap)
         items := items ++ its.map (aliasItem la.alias)
-        syncItems := syncItems ++ st.syncTrace.map (syncItemOf la.alias)
+        let rmwLines := rmwLinesOf q
+        syncItems := syncItems ++ st.syncTrace.map (syncItemOf la.alias rmwLines)
         match r with
         | .ok (_, true) => m := st.mem
         | _ => break

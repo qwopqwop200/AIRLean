@@ -2,6 +2,7 @@ import Std.Data.HashMap
 import AIRLean.IR.Syntax
 import AIRLean.Sem.Layout
 import AIRLean.Overflow.Model
+import AIRLean.Overflow.DemandedGuard
 
 /-!
 # From AIR to the overflow model
@@ -81,6 +82,8 @@ structure LS where
   builtins : Std.HashMap String Opnd := {}
   slotMem : Std.HashMap (String × Int) (Nat × RV) := {}
   singleSlotMem : Std.HashMap (String × Int) (Nat × RV) := {}
+  demandedGuards : Array DemandedSite := #[]
+  rematGuards : Array DemandedSite := #[]
 
 abbrev LM := StateT LS (Except String)
 
@@ -707,6 +710,71 @@ def castRV (op : CastOp) (dst : Ty) (m : Module) : RV → LM RV
     | some wd => return .int wd (← dataVal wd)
     | none => return .none
 
+/-- Record a DemandedBits shrunk-constant guard site for `shl` / `mul 2^k` when the shifted
+operand contains shrunk constants (or the bounded-fuel search hit its budget). -/
+def recordShiftGuard (e : Env) (inRemat : Bool) (op : BinOp) (w : Nat)
+    (a b : Value) (x y res : Opnd) : LM Unit := do
+  if w ≤ 1 then return
+  match shiftOf op (constOfVal b) (constOfVal a) w with
+  | none => pure ()
+  | some (k, left) =>
+    let shiftedVal := if left then a else b
+    let shiftedOpnd := if left then x else y
+    let count := shrunkIn e.m e.defs (w - k) shiftedVal
+    let shouldRecord := match count with
+      | none => true
+      | some n => n > 0
+    if shouldRecord then
+      let reg? := match res with
+        | .r r => some r
+        | .k _ => none
+      let site : DemandedSite :=
+        { accId := none, reg := reg?, opnd := shiftedOpnd, kind := .shrunkShift w k count }
+      if inRemat then
+        modify fun s => { s with rematGuards := s.rematGuards.push site }
+      else
+        modify fun s => { s with demandedGuards := s.demandedGuards.push site }
+
+/-- Record a DemandedBits `zext -> trunc` guard site when a wide value adding zero-extended
+`wd`-bit terms is truncated to `wd` bits (`1 < wd < ws`). For non-rematted `trunc`s, allocates
+a dedicated copy register so backward slicing attributes the guard only to accesses that actually
+consume this `trunc`. -/
+def recordTruncGuard (e : Env) (inRemat : Bool) (v : Value) (ws wd : Nat) (x : Opnd) :
+    LM Opnd := do
+  if 1 < wd && wd < ws then
+    let count := zextIn e.m e.defs wd v
+    let shouldRecord := match count with
+      | none => true
+      | some n => n > 0
+    if shouldRecord then
+      if inRemat then
+        let site : DemandedSite :=
+          { accId := none, reg := none, opnd := x, kind := .zextTrunc wd count }
+        modify fun s => { s with rematGuards := s.rematGuards.push site }
+        return x
+      else
+        let d ← newReg
+        emit (.copy d x)
+        let site : DemandedSite :=
+          { accId := none, reg := some d, opnd := x, kind := .zextTrunc wd count }
+        modify fun s => { s with demandedGuards := s.demandedGuards.push site }
+        return .r d
+  return x
+
+/-- Resolve pointer root of SSA name `n` without collapsing an explicit `mixed`/unknown root
+(`some none`) into `unvisited` (`none`): only fall back to `fallback` when `n` is absent from
+`roots`. -/
+def resolveRoot (roots : Std.HashMap String (Option Nat)) (n : String) (fallback : Option Nat) :
+    Option Nat :=
+  match roots.get? n with
+  | some known => known
+  | none => fallback
+
+theorem resolveRoot_mixed_stays_none (roots : Std.HashMap String (Option Nat)) (n : String)
+    (fallback : Option Nat) (h : roots.get? n = some none) :
+    resolveRoot roots n fallback = none := by
+  simp only [resolveRoot, h]
+
 /-- The value of `v` computed again here from the operands of its pure definitions (integer
 arithmetic, casts, `getelementptr`, `select`), down to phis, loads and other sources. In SSA
 the operands hold the values they held at the definitions, so this is the same value; the
@@ -720,18 +788,26 @@ def rematDef (e : Env) (again : Value → LM RV) (v : Value) (n : String) (t : T
         | .int w =>
           if w == 1 then return ← value e v
           match ← again a, ← again b with
-          | .int _ x, .int _ y => return .int w (← binInt e again op w a b x y)
+          | .int _ x, .int _ y =>
+            let r ← binInt e again op w a b x y
+            recordShiftGuard e true op w a b x y r
+            return .int w r
           | _, _ => value e v
         | _ => value e v
       | .cast op a dst =>
         match op with
         | .zext | .sext | .trunc =>
           match ← again a with
-          | .int ws x => castRV op dst e.m (.int ws x)
+          | .int ws x =>
+            let r ← castRV op dst e.m (.int ws x)
+            if op == .trunc then
+              if let some wd := bitsOf e.m dst then
+                let _ ← recordTruncGuard e true a ws wd x
+            return r
           | _ => value e v
         | .bitcast | .addrspacecast =>
           match ← again a with
-          | .ptr r o => return .ptr ((e.roots.get? n).join |>.orElse fun _ => r) o
+          | .ptr r o => return .ptr (resolveRoot e.roots n r) o
           | .slot s o => return .slot s o
           | _ => value e v
         | _ => value e v
@@ -784,6 +860,7 @@ def remat (e : Env) : Nat → Value → LM RV
   | _, v => value e v
 
 def access (e : Env) (kind : String) (ptr : Value) (t : Ty) : LM Unit := do
+  modify fun s => { s with rematGuards := #[] }
   match ← remat e 64 ptr with
   | .ptr (some idx) off =>
     let size := match info e t with
@@ -791,8 +868,12 @@ def access (e : Env) (kind : String) (ptr : Value) (t : Ty) : LM Unit := do
       | .error _ => 1
     let id := (← get).accs.size
     emit (.acc id off)
-    modify fun s => { s with accs := s.accs.push ⟨id, s.line, kind, idx, size, off⟩ }
-  | _ => pure ()
+    modify fun s =>
+      let tagged := s.rematGuards.map fun g => { g with accId := some id }
+      { s with accs := s.accs.push ⟨id, s.line, kind, idx, size, off⟩,
+               demandedGuards := s.demandedGuards ++ tagged,
+               rematGuards := #[] }
+  | _ => modify fun s => { s with rematGuards := #[] }
 
 /-- Known Metal scalar and vector integer `air.arg_type_name` spellings whose signedness is
 directly determined by the type name (excluding structs such as `int_params` or `bool_flags`). -/
@@ -1005,7 +1086,10 @@ def instr (e : Env) (i : Instr) : LM Unit := do
         | _, _ => defn (.int 1 (← dataVal 1))
     | .int w =>
       match ← value e a, ← value e b with
-      | .int _ x, .int _ y => defn (.int w (← binInt e (value e) op w a b x y))
+      | .int _ x, .int _ y =>
+        let r ← binInt e (value e) op w a b x y
+        recordShiftGuard e false op w a b x y r
+        defn (.int w r)
       | _, _ => defn (.int w (← dataVal w))
     | .vec _ et =>
       match bitsOf e.m et with
@@ -1060,7 +1144,8 @@ def instr (e : Env) (i : Instr) : LM Unit := do
       | x, y => defn (← selectRV cd x y)
   | .cast op v dst =>
     match ← value e v with
-    | .ptr r o => if op == .bitcast || op == .addrspacecast then defn (.ptr r o)
+    | .ptr r o => if op == .bitcast || op == .addrspacecast then
+                    defn (.ptr (resolveRoot e.roots res r) o)
                   else defn (← dataOf e dst)
     | .slot s o => if op == .bitcast || op == .addrspacecast then defn (.slot s o)
                    else defn (← dataOf e dst)
@@ -1073,7 +1158,15 @@ def instr (e : Env) (i : Instr) : LM Unit := do
       | _ => defn (← dataOf e dst)
     | x =>
       if op == .inttoptr then defn (.ptr none (.k 0))
-      else defn (← castRV op dst e.m x)
+      else
+        match op, x, bitsOf e.m dst with
+        | .trunc, .int ws xo, some wd =>
+          if wd == 1 && wd ≤ ws then
+            defn (← castRV op dst e.m (.int ws xo))
+          else
+            let r ← recordTruncGuard e false v ws wd xo
+            defn (.int wd r)
+        | _, _, _ => defn (← castRV op dst e.m x)
   | .freeze a => defn (← value e a)
   | .phi _ => do
     let v ← lookup e res i.ty
@@ -1253,11 +1346,15 @@ def computeRoots (m : Module) (f : Function) (k : KernelInfo) : Std.HashMap Stri
   let rec ofVal (r : Std.HashMap String (Option Nat)) (fuel : Nat) : Value → Option (Option Nat)
     | .local n _ => r.get? n
     | .cexpr _ (.gep _ _ b _) => if fuel = 0 then some none else ofVal r (fuel - 1) b
-    | .cexpr _ (.cast _ v) => if fuel = 0 then some none else ofVal r (fuel - 1) v
+    | .cexpr _ (.cast op v) =>
+      if fuel = 0 then some none
+      else if op == "bitcast" || op == "addrspacecast" then ofVal r (fuel - 1) v
+      else some none
     | _ => some none
   let merge : Option (Option Nat) → Option (Option Nat) → Option (Option Nat)
     | none, x | x, none => x
     | some a, some b => if a == b then some a else some none
+  let mut converged := false
   for _ in [0:64] do
     let mut changed := false
     for b in f.blocks do
@@ -1283,7 +1380,17 @@ def computeRoots (m : Module) (f : Function) (k : KernelInfo) : Std.HashMap Stri
                 changed := true
           | none => pure ()
         | _, _ => pure ()
-    if !changed then break
+    if !changed then
+      converged := true
+      break
+  if !converged then
+    -- Fail closed: when the 64-iteration fixpoint does not converge, mark all instruction-defined
+    -- SSA pointers as `none` (`mixed`/unknown) rather than returning partial roots.
+    for b in f.blocks do
+      for i in b.instrs do
+        match i.res, m.resolve i.ty with
+        | some n, .ptr _ _ => r := r.insert n none
+        | _, _ => pure ()
   return r
 
 /-! ### Loop counters (induction-variable step and signedness) -/
@@ -1406,6 +1513,7 @@ structure Lowered where
   accs : Array AccInfo
   keyOf : Array (Nat × String)
   data : Array Nat
+  demandedGuards : Array DemandedSite := #[]
   deriving Inhabited
 
 def emitPost (i : Ins) : LM Unit := modify fun s => { s with post := s.post.push i }
@@ -1727,6 +1835,6 @@ def lowerKernel (m : Module) (kname : String) (ctx : Ctx) : Except String Lowere
   let flags := s.flags.modify 0 (Array.replicate pre.size [] ++ ·)
   let blks := (blocks.zip terms).map fun (ins, t) => ({ ins, term := t } : Blk)
   return { prog := { blocks := blks, nregs := s.nregs }, lines, flags, accs := s.accs,
-           keyOf := s.keyOf, data := s.data }
+           keyOf := s.keyOf, data := s.data, demandedGuards := s.demandedGuards }
 
 end AIRLean.Overflow

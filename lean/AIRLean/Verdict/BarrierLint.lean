@@ -64,6 +64,31 @@ def isVar (vs : Std.HashSet String) : Value → Bool
   | .local n _ => vs.contains n
   | _ => false
 
+/-- Address space of a pointer value, if directly typed as `.ptr _ as`. -/
+def valAddrSpace? : Value → Option AddrSpace
+  | .local _ (.ptr _ as) | .global _ (.ptr _ as) | .null (.ptr _ as)
+  | .undef (.ptr _ as) | .poison (.ptr _ as) | .zero (.ptr _ as)
+  | .cexpr (.ptr _ as) _ => some as
+  | _ => none
+
+/-- Block `b` lies on a CFG cycle (a loop): `b` is reachable from one of its successors. -/
+def inLoop (g : CFG.Graph) (b : Nat) : Bool := Id.run do
+  let n := g.size
+  if b ≥ n then return false
+  let mut seen := Array.replicate n false
+  let mut todo := g[b]!
+  let mut fuel := n + g.foldl (fun a ss => a + ss.size) 0 + 1
+  while h : todo.size > 0 do
+    if fuel = 0 then break
+    fuel := fuel - 1
+    let x := todo[todo.size - 1]
+    todo := todo.pop
+    if x == b then return true
+    if x ≥ n || seen[x]! then continue
+    seen := seen.set! x true
+    todo := todo ++ g[x]!
+  return false
+
 /-- Whether calling `name` reaches a barrier, memoized per kernel: `fuel` is 9 minus the call
 depth (a function past depth 8 counts as inexact `false`; a call back into a function in
 `active` counts as inexact `false`). Returns `(hit, exact)`: `true` results are cached
@@ -124,6 +149,20 @@ def leads (m : Module) (kernel : String) : List Lead := Id.run do
   for a in info.args do
     if a.kind == .builtin && varyingBuiltins.contains (a.builtin.getD "") then
       if let some p := params[a.index]? then varying := varying.insert p.name
+  -- Also seed thread-varying values from atomics (`atomicrmw`, `cmpxchg`, `air.atomic.*`),
+  -- volatile loads, and loop-carried device (`addrspace(1)`) loads.
+  let loopBlocks := (Array.range n).map (inLoop g)
+  for h : b in [0:fn.blocks.size] do
+    let inL := loopBlocks.getD b false
+    for i in fn.blocks[b].instrs do
+      let some r := i.res | continue
+      let seed : Bool := match i.op with
+        | .atomicrmw .. | .cmpxchg .. => true
+        | .call c _ _ _ => c.startsWith "air.atomic." && !c.startsWith "air.atomic.fence"
+        | .load _ ptr _ =>
+          i.flags.contains "volatile" || (inL && valAddrSpace? ptr == some 1)
+        | _ => false
+      if seed then varying := varying.insert r
   if varying.isEmpty then return []
   let ip := CFG.ipdoms g
   let term (b : Nat) : Op := (fn.blocks[b]!.instrs.back?.map (·.op)).getD .unreachable
@@ -187,8 +226,8 @@ def leads (m : Module) (kernel : String) : List Lead := Id.run do
   let mut found : List Lead := []
   for b in [0:n] do
     if !branchVar varying b then continue
-    let sets := (g[b]!.toList.eraseDups.map first).filter (!·.isEmpty) |>.eraseDups
-    if sets.length < 2 then continue
+    let sets := (g[b]!.toList.eraseDups.map first).eraseDups
+    if sets.length < 2 || !sets.any (!·.isEmpty) then continue
     let line := (fn.blocks[b]!.instrs.back?.map (·.line)).getD 0
     found := found ++ [⟨line, (sets.flatten.eraseDups).mergeSort⟩]
   return found

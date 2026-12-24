@@ -34,7 +34,7 @@ def zipAll : List Event → List Row → Option (List Item)
   | [], [] => some []
   | [], _ :: _ => none
   | e :: es, rows =>
-    if e.kind == .barrier then (zipAll es rows).map (.bar e.tg :: ·) else
+    if e.kind == .barrier then (zipAll es rows).map (.bar e.tg e.flags :: ·) else
     match rows with
     | [] => none
     | row :: rows =>
@@ -43,7 +43,7 @@ def zipAll : List Event → List Row → Option (List Item)
       else none
 
 theorem zipAll_bar {es : List Event} {rows : List Row} {b : Event} (hb : b.kind = .barrier) :
-    zipAll (es ++ [b]) rows = (zipAll es rows).map (· ++ [.bar b.tg]) := by
+    zipAll (es ++ [b]) rows = (zipAll es rows).map (· ++ [.bar b.tg b.flags]) := by
   induction es generalizing rows with
   | nil => cases rows <;> simp [zipAll, hb]
   | cons e es ih =>
@@ -177,7 +177,7 @@ def did (st : St σ M) (sch : List Choice) : List Item :=
         | c :: _ => pickD mem st c
         | [] => []
       else if st.ths.any (·.isSpin) || st.ths.all (·.isDone) then []
-      else [.bar st.tg]
+      else [.bar st.tg (barFlags st.ths)]
 
 /-- What the moves of `loop fuel st sch` did, in order (a move that stops the run makes no
 access). -/
@@ -231,13 +231,13 @@ theorem Adds.trans {a b c : St σ M} {d e : List Item} (h1 : Adds a b d) (h2 : A
   rw [h2.2.2 hroom _ (h1.2.2 hb L hL), List.append_assoc]
 
 section Ev
-variable (st : St σ M) (j : Option Nat) (k : EvKind) (l : Loc) (rd wr : ByteArray) (line : Nat)
+variable (st : St σ M) (j : Option Nat) (k : EvKind) (l : Loc) (rd wr : ByteArray) (line flags : Nat)
 
-theorem ev_trace : (st.ev j k l rd wr line).trace =
-    if st.trace.size < st.traceCap then st.trace.push ⟨st.tg, j, k, l, rd, wr, line⟩ else st.trace :=
+theorem ev_trace : (st.ev j k l rd wr line flags).trace =
+    if st.trace.size < st.traceCap then st.trace.push ⟨st.tg, j, k, l, rd, wr, line, flags⟩ else st.trace :=
   rfl
-theorem ev_log : (st.ev j k l rd wr line).log = st.log := rfl
-theorem ev_cap : (st.ev j k l rd wr line).traceCap = st.traceCap := rfl
+theorem ev_log : (st.ev j k l rd wr line flags).log = st.log := rfl
+theorem ev_cap : (st.ev j k l rd wr line flags).traceCap = st.traceCap := rfl
 
 end Ev
 
@@ -255,7 +255,7 @@ theorem access_adds {st st1 : St σ M} {row : Row} (j : Nat) (ek : EvKind) (l : 
     (ht : st1.trace = st.trace) (hl : st1.log = st.log.push row) (hc : st1.traceCap = st.traceCap)
     (hm : row.thread = j ∧ row.tg = st1.tg ∧ row.loc = l) :
     Adds st ((st1.ev (some j) ek l rd wr line).answer next j a)
-      [item ⟨st1.tg, some j, ek, l, rd, wr, line⟩ row] := by
+      [item ⟨st1.tg, some j, ek, l, rd, wr, line, 3⟩ row] := by
   refine ⟨hc, ?_, fun hroom L hL => ?_⟩
   · simp only [answer_trace, ev_trace]
     split <;> simp [ht]
@@ -480,7 +480,7 @@ theorem fireRound_keeps {st : St σ M} :
 
 omit [Inhabited M] in
 theorem fireBarrier_ok {st st' : St σ M} (h : fireBarrier next st = .ok st') :
-    Adds st st' [.bar st.tg] := by
+    Adds st st' [.bar st.tg (barFlags st.ths)] := by
   dsimp only [fireBarrier] at h
   split at h
   · cases h

@@ -261,6 +261,12 @@ def _report_opts(p):
     p.add_argument("--require-coverage", type=_fraction, metavar="FRACTION",
                    help="exit 3 when fewer than this fraction of the recorded launches had every "
                         "threadgroup analysed with exact inputs")
+    p.add_argument("--strict-complete", action="store_true",
+                   help="exit 3 (UNTRUSTED) whenever any active analysis stage is incomplete or not_run")
+    p.add_argument("--compare-assumptions", metavar="BASELINE.json",
+                   help="compare per-target trust assumption footprints against BASELINE.json; "
+                        "exit non-zero and write BASELINE.json.actual if new triggered or "
+                        "violated assumptions appear")
 
 
 def _output_format(s: str) -> tuple:
@@ -937,7 +943,10 @@ def build_parser() -> argparse.ArgumentParser:
     pv.add_argument("--max-unroll", type=int, default=None, metavar="K",
                     help="symbolic loop unroll bound per branch PC before emitting an exit obligation (default 32)")
     pv.add_argument("--equiv", default=None, metavar="FILE2.metal",
-                    help="prove bit-exact equivalence against a second kernel source (or AIR .ll)")
+                    help="prove equivalence against a second kernel source (or AIR .ll)")
+    pv.add_argument("--equiv-tier", choices=("bit-exact", "ideal-real"), default="bit-exact",
+                    help="equivalence tier for --equiv: bit-exact (default, IEEE-754 bit-exact) "
+                         "or ideal-real (opt-in algebraic + exponential equivalence over reals with PrecisionGate)")
     pv.add_argument("--kernel2", default=None, metavar="NAME",
                     help="kernel entry point name in --equiv (defaults to the spec's kernel name)")
     pv.add_argument("--uncompared", action="append", default=[], metavar="NAME",

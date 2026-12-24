@@ -1,8 +1,9 @@
-"""Wave 6A (Item 2.12): Offline curated ML-kernel corpus regression, latency, and RSS suite.
+"""Wave 6A (Item 2.12) + T1-10: Offline curated ML-kernel corpus regression, latency, and RSS suite.
 
-Runs all 42 self-contained synthetic `.ll.gz` AIR kernels (14 MLX-style, 14 llama.cpp/ggml-style,
-14 PyTorch MPS-style) through the production Lean Stage B finder (`airlean.lean.stageb.run_dispatch`)
-with zero GPU and zero Metal compiler dependency (works on ubuntu-latest and macOS).
+Runs all 52 self-contained synthetic `.ll.gz` AIR kernels (14 MLX-style, 14 llama.cpp/ggml-style,
+14 PyTorch MPS-style, 10 LLM/audit-style: 40 clean controls + 12 buggy kernels) through the
+production Lean Stage B finder (`airlean.lean.stageb.run_dispatch`) with zero GPU and zero Metal
+compiler dependency (works on ubuntu-latest and macOS).
 """
 from __future__ import annotations
 
@@ -120,20 +121,22 @@ def _assert_case_verdict(case: dict[str, Any], res) -> None:
 
 
 def test_ml_corpus_manifest_structure_and_hygiene():
-    """All 42 cases exist across mlx/ggml/mps (14 each), stay compact, and contain no local paths."""
+    """All 52 cases exist across mlx/ggml/mps/llm (40 clean + 12 buggy), stay compact, and contain no local paths."""
     assert MANIFEST_PATH.is_file()
     manifest_text = MANIFEST_PATH.read_text(encoding="utf-8")
     assert _LOCAL_PATH_RE.search(manifest_text) is None, "machine-local path found in manifest.json"
 
-    assert len(_CASES) == 42
+    assert len(_CASES) == 52
     stack_counts = Counter(c["stack"] for c in _CASES)
-    assert dict(stack_counts) == {"mlx": 14, "ggml": 14, "mps": 14}
+    assert dict(stack_counts) == {"mlx": 14, "ggml": 14, "mps": 14, "llm": 10}
+    status_counts = Counter(c["expected_status"] for c in _CASES)
+    assert dict(status_counts) == {"clean": 40, "definite": 12}
 
     ids = [c["id"] for c in _CASES]
-    assert len(set(ids)) == 42, "duplicate case IDs in manifest.json"
+    assert len(set(ids)) == 52, "duplicate case IDs in manifest.json"
 
     gz_files = sorted(p.name for p in CORPUS_DIR.glob("*.ll.gz"))
-    assert len(gz_files) == 42
+    assert len(gz_files) == 52
     assert set(gz_files) == {c["file"] for c in _CASES}
 
     total_gz_bytes = 0
@@ -152,9 +155,9 @@ def test_ml_corpus_manifest_structure_and_hygiene():
             assert case["expected_kind"] is None
         else:
             assert case["expected_status"] == "definite"
-            assert case["expected_kind"] in KINDS
+            assert case["expected_kind"] in (KINDS | {"memcpy-overlap"})
 
-    assert total_gz_bytes < 100_000, f"total .ll.gz corpus size {total_gz_bytes} exceeds 100 KB budget"
+    assert total_gz_bytes < 45_000, f"total .ll.gz corpus size {total_gz_bytes} exceeds 45 KB budget"
 
 
 @pytest.mark.parametrize("case", _CASES, ids=lambda c: c["id"])
@@ -165,7 +168,7 @@ def test_ml_corpus_case(case: dict[str, Any], tmp_path: Path):
 
 
 def test_ml_corpus_latency_and_rss_telemetry(tmp_path: Path):
-    """Full 42-kernel offline sweep tracks per-case latency & peak RSS via RunTelemetry within budget."""
+    """Full 52-kernel offline sweep tracks per-case latency & peak RSS via RunTelemetry within budget."""
     telemetry = RunTelemetry(auto_gc=False)
     t0 = time.monotonic()
 
@@ -177,8 +180,8 @@ def test_ml_corpus_latency_and_rss_telemetry(tmp_path: Path):
     telemetry.maybe_gc()
     total_wall_s = time.monotonic() - t0
 
-    assert len(telemetry.stages) == 42
+    assert len(telemetry.stages) == 52
     assert all(rec.calls == 1 and rec.duration_ms >= 0.0 for rec in telemetry.stages.values())
     assert peak_rss_bytes() > 0
     assert telemetry.peak_rss > 0
-    assert total_wall_s < 60.0, f"42-kernel offline corpus sweep took {total_wall_s:.2f}s (> 60s budget)"
+    assert total_wall_s < 60.0, f"52-kernel offline corpus sweep took {total_wall_s:.2f}s (> 60s budget)"

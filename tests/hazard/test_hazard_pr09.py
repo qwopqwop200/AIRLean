@@ -262,7 +262,7 @@ done:
     assert leads["sg_div"][0].tier == SUSPECT
     assert len(leads["sg_div"][0].details["barriers"]) == 2
 
-    # Early exit before a single simdgroup_barrier is clean (exited lanes do not block)
+    # Early exit before a simdgroup_barrier is flagged as a SUSPECT lint-lead (BarrierLint)
     early_ll = """
 declare void @air.simdgroup.barrier(i32, i32)
 
@@ -284,4 +284,7 @@ exit:
 !3 = !{i32 0, !"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read_write", !"air.address_space", i32 1, !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4}
 !4 = !{i32 1, !"air.thread_index_in_simdgroup"}
 """
-    assert barrier_leads(early_ll)["sg_early"] == []
+    early_leads = barrier_leads(early_ll)["sg_early"]
+    assert len(early_leads) == 1
+    assert early_leads[0].tier == SUSPECT
+    assert early_leads[0].details["barriers"] == [9]

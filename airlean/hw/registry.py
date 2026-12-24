@@ -58,6 +58,7 @@ class HardwareProfile:
     tensor_nax: bool = False
     nax_coop_tensor_layout_verified: bool = False
     nax_conv2d_layout_verified: bool = False
+    mma_block_width: int | None = None
     notes: str = ""
 
     @property
@@ -99,6 +100,8 @@ class HardwareProfile:
             "nax_coop_tensor_layout_verified": self.nax_coop_tensor_layout_verified,
             "nax_conv2d_layout_verified": self.nax_conv2d_layout_verified,
         }
+        if self.mma_block_width is not None:
+            d["mma_block_width"] = self.mma_block_width
         if self.notes:
             d["notes"] = self.notes
         return d
@@ -225,6 +228,11 @@ def validate_profile(
         elif data.get(flag) is True and data.get("tensor_nax", False) is not True:
             errors.append(f"{flag} cannot be true when tensor_nax is false")
 
+    if "mma_block_width" in data and data["mma_block_width"] is not None:
+        mbw = data["mma_block_width"]
+        if type(mbw) is not int or mbw < 1:
+            errors.append(f"mma_block_width must be a positive integer or null, got {mbw!r}")
+
     notes = data.get("notes", "")
     if not isinstance(notes, str):
         errors.append("notes must be a string")
@@ -259,6 +267,7 @@ def _parse_profile(path: Path) -> HardwareProfile:
         tensor_nax=raw.get("tensor_nax", False),
         nax_coop_tensor_layout_verified=raw.get("nax_coop_tensor_layout_verified", False),
         nax_conv2d_layout_verified=raw.get("nax_conv2d_layout_verified", False),
+        mma_block_width=raw.get("mma_block_width"),
         notes=raw.get("notes", ""),
     )
 

@@ -224,11 +224,17 @@ def prove(source, spec, *, timeout: int = 60, samples: int = 16, seed: int = 1,
           use_cache: bool = True, cache_dir: str | Path | None = None,
           conflicts: int | None = None, only: Sequence[str] | None = None,
           max_unroll: int | None = None, equiv: str | Path | None = None,
-          kernel2: str | None = None, uncompared: Sequence[str] | None = None) -> dict:
+          kernel2: str | None = None, uncompared: Sequence[str] | None = None,
+          equiv_tier: str = "bit-exact") -> dict:
     """proveCheck's result for the kernel of `source` (.metal or AIR .ll) and the spec file.
-    When `equiv` is given, proves bit-exact equivalence between `source` and `equiv` under `spec`."""
+    When `equiv` is given, proves equivalence between `source` and `equiv` under `spec`
+    (`equiv_tier`: `'bit-exact'` default or opt-in `'ideal-real'`)."""
     if cert and check_cert:
         raise UsageError("--cert and --check-cert cannot be used together")
+    if equiv_tier not in ("bit-exact", "ideal-real"):
+        raise UsageError(f"invalid --equiv-tier {equiv_tier!r} (expected 'bit-exact' or 'ideal-real')")
+    if equiv_tier != "bit-exact" and equiv is None:
+        raise UsageError("--equiv-tier requires --equiv")
     exe = require()
     src_path = Path(source)
     spec_path = Path(spec)
@@ -248,6 +254,8 @@ def prove(source, spec, *, timeout: int = 60, samples: int = 16, seed: int = 1,
             "--samples", str(samples), "--seed", str(seed), "--jobs", str(n_jobs)]
     if eq_ll is not None:
         args += ["--equiv", str(eq_ll)]
+        if equiv_tier != "bit-exact":
+            args += ["--equiv-tier", equiv_tier]
     if kernel2 is not None:
         args += ["--kernel2", str(kernel2)]
     for buf in (uncompared or ()):
@@ -299,9 +307,11 @@ def prove(source, spec, *, timeout: int = 60, samples: int = 16, seed: int = 1,
     return doc
 
 
-def prove_equiv(source1, source2, spec, *, kernel2: str | None = None, **kwargs) -> dict:
-    """Prove bit-exact equivalence between `source1` and `source2` under `spec`."""
-    return prove(source1, spec, equiv=source2, kernel2=kernel2, **kwargs)
+def prove_equiv(source1, source2, spec, *, kernel2: str | None = None,
+                equiv_tier: str = "bit-exact", **kwargs) -> dict:
+    """Prove equivalence between `source1` and `source2` under `spec`
+    (`equiv_tier`: `'bit-exact'` default or opt-in `'ideal-real'`)."""
+    return prove(source1, spec, equiv=source2, kernel2=kernel2, equiv_tier=equiv_tier, **kwargs)
 
 
 def spec_launch(spec_path) -> tuple[str, tuple, tuple, dict]:
@@ -482,8 +492,10 @@ def render(source, spec, r: dict) -> str:
     if st == "proved":
         c = r.get("certificate")
         lines.append(f"  certificate: {c}" if c else "  certificate: checked, not saved (--cert DIR)")
-        if r.get("vacuous"):
-            lines.append(f"  WARNING: {r.get('warning', 'precondition (requires) is unsatisfiable; proof is vacuous')}")
+    if r.get("vacuous"):
+        lines.append(f"  WARNING: {r.get('warning', 'precondition (requires) is unsatisfiable (vacuous)')}")
+    if r.get("weak_spec_warning"):
+        lines.append(f"  WARNING: {r['weak_spec_warning']}")
     cex = r.get("counterexample")
     if cex:
         if cex["kind"] == "fault":
@@ -493,13 +505,17 @@ def render(source, spec, r: dict) -> str:
         elif cex["kind"] == "equiv-mismatch":
             diffs = ", ".join(cex.get("diff_buffers", []))
             lines.append(f"  equiv mismatch in buffers: {diffs}")
+        elif cex["kind"] == "ideal-real-mismatch":
+            buf = cex.get("buffer", "")
+            elem = cex.get("element", "")
+            lines.append(f"  ideal-real algebraic mismatch at {buf}[{elem}]")
         else:
             for f in cex.get("failed", []):
                 lines.append(f"  fails: ensure {f}")
         lines.append(f"  found by: {cex['origin']}")
         if r.get("symbolic"):
             lines.append(f"  not modelled symbolically: {r['symbolic']}")
-        for name, b in cex["inputs"].items():
+        for name, b in (cex.get("inputs") or {}).items():
             lines.append(f"  input {name} ({b['type']}): {b['hex'][:64]}"
                          f"{'...' if len(b['hex']) > 64 else ''}{_fmt_decoded_buf(b)}")
         for name, b in (cex.get("outputs") or {}).items():
@@ -532,7 +548,8 @@ def cmd_prove(a) -> int:
               max_unroll=getattr(a, "max_unroll", None),
               equiv=getattr(a, "equiv", None),
               kernel2=getattr(a, "kernel2", None),
-              uncompared=getattr(a, "uncompared", None))
+              uncompared=getattr(a, "uncompared", None),
+              equiv_tier=getattr(a, "equiv_tier", "bit-exact"))
     if r.get("status") == "error":
         raise UsageError(r.get("reason", "proveCheck failed"))
     if a.gpu and r.get("status") == "refuted":
@@ -578,6 +595,10 @@ class SpecBuilder:
         self._requires: list[str] = []
         self._ensures: list[str] = []
         self._properties: list[tuple[str, str]] = []
+        self._aliases: list[tuple[str, str, int]] = []
+        self._allow_noop: bool = False
+        self._ensure_written: list[tuple[str, int, int]] = []
+        self._witnesses: list[tuple[str, int, int]] = []
 
     @staticmethod
     def _trim_dims(dims: Sequence[int]) -> tuple[int, ...]:
@@ -750,6 +771,28 @@ class SpecBuilder:
         self._properties.append((b, p))
         return self
 
+    def alias(self, view_buf: str, base_buf: str, byte_offset: int = 0) -> SpecBuilder:
+        if int(byte_offset) < 0:
+            raise UsageError(f"SpecBuilder.alias: byte_offset must be non-negative, got {byte_offset}")
+        self._aliases.append((view_buf.strip(), base_buf.strip(), int(byte_offset)))
+        return self
+
+    def allow_noop(self, enabled: bool = True) -> SpecBuilder:
+        self._allow_noop = bool(enabled)
+        return self
+
+    def ensure_written(self, buf: str, lo: int, hi: int) -> SpecBuilder:
+        if int(lo) < 0 or int(hi) <= int(lo):
+            raise UsageError(f"SpecBuilder.ensure_written: expected 0 <= lo < hi, got {lo}..{hi}")
+        self._ensure_written.append((buf.strip(), int(lo), int(hi)))
+        return self
+
+    def witness(self, buf: str, idx: int, val: int) -> SpecBuilder:
+        if int(idx) < 0:
+            raise UsageError(f"SpecBuilder.witness: idx must be non-negative, got {idx}")
+        self._witnesses.append((buf.strip(), int(idx), int(val)))
+        return self
+
     @staticmethod
     def _fmt_fixed(val: object) -> str:
         if isinstance(val, (list, tuple)):
@@ -778,6 +821,14 @@ class SpecBuilder:
             lines.append(f"ensure {ens}")
         for buf, prop in self._properties:
             lines.append(f"property {buf} {prop}")
+        for view_buf, base_buf, off in self._aliases:
+            lines.append(f"alias {view_buf} = {base_buf} + {off}")
+        if self._allow_noop:
+            lines.append("allow_noop")
+        for buf, lo, hi in self._ensure_written:
+            lines.append(f"ensure_written {buf}[{lo}..{hi}]")
+        for buf, idx, val in self._witnesses:
+            lines.append(f"witness {buf}[{idx}] = {val}")
         return "\n".join(lines) + "\n"
 
     def write(self, path: str | Path) -> Path:
@@ -820,3 +871,188 @@ class SpecBuilder:
                     kernel2=kernel2,
                 )
             return r
+
+
+def diff_output_footprints(declared: Sequence[int], written: Sequence[int]) -> dict:
+    """Revolta two-pointer sorted merge diff of declared vs actually written output indices.
+
+    Returns `{"unwritten": [...], "unexpected": [...], "exact": bool}` where:
+    - `unwritten` lists sorted declared indices missing from `written`,
+    - `unexpected` lists sorted written indices not in `declared`,
+    - `exact` is True iff both lists are empty.
+    """
+    dec = sorted({int(x) for x in declared})
+    wrt = sorted({int(x) for x in written})
+    i = 0
+    j = 0
+    unwritten: list[int] = []
+    unexpected: list[int] = []
+    while i < len(dec) and j < len(wrt):
+        if dec[i] == wrt[j]:
+            i += 1
+            j += 1
+        elif dec[i] < wrt[j]:
+            unwritten.append(dec[i])
+            i += 1
+        else:
+            unexpected.append(wrt[j])
+            j += 1
+    if i < len(dec):
+        unwritten.extend(dec[i:])
+    if j < len(wrt):
+        unexpected.extend(wrt[j:])
+    return {
+        "unwritten": unwritten,
+        "unexpected": unexpected,
+        "exact": not unwritten and not unexpected,
+    }
+
+
+def minimize_counterexample(
+    model: dict[str, int],
+    check_fn,
+    *,
+    max_steps: int = 32,
+) -> dict[str, int]:
+    """CrossHair/Alive2-style untrusted binary-search / greedy shrinking of integer counterexample
+    inputs while `check_fn(candidate)` continues to refute.
+
+    Every accepted candidate is checked by `check_fn`; never claims or promotes a proof verdict.
+    """
+    best = dict(model)
+    budget = max(0, int(max_steps))
+    if budget == 0 or not best:
+        return best
+
+    steps = 0
+    for key in sorted(best.keys()):
+        if steps >= budget:
+            break
+        val = best[key]
+        if isinstance(val, bool) or not isinstance(val, int) or val == 0:
+            continue
+
+        # Greedy test of 0 first (drops irrelevant counterexample variables in 1 query).
+        cand = dict(best)
+        cand[key] = 0
+        steps += 1
+        if check_fn(cand):
+            best = cand
+            continue
+
+        if val > 0:
+            lo = 0
+            hi = val
+            while lo + 1 < hi and steps < budget:
+                mid = (lo + hi) // 2
+                cand = dict(best)
+                cand[key] = mid
+                steps += 1
+                if check_fn(cand):
+                    best = cand
+                    hi = mid
+                else:
+                    lo = mid
+        else:
+            hi = val
+            lo = 0
+            while hi + 1 < lo and steps < budget:
+                mid = hi + (lo - hi) // 2
+                cand = dict(best)
+                cand[key] = mid
+                steps += 1
+                if check_fn(cand):
+                    best = cand
+                    hi = mid
+                else:
+                    lo = mid
+
+    return best
+
+
+_POSTCONDITION_DIRECTIVES = frozenset({"ensure", "property", "ensure_written", "witness"})
+
+
+def build_exit_vacuity_probe_spec(spec_text: str) -> str:
+    """Build a Prusti-style exit-point vacuity probe spec by stripping postconditions and
+    appending `ensure false`.
+
+    If `prove` proves this probe spec, the kernel's exit point is unreachable under the given
+    `require` preconditions (vacuous); if `prove` refutes it, the exit point is reachable.
+    """
+    kept: list[str] = []
+    for line in spec_text.splitlines():
+        head = line.split("#", 1)[0].strip()
+        first = head.split(None, 1)[0] if head else ""
+        if first in _POSTCONDITION_DIRECTIVES:
+            continue
+        kept.append(line)
+    while kept and not kept[-1].strip():
+        kept.pop()
+    kept.append("ensure false")
+    return "\n".join(kept) + "\n"
+
+
+def build_postcondition_sat_probe_spec(spec_text: str) -> str:
+    """Build a VerCors-style postcondition satisfiability probe spec.
+
+    Extracts all `ensure <expr>` clauses and replaces them with a negated conjunction
+    `ensure !(<e1> && <e2> ...)` (or `ensure false` if none exist) so a refutation witnesses
+    an execution satisfying every postcondition.
+    """
+    kept: list[str] = []
+    ensures: list[str] = []
+    for line in spec_text.splitlines():
+        head = line.split("#", 1)[0].strip()
+        parts = head.split(None, 1) if head else []
+        first = parts[0] if parts else ""
+        if first == "ensure" and len(parts) == 2:
+            ensures.append(parts[1].strip())
+            continue
+        if first in _POSTCONDITION_DIRECTIVES:
+            continue
+        kept.append(line)
+    while kept and not kept[-1].strip():
+        kept.pop()
+    if ensures:
+        conj = " && ".join(f"({e})" for e in ensures)
+        kept.append(f"ensure !({conj})")
+    else:
+        kept.append("ensure false")
+    return "\n".join(kept) + "\n"
+
+
+def classify_induction_phase(entry_ok: bool, step_ok: bool) -> dict:
+    """GPUVerify `SBASE`/`SSTEP` loop-invariant induction failure attribution."""
+    e_ok = bool(entry_ok)
+    s_ok = bool(step_ok)
+    if e_ok and s_ok:
+        phase = "proved"
+        summary = "both base case (SBASE) and inductive step (SSTEP) hold"
+    elif not e_ok and s_ok:
+        phase = "base_case_failed"
+        summary = "invariant fails on loop entry (SBASE)"
+    elif e_ok and not s_ok:
+        phase = "inductive_step_failed"
+        summary = "invariant is not preserved across loop iteration (SSTEP)"
+    else:
+        phase = "both_failed"
+        summary = "invariant fails both on entry (SBASE) and across loop iteration (SSTEP)"
+    return {
+        "phase": phase,
+        "sbase": "ok" if e_ok else "failed",
+        "sstep": "ok" if s_ok else "failed",
+        "entry_ok": e_ok,
+        "step_ok": s_ok,
+        "proved": e_ok and s_ok,
+        "summary": summary,
+    }
+
+
+def check_sometimes_verdict(witness_found: bool, exhaustive: bool) -> str:
+    """Stateright three-valued existential `sometimes` verdict: `'satisfied' | 'violated' | 'unknown'`."""
+    if witness_found:
+        return "satisfied"
+    if exhaustive:
+        return "violated"
+    return "unknown"

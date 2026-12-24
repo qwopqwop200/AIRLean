@@ -354,6 +354,11 @@ theorem constWriteFnd_fndOK {P : Fnd → Prop} (hR : RuleOK P) {ctx : ThreadCtx}
   unfold constWriteFnd accessFnd at h; cases h
   exact FndOK.of_rule hR rfl (by simp [isFinderDefRule])
 
+theorem memcpyOverlapFnd_fndOK {P : Fnd → Prop} (hR : RuleOK P) {ctx : ThreadCtx}
+    {line : Nat} {pa : Path} {sd ss sn : Sh} :
+    FndOK P (memcpyOverlapFnd ctx line pa sd ss sn) :=
+  FndOK.of_rule hR rfl (by simp [memcpyOverlapFnd, isFinderDefRule])
+
 theorem nullFnd_fndOK {P : Fnd → Prop} (hR : RuleOK P) {ctx : ThreadCtx} {kind : String}
     {line : Nat} {pa : Path} {a : Sh} {q : Ptr} {n : Nat} {f : Fnd}
     (h : nullFnd? ctx kind line pa a q n = some f) : FndOK P f := by
@@ -913,8 +918,31 @@ theorem fnextFaulted_resOK {P : Fnd → Prop} (hR : RuleOK P) {c : Cfg}
         apply ite_resOK (fun _ => done_resOK (FndOK.of_array_push hfs (FndOK.of_rule hR rfl (by simp [isFinderDefRule]))) hft); intro _
         exact fail_resOK hfs
       | _ => exact fail_resOK hfs
+  | poisonUse w =>
+    cases ins.op with
+    | ext _ _ args =>
+      dsimp only
+      apply ite_resOK
+      · intro _
+        exact hgo _ ms _ (hskip ft _ _ hft) (FndOK.of_array_push hfs (memcpyOverlapFnd_fndOK hR))
+      · intro _; exact fail_resOK hfs
+    | _ => exact fail_resOK hfs
   | unsupported w =>
     cases ins.op with
+    | load ty a _ =>
+      dsimp only
+      apply ite_resOK
+      · intro _
+        split
+        · split
+          · split
+            · split
+              · exact hgo _ ms _ (hskip ft _ _ hft) hfs
+              · exact fail_resOK hfs
+            · exact fail_resOK hfs
+          · exact fail_resOK hfs
+        · exact fail_resOK hfs
+      · intro _; exact fail_resOK hfs
     | ext name _ _ =>
       dsimp only
       apply ite_resOK (fun _ => done_resOK hfs hft); intro _
@@ -1137,7 +1165,7 @@ theorem fnextAtomic_ptr_resOK {P : Fnd → Prop} (hR : RuleOK P) {c : Cfg}
     {line : Nat} {ms : MemShs} {fs : Acc}
     {pa : Path} {a sv sc : Sh} {aout : Array Monitor.Finding} {taint writes isCoh : Bool}
     {airOp : String} {cO eO : Option Opnd} {cohTy ret : Option Ty} {fk : Option FKind}
-    {w n : Nat} {leaf : LTree}
+    {w n cohScope : Nat} {leaf : LTree}
     (hft : PendAtOK P ft) (hfs : ∀ f ∈ fs.fs, FndOK P f) :
     ResOK P (
       if (c.view q.alloc).isSome then fail s!"atomic on a view of an MTLBuffer at line {line}" ms fs else
@@ -1263,7 +1291,7 @@ theorem fnextAtomic_ptr_resOK {P : Fnd → Prop} (hR : RuleOK P) {c : Cfg}
           | .atomicrmw _ o .. => (llvmOrd o, 3, 3, true)
           | .cmpxchg o .. => (llvmOrd o, 3, 3, true)
           | .sync _ _ as _ =>
-            if isCoh then (0, 1, 0, false)
+            if isCoh then (0, cohScope, 0, false)
             else match airOp with
               | "load" => airSem as 1 2 3
               | "cmpxchg" => airSem as 3 5 6
@@ -1470,7 +1498,7 @@ theorem fnextAtomic_ptr_resOK {P : Fnd → Prop} (hR : RuleOK P) {c : Cfg}
                 | .atomicrmw _ o .. => (llvmOrd o, 3, 3, true)
                 | .cmpxchg o .. => (llvmOrd o, 3, 3, true)
                 | .sync _ _ as _ =>
-                  if isCoh then (0, 1, 0, false)
+                  if isCoh then (0, cohScope, 0, false)
                   else match airOp with
                     | "load" => airSem as 1 2 3
                     | "cmpxchg" => airSem as 3 5 6
@@ -1750,9 +1778,13 @@ theorem fnextCall_resOK {P : Fnd → Prop} (hR : RuleOK P) {c : Cfg}
           | _ => exact fail_resOK hfs
         | none => exact fail_resOK hfs
       · intro _
-        cases memWrites c ft ins args ms true with
-        | error _ => exact fail_resOK hfs
-        | ok ms' => exact fnextRequest_resOK hnext hft (by rw [nanCopy_fs]; exact hfs)
+        apply ite_resOK
+        · intro _
+          exact hgo _ ms _ hft.answer_ok (FndOK.of_array_push hfs (memcpyOverlapFnd_fndOK hR))
+        · intro _
+          cases memWrites c ft ins args ms true with
+          | error _ => exact fail_resOK hfs
+          | ok ms' => exact fnextRequest_resOK hnext hft (by rw [nanCopy_fs]; exact hfs)
   | _ => exact fnextRequest_resOK hnext hft hfs
 
 theorem fnextPrivMat_resOK {P : Fnd → Prop} (hR : RuleOK P) {c : Cfg}
@@ -1865,6 +1897,9 @@ theorem fnextGoTail_resOK {P : Fnd → Prop} (hR : RuleOK P) {c : Cfg}
                                          lid := t'.ctx.lid, rule := "", definite := false } }
           let ft := { ft1 with g := { ft1.g with t := t', pm }, sh := sh' }
           let args := as.map (fetch t'.regs)
+          let fs := if !isOverlappingMemcpy c name args then fs else
+            let sa (i : Nat) : Sh := (shOf sh'.regs (as.getD i (.const unset))).summary
+            { fs with fs := fs.fs.push (memcpyOverlapFnd t'.ctx ins.line sh'.path (sa 0) (sa 1) (sa 2)) }
           match memWrites c ft ins args ms false with
           | .ok ms => go ft ms (nanCopy fs ins args)
           | .error why => fail why ms fs
@@ -1948,9 +1983,17 @@ theorem fnextGoTail_resOK {P : Fnd → Prop} (hR : RuleOK P) {c : Cfg}
               intro b; cases b with
               | false => exact hfs
               | true => exact FndOK.of_array_push hfs (FndOK.of_suspect rfl)
+            have hfs8 : ∀ (fsa : Acc) (b : Bool), (∀ f ∈ fsa.fs, FndOK P f) →
+                ∀ f ∈ (if !b then fsa else
+                  let sa (i : Nat) : Sh := (shOf sh'.regs (as.getD i (.const unset))).summary
+                  { fsa with fs := fsa.fs.push (memcpyOverlapFnd t'.ctx ins.line sh'.path (sa 0) (sa 1) (sa 2)) }).fs,
+                FndOK P f := by
+              intro fsa b hfa; cases b with
+              | false => exact hfa
+              | true => exact FndOK.of_array_push hfa (memcpyOverlapFnd_fndOK hR)
             cases memWrites c _ ins _ ms false with
-            | ok ms' => exact hgo _ ms' _ hft1' (by rw [nanCopy_fs]; exact hfs7 _)
-            | error _ => exact fail_resOK (hfs7 _)
+            | ok ms' => exact hgo _ ms' _ hft1' (by rw [nanCopy_fs]; exact hfs8 _ _ (hfs7 _))
+            | error _ => exact fail_resOK (hfs8 _ _ (hfs7 _))
         | load ty a al =>
           have hfs7 : ∀ (fsa : Acc), (∀ f ∈ fsa.fs, FndOK P f) →
               ∀ f ∈ (if fsa.rt then fsa else match fetch t'.regs a with

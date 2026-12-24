@@ -12,6 +12,7 @@ import AIRLean.Sem.ApproxRules
 import AIRLean.Sem.DiffExec
 import AIRLean.Rec.Codec
 import AIRLean.Rec.FinderCase
+import AIRLean.Rec.Sha256
 import AIRLean.IR.Diverge
 import AIRLean.Nan.BirthRun
 import AIRLean.Symb.Sizes
@@ -1078,25 +1079,39 @@ private def lruPut {κ α : Type} [BEq κ] (ref : IO.Ref (Array (κ × α))) (ke
       | none => if a.size ≥ lruCap then a.extract 1 a.size else a
     a.push (key, val)
 
-abbrev AirKey := String × Nat × Int × UInt32 × String
+abbrev AirKey := String × Nat × Int × UInt32 × String × String
 
 /-- The modules `Kernel.parseKernel` gave in this process, by file (path, size, modification
-time) and kernel, the last 256 (LRU): the launches of a kernel parse its AIR file once. -/
+time, SHA-256 content digest) and kernel, the last 256 (LRU): the launches of a kernel parse its
+AIR file once while preventing stale hits after in-place file rewrites. -/
 initialize airCache : IO.Ref (Array (AirKey × Module)) ←
   IO.mkRef #[]
 
-abbrev PrepKey := AirKey × Bool × Bool × Bool
+/-- Canonical SHA-256 fingerprint of `s.globals` (sorted global names and pointer bindings),
+function constants, and multi-fill pattern, preventing stale cross-launch `prepCache` hits. -/
+def globalsFingerprint (globals : Std.HashMap String Val) (fcs : Json) (fill : String) : String :=
+  let entries := (globals.toArray.qsort fun a b => a.1 < b.1).map fun (k, v) =>
+    match v with
+    | .ptr as p => s!"{k}:p{as}:{p.alloc}:{p.off}"
+    | _ => s!"{k}:{reprStr v}"
+  let raw := s!"{String.intercalate ";" entries.toList}|{fcs.compress}|{fill}"
+  AIRLean.Rec.Sha256.hex (AIRLean.Rec.Sha256.hash raw.toUTF8)
 
-/-- Cached static analysis bundles (`Prepared`), by `(airKey, ftz, hasRcp, hasMath)`, the last 256 (LRU). -/
+abbrev PrepKey := AirKey × Bool × Option String × Option (Bool × Bool) × String
+
+/-- Cached static analysis bundles (`Prepared`), by `(airKey, ftz, rcpDigest?, mathFlags?,
+globalsFp)`, the last 256 (LRU). -/
 initialize prepCache : IO.Ref (Array (PrepKey × Prepared)) ←
   IO.mkRef #[]
 
 /-- What `kernel` uses of the AIR file `path` (`Kernel.parseKernel`). -/
 def parseAir (path : System.FilePath) (kernel : String) : E (AirKey × Module) := do
   let md ← path.metadata
-  let key : AirKey := (path.toString, md.byteSize.toNat, md.modified.sec, md.modified.nsec, kernel)
+  let bytes ← IO.FS.readBinFile path
+  let digest := AIRLean.Rec.Sha256.hex (AIRLean.Rec.Sha256.hash bytes)
+  let key : AirKey := (path.toString, md.byteSize.toNat, md.modified.sec, md.modified.nsec, digest, kernel)
   if let some m := ← lruGet airCache key then return (key, m)
-  match Kernel.parseKernel (← IO.FS.readBinFile path) kernel with
+  match Kernel.parseKernel bytes kernel with
   | .ok m =>
     lruPut airCache key m
     pure (key, m)
@@ -1147,16 +1162,13 @@ def load (dir : System.FilePath) (rcp? : Option ByteArray := none)
   let nax := optBool opts "nax" false
   let naxCoopVerified := nax && optBool opts "nax_coop_verified" false
   let naxConvVerified := nax && optBool opts "nax_conv2d_verified" false
-  let prepKey : PrepKey := (airKey, ftz, rcp?.isSome, math?.isSome)
-  let cached? ← lruGet prepCache prepKey
-  let L := match cached? with
-    | some p => p.L
-    | none => Layout.ofModule mod
+  let L := Layout.ofModule mod
   let ops := makeOps mod L ftz rcp? math?
   let some kfn := mod.function? kernel | unsupported s!"kernel {kernel} not defined"
   let some ki := mod.kernels.find? (·.name == kernel) | unsupported s!"kernel {kernel} not in !air.kernel"
-  let s ← setupGlobals mod L ops (← fld case "function_constants") {}
-    ((case.getObjValAs? String "fill").toOption.getD "")
+  let fcs ← fld case "function_constants"
+  let fill := (case.getObjValAs? String "fill").toOption.getD ""
+  let s ← setupGlobals mod L ops fcs {} fill
   let (s, args) ← setupArgs files case mod L kfn ki s
   let s ← setupResources files case s
   let s ← writeSlots case s
@@ -1166,6 +1178,10 @@ def load (dir : System.FilePath) (rcp? : Option ByteArray := none)
   let s := if noMem then { s with init := {} } else s
   let gv (n : String) : Option Val :=
     s.globals.get? n <|> (if (mod.function? n).isSome then some (.ptr 0 ⟨Eval.unlinkedFnAlloc, 0⟩) else none)
+  let rcpDigest? := rcp?.map fun b => AIRLean.Rec.Sha256.hex (AIRLean.Rec.Sha256.hash b)
+  let mathFlags? := math?.map fun t => (t.hasExp2, t.tableFtz)
+  let prepKey : PrepKey := (airKey, ftz, rcpDigest?, mathFlags?, globalsFingerprint s.globals fcs fill)
+  let cached? ← lruGet prepCache prepKey
   let prep ← match cached? with
     | some p => pure p
     | none =>

@@ -91,6 +91,7 @@ from ..errors import (
     ToolError,
     UsageError,
     exit_code,
+    incomplete_stages,
 )
 
 
@@ -225,13 +226,116 @@ def program_status(st, a) -> list:
 NOTHING_RECORDED = "nothing was recorded (--allow-empty accepts that)"
 
 
-def _finish(findings, status: RunStatus, fail_on=FAIL_ON, program_failed=False) -> int:
+def _analysis_checks(res, opts) -> dict[str, str]:
+    """Derive the 5-stage orthogonal `checks` matrix for an `Analysis` result and `Options`.
+
+    If `res` already carries a `checks` dict, return a copy of it directly; otherwise classify
+    `stage_a`, `stage_b`, `stage_c`, `stage_d`, and `inter_dispatch` from `opts`, `res.coverage`,
+    `res.stats`, `res.findings`, and `res.status`.
+    """
+    existing = getattr(res, "checks", None)
+    if isinstance(existing, dict) and existing:
+        return dict(existing)
+
+    cov = res.coverage
+    stats = res.stats
+    findings = res.findings
+    launches = cov.launches
+
+    def _has_strong(sources: set[str | None]) -> bool:
+        return any(
+            f.tier in (CONFIRMED, DEFINITE) and (f.details or {}).get("source") in sources
+            for f in findings
+        )
+
+    checks: dict[str, str] = {}
+    if not opts.gpu:
+        checks["stage_a"] = "not_requested"
+    elif _has_strong({"gpu-validation", "gpu-nondeterminism", "gpu-guard", "non-interference"}):
+        checks["stage_a"] = "failed"
+    elif (
+        cov.replay_failed
+        or stats.get("gpu:timeout")
+        or stats.get("gpu:error")
+        or stats.get("gpu:not-replayable")
+        or stats.get("gpu:nondet-incomplete")
+    ):
+        checks["stage_a"] = "incomplete"
+    elif (
+        stats.get("gpu:ok")
+        or stats.get("gpu:validation")
+        or stats.get("gpu:duplicate")
+        or stats.get("gpu:duplicate-exact")
+        or launches == 0
+    ):
+        checks["stage_a"] = "passed"
+    else:
+        checks["stage_a"] = "not_run"
+
+    if not opts.sem:
+        checks["stage_b"] = "not_requested"
+    elif _has_strong({None, "sem", "launch", "monitor"}):
+        checks["stage_b"] = "failed"
+    elif (
+        cov.sampled
+        or cov.time_limited
+        or cov.generated
+        or cov.not_analysed
+        or stats.get("sem:error")
+        or stats.get("sem:unsupported")
+    ):
+        checks["stage_b"] = "incomplete"
+    elif cov.full > 0 or launches == 0:
+        checks["stage_b"] = "passed"
+    else:
+        checks["stage_b"] = "not_run"
+
+    if not opts.symb:
+        checks["stage_c"] = "not_requested"
+    elif _has_strong({"symbolic"}):
+        checks["stage_c"] = "failed"
+    elif any("symbolic" in str(u).lower() for u in (*res.status.tool_failures, *res.status.untrusted)):
+        checks["stage_c"] = "incomplete"
+    else:
+        checks["stage_c"] = "passed"
+
+    stage_d_active = bool(opts.diffexec or (opts.sem and opts.diffexec_sample > 0 and opts.gpu))
+    if not stage_d_active:
+        checks["stage_d"] = "not_requested"
+    elif _has_strong({"diffexec"}):
+        checks["stage_d"] = "failed"
+    elif stats.get("diffexec:error") or stats.get("diffexec:skipped"):
+        checks["stage_d"] = "incomplete"
+    elif stats.get("diffexec:ok") or stats.get("diffexec:mismatch") or launches == 0:
+        checks["stage_d"] = "passed"
+    else:
+        checks["stage_d"] = "not_run"
+
+    if not opts.hazard:
+        checks["inter_dispatch"] = "not_requested"
+    elif any(
+        f.tier in (CONFIRMED, DEFINITE) and str((f.details or {}).get("source") or "").startswith("hazard")
+        for f in findings
+    ):
+        checks["inter_dispatch"] = "failed"
+    elif not cov.inter_dispatch:
+        checks["inter_dispatch"] = "passed" if launches == 0 else "not_run"
+    elif any(w in cov.inter_dispatch.lower() for w in ("not run", "skipped", "incomplete")):
+        checks["inter_dispatch"] = "incomplete"
+    else:
+        checks["inter_dispatch"] = "passed"
+
+    return checks
+
+
+def _finish(findings, status: RunStatus, fail_on=FAIL_ON, program_failed=False,
+            *, checks: dict[str, str] | None = None, strict_complete: bool = False) -> int:
     """Print the status notes on stderr, last, and return the exit code. An untrustworthy run
     ends with a line that says so: the lines above it can look like a pass."""
     sys.stdout.flush()      # after everything printed so far, also when stdout is a pipe
     for note in status.notes():
         print(f"airlean: {note}", file=sys.stderr)
-    code = exit_code(findings, status, fail_on)
+    code = exit_code(findings, status, fail_on, checks=checks, strict_complete=strict_complete)
     if code == UNTRUSTED:
         print("airlean: exit 3, this result cannot be trusted: " +
               ("your program failed (see above); fix it and run again" if program_failed else
@@ -251,6 +355,11 @@ def read_baselines(a, command=None) -> None:
     if a.new_since:
         a.baseline = output.baseline(a.new_since, _tidy_all(command))
         print(f"--new-since: baseline {shown_path(a.baseline[0])}")
+    a._assumptions_baseline = None
+    if getattr(a, "compare_assumptions", None):
+        from airlean.report.assumptions_diff import load_assumption_baseline
+        a._assumptions_baseline = load_assumption_baseline(a.compare_assumptions)
+        print(f"--compare-assumptions: baseline {shown_path(a.compare_assumptions)}")
 
 
 def pipeline_options(a):
@@ -328,18 +437,58 @@ def _analyze_and_print(ds, a, title, path=None, untrusted=(), save=None, rerecor
     if a.require_coverage is not None and below_claim(c.full, c.launches, a.require_coverage):
         res.status.untrusted.append(f"{c.full} of {c.launches} launches fully analysed, below "
                                     f"--require-coverage {a.require_coverage:g}")
+    strict_complete = bool(getattr(a, "strict_complete", False))
+    checks = _analysis_checks(res, opts)
+    res._strict_checks = checks
+    if strict_complete:
+        bad_stages = incomplete_stages(checks)
+        if bad_stages:
+            res.status.untrusted.append(f"--strict-complete: incomplete stage(s): {', '.join(bad_stages)}")
     print("\n".join(coverage_lines(c)))
     if not res.bugs() and (c.launches or not res.status.untrusted):
         print(summary_line(res, a.all or SUSPECT in a.fail_on))
     if getattr(a, "witness", None):
         write_certificates(Path(a.witness), res.certificates)
-    env = environment(ds, path) if a.report or a.json or a.format or save else None
+    compare_assump = getattr(a, "compare_assumptions", None)
+    env = environment(ds, path) if a.report or a.json or a.format or save or compare_assump else None
+    if compare_assump:
+        from airlean.report.assumptions_diff import (
+            compare_assumption_footprints,
+            extract_assumption_footprint,
+            format_assumption_diff,
+            load_assumption_baseline,
+        )
+        baseline_fp = getattr(a, "_assumptions_baseline", None)
+        if baseline_fp is None:
+            baseline_fp = load_assumption_baseline(compare_assump)
+        probe_doc = findings_document(
+            res, env,
+            exit_code(res.findings, res.status, a.fail_on, checks=checks, strict_complete=strict_complete),
+            getattr(a, "run_info", None),
+        )
+        cur_fp = extract_assumption_footprint(probe_doc)
+        adiff = compare_assumption_footprints(cur_fp, baseline_fp)
+        print(format_assumption_diff(adiff))
+        if adiff["regressed"]:
+            actual_path = Path(f"{compare_assump}.actual")
+            actual_path.parent.mkdir(parents=True, exist_ok=True)
+            actual_path.write_text(
+                json.dumps({"assumptions": cur_fp}, indent=2, sort_keys=True) + "\n",
+                encoding="utf-8",
+            )
+            print(f"airlean: assumption footprint regressed; wrote {actual_path}", file=sys.stderr)
+            res.status.untrusted.append(
+                f"--compare-assumptions: assumption footprint regressed vs {shown_path(compare_assump)}"
+            )
     if a.report:
         write_report(Path(a.report), res, title, env)
         print(f"report: {a.report}")
     if a.json or a.format or save:
-        doc = findings_document(res, env, exit_code(res.findings, res.status, a.fail_on),
-                                getattr(a, "run_info", None))
+        doc = findings_document(
+            res, env,
+            exit_code(res.findings, res.status, a.fail_on, checks=checks, strict_complete=strict_complete),
+            getattr(a, "run_info", None),
+        )
         if getattr(a, "_shard_meta", None):
             doc["shard"] = dict(a._shard_meta)
         text = json.dumps(doc, indent=1) + "\n"
@@ -635,7 +784,9 @@ def cmd_analyze(a) -> int:
             perf_channel(rec, gpu=not a.no_gpu and (not a.untrusted or a.allow_gpu))
         if getattr(a, "diagnostics", False):
             diagnostics_channel(rec)
-    return _finish(res.findings, res.status, a.fail_on)
+    return _finish(res.findings, res.status, a.fail_on,
+                   checks=getattr(res, "_strict_checks", None),
+                   strict_complete=bool(getattr(a, "strict_complete", False)))
 
 
 def cmd_merge(a) -> int:
@@ -877,7 +1028,9 @@ def cmd_check(a) -> int:
         for p in recording_files(out):
             p.unlink(missing_ok=True)
         print("recording deleted (--keep keeps it)")
-    return _finish(res.findings, res.status, a.fail_on, program_failed=bool(untrusted))
+    return _finish(res.findings, res.status, a.fail_on, program_failed=bool(untrusted),
+                   checks=getattr(res, "_strict_checks", None),
+                   strict_complete=bool(getattr(a, "strict_complete", False)))
 
 
 DEMO_TEXT = """
@@ -1185,7 +1338,9 @@ def cmd_kernel(a) -> int:
             d, fp, _ = _build_and_opts()
             with contextlib.redirect_stdout(io.StringIO()):
                 res = _analyze_and_print([d], a, f"airlean kernel {fp}")
-            rc = _finish(res.findings, res.status, a.fail_on)
+            rc = _finish(res.findings, res.status, a.fail_on,
+                         checks=getattr(res, "_strict_checks", None),
+                         strict_complete=bool(getattr(a, "strict_complete", False)))
             return res.findings, rc
 
         def _get_watch_paths():
@@ -1209,7 +1364,9 @@ def cmd_kernel(a) -> int:
 
     d, file_path, _ = _build_and_opts()
     res = _analyze_and_print([d], a, f"airlean kernel {file_path}")
-    return _finish(res.findings, res.status, a.fail_on)
+    return _finish(res.findings, res.status, a.fail_on,
+                   checks=getattr(res, "_strict_checks", None),
+                   strict_complete=bool(getattr(a, "strict_complete", False)))
 
 
 def cmd_export(a) -> int:

@@ -213,7 +213,7 @@ def airEnv (L : Layout) (ftz : Bool) (allocs : Std.HashMap Nat (Nat × ByteArray
   fixed a := ((allocs.get? a).map (!·.2.2.isEmpty)).getD false
   layout := L
 
-def AIR_KINDS : List String := ["oob-read", "oob-write", "div-by-zero", "int-overflow"]
+def AIR_KINDS : List String := ["oob-read", "oob-write", "div-by-zero", "int-overflow", "dead-object"]
 
 /-- The formula of the claim that thread (tg, lid) reaches `kind` at `line`, from the AIR
 (`air_claim` of tests/symb_ref/lean.py and `symbcheck --air`'s `Air.build`); none when Lean's evaluator cannot build it. -/
@@ -227,6 +227,12 @@ def airFormula (inp : Input) (kind : String) (line : Nat) (tg lid : Array Nat) :
     | "oob-write" => pure .write
     | "div-by-zero" => pure .div
     | "int-overflow" => pure .ovf
+    | "dead-object" =>
+      let isWrite := inp.mod.functions.any fun fn =>
+        fn.blocks.any fun blk =>
+          blk.instrs.any fun ins =>
+            ins.line == line && (ins.op matches .store .. | .atomicrmw .. | .cmpxchg ..)
+      pure (if isWrite then .write else .read)
     | _ => return none
   let L := inp.L
   let mut allocs : Std.HashMap Nat (Nat × ByteArray × Array (Nat × Nat)) := {}
@@ -311,13 +317,16 @@ def checkAir (inp : Input) (kind : String) (line : Nat) (tg lid : Array Nat) (hy
 /-- Mirrors `tests/symb_ref/check.py` `_lean_check`: (may the finding be DEFINITE, symbcheck's answer, path); `inp`: the
 launch of the witness (in size mode the concrete one, `concretize`). -/
 def leanCheck (inp : Input) (cand : Cand) (tg lid : Array Nat) (symVals : Array (String × Nat))
-    (loopVals : Array (Nat × Nat) := #[]) :
+    (loopVals : Array (Nat × Nat) := #[]) (finderKind : Option String := none) :
     EM (Bool × String × String) := do
   let (hyps, claim) ← faultQuery cand.formula tg lid symVals loopVals
   -- the allocation ids of the engine's `concOk`
   if inp.mem.allocs.size == (← read).inp.mem.allocs.size then
     let airLine := if cand.kind == "int-overflow" then cand.useLine else cand.line
-    if let some (ok, text) ← checkAir inp cand.kind airLine tg lid hyps claim then
+    let airKind := if cand.kind == "dead-object" then
+        finderKind.getD (if cand.msg.startsWith "write" then "oob-write" else "oob-read")
+      else cand.kind
+    if let some (ok, text) ← checkAir inp airKind airLine tg lid hyps claim then
       return (ok, text, "air")
   let (ok, text) ← checkFault hyps claim
   if ok then
@@ -478,6 +487,12 @@ def findingsOf (j : Json) : Array Json := (j.getObjValAs? (Array Json) "findings
 def symJson (vals : Array (String × Nat)) : Json :=
   Json.mkObj (vals.toList.map fun (n, v) => (n, (v : Json)))
 
+def matchesFinder (kind : String) (line : Nat) (f : Json) : Bool :=
+  (f.getObjValAs? Nat "line").toOption == some line &&
+  ((f.getObjValAs? String "kind").toOption == some kind ||
+    (kind == "dead-object" &&
+      ((f.getObjValD "fact").getObjValAs? String "rule").toOption == some "dead-object"))
+
 def confirm (attempts : Nat) (confRef : IO.Ref Confirmer) (reload : Option Reload := none) :
     EM (Array Json) := do
   let e ← get
@@ -548,8 +563,7 @@ def confirm (attempts : Nat) (confRef : IO.Ref Confirmer) (reload : Option Reloa
         let fs := findingsOf j
         let hit := fs.filter fun f =>
           (f.getObjValAs? String "tier").toOption == some "definite" &&
-          (f.getObjValAs? String "kind").toOption == some kind &&
-          (f.getObjValAs? Nat "line").toOption == some line
+          matchesFinder kind line f
         if !hit.isEmpty && spec.isSome && cand.dd then
           -- the replay buffers are synthesized: a witness that depends on buffer contents proves
           -- nothing about data the host would really pass
@@ -563,13 +577,14 @@ def confirm (attempts : Nat) (confRef : IO.Ref Confirmer) (reload : Option Reloa
               | _ => inp
             | none => inp
           let loopVals := (← get).loopVars.map fun v => (v, m.getD v 0)
-          let (ok, text, path) ← leanCheck inpC cand tg lid sv loopVals
+          let finderKind := (f.getObjValAs? String "kind").toOption
+          let (ok, text, path) ← leanCheck inpC cand tg lid sv loopVals finderKind
           let lane : Option (Array Nat) := (f.getObjValAs? (Array (Array Nat)) "thread").toOption.bind (·[1]?)
           let mut res := (ok, text, path, lid)
           if !ok then
             if let some ln := lane then
               if ln != lid then
-                let (ok2, text2, path2) ← leanCheck inpC cand tg ln sv loopVals
+                let (ok2, text2, path2) ← leanCheck inpC cand tg ln sv loopVals finderKind
                 if ok2 then res := (ok2, text2, path2, ln)
           let (ok, text, path, wl) := res
           if ok then
@@ -577,16 +592,15 @@ def confirm (attempts : Nat) (confRef : IO.Ref Confirmer) (reload : Option Reloa
             break
           reasons := reasons.push s!"tg {tupStr tg}: reproduced, but {text}"
           continue
-        let weak := fs.any fun f =>
-          (f.getObjValAs? String "kind").toOption == some kind &&
-          (f.getObjValAs? Nat "line").toOption == some line
+        let weak := fs.any fun f => matchesFinder kind line f
         if weak then reasons := reasons.push s!"tg {tupStr tg}: concrete run reports it only as SUSPECT"
         else if cand.dd then reasons := reasons.push s!"tg {tupStr tg}: witness depends on unknown data; not reproduced"
         else reasons := reasons.push s!"tg {tupStr tg}: concrete run did not reproduce it"
     match done with
     | some (cand, tg, lid, f, text, path, sv, dc) =>
+      let sealKind := (f.getObjValAs? String "kind").toOption.getD kind
       AIRLean.Verdict.Seal.appendRecord
-        { decider := "leaneval", source := "symb", kind, tier := "definite",
+        { decider := "leaneval", source := "symb", kind := sealKind, tier := "definite",
           kernel := inp.kernel, line := some line }
       let mut fields : List (String × Json) := [("tier", "definite"), ("finding", f), ("msg", cand.msg),
         ("witness_tg", natArr tg), ("witness_lid", natArr lid),

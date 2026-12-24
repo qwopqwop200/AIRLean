@@ -124,8 +124,13 @@ def setBytes (m : Mem) (k : Nat) (f : ByteArray → ByteArray) (g : ByteArray �
     pure { allocs := allocs.set! k ⟨kind, sp, d, s, live.getD lv, name, h⟩ }
   else unsup "memory update of another size"
 
+/-- Do two `n`-byte ranges `(a1, [o1, o1 + n))` and `(a2, [o2, o2 + n))` overlap on the same
+non-null allocation? -/
+def rangesOverlap (a1 : Nat) (o1 : Int) (a2 : Nat) (o2 : Int) (n : Nat) : Bool :=
+  a1 != 0 && a1 == a2 && n > 0 && o1 < o2 + (n : Int) && o2 < o1 + (n : Int)
+
 /-- `llvm.memcpy` / `llvm.memmove` of `n` bytes (the source is read before anything is written,
-so overlapping ranges are fine). -/
+so overlapping ranges are fine for `llvm.memmove`). -/
 def memcpy (m : Mem) (dst src : Ptr) (n : Nat) : R Mem := do
   if n = 0 then return m
   let (ks, os) ← m.access src n false
@@ -135,10 +140,34 @@ def memcpy (m : Mem) (dst src : Ptr) (n : Nat) : R Mem := do
   let s := a.state.extract os (os + n)
   setBytes m kd (fun x => copyIn x od d 0 n) (fun x => copyIn x od s 0 n)
 
+/-- `llvm.memcpy` with overlap-UB checking (LLVM LangRef `llvm.memcpy`): overlapping source and
+destination ranges on the same non-null allocation fault with `.poisonUse "overlapping llvm.memcpy"`;
+disjoint copies and zero-length copies delegate to `memcpy`. -/
+def memcpyChecked (m : Mem) (dst src : Ptr) (n : Nat) : R Mem :=
+  if rangesOverlap dst.alloc dst.off src.alloc src.off n then
+    .error (.poisonUse "overlapping llvm.memcpy")
+  else memcpy m dst src n
+
+theorem memcpyChecked_overlap_err {m : Mem} {dst src : Ptr} {n : Nat}
+    (h : rangesOverlap dst.alloc dst.off src.alloc src.off n = true) :
+    memcpyChecked m dst src n = .error (.poisonUse "overlapping llvm.memcpy") := by
+  simp [memcpyChecked, h]
+
+theorem memcpyChecked_disjoint {m : Mem} {dst src : Ptr} {n : Nat}
+    (h : rangesOverlap dst.alloc dst.off src.alloc src.off n = false) :
+    memcpyChecked m dst src n = memcpy m dst src n := by
+  simp [memcpyChecked, h]
+
 def memset (m : Mem) (dst : Ptr) (v : UInt8) (n : Nat) : R Mem := do
   if n = 0 then return m
   let (kd, od) ← m.access dst n true
   setBytes m kd (fun x => fill x od v n) (fun x => fill x od stInit n)
+
+/-- `llvm.memset` with a poison fill byte: writes `n` poison bytes (`stPoison`). -/
+def memsetPoison (m : Mem) (dst : Ptr) (n : Nat) : R Mem := do
+  if n = 0 then return m
+  let (kd, od) ← m.access dst n true
+  setBytes m kd (fun x => fill x od 0 n) (fun x => fill x od stPoison n)
 
 /-- `llvm.lifetime.start` (the bytes become uninitialised, the allocation live) and `.end` (dead)
 of an `alloca` (`Machine.lifetime`); other allocations are left alone. -/
@@ -671,10 +700,24 @@ def call (L : Layout) (ftz : Bool) (ctx : ThreadCtx) (name : String) (rty : Ty)
   | "llvm" :: "lifetime" :: dir :: _ =>
     return (none, ← lifetime m (dir == "start") (← natArg 0) (← ptrArg 1))
   | "llvm" :: b :: rest =>
-    if b == "memcpy" || b == "memmove" then
-      return (none, ← memcpy m (← ptrArg 0) (← ptrArg 1) (← natArg 2).toNat)
-    if b == "memset" then
-      return (none, ← memset m (← ptrArg 0) (← natArg 1).toUInt8 (← natArg 2).toNat)
+    if b == "memcpy" || b == "memmove" || b == "memset" then
+      let n ← match (args[2]? : Option Val) with
+        | some (.int _ x) => pure x.toNat
+        | some (.poison _) => .error (.poisonUse "memory intrinsic length")
+        | _ => unsup s!"{name}: integer operand"
+      if n = 0 then return (none, m)
+      if (args[0]? : Option Val) matches some (.poison _) then
+        return ← .error (.poisonUse "memory intrinsic pointer")
+      if b == "memset" then
+        match (args[1]? : Option Val) with
+        | some (.int _ x) => return (none, ← memset m (← ptrArg 0) x.toUInt8 n)
+        | some (.poison _) => return (none, ← memsetPoison m (← ptrArg 0) n)
+        | _ => return ← unsup s!"{name}: integer operand"
+      if (args[1]? : Option Val) matches some (.poison _) then
+        return ← .error (.poisonUse "memory intrinsic pointer")
+      if b == "memcpy" then
+        return (none, ← memcpyChecked m (← ptrArg 0) (← ptrArg 1) n)
+      return (none, ← memcpy m (← ptrArg 0) (← ptrArg 1) n)
     if b == "assume" || b == "dbg" then return (none, m)
     if b == "powi" then
       return ← ret (← llvmPowi L ftz name rty args)

@@ -56,7 +56,7 @@ def constOf (v : Value) : EM SV := do
     if (c.inp.mod.function? n).isSome then return .pu s!"function pointer @{n}"
   | _ => pure ()
   match Eval.constVal c.inp.ops c.inp.mod c.inp.gv 64 v with
-  | .ok x => return fromVal c.inp.L c.nAllocs x
+  | .ok x => fromValM c.inp.L c.nAllocs x
   | .error _ => abort s!"constant {repr v |>.pretty 60}"
 
 def evIn (fr : Frame) (v : Value) : EM (SV × Poi) := do
@@ -100,11 +100,20 @@ def goto (label : String) : EM Unit := do
       modFrame fun f => { f with iters := f.iters.filter fun k _ => k.1 != b }
   let k := fi.nphi[b]!
   if k > 0 then
+    let L ← ctxL
+    let isFloatLike (t : Ty) : Bool := match L.resolve t with
+      | .float _ => true
+      | .vec _ e => match L.resolve e with | .float _ => true | _ => false
+      | _ => false
     let mut vals := #[]
     for phi in blk.instrs.extract 0 k do
       let .phi inc := phi.op | continue
       match inc.find? (·.2 == src) with
-      | some (v, _) => vals := vals.push (phi.res.getD "", ← evIn fr v)
+      | some (v, _) =>
+        let evv ← match v with
+          | .undef t => if isFloatLike t then pure (← fresh t true "undef", #[]) else evIn fr v
+          | _ => evIn fr v
+        vals := vals.push (phi.res.getD "", evv)
       | none => abort s!"phi at line {phi.line} has no incoming value for %{src}"
     modFrame fun f => { f with regs := vals.foldl (fun r (n, v) => r.insert n v) f.regs }
   modFrame fun f => { f with blk := b, ip := k }
@@ -144,7 +153,7 @@ def sel1 (c : SV) (x y : SV) (t : Ty) : EM (Option SV) := sel1Aux 1024 c x y t
 /-! ## Path merging (`ops.try_merge`) -/
 
 def PURE_CALL_PREFIXES : List String :=
-  ["llvm.memset", "llvm.memcpy", "llvm.memmove", "llvm.assume", "air.atomic", "airlean.",
+  ["llvm.memset", "llvm.memcpy", "llvm.memmove", "llvm.lifetime", "llvm.assume", "air.atomic", "airlean.",
    "air.wg.barrier", "air.simdgroup_matrix", "air.store", "air.load"]
 
 def isPureOp : IR.Op → Bool
@@ -159,6 +168,7 @@ def guardOf (pc : Array Tm) (baseLen : Nat) : EM Tm := do
 def mergeMem (mems : Array AMem) (guards : Array Tm) (guardDds : Array Bool) : EM AMem := do
   let m0 := mems[0]!
   if mems.size == 1 then return m0
+  if !mems.all (·.live == m0.live) then throw .noMerge
   let L ← ctxL
   let mut out := { m0 with cells := {} }
   let mut offs : Array Int := #[]
@@ -175,11 +185,12 @@ def mergeMem (mems : Array AMem) (guards : Array Tm) (guardDds : Array Bool) : E
     if same then
       if let some c := c0 then out := { out with cells := out.cells.insert o c }
       continue
-    let some c0 := c0 | continue
+    let anyPoi := cs.any fun | some c => !c.p.isEmpty | none => false
+    let some c0 := c0 | do if anyPoi then throw .noMerge else continue
     if cs.any (fun c => match c with
         | none => true
         | some c => c.n != c0.n || leafKind (L.resolve c.lt) != leafKind (L.resolve c0.lt)) then
-      continue
+      if anyPoi then throw .noMerge else continue
     let cl := cs.back!.get!
     let mut val? : Option SV := some cl.v
     let mut poi := cl.p
@@ -196,6 +207,8 @@ def mergeMem (mems : Array AMem) (guards : Array Tm) (guardDds : Array Bool) : E
       poi ← pmerge (← pguard c.p g) (← pguard poi (← tm (notT g)))
     if let some v := val? then
       out := { out with cells := out.cells.insert o { n := c0.n, lt := c0.lt, v, p := poi, stamp := ← newStamp } }
+    else if anyPoi then
+      throw .noMerge
   if !mems.all (·.fills == m0.fills) then out := { out with fills := #[] }
   return out
 
@@ -969,7 +982,12 @@ private def stepAux (fuel : Nat) (ins : Instr) : EM Bool := do
         | none => pure none
       let st ← getSt
       let fr := st.frames.back!
-      modSt fun s => { s with frames := s.frames.pop }
+      modSt fun s =>
+        let mem := fr.allocs.foldl (fun m uid =>
+          match m.get? uid with
+          | some am => m.insert uid { am with live := false, cells := {}, fills := #[] }
+          | none => m) s.mem
+        { s with frames := s.frames.pop, mem }
       if (← getSt).frames.isEmpty then
         stat "paths-completed"
         return true
@@ -1102,6 +1120,7 @@ private def stepAux (fuel : Nat) (ins : Instr) : EM Bool := do
       let fname := (← read).fis[st.frames.back!.fi]!.fn.name
       modSt fun s => { s with nextUid := s.nextUid + 1,
                               mem := s.mem.insert uid { size := sz, name := s!"alloca %{res} ({tyStr aty}) in {fname}" } }
+      modFrame fun fr => { fr with allocs := fr.allocs.push uid }
       setReg res (.p uid (.i 0), #[])
       return false
     | .atomicrmw _ ptr v _ =>
@@ -1144,7 +1163,9 @@ private def stepAux (fuel : Nat) (ins : Instr) : EM Bool := do
       setReg res (v, p)
       return false
     | .insertelement vv evv iv =>
-      let (vec, pv) ← ev vv
+      let (vec, pv) ← match vv with
+        | .undef t => pure (← fresh t true "undef", #[])
+        | _ => ev vv
       let (e, pe) ← ev evv
       let (i, pi) ← ev iv
       let p ← pmerge pv (← pmerge pe pi)
@@ -1166,7 +1187,9 @@ private def stepAux (fuel : Nat) (ins : Instr) : EM Bool := do
       return false
     | .shufflevector av bv mask =>
       let (a, pa) ← ev av
-      let (b, pb) ← ev bv
+      let aLen := match a with | .t es => es.size | _ => 0
+      let needB := mask.any fun | some k => k ≥ aLen | none => false
+      let (b, pb) ← if needB then ev bv else pure (.t #[], #[])
       let allv := (match a with | .t es => es | _ => #[]) ++ (match b with | .t es => es | _ => #[])
       let et := elemTy L ins.ty
       let out := mask.toArray.map fun m => match m with
@@ -1182,7 +1205,9 @@ private def stepAux (fuel : Nat) (ins : Instr) : EM Bool := do
       setReg res (x, pa)
       return false
     | .insertvalue av evv idx =>
-      let (a, pa) ← ev av
+      let (a, pa) ← match av with
+        | .undef t => pure (← fresh t true "undef", #[])
+        | _ => ev av
       let (e, pe) ← ev evv
       setReg res (insPath a idx e, ← if pa.isEmpty && pe.isEmpty then pure #[] else pmerge pa pe)
       return false

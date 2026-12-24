@@ -31,17 +31,28 @@ def AssumptionCategory.toString : AssumptionCategory → String
 
 instance : ToString AssumptionCategory := ⟨AssumptionCategory.toString⟩
 
-/-- Tri-state runtime status of an assumption on a finding (`true`, `false`, or `null` in JSON). -/
+/-- Quad-state runtime status of an assumption on a finding (`true`, `false`, `null`, or
+`"violated"` in JSON). `.violated` marks an assumption observed to be broken at runtime and blocks
+`CONFIRMED`/`DEFINITE` verdicts. -/
 inductive TriggerState where
   | triggered
   | notTriggered
   | unknown
+  | violated
   deriving Repr, DecidableEq, BEq
 
 def TriggerState.toJson : TriggerState → Json
   | .triggered => .bool true
   | .notTriggered => .bool false
   | .unknown => .null
+  | .violated => .str "violated"
+
+/-- Alias for `TriggerState` used in trust-record refinement. -/
+abbrev AssumptionState := TriggerState
+
+/-- Semantic alias for `TriggerState.notTriggered` when runtime facts prove an assumption
+does not apply to the kernel/launch. -/
+abbrev TriggerState.notApplicable : TriggerState := .notTriggered
 
 /-- Canonical specification entry for one assumption ID. -/
 structure AssumptionSpec where
@@ -121,7 +132,19 @@ def registry : List AssumptionSpec := [
     summary := "A race-free, atomic-free Metal compute kernel produces identical output bytes across repeated runs with identical exact inputs." },
   { id := "A-GPU-OBSERVATION",
     category := .runtime,
-    summary := "Recorded GPU execution outputs and driver status codes faithfully reflect hardware execution of the replayed launch." }
+    summary := "Recorded GPU execution outputs and driver status codes faithfully reflect hardware execution of the replayed launch." },
+  { id := "A-HOST-CONTRACT",
+    category := .api,
+    summary := "Stage C symbolic-sizes verdicts rest on the caller-supplied host launch-contract precondition (bound by pre_sha256)." },
+  { id := "A-IDEAL-REAL",
+    category := .numeric,
+    summary := "Opt-in exact-real algebraic equivalence tier (Prove.IdealReal) models floating-point arithmetic over exact reals and is never bit-exact." },
+  { id := "A-PROVE-DISJOINT-BUFS",
+    category := .memoryModel,
+    summary := "Prove-mode equivalence assumes distinct unaliased [[buffer(n)]] device buffer slots do not overlap in GPU memory." },
+  { id := "A-OPAQUE-POINTWISE",
+    category := .numeric,
+    summary := "Prove-mode opaque floating-point and math-intrinsic congruence assumes deterministic pointwise functions of operands (ignoring NaN payload differences and external rounding state)." }
 ]
 
 /-- All canonical assumption IDs in `registry`. -/
@@ -139,6 +162,8 @@ def registryJson : Json :=
   .arr (registry.map AssumptionSpec.toJson).toArray
 
 theorem registry_nonempty : registry ≠ [] := by decide
+
+theorem registry_count : registry.length = 25 := by decide
 
 theorem registry_ids_nodup : validIds.Nodup := by decide
 

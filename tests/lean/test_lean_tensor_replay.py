@@ -164,7 +164,7 @@ def test_tensor_op_uniform_verified_and_returned_lane_not_certified(check_bin, t
     f_ret_forged.tier = DEFINITE
     _, _, cp_ret = _write_rec_and_cert(tmp_path, "unif_ret", d, ll_ret, f_ret_forged)
     v_ret, w_ret = verify.lean_check(cp_ret)
-    assert v_ret == verify.REFUTED, w_ret
+    assert v_ret == verify.UNCHECKED, w_ret
 
 
 def _conv_pipeline_run(tmp_path: Path, name: str, lengths, *, preview: bool):

@@ -12,6 +12,7 @@ Python only proposes specifications; Lean (`proveCheck` + verified LRAT) is alwa
 
 from __future__ import annotations
 
+import ast
 import builtins
 import inspect
 import json
@@ -22,7 +23,7 @@ import subprocess
 import sys
 import textwrap
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 import numpy as np
@@ -36,6 +37,7 @@ __all__ = [
     "SymExpr",
     "capture_reference",
     "cross_check_reference",
+    "extract_wrapper_requires",
 ]
 
 # Spec.lean scalar types: name -> (kind, bit_width, signed_or_none)
@@ -112,19 +114,36 @@ def _normalize_dims(dims: int | Sequence[int], label: str) -> tuple[int, ...]:
     return out
 
 
-def _normalize_inputs(
-    inputs: dict[str, tuple[int, str, int | Sequence[int]]],
-) -> dict[str, tuple[int, str, tuple[int, ...], int]]:
+def _normalize_inputs_with_inout(
+    inputs: dict[str, Any],
+    inout: bool | Sequence[str] | set[str] | None = None,
+) -> tuple[dict[str, tuple[int, str, tuple[int, ...], int]], set[str]]:
     if not isinstance(inputs, dict) or not inputs:
-        raise UsageError("inputs must be a non-empty dict mapping name -> (slot, dtype, count_or_shape)")
+        raise UsageError("inputs must be a non-empty dict mapping name -> (slot, dtype, count_or_shape[, inout])")
     out: dict[str, tuple[int, str, tuple[int, ...], int]] = {}
+    inout_names: set[str] = set()
     seen_slots: set[int] = set()
     for name, spec in inputs.items():
         if not isinstance(name, str) or not name.isidentifier():
             raise UsageError(f"invalid input buffer name {name!r}")
-        if not isinstance(spec, (tuple, list)) or len(spec) != 3:
-            raise UsageError(f"input {name!r}: expected (slot, dtype, count_or_shape), got {spec!r}")
-        slot_raw, ty, count_or_shape = spec
+        is_inout = False
+        if isinstance(spec, dict):
+            if "slot" not in spec or "dtype" not in spec:
+                raise UsageError(f"input {name!r}: dict spec requires 'slot' and 'dtype', got {spec!r}")
+            slot_raw = spec["slot"]
+            ty = spec["dtype"]
+            count_or_shape = spec.get("shape", spec.get("count"))
+            if count_or_shape is None:
+                raise UsageError(f"input {name!r}: dict spec requires 'shape' or 'count', got {spec!r}")
+            is_inout = bool(spec.get("inout", False))
+        elif isinstance(spec, (tuple, list)) and len(spec) in (3, 4):
+            slot_raw, ty, count_or_shape = spec[0], spec[1], spec[2]
+            if len(spec) == 4:
+                if not isinstance(spec[3], bool):
+                    raise UsageError(f"input {name!r}: 4th tuple entry (inout) must be a bool, got {spec[3]!r}")
+                is_inout = spec[3]
+        else:
+            raise UsageError(f"input {name!r}: expected (slot, dtype, count_or_shape[, inout]), got {spec!r}")
         if isinstance(slot_raw, bool) or not isinstance(slot_raw, int) or slot_raw < 0:
             raise UsageError(f"input {name!r}: slot must be a non-negative int, got {slot_raw!r}")
         if slot_raw in seen_slots:
@@ -145,6 +164,29 @@ def _normalize_inputs(
         else:
             raise UsageError(f"input {name!r}: invalid count/shape {count_or_shape!r}")
         out[name] = (slot_raw, ty, shape, count)
+        if is_inout:
+            inout_names.add(name)
+
+    if inout is True:
+        inout_names.update(out.keys())
+    elif inout is not None and inout is not False:
+        if isinstance(inout, str):
+            req_inout = [inout]
+        elif isinstance(inout, (Sequence, set, frozenset)):
+            req_inout = list(inout)
+        else:
+            raise UsageError(f"inout must be a bool or collection of input buffer names, got {inout!r}")
+        for nm in req_inout:
+            if not isinstance(nm, str) or nm not in out:
+                raise UsageError(f"inout buffer {nm!r} is not in inputs ({sorted(out)})")
+            inout_names.add(nm)
+    return out, inout_names
+
+
+def _normalize_inputs(
+    inputs: dict[str, Any],
+) -> dict[str, tuple[int, str, tuple[int, ...], int]]:
+    out, _ = _normalize_inputs_with_inout(inputs)
     return out
 
 
@@ -309,6 +351,8 @@ class SymExpr:
         if k == "index":
             buf_name, idx_expr = a
             return f"{buf_name}[{idx_expr.render()}]"
+        if k == "old":
+            return f"old({a[0].render()})"
         if k == "un":
             op, x = a
             return f"({op}{x.render()})"
@@ -328,6 +372,44 @@ class SymExpr:
             fn_name, var_name, lo, hi, body = a
             return f"{fn_name}({var_name}, {lo}, {hi}, {body.render(typed_const=True)})"
         raise ValueError(f"unknown SymExpr kind: {k}")
+
+
+def _wrap_old_for_bufs(expr: SymExpr, inout_bufs: set[str]) -> SymExpr:
+    """Wrap any read of a buffer in `inout_bufs` with `old(...)` (`Spec.lean` pre-state read)."""
+    if not inout_bufs:
+        return expr
+    k = expr.kind
+    a = expr.args
+    if k in ("const_int", "const_flt", "const_bool", "var", "old"):
+        return expr
+    if k == "index":
+        buf_name, idx_expr = a
+        new_idx = _wrap_old_for_bufs(idx_expr, inout_bufs)
+        rebuilt = SymExpr("index", expr.ty, (buf_name, new_idx))
+        if buf_name in inout_bufs:
+            return SymExpr("old", expr.ty, (rebuilt,))
+        return rebuilt
+    if k == "un":
+        op, x = a
+        return SymExpr("un", expr.ty, (op, _wrap_old_for_bufs(x, inout_bufs)))
+    if k == "bin":
+        op, lhs, rhs = a
+        return SymExpr("bin", expr.ty, (op, _wrap_old_for_bufs(lhs, inout_bufs), _wrap_old_for_bufs(rhs, inout_bufs)))
+    if k == "cond":
+        c, t, f = a
+        return SymExpr(
+            "cond",
+            expr.ty,
+            (_wrap_old_for_bufs(c, inout_bufs), _wrap_old_for_bufs(t, inout_bufs), _wrap_old_for_bufs(f, inout_bufs)),
+        )
+    if k == "call":
+        fn_name, call_args = a
+        new_args = tuple(_wrap_old_for_bufs(x, inout_bufs) if isinstance(x, SymExpr) else x for x in call_args)
+        return SymExpr("call", expr.ty, (fn_name, new_args))
+    if k == "reduce":
+        fn_name, var_name, lo, hi, body = a
+        return SymExpr("reduce", expr.ty, (fn_name, var_name, lo, hi, _wrap_old_for_bufs(body, inout_bufs)))
+    return expr
 
 
 def _idx_const(n: int) -> SymExpr:
@@ -487,12 +569,16 @@ class SymArray:
         shape: tuple[int, ...],
         dtype: str,
         elem_fn: Callable[[tuple[SymExpr, ...]], SymExpr],
+        *,
+        input_name: str | None = None,
     ) -> None:
         if dtype != "bool" and dtype not in SPEC_TYPES:
             raise ValueError(f"unsupported SymArray dtype: {dtype!r}")
         self.shape = tuple(int(d) for d in shape)
         self.dtype = dtype
         self._elem_fn = elem_fn
+        self._input_name: str | None = input_name
+        self._mutated: bool = False
 
     @property
     def ndim(self) -> int:
@@ -516,7 +602,7 @@ class SymArray:
         def _at(idx: tuple[SymExpr, ...]) -> SymExpr:
             return SymExpr("index", dtype, (name, _linear_index(shape, idx)))
 
-        return cls(shape, dtype, _at)
+        return cls(shape, dtype, _at, input_name=name)
 
     @classmethod
     def scalar(cls, val: Any, dtype: str) -> SymArray:
@@ -583,6 +669,8 @@ class SymArray:
             else:
                 raise TypeError(f"unsupported SymArray index: {item!r}")
 
+        src_fn = self._elem_fn
+
         def _at(out_idx: tuple[SymExpr, ...]) -> SymExpr:
             src_idx: list[SymExpr] = []
             for spec in src_map:
@@ -595,9 +683,155 @@ class SymArray:
                         src_idx.append(_idx_add(_idx_const(start), _idx_mul(iv, _idx_const(step))))
                     else:
                         src_idx.append(_idx_sub(_idx_const(start), _idx_mul(iv, _idx_const(-step))))
-            return self.elem(tuple(src_idx))
+            return src_fn(tuple(src_idx))
 
         return SymArray(tuple(new_shape), self.dtype, _at)
+
+    def __setitem__(self, key: Any, value: Any) -> None:
+        """Support in-place slice/element updates on `SymArray` (marking it as mutated/inout)."""
+        if not isinstance(key, tuple):
+            key = (key,)
+        if Ellipsis in key:
+            ell_pos = key.index(Ellipsis)
+            if key.count(Ellipsis) > 1:
+                raise IndexError("an index can only have a single ellipsis")
+            n_explicit = sum(1 for k in key if k is not None and k is not Ellipsis)
+            n_fill = max(0, self.ndim - n_explicit)
+            key = key[:ell_pos] + (slice(None),) * n_fill + key[ell_pos + 1 :]
+        if any(k is None for k in key):
+            raise IndexError("None/newaxis is not supported in in-place SymArray assignment")
+        if len(key) > self.ndim:
+            raise IndexError(f"too many indices for SymArray of shape {self.shape}")
+        padded: list[Any] = list(key)
+        while len(padded) < self.ndim:
+            padded.append(slice(None))
+
+        prev_fn = self._elem_fn
+        # Fast path: full-array slice assignment (e.g. `a[:] = expr`).
+        if all(isinstance(k, slice) and k == slice(None) for k in padded):
+            rhs = value if isinstance(value, SymArray) else SymArray.scalar(value, self.dtype)
+            _common_dtype(self, rhs)
+            bshape = _broadcast_shapes(self.shape, rhs.shape)
+            if bshape != self.shape:
+                raise ValueError(f"cannot broadcast assignment of shape {rhs.shape} into {self.shape}")
+            rhs_fn = rhs._elem_fn
+            rhs_shape = rhs.shape
+
+            def _full_at(idx: tuple[SymExpr, ...]) -> SymExpr:
+                return rhs_fn(_broadcast_index(rhs_shape, idx))
+
+            self._elem_fn = _full_at
+            self._mutated = True
+            return
+
+        # General path: element or sub-slice assignment using conditional selection.
+        target_shape: list[int] = []
+        axis_specs: list[tuple[str, ...]] = []
+        for ax, item in enumerate(padded):
+            dim = self.shape[ax]
+            if isinstance(item, (int, np.integer)) and not isinstance(item, bool):
+                ix = int(item)
+                if ix < 0:
+                    ix += dim
+                if not (0 <= ix < dim):
+                    raise IndexError(f"index {item} out of bounds for axis {ax} with size {dim}")
+                axis_specs.append(("const", str(ix)))
+            elif isinstance(item, slice):
+                start, stop, step = item.indices(dim)
+                if step <= 0:
+                    raise ValueError(f"in-place SymArray assignment requires positive slice step, got {item!r}")
+                length = len(range(start, stop, step))
+                if length == 0:
+                    raise ValueError(f"empty slice {item!r} on axis {ax} of size {dim}")
+                target_shape.append(length)
+                axis_specs.append(("slice", str(start), str(stop), str(step)))
+            else:
+                raise TypeError(f"unsupported SymArray __setitem__ index: {item!r}")
+
+        rhs = value if isinstance(value, SymArray) else SymArray.scalar(value, self.dtype)
+        _common_dtype(self, rhs)
+        t_shape = tuple(target_shape)
+        bshape = _broadcast_shapes(t_shape, rhs.shape)
+        if bshape != t_shape:
+            raise ValueError(f"cannot broadcast assignment of shape {rhs.shape} into target slice shape {t_shape}")
+        rhs_fn = rhs._elem_fn
+        rhs_shape = rhs.shape
+        dtype = self.dtype
+
+        def _partial_at(idx: tuple[SymExpr, ...]) -> SymExpr:
+            conds: list[SymExpr] = []
+            dst_coords: list[SymExpr] = []
+            for ax, spec in enumerate(axis_specs):
+                iv = idx[ax]
+                if spec[0] == "const":
+                    cval = int(spec[1])
+                    conds.append(SymExpr("bin", "bool", ("==", iv, _idx_const(cval))))
+                else:
+                    start, stop, step = int(spec[1]), int(spec[2]), int(spec[3])
+                    if start > 0:
+                        conds.append(SymExpr("bin", "bool", (">=", iv, _idx_const(start))))
+                    if stop < self.shape[ax]:
+                        conds.append(SymExpr("bin", "bool", ("<", iv, _idx_const(stop))))
+                    rel = _idx_sub(iv, _idx_const(start)) if start > 0 else iv
+                    if step > 1:
+                        conds.append(
+                            SymExpr("bin", "bool", ("==", SymExpr("bin", "u32", ("%", rel, _idx_const(step))), _idx_const(0)))
+                        )
+                        dst_coords.append(SymExpr("bin", "u32", ("/", rel, _idx_const(step))))
+                    else:
+                        dst_coords.append(rel)
+            rhs_val = rhs_fn(_broadcast_index(rhs_shape, tuple(dst_coords)))
+            if not conds:
+                return rhs_val
+            cond = conds[0]
+            for c in conds[1:]:
+                cond = SymExpr("bin", "bool", ("&&", cond, c))
+            return SymExpr("cond", dtype, (cond, rhs_val, prev_fn(idx)))
+
+        self._elem_fn = _partial_at
+        self._mutated = True
+
+    def _inplace_assign(self, res: SymArray) -> SymArray:
+        if res.shape != self.shape:
+            raise ValueError(f"in-place operation changed shape from {self.shape} to {res.shape}")
+        if res.dtype != self.dtype:
+            raise TypeError(f"in-place operation changed dtype from {self.dtype} to {res.dtype}")
+        self._elem_fn = res._elem_fn
+        self._mutated = True
+        return self
+
+    def __iadd__(self, other: Any) -> SymArray:
+        return self._inplace_assign(self + other)
+
+    def __isub__(self, other: Any) -> SymArray:
+        return self._inplace_assign(self - other)
+
+    def __imul__(self, other: Any) -> SymArray:
+        return self._inplace_assign(self * other)
+
+    def __itruediv__(self, other: Any) -> SymArray:
+        return self._inplace_assign(self / other)
+
+    def __ifloordiv__(self, other: Any) -> SymArray:
+        return self._inplace_assign(self // other)
+
+    def __imod__(self, other: Any) -> SymArray:
+        return self._inplace_assign(self % other)
+
+    def __iand__(self, other: Any) -> SymArray:
+        return self._inplace_assign(self & other)
+
+    def __ior__(self, other: Any) -> SymArray:
+        return self._inplace_assign(self | other)
+
+    def __ixor__(self, other: Any) -> SymArray:
+        return self._inplace_assign(self ^ other)
+
+    def __ilshift__(self, other: Any) -> SymArray:
+        return self._inplace_assign(self << other)
+
+    def __irshift__(self, other: Any) -> SymArray:
+        return self._inplace_assign(self >> other)
 
     def reshape(self, *shape: Any) -> SymArray:
         if len(shape) == 1 and isinstance(shape[0], (tuple, list)):
@@ -615,10 +849,11 @@ class SymArray:
         if any(d <= 0 for d in target) or math.prod(target) != self.size:
             raise ValueError(f"cannot reshape size {self.size} into {target}")
         src_shape = self.shape
+        src_fn = self._elem_fn
 
         def _at(out_idx: tuple[SymExpr, ...]) -> SymExpr:
             flat = _linear_index(target, out_idx)
-            return self.elem(_unravel_index(src_shape, flat))
+            return src_fn(_unravel_index(src_shape, flat))
 
         return SymArray(target, self.dtype, _at)
 
@@ -641,8 +876,10 @@ class SymArray:
         for out_ax, src_ax in enumerate(perm):
             inv[src_ax] = out_ax
 
+        src_fn = self._elem_fn
+
         def _at(out_idx: tuple[SymExpr, ...]) -> SymExpr:
-            return self.elem(tuple(out_idx[inv[s]] for s in range(self.ndim)))
+            return src_fn(tuple(out_idx[inv[s]] for s in range(self.ndim)))
 
         return SymArray(new_shape, self.dtype, _at)
 
@@ -660,7 +897,8 @@ class SymArray:
 
     def _unary(self, fn: Callable[[SymExpr], SymExpr], out_dtype: str | None = None) -> SymArray:
         dt = out_dtype or self.dtype
-        return SymArray(self.shape, dt, lambda idx: fn(self.elem(idx)))
+        src_fn = self._elem_fn
+        return SymArray(self.shape, dt, lambda idx: fn(src_fn(idx)))
 
     @staticmethod
     def _binary(
@@ -672,9 +910,11 @@ class SymArray:
         sa, sb = _coerce_pair(a, b)
         out_shape = _broadcast_shapes(sa.shape, sb.shape)
         dt = out_dtype or sa.dtype
+        fn_a, fn_b = sa._elem_fn, sb._elem_fn
+        shape_a, shape_b = sa.shape, sb.shape
 
         def _at(idx: tuple[SymExpr, ...]) -> SymExpr:
-            return fn(sa.elem(_broadcast_index(sa.shape, idx)), sb.elem(_broadcast_index(sb.shape, idx)))
+            return fn(fn_a(_broadcast_index(shape_a, idx)), fn_b(_broadcast_index(shape_b, idx)))
 
         return SymArray(out_shape, dt, _at)
 
@@ -875,6 +1115,8 @@ class SymArray:
             "bitwise_not": operator.invert,
             "logical_not": operator.invert,
             "sqrt": sym_sqrt,
+            "exp": sym_exp,
+            "exp2": sym_exp2,
             "floor": sym_floor,
             "ceil": sym_ceil,
             "trunc": sym_trunc,
@@ -950,10 +1192,13 @@ def sym_where(cond: Any, x: Any, y: Any) -> SymArray:
     sx, sy = _coerce_pair(x, y)
     out_shape = _broadcast_shapes(_broadcast_shapes(cond.shape, sx.shape), sy.shape)
 
+    fn_c, fn_x, fn_y = cond._elem_fn, sx._elem_fn, sy._elem_fn
+    sh_c, sh_x, sh_y = cond.shape, sx.shape, sy.shape
+
     def _at(idx: tuple[SymExpr, ...]) -> SymExpr:
-        ce = cond.elem(_broadcast_index(cond.shape, idx))
-        xe = sx.elem(_broadcast_index(sx.shape, idx))
-        ye = sy.elem(_broadcast_index(sy.shape, idx))
+        ce = fn_c(_broadcast_index(sh_c, idx))
+        xe = fn_x(_broadcast_index(sh_x, idx))
+        ye = fn_y(_broadcast_index(sh_y, idx))
         return SymExpr("cond", sx.dtype, (ce, xe, ye))
 
     return SymArray(out_shape, sx.dtype, _at)
@@ -1049,6 +1294,9 @@ def sym_fma(a: Any, b: Any, c: Any) -> SymArray:
         raise TypeError(f"fma requires float SymArrays, got {sa.dtype}")
     out_shape = _broadcast_shapes(_broadcast_shapes(sa.shape, sb.shape), sc.shape)
 
+    fn_a, fn_b, fn_c = sa._elem_fn, sb._elem_fn, sc._elem_fn
+    sh_a, sh_b, sh_c = sa.shape, sb.shape, sc.shape
+
     def _at(idx: tuple[SymExpr, ...]) -> SymExpr:
         return SymExpr(
             "call",
@@ -1056,9 +1304,9 @@ def sym_fma(a: Any, b: Any, c: Any) -> SymArray:
             (
                 "fma",
                 (
-                    sa.elem(_broadcast_index(sa.shape, idx)),
-                    sb.elem(_broadcast_index(sb.shape, idx)),
-                    sc.elem(_broadcast_index(sc.shape, idx)),
+                    fn_a(_broadcast_index(sh_a, idx)),
+                    fn_b(_broadcast_index(sh_b, idx)),
+                    fn_c(_broadcast_index(sh_c, idx)),
                 ),
             ),
         )
@@ -1074,6 +1322,32 @@ def _sym_flt_unary(op: str, x: SymArray) -> SymArray:
 
 def sym_sqrt(x: SymArray) -> SymArray:
     return _sym_flt_unary("sqrt", x)
+
+
+def sym_exp(x: SymArray) -> SymArray:
+    return _sym_flt_unary("exp", x)
+
+
+def sym_exp2(x: SymArray) -> SymArray:
+    return _sym_flt_unary("exp2", x)
+
+
+def sym_rsqrt(x: SymArray) -> SymArray:
+    if not isinstance(x, SymArray):
+        arr = np.asarray(x)
+        return arr.dtype.type(1.0) / np.sqrt(arr)
+    if not _is_flt_ty(x.dtype):
+        raise TypeError(f"rsqrt requires float SymArray, got {x.dtype}")
+    return 1.0 / sym_sqrt(x)
+
+
+def sym_sigmoid(x: SymArray) -> SymArray:
+    if not isinstance(x, SymArray):
+        arr = np.asarray(x)
+        return arr.dtype.type(1.0) / (arr.dtype.type(1.0) + np.exp(-arr))
+    if not _is_flt_ty(x.dtype):
+        raise TypeError(f"sigmoid requires float SymArray, got {x.dtype}")
+    return 1.0 / (1.0 + sym_exp(-x))
 
 
 def sym_floor(x: SymArray) -> SymArray:
@@ -1142,6 +1416,8 @@ def _reduce_op(
     else:
         out_shape = tuple(d for i, d in enumerate(x.shape) if i not in axes_set)
 
+    src_fn = x._elem_fn
+
     # Check Spec.lean native reduction vs float pairwise unroll
     def _build_nested(
         fixed_idx: tuple[SymExpr, ...],
@@ -1159,7 +1435,7 @@ def _reduce_op(
                 else:
                     full.append(fixed_idx[oi])
                     oi += 1
-            return x.elem(tuple(full))
+            return src_fn(tuple(full))
         ax = rem_axes[0]
         dim = x.shape[ax]
         if kind == "sum":
@@ -1222,22 +1498,28 @@ def sym_max(*args: Any, axis: int | tuple[int, ...] | None = None, keepdims: boo
 # ---------------------------------------------------------------------------
 
 
-def _lower_symarray_to_ensures(out_arr: SymArray, output_name: str) -> tuple[str, tuple[int, ...], list[str]]:
+def _lower_symarray_to_ensures(
+    out_arr: SymArray,
+    output_name: str,
+    *,
+    old_bufs: set[str] | None = None,
+) -> tuple[str, tuple[int, ...], list[str]]:
     """Lower a captured `SymArray` into `(output_ty, output_shape, ensure_exprs)`."""
     _reset_var_counter()
     if out_arr.dtype == "bool":
         out_arr = out_arr.astype("u8")
     out_ty = out_arr.dtype
     shape = out_arr.shape
+    wrap = old_bufs or set()
     if not shape:
-        rhs = out_arr.elem(())
+        rhs = _wrap_old_for_bufs(out_arr.elem(()), wrap)
         return out_ty, (), [f"{output_name}[0] == {rhs.render()}"]
     if len(shape) == 1:
         iv = SymExpr("var", "u32", ("i",))
-        rhs = out_arr.elem((iv,))
+        rhs = _wrap_old_for_bufs(out_arr.elem((iv,)), wrap)
         return out_ty, shape, [f"for i in 0..{shape[0]}: {output_name}[i] == {rhs.render()}"]
     vars_ = [SymExpr("var", "u32", (f"i{ax}",)) for ax in range(len(shape))]
-    rhs = out_arr.elem(tuple(vars_))
+    rhs = _wrap_old_for_bufs(out_arr.elem(tuple(vars_)), wrap)
     lhs_idx = _linear_index(shape, tuple(vars_))
     prefix = " ".join(f"for i{ax} in 0..{dim}:" for ax, dim in enumerate(shape))
     return out_ty, shape, [f"{prefix} {output_name}[{lhs_idx.render()}] == {rhs.render()}"]
@@ -1291,7 +1573,7 @@ def _spec_ty_of_torch_dtype(torch: Any, dt: Any) -> str:
 def _lower_torch_meta(
     mod: Any,
     norm_inputs: dict[str, tuple[int, str, tuple[int, ...], int]],
-) -> SymArray:
+) -> SymArray | tuple[SymArray, ...]:
     import torch
 
     meta_args = tuple(
@@ -1325,9 +1607,14 @@ def _lower_torch_meta(
         elif node.op == "output":
             res = _val(node.args[0])
             if isinstance(res, (tuple, list)):
-                if len(res) != 1:
-                    raise ValueError(f"expected single output tensor from torch.export, got {len(res)}")
-                res = res[0]
+                if not res:
+                    raise ValueError("torch.export returned empty output")
+                if len(res) == 1:
+                    res = res[0]
+                else:
+                    if not all(isinstance(r, SymArray) for r in res):
+                        raise ValueError("torch.export tuple output contains non-SymArray element")
+                    return tuple(res)
             if not isinstance(res, SymArray):
                 raise ValueError(f"torch.export output is not a SymArray: {type(res).__name__}")
             return res
@@ -1419,6 +1706,14 @@ def _eval_aten_op(torch: Any, target: str, args: tuple[Any, ...], kwargs: dict[s
         return sym_signbit(args[0])
     if base == "sqrt":
         return sym_sqrt(args[0])
+    if base == "rsqrt":
+        return sym_rsqrt(args[0])
+    if base == "exp":
+        return sym_exp(args[0])
+    if base == "exp2":
+        return sym_exp2(args[0])
+    if base == "sigmoid":
+        return sym_sigmoid(args[0])
     if base == "floor":
         return sym_floor(args[0])
     if base == "ceil":
@@ -1711,15 +2006,16 @@ def _eval_spec_node(
     node: Any,
     bufs: dict[str, tuple[str, list[int]]],
     vars_: dict[str, tuple[str, int]],
+    old_bufs: dict[str, tuple[str, list[int]]] | None = None,
 ) -> tuple[str, int]:
     """Evaluate a parsed `Spec.lean` expression to `(ty, raw_bit_pattern)`."""
     tag = node[0]
 
     def _pair(x: Any, y: Any) -> tuple[tuple[str, int], tuple[str, int]]:
         if _is_spec_lit(x) and not _is_spec_lit(y):
-            b = _eval_spec_node(y, bufs, vars_)
+            b = _eval_spec_node(y, bufs, vars_, old_bufs)
             return _as(b[0], x), b
-        a = _eval_spec_node(x, bufs, vars_)
+        a = _eval_spec_node(x, bufs, vars_, old_bufs)
         return a, _as(a[0], y)
 
     def _as(ty: str, x: Any) -> tuple[str, int]:
@@ -1727,7 +2023,7 @@ def _eval_spec_node(
             lit = _literal_as(ty, x)
             if lit is not None:
                 return lit
-        v = _eval_spec_node(x, bufs, vars_)
+        v = _eval_spec_node(x, bufs, vars_, old_bufs)
         if x[0] == "var" and x[1] in vars_ and _is_int_ty(ty):
             vt, vn = vars_[x[1]]
             if _is_int_ty(vt) and not _is_signed_int_ty(vt):
@@ -1740,7 +2036,7 @@ def _eval_spec_node(
         return v
 
     def _nat_of(x: Any) -> int:
-        ty, val = _eval_spec_node(x, bufs, vars_)
+        ty, val = _eval_spec_node(x, bufs, vars_, old_bufs)
         if not _is_int_ty(ty):
             raise ValueError("loop bound must be an integer")
         w = _ty_bits(ty)
@@ -1766,17 +2062,18 @@ def _eval_spec_node(
         if bname not in bufs:
             raise ValueError(f"unknown buffer {bname!r}")
         ty, data = bufs[bname]
-        ity, ival = _eval_spec_node(ix_node, bufs, vars_)
+        ity, ival = _eval_spec_node(ix_node, bufs, vars_, old_bufs)
         if not _is_int_ty(ity):
             raise ValueError("index must be an integer")
         return (ty, data[ival] if 0 <= ival < len(data) else 0)
     if tag == "old":
-        return _eval_spec_node(node[1], bufs, vars_)
+        src_bufs = old_bufs if old_bufs is not None else bufs
+        return _eval_spec_node(node[1], src_bufs, vars_, src_bufs)
     if tag == "un":
         op, x = node[1], node[2]
         if op == "-" and x[0] == "flit":
             return ("f32", _f32_to_bits(-float(x[1])))
-        vty, vval = _eval_spec_node(x, bufs, vars_)
+        vty, vval = _eval_spec_node(x, bufs, vars_, old_bufs)
         if op == "-":
             if _is_int_ty(vty):
                 w = _ty_bits(vty)
@@ -1790,7 +2087,7 @@ def _eval_spec_node(
             return ("bool", 0 if (vval & 1) else 1)
         raise ValueError(f"unsupported unary op {op!r} on {vty}")
     if tag == "cond":
-        cty, cval = _eval_spec_node(node[1], bufs, vars_)
+        cty, cval = _eval_spec_node(node[1], bufs, vars_, old_bufs)
         if cty != "bool":
             raise ValueError("ternary condition must be bool")
         a, b = _pair(node[2], node[3])
@@ -1882,7 +2179,7 @@ def _eval_spec_node(
             acc: tuple[str, int] | None = None
             for j in range(lo, hi):
                 jty = "u32" if j < (1 << 32) else "u64"
-                v = _eval_spec_node(body, bufs, {**vars_, kname: (jty, j)})
+                v = _eval_spec_node(body, bufs, {**vars_, kname: (jty, j)}, old_bufs)
                 if acc is None:
                     acc = v
                 else:
@@ -1916,7 +2213,7 @@ def _eval_spec_node(
                 return ("u32", 0)
             # Empty prod: infer body integer type
             jty = "u32" if lo < (1 << 32) else "u64"
-            v0 = _eval_spec_node(body, bufs, {**vars_, kname: (jty, lo)})
+            v0 = _eval_spec_node(body, bufs, {**vars_, kname: (jty, lo)}, old_bufs)
             if not _is_int_ty(v0[0]):
                 raise ValueError("prod of non-integers")
             return (v0[0], 1)
@@ -1928,21 +2225,40 @@ def _eval_spec_node(
             sb = _signed_val(bval, w) if signed else bval
             return (aty, aval if (sa < sb if fn == "min" else sa > sb) else bval)
         if fn == "select" and len(args) == 3:
-            return _eval_spec_node(("cond", args[0], args[1], args[2]), bufs, vars_)
+            return _eval_spec_node(("cond", args[0], args[1], args[2]), bufs, vars_, old_bufs)
         if fn == "fabs" and len(args) == 1:
-            aty, aval = _eval_spec_node(args[0], bufs, vars_)
+            aty, aval = _eval_spec_node(args[0], bufs, vars_, old_bufs)
             return (aty, aval & _flt_abs_mask(aty))
         if fn in ("fmin", "fmax", "fmin_nan", "fmax_nan") and len(args) == 2:
             (aty, aval), (_bty, bval) = _pair(args[0], args[1])
             return (aty, _flt_minmax("max" in fn, fn.endswith("_nan"), aty, aval, bval))
         if fn == "fma" and len(args) == 3:
-            a = _eval_spec_node(args[0], bufs, vars_)
+            a = _eval_spec_node(args[0], bufs, vars_, old_bufs)
             b = _as(a[0], args[1])
             c = _as(a[0], args[2])
             fa, fb, fc = _flt_val_of(a[0], a[1]), _flt_val_of(a[0], b[1]), _flt_val_of(a[0], c[1])
             return (a[0], _flt_bits_of(a[0], math.fma(fa, fb, fc) if hasattr(math, "fma") else (fa * fb + fc)))
+        if fn in ("exp", "exp2", "rsqrt", "sigmoid") and len(args) == 1:
+            aty, aval = _eval_spec_node(args[0], bufs, vars_, old_bufs)
+            if _flt_is_nan(aty, aval):
+                return (aty, _flt_qnan(aty))
+            fv = _flt_val_of(aty, aval)
+            with np.errstate(all="ignore"):
+                dt = np.float16 if aty == "f16" else np.float32
+                nx = dt(fv)
+                if fn == "exp":
+                    res = np.exp(nx)
+                elif fn == "exp2":
+                    res = np.exp2(nx)
+                elif fn == "rsqrt":
+                    res = dt(1.0) / np.sqrt(nx)
+                else:
+                    res = dt(1.0) / (dt(1.0) + np.exp(-nx))
+                if np.isnan(res):
+                    return (aty, _flt_qnan(aty))
+                return (aty, _flt_bits_of(aty, float(res)))
         if fn in ("floor", "ceil", "trunc", "round", "rint", "sqrt", "saturate") and len(args) == 1:
-            aty, aval = _eval_spec_node(args[0], bufs, vars_)
+            aty, aval = _eval_spec_node(args[0], bufs, vars_, old_bufs)
             if _flt_is_nan(aty, aval):
                 return (aty, 0 if fn == "saturate" else _flt_qnan(aty))
             fv = _flt_val_of(aty, aval)
@@ -1966,16 +2282,16 @@ def _eval_spec_node(
                 return (aty, _flt_signbit_mask(aty))
             return (aty, _flt_bits_of(aty, r))
         if fn == "bits" and len(args) == 1:
-            aty, aval = _eval_spec_node(args[0], bufs, vars_)
+            aty, aval = _eval_spec_node(args[0], bufs, vars_, old_bufs)
             return (f"u{_ty_bits(aty)}", aval)
         if fn == "signbit" and len(args) == 1:
-            aty, aval = _eval_spec_node(args[0], bufs, vars_)
+            aty, aval = _eval_spec_node(args[0], bufs, vars_, old_bufs)
             return ("bool", 1 if _flt_neg(aty, aval) else 0)
         if fn == "bitcast" and len(args) == 2 and args[0][0] == "var":
             to = args[0][1]
             if to not in SPEC_TYPES:
                 raise ValueError(f"bitcast: unknown target type {to}")
-            aty, aval = _eval_spec_node(args[1], bufs, vars_)
+            aty, aval = _eval_spec_node(args[1], bufs, vars_, old_bufs)
             if _ty_bits(aty) != _ty_bits(to):
                 raise ValueError(f"bitcast width mismatch: {aty} -> {to}")
             return (to, aval)
@@ -1984,7 +2300,7 @@ def _eval_spec_node(
                 lit = _literal_as(fn, args[0])
                 if lit is not None:
                     return lit
-            aty, aval = _eval_spec_node(args[0], bufs, vars_)
+            aty, aval = _eval_spec_node(args[0], bufs, vars_, old_bufs)
             if aty == fn:
                 return (fn, aval)
             if aty == "bool" and _is_int_ty(fn):
@@ -2012,18 +2328,20 @@ def _eval_spec_node(
 def _eval_spec_cond(
     cond_text: str,
     bufs: dict[str, tuple[str, list[int]]],
+    *,
+    old_bufs: dict[str, tuple[str, list[int]]] | None = None,
 ) -> bool:
     loops, body = _SpecParser(_tokenize_spec(cond_text)).parse_cond()
 
     def _run(rem: list[tuple[str, Any, Any]], vars_: dict[str, tuple[str, int]]) -> bool:
         if not rem:
-            ty, val = _eval_spec_node(body, bufs, vars_)
+            ty, val = _eval_spec_node(body, bufs, vars_, old_bufs)
             if ty != "bool":
                 raise ValueError(f"ensure condition is not boolean: {cond_text!r}")
             return bool(val & 1)
         vname, lo_e, hi_e = rem[0]
-        _, lo = _eval_spec_node(lo_e, bufs, vars_)
-        _, hi = _eval_spec_node(hi_e, bufs, vars_)
+        _, lo = _eval_spec_node(lo_e, bufs, vars_, old_bufs)
+        _, hi = _eval_spec_node(hi_e, bufs, vars_, old_bufs)
         for j in range(lo, hi):
             jty = "u32" if j < (1 << 32) else "u64"
             if not _run(rem[1:], {**vars_, vname: (jty, j)}):
@@ -2142,6 +2460,10 @@ def _make_sym_namespace() -> dict[str, Any]:
         "relu": sym_relu,
         "fma": sym_fma,
         "sqrt": sym_sqrt,
+        "rsqrt": sym_rsqrt,
+        "exp": sym_exp,
+        "exp2": sym_exp2,
+        "sigmoid": sym_sigmoid,
         "floor": sym_floor,
         "ceil": sym_ceil,
         "trunc": sym_trunc,
@@ -2202,6 +2524,14 @@ def _make_concrete_namespace() -> dict[str, Any]:
         arr = np.asarray(x)
         return arr.view(_NP_DTYPE_MAP[ty])
 
+    def _c_rsqrt(x: Any) -> Any:
+        arr = np.asarray(x)
+        return arr.dtype.type(1.0) / np.sqrt(arr)
+
+    def _c_sigmoid(x: Any) -> Any:
+        arr = np.asarray(x)
+        return arr.dtype.type(1.0) / (arr.dtype.type(1.0) + np.exp(-arr))
+
     ns: dict[str, Any] = {
         "np": np,
         "numpy": np,
@@ -2220,6 +2550,10 @@ def _make_concrete_namespace() -> dict[str, Any]:
         "relu": _c_relu,
         "fma": _c_fma,
         "sqrt": np.sqrt,
+        "rsqrt": _c_rsqrt,
+        "exp": np.exp,
+        "exp2": np.exp2,
+        "sigmoid": _c_sigmoid,
         "floor": np.floor,
         "ceil": np.ceil,
         "trunc": np.trunc,
@@ -2274,6 +2608,17 @@ def _resolve_user_target(fn_source: str, ns: dict[str, Any]) -> tuple[str, Any]:
     raise ValueError("fn_source must define a callable reference function or torch.nn.Module")
 
 
+def _to_numpy_out(val: Any) -> np.ndarray:
+    if hasattr(val, "detach"):
+        t = val.detach().cpu()
+        if str(getattr(t, "dtype", "")) == "torch.bfloat16":
+            import torch
+
+            return t.to(torch.float32).numpy()
+        return t.numpy()
+    return np.asarray(val)
+
+
 def _worker_run_capture(payload: dict[str, Any]) -> dict[str, Any]:
     fn_source: str = payload["fn_source"]
     raw_inputs: dict[str, list[Any]] = payload["inputs"]
@@ -2282,6 +2627,7 @@ def _worker_run_capture(payload: dict[str, Any]) -> dict[str, Any]:
         for name, (slot, ty, shape, count) in raw_inputs.items()
     }
     output_name: str = payload["output_name"]
+    inout_names: list[str] = list(payload.get("inout_names") or ())
     backend: str = payload["backend"]
     samples: int = int(payload["samples"])
     seed: int = int(payload["seed"])
@@ -2310,10 +2656,11 @@ def _worker_run_capture(payload: dict[str, Any]) -> dict[str, Any]:
         sym_ns["nn"] = torch.nn
 
     kind, target = _resolve_user_target(fn_source, sym_ns)
+    sym_args_map: dict[str, SymArray] = {}
     if kind == "torch_module":
         if not use_torch:
             raise ValueError("torch.nn.Module requires backend='torch' or 'auto' with PyTorch installed")
-        out_arr = _lower_torch_meta(target, norm_inputs)
+        raw_out: Any = _lower_torch_meta(target, norm_inputs)
         backend_used = "torch_meta"
     else:
         if backend == "torch":
@@ -2323,34 +2670,136 @@ def _worker_run_capture(payload: dict[str, Any]) -> dict[str, Any]:
                 def forward(self, *xs: Any) -> Any:
                     return target(*xs)
 
-            out_arr = _lower_torch_meta(_FnWrapper(), norm_inputs)
+            raw_out = _lower_torch_meta(_FnWrapper(), norm_inputs)
             backend_used = "torch_meta"
         else:
-            sym_args = [SymArray.input(name, ty, shape) for name, (_slot, ty, shape, _count) in norm_inputs.items()]
-            raw_out = target(*sym_args)
-            if not isinstance(raw_out, SymArray):
-                first_ty = next(iter(norm_inputs.values()))[1]
-                raw_out = SymArray.scalar(raw_out, first_ty)
-            out_arr = raw_out
+            sym_args_map = {
+                name: SymArray.input(name, ty, shape)
+                for name, (_slot, ty, shape, _count) in norm_inputs.items()
+            }
+            raw_out = target(*sym_args_map.values())
             backend_used = "symarray"
 
-    output_ty, output_shape, ensures = _lower_symarray_to_ensures(out_arr, output_name)
+    first_ty = next(iter(norm_inputs.values()))[1]
+    mutated_inputs = [nm for nm, sa in sym_args_map.items() if sa._mutated]
+    effective_inout = set(inout_names) | set(mutated_inputs)
+
+    def _coerce_out(val: Any) -> SymArray:
+        if isinstance(val, SymArray):
+            return val
+        return SymArray.scalar(val, first_ty)
+
+    def _check_inout_compat(nm: str, arr: SymArray) -> None:
+        _slot, in_ty, in_shape, _cnt = norm_inputs[nm]
+        eff_ty = "u8" if arr.dtype == "bool" else arr.dtype
+        if arr.shape != in_shape:
+            raise ValueError(f"inout buffer {nm!r}: output shape {arr.shape} != input shape {in_shape}")
+        if eff_ty != in_ty:
+            raise ValueError(f"inout buffer {nm!r}: output dtype {eff_ty!r} != input dtype {in_ty!r}")
+
+    resolved: list[tuple[str, SymArray, bool]] = []
+    return_mode = "single"
+    if raw_out is None:
+        if not mutated_inputs:
+            raise ValueError("reference function returned None without mutating any input buffer")
+        resolved = [(nm, sym_args_map[nm], True) for nm in mutated_inputs]
+        return_mode = "none"
+    elif isinstance(raw_out, dict):
+        if not raw_out:
+            raise ValueError("reference function returned an empty dict")
+        for nm in mutated_inputs:
+            if nm not in raw_out:
+                resolved.append((nm, sym_args_map[nm], True))
+        for k, v in raw_out.items():
+            if not isinstance(k, str) or not k.isidentifier():
+                raise UsageError(f"invalid dict output buffer name {k!r}")
+            arr = _coerce_out(v)
+            if k in norm_inputs:
+                if k not in effective_inout:
+                    raise UsageError(f"output key {k!r} collides with non-inout input buffer name")
+                _check_inout_compat(k, arr)
+                resolved.append((k, arr, True))
+            else:
+                resolved.append((k, arr, False))
+        return_mode = "dict"
+    elif isinstance(raw_out, (tuple, list)):
+        if not raw_out:
+            raise ValueError("reference function returned an empty tuple")
+        included_mut: set[str] = set()
+        for idx, elem in enumerate(raw_out):
+            matched_mut = next(
+                (nm for nm in mutated_inputs if elem is sym_args_map[nm] and nm not in included_mut),
+                None,
+            )
+            if matched_mut is not None:
+                resolved.append((matched_mut, elem, True))
+                included_mut.add(matched_mut)
+            else:
+                out_nm = f"{output_name}_{idx}"
+                if out_nm in norm_inputs:
+                    raise UsageError(f"output name {out_nm!r} collides with an input buffer name")
+                resolved.append((out_nm, _coerce_out(elem), False))
+        for nm in reversed(mutated_inputs):
+            if nm not in included_mut:
+                resolved.insert(0, (nm, sym_args_map[nm], True))
+        return_mode = "tuple"
+    else:
+        arr = _coerce_out(raw_out)
+        matched_mut = next((nm for nm in mutated_inputs if raw_out is sym_args_map[nm]), None)
+        if matched_mut is not None:
+            resolved = [(nm, sym_args_map[nm], True) for nm in mutated_inputs]
+            return_mode = "single_inout_mut"
+        elif not mutated_inputs and len(inout_names) == 1 and output_name in ("out", inout_names[0]):
+            io_nm = inout_names[0]
+            _check_inout_compat(io_nm, arr)
+            resolved = [(io_nm, arr, True)]
+            return_mode = "single_inout_ret"
+        else:
+            resolved = [(nm, sym_args_map[nm], True) for nm in mutated_inputs]
+            if output_name in norm_inputs:
+                if output_name not in effective_inout:
+                    raise UsageError(f"output_name {output_name!r} collides with an input buffer name")
+                _check_inout_compat(output_name, arr)
+                resolved.append((output_name, arr, True))
+            else:
+                resolved.append((output_name, arr, False))
+            return_mode = "single"
+
+    ensures: list[str] = []
+    outputs_meta: list[dict[str, Any]] = []
+    for out_nm, out_arr, is_inout in resolved:
+        out_ty, out_shape, out_ensures = _lower_symarray_to_ensures(out_arr, out_nm, old_bufs=effective_inout)
+        ensures.extend(out_ensures)
+        outputs_meta.append({
+            "name": out_nm,
+            "ty": out_ty,
+            "shape": list(out_shape),
+            "count": math.prod(out_shape) if out_shape else 1,
+            "is_inout": is_inout,
+        })
+
+    first_out = outputs_meta[0]
     checked = _worker_cross_check_inner(
         fn_source,
         norm_inputs,
         ensures,
         samples=samples,
         seed=seed,
-        output_name=output_name,
-        output_ty=output_ty,
-        output_shape=output_shape,
+        output_name=first_out["name"],
+        output_ty=first_out["ty"],
+        output_shape=tuple(first_out["shape"]),
         use_torch=(backend_used == "torch_meta"),
+        outputs_meta=outputs_meta,
+        inout_names=sorted(effective_inout),
+        return_mode=return_mode,
     )
     return {
         "ensures": ensures,
-        "output_ty": output_ty,
-        "output_shape": list(output_shape),
-        "output_count": math.prod(output_shape) if output_shape else 1,
+        "outputs": outputs_meta,
+        "inout_buffers": sorted(effective_inout),
+        "output_ty": first_out["ty"],
+        "output_shape": list(first_out["shape"]),
+        "output_count": int(first_out["count"]),
         "backend_used": backend_used,
         "samples_checked": checked,
     }
@@ -2367,6 +2816,9 @@ def _worker_cross_check_inner(
     output_ty: str | None,
     output_shape: tuple[int, ...] | None,
     use_torch: bool,
+    outputs_meta: list[dict[str, Any]] | None = None,
+    inout_names: list[str] | None = None,
+    return_mode: str | None = None,
 ) -> int:
     if samples < 0:
         raise ValueError(f"samples must be non-negative, got {samples}")
@@ -2380,57 +2832,102 @@ def _worker_cross_check_inner(
     kind, target = _resolve_user_target(fn_source, ns)
     in_types = {name: ty for name, (_slot, ty, _shape, _count) in norm_inputs.items()}
     inferred_ty = output_ty
-    if inferred_ty is None and ensure_exprs:
+    if inferred_ty is None and ensure_exprs and outputs_meta is None:
         inferred_ty = _infer_rhs_ty(ensure_exprs[0], in_types, output_name)
+    meta_by_name = {m["name"]: m for m in (outputs_meta or ())}
+    io_set = set(inout_names or ())
+
+    def _encode_out(arr: np.ndarray, expected_ty: str | None, expected_shape: tuple[int, ...] | None, k: int) -> tuple[str, list[int]]:
+        cur_ty = expected_ty
+        if cur_ty is None:
+            cur_ty = _NP_TO_SPEC_TY.get(arr.dtype)
+            if cur_ty is None:
+                raise ValueError(f"cannot map concrete reference output dtype {arr.dtype!r} to a Spec type")
+        if expected_shape is not None and arr.shape != expected_shape:
+            raise ValueError(
+                f"cross-check sample {k}: concrete reference shape {arr.shape} != captured shape {expected_shape}"
+            )
+        if cur_ty == "u8" and arr.dtype == np.bool_:
+            bits = [1 if bool(v) else 0 for v in arr.reshape(-1).tolist()]
+        else:
+            bits = _array_to_raw_bits(arr, cur_ty)
+        return cur_ty, bits
 
     for k in range(samples):
         sample_arrays = _generate_sample_inputs(norm_inputs, k, seed)
+        old_bufs: dict[str, tuple[str, list[int]]] = {
+            name: (ty, _array_to_raw_bits(sample_arrays[name], ty))
+            for name, (_slot, ty, _shape, _count) in norm_inputs.items()
+        }
+        call_arrays = {name: arr.copy() for name, arr in sample_arrays.items()}
+
         with np.errstate(over="ignore", under="ignore", invalid="ignore", divide="ignore"):
             if kind == "torch_module" or use_torch:
                 import torch
 
                 t_args = [
-                    torch.from_numpy(sample_arrays[name]).to(_torch_dtype_of(torch, ty))
+                    torch.from_numpy(call_arrays[name]).to(_torch_dtype_of(torch, ty))
                     for name, (_slot, ty, _shape, _count) in norm_inputs.items()
                 ]
                 with torch.no_grad():
-                    t_out = target(*t_args)
-                if hasattr(t_out, "detach"):
-                    t_out = t_out.detach().cpu()
-                    if t_out.dtype == torch.bfloat16:
-                        ref_arr = t_out.to(torch.float32).numpy()
-                    else:
-                        ref_arr = t_out.numpy()
-                else:
-                    ref_arr = np.asarray(t_out)
+                    raw_ret = target(*t_args)
+                for (name, (_slot, ty, _shape, _count)), targ in zip(norm_inputs.items(), t_args, strict=True):
+                    call_arrays[name] = _to_numpy_out(targ)
             else:
-                args = [sample_arrays[name] for name in norm_inputs]
-                ref_arr = np.asarray(target(*args))
-
-        cur_ty = inferred_ty
-        if cur_ty is None:
-            cur_ty = _NP_TO_SPEC_TY.get(ref_arr.dtype)
-            if cur_ty is None:
-                raise ValueError(f"cannot map concrete reference output dtype {ref_arr.dtype!r} to a Spec type")
-
-        if output_shape is not None and ref_arr.shape != output_shape:
-            raise ValueError(
-                f"cross-check sample {k}: concrete reference shape {ref_arr.shape} != captured shape {output_shape}"
-            )
-
-        if cur_ty == "u8" and ref_arr.dtype == np.bool_:
-            out_bits = [1 if bool(v) else 0 for v in ref_arr.reshape(-1).tolist()]
-        else:
-            out_bits = _array_to_raw_bits(ref_arr, cur_ty)
+                args = [call_arrays[name] for name in norm_inputs]
+                raw_ret = target(*args)
 
         bufs: dict[str, tuple[str, list[int]]] = {
-            name: (ty, _array_to_raw_bits(sample_arrays[name], ty))
+            name: (ty, _array_to_raw_bits(call_arrays[name], ty))
             for name, (_slot, ty, _shape, _count) in norm_inputs.items()
         }
-        bufs[output_name] = (cur_ty, out_bits)
+
+        if raw_ret is None:
+            pass
+        elif isinstance(raw_ret, dict):
+            for key, val in raw_ret.items():
+                arr = _to_numpy_out(val)
+                m = meta_by_name.get(str(key))
+                ety = m["ty"] if m else None
+                eshape = tuple(m["shape"]) if m else None
+                bufs[str(key)] = _encode_out(arr, ety, eshape, k)
+        elif isinstance(raw_ret, (tuple, list)):
+            non_io_metas = [m for m in (outputs_meta or ()) if not m.get("is_inout")]
+            for idx, val in enumerate(raw_ret):
+                arr = _to_numpy_out(val)
+                if outputs_meta is not None and idx < len(outputs_meta):
+                    # Find matching metadata entry: prefer explicit tuple index name if present
+                    t_name = f"{output_name}_{idx}"
+                    if t_name in meta_by_name:
+                        m = meta_by_name[t_name]
+                    elif idx < len(non_io_metas):
+                        m = non_io_metas[idx]
+                    else:
+                        m = outputs_meta[idx]
+                    bufs[m["name"]] = _encode_out(arr, m["ty"], tuple(m["shape"]), k)
+                else:
+                    t_name = f"{output_name}_{idx}"
+                    bufs[t_name] = _encode_out(arr, None, None, k)
+        else:
+            arr = _to_numpy_out(raw_ret)
+            if return_mode == "single_inout_mut":
+                pass
+            elif return_mode == "single_inout_ret" and outputs_meta:
+                m = outputs_meta[0]
+                bufs[m["name"]] = _encode_out(arr, m["ty"], tuple(m["shape"]), k)
+            else:
+                if outputs_meta is not None:
+                    non_io = [m for m in outputs_meta if not m.get("is_inout")]
+                    target_m = non_io[-1] if non_io else outputs_meta[-1]
+                    bufs[target_m["name"]] = _encode_out(arr, target_m["ty"], tuple(target_m["shape"]), k)
+                elif len(io_set) == 1 and output_name in ("out", next(iter(io_set))):
+                    io_nm = next(iter(io_set))
+                    bufs[io_nm] = _encode_out(arr, norm_inputs[io_nm][1], norm_inputs[io_nm][2], k)
+                else:
+                    bufs[output_name] = _encode_out(arr, inferred_ty, output_shape, k)
 
         for expr in ensure_exprs:
-            ok = _eval_spec_cond(expr, bufs)
+            ok = _eval_spec_cond(expr, bufs, old_bufs=old_bufs)
             if not ok:
                 raise ValueError(
                     f"cross-check failed on sample {k} (seed={seed}): lowered ensure {expr!r} "
@@ -2468,6 +2965,7 @@ def _worker_main() -> int:
                 output_ty=req.get("output_ty"),
                 output_shape=None,
                 use_torch=use_torch,
+                inout_names=list(req.get("inout_names") or ()),
             )
             data = {"samples_checked": checked}
         else:
@@ -2546,6 +3044,263 @@ def _extract_source(fn_source_or_callable: str | Callable[..., Any]) -> tuple[st
 
 
 # ---------------------------------------------------------------------------
+# Static host-wrapper precondition extractor (proposal-only; Lean decides!)
+# ---------------------------------------------------------------------------
+
+_WRAPPER_CMP_OPS: dict[type[ast.cmpop], str] = {
+    ast.Eq: "==",
+    ast.NotEq: "!=",
+    ast.Lt: "<",
+    ast.LtE: "<=",
+    ast.Gt: ">",
+    ast.GtE: ">=",
+}
+
+_WRAPPER_NEG_CMP: dict[type[ast.cmpop], str] = {
+    ast.Eq: "!=",
+    ast.NotEq: "==",
+    ast.Lt: ">=",
+    ast.LtE: ">",
+    ast.Gt: "<=",
+    ast.GtE: "<",
+}
+
+_WRAPPER_BIN_OPS: dict[type[ast.operator], str] = {
+    ast.Add: "+",
+    ast.Sub: "-",
+    ast.Mult: "*",
+    ast.FloorDiv: "/",
+    ast.Mod: "%",
+    ast.BitAnd: "&",
+    ast.BitOr: "|",
+    ast.BitXor: "^",
+    ast.LShift: "<<",
+    ast.RShift: ">>",
+}
+
+_GUARD_EXC_NAMES: frozenset[str] = frozenset({
+    "ValueError",
+    "AssertionError",
+    "TypeError",
+    "RuntimeError",
+    "IndexError",
+})
+
+
+def _is_guard_raise_stmt(stmt: ast.stmt) -> bool:
+    if not isinstance(stmt, ast.Raise):
+        return False
+    exc = stmt.exc
+    if exc is None:
+        return True
+    if isinstance(exc, ast.Call):
+        func = exc.func
+        if isinstance(func, ast.Name) and func.id in _GUARD_EXC_NAMES:
+            return True
+        if isinstance(func, ast.Attribute) and func.attr in _GUARD_EXC_NAMES:
+            return True
+    if isinstance(exc, ast.Name) and exc.id in _GUARD_EXC_NAMES:
+        return True
+    return False
+
+
+def _ast_scalar_expr(
+    node: ast.expr,
+    shapes: dict[str, tuple[int, ...]] | None,
+) -> tuple[str, bool] | None:
+    """Convert a simple arithmetic AST expression into `(spec_str, has_var)`, or `None` if unsupported."""
+    if isinstance(node, ast.Constant):
+        if isinstance(node.value, bool):
+            return None
+        if isinstance(node.value, int):
+            return (str(node.value), False)
+        return None
+    if isinstance(node, ast.Name):
+        if node.id in ("None", "True", "False"):
+            return None
+        return (node.id, True)
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd, ast.Invert)):
+        sub = _ast_scalar_expr(node.operand, shapes)
+        if sub is None:
+            return None
+        s, hv = sub
+        if isinstance(node.op, ast.UAdd):
+            return (s, hv)
+        op_s = "-" if isinstance(node.op, ast.USub) else "~"
+        return (f"({op_s}{s})" if hv else f"{op_s}{s}", hv)
+    if isinstance(node, ast.BinOp):
+        op_s = _WRAPPER_BIN_OPS.get(type(node.op))
+        if op_s is None:
+            return None
+        left = _ast_scalar_expr(node.left, shapes)
+        right = _ast_scalar_expr(node.right, shapes)
+        if left is None or right is None:
+            return None
+        return (f"({left[0]} {op_s} {right[0]})", left[1] or right[1])
+    if shapes:
+        # Resolve len(x), x.shape[idx], x.size, x.ndim against known concrete shapes.
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "len"
+            and len(node.args) == 1
+            and isinstance(node.args[0], ast.Name)
+            and node.args[0].id in shapes
+        ):
+            shp = shapes[node.args[0].id]
+            return (str(shp[0]), False) if shp else None
+        if (
+            isinstance(node, ast.Subscript)
+            and isinstance(node.value, ast.Attribute)
+            and node.value.attr == "shape"
+            and isinstance(node.value.value, ast.Name)
+            and node.value.value.id in shapes
+        ):
+            shp = shapes[node.value.value.id]
+            sl = node.slice
+            idx_val: int | None = None
+            if isinstance(sl, ast.Constant) and isinstance(sl.value, int) and not isinstance(sl.value, bool):
+                idx_val = sl.value
+            elif (
+                isinstance(sl, ast.UnaryOp)
+                and isinstance(sl.op, ast.USub)
+                and isinstance(sl.operand, ast.Constant)
+                and isinstance(sl.operand.value, int)
+            ):
+                idx_val = -sl.operand.value
+            if idx_val is not None:
+                if idx_val < 0:
+                    idx_val += len(shp)
+                if 0 <= idx_val < len(shp):
+                    return (str(shp[idx_val]), False)
+        if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id in shapes:
+            shp = shapes[node.value.id]
+            if node.attr == "size":
+                return (str(math.prod(shp) if shp else 1), False)
+            if node.attr == "ndim":
+                return (str(len(shp)), False)
+    return None
+
+
+def _ast_bool_clauses(
+    node: ast.expr,
+    shapes: dict[str, tuple[int, ...]] | None,
+    *,
+    negate: bool = False,
+) -> list[str]:
+    """Lower a boolean guard AST node (optionally negated) into proposed `require` clause strings."""
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
+        return _ast_bool_clauses(node.operand, shapes, negate=not negate)
+
+    if isinstance(node, ast.BoolOp):
+        # Conjunction (or negated disjunction via De Morgan) splits cleanly into independent clauses.
+        if (isinstance(node.op, ast.And) and not negate) or (isinstance(node.op, ast.Or) and negate):
+            out: list[str] = []
+            for v in node.values:
+                out.extend(_ast_bool_clauses(v, shapes, negate=negate))
+            return out
+        # Disjunction (or negated conjunction via De Morgan): combine into a single `||` clause.
+        parts: list[str] = []
+        for v in node.values:
+            sub = _ast_bool_clauses(v, shapes, negate=negate)
+            if not sub:
+                return []
+            parts.append(" && ".join(sub) if len(sub) > 1 else sub[0])
+        return ["(" + " || ".join(parts) + ")"] if len(parts) > 1 else parts
+
+    if isinstance(node, ast.Compare):
+        if len(node.ops) == 1:
+            op_map = _WRAPPER_NEG_CMP if negate else _WRAPPER_CMP_OPS
+            op_s = op_map.get(type(node.ops[0]))
+            if op_s is None:
+                return []
+            lhs = _ast_scalar_expr(node.left, shapes)
+            rhs = _ast_scalar_expr(node.comparators[0], shapes)
+            if lhs is None or rhs is None or not (lhs[1] or rhs[1]):
+                return []
+            return [f"{lhs[0]} {op_s} {rhs[0]}"]
+        # Chained comparison: a < b <= c
+        operands = [node.left, *node.comparators]
+        if not negate:
+            out_cmp: list[str] = []
+            for left_n, op_n, right_n in zip(operands, node.ops, operands[1:], strict=False):
+                op_s = _WRAPPER_CMP_OPS.get(type(op_n))
+                if op_s is None:
+                    return []
+                lhs = _ast_scalar_expr(left_n, shapes)
+                rhs = _ast_scalar_expr(right_n, shapes)
+                if lhs is None or rhs is None or not (lhs[1] or rhs[1]):
+                    return []
+                out_cmp.append(f"{lhs[0]} {op_s} {rhs[0]}")
+            return out_cmp
+        # Negated chained comparison: !(a < b <= c) == (a >= b || b > c)
+        disj: list[str] = []
+        for left_n, op_n, right_n in zip(operands, node.ops, operands[1:], strict=False):
+            op_s = _WRAPPER_NEG_CMP.get(type(op_n))
+            if op_s is None:
+                return []
+            lhs = _ast_scalar_expr(left_n, shapes)
+            rhs = _ast_scalar_expr(right_n, shapes)
+            if lhs is None or rhs is None or not (lhs[1] or rhs[1]):
+                return []
+            disj.append(f"{lhs[0]} {op_s} {rhs[0]}")
+        return ["(" + " || ".join(disj) + ")"] if disj else []
+
+    return []
+
+
+def extract_wrapper_requires(
+    fn_source: str | Callable[..., Any],
+    *,
+    shapes: dict[str, tuple[int, ...]] | None = None,
+) -> list[str]:
+    """Statically inspect simple `assert` and `if ...: raise ValueError(...)` guards on
+    shape/size/alignment arguments in a Python wrapper function and propose candidate
+    `Spec.lean` `require` clauses.
+
+    Strictly proposal-only and purely static (AST inspection, no code execution): Lean
+    (`proveCheck`) always decides validity and proofs.
+    """
+    src, _ = _extract_source(fn_source)
+    dedented = textwrap.dedent(src).strip()
+    if not dedented:
+        return []
+    try:
+        tree = ast.parse(dedented)
+    except SyntaxError as exc:
+        raise ValueError(f"cannot parse wrapper source: {exc}") from exc
+
+    # Inspect top-level statements of function definition(s) or module body.
+    stmt_lists: list[list[ast.stmt]] = []
+    fn_defs = [n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
+    if fn_defs:
+        for fn in fn_defs:
+            stmt_lists.append(list(fn.body))
+    else:
+        stmt_lists.append(list(tree.body))
+
+    proposed: list[str] = []
+    seen: set[str] = set()
+    for stmts in stmt_lists:
+        for stmt in stmts:
+            clauses: list[str] = []
+            if isinstance(stmt, ast.Assert):
+                clauses = _ast_bool_clauses(stmt.test, shapes, negate=False)
+            elif (
+                isinstance(stmt, ast.If)
+                and not stmt.orelse
+                and len(stmt.body) == 1
+                and _is_guard_raise_stmt(stmt.body[0])
+            ):
+                clauses = _ast_bool_clauses(stmt.test, shapes, negate=True)
+            for c in clauses:
+                if c not in seen:
+                    seen.add(c)
+                    proposed.append(c)
+    return proposed
+
+
+# ---------------------------------------------------------------------------
 # Public API
 # ---------------------------------------------------------------------------
 
@@ -2563,30 +3318,35 @@ class CaptureResult:
     backend_used: str
     samples_checked: int
     spec_text: str
+    outputs: list[dict[str, Any]] = field(default_factory=list)
+    inout_buffers: list[str] = field(default_factory=list)
+    proposed_requires: list[str] = field(default_factory=list)
 
 
 def cross_check_reference(
     fn_source: str | Callable[..., Any],
-    inputs: dict[str, tuple[int, str, int | Sequence[int]]],
+    inputs: dict[str, Any],
     ensure_exprs: Sequence[str],
     *,
     samples: int = 8,
     seed: int = 1,
     output_name: str = "out",
     output_ty: str | None = None,
+    inout: bool | Sequence[str] | set[str] | None = None,
     timeout: float = 15.0,
 ) -> int:
     """Evaluate both the concrete NumPy/PyTorch reference and `ensure_exprs` on `samples` seeded
     random concrete inputs inside an isolated subprocess, failing closed (`ValueError`) on any
     discrepancy. Returns the number of samples checked."""
     src, _ = _extract_source(fn_source)
-    norm = _normalize_inputs(inputs)
+    norm, inout_names = _normalize_inputs_with_inout(inputs, inout=inout)
     if not ensure_exprs:
         raise ValueError("ensure_exprs must be non-empty")
     payload = {
         "mode": "cross_check",
         "fn_source": src,
         "inputs": {k: [slot, ty, list(shape), count] for k, (slot, ty, shape, count) in norm.items()},
+        "inout_names": sorted(inout_names),
         "ensure_exprs": list(ensure_exprs),
         "samples": int(samples),
         "seed": int(seed),
@@ -2599,13 +3359,14 @@ def cross_check_reference(
 
 def capture_reference(
     fn_source_or_callable: str | Callable[..., Any],
-    inputs: dict[str, tuple[int, str, int | Sequence[int]]],
+    inputs: dict[str, Any],
     *,
     kernel: str,
     grid: int | Sequence[int],
     threadgroup: int | Sequence[int],
     output_name: str = "out",
     output_slot: int | None = None,
+    inout: bool | Sequence[str] | set[str] | None = None,
     backend: str = "auto",
     timeout: float = 15.0,
     samples: int = 8,
@@ -2613,24 +3374,28 @@ def capture_reference(
 ) -> CaptureResult:
     """Capture a Python/NumPy or optional `torch.nn.Module` (`device="meta"`) reference inside an
     isolated subprocess, verify it against `samples` concrete random inputs, and return a
-    `CaptureResult` holding a ready-to-run `SpecBuilder`."""
+    `CaptureResult` holding a ready-to-run `SpecBuilder`.
+
+    Supports single-output, multi-output (`tuple` / `dict`), and in-place / `inout=True`
+    references (emitting `old(buf[i])` reads).
+    """
     from airlean.checks.prove import SpecBuilder
 
     src, is_torch_mod = _extract_source(fn_source_or_callable)
-    norm = _normalize_inputs(inputs)
+    norm, inout_names = _normalize_inputs_with_inout(inputs, inout=inout)
     if not output_name or not output_name.isidentifier():
         raise UsageError(f"invalid output_name {output_name!r}")
-    if output_name in norm:
+    if output_name in norm and output_name not in inout_names:
         raise UsageError(f"output_name {output_name!r} collides with an input buffer name")
     used_slots = {slot for slot, _ty, _shape, _count in norm.values()}
     if output_slot is None:
-        out_slot = max(used_slots) + 1
+        base_out_slot = max(used_slots) + 1
     else:
         if isinstance(output_slot, bool) or not isinstance(output_slot, int) or output_slot < 0:
             raise UsageError(f"output_slot must be a non-negative int, got {output_slot!r}")
         if output_slot in used_slots:
             raise UsageError(f"output_slot {output_slot} collides with an input buffer slot")
-        out_slot = output_slot
+        base_out_slot = output_slot
 
     grid_dims = _normalize_dims(grid, "grid")
     tg_dims = _normalize_dims(threadgroup, "threadgroup")
@@ -2640,6 +3405,7 @@ def capture_reference(
         "mode": "capture",
         "fn_source": src,
         "inputs": {k: [slot, ty, list(shape), count] for k, (slot, ty, shape, count) in norm.items()},
+        "inout_names": sorted(inout_names),
         "output_name": output_name,
         "backend": eff_backend,
         "samples": int(samples),
@@ -2647,28 +3413,70 @@ def capture_reference(
     }
     data = _invoke_worker(payload, timeout=timeout)
 
-    out_ty = str(data["output_ty"])
-    out_shape = tuple(int(d) for d in data["output_shape"])
-    out_count = int(data["output_count"])
+    raw_outputs = list(data.get("outputs") or ())
+    if not raw_outputs:
+        raw_outputs = [{
+            "name": output_name,
+            "ty": str(data["output_ty"]),
+            "shape": list(data["output_shape"]),
+            "count": int(data["output_count"]),
+            "is_inout": False,
+        }]
     ensures = list(data["ensures"])
 
     sb = SpecBuilder(kernel).grid(*grid_dims).threadgroup(*tg_dims)
     for name, (slot, ty, _shape, count) in sorted(norm.items(), key=lambda kv: kv[1][0]):
         sb.buf(name, slot, ty, count)
-    sb.buf(output_name, out_slot, out_ty, out_count)
+
+    assigned_outputs: list[dict[str, Any]] = []
+    next_slot = base_out_slot
+    for entry in raw_outputs:
+        oname = str(entry["name"])
+        oty = str(entry["ty"])
+        oshape = tuple(int(d) for d in entry["shape"])
+        ocount = int(entry["count"])
+        is_io = bool(entry.get("is_inout", False))
+        if is_io:
+            oslot = norm[oname][0]
+        else:
+            if next_slot in used_slots:
+                raise UsageError(f"output slot {next_slot} for {oname!r} collides with an input buffer slot")
+            oslot = next_slot
+            used_slots.add(oslot)
+            next_slot += 1
+            sb.buf(oname, oslot, oty, ocount)
+        assigned_outputs.append({
+            "name": oname,
+            "slot": oslot,
+            "ty": oty,
+            "shape": oshape,
+            "count": ocount,
+            "is_inout": is_io,
+        })
+
     for expr in ensures:
         sb.ensure(expr)
+
+    first = assigned_outputs[0]
+    shapes_map = {nm: shp for nm, (_sl, _ty, shp, _cnt) in norm.items()}
+    try:
+        proposed_reqs = extract_wrapper_requires(src, shapes=shapes_map)
+    except ValueError:
+        proposed_reqs = []
 
     return CaptureResult(
         spec=sb,
         ensures=ensures,
-        output_ty=out_ty,
-        output_shape=out_shape,
-        output_count=out_count,
-        output_slot=out_slot,
+        output_ty=first["ty"],
+        output_shape=first["shape"],
+        output_count=first["count"],
+        output_slot=first["slot"],
         backend_used=str(data["backend_used"]),
         samples_checked=int(data["samples_checked"]),
         spec_text=sb.render(),
+        outputs=assigned_outputs,
+        inout_buffers=list(data.get("inout_buffers") or ()),
+        proposed_requires=proposed_reqs,
     )
 
 

@@ -102,8 +102,13 @@ def formsPointers (m : IR.Module) (kernel : String) : Bool := Id.run do
 
 /-- `host._host_sync`: atomics, fences, coherent memory, or a volatile access anywhere. -/
 def hostSync (m : IR.Module) : Bool :=
-  RaceDet.usesAtomics m || m.functions.any fun f =>
-    f.blocks.any fun b => b.instrs.any (·.flags.contains "volatile")
+  m.functions.any fun f =>
+    if f.isDecl then
+      ["air.atomic.", "air.load.system_coherent", "air.store.system_coherent",
+       "air.load.device_coherent", "air.store.device_coherent"].any (f.name.startsWith ·)
+    else
+      f.blocks.any fun b => b.instrs.any fun i =>
+        (i.op matches .atomicrmw .. | .cmpxchg .. | .fence _) || i.flags.contains "volatile"
 
 def nats (xs : List Nat) : Json := Json.arr (xs.map toJson).toArray
 

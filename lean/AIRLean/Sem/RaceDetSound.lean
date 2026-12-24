@@ -1053,7 +1053,7 @@ theorem barrier_hb_mono (S : St) (flags : Nat) (hasSync : Bool) (ths : List Nat)
   · exact ⟨rfl, rfl, rfl, rfl, .refl _⟩
   · let S0 : St := ({ S with
         epoch := S.epoch + 1, syncTaintTg := false,
-        tgm := if strict then S.tgm else {},
+        tgm := if strict || all &&& 2 == 0 then S.tgm else {},
         fired := (S.fired.map fun _ => #[]),
         mep1 := S.mep1 + (if all &&& 1 != 0 then 1 else 0),
         mep3 := S.mep3 + (if all &&& 2 != 0 then 1 else 0) } : St)

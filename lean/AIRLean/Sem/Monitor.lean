@@ -986,6 +986,7 @@ def faultFinding (pa : Path) (sh : Array Shd) (op : POp) (f : Fault) (line : Nat
     else if name == "airlean.indirect_call" then
       access "oob-read" (args.getD 0 (.const unset))
     else #[Finding.suspect "fault" line]
+  | .ext _ _ _, .poisonUse "overlapping llvm.memcpy" => #[]
   | _, .unsupported _ | _, .budget => #[]
   | _, _ => #[Finding.suspect "fault" line]
 where

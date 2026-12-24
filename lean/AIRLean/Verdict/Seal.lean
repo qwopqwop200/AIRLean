@@ -16,11 +16,16 @@ rejected by Lean.
 Proved:
 * `verifySeals_ok`: when `verifySeals` returns no unsealed findings, every `CONFIRMED`/`DEFINITE`
   finding in the report has a matching record from an authorized decider of its producer, of the
-  same kind, at least as strong a tier, and matching kernel and AIR line when recorded.
+  same kind, at least as strong a tier, matching kernel/AIR line/rule/observed when recorded, and
+  matching session `nonce` and `dispatchKey` whenever required on the claim.
 * `verifySeals_empty_rejects`: an empty seal log rejects any report containing a `CONFIRMED` or
   `DEFINITE` finding.
 * `verifySeals_confirmed_needs_confirmed`: a `CONFIRMED` finding requires a `CONFIRMED` seal
   record (a `DEFINITE` record never suffices).
+* `record_mismatch_nonce_rejected`: a seal record whose `nonce` differs from a claim's required
+  session `nonce` is rejected.
+* `record_mismatch_dispatchKey_rejected`: a seal record whose `dispatchKey` differs from a claim's
+  required `dispatchKey` is rejected.
 -/
 
 namespace AIRLean.Verdict.Seal
@@ -54,6 +59,8 @@ structure Record where
   line : Option Nat := none
   rule : String := ""
   observed : String := ""
+  nonce : Option String := none
+  dispatchKey : Option String := none
   deriving BEq, DecidableEq, Repr
 
 /-- The fields of a report finding checked against the seal log. -/
@@ -66,6 +73,8 @@ structure Claim where
   rule : String
   observed : String
   hasThread : Bool
+  nonce : Option String := none
+  dispatchKey : Option String := none
   deriving BEq, DecidableEq, Repr
 
 def isOobKind (k : String) : Bool := k == "oob-read" || k == "oob-write"
@@ -109,6 +118,7 @@ def allowed (c : Claim) : List (String × String) :=
   | "hazard-unwritten" => [("hazardcheck", "hazard-unwritten")]
   | "fuzz" => [("fuzzcheck", "fuzz"), ("verdictcheck", "observed")]
   | "overflow" => [("overflowcheck", "overflow")]
+  | "prove" => [("proveCheck", "prove")]
   | "observed" | "gpu-error" | "worker-crash" | "metamorphic" | "boundary-rows"
   | "large-stride" | "large-tensor" | "ggml" | "harness" | "call-order"
   | "random-invariant" | "ggml-exact" | "fused-dag" => [("verdictcheck", "observed")]
@@ -150,7 +160,9 @@ def Record.matches (r : Record) (c : Claim) : Bool :=
   (r.kernel == c.kernel || (r.kernel.isEmpty && kernelOptional c.source)) &&
   (r.line == c.line || (r.line.isNone && !lineRequired r.decider r.source)) &&
   (r.rule == c.rule || (r.rule.isEmpty && !ruleRequired r.decider r.source)) &&
-  observedMatches r c
+  observedMatches r c &&
+  (c.nonce.isNone || r.nonce == c.nonce) &&
+  (c.dispatchKey.isNone || r.dispatchKey == c.dispatchKey)
 
 /-- Consume the first record in `recs` satisfying `p`, returning the remaining records. -/
 def consumeFirst (p : Record → Bool) : List Record → Option (List Record)
@@ -182,20 +194,31 @@ theorem record_matches_spec {r : Record} {c : Claim} (h : r.matches c = true) :
     (r.kernel = "" ∨ r.kernel = c.kernel) ∧
     (r.line = none ∨ r.line = c.line) ∧
     (r.rule = "" ∨ r.rule = c.rule) ∧
-    observedMatches r c = true := by
+    observedMatches r c = true ∧
+    (c.nonce.isSome = true → r.nonce = c.nonce) ∧
+    (c.dispatchKey.isSome = true → r.dispatchKey = c.dispatchKey) := by
   unfold Record.matches at h
   simp only [Bool.and_eq_true, List.contains_eq_mem, decide_eq_true_eq, Bool.or_eq_true,
     beq_iff_eq, String.isEmpty_iff, Option.isNone_iff_eq_none] at h
-  refine ⟨h.1.1.1.1.1.1.1, h.1.1.1.1.1.1.2, h.1.1.1.1.1.2, h.1.1.1.1.2, ?_, ?_, ?_, h.2⟩
-  · cases h.1.1.1.2 with
+  refine ⟨h.1.1.1.1.1.1.1.1.1, h.1.1.1.1.1.1.1.1.2, h.1.1.1.1.1.1.1.2, h.1.1.1.1.1.1.2,
+    ?_, ?_, ?_, h.1.1.2, ?_, ?_⟩
+  · cases h.1.1.1.1.1.2 with
     | inl hk => exact .inr hk
     | inr hk => exact .inl hk.1
-  · cases h.1.1.2 with
+  · cases h.1.1.1.1.2 with
     | inl hl => exact .inr hl
     | inr hl => exact .inl hl.1
-  · cases h.1.2 with
+  · cases h.1.1.1.2 with
     | inl hr => exact .inr hr
     | inr hr => exact .inl hr.1
+  · intro hsome
+    cases h.1.2 with
+    | inl hnone => simp [hnone] at hsome
+    | inr heq => exact heq
+  · intro hsome
+    cases h.2 with
+    | inl hnone => simp [hnone] at hsome
+    | inr heq => exact heq
 
 theorem record_matches_line_required {r : Record} {c : Claim}
     (h : r.matches c = true) (hl : lineRequired r.decider r.source = true) :
@@ -203,7 +226,7 @@ theorem record_matches_line_required {r : Record} {c : Claim}
   unfold Record.matches at h
   simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq, hl, Bool.not_true,
     Bool.and_false, Bool.or_false] at h
-  exact h.1.1.2
+  exact h.1.1.1.1.2
 
 theorem record_matches_rule_required {r : Record} {c : Claim}
     (h : r.matches c = true) (hr : ruleRequired r.decider r.source = true) :
@@ -211,7 +234,33 @@ theorem record_matches_rule_required {r : Record} {c : Claim}
   unfold Record.matches at h
   simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq, hr, Bool.not_true,
     Bool.and_false, Bool.or_false] at h
-  exact h.1.2
+  exact h.1.1.1.2
+
+/-- A seal record whose `nonce` differs from a claim's required session `nonce` never matches. -/
+theorem record_mismatch_nonce_rejected {r : Record} {c : Claim} {n : String}
+    (hc : c.nonce = some n) (hne : r.nonce ≠ some n) :
+    r.matches c = false := by
+  cases hm : r.matches c with
+  | false => rfl
+  | true =>
+    have hspec := (record_matches_spec hm).2.2.2.2.2.2.2.2.1
+    have hsome : c.nonce.isSome = true := by simp [hc]
+    have heq := hspec hsome
+    rw [hc] at heq
+    exact absurd heq hne
+
+/-- A seal record whose `dispatchKey` differs from a claim's required `dispatchKey` never matches. -/
+theorem record_mismatch_dispatchKey_rejected {r : Record} {c : Claim} {dk : String}
+    (hc : c.dispatchKey = some dk) (hne : r.dispatchKey ≠ some dk) :
+    r.matches c = false := by
+  cases hm : r.matches c with
+  | false => rfl
+  | true =>
+    have hspec := (record_matches_spec hm).2.2.2.2.2.2.2.2.2
+    have hsome : c.dispatchKey.isSome = true := by simp [hc]
+    have heq := hspec hsome
+    rw [hc] at heq
+    exact absurd heq hne
 
 theorem consumeFirst_spec {p : Record → Bool} :
     ∀ {recs rest : List Record}, consumeFirst p recs = some rest →
@@ -268,7 +317,9 @@ theorem verifySeals_ok {records : List Record} {claims : List Claim}
       ∃ r ∈ records, (r.decider, r.source) ∈ allowed c ∧ r.kind = c.kind ∧
         isStrong r.tier = true ∧ tierRank r.tier ≤ tierRank c.tier ∧
         (r.kernel = "" ∨ r.kernel = c.kernel) ∧ (r.line = none ∨ r.line = c.line) ∧
-        (r.rule = "" ∨ r.rule = c.rule) ∧ observedMatches r c = true := by
+        (r.rule = "" ∨ r.rule = c.rule) ∧ observedMatches r c = true ∧
+        (c.nonce.isSome = true → r.nonce = c.nonce) ∧
+        (c.dispatchKey.isSome = true → r.dispatchKey = c.dispatchKey) := by
   intro c hc hs
   obtain ⟨r, hr, hm⟩ := verifySealsAux_ok h c hc hs
   exact ⟨r, hr, record_matches_spec hm⟩
@@ -281,12 +332,17 @@ theorem verifySeals_empty_rejects {claims : List Claim} {c : Claim}
   have ⟨r, hr, _⟩ := verifySeals_ok h c hc hs
   cases hr
 
+/-- Prove-mode claims are authorized exclusively for `proveCheck`. -/
+theorem allowed_prove {c : Claim} (h : c.source = "prove") :
+    allowed c = [("proveCheck", "prove")] := by
+  simp [allowed, h]
+
 /-- A `CONFIRMED` finding requires a `CONFIRMED` seal record (a `DEFINITE` record never suffices). -/
 theorem verifySeals_confirmed_needs_confirmed {records : List Record} {claims : List Claim}
     (h : verifySeals records claims = []) {c : Claim} (hc : c ∈ claims) (ht : c.tier = CONFIRMED) :
     ∃ r ∈ records, r.tier = CONFIRMED ∧ (r.decider, r.source) ∈ allowed c ∧ r.kind = c.kind := by
   have hs : isStrong c.tier = true := by simp [isStrong, ht]
-  obtain ⟨r, hr, hall, hkind, _, hrank, _, _, _, _⟩ := verifySeals_ok h c hc hs
+  obtain ⟨r, hr, hall, hkind, _, hrank, _, _, _, _, _, _⟩ := verifySeals_ok h c hc hs
   have hr0 : tierRank r.tier = 0 := by
     rw [ht] at hrank
     have hc0 : tierRank CONFIRMED = 0 := by decide
@@ -300,6 +356,11 @@ theorem verifySeals_confirmed_needs_confirmed {records : List Record} {claims : 
 
 /-! ## JSON codec and log I/O -/
 
+def optNonEmptyStr (j : Json) (k : String) : Option String :=
+  match (j.getObjValAs? String k).toOption with
+  | some s => if s.isEmpty then none else some s
+  | none => none
+
 def Record.toJson (r : Record) : Json :=
   let base : List (String × Json) := [
     ("decider", .str r.decider),
@@ -311,6 +372,12 @@ def Record.toJson (r : Record) : Json :=
   ]
   let base := if r.rule.isEmpty then base else base ++ [("rule", .str r.rule)]
   let base := if r.observed.isEmpty then base else base ++ [("observed", .str r.observed)]
+  let base := match r.nonce with
+    | some n => if n.isEmpty then base else base ++ [("nonce", .str n)]
+    | none => base
+  let base := match r.dispatchKey with
+    | some dk => if dk.isEmpty then base else base ++ [("dispatch_key", .str dk)]
+    | none => base
   Json.mkObj base
 
 def optNat (j : Json) : Option Nat :=
@@ -327,13 +394,17 @@ def Record.ofJson? (j : Json) : Option Record := do
   let line := optNat (j.getObjValD "line")
   let rule := (j.getObjValAs? String "rule").toOption.getD ""
   let observed := (j.getObjValAs? String "observed").toOption.getD ""
-  pure { decider, source, kind, tier, kernel, line, rule, observed }
+  let nonce := optNonEmptyStr j "nonce"
+  let dispatchKey := optNonEmptyStr j "dispatch_key"
+  pure { decider, source, kind, tier, kernel, line, rule, observed, nonce, dispatchKey }
 
 def Claim.ofJson (j : Json) : Claim :=
   let det := j.getObjValD "details"
   let str (o : Json) (k : String) (d : String := "") : String :=
     (o.getObjValAs? String k).toOption.getD d
   let hasThread := match j.getObjValD "thread" with | .arr a => !a.isEmpty | _ => false
+  let nonce := optNonEmptyStr j "nonce" <|> optNonEmptyStr det "nonce"
+  let dispatchKey := optNonEmptyStr j "dispatch_key" <|> optNonEmptyStr det "dispatch_key"
   { source := str det "source" "sem",
     kind := str j "kind",
     tier := str j "tier",
@@ -341,10 +412,12 @@ def Claim.ofJson (j : Json) : Claim :=
     line := optNat (j.getObjValD "line"),
     rule := str det "rule",
     observed := str det "observed",
-    hasThread }
+    hasThread,
+    nonce,
+    dispatchKey }
 
 def Claim.toJson (c : Claim) : Json :=
-  Json.mkObj [
+  let base : List (String × Json) := [
     ("source", .str c.source),
     ("kind", .str c.kind),
     ("tier", .str c.tier),
@@ -352,13 +425,33 @@ def Claim.toJson (c : Claim) : Json :=
     ("line", match c.line with | some n => .num n | none => .null),
     ("rule", .str c.rule)
   ]
+  let base := match c.nonce with
+    | some n => if n.isEmpty then base else base ++ [("nonce", .str n)]
+    | none => base
+  let base := match c.dispatchKey with
+    | some dk => if dk.isEmpty then base else base ++ [("dispatch_key", .str dk)]
+    | none => base
+  Json.mkObj base
+
+def envNonEmpty (name : String) : IO (Option String) := do
+  match ← IO.getEnv name with
+  | some s => pure (if s.isEmpty then none else some s)
+  | none => pure none
 
 /-- Append seal record `r` to `AIRLEAN_SEAL_LOG` when that environment variable is set and
-`r.tier` is `CONFIRMED` or `DEFINITE`. Silently skips when `AIRLEAN_SEAL_LOG` is unset. -/
+`r.tier` is `CONFIRMED` or `DEFINITE`. Automatically binds `AIRLEAN_SEAL_NONCE` when set in the
+process environment and `r.nonce` is not already populated. Silently skips when `AIRLEAN_SEAL_LOG`
+is unset. -/
 def appendRecord (r : Record) : IO Unit := do
   unless isStrong r.tier do return
   let some path ← IO.getEnv "AIRLEAN_SEAL_LOG" | return
   if path.isEmpty then return
+  let r ← do
+    if r.nonce.isSome then pure r
+    else
+      match ← envNonEmpty "AIRLEAN_SEAL_NONCE" with
+      | some n => pure { r with nonce := some n }
+      | none => pure r
   let h ← IO.FS.Handle.mk path .append
   -- Single write of the complete newline-terminated JSON line for atomic O_APPEND across workers.
   h.write (r.toJson.compress ++ "\n").toUTF8
@@ -378,19 +471,25 @@ def readLog (path : String) : IO (List Record) := do
           out := r :: out
   return out.reverse
 
-/-- `verdictcheck` op `verify_seals`: prefers the process's `AIRLEAN_SEAL_LOG` environment
-variable when set (so an active seal session cannot be redirected by the JSON request), falling
-back to `"seal_log"` for standalone checks. -/
+/-- `verdictcheck` op `verify_seals`: prefers the process's `AIRLEAN_SEAL_LOG` and
+`AIRLEAN_SEAL_NONCE` environment variables when set (so an active seal session cannot be redirected
+or stripped by the JSON request), falling back to `"seal_log"` / `"nonce"` for standalone checks. -/
 def answer (j : Json) : IO Json := do
   let reqPath := (j.getObjValAs? String "seal_log").toOption.getD ""
   let path := match (← IO.getEnv "AIRLEAN_SEAL_LOG") with
     | some p => p
     | none => reqPath
   let records ← readLog path
+  let envNonce ← envNonEmpty "AIRLEAN_SEAL_NONCE"
+  let reqNonce := optNonEmptyStr j "nonce"
   let fs := match j.getObjValD "findings" with
     | .arr a => a.toList
     | _ => []
-  let claims := fs.map Claim.ofJson
+  let claims := fs.map fun f =>
+    let c := Claim.ofJson f
+    match envNonce with
+    | some en => { c with nonce := some en }
+    | none => if c.nonce.isSome then c else { c with nonce := reqNonce }
   let bad := verifySeals records claims
   return Json.mkObj [
     ("ok", .bool bad.isEmpty),

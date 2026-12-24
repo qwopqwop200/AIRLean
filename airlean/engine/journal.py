@@ -25,6 +25,7 @@ from airlean import paths
 
 JOURNAL_SCHEMA = "airlean-journal"
 JOURNAL_SCHEMA_VERSION = 1
+STAMP_PREFIX_BYTES = 65536
 _COMPANION_SUFFIXES = (".blobs", ".events.jsonl", ".meta.jsonl", ".after.jsonl", ".gpu.jsonl")
 
 
@@ -48,12 +49,27 @@ def default_journal_path(
     return paths.cache("journals") / (".".join(parts) + ".jsonl")
 
 
-def _stat_file(p: Path) -> dict[str, int] | None:
+def _content_prefix_sha256(p: Path, *, max_bytes: int = STAMP_PREFIX_BYTES) -> str | None:
+    """SHA-256 hex digest of the first `max_bytes` of `p`, or None if unreadable."""
+    try:
+        with p.open("rb") as fh:
+            data = fh.read(max_bytes)
+    except OSError:
+        return None
+    return hashlib.sha256(data).hexdigest()
+
+
+def _stat_file(p: Path, *, include_digest: bool = True) -> dict[str, Any] | None:
     try:
         st = p.stat()
     except OSError:
         return None
-    return {"size": int(st.st_size), "mtime_ns": int(st.st_mtime_ns)}
+    info: dict[str, Any] = {"size": int(st.st_size), "mtime_ns": int(st.st_mtime_ns)}
+    if include_digest:
+        digest = _content_prefix_sha256(p)
+        if digest is not None:
+            info["content_sha256"] = digest
+    return info
 
 
 def _collect_library_paths(ds: Iterable[Any]) -> list[str]:
@@ -90,18 +106,27 @@ def _collect_library_paths(ds: Iterable[Any]) -> list[str]:
     return sorted(found)
 
 
-def recording_stamp(rec: str | Path | None, ds: Iterable[Any] | None = None) -> dict[str, Any]:
-    """Identify the recording on disk (main file, companion files, and referenced libraries)."""
+def recording_stamp(
+    rec: str | Path | None,
+    ds: Iterable[Any] | None = None,
+    *,
+    include_content_hash: bool = True,
+) -> dict[str, Any]:
+    """Identify the recording on disk (main file, companion files, and referenced libraries).
+
+    Includes a SHA-256 prefix/header digest (`content_sha256`) alongside `(size, mtime_ns)` by
+    default so same-size, same-mtime edits still invalidate resumed journals.
+    """
     if not rec:
         return {}
     p = Path(rec).resolve()
-    main = _stat_file(p)
+    main = _stat_file(p, include_digest=include_content_hash)
     if main is None:
         return {"path": str(p)}
     stamp: dict[str, Any] = {"path": str(p), **main}
-    companions: dict[str, dict[str, int]] = {}
+    companions: dict[str, dict[str, Any]] = {}
     for suf in _COMPANION_SUFFIXES:
-        info = _stat_file(Path(f"{p}{suf}"))
+        info = _stat_file(Path(f"{p}{suf}"), include_digest=include_content_hash)
         if info is not None:
             companions[suf] = info
     if companions:

@@ -111,6 +111,38 @@ def exactMismatches (v : View) (g det : ByteArray) (esz : Nat) (fmt : Option Fmt
   let r := exactCore v g det esz fmt
   (r.1, r.2.filter fun (e0, e1, _) => exactDiffers v g det e0 e1)
 
+/-- Whether a single-byte mismatch at `pos` inside a mixed-dtype `device char*` binding belongs
+to a whole, naturally aligned float element (of one of the float kinds `fks` written to the
+binding) where both reference `v` and GPU `g` hold NaNs in that float format. -/
+def isMixedNanByte (v : View) (g : ByteArray) (fks : List Fk) (pos : Nat) : Bool :=
+  fks.any fun k =>
+    let sz := k.size
+    let e0 := pos / sz * sz
+    let e1 := e0 + sz
+    e1 ≤ v.size && e1 ≤ g.size &&
+    (List.range sz).all (fun j => v.wr (e0 + j)) &&
+    isNanPair (some (Fk.toFmt k)) sz (le v.data e0 e1) (le g e0 e1)
+
+/-- Whether `pos` lies inside any (possibly unaligned) whole float span `[e0, e0 + sz)` of a
+written float kind `k ∈ fks` where both `v` and `g` decode as NaN in `k`. -/
+def hasUnalignedMixedNan (v : View) (g : ByteArray) (fks : List Fk) (pos : Nat) : Bool :=
+  fks.any fun k =>
+    let sz := k.size
+    (List.range sz).any fun off =>
+      if off ≤ pos then
+        let e0 := pos - off
+        let e1 := e0 + sz
+        e1 ≤ v.size && e1 ≤ g.size &&
+        (List.range sz).all (fun j => v.wr (e0 + j)) &&
+        isNanPair (some (Fk.toFmt k)) sz (le v.data e0 e1) (le g e0 e1)
+      else false
+
+/-- Filter aligned quiet-NaN payload byte differences out of single-byte mismatches on a
+mixed-dtype `device char*` binding that receives float stores of kinds `fks`. -/
+def filterMixedNan (v : View) (g : ByteArray) (fks : List Fk) (es : List (Nat × Nat × Bool)) :
+    List (Nat × Nat × Bool) :=
+  es.filter fun (e0, e1, _) => !(e1 == e0 + 1 && isMixedNanByte v g fks e0)
+
 /-- `stage_d_ref._whole_elements`: every element is written entirely or not at all. -/
 def wholeElements (v : View) (esz : Nat) : Bool :=
   let n := v.size / esz * esz
@@ -166,14 +198,31 @@ structure Tol where
 
 def fmax (a b : Float) : Float := if a < b then b else a
 
-/-- `stage_d_ref._mc_tolerance`: the tolerance `g` is outside of, `none` when it is within it. An
-infinity counts as the largest finite value of its sign. -/
-def mcTolerance (o : Tol) (k : Fk) (a g spread : Float) : Option Float :=
-  let clamp (v : Float) := if v.isInf then (if v < 0.0 then -maxFinite k else maxFinite k) else v
-  let A := clamp a
-  let G := clamp g
-  let tol := fmax (fmax (o.spread * spread) (o.ulps * ulp k A)) (fmax (o.rel * A.abs) (absFloor k))
-  if (G - A).abs > tol then some tol else none
+/-- Base tolerance for reference value `a` and Monte-Carlo spread `spread`. -/
+def mcTolBase (o : Tol) (k : Fk) (a spread : Float) : Float :=
+  let aMag := if a.isInf then maxFinite k else a
+  fmax (fmax (o.spread * spread) (o.ulps * ulp k aMag)) (fmax (o.rel * aMag.abs) (absFloor k))
+
+/-- Stage D Monte-Carlo tolerance check (neither `a` nor `g` is NaN).
+Mirrors `Bounds/FormatBounds.lean:inf_accept`:
+* finite vs finite: outside when `|g - a| > tol`;
+* Inf vs Inf: accepted iff same sign (`a == g`); opposite-sign Inf is always rejected;
+* Inf vs finite: accepted ONLY when a perturbed MC run also crossed the overflow boundary
+  (`mcOverflow = true`) OR the finite value matches the Inf sign and `|fin| + tol >= maxFinite k`
+  with finite `spread`. -/
+def mcTolerance (o : Tol) (k : Fk) (a g spread : Float) (mcOverflow : Bool := false) : Option Float :=
+  let tol := mcTolBase o k a spread
+  if a.isInf && g.isInf then
+    if a == g then none else some tol
+  else if a.isInf != g.isInf then
+    if mcOverflow then none
+    else
+      let sameSign := (a > 0.0 && g > 0.0) || (a < 0.0 && g < 0.0)
+      let fin := if a.isInf then g else a
+      if sameSign && !spread.isInf && fin.abs + tol >= maxFinite k then none
+      else some tol
+  else
+    if (g - a).abs > tol then some tol else none
 
 /-- `stage_d_ref._approx_candidates`: the elements compared on the approximate path (every byte
 written and approximate in the strict run `a`, exact in the `noapprox` run `b`, deterministic)
@@ -209,33 +258,50 @@ structure ApproxBad where
   spread : Float
   tol : Float
 
+/-- Monte-Carlo spread and overflow-crossing indicator across perturbed runs `mcs` for element `e0`.
+Returns `(spread, mcOverflow)` where `mcOverflow = true` when a perturbed run crossed between
+finite and `G`'s infinity sign (or could not be read / flipped NaN). -/
+def mcStats (k : Fk) (A G : Float) (mcs : List (Option View)) (e0 : Nat) : Float × Bool := Id.run do
+  let esz := k.size
+  let inf : Float := 1.0 / 0.0
+  let mut spread : Float := 0.0
+  let mut mcOverflow : Bool := false
+  for c in mcs do
+    match c with
+    | none => spread := inf; mcOverflow := true; break
+    | some cv =>
+      if !(List.range esz).all (fun j => cv.wr (e0 + j)) then
+        spread := inf; mcOverflow := true; break
+      let C := decode k (le cv.data e0 (e0 + esz))
+      if C.isNaN != A.isNaN then
+        spread := inf; mcOverflow := true; break
+      if !C.isNaN && !A.isNaN then
+        if A.isInf != C.isInf then
+          if (!A.isInf && G.isInf && C == G) || (A.isInf && !G.isInf && !C.isInf) then
+            mcOverflow := true
+        let d := if !(C.isInf || A.isInf) then (C - A).abs else if C == A then 0.0 else inf
+        spread := fmax spread d
+  return (spread, mcOverflow)
+
+/-- Judge a single candidate element `e0` against perturbed runs `mcs`. -/
+def mcJudgeElem (o : Tol) (k : Fk) (a : View) (g : ByteArray) (mcs : List (Option View)) (e0 : Nat) :
+    Option ApproxBad :=
+  let esz := k.size
+  let A := decode k (le a.data e0 (e0 + esz))
+  let G := decode k (le g e0 (e0 + esz))
+  let (spread, mcOverflow) := mcStats k A G mcs e0
+  if A.isNaN || G.isNaN then
+    if spread == 0.0 && A.isNaN != G.isNaN then some ⟨e0, spread, 0.0 / 0.0⟩ else none
+  else
+    match mcTolerance o k A G spread mcOverflow with
+    | some tol => some ⟨e0, spread, tol⟩
+    | none => none
+
 /-- `stage_d_ref.mc_judge` for one binding: of the candidates `cand`, those outside the tolerance the
 perturbed runs `mcs` (this binding's view in each, `none` when a run has none) give. -/
 def mcJudge (o : Tol) (k : Fk) (a : View) (g : ByteArray) (mcs : List (Option View)) (cand : List Nat) :
-    List ApproxBad := Id.run do
-  if mcs.isEmpty then return []
-  let esz := k.size
-  let inf : Float := 1.0 / 0.0
-  let mut out : Array ApproxBad := #[]
-  for e0 in cand do
-    let A := decode k (le a.data e0 (e0 + esz))
-    let G := decode k (le g e0 (e0 + esz))
-    let mut spread : Float := 0.0
-    for c in mcs do
-      match c with
-      | none => spread := inf; break
-      | some cv =>
-        if !(List.range esz).all (fun j => cv.wr (e0 + j)) then spread := inf; break
-        let C := decode k (le cv.data e0 (e0 + esz))
-        if C.isNaN != A.isNaN then spread := inf; break
-        if !C.isNaN && !A.isNaN then
-          let d := if !(C.isInf || A.isInf) then (C - A).abs else if C == A then 0.0 else inf
-          spread := fmax spread d
-    if A.isNaN || G.isNaN then
-      if spread == 0.0 && A.isNaN != G.isNaN then out := out.push ⟨e0, spread, 0.0 / 0.0⟩
-      continue
-    if let some tol := mcTolerance o k A G spread then out := out.push ⟨e0, spread, tol⟩
-  return out.toList
+    List ApproxBad :=
+  if mcs.isEmpty then [] else cand.filterMap (mcJudgeElem o k a g mcs)
 
 /-! ## The launch -/
 
@@ -274,14 +340,17 @@ structure Code where
   /-- `device char*` bindings and the float type of every device store (`none`: not one type). -/
   bytes : List Nat
   storeKind : Option Fk
+  /-- Per-binding inferred float store summary (`AirFacts.bindingStoreKinds`). -/
+  bindingStoreKinds : List (Nat × BindingStoreInfo) := []
 
 def Code.ofModule (m : Module) (kernel : String) : Code :=
   let fs := kernelFunctions m kernel
   if (m.kernels.find? (·.name == kernel)).isNone then
-    { atomics := none, tensorOps := false, types := [], bytes := [], storeKind := none }
+    { atomics := none, tensorOps := false, types := [], bytes := [], storeKind := none, bindingStoreKinds := [] }
   else
     { atomics := atomicsOf m fs, tensorOps := AirFacts.tensorOps fs, types := bufferTypes m kernel,
-      bytes := byteBindings m kernel, storeKind := deviceStoreKind fs }
+      bytes := byteBindings m kernel, storeKind := deviceStoreKind fs,
+      bindingStoreKinds := AirFacts.bindingStoreKinds m kernel }
 
 /-- `stage_d_ref._caps`: why the run cannot CONFIRM a mismatch. `fixups`: pointer fixups the replay
 applies; `ignoreMis`: leave out the element-aligned misaligned findings. -/
@@ -382,9 +451,15 @@ def classify (L : Launch) (r : Run) : Classified := Id.run do
   let base := L.code.types.filterMap fun (i, k, _) => k.map (i, ·)
   let mut kinds := base
   let mut inferred := []
-  if let some k := L.code.storeKind then
-    for i in L.code.bytes do
-      if (kinds.lookup i).isNone then
+  for i in L.code.bytes do
+    if (kinds.lookup i).isNone then
+      let inferredKind? : Option Fk := match L.code.bindingStoreKinds.lookup i with
+        | some info =>
+          match info.singleKind? with
+          | some k => some k
+          | none => if info.floatKinds.isEmpty && !info.hasOther then L.code.storeKind else none
+        | none => L.code.storeKind
+      if let some k := inferredKind? then
         if let some v := r.views i then
           if wholeElements v k.size then
             kinds := kinds ++ [(i, k)]
@@ -403,7 +478,12 @@ def classify (L : Launch) (r : Run) : Classified := Id.run do
       | none => match (L.code.types.find? (·.1 == i)) with
         | some (_, _, s) => s
         | none => if v.size % 4 == 0 then 4 else 1
-    let (c, bad) := exactMismatches v (gpu0 L i) (det i) esz (fk.map Fk.toFmt)
+    let (c, bad0) := exactMismatches v (gpu0 L i) (det i) esz (fk.map Fk.toFmt)
+    let bad :=
+      if fk.isNone && L.code.bytes.contains i then
+        let fks := (L.code.bindingStoreKinds.lookup i).map (·.floatKinds) |>.getD []
+        if fks.isEmpty then bad0 else filterMixedNan v (gpu0 L i) fks bad0
+      else bad0
     exactBytes := exactBytes + c
     if !bad.isEmpty then exact := exact ++ [(i, bad)]
   return { kinds, inferred, order, exactBytes, nondetBytes := nondet, exact }
@@ -618,7 +698,19 @@ def run (inp : Input) : Output := Id.run do
   let models := if misaligned && bl.isEmpty then inp.models.map (modelStats L a cl approxBad rs) else []
   let mis := misaligned && misConfirmed (!bl.isEmpty) (models.map ModelStats.model)
   let cs := caps L.code L.fixups a.facts mis
-  let fs := cl.exact.map (fun (i, es) => found L a cs mis i false (cl.kinds.lookup i) es []) ++
+  let exactCapsFor (i : Nat) (es : List (Nat × Nat × Bool)) : List String :=
+    if (cl.kinds.lookup i).isNone && L.code.bytes.contains i then
+      let fks := (L.code.bindingStoreKinds.lookup i).map (·.floatKinds) |>.getD []
+      if !fks.isEmpty then
+        match a.views i with
+        | some v =>
+          if es.any (fun (e0, e1, _) => e1 == e0 + 1 && hasUnalignedMixedNan v (gpu0 L i) fks e0) then
+            cs ++ ["mixed-dtype device char* binding: unaligned NaN-payload ambiguity"]
+          else cs
+        | none => cs
+      else cs
+    else cs
+  let fs := cl.exact.map (fun (i, es) => found L a (exactCapsFor i es) mis i false (cl.kinds.lookup i) es []) ++
     approxBad.map fun (i, bad) =>
       let k := cl.kinds.lookup i
       let esz := (k.map Fk.size).getD 1
@@ -694,5 +786,74 @@ theorem found_exact {L : Launch} {a : Run} {cs : List String} {mis : Bool} {i : 
   · split at h
     · simp at h
     · simp at h
+
+/-- Aligned quiet-NaN payload byte differences in mixed-dtype `device char*` bindings are never
+kept by `filterMixedNan`. -/
+theorem filterMixedNan_drops_aligned_nan {v : View} {g : ByteArray} {fks : List Fk}
+    {es : List (Nat × Nat × Bool)} {e0 : Nat} {whole : Bool}
+    (hnan : isMixedNanByte v g fks e0 = true) :
+    (e0, e0 + 1, whole) ∉ filterMixedNan v g fks es := by
+  intro hmem
+  simp only [filterMixedNan, List.mem_filter, Bool.not_eq_true', Bool.and_eq_false_iff] at hmem
+  rcases hmem.2 with hne | hf
+  · simp at hne
+  · rw [hnan] at hf; cases hf
+
+/-- A non-boundary `Inf`-vs-finite mismatch (no perturbed MC overflow, and either opposite sign
+or `|fin| + tol < maxFinite k` or infinite spread) is never accepted by `mcTolerance`. -/
+theorem mcTolerance_rejects_spurious_inf {o : Tol} {k : Fk} {a g spread : Float} {mcOverflow : Bool}
+    (hdiff : a.isInf ≠ g.isInf)
+    (hnoOv : mcOverflow = false)
+    (hnonBnd : (((a > 0.0 && g > 0.0) || (a < 0.0 && g < 0.0)) &&
+      !spread.isInf && (if a.isInf then g else a).abs + mcTolBase o k a spread >= maxFinite k) = false) :
+    (mcTolerance o k a g spread mcOverflow).isSome = true := by
+  unfold mcTolerance
+  have h1 : (a.isInf && g.isInf) = false := by
+    cases ha : a.isInf <;> cases hg : g.isInf <;> simp_all
+  have h2 : (a.isInf != g.isInf) = true := by
+    cases ha : a.isInf <;> cases hg : g.isInf <;> simp_all
+  simp [h1, h2, hnoOv, hnonBnd]
+
+/-- Opposite-sign infinities (`+Inf` vs `-Inf`) are never accepted by `mcTolerance`. -/
+theorem mcTolerance_rejects_inf_sign_mismatch {o : Tol} {k : Fk} {a g spread : Float}
+    {mcOverflow : Bool}
+    (ha : a.isInf = true) (hg : g.isInf = true) (hne : (a == g) = false) :
+    (mcTolerance o k a g spread mcOverflow).isSome = true := by
+  unfold mcTolerance
+  simp [ha, hg, hne]
+
+/-- Non-boundary `Inf`-vs-finite mismatches are never silently accepted by `mcJudge`:
+when `mcs` is non-empty, `e0 ∈ cand`, neither `A` nor `G` is NaN, `A.isInf ≠ G.isInf`,
+no perturbed MC run crossed the overflow boundary, and the finite side is not within `tol`
+of `maxFinite k` with matching sign, `mcJudge` reports `e0`. -/
+theorem mcJudge_rejects_spurious_inf {o : Tol} {k : Fk} {a : View} {g : ByteArray}
+    {mcs : List (Option View)} {cand : List Nat} {e0 : Nat}
+    (hmcs : mcs ≠ [])
+    (he0 : e0 ∈ cand)
+    (hAnan : (decode k (le a.data e0 (e0 + k.size))).isNaN = false)
+    (hGnan : (decode k (le g e0 (e0 + k.size))).isNaN = false)
+    (hdiff : (decode k (le a.data e0 (e0 + k.size))).isInf ≠ (decode k (le g e0 (e0 + k.size))).isInf)
+    (hnoOv : (mcStats k (decode k (le a.data e0 (e0 + k.size))) (decode k (le g e0 (e0 + k.size))) mcs e0).2 = false)
+    (hnonBnd :
+      let A := decode k (le a.data e0 (e0 + k.size))
+      let G := decode k (le g e0 (e0 + k.size))
+      let spread := (mcStats k A G mcs e0).1
+      (((A > 0.0 && G > 0.0) || (A < 0.0 && G < 0.0)) &&
+        !spread.isInf && (if A.isInf then G else A).abs + mcTolBase o k A spread >= maxFinite k) = false) :
+    ∃ bad ∈ mcJudge o k a g mcs cand, bad.e0 = e0 := by
+  have hempty : mcs.isEmpty = false := by cases mcs with | nil => exact absurd rfl hmcs | cons _ _ => rfl
+  let A := decode k (le a.data e0 (e0 + k.size))
+  let G := decode k (le g e0 (e0 + k.size))
+  let st := mcStats k A G mcs e0
+  have htol := mcTolerance_rejects_spurious_inf (o := o) (k := k) (a := A) (g := G)
+    (spread := st.1) (mcOverflow := st.2) hdiff hnoOv hnonBnd
+  cases hres : mcTolerance o k A G st.1 st.2 with
+  | none => simp [hres] at htol
+  | some tol =>
+    refine ⟨⟨e0, st.1, tol⟩, ?_, rfl⟩
+    simp only [mcJudge, hempty, Bool.false_eq_true, ↓reduceIte, List.mem_filterMap]
+    refine ⟨e0, he0, ?_⟩
+    simp only [mcJudgeElem, A, G, st] at hAnan hGnan hres ⊢
+    simp [hAnan, hGnan, hres]
 
 end AIRLean.Verdict.StageD

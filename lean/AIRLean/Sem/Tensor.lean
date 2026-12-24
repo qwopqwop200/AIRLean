@@ -526,6 +526,19 @@ def parseLoadStoreTensor? (pre name : String) : Option (Bool × Nat × Nat) := d
     pure (← signedOf sgnTok, ← idxBitsOf idxTok, ← spaceOf spTok)
   | _ => none
 
+/-- Check that shifting a tensor descriptor base address from `oldBase` to `newBase` stays within
+the unsigned 64-bit address range `[0, 2^64)` and preserves allocation slot identity under
+`Ptr.ofAddr`: a tracked `Mem` allocation (`alloc ≥ firstId`) never crosses a `2^40` slot boundary
+into `alloc = 0` or an adjacent buffer, and an untracked/null base never forges a tracked
+allocation. -/
+def sliceBaseOk (oldBase newBase : Int) : Bool :=
+  if oldBase < 0 || oldBase ≥ 2 ^ 64 || newBase < 0 || newBase ≥ 2 ^ 64 then false
+  else
+    let oldPtr := Ptr.ofAddr (UInt64.ofNat oldBase.toNat)
+    let newPtr := Ptr.ofAddr (UInt64.ofNat newBase.toNat)
+    if oldPtr.alloc ≥ firstId then newPtr.alloc == oldPtr.alloc
+    else newPtr.alloc < firstId
+
 /-- The pointer at an interpreter address (its space is the allocation's: the port's business). -/
 def ptrAt (a : Int) (sp : Nat := 1) : TProg Val :=
   if a < 0 || a ≥ 2 ^ 64 then fb "a tensor address outside 64 bits"
@@ -638,7 +651,10 @@ def Desc.addr (d : Desc) (idx : Array Int) (line : Nat) (free : List Nat := []) 
   let b := totalBits / 8
   if !(-(2 ^ 31) ≤ b && b < 2 ^ 31) then
     stp s!"tensor element offset beyond 2^31 bytes: address width not measured (line {line})"
-  pure (some (d.base + b))
+  let nextBase := d.base + b
+  if !sliceBaseOk d.base nextBase then
+    fb s!"tensor element address escapes allocation pointer window (line {line})"
+  pure (some nextBase)
 
 /-- Scale-plane address for a multi-plane `tensor_blockwise` descriptor (plane 1).
 Block size applies to dimension 0 (`blockSizes = (blockSize, 1, ..., 1)` per Metal 4.1). -/
@@ -662,7 +678,10 @@ def Desc.scaleAddr (d : Desc) (idx : Array Int) (line : Nat) : TProg (Option Int
   let b := off * sdt.size
   if !(-(2 ^ 31) ≤ b && b < 2 ^ 31) then
     stp s!"tensor scale-plane offset beyond 2^31 bytes (line {line})"
-  pure (some (d.scaleBase + b))
+  let nextScale := d.scaleBase + b
+  if !sliceBaseOk d.scaleBase nextScale then
+    fb s!"tensor scale-plane address escapes allocation pointer window (line {line})"
+  pure (some nextScale)
 
 /-! ## Values
 
@@ -977,6 +996,9 @@ def call (j : Nat) (c : Call) (nax : Bool := false) (coopVerified : Bool := fals
     let totalBits := off * d.dt.bits
     if totalBits % 8 != 0 then
       stp s!"slice of sub-byte tensor at non-byte-aligned bit offset {totalBits} (line {line})"
+    let newBase := d.base + totalBits / 8
+    if !sliceBaseOk d.base newBase then
+      fb s!"tensor slice base address escapes allocation pointer window (line {line})"
     let mut scaleBase := d.scaleBase
     if d.isMultiplane then
       let bs : Int := d.blockSize
@@ -990,8 +1012,11 @@ def call (j : Nat) (c : Call) (nax : Bool := false) (coopVerified : Bool := fals
           stp s!"slice of multi-plane tensor with dim-{i} stride {s} not divisible by block size {bs} (line {line})"
         soff := soff + offs.getD i 0 * (s / bs)
       let ssz := (d.scaleDt.map (·.size)).getD 1
-      scaleBase := scaleBase + soff * ssz
-    writeDesc P j line a[0]! S[0]! { d with base := d.base + totalBits / 8, ext, sh, scaleBase }
+      let newScaleBase := scaleBase + soff * ssz
+      if !sliceBaseOk scaleBase newScaleBase then
+        fb s!"tensor slice scale-plane base address escapes allocation pointer window (line {line})"
+      scaleBase := newScaleBase
+    writeDesc P j line a[0]! S[0]! { d with base := newBase, ext, sh, scaleBase }
     return none
   if let some (signed, idxBits, spVal) := parseDataPtrTensor? name then
     if n != 5 then fb s!"{name} with {n} arguments"

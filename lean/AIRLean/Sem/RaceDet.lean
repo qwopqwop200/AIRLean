@@ -466,22 +466,30 @@ def St.start (S : St) (tg n : Nat) : St :=
            syncTaintTg := false, hb := Array.replicate n {}, syncTg := {}, mep1 := 0, mep3 := 0 }
 
 /-- A collective of lanes `lanes` (a bit per lane) of SIMD group `sg` fired
-(`TGState.next_phase`): one entry per run of equal lane sets, the oldest dropped past 1024. -/
-def St.collective (S : St) (sg : Nat) (lanes : UInt32) : St :=
+(`TGState.next_phase`): one entry per run of equal lane sets, the oldest dropped past 1024.
+Only memory-barrier collectives (`isMemBar = true`, e.g. `air.simdgroup.barrier`) record
+participating lanes in `fired` so that `sgOrdered` / `conflict` only suppresses same-SIMD races
+across memory barriers, never across execution-only value collectives (`simd_sum`, `simd_shuffle`,
+`quad_*`). When `isMemBar = false`, `phase` still advances and a `0` lane mask is recorded so
+earlier runs cannot bleed across the phase. -/
+def St.collective (S : St) (sg : Nat) (lanes : UInt32) (isMemBar : Bool := true) : St :=
+  let effLanes : UInt32 := if isMemBar then lanes else 0
   let ph := S.phase.getD sg 0 + 1
   let runs := S.fired.getD sg #[]
-  let runs := if runs.back?.any (·.2 == lanes) then runs else
-    let runs := runs.push (ph, lanes)
+  let runs := if runs.back?.any (·.2 == effLanes) then runs else
+    let runs := runs.push (ph, effLanes)
     if runs.size > 1024 then runs.extract 512 runs.size else runs
   { S with phase := S.phase.setIfInBounds sg ph, fired := S.fired.setIfInBounds sg runs }
 
 /-- A barrier with flags `flags` (the first waiting thread's) fired: the next interval (after
-`flushWW`). With atomics in the module (`hasSync`), the waiting threads `ths` join their clocks:
-both levels when every one's flags (`all`) have `mem_device`, else level 1 (`barrier_sync`). -/
+`flushWW`). Clears threadgroup-memory records (`tgm`) only when `!strict` AND `all &&& 2 != 0`
+(`mem_threadgroup` covers address space 3). With atomics in the module (`hasSync`), the waiting
+threads `ths` join their clocks: both levels when every one's flags (`all`) have `mem_device`,
+else level 1 (`barrier_sync`). -/
 def St.barrier (S : St) (flags : Nat) (hasSync : Bool) (ths : List Nat) (all : Nat)
     (strict : Bool := false) : St :=
   let S := { S with epoch := S.epoch + 1, syncTaintTg := false,
-                    tgm := if strict then S.tgm else {},
+                    tgm := if strict || all &&& 2 == 0 then S.tgm else {},
                     fired := S.fired.map fun _ => #[],
                     mep1 := S.mep1 + (if all &&& 1 != 0 then 1 else 0),
                     mep3 := S.mep3 + (if all &&& 2 != 0 then 1 else 0) }
@@ -879,10 +887,11 @@ def St.flushWW (C : Cfg) (S : St) : Except String (St × Array Out) := do
 
 /-! ## What the interpreter knows of the program -/
 
-/-- Does `i` establish or depend on non-relaxed ordering (a fence, a non-relaxed atomic, or an
-unknown non-AIR/non-LLVM call)? When no instruction in the module does, relaxed atomics cannot
-create any happens-before edge, so a branch controlling only relaxed atomics does not taint
-synchronisation (`ctlSync`). -/
+/-- Does `i` establish or depend on non-relaxed ordering (a fence, a non-relaxed atomic, an
+unrecognized `air.atomic.*` signature, or an unknown non-AIR/non-LLVM call)? Fails closed (`true`)
+on unrecognized `air.atomic.*` signatures and checks both success and failure orderings on
+`cmpxchg`. When no instruction in the module does, relaxed atomics cannot create any happens-before
+edge, so a branch controlling only relaxed atomics does not taint synchronisation (`ctlSync`). -/
 def hasOrdering (i : Instr) : Bool :=
   match i.op with
   | .fence _ => true
@@ -893,11 +902,18 @@ def hasOrdering (i : Instr) : Bool :=
     if !(n.startsWith "air." || n.startsWith "llvm.") then true
     else if n.startsWith "air.atomic.fence" then true
     else if n.startsWith "air.atomic." then
-      let idx := match (n.drop 11).toString.splitOn "." with
-        | _ :: k :: _ => if k.startsWith "load" then 1 else if k.startsWith "cmpxchg" then 3 else 2
-        | _ => 2
-      match args[idx]? with
-      | some (.int _ 0) => false
+      match (n.drop 11).toString.splitOn "." with
+      | sp :: k :: _ =>
+        if !(sp == "global" || sp == "local" || sp == "generic") then true
+        else if k == "load" then
+          match (args[1]? : Option Value) with | some (.int _ 0) => false | _ => true
+        else if k == "cmpxchg" then
+          match (args[3]? : Option Value), (args[4]? : Option Value) with
+          | some (.int _ 0), some (.int _ 0) => false
+          | _, _ => true
+        else if ["store", "xchg", "add", "sub", "and", "or", "xor", "min", "max"].contains k then
+          match (args[2]? : Option Value) with | some (.int _ 0) => false | _ => true
+        else true
       | _ => true
     else false
   | _ => false
@@ -916,13 +932,21 @@ def maySyncBarOnly (i : Instr) : Bool :=
   | .call n .. => n.startsWith "air.wg.barrier"
   | _ => false
 
-/-- `machine._uses_atomics`. -/
+/-- `machine._uses_atomics`: aligned with `maySync`/`hasOrdering` — returns `true` on atomic or
+coherent intrinsics, LLVM `atomicrmw`/`cmpxchg`/`fence`, and unknown non-`air.`/non-`llvm.`
+external declarations (or calls to undeclared external non-`air.`/non-`llvm.` functions). -/
 def usesAtomics (m : Module) : Bool :=
   m.functions.any fun f =>
     if f.isDecl then
+      !(f.name.startsWith "air." || f.name.startsWith "llvm.") ||
       ["air.atomic.", "air.load.system_coherent", "air.store.system_coherent",
        "air.load.device_coherent", "air.store.device_coherent"].any (f.name.startsWith ·)
-    else f.blocks.any fun b => b.instrs.any fun i => i.op matches .atomicrmw .. | .cmpxchg .. | .fence _
+    else f.blocks.any fun b => b.instrs.any fun i =>
+      match i.op with
+      | .atomicrmw .. | .cmpxchg .. | .fence _ => true
+      | .call n .. =>
+        !(n.startsWith "air." || n.startsWith "llvm.") && (m.function? n).all (·.isDecl)
+      | _ => false
 
 /-- The local names an instruction reads (Python `Instr.args`, and with `phi` a phi's incoming
 values). -/

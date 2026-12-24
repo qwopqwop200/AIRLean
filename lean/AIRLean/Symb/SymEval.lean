@@ -813,6 +813,10 @@ def sibinLane (line : Nat) (b : B) (op : BinOp) (fl : Flags) (lane : Ty) (x y : 
   else match x, y with
   | _, .conc (.poison _) =>
     if Eval.isDiv op then .fault b (.poisonUse "divisor") else .ok b (.conc (.poison lane))
+  | .conc (.poison _), .conc (.int _ 0) | .conc (.poison _), .conc (.wide _ 0 0) =>
+    if Eval.isDiv op then .fault b .divByZero else .ok b (.conc (.poison lane))
+  | .conc (.poison _), .int _ _ =>
+    if Eval.isDiv op then .stop "symbolic divisor with poison dividend" else .ok b (.conc (.poison lane))
   | .conc (.poison _), _ => .ok b (.conc (.poison lane))
   | _, _ =>
     match SV.width2 x y with

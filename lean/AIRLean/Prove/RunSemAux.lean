@@ -683,7 +683,7 @@ theorem shiftOffS_pres {off : Arg} {d : Int} :
 def SOut.LaneEq (l : Nat) : SOut → Prop
   | .next th | .load _ _ _ th | .store _ _ _ th | .pload _ _ _ th | .pstore _ _ _ th
   | .memset _ _ _ th | .memcpy _ _ _ th | .coll _ _ _ _ _ th | .matLoad _ _ _ _ _ th
-  | .matStore _ _ _ _ _ th | .barrier _ _ th => th.lane = l
+  | .matStore _ _ _ _ _ th | .barrier _ _ th _ => th.lane = l
   | .branch _ t f => t.lane = l ∧ f.lane = l
   | .switch cs dflt => (∀ x ∈ cs, x.2.lane = l) ∧ dflt.lane = l
   | .done | .fault _ => True
@@ -806,7 +806,7 @@ private theorem step_grows_ext {c : Code} {th : STh} {dst line : Nat} {note : UI
           · refine SPres.cond' (SPres.cond_nested_unsup' (SPres.cond_nested_unsup' ?_)) SPres.bind_unsup'
             exact SPres.cond'
               (SPres.cond_nested_unsup' (SPres.cond_nested_unsup' (SPres.pure' rfl)))
-              (SPres.cond_nested_unsup' (SPres.pure' rfl))
+              (SPres.cond_nested_unsup' (SPres.cond_nested_unsup' (SPres.pure' rfl)))
           · exact SPres.unsup'
         · -- isNop
           exact SPres.cond' (SPres.pure' rfl) SPres.bind_unsup'
@@ -819,9 +819,13 @@ private theorem step_grows_sync {c : Code} {th : STh} {dst line : Nat} {note : U
     SPres (step c th) (SOut.LaneEq th.lane) := by
   cases sk with
   | barrier isSimd =>
-    cases isSimd <;> (
+    cases isSimd with
+    | true =>
       unfold step; rw [hins]
-      exact SPres.bindT (discard_pres (SPres.mapM' (fun _ => fetch_pres) _)) fun _ => SPres.pure' rfl)
+      exact SPres.bindT (discard_pres (SPres.mapM' (fun _ => fetch_pres) _)) fun _ => SPres.pure' rfl
+    | false =>
+      unfold step; rw [hins]
+      exact SPres.bindT (SPres.mapM' (fun _ => fetch_pres) _) fun _ => SPres.pure' rfl
   | simd name consts =>
     unfold step; rw [hins]; dsimp only
     cases GroupEval.collOf name rty consts c.ftz with

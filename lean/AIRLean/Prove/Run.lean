@@ -60,6 +60,8 @@ structure Path where
   regions : Array (Nat × Nat) := #[]
   /-- Per-`(fn, pc)` symbolic branch fork counter along this path (`V39-unroll`). -/
   visits : Std.HashMap (Nat × Nat) Nat := {}
+  /-- `mem_flags` of the barrier that terminated this path (`3` = device|threadgroup by default). -/
+  barFlags : Nat := 3
   deriving Inhabited
 
 inductive PEnd where
@@ -669,7 +671,7 @@ def exploreUntil (c : Code) (L : Launch) (shared : Std.HashMap Loc Arg)
       exploreSwitch L.maxPaths (exploreUntil c L shared init stop fuel) dflt cases.toList p
     | .done => pure #[(p, .done)]
     | .fault why => pure #[pathFault p why]
-    | .barrier prio line th => pure #[({ p with th }, .barrier prio line th.pc)]
+    | .barrier prio line th memFlags => pure #[({ p with th, barFlags := memFlags }, .barrier prio line th.pc)]
     | .coll site prio coll args dst th =>
       pure #[({ p with th }, .coll site prio coll args dst th.pc)]
     | .matLoad ety vn p0 p1 dst th =>
@@ -985,6 +987,8 @@ structure TSum where
   regions : Array (Nat × Nat)
   /-- Obligations, each under its path's condition. -/
   obls : Array (Arg × String)
+  /-- Effective `mem_flags` of the barrier that terminated this interval (bitwise AND across paths). -/
+  barFlags : Nat := 3
   deriving Inhabited
 
 /-- What `merge` gathers from the paths: obligations (under their path conditions), footprints,
@@ -1045,8 +1049,10 @@ def merge (shared : Std.HashMap Loc Arg) (init : Loc → DM Arg) (ps : Array (Pa
     let rcs := live.map fun (p, _) => p.rcond.getD l (.imm 0)
     let g ← if rcs.all (· == .imm 1) then pure (.imm 1) else chain 1 cs rcs
     pure (rc.insert l g)) {}
+  let barFlags := live.foldl (fun acc (p, _) => acc &&& p.barFlags) 3
   pure { endAt, th, writes := writes.toArray
-         reads := a.reads, wset := a.wset, wcond, rcond, regions := a.regions, obls := a.obls }
+         reads := a.reads, wset := a.wset, wcond, rcond, regions := a.regions, obls := a.obls,
+         barFlags }
 
 /-- Accumulator for write-write conflict checking across threads `0 .. k-1`. -/
 structure WWAcc where
@@ -1287,5 +1293,76 @@ def runFrom (c : Code) (L : Launch) (initByte : Loc → DM Arg) :
 
 def runGroup (c : Code) (L : Launch) (initByte : Loc → DM Arg) (init : Array STh) : DM GRes :=
   runFrom c L initByte L.maxIntervals 0 init {} #[] {} false
+
+/-- Whether an access at `l` remains unsynchronised across a barrier with `mem_flags = flags`:
+addrspace 1 (`device`) is synchronised iff `(flags &&& 1) != 0`;
+addrspace 3 (`threadgroup`) is synchronised iff `(flags &&& 2) != 0`. -/
+def keepUnsyncLoc (flags : Nat) (l : Loc) : Bool :=
+  (l.space == 1 && (flags &&& 1) == 0) || (l.space == 3 && (flags &&& 2) == 0)
+
+/-- Whether an access in address space `sp` remains unsynchronised across a barrier with
+`mem_flags = flags`. -/
+def keepUnsyncSpace (flags sp : Nat) : Bool :=
+  (sp == 1 && (flags &&& 1) == 0) || (sp == 3 && (flags &&& 2) == 0)
+
+/-- Retain only the accesses of `s` that a barrier with `mem_flags = flags` does NOT
+synchronise (`space == 1` when bit 0 is clear, `space == 3` when bit 1 is clear). -/
+def TSum.retainUnsync (flags : Nat) (s : TSum) : TSum :=
+  { endAt := .done
+    th := default
+    writes := #[]
+    reads := s.reads.filter (keepUnsyncLoc flags)
+    wset := s.wset.filter (keepUnsyncLoc flags)
+    wcond := s.wcond.filter fun l _ => keepUnsyncLoc flags l
+    rcond := s.rcond.filter fun l _ => keepUnsyncLoc flags l
+    regions := s.regions.filter fun (sp, _) => keepUnsyncSpace flags sp
+    obls := #[]
+    barFlags := 3 }
+
+/-- Combine carried unsynchronised accesses from prior intervals (if any) with the current
+interval's per-thread summaries `sums`. When `carried` is empty (interval 0 or after a full
+`mem_device | mem_threadgroup` barrier), returns `sums` unchanged. -/
+def carrySums (carried sums : Array TSum) : DM (Array TSum) :=
+  if carried.isEmpty then pure sums
+  else
+    (List.range sums.size).foldlM (fun acc j => do
+      if j < carried.size then
+        let s' ← combineTSum carried[j]! sums[j]!
+        pure (acc.push s')
+      else
+        pure (acc.push sums[j]!)) (Array.mkEmpty sums.size)
+
+/-- Run threads `ths` interval by interval while enforcing Metal barrier `mem_flags`:
+a barrier clears `addrspace 1` (`device`) accesses only when `(flags &&& 1) != 0` and
+clears `addrspace 3` (`threadgroup`) accesses only when `(flags &&& 2) != 0`. Any prior
+unsynchronised accesses stay live in `carried` and are included in subsequent `raceCheck` calls. -/
+def runFromFlags (c : Code) (L : Launch) (initByte : Loc → DM Arg) :
+    Nat → Nat → Array STh → Std.HashMap Loc Arg → Array (Arg × String) → Fp → Bool →
+    Array TSum → DM GRes
+  | 0, _, _, _, _, _, _, _ => throw "too many barrier intervals"
+  | fuel + 1, iv, ths, shared, obls, fp, usedColl, carried => do
+    let (sums, shared, obls) ← runInterval c L initByte ths shared obls
+    let (sums, shared, obls, usedColl) ←
+      runEpochLoop c L initByte (L.cap + 1) sums shared obls usedColl
+    if sums.any (·.endAt matches .fault _) then
+      let fp ← fp.addM sums
+      return { mem := shared, obls, intervals := iv + 1, stuck := true, usedColl, fp }
+    let checked ← carrySums carried sums
+    let robs ← raceCheck checked
+    let obls := obls ++ robs
+    let fp ← fp.addM sums
+    if sums.all (·.endAt == .done) then
+      return { mem := shared, obls, intervals := iv + 1, usedColl, fp }
+    match sums[0]?.map (·.endAt) with
+    | some (e@(PEnd.barrier ..)) =>
+      unless sums.all (·.endAt == e) do throw "threads wait at different barriers or returned"
+      let effFlags := sums.foldl (fun acc s => acc &&& s.barFlags) 3
+      let nextCarry : Array TSum :=
+        if (effFlags &&& 3) == 3 then #[] else checked.map (·.retainUnsync effFlags)
+      runFromFlags c L initByte fuel (iv + 1) (sums.map (·.th)) shared obls fp usedColl nextCarry
+    | _ => throw "threads wait at different barriers or returned"
+
+def runGroupFlags (c : Code) (L : Launch) (initByte : Loc → DM Arg) (init : Array STh) : DM GRes :=
+  runFromFlags c L initByte L.maxIntervals 0 init {} #[] {} false #[]
 
 end AIRLean.Prove

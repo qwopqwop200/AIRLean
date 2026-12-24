@@ -310,4 +310,150 @@ theorem affine_chunk {u m va pa Pa sa Aa vs ps Ps ss As sc bi ρ₁ ρ₂ ρ₃ 
     grind
   grind
 
+/-! ## Block-aligned truncating MMA / dot-product accumulators (FTZ-safe) -/
+
+/-- FTZ-safe error bound for a length-`K` dot product evaluated by a block-aligned truncating
+accumulator of block width `b` (unit roundoff `u`, truncation unit `2u`, FTZ underflow slack `tau`,
+absolute product sum `S_hat = Σ |a_k b_k|`):
+`((K + 2 * ceil(K / b)) * 2 * u) * S_hat + K * tau`. -/
+def truncBlockDotB (K b : Nat) (u tau S_hat : Rat) : Rat :=
+  ((K : Rat) + 2 * (((K + b - 1) / b : Nat) : Rat)) * (2 * u) * S_hat + (K : Rat) * tau
+
+/-- One block of `m` terms aligned to a shared exponent bound `M` (at most the block's absolute
+sum), where each product suffers truncation error at most `2 * u * M` plus FTZ slack `tau`. -/
+inductive TruncBlockTerms (u tau M : Rat) : Nat → Rat → Rat → Rat → Prop
+  | zero : TruncBlockTerms u tau M 0 0 0 0
+  | snoc {m : Nat} {v s A : Rat} (y δ : Rat) :
+      TruncBlockTerms u tau M m v s A →
+      ab y ≤ M →
+      ab δ ≤ 2 * u * M + tau →
+      TruncBlockTerms u tau M (m + 1) (v + y + δ) (s + y) (A + ab y)
+
+/-- Summary invariant of one block of `m` terms in a block-aligned truncating accumulator:
+`0 ≤ A`, `|s| ≤ A`, and `|v - s| ≤ m * (2 * u) * A + m * tau`. -/
+structure TruncBlock (u tau : Rat) (m : Nat) (v s A : Rat) : Prop where
+  hA : 0 ≤ A
+  hs : ab s ≤ A
+  herr : ab (v - s) ≤ (m : Rat) * (2 * u) * A + (m : Rat) * tau
+
+private theorem truncBlockTerms_inv {u tau M : Rat} {m : Nat} {v s A : Rat}
+    (h : TruncBlockTerms u tau M m v s A) :
+    0 ≤ A ∧ ab s ≤ A ∧ ab (v - s) ≤ (m : Rat) * (2 * u * M + tau) := by
+  induction h with
+  | zero =>
+    refine ⟨Rat.le_refl, by simp [ab], ?_⟩
+    have : (0 : Rat) - 0 = 0 := by grind
+    rw [this]; simp [ab]
+  | @snoc m v s A y δ _ _ hδ ih =>
+    obtain ⟨hA, hs, herr⟩ := ih
+    have hy := ab_nonneg y
+    have hadd := ab_add s y
+    have htri : ab (v + y + δ - (s + y)) ≤ ab (v - s) + ab δ := by
+      have h1 := ab_add (v - s) δ
+      have h2 : v + y + δ - (s + y) = (v - s) + δ := by grind
+      rw [h2]; exact h1
+    refine ⟨by grind, by grind, ?_⟩
+    have hcast : (((m + 1 : Nat) : Rat)) = (m : Rat) + 1 := by grind
+    rw [hcast]
+    have hexp : ((m : Rat) + 1) * (2 * u * M + tau) = (m : Rat) * (2 * u * M + tau) + (2 * u * M + tau) := by
+      grind
+    grind
+
+/-- Any block of `m` terms aligned to `M ≤ A` (e.g. `M = max |y_k| ≤ Σ |y_k| = A`) satisfies
+`TruncBlock`. -/
+theorem truncBlock_of_terms {u tau M : Rat} {m : Nat} {v s A : Rat}
+    (hu : 0 ≤ u) (hMA : M ≤ A) (h : TruncBlockTerms u tau M m v s A) :
+    TruncBlock u tau m v s A := by
+  obtain ⟨hA, hs, herr⟩ := truncBlockTerms_inv h
+  have hm : (0 : Rat) ≤ (m : Rat) := by exact_mod_cast Nat.zero_le m
+  have h1 : (m : Rat) * (2 * u * M + tau) = (m : Rat) * (2 * u) * M + (m : Rat) * tau := by grind
+  have h2 : (m : Rat) * (2 * u) * M ≤ (m : Rat) * (2 * u) * A :=
+    mul_le_l hMA (nn hm (by grind))
+  exact ⟨hA, hs, by grind⟩
+
+/-- Accumulation of `C` blocks covering `K` terms: each block contributes a `TruncBlock` partial
+sum plus at most two `2u`-truncations (`1` block normalization + `1` inter-block truncating add)
+against the cumulative absolute sum `A + Ab`. -/
+inductive TruncBlockChain (u tau : Rat) : Nat → Nat → Rat → Rat → Rat → Prop
+  | empty : TruncBlockChain u tau 0 0 0 0 0
+  | cons {C K m : Nat} {v s A vb sb Ab δ : Rat} :
+      TruncBlockChain u tau C K v s A →
+      TruncBlock u tau m vb sb Ab →
+      ab δ ≤ 2 * (2 * u) * (A + Ab) →
+      TruncBlockChain u tau (C + 1) (K + m) (v + vb + δ) (s + sb) (A + Ab)
+
+/-- Error bound over `C` blocks and `K` terms in a block-aligned truncating accumulator:
+`|v - s| ≤ (K + 2 * C) * (2 * u) * A + K * tau`. -/
+theorem truncBlockChain_bound {u tau : Rat} {C K : Nat} {v s A : Rat}
+    (hu : 0 ≤ u) (h : TruncBlockChain u tau C K v s A) :
+    0 ≤ A ∧ ab s ≤ A ∧ ab (v - s) ≤ ((K : Rat) + 2 * (C : Rat)) * (2 * u) * A + (K : Rat) * tau := by
+  induction h with
+  | empty =>
+    refine ⟨Rat.le_refl, by simp [ab], ?_⟩
+    have : (0 : Rat) - 0 = 0 := by grind
+    rw [this]; simp [ab]; grind
+  | @cons C K m v s A vb sb Ab δ _ hb hδ ih =>
+    obtain ⟨hA, hs, herr⟩ := ih
+    obtain ⟨hAb, hsb, herrb⟩ := hb
+    have hK0 : (0 : Rat) ≤ (K : Rat) := by exact_mod_cast Nat.zero_le K
+    have hC0 : (0 : Rat) ≤ (C : Rat) := by exact_mod_cast Nat.zero_le C
+    have hm0 : (0 : Rat) ≤ (m : Rat) := by exact_mod_cast Nat.zero_le m
+    have h2u : (0 : Rat) ≤ 2 * u := by grind
+    have htri : ab (v + vb + δ - (s + sb)) ≤ ab (v - s) + ab (vb - sb) + ab δ := by
+      have h1 := ab_add (v - s) (vb - sb)
+      have h2 := ab_add ((v - s) + (vb - sb)) δ
+      have h3 : v + vb + δ - (s + sb) = ((v - s) + (vb - sb)) + δ := by grind
+      rw [h3]; grind
+    have hAterm : ((K : Rat) + 2 * (C : Rat)) * (2 * u) * A ≤
+        ((K : Rat) + (m : Rat) + 2 * (C : Rat)) * (2 * u) * A := by
+      have := nn (nn hm0 h2u) hA
+      have : ((K : Rat) + (m : Rat) + 2 * (C : Rat)) * (2 * u) * A =
+          ((K : Rat) + 2 * (C : Rat)) * (2 * u) * A + (m : Rat) * (2 * u) * A := by grind
+      grind
+    have hAbterm : (m : Rat) * (2 * u) * Ab ≤
+        ((K : Rat) + (m : Rat) + 2 * (C : Rat)) * (2 * u) * Ab := by
+      have := nn (nn (show 0 ≤ (K : Rat) + 2 * (C : Rat) by grind) h2u) hAb
+      have : ((K : Rat) + (m : Rat) + 2 * (C : Rat)) * (2 * u) * Ab =
+          (m : Rat) * (2 * u) * Ab + ((K : Rat) + 2 * (C : Rat)) * (2 * u) * Ab := by grind
+      grind
+    have hcastC : (((C + 1 : Nat) : Rat)) = (C : Rat) + 1 := by grind
+    have hcastK : (((K + m : Nat) : Rat)) = (K : Rat) + (m : Rat) := by grind
+    have hsadd := ab_add s sb
+    refine ⟨by grind, by grind, ?_⟩
+    rw [hcastC, hcastK]
+    have halg : ((K : Rat) + (m : Rat) + 2 * ((C : Rat) + 1)) * (2 * u) * (A + Ab) +
+          ((K : Rat) + (m : Rat)) * tau =
+        ((K : Rat) + (m : Rat) + 2 * (C : Rat)) * (2 * u) * A +
+          ((K : Rat) + (m : Rat) + 2 * (C : Rat)) * (2 * u) * Ab +
+          2 * (2 * u) * (A + Ab) + (K : Rat) * tau + (m : Rat) * tau := by grind
+    grind
+
+/-- **Soundness of `truncBlockDotB`**: any length-`K` block-aligned truncating accumulation over
+at most `ceil(K / b) = (K + b - 1) / b` blocks satisfies `|v - s| ≤ truncBlockDotB K b u tau S_hat`. -/
+theorem truncBlockDotB_sound {u tau v s S_hat : Rat} {C K b : Nat}
+    (hu : 0 ≤ u) (hC : C ≤ (K + b - 1) / b) (h : TruncBlockChain u tau C K v s S_hat) :
+    ab (v - s) ≤ truncBlockDotB K b u tau S_hat := by
+  obtain ⟨hS, -, herr⟩ := truncBlockChain_bound hu h
+  have hCr : (C : Rat) ≤ (((K + b - 1) / b : Nat) : Rat) := by exact_mod_cast hC
+  have hcoef : ((K : Rat) + 2 * (C : Rat)) * (2 * u) ≤
+      ((K : Rat) + 2 * (((K + b - 1) / b : Nat) : Rat)) * (2 * u) := by
+    have := mul_le_l (show (K : Rat) + 2 * (C : Rat) ≤ (K : Rat) + 2 * (((K + b - 1) / b : Nat) : Rat) by grind)
+      (show (0 : Rat) ≤ 2 * u by grind)
+    grind
+  have hmul := Rat.mul_le_mul_of_nonneg_right hcoef hS
+  unfold truncBlockDotB
+  grind
+
+/-- `truncBlockDotB` is non-negative for non-negative `u`, `tau`, and `S_hat`. -/
+theorem truncBlockDotB_nonneg {K b : Nat} {u tau S_hat : Rat}
+    (hu : 0 ≤ u) (htau : 0 ≤ tau) (hS : 0 ≤ S_hat) :
+    0 ≤ truncBlockDotB K b u tau S_hat := by
+  unfold truncBlockDotB
+  have hK0 : (0 : Rat) ≤ (K : Rat) := by exact_mod_cast Nat.zero_le K
+  have hC0 : (0 : Rat) ≤ (((K + b - 1) / b : Nat) : Rat) := by exact_mod_cast Nat.zero_le ((K + b - 1) / b)
+  have h1 := nn (nn (show (0 : Rat) ≤ (K : Rat) + 2 * (((K + b - 1) / b : Nat) : Rat) by grind)
+    (show (0 : Rat) ≤ 2 * u by grind)) hS
+  have h2 := nn hK0 htau
+  grind
+
 end AIRLean.FormatBounds

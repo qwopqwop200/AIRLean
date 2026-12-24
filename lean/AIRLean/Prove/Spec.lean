@@ -90,13 +90,32 @@ structure Cond where
   deriving Inhabited
 
 /-- A declared buffer-level data property (range bounds, injectivity, row-wise injectivity,
-or paged KV-cache mixed-radix layout). -/
+paged KV-cache mixed-radix layout, or identity mapping). -/
 inductive BufProp where
   | range (lo hi : Nat)
   | injective
   | injectiveWithinRows (rowElems distinctElems : Nat)
   | pagedDigits (slotsPerPage elemBytes pageStride : Nat)
+  | identity
   deriving BEq, Repr, Inhabited, DecidableEq
+
+/-- True when `e` contains an `old(...)` subexpression. -/
+def Ex.hasOld : Ex → Bool
+  | .old _ => true
+  | .index _ i => i.hasOld
+  | .un _ e => e.hasOld
+  | .bin _ a b => a.hasOld || b.hasOld
+  | .cond c a b => c.hasOld || a.hasOld || b.hasOld
+  | .call _ args => hasOldList args
+  | .num _ | .flit _ | .var _ => false
+where
+  hasOldList : List Ex → Bool
+    | [] => false
+    | e :: es => e.hasOld || hasOldList es
+
+/-- True when condition `c` uses `old(...)` in its body or loop bounds. -/
+def Cond.hasOld (c : Cond) : Bool :=
+  c.body.hasOld || c.loops.any (fun (_, lo, hi) => lo.hasOld || hi.hasOld)
 
 structure Spec where
   kernel : String := ""
@@ -108,6 +127,10 @@ structure Spec where
   requires : Array Cond := #[]
   ensures : Array Cond := #[]
   properties : Array (String × BufProp) := #[]
+  aliases : List (String × String × Nat) := []
+  allowNoop : Bool := false
+  ensureWritten : List (String × Nat × Nat) := []
+  witnesses : List (String × Nat × Int) := []
   deriving Inhabited
 
 /-! ## Parser -/
@@ -363,6 +386,7 @@ def parseProperty (ws : List String) : Except String (String × BufProp) := do
       throw s!"property: invalid buffer name '{buf}'"
     match kind, args with
     | "injective", [] => pure (buf, .injective)
+    | "identity", [] => pure (buf, .identity)
     | "range", [loS, hiS] =>
       let some lo := loS.toNat? | throw s!"property {buf} range: bad lower bound '{loS}'"
       let some hi := hiS.toNat? | throw s!"property {buf} range: bad upper bound '{hiS}'"
@@ -385,9 +409,9 @@ def parseProperty (ws : List String) : Except String (String × BufProp) := do
         throw s!"property {buf} paged_digits: slots_per_page * elem_bytes ({slotsPerPage * elemBytes}) > page_stride ({pageStride})"
       pure (buf, .pagedDigits slotsPerPage elemBytes pageStride)
     | _, _ =>
-      throw s!"bad property '{kind}': expected injective | range LO HI | injective_within_rows R D | paged_digits S E P"
+      throw s!"bad property '{kind}': expected injective | identity | range LO HI | injective_within_rows R D | paged_digits S E P"
   | _ =>
-    throw "property BUF (injective | range LO HI | injective_within_rows R D | paged_digits S E P)"
+    throw "property BUF (injective | identity | range LO HI | injective_within_rows R D | paged_digits S E P)"
 
 def parseLine (s : Spec) (line : String) : Except String Spec := do
   let words := (line.splitOn " ").filter (· ≠ "")
@@ -437,13 +461,60 @@ def parseLine (s : Spec) (line : String) : Except String Spec := do
     pure { s with consts := s.consts ++ [(name, e)] }
   | "require" :: _ =>
     let (loops, body) ← runP pCond (← tokenize rest)
-    pure { s with requires := s.requires.push { loops, body, text := rest } }
+    let cond : Cond := { loops, body, text := rest }
+    if cond.hasOld then
+      throw "old(...) is not allowed in require preconditions"
+    pure { s with requires := s.requires.push cond }
   | "ensure" :: _ =>
     let (loops, body) ← runP pCond (← tokenize rest)
     pure { s with ensures := s.ensures.push { loops, body, text := rest } }
   | "property" :: ws =>
     let prop ← parseProperty ws
     pure { s with properties := s.properties.push prop }
+  | "alias" :: _ =>
+    let toks ← tokenize rest
+    match toks.toList with
+    | [.id viewBuf, .sym "=", .id baseBuf, .sym "+", .num off] =>
+      unless isValidBufName viewBuf && isValidBufName baseBuf do
+        throw "alias VIEW = BASE + BYTE_OFFSET: invalid buffer name"
+      pure { s with aliases := s.aliases ++ [(viewBuf, baseBuf, off)] }
+    | [.id viewBuf, .sym "=", .id baseBuf] =>
+      unless isValidBufName viewBuf && isValidBufName baseBuf do
+        throw "alias VIEW = BASE + BYTE_OFFSET: invalid buffer name"
+      pure { s with aliases := s.aliases ++ [(viewBuf, baseBuf, 0)] }
+    | _ => throw "alias VIEW = BASE + BYTE_OFFSET"
+  | ["allow_noop"] => pure { s with allowNoop := true }
+  | "allow_noop" :: _ => throw "allow_noop takes no arguments"
+  | "ensure_written" :: _ =>
+    let toks ← tokenize rest
+    match toks.toList with
+    | [.id buf, .sym "[", .num lo, .sym "..", .num hi, .sym "]"] =>
+      unless isValidBufName buf do
+        throw s!"ensure_written: invalid buffer name '{buf}'"
+      unless lo < hi do
+        throw s!"ensure_written {buf}[{lo}..{hi}]: expected lo < hi"
+      pure { s with ensureWritten := s.ensureWritten ++ [(buf, lo, hi)] }
+    | _ => throw "ensure_written BUF[LO..HI]"
+  | "witness" :: _ =>
+    let toks ← tokenize rest
+    match toks.toList with
+    | [.id buf, .sym "[", .num idx, .sym "]", .sym "=", .num val] =>
+      unless isValidBufName buf do
+        throw s!"witness: invalid buffer name '{buf}'"
+      pure { s with witnesses := s.witnesses ++ [(buf, idx, Int.ofNat val)] }
+    | [.id buf, .sym "[", .num idx, .sym "]", .sym "=", .sym "-", .num val] =>
+      unless isValidBufName buf do
+        throw s!"witness: invalid buffer name '{buf}'"
+      pure { s with witnesses := s.witnesses ++ [(buf, idx, -(Int.ofNat val))] }
+    | [.id buf, .sym "=", .num val] =>
+      unless isValidBufName buf do
+        throw s!"witness: invalid buffer name '{buf}'"
+      pure { s with witnesses := s.witnesses ++ [(buf, 0, Int.ofNat val)] }
+    | [.id buf, .sym "=", .sym "-", .num val] =>
+      unless isValidBufName buf do
+        throw s!"witness: invalid buffer name '{buf}'"
+      pure { s with witnesses := s.witnesses ++ [(buf, 0, -(Int.ofNat val))] }
+    | _ => throw "witness BUF[IDX] = VAL"
   | w :: _ => throw s!"unknown statement {w}"
   | [] => pure s
 
@@ -916,6 +987,8 @@ def elabE.natOf (E : Env) (x : Ex) : DM Nat := elabENatOfAux 10000 E x
 
 /-- The truth value of a condition, for every value of its loop variables. -/
 def elabCond (E : Env) (c : Cond) : DM Arg := do
+  if !E.final && c.hasOld then
+    fail "old(...) is not allowed in require preconditions"
   go E c.loops
 where
   go (E : Env) : List (String × Ex × Ex) → DM Arg

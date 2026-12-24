@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Architecture & packaging boundary linter for AIRLean (run by scripts/preflight.sh).
 
-Enforces three repository invariants:
+Enforces four repository invariants:
 1. Lean `partial def` ratchet: total `partial def ` declarations under `lean/AIRLean/` must not
    exceed `MAX_PARTIAL_DEFS` (0).
 2. Wheel packaging boundary: shipped modules under `airlean/` (outside `dev/`, `fuzz/`, `hunt/`,
@@ -10,6 +10,11 @@ Enforces three repository invariants:
    inside functions.
 3. No swallowed Lean `Mismatch`: any `try` block in shipped `airlean/` modules that explicitly
    re-raises `ToolError` before `except Exception:` must also re-raise `Mismatch`.
+4. No-wildcard closed Lean inductive classifiers (`--no-wildcard`): critical closed inductive
+   classifiers (e.g. `Verdict/Assumptions.lean`, `Verdict/StopReasons.lean`, `Rec/Cert.lean`,
+   `Verdict/KernelIdentity.lean`, `Verdict/Select.lean`) must enumerate every constructor explicitly
+   with zero wildcard `_` match arms, and `Verdict/Seal.lean`'s `allowed` dispatcher must fail
+   closed (`| _ => []`).
 """
 from __future__ import annotations
 
@@ -27,6 +32,28 @@ DEV_IMPORT_ALLOWLIST = {
     "airlean/tools/selftest.py",
 }
 _PARTIAL_RE = re.compile(r"\bpartial\s+def\b")
+
+# (relative Lean path, closed inductive name, classifier def name)
+NO_WILDCARD_CLASSIFIERS: tuple[tuple[str, str, str], ...] = (
+    ("lean/AIRLean/Verdict/Assumptions.lean", "AssumptionCategory", "AssumptionCategory.toString"),
+    ("lean/AIRLean/Verdict/Assumptions.lean", "TriggerState", "TriggerState.toJson"),
+    ("lean/AIRLean/Verdict/StopReasons.lean", "StopReason", "StopReason.code"),
+    ("lean/AIRLean/Verdict/StopReasons.lean", "CheckStatus", "CheckStatus.toString"),
+    ("lean/AIRLean/Verdict/KernelIdentity.lean", "Outcome", "Outcome.name"),
+    ("lean/AIRLean/Verdict/Select.lean", "Outcome", "Outcome.str"),
+    ("lean/AIRLean/Rec/Cert.lean", "Verdict", "Verdict.text"),
+    ("lean/AIRLean/Rec/Cert.lean", "Verdict", "Verdict.exit"),
+)
+
+# (relative Lean path, open-domain dispatcher def name, required fail-closed wildcard RHS)
+FAIL_CLOSED_DISPATCHERS: tuple[tuple[str, str, str], ...] = (
+    ("lean/AIRLean/Verdict/Seal.lean", "allowed", "[]"),
+)
+
+_DECL_BOUNDARY = (
+    r"(?=^(?:def|private\s+def|protected\s+def|theorem|lemma|structure|inductive|"
+    r"abbrev|instance|open|namespace|end|section|mutual)\b|\Z)"
+)
 
 
 def _strip_lean_comments(text: str) -> str:
@@ -232,21 +259,141 @@ def _check_toolerror_mismatch_pairs(root: Path) -> list[str]:
     return errors
 
 
+def _lean_inductive_ctors(cleaned: str, name: str) -> list[str] | None:
+    """Return constructor names declared in `inductive <name> where ...`, or None if missing."""
+    m = re.search(rf"^inductive\s+{re.escape(name)}\b.*?\bwhere\b\n(.*?){_DECL_BOUNDARY}", cleaned, re.M | re.S)
+    if not m:
+        return None
+    body = m.group(1)
+    ctors: list[str] = []
+    for line in body.splitlines():
+        s = line.strip()
+        if s.startswith("deriving "):
+            break
+        cm = re.match(r"^\|\s*([A-Za-z_][A-Za-z0-9_']*)\b", s)
+        if cm:
+            ctors.append(cm.group(1))
+    return ctors
+
+
+def _lean_def_body(cleaned: str, name: str) -> str | None:
+    """Return the full text of `def <name> ...` up to the next top-level declaration."""
+    m = re.search(rf"^(?:private\s+|protected\s+)?def\s+{re.escape(name)}\b.*?{_DECL_BOUNDARY}", cleaned, re.M | re.S)
+    return m.group(0) if m else None
+
+
+def _lean_match_arms(body: str) -> list[tuple[str, str]]:
+    """Extract `(lhs_patterns, rhs)` pairs for match arms in a Lean definition body.
+    Handles both multi-line arms (`| .a => ...`) and single-line multi-arm definitions
+    (`| .a => ... | .b => ...`)."""
+    arms: list[tuple[str, str]] = []
+    # Tokenize on `|` markers that begin match arms, keeping `=>` splits intact.
+    flat = re.sub(r"\s+", " ", body).strip()
+    parts = re.split(r"(?:^|\s)\|\s+", flat)
+    for chunk in parts[1:]:
+        if "=>" not in chunk:
+            # Multi-pattern alternative `| .a | .b => rhs`: keep lhs for pattern checking.
+            arms.append((chunk.strip(), ""))
+            continue
+        lhs, rhs = chunk.split("=>", 1)
+        arms.append((lhs.strip(), rhs.strip()))
+    return arms
+
+
+def _is_wildcard_pattern(pat: str) -> bool:
+    """True if a single pattern alternative is a bare wildcard `_`."""
+    for alt in re.split(r"\s+\|\s+", pat):
+        fields = [f.strip() for f in alt.split(",")]
+        if any(f == "_" for f in fields):
+            return True
+    return False
+
+
+def _check_no_wildcard_classifiers(root: Path) -> list[str]:
+    """Ensure critical closed Lean inductive classifiers have zero wildcard arms and cover
+    every constructor explicitly, and critical open-string dispatchers fail closed."""
+    errors: list[str] = []
+    cache: dict[str, str] = {}
+
+    def load(rel: str) -> str | None:
+        if rel not in cache:
+            p = root / rel
+            if not p.is_file():
+                errors.append(f"{rel}: missing file for --no-wildcard check")
+                return None
+            cache[rel] = _strip_lean_comments(p.read_text(encoding="utf-8"))
+        return cache[rel]
+
+    for rel, ind_name, def_name in NO_WILDCARD_CLASSIFIERS:
+        cleaned = load(rel)
+        if cleaned is None:
+            continue
+        ctors = _lean_inductive_ctors(cleaned, ind_name)
+        if not ctors:
+            errors.append(f"{rel}: inductive `{ind_name}` not found or has no constructors")
+            continue
+        body = _lean_def_body(cleaned, def_name)
+        if body is None:
+            errors.append(f"{rel}: classifier `def {def_name}` not found")
+            continue
+        arms = _lean_match_arms(body)
+        if not arms:
+            errors.append(f"{rel}: classifier `def {def_name}` has no match arms")
+            continue
+        for lhs, _rhs in arms:
+            if _is_wildcard_pattern(lhs):
+                errors.append(f"{rel}: `def {def_name}` has forbidden wildcard arm `| {lhs} => ...`")
+        all_lhs = " ".join(lhs for lhs, _ in arms)
+        for c in ctors:
+            if not re.search(rf"(?:\.|{re.escape(ind_name)}\.){re.escape(c)}\b", all_lhs):
+                errors.append(f"{rel}: `def {def_name}` omits explicit arm for `{ind_name}.{c}`")
+
+    for rel, def_name, expected_rhs in FAIL_CLOSED_DISPATCHERS:
+        cleaned = load(rel)
+        if cleaned is None:
+            continue
+        body = _lean_def_body(cleaned, def_name)
+        if body is None:
+            errors.append(f"{rel}: dispatcher `def {def_name}` not found")
+            continue
+        arms = _lean_match_arms(body)
+        wildcard_rhs = [rhs for lhs, rhs in arms if _is_wildcard_pattern(lhs)]
+        if not wildcard_rhs:
+            errors.append(f"{rel}: `def {def_name}` lacks fail-closed wildcard arm `| _ => {expected_rhs}`")
+        for rhs in wildcard_rhs:
+            if rhs != expected_rhs:
+                errors.append(
+                    f"{rel}: `def {def_name}` wildcard arm returns `{rhs}` (expected fail-closed `{expected_rhs}`)"
+                )
+
+    return errors
+
+
 def check_all(root: Path = ROOT) -> list[str]:
     return (
         _check_partial_def_ratchet(root)
         + _check_wheel_import_boundary(root)
         + _check_toolerror_mismatch_pairs(root)
+        + _check_no_wildcard_classifiers(root)
     )
 
 
-def main() -> int:
-    errs = check_all()
+def main(argv: list[str] | None = None) -> int:
+    args = sys.argv[1:] if argv is None else argv
+    if args == ["--no-wildcard"]:
+        errs = _check_no_wildcard_classifiers(ROOT)
+        label = "arch_lint (--no-wildcard)"
+    elif not args:
+        errs = check_all()
+        label = "arch_lint"
+    else:
+        print(f"usage: {Path(sys.argv[0]).name} [--no-wildcard]", file=sys.stderr)
+        return 2
     if errs:
         for e in errs:
-            print(f"arch_lint: FAIL: {e}", file=sys.stderr)
+            print(f"{label}: FAIL: {e}", file=sys.stderr)
         return 1
-    print("arch_lint: clean")
+    print(f"{label}: clean")
     return 0
 
 

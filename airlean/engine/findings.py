@@ -364,9 +364,11 @@ ADVICE = {
     "inactive-lane-read": "read only from active lanes: mask out the lanes past the end before "
                           "the SIMD shuffle or broadcast",
     "undef-use": "an undefined value reaches an address, branch or store: set it on every path",
+    "memcpy-overlap": "source and destination ranges of llvm.memcpy overlap: use memmove or ensure disjoint regions",
     "nonterminating": "check the loop's exit condition for these inputs (a hang, or a loop longer "
                       "than the interpreter's step budget)",
     "output-not-written": "write every output element: check that the grid covers the output",
+    "unwritten-output": "output bytes remained untouched across dual-poison fills: ensure every output element is written",
     "numeric": "compare with a higher-precision reference; check the accumulation precision",
     "nan-introduced": "find the operation that makes NaN or Inf from finite inputs (overflow, 0/0, "
                       "log of 0)",

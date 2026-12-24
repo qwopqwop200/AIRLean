@@ -1,8 +1,9 @@
 import AIRLean.Prove.Equiv
 import AIRLean.Prove.Sound
+import AIRLean.Prove.SoundExtra
 
 /-!
-# Soundness of bit-exact kernel equivalence checking (`proveEquiv`, V40b / Wave 2D)
+# Soundness of bit-exact kernel equivalence checking (`proveEquiv`, V40b / Wave 2D / Wave 3A)
 
 * `proveEquiv_sound`: if `proveEquivOKSym s proof = true` (monolithic LRAT certificate), then for
   every pair of initial memories `m0_1` (for `c1`) and `m0_2` (for `c2`) satisfying each launch's
@@ -16,6 +17,10 @@ import AIRLean.Prove.Sound
   kernels), and scratch buffers listed in `uncompared` are excluded from final-memory comparison.
 * `proveEquiv_sound_sliced`: the same guarantee for parallel per-goal sliced LRAT certificates
   (`proveEquivOKSliced s proofs = true`).
+* `proveEquiv_sound_terminates`, `proveEquiv_sound_sliced_terminates`: unconditional total
+  soundness discharging the `hrun1`/`hrun2` halting existence hypotheses via
+  `run_terminates_all` (every threadgroup terminates cleanly and every schedule of any
+  non-empty threadgroup is step-bounded and deadlock-free).
 -/
 
 namespace AIRLean.Prove
@@ -409,6 +414,51 @@ private theorem runFp_pred_frame {σ T C R' : Type} {B R W P : Loc → Prop}
       (fun i hi a hr => hR i hi a ((hreads_mem_indep K S0 m1 m2 i (c.H i) a).mpr hr))
       (fun i hi a hw => hW i hi a ((hwrites_mem_indep K S0 m1 m2 i (c.H i) a).mpr hw))
       hrest2, hmf⟩
+
+private theorem runFp_pred_frame_exact {σ T C R' : Type} {B R W P : Loc → Prop}
+    {K : Kernel σ Loc UInt8 Nat T C R' Nat} {S0 : Nat → σ} {m1 m2 : Loc → UInt8}
+    {fin1 : Config σ Loc UInt8 Nat} (h : RunFp B R W K S0 m1 fin1)
+    (hBP : ∀ a, B a → P a) (hag : ∀ a, P a → m2 a = m1 a) :
+    ∃ m2', RunFp B R W K S0 m2 (fin1.1, m2') ∧
+      (∀ a, P a → m2' a = fin1.2 a) ∧ (∀ a, ¬ P a → m2' a = m2 a) := by
+  induction h generalizing m2 with
+  | @last S0 m1 c hx hh hrf hin hR hW =>
+    obtain ⟨m2', hx2, hm2⟩ := xstar_frame K hx (fun i hi a hr => hag a (hBP a (hin i hi a (.inr hr))))
+    refine ⟨m2', .last ⟨c.S, m2', c.H⟩ hx2 hh
+      ((raceFree_mem_indep K S0 m1 m2 c.H).mp hrf)
+      (fun i hi a ha => hin i hi a (ha.imp (hwrites_mem_indep K S0 m1 m2 i (c.H i) a).mpr
+        (hreads_mem_indep K S0 m1 m2 i (c.H i) a).mpr))
+      (fun i hi a hr => hR i hi a ((hreads_mem_indep K S0 m1 m2 i (c.H i) a).mpr hr))
+      (fun i hi a hw => hW i hi a ((hwrites_mem_indep K S0 m1 m2 i (c.H i) a).mpr hw)),
+      fun a hpa => ?_, fun a hnpa => ?_⟩
+    · by_cases hw : ∃ i ∈ K.ids, HWrites K S0 m1 i (c.H i) a
+      · exact (hm2 a).1 hw
+      · obtain ⟨h1, h2⟩ := (hm2 a).2 (fun i hi h => hw ⟨i, hi, h⟩)
+        dsimp only; rw [h1, h2]; exact hag a hpa
+    · have hnw : ∀ i ∈ K.ids, ¬ HWrites K S0 m1 i (c.H i) a :=
+        fun i hi hw => hnpa (hBP a (hin i hi a (.inl hw)))
+      exact ((hm2 a).2 hnw).1
+  | @next S0 m1 fin1 c t hx hb hrf hin hR hW _ ih =>
+    obtain ⟨m2', hx2, hm2⟩ := xstar_frame K hx (fun i hi a hr => hag a (hBP a (hin i hi a (.inr hr))))
+    have hag_mid : ∀ a, P a → m2' a = c.m a := by
+      intro a hpa
+      by_cases hw : ∃ i ∈ K.ids, HWrites K S0 m1 i (c.H i) a
+      · exact (hm2 a).1 hw
+      · obtain ⟨h1, h2⟩ := (hm2 a).2 (fun i hi h => hw ⟨i, hi, h⟩)
+        rw [h1, h2]; exact hag a hpa
+    have hnp_mid : ∀ a, ¬ P a → m2' a = m2 a := by
+      intro a hnpa
+      have hnw : ∀ i ∈ K.ids, ¬ HWrites K S0 m1 i (c.H i) a :=
+        fun i hi hw => hnpa (hBP a (hin i hi a (.inl hw)))
+      exact ((hm2 a).2 hnw).1
+    obtain ⟨m2f, hrest2, hmfP, hmfNP⟩ := ih hag_mid
+    exact ⟨m2f, .next ⟨c.S, m2', c.H⟩ t hx2 hb
+      ((raceFree_mem_indep K S0 m1 m2 c.H).mp hrf)
+      (fun i hi a ha => hin i hi a (ha.imp (hwrites_mem_indep K S0 m1 m2 i (c.H i) a).mpr
+        (hreads_mem_indep K S0 m1 m2 i (c.H i) a).mpr))
+      (fun i hi a hr => hR i hi a ((hreads_mem_indep K S0 m1 m2 i (c.H i) a).mpr hr))
+      (fun i hi a hw => hW i hi a ((hwrites_mem_indep K S0 m1 m2 i (c.H i) a).mpr hw))
+      hrest2, hmfP, fun a hnpa => (hmfNP a hnpa).trans (hnp_mid a hnpa)⟩
 
 /-! ## `groupsFromWith` and `symLaunchWith` soundness -/
 
@@ -1115,5 +1165,292 @@ theorem proveEquiv_sound_sliced {c1 c2 : Ctx} {uncompared : List String} {s : Eq
       have hck := hall k (List.mem_range.mpr hk)
       exact checkGoalArg_holds hwf hck hV)
     M m0_1 m0_2 hfix1 hfix2 hbuf hreq ms1 ms2 h01 h02 hrun1 hrun2
+
+private theorem proveEquiv_sound_terminates_core {c1 c2 : Ctx} {uncompared : List String}
+    {s : EquivSym} (hs : symEquiv c1 c2 uncompared = .ok s)
+    (hhdr : proveEquivHeaderOK s = true)
+    (hvalid : ∀ V m0 mf, s.dag.Cons V m0 mf →
+      holds V s.goal ∨ ∀ k < s.sliceGoals.size, holds V s.sliceGoals[k]!)
+    (M : Type) [Inhabited M] (m0_1 m0_2 : Loc → UInt8)
+    (hfix1 : c1.Fixed m0_1) (hfix2 : c2.Fixed m0_2)
+    (hbuf : EquivBufAgree c1 c2 m0_1 m0_2)
+    (hreq : EquivRequires c1 s m0_1) :
+    ∃ ms1 ms2 : Nat → Loc → UInt8,
+      ms1 0 = m0_1 ∧ ms2 0 = m0_2 ∧
+      (∀ g < c1.groups.size,
+        ∃ fin, fin.2 = ms1 (g + 1) ∧
+          RunIn (InB { sizes := c1.sizes, cap := c1.cap }) (c1.kernelOf M g) (c1.start M g)
+            (ms1 g) fin ∧
+          Star (PStep (c1.kernelOf M g)) (c1.start M g, ms1 g) fin ∧
+          (∀ j < groupSize c1.groups[g]!, ∃ th, fin.1 j = ⟨.done th, 0, #[]⟩) ∧
+          (0 < groupSize c1.groups[g]! →
+            ∃ B : Nat,
+              (∀ k d, StarN (PStep (c1.kernelOf M g)) k (c1.start M g, ms1 g) d → k ≤ B) ∧
+              (∀ d, Star (PStep (c1.kernelOf M g)) (c1.start M g, ms1 g) d →
+                ∃ m ≤ B, StarN (PStep (c1.kernelOf M g)) m d fin))) ∧
+      (∀ g < c2.groups.size,
+        ∃ fin, fin.2 = ms2 (g + 1) ∧
+          RunIn (InB { sizes := c2.sizes, cap := c2.cap }) (c2.kernelOf M g) (c2.start M g)
+            (ms2 g) fin ∧
+          Star (PStep (c2.kernelOf M g)) (c2.start M g, ms2 g) fin ∧
+          (∀ j < groupSize c2.groups[g]!, ∃ th, fin.1 j = ⟨.done th, 0, #[]⟩) ∧
+          (0 < groupSize c2.groups[g]! →
+            ∃ B : Nat,
+              (∀ k d, StarN (PStep (c2.kernelOf M g)) k (c2.start M g, ms2 g) d → k ≤ B) ∧
+              (∀ d, Star (PStep (c2.kernelOf M g)) (c2.start M g, ms2 g) d →
+                ∃ m ≤ B, StarN (PStep (c2.kernelOf M g)) m d fin))) ∧
+      EquivComparedEq c1 c2 uncompared (ms1 c1.groups.size) (ms2 c2.groups.size) := by
+  have hhdr' := hhdr
+  simp only [proveEquivHeaderOK, Bool.and_eq_true, List.all_eq_true, decide_eq_true_eq] at hhdr'
+  obtain ⟨hwf, hinAll⟩ := hhdr'
+  have hinGe : ∀ k l, s.dag.inputs.get? k = some l → s.canonBase ≤ l.alloc := by
+    intro k l hk
+    have hmem : (k, l) ∈ s.dag.inputs.toList := by
+      rw [Std.HashMap.mem_toList_iff_getElem?_eq_some, ← Std.HashMap.get?_eq_getElem?]
+      exact hk
+    exact hinAll (k, l) hmem
+  obtain ⟨d1, d2, d3, hlay, hbase, _, hl1, hl2, sd23, sd3, _, hsem⟩ :=
+    symEquiv_parts hs hfix1 hfix2 hbuf
+  have hlf := equivLayoutOK_facts hlay
+  have hinit1 : InitOK (equivInitByte c1 c1 s.canonBase) c1.isTg
+      (equivExtMem c1 s.canonBase m0_1 m0_1) := by
+    rw [hbase]; exact equivInitByte_ok1 hlf hfix1
+  have hinit2 : InitOK (equivInitByte c1 c2 s.canonBase) c2.isTg
+      (equivExtMem c1 s.canonBase m0_1 m0_2) := by
+    rw [hbase]; exact equivInitByte_ok2 hlf hfix2 hbuf
+  obtain ⟨s1, hrunL1⟩ := launchWith_runs_fp M hl1 hinit1
+  obtain ⟨s2, hrunL2⟩ := launchWith_runs_fp M hl2 hinit2
+  have hsubSpec : s.specDag.Sub s.dag := s1.trans (s2.trans (sd23.trans sd3))
+  have hsubD1 : d1.Sub s.dag := s2.trans (sd23.trans sd3)
+  have hsubD2 : d2.Sub s.dag := sd23.trans sd3
+  let m1e := equivExtMem c1 s.canonBase m0_1 m0_1
+  let m2e := equivExtMem c1 s.canonBase m0_1 m0_2
+  let V := s.dag.evalV m1e (fun _ => 0)
+  have hV1 : s.dag.Cons V m1e (fun _ => 0) := evalV_cons hwf
+  have hV2 : s.dag.Cons V m2e (fun _ => 0) := dag_cons_equivExtMem hinGe hV1
+  have hreqV : ∀ x ∈ s.reqs.toList, holds V x := by
+    intro x hx
+    have hx' : x ∈ s.reqs := by simpa using hx
+    have := hreq x hx'
+    cases x with
+    | imm v => exact this
+    | node j =>
+      by_cases hj : j < s.specDag.nodes.size
+      · have heq : V j = s.specDag.evalV m1e (fun _ => 0) j := evalV_sub hsubSpec hwf hj
+        simp only [holds, Arg.val] at this ⊢
+        rw [heq]; exact this
+      · rw [holds, Arg.val, evalV_past (Nat.le_of_not_lt hj)] at this
+        simp [BitVec.ofNat] at this
+  obtain ⟨hob1, hob2, _⟩ := hsem V (fun _ => 0) hV1 hV2 (hvalid V m1e (fun _ => 0) hV1) hreqV
+  obtain ⟨ms1', _, _, h01', _, hgr1⟩ :=
+    hrunL1 V (fun _ => 0) (hV1.mono hsubD1) (fun o ho => hob1 o (by simpa using ho))
+  obtain ⟨ms2', _, _, h02', _, hgr2⟩ :=
+    hrunL2 V (fun _ => 0) (hV2.mono hsubD2) (fun o ho => hob2 o (by simpa using ho))
+  let P : Loc → Prop := fun a => a.alloc < s.canonBase
+  have hBP1 : ∀ a, InB { sizes := c1.sizes, cap := c1.cap } a → P a := by
+    rintro a ⟨S, hS, _⟩
+    dsimp only [P]
+    rw [hbase]
+    exact hlf.sizes1 a.space a.alloc S hS
+  have hBP2 : ∀ a, InB { sizes := c2.sizes, cap := c2.cap } a → P a := by
+    rintro a ⟨S, hS, _⟩
+    dsimp only [P]
+    rw [hbase]
+    exact hlf.sizes2 a.space a.alloc S hS
+  let ms1 : Nat → Loc → UInt8 := fun g a => if a.alloc < s.canonBase then ms1' g a else m0_1 a
+  let ms2 : Nat → Loc → UInt8 := fun g a => if a.alloc < s.canonBase then ms2' g a else m0_2 a
+  have h01 : ms1 0 = m0_1 := by
+    funext a
+    dsimp only [ms1]
+    split
+    · rename_i hlt
+      rw [h01']
+      unfold equivExtMem
+      simp [Nat.not_le.mpr hlt]
+    · rfl
+  have h02 : ms2 0 = m0_2 := by
+    funext a
+    dsimp only [ms2]
+    split
+    · rename_i hlt
+      rw [h02']
+      unfold equivExtMem
+      simp [Nat.not_le.mpr hlt]
+    · rfl
+  have hterm1 : ∀ g < c1.groups.size,
+      ∃ fin, fin.2 = ms1 (g + 1) ∧
+        RunIn (InB { sizes := c1.sizes, cap := c1.cap }) (c1.kernelOf M g) (c1.start M g)
+          (ms1 g) fin ∧
+        Star (PStep (c1.kernelOf M g)) (c1.start M g, ms1 g) fin ∧
+        (∀ j < groupSize c1.groups[g]!, ∃ th, fin.1 j = ⟨.done th, 0, #[]⟩) ∧
+        (0 < groupSize c1.groups[g]! →
+          ∃ B : Nat,
+            (∀ k d, StarN (PStep (c1.kernelOf M g)) k (c1.start M g, ms1 g) d → k ≤ B) ∧
+            (∀ d, Star (PStep (c1.kernelOf M g)) (c1.start M g, ms1 g) d →
+              ∃ m ≤ B, StarN (PStep (c1.kernelOf M g)) m d fin)) := by
+    intro g hg
+    obtain ⟨fin, hf2, hsr, hdone⟩ := hgr1 g hg
+    obtain ⟨m2', hsr', hm2P, hm2NP⟩ :=
+      runFp_pred_frame_exact (m2 := ms1 g) hsr hBP1 (fun a ha => by dsimp only [ms1, P] at ha ⊢; simp [ha])
+    have hm2eq : m2' = ms1 (g + 1) := by
+      funext a
+      dsimp only [ms1]
+      by_cases ha : a.alloc < s.canonBase
+      · simp only [ha, ↓reduceIte]
+        exact (hm2P a ha).trans (congrFun hf2 a)
+      · simp only [ha, ↓reduceIte]
+        have hnp := hm2NP a ha
+        dsimp only [ms1] at hnp
+        simpa [ha] using hnp
+    rw [hm2eq] at hsr'
+    refine ⟨(fin.1, ms1 (g + 1)), rfl, hsr'.toRunIn, run_to_pstep hsr'.run, hdone, fun hpos => ?_⟩
+    have hne : (c1.kernelOf M g).ids ≠ [] := by
+      intro he
+      have hlen : (c1.kernelOf M g).ids.length = 0 := by rw [he]; rfl
+      have hids : (c1.kernelOf M g).ids = List.range (groupSize c1.groups[g]!) := rfl
+      rw [hids, List.length_range] at hlen
+      omega
+    obtain ⟨B, hB, hreach, _⟩ := run_terminates_all (c1.kernelOf M g) hne hsr'.run
+    exact ⟨B, hB, hreach⟩
+  have hterm2 : ∀ g < c2.groups.size,
+      ∃ fin, fin.2 = ms2 (g + 1) ∧
+        RunIn (InB { sizes := c2.sizes, cap := c2.cap }) (c2.kernelOf M g) (c2.start M g)
+          (ms2 g) fin ∧
+        Star (PStep (c2.kernelOf M g)) (c2.start M g, ms2 g) fin ∧
+        (∀ j < groupSize c2.groups[g]!, ∃ th, fin.1 j = ⟨.done th, 0, #[]⟩) ∧
+        (0 < groupSize c2.groups[g]! →
+          ∃ B : Nat,
+            (∀ k d, StarN (PStep (c2.kernelOf M g)) k (c2.start M g, ms2 g) d → k ≤ B) ∧
+            (∀ d, Star (PStep (c2.kernelOf M g)) (c2.start M g, ms2 g) d →
+              ∃ m ≤ B, StarN (PStep (c2.kernelOf M g)) m d fin)) := by
+    intro g hg
+    obtain ⟨fin, hf2, hsr, hdone⟩ := hgr2 g hg
+    obtain ⟨m2', hsr', hm2P, hm2NP⟩ :=
+      runFp_pred_frame_exact (m2 := ms2 g) hsr hBP2 (fun a ha => by dsimp only [ms2, P] at ha ⊢; simp [ha])
+    have hm2eq : m2' = ms2 (g + 1) := by
+      funext a
+      dsimp only [ms2]
+      by_cases ha : a.alloc < s.canonBase
+      · simp only [ha, ↓reduceIte]
+        exact (hm2P a ha).trans (congrFun hf2 a)
+      · simp only [ha, ↓reduceIte]
+        have hnp := hm2NP a ha
+        dsimp only [ms2] at hnp
+        simpa [ha] using hnp
+    rw [hm2eq] at hsr'
+    refine ⟨(fin.1, ms2 (g + 1)), rfl, hsr'.toRunIn, run_to_pstep hsr'.run, hdone, fun hpos => ?_⟩
+    have hne : (c2.kernelOf M g).ids ≠ [] := by
+      intro he
+      have hlen : (c2.kernelOf M g).ids.length = 0 := by rw [he]; rfl
+      have hids : (c2.kernelOf M g).ids = List.range (groupSize c2.groups[g]!) := rfl
+      rw [hids, List.length_range] at hlen
+      omega
+    obtain ⟨B, hB, hreach, _⟩ := run_terminates_all (c2.kernelOf M g) hne hsr'.run
+    exact ⟨B, hB, hreach⟩
+  have hrun1 : ∀ g < c1.groups.size,
+      ∃ d, Star (PStep (c1.kernelOf M g)) (c1.start M g, ms1 g) d ∧
+        (∀ j ∈ (c1.kernelOf M g).ids, (c1.kernelOf M g).step (d.1 j) = .halt) ∧ d.2 = ms1 (g + 1) := by
+    intro g hg
+    obtain ⟨fin, hf2, _, hstar, hdone, _⟩ := hterm1 g hg
+    refine ⟨fin, hstar, fun j hj => ?_, hf2⟩
+    obtain ⟨th, hth⟩ := hdone j (List.mem_range.mp hj)
+    rw [hth]; rfl
+  have hrun2 : ∀ g < c2.groups.size,
+      ∃ d, Star (PStep (c2.kernelOf M g)) (c2.start M g, ms2 g) d ∧
+        (∀ j ∈ (c2.kernelOf M g).ids, (c2.kernelOf M g).step (d.1 j) = .halt) ∧ d.2 = ms2 (g + 1) := by
+    intro g hg
+    obtain ⟨fin, hf2, _, hstar, hdone, _⟩ := hterm2 g hg
+    refine ⟨fin, hstar, fun j hj => ?_, hf2⟩
+    obtain ⟨th, hth⟩ := hdone j (List.mem_range.mp hj)
+    rw [hth]; rfl
+  have heq := (proveEquiv_sound_of_core hs hhdr hvalid M m0_1 m0_2 hfix1 hfix2 hbuf hreq
+    ms1 ms2 h01 h02 hrun1 hrun2).2.2
+  exact ⟨ms1, ms2, h01, h02, hterm1, hterm2, heq⟩
+
+/-- **Total kernel equivalence soundness (monolithic LRAT certificate, discharging `hrun1`/`hrun2`).**
+For every valid pair of initial memories `m0_1`, `m0_2`, terminating sequential executions `ms1`,
+`ms2` exist unconditionally, every threadgroup terminates cleanly with all threads at `.done` (and
+every schedule of any non-empty threadgroup is step-bounded and deadlock-free via
+`run_terminates_all`), and final memories agree bit-for-bit on every compared spec
+buffer. -/
+theorem proveEquiv_sound_terminates {c1 c2 : Ctx} {uncompared : List String} {s : EquivSym}
+    {proof : Array Std.Tactic.BVDecide.LRAT.IntAction}
+    (hs : symEquiv c1 c2 uncompared = .ok s) (hok : proveEquivOKSym s proof = true)
+    (M : Type) [Inhabited M] (m0_1 m0_2 : Loc → UInt8)
+    (hfix1 : c1.Fixed m0_1) (hfix2 : c2.Fixed m0_2)
+    (hbuf : EquivBufAgree c1 c2 m0_1 m0_2)
+    (hreq : EquivRequires c1 s m0_1) :
+    ∃ ms1 ms2 : Nat → Loc → UInt8,
+      ms1 0 = m0_1 ∧ ms2 0 = m0_2 ∧
+      (∀ g < c1.groups.size,
+        ∃ fin, fin.2 = ms1 (g + 1) ∧
+          RunIn (InB { sizes := c1.sizes, cap := c1.cap }) (c1.kernelOf M g) (c1.start M g)
+            (ms1 g) fin ∧
+          Star (PStep (c1.kernelOf M g)) (c1.start M g, ms1 g) fin ∧
+          (∀ j < groupSize c1.groups[g]!, ∃ th, fin.1 j = ⟨.done th, 0, #[]⟩) ∧
+          (0 < groupSize c1.groups[g]! →
+            ∃ B : Nat,
+              (∀ k d, StarN (PStep (c1.kernelOf M g)) k (c1.start M g, ms1 g) d → k ≤ B) ∧
+              (∀ d, Star (PStep (c1.kernelOf M g)) (c1.start M g, ms1 g) d →
+                ∃ m ≤ B, StarN (PStep (c1.kernelOf M g)) m d fin))) ∧
+      (∀ g < c2.groups.size,
+        ∃ fin, fin.2 = ms2 (g + 1) ∧
+          RunIn (InB { sizes := c2.sizes, cap := c2.cap }) (c2.kernelOf M g) (c2.start M g)
+            (ms2 g) fin ∧
+          Star (PStep (c2.kernelOf M g)) (c2.start M g, ms2 g) fin ∧
+          (∀ j < groupSize c2.groups[g]!, ∃ th, fin.1 j = ⟨.done th, 0, #[]⟩) ∧
+          (0 < groupSize c2.groups[g]! →
+            ∃ B : Nat,
+              (∀ k d, StarN (PStep (c2.kernelOf M g)) k (c2.start M g, ms2 g) d → k ≤ B) ∧
+              (∀ d, Star (PStep (c2.kernelOf M g)) (c2.start M g, ms2 g) d →
+                ∃ m ≤ B, StarN (PStep (c2.kernelOf M g)) m d fin))) ∧
+      EquivComparedEq c1 c2 uncompared (ms1 c1.groups.size) (ms2 c2.groups.size) := by
+  simp only [proveEquivOKSym, Bool.and_eq_true] at hok
+  have hwf : s.dag.wfB = true := (Bool.and_eq_true _ _ |>.mp hok.1).1
+  exact proveEquiv_sound_terminates_core hs hok.1
+    (fun V m0 mf hV => .inl (checkGoalArg_holds hwf hok.2 hV))
+    M m0_1 m0_2 hfix1 hfix2 hbuf hreq
+
+/-- **Total kernel equivalence soundness (sliced LRAT certificates, discharging `hrun1`/`hrun2`).** -/
+theorem proveEquiv_sound_sliced_terminates {c1 c2 : Ctx} {uncompared : List String} {s : EquivSym}
+    {proofs : Array (Array Std.Tactic.BVDecide.LRAT.IntAction)}
+    (hs : symEquiv c1 c2 uncompared = .ok s) (hok : proveEquivOKSliced s proofs = true)
+    (M : Type) [Inhabited M] (m0_1 m0_2 : Loc → UInt8)
+    (hfix1 : c1.Fixed m0_1) (hfix2 : c2.Fixed m0_2)
+    (hbuf : EquivBufAgree c1 c2 m0_1 m0_2)
+    (hreq : EquivRequires c1 s m0_1) :
+    ∃ ms1 ms2 : Nat → Loc → UInt8,
+      ms1 0 = m0_1 ∧ ms2 0 = m0_2 ∧
+      (∀ g < c1.groups.size,
+        ∃ fin, fin.2 = ms1 (g + 1) ∧
+          RunIn (InB { sizes := c1.sizes, cap := c1.cap }) (c1.kernelOf M g) (c1.start M g)
+            (ms1 g) fin ∧
+          Star (PStep (c1.kernelOf M g)) (c1.start M g, ms1 g) fin ∧
+          (∀ j < groupSize c1.groups[g]!, ∃ th, fin.1 j = ⟨.done th, 0, #[]⟩) ∧
+          (0 < groupSize c1.groups[g]! →
+            ∃ B : Nat,
+              (∀ k d, StarN (PStep (c1.kernelOf M g)) k (c1.start M g, ms1 g) d → k ≤ B) ∧
+              (∀ d, Star (PStep (c1.kernelOf M g)) (c1.start M g, ms1 g) d →
+                ∃ m ≤ B, StarN (PStep (c1.kernelOf M g)) m d fin))) ∧
+      (∀ g < c2.groups.size,
+        ∃ fin, fin.2 = ms2 (g + 1) ∧
+          RunIn (InB { sizes := c2.sizes, cap := c2.cap }) (c2.kernelOf M g) (c2.start M g)
+            (ms2 g) fin ∧
+          Star (PStep (c2.kernelOf M g)) (c2.start M g, ms2 g) fin ∧
+          (∀ j < groupSize c2.groups[g]!, ∃ th, fin.1 j = ⟨.done th, 0, #[]⟩) ∧
+          (0 < groupSize c2.groups[g]! →
+            ∃ B : Nat,
+              (∀ k d, StarN (PStep (c2.kernelOf M g)) k (c2.start M g, ms2 g) d → k ≤ B) ∧
+              (∀ d, Star (PStep (c2.kernelOf M g)) (c2.start M g, ms2 g) d →
+                ∃ m ≤ B, StarN (PStep (c2.kernelOf M g)) m d fin))) ∧
+      EquivComparedEq c1 c2 uncompared (ms1 c1.groups.size) (ms2 c2.groups.size) := by
+  simp only [proveEquivOKSliced, Bool.and_eq_true, beq_iff_eq, List.all_eq_true] at hok
+  obtain ⟨⟨hhdr, hsz⟩, hall⟩ := hok
+  have hwf : s.dag.wfB = true := (Bool.and_eq_true _ _ |>.mp hhdr).1
+  exact proveEquiv_sound_terminates_core hs hhdr
+    (fun V m0 mf hV => .inr fun k hk => by
+      have hck := hall k (List.mem_range.mpr hk)
+      exact checkGoalArg_holds hwf hck hV)
+    M m0_1 m0_2 hfix1 hfix2 hbuf hreq
 
 end AIRLean.Prove

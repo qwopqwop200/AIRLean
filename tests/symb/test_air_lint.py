@@ -211,11 +211,15 @@ def test_barrier_leads_agree_with_the_python_rule():
 @pytest.mark.lean
 @pytest.mark.toolchain
 def test_barrier_divergence_leads():
-    """A branch on the thread's position whose sides reach different barriers
-    first is a SUSPECT lint-lead; an early return before the barrier (MLX col_reduce_small), a
-    barrier before the branch and a uniform loop are not."""
+    """A branch on the thread's position whose sides reach different barriers first (including
+    an early exit before a barrier) is a SUSPECT lint-lead; a barrier before the branch and a
+    uniform loop are not."""
     from airlean.air.compile import compile_metal
     kernels = Path(__file__).parents[1] / "kernels"
     lean = _lean_leads([compile_metal(kernels / "sem_cases.metal"), compile_metal(text=BARRIER_SRC)])
     # loop_trip: the loop's entry test and its latch both depend on lid
-    assert {k: len(v) for (_f, k), v in lean.items() if v} == {"barrier_div_bug": 1, "loop_trip": 2}
+    assert {k: len(v) for (_f, k), v in lean.items() if v} == {
+        "barrier_div_bug": 1,
+        "early_exit": 1,
+        "loop_trip": 2,
+    }

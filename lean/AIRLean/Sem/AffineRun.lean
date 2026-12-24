@@ -637,6 +637,7 @@ structure AffineTraceRun where
   read : ByteArray := .empty
   wrote : ByteArray := .empty
   line : Nat := 0
+  flags : Nat := 3
   count : Nat := 1
   deriving Inhabited
 
@@ -655,6 +656,7 @@ def singleton (ev : Group.Event) : AffineTraceRun :=
     read := ev.read
     wrote := ev.wrote
     line := ev.line
+    flags := ev.flags
     count := 1 }
 
 /-- Reconstruct the `i`-th `Group.Event` of the affine trace run. -/
@@ -665,7 +667,8 @@ def «at» (r : AffineTraceRun) (i : Nat) : Group.Event :=
     loc := ⟨r.space, r.alloc, r.off0 + i * r.dOff⟩
     read := r.read
     wrote := r.wrote
-    line := r.line }
+    line := r.line
+    flags := r.flags }
 
 /-- Expand the trace run into `r.count` explicit `Group.Event` entries. -/
 def expand (r : AffineTraceRun) : Array Group.Event :=
@@ -686,7 +689,7 @@ theorem expand_singleton (ev : Group.Event) :
     have hi0 : i = 0 := by simp [expand, singleton] at hi1; omega
     subst hi0
     cases ev with
-    | mk tg th kind loc rd wr ln =>
+    | mk tg th kind loc rd wr ln fl =>
       cases th <;> cases loc <;> simp [expand, singleton, AffineTraceRun.at]
 
 /-- Whether all non-strided fields of `r` match `ev`. -/
@@ -697,7 +700,8 @@ def sameInvariants (r : AffineTraceRun) (ev : Group.Event) : Bool :=
   r.alloc == ev.loc.alloc &&
   r.read.data == ev.read.data &&
   r.wrote.data == ev.wrote.data &&
-  r.line == ev.line
+  r.line == ev.line &&
+  r.flags == ev.flags
 
 /-- O(1) test of whether `ev` extends the affine trace run `r`. -/
 def canExtend (r : AffineTraceRun) (ev : Group.Event) : Bool :=
@@ -746,7 +750,7 @@ theorem expand_extend {r : AffineTraceRun} {ev : Group.Event} (h : r.canExtend e
     | false => simp [canExtend, hne0, h1] at h
   have hinv := hinv0
   simp only [sameInvariants, Bool.and_eq_true, beq_iff_eq] at hinv
-  obtain ⟨⟨⟨⟨⟨⟨htg, hkind⟩, hsp⟩, hal⟩, hrd⟩, hwr⟩, hln⟩ := hinv
+  obtain ⟨⟨⟨⟨⟨⟨⟨htg, hkind⟩, hsp⟩, hal⟩, hrd⟩, hwr⟩, hln⟩, hfl⟩ := hinv
   have hrd' : r.read = ev.read := by
     cases h1 : r.read; cases h2 : ev.read; rw [h1, h2] at hrd; exact congrArg ByteArray.mk hrd
   have hwr' : r.wrote = ev.wrote := by
@@ -772,11 +776,11 @@ theorem expand_extend {r : AffineTraceRun} {ev : Group.Event} (h : r.canExtend e
         omega
       subst hieq
       cases ev with
-      | mk etg eth ekind eloc erd ewr eln =>
+      | mk etg eth ekind eloc erd ewr eln efl =>
         cases eloc with
         | mk esp eal eoff =>
-          dsimp only at htg hkind hsp hal hrd' hwr' hln
-          subst htg hkind hsp hal hrd' hwr' hln
+          dsimp only at htg hkind hsp hal hrd' hwr' hln hfl
+          subst htg hkind hsp hal hrd' hwr' hln hfl
           unfold extend
           by_cases hc1 : r.count = 1
           · simp only [canExtend, hc1, beq_self_eq_true, ↓reduceIte,

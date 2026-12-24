@@ -4,10 +4,11 @@ Implements JSON-RPC 2.0 over stdio using Python's standard library only. Support
 MCP newline-delimited JSON (NDJSON) and `Content-Length`-framed input, replying in whichever
 framing each request used.
 
-Security: strictly read/check-only. Exposes only five diagnostic/checking tools (`doctor`,
-`kernel`, `analyze`, `explain`, `verify`) and never executes arbitrary shell commands or user
-programs. Tool handlers execute with `sys.stdout` redirected so accidental `print()` calls in
-wrapped APIs can never corrupt the JSON-RPC stdio stream.
+Security: strictly read/check-only. Exposes only nine diagnostic/checking tools (`doctor`,
+`kernel`, `analyze`, `explain`, `verify`, `prove`, `prove_equiv`, `capture_spec`, `check_report`)
+and never executes arbitrary shell commands or user programs (and `capture_spec` runs inside its
+existing isolated subprocess sandbox). Tool handlers execute with `sys.stdout` redirected so
+accidental `print()` calls in wrapped APIs can never corrupt the JSON-RPC stdio stream.
 """
 from __future__ import annotations
 
@@ -223,6 +224,275 @@ TOOLS: list[dict[str, Any]] = [
             "additionalProperties": False,
         },
     },
+    {
+        "name": "prove",
+        "description": (
+            "Formally verify a Metal/AIR kernel against a specification in Lean (`proveCheck` + "
+            "verified LRAT). Strictly read/check-only: accepts file paths or inline source/spec text "
+            "and never writes user files."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "source": {
+                    "type": "string",
+                    "description": "Path to a .metal/.ll file or inline Metal/AIR source code.",
+                },
+                "spec": {
+                    "type": "string",
+                    "description": "Path to a .spec file or inline specification text.",
+                },
+                "kernel": {
+                    "type": "string",
+                    "description": "Optional kernel name override applied to a temporary copy of the spec.",
+                },
+                "only": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Optional goal-slice filter patterns.",
+                },
+                "samples": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Number of concrete random samples before SAT solving (default 16).",
+                    "default": 16,
+                },
+                "timeout": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "Solver timeout in seconds (default 60).",
+                    "default": 60,
+                },
+                "seed": {
+                    "type": "integer",
+                    "description": "Random seed for concrete sampling (default 1).",
+                    "default": 1,
+                },
+                "gpu": {
+                    "type": "boolean",
+                    "description": "When true and status is 'refuted', replay the counterexample on the GPU.",
+                    "default": False,
+                },
+                "defines": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Optional preprocessor macro definitions ('NAME' or 'NAME=VAL') for .metal.",
+                },
+                "max_unroll": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "Optional loop unroll bound passed to proveCheck.",
+                },
+            },
+            "required": ["source", "spec"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "prove_equiv",
+        "description": (
+            "Formally prove bit-exact equivalence between two Metal/AIR kernels in Lean "
+            "(`proveCheck --equiv`) and return structured JSON with decoded counterexample buffers."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "source": {
+                    "type": "string",
+                    "description": "Primary .metal/.ll file path or inline Metal/AIR source code.",
+                },
+                "source1": {
+                    "type": "string",
+                    "description": "Alias for 'source' (primary kernel source).",
+                },
+                "source2": {
+                    "type": "string",
+                    "description": "Second .metal/.ll file path or inline Metal/AIR source code to compare.",
+                },
+                "equiv": {
+                    "type": "string",
+                    "description": "Alias for 'source2' (second kernel source).",
+                },
+                "spec": {
+                    "type": "string",
+                    "description": "Path to a .spec file or inline specification text defining launch & buffers.",
+                },
+                "kernel": {
+                    "type": "string",
+                    "description": "Optional primary kernel name override.",
+                },
+                "kernel2": {
+                    "type": "string",
+                    "description": "Optional kernel name in source2 when it differs from the primary kernel.",
+                },
+                "uncompared": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Optional buffer names excluded from equivalence comparison.",
+                },
+                "only": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Optional goal-slice filter patterns.",
+                },
+                "samples": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Number of concrete random samples before SAT solving (default 16).",
+                    "default": 16,
+                },
+                "timeout": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "Solver timeout in seconds (default 60).",
+                    "default": 60,
+                },
+                "seed": {
+                    "type": "integer",
+                    "description": "Random seed for concrete sampling (default 1).",
+                    "default": 1,
+                },
+                "gpu": {
+                    "type": "boolean",
+                    "description": "When true and status is 'refuted', replay the counterexample on the GPU.",
+                    "default": False,
+                },
+                "defines": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Optional preprocessor macro definitions ('NAME' or 'NAME=VAL') for .metal.",
+                },
+                "max_unroll": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "Optional loop unroll bound passed to proveCheck.",
+                },
+            },
+            "required": ["spec"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "capture_spec",
+        "description": (
+            "Capture a candidate `airlean prove` specification from a Python/NumPy or stateless "
+            "torch.nn.Module reference inside an isolated, rlimit-capped subprocess sandbox and "
+            "cross-check it on concrete random samples."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "fn_source": {
+                    "type": "string",
+                    "description": "Python/NumPy or stateless torch.nn.Module reference source code.",
+                },
+                "inputs": {
+                    "type": "object",
+                    "description": (
+                        "Mapping of buffer name -> [slot, dtype, count_or_shape[, inout]] or "
+                        "{slot, dtype, shape, inout}."
+                    ),
+                },
+                "kernel": {
+                    "type": "string",
+                    "description": "Target Metal compute kernel name.",
+                },
+                "grid": {
+                    "description": "Grid dimensions (threads), e.g. 64 or [64, 1, 1].",
+                    "oneOf": [
+                        {"type": "integer", "minimum": 1},
+                        {"type": "array", "items": {"type": "integer", "minimum": 1}, "minItems": 1, "maxItems": 3},
+                    ],
+                },
+                "threadgroup": {
+                    "description": "Threadgroup dimensions, e.g. 64 or [64, 1, 1].",
+                    "oneOf": [
+                        {"type": "integer", "minimum": 1},
+                        {"type": "array", "items": {"type": "integer", "minimum": 1}, "minItems": 1, "maxItems": 3},
+                    ],
+                },
+                "output_name": {
+                    "type": "string",
+                    "description": "Output buffer name (or prefix for tuple outputs, default 'out').",
+                    "default": "out",
+                },
+                "output_slot": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Optional starting buffer slot for output buffer(s).",
+                },
+                "inout": {
+                    "description": "Optional bool or list of input buffer names mutated in place.",
+                    "oneOf": [
+                        {"type": "boolean"},
+                        {"type": "array", "items": {"type": "string"}},
+                    ],
+                },
+                "backend": {
+                    "type": "string",
+                    "enum": ["auto", "symarray", "torch"],
+                    "description": "Capture backend: 'auto' (default), 'symarray', or 'torch'.",
+                    "default": "auto",
+                },
+                "samples": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Number of concrete cross-check samples (default 8).",
+                    "default": 8,
+                },
+                "seed": {
+                    "type": "integer",
+                    "description": "Random seed for cross-check samples (default 1).",
+                    "default": 1,
+                },
+                "timeout": {
+                    "type": "number",
+                    "minimum": 0.1,
+                    "maximum": 120.0,
+                    "description": "Isolated subprocess timeout in seconds (default 15.0).",
+                    "default": 15.0,
+                },
+                "extract_requires": {
+                    "type": "boolean",
+                    "description": "Also statically propose candidate `require` guards from fn_source.",
+                    "default": False,
+                },
+            },
+            "required": ["fn_source", "inputs", "kernel", "grid", "threadgroup"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "check_report",
+        "description": (
+            "Deterministically fact-check an agent-generated Markdown report against an authoritative "
+            "Lean-decided `airlean-findings` JSON document to detect count mismatches, overstated "
+            "verdicts, unknown assumption IDs, or ungrounded kernel claims."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "report_markdown": {
+                    "type": "string",
+                    "description": "Markdown report text to fact-check.",
+                },
+                "findings_doc": {
+                    "type": "object",
+                    "description": (
+                        "Authoritative `airlean-findings` JSON object (mutually exclusive with findings_path)."
+                    ),
+                },
+                "findings_path": {
+                    "type": "string",
+                    "description": (
+                        "Path to an `airlean-findings` JSON file (mutually exclusive with findings_doc)."
+                    ),
+                },
+            },
+            "required": ["report_markdown"],
+            "additionalProperties": False,
+        },
+    },
 ]
 
 
@@ -269,6 +539,133 @@ def _req_int(args: dict[str, Any], key: str, *, min_value: int | None = None) ->
     if val is None:
         raise UsageError(f"missing required integer argument {key!r}")
     return val
+
+
+def _opt_float(
+    args: dict[str, Any],
+    key: str,
+    default: float,
+    *,
+    min_value: float | None = None,
+    max_value: float | None = None,
+) -> float:
+    if key not in args or args[key] is None:
+        return default
+    val = args[key]
+    if isinstance(val, bool) or not isinstance(val, (int, float)):
+        raise UsageError(f"argument {key!r} must be a number")
+    fval = float(val)
+    if min_value is not None and fval < min_value:
+        raise UsageError(f"argument {key!r} must be >= {min_value}")
+    if max_value is not None and fval > max_value:
+        raise UsageError(f"argument {key!r} must be <= {max_value}")
+    return fval
+
+
+def _opt_str_list(args: dict[str, Any], key: str) -> list[str] | None:
+    if key not in args or args[key] is None:
+        return None
+    val = args[key]
+    if not isinstance(val, list):
+        raise UsageError(f"argument {key!r} must be a list of strings")
+    out: list[str] = []
+    for item in val:
+        if not isinstance(item, str) or not item.strip():
+            raise UsageError(f"each entry in {key!r} must be a non-empty string")
+        out.append(item)
+    return out
+
+
+def _apply_kernel_override(spec_text: str, kernel_name: str) -> str:
+    cleaned = kernel_name.strip()
+    if not cleaned or any(ch.isspace() for ch in cleaned):
+        raise UsageError(f"invalid kernel name {kernel_name!r}")
+    lines = spec_text.splitlines()
+    replaced = False
+    out_lines: list[str] = []
+    for line in lines:
+        head = line.split("#", 1)[0].strip().split()
+        if head and head[0] == "kernel":
+            out_lines.append(f"kernel {cleaned}")
+            replaced = True
+        else:
+            out_lines.append(line)
+    if not replaced:
+        out_lines.insert(0, f"kernel {cleaned}")
+    return "\n".join(out_lines) + "\n"
+
+
+def _materialize_source_arg(stack: contextlib.ExitStack, raw: str, label: str) -> Path:
+    """Resolve a path or inline Metal/AIR source string into a readable Path (cleaned up by `stack`)."""
+    if "\n" not in raw and Path(raw).is_file():
+        return Path(raw)
+    looks_inline = (
+        "\n" in raw
+        or "kernel " in raw
+        or "#include" in raw
+        or "define " in raw
+        or "target triple" in raw
+    )
+    if not looks_inline:
+        raise UsageError(f"{label} file not found: {raw}")
+    is_air = ("define " in raw or "target triple" in raw) and "kernel " not in raw
+    suffix = ".ll" if is_air else ".metal"
+    tmp_dir = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="airlean-mcp-prove-")))
+    fpath = tmp_dir / f"{label}{suffix}"
+    fpath.write_text(raw, encoding="utf-8")
+    return fpath
+
+
+def _materialize_spec_arg(
+    stack: contextlib.ExitStack,
+    raw: str,
+    kernel_override: str | None,
+) -> Path:
+    """Resolve a `.spec` file path or inline spec text into a readable Path without modifying user files."""
+    if "\n" not in raw and Path(raw).is_file():
+        if kernel_override is None:
+            return Path(raw)
+        spec_text = Path(raw).read_text(encoding="utf-8")
+    else:
+        stripped = raw.lstrip()
+        looks_inline = (
+            "\n" in raw
+            or stripped.startswith(("kernel ", "grid ", "threadgroup ", "buffer ", "ensure ", "require "))
+        )
+        if not looks_inline:
+            raise UsageError(f"spec file not found: {raw}")
+        spec_text = raw
+    if kernel_override is not None:
+        spec_text = _apply_kernel_override(spec_text, kernel_override)
+    tmp_dir = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="airlean-mcp-spec-")))
+    spath = tmp_dir / "check.spec"
+    spath.write_text(spec_text, encoding="utf-8")
+    return spath
+
+
+def _decode_counterexample(cex: dict[str, Any]) -> dict[str, Any]:
+    """Decode typed scalar arrays for every hex buffer table in a `proveCheck` counterexample."""
+    from airlean.checks import prove as prove_mod
+
+    decoded: dict[str, Any] = {}
+    for section in ("inputs", "outputs", "outputs1", "outputs2"):
+        tbl = cex.get(section)
+        if not isinstance(tbl, dict):
+            continue
+        sec_out: dict[str, Any] = {}
+        for name, entry in tbl.items():
+            if not isinstance(entry, dict):
+                continue
+            vals, trunc = prove_mod.decode_buffer_hex(str(entry.get("hex", "")), str(entry.get("type", "")))
+            sec_out[name] = {
+                "slot": entry.get("slot"),
+                "type": entry.get("type"),
+                "values": vals,
+                "truncated": trunc,
+            }
+        if sec_out:
+            decoded[section] = sec_out
+    return decoded
 
 
 def _stage_flags(stage: str | None, *, no_gpu: bool, allow_hazard: bool) -> tuple[bool, bool, bool]:
@@ -544,12 +941,192 @@ def _tool_verify(args: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _run_prove_tool(args: dict[str, Any], *, is_equiv: bool) -> dict[str, Any]:
+    from airlean.checks import prove as prove_mod
+
+    if is_equiv:
+        src1_raw = _opt_str(args, "source") or _opt_str(args, "source1")
+        src2_raw = _opt_str(args, "source2") or _opt_str(args, "equiv")
+        if not src1_raw or not src1_raw.strip():
+            raise UsageError("missing required string argument 'source' (or 'source1')")
+        if not src2_raw or not src2_raw.strip():
+            raise UsageError("missing required string argument 'source2' (or 'equiv')")
+    else:
+        src1_raw = _req_str(args, "source")
+        src2_raw = None
+
+    spec_raw = _req_str(args, "spec")
+    kernel_override = _opt_str(args, "kernel")
+    kernel2 = _opt_str(args, "kernel2") if is_equiv else None
+    uncompared = _opt_str_list(args, "uncompared") if is_equiv else None
+    only = _opt_str_list(args, "only")
+    defines = _opt_str_list(args, "defines")
+    samples = _opt_int(args, "samples", 16, min_value=0)
+    timeout = _opt_int(args, "timeout", 60, min_value=1)
+    seed = _opt_int(args, "seed", 1)
+    max_unroll = _opt_int(args, "max_unroll", None, min_value=1)
+    run_gpu = _opt_bool(args, "gpu", False)
+    assert samples is not None and timeout is not None and seed is not None
+
+    with contextlib.ExitStack() as stack:
+        src1_path = _materialize_source_arg(stack, src1_raw, "source1")
+        src2_path = _materialize_source_arg(stack, src2_raw, "source2") if src2_raw is not None else None
+        spec_path = _materialize_spec_arg(stack, spec_raw, kernel_override)
+
+        kwargs: dict[str, Any] = {
+            "timeout": timeout,
+            "samples": samples,
+            "seed": seed,
+            "defines": defines,
+            "only": only,
+            "max_unroll": max_unroll,
+        }
+        if is_equiv:
+            kwargs["equiv"] = src2_path
+            kwargs["kernel2"] = kernel2
+            kwargs["uncompared"] = uncompared
+
+        res = prove_mod.prove(src1_path, spec_path, **kwargs)
+        doc = dict(res)
+        if run_gpu and doc.get("status") == "refuted":
+            doc["gpu"] = prove_mod.gpu_replay(
+                src1_path,
+                spec_path,
+                doc,
+                defines=defines,
+                equiv=src2_path,
+                kernel2=kernel2,
+            )
+
+    if isinstance(doc.get("counterexample"), dict):
+        doc["decoded_counterexample"] = _decode_counterexample(doc["counterexample"])
+    doc["exit_code"] = int(prove_mod.EXIT.get(doc.get("status"), 3))
+    return doc
+
+
+def _tool_prove(args: dict[str, Any]) -> dict[str, Any]:
+    return _run_prove_tool(args, is_equiv=False)
+
+
+def _tool_prove_equiv(args: dict[str, Any]) -> dict[str, Any]:
+    return _run_prove_tool(args, is_equiv=True)
+
+
+def _tool_capture_spec(args: dict[str, Any]) -> dict[str, Any]:
+    from airlean.checks import refcapture
+
+    fn_source = _req_str(args, "fn_source")
+    raw_inputs = args.get("inputs")
+    if not isinstance(raw_inputs, dict) or not raw_inputs:
+        raise UsageError("'inputs' must be a non-empty JSON object mapping buffer names to specs")
+    kernel = _req_str(args, "kernel")
+    grid = args.get("grid")
+    threadgroup = args.get("threadgroup")
+    if grid is None:
+        raise UsageError("missing required argument 'grid'")
+    if threadgroup is None:
+        raise UsageError("missing required argument 'threadgroup'")
+    output_name = _opt_str(args, "output_name") or "out"
+    output_slot = _opt_int(args, "output_slot", None, min_value=0)
+    inout_raw = args.get("inout")
+    if inout_raw is not None and not isinstance(inout_raw, (bool, list)):
+        raise UsageError("argument 'inout' must be a boolean or list of buffer names")
+    backend = _opt_str(args, "backend") or "auto"
+    samples = _opt_int(args, "samples", 8, min_value=0)
+    seed = _opt_int(args, "seed", 1)
+    timeout = _opt_float(args, "timeout", 15.0, min_value=0.1, max_value=120.0)
+    extract_requires = _opt_bool(args, "extract_requires", False)
+    assert samples is not None and seed is not None
+
+    cap = refcapture.capture_reference(
+        fn_source,
+        raw_inputs,
+        kernel=kernel,
+        grid=grid,
+        threadgroup=threadgroup,
+        output_name=output_name,
+        output_slot=output_slot,
+        inout=inout_raw,
+        backend=backend,
+        timeout=timeout,
+        samples=samples,
+        seed=seed,
+    )
+    out_doc: dict[str, Any] = {
+        "schema": "airlean-capture-spec",
+        "schema_version": 1,
+        "kernel": kernel,
+        "spec_text": cap.spec_text,
+        "ensures": list(cap.ensures),
+        "outputs": [
+            {
+                "name": o["name"],
+                "slot": o["slot"],
+                "ty": o["ty"],
+                "shape": list(o["shape"]),
+                "count": o["count"],
+                "is_inout": bool(o.get("is_inout", False)),
+            }
+            for o in cap.outputs
+        ],
+        "inout_buffers": list(cap.inout_buffers),
+        "output_ty": cap.output_ty,
+        "output_shape": list(cap.output_shape),
+        "output_count": cap.output_count,
+        "output_slot": cap.output_slot,
+        "backend_used": cap.backend_used,
+        "samples_checked": cap.samples_checked,
+    }
+    if extract_requires:
+        out_doc["proposed_requires"] = list(cap.proposed_requires)
+    return out_doc
+
+
+def _tool_check_report(args: dict[str, Any]) -> dict[str, Any]:
+    from airlean.report import lint_report
+
+    report_md = _req_str(args, "report_markdown")
+    findings_doc = args.get("findings_doc")
+    findings_path = _opt_str(args, "findings_path")
+    if (findings_doc is not None) == (findings_path is not None):
+        raise UsageError("provide exactly one of 'findings_doc' or 'findings_path'")
+
+    if findings_path is not None:
+        fpath = Path(findings_path)
+        if not fpath.is_file():
+            raise UsageError(f"findings file not found: {findings_path}")
+        try:
+            doc = json.loads(fpath.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise UsageError(f"cannot read findings JSON {findings_path}: {exc}") from None
+    else:
+        doc = findings_doc
+
+    if not isinstance(doc, dict):
+        raise UsageError("'findings_doc' must be a JSON object")
+
+    errors = lint_report.check_report(report_md, doc)
+    gt = lint_report.extract_ground_truth(doc)
+    return {
+        "schema": "airlean-check-report",
+        "schema_version": 1,
+        "ok": len(errors) == 0,
+        "error_count": len(errors),
+        "errors": errors,
+        "ground_truth": gt,
+    }
+
+
 _TOOL_HANDLERS = {
     "doctor": _tool_doctor,
     "kernel": _tool_kernel,
     "analyze": _tool_analyze,
     "explain": _tool_explain,
     "verify": _tool_verify,
+    "prove": _tool_prove,
+    "prove_equiv": _tool_prove_equiv,
+    "capture_spec": _tool_capture_spec,
+    "check_report": _tool_check_report,
 }
 
 
