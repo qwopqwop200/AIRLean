@@ -12,12 +12,18 @@ import Cmd.LeanEval
 import Cmd.ProveCheck
 import Cmd.MetallibParse
 import Cmd.WaveCheck
+import Cmd.ReportCmd
+import Cmd.EngineCmd
+import Cmd.RecCmd
+import Cmd.HazardExtCmd
+import Cmd.ExplainPerfCmd
+import Cmd.UtilCmd
 import Cmd.NativeCli
 
-/-! Multicall Lean executable `airlean-bin`: dispatches `verdictcheck` .. `proveCheck`, plus `metallibparse`, `wavecheck`, and `nativecli`, by first argument. -/
+/-! Multicall Lean executable `airlean-bin`: dispatches `verdictcheck` .. `proveCheck`, plus `metallibparse`, `wavecheck`, `reportcmd`, `enginecmd`, `reccmd`, `hazardextcmd`, `explainperfcmd`, `utilcmd`, and `nativecli`, by first argument. -/
 
 private def expectedCmds : String :=
-  "verdictcheck, coveragecheck, hazardcheck, nancheck, apicheck, symbcheck, fuzzcheck, overflowcheck, airlean-check, monitorcheck, leaneval, proveCheck, metallibparse, wavecheck, nativecli"
+  "verdictcheck, coveragecheck, hazardcheck, nancheck, apicheck, symbcheck, fuzzcheck, overflowcheck, airlean-check, monitorcheck, leaneval, proveCheck, metallibparse, wavecheck, reportcmd, enginecmd, reccmd, hazardextcmd, explainperfcmd, utilcmd, nativecli"
 
 private def rejectArgs (cmd : String) : IO UInt32 := do
   IO.eprintln s!"airlean-bin: {cmd} takes no arguments"
@@ -47,6 +53,18 @@ def main (args : List String) : IO UInt32 := do
   | "metallibparse" :: rest => AIRLean.Cmd.MetallibParse.main rest
   | ["wavecheck"] => AIRLean.Cmd.WaveCheck.main
   | "wavecheck" :: _ => rejectArgs "wavecheck"
+  | ["reportcmd"] => AIRLean.Cmd.ReportCmd.main
+  | "reportcmd" :: _ => rejectArgs "reportcmd"
+  | ["enginecmd"] => AIRLean.Cmd.EngineCmd.main
+  | "enginecmd" :: _ => rejectArgs "enginecmd"
+  | ["reccmd"] => AIRLean.Cmd.RecCmd.main
+  | "reccmd" :: _ => rejectArgs "reccmd"
+  | ["hazardextcmd"] => AIRLean.Cmd.HazardExtCmd.main
+  | "hazardextcmd" :: _ => rejectArgs "hazardextcmd"
+  | ["explainperfcmd"] => AIRLean.Cmd.ExplainPerfCmd.main
+  | "explainperfcmd" :: _ => rejectArgs "explainperfcmd"
+  | ["utilcmd"] => AIRLean.Cmd.UtilCmd.main
+  | "utilcmd" :: _ => rejectArgs "utilcmd"
   | "nativecli" :: rest => AIRLean.Cmd.NativeCli.main rest
   | cmd :: _ => do IO.eprintln s!"airlean-bin: unknown subcommand '{cmd}' (expected one of: {expectedCmds})"; pure 2
   | [] => do IO.eprintln s!"airlean-bin: missing subcommand (expected one of: {expectedCmds})"; pure 2
