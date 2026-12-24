@@ -292,11 +292,17 @@ def test_mixed_size_atomic_metal_pair(tmp_path: Path):
 def test_narrow_scope_cross_tg_metal_pair(tmp_path: Path):
     """Pair 2 (compiled Metal): cross-TG relaxed atomic with thread_scope_threadgroup ->
     DEFINITE race; thread_scope_device -> clean."""
+    from airlean.air.compile import CompileError
     if not std_supported("metal4.0"):
         pytest.skip("metal4.0 toolchain required for scoped _atomic<T, thread_scope_*>")
     src = tmp_path / "scoped_atomic.metal"
     src.write_text(SCOPED_ATOMIC_METAL)
-    ll = str(compile_metal(src))
+    try:
+        ll = str(compile_metal(src, std="metal4.0"))
+    except CompileError as exc:
+        if "template argument for template type parameter" in str(exc):
+            pytest.skip("Metal toolchain does not support two-parameter _atomic<T, scope>")
+        raise
 
     for k in ("narrow_scope_cross_tg_bug", "narrow_scope_cross_tg_ok"):
         d = Dispatch(
