@@ -47,6 +47,11 @@ from airlean.dispatch import (
     not_interpreted,
 )
 from airlean.engine.findings import merge_findings
+from airlean.engine.telemetry import (
+    RunTelemetry,
+    classify_stop_reason,
+    is_resource_limit_stop_reason,
+)
 from airlean.errors import ToolError
 from airlean.lean.exe import Mismatch
 from airlean.paths import OUT
@@ -388,6 +393,28 @@ class DispatchReport:
     symb_error: str | None = None
     elapsed: float = 0.0
     cached: bool = False
+    stop_reason: str = "ok"
+    telemetry: dict | None = None
+
+
+def report_stop_reason(rep: DispatchReport) -> str:
+    """Advisory canonical stop-reason code for a DispatchReport (telemetry only)."""
+    if rep.how == APPLE_CODE:
+        return "apple_code"
+    if rep.time_limited:
+        return "time_limit"
+    if rep.unsupported:
+        return classify_stop_reason(rep.unsupported)
+    if rep.error:
+        return classify_stop_reason(rep.error)
+    if rep.how == "not modelled":
+        return "unsupported_construct"
+    if rep.ll is None and rep.how not in (
+        "", "ok", "sem", "test", "aot-index", "shipped-metallib",
+        "compiled-captured-source", "linked",
+    ):
+        return classify_stop_reason(rep.how)
+    return "ok"
 
 
 def code_id(d: Dispatch) -> str:
@@ -567,16 +594,24 @@ def check_launch(d: Dispatch) -> list:
 
 
 def analyze_dispatch(d: Dispatch, index: AirIndex | None, prefer_index: bool = False,
-                     **sem_kw) -> DispatchReport:
+                     *, telemetry: RunTelemetry | None = None, **sem_kw) -> DispatchReport:
     from airlean.errors import Unsupported
     from airlean.lean import stageb as leanstageb
+
+    tel = telemetry if telemetry is not None else RunTelemetry()
+
+    def _finish(r: DispatchReport, stage_status: str) -> DispatchReport:
+        r.stop_reason = report_stop_reason(r)
+        tel.update_check("stage_b", stage_status)
+        r.telemetry = tel.to_dict()
+        return r
 
     apple = None if apple_air() else apple_origin(d)
     if apple:
         # without --apple-air: stage A only (GPU validation), no disassembly of Apple code
         rep = DispatchReport(dispatch=d, ll=None, how=APPLE_CODE)
         rep.unsupported = f"{APPLE_CODE} ({apple}): analysed only with --apple-air"
-        return rep
+        return _finish(rep, "not_run")
     unsup_words = not_interpreted(d.origin, d)
     if unsup_words:
         # e.g. pipelines built with linked visible functions (Apple MPS internal kernels): their
@@ -586,27 +621,35 @@ def analyze_dispatch(d: Dispatch, index: AirIndex | None, prefer_index: bool = F
         rep0.unsupported = "pipeline not modelled: " + " ".join(unsup_words)
         if d.dispatch_kind in ("threads", "threadgroups"):
             rep0.findings.extend(check_launch(d))
-        return rep0
+        return _finish(rep0, "not_run")
     if d.dispatch_kind not in ("threads", "threadgroups"):
         # an indirect dispatch whose arguments were not final at encode time: the grid is not
         # known, and running any other grid could invent or hide findings
         rep0 = DispatchReport(dispatch=d, ll=None, how="not modelled")
         rep0.unsupported = f"grid not known: {d.dispatch_kind} dispatch with GPU-written arguments"
-        return rep0
-    ll, how = ll_for_dispatch(d, index, prefer_index)
-    rep = DispatchReport(dispatch=d, ll=str(ll) if ll else None, how=how)
-    rep.findings.extend(check_launch(d))
-    if ll is None:
-        rep.error = how
-        return rep
-    if needs_link(d):
-        try:
-            ll = link_visible(d, Path(ll))
-        except Unsupported as e:
-            rep.unsupported = f"linked functions: {e}"
-            return rep
-        if str(ll) != rep.ll or (d.extra or {}).get("linked_functions") or (d.extra or {}).get("function_tables"):
-            rep.ll, how = str(ll), "linked"     # its lines are no longer those of the source's compile
+        return _finish(rep0, "not_run")
+    link_failed = False
+    with tel.stage("locate_air"):
+        ll, how = ll_for_dispatch(d, index, prefer_index)
+        rep = DispatchReport(dispatch=d, ll=str(ll) if ll else None, how=how)
+        rep.findings.extend(check_launch(d))
+        if ll is None:
+            rep.error = how
+        elif needs_link(d):
+            try:
+                ll = link_visible(d, Path(ll))
+            except Unsupported as e:
+                rep.unsupported = f"linked functions: {e}"
+                link_failed = True
+            else:
+                if (
+                    str(ll) != rep.ll
+                    or (d.extra or {}).get("linked_functions")
+                    or (d.extra or {}).get("function_tables")
+                ):
+                    rep.ll, how = str(ll), "linked"     # its lines are no longer those of the source's compile
+    if ll is None or link_failed:
+        return _finish(rep, "not_run")
     origin_for_finding = (
         d.origin.replace("function-table(unsupported)", "function-table")
         if has_complete_function_tables(d) and "function-table(unsupported)" in (d.origin or "")
@@ -634,23 +677,39 @@ def analyze_dispatch(d: Dispatch, index: AirIndex | None, prefer_index: bool = F
     except OSError:
         pass
     from airlean.lean.exe import Mismatch
-    try:
-        # Lean parses what the kernel uses of the AIR (lean/AIRLean/IR/Kernel.lean): a kernel it
-        # cannot parse is not analysed, with its reason
-        res = leanstageb.run_dispatch(str(ll), d, **sem_kw)
-    except Unsupported as e:
-        rep.unsupported = f"sem: {e}"
-        return rep
-    except (ToolError, Mismatch):
-        raise
-    except Exception as e:  # noqa: BLE001 - analysis must not crash the batch
-        rep.error = f"{type(e).__name__}: {e}"
-        return rep
-    if leanstageb.monitor_covers(res, d):
-        leanstageb.monitor_said(res)    # the finder's run is the monitor's: no second run
-    else:
-        from airlean.lean import monitor as monitorlean
-        monitorlean.check(str(ll), d, res, **sem_kw)   # Lean's monitor decides the DEFINITE ones
+    res = None
+    with tel.stage("stage_b") as st_b:
+        try:
+            # Lean parses what the kernel uses of the AIR (lean/AIRLean/IR/Kernel.lean): a kernel it
+            # cannot parse is not analysed, with its reason
+            res = leanstageb.run_dispatch(str(ll), d, **sem_kw)
+        except Unsupported as e:
+            rep.unsupported = f"sem: {e}"
+            sr = report_stop_reason(rep)
+            if is_resource_limit_stop_reason(sr):
+                st_b.record_resource("limit", sr, str(e))
+        except (ToolError, Mismatch):
+            raise
+        except MemoryError as e:
+            rep.error = f"MemoryError: {e}"
+            st_b.record_resource("oom", "oom", str(e))
+        except TimeoutError as e:
+            rep.error = f"TimeoutError: {e}"
+            st_b.record_resource("timeout", "time_limit", str(e))
+        except Exception as e:  # noqa: BLE001 - analysis must not crash the batch
+            rep.error = f"{type(e).__name__}: {e}"
+            sr = report_stop_reason(rep)
+            if is_resource_limit_stop_reason(sr):
+                kind = "oom" if sr == "oom" else ("timeout" if sr in ("time_limit", "solver_timeout") else "limit")
+                st_b.record_resource(kind, sr, str(e))
+    if res is None:
+        return _finish(rep, "incomplete")
+    with tel.stage("monitor"):
+        if leanstageb.monitor_covers(res, d):
+            leanstageb.monitor_said(res)    # the finder's run is the monitor's: no second run
+        else:
+            from airlean.lean import monitor as monitorlean
+            monitorlean.check(str(ll), d, res, **sem_kw)   # Lean's monitor decides the DEFINITE ones
     rep.unsupported = res.unsupported
     rep.steps = res.steps
     tpg = (list(d.threadgroups_per_grid()) + [1, 1, 1])[:3]
@@ -661,7 +720,19 @@ def analyze_dispatch(d: Dispatch, index: AirIndex | None, prefer_index: bool = F
     rep.findings.extend(res.findings)
     if how == "compiled-captured-source" and any(f.line for f in rep.findings):
         place_in_source(rep.findings, d, ll)
-    return rep
+    sr = report_stop_reason(rep)
+    if rep.time_limited:
+        tel.record_resource("timeout", "stage_b", "time_limit", "stage B time or step limit reached")
+    elif is_resource_limit_stop_reason(sr):
+        kind = "oom" if sr == "oom" else ("timeout" if sr in ("time_limit", "solver_timeout") else "limit")
+        tel.record_resource(kind, "stage_b", sr, rep.unsupported or rep.error or "")
+    if any(f.tier in (CONFIRMED, DEFINITE) for f in rep.findings):
+        stage_status = "failed"
+    elif rep.time_limited or rep.unsupported or rep.error or (rep.tgs[1] > 0 and rep.tgs[0] < rep.tgs[1]):
+        stage_status = "incomplete"
+    else:
+        stage_status = "passed"
+    return _finish(rep, stage_status)
 
 
 def source_place(d: Dispatch, ll):
@@ -712,7 +783,9 @@ def place_in_source(findings: list, d: Dispatch, ll) -> None:
 
 
 def analyze_all(dispatches: list, index: AirIndex | None, *, dedupe: bool = True,
-                progress=None, prefer_index: bool = False, **sem_kw) -> list:
+                progress=None, prefer_index: bool = False,
+                telemetry: RunTelemetry | None = None, **sem_kw) -> list:
+    tel = telemetry if telemetry is not None else RunTelemetry()
     seen = set()
     reports = []
     for i, d in enumerate(dispatches):
@@ -721,14 +794,18 @@ def analyze_all(dispatches: list, index: AirIndex | None, *, dedupe: bool = True
             if sig in seen:
                 continue
             seen.add(sig)
-        reports.append(analyze_dispatch(d, index, prefer_index, **sem_kw))
+        rep = analyze_dispatch(d, index, prefer_index, telemetry=tel, **sem_kw)
+        reports.append(rep)
         if progress:
-            progress(i, len(dispatches), reports[-1])
+            progress(i, len(dispatches), rep)
+        if i + 1 < len(dispatches):
+            tel.maybe_gc()
     return reports
 
 
-def summarize(reports: list) -> dict:
+def summarize(reports: list, *, telemetry: RunTelemetry | None = None) -> dict:
     counts = defaultdict(int)
+    stop_reasons = defaultdict(int)
     for r in reports:
         if r.error:
             counts["error"] += 1
@@ -736,9 +813,37 @@ def summarize(reports: list) -> dict:
             counts["unsupported"] += 1
         else:
             counts["analyzed"] += 1
+        sr = getattr(r, "stop_reason", None)
+        if not sr or (sr == "ok" and (r.error or r.unsupported or r.time_limited or r.how == APPLE_CODE)):
+            sr = report_stop_reason(r)
+        stop_reasons[sr] += 1
     # reports arrive in worker completion order: the merge picks the strongest tier, then the
     # smallest witness, so the result does not depend on that order
     findings = merge_findings(f for r in reports for f in r.findings)
+    if telemetry is not None:
+        tel_dict = telemetry.to_dict()
+        checks = dict(tel_dict["checks"])
+    else:
+        tel_agg = RunTelemetry(auto_gc=False)
+        for r in reports:
+            if any(f.tier in (CONFIRMED, DEFINITE) for f in r.findings):
+                tel_agg.update_check("stage_b", "failed")
+            elif r.time_limited or r.unsupported or r.error or (r.tgs[1] > 0 and r.tgs[0] < r.tgs[1]):
+                tel_agg.update_check("stage_b", "incomplete")
+            else:
+                tel_agg.update_check("stage_b", "passed")
+            if getattr(r, "symb_findings", None):
+                if any(f.tier in (CONFIRMED, DEFINITE) for f in r.symb_findings):
+                    tel_agg.update_check("stage_c", "failed")
+                else:
+                    tel_agg.update_check("stage_c", "passed")
+            elif getattr(r, "symb_error", None):
+                tel_agg.update_check("stage_c", "incomplete")
+        tel_dict = tel_agg.to_dict()
+        checks = dict(tel_dict["checks"])
     return {"counts": dict(counts),
             "findings": findings,
-            "by_tier": {t: [f for f in findings if f.tier == t] for t in (CONFIRMED, DEFINITE, SUSPECT)}}
+            "by_tier": {t: [f for f in findings if f.tier == t] for t in (CONFIRMED, DEFINITE, SUSPECT)},
+            "stop_reasons": dict(stop_reasons),
+            "checks": checks,
+            "telemetry": tel_dict}

@@ -120,6 +120,8 @@ import AIRLean.Overflow.Solve
 import AIRLean.Overflow.Term
 
 -- Prove
+import AIRLean.Prove.AtomicCell
+import AIRLean.Prove.BenignWrite
 import AIRLean.Prove.Codec
 import AIRLean.Prove.CodecSem
 import AIRLean.Prove.CrossRace
@@ -136,14 +138,18 @@ import AIRLean.Prove.ExecSemOps
 import AIRLean.Prove.FloatBV
 import AIRLean.Prove.FloatBVSem
 import AIRLean.Prove.FloatBounds
+import AIRLean.Prove.Fold
 import AIRLean.Prove.Goal
 import AIRLean.Prove.GroupLink
 import AIRLean.Prove.GroupSem
 import AIRLean.Prove.Groups
+import AIRLean.Prove.IdealReal
 import AIRLean.Prove.IntObl
 import AIRLean.Prove.Launch
+import AIRLean.Prove.PackedDecode
 import AIRLean.Prove.PrivSem
 import AIRLean.Prove.Prune
+import AIRLean.Prove.RedundantBarrier
 import AIRLean.Prove.Rewrite
 import AIRLean.Prove.Run
 import AIRLean.Prove.RunSem
@@ -152,12 +158,15 @@ import AIRLean.Prove.RunSemCore
 import AIRLean.Prove.RunSemMem
 import AIRLean.Prove.RunSemMerge
 import AIRLean.Prove.RunSemVal
+import AIRLean.Prove.SegmentCensus
 import AIRLean.Prove.Simd
 import AIRLean.Prove.SimdSem
 import AIRLean.Prove.Sound
 import AIRLean.Prove.SoundAux
 import AIRLean.Prove.SoundExtra
 import AIRLean.Prove.Spec
+import AIRLean.Prove.TensorBridge
+import AIRLean.Prove.UnitLifting
 
 -- Rec
 import AIRLean.Rec.Api
@@ -181,6 +190,7 @@ import AIRLean.Rec.Trace
 import AIRLean.Rec.Views
 
 -- Sem
+import AIRLean.Sem.AffineRun
 import AIRLean.Sem.ApproxRules
 import AIRLean.Sem.CollSh
 import AIRLean.Sem.Combine
@@ -235,6 +245,7 @@ import AIRLean.Sem.RaceDet
 import AIRLean.Sem.RaceDetSound
 import AIRLean.Sem.Raytracing
 import AIRLean.Sem.Render
+import AIRLean.Sem.ReplayPrefix
 import AIRLean.Sem.RuleIdsCited
 import AIRLean.Sem.Rules
 import AIRLean.Sem.Shadow
@@ -276,6 +287,7 @@ import AIRLean.Taint.TaintNIFull
 -- Verdict
 import AIRLean.Verdict.AirFacts
 import AIRLean.Verdict.AirInfo
+import AIRLean.Verdict.Assumptions
 import AIRLean.Verdict.BarrierLint
 import AIRLean.Verdict.BuildFail
 import AIRLean.Verdict.Diffexec
@@ -298,4 +310,5 @@ import AIRLean.Verdict.Select
 import AIRLean.Verdict.SentinelLint
 import AIRLean.Verdict.StageA
 import AIRLean.Verdict.StageD
+import AIRLean.Verdict.StopReasons
 import AIRLean.Verdict.Trust

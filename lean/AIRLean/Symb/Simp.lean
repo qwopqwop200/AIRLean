@@ -1,5 +1,6 @@
 import AIRLean.Symb.Encode
 import AIRLean.Symb.Poly
+import AIRLean.Overflow.KnownBits
 import Std.Data.HashMap
 
 /-!
@@ -166,6 +167,55 @@ structure SState where
   polys : Array Poly := #[]
   /-- a hint: a node with this width and normalised polynomial -/
   pmap : Std.HashMap (Nat × Poly) Nat := {}
+  /-- sound known-bits summary of each node at its width -/
+  kbs : Array (Σ w, AIRLean.KnownBits w) := #[]
+
+/-- Lookup a node's `KnownBits` summary from `SState.kbs`. -/
+def getSimpKB (kbs : Array (Σ w, AIRLean.KnownBits w)) (i : Nat) : Σ w, AIRLean.KnownBits w :=
+  kbs.getD i ⟨0, AIRLean.KnownBits.top 0⟩
+
+/-- `KnownBits` of an `Arg` read at width `w` using `SState.kbs`. -/
+def simpArgKB (kbs : Array (Σ w, AIRLean.KnownBits w)) (w : Nat) : Arg → AIRLean.KnownBits w
+  | .node i =>
+    let p := getSimpKB kbs i
+    if p.1 ≤ w then AIRLean.KnownBits.zext p.2 w else AIRLean.KnownBits.trunc p.2 w
+  | .imm v => AIRLean.KnownBits.const (BitVec.ofNat w v)
+
+/-- `KnownBits` transfer function for a `Symb.Node` using `SState.kbs`. -/
+def simpNodeKB (kbs : Array (Σ w, AIRLean.KnownBits w)) (m : Node) : AIRLean.KnownBits m.w :=
+  let x := simpArgKB kbs m.w m.a
+  let y := simpArgKB kbs m.w m.b
+  let xa := simpArgKB kbs m.aw m.a
+  match m.op with
+  | .const v => AIRLean.KnownBits.const (BitVec.ofNat m.w v)
+  | .add => AIRLean.KnownBits.add x y
+  | .sub => AIRLean.KnownBits.sub x y
+  | .mul =>
+    if x.isConst && y.isConst then AIRLean.KnownBits.const (x.oneMask * y.oneMask)
+    else if y.isConst then
+      if y.oneMask == 0#m.w then AIRLean.KnownBits.const 0#m.w
+      else match exactPow2? m.w y.oneMask.toNat with
+        | some k => AIRLean.KnownBits.mulPow2 x k
+        | none => AIRLean.KnownBits.top m.w
+    else if x.isConst then
+      if x.oneMask == 0#m.w then AIRLean.KnownBits.const 0#m.w
+      else match exactPow2? m.w x.oneMask.toNat with
+        | some k => AIRLean.KnownBits.mulPow2 y k
+        | none => AIRLean.KnownBits.top m.w
+    else AIRLean.KnownBits.top m.w
+  | .neg => AIRLean.KnownBits.sub (AIRLean.KnownBits.const 0#m.w) x
+  | .and => AIRLean.KnownBits.and x y
+  | .or => AIRLean.KnownBits.or x y
+  | .xor => AIRLean.KnownBits.xor x y
+  | .not => AIRLean.KnownBits.not x
+  | .shl => if y.isConst then AIRLean.KnownBits.shl x y.oneMask.toNat else AIRLean.KnownBits.top m.w
+  | .lshr => if y.isConst then AIRLean.KnownBits.lshr x y.oneMask.toNat else AIRLean.KnownBits.top m.w
+  | .zext => if m.aw ≤ m.w then AIRLean.KnownBits.zext xa m.w else AIRLean.KnownBits.trunc xa m.w
+  | .sext => AIRLean.KnownBits.sext xa m.w
+  | .extract lo => AIRLean.KnownBits.extract xa lo m.w
+  | .concat => AIRLean.KnownBits.concatW m.aw m.w xa (simpArgKB kbs (m.w - m.aw) m.b)
+  | .ite => AIRLean.KnownBits.join x y
+  | _ => AIRLean.KnownBits.top m.w
 
 /-- Atom `j` of a polynomial at width `w`: node `j` read at `w`. -/
 def atomV (get : Nat → PBV) (w j : Nat) : BitVec w := (Arg.node j).val get w
@@ -229,6 +279,12 @@ def SState.rewriteNode (st : SState) (m : Node) : Node :=
       | some j => { m with op := .and, b := .imm (2 ^ j - 1) }
       | none => m
     | .node _ => m
+  | .or =>
+    let kbA := simpArgKB st.kbs m.w m.a
+    let kbB := simpArgKB st.kbs m.w m.b
+    if (kbA.zeroMask ||| kbB.zeroMask) == BitVec.allOnes m.w then
+      { m with op := .add }
+    else m
   | .extract lo =>
     match m.a with
     | .node j =>
@@ -354,37 +410,56 @@ def SState.tileRule (st : SState) (m : Node) : Option Arg :=
     | _, _ => none
   | _, _, _ => none
 
+/-- Known-bits simplification rules over `st.kbs` (redundant AND mask elimination). -/
+def SState.kbRule (st : SState) (m : Node) : Option Arg :=
+  match m.op with
+  | .and =>
+    let kbA := simpArgKB st.kbs m.w m.a
+    let kbB := simpArgKB st.kbs m.w m.b
+    if (kbA.zeroMask ||| kbB.oneMask) == BitVec.allOnes m.w then some m.a
+    else if (kbB.zeroMask ||| kbA.oneMask) == BitVec.allOnes m.w then some m.b
+    else none
+  | _ => none
+
 /-- The representative of node `k` whose operands, replaced by their representatives, give `m`
-(`P` its polynomial). -/
-def SState.pick (st : SState) (wOf : Nat → Nat) (k : Nat) (m : Node) (P : Option Poly) : Arg :=
+(`P` its polynomial, `kb` its known bits). -/
+def SState.pick (st : SState) (wOf : Nat → Nat) (k : Nat) (m : Node) (P : Option Poly)
+    (kb : AIRLean.KnownBits m.w) : Arg :=
   if m.op = .var then .node k
   else if m.a.isImm && m.b.isImm && m.c.isImm then
     .imm (m.sem k (fun _ => 0) (fun _ => ⟨0#0⟩)).toNat
+  else if kb.isConst then
+    .imm kb.oneMask.toNat
   else match m.rule.bind (asRep wOf m.w) with
     | some r => r
     | none =>
-      match (st.tileRule m).bind (asRep wOf m.w) with
+      match (st.kbRule m).bind (asRep wOf m.w) with
       | some r => r
       | none =>
-        match P.bind (st.polyRep wOf k m.w) with
+        match (st.tileRule m).bind (asRep wOf m.w) with
         | some r => r
         | none =>
-          match st.cse[m]? with
-          | some j => if j < k ∧ st.mapped[j]? = some m then .node j else .node k
-          | none => .node k
+          match P.bind (st.polyRep wOf k m.w) with
+          | some r => r
+          | none =>
+            match st.cse[m]? with
+            | some j => if j < k ∧ st.mapped[j]? = some m then .node j else .node k
+            | none => .node k
 
 def SState.step (wOf : Nat → Nat) (st : SState) (n : Node) : SState :=
   let k := st.reps.size
   let m0 := (n.mapArgs (Arg.rep st.reps)).canon
   let m := (st.rewriteNode m0).canon
+  let kb := simpNodeKB st.kbs m
   let P := st.polyOf wOf m
-  let r := st.pick wOf k m P
+  let r := st.pick wOf k m P kb
   { reps := st.reps.push r, mapped := st.mapped.push m,
     cse := if r = .node k then st.cse.insert m k else st.cse,
     polys := st.polys.push (P.getD (Poly.atom k)),
     pmap := match P with
       | some P => if r = .node k then st.pmap.insert (m.w, P) k else st.pmap
-      | none => st.pmap }
+      | none => st.pmap,
+    kbs := st.kbs.push ⟨m.w, kb⟩ }
 
 def Prog.simp (p : Prog) : SState :=
   p.nodes.foldl (SState.step fun j => p.nodes[j]!.w) {}
@@ -770,12 +845,130 @@ structure Good (p : Prog) (env : Nat → Nat) (i : Nat) (r : Arg) (m : Node) : P
   c : m.c.before i = true
   sem : (⟨m.sem i env (getA (p.vals env))⟩ : PBV) = getA (p.vals env) i
 
+/-- Soundness of a packed `KnownBits` entry against a `PBV`. -/
+def SimpKBSound (p : Σ w, AIRLean.KnownBits w) (v : PBV) : Prop :=
+  ∃ h : p.1 = v.w, (h ▸ p.2).Sound v.bv
+
+theorem simpArgKB_sound {kbs : Array (Σ w, AIRLean.KnownBits w)} {getV : Nat → PBV}
+    (a : Arg) (w : Nat)
+    (h : ∀ i, a = .node i → SimpKBSound (getSimpKB kbs i) (getV i)) :
+    (simpArgKB kbs w a).Sound (a.val getV w) := by
+  cases a with
+  | imm v => exact AIRLean.KnownBits.sound_const (BitVec.ofNat w v)
+  | node i =>
+    have hi := h i rfl
+    simp only [simpArgKB, Arg.val]
+    generalize getSimpKB kbs i = p at hi ⊢
+    generalize getV i = v at hi ⊢
+    cases p with
+    | mk pw pkb =>
+      cases v with
+      | mk vbv =>
+        obtain ⟨hw, hs⟩ := hi
+        dsimp only at hw hs ⊢
+        subst hw
+        split
+        · next hle => exact AIRLean.KnownBits.sound_zext hle hs
+        · next hgt => exact AIRLean.KnownBits.sound_trunc (by omega) hs
+
+theorem simpNodeKB_sound {kbs : Array (Σ w, AIRLean.KnownBits w)} {getV : Nat → PBV}
+    (m : Node) (k : Nat) (env : Nat → Nat)
+    (ha : ∀ i, m.a = .node i → SimpKBSound (getSimpKB kbs i) (getV i))
+    (hb : ∀ i, m.b = .node i → SimpKBSound (getSimpKB kbs i) (getV i)) :
+    (simpNodeKB kbs m).Sound (m.sem k env getV) := by
+  have hx := simpArgKB_sound m.a m.w ha
+  have hy := simpArgKB_sound m.b m.w hb
+  have hxa := simpArgKB_sound m.a m.aw ha
+  cases hop : m.op <;> simp only [simpNodeKB, Node.sem, hop]
+  · exact AIRLean.KnownBits.sound_top _
+  · exact AIRLean.KnownBits.sound_const _
+  · exact AIRLean.KnownBits.sound_add hx hy
+  · exact AIRLean.KnownBits.sound_sub hx hy
+  · split
+    · next hxy =>
+      simp only [Bool.and_eq_true] at hxy
+      rw [AIRLean.KnownBits.sound_isConst hx hxy.1, AIRLean.KnownBits.sound_isConst hy hxy.2]
+      exact AIRLean.KnownBits.sound_const _
+    · split
+      · next hyc =>
+        have hyEq := AIRLean.KnownBits.sound_isConst hy hyc
+        split
+        · next hy0 =>
+          simp only [beq_iff_eq] at hy0
+          rw [hyEq, hy0, BitVec.mul_zero]
+          exact AIRLean.KnownBits.sound_const _
+        · split
+          · next k2 hk2 =>
+            obtain ⟨hkw, hpow⟩ := exactPow2?_ok hk2
+            have hyPow : (simpArgKB kbs m.w m.b).oneMask = BitVec.ofNat m.w (2 ^ k2) := by
+              apply BitVec.eq_of_toNat_eq
+              simp [← hpow, Nat.mod_eq_of_lt (simpArgKB kbs m.w m.b).oneMask.isLt]
+            rw [hyEq, hyPow]
+            exact AIRLean.KnownBits.sound_mulPow2 k2 hx
+          · exact AIRLean.KnownBits.sound_top _
+      · split
+        · next hxc =>
+          have hxEq := AIRLean.KnownBits.sound_isConst hx hxc
+          split
+          · next hx0 =>
+            simp only [beq_iff_eq] at hx0
+            rw [hxEq, hx0, BitVec.zero_mul]
+            exact AIRLean.KnownBits.sound_const _
+          · split
+            · next k2 hk2 =>
+              obtain ⟨hkw, hpow⟩ := exactPow2?_ok hk2
+              have hxPow : (simpArgKB kbs m.w m.a).oneMask = BitVec.ofNat m.w (2 ^ k2) := by
+                apply BitVec.eq_of_toNat_eq
+                simp [← hpow, Nat.mod_eq_of_lt (simpArgKB kbs m.w m.a).oneMask.isLt]
+              rw [BitVec.mul_comm, hxEq, hxPow]
+              exact AIRLean.KnownBits.sound_mulPow2 k2 hy
+            · exact AIRLean.KnownBits.sound_top _
+        · exact AIRLean.KnownBits.sound_top _
+  · exact AIRLean.KnownBits.sound_top _
+  · exact AIRLean.KnownBits.sound_top _
+  · exact AIRLean.KnownBits.sound_top _
+  · exact AIRLean.KnownBits.sound_top _
+  · exact AIRLean.KnownBits.sound_top _
+  · rw [← BitVec.zero_sub]
+    exact AIRLean.KnownBits.sound_sub (AIRLean.KnownBits.sound_const 0#m.w) hx
+  · exact AIRLean.KnownBits.sound_and hx hy
+  · exact AIRLean.KnownBits.sound_or hx hy
+  · exact AIRLean.KnownBits.sound_xor hx hy
+  · exact AIRLean.KnownBits.sound_not hx
+  · split
+    · next hc =>
+      rw [AIRLean.KnownBits.sound_isConst hy hc]
+      exact AIRLean.KnownBits.sound_shl _ hx
+    · exact AIRLean.KnownBits.sound_top _
+  · split
+    · next hc =>
+      rw [AIRLean.KnownBits.sound_isConst hy hc]
+      exact AIRLean.KnownBits.sound_lshr _ hx
+    · exact AIRLean.KnownBits.sound_top _
+  · exact AIRLean.KnownBits.sound_top _
+  · split
+    · next hle => exact AIRLean.KnownBits.sound_zext hle hxa
+    · next hgt => exact AIRLean.KnownBits.sound_trunc (by omega) hxa
+  · exact AIRLean.KnownBits.sound_sext hxa
+  · exact AIRLean.KnownBits.sound_extract _ _ hxa
+  · exact AIRLean.KnownBits.sound_concatW hxa (simpArgKB_sound m.b (m.w - m.aw) hb)
+  · cases ((m.c.val getV 1).getLsbD 0)
+    · simpa using AIRLean.KnownBits.sound_join_right hy
+    · simpa using AIRLean.KnownBits.sound_join_left hx
+  · exact AIRLean.KnownBits.sound_top _
+  · exact AIRLean.KnownBits.sound_top _
+  · exact AIRLean.KnownBits.sound_top _
+  · exact AIRLean.KnownBits.sound_top _
+  · exact AIRLean.KnownBits.sound_top _
+
 def Inv (p : Prog) (env : Nat → Nat) (k : Nat) (st : SState) : Prop :=
   st.reps.size = k ∧ st.mapped.size = k ∧
     (∀ i, i < k → Good p env i (st.reps.getD i (.node i)) (st.mapped.getD i default)) ∧
     st.polys.size = k ∧
-    ∀ i, i < k → (Arg.node i).val (getA (p.vals env)) (p.nodes[i]!.w) =
-      Poly.eval (atomV (getA (p.vals env)) p.nodes[i]!.w) (st.polys.getD i (Poly.atom i))
+    (∀ i, i < k → (Arg.node i).val (getA (p.vals env)) (p.nodes[i]!.w) =
+      Poly.eval (atomV (getA (p.vals env)) p.nodes[i]!.w) (st.polys.getD i (Poly.atom i))) ∧
+    st.kbs.size = k ∧
+    ∀ i, i < k → SimpKBSound (getSimpKB st.kbs i) (getA (p.vals env) i)
 
 theorem Inv.rep {p : Prog} {env : Nat → Nat} {k : Nat} {st : SState} (hinv : Inv p env k st)
     (a : Arg) (ha : a.before k = true) :
@@ -863,6 +1056,22 @@ theorem SState.rewriteNode_ok {p : Prog} {env : Nat → Nat} {k : Nat} {st : SSt
           simp [hv, Nat.mod_eq_of_lt hpow]
         rw [hbv, bitvec_umod_pow2 _ hjw]
       · subst hrew; exact hbase
+    · subst hrew; exact hbase
+  · split at hrew
+    · next hdisj =>
+      subst hrew
+      simp only [beq_iff_eq] at hdisj
+      have hkbInv := hinv.2.2.2.2.2.2
+      have haKB : (simpArgKB st.kbs mw ma).Sound (ma.val (getA (p.vals env)) mw) :=
+        simpArgKB_sound ma mw (fun i hi => by
+          rw [hi] at ha; simp only [Arg.before, decide_eq_true_eq] at ha; exact hkbInv i ha)
+      have hbKB : (simpArgKB st.kbs mw mb).Sound (mb.val (getA (p.vals env)) mw) :=
+        simpArgKB_sound mb mw (fun i hi => by
+          rw [hi] at hb; simp only [Arg.before, decide_eq_true_eq] at hb; exact hkbInv i hb)
+      refine ⟨rfl, (fun h => by cases h), rfl, ha, hb, hc, ?_⟩
+      congr 1
+      simp only [Node.sem]
+      exact (AIRLean.KnownBits.disjoint_or_eq_add hdisj haKB hbKB).symm
     · subst hrew; exact hbase
   · next lo =>
     split at hrew
@@ -1224,11 +1433,41 @@ theorem SState.tileRule_ok {p : Prog} {env : Nat → Nat} {k : Nat} {st : SState
       obtain ⟨hb, hv⟩ := st.checkTilePair_ok hinv h hmj hmi
       exact ⟨hb, by simp only [Node.sem, hop, hma, hmb]; rw [BitVec.or_comm]; simpa using hv⟩
 
+theorem SState.kbRule_ok {p : Prog} {env : Nat → Nat} {k : Nat} {st : SState}
+    (hinv : Inv p env k st) {m : Node} {r : Arg} (h : st.kbRule m = some r)
+    (ha : m.a.before k = true) (hb : m.b.before k = true) :
+    (r = m.a ∨ r = m.b) ∧ m.sem k env (getA (p.vals env)) = r.val (getA (p.vals env)) m.w := by
+  have hkbInv := hinv.2.2.2.2.2.2
+  have haKB : (simpArgKB st.kbs m.w m.a).Sound (m.a.val (getA (p.vals env)) m.w) :=
+    simpArgKB_sound m.a m.w (fun i hi => by
+      rw [hi] at ha; simp only [Arg.before, decide_eq_true_eq] at ha; exact hkbInv i ha)
+  have hbKB : (simpArgKB st.kbs m.w m.b).Sound (m.b.val (getA (p.vals env)) m.w) :=
+    simpArgKB_sound m.b m.w (fun i hi => by
+      rw [hi] at hb; simp only [Arg.before, decide_eq_true_eq] at hb; exact hkbInv i hb)
+  unfold SState.kbRule at h
+  cases hop : m.op <;> simp only [hop] at h <;> try cases h
+  split at h
+  · next hcov =>
+    simp only [Option.some.injEq] at h; subst h
+    simp only [beq_iff_eq] at hcov
+    exact ⟨Or.inl rfl, by
+      simp only [Node.sem, hop]
+      exact AIRLean.KnownBits.and_redundant_right hcov haKB hbKB⟩
+  · split at h
+    · next hcov =>
+      simp only [Option.some.injEq] at h; subst h
+      simp only [beq_iff_eq] at hcov
+      exact ⟨Or.inr rfl, by
+        simp only [Node.sem, hop]
+        rw [BitVec.and_comm]
+        exact AIRLean.KnownBits.and_redundant_right hcov hbKB haKB⟩
+    · cases h
+
 theorem Inv.step {p : Prog} (hwf : p.wf = true) {env : Nat → Nat} {k : Nat} {st : SState}
     (hinv : Inv p env k st) (hk : k < p.nodes.size) :
     Inv p env (k + 1) (st.step (fun j => p.nodes[j]!.w) p.nodes[k]) := by
   have hinv' := hinv
-  obtain ⟨hr, hm, hold, hps, hpoly⟩ := hinv
+  obtain ⟨hr, hm, hold, hps, hpoly, hkbs, hkb⟩ := hinv
   let n := p.nodes[k]
   let m0 := (n.mapArgs (Arg.rep st.reps)).canon
   let m1 := st.rewriteNode m0
@@ -1275,7 +1514,15 @@ theorem Inv.step {p : Prog} (hwf : p.wf = true) {env : Nat → Nat} {k : Nat} {s
   have hP : ∀ P, st.polyOf wOf m = some P →
       Poly.eval (atomV (getA (p.vals env)) m.w) P = m.sem k env (getA (p.vals env)) :=
     fun P h => SState.polyOf_ok h hpoly hma.1 hma.2 k env
-  have good : Good p env k (st.pick wOf k m (st.polyOf wOf m)) m := by
+  have hkb_m : (simpNodeKB st.kbs m).Sound (m.sem k env (getA (p.vals env))) :=
+    simpNodeKB_sound m k env
+      (fun i hi => by
+        have := hma.1; rw [hi] at this; simp only [Arg.before, decide_eq_true_eq] at this
+        exact hkb i this)
+      (fun i hi => by
+        have := hma.2; rw [hi] at this; simp only [Arg.before, decide_eq_true_eq] at this
+        exact hkb i this)
+  have good : Good p env k (st.pick wOf k m (st.polyOf wOf m) (simpNodeKB st.kbs m)) m := by
     refine ⟨?_, ?_, hmvar, hmsh, hmw, hma.1, hma.2, hmc, hval⟩
     · -- the representative has the node's value
       intro w'
@@ -1289,7 +1536,12 @@ theorem Inv.step {p : Prog} (hwf : p.wf = true) {env : Nat → Nat} {k : Nat} {s
         rw [← hval, Node.sem_imm m hop himm.1.1 himm.1.2 himm.2 k (fun _ => 0) env _
           (getA (p.vals env)), BitVec.ofNat_toNat]
       split
-      · next hop _ r hr =>
+      · next hc =>
+        have hconst := AIRLean.KnownBits.sound_isConst hkb_m hc
+        simp only [Arg.val]
+        rw [← hval, hconst, BitVec.ofNat_toNat]
+      split
+      · next hop _ _ r hr =>
         obtain ⟨r0, h0, h1⟩ := Option.bind_eq_some_iff.mp hr
         have hw : ∀ j, r0 = .node j → ((getA (p.vals env)) j).w = p.nodes[j]!.w := by
           intro j hj
@@ -1302,7 +1554,20 @@ theorem Inv.step {p : Prog} (hwf : p.wf = true) {env : Nat → Nat} {k : Nat} {s
         simp only [Arg.val]
         rw [← hval]
       split
-      · next hop _ _ r hr =>
+      · next hop _ _ _ r hr =>
+        obtain ⟨r0, h0, h1⟩ := Option.bind_eq_some_iff.mp hr
+        obtain ⟨hrmem, hrv⟩ := st.kbRule_ok hinv' h0 hma.1 hma.2
+        have hw : ∀ j, r0 = .node j → ((getA (p.vals env)) j).w = p.nodes[j]!.w := by
+          intro j hj
+          apply hnode
+          rcases hrmem with h | h <;> subst hj
+          · have := hma.1; rw [← h] at this; simpa [Arg.before] using this
+          · have := hma.2; rw [← h] at this; simpa [Arg.before] using this
+        rw [asRep_ok h1 (getA (p.vals env)) hw w', ← hrv]
+        simp only [Arg.val]
+        rw [← hval]
+      split
+      · next hop _ _ _ _ r hr =>
         obtain ⟨r0, h0, h1⟩ := Option.bind_eq_some_iff.mp hr
         obtain ⟨hrb, hrv⟩ := st.tileRule_ok hinv' h0
         have hw : ∀ j, r0 = .node j → ((getA (p.vals env)) j).w = p.nodes[j]!.w := by
@@ -1337,7 +1602,9 @@ theorem Inv.step {p : Prog} (hwf : p.wf = true) {env : Nat → Nat} {k : Nat} {s
       split
       · rfl
       split
-      · next hop _ r hr =>
+      · rfl
+      split
+      · next hop _ _ r hr =>
         obtain ⟨r0, h0, h1⟩ := Option.bind_eq_some_iff.mp hr
         have : r0.before k = true := by
           rcases Node.rule_mem h0 with h | h | h
@@ -1346,7 +1613,15 @@ theorem Inv.step {p : Prog} (hwf : p.wf = true) {env : Nat → Nat} {k : Nat} {s
           · cases r0 <;> simp_all [Arg.isImm, Arg.before]
         exact Arg.before_mono (asRep_before h1 this) (by omega)
       split
-      · next hop _ _ r hr =>
+      · next hop _ _ _ r hr =>
+        obtain ⟨r0, h0, h1⟩ := Option.bind_eq_some_iff.mp hr
+        have : r0.before k = true := by
+          rcases (st.kbRule_ok hinv' h0 hma.1 hma.2).1 with h | h
+          · rw [h]; exact hma.1
+          · rw [h]; exact hma.2
+        exact Arg.before_mono (asRep_before h1 this) (by omega)
+      split
+      · next hop _ _ _ _ r hr =>
         obtain ⟨r0, h0, h1⟩ := Option.bind_eq_some_iff.mp hr
         exact Arg.before_mono (asRep_before h1 (st.tileRule_ok hinv' h0).1) (by omega)
       split
@@ -1359,7 +1634,7 @@ theorem Inv.step {p : Prog} (hwf : p.wf = true) {env : Nat → Nat} {k : Nat} {s
         · simp [Arg.before]
       · simp [Arg.before]
   refine ⟨by simp [SState.step, hr], by simp [SState.step, hm, hr], ?_,
-    by simp [SState.step, hps, hr], ?_⟩
+    by simp [SState.step, hps, hr], ?_, by simp [SState.step, hkbs, hr], ?_⟩
   · intro i hi
     simp only [SState.step]
     by_cases hik : i < k
@@ -1387,11 +1662,22 @@ theorem Inv.step {p : Prog} (hwf : p.wf = true) {env : Nat → Nat} {k : Nat} {s
         simp only [Arg.val]
         rw [← hval]
         simp
+  · intro i hi
+    simp only [SState.step, getSimpKB]
+    by_cases hik : i < k
+    · rw [getD_push_lt (by omega)]
+      exact hkb i hik
+    · have : i = k := by omega
+      subst this
+      rw [getD_push_eq hkbs]
+      rw [← hval]
+      exact ⟨rfl, hkb_m⟩
 
 theorem Prog.simp_inv (p : Prog) (hwf : p.wf = true) (env : Nat → Nat) :
     Inv p env p.nodes.size p.simp := by
   apply Array.foldl_induction (motive := fun k st => Inv p env k st)
   · exact ⟨rfl, rfl, fun i hi => absurd hi (Nat.not_lt_zero i), rfl,
+      fun i hi => absurd hi (Nat.not_lt_zero i), rfl,
       fun i hi => absurd hi (Nat.not_lt_zero i)⟩
   · intro i st h
     exact Inv.step hwf h i.2

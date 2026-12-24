@@ -89,6 +89,15 @@ structure Cond where
   text : String
   deriving Inhabited
 
+/-- A declared buffer-level data property (range bounds, injectivity, row-wise injectivity,
+or paged KV-cache mixed-radix layout). -/
+inductive BufProp where
+  | range (lo hi : Nat)
+  | injective
+  | injectiveWithinRows (rowElems distinctElems : Nat)
+  | pagedDigits (slotsPerPage elemBytes pageStride : Nat)
+  deriving BEq, Repr, Inhabited, DecidableEq
+
 structure Spec where
   kernel : String := ""
   grid : Dim3 := ⟨1, 1, 1⟩
@@ -98,6 +107,7 @@ structure Spec where
   consts : List (String × Ex) := []
   requires : Array Cond := #[]
   ensures : Array Cond := #[]
+  properties : Array (String × BufProp) := #[]
   deriving Inhabited
 
 /-! ## Parser -/
@@ -341,6 +351,102 @@ private def pCondAux (fuel : Nat) : P (List (String × Ex × Ex) × Ex) := do
 def pCond : P (List (String × Ex × Ex) × Ex) := do
   pCondAux ((← get).length + 1)
 
+private def isValidBufName (s : String) : Bool :=
+  match s.toList with
+  | [] => false
+  | c :: cs => (c.isAlpha || c == '_') && cs.all fun d => d.isAlphanum || d == '_'
+
+def parseProperty (ws : List String) : Except String (String × BufProp) := do
+  match ws with
+  | buf :: kind :: args =>
+    unless isValidBufName buf do
+      throw s!"property: invalid buffer name '{buf}'"
+    match kind, args with
+    | "injective", [] => pure (buf, .injective)
+    | "range", [loS, hiS] =>
+      let some lo := loS.toNat? | throw s!"property {buf} range: bad lower bound '{loS}'"
+      let some hi := hiS.toNat? | throw s!"property {buf} range: bad upper bound '{hiS}'"
+      unless lo ≤ hi do throw s!"property {buf} range: lower bound {lo} > upper bound {hi}"
+      pure (buf, .range lo hi)
+    | "injective_within_rows", [rS, dS] =>
+      let some rowElems := rS.toNat? | throw s!"property {buf} injective_within_rows: bad row size '{rS}'"
+      let some distinctElems := dS.toNat? | throw s!"property {buf} injective_within_rows: bad distinct count '{dS}'"
+      unless rowElems > 0 do throw s!"property {buf} injective_within_rows: row size must be > 0"
+      unless distinctElems > 0 && distinctElems ≤ rowElems do
+        throw s!"property {buf} injective_within_rows: distinct count {distinctElems} must be in 1..{rowElems}"
+      pure (buf, .injectiveWithinRows rowElems distinctElems)
+    | "paged_digits", [sS, eS, pS] =>
+      let some slotsPerPage := sS.toNat? | throw s!"property {buf} paged_digits: bad slots_per_page '{sS}'"
+      let some elemBytes := eS.toNat? | throw s!"property {buf} paged_digits: bad elem_bytes '{eS}'"
+      let some pageStride := pS.toNat? | throw s!"property {buf} paged_digits: bad page_stride '{pS}'"
+      unless slotsPerPage > 0 do throw s!"property {buf} paged_digits: slots_per_page must be > 0"
+      unless elemBytes > 0 do throw s!"property {buf} paged_digits: elem_bytes must be > 0"
+      unless slotsPerPage * elemBytes ≤ pageStride do
+        throw s!"property {buf} paged_digits: slots_per_page * elem_bytes ({slotsPerPage * elemBytes}) > page_stride ({pageStride})"
+      pure (buf, .pagedDigits slotsPerPage elemBytes pageStride)
+    | _, _ =>
+      throw s!"bad property '{kind}': expected injective | range LO HI | injective_within_rows R D | paged_digits S E P"
+  | _ =>
+    throw "property BUF (injective | range LO HI | injective_within_rows R D | paged_digits S E P)"
+
+def parseLine (s : Spec) (line : String) : Except String Spec := do
+  let words := (line.splitOn " ").filter (· ≠ "")
+  let rest := (line.drop (words.headD "").length).trimAscii.toString
+  match words with
+  | ["kernel", k] => pure { s with kernel := k }
+  | "grid" :: ws => pure { s with grid := ← parseDim ws }
+  | "threadgroup" :: ws => pure { s with tg := ← parseDim ws }
+  | ["threadgroup_memory", i, b] =>
+    match i.toNat?, b.toNat? with
+    | some i, some b => do
+      if s.tgmem.any (·.1 == i) then
+        throw s!"threadgroup_memory index {i} given twice"
+      pure { s with tgmem := s.tgmem.push (i, b) }
+    | _, _ => throw "threadgroup_memory INDEX BYTES"
+  | "buffer" :: slot :: name :: tyw :: more =>
+    let some slot := slot.toNat? | throw "buffer INDEX NAME TYPE[COUNT]"
+    let (tn, count) ← match tyw.splitOn "[" with
+      | [t] => pure (t, 1)
+      | [t, c] => do
+        unless c.endsWith "]" do throw "bad buffer type"
+        match (c.dropEnd 1).toString.toNat? with
+        | some c => if c > 0 then pure (t, c) else throw "empty buffer"
+        | none => throw "bad element count"
+      | _ => throw "bad buffer type"
+    let some ty := STy.parse tn | throw s!"unknown element type {tn}"
+    let fixed ← match more with
+      | [] => pure none
+      | "=" :: _ =>
+        let vtext := ((line.splitOn "=").drop 1 |> "=".intercalate)
+        let toks ← tokenize vtext
+        let vs ← runP (do
+          let mut xs := [← pExpr]
+          repeat
+            match ← peek with
+            | some (.sym ",") => advance; xs := xs ++ [← pExpr]
+            | _ => break
+          pure xs) toks
+        unless vs.length == count do throw s!"{vs.length} values for {count} elements"
+        pure (some vs)
+      | _ => throw "expected '= values'"
+    if s.bufs.any (fun b => b.name == name || b.slot == slot) then
+      throw s!"buffer {name} or index {slot} given twice"
+    pure { s with bufs := s.bufs.push { slot, name, ty, count, fixed } }
+  | "const" :: name :: "=" :: _ =>
+    let e ← runP pExpr (← tokenize ((line.splitOn "=").drop 1 |> "=".intercalate))
+    pure { s with consts := s.consts ++ [(name, e)] }
+  | "require" :: _ =>
+    let (loops, body) ← runP pCond (← tokenize rest)
+    pure { s with requires := s.requires.push { loops, body, text := rest } }
+  | "ensure" :: _ =>
+    let (loops, body) ← runP pCond (← tokenize rest)
+    pure { s with ensures := s.ensures.push { loops, body, text := rest } }
+  | "property" :: ws =>
+    let prop ← parseProperty ws
+    pure { s with properties := s.properties.push prop }
+  | w :: _ => throw s!"unknown statement {w}"
+  | [] => pure s
+
 def parseSpec (text : String) : Except String Spec := do
   let mut s : Spec := {}
   let mut n := 0
@@ -348,66 +454,14 @@ def parseSpec (text : String) : Except String Spec := do
     n := n + 1
     let line := ((raw.splitOn "#").headD "").trimAscii.toString
     if line.isEmpty then continue
-    let words := (line.splitOn " ").filter (· ≠ "")
-    let rest := (line.drop (words.headD "").length).trimAscii.toString
     let ctx (e : String) : String := s!"line {n}: {e}"
-    let r : Except String Spec := do
-      match words with
-      | ["kernel", k] => pure { s with kernel := k }
-      | "grid" :: ws => pure { s with grid := ← parseDim ws }
-      | "threadgroup" :: ws => pure { s with tg := ← parseDim ws }
-      | ["threadgroup_memory", i, b] =>
-        match i.toNat?, b.toNat? with
-        | some i, some b => do
-          if s.tgmem.any (·.1 == i) then
-            throw s!"threadgroup_memory index {i} given twice"
-          pure { s with tgmem := s.tgmem.push (i, b) }
-        | _, _ => throw "threadgroup_memory INDEX BYTES"
-      | "buffer" :: slot :: name :: tyw :: more =>
-        let some slot := slot.toNat? | throw "buffer INDEX NAME TYPE[COUNT]"
-        let (tn, count) ← match tyw.splitOn "[" with
-          | [t] => pure (t, 1)
-          | [t, c] => do
-            unless c.endsWith "]" do throw "bad buffer type"
-            match (c.dropEnd 1).toString.toNat? with
-            | some c => if c > 0 then pure (t, c) else throw "empty buffer"
-            | none => throw "bad element count"
-          | _ => throw "bad buffer type"
-        let some ty := STy.parse tn | throw s!"unknown element type {tn}"
-        let fixed ← match more with
-          | [] => pure none
-          | "=" :: _ =>
-            let vtext := ((line.splitOn "=").drop 1 |> "=".intercalate)
-            let toks ← tokenize vtext
-            let vs ← runP (do
-              let mut xs := [← pExpr]
-              repeat
-                match ← peek with
-                | some (.sym ",") => advance; xs := xs ++ [← pExpr]
-                | _ => break
-              pure xs) toks
-            unless vs.length == count do throw s!"{vs.length} values for {count} elements"
-            pure (some vs)
-          | _ => throw "expected '= values'"
-        if s.bufs.any (fun b => b.name == name || b.slot == slot) then
-          throw s!"buffer {name} or index {slot} given twice"
-        pure { s with bufs := s.bufs.push { slot, name, ty, count, fixed } }
-      | "const" :: name :: "=" :: _ =>
-        let e ← runP pExpr (← tokenize ((line.splitOn "=").drop 1 |> "=".intercalate))
-        pure { s with consts := s.consts ++ [(name, e)] }
-      | "require" :: _ =>
-        let (loops, body) ← runP pCond (← tokenize rest)
-        pure { s with requires := s.requires.push { loops, body, text := rest } }
-      | "ensure" :: _ =>
-        let (loops, body) ← runP pCond (← tokenize rest)
-        pure { s with ensures := s.ensures.push { loops, body, text := rest } }
-      | w :: _ => throw s!"unknown statement {w}"
-      | [] => pure s
-    match r with
+    match parseLine s line with
     | .ok s' => s := s'
     | .error e => throw (ctx e)
   if s.kernel.isEmpty then throw "no kernel line"
   pure s
+
+abbrev Spec.parse := parseSpec
 
 /-! ## Meaning -/
 
@@ -566,6 +620,26 @@ def castTo (E : Env) (to : STy) (x : TV) : DM TV := do
     else pure ⟨to, ← dm (·.opaque (.fptrunc k ko E.ftz) x.a)⟩
   | _, _ => fail s!"no conversion from {x.ty.name} to {to.name}"
 
+/-- Bit-exact `QF_BV` lowering of IEEE-754-2019 NaN-propagating `Sem.Float.minmaxNaN`:
+flushes fp32 subnormals when `ftz`, returns canonical `Float.qnan k` if either operand is NaN,
+orders `-0.0 < +0.0`, and delegates non-NaN non-both-zero comparisons to `FloatBV.fminmax`. -/
+def fminmaxNaNDag (d : Dag) (mx : Bool) (k : FKind) (ftz : Bool) (a b : Arg) : Dag × Arg :=
+  let w := k.bits
+  let (d, af) := FloatBV.fz32 d k ftz a
+  let (d, bf) := FloatBV.fz32 d k ftz b
+  let (d, na) := FloatBV.isNaN d k af
+  let (d, nb) := FloatBV.isNaN d k bf
+  let (d, eitherNaN) := d.or1 na nb
+  let (d, magA) := d.bin .and w af (.imm (Float.absMask k).toNat)
+  let (d, magB) := d.bin .and w bf (.imm (Float.absMask k).toNat)
+  let (d, za) := d.cmp .eq w magA (.imm 0)
+  let (d, zb) := d.cmp .eq w magB (.imm 0)
+  let (d, bothZero) := d.and1 za zb
+  let (d, zeroRes) := if mx then d.bin .and w af bf else d.bin .or w af bf
+  let (d, cmpRes) := FloatBV.fminmax d mx k false af bf
+  let (d, nonNaN) := d.ite w bothZero zeroRes cmpRes
+  d.ite w eitherNaN (.imm (Float.qnan k).toNat) nonNaN
+
 mutual
 private def elabEAux (fuel : Nat) (E : Env) (e : Ex) : DM TV := do
   match fuel with
@@ -673,6 +747,48 @@ private def elabEAux (fuel : Nat) (E : Env) (e : Ex) : DM TV := do
         match acc with
         | some s => pure s
         | none => pure (constTV (.int 32 false) 0)
+      | "prod", [.var k, lo, hi, body] =>
+        let lo ← elabENatOfAux fuel E lo
+        let hi ← elabENatOfAux fuel E hi
+        let mut acc : Option TV := none
+        for j in [lo:hi] do
+          let jty : STy := if j < 2 ^ 32 then .int 32 false else .int 64 false
+          let v ← elabEAux fuel { E with vars := (k, jty, j) :: E.vars } body
+          let .int w _ := v.ty | fail "prod of non-integers"
+          acc ← match acc with
+            | none => pure (some v)
+            | some s =>
+              unless s.ty == v.ty do fail s!"prod terms have different types: {s.ty.name} and {v.ty.name}"
+              pure (some ⟨s.ty, ← dm (·.bin .mul w s.a v.a)⟩)
+        match acc with
+        | some s => pure s
+        | none =>
+          let jty : STy := if lo < 2 ^ 32 then .int 32 false else .int 64 false
+          match (elabEAux fuel { E with vars := (k, jty, lo) :: E.vars } body).run default with
+          | .ok (v, _) =>
+            match v.ty with
+            | .int _ _ => pure (constTV v.ty 1)
+            | _ => fail "prod of non-integers"
+          | .error _ => pure (constTV (.int 32 false) 1)
+      | "min_over", [.var k, lo, hi, body] | "max_over", [.var k, lo, hi, body] =>
+        let lo ← elabENatOfAux fuel E lo
+        let hi ← elabENatOfAux fuel E hi
+        unless lo < hi do fail s!"{f} requires a non-empty range"
+        let isMin := f == "min_over"
+        let mut acc : Option TV := none
+        for j in [lo:hi] do
+          let jty : STy := if j < 2 ^ 32 then .int 32 false else .int 64 false
+          let v ← elabEAux fuel { E with vars := (k, jty, j) :: E.vars } body
+          let .int w s := v.ty | fail s!"{f} of non-integers"
+          acc ← match acc with
+            | none => pure (some v)
+            | some cur =>
+              unless cur.ty == v.ty do fail s!"{f} terms have different types: {cur.ty.name} and {v.ty.name}"
+              let lt ← dm (·.cmp (if s then .slt else .ult) w cur.a v.a)
+              pure (some ⟨cur.ty, ← dm (if isMin then (·.ite w lt cur.a v.a) else (·.ite w lt v.a cur.a))⟩)
+        match acc with
+        | some r => pure r
+        | none => fail s!"{f} requires a non-empty range"
       | "fma", [x, y, z] =>
         let a ← elabEAux fuel E x
         let .flt k := a.ty | fail "fma of non-floats"
@@ -693,6 +809,10 @@ private def elabEAux (fuel : Nat) (E : Env) (e : Ex) : DM TV := do
         let (a, b) ← elabEPairAux fuel E x y
         let .flt k := a.ty | fail s!"{f} of non-floats"
         pure ⟨a.ty, ← dm (FloatBV.opq · (.fminmax (f == "fmax") k E.ftz) a.a b.a)⟩
+      | "fmin_nan", [x, y] | "fmax_nan", [x, y] =>
+        let (a, b) ← elabEPairAux fuel E x y
+        let .flt k := a.ty | fail s!"{f} of non-floats"
+        pure ⟨a.ty, ← dm (fminmaxNaNDag · (f == "fmax_nan") k E.ftz a.a b.a)⟩
       | "floor", [x] | "ceil", [x] | "trunc", [x] | "rint", [x] | "round", [x] =>
         let a ← elabEAux fuel E x
         let .flt k := a.ty | fail s!"{f} of a non-float"
@@ -709,6 +829,17 @@ private def elabEAux (fuel : Nat) (E : Env) (e : Ex) : DM TV := do
         let a ← elabEAux fuel E x
         let .flt k := a.ty | fail "bits of a non-float"
         pure ⟨.int k.bits false, a.a⟩
+      | "signbit", [x] =>
+        let a ← elabEAux fuel E x
+        let .flt k := a.ty | fail "signbit of a non-float"
+        pure ⟨.bool, ← dm (·.extract k.bits (k.bits - 1) 1 a.a)⟩
+      | "bitcast", [.var t, x] =>
+        let some to := STy.parse t | fail s!"bitcast: unknown target type {t}"
+        let a ← elabEAux fuel E x
+        unless a.ty.width == to.width do
+          fail s!"bitcast width mismatch: cannot bitcast {a.ty.name} ({a.ty.width} bits) to {to.name} ({to.width} bits)"
+        pure ⟨to, a.a⟩
+      | "bitcast", [_, _] => fail "bitcast: first argument must be a type name"
       | t, [x] =>
         match STy.parse t with
         | some to =>

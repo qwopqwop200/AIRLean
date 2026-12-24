@@ -207,12 +207,27 @@ inductive OverHb : Nat → Nat → Prop
   | sw {i k : Nat} : OverSw u i k → OverHb i k
   | trans {i j k : Nat} : OverHb i j → OverHb j k → OverHb i k
 
-/-- A data race under reads-from `rf`: two accesses of byte `x`, one writing, not both atomic,
+/-- Exact atomic-vs-atomic race exemption for a cross-thread pair of accesses:
+both are atomic, they touch the exact same base location and byte width (no mixed-size / torn
+atomic overlap), and each operation's synchronization scope mutually includes the other thread. -/
+def atomicSyncExempt (a b : Acc) (sa sb : SyncScope) : Bool :=
+  a.atomic && b.atomic && a.loc == b.loc && a.size == b.size &&
+    sa.includes a.tg a.th b.tg b.th && sb.includes a.tg a.th b.tg b.th
+
+theorem atomicSyncExempt_iff (a b : Acc) (sa sb : SyncScope) :
+    atomicSyncExempt a b sa sb = true ↔
+      a.atomic = true ∧ b.atomic = true ∧ a.loc = b.loc ∧ a.size = b.size ∧
+      sa.includes a.tg a.th b.tg b.th = true ∧ sb.includes a.tg a.th b.tg b.th = true := by
+  unfold atomicSyncExempt
+  simp [Bool.and_eq_true, beq_iff_eq, and_assoc]
+
+/-- A data race under reads-from `rf`: two accesses of byte `x`, one writing, not exempted by
+matching-location, matching-size, mutually-inclusive-scope atomics (`atomicSyncExempt`),
 neither happening before the other under `SyncHb u rf`. -/
 def SyncDataRace (rf : Nat → Nat → Loc → Prop) (i k : Nat) (x : Loc) : Prop :=
   ∃ a b o o' sc sc', u[i]? = some (.acc a o sc) ∧ u[k]? = some (.acc b o' sc') ∧
     a.covers x = true ∧ b.covers x = true ∧ (a.write = true ∨ b.write = true) ∧
-    ¬ (a.atomic = true ∧ b.atomic = true) ∧
+    atomicSyncExempt a b sc sc' = false ∧
     ¬ SyncHb u rf i k ∧ ¬ SyncHb u rf k i
 
 end Model
@@ -1349,14 +1364,190 @@ def reachOverHb (u : Array SyncItem) (src : Nat) (maxIter : Nat := 64) : Array B
   let R0 := (Array.replicate u.size false).setIfInBounds src true
   reachLoop u maxIter R0
 
+/-! ## 64-bit batched multi-source propagation (`reachOverHbBatch`) -/
+
+@[inline] private def bitOf (lane : Nat) : UInt64 :=
+  (1 : UInt64) <<< UInt64.ofNat lane
+
+@[inline] private def hasBit (m : UInt64) (lane : Nat) : Bool :=
+  lane < 64 && (m &&& bitOf lane) != 0
+
+@[inline] private def inBits (bits : Array UInt64) (j : Nat) : UInt64 :=
+  bits.getD j 0
+
+@[inline] private def hmOr {α : Type} [BEq α] [Hashable α]
+    (m : Std.HashMap α UInt64) (k : α) (v : UInt64) : Std.HashMap α UInt64 :=
+  if v == 0 then m else m.insert k (m.getD k 0 ||| v)
+
+private structure FTrackMask where
+  th : Std.HashMap (Nat × Nat × SyncScope) UInt64 := {}
+  tgSeen : Std.HashMap (Nat × SyncScope) UInt64 := {}
+  tgBar : Std.HashMap (Nat × SyncScope) UInt64 := {}
+  sgSeen : Std.HashMap (Nat × Nat × SyncScope) UInt64 := {}
+  sgBar : Std.HashMap (Nat × Nat × SyncScope) UInt64 := {}
+
+private def FTrackMask.addFence (ft : FTrackMask) (g j : Nat) (sc : SyncScope) (m : UInt64) :
+    FTrackMask :=
+  if m == 0 then ft
+  else
+    { ft with
+      th := hmOr ft.th (g, j, sc) m
+      tgSeen := hmOr ft.tgSeen (g, sc) m
+      sgSeen := hmOr ft.sgSeen (g, j / SIMD, sc) m }
+
+private def FTrackMask.onBar (ft : FTrackMask) (g : Nat) : FTrackMask :=
+  let b := hmOr ft.tgBar (g, .thread) (ft.tgSeen.getD (g, .thread) 0)
+  let b := hmOr b (g, .threadgroup) (ft.tgSeen.getD (g, .threadgroup) 0)
+  let b := hmOr b (g, .device) (ft.tgSeen.getD (g, .device) 0)
+  { ft with tgBar := b }
+
+private def FTrackMask.onSgBar (ft : FTrackMask) (g sg : Nat) : FTrackMask :=
+  let b := hmOr ft.sgBar (g, sg, .thread) (ft.sgSeen.getD (g, sg, .thread) 0)
+  let b := hmOr b (g, sg, .threadgroup) (ft.sgSeen.getD (g, sg, .threadgroup) 0)
+  let b := hmOr b (g, sg, .device) (ft.sgSeen.getD (g, sg, .device) 0)
+  { ft with sgBar := b }
+
+private def FTrackMask.mask (ft : FTrackMask) (g j : Nat) (sc : SyncScope) : UInt64 :=
+  ft.th.getD (g, j, sc) 0 ||| ft.tgBar.getD (g, sc) 0 ||| ft.sgBar.getD (g, j / SIMD, sc) 0
+
+private structure PubMask where
+  dev : Std.HashMap Loc UInt64 := {}
+  tg : Std.HashMap (Loc × Nat) UInt64 := {}
+
+private def PubMask.addByte (P : PubMask) (sw : SyncScope) (gw : Nat) (x : Loc) (m : UInt64) :
+    PubMask :=
+  if m == 0 then P
+  else match sw with
+    | .device => { dev := hmOr P.dev x m, tg := hmOr P.tg (x, gw) m }
+    | .threadgroup => { P with tg := hmOr P.tg (x, gw) m }
+    | .thread => P
+
+private def PubMask.addRange (P : PubMask) (sw : SyncScope) (gw : Nat) (base : Loc)
+    (off : Nat) (m : UInt64) : Nat → PubMask
+  | 0 => P
+  | k + 1 => (P.addByte sw gw (base.add off) m).addRange sw gw base (off + 1) m k
+
+private def PubMask.hit (P : PubMask) (sr : SyncScope) (gr : Nat) (x : Loc) : UInt64 :=
+  match sr with
+  | .device => P.dev.getD x 0 ||| P.tg.getD (x, gr) 0
+  | .threadgroup => P.tg.getD (x, gr) 0
+  | .thread => 0
+
+private def PubMask.hitRange (P : PubMask) (sr : SyncScope) (gr : Nat) (base : Loc)
+    (off : Nat) : Nat → UInt64
+  | 0 => 0
+  | k + 1 => P.hit sr gr (base.add off) ||| P.hitRange sr gr base (off + 1) k
+
+/-- One bit-parallel forward propagation pass of `OverHb u` across up to 64 sources:
+propagates `Po`, `BarOrd`, `SgBarOrd`, and `OverSw` via 64-bit `UInt64` bitwise OR. -/
+private def propStepBatch (u : Array SyncItem) (bits : Array UInt64) : Array UInt64 × Bool := Id.run do
+  let n := u.size
+  let mut bits := bits
+  let mut changed := false
+  let mut seenTh : Std.HashMap (Nat × Nat) UInt64 := {}
+  let mut seenTg : Std.HashMap Nat UInt64 := {}
+  let mut barTg : Std.HashMap Nat UInt64 := {}
+  let mut seenSg : Std.HashMap (Nat × Nat) UInt64 := {}
+  let mut barSg : Std.HashMap (Nat × Nat) UInt64 := {}
+  let mut ft : FTrackMask := {}
+  let mut P : PubMask := {}
+  -- Pass 1: propagate IntraOrd and collect published releases per lane
+  for h : j in [0:n] do
+    let x := u[j]
+    let cur := inBits bits j
+    let hitPo := match x.thread? with | some p => seenTh.getD p 0 | none => 0
+    let hitBar := barTg.getD x.tg 0
+    let hitSg := match x.simd? with | some p => barSg.getD p 0 | none => 0
+    let rj := cur ||| hitPo ||| hitBar ||| hitSg
+    if rj != cur then
+      bits := bits.setIfInBounds j rj
+      changed := true
+    if rj != 0 then
+      if let some p := x.thread? then seenTh := hmOr seenTh p rj
+      seenTg := hmOr seenTg x.tg rj
+      if let some p := x.simd? then seenSg := hmOr seenSg p rj
+    match x with
+    | .bar g =>
+      let sg := seenTg.getD g 0
+      if sg != 0 then barTg := hmOr barTg g sg
+      ft := ft.onBar g
+    | .sgBar g sg =>
+      let ss := seenSg.getD (g, sg) 0
+      if ss != 0 then barSg := hmOr barSg (g, sg) ss
+      ft := ft.onSgBar g sg
+    | .fence g th o sc =>
+      if isRel o && rj != 0 then ft := ft.addFence g th sc rj
+    | .acc a o s0 =>
+      if a.atomic && a.write && a.size ≤ maxAtomicBytes then
+        for sc in [SyncScope.threadgroup, .device] do
+          let rm := (if isRel o && s0 == sc then rj else 0) ||| ft.mask a.tg a.th sc
+          if rm != 0 then
+            P := P.addRange sc a.tg a.loc 0 rm a.size
+  -- Pass 2: propagate OverSw from P to acquired atomic reads and subsequent acquire fences
+  let mut aft : FTrackMask := {}
+  for h : j in [0:n] do
+    match u[j] with
+    | .bar g => aft := aft.onBar g
+    | .sgBar g sg => aft := aft.onSgBar g sg
+    | .fence g th o sc =>
+      if isAcq o then
+        let hm := aft.mask g th sc
+        if hm != 0 then
+          let cur := inBits bits j
+          let nxt := cur ||| hm
+          if nxt != cur then
+            bits := bits.setIfInBounds j nxt
+            changed := true
+    | .acc b o s0 =>
+      if b.atomic && b.size ≤ maxAtomicBytes then
+        for sr in [SyncScope.threadgroup, .device] do
+          let hm := P.hitRange sr b.tg b.loc 0 b.size
+          if hm != 0 then
+            if isAcq o && s0 == sr then
+              let cur := inBits bits j
+              let nxt := cur ||| hm
+              if nxt != cur then
+                bits := bits.setIfInBounds j nxt
+                changed := true
+            aft := aft.addFence b.tg b.th sr hm
+  return (bits, changed)
+
+private def reachBatchLoop (u : Array SyncItem) : Nat → Array UInt64 → Array UInt64
+  | 0, bits => bits
+  | fuel + 1, bits =>
+    let (bits', changed) := propStepBatch u bits
+    if changed then reachBatchLoop u fuel bits' else bits'
+
+/-- Compute forward closures of up to 64 sources in parallel under `OverHb u` using 64-bit
+bitmasks (untrusted; extracted cuts are verified by `checkCutB`). Lane `l < min srcs.size 64`
+tracks reachability from `srcs[l]`. -/
+def reachOverHbBatch (u : Array SyncItem) (srcs : Array Nat) (maxIter : Nat := 64) : Array UInt64 :=
+  let limit := min srcs.size 64
+  let bits0 := Id.run do
+    let mut b := Array.replicate u.size (0 : UInt64)
+    for l in [0:limit] do
+      if h : l < srcs.size then
+        let src := srcs[l]
+        b := b.setIfInBounds src (inBits b src ||| bitOf l)
+    return b
+  reachBatchLoop u maxIter bits0
+
+/-- Extract bit `lane` (`< 64`) from a bit-parallel reachability array as a Boolean cut. -/
+def extractBatchCut (bits : Array UInt64) (lane : Nat) : Array Bool :=
+  if lane < 64 then
+    let mask := bitOf lane
+    bits.map fun m => (m &&& mask) != 0
+  else Array.replicate bits.size false
+
 /-! ## Race predicate, write-write check, and verified judge -/
 
-/-- Accesses `i < k` conflict on byte `x`: both cover `x`, at least one writes, not both atomic,
-either cross-threadgroup device memory or same-threadgroup distinct SIMD groups. -/
+/-- Accesses `i < k` conflict on byte `x`: both cover `x`, at least one writes, not exempted by
+`atomicSyncExempt`, either cross-threadgroup device memory or same-threadgroup distinct SIMD groups. -/
 def racySyncB (u : Array SyncItem) (i k : Nat) (x : Loc) : Bool :=
   match u[i]?, u[k]? with
-  | some (.acc a _ _), some (.acc b _ _) =>
-    decide (i < k) && a.covers x && b.covers x && (a.write || b.write) && !(a.atomic && b.atomic) &&
+  | some (.acc a _ sa), some (.acc b _ sb) =>
+    decide (i < k) && a.covers x && b.covers x && (a.write || b.write) &&
+      !atomicSyncExempt a b sa sb &&
       ((a.tg != b.tg && x.space == 1) || (a.tg == b.tg && a.th / SIMD != b.th / SIMD))
   | _, _ => false
 
@@ -1414,16 +1605,16 @@ def searchSync (u : Array SyncItem) (c : Claim) (cap : Nat := 64) : Option (Arra
   let mut any := false
   for h : k in [0:u.size] do
     if pref.size ≥ cap then break
-    if let .acc b _ _ := u[k] then
+    if let .acc b _ sb := u[k] then
       if b.loc.space ≥ 4 then continue
       for d in [0:min b.size 4096] do
         let x := b.loc.add d
         for i in mine.getD x #[] do
           if i == k then continue
-          let some (.acc a _ _) := u[i]? | continue
+          let some (.acc a _ sa) := u[i]? | continue
           let cross := a.tg != b.tg && x.space == 1
           let inside := a.tg == b.tg && a.th != b.th
-          let conflict := (a.write || b.write) && !(a.atomic && b.atomic)
+          let conflict := (a.write || b.write) && !atomicSyncExempt a b sa sb
           if conflict && (cross || inside) then any := true
           if conflict && (cross || (inside && a.th / SIMD != b.th / SIMD)) then
             let p : Pair := if i < k then ⟨i, k, x, i⟩ else ⟨k, i, x, i⟩
@@ -1438,21 +1629,83 @@ inductive SyncOutcome where
   | benign (why : String)
   | none (why : String)
 
-/-- Test candidates in `cands` starting at `idx`, returning the first verified unordered race
-together with its certified separation cuts `(R1, R2)`. -/
+/-- Scan candidates `idx .. endIdx - 1` against a single batched `reachOverHbBatch` result,
+verifying any apparently unordered candidate with `checkPairSyncB` (falling back safely to
+single-source `reachOverHb` if a batched cut fails `checkPairSyncB`). -/
+private def checkBatchChunk (u : Array SyncItem) (whole : Bool) (c : Claim) (cands : Array Pair)
+    (bits : Array UInt64) (idx endIdx m : Nat) : Option (Pair × Array Bool × Array Bool) :=
+  let pos := idx + m
+  if h : pos < endIdx ∧ pos < cands.size then
+    let p := cands[pos]
+    let l1 := 2 * m
+    let l2 := 2 * m + 1
+    if hasBit (inBits bits p.k) l1 || hasBit (inBits bits p.i) l2 then
+      checkBatchChunk u whole c cands bits idx endIdx (m + 1)
+    else
+      let R1 := extractBatchCut bits l1
+      let R2 := extractBatchCut bits l2
+      if checkPairSyncB u whole c p R1 R2 then
+        some (p, R1, R2)
+      else if racySyncB u p.i p.k p.x && wwSyncOK u whole p.i p.k p.x &&
+          (p.mine == p.i || p.mine == p.k) && atClaimSync u c p.mine then
+        let R1' := reachOverHb u p.i
+        if !inR R1' p.k then
+          let R2' := reachOverHb u p.k
+          if !inR R2' p.i && checkPairSyncB u whole c p R1' R2' then
+            some (p, R1', R2')
+          else checkBatchChunk u whole c cands bits idx endIdx (m + 1)
+        else checkBatchChunk u whole c cands bits idx endIdx (m + 1)
+      else checkBatchChunk u whole c cands bits idx endIdx (m + 1)
+  else none
+termination_by endIdx - (idx + m)
+
+private theorem checkBatchChunk_ok {u : Array SyncItem} {whole : Bool} {c : Claim}
+    {cands : Array Pair} {bits : Array UInt64} {idx endIdx m : Nat} {p : Pair}
+    {R1 R2 : Array Bool}
+    (h : checkBatchChunk u whole c cands bits idx endIdx m = some (p, R1, R2)) :
+    checkPairSyncB u whole c p R1 R2 = true := by
+  unfold checkBatchChunk at h
+  dsimp only at h
+  split at h
+  · split at h
+    · exact checkBatchChunk_ok h
+    · split at h
+      · cases h; assumption
+      · split at h
+        · split at h
+          · split at h
+            · rename_i hc
+              cases h
+              exact (Bool.and_eq_true _ _ |>.mp hc).2
+            · exact checkBatchChunk_ok h
+          · exact checkBatchChunk_ok h
+        · exact checkBatchChunk_ok h
+  · cases h
+termination_by endIdx - (idx + m)
+
+/-- Test candidates in `cands` starting at `idx` in chunks of up to 32 pairs (64 endpoints via
+`reachOverHbBatch`), returning the first verified unordered race with certified separation cuts. -/
 private def findVerified (u : Array SyncItem) (whole : Bool) (c : Claim) (cands : Array Pair)
     (idx : Nat) : Option (Pair × Array Bool × Array Bool) :=
   if h : idx < cands.size then
-    let p := cands[idx]
-    let R1 := reachOverHb u p.i
-    if inR R1 p.k then findVerified u whole c cands (idx + 1)
-    else
-      let R2 := reachOverHb u p.k
-      if inR R2 p.i then findVerified u whole c cands (idx + 1)
-      else if checkPairSyncB u whole c p R1 R2 then some (p, R1, R2)
-      else findVerified u whole c cands (idx + 1)
+    let endIdx := min cands.size (idx + 32)
+    let srcs := Id.run do
+      let mut s : Array Nat := Array.mkEmpty ((endIdx - idx) * 2)
+      for pos in [idx:endIdx] do
+        if hp : pos < cands.size then
+          let p := cands[pos]
+          s := s.push p.i
+          s := s.push p.k
+      return s
+    let bits := reachOverHbBatch u srcs
+    match checkBatchChunk u whole c cands bits idx endIdx 0 with
+    | some res => some res
+    | none => findVerified u whole c cands endIdx
   else none
 termination_by cands.size - idx
+decreasing_by
+  have : idx < min cands.size (idx + 32) := by omega
+  omega
 
 private theorem findVerified_ok {u : Array SyncItem} {whole : Bool} {c : Claim} {cands : Array Pair}
     {idx : Nat} {p : Pair} {R1 R2 : Array Bool}
@@ -1461,15 +1714,28 @@ private theorem findVerified_ok {u : Array SyncItem} {whole : Bool} {c : Claim} 
   unfold findVerified at h
   split at h
   · dsimp only at h
-    split at h
-    · exact findVerified_ok h
-    · split at h
-      · exact findVerified_ok h
-      · split at h
-        · cases h; assumption
-        · exact findVerified_ok h
+    cases hc : checkBatchChunk u whole c cands
+        (reachOverHbBatch u (Id.run do
+          let mut s : Array Nat := Array.mkEmpty ((min cands.size (idx + 32) - idx) * 2)
+          for pos in [idx:min cands.size (idx + 32)] do
+            if hp : pos < cands.size then
+              let p := cands[pos]
+              s := s.push p.i
+              s := s.push p.k
+          return s))
+        idx (min cands.size (idx + 32)) 0 with
+    | some res =>
+      rw [hc] at h
+      cases h
+      exact checkBatchChunk_ok hc
+    | none =>
+      rw [hc] at h
+      exact findVerified_ok h
   · cases h
 termination_by cands.size - idx
+decreasing_by
+  have : idx < min cands.size (idx + 32) := by omega
+  omega
 
 /-- Judge a race claim on a sync-annotated trace `u` containing fences and/or ordered atomics. -/
 def judgeSync (u : Array SyncItem) (whole : Bool) (c : Claim) : SyncOutcome :=
@@ -1523,14 +1789,11 @@ theorem judgeSync_sound {u : Array SyncItem} {whole : Bool} {c : Claim} {p : Pai
   unfold racySyncB at hracy
   split at hracy
   · rename_i a o sc b o' sc' hi hk
-    simp only [Bool.and_eq_true, decide_eq_true_eq, Bool.or_eq_true, Bool.not_eq_true',
-      Bool.and_eq_false_iff] at hracy
+    simp only [Bool.and_eq_true, decide_eq_true_eq, Bool.or_eq_true, Bool.not_eq_true'] at hracy
     obtain ⟨⟨⟨⟨⟨_, hax⟩, hbx⟩, hw⟩, hat⟩, _⟩ := hracy
-    refine ⟨a, b, o, o', sc, sc', hi, hk, hax, hbx, hw, ?_,
+    exact ⟨a, b, o, o', sc, sc', hi, hk, hax, hbx, hw, hat,
       fun hhb => hnik (syncHb_le_overHb hrf hhb),
       fun hhb => hnki (syncHb_le_overHb hrf hhb)⟩
-    rintro ⟨h1, h2⟩
-    rcases hat with h | h <;> simp_all
   · simp at hracy
 
 end AIRLean.Check.SyncRace

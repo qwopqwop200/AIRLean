@@ -2158,7 +2158,8 @@ private theorem recStep_wwOK {C : RaceDet.Cfg} {space alloc w : Nat} {mask : UIn
     obtain ⟨rfl, rfl, _⟩ := h; exact ⟨hS, houts⟩
   | false =>
     simp only [h1, Bool.false_eq_true, ↓reduceIte] at h
-    cases h2 : (r.mask &&& mask == 0 || !(a.write || r.write) || (a.atomic && r.atomic)) with
+    cases h2 : (r.mask &&& mask == 0 || !(a.write || r.write) ||
+        (a.atomic && r.atomic && RaceDet.atomicExempt a.scope a.off a.size r.scope r.off r.size (r.tg == S.tg))) with
     | true =>
       simp only [h2, ↓reduceIte, Except.ok.injEq, Prod.mk.injEq] at h
       obtain ⟨rfl, rfl, _⟩ := h; exact ⟨hS, houts⟩

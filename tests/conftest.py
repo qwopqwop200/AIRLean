@@ -133,6 +133,23 @@ def require_gpu_result(g) -> None:
     assert g.status == "ok", f"GPU run: {g.status}: {g.error[:2000]}"
 
 
+_AIRLEAN_LIB_BUILT = False
+
+
+def _airlean_lib_fresh() -> bool:
+    """True when `AIRLean.olean` exists and is at least as new as every Lean source under `lean/AIRLean/`."""
+    from airlean.lean import exe as leanexe
+    olean = leanexe.LEAN / ".lake" / "build" / "lib" / "lean" / "AIRLean.olean"
+    if not olean.exists():
+        return False
+    mt = olean.stat().st_mtime_ns
+    src_root = leanexe.LEAN / "AIRLean"
+    root_src = leanexe.LEAN / "AIRLean.lean"
+    if root_src.exists() and root_src.stat().st_mtime_ns > mt:
+        return False
+    return all(p.stat().st_mtime_ns <= mt for p in src_root.rglob("*.lean"))
+
+
 def _locked_lean_build(targets: tuple[str, ...], timeout: int = 3600):
     """Serialize `lake build` across concurrent pytest-xdist workers via flock."""
     import contextlib
@@ -146,7 +163,13 @@ def _locked_lean_build(targets: tuple[str, ...], timeout: int = 3600):
     with open(lock_path, "a+") as fh:
         fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
         try:
-            return leanexe.build(targets, capture_output=True, text=True, timeout=timeout)
+            still_needed = tuple(
+                t for t in targets
+                if (not _airlean_lib_fresh() if t == "AIRLean" else leanexe.stale(t))
+            )
+            if not still_needed:
+                return subprocess.CompletedProcess(["lake", "build"], 0, "", "")
+            return leanexe.build(still_needed, capture_output=True, text=True, timeout=timeout)
         finally:
             with contextlib.suppress(OSError):
                 fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
@@ -174,13 +197,22 @@ def lean_bin(*targets: str) -> Path:
     """The folder of the Lean executables (airlean.lean.exe.BIN), after `lake build` of those of
     `targets` the session has not built (`_lean_built` builds airlean.lean.exe.EXES). A failed
     build, or no `lake` for an unbuilt target, fails the test."""
+    global _AIRLEAN_LIB_BUILT
     from airlean.lean import exe as leanexe
-    rest = tuple(t for t in targets if t not in leanexe.EXES)
-    need = tuple(t for t in rest if leanexe.stale(t))
+    lib_requested = "AIRLean" in targets
+    rest = tuple(t for t in targets if t not in leanexe.EXES and t != "AIRLean")
+    need = [t for t in rest if leanexe.stale(t)]
+    if lib_requested and not _AIRLEAN_LIB_BUILT:
+        if _airlean_lib_fresh():
+            _AIRLEAN_LIB_BUILT = True
+        else:
+            need.append("AIRLean")
     if need:
-        r = _locked_lean_build(need, timeout=1800)
+        r = _locked_lean_build(tuple(need), timeout=1800)
         assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-2000:]
-    elif rest:
+        if "AIRLean" in need:
+            _AIRLEAN_LIB_BUILT = True
+    if rest:
         leanexe.ensure_shims(leanexe.BIN, rest)
     return leanexe.BIN
 

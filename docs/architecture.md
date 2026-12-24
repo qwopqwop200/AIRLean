@@ -12,6 +12,8 @@ semantics stage B uses, the design decisions, the trust base and the known risks
 - [Design decisions](#design-decisions) and [Background](#background)
 - [Trust base](#trust-base), [Validation of the tool](#validation-of-the-tool), and [Risks and open problems](#risks-and-open-problems)
 
+![AIRLean architecture pipeline](assets/pipeline.svg)
+
 ## Goals and non-goals
 
 Goals:

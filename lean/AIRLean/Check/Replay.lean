@@ -1437,10 +1437,38 @@ def aliasItem (al : Array Alias) : Race.Item → Race.Item
   | .acc a => .acc { a with loc := aliasLoc al a.loc a.size }
   | it => it
 
+/-- Populate atomic `scope` on `Race.Item`s from the non-truncated `Group.SyncEv` trace.
+Falls back to the conservative default `scope` (`2`) whenever `syncTrace` is truncated or an
+access does not match `(tg, th, line, loc, size, atomic)` entry-for-entry. -/
+def attachScopes (its : Array Race.Item) (sev : Array Group.SyncEv) (syncTrunc : Bool) :
+    Array Race.Item :=
+  if syncTrunc then its else
+  let accs := sev.filterMap fun
+    | .acc tg th line loc size _ atomic _ _ sc => some (tg, th, line, loc, size, atomic, sc)
+    | _ => none
+  Id.run do
+    let mut out : Array Race.Item := Array.mkEmpty its.size
+    let mut k : Nat := 0
+    for it in its do
+      match it with
+      | .bar g => out := out.push (.bar g)
+      | .acc a =>
+        match accs[k]? with
+        | some (tg, th, line, loc, size, atomic, sc) =>
+          if tg == a.tg && th == a.th && line == a.line && loc == a.loc && size == a.size &&
+              atomic == a.atomic then
+            out := out.push (.acc { a with scope := if atomic then sc else 2 })
+            k := k + 1
+          else
+            out := out.push (.acc a)
+        | none => out := out.push (.acc a)
+    return out
+
 /-- A sync-annotated trace event mapped to its canonical `MTLBuffer` bytes for `SyncRace`. -/
 def syncItemOf (al : Array Alias) : Group.SyncEv → SyncRace.SyncItem
   | .acc tg th line loc size write atomic val ord sc =>
-    .acc ⟨tg, th, line, aliasLoc al loc size, size, write, atomic, val, loc.alloc⟩ ord
+    .acc { tg, th, line, loc := aliasLoc al loc size, size, write, atomic, val, via := loc.alloc,
+           scope := if atomic then sc else 2 } ord
       (SyncRace.SyncScope.fromNat sc)
   | .fence tg th ord sc => .fence tg th ord (SyncRace.SyncScope.fromNat sc)
   | .bar tg => .bar tg
@@ -4477,6 +4505,7 @@ def replay (fill : String) (d : Dispatch) (line : Json) (bytesOf : Binding → B
         if ord.length == 1 then alone := some st
         let some its := Race.items st.trace st.log
           | throw "the trace and the access log of the run differ"
+        let its := attachScopes its st.syncTrace (st.syncTrace.size ≥ lim.traceCap)
         items := items ++ its.map (aliasItem la.alias)
         syncItems := syncItems ++ st.syncTrace.map (syncItemOf la.alias)
         match r with

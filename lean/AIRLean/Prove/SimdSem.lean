@@ -560,7 +560,7 @@ private theorem symFop_ok {op : RedOp} {k : FKind} (hk : k ≠ .double) {ftz : B
     refine ⟨by cases k <;> simp_all [Float.signBit, FKind.bits], Float.binop .add k ftz,
       by simp [fop], fun x y => fbin_approx_false .add hk ftz x y, fun a b ss r ss' hr => ?_⟩
     obtain ⟨hf, hob⟩ := sm_liftD_ok hr
-    obtain ⟨hs, hv⟩ := opaque_val hf
+    obtain ⟨hs, hv⟩ := FloatBV.opq_val hf
     refine ⟨⟨hs, fun x hx => hob ▸ hx⟩, fun e hg => ?_⟩
     have heq := u64_opq_eq (o := .fbin .add k ftz) hk64 hk64 hk64 hk64 (hv e.V e.m0 e.mf hg.1)
     simp only [Opq.width, Opq.evalA, Opq.argWidth, Opq.eval, u64_eq_ofNat_toNat hk64] at heq
@@ -571,7 +571,7 @@ private theorem symFop_ok {op : RedOp} {k : FKind} (hk : k ≠ .double) {ftz : B
     refine ⟨by cases k <;> simp_all [Float.one, FKind.bits], Float.binop .mul k ftz,
       by simp [fop], fun x y => fbin_approx_false .mul hk ftz x y, fun a b ss r ss' hr => ?_⟩
     obtain ⟨hf, hob⟩ := sm_liftD_ok hr
-    obtain ⟨hs, hv⟩ := opaque_val hf
+    obtain ⟨hs, hv⟩ := FloatBV.opq_val hf
     refine ⟨⟨hs, fun x hx => hob ▸ hx⟩, fun e hg => ?_⟩
     have heq := u64_opq_eq (o := .fbin .mul k ftz) hk64 hk64 hk64 hk64 (hv e.V e.m0 e.mf hg.1)
     simp only [Opq.width, Opq.evalA, Opq.argWidth, Opq.eval, u64_eq_ofNat_toNat hk64] at heq
@@ -584,7 +584,7 @@ private theorem symFop_ok {op : RedOp} {k : FKind} (hk : k ≠ .double) {ftz : B
         k == .double && Sem.Float.isNaN .double x && Sem.Float.isNaN .double y⟩,
       by simp [fop], fun _ _ => by simp [hkd], fun a b ss r ss' hr => ?_⟩
     obtain ⟨hf, hob⟩ := sm_liftD_ok hr
-    obtain ⟨hs, hv⟩ := opaque_val hf
+    obtain ⟨hs, hv⟩ := FloatBV.opq_val hf
     refine ⟨⟨hs, fun x hx => hob ▸ hx⟩, fun e hg => ?_⟩
     have heq := u64_opq_eq (o := .fpick false (ftz && (k == .float || k == .bfloat)) k)
       hk64 hk64 hk64 hk64 (hv e.V e.m0 e.mf hg.1)
@@ -598,7 +598,7 @@ private theorem symFop_ok {op : RedOp} {k : FKind} (hk : k ≠ .double) {ftz : B
         k == .double && Sem.Float.isNaN .double x && Sem.Float.isNaN .double y⟩,
       by simp [fop], fun _ _ => by simp [hkd], fun a b ss r ss' hr => ?_⟩
     obtain ⟨hf, hob⟩ := sm_liftD_ok hr
-    obtain ⟨hs, hv⟩ := opaque_val hf
+    obtain ⟨hs, hv⟩ := FloatBV.opq_val hf
     refine ⟨⟨hs, fun x hx => hob ▸ hx⟩, fun e hg => ?_⟩
     have heq := u64_opq_eq (o := .fpick true (ftz && (k == .float || k == .bfloat)) k)
       hk64 hk64 hk64 hk64 (hv e.V e.m0 e.mf hg.1)
@@ -1353,7 +1353,7 @@ private theorem symFloatCol_scan_ok {op : RedOp} {k : FKind} {ftz incl : Bool}
         by_cases hfz : (ftz && (k == .float || k == .bfloat)) = true
         · simp only [hfz, ↓reduceIte] at hm
           obtain ⟨hf, hob⟩ := sm_liftD_ok hm
-          obtain ⟨hs, hv⟩ := opaque_val hf
+          obtain ⟨hs, hv⟩ := FloatBV.opq_val hf
           refine ⟨⟨hs, fun x hx => hob ▸ hx⟩, fun e hge xsC hvSz hvEq => ?_⟩
           have hsk_res := hsk e (hge.mono (hle0.trans ⟨hs, fun x hx => hob ▸ hx⟩)) xsC hvSz hvEq
           have hv' := hv e.V e.m0 e.mf hge.1
@@ -4991,7 +4991,7 @@ private theorem symMmaFma_ok {ak : FKind} (hak : ak = .float ∨ ak = .half) (ft
   rcases hak with rfl | rfl
   · simp only [beq_self_eq_true, Bool.and_true, ↓reduceIte] at h ⊢
     obtain ⟨hf, hob⟩ := sm_liftD_ok h
-    obtain ⟨hs, hv⟩ := opaque_val hf
+    obtain ⟨hs, hv⟩ := FloatBV.opq_val hf
     refine ⟨⟨hs, fun x hx => hob ▸ hx⟩, fun e hg => ?_⟩
     have h32 : (32 : Nat) ≤ 64 := by omega
     have heq := u64_opq_eq (o := .mmaFma32 ftz) h32 h32 h32 h32 (hv e.V e.m0 e.mf hg.1)
@@ -4999,7 +4999,7 @@ private theorem symMmaFma_ok {ak : FKind} (hak : ak = .float ∨ ak = .half) (ft
     exact heq
   · simp only [show (FKind.half == .float) = false from rfl, Bool.false_eq_true, Bool.and_false, ↓reduceIte] at h ⊢
     obtain ⟨hf, hob⟩ := sm_liftD_ok h
-    obtain ⟨hs, hv⟩ := opaque_val hf
+    obtain ⟨hs, hv⟩ := FloatBV.opq_val hf
     refine ⟨⟨hs, fun x hx => hob ▸ hx⟩, fun e hg => ?_⟩
     have h16 : FKind.bits .half ≤ 64 := by decide
     have heq := u64_opq_eq (o := .fma .half ftz) h16 h16 h16 h16 (hv e.V e.m0 e.mf hg.1)
@@ -5031,7 +5031,7 @@ private theorem symMmaElem_ok {rk ak : FKind} (hak : ak = .float ∨ ak = .half)
       by_cases hpr : (ak == .float && (k == .half || k == .bfloat)) = true
       · simp only [hpr, ↓reduceIte] at h
         obtain ⟨hf, hob⟩ := sm_liftD_ok h
-        obtain ⟨hs, hv⟩ := opaque_val hf
+        obtain ⟨hs, hv⟩ := FloatBV.opq_val hf
         have ha_eq : ak = .float := beq_iff_eq.mp (Bool.and_eq_true _ _ |>.mp hpr).1
         subst ha_eq
         have hk64 := fkind_bits_le64 k
@@ -5563,7 +5563,7 @@ private theorem symMmaRound_ok {rk : FKind} (hdb : (rk == .double) = false) {ftz
       (fun _ _ _ _ hp hle e hge => hp e (hge.mono hle))
       (fun x _ s0 r s1 _ hr => by
         obtain ⟨hf, hob⟩ := sm_liftD_ok hr
-        obtain ⟨hs, hv⟩ := opaque_val hf
+        obtain ⟨hs, hv⟩ := FloatBV.opq_val hf
         refine ⟨⟨hs, fun y hy => hob ▸ hy⟩, fun e hg => ?_⟩
         have h16 : (16 : Nat) ≤ 64 := by omega
         have h32 : (32 : Nat) ≤ 64 := by omega

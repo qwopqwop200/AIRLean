@@ -15,7 +15,7 @@ def _cli():
 
 
 def _rec_parser(sub) -> None:
-    rc = sub.add_parser("rec", description="describe, check, rotate, pack, or unpack a recording (docs/recording-format.md)")
+    rc = sub.add_parser("rec", allow_abbrev=False, description="describe, check, rotate, pack, or unpack a recording (docs/recording-format.md)")
     rsub = rc.add_subparsers(dest="rec_cmd", required=True, metavar="ACTION")
     for name, htxt, desc in (
         ("info", "summarise a recording's metadata, dispatches, and kernels",
@@ -25,10 +25,10 @@ def _rec_parser(sub) -> None:
          "check every line of every file of a recording; exit 0 valid, "
          "4 corrupt, 3 incomplete (lines or processes missing)"),
     ):
-        q = rsub.add_parser(name, help=htxt, description=desc)
+        q = rsub.add_parser(name, allow_abbrev=False, help=htxt, description=desc)
         q.add_argument("input", metavar="REC.jsonl")
         q.set_defaults(fn=_cli().cmd_rec)
-    rot = rsub.add_parser("rotate", help="rotate a running recorded server's output file via SIGUSR1",
+    rot = rsub.add_parser("rotate", allow_abbrev=False, help="rotate a running recorded server's output file via SIGUSR1",
                           description="trigger mtlrec_rotate in a running recorded server via SIGUSR1 "
                                       "(captures one request interval without stopping the server)")
     rot.add_argument("pid", type=int, metavar="PID", help="PID of the recorded server process")
@@ -38,7 +38,7 @@ def _rec_parser(sub) -> None:
                      help="path for the next recording segment (default: auto-numbered BASE.segN.jsonl)")
     rot.set_defaults(fn=_cli().cmd_rec)
 
-    pk = rsub.add_parser("pack", help="pack a recording into a portable, redacted .tar.gz archive",
+    pk = rsub.add_parser("pack", allow_abbrev=False, help="pack a recording into a portable, redacted .tar.gz archive",
                          description="pack a recording and its metallibs into a portable, "
                                      "path-redacted .tar.gz archive for `analyze --untrusted`")
     pk.add_argument("input", metavar="REC.jsonl")
@@ -50,7 +50,7 @@ def _rec_parser(sub) -> None:
                     help="minimum buffer size redacted by --redact-weights (default: 65536)")
     pk.set_defaults(fn=_cli().cmd_rec)
 
-    upk = rsub.add_parser("unpack", help="safely extract a packed recording archive",
+    upk = rsub.add_parser("unpack", allow_abbrev=False, help="safely extract a packed recording archive",
                           description="safely extract a packed recording archive")
     upk.add_argument("archive", metavar="PACK.tar.gz")
     upk.add_argument("--out", required=True, metavar="DIR", help="destination folder")
@@ -314,7 +314,7 @@ def _options_after_out(a) -> None:
     that come before the command's first word are record's own."""
     if a.cmd and a.cmd[0].startswith("-") and a.cmd[0] != "--":
         import difflib
-        q = argparse.ArgumentParser(prog="airlean record")
+        q = argparse.ArgumentParser(prog="airlean record", allow_abbrev=False)
         _record_opts(q)
         q.add_argument("--debug", action="store_true", default=argparse.SUPPRESS)
         _, extra = q.parse_known_args(a.cmd, namespace=a)    # sets only the options given; cmd is the rest
@@ -507,20 +507,21 @@ def generate_completion(shell: str, parser: argparse.ArgumentParser | None = Non
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="airlean", description=_cli().__doc__,
-                                formatter_class=argparse.RawDescriptionHelpFormatter)
+                                formatter_class=argparse.RawDescriptionHelpFormatter,
+                                allow_abbrev=False)
     p.add_argument("--version", action=_cli()._Version)
     _config_opts(p)
     # no help per command: the description above lists them in two groups
     sub = p.add_subparsers(dest="sub", required=True, metavar="COMMAND",
                            help="one of the commands above")
 
-    r = sub.add_parser("record", description="record the compute launches of a program into a "
+    r = sub.add_parser("record", allow_abbrev=False, description="record the compute launches of a program into a "
                                              "recording (docs/recording-format.md)")
     r.add_argument("out", metavar="OUT.jsonl")
     _record_opts(r)
     r.set_defaults(fn=_cli().cmd_record)
 
-    an = sub.add_parser("analyze", aliases=["analyse"], description="analyse a recording")
+    an = sub.add_parser("analyze", aliases=["analyse"], allow_abbrev=False, description="analyse a recording")
     an.add_argument("input")
     _config_opts(an)
     an_stages = an.add_argument_group("Analysis stages")
@@ -551,7 +552,7 @@ def build_parser() -> argparse.ArgumentParser:
     _untrusted(an_out)
     an.set_defaults(fn=_cli().cmd_analyze)
 
-    dg = sub.add_parser("diagnose", description="non-tiered operational diagnostics on a recording "
+    dg = sub.add_parser("diagnose", allow_abbrev=False, description="non-tiered operational diagnostics on a recording "
                                                 "(GPU timeouts, resource growth, kernel selection); exit 0")
     dg.add_argument("input", metavar="REC.jsonl")
     dg.add_argument("--compare", metavar="REC2.jsonl", default=None,
@@ -560,7 +561,7 @@ def build_parser() -> argparse.ArgumentParser:
                     help="emit JSON output to FILE (or stdout when omitted or '-')")
     dg.set_defaults(fn=_cli().cmd_diagnose)
 
-    pf = sub.add_parser("perf", description="performance facts of a recording, or `perf diff OLD NEW`, "
+    pf = sub.add_parser("perf", allow_abbrev=False, description="performance facts of a recording, or `perf diff OLD NEW`, "
                                             "apart from findings (docs/usage.md#performance-channel); exit 0")
     pf.add_argument("input", metavar="REC.jsonl | diff")
     pf.add_argument("rest", nargs="*", metavar="ARG")
@@ -569,7 +570,7 @@ def build_parser() -> argparse.ArgumentParser:
                     help="emit JSON output for `perf diff` to FILE (or stdout when omitted or '-')")
     pf.set_defaults(fn=_cli().cmd_perf)
 
-    mg = sub.add_parser("merge", description="merge JSON reports from `airlean analyze --shard I/N --json`")
+    mg = sub.add_parser("merge", allow_abbrev=False, description="merge JSON reports from `airlean analyze --shard I/N --json`")
     mg.add_argument("inputs", nargs="+", metavar="SHARD.json")
     mg.add_argument("-o", "--out", "--output", dest="output", metavar="MERGED.json", default=None,
                     help="write merged JSON report to file (default: stdout)")
@@ -578,7 +579,7 @@ def build_parser() -> argparse.ArgumentParser:
                          "(default: confirmed,definite)")
     mg.set_defaults(fn=_cli().cmd_merge)
 
-    st = sub.add_parser("stream", description="incrementally analyse rotated recording segments in a directory")
+    st = sub.add_parser("stream", allow_abbrev=False, description="incrementally analyse rotated recording segments in a directory")
     st.add_argument("directory", metavar="DIR")
     _config_opts(st)
     st.add_argument("--pattern", default="*.jsonl", help="segment filename glob (default: *.jsonl)")
@@ -600,7 +601,7 @@ def build_parser() -> argparse.ArgumentParser:
     _time_opts(st)
     st.set_defaults(fn=_cli().cmd_stream)
 
-    vf = sub.add_parser("verify", description="re-check witness certificates written by --witness: "
+    vf = sub.add_parser("verify", allow_abbrev=False, description="re-check witness certificates written by --witness: "
                                               "verified (exit 0), refuted (1), cannot check (3)")
     vf.add_argument("certs", nargs="+", metavar="CERT.json")
     vf.add_argument("--recording", metavar="REC.jsonl",
@@ -617,7 +618,7 @@ def build_parser() -> argparse.ArgumentParser:
                     help="override airlean-check's spin-wait release threadgroup cap (default 1024)")
     vf.set_defaults(fn=_cli().cmd_verify)
 
-    ck = sub.add_parser("check", description="record a program and analyse it")
+    ck = sub.add_parser("check", allow_abbrev=False, description="record a program and analyse it")
     _config_opts(ck)
     ck_rec = ck.add_argument_group("Recording options")
     ck_rec.add_argument("-c", "--code", default=None, help="Python code to run")
@@ -656,7 +657,7 @@ def build_parser() -> argparse.ArgumentParser:
                          "or pass `-- .venv/bin/python script.py ARGS`)")
     ck.set_defaults(fn=_cli().cmd_check)
 
-    kn = sub.add_parser("kernel", description="check one kernel (one launch built from the grid, buffers, "
+    kn = sub.add_parser("kernel", allow_abbrev=False, description="check one kernel (one launch built from the grid, buffers, "
                                               "and options given, through stages A and B) or run --batch "
                                               "JSONL, --list-kernels, --msl-matrix, or --watch on a Metal "
                                               "source file or .metallib (docs/custom-kernels.md)")
@@ -730,7 +731,7 @@ def build_parser() -> argparse.ArgumentParser:
                     no_diffexec=True, diffexec_max=0, diffexec_time_limit=0.0, kernels=None,
                     skip_kernels=None, after_mark=None, before_mark=None)
 
-    ex = sub.add_parser("export", description="write a standalone, redacted repro bundle of one recorded "
+    ex = sub.add_parser("export", allow_abbrev=False, description="write a standalone, redacted repro bundle of one recorded "
                                               "launch: its code, launch and only the input bytes its "
                                               "findings need, with a run.py that replays it with PyObjC "
                                               "alone (docs/usage.md#repro-bundles)")
@@ -755,7 +756,7 @@ def build_parser() -> argparse.ArgumentParser:
                          "out/results/gputrace/<kernel>-<seq>.gputrace)")
     ex.set_defaults(fn=_cli().cmd_export)
 
-    st = sub.add_parser("setup", description="build the recorder, check the toolchain, fetch/compile MLX AIR")
+    st = sub.add_parser("setup", allow_abbrev=False, description="build the recorder, check the toolchain, fetch/compile MLX AIR")
     st.add_argument("--mlx-air", action="append", metavar="VERSION",
                     help="fetch MLX kernel sources at VERSION (e.g. 0.32.4) or 'head' and compile "
                          "them to out/cache/air/mlx-<VERSION>/ll (repeatable)")
@@ -767,7 +768,7 @@ def build_parser() -> argparse.ArgumentParser:
     st.add_argument("--jobs", type=int, default=8, help="parallel compiler processes")
     st.set_defaults(fn=_cli().cmd_setup)
 
-    dr = sub.add_parser("doctor", description="check the Metal toolchain, the GPU, the Lean executables, "
+    dr = sub.add_parser("doctor", allow_abbrev=False, description="check the Metal toolchain, the GPU, the Lean executables, "
                                               "whether this build was tested, and the recorder build; "
                                               "exit 0, or 4 when a check failed")
     dr.add_argument("--probes", action="store_true",
@@ -777,17 +778,17 @@ def build_parser() -> argparse.ArgumentParser:
                     help="write the check results as JSON (docs/schema/doctor-v1.json); default stdout (-)")
     dr.set_defaults(fn=_cli().cmd_doctor)
 
-    en = sub.add_parser("env", description="print shell `export` lines that make the programs this shell "
+    en = sub.add_parser("env", allow_abbrev=False, description="print shell `export` lines that make the programs this shell "
                                            "starts next record into one recording, without the check / "
                                            "record wrapper: eval \"$(airlean env)\" (docs/api.md)")
     en.add_argument("--out", metavar="REC.jsonl", help="the recording (default: a new one under out/recordings/env)")
     en.set_defaults(fn=_cli().cmd_env)
 
-    dm = sub.add_parser("demo", description="run `check` on a bundled kernel with an out-of-bounds read "
+    dm = sub.add_parser("demo", allow_abbrev=False, description="run `check` on a bundled kernel with an out-of-bounds read "
                                              "(examples/) and explain the output; exit status as check")
     dm.set_defaults(fn=_cli().cmd_demo)
 
-    stt = sub.add_parser("selftest", description="run the GPU gate (scripts/gpu_gate.py: known bugs must "
+    stt = sub.add_parser("selftest", allow_abbrev=False, description="run the GPU gate (scripts/gpu_gate.py: known bugs must "
                                                  "be found and controls must give no finding, matching "
                                                  "the verdicts committed in tests/golden/gpu/; exit 0, 1 "
                                                  "when a verdict differs, 4 when a case could not run). "
@@ -806,7 +807,7 @@ def build_parser() -> argparse.ArgumentParser:
                      help="with --conformance, run Lean evaluator checks without GPU replay")
     stt.set_defaults(fn=_cli().cmd_selftest)
 
-    cl = sub.add_parser("clean", description="list disposable data under out/ (or ~/.cache/airlean "
+    cl = sub.add_parser("clean", allow_abbrev=False, description="list disposable data under out/ (or ~/.cache/airlean "
                                              "for installed packages, or $AIRLEAN_OUT; recordings "
                                              "and caches by default); --yes deletes it")
     cl.add_argument("--recordings", action="store_true", help="raw recordings (out/recordings)")
@@ -819,7 +820,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     _rec_parser(sub)
 
-    rp = sub.add_parser("report", description="convert a findings document (--json FILE, or the one "
+    rp = sub.add_parser("report", allow_abbrev=False, description="convert a findings document (--json FILE, or the one "
                                               "`check` saves under out/results/check/) to other formats")
     rp.add_argument("input", metavar="FINDINGS.json")
     rp.add_argument("--diagnostics", metavar="DIAG.json | REC.jsonl", default=None,
@@ -829,7 +830,7 @@ def build_parser() -> argparse.ArgumentParser:
     _format(rp)
     rp.set_defaults(fn=_cli().cmd_report)
 
-    df = sub.add_parser("diff", description="compare two saved findings documents: added findings, "
+    df = sub.add_parser("diff", allow_abbrev=False, description="compare two saved findings documents: added findings, "
                                             "resolved findings, tier moves, and coverage changes "
                                             "(docs/usage.md#airlean-diff)")
     df.add_argument("old", metavar="A.json", help="baseline findings document (schema v1)")
@@ -852,16 +853,16 @@ def build_parser() -> argparse.ArgumentParser:
                     help="write the diff as JSON to FILE (or stdout when omitted or '-')")
     df.set_defaults(fn=_cli().cmd_diff)
 
-    ov = sub.add_parser("osv", description="public known-bug feed in OSV 1.6.0 schema and offline version check")
+    ov = sub.add_parser("osv", allow_abbrev=False, description="public known-bug feed in OSV 1.6.0 schema and offline version check")
     ovsub = ov.add_subparsers(dest="osv_cmd", required=True, metavar="ACTION")
-    ove = ovsub.add_parser("export", help="export public known bugs in OSV 1.6.0 JSON format",
+    ove = ovsub.add_parser("export", allow_abbrev=False, help="export public known bugs in OSV 1.6.0 JSON format",
                            description="export public known bugs in OSV 1.6.0 JSON format")
     ove.add_argument("-o", "--out", metavar="PATH",
                      help="output file (JSON bundle) or directory (with --dir); default stdout")
     ove.add_argument("--dir", action="store_true",
                      help="write one <ID>.json advisory file per bug into --out directory")
     ove.set_defaults(fn=_cli().cmd_osv_export)
-    ovc = ovsub.add_parser("check", help="check library versions offline against public known bugs",
+    ovc = ovsub.add_parser("check", allow_abbrev=False, help="check library versions offline against public known bugs",
                            description="check installed (or specified) library versions against "
                                        "public known bugs without running GPU workloads")
     ovc.add_argument("--version", action="append", metavar="LIB=VER",
@@ -873,7 +874,7 @@ def build_parser() -> argparse.ArgumentParser:
                      help="exit 1 when any checked version matches a known bug")
     ovc.set_defaults(fn=_cli().cmd_osv_check)
 
-    rfp = sub.add_parser("report-fp", description="write an attachable false-positive report folder: "
+    rfp = sub.add_parser("report-fp", allow_abbrev=False, description="write an attachable false-positive report folder: "
                                                   "redacted `export` bundle, path-free environment "
                                                   "summary, and pre-filled issue template (ISSUE.md)")
     rfp.add_argument("input", metavar="REC.jsonl")
@@ -892,7 +893,7 @@ def build_parser() -> argparse.ArgumentParser:
                           "attachable .tar.gz (default: <out>.tar.gz) or .zip archive")
     rfp.set_defaults(fn=_cli().cmd_report_fp)
 
-    no = sub.add_parser("nan-origin", description="the first launch that made NaN or Inf from exact, "
+    no = sub.add_parser("nan-origin", allow_abbrev=False, description="the first launch that made NaN or Inf from exact, "
                         "finite inputs, in a recording or a program it records (a lead, not a finding; "
                         "docs/usage.md#airlean-nan-origin)")
     no.add_argument("-c", "--code", default=None, help="Python code to run")
@@ -906,7 +907,7 @@ def build_parser() -> argparse.ArgumentParser:
     no.add_argument("cmd", nargs=argparse.REMAINDER)
     no.set_defaults(fn=_cli()._nan_origin)
 
-    pv = sub.add_parser("prove", description="prove that a kernel meets a specification within its "
+    pv = sub.add_parser("prove", allow_abbrev=False, description="prove that a kernel meets a specification within its "
                         "model bounds (--max-unroll, deterministic SIMD/quad schedules), or refute it "
                         "with a counterexample (docs/analyses.md#prove-mode-airlean-prove); "
                         "exit 0 proved, 1 refuted, 3 unknown")
@@ -939,6 +940,8 @@ def build_parser() -> argparse.ArgumentParser:
                     help="prove bit-exact equivalence against a second kernel source (or AIR .ll)")
     pv.add_argument("--kernel2", default=None, metavar="NAME",
                     help="kernel entry point name in --equiv (defaults to the spec's kernel name)")
+    pv.add_argument("--uncompared", action="append", default=[], metavar="NAME",
+                    help="buffer name excluded from --equiv output comparison (repeatable; e.g. scratch buffers)")
     pv.add_argument("--samples", type=int, default=16, metavar="N",
                     help="random inputs run before solving (default 16)")
     pv.add_argument("--seed", type=int, default=1, help="seed of the random inputs")
@@ -946,7 +949,7 @@ def build_parser() -> argparse.ArgumentParser:
                     help="also write the result as JSON to FILE (or stdout when omitted or '-')")
     pv.set_defaults(fn=_cli()._prove)
 
-    ex = sub.add_parser("explain", description="the instructions a finding's witness thread ran "
+    ex = sub.add_parser("explain", allow_abbrev=False, description="the instructions a finding's witness thread ran "
                         "before the finding (docs/usage.md#airlean-explain)")
     ex.add_argument("input", help="a recording (REC.jsonl)")
     ex.add_argument("--seq", type=int, help="the launch (its seq in the recording)")
@@ -967,13 +970,13 @@ def build_parser() -> argparse.ArgumentParser:
     _preview(ex)
     ex.set_defaults(fn=_cli()._explain)
 
-    dv = sub.add_parser("dev", description="developer and bug-hunting commands (source checkout only)")
+    dv = sub.add_parser("dev", allow_abbrev=False, description="developer and bug-hunting commands (source checkout only)")
     dvsub = dv.add_subparsers(dest="dev_cmd", required=True, metavar="COMMAND")
 
-    su = dvsub.add_parser("suite", help="record or analyse a library's own test suite",
+    su = dvsub.add_parser("suite", allow_abbrev=False, help="record or analyse a library's own test suite",
                           description="record / analyse a library's own test suite")
     ssub = su.add_subparsers(dest="suite_cmd", required=True, metavar="ACTION")
-    sr = ssub.add_parser("record", help="record test files (one process each)",
+    sr = ssub.add_parser("record", allow_abbrev=False, help="record test files (one process each)",
                          description="record test files (one process each)")
     sr.add_argument("lib", choices=["mlx", "torch"])
     sr.add_argument("tests", nargs="+", help="test file names, e.g. test_fft test_fast")
@@ -986,7 +989,7 @@ def build_parser() -> argparse.ArgumentParser:
                     help="max bytes snapshotted per buffer (default 8 MiB)")
     sr.add_argument("--timeout", type=_seconds, default=3600)
     sr.set_defaults(fn=_cli().cmd_suite_record)
-    sa = ssub.add_parser("analyze", help="analyse suite recordings",
+    sa = ssub.add_parser("analyze", allow_abbrev=False, help="analyse suite recordings",
                          description="analyse recorded library test-suite runs")
     sa.add_argument("files", nargs="+")
     _common(sa)
@@ -994,7 +997,7 @@ def build_parser() -> argparse.ArgumentParser:
     sa.add_argument("--sem-time-limit", type=float, default=60)
     sa.set_defaults(fn=_cli().cmd_suite_analyze)
 
-    rg = dvsub.add_parser("regress", help="run known-bug regression workloads",
+    rg = dvsub.add_parser("regress", allow_abbrev=False, help="run known-bug regression workloads",
                           description="known-bug regression: record and analyse workloads with "
                                       "bugs fixed upstream")
     rg.add_argument("--lib", default="all", choices=["mlx", "torch", "all"])
@@ -1008,7 +1011,7 @@ def build_parser() -> argparse.ArgumentParser:
     rg.add_argument("--sem-time-limit", type=float, default=180)
     rg.set_defaults(fn=_cli().cmd_regress)
 
-    fz = dvsub.add_parser("fuzz", help="API-level differential fuzzer (GPU vs float64 reference)",
+    fz = dvsub.add_parser("fuzz", allow_abbrev=False, help="API-level differential fuzzer (GPU vs float64 reference)",
                           description="API-level differential fuzzer (GPU vs float64 reference)")
     fz.add_argument("--lib", required=False, default=None, choices=["mlx", "torch", "candle"])
     fz.add_argument("--ops", default="", help="comma-separated op names or families")
@@ -1049,7 +1052,7 @@ def build_parser() -> argparse.ArgumentParser:
     _preview(fz)
     fz.set_defaults(fn=_cli().cmd_fuzz)
 
-    fm = dvsub.add_parser("fuzz-model", help="test mutated SafeTensors / GGUF headers against a loader",
+    fm = dvsub.add_parser("fuzz-model", allow_abbrev=False, help="test mutated SafeTensors / GGUF headers against a loader",
                           description="generate and test mutated SafeTensors / GGUF model "
                                       "headers against a loader (airlean.fuzz.model_mutate)")
     fm.add_argument("--format", dest="model_format", choices=("safetensors", "gguf", "both"), default="both")
@@ -1060,7 +1063,7 @@ def build_parser() -> argparse.ArgumentParser:
                     help="optional loader command (uses {model} placeholder or appends model path)")
     fm.set_defaults(fn=_cli().cmd_fuzz_model)
 
-    fs = dvsub.add_parser("fuzzsan", help="record and analyse fuzzer edge cases",
+    fs = dvsub.add_parser("fuzzsan", allow_abbrev=False, help="record and analyse fuzzer edge cases",
                           description="fuzzer edge cases recorded and analysed by both stages")
     fs.add_argument("--lib", required=True, choices=["mlx", "torch"])
     fs.add_argument("--python", default=None)
@@ -1072,7 +1075,7 @@ def build_parser() -> argparse.ArgumentParser:
     _stage_opts(fs)
     fs.set_defaults(fn=_cli().cmd_fuzzsan)
 
-    uc = dvsub.add_parser("upstream-check", help="compare installed vs HEAD MLX kernels on a snippet",
+    uc = dvsub.add_parser("upstream-check", allow_abbrev=False, help="compare installed vs HEAD MLX kernels on a snippet",
                           description="replay a snippet's MLX dispatches with the installed "
                                       "and HEAD kernels and compare outputs")
     uc.add_argument("snippet")
@@ -1080,14 +1083,14 @@ def build_parser() -> argparse.ArgumentParser:
     uc.add_argument("--python", default=None)
     uc.set_defaults(fn=_cli().cmd_upstream_check)
 
-    rp = dvsub.add_parser("repro", help="run user-level reproductions of known/candidate bugs",
+    rp = dvsub.add_parser("repro", allow_abbrev=False, help="run user-level reproductions of known/candidate bugs",
                           description="user-level reproductions of found bugs (fresh processes)")
     rp.add_argument("which", choices=["known", "candidates"],
                     help="known: BUGS.md section B; candidates: section A (--mlx PY --torch PY)")
     rp.add_argument("args", nargs=argparse.REMAINDER)
     rp.set_defaults(fn=_cli().cmd_repro)
 
-    vr = dvsub.add_parser("versions", help="run a triage repro across multiple venvs",
+    vr = dvsub.add_parser("versions", allow_abbrev=False, help="run a triage repro across multiple venvs",
                           description="run a triage repro under several venvs, one at a time, "
                                       "and print whether each reproduced the bug, did not or "
                                       "could not run; exit 4 when a run timed out or exited "
@@ -1099,7 +1102,7 @@ def build_parser() -> argparse.ArgumentParser:
                     help="stop a run after SECONDS (default 1800)")
     vr.set_defaults(fn=_cli().cmd_versions)
 
-    fa = dvsub.add_parser("facts", help="write a Markdown facts sheet for BUGS.md ids",
+    fa = dvsub.add_parser("facts", allow_abbrev=False, help="write a Markdown facts sheet for BUGS.md ids",
                           description="write a facts sheet for one report group of BUGS.md rows: "
                                       "the machine, each row's fields, its repro and the runs saved "
                                       "by `airlean dev versions` (Markdown, facts only)")
@@ -1107,26 +1110,26 @@ def build_parser() -> argparse.ArgumentParser:
     fa.add_argument("--out", metavar="FILE", help="write the sheet to FILE (default: stdout)")
     fa.set_defaults(fn=_cli().cmd_facts)
 
-    hu = dvsub.add_parser("hunt", help="fetch builds, verify fixes, bisect, and diff releases",
+    hu = dvsub.add_parser("hunt", allow_abbrev=False, help="fetch builds, verify fixes, bisect, and diff releases",
                           description="AIRLean on new library releases (docs/developer.md): "
                                       "immutable builds, fix verification, bisection, version differential")
     hsub = hu.add_subparsers(dest="hunt_cmd", required=True, metavar="ACTION")
-    h = hsub.add_parser("fetch", help="install an immutable venv or ggml build under out/venvs/hunt/",
+    h = hsub.add_parser("fetch", allow_abbrev=False, help="install an immutable venv or ggml build under out/venvs/hunt/",
                         description="install one immutable venv (or native ggml build) per "
                                     "(library, version, commit) under out/venvs/hunt/, within $AIRLEAN_HUNT_GB")
     h.add_argument("lib", choices=["mlx", "torch", "tinygrad", "ggml"])
     h.add_argument("version", help="a release (e.g. 0.32.5, b13115), 'latest', 'nightly' (PyTorch), "
                                    "a git commit (MLX/tinygrad/ggml), or a local ggml build directory")
     h.add_argument("--python", default=None, help="base interpreter of the venv (default: this one)")
-    hsub.add_parser("list", help="list fetched builds and check integrity",
+    hsub.add_parser("list", allow_abbrev=False, help="list fetched builds and check integrity",
                     description="the fetched builds, their size and whether they are intact")
-    h = hsub.add_parser("verify", help="run BUGS.md section A repros against builds",
+    h = hsub.add_parser("verify", allow_abbrev=False, help="run BUGS.md section A repros against builds",
                         description="run the repro of every BUGS.md section A row of LIB on each build")
     h.add_argument("lib", choices=["mlx", "torch", "tinygrad", "ggml"])
     h.add_argument("--builds", nargs="+", metavar="ID", help="build ids (default: every build of LIB)")
     h.add_argument("--ids", nargs="+", metavar="ID", help="BUGS.md ids (default: every section A row of LIB)")
     h.add_argument("--timeout", type=_seconds, default=1800.0, metavar="SECONDS")
-    h = hsub.add_parser("bisect", help="bisect a repro between two nightlies or git commits",
+    h = hsub.add_parser("bisect", allow_abbrev=False, help="bisect a repro between two nightlies or git commits",
                         description="find the adjacent nightlies (PyTorch) or git commits "
                                     "(MLX/tinygrad/ggml with --repo) between which a repro changes")
     h.add_argument("repro", help="a repro.py path, its folder, or a BUGS.md id")
@@ -1136,7 +1139,7 @@ def build_parser() -> argparse.ArgumentParser:
     h.add_argument("--repo", default=None, metavar="DIR", help="local git checkout for git-commit bisection")
     h.add_argument("--repeat", type=int, default=1, help="runs per build (any reproduced counts)")
     h.add_argument("--timeout", type=_seconds, default=1800.0, metavar="SECONDS")
-    h = hsub.add_parser("diff", help="replay fuzz corpus or target harness across two builds",
+    h = hsub.add_parser("diff", allow_abbrev=False, help="replay fuzz corpus or target harness across two builds",
                         description="replay the fuzz corpus (or a target harness via --target) on two builds; "
                                     "report load failures, verdict changes and value regressions")
     h.add_argument("old", help="a hunt build id, a bench venv name (mlx0325), a venv folder, or a ggml build dir")
@@ -1150,7 +1153,7 @@ def build_parser() -> argparse.ArgumentParser:
     h.add_argument("--seeds", type=int, default=2, help="seeds 0..N-1 per op (default 2)")
     h.add_argument("--findings", nargs="+", metavar="JSONL", help="also replay the cases of these findings files")
     h.add_argument("--bench", default="", metavar="PATTERN", help="also run the bench cases matching PATTERN")
-    h = hsub.add_parser("run", help="run one time-boxed fetch, verify, diff, and report pass",
+    h = hsub.add_parser("run", allow_abbrev=False, help="run one time-boxed fetch, verify, diff, and report pass",
                         description="one time-boxed pass: fetch the newest builds, verify, diff, report")
     h.add_argument("--libs", nargs="+", default=["mlx"], choices=["mlx", "torch", "tinygrad", "ggml"])
     h.add_argument("--nightly", action="store_true", help="also the newest PyTorch nightly")
@@ -1158,14 +1161,14 @@ def build_parser() -> argparse.ArgumentParser:
     h.add_argument("--hours", type=float, default=8.0, help="start no step after this many hours")
     h.add_argument("--timeout", type=_seconds, default=1800.0, metavar="SECONDS", help="per repro run")
     h.add_argument("--seeds", type=int, default=2)
-    hsub.add_parser("report", help="write the hunt HTML report",
+    hsub.add_parser("report", allow_abbrev=False, help="write the hunt HTML report",
                     description="write the private HTML report out/results/hunt/index.html")
     hu.set_defaults(fn=_cli().cmd_hunt)
-    comp = sub.add_parser("completion", description="print shell completion script for bash, zsh, or fish")
+    comp = sub.add_parser("completion", allow_abbrev=False, description="print shell completion script for bash, zsh, or fish")
     comp.add_argument("shell", choices=("bash", "zsh", "fish"), help="target shell")
     comp.set_defaults(fn=_cli().cmd_completion)
 
-    ini = sub.add_parser("init", description="detect project type and generate .airlean.toml "
+    ini = sub.add_parser("init", allow_abbrev=False, description="detect project type and generate .airlean.toml "
                                              "(and optional GitHub Actions CI with --ci)")
     ini.add_argument("--ci", action="store_true",
                      help="also generate .github/workflows/airlean.yml using qwopqwop200/AIRLean@v1")
@@ -1175,7 +1178,7 @@ def build_parser() -> argparse.ArgumentParser:
                      help="target project directory (default: current directory)")
     ini.set_defaults(fn=_cli().cmd_init)
 
-    mc = sub.add_parser("mcp", description="run a read-only stdio MCP server exposing doctor, kernel, "
+    mc = sub.add_parser("mcp", allow_abbrev=False, description="run a read-only stdio MCP server exposing doctor, kernel, "
                                            "analyze, explain, and verify")
     mc.set_defaults(fn=_cli().cmd_mcp)
 
@@ -1192,6 +1195,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     _walk_parsers(p)
     for q in seen_parsers.values():
+        q.allow_abbrev = False
         # accepted before or after the command; SUPPRESS keeps a subcommand from resetting it
         if "--debug" not in q._option_string_actions:
             q.add_argument("--debug", action="store_true", default=argparse.SUPPRESS,

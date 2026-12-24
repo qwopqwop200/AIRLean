@@ -3,8 +3,8 @@
 
 A pure-Lean `KnownBits` abstract domain over `w`-bit bitvectors (`zeroMask`, `oneMask`) with
 kernel-checked soundness theorems for every transfer function (`top`, `const`, `not`, `and`, `or`,
-`xor`, `shl`, `lshr`, `add`, `zext`, `trunc`, `join`, `ofRange`) and unsigned interval extraction
-(`uMin`, `uMax`).
+`xor`, `shl`, `lshr`, `add`, `sub`, `mulPow2`, `zext`, `trunc`, `sext`, `extract`, `concat`,
+`concatW`, `join`, `ofRange`) and unsigned interval extraction (`uMin`, `uMax`).
 
 Wired into `AIRLean.Overflow.Check` (`aav`) to sharpen bit-level bounds on bitwise and shift
 operations without sacrificing soundness (zero false positives) and into `AIRLean.Symb.KnownBits`
@@ -89,6 +89,14 @@ def add {w : Nat} (a b : KnownBits w) : KnownBits w :=
   let maxCarry := (aMax + bMax) ^^^ aMax ^^^ bMax
   xor (xor a b) ⟨~~~maxCarry, minCarry⟩
 
+/-- Subtraction via two's complement `x - y = x + (~~~y + 1)`. -/
+def sub {w : Nat} (a b : KnownBits w) : KnownBits w :=
+  add a (add (not b) (const 1#w))
+
+/-- Multiplication by `2 ^ k` (`x * 2^k = x <<< k` in `BitVec w`). -/
+def mulPow2 {w : Nat} (a : KnownBits w) (k : Nat) : KnownBits w :=
+  shl a k
+
 /-- Zero-extension from `w` to `w'` bits (`w ≤ w'` sets bits `≥ w` to known `0`). -/
 def zext {w : Nat} (a : KnownBits w) (w' : Nat) : KnownBits w' :=
   ⟨a.zeroMask.setWidth w' ||| ~~~((BitVec.allOnes w).setWidth w'), a.oneMask.setWidth w'⟩
@@ -96,6 +104,27 @@ def zext {w : Nat} (a : KnownBits w) (w' : Nat) : KnownBits w' :=
 /-- Truncation from `w` to `w'` bits. -/
 def trunc {w : Nat} (a : KnownBits w) (w' : Nat) : KnownBits w' :=
   ⟨a.zeroMask.setWidth w', a.oneMask.setWidth w'⟩
+
+/-- Sign-extension (or truncation) from `aw` to `w` bits. -/
+def sext {aw : Nat} (a : KnownBits aw) (w : Nat) : KnownBits w :=
+  if aw == 0 then const 0#w
+  else
+    let extMask := ~~~((BitVec.allOnes aw).setWidth w)
+    ⟨a.zeroMask.setWidth w ||| (if a.zeroMask.msb then extMask else 0#w),
+     a.oneMask.setWidth w ||| (if a.oneMask.msb then extMask else 0#w)⟩
+
+/-- Extract `w` bits starting at bit position `lo` (bits beyond `aw` are known `0`). -/
+def extract {aw : Nat} (a : KnownBits aw) (lo w : Nat) : KnownBits w :=
+  ⟨a.zeroMask.extractLsb' lo w ||| ~~~((BitVec.allOnes aw).extractLsb' lo w),
+   a.oneMask.extractLsb' lo w⟩
+
+/-- Bit-vector concatenation `hi ++ lo`. -/
+def concat {hw lw : Nat} (hi : KnownBits hw) (lo : KnownBits lw) : KnownBits (hw + lw) :=
+  ⟨hi.zeroMask ++ lo.zeroMask, hi.oneMask ++ lo.oneMask⟩
+
+/-- Concatenation resized to width `w`, matching `Symb.Op.concat` (`(hi ++ lo).setWidth w`). -/
+def concatW (hw w : Nat) (hi : KnownBits hw) (lo : KnownBits (w - hw)) : KnownBits w :=
+  trunc (concat hi lo) w
 
 /-- Lattice join (least upper bound) of two `KnownBits` elements. -/
 def join {w : Nat} (a b : KnownBits w) : KnownBits w :=
@@ -293,6 +322,23 @@ theorem sound_add {w : Nat} {a b : KnownBits w} {x y : BitVec w}
   rw [hxy]
   exact sound_xor (sound_xor ha hb) hcarrySound
 
+theorem sound_sub {w : Nat} {a b : KnownBits w} {x y : BitVec w}
+    (ha : Sound a x) (hb : Sound b y) :
+    Sound (sub a b) (x - y) := by
+  have hsub : x - y = x + (~~~y + 1#w) := by
+    rw [BitVec.sub_eq_add_neg, BitVec.neg_eq_not_add]
+  rw [hsub]
+  exact sound_add ha (sound_add (sound_not hb) (sound_const 1#w))
+
+theorem sound_mulPow2 {w : Nat} {a : KnownBits w} {x : BitVec w} (k : Nat) (ha : Sound a x) :
+    Sound (mulPow2 a k) (x * BitVec.ofNat w (2 ^ k)) := by
+  have hmul : x * BitVec.ofNat w (2 ^ k) = x <<< k := by
+    apply BitVec.eq_of_toNat_eq
+    simp only [BitVec.toNat_mul, BitVec.toNat_ofNat, BitVec.toNat_shiftLeft,
+      Nat.shiftLeft_eq, Nat.mul_mod_mod]
+  rw [hmul]
+  exact sound_shl k ha
+
 theorem sound_zext {w w' : Nat} {a : KnownBits w} {x : BitVec w} (_hw : w ≤ w') (ha : Sound a x) :
     Sound (zext a w') (x.setWidth w') := by
   rw [sound_iff_bits] at ha ⊢
@@ -319,6 +365,154 @@ theorem sound_trunc {w w' : Nat} {a : KnownBits w} {x : BitVec w} (hw : w' ≤ w
     exact ha.1 i (by omega) h
   · simp only [trunc, BitVec.getLsbD_setWidth, hi, decide_true, Bool.true_and] at h ⊢
     exact ha.2 i (by omega) h
+
+theorem sound_sext {aw w : Nat} {a : KnownBits aw} {x : BitVec aw} (ha : Sound a x) :
+    Sound (sext a w) (x.signExtend w) := by
+  unfold sext
+  by_cases haw : aw = 0
+  · subst haw
+    simp only [beq_self_eq_true, ↓reduceIte]
+    have hx0 : x.signExtend w = 0#w := by
+      apply BitVec.eq_of_getLsbD_eq
+      intro i hi
+      simp only [BitVec.getLsbD_signExtend, hi, decide_true, Bool.true_and, Nat.not_lt_zero,
+        ↓reduceIte, BitVec.getLsbD_zero, BitVec.msb_eq_getLsbD_last]
+      exact BitVec.getLsbD_of_ge x 0 (Nat.zero_le 0)
+    rw [hx0]
+    exact sound_const 0#w
+  · simp only [beq_iff_eq, haw, ↓reduceIte]
+    rw [sound_iff_bits] at ha ⊢
+    have hawPos : 0 < aw := Nat.pos_of_ne_zero haw
+    refine ⟨fun i hi h => ?_, fun i hi h => ?_⟩
+    · simp only [BitVec.getLsbD_or, BitVec.getLsbD_setWidth, hi, decide_true, Bool.true_and,
+        Bool.or_eq_true] at h
+      simp only [BitVec.getLsbD_signExtend, hi, decide_true, Bool.true_and]
+      by_cases hlt : i < aw
+      · simp only [hlt, ↓reduceIte]
+        rcases h with h1 | h2
+        · exact ha.1 i hlt h1
+        · split at h2
+          · simp [hi, hlt] at h2
+          · simp at h2
+      · simp only [hlt, ↓reduceIte]
+        rcases h with h1 | h2
+        · have h0 := BitVec.getLsbD_of_ge a.zeroMask i (Nat.le_of_not_lt hlt)
+          rw [h0] at h1; cases h1
+        · split at h2
+          · next hmsb =>
+            rw [BitVec.msb_eq_getLsbD_last] at hmsb ⊢
+            exact ha.1 (aw - 1) (by omega) hmsb
+          · simp at h2
+    · simp only [BitVec.getLsbD_or, BitVec.getLsbD_setWidth, hi, decide_true, Bool.true_and,
+        Bool.or_eq_true] at h
+      simp only [BitVec.getLsbD_signExtend, hi, decide_true, Bool.true_and]
+      by_cases hlt : i < aw
+      · simp only [hlt, ↓reduceIte]
+        rcases h with h1 | h2
+        · exact ha.2 i hlt h1
+        · split at h2
+          · simp [hi, hlt] at h2
+          · simp at h2
+      · simp only [hlt, ↓reduceIte]
+        rcases h with h1 | h2
+        · have h0 := BitVec.getLsbD_of_ge a.oneMask i (Nat.le_of_not_lt hlt)
+          rw [h0] at h1; cases h1
+        · split at h2
+          · next hmsb =>
+            rw [BitVec.msb_eq_getLsbD_last] at hmsb ⊢
+            exact ha.2 (aw - 1) (by omega) hmsb
+          · simp at h2
+
+theorem sound_extract {aw : Nat} {a : KnownBits aw} {x : BitVec aw} (lo w : Nat)
+    (ha : Sound a x) :
+    Sound (extract a lo w) (x.extractLsb' lo w) := by
+  rw [sound_iff_bits] at ha ⊢
+  refine ⟨fun i hi h => ?_, fun i hi h => ?_⟩
+  · simp only [extract, BitVec.getLsbD_or, BitVec.getLsbD_extractLsb', BitVec.getLsbD_not,
+      BitVec.getLsbD_allOnes, hi, decide_true, Bool.true_and, Bool.or_eq_true] at h
+    simp only [BitVec.getLsbD_extractLsb', hi, decide_true, Bool.true_and]
+    by_cases hlt : lo + i < aw
+    · simp only [hlt, decide_true, Bool.not_true, Bool.false_eq_true, or_false] at h
+      exact ha.1 (lo + i) hlt h
+    · exact BitVec.getLsbD_of_ge x (lo + i) (Nat.le_of_not_lt hlt)
+  · simp only [extract, BitVec.getLsbD_extractLsb', hi, decide_true, Bool.true_and] at h ⊢
+    rcases Nat.lt_or_ge (lo + i) aw with hlt | hge
+    · exact ha.2 (lo + i) hlt h
+    · have h0 := BitVec.getLsbD_of_ge a.oneMask (lo + i) hge
+      rw [h0] at h; cases h
+
+theorem sound_concat {hw lw : Nat} {hi : KnownBits hw} {lo : KnownBits lw}
+    {x : BitVec hw} {y : BitVec lw} (hhi : Sound hi x) (hlo : Sound lo y) :
+    Sound (concat hi lo) (x ++ y) := by
+  rw [sound_iff_bits] at hhi hlo ⊢
+  refine ⟨fun i hlt h => ?_, fun i hlt h => ?_⟩
+  · simp only [concat, BitVec.getLsbD_append] at h ⊢
+    split at h
+    · next h1 => simp only [h1, ↓reduceIte]; exact hlo.1 i h1 h
+    · next h1 => simp only [h1, ↓reduceIte]; exact hhi.1 (i - lw) (by omega) h
+  · simp only [concat, BitVec.getLsbD_append] at h ⊢
+    split at h
+    · next h1 => simp only [h1, ↓reduceIte]; exact hlo.2 i h1 h
+    · next h1 => simp only [h1, ↓reduceIte]; exact hhi.2 (i - lw) (by omega) h
+
+theorem sound_concatW {hw w : Nat} {hi : KnownBits hw} {lo : KnownBits (w - hw)}
+    {x : BitVec hw} {y : BitVec (w - hw)} (hhi : Sound hi x) (hlo : Sound lo y) :
+    Sound (concatW hw w hi lo) ((x ++ y).setWidth w) :=
+  sound_trunc (by omega) (sound_concat hhi hlo)
+
+/-- Disjoint known-bits operands (`a.zeroMask ||| b.zeroMask = allOnes w`) have no overlapping
+`1` bits, so bitwise OR equals addition with zero carry. -/
+theorem disjoint_or_eq_add {w : Nat} {a b : KnownBits w} {x y : BitVec w}
+    (hdisj : (a.zeroMask ||| b.zeroMask) = BitVec.allOnes w)
+    (ha : Sound a x) (hb : Sound b y) :
+    (x ||| y) = (x + y) := by
+  have ha' := (sound_iff_bits a x).mp ha
+  have hb' := (sound_iff_bits b y).mp hb
+  have hzero : ∀ i < w, x.getLsbD i = false ∨ y.getLsbD i = false := by
+    intro i hi
+    have h := congrArg (fun v => v.getLsbD i) hdisj
+    simp only [BitVec.getLsbD_or, BitVec.getLsbD_allOnes, hi, decide_true, Bool.or_eq_true] at h
+    rcases h with hza | hzb
+    · exact Or.inl (ha'.1 i hi hza)
+    · exact Or.inr (hb'.1 i hi hzb)
+  have hcarry : ∀ i ≤ w, BitVec.carry i x y false = false := by
+    intro i hi
+    induction i with
+    | zero => simp [BitVec.carry_zero]
+    | succ j ih =>
+      rw [BitVec.carry_succ, ih (by omega)]
+      unfold Bool.atLeastTwo
+      rcases hzero j (by omega) with hx | hy
+      · simp [hx]
+      · simp [hy]
+  apply BitVec.eq_of_getLsbD_eq
+  intro i hi
+  simp only [BitVec.getLsbD_or, BitVec.getLsbD_add hi, hcarry i (by omega), Bool.bne_false]
+  rcases hzero i hi with hx | hy
+  · simp [hx]
+  · simp [hy]
+
+/-- When every bit not known `0` in `a` is known `1` in `b`, `x &&& y = x`. -/
+theorem and_redundant_right {w : Nat} {a b : KnownBits w} {x y : BitVec w}
+    (hcov : (a.zeroMask ||| b.oneMask) = BitVec.allOnes w)
+    (ha : Sound a x) (hb : Sound b y) :
+    (x &&& y) = x := by
+  have ha' := (sound_iff_bits a x).mp ha
+  have hb' := (sound_iff_bits b y).mp hb
+  apply BitVec.eq_of_getLsbD_eq
+  intro i hi
+  have h := congrArg (fun v => v.getLsbD i) hcov
+  simp only [BitVec.getLsbD_or, BitVec.getLsbD_allOnes, hi, decide_true, Bool.or_eq_true] at h
+  simp only [BitVec.getLsbD_and]
+  rcases h with hza | hob
+  · simp [ha'.1 i hi hza]
+  · simp [hb'.2 i hi hob]
+
+/-- Redundant constant mask elimination: if `a.zeroMask ||| mask = allOnes w`, then `x &&& mask = x`. -/
+theorem and_mask_eq_self {w : Nat} {a : KnownBits w} {x mask : BitVec w}
+    (hcov : (a.zeroMask ||| mask) = BitVec.allOnes w) (ha : Sound a x) :
+    (x &&& mask) = x :=
+  and_redundant_right (b := const mask) hcov ha (sound_const mask)
 
 theorem sound_join_left {w : Nat} {a b : KnownBits w} {x : BitVec w} (ha : Sound a x) :
     Sound (join a b) x := by

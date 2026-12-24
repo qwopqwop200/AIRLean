@@ -166,7 +166,82 @@ def _coverage_rows(c: dict[str, Any]) -> list[tuple[str, str, str]]:
         rf = c["replay_failed"]
         val = ", ".join(f"{k}: {v}" for k, v in sorted(rf.items())) if isinstance(rf, dict) else str(rf)
         rows.append(("GPU replay failed", val, ""))
+    if c.get("crashed"):
+        rows.append((
+            "Recorded process crashed",
+            "yes",
+            "only completed command buffers are trusted; completeness is not claimed",
+        ))
+    lcc = c.get("lean_cannot_check")
+    if isinstance(lcc, dict):
+        lcc_items = [(k, v) for k, v in sorted(lcc.items()) if v]
+        if lcc_items:
+            rows.append((
+                "Lean replay could not check",
+                ", ".join(f"{k}: {v}" for k, v in lcc_items),
+                "findings stayed SUSPECT; see notes or raise replay limits",
+            ))
+    elif isinstance(lcc, int) and not isinstance(lcc, bool) and lcc > 0:
+        rows.append((
+            "Lean replay could not check",
+            str(lcc),
+            "findings stayed SUSPECT; see notes or raise replay limits",
+        ))
+    elif lcc and not isinstance(lcc, bool):
+        rows.append((
+            "Lean replay could not check",
+            str(lcc),
+            "findings stayed SUSPECT; see notes or raise replay limits",
+        ))
     return rows
+
+
+def _trust_parts(trust: Any) -> tuple[str, list[str], list[tuple[str, str | None]]] | None:
+    """Extract `(decider, theorems, [(assumption_id, state_label_or_None), ...])` from `details.trust`."""
+    if not isinstance(trust, dict) or not trust:
+        return None
+    decider = str(trust.get("decider") or "")
+    theorems = [str(t) for t in (trust.get("theorems") or []) if t]
+    raw_assumptions = [str(a) for a in (trust.get("assumptions") or []) if a]
+    raw_states = trust.get("assumption_states")
+    assumptions: list[tuple[str, str | None]] = []
+    if isinstance(raw_states, list) and raw_states:
+        state_map: dict[str, str] = {}
+        ordered = list(raw_assumptions)
+        for item in raw_states:
+            if isinstance(item, dict) and item.get("id"):
+                aid = str(item["id"])
+                trig = item.get("triggered")
+                state_map[aid] = "triggered" if trig is True else ("not triggered" if trig is False else "unknown")
+                if aid not in ordered:
+                    ordered.append(aid)
+        for aid in ordered:
+            assumptions.append((aid, state_map.get(aid)))
+    else:
+        assumptions = [(aid, None) for aid in raw_assumptions]
+    if not (decider or theorems or assumptions or "assumptions" in trust):
+        return None
+    return decider, theorems, assumptions
+
+
+def _hw_profile_label(doc: dict[str, Any]) -> tuple[str | None, bool]:
+    """Return `(hardware_profile_label, is_untested_hardware)` from document/environment fields."""
+    env = doc.get("environment") or {}
+    hp = env.get("hardware_profile")
+    label: str | None = None
+    untested = bool(doc.get("untested_hardware") or env.get("untested_hardware"))
+    if isinstance(hp, dict):
+        pid = str(hp.get("id") or hp.get("name") or "")
+        status = hp.get("status")
+        if hp.get("tested") is False:
+            untested = True
+        if pid and status:
+            label = f"{pid} ({status})"
+        elif pid:
+            label = pid
+    elif isinstance(hp, str) and hp.strip():
+        label = hp.strip()
+    return label, untested
 
 
 def _not_analysed_rows(c: dict[str, Any]) -> list[tuple[str, int, str]]:
@@ -223,6 +298,14 @@ def markdown_report(
             f"- **Environment**: {env.get('gpu') or 'unknown GPU'}, macOS {env.get('macos') or '?'} "
             f"({env.get('macos_build') or '?'}), Python {env.get('python') or '?'}"
         )
+    hw_label, doc_untested = _hw_profile_label(doc)
+    if hw_label:
+        lines.append(f"- **Hardware profile**: `{hw_label}`")
+    if doc_untested:
+        lines.append(
+            "- **Untested hardware**: This GPU/macOS build is outside validated hardware profiles; "
+            "findings relying on hardware-measured rules are capped at SUSPECT."
+        )
     if doc.get("notes"):
         lines += ["", "## Notes", ""] + [f"- {n}" for n in doc["notes"]]
 
@@ -243,7 +326,15 @@ def markdown_report(
         f = g[0]
         tier = f["tier"].upper()
         sup_reason = _suppressed(f)
+        det = f.get("details") or {}
+        flags: list[str] = []
+        if det.get("preview"):
+            flags.append("PREVIEW")
+        if det.get("untested_hardware"):
+            flags.append("UNTESTED HARDWARE")
         badge = f"{tier} (suppressed: {sup_reason})" if sup_reason else tier
+        if flags:
+            badge += " [" + ", ".join(flags) + "]"
         where = _where(f)
         fp = _fp(f)
         cwe = f.get("cwe")
@@ -255,6 +346,12 @@ def markdown_report(
             meta.append(f"at `{where}`")
         if cwe:
             meta.append(cwe)
+        if det.get("preview"):
+            pt = det.get("preview_tier")
+            meta.append(f"preview checker (was {str(pt).upper()})" if pt else "preview checker")
+        if det.get("untested_hardware"):
+            ut = det.get("untested_tier")
+            meta.append(f"untested hardware (was {str(ut).upper()})" if ut else "untested hardware")
         if len(g) > 1:
             meta.append(f"{len(g)} grouped findings")
         lines.append(" | ".join(meta))
@@ -267,9 +364,23 @@ def markdown_report(
             lines.append(f"- Witness: `{who}`")
         if f.get("address"):
             lines.append(f"- Address: `{f['address']}`")
-        py = (f.get("details") or {}).get("python")
+        py = det.get("python")
         if isinstance(py, dict) and py.get("at"):
             lines.append(f"- Python call site: `{py['at']}`")
+        tp = _trust_parts(det.get("trust"))
+        if tp is not None:
+            decider, theorems, assumptions = tp
+            t_bits: list[str] = []
+            if decider:
+                t_bits.append(f"decider `{decider}`")
+            if theorems:
+                t_bits.append("theorems " + ", ".join(f"`{t}`" for t in theorems))
+            if assumptions:
+                a_s = ", ".join(f"`{aid}` ({st})" if st else f"`{aid}`" for aid, st in assumptions)
+                t_bits.append(f"assumptions {a_s}")
+            else:
+                t_bits.append("assumptions none")
+            lines.append("- Trust: " + "; ".join(t_bits))
         src_ex = _source_excerpt(f.get("src") or "", cwd, source_root=source_root)
         if src_ex:
             lines += ["", "```metal"]
@@ -376,12 +487,14 @@ _CSS = """
   --bg: #ffffff; --fg: #1f2328; --muted: #59636e; --border: #d0d7de; --card: #f6f8fa;
   --code-bg: #f6f8fa; --fault-bg: #ffebe9; --fault-border: #cf222e;
   --confirmed: #cf222e; --definite: #bc4c00; --suspect: #0969da; --ok: #1a7f37;
+  --preview: #6e40c9; --untested: #9a6700;
 }
 @media (prefers-color-scheme: dark) {
   :root {
     --bg: #0d1117; --fg: #e6edf3; --muted: #8b949e; --border: #30363d; --card: #161b22;
     --code-bg: #161b22; --fault-bg: #3d161b; --fault-border: #f85149;
     --confirmed: #f85149; --definite: #f0883e; --suspect: #58a6ff; --ok: #3fb950;
+    --preview: #8957e5; --untested: #d29922;
   }
 }
 * { box-sizing: border-box; }
@@ -407,6 +520,8 @@ h2 { margin: 28px 0 12px; font-size: 1.2rem; border-bottom: 1px solid var(--bord
 .badge-definite { background: var(--definite); }
 .badge-suspect { background: var(--suspect); }
 .badge-cwe { background: var(--muted); font-weight: 600; margin-left: 6px; }
+.badge-preview { background: var(--preview); font-weight: 600; margin-left: 6px; }
+.badge-untested { background: var(--untested); font-weight: 600; margin-left: 6px; }
 a.anchor { color: var(--muted); text-decoration: none; margin-left: 8px; font-weight: 400; font-size: 0.82rem; }
 a.anchor:hover { text-decoration: underline; }
 details.finding { border: 1px solid var(--border); border-radius: 8px; margin: 12px 0; background: var(--card); overflow: hidden; }
@@ -666,6 +781,7 @@ def html_report(
     code = int(doc.get("exit_code", 0))
     kinds = sorted({str(g[0]["kind"]) for g in gs})
 
+    hw_label, doc_untested = _hw_profile_label(doc)
     parts = [
         "<!DOCTYPE html>",
         '<html lang="en">',
@@ -681,6 +797,7 @@ def html_report(
             f'<div class="meta">AIRLean {ver} &middot; exit code <code>{code}</code>'
             + (f" &middot; {_e(env.get('gpu'))}" if env.get("gpu") else "")
             + (f" &middot; macOS {_e(env.get('macos'))} ({_e(env.get('macos_build'))})" if env.get("macos") else "")
+            + (f" &middot; profile <code>{_e(hw_label)}</code>" if hw_label else "")
             + "</div>"
         ),
         '<div class="cards">',
@@ -693,6 +810,13 @@ def html_report(
         f'<div class="value">{int(c.get("full", 0))}/{int(c.get("launches", 0))}</div></div>',
         "</div>",
     ]
+
+    if doc_untested:
+        parts.append(
+            '<div class="note"><strong>Untested hardware:</strong> This GPU/macOS build is outside '
+            "validated hardware profiles; findings relying on hardware-measured rules are capped at "
+            "SUSPECT.</div>"
+        )
 
     if doc.get("notes"):
         parts.append("<h2>Run Notes</h2>")
@@ -728,13 +852,25 @@ def html_report(
         fp = _fp(f)
         where = _where(f)
         det = f.get("details") or {}
+        tp = _trust_parts(det.get("trust"))
+        trust_terms = (
+            (tp[0], *tp[1], *(aid for aid, _ in tp[2])) if tp is not None else ()
+        )
         search_blob = " ".join(
             str(x) for x in (
                 f["kind"], f["kernel"], f.get("message", ""), fp, where, det.get("owner", ""),
+                "preview" if det.get("preview") else "",
+                "untested_hardware" if det.get("untested_hardware") else "",
+                *trust_terms,
                 *(s.get("kernel", "") for s in g[1:]),
             ) if x
         ).lower()
         cwe_html = f'<span class="badge badge-cwe">{_e(f["cwe"])}</span>' if f.get("cwe") else ""
+        preview_html = '<span class="badge badge-preview">PREVIEW</span>' if det.get("preview") else ""
+        untested_html = (
+            '<span class="badge badge-untested">UNTESTED HARDWARE</span>'
+            if det.get("untested_hardware") else ""
+        )
         sup_html = f' <span class="kv">(suppressed: {_e(sup_reason)})</span>' if sup_reason else ""
         open_attr = " open" if tier in (CONFIRMED, DEFINITE) and not sup_reason else ""
         parts.append(
@@ -745,7 +881,8 @@ def html_report(
         )
         parts.append(
             f'<summary><span class="badge badge-{_e(tier)}">{_e(tier.upper())}</span> '
-            f'<code>{_e(f["kind"])}</code> in <code>{_e(f["kernel"])}</code>{cwe_html}{sup_html}'
+            f'<code>{_e(f["kind"])}</code> in <code>{_e(f["kernel"])}</code>'
+            f"{cwe_html}{preview_html}{untested_html}{sup_html}"
             f'<a class="anchor" href="#{_e(anchor)}" title="Permalink to fingerprint {_e(fp)}">#{_e(fp[:8])}</a></summary>'
         )
         parts.append('<div class="body">')
@@ -758,6 +895,19 @@ def html_report(
         if det.get("owner"):
             kv_bits.append(f"owner <code>{_e(det['owner'])}</code>")
         parts.append('<div class="kv">' + " &middot; ".join(kv_bits) + "</div>")
+        if det.get("preview"):
+            pt = det.get("preview_tier")
+            pt_s = f" (capped from {_e(str(pt).upper())})" if pt else ""
+            parts.append(
+                f'<div class="kv"><strong>Preview checker:</strong> Finding from a preview rule{pt_s}.</div>'
+            )
+        if det.get("untested_hardware"):
+            ut = det.get("untested_tier")
+            ut_s = f" (capped from {_e(str(ut).upper())})" if ut else ""
+            parts.append(
+                f'<div class="kv"><strong>Untested hardware:</strong> Hardware/macOS build is outside '
+                f"validated profiles{ut_s}.</div>"
+            )
         if f.get("thread"):
             who = _fmt_thread(f["thread"])
             if f.get("other_thread"):
@@ -768,6 +918,22 @@ def html_report(
         py = det.get("python")
         if isinstance(py, dict) and py.get("at"):
             parts.append(f'<div class="kv">python: <code>{_e(py["at"])}</code></div>')
+        if tp is not None:
+            decider, theorems, assumptions = tp
+            t_html: list[str] = []
+            if decider:
+                t_html.append(f"decider <code>{_e(decider)}</code>")
+            if theorems:
+                t_html.append("theorems " + ", ".join(f"<code>{_e(t)}</code>" for t in theorems))
+            if assumptions:
+                a_html = ", ".join(
+                    f"<code>{_e(aid)}</code> ({_e(st)})" if st else f"<code>{_e(aid)}</code>"
+                    for aid, st in assumptions
+                )
+                t_html.append(f"assumptions {a_html}")
+            else:
+                t_html.append("assumptions none")
+            parts.append('<div class="kv trust"><strong>Trust:</strong> ' + " &middot; ".join(t_html) + "</div>")
 
         src_ex = _source_excerpt(f.get("src") or "", cwd, source_root=source_root)
         if src_ex:

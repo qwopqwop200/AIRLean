@@ -136,12 +136,12 @@ inductive Eco : Nat → Nat → Prop
   | fr {r w : Nat} {x : Loc} : Fr u r w x → Eco r w
   | trans {i j k : Nat} : Eco i j → Eco j k → Eco i k
 
-/-- A data race on byte `x`: two accesses of it, one writing, not both atomic, neither
-happening before the other. -/
+/-- A data race on byte `x`: two accesses of it, one writing, not an exempt atomic pair
+(exact same range and mutual scope inclusion), neither happening before the other. -/
 def DataRace (i k : Nat) (x : Loc) : Prop :=
   ∃ a b o o', u[i]? = some (.acc a o) ∧ u[k]? = some (.acc b o') ∧ a.covers x = true ∧
     b.covers x = true ∧ (a.write = true ∨ b.write = true) ∧
-    ¬ (a.atomic = true ∧ b.atomic = true) ∧
+    atomicPairExempt a b = false ∧
     ¬ Hb u i k ∧ ¬ Hb u k i
 
 /-- No fence in the run. -/
@@ -283,8 +283,7 @@ theorem judge_relaxed {syncs : Nat} {whole : Bool} {c : Claim} {p : Pair}
   unfold racyB at hrc
   split at hrc
   · rename_i a b hi hk
-    simp only [Bool.and_eq_true, decide_eq_true_eq, Bool.or_eq_true, Bool.not_eq_true',
-      Bool.and_eq_false_iff] at hrc
+    simp only [Bool.and_eq_true, decide_eq_true_eq, Bool.or_eq_true, Bool.not_eq_true'] at hrc
     obtain ⟨⟨⟨⟨⟨-, hax⟩, hbx⟩, hw⟩, hat⟩, -⟩ := hrc
     have lift : ∀ {j : Nat} {d : Acc}, t[j]? = some (.acc d) →
         ∃ o, u[j]? = some (.acc d o) := by
@@ -303,10 +302,8 @@ theorem judge_relaxed {syncs : Nat} {whole : Bool} {c : Claim} {p : Pair}
         | bar _ => cases hj
     obtain ⟨o, ho⟩ := lift hi
     obtain ⟨o', ho'⟩ := lift hk
-    refine ⟨a, b, o, o', ho, ho', hax, hbx, hw, ?_, fun h => hnik (hb_relaxed hf hr ht h),
+    exact ⟨a, b, o, o', ho, ho', hax, hbx, hw, hat, fun h => hnik (hb_relaxed hf hr ht h),
       fun h => hnki (hb_relaxed hf hr ht h)⟩
-    rintro ⟨h1, h2⟩
-    rcases hat with h | h <;> simp_all
   · simp at hrc
 
 end Relaxed
@@ -438,7 +435,7 @@ neither happening before the other under `ScopedHb u rf`. -/
 def ScopedDataRace (rf : Nat → Nat → Loc → Prop) (i k : Nat) (x : Loc) : Prop :=
   ∃ a b o o' sc sc', u[i]? = some (.acc a o sc) ∧ u[k]? = some (.acc b o' sc') ∧
     a.covers x = true ∧ b.covers x = true ∧ (a.write = true ∨ b.write = true) ∧
-    ¬ (a.atomic = true ∧ b.atomic = true) ∧
+    atomicPairExempt a b = false ∧
     ¬ ScopedHb u rf i k ∧ ¬ ScopedHb u rf k i
 
 end Scoped
@@ -642,8 +639,7 @@ theorem judgeScoped_relaxed {orders devOrders : Nat} {whole : Bool} {c : Claim} 
   unfold racyB at hrc
   split at hrc
   · rename_i a b hi hk
-    simp only [Bool.and_eq_true, decide_eq_true_eq, Bool.or_eq_true, Bool.not_eq_true',
-      Bool.and_eq_false_iff] at hrc
+    simp only [Bool.and_eq_true, decide_eq_true_eq, Bool.or_eq_true, Bool.not_eq_true'] at hrc
     obtain ⟨⟨⟨⟨⟨_, hax⟩, hbx⟩, hw⟩, hat⟩, _⟩ := hrc
     have lift : ∀ {j : Nat} {d : Acc}, t[j]? = some (.acc d) →
         ∃ o sc, u[f j]? = some (.acc d o sc) := by
@@ -657,11 +653,9 @@ theorem judgeScoped_relaxed {orders devOrders : Nat} {whole : Bool} {c : Claim} 
       | bar _ => simp [SItem.erase?] at hme
     obtain ⟨o, sc, ho⟩ := lift hi
     obtain ⟨o', sc', ho'⟩ := lift hk
-    have hnotAt : ¬ (a.atomic = true ∧ b.atomic = true) := by
-      rintro ⟨h1, h2⟩; rcases hat with h | h <;> simp_all
     rcases hmode with h0 | ⟨hd0, hct⟩
     · obtain ⟨hf, hr⟩ := hord h0
-      exact ⟨a, b, o, o', sc, sc', ho, ho', hax, hbx, hw, hnotAt,
+      exact ⟨a, b, o, o', sc, sc', ho, ho', hax, hbx, hw, hat,
         fun h => hnik (scopedHb_relaxed hf hr he h),
         fun h => hnki (scopedHb_relaxed hf hr he h)⟩
     · have hnd := hdev hd0
@@ -669,7 +663,7 @@ theorem judgeScoped_relaxed {orders devOrders : Nat} {whole : Bool} {c : Claim} 
       rw [hi, hk] at hct
       simp only [Bool.and_eq_true, bne_iff_ne, ne_eq, beq_iff_eq] at hct
       have htgne : a.tg ≠ b.tg := hct.1
-      refine ⟨a, b, o, o', sc, sc', ho, ho', hax, hbx, hw, hnotAt, ?_, ?_⟩
+      refine ⟨a, b, o, o', sc, sc', ho, ho', hax, hbx, hw, hat, ?_, ?_⟩
       · intro hhb
         obtain ⟨x, y, hx, hy, hxy⟩ := scopedHb_same_tg hrf hnd hhb
         rw [ho] at hx; cases hx; rw [ho'] at hy; cases hy

@@ -146,13 +146,13 @@ with the bytes it stores, an atomic (which writes when its update gives new byte
 any other request. -/
 def reqItem (st : St σ M) (j : Nat) : List Item :=
   match st.ths[j]! with
-  | .load l n line _ _ => [.acc ⟨st.tg, j, line, l, n, false, false, .empty, l.alloc⟩]
-  | .store l bs line _ => [.acc ⟨st.tg, j, line, l, bs.size, true, false, bs, l.alloc⟩]
+  | .load l n line _ _ => [.acc { tg := st.tg, th := j, line, loc := l, size := n, write := false, atomic := false, val := .empty, via := l.alloc }]
+  | .store l bs line _ => [.acc { tg := st.tg, th := j, line, loc := l, size := bs.size, write := true, atomic := false, val := bs, via := l.alloc }]
   | .atomic l n upd _ _ line _ _ =>
     let w := match mem.load st.mem l n with
       | .ok old => (upd old).isSome
       | .error _ => false
-    [.acc ⟨st.tg, j, line, l, n, w, true, .empty, l.alloc⟩]
+    [.acc { tg := st.tg, th := j, line, loc := l, size := n, write := w, atomic := true, val := .empty, via := l.alloc }]
   | _ => []
 
 /-- What the move `pick` makes for choice `c` does. -/

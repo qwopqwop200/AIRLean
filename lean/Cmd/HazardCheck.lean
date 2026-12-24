@@ -297,7 +297,7 @@ def traceAnswers (j : Json) (bad : List (String × Nat × String) := []) : Excep
     | .ok _ => true
     | .error _ => false
   let asked := !(qs.isEmpty && !(rs.any isOk) && !(ars.any isOk))
-  let (gt, gf) := if !asked then (⟨{}, {}, 0, true⟩, ⟨{}, {}, 0, true⟩)
+  let (gt, gf) := if !asked then (⟨{}, {}, 0, true, none⟩, ⟨{}, {}, 0, true, none⟩)
     else (graph t mw ix true, graph t mw ix false)
   let pairs := if pq.isNull then [] else
     let k := AIRLean.HazardPairs.ctx t mw cap budget

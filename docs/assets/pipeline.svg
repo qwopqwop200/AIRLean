@@ -1,0 +1,253 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="560" viewBox="0 0 1120 560" role="img" aria-labelledby="title desc">
+  <title id="title">AIRLean Architecture Pipeline</title>
+  <desc id="desc">AIRLean architecture showing unmodified Metal program recording, the untrusted Python search zone, the verified Lean 4 decider TCB zone, and sealed outputs and certificates.</desc>
+
+  <defs>
+    <style>
+      .sans { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+      .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace; }
+      .title { font-size: 15.5px; font-weight: 700; fill: #0F172A; }
+      .zone-title-py { font-size: 12px; font-weight: 700; letter-spacing: 0.4px; fill: #92400E; }
+      .zone-title-lean { font-size: 12px; font-weight: 700; letter-spacing: 0.4px; fill: #065F46; }
+      .card-title { font-size: 12px; font-weight: 700; fill: #0F172A; }
+      .sub-title { font-size: 11px; font-weight: 700; fill: #1E293B; }
+      .lean-cmd { font-size: 11.5px; font-weight: 700; fill: #064E3B; }
+      .body { font-size: 10px; fill: #334155; }
+      .body-sm { font-size: 9.5px; fill: #475569; }
+      .mono-sm { font-size: 9.8px; fill: #334155; }
+      .mono-xs { font-size: 9.3px; fill: #334155; }
+      .arrow-lbl { font-size: 9.2px; font-weight: 600; fill: #475569; }
+      .badge-text { font-size: 9.5px; font-weight: 700; }
+      .footer-note { font-size: 9.3px; font-style: italic; fill: #64748B; }
+    </style>
+
+    <marker id="arrow-slate" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#475569"/>
+    </marker>
+    <marker id="arrow-amber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#D97706"/>
+    </marker>
+    <marker id="arrow-emerald" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#059669"/>
+    </marker>
+  </defs>
+
+  <!-- Canvas -->
+  <rect x="0.5" y="0.5" width="1119" height="559" rx="12" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1"/>
+
+  <!-- Top Title & Legend -->
+  <text x="24" y="31" class="sans title">AIRLean Architecture Pipeline — Python Searches, Lean 4 Decides</text>
+
+  <g transform="translate(612, 14)">
+    <rect x="0" y="0" width="106" height="22" rx="11" fill="#F1F5F9" stroke="#CBD5E1"/>
+    <circle cx="13" cy="11" r="4" fill="#64748B"/>
+    <text x="22" y="14.5" class="sans badge-text" fill="#334155">Capture / Input</text>
+
+    <rect x="114" y="0" width="128" height="22" rx="11" fill="#FEF3C7" stroke="#F59E0B"/>
+    <circle cx="127" cy="11" r="4" fill="#D97706"/>
+    <text x="136" y="14.5" class="sans badge-text" fill="#92400E">Python (Untrusted)</text>
+
+    <rect x="250" y="0" width="122" height="22" rx="11" fill="#D1FAE5" stroke="#10B981"/>
+    <circle cx="263" cy="11" r="4" fill="#059669"/>
+    <text x="272" y="14.5" class="sans badge-text" fill="#065F46">Lean 4 (Verified)</text>
+
+    <rect x="380" y="0" width="104" height="22" rx="11" fill="#EEF2FF" stroke="#818CF8"/>
+    <circle cx="393" cy="11" r="4" fill="#4F46E5"/>
+    <text x="402" y="14.5" class="sans badge-text" fill="#3730A3">Sealed Output</text>
+  </g>
+
+  <!-- ROW 1: Input & Recording Pipeline -->
+  <g id="row-input">
+    <!-- Card 1: Unmodified Metal Program -->
+    <rect x="24" y="54" width="320" height="66" rx="8" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1.3"/>
+    <rect x="24" y="54" width="5" height="66" rx="2.5" fill="#475569"/>
+    <text x="39" y="74" class="sans card-title">Unmodified Metal Program</text>
+    <text x="39" y="92" class="mono mono-sm">MLX · PyTorch MPS · llama.cpp · .metal</text>
+    <text x="39" y="109" class="sans body-sm">Real compute, render &amp; ray-tracing dispatches</text>
+
+    <!-- Arrow 1 -> 2 -->
+    <line x1="344" y1="87" x2="374" y2="87" stroke="#475569" stroke-width="1.6" marker-end="url(#arrow-slate)"/>
+    <text x="359" y="80" text-anchor="middle" class="sans arrow-lbl">inject</text>
+
+    <!-- Card 2: Recorder -->
+    <rect x="376" y="54" width="320" height="66" rx="8" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1.3"/>
+    <rect x="376" y="54" width="5" height="66" rx="2.5" fill="#475569"/>
+    <text x="391" y="74" class="sans card-title">DYLD_INSERT_LIBRARIES Recorder</text>
+    <text x="391" y="92" class="mono mono-sm">interpose.m · recorder.py · pyhook</text>
+    <text x="391" y="109" class="sans body-sm">Swizzles Metal device, encoders, pipelines &amp; sync</text>
+
+    <!-- Arrow 2 -> 3 -->
+    <line x1="696" y1="87" x2="726" y2="87" stroke="#475569" stroke-width="1.6" marker-end="url(#arrow-slate)"/>
+    <text x="711" y="80" text-anchor="middle" class="sans arrow-lbl">record</text>
+
+    <!-- Card 3: Recording -->
+    <rect x="728" y="54" width="368" height="66" rx="8" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1.3"/>
+    <rect x="728" y="54" width="5" height="66" rx="2.5" fill="#475569"/>
+    <text x="743" y="74" class="sans card-title">Recording Artifacts (reader.py)</text>
+    <text x="743" y="92" class="mono mono-sm">.jsonl + .blobs + .metallib / AIR .ll</text>
+    <text x="743" y="109" class="sans body-sm">Ordering events, GPU buffer snapshots &amp; indirect ICBs</text>
+  </g>
+
+  <!-- Routing from Recording to Python Search & Lean 4 Deciders -->
+  <path d="M 912 120 L 912 134 L 236 134 L 236 148" fill="none" stroke="#475569" stroke-width="1.5" marker-end="url(#arrow-slate)"/>
+  <path d="M 912 134 L 912 148" fill="none" stroke="#059669" stroke-width="1.5" stroke-dasharray="3,2" marker-end="url(#arrow-emerald)"/>
+  <rect x="444" y="125" width="176" height="16" rx="8" fill="#F8FAFC"/>
+  <text x="532" y="136.5" text-anchor="middle" class="sans arrow-lbl">Dispatches, events &amp; snapshots</text>
+  <text x="922" y="145" text-anchor="start" class="sans arrow-lbl" fill="#047857">AIR .ll &amp; direct blobs</text>
+
+  <!-- ROW 2: Trust Boundary — Python Search Zone (Left) vs Lean 4 Decider Zone (Right) -->
+
+  <!-- LEFT ZONE: Python Search (Untrusted — Proposes Only) -->
+  <g id="zone-python">
+    <rect x="24" y="152" width="424" height="292" rx="10" fill="#FFFBEB" stroke="#D97706" stroke-width="1.6" stroke-dasharray="6,4"/>
+    <path d="M 24 162 Q 24 152 34 152 L 438 152 Q 448 152 448 162 L 448 186 L 24 186 Z" fill="#FEF3C7"/>
+    <line x1="24" y1="186" x2="448" y2="186" stroke="#F59E0B" stroke-width="1"/>
+    <text x="38" y="173" class="sans zone-title-py">PYTHON SEARCH ZONE</text>
+    <rect x="274" y="159" width="162" height="20" rx="10" fill="#FDE68A" stroke="#F59E0B" stroke-width="0.9"/>
+    <text x="355" y="172.5" text-anchor="middle" class="sans badge-text" fill="#92400E">Untrusted — Proposes Only</text>
+
+    <!-- 2x3 Grid of Python Search Modules -->
+    <!-- Stage A -->
+    <rect x="36" y="196" width="194" height="68" rx="7" fill="#FFFFFF" stroke="#F59E0B" stroke-width="1.1"/>
+    <text x="46" y="214" class="sans sub-title">Stage A: GPU Replay</text>
+    <text x="46" y="231" class="sans body-sm">Metal Shader Validation</text>
+    <text x="46" y="246" class="sans body-sm">Render, raytrace &amp; chained I/O</text>
+
+    <!-- Stage B -->
+    <rect x="242" y="196" width="194" height="68" rx="7" fill="#FFFFFF" stroke="#F59E0B" stroke-width="1.1"/>
+    <text x="252" y="214" class="sans sub-title">Stage B: Sampling &amp; Hints</text>
+    <text x="252" y="231" class="sans body-sm">Affine Overlap Hints</text>
+    <text x="252" y="246" class="sans body-sm">Threadgroup sampling &amp; multi-fill</text>
+
+    <!-- Stage C -->
+    <rect x="36" y="274" width="194" height="68" rx="7" fill="#FFFFFF" stroke="#F59E0B" stroke-width="1.1"/>
+    <text x="46" y="292" class="sans sub-title">Stage C: Symbolic Search</text>
+    <text x="46" y="309" class="sans body-sm">All-thread candidate queries</text>
+    <text x="46" y="324" class="sans body-sm">CaDiCaL SAT + LRAT proof gen</text>
+
+    <!-- Stage D -->
+    <rect x="242" y="274" width="194" height="68" rx="7" fill="#FFFFFF" stroke="#F59E0B" stroke-width="1.1"/>
+    <text x="252" y="292" class="sans sub-title">Stage D: Diffexec</text>
+    <text x="252" y="309" class="sans body-sm">GPU-vs-AIR Diffexec</text>
+    <text x="252" y="324" class="sans body-sm">Budgeted &amp; full reference runs</text>
+
+    <!-- Inter-Dispatch Hazard Walk -->
+    <rect x="36" y="352" width="194" height="68" rx="7" fill="#FFFFFF" stroke="#F59E0B" stroke-width="1.1"/>
+    <text x="46" y="370" class="sans sub-title">Inter-Dispatch Hazard Walk</text>
+    <text x="46" y="387" class="sans body-sm">Ordering graph &amp; race candidates</text>
+    <text x="46" y="402" class="sans body-sm">Metal API &amp; GPU pair replays</text>
+
+    <!-- Isolated RefCapture -->
+    <rect x="242" y="352" width="194" height="68" rx="7" fill="#FFFFFF" stroke="#F59E0B" stroke-width="1.1"/>
+    <text x="252" y="370" class="sans sub-title">Isolated RefCapture</text>
+    <text x="252" y="387" class="mono mono-xs">SpecBuilder</text>
+    <text x="252" y="402" class="sans body-sm">Proposes kernel specs for prove</text>
+
+    <text x="236" y="436" text-anchor="middle" class="sans footer-note">Never decides strong tiers — unconfirmed findings stay SUSPECT</text>
+  </g>
+
+  <!-- TRUST BOUNDARY GUTTER (x = 448 .. 524) -->
+  <g id="trust-boundary">
+    <line x1="486" y1="152" x2="486" y2="444" stroke="#64748B" stroke-width="1.4" stroke-dasharray="4,4"/>
+
+    <!-- Crossing Arrow 1 -->
+    <line x1="448" y1="224" x2="520" y2="224" stroke="#D97706" stroke-width="1.7" marker-end="url(#arrow-amber)"/>
+    <rect x="454" y="206" width="64" height="14" rx="4" fill="#F8FAFC"/>
+    <text x="486" y="216" text-anchor="middle" class="mono" font-size="8.5" font-weight="700" fill="#92400E">JSON-RPC</text>
+
+    <!-- Crossing Arrow 2 -->
+    <line x1="448" y1="286" x2="520" y2="286" stroke="#D97706" stroke-width="1.7" marker-end="url(#arrow-amber)"/>
+    <rect x="452" y="268" width="68" height="14" rx="4" fill="#F8FAFC"/>
+    <text x="486" y="278" text-anchor="middle" class="mono" font-size="8.5" font-weight="700" fill="#92400E">LRAT/Specs</text>
+
+    <!-- Crossing Arrow 3 -->
+    <line x1="448" y1="348" x2="520" y2="348" stroke="#D97706" stroke-width="1.7" marker-end="url(#arrow-amber)"/>
+    <rect x="454" y="330" width="64" height="14" rx="4" fill="#F8FAFC"/>
+    <text x="486" y="340" text-anchor="middle" class="mono" font-size="8.5" font-weight="700" fill="#92400E">Proposals</text>
+
+    <!-- Trust Boundary Pill -->
+    <rect x="452" y="394" width="68" height="32" rx="6" fill="#F1F5F9" stroke="#94A3B8" stroke-width="1"/>
+    <text x="486" y="408" text-anchor="middle" class="sans" font-size="8.5" font-weight="700" fill="#334155">TRUST</text>
+    <text x="486" y="420" text-anchor="middle" class="sans" font-size="8.5" font-weight="700" fill="#334155">BOUNDARY</text>
+  </g>
+
+  <!-- RIGHT ZONE: Lean 4 Deciders (Verified TCB — Standard 3 Axioms, 0 sorry) -->
+  <g id="zone-lean">
+    <rect x="524" y="152" width="572" height="292" rx="10" fill="#ECFDF5" stroke="#059669" stroke-width="2"/>
+    <path d="M 524 162 Q 524 152 534 152 L 1086 152 Q 1096 152 1096 162 L 1096 186 L 524 186 Z" fill="#D1FAE5"/>
+    <line x1="524" y1="186" x2="1096" y2="186" stroke="#10B981" stroke-width="1"/>
+    <text x="538" y="173" class="sans zone-title-lean">LEAN 4 DECIDER ZONE (airlean-bin)</text>
+    <rect x="842" y="159" width="242" height="20" rx="10" fill="#A7F3D0" stroke="#059669" stroke-width="0.9"/>
+    <text x="963" y="172.5" text-anchor="middle" class="sans badge-text" fill="#065F46">Verified TCB — Standard 3 Axioms, 0 sorry</text>
+
+    <!-- Lean Card 1: leaneval + monitorcheck + airlean-check -->
+    <rect x="538" y="196" width="544" height="52" rx="7" fill="#FFFFFF" stroke="#10B981" stroke-width="1.2"/>
+    <text x="550" y="216" class="mono lean-cmd">leaneval + monitorcheck + airlean-check</text>
+    <rect x="960" y="203" width="112" height="17" rx="8.5" fill="#D1FAE5"/>
+    <text x="1016" y="214.5" text-anchor="middle" class="sans" font-size="9" font-weight="700" fill="#065F46">Witness Replay</text>
+    <text x="550" y="236" class="mono mono-sm">AIR Semantics · Witness Replay · SyncRace 64-bit Batch + checkCutB</text>
+
+    <!-- Lean Card 2: symbcheck & proveCheck -->
+    <rect x="538" y="256" width="544" height="52" rx="7" fill="#FFFFFF" stroke="#10B981" stroke-width="1.2"/>
+    <text x="550" y="276" class="mono lean-cmd">symbcheck &amp; proveCheck</text>
+    <rect x="880" y="263" width="192" height="17" rx="8.5" fill="#D1FAE5"/>
+    <text x="976" y="274.5" text-anchor="middle" class="sans" font-size="9" font-weight="700" fill="#065F46">CaDiCaL + Lean LRAT Checker</text>
+    <text x="550" y="296" class="mono mono-xs">KnownBits · FloatBV · PackedDecode · UnitLifting · SegmentCensus · TensorBridge</text>
+
+    <!-- Lean Card 3: hazardcheck + apicheck + fuzzcheck + overflowcheck -->
+    <rect x="538" y="316" width="544" height="52" rx="7" fill="#FFFFFF" stroke="#10B981" stroke-width="1.2"/>
+    <text x="550" y="336" class="mono lean-cmd">hazardcheck + apicheck + fuzzcheck + overflowcheck</text>
+    <rect x="974" y="323" width="98" height="17" rx="8.5" fill="#D1FAE5"/>
+    <text x="1023" y="334.5" text-anchor="middle" class="sans" font-size="9" font-weight="700" fill="#065F46">Dual-Topo DAG</text>
+    <text x="550" y="356" class="mono mono-sm">CmdOrderFast Dual-Topo · Metal API UAF/residency · Fuzz &amp; overflow rules</text>
+
+    <!-- Lean Card 4: verdictcheck -->
+    <rect x="538" y="376" width="544" height="52" rx="7" fill="#FFFFFF" stroke="#059669" stroke-width="1.5"/>
+    <text x="550" y="396" class="mono lean-cmd">verdictcheck</text>
+    <rect x="884" y="383" width="188" height="17" rx="8.5" fill="#A7F3D0"/>
+    <text x="978" y="394.5" text-anchor="middle" class="mono" font-size="8.8" font-weight="700" fill="#064E3B">Verdict Seals (AIRLEAN_SEAL_LOG)</text>
+    <text x="550" y="416" class="mono mono-sm">Guards · Seal · Trust · Assumptions · StopReasons · HwProfiles</text>
+
+    <text x="810" y="439" text-anchor="middle" class="sans footer-note">Audited by AxiomAudit.lean (propext, Classical.choice, Quot.sound only)</text>
+  </g>
+
+  <!-- Routing from Row 2 to Row 3 Outputs -->
+  <path d="M 156 444 L 156 470" fill="none" stroke="#D97706" stroke-width="1.4" stroke-dasharray="4,3" marker-end="url(#arrow-amber)"/>
+  <text x="166" y="461" class="sans arrow-lbl" fill="#B45309">SUSPECT / telemetry only</text>
+
+  <path d="M 810 444 L 810 458 L 376 458 L 376 470" fill="none" stroke="#059669" stroke-width="1.8" marker-end="url(#arrow-emerald)"/>
+  <rect x="546" y="449" width="214" height="16" rx="8" fill="#F8FAFC"/>
+  <text x="653" y="460.5" text-anchor="middle" class="sans arrow-lbl" fill="#065F46">Sealed CONFIRMED / DEFINITE verdicts</text>
+
+  <!-- ROW 3: Outputs & Verification Certificates -->
+  <g id="row-output">
+    <!-- Output Card A: Verdicts & Trust -->
+    <rect x="24" y="474" width="464" height="70" rx="8" fill="#FFFFFF" stroke="#6366F1" stroke-width="1.4"/>
+    <rect x="24" y="474" width="5" height="70" rx="2.5" fill="#4F46E5"/>
+    <text x="39" y="493" class="sans card-title">Sealed Findings, Trust &amp; Telemetry</text>
+
+    <!-- Tier Badges -->
+    <rect x="39" y="501" width="76" height="18" rx="9" fill="#DBEAFE" stroke="#3B82F6" stroke-width="0.9"/>
+    <text x="77" y="513.5" text-anchor="middle" class="mono" font-size="9.2" font-weight="700" fill="#1D4ED8">CONFIRMED</text>
+
+    <rect x="121" y="501" width="66" height="18" rx="9" fill="#FEE2E2" stroke="#EF4444" stroke-width="0.9"/>
+    <text x="154" y="513.5" text-anchor="middle" class="mono" font-size="9.2" font-weight="700" fill="#B91C1C">DEFINITE</text>
+
+    <rect x="193" y="501" width="62" height="18" rx="9" fill="#FEF3C7" stroke="#F59E0B" stroke-width="0.9"/>
+    <text x="224" y="513.5" text-anchor="middle" class="mono" font-size="9.2" font-weight="700" fill="#92400E">SUSPECT</text>
+
+    <text x="264" y="513.5" class="mono mono-sm">+ details.trust + telemetry</text>
+    <text x="39" y="535" class="sans body-sm">Zero false positives by design · Missing or stale Lean binary exits 4</text>
+
+    <!-- Arrow Output A -> Output B -->
+    <line x1="488" y1="509" x2="518" y2="509" stroke="#475569" stroke-width="1.6" marker-end="url(#arrow-slate)"/>
+    <text x="503" y="502" text-anchor="middle" class="sans arrow-lbl">emit</text>
+
+    <!-- Output Card B: Reports & Certificates -->
+    <rect x="520" y="474" width="576" height="70" rx="8" fill="#FFFFFF" stroke="#6366F1" stroke-width="1.4"/>
+    <rect x="520" y="474" width="5" height="70" rx="2.5" fill="#4F46E5"/>
+    <text x="535" y="493" class="sans card-title">Reports, Integrations &amp; Verification Certificates</text>
+    <text x="535" y="513" class="mono mono-sm">HTML · Markdown (fact-checked by lint_report) · SARIF · CLI · MCP</text>
+    <text x="535" y="533" class="mono mono-sm" fill="#065F46">airlean verify v2 Certificates (replayable witness &amp; Lean seal bundles)</text>
+  </g>
+</svg>
