@@ -71,7 +71,7 @@ bundled `airlean-bin` only when the executable, `libleanshared.dylib`, and bundl
 match their SHA-256 stamps (otherwise exit 4). Any other wheel (or a locally built sdist) has no
 Lean binaries: every analysis stops with exit 4. An installed wheel runs every user CLI command on
 its own and writes to `~/.cache/airlean`. `selftest` in a wheel runs `doctor --probes` and the
-bundled buggy/fixed example pairs; the full checkout regression suite (`tests/test_lean.py`,
+bundled buggy/fixed example pairs; the full checkout regression suite (`tests/test_airlean.py`,
 `lake exe airlean-test native-suite`) runs from a source checkout. In a wheel, `setup --lean` only
 checks the bundled Lean binary.
 
@@ -1844,7 +1844,7 @@ The names in this table are the public API; everything else is internal and may 
 release. The API is frozen: it changes only compatibly within a major version, and a name that
 is to go is deprecated first ([compat.md](compat.md#stability)). Pass arguments that have a
 default, and dataclass fields that have a default, by keyword. `tests/api-v1.json`
-holds the frozen signatures, which `tests/test_lean.py` checks.
+holds the frozen signatures, which `tests/test_airlean.py` checks.
 
 | Name | What |
 |---|---|

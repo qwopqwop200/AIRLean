@@ -82,7 +82,6 @@ def pytest_runtest_logreport(report: pytest.TestReport) -> None:
 
 
 def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
-    leanexe.stop_all()
     log_path = os.environ.get("AIRLEAN_SKIP_LOG")
     if log_path and not os.environ.get("PYTEST_XDIST_WORKER"):
         Path(log_path).write_text(json.dumps(_SKIPPED, indent=2, sort_keys=True) + "\n", encoding="utf-8")

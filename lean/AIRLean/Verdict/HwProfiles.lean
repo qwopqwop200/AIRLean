@@ -5,7 +5,7 @@ import AIRLean.Verdict.RuleIds
 
 Do not hand-edit this file: add or update a JSON profile under `airlean/profiles/`
 and run `scripts/sync_hw_profiles.py`.
-`tests/test_lean.py` fails if this file drifts from `airlean/profiles/*.json`.
+`tests/test_airlean.py` fails if this file drifts from `airlean/profiles/*.json`.
 -/
 
 namespace AIRLean.Verdict

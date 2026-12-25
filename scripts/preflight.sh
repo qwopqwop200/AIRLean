@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Pre-flight: the checks a change must pass before it merges, locally and in CI.
-#   - ruff, scripts/lean_forbidden.py, lean/AxiomAudit.lean,
-#     lean/StatementsAudit.lean, scripts/audit.py, and scripts/sync_hw_profiles.py --check;
+#   - ruff, scripts/audit.py (prepublish + arch lint + Lean forbidden constructs),
+#     lean/AxiomAudit.lean, lean/StatementsAudit.lean, and scripts/sync_hw_profiles.py --check;
 #   - the fast suite (not gpu, not corpus, not slow) on Python 3.11 and 3.13, each in its own
 #     venv under out/preflight/ (test installs stay under out/preflight/;
 #     `uv run --no-project --with ruff` is used for ruff). It fails when the Metal
@@ -94,12 +94,11 @@ if want checks; then
   }
 
   start_check ruff "ruff" uv run --no-project --with ruff ruff check
-  start_check lean-forbidden "lean forbidden constructs" python3 scripts/lean_forbidden.py lean
   if [ "${AIRLEAN_SKIP_AXIOM_AUDIT:-0}" != "1" ]; then
     start_check axiom-audit "Lean AxiomAudit" bash -c 'cd lean && lake env lean AxiomAudit.lean'
     start_check statements-audit "Lean StatementsAudit" bash -c 'cd lean && lake env lean StatementsAudit.lean'
   fi
-  start_check audit "audit & arch lint" python3 scripts/audit.py
+  start_check audit "audit, arch lint & forbidden" python3 scripts/audit.py
   start_check hw-profiles "hw profiles sync" python3 scripts/sync_hw_profiles.py --check
 
   for i in "${!check_pids[@]}"; do

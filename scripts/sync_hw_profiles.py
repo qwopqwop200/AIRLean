@@ -191,7 +191,7 @@ def render_lean(profiles: tuple[HardwareProfile, ...]) -> str:
         "\n"
         "Do not hand-edit this file: add or update a JSON profile under `airlean/profiles/`\n"
         "and run `scripts/sync_hw_profiles.py`.\n"
-        "`tests/test_lean.py` fails if this file drifts from `airlean/profiles/*.json`.\n"
+        "`tests/test_airlean.py` fails if this file drifts from `airlean/profiles/*.json`.\n"
         "-/\n"
         "\n"
         "namespace AIRLean.Verdict\n"

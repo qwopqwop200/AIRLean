@@ -7,7 +7,7 @@ name: Retry macOS Queue Timeout
 # without checking out or executing any untrusted PR code.
 on:
   workflow_run:
-    workflows: ["CI"]
+    workflows: ["CI", "Release"]
     types: [completed]
 
 permissions:

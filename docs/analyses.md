@@ -1091,7 +1091,7 @@ That covers single findings a Lean checker did not confirm (for example a stage 
 `airlean-check` could not replay, a stage C finding without `symbcheck`, or a DEFINITE from an
 observation-only producer such as stage A, stage D or live validation). Tier-guard invariants are
 tested in `lean/CmdTest/NativeSuite*.lean` (`lake exe airlean-test native-suite`, invoked by
-`tests/test_lean.py`).
+`tests/test_airlean.py`).
 
 On the known bugs, the full Lean re-check confirmed 68 of the 70 CONFIRMED or DEFINITE
 findings again, refuted none, and left the controls clean; the other two are SUSPECT by design
@@ -1195,7 +1195,7 @@ a library suite under `--preview`):
 
 Each rule comes from a real case and is enforced in Lean (`lean/AIRLean/`) with regression tests
 in `lean/CmdTest/NativeSuite*.lean` (`lake exe airlean-test native-suite`, invoked by
-`tests/test_lean.py`) and `tests/test_lean.py`.
+`tests/test_airlean.py`) and `tests/test_airlean.py`.
 When you find a new false-positive pattern, fix the evaluator or the tiering rule (never filter
 by kernel name), and add it to this table, to [bugs.md](bugs.md) section C, and to the
 tests. Throughout the tables below, hardware measurements labelled "M4 Pro" originate from the
@@ -1681,7 +1681,7 @@ the reporter's script:
 2. **Fix the cause** in the evaluator or the tiering rules, never by filtering one kernel name.
 3. **Keep it fixed:** a row in [bugs.md](bugs.md) section C (and an entry under
    [Rules that prevent false positives](#rules-that-prevent-false-positives) when adding a general
-   rule) plus a regression test in `tests/test_lean.py` and/or
+   rule) plus a regression test in `tests/test_airlean.py` and/or
    `lean/CmdTest/NativeSuite*.lean` (`lake exe airlean-test native-suite`). A demoted kind leaves
    the preview table again by the rule of the [Preview gate](#preview-gate).
 
@@ -1707,4 +1707,4 @@ attaching. A report that cannot be reproduced gets the `needs-repro` label.
    source and write down the root cause.
 6. Once the bug is public upstream (`.github/CONTRIBUTING.md`, "Publishing a bug"; until then keep it in
    `AIRLEAN_PRIVATE_BUGS`), add it to [bugs.md](bugs.md); if a sanitizer stage found it, add a
-   fixture to `tests/test_lean.py` and/or `lean/CmdTest/NativeSuite*.lean`.
+   fixture to `tests/test_airlean.py` and/or `lean/CmdTest/NativeSuite*.lean`.

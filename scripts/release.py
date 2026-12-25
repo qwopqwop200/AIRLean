@@ -426,29 +426,15 @@ def _resolve_readme_ref(repo: Path, ver: str, explicit_ref: str | None = None) -
 
 
 def main_wheel(argv: list) -> int:
-    verify = False
-    allow_dirty = False
-    readme_ref: str | None = None
-    pos: list[str] = []
-    i = 0
-    while i < len(argv):
-        a = argv[i]
-        if a == "--verify-reproducible":
-            verify = True
-        elif a == "--allow-dirty":
-            allow_dirty = True
-        elif a == "--readme-ref":
-            if i + 1 >= len(argv):
-                print("build_wheel: --readme-ref requires a value", file=sys.stderr)
-                return 2
-            readme_ref = argv[i + 1]
-            i += 1
-        elif a.startswith("--readme-ref="):
-            readme_ref = a.split("=", 1)[1]
-        else:
-            pos.append(a)
-        i += 1
-    out = Path(pos[0] if pos else REPO / "dist").resolve()
+    ap = argparse.ArgumentParser(prog="release.py wheel")
+    ap.add_argument("out", nargs="?", type=Path, default=None)
+    ap.add_argument("--verify-reproducible", action="store_true")
+    ap.add_argument("--allow-dirty", action="store_true")
+    ap.add_argument("--readme-ref", default=None)
+    ns = ap.parse_args(argv)
+    verify, allow_dirty, readme_ref = ns.verify_reproducible, ns.allow_dirty, ns.readme_ref
+    pos = [str(ns.out)] if ns.out is not None else []
+    out = (ns.out or (REPO / "dist")).resolve()
     if (sys.platform, platform.machine()) != ("darwin", "arm64"):
         print("build_wheel: the Lean executables are built for macOS arm64 only", file=sys.stderr)
         return 1
@@ -538,125 +524,31 @@ def main_wheel(argv: list) -> int:
 
 # --- CycloneDX 1.5 SBOM & SHA-256 checksums (formerly scripts/generate_sbom.py) ---
 
-def _sha256(path: Path) -> str:
-    h = hashlib.sha256()
-    with path.open("rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            h.update(chunk)
-    return h.hexdigest()
-
-
-def _extract_hashes(pkg: dict) -> list[dict]:
-    """Return sorted unique SHA-256 digests recorded for a uv.lock package entry."""
-    digests: set[str] = set()
-    sdist = pkg.get("sdist")
-    if isinstance(sdist, dict) and isinstance(sdist.get("hash"), str):
-        h = sdist["hash"]
-        if h.startswith("sha256:"):
-            digests.add(h.split(":", 1)[1])
-    for wheel in pkg.get("wheels", ()) or ():
-        if isinstance(wheel, dict) and isinstance(wheel.get("hash"), str):
-            h = wheel["hash"]
-            if h.startswith("sha256:"):
-                digests.add(h.split(":", 1)[1])
-    return [{"alg": "SHA-256", "content": d} for d in sorted(digests)]
-
-
 def build_sbom(repo: Path = REPO, artifacts: Iterable[Path] = ()) -> dict:
-    """Build a deterministic CycloneDX 1.5 JSON document for the repository."""
-    pyproject = tomllib.loads((repo / "pyproject.toml").read_text(encoding="utf-8"))
-    project = pyproject["project"]
-    name = project["name"]
-    version = project["version"]
-    license_id = project.get("license")
-
-    lock_path = repo / "uv.lock"
-    lock = tomllib.loads(lock_path.read_text(encoding="utf-8")) if lock_path.is_file() else {}
-    packages = lock.get("package", [])
-
-    # Walk transitive runtime dependencies from uv.lock so any transitive runtime packages
-    # (currently none; core pyproject.toml has zero third-party runtime deps) get scope="required".
-    pkg_by_name: dict[str, list[dict]] = {}
-    for pkg in packages:
-        pname = str(pkg.get("name", ""))
-        if pname:
-            pkg_by_name.setdefault(pname, []).append(pkg)
-    root_pkg = next((p for p in packages if p.get("name") == name), {})
-    runtime_required: set[str] = set()
-    queue = [d["name"] for d in root_pkg.get("dependencies", []) if isinstance(d, dict) and d.get("name")]
-    while queue:
-        cur = queue.pop()
-        if cur in runtime_required or cur == name:
-            continue
-        runtime_required.add(cur)
-        for p in pkg_by_name.get(cur, ()):
-            for dep in p.get("dependencies", ()) or ():
-                if isinstance(dep, dict) and dep.get("name") and dep["name"] not in runtime_required:
-                    queue.append(dep["name"])
-
+    """Build a deterministic CycloneDX 1.5 JSON document for AIRLean (zero third-party runtime deps)."""
+    project = tomllib.loads((repo / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    name, version, license_id = project["name"], project["version"], project.get("license")
+    lean_licenses = [{"license": {"id": x}} for x in ("Apache-2.0", "LGPL-3.0-or-later", "MIT")]
     components: list[dict] = []
-    bom_ref_by_name: dict[str, list[str]] = {}
-    seen: set[tuple[str, str]] = set()
-    for pkg in sorted(packages, key=lambda p: (str(p.get("name", "")), str(p.get("version", "")))):
-        pname = str(pkg.get("name", ""))
-        pver = str(pkg.get("version", ""))
-        if not pname or pname == name:
-            continue
-        key = (pname, pver)
-        if key in seen:
-            continue
-        seen.add(key)
-        bref = f"pkg:pypi/{pname}@{pver}"
-        bom_ref_by_name.setdefault(pname, []).append(bref)
-        comp: dict = {
-            "type": "library",
-            "bom-ref": bref,
-            "name": pname,
-            "version": pver,
-            "purl": bref,
-            "scope": "required" if pname in runtime_required else "optional",
-        }
-        hashes = _extract_hashes(pkg)
-        if hashes:
-            comp["hashes"] = hashes
-        components.append(comp)
-
-    toolchain_path = repo / "lean" / "lean-toolchain"
     lean_ver = version
-    if toolchain_path.is_file():
+
+    if (toolchain_path := repo / "lean" / "lean-toolchain").is_file():
         tc = toolchain_path.read_text(encoding="utf-8").strip()
         lean_ver = tc.rsplit(":", 1)[-1].lstrip("v") or tc
         components.append({
-            "type": "application",
-            "bom-ref": f"lean-toolchain:{tc}",
-            "name": "lean4",
-            "version": tc,
-            "scope": "required",
-            "licenses": [
-                {"license": {"id": "Apache-2.0"}},
-                {"license": {"id": "LGPL-3.0-or-later"}},
-                {"license": {"id": "MIT"}},
-            ],
+            "type": "application", "bom-ref": f"lean-toolchain:{tc}", "name": "lean4", "version": tc,
+            "scope": "required", "licenses": lean_licenses,
             "description": "Lean 4 toolchain used to build bundled verdict and evaluator executables",
         })
 
-    recorder_src = repo / "airlean" / "interpose.m"
-    recorder_build = repo / "airlean" / "recorder.py"
-    if recorder_src.is_file():
-        h = hashlib.sha256()
-        h.update(recorder_src.read_bytes())
-        if recorder_build.is_file():
+    if (recorder_src := repo / "airlean" / "interpose.m").is_file():
+        h = hashlib.sha256(recorder_src.read_bytes())
+        if (recorder_build := repo / "airlean" / "recorder.py").is_file():
             h.update(recorder_build.read_bytes())
         components.append({
-            "type": "library",
-            "bom-ref": "native:libmtlrec.dylib",
-            "name": "libmtlrec.dylib",
-            "version": version,
+            "type": "library", "bom-ref": "native:libmtlrec.dylib", "name": "libmtlrec.dylib", "version": version,
             "scope": "required",
-            "description": (
-                "AIRLean Metal compute recorder interposer "
-                "(source-built on first use from airlean/interpose.m)"
-            ),
+            "description": "AIRLean Metal compute recorder interposer (source-built on first use from airlean/interpose.m)",
             "hashes": [{"alg": "SHA-256", "content": h.hexdigest()}],
         })
 
@@ -664,142 +556,60 @@ def build_sbom(repo: Path = REPO, artifacts: Iterable[Path] = ()) -> dict:
     multi_wheel = sum(1 for a in art_list if a.suffix == ".whl" and zipfile.is_zipfile(a)) > 1
     for art in art_list:
         components.append({
-            "type": "file",
-            "bom-ref": f"artifact:{art.name}",
-            "name": art.name,
-            "version": version,
-            "hashes": [{"alg": "SHA-256", "content": _sha256(art)}],
+            "type": "file", "bom-ref": f"artifact:{art.name}", "name": art.name, "version": version,
+            "hashes": [{"alg": "SHA-256", "content": leanexe.file_sha256(art)}],
         })
-        if art.suffix == ".whl" and zipfile.is_zipfile(art):
-            with zipfile.ZipFile(art, "r") as zf:
-                for info in sorted(zf.infolist(), key=lambda i: i.filename):
-                    if info.is_dir():
-                        continue
-                    member = info.filename
-                    if member.startswith("airlean/_lean/bin/") and not member.endswith(".airlean"):
-                        bname = Path(member).name
-                        raw_member = zf.read(member)
-                        digest = hashlib.sha256(raw_member).hexdigest()
-                        is_shim = raw_member.startswith(b"#!/bin/sh\n")
-                        if bname == "cadical":
-                            desc = (
-                                "Bundled CaDiCaL SAT solver from Lean toolchain "
-                                "(proofs verified by Lean LRAT checker)"
-                            )
-                        elif is_shim:
-                            desc = f"POSIX wrapper shim invoking bundled Lean 4 multicall binary ({bname})"
-                        else:
-                            desc = f"Bundled Lean 4 multicall executable ({bname})"
-                        entry: dict = {
-                            "type": "application",
-                            "bom-ref": f"bundled-bin:{art.name}:{bname}" if multi_wheel else f"bundled-bin:{bname}",
-                            "name": bname,
-                            "version": f"lean-{lean_ver}" if bname == "cadical" else version,
-                            "scope": "required",
-                            "description": desc,
-                            "hashes": [{"alg": "SHA-256", "content": digest}],
-                        }
-                        if bname == "cadical":
-                            entry["licenses"] = [{"license": {"id": "MIT"}}]
-                        components.append(entry)
-                    elif member == "airlean/_lean/lib/libleanshared.dylib":
-                        digest = hashlib.sha256(zf.read(member)).hexdigest()
-                        components.append({
-                            "type": "library",
-                            "bom-ref": (
-                                f"bundled-lib:{art.name}:libleanshared.dylib"
-                                if multi_wheel
-                                else "bundled-lib:libleanshared.dylib"
-                            ),
-                            "name": "libleanshared.dylib",
-                            "version": lean_ver,
-                            "scope": "required",
-                            "licenses": [
-                                {"license": {"id": "Apache-2.0"}},
-                                {"license": {"id": "LGPL-3.0-or-later"}},
-                                {"license": {"id": "MIT"}},
-                            ],
-                            "description": (
-                                "Bundled Lean 4 shared runtime library "
-                                "(Lean Apache-2.0, GMP LGPL-3.0-or-later, libuv MIT)"
-                            ),
-                            "hashes": [{"alg": "SHA-256", "content": digest}],
-                        })
+        if art.suffix != ".whl" or not zipfile.is_zipfile(art):
+            continue
+        with zipfile.ZipFile(art, "r") as zf:
+            for info in sorted(zf.infolist(), key=lambda i: i.filename):
+                if info.is_dir():
+                    continue
+                member = info.filename
+                if member.startswith("airlean/_lean/bin/") and not member.endswith(".airlean"):
+                    bname, raw_member = Path(member).name, zf.read(member)
+                    desc = (
+                        "Bundled CaDiCaL SAT solver from Lean toolchain (proofs verified by Lean LRAT checker)"
+                        if bname == "cadical" else (
+                            f"POSIX wrapper shim invoking bundled Lean 4 multicall binary ({bname})"
+                            if raw_member.startswith(b"#!/bin/sh\n") else f"Bundled Lean 4 multicall executable ({bname})"
+                        )
+                    )
+                    entry: dict = {
+                        "type": "application",
+                        "bom-ref": f"bundled-bin:{art.name}:{bname}" if multi_wheel else f"bundled-bin:{bname}",
+                        "name": bname, "version": f"lean-{lean_ver}" if bname == "cadical" else version,
+                        "scope": "required", "description": desc,
+                        "hashes": [{"alg": "SHA-256", "content": hashlib.sha256(raw_member).hexdigest()}],
+                    }
+                    if bname == "cadical":
+                        entry["licenses"] = [{"license": {"id": "MIT"}}]
+                    components.append(entry)
+                elif member == "airlean/_lean/lib/libleanshared.dylib":
+                    components.append({
+                        "type": "library",
+                        "bom-ref": f"bundled-lib:{art.name}:libleanshared.dylib" if multi_wheel else "bundled-lib:libleanshared.dylib",
+                        "name": "libleanshared.dylib", "version": lean_ver, "scope": "required", "licenses": lean_licenses,
+                        "description": "Bundled Lean 4 shared runtime library (Lean Apache-2.0, GMP LGPL-3.0-or-later, libuv MIT)",
+                        "hashes": [{"alg": "SHA-256", "content": hashlib.sha256(zf.read(member)).hexdigest()}],
+                    })
 
     main_ref = f"pkg:pypi/{name}@{version}"
-    main_component: dict = {
-        "type": "application",
-        "bom-ref": main_ref,
-        "name": name,
-        "version": version,
-        "purl": main_ref,
-    }
+    main_component: dict = {"type": "application", "bom-ref": main_ref, "name": name, "version": version, "purl": main_ref}
     if isinstance(license_id, str):
         main_component["licenses"] = [{"license": {"id": license_id}}]
 
-    dep_graph: list[dict] = []
-    root_deps = sorted({
-        ref
-        for d in root_pkg.get("dependencies", ()) or ()
-        if isinstance(d, dict) and d.get("name")
-        for ref in bom_ref_by_name.get(str(d["name"]), ())
-    })
-    dep_graph.append({"ref": main_ref, "dependsOn": root_deps})
-    seen_dep_refs: set[str] = {main_ref}
-    for pkg in sorted(packages, key=lambda p: (str(p.get("name", "")), str(p.get("version", "")))):
-        pname = str(pkg.get("name", ""))
-        pver = str(pkg.get("version", ""))
-        if not pname or pname == name:
-            continue
-        pref = f"pkg:pypi/{pname}@{pver}"
-        if pref in seen_dep_refs:
-            continue
-        seen_dep_refs.add(pref)
-        child_refs = sorted({
-            ref
-            for d in pkg.get("dependencies", ()) or ()
-            if isinstance(d, dict) and d.get("name")
-            for ref in bom_ref_by_name.get(str(d["name"]), ())
-        })
-        dep_graph.append({"ref": pref, "dependsOn": child_refs})
-
-    body: dict = {
-        "bomFormat": "CycloneDX",
-        "specVersion": "1.5",
-        "version": 1,
-        "metadata": {
-            "component": main_component,
-            "tools": {
-                "components": [
-                    {"type": "application", "name": "scripts/release.py", "version": version},
-                ]
-            },
-        },
-        "components": components,
-        "dependencies": dep_graph,
+    body = {
+        "bomFormat": "CycloneDX", "specVersion": "1.5", "version": 1,
+        "metadata": {"component": main_component, "tools": {"components": [{"type": "application", "name": "scripts/release.py", "version": version}]}},
+        "components": components, "dependencies": [{"ref": main_ref, "dependsOn": []}],
     }
-    digest_str = hashlib.sha256(
-        json.dumps(body, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    ).hexdigest()
-    serial_number = f"urn:uuid:{uuid.uuid5(uuid.NAMESPACE_URL, digest_str)}"
-
-    return {
-        "bomFormat": body["bomFormat"],
-        "specVersion": body["specVersion"],
-        "serialNumber": serial_number,
-        "version": body["version"],
-        "metadata": body["metadata"],
-        "components": body["components"],
-        "dependencies": body["dependencies"],
-    }
+    digest = hashlib.sha256(json.dumps(body, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+    return {"bomFormat": body["bomFormat"], "specVersion": body["specVersion"], "serialNumber": f"urn:uuid:{uuid.uuid5(uuid.NAMESPACE_URL, digest)}", **{k: body[k] for k in ("version", "metadata", "components", "dependencies")}}
 
 
 def write_checksums(files: Iterable[Path], out: Path) -> str:
-    """Write GNU/BSD-compatible SHA256SUMS (`<hex>  <basename>`) sorted by filename."""
-    rows = []
-    for p in sorted((Path(f) for f in files), key=lambda x: x.name):
-        if p.is_file():
-            rows.append(f"{_sha256(p)}  {p.name}")
+    rows = [f"{leanexe.file_sha256(p)}  {p.name}" for p in sorted((Path(f) for f in files), key=lambda x: x.name) if p.is_file()]
     text = ("\n".join(rows) + "\n") if rows else ""
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(text, encoding="utf-8")

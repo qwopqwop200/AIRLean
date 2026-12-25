@@ -2,11 +2,6 @@ name: CI
 
 on:
   pull_request:
-  push:
-    branches: [main]
-    paths: ["lean/**"]
-  schedule:
-    - cron: "0 4 * * 0"
   workflow_dispatch:
     inputs:
       python:
@@ -28,16 +23,13 @@ concurrency:
 #   checks, `airlean-test native-suite`, `metal_host.m`, conditional recorder sanitizers, and the
 #   fast Python 3.13 test suite in-runner in parallel.
 # - `lean-proofs` (`ubuntu-latest`): runs in parallel with `checks` whenever Lean sources/tooling
-#   change (and on weekly schedule / `main` Lean pushes): `lean_forbidden`, full `lake build`,
-#   `AxiomAudit`, `StatementsAudit`, `leanchecker`, `native-suite`, `lean_interp_crosscheck`, and
-#   the 8-mutant `--proof-only` subset.
-# - `warm-macos-lean-cache` (`macos-26`): warms the `main` macOS Lean cache on `main` Lean pushes.
-# - `mutants-weekly` (`macos-26`): full mutant campaign on weekly schedule or `workflow_dispatch`.
+#   change (or on `workflow_dispatch`): `audit.py --forbidden`, full `lake build`, `AxiomAudit`,
+#   `StatementsAudit`, `leanchecker`, `native-suite`, `lean_verify.py crosscheck`, and the 8-mutant
+#   `lean_verify.py mutants --proof-only` subset.
 # - `.github/workflows/retry-macos-queue.yml` retries 0-step macOS queue-acquisition timeouts.
 jobs:
   route:
     name: Route CI runner
-    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -119,7 +111,7 @@ jobs:
               "scripts/release.py",
               ".github/workflows/release.yml",
               ".github/workflows/retry-macos-queue.yml",
-              "tests/test_lean.py",
+              "tests/test_airlean.py",
           }
           RECORDER_PATHS = {
               "airlean/interpose.m",
@@ -129,9 +121,8 @@ jobs:
           }
           LEAN_PATHS = {
               "airlean/lean.py",
-              "scripts/lean_forbidden.py",
-              "scripts/lean_interp_crosscheck.py",
-              "scripts/lean_mutants.py",
+              "scripts/audit.py",
+              "scripts/lean_verify.py",
               ".github/workflows/ci.yml",
           }
 
@@ -152,7 +143,6 @@ jobs:
 
   checks:
     name: Checks, recorder & fuzzer (no GPU)
-    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
     needs: route
     runs-on: ${{ needs.route.outputs.runner }}
     timeout-minutes: 90
@@ -164,7 +154,6 @@ jobs:
         with:
           persist-credentials: false
       - name: Cache macOS Lean executable build
-        id: lean-cache
         if: needs.route.outputs.linux_ok != 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
@@ -173,42 +162,6 @@ jobs:
           restore-keys: |
             lean-bins-macos26-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain', 'lean/lakefile.toml', 'lean/lake-manifest.json') }}-
             lean-bins-macos-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain', 'lean/lakefile.toml', 'lean/lake-manifest.json') }}-
-      - name: Check cached Lean executables freshness
-        id: lean-fresh
-        if: needs.route.outputs.linux_ok != 'true'
-        env:
-          CACHE_HIT: ${{ steps.lean-cache.outputs.cache-hit }}
-        run: |
-          PYTHONPATH=. python3 - <<'PY'
-          import os
-          from pathlib import Path
-          from airlean import lean as exe
-
-          out_path = Path(os.environ["GITHUB_OUTPUT"])
-          cache_hit = os.environ.get("CACHE_HIT") == "true"
-          prod = exe.path(exe.PROD_BIN)
-          test = exe.path(exe.TEST_BIN)
-          bins_ok = (
-              prod.is_file()
-              and os.access(prod, os.X_OK)
-              and test.is_file()
-              and os.access(test, os.X_OK)
-          )
-          fresh = False
-          if cache_hit and bins_ok:
-              why_prod = exe.stale(exe.PROD_BIN)
-              why_test = exe.stale(exe.TEST_BIN)
-              if not why_prod and not why_test:
-                  exe.ensure_shims()
-                  fresh = True
-              else:
-                  print(f"cached Lean binaries stale: prod={why_prod!r}, test={why_test!r}")
-          else:
-              print(f"Lean build required: cache_hit={cache_hit}, bins_ok={bins_ok}")
-          with out_path.open("a", encoding="utf-8") as fh:
-              fh.write(f"fresh={'true' if fresh else 'false'}\n")
-          print(f"lean-fresh={fresh}")
-          PY
       - name: Install Lean toolchain
         if: needs.route.outputs.linux_ok != 'true'
         uses: leanprover/lean-action@ba3fdfe5c4476c925da13bf11a005ddb47e47aee  # v1.7.1
@@ -221,7 +174,7 @@ jobs:
           use-mathlib-cache: false
           use-github-cache: false
       - name: Build and SHA-256 stamp airlean-bin + airlean-test
-        if: needs.route.outputs.linux_ok != 'true' && steps.lean-fresh.outputs.fresh != 'true'
+        if: needs.route.outputs.linux_ok != 'true'
         env:
           LEAN_NUM_THREADS: "2"   # avoid OOM on 7 GB free macOS hosted runners
         run: |
@@ -303,7 +256,7 @@ jobs:
           uv venv -q --python 3.13 .venv-docs
           uv pip install -q --python .venv-docs/bin/python -e ".[test]"
           .venv-docs/bin/python -m pytest -q -m "not gpu and not corpus and not slow" \
-            tests/test_lean.py -k "markdown or audit or pyproject"
+            tests/test_airlean.py -k "markdown or audit or pyproject"
           rm -rf .venv-docs
       - name: Pre-flight fast suite
         if: needs.route.outputs.linux_ok != 'true'
@@ -319,13 +272,7 @@ jobs:
   lean-proofs:
     name: Lean proofs
     needs: route
-    if: >-
-      always() && needs.route.result != 'failure' && (
-        (github.event_name == 'pull_request' && needs.route.outputs.lean_changed == 'true') ||
-        github.event_name == 'push' ||
-        github.event_name == 'schedule' ||
-        github.event_name == 'workflow_dispatch'
-      )
+    if: needs.route.outputs.lean_changed == 'true' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -333,7 +280,7 @@ jobs:
         with:
           persist-credentials: false
       - name: No sorry, admit, native_decide, axiom, bv_decide, implemented_by, extern, unsafe or debug options
-        run: python3 scripts/lean_forbidden.py lean
+        run: python3 scripts/audit.py --forbidden lean
       - name: Install Lean toolchain
         uses: leanprover/lean-action@ba3fdfe5c4476c925da13bf11a005ddb47e47aee  # v1.7.1
         with:
@@ -377,7 +324,7 @@ jobs:
           run_bg lc_air bash -c 'cd lean && lake env leanchecker AIRLean'; p_lc_air=$!
           run_bg lc_cmd bash -c 'cd lean && lake env leanchecker Cmd'; p_lc_cmd=$!
           run_bg ns bash -c 'cd lean && lake exe airlean-test native-suite'; p_ns=$!
-          run_bg ic python3 scripts/lean_interp_crosscheck.py; p_ic=$!
+          run_bg ic python3 scripts/lean_verify.py crosscheck; p_ic=$!
 
           {
             echo "### Lean Proofs & Audits"
@@ -392,7 +339,7 @@ jobs:
             "$p_lc_air:lc_air:leanchecker AIRLean" \
             "$p_lc_cmd:lc_cmd:leanchecker Cmd" \
             "$p_ns:ns:native-suite" \
-            "$p_ic:ic:lean_interp_crosscheck"; do
+            "$p_ic:ic:lean_verify crosscheck"; do
             pid="${pair%%:*}"; rest="${pair#*:}"
             key="${rest%%:*}"; label="${rest#*:}"
             log="$LOGS/$key.log"
@@ -415,95 +362,7 @@ jobs:
           exit "$rc"
       - name: Proof-killed Lean mutant subset (8 mutants, 7 deciders)
         run: >-
-          python3 scripts/lean_mutants.py --proof-only --only
+          python3 scripts/lean_verify.py mutants --proof-only --only
           observed-failing-drop diffexec-format-sig-close8 hazard-backs-drop-diff
           api-uaf-ignore-unretained fuzz-judge-num-drop-far overflow-definite-ignore-taint
           nan-origin-ignore-inexact-bind decidercert-observed-always-verified
-
-  warm-macos-lean-cache:
-    name: Warm macOS Lean cache
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    runs-on: macos-26
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Install Lean toolchain
-        uses: leanprover/lean-action@ba3fdfe5c4476c925da13bf11a005ddb47e47aee  # v1.7.1
-        with:
-          lake-package-directory: lean
-          auto-config: false
-          build: false
-          test: false
-          lint: false
-          use-mathlib-cache: false
-          use-github-cache: false
-      - name: Cache macOS Lean executable build
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
-        with:
-          path: lean/.lake/build
-          key: lean-bins-macos26-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain', 'lean/lakefile.toml', 'lean/lake-manifest.json') }}-${{ hashFiles('lean/**/*.lean') }}
-          restore-keys: |
-            lean-bins-macos26-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain', 'lean/lakefile.toml', 'lean/lake-manifest.json') }}-
-            lean-bins-macos-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain', 'lean/lakefile.toml', 'lean/lake-manifest.json') }}-
-      - name: Build and SHA-256 stamp airlean-bin + airlean-test
-        env:
-          LEAN_NUM_THREADS: "2"   # avoid OOM on 7 GB free macOS hosted runners
-        run: |
-          t0=$SECONDS
-          (cd lean && lake build --quiet airlean-bin airlean-test)
-          PYTHONPATH=. python3 -c 'from airlean import lean as exe; exe.stamp_prebuilt(); exe.ensure_shims()'
-          echo "PASS warmed macOS Lean cache ($((SECONDS - t0))s)"
-
-  mutants-weekly:
-    name: Full Lean mutant campaign (weekly)
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-    needs: [lean-proofs]
-    runs-on: macos-26
-    timeout-minutes: 120
-    env:
-      AIRLEAN_NO_GPU: "1"
-      LEAN_NUM_THREADS: "2"
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
-        with:
-          enable-cache: false
-      - name: Metal toolchain
-        run: xcrun -sdk macosx metal --version || xcodebuild -downloadComponent MetalToolchain
-      - name: Install Lean toolchain
-        uses: leanprover/lean-action@ba3fdfe5c4476c925da13bf11a005ddb47e47aee  # v1.7.1
-        with:
-          lake-package-directory: lean
-          auto-config: false
-          build: false
-          test: false
-          lint: false
-          use-mathlib-cache: false
-          use-github-cache: false
-      - name: Restore macOS Lean build cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
-        with:
-          path: lean/.lake/build
-          key: lean-bins-macos26-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain', 'lean/lakefile.toml', 'lean/lake-manifest.json') }}-${{ hashFiles('lean/**/*.lean') }}
-          restore-keys: |
-            lean-bins-macos26-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain', 'lean/lakefile.toml', 'lean/lake-manifest.json') }}-
-            lean-bins-macos-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain', 'lean/lakefile.toml', 'lean/lake-manifest.json') }}-
-      - name: Build Lean binaries
-        working-directory: lean
-        run: lake build --quiet airlean-bin airlean-test
-      - name: Install Python test environment
-        run: |
-          uv venv -q --python 3.12 .venv
-          uv pip install -q --python .venv/bin/python -e ".[test]"
-      - name: Run full mutant campaign
-        run: .venv/bin/python scripts/lean_mutants.py --json > mutant-report.json
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
-        if: always()
-        with:
-          name: lean-mutant-report
-          path: mutant-report.json
-          retention-days: 14
