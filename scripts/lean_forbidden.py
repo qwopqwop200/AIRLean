@@ -13,6 +13,7 @@ Exit 0 when clean, 1 with one line per use otherwise.
 
 from __future__ import annotations
 
+import os
 import re
 import sys
 from pathlib import Path
@@ -72,7 +73,9 @@ _FORBIDDEN_WORD_RE = re.compile(
     + "|".join(sorted((re.escape(k) for k in FORBIDDEN), key=len, reverse=True))
     + r"|ofReduce[A-Za-z0-9_'!?]*)(?![A-Za-z0-9_'!?])"
 )
-_FAST_NEEDLE_RE = _FORBIDDEN_WORD_RE
+# Fast literal pre-filter: `strip()` only blanks comments/strings with spaces/newlines, so any
+# match of `_FORBIDDEN_WORD_RE` in stripped code must contain one of these exact substrings.
+_FAST_NEEDLES = tuple(sorted((*FORBIDDEN.keys(), "ofReduce"), key=len, reverse=True))
 _CODE_JUMP = re.compile(r'/-|--|«|"|\'')
 _CODE_JUMP_BRACE = re.compile(r'/-|--|«|"|\'|\{|\}')
 _COMMENT_JUMP = re.compile(r'/-|-/')
@@ -322,6 +325,8 @@ def strip(text: str) -> str:
 
 
 def _scan_text(text: str, rel: Path, lineno: int | None = None) -> list[str]:
+    if not any(tok in text for tok in _FAST_NEEDLES):
+        return []
     bad: list[str] = []
     for m in _FORBIDDEN_WORD_RE.finditer(text):
         w = m.group(1)
@@ -456,15 +461,24 @@ def _find_toml_lineno(raw_toml: str, value: str, hint: str = "") -> int:
     return 1
 
 
+def _iter_lean_files(root: Path) -> list[Path]:
+    """Return sorted `.lean` files under `root`, pruning `.lake` build trees before descending."""
+    out: list[Path] = []
+    for dirpath, dirs, names in os.walk(root):
+        dirs[:] = [d for d in sorted(dirs) if d != ".lake"]
+        for name in sorted(names):
+            if name.endswith(".lean"):
+                out.append(Path(dirpath, name))
+    return out
+
+
 def scan(root: Path) -> list[str]:
     bad: list[str] = []
-    for path in sorted(root.rglob("*.lean")):
-        if ".lake" in path.parts:
-            continue
+    for path in _iter_lean_files(root):
         raw = path.read_text(encoding="utf-8")
         # `strip()` only blanks comments/strings with spaces/newlines, so it can never synthesize
         # a forbidden token substring absent from `raw`.
-        if _FAST_NEEDLE_RE.search(raw) is None:
+        if not any(tok in raw for tok in _FAST_NEEDLES):
             continue
         code = strip(raw)
         bad.extend(_scan_text(code, path.relative_to(root.parent)))
@@ -491,13 +505,14 @@ def main(argv: list[str]) -> int:
     if not root.is_dir():
         print(f"no Lean directory at {root}", file=sys.stderr)
         return 2
+    files = _iter_lean_files(root)
     bad = scan(root)
     for b in bad:
         print(b)
     if bad:
         print(f"{len(bad)} forbidden use(s) in {root}", file=sys.stderr)
         return 1
-    print(f"clean: {sum(1 for p in root.rglob('*.lean') if '.lake' not in p.parts)} Lean files")
+    print(f"clean: {len(files)} Lean files")
     return 0
 
 

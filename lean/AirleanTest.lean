@@ -10,7 +10,7 @@ import Cmd.FloatCheck
 import Cmd.ShadowCheck
 import Cmd.SymbEnum
 import Cmd.Drtest
-import Cmd.NativeSuite
+import CmdTest.NativeSuite
 
 /-! Multicall Lean executable `airlean-test`: dispatches 13 test/reference subcommands (`accesscheck` .. `native-suite`) by first argument. -/
 

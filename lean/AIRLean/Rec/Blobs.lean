@@ -120,6 +120,104 @@ theorem unshuffle4_shuffle4 (bs : ByteArray) : unshuffle4 (shuffle4 bs) = bs := 
   cases bs with
   | mk data => simp [unshuffle4, shuffle4, unshuffle4Arr_shuffle4Arr]
 
+private def shuffle2Arr (a : Array UInt8) : Array UInt8 :=
+  let n := a.size
+  if hlt : n < 2 then a
+  else
+    let h := n / 2
+    Array.ofFn fun (i : Fin n) =>
+      if hi : i.val < 2 * h then
+        a[(i.val % h) * 2 + (i.val / h)]'(by
+          have hh : 0 < h := by omega
+          have hmod : i.val % h < h := Nat.mod_lt _ hh
+          have hdiv : i.val / h < 2 := Nat.div_lt_of_lt_mul (by omega)
+          omega)
+      else a[i.val]
+
+private def unshuffle2Arr (a : Array UInt8) : Array UInt8 :=
+  let n := a.size
+  if hlt : n < 2 then a
+  else
+    let h := n / 2
+    Array.ofFn fun (i : Fin n) =>
+      if hi : i.val < 2 * h then
+        a[(i.val % 2) * h + (i.val / 2)]'(by
+          have hdiv : i.val / 2 < h := by omega
+          have hmod : i.val % 2 < 2 := Nat.mod_lt _ (by omega)
+          have hmul : (i.val % 2) * h ≤ 1 * h := Nat.mul_le_mul_right h (by omega)
+          omega)
+      else a[i.val]
+
+/-- 2-byte byte-plane shuffle (codec 4 pre-filter for FP16/BF16): groups byte lanes `0, 1` of
+every 2-byte word into two contiguous planes, copying any trailing byte unchanged. -/
+def shuffle2 (bs : ByteArray) : ByteArray := ⟨shuffle2Arr bs.data⟩
+
+/-- Inverse of `shuffle2` (codec 4 post-filter). -/
+def unshuffle2 (bs : ByteArray) : ByteArray := ⟨unshuffle2Arr bs.data⟩
+
+theorem shuffle2Arr_size (a : Array UInt8) : (shuffle2Arr a).size = a.size := by
+  unfold shuffle2Arr
+  dsimp only
+  split <;> simp
+
+theorem unshuffle2Arr_size (a : Array UInt8) : (unshuffle2Arr a).size = a.size := by
+  unfold unshuffle2Arr
+  dsimp only
+  split <;> simp
+
+private theorem unshuffle2Arr_shuffle2Arr (a : Array UInt8) :
+    unshuffle2Arr (shuffle2Arr a) = a := by
+  apply Array.ext
+  · rw [unshuffle2Arr_size, shuffle2Arr_size]
+  · intro i hi1 hi2
+    have hsz : (shuffle2Arr a).size = a.size := shuffle2Arr_size a
+    unfold unshuffle2Arr
+    dsimp only
+    by_cases hlt : a.size < 2
+    · have hlt' : (shuffle2Arr a).size < 2 := by omega
+      simp only [hlt', ↓reduceDIte]
+      unfold shuffle2Arr; dsimp only; simp only [hlt, ↓reduceDIte]
+    · have hlt' : ¬(shuffle2Arr a).size < 2 := by omega
+      simp only [hlt', ↓reduceDIte, Array.getElem_ofFn]
+      have hh : 0 < a.size / 2 := by omega
+      by_cases hi : i < 2 * (a.size / 2)
+      · have hi' : i < 2 * ((shuffle2Arr a).size / 2) := by omega
+        simp only [hi', ↓reduceDIte]
+        have hdiv : i / 2 < a.size / 2 := by omega
+        have hmod : i % 2 < 2 := Nat.mod_lt _ (by omega)
+        have hmul : i % 2 * (a.size / 2) ≤ a.size / 2 := by
+          have := Nat.mul_le_mul_right (a.size / 2) (show i % 2 ≤ 1 by omega)
+          simpa using this
+        have hj : i % 2 * (a.size / 2) + i / 2 < 2 * (a.size / 2) := by omega
+        have hjEq : i % 2 * ((shuffle2Arr a).size / 2) + i / 2 = i % 2 * (a.size / 2) + i / 2 := by
+          rw [hsz]
+        simp only [hjEq]
+        unfold shuffle2Arr
+        dsimp only
+        simp only [hlt, ↓reduceDIte, Array.getElem_ofFn, hj]
+        have hjmod : (i % 2 * (a.size / 2) + i / 2) % (a.size / 2) = i / 2 := by
+          rw [Nat.add_comm, Nat.mul_comm, Nat.add_mul_mod_self_left, Nat.mod_eq_of_lt hdiv]
+        have hjdiv : (i % 2 * (a.size / 2) + i / 2) / (a.size / 2) = i % 2 := by
+          rw [Nat.add_comm, Nat.mul_comm, Nat.add_mul_div_left _ _ hh, Nat.div_eq_of_lt hdiv,
+              Nat.zero_add]
+        have hidx : (i % 2 * (a.size / 2) + i / 2) % (a.size / 2) * 2 +
+            (i % 2 * (a.size / 2) + i / 2) / (a.size / 2) = i := by
+          rw [hjmod, hjdiv]; omega
+        simp only [hidx]
+      · have hi' : ¬i < 2 * ((shuffle2Arr a).size / 2) := by omega
+        simp only [hi', ↓reduceDIte]
+        unfold shuffle2Arr
+        dsimp only
+        simp only [hlt, ↓reduceDIte, Array.getElem_ofFn, hi]
+
+theorem unshuffle2_shuffle2 (bs : ByteArray) : unshuffle2 (shuffle2 bs) = bs := by
+  cases bs with
+  | mk data => simp [unshuffle2, shuffle2, unshuffle2Arr_shuffle2Arr]
+
+/-- Decode a uniform-fill blob record (codec 5): a single byte repeated `expected` times. -/
+def decodeUniform (raw : ByteArray) (expected : Nat) : Option ByteArray :=
+  if raw.size == 1 then some ⟨Array.replicate expected raw[0]!⟩ else none
+
 /-- Maximum uncompressed size of a single blob record (64 MiB; recorder chunks are 4 MiB). -/
 def maxRecordBytes : Nat := 64 * 1024 * 1024
 
@@ -171,11 +269,12 @@ def decompressLz4Raw (raw : ByteArray) (expected : Nat) : Option ByteArray := Id
       out := out.push out[start + j]!
   return some out
 
-/-- Pure blob header validity check (`kind ∈ {0, 1}`, `codec ∈ {0, 1, 2, 3}`). -/
-def blobHeaderOk (kind codec : UInt8) : Bool := kind ≤ 1 && codec ≤ 3
+/-- Pure blob header validity check (`kind ∈ {0, 1}`, `codec ∈ {0..5}`). -/
+def blobHeaderOk (kind codec : UInt8) : Bool := kind ≤ 1 && codec ≤ 5
 
-/-- Pure blob record bounds check: content and stored lengths within `maxRecordBytes`, and
-uncompressed records (`codec = 0`) have matching stored and content lengths. -/
+/-- Pure blob record bounds check: content and stored lengths within `maxRecordBytes`, uncompressed
+records (`codec = 0`) have matching stored and content lengths, and uniform-fill records
+(`codec = 5`) have 1-byte stored length. -/
 def checkBlobRec (id : String) (path : System.FilePath) (e : BlobRec) : Except String Unit :=
   if e.n > maxRecordBytes then
     .error s!"blob {id} of {path} claims {e.n} bytes, above cap of {maxRecordBytes}"
@@ -183,6 +282,8 @@ def checkBlobRec (id : String) (path : System.FilePath) (e : BlobRec) : Except S
     .error s!"blob {id} of {path} stored length {e.sn} bytes, above cap of {maxRecordBytes}"
   else if e.codec == 0 && e.sn != e.n then
     .error s!"uncompressed blob {id} of {path} has stored length {e.sn} != length {e.n}"
+  else if e.codec == 5 && e.sn != 1 then
+    .error s!"uniform blob {id} of {path} has stored length {e.sn} != 1"
   else .ok ()
 
 /-- Pure manifest chunk-count bound check. -/
@@ -234,6 +335,8 @@ def Store.record (s : Store) (id : String) : IO (UInt8 × ByteArray) := do
     if e.codec == 1 then (Inflate.zlib raw e.n).toOption.getD .empty
     else if e.codec == 2 then ((Inflate.zlib raw e.n).toOption.map unshuffle4).getD .empty
     else if e.codec == 3 then (decompressLz4Raw raw e.n).getD .empty
+    else if e.codec == 4 then ((Inflate.zlib raw e.n).toOption.map unshuffle2).getD .empty
+    else if e.codec == 5 then (decodeUniform raw e.n).getD .empty
     else raw
   let ok := raw.size == e.sn && v.size == e.n &&
     Sha256.hex ((Sha256.hash ((ByteArray.mk #[e.kind]) ++ v)).extract 0 16) == id

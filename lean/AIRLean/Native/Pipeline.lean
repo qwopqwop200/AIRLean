@@ -683,6 +683,7 @@ def buildSyntheticCaseDir (workDir llPath kernel : String)
       ("threadgroup_size", Json.arr #[.num tx, .num ty, .num tz]),
       ("threadgroups_per_grid", Json.arr #[.num tpgX, .num tpgY, .num tpgZ]),
       ("threadgroups", .arr tgJson),
+      ("tg_threads", .num (if sampled.length >= 2 then 4 else 1)),
       ("seed", .num seed),
       ("max_steps_per_thread", .num maxSteps),
       ("options", Json.mkObj [("ftz", .bool ftz)]),
@@ -816,6 +817,7 @@ private def buildRecordedCaseDir (rec : AIRLean.Rec.Recording) (d : AIRLean.Rec.
       ("threadgroup_size", Json.arr #[.num tx, .num ty, .num tz]),
       ("threadgroups_per_grid", Json.arr #[.num tpgX, .num tpgY, .num tpgZ]),
       ("threadgroups", .arr tgJson),
+      ("tg_threads", .num (if sampled.length >= 2 then 4 else 1)),
       ("seed", .num opts.seed),
       ("max_steps_per_thread", .num opts.maxStepsPerThread),
       ("options", Json.mkObj [("ftz", .bool ftz)]),
@@ -1026,7 +1028,9 @@ def analyzeRecordingIO (recPath : String) (opts : PipelineOpts := {}) :
       let workDir := s!"/tmp/airlean-pipe-{pidTag}-{factIdx}-{d.seq}"
       workItems := workItems.push (factIdx, d, llRes, workDir, totalTgs, allExact)
 
-    -- Evaluate independent dispatches in parallel across CPU cores, preserving deterministic order
+    -- Evaluate independent dispatches in bounded parallel batches (at most 4 concurrent dispatches
+    -- x 4 threadgroup workers = 16 threads) so peak RSS stays bounded on large recordings while
+    -- preserving deterministic result order.
     if h1 : workItems.size == 1 then
       let (factIdx, d, llRes, workDir, totalTgs, allExact) := workItems[0]'(by
         have heq : workItems.size = 1 := beq_iff_eq.mp h1
@@ -1036,18 +1040,25 @@ def analyzeRecordingIO (recPath : String) (opts : PipelineOpts := {}) :
       rawFindings := rawFindings ++ fs
       notes := notes ++ ns
     else if workItems.size > 1 then
-      let mut tasks : Array (Nat × Task (Except IO.Error (Array PipelineFinding × AIRLean.Coverage.Fact × Array String))) := #[]
-      for (factIdx, d, llRes, workDir, totalTgs, allExact) in workItems do
-        let t ← IO.asTask (prio := .dedicated) (analyzeSingleDispatchIO rec d llRes workDir opts totalTgs allExact)
-        tasks := tasks.push (factIdx, t)
-      for (factIdx, t) in tasks do
-        match t.get with
-        | .ok (fs, fact, ns) =>
-          covFacts := covFacts.set! factIdx fact
-          rawFindings := rawFindings ++ fs
-          notes := notes ++ ns
-        | .error e =>
-          toolFailures := toolFailures.push s!"parallel dispatch task failed: {e}"
+      let batchSize : Nat := 4
+      let mut start : Nat := 0
+      while start < workItems.size do
+        let stop := min workItems.size (start + batchSize)
+        let mut tasks : Array (Nat × Task (Except IO.Error (Array PipelineFinding × AIRLean.Coverage.Fact × Array String))) := #[]
+        for idx in [start:stop] do
+          if hIdx : idx < workItems.size then
+            let (factIdx, d, llRes, workDir, totalTgs, allExact) := workItems[idx]
+            let t ← IO.asTask (prio := .dedicated) (analyzeSingleDispatchIO rec d llRes workDir opts totalTgs allExact)
+            tasks := tasks.push (factIdx, t)
+        for (factIdx, t) in tasks do
+          match t.get with
+          | .ok (fs, fact, ns) =>
+            covFacts := covFacts.set! factIdx fact
+            rawFindings := rawFindings ++ fs
+            notes := notes ++ ns
+          | .error e =>
+            toolFailures := toolFailures.push s!"parallel dispatch task failed: {e}"
+        start := stop
     try IO.FS.removeDirAll cacheDir catch _ => pure ()
 
   -- 4. Optional Stage A GPU host query via `airlean-metal-host`

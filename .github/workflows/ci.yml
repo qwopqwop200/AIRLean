@@ -223,8 +223,10 @@ jobs:
         env:
           LEAN_NUM_THREADS: "2"   # avoid OOM on 7 GB free macOS hosted runners
         run: |
-          (cd lean && lake build airlean-bin airlean-test)
+          t0=$SECONDS
+          (cd lean && lake build --quiet airlean-bin airlean-test)
           PYTHONPATH=. python3 -c 'from airlean.lean import exe; exe.stamp_prebuilt(); exe.ensure_shims()'
+          echo "PASS lake build & stamp airlean-bin + airlean-test ($((SECONDS - t0))s)"
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
           enable-cache: false     # preserve the 10 GB free repo cache budget for lean/.lake
@@ -250,27 +252,48 @@ jobs:
           set -euo pipefail
           LOGS="$(mktemp -d)"
           trap 'rm -rf "$LOGS"' EXIT
-          (scripts/preflight.sh --only checks) >"$LOGS/checks.log" 2>&1 & p_checks=$!
+          run_bg() {
+            local key="$1"; shift
+            (
+              t0=$SECONDS
+              rc=0
+              "$@" >"$LOGS/$key.log" 2>&1 || rc=$?
+              echo "$((SECONDS - t0))" >"$LOGS/$key.sec"
+              exit "$rc"
+            ) &
+          }
+          run_bg checks scripts/preflight.sh --only checks; p_checks=$!
           p_rec=""; p_ns=""
           if [ "$LINUX_OK" != "true" ]; then
-            (lean/.lake/build/bin/airlean-test native-suite && scripts/build_native_host.sh) >"$LOGS/ns.log" 2>&1 & p_ns=$!
+            run_bg ns bash -c 'lean/.lake/build/bin/airlean-test native-suite && scripts/build_native_host.sh'; p_ns=$!
             if [ "$RECORDER_CHANGED" = "true" ]; then
-              (scripts/preflight.sh --only recorder) >"$LOGS/rec.log" 2>&1 & p_rec=$!
+              run_bg rec scripts/preflight.sh --only recorder; p_rec=$!
             fi
           fi
+          {
+            echo "### Pre-flight Checks"
+            echo "| Section | Status | Time |"
+            echo "| --- | --- | ---: |"
+          } >> "$GITHUB_STEP_SUMMARY"
           rc=0
           for pair in \
-            "$p_checks:Pre-flight checks:$LOGS/checks.log" \
-            "$p_ns:Native Lean test suite & Metal host:$LOGS/ns.log" \
-            "$p_rec:Recorder sanitizers:$LOGS/rec.log"; do
+            "$p_checks:checks:Pre-flight checks" \
+            "$p_ns:ns:Native Lean test suite & Metal host" \
+            "$p_rec:rec:Recorder sanitizers"; do
             pid="${pair%%:*}"; [ -n "$pid" ] || continue
-            rest="${pair#*:}"; label="${rest%%:*}"; log="${rest#*:}"
+            rest="${pair#*:}"; key="${rest%%:*}"; label="${rest#*:}"
+            log="$LOGS/$key.log"
             if wait "$pid"; then
-              echo "=== PASS $label ==="
+              sec="$(cat "$LOGS/$key.sec" 2>/dev/null || echo 0)"
+              echo "::group::PASS $label (${sec}s)"
               cat "$log"
+              echo "::endgroup::"
+              echo "| $label | PASS | ${sec}s |" >> "$GITHUB_STEP_SUMMARY"
             else
-              echo "=== FAIL $label ===" >&2
+              sec="$(cat "$LOGS/$key.sec" 2>/dev/null || echo 0)"
+              echo "::error::FAIL $label (${sec}s)"
               cat "$log" >&2
+              echo "| $label | FAIL | ${sec}s |" >> "$GITHUB_STEP_SUMMARY"
               rc=1
             fi
           done

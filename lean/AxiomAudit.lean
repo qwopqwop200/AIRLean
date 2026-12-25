@@ -737,6 +737,7 @@ end AxiomAudit
   AIRLean.Sem.PackedFloat.fp4E2M1_mx_plane_nibble_roundtrip
   AIRLean.Rec.Sha256Proof.nist_896bit_blocks
   AIRLean.Rec.unshuffle4_shuffle4
+  AIRLean.Rec.unshuffle2_shuffle2
   AIRLean.Prove.IntObl.call_expect
   AIRLean.Prove.IntObl.call_clamp
   AIRLean.Prove.IntObl.call_minmax3
@@ -1146,6 +1147,9 @@ end AxiomAudit
   AIRLean.Rec.ReaderProof.decompressLz4Raw_zero
   AIRLean.Rec.ReaderProof.shuffle4_size
   AIRLean.Rec.ReaderProof.unshuffle4_size
+  AIRLean.Rec.ReaderProof.shuffle2_size
+  AIRLean.Rec.ReaderProof.unshuffle2_size
+  AIRLean.Rec.ReaderProof.decodeUniform_size
   AIRLean.Rec.ReaderProof.src_sub_size
   AIRLean.Rec.ReaderProof.overlay_isSome_iff_copyCovers
   AIRLean.Rec.ReaderProof.overlay_rejects_before_start

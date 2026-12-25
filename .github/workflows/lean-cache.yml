@@ -47,5 +47,7 @@ jobs:
         env:
           LEAN_NUM_THREADS: "2"   # avoid OOM on 7 GB free macOS hosted runners
         run: |
-          (cd lean && lake build airlean-bin airlean-test)
+          t0=$SECONDS
+          (cd lean && lake build --quiet airlean-bin airlean-test)
           PYTHONPATH=. python3 -c 'from airlean.lean import exe; exe.stamp_prebuilt(); exe.ensure_shims()'
+          echo "PASS warmed macOS Lean cache ($((SECONDS - t0))s)"
