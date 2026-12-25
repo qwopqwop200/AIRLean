@@ -1,5 +1,5 @@
-"""The fixed twin of metal_oob.py: one thread per element of `out` (4095). `airlean check`
-reports no findings."""
+"""The fixed twin of metal_oob.py: one thread per element of `out` (4095). Install
+`pyobjc-framework-Metal` and `numpy` separately to run; `airlean check` reports no findings."""
 import Metal
 import numpy as np
 

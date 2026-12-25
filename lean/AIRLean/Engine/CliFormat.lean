@@ -3,7 +3,7 @@ import Lean.Data.Json
 /-!
 # Pure Lean 4 MSL/Itanium Symbol Demangler, CLI Formatter & `findings-v1` Assembler
 
-Pure-computation core for `airlean/cli/formatting.py`:
+Pure-computation CLI formatting core (`Cmd.EngineCmd` / `AIRLean.Native.Pipeline`):
 - Terminal control-character / ANSI / Unicode bidi & tag sanitizer (`sanitizeInline`,
   `sanitizeBlock`) and Markdown escaping (`mdEscape`).
 - Binary human-readable byte-size formatter (`sizeText`: `B`, `KiB`, `MiB`, `GiB`).
@@ -57,7 +57,7 @@ def isBidiOrTag (cp : Nat) : Bool :=
     (0x2066 ≤ cp && cp ≤ 0x2069) ||
     (0xE0000 ≤ cp && cp ≤ 0xE007F)
 
-/-- Character-level sanitizer matching `airlean.cli.formatting.sanitize_inline`. -/
+/-- Character-level sanitizer escaping control, ANSI, bidi, and tag characters. -/
 def sanitizeCharList (c : Char) : List Char :=
   let cp := c.toNat
   if cp < 0x20 then
@@ -91,7 +91,7 @@ private def isMarkdownMeta (c : Char) : Bool :=
   c == '\\' || c == '`' || c == '*' || c == '_' || c == '[' || c == ']' ||
     c == '<' || c == '>' || c == '|' || c == '~'
 
-/-- Collapse whitespace and escape Markdown metacharacters (`airlean.cli.formatting.md`). -/
+/-- Collapse whitespace and escape Markdown metacharacters. -/
 def mdEscape (text : String) : String :=
   let words := (text.splitOn " ").foldr (fun chunk acc =>
     let sub := (chunk.splitOn "\n").foldr (fun a b =>
@@ -272,8 +272,7 @@ private def isIdentStr (s : String) : Bool :=
   | [] => false
   | c :: rest => (c.isAlpha || c == '_') && rest.all isIdentChar
 
-/-- Extract `'NAME'` from a function-local static `_ZZ<func>E<len><NAME>` token,
-matching `airlean.cli.formatting._local_name`. -/
+/-- Extract `'NAME'` from a function-local static `_ZZ<func>E<len><NAME>` token. -/
 def demangleLocalStaticToken (tok : String) : String :=
   let rec tryAfterE (cs : List Char) : Option String :=
     match cs with
@@ -310,7 +309,7 @@ def demangleText (text : String) : String :=
 
 /-! ## Human Summary, Finding, Coverage & `findings-v1` Document Assembly -/
 
-/-- Human summary line matching `airlean.cli.formatting.summary_line`. -/
+/-- Render the one-line human summary for a completed run. -/
 def summaryLine (fullLaunches totalLaunches suspectCount suspectGroups : Nat)
     (suspectShown : Bool := false) : String :=
   if suspectCount > 0 then
@@ -350,7 +349,7 @@ def formatFindingLine (f : FindingLineInput) : String :=
   let raw := s!"[{f.tier.toUpper}] {f.kind} in {f.kernel}{owner}{loc}: {f.message} [{tag}]"
   sanitizeInline (demangleText raw)
 
-/-- Coverage summary record matching `airlean.cli.formatting.coverage_lines`. -/
+/-- Coverage summary record rendered into CLI coverage lines. -/
 structure CoverageInput where
   launches : Nat := 0
   full : Nat := 0

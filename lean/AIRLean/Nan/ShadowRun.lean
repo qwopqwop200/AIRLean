@@ -24,9 +24,8 @@ the search; `Nan/Precision.lean` (`site`) decides which sites are reported.
   and the crossings (it loses `k` bits, no operand does), with the worst crossing (most bits
   `lostF`, the first one on a tie) and its thread.
 
-The shadows of a frame are dropped when it returns; phi moves carry them along branches. This is
-the former Python search (`nan_search_reference.Shadow` on `tests/sem_ref`) step for step;
-`tests/lean/test_lean_nan_search.py` pins that the two agree.
+The shadows of a frame are dropped when it returns; phi moves carry them along branches.
+Invoked natively via `Cmd.NanCheck` / `Cmd.ShadowCheck` and tested by `CmdTest.NativeSuite`.
 -/
 
 namespace AIRLean.Nan.ShadowRun
@@ -34,8 +33,7 @@ open Lean AIRLean.IR AIRLean.Sem AIRLean.Sem.Eval AIRLean.Nan.Run
 open AIRLean.Fuzz (pow2 flog2 FV decode)
 open AIRLean.ErrorBounds (ab)
 
-/-- A shadow numerator or denominator longer than this many bits becomes an estimate
-(`nan_search_reference.MAX_BITS`). -/
+/-- A shadow numerator or denominator longer than this many bits becomes a binary64 estimate. -/
 def maxBits : Nat := 4096
 
 /-! ## Values -/
@@ -53,8 +51,7 @@ def decodeK (k : FKind) (b : UInt64) : FV :=
     else ((m + 2 ^ mb : Nat) : Rat) * pow2 ((e : Int) - bias - mb)
   .num (if neg then -v else v)
 
-/-- `q` rounded to binary64, to nearest, ties to even (Python's `float(Fraction)`); `none` when
-it overflows. -/
+/-- `q` rounded to IEEE 754 binary64, to nearest, ties to even; `none` when it overflows. -/
 def ratToF64? (q : Rat) : Option Float :=
   if q == 0 then some 0 else
   let n := q.num.natAbs
@@ -98,7 +95,7 @@ inductive Sh where
   | nf (x : Float)
   deriving Inhabited
 
-/-- What a register's shadow is, as the Python search held it: a number, a vector of them, or
+/-- What a register's shadow holds: a number, a vector of them, packed lanes, or
 anything else (an integer, poison, undef: a value no operation computes with). -/
 inductive PV where
   | num (s : Sh)
@@ -148,7 +145,7 @@ private def PV.sameAux (fuel : Nat) (p : PV) (v : Val) : Bool :=
     | .tup ls, .vec es => ls.size == es.size && (ls.zip es).all fun (l, e) => l.sameAux fuel e
     | _, _ => false
 
-/-- `s == x` in Python: a shadow equal to the register's value is no shadow. -/
+/-- Equality check against the register's value: a shadow equal to the register's value is no shadow. -/
 def PV.same (p : PV) (v : Val) : Bool := p.sameAux 10000 v
 
 def Sh.neg : Sh → Sh
@@ -168,11 +165,11 @@ private def PV.negAux (fuel : Nat) (p : PV) : Option PV :=
 /-- `fneg` of a shadow; `none` when a lane is not a number. -/
 def PV.neg (p : PV) : Option PV := p.negAux 10000
 
-/-- The operations that are rational on rationals (`nan_search_reference._EXACT`, plus `divide`). -/
+/-- The operations whose exact results are rational on rational inputs. -/
 def exactOps : List String := ["fadd", "fsub", "fmul", "fdiv", "divide", "fabs", "fma", "fmuladd"]
 
-/-- Python's `math` function on a binary64 value: `none` where it raises (a NaN from a value
-that is not, an infinity from a finite one). -/
+/-- Unary math helper on a binary64 value: `none` on domain/range errors (a NaN from a non-NaN
+input, or an infinity from a finite input). -/
 def mathFn (f : Float → Float) (x : Float) : Option Float :=
   let r := f x
   if (r.isNaN && !x.isNaN) || (r.isInf && x.isFinite) then none else some r
@@ -182,7 +179,7 @@ def mathFn2 (f : Float → Float → Float) (a b : Float) : Option Float :=
   let r := f a b
   if (r.isNaN && !a.isNaN && !b.isNaN) || (r.isInf && a.isFinite && b.isFinite) then none else some r
 
-/-- The binary64 estimate of an operation (`Approx`); `none` where Python raises. -/
+/-- The binary64 estimate of an operation (`Approx`); `none` on domain/range errors. -/
 def approxOp (name : String) (xs : List Float) : Option Float :=
   match name, xs with
   | "fadd", [a, b] => some (a + b)
@@ -215,8 +212,8 @@ def approxOp (name : String) (xs : List Float) : Option Float :=
 
 def bitLen (n : Nat) : Nat := if n == 0 then 0 else Nat.log2 n + 1
 
-/-- `nan_search_reference._shadow`: exact for the rational operations on exact shadows, else a binary64
-estimate; `none` where Python raises. -/
+/-- Compute the shadow value of an op: exact for rational operations on exact shadows, else a
+binary64 estimate; `none` on domain/range errors. -/
 def shadowOf (name : String) (shs : List Sh) : Option Sh :=
   let anyAp := shs.any fun | .ap _ => true | _ => false
   if exactOps.contains name && !anyAp then
@@ -245,7 +242,7 @@ structure Worst where
   tg : Dim3
   lid : Dim3
 
-/-- One AIR line (`nan_search_reference._Site`). -/
+/-- Per-AIR-line statistics of a shadow-precision run. -/
 structure Site where
   name : String
   kind : Nan.PKind
@@ -294,8 +291,8 @@ def G.k (g : G) (kd : Nan.PKind) : Nat := g.bits.getD (kd.p / 2)
 def pkind : FKind → Option Nan.PKind
   | .float => some .float | .half => some .half | .bfloat => some .bfloat | .double => none
 
-/-- `nan_search_reference.lost` with Python's rounding: `log₂` of the exact ulp distance (rounded once to
-binary64), plus one, in `[0, p]`. -/
+/-- Lost significand bits: `log₂` of the exact ulp distance (rounded once to binary64), plus one,
+in `[0, p]`. -/
 def lostF (kd : Nan.PKind) (x s : Option Rat) : Float :=
   match x, s with
   | some x, some s =>
@@ -452,8 +449,7 @@ def recordLane (g : G) (ctx : ThreadCtx) (line : Nat) (name : String) (kd : Nan.
   if !better then done site else
   done { site with worst := some { bits, vals, shs := nums, x, s, tg := ctx.tg, lid := ctx.lid } }
 
-/-- One lane of a modelled arithmetic operation at `line` (`nan_search_reference.Shadow._lane`): the
-result's shadow, and the site counted. -/
+/-- One lane of a modelled arithmetic operation at `line`: the result's shadow, and the site counted. -/
 def lane (g : G) (ctx : ThreadCtx) (line : Nat) (name : String) (kd : Nan.PKind) (x : Val)
     (vals : Array Val) (shs : Array PV) : G × Option PV :=
   match x with
@@ -466,7 +462,7 @@ def lane (g : G) (ctx : ThreadCtx) (line : Nat) (name : String) (kd : Nan.PKind)
   | _ => (g, none)
 
 /-- `fma` of `llvm.fma.f32` or `air.fast_fma.f32`; `none` for a call of anything else
-(`nan_search_reference._base`, extended with `divide`, `rsqrt`, transcendentals, and float-to-float
+(covers `sqrt`, `rsqrt`, `divide`, `fabs`, transcendentals, `fma`/`fmuladd`, and float-to-float
 `air.convert.f.*.f.*`). -/
 def base (callee : String) : Option String :=
   match callee.splitOn "." with

@@ -4,8 +4,8 @@
 Every DEFINITE and CONFIRMED finding names the rule it rests on in `details.rule`; `ruleIds` is
 the table of those ids and their basis (LLVM LangRef, the Metal Shading Language, an M4
 measurement, a Lean theorem). `verdictcheck tables` gives it (`rule_ids`); docs/findings.md
-lists the same rows, and `tests/sem/test_finding_rules.py` checks that every id a verdict can emit
-is here: the literals of the Lean finder and of the Python producers, and, proved in
+lists the same rows, and `CmdTest.NativeSuite` / `tests/test_contracts.py` check that every id a
+verdict can emit is here: the literals of the Lean finder and native producers, and, proved in
 `AIRLean.Sem.RuleIdsCited`, the ids the finder and stage D compute.
 -/
 

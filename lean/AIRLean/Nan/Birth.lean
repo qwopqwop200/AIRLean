@@ -16,10 +16,10 @@ the operation and the classes of the operand lanes, by the IEEE facts of `Nan/Ie
   the interpreter's result contradicts IEEE arithmetic, a tool failure.
 * `birth_cause`: the causes it names hold of every IEEE execution that shows the observed class.
 
-The values are the interpreter's: a binary64 holding a value of the instruction's format exactly
-(`tests/sem_ref/fp.py`), so its class (NaN, infinity, zero, finite) is the class of that value; a
-nonzero value below binary32's smallest normal may be flushed to zero in binary32 and bfloat16
-(`fp.ftz32`, `Admits`). Other intrinsics get no cause (`some ""`).
+The values are the evaluator's (`AIRLean.Sem.Float`): a binary64 holding a value of the
+instruction's format exactly, so its class (NaN, infinity, zero, finite) is the class of that
+value; a nonzero value below binary32's smallest normal may be flushed to zero in binary32 and
+bfloat16 (`Admits`). Other intrinsics get no cause (`some ""`).
 -/
 
 namespace AIRLean.Nan

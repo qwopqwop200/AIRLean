@@ -9,9 +9,9 @@ import AIRLean.IR.DataDep
 namespace AIRLean.Cmd.CoverageCheck
 
 /-!
-`lake exe airlean-bin coveragecheck`: the coverage claims of a run for
-`airlean/lean/covcheck.py`. Input: one JSON object per line; output: one JSON object per line, in
-order (`{"error": ...}` for a request it cannot read).
+`lake exe airlean-bin coveragecheck`: JSON decider computing run coverage claims via
+`AIRLean.Coverage` for the Lean-native pipeline. Input: one JSON object per line; output: one
+JSON object per line, in order (`{"error": ...}` for a request it cannot read).
 
 * `{"sem": b, "launches": [[sel, rep, skipped, replay]]}`, `sel` one of `"chosen"`,
   `"filtered"`, `"unchanged"`; `rep` null or `[how, unsupported, error, ll, own, run, total,
@@ -31,7 +31,7 @@ order (`{"error": ...}` for a request it cannot read).
   total]`, and `"replay_failed": {reason: n}`. The launches must be the recording's dispatch lines
   in file order; each launch's threadgroups, `skipped`, launch signature and Apple flag are read
   from the recording (`AIRLean.Rec.launchSigs`). A report names the launch it ran by its key; its
-  `line` (`Dispatch.to_json`, else null) is needed only when the key names launches of different
+  `line` (serialized dispatch JSON object, else null) is needed only when the key names launches of different
   signatures, and its signature is then the line's
 * `{"support": PATH, "kernels": null or [name]}`: the constructs of the kernels of the `.ll` file
   PATH (all, or those named) that stop the Lean finder (`AIRLean.Coverage.Support.scan`) →

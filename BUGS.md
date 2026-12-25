@@ -30,14 +30,13 @@ Columns:
   check` pipeline; other labels (`boundary engine`, `backward sweep`, `Inductor driver`, `ggml
   audit`, `differential harness`) name specialized target harnesses or sweeps.
 
-Reproduce: with `AIRLEAN_BUGS_REPO` pointing to a local clone of `qwopqwop200/AIRLean-bugs`,
-`airlean dev versions ID` runs the `repro.py` of a section A id (all except `O1`, which currently
-has no linked triage folder) or an `AIRLean-bugs` folder path (`repro.py` exits `1` reproduced,
-`0` not reproduced, `2` cannot run; `airlean dev versions` itself exits `0`, or `4` on timeout or
-contract error); `airlean dev repro known` runs the 8 MLX 0.32.4 / PyTorch 2.9.1 section B kernel
-checks. The benchmark (`python -m airlean.dev.bench`, [docs/benchmark.md](docs/benchmark.md))
-covers 42 of the 49 rows; the latest committed run re-detects 30 of 42 (20 from tool-generated
-input, 10 from targeted programs).
+Reproduce: standalone `repro.py` scripts for section A rows (all except `O1`, which currently has
+no linked triage folder) live in the companion repository `qwopqwop200/AIRLean-bugs`; run them
+directly with a local clone (`repro.py` exits `1` reproduced, `0` not reproduced, `2` cannot run).
+In this repository, active regression checks run via `.venv/bin/python -m pytest
+tests/test_regression_bugs.py` and `cd lean && lake exe airlean-test native-suite`. The historical
+benchmark ([docs/benchmark.md](docs/benchmark.md)) covers 42 of the 49 rows; the latest committed
+run re-detects 30 of 42 (20 from tool-generated input, 10 from targeted programs).
 
 ## Summary
 
@@ -71,7 +70,11 @@ Rows below were found by AIRLean while no upstream report existed (or while an u
 
 ## B. Known upstream bugs re-found without bug-specific rules (tool validation)
 
-Where a row has a benchmark case in `airlean/dev/bench.py`, its id is the case id (or prefix, as for `B-torch291`). Target drivers under `airlean/targets/` are checkout-only (excluded from wheels). Historical rows discovered by custom target harnesses or sweeps before the unified tier label was recorded omit the tier parenthetical in **Found by (tier)**.
+Row IDs match the historical benchmark case IDs in [docs/benchmark.md](docs/benchmark.md) (or
+prefix, as for `B-torch291`); active regression coverage runs in `tests/test_regression_bugs.py`
+and `lake exe airlean-test native-suite` (`lean/CmdTest/NativeSuite*.lean`). Historical rows
+discovered by custom target harnesses or sweeps before the unified tier label was recorded omit
+the tier parenthetical in **Found by (tier)**.
 
 | # | Library (versions checked) | What | Status upstream | Upstream | Found by (tier) | Triage |
 |---|---|---|---|---|---|---|
@@ -111,7 +114,7 @@ Where a row has a benchmark case in `airlean/dev/bench.py`, its id is the case i
 | B-torch291 | PyTorch 2.9.1 | `expm1`, `logaddexp` overflow, `argmax` with NaN, integer `abs`, `std` over an empty dim, ... | fixed in v2.15.0 | [pytorch#198771](https://github.com/pytorch/pytorch/issues/198771), [#166670](https://github.com/pytorch/pytorch/issues/166670), [#187304](https://github.com/pytorch/pytorch/issues/187304), [#190053](https://github.com/pytorch/pytorch/issues/190053), [#184510](https://github.com/pytorch/pytorch/issues/184510) | fuzz (CONFIRMED) | |
 | B-ggml32621 | llama.cpp / ggml b13115, master b03a763 | Metal `SOLVE_TRI` with n > 2048 rows sets 32 * pad32(n) bytes of threadgroup memory with no limit check; over the 64 KiB limit on the tested GPU every output is inf / NaN | reported #32621 | [llama.cpp#32621](https://github.com/ggml-org/llama.cpp/issues/32621) (fix PR [llama.cpp#32622](https://github.com/ggml-org/llama.cpp/pull/32622) open) | `hazard-launch` `launch-limit` (DEFINITE); ggml audit | [triage](https://github.com/qwopqwop200/AIRLean-bugs/tree/main/ggml-metal-solve-tri-threadgroup-memory-over-64k) |
 | B-ggml34211 | llama.cpp / ggml b13115, master | Metal `kernel_diag_f32` addresses output rows with the source stride: wrong output and writes past the output tensor when src/dst strides differ | reported #34211 | [llama.cpp#34211](https://github.com/ggml-org/llama.cpp/pull/34211) (PR, open) | ggml audit (CONFIRMED) | [triage](https://github.com/qwopqwop200/AIRLean-bugs/tree/main/ggml-metal-diag-dst-stride-wrong-output) |
-| B-tinygrad18701 | tinygrad 0.14.0 | Metal bf16 `floor` / `ceil` / `round` / `%` / `//` fail to compile (bf16 TRUNC is not promoted to float) | fixed on main | [tinygrad#18701](https://github.com/tinygrad/tinygrad/pull/18701) | differential fuzzer (`airlean/targets/tinygrad.py`, checkout-only) | [triage](https://github.com/qwopqwop200/AIRLean-bugs/tree/main/tinygrad-metal-bf16-floor-compile-error) |
+| B-tinygrad18701 | tinygrad 0.14.0 | Metal bf16 `floor` / `ceil` / `round` / `%` / `//` fail to compile (bf16 TRUNC is not promoted to float) | fixed on main | [tinygrad#18701](https://github.com/tinygrad/tinygrad/pull/18701) | differential fuzzer (historical tinygrad target harness) | [triage](https://github.com/qwopqwop200/AIRLean-bugs/tree/main/tinygrad-metal-bf16-floor-compile-error) |
 | B-tinygrad-assign | tinygrad 0.14.0 | `a.assign(a.pad(((1,0),))[:N])` is scheduled as one in-place kernel: thread i reads element i-1 while thread i-1 writes it | fixed on main (fixing commit not identified) | master [840de9f](https://github.com/tinygrad/tinygrad/commit/840de9f) is correct | sem race (DEFINITE) | [triage](https://github.com/qwopqwop200/AIRLean-bugs/tree/main/tinygrad-assign-shift-inplace-race) |
 | B-candle3863 | candle 0.11.1 | K-quant `mul_mv` (q5_K, q6_K) reads past `src0` | reported #3863 | [candle#3863](https://github.com/huggingface/candle/issues/3863), [candle#3880](https://github.com/huggingface/candle/pull/3880) (open) | gpu validation (CONFIRMED) | |
 | B-candle3852 | candle 0.11.1 | causal SDPA `steel_attention_float16_bd128` reads K / V past the end | reported #3852 | [candle#3852](https://github.com/huggingface/candle/issues/3852), [candle#3388](https://github.com/huggingface/candle/issues/3388) (open) | gpu validation | |
@@ -119,11 +122,15 @@ Where a row has a benchmark case in `airlean/dev/bench.py`, its id is the case i
 
 ## C. False positives and soundness fixes (kept as regressions)
 
-The Tests column names the pytest node ids that keep each pattern removed; `(gpu)` marks a
-test that needs a Metal device. `tests/targets/test_bugs_map.py` checks that every row names a test
-and that each named test exists. Where a Fix cell cites `Machine.*`, `compile.*`, `fp.*`,
-`intrinsics.*`, `CBlock.*`, `tensorops.*`, or `tests/sem_ref/`, those name the original Python
-reference fix; production Stage B enforces the same rules in Lean under `lean/AIRLean/`.
+Production rules for every pattern below are enforced natively in compiled Lean 4 under
+`lean/AIRLean/` (`Sem/`, `Check/`, `Verdict/`, `Hazard/`, `Fuzz/`, `Model/`) and `lean/Cmd/`,
+and regression-tested via `lake exe airlean-test native-suite` (`lean/CmdTest/NativeSuite.lean`
+and `lean/CmdTest/NativeSuiteWaves.lean`, run by `tests/test_native_suite.py`) and
+`tests/test_regression_bugs.py`. The `Tests` column preserves the historical pre-Lean-migration
+pytest node IDs (`(gpu)` = required a Metal device) for provenance; similarly, where a `Fix` cell
+cites legacy Python names (`airlean/hazard/`, `airlean.gpu.check.*`, `Machine.*`, `compile.*`,
+`fp.*`, `intrinsics.*`, `CBlock.*`, `tensorops.*`, or `tests/sem_ref/`), those name the original
+reference implementation whose rules now live in `lean/AIRLean/`.
 
 | Pattern | Where it came from | Fix | Tests |
 |---|---|---|---|

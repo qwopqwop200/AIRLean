@@ -4,13 +4,16 @@
 
     python scripts/build_wheel.py [OUT]         (default dist/)
 
-1. `lake build` of `airlean-bin` (multicall binary with 12 subcommand shims in airlean.lean.exe.EXES; needs elan);
-2. a copy of the committed files (git ls-files) with airlean/_lean/: the executables in bin/,
-   linked again from lake's objects (NAME.rsp) against the toolchain's libleanshared.dylib in
-   lib/ instead of Lean's static libraries, and the Lean sources they were built from in src/.
-   Statically linked, each executable holds Lean's runtime and library (about 100 MB); linked
-   once, the wheel is under 100 MB (~70 MB). bin/NAME.airlean holds the SHA-256 of the sources, the
-   executable and libleanshared.dylib, which an installed AIRLean checks (leanexe.stale);
+1. `lake build` of `airlean-bin` (multicall binary with 22 subcommand shims in
+   `airlean.lean.exe.EXES`; needs elan);
+2. a copy of the committed files (git ls-files) with airlean/_lean/: `airlean-bin` (plus its
+   22 POSIX subcommand shims and `cadical`) in bin/, linked again from lake's objects
+   (`airlean-bin.rsp`) against the toolchain's `libleanshared.dylib` in lib/ instead of Lean's
+   static libraries, and the Lean sources they were built from in src/. Statically linked, the
+   executable holds Lean's runtime and library (over 100 MB); relinked and stripped,
+   `airlean-bin` is ~31.3 MB. `bin/airlean-bin.airlean` holds the SHA-256 of the sources, the
+   executable and `libleanshared.dylib` (alongside `bin/cadical.airlean`), which an installed
+   AIRLean checks (`leanexe.stale`);
 3. `uv build --wheel` of that copy, tagged py3-none-macosx_15_0_arm64.
 
 The checkout is not changed. Exit 0, or 1 with what failed.
@@ -47,8 +50,15 @@ STATIC = {"-lleancpp", "-lInit", "-lStd", "-lLean", "-lleanrt", "-lLake", "-lgmp
 
 def lake_link(name: str) -> tuple[Path, list]:
     """(the Lean toolchain, the arguments) of lake's link of executable `name` (NAME.rsp)."""
-    args = shlex.split((leanexe.BIN / f"{name}.rsp").read_text(encoding="utf-8"))
-    return Path(args[args.index("--sysroot") + 1]), args
+    rsp = leanexe.BIN / f"{name}.rsp"
+    args = shlex.split(rsp.read_text(encoding="utf-8"))
+    try:
+        idx = args.index("--sysroot")
+    except ValueError as e:
+        raise ToolError(f"{rsp} is missing --sysroot") from e
+    if idx + 1 >= len(args):
+        raise ToolError(f"{rsp} has --sysroot without a value")
+    return Path(args[idx + 1]), args
 
 
 def relink(name: str, out: Path) -> None:
@@ -137,10 +147,10 @@ def _cadical_source(toolchain: Path, *, real_toolchain: bool = False) -> Path:
 
 
 def bundle(dest: Path, names: tuple[str, ...] | None = None) -> None:
-    """dest/bin: every executable of `names` (default EXES), relinked, with its NAME.airlean,
-    plus the bundled MIT-licensed `cadical` binary and its SHA-256 stamp (`cadical.airlean`);
-    dest/lib: the library they are linked against; dest/src: the Lean sources. ToolError unless
-    each executable is built from the current sources."""
+    """dest/bin: relinked host binary (`airlean-bin`) with its `airlean-bin.airlean` stamp,
+    POSIX subcommand shims for `names` (default EXES), plus the bundled MIT-licensed `cadical`
+    binary and its SHA-256 stamp (`cadical.airlean`); dest/lib: `libleanshared.dylib`; dest/src:
+    the Lean sources. ToolError unless each executable is built from the current sources."""
     targets = tuple(names) if names is not None else tuple(leanexe.EXES)
     bad = [why for name in targets if (why := leanexe.stale(name))]
     if bad:

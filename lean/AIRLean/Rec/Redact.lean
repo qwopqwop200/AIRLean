@@ -120,7 +120,7 @@ def isLocalHomePathChars (cs : List Char) : Bool :=
   bareLocalPrefixes.any (fun p => cs == p) ||
   localHomePrefixes.any (fun p => hasPrefixChars p cs)
 
-/-- Deterministic character-level path redaction matching `airlean/record/pack.py`:
+/-- Deterministic character-level path redaction (`Cmd.RecCmd`):
 - Preserves empty strings, `libs/...`, `/System/...`, and `<redacted>`.
 - Replaces `/Users/<name>` or `/home/<name>` (<= 2 components) with `<redacted>` so usernames
   are never leaked as basenames.
@@ -1153,8 +1153,8 @@ def redactJsonFuel : Nat → RedactConfig → Json → Json
       Json.mkObj pairs
     | other => other
 
-/-- Recursively redact a JSON value according to `RedactConfig`, matching `airlean/record/pack.py`
-and `report-fp` guarantees. -/
+/-- Recursively redact a JSON value according to `RedactConfig`, preserving `report-fp`
+redaction guarantees. -/
 def redactJson (cfg : RedactConfig) (j : Json) : Json :=
   redactJsonFuel 128 cfg j
 

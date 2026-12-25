@@ -5,8 +5,8 @@ import AIRLean.Verdict.JsonLax
 /-!
 # Pure Lean 4 Report Linter & Opt Receipt Verifier (`AIRLean.Verdict.ReportLint`)
 
-Deterministic, kernel-checked Lean 4 port of `airlean/report/lint_report.py` plus structural
-integrity verification for `airlean-verify-opt` receipts (`airlean/checks/opt.py`).
+Deterministic, kernel-checked Lean 4 report linter (`Cmd.ReportCmd`) and structural
+integrity verifier for `airlean verify-opt` receipts (`AIRLean.Verdict.OptGate`).
 
 100% pure Lean 4: zero `sorry`, zero `partial def`, zero FFI, standard axioms only.
 

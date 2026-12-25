@@ -73,12 +73,27 @@ class HardwareProfile:
 @functools.lru_cache(maxsize=8)
 def load_profiles(profiles_dir: Path = PROFILES_DIR) -> tuple[HardwareProfile, ...]:
     out: list[HardwareProfile] = []
+    seen_ids: set[str] = set()
+    known_rules = set(MEASURED_RULES)
+    known_sources = set(MEASURED_SOURCES)
     for p in sorted(profiles_dir.glob("*.json")):
         raw = json.loads(p.read_text(encoding="utf-8"))
+        pid = str(raw["id"])
+        if pid in seen_ids:
+            raise ValueError(f"duplicate hardware profile id {pid!r} in {p}")
+        seen_ids.add(pid)
+        verified_rules = tuple(raw.get("verified_rules") or ())
+        bad_rules = [r for r in verified_rules if r not in known_rules]
+        if bad_rules:
+            raise ValueError(f"unknown verified_rules in {p}: {bad_rules}")
+        verified_sources = tuple(raw.get("verified_sources") or ())
+        bad_sources = [s for s in verified_sources if s not in known_sources]
+        if bad_sources:
+            raise ValueError(f"unknown verified_sources in {p}: {bad_sources}")
         lim = raw.get("limits") or {}
         out.append(
             HardwareProfile(
-                id=str(raw["id"]),
+                id=pid,
                 chip=str(raw["chip"]),
                 family=str(raw["family"]),
                 macos=str(raw["macos"]),
@@ -92,8 +107,8 @@ def load_profiles(profiles_dir: Path = PROFILES_DIR) -> tuple[HardwareProfile, .
                     grid_axis_wrap=int(lim.get("grid_axis_wrap", 1 << 32)),
                 ),
                 mathtab_sha256=raw.get("mathtab_sha256"),
-                verified_rules=tuple(raw.get("verified_rules") or ()),
-                verified_sources=tuple(raw.get("verified_sources") or ()),
+                verified_rules=verified_rules,
+                verified_sources=verified_sources,
                 allows_measured_tags=bool(raw.get("allows_measured_tags", False)),
                 fp32_ftz=bool(raw.get("fp32_ftz", True)),
                 tensor_nax=bool(raw.get("tensor_nax", False)),
@@ -103,7 +118,7 @@ def load_profiles(profiles_dir: Path = PROFILES_DIR) -> tuple[HardwareProfile, .
                 notes=str(raw.get("notes", "")),
             )
         )
-    out.sort(key=lambda p: (p.family, p.chip, p.macos, p.os_build))
+    out.sort(key=lambda p: (p.family, p.chip, p.macos, p.os_build, p.id))
     return tuple(out)
 
 LEAN_OUT = ROOT / "lean" / "AIRLean" / "Verdict" / "HwProfiles.lean"
@@ -175,8 +190,8 @@ def render_lean(profiles: tuple[HardwareProfile, ...]) -> str:
         "# Hardware validation profiles (generated from `airlean/hw/profiles/*.json`)\n"
         "\n"
         "Do not hand-edit this file: add or update a JSON profile under `airlean/hw/profiles/`\n"
-        "(via `scripts/hw_profile.py --write`) and run `scripts/sync_hw_profiles.py`.\n"
-        "`tests/cli/test_hw_profiles.py` fails if this file drifts from `airlean/hw/profiles/*.json`.\n"
+        "and run `scripts/sync_hw_profiles.py`.\n"
+        "`tests/test_docs_and_hygiene.py` and `tests/test_contracts.py` fail if this file drifts from `airlean/hw/profiles/*.json`.\n"
         "-/\n"
         "\n"
         "namespace AIRLean.Verdict\n"

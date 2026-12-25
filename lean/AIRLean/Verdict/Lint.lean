@@ -5,7 +5,7 @@ import AIRLean.Verdict.Py
 import AIRLean.Verdict.Seal
 
 /-!
-# The float-CAS lint (`airlean/air/lint.py` `float_cas_compare` asks it, BUGS.md N11)
+# The float-CAS lint (`Cmd.VerdictCheck` / `Cmd.NativeChecks`, BUGS.md N11)
 
 A compare-and-swap loop on `atomic<float>` must decide whether the exchange succeeded by
 comparing bits. When it decides with an equality `fcmp` on the value the exchange returned, a
@@ -15,8 +15,7 @@ exits, so that thread's update is lost (with `oeq` a stored NaN never compares e
 loop spins). The lint reports it DEFINITE: the AIR itself is the evidence.
 
 `findings` is the lint's rule over a parsed module (`AIRLean.IR.Parse.parseModule`), function by
-function in text order. It generates the findings: Python only words them (the former Python
-scan of the text, frozen in `tests/fixtures/lean_answers/air_lint.json`):
+function in text order (contract fixtures in `tests/fixtures/lean_answers/air_lint.json`):
 
 * a CAS is a call to `@air.atomic.[\w.]*cmpxchg[\w.]*.f32` that returns `float`, its result a
   plain name `%[\w.]+` (`_CAS`);

@@ -19,8 +19,8 @@ command buffer or encoder id is listed twice. The fast tables keep every entry o
 the commit, host and completion times by command buffer), `CmdOrder.Trace.cb` / `CmdOrder.Trace.enc` only the first;
 with a repeated id the fast graph has edges `GE` lacks (e.g. encoder 1 listed in command buffers 10
 and 20: a signal in 20 gets an edge from encoder 1, which `EncBefore` denies), so the fast verdict
-could say "ordered" where `verdict` says "unordered". Traces from `hazard.Trace` meet it: both lists
-come from Python dicts, and `hazardcheck` checks it (`keysUniqueB`, `keysUnique_of`) before asking.
+could say "ordered" where `verdict` says "unordered". `Cmd.HazardCheck` checks key uniqueness
+(`keysUniqueB`, `keysUnique_of`) on every trace before querying (exercised by `CmdTest.NativeSuite`).
 
 Not proved: that `verdictFast` never returns an error, i.e. that `reach`'s fuel suffices and that
 `trackedOk` holds (it does when operation positions are distinct and each operation is listed once

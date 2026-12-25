@@ -5,13 +5,13 @@ import Lean.Data.Json
 
 Every Lean decider appends a JSON seal record (`Seal.Record`) to the file named by
 `AIRLEAN_SEAL_LOG` whenever it decides a `CONFIRMED` or `DEFINITE` verdict. At the end of
-`analyze.run_pipeline`, `verdictcheck` (`verify_seals`) reads that log directly and runs
-`verifySeals` against every `CONFIRMED`/`DEFINITE` finding in the report. Any finding without a
-matching record from its authorized Lean decider fails verification (exit 4).
+the native pipeline (`AIRLean.Native.Pipeline`), `verdictcheck` (`verify_seals`) reads that log
+directly and runs `verifySeals` against every `CONFIRMED`/`DEFINITE` finding in the report. Any
+finding without a matching record from its authorized Lean decider fails verification (exit 4).
 
-This replaces Python's self-reported `details.lean` inference: a forged finding injected in
-Python (even with forged `details.lean` / `details.rule`) has no seal record in the log and is
-rejected by Lean.
+This prevents unsealed findings from entering a report: a forged finding injected outside an
+authorized decider (even with forged `details.lean` / `details.rule`) has no seal record in the
+log and is rejected by Lean.
 
 Proved:
 * `verifySeals_ok`: when `verifySeals` returns no unsealed findings, every `CONFIRMED`/`DEFINITE`
@@ -41,7 +41,7 @@ def tierRank (t : String) : Nat :=
 
 def isStrong (t : String) : Bool := t == CONFIRMED || t == DEFINITE
 
-/-- Stage-B rules replayed by `airlean-check` (`airlean/engine/verify.py` `REPLAYED_RULES`). -/
+/-- Stage-B rules replayed by `airlean-check` (`AIRLean.Rec.Cert` / `AIRLean.Check.Replay`). -/
 def replayedRules : List String :=
   ["out-of-bounds", "null-access", "dead-object", "constant-write", "div-by-zero", "sdiv-overflow",
    "unreachable", "poison-use", "race-threadgroup", "race-device", "race-relaxed-flag", "race-texture",

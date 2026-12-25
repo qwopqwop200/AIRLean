@@ -5,8 +5,8 @@ import AIRLean.Sem.RaceDet
 /-!
 # What a kernel's AIR says about its bindings (`hazardcheck` `air`)
 
-The AIR facts the inter-dispatch checker reads without running a kernel (`airlean/hazard/
-bindings.py`, `host.py`, `launch.py`), computed from the Lean parse of the kernel's AIR:
+The AIR facts the inter-dispatch checker reads without running a kernel (`Cmd.HazardCheck` /
+`Cmd.HazardExtCmd`), computed from the Lean parse of the kernel's AIR:
 * the buffer bindings: read-only (AIR `readonly`, access `read`, the constant address space, or
   unused), declared, unused (`air.arg_unused`, or a `[[function_constant]]` argument whose
   constant is false in the launch: `Check.Replay.fcGuard`), declared read-only (access `read`
@@ -23,8 +23,8 @@ One reaches a DEFINITE verdict: a binding declared read-only adds no may-write e
 ordering of a tracked buffer, which is what Metal's hazard tracking goes by (the declaration,
 not what the kernel does); `HazardBind.mayWrite_false` states that a binding read as never
 written is declared read-only at every index it is bound at, so the edge is dropped only by
-the declaration Metal reads. `tests/hazard/test_hazard_air.py` pins them to the Python definitions
-they replaced (frozen in `tests/fixtures/lean_answers/hazard_air.json`).
+the declaration Metal reads. Tested via `CmdTest.NativeSuite` and
+`tests/fixtures/lean_answers/hazard_air.json`.
 -/
 
 namespace AIRLean.HazardAir
@@ -57,7 +57,7 @@ def constIntToPtr : Value → Bool
     | .select c a b => constIntToPtr c || constIntToPtr a || constIntToPtr b
   | _ => false
 
-/-- The operand values of an instruction (Python `Instr.args`, and a phi's incoming values). -/
+/-- The operand values of an instruction (including a phi's incoming values). -/
 def opValues : Op → List Value
   | .bin _ a b | .icmp _ a b | .fcmp _ a b | .store a b _ | .extractelement a b
   | .shufflevector a b _ | .insertvalue a b _ | .atomicrmw _ a b _ => [a, b]

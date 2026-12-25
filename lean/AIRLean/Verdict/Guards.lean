@@ -7,16 +7,15 @@ import AIRLean.Api.ApiRules
 /-!
 # Tier guards, the preview gate and known-bug labels
 
-The rules of `airlean/engine/findings.py` (docs/findings.md, "Tier guards", "Preview gate",
-"Known-bug labels") as Lean functions over a finding record. `lake exe airlean-bin verdictcheck` evaluates
-them for `findings.guard_tiers`, `findings.gate_preview` and `findings.label_known`
-(`airlean/lean/verdict.py`); they are the only form of these rules (the Python forms were removed
-after the two agreed on every test request).
+The verdict tier rules (`docs/findings.md`, "Tier guards", "Preview gate", "Known-bug labels")
+as native Lean functions over a finding record. `lake exe airlean-bin verdictcheck`
+(`Cmd.VerdictCheck` / `AIRLean.Native.Pipeline`) evaluates `guard_tiers`, `gate_preview`, and
+`label_known` directly; Lean owns all verdict rules with no Python mirror.
 
-A finding is the record `Finding.to_dict` writes: kind, tier, kernel, message, address, the
-two witness threads, the dispatch origin, and `details`, kept as JSON and read with Python's
-semantics (`Verdict/Py.lean`): the guards read whichever fields their producer
-(`details.source`) sets, with Python's tests (`is True`, truthiness, `==`).
+A finding is the JSON finding record: kind, tier, kernel, message, address, the
+two witness threads, the dispatch origin, and `details`, kept as JSON and read via
+`Verdict/Py.lean`: the guards read whichever fields their producer (`details.source`) sets,
+using strict JSON truthiness and equality helpers (`isTrue`, `truthy`, `pyEq`).
 
 What is proved: a guard never makes a verdict stronger (`decideTier_rank`), a SUSPECT finding
 always passes (`violation_suspect`), Apple code and unknown producers never pass
@@ -37,7 +36,7 @@ def SUSPECT := "suspect"
 def rank (t : String) : Nat :=
   if t == CONFIRMED then 0 else if t == DEFINITE then 1 else if t == SUSPECT then 2 else 3
 
-/-- The fields of `dispatch.Finding` the rules read. `details` is `{}` for Python's None. -/
+/-- The fields of a finding record that the rules read. `details` defaults to `{}` when null. -/
 structure Finding where
   kind : String
   tier : String
@@ -69,12 +68,12 @@ def OOB : List String := ["oob-read", "oob-write"]
 def GPU_VALIDATION_KINDS : List String := ["oob-read", "oob-write", "stack-overflow", "misaligned"]
 
 /-- The value of a details field the rule compares as an integer; `none` when it is not one
-(Python would compare or fail on it; the guard fails closed, `malformed`). -/
+(the guard fails closed with `malformed`). -/
 def detInt (f : Finding) (k : String) : Option Int := int? (get f.details k)
 
 def malformed (what : String) : Option String := some s!"malformed details: {what}"
 
-/-! ## The allow-rules, per producer (formerly Python's findings.RULES) -/
+/-! ## The allow-rules, per producer -/
 
 /-- `dispatch.not_interpreted`: words of the origin for what the recorder could not capture,
 other than bound textures and raytracing, which the interpreter models. -/
@@ -83,7 +82,7 @@ def notInterpreted (origin : String) : List String :=
     w.toList.reverse.take 13 == "(unsupported)".toList.reverse &&
       w != "textures-bound(unsupported)" && w != "raytracing(unsupported)"
 
-/-- An interpreter OOB made CONFIRMED by a GPU replay (formerly Python's findings._promoted). -/
+/-- An interpreter OOB made CONFIRMED by a GPU replay. -/
 def promoted (f : Finding) : Option String :=
   if !OOB.contains f.kind then some s!"no rule makes an interpreter {f.kind} CONFIRMED"
   else if !isTrue (f.d "inputs_exact") then some "CONFIRMED without a GPU replay on exact inputs"
@@ -91,7 +90,7 @@ def promoted (f : Finding) : Option String :=
   else if pyEq (f.d "observed") (.str "neighbour-fill") && isTrue (get (f.d "fill") "observed") then none
   else some "CONFIRMED without a GPU validation replay or neighbour fill that showed the access"
 
-/-- The interpreter's findings (formerly Python's findings._sem). -/
+/-- Allow-rule for Stage B evaluator findings. -/
 def semRule (f : Finding) : Option String :=
   let has (k : String) := (get? f.details k).isSome
   if f.tier == CONFIRMED then promoted f
@@ -146,7 +145,7 @@ def lintRule (f : Finding) : Option String :=
 this (measured on M4, docs/apple-gpu.md 6). -/
 def gridAxisWrap : Int := 4294967296
 
-/-- Python's `-(-a // b)`: the ceiling of `a / b` for `b ≥ 1`. -/
+/-- Ceiling division `ceil(a / b)` for `b ≥ 1`. -/
 def ceilDiv (a b : Int) : Int := -((-a) / b)
 
 /-- A JSON list of integers (`strictInt`). -/
@@ -170,8 +169,7 @@ def gridLosses (grid tpt : List Int) (threads : Bool) : List (Int × Int) :=
 
 /-- A grid-axis-wrap DEFINITE needs a recorded grid (`details.grid`, `tpt`, `kind`, copied from
 the recorded launch) with an axis of at least 2^32 threads on which fewer threadgroups execute
-than are launched, and those are the numbers the finding reports (formerly Python's
-findings._launch). -/
+than are launched, and those are the numbers the finding reports. -/
 def launchRule (f : Finding) : Option String :=
   if f.kind != "launch-limit" || f.tier != DEFINITE then
     some s!"check_launch gives only DEFINITE launch-limit, not {f.tier} {f.kind}"
@@ -252,9 +250,8 @@ def overlapRelations : List String :=
   ["concurrent-encoder", "icb-call", "cross-encoder-mtl4", "cross-command-buffer", "cross-queue"]
 def directionNames : List String := ["RAW", "WAR", "WAW"]
 
-/-- Whether `relation` is one of `overlapRelations` and `directions` names a direction (formerly
-Python's hazard.observed_unordered). A string of directions is iterated by character,
-as Python did. -/
+/-- Whether `relation` is one of `overlapRelations` and `directions` names a direction.
+A string of directions is iterated by character. -/
 def observedUnordered (relation directions : Json) : Bool :=
   let dirs : List Json := match directions with
     | .arr a => a.toList
@@ -340,21 +337,18 @@ def gpuNondeterminismRule (f : Finding) : Option String :=
     some "no differing buffer across replays on exact inputs"
   else none
 
-/-- The caps that also block the format-confusion signature (formerly Python's
-diffexec._sig_caps). -/
+/-- The caps that also block the format-confusion signature. -/
 def sigCapPrefixes : List String :=
   ["interpreter findings", "atomics", "pointer fixups", "tensor operations"]
 
 def sigCaps (caps : List String) : List String :=
   caps.filter fun c => sigCapPrefixes.any (startsWith c)
 
-/-- Whether the per-element signatures (their truthiness flags) confirm the mismatch (formerly
-Python's diffexec._sig_confirms). -/
+/-- Whether the per-element signatures (their truthiness flags) confirm the mismatch. -/
 def sigConfirms (approx : Bool) (sigs : List Bool) (caps : List String) : Bool :=
   decide (sigs.length ≥ (if approx then 2 else 1)) && sigs.all id && (sigCaps caps).isEmpty
 
-/-- The kept elements' signatures, the last one standing for the `n_elements` not kept (formerly
-Python's diffexec._sig_list). -/
+/-- The kept elements' signatures, the last one standing for the `n_elements` not kept. -/
 def sigList (d : Json) : Option (List Bool) := do
   let els := match get d "elements" with | .arr a => a.toList | _ => []
   let sigs := els.map fun e => truthy (get e "signature")
@@ -489,7 +483,7 @@ def kernelIdentityRule (f : Finding) : Option String :=
   else if strictInt (f.d "dispatches_in_call") != some (1 : Int) then some "call did not bracket a single dispatch"
   else none
 
-/-- The allow-rule of each producer (`details.source`; formerly Python's findings.RULES). -/
+/-- The allow-rule of each producer (`details.source`). -/
 def rules : List (String × (Finding → Option String)) :=
   [("sem", semRule), ("tensor-op", tensorOpRule), ("symb", symbRule), ("lint", lintRule),
    ("launch", launchRule), ("hazard", hazardRule), ("hazard-sem", semRule),
@@ -535,7 +529,7 @@ def decideTier (f : Finding) : String :=
 /-! ## The preview gate (`findings.gate_preview`) -/
 
 /-- The preview table: finding kinds, producers, rules and paths in preview, with the AIRLean
-version that added them (copied for the tests in `tests/verdict_tables_ref.py`). Every entry
+version that added them. Every entry
 entered under the untagged `0.1.0` pre-1.0 development series and is scheduled for graduation review at `1.1.0` once it
 has shipped one minor release with zero false positives on controls and a library suite. -/
 def previewTable : List (String × String) :=
@@ -644,8 +638,8 @@ def assumptionGateJson (f : Finding) : Bool × String :=
 
 /-! ## Known-bug labels (`findings.label_known`)
 
-The table is `knownBugs` (written here) and the entries the request carries (`known_bugs.json`
-of the bug folders, `airlean/engine/bugdb.py`, read by `KnownBug.ofJson`), merged by `order`. A label
+The table is `knownBugs` (written here) and any external `known_bugs.json` entries passed in the
+request (read by `KnownBug.ofJson`), merged by `order`. A label
 never touches a tier: `known` returns labels only, and no guard reads the table. -/
 
 /-- The extra conditions of known-bug entries (their JSON form in `When.ofJson`). -/
@@ -680,8 +674,7 @@ def i207536 : String :=
   "emulated 64-bit simd reductions shuffle from the inactive lanes of a partial simdgroup " ++
   "(0 on Apple GPUs: sum stays right, prod/amax/amin can return 0)"
 
-/-- The known bugs written here (copied for the tests in `tests/verdict_tables_ref.py`, in this
-order); the bug folders add theirs between them by `order`. -/
+/-- The built-in known bugs table; external bug folders add theirs between them by `order`. -/
 def knownBugs : List KnownBug := [
   { id := "N81", lib := "mlx", kernels := ["nvfp4_qmm_t_float_*", "nvfp4_qmm_n_*", "nvfp4_gather_qmm_t_float_*",
       "nvfp4_gather_qmm_t_bfloat16_*", "nvfp4_gather_qmm_n_*", "nvfp4_gather_qmm_rhs_*"], kinds := ["oob-read"],
@@ -823,7 +816,7 @@ def vtuple (v : String) : List Nat :=
 /-- `findings._v3`. -/
 def v3 (v : String) : List Nat := ((vtuple v) ++ [0, 0, 0]).take 3
 
-/-- Lexicographic `<` on version lists (Python tuple order). -/
+/-- Lexicographic `<` on version lists. -/
 def vlt : List Nat → List Nat → Bool
   | [], [] => false
   | [], _ :: _ => true
@@ -864,7 +857,7 @@ def packages : List String := ["mlx", "torch"]
 def pathParts (p : String) : List String := (p.splitOn "/").filter fun s => s != "" && s != "."
 
 /-- Whether an entry of `lib` applies to a finding with this owner label, and the version the
-label names (formerly Python's findings._owner_version). -/
+label names. -/
 def ownerVersion (owner lib : String) : Bool × Option String :=
   if startsWith owner "library " && !contains owner "owner not recorded" then
     let rest := String.ofList (owner.toList.drop 8)

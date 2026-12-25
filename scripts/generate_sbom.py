@@ -54,8 +54,8 @@ def build_sbom(repo: Path = REPO, artifacts: Iterable[Path] = ()) -> dict:
     lock = tomllib.loads(lock_path.read_text(encoding="utf-8"))
     packages = lock.get("package", [])
 
-    # Walk transitive runtime dependencies from uv.lock so transitive runtime packages
-    # (e.g. pyobjc-core, pyobjc-framework-cocoa) are marked scope="required".
+    # Walk transitive runtime dependencies from uv.lock so any transitive runtime packages
+    # (currently none; core pyproject.toml has zero third-party runtime deps) get scope="required".
     pkg_by_name: dict[str, list[dict]] = {}
     for pkg in packages:
         pname = str(pkg.get("name", ""))

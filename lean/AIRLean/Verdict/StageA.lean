@@ -1,7 +1,7 @@
 import AIRLean.Verdict.Guards
 
 /-!
-# Stage A's rules (`airlean/gpu/check.py`)
+# Stage A's rules (`AIRLean.Native.Pipeline` / `lean/ffi/metal_host.m`)
 
 Stage A replays a launch on the GPU under Metal's shader validation layer and, optionally,
 several times without it. The validation message and the differing outputs are observations

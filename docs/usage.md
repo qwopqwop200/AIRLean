@@ -10,9 +10,10 @@ Most users need only the first two sections: [Install](#install) and
 - [In CI](#in-ci): configuration file, suppression file, PR mode, `diff`, `osv`, `diagnose`,
   sharding/`merge`, `stream`, output formats, GitHub Action
 - [Other commands](#other-commands): `init`, `verify-opt`, `metallib-audit`, `hw-litmus`,
-  `verify-det`, `webgpu-gate`, `const-time`, `air-reduce`, `check-batch-invariant`, `setup`,
-  `doctor`, `demo`, `selftest`, `verify`, `prove`, `rec`, `analyze --untrusted`, `export`,
-  `report`, `report-fp`, `nan-origin`, `explain`, `perf`, `clean`, `completion`
+  `verify-det`, `webgpu-gate`, `const-time`, `air-reduce`, `check-batch-invariant`, `lint-report`,
+  `verify-receipt`, `metal-info`, `wavecheck`, `setup`, `doctor`, `demo`, `selftest`, `verify`,
+  `prove`, `rec`, `analyze --untrusted`, `export`, `report`, `report-fp`, `nan-origin`, `explain`,
+  `perf`, `clean`, `completion`
 - [How the analysis runs](#how-the-analysis-runs): recordings, time limits, filters, the
   findings document, fingerprints, the result cache, memory, canaries, Apple code
 - [Troubleshooting](#troubleshooting), [FAQ](#faq), [Exit codes](#exit-codes),
@@ -31,9 +32,10 @@ GPU operations across launches.
 ## Install
 
 Follow the [README quick start](../README.md#quick-start) to install the prebuilt macOS arm64
-wheel (which bundles the `airlean-bin` multicall binary with shims for the 13 Lean runtime tools in
-`airlean.lean.exe.EXES` — including `wavecheck` — plus `metallibparse`, `nativecli`, and CaDiCaL so
-elan is not needed), or install from a source checkout with `airlean setup --lean`.
+wheel (which bundles the stripped ~31.3 MB `airlean-bin` multicall binary with shims for all 22
+Lean runtime subcommands in `airlean.lean.exe.EXES` / `PROD_SUBCMDS` — including `cli`,
+`nativecli`, `wavecheck`, and 6 Core Engine subcommands — plus CaDiCaL so elan is not needed), or
+install from a source checkout with `airlean setup --lean`.
 Xcode and the Metal toolchain are required (`xcrun metal --version`; on Xcode 26+, run
 `xcodebuild -downloadComponent MetalToolchain` if missing).
 
@@ -47,29 +49,31 @@ Homebrew, uv or conda. `check` and `record` refuse such an interpreter with a us
 (exit 2) that says so.
 
 **Lean executables.** Lean decides every verdict, so every analysis needs the Lean
-binaries. In a source checkout, `airlean setup --lean` builds them with elan (~311k lines across
-441 `.lean` files — 408 under `lean/AIRLean/`, `0` `partial def` declarations under `lean/AIRLean/`,
+binaries. In a source checkout, `airlean setup --lean` builds them with elan (`483` `.lean` files
+total — `442` under `lean/AIRLean/`, `0` `partial def` declarations under `lean/AIRLean/`,
 ~1.5 GB in `lean/.lake`): the proofs and `airlean-bin` (the default `lake build` target in
-`lean/`, a multicall binary dispatching 15 subcommands: the 13 runtime deciders `airlean doctor`
-lists — including `wavecheck` with 57 compiled persistent JSON-RPC Wave 1–9 ops — plus
-`metallibparse` and `nativecli`; Python invokes `airlean-bin <tool>` directly, and POSIX shell
-shims are also created in `bin/`). Runtime `*Defs`/`*Core`/`*Keys` modules keep heavy proofs out
-of `airlean-bin`'s build closure. Run `airlean setup --lean` once, and again after `lean/`
-changes; a run whose Lean binary is missing or stale stops with exit 4 and names that command.
-`lean/lakefile.toml` defines a second multicall target, `airlean-test`, which dispatches 13 test
-drivers including `native-suite` (20 compiled native Lean test suites); the tests that need one
-build `airlean-test` (`cd lean && lake build airlean-test` builds it by hand).
+`lean/`, a multicall binary dispatching 22 subcommands — all 22 listed in `airlean.lean.exe.EXES`
+/ `PROD_SUBCMDS`, including `cli`, `nativecli`, `wavecheck` with 57 compiled persistent JSON-RPC
+Wave 1–9 ops, and 6 Core Engine subcommands with 61 ops; callers invoke `airlean-bin <tool>`
+directly, and POSIX shell shims are also created in `bin/`). Runtime `*Defs`/`*Core`/`*Keys`
+modules keep heavy proofs out of `airlean-bin`'s build closure. Run `airlean setup --lean` once,
+and again after `lean/` changes; a run whose Lean binary is missing or stale stops with exit 4
+and names that command. `lean/lakefile.toml` defines a second multicall target, `airlean-test`,
+which dispatches 13 test drivers including `native-suite` (`37` compiled native Lean test suites
+in `lean/CmdTest/NativeSuite.lean` and `lean/CmdTest/NativeSuiteWaves.lean`, built as a separate
+`CmdTest` library with `-O0`); the tests that need one build `airlean-test`
+(`cd lean && lake build airlean-test` builds it by hand).
 
 **Wheels.** The macOS arm64 wheel (`scripts/build_wheel.py`, built by
-`.github/workflows/release.yml` on `v*` tags; about 65–70 MB) carries `airlean-bin` (with its
-shims) prebuilt, with the Lean sources it was built from; it needs no elan and runs the bundled
-`airlean-bin` only when the executable, `libleanshared.dylib`, and bundled Lean sources match
-their SHA-256 stamps (otherwise exit 4). Any other wheel (or a locally built sdist) has no Lean
-binaries: every analysis stops with exit 4. An installed wheel runs every command except
-`airlean dev` (and `selftest --full`) on its own and writes to `~/.cache/airlean`. `selftest` in a
-wheel runs `doctor --probes` and the bundled buggy/fixed example pairs; the full regression gate
-(`selftest --full` and `python -m airlean.dev.bench`) still reads `scripts/` and `tests/` from a
-source checkout. There `setup --lean` only checks the wheel's Lean binary.
+`.github/workflows/release.yml` on `v*` tags) carries the stripped `airlean-bin` (~31.3 MB, with
+its shims) prebuilt, with the Lean sources it was built from; it needs no elan and runs the
+bundled `airlean-bin` only when the executable, `libleanshared.dylib`, and bundled Lean sources
+match their SHA-256 stamps (otherwise exit 4). Any other wheel (or a locally built sdist) has no
+Lean binaries: every analysis stops with exit 4. An installed wheel runs every user CLI command on
+its own and writes to `~/.cache/airlean`. `selftest` in a wheel runs `doctor --probes` and the
+bundled buggy/fixed example pairs; the full checkout regression suite (`tests/test_regression_bugs.py`,
+`lake exe airlean-test native-suite`) runs from a source checkout. In a wheel, `setup --lean` only
+checks the bundled Lean binary.
 
 `airlean --version` (and `airlean.__version__`) prints the installed version; every `--report`
 and `--json` file names it too. Give it in issue reports.
@@ -194,12 +198,12 @@ All options (`analyze` takes the same analysis options):
 | `--threadgroups all\|auto` | `all`: run every threadgroup until the time limit; `auto`: the grid's corners, its shape boundaries and a sample. Default: `all` for your own kernels (owner label `your kernel`), `auto` for the others |
 | `--max-per-kernel N` | Run stage B on at most N launch signatures per kernel and code: the first, the last and evenly spaced ones between (default: all, 2 with `--quick`). The others count as `not analysed: filtered` |
 | `--quick` | `--sem-time-limit 10 --max-per-kernel 2`, unless those are given, and disables the default stage D sample (like `--no-diffexec`) |
-| `--symbolic` | Also run stage C, the symbolic all-threads stage (`airlean/symb`, `leaneval --symb`), on launches stage B ran only in part ([analyses.md#symbolic-mode](analyses.md#symbolic-execution-stage-c-airleansymb)) |
-| `--diffexec` | Run stage D (`airlean/gpu/diffexec.py`) on up to `--diffexec-max` launches with exact inputs: compare the GPU result with the evaluator on the same AIR. A difference on exactly known bytes is a compiler or driver miscompile (`gpu-interp-mismatch`). Even without `--diffexec`, `check` and `analyze` run a budget-limited stage D sample (up to 4 launches, 15 s) on risk-ordered kernels unless `--no-diffexec` or `--quick` is given |
+| `--symbolic` | Also run stage C, the symbolic all-threads stage (`leaneval --symb` / `symbcheck`), on launches stage B ran only in part ([analyses.md#symbolic-mode](analyses.md#symbolic-execution-stage-c)) |
+| `--diffexec` | Run stage D (`lean/ffi/metal_host.m` vs `leaneval`) on up to `--diffexec-max` launches with exact inputs: compare the GPU result with the evaluator on the same AIR. A difference on exactly known bytes is a compiler or driver miscompile (`gpu-interp-mismatch`). Even without `--diffexec`, `check` and `analyze` run a budget-limited stage D sample (up to 4 launches, 15 s) on risk-ordered kernels unless `--no-diffexec` or `--quick` is given |
 | `--no-diffexec` | Disable the default budget-limited stage D sample on risk-ordered launches |
 | `--diffexec-max N` | Launches compared by stage D with `--diffexec`, one per kernel and code (default 50) |
 | `--diffexec-time-limit S` | Evaluator time limit per launch in stage D (default 60 s) |
-| `--precision` | `analyze` only: also run the shadow-precision search on launches with exact inputs, one per kernel and code (at most 50, 60 s each): SUSPECT `precision-loss` findings where an operation loses half the significand bits on the recorded inputs ([findings.md](findings.md#precision-analyze---precision-airleanchecksprecisionpy)) |
+| `--precision` | `analyze` only: also run the shadow-precision search on launches with exact inputs, one per kernel and code (at most 50, 60 s each): SUSPECT `precision-loss` findings where an operation loses half the significand bits on the recorded inputs ([findings.md](findings.md#precision-analyze---precision)) |
 | `--report R.md` | Markdown report |
 | `--json [F]` | Write the findings document, also for a run without findings. `--json` (or `--json -`) writes it to stdout; every other line, the program's output included, then goes to stderr |
 | `--all` | Also print SUSPECT findings (with `--fail-on` naming `suspect`, they are printed anyway) |
@@ -210,15 +214,17 @@ All options (`analyze` takes the same analysis options):
 | `--changed-since REF` | Analyse only launches of kernels whose code is not in the baseline REF ([PR mode](#pr-mode)) |
 | `--new-since REF` | Findings the baseline REF holds are listed as suppressed and do not count for the exit status ([PR mode](#pr-mode)) |
 | `--debug` | Print the traceback of an AIRLean error, not only its one-line message (every command accepts it) |
-| `--no-hazard` | Skip the inter-dispatch checks (`airlean/hazard/`: `dispatch-race`, `launch-limit` from pipeline limits, `gpu-error`) |
+| `--no-hazard` | Skip the inter-dispatch checks (`hazardcheck` / `hazardextcmd`: `dispatch-race`, `launch-limit` from pipeline limits, `gpu-error`) |
 | `--require-coverage FRACTION` | Exit 3 when fewer than FRACTION (0 to 1) of the recorded launches had every threadgroup analysed with exact inputs (N/M compared with FRACTION as written, exactly) |
+| `--strict-complete` | Exit 3 whenever any active analysis stage reports `"incomplete"` or `"not_run"` (also supported on `airlean kernel`) |
+| `--compare-assumptions BASELINE.json` | Compare trust-assumption footprints against `BASELINE.json` (also supported on `airlean kernel`) |
 | `--apple-air` | Also disassemble and analyse Apple code ([Apple code](#apple-code)) |
 | `--live-validation` | `check` only: run the program a second time under Metal's shader and API validation, which also checks launches stage A cannot replay (MPS, MPSGraph, Core ML). Slower; its findings are preview ([findings.md](findings.md#live-validation)) |
 | `--target-profile SLUG` | Check cross-GPU portability via Lean `wavecheck portability_check` (`Verdict/PortabilityCheck.lean`) against a specific Apple Silicon profile slug or `all` (e.g. M1/M2 48 KiB TG cliff, M5/M6 >64 KiB, M1–M5 vs M6 FTZ, `ls_tg`, NAX) |
 | `--kernel GLOB` | Check and report only launches of kernels whose name matches GLOB (shell pattern, repeatable) ([Launch filters](#launch-filters)) |
 | `--skip-kernel GLOB` | Leave out launches of kernels matching GLOB (repeatable) |
 | `--after-mark LABEL`, `--before-mark LABEL` | Only launches after (from the first launch after) or before `mtlrec_mark(LABEL)`, in the process that set the mark |
-| `--preview` | Let checkers still in preview report CONFIRMED/DEFINITE; without it their findings stay SUSPECT ([findings.md](findings.md#preview-gate-findingsgate_preview)) |
+| `--preview` | Let checkers still in preview report CONFIRMED/DEFINITE; without it their findings stay SUSPECT ([findings.md](findings.md#preview-gate)) |
 | `--triage` | Re-examine OOB SUSPECT findings of stages B and C with GPU validation replay (benign races are dismissed by default; [findings.md](findings.md#suspect-auto-triage---triage)) |
 | `--witness DIR` | Write a witness certificate for each DEFINITE finding (and CONFIRMED findings promoted from DEFINITE) into DIR ([`airlean verify`](#airlean-verify)) |
 | `--config FILE`, `--no-config` | Load options from an explicit TOML config file, or ignore config files ([Configuration](#configuration)) |
@@ -249,7 +255,7 @@ check that the finding is real.
 ```
 
 An entry whose kernel family has a known bug gets a `known bug:` line before the advice
-([findings.md](findings.md#known-bug-labels-findingslabel_known)); it is a label, the finding
+([findings.md](findings.md#known-bug-labels)); it is a label, the finding
 stays.
 
 A witness thread is named by its position in the threadgroup and the threadgroup's position
@@ -847,7 +853,7 @@ has not been measured. The action runs `airlean doctor --json` first; when it re
 `"false"`, `check`/`kernel` run with `--no-gpu` (`pytest` runs with `--airlean-no-gpu`) and the
 step summary says so with doctor's output (set `require-gpu: "true"` to exit `3` instead). The
 coverage block then says `GPU validation: not run`, so no CONFIRMED finding from the GPU stage
-can appear and no clean GPU stage is claimed. Run `airlean check` / `scripts/gpu_gate.sh` locally
+can appear and no clean GPU stage is claimed. Run `airlean check` / `airlean selftest` locally
 on an Apple Silicon Mac for full stage A GPU validation and replay (if a downstream repository
 ever runs `airlean-action` on its own Mac runner, never attach it to untrusted `pull_request` or
 `pull_request_target` events).
@@ -878,7 +884,8 @@ airlean verify-opt BASELINE.metal CANDIDATE.metal \
   [--dual-ad] [--fp-cert FILE] [--json -]
 ```
 
-Lean-decided verification oracle for AI kernel auto-optimization loops (CLI and `airlean.checks.opt.verify_opt`):
+Lean-decided verification oracle for AI kernel auto-optimization loops (executed natively via
+`airlean-bin cli` / `wavecheck`):
 
 1. **Tier 0 (Compile, provenance & Lean static lint)**: hashes baseline, candidate, AIR, and effective `.spec` artifacts (failing closed with `spec_digest_mismatch` before Tiers 1–3 when `--spec-sha256` or `AIRLEAN_OPT_SPEC_SHA256` does not match), compiles both kernels, and runs `verdictcheck` `opt_lint` (`PrecisionLint`, `BarrierLint`, `ShiftAlignCheck`, `FeatureCheck`) on the candidate AIR.
 2. **Tier 1 (Stage B safety)**: runs Lean `leaneval` across user, edge, and random fills (with non-zero sentinel prefills on writable outputs to catch no-op/skipped-tail shortcuts) plus any `--extra-shape` tail grids to catch OOB accesses, data races, barrier divergence, uninitialized reads, and UB.
@@ -975,6 +982,20 @@ Compares two recordings (`B=1` vs `B=K`, default `--batch-size 4`) via `Prove/Ba
 (`wavecheck batch_inv`) to detect batch-size-dependent dispatch switches (PSO switch, threadgroup
 size change, or non-linear grid scaling). Exits `1` when a switch is detected, `0` otherwise.
 
+### Native CLI utilities (`lint-report`, `verify-receipt`, `metal-info`, `wavecheck`)
+
+```bash
+airlean lint-report FINDINGS.json REPORT.md [--json [FILE]]    # alias: report-lint
+airlean verify-receipt RECEIPT.json [--json [FILE]]
+airlean metal-info [--host-bin PATH] [--json [FILE]]
+airlean wavecheck OP [JSON_FILE] [--json [FILE]]
+```
+
+- `airlean lint-report` (alias `report-lint`): validates a Markdown report against its `findings-v1` JSON ground truth.
+- `airlean verify-receipt`: checks structural and SHA-256 digest integrity of a `verify-opt` receipt JSON file.
+- `airlean metal-info`: queries native Apple Silicon Metal GPU properties via `airlean-metal-host` (`lean/ffi/metal_host.m`).
+- `airlean wavecheck`: invokes any of the 57 compiled Lean Wave 1–9 checker ops directly (passing request JSON from `JSON_FILE` or stdin).
+
 ### `airlean setup`
 
 Builds the recorder dylib, checks the Metal toolchain (`xcrun metal`), the Metal device, that
@@ -986,8 +1007,8 @@ use, so apart from `--lean` in a checkout, `setup` is needed only for the extras
 
 | Option | Meaning |
 |---|---|
-| `--lean` | `lake build` in `lean/`: the proofs and `airlean-bin` (with shims for the 13 Lean runtime tools `airlean doctor` lists in `airlean.lean.exe.EXES`, including `wavecheck`), which decide verdicts, coverage, inter-dispatch/NaN/Metal API/symbolic findings, Wave 1–9 checks, `airlean verify` (`airlean-check`), and `airlean prove` (`proveCheck`). Needs elan and the source repository (no Mathlib). In an installed package it only checks the wheel's Lean binary |
-| `--mlx-air VERSION` | Fetch MLX's kernel sources at `VERSION` (`0.32.4`, ...) or `head` (blobless sparse clone in `corpus/mlx` of the checkout, or `$AIRLEAN_CORPUS`: only `mlx/backend/metal/kernels` and `python/tests`) and compile every kernel to textual AIR in `out/cache/air/mlx-<VERSION>/ll` with MLX's own compiler flags. Repeatable. Needed for `airlean dev regress --fixed-air`, `airlean dev upstream-check` and the `corpus` tests. Such an AIR index is used for a kernel only when it was built for the version of the package that installed the recorded library |
+| `--lean` | `lake build` in `lean/`: the proofs and `airlean-bin` (with shims for all 22 Lean runtime subcommands in `airlean.lean.exe.EXES` / `PROD_SUBCMDS`, including `cli`, `nativecli`, `wavecheck`, and 6 Core Engine subcommands), which decide verdicts, coverage, inter-dispatch/NaN/Metal API/symbolic findings, Wave 1–9 checks, `airlean verify` (`airlean-check`), and `airlean prove` (`proveCheck`). Needs elan and the source repository (no Mathlib). In an installed package it only checks the wheel's Lean binary |
+| `--mlx-air VERSION` | Fetch MLX's kernel sources at `VERSION` (`0.32.4`, ...) or `head` (blobless sparse clone in `corpus/mlx` of the checkout, or `$AIRLEAN_CORPUS`: only `mlx/backend/metal/kernels` and `python/tests`) and compile every kernel to textual AIR in `out/cache/air/mlx-<VERSION>/ll` with MLX's own compiler flags. Repeatable. Such an AIR index is used for a kernel only when it was built for the version of the package that installed the recorded library |
 | `--python PY` | Also check another interpreter (e.g. a venv with a different library version) |
 | `--rebuild` | Rebuild the recorder dylib |
 | `--force` | Recompile MLX AIR even if present |
@@ -995,8 +1016,9 @@ use, so apart from `--lean` in a checkout, `setup` is needed only for the extras
 
 **Math tables.** When the Metal toolchain and the GPU are present, `setup` also measures the
 GPU's math functions (about a second) into `out/cache/mathtab/`, one file of about 9 MB per GPU
-and macOS build (checklist line `math tables`). The tables are used only on a GPU AIRLean's
-math models were checked on (`airlean/gpu/mathtab.py` `KNOWN`, today Apple M1, Apple M2, Apple M4 Pro, Apple M5 Pro, and Apple M6) and only
+and macOS build (checklist line `math tables`). The tables are used only on a GPU with a matching
+verified profile in `airlean/hw/profiles/*.json` (today Apple M1, Apple M2, Apple M4 Pro, Apple M5
+Pro, and Apple M6) and only
 when the measured tables have the hash recorded for it. They cover the half-precision
 transcendental functions (`exp`, `log`, `sin`, `tanh`, ... 21 in all) and fp32 `fast::rsqrt`,
 `fast::sqrt`, `exp2`, `fast::exp` and `fast::exp10` in code compiled with fp32 denormals off.
@@ -1019,10 +1041,10 @@ for machine-readable output ([schema/doctor-v1.json](schema/doctor-v1.json); def
 | Check | Fails or warns when |
 |---|---|
 | Metal toolchain | `xcrun` cannot find `metal`, `metal-as`, `metal-opt` or `metallib`, or `metal --version` fails |
-| GPU | There is no Metal device, PyObjC's Metal bindings do not load, or the GPU is not of an Apple family. Prints the GPU and its family (`Apple9` for M4) |
-| tested build | Warns when `(GPU family, macOS major.minor, OS build, chip)` is not in `airlean.tools.doctor.TESTED` ([compat.md](compat.md)): the measured GPU behaviour its rules rely on ([apple-gpu.md](apple-gpu.md)) may differ. `airlean check` prints the same warning as one line on stderr |
+| GPU | There is no Metal device, `airlean-metal-host` (`lean/ffi/metal_host.m`) cannot query Metal, or the GPU is not of an Apple family. Prints the GPU and its family (`Apple9` for M4) |
+| tested build | Warns when `(GPU family, macOS major.minor, OS build, chip)` is not in the committed profiles under `airlean/hw/profiles/*.json` ([compat.md](compat.md)): the measured GPU behaviour its rules rely on ([apple-gpu.md](apple-gpu.md)) may differ. `airlean check` prints the same warning as one line on stderr |
 | recorder build | The recorder dylib cannot be built from `airlean/record/interpose.m` |
-| Lean deciders | Lists the 13 Lean tools in `airlean.lean.exe.EXES` (`Lean deciders: 13 of 13 built and current (sources sha256:...)`, including `wavecheck`); fails for each one that is not built or is stale. Fix: `airlean setup --lean`; in an installed package, reinstall the macOS arm64 wheel |
+| Lean deciders | Checks the 22 Lean runtime subcommands in `airlean.lean.exe.EXES` / `PROD_SUBCMDS` (`airlean-bin`, including `cli`, `nativecli`, `wavecheck`, and the 6 Core Engine subcommands); fails if `airlean-bin` is not built or is stale. Fix: `airlean setup --lean`; in an installed package, reinstall the macOS arm64 wheel |
 | CaDiCaL (SAT solver) | Warns if no `cadical` binary is found (wheel bundle, `elan which cadical`, or `PATH`); needed for `prove`, `--symbolic`, and `overflow` |
 | untrusted sandbox | Warns if `/usr/bin/sandbox-exec` is missing or fails (needed for `analyze --untrusted`) |
 | `--probes` | The [per-run canaries](#per-run-canaries) run now: GPU validation checks 4 kernels (in-bounds twin, device OOB write/read, threadgroup OOB write), the Stage B evaluator canary checks `canary_oob` (`DEFINITE` `oob-write`) and `canary_inb` (no findings) via `leaneval`, the ordering checker must report a planted race, and in source checkouts on Metal 4.1 a packed FP8 numeric sanity probe runs. A few seconds |
@@ -1033,33 +1055,29 @@ Runs `airlean check` on [examples/mlx_oob.py](../examples/mlx_oob.py), a custom 
 whose last thread reads one element past the end of its input
 ([custom-kernels.md](custom-kernels.md)), then explains the output. With PyTorch and no MLX it
 uses [examples/torch_oob.py](../examples/torch_oob.py); with neither, it falls back to the
-bundled PyObjC Metal example (`airlean/examples/metal_oob.py`). In installed wheels, it uses the
+bundled Metal example (`airlean/examples/metal_oob.py`). In installed wheels, it uses the
 bundled `airlean/examples/` files without needing the source checkout. The exit status is the
 check's: 1, since the example has a bug. A few seconds; the expected output is in the
 [README](../README.md#quick-start).
 
 Every program in [examples/](../examples/) has a fixed twin (`*_fixed.py`) and an `.expected`
-file with the lines its check must print (`tests/targets/test_examples.py`; ` ... ` stands for the
-parts that vary, such as AIR line numbers).
+file with the lines its check must print (` ... ` stands for the parts that vary, such as AIR line
+numbers).
 
 ### `airlean selftest`
 
-Checks AIRLean itself on this machine: in a source checkout it runs the GPU gate
-(`scripts/gpu_gate.py`) in compare mode (each case is a known bug or control whose verdicts must
-equal `tests/golden/gpu/`, [compat.md](compat.md)); in an installed wheel without the checkout it
-falls back to `doctor --probes` plus the bundled buggy/fixed example pairs.
+Checks AIRLean itself on this machine: runs `doctor --probes` and the bundled buggy/fixed example
+pairs (plus checkout regression fixtures when run from a source checkout, [compat.md](compat.md)).
 
 | Option | Meaning |
 |---|---|
-| (none) | The cases that need only the README install, MLX 0.32.4 in the repository's `.venv`: the public MLX bug cases, their fixed-kernel twins and the MLX controls, 25 today (more if extra bug folders are loaded via `$AIRLEAN_PRIVATE_BUGS`), in about 10 minutes on an M4 Pro. It refuses to start (exit 4) when that `.venv` has another MLX version |
-| `--full` | All default GPU gate cases (55 public cases in `scripts/gpu_gate.py`; `scripts/gpu_gate.sh --include-optional` adds the 4 optional-venv cases; extra bug folders under `$AIRLEAN_PRIVATE_BUGS` add more). Most of the others need PyTorch 2.9.1 in `.venv` or the interpreters under `out/venvs/` ([benchmark.md](benchmark.md#interpreters)). A case whose interpreter is missing counts as could not run |
-| `--conformance`, `--no-gpu` | Run the WGSL/MSL conformance suite (`airlean.fuzz.conformance`), optionally without GPU replay |
-| `--share` | End with a block to paste into a platform report: the chip and GPU family, macOS, the Metal toolchain, the interpreters' library versions, how many cases pass, and which differ or could not run. No paths and no user names |
+| (none) | Runs `doctor --probes` and the default self-test buggy/fixed cases |
+| `--full` | Runs the extended self-test suite when available in a source checkout |
+| `--conformance`, `--no-gpu` | Run the WGSL/MSL conformance checks via `airlean-bin`, optionally without GPU replay |
+| `--share` | End with a block to paste into a platform report: the chip and GPU family, macOS, the Metal toolchain, library versions, how many cases pass, and which differ or could not run. No paths and no user names |
 
-Like the gate, it waits before a case while the 1-minute load average is above
-`$AIRLEAN_MAX_LOAD` (unset: no waiting). Exit status: 0 every case as committed, 1 a case's
-verdicts differ (a finding missed or new on this machine; the lines under the case say which),
-4 a case could not run.
+Exit status: 0 every case matches expected verdicts, 1 a case's verdicts differ (a finding missed
+or new on this machine; the lines under the case say which), 4 a case could not run.
 
 ### `airlean verify`
 
@@ -1147,7 +1165,7 @@ sharing it: comments in it are shared too.
 
 | File | What it holds |
 |---|---|
-| `run.py` | Replays the launch with Python 3 and PyObjC alone and checks it (below). Exit 1: reproduced; 0: not reproduced; 2: cannot run (no GPU, no PyObjC, the library does not load), the repro exit contract (`airlean/dev/repro_contract.py`) |
+| `run.py` | Replays the launch standalone and checks it (below). Exit 1: reproduced; 0: not reproduced; 2: cannot run (no GPU or library does not load) |
 | `launch.json` | The kernel, its code file, the function constants, the grid (and the recorded grid), the threadgroup size and memory, the bytes arguments, the buffers and their bindings, the checks, and the symptoms the export saw |
 | `kernel.metal` or `kernel.metallib` | The kernel's source (runtime-compiled kernels) or a metallib with its one function, assembled from its AIR |
 | `buffers/<name>.bin` | The bytes of each buffer the symptoms need; a buffer without a file starts as zeros |
@@ -1251,20 +1269,6 @@ NaN/Inf origin: seq 76 v_Logfloat32float32 [library mlx 0.32.4]
   [lean.md](lean.md#what-lean-decides)).
 
 The result is a lead, not a finding: no tier, nothing in `check`'s exit status.
-
-The same module has helpers for a Python session (`airlean.checks.nan`):
-
-- `compare_modules(model, *inputs)`: "MPS differs from CPU", per layer. Each leaf module runs
-  again on the CPU with the inputs it got on the device, so only the module that makes the
-  difference differs. `format_rows` prints the rows with the first module that differs and its
-  aten ops. Call `model.eval()` first: random layers differ by design.
-- `slice_minimise(x, fails)`: the smallest window of `x` along each axis for which
-  `fails(window)` still holds, for a small repro of a failing input.
-- `NanWatch(model, optimizer, keep=False)`: `check(loss)` after `backward()` tests the loss,
-  the gradients and the parameters with one host sync and names the tensors that are not
-  finite. With `keep=True`, `before(batch)` saves the state each step, and `restore()` puts back
-  the state before the failing step and returns its batch. For MLX pass the gradient tree:
-  `check(loss, grads)`.
 
 ### `airlean explain`
 
@@ -1470,8 +1474,7 @@ and use them again when a later run records the same launch. The key holds every
 results depend on: the launch as recorded (kernel, launch shape, function constants, the
 offset, length, every input byte of each binding, which bindings share a buffer, and GPU
 addresses when the launch uses GPU pointers), the content of its code, AIRLean's own files and Lean sources, the macOS build, the
-chip, the Metal compiler, the Python version and the versions of numpy, PyObjC and llvmlite,
-the options that change a result and the `AIRLEAN_*` variables (except path and housekeeping
+chip, the Metal compiler, the options that change a result, and the `AIRLEAN_*` variables (except path and housekeeping
 variables such as `AIRLEAN_OUT`, `AIRLEAN_CACHE_MAX_GB`, `AIRLEAN_SEAL_LOG`, and
 `AIRLEAN_CONTENT_STORE`). A launch with an input byte
 unknown at recording time (one stage A chains from an earlier launch) or with code that cannot
@@ -1506,8 +1509,8 @@ signature stage B runs holds tens of MB of reconstructed inputs.
 
 ### Per-run canaries
 
-A run with the GPU on also checks that its checks still fire (`airlean/gpu/canary.py`, kernels in
-`airlean/gpu/canary.metal`). Three planted faults (device OOB write, device OOB read, and
+A run with the GPU on also checks that its checks still fire (executed natively via
+`lean/ffi/metal_host.m` and `airlean-bin`). Three planted faults (device OOB write, device OOB read, and
 threadgroup OOB write) are replayed under the Metal validation layer the same way stage A replays
 a launch and must be CONFIRMED; their in-bounds twin must give nothing.
 This catches a validation layer that silently stopped working (environment variables, an OS
@@ -1538,21 +1541,17 @@ did not replay them; `--live-validation` also checks them in a second run of the
 Their findings stay SUSPECT, whatever showed them. The flag reaches every stage and worker
 through the environment variable `AIRLEAN_APPLE_AIR=1`.
 
-### Stage D standalone (`diffexec`)
+### Stage D (`--diffexec`)
 
-Stage D on its own, over existing recordings: `python -m airlean.gpu.diffexec rec.jsonl [--max N]
-[--per-kernel N] [--chain] [--out f.jsonl]`.
+Run Stage D over an existing recording via `airlean analyze rec.jsonl --diffexec [--diffexec-max N]
+[--diffexec-time-limit S]`.
 
 ### Ordering trace (`<out>.events.jsonl`)
 
 The recorder also writes an ordering trace next to the recording, one JSON object per line
 (`check` and `record` always write it; `record(..., events=False)` turns it off).
-`airlean analyze`, `check` and `airlean dev suite analyze` run the inter-dispatch checker on it when it
-exists; on its own:
-
-```bash
-.venv/bin/python -m airlean.hazard run.jsonl [--all] [--no-sem] [--no-gpu] [--json f.jsonl]
-```
+`airlean analyze` and `airlean check` run the inter-dispatch checker (`airlean-bin hazardcheck` /
+`hazardextcmd`) on it automatically when it exists (pass `--no-hazard` to skip).
 
 The event kinds and their fields are listed in [recording-format.md](recording-format.md).
 
@@ -1588,8 +1587,11 @@ non-replayable ones. Formats, shader types and texture kinds outside
   stays SUSPECT and GPU replays of such a dispatch are not CONFIRMED from it. `MTLREC_SNAPSHOT_WINDOW=0` records nothing over the cap.
 - Each recording has a snapshot budget of 1 GiB by default (`record(..., max_bytes=)`, or
   `AIRLEAN_RECORD_MAX_BYTES`; 0 means no limit). It counts what the dispatch file and the blob
-  store take on disk (snapshots are stored once per distinct 64 KiB chunk, compressed). Once
-  the recording reaches it, later dispatches are still recorded but without buffer data: they
+  store take on disk: snapshots are stored once per distinct 64 KiB chunk in `.blobs` format 2
+  with codecs `0` (raw), `1` (zlib), `2` (`shuffle4+zlib`), `3` (`lz4`), `4` (`shuffle2+zlib`
+  for FP16/BF16, default level 6), and `5` (`uniform-fill`, 1-byte constant chunks), configured
+  via `MTLREC_BLOB_FILE` and `MTLREC_BLOB_CODEC=auto|zlib|shuffle4-zlib|shuffle2-zlib|lz4`. Once
+  the recording reaches the budget, later dispatches are still recorded without buffer data: they
   are analysed without it and never replayed. `MTLREC_DEDUPE_N` keeps test suites small too.
 - `check` deletes its recording after the analysis; delete other raw recordings after analysis
   too (`airlean clean --recordings`): findings are written to `out/results/`.
@@ -1724,7 +1726,7 @@ code is computed in one place, `airlean/errors.py`.
 | `airlean check-batch-invariant` | `0`, `1`, `2`, `4` | `0` batch-invariant; `1` dispatch/PSO/TG/grid switch detected; `2`/`4` on usage/tool error |
 | `airlean rec validate` | `0`, `2`, `3`, `4` | `0` valid; `3` incomplete (gaps/missing exit lines); `4` corrupt; `2` usage error |
 | `airlean nan-origin` | `0`, `2`, `3`, `4` | `0` whatever was found (a lead, not a finding); `3` if the recorded program failed; `2`/`4` on usage/tool error |
-| `airlean init`, `air-reduce`, `env`, `osv export`, `rec info\|rotate\|pack\|unpack`, `report`, `explain`, `export`, `report-fp`, `perf`, `diagnose`, `clean`, `completion` | `0`, `2`, `4` | `0` on success (`perf`/`diagnose` are non-tiered and never exit 1); `2` usage error; `4` tool error |
+| `airlean init`, `air-reduce`, `lint-report`, `verify-receipt`, `metal-info`, `wavecheck`, `env`, `osv export`, `rec info\|rotate\|pack\|unpack`, `report`, `explain`, `export`, `report-fp`, `perf`, `diagnose`, `clean`, `completion` | `0`, `2`, `4` | `0` on success (`perf`/`diagnose` are non-tiered and never exit 1); `2` usage error; `4` tool error |
 
 Note on code `3` for coverage and Action GPU gates: `airlean diff --fail-on-coverage-drop` exits `3`
 (mirroring `--require-coverage`) because dropped exact coverage means the new run cannot be trusted
@@ -1734,30 +1736,26 @@ non-GPU `airlean doctor` failure exits with `doctor`'s own code `4` (the in-repo
 
 ## Environment variables
 
-Every environment variable the `airlean` package reads (`tests/cli/test_env_doc.py` checks that
-this table names them all; variables read only by scripts, tests, fuzz targets or library
-builds are not listed). The `MTLREC_*` variables are read inside the recorded program, by the
-recorder (`airlean/record/interpose.m`) and its Python hook. The last column says what `check`
-and `record` do with a value you set: *used* (AIRLean reads it), *yours* (passed on to the
-recorder as it is), *overwritten* (yours has no effect there), *not used* (other commands only).
+Environment variables read by the `airlean` runtime (`airlean-bin` and the `airlean/` Python
+SDK/recorder boundary). The `MTLREC_*` variables are read inside the recorded program, by the
+recorder (`airlean/record/interpose.m`) and its Python hook (`airlean/record/pyhook/`). The last
+column says what `check` and `record` do with a value you set: *used* (AIRLean reads it), *yours*
+(passed on to the recorder as it is), *overwritten* (yours has no effect there), *not used* (other
+commands only).
 
 | Variable | Meaning | Under `check` / `record` |
 |---|---|---|
 | `AIRLEAN_OUT` | Root of everything AIRLean writes ([Output directory](#output-directory)) | used |
 | `AIRLEAN_CACHE_MAX_GB` | Size cap of the rebuildable caches under `out/cache/` in GiB (default 5, 0 = no cap) | used |
 | `AIRLEAN_CACHE_MODE` | Result cache lifecycle mode: `none`, `update` (default), `replay` (read-only), `rebuild` (ignore reads, overwrite), `offline` (read-only, fail on miss), or `cleanup` (track accessed keys for mark-and-sweep GC) | used |
-| `AIRLEAN_CONTENT_STORE` | Internal spill directory for `DiskBytes` snapshots shared with spawned worker processes (`analyze_dispatches()` creates a per-run temp dir) | overwritten |
 | `MTLREC_GUARD` | Opt-in live host-GPU race guard mode (`1` enables `mprotect`/signal tracking on recorded shared buffers) | yours |
 | `AIRLEAN_PRIVATE_BUGS` | A folder of per-bug folders loaded after optional `bugdb/` (defaults to an untracked local private bug root if present; empty for none) | used |
 | `AIRLEAN_PYTEST_REEXEC` | Set by the pytest plugin in the pytest it starts again under the recorder (the session folder); not for users ([api.md](api.md)) | not used |
 | `AIRLEAN_PYTEST_XDIST_DIR` | Shared per-run session directory used by the pytest plugin to coordinate xdist workers (`PYTEST_XDIST_WORKER`); not for users | not used |
 | `PYTEST_XDIST_WORKER` | Set by `pytest-xdist` (`gw0`, `gw1`, ...); when set, the AIRLean pytest plugin records per worker and merges summaries at session end | not used |
-| `AIRLEAN_CANDLE_BIN` | Path to a locally built `candle` Metal test/harness binary for `airlean.dev.bench`'s candle cases | not used |
-| `AIRLEAN_CANDLE_BRIDGE` | Path to a local `candle` bridge binary used by `airlean.fuzz.candle_backend` | not used |
-| `AIRLEAN_REPLAY_MAX_BYTES`, `AIRLEAN_REPLAY_MAX_MOVES`, `AIRLEAN_REPLAY_MAX_RELEASES`, `AIRLEAN_REPLAY_MAX_STEPS`, `AIRLEAN_REPLAY_MAX_TRACE` | Optional safety caps for `airlean-check` witness replay (bytes, phi moves, spin releases, steps, trace events) read in `airlean/engine/verify.py` | used |
-| `AIRLEAN_MAX_LINE_BYTES`, `AIRLEAN_MAX_BLOB_RECORD_BYTES` | Hard DoS caps on a single recording JSONL line (default 128 MiB) and a single decompressed `.blobs` record (default 64 MiB) in `airlean/record/reader.py` | used |
+| `AIRLEAN_REPLAY_MAX_BYTES`, `AIRLEAN_REPLAY_MAX_MOVES`, `AIRLEAN_REPLAY_MAX_RELEASES`, `AIRLEAN_REPLAY_MAX_STEPS`, `AIRLEAN_REPLAY_MAX_TRACE` | Optional safety caps for `airlean-check` witness replay (bytes, phi moves, spin releases, steps, trace events) | used |
 | `AIRLEAN_NO_GPU` | Any non-empty value turns stage A off, as `--no-gpu` does; the coverage block says why | used |
-| `AIRLEAN_NO_HOST_TABLES` | Any non-empty value disables this host GPU's measured math and fast-division reciprocal tables (`mathtab`/`rcp`); set automatically by `analyze.run_pipeline` when analysing a recording captured on a different chip or OS build | used |
+| `AIRLEAN_NO_HOST_TABLES` | Any non-empty value disables this host GPU's measured math and fast-division reciprocal tables (`mathtab`/`rcp`); set automatically when analysing a recording captured on a different chip or OS build | used |
 | `AIRLEAN_CADICAL` | Optional path to the `cadical` SAT solver executable used by Stage C (`--symbolic`) and `airlean prove` (overrides bundled/toolchain lookup) | used |
 | `AIRLEAN_PROVE_NO_CACHE` | When set to any non-empty value, disables the local untrusted LRAT proof cache (`out/cache/prove_lrat/`) for `airlean prove` (equivalent to `--no-cache`) | used |
 | `AIRLEAN_OPT_SPEC_SHA256` | Optional SHA-256 hex digest pinning the effective specification of `airlean verify-opt` (overridden by `--spec-sha256`; fails closed with `spec_digest_mismatch` before Tiers 1–3 on mismatch) | not used |
@@ -1766,42 +1764,28 @@ recorder as it is), *overwritten* (yours has no effect there), *not used* (other
 | `NO_COLOR` | Any non-empty value disables terminal ANSI escape sequences (e.g. progress line erasure on stderr) | used |
 | `GITHUB_STEP_SUMMARY` | Set by GitHub Actions: `--format github` appends a Markdown summary to this file ([Output formats](#output-formats)) | used |
 | `AIRLEAN_RECORD_MAX_BYTES` | Snapshot budget of a recording in bytes (default 1 GiB, 0 = no limit), read when AIRLean starts; passed on as `MTLREC_MAX_BYTES` | used |
-| `AIRLEAN_UNTRUSTED`, `AIRLEAN_UNTRUSTED_TMP` | Set by `analyze --untrusted` for its workers: the recording's `libs/` folder and the run's scratch folder. Do not set them yourself | not used |
-| `AIRLEAN_APPLE_AIR` | `1`: analyse Apple code as `--apple-air` does; the command line sets it so that every stage and worker sees it | used |
-| `AIRLEAN_CORPUS` | Where `airlean dev suite` and `setup --mlx-air` keep library sources (default `corpus/` of the checkout, `<out>/corpus` for an installed package) | not used |
-| `AIRLEAN_GGML_SRC` | llama.cpp checkout with a Metal build in `build/` (default `<out>/build/llama.cpp-b13115`) | not used |
-| `AIRLEAN_CANARY_BREAK` | `validation`: start the GPU validation canary's worker without the validation layer; `stageb`: force the Stage B evaluator canary (`airlean doctor --probes`) to fail, to test that a missed canary exits 4 | used |
-| `AIRLEAN_LEANDIFF` | A folder: under pytest (`tests/conftest.py`), every launch the reference interpreter of the tests runs is also exported there as a differential test case for the Lean evaluator ([developer.md#leandiff](developer.md#differential-tests-of-the-lean-evaluator)). For AIRLean's own testing | used |
+| `AIRLEAN_UNTRUSTED`, `AIRLEAN_UNTRUSTED_TMP` | Set by `analyze --untrusted` for Lean's sandboxed recording reader (`lean/AIRLean/Rec/`) and toolchain calls: the recording's `libs/` folder and the run's scratch folder. Do not set them yourself | not used |
+| `AIRLEAN_APPLE_AIR` | `1`: analyse Apple code as `--apple-air` does; the command line sets it so that every stage sees it | used |
+| `AIRLEAN_CORPUS` | Where `setup --mlx-air` keeps MLX kernel sources (default `corpus/` of the checkout, `<out>/corpus` for an installed package) | not used |
+| `AIRLEAN_CANARY_BREAK` | `validation`: start the GPU validation canary without the validation layer; `stageb`: force the Stage B evaluator canary (`airlean doctor --probes`) to fail, to test that a missed canary exits 4 | used |
 | `AIRLEAN_SYMB_DUMP` | A folder: the symbolic engine writes every solver query there as a `symbcheck` input file (`.q`) with the search's answer and time in its first line ([analyses.md#symbolic-mode](analyses.md#queries-for-lean)). For AIRLean's own testing | used |
-| `AIRLEAN_VERDICT_DUMP` | A file to which every verdict-rule request (tier guards, preview gate, known-bug labels, stage A and D tiers, the lint, GPU observations) is appended as one JSON line ([lean.md](lean.md)). For AIRLean's own testing | used |
-| `AIRLEAN_SEAL_LOG` | Set internally by `analyze.run_pipeline` to a per-run temporary JSONL file where Lean deciders append verdict seal records verified by `verdictcheck` (`verify_seals`) before the report is returned. Do not set it yourself | overwritten |
+| `AIRLEAN_VERDICT_DUMP` | A file to which every verdict-rule request is appended as one JSON line ([lean.md](lean.md)). For AIRLean's own testing | used |
+| `AIRLEAN_SEAL_LOG` | Set internally to a per-run temporary JSONL file where Lean deciders append verdict seal records verified by `verdictcheck` (`verify_seals`) before the report is returned. Do not set it yourself | overwritten |
 | `AIRLEAN_SEAL_NONCE` | Optional per-session nonce bound into verdict seal records (`Verdict/Seal.lean`) and checked by `verdictcheck` to prevent stale seal-log replay across runs | used |
 | `AIRLEAN_SEAL_REQUIRE_NONCE` | When set to `1`/`true`, requires a non-empty `AIRLEAN_SEAL_NONCE` on every verdict seal session and verification (raises `ToolError` if missing) | used |
-| `AIRLEAN_VENVS` | Folder of the extra interpreters (default `out/venvs` of the checkout; in a git worktree, of the main checkout) | not used |
-| `AIRLEAN_HUNT_GB` | Disk budget of `airlean dev hunt` builds under `out/venvs/hunt/` in GiB (default 10) | not used |
-| `AIRLEAN_GPU_LOCK` | Lock file of `airlean dev hunt` GPU jobs (default `out/venvs/hunt/gpu.lock`) | not used |
-| `AIRLEAN_GPU_LOCK_HELD` | Set (by `scripts/scheduled.py`) when a parent process holds the `airlean dev hunt` GPU lock for this one: `hunt` then does not take it again ([scripts/README.md](../scripts/README.md#scheduled-runs)) | not used |
-| `AIRLEAN_MAX_LOAD` | Load limit of the long runs: the benchmark, the GPU gate and `selftest`, `scripts/ledger.py`, `scripts/fp_sweep/run.py`, `scripts/airsmith_run.py`, `python -m airlean.dev.coverage`, the large-stride probes and boundary rows of the fuzzer, the llama.cpp builds of `airlean.dev.bench_hist`. Each waits before a case, run, file or build while the 1-minute load average is above it; unset or 0 (the default): no waiting. Their `--max-load L` sets it, so their child processes wait on the same limit (`airlean/engine/loadwait.py`) | not used |
-| `AIRLEAN_IDLE_LOAD` | `airlean dev hunt` repeats a machine-caused GPU error once the 1-minute load is below this (default a quarter of the cores) | not used |
-| `AIRLEAN_BENCH_DIR` | Working folder of `python -m airlean.dev.bench` (default `airlean-bench` in the system temporary folder) | not used |
-| `AIRLEAN_BENCH_GGML_SRC` | llama.cpp checkout of the benchmark's ggml cases (default that of `AIRLEAN_GGML_SRC`) | not used |
-| `AIRLEAN_BENCH_MLXMAIN`, `AIRLEAN_BENCH_MLXIRFFTFIX` | Interpreters of the benchmark's MLX main build and its patched build ([benchmark.md](benchmark.md#interpreters); default `out/venvs/<name>/bin/python`) | not used |
-| `AIRLEAN_BUGS_REPO` | Local checkout path of [`qwopqwop200/AIRLean-bugs`](https://github.com/qwopqwop200/AIRLean-bugs) used by `airlean dev versions` when locating standalone `repro.py` scripts | not used |
-| `AIRLEAN_REPRO_DRY` | `1`: a standalone `repro.py` exits 2 as soon as it imports `airlean/dev/repro_contract.py`, before any library (the dry run of `tests/targets/test_repro_contract.py`) | not used |
-| `AIRLEAN_BENCH_T0` | Start time of a benchmark run, set by the benchmark for its case processes so that the shared ggml audit runs once per run | not used |
 | `MTLREC_OUT` | Path of the recording; without it the recorder does nothing | overwritten |
 | `MTLREC_SNAPSHOT` | `1`: snapshot the bound buffers' contents | overwritten (`--no-snapshot` gives `0`) |
 | `MTLREC_GPU_SNAPSHOT` | `0`: no GPU-side snapshots; `2`: also copy bindings whose CPU snapshot is valid (a cross-check) | yours |
 | `MTLREC_GPU_INFLIGHT` | Bytes of GPU-side snapshot staging in flight at once (default an eighth of the GPU's recommended working set, 1 to 4 GiB) | yours |
 | `MTLREC_SNAPSHOT_PRIVATE` | `0`: do not snapshot private-storage buffers (copied out through a blit by default) | yours |
-| `MTLREC_SNAPSHOT_MAX` | Snapshot cap per buffer in bytes (default 64 MiB; [Tips for good recordings](#tips-for-good-recordings)) | yours (`airlean dev suite record --snapshot-max` sets it) |
+| `MTLREC_SNAPSHOT_MAX` | Snapshot cap per buffer in bytes (default 64 MiB; [Tips for good recordings](#tips-for-good-recordings)) | yours |
 | `MTLREC_SNAPSHOT_WINDOW` | `0`: record nothing of a buffer over the cap instead of a window | yours |
 | `MTLREC_MAX_BYTES` | Snapshot budget of the recording in bytes (0 = none) | overwritten by `AIRLEAN_RECORD_MAX_BYTES` (default 1 GiB); yours only when that is `0` |
-| `MTLREC_DEDUPE_N` | Snapshot each launch signature at most N times (0: every launch) | yours; default 2 in `check` and `airlean dev suite record` |
+| `MTLREC_DEDUPE_N` | Snapshot each launch signature at most N times (0: every launch) | yours; default 2 in `check` |
 | `MTLREC_KEEP_KERNELS` | Comma-separated kernel names or globs (`*`, `?`, `[`) whose snapshots are kept past `MTLREC_DEDUPE_N` (under `check` with dedupe active, defaults to `*gather*, *scatter*, *index*, *embed*, *topk*, *sort*, *nonzero*, *sparse*, *take*, *put*`) | yours |
-| `MTLREC_BLOB_FILE` | Shared content-addressed blob store path used across processes or suite runs (`record(..., shared_blobs=PATH)`; the pytest plugin sets it under `pytest-xdist`) | yours |
-| `MTLREC_BLOB_CODEC` | Compression codec for recorder blobs: `auto` (default: smallest of raw/zlib/shuffle4+zlib), `zlib`, `shuffle-zlib` / `shuffle4-zlib`, or `lz4` | yours |
-| `MTLREC_BLOB_LEVEL` | zlib compression level `1..9` for recorder blobs (default `1`, or `6` for `shuffle-zlib` / `shuffle4-zlib`) | yours |
+| `MTLREC_BLOB_FILE` | Shared content-addressed blob store path used across processes (`record(..., shared_blobs=PATH)`; the pytest plugin sets it under `pytest-xdist`) | yours |
+| `MTLREC_BLOB_CODEC` | Compression codec for `.blobs` format 2 chunks (`0` raw, `1` zlib, `2` `shuffle4+zlib`, `3` `lz4`, `4` `shuffle2+zlib` for FP16/BF16, `5` `uniform-fill` 1-byte constant chunks): `auto` (default), `zlib`, `shuffle-zlib` / `shuffle4-zlib`, `shuffle2-zlib`, or `lz4` | yours |
+| `MTLREC_BLOB_LEVEL` | zlib compression level `1..9` for recorder blobs (default `1`, or `6` for `shuffle-zlib` / `shuffle4-zlib` / `shuffle2-zlib`) | yours |
 | `MTLREC_ROTATE_SIGNAL` | `0`: disable the default `SIGUSR1` segment-rotation handler (used by `airlean rec rotate` / `airlean stream`) | yours |
 | `MTLREC_CHILDREN` | Which child processes get the recorder: `all` (default), `python`, `none`; a child left out is noted (`excluded`) | yours |
 | `MTLREC_AFTER` | `1`: also write the bound buffers when each command buffer completes (`<out>.after.jsonl`) | overwritten (`0`) |
@@ -1815,8 +1799,8 @@ recorder as it is), *overwritten* (yours has no effect there), *not used* (other
 | `MTLREC_CPU_CHECK` | `0`: disable the bounded op-level CPU cross-check inside PyTorch's dispatch mode (default `1` when the mode is active; promotes to `CONFIRMED` only via Lean's `fuzzcheck` + `verdictcheck` fuzz gate) | yours |
 | `DYLD_INSERT_LIBRARIES` | The recorder dylib; the recorder checks that it was loaded at launch through it | overwritten |
 | `PATH` | The recorder looks up the program a `posix_spawnp` child runs, to name it in its notes | yours |
-| `PYTHONPATH` | `record` puts the Python hook in front of it; the ordering canary and `repro` put the repository in front | extended |
-| `PYTEST_CURRENT_TEST` | Set by pytest: a tier-guard violation then raises instead of becoming SUSPECT `internal-invariant`, and a Lean refutation of a stage B finding raises `airlean.lean.exe.Mismatch` instead of being a tool failure (exit 4); `AIRLEAN_LEANDIFF` names the test a case came from | not used |
+| `PYTHONPATH` | `record` puts the Python hook (`airlean/record/pyhook/`) in front of it | extended |
+| `PYTEST_CURRENT_TEST` | Set by pytest: a tier-guard violation then raises instead of becoming SUSPECT `internal-invariant`, and a Lean refutation of a stage B finding raises `airlean.lean.exe.Mismatch` instead of being a tool failure (exit 4) | not used |
 
 ## Output directory
 
@@ -1825,11 +1809,11 @@ another folder), `~/.cache/airlean` for a regular install, or `$AIRLEAN_OUT`.
 
 | Folder | Contents | Size / lifetime |
 |---|---|---|
-| `out/recordings/` | raw recordings (`check/` kept when there are findings, `--keep`, an interrupt, or an analysis error; `env/`, `suite/<lib>/`, `regress/<lib>/`, `fuzzsan/`, `upstream/`; `api/` and `pytest/` while a piece or a test is analysed) | large (GBs), disposable: re-record at will |
+| `out/recordings/` | raw recordings (`check/` kept when there are findings, `--keep`, an interrupt, or an analysis error; `env/`, `api/` and `pytest/` while a piece or a test is analysed) | large (GBs), disposable: re-record at will |
 | `out/cache/` | `air/mlx-<version>/ll` (compiled MLX AIR), `record/` (recorder dylib), `gpu/` (assembled metallibs), `compile/`, `jit/`, `metallib_ll/`, `air_index/`, `linked/`, `dylib/`, `kernel_metallib/`, `results/` (result cache), `prove_lrat/` (untrusted LRAT proof cache), `coverage/`, `journals/` (`analyze --resume` journals), `rcp/` and `mathtab/` (the GPU's fast-division and math tables) | rebuildable; capped (below) |
-| `out/results/` | findings JSONL, reports, `check/` auto-saved JSONs, fuzzer summaries and repro scripts, regression results, `hunt/` reports, `fp-reports/`, `gputrace/`, and repro bundles (`bundles/`) | small; keep |
-| `out/venvs/` | extra interpreters with other library versions; `hunt/`: `airlean dev hunt` builds. A git worktree uses the main checkout's (`$AIRLEAN_VENVS`) | never touched by `clean`; `hunt/` is capped by `$AIRLEAN_HUNT_GB` |
-| `out/build/` | library builds: `mlx-main`, `llama.cpp-b13115` (`$AIRLEAN_GGML_SRC`; build commands in `airlean/targets/ggml.py`) | a few hundred MB each; never touched by `clean` |
+| `out/results/` | findings JSONL, reports, `check/` auto-saved JSONs, `fp-reports/`, `gputrace/`, and repro bundles (`bundles/`) | small; keep |
+| `out/venvs/` | extra local interpreters with other library versions (e.g. `out/preflight/` venvs created by `scripts/preflight.sh`) | never touched by `clean` |
+| `out/build/` | optional local library builds (e.g. `mlx-main`, `llama.cpp-b13115`) | a few hundred MB each; never touched by `clean` |
 
 ```bash
 .venv/bin/airlean clean                      # dry run: recordings + cache

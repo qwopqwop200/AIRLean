@@ -15,38 +15,37 @@ checked. The reasoning from them is here, one rule per producer, each a list of 
 conditions: a finding is CONFIRMED exactly when every condition holds (`confirmed_all`), and
 `lake exe airlean-bin verdictcheck` answers `observed` requests with the conditions that fail.
 
-* `fuzz` (`fuzz/triage.py` `Triage.run`): a wrong output, in `Verdict/FuzzGate.lean`.
-* `gpu-error` (`fuzz/triage.py` `_error_path`): the GPU run raised a library-internal error
-  (`classify`, the allow- and denylists of `triage.classify_gpu_error`), three runs raised the
+* `fuzz`: a wrong output, in `Verdict/FuzzGate.lean`.
+* `gpu-error`: the GPU run raised a library-internal error
+  (`classify`), three runs raised the
   same exception type and class, the CPU backend ran the same inputs without raising, and a
   standalone repro raised it again in a fresh process.
-* `worker-crash` (`fuzz/driver.py` `crash_triage`): three GPU replays of the case each died from
+* `worker-crash`: three GPU replays of the case each died from
   the same library-internal signal (SIGSEGV, SIGBUS, SIGABRT), the CPU replay exited cleanly
   (read here from its output: its last JSON line reports no error), and the worker did not hang.
-* `metamorphic` (`fuzz/metamorphic.py`): an exact-class relation (not a shape difference)
+* `metamorphic`: an exact-class relation (not a shape difference)
   violated 3/3 on the GPU with finite inputs; the CPU backend satisfies it, or cannot run it while
   the float64 reference judges a GPU variant wrong; reproduced in a fresh process.
-* `boundary-rows` (`fuzz/boundary.py` `check_rows`): replicated rows wrong (or a
+* `boundary-rows`: replicated rows wrong (or a
   library-internal error) at R rows, again in a fresh process at the same first row (the same
   error), with the control at fewer rows and the CPU backend at R exact.
-* `large-stride` (`fuzz/large_stride.py` `check_probe`): the trigger layout's largest row offset
+* `large-stride`: the trigger layout's largest row offset
   is past the 32-bit limit and its output is wrong; the control layout's stays at or below the
   limit and its output is exact; the CPU stream or a contiguous copy is exact; a second fresh
   process is wrong at the same positions; a landing layout's `same` run is exact.
-* `large-tensor` (`bench.run_large`): the test fails on the GPU in three fresh processes and
+* `large-tensor`: the test fails on the GPU in three fresh processes and
   passes on the CPU.
-* `ggml` (`targets/ggml_audit/runner.py` `audit`): the outcome kind `ggmlKind` derives from the
-  harness record (`classify.classify`: a Metal-phase crash or abort, a compute error, NMSE
+* `ggml`: the outcome kind `ggmlKind` derives from the
+  harness record (a Metal-phase crash or abort, a compute error, NMSE
   above test-backend-ops' tolerance with a self-consistent CPU, a guard overwrite) is a reported
   one and the same in a re-run (at the same location unless a crash, `ggmlLoc`); a large-offset
   case's control below 2^31 is `ok`. The locations and the large-offset flag are read from the
   records and the case spec (`Verdict/Ggml.lean`).
 
-Model choices (a difference from Python's producer makes the finding SUSPECT, never a false
-CONFIRMED): `str.lower`
+Model choices (fail closed to SUSPECT, never a false CONFIRMED): `pyLower`
 maps ASCII letters and the two other characters whose lower case holds an ASCII letter (U+0130,
-U+212A); `_etype`'s `isalnum` takes every non-ASCII character as alphanumeric; JSON numbers compare as
-exact decimals (the order of Python's floats, whose `repr` round-trips).
+U+212A); `etype`'s alphanumeric check takes every non-ASCII character as alphanumeric; JSON numbers
+compare as exact decimals.
 -/
 
 namespace AIRLean.Verdict.Observed
@@ -65,7 +64,7 @@ theorem failing_nil {cs : List (String × Bool)} (h : failing cs = []) : ∀ p �
   · exact hc
   · simp [hc] at this
 
-/-! ## Python strings -/
+/-! ## String helpers -/
 
 /-- `str.lower()` of one character, for matching ASCII tokens. -/
 def lowerChar (c : Char) : String :=
@@ -113,9 +112,8 @@ def internalSignal (s : Int) : Option String :=
   if s == 11 then some "SIGSEGV" else if s == 10 then some "SIGBUS"
   else if s == 6 then some "SIGABRT" else none
 
-/-- `triage._etype`: the exception type an error text starts with, or "". `isalnum` is
-Unicode in Python; a non-ASCII character counts as alphanumeric here, so Lean keeps a head that
-Python may drop (two heads Python reads as "" may differ here: never more runs counted alike). -/
+/-- The exception type an error text starts with, or "". A non-ASCII character counts as
+alphanumeric here, failing closed so unrelated heads are never conflated. -/
 def etype (err : String) : String :=
   let head := pyStrip ((err.splitOn ":").headD "")
   let core := head.toList.filter fun c => c != '_' && c != '.'
@@ -177,10 +175,8 @@ def lineBreak (c : Char) : Bool :=
   let n := c.toNat
   (10 ≤ n && n ≤ 13) || (28 ≤ n && n ≤ 30) || n == 0x85 || n == 0x2028 || n == 0x2029
 
-/-- `driver._cpu_replay_clean`: the CPU replay exited with 0 and the last line of its output that
-starts with `{` (stripped) is a JSON object (as Python's `json.loads` reads it,
-`JsonLax.parse`) whose `error` is null or absent. (`\r\n` is one boundary in Python and two
-here: the empty line between them changes nothing.) -/
+/-- Check that a CPU replay exited with 0 and the last line of its output that
+starts with `{` (stripped) is a JSON object (`JsonLax.parse`) whose `error` is null or absent. -/
 def cpuReplayClean (rc tail : Json) : Bool :=
   strictInt rc == some (0 : Int) &&
     match ((str tail).split lineBreak).toList.reverse.map (pyStrip ·.toString) |>.find? (startsWith · "{") with
@@ -373,7 +369,7 @@ def harness (j : Json) : List (String × Bool) :=
    ("cpu", isTrue (get j "cpu_ok")),
    ("fresh", pyEq (get j "fresh") (.str "REPRODUCED"))]
 
-/-- `fuzz/call_order.py`: `op(pA)` followed by `op(pB)` gives a different output for `pB` than
+/-- Call-order pollution: `op(pA)` followed by `op(pB)` gives a different output for `pB` than
 `op(pB)` alone in a fresh process: non-atomic op, finite inputs, differs from solo, 3/3 identical
 polluted outputs, 2/2 consistent solo outputs, CPU sequence matches CPU solo, and the standalone
 two-call repro reproduces in a fresh process. -/
@@ -386,7 +382,7 @@ def callOrder (j : Json) : List (String × Bool) :=
    ("cpu", isTrue (get j "cpu_ok")),
    ("fresh", pyEq (get j "fresh") (.str "REPRODUCED"))]
 
-/-- `airlean/gpu/noninterference.py` (outside-view byte refill): refilling bytes strictly outside an input
+/-- Outside-view byte refill non-interference: refilling bytes strictly outside an input
 view (or past its storage extent) with sentinels A, B, A, B changes the output 3/3 on exact
 inputs while A1 == A2 and B1 == B2, and repeats in a fresh process. -/
 def nonInterference (j : Json) : List (String × Bool) :=
@@ -396,7 +392,7 @@ def nonInterference (j : Json) : List (String × Bool) :=
    ("A/B/A/B stable", isTrue (get j "abab_stable")),
    ("fresh", pyEq (get j "fresh") (.str "REPRODUCED"))]
 
-/-- `airlean/gpu/noninterference.py` (contiguous-copy layout replay): re-running a recorded exact op on
+/-- Contiguous-copy layout replay: re-running a recorded exact op on
 contiguous copies of its non-contiguous inputs differs 3/3 on finite inputs, passes A/B/A/B
 stability, and repeats in a fresh process. -/
 def layoutReplay (j : Json) : List (String × Bool) :=
@@ -412,7 +408,7 @@ statistical tests are never in this list. -/
 def exactRandomInvariants : List String :=
   ["range", "permutation", "zero-support", "same-seed"]
 
-/-- `fuzz/random_ops.py`: exact invariants on random ops (range bounds, exact permutations,
+/-- Exact invariants on random ops (range bounds, exact permutations,
 zero-probability support exclusion, and same-seed bitwise determinism; no statistical tests). -/
 def randomInvariant (j : Json) : List (String × Bool) :=
   [("exact invariant", exactRandomInvariants.contains (str (get j "invariant"))),
@@ -421,7 +417,7 @@ def randomInvariant (j : Json) : List (String × Bool) :=
    ("cpu", isTrue (get j "cpu_ok")),
    ("fresh", pyEq (get j "fresh") (.str "REPRODUCED"))]
 
-/-- `targets/ggml_audit/exact.py`: exact integer-fill and strided-vs-contiguous value check on ggml
+/-- Exact integer-fill and strided-vs-contiguous value check on ggml
 Metal: order-independent exact op with bounded integer fill (`< 2^p`), CPU strided/cont exact
 agreement, exact-diff > 0 on Metal (vs CPU or vs Metal contiguous), 3/3 reproduction, and
 fresh-process reproduction. -/
@@ -433,7 +429,7 @@ def ggmlExact (j : Json) : List (String × Bool) :=
    ("3/3", match strictInt (get j "reps") with | some r => decide (3 ≤ r) | none => false),
    ("fresh", pyEq (get j "fresh") (.str "REPRODUCED"))]
 
-/-- `fuzz/fused_dag.py`: fused compiled elementwise DAG (`mx.compile` / `torch.compile`) verified
+/-- Fused compiled elementwise DAG (`mx.compile` / `torch.compile`) verified
 by Lean `fuzzcheck` (`kDag`) against the eager/CPU baseline: `fuzzcheck` confirmed the compiled
 output violates the proved interval bound, eager/CPU is within the bound, no NaN/Inf specials,
 3/3 reproduction, and fresh-process reproduction. -/

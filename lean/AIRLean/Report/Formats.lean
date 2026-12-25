@@ -4,7 +4,7 @@ import Lean.Data.Json
 # Pure Lean 4 Report Formatters (`AIRLean.Report.Formats`)
 
 Pure, kernel-checked Lean 4 formatters for `airlean-findings` schema-v1 JSON documents:
-* `renderSarif` — SARIF 2.1.0 JSON matching `airlean/report/output.py`
+* `renderSarif` — SARIF 2.1.0 JSON (`Cmd.ReportCmd`)
 * `renderJunit` — JUnit XML with XML 1.0 character filtering and `&<>"'` escaping
 * `renderGithub` — GitHub Actions workflow commands (`::error`, `::warning`, `::notice`)
 * `renderMarkdown` — self-contained Markdown summary table & grouped findings
@@ -33,7 +33,7 @@ def sarifSchema : String := "https://json.schemastore.org/sarif-2.1.0.json"
 def sarifVersion : String := "2.1.0"
 def githubMaxAnnotations : Nat := 10
 
-/-- Static per-kind `(CWE, security-severity)` table matching `airlean/report/output.py` (`KIND_CWE`). -/
+/-- Static per-kind `(CWE, security-severity)` table for SARIF output (`Cmd.ReportCmd`). -/
 def kindCweTable : List (String × String × String) := [
   ("oob-write",          ("CWE-787", "8.8")),
   ("oob-read",           ("CWE-125", "7.5")),
@@ -419,7 +419,7 @@ def pathBasename (p : String) : String :=
   | last :: _ => last
   | [] => norm
 
-/-- Compute canonical 16-hex finding fingerprint matching `airlean/report/output.py::fingerprint`. -/
+/-- Compute canonical 16-hex finding fingerprint (`Cmd.ReportCmd`, matches `FindingsCore.fingerprintParts`). -/
 def computeFingerprint (kind kernel src : String) (line : Nat) (anchor : String := "") : String :=
   let place :=
     match parseFileLineCol src with
@@ -441,7 +441,7 @@ def findingFingerprint (f : Json) : String :=
     let anchor := jStr det "air_anchor" ""
     computeFingerprint (jStr f "kind" "") (jStr f "kernel" "") (jStr f "src" "") (jNat f "line" 0) anchor
 
-/-- Group findings by `(group, isSuppressed)` in document order, matching `output.py::groups`. -/
+/-- Group findings by `(group, isSuppressed)` in document order (`Cmd.ReportCmd`). -/
 private def appendToGroup (key : Int × Bool) (f : Json) :
     List ((Int × Bool) × List Json) → List ((Int × Bool) × List Json)
   | [] => [(key, [f])]

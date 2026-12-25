@@ -6,11 +6,11 @@ import AIRLean.Rec.Trace
 For the coverage block (`lean/Cmd/CoverageCheck.lean`): every dispatch line of a recording in file order (not the indirect commands not known to have
 run, `icbRan`),
 with its key (pid, epoch, seq), the number of threadgroups in its grid
-(`Dispatch.threadgroups_per_grid`, multiplied as Python's _tg_total did) and whether the
-recorder kept no snapshots of it (`skipped`, any value Python takes as true). The lines are read
+(product of the first three axes, missing axes defaulted to 1) and whether the
+recorder kept no snapshots of it (`skipped`, JSON truthiness). The lines are read
 without their snapshots; a recording with an indirect dispatch, whose grid may come from a GPU
-copy (`airlean/record/reader.py` `apply_gpu_snapshots`), is read whole by `Recording.forDispatches` instead.
-Nothing here is proved: `tests/lean/test_lean_rec_read.py` compares it with `iter_dispatches`.
+copy (`Recording.applyGpu`), is read whole by `Recording.forDispatches` instead.
+Nothing here is proved; covered by `CmdTest.NativeSuite` and contract tests.
 -/
 
 namespace AIRLean.Rec
@@ -19,8 +19,7 @@ open Lean
 /-- One launch: key, threadgroups in its grid, recorded without snapshots. -/
 abbrev Launch := (Nat × Nat × Nat) × Nat × Bool
 
-/-- The threadgroups of a launch (`Dispatch.threadgroups_per_grid`, then Python's former _tg_total:
-the product of the first three axes, missing ones 1). -/
+/-- The threadgroups of a launch (the product of the first three axes, missing ones 1). -/
 def tgTotal (kind : String) (grid tpt : Array Nat) : Nat :=
   let tgs := if kind == "threadgroups" then grid
     else (grid.zip tpt).map fun (g, t) => if t == 0 then 0 else (g + t - 1) / t

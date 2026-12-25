@@ -7,14 +7,13 @@ import AIRLean.Bounds.KernelExtent
 /-!
 # `hazardcheck`'s binding facts read from the recording
 
-Python sends, for the dispatches a request is about, the AIR file of each one's kernel
-(`kernel_air`: `{"files": [[path, kernel, function constants]], "of": [[pid, epoch, seq,
-i]]}`; finding the file is Python's, what the kernel uses of it is parsed here,
-`HazardAirFile`) and nothing it derived from the bindings. The
-dispatch lines are read here: from the recording (`readLines`, as `Rec.Recording.dispatch` reads
-them: snapshot validity, GPU copies, extents; a key two lines share is unknown), or, for a trace
-built in memory (tests), from `lines` (`[[pid, epoch, seq, line]]`). From them and the AIR facts
-(`HazardAirFile.answer`) `HazardBind` gives:
+The native pipeline (`AIRLean.Native.Pipeline` / `Cmd.HazardCheck`) provides the AIR file of each
+dispatch's kernel (`kernel_air`: `{"files": [[path, kernel, function constants]], "of": [[pid,
+epoch, seq, i]]}`); what the kernel uses of it is parsed here (`HazardAirFile`). The
+dispatch lines are read directly here: from the recording (`readLines`, as `Rec.Recording.dispatch`
+reads them: snapshot validity, GPU copies, extents; a key two lines share is unknown), or, for a
+trace built in memory (tests), from `lines` (`[[pid, epoch, seq, line]]`). From them and the AIR
+facts (`HazardAirFile.answer`) `HazardBind` gives:
 * a trace's `may_write` and `mlx` rows, `fence_ops` and the `pairs` question's `modes`;
 * the bindings of an `unwritten_walk` row (`[uid]` → `[uid, cannot access, may write]`, and its
   kind `line` or `dispatch`, by the operation's `n`, a 7th field);
@@ -29,8 +28,8 @@ built in memory (tests), from `lines` (`[[pid, epoch, seq, line]]`). From them a
   `mx.fast.metal_kernel` array, each checked by `KernelExtent.ok` (`KernelExtent.rows_sound`).
 The AIR facts are parsed once per file (its path, size and modification time), kernel and
 function constants, and a recording's lines
-once per size and modification time, for the life of the process. Nothing here is proved:
-`tests/hazard/test_hazard_bind.py` compares the answers with `tests/bindings_ref.py`.
+once per size and modification time, for the life of the process. Nothing here is proved;
+tested via `CmdTest.NativeSuite` and contract tests.
 -/
 
 namespace AIRLean.HazardBindRead
@@ -187,8 +186,8 @@ def imageLines (m : HashMap Key Line) (pid epoch : Nat) : HashMap Key Line :=
 
 /-! ## The operations of a trace -/
 
-/-- An operation as the facts read it: `n`, encoder, command buffer, a dispatch (Python's
-`kind == "dispatch"`), its line's `seq`, its bindings (uid, MTLBuffer) and a blit's destination. -/
+/-- An operation as the facts read it: `n`, encoder, command buffer, whether it is a dispatch,
+its line's `seq`, its bindings `(uid, MTLBuffer)` and a blit's destination. -/
 structure BOp where
   n : Nat
   enc : Nat
@@ -297,7 +296,7 @@ def outputsAnswer (trace : Json) (ops : List BOp) (lines : HashMap Key Line)
     match kindOf lines airs pid epoch o with
     | (.dispatch _ a, some l) =>
       if uncommitted trace o.cb then [] else
-      -- Python's `{bid: uid for uid, bid in op.bufs.items()}`: the last uid of a buffer
+      -- Last uid bound to a given buffer id (matches last-writer-wins map construction)
       let uidOf (b : String) : Option Nat := (o.bufs.reverse.find? (·.2 == b)).map (·.1)
       (outputs l a).filterMap fun x => (uidOf x.bid).map fun u =>
         Json.arr #[nj o.n, nj u, .str x.bid, toJson x.index, toJson x.lo, toJson x.hi,
@@ -332,7 +331,7 @@ def request (c : Cache) (j : Json) (ev : Option (String × TraceAcc × Nat × Na
   let mut j := j
   let mut out := []
   let given ← givenLines j
-  -- the trace's operations and lines: from the recording, or as Python built them (tests)
+  -- the trace's operations and lines: from the recording, or provided inline (in-memory tests)
   let tr ← match ev with
     | some (rec, t, pid, epoch) => pure (some (opsOfAcc t, imageLines (← readLines c rec) pid epoch, pid, epoch))
     | none =>

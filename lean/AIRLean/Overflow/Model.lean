@@ -1,7 +1,7 @@
 /-!
 # The integer model of the 32-bit index overflow analysis
 
-`airlean/checks/overflow.py` (calling `airlean-bin overflowcheck`) asks, for every buffer access of a kernel, whether the byte offset the IR
+`Cmd.OverflowCheck` (`airlean-bin overflowcheck`) asks, for every buffer access of a kernel, whether the byte offset the IR
 computes in wrapping 32-bit (or 16-bit) arithmetic can differ from the exact offset. This file
 is the model that question is asked in: a small register program (`Prog`) that
 `Overflow.Lower` produces from the AIR AST, with a nondeterministic step relation.

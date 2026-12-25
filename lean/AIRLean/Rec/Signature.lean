@@ -9,7 +9,7 @@ For the coverage block (`lean/Cmd/CoverageCheck.lean`): which launches the inter
 launch signature) and which run Apple code, read from the recording itself.
 
 **Signature.** Two launches have one signature when they run the same code on the same launch
-shape and scalar arguments (`airlean/engine/pipeline.py` `launch_signature`): kernel; code identity (the source when
+shape and scalar arguments (`sigKey`): kernel; code identity (the source when
 there is one, else the library path, and the linked functions and groups of a pipeline that has
 them); dispatch kind, grid and threads per threadgroup (as the reader resolves an indirect grid);
 threadgroup memory; the `bytes` arguments (index and bytes, in index order); the buffers (index,
@@ -21,15 +21,14 @@ the value the reader gives (`Recording.dispatch`: blob-store sources, the table 
 rules, attached extents) or the line's JSON value; sources and linked-function specs are
 compared by content (interned, `SigTab.texts`). The signature numbers are given in file order.
 
-**Apple code** (`airlean/engine/pipeline.py` `apple_origin`): the library path, the image that created the library
+**Apple code** (`appleOf`): the library path, the image that created the library
 or pipeline (`caller_image`) or a library its linked functions come from (`linked_libraries`)
 lies under `/System/`.
 
 A report's own launch is found by its key; where one key names launches of different
 signatures (an exec recorded before format 1.1), the report carries its dispatch line
-(`Dispatch.to_json`) and its signature is computed from that line (`SigTab.ofLine`).
-`tests/lean/test_lean_rec_read.py` pins the partition and the Apple flags to Python's on every
-recording the tests ship and those under out/.
+and its signature is computed from that line (`SigTab.ofLine`).
+Covered by `CmdTest.NativeSuite` and contract tests.
 -/
 
 namespace AIRLean.Rec
@@ -69,7 +68,7 @@ def blobText (store : Option Store) (w : String) (v : Json) : IO String := do
 /-- Maximum nesting depth for linked-function expansion (`dag_functions` / `stitched.functions`). -/
 def maxLinkedDepth : Nat := 64
 
-/-- `airlean/record/reader.py` `_linked`: the spec's linked functions with the texts of their entries
+/-- Expand a linked-function entry with the texts of its blob fields
 (`source_blob`, `dag_blob`) read in, through `dag_functions` and `stitched.functions`. -/
 def expandEntry (store : Option Store) (w : String) : Nat → Json → IO Json
   | 0, _ => corrupt s!"{w}: linked_functions nesting exceeds {maxLinkedDepth}"
@@ -143,7 +142,7 @@ private def expandDynLibsAux (fuel : Nat) (store : Option Store) (w : String) (v
     | .null => pure .null
     | _ => corrupt s!"{w}: dynamic libraries is not a list"
 
-/-- Expand `source_blob` inside dynamic library entries (`airlean/record/reader.py` `dynamic_library_entries`):
+/-- Expand `source_blob` inside dynamic library entries:
 `compile_options.libraries`, `preloaded_libraries`, and nested `compile_options.libraries`. -/
 def expandDynLibs (store : Option Store) (w : String) (v : Json) : IO Json :=
   expandDynLibsAux 1000 store w v
@@ -175,7 +174,7 @@ def pyWords (s : String) : List String :=
 
 def sortStr (xs : List String) : List String := xs.mergeSort (fun a b => decide (a ≤ b))
 
-/-- The recorder's texture signature keys (`airlean/engine/pipeline.py` `TEX_SIG_KEYS`), after `index`. -/
+/-- The recorder's texture signature keys, starting with `index`. -/
 def texKeys : List String := ["index", "type", "pixel_format", "width", "height", "depth",
   "mipmap_levels", "array_length", "buffer_offset", "bytes_per_row"]
 
@@ -309,7 +308,7 @@ def underSystem (v : Json) : Bool :=
   | .arr ps => ps.any sys
   | p => sys p
 
-/-- `airlean/engine/pipeline.py` `apple_origin(d) is not None`. -/
+/-- True when the launch originates from Apple system code under `/System/`. -/
 def appleOf (o : Json) (d : Dispatch) : Bool :=
   d.libraryPath.any (·.startsWith "/System/") || underSystem (field o "caller_image") ||
     underSystem (field o "linked_libraries")

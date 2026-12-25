@@ -12,8 +12,8 @@ an additive attention mask of `-1e10` or `finfo.min`, as in `pytorch#201745`
 `sdpa_vector_2pass_1`), the reduction returns the sentinel instead of the true extremum.
 
 Always emits **SUSPECT leads only** (`kind="lint-lead"`, `rule="identity-sentinel"`) — never
-`CONFIRMED` or `DEFINITE` on its own. A lead feeds the variant generator (`airlean/fuzz/sentinel_variant.py`),
-which constructs inputs beyond the reported sentinel so the Lean fuzz gate decides confirmation.
+`CONFIRMED` or `DEFINITE` on its own. A lead can feed variant testing that constructs inputs
+beyond the reported sentinel so the Lean fuzz gate decides confirmation.
 
 Proved (`leads_sound`): every reported lead refers to an actual max/min reduction instruction in
 the function whose operand or `phi`/`select` seed carries a finite sentinel constant with

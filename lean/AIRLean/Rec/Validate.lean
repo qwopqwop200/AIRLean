@@ -5,7 +5,7 @@ import AIRLean.Verdict.JsonLax
 # Pure Lean 4 Recording-v2 JSONL Schema & Integrity Validator
 
 Validates AIRLean Recording-v2 JSONL streams (`dispatches`, `.meta.jsonl`, `.events.jsonl`,
-`.gpu.jsonl`, `.after.jsonl`) matching `airlean/record/validate.py` and `docs/recording-format.md`:
+`.gpu.jsonl`, `.after.jsonl`) per `docs/recording-format.md` (`AIRLean.Rec.Validate` / `Recording`):
 
 - JSON object parsing and truncated trailing-line detection (torn last lines become gaps, exit 3;
   mid-file corruption becomes errors, exit 4).
@@ -28,7 +28,7 @@ Headline theorems (standard 3 axioms only, zero `sorry`, zero `partial def`):
 namespace AIRLean.Rec.Validate
 open Lean
 
-/-! ## Format Constants & Vocabularies (matching `airlean/record/validate.py`) -/
+/-! ## Format Constants & Vocabularies (`docs/recording-format.md`) -/
 
 def maxU64 : Nat := 1 <<< 64
 def maxBytes : Nat := 1 <<< 40
@@ -192,7 +192,7 @@ def ValidationReport.isClean (r : ValidationReport) : Bool :=
 def ValidationReport.isValid (r : ValidationReport) : Bool :=
   r.errors.isEmpty
 
-/-- Exit code matching `airlean/record/validate.py` (`TOOL=4`, `UNTRUSTED=3`, `OK=0`). -/
+/-- Exit code for validation results (`TOOL=4`, `UNTRUSTED=3`, `OK=0`). -/
 def ValidationReport.exitCode (r : ValidationReport) : Nat :=
   if !r.errors.isEmpty then 4
   else if !r.gaps.isEmpty then 3
@@ -1307,8 +1307,8 @@ def splitNonEmptyLines (text : String) : List (Nat × String) :=
   go 1 rawLines
 
 /-- Validate a complete JSONL recording stream (dispatches, meta, events, gpu, or after).
-A malformed last non-empty line is reported as a `truncatedTrailingLine` gap (matching `reader.py`
-and `validate.py`'s torn-last-line policy), whereas any malformed non-final line is an error. -/
+A malformed last non-empty line is reported as a `truncatedTrailingLine` gap (the
+recording-format torn-last-line policy), whereas any malformed non-final line is an error. -/
 def validateJsonl (text : String) (kind : RecordKind := .dispatch) : ValidationReport :=
   let lines := splitNonEmptyLines text
   let total := lines.length

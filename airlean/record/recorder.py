@@ -122,6 +122,13 @@ def recorder_env(
 ) -> dict[str, str]:
     dylib = ensure_built()
     env = dict(os.environ if base_env is None else base_env)
+    for k in (
+        "MTLREC_AFTER", "MTLREC_SNAPSHOT_MAX", "MTLREC_TRACE", "MTLREC_DEDUPE_N",
+        "MTLREC_MAX_BYTES", "MTLREC_KEEP_KERNELS", "MTLREC_GPU_ERROR_STATUS",
+        "MTLREC_GUARD", "MTLREC_BLOB_FILE", "MTLREC_BLOB_CODEC", "MTLREC_BLOB_LEVEL",
+        "MTLREC_TORCH_EXTENTS",
+    ):
+        env.pop(k, None)
     prev_dyld = env.get("DYLD_INSERT_LIBRARIES", "")
     env["DYLD_INSERT_LIBRARIES"] = f"{dylib}:{prev_dyld}" if prev_dyld else str(dylib)
     env["MTLREC_OUT"] = str(Path(out_path).resolve())
@@ -135,7 +142,7 @@ def recorder_env(
         env["MTLREC_TRACE"] = "1"
     if dedupe_n is not None:
         env["MTLREC_DEDUPE_N"] = str(dedupe_n)
-    if max_bytes:
+    if max_bytes is not None:
         env["MTLREC_MAX_BYTES"] = str(max_bytes)
     if api_validation:
         env["MTL_DEBUG_LAYER"] = "1"

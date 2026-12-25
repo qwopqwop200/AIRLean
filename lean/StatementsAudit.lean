@@ -296,7 +296,7 @@ def isBoolCheck (t : Expr) : Bool :=
   | none => false
 
 /-- Emit the elaborated statement contract for theorem `n` as structured JSON (checked against
-`docs/audit/statements.toml` by `tests/lean/test_audit27_tcb_audit_seal.py`). -/
+`docs/audit/statements.toml` during Lean audit checks). -/
 def describeStatement (n : Name) : MetaM Json := do
   let some ci := (← getEnv).find? n
     | return Json.mkObj [("name", toJson n.toString), ("missing", true)]

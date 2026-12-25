@@ -4,11 +4,10 @@
 Every analysis prints a coverage block (`docs/usage.md`): how many launches were
 recorded (M), how many had every threadgroup analysed with exact inputs (N), and for every
 other launch the first reason that applies. `lake exe airlean-bin coveragecheck` (`lean/Cmd/CoverageCheck.lean`)
-computes the block from the facts Python gathers per launch (`airlean/lean/covcheck.py`): what the
-filters chose, the interpreter report of the launch's signature, whether the recorder kept its
-snapshots, and why stage A did not replay it. `classify`, `claims` and `below` are the only
-form of these rules (the Python forms were removed); `analyze.coverage` gathers
-the facts.
+computes the block from the facts gathered per launch by `AIRLean.Native.Pipeline` /
+`lean/Cmd/CoverageCheck.lean`: what the filters chose, the evaluator report of the launch's
+signature, whether the recorder kept its snapshots, and why stage A did not replay it. `classify`,
+`claims` and `below` are the authoritative native Lean rules.
 
 The theorems (`AIRLean.Coverage.Proofs`) are about these definitions: N counts exactly the
 launches whose facts say every threadgroup ran with exact inputs, every launch is counted once,
@@ -26,7 +25,7 @@ inductive Sel where
   | unchanged
   deriving DecidableEq, Repr
 
-/-- The interpreter report of a launch signature (`pipeline.DispatchReport`), as seen from one
+/-- The evaluator report of a launch signature (`AIRLean.Native.Pipeline`), as seen from one
 launch with that signature. -/
 structure Rep where
   how : String
@@ -48,7 +47,7 @@ structure Rep where
   exact : Bool
   deriving Repr
 
-/-- What Python knows about one recorded launch. -/
+/-- The coverage facts gathered for one recorded launch. -/
 structure Fact where
   sel : Sel
   /-- the report of the launch's signature; none when the interpreter returned none -/
@@ -83,7 +82,7 @@ def interrupted : String := "interrupted"
 def budget : String := "budget"
 def noReplay : String := "no GPU replay"
 
-/-- The reason category of a report that stopped (formerly Python's covcheck.category). -/
+/-- The reason category of a report that stopped. -/
 def category (r : Rep) : String :=
   if r.how == appleCode then appleCode
   else if r.how == interrupted then interrupted
@@ -109,7 +108,7 @@ def stopCls (r : Rep) (replay : Option String) : Cls :=
      else .gap appleCode (some (replay.getD noReplay)))
   else .gap (category r) none
 
-/-- The class of a launch (formerly Python's covcheck.classify): the first that applies. `sem`: the interpreter ran. -/
+/-- The coverage class of a launch: the first that applies. `sem`: Stage B ran. -/
 def classify (sem : Bool) (f : Fact) : Cls :=
   match f.sel, sem, f.rep with
   | .filtered, _, _ => .gap filtered none

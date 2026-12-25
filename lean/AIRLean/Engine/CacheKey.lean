@@ -3,7 +3,7 @@ import AIRLean.Rec.Sha256
 /-!
 # Pure Lean 4 Deterministic SHA-256 Cache-Key & LRU Eviction Planner
 
-Pure-computation core for `airlean/engine/cache.py`:
+Pure-computation core for `AIRLean.Engine.CacheKey` (`Cmd.EngineCmd` / `AIRLean.Native.Pipeline`):
 - Computes canonical SHA-256 cache keys via `AIRLean.Rec.Sha256` over
   `(schemaVersion, kernelName, airSha256, launchParams, flags)` using length-prefixed
   canonical encoding and deterministic lexicographic sorting.
@@ -15,7 +15,7 @@ All definitions are total (zero `sorry`, zero `partial def`, standard 3 axioms o
 
 namespace AIRLean.Engine.CacheKey
 
-/-- Frama-C-style cache lifecycle modes matching `airlean.engine.cache.CACHE_MODES`. -/
+/-- Frama-C-style cache lifecycle modes. -/
 inductive CacheMode where
   | none
   | update
@@ -44,7 +44,7 @@ structure CacheKeyInput where
   flags : List (String × String) := []
   deriving Repr, DecidableEq, BEq, Inhabited
 
-/-- Environment flags that do not affect semantic analysis results (`airlean.engine.cache.NOT_KEYED`). -/
+/-- Environment flags that do not affect semantic analysis results and are excluded from cache keys. -/
 def nonKeyedFlags : List String :=
   [ "AIRLEAN_OUT"
   , "AIRLEAN_CACHE_MAX_GB"

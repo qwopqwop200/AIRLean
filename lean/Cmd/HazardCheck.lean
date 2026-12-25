@@ -28,7 +28,7 @@ Input keys (each optional but `trace` when `order` or `race` is given):
   events file (`AIRLean.Rec.readTraces`); `trace` then gives only `may_write`
   and `mlx` (from the AIR), and `ctx` nothing. A repeated command buffer or encoder id there
   leaves every question undecided. The answer then has `lost`: the runs `[a, b]` of `n` missing
-  from that image's events (Python caps the tiers across them). The recorded parts of the
+  from that image's events (the Lean-native hazard/reporting layer caps the tiers across them). The recorded parts of the
   questions are read there too (`AIRLean.Rec.Observe`): the indirect commands (`ctx.icb`); a
   `gpu_error`'s code and domain (a command buffer the recording shows no failure of is
   undecided); a `host` row's trap, which must be the recording's (row `n`, cb, status, write,

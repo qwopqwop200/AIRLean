@@ -5,10 +5,10 @@ import AIRLean.Verdict.AirFacts
 import AIRLean.Verdict.Py
 
 /-!
-# What Python asks of a kernel's AIR (`verdictcheck`)
+# Kernel AIR metadata queries (`verdictcheck`)
 
-Python no longer parses AIR: what it needs of a kernel to set up its runs and word its reports it
-asks here, of what the kernel uses of the `.ll` file (`IR.Kernel.parseKernel`).
+Answers kernel metadata queries directly from the `.ll` file (`IR.Kernel.parseKernel`) for
+`AIRLean.Native.Pipeline` and `Cmd.VerdictCheck`:
 
 * `kernel` `{ll, kernel}` -> `{parsed: true, args, function_constants, ext_globals, store_kind}`,
   or `{parsed: false, reason}`: the kernel's arguments (`[{index, kind, name, type_name,
@@ -19,7 +19,7 @@ asks here, of what the kernel uses of the `.ll` file (`IR.Kernel.parseKernel`).
 * `kernels` `{ll}` -> `{kernels}` (or `{reason}`): the names `!air.kernel` lists, in order;
 * `guard_site` `{ll, kernel, line}` -> `{site}`: the load or store of the kernel at an AIR line
   whose address is `getelementptr` of a kernel parameter and one local index (the advisory
-  patch's guard, `airlean/report/patch.py`), or null;
+  patch's guard, `AIRLean.Report.PatchGen`), or null;
 * `devirtualize` `{text, kernel, tables}` -> `{text, changed, called}` or `{unsupported}`
   (`IR.Devirt.devirtualize`; `tables` the dispatch's `function_tables`);
   `devirt_check` `{text, called}` -> `{unsupported}` (`IR.Devirt.checkCalled`, null when fine).
@@ -174,7 +174,7 @@ def calledOf (j : Json) : List (String × String × List String) :=
 def calledJson (cs : List (String × String × List String)) : Json :=
   .arr (cs.map fun (n, r, ps) => Json.arr #[jstr n, jstr r, .arr (ps.map jstr).toArray]).toArray
 
-/-- The recorded tables (`airlean/engine/pipeline.py` sends `function_tables`), or why they cannot be
+/-- Parse recorded visible function tables (`function_tables`), or report why they cannot be
 read: every table's entries are a list of its size, each null or a `[\w.$]+` name. -/
 def tablesOf (j : Json) : Except String (List Devirt.Table) := do
   let .arr ts := get j "tables" | throw "function_tables is not a list"

@@ -5,7 +5,7 @@ import AIRLean.Rec.DeciderCert
 /-!
 # Witness certificates, version 2
 
-A certificate (`airlean/engine/verify.py`, `docs/findings.md`) names one DEFINITE finding: the launch
+A certificate (`AIRLean.Rec.Cert`, `AIRLean.Rec.DeciderCert`, `docs/findings.md`) names one DEFINITE finding: the launch
 (the recording line by byte offset and SHA-256, process image and seq, kernel, kind, grid,
 threadgroup size, source hash, library path), the AIR the interpreter ran (path and SHA-256),
 every input byte range by hash with where the bytes came from, the witness threadgroups and
@@ -14,7 +14,7 @@ schedule choices (barrier-phase order and SIMD lane order: left null until the e
 them), and the claimed finding (kind, tier, AIR line, thread(s), fact).
 Version 1 (no line, AIR path, byte counts, witness or schedule) stays readable.
 
-`check` re-derives from the recording, read by `AIRLean.Rec` (not by Python), everything the
+`check` re-derives from the recording, read natively by `AIRLean.Rec`, everything the
 certificate states that needs no semantics: the line and its hash, the launch fields, that each
 witness thread is a thread of the launch, the fact's arithmetic (an out-of-bounds access lies
 outside a size the recording gives its binding; a launch-limit grid has an axis over 2^32-1
@@ -70,7 +70,7 @@ def ints (j : Json) : Option (Array Int) := do
 
 def natsJson (a : Array Nat) : Json := .arr (a.map fun (n : Nat) => Json.num n)
 
-/-- Pad to three axes with 1 (`verify_ref._thread_in_grid`, the former Python re-check). -/
+/-- Pad to three axes with 1. -/
 def pad3 (a : Array Nat) : Array Nat := ((a ++ #[1, 1, 1]).extract 0 3)
 
 /-- Why witness thread `t` = (threadgroup, thread) is not a thread of launch `d`. -/

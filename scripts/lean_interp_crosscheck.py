@@ -2,14 +2,14 @@
 """Compare compiled Lean decider executables against `lake env lean --run` (interpreter).
 
 Runs a suite of golden request payloads through both:
-  1. the compiled native binary (`lean/.lake/build/bin/<exe>`), and
+  1. the compiled native multicall binary (`lean/.lake/build/bin/airlean-bin <exe>`), and
   2. the Lean interpreter (`lake env lean --run AirleanBin.lean <exe>`)
 
 and verifies that every output line matches (ignoring wall-clock timing tokens such as `ms=`).
-This checks that Lean's native code generator agrees with the interpreter across the decider
-executables: verdictcheck, coveragecheck, fuzzcheck, apicheck, nancheck, hazardcheck,
-overflowcheck (including noinline interprocedural helpers), symbcheck (formula + --air),
-airlean-check, and proveCheck.
+This checks that Lean's native code generator agrees with the interpreter across 10 of the 22
+`airlean-bin` decider subcommands: verdictcheck, coveragecheck, fuzzcheck, apicheck, nancheck,
+hazardcheck, overflowcheck (including noinline interprocedural helpers), symbcheck (formula +
+--air), airlean-check, and proveCheck.
 
 Exit 0 when every decider and golden case agrees, 1 on any mismatch or failure.
 """
@@ -122,11 +122,11 @@ def _find_cadical() -> str | None:
 
 
 def golden_cases() -> list[tuple[str, str, list[str]]]:
-    """Return ``[(exe_name, root_lean_file, stdin_lines)]`` covering stdin-driven Lean deciders."""
+    """Return ``[(exe_name, cmd_lean_file, stdin_lines)]`` covering stdin-driven Lean deciders."""
     return [
         (
             "verdictcheck",
-            "VerdictCheck.lean",
+            "Cmd/VerdictCheck.lean",
             [
                 json.dumps({"op": "tables"}),
                 json.dumps({
@@ -182,7 +182,7 @@ def golden_cases() -> list[tuple[str, str, list[str]]]:
         ),
         (
             "coveragecheck",
-            "CoverageCheck.lean",
+            "Cmd/CoverageCheck.lean",
             [
                 json.dumps({
                     "sem": True,
@@ -202,7 +202,7 @@ def golden_cases() -> list[tuple[str, str, list[str]]]:
         ),
         (
             "fuzzcheck",
-            "FuzzCheck.lean",
+            "Cmd/FuzzCheck.lean",
             [
                 "id=c0 op=torch.right_shift dt=int32 odt=int32 gpu=-12 ref=-1 x=-12 y=32",
                 "id=c1 op=torch.right_shift dt=int32 odt=int32 gpu=-1 ref=-1 x=-12 y=32",
@@ -212,7 +212,7 @@ def golden_cases() -> list[tuple[str, str, list[str]]]:
         ),
         (
             "apicheck",
-            "ApiCheck.lean",
+            "Cmd/ApiCheck.lean",
             [
                 json.dumps({
                     "cbs": [],
@@ -228,7 +228,7 @@ def golden_cases() -> list[tuple[str, str, list[str]]]:
         ),
         (
             "nancheck",
-            "NanCheck.lean",
+            "Cmd/NanCheck.lean",
             [
                 json.dumps({
                     "op": "birth",
@@ -246,7 +246,7 @@ def golden_cases() -> list[tuple[str, str, list[str]]]:
         ),
         (
             "hazardcheck",
-            "HazardCheck.lean",
+            "Cmd/HazardCheck.lean",
             [
                 json.dumps({
                     "launch": [[[32, 1, 1], 1024, True, 0, 0], [[2048, 1, 1], 1024, True, 0, 0]],
@@ -265,7 +265,7 @@ def golden_cases() -> list[tuple[str, str, list[str]]]:
         ),
         (
             "overflowcheck",
-            "OverflowCheck.lean",
+            "Cmd/OverflowCheck.lean",
             [
                 json.dumps({"text": _CLEAN_LL, "kernel": "k"}),
                 json.dumps({"text": _OVF_NOINLINE_LL, "kernel": "k"}),

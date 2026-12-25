@@ -3,7 +3,7 @@ import Lean.Data.Json
 /-!
 # Pure Lean 4 Advisory AIR Barrier & Bounds-Guard Patch Synthesizer
 
-Pure-Lean counterpart of `airlean/report/patch.py`'s candidate patch synthesis:
+Pure-Lean candidate AIR patch synthesis (`Cmd.ReportCmd`):
 - Synthesizes minimal AIR `.ll` patches and unified diffs for:
   * **Barrier insertion** (`kind = .barrier`): inserts `tail call void @air.wg.barrier(...)`
     or `tail call void @air.simdgroup.barrier(...)` (with `mem_threadgroup` / `mem_device`

@@ -8,8 +8,8 @@ the symbol loop of a block is one tail-recursive function over a 64-bit bit buff
 allocates nothing per symbol. The code checks are zlib's (`inflate_table`): an over-subscribed
 set of code lengths is refused, and so is an incomplete one, except a literal/length or distance
 code with a single one-bit code. Output beyond `limit` bytes is refused while decoding, so a
-forged record cannot inflate past the length its header gives. Tested against Python's `zlib`
-(`tests/lean/test_lean_rec.py`, `recread inflate`); nothing is proved about it.
+forged record cannot inflate past the length its header gives. Tested via the compiled
+`airlean-test` native suites (`CmdTest.NativeSuite`, `recread inflate`); nothing is proved about it.
 -/
 
 namespace AIRLean.Rec.Inflate

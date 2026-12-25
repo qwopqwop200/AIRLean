@@ -21,14 +21,15 @@ import AIRLean.Verdict.OptGate
 namespace AIRLean.Cmd.VerdictCheck
 
 /-!
-`lake exe airlean-bin verdictcheck`: the verdict rules of `AIRLean.Verdict` for
-`airlean/lean/verdict.py`. Input: one JSON object per line, `{"op": ..., ...}`; output: one JSON
-object per line, in order (`{"error": ...}` for a request it cannot read). Lines are read as
-Python's `json.loads` reads them, `NaN` and `Infinity` included (`AIRLean.Verdict.JsonLax`).
+`lake exe airlean-bin verdictcheck`: JSON decider exposing the verdict rules of `AIRLean.Verdict`
+for the Lean-native pipeline (`AIRLean.Native.Pipeline`, `Cmd.ReportCmd`, `Cmd.EngineCmd`).
+Input: one JSON object per line, `{"op": ..., ...}`; output: one JSON object per line, in order
+(`{"error": ...}` for a request it cannot read). Lines are parsed with `AIRLean.Verdict.JsonLax`
+(`NaN` and `Infinity` included).
 
-* `guard` `{finding}` -> `{violation}`: `AIRLean.Verdict.violation` (`findings.tier_violation`)
-* `preview` `{finding, preview}` -> `{mark, tier}`: `AIRLean.Verdict.gate` (`findings.gate_preview`)
-* `known` `{finding, macos, known_bugs}` -> `{known_bugs}`: `AIRLean.Verdict.known` (`findings.label_known`)
+* `guard` `{finding}` -> `{violation}`: `AIRLean.Verdict.violation`
+* `preview` `{finding, preview}` -> `{mark, tier}`: `AIRLean.Verdict.gate`
+* `known` `{finding, macos, known_bugs}` -> `{known_bugs}`: `AIRLean.Verdict.known`
   over `knownTable` of the request's entries (`known_bugs`: the bug folders' `known_bugs.json`)
 * `mismatch` `{path, kind, caps, full, elements, mis}` -> `{tier, rule, signatures}`:
   `AIRLean.Verdict.decide` (stage D; `elements`: `[size, expected, gpu, whole]`, little-endian integers)

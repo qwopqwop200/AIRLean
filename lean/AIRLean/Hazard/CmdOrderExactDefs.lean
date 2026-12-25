@@ -14,7 +14,7 @@ open Std
 def nodupB (l : List Nat) : Bool :=
   (l.foldl (fun (p : HashSet Nat × Bool) x => (p.1.insert x, p.2 && !p.1.contains x)) (∅, true)).2
 
-/-- Command buffer and encoder ids are distinct (the Python's dicts guarantee it). -/
+/-- Command buffer and encoder ids are distinct (`Cmd.HazardCheck` verifies `wfB` before querying). -/
 def wfB (t : Trace) : Bool := nodupB (t.cbs.map Prod.fst) && nodupB (t.encs.map Prod.fst)
 
 end AIRLean.CmdOrder.Exact

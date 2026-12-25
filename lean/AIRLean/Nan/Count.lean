@@ -7,11 +7,11 @@ import AIRLean.Sem.PackedFloat
 
 The origin rule's observations (`Nan/Origin.lean` `Bind`, `Out`) count the NaN and Inf elements
 of a binding's bytes: the snapshot before the launch, or the bytes a later snapshot shows after
-it, then only the elements whose bits changed. Python reads the snapshots and sends the bytes;
-`count` classifies every element by `Sem.Float.isNaN` and `isInf` of its format, little-endian,
-a trailing partial element ignored (numpy's `frombuffer` over whole elements), and names the
+it, then only the elements whose bits changed. `AIRLean.Rec` / `Cmd.NanCheck` supplies the
+snapshot bytes; `count` classifies every element by `Sem.Float.isNaN` and `isInf` of its format,
+little-endian, ignoring any trailing partial element, and names the
 first counted element's bits after and before. `countPacked` handles Metal 4.1 OCP packed float
-formats (`fp8_e4m3`, `fp8_e5m2`, `fp8_ue8m0`, `fp4_e2m1`). `nancheck`'s `nonfinite` request.
+formats (`fp8_e4m3`, `fp8_e5m2`, `fp8_ue8m0`, `fp4_e2m1`). `Cmd.NanCheck`'s `nonfinite` request.
 -/
 
 namespace AIRLean.Nan

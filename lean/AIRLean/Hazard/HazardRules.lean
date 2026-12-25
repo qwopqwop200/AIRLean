@@ -3,11 +3,11 @@ import AIRLean.Hazard.CmdOrderFast
 /-!
 # The inter-dispatch verdict rules
 
-The tiers of `airlean/hazard/` (docs/findings.md, "Inter-dispatch findings") as Lean functions
-that `lake exe airlean-bin hazardcheck` evaluates; the Python computes the observations and takes the tier
-from here. Each rule comes with a theorem saying what a DEFINITE (or CONFIRMED) verdict
-concludes and from which observations. Facts measured on Apple M4 (docs/apple-gpu.md section 6)
-are hypotheses of those theorems, never axioms:
+The inter-dispatch finding tiers (`docs/findings.md`, "Inter-dispatch findings") as Lean functions
+evaluated natively by `Cmd.HazardCheck` (`lake exe airlean-bin hazardcheck`) and
+`Cmd.HazardExtCmd`. Each rule comes with a theorem saying what a DEFINITE (or CONFIRMED) verdict
+concludes and from which observations. Facts measured on Apple silicon (`airlean/hw/profiles/`,
+`docs/apple-gpu.md` section 6) are hypotheses of those theorems, never axioms:
 
 * `race_definite` — **dispatch-race**: the ordering verdict is "unordered" (decided by
   `CmdOrder.verdictFast`, so `CmdOrder.definite_sound` applies: no chain of synchronisation
@@ -24,10 +24,10 @@ are hypotheses of those theorems, never axioms:
   writes, with known different values before and after, and nothing in the trace orders them.
 * `unwritten_definite` — **unwritten-read** (preview): every observation the rule needs holds.
 
-Observations are inputs: the access sets and snapshot bytes (from the Python interpreter until
-the Lean evaluator), the bindings' declared access (`may_write`), the command
-buffers' error codes and statuses, and the AIR facts named below. The GPU replays that make
-dispatch-race and launch-limit CONFIRMED stay in Python: they are observations.
+Observations are inputs from Lean's native trace extraction, Stage B evaluator, and Metal host
+pipeline (`AIRLean.Hazard.TraceExtract`, `AIRLean.Rec`, `AIRLean.Native.MetalHost`): access sets
+and snapshot bytes, bindings' declared access (`may_write`), command buffers' error codes and
+statuses, GPU replay outcomes, and the AIR facts named below.
 -/
 
 namespace AIRLean.HazardRules
@@ -51,7 +51,7 @@ inductive Dir where
   | raw | war | waw
   deriving DecidableEq, Repr
 
-/-- `airlean/hazard/races.py` `OBSERVED_UNORDERED`: the unordered relations MEASURED to overlap on Apple M4, in
+/-- Unordered relations MEASURED to overlap on Apple silicon (`airlean/hw/profiles/`, in
 every direction (docs/apple-gpu.md 6): one concurrent encoder without a barrier, two commands of
 one `executeCommandsInBuffer` call in a serial encoder without `setBarrier` between them, two
 Metal 4 compute encoders of one command buffer without a queue barrier or fence
@@ -273,7 +273,7 @@ end Race
 
 /-! ## launch-limit -/
 
-/-- MEASURED and DOCUMENTED (`airlean/hazard/assumptions.py`, docs/apple-gpu.md 6): 1024 threads per
+/-- MEASURED and DOCUMENTED (`airlean/hw/profiles/`, `docs/apple-gpu.md` 6): 1024 threads per
 threadgroup; 32 KiB of threadgroup memory (the API's limit); 64 KiB usable on M4. -/
 def maxThreads : Nat := 1024
 def tgApi : Nat := 32768

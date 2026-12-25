@@ -39,8 +39,8 @@ def maskedB (K : Nat) (u A : Rat) : Rat :=
   let e := e + u * (1 + e)
   (e + u * (1 + e)) * A
 
-/-- `bounds_gen.qmm_coef`: `affine_chunk` for a chunk of `m` terms sharing a scale (relative `g`),
-`tree_abs` over the other chunks and `round_out`. -/
+/-- `affine_chunk` for a chunk of `m` terms sharing a scale (relative `g`),
+`tree_abs` over the other chunks and `round_out` (`Bounds/Fuzz.lean`). -/
 def qmmCoef (K m : Nat) (u : Rat) : Rat :=
   let g := ((m * u + ((m : Rat) - 1) * u * u) * (1 + u) + u) * (1 + u) + u
   let t := ((K : Rat) - m) * u * (1 + g) + g

@@ -5,9 +5,8 @@ import AIRLean.Rec.Validate
 /-!
 # Pure Lean 4 Recording Info, Kernel Census, Dispatch Filter & Stream Segment Tracker
 
-Replaces the pure-data query, info, kernel-census, dispatch-filtering, and rotated segment
-state-machine logic from `airlean/record/validate.py` (`info()`), `airlean/record/reader.py`,
-and `airlean/record/stream.py` (`StreamAnalyzer` / `_segment_closed`):
+Pure-data query, info, kernel-census, dispatch-filtering, and rotated segment
+state-machine logic for `AIRLean.Rec.Info` (`Cmd.RecCmd`, `docs/recording-format.md`):
 
 - `RecordingInfo`: PIDs, `(pid, epoch)` images, launch count, unique kernels, sorted kernel
   frequency table (`kernelCensus`), event counts & event kind breakdown, recording gaps,
@@ -291,7 +290,7 @@ theorem filterDispatches_subset (flt : DispatchFilter) (ds : List DispatchSummar
     have hm : d ∈ ds.filter (matchesFilter flt) := List.mem_of_mem_take h
     exact List.mem_filter.mp hm
 
-/-! ## Rotated Segment Completion State Machine (`stream.py`) -/
+/-! ## Rotated Segment Completion State Machine -/
 
 def sideSuffixes : List String :=
   [".meta.jsonl", ".events.jsonl", ".after.jsonl", ".gpu.jsonl", ".blobs"]
@@ -321,7 +320,7 @@ structure SegmentInfo where
   isLatest : Bool := false
   deriving Repr, BEq, DecidableEq
 
-/-- Matches `airlean/record/stream.py::_segment_closed`. -/
+/-- Determine whether a rotated recording segment is closed and ready for analysis. -/
 def isSegmentClosed (seg : SegmentInfo) (nowMs settleMs : Nat) (forceAll : Bool) : Bool :=
   if forceAll then true
   else if seg.hasExitOrCrashMeta then true

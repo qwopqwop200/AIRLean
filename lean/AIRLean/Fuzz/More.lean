@@ -7,9 +7,9 @@ import AIRLean.Bounds.Fuzz
 # More ops for the fuzz check (W4-C)
 
 The ops `Fuzz.Check` had no reference for, each with the exact value of one output element and
-the bound of the fuzzer's check of that op (Python names in each definition; the formulas are
-the definitions of `Bounds/Fuzz.lean` the fuzzer evaluates through `bounds_gen.py`). `checkAll` decides
-them and falls back to `Fuzz.Check.check`; `lake exe airlean-bin fuzzcheck` answers with it.
+the proved error bound from `Bounds/Fuzz.lean`. `checkAll` decides
+them and falls back to `Fuzz.Check.check`; `lake exe airlean-bin fuzzcheck` (`Cmd.FuzzCheck`)
+answers with it.
 
 * exact ops (`judgeExact`, `tolerance.cmp_exact`: NaN equals NaN, the sign of zero is ignored, a
   subnormal of a flushing format is 0): `scatter_reduce`, `m_scatter_set`, the backward of
@@ -105,7 +105,7 @@ def kRemInf (r : Req) : M (Option Outcome) := do
     some <$> judgeExact r (some f) ((variants f #[x]).map (e ·[0]!)) "Python's modulus (the sign of the divisor)"
   | _, _ => return none
 
-/-! ## Max-pooling indices (`ops_torch_grad`, read after the backward) -/
+/-! ## Max-pooling indices (read after the backward) -/
 
 /-- The position of the window's maximum (the fuzzer draws distinct values). -/
 def kPoolIdx (r : Req) : M Outcome := do
@@ -191,7 +191,7 @@ def kScatRed (r : Req) : M Outcome := do
     reduceFV dt red f (if inc then s :: h else h)
   judgeExact r f es s!"the {red} of the {hits.length} update(s){if inc then " and the element" else ""}"
 
-/-! ## Scatter (`ops_cov_mlx.scatter_ref`, `x[idx] = v`) -/
+/-! ## Scatter (`x[idx] = v`) -/
 
 /-- The output element `w` (a flat index of `x`): the value written to it (`ti` the flat targets
 of the updates), else `self`. -/
@@ -211,7 +211,7 @@ def kScatSet (r : Req) : M Outcome := do
 /-! ## Numeric helpers -/
 
 def u32 : Rat := pow2 (-24)
-/-- The relative perturbation of `ops_torch_extra._pert_bound` (`64 u32`). -/
+/-- Relative perturbation step (`64 u32`) for perturbation-based error bounds (`Bounds.pertBound`). -/
 def eps18 : Rat := pow2 (-18)
 
 def sqrtIvI (I : Iv) : Option Iv := do
@@ -237,7 +237,7 @@ def numModel (f : Fmt) (encl : List Iv) (B : Rat) : M Model := do
   if f.mx < mag + B then throw "the result may overflow"
   return ⟨encl, B, true, f.mx, B / 16⟩
 
-/-! ## gammainc and polygamma (`ops_torch_extra`, mode `pert`) -/
+/-! ## gammainc and polygamma (mode `pert`) -/
 
 /-- `P(a, x)`; `dev` from the monotonicity of `P` (increasing in `x`, decreasing in `a`):
 over the box of perturbed inputs `P` lies between `P(a(1+ε), x(1-ε))` and `P(a(1-ε), x(1+ε))`.
@@ -291,7 +291,7 @@ def kCuSqrt (r : Req) (f : Fmt) : M Model := do
   let mag := encl.foldl (fun m I => max m I.mag) 0
   numModel f encl (Bounds.cuBound f.u rz (rz / 2) 0 (f.ulp mag) + f.tau)
 
-/-! ## Complex sinh (`ops_torch_extra.complex_check`) -/
+/-! ## Complex sinh (`Bounds.complexExtra`) -/
 
 /-- The smallest squared distance from `(gr, gi)` to the box `R × I`. -/
 def boxDist2 (gr gi : Rat) (R I : Iv) : Rat :=
@@ -380,7 +380,7 @@ def kIrfft (r : Req) (f : Fmt) : M Model := do
     | _, _ => throw "log enclosure failed"
   numModel f [y] (Bounds.fftBound l2 N u32 nrm + 1 / 10 ^ 30 + f.tau)
 
-/-! ## group_norm (`ops_torch_extra.norm_check`) -/
+/-! ## group_norm -/
 
 /-- `(x_j - μ) / sqrt(var + eps) · w + b` over the group `x`. Bound `|w| rel + 4u (|z w| + |b|)
 + 8 ulp(r)`, `rel = (n+8) u (m₁/σ)(1 + |z|) + (n+8) u |z| m₂ / σ²` (`m₁`, `m₂` the means of
@@ -548,7 +548,7 @@ def kSdpa (r : Req) : M Outcome := do
     return (O, Bounds.sdpaBound em1 (T : Nat) u Pv (f.ulp O.mag) + f.tau)
   viaModel r fun f => numModel f (ms.map (·.1)) (ms.foldl (fun m p => max m p.2) 0)
 
-/-! ## expm1 and logaddexp (`ops_elem`) -/
+/-! ## expm1 and logaddexp -/
 
 /-- The ratio of consecutive terms of `(exp x - 1) / x = Σ_k x^k / (k + 1)!`. -/
 def em1R (x : Rat) (j : Nat) : Rat := x / ((j : Rat) + 2)
@@ -592,8 +592,8 @@ def logaddexpIv (x y : Rat) : Option Iv := do
   let l ← logIvI ⟨1 + max 0 e.lo, 1 + e.hi⟩
   return ⟨max x y + l.lo, max x y + l.hi⟩
 
-/-- `expm1` and `logaddexp`, finite inputs (a NaN input of `expm1`: `kElemNaN`). Bound
-(`ops_elem`): 16 ulp of the result, the library-function allowance of `elemUlps`, and for
+/-- `expm1` and `logaddexp`, finite inputs (a NaN input of `expm1`: `kElemNaN`). Bound:
+16 ulp of the result, the library-function allowance of `elemUlps`, and for
 `logaddexp` also `4u max(|x|, |y|)`: the documented form `max + log1p(exp(-|x - y|))` rounds
 `x - y` (`2u max`) and adds `max` (`u |r|` within the ulps, so `4u max` with room). -/
 def kElemX (r : Req) (op : String) : M Outcome := do

@@ -1,5 +1,12 @@
 # Running AIRLean in GitHub Actions
 
+This page covers AIRLean's reusable composite GitHub Action for downstream repositories. For
+AIRLean's own repository CI workflows (`.github/workflows/ci.yml` routing non-Metal PRs to
+`ubuntu-latest` and code PRs to a single `macos-26` VM with a lightweight `Tests (py3.13)` status
+gate, plus `.github/workflows/lean.yml` running `Lean proofs` on `ubuntu-latest` with
+`lake build --quiet`, `::group::`, `$GITHUB_STEP_SUMMARY`, and in-runner parallelism), see
+[developer.md](developer.md#pre-flight-and-ci).
+
 AIRLean ships a composite GitHub Action in the repository root ([`action.yml`](../action.yml)) that
 records any Apple Metal workload with `airlean record`, runs `airlean analyze` with SARIF 2.1.0 and
 GitHub workflow annotations (`--format github`, plus `$GITHUB_STEP_SUMMARY`), uploads the SARIF

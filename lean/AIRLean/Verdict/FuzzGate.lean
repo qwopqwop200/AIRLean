@@ -1,11 +1,11 @@
 import AIRLean.Verdict.Guards
 
 /-!
-# The fuzzer's gate for a wrong output (`airlean/fuzz/triage.py` `Triage.run`)
+# The fuzzer's gate for a wrong output (`Cmd.FuzzCheck` / `Cmd.VerdictCheck`)
 
 A fuzz case whose GPU output differs from the reference is CONFIRMED by what the GPU and the CPU
-did on it and by Lean's check of the failing elements. Python runs the library and reports the
-observations (trusted inputs, not checked); the rule is here, as a list of named conditions that
+did on it and by Lean's check of the failing elements. The fuzz driver runs the library and reports
+the observations (trusted inputs, not checked); the rule is here, as a list of named conditions that
 `lake exe airlean-bin verdictcheck` answers for `observed` requests with path `fuzz`
 (`AIRLean.Verdict.Observed.rules`):
 

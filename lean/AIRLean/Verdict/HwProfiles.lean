@@ -4,8 +4,8 @@ import AIRLean.Verdict.RuleIds
 # Hardware validation profiles (generated from `airlean/hw/profiles/*.json`)
 
 Do not hand-edit this file: add or update a JSON profile under `airlean/hw/profiles/`
-(via `scripts/hw_profile.py --write`) and run `scripts/sync_hw_profiles.py`.
-`tests/cli/test_hw_profiles.py` fails if this file drifts from `airlean/hw/profiles/*.json`.
+and run `scripts/sync_hw_profiles.py`.
+`tests/test_docs_and_hygiene.py` and `tests/test_contracts.py` fail if this file drifts from `airlean/hw/profiles/*.json`.
 -/
 
 namespace AIRLean.Verdict

@@ -1,6 +1,8 @@
 """A PyTorch kernel compiled with torch.mps.compile_shader, with the out-of-bounds read of
 mlx_oob.py: the last thread reads one element past the end of `inp`.
-`airlean check -- python examples/torch_oob.py` finds it; torch_oob_fixed.py is the fixed twin."""
+`airlean check -- python airlean/examples/torch_oob.py` (or
+`airlean check -- python -m airlean.examples.torch_oob`) finds it; `torch_oob_fixed.py` is the
+fixed twin."""
 import torch
 
 lib = torch.mps.compile_shader("""

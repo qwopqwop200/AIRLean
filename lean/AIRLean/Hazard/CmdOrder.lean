@@ -1,12 +1,11 @@
 /-!
 # Ordering of GPU commands: the hazard checker's "unordered"
 
-`airlean/hazard/` reports a `dispatch-race` when two GPU operations touch one buffer and
+`Cmd.HazardCheck` reports a `dispatch-race` when two GPU operations touch one buffer and
 nothing the program did orders them. A false "unordered" is a false positive, so the direction
 that matters is: **every ordering the program can rely on is found by the checker**.
 
-This file states the checker's rules as Lean definitions (first written as mirrors of the
-Python checker, `Order` (retired), whose names the doc strings keep; `lake exe airlean-bin hazardcheck` now
+This file states the checker's rules as native Lean definitions (`lake exe airlean-bin hazardcheck`
 decides with them): fences (call order and queue order), shared events through one node per signalled
 value (chained downwards in the forward order, exact in the reverse one), MLX fast-synch fence
 kernels, tracked-resource pass edges in queue order, host synchronisation as a step of any chain
@@ -101,9 +100,9 @@ theorem Star.head_cases {β : Type} {r : β → β → Prop} {a c : β} (h : Sta
     · exact Or.inr ⟨_, hs, Star.refl _⟩
     · exact Or.inr ⟨b, hab, Star.tail hb hs⟩
 
-/-! ## Trace model (`hazard.Trace`, `hazard.load_traces`) -/
+/-! ## Trace model (`AIRLean.Rec.Trace`, `Cmd.HazardCheck`) -/
 
-/-- A command buffer (`Trace.cbs` entry). `q = 0`: queue unknown (the Python's falsy `q`). -/
+/-- A command buffer (`Trace.cbs` entry). `q = 0`: queue unknown. -/
 structure CBInfo where
   q : Nat
   commit : Option Nat

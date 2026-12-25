@@ -3,23 +3,22 @@ import AIRLean.Verdict.Py
 /-!
 # ggml audit: locations and large-offset cases
 
-What the `ggml` rule of `Verdict/Observed.lean` reads from the harness records instead of taking
-it from Python (`airlean/targets/ggml_audit`):
+What the `ggml` rule of `Verdict/Observed.lean` reads directly from the harness records:
 
-* `abortLoc`: `classify.abort_location`, the `file:line` of an abort message
+* `abortLoc`: the `file:line` of an abort message
   (`^([^\s:]+\.(c|cpp|m|mm|h)):(\d+): (.*)$` on the stripped message, the file without its
   directory; `""` when it does not match).
-* `kernelLoc`: `classify.kernel_from_logs`, the first log line with a kernel name
+* `kernelLoc`: the first log line with a kernel name
   (`(base|name) = '([^']+)'`, `function '?(kernel_\w+)'?` or `kernel_\w+`, leftmost first).
-* `largeOffset`: `cases.is_large_offset_trigger` of the case spec (`Case.spec`): some source is
+* `largeOffset`: whether a case spec triggers a large-offset path: some source is
   a dense `c` layout of more than 2^31 bytes (`src_bytes`, `row_bytes`, `TYPE_SIZE`, `BLOCK`), an
   `oN` view with N >= 2^31 or a `bD_N` view whose last slice starts at or past 2^31.
 
 A location is a JSON value: `.str` the location, or `.arr #["?", text]` when the text holds a
-character outside ASCII (where Python's `\s`, `\d` and `\w` are Unicode classes not modelled
-here): two such locations are equal only when their texts are, and then Python's are too.
+character outside ASCII (where Unicode `\s`, `\d` and `\w` classes are not modelled here): two
+such locations are equal only when their texts are.
 
-Model choices (each can only make Lean refuse what Python accepts): a spec Lean cannot read
+Model choices (fail closed): a spec Lean cannot read
 (a number that is not ASCII digits, a character outside ASCII) or with a source type outside
 `typeSize` counts as a large-offset case, whose control must be `ok`.
 -/

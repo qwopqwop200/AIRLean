@@ -1,27 +1,23 @@
 import Lean.Data.Json
 
 /-!
-# Python's view of JSON values
+# JSON value helpers for verdict rules
 
-The verdict rules of `airlean/engine/findings.py`, `airlean/gpu/diffexec.py` and `airlean/gpu/check.py` read
-findings whose `details` are a Python `dict` of any values, through Python's own semantics:
-truthiness, `is True`, `==` across `int`/`float`/`bool`, `str()` and `repr()` in messages,
-`str.startswith`, `in`, `str.split()` and `fnmatch.fnmatchcase`. `verdictcheck` gets those
-values as JSON (`json.dumps`); this file gives them the same meaning.
+The verdict rules in `AIRLean.Verdict` (`Guards`, `Diffexec`, `StageA`, `Observed`) read findings
+whose `details` are JSON objects using consistent dynamic-value helpers:
+truthiness, strict boolean `isTrue`, numeric/bool equality `pyEq`, string/repr formatting,
+prefix/substring tests, whitespace splitting, and `fnmatchcase` glob matching.
 
-Model choices (where this differs from Python, the requests of `tests/lean/test_lean_verdict.py`, whose
-answers were frozen while the Python rules agreed, never reach it):
-strings are compared as code points; `str.split()` splits at the white space `str.isspace`
-accepts; `repr` escapes the control characters and the C1 range, keeping any other character
-(Python also escapes the few non-printable characters above U+00A0); `fnmatchcase` sets are
-items and ranges `a-z`, with `!` negation and `]` first taken literally (Python's handling of a
-`-` next to another range or an empty range is not modelled).
+Model choices: strings are compared as code points; `words` splits on Unicode/ASCII whitespace;
+`pyRepr` escapes control characters and the C1 range; `fnmatch` sets support items and ranges
+`a-z`, with `!` negation and leading `]` taken literally. Covered by `CmdTest.NativeSuite` and
+`tests/test_contracts.py`.
 -/
 
 namespace AIRLean.Verdict
 open Lean
 
-/-- Python truthiness. -/
+/-- Dynamic truthiness on JSON values (`null`, `false`, `0`, empty string/array/object are false). -/
 def truthy : Json → Bool
   | .null => false
   | .bool b => b
@@ -41,13 +37,12 @@ def get (d : Json) (k : String) : Json :=
 /-- `x is True`. -/
 def isTrue (j : Json) : Bool := j == .bool true
 
-/-- A JSON integer as Python's `type(x) is int` sees it: a number written without a fraction
-or exponent (`json.dumps` of an `int`); bools and floats are not. -/
+/-- A strict JSON integer: a number written without a fraction or exponent; bools and floats are not. -/
 def strictInt : Json → Option Int
   | .num ⟨m, 0⟩ => some m
   | _ => none
 
-/-- The integer a JSON number or a bool stands for (Python: `bool` is an `int`); `none` for
+/-- The integer a JSON number or a bool stands for (`true` = 1, `false` = 0); `none` for
 anything else, a fraction included. Short-circuits zero and exponents larger than the digit
 count of `m` to avoid unbounded `10 ^ e` allocation. -/
 def int? : Json → Option Int

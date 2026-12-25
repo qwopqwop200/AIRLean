@@ -24,8 +24,8 @@ RECORDER_DIR = CACHE / "record"
 
 
 def recordings(*parts: str) -> Path:
-    return RECORDINGS.joinpath(*parts)
+    return (_default_out() / "recordings").joinpath(*parts)
 
 
 def cache(*parts: str) -> Path:
-    return CACHE.joinpath(*parts)
+    return (_default_out() / "cache").joinpath(*parts)

@@ -1,11 +1,11 @@
 import AIRLean.Verdict.Guards
 
 /-!
-# Stage D's decision (`airlean/gpu/diffexec.py`)
+# Stage D's decision (`AIRLean.Native.Pipeline` / `AIRLean.Verdict.StageD`)
 
-Stage D compares the GPU's output bytes with the interpreter's on the same AIR. Python
-collects the observations (which bytes are exact, the GPU bytes of every run, the caps, the
-merged-load model runs); the conclusion is decided here:
+Stage D compares the GPU's output bytes (`lean/ffi/metal_host.m`) with the Lean evaluator's on the
+same AIR. The native pipeline collects the observations (which bytes are exact, the GPU bytes of
+every run, the caps, the merged-load model runs); the conclusion is decided here:
 
 * exact path: CONFIRMED when no cap holds, every threadgroup ran and every element is a real
   mismatch (`Elem.real`: the bytes differ and, for a whole element, the two sides are not both
@@ -79,7 +79,7 @@ def sigName : Fmt → String
   | .bfloat => "half-bits-in-bfloat"
   | .float => ""
 
-/-- The format-confusion signature (formerly Python's diffexec.format_signature): the
+/-- The format-confusion signature: the
 output (format `k`) holds the other 16-bit format's encoding of about the expected value, while
 it is more than 1/8 off read in its own. -/
 def formatSignature (k : Fmt) (e g : Nat) : Option String :=
@@ -90,7 +90,7 @@ def formatSignature (k : Fmt) (e g : Nat) : Option String :=
       else if near k.other x w then some (sigName k) else none
     | _, _ => none
 
-/-- `stage_d_ref._is_nan_pair`: both sides are NaN in the binding's float encoding (or any float
+/-- Both sides are NaN in the binding's float encoding (or any float
 encoding of this width when the format is unknown). -/
 def isNanPair (k : Option Fmt) (size a b : Nat) : Bool :=
   let nan32 (x : Nat) := x / 8388608 % 256 == 255 && x % 8388608 != 0
@@ -143,7 +143,7 @@ def misConfirmed (blocked : Bool) (models : List Model) : Bool :=
   !blocked && models.any Model.matches
 
 /-- Stage D's tier for one finding, and the rule id (`ruleIds`) of a CONFIRMED one.
-`caps`: the reasons a mismatch cannot be CONFIRMED (`stage_d_ref._caps`), `full`: every
+`caps`: the reasons a mismatch cannot be CONFIRMED (`StageD.caps`), `full`: every
 threadgroup ran, `mis`: a confirmed merged-load model. -/
 def decide (approx : Bool) (k : Option Fmt) (caps : List String) (full : Bool) (elems : List Elem)
     (mis : Bool) : String × Option String :=

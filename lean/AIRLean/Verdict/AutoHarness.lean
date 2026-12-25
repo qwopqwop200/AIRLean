@@ -11,7 +11,8 @@ device & pipeline limits, buffer shapes/dtypes/fills, constant buffer sizes, thr
 textures) and bounded `[[function_constant(N)]]` specialization matrices with exact little-endian
 Base64 encodings directly in Lean 4.
 
-Mirrors `airlean/checks/harness.py` 100% with zero Python loops and zero `partial def`.
+Pure native Lean 4 specification (`Cmd.VerdictCheck` / `AIRLean.Native.Pipeline`) with zero
+`partial def`.
 
 Headline theorems:
 * `autoHarness_tg_within_max`
@@ -26,7 +27,7 @@ open AIRLean.Verdict (get get? int? truthy)
 
 /-! ## Type normalization & buffer dtype inference -/
 
-/-- Map a normalized scalar type token to `(numpy_dtype, byte_size)` (mirrors `_TYPE_TO_DTYPE`). -/
+/-- Map a normalized scalar type token to `(dtype_name, byte_size)`. -/
 def scalarDtype? : String → Option (String × Nat)
   | "bool" | "i1" => some ("bool", 1)
   | "char" | "signed char" | "int8" | "int8_t" | "i8" => some ("int8", 1)
@@ -47,7 +48,7 @@ private def isQualifierWord : String → Bool
   | _ => false
 
 /-- Normalize an MSL/AIR type string by stripping address-space qualifiers, `metal::`, pointers,
-references, and extra whitespace (mirrors `_normalize_type_token` in `harness.py`). -/
+references, and extra whitespace. -/
 def normalizeTypeToken (raw : String) : String :=
   let cleaned := raw.toLower.replace "metal::" "" |>.replace "*" "" |>.replace "&" ""
   let words := (cleaned.splitOn " ").flatMap (·.splitOn "\t")
@@ -75,8 +76,8 @@ private def parseVecSuffix? (raw : String) : Option (Bool × String × Nat) :=
       | "long" | "ulong" | "half" | "bfloat" | "float" => some (isPacked, base, n)
       | _ => none
 
-/-- Infer `(dtype, elem_byte_size, lane_stride)` from an argument's `type_name` and `elem`
-(mirrors `infer_buffer_dtype` in `harness.py`). Non-packed 3-lane vectors get stride 4. -/
+/-- Infer `(dtype, elem_byte_size, lane_stride)` from an argument's `type_name` and `elem`.
+Non-packed 3-lane vectors get stride 4. -/
 def inferBufferDtype (typeName elem : String) : String × Nat × Nat :=
   let raw := normalizeTypeToken typeName
   match parseVecSuffix? raw with
@@ -209,7 +210,7 @@ def fcTypeSpec? (raw : String) : Option (String × List FcVal) :=
   | "float" | "float32" | "f32" => some ("float", [.float 0.0, .float 1.0])
   | _ => none
 
-/-- Encoded `[[function_constant]]` assignment matching `_encode_fc_value` in `harness.py`. -/
+/-- Encoded `[[function_constant]]` assignment with Metal type tag and little-endian Base64 bytes. -/
 structure EncodedFc where
   mtlType : String
   value : FcVal
@@ -266,7 +267,7 @@ def encodeFcValue (fcType : String) (v : FcVal) : Except String EncodedFc :=
         (.int n, pushLeBytes (intToTwosComp n 32) 4)
     .ok { mtlType, value := normVal, rawB64 := base64Encode rawBytes }
 
-/-- Serialize `EncodedFc` matching `harness.py`'s `{"type", "value", "raw"}`. -/
+/-- Serialize `EncodedFc` as `{"type", "value", "raw"}`. -/
 def encodedFcToJson (e : EncodedFc) : Json :=
   Json.mkObj [
     ("type", .str e.mtlType),
@@ -324,8 +325,8 @@ private def dedupSortedFcs (fcs : List FcDecl) : List FcDecl :=
       else fc :: go (fc.index :: seen) rest
   go [] sorted
 
-/-- Build a bounded Cartesian-product matrix of function-constant specializations
-(mirrors `build_fc_matrix` in `airlean/checks/harness.py`). Returns at most `maxComb` entries. -/
+/-- Build a bounded Cartesian-product matrix of function-constant specializations.
+Returns at most `maxComb` entries. -/
 def buildFcMatrix (fcs : List FcDecl) (custom : List (Nat × List FcVal) := [])
     (maxComb : Nat := 64) : List (List (Nat × EncodedFc)) :=
   if maxComb == 0 then []
@@ -396,7 +397,7 @@ structure HarnessConfig where
   std : Option String := none
   deriving Repr, DecidableEq, Inhabited
 
-/-- Synthesized buffer entry matching `harness.py`'s `spec["buffers"]`. -/
+/-- Synthesized buffer entry for a launch spec (`buffers`). -/
 structure SynthBuffer where
   name : String
   index : Nat
@@ -406,7 +407,7 @@ structure SynthBuffer where
   isConstant : Bool := false
   deriving Repr, DecidableEq
 
-/-- Synthesized texture entry matching `harness.py`'s `spec["textures"]`. -/
+/-- Synthesized texture entry for a launch spec (`textures`). -/
 structure SynthTexture where
   index : Nat
   texType : Nat := 2
@@ -416,7 +417,7 @@ structure SynthTexture where
   depth : Nat := 1
   deriving Repr, DecidableEq
 
-/-- Complete synthesized launch specification matching `synthesize_auto_spec` in `harness.py`. -/
+/-- Complete synthesized standalone launch specification. -/
 structure SynthLaunchSpec where
   file : String
   kernel : String
@@ -494,9 +495,8 @@ theorem clampThreadgroup_valid (tg : Nat × Nat × Nat) (cap : Nat) (hcap : 0 < 
 def clampGrid (g : Nat × Nat × Nat) : Nat × Nat × Nat :=
   (max 1 g.1, max 1 g.2.1, max 1 g.2.2)
 
-/-- Synthesize a complete concrete launch spec from `HarnessConfig` and `AirKernelMeta`
-(mirrors `synthesize_auto_spec` in `airlean/checks/harness.py`, additionally clamping grid > 0
-and threadgroup ≤ `effectiveMaxTg meta.maxWorkGroupSize`). -/
+/-- Synthesize a complete concrete launch spec from `HarnessConfig` and `AirKernelMeta`,
+clamping grid > 0 and threadgroup ≤ `effectiveMaxTg kmeta.maxWorkGroupSize`. -/
 def synthesizeAutoSpec (cfg : HarnessConfig) (kmeta : AirKernelMeta)
     (fcOverride : Option (List (Nat × EncodedFc)) := none) : SynthLaunchSpec :=
   let g := clampGrid cfg.grid
@@ -580,7 +580,7 @@ theorem autoHarness_grid_positive (cfg : HarnessConfig) (kmeta : AirKernelMeta)
   dsimp only
   omega
 
-/-! ## JSON Parsing & Serialization (matches `AirInfo` and `harness.py` 100%) -/
+/-! ## JSON Parsing & Serialization (`AirInfo` and launch-spec JSON schema) -/
 
 private def jNat? (j : Json) : Option Nat :=
   match int? j with
@@ -641,7 +641,7 @@ def parseFcValJson? : Json → Option FcVal
 def fcAssignToJson (assign : List (Nat × EncodedFc)) : Json :=
   Json.mkObj (assign.map fun (idx, enc) => (toString idx, encodedFcToJson enc))
 
-/-- Serialize `SynthLaunchSpec` matching `synthesize_auto_spec` in `airlean/checks/harness.py`. -/
+/-- Serialize `SynthLaunchSpec` to its canonical launch-spec JSON representation. -/
 def synthLaunchSpecToJson (s : SynthLaunchSpec) : Json :=
   let bufJsons := s.buffers.map fun b =>
     let base : List (String × Json) := [

@@ -1,8 +1,8 @@
 """Frozen public contract verification (`tests/contracts/api-v1.json`).
 
 Verifies every frozen public Python symbol & signature, C recorder export in `interpose.m`,
-all 42 CLI commands & flags directly against compiled Lean `airlean-bin cli <cmd> --help`,
-and every `pytest --airlean*` option in `airlean/pytest_plugin.py`.
+all 43 CLI entries (root `airlean` + 42 subcommands) & flags directly against compiled Lean
+`airlean-bin cli <cmd> --help`, and every `pytest --airlean*` option in `airlean/pytest_plugin.py`.
 """
 from __future__ import annotations
 

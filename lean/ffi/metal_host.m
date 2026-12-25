@@ -8,8 +8,9 @@
  *   Lean 4's Trusted Computing Base. It is compiled into an independent native
  *   executable (`out/bin/airlean-metal-host`) using `scripts/build_native_host.sh`
  *   and is NEVER linked into Lean via `@[extern]`, `@[export]`, or `unsafe`.
- *   Pure Lean 4 code (`lean/Cmd/NativeCli.lean`) communicates with this binary
- *   strictly over process stdout JSON via `IO.Process`.
+ *   Pure Lean 4 code (`lean/AIRLean/Native/MetalHost.lean`, invoked by
+ *   `lean/Cmd/NativeCli.lean`) communicates with this binary strictly over
+ *   process stdout JSON via `IO.Process`.
  *
  * Usage:
  *   airlean-metal-host --info
@@ -82,9 +83,13 @@ static BOOL parse_size3(const char *arg, MTLSize *outSize) {
     unsigned long long vals[3] = { 1, 1, 1 };
     const char *p = arg;
     for (int i = 0; i < 3; i++) {
+        if (*p < '0' || *p > '9') {
+            return NO;
+        }
+        errno = 0;
         char *end = NULL;
         unsigned long long v = strtoull(p, &end, 10);
-        if (end == p || v == 0) {
+        if (errno == ERANGE || end == p || v == 0) {
             return NO;
         }
         vals[i] = v;
@@ -98,6 +103,23 @@ static BOOL parse_size3(const char *arg, MTLSize *outSize) {
         }
     }
     *outSize = MTLSizeMake((NSUInteger)vals[0], (NSUInteger)vals[1], (NSUInteger)vals[2]);
+    return YES;
+}
+
+static BOOL parse_uint_arg(const char *arg, NSUInteger *outVal, BOOL allowZero) {
+    if (!arg || arg[0] < '0' || arg[0] > '9') {
+        return NO;
+    }
+    errno = 0;
+    char *end = NULL;
+    unsigned long long v = strtoull(arg, &end, 10);
+    if (errno == ERANGE || end == arg || *end != '\0') {
+        return NO;
+    }
+    if (!allowZero && v == 0) {
+        return NO;
+    }
+    *outVal = (NSUInteger)v;
     return YES;
 }
 
@@ -1608,9 +1630,23 @@ int main(int argc, const char *argv[]) {
                 if (strcmp(argv[i], "--") == 0) {
                     sepIdx = i;
                     break;
-                } else if (strcmp(argv[i], "--record") == 0 && i + 1 < argc && strcmp(argv[i + 1], "--") != 0) {
+                } else if (strcmp(argv[i], "--record") == 0) {
+                    if (i + 1 >= argc || strcmp(argv[i + 1], "--") == 0) {
+                        print_json(@{
+                            @"ok": @NO,
+                            @"error": @"--record requires a value (<out-dir>)",
+                        });
+                        return 2;
+                    }
                     outDir = argv[++i];
-                } else if (strcmp(argv[i], "--dylib") == 0 && i + 1 < argc && strcmp(argv[i + 1], "--") != 0) {
+                } else if (strcmp(argv[i], "--dylib") == 0) {
+                    if (i + 1 >= argc || strcmp(argv[i + 1], "--") == 0) {
+                        print_json(@{
+                            @"ok": @NO,
+                            @"error": @"--dylib requires a value (<path>)",
+                        });
+                        return 2;
+                    }
                     dylibPath = argv[++i];
                 } else {
                     print_json(@{
@@ -1647,9 +1683,21 @@ int main(int argc, const char *argv[]) {
             } else if (strcmp(argv[i], "--tg") == 0 && i + 1 < argc) {
                 tgStr = argv[++i];
             } else if (strcmp(argv[i], "--buffers") == 0 && i + 1 < argc) {
-                numBuffers = (NSUInteger)strtoull(argv[++i], NULL, 10);
+                if (!parse_uint_arg(argv[++i], &numBuffers, YES)) {
+                    print_json(@{
+                        @"ok": @NO,
+                        @"error": @"invalid --buffers count (expected non-negative integer)",
+                    });
+                    return 2;
+                }
             } else if (strcmp(argv[i], "--buf-bytes") == 0 && i + 1 < argc) {
-                bufBytes = (NSUInteger)strtoull(argv[++i], NULL, 10);
+                if (!parse_uint_arg(argv[++i], &bufBytes, NO)) {
+                    print_json(@{
+                        @"ok": @NO,
+                        @"error": @"invalid --buf-bytes size (expected positive integer)",
+                    });
+                    return 2;
+                }
             } else {
                 print_usage();
                 return 2;
@@ -1668,9 +1716,6 @@ int main(int argc, const char *argv[]) {
                 @"error": @"invalid --grid or --tg dimensions (expected positive N or WxHxD)",
             });
             return 2;
-        }
-        if (bufBytes == 0) {
-            bufBytes = 4096;
         }
 
         return cmd_run(libPath, kernelName, grid, tg, numBuffers, bufBytes);

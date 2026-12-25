@@ -31,11 +31,12 @@ import AIRLean.Rec.Blobs
 import Cmd.NativeChecks
 
 /-!
-# Compiled Native Lean 4 Test Suites for Waves 1–9, Core 1–6, and Verdict Contracts
+# Compiled Native Lean 4 Test Suites for Waves 1–9, Core 1–6, Verdict Contracts, and Native CLI
 
-Migrates the Python JSON-RPC and unit/mock pytest coverage (`tests/lean/`, `tests/sem/`,
-`tests/hazard/`, `tests/symb/`, `tests/core/`) into 16 compiled native Lean 4 test suites
-registered in `Cmd.NativeSuite` (`lake exe airlean-test native-suite`).
+Replaces the removed Python JSON-RPC and unit/mock pytest suites (`tests/lean/`, `tests/sem/`,
+`tests/hazard/`, `tests/symb/`, `tests/core/`) with 17 compiled native Lean 4 test suites
+registered in `CmdTest.NativeSuite` (`lake exe airlean-test native-suite`, running 37 suites
+total together with the 20 core prove/verdict suites in `CmdTest/NativeSuite.lean`).
 
 All definitions are total (zero `sorry`, zero `partial def`, zero forbidden tokens).
 -/

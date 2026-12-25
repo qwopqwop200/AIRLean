@@ -633,7 +633,7 @@ def kUnaryExact (r : Req) (op : String) : M Outcome := do
     let es := (extVariants f #[x]).map fun v => FV.num (fn v[0]!)
     extJudgeExact r (some f) es s!"exact {op}(x)"
 
-/-! ## Extended unary & activation float ops (`ops_elem.py`, `ops_torch_extra.py`) -/
+/-! ## Extended unary & activation float ops -/
 
 private def eluIv (a x : Rat) : Option Iv := do
   if x > 0 then return Iv.pt x
@@ -652,7 +652,7 @@ def kUnaryExt (r : Req) (f : Fmt) (lib op : String) : M Model := do
   let vs := extVariants f #[x]
   let u := f.u
   let u32_ : Rat := pow2 (-24)
-  -- Guard known intermediate overflow domains (`ops_elem.LOOSE`)
+  -- Guard known intermediate overflow domains
   if op == "hardswish" ∧ ab x * 6 ≥ f.mx / 2 then throw "hardswish intermediate may overflow"
   let evalOne (a : Rat) : M (Iv × Rat) := do
     match op with
@@ -841,7 +841,7 @@ def kUnaryExt (r : Req) (f : Fmt) (lib op : String) : M Model := do
   let res ← vs.mapM (fun v => evalOne v[0]!)
   extNumModel f (res.map (·.1)) (res.foldl (fun m p => max m p.2) 0)
 
-/-! ## Binary & ternary float ops (`ops_elem.py`, `ops_torch_extra.py`, `ops_cov_torch.py`) -/
+/-! ## Binary & ternary float ops -/
 
 def kBinaryExt (r : Req) (op : String) : M Outcome := do
   let dt ← r.str "dt"
@@ -1057,7 +1057,7 @@ def kBinaryExt (r : Req) (op : String) : M Outcome := do
         extNumModel f (res.map (·.1)) (res.foldl (fun m p => max m p.2) 0)
       | _ => throw s!"binary op {op} not modelled"
 
-/-! ## Mixed-dtype promotion ops (`ops_promote.py`) -/
+/-! ## Mixed-dtype promotion ops -/
 
 def kPromote (r : Req) (op : String) : M Outcome := do
   let dt ← r.str "dt"
@@ -1295,7 +1295,7 @@ def kAvgPool (r : Req) : M Outcome :=
     let s := rsum xs
     let q := s / denom
     let fl := flushB f xs (xs.map fun x => [x]) false
-    -- Match ops_torch_extra avg_pool linear bound + MPSGraph 1e-30 noise floor
+    -- Match avg_pool linear bound + MPSGraph 1e-30 noise floor
     let mx := xs.foldl (fun m x => max m (ab x)) 0
     let noise := (1 + mx) / 10 ^ 30
     let B := ((n + 4 : Nat) : Rat) * u * A / denom + max fl (fl / denom) + 4 * f.ulp (ab q) + noise + f.tau
@@ -1801,7 +1801,7 @@ def kComplexTorch (r : Req) (op : String) : M Outcome := do
     let dev := res.foldl (fun m p => max m p.2) 0
     extJudgeC r boxes (Bounds.pertBound (f.ulp mag) u32_ mag dev + Bounds.complexExtra u32_ mag (f.ulp mag) + pow2 (-40) * mag + f.tau)
 
-/-! ## Fused elementwise DAG interval evaluator (`kDag`, `airlean/fuzz/fused_dag.py`) -/
+/-! ## Fused elementwise DAG interval evaluator (`kDag`, `Cmd.FuzzCheck`) -/
 
 def ivAbs (I : Iv) : Iv :=
   if I.lo ≤ 0 ∧ 0 ≤ I.hi then ⟨0, max (-I.lo) I.hi⟩

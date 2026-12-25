@@ -3,12 +3,11 @@ import AIRLean.Verdict.Diffexec
 import AIRLean.Rec.Launches
 
 /-!
-# Stage D's comparison of bytes (`airlean/gpu/diffexec.py`)
+# Stage D's comparison of bytes (`AIRLean.Native.Pipeline` / `lean/ffi/metal_host.m`)
 
-Stage D compares the GPU's output bytes with Lean's reference run on the same AIR (module
-docstring of `airlean/gpu/diffexec.py`). Python runs the GPU and the reference runs and writes their
-bytes to files; everything a verdict rests on is decided here, from those bytes, the `.ll` file
-and the reference runs' own answers:
+Stage D compares the GPU's output bytes (from `lean/ffi/metal_host.m`) with Lean's reference run
+on the same AIR. The native pipeline writes those bytes to files; everything a verdict rests on is
+decided here, from those bytes, the `.ll` file and the reference runs' own answers:
 
 * the bytes compared (`exactMismatches`): an element is compared when every written byte of it
   is exact in the reference run (class 1) and the same in every GPU run (`detMask`), and it
@@ -18,8 +17,7 @@ and the reference runs' own answers:
   whole elements of it (`AirFacts.deviceStoreKind`, `wholeElements`);
 * which aliasing bindings are compared (`reportOrder`: each written MTLBuffer byte once);
 * the approximate path: the candidates outside the floor tolerance (`approxCandidates`) and the
-  Monte-Carlo tolerance of the perturbed runs (`mcJudge`, `mcTolerance`), in binary64 as Python
-  computes them;
+  Monte-Carlo tolerance of the perturbed runs (`mcJudge`, `mcTolerance`), in IEEE 754 binary64;
 * the caps (`caps`): atomics and tensor operations read from the module, the pointer fixups the
   replay applies, and the reference run's tainted branch or store address, stopped thread and
   findings;
@@ -29,8 +27,7 @@ and the reference runs' own answers:
 Proved: `exact_element` (every element reported on the exact path is one whose written bytes are
 exact and deterministic and differ), `confirmed_caps` (a CONFIRMED exact finding has no cap, so
 the kernel's code has no atomics, `AirFacts.atomicsOf_false`, and every threadgroup ran).
-`tests/lean/test_lean_premises.py` compares the comparisons with the former Python functions
-(`tests/stage_d_ref.py`) on random bytes.
+Covered by `CmdTest.NativeSuite` and `tests/test_contracts.py`.
 -/
 
 namespace AIRLean.Verdict.StageD
@@ -48,8 +45,7 @@ def View.wr (v : View) (i : Nat) : Bool := v.cls.get! i != 0
 
 def View.exact (v : View) (i : Nat) : Bool := v.cls.get! i == 1
 
-/-- `stage_d_ref._det_mask`: 1 for the bytes identical in every GPU run; `none` when a run has
-fewer than `n` bytes. -/
+/-- 1 for the bytes identical in every GPU run; `none` when a run has fewer than `n` bytes. -/
 def detMask (outs : Array ByteArray) (n : Nat) : Option ByteArray := Id.run do
   let some base := outs[0]? | return none
   if base.size < n || outs.any (·.size < n) then return none
@@ -76,7 +72,7 @@ def exactDiffers (v : View) (g det : ByteArray) (e0 e1 : Nat) : Bool :=
 def Fk.toFmt : Fk → Fmt
   | .float => .float | .half => .half | .bfloat => .bfloat
 
-/-- `stage_d_ref._exact_mismatches`: the bytes compared (written bytes of compared elements) and the
+/-- The bytes compared (written bytes of compared elements) and the
 elements `(e0, e1, whole)` that differ, of `esz`-byte elements (a partial tail element last).
 Every byte of a whole element is written; two NaNs in a whole element are no mismatch. -/
 def exactCore (v : View) (g det : ByteArray) (esz : Nat) (fmt : Option Fmt := none) : Nat × List (Nat × Nat × Bool) :=
@@ -143,7 +139,7 @@ def filterMixedNan (v : View) (g : ByteArray) (fks : List Fk) (es : List (Nat ×
     List (Nat × Nat × Bool) :=
   es.filter fun (e0, e1, _) => !(e1 == e0 + 1 && isMixedNanByte v g fks e0)
 
-/-- `stage_d_ref._whole_elements`: every element is written entirely or not at all. -/
+/-- Every element is written entirely or not at all. -/
 def wholeElements (v : View) (esz : Nat) : Bool :=
   let n := v.size / esz * esz
   (List.range (v.size - n)).all (fun k => !v.wr (n + k)) &&
@@ -151,11 +147,11 @@ def wholeElements (v : View) (esz : Nat) : Bool :=
     let ws := (List.range esz).map fun k => v.wr (e * esz + k)
     ws.all id || ws.all (!·)
 
-/-! ## Floats (binary64, as Python's `float`) -/
+/-! ## Floats (IEEE 754 binary64) -/
 
 def pow2 (e : Int) : Float := Float.scaleB 1.0 e
 
-/-- `diffexec._decode`. -/
+/-- Decode an `Fk` bit pattern into binary64 `Float`. -/
 def decode (k : Fk) (b : Nat) : Float :=
   match k with
   | .float => (Float32.ofBits b.toUInt32).toFloat
@@ -170,7 +166,7 @@ def decode (k : Fk) (b : Nat) : Float :=
 
 def finite (x : Float) : Bool := !x.isNaN && !x.isInf
 
-/-- `stage_d_ref._ulp`. -/
+/-- Unit in the last place for format `k` at value `v`. -/
 def ulp (k : Fk) (v : Float) : Float :=
   let (p, emin) : Int × Int := match k with
     | .float => (24, -126) | .half => (11, -14) | .bfloat => (8, -126)
@@ -180,11 +176,11 @@ def ulp (k : Fk) (v : Float) : Float :=
     let e : Int := if a == 0.0 then emin else (a.frExp.2 - 1)
     pow2 (max e emin - (p - 1))
 
-/-- `stage_d_ref._ABS_FLOOR`. -/
+/-- Absolute tolerance floor per float format. -/
 def absFloor : Fk → Float
   | .float => pow2 (-100) | .half => pow2 (-24) | .bfloat => pow2 (-100)
 
-/-- `stage_d_ref._MAX`: the largest finite value. -/
+/-- Largest finite value representable in format `k`. -/
 def maxFinite : Fk → Float
   | .float => Float.ofNat (2 ^ 24 - 1) * pow2 104
   | .half => 65504.0
@@ -224,7 +220,7 @@ def mcTolerance (o : Tol) (k : Fk) (a g spread : Float) (mcOverflow : Bool := fa
   else
     if (g - a).abs > tol then some tol else none
 
-/-- `stage_d_ref._approx_candidates`: the elements compared on the approximate path (every byte
+/-- The elements compared on the approximate path (every byte
 written and approximate in the strict run `a`, exact in the `noapprox` run `b`, deterministic)
 and those whose GPU value is outside the floor tolerance. -/
 def approxCandidates (o : Tol) (a b : View) (g det : ByteArray) (k : Fk) : Nat × List Nat := Id.run do
@@ -297,15 +293,15 @@ def mcJudgeElem (o : Tol) (k : Fk) (a : View) (g : ByteArray) (mcs : List (Optio
     | some tol => some ⟨e0, spread, tol⟩
     | none => none
 
-/-- `stage_d_ref.mc_judge` for one binding: of the candidates `cand`, those outside the tolerance the
-perturbed runs `mcs` (this binding's view in each, `none` when a run has none) give. -/
+/-- Monte-Carlo tolerance judgement for one binding: of the candidates `cand`, those outside the
+tolerance the perturbed runs `mcs` (this binding's view in each, `none` when a run has none) give. -/
 def mcJudge (o : Tol) (k : Fk) (a : View) (g : ByteArray) (mcs : List (Option View)) (cand : List Nat) :
     List ApproxBad :=
   if mcs.isEmpty then [] else cand.filterMap (mcJudgeElem o k a g mcs)
 
 /-! ## The launch -/
 
-/-- A finding of a reference run, as far as the caps read it (`leanstageb._finding`). -/
+/-- A finding of a reference run, as far as the caps read it. -/
 structure RunFinding where
   kind : String
   tier : String
@@ -314,7 +310,7 @@ structure RunFinding where
   elementAligned : Nat
   align : Nat
 
-/-- What a reference run answered besides its bytes (`diffexec.InterpRun`). -/
+/-- What a reference run answered besides its bytes. -/
 structure RunFacts where
   branch : Option Nat
   dst : Option Nat
@@ -326,7 +322,7 @@ structure RunFacts where
   rounded : Nat := 0
   roundFailed : Bool := false
 
-/-- `stage_d_ref._elem_aligned_misaligned`. -/
+/-- Whether a reference-run finding is an element-aligned misaligned SUSPECT. -/
 def RunFinding.elemAligned (f : RunFinding) : Bool :=
   f.kind == "misaligned" && f.tier == SUSPECT && f.elementAligned != 0
 
@@ -352,7 +348,7 @@ def Code.ofModule (m : Module) (kernel : String) : Code :=
       bytes := byteBindings m kernel, storeKind := deviceStoreKind fs,
       bindingStoreKinds := AirFacts.bindingStoreKinds m kernel }
 
-/-- `stage_d_ref._caps`: why the run cannot CONFIRM a mismatch. `fixups`: pointer fixups the replay
+/-- Why the run cannot CONFIRM a mismatch. `fixups`: pointer fixups the replay
 applies; `ignoreMis`: leave out the element-aligned misaligned findings. -/
 def caps (c : Code) (fixups : Nat) (r : RunFacts) (ignoreMis : Bool) : List String :=
   let bad := r.findings.filter fun f =>
@@ -379,7 +375,7 @@ structure Binding where
   offset : Nat
   bufferId : String
 
-/-- `stage_d_ref._report_order`: the bindings to compare (of `cand`), each written MTLBuffer byte once.
+/-- The bindings to compare (of `cand`), each written MTLBuffer byte once.
 Of aliasing bindings (one MTLBuffer) the one with the largest offset is kept, then another only
 if it has written bytes not seen yet. -/
 def reportOrder (bs : List Binding) (views : Nat → Option View) (cand : List Nat) : List Nat := Id.run do

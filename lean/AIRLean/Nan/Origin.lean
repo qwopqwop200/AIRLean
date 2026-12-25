@@ -4,9 +4,9 @@ import AIRLean.Sem.FloatProof
 /-!
 # The NaN/Inf origin of a process image
 
-`nan.dispatch_origin` (`airlean nan-origin`) names, per process image, the first launch whose
-inputs are exact and finite and whose output has NaN or Inf. Python reads the snapshots and
-sends, per launch, what each binding shows (`Bind`); `origin` decides:
+`airlean nan-origin` (`Cmd.NanCheck`) names, per process image, the first launch whose
+inputs are exact and finite and whose output has NaN or Inf. `AIRLean.Rec` / `Cmd.NanCheck` reads
+the snapshots and passes, per launch, what each binding shows (`Bind`); `origin` decides:
 
 * `origin_named`: the launch named is the first in recording order that the rule accepts
   (`Qual`): judged (not Apple code, AIR available), an output holding NaN or Inf, clean inputs;
@@ -18,8 +18,8 @@ sends, per launch, what each binding shows (`Bind`); `origin` decides:
   `Sem.FloatProof.classify`) and differs from the element before the launch.
 
 The NaN and Inf counts of the snapshots and the first changed element are `Nan/Count.lean`'s
-(`count`, over the bytes Python reads from the snapshots); the element types and accesses come
-from the kernel's AIR (`nan.binding_kinds`).
+(`count`, over the bytes read from `AIRLean.Rec` snapshots); the element types and accesses come
+from the kernel's AIR (`AIRLean.Verdict.AirInfo` / `Cmd.NanCheck`).
 -/
 
 namespace AIRLean.Nan

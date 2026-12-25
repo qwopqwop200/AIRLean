@@ -5,8 +5,9 @@
 
 TREE is the exact directory to be squashed into the public commit; without it, the files git
 tracks in the current directory's repository, as they are in the working tree. Every text file
-is read, and every .gz file is read decompressed (recordings), so the content counts, not the
-names alone. It fails (exit 1) on:
+is read, every .gz file is read decompressed (recordings), and .whl/.zip/.npz/.tar.* archives
+are unpacked and scanned (up to MAX_ARCHIVE_DEPTH / WHL_MAX_BYTES), so the content counts, not
+the names alone. It fails (exit 1) on:
 
   upstream    a path under upstream/ (the private drafts repository's checkout)
   local-path  a machine-local path: /Users/<name>/, /home/<name>/, /private/tmp/,

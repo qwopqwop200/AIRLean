@@ -62,12 +62,14 @@ def test_native_kernel_buggy_vs_fixed(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     rb = _run_cli("kernel", str(buggy), "--kernel", "oob_k", "--grid", "8", "--threadgroup", "8", "--no-gpu", "--json")
-    assert rb.returncode in (0, 1), rb.stderr
+    assert rb.returncode == 1, f"expected rc=1 for buggy kernel:\n{rb.stdout}\n{rb.stderr}"
     jb = json.loads(rb.stdout.strip().splitlines()[-1])
-    assert jb.get("ok") is True or "findings" in jb
+    assert any(f.get("kind") == "oob-write" for f in (jb.get("findings") or [])), jb
 
     rf = _run_cli("kernel", str(fixed), "--kernel", "ok_k", "--grid", "4", "--threadgroup", "4", "--no-gpu", "--json")
     assert rf.returncode == 0, f"{rf.stdout}\n{rf.stderr}"
+    jf = json.loads(rf.stdout.strip().splitlines()[-1])
+    assert jf.get("findings") == [], jf
 
 
 def test_native_analyze_formats_and_diff(tmp_path: Path) -> None:
@@ -90,9 +92,21 @@ def test_native_analyze_formats_and_diff(tmp_path: Path) -> None:
 
 
 def test_native_wave_and_utility_commands(tmp_path: Path) -> None:
-    assert _run_cli("doctor", "--json").returncode in (0, 1)
-    assert _run_cli("osv", "check", "--version", "0.32.4", "--json").returncode in (0, 1)
-    assert _run_cli("hw-litmus", "--profile", "m4-pro-macos26", "--kinds", "mp", "--json").returncode in (0, 1)
+    doc_r = _run_cli("doctor", "--json")
+    assert doc_r.returncode in (0, 1), doc_r.stderr
+    doc_j = json.loads(doc_r.stdout.strip().splitlines()[-1])
+    assert isinstance(doc_j.get("checks"), dict) and "metal_host" in doc_j["checks"], doc_j
+
+    osv_r = _run_cli("osv", "check", "--version", "0.32.4", "--json")
+    assert osv_r.returncode in (0, 1), osv_r.stderr
+    osv_j = json.loads(osv_r.stdout.strip().splitlines()[-1])
+    assert "ok" in osv_j, osv_j
+
+    lit_r = _run_cli("hw-litmus", "--profile", "m4-pro-macos26", "--kinds", "mp", "--json")
+    assert lit_r.returncode in (0, 1), lit_r.stderr
+    lit_j = json.loads(lit_r.stdout.strip().splitlines()[-1])
+    assert isinstance(lit_j, dict), lit_j
+
     init_dir = tmp_path / "proj"
     init_dir.mkdir()
     ri = _run_cli("init", "--dir", str(init_dir))

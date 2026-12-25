@@ -8,8 +8,8 @@ import AIRLean.Hazard.HazardRules
 and a later one `b`, from their access sets (the Lean finder's, `Finder.Hz`, or a blit's ranges):
 the read, write and atomic masks (0 not accessed, 1 exact, 2 at an address or on a path that
 depends on unknown data), whether each run covered every threadgroup, the final bytes each wrote
-(state 1 exact) and the bytes each saw before it ran (valid 1). Python writes them as files and
-prints the answer; every comparison is here.
+(state 1 exact) and the bytes each saw before it ran (valid 1). The native pipeline
+(`AIRLean.Native.Pipeline` / `Cmd.HazardCheck`) provides the access files; every comparison is here.
 
 * No finding: both bindings read-only in the AIR, the buffer not accessed, or disjoint bytes in
   complete access sets with no access that depends on unknown data.

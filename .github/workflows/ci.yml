@@ -27,12 +27,14 @@ concurrency:
 #   `ubuntu-latest` (zero macOS queue wait, ~1 min end-to-end).
 # - Any code, Lean, recorder, schema, or CI-harness change routes `checks` to a single `macos-26`
 #   VM (Xcode 26 / Metal 4 SDK required by `interpose.m` and Metal 4 texture AIR tests), reusing
-#   cached `airlean-bin` + `airlean-test` and running preflight checks, recorder sanitizers,
-#   fuzzer FP guards, and the full Python 3.13 fast test suite on the same VM.
+#   cached `airlean-bin` + `airlean-test` and running preflight checks, `airlean-test native-suite`,
+#   `metal_host`, conditional recorder sanitizers, and the Python 3.13 fast test suite on the same VM.
 # - `tests` (`Tests (py3.13)`) is a lightweight `ubuntu-latest` status gate (`needs: checks`) that
 #   preserves both required branch-protection check names without requesting a second macos-26 VM.
-# - Full Lean proof builds, `AxiomAudit.lean`, `leanchecker`, and mutants run on `ubuntu-latest`
-#   in `.github/workflows/lean.yml` whenever `lean/**` changes (0 macOS slots).
+# - Full Lean proof builds, `AxiomAudit.lean`, and `leanchecker` run on `ubuntu-latest` in
+#   `.github/workflows/lean.yml` whenever `lean/**`, `airlean/lean/exe.py`,
+#   `scripts/lean_{forbidden,interp_crosscheck,mutants}.py`, or `.github/workflows/lean.yml`
+#   changes (0 macOS slots); `mutants-weekly` runs on `macos-26` on schedule/workflow_dispatch.
 # - `.github/workflows/retry-macos-queue.yml` automatically retries `macos-26` runs cancelled by
 #   GitHub's 15-minute runner-acquisition queue timeout (0 started steps, max 3 retries).
 jobs:
@@ -205,9 +207,9 @@ jobs:
           print(f"lean-fresh={fresh}")
           PY
       - name: Install Lean toolchain
-        # Kept on macOS runs even on cache hit: fast tests (test_hw_profiles,
-        # test_cross_gen_hw_rules, test_leanexe) invoke `lake`, `cadical` lives in elan,
-        # and checkout-built `airlean-bin` links against elan's `libleanshared.dylib`.
+        # Kept on macOS runs even on cache hit: `tests/conftest.py` may invoke `lake` if stamps
+        # differ, `cadical` lives in elan, and checkout-built `airlean-bin`/`airlean-test`
+        # (used by `tests/test_native_suite.py` and E2E tests) link against elan's `libleanshared.dylib`.
         if: needs.route.outputs.linux_ok != 'true'
         uses: leanprover/lean-action@ba3fdfe5c4476c925da13bf11a005ddb47e47aee  # v1.7.1
         with:

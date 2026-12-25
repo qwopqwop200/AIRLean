@@ -7,6 +7,53 @@ Semantic Versioning ([compatibility & stability policy](docs/compat.md#stability
 
 ## [Unreleased]
 
+### Added
+
+- **Full Lean-native CLI & analysis pipeline**: migrated CLI argument parsing, recording reading,
+  AIR compilation/disassembly orchestration, Stage B/C evaluation, Stage A/D Metal host
+  coordination, inter-dispatch hazard analysis, Wave 1–9 checks, report generation, caching, and
+  verdicts into compiled Lean 4 (`lean/AIRLean/Native/{CliArgs,RecReader,MetalHost,MetalToolchain,Pipeline}.lean`,
+  `lean/Cmd/{NativeCli,NativeChecks}.lean`, 6 Core Engine subcommands `reportcmd`/`enginecmd`/`reccmd`/`hazardextcmd`/`explainperfcmd`/`utilcmd`,
+  and standalone ObjC Metal host `lean/ffi/metal_host.m` strictly outside Lean's TCB). Added native
+  CLI subcommands `lint-report`, `verify-receipt`, `metal-info`, and `wavecheck`, plus
+  `--strict-complete` and `--compare-assumptions` flags.
+- **Expanded multicall binaries, native test suites, and proof audits**:
+  - `airlean-bin` now dispatches `22` compiled subcommands (`EXES = PROD_SUBCMDS`; ~31.3 MB stripped
+    in the macOS arm64 wheel).
+  - `airlean-test` dispatches `13` subcommands including `native-suite` (`37` compiled native Lean
+    test suites in `lean/CmdTest/NativeSuite.lean` and `lean/CmdTest/NativeSuiteWaves.lean`, built
+    as a separate `CmdTest` library with `-O0`).
+  - Across `483` `.lean` files (`442` under `lean/AIRLean/`), `lean/AxiomAudit.lean` audits `2,082`
+    listed theorems (`105,405` library constants) against only `propext`, `Classical.choice`, and
+    `Quot.sound`, and `lean/StatementsAudit.lean` audits `77` headline theorems (`57`
+    `Trust.citedTheorems`, `43,371` core theorems, `1,786` `Cmd` constants; `STATEMENT_CONTRACT_JSON`
+    gated behind `AIRLEAN_DUMP_STATEMENT_CONTRACTS=1`).
+- **Recording `.blobs` format 2 codecs `4` and `5`**: added codec `4` (`shuffle2+zlib` for
+  FP16/BF16, default level `6`) and codec `5` (`uniform-fill`, 1-byte constant chunks) alongside
+  codecs `0`–`3` (`raw`, `zlib`, `shuffle4+zlib`, `lz4`), selectable via
+  `MTLREC_BLOB_CODEC=auto|zlib|shuffle4-zlib|shuffle2-zlib|lz4`.
+
+### Changed
+
+- **Minimal Python SDK boundary with zero third-party runtime dependencies**: reduced `airlean/` to
+  24 `.py` files (~3.3k lines, `pyproject.toml` `dependencies = []`, zero PyObjC/numpy runtime
+  deps) covering the frozen CLI launcher, `airlean.check()`/`capture()` SDK, `pytest --airlean`
+  plugin, and `interpose.m` / `pyhook/` recorder; replaced the legacy Python test hierarchy with
+  8 focused root pytest files (~587 lines, 28 fast tests, including `tests/test_contracts.py` and
+  `tests/test_regression_bugs.py`).
+- **Stripped `airlean-bin` wheel binary**: stripped symbols from the bundled `airlean-bin` (~31.3 MB)
+  in `scripts/build_wheel.py`.
+
+### Removed
+
+- Removed `airlean mcp` and `airlean dev` CLI subcommands.
+- Removed the legacy Python engine, checker, symbolic, hazard, GPU, fuzzer, target, dev, and
+  packaging modules/directories (`airlean/engine/`, `airlean/checks/`, `airlean/symb/`,
+  `airlean/hazard/`, `airlean/gpu/`, `airlean/fuzz/`, `airlean/targets/`, `airlean/dev/`,
+  `airlean/hw/registry.py`, `airlean/lean/monitor.py`, `eval/`, `skills/airlean/SKILL.md`,
+  `packaging/homebrew/airlean.rb`, `scripts/update_homebrew_formula.py`, and `editors/vscode/`),
+  superseded by the compiled Lean 4 engine in `lean/AIRLean/` and `lean/Cmd/`.
+
 ## [1.2.1]
 
 ### Fixed

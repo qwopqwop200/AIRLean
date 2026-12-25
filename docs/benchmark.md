@@ -1,16 +1,29 @@
 # Re-detection and false-positive benchmark
 
-Three measurements, each with the command that reproduces it:
+> **Note (Lean-native migration):** The Python benchmark/fuzz/target harnesses previously under
+> `airlean/dev/`, `airlean/targets/`, `airlean/fuzz/`, `eval/`, and the legacy `scripts/` and
+> `tests/{targets,cli,core,sem,symb,fuzz}/` directories were retired when AIRLean migrated to its
+> compiled Lean 4 native engine. The tables and methodology below preserve the historical empirical
+> benchmark and coverage measurements; active regression, contract, and unit verification runs via
+> `cd lean && lake exe airlean-test native-suite` (`37` compiled Lean suites) and the `8` root
+> pytest files in [tests/](../tests/README.md) (`tests/test_native_suite.py`,
+> `tests/test_contracts.py`, `tests/test_native_cli_e2e.py`, `tests/test_regression_bugs.py`,
+> `tests/test_recorder_and_api.py`, `tests/test_metal_host.py`, `tests/test_docs_and_hygiene.py`,
+> `tests/conftest.py`).
 
-- **Re-detection** (`python -m airlean.dev.bench`): how many bugs of [BUGS.md](../BUGS.md) the tool
+Three historical measurements recorded prior to the Lean-native migration:
+
+- **Re-detection** (historically `python -m airlean.dev.bench`): how many bugs of [BUGS.md](../BUGS.md) the tool
   detects on its own, by which stage and at which tier, and how many CONFIRMED/DEFINITE findings
   it reports on clean twins (the controls). Every BUGS.md entry was found by AIRLean itself, so
   this is a regression pass rate, not recall on bugs the tool has not seen.
-- **Planted defects** (`scripts/airsmith_run.py planted`): defects inserted into random kernels.
-- **Held-out historical bugs** (`python -m airlean.dev.bench_hist`): bugs fixed upstream that
+- **Planted defects** (historically `scripts/airsmith_run.py planted`): defects inserted into random kernels.
+- **Held-out historical bugs** (historically `python -m airlean.dev.bench_hist`): bugs fixed upstream that
   AIRLean did not choose; this is the recall measurement.
 
-Registry and runner: `airlean/dev/bench.py`; unit tests: `tests/targets/test_bench.py`; setting up the
+Historical registry and runner lived in `airlean/dev/bench.py` (now retired); committed golden
+snapshots and regression fixtures remain in `tests/golden/` and `tests/fixtures/regress/` (checked
+by `tests/test_regression_bugs.py` and `tests/test_contracts.py`). Setting up the historical
 library versions: [Reproducing the results](#reproducing-the-results).
 
 - [Baselines and snapshots](#baselines-and-snapshots): [GPU gate and ledger](#gpu-gate-and-real-recording-ledger), [snapshot format](#snapshot-format)
@@ -19,7 +32,7 @@ library versions: [Reproducing the results](#reproducing-the-results).
 - [Planted defects (random kernels)](#planted-defects-random-kernels)
 - [Held-out historical bugs](#held-out-historical-bugs)
 - [What the tool does not catch, and why](#what-the-tool-does-not-catch-and-why)
-- [Validation](#validation): [proof hygiene](#proof-hygiene), [Lean re-check](#lean-re-check-of-the-known-findings), [verdict snapshots](#verdict-snapshots--real-workload-fp-sweep)
+- [Validation](#validation): [proof hygiene](#proof-hygiene), [Lean re-check](#lean-re-check-of-the-known-findings), [active verification suites](#active-verification-suites--historical-snapshots)
 - [Reproducing the results](#reproducing-the-results) and [Kernel coverage](#kernel-coverage)
 
 ```bash
@@ -90,12 +103,13 @@ object per case, `tests/golden/<case>.json` or `tests/golden/gpu/<case>.json`:
   `where` for hazard findings); `nondeterministic` (findings of stage A's repeats);
   `definite_found` (bool, RACY cases); `tier`, `kind` and `known` (fuzz records and probes).
 
-The comparison (`diff` in `tests/golden_cases.py`) matches entries by `launch` and compares
+The comparison matches entries by `launch` and compares
 every key either side has, except `time_limited` and `nondeterministic`, and except the
-outcome keys of a launch that reached its time limit. A new key is a compatible change; the
-change that adds it rewrites the snapshots with `--update`. Version 1 has no `format` key; a
-change of what a key means would write `"format": 2`. `tests/cli/test_contracts.py` checks every
-committed snapshot against format 1.
+outcome keys of a launch that reached its time limit. A new key is a compatible change.
+Version 1 has no `format` key; a
+change of what a key means would write `"format": 2`. `tests/test_contracts.py` checks the
+frozen contract schemas and `tests/test_regression_bugs.py` checks regression fixtures against
+committed snapshots.
 
 ## Method
 
@@ -108,7 +122,7 @@ have cases (42 of 49 BUGS.md rows total; the remaining 7 without cases are `B-ml
 
 | path | what runs | what counts as a detection |
 |---|---|---|
-| `fuzz` | the API fuzzer's `evaluate` + `Triage` (3/3 reproduction, CPU cross-check, minimisation, fresh-process repro, known-bug labelling) on fixed case seeds and/or a short deterministic campaign of the op family; with `oracle: metamorphic` in the case params, the metamorphic oracle ([developer.md](developer.md#metamorphic-oracle)) instead | a CONFIRMED record attributed to the bug |
+| `fuzz` | the API fuzzer's `evaluate` + `Triage` (3/3 reproduction, CPU cross-check, minimisation, fresh-process repro, known-bug labelling) on fixed case seeds and/or a short deterministic campaign of the op family; with `oracle: metamorphic` in the case params, the metamorphic oracle instead | a CONFIRMED record attributed to the bug |
 | `san` | a short program recorded with the dispatch recorder, then the pipeline of `airlean analyze` (stage A GPU validation and nondeterminism, stage B, the AIR lint, the inter-dispatch checks) | a CONFIRMED/DEFINITE finding of the expected kind (and kernel) |
 | `fixture` | stage B on the committed regression fixtures (`tests/fixtures/regress`) | DEFINITE of the expected kind |
 | `target` | `airlean/targets/{inductor,tinygrad,mlx_jit,candle}.py` cases: functional check (triaged via `airlean/targets/triage.py` for `inductor`, `tinygrad`, and `mlx_jit`), or recorder + pipeline (`sanitize` mode, as used by `candle`), or stage D on the generated kernels | sanitize/diffexec/triaged harness: CONFIRMED/DEFINITE of the expected kind; untiered non-exact float functional mismatch: see "Statuses" |
@@ -116,7 +130,7 @@ have cases (42 of 49 BUGS.md rows total; the remaining 7 without cases are `B-ml
 | `boundary` | `airlean dev fuzz --oracle boundary` row-replication checks (`boundary-rows`) | a CONFIRMED `boundary-rows` finding attributed to the bug |
 | `sentinel_variant` | Lean `sentinel-leads` -> beyond-sentinel fuzz query -> `CONFIRMED` verification | a CONFIRMED finding attributed to the bug |
 | `large` | a test of `airlean/fuzz/large.py` (GPU up to 3x, CPU backend once) | fails 3/3 on the GPU, CPU passes |
-| `large_stride` | probes of `airlean/fuzz/large_stride.py` and `large_stride_torch.py`: a strided view of a 2-4.4 GiB buffer whose stride puts one offset just past 2^31 / 2^32, run in fresh processes ([developer.md](developer.md#large-stride-oracle-32-bit-index-overflow)) | a probe CONFIRMED (wrong past the limit, control stride exact, CPU or contiguous copy exact, fresh-process repeat) and labelled with the bug |
+| `large_stride` | historical large-stride probes: a strided view of a 2-4.4 GiB buffer whose stride puts one offset just past 2^31 / 2^32, run in fresh processes | a probe CONFIRMED (wrong past the limit, control stride exact, CPU or contiguous copy exact, fresh-process repeat) and labelled with the bug |
 | `diffexec` | stage D on a Metal probe | CONFIRMED `gpu-interp-mismatch` |
 | `none` | no detection path in the tool | the reason is recorded |
 
@@ -506,20 +520,21 @@ From the re-detection run above:
 ### Proof hygiene
 
 Every CONFIRMED and DEFINITE verdict is decided by a Lean 4 executable built from the proofs
-([lean.md](lean.md)). CI and the fast suite run both checks:
+([lean.md](lean.md)). CI and the fast suite run these checks:
 
 ```bash
-python3 scripts/lean_forbidden.py lean                  # prints "clean: N Lean files", exit 0
-cd lean && lake build && lake env lean AxiomAudit.lean  # only propext, Classical.choice, Quot.sound
+python3 scripts/lean_forbidden.py lean                                                     # prints "clean: N Lean files", exit 0
+cd lean && lake build && lake env lean AxiomAudit.lean && lake env lean StatementsAudit.lean  # only propext, Classical.choice, Quot.sound
+cd lean && lake build airlean-test && lake exe airlean-test native-suite                   # 37/37 compiled native Lean suites
 ```
 
 ### Lean re-check of the known findings
 
-Latest full re-detection run (2026-12-16, public `main` `797523e03dfc`, Apple M4 Pro / macOS 27.2
-build `26B123`, `eval/bench/results.jsonl`), with Lean deciding every CONFIRMED and DEFINITE tier
+Historical full re-detection run (2026-12-16, public `main` `797523e03dfc`, Apple M4 Pro / macOS 27.2
+build `26B123`, archived prior to the Lean-native migration), with Lean deciding every CONFIRMED and DEFINITE tier
 (note: no standalone JSONL tally artifact or script is committed for this 70-finding summary, and
 the `benchmark cases (fuzz): 6` row reflects a 6-case fuzz subset checked during that re-check
-rather than all 18 detected fuzz cases in `eval/bench/results.jsonl`):
+rather than all 18 detected fuzz cases):
 
 | source | findings | confirmed | SUSPECT by design | refuted | lost |
 |---|---|---|---|---|---|
@@ -532,63 +547,66 @@ The two SUSPECT findings are one bug (`B-mlx4430`'s `oob-write`, kept SUSPECT on
 fault after an OOB store); its launch keeps its other DEFINITE findings, and all 30 gate controls
 stay clean.
 
-### Verdict snapshots & real-workload FP sweep
+### Active verification suites & historical snapshots
 
-| snapshot | what | command |
+| suite / snapshot | what | command |
 |---|---|---|
-| golden (`tests/golden/`) | 13 GPU-free cases + 3 report texts (`tests/golden/report/`) | `pytest tests/core/test_golden.py tests/cli/test_report_groups.py` |
-| GPU gate (`tests/golden/gpu/`) | 55 cases (25 bugs, 30 controls; `--include-optional` adds 4) | `scripts/gpu_gate.sh` |
-| ledger (`tests/golden/ledger.json`) | 4 inference runs (MLX, PyTorch MPS, llama.cpp) | `python scripts/ledger.py` |
-| real-workload FP sweep | 14 workloads (12,927 launches; 0 FPs; 1 real `mlx#4772` on MLX 0.32.4; uncommitted single-machine M4 Pro / macOS 27.2 run — commit SHA, date, analysed/exact-input shares, skipped Apple kernels, and SUSPECT counts not committed) | `python scripts/fp_sweep/run.py` |
+| compiled Lean native suites | `37` compiled Lean 4 suites (`lean/CmdTest/NativeSuite*.lean`) | `cd lean && lake exe airlean-test native-suite` |
+| fast E2E & contract pytest suite | `8` root test files (`tests/test_native_suite.py`, `test_contracts.py`, `test_native_cli_e2e.py`, `test_regression_bugs.py`, `test_recorder_and_api.py`, `test_metal_host.py`, `test_docs_and_hygiene.py`, `conftest.py`) | `.venv/bin/python -m pytest -m "not gpu and not corpus and not slow"` |
+| golden (`tests/golden/`) | 13 GPU-free snapshots + 3 report texts (`tests/golden/report/`) | `.venv/bin/python -m pytest tests/test_regression_bugs.py tests/test_contracts.py` |
+| historical GPU gate (`tests/golden/gpu/`) | 55 cases (25 bugs, 30 controls) | *(retired `scripts/gpu_gate.sh`; snapshots kept for reference)* |
+| historical ledger (`tests/golden/ledger.json`) | 4 inference runs (MLX, PyTorch MPS, llama.cpp) | *(retired `scripts/ledger.py`; snapshot kept for reference)* |
+| historical real-workload FP sweep | 14 workloads (12,927 launches; 0 FPs; 1 real `mlx#4772` on MLX 0.32.4; single-machine M4 Pro / macOS 27.2 run) | *(retired `scripts/fp_sweep/run.py`)* |
 
 False-positive policy: any reported CONFIRMED/DEFINITE FP takes priority, is demoted to SUSPECT
-within the release, fixed in the evaluator/rules (never by filtering kernel names), and locked in
-[BUGS.md](../BUGS.md) section C and `tests/sem/test_regression_fp.py`.
+within the release, fixed in the Lean evaluator/rules (never by filtering kernel names), and locked
+in [BUGS.md](../BUGS.md) section C and the native Lean / regression suites
+(`lean/CmdTest/NativeSuite*.lean`, `tests/test_regression_bugs.py`).
 
 ## Reproducing the results
 
-Three levels from the repository root (reference machine: Apple M4 Pro 48 GB, macOS 27.2):
+Active validation from the repository root (reference machine: Apple M4 Pro 48 GB, macOS 27.2):
 
-- **Level 1 (GPU-free, a few minutes):**
+- **Level 1 (GPU-free, under a minute):**
   ```bash
   .venv/bin/python -m pytest -q -m "not gpu and not corpus and not slow"
-  .venv/bin/python -m airlean.dev.bench --cases '*/fixture,C-fixture-*'   # 8 bug fixtures DEFINITE, 7 controls clean
+  cd lean && lake exe airlean-test native-suite
   ```
 - **Level 2 (one bug at a time, no AIRLean install required):** run any `<folder>/repro.py`
   (or `run.sh` for ggml C repros) from [`qwopqwop200/AIRLean-bugs`](https://github.com/qwopqwop200/AIRLean-bugs)
   (or `$AIRLEAN_BUGS_REPO`) under the affected library version (`exit 1` = `REPRODUCED`,
-  `exit 0` = `NOT REPRODUCED`, `exit 2` = `CANNOT RUN`), or run `airlean dev repro known` /
-  `airlean dev versions REPRO` ([developer.md](developer.md#known-bug-regression-and-fixed-kernel-comparison)).
-- **Level 3 (full benchmark, ~30 min):** run `nice -n 20 .venv/bin/python -m airlean.dev.bench --out results.jsonl`
-  (or a 2-minute smoke subset with `--cases 'B-mlx4772,B-mlx4966,B-torch207900,C-mlx4966-main,C-torch200266-nightly,C-regress-mlx-softmax_rows'`, where those 6 patterns select 8 cases including `B-mlx4772/fixture` and `B-torch207900/fixture`).
-  Missing interpreters mark their cases `skipped-unavailable`.
+  `exit 0` = `NOT REPRODUCED`, `exit 2` = `CANNOT RUN`), or check any repro under `airlean check -- ...`.
+- **Level 3 (GPU tests and full preflight):**
+  ```bash
+  scripts/preflight.sh
+  .venv/bin/python -m pytest -m gpu
+  ```
 
-### Interpreters
+### Historical interpreter matrix
 
-Pinned requirements for historical `airlean.dev.bench.VENVS` (prior to the Lean-native migration):
+Library versions used in the historical pre-migration benchmark snapshots above:
 
-| bench key | path | libraries | requirements |
-|---|---|---|---|
-| `mlx0324`, `torch291` | `.venv` | AIRLean, MLX 0.32.4, PyTorch 2.9.1 | `scripts/venvs/venv.txt` |
-| `mlx0325` | `out/venvs/mlx0325` | MLX 0.32.5 | `scripts/venvs/mlx0325.txt` |
-| `torch215` | `out/venvs/torch215` | PyTorch 2.15.0 | `scripts/venvs/torch215.txt` |
-| `torchnightly` | `out/venvs/torchnightly` | PyTorch 2.17.0.dev20261209 | `scripts/venvs/torchnightly.txt` |
-| `tinygrad` | `out/venvs/tinygrad` | tinygrad 0.14.0, PyTorch 2.15.0 | `scripts/venvs/tinygrad.txt` |
-| `mlxmain` / `mlxmain_irfftfix` | `out/venvs/mlxmain*` | MLX main `b38ebf4` (base / patched with `patch_main.diff` from `AIRLean-bugs/mlx-irfft-bluestein-dc-imag`) | `scripts/venvs/mlxmain.txt`, `scripts/venvs/mlxmain_irfftfix.txt` |
-| `ggml` | `out/build/llama.cpp-b13115` | llama.cpp `b13115` | build steps in `airlean/targets/ggml.py` |
-| `candle` | `$AIRLEAN_CANDLE_BIN` or `out/build/candle/target/release/candle-airlean` | candle 0.11.1 (optional) | `airlean/targets/candle.py` |
+| bench key | path | libraries |
+|---|---|---|
+| `mlx0324`, `torch291` | `.venv` | AIRLean, MLX 0.32.4, PyTorch 2.9.1 |
+| `mlx0325` | `out/venvs/mlx0325` | MLX 0.32.5 |
+| `torch215` | `out/venvs/torch215` | PyTorch 2.15.0 |
+| `torchnightly` | `out/venvs/torchnightly` | PyTorch 2.17.0.dev20261209 |
+| `tinygrad` | `out/venvs/tinygrad` | tinygrad 0.14.0, PyTorch 2.15.0 |
+| `mlxmain` / `mlxmain_irfftfix` | `out/venvs/mlxmain*` | MLX main `b38ebf4` (base / patched with `patch_main.diff` from `AIRLean-bugs/mlx-irfft-bluestein-dc-imag`) |
+| `ggml` | `out/build/llama.cpp-b13115` | llama.cpp `b13115` |
+| `candle` | `$AIRLEAN_CANDLE_BIN` or `out/build/candle/target/release/candle-airlean` | candle 0.11.1 (optional) |
 
 ## Kernel coverage
 
-`python -m airlean.dev.coverage` (`airlean/dev/coverage.py`) measures which shipped MLX, PyTorch MPS, and
-llama.cpp kernels have been recorded under `out/`, and `python -m airlean.dev.coverage --support PATH...`
-checks static Stage B support via `lake exe airlean-bin coveragecheck`.
+Static Stage B support is checked natively via `lake exe airlean-bin coveragecheck`
+(`lean/AIRLean/Coverage/`).
 
 ### Headline
 
-Counts from the committed scan file
-[tests/data/coverage/coverage-exercised.txt.gz](../tests/data/coverage/coverage-exercised.txt.gz)
-(checked by `tests/core/test_coverage.py`). Per the file header, this is a historical snapshot from
+Counts from the committed historical scan file
+[tests/data/coverage/coverage-exercised.txt.gz](../tests/data/coverage/coverage-exercised.txt.gz).
+Per the file header, this is a historical snapshot from
 a scan cache of 678 files last written `2026-12-10 16:23` (most underlying recordings have since
 been deleted, so it is not reproducible from `out/`); `At most analysed` is lower than `Recorded`
 because 465 MLX kernels, 887 PyTorch kernels, and 74 of 182 MLX JIT slots were `catalog-only`
@@ -600,18 +618,15 @@ because 465 MLX kernels, 887 PyTorch kernels, and 74 of 182 MLX JIT slots were `
 | PyTorch 2.15.0 MPS | 19,455 | 2,435 (12.5%) | 1,548 | not measured |
 | llama.cpp b13115 | 1,504 | 240 (16.0%) | 240 | not measured |
 
-Model-level end-to-end control targets (`python scripts/model_targets.py`, `airlean/targets/models.py`)
-cover GGUF MoE/Mamba/Mamba2/RWKV7/Whisper, `mlx-lm`, and HuggingFace
-Llama/Mixtral fp16/bf16 training; additional target harnesses cover `mlx_multimodal`
-(`mlx-vlm`/`mlx-audio`), `sdcpp`, `executorch`,
-`candle`, `ollama_mlx`, `openmm`, `cubecl`, `mnn`, `core_ai`, `webgpu`, `mlx_swift`, `slang`,
-and `moltenvk`.
+Historical model-level end-to-end control runs covered GGUF MoE/Mamba/Mamba2/RWKV7/Whisper,
+`mlx-lm`, and HuggingFace Llama/Mixtral fp16/bf16 training, as well as `mlx-vlm`/`mlx-audio`,
+`sdcpp`, `executorch`, `candle`, `ollama_mlx`, `openmm`, `cubecl`, `mnn`, `core_ai`, `webgpu`,
+`mlx_swift`, `slang`, and `moltenvk`.
 
 ### Committed support ledger
 
 Figures from [tests/data/coverage/stageb-support.json](../tests/data/coverage/stageb-support.json)
-(commit `6900fa6d`, `2026-12-17`, Apple M4 Pro / macOS 27.2, Metal toolchain `32023.922`, checked by
-`tests/core/test_coverage.py`):
+(commit `6900fa6d`, `2026-12-17`, Apple M4 Pro / macOS 27.2, Metal toolchain `32023.922`):
 
 | Library | Shipped kernels | Statically blocked | Supported share | Blocking constructs |
 |---|---:|---:|---:|---|

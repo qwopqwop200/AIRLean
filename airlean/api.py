@@ -17,8 +17,8 @@ is synchronized again and the recorder moves to a scratch file, where whatever A
 analysis does lands; the analysis runs paused (client.paused) with child processes started
 without the recorder; then the recorder returns to the program's main recording as a new
 image. The main recording gets a mark naming the piece's recording, and its coverage block
-says that part went elsewhere (recording.recorder_notes). The folder is deleted afterwards
-unless keep.
+says that part went elsewhere (`Coverage.recorder` / `Coverage.recording` in `airlean.analyze`).
+The folder is deleted afterwards unless keep.
 """
 from __future__ import annotations
 
@@ -131,9 +131,8 @@ def end(scratch: Path) -> None:
 
 
 def default_options() -> Options:
-    """analyze.Options of check and capture: the interpreter runs in this process (workers=1).
-    A worker pool starts its processes with `spawn`, which imports the program's main module
-    again: a script without an `if __name__ == "__main__":` guard would run again in each."""
+    """Default `analyze.Options` (`workers=1`) passed by `check` and `capture` to the native
+    `airlean-bin cli analyze` pipeline."""
     from .analyze import Options
     return Options(workers=1)
 
@@ -144,14 +143,21 @@ def analyse(rec: Path, options: Options | None = None) -> Analysis:
     options: analyze.Options (default_options())."""
     from .analyze import run_pipeline
     from .dispatch import load_jsonl
-    saved = {k: os.environ.pop(k) for k in RECORDER_VARS if k in os.environ}
+    saved = {
+        k: os.environ.pop(k)
+        for k in list(os.environ)
+        if k in RECORDER_VARS or k.startswith(("DYLD_", "MTLREC_"))
+    }
     try:
         with client.paused():
             ds = load_jsonl(str(rec))
             res = run_pipeline(ds, str(rec), options or default_options())
     finally:
         os.environ.update(saved)
-    if not res.coverage.launches:
+    if not res.coverage.launches and not any(
+        "no launches" in u.lower() or "nothing was recorded" in u.lower()
+        for u in res.status.untrusted
+    ):
         res.status.untrusted.append("nothing was recorded")
     return res
 

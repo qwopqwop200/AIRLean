@@ -3,12 +3,12 @@
 Beyond concrete GPU replay (stage A) and stage B's Lean AIR evaluator, AIRLean provides two
 solver-backed formal analyses — symbolic all-threads execution (`--symbolic`, stage C) and
 specification proving (`airlean prove`) — the
-[static 32-bit address-overflow audit](#static-32-bit-address-overflow-analysis-airleanchecksoverflow),
+[static 32-bit address-overflow audit](#static-32-bit-address-overflow-analysis-airlean-bin-overflowcheck),
 and the [Wave 1–9 compiled Lean formal & static analyses](#wave-19-formal-and-static-analyses-airlean-bin-wavecheck)
 (`metallib-audit`, `hw-litmus`, `verify-det`, `webgpu-gate`, `const-time`, `air-reduce`,
 `check-batch-invariant`, cross-chip portability, ABI layout, and `verify-opt` extensions).
 
-## Symbolic execution (stage C, `airlean.symb`)
+## Symbolic execution (stage C)
 
 Stage B (the Lean finder) runs a recorded launch concretely, but it may not run every
 threadgroup: a launch of more than 64 threadgroups gets a **sample** (corners, shape
@@ -25,21 +25,19 @@ has reproduced it on the witness threadgroup and Lean has proved that, at that t
 happens for every value of the data the search does not know ([Queries for Lean](#queries-for-lean)).
 Everything else stays SUSPECT.
 
-**Where it runs.** Lean searches, confirms and proves: `lake exe airlean-bin leaneval --symb`
-(or `lean/.lake/build/bin/leaneval --symb`; `lean/AIRLean/Symb/`: `Term.lean` the terms, `Enum.lean` the solver, `SVal.lean`,
-`Engine.lean`, `Intr.lean`, `Exec.lean` the executor, `Search.lean` the check, its confirmation
-and proofs, `Sizes.lean` size mode, `TabSound.lean` term-table/SVal/`AMem.cut`/`undef-use`
-soundness proofs, and `SymEvalProof.lean` `SymEval` soundness proofs). `airlean/symb/check.py` writes the launch directory, as for
-stage B, and turns the answer into findings. `tests/symb_ref/` is a Python reference engine that
-the Lean engine is tested against (`tests/symb/test_symb_reference.py`; affine loop summarization is
-Lean-only, while the Python reference stops at the loop unroll bound); names below such as
-`Engine.query` or `WALL_CAP` are those of both.
+**Where it runs.** Lean searches, confirms and proves natively via `lake exe airlean-bin leaneval --symb`
+and `lake exe airlean-bin symbcheck` (`lean/AIRLean/Symb/`: `Term.lean` the terms, `Enum.lean` the
+solver, `SVal.lean`, `Engine.lean`, `Intr.lean`, `Exec.lean` the executor, `Search.lean` the check,
+its confirmation and proofs, `Sizes.lean` size mode, `TabSound.lean` term-table/SVal/`AMem.cut`/
+`undef-use` soundness proofs, and `SymEvalProof.lean` `SymEval` soundness proofs; orchestrated from
+`lean/AIRLean/Native/Pipeline.lean` and tested in `lean/CmdTest/NativeSuite*.lean` and
+`airlean-test symbenum`).
 
 **Requirements.** No z3: the terms, the enumeration and the search are AIRLean's own. Stage C
-needs a current `leaneval` and a CaDiCaL binary (bundled in the macOS arm64 wheel, `AIRLEAN_CADICAL`,
-the elan toolchain in `lean/lean-toolchain` / `elan which cadical`, or `cadical` on `PATH`); `--symbolic` checks for them before any work and
-stops with exit 4 without them, and the API raises `ToolError`. The Python terms
-(`airlean/symb/bv.py`) are used to write size-mode contracts.
+needs a current `airlean-bin` (`leaneval` / `symbcheck`) and a CaDiCaL binary (bundled in the macOS
+arm64 wheel, `AIRLEAN_CADICAL`, the elan toolchain in `lean/lean-toolchain` / `elan which cadical`,
+or `cadical` on `PATH`); `--symbolic` checks for them before any work and stops with exit 4 without
+them, and the API raises `ToolError`.
 
 - [Use](#use) and [Verdicts](#verdicts)
 - [What is checked](#what-is-checked) and [Model](#model)
@@ -49,32 +47,21 @@ stops with exit 4 without them, and the API raises `ToolError`. The Python terms
 
 ### Use
 
-`--symbolic` (supported on `airlean analyze`, `check`, `stream`, `dev suite analyze`, and `dev fuzzsan`; not `airlean kernel`) runs stage C on every launch whose
-threadgroups stage B did not all run: a sampled grid, or one cut by the time limit. The API:
+`--symbolic` (supported on `airlean analyze`, `airlean check`, and `airlean stream`; not
+`airlean kernel`) runs stage C on every launch whose threadgroups stage B did not all run: a
+sampled grid, or one cut by the time limit.
 
-```python
-from airlean.symb import check_all_threads, check_symbolic_sizes, symbolic_stage
-
-r = check_all_threads(ll_path, dispatch, budget_s=30, unroll=64)
-r.verdict    # 'violation-confirmed' | 'safe-for-this-launch' | 'incomplete'
-r.findings   # DEFINITE (reproduced by the finder, proved by Lean) and SUSPECT
-             # (with details['reason'])
-r.stats      # paths, solver queries, incomplete_reasons, candidates, elapsed_s ...
-
-r = check_symbolic_sizes(ll_path, dispatch,
-        sym={"n": ("bytes", 5, 0, 32),          # setBytes(5), byte offset 0, uint32
-             "T": ("tptg", 0),                  # threads_per_threadgroup.x
-             "G": ("grid", 0),                  # Dispatch.grid.x
-             "lx": ("buffer_length", 0)},       # BufferBinding(0).length in bytes (also ("tgmem", i))
-        pre=lambda V: bv.And(bv.ULE(V["n"], 6656), V["lx"] == 2 * V["n"], ...))
-
-findings = symbolic_stage(dispatches, index=None, budget_s=30)   # pipeline stage
+```bash
+airlean check --symbolic my_script.py
+airlean analyze run.jsonl --symbolic --report report.md
+# Direct Lean invocation on a launch directory or dumped solver query:
+lake exe airlean-bin leaneval --symb LAUNCH_DIR
+lake exe airlean-bin symbcheck QUERY.q
 ```
 
-`bv` is `airlean.symb.bv`; its builders follow z3's Python API (`And`, `ULE`, `If`, `Extract`,
-...). Every symbolic variable is a 64-bit bit-vector, so the contract can do host arithmetic
-without overflow worries. A setBytes field is the low `bits` bits of its variable. `pre` may
-introduce extra free variables, such as a row count.
+In size mode (`Symb/Sizes.lean`), host parameters (such as `setBytes` fields, `threads_per_threadgroup`,
+`grid`, `buffer_length`, or `tgmem`) are represented as 64-bit bit-vectors constrained by a host
+precondition (`pre`), so host arithmetic can be expressed without intermediate overflow.
 
 ### Verdicts
 
@@ -134,9 +121,8 @@ The properties match stage B's finding kinds, so that confirmation can match on 
   once a loop exceeds `unroll` iterations (with `unroll >= 64`), `trySummarizeAffineLoop`
   attempts sound affine loop summarization on canonical counted loops (single-block rotated or
   two-block header-tested), checking all remaining iterations symbolically in one pass and
-  advancing to the exit without marking `incomplete`. Loops that cannot be summarized (and any
-  loop hitting `unroll` in the Python reference `tests/symb_ref/`) follow only the exit and mark
-  the verdict `incomplete` (`"loop unroll bound reached"`).
+  advancing to the exit without marking `incomplete`. Loops that cannot be summarized follow only
+  the exit and mark the verdict `incomplete` (`"loop unroll bound reached"`).
 * **Intrinsics.** Modelled symbolically (`Symb/Intr.lean`): integer min/max/clamp/abs/mul_hi,
   `max3`/`min3`/`median3`/`abs_diff`/`any`/`all`, saturating and halving arithmetic (`add_sat`,
   `sub_sat`, `hadd`, `rhadd`, `llvm.{s,u}{add,sub}.sat`, `llvm.{s,u}{add,sub,mul}.with.overflow`),
@@ -200,13 +186,13 @@ the witness depends on unknown data.
 
 **Size mode.** The model is first turned into a concrete launch: the setBytes fields, grid and
 threadgroup size are patched and the buffers resized, their contents the recorded bytes repeated
-and marked valid. Small sizes are preferred (1 MiB, 64 MiB, 1 GiB caps; Lean confirmation `REPLAY_LIMIT` allows up to 1 GiB, while Python `airlean.symb.check.concretize()` enforces a 256 MiB cap). A witness whose path
-depends on buffer contents is never DEFINITE in size mode, because the data was synthesised.
-Size mode splits on the feasible threadgroup sizes (at most 256 of them, otherwise it does not
-split), which keeps `tg * T + lid` linear. Before that it narrows the 64-bit host values: upper
-bounds are read off `pre` (`n <= 6656`, `lx == 2*rows*n`, ...; `contractBounds` in
-`Symb/Sizes.lean`, `contract_bounds` in `tests/symb_ref/check.py`), all bounds are proved together
-under `pre` with one checked proof, and each value below `2^k` becomes a `k`-bit input,
+and marked valid. Small sizes are preferred (1 MiB, 64 MiB, 1 GiB caps; Lean confirmation
+`REPLAY_LIMIT` allows up to 1 GiB). A witness whose path depends on buffer contents is never
+DEFINITE in size mode, because the data was synthesised. Size mode splits on the feasible
+threadgroup sizes (at most 256 of them, otherwise it does not split), which keeps `tg * T + lid`
+linear. Before that it narrows the 64-bit host values: upper bounds are read off `pre`
+(`n <= 6656`, `lx == 2*rows*n`, ...; `contractBounds` in `Symb/Sizes.lean`), all bounds are proved
+together under `pre` with one checked proof, and each value below `2^k` becomes a `k`-bit input,
 zero-extended (`narrowed`). If that proof fails, every value stays 64-bit.
 
 ### Evaluation
@@ -244,18 +230,15 @@ finish are `incomplete`.
 
 ### Integration into the pipeline
 
-`symbolic_stage(dispatches, index, budget_s=30)` checks each distinct launch
-(`pipeline.launch_signature`, resolving AIR via `air.link.linked_ll_for_dispatch` so linked/visible
-functions and dynamic libraries are included). With `--symbolic` it runs in the stage B worker, after stage B's
-run, on every launch where stage B succeeded (not `unsupported` or `error`) without running all
-threadgroups (`run < total`), passing `index=None`; it receives the inputs stage A
-reconstructed, so more snapshots are valid and more addresses resolve to recorded data.
-`symbolic_stage` returns only DEFINITE findings unless called with `include_suspect=True`, so
-unconfirmed symbolic SUSPECT hits are omitted from `--symbolic` pipeline output. Its
-findings carry `details["source"] == "symb"` and `details["symb_verdict"]` (the launch's verdict);
-DEFINITE ones carry `details["symbcheck"]` (Lean's answer): Lean is the only decider of a stage C
-DEFINITE. `symb` findings merge with stage B's findings of the same kind, kernel and line. A failure of the
-stage, or a missing or stale `leaneval`, is a tool failure (exit 4).
+In `lean/AIRLean/Native/Pipeline.lean`, `--symbolic` checks each distinct launch signature (with
+linked/visible functions and dynamic libraries included when present) after stage B succeeds
+(not `unsupported` or `error`) without running all threadgroups (`run < total`); it receives the
+inputs stage A reconstructed, so more snapshots are valid and more addresses resolve to recorded
+data. Pipeline `--symbolic` emits only DEFINITE findings (omitting unconfirmed symbolic SUSPECT
+hits). Its findings carry `details["source"] == "symb"` and `details["symb_verdict"]` (the launch's
+verdict); DEFINITE ones carry `details["symbcheck"]` (Lean's answer): Lean is the only decider of
+a stage C DEFINITE. `symb` findings merge with stage B's findings of the same kind, kernel and
+line. A failure of the stage, or a missing or stale `airlean-bin`, is a tool failure (exit 4).
 
 ### Queries for Lean
 
@@ -353,7 +336,9 @@ gave an answer AIRLean cannot read. Compiling a `.metal` file needs the Metal to
 | `--slice` / `--no-slice` | Force or disable per-goal parallel CaDiCaL slicing (default: enabled for multi-goal proofs unless `--cert` is used without `--slice`; `--check-cert` auto-detects single vs `slices/` layout) |
 | `--no-cache` | Disable the local untrusted LRAT slice proof cache under `out/cache/prove_lrat/` (cache hits still always re-run Lean's verified `LRAT.check`) |
 | `--equiv KERNEL2.metal` | Prove byte-for-byte device-memory equivalence between `KERNEL.metal` and `KERNEL2.metal` on all inputs satisfying the spec's `require`s (`Prove.proveEquiv_sound` / `Prove.proveEquiv_sound_sliced`); use `--kernel2 NAME` when the second kernel's entry function name differs from the spec's `kernel` |
+| `--equiv-tier {bit-exact,ideal-real}` | Equivalence tier for `--equiv` (bit-exact IEEE bytes vs ideal-real equivalence) |
 | `--kernel2 NAME` | Entry function name in `--equiv KERNEL2.metal` (defaults to the spec's `kernel` name) |
+| `--uncompared NAME` | Buffer excluded from `--equiv` output comparison (repeatable) |
 | `--cert DIR` | Save `manifest.json` (SHA-256-bound) plus, for non-trivial proofs, the CNF(s) and checked LRAT proof(s) (`formula.cnf` + `proof.lrat`, or `slices/<i>.{cnf,lrat}` with `--slice`; trivial goals write `manifest.json` with `mode: "trivial"` and no CNF/LRAT files) |
 | `--check-cert DIR` | Verify `manifest.json` against the current kernel name, source, compiled AIR, spec, `-D` defines, `--fc` constants, compile options, artifact checksums, and (with `--equiv`) `equiv_source_sha256`/`equiv_air_sha256`/`kernel2`, then re-derive the formula(s) and check the saved LRAT proof(s) with Lean's verified LRAT checker (trivial certificates have no CNF/LRAT files): `PROVED` when all accept, else `UNKNOWN` |
 | `--gpu` | Replay a `REFUTED` answer's inputs on the GPU (see the table above) |
@@ -572,38 +557,30 @@ and `Prove/FloatBounds.lean`).
 
 ---
 
-## Static 32-bit address-overflow analysis (`airlean.checks.overflow`)
+## Static 32-bit address-overflow analysis (`airlean-bin overflowcheck`)
 
-`python -m airlean.checks.overflow` looks for address computations (GEP indices and pointer offsets)
-done in 32-bit (or narrower) integers that can wrap while the exact address is still inside a
-buffer. For each such access it reports the smallest buffer it found that makes the wrap
-happen, and the argument, thread-id and loop values that get there. It needs no GPU run and no
-large allocation.
+`airlean-bin overflowcheck` (`lean/Cmd/OverflowCheck.lean`, `lean/AIRLean/Overflow/`) looks for
+address computations (GEP indices and pointer offsets) done in 32-bit (or narrower) integers that
+can wrap while the exact address is still inside a buffer. For each such access it reports the
+smallest buffer it found that makes the wrap happen, and the argument, thread-id and loop values
+that get there. It needs no GPU run and no large allocation.
 
 Tiers:
 - A wrap that Lean finds in a thread of a recorded launch is **DEFINITE** ("Lean decides" below).
 - A report of the search is **SUSPECT**: a lead for a reproduction, never a bug by itself.
   Whether the host ever passes such sizes is outside the kernel.
 
-```
-python -m airlean.checks.overflow FILE.ll | DIR | LIB.metallib | RECORDING.jsonl  [-k REGEX]
-       [--sample N] [--cap 64G] [--conflicts 50000] [--kernel-work 150]
-       [--budget 600] [--index AIR_DIR] [--json OUT.jsonl]
-       [--no-sibling-filter] [--all] [--jobs N]
+```bash
+# Invoke the compiled Lean overflow decider over JSON-lines stdin/stdout:
+lake exe airlean-bin overflowcheck < request.jsonl
 ```
 
-Inputs:
-- **`.ll` files** (or a directory of them). Compile with `-gline-tables-only` to get
-  `file:line` for both the access and the wrapping operation.
-- **metallibs**, one function at a time; `--jobs N` analyses N kernels at once in worker
-  processes, with the same results in the same order.
-- **recordings**: AIR is resolved via `air.link.linked_ll_for_dispatch` (linking visible/linked functions
-  and dynamic libraries when present). Each distinct `(kernel, code, function constants)` runs the
-  free-size SAT search once (with its function constants specialised and recorded `setBytes` values
-  shown next to trigger values), and runs recorded-launch DEFINITE checks across all distinct
-  `(dispatch_kind, grid, tptg, recorded constant values)` launches (up to 32 per kernel, keeping the first
-  dispatch and prioritizing largest grids). `--index` names AIR directories for recordings of
-  ahead-of-time compiled kernels (MLX).
+Inputs (in JSON requests to `airlean-bin overflowcheck` or via native CLI checks):
+- **`.ll` files** (compile with `-gline-tables-only` to get `file:line` for both the access and
+  the wrapping operation),
+- **metallib functions** extracted to AIR `.ll`, and
+- **recorded launches** (specialising function constants and recorded `setBytes` values, and
+  running recorded-launch DEFINITE checks on corner threads).
 
 One line is printed per report, sorted by the smallest triggering buffer. Its form (one line in
 the output, wrapped here; brackets mark the parts that appear only when they apply):
@@ -649,15 +626,15 @@ toolchain / `elan which cadical`, or `PATH`;
 theorems). Before lowering, `Overflow/Inline.lean` performs bounded inlining of defined
 same-module helper functions (`maxDepth = 4`, `maxCalls = 32`, `maxBlocks = 256`) so address
 arithmetic inside helper routines is analyzed inline.
-`airlean/checks/overflow.py` sends each kernel's `.ll`, recorded launch and function
-constants, and prints the answers. For each access:
+`lean/Cmd/OverflowCheck.lean` reads each request's `.ll`, recorded launch, and function constants,
+and emits structured JSON verdicts. For each access:
 
 1. **Clean.** An interval analysis with a checked certificate. An access it proves clean (no
    narrow value on the offset's computation wraps, under the realism assumptions below) is not
    searched (`clean_sound`, `acc_exact`).
 2. **DEFINITE.** With a recording, the corner threads of the recorded launch run in the Lean
    model. A wrap there that reads no loaded data (nor a function constant or argument the
-   recording has no value for), stays inside a buffer of at most `--cap` bytes and passes no
+   recording has no value for), stays inside a buffer of at most `cap` bytes and passes no
    `nsw`/`nuw` operation is printed as **DEFINITE overflow** (`run_sound`, `definite_sound`).
    A wrap on an `nsw`/`nuw` operation is undefined behaviour, which the compiler may evaluate in
    64 bits, so it is never DEFINITE.
@@ -667,8 +644,8 @@ constants, and prints the answers. For each access:
    analysed.
 
 The search also runs in `overflowcheck` (`lean/AIRLean/Overflow/Search.lean`; terms in
-`Term.lean`, the checked solver calls in `Solve.lean`). `tests/symb/test_overflow.py` pins its queries
-and reports against frozen Lean answers in `tests/fixtures/lean_answers/overflow.json`.
+`Term.lean`, the checked solver calls in `Solve.lean`). `lean/CmdTest/NativeSuite*.lean` and
+`tests/fixtures/lean_answers/overflow.json` pin its queries and reports against frozen Lean answers.
 
 ### The search (SUSPECT reports)
 
@@ -770,35 +747,33 @@ and reports against frozen Lean answers in `tests/fixtures/lean_answers/overflow
      `.jsonl` carry no full library kernel listing, so the 64-bit sibling filter does not apply to
      `.jsonl` inputs.)
 
-`tests/kernels/overflow_cases.metal` and `tests/symb/test_overflow.py` pin the behaviour: flagged
-32-bit products, unflagged 64-bit and bounded products, accumulators, the negative-constant
-mask, the per-kernel work budget, and independence from earlier kernels.
+`tests/kernels/overflow_cases.metal` and `lean/CmdTest/NativeSuite*.lean` (`lake exe airlean-test
+native-suite`) pin the behaviour: flagged 32-bit products, unflagged 64-bit and bounded products,
+accumulators, the negative-constant mask, the per-kernel work budget, and independence from earlier
+kernels.
 
 ### Confirming reports on the GPU: the large-stride family
 
-`airlean/fuzz/large_stride.py` (`airlean dev fuzz --lib mlx --oracle large-stride`, see
-[developer.md](developer.md#large-stride-oracle-32-bit-index-overflow)) turns reports of this kind into
-CONFIRMED findings by running them on the GPU. Per op:
+To turn SUSPECT 32-bit overflow leads into CONFIRMED findings via Lean's `verdictcheck` `observed`
+(`large-stride` / `ggml` rules in `lean/AIRLean/Verdict/Observed.lean`), confirmation pairs a
+trigger stride with an in-bounds control on the real GPU:
 
 1. **Stride from the tile shape.** The wrapping term is `mult * L` for a row, sequence, head or
    batch stride L, where `mult` is the largest in-tile or per-step multiplier of the kernel (for
    example 31 for the last row of a 32-row tile). The trigger L is the smallest multiple of the
    alignment with `mult * L > INT32_MAX` (or `UINT32_MAX`); the control L is the largest with
-   `mult * L + width - 1 <= limit` (`stride_pair`).
-2. **View, not copy.** A view (`mx.as_strided`) of a zero buffer of about 1.5–4.4 GiB, filled by lazy
-   slice updates so the peak is one buffer. Only the rows the view touches hold data.
+   `mult * L + width - 1 <= limit`.
+2. **View, not copy.** A strided view (e.g. `mx.as_strided`) of a zero buffer of about 1.5–4.4 GiB,
+   filled by lazy slice updates so the peak is one buffer. Only the rows the view touches hold data.
 3. **Exact reference.** Small integers or 0/1 data and analytic results, so the check is exact.
 4. **Tiering.** CONFIRMED needs a wrong trigger, an exact control, an exact CPU stream or small
    contiguous copy, the same wrong positions in a second fresh process and, when the wrapped
    address lands inside the buffer (in front of the view), an exact run with the right values
    written there (landing proof). Anything else is SUSPECT.
 
-For llama.cpp, `python -m airlean.targets.ggml audit --src LLAMA_CPP --families large-offset`
-runs ggml ops on
-the Metal backend against the CPU backend with operands whose byte offsets cross 2^31 and 2^32
-(strided views and offset views into a sparse base buffer, and dense tensors past 4 GiB). Each
-trigger has a control, the same case below 2^31 (`cases.control_of`); a wrong trigger is
-CONFIRMED only when its control is exact (`runner.audit`).
+Similarly, for large-offset ggml Metal ops whose byte offsets cross 2^31 and 2^32 (strided views
+and offset views into a sparse base buffer, or dense tensors past 4 GiB), each trigger is paired
+with a control below 2^31 and confirmed only when the control matches the CPU reference.
 
 ### Limitations
 
@@ -834,7 +809,7 @@ CONFIRMED only when its control is exact (`runner.audit`).
 
 All Wave 1–9 static checkers, relational verifiers, and hardware litmus gates execute inside the
 compiled persistent Lean 4 JSON-RPC server `airlean-bin wavecheck` (57 ops at ~0.1 ms warm latency,
-zero `lake env lean --stdin` in production; `airlean/lean/wavecheck.py`):
+zero `lake env lean --stdin` in production; `lean/Cmd/WaveCheck.lean`):
 
 - **Whole-archive `.metallib` audit (`airlean metallib-audit`):** parses binary `MTLB` containers
   in pure Lean (`IR/Metallib.lean`), verifies per-function `HASH` integrity across all 9 shader
@@ -857,10 +832,10 @@ zero `lake env lean --stdin` in production; `airlean/lean/wavecheck.py`):
 - **AIR minimization (`airlean air-reduce`):** `IR/Reduce.lean` applies backward slicing around a
   target instruction line, branch simplification, and dead-code elimination while preserving CFG
   well-formedness (`reduceStep_preserves_wfCFG`, `backwardSlice_preserves_target`).
-- **Batch-size invariance (`airlean check-batch-invariant`):** `Prove/BatchInv.lean` and
-  `airlean/gpu/batch_invariant.py` check whether `B=1` vs `B=K` recordings switch PSOs, change
-  threadgroup sizes, or scale grids non-linearly, and verify bit-exact ordered reduction tree
-  congruence.
+- **Batch-size invariance (`airlean check-batch-invariant`):** `Prove/BatchInv.lean`
+  (`wavecheck batch_inv`, orchestrated by `lean/Cmd/NativeChecks.lean`) checks whether `B=1` vs
+  `B=K` recordings switch PSOs, change threadgroup sizes, or scale grids non-linearly, and
+  verifies bit-exact ordered reduction tree congruence.
 - **Cross-chip portability & host ABI checks:** `--target-profile SLUG|all` on `airlean check` /
   `analyze` runs `Verdict/PortabilityCheck.lean` against `HwProfiles` (M1/M2 48 KiB TG cliff,
   M5/M6 >64 KiB, M1–M5 vs M6 FTZ, `ls_tg`, NAX); `airlean kernel --abi-schema FILE` checks C/C++ or

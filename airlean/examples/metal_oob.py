@@ -1,6 +1,7 @@
 """A standalone Metal compute kernel via PyObjC with an out-of-bounds read: the last thread
-reads one element past the end of `inp`. Needs no MLX or PyTorch; `metal_oob_fixed.py` is the
-fixed twin."""
+reads one element past the end of `inp`. Needs no MLX or PyTorch (install `pyobjc-framework-Metal`
+and `numpy` separately, since `airlean` ships with zero PyObjC/numpy dependencies);
+`metal_oob_fixed.py` is the fixed twin."""
 import Metal
 import numpy as np
 

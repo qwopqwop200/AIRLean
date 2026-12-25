@@ -12,8 +12,7 @@ conditions and rematerialisation take a fuel or depth argument; loops are bounde
 the constructs can be proved: `Overflow/LowerProof.lean` (integer binary instructions) and
 `Overflow/LowerSpec.lean` (operands, casts, conditions, `select`, `min`/`max`, `getelementptr`,
 phi moves). Their composition into the whole kernel is tested directly in
-`tests/lean/test_lean_overflow.py`. It follows the former Python overflow analysis's
-reading of the IR:
+`CmdTest.NativeSuite` and `tests/test_contracts.py`. It lowers the AIR AST as follows:
 
 * integer SSA values are registers; an integer vector is one register per lane;
 * a pointer is its root (the kernel buffer argument it was derived from, if any) and a
@@ -108,7 +107,7 @@ structure Env where
   /-- Block dominator bitmasks (`doms[b]` has bit `d` set iff block `d` dominates `b`). -/
   doms : Array Nat := #[]
 
-/-! ### Layout (`Sem.Layout`, as `tests/sem_ref/layout.py`) -/
+/-! ### Layout (`AIRLean.Sem.Layout`) -/
 
 def layoutErr {α : Type} : AIRLean.Sem.R α → Except String α
   | .ok a => .ok a
