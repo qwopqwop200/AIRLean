@@ -11,7 +11,7 @@
 #     session builds them (tests/conftest.py). pytest reports the 25 slowest tests
 #     (--durations=25); one over 30 s is listed as a warning: mark it `slow`;
 #   - the recorder built with ASan and UBSan, with TSan (scripts/tsan_stress.m), and the clang
-#     static analyzer (scripts/sanitize_recorder.sh).
+#     static analyzer (`scripts/preflight.sh --only recorder`).
 # Prints one line per check and exits non-zero if any check failed. Needs uv.
 # Optional flags (used by CI to run sections in parallel; defaults run everything):
 #   --only LIST   comma-separated subset of checks,tests,recorder (default: checks,tests,recorder)
@@ -169,8 +169,55 @@ print(f"skips ok for {sys.argv[1]}: 0 skipped")
   done
 fi
 
+run_recorder_sanitizers() {
+  local src="$ROOT/airlean/interpose.m"
+  local tmp
+  tmp="$(mktemp -d)"
+  local out="$tmp/libmtlrec-asan.dylib"
+  local tsan_dylib="$tmp/libmtlrec-tsan.dylib"
+
+  clang -dynamiclib -fobjc-arc -O1 -g -Wall -Wno-unused-variable -fsanitize=address,undefined \
+    -framework Metal -framework Foundation -lz -lcompression -o "$out" "$src" &
+  local pid_asan=$!
+
+  clang --analyze -fobjc-arc -o /dev/null "$src" 2>"$tmp/analyze.txt" &
+  local pid_analyze=$!
+
+  clang -dynamiclib -fobjc-arc -O1 -g -Wall -Wno-unused-variable -fsanitize=thread \
+    -framework Metal -framework Foundation -lz -lcompression -o "$tsan_dylib" "$src" &
+  local pid_tsan_lib=$!
+
+  clang -fobjc-arc -O1 -g -fsanitize=thread -framework Metal -framework Foundation \
+    "$ROOT/scripts/tsan_stress.m" -o "$tmp/tsan_stress" &
+  local pid_tsan_bin=$!
+
+  local rc=0
+  wait "$pid_asan" || rc=1
+  if ! wait "$pid_analyze"; then
+    cat "$tmp/analyze.txt" >&2
+    echo "clang --analyze failed on interpose.m" >&2
+    rc=1
+  elif grep -q "warning:" "$tmp/analyze.txt"; then
+    cat "$tmp/analyze.txt" >&2
+    echo "clang --analyze: $(grep -c "warning:" "$tmp/analyze.txt") warning(s) in interpose.m" >&2
+    rc=1
+  fi
+  wait "$pid_tsan_lib" || rc=1
+  wait "$pid_tsan_bin" || rc=1
+  if [ "$rc" -ne 0 ]; then
+    rm -rf "$tmp"
+    return "$rc"
+  fi
+
+  MTLREC_OUT="$tmp/tsan.jsonl" MTLREC_EVENTS=1 MTLREC_GPU_SNAPSHOT=1 MTLREC_AFTER=1 \
+    TSAN_OPTIONS="halt_on_error=1:exitcode=66" \
+    DYLD_INSERT_LIBRARIES="$tsan_dylib" "$tmp/tsan_stress" || rc=$?
+  rm -rf "$tmp"
+  return "$rc"
+}
+
 if want recorder; then
-  if run sanitize scripts/sanitize_recorder.sh; then
+  if run sanitize run_recorder_sanitizers; then
     pass "recorder: ASan/UBSan/TSan builds and clang --analyze"
   else
     fail "recorder: ASan/UBSan/TSan builds and clang --analyze"

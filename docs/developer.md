@@ -52,18 +52,16 @@ host bridge (`lean/ffi/metal_host.m`) lives strictly outside Lean's TCB and is c
 
 ## Scripts
 
-The `9` scripts under `scripts/` (plus `scripts/tsan_stress.m`):
+The `7` scripts under `scripts/` (plus `scripts/tsan_stress.m`):
 
 | Script | Purpose |
 |---|---|
-| `scripts/preflight.sh` | Local and CI pre-merge gate (`--only checks,tests,recorder`, `--py`, `--paths`) |
+| `scripts/preflight.sh` | Local and CI pre-merge gate (`--only checks,tests,recorder`, `--py`, `--paths`; `recorder` runs ASan/UBSan, TSan via `scripts/tsan_stress.m`, and `clang --analyze` on `airlean/interpose.m`) |
 | `scripts/audit.py` | Repository prepublish audit (tracked trees, archives/`.gz`, `--git-ref`, `--fail-on-leads`) + Lean architecture lint (`MAX_PARTIAL_DEFS = 0`, closed inductive classifiers, fail-closed `Verdict/Seal.lean`; `--arch-only` / `--no-wildcard`) |
-| `scripts/build_wheel.py` | Builds the reproducible `macosx_15_0_arm64` wheel bundling stripped `airlean-bin` (`-Wl,-dead_strip -Wl,-x` + `strip -x`), `libleanshared.dylib`, Lean sources, and `cadical` |
-| `scripts/generate_sbom.py` | Generates deterministic CycloneDX 1.5 SBOM and `SHA256SUMS.txt` |
+| `scripts/release.py` | Release helper: `wheel` builds the reproducible `macosx_15_0_arm64` wheel bundling stripped `airlean-bin` (`-Wl,-dead_strip -Wl,-x` + `strip -x`), `libleanshared.dylib`, Lean sources, and `cadical`; `sbom` generates deterministic CycloneDX 1.5 SBOM and `SHA256SUMS.txt` |
 | `scripts/lean_forbidden.py` | Scans all `483` `.lean` files and `lean/lakefile.toml` for forbidden constructs |
 | `scripts/lean_interp_crosscheck.py` | Cross-checks 10 compiled `airlean-bin` deciders against `lake env lean --run` |
 | `scripts/lean_mutants.py` | Mutant testing harness across Lean deciders/checkers (`--proof-only` subset in CI, full campaign weekly) |
-| `scripts/sanitize_recorder.sh` | Builds `airlean/interpose.m` with ASan/UBSan, TSan (`scripts/tsan_stress.m`), and `clang --analyze` |
 | `scripts/sync_hw_profiles.py` | Syncs or `--check`s `lean/AIRLean/Verdict/HwProfiles.lean` and `docs/compat.md` from `airlean/profiles/*.json` |
 
 ## Pre-flight and CI
@@ -76,31 +74,30 @@ The `9` scripts under `scripts/` (plus `scripts/tsan_stress.m`):
 - `tests`: runs the fast pytest suite (`-m "not gpu and not corpus and not slow"`) in per-version
   venvs under `out/preflight/` (default Python 3.11 and 3.13) with `AIRLEAN_REQUIRE_TOOLCHAIN=1`,
   `--durations=25` (warning on tests over 30 s), and zero-skip enforcement.
-- `recorder`: runs `scripts/sanitize_recorder.sh`.
+- `recorder`: builds `airlean/interpose.m` with ASan/UBSan, runs TSan (`scripts/tsan_stress.m`),
+  and runs `clang --analyze`.
 
 Repository CI workflows under `.github/workflows/`:
 
 - **`.github/workflows/ci.yml`**:
   - `Route CI runner` (`route`) on `ubuntu-latest` inspects changed files: non-Metal PRs
-    (docs/SBOM/hygiene) route straight to `ubuntu-latest`; all code, Lean, recorder, schema, or CI
-    changes route `Checks, recorder & fuzzer (no GPU)` to a single `macos-26` VM (running preflight
-    checks with `AIRLEAN_SKIP_AXIOM_AUDIT=1`, the Python 3.13 fast test suite, fuzzer FP guards
-    when relevant, and conditional `Recorder sanitizers` when `recorder_changed == 'true'`).
-  - `Tests (py3.13)` is a lightweight `ubuntu-latest` status gate (`needs: checks`) preserving the
-    required branch-protection check name without consuming a second macOS VM.
-- **`.github/workflows/lean.yml`** (`Lean proofs` on `ubuntu-latest`, triggered when `lean/**`,
-  `airlean/lean.py`, `scripts/lean_*.py`, or `lean.yml` change): runs `lean_forbidden.py`,
-  `lake build --quiet AIRLean airlean-bin airlean-test`, and an in-runner parallel stage running
-  `AxiomAudit.lean`, `StatementsAudit.lean`, `leanchecker AIRLean`, `leanchecker Cmd`,
-  `airlean-test native-suite`, and `scripts/lean_interp_crosscheck.py` (with `::group::` log
-  sections and a `$GITHUB_STEP_SUMMARY` timing table), followed by the 8-mutant `--proof-only`
-  subset of `scripts/lean_mutants.py`. On `main` pushes it also runs `warm-macos-lean-cache` to
-  warm the `macos-26` Lean binary cache; on schedule (`cron: "0 4 * * 0"`) or `workflow_dispatch`
-  it runs `mutants-weekly`.
+    (docs/release/hygiene) route `Checks, recorder & fuzzer (no GPU)` straight to `ubuntu-latest`;
+    all code, Lean, recorder, schema, or CI changes route it to a single `macos-26` VM (running
+    preflight checks with `AIRLEAN_SKIP_AXIOM_AUDIT=1`, `airlean-test native-suite`,
+    `metal_host.m`, conditional `Recorder sanitizers`, and the Python 3.13 fast test suite).
+  - `Lean proofs` (`ubuntu-latest`) runs in parallel inside the same `CI` workflow whenever
+    `lean/**`, `airlean/lean.py`, `scripts/lean_*.py`, or `ci.yml` change: runs
+    `lean_forbidden.py`, `lake build --quiet AIRLean airlean-bin airlean-test`, and an in-runner
+    parallel stage (`AxiomAudit.lean`, `StatementsAudit.lean`, `leanchecker AIRLean`,
+    `leanchecker Cmd`, `airlean-test native-suite`, `scripts/lean_interp_crosscheck.py`), followed
+    by the 8-mutant `--proof-only` subset of `scripts/lean_mutants.py`. On `main` Lean pushes it
+    also runs `warm-macos-lean-cache`; on schedule (`cron: "0 4 * * 0"`) or `workflow_dispatch` it
+    runs `mutants-weekly`.
 - **`.github/workflows/retry-macos-queue.yml`**: retries `macos-26` runs cancelled by 0-step
   queue-acquisition timeouts (up to 3 retries).
-- **`.github/workflows/release.yml`**: builds, verifies, attests, and publishes release wheels and
-  SBOMs.
+- **`.github/workflows/release.yml`**: verifies and builds the reproducible wheel on a single clean
+  `macos-26` VM (`scripts/release.py wheel` + `sbom`), then publishes to PyPI and GitHub Releases
+  with build provenance and CycloneDX SBOM attestations.
 
 ## Tests
 
@@ -151,8 +148,8 @@ Checklist before pushing a `vX.Y.Z` tag:
    Confirm zero failures and zero unexpected verdict moves (`scripts/preflight.sh` already runs
    `ruff`, `lean_forbidden.py`, `AxiomAudit.lean`, `StatementsAudit.lean`,
    `scripts/audit.py`, `scripts/sync_hw_profiles.py --check`, the Python 3.11 & 3.13 fast suites,
-   and `sanitize_recorder.sh`; the standalone `audit.py --fail-on-leads` run adds `--fail-on-leads`).
-3. **Wheel build & TestPyPI dry run:** `scripts/build_wheel.py` links `airlean-bin` against
+   and recorder sanitizers; the standalone `audit.py --fail-on-leads` run adds `--fail-on-leads`).
+3. **Wheel build & TestPyPI dry run:** `scripts/release.py wheel` links `airlean-bin` against
    `libleanshared.dylib` with `-Wl,-dead_strip -Wl,-x` and runs `strip -x`, bundles Lean sources
    and `cadical`, and stamps `.airlean` SHA-256 digests (`--verify-reproducible` checks
    determinism). Configure PyPI and TestPyPI Trusted Publishing (OIDC) for
@@ -169,7 +166,7 @@ Checklist before pushing a `vX.Y.Z` tag:
    `release.yml` builds and verifies the reproducible `py3-none-macosx_15_0_arm64` wheel, checks it
    with `twine check --strict` and `audit.py dist`, runs preflight + `leanchecker` +
    `lean_interp_crosscheck.py`, generates a CycloneDX 1.5 SBOM + `SHA256SUMS.txt`
-   (`scripts/generate_sbom.py`), and publishes to PyPI and GitHub Releases with build provenance
+   (`scripts/release.py sbom`), and publishes to PyPI and GitHub Releases with build provenance
    and SBOM attestation (`shasum -a 256 -c SHA256SUMS.txt` and
    `gh attestation verify airlean-*.whl --repo qwopqwop200/AIRLean`).
 

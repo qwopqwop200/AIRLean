@@ -5,7 +5,6 @@
 <p align="center">
   <a href="https://pypi.org/project/airlean/"><img alt="PyPI" src="https://img.shields.io/pypi/v/airlean.svg"></a>
   <a href="https://github.com/qwopqwop200/AIRLean/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/qwopqwop200/AIRLean/actions/workflows/ci.yml/badge.svg"></a>
-  <a href="https://github.com/qwopqwop200/AIRLean/actions/workflows/lean.yml"><img alt="Lean" src="https://github.com/qwopqwop200/AIRLean/actions/workflows/lean.yml/badge.svg"></a>
   <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue.svg"></a>
   <img alt="Platform: macOS Apple Silicon" src="https://img.shields.io/badge/platform-macOS%20%C2%B7%20Apple%20Silicon-black.svg">
   <img alt="Python 3.11+" src="https://img.shields.io/badge/python-3.11%2B-blue.svg">
@@ -134,8 +133,8 @@ Only a Lean 4 decider can promote a finding to `CONFIRMED` or `DEFINITE` ([docs/
 
 ## Bugs found
 
-- **49 public bugs** across 6 libraries in [BUGS.md](BUGS.md) — **8** unreported or still open upstream when found ([Section A](BUGS.md#a-found-by-airlean-unreported-or-still-open-upstream-when-found)) and **41** already-reported bugs re-found without bug-specific rules for validation ([Section B](BUGS.md#b-known-upstream-bugs-re-found-without-bug-specific-rules-tool-validation)); **35** are fixed upstream (counting `B-torch200736`, where `expm1` remains xfailed in `#200952`), and **14** are open, closed unmerged, closed stale, or xfail markers — plus a merged `IQ2_K` threadgroup memory allocation fix in [ik_llama.cpp#3265](https://github.com/ikawrakow/ik_llama.cpp/pull/3265) outside `BUGS.md`.
-- **0 `CONFIRMED`/`DEFINITE` false positives** on the benchmark's **30 control cases** (fixed twins of detected bugs; 28 judged `clean`, 2 `not-analysed`; rule-of-three 95% upper bound `3/28 = 10.7%`; 42 of 49 rows have benchmark cases, measuring regression re-detection rather than blind recall; [docs/apple-gpu.md](docs/apple-gpu.md#summary)). [Section C](BUGS.md#c-false-positives-and-soundness-fixes-kept-as-regressions) tracks **61** regression rules (removed false positives plus 5 soundness fixes).
+- **49 public bugs** across 6 libraries in [docs/bugs.md](docs/bugs.md) — **8** unreported or still open upstream when found ([Section A](docs/bugs.md#a-found-by-airlean-unreported-or-still-open-upstream-when-found)) and **41** already-reported bugs re-found without bug-specific rules for validation ([Section B](docs/bugs.md#b-known-upstream-bugs-re-found-without-bug-specific-rules-tool-validation)); **35** are fixed upstream (counting `B-torch200736`, where `expm1` remains xfailed in `#200952`), and **14** are open, closed unmerged, closed stale, or xfail markers — plus a merged `IQ2_K` threadgroup memory allocation fix in [ik_llama.cpp#3265](https://github.com/ikawrakow/ik_llama.cpp/pull/3265) outside `docs/bugs.md`.
+- **0 `CONFIRMED`/`DEFINITE` false positives** on the benchmark's **30 control cases** (fixed twins of detected bugs; 28 judged `clean`, 2 `not-analysed`; rule-of-three 95% upper bound `3/28 = 10.7%`; 42 of 49 rows have benchmark cases, measuring regression re-detection rather than blind recall; [docs/apple-gpu.md](docs/apple-gpu.md#summary)). [Section C](docs/bugs.md#c-false-positives-and-soundness-fixes-kept-as-regressions) tracks **61** regression rules (removed false positives plus 5 soundness fixes).
 
 | Library | Representative bug | Found by (tier) | Upstream |
 |---|---|---|---|
@@ -262,7 +261,7 @@ Representative local `airlean check --keep` timings (median of 3 warm-cache runs
 | [docs/apple-gpu.md](docs/apple-gpu.md) | Benchmarks, validation, reproduction levels, and library kernel coverage |
 | [docs/compat.md](docs/compat.md) | Tested hardware/OS/library matrix, community profile/NAX contributions, and stability rules |
 | [docs/usage.md](docs/usage.md) & [action.yml](action.yml) | GitHub Action (`action.yml`) and Xcode Issue Navigator integration |
-| [BUGS.md](BUGS.md) & [GitHub Releases](https://github.com/qwopqwop200/AIRLean/releases) | 49-bug ledger and release/changelog history |
+| [docs/bugs.md](docs/bugs.md) & [GitHub Releases](https://github.com/qwopqwop200/AIRLean/releases) | 49-bug ledger and release/changelog history |
 
 ## Related work
 

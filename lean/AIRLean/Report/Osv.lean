@@ -25,7 +25,7 @@ open Lean
 /-! ## Constants & Ecosystem mapping -/
 
 def osvSchemaVersion : String := "1.6.0"
-def bugsMdUrl : String := "https://github.com/qwopqwop200/AIRLean/blob/main/BUGS.md"
+def bugsMdUrl : String := "https://github.com/qwopqwop200/AIRLean/blob/main/docs/bugs.md"
 
 structure EcosystemInfo where
   ecosystem : String

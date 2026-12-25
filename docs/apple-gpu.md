@@ -1379,9 +1379,9 @@ list (Mesa `docs/drivers/kosmickrisp/workarounds.rst`), ported as probes in
 
 Three historical measurements recorded prior to the Lean-native migration:
 
-- **Re-detection** (historically `python -m airlean.dev.bench`): how many bugs of [BUGS.md](../BUGS.md) the tool
+- **Re-detection** (historically `python -m airlean.dev.bench`): how many bugs of [bugs.md](bugs.md) the tool
   detects on its own, by which stage and at which tier, and how many CONFIRMED/DEFINITE findings
-  it reports on clean twins (the controls). Every BUGS.md entry was found by AIRLean itself, so
+  it reports on clean twins (the controls). Every docs/bugs.md entry was found by AIRLean itself, so
   this is a regression pass rate, not recall on bugs the tool has not seen.
 - **Planted defects** (historically `scripts/airsmith_run.py planted`): defects inserted into random kernels.
 - **Held-out historical bugs** (historically `python -m airlean.dev.bench_hist`): bugs fixed upstream that
@@ -1481,8 +1481,8 @@ committed snapshots.
 
 #### Cases
 
-Every row of BUGS.md section A has at least one case (8 of 8), and 34 of the 41 rows in section B
-have cases (42 of 49 BUGS.md rows total; the remaining 7 without cases are `B-mlx5060`,
+Every row of docs/bugs.md section A has at least one case (8 of 8), and 34 of the 41 rows in section B
+have cases (42 of 49 docs/bugs.md rows total; the remaining 7 without cases are `B-mlx5060`,
 `B-mlxlm2010`, `B-mlxlm2172`, `B-torch200736`, `B-torch200789`, `B-ggml32621`, and
 `B-tinygrad-assign`). A case names one detection path of the tool:
 
@@ -1623,7 +1623,7 @@ A bug with several cases counts once, with its best status.
 #### Summary
 
 **Re-detection, not recall.** All 42 bugs of this run were found by AIRLean itself: 8 in
-BUGS.md section A (unreported or still open upstream when AIRLean found them) and 34 in section B
+docs/bugs.md section A (unreported or still open upstream when AIRLean found them) and 34 in section B
 (already reported upstream before AIRLean found them unaided). 30 of 42 are re-detected (0.71,
 Wilson 95% interval 0.56-0.83); section A 7 of 8 (0.88, 0.53-0.98), section B 23 of 34 (0.68,
 0.51-0.81). 20 of the 30 come from input the tool generated itself; for 10 only a short program
@@ -1672,7 +1672,7 @@ Of the 12 bugs not re-detected in the 2026-12-16 snapshot:
   `B-torch175190`, `B-torch201745`, `B-tinygrad18701`, and the three candle bugs); since then
   `B-torch201745` gained `sentinel_variant`, and `B-tinygrad18701` plus the three candle bugs
   gained `target`, leaving **3** registered as `path: none` in `airlean/dev/bench.py` (`N80`,
-  `B-torch187089`, `B-torch175190`; `N80` is detected via `fuzz (CONFIRMED)` per `BUGS.md`, but
+  `B-torch187089`, `B-torch175190`; `N80` is detected via `fuzz (CONFIRMED)` per `docs/bugs.md`, but
   remains `path: none` in `bench.py` because no fixed fuzz seeds are recorded yet).
 - 2 were untiered functional candidates in that snapshot (`B-inductor-argtie`, `B-inductor-misc`);
   since then `airlean/targets/triage.py` routes them through `verdictcheck` (`observed` `harness`
@@ -1765,7 +1765,7 @@ python -m airlean.dev.bench_hist --clean                        # delete the bui
   and MLX row of the sample, and 27 PyTorch rows). Each row names the commit or wheel with the
   bug (`parent`), the one with the fix (`fix`), a bug class, a CWE, the trigger and the kernels
   the fix touches. Rows are not edited after their first AIRLean run.
-- **Exclusions**, decided from the PR text alone: bugs in BUGS.md (found by AIRLean, so not
+- **Exclusions**, decided from the PR text alone: bugs in docs/bugs.md (found by AIRLean, so not
   held out), host C++ thread or lifetime bugs, bugs on other GPU families (M5 NAX, the Metal
   tensor path, M1/M2 limits), and changes that are not wrong GPU results or accesses.
   **not-run**: no trigger small enough, no wheel on one side, or more memory than the run allows.
@@ -1876,7 +1876,7 @@ From the re-detection run above:
   B-inductor-argtie (exact index mismatch) and B-inductor-misc (deterministic Metal compile
   error with CPU passing) both reach `CONFIRMED` in the GPU gate.
 - **No benchmark detection path (3 bugs in `airlean/dev/bench.py` on `main`; 8 in the 2026-12-16
-  snapshot):** `N80` (detected via `fuzz (CONFIRMED)` per `BUGS.md`, but still `path: none` in
+  snapshot):** `N80` (detected via `fuzz (CONFIRMED)` per `docs/bugs.md`, but still `path: none` in
   `bench.py` without recorded fixed seeds), `B-torch187089`, and `B-torch175190` (`B-torch201745`
   uses `sentinel_variant`; `B-tinygrad18701` and the three candle bugs use `target`). They were
   found by hand-written sweeps, unseeded fuzz runs, or unsupported rejection paths.
@@ -1926,7 +1926,7 @@ stay clean.
 
 False-positive policy: any reported CONFIRMED/DEFINITE FP takes priority, is demoted to SUSPECT
 within the release, fixed in the Lean evaluator/rules (never by filtering kernel names), and locked
-in [BUGS.md](../BUGS.md) section C and the native Lean / regression suites
+in [bugs.md](bugs.md) section C and the native Lean / regression suites
 (`lean/CmdTest/NativeSuite*.lean`, `tests/test_lean.py`).
 
 ### Reproducing the results

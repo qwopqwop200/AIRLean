@@ -1,12 +1,10 @@
 name: Release
 
-# A v* tag builds the macOS arm64 wheel that carries the Lean executables
-# (scripts/build_wheel.py), checks that the installed wheel runs them without lake, and publishes
-# the wheel to PyPI through trusted publishing (OIDC, no token), with attestations. No sdist is
-# published to PyPI because non-wheel installs lack the prebuilt Lean deciders; source installs
-# use a git checkout (`airlean setup --lean`) or the GitHub Release source archive. Running the
-# workflow by hand (workflow_dispatch) publishes the same wheel to TestPyPI as a release dry run.
-# Every action is pinned by commit SHA.
+# A v* tag verifies and builds the reproducible macOS arm64 wheel on a single clean macos-26 VM
+# (scripts/release.py wheel + sbom), checks that the installed wheel runs its bundled Lean
+# executables without lake, and publishes to PyPI through trusted publishing (OIDC) + GitHub
+# Releases with provenance and CycloneDX SBOM attestations. Running via workflow_dispatch publishes
+# the same wheel to TestPyPI as a release dry run. Every action is pinned by commit SHA.
 on:
   push:
     tags: ["v*"]
@@ -20,10 +18,10 @@ concurrency:                    # one release run per ref at a time; never cance
   cancel-in-progress: false
 
 jobs:
-  preflight:
-    name: Pre-flight (no GPU, no local corpus)
-    runs-on: macos-26
-    timeout-minutes: 120
+  build:
+    name: Verify & build macOS arm64 wheel
+    runs-on: macos-26           # single clean macOS arm64 VM (Xcode 26 / Metal 4 SDK; targets macosx_15_0_arm64)
+    timeout-minutes: 180
     env:
       AIRLEAN_NO_GPU: "1"
       LEAN_NUM_THREADS: "2"
@@ -33,17 +31,17 @@ jobs:
           persist-credentials: false
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
-          enable-cache: false     # preserve the 10 GB free repo cache budget for lean/.lake
+          enable-cache: false     # no cache that another workflow could have written
       - name: Metal toolchain
         run: |
           xcrun -sdk macosx metal --version || xcodebuild -downloadComponent MetalToolchain
           {
-            echo "### Release pre-flight environment"
+            echo "### Release environment"
             echo "- macOS: $(sw_vers -productVersion) ($(sw_vers -buildVersion))"
             echo "- Xcode: $(xcodebuild -version | tr '\n' ' ')"
             echo "- Metal: $(xcrun -sdk macosx metal --version 2>&1 | head -n 1)"
           } | tee -a "$GITHUB_STEP_SUMMARY"
-      - name: AIRLean proofs and airlean-bin
+      - name: AIRLean proofs and airlean-bin (clean build, no cache)
         uses: leanprover/lean-action@ba3fdfe5c4476c925da13bf11a005ddb47e47aee  # v1.7.1
         with:
           lake-package-directory: lean
@@ -81,36 +79,10 @@ jobs:
           exit "$rc"
       - name: Pre-flight
         run: scripts/preflight.sh
-
-  build:
-    name: Build macOS arm64 wheel
-    needs: [preflight]
-    runs-on: macos-26           # free hosted arm64 runner (Xcode 26 / Metal 4 SDK; wheel targets macosx_15_0_arm64)
-    timeout-minutes: 180        # the Lean build from scratch
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
-        with:
-          enable-cache: false     # no cache that another workflow could have written
-      - name: AIRLean proofs and airlean-bin
-        # elan with lean/lean-toolchain, then `lake build` from scratch (no cache, as above)
-        uses: leanprover/lean-action@ba3fdfe5c4476c925da13bf11a005ddb47e47aee  # v1.7.1
-        env:
-          LEAN_NUM_THREADS: "2"
-        with:
-          lake-package-directory: lean
-          auto-config: false
-          build: true
-          test: false
-          lint: false
-          use-mathlib-cache: false
-          use-github-cache: false
       - name: Set reproducible SOURCE_DATE_EPOCH
         run: echo "SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)" >> "$GITHUB_ENV"
       - name: macOS arm64 wheel with the Lean executables
-        run: uv run --no-project --python 3.12 python scripts/build_wheel.py --verify-reproducible dist
+        run: uv run --no-project --python 3.12 python scripts/release.py wheel --verify-reproducible dist
       - name: Validate wheel metadata (twine check)
         run: uvx "twine==6.1.0" check --strict dist/*.whl
       - name: Audit wheel contents (scripts/audit.py)
@@ -134,7 +106,6 @@ jobs:
             echo "| \`$(basename "$f")\` | $mb | \`$sha\` |" >> "$GITHUB_STEP_SUMMARY"
           done
       - name: The installed wheel runs its Lean executables and bundled CaDiCaL
-        # outside the checkout, so that the installed package is imported; no lake or elan is asked
         working-directory: ${{ runner.temp }}
         run: |
           uv venv -q --python 3.12 wheel-venv
@@ -157,7 +128,7 @@ jobs:
         run: |
           ver=$(uv run --no-project --python 3.12 python -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
           mkdir -p release-meta
-          uv run --no-project --python 3.12 python scripts/generate_sbom.py \
+          uv run --no-project --python 3.12 python scripts/release.py sbom \
             --artifacts-dir dist \
             --artifacts-dir release-meta \
             --output "release-meta/airlean-${ver}.cdx.json" \
@@ -187,7 +158,7 @@ jobs:
   pypi:
     name: Publish to PyPI
     if: github.event_name == 'push'
-    needs: [build, preflight]
+    needs: [build]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment:
@@ -207,7 +178,7 @@ jobs:
   github-release:
     name: Create GitHub Release
     if: github.event_name == 'push'
-    needs: [build, preflight, pypi]
+    needs: [build, pypi]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -264,7 +235,7 @@ jobs:
   testpypi:
     name: Publish to TestPyPI
     if: github.event_name == 'workflow_dispatch'
-    needs: [build, preflight]
+    needs: [build]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment:

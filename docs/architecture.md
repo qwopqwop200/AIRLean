@@ -25,7 +25,7 @@ decisions, the trust base and the known risks.
 Goals:
 1. Catch real defects across Apple Metal compute kernels, graphics/mesh render pipelines,
    ray-tracing dispatches, Metal 4 / bindless workflows, and translated WebGPU/Vulkan AIR
-   ([BUGS.md](../BUGS.md) is the yardstick).
+   ([bugs.md](bugs.md) is the yardstick).
 2. Analyse kernels as shipped, without changing their sources or the program that launches
    them.
 3. No false positives at strong tiers: a CONFIRMED or DEFINITE finding is intended to be a real bug (subject to the trust base and hardware profiles)
@@ -200,7 +200,7 @@ Tests and verification scripts (`tests/`, `scripts/`):
 | Path | Role |
 |---|---|
 | `tests/` | 3 root pytest modules (`test_lean.py`, `test_cli_and_host.py`, `test_sdk.py`; 31 fast tests, 0 skipped), `conftest.py`, `api-v1.json`, and `fixtures/regress/`. |
-| `scripts/` | 9 CI/release/verification scripts (`preflight.sh`, `audit.py`, `build_wheel.py`, `generate_sbom.py`, `lean_forbidden.py`, `lean_mutants.py`, `lean_interp_crosscheck.py`, `sync_hw_profiles.py`, `sanitize_recorder.sh` + `tsan_stress.m`). |
+| `scripts/` | 7 CI/release/verification scripts (`preflight.sh`, `audit.py`, `release.py`, `lean_forbidden.py`, `lean_mutants.py`, `lean_interp_crosscheck.py`, `sync_hw_profiles.py` + `tsan_stress.m`). |
 
 ## Stage B semantics in brief
 
@@ -293,7 +293,7 @@ does not model. The fuzzer still covers these paths at the API level.
 
 | Decision | Why |
 |---|---|
-| **Record real launches instead of specifying kernels.** Only recorded launches are analysed | Many bugs live in the host's choice of launch, and the recorded launch is exactly the precondition a specification would have to assume. Running kernels with made-up launch sizes produced many false races ([BUGS.md](../BUGS.md) section C). Per-kernel specifications would be needed for tens of thousands of kernels before the first finding |
+| **Record real launches instead of specifying kernels.** Only recorded launches are analysed | Many bugs live in the host's choice of launch, and the recorded launch is exactly the precondition a specification would have to assume. Running kernels with made-up launch sizes produced many false races ([bugs.md](bugs.md) section C). Per-kernel specifications would be needed for tens of thousands of kernels before the first finding |
 | **Analyse the AIR that shipped.** It is extracted from the shipped metallib; runtime-compiled kernels are compiled from the captured source with the captured options | Recompiling a library's sources does not guarantee the shipped bitcode |
 | **GPU replay is a detection stage** (stage A), not only a validation aid | The validation layer reports out-of-bounds accesses observed on the GPU, and the chained replay recovers inputs that snapshots miss, which stage B then uses |
 | **Poison and undef are reported where they are observed**, with taint for generated data and tiers | A strict semantics (an `nsw` violation or an `undef` use as an immediate error) rejects correct kernels: LLVM legally hoists `nsw` arithmetic and leaves `undef` in vector lanes |
@@ -356,7 +356,7 @@ model; numerical and algorithmic bugs need a reference, which the fuzzer provide
   forbidden primitives and zero `partial def`s under `lean/AIRLean/`, and validates proof
   resilience under mutation.
 - **Benchmark** ([apple-gpu.md](apple-gpu.md)): historical re-detection, held-out, and
-  planted-defect measurements of how many bugs of `BUGS.md` the tool detects and how many
+  planted-defect measurements of how many bugs of `docs/bugs.md` the tool detects and how many
   CONFIRMED/DEFINITE findings appear on clean controls (`0`).
 
 ## Risks and open problems

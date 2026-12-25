@@ -169,7 +169,6 @@ def test_markdown_relative_links_resolve() -> None:
     md_files = [
         ROOT / "README.md",
         ROOT / "AGENTS.md",
-        ROOT / "BUGS.md",
         *(ROOT / "docs").rglob("*.md"),
         *(ROOT / ".github").rglob("*.md"),
     ]

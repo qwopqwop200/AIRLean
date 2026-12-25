@@ -21,7 +21,7 @@ the names alone. It fails (exit 1) on:
 and reports, without failing unless --fail-on-leads is given (every unreported
 bug and untriaged lead requires manual review):
 
-  lead        a row of BUGS.md section A whose "Status upstream" names no filed report
+  lead        a row of docs/bugs.md section A whose "Status upstream" names no filed report
               ("reported #N", "fixed on main", "fixed in vX", an advisory id GHSA-..., a Feedback
               id FB...); a row of a table under a heading that says "untriaged", in any Markdown file
 
@@ -304,7 +304,7 @@ REPORTED = re.compile(r"\breported\b[^|]*?(?:#\d+|https?://)|\bfixed (?:on main|
 
 
 def unreported_bugs(text: str) -> list:
-    """Ids of BUGS.md section A rows whose "Status upstream" cell names no filed report."""
+    """Ids of docs/bugs.md section A rows whose "Status upstream" cell names no filed report."""
     section = text.split("\n## A.", 1)[-1].split("\n## B.", 1)[0] if "\n## A." in text else ""
     out, col = [], None
     for line in section.splitlines():
@@ -334,10 +334,10 @@ def untriaged_leads(text: str) -> list:
 def leads(files: list) -> list:
     out = []
     for rel, p in files:
-        if rel == "BUGS.md" and (t := read_text(p)):
+        if rel == "docs/bugs.md" and (t := read_text(p)):
             ids = unreported_bugs(t)
             if ids:
-                out.append(f"BUGS.md section A: {len(ids)} rows with no filed report: {', '.join(ids)}")
+                out.append(f"docs/bugs.md section A: {len(ids)} rows with no filed report: {', '.join(ids)}")
         elif rel.endswith(".md") and (t := read_text(p)):
             out += [f"{rel}: untriaged lead: {x[:100]}" for x in untriaged_leads(t)]
     return out
@@ -577,10 +577,10 @@ def audit_git_ref(ref: str) -> tuple[int, list, list]:
         fails += _scan_payload(rel, blob)
         if b"\0" not in blob[:8192]:
             text = blob.decode("utf-8", errors="replace")
-            if rel == "BUGS.md":
+            if rel == "docs/bugs.md":
                 ids = unreported_bugs(text)
                 if ids:
-                    lead_out.append(f"BUGS.md section A: {len(ids)} rows with no filed report: {', '.join(ids)}")
+                    lead_out.append(f"docs/bugs.md section A: {len(ids)} rows with no filed report: {', '.join(ids)}")
             elif rel.endswith(".md"):
                 lead_out += [f"{rel}: untriaged lead: {x[:100]}" for x in untriaged_leads(text)]
     return len(rels), fails, lead_out

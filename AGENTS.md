@@ -55,24 +55,23 @@ replay, the Metal host, or verdicts.
 | `airlean/` (flat Python boundary, ~3.1k lines, 12 `.py` files) | Frozen public entrypoints (`__init__.py`, `__main__.py`, `api.py`, `client.py`, `errors.py`, `analyze.py`, `pytest_plugin.py`, `lean.py`, `recorder.py`, `py.typed`), the recorder (`interpose.m`, `pyhook/` for PyTorch MPS / MLX tensor extents), and declarative Apple Silicon hardware profiles (`airlean/profiles/*.json`, 8 profiles, synced into `Verdict/HwProfiles.lean` and `docs/compat.md` by `scripts/sync_hw_profiles.py`); zero PyObjC/numpy runtime deps |
 | `action.yml` | composite GitHub Action (`docs/usage.md`; excluded from Python wheels) |
 | `tests/` | Focused E2E & contract pytest suite (`conftest.py`, `test_lean.py`, `test_cli_and_host.py`, `test_sdk.py`; 31 fast tests, 0 skipped) plus `api-v1.json` and `fixtures/regress/` |
-| `scripts/` | 8 CI/release/verification scripts (`preflight.sh`, `audit.py`, `build_wheel.py`, `generate_sbom.py`, `lean_forbidden.py`, `lean_mutants.py`, `lean_interp_crosscheck.py`, `sync_hw_profiles.py`, `sanitize_recorder.sh` + `tsan_stress.m`) |
-| `docs/` | 7 consolidated user/architecture/proof guides (`usage.md`, `architecture.md`, `analyses.md`, `lean.md`, `apple-gpu.md`, `compat.md`, `developer.md`), `examples/` (`demo.py`, `add.metal`, `add.spec`), `schema/`, `assets/`, `audit/` |
-| `BUGS.md` | public upstream bug list (standalone repros live in `qwopqwop200/AIRLean-bugs`) |
+| `scripts/` | 7 CI/release/verification scripts (`preflight.sh`, `audit.py`, `release.py`, `lean_forbidden.py`, `lean_mutants.py`, `lean_interp_crosscheck.py`, `sync_hw_profiles.py` + `tsan_stress.m`) |
+| `docs/` | 8 consolidated guides (`usage.md`, `architecture.md`, `analyses.md`, `lean.md`, `apple-gpu.md`, `compat.md`, `developer.md`, `bugs.md` — public upstream bug list; standalone repros live in `qwopqwop200/AIRLean-bugs`), `examples/` (`demo.py`, `add.metal`, `add.spec`), `schema/`, `assets/`, `audit/` |
 
 ## Rules
 
 **Git workflow**
 - Never commit or push directly to `main`. Always work on a dedicated branch and open a pull
   request.
-- Every pull request must pass all required CI checks (`Checks, recorder & fuzzer (no GPU)` and
-  the `Tests (py3.13)` `ubuntu-latest` status gate) and be up to date with `main` before merging.
+- Every pull request must pass the required CI check (`Checks, recorder & fuzzer (no GPU)`)
+  and be up to date with `main` before merging.
   In `.github/workflows/ci.yml`, `Route CI runner` (`route`) routes non-Metal PRs to
-  `ubuntu-latest` (skipping macOS, fuzzer, and recorder steps); all other PRs run on a single
-  `macos-26` VM with `AIRLEAN_SKIP_AXIOM_AUDIT=1` (fast suite, fuzzer FP guards when relevant, and
+  `ubuntu-latest` (skipping macOS and recorder steps); all other PRs run on a single
+  `macos-26` VM with `AIRLEAN_SKIP_AXIOM_AUDIT=1` (fast suite, native-suite, `metal_host`, and
   conditional `Recorder sanitizers` when `recorder_changed == 'true'`). PRs touching Lean files
-  (`lean/**`, `airlean/lean.py`, `scripts/lean_forbidden.py`, `scripts/lean_interp_crosscheck.py`, `scripts/lean_mutants.py`, `.github/workflows/lean.yml`) also run
-  `Lean proofs` in `.github/workflows/lean.yml` (which also schedules weekly `mutants-weekly`
-  and warms the `main` macOS Lean binary cache via `warm-macos-lean-cache`);
+  (`lean/**`, `airlean/lean.py`, `scripts/lean_forbidden.py`, `scripts/lean_interp_crosscheck.py`, `scripts/lean_mutants.py`, `.github/workflows/ci.yml`) also run
+  `Lean proofs` in parallel inside `.github/workflows/ci.yml` (which also schedules weekly `mutants-weekly`
+  and warms the `main` macOS Lean binary cache via `warm-macos-lean-cache` on `main` Lean pushes);
   `.github/workflows/retry-macos-queue.yml` (`Retry macOS Queue Timeout`) retries 0-step macOS
   queue-acquisition timeouts up to 3 times. `main` is protected by a repository ruleset with no
   bypass.
@@ -87,7 +86,7 @@ replay, the Metal host, or verdicts.
   `lean/CmdTest/NativeSuite*.lean`).
 - A change that moves a verdict or frozen contract fails `tests/test_lean.py`,
   `tests/test_lean.py`, or `tests/test_lean.py`. Refresh a fixture/golden expectation
-  only when the move is intended and note the change in the PR / release notes (and a `BUGS.md`
+  only when the move is intended and note the change in the PR / release notes (and a `docs/bugs.md`
   section C row if it removes a false positive).
 
 **Lean**
@@ -112,7 +111,7 @@ replay, the Metal host, or verdicts.
   commit message, test, issue or pull request. Its material belongs in the private bug root
   (`AIRLEAN_PRIVATE_BUGS`), never in `bugdb/` (when present) or `AIRLean-bugs`; see
   [.github/CONTRIBUTING.md](.github/CONTRIBUTING.md#publishing-a-bug).
-- A bug enters `BUGS.md` only after the checks in [docs/analyses.md](docs/analyses.md)
+- A bug enters `docs/bugs.md` only after the checks in [docs/analyses.md](docs/analyses.md)
   ("Confirming a new finding").
 
 **Repository hygiene**
@@ -120,4 +119,4 @@ replay, the Metal host, or verdicts.
   machine-local paths; `scripts/audit.py` fails on them.
 - Committed text is in English.
 - Python 3.11+ standard library only in the core package (zero PyObjC/numpy runtime deps); ruff line length 120.
-- Changes to `airlean/interpose.m` must pass `scripts/sanitize_recorder.sh`.
+- Changes to `airlean/interpose.m` must pass `scripts/preflight.sh --only recorder`.

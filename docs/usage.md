@@ -64,7 +64,7 @@ in `lean/CmdTest/NativeSuite.lean` and `lean/CmdTest/NativeSuiteWaves.lean`, bui
 `CmdTest` library with `-O0`); the tests that need one build `airlean-test`
 (`cd lean && lake build airlean-test` builds it by hand).
 
-**Wheels.** The macOS arm64 wheel (`scripts/build_wheel.py`, built by
+**Wheels.** The macOS arm64 wheel (`scripts/release.py wheel`, built by
 `.github/workflows/release.yml` on `v*` tags) carries the stripped `airlean-bin` (~31.3 MB, with
 its shims) prebuilt, with the Lean sources it was built from; it needs no elan and runs the
 bundled `airlean-bin` only when the executable, `libleanshared.dylib`, and bundled Lean sources
@@ -2075,8 +2075,8 @@ file `test_layer_norm` fails under the plugin: its 64-float rows hit a real MLX 
 
 This page covers AIRLean's reusable composite GitHub Action for downstream repositories. For
 AIRLean's own repository CI workflows (`.github/workflows/ci.yml` routing non-Metal PRs to
-`ubuntu-latest` and code PRs to a single `macos-26` VM with a lightweight `Tests (py3.13)` status
-gate, plus `.github/workflows/lean.yml` running `Lean proofs` on `ubuntu-latest` with
+`ubuntu-latest` and code PRs to a single `macos-26` VM (`Checks, recorder & fuzzer (no GPU)`),
+alongside parallel `Lean proofs` on `ubuntu-latest` with
 `lake build --quiet`, `::group::`, `$GITHUB_STEP_SUMMARY`, and in-runner parallelism), see
 [developer.md](developer.md#pre-flight-and-ci).
 

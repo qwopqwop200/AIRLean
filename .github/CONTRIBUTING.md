@@ -51,25 +51,23 @@ and the fast suite on Python 3.11 and 3.13 (venvs under
 `test_statements_audit_passes_and_matches_toml` since `AxiomAudit.lean` and `StatementsAudit.lean`
 are checked directly), fails if the Metal toolchain is missing or any unexpected
 test is skipped, and checks the recorder with ASan, UBSan,
-TSan (`scripts/tsan_stress.m`), and `clang --analyze` (`scripts/sanitize_recorder.sh`). In GitHub
+TSan (`scripts/tsan_stress.m`), and `clang --analyze` (`scripts/preflight.sh --only recorder`). In GitHub
 Actions, `.github/workflows/ci.yml` starts with a `route` job that routes non-Metal PRs to
 `ubuntu-latest` and Metal-touching PRs to a `macos-26` VM (with `.github/workflows/retry-macos-queue.yml`
 retrying stalled macOS runner queues). The main job (`Checks, recorder & fuzzer (no GPU)`) builds
-`airlean-bin` and `airlean-test`, runs three separate `scripts/preflight.sh --only` steps
-(`checks`, conditional `recorder` when `recorder_changed` is set, and `tests --py "3.13"`) with
-`AIRLEAN_SKIP_AXIOM_AUDIT=1` (delegating `AxiomAudit.lean` to `.github/workflows/lean.yml` on
-`ubuntu-latest`), and executes the fuzzer FP-guard test; `Tests (py3.13)` is a lightweight
-`ubuntu-latest` status gate depending on that job (`workflow_dispatch` defaults `python` to
-`"3.13"` and accepts `"3.11,3.13"`, while `.github/workflows/release.yml` runs the full Python
-3.11 + 3.13 matrix).
+`airlean-bin` and `airlean-test`, runs `scripts/preflight.sh --only checks`, conditional `recorder`,
+and `tests --py "3.13"` with `AIRLEAN_SKIP_AXIOM_AUDIT=1` (delegating `AxiomAudit.lean` and
+`leanchecker` to the parallel `Lean proofs` job on `ubuntu-latest` inside `.github/workflows/ci.yml`;
+`workflow_dispatch` defaults `python` to `"3.13"` and accepts `"3.11,3.13"`, while
+`.github/workflows/release.yml` runs the full Python 3.11 + 3.13 matrix).
 
 ## Pull requests
 
 Do not commit or push directly to `main`; always work on a dedicated branch and keep it up to date
-with `main`. Required PR CI checks are `Checks, recorder & fuzzer (no GPU)` and `Tests (py3.13)`
-(plus `Lean proofs` from `.github/workflows/lean.yml` when `lean/**`, `airlean/lean.py`,
+with `main`. The required PR CI check is `Checks, recorder & fuzzer (no GPU)` (alongside parallel
+`Lean proofs` inside `.github/workflows/ci.yml` when `lean/**`, `airlean/lean.py`,
 `scripts/lean_forbidden.py`, `scripts/lean_interp_crosscheck.py`, `scripts/lean_mutants.py`, or
-`.github/workflows/lean.yml` change).
+`.github/workflows/ci.yml` change).
 
 Before opening a pull request, verify:
 
@@ -80,12 +78,12 @@ Before opening a pull request, verify:
 - [ ] For any change under `lean/`, `cd lean && lake build && lake env lean AxiomAudit.lean && lake env lean StatementsAudit.lean`,
   `cd lean && lake build airlean-test && lake exe airlean-test native-suite`,
   `python3 scripts/lean_forbidden.py lean`, and `python3 scripts/audit.py` all pass
-- [ ] For any change to `airlean/interpose.m`, `scripts/sanitize_recorder.sh` passes
+- [ ] For any change to `airlean/interpose.m`, `scripts/preflight.sh --only recorder` passes
 - [ ] For any change to hardware profiles (`airlean/profiles/`), `scripts/sync_hw_profiles.py --check`
   and `.venv/bin/python -m pytest tests/test_lean.py` pass
 - [ ] Any intentional golden/contract/regression expectation move is updated and noted in the PR description (maintainers
   copy it into "Changes to findings" in [GitHub Releases](https://github.com/qwopqwop200/AIRLean/releases) once releases are published)
-- [ ] No unreleased upstream library bug is named or described in commits, tests, or `BUGS.md`
+- [ ] No unreleased upstream library bug is named or described in commits, tests, or `docs/bugs.md`
 
 ## Changing the analyser
 
@@ -96,9 +94,9 @@ Before opening a pull request, verify:
 - **A new false-positive pattern** must be fixed in the evaluator or the Lean verdict rules
   (`lean/AIRLean/Verdict/`, the witness replay in `lean/AIRLean/Check/`), never
   by filtering one kernel name. Add a regression test in `lean/CmdTest/NativeSuite*.lean` and/or
-  `tests/test_lean.py`, a row to `BUGS.md` section C, and a row to
+  `tests/test_lean.py`, a row to `docs/bugs.md` section C, and a row to
   [docs/analyses.md](../docs/analyses.md#rules-that-prevent-false-positives).
-- **A newly found library bug** goes to `BUGS.md` only after the checks in
+- **A newly found library bug** goes to `docs/bugs.md` only after the checks in
   `docs/analyses.md` ("Confirming a new finding"): user-visible repro in a fresh process,
   latest release, fixed-kernel comparison, upstream search, root cause. If the sanitizer stages
   find it, add a fixture to `tests/test_lean.py` (keep fixtures small and add license
@@ -122,7 +120,7 @@ Before opening a pull request, verify:
   fails unless every theorem `AxiomAudit.lean` lists (`2,082` theorems, `105,405` constants) exists,
   every safe library constant uses no axiom beyond `propext`, `Classical.choice` and `Quot.sound`,
   and `StatementsAudit.lean` (`77` headline theorems, `57` `Trust.citedTheorems`, `43,371` core
-  theorems, `1,786` `Cmd` constants) passes. CI (`.github/workflows/lean.yml`) runs both along with
+  theorems, `1,786` `Cmd` constants) passes. CI (`.github/workflows/ci.yml`, `Lean proofs`) runs both along with
   `lake env leanchecker AIRLean`, `lake env leanchecker Cmd`,
   `scripts/lean_interp_crosscheck.py`, and `scripts/lean_mutants.py --proof-only` (8-mutant subset on
   PRs; a scheduled/manual `mutants-weekly` job runs the full 60-mutant campaign); the fast suite
@@ -134,10 +132,10 @@ Before opening a pull request, verify:
 
 A library bug that AIRLean finds may be a security issue for that project (for example an
 out-of-bounds write). Until it is reported, do not mention it in a public commit, issue, pull
-request, test or `BUGS.md` row. First write a facts sheet (environment, library versions,
+request, test or `docs/bugs.md` row. First write a facts sheet (environment, library versions,
 the repro, observed and expected values), then report it through the project's channel listed
 in [SECURITY.md](SECURITY.md#bugs-that-airlean-finds-in-other-projects), privately where the
-project asks for that. Only then add it to `BUGS.md` and the tests. Follow the project's rules
+project asks for that. Only then add it to `docs/bugs.md` and the tests. Follow the project's rules
 for AI-assisted reports: the report text is your own.
 
 ## Issues and labels
@@ -188,7 +186,7 @@ Once an upstream issue, pull request or fixing commit describes the bug:
 1. Move `<private root>/<ID>/` to `bugdb/<ID>/` (creating `bugdb/` if absent); no registry needs an edit.
 2. Move its triage folder (`NOTES.md`, the repro) into the companion
    [AIRLean-bugs](https://github.com/qwopqwop200/AIRLean-bugs) repository.
-3. Add its row to `BUGS.md` section A with the upstream status and link, and update the
+3. Add its row to `docs/bugs.md` section A with the upstream status and link, and update the
    summary table.
 4. Run the fast suite with `AIRLEAN_PRIVATE_BUGS=` (empty), so only the public tree is loaded,
    and check that the bug's tests and snapshot cases pass there. If a public snapshot moves (a
