@@ -565,7 +565,7 @@ Three levels from the repository root (reference machine: Apple M4 Pro 48 GB, ma
 
 ### Interpreters
 
-Pinned requirements for `airlean.dev.bench.VENVS` live in [scripts/venvs/](../scripts/venvs/):
+Pinned requirements for historical `airlean.dev.bench.VENVS` (prior to the Lean-native migration):
 
 | bench key | path | libraries | requirements |
 |---|---|---|---|

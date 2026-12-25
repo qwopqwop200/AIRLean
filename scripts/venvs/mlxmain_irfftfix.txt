@@ -1,7 +1,0 @@
-# mlx itself is built from source (docs/benchmark.md, Reproducing the results); these are the other packages.
-iniconfig==2.3.1
-numpy==2.2.6
-packaging==26.4
-pluggy==1.7.0
-pygments==2.21.0
-pytest==9.2.0
