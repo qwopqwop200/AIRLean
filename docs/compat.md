@@ -13,7 +13,7 @@ Only `main` and the latest `1.x` release are supported (see [Support windows](#s
 
 | Tier | Builds | Notes |
 |---|---|---|
-| tested | Builds with a committed profile under `airlean/profiles/*.json` (table below) | Single source of truth: synced into `lean/AIRLean/Verdict/HwProfiles.lean` and this table via `scripts/sync_hw_profiles.py` (checked by `airlean doctor`, `verdictcheck`, and `scripts/preflight.sh`) |
+| tested | Builds with a committed profile under `lean/profiles/*.json` (table below) | Single source of truth: synced into `lean/AIRLean/Verdict/HwProfiles.lean` and this table via `scripts/sync_hw_profiles.py` (checked by `airlean doctor`, `verdictcheck`, and `scripts/preflight.sh`) |
 | expected | other Apple-silicon GPU families (M3, unprofiled M1/M2/M4/M5/M6 variants) and other macOS versions or builds | undefined behaviour (out-of-bounds values, races, uninitialised memory) may look different there ([apple-gpu.md](apple-gpu.md) "Open questions"), and the evaluator's bit-exact agreement with the GPU was checked on the tested builds only. Findings resting on unverified MEASURED hardware rules (`verdictcheck` `hwGate`) are capped at SUSPECT; specification-only rules stay DEFINITE/CONFIRMED |
 | unsupported | Intel Macs and other non-Apple GPUs, Linux, hosted macOS CI runners (paravirtual Metal device; unsupported for GPU replay — use `--no-gpu`) | `airlean doctor` fails the GPU check when there is no Metal device or it is not an Apple GPU family |
 
@@ -22,14 +22,14 @@ Only `main` and the latest `1.x` release are supported (see [Support windows](#s
 <!-- hw-profiles:start -->
 | Chip | GPU family | macOS (build) | Metal toolchain | Coverage | Profile |
 |---|---|---|---|---|---|
-| Apple M5 Pro | Apple10 GPU family | macOS 27.3 (26C62) | 32023.928 | full (9/9 rules) + math tables | `airlean/profiles/apple-m5-pro-macos-27.3-26c62.json` |
-| Apple M5 Pro | Apple10 GPU family | macOS 27.3 (26C91) | 32023.928 | full (9/9 rules) + math tables | `airlean/profiles/apple-m5-pro-macos-27.3-26c91.json` |
-| Apple M6 | Apple11 GPU family | macOS 27.2 (26B123) | unknown | full (9/9 rules) + math tables | `airlean/profiles/apple-m6-macos-27.2-26b123.json` |
-| Apple M1 | Apple7 GPU family | macOS 26.7 (25G342) | unknown | partial (7/9 rules) + math tables | `airlean/profiles/apple-m1-macos-26.7-25g342.json` |
-| Apple M1 | Apple7 GPU family | macOS 27.2 (26B131) | unknown | partial (7/9 rules) + math tables | `airlean/profiles/apple-m1-macos-27.2-26b131.json` |
-| Apple M2 | Apple8 GPU family | macOS 26.7 (25G342) | unknown | partial (7/9 rules) + math tables | `airlean/profiles/apple-m2-macos-26.7-25g342.json` |
-| Apple M2 | Apple8 GPU family | macOS 27.2 (26B131) | unknown | partial (7/9 rules) + math tables | `airlean/profiles/apple-m2-macos-27.2-26b131.json` |
-| Apple M4 Pro | Apple9 GPU family | macOS 27.2 (26B123) | 32023.922 | full (9/9 rules) + math tables | `airlean/profiles/apple-m4-pro-macos-27.2-26b123.json` |
+| Apple M5 Pro | Apple10 GPU family | macOS 27.3 (26C62) | 32023.928 | full (9/9 rules) + math tables | `lean/profiles/apple-m5-pro-macos-27.3-26c62.json` |
+| Apple M5 Pro | Apple10 GPU family | macOS 27.3 (26C91) | 32023.928 | full (9/9 rules) + math tables | `lean/profiles/apple-m5-pro-macos-27.3-26c91.json` |
+| Apple M6 | Apple11 GPU family | macOS 27.2 (26B123) | unknown | full (9/9 rules) + math tables | `lean/profiles/apple-m6-macos-27.2-26b123.json` |
+| Apple M1 | Apple7 GPU family | macOS 26.7 (25G342) | unknown | partial (7/9 rules) + math tables | `lean/profiles/apple-m1-macos-26.7-25g342.json` |
+| Apple M1 | Apple7 GPU family | macOS 27.2 (26B131) | unknown | partial (7/9 rules) + math tables | `lean/profiles/apple-m1-macos-27.2-26b131.json` |
+| Apple M2 | Apple8 GPU family | macOS 26.7 (25G342) | unknown | partial (7/9 rules) + math tables | `lean/profiles/apple-m2-macos-26.7-25g342.json` |
+| Apple M2 | Apple8 GPU family | macOS 27.2 (26B131) | unknown | partial (7/9 rules) + math tables | `lean/profiles/apple-m2-macos-27.2-26b131.json` |
+| Apple M4 Pro | Apple9 GPU family | macOS 27.2 (26B123) | 32023.922 | full (9/9 rules) + math tables | `lean/profiles/apple-m4-pro-macos-27.2-26b123.json` |
 <!-- hw-profiles:end -->
 
 ### Adding a new Apple Silicon chip or macOS build
@@ -42,7 +42,7 @@ newer/older macOS build) can add a profile in one PR:
 airlean doctor --probes
 airlean selftest --share
 
-# 2. Add airlean/profiles/<slug>.json matching docs/schema/hw-profile-v1.json
+# 2. Add lean/profiles/<slug>.json matching docs/schema/hw-profile-v1.json
 #    (keep any unverified rule omitted so Lean's hwGate caps it at SUSPECT),
 #    then sync into Lean and docs/compat.md:
 .venv/bin/python scripts/sync_hw_profiles.py
@@ -54,7 +54,7 @@ cd lean && lake build && lake env lean AxiomAudit.lean && lake env lean Statemen
 ```
 
 `scripts/sync_hw_profiles.py` regenerates `lean/AIRLean/Verdict/HwProfiles.lean` and the table
-above directly from `airlean/profiles/*.json`. Partial profiles (for example on chips without
+above directly from `lean/profiles/*.json`. Partial profiles (for example on chips without
 Metal 4.1) are supported: `hwGate` unlocks only the rules verified on that build and keeps the
 rest fail-closed at `SUSPECT`.
 
@@ -73,14 +73,14 @@ keeping unverified rules fail-closed at `SUSPECT`:
      airlean doctor --probes
      airlean selftest --share
      ```
-     Attach the output to a GitHub Issue, or submit a draft `airlean/profiles/<slug>.json`
+     Attach the output to a GitHub Issue, or submit a draft `lean/profiles/<slug>.json`
      (matching [schema/hw-profile-v1.json](schema/hw-profile-v1.json)) synced with
      `scripts/sync_hw_profiles.py` in a PR so maintainers can verify and promote the chip profile.
 2. **NAX 16×16 `cooperative_tensor` & `convolution2d` layouts (M5 / M6 Apple10+ NAX silicon):**
    - See [apple-gpu.md](apple-gpu.md#71-nax-apple10apple11-layout-probe-and-promotion-checklist) for
      the NAX layout probe schema and promotion checklist. Attach hardware measurements to a GitHub
      Issue or PR; maintainers verify the 16×16 cooperative tile mappings and promote them into
-     `airlean/profiles/` and `lean/AIRLean/Sem/Tensor.lean` (leaving
+     `lean/profiles/` and `lean/AIRLean/Sem/Tensor.lean` (leaving
      `nax_coop_tensor_layout_verified` and `nax_conv2d_layout_verified` at `false` until bit-exact
      agreement is confirmed).
 
@@ -174,7 +174,7 @@ not interpreted unless `--apple-air` is given; their findings are capped at SUSP
 | Dependency | Support window | Policy |
 |---|---|---|
 | Python | Active CPython minor versions `>=3.11` | Older minor versions are dropped no earlier than their upstream security end-of-life (with a release note). |
-| macOS | Wheel deployment target is macOS 15+ (`macosx_15_0_arm64`); best-effort on the current and previous major releases on Apple Silicon (`expected` tier above) | Only builds with committed profiles in `airlean/profiles/*.json` (synced into `lean/AIRLean/Verdict/HwProfiles.lean`; currently full profiles on Apple M4 Pro & M6 / macOS 27.2 (26B123) and Apple M5 Pro / macOS 27.3 (26C62 & 26C91), and partial 7/9 profiles on Apple M1 & M2 / macOS 26.7 (25G342) & 27.2 (26B131)) are tested and validated for their verified MEASURED rules; unverified rules and other builds cap MEASURED rules at `SUSPECT`. |
+| macOS | Wheel deployment target is macOS 15+ (`macosx_15_0_arm64`); best-effort on the current and previous major releases on Apple Silicon (`expected` tier above) | Only builds with committed profiles in `lean/profiles/*.json` (synced into `lean/AIRLean/Verdict/HwProfiles.lean`; currently full profiles on Apple M4 Pro & M6 / macOS 27.2 (26B123) and Apple M5 Pro / macOS 27.3 (26C62 & 26C91), and partial 7/9 profiles on Apple M1 & M2 / macOS 26.7 (25G342) & 27.2 (26B131)) are tested and validated for their verified MEASURED rules; unverified rules and other builds cap MEASURED rules at `SUSPECT`. |
 | Xcode / Metal toolchain | Current major Xcode release and the previous major release | Tested with Metal toolchains 32023.922 and 32023.928 (Metal 4.1). |
 | AIRLean releases | `main` and latest `1.x` release | Security fixes and false-positive demotions ship on `main` and the latest `1.x` release line. |
 
@@ -302,5 +302,5 @@ explicitly in preview: without `--preview`, their
 CONFIRMED and DEFINITE verdicts stay capped at SUSPECT — or at their earlier tier for checkers
 that only promote an already-confirmed/definite finding (`previewCap` in `lean/AIRLean/Verdict/Guards.lean`) —
 so they cannot affect default `CONFIRMED`/`DEFINITE` verdicts (gated per hardware build by the
-declarative profiles under `airlean/profiles/`, currently full on Apple M4 Pro & M6 / macOS 27.2
+declarative profiles under `lean/profiles/`, currently full on Apple M4 Pro & M6 / macOS 27.2
 (26B123) and Apple M5 Pro / macOS 27.3 (26C62 & 26C91), and partial 7/9 on Apple M1 & M2 / macOS 26.7 (25G342) & 27.2 (26B131); see [analyses.md](analyses.md)) until they are graduated in a `1.x` minor release.

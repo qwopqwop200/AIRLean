@@ -1003,7 +1003,7 @@ use, so apart from `--lean` in a checkout, `setup` is needed only for the extras
 **Math tables.** When the Metal toolchain and the GPU are present, `setup` also measures the
 GPU's math functions (about a second) into `out/cache/mathtab/`, one file of about 9 MB per GPU
 and macOS build (checklist line `math tables`). The tables are used only on a GPU with a matching
-verified profile in `airlean/profiles/*.json` (today Apple M1, Apple M2, Apple M4 Pro, Apple M5
+verified profile in `lean/profiles/*.json` (today Apple M1, Apple M2, Apple M4 Pro, Apple M5
 Pro, and Apple M6) and only
 when the measured tables have the hash recorded for it. They cover the half-precision
 transcendental functions (`exp`, `log`, `sin`, `tanh`, ... 21 in all) and fp32 `fast::rsqrt`,
@@ -1028,7 +1028,7 @@ for machine-readable output ([schema/doctor-v1.json](schema/doctor-v1.json); def
 |---|---|
 | Metal toolchain | `xcrun` cannot find `metal`, `metal-as`, `metal-opt` or `metallib`, or `metal --version` fails |
 | GPU | There is no Metal device, `airlean-metal-host` (`lean/ffi/metal_host.m`) cannot query Metal, or the GPU is not of an Apple family. Prints the GPU and its family (`Apple9` for M4) |
-| tested build | Warns when `(GPU family, macOS major.minor, OS build, chip)` is not in the committed profiles under `airlean/profiles/*.json` ([compat.md](compat.md)): the measured GPU behaviour its rules rely on ([apple-gpu.md](apple-gpu.md)) may differ. `airlean check` prints the same warning as one line on stderr |
+| tested build | Warns when `(GPU family, macOS major.minor, OS build, chip)` is not in the committed profiles under `lean/profiles/*.json` ([compat.md](compat.md)): the measured GPU behaviour its rules rely on ([apple-gpu.md](apple-gpu.md)) may differ. `airlean check` prints the same warning as one line on stderr |
 | recorder build | The recorder dylib cannot be built from `airlean/interpose.m` |
 | Lean deciders | Checks the 22 Lean runtime subcommands in `airlean.lean.EXES` / `PROD_SUBCMDS` (`airlean-bin`, including `cli`, `nativecli`, `wavecheck`, and the 6 Core Engine subcommands); fails if `airlean-bin` is not built or is stale. Fix: `airlean setup --lean`; in an installed package, reinstall the macOS arm64 wheel |
 | CaDiCaL (SAT solver) | Warns if no `cadical` binary is found (wheel bundle, `elan which cadical`, or `PATH`); needed for `prove`, `--symbolic`, and `overflow` |
