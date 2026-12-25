@@ -61,11 +61,8 @@ SITES = {
     "airlean/fuzz/triage.py:run": (2, LEAN),               # verdictcheck's fuzz gate + call-order observed gate
     "airlean/hazard/access.py:decide": (2, LEAN),
     "airlean/hazard/lean.py:None": (4, LEAN),
-    "airlean/report/html.py:_counts": (2, READ),
     "airlean/report/html.py:html_report": (2, READ),
     "airlean/report/html.py:markdown_report": (2, READ),
-    "airlean/report/lint_report.py:check_report": (6, READ),
-    "airlean/report/lint_report.py:extract_ground_truth": (6, READ),
     "airlean/checks/kernelid.py:findings": (1, LEAN),
     "airlean/lean/stageb.py:_finding": (1, GUARD),
     "airlean/lean/stageb.py:monitor_said": (1, READ),           # sets details only: the finder's monitor run
@@ -102,6 +99,8 @@ SITES = {
     "airlean/cli/__init__.py:cmd_kernel": (1, READ),
     "airlean/gpu/algo_oracle.py:None": (1, READ),
     "airlean/gpu/algo_oracle.py:_run_checked": (2, LEAN),
+    "airlean/report/html.py:_tier_counts_via_lean": (4, LEAN),
+    "airlean/report/html.py:render_timeline_svg": (4, READ),
 }
 
 

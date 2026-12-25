@@ -68,7 +68,7 @@ and `scripts/gpu_gate.sh` when a change touches recording, replay, the GPU runne
 | `airlean/air/`, `airlean/hazard/`, `airlean/symb/` | Metal/AIR compiler & linker wrapper, inter-dispatch hazards, stage C symbolic search |
 | `airlean/checks/`, `airlean/report/`, `airlean/cli/`, `airlean/tools/` | specialized analyses (`kernel`, `metallib_audit`, `abi`, `tg_sweep`, `opt`, `opt_trace`, `cpu_ref`, `dual_ad`, `verify_det`, `webgpu_gate`, `const_time`, `air_reduce`, `nan`, `overflow`, `prove`, ...), reporting/export/explain, CLI, shipped user tools (`clean`, `doctor`, `report_fp`, `selftest`, `setup`) |
 | `airlean/dev/`, `airlean/fuzz/`, `airlean/hunt/`, `airlean/targets/` | dev-only benchmarks, repros, fuzzing, hunting, and target drivers (**excluded from wheels** — shipped modules may not import these packages except inside functions in the `scripts/arch_lint.py` allowlist: `airlean/cli/dev.py`, `airlean/tools/selftest.py`) |
-| `lean/AIRLean/`, `lean/Cmd/`, `lean/ffi/` | Lean 4 IR (`Bitcode`, `BitcodeLift`, `Metallib`, `Reduce`, `WTO`), semantics (`Sem/`, including `Monitor*.lean`, `MeshState`, `QuadUniform`, `TexelRace`, `QuantFormat`), witness replay (`Check/`), verdict rules (`Verdict/`), access/API/bounds/coverage/fuzz/hazard/model/nan/overflow/prove/rec/symbolic/taint modules (`408` files under `lean/AIRLean/`, `441` total), runtime `*Defs`/`*Core`/`*Keys` build-speed split, multicall subcommands (`airlean-bin` incl. `WaveCheck` & `NativeCli`; `airlean-test` incl. `NativeSuite`), and standalone ObjC host `lean/ffi/metal_host.m` (strictly outside Lean's TCB) |
+| `lean/AIRLean/`, `lean/Cmd/`, `lean/ffi/` | Lean 4 IR (`Bitcode`, `BitcodeLift`, `Metallib`, `Reduce`, `WTO`), semantics (`Sem/`, including `Monitor*.lean`, `MeshState`, `QuadUniform`, `TexelRace`, `QuantFormat`), witness replay (`Check/`), verdict rules (`Verdict/`), access/API/bounds/coverage/fuzz/hazard/model/nan/overflow/prove/rec/symbolic/taint modules (`430` files under `lean/AIRLean/`, `469` total), runtime `*Defs`/`*Core`/`*Keys` build-speed split, multicall subcommands (`airlean-bin` incl. `WaveCheck` & `NativeCli`; `airlean-test` incl. `NativeSuite`), and standalone ObjC host `lean/ffi/metal_host.m` (strictly outside Lean's TCB) |
 | `action.yml` | composite GitHub Action (`docs/ci.md`; excluded from Python wheels) |
 | `tests/` | unit, golden and GPU tests across 9 domain subdirs (`cli`, `core`, `fuzz`, `hazard`, `lean`, `recorder`, `sem`, `symb`, `targets`), plus `contracts/`, `data/`, `fixtures/`, `golden/`, `kernels/`; `tests/*_ref*` and `tests/*_reference.py` are test references only |
 | `scripts/`, `eval/`, `examples/` | CI/release/verification scripts, historical benchmarks & GPU probes, and runnable examples |
@@ -114,7 +114,7 @@ and `scripts/gpu_gate.sh` when a change touches recording, replay, the GPU runne
   `partial def` declarations under `lean/AIRLean/` at zero (`MAX_PARTIAL_DEFS = 0` in
   `scripts/arch_lint.py`).
 - Theorems may use only `propext`, `Classical.choice` and `Quot.sound`. Add new headline
-  theorems to `lean/AxiomAudit.lean` (`1,890` listed theorems and `94,949` library constants
+  theorems to `lean/AxiomAudit.lean` (`2,038` listed theorems and `103,159` library constants
   audited) and document them in [docs/lean.md](docs/lean.md); run `lean/StatementsAudit.lean` to
   audit headline `Prop` contracts, `Trust.citedTheorems`, `TrustedClosure`, and the 6 Lean 4
   codegen-hook `PersistentEnvExtension`s. Keep heavy proof modules decoupled from `airlean-bin`

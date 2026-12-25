@@ -441,3 +441,27 @@ import AIRLean.Verdict.PortabilityCheck
 import AIRLean.Verdict.RepairHint
 import AIRLean.Verdict.SortCheck
 import AIRLean.Verdict.TileMaskLint
+
+-- Pure-Lean Core Engines (Report, Engine, Rec, Hazard, IR, Verdict)
+import AIRLean.Engine.CacheKey
+import AIRLean.Engine.CliFormat
+import AIRLean.Engine.ConfigParse
+import AIRLean.Engine.FindingsCore
+import AIRLean.Engine.InitGen
+import AIRLean.Engine.MutateCore
+import AIRLean.Engine.Sampling
+import AIRLean.Engine.ShardMerge
+import AIRLean.Hazard.TraceExtract
+import AIRLean.IR.CpuIrNorm
+import AIRLean.Rec.Info
+import AIRLean.Rec.Redact
+import AIRLean.Rec.Validate
+import AIRLean.Report.AssumptionsDiff
+import AIRLean.Report.Diagnostics
+import AIRLean.Report.ExplainCore
+import AIRLean.Report.Formats
+import AIRLean.Report.Osv
+import AIRLean.Report.PatchGen
+import AIRLean.Report.PerfDiff
+import AIRLean.Verdict.AutoHarness
+import AIRLean.Verdict.ClangAbiParse

@@ -705,6 +705,72 @@ MUTANTS: tuple[Mutant, ...] = (
         tests=("tests/lean/test_wavecheck_rpc.py", "tests/lean/test_wave9_hw_litmus.py"),
         why="confirms a single flaky litmus run instead of requiring >=2 reproducible runs",
     ),
+    # ---- lean/AIRLean/Report/Formats.lean (reportcmd) ----
+    Mutant(
+        name="reportcmd-sarif-definite-note",
+        group="deciders",
+        rel_path="lean/AIRLean/Report/Formats.lean",
+        target_exe="reportcmd",
+        old='  | "definite"  => "error"',
+        new='  | "definite"  => "note"',
+        tests=("tests/lean/test_leancore1_report.py",),
+        why="downgrades DEFINITE SARIF level from error to note",
+    ),
+    # ---- lean/AIRLean/Engine/ConfigParse.lean (enginecmd) ----
+    Mutant(
+        name="enginecmd-config-invert-precedence",
+        group="deciders",
+        rel_path="lean/AIRLean/Engine/ConfigParse.lean",
+        target_exe="enginecmd",
+        old="  overlayConfig cli (overlayConfig file defaults)",
+        new="  overlayConfig file (overlayConfig cli defaults)",
+        tests=("tests/lean/test_leancore2_engine.py",),
+        why="lets config file override CLI options",
+    ),
+    # ---- lean/AIRLean/Rec/Redact.lean (reccmd) ----
+    Mutant(
+        name="reccmd-redact-ignore-sensitive-env",
+        group="deciders",
+        rel_path="lean/AIRLean/Rec/Redact.lean",
+        target_exe="reccmd",
+        old="  sensitiveEnvPatterns.any (fun pat => containsSubstr ku pat)",
+        new="  false",
+        tests=("tests/lean/test_leancore3_rec.py",),
+        why="leaks API_KEY/TOKEN/SECRET env vars unredacted",
+    ),
+    # ---- lean/AIRLean/Verdict/ClangAbiParse.lean (hazardextcmd) ----
+    Mutant(
+        name="hazardextcmd-float3-align12",
+        group="deciders",
+        rel_path="lean/AIRLean/Verdict/ClangAbiParse.lean",
+        target_exe="hazardextcmd",
+        old='  | "int3" | "uint3" | "float3" => some (16, 16)',
+        new='  | "int3" | "uint3" | "float3" => some (12, 4)',
+        tests=("tests/lean/test_leancore4_hazard_abi.py",),
+        why="treats MSL float3 as 12-byte packed instead of 16-byte aligned",
+    ),
+    # ---- lean/AIRLean/Report/PerfDiff.lean (explainperfcmd) ----
+    Mutant(
+        name="explainperfcmd-perf-invert-regression",
+        group="deciders",
+        rel_path="lean/AIRLean/Report/PerfDiff.lean",
+        target_exe="explainperfcmd",
+        old="  if newNs > oldNs then .regression",
+        new="  if newNs > oldNs then .speedup",
+        tests=("tests/lean/test_leancore5_explain_perf.py",),
+        why="classifies slower kernel timing as a speedup instead of regression",
+    ),
+    # ---- lean/AIRLean/Engine/MutateCore.lean (utilcmd) ----
+    Mutant(
+        name="utilcmd-mutate-builderr-as-killed",
+        group="deciders",
+        rel_path="lean/AIRLean/Engine/MutateCore.lean",
+        target_exe="utilcmd",
+        old='  if inp.hasBuildError || inp.hasSyntaxError ||\n     decide (inp.status = .buildError) || decide (inp.status = .syntaxError) || decide (inp.status = .parseError) then\n    .invalid_mutant',
+        new='  if inp.hasBuildError || inp.hasSyntaxError ||\n     decide (inp.status = .buildError) || decide (inp.status = .syntaxError) || decide (inp.status = .parseError) then\n    .killed_proof',
+        tests=("tests/lean/test_leancore6_util.py",),
+        why="counts build/syntax errors as proof kills",
+    ),
 )
 
 

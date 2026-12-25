@@ -34,7 +34,7 @@ Start with the [README's quick start](../README.md#quick-start), then [usage.md]
 ## Architecture & formal verification
 
 - [architecture.md](architecture.md): design, pipeline stages, compiled `airlean-bin` (`wavecheck` / `nativecli`) & `metal_host.m` boundary, module map, and trust base
-- [lean.md](lean.md): what the Lean 4 proofs establish (~292k lines across 441 `.lean` files — 408 under `lean/AIRLean/`, `1,890` listed theorems and `94,949` library constants audited by `AxiomAudit.lean` with standard 3 axioms only, `StatementsAudit.lean`, `0` `partial def` declarations under `lean/AIRLean/`, `*Defs` build-speed separation), theorem tables, trust base, and axioms
+- [lean.md](lean.md): what the Lean 4 proofs establish (~311k lines across 441 `.lean` files — 408 under `lean/AIRLean/`, `2,038` listed theorems and `103,159` library constants audited by `AxiomAudit.lean` with standard 3 axioms only, `StatementsAudit.lean`, `0` `partial def` declarations under `lean/AIRLean/`, `*Defs` build-speed separation), theorem tables, trust base, and axioms
 - [analyses.md](analyses.md): symbolic all-threads stage (`--symbolic`), specification proving (`airlean prove`), 32-bit address-overflow audit, and Wave 1–9 formal/static analyses (`metallib-audit`, `hw-litmus`, `verify-det`, `webgpu-gate`, `const-time`, `air-reduce`, `check-batch-invariant`)
 - [apple-gpu.md](apple-gpu.md): measured Apple GPU behaviour that the finding rules rely on
 

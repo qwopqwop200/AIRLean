@@ -71,6 +71,12 @@ EXES = {
                 "nan-origin --instr and --precision searches",
     "proveCheck": "airlean prove",
     "wavecheck": "Wave 1-9 compiled Lean decision, audit, reduction, and litmus RPCs",
+    "reportcmd": "SARIF/JUnit/GitHub/Markdown/Xcode/HTML/TOML report formatters, OSV, diff, diagnostics",
+    "enginecmd": "shard merge, TOML config parse/validate, sampling, findings grouping/fingerprinting",
+    "reccmd": "recording-v2 validation, info/kernels/stream planning, deterministic redaction",
+    "hazardextcmd": "trace extraction, Clang ABI parsing, standalone kernel auto-harness",
+    "explainperfcmd": "CPU-IR normalization, explain causal slicing, advisory patch gen, perf diff",
+    "utilcmd": "project init, kernel mutant generation/classification, cache keys, CLI formatting",
 }
 
 PROD_BIN = "airlean-bin"
