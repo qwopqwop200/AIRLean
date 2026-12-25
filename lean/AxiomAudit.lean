@@ -27,77 +27,8 @@ namespace AxiomAudit
 
 def allowed : NameSet := NameSet.empty |>.insert ``propext |>.insert ``Classical.choice |>.insert ``Quot.sound
 
-structure AuditState where
-  memo : Std.HashMap Name NameSet := {}
-  index : Std.HashMap Name Nat := {}
-  onStack : Std.HashSet Name := {}
-  stack : Array Name := #[]
-  acc : Std.HashMap Name NameSet := {}
-  nextIdx : Nat := 0
-
-/-- Tarjan SCC traversal computing the transitive axioms of every constant reachable from `n`.
-Every constant in a strongly connected component (such as an inductive type and its constructors)
-receives the full union of axioms reachable from that component in `memo`. -/
-private partial def visitScc (env : Environment) (n : Name) : StateM AuditState Nat := do
-  let st ← get
-  let idx := st.nextIdx
-  set { st with
-    nextIdx := idx + 1
-    index := st.index.insert n idx
-    onStack := st.onStack.insert n
-    stack := st.stack.push n }
-  let uses (e : Expr) : NameSet := e.getUsedConstantsAsSet
-  let deps : NameSet := match env.find? n with
-    | some (.axiomInfo _) => {}
-    | some (.defnInfo v) => (uses v.type).append (uses v.value)
-    | some (.thmInfo v) => (uses v.type).append (uses v.value)
-    | some (.opaqueInfo v) => (uses v.type).append (uses v.value)
-    | some (.inductInfo v) => v.ctors.foldl (·.insert ·) (uses v.type)
-    | some (.recInfo rv) => rv.rules.foldl (fun acc r => acc.append (uses r.rhs)) (uses rv.type)
-    | some ci => uses ci.type
-    | none => {}
-  let mut s : NameSet := if (env.find? n matches some (.axiomInfo _)) then NameSet.empty.insert n else {}
-  let mut low := idx
-  for m in deps do
-    let st ← get
-    if let some ms := st.memo[m]? then
-      s := s.append ms
-    else if st.onStack.contains m then
-      low := min low (st.index.getD m idx)
-    else
-      let mLow ← visitScc env m
-      low := min low mLow
-      if let some ms := (← get).memo[m]? then
-        s := s.append ms
-  modify fun st => { st with acc := st.acc.insert n s }
-  if low == idx then
-    let mut st ← get
-    let mut sccAxioms : NameSet := {}
-    let mut members : Array Name := #[]
-    while !st.stack.isEmpty do
-      let u := st.stack.back!
-      let uAx := st.acc.getD u {}
-      st := { st with
-        stack := st.stack.pop
-        onStack := st.onStack.erase u
-        acc := st.acc.erase u }
-      sccAxioms := sccAxioms.append uAx
-      members := members.push u
-      if u == n then break
-    let mut memo := st.memo
-    for u in members do
-      memo := memo.insert u sccAxioms
-    set { st with memo }
-  return low
-
-/-- The axioms constant `n` depends on, memoised across calls (one traversal for the whole
-library). -/
-def axiomsOf (env : Environment) (n : Name) : StateM AuditState NameSet := do
-  if let some s := (← get).memo[n]? then return s
-  discard (visitScc env n)
-  return (← get).memo.getD n {}
-
-def bad (s : NameSet) : List Name := s.toList.filter (!allowed.contains ·)
+def badArr (axs : Array Name) : List Name :=
+  axs.foldl (fun acc a => if allowed.contains a then acc else a :: acc) [] |>.reverse
 
 /-- The only permitted `regularInitAttr` (`initialize`) declarations in `AIRLean.*` are the 4 pure
 runtime `IO.Ref` caches (which `StatementsAudit.lean`'s `TrustedClosure` proves are unreachable
@@ -144,25 +75,27 @@ def auditCodegenHooks (env : Environment) (modPred : Name → Bool)
           errs := errs.push s!"{decl} (in {mod}): has postponed LCNF compilation entry"
   return errs
 
-/-- Check the listed theorems, then every safe constant and codegen-hook extension of `AIRLean`. -/
+/-- Check the listed theorems, then every safe constant and codegen-hook extension of `AIRLean`.
+Uses Lean 4's compiled `Lean.collectAxioms` (backed by `.olean` exported-axiom metadata) for
+fast exact axiom collection. -/
 elab "#audit_axioms " ids:ident* : command => do
   let env ← getEnv
-  let mut st : AuditState := {}
   let mut errs : Array String := #[]
   for id in ids do
     let n := id.getId
     unless env.contains n do
       errs := errs.push s!"{n}: no such constant"
       continue
-    let (s, st') := (axiomsOf env n).run st
-    st := st'
-    if !(bad s).isEmpty then errs := errs.push s!"{n}: depends on {bad s}"
+    let axs ← Lean.collectAxioms n
+    let b := badArr axs
+    if !b.isEmpty then errs := errs.push s!"{n}: depends on {b}"
   let csimpState := Lean.Compiler.CSimp.ext.getState env
   let lib := fun (mod : Name) => mod == `AIRLean || (`AIRLean).isPrefixOf mod
-  let mut checked := 0
+  let isLib : Array Bool := env.header.moduleNames.map lib
+  let mut checked : Nat := 0
   for (n, ci) in env.constants.map₁ do
     let some idx := env.getModuleIdxFor? n | continue
-    unless lib env.header.moduleNames[idx.toNat]! do continue
+    unless isLib[idx.toNat]! do continue
     if ci.isUnsafe then
       errs := errs.push s!"{n}: marked unsafe"
       continue
@@ -172,10 +105,10 @@ elab "#audit_axioms " ids:ident* : command => do
       errs := errs.push s!"{n}: has implemented_by attribute"
     if csimpState.map.contains n || csimpState.thmNames.contains n then
       errs := errs.push s!"{n}: has csimp attribute"
-    let (s, st') := (axiomsOf env n).run st
-    st := st'
+    let axs ← Lean.collectAxioms n
     checked := checked + 1
-    if !(bad s).isEmpty then errs := errs.push s!"{n}: depends on {bad s}"
+    let b := badArr axs
+    if !b.isEmpty then errs := errs.push s!"{n}: depends on {b}"
   for e in auditCodegenHooks env lib (allowRuntimeInit := true) do
     errs := errs.push e
   if errs.isEmpty then

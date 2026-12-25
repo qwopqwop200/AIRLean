@@ -55,14 +55,14 @@ with `stPtrFrag tag k = 16 + tag * 8 + k`. Non-pointer stores (`int`, `float`, `
 `memset`) write `stInit`/`stUndef`/`stPoison` (`< 16`), clearing overwritten bytes' fragment tags. -/
 def stPtrBase : UInt8 := 16
 
-def ptrFragTag (x : UInt64) : UInt8 :=
+@[inline] def ptrFragTag (x : UInt64) : UInt8 :=
   let h := x ^^^ (x >>> 40) ^^^ (x >>> 24) ^^^ (x >>> 16) ^^^ (x >>> 8)
   (h.toNat % 30).toUInt8
 
-def stPtrFrag (tag : UInt8) (k : Nat) : UInt8 :=
+@[inline] def stPtrFrag (tag : UInt8) (k : Nat) : UInt8 :=
   stPtrBase + (tag % 30) * 8 + k.toUInt8
 
-def isPtrFrag (b : UInt8) : Bool := stPtrBase ≤ b
+@[inline] def isPtrFrag (b : UInt8) : Bool := stPtrBase ≤ b
 
 structure Alloc where
   kind : AllocKind
@@ -76,7 +76,7 @@ structure Alloc where
 
 instance : Inhabited Alloc := ⟨⟨.alloca, 0, .empty, .empty, false, "", rfl⟩⟩
 
-def Alloc.size (a : Alloc) : Nat := a.data.size
+@[inline] def Alloc.size (a : Alloc) : Nat := a.data.size
 
 /-- Allocation `id` is `allocs[id - firstId]`. -/
 structure Mem where
@@ -86,7 +86,7 @@ structure Mem where
 /-- The first allocation id (`state.RAW_UIDS` in Python). -/
 def firstId : Nat := 256
 
-def Mem.get? (m : Mem) (id : Nat) : Option Alloc :=
+@[inline] def Mem.get? (m : Mem) (id : Nat) : Option Alloc :=
   if id < firstId then none else m.allocs[id - firstId]?
 
 def zeros (n : Nat) : ByteArray := ⟨Array.replicate n 0⟩
@@ -108,12 +108,12 @@ def Mem.kill (m : Mem) (id : Nat) : Mem :=
 /-! ## Bytes -/
 
 /-- Write the low `n` bytes of `x` at `o`, least significant first. -/
-def putLE (d : ByteArray) (o : Nat) (x : UInt64) : Nat → ByteArray
+@[inline] def putLE (d : ByteArray) (o : Nat) (x : UInt64) : Nat → ByteArray
   | 0 => d
   | n + 1 => putLE (d.set! o x.toUInt8) (o + 1) (x / 256) n
 
 /-- Read `n ≤ 8` bytes at `o` as a little-endian number. -/
-def getLE (d : ByteArray) (o : Nat) : Nat → UInt64
+@[inline] def getLE (d : ByteArray) (o : Nat) : Nat → UInt64
   | 0 => 0
   | n + 1 => (d.get! o).toUInt64 + getLE d (o + 1) n * 256
 

@@ -35,48 +35,60 @@ _DECL_BOUNDARY = (
 )
 
 
+_ARCH_JUMP = re.compile(r'/-|--|"')
+_ARCH_COMMENT_JUMP = re.compile(r'/-|-/')
+_ARCH_STR_END = re.compile(r'[^"\\]+|\\.|"')
+
+
 def _strip_lean_comments(text: str) -> str:
     out: list[str] = []
-    i, n, depth, in_str = 0, len(text), 0, False
+    i, n = 0, len(text)
     while i < n:
-        ch, nxt = text[i], text[i + 1] if i + 1 < n else ""
-        if depth > 0:
-            if ch == "/" and nxt == "-":
-                depth, i = depth + 1, i + 2
-            elif ch == "-" and nxt == "/":
-                depth, i = depth - 1, i + 2
-            else:
-                if ch == "\n":
-                    out.append("\n")
-                i += 1
-        elif in_str:
-            out.append(ch)
-            if ch == "\\" and i + 1 < n:
-                out.append(nxt)
-                i += 2
-            else:
-                in_str = ch != '"'
-                i += 1
-        elif ch == '"':
-            in_str = True
-            out.append(ch)
-            i += 1
-        elif ch == "/" and nxt == "-":
-            depth, i = 1, i + 2
-        elif ch == "-" and nxt == "-":
-            while i < n and text[i] != "\n":
-                i += 1
-        else:
-            out.append(ch)
-            i += 1
+        m = _ARCH_JUMP.search(text, i)
+        if m is None:
+            out.append(text[i:])
+            break
+        if m.start() > i:
+            out.append(text[i : m.start()])
+        i = m.start()
+        tok = m.group(0)
+        if tok == "/-":
+            depth, start, i = 1, i, i + 2
+            while i < n and depth:
+                cm = _ARCH_COMMENT_JUMP.search(text, i)
+                if cm is None:
+                    i = n
+                    break
+                depth += 1 if cm.group(0) == "/-" else -1
+                i = cm.end()
+            nl = text.count("\n", start, i)
+            if nl:
+                out.append("\n" * nl)
+        elif tok == "--":
+            j = text.find("\n", i)
+            i = n if j < 0 else j
+        else:  # tok == '"'
+            j = i + 1
+            while j < n:
+                sm = _ARCH_STR_END.match(text, j)
+                if sm is None:
+                    j += 1
+                    continue
+                j = sm.end()
+                if sm.group(0) == '"':
+                    break
+            out.append(text[i:j])
+            i = j
     return "".join(out)
 
 
 def _check_partial_def_ratchet(root: Path) -> list[str]:
-    count = sum(
-        len(_PARTIAL_RE.findall(_strip_lean_comments(p.read_text(encoding="utf-8"))))
-        for p in sorted((root / "lean" / "AIRLean").rglob("*.lean"))
-    )
+    count = 0
+    for p in sorted((root / "lean" / "AIRLean").rglob("*.lean")):
+        raw = p.read_text(encoding="utf-8")
+        if "partial" not in raw:
+            continue
+        count += len(_PARTIAL_RE.findall(_strip_lean_comments(raw)))
     return [f"lean/AIRLean partial def count {count} exceeds {MAX_PARTIAL_DEFS}"] if count > MAX_PARTIAL_DEFS else []
 
 

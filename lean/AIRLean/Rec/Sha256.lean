@@ -68,7 +68,7 @@ def rounds (t : Nat) (a b c d e f g h w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 
   roundsLoop (64 - t) t a b c d e f g h w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15
 
 /-- One compression of the 64-byte block at byte `off` of `b`. -/
-def block (s : H8) (b : ByteArray) (off : Nat) (h : off + 64 ≤ b.size) : H8 :=
+@[inline] def block (s : H8) (b : ByteArray) (off : Nat) (h : off + 64 ≤ b.size) : H8 :=
   let r := rounds 0 s.a s.b s.c s.d s.e s.f s.g s.h (word b off (by omega))
     (word b (off + 4) (by omega)) (word b (off + 8) (by omega)) (word b (off + 12) (by omega))
     (word b (off + 16) (by omega)) (word b (off + 20) (by omega)) (word b (off + 24) (by omega))
@@ -138,7 +138,7 @@ def State.finish (s : State) : ByteArray := Id.run do
 
 def hash (b : ByteArray) : ByteArray := (init.update b).finish
 
-def hexDigit (n : UInt8) : Char :=
+@[inline] def hexDigit (n : UInt8) : Char :=
   Char.ofNat (if n < 10 then 48 + n.toNat else 87 + n.toNat)
 
 /-- Lowercase hex of bytes (as Python's `bytes.hex()`). -/
