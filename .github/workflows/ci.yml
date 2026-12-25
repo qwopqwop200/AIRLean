@@ -241,7 +241,7 @@ jobs:
             echo "- Metal: $(xcrun -sdk macosx metal --version 2>&1 | head -n 1)"
           } | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Pre-flight checks, recorder sanitizers, native-suite & Metal host (in-runner parallel)
-        # ruff, lean_forbidden, prepublish_audit, arch_lint, hw_profiles sync
+        # ruff, lean_forbidden, audit, hw_profiles sync
         # + conditional ASan/UBSan/TSan/clang-analyze + airlean-test native-suite + metal_host
         # (Full Lean AxiomAudit + leanchecker run in .github/workflows/lean.yml on ubuntu-latest.)
         env:
@@ -265,7 +265,7 @@ jobs:
           run_bg checks scripts/preflight.sh --only checks; p_checks=$!
           p_rec=""; p_ns=""
           if [ "$LINUX_OK" != "true" ]; then
-            run_bg ns bash -c 'lean/.lake/build/bin/airlean-test native-suite && scripts/build_native_host.sh'; p_ns=$!
+            run_bg ns bash -c 'lean/.lake/build/bin/airlean-test native-suite && mkdir -p out/bin && clang -fobjc-arc -O2 -Wall -Wextra -Werror -framework Foundation -framework Metal lean/ffi/metal_host.m -o out/bin/airlean-metal-host'; p_ns=$!
             if [ "$RECORDER_CHANGED" = "true" ]; then
               run_bg rec scripts/preflight.sh --only recorder; p_rec=$!
             fi
@@ -304,7 +304,7 @@ jobs:
           uv venv -q --python 3.13 .venv-docs
           uv pip install -q --python .venv-docs/bin/python -e ".[test]"
           .venv-docs/bin/python -m pytest -q -m "not gpu and not corpus and not slow" \
-            tests/test_lean.py -k "markdown or arch_lint or pyproject"
+            tests/test_lean.py -k "markdown or audit or pyproject"
           rm -rf .venv-docs
       - name: Pre-flight fast suite
         if: needs.route.outputs.linux_ok != 'true'

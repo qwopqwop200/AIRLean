@@ -1374,11 +1374,8 @@ list (Mesa `docs/drivers/kosmickrisp/workarounds.rst`), ported as probes in
 > `tests/{targets,cli,core,sem,symb,fuzz}/` directories were retired when AIRLean migrated to its
 > compiled Lean 4 native engine. The tables and methodology below preserve the historical empirical
 > benchmark and coverage measurements; active regression, contract, and unit verification runs via
-> `cd lean && lake exe airlean-test native-suite` (`37` compiled Lean suites) and the `8` root
-> pytest files in [tests/](../tests/README.md) (`tests/test_lean.py`,
-> `tests/test_lean.py`, `tests/test_cli_and_host.py`, `tests/test_lean.py`,
-> `tests/test_sdk.py`, `tests/test_cli_and_host.py`, `tests/test_lean.py`,
-> `tests/conftest.py`).
+> `cd lean && lake exe airlean-test native-suite` (`37` compiled Lean suites) and the `3` root
+> pytest modules in `tests/` (`tests/test_lean.py`, `tests/test_cli_and_host.py`, `tests/test_sdk.py`).
 
 Three historical measurements recorded prior to the Lean-native migration:
 

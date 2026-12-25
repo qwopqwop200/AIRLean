@@ -115,15 +115,21 @@ def test_native_wave_and_utility_commands(tmp_path: Path) -> None:
 
 
 def test_metal_host_builds_and_reports_info() -> None:
+    host_bin = ROOT / "out" / "bin" / "airlean-metal-host"
+    host_bin.parent.mkdir(parents=True, exist_ok=True)
     build = subprocess.run(
-        ["bash", str(ROOT / "scripts" / "build_native_host.sh")],
+        [
+            "clang", "-fobjc-arc", "-O2", "-Wall", "-Wextra", "-Werror",
+            "-framework", "Foundation", "-framework", "Metal",
+            str(ROOT / "lean" / "ffi" / "metal_host.m"),
+            "-o", str(host_bin),
+        ],
         cwd=ROOT,
         capture_output=True,
         text=True,
         timeout=120,
     )
-    assert build.returncode == 0, f"build_native_host.sh failed:\n{build.stdout}\n{build.stderr}"
-    host_bin = ROOT / "out" / "bin" / "airlean-metal-host"
+    assert build.returncode == 0, f"clang metal_host.m failed:\n{build.stdout}\n{build.stderr}"
     assert host_bin.is_file()
 
     info = subprocess.run([str(host_bin), "--info"], capture_output=True, text=True, timeout=30)

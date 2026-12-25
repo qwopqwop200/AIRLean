@@ -40,7 +40,7 @@ scripts/preflight.sh                                                 # local sup
 cd lean && lake build && lake env lean AxiomAudit.lean && lake env lean StatementsAudit.lean  # after any change under lean/ (set AIRLEAN_DUMP_STATEMENT_CONTRACTS=1 for STATEMENT_CONTRACT_JSON)
 cd lean && lake build airlean-test && lake exe airlean-test native-suite                      # 37 compiled native Lean test suites (~0.2s CPU)
 python3 scripts/lean_forbidden.py lean                                                        # after any change under lean/
-.venv/bin/python scripts/prepublish_audit.py                         # before pushing
+python3 scripts/audit.py                                                                      # before pushing (prepublish + arch lint)
 ```
 
 The test session builds the Lean binaries it needs (`tests/conftest.py`). Run the GPU tests
@@ -54,9 +54,9 @@ replay, the Metal host, or verdicts.
 | `lean/AIRLean/`, `lean/Cmd/`, `lean/CmdTest/`, `lean/ffi/` | Complete Lean 4 native engine (`483` `.lean` files total, `442` under `lean/AIRLean/`; `2,082` listed theorems and `105,405` library constants in `AxiomAudit.lean`; `77` headline theorems, `57` `Trust.citedTheorems`, `43,371` core theorems, and `1,786` `Cmd` constants in `StatementsAudit.lean`): IR (`Bitcode`, `BitcodeLift`, `Metallib`, `Reduce`, `WTO`, `CpuIrNorm`), semantics (`Sem/`), witness replay (`Check/`), verdicts (`Verdict/`), Waves 1–9 (`WaveCheck`, 57 ops), 6 Core Engines (`ReportCmd`/`EngineCmd`/`RecCmd`/`HazardExtCmd`/`ExplainPerfCmd`/`UtilCmd`, 61 ops), full native CLI & pipeline (`AIRLean/Native/{CliArgs,RecReader,MetalHost,MetalToolchain,Pipeline}`, `Cmd/{NativeCli,NativeChecks}`), multicall binaries (`airlean-bin`: 22 subcommands, `airlean-test`: 13 subcommands), 37 compiled native Lean test suites in `lean/CmdTest/NativeSuite.lean` and `lean/CmdTest/NativeSuiteWaves.lean` (`CmdTest` lib compiled with `-O0` -> `airlean-test native-suite`), and standalone ObjC Metal host `lean/ffi/metal_host.m` (strictly outside Lean's TCB) |
 | `airlean/` (flat Python boundary, ~3.1k lines, 12 `.py` files) | Frozen public entrypoints (`__init__.py`, `__main__.py`, `api.py`, `client.py`, `errors.py`, `analyze.py`, `pytest_plugin.py`, `lean.py`, `recorder.py`, `py.typed`), the recorder (`interpose.m`, `pyhook/` for PyTorch MPS / MLX tensor extents), and declarative Apple Silicon hardware profiles (`airlean/profiles/*.json`, 8 profiles, synced into `Verdict/HwProfiles.lean` and `docs/compat.md` by `scripts/sync_hw_profiles.py`); zero PyObjC/numpy runtime deps |
 | `action.yml` | composite GitHub Action (`docs/usage.md`; excluded from Python wheels) |
-| `tests/` | Focused E2E & contract pytest suite (`conftest.py`, `test_lean.py`, `test_cli_and_host.py`, `test_sdk.py`; 31 fast tests, 0 skipped) plus `api-v1.json`, `skip_baseline.json`, and `fixtures/regress/` |
-| `scripts/` | 11 CI/release/verification scripts (`preflight.sh`, `build_native_host.sh`, `build_wheel.py`, `generate_sbom.py`, `lean_forbidden.py`, `lean_mutants.py`, `lean_interp_crosscheck.py`, `arch_lint.py`, `prepublish_audit.py`, `sync_hw_profiles.py`, `sanitize_recorder.sh`) |
-| `docs/` | 8 consolidated user/architecture/proof guides ([docs/README.md](docs/README.md)), `examples/` (`demo.py`, `add.metal`, `add.spec`), `schema/`, `assets/`, `audit/` |
+| `tests/` | Focused E2E & contract pytest suite (`conftest.py`, `test_lean.py`, `test_cli_and_host.py`, `test_sdk.py`; 31 fast tests, 0 skipped) plus `api-v1.json` and `fixtures/regress/` |
+| `scripts/` | 8 CI/release/verification scripts (`preflight.sh`, `audit.py`, `build_wheel.py`, `generate_sbom.py`, `lean_forbidden.py`, `lean_mutants.py`, `lean_interp_crosscheck.py`, `sync_hw_profiles.py`, `sanitize_recorder.sh` + `tsan_stress.m`) |
+| `docs/` | 7 consolidated user/architecture/proof guides (`usage.md`, `architecture.md`, `analyses.md`, `lean.md`, `apple-gpu.md`, `compat.md`, `developer.md`), `examples/` (`demo.py`, `add.metal`, `add.spec`), `schema/`, `assets/`, `audit/` |
 | `BUGS.md` | public upstream bug list (standalone repros live in `qwopqwop200/AIRLean-bugs`) |
 
 ## Rules
@@ -71,8 +71,8 @@ replay, the Metal host, or verdicts.
   `macos-26` VM with `AIRLEAN_SKIP_AXIOM_AUDIT=1` (fast suite, fuzzer FP guards when relevant, and
   conditional `Recorder sanitizers` when `recorder_changed == 'true'`). PRs touching Lean files
   (`lean/**`, `airlean/lean.py`, `scripts/lean_forbidden.py`, `scripts/lean_interp_crosscheck.py`, `scripts/lean_mutants.py`, `.github/workflows/lean.yml`) also run
-  `Lean proofs` in `.github/workflows/lean.yml` (which also schedules weekly `mutants-weekly`);
-  `.github/workflows/lean-cache.yml` warms the `main` macOS Lean binary cache, and
+  `Lean proofs` in `.github/workflows/lean.yml` (which also schedules weekly `mutants-weekly`
+  and warms the `main` macOS Lean binary cache via `warm-macos-lean-cache`);
   `.github/workflows/retry-macos-queue.yml` (`Retry macOS Queue Timeout`) retries 0-step macOS
   queue-acquisition timeouts up to 3 times. `main` is protected by a repository ruleset with no
   bypass.
@@ -97,7 +97,7 @@ replay, the Metal host, or verdicts.
   `implemented_by`, `extern`, `unsafe`, or `debug.*` options (see `FORBIDDEN` in
   `scripts/lean_forbidden.py`); `scripts/lean_forbidden.py lean` must exit 0 (`clean`). Also keep
   `partial def` declarations under `lean/AIRLean/` at zero (`MAX_PARTIAL_DEFS = 0` in
-  `scripts/arch_lint.py`).
+  `scripts/audit.py`).
 - Theorems may use only `propext`, `Classical.choice` and `Quot.sound`. Add new headline
   theorems to `lean/AxiomAudit.lean` (`2,082` listed theorems and `105,405` library constants
   audited) and document them in [docs/lean.md](docs/lean.md); run `lean/StatementsAudit.lean`
@@ -117,7 +117,7 @@ replay, the Metal host, or verdicts.
 
 **Repository hygiene**
 - Never commit anything under `out/` (recordings, caches, venvs) or `corpus/`, and never commit
-  machine-local paths; `scripts/prepublish_audit.py` fails on them.
+  machine-local paths; `scripts/audit.py` fails on them.
 - Committed text is in English.
 - Python 3.11+ standard library only in the core package (zero PyObjC/numpy runtime deps); ruff line length 120.
 - Changes to `airlean/interpose.m` must pass `scripts/sanitize_recorder.sh`.

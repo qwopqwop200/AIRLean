@@ -19,7 +19,7 @@
   <a href="#how-it-works">How it works</a> ·
   <a href="#usage">Usage</a> ·
   <a href="#scope--limitations">Limitations</a> ·
-  <a href="docs/README.md">Docs</a>
+  <a href="docs/usage.md">Docs</a>
 </p>
 
 ---
@@ -252,8 +252,6 @@ Representative local `airlean check --keep` timings (median of 3 warm-cache runs
 - **Recorded executions & framework boundaries:** findings apply to the shapes and launch configs that ran (the differential fuzzer explores unseen shapes). Apple MPS/MPSGraph kernels get GPU replay only and stay `SUSPECT` (`--live-validation` and `--apple-air` expand coverage); Metal 4 `matmul2d`/`convolution2d` tensor ops (plus slices and element pointers) have graduated out of `--preview` while unmeasured layouts/forms remain `SUSPECT` or not analysed; graphics render draws and ray-tracing launches replay in Stage A with conservative `Lvl.apx` taint modelling in Stage B; buffer-backed 2D textures replay with exact inputs while standalone textures (`1D`/`2D`/`3D`/`Cube`/`Array`/`Depth`) replay zero-initialized; `--no-torch-mode` disables PyTorch `TorchDispatchMode`; numeric fuzzer tolerances loosen on larger `f16`/`bf16` inputs ([docs/analyses.md](docs/analyses.md#tolerances-of-the-numeric-oracles)); driver compiler differential execution (`--diffexec`) samples 4 launches by default (up to 50, `--no-diffexec` disables it).
 
 ## Documentation
-
-Full index in [docs/README.md](docs/README.md).
 
 | Page | Covers |
 |---|---|

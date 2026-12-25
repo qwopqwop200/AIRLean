@@ -6,7 +6,7 @@ name: Release
 # published to PyPI because non-wheel installs lack the prebuilt Lean deciders; source installs
 # use a git checkout (`airlean setup --lean`) or the GitHub Release source archive. Running the
 # workflow by hand (workflow_dispatch) publishes the same wheel to TestPyPI as a release dry run.
-# Every action is pinned by commit SHA; .github/dependabot.yml keeps the pins current.
+# Every action is pinned by commit SHA.
 on:
   push:
     tags: ["v*"]
@@ -113,8 +113,8 @@ jobs:
         run: uv run --no-project --python 3.12 python scripts/build_wheel.py --verify-reproducible dist
       - name: Validate wheel metadata (twine check)
         run: uvx "twine==6.1.0" check --strict dist/*.whl
-      - name: Audit wheel contents (prepublish_audit)
-        run: python3 scripts/prepublish_audit.py dist
+      - name: Audit wheel contents (scripts/audit.py)
+        run: python3 scripts/audit.py dist
       - name: The tag names the package version
         if: github.event_name == 'push'
         run: test -f "dist/airlean-${GITHUB_REF_NAME#v}-py3-none-macosx_15_0_arm64.whl"

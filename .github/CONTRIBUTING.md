@@ -43,14 +43,14 @@ markers are listed in [docs/developer.md](../docs/developer.md#tests).
 
 Before a change merges, `scripts/preflight.sh` must pass locally. Unless `AIRLEAN_PREBUILT_LEAN=1`
 is set, it stops at once without `lake`, then runs `ruff`,
-`scripts/arch_lint.py`, `scripts/sync_hw_profiles.py --check`, `scripts/lean_forbidden.py lean`,
+`scripts/audit.py`, `scripts/sync_hw_profiles.py --check`, `scripts/lean_forbidden.py lean`,
 `cd lean && lake env lean AxiomAudit.lean && lake env lean StatementsAudit.lean`,
-`scripts/prepublish_audit.py`, and the fast suite on Python 3.11 and 3.13 (venvs under
+and the fast suite on Python 3.11 and 3.13 (venvs under
 `out/preflight/`, deselecting `test_axiom_audit` — while keeping
 `test_axiom_audit_theorems_and_modules_are_in_docs` — and
 `test_statements_audit_passes_and_matches_toml` since `AxiomAudit.lean` and `StatementsAudit.lean`
 are checked directly), fails if the Metal toolchain is missing or any unexpected
-test is skipped outside `tests/skip_baseline.json`, and checks the recorder with ASan, UBSan,
+test is skipped, and checks the recorder with ASan, UBSan,
 TSan (`scripts/tsan_stress.m`), and `clang --analyze` (`scripts/sanitize_recorder.sh`). In GitHub
 Actions, `.github/workflows/ci.yml` starts with a `route` job that routes non-Metal PRs to
 `ubuntu-latest` and Metal-touching PRs to a `macos-26` VM (with `.github/workflows/retry-macos-queue.yml`
@@ -79,7 +79,7 @@ Before opening a pull request, verify:
 - [ ] `.venv/bin/python -m pytest tests/test_lean.py` passes after any `.md` or hardware-profile change
 - [ ] For any change under `lean/`, `cd lean && lake build && lake env lean AxiomAudit.lean && lake env lean StatementsAudit.lean`,
   `cd lean && lake build airlean-test && lake exe airlean-test native-suite`,
-  `python3 scripts/lean_forbidden.py lean`, and `python3 scripts/arch_lint.py` all pass
+  `python3 scripts/lean_forbidden.py lean`, and `python3 scripts/audit.py` all pass
 - [ ] For any change to `airlean/interpose.m`, `scripts/sanitize_recorder.sh` passes
 - [ ] For any change to hardware profiles (`airlean/profiles/`), `scripts/sync_hw_profiles.py --check`
   and `.venv/bin/python -m pytest tests/test_lean.py` pass
@@ -117,7 +117,7 @@ Before opening a pull request, verify:
   `ofReduceNat`), `trustCompiler`, `skipKernelTC`, an `axiom` / `axiomDecl` declaration, `addDecl`,
   `addAndCompile`, `addDeclWithoutChecking`, `bv_decide`, `csimp`, `implemented_by`, `extern`,
   `unsafe`, or a `debug.*` option (see `FORBIDDEN` in `scripts/lean_forbidden.py`; exits 1),
-  `python3 scripts/arch_lint.py` enforces `MAX_PARTIAL_DEFS = 0` under `lean/AIRLean/`,
+  `python3 scripts/audit.py` enforces `MAX_PARTIAL_DEFS = 0` under `lean/AIRLean/`,
   and `cd lean && lake build && lake env lean AxiomAudit.lean && lake env lean StatementsAudit.lean`
   fails unless every theorem `AxiomAudit.lean` lists (`2,082` theorems, `105,405` constants) exists,
   every safe library constant uses no axiom beyond `propext`, `Classical.choice` and `Quot.sound`,

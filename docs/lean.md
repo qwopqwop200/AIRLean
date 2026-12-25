@@ -49,7 +49,7 @@ total; a cold `lake build` takes several minutes on Apple Silicon and uses ~1.5 
 in `lean/.lake`) with no dependency beyond Lean core (no Mathlib).
 `lean/lakefile.toml` defines three Lean libraries (`AIRLean`, `Cmd`, and `CmdTest` compiled with
 `moreLeancArgs = ["-O0"]` for fast C compilation of the native test suites) and **2 multicall
-`[[lean_exe]]` binaries** (listed in [lean/README.md](../lean/README.md)):
+`[[lean_exe]]` binaries** (also summarized in [developer.md](developer.md#lean-binaries-and-subcommands)):
 
 - **`airlean-bin`** (the lakefile's `defaultTargets`, built by `airlean setup --lean` and
   `lake build`, dispatching **22 compiled subcommands** matching `airlean.lean.PROD_SUBCMDS` /

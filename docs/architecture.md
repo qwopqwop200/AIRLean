@@ -85,8 +85,8 @@ Lean command (`lean/Cmd/NativeCli.lean`, `NativeChecks.lean`, `VerdictCheck.lean
 `ProveCheck.lean`, `WaveCheck.lean`) verifies verdict seal records (`AIRLEAN_SEAL_LOG`,
 `Verdict/Seal.lean`) so forged or unsealed CONFIRMED/DEFINITE findings are rejected before
 returning. Stage B's search itself also runs in Lean (`leaneval`). The deciders, what each rests
-on and what is proved are in [lean.md](lean.md#what-lean-decides); the table of executables is in
-[lean/README.md](../lean/README.md).
+on and what is proved are in [lean.md](lean.md#what-lean-decides); the list of executables is in
+[developer.md](developer.md#lean-binaries-and-subcommands).
 
 ## Data flow of a run
 
@@ -168,7 +168,7 @@ Outside `check` and `analyze`, Lean also decides `airlean nan-origin` and `analy
 
 ## Module map
 
-Thin Python SDK & recorder boundary (`airlean/`, 24 `.py` files, ~3.3k lines, zero PyObjC/numpy
+Thin Python SDK & recorder boundary (`airlean/`, 12 `.py` files, ~3.1k lines, zero PyObjC/numpy
 runtime dependencies):
 
 | Path | Role |
@@ -193,14 +193,14 @@ Native Lean 4 engine and standalone Metal host (`lean/`, `483` `.lean` files tot
 | `lean/AIRLean/Symb/`, `lean/AIRLean/Overflow/`, `lean/AIRLean/Prove/`, `lean/AIRLean/Nan/`, `lean/AIRLean/Fuzz/`, `lean/AIRLean/Rec/` | Stage C symbolic all-threads & size mode (`Symb/`), static 32-bit overflow audit (`Overflow/`), specification & equivalence proving (`Prove/`), NaN-origin & shadow-precision deciders (`Nan/`), fuzzer bounds & gates (`Fuzz/`), and fail-closed recording/certificate readers (`Rec/`). |
 | `lean/Cmd/`, `lean/AirleanBin.lean`, `lean/AirleanTest.lean` | Multicall entrypoints `airlean-bin` (22 subcommands: `cli`, `nativecli`, `verdictcheck`, `coveragecheck`, `hazardcheck`, `nancheck`, `apicheck`, `symbcheck`, `fuzzcheck`, `overflowcheck`, `airlean-check`, `monitorcheck`, `leaneval`, `proveCheck`, `metallibparse`, `wavecheck`, and 6 Core Engine subcommands `reportcmd`/`enginecmd`/`reccmd`/`hazardextcmd`/`explainperfcmd`/`utilcmd`) and `airlean-test` (13 subcommands). |
 | `lean/CmdTest/` | `NativeSuite.lean` and `NativeSuiteWaves.lean`: 37 compiled native Lean test suites built as a separate `CmdTest` library (`moreLeancArgs = ["-O0"]`) and dispatched via `airlean-test native-suite`. |
-| `lean/ffi/metal_host.m` | Standalone Objective-C Metal host (`airlean-metal-host`, built via `scripts/build_native_host.sh`), strictly outside Lean's TCB; executes GPU queries, Stage A/D Metal replay, and zero-Python `--record` over `IO.Process` JSON. |
+| `lean/ffi/metal_host.m` | Standalone Objective-C Metal host (`airlean-metal-host`, compiled via `clang -fobjc-arc -O2 -framework Foundation -framework Metal lean/ffi/metal_host.m -o out/bin/airlean-metal-host`), strictly outside Lean's TCB; executes GPU queries, Stage A/D Metal replay, and zero-Python `--record` over `IO.Process` JSON. |
 
 Tests and verification scripts (`tests/`, `scripts/`):
 
 | Path | Role |
 |---|---|
-| `tests/` | 8 root pytest files (~587 lines, 28 fast tests): `conftest.py`, `test_native_suite.py` (invokes all 37 `airlean-test native-suite` suites), `test_contracts.py` (frozen `tests/api-v1.json` & CLI/API contracts), `test_native_cli_e2e.py`, `test_regression_bugs.py`, `test_recorder_and_api.py`, `test_metal_host.py`, and `test_docs_and_hygiene.py`, plus `contracts/`, `data/`, `fixtures/`, `golden/`, `kernels/`. |
-| `scripts/` | 12 CI/release/verification scripts: `preflight.sh`, `build_native_host.sh`, `build_wheel.py`, `check_skips.py`, `generate_sbom.py`, `lean_forbidden.py`, `lean_mutants.py`, `lean_interp_crosscheck.py`, `arch_lint.py`, `prepublish_audit.py`, `sync_hw_profiles.py`, `sanitize_recorder.sh`. |
+| `tests/` | 3 root pytest modules (`test_lean.py`, `test_cli_and_host.py`, `test_sdk.py`; 31 fast tests, 0 skipped), `conftest.py`, `api-v1.json`, and `fixtures/regress/`. |
+| `scripts/` | 9 CI/release/verification scripts (`preflight.sh`, `audit.py`, `build_wheel.py`, `generate_sbom.py`, `lean_forbidden.py`, `lean_mutants.py`, `lean_interp_crosscheck.py`, `sync_hw_profiles.py`, `sanitize_recorder.sh` + `tsan_stress.m`). |
 
 ## Stage B semantics in brief
 
@@ -344,7 +344,7 @@ model; numerical and algorithmic bugs need a reference, which the fuzzer provide
   disappear on fixed twins; negative controls and false-positive regressions stay clean.
 - **Frozen contracts & hygiene** (`tests/test_lean.py`, `tests/test_lean.py`,
   `tests/test_sdk.py`): pins `tests/api-v1.json`, exit codes, hardware
-  profile sync, `arch_lint.py`, `prepublish_audit.py`, and recorder/Python API contracts.
+  profile sync, `audit.py`, and recorder/Python API contracts.
 - **GPU & Metal host checks** (`tests/test_cli_and_host.py`, `airlean doctor --probes`,
   `airlean selftest`): verifies `lean/ffi/metal_host.m`, per-run GPU validation & ordering
   canaries (planted OOB and race kernels paired with clean twins), and Stage A/D hardware behavior.

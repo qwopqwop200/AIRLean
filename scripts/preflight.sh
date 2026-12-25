@@ -1,13 +1,12 @@
 #!/usr/bin/env bash
 # Pre-flight: the checks a change must pass before it merges, locally and in CI.
 #   - ruff, scripts/lean_forbidden.py, lean/AxiomAudit.lean,
-#     lean/StatementsAudit.lean, scripts/prepublish_audit.py, scripts/arch_lint.py,
-#     and scripts/sync_hw_profiles.py --check;
+#     lean/StatementsAudit.lean, scripts/audit.py, and scripts/sync_hw_profiles.py --check;
 #   - the fast suite (not gpu, not corpus, not slow) on Python 3.11 and 3.13, each in its own
 #     venv under out/preflight/ (test installs stay under out/preflight/;
 #     `uv run --no-project --with ruff` is used for ruff). It fails when the Metal
-#     toolchain is missing (AIRLEAN_REQUIRE_TOOLCHAIN, tests/conftest.py) or when more tests
-#     are skipped than tests/skip_baseline.json allows. Every run needs the Lean executables
+#     toolchain is missing (AIRLEAN_REQUIRE_TOOLCHAIN, tests/conftest.py) or when any test
+#     is skipped. Every run needs the Lean executables
 #     (Lean decides every verdict): without `lake` (elan) pre-flight stops at once; the test
 #     session builds them (tests/conftest.py). pytest reports the 25 slowest tests
 #     (--durations=25); one over 30 s is listed as a warning: mark it `slow`;
@@ -100,8 +99,7 @@ if want checks; then
     start_check axiom-audit "Lean AxiomAudit" bash -c 'cd lean && lake env lean AxiomAudit.lean'
     start_check statements-audit "Lean StatementsAudit" bash -c 'cd lean && lake env lean StatementsAudit.lean'
   fi
-  start_check prepublish-audit "prepublish audit" python3 scripts/prepublish_audit.py
-  start_check arch-lint "arch lint" python3 scripts/arch_lint.py
+  start_check audit "audit & arch lint" python3 scripts/audit.py
   start_check hw-profiles "hw profiles sync" python3 scripts/sync_hw_profiles.py --check
 
   for i in "${!check_pids[@]}"; do
@@ -149,22 +147,18 @@ if want tests; then
       fi
       result="$(tail -n 1 "$LOGS/tests-$py.log" | sed 's/^=* *//; s/ *=*$//')"
       if "$venv/bin/python" -c '
-import json, re, sys
+import json, sys
 from pathlib import Path
-base = json.loads(Path(sys.argv[1]).read_text("utf-8"))
-allowed = base.get(sys.argv[2], base.get("default"))
-actual = json.loads(Path(sys.argv[3]).read_text("utf-8"))
-match = lambda nid, pat: nid == pat if "*" not in pat else re.fullmatch(re.escape(pat).replace(r"\*", ".*"), nid) is not None
-bad = [(k, v) for k, v in sorted(actual.items()) if not any(match(k, p) for p in allowed)]
-if bad:
-    print(f"unexpected skipped tests for {sys.argv[2]} ({len(bad)} of {len(actual)}):", file=sys.stderr)
-    for k, v in bad: print(f"  SKIPPED {k}: {v}", file=sys.stderr)
+actual = json.loads(Path(sys.argv[2]).read_text("utf-8"))
+if actual:
+    print(f"unexpected skipped tests for {sys.argv[1]} ({len(actual)}):", file=sys.stderr)
+    for k, v in sorted(actual.items()): print(f"  SKIPPED {k}: {v}", file=sys.stderr)
     sys.exit(1)
-print(f"skips ok for {sys.argv[2]}: {len(actual)} skipped, all in baseline ({len(allowed)} allowed)")
-' tests/skip_baseline.json "$py" "$skip_log"; then
+print(f"skips ok for {sys.argv[1]}: 0 skipped")
+' "$py" "$skip_log"; then
         pass "tests on Python $py: $result"
       else
-        fail "tests on Python $py: unexpected skipped tests (tests/skip_baseline.json)"
+        fail "tests on Python $py: unexpected skipped tests"
       fi
     else
       fail "tests on Python $py"

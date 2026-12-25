@@ -714,7 +714,7 @@ def locateMetalHost (explicit? : Option String) : IO (Option System.FilePath) :=
     findExistingPath (envCandidates ++ appCandidates ++ defaultCandidates)
 
 private def missingHostErr : String :=
-  "airlean-metal-host binary not found; build it with scripts/build_native_host.sh"
+  "airlean-metal-host binary not found; compile lean/ffi/metal_host.m into out/bin/airlean-metal-host"
 
 private def runHostJson (explicitBin? : Option String) (args : Array String) :
     IO (Except String (Json × String × UInt32)) := do
