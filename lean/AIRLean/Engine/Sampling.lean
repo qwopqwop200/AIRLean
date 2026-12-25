@@ -184,10 +184,10 @@ def strideInteriorTgs (dims : Dim3) (budget : Nat) : List Dim3 :=
     let step := max 1 (total / budget)
     strideInteriorAux dims total step (min budget total) (step / 2)
 
-/-- Remaining structural candidates after `(0, 0, 0)` and `(X - 1, Y - 1, Z - 1)`:
+/-- Structural candidates after `(0, 0, 0)` and `(X - 1, Y - 1, Z - 1)`:
     remaining 6 corners, penultimate partial-boundary TGs, midpoints/center,
-    power-of-two boundaries, and strided interior fill. -/
-def extraCandidates (dims : Dim3) (budget : Nat) : List Dim3 :=
+    and power-of-two boundaries (no strided interior fill). -/
+def structuralCandidates (dims : Dim3) : List Dim3 :=
   let X := dims.x
   let Y := dims.y
   let Z := dims.z
@@ -214,7 +214,25 @@ def extraCandidates (dims : Dim3) (budget : Nat) : List Dim3 :=
     ⟨X - 1, Y / 2, 0⟩,
     ⟨X / 2, Y / 2, Z - 1⟩
   ]
-  otherCorners ++ penult ++ midpoints ++ pow2BoundaryTgs dims ++ strideInteriorTgs dims budget
+  otherCorners ++ penult ++ midpoints ++ pow2BoundaryTgs dims
+
+/-- Remaining structural candidates after `(0, 0, 0)` and `(X - 1, Y - 1, Z - 1)` plus
+    deterministic strided interior fill up to `budget`. -/
+def extraCandidates (dims : Dim3) (budget : Nat) : List Dim3 :=
+  structuralCandidates dims ++ strideInteriorTgs dims budget
+
+/-- Structural-only representative threadgroup sampler (corners, penultimate, midpoints,
+    power-of-two boundaries; omits strided interior backfill). -/
+def sampleStructuralTgs (grid tg : Dim3) (budget : Nat) : List Dim3 :=
+  let dims := gridTgDims grid tg
+  if dims.x == 0 || dims.y == 0 || dims.z == 0 || budget == 0 then
+    []
+  else
+    let origin : Dim3 := ⟨0, 0, 0⟩
+    let lastCorner : Dim3 := ⟨dims.x - 1, dims.y - 1, dims.z - 1⟩
+    let raw := origin :: lastCorner :: structuralCandidates dims
+    let valid := raw.filter (inBoundsB dims)
+    (dedupPreserve valid).take budget
 
 /-- Deterministic representative threadgroup sampler for `(grid, tg)` under budget `budget`.
     Guarantees:

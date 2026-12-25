@@ -49,21 +49,22 @@ def check_launch_limits(t: Trace, dmap: dict) -> list:
                      else f"the device limit ({DEVICE_MAX_THREADS})")
             msg = (f"{v['observed']} threads per threadgroup {tuple(tpt)} exceed {which}; MEASURED on validated "
                    f"Apple GPU profiles: such a dispatch is skipped silently (no thread runs, no error)")
-            extra = dict(tpt=tpt, max_threads=mx, what="threads-per-threadgroup")
+            details = dict(source="hazard-launch", rule="launch-threads", seq=d.seq, pid=t.pid, epoch=t.epoch,
+                           tpt=tpt, max_threads=mx, what="threads-per-threadgroup")
         else:
             total = static + (dyn or 0)
             key, part, shape = (d.kernel, 1, total), 1, (d.kernel, "tgmem", total)
             msg = (f"threadgroup memory {static} static + {dyn} dynamic = {total} bytes exceeds "
                    f"maxThreadgroupMemoryLength ({DEVICE_MAX_TG_MEMORY}); MEASURED on validated Apple GPU profiles: "
                    f"up to {tg_works // 1024} KiB still works (a portability violation), bytes past it are not kept")
-            extra = dict(static=static, dynamic=dyn, what="threadgroup-memory",
-                         **({"tg_limit": tg_works} if tg_works < M4_TG_MEMORY_WORKS else {}))
+            details = dict(source="hazard-launch", rule="launch-tg-memory", seq=d.seq, pid=t.pid, epoch=t.epoch,
+                           static=static, dynamic=dyn, what="threadgroup-memory",
+                           **({"tg_limit": tg_works} if tg_works < M4_TG_MEMORY_WORKS else {}))
         if key not in seen:
             seen.add(key)
             out.append(Finding(
                 kind="launch-limit", tier=SUSPECT, kernel=d.kernel, dispatch_origin=d.origin, message=msg,
-                details=dict(source="hazard-launch", rule=rule, seq=d.seq, pid=t.pid, epoch=t.epoch, **extra),
-                obs=dict(launch=obs, part=part, shape=shape)))
+                details=details, obs=dict(launch=obs, part=part, shape=shape)))
     return out
 
 

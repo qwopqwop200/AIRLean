@@ -1304,6 +1304,8 @@ def _run_pipeline(ds: list, rec, opts: Options | None, seal_log) -> Analysis:
         canaries = canary.start(ordering=o.sem and o.hazard)
     if o.sem:
         leanstageb.ready()
+    if o.symb and o.sem:
+        _require_symbcheck()
     t0 = time.time()
     deadline = (time.monotonic() + o.budget) if o.budget is not None else None
     changed_code = o.changed_code

@@ -128,8 +128,11 @@ private def handleSampleTgs (j : Json) : Except String Json := do
     | some v => Dim3.fromJson v
     | none => .ok ⟨1, 1, 1⟩
   let budget := parseNatField j "budget" 16
+  let structural := match (j.getObjVal? "structural").toOption with
+    | some (.bool b) => b
+    | _ => false
   let dims := gridTgDims grid tg
-  let sampled := sampleTgs grid tg budget
+  let sampled := if structural then sampleStructuralTgs grid tg budget else sampleTgs grid tg budget
   .ok (Json.mkObj [
     ("ok", .bool true),
     ("tg_dims", dims.toJson),

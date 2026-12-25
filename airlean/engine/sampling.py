@@ -28,7 +28,7 @@ def _tg_head(d, opt, seed: int, tg_sample):
                                               for k in range(3))], (X, Y, Z), {}, False, None
     head = dict.fromkeys((x, y, z) for z in (0, Z - 1) for y in (0, Y - 1) for x in (0, X - 1))
     full = tg_sample == "all" or total <= opt.max_auto_threadgroups
-    if opt.shape_threadgroups:
+    if opt.shape_threadgroups and len(head) < total:
         n = len(head)
         for c in shape_tgs(d, (X, Y, Z)):
             if not full and len(head) - n >= opt.max_shape_threadgroups:
@@ -166,7 +166,7 @@ def shape_tgs(d, tpg) -> list:
                     out.append(c)
             if (lt := L // Tn) < X * Y * Z:
                 out.append(_lin_to_tg(lt, (X, Y, Z)))
-    lean_tgs = corecmd.ask("enginecmd", "sample_tgs", grid=[X, Y, Z], tg=[1, 1, 1], budget=64)["tgs"]
+    lean_tgs = corecmd.ask("enginecmd", "sample_tgs", grid=[X, Y, Z], tg=[1, 1, 1], budget=64, structural=True)["tgs"]
     return out + [(int(c[0]), int(c[1]), int(c[2])) for c in lean_tgs]
 
 
