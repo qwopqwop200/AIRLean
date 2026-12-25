@@ -42,7 +42,7 @@ SUSPECT findings are printed with `--all`.
 ## What to do with a finding
 
 Every report entry ends with a "what to do" line (`advice` in
-[airlean/engine/findings.py](../airlean/engine/findings.py)). For your own kernel, and when the owner is not
+[lean/AIRLean/Verdict/Guards.lean](../lean/AIRLean/Verdict/Guards.lean)). For your own kernel, and when the owner is not
 known, it is the line for the finding's kind (`ADVICE`; every kind has one). When the owner
 label names a library, code a library generated or an Apple framework, it says instead to
 upgrade or to report upstream (to Apple for Apple code) and links this section. The kinds whose
@@ -707,7 +707,7 @@ out-of-bounds accesses, this document for the others.
 `airlean analyze|check --witness DIR` writes one small JSON file per DEFINITE finding (or
 CONFIRMED from DEFINITE) of the four stage-B-replayed producers (`sem`, `tensor-op`, `hazard-sem`,
 `api-residency`) that has a witness thread, and per DEFINITE `launch-limit` of the launch check
-([airlean/engine/verify.py](../airlean/engine/verify.py), schema `airlean-witness` version 2). It
+([lean/AIRLean/Rec/Cert.lean](../lean/AIRLean/Rec/Cert.lean), schema `airlean-witness` version 2). It
 holds:
 
 - the recording's path and the launch: process, image, seq, kernel, code identity, grid and

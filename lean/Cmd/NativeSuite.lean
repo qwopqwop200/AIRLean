@@ -42,6 +42,7 @@ import AIRLean.Verdict.ReportLint
 import AIRLean.Verdict.Seal
 import AIRLean.Verdict.Trust
 import Cmd.ProveCheck
+import Cmd.NativeSuiteWaves
 
 namespace AIRLean.Cmd.NativeSuite
 
@@ -3461,6 +3462,10 @@ private def suites : List (String × (Unit → Bool)) :=
   , ("roundoff-ext", fun () => checkRoundoffExt)
   ]
 
+private def ioSuites : List (String × IO Bool) :=
+  suites.map (fun (name, fn) => (name, pure (fn ()))) ++
+  AIRLean.Cmd.NativeSuiteWaves.waveAndCoreSuites
+
 private def containsSubstr (hay needle : String) : Bool :=
   if needle.isEmpty then true
   else (hay.splitOn needle).length > 1
@@ -3469,13 +3474,13 @@ private def matchesFilter (filters : List String) (name : String) : Bool :=
   filters.isEmpty || filters.any fun pat => name == pat || containsSubstr name pat
 
 def main (args : List String) : IO UInt32 := do
-  let selected := suites.filter fun (name, _) => matchesFilter args name
+  let selected := ioSuites.filter fun (name, _) => matchesFilter args name
   if selected.isEmpty then
-    IO.eprintln s!"native-suite: no suites matched {args} (available: {String.intercalate ", " (suites.map Prod.fst)})"
+    IO.eprintln s!"native-suite: no suites matched {args} (available: {String.intercalate ", " (ioSuites.map Prod.fst)})"
     return 2
   let mut passed : Nat := 0
   for (name, run) in selected do
-    if run () then
+    if ← run then
       IO.println s!"PASS {name}"
       passed := passed + 1
     else

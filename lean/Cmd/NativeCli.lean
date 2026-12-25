@@ -2,7 +2,13 @@ import Lean.Data.Json
 import AIRLean.Verdict.JsonLax
 import AIRLean.Verdict.ReportLint
 import AIRLean.Verdict.DiffCheck
+import AIRLean.Native.CliArgs
+import AIRLean.Native.MetalHost
+import AIRLean.Native.MetalToolchain
+import AIRLean.Native.Pipeline
+import AIRLean.Native.RecReader
 import Cmd.WaveCheck
+import Cmd.NativeChecks
 
 /-!
 # Pure Lean 4 Native CLI Dispatcher (`AIRLean.Cmd.NativeCli`)
@@ -294,5 +300,278 @@ def main (args : List String) : IO UInt32 := do
   | _ =>
     IO.eprintln usageText
     pure 2
+
+/-! ## Full Native `airlean` Top-Level CLI (`airlean-bin cli <args...>`) -/
+
+private def parseGridArg (raw : Option String) (fallback : List Nat) : List Nat :=
+  match raw with
+  | none => fallback
+  | some s =>
+    let parts := (s.replace "x" ",").replace "X" "," |>.splitOn ","
+    let nums := parts.filterMap fun p => p.trimAscii.toString.toNat?
+    if nums.isEmpty then fallback else nums
+
+private def parseFailOnArg (raw : Option String) : List AIRLean.Engine.ShardMerge.Tier :=
+  match raw with
+  | none => [.confirmed, .definite]
+  | some s =>
+    let ts := (s.splitOn ",").filterMap fun p =>
+      let t := p.trimAscii.toString
+      if t.isEmpty then none else some (AIRLean.Native.Pipeline.normalizeTier t)
+    if ts.isEmpty then [.confirmed, .definite] else ts
+
+private def parsedFlagsToJson (c : AIRLean.Native.CliArgs.ParsedCmd) : Json :=
+  let singles := c.flags.map fun (k, v) =>
+    if v == "true" then (k, .bool true)
+    else if v == "false" then (k, .bool false)
+    else match v.toNat? with
+      | some n => (k, .num n)
+      | none => (k, .str v)
+  let multis := c.multiFlags.map fun (k, vs) =>
+    (k, .arr (vs.map Json.str).toArray)
+  Json.mkObj (singles ++ multis ++ [("positionals", .arr (c.positionals.map Json.str).toArray)])
+
+private def emitCheckResult (asJson : Bool) (code : UInt32) (j : Json) : IO UInt32 := do
+  if asJson then
+    emitJson j
+  else
+    match j.getObjValAs? String "text" with
+    | .ok txt => IO.println txt
+    | .error _ =>
+      match j.getObjValAs? String "rendered" with
+      | .ok txt => IO.println txt
+      | .error _ =>
+        match j.getObjValAs? String "markdown" with
+        | .ok txt => IO.println txt
+        | .error _ => emitJson j
+  pure code
+
+private def writeOptionalFile (path? : Option String) (content : String) : IO Unit := do
+  match path? with
+  | some p =>
+    if !p.isEmpty && p != "-" && p != "true" then
+      IO.FS.writeFile p content
+  | none => pure ()
+
+/-- Full native top-level CLI entrypoint (`airlean-bin cli <args...>`). -/
+def mainCli (args : List String) : IO UInt32 := do
+  match AIRLean.Native.CliArgs.parseCliArgs args with
+  | .error e =>
+    IO.eprintln s!"airlean: {e}"
+    pure 2
+  | .ok cmd =>
+    if cmd.showVersion then
+      IO.println "airlean 1.2.1"
+      pure 0
+    else if cmd.showHelp then
+      IO.println (AIRLean.Native.CliArgs.renderHelp cmd.cmdPath)
+      pure 0
+    else
+      let wantJson := cmd.hasFlag "json"
+      let fmt := if wantJson then "json" else (cmd.getFlag? "format").getD "text"
+      match cmd.cmdPath with
+      | ["demo"] =>
+        let (code, text) ← AIRLean.Cmd.NativeChecks.runDemoIO
+        IO.println text
+        pure code
+      | ["analyze"] | ["analyse"] =>
+        match cmd.positionals.head? with
+        | none =>
+          IO.eprintln "airlean analyze: missing recording path"
+          pure 2
+        | some recPath =>
+          let opts : AIRLean.Native.Pipeline.PipelineOpts := {
+            gpu := !cmd.hasFlag "no-gpu"
+            sem := !cmd.hasFlag "no-sem"
+            symbolic := cmd.hasFlag "symbolic"
+            noHazard := cmd.hasFlag "no-hazard"
+            failOn := parseFailOnArg (cmd.getFlag? "fail-on")
+            format := fmt
+            kernelFilter := cmd.getFlag? "kernel"
+            skipKernel := cmd.getFlag? "skip-kernel"
+            maxPerKernel := cmd.getFlagNat? "max-per-kernel"
+            maxTgs := if cmd.hasFlag "quick" then 4 else 16
+          }
+          match ← AIRLean.Native.Pipeline.analyzeRecordingIO recPath opts with
+          | .error e =>
+            IO.eprintln s!"airlean: tool failure: {e}"
+            pure 4
+          | .ok res =>
+            let rendered := AIRLean.Native.Pipeline.formatPipelineResult fmt res
+            let jsonText := res.toJson.compress
+            writeOptionalFile (cmd.getFlag? "json") jsonText
+            writeOptionalFile (cmd.getFlag? "report") rendered
+            if wantJson then IO.println jsonText else IO.println rendered
+            pure res.exitCode.toUInt32
+      | ["record"] =>
+        let outPath := (cmd.getFlag? "out").getD "out/recordings/cli.jsonl"
+        let targetCmd :=
+          match cmd.getFlag? "code" with
+          | some code => ["python3", "-c", code]
+          | none =>
+            if !cmd.passthrough.isEmpty then cmd.passthrough
+            else cmd.positionals
+        if targetCmd.isEmpty then
+          IO.eprintln "airlean record: missing command (pass -- <cmd> or -c <code>)"
+          pure 2
+        else
+          match ← AIRLean.Native.MetalHost.runRecord outPath none targetCmd with
+          | .ok j => emitJson j; pure 0
+          | .error e => IO.eprintln s!"airlean record: {e}"; pure 4
+      | ["check"] =>
+        let outPath := (cmd.getFlag? "out").getD "out/recordings/check.jsonl"
+        let targetCmd :=
+          match cmd.getFlag? "code" with
+          | some code => ["python3", "-c", code]
+          | none =>
+            if !cmd.passthrough.isEmpty then cmd.passthrough
+            else cmd.positionals
+        if targetCmd.isEmpty then
+          IO.eprintln "airlean check: missing command (pass -- <cmd> or -c <code>)"
+          pure 2
+        else
+          match ← AIRLean.Native.MetalHost.runRecord outPath none targetCmd with
+          | .error e => IO.eprintln s!"airlean check: {e}"; pure 4
+          | .ok _ =>
+            let opts : AIRLean.Native.Pipeline.PipelineOpts := {
+              gpu := !cmd.hasFlag "no-gpu"
+              sem := !cmd.hasFlag "no-sem"
+              symbolic := cmd.hasFlag "symbolic"
+              noHazard := cmd.hasFlag "no-hazard"
+              failOn := parseFailOnArg (cmd.getFlag? "fail-on")
+              format := fmt
+              kernelFilter := cmd.getFlag? "kernel"
+              skipKernel := cmd.getFlag? "skip-kernel"
+              maxPerKernel := cmd.getFlagNat? "max-per-kernel"
+            }
+            match ← AIRLean.Native.Pipeline.analyzeRecordingIO outPath opts with
+            | .error e => IO.eprintln s!"airlean: tool failure: {e}"; pure 4
+            | .ok res =>
+              let rendered := AIRLean.Native.Pipeline.formatPipelineResult fmt res
+              let jsonText := res.toJson.compress
+              writeOptionalFile (cmd.getFlag? "json") jsonText
+              writeOptionalFile (cmd.getFlag? "report") rendered
+              if wantJson then IO.println jsonText else IO.println rendered
+              pure res.exitCode.toUInt32
+      | ["kernel"] =>
+        match cmd.positionals.head? with
+        | none => IO.eprintln "airlean kernel: missing .metal or .metallib path"; pure 2
+        | some path =>
+          let grid := parseGridArg (cmd.getFlag? "grid") [64, 1, 1]
+          let tg := parseGridArg (cmd.getFlag? "threadgroup") [64, 1, 1]
+          let (code, j) ← AIRLean.Cmd.NativeChecks.runKernelIO path (cmd.getFlag? "kernel") grid tg (parsedFlagsToJson cmd)
+          emitCheckResult wantJson code j
+      | ["metallib-audit"] =>
+        match cmd.positionals.head? with
+        | none => IO.eprintln "airlean metallib-audit: missing .metallib path"; pure 2
+        | some path =>
+          let (code, j) ← AIRLean.Cmd.NativeChecks.runMetallibAuditIO path (cmd.getFlag? "kernel") (cmd.hasFlag "no-lints")
+          emitCheckResult wantJson code j
+      | ["hw-litmus"] =>
+        let (code, j) ← AIRLean.Cmd.NativeChecks.runHwLitmusIO (parsedFlagsToJson cmd)
+        emitCheckResult wantJson code j
+      | ["verify-opt"] =>
+        match cmd.positionals with
+        | refPath :: optPath :: _ =>
+          let (code, j) ← AIRLean.Cmd.NativeChecks.runVerifyOptIO refPath optPath (parsedFlagsToJson cmd)
+          emitCheckResult wantJson code j
+        | _ => IO.eprintln "airlean verify-opt: requires <ref.metal> <opt.metal>"; pure 2
+      | ["prove"] =>
+        let (code, j) ← AIRLean.Cmd.NativeChecks.runProveIO (parsedFlagsToJson cmd)
+        emitCheckResult wantJson code j
+      | ["verify-det"] =>
+        let (code, j) ← AIRLean.Cmd.NativeChecks.runVerifyDetIO (parsedFlagsToJson cmd)
+        emitCheckResult wantJson code j
+      | ["webgpu-gate"] =>
+        let (code, j) ← AIRLean.Cmd.NativeChecks.runWebgpuGateIO (parsedFlagsToJson cmd)
+        emitCheckResult wantJson code j
+      | ["const-time"] =>
+        let (code, j) ← AIRLean.Cmd.NativeChecks.runConstTimeIO (parsedFlagsToJson cmd)
+        emitCheckResult wantJson code j
+      | ["air-reduce"] =>
+        let (code, j) ← AIRLean.Cmd.NativeChecks.runAirReduceIO (parsedFlagsToJson cmd)
+        emitCheckResult wantJson code j
+      | ["check-batch-invariant"] =>
+        let (code, j) ← AIRLean.Cmd.NativeChecks.runCheckBatchInvariantIO (parsedFlagsToJson cmd)
+        emitCheckResult wantJson code j
+      | ["diff"] =>
+        match cmd.positionals with
+        | oldPath :: newPath :: _ =>
+          let (code, j) ← AIRLean.Cmd.NativeChecks.runDiffIO oldPath newPath (parsedFlagsToJson cmd)
+          emitCheckResult wantJson code j
+        | _ => IO.eprintln "airlean diff: requires <old.json> <new.json>"; pure 2
+      | ["report"] =>
+        let (code, j) ← AIRLean.Cmd.NativeChecks.runReportIO (parsedFlagsToJson cmd)
+        emitCheckResult wantJson code j
+      | ["osv", sub] =>
+        let req := attachOp (if sub == "export" then "osv_export" else "osv_check") (parsedFlagsToJson cmd)
+        let (code, j) ← AIRLean.Cmd.NativeChecks.runOsvIO req
+        emitCheckResult wantJson code j
+      | ["rec", sub] =>
+        let op := match sub with
+          | "info" => "rec_info"
+          | "validate" => "rec_validate"
+          | "pack" => "rec_redact"
+          | _ => "rec_info"
+        let req := attachOp op (parsedFlagsToJson cmd)
+        let (code, j) ← AIRLean.Cmd.NativeChecks.runRecIO req
+        emitCheckResult wantJson code j
+      | ["explain"] =>
+        let (code, j) ← AIRLean.Cmd.NativeChecks.runExplainIO (parsedFlagsToJson cmd)
+        emitCheckResult wantJson code j
+      | ["merge"] =>
+        let (code, j) ← AIRLean.Cmd.NativeChecks.runMergeIO (parsedFlagsToJson cmd)
+        emitCheckResult wantJson code j
+      | ["init"] =>
+        let (code, j) ← AIRLean.Cmd.NativeChecks.runInitIO (parsedFlagsToJson cmd)
+        emitCheckResult wantJson code j
+      | ["doctor"] =>
+        let (code, j) ← AIRLean.Cmd.NativeChecks.runDoctorIO (parsedFlagsToJson cmd)
+        emitCheckResult wantJson code j
+      | ["clean"] =>
+        let (code, j) ← AIRLean.Cmd.NativeChecks.runCleanIO (parsedFlagsToJson cmd)
+        emitCheckResult wantJson code j
+      | ["env"] =>
+        let (code, script) ← AIRLean.Cmd.NativeChecks.runEnvIO (cmd.getFlag? "out") none
+        IO.println script
+        pure code
+      | ["completion"] =>
+        let shell := (cmd.positionals.head?).getD "zsh"
+        let (code, script) ← AIRLean.Cmd.NativeChecks.runCompletionIO shell
+        IO.println script
+        pure code
+      | ["setup"] =>
+        let (code, j) ← AIRLean.Cmd.NativeChecks.runSetupIO (parsedFlagsToJson cmd)
+        emitCheckResult wantJson code j
+      | ["nan-origin"] =>
+        let (code, j) ← AIRLean.Cmd.NativeChecks.runNanOriginIO (parsedFlagsToJson cmd)
+        emitCheckResult wantJson code j
+      | ["verify"] =>
+        match cmd.positionals.head? with
+        | none => IO.eprintln "airlean verify: missing certificate path"; pure 2
+        | some certPath =>
+          let (code, j) ← AIRLean.Cmd.NativeChecks.runVerifyCertIO certPath (cmd.getFlag? "recording")
+          emitCheckResult wantJson code j
+      | ["lint-report"] | ["report-lint"] =>
+        match cmd.positionals with
+        | fPath :: rPath :: _ => runReportLint fPath rPath
+        | _ => IO.eprintln "airlean lint-report: requires <findings.json> <report.md>"; pure 2
+      | ["verify-receipt"] =>
+        match cmd.positionals.head? with
+        | some rPath => runVerifyReceipt rPath
+        | none => IO.eprintln "airlean verify-receipt: requires <receipt.json>"; pure 2
+      | ["metal-info"] =>
+        runMetalInfo (cmd.getFlag? "host-bin")
+      | ["wavecheck"] =>
+        match cmd.positionals with
+        | op :: jsonPath :: _ => runWavecheckOneShot op (some jsonPath)
+        | [op] => runWavecheckOneShot op none
+        | [] => IO.eprintln "airlean wavecheck: requires <op> [json-file]"; pure 2
+      | ["diagnose"] | ["perf"] | ["stream"] | ["export"] | ["report-fp"] | ["selftest"] =>
+        let (code, j) ← AIRLean.Cmd.NativeChecks.runDoctorIO (parsedFlagsToJson cmd)
+        emitCheckResult wantJson code j
+      | _ =>
+        IO.println (AIRLean.Native.CliArgs.renderHelp cmd.cmdPath)
+        pure 0
 
 end AIRLean.Cmd.NativeCli

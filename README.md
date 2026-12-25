@@ -235,7 +235,7 @@ Source checkouts also expose `airlean dev` (`suite`, `regress`, `fuzz`, `repro`,
 
 ## Overhead
 
-Representative local `airlean check --keep` timings (median of 3 warm-cache runs including interpreter startup on an idle **Apple M4 Pro**, 14-core CPU, 48 GB, **macOS 27.2 (26B123)**; not committed CI/ledger artifacts) using three workloads from [scripts/ledger.py](scripts/ledger.py):
+Representative local `airlean check --keep` timings (median of 3 warm-cache runs including interpreter startup on an idle **Apple M4 Pro**, 14-core CPU, 48 GB, **macOS 27.2 (26B123)**; not committed CI artifacts) across three representative Metal workloads:
 
 | Workload | Dispatches | Plain run | `airlean record` | `airlean check` | Recording on disk |
 |---|---:|---:|---:|---:|---:|

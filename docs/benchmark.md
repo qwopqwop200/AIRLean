@@ -226,7 +226,7 @@ segfaults), compiler (Apple GPU back end).
 The result lines of the last full run (2026-12-16, commit `797523e03dfc`, with Lean deciding
 every CONFIRMED and DEFINITE tier; not yet re-run since the post-`797523e03dfc` registry additions
 noted below), each with its environment manifest, are committed as
-[eval/bench/results.jsonl](../eval/bench/results.jsonl): one run of every case on an Apple M4 Pro (20 GPU
+`eval/bench/results.jsonl` (historical archive prior to the Lean-native migration): one run of every case on an Apple M4 Pro (20 GPU
 cores, 48 GB), macOS 27.2 (26B123), Python 3.12.7, MLX 0.32.4 / 0.32.5 / main b38ebf4, PyTorch
 2.9.1 / 2.15.0 / 2.17.0.dev20261209, llama.cpp `b13115` (`98c7da3730c4`). The summary below and the per-case tables
 are the output of
@@ -380,7 +380,7 @@ python -m airlean.dev.bench_hist --clean                        # delete the bui
 
 ### Method
 
-- **Cases.** [eval/bench/hist-cases.tsv](../eval/bench/hist-cases.tsv), frozen before any `airlean check`
+- **Cases.** `eval/bench/hist-cases.tsv`, frozen before any `airlean check`
   run: fix PRs sampled by a GitHub search before AIRLean ran on any of them (every llama.cpp/ggml
   and MLX row of the sample, and 27 PyTorch rows). Each row names the commit or wheel with the
   bug (`parent`), the one with the fix (`fix`), a bug class, a CWE, the trigger and the kernels
@@ -392,7 +392,7 @@ python -m airlean.dev.bench_hist --clean                        # delete the bui
 - **Triggers** come from the PR: its own regression test (`tbo:fix`, test-backend-ops built from
   the fix's test file against the parent's ggml), the upstream test it cites (`tbo:self`), or its
   report (a spec of the ggml audit harness, `test-llama-archs`, or a Python program under
-  [eval/bench/hist/](../eval/bench/hist/) that exits 1 when the result is wrong). Each was first run on its
+  `eval/bench/hist/` that exits 1 when the result is wrong). Each was first run on its
   own (the *oracle*): it fails at the parent and passes at the fix, except where the bug is
   silent without Metal validation (stated per case).
 - **Builds.** llama.cpp: one blobless clone, each side built with CMake/Ninja, the binary's
@@ -407,7 +407,7 @@ python -m airlean.dev.bench_hist --clean                        # delete the bui
   kernels, no launch). Recall = detected / (detected + missed + not-analysed), with a Wilson 95%
   interval.
 - **False positives.** Every CONFIRMED/DEFINITE finding at the fix side was checked by hand
-  ([eval/bench/hist-notes.tsv](../eval/bench/hist-notes.tsv), column `fix`): `true` when it is real and not
+  (`eval/bench/hist-notes.tsv`, column `fix`): `true` when it is real and not
   the case's bug, else it is a false positive. The fix sides on which check finished are the
   controls of the false-positive rate.
 - **Time to detect** is the wall time of `airlean check` at the parent (recording, both stages,
@@ -419,7 +419,7 @@ All 55 run cases on M4 Pro, macOS 27.2, Python 3.12.7 (collected across four com
 2026-12-13: `ad1015fb3932`, `a1a72505aff2`, `2cbdb483bf5e`, and `477944bbda10+dirty`; the
 `+dirty` subset had uncommitted working-tree changes during collection and is not strictly
 reproducible from a clean git commit). The result
-lines, each with its manifest, are [eval/bench/hist-results.jsonl](../eval/bench/hist-results.jsonl);
+lines, each with its manifest, are `eval/bench/hist-results.jsonl`;
 `--summary` prints the summary below and `--summary --markdown` prints the per-case table (with
 the reason for every miss, exclusion and not-run row):
 
@@ -565,7 +565,7 @@ Three levels from the repository root (reference machine: Apple M4 Pro 48 GB, ma
 
 ### Interpreters
 
-Pinned requirements for `airlean.dev.bench.VENVS` live in [scripts/venvs/](../scripts/venvs/):
+Pinned requirements for historical `airlean.dev.bench.VENVS` (prior to the Lean-native migration):
 
 | bench key | path | libraries | requirements |
 |---|---|---|---|

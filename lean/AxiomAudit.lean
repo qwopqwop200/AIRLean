@@ -1,5 +1,6 @@
 import Lean
 import AIRLean
+import Cmd.NativeChecks
 
 /-!
 # Axiom audit (CI, `.github/workflows/lean.yml`; `tests/lean/test_lean.py::test_axiom_audit`)
@@ -2236,3 +2237,43 @@ end AxiomAudit
   AIRLean.Verdict.ClangAbiParse.mslVecSpec_bool_align1
   AIRLean.Verdict.ClangAbiParse.parseClangLayout_deterministic
   AIRLean.Verdict.ClangAbiParse.checkClangVsAirAbi_sound
+  AIRLean.Native.CliArgs.parseCliArgs_help_flag
+  AIRLean.Native.CliArgs.parseCliArgs_version_flag
+  AIRLean.Native.CliArgs.parseCliArgs_deterministic
+  AIRLean.Native.CliArgs.allContractCommands_nonempty
+  AIRLean.Native.CliArgs.renderHelp_contains_usage
+  AIRLean.Native.CliArgs.parseCliArgs_empty_shows_help
+  AIRLean.Native.RecReader.filterDispatches_length_le
+  AIRLean.Native.RecReader.filterDispatches_respects_kernel_allow
+  AIRLean.Native.RecReader.filterDispatches_respects_skip
+  AIRLean.Native.RecReader.filterDispatches_shard_disjoint
+  AIRLean.Native.RecReader.filterDispatches_maxPerKernel_bound
+  AIRLean.Native.RecReader.parseRecordingText_empty
+  AIRLean.Native.MetalHost.ReplaySpec.toJson_has_kernel
+  AIRLean.Native.MetalHost.ReplayBytesSpec.fromJson_toJson
+  AIRLean.Native.MetalHost.ReplayOutput.fromJson_toJson
+  AIRLean.Native.MetalHost.ReplayResult.ok_of_completed
+  AIRLean.Native.MetalHost.parseShaderValidationDiagnostics_nonempty_iff
+  AIRLean.Native.MetalHost.parseShaderValidationDiagnostics_sound
+  AIRLean.Native.MetalHost.parseShaderValidationDiagnostics_empty
+  AIRLean.Native.MetalHost.LitmusRunSpec.toJson_has_kernel
+  AIRLean.Native.MetalHost.MetalDeviceInfo.toJson_available
+  AIRLean.Native.MetalToolchain.buildMetalArgs_contains_emit_llvm
+  AIRLean.Native.MetalToolchain.buildMetalArgs_fastMath_flag
+  AIRLean.Native.MetalToolchain.buildMetalArgs_contains_io
+  AIRLean.Native.MetalToolchain.buildMetallibArgs_contains_output
+  AIRLean.Native.MetalToolchain.buildDisasmArgs_metallib_flag
+  AIRLean.Native.MetalToolchain.isMissingToolchainError_sound
+  AIRLean.Native.MetalToolchain.isMissingToolchainError_empty
+  AIRLean.Native.MetalToolchain.extractKernelNamesFromLL_empty
+  AIRLean.Native.Pipeline.decidePipelineExit_tool_precedence
+  AIRLean.Native.Pipeline.decidePipelineExit_findings_precedence
+  AIRLean.Native.Pipeline.decidePipelineExit_untrusted
+  AIRLean.Native.Pipeline.decidePipelineExit_clean
+  AIRLean.Native.Pipeline.findingsV1_schema_version
+  AIRLean.Native.Pipeline.pipelineFinding_tier_closed
+  AIRLean.Cmd.NativeChecks.demoKernelBuggy_nonempty
+  AIRLean.Cmd.NativeChecks.demoKernelFixed_nonempty
+  AIRLean.Cmd.NativeChecks.checkExitCode_valid
+  AIRLean.Cmd.NativeChecks.envScript_sets_dyld
+  AIRLean.Cmd.NativeChecks.completionScript_supported_shells
