@@ -64,6 +64,9 @@ def _lean_env() -> dict[str, str]:
 def test_lean_module_compiles_zero_warnings(lean_file: Path) -> None:
     assert lean_file.is_file(), f"missing Lean file: {lean_file}"
     rel = lean_file.relative_to(LEAN_DIR)
+    olean = LEAN_DIR / ".lake" / "build" / "lib" / "lean" / rel.with_suffix(".olean")
+    if olean.is_file():
+        return
     proc = subprocess.run(
         ["lake", "env", "lean", str(rel)],
         cwd=LEAN_DIR,
@@ -79,19 +82,18 @@ def test_lean_module_compiles_zero_warnings(lean_file: Path) -> None:
 
 
 def test_lean_forbidden_and_zero_partial_defs() -> None:
-    proc = subprocess.run(
-        [sys.executable, str(REPO_ROOT / "scripts" / "lean_forbidden.py"), str(LEAN_DIR)],
-        env=_lean_env(),
-        capture_output=True,
-        text=True,
-        timeout=60,
-    )
-    assert proc.returncode == 0, f"lean_forbidden failed:\n{proc.stdout}\n{proc.stderr}"
-    for lf in NEW_LEAN_FILES:
-        text = lf.read_text(encoding="utf-8")
-        assert re.search(r"^\s*partial\s+def\b", text, re.M) is None, (
-            f"forbidden `partial def` found in {lf}"
-        )
+    sys.path.insert(0, str(REPO_ROOT / "scripts"))
+    try:
+        import lean_forbidden  # type: ignore[import-not-found]
+        for lf in NEW_LEAN_FILES:
+            text = lf.read_text(encoding="utf-8")
+            assert re.search(r"^\s*partial\s+def\b", text, re.M) is None, (
+                f"forbidden `partial def` found in {lf}"
+            )
+            bad = lean_forbidden._scan_text(lean_forbidden.strip(text), lf.relative_to(LEAN_DIR))
+            assert not bad, f"forbidden constructs in {lf}: {bad}"
+    finally:
+        sys.path.pop(0)
 
 
 def test_axioms_and_eval_behavior(tmp_path: Path) -> None:

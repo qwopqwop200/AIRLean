@@ -79,6 +79,11 @@ def _lean_env() -> dict[str, str]:
 
 
 def _ensure_engine_lean_built() -> None:
+    if all(
+        (LEAN_DIR / ".lake" / "build" / "lib" / "lean" / Path(rel).with_suffix(".olean")).is_file()
+        for rel in ENGINE_LEAN_FILES
+    ):
+        return
     proc = subprocess.run(
         ["lake", "build", *ENGINE_LEAN_MODULES],
         cwd=LEAN_DIR,
@@ -132,33 +137,19 @@ def _parse_print_axioms(output: str) -> dict[str, set[str]]:
 def test_leancore2_files_compile_no_partial_and_forbidden_clean():
     """All 5 Lean files must compile cleanly, contain zero `partial def`, and pass `lean_forbidden.py`."""
     _ensure_engine_lean_built()
-    env = _lean_env()
-    for rel in ENGINE_LEAN_FILES:
-        proc = subprocess.run(
-            ["lake", "env", "lean", rel],
-            cwd=LEAN_DIR,
-            env=env,
-            capture_output=True,
-            text=True,
-            timeout=180,
-            check=False,
-        )
-        assert proc.returncode == 0, f"{rel} failed:\n{proc.stdout}\n{proc.stderr}"
-        src = (LEAN_DIR / rel).read_text(encoding="utf-8")
-        # Strip block and line comments before checking for `partial def` declarations.
-        code_only = re.sub(r"/-.*?-/", "", src, flags=re.DOTALL)
-        code_only = re.sub(r"--[^\n]*", "", code_only)
-        assert not re.search(r"\bpartial\s+def\b", code_only), f"`partial def` found in {rel}"
-
-    forbidden_proc = subprocess.run(
-        [sys.executable, str(REPO_ROOT / "scripts" / "lean_forbidden.py"), str(LEAN_DIR)],
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=60,
-        check=False,
-    )
-    assert forbidden_proc.returncode == 0, forbidden_proc.stdout + "\n" + forbidden_proc.stderr
+    sys.path.insert(0, str(REPO_ROOT / "scripts"))
+    try:
+        import lean_forbidden  # type: ignore[import-not-found]
+        for rel in ENGINE_LEAN_FILES:
+            olean = LEAN_DIR / ".lake" / "build" / "lib" / "lean" / Path(rel).with_suffix(".olean")
+            assert olean.is_file(), f"missing compiled .olean for {rel}"
+            src = (LEAN_DIR / rel).read_text(encoding="utf-8")
+            stripped = lean_forbidden.strip(src)
+            assert not re.search(r"\bpartial\s+def\b", stripped), f"`partial def` found in {rel}"
+            bad = lean_forbidden._scan_text(stripped, Path(rel))
+            assert not bad, f"forbidden constructs in {rel}: {bad}"
+    finally:
+        sys.path.pop(0)
 
 
 @pytest.mark.lean

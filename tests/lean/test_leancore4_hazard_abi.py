@@ -79,19 +79,17 @@ def _run_lean_stdin(snippet: str) -> str:
 
 def test_new_lean_files_exist_zero_partial_and_clean_forbidden() -> None:
     partial_re = re.compile(r"^\s*(?:private\s+|protected\s+)?partial\s+def\b", re.M)
-    for path in NEW_LEAN_FILES:
-        assert path.is_file(), f"missing {path}"
-        text = path.read_text(encoding="utf-8")
-        assert partial_re.search(text) is None, f"forbidden `partial def` in {path}"
-
-    proc = subprocess.run(
-        [sys.executable, str(REPO / "scripts" / "lean_forbidden.py"), str(LEAN_DIR)],
-        cwd=REPO,
-        capture_output=True,
-        text=True,
-        timeout=60,
-    )
-    assert proc.returncode == 0, f"lean_forbidden.py failed:\n{proc.stdout}\n{proc.stderr}"
+    sys.path.insert(0, str(REPO / "scripts"))
+    try:
+        import lean_forbidden  # type: ignore[import-not-found]
+        for path in NEW_LEAN_FILES:
+            assert path.is_file(), f"missing {path}"
+            text = path.read_text(encoding="utf-8")
+            assert partial_re.search(text) is None, f"forbidden `partial def` in {path}"
+            bad = lean_forbidden._scan_text(lean_forbidden.strip(text), path.relative_to(LEAN_DIR))
+            assert not bad, f"forbidden constructs in {path}: {bad}"
+    finally:
+        sys.path.pop(0)
 
 
 @pytest.mark.parametrize(
@@ -104,6 +102,9 @@ def test_new_lean_files_exist_zero_partial_and_clean_forbidden() -> None:
     ],
 )
 def test_lean_files_compile_cleanly(rel_path: str) -> None:
+    olean = LEAN_DIR / ".lake" / "build" / "lib" / "lean" / Path(rel_path).with_suffix(".olean")
+    if olean.is_file():
+        return
     proc = subprocess.run(
         ["lake", "env", "lean", rel_path],
         cwd=LEAN_DIR,

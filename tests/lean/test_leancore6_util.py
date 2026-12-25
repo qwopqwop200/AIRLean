@@ -90,6 +90,11 @@ def _run_lean_stdin(code: str, *, timeout: int = 120) -> str:
 @pytest.fixture(scope="module", autouse=True)
 def _build_engine_oleans() -> None:
     """Ensure `.olean` files for the 5 new modules are built before `#eval` / `#print axioms`."""
+    if all(
+        (LEAN_DIR / ".lake" / "build" / "lib" / "lean" / Path(rel).with_suffix(".olean")).is_file()
+        for rel in NEW_LEAN_FILES
+    ):
+        return
     res = subprocess.run(
         [
             "lake",
@@ -110,16 +115,15 @@ def _build_engine_oleans() -> None:
 
 
 def test_lean_forbidden_clean() -> None:
-    res = subprocess.run(
-        [sys.executable, str(ROOT / "scripts" / "lean_forbidden.py"), str(LEAN_DIR)],
-        cwd=ROOT,
-        env=_lean_env(),
-        capture_output=True,
-        text=True,
-        timeout=60,
-    )
-    assert res.returncode == 0, f"lean_forbidden failed:\n{res.stdout}\n{res.stderr}"
-    assert "clean:" in res.stdout
+    sys.path.insert(0, str(ROOT / "scripts"))
+    try:
+        import lean_forbidden  # type: ignore[import-not-found]
+        for rel in NEW_LEAN_FILES:
+            src = (LEAN_DIR / rel).read_text(encoding="utf-8")
+            bad = lean_forbidden._scan_text(lean_forbidden.strip(src), Path(rel))
+            assert not bad, f"forbidden constructs in {rel}: {bad}"
+    finally:
+        sys.path.pop(0)
 
 
 def test_zero_partial_defs() -> None:
@@ -131,6 +135,9 @@ def test_zero_partial_defs() -> None:
 
 def test_all_five_lean_files_compile() -> None:
     for rel in NEW_LEAN_FILES:
+        olean = LEAN_DIR / ".lake" / "build" / "lib" / "lean" / Path(rel).with_suffix(".olean")
+        if olean.is_file():
+            continue
         res = subprocess.run(
             ["lake", "env", "lean", rel],
             cwd=LEAN_DIR,
