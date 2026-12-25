@@ -465,3 +465,10 @@ import AIRLean.Report.PatchGen
 import AIRLean.Report.PerfDiff
 import AIRLean.Verdict.AutoHarness
 import AIRLean.Verdict.ClangAbiParse
+
+-- Pure-Lean Native CLI, Recording Reader, Metal Host/Toolchain & Pipeline
+import AIRLean.Native.CliArgs
+import AIRLean.Native.MetalHost
+import AIRLean.Native.MetalToolchain
+import AIRLean.Native.Pipeline
+import AIRLean.Native.RecReader
