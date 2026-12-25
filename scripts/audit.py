@@ -641,60 +641,12 @@ _DECL_BOUNDARY = (
 )
 
 
-_ARCH_JUMP = re.compile(r'/-|--|"')
-_ARCH_COMMENT_JUMP = re.compile(r'/-|-/')
-_ARCH_STR_END = re.compile(r'[^"\\]+|\\.|"')
-
-
-def _strip_lean_comments(text: str) -> str:
-    out: list[str] = []
-    i, n = 0, len(text)
-    while i < n:
-        m = _ARCH_JUMP.search(text, i)
-        if m is None:
-            out.append(text[i:])
-            break
-        if m.start() > i:
-            out.append(text[i : m.start()])
-        i = m.start()
-        tok = m.group(0)
-        if tok == "/-":
-            depth, start, i = 1, i, i + 2
-            while i < n and depth:
-                cm = _ARCH_COMMENT_JUMP.search(text, i)
-                if cm is None:
-                    i = n
-                    break
-                depth += 1 if cm.group(0) == "/-" else -1
-                i = cm.end()
-            nl = text.count("\n", start, i)
-            if nl:
-                out.append("\n" * nl)
-        elif tok == "--":
-            j = text.find("\n", i)
-            i = n if j < 0 else j
-        else:  # tok == '"'
-            j = i + 1
-            while j < n:
-                sm = _ARCH_STR_END.match(text, j)
-                if sm is None:
-                    j += 1
-                    continue
-                j = sm.end()
-                if sm.group(0) == '"':
-                    break
-            out.append(text[i:j])
-            i = j
-    return "".join(out)
-
-
 def _check_partial_def_ratchet(root: Path) -> list[str]:
-    count = 0
-    for p in sorted((root / "lean" / "AIRLean").rglob("*.lean")):
-        raw = p.read_text(encoding="utf-8")
-        if "partial" not in raw:
-            continue
-        count += len(_PARTIAL_RE.findall(_strip_lean_comments(raw)))
+    count = sum(
+        len(_PARTIAL_RE.findall(strip(raw)))
+        for p in sorted((root / "lean" / "AIRLean").rglob("*.lean"))
+        if "partial" in (raw := p.read_text(encoding="utf-8"))
+    )
     return [f"lean/AIRLean partial def count {count} exceeds {MAX_PARTIAL_DEFS}"] if count > MAX_PARTIAL_DEFS else []
 
 
@@ -744,7 +696,7 @@ def _check_no_wildcard_classifiers(root: Path) -> list[str]:
             if not p.is_file():
                 errors.append(f"{rel}: missing file for --no-wildcard check")
                 return None
-            cache[rel] = _strip_lean_comments(p.read_text(encoding="utf-8"))
+            cache[rel] = strip(p.read_text(encoding="utf-8"))
         return cache[rel]
 
     for rel, ind_name, def_name in NO_WILDCARD_CLASSIFIERS:
