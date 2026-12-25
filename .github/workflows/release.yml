@@ -56,8 +56,30 @@ jobs:
           use-github-cache: false
       - name: Lean proof check (leanchecker) and interpreter crosscheck
         run: |
-          (cd lean && lake env leanchecker AIRLean && lake env leanchecker Cmd)
-          uv run --no-project --python 3.12 python scripts/lean_interp_crosscheck.py
+          set -euo pipefail
+          LOGS="$(mktemp -d)"
+          trap 'rm -rf "$LOGS"' EXIT
+          (cd lean && lake env leanchecker AIRLean) >"$LOGS/lc_air.log" 2>&1 & p_air=$!
+          (cd lean && lake env leanchecker Cmd) >"$LOGS/lc_cmd.log" 2>&1 & p_cmd=$!
+          (uv run --no-project --python 3.12 python scripts/lean_interp_crosscheck.py) >"$LOGS/ic.log" 2>&1 & p_ic=$!
+          rc=0
+          for pair in \
+            "$p_air:leanchecker AIRLean:$LOGS/lc_air.log" \
+            "$p_cmd:leanchecker Cmd:$LOGS/lc_cmd.log" \
+            "$p_ic:lean_interp_crosscheck:$LOGS/ic.log"; do
+            pid="${pair%%:*}"; rest="${pair#*:}"
+            label="${rest%%:*}"; log="${rest#*:}"
+            if wait "$pid"; then
+              echo "::group::PASS $label"
+              cat "$log"
+              echo "::endgroup::"
+            else
+              echo "::error::FAIL $label"
+              cat "$log" >&2
+              rc=1
+            fi
+          done
+          exit "$rc"
       - name: Pre-flight
         run: scripts/preflight.sh
 
@@ -98,7 +120,20 @@ jobs:
         if: github.event_name == 'push'
         run: test -f "dist/airlean-${GITHUB_REF_NAME#v}-py3-none-macosx_15_0_arm64.whl"
       - name: The wheel is under PyPI's 100 MB file limit
-        run: for f in dist/*; do test "$(stat -f %z "$f")" -lt 100000000 || { echo "$f is too big"; exit 1; }; done
+        run: |
+          {
+            echo "### Release Wheel Artifacts"
+            echo "| File | Size | SHA-256 |"
+            echo "| --- | ---: | --- |"
+          } >> "$GITHUB_STEP_SUMMARY"
+          for f in dist/*; do
+            sz="$(stat -f %z "$f")"
+            test "$sz" -lt 100000000 || { echo "::error::$f is too big ($sz bytes)"; exit 1; }
+            mb="$(awk -v s="$sz" 'BEGIN { printf "%.2f MiB", s / 1048576 }')"
+            sha="$(shasum -a 256 "$f" | awk '{print $1}')"
+            echo "PASS $(basename "$f"): $mb ($sz bytes) sha256=${sha:0:16}..."
+            echo "| \`$(basename "$f")\` | $mb | \`$sha\` |" >> "$GITHUB_STEP_SUMMARY"
+          done
       - name: The installed wheel runs its Lean executables and bundled CaDiCaL
         # outside the checkout, so that the installed package is imported; no lake or elan is asked
         working-directory: ${{ runner.temp }}

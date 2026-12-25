@@ -55,7 +55,7 @@ def relink(name: str, out: Path) -> None:
     """Link executable `name` again from the objects and flags of lake's link, with
     libleanshared.dylib, found at run time in ../lib, instead of Lean's static libraries."""
     toolchain, args = lake_link(name)
-    extra = ["-lleanshared", "-Wl,-rpath,@executable_path/../lib"]
+    extra = ["-lleanshared", "-Wl,-rpath,@executable_path/../lib", "-Wl,-dead_strip", "-Wl,-x"]
     if not any(a.startswith("-mmacosx-version-min=") for a in args):
         extra.append("-mmacosx-version-min=15.0")
     args = [a for a in args if a not in STATIC] + extra
@@ -63,6 +63,10 @@ def relink(name: str, out: Path) -> None:
                        text=True)
     if r.returncode:
         raise ToolError(f"linking {name} against {leanexe.SHARED} failed: {r.stderr[-1000:]}")
+    if (toolchain / "bin" / "lean").is_file() and platform.system() == "Darwin":
+        st = subprocess.run(["strip", "-x", str(out)], capture_output=True, text=True)
+        if st.returncode:
+            raise ToolError(f"stripping {name} failed: {st.stderr[-1000:]}")
 
 
 def _verify_arm64_macho(path: Path) -> None:

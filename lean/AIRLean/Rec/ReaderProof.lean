@@ -13,10 +13,11 @@ Proves core soundness and safety invariants of `AIRLean.Rec.*`:
    parent-traversal components across both `/` and `\`, free of NUL / ASCII control characters,
    and strictly confined inside the root directory under segment-by-segment path evaluation
    (`walkPath`).
-2. **Blob store bounds (`Rec/Blobs.lean`)**: header validity (`kind ∈ {0, 1}`, `codec ∈ {0..3}`),
-   record size caps (`e.n ≤ maxRecordBytes`, `e.sn ≤ maxRecordBytes`, uncompressed `e.sn = e.n`),
-   manifest chunk-count cap (`(chunkIds m).size ≤ maxManifestNodes`), `shuffle4`/`unshuffle4`
-   size preservation, and `decompressLz4Raw` zero-length behavior.
+2. **Blob store bounds (`Rec/Blobs.lean`)**: header validity (`kind ∈ {0, 1}`, `codec ∈ {0..5}`),
+   record size caps (`e.n ≤ maxRecordBytes`, `e.sn ≤ maxRecordBytes`, uncompressed `e.sn = e.n`,
+   uniform-fill `e.sn = 1`), manifest chunk-count cap (`(chunkIds m).size ≤ maxManifestNodes`),
+   `shuffle4`/`unshuffle4`/`shuffle2`/`unshuffle2`/`decodeUniform` size preservation, and
+   `decompressLz4Raw` zero-length behavior.
 3. **Byte-slice and GPU overlay bounds (`Rec/Recording.lean`)**: `Src.sub` exact length
    `min n (s.size - lo)`, `overlay` / `copyCovers` domain equivalence, right-edge zero-length
    rejection (`b.length > 0 → k = c.src.size → overlay b c = none`), full in-bounds slice
@@ -150,29 +151,35 @@ private theorem uint8_eq_of_toNat_eq {a b : UInt8} (h : a.toNat = b.toNat) : a =
       exact BitVec.eq_of_toNat_eq h
 
 theorem blobHeaderOk_sound {kind codec : UInt8} (h : blobHeaderOk kind codec = true) :
-    (kind = 0 ∨ kind = 1) ∧ (codec = 0 ∨ codec = 1 ∨ codec = 2 ∨ codec = 3) := by
+    (kind = 0 ∨ kind = 1) ∧
+    (codec = 0 ∨ codec = 1 ∨ codec = 2 ∨ codec = 3 ∨ codec = 4 ∨ codec = 5) := by
   unfold blobHeaderOk at h
   simp only [Bool.and_eq_true, decide_eq_true_eq] at h
   obtain ⟨hk, hc⟩ := h
   have hk' : kind.toNat ≤ 1 := hk
-  have hc' : codec.toNat ≤ 3 := hc
+  have hc' : codec.toNat ≤ 5 := hc
   constructor
   · have : kind.toNat = 0 ∨ kind.toNat = 1 := by omega
     rcases this with h0 | h1
     · left; exact uint8_eq_of_toNat_eq h0
     · right; exact uint8_eq_of_toNat_eq h1
-  · have : codec.toNat = 0 ∨ codec.toNat = 1 ∨ codec.toNat = 2 ∨ codec.toNat = 3 := by omega
-    rcases this with h0 | h1 | h2 | h3
+  · have : codec.toNat = 0 ∨ codec.toNat = 1 ∨ codec.toNat = 2 ∨ codec.toNat = 3 ∨
+        codec.toNat = 4 ∨ codec.toNat = 5 := by omega
+    rcases this with h0 | h1 | h2 | h3 | h4 | h5
     · exact .inl (uint8_eq_of_toNat_eq h0)
     · exact .inr (.inl (uint8_eq_of_toNat_eq h1))
     · exact .inr (.inr (.inl (uint8_eq_of_toNat_eq h2)))
-    · exact .inr (.inr (.inr (uint8_eq_of_toNat_eq h3)))
+    · exact .inr (.inr (.inr (.inl (uint8_eq_of_toNat_eq h3))))
+    · exact .inr (.inr (.inr (.inr (.inl (uint8_eq_of_toNat_eq h4)))))
+    · exact .inr (.inr (.inr (.inr (.inr (uint8_eq_of_toNat_eq h5)))))
 
-/-- `checkBlobRec` guarantees both content and stored lengths are within `maxRecordBytes`, and
-that uncompressed (`codec = 0`) records satisfy `e.sn = e.n`. -/
+/-- `checkBlobRec` guarantees both content and stored lengths are within `maxRecordBytes`,
+uncompressed (`codec = 0`) records satisfy `e.sn = e.n`, and uniform-fill (`codec = 5`) records
+satisfy `e.sn = 1`. -/
 theorem checkBlobRec_sound {id : String} {path : System.FilePath} {e : BlobRec}
     (h : checkBlobRec id path e = .ok ()) :
-    e.n ≤ maxRecordBytes ∧ e.sn ≤ maxRecordBytes ∧ (e.codec = 0 → e.sn = e.n) := by
+    e.n ≤ maxRecordBytes ∧ e.sn ≤ maxRecordBytes ∧
+    (e.codec = 0 → e.sn = e.n) ∧ (e.codec = 5 → e.sn = 1) := by
   unfold checkBlobRec at h
   split at h
   · cases h
@@ -183,10 +190,16 @@ theorem checkBlobRec_sound {id : String} {path : System.FilePath} {e : BlobRec}
       split at h
       · cases h
       · rename_i huc
-        refine ⟨by omega, by omega, fun hcod => ?_⟩
-        by_cases heq : e.sn = e.n
-        · exact heq
-        · exfalso; apply huc; simp [hcod, heq]
+        split at h
+        · cases h
+        · rename_i huf
+          refine ⟨by omega, by omega, fun hcod => ?_, fun hcod => ?_⟩
+          · by_cases heq : e.sn = e.n
+            · exact heq
+            · exfalso; apply huc; simp [hcod, heq]
+          · by_cases heq : e.sn = 1
+            · exact heq
+            · exfalso; apply huf; simp [hcod, heq]
 
 theorem chunkIds_size (m : ByteArray) : (chunkIds m).size = m.size / 16 := by
   unfold chunkIds
@@ -212,6 +225,25 @@ theorem unshuffle4_size (bs : ByteArray) : (unshuffle4 bs).size = bs.size := by
   cases bs with
   | mk data =>
     exact unshuffle4Arr_size data
+
+theorem shuffle2_size (bs : ByteArray) : (shuffle2 bs).size = bs.size := by
+  cases bs with
+  | mk data =>
+    exact shuffle2Arr_size data
+
+theorem unshuffle2_size (bs : ByteArray) : (unshuffle2 bs).size = bs.size := by
+  cases bs with
+  | mk data =>
+    exact unshuffle2Arr_size data
+
+theorem decodeUniform_size {raw : ByteArray} {expected : Nat} {out : ByteArray}
+    (h : decodeUniform raw expected = some out) : out.size = expected := by
+  unfold decodeUniform at h
+  split at h
+  · injection h with hout
+    subst hout
+    exact Array.size_replicate
+  · cases h
 
 /-! ## 3. `Rec.Recording` byte-slice and GPU overlay bounds & determinism -/
 

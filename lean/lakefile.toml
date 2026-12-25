@@ -14,6 +14,11 @@ globs = ["AIRLean.*"]   # the root module AIRLean and every AIRLean.X
 name = "Cmd"
 globs = ["Cmd.*"]       # CLI entrypoints bundled into airlean-bin and airlean-test
 
+[[lean_lib]]
+name = "CmdTest"
+globs = ["CmdTest.*"]   # compiled native test suites (-O0 cuts C compile time ~8x)
+moreLeancArgs = ["-O0"]
+
 [[lean_exe]]
 name = "airlean-bin"
 root = "AirleanBin"

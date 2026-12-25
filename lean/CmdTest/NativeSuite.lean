@@ -42,7 +42,7 @@ import AIRLean.Verdict.ReportLint
 import AIRLean.Verdict.Seal
 import AIRLean.Verdict.Trust
 import Cmd.ProveCheck
-import Cmd.NativeSuiteWaves
+import CmdTest.NativeSuiteWaves
 
 namespace AIRLean.Cmd.NativeSuite
 

@@ -47,35 +47,62 @@ jobs:
             lean-full-linux-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain', 'lean/lakefile.toml', 'lean/lake-manifest.json') }}-
       - name: Build AIRLean proofs, airlean-bin, and airlean-test
         working-directory: lean
-        run: lake build AIRLean airlean-bin airlean-test
+        run: |
+          t0=$SECONDS
+          lake build --quiet AIRLean airlean-bin airlean-test
+          echo "PASS lake build AIRLean airlean-bin airlean-test ($((SECONDS - t0))s)"
       - name: Audits, independent kernel re-check (leanchecker), native-suite & interp cross-check (in-runner parallel)
         run: |
           set -euo pipefail
           LOGS="$(mktemp -d)"
           trap 'rm -rf "$LOGS"' EXIT
-          (cd lean && lake env lean AxiomAudit.lean) >"$LOGS/axiom.log" 2>&1 & p_axiom=$!
-          (cd lean && lake env lean StatementsAudit.lean) >"$LOGS/stmt.log" 2>&1 & p_stmt=$!
-          (cd lean && lake env leanchecker AIRLean) >"$LOGS/lc_air.log" 2>&1 & p_lc_air=$!
-          (cd lean && lake env leanchecker Cmd) >"$LOGS/lc_cmd.log" 2>&1 & p_lc_cmd=$!
-          (cd lean && lake exe airlean-test native-suite) >"$LOGS/ns.log" 2>&1 & p_ns=$!
-          (python3 scripts/lean_interp_crosscheck.py) >"$LOGS/ic.log" 2>&1 & p_ic=$!
+          run_bg() {
+            local key="$1"; shift
+            (
+              t0=$SECONDS
+              rc=0
+              "$@" >"$LOGS/$key.log" 2>&1 || rc=$?
+              echo "$((SECONDS - t0))" >"$LOGS/$key.sec"
+              exit "$rc"
+            ) &
+          }
+          run_bg axiom bash -c 'cd lean && lake env lean AxiomAudit.lean'; p_axiom=$!
+          run_bg stmt bash -c 'cd lean && lake env lean StatementsAudit.lean'; p_stmt=$!
+          run_bg lc_air bash -c 'cd lean && lake env leanchecker AIRLean'; p_lc_air=$!
+          run_bg lc_cmd bash -c 'cd lean && lake env leanchecker Cmd'; p_lc_cmd=$!
+          run_bg ns bash -c 'cd lean && lake exe airlean-test native-suite'; p_ns=$!
+          run_bg ic python3 scripts/lean_interp_crosscheck.py; p_ic=$!
+
+          {
+            echo "### Lean Proofs & Audits"
+            echo "| Check | Status | Time | Summary |"
+            echo "| --- | --- | ---: | --- |"
+          } >> "$GITHUB_STEP_SUMMARY"
 
           rc=0
           for pair in \
-            "$p_axiom:AxiomAudit:$LOGS/axiom.log" \
-            "$p_stmt:StatementsAudit:$LOGS/stmt.log" \
-            "$p_lc_air:leanchecker-AIRLean:$LOGS/lc_air.log" \
-            "$p_lc_cmd:leanchecker-Cmd:$LOGS/lc_cmd.log" \
-            "$p_ns:native-suite:$LOGS/ns.log" \
-            "$p_ic:lean_interp_crosscheck:$LOGS/ic.log"; do
+            "$p_axiom:axiom:AxiomAudit" \
+            "$p_stmt:stmt:StatementsAudit" \
+            "$p_lc_air:lc_air:leanchecker AIRLean" \
+            "$p_lc_cmd:lc_cmd:leanchecker Cmd" \
+            "$p_ns:ns:native-suite" \
+            "$p_ic:ic:lean_interp_crosscheck"; do
             pid="${pair%%:*}"; rest="${pair#*:}"
-            label="${rest%%:*}"; log="${rest#*:}"
+            key="${rest%%:*}"; label="${rest#*:}"
+            log="$LOGS/$key.log"
             if wait "$pid"; then
-              echo "PASS $label"
-              tail -n 3 "$log" || true
+              sec="$(cat "$LOGS/$key.sec" 2>/dev/null || echo 0)"
+              summary="$(grep -v '^[[:space:]]*$' "$log" | tail -n 1 | tr '|' '/' | cut -c1-120 || true)"
+              [ -n "$summary" ] || summary="ok"
+              echo "::group::PASS $label (${sec}s) — $summary"
+              cat "$log"
+              echo "::endgroup::"
+              echo "| $label | PASS | ${sec}s | \`$summary\` |" >> "$GITHUB_STEP_SUMMARY"
             else
-              echo "FAIL $label" >&2
+              sec="$(cat "$LOGS/$key.sec" 2>/dev/null || echo 0)"
+              echo "::error::FAIL $label (${sec}s)"
               cat "$log" >&2
+              echo "| $label | FAIL | ${sec}s | see job log |" >> "$GITHUB_STEP_SUMMARY"
               rc=1
             fi
           done
@@ -125,7 +152,7 @@ jobs:
             lean-bins-macos-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain', 'lean/lakefile.toml', 'lean/lake-manifest.json') }}-
       - name: Build Lean binaries
         working-directory: lean
-        run: lake build airlean-bin airlean-test
+        run: lake build --quiet airlean-bin airlean-test
       - name: Install Python test environment
         run: uv sync --frozen --python 3.12 --extra test
       - name: Run full mutant campaign

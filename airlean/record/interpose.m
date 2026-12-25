@@ -1347,7 +1347,7 @@ static pthread_mutex_t g_blob_lock;   // protects g_blob_set, g_src_blobs, and g
 static NSMutableDictionary *g_src_blobs;  // source text -> its blob id (sources repeat)
 static NSString *g_shared_blobs_path; // non-nil when MTLREC_BLOB_FILE shares one blob store across runs
 static char *g_shared_blobs_cpath;    // C copy of MTLREC_BLOB_FILE for async-safe fork_child reopen
-static int g_blob_codec;              // 0 auto (min of raw, zlib, shuffle4+zlib), 1 zlib, 2 shuffle4+zlib, 3 lz4
+static int g_blob_codec;              // 0 auto (min of raw, uniform, zlib, shuffle4+zlib, shuffle2+zlib), 1 zlib, 2 shuffle4+zlib, 3 lz4, 4 shuffle2+zlib
 static int g_blob_level = 1;          // zlib compression level 1..9
 static off_t g_blob_known_end = -1;   // last validated EOF of g_blobs under g_blob_lock
 
@@ -1365,7 +1365,7 @@ static void repair_blob_tail_locked(int fd) {
         uint32_t sn = 0;
         memcpy(&sn, hd + 20, 4);
         uint8_t kind = hd[24], codec = hd[25];
-        if (kind > 1 || codec > 3 || (off_t)sn > sz - pos - 28) break;
+        if (kind > 1 || codec > 5 || (off_t)sn > sz - pos - 28) break;
         pos += 28 + (off_t)sn;
     }
     if (pos < sz) {
@@ -1456,6 +1456,31 @@ static void shuffle4(uint8_t *dst, const uint8_t *src, size_t n) {
     if (rem) memcpy(dst + 4 * q, src + 4 * q, rem);
 }
 
+static void shuffle2(uint8_t *dst, const uint8_t *src, size_t n) {
+    size_t h = n / 2, rem = n & 1;
+    for (size_t i = 0; i < h; i++) {
+        dst[i] = src[2 * i];
+        dst[h + i] = src[2 * i + 1];
+    }
+    if (rem) dst[2 * h] = src[2 * h];
+}
+
+static BOOL is_uniform_bytes(const uint8_t *p, size_t n) {
+    if (n <= 1) return YES;
+    uint8_t b = p[0];
+    uint64_t pat = (uint64_t)b * 0x0101010101010101ULL;
+    size_t i = 0;
+    for (; i + 8 <= n; i += 8) {
+        uint64_t v = 0;
+        memcpy(&v, p + i, 8);
+        if (v != pat) return NO;
+    }
+    for (; i < n; i++) {
+        if (p[i] != b) return NO;
+    }
+    return YES;
+}
+
 static void preload_blob_ids(FILE *fp) {
     if (!fp) return;
     int fd = fileno(fp);
@@ -1470,7 +1495,7 @@ static void preload_blob_ids(FILE *fp) {
             uint32_t sn = 0;
             memcpy(&sn, hd + 20, 4);
             uint8_t kind = hd[24], codec = hd[25];
-            if (kind > 1 || codec > 3) break;
+            if (kind > 1 || codec > 5) break;
             if ((off_t)sn > sz - pos - 28) break;
             blobset_add(&g_blob_set, hd);
             pos += 28 + (off_t)sn;
@@ -1484,11 +1509,19 @@ static void preload_blob_ids(FILE *fp) {
 static uint8_t *pack_record(uint8_t kind, const uint8_t *p, size_t n, const uint8_t id[BLOB_ID],
                             size_t *out_len) {
     uint8_t codec = 0;
+    uint8_t ubyte = 0;
     const uint8_t *body = p;
     size_t best_len = n;
-    uint8_t *z1 = NULL, *z2 = NULL, *shuf = NULL;
+    uint8_t *z1 = NULL, *z2 = NULL, *z3 = NULL, *shuf = NULL;
 
-    if (g_blob_codec == 3 && n > 0) {
+    // Fast path (codec 5: uniform-fill) in auto mode: 64 KiB zero/constant chunks compress to 1 byte
+    // with zero compressor allocations.
+    if (kind == 0 && n > 1 && g_blob_codec == 0 && is_uniform_bytes(p, n)) {
+        ubyte = p[0];
+        codec = 5;
+        body = &ubyte;
+        best_len = 1;
+    } else if (g_blob_codec == 3 && n > 0) {
         size_t cap = n + 64;
         z1 = malloc(cap);
         if (z1) {
@@ -1501,7 +1534,7 @@ static uint8_t *pack_record(uint8_t kind, const uint8_t *p, size_t n, const uint
         }
     } else if (n > 0) {
         uLong zcap = compressBound((uLong)n);
-        if (g_blob_codec != 2) {
+        if (g_blob_codec != 2 && g_blob_codec != 4) {
             z1 = malloc(zcap);
             if (z1) {
                 uLongf zn = zcap;
@@ -1512,10 +1545,10 @@ static uint8_t *pack_record(uint8_t kind, const uint8_t *p, size_t n, const uint
                 }
             }
         }
-        // In auto mode (0), skip redundant shuffle4+zlib when zlib already cut size by >= 80%.
-        BOOL try_shuf = (kind == 0 && n >= 64 && g_blob_codec != 1) &&
-                        (g_blob_codec == 2 || best_len * 5 > n);
-        if (try_shuf) {
+        // In auto mode (0), skip shuffle passes when zlib already cut size by >= 80%.
+        BOOL try_shuf4 = (kind == 0 && n >= 64 && g_blob_codec != 1 && g_blob_codec != 4) &&
+                         (g_blob_codec == 2 || best_len * 5 > n);
+        if (try_shuf4) {
             shuf = malloc(n);
             z2 = malloc(zcap);
             if (shuf && z2) {
@@ -1525,6 +1558,22 @@ static uint8_t *pack_record(uint8_t kind, const uint8_t *p, size_t n, const uint
                     codec = 2;
                     body = z2;
                     best_len = (size_t)zn2;
+                }
+            }
+        }
+        // Codec 4 (shuffle2+zlib): 2-byte plane shuffle for FP16/BF16 tensors.
+        BOOL try_shuf2 = (kind == 0 && n >= 64 && g_blob_codec != 1 && g_blob_codec != 2) &&
+                         (g_blob_codec == 4 || best_len * 5 > n);
+        if (try_shuf2) {
+            if (!shuf) shuf = malloc(n);
+            uint8_t *zout = (z2 && body != z2) ? z2 : (z3 = malloc(zcap));
+            if (shuf && zout) {
+                shuffle2(shuf, p, n);
+                uLongf zn3 = zcap;
+                if (compress2(zout, &zn3, shuf, (uLong)n, g_blob_level) == Z_OK && zn3 < best_len) {
+                    codec = 4;
+                    body = zout;
+                    best_len = (size_t)zn3;
                 }
             }
         }
@@ -1544,6 +1593,7 @@ static uint8_t *pack_record(uint8_t kind, const uint8_t *p, size_t n, const uint
     }
     free(z1);
     free(z2);
+    free(z3);
     free(shuf);
     return rec;
 }
@@ -12679,6 +12729,9 @@ __attribute__((constructor)) static void mtlrec_init(void) {
             if (strcmp(s, "zlib") == 0) g_blob_codec = 1;
             else if (strcmp(s, "shuffle-zlib") == 0 || strcmp(s, "shuffle4-zlib") == 0) {
                 g_blob_codec = 2;
+                g_blob_level = 6;
+            } else if (strcmp(s, "shuffle2-zlib") == 0) {
+                g_blob_codec = 4;
                 g_blob_level = 6;
             } else if (strcmp(s, "lz4") == 0) g_blob_codec = 3;
             else g_blob_codec = 0;

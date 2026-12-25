@@ -100,6 +100,23 @@ SECRET_BYTES = re.compile(SECRET.pattern.encode("ascii"))
 PRIVATE_STR = re.compile("|".join(PRIVATE_REPOS))
 PRIVATE_BYTES = re.compile("|".join(PRIVATE_REPOS).encode("ascii"))
 CI_HOMES_BYTES = tuple(h.encode("ascii") for h in CI_HOMES)
+_SECRET_FAST_RE = re.compile(
+    r"gh[pousr]_|github_pat_|sk-|sk_live_|npm_|hf_|AKIA|ASIA|xox|pypi-AgEI|AIza|glpat-|PRIVATE KEY"
+)
+_SECRET_FAST_BYTES_RE = re.compile(_SECRET_FAST_RE.pattern.encode("ascii"))
+_EMAIL_FAST_RE = re.compile(r"[A-Za-z0-9_.+-]@[A-Za-z0-9-]+\.[A-Za-z]")
+_LOCAL_STATIC_HINTS = ("/Users/", "/home/", "/private/tmp/", "/private/var/folders/", "/var/folders/")
+_LOCAL_STATIC_HINTS_BYTES = tuple(s.encode("ascii") for s in _LOCAL_STATIC_HINTS)
+
+
+@lru_cache(maxsize=4)
+def _local_hints_for(home_str: str) -> tuple[str, ...]:
+    return (home_str, *_LOCAL_STATIC_HINTS)
+
+
+@lru_cache(maxsize=4)
+def _local_hints_bytes_for(home_str: str) -> tuple[bytes, ...]:
+    return (home_str.encode("utf-8"), *_LOCAL_STATIC_HINTS_BYTES)
 
 
 ARCHIVE_SUFFIXES = (".tar.gz", ".tgz", ".tar.bz2", ".tar.xz", ".zip", ".npz", ".whl")
@@ -139,22 +156,26 @@ def _is_ci_home_bytes(hit: bytes) -> bool:
 
 def _scan_bytes_range(rel: str, data: bytes, *, max_start: int | None = None) -> list:
     """Scan binary payload bytes for machine-local paths, private repo names, and secrets."""
-    local = local_path_bytes_re()
+    home_str = str(Path.home())
     out = []
-    for m in local.finditer(data):
-        if max_start is not None and m.start() >= max_start:
-            continue
-        hit = m.group(0)
-        if not _is_ci_home_bytes(hit):
-            out.append(("local-path", f"{rel} (binary): {hit.decode('utf-8', 'replace')}"))
-    for m in PRIVATE_BYTES.finditer(data):
-        if max_start is not None and m.start() >= max_start:
-            continue
-        out.append(("private", f"{rel} (binary): {m.group(0).decode('utf-8', 'replace')}"))
-    for m in SECRET_BYTES.finditer(data):
-        if max_start is not None and m.start() >= max_start:
-            continue
-        out.append(("secret", f"{rel} (binary): {m.group(0)[:12].decode('utf-8', 'replace')}..."))
+    if any(h in data for h in _local_hints_bytes_for(home_str)):
+        local = _local_path_bytes_re_for(home_str)
+        for m in local.finditer(data):
+            if max_start is not None and m.start() >= max_start:
+                continue
+            hit = m.group(0)
+            if not _is_ci_home_bytes(hit):
+                out.append(("local-path", f"{rel} (binary): {hit.decode('utf-8', 'replace')}"))
+    if b"AIRLean-" in data:
+        for m in PRIVATE_BYTES.finditer(data):
+            if max_start is not None and m.start() >= max_start:
+                continue
+            out.append(("private", f"{rel} (binary): {m.group(0).decode('utf-8', 'replace')}"))
+    if _SECRET_FAST_BYTES_RE.search(data) is not None:
+        for m in SECRET_BYTES.finditer(data):
+            if max_start is not None and m.start() >= max_start:
+                continue
+            out.append(("secret", f"{rel} (binary): {m.group(0)[:12].decode('utf-8', 'replace')}..."))
     return out
 
 
@@ -247,11 +268,12 @@ def read_text(p: Path) -> str | None:
 
 def scan_text(rel: str, text: str) -> list:
     """(check, "path:line: excerpt") failures in one file's text."""
-    local = local_path_re()
+    home_str = str(Path.home())
     # Bundled upstream Lean 4 third-party license notices carry copyright-holder emails.
     skip_email = rel.endswith(("!airlean/_lean/licenses/Lean-LICENSE", "!airlean/_lean/licenses/Lean-LICENSES"))
     out = []
-    if "/" in text:
+    if "/" in text and any(h in text for h in _local_hints_for(home_str)):
+        local = _local_path_re_for(home_str)
         for m in local.finditer(text):
             if not _is_ci_home_str(m.group(0)):
                 ln = text.count("\n", 0, m.start()) + 1
@@ -260,10 +282,11 @@ def scan_text(rel: str, text: str) -> list:
         for m in PRIVATE_STR.finditer(text):
             ln = text.count("\n", 0, m.start()) + 1
             out.append(("private", f"{rel}:{ln}: {m.group(0)}"))
-    for m in SECRET.finditer(text):
-        ln = text.count("\n", 0, m.start()) + 1
-        out.append(("secret", f"{rel}:{ln}: {m.group(0)[:12]}..."))
-    if "@" in text and not skip_email:
+    if _SECRET_FAST_RE.search(text) is not None:
+        for m in SECRET.finditer(text):
+            ln = text.count("\n", 0, m.start()) + 1
+            out.append(("secret", f"{rel}:{ln}: {m.group(0)[:12]}..."))
+    if "@" in text and not skip_email and _EMAIL_FAST_RE.search(text) is not None:
         for m in EMAIL.finditer(text):
             if not EMAIL_OK.search(m.group(0)):
                 ln = text.count("\n", 0, m.start()) + 1

@@ -146,7 +146,7 @@ def recorder_env(
     if guard:
         env["MTLREC_GUARD"] = "1"
     if shared_blobs:
-        env["MTLREC_SHARED_BLOBS"] = str(Path(shared_blobs).resolve())
+        env["MTLREC_BLOB_FILE"] = str(Path(shared_blobs).resolve())
     if blob_codec:
         env["MTLREC_BLOB_CODEC"] = blob_codec
     if blob_level is not None:

@@ -27,6 +27,7 @@ import AIRLean.Native.RecReader
 import AIRLean.Native.MetalHost
 import AIRLean.Native.MetalToolchain
 import AIRLean.Native.Pipeline
+import AIRLean.Rec.Blobs
 import Cmd.NativeChecks
 
 /-!
@@ -1482,6 +1483,23 @@ def checkIO : IO Bool := do
   let redText := jStr rRedText "redacted_text"
   let redEnv := jGet rRedEnv "redacted_env"
   let redObj := jGet rRedJson "redacted"
+  -- Codec 4 (shuffle2+zlib) & Codec 5 (uniform-fill) blob store codec checks
+  let fp16Sample : ByteArray := ByteArray.mk #[0x00, 0x3c, 0x01, 0x3c, 0x02, 0x3c, 0x7f]
+  let shuf2 := AIRLean.Rec.shuffle2 fp16Sample
+  let shuf2Ok :=
+    shuf2.data == #[0x00, 0x01, 0x02, 0x3c, 0x3c, 0x3c, 0x7f] &&
+    (AIRLean.Rec.unshuffle2 shuf2).data == fp16Sample.data &&
+    (AIRLean.Rec.unshuffle2 (AIRLean.Rec.shuffle2 ByteArray.empty)).size == 0
+  let unifOk :=
+    (AIRLean.Rec.decodeUniform (ByteArray.mk #[0x00]) 65536).map (·.size) == some 65536 &&
+    (AIRLean.Rec.decodeUniform (ByteArray.mk #[0x42]) 4).map (·.data) == some #[0x42, 0x42, 0x42, 0x42] &&
+    (AIRLean.Rec.decodeUniform (ByteArray.mk #[0x00, 0x01]) 4).isNone &&
+    (AIRLean.Rec.decodeUniform ByteArray.empty 4).isNone
+  let hdrOk :=
+    AIRLean.Rec.blobHeaderOk 0 4 && AIRLean.Rec.blobHeaderOk 0 5 &&
+    !AIRLean.Rec.blobHeaderOk 0 6 && !AIRLean.Rec.blobHeaderOk 2 0 &&
+    (AIRLean.Rec.checkBlobRec "u" "t.blobs" { ofs := 28, n := 65536, sn := 1, kind := 0, codec := 5 }).isOk &&
+    !(AIRLean.Rec.checkBlobRec "u" "t.blobs" { ofs := 28, n := 65536, sn := 2, kind := 0, codec := 5 }).isOk
   pure (
     jBoolEq rPing "ok" true &&
     jBoolEq rValClean "valid" true && jBoolEq rValClean "clean" true && jNatEq rValClean "record_count" 3 &&
@@ -1494,7 +1512,8 @@ def checkIO : IO Bool := do
     jGet redEnv "OPENAI_API_KEY" == .null && jGet redEnv "AUTH_TOKEN" == .null &&
     !hasSubstr (jStr redObj "hostname") "alice" && !hasSubstr (jStr redObj "path") "alice" &&
     jStr redObj "gpu_family" == "Apple10" &&
-    jBoolEq rNeg "ok" false
+    jBoolEq rNeg "ok" false &&
+    shuf2Ok && unifOk && hdrOk
   )
 
 end SCore3

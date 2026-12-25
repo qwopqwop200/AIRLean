@@ -68,7 +68,7 @@ def file_sha256(p: Path) -> str:
 
 def _sources(lean_dir: Path = LEAN) -> list[Path]:
     out = [lean_dir / f for f in LAKE_FILES if (lean_dir / f).is_file()]
-    for sub in ("AIRLean.lean", "AirleanBin.lean", "AirleanTest.lean", "AIRLean", "Cmd"):
+    for sub in ("AIRLean.lean", "AirleanBin.lean", "AirleanTest.lean", "AIRLean", "Cmd", "CmdTest"):
         p = lean_dir / sub
         if p.is_file():
             out.append(p)

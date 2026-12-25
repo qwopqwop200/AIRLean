@@ -379,13 +379,15 @@ elab "#audit_statements " ids:ident* : command => do
   let env ← getEnv
   let isCmdMod : Array Bool := env.header.moduleNames.map isCmdModule
   let isCoreMod : Array Bool := env.header.moduleNames.map isCoreModule
+  let dumpJson := (← IO.getEnv "AIRLEAN_DUMP_STATEMENT_CONTRACTS") == some "1"
   let mut errs : Array String := #[]
-  let policyJson := Json.mkObj
-    [ ("checker_internal_heads", Json.arr (checkerInternalHeadNames.map toJson).toArray)
-    , ("passthrough_allowed", Json.arr (passthroughAllowed.map (fun (n, h) =>
-        Json.mkObj [("theorem", toJson n.toString), ("hypothesis", toJson h)])).toArray)
-    ]
-  IO.println s!"STATEMENT_POLICY_JSON: {policyJson.compress}"
+  if dumpJson then
+    let policyJson := Json.mkObj
+      [ ("checker_internal_heads", Json.arr (checkerInternalHeadNames.map toJson).toArray)
+      , ("passthrough_allowed", Json.arr (passthroughAllowed.map (fun (n, h) =>
+          Json.mkObj [("theorem", toJson n.toString), ("hypothesis", toJson h)])).toArray)
+      ]
+    IO.println s!"STATEMENT_POLICY_JSON: {policyJson.compress}"
   -- 1. Audit every headline soundness theorem: existence, axioms, and elaborated Prop structure.
   let mut seenTheorems : NameSet := {}
   for id in ids do
@@ -404,8 +406,9 @@ elab "#audit_statements " ids:ident* : command => do
     let stmtErrs ← liftTermElabM (checkStatement n)
     for e in stmtErrs do
       errs := errs.push e
-    let stmtJson ← liftTermElabM (describeStatement n)
-    IO.println s!"STATEMENT_CONTRACT_JSON: {stmtJson.compress}"
+    if dumpJson then
+      let stmtJson ← liftTermElabM (describeStatement n)
+      IO.println s!"STATEMENT_CONTRACT_JSON: {stmtJson.compress}"
   -- 2. Audit every constant defined in `Cmd.*` and `AirleanBin`, plus all 6 codegen-hook
   --    `PersistentEnvExtension`s across `AIRLean.*`, `Cmd.*`, and `AirleanBin`.
   let csimpState := Lean.Compiler.CSimp.ext.getState env
