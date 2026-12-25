@@ -45,25 +45,41 @@ jobs:
           key: lean-full-linux-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain', 'lean/lakefile.toml', 'lean/lake-manifest.json') }}-${{ hashFiles('lean/**/*.lean') }}
           restore-keys: |
             lean-full-linux-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain', 'lean/lakefile.toml', 'lean/lake-manifest.json') }}-
-      - name: Build AIRLean proofs and airlean-bin
+      - name: Build AIRLean proofs, airlean-bin, and airlean-test
         working-directory: lean
-        run: lake build
-      - name: Axiom audit (every library constant, the listed theorems)
-        working-directory: lean
-        run: lake env lean AxiomAudit.lean
-      - name: Statements & hypothesis-contract audit
-        working-directory: lean
-        run: lake env lean StatementsAudit.lean
-      - name: Independent kernel proof re-check (leanchecker)
-        working-directory: lean
+        run: lake build AIRLean airlean-bin airlean-test
+      - name: Audits, independent kernel re-check (leanchecker), native-suite & interp cross-check (in-runner parallel)
         run: |
-          lake env leanchecker AIRLean
-          lake env leanchecker Cmd
-      - name: Build and run native Lean test suite (airlean-test native-suite)
-        working-directory: lean
-        run: lake build airlean-test && lake exe airlean-test native-suite
-      - name: Compiled vs interpreted decider golden cross-check
-        run: python3 scripts/lean_interp_crosscheck.py
+          set -euo pipefail
+          LOGS="$(mktemp -d)"
+          trap 'rm -rf "$LOGS"' EXIT
+          (cd lean && lake env lean AxiomAudit.lean) >"$LOGS/axiom.log" 2>&1 & p_axiom=$!
+          (cd lean && lake env lean StatementsAudit.lean) >"$LOGS/stmt.log" 2>&1 & p_stmt=$!
+          (cd lean && lake env leanchecker AIRLean) >"$LOGS/lc_air.log" 2>&1 & p_lc_air=$!
+          (cd lean && lake env leanchecker Cmd) >"$LOGS/lc_cmd.log" 2>&1 & p_lc_cmd=$!
+          (cd lean && lake exe airlean-test native-suite) >"$LOGS/ns.log" 2>&1 & p_ns=$!
+          (python3 scripts/lean_interp_crosscheck.py) >"$LOGS/ic.log" 2>&1 & p_ic=$!
+
+          rc=0
+          for pair in \
+            "$p_axiom:AxiomAudit:$LOGS/axiom.log" \
+            "$p_stmt:StatementsAudit:$LOGS/stmt.log" \
+            "$p_lc_air:leanchecker-AIRLean:$LOGS/lc_air.log" \
+            "$p_lc_cmd:leanchecker-Cmd:$LOGS/lc_cmd.log" \
+            "$p_ns:native-suite:$LOGS/ns.log" \
+            "$p_ic:lean_interp_crosscheck:$LOGS/ic.log"; do
+            pid="${pair%%:*}"; rest="${pair#*:}"
+            label="${rest%%:*}"; log="${rest#*:}"
+            if wait "$pid"; then
+              echo "PASS $label"
+              tail -n 3 "$log" || true
+            else
+              echo "FAIL $label" >&2
+              cat "$log" >&2
+              rc=1
+            fi
+          done
+          exit "$rc"
       - name: Proof-killed Lean mutant subset (8 mutants, 7 deciders)
         run: >-
           python3 scripts/lean_mutants.py --proof-only --only

@@ -472,3 +472,12 @@ import AIRLean.Native.MetalHost
 import AIRLean.Native.MetalToolchain
 import AIRLean.Native.Pipeline
 import AIRLean.Native.RecReader
+
+-- Build-speed *Defs splits (decoupling proof modules from airlean-bin / airlean-test)
+import AIRLean.Nan.FastMathDivDefs
+import AIRLean.Prove.AtomicCellDefs
+import AIRLean.Prove.BenignWriteDefs
+import AIRLean.Prove.DeterminismCertDefs
+import AIRLean.Prove.DualAdDefs
+import AIRLean.Prove.FpExtractDefs
+import AIRLean.Taint.ConstTimeCheckDefs

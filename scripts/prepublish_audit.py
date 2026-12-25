@@ -43,6 +43,7 @@ import sys
 import tarfile
 import zipfile
 import zlib
+from functools import lru_cache
 from pathlib import Path
 
 #: private repositories nothing public may name; the parts keep this file clean
@@ -67,8 +68,9 @@ EMAIL_OK = re.compile(r"(?:^|[.@])(?:noreply\.github\.com|example\.(?:com|org))$
 CI_HOMES = ("/Users/runner/",)      # paths of hosted CI runners quoted from library output
 
 
-def local_path_re() -> re.Pattern:
-    home = re.escape(str(Path.home()))
+@lru_cache(maxsize=4)
+def _local_path_re_for(home_str: str) -> re.Pattern:
+    home = re.escape(home_str)
     others = (
         r"/Users/(?!Shared(?:/|$|\s)|runner(?:/|$|\s))[\w.-]+(?:/|\b)"
         r"|/home/[\w.-]+/|/private/tmp/|/private/var/folders/|/var/folders/[A-Za-z0-9_.-]+/"
@@ -76,8 +78,13 @@ def local_path_re() -> re.Pattern:
     return re.compile(rf"{home}(?![\w.-])|{others}")
 
 
-def local_path_bytes_re() -> re.Pattern[bytes]:
-    home = re.escape(str(Path.home()).encode("utf-8"))
+def local_path_re() -> re.Pattern:
+    return _local_path_re_for(str(Path.home()))
+
+
+@lru_cache(maxsize=4)
+def _local_path_bytes_re_for(home_str: str) -> re.Pattern[bytes]:
+    home = re.escape(home_str.encode("utf-8"))
     others = (
         rb"/Users/(?!Shared(?:/|$|\s)|runner(?:/|$|\s))[\w.-]+(?:/|\b)"
         rb"|/home/[\w.-]+/|/private/tmp/|/private/var/folders/|/var/folders/[A-Za-z0-9_.-]+/"
@@ -85,7 +92,12 @@ def local_path_bytes_re() -> re.Pattern[bytes]:
     return re.compile(rb"%b(?![\w.-])|%b" % (home, others))
 
 
+def local_path_bytes_re() -> re.Pattern[bytes]:
+    return _local_path_bytes_re_for(str(Path.home()))
+
+
 SECRET_BYTES = re.compile(SECRET.pattern.encode("ascii"))
+PRIVATE_STR = re.compile("|".join(PRIVATE_REPOS))
 PRIVATE_BYTES = re.compile("|".join(PRIVATE_REPOS).encode("ascii"))
 CI_HOMES_BYTES = tuple(h.encode("ascii") for h in CI_HOMES)
 
@@ -235,19 +247,27 @@ def read_text(p: Path) -> str | None:
 
 def scan_text(rel: str, text: str) -> list:
     """(check, "path:line: excerpt") failures in one file's text."""
-    local, private = local_path_re(), re.compile("|".join(PRIVATE_REPOS))
+    local = local_path_re()
     # Bundled upstream Lean 4 third-party license notices carry copyright-holder emails.
     skip_email = rel.endswith(("!airlean/_lean/licenses/Lean-LICENSE", "!airlean/_lean/licenses/Lean-LICENSES"))
     out = []
-    for n, line in enumerate(text.splitlines(), 1):
-        where = f"{rel}:{n}"
-        for m in local.finditer(line):
+    if "/" in text:
+        for m in local.finditer(text):
             if not _is_ci_home_str(m.group(0)):
-                out.append(("local-path", f"{where}: {m.group(0)}"))
-        out += [("private", f"{where}: {m.group(0)}") for m in private.finditer(line)]
-        out += [("secret", f"{where}: {m.group(0)[:12]}...") for m in SECRET.finditer(line)]
-        if "@" in line and not skip_email:
-            out += [("email", f"{where}: {m.group(0)}") for m in EMAIL.finditer(line) if not EMAIL_OK.search(m.group(0))]
+                ln = text.count("\n", 0, m.start()) + 1
+                out.append(("local-path", f"{rel}:{ln}: {m.group(0)}"))
+    if "AIRLean-" in text:
+        for m in PRIVATE_STR.finditer(text):
+            ln = text.count("\n", 0, m.start()) + 1
+            out.append(("private", f"{rel}:{ln}: {m.group(0)}"))
+    for m in SECRET.finditer(text):
+        ln = text.count("\n", 0, m.start()) + 1
+        out.append(("secret", f"{rel}:{ln}: {m.group(0)[:12]}..."))
+    if "@" in text and not skip_email:
+        for m in EMAIL.finditer(text):
+            if not EMAIL_OK.search(m.group(0)):
+                ln = text.count("\n", 0, m.start()) + 1
+                out.append(("email", f"{rel}:{ln}: {m.group(0)}"))
     return out
 
 
@@ -542,6 +562,22 @@ def audit_git_ref(ref: str) -> tuple[int, list, list]:
     return len(rels), fails, lead_out
 
 
+def _audit_one(me: Path, item: tuple[str, Path]) -> list:
+    rel, p = item
+    if p.resolve() == me:
+        return []
+    low = p.name.lower()
+    if low.endswith(ARCHIVE_SUFFIXES):
+        return _audit_archive(rel, path=p)
+    data, err = _read_raw_checked(p)
+    res: list = []
+    if err:
+        res.append(("archive", f"{rel}: {err}"))
+    if data is not None:
+        res += _scan_payload(rel, data)
+    return res
+
+
 def audit(files: list) -> list:
     me = Path(__file__).resolve()
     out = []
@@ -549,18 +585,10 @@ def audit(files: list) -> list:
         top = rel.split("/", 1)[0]
         if top in FORBIDDEN_TOP_DIRS:
             out.append((top, rel))
-    for rel, p in files:
-        if p.resolve() == me:
-            continue
-        low = p.name.lower()
-        if low.endswith(ARCHIVE_SUFFIXES):
-            out += _audit_archive(rel, path=p)
-            continue
-        data, err = _read_raw_checked(p)
-        if err:
-            out.append(("archive", f"{rel}: {err}"))
-        if data is not None:
-            out += _scan_payload(rel, data)
+    local_path_re()
+    local_path_bytes_re()
+    for it in files:
+        out.extend(_audit_one(me, it))
     return out
 
 

@@ -67,6 +67,16 @@ _INTERP_2ARG_MACROS = frozenset({
     "logNamedErrorAt",
     "logNamedWarningAt",
 })
+_FORBIDDEN_WORD_RE = re.compile(
+    r"(?<![A-Za-z0-9_'])("
+    + "|".join(sorted((re.escape(k) for k in FORBIDDEN), key=len, reverse=True))
+    + r"|ofReduce[A-Za-z0-9_'!?]*)(?![A-Za-z0-9_'!?])"
+)
+_FAST_NEEDLE_RE = _FORBIDDEN_WORD_RE
+_CODE_JUMP = re.compile(r'/-|--|«|"|\'')
+_CODE_JUMP_BRACE = re.compile(r'/-|--|«|"|\'|\{|\}')
+_COMMENT_JUMP = re.compile(r'/-|-/')
+_PLAIN_STR_END = re.compile(r'[^"\\]+|\\.|"')
 _TRAILING_ATOM_RE = re.compile(r"(?:^|(?<=[\s(\[{,;:]))(?:`+[A-Za-z0-9_'.«»!?]+|[A-Za-z0-9_'.«»!?]+)$")
 _TRAILING_MACRO_RE = re.compile(r"(?:^|[^A-Za-z0-9_'])([A-Za-z_][A-Za-z0-9_']*)$")
 
@@ -202,78 +212,103 @@ def _strip_interp_string(text: str, i: int, out: list[str]) -> int:
     return j
 
 
+def _blank_keep_newlines(s: str) -> str:
+    if "\n" not in s:
+        return " " * len(s)
+    return "\n".join(" " * len(part) for part in s.split("\n"))
+
+
 def _strip_code(text: str, i: int, out: list[str], *, stop_at_close_brace: bool = False) -> int:
     """Scan Lean code from `i`, blanking comments/strings/chars while preserving code.
     When `stop_at_close_brace` is True, stops after consuming the matching `}`."""
-    n, depth = len(text), 0
+    n = len(text)
     brace = 1 if stop_at_close_brace else 0
+    jump_re = _CODE_JUMP_BRACE if stop_at_close_brace else _CODE_JUMP
     while i < n:
-        c = text[i]
-        if depth:
-            if text.startswith("/-", i):
-                depth += 1
-                out.append("  ")
-                i += 2
-            elif text.startswith("-/", i):
-                depth -= 1
-                out.append("  ")
-                i += 2
-            else:
-                out.append("\n" if c == "\n" else " ")
-                i += 1
-        elif c == "«":
-            # French-quoted identifier `«...»`: copy verbatim so `«/-»`, `«--»`, `«"»`, `«}»`
-            # never enter comment/string/brace mode, while `«debug».byAsSorry` stays scannable.
-            end = text.find("»", i + 1)
-            j = n if end < 0 else end + 1
-            out.append(text[i:j])
-            i = j
-        elif text.startswith("/-", i):
+        m = jump_re.search(text, i)
+        if m is None:
+            out.append(text[i:])
+            return n
+        pos = m.start()
+        if pos > i:
+            out.append(text[i:pos])
+        i = pos
+        tok = m.group(0)
+        if tok == "/-":
             depth = 1
-            out.append("  ")
+            start = i
             i += 2
-        elif text.startswith("--", i):
+            while i < n and depth:
+                cm = _COMMENT_JUMP.search(text, i)
+                if cm is None:
+                    i = n
+                    break
+                depth += 1 if cm.group(0) == "/-" else -1
+                i = cm.end()
+            out.append(_blank_keep_newlines(text[start:i]))
+        elif tok == "--":
             j = text.find("\n", i)
             j = n if j < 0 else j
             out.append(" " * (j - i))
             i = j
-        elif (hashes := _is_raw_string_start(text, i)) is not None:
-            # Raw string literal r#*"..."#*: backslashes are literal, not escapes.
-            closing = '"' + ("#" * hashes)
-            start_body = i + 1 + hashes + 1
-            end = text.find(closing, start_body)
-            j = n if end < 0 else end + len(closing)
-            out.append("".join("\n" if ch == "\n" else " " for ch in text[i:j]))
+        elif tok == "«":
+            end = text.find("»", i + 1)
+            j = n if end < 0 else end + 1
+            out.append(text[i:j])
             i = j
-        elif c == '"':
-            # Only treat `{...}` as interpolation in interpolated strings (`s!`, `m!`, `f!`,
-            # `throwError`, `logInfo`, `trace[...]`, ...); a plain `"{"` literal must never flip
-            # scanner state and hide subsequent code.
-            if _preceded_by_interp_prefix(out):
-                i = _strip_interp_string(text, i, out)
-            else:
-                j = i + 1
-                while j < n and text[j] != '"':
-                    j += 2 if text[j] == "\\" else 1
-                j = min(j + 1, n)
-                out.append("".join("\n" if ch == "\n" else " " for ch in text[i:j]))
+        elif tok == '"':
+            # Check if preceded immediately by a raw-string opener `r#*` (e.g. `r"`, `r#"`)
+            raw_hashes: int | None = None
+            k = i - 1
+            while k >= 0 and text[k] == "#":
+                k -= 1
+            if k >= 0 and text[k] == "r" and (k == 0 or not (text[k - 1].isalnum() or text[k - 1] in "_'")):
+                raw_hashes = i - 1 - k
+            if raw_hashes is not None:
+                # Trim the `r#*` already appended to `out[-1]` and blank the full raw string.
+                prefix_len = 1 + raw_hashes
+                if out and len(out[-1]) >= prefix_len:
+                    out[-1] = out[-1][:-prefix_len]
+                closing = '"' + ("#" * raw_hashes)
+                end = text.find(closing, i + 1)
+                j = n if end < 0 else end + len(closing)
+                out.append(_blank_keep_newlines(text[k:j]))
                 i = j
-        elif (char_end := _char_literal_end(text, i)) is not None:
-            out.append(" " * (char_end - i))
-            i = char_end
-        elif stop_at_close_brace and c == "{":
+            else:
+                # Find the plain-string extent first; if there is no `{` before the closing `"`,
+                # an interpolated string would blank the exact same span, so skip the expensive
+                # prefix check completely.
+                j = i + 1
+                while j < n:
+                    sm = _PLAIN_STR_END.match(text, j)
+                    if sm is None:
+                        j += 1
+                        continue
+                    j = sm.end()
+                    if sm.group(0) == '"':
+                        break
+                if "{" in text[i:j] and _preceded_by_interp_prefix(out):
+                    i = _strip_interp_string(text, i, out)
+                else:
+                    out.append(_blank_keep_newlines(text[i:j]))
+                    i = j
+        elif tok == "'":
+            if (char_end := _char_literal_end(text, i)) is not None:
+                out.append(" " * (char_end - i))
+                i = char_end
+            else:
+                out.append("'")
+                i += 1
+        elif tok == "{":
             brace += 1
             out.append("{")
             i += 1
-        elif stop_at_close_brace and c == "}":
+        else:  # tok == "}"
             brace -= 1
             out.append("}")
             i += 1
             if brace == 0:
                 return i
-        else:
-            out.append(c)
-            i += 1
     return i
 
 
@@ -288,17 +323,19 @@ def strip(text: str) -> str:
 
 def _scan_text(text: str, rel: Path, lineno: int | None = None) -> list[str]:
     bad: list[str] = []
-    for idx, line in enumerate(text.splitlines(), 1):
-        ln = lineno if lineno is not None else idx
-        for m in WORD.finditer(line):
-            w = m.group(0)
+    for m in _FORBIDDEN_WORD_RE.finditer(text):
+        w = m.group(1)
+        if w == "debug":
             # `debug` only as an option name (`set_option debug.…`, `«debug».…`, `-Ddebug.…`)
-            rest = line[m.end():].lstrip("»")
-            if w == "debug" and not rest.startswith("."):
+            pos = m.end()
+            while pos < len(text) and text[pos] == "»":
+                pos += 1
+            if pos >= len(text) or text[pos] != ".":
                 continue
-            reason = _forbidden_reason(w)
-            if reason is not None:
-                bad.append(f"{rel}:{ln}: `{w}`: {reason}")
+        reason = _forbidden_reason(w)
+        if reason is not None:
+            ln = lineno if lineno is not None else text.count("\n", 0, m.start()) + 1
+            bad.append(f"{rel}:{ln}: `{w}`: {reason}")
     return bad
 
 
@@ -424,7 +461,12 @@ def scan(root: Path) -> list[str]:
     for path in sorted(root.rglob("*.lean")):
         if ".lake" in path.parts:
             continue
-        code = strip(path.read_text(encoding="utf-8"))
+        raw = path.read_text(encoding="utf-8")
+        # `strip()` only blanks comments/strings with spaces/newlines, so it can never synthesize
+        # a forbidden token substring absent from `raw`.
+        if _FAST_NEEDLE_RE.search(raw) is None:
+            continue
+        code = strip(raw)
         bad.extend(_scan_text(code, path.relative_to(root.parent)))
     lakefile = root / "lakefile.toml"
     if lakefile.is_file():

@@ -82,40 +82,39 @@ if [ "$need_lake" = "1" ]; then
 fi
 
 if want checks; then
-  if run ruff uv run --frozen --extra test ruff check; then pass "ruff"; else fail "ruff"; fi
-  if run uv-lock uv lock --check; then pass "uv.lock"; else fail "uv.lock"; fi
-  if run lean-forbidden python3 scripts/lean_forbidden.py lean; then
-    pass "lean forbidden constructs"
-  else
-    fail "lean forbidden constructs"
-  fi
+  check_names=()
+  check_labels=()
+  check_pids=()
+  start_check() {
+    local name="$1" label="$2"; shift 2
+    check_names+=("$name")
+    check_labels+=("$label")
+    ("$@" >"$LOGS/$name.log" 2>&1) &
+    check_pids+=("$!")
+  }
+
+  start_check ruff "ruff" uv run --frozen --extra test ruff check
+  start_check uv-lock "uv.lock" uv lock --check
+  start_check lean-forbidden "lean forbidden constructs" python3 scripts/lean_forbidden.py lean
   if [ "${AIRLEAN_SKIP_AXIOM_AUDIT:-0}" != "1" ]; then
-    if run axiom-audit bash -c 'cd lean && lake env lean AxiomAudit.lean'; then
-      pass "Lean AxiomAudit"
+    start_check axiom-audit "Lean AxiomAudit" bash -c 'cd lean && lake env lean AxiomAudit.lean'
+    start_check statements-audit "Lean StatementsAudit" bash -c 'cd lean && lake env lean StatementsAudit.lean'
+  fi
+  start_check prepublish-audit "prepublish audit" python3 scripts/prepublish_audit.py
+  start_check arch-lint "arch lint" python3 scripts/arch_lint.py
+  start_check hw-profiles "hw profiles sync" python3 scripts/sync_hw_profiles.py --check
+
+  for i in "${!check_pids[@]}"; do
+    name="${check_names[$i]}"
+    label="${check_labels[$i]}"
+    if wait "${check_pids[$i]}"; then
+      pass "$label"
     else
-      fail "Lean AxiomAudit"
+      grep -E '^(FAILED|ERROR) ' "$LOGS/$name.log" || true
+      tail -n 60 "$LOGS/$name.log"
+      fail "$label"
     fi
-    if run statements-audit bash -c 'cd lean && lake env lean StatementsAudit.lean'; then
-      pass "Lean StatementsAudit"
-    else
-      fail "Lean StatementsAudit"
-    fi
-  fi
-  if run prepublish-audit python3 scripts/prepublish_audit.py; then
-    pass "prepublish audit"
-  else
-    fail "prepublish audit"
-  fi
-  if run arch-lint python3 scripts/arch_lint.py; then
-    pass "arch lint"
-  else
-    fail "arch lint"
-  fi
-  if run hw-profiles python3 scripts/sync_hw_profiles.py --check; then
-    pass "hw profiles sync"
-  else
-    fail "hw profiles sync"
-  fi
+  done
 fi
 
 markers="not gpu and not corpus and not slow"

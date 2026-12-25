@@ -24,10 +24,10 @@ import AIRLean.Verdict.RepairHint
 import AIRLean.Prove.ChainEquiv
 import AIRLean.Prove.BatchInv
 -- Wave 3
-import AIRLean.Prove.FpExtract
-import AIRLean.Prove.DualAd
+import AIRLean.Prove.FpExtractDefs
+import AIRLean.Prove.DualAdDefs
 import AIRLean.Nan.CancelCert
-import AIRLean.Nan.FastMathDiv
+import AIRLean.Nan.FastMathDivDefs
 import AIRLean.Nan.BlameCert
 import AIRLean.Verdict.CrossFrameworkGate
 -- Wave 4
@@ -60,10 +60,10 @@ import AIRLean.Symb.NonTerm
 import AIRLean.Check.BarUniform
 import AIRLean.Sem.CollContract
 import AIRLean.Prove.TgSliceAlias
-import AIRLean.Prove.DeterminismCert
+import AIRLean.Prove.DeterminismCertDefs
 import AIRLean.Prove.GuardAudit
 import AIRLean.Prove.RobustnessCert
-import AIRLean.Taint.ConstTimeCheck
+import AIRLean.Taint.ConstTimeCheckDefs
 -- Wave 8
 import AIRLean.IR.Reduce
 import AIRLean.IR.WTO

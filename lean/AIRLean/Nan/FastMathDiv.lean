@@ -1,6 +1,7 @@
 import AIRLean.IR.Syntax
 import AIRLean.Nan.Birth
 import AIRLean.Fuzz.Check
+import AIRLean.Nan.FastMathDivDefs
 
 /-!
 # Differential Fast-Math vs Safe/IEEE Transcendental & Domain Divergence Decider (`Nan/FastMathDiv.lean`)
@@ -34,116 +35,6 @@ open AIRLean.IR (FKind)
 open AIRLean.Nan (Cls)
 open AIRLean.Fuzz (pow2 flog2)
 
-/-- Significand precision `p` (including hidden bit) of format `fk`. -/
-def precBits : FKind → Nat
-  | .half => 11
-  | .bfloat => 8
-  | .float => 24
-  | .double => 53
-
-/-- Minimum normal exponent `emin` of format `fk`. -/
-def eminExp : FKind → Int
-  | .half => -14
-  | .bfloat => -126
-  | .float => -126
-  | .double => -1022
-
-/-- Exact ULP spacing `2^(max(⌊log₂|x|⌋, emin) - p + 1)` of format `fk` at `x`. -/
-def ulpSpacing (fk : FKind) (x : Rat) : Rat :=
-  let e : Int := if pow2 (eminExp fk) ≤ x.abs then flog2 x.abs else eminExp fk
-  pow2 (e - (precBits fk : Int) + 1)
-
-/-- Observed single-lane replay outcome from either `MTLMathModeSafe` or fast-math mode. -/
-structure ReplayLane where
-  cls : Cls := .zero
-  neg : Bool := false
-  val : Option Rat := none
-  deriving DecidableEq, Repr
-
-instance : Inhabited ReplayLane := ⟨{}⟩
-
-/-- Whether a `Cls` is finite (`.fin` or `.zero`). -/
-def clsIsFinite : Cls → Bool
-  | .fin | .zero => true
-  | .nan | .inf => false
-
-/-- Typed classification of a differential fast-math vs safe/IEEE divergence. -/
-inductive DivKind where
-  | none
-  | finiteVsNan
-  | finiteVsInf
-  | nanVsInf
-  | signFlip
-  | ulpGapExceeded
-  deriving DecidableEq, Repr, Inhabited
-
-/-- Decision tier emitted by `decideFastMathDiv`. -/
-inductive FastMathTier where
-  | clean
-  | suspect
-  | definite
-  deriving DecidableEq, Repr, Inhabited
-
-/-- Complete differential replay observation comparing safe/IEEE vs fast-math execution. -/
-structure FastMathObs where
-  format : FKind
-  inputsFinite : Bool
-  taintFree : Bool
-  safeDeterministic : Bool
-  fastDeterministic : Bool
-  safeReps : Nat
-  fastReps : Nat
-  safeLane : ReplayLane
-  fastLane : ReplayLane
-  maxUlp : Nat
-  deriving DecidableEq, Repr, Inhabited
-
-/-- Classify the exact divergence kind between `obs.safeLane` and `obs.fastLane`.
-Identical lanes always return `DivKind.none`. -/
-def classifyFastMathDiv (obs : FastMathObs) : DivKind :=
-  let s := obs.safeLane
-  let f := obs.fastLane
-  if s == f then
-    .none
-  else if (s.cls == .nan && clsIsFinite f.cls) || (f.cls == .nan && clsIsFinite s.cls) then
-    .finiteVsNan
-  else if (s.cls == .inf && clsIsFinite f.cls) || (f.cls == .inf && clsIsFinite s.cls) then
-    .finiteVsInf
-  else if (s.cls == .nan && f.cls == .inf) || (f.cls == .nan && s.cls == .inf) then
-    .nanVsInf
-  else if (s.cls == .inf && f.cls == .inf && s.neg != f.neg) ||
-          (s.cls == .fin && f.cls == .fin && s.neg != f.neg) then
-    .signFlip
-  else if clsIsFinite s.cls && clsIsFinite f.cls then
-    match s.val, f.val with
-    | some sv, some fv =>
-      let tol := (obs.maxUlp : Rat) * ulpSpacing obs.format sv
-      if decide (tol < (fv - sv).abs) then .ulpGapExceeded else .none
-    | _, _ => .none
-  else
-    .none
-
-/-- Strict determinism, finite-input, and taint-free guard required for `FastMathTier.definite`. -/
-def guardsHold (obs : FastMathObs) : Bool :=
-  obs.inputsFinite &&
-  obs.taintFree &&
-  obs.safeDeterministic &&
-  obs.fastDeterministic &&
-  decide (2 ≤ obs.safeReps) &&
-  decide (2 ≤ obs.fastReps)
-
-/-- Pure Lean decider for fast-math vs safe/IEEE divergence:
-* `(.clean, .none)` when no divergence is observed,
-* `(.definite, kind)` only when a typed divergence occurs AND all determinism/taint-free guards hold,
-* `(.suspect, kind)` when a divergence occurs without all guards satisfied. -/
-def decideFastMathDiv (obs : FastMathObs) : FastMathTier × DivKind :=
-  let kind := classifyFastMathDiv obs
-  if kind == .none then
-    (.clean, .none)
-  else if guardsHold obs then
-    (.definite, kind)
-  else
-    (.suspect, kind)
 
 /-! ## Soundness theorems -/
 

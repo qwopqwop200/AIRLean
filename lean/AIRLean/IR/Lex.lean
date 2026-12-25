@@ -42,7 +42,7 @@ def findQuoteAux (b : ByteArray) (fuel i e : Nat) : Option Nat :=
   | fuel + 1 => if i < e then (if b.get! i == 34 then some i else findQuoteAux b fuel (i + 1) e) else none
 
 /-- The index of the next `"` in `[i, e)`. -/
-def findQuote (b : ByteArray) (i e : Nat) : Option Nat :=
+@[inline] def findQuote (b : ByteArray) (i e : Nat) : Option Nat :=
   findQuoteAux b (e - i) i e
 
 /-- The end of the token starting at `i` (`i < e`, `b[i]` not a space). -/
@@ -113,8 +113,9 @@ def tokenize (b : ByteArray) (s e : Nat) : Array String :=
 @[inline] def tb (t : String) (k : Nat) : UInt8 :=
   if h : k < t.utf8ByteSize then t.getUTF8Byte ⟨k⟩ h else 0
 
-/-- Bytes `[i, j)` of `t` (at character boundaries). -/
-def slice (t : String) (i j : Nat) : String := String.fromUTF8! (t.toUTF8.extract i j)
+/-- Bytes `[i, j)` of `t` (at character boundaries). Uses direct UTF-8 slice extraction
+without copying the full string into a temporary `ByteArray`. -/
+@[inline] def slice (t : String) (i j : Nat) : String := String.Pos.Raw.extract t ⟨i⟩ ⟨j⟩
 
 /-- All of `t` from byte `k` on is ASCII digits, and there is at least one. -/
 def digitsFrom (t : String) (k : Nat) : Bool :=

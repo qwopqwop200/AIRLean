@@ -1,32 +1,32 @@
 import Lean.Data.Json
 import AIRLean.IR.Parse
 import AIRLean.Overflow.ShiftAlignCheck
-import AIRLean.Prove.AtomicCell
+import AIRLean.Prove.AtomicCellDefs
 import AIRLean.Prove.AtomicSlotAxioms
-import AIRLean.Prove.BenignWrite
+import AIRLean.Prove.BenignWriteDefs
 import AIRLean.Prove.Dag
-import AIRLean.Prove.EquivSound
-import AIRLean.Prove.FastDivmod
+import AIRLean.Prove.Equiv
+import AIRLean.Prove.FastDivmodDefs
 import AIRLean.Prove.Fold
 import AIRLean.Prove.FoldExt
-import AIRLean.Prove.FpCert
-import AIRLean.Prove.IdealReal
+import AIRLean.Prove.FpCertDefs
+import AIRLean.Prove.IdealRealDefs
 import AIRLean.Prove.LoopSummary
 import AIRLean.Prove.PackedDecode
 import AIRLean.Prove.PrecisionGate
-import AIRLean.Prove.RealBridge
-import AIRLean.Prove.RedundantBarrier
+import AIRLean.Prove.RealBridgeDefs
+import AIRLean.Prove.RedundantBarrierDefs
 import AIRLean.Prove.RelSim
 import AIRLean.Prove.RelSimCheck
-import AIRLean.Prove.Roundoff
+import AIRLean.Prove.RoundoffDefs
 import AIRLean.Prove.RoundoffBridge
-import AIRLean.Prove.RoundoffExt
+import AIRLean.Prove.RoundoffExtDefs
 import AIRLean.Prove.SegmentCensus
 import AIRLean.Prove.Spec
 import AIRLean.Prove.SweepDisjoint
 import AIRLean.Prove.TensorBridge
-import AIRLean.Prove.UniversalSafety
-import AIRLean.Prove.VerifiedRewrites
+import AIRLean.Prove.UniversalSafetyDefs
+import AIRLean.Prove.VerifiedRewritesDefs
 import AIRLean.Sem.AffineRun
 import AIRLean.Sem.ReplayPrefix
 import AIRLean.Symb.Congruence
@@ -67,7 +67,7 @@ open AIRLean.Prove.SweepDisjoint
 private def mkFrame (writes : List ((Nat × Nat) × Nat)) : MapFrame (Nat × Nat) Nat :=
   ⟨writes⟩
 
-def check : Bool :=
+def check (_ : Unit) : Bool :=
   let base : (Nat × Nat) → Nat := fun (al, off) => al * 100 + off
   let f1 := mkFrame [((0, 0), 11), ((0, 1), 22)]
   let f2 := mkFrame [((0, 4), 33), ((0, 5), 44)]
@@ -99,7 +99,7 @@ def check : Bool :=
   commOk && readOk && sweepOk && (r1 == r2) && mapPermOk
 end SRelSim
 
-def checkRelSim : Bool := SRelSim.check
+def checkRelSim (_ : Unit) : Bool := SRelSim.check ()
 
 -- ============================================================================
 -- 2. FpCert & RelSimCheck (`test_fpcert_and_relsim_check.py`)
@@ -239,7 +239,7 @@ private def dupVarCert : FpErrorCert :=
     atol := 1
     rtol := 1 }
 
-private def runAllFpCertChecks : Bool :=
+private def runAllFpCertChecks (_ : Unit) : Bool :=
   let c1Pass := checkFpErrorCert (fp16FmaCert (mkRat 1 100) (mkRat 1 100))
   let c1Fail := !(checkFpErrorCert (fp16FmaCert (mkRat 1 100000) (mkRat 1 100000)))
   let inferOk := match inferTightestBound (fp16FmaCert 0 0) with
@@ -292,7 +292,7 @@ private def stageDisjointSpans : List SpanItem :=
   [ { alloc := 1, lo := 0, hi := 1024, owner := 0, isWrite := false }
   , { alloc := 1, lo := 1024, hi := 2048, owner := 1, isWrite := true } ]
 
-private def runAllRelSimCheckTests : Bool :=
+private def runAllRelSimCheckTests (_ : Unit) : Bool :=
   let uRat := checkParamNCert (.unroll 4 .rat)
   let uBv := checkParamNCert (.unroll 8 (.bv 32))
   let uTrop := checkParamNCert (.unroll 2 .tropMax)
@@ -337,10 +337,10 @@ private def runAllRelSimCheckTests : Bool :=
   tZeroFail && tOverlapFail && ppBadSlotsFail && ppOverlapFail &&
   transBijOk && tileBijOk && chunkOk && jsonRt && verifyPos && verifyNeg
 
-def check : Bool := runAllFpCertChecks && runAllRelSimCheckTests
+def check (_ : Unit) : Bool := runAllFpCertChecks () && runAllRelSimCheckTests ()
 end SFpCert
 
-def checkFpCert : Bool := SFpCert.check
+def checkFpCert (_ : Unit) : Bool := SFpCert.check ()
 
 -- ============================================================================
 -- 3. Universal Safety (`test_universal_safety.py`)
@@ -352,7 +352,7 @@ open AIRLean.IR
 open AIRLean.Symb
 open AIRLean.Prove.UniversalSafety
 
-private def testPart1 : Bool :=
+private def testPart1 (_ : Unit) : Bool :=
   let safe1d : AffineAccess :=
     { bufSlot := 0, base := 0, strideTid := 4, strideIter := 0, offset := 0,
       elemBytes := 4, bufBytes := 4096, isWrite := true, alignBytes := 4 }
@@ -383,7 +383,7 @@ private def testPart1 : Bool :=
   checkDiffBoundOobB dbSafe &&
   !checkDiffBoundOobB dbBad
 
-private def testPart2 : Bool :=
+private def testPart2 (_ : Unit) : Bool :=
   let wDisjoint : List ThreadWriteSpec :=
     [{ alloc := 0, base := 0, strideTid := 4, spanBytes := 4, isWrite := true }]
   let wAoS : List ThreadWriteSpec :=
@@ -423,7 +423,7 @@ private def testPart2 : Bool :=
   checkEpochDrfB 32 wEpochPair tgBarGood &&
   !checkEpochDrfB 32 wEpochPair tgBarWrong
 
-private def testPart3 : Bool :=
+private def testPart3 (_ : Unit) : Bool :=
   let ascSafe : LoopMeasureCert :=
     { loopName := "asc", dir := .ascending, initBound := 0, stepDelta := 4, exitBound := 64, bitWidth := 64 }
   let descSafe : LoopMeasureCert :=
@@ -555,7 +555,7 @@ private def mkRacyWriteModule : IR.Module :=
 private def mkDeclOnlyModule : IR.Module :=
   { functions := [{ name := "ext_k", ret := .void, params := [], blocks := #[] }] }
 
-private def testPart4 : Bool :=
+private def testPart4 (_ : Unit) : Bool :=
   let safeCert : UniversalSafetyCert :=
     { kernel := "vec_add"
       gridDim := 1024
@@ -598,10 +598,10 @@ private def testPart4 : Bool :=
   !rDecl.safe &&
   repJsonOk
 
-def check : Bool := testPart1 && testPart2 && testPart3 && testPart4
+def check (_ : Unit) : Bool := testPart1 () && testPart2 () && testPart3 () && testPart4 ()
 end SUniversalSafety
 
-def checkUniversalSafety : Bool := SUniversalSafety.check
+def checkUniversalSafety (_ : Unit) : Bool := SUniversalSafety.check ()
 
 -- ============================================================================
 -- 4. Verified Rewrites (`test_verified_rewrites.py`)
@@ -788,7 +788,7 @@ private def checkJsonRoundtrip (c : RewriteCert) : Bool :=
     | .error _ => false
     | .ok c' => c == c' && checkRewriteCertB c'
 
-def check : Bool :=
+def check (_ : Unit) : Bool :=
   let okExact := checkRewriteCertB exactChainCert
   let okExactZeroErr := totalErrorBound exactChainCert == Dy.zero
   let okFma := checkRewriteCertB fmaChainCert
@@ -813,7 +813,7 @@ def check : Bool :=
   okExact && okExactZeroErr && okFma && okFmaErr && okJson1 && okJson2 && allNegRejected
 end SVerifiedRewrites
 
-def checkVerifiedRewrites : Bool := SVerifiedRewrites.check
+def checkVerifiedRewrites (_ : Unit) : Bool := SVerifiedRewrites.check ()
 
 -- ============================================================================
 -- 5. ReportLint & DiffCheck (`Verdict/ReportLint.lean`, `Verdict/DiffCheck.lean`)
@@ -826,7 +826,7 @@ open AIRLean.Verdict.DiffCheck
 private def sha64a : String := String.ofList (List.replicate 64 'a')
 private def sha64b : String := String.ofList (List.replicate 64 'b')
 
-private def checkReportLint : Bool :=
+private def checkReportLint (_ : Unit) : Bool :=
   let findingsDoc : Json := Json.mkObj [
     ("schema", .str "airlean-findings"),
     ("schema_version", .num 1),
@@ -951,7 +951,7 @@ private def checkReportLint : Bool :=
 
   gtOk && cleanOk && badAssumpOk && badTierOk && untestedCaught && recOk
 
-private def checkDiffCheck : Bool :=
+private def checkDiffCheck (_ : Unit) : Bool :=
   let fSuspect : FindingEntry :=
     { fingerprint := "fp1", tier := .suspect, kind := "race", kernel := "k1", line := 10 }
   let fDefinite : FindingEntry :=
@@ -1004,10 +1004,10 @@ private def checkDiffCheck : Bool :=
 
   sameOk && addedOk && escOk && supOk && covOk && resOk && jsonOk
 
-def check : Bool := checkReportLint && checkDiffCheck
+def check (_ : Unit) : Bool := checkReportLint () && checkDiffCheck ()
 end SReportLintDiff
 
-def checkReportLintDiff : Bool := SReportLintDiff.check
+def checkReportLintDiff (_ : Unit) : Bool := SReportLintDiff.check ()
 
 -- ============================================================================
 -- 6. OptGate (`Verdict/OptGate.lean`)
@@ -1026,7 +1026,7 @@ private def cleanBaseReq : OptGateReq :=
     precisionLeads := 0
     strict := true }
 
-def check : Bool :=
+def check (_ : Unit) : Bool :=
   -- 1. Clean strict bit-exact proved -> accept, [OK], exit 0, untainted
   let rClean := decide cleanBaseReq
   let cleanOk :=
@@ -1102,7 +1102,7 @@ def check : Bool :=
   cleanOk && hardRejOk && tierOk && modeOk && warnOk && gateJsonOk && badGateJson && lintJsonOk
 end SOptGate
 
-def checkOptGate : Bool := SOptGate.check
+def checkOptGate (_ : Unit) : Bool := SOptGate.check ()
 
 -- ============================================================================
 -- 7. DAG Packing & PackedDecode (`test_wave2_dag_packing.py`)
@@ -1110,7 +1110,7 @@ def checkOptGate : Bool := SOptGate.check
 namespace SDagPacking
 open AIRLean.Prove AIRLean.Prove.PackedDecode AIRLean.Symb AIRLean.IR AIRLean.Sem
 
-private def checkCommFloatHashCons : Bool :=
+private def checkCommFloatHashCons (_ : Unit) : Bool :=
   let d : Dag := {}
   let (d, a0) := d.inputByte ⟨1, 0, 0⟩
   let (d, b0) := d.inputByte ⟨1, 0, 4⟩
@@ -1162,7 +1162,7 @@ private def checkCommFloatHashCons : Bool :=
     pk1 != pk2 && mma1 != mma2 && olt1 != olt2
   commOk && nonCommOk && d.wfB
 
-private def checkBitPackingConcat : Bool :=
+private def checkBitPackingConcat (_ : Unit) : Bool :=
   let d : Dag := {}
   let (d, b0) := d.inputByte ⟨1, 0, 0⟩
   let (d, b1) := d.inputByte ⟨1, 0, 1⟩
@@ -1196,7 +1196,7 @@ private def checkBitPackingConcat : Bool :=
   let roundtrip4 := packNib == refNib && extHiNib == hiNib && extLoNib == loNib
   sameCat && roundtrip16 && roundtrip4 && d.wfB
 
-private def checkBf16Promo : Bool :=
+private def checkBf16Promo (_ : Unit) : Bool :=
   let d : Dag := {}
   let (d, b0) := d.inputByte ⟨1, 0, 0⟩
   let (d, b1) := d.inputByte ⟨1, 0, 1⟩
@@ -1214,7 +1214,7 @@ private def checkBf16Promo : Bool :=
   let nonCoverPreserved := mNeg != bf32
   extractOk && maskAbsorbOk && nonCoverPreserved && d.wfB
 
-private def checkPackedDecode : Bool :=
+private def checkPackedDecode (_ : Unit) : Bool :=
   let d : Dag := { nodes := #[{ op := .var, w := 4 }] }
   let x : Arg := .node 0
   let (d, zx1) := d.zext 4 32 x
@@ -1258,11 +1258,11 @@ private def checkPackedDecode : Bool :=
     fp8E5M2F32Table[0x7c]! == 0x7f800000
   eqInt4 && rejectTwoVar && rejectOpq && rejectWiderVar && eqInt8 && refTablesOk
 
-def check : Bool :=
-  checkCommFloatHashCons && checkBitPackingConcat && checkBf16Promo && checkPackedDecode
+def check (_ : Unit) : Bool :=
+  checkCommFloatHashCons () && checkBitPackingConcat () && checkBf16Promo () && checkPackedDecode ()
 end SDagPacking
 
-def checkDagPacking : Bool := SDagPacking.check
+def checkDagPacking (_ : Unit) : Bool := SDagPacking.check ()
 
 -- ============================================================================
 -- 8. AtomicCell & BenignWrite (`test_wave3_atomic_benign.py`)
@@ -1273,7 +1273,7 @@ open AIRLean.Prove AIRLean.Symb AIRLean.Sem.Group
 private def allOps : List AtomicRedOp :=
   [.add, .and, .or, .xor, .umin, .umax, .smin, .smax]
 
-private def checkWidth32 : Bool := Id.run do
+private def checkWidth32 (_ : Unit) : Bool := Id.run do
   let d : Dag := {}
   let (d, b0) := d.inputByte ⟨1, 0, 0⟩
   let (d, b1) := d.inputByte ⟨1, 0, 1⟩
@@ -1315,7 +1315,7 @@ private def checkWidth32 : Bool := Id.run do
       if vo != vr || vo != vs || vo != vRef then ok := false
   return ok
 
-private def checkWidth64 : Bool := Id.run do
+private def checkWidth64 (_ : Unit) : Bool := Id.run do
   let d : Dag := {}
   let (d, b0) := d.inputByte ⟨1, 0, 0⟩
   let (d, b7) := d.inputByte ⟨1, 0, 7⟩
@@ -1354,7 +1354,7 @@ private def checkWidth64 : Bool := Id.run do
       if vo != vr || vo != vs || vo != vRef then ok := false
   return ok
 
-private def checkSignedUnsignedAndIdent : Bool := Id.run do
+private def checkSignedUnsignedAndIdent (_ : Unit) : Bool := Id.run do
   let neg1_32 : BitVec 32 := BitVec.ofNat 32 0xFFFFFFFF
   let pos1_32 : BitVec 32 := BitVec.ofNat 32 1
   let imin_32 : BitVec 32 := BitVec.ofNat 32 0x80000000
@@ -1385,7 +1385,7 @@ private def checkSignedUnsignedAndIdent : Bool := Id.run do
         idOk := false
   return signOk && idOk
 
-private def checkBenignObl : Bool := Id.run do
+private def checkBenignObl (_ : Unit) : Bool := Id.run do
   let d : Dag := {}
   let (d, g1Byte) := d.inputByte ⟨1, 0, 0⟩
   let (d, g2Byte) := d.inputByte ⟨1, 0, 1⟩
@@ -1435,7 +1435,7 @@ private def mkRegionSum (as al : Nat) : TSum :=
   { endAt := .done, th := default, writes := #[], reads := {}, wset := {}, wcond := {},
     rcond := {}, regions := #[(as, al)], obls := #[] }
 
-private def checkBenignRace : Bool :=
+private def checkBenignRace (_ : Unit) : Bool :=
   let loc : Loc := ⟨1, 0, 4⟩
   let d : Dag := {}
   let (d, v1) := d.inputByte ⟨1, 0, 0⟩
@@ -1501,11 +1501,11 @@ private def checkBenignRace : Bool :=
     | .ok _ => false
   caseA && caseB && caseC && caseD && caseE1 && caseE2 && caseF
 
-def check : Bool :=
-  checkWidth32 && checkWidth64 && checkSignedUnsignedAndIdent && checkBenignObl && checkBenignRace
+def check (_ : Unit) : Bool :=
+  checkWidth32 () && checkWidth64 () && checkSignedUnsignedAndIdent () && checkBenignObl () && checkBenignRace ()
 end SAtomicBenign
 
-def checkAtomicBenign : Bool := SAtomicBenign.check
+def checkAtomicBenign (_ : Unit) : Bool := SAtomicBenign.check ()
 
 -- ============================================================================
 -- 9. ReplayPrefix & AffineRun (`test_wave3_replay_affine.py`)
@@ -1513,7 +1513,7 @@ def checkAtomicBenign : Bool := SAtomicBenign.check
 namespace SReplayAffine
 open Lean AIRLean.Sem AIRLean.Sem.ReplayPrefix AIRLean.Sem.RaceDet AIRLean.Sem.AffineRun AIRLean.Sem.Group
 
-private def checkPrefixJson : Bool :=
+private def checkPrefixJson (_ : Unit) : Bool :=
   let pEmpty : ReplayPrefix := { targetTg := 0, witnessLine := 0, choices := [] }
   let pMixed : ReplayPrefix := {
     targetTg := 3, witnessLine := 42
@@ -1569,7 +1569,7 @@ private def cleanNext : (Nat × Nat × UInt8) → Yield (Nat × Nat × UInt8) (L
   | (1, 3, v) => .store loc3 (ByteArray.mk #[v + 2]) 23 (1, 4, v)
   | s => .done s
 
-private def checkPrefixLoop : Bool :=
+private def checkPrefixLoop (_ : Unit) : Bool :=
   let mem0 : Loc → UInt8 := fun _ => 0
   let buildersOk :=
     interleavePair 1 0 2 2 == [Choice.run 1, .run 1, .run 0, .run 0] &&
@@ -1620,7 +1620,7 @@ private def mkRec1 (th off : Nat) (wr at_ : Bool) (sz sc : Nat) : RaceDet.Rec :=
     write := wr, atomic := at_, line := 42, taint := false, phase := 0,
     snap := 0x12345678, mep := 1, clk := 0, off, size := sz, scope := sc }
 
-private def checkAffineCompression : Bool := Id.run do
+private def checkAffineCompression (_ : Unit) : Bool := Id.run do
   let mut slot512 : CompressedWordSlot := #[]
   let mut flat512 : Array RaceDet.Rec := #[]
   for th in [0:512] do
@@ -1686,7 +1686,7 @@ private def checkPair (slot : CompressedWordSlot) (curTg : Nat) (a : RaceDet.Acc
   let slow := slot.expandSlot.any (recConflicts curTg a mask)
   fast == expected && slow == expected
 
-private def checkConflictMatrix : Bool := Id.run do
+private def checkConflictMatrix (_ : Unit) : Bool := Id.run do
   let mut plainWr : CompressedWordSlot := #[]
   let mut plainRd : CompressedWordSlot := #[]
   let mut devAt4 : CompressedWordSlot := #[]
@@ -1739,11 +1739,11 @@ private def checkConflictMatrix : Bool := Id.run do
     checkPair multiSlot 1 (mkAcc 0 0 false true 4 1) 0xF true
   return allSingleRun && plainOk && atomicOk && simExclOk && multiOk
 
-def check : Bool :=
-  checkPrefixJson && checkPrefixLoop && checkAffineCompression && checkConflictMatrix
+def check (_ : Unit) : Bool :=
+  checkPrefixJson () && checkPrefixLoop () && checkAffineCompression () && checkConflictMatrix ()
 end SReplayAffine
 
-def checkReplayAffine : Bool := SReplayAffine.check
+def checkReplayAffine (_ : Unit) : Bool := SReplayAffine.check ()
 
 -- ============================================================================
 -- 10. SegmentCensus & Spec property parsing (`test_wave3_segment_census.py`)
@@ -1751,7 +1751,7 @@ def checkReplayAffine : Bool := SReplayAffine.check
 namespace SSegmentCensus
 open AIRLean.Prove AIRLean.Prove.SegmentCensus
 
-def check : Bool :=
+def check (_ : Unit) : Bool :=
   let p0 : BoundedPtr := { alloc := 0, base := 0, extent := 16 }
   let p1 : BoundedPtr := { alloc := 0, base := 16, extent := 16 }
   let pGap : BoundedPtr := { alloc := 0, base := 24, extent := 16 }
@@ -1851,7 +1851,7 @@ def check : Bool :=
   ptrOk && hullOk && gcdOk && censusOk && slotsOk && digitsOk && validOk && compatOk && allBadRejected
 end SSegmentCensus
 
-def checkSegmentCensus : Bool := SSegmentCensus.check
+def checkSegmentCensus (_ : Unit) : Bool := SSegmentCensus.check ()
 
 -- ============================================================================
 -- 11. Fold & IdealReal (`test_wave4_fold_ideal_real.py`)
@@ -1862,7 +1862,7 @@ open AIRLean.Prove AIRLean.Symb AIRLean.Sem.Group
 private def allIntOps : List IntRedOp :=
   [.add, .mul, .and, .or, .xor, .umin, .umax, .smin, .smax]
 
-private def checkI8xI8toI32K16 : Bool := Id.run do
+private def checkI8xI8toI32K16 (_ : Unit) : Bool := Id.run do
   let mut d : Dag := {}
   let mut terms : List Arg := []
   for k in List.range 16 do
@@ -1913,7 +1913,7 @@ private def checkI8xI8toI32K16 : Bool := Id.run do
          vNaive != vRev || vNaive != vRef then ok := false
   return ok
 
-private def checkIdentAllWidths : Bool := Id.run do
+private def checkIdentAllWidths (_ : Unit) : Bool := Id.run do
   let mut ok := true
   for op in allIntOps do
     let x0 : BitVec 0 := 0#0
@@ -1929,7 +1929,7 @@ private def checkIdentAllWidths : Bool := Id.run do
       if op.eval (op.ident 64) x64 != x64 || op.eval x64 (op.ident 64) != x64 then ok := false
   return ok
 
-private def checkOutputFamily : Bool :=
+private def checkOutputFamily (_ : Unit) : Bool :=
   let famA : OutputFamily := { rank := 2, extents := [4, 8], strides := [8, 1], base := 0, elemBytes := 4 }
   let famB : OutputFamily := { rank := 2, extents := [4, 8], strides := [8, 1], base := 128, elemBytes := 4 }
   let famOverlap : OutputFamily := { rank := 2, extents := [4, 8], strides := [8, 1], base := 124, elemBytes := 4 }
@@ -1946,7 +1946,7 @@ private def checkOutputFamily : Bool :=
 
 private def rv (i : Nat) : RealExpr := .var i
 
-private def checkIdealReal : Bool :=
+private def checkIdealReal (_ : Unit) : Bool :=
   let tierOk :=
     EquivTier.idealReal != EquivTier.bitExact &&
     EquivTier.bitExact.label == "bit-exact" &&
@@ -1989,10 +1989,10 @@ private def checkIdealReal : Bool :=
     !(idealRealEquivB doubled (.mul a0 b0)) && !(idealRealEquivB (RealExpr.sub a0 b0) (RealExpr.sub b0 a0))
   tierOk && gemmOk && splitKOk && negsOk
 
-def check : Bool := checkI8xI8toI32K16 && checkIdentAllWidths && checkOutputFamily && checkIdealReal
+def check (_ : Unit) : Bool := checkI8xI8toI32K16 () && checkIdentAllWidths () && checkOutputFamily () && checkIdealReal ()
 end SFoldIdealReal
 
-def checkFoldIdealReal : Bool := SFoldIdealReal.check
+def checkFoldIdealReal (_ : Unit) : Bool := SFoldIdealReal.check ()
 
 -- ============================================================================
 -- 12. RedundantBarrier (`test_wave4_redundant_barrier.py`)
@@ -2013,7 +2013,7 @@ private def mkTSum (rs ws : List (Loc × Arg)) (regs : Array (Nat × Nat) := #[]
   { endAt := .done, th := default, writes := #[], reads := rset, wset, wcond, rcond,
     regions := regs, obls := #[] }
 
-def check : Bool :=
+def check (_ : Unit) : Bool :=
   let tids := #[0, 1, 2, 3]
   let e1Disjoint : IntervalFp := tids.map fun tid =>
     { reads := [mkLoc 1 0 (tid * 4)], writes := [mkLoc 3 0 (tid * 4)], regions := [] }
@@ -2089,7 +2089,7 @@ def check : Bool :=
   concreteOk && okDisj && errRaw && condOk && errMismatch
 end SRedundantBarrier
 
-def checkRedundantBarrier : Bool := SRedundantBarrier.check
+def checkRedundantBarrier (_ : Unit) : Bool := SRedundantBarrier.check ()
 
 -- ============================================================================
 -- 13. TensorBridge (`test_wave4_tensor_bridge.py`)
@@ -2098,7 +2098,7 @@ namespace STensorBridge
 open AIRLean.Prove AIRLean.Prove.TensorBridge AIRLean.Symb AIRLean.Sem.Group
 open AIRLean.Sem.Tensor AIRLean.Sem.TensorProof
 
-private def checkCoopCoords : Bool := Id.run do
+private def checkCoopCoords (_ : Unit) : Bool := Id.run do
   let mut a9Coords : List (Nat × Nat) := []
   let mut a9AllOk := true
   let mut a9InBounds := true
@@ -2140,7 +2140,7 @@ private def checkCoopCoords : Bool := Id.run do
   return a9AllOk && a9InBounds && a9Distinct && a9OobErr &&
     naxAllOk && naxInBounds && naxDistinct && naxOobErr && unverifiedAllErr && modeBridgeOk
 
-private def checkScaleReplica : Bool :=
+private def checkScaleReplica (_ : Unit) : Bool :=
   let d0 : Dag := {}
   let (d0, s0) := d0.inputByte ⟨1, 7, 0⟩
   let (dFast, oblFast) := scaleReplicaObls d0 [s0, s0, s0, s0] 8
@@ -2177,7 +2177,7 @@ private def putU32LE (baseOff : Nat) (word : UInt32) (off : Nat) : Option UInt8 
     some (UInt8.ofNat ((word.toNat >>> sh) &&& 0xFF))
   else none
 
-private def checkMatmulTile : Bool :=
+private def checkMatmulTile (_ : Unit) : Bool :=
   let layout4x4 : TensorLayout := { ext := [4, 4], strides := [1, 4] }
   let sliceA : TileSlice := { space := 1, alloc := 1, baseByte := 0, layout := layout4x4, dt := .f32 }
   let sliceB : TileSlice := { space := 1, alloc := 2, baseByte := 0, layout := layout4x4, dt := .f32 }
@@ -2220,10 +2220,10 @@ private def checkMatmulTile : Bool :=
     ((res2.out[1]!)[1]!.val V 32).toNat == 0x41000000
   f32Ok && f16Ok && oobOk && coopGateOk && evalOk
 
-def check : Bool := checkCoopCoords && checkScaleReplica && checkMatmulTile
+def check (_ : Unit) : Bool := checkCoopCoords () && checkScaleReplica () && checkMatmulTile ()
 end STensorBridge
 
-def checkTensorBridge : Bool := STensorBridge.check
+def checkTensorBridge (_ : Unit) : Bool := STensorBridge.check ()
 
 -- ============================================================================
 -- 14. LoopSummary & FastDivmod (`test_audit27_loops_divmod.py`)
@@ -2231,7 +2231,7 @@ def checkTensorBridge : Bool := STensorBridge.check
 namespace SLoopsDivmod
 open AIRLean.IR AIRLean.Sem AIRLean.Sem.Float AIRLean.Prove.LoopSummary AIRLean.Prove.FastDivmod
 
-private def checkLoopSummary : Bool :=
+private def checkLoopSummary (_ : Unit) : Bool :=
   let ratSteps1 : List (Rat × Rat) := [((1 : Rat) / 2, (3 : Rat) / 4), ((2 : Rat) / 3, (-5 : Rat) / 6), ((5 : Rat) / 8, (7 : Rat) / 2)]
   let ratSteps2 : List (Rat × Rat) := [((3 : Rat) / 5, (1 : Rat) / 10), ((-1 : Rat) / 4, (9 : Rat) / 7), ((4 : Rat) / 3, (-2 : Rat) / 3)]
   let ratSteps3 : List (Rat × Rat) := [((7 : Rat) / 9, (11 : Rat) / 12), ((1 : Rat) / 1, (5 : Rat) / 8)]
@@ -2292,7 +2292,7 @@ private def checkLoopSummary : Bool :=
 
   ratOk && bvOk && tropOk && ppOk
 
-private def checkFastDivmod : Bool :=
+private def checkFastDivmod (_ : Unit) : Bool :=
   let validBV32 : List (Nat × Nat × Nat) :=
     [(3, 2863311531, 1), (5, 3435973837, 2), (10, 3435973837, 3),
      (12, 2863311531, 3), (64, 67108864, 0), (128, 33554432, 0)]
@@ -2364,10 +2364,10 @@ private def checkFastDivmod : Bool :=
     checkUnitOne .float f32Samples && checkUnitOne .double f64Samples
   stdOk && d7Ok && bogusOk && fpOpsOk
 
-def check : Bool := checkLoopSummary && checkFastDivmod
+def check (_ : Unit) : Bool := checkLoopSummary () && checkFastDivmod ()
 end SLoopsDivmod
 
-def checkLoopsDivmod : Bool := SLoopsDivmod.check
+def checkLoopsDivmod (_ : Unit) : Bool := SLoopsDivmod.check ()
 
 -- ============================================================================
 -- 15. Prove Wiring: TensorBridge NAX gate, SweepDisjoint, RealBridge (`test_audit27_prove_wiring.py`)
@@ -2376,7 +2376,7 @@ namespace SProveWiring
 open AIRLean.Prove AIRLean.Prove.TensorBridge AIRLean.Prove.SweepDisjoint AIRLean.Prove.RealBridge
 open AIRLean.Symb AIRLean.Sem.Tensor AIRLean.Sem.TensorProof AIRLean.Sem.Group
 
-private def checkNaxGate : Bool :=
+private def checkNaxGate (_ : Unit) : Bool :=
   let layout4x4 : TensorLayout := { ext := [4, 4], strides := [1, 4] }
   let mkSlice (alloc : Nat) (dt : DT) : TileSlice :=
     { space := 1, alloc, baseByte := 0, layout := layout4x4, dt }
@@ -2414,7 +2414,7 @@ private def checkNaxGate : Bool :=
   a9F32Ok && a9F16Ok && naxF16F32Rej && naxF16F16Rej && naxBf16F32Rej &&
   naxF32Ok && packedAllRej && coopUnverRej && coopNaxF16Rej && coopA9F16Ok
 
-private def checkSweep200 : Bool :=
+private def checkSweep200 (_ : Unit) : Bool :=
   let spans200 : List SpanItem :=
     (List.range 200).map fun i =>
       let idx := (i * 73) % 200
@@ -2437,7 +2437,7 @@ private def checkSweep200 : Bool :=
   allDisjointSweep (sameOwnerWrite :: spans200) && allDisjointSweep readOverlap &&
   !(allDisjointSweep nestedTrap) && !(allDisjointSweep hiddenWriteTrap)
 
-private def checkRealBridge : Bool :=
+private def checkRealBridge (_ : Unit) : Bool :=
   let x := ExpRealExpr.var 0; let m1 := ExpRealExpr.var 1; let m2 := ExpRealExpr.var 2
   let x0 := ExpRealExpr.var 0; let x1 := ExpRealExpr.var 3; let x2 := ExpRealExpr.var 4
   let softmaxExpOk := expPolyEquivB (.mul (.exp (.sub x m1)) (.exp (.sub m1 m2))) (.exp (.sub x m2))
@@ -2487,10 +2487,10 @@ private def checkRealBridge : Bool :=
   softmaxExpOk && softmaxExp2Ok && expDiffRej && rsqrtCongOk &&
   dagSharedAtomOk && dagCancelZeroOk && dagDistinctAtomRej && szRefutesBuggy && szAcceptsGood
 
-def check : Bool := checkNaxGate && checkSweep200 && checkRealBridge
+def check (_ : Unit) : Bool := checkNaxGate () && checkSweep200 () && checkRealBridge ()
 end SProveWiring
 
-def checkProveWiring : Bool := SProveWiring.check
+def checkProveWiring (_ : Unit) : Bool := SProveWiring.check ()
 
 -- ============================================================================
 -- 16. Roundoff & PrecisionGate/PrecisionLint (`test_audit27_roundoff_precision.py`)
@@ -2498,7 +2498,7 @@ def checkProveWiring : Bool := SProveWiring.check
 namespace SRoundoffPrecision
 open Lean AIRLean.IR AIRLean.Prove AIRLean.Verdict.PrecisionLint
 
-private def checkDy : Bool :=
+private def checkDy (_ : Unit) : Bool :=
   let a : Dy := ⟨3, -2⟩
   let b : Dy := ⟨-5, -3⟩
   let c : Dy := ⟨7, 1⟩
@@ -2512,7 +2512,7 @@ private def checkDy : Bool :=
   (⟨13, -4⟩ : Dy).leB rUpPos && rUpPos.toRat == (1 : Rat) &&
   (⟨-13, -4⟩ : Dy).leB rUpNeg && rUpNeg.toRat == (-3 / 4 : Rat) && rUpExact.toRat == (3 / 4 : Rat)
 
-private def checkRoundoffAndTol : Bool :=
+private def checkRoundoffAndTol (_ : Unit) : Bool :=
   let x := DyEst.var (Dy.ofInt 1) (Dy.ofInt 4)
   let y := DyEst.var (Dy.ofInt 1) (Dy.ofInt 4)
   let z := DyEst.var (Dy.ofInt 1) (Dy.ofInt 4)
@@ -2670,7 +2670,7 @@ entry:
 }
 "
 
-private def checkPrecisionLint : Bool :=
+private def checkPrecisionLint (_ : Unit) : Bool :=
   let buggyOk :=
     match Parse.parseModule buggyLoopDirectLL.toUTF8,
           Parse.parseModule buggyLoopTransitiveLL.toUTF8,
@@ -2718,10 +2718,10 @@ private def checkPrecisionLint : Bool :=
     | .error _ => false
   buggyOk && cleanOk && answerOk
 
-def check : Bool := checkDy && checkRoundoffAndTol && checkPrecisionLint
+def check (_ : Unit) : Bool := checkDy () && checkRoundoffAndTol () && checkPrecisionLint ()
 end SRoundoffPrecision
 
-def checkRoundoffPrecision : Bool := SRoundoffPrecision.check
+def checkRoundoffPrecision (_ : Unit) : Bool := SRoundoffPrecision.check ()
 
 -- ============================================================================
 -- 17. Abstract Domains (`test_audit256_abstract_domains.py`)
@@ -2729,7 +2729,7 @@ def checkRoundoffPrecision : Bool := SRoundoffPrecision.check
 namespace SAbstractDomains
 open AIRLean.Symb
 
-private def checkDiffBound : Bool :=
+private def checkDiffBound (_ : Unit) : Bool :=
   let csSelf : Array DiffConstraint := #[⟨0, 0, -1⟩]
   let selfOk := checkNegCycleB csSelf [0] && (findNegCycle? csSelf == some [0])
   let csTri : Array DiffConstraint := #[⟨0, 1, 2⟩, ⟨1, 2, -5⟩, ⟨2, 0, 2⟩]
@@ -2745,7 +2745,7 @@ private def checkDiffBound : Bool :=
   let emptyOk := findNegCycle? #[] == none
   selfOk && triCertOk && triFound && zeroOk && discOk && emptyOk
 
-private def checkWIntOps : Bool :=
+private def checkWIntOps (_ : Unit) : Bool :=
   let allBV4 : List (BitVec 4) := (List.range 16).map (BitVec.ofNat 4)
   let arcs : List (WInt 4) := [
     WInt.bot 4, WInt.top 4, WInt.const 0#4, WInt.const 15#4,
@@ -2773,7 +2773,7 @@ private def checkWIntOps : Bool :=
   let w8Ok := !w8Add.isTop && w8Add.start == 254#8 && w8Add.stop == 5#8
   pairChecks && twoArcOk && disjTrue && disjFalse && limitOk && w8Ok
 
-private def checkCongruence : Bool :=
+private def checkCongruence (_ : Unit) : Bool :=
   let c4_1 : Congruence := ⟨4, 1, false⟩
   let c4_3 : Congruence := ⟨4, 3, false⟩
   let c6_2 : Congruence := ⟨6, 2, false⟩
@@ -2812,10 +2812,10 @@ private def checkCongruence : Bool :=
     !((StrideMod.toCongruence 4 1).disjointB (StrideMod.toCongruence 8 5))
   arithOk && disjOk && grangerOk && pow2Ok && log2Ok && absOk && strideOk
 
-def check : Bool := checkDiffBound && checkWIntOps && checkCongruence
+def check (_ : Unit) : Bool := checkDiffBound () && checkWIntOps () && checkCongruence ()
 end SAbstractDomains
 
-def checkAbstractDomains : Bool := SAbstractDomains.check
+def checkAbstractDomains (_ : Unit) : Bool := SAbstractDomains.check ()
 
 -- ============================================================================
 -- 18. Checkers & Corollaries (`test_audit256_checkers_corollaries.py`)
@@ -2836,7 +2836,7 @@ private def checkMat {n : Nat} (T : (Fin n → Fin n → Nat) → (Fin n → Fin
   let idxs := List.finRange n
   idxs.all fun r => idxs.all fun c => MT r c == M c r && MTT r c == M r c
 
-private def checkFoldExt : Bool :=
+private def checkFoldExt (_ : Unit) : Bool :=
   let dblOk := ([8, 16, 32] : List Nat).all fun w => allOps.all fun op =>
     let f := sampleGrid w
     let lhs := doubleFoldBV op w 5 7 f
@@ -2850,7 +2850,7 @@ private def checkFoldExt : Bool :=
     checkMat (transposeWxW 5 (α := Nat))
   dblOk && transOk
 
-private def checkAtomicSlots : Bool :=
+private def checkAtomicSlots (_ : Unit) : Bool :=
   let init : BitVec 32 := 0xFFFFFFF0#32
   let (fin, rets) := runFetchAddSeq init (List.replicate 16 4)
   let (_, varRets) := runFetchAddSeq (0#16) [1, 3, 2, 5, 7, 11]
@@ -2880,7 +2880,7 @@ private def checkAtomicSlots : Bool :=
     o3.contains 24 && o3.contains 108 && !o3.contains 26 && !o3.contains 104
   fetchOk && casOk && rclassOk && offsOk
 
-private def checkShiftAlign : Bool :=
+private def checkShiftAlign (_ : Unit) : Bool :=
   let shiftOk :=
     !shiftCountOobB 32 (0#32) && !shiftCountOobB 32 (31#32) &&
     shiftCountOobB 32 (32#32) && shiftCountOobB 32 (63#32) &&
@@ -2941,7 +2941,7 @@ private def checkShiftAlign : Bool :=
     aLeads.length == 2 && aLeads.all (fun l => l.tier == "SUSPECT") && (aLeads.map (·.line)) == [20, 21]
   shiftOk && shiftScanOk && loopWrapOk && alignOk && constMutOk && privAtomicOk
 
-private def checkFeatureMatrix : Bool :=
+private def checkFeatureMatrix (_ : Unit) : Bool :=
   let cleanMod : Module := {
     kernels := [{
       name := "k_clean"
@@ -3030,10 +3030,10 @@ private def checkFeatureMatrix : Bool :=
   (!sAsm.stageB && !sAsm.prove && !sAsm.allSupported && !sAsm.disqualifiers.isEmpty) &&
   (sI2p.stageB && sI2p.nan && !sI2p.prove && !sI2p.stageC && !sI2p.overflow && !sI2p.disqualifiers.isEmpty)
 
-def check : Bool := checkFoldExt && checkAtomicSlots && checkShiftAlign && checkFeatureMatrix
+def check (_ : Unit) : Bool := checkFoldExt () && checkAtomicSlots () && checkShiftAlign () && checkFeatureMatrix ()
 end SCheckersCorollaries
 
-def checkCheckersCorollaries : Bool := SCheckersCorollaries.check
+def checkCheckersCorollaries (_ : Unit) : Bool := SCheckersCorollaries.check ()
 
 -- ============================================================================
 -- 19. Prove Trust, P0-5..P0-9 & T1-bug4 (`test_audit256_prove_trust.py`)
@@ -3043,7 +3043,7 @@ open Lean AIRLean.IR AIRLean.Prove AIRLean.Prove.RealBridge AIRLean.Prove.Redund
 open AIRLean.Symb AIRLean.Sem.Group AIRLean.Verdict AIRLean.Verdict.Assumptions AIRLean.Verdict.Trust
 open AIRLean.Cmd.ProveCheck
 
-private def checkP05 : Bool :=
+private def checkP05 (_ : Unit) : Bool :=
   let etaOk :=
     Dy.appleRoundEta .bfloat false == Dy.ftzTau .bfloat &&
     Dy.appleRoundEta .bfloat true == Dy.ftzTau .bfloat &&
@@ -3089,7 +3089,7 @@ private def checkP05 : Bool :=
     !(Dy.intToFloatCanOverflow 1023 .double) && Dy.intToFloatCanOverflow 1024 .double
   etaOk && checkedOk && fmaOk && flushOk && addEtaOk && selectOk && sterbOk && itofOk
 
-private def checkP06 : Bool := Id.run do
+private def checkP06 (_ : Unit) : Bool := Id.run do
   let keyOk :=
     (AtomKey.fuelLimit false 7 != AtomKey.fuelLimit true 7) &&
     (transcendentalAtomKey "air.exp" [] != transcendentalAtomKey "air.fast_exp" []) &&
@@ -3170,7 +3170,7 @@ private def mkSum (l : Loc) (ws : Array (Loc × Arg)) : TSum :=
     wcond := ({} : Std.HashMap Loc Arg).insert l (.imm 1),
     rcond := {}, regions := #[], obls := #[] }
 
-private def checkP08AndT1Bug4 : Bool :=
+private def checkP08AndT1Bug4 (_ : Unit) : Bool :=
   let l : Loc := ⟨1, 0, 0⟩
   let sUnique := mkSum l #[(l, .imm 7), (l, .imm 7)]
   let sConflict := mkSum l #[(l, .imm 5), (l, .imm 7)]
@@ -3206,7 +3206,7 @@ private def checkP08AndT1Bug4 : Bool :=
     (barrierRedundantForSpaceB (fun _ => true) e1Dev e2Dev == barrierRedundantB e1Dev e2Dev)
   mapOk && okSame && rejConflict && dynOk && spaceOk
 
-private def checkP09 : Bool :=
+private def checkP09 (_ : Unit) : Bool :=
   let regOk :=
     Assumptions.registry.length == 25 &&
     Assumptions.isKnown "A-OPAQUE-POINTWISE" &&
@@ -3255,10 +3255,10 @@ private def checkP09 : Bool :=
     (ProveCheck.assumptionFields spOneWithView).isEmpty
   regOk && proveArmOk && violatedOk && backingOk
 
-def check : Bool := checkP05 && checkP06 && checkP08AndT1Bug4 && checkP09
+def check (_ : Unit) : Bool := checkP05 () && checkP06 () && checkP08AndT1Bug4 () && checkP09 ()
 end SProveTrust
 
-def checkProveTrust : Bool := SProveTrust.check
+def checkProveTrust (_ : Unit) : Bool := SProveTrust.check ()
 
 -- ============================================================================
 -- 20. RoundoffExt & RoundoffBridge (`test_audit256_roundoff_ext.py`)
@@ -3266,7 +3266,7 @@ def checkProveTrust : Bool := SProveTrust.check
 namespace SRoundoffExt
 open AIRLean.Prove AIRLean.IR AIRLean.Sem
 
-private def checkDyAffine : Bool :=
+private def checkDyAffine (_ : Unit) : Bool :=
   let x := DyAffine.var 0 (Dy.ofInt (-1)) (Dy.ofInt 1)
   let y := DyAffine.var 1 (Dy.ofInt 2) (Dy.ofInt 6)
   let z := DyAffine.var 0 (Dy.ofInt 0) (Dy.ofInt 2)
@@ -3297,7 +3297,7 @@ private def checkDyAffine : Bool :=
   let constOk := c3.toInterval.1.toRat == (3 : Rat) && c3.toInterval.2.toRat == (3 : Rat)
   selfCancelOk && corrCancelOk && diagUnitOk && diagShiftOk && offDiagOk && negOk && constOk
 
-private def checkInvDivSqrt : Bool :=
+private def checkInvDivSqrt (_ : Unit) : Bool :=
   let pos := DyEst.var (Dy.ofInt 2) (Dy.ofInt 4)
   let invPosOk := match pos.inv? 32 with
     | some e =>
@@ -3332,7 +3332,7 @@ private def checkInvDivSqrt : Bool :=
   invPosOk && invNegOk && invFailClosed && divOk && divFailClosed &&
     sqrtExactOk && sqrtHalvesRelOk && zeroTouchOk && negImplFailClosed
 
-private def checkCombosAndDichotomy : Bool :=
+private def checkCombosAndDichotomy (_ : Unit) : Bool :=
   let e1 := (DyEst.var (Dy.ofInt 1) (Dy.ofInt 2)).roundFmt .float false
   let e2 := (DyEst.var (Dy.ofInt 3) (Dy.ofInt 5)).roundFmt .float false
   let e3 := (DyEst.var (Dy.ofInt (-2)) (Dy.ofInt 4)).roundFmt .float false
@@ -3401,7 +3401,7 @@ private def checkCombosAndDichotomy : Bool :=
     checkDichotomyB (Dy.ofInt 1) (Dy.ofInt 4) splits (fun a b => (build a b).withinTolB tightAtol Dy.zero)
   permOk && approxOk && tightenOk && dualOk && dirOk && dichOk
 
-private def checkBridge : Bool :=
+private def checkBridge (_ : Unit) : Bool :=
   let bfBits := Float.roundBf false 1 (-127) false
   let bfRat := floatBitsToRat? .bfloat bfBits
   let x127 := signedDyRat false 1 (-127)
@@ -3430,40 +3430,40 @@ private def checkBridge : Bool :=
     ((DyEst.const (Dy.rneOverflow .bfloat)).fmaRoundFmtChecked? .bfloat true).isNone
   bfFlushOk && roundEOk && ovfGateOk && fmaGateOk
 
-def check : Bool := checkDyAffine && checkInvDivSqrt && checkCombosAndDichotomy && checkBridge
+def check (_ : Unit) : Bool := checkDyAffine () && checkInvDivSqrt () && checkCombosAndDichotomy () && checkBridge ()
 end SRoundoffExt
 
-def checkRoundoffExt : Bool := SRoundoffExt.check
+def checkRoundoffExt (_ : Unit) : Bool := SRoundoffExt.check ()
 
 -- ============================================================================
 -- Suite registry & CLI entrypoint
 -- ============================================================================
 
 private def suites : List (String × (Unit → Bool)) :=
-  [ ("relsim", fun () => checkRelSim)
-  , ("fpcert", fun () => checkFpCert)
-  , ("universal-safety", fun () => checkUniversalSafety)
-  , ("verified-rewrites", fun () => checkVerifiedRewrites)
-  , ("report-lint-diff", fun () => checkReportLintDiff)
-  , ("opt-gate", fun () => checkOptGate)
-  , ("dag-packing", fun () => checkDagPacking)
-  , ("atomic-benign", fun () => checkAtomicBenign)
-  , ("replay-affine", fun () => checkReplayAffine)
-  , ("segment-census", fun () => checkSegmentCensus)
-  , ("fold-ideal-real", fun () => checkFoldIdealReal)
-  , ("redundant-barrier", fun () => checkRedundantBarrier)
-  , ("tensor-bridge", fun () => checkTensorBridge)
-  , ("loops-divmod", fun () => checkLoopsDivmod)
-  , ("prove-wiring", fun () => checkProveWiring)
-  , ("roundoff-precision", fun () => checkRoundoffPrecision)
-  , ("abstract-domains", fun () => checkAbstractDomains)
-  , ("checkers-corollaries", fun () => checkCheckersCorollaries)
-  , ("prove-trust", fun () => checkProveTrust)
-  , ("roundoff-ext", fun () => checkRoundoffExt)
+  [ ("relsim", fun () => checkRelSim ())
+  , ("fpcert", fun () => checkFpCert ())
+  , ("universal-safety", fun () => checkUniversalSafety ())
+  , ("verified-rewrites", fun () => checkVerifiedRewrites ())
+  , ("report-lint-diff", fun () => checkReportLintDiff ())
+  , ("opt-gate", fun () => checkOptGate ())
+  , ("dag-packing", fun () => checkDagPacking ())
+  , ("atomic-benign", fun () => checkAtomicBenign ())
+  , ("replay-affine", fun () => checkReplayAffine ())
+  , ("segment-census", fun () => checkSegmentCensus ())
+  , ("fold-ideal-real", fun () => checkFoldIdealReal ())
+  , ("redundant-barrier", fun () => checkRedundantBarrier ())
+  , ("tensor-bridge", fun () => checkTensorBridge ())
+  , ("loops-divmod", fun () => checkLoopsDivmod ())
+  , ("prove-wiring", fun () => checkProveWiring ())
+  , ("roundoff-precision", fun () => checkRoundoffPrecision ())
+  , ("abstract-domains", fun () => checkAbstractDomains ())
+  , ("checkers-corollaries", fun () => checkCheckersCorollaries ())
+  , ("prove-trust", fun () => checkProveTrust ())
+  , ("roundoff-ext", fun () => checkRoundoffExt ())
   ]
 
-private def ioSuites : List (String × IO Bool) :=
-  suites.map (fun (name, fn) => (name, pure (fn ()))) ++
+private def ioSuites : List (String × (Unit → IO Bool)) :=
+  suites.map (fun (name, fn) => (name, fun () => pure (fn ()))) ++
   AIRLean.Cmd.NativeSuiteWaves.waveAndCoreSuites
 
 private def containsSubstr (hay needle : String) : Bool :=
@@ -3478,9 +3478,20 @@ def main (args : List String) : IO UInt32 := do
   if selected.isEmpty then
     IO.eprintln s!"native-suite: no suites matched {args} (available: {String.intercalate ", " (ioSuites.map Prod.fst)})"
     return 2
+  let results : List (String × Bool) ←
+    if selected.length ≤ 1 then
+      selected.mapM fun (name, run) => do pure (name, ← run ())
+    else do
+      let tasks ← selected.mapM fun (name, run) => do
+        let t ← IO.asTask (prio := .dedicated) (run ())
+        pure (name, t)
+      tasks.mapM fun (name, t) => do
+        match t.get with
+        | .ok ok => pure (name, ok)
+        | .error _ => pure (name, false)
   let mut passed : Nat := 0
-  for (name, run) in selected do
-    if ← run then
+  for (name, ok) in results do
+    if ok then
       IO.println s!"PASS {name}"
       passed := passed + 1
     else

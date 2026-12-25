@@ -966,13 +966,25 @@ def run_mutant(m: Mutant, *, py: str = sys.executable, build_timeout: float = 18
     sys.path.insert(0, str(REPO))
     from airlean.lean import exe as _lx
     build_target = _lx.host_bin(m.target_exe)
-    build_targets = [build_target]
-    if not proof_only and _lx.TEST_BIN not in build_targets:
-        build_targets.append(_lx.TEST_BIN)
+    mod_name = (
+        m.rel_path.removeprefix("lean/").removesuffix(".lean").replace("/", ".")
+        if m.rel_path.startswith("lean/") and m.rel_path.endswith(".lean")
+        else None
+    )
+    comp_mod = None
     if m.rel_path.startswith("lean/") and m.rel_path.endswith("Defs.lean"):
         companion = m.rel_path.removesuffix("Defs.lean") + ".lean"
         if (REPO / companion).is_file():
             comp_mod = companion.removeprefix("lean/").removesuffix(".lean").replace("/", ".")
+    if proof_only and mod_name is not None:
+        # Proof kills fail during Lean elaboration of the mutated module (or its companion proof
+        # module) — avoid relinking the entire executable unless the module-level check survives.
+        build_targets = [mod_name] + ([comp_mod] if comp_mod else [])
+    else:
+        build_targets = [build_target]
+        if not proof_only and _lx.TEST_BIN not in build_targets:
+            build_targets.append(_lx.TEST_BIN)
+        if comp_mod is not None:
             build_targets.append(comp_mod)
     t0 = time.monotonic()
     built_mutated = False
@@ -983,6 +995,14 @@ def run_mutant(m: Mutant, *, py: str = sys.executable, build_timeout: float = 18
                 [lake, "build", *build_targets],
                 cwd=LEAN, capture_output=True, text=True, timeout=build_timeout,
             )
+            # If proof-only module build succeeded, fall back to full build_target in case a
+            # downstream proof module catches the mutation.
+            if proof_only and b.returncode == 0 and build_target not in build_targets:
+                built_mutated = True
+                b = subprocess.run(
+                    [lake, "build", build_target],
+                    cwd=LEAN, capture_output=True, text=True, timeout=build_timeout,
+                )
         except subprocess.TimeoutExpired:
             return MutantResult(m.name, m.group, "error", time.monotonic() - t0,
                                 f"lake build {m.target_exe} timed out after {build_timeout}s")
@@ -1036,9 +1056,9 @@ def run_mutant(m: Mutant, *, py: str = sys.executable, build_timeout: float = 18
 
 def run_mutants(selected: list[Mutant], *, py: str = sys.executable,
                 proof_only: bool = False, progress: bool = False) -> list[MutantResult]:
-    """Run all `selected` mutants and restore clean Lean executables afterwards."""
+    """Run all `selected` mutants and restore clean Lean executables/oleans afterwards."""
     results: list[MutantResult] = []
-    touched_exes: set[str] = set()
+    touched_targets: set[str] = set()
     lake = shutil.which("lake") or str(Path.home() / ".elan" / "bin" / "lake")
     sys.path.insert(0, str(REPO))
     from airlean.lean import exe as _lx
@@ -1046,14 +1066,21 @@ def run_mutants(selected: list[Mutant], *, py: str = sys.executable,
         for m in selected:
             r = run_mutant(m, py=py, proof_only=proof_only)
             if r.status != "killed-proof":
-                touched_exes.add(_lx.host_bin(m.target_exe))
+                touched_targets.add(_lx.host_bin(m.target_exe))
+            elif m.rel_path.startswith("lean/") and m.rel_path.endswith(".lean"):
+                # Failed lake build removes the mutated module's .olean; restore it cleanly in batch.
+                touched_targets.add(m.rel_path.removeprefix("lean/").removesuffix(".lean").replace("/", "."))
+                if m.rel_path.endswith("Defs.lean"):
+                    comp = m.rel_path.removesuffix("Defs.lean") + ".lean"
+                    if (REPO / comp).is_file():
+                        touched_targets.add(comp.removeprefix("lean/").removesuffix(".lean").replace("/", "."))
             results.append(r)
             if progress:
                 print(f"  [{len(results):2d}/{len(selected)}] {r.status:12s} {r.name:34s} ({r.seconds:5.1f}s)",
                       file=sys.stderr, flush=True)
     finally:
-        if touched_exes:
-            subprocess.run([lake, "build", *sorted(touched_exes)], cwd=LEAN, check=False,
+        if touched_targets:
+            subprocess.run([lake, "build", *sorted(touched_targets)], cwd=LEAN, check=False,
                            capture_output=True, text=True, timeout=300)
     return results
 

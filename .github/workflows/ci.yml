@@ -238,21 +238,43 @@ jobs:
             echo "- Xcode: $(xcodebuild -version | tr '\n' ' ')"
             echo "- Metal: $(xcrun -sdk macosx metal --version 2>&1 | head -n 1)"
           } | tee -a "$GITHUB_STEP_SUMMARY"
-      - name: Pre-flight checks
+      - name: Pre-flight checks, recorder sanitizers, native-suite & Metal host (in-runner parallel)
         # ruff, uv.lock, lean_forbidden, prepublish_audit, arch_lint, hw_profiles sync
+        # + conditional ASan/UBSan/TSan/clang-analyze + airlean-test native-suite + metal_host
         # (Full Lean AxiomAudit + leanchecker run in .github/workflows/lean.yml on ubuntu-latest.)
         env:
           AIRLEAN_SKIP_AXIOM_AUDIT: "1"
-        run: scripts/preflight.sh --only checks
-      - name: Recorder sanitizers
-        # ASan/UBSan/TSan + clang --analyze (required whenever recorder/CI harness changes)
-        if: needs.route.outputs.linux_ok != 'true' && needs.route.outputs.recorder_changed == 'true'
-        run: scripts/preflight.sh --only recorder
-      - name: Native Lean test suite & Metal host build
-        if: needs.route.outputs.linux_ok != 'true'
+          LINUX_OK: ${{ needs.route.outputs.linux_ok }}
+          RECORDER_CHANGED: ${{ needs.route.outputs.recorder_changed }}
         run: |
-          lean/.lake/build/bin/airlean-test native-suite
-          scripts/build_native_host.sh
+          set -euo pipefail
+          LOGS="$(mktemp -d)"
+          trap 'rm -rf "$LOGS"' EXIT
+          (scripts/preflight.sh --only checks) >"$LOGS/checks.log" 2>&1 & p_checks=$!
+          p_rec=""; p_ns=""
+          if [ "$LINUX_OK" != "true" ]; then
+            (lean/.lake/build/bin/airlean-test native-suite && scripts/build_native_host.sh) >"$LOGS/ns.log" 2>&1 & p_ns=$!
+            if [ "$RECORDER_CHANGED" = "true" ]; then
+              (scripts/preflight.sh --only recorder) >"$LOGS/rec.log" 2>&1 & p_rec=$!
+            fi
+          fi
+          rc=0
+          for pair in \
+            "$p_checks:Pre-flight checks:$LOGS/checks.log" \
+            "$p_ns:Native Lean test suite & Metal host:$LOGS/ns.log" \
+            "$p_rec:Recorder sanitizers:$LOGS/rec.log"; do
+            pid="${pair%%:*}"; [ -n "$pid" ] || continue
+            rest="${pair#*:}"; label="${rest%%:*}"; log="${rest#*:}"
+            if wait "$pid"; then
+              echo "=== PASS $label ==="
+              cat "$log"
+            else
+              echo "=== FAIL $label ===" >&2
+              cat "$log" >&2
+              rc=1
+            fi
+          done
+          exit "$rc"
       - name: Docs & packaging fast checks
         if: needs.route.outputs.linux_ok == 'true'
         run: |

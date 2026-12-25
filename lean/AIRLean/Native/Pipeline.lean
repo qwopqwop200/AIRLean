@@ -830,12 +830,68 @@ private def buildRecordedCaseDir (rec : AIRLean.Rec.Recording) (d : AIRLean.Rec.
   catch e =>
     pure (.error s!"failed to materialize recorded case: {e}")
 
+private def analyzeSingleDispatchIO (rec : AIRLean.Rec.Recording) (d : AIRLean.Rec.Dispatch)
+    (llRes : Except String String) (workDir : String) (opts : PipelineOpts)
+    (totalTgs : Nat) (allExact : Bool) :
+    IO (Array PipelineFinding × AIRLean.Coverage.Fact × Array String) := do
+  let mut findings : Array PipelineFinding := #[]
+  let mut notes : Array String := #[]
+  let fact : AIRLean.Coverage.Fact ← match llRes with
+    | .error e =>
+      let rep : AIRLean.Coverage.Rep := {
+        how := "compile", unsupported := "", error := e, ll := false, own := true,
+        run := 0, total := totalTgs, timeLimited := false, exact := allExact
+      }
+      pure { sel := .chosen, rep := some rep, skipped := !allExact, replay := none }
+    | .ok llPath =>
+      match ← buildRecordedCaseDir rec d workDir llPath opts with
+      | .error e =>
+        let rep : AIRLean.Coverage.Rep := {
+          how := "case", unsupported := "", error := e, ll := true, own := true,
+          run := 0, total := totalTgs, timeLimited := false, exact := allExact
+        }
+        pure { sel := .chosen, rep := some rep, skipped := !allExact, replay := none }
+      | .ok caseDir =>
+        match ← runStageBOnCaseDir caseDir with
+        | .error e =>
+          let rep : AIRLean.Coverage.Rep := {
+            how := "stageb", unsupported := "", error := e, ll := true, own := true,
+            run := 0, total := totalTgs, timeLimited := false, exact := allExact
+          }
+          pure { sel := .chosen, rep := some rep, skipped := !allExact, replay := none }
+        | .ok evJson =>
+          let statusStr := jsonStrD evJson "status"
+          let stageBFindings := parseEvalFindings evJson d.kernel (some d.seq) "sem"
+          for pf in stageBFindings do
+            findings := findings.push pf
+          let runTgs := match evJson.getObjVal? "threadgroups" with
+            | .ok (.arr a) => a.size
+            | _ => if statusStr == "ok" then min totalTgs opts.maxTgs else 0
+          let unsup := if statusStr == "unsupported" && stageBFindings.isEmpty then
+            jsonStrD evJson "reason" "unsupported" else ""
+          let errStr := if statusStr == "error" then jsonStrD evJson "reason" "error" else ""
+          let rep : AIRLean.Coverage.Rep := {
+            how := "stageb", unsupported := unsup, error := errStr, ll := true, own := true,
+            run := runTgs, total := totalTgs, timeLimited := false, exact := allExact
+          }
+          if opts.symbolic then
+            match ← runStageCOnCaseDir caseDir opts.cadical with
+            | .ok symJson =>
+              for pf in parseEvalFindings symJson d.kernel (some d.seq) "symb" do
+                findings := findings.push pf
+            | .error e =>
+              notes := notes.push s!"symbolic check skipped for {d.kernel}: {e}"
+          pure { sel := .chosen, rep := some rep, skipped := !allExact, replay := none }
+  try IO.FS.removeDirAll workDir catch _ => pure ()
+  pure (findings, fact, notes)
+
 /-- Direct in-process Lean 4 recording analysis pipeline.
     1. Validates recording-v2 via `AIRLean.Rec.Validate` & summarizes via `AIRLean.Rec.Info`.
     2. Extracts inter-dispatch hazard traces & launch-limit checks via `AIRLean.Hazard.TraceExtract`
        + `AIRLean.HazardRules` (unless `opts.noHazard`).
-    3. Compiles inline `.metal` or disassembles `.metallib` when needed, runs Stage B directly via
-       `LeanEval.run` + optional Stage C (`LeanEval.symb`).
+    3. Deduplicates AIR compilation/disassembly per unique kernel source/library, then runs
+       Stage B directly via `LeanEval.run` (+ optional Stage C `LeanEval.symb`) in parallel across
+       CPU cores via `IO.asTask` while preserving deterministic result order.
     4. Optionally queries `airlean-metal-host` when `opts.gpu = true` and `AIRLEAN_NO_GPU != "1"`.
     5. Runs coverage rollup (`AIRLean.Coverage`), canonical fingerprinting/grouping/suppression
        (`AIRLean.Engine.FindingsCore`), and canonical exit code computation. -/
@@ -851,17 +907,17 @@ def analyzeRecordingIO (recPath : String) (opts : PipelineOpts := {}) :
   -- 1. Validate recording-v2 & compute recording info
   let valRep := AIRLean.Rec.Validate.validateJsonl text .dispatch
   let recInfo := AIRLean.Rec.Info.computeInfoFromJsonl text metaText? eventsText?
-  let mut toolFailures : List String := []
-  let mut untrusted : List String := []
-  let mut notes : List String := []
-  let mut rawFindings : List PipelineFinding := []
+  let mut toolFailures : Array String := #[]
+  let mut untrusted : Array String := #[]
+  let mut notes : Array String := #[]
+  let mut rawFindings : Array PipelineFinding := #[]
   let mut hazardSummary? : Option Json := none
 
   if !valRep.isValid then
     for iss in valRep.errors.take 10 do
-      toolFailures := toolFailures ++ [s!"recording validation line {iss.line}: {iss.message}"]
+      toolFailures := toolFailures.push s!"recording validation line {iss.line}: {iss.message}"
   if !valRep.gaps.isEmpty then
-    notes := notes ++ [s!"recording has {valRep.gaps.length} sequence gap(s)"]
+    notes := notes.push s!"recording has {valRep.gaps.length} sequence gap(s)"
 
   -- 2. Inter-dispatch hazards & launch limits
   if !opts.noHazard then
@@ -869,15 +925,17 @@ def analyzeRecordingIO (recPath : String) (opts : PipelineOpts := {}) :
     | some evTxt =>
       match AIRLean.Hazard.TraceExtract.parseTraceJsonl evTxt with
       | .error e =>
-        notes := notes ++ [s!"events trace parse warning: {e}"]
+        notes := notes.push s!"events trace parse warning: {e}"
       | .ok trace =>
         let launchViols := AIRLean.Hazard.TraceExtract.extractLaunchViolations trace
         let gpuErrs := AIRLean.Hazard.TraceExtract.extractGpuErrors trace
         let remObs := AIRLean.Hazard.TraceExtract.extractRemanence trace
         let ringObs := AIRLean.Hazard.TraceExtract.extractFrameRing trace trace.frameSlots
         let assumptions := AIRLean.Hazard.TraceExtract.buildHazardAssumptions trace
-        rawFindings := rawFindings ++ launchViols.map launchViolationToFinding
-        rawFindings := rawFindings ++ gpuErrs.map gpuErrorToFinding
+        for v in launchViols do
+          rawFindings := rawFindings.push (launchViolationToFinding v)
+        for g in gpuErrs do
+          rawFindings := rawFindings.push (gpuErrorToFinding g)
         hazardSummary? := some (Json.mkObj [
           ("launch_violations", .num launchViols.length),
           ("gpu_errors", .num gpuErrs.length),
@@ -888,9 +946,11 @@ def analyzeRecordingIO (recPath : String) (opts : PipelineOpts := {}) :
     | none => pure ()
 
   -- 3. Stage B (LeanEval.run) + optional Stage C (LeanEval.symb) over recorded dispatches
-  let mut covFacts : List AIRLean.Coverage.Fact := []
+  let mut covFacts : Array AIRLean.Coverage.Fact := #[]
   let mut perKernelSeen : Std.HashMap String Nat := {}
   let pidTag ← IO.monoMsNow
+  let cacheDir := s!"/tmp/airlean-aircache-{pidTag}"
+  let mut airCache : Std.HashMap String (Except String String) := {}
   let recOpenRes : Except String AIRLean.Rec.Recording ← try
       let r ← AIRLean.Rec.Recording.open recPath
       pure (Except.ok r)
@@ -898,13 +958,14 @@ def analyzeRecordingIO (recPath : String) (opts : PipelineOpts := {}) :
       pure (Except.error (toString e))
   match recOpenRes with
   | Except.error e =>
-    toolFailures := toolFailures ++ [s!"recording reader failed: {e}"]
+    toolFailures := toolFailures.push s!"recording reader failed: {e}"
   | Except.ok rec =>
     let dispatches ← try
         rec.forDispatches #[] fun acc _ _ d => pure (acc.push d)
       catch e =>
-        toolFailures := toolFailures ++ [s!"failed iterating dispatches: {e}"]
+        toolFailures := toolFailures.push s!"failed iterating dispatches: {e}"
         pure #[]
+    let mut workItems : Array (Nat × AIRLean.Rec.Dispatch × Except String String × String × Nat × Bool) := #[]
     for d in dispatches do
       -- Direct per-dispatch launch-limit check via HazardRules even without events sidecar
       if !opts.noHazard then
@@ -914,13 +975,14 @@ def analyzeRecordingIO (recPath : String) (opts : PipelineOpts := {}) :
           kernel := d.kernel, seq := d.seq, tpt := (tx, ty, tz),
           grid := (gx, gy, gz), dispatchKind := d.dispatchKind
         }
-        rawFindings := rawFindings ++ directViols.map launchViolationToFinding
+        for v in directViols do
+          rawFindings := rawFindings.push (launchViolationToFinding v)
       let seenCount := perKernelSeen.getD d.kernel 0
       let withinCap := match opts.maxPerKernel with
         | none => true
         | some cap => seenCount < cap
       if !kernelMatchesFilter opts d.kernel || !withinCap then
-        covFacts := covFacts ++ [{ sel := .filtered, rep := none, skipped := false, replay := none }]
+        covFacts := covFacts.push { sel := .filtered, rep := none, skipped := false, replay := none }
         continue
       perKernelSeen := perKernelSeen.insert d.kernel (seenCount + 1)
       let tpgArr := d.threadgroupsPerGrid
@@ -928,67 +990,65 @@ def analyzeRecordingIO (recPath : String) (opts : PipelineOpts := {}) :
       let totalTgs := max 1 (tpgX * tpgY * tpgZ)
       let allExact := d.buffers.all (·.valid)
       if !opts.sem then
-        covFacts := covFacts ++ [{ sel := .chosen, rep := none, skipped := !allExact, replay := none }]
+        covFacts := covFacts.push { sel := .chosen, rep := none, skipped := !allExact, replay := none }
         continue
-      let workDir := s!"/tmp/airlean-pipe-{pidTag}-{d.seq}"
-      try IO.FS.createDirAll workDir catch _ => pure ()
+      -- Compile or disassemble AIR once per unique (source / libraryPath+kernel) across the recording
       let llRes : Except String String ← match d.source, d.libraryPath with
         | some srcTxt, _ => do
-          let metalPath := s!"{workDir}/kernel.metal"
-          let llPath := s!"{workDir}/kernel.ll"
-          IO.FS.writeFile metalPath srcTxt
-          match ← compileMetalToLl metalPath llPath with
-          | .ok () => pure (.ok llPath)
-          | .error e => pure (.error e)
+          let key := "src:" ++ AIRLean.Rec.Sha256.hex (AIRLean.Rec.Sha256.hash srcTxt.toUTF8)
+          match airCache[key]? with
+          | some cached => pure cached
+          | none =>
+            let itemDir := s!"{cacheDir}/k{airCache.size}"
+            try IO.FS.createDirAll itemDir catch _ => pure ()
+            let metalPath := s!"{itemDir}/kernel.metal"
+            let llPath := s!"{itemDir}/kernel.ll"
+            IO.FS.writeFile metalPath srcTxt
+            let res ← match ← compileMetalToLl metalPath llPath with
+              | .ok () => pure (.ok llPath)
+              | .error e => pure (.error e)
+            airCache := airCache.insert key res
+            pure res
         | none, some libPath =>
-          extractAirFromPath libPath workDir (some d.kernel)
+          let key := s!"lib:{libPath}:{d.kernel}"
+          match airCache[key]? with
+          | some cached => pure cached
+          | none =>
+            let itemDir := s!"{cacheDir}/k{airCache.size}"
+            try IO.FS.createDirAll itemDir catch _ => pure ()
+            let res ← extractAirFromPath libPath itemDir (some d.kernel)
+            airCache := airCache.insert key res
+            pure res
         | none, none =>
           pure (.error "no source or library path recorded")
-      match llRes with
-      | .error e =>
-        let rep : AIRLean.Coverage.Rep := {
-          how := "compile", unsupported := "", error := e, ll := false, own := true,
-          run := 0, total := totalTgs, timeLimited := false, exact := allExact
-        }
-        covFacts := covFacts ++ [{ sel := .chosen, rep := some rep, skipped := !allExact, replay := none }]
-      | .ok llPath =>
-        match ← buildRecordedCaseDir rec d workDir llPath opts with
+      let factIdx := covFacts.size
+      covFacts := covFacts.push { sel := .chosen, rep := none, skipped := !allExact, replay := none }
+      let workDir := s!"/tmp/airlean-pipe-{pidTag}-{factIdx}-{d.seq}"
+      workItems := workItems.push (factIdx, d, llRes, workDir, totalTgs, allExact)
+
+    -- Evaluate independent dispatches in parallel across CPU cores, preserving deterministic order
+    if h1 : workItems.size == 1 then
+      let (factIdx, d, llRes, workDir, totalTgs, allExact) := workItems[0]'(by
+        have heq : workItems.size = 1 := beq_iff_eq.mp h1
+        omega)
+      let (fs, fact, ns) ← analyzeSingleDispatchIO rec d llRes workDir opts totalTgs allExact
+      covFacts := covFacts.set! factIdx fact
+      rawFindings := rawFindings ++ fs
+      notes := notes ++ ns
+    else if workItems.size > 1 then
+      let mut tasks : Array (Nat × Task (Except IO.Error (Array PipelineFinding × AIRLean.Coverage.Fact × Array String))) := #[]
+      for (factIdx, d, llRes, workDir, totalTgs, allExact) in workItems do
+        let t ← IO.asTask (prio := .dedicated) (analyzeSingleDispatchIO rec d llRes workDir opts totalTgs allExact)
+        tasks := tasks.push (factIdx, t)
+      for (factIdx, t) in tasks do
+        match t.get with
+        | .ok (fs, fact, ns) =>
+          covFacts := covFacts.set! factIdx fact
+          rawFindings := rawFindings ++ fs
+          notes := notes ++ ns
         | .error e =>
-          let rep : AIRLean.Coverage.Rep := {
-            how := "case", unsupported := "", error := e, ll := true, own := true,
-            run := 0, total := totalTgs, timeLimited := false, exact := allExact
-          }
-          covFacts := covFacts ++ [{ sel := .chosen, rep := some rep, skipped := !allExact, replay := none }]
-        | .ok caseDir =>
-          match ← runStageBOnCaseDir caseDir with
-          | .error e =>
-            let rep : AIRLean.Coverage.Rep := {
-              how := "stageb", unsupported := "", error := e, ll := true, own := true,
-              run := 0, total := totalTgs, timeLimited := false, exact := allExact
-            }
-            covFacts := covFacts ++ [{ sel := .chosen, rep := some rep, skipped := !allExact, replay := none }]
-          | .ok evJson =>
-            let statusStr := jsonStrD evJson "status"
-            let stageBFindings := parseEvalFindings evJson d.kernel (some d.seq) "sem"
-            rawFindings := rawFindings ++ stageBFindings
-            let runTgs := match evJson.getObjVal? "threadgroups" with
-              | .ok (.arr a) => a.size
-              | _ => if statusStr == "ok" then min totalTgs opts.maxTgs else 0
-            let unsup := if statusStr == "unsupported" && stageBFindings.isEmpty then
-              jsonStrD evJson "reason" "unsupported" else ""
-            let errStr := if statusStr == "error" then jsonStrD evJson "reason" "error" else ""
-            let rep : AIRLean.Coverage.Rep := {
-              how := "stageb", unsupported := unsup, error := errStr, ll := true, own := true,
-              run := runTgs, total := totalTgs, timeLimited := false, exact := allExact
-            }
-            covFacts := covFacts ++ [{ sel := .chosen, rep := some rep, skipped := !allExact, replay := none }]
-            if opts.symbolic then
-              match ← runStageCOnCaseDir caseDir opts.cadical with
-              | .ok symJson =>
-                rawFindings := rawFindings ++ parseEvalFindings symJson d.kernel (some d.seq) "symb"
-              | .error e =>
-                notes := notes ++ [s!"symbolic check skipped for {d.kernel}: {e}"]
-      try IO.FS.removeDirAll workDir catch _ => pure ()
+          toolFailures := toolFailures.push s!"parallel dispatch task failed: {e}"
+    try IO.FS.removeDirAll cacheDir catch _ => pure ()
 
   -- 4. Optional Stage A GPU host query via `airlean-metal-host`
   let noGpuEnv ← IO.getEnv "AIRLEAN_NO_GPU"
@@ -997,25 +1057,28 @@ def analyzeRecordingIO (recPath : String) (opts : PipelineOpts := {}) :
       match ← runMetalHostInfo opts.hostBin with
       | .ok j => pure (some j)
       | .error msg =>
-        notes := notes ++ [s!"GPU stage unavailable: {msg}"]
+        notes := notes.push s!"GPU stage unavailable: {msg}"
         pure none
     else
       pure none
 
   -- 5. Coverage rollup, finding finalization, exit code
-  let claims := AIRLean.Coverage.claims opts.sem covFacts
+  let claims := AIRLean.Coverage.claims opts.sem covFacts.toList
   let coverage := PipelineCoverage.ofClaims claims
   if coverage.launches > 0 && claims.nothing then
-    untrusted := untrusted ++ ["no launches analysed"]
+    untrusted := untrusted.push "no launches analysed"
   match opts.requireCoverage with
   | some (num, den) =>
     if AIRLean.Coverage.below coverage.full coverage.launches num den then
-      untrusted := untrusted ++ [s!"coverage {coverage.full}/{coverage.launches} below required {num}/{den}"]
+      untrusted := untrusted.push s!"coverage {coverage.full}/{coverage.launches} below required {num}/{den}"
   | none => pure ()
 
-  let (finalFindings, groups) := finalizeFindings opts.suppressions rawFindings
-  let status := decidePipelineStatus finalFindings opts.failOn toolFailures untrusted
-  let exitCode := decidePipelineExit finalFindings opts.failOn toolFailures untrusted
+  let toolFailuresL := toolFailures.toList
+  let untrustedL := untrusted.toList
+  let notesL := notes.toList
+  let (finalFindings, groups) := finalizeFindings opts.suppressions rawFindings.toList
+  let status := decidePipelineStatus finalFindings opts.failOn toolFailuresL untrustedL
+  let exitCode := decidePipelineExit finalFindings opts.failOn toolFailuresL untrustedL
   pure (.ok {
     recording := recPath
     status
@@ -1023,9 +1086,9 @@ def analyzeRecordingIO (recPath : String) (opts : PipelineOpts := {}) :
     findings := finalFindings
     groups
     coverage
-    toolFailures
-    untrusted
-    notes
+    toolFailures := toolFailuresL
+    untrusted := untrustedL
+    notes := notesL
     recordingInfo := some recInfo.toJson
     hazardSummary := hazardSummary?
     gpuReplay := gpuReplay?

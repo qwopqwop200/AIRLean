@@ -127,7 +127,7 @@ private def utilPure (j : Json) (p : Json → Bool) : Bool :=
 -- ============================================================================
 namespace SWave1
 
-private def checkAbi : Bool :=
+private def checkAbi (_ : Unit) : Bool :=
   let hostClean := Json.mkObj [
     ("name", .str "S"), ("size", .num 16), ("align", .num 4), ("stride", .num 16),
     ("fields", .arr #[
@@ -154,7 +154,7 @@ private def checkAbi : Bool :=
   wavePure (Json.mkObj [("op", .str "abi_layout"), ("host", hostClean), ("air", airSkew)])
     (fun r => jBoolEq r "ok" false && jStr r "tier" == "definite" && jArrLen r "mismatches" ≥ 1)
 
-private def checkAlloc : Bool :=
+private def checkAlloc (_ : Unit) : Bool :=
   let clean := Json.mkObj [
     ("op", .str "alloc_mismatch"), ("buffer", .str "out"),
     ("alloc_bytes", .num 1024), ("offset", .num 0), ("elem_size", .num 4), ("count", .num 256)
@@ -171,7 +171,7 @@ private def checkAlloc : Bool :=
   wavePure oob (fun r => jBoolEq r "ok" false && jStr r "tier" == "definite" && jArrLen r "findings" ≥ 1) &&
   wavePure wrap32 (fun r => jBoolEq r "ok" false && jStr r "tier" == "definite")
 
-private def checkFastMath : Bool :=
+private def checkFastMath (_ : Unit) : Bool :=
   let strictSite := Json.mkObj [
     ("fn_name", .str "k_nan"), ("line", .num 12), ("pred", .str "uno"),
     ("guard_kind", .str "isnan"), ("folded", .str "preserved")
@@ -193,7 +193,7 @@ private def checkFastMath : Bool :=
   wavePure reqBug (fun r => jBoolEq r "ok" false && jArrLen r "findings" == 1) &&
   wavePure reqClean (fun r => jBoolEq r "ok" true && jArrLen r "findings" == 0)
 
-private def checkTriangulate : Bool :=
+private def checkTriangulate (_ : Unit) : Bool :=
   let agxBug := Json.mkObj [
     ("op", .str "compiler_triangulate"),
     ("lean_hash", .str "aaa"), ("unopt_gpu_hash", .str "aaa"), ("opt_gpu_hash", .str "bbb")
@@ -220,7 +220,7 @@ private def checkTriangulate : Bool :=
   wavePure fcBug (fun r => jBoolEq r "is_miscompile" true) &&
   wavePure fcClean (fun r => jBoolEq r "is_miscompile" false)
 
-private def checkTgAndUb : Bool :=
+private def checkTgAndUb (_ : Unit) : Bool :=
   let ptgBug := Json.mkObj [
     ("op", .str "partial_tg"), ("grid", .num 4), ("tpt", .num 32), ("buf_elems", .num 100),
     ("has_guard", .bool false), ("is_threadgroups", .bool true)
@@ -291,7 +291,7 @@ private def checkMetallibIO : IO Bool := do
 
 def checkIO : IO Bool := do
   let mOk ← checkMetallibIO
-  pure (checkAbi && checkAlloc && checkFastMath && checkTriangulate && checkTgAndUb &&
+  pure (checkAbi () && checkAlloc () && checkFastMath () && checkTriangulate () && checkTgAndUb () &&
         wavePureErr (Json.mkObj [("op", .str "nonexistent_wave_op")]) && mOk)
 
 end SWave1
@@ -313,7 +313,7 @@ private def evalDag2 (w : Nat) (aBits bBits : UInt64) (build : Dag → Arg → A
   let V := d.evalV (fun _ => 0) (fun _ => 0)
   UInt64.ofNat (out.val V w).toNat
 
-private def checkFloatBvParity : Bool :=
+private def checkFloatBvParity (_ : Unit) : Bool :=
   -- FP16 (half): 1.0 = 0x3C00, -1.0 = 0xBC00, +Inf = 0x7C00, qNaN = 0x7E00, subnorm = 0x0001
   let h1 : UInt64 := 0x3C00; let hm1 : UInt64 := 0xBC00
   let hInf : UInt64 := 0x7C00; let hNan : UInt64 := 0x7E00; let hSub : UInt64 := 0x0001
@@ -347,7 +347,7 @@ private def checkFloatBvParity : Bool :=
     PackedFloat.fp8UE8M0ToF32 0xFF == PackedFloat.qnan32
   halfOk && bfOk && packedOk
 
-private def checkQuantRpc : Bool :=
+private def checkQuantRpc (_ : Unit) : Bool :=
   -- UE4M3: 0x7F -> 480.0 (0x43F00000), not NaN; 0x38 -> 1.0 (0x3F800000); roundtrip
   let q1 := wavePure (Json.mkObj [("op", .str "quant_format"), ("action", .str "ue4m3_to_f32"), ("bits", .num 0x7F)])
     (fun r => jNatEq r "f32_bits" 0x43F00000)
@@ -368,7 +368,7 @@ private def checkQuantRpc : Bool :=
   ]) (fun r => jStr r "spec" == "MXFP6_E2M3" && jNatEq r "f32_bits" 0x40000000)
   q1 && q2 && q3 && q4 && q5 && q6
 
-private def checkDualAdAndFpSens : Bool :=
+private def checkDualAdAndFpSens (_ : Unit) : Bool :=
   let adGood := ["linear", "quadratic", "rmsnorm", "swiglu", "softmax"].all fun preset =>
     wavePure (Json.mkObj [("op", .str "dual_ad"), ("preset", .str preset)])
       (fun r => jBoolEq r "ok" true && jBoolEq r "adjoint_equiv" true)
@@ -420,8 +420,8 @@ private def checkDualAdAndFpSens : Bool :=
   ]) (fun r => jBoolEq r "confirmed" false && jBoolEq r "has_arbiter" false)
   adGood && adBad && fpExtOk && cancelOk && fmDivDef && fmDivClean && blameOk && cfConfirmed && cfSuspect
 
-def check : Bool :=
-  checkFloatBvParity && checkQuantRpc && checkDualAdAndFpSens
+def check (_ : Unit) : Bool :=
+  checkFloatBvParity () && checkQuantRpc () && checkDualAdAndFpSens ()
 
 end SWave2
 
@@ -430,7 +430,7 @@ end SWave2
 -- ============================================================================
 namespace SWave3
 
-private def checkRemanenceAndIndirect : Bool :=
+private def checkRemanenceAndIndirect (_ : Unit) : Bool :=
   let priorBuf := Json.mkObj [("uid", .num 10), ("heap_uid", .num 1), ("heap_type", .num 1), ("heap_off", .num 0), ("len", .num 256)]
   let newBuf := Json.mkObj [("uid", .num 20), ("heap_uid", .num 1), ("heap_type", .num 1), ("heap_off", .num 0), ("len", .num 256)]
   let remDirty := Json.mkObj [
@@ -466,7 +466,7 @@ private def checkRemanenceAndIndirect : Bool :=
   wavePure indDirty (fun r => jStr r "tier" == "definite") &&
   wavePure indClean (fun r => jStr r "tier" == "none")
 
-private def checkPurgeArgBufIosurfaceMtl4 : Bool :=
+private def checkPurgeArgBufIosurfaceMtl4 (_ : Unit) : Bool :=
   let purgeEvict := Json.mkObj [
     ("op", .str "host_lifecycle"), ("check", .str "purge"),
     ("events", .arr #[.str "set_volatile", .str "os_evict"]), ("access_proven", .bool true)
@@ -562,8 +562,8 @@ private def checkPurgeArgBufIosurfaceMtl4 : Bool :=
   wavePure wgBypass (fun r => jBoolEq r "bypass" true && jGet r "witness" != .null) &&
   wavePure fenceSelf (fun r => jStr r "tier" == "definite")
 
-def check : Bool :=
-  checkRemanenceAndIndirect && checkPurgeArgBufIosurfaceMtl4
+def check (_ : Unit) : Bool :=
+  checkRemanenceAndIndirect () && checkPurgeArgBufIosurfaceMtl4 ()
 
 end SWave3
 
@@ -572,7 +572,7 @@ end SWave3
 -- ============================================================================
 namespace SWave4
 
-private def checkConcurrencyOps : Bool :=
+private def checkConcurrencyOps (_ : Unit) : Bool :=
   -- OBE spin-deadlock: TGs 0 & 1 wait on TG 4 when co_residency = 2 -> deadlock!
   let spinDead := Json.mkObj [
     ("op", .str "spin_deadlock"), ("num_tgs", .num 8), ("co_residency", .num 2),
@@ -681,7 +681,7 @@ private def checkConcurrencyOps : Bool :=
   wavePure ringClean (fun r => jBoolEq r "ok" true) &&
   litmusModelOk
 
-def check : Bool := checkConcurrencyOps
+def check (_ : Unit) : Bool := checkConcurrencyOps ()
 
 end SWave4
 
@@ -714,7 +714,7 @@ private def mkCleanTrace : Json :=
     ])
   ]
 
-private def checkDifferentialOps : Bool :=
+private def checkDifferentialOps (_ : Unit) : Bool :=
   -- OptTraceGate: clean accept vs unawaited CB reject vs phantom kernel reject
   let unawaitedTrace := Json.mkObj [
     ("op", .str "opt_trace_gate"),
@@ -832,7 +832,7 @@ private def checkDifferentialOps : Bool :=
   wavePure scanBad (fun r => jBoolEq r "ok" false) &&
   wavePure histOk (fun r => jBoolEq r "ok" true)
 
-def check : Bool := checkDifferentialOps
+def check (_ : Unit) : Bool := checkDifferentialOps ()
 
 end SWave5
 
@@ -841,7 +841,7 @@ end SWave5
 -- ============================================================================
 namespace SWave6
 
-private def checkGraphicsRaytrace : Bool :=
+private def checkGraphicsRaytrace (_ : Unit) : Bool :=
   -- MeshState: overflow + clean + object_grid unset
   let meshOob := Json.mkObj [
     ("op", .str "mesh_state"), ("mode", .str "mesh"), ("topology", .str "triangle"),
@@ -955,7 +955,7 @@ private def checkGraphicsRaytrace : Bool :=
   wavePure rfBug (fun r => jBoolEq r "ok" false && jArrLen r "findings" ≥ 2) &&
   wavePure rfClean (fun r => jBoolEq r "ok" true)
 
-def check : Bool := checkGraphicsRaytrace
+def check (_ : Unit) : Bool := checkGraphicsRaytrace ()
 
 end SWave6
 
@@ -964,7 +964,7 @@ end SWave6
 -- ============================================================================
 namespace SWave7
 
-private def checkSecurityDet : Bool :=
+private def checkSecurityDet (_ : Unit) : Bool :=
   -- DeterminismCert: strict disjoint writes + commuting int_red ok; non_commuting rejected; nondet witness
   let detOk := Json.mkObj [
     ("op", .str "determinism_cert"), ("kernel_name", .str "det_k"), ("mode", .str "strict"),
@@ -1076,7 +1076,7 @@ private def checkSecurityDet : Bool :=
   wavePure batchOk (fun r => jBoolEq r "ok" true && jStr r "status" == "proved_bit_exact") &&
   wavePure batchBad (fun r => jBoolEq r "ok" false && jStr r "status" == "not_congruent")
 
-def check : Bool := checkSecurityDet
+def check (_ : Unit) : Bool := checkSecurityDet ()
 
 end SWave7
 
@@ -1091,7 +1091,7 @@ open AIRLean.Prove.SliceMap
 open AIRLean.Symb.CubeTree
 open Std.Sat Std.Tactic.BVDecide
 
-private def checkWtoAndBounds : Bool :=
+private def checkWtoAndBounds (_ : Unit) : Bool :=
   -- Cyclic CFG: 0 -> [1], 1 -> [2, 3], 2 -> [1], 3 -> []
   let wtoAuto := Json.mkObj [
     ("op", .str "wto_check"), ("entry", .num 0),
@@ -1121,7 +1121,7 @@ private def checkWtoAndBounds : Bool :=
   wavePure mdOk (fun r => jBoolEq r "in_bounds" true && jBoolEq r "no_wrap_32" true) &&
   wavePure mdOob (fun r => jBoolEq r "in_bounds" false)
 
-private def checkDirectSymbolic : Bool :=
+private def checkDirectSymbolic (_ : Unit) : Bool :=
   -- BitcodeLift opcode/VBR decoders + fail-closed liftBitcode on bad magic
   let liftOk :=
     decodeSignedVBR 0 == 0 && decodeSignedVBR 10 == 5 && decodeSignedVBR 11 == (-5) &&
@@ -1167,7 +1167,7 @@ private def checkDirectSymbolic : Bool :=
     !checkCubeTreeLratB cnf tree [(0, p0)]
   liftOk && scevOk && sliceOk && cubeOk
 
-def check : Bool := checkWtoAndBounds && checkDirectSymbolic
+def check (_ : Unit) : Bool := checkWtoAndBounds () && checkDirectSymbolic ()
 
 end SWave8
 
@@ -1178,7 +1178,7 @@ namespace SWave9
 
 open AIRLean.Verdict
 
-private def checkLitmusRpc : Bool :=
+private def checkLitmusRpc (_ : Unit) : Bool :=
   let kindsOk := ["MP", "SB", "LB", "IRIW", "CoRR", "WRC", "RWC"].all fun k =>
     wavePure (Json.mkObj [
       ("op", .str "litmus_kernel"), ("kind", .str k),
@@ -1222,7 +1222,7 @@ private def checkLitmusRpc : Bool :=
   kindsOk && tgScopeOk && gateConsistent && gateCorrConfirmed && gateSingleRunSuspect &&
   gateExpectedWeak && gateUnknownProf
 
-private def checkHwProfiles : Bool :=
+private def checkHwProfiles (_ : Unit) : Bool :=
   let ps := testedProfiles
   let ids := ps.map (·.id)
   let uniqueIds := ids.eraseDups.length == ids.length
@@ -1245,7 +1245,7 @@ private def checkHwProfiles : Bool :=
     !buildTested "Apple99" "99.0" "99Z99" "Apple M99"
   !ps.isEmpty && uniqueIds && hasM1 && hasM2 && hasM4 && hasM5 && hasM6 && consistent && lookupOk
 
-def check : Bool := checkLitmusRpc && checkHwProfiles
+def check (_ : Unit) : Bool := checkLitmusRpc () && checkHwProfiles ()
 
 end SWave9
 
@@ -1273,7 +1273,7 @@ private def sampleFindingDoc : Json :=
     ("coverage", Json.mkObj [("launches", .num 1), ("full", .num 1)])
   ]
 
-private def checkFormatsAndOsv : Bool :=
+private def checkFormatsAndOsv (_ : Unit) : Bool :=
   let pingOk := reportPure (Json.mkObj [("op", .str "ping")])
     (fun r => jBoolEq r "ok" true && jStr r "engine" == "airlean-report" && jArrLen r "ops" == 15)
   let sarifOk := reportPure (Json.mkObj [("op", .str "render_sarif"), ("doc", sampleFindingDoc)])
@@ -1337,7 +1337,7 @@ private def checkFormatsAndOsv : Bool :=
   osvExpOk && osvAffected && osvFixed && assumpSame && assumpReg &&
   diagEmpty && diagZeroWork && lintOk && lintFail && negMissing && negUnknown
 
-def check : Bool := checkFormatsAndOsv
+def check (_ : Unit) : Bool := checkFormatsAndOsv ()
 
 end SCore1
 
@@ -1346,7 +1346,7 @@ end SCore1
 -- ============================================================================
 namespace SCore2
 
-private def checkEngineOps : Bool :=
+private def checkEngineOps (_ : Unit) : Bool :=
   let pingOk := enginePure (Json.mkObj [("op", .str "ping")])
     (fun r => jBoolEq r "ok" true && jStr r "engine" == "airlean-engine-core")
   -- shard_merge: dedup + strongest tier promotion (confirmed beats definite)
@@ -1416,7 +1416,7 @@ private def checkEngineOps : Bool :=
   pingOk && mergeOk && cfgParse && cfgValOk && cfgValBad && sampStd && sampStruct &&
   grpOk && fpOk && supOk && telOk && enginePureErr (Json.mkObj [("op", .str "bad_engine_op")])
 
-def check : Bool := checkEngineOps
+def check (_ : Unit) : Bool := checkEngineOps ()
 
 end SCore2
 
@@ -1616,7 +1616,7 @@ private def sampleCpuIr : String :=
   "  store float %v, ptr %p, align 4\n" ++
   "  ret void\n}\n"
 
-private def checkExplainPerf : Bool :=
+private def checkExplainPerf (_ : Unit) : Bool :=
   let pingOk := explainPure (Json.mkObj [("op", .str "ping")])
     (fun r => jBoolEq r "ok" true && jStr r "service" == "explain_perf")
   let normOk := explainPure (Json.mkObj [("op", .str "normalize_cpu_ir"), ("ir_text", .str sampleCpuIr)])
@@ -1658,7 +1658,7 @@ private def checkExplainPerf : Bool :=
   pingOk && normOk && sliceOk && patchBar && patchGuard && patchInvalid &&
   sumOk && diffSame && diffReg && diffSpd && explainPureErr (Json.mkObj [("op", .str "bad_ep_op")])
 
-def check : Bool := checkExplainPerf
+def check (_ : Unit) : Bool := checkExplainPerf ()
 
 end SCore5
 
@@ -1667,7 +1667,7 @@ end SCore5
 -- ============================================================================
 namespace SCore6
 
-private def checkUtilOps : Bool :=
+private def checkUtilOps (_ : Unit) : Bool :=
   let pingOk := utilPure (Json.mkObj [("op", .str "ping")])
     (fun r => jBoolEq r "ok" true && jBoolEq r "pong" true)
   let initMlx := utilPure (Json.mkObj [
@@ -1724,7 +1724,7 @@ private def checkUtilOps : Bool :=
   pingOk && initMlx && initMetal && initToml && initCi && mutGen &&
   mutKilled && mutBuildErr && mutSurv && ckOk && evictOk && fmtOk && sanOk && negOk
 
-def check : Bool := checkUtilOps
+def check (_ : Unit) : Bool := checkUtilOps ()
 
 end SCore6
 
@@ -1738,7 +1738,7 @@ open AIRLean.Verdict.Seal
 open AIRLean.Verdict.Assumptions
 open AIRLean.Verdict.StopReasons
 
-private def checkRuleIds : Bool :=
+private def checkRuleIds (_ : Unit) : Bool :=
   let ids := ruleIdList
   !ruleIds.isEmpty &&
   ids.eraseDups.length == ids.length &&
@@ -1746,7 +1746,7 @@ private def checkRuleIds : Bool :=
   measuredRules.all (fun r => ids.contains r) &&
   replayedRules.all (fun r => ids.contains r)
 
-private def checkSeal : Bool :=
+private def checkSeal (_ : Unit) : Bool :=
   let claimConf : Claim := {
     source := "sem", kind := "oob-write", tier := Seal.CONFIRMED,
     kernel := "vec_add", line := some 12, rule := "out-of-bounds",
@@ -1791,7 +1791,7 @@ private def checkSeal : Bool :=
   (verifySeals [] [claimSuspect]).isEmpty &&
   jsonRt
 
-private def checkAssumptions : Bool :=
+private def checkAssumptions (_ : Unit) : Bool :=
   registry.length == 25 &&
   validIds.eraseDups.length == 25 &&
   isKnown "A-MEM" && isKnown "A-SIMD" && isKnown "A-LLVM14" && isKnown "A-PROVE-DISJOINT-BUFS" &&
@@ -1802,7 +1802,7 @@ private def checkAssumptions : Bool :=
   TriggerState.unknown.toJson == .null &&
   TriggerState.violated.toJson == .str "violated"
 
-private def checkStopReasons : Bool :=
+private def checkStopReasons (_ : Unit) : Bool :=
   StopReason.all.length == 20 &&
   StopReason.all.all (fun r => StopReason.fromCode? r.code == some r) &&
   (StopReason.all.map StopReason.code).eraseDups.length == 20 &&
@@ -1818,8 +1818,8 @@ private def checkStopReasons : Bool :=
   (CheckStatus.all.map CheckStatus.toString).eraseDups.length == 5 &&
   jStr (({ stageA := .passed, stageB := .failed } : ChecksMatrix).toJson) "stage_a" == "passed"
 
-def check : Bool :=
-  checkRuleIds && checkSeal && checkAssumptions && checkStopReasons
+def check (_ : Unit) : Bool :=
+  checkRuleIds () && checkSeal () && checkAssumptions () && checkStopReasons ()
 
 end SVerdictContracts
 
@@ -1834,7 +1834,7 @@ open AIRLean.Native.MetalToolchain
 open AIRLean.Native.Pipeline
 open AIRLean.Cmd.NativeChecks
 
-def check : Bool :=
+def check (_ : Unit) : Bool :=
   -- CliArgs: help, version, nested subcommands, passthrough, unknown flag rejection
   let cliOk :=
     (match parseCliArgs ["--help"] with | .ok c => c.showHelp | .error _ => false) &&
@@ -1886,24 +1886,24 @@ end SNativeCli
 -- Exported Registry of the 17 New Wave 1–9, Core 1–6, Verdict & Native Suites
 -- ============================================================================
 
-def waveAndCoreSuites : List (String × IO Bool) :=
-  [ ("wave1-universal", SWave1.checkIO)
-  , ("wave2-float-quant", pure SWave2.check)
-  , ("wave3-memory-residency", pure SWave3.check)
-  , ("wave4-concurrency", pure SWave4.check)
-  , ("wave5-differential", pure SWave5.check)
-  , ("wave6-graphics-raytrace", pure SWave6.check)
-  , ("wave7-security-det", pure SWave7.check)
-  , ("wave8-symbolic-lifting", pure SWave8.check)
-  , ("wave9-litmus-hw", pure SWave9.check)
-  , ("core1-report", pure SCore1.check)
-  , ("core2-engine", pure SCore2.check)
-  , ("core3-rec", SCore3.checkIO)
-  , ("core4-hazard-abi", SCore4.checkIO)
-  , ("core5-explain-perf", pure SCore5.check)
-  , ("core6-util", pure SCore6.check)
-  , ("verdict-ruleids-seal", pure SVerdictContracts.check)
-  , ("native-cli-pipeline", pure SNativeCli.check)
+def waveAndCoreSuites : List (String × (Unit → IO Bool)) :=
+  [ ("wave1-universal", fun () => SWave1.checkIO)
+  , ("wave2-float-quant", fun () => pure (SWave2.check ()))
+  , ("wave3-memory-residency", fun () => pure (SWave3.check ()))
+  , ("wave4-concurrency", fun () => pure (SWave4.check ()))
+  , ("wave5-differential", fun () => pure (SWave5.check ()))
+  , ("wave6-graphics-raytrace", fun () => pure (SWave6.check ()))
+  , ("wave7-security-det", fun () => pure (SWave7.check ()))
+  , ("wave8-symbolic-lifting", fun () => pure (SWave8.check ()))
+  , ("wave9-litmus-hw", fun () => pure (SWave9.check ()))
+  , ("core1-report", fun () => pure (SCore1.check ()))
+  , ("core2-engine", fun () => pure (SCore2.check ()))
+  , ("core3-rec", fun () => SCore3.checkIO)
+  , ("core4-hazard-abi", fun () => SCore4.checkIO)
+  , ("core5-explain-perf", fun () => pure (SCore5.check ()))
+  , ("core6-util", fun () => pure (SCore6.check ()))
+  , ("verdict-ruleids-seal", fun () => pure (SVerdictContracts.check ()))
+  , ("native-cli-pipeline", fun () => pure (SNativeCli.check ()))
   ]
 
 end AIRLean.Cmd.NativeSuiteWaves

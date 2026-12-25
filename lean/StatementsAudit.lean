@@ -33,75 +33,8 @@ namespace StatementsAudit
 def allowed : NameSet :=
   NameSet.empty |>.insert ``propext |>.insert ``Classical.choice |>.insert ``Quot.sound
 
-structure AuditState where
-  memo : Std.HashMap Name NameSet := {}
-  index : Std.HashMap Name Nat := {}
-  onStack : Std.HashSet Name := {}
-  stack : Array Name := #[]
-  acc : Std.HashMap Name NameSet := {}
-  nextIdx : Nat := 0
-
-/-- Tarjan SCC traversal computing the transitive axioms of every constant reachable from `n`. -/
-private partial def visitScc (env : Environment) (n : Name) : StateM AuditState Nat := do
-  let st ← get
-  let idx := st.nextIdx
-  set { st with
-    nextIdx := idx + 1
-    index := st.index.insert n idx
-    onStack := st.onStack.insert n
-    stack := st.stack.push n }
-  let uses (e : Expr) : NameSet := e.getUsedConstantsAsSet
-  let deps : NameSet := match env.find? n with
-    | some (.axiomInfo _) => {}
-    | some (.defnInfo v) => (uses v.type).append (uses v.value)
-    | some (.thmInfo v) => (uses v.type).append (uses v.value)
-    | some (.opaqueInfo v) => (uses v.type).append (uses v.value)
-    | some (.inductInfo v) => v.ctors.foldl (·.insert ·) (uses v.type)
-    | some (.recInfo rv) => rv.rules.foldl (fun acc r => acc.append (uses r.rhs)) (uses rv.type)
-    | some ci => uses ci.type
-    | none => {}
-  let mut s : NameSet :=
-    if (env.find? n matches some (.axiomInfo _)) then NameSet.empty.insert n else {}
-  let mut low := idx
-  for m in deps do
-    let st ← get
-    if let some ms := st.memo[m]? then
-      s := s.append ms
-    else if st.onStack.contains m then
-      low := min low (st.index.getD m idx)
-    else
-      let mLow ← visitScc env m
-      low := min low mLow
-      if let some ms := (← get).memo[m]? then
-        s := s.append ms
-  modify fun st => { st with acc := st.acc.insert n s }
-  if low == idx then
-    let mut st ← get
-    let mut sccAxioms : NameSet := {}
-    let mut members : Array Name := #[]
-    while !st.stack.isEmpty do
-      let u := st.stack.back!
-      let uAx := st.acc.getD u {}
-      st := { st with
-        stack := st.stack.pop
-        onStack := st.onStack.erase u
-        acc := st.acc.erase u }
-      sccAxioms := sccAxioms.append uAx
-      members := members.push u
-      if u == n then break
-    let mut memo := st.memo
-    for u in members do
-      memo := memo.insert u sccAxioms
-    set { st with memo }
-  return low
-
-def axiomsOf (env : Environment) (n : Name) : StateM AuditState NameSet := do
-  if let some s := (← get).memo[n]? then return s
-  discard (visitScc env n)
-  return (← get).memo.getD n {}
-
-def badAxioms (s : NameSet) : List Name :=
-  s.toList.filter (!allowed.contains ·)
+def badAxiomsArr (axs : Array Name) : List Name :=
+  axs.foldl (fun acc a => if allowed.contains a then acc else a :: acc) [] |>.reverse
 
 /-- True iff `mod` is `AirleanBin`, `Cmd`, or a `Cmd.*` module. -/
 def isCmdModule (mod : Name) : Bool :=
@@ -112,9 +45,9 @@ def isCoreModule (mod : Name) : Bool :=
   mod == `AIRLean || (`AIRLean).isPrefixOf mod
 
 /-- True iff constant `n` belongs to a `Cmd.*`/`AirleanBin` module. -/
-def isCmdConst (env : Environment) (n : Name) : Bool :=
+def isCmdConst (env : Environment) (isCmdMod : Array Bool) (n : Name) : Bool :=
   match env.getModuleIdxFor? n with
-  | some idx => isCmdModule env.header.moduleNames[idx.toNat]!
+  | some idx => isCmdMod[idx.toNat]!
   | none => false
 
 /-- True iff constant `n` belongs to `IO`/`EIO`/`BaseIO`/`IO.RealWorld`. -/
@@ -124,8 +57,8 @@ def isIoConst (n : Name) : Bool :=
 
 /-- True iff constant `n` belongs to `IO`/`EIO`/`BaseIO`/`IO.RealWorld` or a `Cmd.*`/`AirleanBin`
 module (forbidden inside the transitive closure of any `AIRLean.*` core theorem). -/
-def isUntrustedRuntimeConst (env : Environment) (n : Name) : Bool :=
-  isCmdConst env n || isIoConst n
+def isUntrustedRuntimeConst (env : Environment) (isCmdMod : Array Bool) (n : Name) : Bool :=
+  isCmdConst env isCmdMod n || isIoConst n
 
 /-- True iff `n` is a Lean compiler-generated auxiliary lemma on a runtime I/O driver struct or
 definition (`*.mk.inj`, `*.mk.injEq`, `*.mk.sizeOf_spec`, `*._proof_*`). These are still checked
@@ -144,39 +77,82 @@ def parseDottedName (s : String) : Name :=
   (s.splitOn ".").foldl (fun acc part => Name.str acc part) Name.anonymous
 
 structure ClosureState where
-  memo : Std.HashMap Name (Option Name) := {}
+  clean : Std.HashSet Name := {}
+  bad : Std.HashMap Name Name := {}
   visiting : Std.HashSet Name := {}
 
 /-- One-way `TrustedClosure` DFS: returns `some badConst` iff `n` transitively references a
-`Cmd.*`/`AirleanBin` or `IO` constant, else `none` (memoized across the environment). -/
-private partial def findUntrustedDep (env : Environment) (n : Name) :
+`Cmd.*`/`AirleanBin` or `IO` constant, else `none` (memoized across the environment using native
+`Expr.getUsedConstants` without RBTree allocations). -/
+private partial def findUntrustedDep (env : Environment) (isCmdMod : Array Bool) (n : Name) :
     StateM ClosureState (Option Name) := do
-  if isUntrustedRuntimeConst env n then
+  if isUntrustedRuntimeConst env isCmdMod n then
     return some n
   let st ← get
-  if let some res := st.memo[n]? then
-    return res
+  if st.clean.contains n then
+    return none
+  if let some b := st.bad[n]? then
+    return some b
   if st.visiting.contains n then
     return none
   set { st with visiting := st.visiting.insert n }
-  let uses (e : Expr) : NameSet := e.getUsedConstantsAsSet
-  let deps : NameSet := match env.find? n with
-    | some (.axiomInfo _) => {}
-    | some (.defnInfo v) => (uses v.type).append (uses v.value)
-    | some (.thmInfo v) => (uses v.type).append (uses v.value)
-    | some (.opaqueInfo v) => (uses v.type).append (uses v.value)
-    | some (.inductInfo v) => v.ctors.foldl (·.insert ·) (uses v.type)
-    | some (.recInfo rv) => rv.rules.foldl (fun acc r => acc.append (uses r.rhs)) (uses rv.type)
-    | some ci => uses ci.type
-    | none => {}
-  let mut found : Option Name := none
-  for m in deps do
-    if let some bad ← findUntrustedDep env m then
-      found := some bad
-      break
-  modify fun st => { st with
-    visiting := st.visiting.erase n
-    memo := st.memo.insert n found }
+  let checkExpr (e : Expr) : StateM ClosureState (Option Name) := do
+    let mut found : Option Name := none
+    for m in e.getUsedConstants do
+      let st ← get
+      if st.clean.contains m then
+        continue
+      if let some b := st.bad[m]? then
+        found := some b
+        break
+      if isUntrustedRuntimeConst env isCmdMod m then
+        found := some m
+        break
+      if let some b ← findUntrustedDep env isCmdMod m then
+        found := some b
+        break
+    return found
+  let found : Option Name ← match env.find? n with
+    | some (.axiomInfo _) => pure none
+    | some (.defnInfo v) => do
+      match ← checkExpr v.type with
+      | some b => pure (some b)
+      | none => checkExpr v.value
+    | some (.thmInfo v) => do
+      match ← checkExpr v.type with
+      | some b => pure (some b)
+      | none => checkExpr v.value
+    | some (.opaqueInfo v) => do
+      match ← checkExpr v.type with
+      | some b => pure (some b)
+      | none => checkExpr v.value
+    | some (.inductInfo v) => do
+      match ← checkExpr v.type with
+      | some b => pure (some b)
+      | none =>
+        let mut res : Option Name := none
+        for c in v.ctors do
+          if let some b ← findUntrustedDep env isCmdMod c then
+            res := some b
+            break
+        pure res
+    | some (.recInfo rv) => do
+      match ← checkExpr rv.type with
+      | some b => pure (some b)
+      | none =>
+        let mut res : Option Name := none
+        for r in rv.rules do
+          if let some b ← checkExpr r.rhs then
+            res := some b
+            break
+        pure res
+    | some ci => checkExpr ci.type
+    | none => pure none
+  modify fun st =>
+    let st' := { st with visiting := st.visiting.erase n }
+    match found with
+    | none => { st' with clean := st'.clean.insert n }
+    | some b => { st' with bad := st'.bad.insert n b }
   return found
 
 /-- True iff `n` is the compiler-generated `_unsafe_rec` helper paired with a `partial def`
@@ -401,7 +377,8 @@ def checkStatement (n : Name) : MetaM (List String) := do
 
 elab "#audit_statements " ids:ident* : command => do
   let env ← getEnv
-  let mut st : AuditState := {}
+  let isCmdMod : Array Bool := env.header.moduleNames.map isCmdModule
+  let isCoreMod : Array Bool := env.header.moduleNames.map isCoreModule
   let mut errs : Array String := #[]
   let policyJson := Json.mkObj
     [ ("checker_internal_heads", Json.arr (checkerInternalHeadNames.map toJson).toArray)
@@ -420,10 +397,10 @@ elab "#audit_statements " ids:ident* : command => do
     unless env.contains n do
       errs := errs.push s!"{n}: no such constant"
       continue
-    let (s, st') := (axiomsOf env n).run st
-    st := st'
-    if !(badAxioms s).isEmpty then
-      errs := errs.push s!"{n}: depends on forbidden axioms {badAxioms s}"
+    let axs ← Lean.collectAxioms n
+    let bad := badAxiomsArr axs
+    if !bad.isEmpty then
+      errs := errs.push s!"{n}: depends on forbidden axioms {bad}"
     let stmtErrs ← liftTermElabM (checkStatement n)
     for e in stmtErrs do
       errs := errs.push e
@@ -432,10 +409,10 @@ elab "#audit_statements " ids:ident* : command => do
   -- 2. Audit every constant defined in `Cmd.*` and `AirleanBin`, plus all 6 codegen-hook
   --    `PersistentEnvExtension`s across `AIRLean.*`, `Cmd.*`, and `AirleanBin`.
   let csimpState := Lean.Compiler.CSimp.ext.getState env
-  let mut cmdChecked := 0
+  let mut cmdChecked : Nat := 0
   for (n, ci) in env.constants.map₁ do
     let some idx := env.getModuleIdxFor? n | continue
-    unless isCmdModule env.header.moduleNames[idx.toNat]! do continue
+    unless isCmdMod[idx.toNat]! do continue
     if Lean.isExtern env n then
       errs := errs.push s!"{n}: Cmd constant has FFI external attribute"
     if csimpState.map.contains n || csimpState.thmNames.contains n then
@@ -446,11 +423,11 @@ elab "#audit_statements " ids:ident* : command => do
     if ci.isUnsafe then
       unless isPartialDefHelper env n do
         errs := errs.push s!"{n}: Cmd constant is marked unchecked"
-    let (s, st') := (axiomsOf env n).run st
-    st := st'
+    let axs ← Lean.collectAxioms n
     cmdChecked := cmdChecked + 1
-    if !(badAxioms s).isEmpty then
-      errs := errs.push s!"{n}: Cmd constant depends on forbidden axioms {badAxioms s}"
+    let bad := badAxiomsArr axs
+    if !bad.isEmpty then
+      errs := errs.push s!"{n}: Cmd constant depends on forbidden axioms {bad}"
   for e in auditCodegenHooks env isCoreModule (allowRuntimeInit := true) do
     errs := errs.push e
   for e in auditCodegenHooks env isCmdModule (allowRuntimeInit := false) do
@@ -458,16 +435,16 @@ elab "#audit_statements " ids:ident* : command => do
   -- 3. One-way TrustedClosure check: NO `AIRLean.*` core theorem may transitively depend on
   --    `Cmd.*`/`AirleanBin`, and NO user-written `AIRLean.*` core theorem may depend on `IO`.
   let mut closureSt : ClosureState := {}
-  let mut coreTheoremsChecked := 0
+  let mut coreTheoremsChecked : Nat := 0
   for (n, ci) in env.constants.map₁ do
     let .thmInfo _ := ci | continue
     let some idx := env.getModuleIdxFor? n | continue
-    unless isCoreModule env.header.moduleNames[idx.toNat]! do continue
-    let (bad?, closureSt') := (findUntrustedDep env n).run closureSt
+    unless isCoreMod[idx.toNat]! do continue
+    let (bad?, closureSt') := (findUntrustedDep env isCmdMod n).run closureSt
     closureSt := closureSt'
     coreTheoremsChecked := coreTheoremsChecked + 1
     if let some bad := bad? then
-      if isCmdConst env bad || !isCompilerAuxTheorem n then
+      if isCmdConst env isCmdMod bad || !isCompilerAuxTheorem n then
         errs := errs.push s!"{n}: TrustedClosure violation — core theorem transitively depends on `{bad}`"
   if coreTheoremsChecked == 0 then
     errs := errs.push "TrustedClosure: no AIRLean.* core theorems found in environment"
@@ -483,11 +460,11 @@ elab "#audit_statements " ids:ident* : command => do
       let isP ← liftTermElabM (isProp ci.type)
       unless isP do
         errs := errs.push s!"Trust.citedTheorems: `{thmStr}` is not in Prop"
-      let (s, st') := (axiomsOf env n).run st
-      st := st'
-      if !(badAxioms s).isEmpty then
-        errs := errs.push s!"Trust.citedTheorems: `{thmStr}` depends on forbidden axioms {badAxioms s}"
-      let (bad?, closureSt') := (findUntrustedDep env n).run closureSt
+      let axs ← Lean.collectAxioms n
+      let bad := badAxiomsArr axs
+      if !bad.isEmpty then
+        errs := errs.push s!"Trust.citedTheorems: `{thmStr}` depends on forbidden axioms {bad}"
+      let (bad?, closureSt') := (findUntrustedDep env isCmdMod n).run closureSt
       closureSt := closureSt'
       if let some bad := bad? then
         errs := errs.push s!"Trust.citedTheorems: `{thmStr}` violates TrustedClosure via `{bad}`"
