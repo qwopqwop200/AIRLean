@@ -16,15 +16,7 @@ evaluator of the compiled AIR. **Its first rule is no false positives by design*
 DEFINITE finding is intended to be a real bug (resting on the trust base and hardware profiles);
 treat any false positive as a bug. Judge every change against that rule before anything else.
 
-**Python searches, Lean decides.** Python (`airlean/`) records programs, finds candidates, runs
-the GPU and reports. Every rule that decides a tier, a finding or a "not analysed" reason lives
-in Lean (`lean/AIRLean/`) and runs as a compiled subcommand of the multicall binaries in
-`lean/lakefile.toml` (`airlean-bin` / `airlean-test`, located and checked by `airlean/lean/exe.py`,
-including `airlean-bin wavecheck` for 57 persistent JSON-RPC Wave 1–9 ops and `nativecli` for
-Python-free report linting, receipt verification, diffing, Metal info, and `.metallib` audits;
-zero `lake env lean --stdin` in production). Never add a Python fallback for a Lean decision: a
-finding no Lean checker confirms is SUSPECT, and a missing or stale Lean binary exits 4. Read
-[docs/architecture.md](docs/architecture.md) before changing the pipeline.
+**Lean-native core, minimal Python SDK boundary.** All CLI parsing, recording reading, AIR compilation/disassembly orchestration, Stage B/C evaluation, Stage A/D Metal host coordination, inter-dispatch hazard analysis, Wave 1–9 checks, report generation, caching, and verdicts live natively in compiled Lean 4 (`lean/AIRLean/`, `lean/Cmd/`, served by the multicall native binary `airlean-bin` and standalone ObjC Metal host `lean/ffi/metal_host.m` strictly outside Lean's TCB; zero `lake env lean --stdin` in production, zero PyObjC/numpy runtime dependencies). Python (`airlean/`, ~5k lines total) is restricted strictly to the frozen `pip`/CLI launcher, `airlean.check()`/`capture()` SDK, `pytest --airlean` plugin, `interpose.m` recorder launcher, and `airlean/record/pyhook/` (PyTorch MPS / MLX sub-allocation extent hooks). Never add a Python fallback for a Lean decision: a finding no Lean checker confirms is SUSPECT, and a missing or stale Lean binary exits 4. Read [docs/architecture.md](docs/architecture.md) before changing the pipeline.
 
 ## Setup
 
@@ -42,12 +34,11 @@ uv pip install --python .venv/bin/python -e ".[test]"
 ## Commands
 
 ```bash
-.venv/bin/python -m pytest -m "not gpu and not corpus and not slow"  # fast suite (run before every commit)
-.venv/bin/python -m pytest -m gpu                                    # needs a Metal device
-.venv/bin/python -m pytest tests/cli/test_doc_links.py               # after editing any .md
-scripts/preflight.sh                                                 # local superset of CI checks (checks, AxiomAudit, py3.11+py3.13 tests, recorder; ci.yml routes non-Metal PRs to ubuntu-latest or runs checks+py3.13+conditional recorder/fuzzer with AIRLEAN_SKIP_AXIOM_AUDIT=1 on 1 macos-26 VM + ubuntu-latest Tests gate; lean.yml runs Lean proofs + weekly mutants-weekly; lean-cache.yml warms macOS Lean cache; retry-macos-queue.yml retries queue timeouts)
+.venv/bin/python -m pytest -m "not gpu and not corpus and not slow"  # fast E2E + contract + native-suite (~20s)
+.venv/bin/python -m pytest tests/test_docs_and_hygiene.py            # after editing any .md
+scripts/preflight.sh                                                 # local superset of CI checks (checks, AxiomAudit, py3.11+py3.13 E2E tests, recorder)
 cd lean && lake build && lake env lean AxiomAudit.lean && lake env lean StatementsAudit.lean  # after any change under lean/
-cd lean && lake build airlean-test && lake exe airlean-test native-suite                      # 20 compiled native Lean test suites (~0.2s CPU)
+cd lean && lake build airlean-test && lake exe airlean-test native-suite                      # 37 compiled native Lean test suites (~0.2s CPU)
 python3 scripts/lean_forbidden.py lean                                                        # after any change under lean/
 .venv/bin/python scripts/prepublish_audit.py                         # before pushing
 ```
@@ -59,19 +50,11 @@ and `scripts/gpu_gate.sh` when a change touches recording, replay, the GPU runne
 
 | Path | What it is |
 |---|---|
-| `airlean/` (root modules) | frozen public entrypoints (`__init__.py`, `__main__.py`, `api.py`, `client.py`, `errors.py`, `analyze.py`, `pytest_plugin.py`, `py.typed`), bundled demos (`examples/`), and shared core (`dispatch.py`, `paths.py`) |
-| `airlean/record/` | the recorder (`interpose.m`, `DYLD_INSERT_LIBRARIES`), reader (`reader.py`), validation, packing, streaming, re-recording |
-| `airlean/engine/` | pipeline orchestration (`pipeline.py`), tier guards (`findings.py`), witness verification (`verify.py`), caching, sharding, sandboxing, config, `bugdb.py` |
-| `airlean/gpu/` | stage A (`check.py`, `runner.py`), stage D (`diffexec.py`), canaries (`canary.py`, `canary.metal`), live validation, noninterference, opcheck |
-| `airlean/hw/` | declarative Apple Silicon hardware profiles (`profiles/*.json`), registry (`registry.py`, synced into `lean/AIRLean/Verdict/HwProfiles.lean` and `docs/compat.md` via `scripts/sync_hw_profiles.py`), and MSL weak-memory litmus runner (`litmus.py`) |
-| `airlean/lean/` | Lean 4 binary runner (`exe.py`) and JSON-RPC decider bridges (`stageb.py`, `verdict.py`, `wavecheck.py` for 57 Wave 1–9 ops, `covcheck.py`, `monitor.py`, `nan.py`, `seal.py`, `fuzzwire.py`, ...) |
-| `airlean/air/`, `airlean/hazard/`, `airlean/symb/` | Metal/AIR compiler & linker wrapper, inter-dispatch hazards, stage C symbolic search |
-| `airlean/checks/`, `airlean/report/`, `airlean/cli/`, `airlean/tools/` | specialized analyses (`kernel`, `metallib_audit`, `abi`, `tg_sweep`, `opt`, `opt_trace`, `cpu_ref`, `dual_ad`, `verify_det`, `webgpu_gate`, `const_time`, `air_reduce`, `nan`, `overflow`, `prove`, ...), reporting/export/explain, CLI, shipped user tools (`clean`, `doctor`, `report_fp`, `selftest`, `setup`) |
-| `airlean/dev/`, `airlean/fuzz/`, `airlean/hunt/`, `airlean/targets/` | dev-only benchmarks, repros, fuzzing, hunting, and target drivers (**excluded from wheels** — shipped modules may not import these packages except inside functions in the `scripts/arch_lint.py` allowlist: `airlean/cli/dev.py`, `airlean/tools/selftest.py`) |
-| `lean/AIRLean/`, `lean/Cmd/`, `lean/ffi/` | Lean 4 IR (`Bitcode`, `BitcodeLift`, `Metallib`, `Reduce`, `WTO`), semantics (`Sem/`, including `Monitor*.lean`, `MeshState`, `QuadUniform`, `TexelRace`, `QuantFormat`), witness replay (`Check/`), verdict rules (`Verdict/`), access/API/bounds/coverage/fuzz/hazard/model/nan/overflow/prove/rec/symbolic/taint modules (`430` files under `lean/AIRLean/`, `469` total), runtime `*Defs`/`*Core`/`*Keys` build-speed split, multicall subcommands (`airlean-bin` incl. `WaveCheck` & `NativeCli`; `airlean-test` incl. `NativeSuite`), and standalone ObjC host `lean/ffi/metal_host.m` (strictly outside Lean's TCB) |
+| `lean/AIRLean/`, `lean/Cmd/`, `lean/ffi/` | Complete Lean 4 native engine (`476` `.lean` files, `2,078` audited theorems): IR (`Bitcode`, `BitcodeLift`, `Metallib`, `Reduce`, `WTO`, `CpuIrNorm`), semantics (`Sem/`), witness replay (`Check/`), verdicts (`Verdict/`), Waves 1–9 (`WaveCheck`, 57 ops), 6 Core Engines (`ReportCmd`/`EngineCmd`/`RecCmd`/`HazardExtCmd`/`ExplainPerfCmd`/`UtilCmd`, 61 ops), full native CLI & pipeline (`AIRLean/Native/{CliArgs,RecReader,MetalHost,MetalToolchain,Pipeline}`, `Cmd/{NativeCli,NativeChecks}`), 37 compiled native Lean test suites (`Cmd/NativeSuite*.lean` -> `airlean-test native-suite`), and standalone ObjC Metal host `lean/ffi/metal_host.m` (strictly outside Lean's TCB) |
+| `airlean/` (thin Python boundary, ~5k lines) | Frozen public entrypoints (`__init__.py`, `__main__.py`, `api.py`, `client.py`, `errors.py`, `analyze.py`, `dispatch.py`, `paths.py`, `pytest_plugin.py`, `cli/__init__.py`, `lean/exe.py`, `py.typed`), declarative hardware profiles (`hw/profiles/*.json`), bundled demos (`examples/`), and the recorder (`record/interpose.m`, `record/recorder.py`, `record/pyhook/` for PyTorch MPS / MLX tensor extents); zero PyObjC/numpy runtime deps |
 | `action.yml` | composite GitHub Action (`docs/ci.md`; excluded from Python wheels) |
-| `tests/` | unit, golden and GPU tests across 9 domain subdirs (`cli`, `core`, `fuzz`, `hazard`, `lean`, `recorder`, `sem`, `symb`, `targets`), plus `contracts/`, `data/`, `fixtures/`, `golden/`, `kernels/`; `tests/*_ref*` and `tests/*_reference.py` are test references only |
-| `scripts/`, `eval/`, `examples/` | CI/release/verification scripts, historical benchmarks & GPU probes, and runnable examples |
+| `tests/` | Focused E2E & contract pytest suite (`test_native_suite`, `test_contracts`, `test_native_cli_e2e`, `test_regression_bugs`, `test_recorder_and_api`, `test_metal_host`, `test_docs_and_hygiene`, ~500 lines total) plus `contracts/`, `data/`, `fixtures/`, `golden/`, `kernels/` |
+| `scripts/`, `examples/` | CI/release/verification scripts (`preflight.sh`, `build_native_host.sh`, `build_wheel.py`, `lean_forbidden.py`, `lean_mutants.py`, `lean_interp_crosscheck.py`, `arch_lint.py`, `prepublish_audit.py`, `sync_hw_profiles.py`, `sanitize_recorder.sh`) & runnable examples |
 | `docs/` | user and contributor docs ([docs/README.md](docs/README.md)) |
 | `BUGS.md` | public upstream bug list (standalone repros live in `qwopqwop200/AIRLean-bugs`) |
 
@@ -114,8 +97,7 @@ and `scripts/gpu_gate.sh` when a change touches recording, replay, the GPU runne
   `partial def` declarations under `lean/AIRLean/` at zero (`MAX_PARTIAL_DEFS = 0` in
   `scripts/arch_lint.py`).
 - Theorems may use only `propext`, `Classical.choice` and `Quot.sound`. Add new headline
-  theorems to `lean/AxiomAudit.lean` (`2,038` listed theorems and `103,159` library constants
-  audited) and document them in [docs/lean.md](docs/lean.md); run `lean/StatementsAudit.lean` to
+  theorems to `lean/AxiomAudit.lean` (`2,078` listed theorems audited) and document them in [docs/lean.md](docs/lean.md); run `lean/StatementsAudit.lean` to
   audit headline `Prop` contracts, `Trust.citedTheorems`, `TrustedClosure`, and the 6 Lean 4
   codegen-hook `PersistentEnvExtension`s. Keep heavy proof modules decoupled from `airlean-bin`
   via `*Defs` / `*Core` / `*Keys` modules so runtime builds stay lean.
@@ -132,8 +114,6 @@ and `scripts/gpu_gate.sh` when a change touches recording, replay, the GPU runne
 - Never commit anything under `out/` (recordings, caches, venvs) or `corpus/`, and never commit
   machine-local paths; `scripts/prepublish_audit.py` fails on them.
 - Committed text is in English.
-- Python 3.11+, standard library, `numpy>=2`, `pyobjc-core>=11` (macOS), and
-  `pyobjc-framework-Metal>=11` (macOS) in the core; ruff line length 120 (`uv lock --check` must
-  pass after dependency edits). Scripts keep their work under `if __name__ == "__main__":` because
-  the analyser uses spawn-based process pools.
+- Python 3.11+ standard library only in the core package (zero PyObjC/numpy runtime deps); ruff line length 120 (`uv lock --check` must
+  pass after dependency edits).
 - Changes to `airlean/record/interpose.m` must pass `scripts/sanitize_recorder.sh`.

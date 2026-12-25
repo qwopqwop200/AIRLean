@@ -33,7 +33,7 @@ Every fact carries a tag:
 | UNKNOWN | Nobody has established it; we state what we assume. |
 
 The facts code relies on (SIMD width, launch and threadgroup-memory limits, the udiv threshold,
-the grid wrap, ...) are registered in [airlean/hazard/assumptions.py](../airlean/hazard/assumptions.py), each
+the grid wrap, ...) are registered in [lean/AIRLean/Verdict/Assumptions.lean](../lean/AIRLean/Verdict/Assumptions.lean), each
 with its `eval/research/results.json` entry and its section here. Code imports the constants from
 there; `tests/lean/test_assumptions.py` checks that every source exists and that no module redefines
 a registered constant.

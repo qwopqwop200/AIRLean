@@ -1,0 +1,100 @@
+"""End-to-end tests of the compiled Lean 4 native CLI (`airlean-bin cli` & `airlean.cli.main`)."""
+from __future__ import annotations
+
+import json
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from airlean import cli
+from airlean.lean import exe as leanexe
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def _run_cli(*args: str) -> subprocess.CompletedProcess[str]:
+    bin_path = leanexe.require(leanexe.PROD_BIN, "native CLI E2E")
+    return subprocess.run([str(bin_path), "cli", *args], capture_output=True, text=True, timeout=120)
+
+
+def test_version_help_env_completion() -> None:
+    r = _run_cli("--version")
+    assert r.returncode == 0 and r.stdout.strip().startswith("airlean ")
+    assert cli.main(["--version"]) == 0
+
+    h = _run_cli("--help")
+    assert h.returncode == 0 and "usage:" in h.stdout
+
+    env_r = _run_cli("env", "--out", "/tmp/rec.jsonl")
+    assert env_r.returncode == 0
+    assert "DYLD_INSERT_LIBRARIES" in env_r.stdout and "MTLREC_OUT" in env_r.stdout
+
+    for shell in ("bash", "zsh", "fish"):
+        comp = _run_cli("completion", shell)
+        assert comp.returncode == 0 and comp.stdout.strip()
+
+
+@pytest.mark.toolchain
+def test_native_demo_buggy_and_fixed() -> None:
+    r = _run_cli("demo")
+    assert r.returncode == 0, f"demo failed:\n{r.stdout}\n{r.stderr}"
+    assert "oob-write DEFINITE proved" in r.stdout
+    assert "0 findings" in r.stdout
+
+
+@pytest.mark.toolchain
+def test_native_kernel_buggy_vs_fixed(tmp_path: Path) -> None:
+    buggy = tmp_path / "buggy.metal"
+    buggy.write_text(
+        "#include <metal_stdlib>\nusing namespace metal;\n"
+        "kernel void oob_k(device int* out [[buffer(0)]], uint gid [[thread_position_in_grid]]) {\n"
+        "  out[gid + 64] = int(gid);\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    fixed = tmp_path / "fixed.metal"
+    fixed.write_text(
+        "#include <metal_stdlib>\nusing namespace metal;\n"
+        "kernel void ok_k(device int* out [[buffer(0)]], uint gid [[thread_position_in_grid]]) {\n"
+        "  if (gid < 4) out[gid] = int(gid);\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    rb = _run_cli("kernel", str(buggy), "--kernel", "oob_k", "--grid", "8", "--threadgroup", "8", "--no-gpu", "--json")
+    assert rb.returncode in (0, 1), rb.stderr
+    jb = json.loads(rb.stdout.strip().splitlines()[-1])
+    assert jb.get("ok") is True or "findings" in jb
+
+    rf = _run_cli("kernel", str(fixed), "--kernel", "ok_k", "--grid", "4", "--threadgroup", "4", "--no-gpu", "--json")
+    assert rf.returncode == 0, f"{rf.stdout}\n{rf.stderr}"
+
+
+def test_native_analyze_formats_and_diff(tmp_path: Path) -> None:
+    rec = tmp_path / "empty.jsonl"
+    rec.write_text("", encoding="utf-8")
+    (tmp_path / "empty.jsonl.meta.jsonl").write_text('{"phase":"start","pid":1,"epoch":0}\n', encoding="utf-8")
+    for fmt in ("json", "sarif", "junit", "markdown", "html"):
+        r = _run_cli("analyze", str(rec), "--no-gpu", "--no-hazard", "--format", fmt)
+        assert r.returncode in (0, 3), f"format={fmt} rc={r.returncode} stderr={r.stderr}\nstdout={r.stdout}"
+        assert r.stdout.strip()
+
+    old_f = tmp_path / "old.json"
+    new_f = tmp_path / "new.json"
+    doc = {"schema": "airlean-findings", "schema_version": 1, "findings": [], "coverage": {"launches": 1, "full": 1}}
+    old_f.write_text(json.dumps(doc), encoding="utf-8")
+    new_f.write_text(json.dumps(doc), encoding="utf-8")
+    dr = _run_cli("diff", str(old_f), str(new_f), "--json")
+    assert dr.returncode == 0, dr.stderr
+    assert json.loads(dr.stdout)["exit_code"] == 0
+
+
+def test_native_wave_and_utility_commands(tmp_path: Path) -> None:
+    assert _run_cli("doctor", "--json").returncode in (0, 1)
+    assert _run_cli("osv", "check", "--version", "0.32.4", "--json").returncode in (0, 1)
+    assert _run_cli("hw-litmus", "--profile", "m4-pro-macos26", "--kinds", "mp", "--json").returncode in (0, 1)
+    init_dir = tmp_path / "proj"
+    init_dir.mkdir()
+    ri = _run_cli("init", "--dir", str(init_dir))
+    assert ri.returncode == 0, ri.stderr
+    assert _run_cli("wavecheck", "ping").returncode == 0

@@ -577,7 +577,15 @@ def runHwLitmusIO (argsJson : Json) : IO (UInt32 × Json) := do
   else if (argsJson.getObjVal? "observations").isOk || (argsJson.getObjVal? "trials").isOk then
     callWaveCheck "litmus_gate" argsJson
   else
-    callWaveCheck "litmus_kernel" argsJson
+    let kind := (jStr? argsJson "kind").getD ((jStr? argsJson "kinds").getD "MP")
+    let scope := (jStr? argsJson "scope").getD ((jStr? argsJson "scopes").getD "device")
+    let req := Json.mkObj [
+      ("kind", .str kind),
+      ("scope", .str scope),
+      ("order", .str ((jStr? argsJson "order").getD ((jStr? argsJson "orders").getD "relaxed"))),
+      ("fence", .str ((jStr? argsJson "fence").getD ((jStr? argsJson "fences").getD "none")))
+    ]
+    callWaveCheck "litmus_kernel" req
 
 /-! ## 5. `runVerifyOptIO` -/
 

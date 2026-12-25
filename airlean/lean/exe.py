@@ -451,22 +451,31 @@ def build(targets=("AIRLean", *EXES), **kw) -> subprocess.CompletedProcess:
 
 # --------------------------------------------------------------------------- running
 
+def _scrub_env(extra: dict[str, str] | None = None) -> dict[str, str]:
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith(("DYLD_", "MTLREC_")) or k == "AIRLEAN_SEAL_LOG"}
+    if extra:
+        env.update(extra)
+    return env
+
+
+def _is_untrusted() -> bool:
+    return os.environ.get("AIRLEAN_UNTRUSTED", "").strip().lower() in ("1", "true", "yes")
+
+
 class _Proc:
     """A running executable that answers each request with one line."""
 
     def __init__(self, argv: tuple, *, untrusted: bool = False):
-        from airlean.engine import sandbox
         self.err = tempfile.TemporaryFile()
-        env = sandbox.scrub_env({"LEAN_ABORT_ON_PANIC": "1"}, allow_airlean=True)
-        preexec = (
-            sandbox.rlimit_preexec(
-                cpu_seconds=sandbox.UNTRUSTED_CPU_LIMIT,
-                fsize_bytes=sandbox.UNTRUSTED_FSIZE_LIMIT,
-                as_bytes=sandbox.UNTRUSTED_AS_LIMIT,
-            )
-            if untrusted
-            else None
-        )
+        env = _scrub_env({"LEAN_ABORT_ON_PANIC": "1"})
+        preexec = None
+        if untrusted:
+            import resource
+            def _apply_rlimits() -> None:
+                resource.setrlimit(resource.RLIMIT_CPU, (120, 120))
+                resource.setrlimit(resource.RLIMIT_FSIZE, (1 << 30, 1 << 30))
+            preexec = _apply_rlimits
         self.p = None
         self.closed = False
         try:
@@ -579,7 +588,6 @@ def run(exe: str | Path, requests: list, args=(), timeout: float | None = 3600) 
     timeout seconds (None: no limit); the process is then stopped."""
     if not requests:
         return []
-    from airlean.engine import sandbox
     if isinstance(exe, str):
         label = exe
         exe_p = require(exe, f"`{exe}`") if exe in EXES else path(exe)
@@ -593,9 +601,9 @@ def run(exe: str | Path, requests: list, args=(), timeout: float | None = 3600) 
             argv = cmd(exe_p.name, *args)
         else:
             argv = (str(exe_p), *map(str, args))
-    untrusted = sandbox.untrusted()
+    untrusted = _is_untrusted()
     if untrusted:
-        timeout = sandbox.TIMEOUT if timeout is None else min(timeout, sandbox.TIMEOUT)
+        timeout = 120 if timeout is None else min(timeout, 120)
     key = (argv, os.environ.get("AIRLEAN_SEAL_LOG", ""), untrusted)
     data = "".join(r if r.endswith("\n") else r + "\n" for r in requests).encode()
     while True:

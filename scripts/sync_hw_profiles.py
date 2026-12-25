@@ -9,20 +9,102 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import functools
+import json
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
+PROFILES_DIR = ROOT / "airlean" / "hw" / "profiles"
 
-from airlean.hw.registry import (  # noqa: E402
-    MEASURED_RULES,
-    MEASURED_SOURCES,
-    PROFILES_DIR,
-    HardwareProfile,
-    load_profiles,
+MEASURED_RULES: tuple[str, ...] = (
+    "race-relaxed-flag",
+    "grid-axis-wrap",
+    "launch-threads",
+    "launch-tg-memory",
+    "dispatch-race",
+    "dispatch-race-war-waw",
+    "gpu-interp-mismatch",
+    "format-signature",
+    "misaligned-merged-load",
 )
+MEASURED_SOURCES: tuple[str, ...] = ("diffexec", "fuzz", "op-cpu-check")
+
+
+@dataclass(frozen=True)
+class HardwareLimits:
+    simd_width: int = 32
+    max_threads_per_threadgroup: int = 1024
+    tg_memory_api_limit: int = 32768
+    tg_memory_works: int = 65536
+    grid_axis_wrap: int = 1 << 32
+
+
+@dataclass(frozen=True)
+class HardwareProfile:
+    id: str
+    chip: str
+    family: str
+    macos: str
+    os_build: str
+    metal_toolchain: str
+    limits: HardwareLimits
+    mathtab_sha256: str | None
+    verified_rules: tuple[str, ...]
+    verified_sources: tuple[str, ...]
+    allows_measured_tags: bool
+    fp32_ftz: bool = True
+    tensor_nax: bool = False
+    nax_coop_tensor_layout_verified: bool = False
+    nax_conv2d_layout_verified: bool = False
+    mma_block_width: int | None = None
+    notes: str = ""
+
+    @property
+    def is_full(self) -> bool:
+        return (
+            set(self.verified_rules) >= set(MEASURED_RULES)
+            and set(self.verified_sources) >= set(MEASURED_SOURCES)
+            and self.allows_measured_tags
+        )
+
+
+@functools.lru_cache(maxsize=8)
+def load_profiles(profiles_dir: Path = PROFILES_DIR) -> tuple[HardwareProfile, ...]:
+    out: list[HardwareProfile] = []
+    for p in sorted(profiles_dir.glob("*.json")):
+        raw = json.loads(p.read_text(encoding="utf-8"))
+        lim = raw.get("limits") or {}
+        out.append(
+            HardwareProfile(
+                id=str(raw["id"]),
+                chip=str(raw["chip"]),
+                family=str(raw["family"]),
+                macos=str(raw["macos"]),
+                os_build=str(raw["os_build"]),
+                metal_toolchain=str(raw["metal_toolchain"]),
+                limits=HardwareLimits(
+                    simd_width=int(lim.get("simd_width", 32)),
+                    max_threads_per_threadgroup=int(lim.get("max_threads_per_threadgroup", 1024)),
+                    tg_memory_api_limit=int(lim.get("tg_memory_api_limit", 32768)),
+                    tg_memory_works=int(lim.get("tg_memory_works", 65536)),
+                    grid_axis_wrap=int(lim.get("grid_axis_wrap", 1 << 32)),
+                ),
+                mathtab_sha256=raw.get("mathtab_sha256"),
+                verified_rules=tuple(raw.get("verified_rules") or ()),
+                verified_sources=tuple(raw.get("verified_sources") or ()),
+                allows_measured_tags=bool(raw.get("allows_measured_tags", False)),
+                fp32_ftz=bool(raw.get("fp32_ftz", True)),
+                tensor_nax=bool(raw.get("tensor_nax", False)),
+                nax_coop_tensor_layout_verified=bool(raw.get("nax_coop_tensor_layout_verified", False)),
+                nax_conv2d_layout_verified=bool(raw.get("nax_conv2d_layout_verified", False)),
+                mma_block_width=(int(raw["mma_block_width"]) if raw.get("mma_block_width") is not None else None),
+                notes=str(raw.get("notes", "")),
+            )
+        )
+    out.sort(key=lambda p: (p.family, p.chip, p.macos, p.os_build))
+    return tuple(out)
 
 LEAN_OUT = ROOT / "lean" / "AIRLean" / "Verdict" / "HwProfiles.lean"
 COMPAT_DOC = ROOT / "docs" / "compat.md"

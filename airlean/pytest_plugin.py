@@ -114,13 +114,14 @@ def pytest_configure(config):
                                 f"(tiers: {', '.join(TIERS)})")
     suppress_file = config.getoption("airlean_suppress")
     if suppress_file:
-        from airlean.engine import config as cfgmod
-
-        from .errors import UsageError
-        try:
-            cfgmod.suppression(suppress_file)
-        except UsageError as e:
-            raise pytest.UsageError(f"--airlean-suppress: {e}") from None
+        p = Path(suppress_file)
+        if not p.is_file():
+            raise pytest.UsageError(f"--airlean-suppress: file not found: {suppress_file}")
+        from airlean.lean import exe as leanexe
+        ans = leanexe.ask_json("enginecmd", "pytest:config_parse",
+                               [{"op": "config_parse", "text": p.read_text(encoding="utf-8")}])[0]
+        if not ans.get("ok"):
+            raise pytest.UsageError(f"--airlean-suppress: {ans.get('error', 'invalid TOML')}")
     if config.getoption("airlean") and not client.running() and _runs_tests(config):
         _restart(config)
     if client.running():
@@ -271,12 +272,22 @@ def pytest_runtest_call(item):
     return result
 
 
+def _is_suppressed(item: dict) -> bool:
+    det = item.get("details")
+    return isinstance(det, dict) and bool(det.get("suppressed"))
+
+
 def _serialize_finding(f, nodeid: str, group_id: int) -> dict:
-    from airlean.report.output import KIND_CWE, finding_fingerprint
+    from airlean.lean import exe as leanexe
     det = {**(f.details or {}), "test_nodeid": nodeid}
-    item = {
+    fp_ans = leanexe.ask_json("enginecmd", "pytest:fingerprint", [{
+        "op": "fingerprint_finding",
+        "finding": {"tier": f.tier, "kind": f.kind, "kernel": f.kernel,
+                    "line": int(f.line or 0), "message": f.message},
+    }])[0]
+    return {
         "group": group_id,
-        "fingerprint": finding_fingerprint(f),
+        "fingerprint": str(fp_ans.get("fingerprint", "")),
         "kind": f.kind,
         "tier": f.tier,
         "kernel": f.kernel,
@@ -289,9 +300,6 @@ def _serialize_finding(f, nodeid: str, group_id: int) -> dict:
         "dispatch_origin": f.dispatch_origin or nodeid,
         "details": det,
     }
-    if info := KIND_CWE.get(f.kind):
-        item["cwe"], item["security_severity"] = info
-    return item
 
 
 def _record_worker_summary(
@@ -335,7 +343,7 @@ def _record_worker_summary(
 
 def _build_session_doc(st: _State, worker_rows: list[dict]) -> dict:
     """Build a schema-v1 `airlean-findings` document aggregating all checked tests (serial or xdist)."""
-    from airlean.report.output import _suppressed
+    import platform
 
     from . import __version__
     all_findings: list[dict] = []
@@ -409,14 +417,13 @@ def _build_session_doc(st: _State, worker_rows: list[dict]) -> dict:
                 "analyse_s": round(ans, 6),
             })
 
-    from airlean.engine.shard import _default_env
-    has_fail = any(f["tier"] in st.fail_on and not _suppressed(f) for f in all_findings)
+    has_fail = any(f["tier"] in st.fail_on and not _is_suppressed(f) for f in all_findings)
     exit_code = 1 if has_fail else (4 if has_tool_failure else (3 if notes else 0))
     return {
         "schema": "airlean-findings",
         "schema_version": 1,
         "airlean_version": __version__,
-        "environment": _default_env(),
+        "environment": {"os": platform.platform(), "python": platform.python_version(), "machine": platform.machine()},
         "cwd": str(Path.cwd()),
         "exit_code": exit_code,
         "notes": notes,
@@ -442,11 +449,10 @@ def _build_session_doc(st: _State, worker_rows: list[dict]) -> dict:
 
 
 def _write_exports(st: _State, worker_rows: list[dict]) -> list[str]:
-    """Write requested `--airlean-json`, `--airlean-sarif`, and `--airlean-html` files."""
+    """Write requested `--airlean-json`, `--airlean-sarif`, and `--airlean-html` files via Lean `reportcmd`."""
     if not (st.json_out or st.sarif_out or st.html_out):
         return []
-    from airlean.report import html as htmlreport
-    from airlean.report import output
+    from airlean.lean import exe as leanexe
     doc = _build_session_doc(st, worker_rows)
     written: list[str] = []
     if st.json_out:
@@ -457,12 +463,14 @@ def _write_exports(st: _State, worker_rows: list[dict]) -> list[str]:
     if st.sarif_out:
         p = Path(st.sarif_out)
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(json.dumps(output.sarif(doc), indent=1) + "\n", encoding="utf-8")
+        ans = leanexe.ask_json("reportcmd", "pytest:sarif", [{"op": "render_sarif", "doc": doc}])[0]
+        p.write_text(str(ans.get("text", "{}")) + "\n", encoding="utf-8")
         written.append(f"sarif: {p}")
     if st.html_out:
         p = Path(st.html_out)
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(htmlreport.html_report(doc), encoding="utf-8")
+        ans = leanexe.ask_json("reportcmd", "pytest:html", [{"op": "render_html", "doc": doc}])[0]
+        p.write_text(str(ans.get("text", "")), encoding="utf-8")
         written.append(f"html: {p}")
     return written
 
@@ -484,9 +492,6 @@ def _load_worker_summaries(session_dir: Path | None) -> list[dict]:
 
 def _finish(item, st: _State, rec: Path, failed: bool, *, test_s: float = 0.0, begin_s: float = 0.0) -> None:
     """Analyse the test's recording; fail the test on findings at the fail-on tiers."""
-    from airlean.engine import config as cfgmod
-    from airlean.report.output import _suppressed
-
     from . import api
     from .analyze import Options
     from .errors import ToolError
@@ -513,12 +518,26 @@ def _finish(item, st: _State, rec: Path, failed: bool, *, test_s: float = 0.0, b
             for f in res.findings:
                 f.details = {**(f.details or {}), "test_nodeid": item.nodeid}
             if st.suppress_file:
-                _, _, sup_warnings = cfgmod.suppress(res.findings, st.suppress_file)
-                for w in sup_warnings:
-                    if w.startswith("suppression rule expired"):
-                        sup_expired.append(w)
-                        if w not in st.suppress_warnings:
-                            st.suppress_warnings.append(w)
+                from airlean.lean import exe as leanexe
+                cfg = leanexe.ask_json("enginecmd", "pytest:config_parse", [{
+                    "op": "config_parse",
+                    "text": Path(st.suppress_file).read_text(encoding="utf-8"),
+                }])[0]
+                sup_rules = cfg.get("suppressions") or []
+                sup_ans = leanexe.ask_json("enginecmd", "pytest:suppress", [{
+                    "op": "apply_suppressions",
+                    "rules": sup_rules,
+                    "findings": [{"tier": f.tier, "kind": f.kind, "kernel": f.kernel,
+                                  "line": int(f.line or 0), "message": f.message} for f in res.findings],
+                }])[0]
+                for idx, sf in enumerate(sup_ans.get("findings") or []):
+                    if idx < len(res.findings) and sf.get("suppressed"):
+                        res.findings[idx].details = {**(res.findings[idx].details or {}), "suppressed": True}
+                for w in sup_ans.get("warnings") or []:
+                    if str(w).startswith("suppression rule expired"):
+                        sup_expired.append(str(w))
+                        if str(w) not in st.suppress_warnings:
+                            st.suppress_warnings.append(str(w))
     except Exception as e:  # noqa: BLE001 - a crash of AIRLean is its failure (exit 4), not the test's error
         why = e if isinstance(e, ToolError) else f"{type(e).__name__}: {e}"
         err = f"AIRLean could not analyse this test's GPU work: {why}"
@@ -549,7 +568,7 @@ def _finish(item, st: _State, rec: Path, failed: bool, *, test_s: float = 0.0, b
         or (
             res is not None
             and (
-                [f for f in res.findings if f.tier in st.fail_on and not _suppressed({"details": f.details})]
+                [f for f in res.findings if f.tier in st.fail_on and not _is_suppressed({"details": f.details})]
                 or res.status.tool_failures
             )
         )
@@ -563,11 +582,8 @@ def _finish(item, st: _State, rec: Path, failed: bool, *, test_s: float = 0.0, b
 def _text(res, err: str) -> str:
     if res is None:
         return err
-    from airlean.engine.findings import group_findings
-
-    from .cli import format_group
     c = res.coverage
-    lines = [line for g in group_findings(res.findings) for line in format_group(g)]
+    lines = [f"  [{f.tier.upper()}] {f.kind} in {f.kernel}: {f.message}" for f in res.findings]
     head = (f"AIRLean: {len(res.findings)} finding(s) in this test's GPU work; {c.full} of "
             f"{c.launches} launches fully analysed")
     notes = list(res.status.notes())

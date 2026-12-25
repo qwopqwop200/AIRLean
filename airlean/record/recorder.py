@@ -52,7 +52,67 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from airlean.dispatch import Dispatch, load_jsonl
-from airlean.record.reader import files, iter_meta, read_after
+
+
+def files(out_path: str | Path) -> tuple[Path, ...]:
+    """Recording file and all sidecar paths adjacent to `out_path`."""
+    p = Path(out_path)
+    return (
+        p,
+        p.with_name(p.name + ".meta.jsonl"),
+        p.with_name(p.name + ".after.jsonl"),
+        p.with_name(p.name + ".gpu.jsonl"),
+        p.with_name(p.name + ".blobs"),
+        p.with_name(p.name + ".events.jsonl"),
+    )
+
+
+def iter_meta(out_path: str | Path, notes: list | None = None) -> Iterator[dict]:
+    meta = Path(out_path).with_name(Path(out_path).name + ".meta.jsonl")
+    if not meta.is_file():
+        return
+    with meta.open("r", encoding="utf-8", errors="replace") as fh:
+        for lineno, line in enumerate(fh, 1):
+            s = line.strip()
+            if not s:
+                continue
+            try:
+                obj = json.loads(s)
+            except ValueError as exc:
+                if notes is not None:
+                    notes.append(f"{meta.name}:{lineno}: invalid JSON ({exc})")
+                continue
+            if isinstance(obj, dict):
+                yield obj
+
+
+def read_after(out_path: str | Path, notes: list | None = None) -> dict:
+    import base64
+    after = Path(out_path).with_name(Path(out_path).name + ".after.jsonl")
+    out: dict = {}
+    if not after.is_file():
+        return out
+    with after.open("r", encoding="utf-8", errors="replace") as fh:
+        for lineno, line in enumerate(fh, 1):
+            s = line.strip()
+            if not s:
+                continue
+            try:
+                obj = json.loads(s)
+            except ValueError as exc:
+                if notes is not None:
+                    notes.append(f"{after.name}:{lineno}: invalid JSON ({exc})")
+                continue
+            if not isinstance(obj, dict):
+                continue
+            key = (int(obj.get("pid", 0)), int(obj.get("epoch", 0)), int(obj.get("seq", 0)))
+            bufs = {}
+            for b in obj.get("buffers") or ():
+                if isinstance(b, dict) and "index" in b:
+                    raw = b.get("data_b64")
+                    bufs[int(b["index"])] = base64.b64decode(raw) if isinstance(raw, str) else None
+            out[key] = bufs
+    return out
 
 HERE = Path(__file__).resolve().parent
 PYHOOK = HERE / "pyhook"        # the only folder put on a recorded program's PYTHONPATH
@@ -545,14 +605,20 @@ def load_meta(out_path: str | Path, notes: list | None = None) -> list[dict]:
 
 
 def _validation_notes(meta: Path, stderr: str) -> None:
-    """Append the API-validation messages of a run's stderr to its meta file, each in the last
-    process image of the pid that logged it."""
-    from airlean.hazard.apicheck import validation_messages
+    """Append Metal API-validation lines from stderr to the recording's meta sidecar."""
+    import re
     images = {m.get("pid"): m.get("epoch", 0) for m in iter_meta(meta.with_name(meta.name[:-len(".meta.jsonl")]))
               if m.get("phase") == "start"}
-    lines = [json.dumps({"phase": "note", "what": "api-validation", "message": msg, "pid": pid,
-                         "epoch": images[pid]})
-             for pid, msg in validation_messages(stderr) if pid in images]
+    pat = re.compile(r"\[(\d+):\d+\].*(?:MTLDebug|failed assertion|Validation).*")
+    lines = []
+    for raw_line in stderr.splitlines():
+        if m := pat.search(raw_line):
+            pid = int(m.group(1))
+            if pid in images:
+                lines.append(json.dumps({
+                    "phase": "note", "what": "api-validation", "message": raw_line.strip(),
+                    "pid": pid, "epoch": images[pid],
+                }))
     if lines:
         with _open_append_nofollow(meta) as f:
             f.write("".join(x + "\n" for x in lines))

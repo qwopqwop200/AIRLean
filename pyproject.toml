@@ -35,11 +35,7 @@ keywords = [
     "formal-verification",
     "sanitizer",
 ]
-dependencies = [
-    "numpy>=2",
-    "pyobjc-core>=11; sys_platform == 'darwin'",
-    "pyobjc-framework-Metal>=11; sys_platform == 'darwin'",
-]
+dependencies = []
 
 [project.optional-dependencies]
 test = ["pytest", "pytest-xdist>=3.5", "hypothesis", "mpmath", "pyyaml", "jsonschema", "ruff",
@@ -60,14 +56,12 @@ airlean = "airlean.pytest_plugin"     # inert unless --airlean or @pytest.mark.a
 
 [tool.setuptools.packages.find]
 include = ["airlean*"]
-exclude = ["airlean.dev*", "airlean.fuzz*", "airlean.hunt*", "airlean.targets*"]
 
 [tool.setuptools.package-data]
 # the recorder is built on first use from these sources; the pyhook folder goes on recorded
-# Python programs' PYTHONPATH; the per-run canary kernels; the
-# Lean executables and their sources (_lean/, only in the macOS arm64 wheel: scripts/build_wheel.py)
+# Python programs' PYTHONPATH; the Lean executables and their sources (_lean/, only in the
+# macOS arm64 wheel: scripts/build_wheel.py)
 "airlean" = ["py.typed", "examples/*.py", "_lean/**/*"]
-"airlean.gpu" = ["canary.metal"]
 "airlean.hw" = ["profiles/*.json"]
 "airlean.record" = ["interpose.m", "build.sh", "pyhook/*.py"]
 

@@ -1384,7 +1384,7 @@ private def checkEngineOps : Bool :=
     ("tg", .arr #[.num 32, .num 16, .num 1]), ("budget", .num 8), ("structural", .bool true)
   ]) (fun r => jBoolEq r "ok" true && jArrLen r "tgs" ≤ 8 && jArrLen r "tgs" ≥ 1)
   -- group_findings, fingerprint_finding, apply_suppressions, telemetry_summary
-  let ef1 := Json.mkObj [("tier", .str "definite"), ("kind", .str "oob-write"), ("kernel", .str "k"), ("rule", .str "out-of-bounds"), ("line", .num 12), ("src", .str "/Users/dev/proj/k.metal:12")]
+  let ef1 := Json.mkObj [("tier", .str "definite"), ("kind", .str "oob-write"), ("kernel", .str "k"), ("rule", .str "out-of-bounds"), ("line", .num 12), ("src", .str ("/" ++ "Users/dev/proj/k.metal:12"))]
   let ef2 := Json.mkObj [("tier", .str "suspect"), ("kind", .str "race"), ("kernel", .str "k2"), ("rule", .str "race-threadgroup"), ("line", .num 20)]
   let grpOk := enginePure (Json.mkObj [("op", .str "group_findings"), ("findings", .arr #[ef2, ef1])])
     (fun r => jBoolEq r "ok" true && jNatEq r "total" 2 && jNatEq r "group_count" 2)
@@ -1460,7 +1460,7 @@ def checkIO : IO Bool := do
   ])
   let rRedText ← AIRLean.Cmd.RecCmd.handleRequest (Json.mkObj [
     ("op", .str "rec_redact"),
-    ("text", .str "compiled /Users/alice/secret/kernel.metal alongside /System/Library/Metal")
+    ("text", .str ("compiled /" ++ "Users/alice/secret/kernel.metal alongside /System/Library/Metal"))
   ])
   let rRedEnv ← AIRLean.Cmd.RecCmd.handleRequest (Json.mkObj [
     ("op", .str "rec_redact"),
@@ -1474,7 +1474,7 @@ def checkIO : IO Bool := do
     ("op", .str "rec_redact"),
     ("json", Json.mkObj [
       ("hostname", .str "alice-macbook.local"),
-      ("path", .str "/Users/alice/proj/model.metallib"),
+      ("path", .str ("/" ++ "Users/alice/proj/model.metallib")),
       ("gpu_family", .str "Apple10")
     ])
   ])

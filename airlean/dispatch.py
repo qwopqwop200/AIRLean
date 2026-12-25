@@ -550,9 +550,30 @@ _DISPATCH_KEYS = frozenset(f.name for f in fields(Dispatch)) - {"extra"}
 
 
 def load_jsonl(path: str, notes: list | None = None) -> list:
-    """The dispatches of a recording (airlean.record.reader.read_dispatches)."""
-    from airlean.record.reader import read_dispatches
-    return read_dispatches(path, notes)
+    """Load `Dispatch` objects from a recording JSONL file."""
+    p = Path(path)
+    if not p.is_file():
+        return []
+    out: list[Dispatch] = []
+    with p.open("r", encoding="utf-8", errors="replace") as fh:
+        for lineno, line in enumerate(fh, 1):
+            s = line.strip()
+            if not s:
+                continue
+            try:
+                raw = json.loads(s)
+            except ValueError as exc:
+                if notes is not None:
+                    notes.append(f"{p.name}:{lineno}: invalid JSON ({exc})")
+                continue
+            if not isinstance(raw, dict) or "kernel" not in raw:
+                continue
+            try:
+                out.append(Dispatch.from_json(s))
+            except (TypeError, ValueError) as exc:
+                if notes is not None:
+                    notes.append(f"{p.name}:{lineno}: skipped dispatch ({exc})")
+    return out
 
 
 # --------------------------------------------------------------------------- findings
