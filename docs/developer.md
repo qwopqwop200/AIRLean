@@ -174,7 +174,7 @@ Checklist before pushing a `vX.Y.Z` tag:
    git push origin vX.Y.Z
    ```
    For stable `v1.Y.Z` releases, update the floating `@v1` tag for the in-repo composite action
-   (`action.yml`, [docs/usage.md](usage.md)) and in the separate `qwopqwop200/airlean-action` repository.
+   (`action.yml`, [docs/usage.md](usage.md#github-action)).
    `release.yml` builds and verifies the reproducible `py3-none-macosx_15_0_arm64` wheel, checks it
    with `twine check --strict` and `prepublish_audit.py dist`, runs preflight + `leanchecker` +
    `lean_interp_crosscheck.py`, generates a CycloneDX 1.5 SBOM + `SHA256SUMS.txt`

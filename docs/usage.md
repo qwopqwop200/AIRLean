@@ -792,10 +792,7 @@ one `check` saves under `out/results/check/`; pass `--diagnostics DIAG.json|REC.
 
 ### GitHub Action
 
-AIRLean provides two composite GitHub Actions:
-
-1. **In-repo composite action ([`action.yml`](../action.yml), [docs/usage.md](usage.md))**: use `qwopqwop200/AIRLean@v1` directly for a drop-in `airlean record` + `airlean analyze` + SARIF 2.1.0 upload + GitHub annotations workflow (`command`, `fail-on`, `upload-sarif`, `python-version`, `extra-args`, `airlean-version`, `sarif-category`, `working-directory`, `no-gpu`). See [docs/usage.md](usage.md) for full inputs, outputs, and examples.
-2. **Standalone PR-mode action ([qwopqwop200/airlean-action](https://github.com/qwopqwop200/airlean-action))**: adds `kernel --spec`, `pytest --airlean`, and `osv check` modes, `actions/cache` baseline save/restore with `airlean diff`, and HTML report artifacts (`mode: osv` also runs on non-macOS runners when `airlean: source` is set, since prebuilt wheels bundle macOS arm64 Lean binaries only). See [airlean-action `examples/airlean-pr.yml`](https://github.com/qwopqwop200/airlean-action/blob/main/examples/airlean-pr.yml) for a complete PR-mode workflow.
+AIRLean ships a composite GitHub Action directly at the repository root ([`action.yml`](../action.yml)). Use `qwopqwop200/AIRLean@v1` (or pin a commit SHA) for `airlean record` + `airlean analyze` + SARIF 2.1.0 upload + GitHub annotations:
 
 ```yaml
 on:
@@ -806,57 +803,46 @@ on:
 
 permissions:
   contents: read
+  security-events: write
 
 jobs:
   airlean:
-    runs-on: macos-latest       # free GitHub hosted macOS runner (runs --no-gpu; see below)
+    runs-on: macos-latest       # free GitHub hosted macOS runner (runs --no-gpu via no-gpu: auto)
     steps:
-      - uses: actions/checkout@<commit-sha>  # v7
+      - uses: actions/checkout@<commit-sha>
       - id: airlean
-        uses: qwopqwop200/airlean-action@main  # pin a commit SHA (or @v1 once tagged)
+        uses: qwopqwop200/AIRLean@v1
         with:
-          airlean: source       # omit once a PyPI wheel release is published
-          mode: kernel
-          kernel-spec: launch.json
-          baseline: auto
-          upload-sarif: "false"  # set "true" + security-events: write on public repos (GHAS on private)
+          command: pytest tests/metal
+          fail-on: definite
+          upload-sarif: "true"  # set "false" if you don't need Code Scanning upload
 ```
 
 | Input | Default | Meaning |
 |---|---|---|
-| `mode` | `"check"` | What to run: `check`, `kernel`, `pytest`, or `osv` (`osv` runs offline on non-macOS runners too when `airlean: source` is set) |
-| `command` | `""` | The program to check, with its interpreter (parsed via Python `shlex.split`, not `eval`), or pytest arguments in `mode: pytest`. Required for `mode: check` unless `kernel-spec` is given (setting `kernel-spec` auto-selects `mode: kernel` when `mode` is default `check`) |
-| `kernel-spec` | `""` | Run `airlean kernel --spec PATH` instead of `airlean check -- COMMAND` |
-| `args` | `""` | Further options of `check`, `kernel`, `pytest`, or `osv check` (parsed via `shlex.split`) |
-| `airlean` | `"airlean>=1,<2"` | Wheel install from PyPI by default (`"airlean>=1,<2"`, or a pinned pip requirement / wheel URL, which carries the prebuilt Lean executables and CaDiCaL). Pass `source` to install from `$GITHUB_WORKSPACE` when `lean/lakefile.toml` and `airlean/` are present there, or otherwise shallow-clone `qwopqwop200/AIRLean` (at `airlean-ref`), and build Lean via elan (`lean/.lake` is cached by sources hash). |
-| `airlean-ref` | `""` | Optional git ref (branch, tag, or commit SHA) of `qwopqwop200/AIRLean` checked out when `airlean: source` clones AIRLean outside an AIRLean workspace |
-| `require-gpu` | `"false"` | Set `"true"` to fail with exit `3` when `airlean doctor` cannot access an Apple GPU instead of degrading to `--no-gpu` / `--airlean-no-gpu` |
-| `baseline` | `auto` | PR-mode baseline handling: `auto` (save on `push`, restore + `airlean diff` on `pull_request` / `pull_request_target`, replacing exit `1` with `airlean diff`'s exit code for `check`/`kernel`, and optionally passing `--changed-since` in `mode: check` when `changed-since: "true"`), `save`, `compare`, or `off`. Baseline save/cache steps are skipped on `pull_request_target` and `mode: osv` |
-| `baseline-key` | `airlean-baseline` | Cache key prefix for saving and restoring the branch baseline JSON |
-| `changed-since` | `"false"` | When a baseline is restored for `check`, also pass `--changed-since` to skip unchanged kernels |
-| `fail-on-coverage-drop` | `"false"` | Pass `--fail-on-coverage-drop` to `airlean diff` when comparing against a baseline |
-| `html-report` | `"true"` | Generate a standalone HTML report (`airlean.html`) |
-| `upload-html-artifact` | `"false"` | Upload the generated HTML report as a workflow artifact |
-| `html-artifact-name` | `"airlean-report"` | Artifact name used when `upload-html-artifact` is `"true"` |
-| `cache-results` | `"false"` | Persist AIRLean's cache (`${runner.temp}/airlean/cache`: compiled AIR and result cache) across runs via `actions/cache` (skipped on `pull_request_target` and `mode: osv`) |
-| `upload-sarif` | `"false"` | Set `"true"` to upload the SARIF 2.1.0 file via `github/codeql-action/upload-sarif` (needs `security-events: write`; private repositories need GitHub Advanced Security) |
-| `sarif-category` | `airlean` | Category passed to `upload-sarif` |
+| `command` | *(required)* | Command to record under `airlean record` (parsed via Python `shlex.split`, e.g. `pytest tests/metal` or `./build/my_metal_test`) |
+| `fail-on` | `"definite"` | Finding tier(s) that fail the action: comma-separated subset of `confirmed`, `definite`, `suspect`, or `none` |
+| `upload-sarif` | `"true"` | Upload the generated SARIF 2.1.0 report via `github/codeql-action/upload-sarif` (needs `security-events: write`; private repos need GHAS) |
+| `python-version` | `"3.12"` | Non-system Python version provisioned via `uv` for AIRLean |
+| `extra-args` | `""` | Extra flags forwarded to `airlean analyze` (parsed via Python `shlex.split`, e.g. `--quick --symbolic --allow-empty`) |
+| `airlean-version` | `""` | AIRLean package specifier to install (empty installs latest `airlean`; pass e.g. `1.2.1`, `airlean==1.2.1`, or `.`) |
+| `sarif-category` | `"airlean"` | Category passed to `github/codeql-action/upload-sarif` |
+| `working-directory` | `"."` | Working directory in which to record and analyse `command` |
+| `no-gpu` | `"auto"` | Disable Stage A GPU validation replay: `auto` (disables Stage A when `airlean doctor --json` reports no Apple GPU), `true`, or `false` |
 
-Outputs: `exit-code`, `sarif`, `json`, `html`, `diff-json` (when a baseline was compared),
-`osv-json` (in `mode: osv`), and `baseline-restored` (`true`/`false`). Findings without a file
-location in the repository (library kernels) may not show in code scanning; the step summary
-shows every group and the baseline diff. The annotations need nothing.
+Outputs: `sarif-file`, `findings-file`, `exit-code`, `definite-count`, `confirmed-count`, and
+`suspect-count`. Findings without a file location in the repository (library kernels) may not show
+in code scanning; the step summary shows every group, and GitHub annotations need no extra
+permissions.
 
 Hosted runners: GitHub's macOS runners are virtual machines with a paravirtual Metal device,
-not an Apple GPU. What AIRLean can do there (recording, GPU validation, the per-run canaries)
-has not been measured. The action runs `airlean doctor --json` first; when it reports no Apple GPU and `require-gpu` is
-`"false"`, `check`/`kernel` run with `--no-gpu` (`pytest` runs with `--airlean-no-gpu`) and the
-step summary says so with doctor's output (set `require-gpu: "true"` to exit `3` instead). The
-coverage block then says `GPU validation: not run`, so no CONFIRMED finding from the GPU stage
-can appear and no clean GPU stage is claimed. Run `airlean check` / `airlean selftest` locally
-on an Apple Silicon Mac for full stage A GPU validation and replay (if a downstream repository
-ever runs `airlean-action` on its own Mac runner, never attach it to untrusted `pull_request` or
-`pull_request_target` events).
+not an Apple GPU. With `no-gpu: auto` (the default), the action runs `airlean doctor --json` first
+and passes `--no-gpu` when no Apple GPU is detected, printing doctor's output in the step summary.
+The coverage block then says `GPU validation: not run`, so no CONFIRMED finding from the GPU stage
+can appear and no clean GPU stage is claimed. Run `airlean check` / `airlean selftest` locally on
+an Apple Silicon Mac for full Stage A GPU validation and replay (if a repository runs the action on
+a self-hosted Mac runner, never attach it to untrusted `pull_request` or `pull_request_target`
+events).
 
 ## Other commands
 
@@ -1653,7 +1639,7 @@ End-to-end flow from initial detection to verified certificate, standalone repro
 - **CONFIRMED vs DEFINITE vs SUSPECT?** `CONFIRMED` is directly observed on the Apple GPU and accepted by Lean; `DEFINITE` is proved by a Lean decider on exact (or taint-proved input-independent) inputs; `SUSPECT` is a lead whose preconditions for `CONFIRMED` or `DEFINITE` were not met ([analyses.md](analyses.md)).
 - **Why does AIRLean refuse `/usr/bin/python3` or `/usr/bin/swift`?** macOS SIP strips `DYLD_INSERT_LIBRARIES` from system binaries. Use uv/Homebrew/conda Python, or build native targets first and record the compiled binary ([usage.md](usage.md#native-project-recipes)).
 - **How do I record a signed `.app` bundle or hardened-runtime binary?** Pass `--resign-copy` to `airlean record` or `airlean check`: AIRLean ad-hoc re-signs a temporary copy without touching the original binary.
-- **Why did GitHub Actions run with `--no-gpu`?** Free hosted macOS runners expose a paravirtual Metal device, not an Apple GPU, so the in-repo [`action.yml`](../action.yml) (`no-gpu: auto`, [docs/usage.md](usage.md)) and [`qwopqwop200/airlean-action`](https://github.com/qwopqwop200/airlean-action) fall back to stage B (`--no-gpu`). Stage A GPU checks run on bare-metal Apple Silicon.
+- **Why did GitHub Actions run with `--no-gpu`?** Free hosted macOS runners expose a paravirtual Metal device, not an Apple GPU, so the in-repo [`action.yml`](../action.yml) (`no-gpu: auto`, [docs/usage.md#github-action](#github-action)) falls back to stage B (`--no-gpu`). Stage A GPU checks run on bare-metal Apple Silicon.
 - **How do I share a recording without leaking paths or weights?** Use `airlean rec pack run.jsonl --out run.pack.tar.gz --redact-weights`, and analyse untrusted packs with `airlean analyze --untrusted`.
 - **Telemetry / offline?** Analyses run offline with no telemetry ([compat.md](compat.md#offline-operation-and-telemetry)).
 - **False positive at CONFIRMED or DEFINITE?** Treat it as an AIRLean bug and run `airlean report-fp REC.jsonl --fingerprint ID`.
@@ -1728,11 +1714,10 @@ code is computed in one place, `airlean/errors.py`.
 | `airlean nan-origin` | `0`, `2`, `3`, `4` | `0` whatever was found (a lead, not a finding); `3` if the recorded program failed; `2`/`4` on usage/tool error |
 | `airlean init`, `air-reduce`, `lint-report`, `verify-receipt`, `metal-info`, `wavecheck`, `env`, `osv export`, `rec info\|rotate\|pack\|unpack`, `report`, `explain`, `export`, `report-fp`, `perf`, `diagnose`, `clean`, `completion` | `0`, `2`, `4` | `0` on success (`perf`/`diagnose` are non-tiered and never exit 1); `2` usage error; `4` tool error |
 
-Note on code `3` for coverage and Action GPU gates: `airlean diff --fail-on-coverage-drop` exits `3`
+Note on code `3` for coverage gates: `airlean diff --fail-on-coverage-drop` exits `3`
 (mirroring `--require-coverage`) because dropped exact coverage means the new run cannot be trusted
-at the baseline's level; the separate [`qwopqwop200/airlean-action`](https://github.com/qwopqwop200/airlean-action) with `require-gpu: "true"` outputs `exit-code=3` when only
-the GPU check fails (a runner without an Apple GPU cannot provide Stage A GPU coverage), while any
-non-GPU `airlean doctor` failure exits with `doctor`'s own code `4` (the in-repo [`action.yml`](../action.yml) uses `no-gpu: auto|true|false` instead of `require-gpu`).
+at the baseline's level. The in-repo [`action.yml`](../action.yml) uses `no-gpu: auto|true|false`
+to control Stage A GPU validation replay on hosted vs. bare-metal Apple Silicon runners.
 
 ## Environment variables
 

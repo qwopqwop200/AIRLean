@@ -193,7 +193,7 @@ airlean kernel shader.metal --kernel my_kernel --grid 1024 --threadgroup 256 --w
 
 - **Custom kernels:** check `mx.fast.metal_kernel`, `torch.mps.compile_shader`, or standalone `.metal` files (including `--watch` live re-checks) ([docs/usage.md](docs/usage.md)).
 - **Python API &amp; pytest:** use `airlean.check(fn, ...)`, `with airlean.capture():`, or `pytest --airlean` ([docs/usage.md](docs/usage.md)).
-- **GitHub Action &amp; Xcode:** scaffold `.airlean.toml` and CI with `airlean init --ci`, run AIRLean in CI with the in-repo composite [`action.yml`](action.yml) ([docs/usage.md](docs/usage.md)) or [`qwopqwop200/airlean-action`](https://github.com/qwopqwop200/airlean-action) ([docs/usage.md#github-action](docs/usage.md#github-action)), or emit native Xcode Issue Navigator diagnostics with `--format xcode` ([docs/usage.md](docs/usage.md)).
+- **GitHub Action &amp; Xcode:** scaffold `.airlean.toml` and CI with `airlean init --ci`, run AIRLean in CI with the in-repo composite [`action.yml`](action.yml) (`uses: qwopqwop200/AIRLean@v1`, [docs/usage.md#github-action](docs/usage.md#github-action)), or emit native Xcode Issue Navigator diagnostics with `--format xcode` ([docs/usage.md](docs/usage.md)).
 - **Exit codes & outputs:** `0` no finding at `--fail-on` tiers (check the coverage block), `1` finding, `2` usage error, `3` untrusted run, `4` tool/Lean error ([docs/usage.md#exit-codes](docs/usage.md#exit-codes)). Artifacts go under `out/` in a checkout or `~/.cache/airlean` for wheel installs ([docs/usage.md#output-directory](docs/usage.md#output-directory)); list them with `airlean clean` (add `--yes` to delete).
 
 <details>
