@@ -123,7 +123,7 @@ Before opening a pull request, verify:
   theorems, `1,786` `Cmd` constants) passes. CI (`.github/workflows/ci.yml`, `Lean proofs`) runs both along with
   `lake env leanchecker AIRLean`, `lake env leanchecker Cmd`,
   `scripts/lean_interp_crosscheck.py`, and `scripts/lean_mutants.py --proof-only` (8-mutant subset on
-  PRs; a scheduled/manual `mutants-weekly` job runs the full 60-mutant campaign); the fast suite
+  PRs; run `python3 scripts/lean_mutants.py` locally for the full campaign); the fast suite
   runs `tests/test_lean.py` (37 compiled native Lean test suites) and `tests/test_lean.py`.
   Add each new theorem of [docs/lean.md](../docs/lean.md)'s table to the list in
   `lean/AxiomAudit.lean`.

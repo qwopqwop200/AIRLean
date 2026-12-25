@@ -70,8 +70,7 @@ replay, the Metal host, or verdicts.
   `macos-26` VM with `AIRLEAN_SKIP_AXIOM_AUDIT=1` (fast suite, native-suite, `metal_host`, and
   conditional `Recorder sanitizers` when `recorder_changed == 'true'`). PRs touching Lean files
   (`lean/**`, `airlean/lean.py`, `scripts/lean_forbidden.py`, `scripts/lean_interp_crosscheck.py`, `scripts/lean_mutants.py`, `.github/workflows/ci.yml`) also run
-  `Lean proofs` in parallel inside `.github/workflows/ci.yml` (which also schedules weekly `mutants-weekly`
-  and warms the `main` macOS Lean binary cache via `warm-macos-lean-cache` on `main` Lean pushes);
+  `Lean proofs` in parallel inside `.github/workflows/ci.yml`;
   `.github/workflows/retry-macos-queue.yml` (`Retry macOS Queue Timeout`) retries 0-step macOS
   queue-acquisition timeouts up to 3 times. `main` is protected by a repository ruleset with no
   bypass.

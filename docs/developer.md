@@ -61,7 +61,7 @@ The `7` scripts under `scripts/` (plus `scripts/tsan_stress.m`):
 | `scripts/release.py` | Release helper: `wheel` builds the reproducible `macosx_15_0_arm64` wheel bundling stripped `airlean-bin` (`-Wl,-dead_strip -Wl,-x` + `strip -x`), `libleanshared.dylib`, Lean sources, and `cadical`; `sbom` generates deterministic CycloneDX 1.5 SBOM and `SHA256SUMS.txt` |
 | `scripts/lean_forbidden.py` | Scans all `483` `.lean` files and `lean/lakefile.toml` for forbidden constructs |
 | `scripts/lean_interp_crosscheck.py` | Cross-checks 10 compiled `airlean-bin` deciders against `lake env lean --run` |
-| `scripts/lean_mutants.py` | Mutant testing harness across Lean deciders/checkers (`--proof-only` subset in CI, full campaign weekly) |
+| `scripts/lean_mutants.py` | Mutant testing harness across Lean deciders/checkers (`--proof-only` 8-mutant subset in CI; full 60-mutant campaign runnable locally) |
 | `scripts/sync_hw_profiles.py` | Syncs or `--check`s `lean/AIRLean/Verdict/HwProfiles.lean` and `docs/compat.md` from `airlean/profiles/*.json` |
 
 ## Pre-flight and CI
@@ -90,11 +90,9 @@ Repository CI workflows under `.github/workflows/`:
     `lean_forbidden.py`, `lake build --quiet AIRLean airlean-bin airlean-test`, and an in-runner
     parallel stage (`AxiomAudit.lean`, `StatementsAudit.lean`, `leanchecker AIRLean`,
     `leanchecker Cmd`, `airlean-test native-suite`, `scripts/lean_interp_crosscheck.py`), followed
-    by the 8-mutant `--proof-only` subset of `scripts/lean_mutants.py`. On `main` Lean pushes it
-    also runs `warm-macos-lean-cache`; on schedule (`cron: "0 4 * * 0"`) or `workflow_dispatch` it
-    runs `mutants-weekly`.
-- **`.github/workflows/retry-macos-queue.yml`**: retries `macos-26` runs cancelled by 0-step
-  queue-acquisition timeouts (up to 3 retries).
+    by the 8-mutant `--proof-only` subset of `scripts/lean_mutants.py`.
+- **`.github/workflows/retry-macos-queue.yml`**: retries `macos-26` runs (`CI` and `Release`)
+  cancelled by 0-step queue-acquisition timeouts (up to 3 retries).
 - **`.github/workflows/release.yml`**: verifies and builds the reproducible wheel on a single clean
   `macos-26` VM (`scripts/release.py wheel` + `sbom`), then publishes to PyPI and GitHub Releases
   with build provenance and CycloneDX SBOM attestations.
