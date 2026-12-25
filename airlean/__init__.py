@@ -10,15 +10,15 @@ if TYPE_CHECKING:
     from .analyze import SUSPECT as SUSPECT
     from .analyze import Analysis as Analysis
     from .analyze import BufferBinding as BufferBinding
+    from .analyze import Capture as Capture
     from .analyze import Dispatch as Dispatch
     from .analyze import Finding as Finding
+    from .analyze import NotRecordedError as NotRecordedError
     from .analyze import Options as Options
+    from .analyze import capture as capture
+    from .analyze import check as check
     from .analyze import load_jsonl as load_jsonl
     from .analyze import run_pipeline as run_pipeline
-    from .api import Capture as Capture
-    from .api import NotRecordedError as NotRecordedError
-    from .api import capture as capture
-    from .api import check as check
 
     __version__: str
 
@@ -43,7 +43,7 @@ def _version() -> str:
 # docs/usage.md's table, such as airlean.client's functions and airlean.recorder.record.
 # The API is frozen: tests/api-v1.json holds its signatures (docs/compat.md#stability).
 _PUBLIC = {
-    "check": "api", "capture": "api", "Capture": "api", "NotRecordedError": "api",
+    "check": "analyze", "capture": "analyze", "Capture": "analyze", "NotRecordedError": "analyze",
     "run_pipeline": "analyze", "Options": "analyze", "Analysis": "analyze",
     "load_jsonl": "analyze", "Dispatch": "analyze", "BufferBinding": "analyze", "Finding": "analyze",
     "KINDS": "analyze", "CONFIRMED": "analyze", "DEFINITE": "analyze", "SUSPECT": "analyze",

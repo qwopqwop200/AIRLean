@@ -23,9 +23,9 @@ concurrency:
 #   checks, `airlean-test native-suite`, `metal_host.m`, conditional recorder sanitizers, and the
 #   fast Python 3.13 test suite in-runner in parallel.
 # - `lean-proofs` (`ubuntu-latest`): runs in parallel with `checks` whenever Lean sources/tooling
-#   change (or on `workflow_dispatch`): `lean_forbidden`, full `lake build`, `AxiomAudit`,
-#   `StatementsAudit`, `leanchecker`, `native-suite`, `lean_interp_crosscheck`, and the 8-mutant
-#   `--proof-only` subset.
+#   change (or on `workflow_dispatch`): `audit.py --forbidden`, full `lake build`, `AxiomAudit`,
+#   `StatementsAudit`, `leanchecker`, `native-suite`, `lean_verify.py crosscheck`, and the 8-mutant
+#   `lean_verify.py mutants --proof-only` subset.
 # - `.github/workflows/retry-macos-queue.yml` retries 0-step macOS queue-acquisition timeouts.
 jobs:
   route:
@@ -111,7 +111,7 @@ jobs:
               "scripts/release.py",
               ".github/workflows/release.yml",
               ".github/workflows/retry-macos-queue.yml",
-              "tests/test_lean.py",
+              "tests/test_airlean.py",
           }
           RECORDER_PATHS = {
               "airlean/interpose.m",
@@ -121,9 +121,8 @@ jobs:
           }
           LEAN_PATHS = {
               "airlean/lean.py",
-              "scripts/lean_forbidden.py",
-              "scripts/lean_interp_crosscheck.py",
-              "scripts/lean_mutants.py",
+              "scripts/audit.py",
+              "scripts/lean_verify.py",
               ".github/workflows/ci.yml",
           }
 
@@ -257,7 +256,7 @@ jobs:
           uv venv -q --python 3.13 .venv-docs
           uv pip install -q --python .venv-docs/bin/python -e ".[test]"
           .venv-docs/bin/python -m pytest -q -m "not gpu and not corpus and not slow" \
-            tests/test_lean.py -k "markdown or audit or pyproject"
+            tests/test_airlean.py -k "markdown or audit or pyproject"
           rm -rf .venv-docs
       - name: Pre-flight fast suite
         if: needs.route.outputs.linux_ok != 'true'
@@ -281,7 +280,7 @@ jobs:
         with:
           persist-credentials: false
       - name: No sorry, admit, native_decide, axiom, bv_decide, implemented_by, extern, unsafe or debug options
-        run: python3 scripts/lean_forbidden.py lean
+        run: python3 scripts/audit.py --forbidden lean
       - name: Install Lean toolchain
         uses: leanprover/lean-action@ba3fdfe5c4476c925da13bf11a005ddb47e47aee  # v1.7.1
         with:
@@ -325,7 +324,7 @@ jobs:
           run_bg lc_air bash -c 'cd lean && lake env leanchecker AIRLean'; p_lc_air=$!
           run_bg lc_cmd bash -c 'cd lean && lake env leanchecker Cmd'; p_lc_cmd=$!
           run_bg ns bash -c 'cd lean && lake exe airlean-test native-suite'; p_ns=$!
-          run_bg ic python3 scripts/lean_interp_crosscheck.py; p_ic=$!
+          run_bg ic python3 scripts/lean_verify.py crosscheck; p_ic=$!
 
           {
             echo "### Lean Proofs & Audits"
@@ -340,7 +339,7 @@ jobs:
             "$p_lc_air:lc_air:leanchecker AIRLean" \
             "$p_lc_cmd:lc_cmd:leanchecker Cmd" \
             "$p_ns:ns:native-suite" \
-            "$p_ic:ic:lean_interp_crosscheck"; do
+            "$p_ic:ic:lean_verify crosscheck"; do
             pid="${pair%%:*}"; rest="${pair#*:}"
             key="${rest%%:*}"; label="${rest#*:}"
             log="$LOGS/$key.log"
@@ -363,7 +362,7 @@ jobs:
           exit "$rc"
       - name: Proof-killed Lean mutant subset (8 mutants, 7 deciders)
         run: >-
-          python3 scripts/lean_mutants.py --proof-only --only
+          python3 scripts/lean_verify.py mutants --proof-only --only
           observed-failing-drop diffexec-format-sig-close8 hazard-backs-drop-diff
           api-uaf-ignore-unretained fuzz-judge-num-drop-far overflow-definite-ignore-taint
           nan-origin-ignore-inexact-bind decidercert-observed-always-verified

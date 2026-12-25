@@ -16,7 +16,7 @@ evaluator of the compiled AIR. **Its first rule is no false positives by design*
 DEFINITE finding is intended to be a real bug (resting on the trust base and hardware profiles);
 treat any false positive as a bug. Judge every change against that rule before anything else.
 
-**Lean-native core, minimal Python SDK boundary.** All CLI parsing, recording reading, AIR compilation/disassembly orchestration, Stage B/C evaluation, Stage A/D Metal host coordination, inter-dispatch hazard analysis, Wave 1–9 checks, report generation, caching, and verdicts live natively in compiled Lean 4 (`lean/AIRLean/`, `lean/Cmd/`, and `lean/CmdTest/`, served by the multicall native binary `airlean-bin` with 22 subcommands, `airlean-test` with 13 subcommands, and standalone ObjC Metal host `lean/ffi/metal_host.m` strictly outside Lean's TCB; zero `lake env lean --stdin` in production, zero PyObjC/numpy runtime dependencies). Python (`airlean/`, ~3.1k lines across 12 `.py` files, flat layout with only `airlean/pyhook/` for `PYTHONPATH` sitecustomize injection) is restricted strictly to the frozen `pip`/CLI launcher, `airlean.check()`/`capture()` SDK, `pytest --airlean` plugin, `airlean/interpose.m` recorder launcher, and `airlean/pyhook/` (PyTorch MPS / MLX sub-allocation extent hooks). Never add a Python fallback for a Lean decision: a finding no Lean checker confirms is SUSPECT, and a missing or stale Lean binary exits 4. Read [docs/architecture.md](docs/architecture.md) before changing the pipeline.
+**Lean-native core, minimal Python SDK boundary.** All CLI parsing, recording reading, AIR compilation/disassembly orchestration, Stage B/C evaluation, Stage A/D Metal host coordination, inter-dispatch hazard analysis, Wave 1–9 checks, report generation, caching, and verdicts live natively in compiled Lean 4 (`lean/AIRLean/`, `lean/Cmd/`, and `lean/CmdTest/`, served by the multicall native binary `airlean-bin` with 22 subcommands, `airlean-test` with 13 subcommands, and standalone ObjC Metal host `lean/ffi/metal_host.m` strictly outside Lean's TCB; zero `lake env lean --stdin` in production, zero PyObjC/numpy runtime dependencies). Python (`airlean/`, ~3.1k lines across 11 `.py` files, flat layout with only `airlean/pyhook/` for `PYTHONPATH` sitecustomize injection) is restricted strictly to the frozen `pip`/CLI launcher, `airlean.check()`/`capture()` SDK, `pytest --airlean` plugin, `airlean/interpose.m` recorder launcher, and `airlean/pyhook/` (PyTorch MPS / MLX sub-allocation extent hooks). Never add a Python fallback for a Lean decision: a finding no Lean checker confirms is SUSPECT, and a missing or stale Lean binary exits 4. Read [docs/architecture.md](docs/architecture.md) before changing the pipeline.
 
 ## Setup
 
@@ -35,11 +35,11 @@ uv pip install --python .venv/bin/python -e ".[test]"
 
 ```bash
 .venv/bin/python -m pytest -m "not gpu and not corpus and not slow"  # fast E2E + contract + native-suite (28 tests, ~20s)
-.venv/bin/python -m pytest tests/test_lean.py            # after editing any .md
+.venv/bin/python -m pytest tests/test_airlean.py            # after editing any .md
 scripts/preflight.sh                                                 # local superset of CI checks (checks, AxiomAudit, StatementsAudit, py3.11+py3.13 E2E tests, recorder)
 cd lean && lake build && lake env lean AxiomAudit.lean && lake env lean StatementsAudit.lean  # after any change under lean/ (set AIRLEAN_DUMP_STATEMENT_CONTRACTS=1 for STATEMENT_CONTRACT_JSON)
 cd lean && lake build airlean-test && lake exe airlean-test native-suite                      # 37 compiled native Lean test suites (~0.2s CPU)
-python3 scripts/lean_forbidden.py lean                                                        # after any change under lean/
+python3 scripts/audit.py --forbidden lean                                                        # after any change under lean/
 python3 scripts/audit.py                                                                      # before pushing (prepublish + arch lint)
 ```
 
@@ -52,10 +52,10 @@ replay, the Metal host, or verdicts.
 | Path | What it is |
 |---|---|
 | `lean/AIRLean/`, `lean/Cmd/`, `lean/CmdTest/`, `lean/ffi/` | Complete Lean 4 native engine (`483` `.lean` files total, `442` under `lean/AIRLean/`; `2,082` listed theorems and `105,405` library constants in `AxiomAudit.lean`; `77` headline theorems, `57` `Trust.citedTheorems`, `43,371` core theorems, and `1,786` `Cmd` constants in `StatementsAudit.lean`): IR (`Bitcode`, `BitcodeLift`, `Metallib`, `Reduce`, `WTO`, `CpuIrNorm`), semantics (`Sem/`), witness replay (`Check/`), verdicts (`Verdict/`), Waves 1–9 (`WaveCheck`, 57 ops), 6 Core Engines (`ReportCmd`/`EngineCmd`/`RecCmd`/`HazardExtCmd`/`ExplainPerfCmd`/`UtilCmd`, 61 ops), full native CLI & pipeline (`AIRLean/Native/{CliArgs,RecReader,MetalHost,MetalToolchain,Pipeline}`, `Cmd/{NativeCli,NativeChecks}`), multicall binaries (`airlean-bin`: 22 subcommands, `airlean-test`: 13 subcommands), 37 compiled native Lean test suites in `lean/CmdTest/NativeSuite.lean` and `lean/CmdTest/NativeSuiteWaves.lean` (`CmdTest` lib compiled with `-O0` -> `airlean-test native-suite`), and standalone ObjC Metal host `lean/ffi/metal_host.m` (strictly outside Lean's TCB) |
-| `airlean/` (flat Python boundary, ~3.1k lines, 12 `.py` files) | Frozen public entrypoints (`__init__.py`, `__main__.py`, `api.py`, `client.py`, `errors.py`, `analyze.py`, `pytest_plugin.py`, `lean.py`, `recorder.py`, `py.typed`), the recorder (`interpose.m`, `pyhook/` for PyTorch MPS / MLX tensor extents), and declarative Apple Silicon hardware profiles (`airlean/profiles/*.json`, 8 profiles, synced into `Verdict/HwProfiles.lean` and `docs/compat.md` by `scripts/sync_hw_profiles.py`); zero PyObjC/numpy runtime deps |
+| `airlean/` (flat Python boundary, ~3.1k lines, 11 `.py` files) | Frozen public entrypoints (`__init__.py`, `__main__.py`, `analyze.py`, `client.py`, `errors.py`, `pytest_plugin.py`, `lean.py`, `recorder.py`, `py.typed`), the recorder (`interpose.m`, `pyhook/` for PyTorch MPS / MLX tensor extents), and declarative Apple Silicon hardware profiles (`airlean/profiles/*.json`, 8 profiles, synced into `Verdict/HwProfiles.lean` and `docs/compat.md` by `scripts/sync_hw_profiles.py`); zero PyObjC/numpy runtime deps |
 | `action.yml` | composite GitHub Action (`docs/usage.md`; excluded from Python wheels) |
-| `tests/` | Focused E2E & contract pytest suite (`conftest.py`, `test_lean.py`, `test_cli_and_host.py`, `test_sdk.py`; 31 fast tests, 0 skipped) plus `api-v1.json` and `fixtures/regress/` |
-| `scripts/` | 7 CI/release/verification scripts (`preflight.sh`, `audit.py`, `release.py`, `lean_forbidden.py`, `lean_mutants.py`, `lean_interp_crosscheck.py`, `sync_hw_profiles.py` + `tsan_stress.m`) |
+| `tests/` | Unified E2E & contract pytest suite (`conftest.py`, `test_airlean.py`; 31 fast tests, 0 skipped) plus `api-v1.json` and `fixtures/regress/` |
+| `scripts/` | 5 CI/release/verification scripts (`preflight.sh`, `audit.py`, `release.py`, `lean_verify.py`, `sync_hw_profiles.py` + `tsan_stress.m`) |
 | `docs/` | 8 consolidated guides (`usage.md`, `architecture.md`, `analyses.md`, `lean.md`, `apple-gpu.md`, `compat.md`, `developer.md`, `bugs.md` — public upstream bug list; standalone repros live in `qwopqwop200/AIRLean-bugs`), `examples/` (`demo.py`, `add.metal`, `add.spec`), `schema/`, `assets/`, `audit/` |
 
 ## Rules
@@ -69,7 +69,7 @@ replay, the Metal host, or verdicts.
   `ubuntu-latest` (skipping macOS and recorder steps); all other PRs run on a single
   `macos-26` VM with `AIRLEAN_SKIP_AXIOM_AUDIT=1` (fast suite, native-suite, `metal_host`, and
   conditional `Recorder sanitizers` when `recorder_changed == 'true'`). PRs touching Lean files
-  (`lean/**`, `airlean/lean.py`, `scripts/lean_forbidden.py`, `scripts/lean_interp_crosscheck.py`, `scripts/lean_mutants.py`, `.github/workflows/ci.yml`) also run
+  (`lean/**`, `airlean/lean.py`, `scripts/audit.py --forbidden`, `scripts/lean_verify.py crosscheck`, `scripts/lean_verify.py mutants`, `.github/workflows/ci.yml`) also run
   `Lean proofs` in parallel inside `.github/workflows/ci.yml`;
   `.github/workflows/retry-macos-queue.yml` (`Retry macOS Queue Timeout`) retries 0-step macOS
   queue-acquisition timeouts up to 3 times. `main` is protected by a repository ruleset with no
@@ -78,13 +78,13 @@ replay, the Metal host, or verdicts.
 **False positives**
 - Fix a false-positive pattern in the evaluator or the Lean verdict rules, never by filtering a
   kernel name. Add a regression test in `lean/CmdTest/NativeSuite*.lean` (`lake exe airlean-test
-  native-suite`, also run by `tests/test_lean.py`) and/or `tests/test_lean.py`
+  native-suite`, also run by `tests/test_airlean.py`) and/or `tests/test_airlean.py`
   (exercising the compiled `airlean-bin` evaluator and CLI).
 - A new bug class or evaluator feature needs a buggy/fixed pair of kernels: one that must
-  produce the finding, one that must not (`tests/test_lean.py` and
+  produce the finding, one that must not (`tests/test_airlean.py` and
   `lean/CmdTest/NativeSuite*.lean`).
-- A change that moves a verdict or frozen contract fails `tests/test_lean.py`,
-  `tests/test_lean.py`, or `tests/test_lean.py`. Refresh a fixture/golden expectation
+- A change that moves a verdict or frozen contract fails `tests/test_airlean.py`,
+  `tests/test_airlean.py`, or `tests/test_airlean.py`. Refresh a fixture/golden expectation
   only when the move is intended and note the change in the PR / release notes (and a `docs/bugs.md`
   section C row if it removes a false positive).
 
@@ -93,7 +93,7 @@ replay, the Metal host, or verdicts.
   `ofReduce*` (`ofReduceBool`, `ofReduceNat`), `trustCompiler`, `skipKernelTC`, new `axiom` /
   `axiomDecl`, `addDecl`, `addAndCompile`, `addDeclWithoutChecking`, `bv_decide`, `csimp`,
   `implemented_by`, `extern`, `unsafe`, or `debug.*` options (see `FORBIDDEN` in
-  `scripts/lean_forbidden.py`); `scripts/lean_forbidden.py lean` must exit 0 (`clean`). Also keep
+  `scripts/audit.py --forbidden`); `scripts/audit.py --forbidden lean` must exit 0 (`clean`). Also keep
   `partial def` declarations under `lean/AIRLean/` at zero (`MAX_PARTIAL_DEFS = 0` in
   `scripts/audit.py`).
 - Theorems may use only `propext`, `Classical.choice` and `Quot.sound`. Add new headline

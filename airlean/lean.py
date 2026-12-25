@@ -59,18 +59,6 @@ LEAN = (REPO / "lean") if CHECKOUT else (_BUNDLED / "src")
 BIN = (LEAN / ".lake" / "build" / "bin") if CHECKOUT else (_BUNDLED / "bin")
 
 
-class LeanError(RuntimeError):
-    pass
-
-
-class LeanTimeout(LeanError):
-    pass
-
-
-class Mismatch(AssertionError):
-    pass
-
-
 def host_bin(name: str) -> str:
     if name in (PROD_BIN, TEST_BIN):
         return name
@@ -207,7 +195,3 @@ def ask_json(exe_name: str, what: str, requests: list[dict[str, Any]], *, timeou
     if len(lines) != len(requests):
         raise ToolError(f"{exe_name} returned {len(lines)} lines for {len(requests)} requests")
     return [json.loads(ln) for ln in lines]
-
-
-def stop_all() -> None:
-    pass

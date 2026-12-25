@@ -1,22 +1,10 @@
 #!/usr/bin/env python3
-"""Mutant testing for Lean verdict deciders and taint shadow rules.
+"""Lean decider verification harness: compiled-vs-interpreter cross-check (`crosscheck`) and
+mutant testing (`mutants`).
 
-    .venv/bin/python scripts/lean_mutants.py [--list] [--group verdict|shadow|deciders|all]
-                                             [--only NAME ...] [--proof-only] [--json]
-
-Mutates one rule at a time across Lean deciders and checkers (`Verdict/`, `Sem/`, `Coverage/`,
-`Hazard/`, `Api/`, `Fuzz/`, `Overflow/`, `Nan/`, `Rec/`, `Symb/`, and `Cmd/`), then rebuilds the
-unified `airlean-bin` (and `airlean-test`) target via `host_bin(m.target_exe)` and runs its
-targeted pytest suite:
-
-- `killed-proof`: `lake build <target>` fails because a Lean soundness theorem refutes the
-  weakened rule at compile time.
-- `killed-test`: `lake build <target>` succeeds and the targeted pytest suite fails.
-- `survived`: `lake build <target>` succeeds AND the targeted pytest suite still passes.
-
-Original Lean source files are always restored in `finally`, and affected Lean executables are
-rebuilt from the clean sources before exiting. Exit 0 when all selected mutants are killed,
-exit 1 if any mutant survives.
+Usage:
+    python3 scripts/lean_verify.py crosscheck [--timeout 120]
+    python3 scripts/lean_verify.py mutants [--list] [--group ...] [--only NAME ...] [--proof-only] [--json]
 """
 from __future__ import annotations
 
@@ -27,12 +15,463 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 REPO = Path(__file__).resolve().parents[1]
+LEAN_DIR = REPO / "lean"
+BIN_DIR = LEAN_DIR / ".lake" / "build" / "bin"
+
+_CLEAN_LL = """\
+target datalayout = "e-p:64:64:64-i1:8:8-i8:8:8-i16:16:16-i32:32:32-i64:64:64-f32:32:32-n8:16:32:64"
+target triple = "air64-apple-macosx14.0.0"
+
+define void @k(i32 addrspace(1)* %out, i32 addrspace(1)* %in, i32 %gid) {
+entry:
+  %i = and i32 %gid, 3
+  %q = getelementptr inbounds i32, i32 addrspace(1)* %in, i32 %i
+  %v = load i32, i32 addrspace(1)* %q, align 4
+  %p = getelementptr inbounds i32, i32 addrspace(1)* %out, i32 %i
+  store i32 %v, i32 addrspace(1)* %p, align 4
+  ret void
+}
+
+!air.kernel = !{!0}
+!0 = !{void (i32 addrspace(1)*, i32 addrspace(1)*, i32)* @k, !1, !2}
+!1 = !{}
+!2 = !{!3, !4, !5}
+!3 = !{i32 0, !"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read_write", !"air.address_space", i32 1}
+!4 = !{i32 1, !"air.buffer", !"air.location_index", i32 1, i32 1, !"air.read", !"air.address_space", i32 1}
+!5 = !{i32 2, !"air.thread_position_in_grid"}
+"""
+
+_OVF_NOINLINE_LL = """\
+target datalayout = "e-p:64:64:64-i1:8:8-i8:8:8-i16:16:16-i32:32:32-i64:64:64-f32:32:32-n8:16:32:64"
+target triple = "air64-apple-macosx14.0.0"
+
+define i32 @idx_helper(i32 %a, i32 %b) noinline {
+entry:
+  %p = mul i32 %a, %b
+  ret i32 %p
+}
+
+define void @k(i32 addrspace(1)* %out, i32 %gid) {
+entry:
+  %idx = call i32 @idx_helper(i32 %gid, i32 100000)
+  %ext = zext i32 %idx to i64
+  %p = getelementptr inbounds i32, i32 addrspace(1)* %out, i64 %ext
+  store i32 1, i32 addrspace(1)* %p, align 4
+  ret void
+}
+
+!air.kernel = !{!0}
+!0 = !{void (i32 addrspace(1)*, i32)* @k, !1, !2}
+!1 = !{}
+!2 = !{!3, !4}
+!3 = !{i32 0, !"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read_write", !"air.address_space", i32 1}
+!4 = !{i32 1, !"air.thread_position_in_grid"}
+"""
+
+_BUGGY_LL = """\
+target datalayout = "e-p:64:64:64-i1:8:8-i8:8:8-i16:16:16-i32:32:32-i64:64:64-f32:32:32-n8:16:32:64"
+target triple = "air64-apple-macosx14.0.0"
+
+define void @k(i32 addrspace(1)* %out, i32 addrspace(1)* %in, i32 %gid) {
+entry:
+  %i = add i32 %gid, 4
+  %p = getelementptr inbounds i32, i32 addrspace(1)* %out, i32 %i
+  store i32 1, i32 addrspace(1)* %p, align 4
+  ret void
+}
+
+!air.kernel = !{!0}
+!0 = !{void (i32 addrspace(1)*, i32 addrspace(1)*, i32)* @k, !1, !2}
+!1 = !{}
+!2 = !{!3, !4, !5}
+!3 = !{i32 0, !"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read_write", !"air.address_space", i32 1}
+!4 = !{i32 1, !"air.buffer", !"air.location_index", i32 1, i32 1, !"air.read", !"air.address_space", i32 1}
+!5 = !{i32 2, !"air.thread_position_in_grid"}
+"""
+
+_PROVE_SPEC = """\
+kernel k
+grid 4
+threadgroup 4
+buffer 0 out u32[4]
+buffer 1 in u32[4]
+ensure for i in 0..4: out[i] == in[i]
+"""
+
+
+def _find_cadical() -> str | None:
+    """Locate Lean's bundled cadical (or system cadical) without importing airlean."""
+    elan = shutil.which("elan") or str(Path.home() / ".elan" / "bin" / "elan")
+    try:
+        r = subprocess.run([elan, "which", "cadical"], cwd=LEAN_DIR, capture_output=True, text=True, timeout=10)
+        if r.returncode == 0 and r.stdout.strip():
+            return r.stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return shutil.which("cadical")
+
+
+def golden_cases() -> list[tuple[str, str, list[str]]]:
+    """Return ``[(exe_name, cmd_lean_file, stdin_lines)]`` covering stdin-driven Lean deciders."""
+    return [
+        (
+            "verdictcheck",
+            "Cmd/VerdictCheck.lean",
+            [
+                json.dumps({"op": "tables"}),
+                json.dumps({
+                    "op": "guard",
+                    "finding": {
+                        "kind": "oob-read",
+                        "tier": "definite",
+                        "kernel": "k",
+                        "details": {"source": "sem", "offset": 16, "bytes": 4, "size": 16},
+                    },
+                }),
+                json.dumps({
+                    "op": "guard",
+                    "finding": {
+                        "kind": "oob-read",
+                        "tier": "definite",
+                        "kernel": "k",
+                        "details": {"source": "sem", "offset": 4, "bytes": 4, "size": 16},
+                    },
+                }),
+                json.dumps({
+                    "op": "hw_gate",
+                    "finding": {"kind": "dispatch-race", "tier": "definite", "kernel": "k",
+                                "details": {"rule": "dispatch-race"}},
+                    "family": "Apple9", "macos": "27.2", "macos_build": "26B123", "chip": "Apple M4 Pro",
+                }),
+                json.dumps({
+                    "op": "hw_gate",
+                    "finding": {"kind": "dispatch-race", "tier": "definite", "kernel": "k",
+                                "details": {"rule": "dispatch-race"}},
+                    "family": "Apple8", "macos": "26.1", "macos_build": "25A100", "chip": "Apple M2",
+                }),
+                json.dumps({
+                    "op": "observed",
+                    "path": "ggml-exact",
+                    "kernel": "k",
+                    "exact_op": True,
+                    "exact_fill": True,
+                    "cpu_consistent": True,
+                    "exact_diff": 1,
+                    "reps": 3,
+                    "fresh": "REPRODUCED",
+                }),
+                json.dumps({
+                    "op": "kernel-identity",
+                    "matched": False,
+                    "lazy": False,
+                    "ambiguous": False,
+                    "dispatches_in_call": 1,
+                    "apple_code": False,
+                }),
+            ],
+        ),
+        (
+            "coveragecheck",
+            "Cmd/CoverageCheck.lean",
+            [
+                json.dumps({
+                    "sem": True,
+                    "launches": [
+                        ["chosen", ["ok", "", "", True, True, 4, 4, False, True], False, None],
+                        ["filtered", None, False, None],
+                    ],
+                }),
+                json.dumps({
+                    "sem": True,
+                    "launches": [
+                        ["chosen", ["time_limit", "", "", True, True, 2, 16, True, True], False, None],
+                    ],
+                }),
+                json.dumps({"below": [1, 2, 3, 4]}),
+            ],
+        ),
+        (
+            "fuzzcheck",
+            "Cmd/FuzzCheck.lean",
+            [
+                "id=c0 op=torch.right_shift dt=int32 odt=int32 gpu=-12 ref=-1 x=-12 y=32",
+                "id=c1 op=torch.right_shift dt=int32 odt=int32 gpu=-1 ref=-1 x=-12 y=32",
+                "id=c2 op=torch.add dt=float32 odt=float32 gpu=4008000000000000 ref=4008000000000000 x=3ff0000000000000 y=4000000000000000",
+                "id=c3 op=torch.exp dt=float32 odt=float32 gpu=4005bf0a80000000 ref=4005bf0a8b145769 x=3ff0000000000000",
+            ],
+        ),
+        (
+            "apicheck",
+            "Cmd/ApiCheck.lean",
+            [
+                json.dumps({
+                    "cbs": [],
+                    "releases": [],
+                    "concurrent": [[10, 20], [10, 10]],
+                    "validation": [
+                        "Compute Function(k): missing Buffer binding at index 1 for in[0].",
+                        "unrelated warning",
+                    ],
+                    "residency": [[None, False]],
+                }),
+            ],
+        ),
+        (
+            "nancheck",
+            "Cmd/NanCheck.lean",
+            [
+                json.dumps({
+                    "op": "birth",
+                    "inst": "fdiv",
+                    "callee": "",
+                    "kind": "float",
+                    "operands": [[0], [0]],
+                    "result": [0x7FF8000000000000],
+                }),
+                json.dumps({
+                    "op": "origin",
+                    "launches": [],
+                }),
+            ],
+        ),
+        (
+            "hazardcheck",
+            "Cmd/HazardCheck.lean",
+            [
+                json.dumps({
+                    "launch": [[[32, 1, 1], 1024, True, 0, 0], [[2048, 1, 1], 1024, True, 0, 0]],
+                    "unwritten": [[True, True, False, False, False, False]],
+                }),
+                json.dumps({
+                    "trace": {
+                        "cbs": [[1, 10, 5, None, None, None]],
+                        "encs": [[2, 1, 1, True, True]],
+                        "ops": [[2, 2, 1, [7]], [3, 2, 1, [7]]],
+                        "may_write": [[2, 7]],
+                    },
+                    "order": [[2, 3, 7]],
+                }),
+            ],
+        ),
+        (
+            "overflowcheck",
+            "Cmd/OverflowCheck.lean",
+            [
+                json.dumps({"text": _CLEAN_LL, "kernel": "k"}),
+                json.dumps({"text": _OVF_NOINLINE_LL, "kernel": "k"}),
+            ],
+        ),
+    ]
+
+
+def _run_compiled_rc(exe: str, payload: str, timeout: float,
+                     *, extra_args: list[str] | None = None, allow_nonzero: bool = False) -> tuple[int, list[str]]:
+    bin_path = BIN_DIR / "airlean-bin"
+    if not bin_path.exists():
+        raise RuntimeError(f"missing compiled binary: {bin_path}")
+    argv = [str(bin_path), exe, *(extra_args or ())]
+    p = subprocess.run(argv, input=payload, capture_output=True, text=True, timeout=timeout)
+    if not allow_nonzero and p.returncode != 0:
+        raise RuntimeError(f"{exe} failed (exit {p.returncode}): {p.stderr[-500:]}")
+    return p.returncode, p.stdout.splitlines()
+
+
+def _run_compiled(exe: str, payload: str, timeout: float,
+                  *, extra_args: list[str] | None = None, allow_nonzero: bool = False) -> list[str]:
+    _, lines = _run_compiled_rc(exe, payload, timeout, extra_args=extra_args, allow_nonzero=allow_nonzero)
+    return lines
+
+
+def _run_interpreted_rc(exe: str, payload: str, timeout: float,
+                        *, extra_args: list[str] | None = None, allow_nonzero: bool = False) -> tuple[int, list[str]]:
+    argv = ["lake", "env", "lean", "--run", "AirleanBin.lean", exe, *(extra_args or ())]
+    p = subprocess.run(
+        argv,
+        cwd=LEAN_DIR,
+        input=payload,
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+    )
+    if not allow_nonzero and p.returncode != 0:
+        raise RuntimeError(f"lean --run AirleanBin.lean {exe} failed (exit {p.returncode}): {p.stderr[-500:]}")
+    return p.returncode, p.stdout.splitlines()
+
+
+def _run_interpreted(exe: str, payload: str, timeout: float,
+                     *, extra_args: list[str] | None = None, allow_nonzero: bool = False) -> list[str]:
+    _, lines = _run_interpreted_rc(exe, payload, timeout, extra_args=extra_args, allow_nonzero=allow_nonzero)
+    return lines
+
+
+_TIMING_TOKEN = re.compile(r"\b(?:ms|blast|sat|check)=[0-9.]+")
+
+
+def _strip_timing_json(obj):
+    if isinstance(obj, dict):
+        return {k: _strip_timing_json(v) for k, v in obj.items() if k not in ("ms", "time_ms", "times")}
+    if isinstance(obj, list):
+        return [_strip_timing_json(x) for x in obj]
+    return obj
+
+
+def _equal_line(a: str, b: str) -> bool:
+    if a == b:
+        return True
+    try:
+        return _strip_timing_json(json.loads(a)) == _strip_timing_json(json.loads(b))
+    except json.JSONDecodeError:
+        return _TIMING_TOKEN.sub("T", a).split() == _TIMING_TOKEN.sub("T", b).split()
+
+
+def _compare_cli_deciders(timeout: float) -> tuple[int, list[str]]:
+    """Cross-check CLI/solver deciders: symbcheck (formula + --air), airlean-check, and proveCheck."""
+    total = 0
+    mismatches: list[str] = []
+    cadical = _find_cadical()
+    cargs = ["--cadical", cadical] if cadical else []
+
+    with tempfile.TemporaryDirectory(prefix="airlean-xcheck-") as td:
+        tmp = Path(td)
+        clean_ll = tmp / "clean.ll"
+        buggy_ll = tmp / "buggy.ll"
+        spec_p = tmp / "clean.spec"
+        clean_ll.write_text(_CLEAN_LL)
+        buggy_ll.write_text(_BUGGY_LL)
+        spec_p.write_text(_PROVE_SPEC)
+
+        # 1. symbcheck formula mode
+        formula_payload = "var 8 x\neq 1 0 0\ngoal 1\nvar 8 x\neq 1 0 #1\ngoal 1\n"
+        comp = _run_compiled("symbcheck", formula_payload, timeout=timeout, extra_args=[*cargs, "--timeout", "5"])
+        interp = _run_interpreted("symbcheck", formula_payload, timeout=timeout, extra_args=[*cargs, "--timeout", "5"])
+        if len(comp) != len(interp) or len(comp) != 2:
+            mismatches.append(f"symbcheck(formula): line count mismatch (compiled {len(comp)}, interp {len(interp)})")
+        else:
+            for i, (c_line, i_line) in enumerate(zip(comp, interp)):
+                total += 1
+                if not _equal_line(c_line, i_line):
+                    mismatches.append(f"symbcheck(formula)[{i}] mismatch:\n  compiled:    {c_line}\n  interpreted: {i_line}")
+
+        # 2. symbcheck --air mode
+        air_req = json.dumps({
+            "air": str(clean_ll), "kernel": "k", "ftz": False,
+            "allocs": [
+                {"id": 1, "size": 16, "file": None, "known": []},
+                {"id": 2, "size": 16, "file": None, "known": []},
+            ],
+            "globals": {},
+            "args": [1 << 40, 2 << 40, "thread_position_in_grid"],
+            "dispatch": "threads", "grid": [4, 1, 1], "threadgroup_size": [4, 1, 1],
+            "threadgroups_per_grid": [1, 1, 1], "tg": [0, 0, 0], "lid": [0, 0, 0],
+            "kind": "oob-write", "line": 9, "fuel": 200,
+        }) + "\n"
+        comp = _run_compiled("symbcheck", air_req, timeout=timeout, extra_args=["--air", *cargs, "--timeout", "5"])
+        interp = _run_interpreted("symbcheck", air_req, timeout=timeout, extra_args=["--air", *cargs, "--timeout", "5"])
+        total += 1
+        if len(comp) != 1 or len(interp) != 1 or not _equal_line(comp[0], interp[0]):
+            mismatches.append(f"symbcheck(--air) mismatch:\n  compiled:    {comp}\n  interpreted: {interp}")
+
+        # 3. airlean-check (verified & refuted decider certs)
+        certs = [
+            ("verified-fuzz", {
+                "schema": "airlean-witness", "version": 2, "decider": "fuzzcheck",
+                "finding": {"kind": "numeric", "tier": "confirmed", "kernel": "k", "source": "fuzz"},
+                "payload": {"request": "id=0 op=torch.right_shift dt=int32 odt=int32 gpu=-12 ref=-1 x=-12 y=32"},
+            }),
+            ("refuted-observed", {
+                "schema": "airlean-witness", "version": 2, "decider": "observed",
+                "finding": {"kind": "ggml-exact", "tier": "confirmed", "kernel": "k", "source": "observed"},
+                "payload": {"op": "observed", "request": {
+                    "path": "ggml-exact", "kernel": "k", "exact_op": True, "exact_fill": True,
+                    "cpu_consistent": True, "exact_diff": 0, "reps": 3, "fresh": "REPRODUCED",
+                }},
+            }),
+        ]
+        for label, cert in certs:
+            cp = tmp / f"{label}.cert.json"
+            cp.write_text(json.dumps(cert))
+            comp_rc, comp = _run_compiled_rc("airlean-check", "", timeout=timeout, extra_args=[str(cp)], allow_nonzero=True)
+            interp_rc, interp = _run_interpreted_rc("airlean-check", "", timeout=timeout, extra_args=[str(cp)], allow_nonzero=True)
+            total += 1
+            if comp_rc != interp_rc or comp != interp or not comp:
+                mismatches.append(
+                    f"airlean-check({label}) mismatch:\n"
+                    f"  compiled (rc={comp_rc}):    {comp}\n"
+                    f"  interpreted (rc={interp_rc}): {interp}"
+                )
+
+        # 4. proveCheck (proved clean kernel + refuted buggy kernel)
+        for label, ll_p in (("proved", clean_ll), ("refuted", buggy_ll)):
+            args = [str(spec_p), str(ll_p), *cargs, "--timeout", "10", "--samples", "4", "--seed", "1"]
+            comp_rc, comp = _run_compiled_rc("proveCheck", "", timeout=timeout, extra_args=args, allow_nonzero=True)
+            interp_rc, interp = _run_interpreted_rc("proveCheck", "", timeout=timeout, extra_args=args, allow_nonzero=True)
+            total += 1
+            if comp_rc != interp_rc or len(comp) != 1 or len(interp) != 1 or not _equal_line(comp[0], interp[0]):
+                mismatches.append(
+                    f"proveCheck({label}) mismatch:\n"
+                    f"  compiled (rc={comp_rc}):    {comp}\n"
+                    f"  interpreted (rc={interp_rc}): {interp}"
+                )
+
+    return total, mismatches
+
+
+def compare_deciders(
+    cases: list[tuple[str, str, list[str]]] | None = None,
+    *,
+    timeout: float = 120.0,
+    include_cli: bool | None = None,
+) -> tuple[int, list[str]]:
+    """Run compiled vs interpreted deciders; return ``(total_cases, mismatches)``."""
+    suite = cases if cases is not None else golden_cases()
+    run_cli = (cases is None) if include_cli is None else include_cli
+    total = 0
+    mismatches: list[str] = []
+    for exe, _root_lean, lines in suite:
+        payload = "\n".join(lines) + "\n"
+        comp = _run_compiled(exe, payload, timeout=timeout)
+        interp = _run_interpreted(exe, payload, timeout=timeout)
+        if len(comp) != len(interp) or len(comp) != len(lines):
+            mismatches.append(
+                f"{exe}: line count mismatch (expected {len(lines)}, compiled {len(comp)}, interp {len(interp)})"
+            )
+            continue
+        for i, (c_line, i_line) in enumerate(zip(comp, interp)):
+            total += 1
+            if not _equal_line(c_line, i_line):
+                mismatches.append(
+                    f"{exe}[{i}] mismatch:\n  compiled:    {c_line}\n  interpreted: {i_line}"
+                )
+    if run_cli:
+        cli_total, cli_bad = _compare_cli_deciders(timeout=timeout)
+        total += cli_total
+        mismatches.extend(cli_bad)
+    return total, mismatches
+
+
+def main_crosscheck(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="Cross-check compiled Lean deciders vs Lean interpreter.")
+    ap.add_argument("--timeout", type=float, default=120.0, help="per-process timeout in seconds")
+    args = ap.parse_args(argv)
+    total, bad = compare_deciders(timeout=args.timeout)
+    if bad:
+        print(f"FAIL: {len(bad)} mismatch(es) across {total} golden cases:", file=sys.stderr)
+        for m in bad:
+            print(" ", m, file=sys.stderr)
+        return 1
+    print(f"OK: compiled binaries match Lean interpreter on all {total} golden cases.")
+    return 0
+
+
+# --- Mutant testing harness (formerly scripts/lean_mutants.py) ---
+
 LEAN = REPO / "lean"
 
 
@@ -58,7 +497,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="verdictcheck",
         old="if 0 ≤ o && o + n ≤ size then",
         new="if false then",
-        tests=("tests/test_lean.py::test_airlean_test_native_suite_passes",),
+        tests=("tests/test_airlean.py::test_airlean_test_native_suite_passes",),
         why="accepts forged DEFINITE OOB whose access lies inside its allocation",
     ),
     Mutant(
@@ -68,7 +507,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="verdictcheck",
         old='if f.kind == "race" && (f.otherThread == .null || pyEq f.otherThread f.thread) then',
         new="if false then",
-        tests=("tests/test_lean.py::test_airlean_test_native_suite_passes",),
+        tests=("tests/test_airlean.py::test_airlean_test_native_suite_passes",),
         why="accepts DEFINITE race without a distinct second thread",
     ),
     Mutant(
@@ -78,7 +517,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="verdictcheck",
         old='else if f.kind == "non-resident" then',
         new="else if false then",
-        tests=("tests/test_lean.py::test_airlean_test_native_suite_passes",),
+        tests=("tests/test_airlean.py::test_airlean_test_native_suite_passes",),
         why="allows interpreter non-resident finding to bypass api-residency promotion",
     ),
     Mutant(
@@ -88,7 +527,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="verdictcheck",
         old='else if !isTrue (f.d "inputs_exact") then some "CONFIRMED without a GPU replay on exact inputs"',
         new='else if false then some "CONFIRMED without a GPU replay on exact inputs"',
-        tests=("tests/test_lean.py::test_airlean_test_native_suite_passes",),
+        tests=("tests/test_airlean.py::test_airlean_test_native_suite_passes",),
         why="allows CONFIRMED OOB without exact GPU replay inputs",
     ),
     Mutant(
@@ -98,7 +537,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="verdictcheck",
         old="else if sc == lc then",
         new="else if false then",
-        tests=("tests/test_lean.py::test_airlean_test_native_suite_passes",),
+        tests=("tests/test_airlean.py::test_airlean_test_native_suite_passes",),
         why="accepts tensor-op-scope launch-limit when scope matches launch SIMD-groups",
     ),
     Mutant(
@@ -108,7 +547,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="verdictcheck",
         old='else if !truthy (f.d "cmpxchg_line") || !truthy (f.d "predicate") then',
         new="else if false then",
-        tests=("tests/test_lean.py::test_airlean_test_native_suite_passes",),
+        tests=("tests/test_airlean.py::test_airlean_test_native_suite_passes",),
         why="accepts float-cas-compare DEFINITE without cmpxchg_line or predicate",
     ),
     Mutant(
@@ -118,7 +557,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="verdictcheck",
         old='if f.tier == DEFINITE && (f.d "witness_tg" == .null || !truthy (f.d "symb_condition")) then',
         new="if false then",
-        tests=("tests/test_lean.py::test_airlean_test_native_suite_passes",),
+        tests=("tests/test_airlean.py::test_airlean_test_native_suite_passes",),
         why="accepts symbolic DEFINITE without witness_tg and symb_condition",
     ),
     # ---- lean/AIRLean/Verdict/BuildFail.lean ----
@@ -129,7 +568,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="verdictcheck",
         old="  if isApple libPath callerImg then",
         new="  if false then",
-        tests=("tests/test_lean.py::test_airlean_test_native_suite_passes",),
+        tests=("tests/test_airlean.py::test_airlean_test_native_suite_passes",),
         why="promotes Apple-owned library build failure to DEFINITE",
     ),
     Mutant(
@@ -139,7 +578,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="verdictcheck",
         old="  else if exitCode == 0 then",
         new="  else if false then",
-        tests=("tests/test_lean.py::test_airlean_test_native_suite_passes",),
+        tests=("tests/test_airlean.py::test_airlean_test_native_suite_passes",),
         why="promotes recovered feature probe (exit 0) to DEFINITE",
     ),
     Mutant(
@@ -149,7 +588,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="verdictcheck",
         old="  else if !errorMatchesExit errText fnName stderrTail then",
         new="  else if false then",
-        tests=("tests/test_lean.py::test_airlean_test_native_suite_passes",),
+        tests=("tests/test_airlean.py::test_airlean_test_native_suite_passes",),
         why="promotes unrelated build failure when stderr does not match",
     ),
     # ---- lean/AIRLean/Verdict/KernelIdentity.lean ----
@@ -160,7 +599,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="verdictcheck",
         old="  else if apple || lazy || ambiguous || dispatchesInCall != 1 then .suspect",
         new="  else if apple || ambiguous || dispatchesInCall != 1 then .suspect",
-        tests=("tests/test_lean.py::test_airlean_test_native_suite_passes",),
+        tests=("tests/test_airlean.py::test_airlean_test_native_suite_passes",),
         why="promotes lazily-evaluated kernel identity mismatch to DEFINITE",
     ),
     Mutant(
@@ -170,7 +609,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="verdictcheck",
         old="  else if apple || lazy || ambiguous || dispatchesInCall != 1 then .suspect",
         new="  else if apple || lazy || dispatchesInCall != 1 then .suspect",
-        tests=("tests/test_lean.py::test_airlean_test_native_suite_passes",),
+        tests=("tests/test_airlean.py::test_airlean_test_native_suite_passes",),
         why="promotes ambiguous mark-bracket kernel identity mismatch to DEFINITE",
     ),
     # ---- lean/AIRLean/Verdict/StageA.lean ----
@@ -181,7 +620,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="verdictcheck",
         old="  if GPU_VALIDATION_KINDS.contains (findingKind r.op) && exact && about r kernel && !late &&",
         new="  if GPU_VALIDATION_KINDS.contains (findingKind r.op) && true && about r kernel && !late &&",
-        tests=("tests/test_lean.py::test_airlean_test_native_suite_passes",),
+        tests=("tests/test_airlean.py::test_airlean_test_native_suite_passes",),
         why="confirms stage A GPU validation finding on inexact inputs",
     ),
     Mutant(
@@ -191,7 +630,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="verdictcheck",
         old="  if exact && plainOk && atomics == some false && differs then",
         new="  if exact && plainOk && true && differs then",
-        tests=("tests/test_lean.py::test_airlean_test_native_suite_passes",),
+        tests=("tests/test_airlean.py::test_airlean_test_native_suite_passes",),
         why="confirms stage A nondeterminism race on a kernel with atomics",
     ),
     # ---- lean/AIRLean/Verdict/Seal.lean ----
@@ -202,7 +641,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="verdictcheck",
         old="  decide (tierRank r.tier ≤ tierRank c.tier) &&",
         new="  true &&",
-        tests=("tests/test_lean.py::test_airlean_test_native_suite_passes",),
+        tests=("tests/test_airlean.py::test_airlean_test_native_suite_passes",),
         why="allows a DEFINITE seal record to authorize a CONFIRMED report finding",
     ),
     Mutant(
@@ -212,7 +651,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="verdictcheck",
         old="  (allowed c).contains (r.decider, r.source) &&",
         new="  true &&",
-        tests=("tests/test_lean.py::test_airlean_test_native_suite_passes",),
+        tests=("tests/test_airlean.py::test_airlean_test_native_suite_passes",),
         why="allows any decider seal record to authorize an unrelated finding source",
     ),
     # ---- lean/AIRLean/Verdict/Observed.lean ----
@@ -223,7 +662,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="verdictcheck",
         old="def failing (cs : List (String × Bool)) : List String :=\n  cs.filterMap fun p => if p.2 then none else some p.1",
         new="def failing (cs : List (String × Bool)) : List String :=\n  cs.filterMap fun _ => none",
-        tests=("tests/test_lean.py::test_airlean_test_native_suite_passes",),
+        tests=("tests/test_airlean.py::test_airlean_test_native_suite_passes",),
         why="accepts observed CONFIRMED findings even when required conditions fail",
     ),
     Mutant(
@@ -233,7 +672,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="verdictcheck",
         old="  if signal.isNone && rejectionTypes.contains et then (REJECTION, et)",
         new="  if false then (REJECTION, et)",
-        tests=("tests/test_lean.py::test_airlean_test_native_suite_passes",),
+        tests=("tests/test_airlean.py::test_airlean_test_native_suite_passes",),
         why="misclassifies clean ValueError/RuntimeError rejection as internal GPU crash",
     ),
     # ---- lean/AIRLean/Verdict/FuzzGate.lean ----
@@ -244,7 +683,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="verdictcheck",
         old='    | .arr #[g, c] => pyEq g (.str "confirmed") && pyEq c (.str "within")',
         new='    | .arr #[g, _] => pyEq g (.str "confirmed")',
-        tests=("tests/test_lean.py::test_airlean_test_native_suite_passes",),
+        tests=("tests/test_airlean.py::test_airlean_test_native_suite_passes",),
         why="promotes fuzz finding even when CPU reference is not within the Lean bound",
     ),
     Mutant(
@@ -254,7 +693,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="verdictcheck",
         old="  | some r => r == 3",
         new="  | some _ => true",
-        tests=("tests/test_lean.py::test_airlean_test_native_suite_passes",),
+        tests=("tests/test_airlean.py::test_airlean_test_native_suite_passes",),
         why="promotes fuzz finding with fewer than 3 reproducible GPU runs",
     ),
     # ---- lean/AIRLean/Verdict/StageD.lean & Diffexec.lean ----
@@ -265,7 +704,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="verdictcheck",
         old="      if o.get! i != base.get! i then det := det.set! i 0",
         new="      if false then det := det.set! i 0",
-        tests=("tests/test_lean.py::test_airlean_test_native_suite_passes",),
+        tests=("tests/test_airlean.py::test_airlean_test_native_suite_passes",),
         why="treats nondeterministic GPU bytes as deterministic in Stage D diffexec",
     ),
     Mutant(
@@ -275,7 +714,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="verdictcheck",
         old="      if w == 0 || close8 (scaled k g) w then none",
         new="      if false then none",
-        tests=("tests/test_lean.py::test_airlean_test_native_suite_passes",),
+        tests=("tests/test_airlean.py::test_airlean_test_native_suite_passes",),
         why="flags close/zero float values as bfloat-vs-half format mismatch",
     ),
     # ---- lean/AIRLean/Sem/Shadow.lean (taint shadow) ----
@@ -286,7 +725,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="monitorcheck",
         old="def Lvl.join : Lvl → Lvl → Lvl\n  | .exact, b => b\n  | a, .exact => a",
         new="def Lvl.join : Lvl → Lvl → Lvl\n  | .exact, _ => .exact\n  | a, .exact => a",
-        tests=("tests/test_lean.py::test_airlean_test_native_suite_passes",),
+        tests=("tests/test_airlean.py::test_airlean_test_native_suite_passes",),
         why="drops taint when joining exact with generated/approx value",
     ),
     Mutant(
@@ -296,7 +735,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="monitorcheck",
         old="def Sh.bitsExact (s : Sh) : Bool := s.lvl == .exact && s.bad.all fun b => !b.kind.varies && !b.taint",
         new="def Sh.bitsExact (s : Sh) : Bool := s.lvl == .exact",
-        tests=("tests/test_lean.py::test_airlean_test_native_suite_passes",),
+        tests=("tests/test_airlean.py::test_airlean_test_native_suite_passes",),
         why="treats varying undef/uninit bits as exact for sdiv-overflow",
     ),
     Mutant(
@@ -306,7 +745,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="monitorcheck",
         old="def Sh.raise (s : Sh) : Sh := { lvl := .both, bad := s.bad.map ({ · with taint := true }) }",
         new="def Sh.raise (s : Sh) : Sh := s",
-        tests=("tests/test_lean.py::test_airlean_test_native_suite_passes",),
+        tests=("tests/test_airlean.py::test_airlean_test_native_suite_passes",),
         why="drops path taint when storing/assigning under a tainted branch",
     ),
     Mutant(
@@ -316,7 +755,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="monitorcheck",
         old="def Sh.approx (s : Sh) : Sh := { lvl := s.lvl.join .apx, bad := s.bad.map ({ · with taint := true }) }",
         new="def Sh.approx (s : Sh) : Sh := s",
-        tests=("tests/test_lean.py::test_airlean_test_native_suite_passes",),
+        tests=("tests/test_airlean.py::test_airlean_test_native_suite_passes",),
         why="drops approximate-operation taint",
     ),
     Mutant(
@@ -326,7 +765,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="leaneval",
         old="def Kind.keptByFreeze : Kind → Bool\n  | .inactive | .stale | .race => true",
         new="def Kind.keptByFreeze : Kind → Bool\n  | .race => true",
-        tests=("tests/test_lean.py::test_airlean_test_native_suite_passes",),
+        tests=("tests/test_airlean.py::test_airlean_test_native_suite_passes",),
         why="lets LLVM freeze erase hardware inactive-lane or stale values",
     ),
     # ---- lean/AIRLean/Sem/RulesDefs.lean (monitor verdict rules) ----
@@ -337,7 +776,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="monitorcheck",
         old="def tierOf (p : Path) (s : Sh) : Tier := if !p.high && s.isExact then .definite else .suspect",
         new="def tierOf (p : Path) (s : Sh) : Tier := if s.isExact then .definite else .suspect",
-        tests=("tests/test_lean.py::test_airlean_test_native_suite_passes",),
+        tests=("tests/test_airlean.py::test_airlean_test_native_suite_passes",),
         why="ignores path taint when deciding DEFINITE fault tier",
     ),
     Mutant(
@@ -347,7 +786,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="monitorcheck",
         old="def oobTier (p : Path) (addr : Sh) (roundtrip : Bool) : Tier :=\n  if roundtrip then .suspect else tierOf p addr",
         new="def oobTier (p : Path) (addr : Sh) (roundtrip : Bool) : Tier :=\n  tierOf p addr",
-        tests=("tests/test_lean.py::test_airlean_test_native_suite_passes",),
+        tests=("tests/test_airlean.py::test_airlean_test_native_suite_passes",),
         why="promotes gep-roundtrip OOB to DEFINITE",
     ),
     Mutant(
@@ -357,7 +796,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="monitorcheck",
         old="def unreachableTier (p : Path) : Tier := if p.high then .suspect else .definite",
         new="def unreachableTier (p : Path) : Tier := .definite",
-        tests=("tests/test_lean.py::test_airlean_test_native_suite_passes",),
+        tests=("tests/test_airlean.py::test_airlean_test_native_suite_passes",),
         why="promotes unreachable on a tainted path to DEFINITE",
     ),
     # ---- leaneval semantics (PackedFloat, Texture, Finder) ----
@@ -368,7 +807,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="leaneval",
         old="  if exp == 0xF && mant == 0x7 then",
         new="  if false then",
-        tests=("tests/test_lean.py::test_airlean_test_native_suite_passes",),
+        tests=("tests/test_airlean.py::test_airlean_test_native_suite_passes",),
         why="decodes FP8 E4M3 NaN (0x7F/0xFF) as a finite normal instead of NaN",
     ),
     Mutant(
@@ -378,7 +817,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="leaneval",
         old="  if read then\n    if inb then\n      for wa in dyn.writes.getD key #[] do\n        if wa.tid != tid then",
         new="  if read then\n    if inb then\n      for wa in dyn.writes.getD key #[] do\n        if true then",
-        tests=("tests/test_lean.py::test_airlean_test_native_suite_passes",),
+        tests=("tests/test_airlean.py::test_airlean_test_native_suite_passes",),
         why="reports a false texture data race when a thread reads its own write",
     ),
     Mutant(
@@ -388,7 +827,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="leaneval",
         old="  if syncs.isEmpty then pure r",
         new="  if true then pure r",
-        tests=("tests/test_lean.py::test_airlean_test_native_suite_passes",),
+        tests=("tests/test_airlean.py::test_airlean_test_native_suite_passes",),
         why="skips intra-SIMD-group barrier divergence checking",
     ),
     # ---- lean/AIRLean/Coverage/Rules.lean (coveragecheck) ----
@@ -399,7 +838,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="coveragecheck",
         old="  else if r.run < r.total then (if r.timeLimited then .timeLimited else .sampled)",
         new="  else if false then (if r.timeLimited then .timeLimited else .sampled)",
-        tests=("tests/test_lean.py::test_airlean_test_native_suite_passes",),
+        tests=("tests/test_airlean.py::test_airlean_test_native_suite_passes",),
         why="counts sampled/time-limited launches as full 100% coverage",
     ),
     Mutant(
@@ -409,7 +848,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="coveragecheck",
         old="  else if !r.exact || skipped then .generated",
         new="  else if false then .generated",
-        tests=("tests/test_lean.py::test_airlean_test_native_suite_passes",),
+        tests=("tests/test_airlean.py::test_airlean_test_native_suite_passes",),
         why="counts generated/inexact-input launches as full exact coverage",
     ),
     Mutant(
@@ -419,7 +858,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="coveragecheck",
         old="  if !r.own then .represented",
         new="  if false then .represented",
-        tests=("tests/test_lean.py::test_airlean_test_native_suite_passes",),
+        tests=("tests/test_airlean.py::test_airlean_test_native_suite_passes",),
         why="counts represented deduplicated launches as directly analysed",
     ),
     # ---- lean/AIRLean/Hazard/HazardRules.lean (hazardcheck) ----
@@ -430,7 +869,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="hazardcheck",
         old="  if x.hit && x.writes && x.known && x.seen x.dir true != x.seen x.dir false then some x.dir else none",
         new="  if x.hit && x.writes && x.known then some x.dir else none",
-        tests=("tests/test_lean.py::test_airlean_test_native_suite_passes",),
+        tests=("tests/test_airlean.py::test_airlean_test_native_suite_passes",),
         why="marks benign identical-value inter-dispatch overlap as DEFINITE race",
     ),
     Mutant(
@@ -440,7 +879,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="hazardcheck",
         old="    (!(x.aw != 0 && x.bw == 0) || x.aiV == 1) && (!(x.bw != 0 && x.aw == 0) || x.biV == 1)",
         new="    true",
-        tests=("tests/test_lean.py::test_airlean_test_native_suite_passes",),
+        tests=("tests/test_airlean.py::test_airlean_test_native_suite_passes",),
         why="promotes RAW/WAR inter-dispatch race without knowing the byte before the writer",
     ),
     Mutant(
@@ -450,7 +889,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="hazardcheck",
         old="  | .crossQueue, _ => true\n  | _, _ => false",
         new="  | .crossQueue, _ => true\n  | _, _ => true",
-        tests=("tests/test_lean.py::test_airlean_test_native_suite_passes",),
+        tests=("tests/test_airlean.py::test_airlean_test_native_suite_passes",),
         why="treats unmeasured partialBarrier/crossEncoder relations as GPU-confirmed",
     ),
     Mutant(
@@ -460,7 +899,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="hazardcheck",
         old="    if ∃ br ∈ t.barriers, br.enc = a.enc ∧ a.n < br.n ∧ br.n < b.n then .partialBarrier",
         new="    if false then .partialBarrier",
-        tests=("tests/test_lean.py::test_airlean_test_native_suite_passes",),
+        tests=("tests/test_airlean.py::test_airlean_test_native_suite_passes",),
         why="ignores partial barrier between concurrent dispatches",
     ),
     # ---- lean/AIRLean/Api/ApiRules.lean (apicheck) ----
@@ -471,7 +910,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="apicheck",
         old="  else if r.how.isDestroy && !ci.unretained then (.none, f)",
         new="  else if false then (.none, f)",
-        tests=("tests/test_lean.py::test_airlean_test_native_suite_passes",),
+        tests=("tests/test_airlean.py::test_airlean_test_native_suite_passes",),
         why="reports false UAF on retained command buffers (which retain their buffers)",
     ),
     Mutant(
@@ -481,7 +920,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="apicheck",
         old="  else if !reclaims r p then (.suspect, f)",
         new="  else if false then (.suspect, f)",
-        tests=("tests/test_lean.py::test_airlean_test_native_suite_passes",),
+        tests=("tests/test_airlean.py::test_airlean_test_native_suite_passes",),
         why="promotes volatile/empty purgeable release to DEFINITE UAF",
     ),
     Mutant(
@@ -491,7 +930,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="apicheck",
         old="  else if (t.cb p.cb).isSome && p.access && (commitAfter ci r.n || !(f.seen || f.sig)) then (.definite, f)",
         new="  else if (t.cb p.cb).isSome && p.access then (.definite, f)",
-        tests=("tests/test_lean.py::test_airlean_test_native_suite_passes",),
+        tests=("tests/test_airlean.py::test_airlean_test_native_suite_passes",),
         why="promotes UAF to DEFINITE even when completion or a signal already happened",
     ),
     # ---- lean/AIRLean/Fuzz/Check.lean & More.lean (fuzzcheck) ----
@@ -502,7 +941,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="fuzzcheck",
         old="    else if m.encl.all (far m.bound v) then",
         new="    else if true then",
-        tests=("tests/test_lean.py::test_airlean_test_native_suite_passes",),
+        tests=("tests/test_airlean.py::test_airlean_test_native_suite_passes",),
         why="confirms every numeric GPU output even when within the exact error bound",
     ),
     Mutant(
@@ -512,7 +951,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="fuzzcheck",
         old='    if m.finite then { o with verdict := .confirmed, why := "NaN where every evaluation in the model is finite" }',
         new='    if true then { o with verdict := .confirmed, why := "NaN where every evaluation in the model is finite" }',
-        tests=("tests/test_lean.py::test_airlean_test_native_suite_passes",),
+        tests=("tests/test_airlean.py::test_airlean_test_native_suite_passes",),
         why="confirms NaN output even when the model permits non-finite results",
     ),
     Mutant(
@@ -522,7 +961,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="fuzzcheck",
         old="    if m.finite ∧ m.encl.all (fun I => I.mag + m.bound < m.omax) then",
         new="    if m.finite then",
-        tests=("tests/test_lean.py::test_airlean_test_native_suite_passes",),
+        tests=("tests/test_airlean.py::test_airlean_test_native_suite_passes",),
         why="confirms Inf output even when rounding can legally overflow to Inf",
     ),
     Mutant(
@@ -532,7 +971,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="fuzzcheck",
         old='  return if es.any (evEq f g) then o else { o with verdict := .confirmed, why := s!"the GPU value is not {what}" }',
         new='  return { o with verdict := .confirmed, why := s!"the GPU value is not {what}" }',
-        tests=("tests/test_lean.py::test_airlean_test_native_suite_passes",),
+        tests=("tests/test_airlean.py::test_airlean_test_native_suite_passes",),
         why="confirms exact-op fuzz cases even when GPU matches the expected value",
     ),
     # ---- lean/AIRLean/Overflow/RunNI.lean (overflowcheck) ----
@@ -543,7 +982,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="overflowcheck",
         old="  !f.tainted && decide (0 ≤ f.ex) && decide (f.ex + size ≤ cap) && flags.isEmpty",
         new="  decide (0 ≤ f.ex) && decide (f.ex + size ≤ cap) && flags.isEmpty",
-        tests=("tests/test_lean.py::test_airlean_test_native_suite_passes",),
+        tests=("tests/test_airlean.py::test_airlean_test_native_suite_passes",),
         why="promotes tainted data-dependent 32-bit wrap to DEFINITE overflow",
     ),
     Mutant(
@@ -553,7 +992,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="overflowcheck",
         old="  !f.tainted && decide (0 ≤ f.ex) && decide (f.ex + size ≤ cap) && flags.isEmpty",
         new="  !f.tainted && decide (0 ≤ f.ex) && flags.isEmpty",
-        tests=("tests/test_lean.py::test_airlean_test_native_suite_passes",),
+        tests=("tests/test_airlean.py::test_airlean_test_native_suite_passes",),
         why="promotes 32-bit wrap outside the buffer cap to DEFINITE overflow",
     ),
     Mutant(
@@ -563,7 +1002,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="overflowcheck",
         old="  !f.tainted && decide (0 ≤ f.ex) && decide (f.ex + size ≤ cap) && flags.isEmpty",
         new="  !f.tainted && decide (0 ≤ f.ex) && decide (f.ex + size ≤ cap)",
-        tests=("tests/test_lean.py::test_airlean_test_native_suite_passes",),
+        tests=("tests/test_airlean.py::test_airlean_test_native_suite_passes",),
         why="promotes nsw/nuw-poisoned 32-bit wrap to DEFINITE overflow",
     ),
     # ---- lean/AIRLean/Nan/OriginDefs.lean & Precision.lean (nancheck) ----
@@ -574,7 +1013,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="nancheck",
         old='  else if !b.exact then [s!"binding {b.index} is not exact"] else []',
         new="  else if false then [] else []",
-        tests=("tests/test_lean.py::test_airlean_test_native_suite_passes",),
+        tests=("tests/test_airlean.py::test_airlean_test_native_suite_passes",),
         why="judges NaN origin as clean-input birth even when an input snapshot is inexact",
     ),
     Mutant(
@@ -584,7 +1023,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="nancheck",
         old="  | some w => w.toNat < 2 ^ k.bits && (isNaN k w || isInf k w) && o.old != some w",
         new="  | some w => w.toNat < 2 ^ k.bits && (isNaN k w || isInf k w)",
-        tests=("tests/test_lean.py::test_airlean_test_native_suite_passes",),
+        tests=("tests/test_airlean.py::test_airlean_test_native_suite_passes",),
         why="accepts unchanged pre-existing NaN as newly created NaN origin",
     ),
     Mutant(
@@ -594,7 +1033,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="nancheck",
         old="    b == 0 || (!noLoss k x s && decide (b ≤ k.p) && decide (pow2 (ulpExp k s - k.p + b) ≤ ab (x - s)))",
         new="    b == 0 || (decide (b ≤ k.p) && decide (pow2 (ulpExp k s - k.p + b) ≤ ab (x - s)))",
-        tests=("tests/test_lean.py::test_airlean_test_native_suite_passes",),
+        tests=("tests/test_airlean.py::test_airlean_test_native_suite_passes",),
         why="reports precision loss on subnormal underflow or equal values",
     ),
     # ---- lean/AIRLean/Rec/DeciderCert.lean & AirCheck.lean (airlean-check) ----
@@ -605,7 +1044,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="airlean-check",
         old='  | _ :: "confirmed" :: _ => .verified',
         new='  | _ :: "within" :: _ => .verified\n  | _ :: "confirmed" :: _ => .verified',
-        tests=("tests/test_lean.py::test_airlean_test_native_suite_passes",),
+        tests=("tests/test_airlean.py::test_airlean_test_native_suite_passes",),
         why="verifies a fuzzcheck certificate whose GPU value is within the bound",
     ),
     Mutant(
@@ -615,7 +1054,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="airlean-check",
         old="def observedVerdict (miss : List String) : Status :=\n  if miss.isEmpty then .verified else .refuted",
         new="def observedVerdict (_miss : List String) : Status :=\n  .verified",
-        tests=("tests/test_lean.py::test_airlean_test_native_suite_passes",),
+        tests=("tests/test_airlean.py::test_airlean_test_native_suite_passes",),
         why="verifies observed certificates even when required evidence conditions fail",
     ),
     Mutant(
@@ -632,7 +1071,7 @@ MUTANTS: tuple[Mutant, ...] = (
             '                 tier := (f.getObjValAs? String "tier").toOption.getD'
             " AIRLean.Verdict.Seal.DEFINITE, kernel, line, rule }"
         ),
-        tests=("tests/test_lean.py::test_airlean_test_native_suite_passes",),
+        tests=("tests/test_airlean.py::test_airlean_test_native_suite_passes",),
         why="allows untrusted certificate JSON tier='confirmed' to forge a CONFIRMED seal",
     ),
     # ---- lean/AIRLean/Symb/Solve.lean & SymbCheck.lean (symbcheck) ----
@@ -643,7 +1082,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="symbcheck",
         old='      return if ok then .valid times n else .unknown s!"proof rejected {times}" n',
         new="      return .valid times n",
-        tests=("tests/test_lean.py::test_airlean_test_native_suite_passes",),
+        tests=("tests/test_airlean.py::test_airlean_test_native_suite_passes",),
         why="accepts UNSAT from CaDiCaL without verifying its LRAT proof in Lean",
     ),
     Mutant(
@@ -653,7 +1092,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="symbcheck",
         old='          match q.expect g 1 with\n          | .error e => pure s!"error {e}"\n          | .ok () => answerLine o q g',
         new='          answerLine o q g',
-        tests=("tests/test_lean.py::test_airlean_test_native_suite_passes",),
+        tests=("tests/test_airlean.py::test_airlean_test_native_suite_passes",),
         why="accepts non-boolean goal width in symbcheck formula queries",
     ),
     # ---- lean/Cmd/ProveCheck.lean (proveCheck) ----
@@ -664,7 +1103,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="proveCheck",
         old='  if let some j := cex then\n    return result "refuted" (base ++ [("counterexample", j), ("times", times [])])',
         new='  if let some j := cex then\n    return result "proved" (base ++ [("counterexample", j), ("times", times [])])',
-        tests=("tests/test_lean.py::test_airlean_test_native_suite_passes",),
+        tests=("tests/test_airlean.py::test_airlean_test_native_suite_passes",),
         why="reports proved when a concrete sample counterexample refuted the kernel",
     ),
     Mutant(
@@ -674,7 +1113,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="proveCheck",
         old='      if ok then\n        return result "proved" (base ++ vac ++ [("mode", Json.str "single"), ("certificate", Json.str dir),',
         new='      if true then\n        return result "proved" (base ++ vac ++ [("mode", Json.str "single"), ("certificate", Json.str dir),',
-        tests=("tests/test_lean.py::test_airlean_test_native_suite_passes",),
+        tests=("tests/test_airlean.py::test_airlean_test_native_suite_passes",),
         why="accepts a damaged or forged LRAT certificate in proveCheck --check-cert",
     ),
     # ---- lean/AIRLean/Verdict/LitmusGate.lean (wavecheck) ----
@@ -685,7 +1124,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="wavecheck",
         old='  obs.hardwareConfirmed && decide (obs.reproducibleRuns ≥ 2) && decide (obs.weakCount ≤ obs.totalIterations)',
         new='  obs.hardwareConfirmed && decide (obs.reproducibleRuns ≥ 1) && decide (obs.weakCount ≤ obs.totalIterations)',
-        tests=("tests/test_lean.py::test_airlean_test_native_suite_passes",),
+        tests=("tests/test_airlean.py::test_airlean_test_native_suite_passes",),
         why="confirms a single flaky litmus run instead of requiring >=2 reproducible runs",
     ),
     # ---- lean/AIRLean/Report/Formats.lean (reportcmd) ----
@@ -696,7 +1135,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="reportcmd",
         old='  | "definite"  => "error"',
         new='  | "definite"  => "note"',
-        tests=("tests/test_lean.py::test_airlean_test_native_suite_passes",),
+        tests=("tests/test_airlean.py::test_airlean_test_native_suite_passes",),
         why="downgrades DEFINITE SARIF level from error to note",
     ),
     # ---- lean/AIRLean/Engine/ConfigParse.lean (enginecmd) ----
@@ -707,7 +1146,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="enginecmd",
         old="  overlayConfig cli (overlayConfig file defaults)",
         new="  overlayConfig file (overlayConfig cli defaults)",
-        tests=("tests/test_lean.py::test_airlean_test_native_suite_passes",),
+        tests=("tests/test_airlean.py::test_airlean_test_native_suite_passes",),
         why="lets config file override CLI options",
     ),
     # ---- lean/AIRLean/Rec/Redact.lean (reccmd) ----
@@ -718,7 +1157,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="reccmd",
         old="  sensitiveEnvPatterns.any (fun pat => containsSubstr ku pat)",
         new="  false",
-        tests=("tests/test_lean.py::test_airlean_test_native_suite_passes",),
+        tests=("tests/test_airlean.py::test_airlean_test_native_suite_passes",),
         why="leaks API_KEY/TOKEN/SECRET env vars unredacted",
     ),
     # ---- lean/AIRLean/Verdict/ClangAbiParse.lean (hazardextcmd) ----
@@ -729,7 +1168,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="hazardextcmd",
         old='  | "int3" | "uint3" | "float3" => some (16, 16)',
         new='  | "int3" | "uint3" | "float3" => some (12, 4)',
-        tests=("tests/test_lean.py::test_airlean_test_native_suite_passes",),
+        tests=("tests/test_airlean.py::test_airlean_test_native_suite_passes",),
         why="treats MSL float3 as 12-byte packed instead of 16-byte aligned",
     ),
     # ---- lean/AIRLean/Report/PerfDiff.lean (explainperfcmd) ----
@@ -740,7 +1179,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="explainperfcmd",
         old="  if newNs > oldNs then .regression",
         new="  if newNs > oldNs then .speedup",
-        tests=("tests/test_lean.py::test_airlean_test_native_suite_passes",),
+        tests=("tests/test_airlean.py::test_airlean_test_native_suite_passes",),
         why="classifies slower kernel timing as a speedup instead of regression",
     ),
     # ---- lean/AIRLean/Engine/MutateCore.lean (utilcmd) ----
@@ -751,7 +1190,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="utilcmd",
         old='  if inp.hasBuildError || inp.hasSyntaxError ||\n     decide (inp.status = .buildError) || decide (inp.status = .syntaxError) || decide (inp.status = .parseError) then\n    .invalid_mutant',
         new='  if inp.hasBuildError || inp.hasSyntaxError ||\n     decide (inp.status = .buildError) || decide (inp.status = .syntaxError) || decide (inp.status = .parseError) then\n    .killed_proof',
-        tests=("tests/test_lean.py::test_airlean_test_native_suite_passes",),
+        tests=("tests/test_airlean.py::test_airlean_test_native_suite_passes",),
         why="counts build/syntax errors as proof kills",
     ),
 )
@@ -1105,7 +1544,7 @@ def summarize(results: list[MutantResult]) -> dict[str, Any]:
     }
 
 
-def main(argv: list[str] | None = None) -> int:
+def main_mutants(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Lean verdict & taint-shadow mutant testing.")
     ap.add_argument("--list", action="store_true", help="list mutants and exit")
     ap.add_argument("--group", choices=("verdict", "shadow", "deciders", "all"), default="all")
@@ -1145,6 +1584,20 @@ def main(argv: list[str] | None = None) -> int:
         for r in results:
             print(f"  {r.status:12s} {r.name:34s} ({r.seconds:5.1f}s) {r.detail}")
     return 1 if (rep["survived"] or rep["error"]) else 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = sys.argv[1:] if argv is None else argv
+    if not args or args[0] in ("-h", "--help"):
+        print("usage: lean_verify.py {crosscheck|mutants} [args...]", file=sys.stderr)
+        return 0 if args else 2
+    cmd, rest = args[0], args[1:]
+    if cmd == "crosscheck":
+        return main_crosscheck(rest)
+    if cmd == "mutants":
+        return main_mutants(rest)
+    print(f"lean_verify.py: unknown subcommand {cmd!r} (expected 'crosscheck' or 'mutants')", file=sys.stderr)
+    return 2
 
 
 if __name__ == "__main__":

@@ -177,7 +177,7 @@ runtime dependencies):
 | `airlean/recorder.py` | Builds the recorder dylib (`out/cache/record/`), injects it, and runs recorded programs. |
 | `airlean/pyhook/` | `sitecustomize.py` (with `_airlean_site.py`) for recorded Python processes: reports PyTorch MPS tensor extents (`_airlean_torch_extents.py`) and MLX `mx.fast.metal_kernel` extents, inline sources, and `mx.eval`/`array.item` attribution (`_airlean_mlx_kernels.py`). Self-contained; never imports `airlean`. |
 | `airlean/__main__.py`, `airlean/__main__.py`, `airlean/__init__.py` | Frozen `pip`/CLI entrypoint launching `airlean-bin cli` and re-exporting the public Python API. |
-| `airlean/analyze.py`, `airlean/api.py`, `airlean/client.py`, `airlean/analyze.py`, `airlean/errors.py`, `airlean/lean.py`, `airlean/pytest_plugin.py` | Frozen public Python SDK (`check`, `capture`, `run_pipeline`, `load_jsonl`, `Dispatch`/`Finding`, exit codes, `airlean.client` recorder hooks, Lean binary locator & `out/` path resolution, and `pytest --airlean` plugin; [usage.md](usage.md)). |
+| `airlean/analyze.py`, `airlean/analyze.py`, `airlean/client.py`, `airlean/analyze.py`, `airlean/errors.py`, `airlean/lean.py`, `airlean/pytest_plugin.py` | Frozen public Python SDK (`check`, `capture`, `run_pipeline`, `load_jsonl`, `Dispatch`/`Finding`, exit codes, `airlean.client` recorder hooks, Lean binary locator & `out/` path resolution, and `pytest --airlean` plugin; [usage.md](usage.md)). |
 | `airlean/lean.py` | Locates `airlean-bin` (22 subcommands in `PROD_SUBCMDS` = `EXES`) and `airlean-test` (`TEST_SUBCMDS`), verifies SHA-256 source/binary freshness stamps, creates POSIX shims, locates `cadical`, and strips `DYLD_*`/`MTLREC_*` with a 120 s timeout for JSON helper calls. |
 | `airlean/profiles/*.json`, `docs/examples/` | 8 declarative Apple Silicon hardware profiles (synced into `Verdict/HwProfiles.lean` and `docs/compat.md` by `scripts/sync_hw_profiles.py`) and minimal runnable examples (`docs/examples/demo.py`, `docs/examples/add.metal`, `docs/examples/add.spec`). |
 
@@ -322,36 +322,36 @@ model; numerical and algorithmic bugs need a reference, which the fuzzer provide
 | Name | Assumption | Support |
 |---|---|---|
 | A-PARSE | Lean's parser reads `.ll` faithfully | tested by `airlean-test native-suite` (`lean/CmdTest/NativeSuite.lean`) and `airlean-test airparse`, with round-trip canonical print/parse proofs in `IR/ParseProof.lean` |
-| A-AIR | `air.*` semantics match the hardware | GPU differential tests (`tests/test_cli_and_host.py`, stage D), the MSL specification, and the measurements of [apple-gpu.md](apple-gpu.md) |
+| A-AIR | `air.*` semantics match the hardware | GPU differential tests (`tests/test_airlean.py`, stage D), the MSL specification, and the measurements of [apple-gpu.md](apple-gpu.md) |
 | A-MEM | race-free kernels run sequentially consistently | specification 6.10.1; no formal Metal memory model is published |
 | A-FP | safe-mode float arithmetic is correctly rounded; math functions are within the specification's accuracy table | specification, GPU differential tests |
 | A-SAME | the analysed AIR is the AIR that runs | extracted from the shipped metallib; captured source and options; the library manifest refuses a metallib changed since recording ([architecture.md](architecture.md)) |
 | A-LEAN | the Lean kernel, Lean core and the axioms `propext`, `Classical.choice`, `Quot.sound` are sound | Lean's small kernel; `lean/AxiomAudit.lean` (`2,082` theorems, `105,405` constants) and `lean/StatementsAudit.lean` (`77` headline theorems) show no other axiom ([lean.md](lean.md#axioms)) |
-| A-LEANC | the Lean compiler and runtime run the executables as their definitions say | Lean's own tests; `scripts/lean_interp_crosscheck.py` and the 37 suites of `airlean-test native-suite` compare executable answers against frozen expectations and proofs |
-| A-MODEL | the Lean model of AIR matches the hardware | as A-AIR, plus `scripts/lean_interp_crosscheck.py` and `airlean-test native-suite` |
-| A-JSON | inputs and observations passed between `metal_host.m` and Lean match faithfully | Lean reads recordings, certificates and `.ll` files itself (`lean/AIRLean/Rec/`, `lean/AIRLean/IR/`, `lean/AIRLean/Native/RecReader.lean`); JSON contracts are pinned by `tests/test_lean.py` and `airlean-test native-suite` |
+| A-LEANC | the Lean compiler and runtime run the executables as their definitions say | Lean's own tests; `scripts/lean_verify.py crosscheck` and the 37 suites of `airlean-test native-suite` compare executable answers against frozen expectations and proofs |
+| A-MODEL | the Lean model of AIR matches the hardware | as A-AIR, plus `scripts/lean_verify.py crosscheck` and `airlean-test native-suite` |
+| A-JSON | inputs and observations passed between `metal_host.m` and Lean match faithfully | Lean reads recordings, certificates and `.ll` files itself (`lean/AIRLean/Rec/`, `lean/AIRLean/IR/`, `lean/AIRLean/Native/RecReader.lean`); JSON contracts are pinned by `tests/test_airlean.py` and `airlean-test native-suite` |
 | A-STALE | the executable that runs is built from the current Lean sources | SHA-256 source/binary freshness stamps checked by `airlean/lean.py` for `airlean-bin` / `airlean-test` (and `libleanshared.dylib` in wheels) |
 | A-BACK | Apple's AIR-to-machine-code translation preserves meaning | none: differential testing only (stage D, random kernels in [apple-gpu.md](apple-gpu.md) 4.11); where the GPU's result differs from the AIR's meaning, the evaluator models the measured behaviour ([apple-gpu.md](apple-gpu.md)) |
 
 ## Validation of the tool
 
 - **Compiled native Lean test suites** (`lake exe airlean-test native-suite`, invoked by
-  `tests/test_lean.py`): 37 compiled suites in `lean/CmdTest/NativeSuite.lean` and
+  `tests/test_airlean.py`): 37 compiled suites in `lean/CmdTest/NativeSuite.lean` and
   `lean/CmdTest/NativeSuiteWaves.lean` covering parser, IR, Stage B/C evaluator, taint, witness
   replay, hazards, Metal API rules, verdicts, Wave 1–9 checkers, and native CLI.
-- **Known-bug & false-positive regression** (`tests/test_lean.py`,
-  `tests/test_cli_and_host.py`): fixed upstream bug fixtures are found on buggy kernels and
+- **Known-bug & false-positive regression** (`tests/test_airlean.py`,
+  `tests/test_airlean.py`): fixed upstream bug fixtures are found on buggy kernels and
   disappear on fixed twins; negative controls and false-positive regressions stay clean.
-- **Frozen contracts & hygiene** (`tests/test_lean.py`, `tests/test_lean.py`,
-  `tests/test_sdk.py`): pins `tests/api-v1.json`, exit codes, hardware
+- **Frozen contracts & hygiene** (`tests/test_airlean.py`, `tests/test_airlean.py`,
+  `tests/test_airlean.py`): pins `tests/api-v1.json`, exit codes, hardware
   profile sync, `audit.py`, and recorder/Python API contracts.
-- **GPU & Metal host checks** (`tests/test_cli_and_host.py`, `airlean doctor --probes`,
+- **GPU & Metal host checks** (`tests/test_airlean.py`, `airlean doctor --probes`,
   `airlean selftest`): verifies `lean/ffi/metal_host.m`, per-run GPU validation & ordering
   canaries (planted OOB and race kernels paired with clean twins), and Stage A/D hardware behavior.
 - **Tier guards & verdict seals** ([analyses.md](analyses.md#tier-guards)): every CONFIRMED or
   DEFINITE finding must carry its producer's evidence and a verified `AIRLEAN_SEAL_LOG` seal.
-- **Lean cross-checks & proof audits** (`scripts/lean_interp_crosscheck.py`,
-  `scripts/lean_forbidden.py`, `scripts/lean_mutants.py`, `lean/AxiomAudit.lean`,
+- **Lean cross-checks & proof audits** (`scripts/lean_verify.py crosscheck`,
+  `scripts/audit.py --forbidden`, `scripts/lean_verify.py mutants`, `lean/AxiomAudit.lean`,
   `lean/StatementsAudit.lean`): checks executable semantics against proofs, enforces zero
   forbidden primitives and zero `partial def`s under `lean/AIRLean/`, and validates proof
   resilience under mutation.
@@ -875,14 +875,14 @@ later image of its pid shows that it exec'd.
 
 Format 2.0 is frozen ([compat.md](compat.md#stability)): later 2.x versions only add, and
 every version in this table stays readable. A new version adds a row here and a recording to
-the corpus below; `tests/test_lean.py` checks the recording schema contract.
+the corpus below; `tests/test_airlean.py` checks the recording schema contract.
 
 The compatibility corpus `tests/fixtures/formats/` holds one small recording of each version,
 made by that version's recorder from `tests/fixtures/formats/program.py` (the metallib and
 interpreter paths are rewritten to `/corpus/...`).
 `tests/fixtures/golden-v0.1/` holds the recordings of the MLX programs in `docs/examples/` made by the
 v0.1 recorder (format 1.2), paths rewritten the same way; both corpora are read by the native Lean
-recording reader and regression tests (`airlean-test native-suite`, `tests/test_lean.py`).
+recording reader and regression tests (`airlean-test native-suite`, `tests/test_airlean.py`).
 
 ### Reader policy
 

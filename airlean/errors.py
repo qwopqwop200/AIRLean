@@ -20,16 +20,13 @@ FAIL_ON = frozenset({CONFIRMED, DEFINITE})
 __all__ = [
     "FAIL_ON",
     "FINDINGS",
-    "Interrupted",
     "OK",
     "RunStatus",
     "TOOL",
     "ToolError",
     "UNTRUSTED",
     "USAGE",
-    "Unsupported",
     "UsageError",
-    "check_names",
     "exit_code",
     "incomplete_stages",
 ]
@@ -41,17 +38,6 @@ class UsageError(Exception):
 
 class ToolError(Exception):
     """AIRLean could not do its job and stopped, e.g. a needed tool is missing: exit 4."""
-
-
-class Unsupported(Exception):
-    """A kernel or launch outside what AIRLean models (fail closed: not analysed, with the
-    reason), e.g. a call through a visible function table entry the recording did not set."""
-
-
-class Interrupted(BaseException):
-    """SIGINT or SIGTERM while `airlean-bin` / the native analysis pipeline runs: analysis stops
-    and reports the findings of the launches analysed so far, marked partial (exit 3, unless a
-    finding gives 1). Not an Exception: no `except Exception` may swallow it."""
 
 
 @dataclass
@@ -104,19 +90,3 @@ def exit_code(
     if strict_complete and incomplete_stages(checks):
         return UNTRUSTED
     return OK
-
-
-def check_names(what: str, given, valid, match=None) -> None:
-    """Raise UsageError for the names in `given` that are not in `valid` (with `match`: for
-    which match(name) is false), listing the valid names. A typo must not give an empty run."""
-    bad = [x for x in given if not (match(x) if match else x in valid)]
-    if not bad:
-        return
-    valid = sorted(valid)
-    if len(valid) > 30:     # a long list is noise: name the closest ones
-        import difflib
-        near = sorted({m for x in bad for m in difflib.get_close_matches(x, valid, n=5)})
-        listed = (f"did you mean: {', '.join(near)}? " if near else "") + f"({len(valid)} valid names)"
-    else:
-        listed = "valid: " + ", ".join(valid)
-    raise UsageError(f"unknown {what}: {', '.join(bad)}; {listed}")

@@ -1205,7 +1205,7 @@ Useful flags:
    table (`deduced_sg_grids_16x16`), and/or the measured NAX `convolution2d` cooperative
    destination mapping, in `lean/AIRLean/Sem/Tensor.lean` (gated behind explicit NAX-verified
    profile flags so unverified shapes and unprofiled chips stay `APPROX`).
-3. Run `airlean-test native-suite`, `tests/test_lean.py`, and GPU verification on the
+3. Run `airlean-test native-suite`, `tests/test_airlean.py`, and GPU verification on the
    M5/M6 machine with 0 mismatches and 0 false positives.
 4. Set `nax_coop_tensor_layout_verified: true` and/or `nax_conv2d_layout_verified: true` only in
    the measured `airlean/profiles/<slug>.json` profile(s) (never when `tensor_nax` is
@@ -1213,7 +1213,7 @@ Useful flags:
    `.venv/bin/python scripts/sync_hw_profiles.py`.
 5. Rebuild Lean and verify all gates:
    `cd lean && lake build && lake env lean AxiomAudit.lean && lake env lean StatementsAudit.lean && cd ..`,
-   `python3 scripts/lean_forbidden.py lean`,
+   `python3 scripts/audit.py --forbidden lean`,
    `.venv/bin/python scripts/sync_hw_profiles.py --check`, and the full pytest suite.
 
 ## 8. Textures
@@ -1260,12 +1260,12 @@ approximate/tainted).
 | fp32 results flushed on the exact value | 4.3 | `Sem/Float.lean` (`Float.tinyFix`), `Sem/Tensor.lean` | `airlean-test native-suite` |
 | Happens-before through release / acquire atomics and device-scope fences | 2 | `Sem/RaceDet.lean`, `Check/SyncRace.lean` | `airlean-test native-suite` |
 | SIMD-group conflicts SUSPECT, convergent vs divergent message | 1.2 | `Sem/RaceDet.lean`, `Sem/Finder.lean` | `airlean-test native-suite` |
-| Uninitialised-read and threadgroup-OOB messages | 3.2, 3.3 | `Sem/Finder.lean`, `Sem/RulesDefs.lean` | `airlean-test native-suite`, `tests/test_lean.py` |
+| Uninitialised-read and threadgroup-OOB messages | 3.2, 3.3 | `Sem/Finder.lean`, `Sem/RulesDefs.lean` | `airlean-test native-suite`, `tests/test_airlean.py` |
 | APPROX values: fast division, `fast_*` and transcendental functions, narrow-operand sqrt / rsqrt / 1/x, half min / max with an inexact constant, relaxed `fcmp` on NaN (`KK_WORKAROUND_14`) | 4.1, 4.6, 12 | `Sem/ApproxRules.lean`, `Sem/Concrete.lean` | `airlean-test native-suite` |
 | APPROX values from back-end deviations (folded ties, saturate patterns, udiv / urem near 2^32, popcount, madsat, folded denormals) | 4.4, 4.10-4.12, 4.15 | `Sem/ApproxRules.lean` | `airlean-test native-suite` |
 | Exact fast division on index paths; measured math tables; sound ULP intervals for fp32 transcendents | 4.6 | `Sem/FastDiv.lean`, `Sem/MathTab.lean`, `Sem/SpecUlp.lean` | `airlean-test native-suite` |
 | Packed FP8 (`E4M3`/`E5M2`), FP4 (`E2M1`), and `UE8M0` MX scales | 4.18 | `Sem/PackedFloat.lean` | `airlean-test native-suite` |
-| Grid-axis wrap, launch limits | 6 | `Verdict/Guards.lean`, `Hazard/TraceExtract.lean` | `airlean-test native-suite`, `tests/test_lean.py` |
+| Grid-axis wrap, launch limits | 6 | `Verdict/Guards.lean`, `Hazard/TraceExtract.lean` | `airlean-test native-suite`, `tests/test_airlean.py` |
 | Occupancy-dependent spin-wait (`occupancy-hang`) | 1.3 | `Model/Progress.lean`, `Check/Replay.lean` | `airlean-test native-suite` |
 | Emulated 64-bit atomics (`atomic64-emulation`) | 5 | `Sem/Finder.lean` | `airlean-test native-suite` |
 | `simdgroup_matrix` addresses and arithmetic | 4.17 | `Sem/Combine.lean`, `Sem/Tensor.lean` | `airlean-test native-suite` |
@@ -1375,7 +1375,7 @@ list (Mesa `docs/drivers/kosmickrisp/workarounds.rst`), ported as probes in
 > compiled Lean 4 native engine. The tables and methodology below preserve the historical empirical
 > benchmark and coverage measurements; active regression, contract, and unit verification runs via
 > `cd lean && lake exe airlean-test native-suite` (`37` compiled Lean suites) and the `3` root
-> pytest modules in `tests/` (`tests/test_lean.py`, `tests/test_cli_and_host.py`, `tests/test_sdk.py`).
+> pytest modules in `tests/` (`tests/test_airlean.py`, `tests/test_airlean.py`, `tests/test_airlean.py`).
 
 Three historical measurements recorded prior to the Lean-native migration:
 
@@ -1389,7 +1389,7 @@ Three historical measurements recorded prior to the Lean-native migration:
 
 Historical registry and runner lived in `airlean/dev/bench.py` (now retired); committed golden
 snapshots and regression fixtures remain in `tests/golden/` and `tests/fixtures/regress/` (checked
-by `tests/test_lean.py` and `tests/test_lean.py`). Setting up the historical
+by `tests/test_airlean.py` and `tests/test_airlean.py`). Setting up the historical
 library versions: [Reproducing the results](#reproducing-the-results).
 
 - [Baselines and snapshots](#baselines-and-snapshots): [GPU gate and ledger](#gpu-gate-and-real-recording-ledger), [snapshot format](#snapshot-format)
@@ -1473,8 +1473,8 @@ The comparison matches entries by `launch` and compares
 every key either side has, except `time_limited` and `nondeterministic`, and except the
 outcome keys of a launch that reached its time limit. A new key is a compatible change.
 Version 1 has no `format` key; a
-change of what a key means would write `"format": 2`. `tests/test_lean.py` checks the
-frozen contract schemas and `tests/test_lean.py` checks regression fixtures against
+change of what a key means would write `"format": 2`. `tests/test_airlean.py` checks the
+frozen contract schemas and `tests/test_airlean.py` checks regression fixtures against
 committed snapshots.
 
 ### Method
@@ -1889,7 +1889,7 @@ Every CONFIRMED and DEFINITE verdict is decided by a Lean 4 executable built fro
 ([lean.md](lean.md)). CI and the fast suite run these checks:
 
 ```bash
-python3 scripts/lean_forbidden.py lean                                                     # prints "clean: N Lean files", exit 0
+python3 scripts/audit.py --forbidden lean                                                     # prints "clean: N Lean files", exit 0
 cd lean && lake build && lake env lean AxiomAudit.lean && lake env lean StatementsAudit.lean  # only propext, Classical.choice, Quot.sound
 cd lean && lake build airlean-test && lake exe airlean-test native-suite                   # 37/37 compiled native Lean suites
 ```
@@ -1918,8 +1918,8 @@ stay clean.
 | suite / snapshot | what | command |
 |---|---|---|
 | compiled Lean native suites | `37` compiled Lean 4 suites (`lean/CmdTest/NativeSuite*.lean`) | `cd lean && lake exe airlean-test native-suite` |
-| fast E2E & contract pytest suite | `8` root test files (`tests/test_lean.py`, `test_contracts.py`, `test_native_cli_e2e.py`, `test_regression_bugs.py`, `test_recorder_and_api.py`, `test_metal_host.py`, `test_docs_and_hygiene.py`, `conftest.py`) | `.venv/bin/python -m pytest -m "not gpu and not corpus and not slow"` |
-| golden (`tests/golden/`) | 13 GPU-free snapshots + 3 report texts (`tests/golden/report/`) | `.venv/bin/python -m pytest tests/test_lean.py tests/test_lean.py` |
+| fast E2E & contract pytest suite | `8` root test files (`tests/test_airlean.py`, `test_contracts.py`, `test_native_cli_e2e.py`, `test_regression_bugs.py`, `test_recorder_and_api.py`, `test_metal_host.py`, `test_docs_and_hygiene.py`, `conftest.py`) | `.venv/bin/python -m pytest -m "not gpu and not corpus and not slow"` |
+| golden (`tests/golden/`) | 13 GPU-free snapshots + 3 report texts (`tests/golden/report/`) | `.venv/bin/python -m pytest tests/test_airlean.py tests/test_airlean.py` |
 | historical GPU gate (`tests/golden/gpu/`) | 55 cases (25 bugs, 30 controls) | *(retired `scripts/gpu_gate.sh`; snapshots kept for reference)* |
 | historical ledger (`tests/golden/ledger.json`) | 4 inference runs (MLX, PyTorch MPS, llama.cpp) | *(retired `scripts/ledger.py`; snapshot kept for reference)* |
 | historical real-workload FP sweep | 14 workloads (12,927 launches; 0 FPs; 1 real `mlx#4772` on MLX 0.32.4; single-machine M4 Pro / macOS 27.2 run) | *(retired `scripts/fp_sweep/run.py`)* |
@@ -1927,7 +1927,7 @@ stay clean.
 False-positive policy: any reported CONFIRMED/DEFINITE FP takes priority, is demoted to SUSPECT
 within the release, fixed in the Lean evaluator/rules (never by filtering kernel names), and locked
 in [bugs.md](bugs.md) section C and the native Lean / regression suites
-(`lean/CmdTest/NativeSuite*.lean`, `tests/test_lean.py`).
+(`lean/CmdTest/NativeSuite*.lean`, `tests/test_airlean.py`).
 
 ### Reproducing the results
 

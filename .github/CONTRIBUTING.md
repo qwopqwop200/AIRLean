@@ -8,7 +8,7 @@ AIRLean's core rule is **zero false positives by design**: any `CONFIRMED` or `D
 - Full setup, Lean build/audit commands, test suites, and CI workflow details live in [docs/developer.md](../docs/developer.md).
 - Before opening a PR, run `scripts/preflight.sh` (plus `.venv/bin/python -m pytest -m gpu` and `airlean selftest` when touching recording, replay, the Metal host, or verdicts).
 - Fix false positives in the evaluator or Lean verdict rules — never by filtering kernel names — and include a buggy/fixed regression pair.
-- Keep `lean/` free of forbidden constructs (`python3 scripts/lean_forbidden.py lean`), `0` `partial def`s under `lean/AIRLean/` (`python3 scripts/audit.py`), and standard 3 axioms only (`lean/AxiomAudit.lean`, `lean/StatementsAudit.lean`).
+- Keep `lean/` free of forbidden constructs (`python3 scripts/audit.py --forbidden lean`), `0` `partial def`s under `lean/AIRLean/` (`python3 scripts/audit.py`), and standard 3 axioms only (`lean/AxiomAudit.lean`, `lean/StatementsAudit.lean`).
 
 ## Publishing a bug
 

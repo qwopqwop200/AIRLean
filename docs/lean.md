@@ -84,7 +84,7 @@ To reproduce the audits directly on any checkout, run:
 - `cd lean && lake env lean AxiomAudit.lean` — audits **`2,082` listed theorems and `105,405`
   library constants** across the compiled `AIRLean` library against only `propext`,
   `Classical.choice`, and `Quot.sound` (`0` `sorry`, `0` `partial def` under `lean/AIRLean/`;
-  `scripts/lean_forbidden.py lean` scans all `483` `.lean` files including `lean/Cmd/` and
+  `scripts/audit.py --forbidden lean` scans all `483` `.lean` files including `lean/Cmd/` and
   `lean/CmdTest/`);
 - `cd lean && lake env lean StatementsAudit.lean` — audits **`77` headline theorems' elaborated
   `Prop` contracts**, **`57` `Trust.citedTheorems`**, **`43,371` `TrustedClosure` core theorems**,
@@ -115,14 +115,14 @@ at the build; it never runs lake.
 `.github/workflows/ci.yml` (`Lean proofs`) scans the sources for forbidden constructs, builds the project with
 `lake build --quiet AIRLean airlean-bin airlean-test`, and runs `AxiomAudit.lean`,
 `StatementsAudit.lean`, `leanchecker AIRLean`, `leanchecker Cmd`, `airlean-test native-suite`, and
-`scripts/lean_interp_crosscheck.py` in parallel on `ubuntu-latest` (with `::group::` logs and a
+`scripts/lean_verify.py crosscheck` in parallel on `ubuntu-latest` (with `::group::` logs and a
 `$GITHUB_STEP_SUMMARY` table), followed by an 8-mutant `--proof-only` subset of
-`scripts/lean_mutants.py`, on every PR touching `lean/` or the Lean
+`scripts/lean_verify.py mutants`, on every PR touching `lean/` or the Lean
 tooling/workflow files (and on `workflow_dispatch`). The full 60-mutant campaign can be run
-locally via `python3 scripts/lean_mutants.py --json`. The pytest session (`tests/conftest.py`) builds both `airlean-bin` and
+locally via `python3 scripts/lean_verify.py mutants --json`. The pytest session (`tests/conftest.py`) builds both `airlean-bin` and
 `airlean-test` once per session (or reuses prebuilt binaries when `AIRLEAN_PREBUILT_LEAN=1`);
-`tests/test_lean.py` runs `airlean-test native-suite` (`37/37 passed`),
-`scripts/lean_forbidden.py`, and `@pytest.mark.slow` `test_axiom_and_statements_audit`.
+`tests/test_airlean.py` runs `airlean-test native-suite` (`37/37 passed`),
+`scripts/audit.py --forbidden`, and `@pytest.mark.slow` `test_axiom_and_statements_audit`.
 
 ## What Lean decides
 
@@ -216,12 +216,12 @@ A Lean decider never turns its own failure into a SUSPECT. The run stops with ex
 
 Each decider is verified by compiled native Lean tests (`37` suites in
 `lean/CmdTest/NativeSuite.lean` and `lean/CmdTest/NativeSuiteWaves.lean`, executed via
-`airlean-test native-suite` and `tests/test_lean.py`), frozen reference answers and
+`airlean-test native-suite` and `tests/test_airlean.py`), frozen reference answers and
 regression fixtures under `tests/fixtures/` (`lean_answers/*.json.gz`, `*_expected.json*`,
-`regress/`, checked by `tests/test_lean.py` and `tests/test_cli_and_host.py`), and
-interpreter-vs-compiled cross-checks (`scripts/lean_interp_crosscheck.py`, comparing 10 compiled
+`regress/`, checked by `tests/test_airlean.py` and `tests/test_airlean.py`), and
+interpreter-vs-compiled cross-checks (`scripts/lean_verify.py crosscheck`, comparing 10 compiled
 `airlean-bin` deciders against `lake env lean --run`). Contract stability is enforced by
-`tests/test_lean.py` and documentation/hygiene invariants by `tests/test_lean.py`.
+`tests/test_airlean.py` and documentation/hygiene invariants by `tests/test_airlean.py`.
 
 The Lean re-check of the known bugs, the golden cases and the controls is summarised in
 [analyses.md](analyses.md#tier-guards-airleanenginefindingspy); its full record is
@@ -239,7 +239,7 @@ CaDiCaL are not on the list: a wrong proposal or a wrong SAT answer is rejected 
    ("Axioms" says how to check this).
 2. **Lean's compiler and runtime (`libleanshared.dylib`).** The deciders run compiled code,
    including the LRAT checker of Lean's `Std` on SAT proofs. The project's code uses no
-   `implemented_by`, `extern` or `unsafe` (`scripts/lean_forbidden.py`).
+   `implemented_by`, `extern` or `unsafe` (`scripts/audit.py --forbidden`).
 3. **Apple's AIR disassembler and Metal front end (`xcrun -sdk macosx metal-opt -S`, `metal`).**
    For metallib launches when the `.metallib` file is present on disk, `airlean-check` binds each
    witness certificate to the recorded library inside Lean (`AIRLean.Rec.Metallib`):
@@ -285,8 +285,8 @@ CaDiCaL are not on the list: a wrong proposal or a wrong SAT answer is rejected 
      (`IR/ParseProof.lean`), while the full LLVM 14 instruction/constant-expression/metadata
      grammar remains tested;
    - the Lean evaluator, against the committed differential datasets (`tests/data/leandiff.tar.gz`)
-     and bit-exact GPU checks (`airlean-test native-suite`, `tests/test_lean.py`,
-     `scripts/lean_interp_crosscheck.py`);
+     and bit-exact GPU checks (`airlean-test native-suite`, `tests/test_airlean.py`,
+     `scripts/lean_verify.py crosscheck`);
    - the facts and observations passed between pipeline stages and deciders (access sets, AIR facts,
      GPU runs), each named in the "Tested only" column above;
    - the parts of the finder and the monitor that [Not done](#not-done) lists as tested only. Parallel threadgroup execution
@@ -302,7 +302,7 @@ CaDiCaL are not on the list: a wrong proposal or a wrong SAT answer is rejected 
 All theorems in the compiled `AIRLean` library (`2,082` listed in `AxiomAudit.lean`, `105,405` library
 constants audited) use only the three standard axioms, and all `483` `.lean` files (`442` under
 `lean/AIRLean/`, plus `lean/Cmd/`, `lean/CmdTest/`, and top-level drivers) pass
-`scripts/lean_forbidden.py` with no `sorry` and no `native_decide` ([Axioms](#axioms)). Each
+`scripts/audit.py --forbidden` with no `sorry` and no `native_decide` ([Axioms](#axioms)). Each
 table row names a file under `lean/AIRLean/` and headline theorems in it.
 
 ### Concurrency and scheduling
@@ -816,8 +816,8 @@ measured, [apple-gpu.md](apple-gpu.md) has the probe and the command to run it a
 - In the model, a collective inside a branch with inactive-but-unfinished lanes gets stuck.
 - That the stage B run produces executions of these models is stated by the conditions above,
   proved for the Lean scheduler's clean runs (`Group.loop_run` / `GroupSpec.loop_run`) and otherwise
-  tested (`airlean-test native-suite`, `tests/test_lean.py`, and
-  `scripts/lean_interp_crosscheck.py`).
+  tested (`airlean-test native-suite`, `tests/test_airlean.py`, and
+  `scripts/lean_verify.py crosscheck`).
 
 ## Per-finding trust records
 
@@ -894,32 +894,32 @@ table).
   AIR-CFG-to-`Simd.Prog` correspondence are not mechanised. `Taint/TaintNI.lean` is not compiled into
   a checker: the Lean monitor on `Taint/TaintNIFull.lean`'s model decides instead (`Sem/Monitor.lean`).
   Executable links are verified by `airlean-test native-suite` (`37` compiled suites),
-  `airlean-test accesscheck`, `tests/test_lean.py`, and
-  `scripts/lean_interp_crosscheck.py`.
+  `airlean-test accesscheck`, `tests/test_airlean.py`, and
+  `scripts/lean_verify.py crosscheck`.
 
 ## Axioms
 
 To check that the proofs use nothing beyond Lean's kernel and the three standard axioms:
 
 ```bash
-python3 scripts/lean_forbidden.py lean   # no sorry, admit, native_decide, axiom, ... in any file
+python3 scripts/audit.py --forbidden lean   # no sorry, admit, native_decide, axiom, ... in any file
 cd lean && lake build && lake env lean AxiomAudit.lean && lake env lean StatementsAudit.lean
 ```
 
-`scripts/lean_forbidden.py` scans every Lean file (`483` `.lean` files total, with comments and
+`scripts/audit.py --forbidden` scans every Lean file (`483` `.lean` files total, with comments and
 string literals — preserving interpolated string `{...}` expressions — removed, plus
 `lean/lakefile.toml` for forbidden flags) for `sorry`, `sorryAx`, `mkSorry`, `byAsSorry`, `admit`,
 `admitGoal`, `native_decide`, `ofReduceBool`, `ofReduceNat`, `trustCompiler`, `skipKernelTC`, an
 `axiom` / `axiomDecl` declaration, `addDecl`, `addAndCompile`, `addDeclWithoutChecking`,
 `bv_decide`, `csimp`, `implemented_by`, `extern`, `unsafe`, and `debug.*` options;
-`tests/test_lean.py::test_lean_forbidden_clean` runs the same scan in the fast suite.
+`tests/test_airlean.py::test_lean_forbidden_clean` runs the same scan in the fast suite.
 
 `lean/AxiomAudit.lean` checks the theorems themselves. It checks that every theorem in its
 representative `#audit_axioms` list (`2,082` listed theorems) exists, and its second pass audits
 **every** safe (non-`unsafe`) constant of the library (`105,405` library constants across all
 `AIRLean` and `AIRLean.*` modules, including theorems from the tables above not individually
 repeated in `#audit_axioms`) to ensure none depends on any axiom beyond `propext`,
-`Classical.choice`, and `Quot.sound` (while `scripts/lean_forbidden.py` forbids `unsafe` across all
+`Classical.choice`, and `Quot.sound` (while `scripts/audit.py --forbidden` forbids `unsafe` across all
 Lean files); on success it prints a line starting with `axiom audit:`.
 
 `lean/StatementsAudit.lean` adds four deeper TCB checks:
@@ -938,8 +938,8 @@ Lean files); on success it prints a line starting with `axiom audit:`.
 
 CI runs `lake env lean AxiomAudit.lean` and `lake env lean StatementsAudit.lean` in parallel after
 `lake build --quiet` alongside `leanchecker AIRLean`, `leanchecker Cmd`, `airlean-test native-suite`,
-and `scripts/lean_interp_crosscheck.py` (`.github/workflows/ci.yml`), and
-`tests/test_lean.py::test_axiom_and_statements_audit` (`@pytest.mark.slow`) runs both audits
+and `scripts/lean_verify.py crosscheck` (`.github/workflows/ci.yml`), and
+`tests/test_airlean.py::test_axiom_and_statements_audit` (`@pytest.mark.slow`) runs both audits
 from pytest (`scripts/preflight.sh` runs both directly under `checks`). Add each new headline
 theorem to the `#audit_axioms` list at the end of `lean/AxiomAudit.lean`.
 

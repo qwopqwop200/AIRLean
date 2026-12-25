@@ -153,7 +153,7 @@ ROTATE_ERRORS = {-1: "this process image is not recording (a fork child, or no r
 def rotate(path: str) -> None:
     """Go on recording into the recording `path` (and its side files), as a new process image;
     the current files end with this image's exit line. Call it only when no other thread
-    encodes GPU work and the program's GPU work has completed (airlean.api synchronizes MLX
+    encodes GPU work and the program's GPU work has completed (airlean.analyze synchronizes MLX
     and PyTorch first). Used by airlean.check and capture; RuntimeError when it cannot."""
     f = _need("mtlrec_rotate")
     if f is None:

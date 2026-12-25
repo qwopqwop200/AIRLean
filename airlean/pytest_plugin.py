@@ -82,7 +82,7 @@ def _restart(config) -> None:
         raise pytest.UsageError("airlean: recorder did not load into restarted pytest (SIP/hardened Python?)")
     if _worker_id(config) is not None:
         raise pytest.UsageError("airlean: pass --airlean (or start under `airlean env`) when using pytest-xdist")
-    from airlean.api import new_folder
+    from airlean.analyze import new_folder
     from airlean.recorder import RecorderError, check_interposable, recorder_env
     try:
         check_interposable(sys.executable)
@@ -116,10 +116,10 @@ def pytest_configure(config) -> None:
         reexec = os.environ.pop(REEXEC, None)
         folder = Path(xdir).resolve() / wid if (wid and xdir) else (Path(reexec).resolve() if reexec else None)
         if wid and folder is not None:
-            from airlean import api
+            from airlean import analyze
             folder.mkdir(mode=0o700, parents=True, exist_ok=True)
             main_rec = str(folder / "idle.jsonl")
-            api.move(main_rec)
+            analyze.move(main_rec)
         else:
             main_rec = str(Path(os.environ["MTLREC_OUT"]).expanduser().resolve())
         config.stash[STATE] = _State(
@@ -178,15 +178,15 @@ def pytest_runtest_call(item):
     st = item.config.stash.get(STATE, None)
     if st is None or not _checked(item):
         return (yield)
-    from airlean import api
+    from airlean import analyze
     from airlean.analyze import Options
     from airlean.errors import ToolError
-    st.folder = st.folder or api.new_folder("pytest")
+    st.folder = st.folder or analyze.new_folder("pytest")
     st.n += 1
     rec = st.folder / f"{st.worker_id + '-' if st.worker_id else ''}test-{st.n}.jsonl"
     scratch = st.folder / "scratch.jsonl"
     t0 = time.perf_counter()
-    api.begin(rec)
+    analyze.begin(rec)
     failed = False
     try:
         res_val = yield
@@ -197,7 +197,7 @@ def pytest_runtest_call(item):
         t1 = time.perf_counter()
         analysis, err = None, ""
         try:
-            api.end(scratch)
+            analyze.end(scratch)
             opts = Options(
                 workers=1,
                 gpu=not st.no_gpu,
@@ -206,7 +206,7 @@ def pytest_runtest_call(item):
                 max_per_kernel=2 if st.quick else 0,
                 suppress=st.suppress_file,
             )
-            analysis = api.analyse(rec, options=opts)
+            analysis = analyze.analyse(rec, options=opts)
             if analysis is not None:
                 for f in analysis.findings:
                     f.details = {**(f.details or {}), "test_nodeid": item.nodeid}
@@ -214,7 +214,7 @@ def pytest_runtest_call(item):
             err = f"AIRLean analysis failed: {exc if isinstance(exc, ToolError) else f'{type(exc).__name__}: {exc}'}"
         finally:
             try:
-                api.move(st.main)
+                analyze.move(st.main)
             finally:
                 _remove(scratch)
                 if not st.keep:
