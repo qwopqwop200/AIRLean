@@ -1,7 +1,7 @@
 /-!
 # zlib / DEFLATE decoding (RFC 1950, 1951)
 
-The blob store compresses records with zlib (codec 1, `docs/recording-format.md`). Lean core
+The blob store compresses records with zlib (codec 1, `docs/architecture.md`). Lean core
 has no inflate, so this is a small one. Huffman codes are decoded through a table of the next
 `TB` input bits (codes longer than that, which are rare, bit by bit as zlib's `puff.c` does);
 the symbol loop of a block is one tail-recursive function over a 64-bit bit buffer, so it

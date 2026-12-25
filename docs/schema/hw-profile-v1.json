@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/qwopqwop200/AIRLean/blob/main/docs/schema/hw-profile-v1.json",
   "title": "AIRLean Hardware Profile (v1)",
-  "description": "Declarative hardware validation profile for an Apple Silicon chip and macOS build. Committed under airlean/hw/profiles/<id>.json and synced into lean/AIRLean/Verdict/HwProfiles.lean and docs/compat.md by scripts/sync_hw_profiles.py.",
+  "description": "Declarative hardware validation profile for an Apple Silicon chip and macOS build. Committed under profiles/<id>.json and synced into lean/AIRLean/Verdict/HwProfiles.lean and docs/compat.md by scripts/sync_hw_profiles.py.",
   "type": "object",
   "additionalProperties": false,
   "required": [

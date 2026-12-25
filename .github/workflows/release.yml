@@ -141,7 +141,7 @@ jobs:
           uv pip install -q --python wheel-venv/bin/python "$GITHUB_WORKSPACE"/dist/*.whl
           PATH="/usr/bin:/bin" wheel-venv/bin/python -c '
           from pathlib import Path
-          from airlean.lean import exe as leanexe
+          from airlean import lean as leanexe
           assert not leanexe.CHECKOUT and leanexe.BIN == leanexe._BUNDLED / "bin", leanexe.BIN
           bad = [why for name in leanexe.EXES if (why := leanexe.stale(name))]
           assert not bad, bad

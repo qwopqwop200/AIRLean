@@ -1,6 +1,0 @@
-coverage: 26 launches recorded
-  every threadgroup analysed with exact inputs: 0
-  not analysed: interpreter off (--no-sem) 26; drop --no-sem to run the Lean evaluator
-  inter-dispatch: checked
-  GPU validation: not run (--no-gpu)
-no findings in 0 of 26 launches

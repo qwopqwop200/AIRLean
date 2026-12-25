@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 from airlean import client
-from airlean.lean import exe as leanexe
+from airlean import lean as leanexe
 
 REEXEC = "AIRLEAN_PYTEST_REEXEC"
 XDIST_DIR = "AIRLEAN_PYTEST_XDIST_DIR"
@@ -83,7 +83,7 @@ def _restart(config) -> None:
     if _worker_id(config) is not None:
         raise pytest.UsageError("airlean: pass --airlean (or start under `airlean env`) when using pytest-xdist")
     from airlean.api import new_folder
-    from airlean.record.recorder import RecorderError, check_interposable, recorder_env
+    from airlean.recorder import RecorderError, check_interposable, recorder_env
     try:
         check_interposable(sys.executable)
     except RecorderError as exc:

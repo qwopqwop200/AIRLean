@@ -1,19 +1,19 @@
 #!/usr/bin/env bash
-# Check the recorder source (airlean/record/interpose.m):
+# Check the recorder source (airlean/interpose.m):
 #   1. build it with AddressSanitizer and UndefinedBehaviorSanitizer;
 #   2. build it with ThreadSanitizer and run scripts/tsan_stress.m;
 #   3. run the clang static analyzer on it; any analyzer warning fails.
-# The normal dylib and airlean/record/build.sh are not touched.
+# The normal dylib is not touched.
 #
 # Usage: scripts/sanitize_recorder.sh [OUT_DYLIB]
 # Without OUT_DYLIB the sanitized dylib goes to a temporary directory and is deleted.
 # To run the recorder tests with it (GPU), build it where the recorder looks for its dylib:
-#   dylib=$(AIRLEAN_OUT="$DIR" python -c 'from airlean.record.recorder import dylib_path; print(dylib_path())')
+#   dylib=$(AIRLEAN_OUT="$DIR" python -c 'from airlean.recorder import dylib_path; print(dylib_path())')
 #   scripts/sanitize_recorder.sh "$dylib"
-#   AIRLEAN_OUT="$DIR" python -m pytest tests/test_recorder_and_api.py -m "not slow"
+#   AIRLEAN_OUT="$DIR" python -m pytest tests/test_sdk.py -m "not slow"
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-SRC="$ROOT/airlean/record/interpose.m"
+SRC="$ROOT/airlean/interpose.m"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 OUT="${1:-$TMP/libmtlrec-asan.dylib}"

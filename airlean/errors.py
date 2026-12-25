@@ -11,7 +11,7 @@ from collections.abc import Collection, Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
-from .dispatch import CONFIRMED, DEFINITE
+CONFIRMED, DEFINITE, SUSPECT = "confirmed", "definite", "suspect"
 
 OK, FINDINGS, USAGE, UNTRUSTED, TOOL = 0, 1, 2, 3, 4
 

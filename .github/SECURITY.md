@@ -67,7 +67,7 @@ being checked and every file it reads.
 - Hard size caps are enforced fail-closed in the Lean recording reader (`lean/AIRLean/Rec/`):
   metallibs above 256 MiB are refused alongside `libs/` confinement and manifest/format checks.
 - The Lean deciders (`airlean-bin` subcommands: `cli`, `airlean-check`, `monitorcheck`, `leaneval`,
-  `verdictcheck`, ...) launched through `airlean/lean/exe.py` run with `DYLD_*` and `MTLREC_*`
+  `verdictcheck`, ...) launched through `airlean/lean.py` run with `DYLD_*` and `MTLREC_*`
   environment variables stripped, `LEAN_ABORT_ON_PANIC=1`, and a 120 s per-request timeout.
   `airlean-check` reads recordings itself with its fail-closed Lean reader (`lean/AIRLean/Rec/`),
   enforcing `libs/` confinement, the 256 MiB metallib cap, and `sandbox-exec` isolation for

@@ -6,7 +6,7 @@ import AIRLean.Rec.Blobs
 # Recordings (format 2.5 and every older version)
 
 Native Lean 4 recording reader (`AIRLean.Rec.Recording`) for the files of
-`docs/recording-format.md`: the dispatch lines (`forDispatches`) with their bindings, grid and
+`docs/architecture.md`: the dispatch lines (`forDispatches`) with their bindings, grid and
 threadgroup size, the snapshot bytes of every binding (base64 in the line, the blob store, or a
 GPU line), the kernel source (`source_blob`), the snapshot validity rules, GPU-side snapshots and
 indirect grids, the indirect commands of calls whose range the GPU wrote (kept only when the GPU
@@ -106,7 +106,7 @@ def majorOf : Json → Option Nat
               else (toString n |>.splitOn ".").head!.toNat?
   | _ => none
 
-/-- Refuse a recording this reader cannot read correctly (`docs/recording-format.md`). -/
+/-- Refuse a recording this reader cannot read correctly (`docs/architecture.md`). -/
 def checkFormat (m : Json) (where_ : String) : IO Unit := do
   let cannot := s!"AIRLean cannot use this recording: {where_}"
   match get? m "format" with
@@ -307,7 +307,7 @@ def checkLibrary (m : Json) (where_ : String) (notes : IO.Ref (Array String))
   unless same do
     throw (IO.userError s!"{path} changed since it was recorded ({where_}): its kernels would be analysed in a version that did not run; record the program again")
 
-/-- A custom-kernel call mark (`airlean/record/pyhook/_airlean_mlx_kernels.py`). -/
+/-- A custom-kernel call mark (`airlean/pyhook/_airlean_mlx_kernels.py`). -/
 def ARGS_MARK : String := "airlean:args "
 
 /-- The sizes two custom-kernel calls agree on. -/
@@ -1027,7 +1027,7 @@ def attachOutputExtents (m : Meta) (d : Dispatch) : Dispatch :=
 `attachKernelExtents` (proved in `Bounds/KernelExtent.lean`, exposed via `Cmd.HazardCheck`
 `kernel_extents`): a binding of an `mx.fast.metal_kernel` launch gets the extent
 of the array passed for its parameter ("kernel-arg"), `[offset, offset + nbytes)` of the
-MTLBuffer, from the call marks of the pyhook (`airlean/record/pyhook/_airlean_mlx_kernels.py`). A launch of
+MTLBuffer, from the call marks of the pyhook (`airlean/pyhook/_airlean_mlx_kernels.py`). A launch of
 `custom_kernel_NAME...` with grid G comes from a call of NAME with grid G made before it; MLX
 evaluates lazily, so a parameter gets an extent only when every candidate call before the launch
 gave it the same size, and only when the image recorded as many launches of NAME as calls. A

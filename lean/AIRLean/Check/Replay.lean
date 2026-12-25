@@ -3398,7 +3398,7 @@ theorem judgeRaceSync_refuted {t : Array Race.Item} {u : Array SyncRace.SyncItem
 /-! ## Tensor extents
 
 The recorder gives a binding the bytes `[lo, hi)` of its MTLBuffer that hold the tensor bound
-there (`Binding.extent`; `airlean/record/pyhook/_airlean_torch_extents.py`): the storage of a
+there (`Binding.extent`; `airlean/pyhook/_airlean_torch_extents.py`): the storage of a
 read-only input of the running PyTorch op ("torch-input"), of the op's result ("torch-output",
 from the meta file) or a range the program declared ("annotation"). A storage owns its
 MTLBuffer while the op runs, so the other bytes of the MTLBuffer of a read-only input are the

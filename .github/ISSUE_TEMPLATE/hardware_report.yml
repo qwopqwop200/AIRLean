@@ -6,7 +6,7 @@ body:
     attributes:
       value: |
         Hardware-measured rules in AIRLean are validated on builds with a committed profile under
-        `airlean/hw/profiles/*.json` (listed in `docs/compat.md`). Reports or PRs from other Apple
+        `profiles/*.json` (listed in `docs/compat.md`). Reports or PRs from other Apple
         Silicon chips (M1–M3, M4 Max/Ultra, M5) or macOS versions help expand the tested matrix.
 
         **Option A — submit a PR directly** (from a source checkout):

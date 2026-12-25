@@ -6,7 +6,7 @@ import AIRLean.Hazard.CmdOrderFast
 The inter-dispatch finding tiers (`docs/findings.md`, "Inter-dispatch findings") as Lean functions
 evaluated natively by `Cmd.HazardCheck` (`lake exe airlean-bin hazardcheck`) and
 `Cmd.HazardExtCmd`. Each rule comes with a theorem saying what a DEFINITE (or CONFIRMED) verdict
-concludes and from which observations. Facts measured on Apple silicon (`airlean/hw/profiles/`,
+concludes and from which observations. Facts measured on Apple silicon (`profiles/`,
 `docs/apple-gpu.md` section 6) are hypotheses of those theorems, never axioms:
 
 * `race_definite` — **dispatch-race**: the ordering verdict is "unordered" (decided by
@@ -51,7 +51,7 @@ inductive Dir where
   | raw | war | waw
   deriving DecidableEq, Repr
 
-/-- Unordered relations MEASURED to overlap on Apple silicon (`airlean/hw/profiles/`, in
+/-- Unordered relations MEASURED to overlap on Apple silicon (`profiles/`, in
 every direction (docs/apple-gpu.md 6): one concurrent encoder without a barrier, two commands of
 one `executeCommandsInBuffer` call in a serial encoder without `setBarrier` between them, two
 Metal 4 compute encoders of one command buffer without a queue barrier or fence
@@ -273,7 +273,7 @@ end Race
 
 /-! ## launch-limit -/
 
-/-- MEASURED and DOCUMENTED (`airlean/hw/profiles/`, `docs/apple-gpu.md` 6): 1024 threads per
+/-- MEASURED and DOCUMENTED (`profiles/`, `docs/apple-gpu.md` 6): 1024 threads per
 threadgroup; 32 KiB of threadgroup memory (the API's limit); 64 KiB usable on M4. -/
 def maxThreads : Nat := 1024
 def tgApi : Nat := 32768

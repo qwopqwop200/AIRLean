@@ -5,7 +5,7 @@ import AIRLean.Verdict.JsonLax
 # Pure Lean 4 Recording-v2 JSONL Schema & Integrity Validator
 
 Validates AIRLean Recording-v2 JSONL streams (`dispatches`, `.meta.jsonl`, `.events.jsonl`,
-`.gpu.jsonl`, `.after.jsonl`) per `docs/recording-format.md` (`AIRLean.Rec.Validate` / `Recording`):
+`.gpu.jsonl`, `.after.jsonl`) per `docs/architecture.md` (`AIRLean.Rec.Validate` / `Recording`):
 
 - JSON object parsing and truncated trailing-line detection (torn last lines become gaps, exit 3;
   mid-file corruption becomes errors, exit 4).
@@ -28,7 +28,7 @@ Headline theorems (standard 3 axioms only, zero `sorry`, zero `partial def`):
 namespace AIRLean.Rec.Validate
 open Lean
 
-/-! ## Format Constants & Vocabularies (`docs/recording-format.md`) -/
+/-! ## Format Constants & Vocabularies (`docs/architecture.md`) -/
 
 def maxU64 : Nat := 1 <<< 64
 def maxBytes : Nat := 1 <<< 40

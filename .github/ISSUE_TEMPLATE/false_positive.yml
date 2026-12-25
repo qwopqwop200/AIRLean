@@ -6,7 +6,7 @@ body:
     attributes:
       value: |
         AIRLean's first rule is no false positives, so these reports come first. How they are
-        handled: [docs/findings.md#false-positive-reports](https://github.com/qwopqwop200/AIRLean/blob/main/docs/findings.md#false-positive-reports).
+        handled: [docs/analyses.md#false-positive-reports](https://github.com/qwopqwop200/AIRLean/blob/main/docs/analyses.md#false-positive-reports).
 
         **Do not attach raw recordings or anything from `out/recordings/`.** Raw recordings contain
         the contents of your program's GPU buffers. Run `airlean report-fp REC.jsonl --fingerprint ID`

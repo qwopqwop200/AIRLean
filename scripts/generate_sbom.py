@@ -120,7 +120,7 @@ def build_sbom(repo: Path = REPO, artifacts: Iterable[Path] = ()) -> dict:
             "description": "Lean 4 toolchain used to build bundled verdict and evaluator executables",
         })
 
-    recorder_src = repo / "airlean" / "record" / "interpose.m"
+    recorder_src = repo / "airlean" / "interpose.m"
     recorder_build = repo / "airlean" / "record" / "build.sh"
     if recorder_src.is_file():
         h = hashlib.sha256()
@@ -135,7 +135,7 @@ def build_sbom(repo: Path = REPO, artifacts: Iterable[Path] = ()) -> dict:
             "scope": "required",
             "description": (
                 "AIRLean Metal compute recorder interposer "
-                "(source-built on first use from airlean/record/interpose.m and build.sh)"
+                "(source-built on first use from airlean/interpose.m)"
             ),
             "hashes": [{"alg": "SHA-256", "content": h.hexdigest()}],
         })

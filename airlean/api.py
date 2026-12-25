@@ -1,4 +1,4 @@
-"""In-process checks: `airlean.check(fn, *args)` and `with airlean.capture()` (docs/api.md).
+"""In-process checks: `airlean.check(fn, *args)` and `with airlean.capture()` (docs/usage.md).
 
 Both record the GPU work of one piece of the running program into a recording of its own and
 analyse it with analyze.run_pipeline, the pipeline of every entry point, when the piece ends.
@@ -36,8 +36,7 @@ from typing import TYPE_CHECKING, Any
 from . import client
 
 if TYPE_CHECKING:
-    from .analyze import Analysis, Options
-    from .dispatch import Finding
+    from .analyze import Analysis, Finding, Options
 
 __all__ = ["check", "capture", "Capture", "NotRecordedError"]
 
@@ -45,7 +44,7 @@ NOT_RECORDED = (
     "this process is not recorded: AIRLean's recorder must be loaded when the program starts. "
     "Start it under the recorder: `eval \"$(airlean env)\"` in a shell, then run the program "
     "there; or `pytest --airlean` for tests; or check the whole program with "
-    "`airlean check -- python PROGRAM` (docs/api.md)")
+    "`airlean check -- python PROGRAM` (docs/usage.md)")
 
 # environment variables that make a child process load the recorder or the Python hook:
 # removed while AIRLean's own analysis starts its worker processes
@@ -141,8 +140,7 @@ def analyse(rec: Path, options: Options | None = None) -> Analysis:
     """run_pipeline on recording `rec` (analyze.Analysis), paused, with child processes started
     without the recorder. A recording without launches is not clean: status.untrusted says so.
     options: analyze.Options (default_options())."""
-    from .analyze import run_pipeline
-    from .dispatch import load_jsonl
+    from .analyze import load_jsonl, run_pipeline
     saved = {
         k: os.environ.pop(k)
         for k in list(os.environ)
@@ -164,7 +162,7 @@ def analyse(rec: Path, options: Options | None = None) -> Analysis:
 
 def new_folder(kind: str) -> Path:
     """A new private folder for the recordings of one piece, under <out>/recordings/KIND."""
-    from .paths import recordings
+    from .lean import recordings
     base = recordings(kind)
     base.mkdir(mode=0o700, parents=True, exist_ok=True)
     return Path(tempfile.mkdtemp(prefix=f"{os.getpid()}-", dir=base))

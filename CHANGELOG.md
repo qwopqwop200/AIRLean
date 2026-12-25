@@ -39,8 +39,8 @@ Semantic Versioning ([compatibility & stability policy](docs/compat.md#stability
   24 `.py` files (~3.3k lines, `pyproject.toml` `dependencies = []`, zero PyObjC/numpy runtime
   deps) covering the frozen CLI launcher, `airlean.check()`/`capture()` SDK, `pytest --airlean`
   plugin, and `interpose.m` / `pyhook/` recorder; replaced the legacy Python test hierarchy with
-  8 focused root pytest files (~587 lines, 28 fast tests, including `tests/test_contracts.py` and
-  `tests/test_regression_bugs.py`).
+  8 focused root pytest files (~587 lines, 28 fast tests, including `tests/test_lean.py` and
+  `tests/test_lean.py`).
 - **Stripped `airlean-bin` wheel binary**: stripped symbols from the bundled `airlean-bin` (~31.3 MB)
   in `scripts/build_wheel.py`.
 
@@ -97,7 +97,7 @@ Semantic Versioning ([compatibility & stability policy](docs/compat.md#stability
     `lean/AIRLean/Sem/Tensor.lean`, with injectivity proofs in `lean/AIRLean/Sem/TensorProof.lean`
     (`fragNax_injective`, `fragNax_bounds`, `coopCoordNax_injective`) and live 44/44 GPU-vs-Lean
     verification on Apple M5 Pro (`26C91`).
-  - Added full 9/9 hardware profile `airlean/hw/profiles/apple-m5-pro-macos-27.3-26c91.json` and
+  - Added full 9/9 hardware profile `profiles/apple-m5-pro-macos-27.3-26c91.json` and
     enabled `nax_coop_tensor_layout_verified` / `nax_conv2d_layout_verified` on M5 Pro profiles
     (M6 and unprofiled builds remain fail-closed `false`).
   - Added `eval/research/probes/tensor.py --nax` portable probe for Apple10/Apple11 NAX silicon.
@@ -138,8 +138,8 @@ Semantic Versioning ([compatibility & stability policy](docs/compat.md#stability
   tensor slices, and element pointers (`tensor-op`) out of `--preview`, and added Lean fence /
   ordered-atomic race checking (`Check/SyncRace.lean`).
 - **IDE, CI, and performance workflows**: in-repo composite GitHub Action (`action.yml`,
-  [docs/ci.md](docs/ci.md)), Xcode Issue Navigator diagnostics (`--format xcode`,
-  [docs/xcode.md](docs/xcode.md)), VS Code / Cursor extension
+  [docs/usage.md](docs/usage.md)), Xcode Issue Navigator diagnostics (`--format xcode`,
+  [docs/usage.md](docs/usage.md)), VS Code / Cursor extension
   (`editors/vscode/README.md`, later removed), `perf-occupancy` and `perf-simd-util`
   performance facts, and occupancy/SIMD delta tracking in `perf.diff()`.
 - **Hardware profile sync hardening**: hardened `scripts/sync_hw_profiles.py` validation and sync
@@ -155,7 +155,7 @@ Semantic Versioning ([compatibility & stability policy](docs/compat.md#stability
   all-threads checking (`--symbolic`), Stage D differential execution (`--diffexec`),
   inter-dispatch hazard and Metal API checking, and standalone specification proving
   (`airlean prove`).
-- **Declarative Apple Silicon hardware profiles** under `airlean/hw/profiles/*.json`, synced into
+- **Declarative Apple Silicon hardware profiles** under `profiles/*.json`, synced into
   `lean/AIRLean/Verdict/HwProfiles.lean` and [docs/compat.md](docs/compat.md) via
   `scripts/sync_hw_profiles.py`, covering full (9/9 rules) profiles + math tables on Apple M4 Pro,
   Apple M5 Pro, and Apple M6 and partial (7/9 rules) profiles + `AIRLMT02` math tables on Apple M1

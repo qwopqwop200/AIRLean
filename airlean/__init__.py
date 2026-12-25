@@ -4,21 +4,21 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from .analyze import CONFIRMED as CONFIRMED
+    from .analyze import DEFINITE as DEFINITE
+    from .analyze import KINDS as KINDS
+    from .analyze import SUSPECT as SUSPECT
     from .analyze import Analysis as Analysis
+    from .analyze import BufferBinding as BufferBinding
+    from .analyze import Dispatch as Dispatch
+    from .analyze import Finding as Finding
     from .analyze import Options as Options
+    from .analyze import load_jsonl as load_jsonl
     from .analyze import run_pipeline as run_pipeline
     from .api import Capture as Capture
     from .api import NotRecordedError as NotRecordedError
     from .api import capture as capture
     from .api import check as check
-    from .dispatch import CONFIRMED as CONFIRMED
-    from .dispatch import DEFINITE as DEFINITE
-    from .dispatch import KINDS as KINDS
-    from .dispatch import SUSPECT as SUSPECT
-    from .dispatch import BufferBinding as BufferBinding
-    from .dispatch import Dispatch as Dispatch
-    from .dispatch import Finding as Finding
-    from .dispatch import load_jsonl as load_jsonl
 
     __version__: str
 
@@ -38,16 +38,15 @@ def _version() -> str:
             return "unknown"
 
 
-# The public API (docs/api.md): name -> module it lives in. Imported on first use, so that
+# The public API (docs/usage.md): name -> module it lives in. Imported on first use, so that
 # `import airlean` stays cheap (interpreter workers import it). Also public: the other names of
-# docs/api.md's table, such as airlean.client's functions and airlean.record.recorder.record
-# (which cannot be a name here: airlean.record is a package). The API is frozen: tests/contracts/
-# api-v1.json holds its signatures (docs/compat.md#stability).
+# docs/usage.md's table, such as airlean.client's functions and airlean.recorder.record.
+# The API is frozen: tests/api-v1.json holds its signatures (docs/compat.md#stability).
 _PUBLIC = {
     "check": "api", "capture": "api", "Capture": "api", "NotRecordedError": "api",
     "run_pipeline": "analyze", "Options": "analyze", "Analysis": "analyze",
-    "load_jsonl": "dispatch", "Dispatch": "dispatch", "BufferBinding": "dispatch", "Finding": "dispatch",
-    "KINDS": "dispatch", "CONFIRMED": "dispatch", "DEFINITE": "dispatch", "SUSPECT": "dispatch",
+    "load_jsonl": "analyze", "Dispatch": "analyze", "BufferBinding": "analyze", "Finding": "analyze",
+    "KINDS": "analyze", "CONFIRMED": "analyze", "DEFINITE": "analyze", "SUSPECT": "analyze",
 }
 __all__ = [
     "Analysis",

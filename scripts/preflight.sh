@@ -149,7 +149,20 @@ if want tests; then
         fi
       fi
       result="$(tail -n 1 "$LOGS/tests-$py.log" | sed 's/^=* *//; s/ *=*$//')"
-      if "$venv/bin/python" scripts/check_skips.py tests/skip_baseline.json "$py" "$skip_log"; then
+      if "$venv/bin/python" -c '
+import json, re, sys
+from pathlib import Path
+base = json.loads(Path(sys.argv[1]).read_text("utf-8"))
+allowed = base.get(sys.argv[2], base.get("default"))
+actual = json.loads(Path(sys.argv[3]).read_text("utf-8"))
+match = lambda nid, pat: nid == pat if "*" not in pat else re.fullmatch(re.escape(pat).replace(r"\*", ".*"), nid) is not None
+bad = [(k, v) for k, v in sorted(actual.items()) if not any(match(k, p) for p in allowed)]
+if bad:
+    print(f"unexpected skipped tests for {sys.argv[2]} ({len(bad)} of {len(actual)}):", file=sys.stderr)
+    for k, v in bad: print(f"  SKIPPED {k}: {v}", file=sys.stderr)
+    sys.exit(1)
+print(f"skips ok for {sys.argv[2]}: {len(actual)} skipped, all in baseline ({len(allowed)} allowed)")
+' tests/skip_baseline.json "$py" "$skip_log"; then
         pass "tests on Python $py: $result"
       else
         fail "tests on Python $py: unexpected skipped tests (tests/skip_baseline.json)"

@@ -13,7 +13,7 @@ Only `main` and the latest `1.x` release are supported (see [Support windows](#s
 
 | Tier | Builds | Notes |
 |---|---|---|
-| tested | Builds with a committed profile under `airlean/hw/profiles/*.json` (table below) | Single source of truth: synced into `lean/AIRLean/Verdict/HwProfiles.lean` and this table via `scripts/sync_hw_profiles.py` (checked by `airlean doctor`, `verdictcheck`, and `scripts/preflight.sh`) |
+| tested | Builds with a committed profile under `profiles/*.json` (table below) | Single source of truth: synced into `lean/AIRLean/Verdict/HwProfiles.lean` and this table via `scripts/sync_hw_profiles.py` (checked by `airlean doctor`, `verdictcheck`, and `scripts/preflight.sh`) |
 | expected | other Apple-silicon GPU families (M3, unprofiled M1/M2/M4/M5/M6 variants) and other macOS versions or builds | undefined behaviour (out-of-bounds values, races, uninitialised memory) may look different there ([apple-gpu.md](apple-gpu.md) "Open questions"), and the evaluator's bit-exact agreement with the GPU was checked on the tested builds only. Findings resting on unverified MEASURED hardware rules (`verdictcheck` `hwGate`) are capped at SUSPECT; specification-only rules stay DEFINITE/CONFIRMED |
 | unsupported | Intel Macs and other non-Apple GPUs, Linux, hosted macOS CI runners (paravirtual Metal device; unsupported for GPU replay — use `--no-gpu`) | `airlean doctor` fails the GPU check when there is no Metal device or it is not an Apple GPU family |
 
@@ -22,14 +22,14 @@ Only `main` and the latest `1.x` release are supported (see [Support windows](#s
 <!-- hw-profiles:start -->
 | Chip | GPU family | macOS (build) | Metal toolchain | Coverage | Profile |
 |---|---|---|---|---|---|
-| Apple M5 Pro | Apple10 GPU family | macOS 27.3 (26C62) | 32023.928 | full (9/9 rules) + math tables | `airlean/hw/profiles/apple-m5-pro-macos-27.3-26c62.json` |
-| Apple M5 Pro | Apple10 GPU family | macOS 27.3 (26C91) | 32023.928 | full (9/9 rules) + math tables | `airlean/hw/profiles/apple-m5-pro-macos-27.3-26c91.json` |
-| Apple M6 | Apple11 GPU family | macOS 27.2 (26B123) | unknown | full (9/9 rules) + math tables | `airlean/hw/profiles/apple-m6-macos-27.2-26b123.json` |
-| Apple M1 | Apple7 GPU family | macOS 26.7 (25G342) | unknown | partial (7/9 rules) + math tables | `airlean/hw/profiles/apple-m1-macos-26.7-25g342.json` |
-| Apple M1 | Apple7 GPU family | macOS 27.2 (26B131) | unknown | partial (7/9 rules) + math tables | `airlean/hw/profiles/apple-m1-macos-27.2-26b131.json` |
-| Apple M2 | Apple8 GPU family | macOS 26.7 (25G342) | unknown | partial (7/9 rules) + math tables | `airlean/hw/profiles/apple-m2-macos-26.7-25g342.json` |
-| Apple M2 | Apple8 GPU family | macOS 27.2 (26B131) | unknown | partial (7/9 rules) + math tables | `airlean/hw/profiles/apple-m2-macos-27.2-26b131.json` |
-| Apple M4 Pro | Apple9 GPU family | macOS 27.2 (26B123) | 32023.922 | full (9/9 rules) + math tables | `airlean/hw/profiles/apple-m4-pro-macos-27.2-26b123.json` |
+| Apple M5 Pro | Apple10 GPU family | macOS 27.3 (26C62) | 32023.928 | full (9/9 rules) + math tables | `profiles/apple-m5-pro-macos-27.3-26c62.json` |
+| Apple M5 Pro | Apple10 GPU family | macOS 27.3 (26C91) | 32023.928 | full (9/9 rules) + math tables | `profiles/apple-m5-pro-macos-27.3-26c91.json` |
+| Apple M6 | Apple11 GPU family | macOS 27.2 (26B123) | unknown | full (9/9 rules) + math tables | `profiles/apple-m6-macos-27.2-26b123.json` |
+| Apple M1 | Apple7 GPU family | macOS 26.7 (25G342) | unknown | partial (7/9 rules) + math tables | `profiles/apple-m1-macos-26.7-25g342.json` |
+| Apple M1 | Apple7 GPU family | macOS 27.2 (26B131) | unknown | partial (7/9 rules) + math tables | `profiles/apple-m1-macos-27.2-26b131.json` |
+| Apple M2 | Apple8 GPU family | macOS 26.7 (25G342) | unknown | partial (7/9 rules) + math tables | `profiles/apple-m2-macos-26.7-25g342.json` |
+| Apple M2 | Apple8 GPU family | macOS 27.2 (26B131) | unknown | partial (7/9 rules) + math tables | `profiles/apple-m2-macos-27.2-26b131.json` |
+| Apple M4 Pro | Apple9 GPU family | macOS 27.2 (26B123) | 32023.922 | full (9/9 rules) + math tables | `profiles/apple-m4-pro-macos-27.2-26b123.json` |
 <!-- hw-profiles:end -->
 
 ### Adding a new Apple Silicon chip or macOS build
@@ -42,7 +42,7 @@ newer/older macOS build) can add a profile in one PR:
 airlean doctor --probes
 airlean selftest --share
 
-# 2. Add airlean/hw/profiles/<slug>.json matching docs/schema/hw-profile-v1.json
+# 2. Add profiles/<slug>.json matching docs/schema/hw-profile-v1.json
 #    (keep any unverified rule omitted so Lean's hwGate caps it at SUSPECT),
 #    then sync into Lean and docs/compat.md:
 .venv/bin/python scripts/sync_hw_profiles.py
@@ -50,11 +50,11 @@ airlean selftest --share
 # 3. Rebuild Lean and verify the audits, profile sync, and contract tests
 cd lean && lake build && lake env lean AxiomAudit.lean && lake env lean StatementsAudit.lean && cd ..
 .venv/bin/python scripts/sync_hw_profiles.py --check
-.venv/bin/python -m pytest tests/test_contracts.py tests/test_native_cli_e2e.py
+.venv/bin/python -m pytest tests/test_lean.py tests/test_cli_and_host.py
 ```
 
 `scripts/sync_hw_profiles.py` regenerates `lean/AIRLean/Verdict/HwProfiles.lean` and the table
-above directly from `airlean/hw/profiles/*.json`. Partial profiles (for example on chips without
+above directly from `profiles/*.json`. Partial profiles (for example on chips without
 Metal 4.1) are supported: `hwGate` unlocks only the rules verified on that build and keeps the
 rest fail-closed at `SUSPECT`.
 
@@ -73,14 +73,14 @@ keeping unverified rules fail-closed at `SUSPECT`:
      airlean doctor --probes
      airlean selftest --share
      ```
-     Attach the output to a GitHub Issue, or submit a draft `airlean/hw/profiles/<slug>.json`
+     Attach the output to a GitHub Issue, or submit a draft `profiles/<slug>.json`
      (matching [schema/hw-profile-v1.json](schema/hw-profile-v1.json)) synced with
      `scripts/sync_hw_profiles.py` in a PR so maintainers can verify and promote the chip profile.
 2. **NAX 16×16 `cooperative_tensor` & `convolution2d` layouts (M5 / M6 Apple10+ NAX silicon):**
    - See [apple-gpu.md](apple-gpu.md#71-nax-apple10apple11-layout-probe-and-promotion-checklist) for
      the NAX layout probe schema and promotion checklist. Attach hardware measurements to a GitHub
      Issue or PR; maintainers verify the 16×16 cooperative tile mappings and promote them into
-     `airlean/hw/profiles/` and `lean/AIRLean/Sem/Tensor.lean` (leaving
+     `profiles/` and `lean/AIRLean/Sem/Tensor.lean` (leaving
      `nax_coop_tensor_layout_verified` and `nax_conv2d_layout_verified` at `false` until bit-exact
      agreement is confirmed).
 
@@ -128,7 +128,7 @@ with exit 4.
 | What | Tested | Expected | Unsupported |
 |---|---|---|---|
 | AIRLean's own Python | 3.12; 3.11 and 3.13 run the GPU-free suite (`scripts/preflight.sh`) | later versions (`requires-python = ">=3.11"`) | 3.10 and earlier |
-| The recorded program's Python | 3.12 (the benchmark venvs) | any CPython the recorder can be injected into; the hook files in `airlean/record/pyhook/` parse on 3.9 (not imported there) | `/usr/bin/python3` and other binaries protected by System Integrity Protection: the dynamic loader ignores `DYLD_INSERT_LIBRARIES` for them; use a Python from Homebrew, uv or conda |
+| The recorded program's Python | 3.12 (the benchmark venvs) | any CPython the recorder can be injected into; the hook files in `airlean/pyhook/` parse on 3.9 (not imported there) | `/usr/bin/python3` and other binaries protected by System Integrity Protection: the dynamic loader ignores `DYLD_INSERT_LIBRARIES` for them; use a Python from Homebrew, uv or conda |
 
 The recorder leaves `SIGINT` and `SIGHUP` untouched so interactive Ctrl-C (`KeyboardInterrupt` and
 `finally` blocks in Python) behaves identically under recording. When the recorded program leaves
@@ -139,7 +139,7 @@ re-raising), and `SIGUSR1` (handled via libdispatch for live `airlean rec rotate
 
 ## Libraries
 
-Tested means AIRLean's regression and benchmark workloads ([benchmark.md](benchmark.md)) were
+Tested means AIRLean's regression and benchmark workloads ([apple-gpu.md](apple-gpu.md)) were
 verified against that release. Any program that dispatches Metal compute, render, or ray-tracing
 work runs directly under `airlean check -- <command>` or `airlean record`.
 
@@ -174,7 +174,7 @@ not interpreted unless `--apple-air` is given; their findings are capped at SUSP
 | Dependency | Support window | Policy |
 |---|---|---|
 | Python | Active CPython minor versions `>=3.11` | Older minor versions are dropped no earlier than their upstream security end-of-life (with a release note). |
-| macOS | Wheel deployment target is macOS 15+ (`macosx_15_0_arm64`); best-effort on the current and previous major releases on Apple Silicon (`expected` tier above) | Only builds with committed profiles in `airlean/hw/profiles/*.json` (synced into `lean/AIRLean/Verdict/HwProfiles.lean`; currently full profiles on Apple M4 Pro & M6 / macOS 27.2 (26B123) and Apple M5 Pro / macOS 27.3 (26C62 & 26C91), and partial 7/9 profiles on Apple M1 & M2 / macOS 26.7 (25G342) & 27.2 (26B131)) are tested and validated for their verified MEASURED rules; unverified rules and other builds cap MEASURED rules at `SUSPECT`. |
+| macOS | Wheel deployment target is macOS 15+ (`macosx_15_0_arm64`); best-effort on the current and previous major releases on Apple Silicon (`expected` tier above) | Only builds with committed profiles in `profiles/*.json` (synced into `lean/AIRLean/Verdict/HwProfiles.lean`; currently full profiles on Apple M4 Pro & M6 / macOS 27.2 (26B123) and Apple M5 Pro / macOS 27.3 (26C62 & 26C91), and partial 7/9 profiles on Apple M1 & M2 / macOS 26.7 (25G342) & 27.2 (26B131)) are tested and validated for their verified MEASURED rules; unverified rules and other builds cap MEASURED rules at `SUSPECT`. |
 | Xcode / Metal toolchain | Current major Xcode release and the previous major release | Tested with Metal toolchains 32023.922 and 32023.928 (Metal 4.1). |
 | AIRLean releases | `main` and latest `1.x` release | Security fixes and false-positive demotions ship on `main` and the latest `1.x` release line. |
 
@@ -196,24 +196,24 @@ By default, AIRLean runs offline and collects no telemetry:
 ## Stability
 
 AIRLean's version is MAJOR.MINOR.PATCH. From `1.0.0` on, the contracts below are enforced on `main` via
-`tests/test_contracts.py` and change only compatibly within a major version: a minor release may
+`tests/test_lean.py` and change only compatibly within a major version: a minor release may
 add to them, and only a new major version may break them (with the narrow soundness exception noted
 under *Breaking changes* below). A patch release fixes bugs (including false-positive demotions,
 which are not part of the frozen contract) and adds no new contract surface.
 
 | Contract | Version | Specification | Frozen copy and test |
 |---|---|---|---|
-| Command line: the user commands of `airlean --help` and their flags | the package version | [usage.md](usage.md) | the `cli` part of `tests/contracts/api-v1.json` |
-| pytest plugin options (`--airlean*`) | the package version | [api.md](api.md#pytest-plugin) | the `pytest` part of `tests/contracts/api-v1.json` |
-| [Exit codes](usage.md#exit-codes) 0-4 and their precedence | the package version | [usage.md#exit-codes](usage.md#exit-codes) | `tests/test_contracts.py`, `tests/test_native_cli_e2e.py` |
-| Findings document (`--json`) | `schema_version` 1 | [schema/findings-v1.json](schema/findings-v1.json), [findings.md](findings.md) | `tests/contracts/findings-v1.json` |
-| Auxiliary JSON outputs (`doctor`, `explain`, `diff`, `stream`, `osv`, `diagnostics`, `hw-profile`, `kernel-spec`, `prove`) | `schema_version` 1 (`osv` follows the OSV standard `1.6.0`; additive-compatible in `1.x`) | `docs/schema/*-v1.json` | `tests/contracts/*-v1.json`, `tests/test_contracts.py` (schema validation and backward-extension checks), `tests/test_native_cli_e2e.py` |
-| [Recording format](recording-format.md) | `format_version` 2.5 (2.x reads every older version) | [recording-format.md](recording-format.md) | `tests/contracts/recording-v2.json` and the corpus `tests/fixtures/formats/`, one recording per version |
-| Python API: `airlean.__all__` and the names [api.md](api.md) lists | the package version | [api.md](api.md) | the `python` part of `tests/contracts/api-v1.json` |
-| The recorder's exported C functions (`mtlrec_*`, found with `dlsym`) | the package version | [api.md](api.md#the-recorders-exported-functions) | the `c` part of `tests/contracts/api-v1.json` |
-| Gate snapshots (`tests/golden/`, `tests/golden/gpu/`, read by `airlean selftest`) | format 1 | [benchmark.md](benchmark.md#snapshot-format) | `tests/test_contracts.py`, `tests/test_regression_bugs.py` |
+| Command line: the user commands of `airlean --help` and their flags | the package version | [usage.md](usage.md) | the `cli` part of `tests/api-v1.json` |
+| pytest plugin options (`--airlean*`) | the package version | [usage.md](usage.md#pytest-plugin) | the `pytest` part of `tests/api-v1.json` |
+| [Exit codes](usage.md#exit-codes) 0-4 and their precedence | the package version | [usage.md#exit-codes](usage.md#exit-codes) | `tests/test_lean.py`, `tests/test_cli_and_host.py` |
+| Findings document (`--json`) | `schema_version` 1 | [schema/findings-v1.json](schema/findings-v1.json), [analyses.md](analyses.md) | `tests/contracts/findings-v1.json` |
+| Auxiliary JSON outputs (`doctor`, `explain`, `diff`, `stream`, `osv`, `diagnostics`, `hw-profile`, `kernel-spec`, `prove`) | `schema_version` 1 (`osv` follows the OSV standard `1.6.0`; additive-compatible in `1.x`) | `docs/schema/*-v1.json` | `tests/contracts/*-v1.json`, `tests/test_lean.py` (schema validation and backward-extension checks), `tests/test_cli_and_host.py` |
+| [Recording format](architecture.md) | `format_version` 2.5 (2.x reads every older version) | [architecture.md](architecture.md) | `tests/contracts/recording-v2.json` and the corpus `tests/fixtures/formats/`, one recording per version |
+| Python API: `airlean.__all__` and the names [usage.md](usage.md) lists | the package version | [usage.md](usage.md) | the `python` part of `tests/api-v1.json` |
+| The recorder's exported C functions (`mtlrec_*`, found with `dlsym`) | the package version | [usage.md](usage.md#the-recorders-exported-functions) | the `c` part of `tests/api-v1.json` |
+| Gate snapshots (`tests/golden/`, `tests/golden/gpu/`, read by `airlean selftest`) | format 1 | [apple-gpu.md](apple-gpu.md#snapshot-format) | `tests/test_lean.py`, `tests/test_lean.py` |
 
-`tests/test_contracts.py` (GPU-free, in the fast suite) compares each contract offline against its
+`tests/test_lean.py` (GPU-free, in the fast suite) compares each contract offline against its
 frozen copy in `tests/contracts/`, so a breaking change fails before it merges. The frozen copies
 change only by addition. `docs/schema/` also ships [kernel-spec-v1.json](schema/kernel-spec-v1.json)
 and [prove-v1.json](schema/prove-v1.json). JSON outputs without a frozen schema in
@@ -277,10 +277,10 @@ recording in place; it refuses a newer major version or an unknown `requires` fe
 ### Not part of the contract
 
 - Verdicts. A patch release may report new bugs, or demote a finding kind to SUSPECT after a
-  false positive ([findings.md](findings.md#false-positive-reports)).
+  false positive ([analyses.md](analyses.md#false-positive-reports)).
 - The printed report text; scripts should read the `--json` document instead.
 - The internal stdin/stdout JSON protocols of the 22 `airlean-bin` subcommands
-  (`airlean.lean.exe.PROD_SUBCMDS` / `EXES`) and internal per-run resume journals.
+  (`airlean.lean.PROD_SUBCMDS` / `EXES`) and internal per-run resume journals.
 - Modules and names not listed above,
   environment variables of the recorder, and the real-recording ledger (`tests/golden/ledger.json`).
 
@@ -295,12 +295,12 @@ commit-recheck rules.
 
 From `1.0.0` on, all contracts in the stability table above — the command line, exit codes,
 findings schema v1, recording format readability, Python API, recorder C exports, and gate
-snapshots — apply in full and are enforced on every commit by `tests/test_contracts.py`.
+snapshots — apply in full and are enforced on every commit by `tests/test_lean.py`.
 
-The 14 checkers listed in [findings.md](findings.md#preview-gate-findingsgate_preview) remain
+The 14 checkers listed in [analyses.md](analyses.md#preview-gate-findingsgate_preview) remain
 explicitly in preview: without `--preview`, their
 CONFIRMED and DEFINITE verdicts stay capped at SUSPECT — or at their earlier tier for checkers
 that only promote an already-confirmed/definite finding (`previewCap` in `lean/AIRLean/Verdict/Guards.lean`) —
 so they cannot affect default `CONFIRMED`/`DEFINITE` verdicts (gated per hardware build by the
-declarative profiles under `airlean/hw/profiles/`, currently full on Apple M4 Pro & M6 / macOS 27.2
-(26B123) and Apple M5 Pro / macOS 27.3 (26C62 & 26C91), and partial 7/9 on Apple M1 & M2 / macOS 26.7 (25G342) & 27.2 (26B131); see [findings.md](findings.md)) until they are graduated in a `1.x` minor release.
+declarative profiles under `profiles/`, currently full on Apple M4 Pro & M6 / macOS 27.2
+(26B123) and Apple M5 Pro / macOS 27.3 (26C62 & 26C91), and partial 7/9 on Apple M1 & M2 / macOS 26.7 (25G342) & 27.2 (26B131); see [analyses.md](analyses.md)) until they are graduated in a `1.x` minor release.
