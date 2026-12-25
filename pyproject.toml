@@ -38,13 +38,12 @@ keywords = [
 dependencies = []
 
 [project.optional-dependencies]
-test = ["pytest", "pytest-xdist>=3.5", "hypothesis", "mpmath", "pyyaml", "jsonschema", "ruff",
-        "llvmlite<0.44; python_version < '3.13'"]   # LLVM 14: reads AIR's typed pointers
+test = ["pytest", "pytest-xdist>=3.5", "ruff"]
 
 [project.urls]
 Homepage = "https://github.com/qwopqwop200/AIRLean"
 Repository = "https://github.com/qwopqwop200/AIRLean"
-Documentation = "https://github.com/qwopqwop200/AIRLean/blob/main/docs/README.md"
+Documentation = "https://github.com/qwopqwop200/AIRLean/blob/main/docs/usage.md"
 Issues = "https://github.com/qwopqwop200/AIRLean/issues"
 Changelog = "https://github.com/qwopqwop200/AIRLean/releases"
 
@@ -60,7 +59,7 @@ include = ["airlean*"]
 [tool.setuptools.package-data]
 # the recorder is built on first use from interpose.m; pyhook/ goes on recorded Python programs'
 # PYTHONPATH; the Lean executables and their sources (_lean/, only in the macOS arm64 wheel:
-# scripts/build_wheel.py)
+# scripts/release.py wheel)
 "airlean" = ["py.typed", "interpose.m", "pyhook/*.py", "_lean/**/*"]
 
 [tool.pytest.ini_options]

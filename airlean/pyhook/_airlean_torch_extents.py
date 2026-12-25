@@ -3,7 +3,7 @@
 PyTorch's MPS caching allocator gives every storage its own MTLBuffer, rounded up (and reused
 for smaller requests), so a kernel that reads past the end of a tensor still reads inside the
 MTLBuffer: neither Metal shader validation nor the interpreter's whole-buffer model sees it
-(BUGS.md K1, `embedding_bag` accepting index == num_weights). The storage's extent is the
+(docs/bugs.md K1, `embedding_bag` accepting index == num_weights). The storage's extent is the
 missing fact, and only the host knows it.
 
 `install()` (run by sitecustomize.py in this folder right after `import torch` in a recorded

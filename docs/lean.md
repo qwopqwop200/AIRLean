@@ -49,7 +49,7 @@ total; a cold `lake build` takes several minutes on Apple Silicon and uses ~1.5 
 in `lean/.lake`) with no dependency beyond Lean core (no Mathlib).
 `lean/lakefile.toml` defines three Lean libraries (`AIRLean`, `Cmd`, and `CmdTest` compiled with
 `moreLeancArgs = ["-O0"]` for fast C compilation of the native test suites) and **2 multicall
-`[[lean_exe]]` binaries** (listed in [lean/README.md](../lean/README.md)):
+`[[lean_exe]]` binaries** (also summarized in [developer.md](developer.md#lean-binaries-and-subcommands)):
 
 - **`airlean-bin`** (the lakefile's `defaultTargets`, built by `airlean setup --lean` and
   `lake build`, dispatching **22 compiled subcommands** matching `airlean.lean.PROD_SUBCMDS` /
@@ -108,11 +108,11 @@ the native pipeline (`AIRLean/Native/Pipeline.lean`, `Cmd/NativeCli.lean`), comp
 dispatch directly without spawning `lake`.
 
 An installed AIRLean (no checkout) runs `airlean-bin` (with its shims and `cadical`) carried by
-its macOS arm64 wheel (`scripts/build_wheel.py`), and only when the SHA-256 hashes of the Lean
+its macOS arm64 wheel (`scripts/release.py wheel`), and only when the SHA-256 hashes of the Lean
 sources shipped next to it, of `airlean-bin`, and of `libleanshared.dylib` match what was recorded
 at the build; it never runs lake.
 
-`.github/workflows/lean.yml` scans the sources for forbidden constructs, builds the project with
+`.github/workflows/ci.yml` (`Lean proofs`) scans the sources for forbidden constructs, builds the project with
 `lake build --quiet AIRLean airlean-bin airlean-test`, and runs `AxiomAudit.lean`,
 `StatementsAudit.lean`, `leanchecker AIRLean`, `leanchecker Cmd`, `airlean-test native-suite`, and
 `scripts/lean_interp_crosscheck.py` in parallel on `ubuntu-latest` (with `::group::` logs and a
@@ -939,7 +939,7 @@ Lean files); on success it prints a line starting with `axiom audit:`.
 
 CI runs `lake env lean AxiomAudit.lean` and `lake env lean StatementsAudit.lean` in parallel after
 `lake build --quiet` alongside `leanchecker AIRLean`, `leanchecker Cmd`, `airlean-test native-suite`,
-and `scripts/lean_interp_crosscheck.py` (`.github/workflows/lean.yml`), and
+and `scripts/lean_interp_crosscheck.py` (`.github/workflows/ci.yml`), and
 `tests/test_lean.py::test_axiom_and_statements_audit` (`@pytest.mark.slow`) runs both audits
 from pytest (`scripts/preflight.sh` runs both directly under `checks`). Add each new headline
 theorem to the `#audit_axioms` list at the end of `lean/AxiomAudit.lean`.

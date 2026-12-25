@@ -39,9 +39,12 @@ def pytest_sessionstart(session: pytest.Session) -> None:
         return
     prod = leanexe.path(leanexe.PROD_BIN)
     test = leanexe.path(leanexe.TEST_BIN)
-    if os.environ.get("AIRLEAN_PREBUILT_LEAN") == "1" and prod.is_file() and test.is_file():
-        leanexe.ensure_shims()
-        return
+    if os.environ.get("AIRLEAN_PREBUILT_LEAN") == "1":
+        if prod.is_file() and test.is_file():
+            leanexe.ensure_shims()
+            return
+        if shutil.which("lake", path=_lean_env()["PATH"]) is None:
+            return
     if not (prod.is_file() and test.is_file()) or leanexe.stale(leanexe.PROD_BIN) or leanexe.stale(leanexe.TEST_BIN):
         r = subprocess.run(
             ["lake", "build", "airlean-bin", "airlean-test"],

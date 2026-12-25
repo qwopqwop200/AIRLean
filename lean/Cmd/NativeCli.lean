@@ -198,7 +198,7 @@ private def runMetalInfo (explicitBin? : Option String) : IO UInt32 := do
     emitJson (Json.mkObj [
       ("ok", .bool false),
       ("available", .bool false),
-      ("error", .str "airlean-metal-host binary not found; build it with scripts/build_native_host.sh")
+      ("error", .str "airlean-metal-host binary not found; compile lean/ffi/metal_host.m into out/bin/airlean-metal-host")
     ])
     pure 1
   | some hostBin =>

@@ -1,4 +1,4 @@
-// Multi-threaded Metal stress harness used by scripts/sanitize_recorder.sh under ThreadSanitizer
+// Multi-threaded Metal stress harness used by scripts/preflight.sh (--only recorder) under ThreadSanitizer
 // to exercise concurrent command encoding, shared events, marks, extents, and log rotation.
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>

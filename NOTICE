@@ -113,7 +113,7 @@ builds under out/ (see airlean/targets/ggml.py); it is not part of this reposito
 
 Third-party binaries bundled in the macOS arm64 platform wheel
 --------------------------------------------------------------
-The prebuilt macOS arm64 wheel (`py3-none-macosx_15_0_arm64`, built by scripts/build_wheel.py)
+The prebuilt macOS arm64 wheel (`py3-none-macosx_15_0_arm64`, built by scripts/release.py wheel)
 bundles the compiled Lean 4 deciders alongside two third-party runtime components (neither is
 committed to this repository or included in the sdist):
 

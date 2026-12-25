@@ -169,13 +169,8 @@ def test_markdown_relative_links_resolve() -> None:
     md_files = [
         ROOT / "README.md",
         ROOT / "AGENTS.md",
-        ROOT / "BUGS.md",
         *(ROOT / "docs").rglob("*.md"),
         *(ROOT / ".github").rglob("*.md"),
-        ROOT / "examples" / "README.md",
-        ROOT / "lean" / "README.md",
-        ROOT / "scripts" / "README.md",
-        ROOT / "tests" / "README.md",
     ]
     broken: list[str] = []
     for md in md_files:
@@ -192,10 +187,10 @@ def test_markdown_relative_links_resolve() -> None:
     assert not broken, "broken doc links:\n" + "\n".join(broken)
 
 
-def test_arch_lint_prepublish_and_hw_sync() -> None:
+def test_audit_and_hw_sync() -> None:
     for cmd in (
-        [sys.executable, str(ROOT / "scripts" / "arch_lint.py"), "--no-wildcard"],
-        [sys.executable, str(ROOT / "scripts" / "prepublish_audit.py")],
+        [sys.executable, str(ROOT / "scripts" / "audit.py"), "--no-wildcard"],
+        [sys.executable, str(ROOT / "scripts" / "audit.py")],
         [sys.executable, str(ROOT / "scripts" / "sync_hw_profiles.py"), "--check"],
     ):
         proc = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, timeout=120)

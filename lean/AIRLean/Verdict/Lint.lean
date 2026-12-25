@@ -5,7 +5,7 @@ import AIRLean.Verdict.Py
 import AIRLean.Verdict.Seal
 
 /-!
-# The float-CAS lint (`Cmd.VerdictCheck` / `Cmd.NativeChecks`, BUGS.md N11)
+# The float-CAS lint (`Cmd.VerdictCheck` / `Cmd.NativeChecks`, docs/bugs.md N11)
 
 A compare-and-swap loop on `atomic<float>` must decide whether the exchange succeeded by
 comparing bits. When it decides with an equality `fcmp` on the value the exchange returned, a

@@ -6,7 +6,7 @@
  * TCB BOUNDARY NOTICE:
  *   This file is the OS / Apple Metal host boundary and lives 100% OUTSIDE
  *   Lean 4's Trusted Computing Base. It is compiled into an independent native
- *   executable (`out/bin/airlean-metal-host`) using `scripts/build_native_host.sh`
+ *   executable (`out/bin/airlean-metal-host`) via clang (`-fobjc-arc -O2 -framework Foundation -framework Metal`)
  *   and is NEVER linked into Lean via `@[extern]`, `@[export]`, or `unsafe`.
  *   Pure Lean 4 code (`lean/AIRLean/Native/MetalHost.lean`, invoked by
  *   `lean/Cmd/NativeCli.lean`) communicates with this binary strictly over

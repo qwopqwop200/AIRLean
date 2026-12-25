@@ -300,8 +300,8 @@ model defines (`lean/AIRLean/Sem`, [lean.md](lean.md)). The kernel is the AIR Ap
 makes from your source, compiled as `airlean kernel` compiles it (fast math, `mathMode` 2).
 
 ```
-$ airlean prove examples/add.metal examples/add.spec
-PROVED: add (examples/add.metal, examples/add.spec)
+$ airlean prove docs/examples/add.metal docs/examples/add.spec
+PROVED: add (examples/add.metal, docs/examples/add.spec)
   certificate: checked, not saved (--cert DIR)
   times (ms): check 740, samples 20, sat 2309, symbolic 5
 ```
@@ -392,7 +392,7 @@ ensure for i in 0..N: out[i] == (i < n ? a[i] + b[i] : old(out[i]))
   built-ins `fabs`, `fmin`, `fmax`, `floor`, `ceil`, `trunc`, `rint`, `round`, `saturate`, and
   `sqrt`.
 
-See [examples/add.metal](../examples/add.metal) and [examples/add.spec](../examples/add.spec) for a complete runnable spec (bounds-checked `add`).
+See [docs/examples/add.metal](examples/add.metal) and [docs/examples/add.spec](examples/add.spec) for a complete runnable spec (bounds-checked `add`).
 from an index buffer (`gather`) and the same without the check (`gather_unchecked`, REFUTED: an
 index past the end reads outside `src`), a threadgroup tree reduction with barriers (`reduce`), the same over four threadgroups
 (`reduce_groups`) and the loop stopping one step early (`reduce_short`, REFUTED), a prefix scan (`scan`), a hash of shifts,
@@ -929,7 +929,7 @@ The owner label (`[library mlx 0.32.4]`, `[your kernel ...]`, `details.owner`;
 [usage.md](usage.md)) says whose code it is. Fix your own kernels. For a library's kernel, or
 code a library generated:
 
-1. **Known already?** Check [BUGS.md](../BUGS.md) (the bugs AIRLean found, with their upstream
+1. **Known already?** Check [bugs.md](bugs.md) (the bugs AIRLean found, with their upstream
    links) and the project's issues and pull requests. Re-run on the latest release, and on the
    main branch if you can: it may be fixed there. A finding in a kernel family with a known bug
    carries a `known bug:` line ([Known-bug labels](#known-bug-labels)).
@@ -1197,7 +1197,7 @@ Each rule comes from a real case and is enforced in Lean (`lean/AIRLean/`) with 
 in `lean/CmdTest/NativeSuite*.lean` (`lake exe airlean-test native-suite`, invoked by
 `tests/test_lean.py`) and `tests/test_lean.py`.
 When you find a new false-positive pattern, fix the evaluator or the tiering rule (never filter
-by kernel name), and add it to this table, to [BUGS.md](../BUGS.md) section C, and to the
+by kernel name), and add it to this table, to [bugs.md](bugs.md) section C, and to the
 tests. Throughout the tables below, hardware measurements labelled "M4 Pro" originate from the
 M4 Pro reference study and are gated per build by the 8 committed hardware profiles in
 `airlean/profiles/*.json` (4 full 9/9 profiles on Apple M4 Pro, M5 Pro `26c62`/`26c91`, and M6;
@@ -1679,7 +1679,7 @@ the reporter's script:
    so its findings print as SUSPECT. Demotion is per kind or producer, never per kernel or
    library.
 2. **Fix the cause** in the evaluator or the tiering rules, never by filtering one kernel name.
-3. **Keep it fixed:** a row in [BUGS.md](../BUGS.md) section C (and an entry under
+3. **Keep it fixed:** a row in [bugs.md](bugs.md) section C (and an entry under
    [Rules that prevent false positives](#rules-that-prevent-false-positives) when adding a general
    rule) plus a regression test in `tests/test_lean.py` and/or
    `lean/CmdTest/NativeSuite*.lean` (`lake exe airlean-test native-suite`). A demoted kind leaves
@@ -1706,5 +1706,5 @@ attaching. A report that cannot be reproduced gets the `needs-repro` label.
 5. **Root cause:** match the recorded arguments (e.g. `bias_stride = 0`) against the kernel
    source and write down the root cause.
 6. Once the bug is public upstream (`.github/CONTRIBUTING.md`, "Publishing a bug"; until then keep it in
-   `AIRLEAN_PRIVATE_BUGS`), add it to [BUGS.md](../BUGS.md); if a sanitizer stage found it, add a
+   `AIRLEAN_PRIVATE_BUGS`), add it to [bugs.md](bugs.md); if a sanitizer stage found it, add a
    fixture to `tests/test_lean.py` and/or `lean/CmdTest/NativeSuite*.lean`.

@@ -3,7 +3,7 @@ import AIRLean
 import Cmd.NativeChecks
 
 /-!
-# Axiom audit (CI, `.github/workflows/lean.yml`; `scripts/preflight.sh`)
+# Axiom audit (CI, `.github/workflows/ci.yml`; `scripts/preflight.sh`)
 
 `lake env lean AxiomAudit.lean` (in `lean/`) fails unless
 

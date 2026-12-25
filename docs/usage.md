@@ -64,7 +64,7 @@ in `lean/CmdTest/NativeSuite.lean` and `lean/CmdTest/NativeSuiteWaves.lean`, bui
 `CmdTest` library with `-O0`); the tests that need one build `airlean-test`
 (`cd lean && lake build airlean-test` builds it by hand).
 
-**Wheels.** The macOS arm64 wheel (`scripts/build_wheel.py`, built by
+**Wheels.** The macOS arm64 wheel (`scripts/release.py wheel`, built by
 `.github/workflows/release.yml` on `v*` tags) carries the stripped `airlean-bin` (~31.3 MB, with
 its shims) prebuilt, with the Lean sources it was built from; it needs no elan and runs the
 bundled `airlean-bin` only when the executable, `libleanshared.dylib`, and bundled Lean sources
@@ -84,13 +84,13 @@ checkout it runs that checkout's code (a git worktree, for example).
 ## 2-minute walkthrough
 
 Catch, explain, fix, and re-verify a real GPU out-of-bounds bug end to end (uses
-[examples/demo.py mlx-oob](../examples/demo.py), or run `airlean demo` / `airlean kernel` for a
+[docs/examples/demo.py mlx-oob](examples/demo.py), or run `airlean demo` / `airlean kernel` for a
 standalone `.metal` file without MLX):
 
 1. **Check the buggy script** (passing a `.py` script automatically uses the active non-SIP Python
    interpreter; `--keep` preserves the recording for `explain`):
    ```bash
-   airlean check --out out/recordings/walkthrough.jsonl --keep examples/demo.py mlx-oob
+   airlean check --out out/recordings/walkthrough.jsonl --keep docs/examples/demo.py mlx-oob
    ```
    ```text
    [CONFIRMED] oob-read in custom_kernel_diff_float_float [your kernel (mx.fast.metal_kernel)] (examples/demo.py mlx-oob:9): GPU shader validation: invalid load at device/constant offset 16384 [seq 1, id ...]
@@ -106,7 +106,7 @@ standalone `.metal` file without MLX):
    `--patch` checks an advisory bounds guard in Stage B to confirm it eliminates the finding.
 
 3. **Apply the bounds fix** (guard the tail thread and size the output to 4095 elements, as in
-   [examples/demo.py mlx-oob-fixed](../examples/demo.py)):
+   [docs/examples/demo.py mlx-oob-fixed](examples/demo.py)):
    ```metal
    uint i = thread_position_in_grid.x;
    if (i + 1 >= inp_shape[0]) return;
@@ -115,7 +115,7 @@ standalone `.metal` file without MLX):
 
 4. **Re-run `airlean check` to confirm 0 findings (exit `0`):**
    ```bash
-   airlean check examples/demo.py mlx-oob-fixed
+   airlean check docs/examples/demo.py mlx-oob-fixed
    ```
    ```text
    coverage: 2 launches recorded
@@ -792,10 +792,7 @@ one `check` saves under `out/results/check/`; pass `--diagnostics DIAG.json|REC.
 
 ### GitHub Action
 
-AIRLean provides two composite GitHub Actions:
-
-1. **In-repo composite action ([`action.yml`](../action.yml), [docs/usage.md](usage.md))**: use `qwopqwop200/AIRLean@v1` directly for a drop-in `airlean record` + `airlean analyze` + SARIF 2.1.0 upload + GitHub annotations workflow (`command`, `fail-on`, `upload-sarif`, `python-version`, `extra-args`, `airlean-version`, `sarif-category`, `working-directory`, `no-gpu`). See [docs/usage.md](usage.md) for full inputs, outputs, and examples.
-2. **Standalone PR-mode action ([qwopqwop200/airlean-action](https://github.com/qwopqwop200/airlean-action))**: adds `kernel --spec`, `pytest --airlean`, and `osv check` modes, `actions/cache` baseline save/restore with `airlean diff`, and HTML report artifacts (`mode: osv` also runs on non-macOS runners when `airlean: source` is set, since prebuilt wheels bundle macOS arm64 Lean binaries only). See [airlean-action `examples/airlean-pr.yml`](https://github.com/qwopqwop200/airlean-action/blob/main/examples/airlean-pr.yml) for a complete PR-mode workflow.
+AIRLean ships a composite GitHub Action directly at the repository root ([`action.yml`](../action.yml)). Use `qwopqwop200/AIRLean@v1` (or pin a commit SHA) for `airlean record` + `airlean analyze` + SARIF 2.1.0 upload + GitHub annotations:
 
 ```yaml
 on:
@@ -806,57 +803,46 @@ on:
 
 permissions:
   contents: read
+  security-events: write
 
 jobs:
   airlean:
-    runs-on: macos-latest       # free GitHub hosted macOS runner (runs --no-gpu; see below)
+    runs-on: macos-latest       # free GitHub hosted macOS runner (runs --no-gpu via no-gpu: auto)
     steps:
-      - uses: actions/checkout@<commit-sha>  # v7
+      - uses: actions/checkout@<commit-sha>
       - id: airlean
-        uses: qwopqwop200/airlean-action@main  # pin a commit SHA (or @v1 once tagged)
+        uses: qwopqwop200/AIRLean@v1
         with:
-          airlean: source       # omit once a PyPI wheel release is published
-          mode: kernel
-          kernel-spec: launch.json
-          baseline: auto
-          upload-sarif: "false"  # set "true" + security-events: write on public repos (GHAS on private)
+          command: pytest tests/metal
+          fail-on: definite
+          upload-sarif: "true"  # set "false" if you don't need Code Scanning upload
 ```
 
 | Input | Default | Meaning |
 |---|---|---|
-| `mode` | `"check"` | What to run: `check`, `kernel`, `pytest`, or `osv` (`osv` runs offline on non-macOS runners too when `airlean: source` is set) |
-| `command` | `""` | The program to check, with its interpreter (parsed via Python `shlex.split`, not `eval`), or pytest arguments in `mode: pytest`. Required for `mode: check` unless `kernel-spec` is given (setting `kernel-spec` auto-selects `mode: kernel` when `mode` is default `check`) |
-| `kernel-spec` | `""` | Run `airlean kernel --spec PATH` instead of `airlean check -- COMMAND` |
-| `args` | `""` | Further options of `check`, `kernel`, `pytest`, or `osv check` (parsed via `shlex.split`) |
-| `airlean` | `"airlean>=1,<2"` | Wheel install from PyPI by default (`"airlean>=1,<2"`, or a pinned pip requirement / wheel URL, which carries the prebuilt Lean executables and CaDiCaL). Pass `source` to install from `$GITHUB_WORKSPACE` when `lean/lakefile.toml` and `airlean/` are present there, or otherwise shallow-clone `qwopqwop200/AIRLean` (at `airlean-ref`), and build Lean via elan (`lean/.lake` is cached by sources hash). |
-| `airlean-ref` | `""` | Optional git ref (branch, tag, or commit SHA) of `qwopqwop200/AIRLean` checked out when `airlean: source` clones AIRLean outside an AIRLean workspace |
-| `require-gpu` | `"false"` | Set `"true"` to fail with exit `3` when `airlean doctor` cannot access an Apple GPU instead of degrading to `--no-gpu` / `--airlean-no-gpu` |
-| `baseline` | `auto` | PR-mode baseline handling: `auto` (save on `push`, restore + `airlean diff` on `pull_request` / `pull_request_target`, replacing exit `1` with `airlean diff`'s exit code for `check`/`kernel`, and optionally passing `--changed-since` in `mode: check` when `changed-since: "true"`), `save`, `compare`, or `off`. Baseline save/cache steps are skipped on `pull_request_target` and `mode: osv` |
-| `baseline-key` | `airlean-baseline` | Cache key prefix for saving and restoring the branch baseline JSON |
-| `changed-since` | `"false"` | When a baseline is restored for `check`, also pass `--changed-since` to skip unchanged kernels |
-| `fail-on-coverage-drop` | `"false"` | Pass `--fail-on-coverage-drop` to `airlean diff` when comparing against a baseline |
-| `html-report` | `"true"` | Generate a standalone HTML report (`airlean.html`) |
-| `upload-html-artifact` | `"false"` | Upload the generated HTML report as a workflow artifact |
-| `html-artifact-name` | `"airlean-report"` | Artifact name used when `upload-html-artifact` is `"true"` |
-| `cache-results` | `"false"` | Persist AIRLean's cache (`${runner.temp}/airlean/cache`: compiled AIR and result cache) across runs via `actions/cache` (skipped on `pull_request_target` and `mode: osv`) |
-| `upload-sarif` | `"false"` | Set `"true"` to upload the SARIF 2.1.0 file via `github/codeql-action/upload-sarif` (needs `security-events: write`; private repositories need GitHub Advanced Security) |
-| `sarif-category` | `airlean` | Category passed to `upload-sarif` |
+| `command` | *(required)* | Command to record under `airlean record` (parsed via Python `shlex.split`, e.g. `pytest tests/metal` or `./build/my_metal_test`) |
+| `fail-on` | `"definite"` | Finding tier(s) that fail the action: comma-separated subset of `confirmed`, `definite`, `suspect`, or `none` |
+| `upload-sarif` | `"true"` | Upload the generated SARIF 2.1.0 report via `github/codeql-action/upload-sarif` (needs `security-events: write`; private repos need GHAS) |
+| `python-version` | `"3.12"` | Non-system Python version provisioned via `uv` for AIRLean |
+| `extra-args` | `""` | Extra flags forwarded to `airlean analyze` (parsed via Python `shlex.split`, e.g. `--quick --symbolic --allow-empty`) |
+| `airlean-version` | `""` | AIRLean package specifier to install (empty installs latest `airlean`; pass e.g. `1.2.1`, `airlean==1.2.1`, or `.`) |
+| `sarif-category` | `"airlean"` | Category passed to `github/codeql-action/upload-sarif` |
+| `working-directory` | `"."` | Working directory in which to record and analyse `command` |
+| `no-gpu` | `"auto"` | Disable Stage A GPU validation replay: `auto` (disables Stage A when `airlean doctor --json` reports no Apple GPU), `true`, or `false` |
 
-Outputs: `exit-code`, `sarif`, `json`, `html`, `diff-json` (when a baseline was compared),
-`osv-json` (in `mode: osv`), and `baseline-restored` (`true`/`false`). Findings without a file
-location in the repository (library kernels) may not show in code scanning; the step summary
-shows every group and the baseline diff. The annotations need nothing.
+Outputs: `sarif-file`, `findings-file`, `exit-code`, `definite-count`, `confirmed-count`, and
+`suspect-count`. Findings without a file location in the repository (library kernels) may not show
+in code scanning; the step summary shows every group, and GitHub annotations need no extra
+permissions.
 
 Hosted runners: GitHub's macOS runners are virtual machines with a paravirtual Metal device,
-not an Apple GPU. What AIRLean can do there (recording, GPU validation, the per-run canaries)
-has not been measured. The action runs `airlean doctor --json` first; when it reports no Apple GPU and `require-gpu` is
-`"false"`, `check`/`kernel` run with `--no-gpu` (`pytest` runs with `--airlean-no-gpu`) and the
-step summary says so with doctor's output (set `require-gpu: "true"` to exit `3` instead). The
-coverage block then says `GPU validation: not run`, so no CONFIRMED finding from the GPU stage
-can appear and no clean GPU stage is claimed. Run `airlean check` / `airlean selftest` locally
-on an Apple Silicon Mac for full stage A GPU validation and replay (if a downstream repository
-ever runs `airlean-action` on its own Mac runner, never attach it to untrusted `pull_request` or
-`pull_request_target` events).
+not an Apple GPU. With `no-gpu: auto` (the default), the action runs `airlean doctor --json` first
+and passes `--no-gpu` when no Apple GPU is detected, printing doctor's output in the step summary.
+The coverage block then says `GPU validation: not run`, so no CONFIRMED finding from the GPU stage
+can appear and no clean GPU stage is claimed. Run `airlean check` / `airlean selftest` locally on
+an Apple Silicon Mac for full Stage A GPU validation and replay (if a repository runs the action on
+a self-hosted Mac runner, never attach it to untrusted `pull_request` or `pull_request_target`
+events).
 
 ## Other commands
 
@@ -1051,16 +1037,16 @@ for machine-readable output ([schema/doctor-v1.json](schema/doctor-v1.json); def
 
 ### `airlean demo`
 
-Runs `airlean check` on [examples/demo.py mlx-oob](../examples/demo.py), a custom MLX kernel
+Runs `airlean check` on [docs/examples/demo.py mlx-oob](examples/demo.py), a custom MLX kernel
 whose last thread reads one element past the end of its input
 ([usage.md](usage.md)), then explains the output. With PyTorch and no MLX it
-uses [examples/demo.py torch-oob](../examples/demo.py); with neither, it falls back to the
-bundled Metal example (`examples/demo.py metal-oob`). In installed wheels, it uses the
+uses [docs/examples/demo.py torch-oob](examples/demo.py); with neither, it falls back to the
+bundled Metal example (`docs/examples/demo.py metal-oob`). In installed wheels, it uses the
 built-in Metal demo shader without needing the source checkout. The exit status is the
 check's: 1, since the example has a bug. A few seconds; the expected output is in the
 [README](../README.md#quick-start).
 
-Every program in [examples/](../examples/) has a fixed twin (`*_fixed.py`) and an `.expected`
+Every program in [docs/examples/](examples/) has a fixed twin (`*_fixed.py`) and an `.expected`
 file with the lines its check must print (` ... ` stands for the parts that vary, such as AIR line
 numbers).
 
@@ -1096,7 +1082,7 @@ check (exit 3; the worst verdict wins). A file that is not a certificate is a us
 ### `airlean prove`
 
 ```bash
-.venv/bin/airlean prove examples/add.metal examples/add.spec
+.venv/bin/airlean prove docs/examples/add.metal docs/examples/add.spec
 ```
 
 Proves that a kernel meets a specification for all inputs and thread schedules (exit 0), or
@@ -1622,7 +1608,7 @@ End-to-end flow from initial detection to verified certificate, standalone repro
    ```bash
    airlean check --out out/recordings/tutorial.jsonl --keep \
      --witness out/results/tutorial-certs --json out/results/tutorial.json \
-     -- .venv/bin/python examples/demo.py mlx-oob
+     -- .venv/bin/python docs/examples/demo.py mlx-oob
    ```
    Copy the 16-hex `<FP>` from the `[DEFINITE]` finding (`id <FP>`).
 2. **Inspect witness thread & advisory patch:**
@@ -1642,7 +1628,7 @@ End-to-end flow from initial detection to verified certificate, standalone repro
 5. **Render HTML report and diff against the fix:**
    ```bash
    airlean report out/results/tutorial.json --format html:out/results/tutorial.html
-   airlean check --json out/results/tutorial-fixed.json -- .venv/bin/python examples/demo.py mlx-oob-fixed
+   airlean check --json out/results/tutorial-fixed.json -- .venv/bin/python docs/examples/demo.py mlx-oob-fixed
    airlean diff out/results/tutorial.json out/results/tutorial-fixed.json
    ```
 6. **Before filing upstream** ([analyses.md](analyses.md#confirming-a-new-finding)): reproduce on latest upstream `main` in a fresh process, include the smallest repro + `environment` block from the JSON, and state the root-cause line concisely.
@@ -1653,7 +1639,7 @@ End-to-end flow from initial detection to verified certificate, standalone repro
 - **CONFIRMED vs DEFINITE vs SUSPECT?** `CONFIRMED` is directly observed on the Apple GPU and accepted by Lean; `DEFINITE` is proved by a Lean decider on exact (or taint-proved input-independent) inputs; `SUSPECT` is a lead whose preconditions for `CONFIRMED` or `DEFINITE` were not met ([analyses.md](analyses.md)).
 - **Why does AIRLean refuse `/usr/bin/python3` or `/usr/bin/swift`?** macOS SIP strips `DYLD_INSERT_LIBRARIES` from system binaries. Use uv/Homebrew/conda Python, or build native targets first and record the compiled binary ([usage.md](usage.md#native-project-recipes)).
 - **How do I record a signed `.app` bundle or hardened-runtime binary?** Pass `--resign-copy` to `airlean record` or `airlean check`: AIRLean ad-hoc re-signs a temporary copy without touching the original binary.
-- **Why did GitHub Actions run with `--no-gpu`?** Free hosted macOS runners expose a paravirtual Metal device, not an Apple GPU, so the in-repo [`action.yml`](../action.yml) (`no-gpu: auto`, [docs/usage.md](usage.md)) and [`qwopqwop200/airlean-action`](https://github.com/qwopqwop200/airlean-action) fall back to stage B (`--no-gpu`). Stage A GPU checks run on bare-metal Apple Silicon.
+- **Why did GitHub Actions run with `--no-gpu`?** Free hosted macOS runners expose a paravirtual Metal device, not an Apple GPU, so the in-repo [`action.yml`](../action.yml) (`no-gpu: auto`, [docs/usage.md#github-action](#github-action)) falls back to stage B (`--no-gpu`). Stage A GPU checks run on bare-metal Apple Silicon.
 - **How do I share a recording without leaking paths or weights?** Use `airlean rec pack run.jsonl --out run.pack.tar.gz --redact-weights`, and analyse untrusted packs with `airlean analyze --untrusted`.
 - **Telemetry / offline?** Analyses run offline with no telemetry ([compat.md](compat.md#offline-operation-and-telemetry)).
 - **False positive at CONFIRMED or DEFINITE?** Treat it as an AIRLean bug and run `airlean report-fp REC.jsonl --fingerprint ID`.
@@ -1728,11 +1714,10 @@ code is computed in one place, `airlean/errors.py`.
 | `airlean nan-origin` | `0`, `2`, `3`, `4` | `0` whatever was found (a lead, not a finding); `3` if the recorded program failed; `2`/`4` on usage/tool error |
 | `airlean init`, `air-reduce`, `lint-report`, `verify-receipt`, `metal-info`, `wavecheck`, `env`, `osv export`, `rec info\|rotate\|pack\|unpack`, `report`, `explain`, `export`, `report-fp`, `perf`, `diagnose`, `clean`, `completion` | `0`, `2`, `4` | `0` on success (`perf`/`diagnose` are non-tiered and never exit 1); `2` usage error; `4` tool error |
 
-Note on code `3` for coverage and Action GPU gates: `airlean diff --fail-on-coverage-drop` exits `3`
+Note on code `3` for coverage gates: `airlean diff --fail-on-coverage-drop` exits `3`
 (mirroring `--require-coverage`) because dropped exact coverage means the new run cannot be trusted
-at the baseline's level; the separate [`qwopqwop200/airlean-action`](https://github.com/qwopqwop200/airlean-action) with `require-gpu: "true"` outputs `exit-code=3` when only
-the GPU check fails (a runner without an Apple GPU cannot provide Stage A GPU coverage), while any
-non-GPU `airlean doctor` failure exits with `doctor`'s own code `4` (the in-repo [`action.yml`](../action.yml) uses `no-gpu: auto|true|false` instead of `require-gpu`).
+at the baseline's level. The in-repo [`action.yml`](../action.yml) uses `no-gpu: auto|true|false`
+to control Stage A GPU validation replay on hosted vs. bare-metal Apple Silicon runners.
 
 ## Environment variables
 
@@ -2090,8 +2075,8 @@ file `test_layer_norm` fails under the plugin: its 64-float rows hit a real MLX 
 
 This page covers AIRLean's reusable composite GitHub Action for downstream repositories. For
 AIRLean's own repository CI workflows (`.github/workflows/ci.yml` routing non-Metal PRs to
-`ubuntu-latest` and code PRs to a single `macos-26` VM with a lightweight `Tests (py3.13)` status
-gate, plus `.github/workflows/lean.yml` running `Lean proofs` on `ubuntu-latest` with
+`ubuntu-latest` and code PRs to a single `macos-26` VM (`Checks, recorder & fuzzer (no GPU)`),
+alongside parallel `Lean proofs` on `ubuntu-latest` with
 `lake build --quiet`, `::group::`, `$GITHUB_STEP_SUMMARY`, and in-runner parallelism), see
 [developer.md](developer.md#pre-flight-and-ci).
 
@@ -2261,12 +2246,12 @@ them under `airlean check`. Nothing in the program changes. `airlean kernel` che
 without a program, and `airlean.check()` / `airlean.capture()` ([usage.md](usage.md)) check a single
 call or block from Python (below).
 
-The programs below are in [examples/](../examples/), each with a fixed twin and an `.expected`
+The programs below are in [docs/examples/](examples/), each with a fixed twin and an `.expected`
 file describing the findings `airlean check` reports.
 
 ### MLX: `mx.fast.metal_kernel`
 
-[examples/demo.py mlx-oob](../examples/demo.py) computes a forward difference and launches one
+[docs/examples/demo.py mlx-oob](examples/demo.py) computes a forward difference and launches one
 thread per input element, so the last thread reads one element past the end of `inp`:
 
 ```python
@@ -2282,24 +2267,24 @@ mx.eval(y)
 ```
 
 ```bash
-.venv/bin/airlean check -- .venv/bin/python examples/demo.py mlx-oob
+.venv/bin/airlean check -- .venv/bin/python docs/examples/demo.py mlx-oob
 ```
 
 ```
 [CONFIRMED] oob-read in custom_kernel_diff_float_float [your kernel (mx.fast.metal_kernel)] (examples/demo.py mlx-oob:9): GPU shader validation: invalid load at device/constant offset 16384
-  python: evaluated at examples/demo.py mlx-oob:16 (mx.eval)
+  python: evaluated at docs/examples/demo.py mlx-oob:16 (mx.eval)
   what to do: bound the index by the buffer's length: check the grid against the data size and guard the threads of partial threadgroups
 [DEFINITE] oob-read in custom_kernel_diff_float_float [your kernel (mx.fast.metal_kernel)] (examples/demo.py mlx-oob:9, AIR line 12) thread (255, 0, 0) of threadgroup (15, 0, 0): read of 4 bytes at offset 16384 of buffer(0) 'inp', size 16384 (neighbour fill: the GPU read those bytes past the buffer) [DEFINITE: preview checker; CONFIRMED with --preview]
-  python: evaluated at examples/demo.py mlx-oob:16 (mx.eval)
+  python: evaluated at docs/examples/demo.py mlx-oob:16 (mx.eval)
   what to do: bound the index by the buffer's length: check the grid against the data size and guard the threads of partial threadgroups
 ```
 
-The exit status is 1. The fixed twin ([mlx_oob_fixed.py](../examples/demo.py)) makes
+The exit status is 1. The fixed twin ([mlx_oob_fixed.py](examples/demo.py)) makes
 the output one element shorter and returns early in the threads past its end
 (`if (i + 1 >= inp_shape[0]) return;`); `check` then prints `no findings in 2 of 2 launches`
 and exits 0. The second launch is MLX's own `arange`.
 
-[examples/demo.py mlx-race](../examples/demo.py) reverses blocks of 64 values through
+[docs/examples/demo.py mlx-race](examples/demo.py) reverses blocks of 64 values through
 threadgroup memory without a barrier between the writes and the reads:
 
 ```
@@ -2311,7 +2296,7 @@ on some runs; the evaluator's DEFINITE does not depend on that. The fixed twin a
 
 ### PyTorch: `torch.mps.compile_shader`
 
-[examples/demo.py torch-oob](../examples/demo.py) has the same bug in a shader compiled by
+[docs/examples/demo.py torch-oob](examples/demo.py) has the same bug in a shader compiled by
 PyTorch. `compile_shader` launches one thread per element of the first argument by default:
 
 ```python
@@ -2327,7 +2312,7 @@ lib.diff(y, x)
 ```
 
 ```bash
-.venv/bin/airlean check -- .venv/bin/python examples/demo.py torch-oob
+.venv/bin/airlean check -- .venv/bin/python docs/examples/demo.py torch-oob
 ```
 
 ```
@@ -2497,7 +2482,7 @@ decides their addresses.
 
 ### Framework recipes
 
-See [examples/README.md](../examples/README.md) for starter
+See [docs/examples/README.md](examples/README.md) for starter
 baselines and `airlean record` + `airlean analyze --new-since` recipes for upstream MLX, PyTorch
 MPS, and llama.cpp test suites.
 
@@ -2631,8 +2616,8 @@ airlean kernel default.metallib --kernel vec_add --grid 64 --threadgroup 32 \
 To formally prove a custom kernel meets a functional specification for all inputs and schedules
 ([analyses.md](analyses.md#prove-mode-airlean-prove)), write a `.spec` file alongside the
 `.metal` source and run `airlean prove FILE.metal SPEC`. For example,
-[examples/add.spec](../examples/add.spec) checks
-[examples/add.metal](../examples/add.metal):
+[docs/examples/add.spec](examples/add.spec) checks
+[docs/examples/add.metal](examples/add.metal):
 
 ```text
 kernel add_u32
@@ -2646,13 +2631,13 @@ ensure for i in 0..256: out[i] == (i < n ? a[i] + b[i] : old(out[i]))
 ```
 
 ```bash
-airlean prove examples/add.metal examples/add.spec --conflicts 50000 --json
+airlean prove docs/examples/add.metal docs/examples/add.spec --conflicts 50000 --json
 ```
 
 Use `--only PATTERN` to inspect individual obligation/ensure slices while iterating; filtered runs
 return `"partial"` (exit 3) and never claim `PROVED`. Use `--conflicts N` to cap CaDiCaL conflicts
 per slice and `--max-unroll K` to tune the per-branch symbolic loop unroll bound. See
-[examples/README.md](../examples/README.md) for runnable examples.
+[docs/examples/README.md](examples/README.md) for runnable examples.
 
 ---
 

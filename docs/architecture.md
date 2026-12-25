@@ -25,7 +25,7 @@ decisions, the trust base and the known risks.
 Goals:
 1. Catch real defects across Apple Metal compute kernels, graphics/mesh render pipelines,
    ray-tracing dispatches, Metal 4 / bindless workflows, and translated WebGPU/Vulkan AIR
-   ([BUGS.md](../BUGS.md) is the yardstick).
+   ([bugs.md](bugs.md) is the yardstick).
 2. Analyse kernels as shipped, without changing their sources or the program that launches
    them.
 3. No false positives at strong tiers: a CONFIRMED or DEFINITE finding is intended to be a real bug (subject to the trust base and hardware profiles)
@@ -85,8 +85,8 @@ Lean command (`lean/Cmd/NativeCli.lean`, `NativeChecks.lean`, `VerdictCheck.lean
 `ProveCheck.lean`, `WaveCheck.lean`) verifies verdict seal records (`AIRLEAN_SEAL_LOG`,
 `Verdict/Seal.lean`) so forged or unsealed CONFIRMED/DEFINITE findings are rejected before
 returning. Stage B's search itself also runs in Lean (`leaneval`). The deciders, what each rests
-on and what is proved are in [lean.md](lean.md#what-lean-decides); the table of executables is in
-[lean/README.md](../lean/README.md).
+on and what is proved are in [lean.md](lean.md#what-lean-decides); the list of executables is in
+[developer.md](developer.md#lean-binaries-and-subcommands).
 
 ## Data flow of a run
 
@@ -168,7 +168,7 @@ Outside `check` and `analyze`, Lean also decides `airlean nan-origin` and `analy
 
 ## Module map
 
-Thin Python SDK & recorder boundary (`airlean/`, 24 `.py` files, ~3.3k lines, zero PyObjC/numpy
+Thin Python SDK & recorder boundary (`airlean/`, 12 `.py` files, ~3.1k lines, zero PyObjC/numpy
 runtime dependencies):
 
 | Path | Role |
@@ -179,7 +179,7 @@ runtime dependencies):
 | `airlean/__main__.py`, `airlean/__main__.py`, `airlean/__init__.py` | Frozen `pip`/CLI entrypoint launching `airlean-bin cli` and re-exporting the public Python API. |
 | `airlean/analyze.py`, `airlean/api.py`, `airlean/client.py`, `airlean/analyze.py`, `airlean/errors.py`, `airlean/lean.py`, `airlean/pytest_plugin.py` | Frozen public Python SDK (`check`, `capture`, `run_pipeline`, `load_jsonl`, `Dispatch`/`Finding`, exit codes, `airlean.client` recorder hooks, Lean binary locator & `out/` path resolution, and `pytest --airlean` plugin; [usage.md](usage.md)). |
 | `airlean/lean.py` | Locates `airlean-bin` (22 subcommands in `PROD_SUBCMDS` = `EXES`) and `airlean-test` (`TEST_SUBCMDS`), verifies SHA-256 source/binary freshness stamps, creates POSIX shims, locates `cadical`, and strips `DYLD_*`/`MTLREC_*` with a 120 s timeout for JSON helper calls. |
-| `airlean/profiles/*.json`, `examples/` | 8 declarative Apple Silicon hardware profiles (synced into `Verdict/HwProfiles.lean` and `docs/compat.md` by `scripts/sync_hw_profiles.py`) and minimal runnable examples (`examples/demo.py`, `examples/add.metal`, `examples/add.spec`). |
+| `airlean/profiles/*.json`, `docs/examples/` | 8 declarative Apple Silicon hardware profiles (synced into `Verdict/HwProfiles.lean` and `docs/compat.md` by `scripts/sync_hw_profiles.py`) and minimal runnable examples (`docs/examples/demo.py`, `docs/examples/add.metal`, `docs/examples/add.spec`). |
 
 Native Lean 4 engine and standalone Metal host (`lean/`, `483` `.lean` files total, `442` under
 `lean/AIRLean/`):
@@ -193,14 +193,14 @@ Native Lean 4 engine and standalone Metal host (`lean/`, `483` `.lean` files tot
 | `lean/AIRLean/Symb/`, `lean/AIRLean/Overflow/`, `lean/AIRLean/Prove/`, `lean/AIRLean/Nan/`, `lean/AIRLean/Fuzz/`, `lean/AIRLean/Rec/` | Stage C symbolic all-threads & size mode (`Symb/`), static 32-bit overflow audit (`Overflow/`), specification & equivalence proving (`Prove/`), NaN-origin & shadow-precision deciders (`Nan/`), fuzzer bounds & gates (`Fuzz/`), and fail-closed recording/certificate readers (`Rec/`). |
 | `lean/Cmd/`, `lean/AirleanBin.lean`, `lean/AirleanTest.lean` | Multicall entrypoints `airlean-bin` (22 subcommands: `cli`, `nativecli`, `verdictcheck`, `coveragecheck`, `hazardcheck`, `nancheck`, `apicheck`, `symbcheck`, `fuzzcheck`, `overflowcheck`, `airlean-check`, `monitorcheck`, `leaneval`, `proveCheck`, `metallibparse`, `wavecheck`, and 6 Core Engine subcommands `reportcmd`/`enginecmd`/`reccmd`/`hazardextcmd`/`explainperfcmd`/`utilcmd`) and `airlean-test` (13 subcommands). |
 | `lean/CmdTest/` | `NativeSuite.lean` and `NativeSuiteWaves.lean`: 37 compiled native Lean test suites built as a separate `CmdTest` library (`moreLeancArgs = ["-O0"]`) and dispatched via `airlean-test native-suite`. |
-| `lean/ffi/metal_host.m` | Standalone Objective-C Metal host (`airlean-metal-host`, built via `scripts/build_native_host.sh`), strictly outside Lean's TCB; executes GPU queries, Stage A/D Metal replay, and zero-Python `--record` over `IO.Process` JSON. |
+| `lean/ffi/metal_host.m` | Standalone Objective-C Metal host (`airlean-metal-host`, compiled via `clang -fobjc-arc -O2 -framework Foundation -framework Metal lean/ffi/metal_host.m -o out/bin/airlean-metal-host`), strictly outside Lean's TCB; executes GPU queries, Stage A/D Metal replay, and zero-Python `--record` over `IO.Process` JSON. |
 
 Tests and verification scripts (`tests/`, `scripts/`):
 
 | Path | Role |
 |---|---|
-| `tests/` | 8 root pytest files (~587 lines, 28 fast tests): `conftest.py`, `test_native_suite.py` (invokes all 37 `airlean-test native-suite` suites), `test_contracts.py` (frozen `tests/api-v1.json` & CLI/API contracts), `test_native_cli_e2e.py`, `test_regression_bugs.py`, `test_recorder_and_api.py`, `test_metal_host.py`, and `test_docs_and_hygiene.py`, plus `contracts/`, `data/`, `fixtures/`, `golden/`, `kernels/`. |
-| `scripts/` | 12 CI/release/verification scripts: `preflight.sh`, `build_native_host.sh`, `build_wheel.py`, `check_skips.py`, `generate_sbom.py`, `lean_forbidden.py`, `lean_mutants.py`, `lean_interp_crosscheck.py`, `arch_lint.py`, `prepublish_audit.py`, `sync_hw_profiles.py`, `sanitize_recorder.sh`. |
+| `tests/` | 3 root pytest modules (`test_lean.py`, `test_cli_and_host.py`, `test_sdk.py`; 31 fast tests, 0 skipped), `conftest.py`, `api-v1.json`, and `fixtures/regress/`. |
+| `scripts/` | 7 CI/release/verification scripts (`preflight.sh`, `audit.py`, `release.py`, `lean_forbidden.py`, `lean_mutants.py`, `lean_interp_crosscheck.py`, `sync_hw_profiles.py` + `tsan_stress.m`). |
 
 ## Stage B semantics in brief
 
@@ -293,7 +293,7 @@ does not model. The fuzzer still covers these paths at the API level.
 
 | Decision | Why |
 |---|---|
-| **Record real launches instead of specifying kernels.** Only recorded launches are analysed | Many bugs live in the host's choice of launch, and the recorded launch is exactly the precondition a specification would have to assume. Running kernels with made-up launch sizes produced many false races ([BUGS.md](../BUGS.md) section C). Per-kernel specifications would be needed for tens of thousands of kernels before the first finding |
+| **Record real launches instead of specifying kernels.** Only recorded launches are analysed | Many bugs live in the host's choice of launch, and the recorded launch is exactly the precondition a specification would have to assume. Running kernels with made-up launch sizes produced many false races ([bugs.md](bugs.md) section C). Per-kernel specifications would be needed for tens of thousands of kernels before the first finding |
 | **Analyse the AIR that shipped.** It is extracted from the shipped metallib; runtime-compiled kernels are compiled from the captured source with the captured options | Recompiling a library's sources does not guarantee the shipped bitcode |
 | **GPU replay is a detection stage** (stage A), not only a validation aid | The validation layer reports out-of-bounds accesses observed on the GPU, and the chained replay recovers inputs that snapshots miss, which stage B then uses |
 | **Poison and undef are reported where they are observed**, with taint for generated data and tiers | A strict semantics (an `nsw` violation or an `undef` use as an immediate error) rejects correct kernels: LLVM legally hoists `nsw` arithmetic and leaves `undef` in vector lanes |
@@ -344,7 +344,7 @@ model; numerical and algorithmic bugs need a reference, which the fuzzer provide
   disappear on fixed twins; negative controls and false-positive regressions stay clean.
 - **Frozen contracts & hygiene** (`tests/test_lean.py`, `tests/test_lean.py`,
   `tests/test_sdk.py`): pins `tests/api-v1.json`, exit codes, hardware
-  profile sync, `arch_lint.py`, `prepublish_audit.py`, and recorder/Python API contracts.
+  profile sync, `audit.py`, and recorder/Python API contracts.
 - **GPU & Metal host checks** (`tests/test_cli_and_host.py`, `airlean doctor --probes`,
   `airlean selftest`): verifies `lean/ffi/metal_host.m`, per-run GPU validation & ordering
   canaries (planted OOB and race kernels paired with clean twins), and Stage A/D hardware behavior.
@@ -356,7 +356,7 @@ model; numerical and algorithmic bugs need a reference, which the fuzzer provide
   forbidden primitives and zero `partial def`s under `lean/AIRLean/`, and validates proof
   resilience under mutation.
 - **Benchmark** ([apple-gpu.md](apple-gpu.md)): historical re-detection, held-out, and
-  planted-defect measurements of how many bugs of `BUGS.md` the tool detects and how many
+  planted-defect measurements of how many bugs of `docs/bugs.md` the tool detects and how many
   CONFIRMED/DEFINITE findings appear on clean controls (`0`).
 
 ## Risks and open problems
@@ -880,7 +880,7 @@ the corpus below; `tests/test_lean.py` checks the recording schema contract.
 The compatibility corpus `tests/fixtures/formats/` holds one small recording of each version,
 made by that version's recorder from `tests/fixtures/formats/program.py` (the metallib and
 interpreter paths are rewritten to `/corpus/...`).
-`tests/fixtures/golden-v0.1/` holds the recordings of the MLX programs in `examples/` made by the
+`tests/fixtures/golden-v0.1/` holds the recordings of the MLX programs in `docs/examples/` made by the
 v0.1 recorder (format 1.2), paths rewritten the same way; both corpora are read by the native Lean
 recording reader and regression tests (`airlean-test native-suite`, `tests/test_lean.py`).
 

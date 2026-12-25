@@ -1,5 +1,0 @@
-{
-  "note": "Expected skipped test nodeids allowed by scripts/preflight.sh. Lean-native E2E suite runs with zero skips on macOS CI.",
-  "default": [],
-  "gpu": []
-}
