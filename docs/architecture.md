@@ -179,7 +179,7 @@ runtime dependencies):
 | `airlean/__main__.py`, `airlean/__main__.py`, `airlean/__init__.py` | Frozen `pip`/CLI entrypoint launching `airlean-bin cli` and re-exporting the public Python API. |
 | `airlean/analyze.py`, `airlean/api.py`, `airlean/client.py`, `airlean/analyze.py`, `airlean/errors.py`, `airlean/lean.py`, `airlean/pytest_plugin.py` | Frozen public Python SDK (`check`, `capture`, `run_pipeline`, `load_jsonl`, `Dispatch`/`Finding`, exit codes, `airlean.client` recorder hooks, Lean binary locator & `out/` path resolution, and `pytest --airlean` plugin; [usage.md](usage.md)). |
 | `airlean/lean.py` | Locates `airlean-bin` (22 subcommands in `PROD_SUBCMDS` = `EXES`) and `airlean-test` (`TEST_SUBCMDS`), verifies SHA-256 source/binary freshness stamps, creates POSIX shims, locates `cadical`, and strips `DYLD_*`/`MTLREC_*` with a 120 s timeout for JSON helper calls. |
-| `airlean/profiles/*.json`, `examples/` | 8 declarative Apple Silicon hardware profiles (synced into `Verdict/HwProfiles.lean` and `docs/compat.md` by `scripts/sync_hw_profiles.py`) and minimal runnable examples (`examples/demo.py`, `examples/add.metal`, `examples/add.spec`). |
+| `airlean/profiles/*.json`, `docs/examples/` | 8 declarative Apple Silicon hardware profiles (synced into `Verdict/HwProfiles.lean` and `docs/compat.md` by `scripts/sync_hw_profiles.py`) and minimal runnable examples (`docs/examples/demo.py`, `docs/examples/add.metal`, `docs/examples/add.spec`). |
 
 Native Lean 4 engine and standalone Metal host (`lean/`, `483` `.lean` files total, `442` under
 `lean/AIRLean/`):
@@ -880,7 +880,7 @@ the corpus below; `tests/test_lean.py` checks the recording schema contract.
 The compatibility corpus `tests/fixtures/formats/` holds one small recording of each version,
 made by that version's recorder from `tests/fixtures/formats/program.py` (the metallib and
 interpreter paths are rewritten to `/corpus/...`).
-`tests/fixtures/golden-v0.1/` holds the recordings of the MLX programs in `examples/` made by the
+`tests/fixtures/golden-v0.1/` holds the recordings of the MLX programs in `docs/examples/` made by the
 v0.1 recorder (format 1.2), paths rewritten the same way; both corpora are read by the native Lean
 recording reader and regression tests (`airlean-test native-suite`, `tests/test_lean.py`).
 

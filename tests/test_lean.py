@@ -172,7 +172,6 @@ def test_markdown_relative_links_resolve() -> None:
         ROOT / "BUGS.md",
         *(ROOT / "docs").rglob("*.md"),
         *(ROOT / ".github").rglob("*.md"),
-        ROOT / "examples" / "README.md",
         ROOT / "lean" / "README.md",
         ROOT / "scripts" / "README.md",
         ROOT / "tests" / "README.md",

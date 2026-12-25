@@ -1,14 +1,14 @@
 """Runnable Metal / MLX / PyTorch MPS buggy-vs-fixed demo kernels for `airlean check`.
 
 Usage:
-    airlean check -- python examples/demo.py mlx-oob
-    airlean check -- python examples/demo.py mlx-oob-fixed
-    airlean check -- python examples/demo.py mlx-race
-    airlean check -- python examples/demo.py mlx-race-fixed
-    airlean check -- python examples/demo.py torch-oob
-    airlean check -- python examples/demo.py torch-oob-fixed
-    airlean check -- python examples/demo.py metal-oob
-    airlean check -- python examples/demo.py metal-oob-fixed
+    airlean check -- python docs/examples/demo.py mlx-oob
+    airlean check -- python docs/examples/demo.py mlx-oob-fixed
+    airlean check -- python docs/examples/demo.py mlx-race
+    airlean check -- python docs/examples/demo.py mlx-race-fixed
+    airlean check -- python docs/examples/demo.py torch-oob
+    airlean check -- python docs/examples/demo.py torch-oob-fixed
+    airlean check -- python docs/examples/demo.py metal-oob
+    airlean check -- python docs/examples/demo.py metal-oob-fixed
 """
 from __future__ import annotations
 

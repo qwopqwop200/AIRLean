@@ -84,13 +84,13 @@ checkout it runs that checkout's code (a git worktree, for example).
 ## 2-minute walkthrough
 
 Catch, explain, fix, and re-verify a real GPU out-of-bounds bug end to end (uses
-[examples/demo.py mlx-oob](../examples/demo.py), or run `airlean demo` / `airlean kernel` for a
+[docs/examples/demo.py mlx-oob](examples/demo.py), or run `airlean demo` / `airlean kernel` for a
 standalone `.metal` file without MLX):
 
 1. **Check the buggy script** (passing a `.py` script automatically uses the active non-SIP Python
    interpreter; `--keep` preserves the recording for `explain`):
    ```bash
-   airlean check --out out/recordings/walkthrough.jsonl --keep examples/demo.py mlx-oob
+   airlean check --out out/recordings/walkthrough.jsonl --keep docs/examples/demo.py mlx-oob
    ```
    ```text
    [CONFIRMED] oob-read in custom_kernel_diff_float_float [your kernel (mx.fast.metal_kernel)] (examples/demo.py mlx-oob:9): GPU shader validation: invalid load at device/constant offset 16384 [seq 1, id ...]
@@ -106,7 +106,7 @@ standalone `.metal` file without MLX):
    `--patch` checks an advisory bounds guard in Stage B to confirm it eliminates the finding.
 
 3. **Apply the bounds fix** (guard the tail thread and size the output to 4095 elements, as in
-   [examples/demo.py mlx-oob-fixed](../examples/demo.py)):
+   [docs/examples/demo.py mlx-oob-fixed](examples/demo.py)):
    ```metal
    uint i = thread_position_in_grid.x;
    if (i + 1 >= inp_shape[0]) return;
@@ -115,7 +115,7 @@ standalone `.metal` file without MLX):
 
 4. **Re-run `airlean check` to confirm 0 findings (exit `0`):**
    ```bash
-   airlean check examples/demo.py mlx-oob-fixed
+   airlean check docs/examples/demo.py mlx-oob-fixed
    ```
    ```text
    coverage: 2 launches recorded
@@ -1051,16 +1051,16 @@ for machine-readable output ([schema/doctor-v1.json](schema/doctor-v1.json); def
 
 ### `airlean demo`
 
-Runs `airlean check` on [examples/demo.py mlx-oob](../examples/demo.py), a custom MLX kernel
+Runs `airlean check` on [docs/examples/demo.py mlx-oob](examples/demo.py), a custom MLX kernel
 whose last thread reads one element past the end of its input
 ([usage.md](usage.md)), then explains the output. With PyTorch and no MLX it
-uses [examples/demo.py torch-oob](../examples/demo.py); with neither, it falls back to the
-bundled Metal example (`examples/demo.py metal-oob`). In installed wheels, it uses the
+uses [docs/examples/demo.py torch-oob](examples/demo.py); with neither, it falls back to the
+bundled Metal example (`docs/examples/demo.py metal-oob`). In installed wheels, it uses the
 built-in Metal demo shader without needing the source checkout. The exit status is the
 check's: 1, since the example has a bug. A few seconds; the expected output is in the
 [README](../README.md#quick-start).
 
-Every program in [examples/](../examples/) has a fixed twin (`*_fixed.py`) and an `.expected`
+Every program in [docs/examples/](examples/) has a fixed twin (`*_fixed.py`) and an `.expected`
 file with the lines its check must print (` ... ` stands for the parts that vary, such as AIR line
 numbers).
 
@@ -1096,7 +1096,7 @@ check (exit 3; the worst verdict wins). A file that is not a certificate is a us
 ### `airlean prove`
 
 ```bash
-.venv/bin/airlean prove examples/add.metal examples/add.spec
+.venv/bin/airlean prove docs/examples/add.metal docs/examples/add.spec
 ```
 
 Proves that a kernel meets a specification for all inputs and thread schedules (exit 0), or
@@ -1622,7 +1622,7 @@ End-to-end flow from initial detection to verified certificate, standalone repro
    ```bash
    airlean check --out out/recordings/tutorial.jsonl --keep \
      --witness out/results/tutorial-certs --json out/results/tutorial.json \
-     -- .venv/bin/python examples/demo.py mlx-oob
+     -- .venv/bin/python docs/examples/demo.py mlx-oob
    ```
    Copy the 16-hex `<FP>` from the `[DEFINITE]` finding (`id <FP>`).
 2. **Inspect witness thread & advisory patch:**
@@ -1642,7 +1642,7 @@ End-to-end flow from initial detection to verified certificate, standalone repro
 5. **Render HTML report and diff against the fix:**
    ```bash
    airlean report out/results/tutorial.json --format html:out/results/tutorial.html
-   airlean check --json out/results/tutorial-fixed.json -- .venv/bin/python examples/demo.py mlx-oob-fixed
+   airlean check --json out/results/tutorial-fixed.json -- .venv/bin/python docs/examples/demo.py mlx-oob-fixed
    airlean diff out/results/tutorial.json out/results/tutorial-fixed.json
    ```
 6. **Before filing upstream** ([analyses.md](analyses.md#confirming-a-new-finding)): reproduce on latest upstream `main` in a fresh process, include the smallest repro + `environment` block from the JSON, and state the root-cause line concisely.
@@ -2261,12 +2261,12 @@ them under `airlean check`. Nothing in the program changes. `airlean kernel` che
 without a program, and `airlean.check()` / `airlean.capture()` ([usage.md](usage.md)) check a single
 call or block from Python (below).
 
-The programs below are in [examples/](../examples/), each with a fixed twin and an `.expected`
+The programs below are in [docs/examples/](examples/), each with a fixed twin and an `.expected`
 file describing the findings `airlean check` reports.
 
 ### MLX: `mx.fast.metal_kernel`
 
-[examples/demo.py mlx-oob](../examples/demo.py) computes a forward difference and launches one
+[docs/examples/demo.py mlx-oob](examples/demo.py) computes a forward difference and launches one
 thread per input element, so the last thread reads one element past the end of `inp`:
 
 ```python
@@ -2282,24 +2282,24 @@ mx.eval(y)
 ```
 
 ```bash
-.venv/bin/airlean check -- .venv/bin/python examples/demo.py mlx-oob
+.venv/bin/airlean check -- .venv/bin/python docs/examples/demo.py mlx-oob
 ```
 
 ```
 [CONFIRMED] oob-read in custom_kernel_diff_float_float [your kernel (mx.fast.metal_kernel)] (examples/demo.py mlx-oob:9): GPU shader validation: invalid load at device/constant offset 16384
-  python: evaluated at examples/demo.py mlx-oob:16 (mx.eval)
+  python: evaluated at docs/examples/demo.py mlx-oob:16 (mx.eval)
   what to do: bound the index by the buffer's length: check the grid against the data size and guard the threads of partial threadgroups
 [DEFINITE] oob-read in custom_kernel_diff_float_float [your kernel (mx.fast.metal_kernel)] (examples/demo.py mlx-oob:9, AIR line 12) thread (255, 0, 0) of threadgroup (15, 0, 0): read of 4 bytes at offset 16384 of buffer(0) 'inp', size 16384 (neighbour fill: the GPU read those bytes past the buffer) [DEFINITE: preview checker; CONFIRMED with --preview]
-  python: evaluated at examples/demo.py mlx-oob:16 (mx.eval)
+  python: evaluated at docs/examples/demo.py mlx-oob:16 (mx.eval)
   what to do: bound the index by the buffer's length: check the grid against the data size and guard the threads of partial threadgroups
 ```
 
-The exit status is 1. The fixed twin ([mlx_oob_fixed.py](../examples/demo.py)) makes
+The exit status is 1. The fixed twin ([mlx_oob_fixed.py](examples/demo.py)) makes
 the output one element shorter and returns early in the threads past its end
 (`if (i + 1 >= inp_shape[0]) return;`); `check` then prints `no findings in 2 of 2 launches`
 and exits 0. The second launch is MLX's own `arange`.
 
-[examples/demo.py mlx-race](../examples/demo.py) reverses blocks of 64 values through
+[docs/examples/demo.py mlx-race](examples/demo.py) reverses blocks of 64 values through
 threadgroup memory without a barrier between the writes and the reads:
 
 ```
@@ -2311,7 +2311,7 @@ on some runs; the evaluator's DEFINITE does not depend on that. The fixed twin a
 
 ### PyTorch: `torch.mps.compile_shader`
 
-[examples/demo.py torch-oob](../examples/demo.py) has the same bug in a shader compiled by
+[docs/examples/demo.py torch-oob](examples/demo.py) has the same bug in a shader compiled by
 PyTorch. `compile_shader` launches one thread per element of the first argument by default:
 
 ```python
@@ -2327,7 +2327,7 @@ lib.diff(y, x)
 ```
 
 ```bash
-.venv/bin/airlean check -- .venv/bin/python examples/demo.py torch-oob
+.venv/bin/airlean check -- .venv/bin/python docs/examples/demo.py torch-oob
 ```
 
 ```
@@ -2497,7 +2497,7 @@ decides their addresses.
 
 ### Framework recipes
 
-See [examples/README.md](../examples/README.md) for starter
+See [docs/examples/README.md](examples/README.md) for starter
 baselines and `airlean record` + `airlean analyze --new-since` recipes for upstream MLX, PyTorch
 MPS, and llama.cpp test suites.
 
@@ -2631,8 +2631,8 @@ airlean kernel default.metallib --kernel vec_add --grid 64 --threadgroup 32 \
 To formally prove a custom kernel meets a functional specification for all inputs and schedules
 ([analyses.md](analyses.md#prove-mode-airlean-prove)), write a `.spec` file alongside the
 `.metal` source and run `airlean prove FILE.metal SPEC`. For example,
-[examples/add.spec](../examples/add.spec) checks
-[examples/add.metal](../examples/add.metal):
+[docs/examples/add.spec](examples/add.spec) checks
+[docs/examples/add.metal](examples/add.metal):
 
 ```text
 kernel add_u32
@@ -2646,13 +2646,13 @@ ensure for i in 0..256: out[i] == (i < n ? a[i] + b[i] : old(out[i]))
 ```
 
 ```bash
-airlean prove examples/add.metal examples/add.spec --conflicts 50000 --json
+airlean prove docs/examples/add.metal docs/examples/add.spec --conflicts 50000 --json
 ```
 
 Use `--only PATTERN` to inspect individual obligation/ensure slices while iterating; filtered runs
 return `"partial"` (exit 3) and never claim `PROVED`. Use `--conflicts N` to cap CaDiCaL conflicts
 per slice and `--max-unroll K` to tune the per-branch symbolic loop unroll bound. See
-[examples/README.md](../examples/README.md) for runnable examples.
+[docs/examples/README.md](examples/README.md) for runnable examples.
 
 ---
 

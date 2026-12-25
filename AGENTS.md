@@ -55,8 +55,8 @@ replay, the Metal host, or verdicts.
 | `airlean/` (flat Python boundary, ~3.1k lines, 12 `.py` files) | Frozen public entrypoints (`__init__.py`, `__main__.py`, `api.py`, `client.py`, `errors.py`, `analyze.py`, `pytest_plugin.py`, `lean.py`, `recorder.py`, `py.typed`), the recorder (`interpose.m`, `pyhook/` for PyTorch MPS / MLX tensor extents), and declarative Apple Silicon hardware profiles (`airlean/profiles/*.json`, 8 profiles, synced into `Verdict/HwProfiles.lean` and `docs/compat.md` by `scripts/sync_hw_profiles.py`); zero PyObjC/numpy runtime deps |
 | `action.yml` | composite GitHub Action (`docs/usage.md`; excluded from Python wheels) |
 | `tests/` | Focused E2E & contract pytest suite (`conftest.py`, `test_lean.py`, `test_cli_and_host.py`, `test_sdk.py`; 31 fast tests, 0 skipped) plus `api-v1.json`, `skip_baseline.json`, and `fixtures/regress/` |
-| `scripts/`, `examples/` | 11 CI/release/verification scripts (`preflight.sh`, `build_native_host.sh`, `build_wheel.py`, `generate_sbom.py`, `lean_forbidden.py`, `lean_mutants.py`, `lean_interp_crosscheck.py`, `arch_lint.py`, `prepublish_audit.py`, `sync_hw_profiles.py`, `sanitize_recorder.sh`) & minimal examples (`demo.py`, `add.metal`, `add.spec`) |
-| `docs/` | 8 consolidated user/architecture/proof guides ([docs/README.md](docs/README.md)), `schema/`, `assets/`, `audit/` |
+| `scripts/` | 11 CI/release/verification scripts (`preflight.sh`, `build_native_host.sh`, `build_wheel.py`, `generate_sbom.py`, `lean_forbidden.py`, `lean_mutants.py`, `lean_interp_crosscheck.py`, `arch_lint.py`, `prepublish_audit.py`, `sync_hw_profiles.py`, `sanitize_recorder.sh`) |
+| `docs/` | 8 consolidated user/architecture/proof guides ([docs/README.md](docs/README.md)), `examples/` (`demo.py`, `add.metal`, `add.spec`), `schema/`, `assets/`, `audit/` |
 | `BUGS.md` | public upstream bug list (standalone repros live in `qwopqwop200/AIRLean-bugs`) |
 
 ## Rules

@@ -300,8 +300,8 @@ model defines (`lean/AIRLean/Sem`, [lean.md](lean.md)). The kernel is the AIR Ap
 makes from your source, compiled as `airlean kernel` compiles it (fast math, `mathMode` 2).
 
 ```
-$ airlean prove examples/add.metal examples/add.spec
-PROVED: add (examples/add.metal, examples/add.spec)
+$ airlean prove docs/examples/add.metal docs/examples/add.spec
+PROVED: add (examples/add.metal, docs/examples/add.spec)
   certificate: checked, not saved (--cert DIR)
   times (ms): check 740, samples 20, sat 2309, symbolic 5
 ```
@@ -392,7 +392,7 @@ ensure for i in 0..N: out[i] == (i < n ? a[i] + b[i] : old(out[i]))
   built-ins `fabs`, `fmin`, `fmax`, `floor`, `ceil`, `trunc`, `rint`, `round`, `saturate`, and
   `sqrt`.
 
-See [examples/add.metal](../examples/add.metal) and [examples/add.spec](../examples/add.spec) for a complete runnable spec (bounds-checked `add`).
+See [docs/examples/add.metal](examples/add.metal) and [docs/examples/add.spec](examples/add.spec) for a complete runnable spec (bounds-checked `add`).
 from an index buffer (`gather`) and the same without the check (`gather_unchecked`, REFUTED: an
 index past the end reads outside `src`), a threadgroup tree reduction with barriers (`reduce`), the same over four threadgroups
 (`reduce_groups`) and the loop stopping one step early (`reduce_short`, REFUTED), a prefix scan (`scan`), a hash of shifts,

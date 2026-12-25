@@ -15,4 +15,4 @@ Start with the [README quick start](../README.md#quick-start), then [usage.md](u
 ## Schemas & ledgers
 
 - `docs/schema/*.json` — JSON schemas (`findings-v1`, `doctor-v1`, `explain-v1`, `diagnostics-v1`, `diff-v1`, `osv-v1`, `stream-v1`, `recording-v2`, `hw-profile-v1`, `kernel-spec-v1`, `prove-v1`).
-- [GitHub Releases](https://github.com/qwopqwop200/AIRLean/releases), [BUGS.md](../BUGS.md), [scripts/README.md](../scripts/README.md), [examples/README.md](../examples/README.md), [tests/README.md](../tests/README.md).
+- [GitHub Releases](https://github.com/qwopqwop200/AIRLean/releases), [BUGS.md](../BUGS.md), [examples/README.md](examples/README.md), [scripts/README.md](../scripts/README.md), [tests/README.md](../tests/README.md).

@@ -87,15 +87,15 @@ airlean setup --lean
 
 `airlean doctor --probes` finishes with `all checks passed` on a tested build (or `0 failed, 1 warning(s)` with a `tested build` note on other Apple Silicon chips/OS builds; see [troubleshooting](docs/usage.md#troubleshooting)).
 
-`airlean demo` runs [examples/demo.py mlx-oob](examples/demo.py) (falling back to PyTorch or a bundled Metal kernel), whose last thread reads one element past `inp`, and exits `1`:
+`airlean demo` runs [docs/examples/demo.py mlx-oob](docs/examples/demo.py) (falling back to PyTorch or a bundled Metal kernel), whose last thread reads one element past `inp`, and exits `1`:
 
 ```text
-[CONFIRMED] oob-read in custom_kernel_diff_float_float [your kernel (mx.fast.metal_kernel)] (examples/demo.py mlx-oob:9): GPU shader validation: invalid load at device/constant offset 16384 [seq 1, id ...]
-  python: evaluated at examples/demo.py mlx-oob:16 (mx.eval)
+[CONFIRMED] oob-read in custom_kernel_diff_float_float [your kernel (mx.fast.metal_kernel)] (docs/examples/demo.py mlx-oob:9): GPU shader validation: invalid load at device/constant offset 16384 [seq 1, id ...]
+  python: evaluated at docs/examples/demo.py mlx-oob:16 (mx.eval)
   what to do: bound the index by the buffer's length: check the grid against the data size and guard the threads of partial threadgroups
   next: airlean export <recording> --fingerprint ...
-[DEFINITE] oob-read in custom_kernel_diff_float_float [your kernel (mx.fast.metal_kernel)] (examples/demo.py mlx-oob:9, AIR line 12) thread (255, 0, 0) of threadgroup (15, 0, 0): read of 4 bytes at offset 16384 of buffer(0) 'inp', size 16384 (neighbour fill: the GPU read those bytes past the buffer) [DEFINITE: preview checker; CONFIRMED with --preview] [seq 1, id ...]
-  python: evaluated at examples/demo.py mlx-oob:16 (mx.eval)
+[DEFINITE] oob-read in custom_kernel_diff_float_float [your kernel (mx.fast.metal_kernel)] (docs/examples/demo.py mlx-oob:9, AIR line 12) thread (255, 0, 0) of threadgroup (15, 0, 0): read of 4 bytes at offset 16384 of buffer(0) 'inp', size 16384 (neighbour fill: the GPU read those bytes past the buffer) [DEFINITE: preview checker; CONFIRMED with --preview] [seq 1, id ...]
+  python: evaluated at docs/examples/demo.py mlx-oob:16 (mx.eval)
   what to do: bound the index by the buffer's length: check the grid against the data size and guard the threads of partial threadgroups
   next: airlean explain <recording> --fingerprint ...
 coverage: 2 launches recorded
