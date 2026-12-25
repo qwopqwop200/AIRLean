@@ -6,10 +6,9 @@ import AIRLean.IR.Kernel
 # The AIR facts of a kernel in an AIR file (`hazardcheck` `air_file`)
 
 `HazardAir`'s facts (`forms_pointers`, `host_sync`, `modes`) of what a kernel uses of an AIR
-file (`IR.Kernel.parseKernel`): Python names the file and the kernel (`airlean/hazard/
-bindings.py`, `air_facts`) and no longer parses or trims the AIR itself. A row is `[path, kernel,
-function constants]`; the answer is the facts, or `"!why"` when the file cannot be read or
-parsed.
+file (`IR.Kernel.parseKernel`), dispatched natively by `Cmd.HazardCheck` / `Cmd.HazardExtCmd`.
+A row is `[path, kernel, function constants]`; the answer is the facts, or `"!why"` when the file
+cannot be read or parsed.
 -/
 
 namespace AIRLean.HazardAirFile

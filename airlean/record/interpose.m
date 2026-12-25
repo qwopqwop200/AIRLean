@@ -10,12 +10,16 @@
 //                         offset ("data_before"), which negative-stride kernels read
 //   MTLREC_SNAPSHOT_MAX   per-buffer snapshot cap in bytes (default 64 MiB); a binding whose
 //                         visible bytes exceed it gets a window [offset, offset + cap) only
-//                         (len(data) < length; MTLREC_SNAPSHOT_WINDOW=0: no snapshot at all)
+//                         (len(data) < length)
+//   MTLREC_SNAPSHOT_WINDOW=0  disable partial window snapshots when a binding exceeds
+//                         MTLREC_SNAPSHOT_MAX (default: 1, snapshot [offset, offset + cap))
 //   MTLREC_SNAPSHOT_PRIVATE=0  do not snapshot private-storage buffers (default: copied out
 //                         through a blit on the recorder's own queue when final)
 //   MTLREC_DEDUPE_N       snapshot each launch signature at most N times (default: unlimited);
 //                         later launches are recorded without data, "skipped": "dedupe" (see
 //                         dedupe_signature)
+//   MTLREC_KEEP_KERNELS   comma-separated kernel names or glob patterns exempt from dedupe
+//                         skipping
 //   MTLREC_MAX_BYTES      stop snapshotting once the main JSONL and the blob store hold this
 //                         many bytes on disk; later
 //                         dispatches are still recorded, without data, "skipped": "budget"
@@ -27,14 +31,25 @@
 //   MTLREC_GPU_INFLIGHT   bytes of GPU-snapshot staging in flight at once (default: an eighth
 //                         of the device's recommended working set, 1 to 4 GiB); a binding
 //                         over it gets no GPU copy
+//   MTLREC_GPU_ERROR_STATUS=1  request MTLCommandBufferErrorOptionEncoderExecutionStatus on
+//                         command buffers and insert debug signposts for GPU fault attribution
 //   MTLREC_AFTER=1        also snapshot bound buffers when the command buffer completes
 //                         (written to $MTLREC_OUT.after.jsonl as {seq,index,data})
+//   MTLREC_BLOB_FILE      path to a shared blob store reused across runs (default:
+//                         $MTLREC_OUT.blobs)
+//   MTLREC_BLOB_CODEC     blob compression codec: auto (default), zlib, shuffle4-zlib
+//                         (or shuffle-zlib), shuffle2-zlib, or lz4
+//   MTLREC_BLOB_LEVEL     zlib compression level 1..9 (default: 1; 6 for shuffle*-zlib)
 //   MTLREC_LIBDIR         where metallibs loaded from memory (newLibraryWithData:) are saved
 //                         (default: <dir of MTLREC_OUT>/libs)
 //   MTLREC_TRACE=1        log every hooked call to stderr
 //   MTLREC_CENSUS=1       count the program's calls of Metal methods the recorder does not
 //                         hook; the exit meta line names them ("census", see "API census")
 //   MTLREC_EVENTS=0       do not write the ordering trace $MTLREC_OUT.events.jsonl (default: on)
+//   MTLREC_GUARD=1        install SIGBUS/SIGSEGV page-guard handlers to trap host accesses to
+//                         GPU-in-flight shared buffers (requires MTLREC_EVENTS != 0)
+//   MTLREC_ROTATE_SIGNAL=0  disable SIGUSR1 log rotation (default: enabled when SIGUSR1 is
+//                         SIG_DFL)
 //   MTLREC_CHILDREN       which child processes get the recorder: all (default), python (only
 //                         executables whose name starts with "python"), none; the others are
 //                         started without it and named by an "unrecorded-child" note, why
@@ -72,7 +87,8 @@
 // that execs itself keeps its pid but runs the constructor again (new epoch, counters from 0),
 // and a fork child (pthread_atfork) gets a new epoch and continues its parent's counters. So
 // seq, n and command buffer ids are unique per (pid, epoch), never per pid alone.
-// $MTLREC_OUT.events.jsonl: the ordering trace read by airlean/hazard/, one JSON object per
+// $MTLREC_OUT.events.jsonl: the ordering trace read by the Lean hazard engine
+// (`airlean-bin hazardextcmd` / `lean/AIRLean/`), one JSON object per
 // host-side Metal call that orders GPU work, in call order ("n": counter per (pid, epoch)).
 // Kinds ("ev"): cb (command buffer created: cb, q, unretained), enc (encoder created: enc, cb,
 // kind compute|blit, concurrent), end (endEncoding), dispatch (seq of the dispatch line, enc,
@@ -1347,7 +1363,7 @@ static pthread_mutex_t g_blob_lock;   // protects g_blob_set, g_src_blobs, and g
 static NSMutableDictionary *g_src_blobs;  // source text -> its blob id (sources repeat)
 static NSString *g_shared_blobs_path; // non-nil when MTLREC_BLOB_FILE shares one blob store across runs
 static char *g_shared_blobs_cpath;    // C copy of MTLREC_BLOB_FILE for async-safe fork_child reopen
-static int g_blob_codec;              // 0 auto (min of raw, uniform, zlib, shuffle4+zlib, shuffle2+zlib), 1 zlib, 2 shuffle4+zlib, 3 lz4, 4 shuffle2+zlib
+static int g_blob_codec;              // 0 auto (min of raw, uniform [codec 5], zlib, shuffle4+zlib, shuffle2+zlib), 1 zlib, 2 shuffle4+zlib, 3 lz4, 4 shuffle2+zlib; record codec 0..5 (5 uniform-fill)
 static int g_blob_level = 1;          // zlib compression level 1..9
 static off_t g_blob_known_end = -1;   // last validated EOF of g_blobs under g_blob_lock
 
@@ -4600,8 +4616,8 @@ static NSMutableDictionary *binding_dict(id<MTLBuffer> b, NSInteger index, NSUIn
 }
 
 // The dedupe signature of a launch: two launches with the same one have the same
-// airlean.engine.pipeline.launch_signature, so the analysis takes a skipped launch as represented by
-// a recorded one (tests/recorder/test_record.py compares the two). Its parts: kernel, code (code_key:
+// launch signature in the Lean recording/pipeline reader, so the analysis takes a skipped launch as
+// represented by a recorded one (see tests/test_recorder_and_api.py). Its parts: kernel, code (code_key:
 // source or library, function constants, linked functions), dispatch kind, grid and
 // threadgroup size, threadgroup memory, setBytes data, each buffer binding's length, offset and
 // PyTorch input extent, the bound textures' descriptions (TEX_SIG_KEYS) and the

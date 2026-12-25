@@ -45,6 +45,8 @@ inductive Subcommand where
   | recCmd
   | recInfo
   | recValidate
+  | recKernels
+  | recRedact
   | recRotate
   | recPack
   | recUnpack
@@ -95,6 +97,8 @@ def Subcommand.cmdPath : Subcommand → List String
   | .recCmd => ["rec"]
   | .recInfo => ["rec", "info"]
   | .recValidate => ["rec", "validate"]
+  | .recKernels => ["rec", "kernels"]
+  | .recRedact => ["rec", "redact"]
   | .recRotate => ["rec", "rotate"]
   | .recPack => ["rec", "pack"]
   | .recUnpack => ["rec", "unpack"]
@@ -150,6 +154,8 @@ def Subcommand.ofPath? : List String → Option Subcommand
   | ["rec"] => some .recCmd
   | ["rec", "info"] => some .recInfo
   | ["rec", "validate"] => some .recValidate
+  | ["rec", "kernels"] => some .recKernels
+  | ["rec", "redact"] => some .recRedact
   | ["rec", "rotate"] => some .recRotate
   | ["rec", "pack"] => some .recPack
   | ["rec", "unpack"] => some .recUnpack
@@ -182,7 +188,7 @@ def Subcommand.ofPath? : List String → Option Subcommand
 def allContractCommands : List Subcommand :=
   [ .root, .check, .analyze, .record, .diagnose, .perf, .merge, .stream, .verify,
     .kernel, .exportCmd, .setup, .doctor, .env, .demo, .selftest, .clean,
-    .recCmd, .recInfo, .recValidate, .recRotate, .recPack, .recUnpack,
+    .recCmd, .recInfo, .recValidate, .recKernels, .recRedact, .recRotate, .recPack, .recUnpack,
     .report, .diff, .osv, .osvExport, .osvCheck, .reportFp, .nanOrigin,
     .prove, .verifyOpt, .explain, .metallibAudit, .hwLitmus, .verifyDet,
     .webgpuGate, .constTime, .airReduce, .checkBatchInvariant, .completion, .init,
@@ -222,7 +228,7 @@ private def mkOptVal (canonical : String) (names : List String) (defaultVal meta
 private def mkMulti (canonical : String) (names : List String) (metavar help : String) : FlagSpec :=
   { canonical, names, kind := .multiValueFlag, metavar, help }
 
-/-! ### Reusable Flag Groups (matching `airlean/cli/parser.py` & `tests/contracts/api-v1.json`) -/
+/-! ### Reusable Flag Groups (matching `tests/contracts/api-v1.json`) -/
 
 private def helpAndDiagFlags : List FlagSpec :=
   [ mkBool "--help" ["-h", "--help"] "show this help message and exit",
@@ -244,8 +250,8 @@ private def incrementalFlags : List FlagSpec :=
     mkVal "--new-since" ["--new-since"] "REF" "report findings already in baseline REF as suppressed" ]
 
 private def stageExtraFlags : List FlagSpec :=
-  [ mkBool "--symbolic" ["--symbolic"] "also run the symbolic all-threads stage (airlean.symb)",
-    mkBool "--no-hazard" ["--no-hazard"] "skip the inter-dispatch checks (airlean.hazard)",
+  [ mkBool "--symbolic" ["--symbolic"] "also run the symbolic all-threads stage (LeanEval.symb)",
+    mkBool "--no-hazard" ["--no-hazard"] "skip the inter-dispatch checks (AIRLean.Hazard)",
     mkBool "--triage" ["--triage"] "auto-triage SUSPECT findings",
     mkBool "--apple-air" ["--apple-air"] "also disassemble and analyse Apple code under /System/" ]
 
@@ -315,6 +321,7 @@ def flagSpecsOf : Subcommand → List FlagSpec
   | .record =>
     helpAndDiagFlags ++ [
       codeFlag,
+      mkVal "--out" ["--out"] "OUT.jsonl" "where to write the recording (alternative to positional OUT.jsonl)",
       quietFlag,
       mkBool "--no-snapshot" ["--no-snapshot"] "do not record buffer contents",
       noTorchModeFlag,
@@ -467,6 +474,14 @@ def flagSpecsOf : Subcommand → List FlagSpec
     helpAndDiagFlags
   | .recValidate =>
     helpAndDiagFlags
+  | .recKernels =>
+    helpAndDiagFlags ++ [
+      mkVal "--top-n" ["--top-n"] "N" "limit kernel census to the top N kernels"
+    ]
+  | .recRedact =>
+    helpAndDiagFlags ++ [
+      mkBool "--redact-payloads" ["--redact-payloads"] "strip large buffer snapshots"
+    ]
   | .recRotate =>
     helpAndDiagFlags ++ [
       mkVal "--recording" ["--recording"] "BASE.jsonl" "the server's initial MTLREC_OUT path",
@@ -700,6 +715,8 @@ def Subcommand.positionalUsage : Subcommand → String
   | .recCmd => "ACTION [args...]"
   | .recInfo => "REC.jsonl"
   | .recValidate => "REC.jsonl"
+  | .recKernels => "REC.jsonl"
+  | .recRedact => "REC.jsonl"
   | .recRotate => "PID"
   | .recPack => "REC.jsonl"
   | .recUnpack => "PACK.tar.gz"
@@ -745,9 +762,11 @@ def Subcommand.summary : Subcommand → String
   | .demo => "run `check` on a bundled kernel with an out-of-bounds read"
   | .selftest => "run the GPU gate or conformance self-test"
   | .clean => "list or delete disposable data under out/"
-  | .recCmd => "describe, validate, rotate, pack, or unpack a recording"
+  | .recCmd => "describe, validate, query kernels, redact, rotate, pack, or unpack a recording"
   | .recInfo => "summarise a recording's metadata, dispatches, and kernels"
   | .recValidate => "validate every file and line of a recording"
+  | .recKernels => "list recorded kernel launch counts"
+  | .recRedact => "redact local paths, usernames, hostnames, and secrets from a recording"
   | .recRotate => "rotate a running recorded server's output file via SIGUSR1"
   | .recPack => "pack a recording into a portable, redacted .tar.gz archive"
   | .recUnpack => "safely extract a packed recording archive"
@@ -805,6 +824,8 @@ private def nestedSubcommandsHelp : Subcommand → List String
     [ "actions:",
       "  info                    " ++ Subcommand.recInfo.summary,
       "  validate                " ++ Subcommand.recValidate.summary,
+      "  kernels                 " ++ Subcommand.recKernels.summary,
+      "  redact                  " ++ Subcommand.recRedact.summary,
       "  rotate                  " ++ Subcommand.recRotate.summary,
       "  pack                    " ++ Subcommand.recPack.summary,
       "  unpack                  " ++ Subcommand.recUnpack.summary ]
@@ -998,6 +1019,16 @@ private def resolveNested (parent : Subcommand) (flags : List (String × String)
       | some child => .ok (child, flags, rest)
       | none => .error s!"unknown subcommand '{tok}' for '{parent.progName}'"
 
+/-- Minimum required positional arguments for a subcommand (used so optional-value flags like
+    `--json` do not greedily steal a required positional when invoked as e.g. `analyze --json rec.jsonl`). -/
+private def Subcommand.minPositionals : Subcommand → Nat
+  | .analyze | .diagnose | .perf | .stream | .exportCmd | .recInfo | .recValidate
+  | .recKernels | .recRedact | .recRotate | .recPack | .recUnpack | .report | .reportFp
+  | .explain | .metallibAudit | .verifyDet | .webgpuGate | .constTime | .airReduce
+  | .verifyReceipt | .completion => 1
+  | .diff | .prove | .verifyOpt | .checkBatchInvariant | .lintReport => 2
+  | _ => 0
+
 /-- Parse flags and positional arguments for a resolved `Subcommand` (structural recursion on `tokens`). -/
 private def parseSubcommandArgs (sc : Subcommand) (specs : List FlagSpec)
     (positionals : List String) (flags : List (String × String))
@@ -1044,7 +1075,10 @@ private def parseSubcommandArgs (sc : Subcommand) (specs : List FlagSpec)
             | [] =>
               parseSubcommandArgs sc specs positionals (upsertFlag spec.canonical defaultVal flags) multiFlags []
             | val :: rest' =>
-              if val == "-" || !val.startsWith "-" then
+              let wouldStealRequiredPos :=
+                val != "-" && !val.startsWith "-" &&
+                positionals.length + rest'.length < sc.minPositionals
+              if !wouldStealRequiredPos && (val == "-" || !val.startsWith "-") then
                 parseSubcommandArgs sc specs positionals (upsertFlag spec.canonical val flags) multiFlags rest'
               else
                 parseSubcommandArgs sc specs positionals (upsertFlag spec.canonical defaultVal flags) multiFlags (val :: rest')

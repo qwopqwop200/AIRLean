@@ -1,7 +1,7 @@
 /-!
 # Pure Lean 4 Kernel/AIR Mutant Generator & Strict Mutant-Kill Classifier
 
-Pure-computation core for `airlean --mutate-check` (`airlean/checks/mutate_check.py`):
+Pure-computation core for `airlean --mutate-check` (`Cmd.EngineCmd`):
 - Generates deterministic single-site semantic mutations on compiled AIR (`.ll`) and MSL
   (`.metal`) lines:
   - barrier removal (`remove-barrier`)

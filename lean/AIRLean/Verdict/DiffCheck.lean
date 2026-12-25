@@ -4,7 +4,7 @@ import AIRLean.Verdict.JsonLax
 /-!
 # Pure Lean 4 Findings Diff & Regression Gate (`AIRLean.Verdict.DiffCheck`)
 
-Deterministic, kernel-checked Lean 4 port of `airlean/report/diff.py`: compares a baseline
+Deterministic, kernel-checked Lean 4 findings diff (`Cmd.ReportCmd`): compares a baseline
 and current `airlean-findings` schema-v1 document by fingerprint (falling back to
 `(kind, kernel, line)` when `fingerprint` is empty), computes `added`, `resolved`, `escalated`,
 `demoted`, `unchanged`, and `coverageDrop`, and decides the canonical CI exit code

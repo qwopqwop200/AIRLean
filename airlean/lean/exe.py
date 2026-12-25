@@ -23,7 +23,10 @@ PROD_SUBCMDS = (
     "metallibparse", "wavecheck", "reportcmd", "enginecmd", "reccmd", "hazardextcmd",
     "explainperfcmd", "utilcmd", "nativecli", "cli",
 )
-TEST_SUBCMDS = ("ircheck", "floatcheck", "intcheck", "evalcheck", "symbEnum", "native-suite")
+TEST_SUBCMDS = (
+    "accesscheck", "evaltest", "memcheck", "recread", "intcheck", "boundsgen", "airparse",
+    "grouptest", "floatcheck", "shadowcheck", "symbenum", "drtest", "native-suite",
+)
 EXES = PROD_SUBCMDS
 
 _BUNDLED = REPO / "airlean" / "_lean"
@@ -46,7 +49,11 @@ class Mismatch(AssertionError):
 def host_bin(name: str) -> str:
     if name in (PROD_BIN, TEST_BIN):
         return name
-    return TEST_BIN if name in TEST_SUBCMDS else PROD_BIN
+    if name in TEST_SUBCMDS:
+        return TEST_BIN
+    if name in PROD_SUBCMDS:
+        return PROD_BIN
+    raise ValueError(f"unknown Lean executable or subcommand: {name!r}")
 
 
 def path(name: str) -> Path:
@@ -126,7 +133,11 @@ def stale(name: str) -> str:
         return f"no {h}"
     stamp_p = BIN / f"{h}.airlean"
     if stamp_p.is_file():
-        return "" if stamp_p.read_text(encoding="utf-8") == bundle_stamp(exe_p) else f"{h} is stale"
+        try:
+            current = stamp_p.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            return f"{h} stamp unreadable"
+        return "" if current == bundle_stamp(exe_p) else f"{h} is stale"
     return f"{h} not stamped (run `airlean setup --lean`)"
 
 

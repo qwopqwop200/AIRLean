@@ -140,11 +140,35 @@ class Options:
     live: Any = None
     progress: Callable[..., Any] | None = None
     log: Callable[[str], Any] = _noop_log
+    suppress: str | Path | None = None
+
+
+def _coverage_list(val: Any, prefix: str) -> list[str]:
+    if isinstance(val, bool) or val is None:
+        return []
+    if isinstance(val, int):
+        return [f"{prefix}#{i + 1}" for i in range(max(0, val))]
+    if isinstance(val, (list, tuple)):
+        return [str(x) for x in val]
+    return []
 
 
 def _parse_finding(raw: dict[str, Any]) -> Finding:
     th = raw.get("thread")
     oth = raw.get("other_thread")
+    details: dict[str, Any] = dict(raw["details"]) if isinstance(raw.get("details"), dict) else {}
+    for key in ("fingerprint", "rule", "air_anchor", "source", "seq", "owner", "group", "suppressed_bool"):
+        if key in raw and key not in details and raw[key] is not None:
+            details[key] = raw[key]
+    if "suppressed" not in details:
+        sup_val = raw.get("suppressed")
+        sup_bool = bool(raw.get("suppressed_bool"))
+        if sup_val:
+            details["suppressed"] = sup_val
+        elif sup_bool:
+            details["suppressed"] = True
+        elif "suppressed" in raw:
+            details["suppressed"] = sup_val
     return Finding(
         kind=str(raw.get("kind", "")),
         tier=str(raw.get("tier", "suspect")),
@@ -156,7 +180,7 @@ def _parse_finding(raw: dict[str, Any]) -> Finding:
         other_thread=(tuple(tuple(x) for x in oth) if isinstance(oth, list) and len(oth) == 2 else None),
         address=raw.get("address"),
         dispatch_origin=str(raw.get("dispatch_origin", "") or ""),
-        details=dict(raw.get("details") or {}),
+        details=details,
     )
 
 
@@ -166,12 +190,14 @@ def _analysis_from_json(doc: dict[str, Any], ds: list[Dispatch], o: Options) -> 
     cov = Coverage(
         launches=int(cov_raw.get("launches", len(ds)) or 0),
         full=int(cov_raw.get("full", 0) or 0),
-        sampled=list(cov_raw.get("sampled") or []),
-        time_limited=list(cov_raw.get("time_limited") or []),
+        sampled=_coverage_list(cov_raw.get("sampled"), "sampled"),
+        time_limited=_coverage_list(cov_raw.get("time_limited"), "time_limited"),
         generated=int(cov_raw.get("generated_inputs", cov_raw.get("generated", 0)) or 0),
         represented=int(cov_raw.get("represented", 0) or 0),
         from_cache=int(cov_raw.get("from_cache", 0) or 0),
+        apple_replayed=int(cov_raw.get("apple_replayed", 0) or 0),
         not_analysed=dict(cov_raw.get("not_analysed") or {}),
+        apple_not_replayed=dict(cov_raw.get("apple_not_replayed") or {}),
         inter_dispatch=str(cov_raw.get("inter_dispatch", "off" if not o.hazard else "checked")),
         gpu_validation=str(cov_raw.get("gpu_validation", "off" if not o.gpu else "on")),
         recording=list(cov_raw.get("recording") or []),
@@ -186,7 +212,11 @@ def _analysis_from_json(doc: dict[str, Any], ds: list[Dispatch], o: Options) -> 
     return Analysis(
         findings=findings,
         stats=dict(doc.get("stats") or {}),
-        not_analysed=[(str(a), str(b)) for a, b in (doc.get("not_analysed") or []) if isinstance((a, b), tuple)],
+        not_analysed=[
+            (str(item[0]), str(item[1]))
+            for item in (doc.get("not_analysed") or [])
+            if isinstance(item, (list, tuple)) and len(item) == 2
+        ],
         status=status,
         coverage=cov,
         kernels=sorted({d.kernel for d in ds if d.kernel}),
@@ -209,6 +239,8 @@ def run_pipeline(
         tmp_ctx = tempfile.TemporaryDirectory(prefix="airlean-pipe-")
         rec_path = Path(tmp_ctx.name) / "dispatches.jsonl"
         rec_path.write_text("".join(d.to_json() + "\n" for d in ds), encoding="utf-8")
+        meta_path = rec_path.with_name(rec_path.name + ".meta.jsonl")
+        meta_path.write_text('{"phase":"start","pid":0,"epoch":0}\n', encoding="utf-8")
     try:
         argv = [str(bin_path), "cli", "analyze", str(rec_path), "--json"]
         if not o.gpu or os.environ.get("AIRLEAN_NO_GPU"):
@@ -221,19 +253,31 @@ def run_pipeline(
             argv.append("--symbolic")
         if o.max_per_kernel:
             argv.extend(["--max-per-kernel", str(o.max_per_kernel)])
+        if o.suppress:
+            argv.extend(["--suppress", str(o.suppress)])
         for k in o.kernels:
             argv.extend(["--kernel", str(k)])
         for k in o.skip_kernels:
             argv.extend(["--skip-kernel", str(k)])
-        env = dict(os.environ)
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("DYLD_", "MTLREC_"))}
         env.setdefault("LEAN_ABORT_ON_PANIC", "1")
         proc = subprocess.run(argv, capture_output=True, text=True, env=env)
-        if proc.returncode == 4 and not proc.stdout.strip():
-            raise ToolError(proc.stderr.strip() or "native Lean pipeline failed (exit 4)")
         raw = proc.stdout.strip()
+        if proc.returncode not in (0, 1, 3, 4) or (proc.returncode == 4 and not raw):
+            detail = (
+                proc.stderr.strip()
+                or raw
+                or f"native Lean pipeline failed (exit {proc.returncode})"
+            )
+            raise ToolError(detail)
         if not raw:
             return Analysis(coverage=Coverage(launches=len(ds)))
-        doc = json.loads(raw.splitlines()[-1])
+        try:
+            doc = json.loads(raw.splitlines()[-1])
+        except json.JSONDecodeError as exc:
+            raise ToolError(f"native Lean pipeline returned invalid JSON: {exc}") from exc
+        if not isinstance(doc, dict):
+            raise ToolError("native Lean pipeline returned non-object JSON")
         return _analysis_from_json(doc, ds, o)
     finally:
         if tmp_ctx is not None:

@@ -5,8 +5,9 @@ import AIRLean.Sem.IntSpec
 /-!
 # The lowering of integer binary instructions is correct
 
-`Overflow.Lower` (AIR AST to the register model `Prog` of `Overflow.Model`) is otherwise only
-tested (`tests/lean/test_lean_overflow.py`). This file proves its integer binary instructions,
+`Overflow.Lower` (AIR AST to the register model `Prog` of `Overflow.Model`) is otherwise tested
+via `CmdTest.NativeSuite` and `tests/test_contracts.py`. This file proves its integer binary
+instructions,
 `binInt` with `ring`, `anch`, `normK`, `sextO`, `zextO` and `freshData`, against the LLVM
 semantics of `Sem.IntSpec`.
 

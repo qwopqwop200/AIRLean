@@ -16,8 +16,8 @@ Given 3D launch dimensions `(gridX, gridY, gridZ)` (total threads per grid), thr
   7. Deterministic strided interior backfill across the linear threadgroup space
 - Guarantees every sampled threadgroup is strictly inside grid bounds, deduplicated, and bounded
   in length by `budget`.
-- Also provides analytical affine overlap pair generation (`affineOverlapPairs`) mirroring
-  `airlean/engine/sampling.py`.
+- Also provides analytical affine overlap pair generation (`affineOverlapPairs`) for
+  `Cmd.EngineCmd` / `AIRLean.Native.Pipeline`.
 
 All definitions are total (zero `sorry`, zero `partial def`, standard 3 axioms only).
 -/
@@ -252,7 +252,7 @@ def sampleTgs (grid tg : Dim3) (budget : Nat) : List Dim3 :=
     let valid := raw.filter (inBoundsB dims)
     (dedupPreserve valid).take budget
 
-/-! ## Analytical affine overlap pairs (mirroring `airlean/engine/sampling.py`) -/
+/-! ## Analytical affine overlap pairs (`Cmd.EngineCmd`) -/
 
 /-- Deterministically find colliding threadgroup pairs `(tgA, tgB)` for affine per-TG access
     `[base + strideBytes * g, base + strideBytes * g + spanBytes)`.

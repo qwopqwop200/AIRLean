@@ -9,10 +9,9 @@ import AIRLean.Check.Replay
 `monitorcheck` runs the taint monitor on a case (`docs/developer.md`): the kernel, the grid, the
 threadgroups and the memory every binding points into right after the interpreter's setup. This
 module builds that case from the launch itself: the dispatch line of the recording format
-(`Dispatch.to_json`, read by `Rec.parseDispatch`), the parsed AIR and the run's parameters (seed,
-threadgroups, options). It is `Machine.setup`'s memory part (`tests/sem_ref/machine.py`:
-`_setup_args`, `_setup_pointer_targets`, `_apply_extent`, `texture._place`) followed by
-`leandiff._case` with `aliasing`:
+(read by `Rec.parseDispatch`), the parsed AIR and the run's parameters (seed,
+threadgroups, options). It sets up memory (arguments, pointer targets, extents, textures)
+and produces the aliasing case layout:
 
 * each `MTLBuffer` whose bindings have no logical length is one store of its whole size
   (`alloc_length`), one allocation per address space it is bound in; with a logical length, a
@@ -28,10 +27,10 @@ threadgroups, options). It is `Machine.setup`'s memory part (`tests/sem_ref/mach
   address ranges (`gpu_addresses`, `non_resident`);
 * a texture made from a writable buffer it cannot be placed in taints that buffer (`_place`).
 
-`build` gives the case's JSON and its files (`a<K>.bin`), as `leandiff.export` wrote them; a
-launch the setup or the case cannot take is an error with the export's reason. The differential
-test `tests/lean/test_lean_case.py` compares the two field by field on the committed cases and on
-launches with views, stored pointers, resources, extents and textures.
+`build` gives the case's JSON and its files (`a<K>.bin`); a
+launch the setup or the case cannot take returns an error explaining why. Covered by
+`CmdTest.NativeSuite` and contract tests on launches with views, stored pointers, resources,
+extents and textures.
 -/
 
 namespace AIRLean.Rec.Case
@@ -149,8 +148,7 @@ structure Alloc where
   store : Nat
   sbase : Nat := 0
   abase : Nat := 0
-  /-- `Alloc.store_id`: the buffer id; for a binding without one `#<K>` (Python's names the
-  interpreter's allocation id, `#<uid>`); none for others. -/
+  /-- `Alloc.store_id`: the buffer id; for a binding without one `#<K>`; none for others. -/
   storeId : Option String := none
   index : Int := -1
   resource : Bool := false
@@ -243,8 +241,8 @@ def intOf? : Json → Option Int
   | .num n => if n.exponent == 0 then some n.mantissa else none
   | _ => none
 
-/-- The notes `Machine.setup` makes before the buffers: a function constant the launch does not
-provide (`_init_function_constant`), a threadgroup argument without a length (`_setup_args`). -/
+/-- The notes setup makes before the buffers: a function constant the launch does not
+provide, or a threadgroup argument without a length. -/
 def earlyNotes (mod : IR.Module) (L : Layout) (ki : KernelInfo) (fcs tm : Json) : Array String := Id.run do
   let mut notes := #[]
   let gs := mod.globals.toArray.qsort fun a b => a.line < b.line || (a.line == b.line && a.name < b.name)
@@ -268,10 +266,10 @@ def earlyNotes (mod : IR.Module) (L : Layout) (ki : KernelInfo) (fcs tm : Json) 
   return notes
 
 /-- The memory of launch `d` (`o`: its dispatch line) of kernel `kname` of `mod` right after
-`Machine.setup` with seed `seed`, or why the setup or the case cannot take it. `sparse`: an
+setup with seed `seed`, or why the setup or the case cannot take it. `sparse`: an
 `MTLBuffer` span of `sparseMin` bytes or more (`sparseFrom`, the run's `sparse_from`) is a sparse
 store (the finder's case), else the launch is refused; `fill`: the multi-fill pattern of generated
-bytes (`Machine.fill`). -/
+bytes. -/
 def setup (mod : IR.Module) (kname : String) (d : Rec.Dispatch) (o : Json) (seed : Int)
     (maxBufferBytes : Nat) (sparse : Bool := false) (fill : String := "")
     (sparseMin : Nat := sparseFrom) : Except String Setup := do
@@ -675,7 +673,7 @@ def runs (vr : Array (UInt8 × Nat × Nat)) (x : UInt8) : Array (Nat × Nat) :=
 
 def pairs (rs : Array (Nat × Nat)) : Json := .arr (rs.map fun (a, b) => .arr #[a, b])
 
-/-- The bindings of the case (`leandiff._case`): each buffer binding with its allocation, the
+/-- The bindings of the case: each buffer binding with its allocation, the
 `setBytes` and absent buffers, the nil ones; by index. -/
 def bindingsJson (d : Rec.Dispatch) (s : Setup) : Json := Id.run do
   let mut binds : Array (Int × Json) := #[]
@@ -715,7 +713,7 @@ def header (mod : IR.Module) (kname : String) (d : Rec.Dispatch) (o : Json) (run
    ("function_constants", (Rec.get? o "function_constants").getD (Json.mkObj [])),
    ("threadgroup_memory", (Rec.get? o "threadgroup_memory").getD (Json.mkObj []))]
 
-/-- The case of launch `d` (`leandiff._case` with `aliasing`) and its files, from the setup `s`;
+/-- The case of launch `d` (with aliasing) and its files, from the setup `s`;
 `run`: the threadgroups, seed, step budget and options of the run (launch.json). -/
 def caseOf (mod : IR.Module) (kname : String) (d : Rec.Dispatch) (o : Json) (s : Setup) (run : Json) :
     Except String (Json × Array (String × ByteArray)) := do

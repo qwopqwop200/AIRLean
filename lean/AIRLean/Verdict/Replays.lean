@@ -3,9 +3,10 @@ import AIRLean.Verdict.StageA
 /-!
 # CONFIRMED from GPU replays of an interpreter finding, and live validation
 
-Three CONFIRMED verdicts compare what a GPU run showed with what a finding claims. Python runs
-the GPU and sends the run's output (validation messages, output bytes) and the launch's
-bindings from the recording; the match is decided here:
+Three CONFIRMED verdicts compare what a GPU run showed with what a finding claims. The Metal host
+(`lean/ffi/metal_host.m` via `AIRLean.Native.MetalHost`) runs the GPU and provides the run's output
+(validation messages, output bytes) along with the launch's bindings from the recording; the match
+is decided here:
 
 * `triage` (`analyze._validation_verdict`, `--triage`): the GPU validation replay of an
   interpreter out-of-bounds SUSPECT with exact inputs. CONFIRMED when the replay rewrote no

@@ -3,27 +3,25 @@ import AIRLean.Rec.Recording
 /-!
 # The ordering trace of each process image
 
-`REC.events.jsonl` read as `airlean/hazard/trace.py` (`load_traces`) and
-`airlean/hazard/lean.py` (`lean_trace`) read it, so that `hazardcheck` takes the command
-buffers, encoders, operations, barriers, fences, events, host synchronisation and the
-indirect-command-buffer execute calls (`icb_calls`, from the dispatch events' `icb_call`) of a
-process from the recording and not from Python. The rows have `lean_trace`'s JSON form (the input of
-`HazardCheck.parseTrace`), without `may_write` and `mlx`, which come from the AIR; with them the
+Reads `REC.events.jsonl` natively so `Cmd.HazardCheck` (`hazardcheck`) and `Cmd.HazardExtCmd`
+take the command buffers, encoders, operations, barriers, fences, events, host synchronisation
+and indirect-command-buffer execute calls (`icb_calls`, from the dispatch events' `icb_call`) of
+a process directly from the recording. The rows use the JSON form parsed by
+`HazardCheck.parseTrace`, without `may_write` and `mlx`, which come from the AIR; with them the
 context `HazardRules.Ctx` reads from the events: the blits, whether the process created a
 Metal 4 queue, and whether the guard made a system call fail (EFAULT).
 
-As in Python, the events of an image are taken in `n` order (a stable sort), a later `cb` or
+The events of an image are taken in `n` order (a stable sort), a later `cb` or
 `enc` line with the same id replaces the earlier one's fields, and a barrier counts only after
-its encoder's line. Unlike Python, such an id is listed once per line that creates it, so the
-trace shows that it repeats (`CmdOrder.wfB` / `keysUniqueB` are false and hazardcheck decides
-nothing on it). The gaps in an image's `n` are found as Python finds them (`missingRuns`).
-Fields Python needs are refused when missing or of another type, as
-`load_traces` or hazardcheck refuse them there; fields Python ignores are ignored. The reader
+its encoder's line. Each id is listed once per line that creates it, so the
+trace shows when it repeats (`CmdOrder.wfB` / `keysUniqueB` are false and `hazardcheck` decides
+nothing on it). Gaps in an image's `n` are detected by `missingRuns`.
+Required fields are refused when missing or of another type; unused fields are ignored. The reader
 also keeps what `Rec/Api.lean` and `Rec/Observe.lean` read further: each operation's buffer ids,
 `seq`, pipeline limits and the uids a blit moves bytes of, the command buffers' `unretained`
 flags and error statuses, the `release`, `concurrent` and `host_access` events, and the meta
-file's validation messages, census and late residency (`metaImages`). Nothing here is proved:
-`tests/lean/test_lean_rec_read.py` compares the rows with Python's.
+file's validation messages, census and late residency (`metaImages`). Nothing here is proved;
+covered by `CmdTest.NativeSuite` and contract tests.
 -/
 
 namespace AIRLean.Rec
@@ -395,15 +393,15 @@ def TraceAcc.json (t : TraceAcc) : Json :=
     if texs.isEmpty then [] else [("textures", .arr (texs.map nj).toArray)])
 
 /-- The runs `[a, b]` of the integers from `lo` (none: the first of `seen`) to the last of the
-sorted list `seen` that are not in it (`airlean/record/reader.py` `missing`). -/
+sorted list `seen` that are not in it. -/
 def missingRuns : List Nat → Option Nat → List (Nat × Nat) → List (Nat × Nat)
   | [], _, acc => acc.reverse
   | v :: vs, nxt, acc =>
     let acc := match nxt with | some x => if v > x then (x, v - 1) :: acc else acc | none => acc
     missingRuns vs (some (match nxt with | some x => max x (v + 1) | none => v + 1)) acc
 
-/-- What the meta file says about a process image for the trace and the Metal API rules
-(`airlean/record/reader.py` `meta_images`): its number of start lines, the `n` of the event lines the recorder
+/-- What the meta file says about a process image for the trace and the Metal API rules:
+its number of start lines, the `n` of the event lines the recorder
 could not write (`lost_n`), the messages of its "api-validation" notes (`validation`), the
 `census` of its last exit line (none after an exec line) and the seqs of its "late-residency"
 notes (`late_residency`). -/

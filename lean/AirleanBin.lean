@@ -20,7 +20,7 @@ import Cmd.ExplainPerfCmd
 import Cmd.UtilCmd
 import Cmd.NativeCli
 
-/-! Multicall Lean executable `airlean-bin`: dispatches `verdictcheck` .. `proveCheck`, plus `metallibparse`, `wavecheck`, `reportcmd`, `enginecmd`, `reccmd`, `hazardextcmd`, `explainperfcmd`, `utilcmd`, and `nativecli`, by first argument. -/
+/-! Multicall Lean executable `airlean-bin`: dispatches all 22 subcommands (`cli`, `verdictcheck` .. `proveCheck`, `metallibparse`, `wavecheck`, `reportcmd`, `enginecmd`, `reccmd`, `hazardextcmd`, `explainperfcmd`, `utilcmd`, `nativecli`) by first argument. -/
 
 private def expectedCmds : String :=
   "cli, verdictcheck, coveragecheck, hazardcheck, nancheck, apicheck, symbcheck, fuzzcheck, overflowcheck, airlean-check, monitorcheck, leaneval, proveCheck, metallibparse, wavecheck, reportcmd, enginecmd, reccmd, hazardextcmd, explainperfcmd, utilcmd, nativecli"

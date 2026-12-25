@@ -8,8 +8,8 @@ tail-recursive function over the working variables and a 16-word window of the m
 so nothing is allocated or boxed per block, and a block is read without bounds checks (about
 390 MB/s on the M4 Pro, as fast as portable C; `hashlib` uses the ARMv8 SHA-256 instructions,
 which pure Lean cannot). `b[i]!` on a `ByteArray` compiles to an out-of-line call, so reads are
-`b[i]` with a proof or `b.get! i`. Tested against the NIST examples and Python's `hashlib`
-(`tests/lean/test_lean_rec.py`, `recread sha256`); nothing is proved about it.
+`b[i]` with a proof or `b.get! i`. Tested against NIST test vectors in the compiled
+`airlean-test` native suites (`CmdTest.NativeSuite`, `recread sha256`); nothing is proved about it.
 -/
 
 namespace AIRLean.Rec.Sha256

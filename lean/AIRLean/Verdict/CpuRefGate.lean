@@ -91,7 +91,7 @@ def canonicalizeBytes (k : ElemKind) (canonQNaN : Bool) (bs : List UInt8) : List
       let w := k.elemBytes
       (splitChunksGo w bs.length bs).flatMap (canonicalizeChunk k true)
 
-/-- Observations collected by the Python sandboxed `--cpu-ref` runner (`airlean/checks/cpu_ref.py`). -/
+/-- Observations collected by the sandboxed `--cpu-ref` runner (`AIRLean.Native.Pipeline`). -/
 structure CpuRefObs where
   dtype : ElemKind
   canonicalizeQNaN : Bool := true

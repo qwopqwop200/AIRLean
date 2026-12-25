@@ -6,10 +6,9 @@ import AIRLean.Engine.ShardMerge
 /-!
 # Pure Lean 4 Findings Core, Fingerprinting, Suppression, Sorting & Telemetry (`AIRLean.Engine.FindingsCore`)
 
-Pure Lean 4 engine core covering `airlean/engine/{findings,journal,telemetry}.py` and
-`airlean/report/output.py`:
-- Canonical 16-hex SHA-256 fingerprinting via `AIRLean.Rec.Sha256` matching
-  `airlean.report.output.fingerprint`.
+Pure Lean 4 engine core (`Cmd.EngineCmd` / `Cmd.ReportCmd` / `AIRLean.Report.Formats`):
+- Canonical 16-hex SHA-256 fingerprinting via `AIRLean.Rec.Sha256` (matching
+  `AIRLean.Report.Formats.computeFingerprint`).
 - Non-destructive suppression rule matching: marks matched findings with `suppressed = true`
   and `suppressedReason = rule.reason` without ever dropping them.
 - Deterministic grouping by `(tier, kind, kernel, rule)` preserving total finding count.
@@ -42,7 +41,7 @@ structure EngineFinding where
   suppressedReason : String := ""
   deriving DecidableEq, Repr, Inhabited
 
-/-- Suppression rule matching `airlean/engine/config.py` (`Rule`). -/
+/-- Suppression rule from `.airlean.toml` / `.airlean-suppress.toml` (`AIRLean.Engine.ConfigParse`). -/
 structure SuppressionRule where
   reason : String
   fingerprint : Option String := none
@@ -88,7 +87,7 @@ private def splitLastColon (s : String) : Option (String × String) :=
   | last :: revInit =>
     some (String.intercalate ":" revInit.reverse, last)
 
-/-- Normalize `src` matching `airlean.report.output.fingerprint`'s `place` computation:
+/-- Normalize `src` for canonical finding fingerprinting (`place` computation):
     - `<path>:<digits>` -> `<basename(path)>:<digits>`
     - else non-empty `src` verbatim
     - else `"AIR " ++ airAnchor` when `airAnchor` is non-empty
@@ -114,7 +113,7 @@ def canonicalPlace (src : String) (line : Nat) (airAnchor : String := "") : Stri
     else s!"AIR line {line}"
 
 /-- Canonical 16-hex-character SHA-256 fingerprint of `(kind, kernel, src, line, airAnchor)`,
-    matching `airlean.report.output.fingerprint` byte-for-byte. -/
+    matching `AIRLean.Report.Formats.computeFingerprint` byte-for-byte. -/
 def fingerprintParts (kind kernel src : String) (line : Nat) (airAnchor : String := "") : String :=
   let place := canonicalPlace src line airAnchor
   let nul := ByteArray.mk #[0]
@@ -577,9 +576,9 @@ def summarizeTelemetry (records : List StageTiming) : TelemetrySummary :=
     stages := stages
     stopReasonCounts := stopCounts }
 
-/-! ## Journal header validation and rollup (`airlean/engine/journal.py`) -/
+/-! ## Journal header validation and rollup (`Cmd.EngineCmd`) -/
 
-/-- Journal header metadata matching `airlean/engine/journal.py`. -/
+/-- Journal header metadata for incremental analysis resume journals. -/
 structure JournalHeader where
   schema : String
   schemaVersion : Nat

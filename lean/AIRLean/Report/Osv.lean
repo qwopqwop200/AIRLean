@@ -3,7 +3,7 @@ import Lean.Data.Json
 /-!
 # Pure Lean 4 OSV 1.6.0 Exporter & Offline Version-Range Checker (`AIRLean.Report.Osv`)
 
-Deterministic, kernel-checked Lean 4 port of `airlean/report/osv.py`:
+Deterministic, kernel-checked Lean 4 OSV 1.6.0 exporter and version-range checker (`Cmd.ReportCmd`):
 * `parseSemver` — parses leading `(major, minor, patch)` numeric prefix matching `Guards.lean::vtuple`
 * `semverLt` / `semverLe` — strict/weak lexicographic semantic version order
 * `semverInRange` — half-open `[introduced, fixed)` / inclusive `[introduced, lastAffected]` check
@@ -79,7 +79,7 @@ private def parseVtupleParts (limit : Nat) : List String → List Nat
         else n :: parseVtupleParts k rest
 
 /-- Parse up to `(major, minor, patch)` numeric prefix (stripping `+build` metadata),
-matching `airlean/report/osv.py` and `Guards.lean::vtuple`. Returns `none` if no leading digits. -/
+matching `Guards.lean::vtuple`. Returns `none` if no leading digits. -/
 def parseSemver (raw : String) : Option Semver :=
   let head := match raw.splitOn "+" with
     | h :: _ => h
@@ -125,8 +125,7 @@ def AffectedStatus.toString : AffectedStatus → String
   | .affected => "affected"
   | .possiblyAffected => "possibly_affected"
 
-/-- Match `airlean/report/osv.py` for a version string against
-`macos`, `fixed`, and `lastAffected` metadata. -/
+/-- Classify an installed version string against `macos`, `fixed`, and `lastAffected` metadata. -/
 def classifyAffectedVersion (version : String) (fixed : List String)
     (lastAffected : Option String) (macos : List (Option String) := []) : Option AffectedStatus :=
   match parseSemver version with

@@ -17,7 +17,7 @@ theorem, written as a function of the numbers the check computes:
 * `addmmB` — `KernelBounds.addmm_bound` with `E = dotB`'s dot-product part (`addmmB_sound`);
 * `maskedB` — masked products `fl(fl(a m) fl(b m'))` (leaf error `(1 + u)³ - 1`,
   `ErrorBounds.total`) and two `round_out` steps; `qmmB` — `FormatBounds.affine_chunk` with
-  `tree_abs` and `round_out` over every chunk length, as `bounds_gen.qmm_coef`.
+  `tree_abs` and `round_out` over every chunk length (`qmmCoef`).
 
 The fuzzer also allows, outside the model, an absolute `flush` per output (Apple GPUs flush
 float32 / bfloat16 subnormal results: measured), and per op a number of ulps of the result for
@@ -25,7 +25,7 @@ library functions (`Check.elemUlps`, the accuracy the Metal Shading Language spe
 states, with margin) and for algorithms the model does not cover (Winograd convolutions). Those
 terms are added by the check, not proved. The underflow allowance (`Check.flushB`) is proved
 for the dot, sum and mean bounds in `Fuzz/Flush.lean`.
-`tests/lean/test_lean_fuzz.py` checks that outputs the fuzzer accepts are never confirmed.
+`CmdTest.NativeSuite` and `tests/test_contracts.py` check that outputs the fuzzer accepts are never confirmed.
 -/
 
 namespace AIRLean.Fuzz

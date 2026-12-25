@@ -5,7 +5,7 @@ import AIRLean.IR.CFG
 import AIRLean.Verdict.Py
 
 /-!
-# The barrier-uniformity lint (`python -m airlean.air.lint`)
+# The barrier-uniformity lint (`Cmd.VerdictCheck` / `Cmd.NativeChecks`)
 
 A lead for a person, never a finding of a launch (SUSPECT `lint-lead`): a branch on a
 thread-dependent value whose successors reach different threadgroup barriers first. A launch with
@@ -21,13 +21,13 @@ one kernel:
   of a branch is the blocks reachable from its successors before its immediate post-dominator,
   and that block (`AIRLean.IR.CFG.ipdoms`, `region`);
 * a barrier: a call to `air.wg.barrier` or `air.simdgroup.barrier*`, or to a function that calls
-  one (followed through at most 8 calls, as the Python lint did);
+  one (followed through at most 8 calls);
 * from each successor of a thread-dependent `br`/`switch`, the first barrier on every path (a
   path that returns adds none); a lead when two successors reach different non-empty sets.
 
-The rule was the former Python lint's (frozen in `tests/fixtures/lean_answers/air_lint.json`, checked by
-`tests/symb/test_air_lint.py`). Difference: a branch block from which no path returns has no immediate
-post-dominator here, while the Python lint took one of its post-dominators in set order.
+Contract fixtures are stored in `tests/fixtures/lean_answers/air_lint.json` and checked by
+`CmdTest.NativeSuite` / `tests/test_contracts.py`. Note: a branch block from which no path returns
+has no immediate post-dominator here.
 -/
 
 namespace AIRLean.Verdict.BarrierLint

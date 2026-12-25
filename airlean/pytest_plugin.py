@@ -143,6 +143,36 @@ def _remove(rec: Path) -> None:
         p.unlink(missing_ok=True)
 
 
+def _finding_row(f) -> dict:
+    return {
+        "tier": f.tier,
+        "kind": f.kind,
+        "kernel": f.kernel,
+        "message": f.message,
+        "line": int(f.line or 0),
+        "src": f.src or "",
+        "details": f.details or {},
+    }
+
+
+def _persist_worker_result(st: _State, nodeid: str, analysis, err: str) -> None:
+    if st.worker_id is None or st.session_dir is None:
+        return
+    try:
+        st.session_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        out = st.session_dir / f"worker-{st.worker_id}.results.jsonl"
+        row = {
+            "nodeid": nodeid,
+            "launches": analysis.coverage.launches if analysis is not None else 0,
+            "findings": [_finding_row(f) for f in (analysis.findings if analysis is not None else [])],
+            "err": err,
+        }
+        with out.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(row, separators=(",", ":")) + "\n")
+    except OSError:
+        pass
+
+
 @pytest.hookimpl(wrapper=True)
 def pytest_runtest_call(item):
     st = item.config.stash.get(STATE, None)
@@ -168,8 +198,14 @@ def pytest_runtest_call(item):
         analysis, err = None, ""
         try:
             api.end(scratch)
-            opts = Options(workers=1, gpu=not st.no_gpu, hazard=not st.no_hazard,
-                           sem_time_limit=10 if st.quick else 60, max_per_kernel=2 if st.quick else 0)
+            opts = Options(
+                workers=1,
+                gpu=not st.no_gpu,
+                hazard=not st.no_hazard,
+                sem_time_limit=10 if st.quick else 60,
+                max_per_kernel=2 if st.quick else 0,
+                suppress=st.suppress_file,
+            )
             analysis = api.analyse(rec, options=opts)
             if analysis is not None:
                 for f in analysis.findings:
@@ -186,32 +222,55 @@ def pytest_runtest_call(item):
         t2 = time.perf_counter()
         st.results.append((item.nodeid, analysis, err))
         st.timings.append((item.nodeid, t1 - t0, t2 - t1))
-        bad = err or (analysis is not None and (
-            any(f.tier in st.fail_on and not (f.details or {}).get("suppressed") for f in analysis.findings)
-            or bool(analysis.status.tool_failures)
-        ))
+        _persist_worker_result(st, item.nodeid, analysis, err)
+        failing = (
+            [f for f in analysis.findings if f.tier in st.fail_on and not (f.details or {}).get("suppressed")]
+            if analysis is not None else []
+        )
+        tool_fails = list(analysis.status.tool_failures) if analysis is not None else []
+        bad = bool(err or failing or tool_fails)
         if bad and not failed:
-            lines = [err] if err else [f"[{f.tier.upper()}] {f.kind} in {f.kernel}: {f.message}" for f in analysis.findings]
+            lines: list[str] = []
+            if err:
+                lines.append(err)
+            lines.extend(f"[{f.tier.upper()}] {f.kind} in {f.kernel}: {f.message}" for f in failing)
+            lines.extend(f"tool failure: {r}" for r in tool_fails)
             pytest.fail("\n".join(lines), pytrace=False)
     return res_val
 
 
 def pytest_terminal_summary(terminalreporter, config) -> None:
     st = config.stash.get(STATE, None)
-    if st is None or st.worker_id is not None or not st.results:
+    if st is None or st.worker_id is not None:
+        return
+    findings = [_finding_row(f) for _, res, _ in st.results if res is not None for f in res.findings]
+    total_tests = len(st.results)
+    total_launches = sum(r.coverage.launches for _, r, _ in st.results if r)
+    if st.session_dir is not None and st.session_dir.is_dir():
+        for wf in sorted(st.session_dir.glob("worker-*.results.jsonl")):
+            try:
+                for line in wf.read_text(encoding="utf-8").splitlines():
+                    if not line.strip():
+                        continue
+                    row = json.loads(line)
+                    if not isinstance(row, dict):
+                        continue
+                    total_tests += 1
+                    total_launches += int(row.get("launches", 0) or 0)
+                    for item in row.get("findings") or []:
+                        if isinstance(item, dict):
+                            findings.append(item)
+            except (OSError, ValueError):
+                continue
+    if total_tests == 0:
         return
     from airlean import __version__
     terminalreporter.section("AIRLean")
-    findings = [
-        {"tier": f.tier, "kind": f.kind, "kernel": f.kernel, "message": f.message, "line": int(f.line or 0),
-         "src": f.src or "", "details": f.details or {}}
-        for _, res, _ in st.results if res is not None for f in res.findings
-    ]
     doc = {
-        "schema": "airlean-findings", "schema_version": 1, "airlean_version": __version__,
+        "schema": "airlean-findings", "schema_version": "findings-v1", "airlean_version": __version__,
         "environment": {"os": platform.platform(), "python": platform.python_version()},
         "findings": findings,
-        "coverage": {"launches": sum(r.coverage.launches for _, r, _ in st.results if r)},
+        "coverage": {"launches": total_launches},
     }
     for attr, op in (("json_out", None), ("sarif_out", "render_sarif"), ("html_out", "render_html")):
         if target := getattr(st, attr):
@@ -221,8 +280,10 @@ def pytest_terminal_summary(terminalreporter, config) -> None:
                 p.write_text(json.dumps(doc, indent=1) + "\n", encoding="utf-8")
             else:
                 ans = leanexe.ask_json("reportcmd", f"pytest:{op}", [{"op": op, "doc": doc}])[0]
-                p.write_text(str(ans.get("text", "")), encoding="utf-8")
-    terminalreporter.write_line(f"{len(st.results)} test(s) checked; {len(findings)} finding(s)")
+                if not ans.get("ok", True):
+                    raise RuntimeError(f"reportcmd {op} failed: {ans.get('error', 'unknown error')}")
+                p.write_text(str(ans.get("output", ans.get("text", ""))), encoding="utf-8")
+    terminalreporter.write_line(f"{total_tests} test(s) checked; {len(findings)} finding(s)")
 
 
 def pytest_unconfigure(config) -> None:

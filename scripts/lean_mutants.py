@@ -5,8 +5,9 @@
                                              [--only NAME ...] [--proof-only] [--json]
 
 Mutates one rule at a time across Lean deciders and checkers (`Verdict/`, `Sem/`, `Coverage/`,
-`Hazard/`, `Api/`, `Fuzz/`, `Overflow/`, `Nan/`, `Rec/`, `Symb/`, and `Cmd/`), then rebuilds only
-the affected Lean target and runs its targeted pytest suite:
+`Hazard/`, `Api/`, `Fuzz/`, `Overflow/`, `Nan/`, `Rec/`, `Symb/`, and `Cmd/`), then rebuilds the
+unified `airlean-bin` (and `airlean-test`) target via `host_bin(m.target_exe)` and runs its
+targeted pytest suite:
 
 - `killed-proof`: `lake build <target>` fails because a Lean soundness theorem refutes the
   weakened rule at compile time.
@@ -40,7 +41,7 @@ class Mutant:
     name: str
     group: str              # "verdict", "shadow", or "deciders"
     rel_path: str           # relative to REPO
-    target_exe: str         # lake build target (e.g. "verdictcheck", "leaneval", "monitorcheck")
+    target_exe: str         # airlean-bin subcommand (mapped to airlean-bin via airlean.lean.exe.host_bin)
     old: str                # exact unique snippet to replace
     new: str                # mutated replacement
     tests: tuple[str, ...]  # pytest paths relative to REPO

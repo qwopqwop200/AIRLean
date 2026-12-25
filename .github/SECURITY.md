@@ -33,10 +33,10 @@ being checked and every file it reads.
   is present. Opt-in `--resign-copy` copies the target binary to a private temporary file and
   ad-hoc re-signs the copy with `codesign --force --sign -` (plus `--deep` for `.app` bundles) so the recorder can attach; the original binary
   on disk is never modified. Use `--resign-copy` only on binaries you own and trust.
-- **Verdict sealing.** Every `CONFIRMED` and `DEFINITE` verdict in `run_pipeline` is sealed into a
+- **Verdict sealing.** Every `CONFIRMED` and `DEFINITE` verdict in the pipeline is sealed into a
   per-run `AIRLEAN_SEAL_LOG` by its authorized Lean decider and verified by `verdictcheck`
-  (`airlean/lean/seal.py`, `lean/AIRLean/Verdict/Seal.lean`), failing closed (exit 4) on any unsealed
-  strong finding.
+  (`lean/AIRLean/Verdict/Seal.lean` and `lean/AIRLean/Rec/DeciderCert.lean`), failing closed (exit 4)
+  on any unsealed strong finding.
 - **Do not attach raw recordings to issues.** They contain buffer contents. Instead, attach
   either a small public-API repro script or a redacted bundle made with
   `airlean report-fp REC.jsonl --fingerprint ID` (which omits buffers not needed to reproduce the
@@ -47,41 +47,37 @@ being checked and every file it reads.
 
 ## Analysing a recording from someone else
 
-`airlean analyze --untrusted REC.jsonl` (macOS only, [airlean/engine/sandbox.py](../airlean/engine/sandbox.py)):
+`airlean analyze --untrusted REC.jsonl` (macOS only; enforced natively in Lean via
+`AIRLEAN_UNTRUSTED` across `lean/AIRLean/Rec/{Recording,Metallib,DeciderCert}.lean`,
+`lean/AIRLean/Native/{Pipeline,RecReader,MetalToolchain}.lean`, and `airlean-bin`):
 
 - The recording must pass `airlean rec validate` first; a corrupt one is refused (exit 4).
-- `metal`, `metal-opt`, `metallib` and `metal-as` run under `sandbox-exec` with a deny-default
-  profile. Each call may read only the toolchain, the SDK, the system's own files (`/System`,
-  `/usr` without `/usr/local`, `/dev/null`, `/dev/urandom`, `/dev/random`) and its own input
-  folder, and write only its own output folder (plus the per-run clang module cache for `metal`,
-  and a fresh temp folder for `metal-opt`). It has no network, no IPC, a minimal allowlisted
-  environment (`SDKROOT`, `TMPDIR`, `PATH=/usr/bin:/bin`), POSIX rlimits (`RLIMIT_CPU=120 s`,
-  `RLIMIT_FSIZE=512 MiB`), and a 120 s wall-clock limit. A Metal `#include` of a local file fails
-  with "Operation not permitted". The llvmlite fallback, which would parse bitcode inside
-  AIRLean's own process, is off.
+- Metal toolchain calls (`metal`, `metal-opt`, `metallib`, `metal-as`) run under `sandbox-exec`
+  with a deny-default profile (`lean/AIRLean/Rec/Metallib.lean` and
+  `lean/AIRLean/Native/MetalToolchain.lean`). Each call may read only the toolchain, the SDK, the
+  system's own files (`/System`, `/usr` without `/usr/local`, `/dev/null`, `/dev/urandom`,
+  `/dev/random`) and its own input folder, and write only its own output folder (plus a per-run
+  temp/module cache). It has no network, no IPC, a minimal environment (`env -i PATH=/usr/bin:/bin`
+  / allowlisted toolchain vars), and a 120 s wall-clock limit. A Metal `#include` of a local file
+  fails with "Operation not permitted".
 - A metallib is read only from the recording's own `libs/` folder (symbolic links followed;
   a `libs/` that is itself a link is refused), and dynamic libraries are refused. Under `--untrusted`,
   a `library_path` outside `libs/` or a `blobs_path` outside the recording's directory is
   not read (note that path resolution may still `stat` the path while checking confinement).
-- Hard DoS caps are enforced in the Python reader: source above 4 MiB, metallib above 256 MiB,
-  single JSONL line above 128 MiB (`AIRLEAN_MAX_LINE_BYTES`), single decompressed `.blobs` record
-  above 64 MiB (`AIRLEAN_MAX_BLOB_RECORD_BYTES`), and manifest nesting/node caps (depth 16,
-  65,536 nodes).
-- The Lean deciders (`airlean-bin` subcommands: `airlean-check`, `monitorcheck`, `leaneval`, ...) run with scrubbed
-  environments (`sandbox.scrub_env`, stripping host secrets/tokens) and, under `--untrusted`,
-  POSIX rlimits (`CPU 600 s`, `FSIZE 512 MiB`, `AS 16 GiB`). Subcommands launched via
-  `airlean/lean/exe.py` and `airlean/engine/verify.py` enforce a 120 s per-request timeout, whereas
-  `leaneval` (launched via `airlean/lean/stageb.py`) caps its per-request timeout at 600 s
-  (`UNTRUSTED_CPU_LIMIT`). `airlean-check` reads recordings itself with its fail-closed Lean reader
-  (`lean/AIRLean/Rec/`), which enforces `libs/` confinement, the 256 MiB metallib cap, and
-  `sandbox-exec` isolation for `metal-opt -S` (`env -i PATH=/usr/bin:/bin`, 120 s limit); the
-  Python-side 128 MiB line cap applies when reading recordings through Python (`airlean/record/reader.py`).
-- Stage A (GPU replay, its canaries, the GPU checks of `--triage` and stage D) does not run
-  unless `--allow-gpu`. It would run the recorded kernels with the recorded launch sizes on
-  your GPU, where a crafted kernel can hang or fault the GPU of the whole machine, not just
-  the analysis. With `--allow-gpu`, Metal compiles the recorded source in its own compiler
-  service, outside AIRLean's sandbox; that service cannot read local files either (an
-  `#include` of `/etc/passwd` is "file not found", macOS 27).
+- Hard size caps are enforced fail-closed in the Lean recording reader (`lean/AIRLean/Rec/`):
+  metallibs above 256 MiB are refused alongside `libs/` confinement and manifest/format checks.
+- The Lean deciders (`airlean-bin` subcommands: `cli`, `airlean-check`, `monitorcheck`, `leaneval`,
+  `verdictcheck`, ...) launched through `airlean/lean/exe.py` run with `DYLD_*` and `MTLREC_*`
+  environment variables stripped, `LEAN_ABORT_ON_PANIC=1`, and a 120 s per-request timeout.
+  `airlean-check` reads recordings itself with its fail-closed Lean reader (`lean/AIRLean/Rec/`),
+  enforcing `libs/` confinement, the 256 MiB metallib cap, and `sandbox-exec` isolation for
+  `metal-opt -S` (`env -i PATH=/usr/bin:/bin`, 120 s limit).
+- Stage A (GPU replay via `lean/ffi/metal_host.m`, its canaries, the GPU checks of `--triage`, and
+  stage D) does not run unless `--allow-gpu`. It would run the recorded kernels with the recorded
+  launch sizes on your GPU, where a crafted kernel can hang or fault the GPU of the whole machine,
+  not just the analysis. With `--allow-gpu`, Metal compiles the recorded source in its own compiler
+  service, outside AIRLean's sandbox; that service cannot read local files either (an `#include` of
+  `/etc/passwd` is "file not found", macOS 27).
 
 Refused code is not analysed, like any launch AIRLean cannot analyse: the coverage block counts
 it and the report gives the reason. The sandbox adds about 3 ms to each toolchain

@@ -3,8 +3,8 @@ import Lean.Data.Json
 /-!
 # Pure Lean 4 Witness-Thread Backward Causal Slice & `explain-v1` Formatter
 
-Pure-Lean counterpart of `airlean/report/explain.py`'s causal slicing and `explain-v1`
-JSON/plain-text formatting:
+Pure-Lean causal slicing and `explain-v1` JSON/plain-text formatting (`Cmd.ReportCmd` /
+`Cmd.ExplainPerfCmd`):
 - Given a witness instruction trace (`pc`, `line`, `op`, `defReg`, `useRegs`, `syncKind`,
   `addr`, plus optional `instruction`, `value`, `src`), computes the minimal backward SSA +
   store-pointer + barrier/sync causal slice from the failing instruction.
@@ -516,7 +516,7 @@ private def padRight (width : Nat) (s : String) : String :=
   if s.length ≥ width then s
   else s ++ String.ofList (List.replicate (width - s.length) ' ')
 
-/-- Render human-readable causal slice lines matching `explain.py::format_causal_slice`. -/
+/-- Render human-readable causal slice lines (`Cmd.ExplainPerfCmd`). -/
 def formatCausalSliceText (sliced : List SlicedStep) (totalSteps : Nat) : List String :=
   let nonFault := (sliced.filter fun s => s.role != .fault).length
   let header :=

@@ -49,9 +49,9 @@ class Unsupported(Exception):
 
 
 class Interrupted(BaseException):
-    """SIGINT or SIGTERM while the interpreter runs (cli._interrupted): the analysis stops and
-    the run reports the findings of the launches analysed so far, marked partial (exit 3,
-    unless a finding gives 1). Not an Exception: no `except Exception` may swallow it."""
+    """SIGINT or SIGTERM while `airlean-bin` / the native analysis pipeline runs: analysis stops
+    and reports the findings of the launches analysed so far, marked partial (exit 3, unless a
+    finding gives 1). Not an Exception: no `except Exception` may swallow it."""
 
 
 @dataclass
@@ -61,11 +61,14 @@ class RunStatus:
     the program."""
     tool_failures: list[str] = field(default_factory=list)  # exit 4, e.g. a worker pool died
     untrusted: list[str] = field(default_factory=list)      # exit 3, e.g. the program crashed
-    interrupted: bool = False   # the interpreter stage was interrupted: later stages did not run
+    interrupted: bool = False   # the native analysis pipeline was interrupted before completion
 
     def notes(self) -> list[str]:
-        return ([f"tool failure: {r}" for r in self.tool_failures]
-                + [f"run not trustworthy: {r}" for r in self.untrusted])
+        out = ([f"tool failure: {r}" for r in self.tool_failures]
+               + [f"run not trustworthy: {r}" for r in self.untrusted])
+        if self.interrupted:
+            out.append("run not trustworthy: interrupted before analysis finished")
+        return out
 
 
 def incomplete_stages(checks: dict[str, str] | None) -> list[str]:
@@ -84,8 +87,9 @@ def exit_code(
     checks: dict[str, str] | None = None,
     strict_complete: bool = False,
 ) -> int:
-    """Exit code of a finished run: 1, 4, 3 or 0, the first that applies. A finding the
-    suppression file marked (details.suppressed, airlean/engine/config.py) does not count.
+    """Exit code of a finished run: 1, 4, 3 or 0, the first that applies. A finding marked
+    suppressed by Lean's suppression rules (`lean/AIRLean/Native/Pipeline.lean`, exposed as
+    `details.suppressed`) does not count.
 
     When `strict_complete=True` and `checks` is provided, any active stage whose status is
     `"incomplete"` or `"not_run"` returns `UNTRUSTED` (3) so incomplete runs cannot exit 0
@@ -95,7 +99,7 @@ def exit_code(
         return FINDINGS
     if status and status.tool_failures:
         return TOOL
-    if status and status.untrusted:
+    if status and (status.untrusted or status.interrupted):
         return UNTRUSTED
     if strict_complete and incomplete_stages(checks):
         return UNTRUSTED

@@ -12,8 +12,8 @@ import AIRLean.Verdict.Py
 /-!
 # Pure-Lean JSONL Hazard Trace Extractor & Summary Builder
 
-Directly parses raw `.events.jsonl` trace events in Lean 4 (without Python trace-walking loops)
-and extracts:
+Directly parses raw `.events.jsonl` trace events natively in Lean 4 (`Cmd.WaveCheck` /
+`Cmd.HazardExtCmd`) and extracts:
 1. Multi-hop dispatch/blit/heap/indirect-arg provenance chains for `AIRLean.Hazard.Remanence`
 2. Frame-epoch (`present_epoch`) & ring-slot (`frame % K`) reuse pairs for `AIRLean.Hazard.FrameRing`
 3. Host `MTLCommandBufferStatusError` code classification & encoder attribution (`gpu_error`)
@@ -127,7 +127,7 @@ private def parseDim3 (j : Json) (d : Nat × Nat × Nat) : Nat × Nat × Nat :=
     | [] => d
   | _ => d
 
-/-! ## Parsed trace representation (mirrors `airlean/hazard/trace.py`) -/
+/-! ## Parsed trace representation (`Cmd.WaveCheck` / `Cmd.HazardExtCmd`) -/
 
 /-- Recorded buffer metadata from `buffer` and `aliasable` events. -/
 structure BufferInfo where
@@ -155,7 +155,7 @@ def BufferInfo.toBufRange (b : BufferInfo) : BufRange :=
     aliasable := b.aliasable
     untracked := b.untracked }
 
-/-- Serialize `BufRange` matching `HeapBufRange.to_rpc` in `remanence.py`. -/
+/-- Serialize `BufRange` for `AIRLean.Hazard.Remanence` / `Cmd.WaveCheck` JSON payloads. -/
 def bufRangeToJson (r : BufRange) : Json :=
   Json.mkObj [
     ("uid", .num r.uid),
@@ -544,7 +544,7 @@ def ingestEvent (t : ParsedTrace) (e : Json) : ParsedTrace :=
     { t with frameSlots := t.frameSlots ++ [slot] }
   | _ => t
 
-/-- Parse a list of JSON event objects into a `ParsedTrace` (sorting by `n` first, as `trace.py` does). -/
+/-- Parse a list of JSON event objects into a `ParsedTrace` (sorting stably by `n` first). -/
 def parseTraceEvents (events : List Json) : ParsedTrace :=
   let indexed := events.zipIdx
   let sorted := indexed.mergeSort fun (e1, i1) (e2, i2) =>
@@ -582,7 +582,7 @@ structure RemanenceObligation where
   tier : Tier := .suspect
   deriving Repr
 
-/-- Serialize one `HopStep` matching `HopStepRecord.to_rpc` in `remanence.py` and `wavecheck`. -/
+/-- Serialize one `HopStep` for `Cmd.WaveCheck` / `Cmd.HazardExtCmd` JSON payloads. -/
 def hopStepToJson : HopStep → Json
   | .allocUninit opN uid len => Json.mkObj [
       ("kind", .str "alloc_uninit"), ("op_n", .num opN), ("uid", .num uid), ("len", .num len)]
@@ -736,7 +736,7 @@ private def stepRemOp (writtenByOp readByOp : List (Nat × List (Nat × List Iv)
   else st
 
 /-- Pure Lean extraction of multi-hop remanence and indirect-args obligations from a `ParsedTrace`
-(mirrors `extract_remanence_obligations` in `airlean/hazard/remanence.py`, with Lean-decided tiers). -/
+with Lean-decided tiers (`Cmd.WaveCheck` / `Cmd.HazardExtCmd`). -/
 def extractRemanence (trace : ParsedTrace)
     (writtenByOp : List (Nat × List (Nat × List Iv)) := [])
     (readByOp : List (Nat × List (Nat × List Iv)) := [])
@@ -781,7 +781,7 @@ structure FrameRingObligation where
   tier : Tier
   deriving Repr
 
-/-- Serialize `SyncEdgeKind` matching `frame_ring.py` / `wavecheck`. -/
+/-- Serialize `SyncEdgeKind` for `Cmd.WaveCheck` / `Cmd.HazardExtCmd`. -/
 def syncEdgeKindStr : SyncEdgeKind → String
   | .completionHandler => "completionHandler"
   | .waitUntilCompleted => "waitUntilCompleted"
@@ -834,8 +834,7 @@ def frameRingObligationToJson (ob : FrameRingObligation) : Json :=
     ("diffs", .arr (ob.byteDiffs.map cpuByteDiffToJson).toArray)
   ]
 
-/-- Extract verified completion, host-wait, and shared-event synchronization edges from `trace`
-(mirrors `extract_sync_edges` in `airlean/hazard/frame_ring.py`). -/
+/-- Extract verified completion, host-wait, and shared-event synchronization edges from `trace`. -/
 def extractSyncEdges (trace : ParsedTrace) (extraEdges : List SyncEdge := []) : List SyncEdge :=
   let cbEdges := trace.cbs.flatMap fun ca =>
     let firstDone? : Option (Nat × SyncEdgeKind) :=
@@ -868,8 +867,7 @@ def extractSyncEdges (trace : ParsedTrace) (extraEdges : List SyncEdge := []) : 
           else none
   extraEdges ++ cbEdges ++ evEdges
 
-/-- Compute differing CPU pre/post byte offsets within the overlapping GPU-read / CPU-write ranges
-(mirrors `compute_cpu_byte_diffs` in `airlean/hazard/frame_ring.py`). -/
+/-- Compute differing CPU pre/post byte offsets within the overlapping GPU-read / CPU-write ranges. -/
 def computeCpuByteDiffs (pre post : ByteArray) (gpuReadRuns : List Iv)
     (cpuWriteRuns? : Option (List Iv) := none) (exactGpuRead : Bool := true)
     (maxDiffs : Nat := 64) : List CpuByteDiff :=
@@ -935,8 +933,8 @@ private def extractGroupPairs (edges : List SyncEdge)
       else none
     here ++ extractGroupPairs edges diffsByKey rest
 
-/-- Pure Lean extraction of frame-epoch & ring-slot reuse obligations (mirrors
-`extract_frame_ring_obligations` in `airlean/hazard/frame_ring.py`). -/
+/-- Pure Lean extraction of frame-epoch & ring-slot reuse obligations (`Cmd.WaveCheck` /
+`Cmd.HazardExtCmd`). -/
 def extractFrameRing (trace : ParsedTrace) (slots : List FrameSlotUse)
     (extraEdges : List SyncEdge := [])
     (diffsByKey : List ((Nat × Nat) × List CpuByteDiff) := []) : List FrameRingObligation :=
@@ -1005,8 +1003,7 @@ theorem extractFrameRing_single_frame_no_reuse (trace : ParsedTrace) (slots : Li
 
 /-! ## 3. Host `MTLCommandBufferStatusError` Classification (`gpu_error`) -/
 
-/-- Readable error class of a failed command buffer's `MTLCommandBufferError` code
-(mirrors `_error_class` in `airlean/hazard/gpu_error.py`). -/
+/-- Readable error class of a failed command buffer's `MTLCommandBufferError` code. -/
 def gpuErrorClass (domain : String) (code : Option Nat) : String :=
   if domain == "MTLCommandBufferErrorDomain" || domain.isEmpty then
     match code with
@@ -1137,7 +1134,7 @@ private def dedupSortStrings (xs : List String) : List String :=
   unique.mergeSort (· ≤ ·)
 
 /-- Extract and classify all `MTLCommandBufferStatusError` (status 5) command buffers from a trace
-(mirrors `check_gpu_errors` in `airlean/hazard/gpu_error.py`). -/
+(`Cmd.HazardExtCmd`). -/
 def extractGpuErrors (trace : ParsedTrace) (kernelBySeq : List (Nat × String) := []) :
     List GpuErrorRecord :=
   trace.cbs.filterMap fun c =>
@@ -1394,7 +1391,7 @@ def launchViolationToJson (v : LaunchViolation) : Json :=
 
 /-! ## 5. Recording-Level Hazard Assumptions Summary (`assumptions`) -/
 
-/-- Canonical hardware assumption constants (mirrors `airlean/hazard/assumptions.py`). -/
+/-- Canonical hardware assumption constants (`docs/apple-gpu.md`, `airlean/hw/profiles/`). -/
 def hardwareAssumptionConstantsJson : Json :=
   Json.mkObj [
     ("SIMD_WIDTH", .num 32),

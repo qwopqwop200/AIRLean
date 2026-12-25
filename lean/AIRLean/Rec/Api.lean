@@ -3,10 +3,9 @@ import AIRLean.Rec.Trace
 /-!
 # The Metal API rules' table of a process image
 
-`apicheck.table` read from the recording, so that `apicheck` takes the command buffers, the
-releases with their pending command buffers, the encoders two threads used at once and the
-API-validation messages from the events and meta files and not from Python. Two facts come from
-the AIR and stay Python's (`airlean/hazard/apicheck.py`, `_air_rows`):
+Reads the command buffers, releases with their pending command buffers, encoders used by two
+threads at once, and API-validation messages directly from the events and meta files for
+`Cmd.ApiCheck`. Two facts come from the AIR (`AIRLean.Hazard.HazardAir` / `Cmd.ApiCheck`):
 * `quiet`: the dispatches whose kernel is known and cannot hand data to the CPU through memory
   (no MLX fence update, atomics, coherent or volatile accesses). A dispatch not named there makes
   its command buffer signalling (`ApiRules` A-OBS), which only weakens a verdict;
@@ -14,23 +13,23 @@ the AIR and stay Python's (`airlean/hazard/apicheck.py`, `_air_rows`):
   uses. A pending command buffer accesses a buffer (A-ACCESS) when one of its blits copies from
   or to it (a range that is not empty, read here) or one of these dispatches binds it; a pair
   not named there is no access, which only weakens a verdict.
-Fields `apicheck.table` reads as numbers are refused here when they are not. Nothing here is
-proved: `tests/lean/test_lean_rec_read.py` compares the table with Python's.
+Fields read as numbers are refused here when they are not. Nothing here is proved; covered by
+`CmdTest.NativeSuite` and contract tests.
 -/
 
 namespace AIRLean.Rec
 open Lean Std
 
-/-- Python's `int(x or 0)` of a thread id. -/
+/-- Parse a thread id as a natural number (`null`/`false` -> `0`). -/
 def tidOf (w k : String) (e : Json) : Except String Nat :=
   match get? e k with
   | none | some .null => pure 0
   | some (.bool false) => pure 0
   | some v => asNat w k v
 
-/-- The table `apicheck.table` builds for the image `t` (`validation`: its meta messages), with
-each `concurrent` row's event `n` third. A command buffer's row comes once, at the place of its
-first line, with the fields of its last (a Python dict). -/
+/-- Build the API-check table for image `t` (`validation`: its meta messages), with each
+`concurrent` row's event `n` third. A command buffer's row comes once, at the place of its
+first line, with the fields of its last. -/
 def apiTable (w : String) (t : TraceAcc) (validation : Array String) (quiet : HashSet Nat)
     (uses : HashSet (Nat × Nat)) : Except String Json := do
   let rel := t.api.filter fun (_, e) =>
@@ -75,11 +74,10 @@ def apiTable (w : String) (t : TraceAcc) (validation : Array String) (quiet : Ha
   return Json.mkObj [("cbs", .arr cbs), ("releases", .arr releases), ("concurrent", .arr conc),
     ("validation", .arr (validation.map .str))]
 
-/-- A census as `airlean/record/reader.py` (`_census`) / `airlean/hazard/apicheck.py` keeps it, as the residency row reads it: whether it is
+/-- A census entry as the residency row reads it: whether it is
 complete (`true`, nothing else) and the selectors of its calls, once per (class, selector) in
 first-seen order; none when it is absent or malformed (a call that is not
-`[class, selector, count]` with a whole-number count; Python's `str` of a class or selector that
-is not a string is not mirrored: it is refused). -/
+`[class, selector, count]` with string class/selector and whole-number count). -/
 def censusRow (c : Json) : Option (Bool × Array String) := do
   let .arr calls := field c "calls" | none
   let mut seen : Array (String × String) := #[]

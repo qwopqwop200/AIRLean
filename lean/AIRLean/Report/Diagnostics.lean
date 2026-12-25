@@ -3,7 +3,7 @@ import Lean.Data.Json
 /-!
 # Pure Lean 4 Operational Recording Diagnostics (`AIRLean.Report.Diagnostics`)
 
-Deterministic, kernel-checked Lean 4 port of `airlean/report/diagnostics.py`:
+Deterministic, kernel-checked Lean 4 operational recording diagnostics (`Cmd.ReportCmd`):
 reports non-tiered operational signals (`tiered = false` always):
 * `gpu-timeout` — Metal command-buffer timeouts (`MTLCommandBufferErrorTimeout`, code 2),
   uncompleted committed command buffers, and process-level timeout meta notes

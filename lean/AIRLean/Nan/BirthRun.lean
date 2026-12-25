@@ -21,16 +21,14 @@ cause of each and refuses one IEEE arithmetic cannot make.
   its simdgroup's operands (`obs`). A vector register is tainted as a whole, where the
   interpreter's taint is per lane: there Lean may call fewer births exact.
 
-This is the former Python search (`nan.nan_births` on `tests/sem_ref`; its `exact` was the
-interpreter's taint, `is_tainted`):
-`tests/lean/test_lean_nan_search.py` pins that the two agree on the test corpus.
+Invoked natively via `Cmd.NanCheck` and exercised by `CmdTest.NativeSuite`.
 -/
 
 namespace AIRLean.Nan.BirthRun
 open Lean AIRLean.IR AIRLean.Sem AIRLean.Sem.Eval AIRLean.Nan.Run
 open AIRLean.Nan.ShadowRun (toF64 decodeK dimJ)
 
-/-- Distinct AIR lines named before the run stops (`nan_search_reference.MAX_BIRTHS`). -/
+/-- Distinct AIR lines named before the run stops. -/
 def maxBirths : Nat := 8
 
 structure Birth where

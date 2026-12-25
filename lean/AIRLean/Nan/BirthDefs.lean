@@ -38,8 +38,8 @@ inductive BOp where
   | fadd | fsub | fmul | fdiv | frem | fptrunc | itofp | sqrt | fma | other
   deriving DecidableEq, Repr
 
-/-- `llvm.fma.f32`, `air.fast_sqrt.f32` -> `fma`, `sqrt`: the operation of an LLVM or AIR
-intrinsic name (`nan_search_reference._base`). -/
+/-- `llvm.fma.f32`, `air.fast_sqrt.f32` -> `fma`, `sqrt`: the base operation of an LLVM or AIR
+intrinsic name. -/
 def base (callee : String) : String :=
   match callee.splitOn "." with
   | p :: b :: _ :: _ =>

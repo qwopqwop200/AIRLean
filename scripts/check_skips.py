@@ -17,7 +17,14 @@ from pathlib import Path
 
 def load_allowed(baseline_path: Path, key: str) -> list[str]:
     data = json.loads(Path(baseline_path).read_text(encoding="utf-8"))
-    entries = data[key] if key in data else data["default"]
+    if not isinstance(data, dict):
+        raise ValueError(f"{baseline_path} must contain a JSON object")
+    if key in data:
+        entries = data[key]
+    elif "default" in data:
+        entries = data["default"]
+    else:
+        raise ValueError(f"{baseline_path} has neither {key!r} nor 'default' baseline entry")
     if not isinstance(entries, list) or not all(isinstance(x, str) for x in entries):
         raise ValueError(f"{baseline_path}[{key!r}] must be a list of skipped test nodeids")
     return entries
@@ -49,6 +56,12 @@ def main(argv: list[str] | None = None) -> int:
         print(f"check_skips: missing skip log: {log_path}", file=sys.stderr)
         return 1
     actual = json.loads(log_path.read_text(encoding="utf-8"))
+    if not isinstance(actual, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in actual.items()):
+        print(
+            f"check_skips: {log_path} must be a JSON object mapping nodeid strings to reason strings",
+            file=sys.stderr,
+        )
+        return 1
     bad = unexpected_skips(actual, allowed)
     if bad:
         print(f"unexpected skipped tests for {key} ({len(bad)} of {len(actual)} skipped):", file=sys.stderr)

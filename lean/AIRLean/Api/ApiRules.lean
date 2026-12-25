@@ -1,10 +1,10 @@
 /-!
-# Metal API misuse rules (`airlean/hazard/apicheck.py`)
+# Metal API misuse rules (`Cmd.ApiCheck` / `Cmd.HazardExtCmd`)
 
-The recorder sees Metal API calls; `apicheck` turns some of them into findings. This file states
+The recorder sees Metal API calls; `Cmd.ApiCheck` turns some of them into findings. This file states
 what each finding means, as a property of a model of the recorded events, and proves that the
 rule's DEFINITE conditions imply it. `ApiRulesCheck.lean` runs the rules on a table of the
-events (`lake exe airlean-bin apicheck`, `lean/Cmd/ApiCheck.lean`), and `airlean/hazard/apicheck.py` takes its tiers.
+events (`lake exe airlean-bin apicheck`, `lean/Cmd/ApiCheck.lean`) built natively by `AIRLean.Rec.apiTable`.
 
 * **use-after-free** (`uafTier`, source `api-lifetime`). A buffer was freed while a command buffer
   that uses it (a binding, a blit, `useResource`) had not completed. `UseAfterFree` is the bug:
@@ -80,7 +80,7 @@ structure CB where
   sig : Bool
   deriving DecidableEq, Repr
 
-/-- The values of a command buffer the trace has no line for (the Python's `{}`). -/
+/-- Default values for a command buffer the trace has no line for. -/
 def CB.unknown : CB := ⟨0, false, none, none, none, none, false⟩
 
 /-- `Trace.queued`: the position in its queue, its explicit enqueue, else its commit. -/
@@ -160,7 +160,7 @@ structure Trace where
 
 def Trace.cb (t : Trace) (c : Nat) : Option CB := t.cbs.lookup c
 
-/-- The table's `sig` flags cover every signal (Python computes them). -/
+/-- The table's `sig` flags cover every signal (computed by `AIRLean.Rec.apiTable`). -/
 def Wf (t : Trace) : Prop := ∀ s ∈ t.signals, ∀ xi, t.cb s.cb = some xi → xi.sig = true
 
 /-! ## The use-after-free rule -/

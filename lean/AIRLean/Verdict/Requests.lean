@@ -5,15 +5,16 @@ import AIRLean.Verdict.Replays
 /-!
 # `verdictcheck`'s requests that read files
 
-The premises of `AirFacts`, `StageD` and `Replays` come from files Python names: the `.ll` file
-of a launch (parsed here, `AIRLean.IR.Parse.parseModule`) and the bytes of GPU runs and of Lean's
-reference runs. The facts of a `.ll` file are kept per path, size and modification time.
+The premises of `AirFacts`, `StageD` and `Replays` come from files named in the request: the `.ll`
+file of a launch (parsed here, `AIRLean.IR.Parse.parseModule`) and the bytes of GPU runs
+(`lean/ffi/metal_host.m`) and of Lean's reference runs. The facts of a `.ll` file are kept per
+path, size and modification time.
 
 * `nondet` `{exact, plain_ok, ll, differs, fixups, oob}` -> `{tier, atomics}`;
   `atomics` `{ll}` -> `{atomics}` (whether the nondeterminism check can apply);
-* `stage_d` (`airlean/gpu/diffexec.py`, `_stage_d`) -> `StageD.run`'s answer;
+* `stage_d` -> `StageD.run`'s answer;
 * `triage` -> `{verdict}`, `fill` -> `{observed, stable, differs}`, `live` -> `{reports}`;
-* `air_facts` `{ll, kernel}` -> the facts `AirFacts` reads (for the differential test).
+* `air_facts` `{ll, kernel}` -> the facts `AirFacts` reads.
 -/
 
 namespace AIRLean.Verdict.Requests
@@ -49,7 +50,7 @@ def jsonOpt {α} (f : α → Json) : Option α → Json
   | some x => f x
   | none => .null
 
-/-- A float as its binary64 bits (Python: `struct.unpack("<d", ...)`): exact both ways. -/
+/-- A float as its IEEE 754 binary64 bit pattern (exact both ways). -/
 def floatBits (x : Float) : Json := jsonNat x.toBits.toNat
 
 def bitsFloat (j : Json) : Float :=

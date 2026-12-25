@@ -4,25 +4,23 @@ import AIRLean.Hazard.HazardRules
 /-!
 # The recorded observations of the inter-dispatch questions
 
-What `hazardcheck` reads from a recording besides the ordering trace (`Rec/Trace.lean`), so that
-the parts of a question's observations the recording holds are not taken from Python:
+What `hazardcheck` (`Cmd.HazardCheck`) reads directly from a recording besides the ordering trace (`Rec/Trace.lean`):
 * the indirect command buffer commands (`HazardRules.Ctx.icb`): the dispatches whose line's
-  origin says ` icb(` (`hazard.lean._with_trace`);
-* a failed command buffer's error code and domain (`gpu_error.check_gpu_errors`), from its
+  origin says ` icb(`;
+* a failed command buffer's error code and domain, from its
   completion or host wait with status Error;
-* a host trap (`host.check_host_races`): its buffer, offset, read or write, and the command
+* a host trap: its buffer, offset, read or write, and the command
   buffers it names with their status, from the `host_access` event;
-* the byte a dispatch saw before it ran (`access._input_bytes`), from its snapshots: the
+* the byte a dispatch saw before it ran, from its snapshots: the
   previous value of a race's witness byte and of a host trap's byte;
-* a launch's limits (`launch.check_launch_limits`): threads per threadgroup and dispatch kind
+* a launch's limits: threads per threadgroup and dispatch kind
   from its dispatch line, the pipeline's maximum and static threadgroup memory from its event,
-  the dynamic threadgroup memory from the line (an AIR-filtered sum from Python is taken only
+  the dynamic threadgroup memory from the line (an AIR-filtered sum is taken only
   when it is at most the line's).
-The dispatches are those `hazard.check_recording` indexes (`_dispatch_index`): the dispatch lines
-by (pid, epoch, seq), the single process image's when the lines name no pid. A key two lines
-share is read as unknown (no byte, but an indirect command when either is one), which only
-weakens a verdict. Nothing here is proved: `tests/lean/test_lean_rec_read.py` compares each read with
-Python's.
+The dispatches are indexed by (pid, epoch, seq), falling back to the single process image when the
+lines name no pid. A key two lines share is read as unknown (no byte, but an indirect command when
+either is one), which only weakens a verdict. Nothing here is proved; covered by
+`CmdTest.NativeSuite` and contract tests.
 -/
 
 namespace AIRLean.Rec
@@ -143,13 +141,13 @@ def linesOf (rec : String) (idx : HashMap Key (Array (Nat × String))) (k : Key)
     rd.seek ofs
     lift (parseLine (← rd.line))
 
-/-- Python's `int(x or 0)` of a whole number. -/
+/-- Parse a whole number, treating `null` and `false` as `0`. -/
 def natOr0 (k : String) : Json → Except String Nat
   | .null | .bool false => pure 0
   | v => asNat "launch" k v
 
 /-- The launch row `[tpt, max_threads, grid, static, dynamic]` of the dispatch with line `o` and
-pipeline `pso` (`check_launch_limits`); `dyn`: Python's dynamic threadgroup memory, used only
+pipeline `pso`; `dyn`: optional AIR-filtered dynamic threadgroup memory, used only
 when the line's lengths exceed the API limit (the AIR then names the arguments that count) and
 it is at most their sum; `kind?`: the dispatch kind as the recording reads it, if not the line's. -/
 def launchRow (o pso : Json) (dyn : Option Nat) (kind? : Option String := none) : Except String Json := do
@@ -181,7 +179,7 @@ def Snapshots.launchRows (s : Snapshots) (q : Nat) (pso : Json) (dyn : Option Na
   return os.map fun o => launchRow o pso dyn kind
 
 /-- The byte before operation `op` at offset `off` of MTLBuffer `bid` (`(0, 0)` for a blit or
-an unknown dispatch, as Python's `_input_bytes` of no dispatch). -/
+an unknown dispatch). -/
 def Snapshots.before (s : Snapshots) (op : OpRow) (bid : Json) (off : Nat) : IO (Nat × Nat) := do
   match op.dispatch, op.seq, bid with
   | true, some q, .str b =>

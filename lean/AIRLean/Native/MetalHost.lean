@@ -702,11 +702,16 @@ def locateMetalHost (explicit? : Option String) : IO (Option System.FilePath) :=
     let envCandidates : List System.FilePath := match envPath? with
       | some p => if p.isEmpty then [] else [System.FilePath.mk p]
       | none => []
+    let appCandidates : List System.FilePath ← try
+        match (← IO.appPath).parent with
+        | some dir => pure [dir / "airlean-metal-host"]
+        | none => pure []
+      catch _ => pure []
     let defaultCandidates : List System.FilePath := [
       System.FilePath.mk "out/bin/airlean-metal-host",
       System.FilePath.mk "../out/bin/airlean-metal-host"
     ]
-    findExistingPath (envCandidates ++ defaultCandidates)
+    findExistingPath (envCandidates ++ appCandidates ++ defaultCandidates)
 
 private def missingHostErr : String :=
   "airlean-metal-host binary not found; build it with scripts/build_native_host.sh"

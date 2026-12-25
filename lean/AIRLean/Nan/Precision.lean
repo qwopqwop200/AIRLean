@@ -28,7 +28,7 @@ open AIRLean.ErrorBounds (ab)
 
 /-! ## site: a precision-loss finding -/
 
-/-- The formats the shadow-precision mode judges (`nan_search_reference.P`, `.EMIN`). -/
+/-- The float formats the shadow-precision mode judges (`p` significand bits, `emin`). -/
 inductive PKind where
   | float | half | bfloat
   deriving DecidableEq, Repr
@@ -40,7 +40,7 @@ def PKind.emin : PKind → Int
   | .float => -126 | .half => -14 | .bfloat => -126
 
 /-- The exponent of the spacing of format `k` at `s`: `⌊log₂|s|⌋` at or above the smallest normal,
-`emin` below it (`nan_search_reference._ulp_exp`); the spacing is `2^(ulpExp - p + 1)`. -/
+`emin` below it; the spacing is `2^(ulpExp - p + 1)`. -/
 def ulpExp (k : PKind) (s : Rat) : Int :=
   if pow2 k.emin ≤ ab s then flog2 (ab s) else k.emin
 
@@ -48,7 +48,7 @@ def ulpExp (k : PKind) (s : Rat) : Int :=
 def noLoss (k : PKind) (x s : Rat) : Bool :=
   x == s || (decide (ab s < pow2 k.emin) && decide (ab x < pow2 k.emin))
 
-/-- `nan_search_reference.loses`: `x` (format `k`) loses at least `b` significand bits against `s`, i.e.
+/-- Whether `x` (format `k`) loses at least `b` significand bits against `s`, i.e.
 `log₂(|x - s| / ulp(s)) + 1 ≥ b` with the bits capped at `p`; a non-finite value (`none`) loses
 none. -/
 def loses (k : PKind) (b : Nat) : Option Rat → Option Rat → Bool
@@ -67,7 +67,7 @@ theorem loses_iff {k : PKind} {b : Nat} {x s : Rat} (hb : 0 < b) :
     · exact ⟨h1, h2, h3⟩
   · rintro ⟨h1, h2, h3⟩; exact .inr ⟨⟨h1, h2⟩, h3⟩
 
-/-- `nan_search_reference.lost` for the message: the lost bits, `log₂` of the exact ulp distance plus one,
+/-- Lost significand bits for diagnostic messages: `log₂` of the exact ulp distance plus one,
 in `[0, p]`, rounded to binary64. -/
 def lost (k : PKind) : Option Rat → Option Rat → Float
   | some x, some s =>
@@ -82,7 +82,7 @@ def unary : List String :=
   ["sqrt", "rsqrt", "fabs", "exp", "exp2", "exp10", "log", "log2", "log10",
    "sin", "cos", "tan", "asin", "acos", "atan", "sinh", "cosh", "tanh"]
 
-/-- The exact value of a modelled operation whose result is rational (`nan_search_reference._EXACT`). -/
+/-- The exact value of a modelled operation whose result is rational. -/
 def opQ : String → List Rat → Option Rat
   | "fadd", [a, b] => some (a + b)
   | "fsub", [a, b] => some (a - b)
@@ -132,7 +132,7 @@ structure Witness where
   s : Option Rat
   exact : Bool
 
-/-- One AIR line of a shadow run (`nan_search_reference._Site`): the operation, format, threshold `k`, and
+/-- One AIR line of a shadow-precision run: the operation, format, threshold `k`, and
 its executions, lossy executions (at least `k` bits) and crossings. -/
 structure Site where
   name : String

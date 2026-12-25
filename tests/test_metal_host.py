@@ -26,6 +26,11 @@ def test_metal_host_builds_and_reports_info() -> None:
     assert info.stdout.strip(), info.stderr
     data = json.loads(info.stdout.strip())
     assert "available" in data and "ok" in data
+    assert info.returncode == (0 if data["ok"] else 1), f"rc={info.returncode} data={data}"
+    if data["available"]:
+        assert data["ok"] is True and "name" in data and "gpu_family" in data
+    else:
+        assert data["ok"] is False and "error" in data
 
     bin_path = leanexe.require(leanexe.PROD_BIN, "metal-info test")
     cli_info = subprocess.run(
@@ -36,4 +41,6 @@ def test_metal_host_builds_and_reports_info() -> None:
     )
     assert cli_info.stdout.strip(), cli_info.stderr
     cli_data = json.loads(cli_info.stdout.strip())
+    assert cli_info.returncode == info.returncode, f"cli rc={cli_info.returncode} host rc={info.returncode}"
+    assert cli_data["ok"] == data["ok"]
     assert cli_data["available"] == data["available"]

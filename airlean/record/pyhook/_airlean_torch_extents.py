@@ -108,7 +108,7 @@ def _op_exit(gen0: int, was_concurrent: bool) -> bool:
             _op_active -= 1
         return overlapped
 _MAX_SOURCE_BYTES = 1 << 18      # 256 KiB inline; larger sources emit hash + prefix metadata
-_MAX_MARK_STR = 1 << 19          # matches airlean.record.validate.MAX_MARK_STR
+_MAX_MARK_STR = 1 << 19          # max serialized mark string length
 _PREFIX_BYTES = 4096
 
 
@@ -228,8 +228,10 @@ def _tensors(torch, v):
         yield v
     elif isinstance(v, (list, tuple)):
         for x in v:
-            if isinstance(x, torch.Tensor):
-                yield x
+            yield from _tensors(torch, x)
+    elif isinstance(v, dict):
+        for x in v.values():
+            yield from _tensors(torch, x)
 
 
 def _view_keys(torch):
@@ -525,7 +527,7 @@ def _wrap_shader_kernels(torch, push, pop, seq, mark, site) -> None:
         gen0, was_conc = _op_enter()
         try:
             s0 = seq()
-            for v in args:
+            for v in (*args, *kwargs.values()):
                 for t in _tensors(torch, v):
                     s = _storage(torch, t)
                     if s is not None:
@@ -859,14 +861,18 @@ class _CpuCrossCheck:
         except Exception:  # noqa: BLE001
             pass
         torch = self.torch
-        # Build signature from op name and tensor shapes/dtypes
+        # Build signature from op name and tensor shapes/dtypes (including nested lists/tuples and kwargs)
         sig_parts = [name]
         has_mps = False
-        for a in args:
-            if isinstance(a, torch.Tensor):
-                if a.device.type == "mps":
+        for t in _tensors(torch, args):
+            if t.device.type == "mps":
+                has_mps = True
+            sig_parts.append(f"{tuple(t.shape)}:{t.dtype}:{t.is_contiguous()}")
+        for k in sorted(kwargs):
+            for t in _tensors(torch, kwargs[k]):
+                if t.device.type == "mps":
                     has_mps = True
-                sig_parts.append(f"{tuple(a.shape)}:{a.dtype}:{a.is_contiguous()}")
+                sig_parts.append(f"{k}={tuple(t.shape)}:{t.dtype}:{t.is_contiguous()}")
         if not has_mps:
             return
         sig = tuple(sig_parts)

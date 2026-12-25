@@ -26,6 +26,7 @@ jobs:
     timeout-minutes: 120
     env:
       AIRLEAN_NO_GPU: "1"
+      LEAN_NUM_THREADS: "2"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -44,8 +45,6 @@ jobs:
           } | tee -a "$GITHUB_STEP_SUMMARY"
       - name: AIRLean proofs and airlean-bin
         uses: leanprover/lean-action@ba3fdfe5c4476c925da13bf11a005ddb47e47aee  # v1.7.1
-        env:
-          LEAN_NUM_THREADS: "2"
         with:
           lake-package-directory: lean
           auto-config: false
@@ -141,14 +140,18 @@ jobs:
           uv venv -q --python 3.12 wheel-venv
           uv pip install -q --python wheel-venv/bin/python "$GITHUB_WORKSPACE"/dist/*.whl
           PATH="/usr/bin:/bin" wheel-venv/bin/python -c '
-          from airlean.lean import exe as leanexe, verdict
-          assert leanexe.BUNDLED, leanexe.BIN
+          from pathlib import Path
+          from airlean.lean import exe as leanexe
+          assert not leanexe.CHECKOUT and leanexe.BIN == leanexe._BUNDLED / "bin", leanexe.BIN
           bad = [why for name in leanexe.EXES if (why := leanexe.stale(name))]
           assert not bad, bad
-          cad_path, cad_src, cad_sha = leanexe.cadical_info()
-          assert cad_src == "bundled" and cad_path and cad_sha, (cad_path, cad_src, cad_sha)
-          print(len(leanexe.EXES), "Lean executables current; bundled cadical:", cad_sha[:12],
-                verdict.ask([{"op": "tables"}])[0].keys())
+          cad = leanexe.cadical()
+          assert cad and Path(cad).resolve() == (leanexe.BIN / "cadical").resolve(), cad
+          cad_stamp = (leanexe.BIN / "cadical.airlean").read_text(encoding="utf-8").strip()
+          cad_sha = leanexe.file_sha256(Path(cad))
+          assert cad_stamp == cad_sha, (cad_stamp, cad_sha)
+          ans = leanexe.ask_json("verdictcheck", "wheel smoke test", [{"op": "tables"}])[0]
+          print(len(leanexe.EXES), "Lean executables current; bundled cadical:", cad_sha[:12], ans.keys())
           '
       - name: Generate SBOM and SHA-256 checksums
         run: |

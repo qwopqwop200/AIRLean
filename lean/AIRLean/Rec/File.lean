@@ -8,20 +8,20 @@ import AIRLean.Rec.Sha256
 reads and drops the bytes in between and a backward one starts again from the start. Recording
 files reach gigabytes; nothing here holds more than one line or one record.
 
-`forLines` streams the lines of a JSONL file with the policy of `airlean/record/reader.py`
-(`read_lines`): blank lines are skipped; a line that is not a JSON object is corruption (an
-error naming the file and line) unless it is the last one, which a writer that died leaves torn:
-it is dropped with a note. Lines end at `\n` only (Python's text mode also splits at `\r`, which
-the recorder never writes outside a JSON string escape).
+`forLines` streams the lines of a JSONL file with the recording-format torn-line policy
+(`docs/recording-format.md`): blank lines are skipped; a line that is not a JSON object is
+corruption (an error naming the file and line) unless it is the last one, which a writer that died
+leaves torn: it is dropped with a note. Lines end at `\n` only (the recorder never writes bare `\r`
+outside a JSON string escape).
 -/
 
 namespace AIRLean.Rec
 open Lean
 
-/-- Maximum length of a single JSONL line (128 MiB; matches `reader.MAX_LINE_BYTES`). -/
+/-- Maximum length of a single JSONL line (128 MiB). -/
 def maxLineBytes : Nat := 128 <<< 20
 
-/-- An error that names a corrupt recording (Python: `ToolError`, exit 4). -/
+/-- An error that names a corrupt recording (exit 4). -/
 def corrupt {α} (msg : String) : IO α := throw (IO.userError s!"corrupt recording: {msg}")
 
 structure Reader where

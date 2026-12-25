@@ -3,11 +3,11 @@
 AIRLean checks the kernels you write with MLX's `mx.fast.metal_kernel` and PyTorch's
 `torch.mps.compile_shader` the same way as a library's kernels: run the program that launches
 them under `airlean check`. Nothing in the program changes. `airlean kernel` checks a kernel
-without a program, and `airlean.checks.kernel` checks one call from Python (below).
+without a program, and `airlean.check()` / `airlean.capture()` ([api.md](api.md)) check a single
+call or block from Python (below).
 
-The programs below are in [examples/](../examples/), each with a fixed twin that gives no
-findings. `tests/targets/test_examples.py` runs them all on the GPU and checks their findings against
-the `.expected` file next to each.
+The programs below are in [examples/](../examples/), each with a fixed twin and an `.expected`
+file describing the findings `airlean check` reports.
 
 ## MLX: `mx.fast.metal_kernel`
 
@@ -150,36 +150,40 @@ compile-only, exits `0` or `1`, and ignores `--std`, `--math-mode`, `--fp32-math
 The fixed twin (`--kernel diff_fixed ... --buf n=1:uint32:4096`)
 prints `no findings in 1 of 1 launches` and exits 0.
 
-## One call from Python
+## One call from Python (`airlean.check` / `airlean.capture`)
 
-`airlean.checks.kernel.metal_kernel` and `airlean.checks.kernel.compile_shader` stand in for
-`mx.fast.metal_kernel` and `torch.mps.compile_shader`. The kernels run as usual; `check()`
-runs one call again in a new process under `airlean check` and returns its findings
-document ([usage.md](usage.md#findings-document)):
+To check a single kernel call or block from inside a Python program or test suite, use
+`airlean.check()` or `with airlean.capture()` ([api.md](api.md)) while running under the recorder
+(`eval "$(airlean env)"` or `pytest --airlean`):
 
 ```python
-import airlean.checks.kernel
+import airlean
 import mlx.core as mx
 
-kernel = airlean.checks.kernel.metal_kernel(name="diff", input_names=["inp"], output_names=["out"],
-                                            source=source)
+kernel = mx.fast.metal_kernel(name="diff", input_names=["inp"], output_names=["out"], source=source)
 x = mx.arange(4096, dtype=mx.float32)
-doc = kernel.check(inputs=[x], grid=(4096, 1, 1), threadgroup=(256, 1, 1),
-                   output_shapes=[(4096,)], output_dtypes=[mx.float32])
-assert doc["exit_code"] == 0, [f["message"] for f in doc["findings"]]
+
+with airlean.capture() as cap:
+    (y,) = kernel(inputs=[x], grid=(4096, 1, 1), threadgroup=(256, 1, 1),
+                  output_shapes=[(4096,)], output_dtypes=[mx.float32])
+    mx.eval(y)
+
+assert not cap.findings, [f.message for f in cap.findings]
 ```
+
+Or wrap a single callable directly with `airlean.check(fn, *args)`:
 
 ```python
-lib = airlean.checks.kernel.compile_shader(source)
-lib.diff(y, x)                      # runs as torch.mps.compile_shader's would
-doc = lib.check("diff", y, x)       # the same call, checked
+import airlean
+import torch
+
+lib = torch.mps.compile_shader(source)
+analysis = airlean.check(lib.diff, y, x)
+assert not analysis.findings, [f.message for f in analysis.findings]
 ```
 
-The call is made with copies of the arrays and tensors: the same values, laid out
-contiguously, so a kernel that depends on the strides of a view is checked on a contiguous
-copy. Only launches of the checked kernel are reported (`--kernel custom_kernel_<name>*` for
-MLX, `--kernel <name>` for PyTorch). Other arguments must be numbers, booleans, `None`, strings,
-lists, tuples, or MLX dtypes.
+For standalone `.metal` / `.metallib` checking without running a host program, use `airlean kernel`
+above (or `airlean kernel --spec LAUNCH.json`).
 
 ## What is checked
 
@@ -238,8 +242,9 @@ decides their addresses.
 
 ## Framework recipes
 
-(The `airlean.targets.driver` and `scripts/upstream_suite.py` commands below require a source
-checkout; `airlean/targets/` is dev-only and excluded from wheels.)
+See [examples/upstream-suites/README.md](../examples/upstream-suites/README.md) for starter
+baselines and `airlean record` + `airlean analyze --new-since` recipes for upstream MLX, PyTorch
+MPS, and llama.cpp test suites.
 
 ### MLX (`mx.fast.metal_kernel`, `mx.compile`, upstream tests)
 
@@ -247,9 +252,8 @@ checkout; `airlean/targets/` is dev-only and excluded from wheels.)
 airlean check -- .venv/bin/python train.py
 airlean check --quick --json out/mlx.json --format html:out/mlx.html -- .venv/bin/python infer.py
 airlean check --kernel 'custom_kernel_*' -- .venv/bin/python model.py
-.venv/bin/python -m airlean.targets.driver mlx_jit --python .venv/bin/python --chunks 4
-.venv/bin/python scripts/upstream_suite.py --suite mlx --test-path /path/to/mlx/python/tests -k test_fft \
-  --baseline examples/upstream-suites/baselines/mlx.json
+airlean record -o out/mlx.mtlrec -- .venv/bin/python -m pytest /path/to/mlx/python/tests -k test_fft
+airlean analyze out/mlx.mtlrec --no-gpu --new-since examples/upstream-suites/baselines/mlx.json
 ```
 
 ### PyTorch MPS (`torch.mps.compile_shader`, Inductor, `test_mps.py`)
@@ -260,9 +264,10 @@ call sites (pass `--no-torch-mode` to disable it if needed):
 ```bash
 airlean check -- .venv/bin/python train_mps.py
 airlean check --kernel 'my_kernel*' -- .venv/bin/python model.py
-.venv/bin/python -m airlean.targets.driver inductor --python .venv/bin/python --chunks 8
-.venv/bin/python scripts/upstream_suite.py --suite torch-mps --test-path /path/to/pytorch/test/test_mps.py \
-  -k test_add --baseline examples/upstream-suites/baselines/torch-mps.json
+airlean record -o out/torch-mps.mtlrec -- \
+  .venv/bin/python -m pytest /path/to/pytorch/test/test_mps.py -k test_add
+airlean analyze out/torch-mps.mtlrec --no-gpu \
+  --new-since examples/upstream-suites/baselines/torch-mps.json
 ```
 
 ### llama.cpp and ggml
@@ -274,8 +279,10 @@ request with `airlean rec rotate PID`:
 ```bash
 airlean check --quick -- out/build/llama.cpp-b13115/build/bin/test-backend-ops test -b MTL0 -o GROUP_NORM
 airlean check --quick -- out/build/llama.cpp-b13115/build/bin/llama-completion -m model.gguf -p "Hello" -n 8
-.venv/bin/python scripts/upstream_suite.py --suite llama-tbo --bin out/build/llama.cpp-b13115/build/bin \
-  --ops GROUP_NORM,UPSCALE --baseline examples/upstream-suites/baselines/llama-tbo.json
+airlean record -o out/llama-tbo.mtlrec -- \
+  out/build/llama.cpp-b13115/build/bin/test-backend-ops test -b MTL -o GROUP_NORM,UPSCALE
+airlean analyze out/llama-tbo.mtlrec --no-gpu \
+  --new-since examples/upstream-suites/baselines/llama-tbo.json
 
 # Bracket one llama-server HTTP request without stopping the server:
 eval "$(airlean env --out out/recordings/server.jsonl)"
@@ -367,29 +374,30 @@ airlean kernel default.metallib --kernel vec_add --grid 64 --threadgroup 32 \
   --buf a=64:float32:arange --buf b=64:float32:0 --no-gpu
 ```
 
-## Proof harnesses from Python (`SpecBuilder`)
+## Formal proof harnesses (`airlean prove`)
 
 To formally prove a custom kernel meets a functional specification for all inputs and schedules
-([analyses.md](analyses.md#prove-mode-airlean-prove)), build a `.spec` harness inline with
-`airlean.checks.prove.SpecBuilder`:
+([analyses.md](analyses.md#prove-mode-airlean-prove)), write a `.spec` file alongside the
+`.metal` source and run `airlean prove FILE.metal SPEC`. For example,
+[examples/prove/add.spec](../examples/prove/add.spec) checks
+[examples/prove/add.metal](../examples/prove/add.metal):
 
-```python
-from airlean.checks.prove import SpecBuilder
-
-res = (
-    SpecBuilder("vec_add")
-    .grid(8)
-    .threadgroup(8)
-    .buf("a", 0, "u32", 8)
-    .buf("b", 1, "u32", 8)
-    .buf("out", 2, "u32", 8)
-    .ensure("for i in 0..8: out[i] == a[i] + b[i]")
-    .prove("vec_add.metal", conflicts=50000)
-)
-assert res["status"] == "proved", res
+```text
+kernel add_u32
+grid 256
+threadgroup 64
+buffer 0 a u32[256]
+buffer 1 b u32[256]
+buffer 2 out u32[256]
+buffer 3 n u32
+ensure for i in 0..256: out[i] == (i < n ? a[i] + b[i] : old(out[i]))
 ```
 
-Use `--only PATTERN` (or `.prove(..., only=[...])`) to inspect individual obligation/ensure slices while
-iterating; filtered runs return `"partial"` (exit 3) and never claim `PROVED`. Use
-`--conflicts N` (`conflicts=`) to cap CaDiCaL conflicts per slice and `--max-unroll K`
-(`max_unroll=`) to tune the per-branch symbolic loop unroll bound.
+```bash
+airlean prove examples/prove/add.metal examples/prove/add.spec --conflicts 50000 --json
+```
+
+Use `--only PATTERN` to inspect individual obligation/ensure slices while iterating; filtered runs
+return `"partial"` (exit 3) and never claim `PROVED`. Use `--conflicts N` to cap CaDiCaL conflicts
+per slice and `--max-unroll K` to tune the per-branch symbolic loop unroll bound. More complete
+`.metal`/`.spec` examples live in [examples/prove/](../examples/prove/).

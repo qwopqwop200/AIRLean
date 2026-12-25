@@ -47,9 +47,11 @@ import CmdTest.NativeSuiteWaves
 namespace AIRLean.Cmd.NativeSuite
 
 /-!
-`lake exe airlean-test native-suite [SUBSET ...]`: compiled native Lean 4 test suite covering all
-executable positive & negative runtime checks migrated from the 18 pure-Lean pytest wrappers plus
-`ReportLint`, `DiffCheck`, and `OptGate`.
+`lake exe airlean-test native-suite [SUBSET ...]` (`CmdTest.NativeSuite`): compiled native Lean 4
+test harness running 37 suites total — the 20 core prove/verdict suites defined here (covering
+`RelSim`, `FpCert`, `UniversalSafety`, `VerifiedRewrites`, `ReportLint`, `DiffCheck`, `OptGate`,
+and core prove/abstract-domain checks) plus the 17 `waveAndCoreSuites` from
+`CmdTest.NativeSuiteWaves`.
 
 Prints `PASS <name>` or `FAIL <name>` per suite, followed by `native-suite: <passed>/<total> passed`,
 and exits `0` when all selected suites pass (or `1` on failure, `2` if a filter matches no suite).
@@ -3471,7 +3473,7 @@ private def containsSubstr (hay needle : String) : Bool :=
   else (hay.splitOn needle).length > 1
 
 private def matchesFilter (filters : List String) (name : String) : Bool :=
-  filters.isEmpty || filters.any fun pat => name == pat || containsSubstr name pat
+  filters.isEmpty || filters.any fun pat => !pat.isEmpty && (name == pat || containsSubstr name pat)
 
 def main (args : List String) : IO UInt32 := do
   let selected := ioSuites.filter fun (name, _) => matchesFilter args name
@@ -3480,7 +3482,9 @@ def main (args : List String) : IO UInt32 := do
     return 2
   let results : List (String × Bool) ←
     if selected.length ≤ 1 then
-      selected.mapM fun (name, run) => do pure (name, ← run ())
+      selected.mapM fun (name, run) => do
+        let ok ← try run () catch _ => pure false
+        pure (name, ok)
     else do
       let tasks ← selected.mapM fun (name, run) => do
         let t ← IO.asTask (prio := .dedicated) (run ())

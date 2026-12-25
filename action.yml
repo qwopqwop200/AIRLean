@@ -310,11 +310,24 @@ runs:
                         timeout=60,
                     )
                     doc_data = json.loads(doc_proc.stdout or "{}")
-                    checks = doc_data.get("checks") or []
-                    gpu_ok = any(
-                        isinstance(c, dict) and c.get("what") == "GPU" and c.get("status") == "ok"
-                        for c in checks
-                    )
+                    checks = doc_data.get("checks")
+                    if isinstance(checks, dict):
+                        mh = checks.get("metal_host")
+                        if isinstance(mh, dict):
+                            detail = mh.get("detail")
+                            if isinstance(detail, dict) and "available" in detail:
+                                gpu_ok = bool(mh.get("ok")) and bool(detail.get("available"))
+                            else:
+                                gpu_ok = bool(mh.get("ok"))
+                        else:
+                            gpu_ok = False
+                    elif isinstance(checks, list):
+                        gpu_ok = any(
+                            isinstance(c, dict) and c.get("what") == "GPU" and c.get("status") == "ok"
+                            for c in checks
+                        )
+                    else:
+                        gpu_ok = False
                     use_no_gpu = not gpu_ok
                 except (OSError, ValueError, subprocess.SubprocessError):
                     use_no_gpu = True
@@ -349,17 +362,32 @@ runs:
 
         counts = {"definite": 0, "confirmed": 0, "suspect": 0}
         notes: list[str] = []
+        tool_failures: list[str] = []
+        untrusted: list[str] = []
+        doc_status = ""
         if findings_path.is_file():
             try:
                 doc = json.loads(findings_path.read_text(encoding="utf-8"))
                 raw_notes = doc.get("notes")
                 if isinstance(raw_notes, list):
                     notes = [str(n) for n in raw_notes]
+                raw_tf = doc.get("tool_failures")
+                if isinstance(raw_tf, list):
+                    tool_failures = [str(x) for x in raw_tf]
+                raw_un = doc.get("untrusted")
+                if isinstance(raw_un, list):
+                    untrusted = [str(x) for x in raw_un]
+                doc_status = str(doc.get("status") or "").lower()
                 for finding in doc.get("findings") or []:
                     if not isinstance(finding, dict):
                         continue
                     details = finding.get("details")
-                    if isinstance(details, dict) and details.get("suppressed"):
+                    is_suppressed = (
+                        bool(finding.get("suppressed_bool"))
+                        or bool(finding.get("suppressed"))
+                        or (isinstance(details, dict) and bool(details.get("suppressed")))
+                    )
+                    if is_suppressed:
                         continue
                     tier = str(finding.get("tier") or "").lower()
                     if tier in counts:
@@ -372,9 +400,17 @@ runs:
         )
         effective_rc = analyze_rc
         if fail_on == "none" and effective_rc == 1 and not extra_has_fail_on:
-            if any(n.startswith("tool failure: ") for n in notes):
+            if (
+                tool_failures
+                or doc_status == "tool_failure"
+                or any(n.startswith("tool failure: ") for n in notes)
+            ):
                 effective_rc = 4
-            elif any(n.startswith("run not trustworthy: ") for n in notes):
+            elif (
+                untrusted
+                or doc_status == "untrusted"
+                or any(n.startswith("run not trustworthy: ") for n in notes)
+            ):
                 effective_rc = 3
             else:
                 effective_rc = 0

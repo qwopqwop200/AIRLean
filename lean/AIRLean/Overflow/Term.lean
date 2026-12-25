@@ -9,11 +9,11 @@ term (hash-consed), simplified as it is built (constants folded, local identitie
 arithmetic under zero extensions). Their meaning is SMT-LIB QF_BV's, as for the nodes of
 `AIRLean.Symb.Formula`, into which `Overflow/Solve.lean` turns them.
 
-The builders and their simplifications are those of `airlean/symb/bv.py`, in the same order,
-and a term's number is its creation order: commutative operands are ordered by it, so the
-queries sent to CaDiCaL are the ones the Python search sent (`tests/symb/test_overflow.py` compares
-the reports of the two). Nothing here is trusted: a `valid` answer is checked by Lean's LRAT
-checker on the CNF of the term itself, and a model is evaluated on it.
+Term builders and simplifications are deterministic (`Cmd.OverflowCheck` / `Cmd.SymbCheck`),
+and a term's number is its creation order: commutative operands are ordered by it so CaDiCaL
+queries remain reproducible (tested against `tests/fixtures/lean_answers/overflow.json` by
+`CmdTest.NativeSuite` and `tests/test_contracts.py`). Nothing here is trusted: a `valid` answer is
+checked by Lean's LRAT checker on the CNF of the term itself, and a model is evaluated on it.
 -/
 
 namespace AIRLean.OvfSearch
@@ -78,8 +78,7 @@ inductive Err where
 def Err.msg : Err → String
   | .bail m | .unsup m | .type m | .tool m => m
 
-/-- The search's monad: the term table and the analysis state `σ` stay as they were when an
-error is thrown (as Python's objects do). -/
+/-- The search's monad: the term table and the analysis state `σ` are preserved when an error is thrown. -/
 abbrev BM (σ : Type) := ExceptT Err (StateT TS (StateT σ IO))
 
 def mask (w : Nat) : Nat := 2 ^ w - 1
@@ -377,7 +376,7 @@ def orT (xs : Array Nat) : m Nat := do
 
 def implies (x y : Nat) : m Nat := do orT #[← notT x, y]
 
-/-! Python's operators on terms (`bv.T`): `x < y` is signed, `x > y` is `y < x`. -/
+/-! Bit-vector term operators: `lt`/`le`/`gt` are signed comparisons. -/
 def add (x y : X) : m Nat := bin .add x y
 def sub (x y : X) : m Nat := bin .sub x y
 def mul (x y : X) : m Nat := bin .mul x y

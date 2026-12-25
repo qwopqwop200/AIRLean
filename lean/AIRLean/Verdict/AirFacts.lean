@@ -5,8 +5,8 @@ import AIRLean.Verdict.StageA
 /-!
 # Premises of CONFIRMED verdicts read from the AIR
 
-Two CONFIRMED verdicts rest on what the kernel's code cannot do. Lean reads them from the `.ll`
-file it parses (`AIRLean.IR.Parse.parseModule`), instead of taking them as flags from Python:
+Two CONFIRMED verdicts rest on what the kernel's code cannot do. Lean reads them directly from the
+`.ll` file it parses (`AIRLean.IR.Parse.parseModule`):
 
 * the nondeterminism race (stage A, `nondetTier`): outputs that differ across identical
   replays are a race only in a kernel whose results cannot depend on the order of atomic
@@ -14,19 +14,16 @@ file it parses (`AIRLean.IR.Parse.parseModule`), instead of taking them as flags
   instruction (`atomicrmw`, `cmpxchg`, a call of `air.atomic.*` or of the system-coherent loads
   and stores) and every called function is in the module or an `air.`/`llvm.` intrinsic; `none`
   (not known) when some code is not in the module (an external function, a linked function, an
-  indirect call), which runs only with atomics unknown. Formerly Python's text test for
-  `@air.atomic.` (`stage_d_ref.uses_atomics_text`), which this covers (a call of `air.atomic.*` is an
-  atomic instruction here).
+  indirect call), which runs only with atomics unknown.
 * stage D (`StageD`): a cap for atomics, and for Metal 4 tensor operations, over the functions
   the kernel reaches (`reach`: its calls and the globals its code and their initialisers name,
-  transitively, as `air/parse.load_kernel` loads them); and the float type of `device char*`
+  transitively); and the float type of `device char*`
   bindings (`deviceStoreKind`, `byteBindings`), the float type and element size of the other
   buffer arguments (`bufferTypes`), from the kernel's `!air.kernel` metadata.
 
 Proved: `atomicsOf_false` (what `some false` means of every function and instruction),
 `nondet_atomics_free` (a CONFIRMED nondeterminism race on the module's answer has it).
-`tests/lean/test_lean_premises.py` compares the facts with the former Python functions
-(`tests/premises_ref.py`) on the test kernels.
+Covered by `CmdTest.NativeSuite` and `tests/test_contracts.py`.
 -/
 
 namespace AIRLean.Verdict.AirFacts
@@ -162,7 +159,7 @@ def Fk.ofString? : String → Option Fk
 def Fk.ofIR? : FKind → Option Fk
   | .float => some .float | .half => some .half | .bfloat => some .bfloat | .double => none
 
-/-- `stage_d_ref._INT_SIZES`. -/
+/-- Byte sizes of MSL integer scalar types. -/
 def intSizes : List (String × Nat) :=
   [("char", 1), ("uchar", 1), ("bool", 1), ("int8_t", 1), ("uint8_t", 1),
    ("short", 2), ("ushort", 2), ("int16_t", 2), ("uint16_t", 2),
@@ -172,8 +169,8 @@ def intSizes : List (String × Nat) :=
 /-- `str.strip()`. -/
 def strip (s : String) : String := s.trimAscii.toString
 
-/-- `stage_d_ref.elem_type` (formerly in `diffexec`): the scalar element
-type of an MSL type name, without qualifiers and vector width ('const packed_half4' -> 'half'). -/
+/-- The scalar element type of an MSL type name, without qualifiers and vector width
+(`"const packed_half4"` -> `"half"`). -/
 def elemType (tn : String) : String :=
   let t := strip (((tn.replace "const" "").replace "volatile" "").replace "packed_" "")
   String.ofList (t.toList.reverse.dropWhile Char.isDigit).reverse
@@ -185,7 +182,7 @@ def bufferArgs (m : Module) (kernel : String) : List (Nat × String) :=
       if a.kind == .buffer then a.location.map (·, a.typeName) else none
   | none => []
 
-/-- `stage_d_ref._BYTE_TYPES`. -/
+/-- Unqualified MSL type names treated as raw byte buffers. -/
 def byteTypes : List String := ["char", "uchar", "int8_t", "uint8_t", "void", ""]
 
 /-- The buffer arguments declared as bytes (`device char*`). -/
@@ -240,7 +237,7 @@ def ambiguousDevPtr (allocas : Std.HashSet String) (v : Value) : Bool :=
   | .ptr _ 0 | .ptr _ 4 => !isAllocaPtr allocas v
   | _ => false
 
-/-- `stage_d_ref._READ_ONLY_CALL`. -/
+/-- Intrinsics known not to write device memory. -/
 def readOnlyCall (c : String) : Bool :=
   ["llvm.lifetime", "llvm.prefetch", "llvm.assume", "llvm.dbg"].any (startsWith c ·) ||
     (startsWith c "air." && contains c ".load" && !contains c "atomic")
@@ -270,8 +267,7 @@ def deviceWrite (defined : String → Bool) (allocas : Std.HashSet String) (i : 
     else none
   | _ => none
 
-/-- `stage_d_ref.device_store_kind` (formerly in `diffexec`): the
-float type when every device write `fs` can make is a store of that one float type. -/
+/-- The float type when every device write `fs` can make is a store of that one float type. -/
 def deviceStoreKind (fs : List Function) : Option Fk := Id.run do
   let defined : Std.HashSet String :=
     fs.foldl (fun acc f => if f.isDecl then acc else acc.insert f.name) {}
@@ -465,8 +461,7 @@ def bindingStoreKinds (m : Module) (kernel : String) : List (Nat × BindingStore
 def deviceStoreKindByBinding (m : Module) (kernel : String) : List (Nat × Option Fk) :=
   (bindingStoreKinds m kernel).map fun (loc, info) => (loc, info.singleKind?)
 
-/-- `stage_d_ref._buffer_types` through `binding_float_kinds` and `binding_elem_sizes`: binding index
-to (float type, element size) of each buffer argument with a known scalar element type. -/
+/-- Binding index to `(float type, element size)` of each buffer argument with a known scalar element type. -/
 def bufferTypes (m : Module) (kernel : String) : List (Nat × Option Fk × Nat) :=
   (bufferArgs m kernel).filterMap fun (i, tn) =>
     let t := elemType tn

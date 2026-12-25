@@ -1,5 +1,6 @@
 """A custom MLX kernel with an out-of-bounds read: the last thread reads one element past the
-end of `inp`. `airlean check -- python examples/mlx_oob.py` finds it; mlx_oob_fixed.py is the
+end of `inp`. `airlean check -- python airlean/examples/mlx_oob.py` (or
+`airlean check -- python -m airlean.examples.mlx_oob`) finds it; `mlx_oob_fixed.py` is the
 fixed twin."""
 import mlx.core as mx
 

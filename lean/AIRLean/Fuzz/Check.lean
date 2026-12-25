@@ -20,8 +20,8 @@ an interval for `exp`, `log`, `sqrt`) and the error bound `B` of the op's model
   reference is farther than `B / 16` from the exact value (the elements the fuzzer sent are not
   the ones its reference used: `refOk`).
 
-The op table (`opKind`) maps each op the check models to its reference and bound; Python only
-says which op it is and sends the values, never the bound or the tolerance.
+The op table (`opKind`) maps each op the check models to its reference and bound (`Cmd.FuzzCheck`);
+the caller only names the op and sends the values, never the bound or the tolerance.
 -/
 
 namespace AIRLean.Fuzz
@@ -29,7 +29,7 @@ open AIRLean.ErrorBounds
 
 /-! ## Formats -/
 
-/-- A float format of the fuzzer (`airlean/fuzz/dtypes.py`). -/
+/-- A float format modelled by `Cmd.FuzzCheck`. -/
 structure Fmt where
   /-- significand bits, hidden bit included -/
   p : Nat
@@ -373,8 +373,8 @@ def ivMul (I J : Iv) : Iv :=
   let ps := [I.lo * J.lo, I.lo * J.hi, I.hi * J.lo, I.hi * J.hi]
   ⟨ps.foldl min (I.lo * J.lo), ps.foldl max (I.lo * J.lo)⟩
 
-/-- Ulps of the result the fuzzer allows per elementwise op (`ops_elem`; `exp` allows 128 ULP to
-cover M4-measured fast `exp` at 63.3 ULP without relying on Python margin; Metal's precise
+/-- Ulps of the result allowed per elementwise op (`exp` allows 128 ULP to
+cover M4-measured fast `exp` at 63.3 ULP; Metal's precise
 functions are within 4-5). -/
 def elemUlps : String → Option Rat
   | "add" | "subtract" | "multiply" | "square" => some 1
@@ -449,7 +449,7 @@ def kElem (r : Req) (f : Fmt) (op : String) : M Model := do
   let encl ← vars.mapM fun (a, b) => elemIv op a b
   let mag := encl.foldl (fun m I => max m I.mag) 0
   let zMag := vars.foldl (fun m (a, _) => max m (ab a)) 0
-  -- remainder: `ops_elem.fmod_bound`, 2 ulp of the divisor and 2 of the result;
+  -- remainder: 2 ulp of the divisor and 2 of the result;
   -- transcendental/activation ops use `elemLibBound` (`LIB_f(z)`) when available.
   let B := match elemLibBound op f.u f.tau (f.ulp mag) zMag mag with
     | some lb => lb
@@ -563,8 +563,8 @@ def rescaledSum (f : Fmt) (xr : Array (Option Rat)) : M Rs := do
   if sLo ≤ 0 then throw "the sum enclosure is not positive"
   return ⟨m, sLo, sHi, (((n : Rat) - 1) * u * G + (G - sLo)) / sLo, c1 * G⟩
 
-/-- `bounds_gen.lse_err`: `L = log S ∈ [lLo, lHi]` and an upper bound of `lambda_L` (with its
-`9u (L + lambda)`). -/
+/-- `L = log S ∈ [lLo, lHi]` and an upper bound of `lambda_L` (with its
+`9u (L + lambda)`, `Bounds/Fuzz.lean`). -/
 def lseErr (f : Fmt) (r : Rs) : M (Rat × Rat × Rat) := do
   let lg (y : Rat) : M Iv := match logIv y with
     | some I => pure I
@@ -645,7 +645,7 @@ def wrap (bits : Nat) (signed : Bool) (v : Int) : Int :=
 def bitop (bits : Nat) (f : Nat → Nat → Nat) (a b : Int) : Int :=
   ((f (a % (2 ^ bits : Int)).toNat (b % (2 ^ bits : Int)).toNat) : Int)
 
-/-- The exact integer result (`ops_elem.int_ref`, `ops_reduce` integer sums). -/
+/-- The exact integer result for elementwise ops and integer sum reductions. -/
 def intRef (r : Req) (op : String) (bits : Nat) (signed : Bool) : M Int := do
   match op with
   | "sum" => return rsumI (← r.ints "x")

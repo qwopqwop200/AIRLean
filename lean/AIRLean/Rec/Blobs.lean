@@ -6,13 +6,22 @@ import AIRLean.Rec.Inflate
 /-!
 # The blob store `REC.blobs` (format 2)
 
-As `airlean/record/reader.py` (`Store`): records of a 28-byte header (16-byte id, content length,
-stored length, kind, codec) and the stored bytes. The index is built in one pass over the file
-(the first record of an id wins; a bad kind or codec is corruption; a torn last record is dropped
-with a note). A record is read when used, decompressed with at most its content length, and
-refused unless SHA-256 over its kind byte and content starts with its id. A manifest (kind 1)
-lists chunk ids; reading a range reads only the chunks it spans. Decoded records are kept in a
-cache of `cacheBytes`.
+Native Lean 4 blob-store reader (`AIRLean.Rec.Blobs`, `docs/recording-format.md`): records consist
+of a 28-byte header (16-byte id, content length, stored length, kind, codec) followed by the stored
+bytes. Supported format-2 codecs are:
+- `0`: raw (uncompressed, `stored length == content length`)
+- `1`: zlib / DEFLATE
+- `2`: 4-byte byte-plane shuffle (`shuffle4`) + zlib
+- `3`: raw LZ4 block (`decompressLz4Raw`)
+- `4`: 2-byte byte-plane shuffle (`shuffle2`) + zlib
+- `5`: uniform-fill (`stored length == 1`, repeated `content length` times)
+
+The store path is `<rec>.blobs` or a shared blob file configured via `MTLREC_BLOB_FILE` (recorded in
+the meta file's `blobs_path`). The index is built in one pass over the file (the first record of an
+id wins; a bad kind or codec is corruption; a torn last record is dropped with a note). A record is
+read when used, decompressed with at most its content length, and refused unless SHA-256 over its
+kind byte and content starts with its id. A manifest (kind 1) lists chunk ids; reading a range
+reads only the chunks it spans. Decoded records are kept in a cache of `cacheBytes`.
 -/
 
 namespace AIRLean.Rec

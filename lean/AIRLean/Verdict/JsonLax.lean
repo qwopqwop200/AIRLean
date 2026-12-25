@@ -1,18 +1,16 @@
 import Lean.Data.Json
 
 /-!
-# JSON as Python writes it
+# Lax JSON parsing for non-finite float tokens
 
-Python's `json.dumps` writes a non-finite float as the bare token `NaN`, `Infinity` or
-`-Infinity`, which JSON does not have and `Lean.Json.parse` refuses. `parse` reads them as the
-strings Python's `str` gives the float (`"nan"`, `"inf"`, `"-inf"`): the form the rules of
-`AIRLean.Verdict` reason on ("a string NMSE is NaN or infinite"), and the form
-`verdict.jsonable` sent before Lean read the tokens. The tokens are replaced outside strings
+Some JSON producers write a non-finite float as the bare token `NaN`, `Infinity` or
+`-Infinity`, which strict JSON does not allow and `Lean.Json.parse` refuses. `parse` reads them as
+the strings `"nan"`, `"inf"`, `"-inf"`: the form the rules of `AIRLean.Verdict` reason on ("a
+string NMSE is NaN or infinite"). The tokens are replaced outside strings
 only, and only where a JSON value can stand (at the top, after `[` or `,` in a list, after `:`
-in an object), as `json.loads` takes them; anywhere else the text is refused, as `json.loads`
-refuses it. The rest is `Json.parse`, which like `json.loads` refuses trailing text, trailing
-commas, leading zeros and control characters in strings
-(`tests/lean/test_lean_observed.py::test_verdictcheck_reads_python_json`).
+in an object); anywhere else the text is refused. The rest is `Json.parse`, which refuses trailing
+text, trailing commas, leading zeros and control characters in strings (tested by
+`CmdTest.NativeSuite`).
 
 Model choice: a token and the string `"nan"` (`"inf"`, `"-inf"`) are the same value here.
 -/
@@ -52,7 +50,7 @@ def subst : List Char → Bool → Bool → List Bool → Option Char → String
       else if c == '}' || c == ']' then open_.tail else open_
     subst cs (c == '"') false open_ (if ws c then last else some c) (acc.push c)
 
-/-- `json.loads` of a line Python's `json.dumps` wrote, non-finite floats as Python's `str`. -/
+/-- Parse a JSON line allowing bare `NaN`/`Infinity`/`-Infinity` tokens as `"nan"`/`"inf"`/`"-inf"`. -/
 def parse (s : String) : Except String Json :=
   if !(s.contains "NaN" || s.contains "Infinity") then Json.parse s
   else match subst s.toList false false [] none "" with

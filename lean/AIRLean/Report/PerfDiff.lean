@@ -3,7 +3,7 @@ import Lean.Data.Json
 /-!
 # Pure Lean 4 Performance Rollup & `perf diff OLD NEW` Regression Classifier
 
-Pure-Lean counterpart of `airlean/report/perf.py`'s summary rollup and `perf diff` logic:
+Pure-Lean performance summary rollup and `perf diff` logic (`Cmd.ExplainPerfCmd` / `Cmd.ReportCmd`):
 - Uses exact integer arithmetic (`Nat`/`Int` nanoseconds and basis points, serialized to
   exact decimal seconds via `Lean.JsonNumber`) so every rollup and regression law is
   kernel-provable without floating-point opacity.

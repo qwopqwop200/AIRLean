@@ -13,7 +13,7 @@ Only `main` and the latest `1.x` release are supported (see [Support windows](#s
 
 | Tier | Builds | Notes |
 |---|---|---|
-| tested | Builds with a committed profile under `airlean/hw/profiles/*.json` (table below) | Single source of truth: loaded dynamically by `airlean.tools.doctor.TESTED` and `airlean.gpu.mathtab.KNOWN` (via `airlean.hw.registry`), and synced into `lean/AIRLean/Verdict/HwProfiles.lean` and this table via `scripts/sync_hw_profiles.py` |
+| tested | Builds with a committed profile under `airlean/hw/profiles/*.json` (table below) | Single source of truth: synced into `lean/AIRLean/Verdict/HwProfiles.lean` and this table via `scripts/sync_hw_profiles.py` (checked by `airlean doctor`, `verdictcheck`, and `scripts/preflight.sh`) |
 | expected | other Apple-silicon GPU families (M3, unprofiled M1/M2/M4/M5/M6 variants) and other macOS versions or builds | undefined behaviour (out-of-bounds values, races, uninitialised memory) may look different there ([apple-gpu.md](apple-gpu.md) "Open questions"), and the evaluator's bit-exact agreement with the GPU was checked on the tested builds only. Findings resting on unverified MEASURED hardware rules (`verdictcheck` `hwGate`) are capped at SUSPECT; specification-only rules stay DEFINITE/CONFIRMED |
 | unsupported | Intel Macs and other non-Apple GPUs, Linux, hosted macOS CI runners (paravirtual Metal device; unsupported for GPU replay — use `--no-gpu`) | `airlean doctor` fails the GPU check when there is no Metal device or it is not an Apple GPU family |
 
@@ -35,26 +35,28 @@ Only `main` and the latest `1.x` release are supported (see [Support windows](#s
 ### Adding a new Apple Silicon chip or macOS build
 
 Any contributor with another Apple Silicon Mac (M1–M3, M4 Max/Ultra, M5/M6 variants, or a
-newer/older macOS build) can add a profile in one PR without editing Lean or docs by hand:
+newer/older macOS build) can add a profile in one PR:
 
 ```bash
-# 1. Inspect your chip/macOS and measure hardware probes (or add --fast for a quick partial profile)
-.venv/bin/python scripts/hw_profile.py --detect
-.venv/bin/python scripts/hw_profile.py --write
+# 1. Run local hardware probes and self-test to gather chip/macOS details
+airlean doctor --probes
+airlean selftest --share
 
-# 2. Rebuild the Lean decider and verify the axiom audit & profile sync tests
-cd lean && lake build && lake env lean AxiomAudit.lean && cd ..
+# 2. Add airlean/hw/profiles/<slug>.json matching docs/schema/hw-profile-v1.json
+#    (keep any unverified rule omitted so Lean's hwGate caps it at SUSPECT),
+#    then sync into Lean and docs/compat.md:
+.venv/bin/python scripts/sync_hw_profiles.py
+
+# 3. Rebuild Lean and verify the audits, profile sync, and contract tests
+cd lean && lake build && lake env lean AxiomAudit.lean && lake env lean StatementsAudit.lean && cd ..
 .venv/bin/python scripts/sync_hw_profiles.py --check
-.venv/bin/python -m pytest tests/cli/test_hw_profiles.py tests/cli/test_doctor.py
+.venv/bin/python -m pytest tests/test_contracts.py tests/test_native_cli_e2e.py
 ```
 
-`scripts/hw_profile.py --write` runs isolated GPU probes, derives `verified_rules` /
-`verified_sources` conservatively (any skipped or failing probe stays omitted so Lean's `hwGate`
-keeps that rule safely capped at `SUSPECT`), writes `airlean/hw/profiles/<slug>.json` with no
-machine-local paths, and runs `scripts/sync_hw_profiles.py` to regenerate
-`lean/AIRLean/Verdict/HwProfiles.lean` and the table above. Partial profiles (e.g. from `--fast`
-or chips without Metal 4.1) are supported: `hwGate` unlocks only the rules verified on
-that build and keeps the rest at `SUSPECT`.
+`scripts/sync_hw_profiles.py` regenerates `lean/AIRLean/Verdict/HwProfiles.lean` and the table
+above directly from `airlean/hw/profiles/*.json`. Partial profiles (for example on chips without
+Metal 4.1) are supported: `hwGate` unlocks only the rules verified on that build and keeps the
+rest fail-closed at `SUSPECT`.
 
 If you prefer not to open a PR, run `airlean doctor --probes` and `airlean selftest --share` and
 open a **Hardware validation report** issue on GitHub.
@@ -66,26 +68,21 @@ unprofiled M1/M2/M4 variants or new macOS builds) help expand the validated hard
 keeping unverified rules fail-closed at `SUSPECT`:
 
 1. **Hardware rule profiles (M3, M5, M6, or new macOS builds):**
-   - From a wheel installation (runs `doctor --probes` and bundled examples) or a source checkout
-     (where `airlean selftest --share` requires `mlx==0.32.4` in `.venv`), run:
+   - Run:
      ```bash
      airlean doctor --probes
      airlean selftest --share
      ```
-     Attach the resulting summary — or, in a source checkout, the stdout JSON from
-     `scripts/hw_profile.py` (without `--write`, for a GitHub Issue) or the written
-     `airlean/hw/profiles/<slug>.json` from `scripts/hw_profile.py --write` (for a PR) — so
-     maintainers can verify and promote the chip profile under `airlean/hw/profiles/`.
+     Attach the output to a GitHub Issue, or submit a draft `airlean/hw/profiles/<slug>.json`
+     (matching [schema/hw-profile-v1.json](schema/hw-profile-v1.json)) synced with
+     `scripts/sync_hw_profiles.py` in a PR so maintainers can verify and promote the chip profile.
 2. **NAX 16×16 `cooperative_tensor` & `convolution2d` layouts (M5 / M6 Apple10+ NAX silicon):**
-   - From a source checkout on Apple10 (`M5`) or Apple11 (`M6`) hardware, run the portable NAX
-     measurement probe:
-     ```bash
-     .venv/bin/python eval/research/probes/tensor.py --nax --full-dump -o nax_probe.json
-     ```
-   - Attach `nax_probe.json` to a GitHub Issue or PR. Maintainers verify the 16×16 cooperative tile
-     mappings and promote them into `airlean/hw/profiles/` and `lean/AIRLean/Sem/Tensor.lean`
-     (leaving `nax_coop_tensor_layout_verified` and `nax_conv2d_layout_verified` at `false` until
-     bit-exact agreement is confirmed).
+   - See [apple-gpu.md](apple-gpu.md#71-nax-apple10apple11-layout-probe-and-promotion-checklist) for
+     the NAX layout probe schema and promotion checklist. Attach hardware measurements to a GitHub
+     Issue or PR; maintainers verify the 16×16 cooperative tile mappings and promote them into
+     `airlean/hw/profiles/` and `lean/AIRLean/Sem/Tensor.lean` (leaving
+     `nax_coop_tensor_layout_verified` and `nax_conv2d_layout_verified` at `false` until bit-exact
+     agreement is confirmed).
 
 On a build that is not tested, `airlean doctor` warns and `airlean check` prints one line:
 
@@ -95,8 +92,7 @@ airlean: warning: Apple8 (Apple M2) on macOS 26.1 (25A100) is not a build AIRLea
 
 Run `airlean doctor --probes` there: the probes check that a planted GPU-validation out-of-bounds
 write, an ordering-checker race, and a Stage B evaluator OOB kernel are reported, while an
-in-bounds control kernel stays clean (plus a Metal 4.1 packed FP8 numeric sanity check in source
-checkouts).
+in-bounds control kernel stays clean.
 
 On M5/M6 (GPU generation 17+ and macOS 26.2 or later), MLX runs its tensor-op (`*_nax`) kernels;
 the evaluator models `matmul2d`, `convolution2d`, slices, and element pointers (graduated out of
@@ -107,12 +103,7 @@ Apple M5 Pro (`Apple10`) now has `nax_coop_tensor_layout_verified: true` and
 cooperative inputs `op=0,1`, 6/6 Metal 4.1 FP8/FP4, and 10/10 + 9/9 `convolution2d` bit-exact on
 Apple M5 Pro `26C91`, using 16×16 NAX for low-precision inputs and 8×8 whenever either input is
 `f32`, with unmeasured combinations kept fail-closed `APPROX`). Apple M6 (`Apple11`) keeps both NAX
-layout verification flags `false` until M6 hardware is dumped. To measure NAX layouts on M5/M6
-hardware, run:
-
-```bash
-.venv/bin/python eval/research/probes/tensor.py --nax -o /tmp/nax_tensor_probe.json
-```
+layout verification flags `false` until M6 hardware is dumped.
 
 See [apple-gpu.md](apple-gpu.md#71-nax-apple10apple11-layout-probe-and-promotion-checklist) for
 the expected JSON format and promotion checklist. PyTorch 2.15 and later uses tensor ops on M4
@@ -148,28 +139,29 @@ re-raising), and `SIGUSR1` (handled via libdispatch for live `airlean rec rotate
 
 ## Libraries
 
-Tested means the benchmark (`airlean/dev/bench.py` `LIBVER`, [benchmark.md](benchmark.md)) runs
-there.
+Tested means AIRLean's regression and benchmark workloads ([benchmark.md](benchmark.md)) were
+verified against that release. Any program that dispatches Metal compute, render, or ray-tracing
+work runs directly under `airlean check -- <command>` or `airlean record`.
 
 | Library | Tested | Expected / status |
 |---|---|---|
 | MLX | 0.32.4, 0.32.5, main at `b38ebf4` | other releases (the AIR is read from the shipped metallib) |
 | PyTorch (MPS) | 2.9.1, 2.15.0, nightly 2.17.0.dev20261209 | other releases |
-| llama.cpp / ggml | tag `b13115` | other tags (`airlean.targets.ggml --tag`) |
-| candle (Metal) | 0.11.1 (`airlean.targets.candle`, `candle#3863`/`3852`/`4033`) | Rust test binaries via `airlean.targets.candle` and fuzzer adapter `airlean.fuzz.candle_backend` |
-| tinygrad | 0.14.0 (`airlean.targets.tinygrad`, `tinygrad#18701`) | other releases (recorded as run-time compiled source) |
-| ExecuTorch (Metal) | — (experimental) | recorded via `airlean.targets.executorch` (ExecuTorch's `run_metal_test.sh`, under `tests/` or `backends/apple/metal/tests/`, runtime-compiled AOTInductor/Metal shaders) |
-| stable-diffusion.cpp | — (experimental) | `sd-cli` or ggml diffusion `ops` workloads via `airlean.targets.sdcpp` |
-| Ollama (`mlxrunner`) | — (experimental) | source-built `mlxrunner` / Go test binary via `airlean.targets.ollama_mlx` (with `--resign-copy` for hardened-runtime builds) |
-| OpenMM (`openmm-metal`) | — (experimental) | Python MD workloads or `TestMetal*` C++ binaries via `airlean.targets.openmm` (atomics-focused non-ML target) |
-| CubeCL / Burn (Metal) | — (experimental) | Rust test binaries via `airlean.targets.cubecl` (`cargo test --features metal`) |
-| MNN (Metal) | — (experimental) | C++ `run_test.out` / `benchmark.out` binaries (`-DMNN_METAL=ON`) via `airlean.targets.mnn` |
-| Core AI custom Metal kernels | — (experimental) | Custom `.metal`/`.metallib`/Core ML custom-layer harnesses via `airlean.targets.core_ai` (Apple framework dispatches remain capped at SUSPECT) |
-| WebGPU (`wgpu`/Naga, Dawn/Tint) | — (experimental) | Rust/C++ WebGPU compute shaders lowered to Metal via `airlean.targets.webgpu` |
-| `mlx-swift` | — (experimental) | Swift Package Manager test binaries via `airlean.targets.mlx_swift` |
-| Slang (`slangc -target metal`) | — (experimental) | Slang shaders compiled to Metal via `airlean.targets.slang` |
-| MoltenVK / SPIRV-Cross | — (experimental) | Vulkan compute pipelines lowered to Metal via `airlean.targets.moltenvk` |
-| `mlx-vlm` / `mlx-audio` | — (experimental) | Multimodal and audio model workloads via `airlean.targets.mlx_multimodal` |
+| llama.cpp / ggml | tag `b13115` | other tags (`test-backend-ops`, `llama-completion`, `llama-server`) |
+| candle (Metal) | 0.11.1 (`candle#3863`/`3852`/`4033`) | Rust Metal test binaries under `airlean check` |
+| tinygrad | 0.14.0 (`tinygrad#18701`) | other releases (recorded as run-time compiled source) |
+| ExecuTorch (Metal) | — (experimental) | `run_metal_test.sh` and runtime-compiled AOTInductor/Metal shaders |
+| stable-diffusion.cpp | — (experimental) | `sd-cli` or ggml diffusion `ops` binaries under `airlean check` |
+| Ollama (`mlxrunner`) | — (experimental) | source-built `mlxrunner` / Go test binaries (with `--resign-copy` for hardened-runtime builds) |
+| OpenMM (`openmm-metal`) | — (experimental) | Python MD workloads or `TestMetal*` C++ binaries (atomics-focused non-ML target) |
+| CubeCL / Burn (Metal) | — (experimental) | Rust test binaries (`cargo test --features metal`) |
+| MNN (Metal) | — (experimental) | C++ `run_test.out` / `benchmark.out` binaries (`-DMNN_METAL=ON`) |
+| Core AI custom Metal kernels | — (experimental) | Custom `.metal`/`.metallib`/Core ML custom-layer harnesses (Apple framework dispatches remain capped at SUSPECT) |
+| WebGPU (`wgpu`/Naga, Dawn/Tint) | — (experimental) | Rust/C++ WebGPU compute shaders lowered to Metal |
+| `mlx-swift` | — (experimental) | Swift Package Manager test binaries |
+| Slang (`slangc -target metal`) | — (experimental) | Slang shaders compiled to Metal |
+| MoltenVK / SPIRV-Cross | — (experimental) | Vulkan compute pipelines lowered to Metal |
+| `mlx-vlm` / `mlx-audio` | — (experimental) | Multimodal and audio model workloads |
 
 Any other program that dispatches Metal compute work through the Metal API is recorded too;
 its kernels are interpreted when their AIR can be located: the shipped metallib, the captured
@@ -182,7 +174,7 @@ not interpreted unless `--apple-air` is given; their findings are capped at SUSP
 | Dependency | Support window | Policy |
 |---|---|---|
 | Python | Active CPython minor versions `>=3.11` | Older minor versions are dropped no earlier than their upstream security end-of-life (with a release note). |
-| macOS | Wheel deployment target is macOS 15+ (`macosx_15_0_arm64`); best-effort on the current and previous major releases on Apple Silicon (`expected` tier above) | Only builds listed in `airlean.tools.doctor.TESTED` (currently full profiles on Apple M4 Pro & M6 / macOS 27.2 (26B123) and Apple M5 Pro / macOS 27.3 (26C62 & 26C91), and partial 7/9 profiles on Apple M1 & M2 / macOS 26.7 (25G342) & 27.2 (26B131)) are tested and validated for their verified MEASURED rules; unverified rules and other builds cap MEASURED rules at `SUSPECT`. |
+| macOS | Wheel deployment target is macOS 15+ (`macosx_15_0_arm64`); best-effort on the current and previous major releases on Apple Silicon (`expected` tier above) | Only builds with committed profiles in `airlean/hw/profiles/*.json` (synced into `lean/AIRLean/Verdict/HwProfiles.lean`; currently full profiles on Apple M4 Pro & M6 / macOS 27.2 (26B123) and Apple M5 Pro / macOS 27.3 (26C62 & 26C91), and partial 7/9 profiles on Apple M1 & M2 / macOS 26.7 (25G342) & 27.2 (26B131)) are tested and validated for their verified MEASURED rules; unverified rules and other builds cap MEASURED rules at `SUSPECT`. |
 | Xcode / Metal toolchain | Current major Xcode release and the previous major release | Tested with Metal toolchains 32023.922 and 32023.928 (Metal 4.1). |
 | AIRLean releases | `main` and latest `1.x` release | Security fixes and false-positive demotions ship on `main` and the latest `1.x` release line. |
 
@@ -192,19 +184,19 @@ By default, AIRLean runs offline and collects no telemetry:
 
 - `check`, `record`, `analyze` (and its `analyse` alias), `kernel`, `init`, `verify-opt`, `explain`,
   `export`, `report`, `report-fp`, `diff`, `merge`, `stream`, `osv`, `diagnose`, `verify`, `prove`,
-  `doctor`, `demo`, `selftest`, `rec`, `perf`, `nan-origin`, `env`, `clean`, `completion`, `setup`
-  (without `--mlx-air`), and `airlean dev` subcommands other than `hunt` make no network
+  `doctor`, `demo`, `selftest`, `rec`, `perf`, `nan-origin`, `env`, `clean`, `completion`, and
+  `setup` (without `--mlx-air`) make no network
   connections and collect no telemetry.
 - Recordings, caches, and findings stay local under `out/` (or `~/.cache/airlean` for an installed
   wheel, or `$AIRLEAN_OUT`).
 - Network access occurs only when you explicitly invoke commands that fetch external sources or
-  tools (`airlean setup --mlx-air`, `airlean dev hunt`, `xcodebuild -downloadComponent MetalToolchain`,
+  tools (`airlean setup --mlx-air`, `xcodebuild -downloadComponent MetalToolchain`,
   or `pip`/`uv` package installation).
 
 ## Stability
 
 AIRLean's version is MAJOR.MINOR.PATCH. From `1.0.0` on, the contracts below are enforced on `main` via
-`tests/cli/test_contracts.py` and change only compatibly within a major version: a minor release may
+`tests/test_contracts.py` and change only compatibly within a major version: a minor release may
 add to them, and only a new major version may break them (with the narrow soundness exception noted
 under *Breaking changes* below). A patch release fixes bugs (including false-positive demotions,
 which are not part of the frozen contract) and adds no new contract surface.
@@ -213,19 +205,20 @@ which are not part of the frozen contract) and adds no new contract surface.
 |---|---|---|---|
 | Command line: the user commands of `airlean --help` and their flags | the package version | [usage.md](usage.md) | the `cli` part of `tests/contracts/api-v1.json` |
 | pytest plugin options (`--airlean*`) | the package version | [api.md](api.md#pytest-plugin) | the `pytest` part of `tests/contracts/api-v1.json` |
-| [Exit codes](usage.md#exit-codes) 0-4 and their precedence | the package version | [usage.md#exit-codes](usage.md#exit-codes) | `tests/cli/test_contracts.py`, `tests/cli/test_cli_exit.py` |
+| [Exit codes](usage.md#exit-codes) 0-4 and their precedence | the package version | [usage.md#exit-codes](usage.md#exit-codes) | `tests/test_contracts.py`, `tests/test_native_cli_e2e.py` |
 | Findings document (`--json`) | `schema_version` 1 | [schema/findings-v1.json](schema/findings-v1.json), [findings.md](findings.md) | `tests/contracts/findings-v1.json` |
-| Auxiliary JSON outputs (`doctor`, `explain`, `diff`, `stream`, `osv`, `diagnostics`, `hw-profile`) | `schema_version` 1 (`osv` follows the OSV standard `1.6.0`; additive-compatible in `1.x`) | `docs/schema/*-v1.json` | `tests/contracts/*-v1.json`, `tests/cli/test_contracts.py` (backward-extension checks on all `AUX_SCHEMAS`; Draft 2020-12 live-output validation for `findings`/`stream`/`diff`/`osv`/`diagnostics`/`recording` in `test_contracts.py`, for `doctor`/`explain` in `tests/core/test_machine_surface.py`, and for `hw-profile` in `tests/cli/test_hw_profiles.py`) |
+| Auxiliary JSON outputs (`doctor`, `explain`, `diff`, `stream`, `osv`, `diagnostics`, `hw-profile`, `kernel-spec`, `prove`) | `schema_version` 1 (`osv` follows the OSV standard `1.6.0`; additive-compatible in `1.x`) | `docs/schema/*-v1.json` | `tests/contracts/*-v1.json`, `tests/test_contracts.py` (schema validation and backward-extension checks), `tests/test_native_cli_e2e.py` |
 | [Recording format](recording-format.md) | `format_version` 2.5 (2.x reads every older version) | [recording-format.md](recording-format.md) | `tests/contracts/recording-v2.json` and the corpus `tests/fixtures/formats/`, one recording per version |
 | Python API: `airlean.__all__` and the names [api.md](api.md) lists | the package version | [api.md](api.md) | the `python` part of `tests/contracts/api-v1.json` |
 | The recorder's exported C functions (`mtlrec_*`, found with `dlsym`) | the package version | [api.md](api.md#the-recorders-exported-functions) | the `c` part of `tests/contracts/api-v1.json` |
-| Gate snapshots (`tests/golden/`, `tests/golden/gpu/`, read by `airlean selftest`) | format 1 | [benchmark.md](benchmark.md#snapshot-format) | `tests/cli/test_contracts.py` |
+| Gate snapshots (`tests/golden/`, `tests/golden/gpu/`, read by `airlean selftest`) | format 1 | [benchmark.md](benchmark.md#snapshot-format) | `tests/test_contracts.py`, `tests/test_regression_bugs.py` |
 
-`tests/cli/test_contracts.py` (GPU-free, in the fast suite) compares each contract offline against its
+`tests/test_contracts.py` (GPU-free, in the fast suite) compares each contract offline against its
 frozen copy in `tests/contracts/`, so a breaking change fails before it merges. The frozen copies
-change only by addition. JSON outputs without a frozen schema in
-`docs/schema/` (`airlean perf`, `airlean kernel --spec` batch summaries, witness certificates (`--witness DIR`),
-`airlean prove --json`, and `airlean rec pack` manifests) are provisional in `1.0` and may gain or
+change only by addition. `docs/schema/` also ships [kernel-spec-v1.json](schema/kernel-spec-v1.json)
+and [prove-v1.json](schema/prove-v1.json). JSON outputs without a frozen schema in
+`docs/schema/` (`airlean perf`, `airlean kernel --batch` summaries, witness certificates
+(`--witness DIR`), and `airlean rec pack` manifests) are provisional in `1.0` and may gain or
 reshape keys in `1.x`.
 
 ### Compatible changes
@@ -286,10 +279,10 @@ recording in place; it refuses a newer major version or an unknown `requires` fe
 - Verdicts. A patch release may report new bugs, or demote a finding kind to SUSPECT after a
   false positive ([findings.md](findings.md#false-positive-reports)).
 - The printed report text; scripts should read the `--json` document instead.
-- The internal stdin/stdout JSON protocols of the 12 Lean tools (`airlean.lean.exe.EXES`, dispatched by
-  `airlean-bin`) and the per-run resume journal (`airlean/engine/journal.py`, schema version 1).
-- Developer commands (`airlean --help` lists them apart), modules and names not listed above,
-  environment variables of the recorder, the real-recording ledger (`tests/golden/ledger.json`).
+- The internal stdin/stdout JSON protocols of the 22 `airlean-bin` subcommands
+  (`airlean.lean.exe.PROD_SUBCMDS` / `EXES`) and internal per-run resume journals.
+- Modules and names not listed above,
+  environment variables of the recorder, and the real-recording ledger (`tests/golden/ledger.json`).
 
 ### Upgrading from `0.1.0b1`
 
@@ -302,7 +295,7 @@ commit-recheck rules.
 
 From `1.0.0` on, all contracts in the stability table above — the command line, exit codes,
 findings schema v1, recording format readability, Python API, recorder C exports, and gate
-snapshots — apply in full and are enforced on every commit by `tests/cli/test_contracts.py`.
+snapshots — apply in full and are enforced on every commit by `tests/test_contracts.py`.
 
 The 14 checkers listed in [findings.md](findings.md#preview-gate-findingsgate_preview) remain
 explicitly in preview: without `--preview`, their

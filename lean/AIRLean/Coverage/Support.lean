@@ -5,7 +5,7 @@ import AIRLean.Sem.Tensor
 import AIRLean.Check.Texture
 
 /-!
-# Stage B support of a kernel (`python -m airlean.dev.coverage --support`)
+# Stage B support of a kernel (`lake exe airlean-bin coveragecheck` / `AIRLean.Coverage.Support`)
 
 Which constructs of a kernel stop the Lean finder when executed, read from the kernel's AIR
 without a launch: an upper bound per kernel (a construct may sit on a path a given launch never

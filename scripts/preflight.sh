@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Pre-flight: the checks a change must pass before it merges, locally and in CI.
 #   - ruff, `uv lock --check`, scripts/lean_forbidden.py, lean/AxiomAudit.lean,
-#     scripts/prepublish_audit.py, scripts/arch_lint.py and scripts/sync_hw_profiles.py --check;
+#     lean/StatementsAudit.lean, scripts/prepublish_audit.py, scripts/arch_lint.py,
+#     and scripts/sync_hw_profiles.py --check;
 #   - the fast suite (not gpu, not corpus, not slow) on Python 3.11 and 3.13, each in its own
 #     venv under out/preflight/ (test installs stay under out/preflight/; `uv run --frozen`
 #     is used for ruff). It fails when the Metal
@@ -137,12 +138,8 @@ if want tests; then
     if "$venv/bin/python" -c "import xdist" >/dev/null 2>&1; then
       xdist_args=(-n auto --dist loadscope)
     fi
-    # AxiomAudit.lean and StatementsAudit.lean already run directly in `checks` (and in
-    # .github/workflows/lean.yml); deselecting their duplicate pytest wrappers avoids
-    # re-running them per Python version and timing out on 7 GB macOS CI VMs.
     if AIRLEAN_REQUIRE_TOOLCHAIN=1 AIRLEAN_SKIP_LOG="$skip_log" \
          run "tests-$py" "$venv/bin/python" -m pytest -q -rsfE ${xdist_args[@]+"${xdist_args[@]}"} \
-         -k "(not test_axiom_audit or test_axiom_audit_theorems_and_modules_are_in_docs) and not test_statements_audit_passes_and_matches_toml" \
          --durations=25 -p no:cacheprovider -m "$markers" ${path_args[@]+"${path_args[@]}"}; then
       slow_lines="$(awk '$1 ~ /^[0-9.]+s$/ && $1 + 0 >= 30 { print $0 }' "$LOGS/tests-$py.log")"
       if [ -n "$slow_lines" ]; then

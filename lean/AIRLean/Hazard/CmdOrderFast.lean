@@ -23,8 +23,7 @@ The proved direction is the one zero false positives needs: every `GE` edge is a
 built edges (`ge_plus`), so the sets found contain everything `Star (GE ..)` reaches, and
 **`verdictFast_sound`**: when `verdictFast` says "unordered", so does `verdict` (then
 `CmdOrder.definite_sound` applies). A wrong "ordered" from here could only hide a race; its
-answers on random traces and on every recording in tests/ are pinned by
-`tests/lean/test_lean_hazard.py`.
+answers are exercised by `CmdTest.NativeSuite` and contract tests (`tests/test_contracts.py`).
 Checks that fail (a tracked group whose keys are not strictly increasing, a set that is not
 closed) give an error, never a verdict.
 -/

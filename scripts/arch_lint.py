@@ -107,7 +107,11 @@ def _lean_inductive_ctors(cleaned: str, name: str) -> list[str] | None:
 
 
 def _lean_def_body(cleaned: str, name: str) -> str | None:
-    m = re.search(rf"^(?:private\s+|protected\s+)?def\s+{re.escape(name)}\b.*?{_DECL_BOUNDARY}", cleaned, re.M | re.S)
+    m = re.search(
+        rf"^(?:@\[[^\]]*\]\s+)*(?:private\s+|protected\s+)?def\s+{re.escape(name)}\b.*?{_DECL_BOUNDARY}",
+        cleaned,
+        re.M | re.S,
+    )
     return m.group(0) if m else None
 
 

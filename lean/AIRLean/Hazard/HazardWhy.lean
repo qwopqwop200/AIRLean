@@ -467,7 +467,7 @@ end Host
 
 /-! ## Candidate pairs -/
 
-/-- Why a candidate pair of relation `r` is not ordered (the Python `_WHY` texts it replaces). -/
+/-- Human-readable explanation of why a candidate pair of relation `r` is not ordered. -/
 def relWhy : Rel → String
   | .concurrent => "no buffer barrier between them in a concurrent encoder"
   | .partialBarrier => "the only memory barriers between them in a concurrent encoder cover " ++

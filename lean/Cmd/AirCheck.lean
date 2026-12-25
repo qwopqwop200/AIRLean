@@ -17,7 +17,7 @@ computes the tabled functions and `simdgroup_matrix` products (the machine's `me
 index-path fast fp32 divisions (`measuredRcp`).
 Prints `VERDICT: REASON`; exit 0 verified, 1 refuted, 3 cannot check, 2 usage.
 
-Persistent server mode (`V29a`):
+Persistent server mode:
 `lake exe airlean-bin airlean-check --serve [--math FILE] [--rcp FILE] [--max-* N]`
 Reads one JSON request object per line on stdin:
   `{"cert": "CERT.json", "recording": "REC.jsonl" (optional), "rcp": "RCP.raw" (optional), "max_bytes": N, ...}`

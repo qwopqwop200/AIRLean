@@ -69,7 +69,7 @@ theorem Tier.rank_le_one_strong {t : Tier} (h : t.rank ≤ 1) : t = .confirmed �
 
 /-! ## Finding records and canonical deduplication -/
 
-/-- Canonical deduplication key matching `airlean.engine.shard._finding_key`. -/
+/-- Canonical deduplication key for shard finding merging (`Cmd.EngineCmd`). -/
 structure FindingKey where
   kind : String
   kernel : String
@@ -161,7 +161,7 @@ def insertFinding (cand : ShardFinding) : List ShardFinding → List ShardFindin
 def dedupFindings (fs : List ShardFinding) : List ShardFinding :=
   fs.foldl (fun acc f => insertFinding f acc) []
 
-/-- Deterministic ordering key matching `airlean.engine.shard._merge_findings_dicts`:
+/-- Deterministic ordering key for merged shard findings (`Cmd.EngineCmd`):
     `(tier.rank, kind, kernel, line)`. -/
 def shardFindingLe (a b : ShardFinding) : Bool :=
   if a.tier.rank != b.tier.rank then a.tier.rank < b.tier.rank
@@ -188,7 +188,7 @@ def assignGroups (fs : List ShardFinding) : List ShardFinding :=
 
 /-! ## Coverage counters and stop-reason maps -/
 
-/-- Additive coverage counters across shards (`airlean.engine.shard.merge_json_reports`). -/
+/-- Additive coverage counters merged across shards (`Cmd.EngineCmd`). -/
 structure CoverageCounters where
   launches : Nat := 0
   full : Nat := 0

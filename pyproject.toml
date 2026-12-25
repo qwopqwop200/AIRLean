@@ -73,7 +73,6 @@ markers = [
     "corpus: needs local data that is not committed, e.g. out/cache/air (auto-skipped)",
     "slow: takes more than ~30 seconds",
     "toolchain: needs the Metal compiler, xcrun metal (auto-skipped without it)",
-    "golden: golden verdict snapshots in tests/golden/ (GPU-free, part of the fast suite)",
     "lean: builds Lean targets of its own or runs lake itself (every test needs the Lean executables)",
 ]
 

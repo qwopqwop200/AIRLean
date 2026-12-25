@@ -11,8 +11,9 @@ is that of the next dispatch, and it carries the process image):
 
     airlean:args {"name": NAME, "grid": [x, y, z], "args": {PARAM: NBYTES or null}}
 
-MLX evaluates lazily, so the call's dispatch comes at that `seq` or later; the reader
-(airlean/record/reader.py) gives a dispatch of `custom_kernel_NAME...` with that grid the extents
+MLX evaluates lazily, so the call's dispatch comes at that `seq` or later; the Lean recording
+reader (`AIRLean.Rec.Recording` / `AIRLean.Native.RecReader`) gives a dispatch of
+`custom_kernel_NAME...` with that grid the extents
 only when every such call before it agrees and the image has as many launches of NAME as
 calls. NBYTES is what the kernel may address from its binding's offset: an output is a new row-contiguous array; an input is row-contiguous when the
 kernel was made with `ensure_row_contiguous=True` (MLX copies it otherwise), and null with
@@ -48,7 +49,7 @@ PREFIX = b"airlean:"
 _tracing = threading.local()
 _installed = False
 _MAX_SOURCE_BYTES = 1 << 18      # 256 KiB inline; larger sources emit hash + prefix metadata
-_MAX_MARK_STR = 1 << 19          # matches airlean.record.validate.MAX_MARK_STR
+_MAX_MARK_STR = 1 << 19          # max serialized mark string length
 _PREFIX_BYTES = 4096
 
 _FACTORY_ARGS = ("name", "input_names", "output_names", "source", "header", "ensure_row_contiguous")

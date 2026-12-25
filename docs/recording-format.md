@@ -3,10 +3,10 @@
 A recording is what `airlean record` and `airlean check` write: the Metal compute, graphics
 render, ray-tracing, and Metal 4 launches of a program, the bytes they read, and enough of the
 host's Metal calls to order them. The writer is
-the recorder (`airlean/record/interpose.m`); the reader is `airlean/record/reader.py` (the
-ordering trace is parsed by `airlean/hazard/` through the same line reader). A second reader in
-Lean (`lean/AIRLean/Rec/`, [lean.md](lean.md)) reads what the Lean checkers need; it is tested
-against the Python one, not proved equal to it. This page is the specification of format 2.5;
+the recorder (`airlean/record/interpose.m`); the sole native reader lives in compiled Lean 4
+(`lean/AIRLean/Native/RecReader.lean` and `lean/AIRLean/Rec/`, exposed via `airlean-bin reccmd` /
+`nativecli`; ordering traces are checked by `lean/AIRLean/Hazard/` via `airlean-bin hazardcheck`
+and `hazardextcmd`; see [lean.md](lean.md)). This page is the specification of format 2.5;
 older versions are in [Versions](#versions). The machine-readable JSON Schema for format 2.x
 lines is [schema/recording-v2.json](schema/recording-v2.json) (validates JSONL line shapes; binary
 `REC.blobs` layout such as format 2.5 `aligned-chunks` and full field semantics, including
@@ -42,9 +42,9 @@ The bytes of each binding are in the blob store: its dispatch line names them (`
 for a binding the recorder copied on the GPU, its line in `REC.gpu.jsonl` does, and when
 `MTLREC_AFTER=1` its line in `REC.after.jsonl` does too (`blob`, falling back to inline `data`
 base64 only when no blob store is open). `setBytes` arguments stay base64 in their lines. The
-reader loads snapshot bytes only when the analysis uses them (`airlean.record.reader.Blob`), and keeps at
-most 256 MiB of them loaded in Python (64 MiB in Lean). It reads the dispatch file as a stream (`airlean.record.reader.iter_dispatches`,
-1024 dispatches completed at a time); what a reader keeps is the dispatches' lines without
+native Lean reader (`lean/AIRLean/Native/RecReader.lean`, `lean/AIRLean/Rec/`) loads snapshot
+bytes only when the analysis uses them (keeping at most 64 MiB loaded) and reads the dispatch
+file as a stream; what it keeps in memory is the dispatches' lines without
 their snapshots, the meta file's marks and an index of the GPU lines.
 
 ## Process images
@@ -241,7 +241,7 @@ with a new epoch, in another (with its own side files and, unless a shared blob 
 blob store): one pid can have several images in a recording, each with its start and exit line.
 When rotating away from the current recording, `mtlrec_rotate` writes a `rotated` meta note with
 the next recording's `path` before the `exit` line (legacy `airlean:rotated ` marks are also
-accepted by `reader.py`); the coverage block lists these (not a gap: that work was analysed there).
+accepted by the reader); the coverage block lists these (not a gap: that work was analysed there).
 
 A call of an `mx.fast.metal_kernel` kernel writes a mark before MLX runs anything, labelled
 `airlean:args ` followed by JSON `{"name", "grid": [x, y, z], "args": {param: nbytes or null}}`
@@ -276,9 +276,9 @@ JSON `{"torch": VERSION, "mode": BOOL}`. The reader gives `VERSION` to the sites
 (`"lib": "torch VERSION"`, the owner of PyTorch's kernels); `mode` says whether PyTorch ran
 under the hook's dispatch mode (false with `MTLREC_TORCH_MODE=0`), and the coverage block
 notes the images where it did. A mark without `mode` is read as false. `airlean/record/pyhook/`
-also emits `airlean:view ` (consumed by `airlean/record/reader.py` to attach tensor view
-descriptors), `airlean:kcall ` (read by `airlean/checks/kernelid.py` for kernel-identity
-checking), and `airlean:opdiff ` (read by `airlean/gpu/opcheck.py` for op-level numeric
+also emits `airlean:view ` (consumed by `lean/AIRLean/Rec/` to attach tensor view
+descriptors), `airlean:kcall ` (consumed by `lean/AIRLean/Verdict/KernelIdentity.lean` for
+kernel-identity checking), and `airlean:opdiff ` (consumed by `airlean-bin` for op-level numeric
 cross-checking).
 
 `census`: `{calls: [[class, selector, count]...], classes, complete}`. The
@@ -331,7 +331,7 @@ distinguishes buffers that reuse an address.
 ### Guard mode events
 
 Opt-in live host-GPU race detection (`MTLREC_GUARD=1`, `airlean.record.recorder.recorder_env(..., guard=True)`),
-consumed by `airlean/hazard/host.py` (`host-race`). At each commit the recorder protects the
+consumed by Lean's host-race checker (`lean/AIRLean/Hazard/`, `airlean-bin hazardextcmd`, `host-race`). At each commit the recorder protects the
 CPU pages of the command buffer's CPU-visible buffers (`mprotect(..., PROT_NONE)`) and
 unprotects them on completion or host wait; the first CPU access to a protected page traps
 once per flight, restores saved `orig_prot` via `mprotect(orig_prot)`, and records a `host_access` event.
@@ -356,7 +356,7 @@ not above `off`. `unordered` (only when not empty): the `seq`s of dispatches tha
 between the copy and the dispatch (-1: one the recorder did not record), see below; a binding
 whose copy has them is read with `data_valid` false and `unordered` in its extra fields. The
 analysis then makes it valid up to the first byte that one of them may write
-(`airlean.hazard.bindings.untaint`, `lean/AIRLean/Hazard/HazardBind.lean` `untaint`): a dispatch may write the whole
+(`lean/AIRLean/Hazard/HazardBind.lean` `untaint`): a dispatch may write the whole
 MTLBuffers it binds at arguments its AIR does not declare read-only
 (`HazardBind.mayWriteBuffers`); a dispatch not recorded, without AIR, with heaps or textures, or
 whose kernel can form pointers from data may write anything.
@@ -399,7 +399,7 @@ serial encoder the copy runs after the encoder's earlier work and before the cal
 (measured; see [apple-gpu.md](apple-gpu.md), section 6), so it holds the range the call read; in a concurrent encoder
 `unordered` lists the dispatches since the encoder's last barrier. Every command the call may
 run is recorded as a candidate (`icb_range_pending` on its dispatch line, `icb_pending` on its
-events). The readers (`airlean.record.reader.icb_ranges`; `lean/AIRLean/Rec/Recording.lean`, `icbRan`) keep
+events). The native Lean reader (`lean/AIRLean/Rec/Recording.lean`, `icbRan`) keeps
 a candidate only when the copy's command buffer completed, the copy has no `unordered`, its
 range lies within `count` and holds the command; a candidate that did not run is also taken out
 of the `unordered` of other copies. Otherwise none of the call's commands is analysed and
@@ -439,7 +439,7 @@ content:
 | 16-19 | content length (uint32, little-endian) |
 | 20-23 | stored length (uint32, little-endian) |
 | 24 | kind: 0 bytes, 1 manifest |
-| 25 | codec: 0 stored as is, 1 zlib, 2 4-byte byte-plane shuffle + zlib, 3 LZ4 raw block (controlled by `MTLREC_BLOB_CODEC` = `auto`/`zlib`/`shuffle-zlib` (alias `shuffle4-zlib`)/`lz4` and `MTLREC_BLOB_LEVEL`, default `1`, or `6` for `shuffle-zlib`; `auto` tries raw, zlib, and — for kind 0 with length >= 64 unless zlib cut size by >= 80% — shuffle4+zlib, not LZ4) |
+| 25 | codec: `0` raw (stored as is), `1` zlib, `2` `shuffle4+zlib` (4-byte byte-plane shuffle + zlib, default level `6`), `3` `lz4` (LZ4 raw block), `4` `shuffle2+zlib` (2-byte byte-plane shuffle + zlib for FP16/BF16, default level `6`), `5` `uniform-fill` (1-byte constant chunks with zero compressor allocations, selected automatically in `auto` mode). Controlled by `MTLREC_BLOB_CODEC=auto\|zlib\|shuffle4-zlib\|shuffle2-zlib\|lz4` (plus legacy alias `shuffle-zlib`) and `MTLREC_BLOB_LEVEL` (default `1`, or `6` for `shuffle4-zlib`/`shuffle2-zlib`). In `auto` mode, constant kind-0 chunks use codec `5`; other kind-0 payloads try raw, zlib, and (for length >= 64 unless zlib cut size by >= 80%) `shuffle4+zlib`/`shuffle2+zlib` |
 | 26-27 | zero |
 
 A line names a record by its id in hex (32 characters). Content that fits in a single 64 KiB
@@ -499,14 +499,14 @@ later image of its pid shows that it exec'd.
 
 Format 2.0 is frozen ([compat.md](compat.md#stability)): later 2.x versions only add, and
 every version in this table stays readable. A new version adds a row here and a recording to
-the corpus below; `tests/cli/test_contracts.py` checks that the two agree.
+the corpus below; `tests/test_contracts.py` checks the recording schema contract.
 
 The compatibility corpus `tests/fixtures/formats/` holds one small recording of each version,
 made by that version's recorder from `tests/fixtures/formats/program.py` (the metallib and
-interpreter paths are rewritten to `/corpus/...`). `tests/recorder/test_recording.py` reads every one.
+interpreter paths are rewritten to `/corpus/...`).
 `tests/fixtures/golden-v0.1/` holds the recordings of the MLX programs in `examples/` made by the
-v0.1 recorder (format 1.2), paths rewritten the same way; `tests/core/test_golden_v01.py` checks that
-they are read and that `analyze --no-gpu` gives the same findings and exit status.
+v0.1 recorder (format 1.2), paths rewritten the same way; both corpora are read by the native Lean
+recording reader and regression tests (`airlean-test native-suite`, `tests/test_regression_bugs.py`).
 
 ## Reader policy
 
@@ -526,7 +526,7 @@ The same for every file:
   exit or exec line; a meta file without a start line; a dispatch without its events line or
   the reverse; `unrecorded-child` notes (except `excluded`, `protected`/`hardened`
   `/System/Library/.../MTLCompilerService`, and a shell whose complete `cmd`
-  runs only compilers, `sysctl` or `uname`: `airlean.record.reader.NO_GPU_PROGRAMS`) and `late-load` notes;
+  runs only allow-listed GPU-free helpers such as compilers, `sysctl` or `uname` in `lean/AIRLean/Rec/`) and `late-load` notes;
   operations of never-committed command buffers in an image without an exit line. No ordering
   verdict is drawn across a gap in an image's events. The meta and after files have no counter: a line deleted from their middle
   is not seen.
@@ -535,7 +535,7 @@ Files are read line by line: recordings reach gigabytes.
 
 ## Validation
 
-`airlean rec validate` (`airlean/record/validate.py`) checks a recording from elsewhere (a bug report,
+`airlean rec validate` (`lean/AIRLean/Rec/Validate.lean`, dispatched by `airlean-bin reccmd`) checks a recording from elsewhere (a bug report,
 another machine, an edited file) beyond what reading needs. Every value must be one the recorder can write:
 
 - types: each field this page defines has its type (3 integers for `grid`, a bool for

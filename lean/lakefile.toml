@@ -3,7 +3,8 @@ version = "1.2.1"
 # Keep autoImplicit off and deprecation/soundness warnings enabled; silence noisy proof-style
 # linters that emit ~400 hints on every lake build without affecting kernel verification.
 leanOptions = { autoImplicit = false, linter.unusedSimpArgs = false, linter.unusedVariables = false, linter.unnecessarySimpa = false }
-# the proofs and the production multicall executable (dispatches all 12 airlean.lean.exe.EXES)
+# the proofs and the production multicall executable (dispatches all 22 airlean.lean.exe.EXES);
+# `airlean-test` is intentionally excluded from defaultTargets (built via `lake build airlean-test`)
 defaultTargets = ["AIRLean", "airlean-bin"]
 
 [[lean_lib]]

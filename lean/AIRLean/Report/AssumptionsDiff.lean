@@ -3,7 +3,7 @@ import Lean.Data.Json
 /-!
 # Pure Lean 4 Assumptions Ledger Diff (`AIRLean.Report.AssumptionsDiff`)
 
-Deterministic, kernel-checked Lean 4 port of `airlean/report/assumptions_diff.py`:
+Deterministic, kernel-checked Lean 4 assumptions ledger diff (`Cmd.ReportCmd`):
 extracts per-target `(target, assumption_id) ↦ TriggerState` footprints from `airlean-findings`
 documents (or direct footprint objects), compares baseline vs current ledgers, partitions every
 key into `added`, `removed`, `unchanged`, or `changed`, and detects trust weakenings / regressions
@@ -207,7 +207,7 @@ def diffLedgers (baseline current : List AssumptionEntry) : AssumptionsDiffResul
     regressed
   }
 
-/-! ## JSON Extraction & Serialization (matching `airlean/report/assumptions_diff.py`) -/
+/-! ## JSON Extraction & Serialization (`Cmd.ReportCmd`) -/
 
 private def jStr (j : Json) (k : String) (d : String := "") : String :=
   match j.getObjVal? k with

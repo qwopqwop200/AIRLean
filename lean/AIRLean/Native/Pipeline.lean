@@ -421,12 +421,17 @@ def locateMetalHost (explicit? : Option String := none) : IO (Option System.File
     let envCandidates : List System.FilePath := match envPath? with
       | some p => if p.isEmpty then [] else [p]
       | none => []
+    let appCandidates : List System.FilePath ← try
+        match (← IO.appPath).parent with
+        | some dir => pure [dir / "airlean-metal-host"]
+        | none => pure []
+      catch _ => pure []
     let defaultCandidates : List System.FilePath := [
       System.FilePath.mk "out/bin/airlean-metal-host",
       System.FilePath.mk "../out/bin/airlean-metal-host",
       System.FilePath.mk ".build/airlean-metal-host"
     ]
-    findExistingPath (envCandidates ++ defaultCandidates)
+    findExistingPath (envCandidates ++ appCandidates ++ defaultCandidates)
 
 /-- Query `airlean-metal-host --info` via `IO.Process`. -/
 def runMetalHostInfo (explicitBin? : Option String := none) : IO (Except String Json) := do
@@ -489,7 +494,7 @@ def disassembleMetallibToLl (metallibPath llOutPath : String) (kernel? : Option 
             if out.exitCode == 0 then pure (Except.ok ())
             else pure (Except.error out.stderr.trimAscii.toString)
           catch e => pure (Except.error (toString e))
-        let res1 ← tryDis "xcrun" #["-sdk", "macosx", "metal-dis", "-o", llOutPath, bcPath]
+        let res1 ← tryDis "xcrun" #["-sdk", "macosx", "metal-opt", "-S", bcPath, "-o", llOutPath]
         let res : Except String Unit ← match res1 with
           | Except.ok () => pure (Except.ok ())
           | Except.error _ =>
@@ -773,40 +778,126 @@ private def buildRecordedCaseDir (rec : AIRLean.Rec.Recording) (d : AIRLean.Rec.
     let mut allocs : Array Json := #[]
     let mut bindings : Array Json := #[]
     let mut allocId : Nat := 0
-    for b in d.buffers do
-      if b.index < 0 then continue
-      let idx := b.index.toNat
-      let rawBytes ← match b.data with
+    let mut seenIndices : List Nat := []
+    let materializeBuffer (idx : Nat) (b : AIRLean.Rec.Binding) (space : Nat)
+        (curAllocs : Array Json) (curBindings : Array Json) (curAllocId : Nat) :
+        IO (Array Json × Array Json × Nat) := do
+      let (rawBytes, wasReadOk) ← match b.data with
         | some src =>
-          try rec.bytes src catch _ => pure (ByteArray.mk (Array.replicate (min b.length 65536) 0))
-        | none => pure (ByteArray.mk (Array.replicate (min b.length 65536) 0))
+          try
+            let bs ← rec.bytes src
+            pure (bs, true)
+          catch _ =>
+            pure (ByteArray.mk (Array.replicate (min b.length 65536) 0), false)
+        | none =>
+          pure (ByteArray.mk (Array.replicate (min b.length 65536) 0), false)
       let sz := max b.length rawBytes.size
       let padded :=
         if rawBytes.size < sz then
           rawBytes ++ ByteArray.mk (Array.replicate (sz - rawBytes.size) 0)
         else rawBytes
-      let fname := s!"a{allocId}.bin"
+      let fname := s!"a{curAllocId}.bin"
       IO.FS.writeBinFile (dir / fname) padded
       let generatedRanges : Array Json :=
-        if b.data.isSome && b.valid then #[]
+        if wasReadOk && b.valid then
+          if rawBytes.size < sz then #[Json.arr #[.num rawBytes.size, .num sz]] else #[]
         else if sz > 0 then #[Json.arr #[.num 0, .num sz]] else #[]
-      allocs := allocs.push (Json.mkObj [
-        ("id", .num allocId),
+      let allocs' := curAllocs.push (Json.mkObj [
+        ("id", .num curAllocId),
         ("name", .str s!"buffer({idx})"),
         ("kind", .str "buffer"),
-        ("space", .num 1),
+        ("space", .num space),
         ("size", .num sz),
         ("file", .str fname),
         ("generated", .arr generatedRanges),
         ("stale", .arr #[])
       ])
-      bindings := bindings.push (Json.mkObj [
+      let bindings' := curBindings.push (Json.mkObj [
         ("index", .num idx),
         ("kind", .str "buffer"),
-        ("alloc", .num allocId),
+        ("alloc", .num curAllocId),
         ("offset", .num b.offset)
       ])
-      allocId := allocId + 1
+      pure (allocs', bindings', curAllocId + 1)
+    let materializeBytes (idx : Nat) (bs : ByteArray) (space : Nat)
+        (curAllocs : Array Json) (curBindings : Array Json) (curAllocId : Nat) :
+        IO (Array Json × Array Json × Nat) := do
+      let fname := s!"a{curAllocId}.bin"
+      IO.FS.writeBinFile (dir / fname) bs
+      let allocs' := curAllocs.push (Json.mkObj [
+        ("id", .num curAllocId),
+        ("name", .str s!"bytes({idx})"),
+        ("kind", .str "bytes"),
+        ("space", .num space),
+        ("size", .num bs.size),
+        ("file", .str fname),
+        ("generated", .arr #[]),
+        ("stale", .arr #[])
+      ])
+      let bindings' := curBindings.push (Json.mkObj [
+        ("index", .num idx),
+        ("kind", .str "bytes"),
+        ("alloc", .num curAllocId),
+        ("offset", .num 0)
+      ])
+      pure (allocs', bindings', curAllocId + 1)
+    match mod.kernels.find? (·.name == d.kernel) with
+    | some ki =>
+      for ka in ki.args do
+        if ka.kind != .buffer then continue
+        let idx := ka.location.getD 0
+        if seenIndices.contains idx then continue
+        let idxInt : Int := Int.ofNat idx
+        match d.buffers.find? (fun b => b.index == idxInt) with
+        | some b =>
+          let (a', b', id') ← materializeBuffer idx b (ka.addressSpace.getD 1) allocs bindings allocId
+          allocs := a'
+          bindings := b'
+          allocId := id'
+          seenIndices := idx :: seenIndices
+        | none =>
+          match d.bytesArgs.find? (fun p => p.1 == idxInt) with
+          | some (_, bs) =>
+            let (a', b', id') ← materializeBytes idx bs (ka.addressSpace.getD 2) allocs bindings allocId
+            allocs := a'
+            bindings := b'
+            allocId := id'
+            seenIndices := idx :: seenIndices
+          | none =>
+            if d.nilBuffers.contains idxInt then
+              bindings := bindings.push (Json.mkObj [
+                ("index", .num idx),
+                ("kind", .str "nil")
+              ])
+              seenIndices := idx :: seenIndices
+    | none =>
+      for b in d.buffers do
+        if b.index < 0 then continue
+        let idx := b.index.toNat
+        if seenIndices.contains idx then continue
+        let (a', b', id') ← materializeBuffer idx b 1 allocs bindings allocId
+        allocs := a'
+        bindings := b'
+        allocId := id'
+        seenIndices := idx :: seenIndices
+      for (bi, bs) in d.bytesArgs do
+        if bi < 0 then continue
+        let idx := bi.toNat
+        if seenIndices.contains idx then continue
+        let (a', b', id') ← materializeBytes idx bs 2 allocs bindings allocId
+        allocs := a'
+        bindings := b'
+        allocId := id'
+        seenIndices := idx :: seenIndices
+      for ni in d.nilBuffers do
+        if ni < 0 then continue
+        let idx := ni.toNat
+        if seenIndices.contains idx then continue
+        bindings := bindings.push (Json.mkObj [
+          ("index", .num idx),
+          ("kind", .str "nil")
+        ])
+        seenIndices := idx :: seenIndices
     let ftz := mod.compileOptions.contains "air.compile.denorms_disable"
     let caseObj := Json.mkObj [
       ("format", .num 1),
@@ -950,8 +1041,8 @@ def analyzeRecordingIO (recPath : String) (opts : PipelineOpts := {}) :
   -- 3. Stage B (LeanEval.run) + optional Stage C (LeanEval.symb) over recorded dispatches
   let mut covFacts : Array AIRLean.Coverage.Fact := #[]
   let mut perKernelSeen : Std.HashMap String Nat := {}
-  let pidTag ← IO.monoMsNow
-  let cacheDir := s!"/tmp/airlean-aircache-{pidTag}"
+  let runTmpDir ← IO.FS.createTempDir
+  let cacheDir := (runTmpDir / "aircache").toString
   let mut airCache : Std.HashMap String (Except String String) := {}
   let recOpenRes : Except String AIRLean.Rec.Recording ← try
       let r ← AIRLean.Rec.Recording.open recPath
@@ -1025,7 +1116,7 @@ def analyzeRecordingIO (recPath : String) (opts : PipelineOpts := {}) :
           pure (.error "no source or library path recorded")
       let factIdx := covFacts.size
       covFacts := covFacts.push { sel := .chosen, rep := none, skipped := !allExact, replay := none }
-      let workDir := s!"/tmp/airlean-pipe-{pidTag}-{factIdx}-{d.seq}"
+      let workDir := (runTmpDir / s!"pipe-{factIdx}-{d.seq}").toString
       workItems := workItems.push (factIdx, d, llRes, workDir, totalTgs, allExact)
 
     -- Evaluate independent dispatches in bounded parallel batches (at most 4 concurrent dispatches
@@ -1059,7 +1150,7 @@ def analyzeRecordingIO (recPath : String) (opts : PipelineOpts := {}) :
           | .error e =>
             toolFailures := toolFailures.push s!"parallel dispatch task failed: {e}"
         start := stop
-    try IO.FS.removeDirAll cacheDir catch _ => pure ()
+  try IO.FS.removeDirAll runTmpDir catch _ => pure ()
 
   -- 4. Optional Stage A GPU host query via `airlean-metal-host`
   let noGpuEnv ← IO.getEnv "AIRLEAN_NO_GPU"

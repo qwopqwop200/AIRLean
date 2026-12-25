@@ -1,11 +1,9 @@
 /-!
 # What a dispatch's recorded bindings and its AIR say together
 
-The facts the inter-dispatch checker takes from a dispatch line and the AIR facts of its kernel
-(`HazardAir`), without running it. They were Python's (`airlean/hazard/bindings.py`, and
-the fence kernels, custom-kernel outputs and untainting of `airlean/hazard/{order,unwritten}.py` and
-`airlean/record/reader.py`), now the references in `tests/bindings_ref.py` that `tests/hazard/test_hazard_bind.py`
-compares with; `hazardcheck` now reads the lines itself (`HazardBindRead.lean`):
+The facts the inter-dispatch checker (`Cmd.HazardCheck` / `Cmd.HazardExtCmd`) takes from a
+dispatch line (`AIRLean.Rec`) and the AIR facts of its kernel (`HazardAir`), without running it;
+`HazardBindRead.lean` reads the recording lines directly and `CmdTest.NativeSuite` tests the rules:
 * the MTLBuffers a dispatch may reach through stored GPU addresses (`pointerTargets`): none when
   its kernel cannot form a pointer from data, else the targets of the pointer fixups (a fixup in
   a binding the kernel does not declare is stale encoder state) and, when there are some or the
@@ -65,7 +63,7 @@ structure Bind where
   /-- the dispatches that may have run between its GPU copy and it -/
   unordered : Option (List Int) := none
 
-/-- A pointer fixup as Python's dict read it: its target, whether it is `in` a buffer, and its
+/-- A recorded pointer fixup: its target, whether it is `in` a buffer, and its
 `index` (none: absent or null; `some none`: not a natural number). -/
 structure Fixup where
   target : Option String
@@ -114,7 +112,7 @@ def targets (d : Line) (decl : Option (List Nat)) : List String :=
   if !out.isEmpty || decl.isNone then out ++ d.resources.filterMap fun r => if r.bid.isEmpty then none else some r.bid
   else out
 
-/-- `bindings_ref.pointer_targets`. -/
+/-- MTLBuffers that dispatch `d` may reach through stored GPU pointers. -/
 def pointerTargets (d : Line) (a : Option Air) : List String :=
   match modesOf d a with
   | some m => if m.forms then targets d (some m.declared) else []
@@ -126,7 +124,7 @@ def idx (d : Line) (bid : String) : List Int := (d.buffers.filter (·.bid == bid
 /-- The texture indices `d` binds buffer-backed textures backed by `bid` at. -/
 def texIdx (d : Line) (bid : String) : List Nat := (d.texBindings.filter (·.2 == bid)).map (·.1)
 
-/-- `bindings_ref.only_reads`. -/
+/-- True when dispatch `d` only reads buffer `bid` (no write access and no pointer target). -/
 def onlyReads (d : Line) (a : Option Air) (bid : String) : Bool :=
   !(pointerTargets d a).contains bid && match modesOf d a with
     | some m =>
@@ -135,7 +133,7 @@ def onlyReads (d : Line) (a : Option Air) (bid : String) : Bool :=
       (texIdx d bid).all (fun j => m.texRo.contains j || !m.texDeclared.contains j)
     | none => false
 
-/-- `bindings_ref.no_access`. -/
+/-- True when dispatch `d` cannot access buffer `bid` (every binding undeclared or unused). -/
 def noAccess (d : Line) (a : Option Air) (bid : String) : Bool :=
   bid != "\x00" && bid != "" && !(pointerTargets d a).contains bid && match modesOf d a with
     | some m =>
@@ -157,7 +155,7 @@ def trackedMayWrite (d : Option Line) (a : Option Air) (bid : String) : Bool :=
       !(idx l bid).all (has m.declaredRo) ||
       !(texIdx l bid).all (m.texDeclaredRo.contains ·)
 
-/-- `bindings_ref.may_write` of a dispatch (none: it has no line): true when Metal's declared
+/-- Whether a dispatch may write `bid` (none: it has no line): true when Metal's declared
 bindings may write `bid` or `bid` is a pointer-fixup/resource target of a pointer-forming
 kernel. -/
 def mayWrite (d : Option Line) (a : Option Air) (bid : String) : Bool :=
@@ -178,13 +176,13 @@ def opTrackedMayWrite (k : OpK) (u : Nat) (bid : String) : Bool :=
   | .dispatch d a => trackedMayWrite d a bid
   | .blit dst => dst == some u
 
-/-- `bindings_ref.may_write` of operation `k` on uid `u` (MTLBuffer `bid`). -/
+/-- Whether operation `k` may write uid `u` (MTLBuffer `bid`). -/
 def opMayWrite (k : OpK) (u : Nat) (bid : String) : Bool :=
   match k with
   | .dispatch d a => mayWrite d a bid
   | .blit dst => dst == some u
 
-/-- `bindings_ref.race_mode`: 0 when the operation cannot access the buffer, else 1, + 2 when it
+/-- Access mode code for a pair: 0 when the operation cannot access the buffer, else 1, + 2 when it
 may write it, + 4 when it only reads it (`HazardPairs.Obs`). -/
 def raceMode (k : OpK) (u : Nat) (bid : String) : Nat :=
   match k with
@@ -195,10 +193,10 @@ def raceMode (k : OpK) (u : Nat) (bid : String) : Nat :=
 
 /-! ## MLX fence kernels -/
 
-/-- `bindings_ref.FENCE_KERNELS`. -/
+/-- Names of MLX fast-synch fence kernels. -/
 def fenceKernels : List String := ["fence_update", "fence_wait"]
 
-/-- `bindings_ref.fence_kernels` of one operation whose line is `d` and whose bindings are `bufs` (uid,
+/-- MLX fence kernel classification for one operation whose line is `d` and whose bindings are `bufs` (uid,
 MTLBuffer): (is `fence_update`, the fence word's uid when one uid holds buffer(0), the value). -/
 def fenceOf (d : Line) (bufs : List (Nat × String)) : Option (Bool × Option Nat × Option Nat) :=
   if !fenceKernels.contains d.kernel then none else
@@ -222,7 +220,7 @@ structure Out where
   hi : Int
   ty : Option String
 
-/-- `bindings_ref.custom`. -/
+/-- True when dispatch `d` is an `mx.fast.metal_kernel` custom kernel launch with source. -/
 def custom (d : Line) : Bool := d.kernel.startsWith "custom_kernel_" && d.source
 
 /-- The extent of an output binding: the array's (`kernel-arg`), else the rest of the MTLBuffer. -/
@@ -241,7 +239,7 @@ def outsOf (m : Air) : List Bind → List Out → List Out
       outsOf m bs (⟨b.bid, b.index, lo, hi, m.types.lookup b.index.toNat⟩ :: acc)
     else outsOf m bs acc
 
-/-- `bindings_ref.outputs` of a custom-kernel launch (none of another): none when an output's
+/-- Output candidates of a custom-kernel launch (empty for others): empty when an output's
 MTLBuffer is also bound at another buffer or texture index (not a fresh output). -/
 def outputs (d : Line) (a : Option Air) : List Out :=
   if !custom d then [] else
@@ -308,11 +306,11 @@ theorem outputs_spec {d : Line} {a : Option Air} {o : Out} (h : o ∈ outputs d 
 
 /-! ## Valid bytes of a GPU copy -/
 
-/-- GPU virtual addresses `[lo, hi)` of the whole MTLBuffer of binding `b` (`bindings_ref._extent`). -/
+/-- GPU virtual addresses `[lo, hi)` of the whole MTLBuffer of binding `b`. -/
 def extentOf (b : Bind) : Option (Int × Int) :=
   b.gpu.map fun g => ((g : Int) - b.offset, (g : Int) - b.offset + max (b.alloc.getD 0) (b.offset + b.length))
 
-/-- The buffer ids dispatch `d` may write (`bindings_ref.may_write_buffers`): those bound at a
+/-- The buffer ids dispatch `d` may write: those bound at a
 declared, used argument not declared read-only; none when unknown (no AIR, a kernel that can
 form pointers from data, heaps or textures). -/
 def mayWriteBuffers (d : Line) (a : Option Air) : Option (List String) :=
@@ -322,7 +320,7 @@ def mayWriteBuffers (d : Line) (a : Option Air) : Option (List String) :=
   | some m => if m.forms then none else
     some ((d.buffers.filter fun b => has m.declared b.index && !has m.unused b.index && !has m.declaredRo b.index).map (·.bid))
 
-/-- The address ranges of the MTLBuffers dispatch `q` may write (`bindings_ref._written`). -/
+/-- The address ranges of the MTLBuffers dispatch `q` may write. -/
 def written : Option (Line × Option Air) → Option (List (Int × Int))
   | none => none
   | some (l, a) => do
@@ -334,9 +332,9 @@ def cutOf (lo0 hi0 a0 : Int) : List (Int × Int) → Int
   | [] => hi0
   | (lo, hi) :: rs => if hi > lo0 && lo < hi0 && hi > a0 then min lo (cutOf lo0 hi0 a0 rs) else cutOf lo0 hi0 a0 rs
 
-/-- `bindings_ref.untaint_unordered` of binding `b`, `peer q` the line and AIR facts of dispatch
-`q` of its image: (the bytes kept from its offset, whether the bytes before it are kept), or
-none when it stays as it is. -/
+/-- Untainting of unordered GPU copy bytes for binding `b`, given `peer q` (the line and AIR facts
+of dispatch `q` of its image): `(bytes kept from offset, whether bytes before offset are kept)`, or
+`none` when it stays as it is. -/
 def untaint (b : Bind) (peer : Int → Option (Line × Option Air)) : Option (Int × Bool) :=
   match b.unordered, extentOf b with
   | some u, some (lo0, hi0) =>

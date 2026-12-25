@@ -12,11 +12,11 @@ address stays inside a buffer of at most `cap` bytes, under the kernel's own pat
 conditions and the realism assumptions of docs/analyses.md; then the smallest such buffer found
 by coordinate descent, the operation that wrapped first and the other products that can wrap.
 
-This is the search `airlean/checks/overflow.py` ran in Python until 2026-12-15, step for step (the
-former Python search's answers are frozen in tests/fixtures/lean_answers/overflow.json; tests/symb/test_overflow.py checks the reports): the
-same terms in the same order (`Overflow/Term.lean`), so the same queries to CaDiCaL
-(`Overflow/Solve.lean`) and the same models. Its results are SUSPECT leads, never verdicts: a
-wrap at recorded sizes is DEFINITE only through `definite_sound` (lean/Cmd/OverflowCheck.lean).
+Invoked natively by `Cmd.OverflowCheck` (contract fixtures in
+`tests/fixtures/lean_answers/overflow.json`, tested by `CmdTest.NativeSuite` and
+`tests/test_contracts.py`): terms are constructed deterministically (`Overflow/Term.lean`) and
+dispatched to CaDiCaL (`Overflow/Solve.lean`). Its results are SUSPECT leads, never verdicts: a
+wrap at recorded sizes is DEFINITE only through `definite_sound` (`lean/Cmd/OverflowCheck.lean`).
 -/
 
 namespace AIRLean.OvfSearch
@@ -223,8 +223,8 @@ structure Ctx where
   trace : Option IO.FS.Handle
   allocaStores : Std.HashMap (String × Int) (Nat × Array Value) := {}
   escapingAllocas : Std.HashSet String := {}
-  /-- definitions being lowered, outermost first: past `MAX_DEPTH` the access is undecided (the
-  Python search stopped at its recursion limit; a native stack overflow would end the run) -/
+  /-- definitions being lowered, outermost first: past `MAX_DEPTH` the access is undecided
+  (bounds recursion depth to avoid stack overflow) -/
   depth : Nat := 0
 
 structure St where
@@ -564,7 +564,7 @@ def isLocal (v : Value) (n : String) : Bool :=
 
 def valStr (v : Value) : String := reprStr v
 
-/-- The args of an instruction in Python's order, as far as `_iv_signed` reads them. -/
+/-- The operand values of a cast or `icmp` instruction inspected by signedness inference. -/
 def userArgs (i : Instr) : List Value :=
   match i.op with
   | .cast _ v _ => [v]
@@ -1977,8 +1977,8 @@ abbrev Model := Std.HashMap Nat Nat
 def valM (m : Model) (e : Nat) : M Int := return svalue (← getThe TS) m e
 def evM (m : Model) (e : Nat) : M Nat := return value (← getThe TS) m e
 
-/-- symbcheck's answer to the conjunction of `cs`: `sat` with a model, `unsat` or `unknown`; the
-work counted as `airlean/symb/solver.py` counted it. -/
+/-- `Cmd.SymbCheck` / `Overflow.Solve` answer to the conjunction of `cs`: `sat` with a model,
+`unsat` or `unknown`, with deterministic solver work accounting. -/
 def symbcheck (cs : Array Nat) (conflicts : Nat) : M (String × Option Model) := do
   let c ← read
   let conj ← andT cs

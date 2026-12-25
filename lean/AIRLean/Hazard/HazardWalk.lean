@@ -5,10 +5,10 @@ import Lean.Data.Json
 
 Which later operations read the output of an MLX custom kernel launch, up to the first one that
 may write it: the stop guards the unwritten-read rule against a
-reader that sees bytes another operation wrote, so it is decided here. Python sends a process
-image's operations in order with the uids each binds (`unwritten.walk_table`; hazardcheck
-adds the facts of each binding, may write and cannot access: `HazardBind.opMayWrite`,
-`HazardBind.noAccess`), the blit copies' ranges, and the
+reader that sees bytes another operation wrote, so it is decided here. `Cmd.HazardCheck` /
+`Cmd.HazardExtCmd` supplies a process image's operations in order with the uids each binds
+(`HazardBindRead` adds the facts of each binding, may write and cannot access:
+`HazardBind.opMayWrite`, `HazardBind.noAccess`), the blit copies' ranges, and the
 (producer, buffer) pairs it asks about; Lean answers for each whether an earlier operation of
 the producer's command buffer may write the buffer (`filled`), and the readers (`reads`): the
 dispatches after it that bind the buffer, and those of the destination of a blit copy of it

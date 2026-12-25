@@ -154,9 +154,8 @@ class Dispatch:
         return json.dumps(self.to_dict(), separators=(",", ":"))
 
     @classmethod
-    def from_json(cls, s: str) -> Dispatch:
-        raw = json.loads(s)
-        if not isinstance(raw, dict) or "kernel" not in raw:
+    def _from_dict(cls, raw: dict[str, Any]) -> Dispatch:
+        if "kernel" not in raw:
             raise ValueError("dispatch JSON must be an object with 'kernel'")
 
         def _parse_buf(b: dict[str, Any]) -> BufferBinding:
@@ -207,6 +206,13 @@ class Dispatch:
             nil_buffers=[int(x) for x in (raw.get("nil_buffers") or [])],
         )
 
+    @classmethod
+    def from_json(cls, s: str) -> Dispatch:
+        raw = json.loads(s)
+        if not isinstance(raw, dict):
+            raise ValueError("dispatch JSON must be an object with 'kernel'")
+        return cls._from_dict(raw)
+
 
 def load_jsonl(path: str, notes: list | None = None) -> list[Dispatch]:
     p = Path(path)
@@ -221,7 +227,7 @@ def load_jsonl(path: str, notes: list | None = None) -> list[Dispatch]:
             try:
                 raw = json.loads(s)
                 if isinstance(raw, dict) and "kernel" in raw:
-                    out.append(Dispatch.from_json(s))
+                    out.append(Dispatch._from_dict(raw))
             except (TypeError, ValueError) as exc:
                 if notes is not None:
                     notes.append(f"{p.name}:{lineno}: skipped ({exc})")

@@ -1,7 +1,7 @@
 /-!
 # Pure Lean 4 Project-Type Detector, `.airlean.toml` Generator & CI Template Builder
 
-Pure-computation core for `airlean init` (`airlean/cli/init_cmd.py`):
+Pure-computation core for `airlean init` (`Cmd.EngineCmd` / `Cmd.NativeCli`):
 - Classifies a repository into `mlx`, `pytorch`, `llama_cpp`, `metal_standalone`, or `generic`
   from its file list and dependency list.
 - Computes canonical `ProjectInfo` (project kind, detected frameworks, Metal files, suggested
@@ -47,7 +47,7 @@ structure ProjectInput where
   hasPytest : Bool := false
   deriving Repr, DecidableEq, BEq, Inhabited
 
-/-- Structured detection result mirroring `airlean.cli.init_cmd.ProjectInfo`. -/
+/-- Structured project detection result for `airlean init`. -/
 structure ProjectInfo where
   projectType : ProjectType
   kind : String
@@ -191,7 +191,7 @@ def joinWith (sep : String) : List String → String
   | [x] => x
   | x :: xs => x ++ sep ++ joinWith sep xs
 
-/-- Compute full `ProjectInfo` matching `airlean.cli.init_cmd.detect_project`. -/
+/-- Compute full `ProjectInfo` from repository files and dependencies. -/
 def detectProjectInfo (inp : ProjectInput) : ProjectInfo :=
   let ptype := detectProject inp
   let files := canonicalStrings inp.files
@@ -300,7 +300,7 @@ def tomlHeader (label : String) : String :=
   s!"# Detected project: {label}\n" ++
   "fail-on = \"confirmed,definite\"\n"
 
-/-- Render a valid `.airlean.toml` matching `airlean.cli.init_cmd.render_config`. -/
+/-- Render a valid `.airlean.toml` configuration for the detected project. -/
 def renderAirleanToml (info : ProjectInfo) : String :=
   let checkBlock :=
     if info.kind == "python" || info.kind == "generic" then
@@ -333,7 +333,7 @@ def ciBuildHint (info : ProjectInfo) : String :=
     "      # Install your project dependencies before running AIRLean.\n\n"
   | _ => ""
 
-/-- Render a GitHub Actions `airlean.yml` workflow matching `airlean.cli.init_cmd.render_workflow`. -/
+/-- Render a GitHub Actions `airlean.yml` workflow for the detected project. -/
 def renderCiYaml (info : ProjectInfo) : String :=
   "name: AIRLean Metal GPU Check\n" ++
   "\n" ++

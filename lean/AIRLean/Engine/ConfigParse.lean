@@ -4,7 +4,7 @@ import Lean.Data.Json
 # Pure Lean 4 `.airlean.toml` Subset Parser, Validator & Precedence Merger (`AIRLean.Engine.ConfigParse`)
 
 Total fuel-bounded TOML subset parser, schema validator, and deterministic 3-tier
-configuration merger (`CLI > file > defaults`) mirroring `airlean/engine/config.py`:
+configuration merger (`CLI > file > defaults`) for `.airlean.toml` (`Cmd.EngineCmd` / `AIRLean.Native.Pipeline`):
 - Sections `[analyze]`, `[record]`, `[suppress]`, `[[suppress]]`, `[check]`, `[kernel]`,
   `[stream]`, `[tool.airlean]`, plus top-level keys.
 - Values: basic/literal strings, signed integers, decimal floats, booleans, arrays, comments.
@@ -398,7 +398,7 @@ theorem parseToml_deterministic (input : String) {f₁ f₂ : Nat}
 def allowedSections : List String :=
   ["", "analyze", "record", "suppress", "check", "kernel", "stream", "tool.airlean"]
 
-/-- Per-run keys explicitly forbidden in config files (`airlean.engine.config.NOT_SET_HERE`). -/
+/-- Per-run keys explicitly forbidden in `.airlean.toml` config files. -/
 def forbiddenConfigKeys : List String :=
   ["code", "out", "json", "report", "help", "debug", "config", "no-config"]
 
@@ -417,7 +417,7 @@ def recordAllowedKeys : List String :=
   , "include-kernel", "exclude-kernel", "capture-after"
   , "compress", "stream", "timeout", "env" ]
 
-/-- Allowed keys for `[suppress]` / `[[suppress]]` (`airlean.engine.config.RULE_KEYS`). -/
+/-- Allowed keys for `[suppress]` / `[[suppress]]` rules. -/
 def suppressAllowedKeys : List String :=
   ["reason", "fingerprint", "kind", "kernel", "library", "versions", "expires"]
 

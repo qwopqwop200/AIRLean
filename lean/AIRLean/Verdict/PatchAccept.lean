@@ -1,12 +1,12 @@
 import AIRLean.Verdict.Py
 
 /-!
-# When an advisory AIR patch is shown (`airlean/report/patch.py` `suggest`)
+# When an advisory AIR patch is shown (`AIRLean.Report.PatchGen` / `Cmd.ReportCmd`)
 
-`airlean/report/patch.py` builds candidate edits of a kernel's AIR (a barrier, a bounds guard) and runs
-each again on stage B's engine; whether a candidate is shown is decided here, for
-`lake exe airlean-bin verdictcheck`'s `patch-accept` requests. Advice only: no finding, tier or exit status
-rests on it.
+`AIRLean.Report.PatchGen` builds candidate edits of a kernel's AIR (a barrier, a bounds guard) and
+the native pipeline runs each again on stage B's engine; whether a candidate is shown is decided
+here, for `lake exe airlean-bin verdictcheck`'s `patch-accept` requests. Advice only: no finding,
+tier or exit status rests on it.
 
 Observations: `before` and `after`, the findings of the original and of the patched run as
 `[kind, original AIR line]` pairs (a patched line maps back to the original one; null when it is

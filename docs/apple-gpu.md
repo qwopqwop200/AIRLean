@@ -16,33 +16,35 @@ This page records what AIRLean assumes about Apple GPUs beyond the Metal Shading
 - [11. Memory access cost (performance channel)](#11-memory-access-cost-performance-channel)
 - [12. Driver and compiler bug ledger (Mesa KosmicKrisp)](#12-driver-and-compiler-bug-ledger-mesa-kosmickrisp)
 
-AIRLean's kernel semantics are the Lean evaluator (`lean/AIRLean/Sem/`) and the reference
-interpreter it is tested against (`tests/sem_ref`, compared by `tests/leandiff.py`). Both follow
-the facts below. "The interpreter" on this page means either of them; code names such as
-`intrinsics._madsat` are in `tests/sem_ref`, and the operand-dependent APPROX rules have Lean
-twins in `lean/AIRLean/Sem/ApproxRules.lean`.
+AIRLean's kernel semantics live in the compiled Lean 4 evaluator (`lean/AIRLean/Sem/`, verified by
+the `37` compiled native suites in `lean/CmdTest/NativeSuite*.lean` and the committed differential
+dataset `tests/data/leandiff.tar.gz`). Operand-dependent APPROX rules live in
+`lean/AIRLean/Sem/ApproxRules.lean`. *(Historical notes in individual subsections below cite probe
+names and retired pre-migration Python reference symbols from the original hardware measurements.)*
 
 Every fact carries a tag:
 
-| Tag | Meaning and how to re-check |
+| Tag | Meaning and evidence |
 |---|---|
-| MEASURED | Measured on an Apple M4 Pro (Apple9 family), macOS 27.2 (26B123), Metal toolchain 32023.922. The evidence column names either a probe whose result is committed in `eval/research/results.json` (re-run with `.venv/bin/python eval/research/run_probes.py GROUP`, e.g. `fp` or `execution.lockstep`; each group runs in its own process, the OOB and misalignment groups also under shader validation; harness `eval/research/harness.py`), or a GPU test (re-run with `.venv/bin/python -m pytest -m gpu FILE`). |
+| MEASURED | Measured on Apple Silicon hardware (originally Apple M4 Pro / Apple9, macOS 27.2 `26B123`, Metal toolchain `32023.922`, and later extended across M1, M2, M5 Pro, and M6). The evidence column names the historical measurement probe group or GPU test case from the pre-migration `eval/research/` / `tests/sem/` campaigns; active hardware validation uses `airlean doctor --probes`, `airlean/hw/profiles/*.json`, `lean/AIRLean/Verdict/HwProfiles.lean`, `airlean-test native-suite`, and the `8` root pytest files in `tests/`. |
 | MEASURED (one-off) | Measured once with a script that is not committed. Stated without the counts; treat it as weaker evidence. |
 | DOCUMENTED | Apple documentation: the MSL specification v4.1, the Metal Feature Set Tables, or a WWDC talk. |
 | REVERSE-ENGINEERED | Third-party work: Asahi Linux / Mesa `src/asahi`, dougallj's applegpu, Philip Turner's metal-benchmarks, or a paper. |
 | UNKNOWN | Nobody has established it; we state what we assume. |
 
-The facts code relies on (SIMD width, launch and threadgroup-memory limits, the udiv threshold,
-the grid wrap, ...) are registered in [lean/AIRLean/Verdict/Assumptions.lean](../lean/AIRLean/Verdict/Assumptions.lean), each
-with its `eval/research/results.json` entry and its section here. Code imports the constants from
-there; `tests/lean/test_assumptions.py` checks that every source exists and that no module redefines
-a registered constant.
+The `25` canonical trust-assumption IDs (`A-MEM`, `A-SIMD`, `A-CMD`, `A-MEASURED`, etc.) are
+registered in [lean/AIRLean/Verdict/Assumptions.lean](../lean/AIRLean/Verdict/Assumptions.lean),
+cited by `lean/AIRLean/Verdict/Trust.lean` and [docs/lean.md](lean.md), while per-chip hardware
+profiles live in `airlean/hw/profiles/*.json` and are synced into
+`lean/AIRLean/Verdict/HwProfiles.lean` via `scripts/sync_hw_profiles.py`.
 
-Measurements currently cover the builds listed in `airlean.tools.doctor.TESTED` (populated from
-`airlean/hw/profiles/*.json`: full 9/9 profiles on **Apple M4 Pro** (`Apple9`) and **Apple M6**
-(`Apple11`) on macOS 27.2 `26B123`, **Apple M5 Pro** (`Apple10`) on macOS 27.3 `26C62` and `26C91`, plus partial 7/9 profiles (with `AIRLMT02` tables and live `diffexec`) on **Apple M1** (`Apple7`) and
-**Apple M2** (`Apple8`) on both macOS 26.7 `25G342` and macOS 27.2.1 `26B131`; cross-generation differences are summarised in
-[Section 10](#10-open-questions)). Behaviour the spec leaves undefined (out-of-bounds access, races,
+Measurements currently cover the builds with committed profiles under `airlean/hw/profiles/*.json`
+(synced into `lean/AIRLean/Verdict/HwProfiles.lean`: full 9/9 profiles on **Apple M4 Pro**
+(`Apple9`) and **Apple M6** (`Apple11`) on macOS 27.2 `26B123`, **Apple M5 Pro** (`Apple10`) on
+macOS 27.3 `26C62` and `26C91`, plus partial 7/9 profiles (with `AIRLMT02` tables and live
+`diffexec`) on **Apple M1** (`Apple7`) and **Apple M2** (`Apple8`) on both macOS 26.7 `25G342` and
+macOS 27.2.1 `26B131`; cross-generation differences are summarised in [Section 10](#10-open-questions)).
+Behaviour the spec leaves undefined (out-of-bounds access, races,
 uninitialised memory) can differ on unprofiled chips (such as M3) and other OS versions. AIRLean therefore never drops
 an undefined-behaviour finding solely because it is silent on M4 Pro (the narrow exceptions that rely
 on measured ordering — intra-SIMD-group lock-step, A-OBE spin-waits, and `strict_memflags` off —
@@ -512,20 +514,18 @@ Half `x / y` of two computed values is CR on all 2^32 pairs in safe and fast mat
 is the result for m scaled by 2^-e (FTZ on input and output). A table of offsets from the CR
 result (-1, 0 or +1 ulp) for all 2^23 mantissas, plus that scaling, reproduces fast `1/x` bit for
 bit, and fast `x / y` is exactly `fl(x · rcp(y))` with FTZ (`fp.rcp_model`). **AIRLean:**
-`airlean/gpu/fastdiv.py` measures the table on the running GPU (about a second) and caches it
-under `out/cache/rcp/` (or `<AIRLEAN_OUT>/cache/rcp/`); `lean/AIRLean/Sem/FastDiv.lean` (and `tests/sem_ref/fastdiv.py`) model
-the division. An fp32 `fdiv fast` whose result reaches an address, a branch or an integer
-conversion is computed as `fl(x · rcp(y))` and is exact; other fast divisions stay APPROX, as does
-every fast division when no GPU can measure the table. The Lean evaluator, the taint monitor,
-and the witness replay (`airlean-check`) take the table (`--rcp`, passed by
-`airlean/engine/verify.py::_verified_rcp_file` on verified `allows_measured_tags && fp32_ftz`
-profiles): when `ftz && measuredRcp`, computed-divisor index-path fast fp32 divisions are exact in
-witness replay while subnormal operands/results stay unknown (and fast divisions stay
-unknown/SUSPECT without `--rcp` or on unverified/non-FTZ profiles). Test:
-`tests/sem/test_sem_fastdiv_hw.py`.
+`lean/AIRLean/Sem/FastDiv.lean` models the division using measured GPU reciprocal tables cached
+under `out/cache/rcp/` (or `<AIRLEAN_OUT>/cache/rcp/`). An fp32 `fdiv fast` whose result reaches an
+address, a branch or an integer conversion is computed as `fl(x · rcp(y))` and is exact; other fast
+divisions stay APPROX, as does every fast division when no table is provided. The Lean evaluator,
+the taint monitor, and the witness replay (`airlean-check`) take the table (`--rcp`, gated on
+verified `allows_measured_tags && fp32_ftz` profiles in `lean/Cmd/AirCheck.lean`): when
+`ftz && measuredRcp`, computed-divisor index-path fast fp32 divisions are exact in witness replay
+while subnormal operands/results stay unknown (and fast divisions stay unknown/SUSPECT without
+`--rcp` or on unverified/non-FTZ profiles).
 
-**Measured tables** (`airlean/gpu/mathtab.py` measures them on the running GPU and caches them
-under `out/cache/mathtab/`, or `<AIRLEAN_OUT>/cache/mathtab/`; `tests/sem/test_mathtab_hw.py` checks every model on every input):
+**Measured tables** (`lean/AIRLean/Sem/MathTab.lean`, cached under `out/cache/mathtab/` or
+`<AIRLEAN_OUT>/cache/mathtab/`):
 
 - **Half functions.** `air.<f>.f16` for exp, exp2, exp10, log, log2, log10, sin, cos, tan, asin,
   acos, atan, sinh, cosh, tanh, asinh, acosh, atanh, sinpi, cospi and tanpi: one table of 65,536
@@ -640,25 +640,16 @@ as SUSPECT. Tests: `tests/symb/test_airsmith.py::test_udiv_of_a_constant_near_2_
 
 ---
 
-### 4.11 Random kernels: airsmith
+### 4.11 Random kernels: airsmith (historical)
 
-`tests/airsmith.py` generates UB-free MSL kernels from a seed: integer, float and half
-arithmetic, min / max / clamp, conversions, gathers, if / else, bounded loops, threadgroup
-exchange behind barriers, SIMD shuffles and reductions; with `ext`, also threadgroup trees, loops
-with barriers, quad operations, votes and order-independent atomics; with `wide`, integer
-functions, 8- to 64-bit integers, bfloat and vectors. It checks two oracles on each program:
-stage B reports nothing, and stage D (the GPU against the interpreter on the same AIR) confirms
-no difference.
-
-```bash
-.venv/bin/python scripts/airsmith_run.py fuzz --minutes 10 --seed 0 --out DIR [--ext] [--wide]
-.venv/bin/python -m pytest -m gpu tests/symb/test_airsmith.py    # one test per deviation below
-```
-
-A mismatch is reduced (`airsmith.reduce`) and triaged. Every deviation found so far is an Apple
-back-end behaviour the AIR does not show; each now has an APPROX rule, so a value it touches is
-compared with a tolerance and cannot support a CONFIRMED or DEFINITE claim. A program that still
-differs on the APPROX path gives only a SUSPECT mismatch, which is the intended outcome.
+The retired `airsmith` random-kernel fuzzer generated UB-free MSL kernels from a seed (integer,
+float and half arithmetic, min / max / clamp, conversions, gathers, if / else, bounded loops,
+threadgroup exchange behind barriers, SIMD shuffles and reductions, quad operations, votes, and
+order-independent atomics) and checked two oracles: stage B reports nothing, and stage D confirms
+no difference from the GPU on the same AIR. Every back-end deviation found is encoded in
+`lean/AIRLean/Sem/ApproxRules.lean`, so any value it touches is compared with a tolerance and
+cannot support a CONFIRMED or DEFINITE claim. A program that still differs on the APPROX path
+gives only a SUSPECT mismatch, which is the intended outcome.
 
 | Cause | Example seed | Section | Rule |
 |---|---|---|---|
@@ -674,11 +665,8 @@ differs on the APPROX path gives only a SUSPECT mismatch, which is the intended 
 | an operation with a constant the back end folds to 1, -1 or 0 (`x / c`, `c * x`, `x - c` with `c = fabs(floor(1.0f))`) keeps a denormal `x` unflushed; fp32 arithmetic of constants only folds to an unflushed denormal | 3200, 202058 | 4.3 | APPROX when an operand or the unflushed result is denormal |
 | a loop whose exit depends on an APPROX value | 878 | - | a tainted branch taints the registers its region defines |
 
-`TRIAGED` in `tests/symb/test_airsmith.py` lists the seeds it re-runs against the GPU.
-
-**Compiler differentials.** These test Apple's compilers rather than AIRLean.
-`airsmith.differ` builds one program several ways and requires bit-identical GPU output
-(`scripts/airsmith_run.py diff --mode {opt,fast,emi} --out DIR`):
+**Compiler differentials (historical).** The `airsmith` differential mode built one program several
+ways and required bit-identical GPU output (`opt`, `fast`, `emi`):
 
 - `opt`: `metal -O0` and `-Os` against the default level, and the source compiled at run time
   (MSL 4.1, fast math off).
@@ -1217,15 +1205,14 @@ Useful flags:
    table (`deduced_sg_grids_16x16`), and/or the measured NAX `convolution2d` cooperative
    destination mapping, in `lean/AIRLean/Sem/Tensor.lean` (gated behind explicit NAX-verified
    profile flags so unverified shapes and unprofiled chips stay `APPROX`).
-3. Add and run GPU bit-exactness tests (`tests/sem/test_sem_tensor_hw.py`,
-   `tests/sem/test_sem_conv.py`, `tests/sem/test_cross_gen_hw_rules.py`) on the M5/M6 machine
-   with 0 mismatches and 0 false positives.
+3. Run `airlean-test native-suite`, `tests/test_regression_bugs.py`, and GPU verification on the
+   M5/M6 machine with 0 mismatches and 0 false positives.
 4. Set `nax_coop_tensor_layout_verified: true` and/or `nax_conv2d_layout_verified: true` only in
    the measured `airlean/hw/profiles/<slug>.json` profile(s) (never when `tensor_nax` is
    `false`), then regenerate `lean/AIRLean/Verdict/HwProfiles.lean` and `docs/compat.md` via
    `.venv/bin/python scripts/sync_hw_profiles.py`.
 5. Rebuild Lean and verify all gates:
-   `cd lean && lake build && lake env lean AxiomAudit.lean && cd ..`,
+   `cd lean && lake build && lake env lean AxiomAudit.lean && lake env lean StatementsAudit.lean && cd ..`,
    `python3 scripts/lean_forbidden.py lean`,
    `.venv/bin/python scripts/sync_hw_profiles.py --check`, and the full pytest suite.
 
@@ -1237,10 +1224,10 @@ Useful flags:
 | PyTorch's embedded Metal libraries reference no `air.read_texture` / `air.write_texture` / `air.sample_texture`; texture use in PyTorch MPS comes from Apple's MPS / MPSGraph kernels. | MEASURED (one-off string scan of PyTorch 2.9.1) | |
 | Out-of-range texture accesses are defined since MSL 2.2: a write is ignored, a read returns 0 with alpha 0 for a format with alpha and alpha 1 otherwise. | DOCUMENTED (MSL 2.2 to 4.1) | |
 | For a texture made from a buffer, writes past the width (into the row padding), past the height and at mip level 1 change no byte; reads there return (0, 0, 0, 1) for R32Float and RG32Float and (0, 0, 0, 0) for RGBA32Float; shader validation reports none of them. | MEASURED (one-off) | |
-| `read` / `write` conversions for the 36 formats R, RG, RGBA × 8/16-bit unorm, snorm, uint, sint, 16-bit float, 32-bit uint, sint, float, with every shader type the format allows, safe and fast math: unorm / snorm read c / (2^n - 1) or max(c / (2^(n-1) - 1), -1) rounded once to the shader type; writes map NaN to 0, clamp to [0, 1] / [-1, 1] and round(x · max) of the exact product, ties to even; 8- and 16-bit integer writes saturate; float32 to R16Float rounds **toward zero**, finite overflow gives 65504, inf stays inf, NaN gives 0x7e00; half read as float32 and float32 written from half drop NaN payloads (0x7fc00000), float32 read as half gives 0x7e00 for NaN and rounds to nearest even otherwise; same-width floats keep their bits. Channels a format lacks read as 0, alpha as 1. | MEASURED | `tests/sem/test_sem_texture_hw.py` (all 8- and 16-bit texel values, all halves, float32 edge and rounding-boundary values) |
+| `read` / `write` conversions for the 36 formats R, RG, RGBA × 8/16-bit unorm, snorm, uint, sint, 16-bit float, 32-bit uint, sint, float, with every shader type the format allows, safe and fast math: unorm / snorm read c / (2^n - 1) or max(c / (2^(n-1) - 1), -1) rounded once to the shader type; writes map NaN to 0, clamp to [0, 1] / [-1, 1] and round(x · max) of the exact product, ties to even; 8- and 16-bit integer writes saturate; float32 to R16Float rounds **toward zero**, finite overflow gives 65504, inf stays inf, NaN gives 0x7e00; half read as float32 and float32 written from half drop NaN payloads (0x7fc00000), float32 read as half gives 0x7e00 for NaN and rounds to nearest even otherwise; same-width floats keep their bits. Channels a format lacks read as 0, alpha as 1. | MEASURED | Exhaustive 8-/16-bit texel, half, and float32 boundary GPU checks |
 
-**AIRLean** (`tests/sem_ref/texture.py`; Lean `Sem/Texture.lean` for the finder and
-`Check/Texture.lean` for the replay). Modelled: `read`, `write`, texture atomics, the size
+**AIRLean** (`lean/AIRLean/Sem/Texture.lean` for the finder and `lean/AIRLean/Check/Texture.lean`
+for the replay). Modelled: `read`, `write`, texture atomics, the size
 queries, `is_null_texture` and `fence` of 1D, 1D array, 2D, 2D array, 3D, buffer, cube, cube
 array, and multisample textures in the formats above plus sRGB, BGRA, packed, and depth formats
 (only 2D textures can be made from a buffer, so only they were checked on the GPU for buffer
@@ -1263,27 +1250,27 @@ approximate/tainted).
 
 ## 9. What the interpreter models, and the tests that check it
 
-| Rule | Section | Where | GPU test |
+| Rule | Section | Lean module (`lean/AIRLean/`) | Verification |
 |---|---|---|---|
-| fmin / fmax, clamp, fmax3 / fmin3, saturate, fmedian3 ties and flushing | 4.4 | `intrinsics._hw_minmax` | `tests/sem/test_sem_hw.py` |
-| fabs / copysign as sign-bit operations (no flush, payload kept) | 4.3, 4.5 | `intrinsics._hw_signbit_op` | `tests/sem/test_sem_hw.py` |
-| bfloat arithmetic through fp32 with denormal inputs and results flushed | 4.3 | `fp.rbf16`, `compile.make_float_scalar_fn` | `tests/sem/test_sem_hw.py` |
-| SIMD reductions (butterfly) and prefix operations (Sklansky), lowest-lane ties | 4.9 | `intrinsics._collective_impl`, `_float_prefix` | `tests/sem/test_sem_hw.py` |
-| NaN canonicalisation; arithmetic NaN bits APPROX where visible | 4.5 | `fp.canon`, `fp.arith_nan` | `tests/sem/test_sem_hw.py`, `tests/sem/test_diffexec.py` |
-| fp32 results flushed on the exact value | 4.3 | `fp.rz32`, `tensorops.fma32z`, Lean `Float.tinyFix` | `tests/sem/test_sem_intrinsics_hw.py` |
-| Happens-before through release / acquire atomics and device-scope fences | 2 | `Sem/RaceDet.lean`, `machine.py` | `tests/sem/test_sem_sync.py` |
-| SIMD-group conflicts SUSPECT, convergent vs divergent message | 1.2 | `Machine.divergent_lines`, `TGState.sg_ordered` | `tests/sem/test_sem_sync.py` |
-| Uninitialised-read and threadgroup-OOB messages (labelled "Apple M4" / "Apple M4 / macOS 27") | 3.2, 3.3 | `airlean/lean/stageb.py` | - |
-| APPROX values: fast division, `fast_*` and transcendental functions, narrow-operand sqrt / rsqrt / 1/x, half min / max with an inexact constant, relaxed `fcmp` on NaN (`KK_WORKAROUND_14`) | 4.1, 4.6, 12 | `compile.py`, `intrinsics.py`, `Sem/ApproxRules.lean` | `tests/sem/test_diffexec.py` |
-| APPROX values from back-end deviations (folded ties, saturate patterns, udiv / urem near 2^32, popcount, madsat, folded denormals) | 4.4, 4.10-4.12, 4.15 | `intrinsics.py`, `Sem/ApproxRules.lean` | `tests/symb/test_airsmith.py` |
-| Exact fast division on index paths; measured math tables; sound ULP intervals for fp32 transcendents | 4.6 | `Sem/FastDiv.lean`, `Sem/MathTab.lean`, `Sem/SpecUlp.lean` | `tests/sem/test_sem_fastdiv_hw.py`, `tests/sem/test_mathtab_hw.py` |
-| Packed FP8 (`E4M3`/`E5M2`), FP4 (`E2M1`), and `UE8M0` MX scales | 4.18 | `Sem/PackedFloat.lean` | `tests/sem/test_packed_probes.py` |
-| Grid-axis wrap, launch limits | 6 | `pipeline.check_launch`, `airlean/hazard/launch.py` | - |
-| Occupancy-dependent spin-wait (`occupancy-hang`) | 1.3 | `lean/AIRLean/Model/Progress.lean` | - |
-| Emulated 64-bit atomics (`atomic64-emulation`) | 5 | `Sem/Finder.lean` | - |
-| `simdgroup_matrix` addresses and arithmetic | 4.17 | `intrinsics._simdgroup_matrix`, `tensorops.mma8` | `tests/sem/test_sem_gpu.py`, `tests/sem/test_sem_intrinsics_hw.py` |
-| Tensor operations (`matmul2d`, `convolution2d`, slices, element pointers) | 7 | `tests/sem_ref/tensorops.py`, `Sem/Tensor.lean` | `tests/sem/test_sem_tensor_hw.py`, `tests/sem/test_sem_conv.py` |
-| Textures and intra-threadgroup texture races | 8 | `tests/sem_ref/texture.py`, `Sem/Texture.lean` | `tests/sem/test_sem_texture_hw.py` |
+| fmin / fmax, clamp, fmax3 / fmin3, saturate, fmedian3 ties and flushing | 4.4 | `Sem/Float.lean`, `Sem/FloatProofApple.lean`, `Sem/Concrete.lean` | `airlean-test native-suite`, `airlean-test floatcheck` |
+| fabs / copysign as sign-bit operations (no flush, payload kept) | 4.3, 4.5 | `Sem/Float.lean`, `Sem/Concrete.lean` | `airlean-test native-suite`, `airlean-test floatcheck` |
+| bfloat arithmetic through fp32 with denormal inputs and results flushed | 4.3 | `Sem/Float.lean`, `Sem/FloatProofApple.lean` | `airlean-test native-suite`, `airlean-test floatcheck` |
+| SIMD reductions (butterfly) and prefix operations (Sklansky), lowest-lane ties | 4.9 | `Sem/Combine.lean`, `Sem/Group.lean` | `airlean-test native-suite`, `airlean-test grouptest` |
+| NaN canonicalisation; arithmetic NaN bits APPROX where visible | 4.5 | `Sem/Float.lean`, `Sem/ApproxRules.lean` | `airlean-test native-suite` |
+| fp32 results flushed on the exact value | 4.3 | `Sem/Float.lean` (`Float.tinyFix`), `Sem/Tensor.lean` | `airlean-test native-suite` |
+| Happens-before through release / acquire atomics and device-scope fences | 2 | `Sem/RaceDet.lean`, `Check/SyncRace.lean` | `airlean-test native-suite` |
+| SIMD-group conflicts SUSPECT, convergent vs divergent message | 1.2 | `Sem/RaceDet.lean`, `Sem/Finder.lean` | `airlean-test native-suite` |
+| Uninitialised-read and threadgroup-OOB messages | 3.2, 3.3 | `Sem/Finder.lean`, `Sem/RulesDefs.lean` | `airlean-test native-suite`, `tests/test_regression_bugs.py` |
+| APPROX values: fast division, `fast_*` and transcendental functions, narrow-operand sqrt / rsqrt / 1/x, half min / max with an inexact constant, relaxed `fcmp` on NaN (`KK_WORKAROUND_14`) | 4.1, 4.6, 12 | `Sem/ApproxRules.lean`, `Sem/Concrete.lean` | `airlean-test native-suite` |
+| APPROX values from back-end deviations (folded ties, saturate patterns, udiv / urem near 2^32, popcount, madsat, folded denormals) | 4.4, 4.10-4.12, 4.15 | `Sem/ApproxRules.lean` | `airlean-test native-suite` |
+| Exact fast division on index paths; measured math tables; sound ULP intervals for fp32 transcendents | 4.6 | `Sem/FastDiv.lean`, `Sem/MathTab.lean`, `Sem/SpecUlp.lean` | `airlean-test native-suite` |
+| Packed FP8 (`E4M3`/`E5M2`), FP4 (`E2M1`), and `UE8M0` MX scales | 4.18 | `Sem/PackedFloat.lean` | `airlean-test native-suite` |
+| Grid-axis wrap, launch limits | 6 | `Verdict/Guards.lean`, `Hazard/TraceExtract.lean` | `airlean-test native-suite`, `tests/test_regression_bugs.py` |
+| Occupancy-dependent spin-wait (`occupancy-hang`) | 1.3 | `Model/Progress.lean`, `Check/Replay.lean` | `airlean-test native-suite` |
+| Emulated 64-bit atomics (`atomic64-emulation`) | 5 | `Sem/Finder.lean` | `airlean-test native-suite` |
+| `simdgroup_matrix` addresses and arithmetic | 4.17 | `Sem/Combine.lean`, `Sem/Tensor.lean` | `airlean-test native-suite` |
+| Tensor operations (`matmul2d`, `convolution2d`, slices, element pointers) | 7 | `Sem/Tensor.lean`, `Sem/TensorProof.lean` | `airlean-test native-suite` |
+| Textures and intra-threadgroup texture races | 8 | `Sem/Texture.lean`, `Check/Texture.lean` | `airlean-test native-suite` |
 
 Not modelled:
 
@@ -1297,7 +1284,7 @@ Not modelled:
 
 ### Measured differences across Apple M1 (`Apple7`), M2 (`Apple8`), M4 Pro (`Apple9`), M5 Pro (`Apple10`), and M6 (`Apple11`)
 
-Running `eval/research/run_probes.py`, live GPU validation canaries, and exhaustive $2^{32}$ fp32 /
+Running the hardware measurement probes, live GPU validation canaries, and exhaustive $2^{32}$ fp32 /
 $2^{16}$ fp16 math-table checks across five Apple Silicon generations — AWS EC2 `mac2.metal` (Apple
 M1) and `mac2-m2.metal` (Apple M2) on both macOS 26.7.3 (`25G342`) and macOS 27.2.1 (`26B131`),
 Apple M4 Pro (`Apple9`) on macOS 27.2 (`26B123`), Apple M5 Pro (`Apple10`) on macOS 27.3 (`26C62` & `26C91`),
@@ -1306,20 +1293,21 @@ modelled directly in Lean and `airlean/hw/profiles/*.json`:
 
 | Behaviour | M1/M2 (`Apple7`/`8`) / macOS 26.7 & 27.2 | M4 Pro (`Apple9`) / macOS 27.2 | M5 Pro (`Apple10`) / macOS 27.3 | M6 (`Apple11`) / macOS 27.2 | AIRLean rule |
 |---|---|---|---|---|---|
-| FP32 & BF16 subnormals under `air.compile.denorms_disable` | FP32 **FTZ**; software BF16 **no input FTZ** (`bf16_eq_rne = 1.0`, NaN→`0x7fff`/`0xffff`) | FP32 & BF16 **FTZ** (`1.0`, NaN→`0x7fc0`) | FP32 & BF16 **FTZ** (`1.0`, NaN→`0x7fc0`, same as M4 Pro) | **NO FTZ** (`fp32_ftz: false`) — full IEEE-754 gradual underflow on FP32, BF16, `atomic_fetch_add(float)`, `fmin`, `dot`, `fract`, `sign`, `rsqrt`, `sqrt`, `exp2` | `fp32_ftz` per profile (`monitor.py`, `MathTab.lean`, `Check/Machine.lean`); `ApproxRules.lean` marks `float→bfloat` subnormal/NaN `APPROX` |
+| FP32 & BF16 subnormals under `air.compile.denorms_disable` | FP32 **FTZ**; software BF16 **no input FTZ** (`bf16_eq_rne = 1.0`, NaN→`0x7fff`/`0xffff`) | FP32 & BF16 **FTZ** (`1.0`, NaN→`0x7fc0`) | FP32 & BF16 **FTZ** (`1.0`, NaN→`0x7fc0`, same as M4 Pro) | **NO FTZ** (`fp32_ftz: false`) — full IEEE-754 gradual underflow on FP32, BF16, `atomic_fetch_add(float)`, `fmin`, `dot`, `fract`, `sign`, `rsqrt`, `sqrt`, `exp2` | `fp32_ftz` per profile (`HwProfiles.lean`, `MathTab.lean`, `Check/Machine.lean`); `ApproxRules.lean` marks `float→bfloat` subnormal/NaN `APPROX` |
 | Fast SFU ULP bounds (`fp.math_ulp`) | `fast_{log,log2,log10,sin,cos,tan}` up to 14.48M ULP / `inf` | Tight bounds | Matches M4 Pro | Matches M4 Pro | `SpecUlp.lean` (`specUlp`) returns `none` on `.float` for `fast_{log,log2,log10,sin,cos,tan,sinh,cosh,tanh,asinh,acosh,atanh,sinpi,cospi,tanpi}` (while `fast_exp2`/`fast_exp`/`fast_exp10`/`fast_pow`/`fast_powr` carry finite `6`/`128`/`128`/`64`/`64` ULP bounds with domain cutoffs in `evalRatIv`); all `precise` fns keep sound bounds |
-| Dynamic threadgroup memory cliff (`hazards.limits`) | **48 KiB** (`65536 B`: 4/512 mismatches on 26.7 & 27.2) | **64 KiB** (`65536 B`: 0 mismatches) | **64 KiB** (`65536 B`: 0 mismatches; `> 64 KiB` skipped on Apple10+) | **64 KiB** (`65536 B`: 0 mismatches; `> 64 KiB` triggers `AGXk` kernel panic in `agxk_usc_priv_mem_pool_sma.cpp:826`) | Per-profile `tgMemoryWorks` in `HwProfiles.lean`, `Guards.lean`, `Cmd/HazardCheck.lean`, and `Cmd/VerdictCheck.lean` (passed as `tgLimit` to `HazardRules.lean`); `eval/research/probes/hazards.py` skips `> 64 KiB` on Apple10+ |
+| Dynamic threadgroup memory cliff (`hazards.limits`) | **48 KiB** (`65536 B`: 4/512 mismatches on 26.7 & 27.2) | **64 KiB** (`65536 B`: 0 mismatches) | **64 KiB** (`65536 B`: 0 mismatches; `> 64 KiB` skipped on Apple10+) | **64 KiB** (`65536 B`: 0 mismatches; `> 64 KiB` triggers `AGXk` kernel panic in `agxk_usc_priv_mem_pool_sma.cpp:826`) | Per-profile `tgMemoryWorks` in `HwProfiles.lean`, `Guards.lean`, `Cmd/HazardCheck.lean`, and `Cmd/VerdictCheck.lean` (passed as `tgLimit` to `HazardRules.lean`) |
 | Hardware math tables (`MathTab.lean`) | Negative `exp2` differs on **60,991,094** of $2^{32}$ inputs (`exp2(-1.0f) = 0x3efffffe`); `half` (21 fns), `fast_rsqrt`, `fast_sqrt` match 0/$2^{32}$ (`AIRLMT02` `163c4d59...`) | **0 / $2^{32}$** FTZ (`AIRLMT01` `cf56e876...`) | **0 / $2^{32}$** FTZ (`AIRLMT01` `cf56e876...`, identical to M4 Pro) | **0 / $2^{32}$** non-FTZ (`AIRLMT03` `7eceb344...` — identical LUT bytes, subnormal `clz` scaling & truncating `exp2` shift) | `MathTab.lean` supports `AIRLMT01` (FTZ), `AIRLMT02` (FTZ partial, `ops_noExp2_untabled`), and `AIRLMT03` (non-FTZ, `ftz == tableFtz`) |
 | Metal 4 `matmul2d` / `cooperative_tensor` (`tensor`) | Unavailable on 26.7; on **27.2**: 8×8 `simdgroup_matrix` (`1.0`), **13/13 `exactTypes` bit-exact** (`tensor_nax: false`) | 8×8 `simdgroup_matrix` tiles (`1.0`); all 13 `exactTypes` bit-exact | **NAX** (`tensor_nax: true`, layout verified): 16×16 tiles (`0.25`) for low-precision `f16`/`bf16`/`i8`/`u8`/FP8/FP4 (27/27 shapes, 13/13 `matmul2d` dtypes, 10/10 `op=0/1` coop inputs, 6/6 FP8/FP4, 10/10 + 9/9 `conv2d`, and 44/44 live `diffexec` bit-exact), 8×8 (`1.0`) when either input is `f32`; 5 half/bf16 matmul value combos not bit-exact (`bit_exact: false`) | **NAX** (`tensor_nax: true`, layout unverified): 16×16 tiles (`0.25`); 5 half/bf16 matmul combos not bit-exact (`bit_exact: false`) | `Tensor.lean` checks `Port.nax` (`exactTypesFor` / `convExactFor`, plus `layoutNax` / `convLayoutNax` across all 13/13 `matmul2d` dtypes, `op=0/1/2`, FP8/FP4 destinations, and 9/9 `convolution2d` dtypes, with fail-closed `APPROX` for unmeasured mixed/packed inputs) and supports Xcode 27.3 `_v3` matmul2d ABI |
 | Convergent intra-SIMD-group tg store→load (`ls_tg` / `ls_tg_plain`) | **10,331 / 3,064** (M1), **2,102 / 3,364** (M2) stale reads | 0 stale reads | 0 stale reads | 0 stale reads | Same-SIMD-group races stay `SUSPECT` |
 | Uniform float→bf16 anomaly (`anomalies`) | Not reproduced (even on macOS 27.2 — software BF16) | Reproduced | Reproduced | Reproduced | `format-signature` verified on M4 Pro, M5 Pro & M6; capped on M1/M2 |
 | Message passing (`plain_data+relaxed_atomic_flag` / `relaxed_atomics`) | 0 / 163,840 weak on 26.7 & 27.2 (SB: 126 M1 / 143 M2) | 51,335 / 163,840 weak (SB: 903; relaxed atomics: 0) | **48** / 163,840 weak (SB: 1,104; relaxed atomics: 0; `corr` intermediate: 4,853) | **116,486** / 163,840 weak (SB: 0; **relaxed atomics: 2**; `corr` intermediate: 4,734) | `race-relaxed-flag` verified on M4 Pro, M5 Pro & M6; capped on M1/M2 |
 | 64-bit `ulong` atomic min/max (`atomics.atomics64`) | M1 unsupported; M2 supported | Supported | Supported | Supported | Recorded in probes |
-| Metal shader validation format | `Invalid <space> <op> at offset N, executing kernel function` (26.7) / framed (27.2) | `Invalid <op> in '<space>' address space ... executing compute function`, `====`-framed blocks | Same as M4 Pro (`canary.validation_failures() == []`) | Same as M4 Pro (`canary.validation_failures() == []`) | Both formats parsed in `StageA.lean`, `check.py`, `live.py`, `bundle_run.py` |
+| Metal shader validation format | `Invalid <space> <op> at offset N, executing kernel function` (26.7) / framed (27.2) | `Invalid <op> in '<space>' address space ... executing compute function`, `====`-framed blocks | Same as M4 Pro (`canary.validation_failures() == []`) | Same as M4 Pro (`canary.validation_failures() == []`) | Both formats parsed in `Verdict/StageA.lean` and `Native/Pipeline.lean` |
 
 Remaining open questions:
 
-- Behaviour on M3 (`Apple9`). The probes are portable: run `eval/research/run_probes.py` there.
+- Behaviour on M3 (`Apple9`). Run `airlean doctor --probes` and `airlean selftest --share` there to
+  contribute a profile ([compat.md](compat.md#adding-a-new-apple-silicon-chip-or-macos-build)).
 - Weak message-passing reordering for relaxed atomics alone was observed on Apple M6 (2 weak
   outcomes in `memory.message_passing.relaxed_atomics`), matching GPUHarbor (ISSTA'23) on M1/M2
   under stress through WebGPU; AIRLean still treats relaxed-atomic-only ordering conservatively.

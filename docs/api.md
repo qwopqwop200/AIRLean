@@ -12,7 +12,7 @@ The names in this table are the public API; everything else is internal and may 
 release. The API is frozen: it changes only compatibly within a major version, and a name that
 is to go is deprecated first ([compat.md](compat.md#stability)). Pass arguments that have a
 default, and dataclass fields that have a default, by keyword. `tests/contracts/api-v1.json`
-holds the frozen signatures, which `tests/cli/test_contracts.py` checks.
+holds the frozen signatures, which `tests/test_contracts.py` checks.
 
 | Name | What |
 |---|---|
@@ -23,7 +23,7 @@ holds the frozen signatures, which `tests/cli/test_contracts.py` checks.
 | `load_jsonl(path, notes=None)`, `Dispatch`, `BufferBinding`, `Finding` | A recording's dispatches, and the finding type ([recording-format.md](recording-format.md)) |
 | `KINDS`, `CONFIRMED`, `DEFINITE`, `SUSPECT` | Finding kinds and tiers ([findings.md](findings.md)) |
 | `airlean.analyze.Coverage`, `airlean.errors.RunStatus` | `Analysis.coverage` and `Analysis.status` |
-| `airlean.errors.exit_code(findings, status=None, fail_on=FAIL_ON)`, `FAIL_ON`, `OK`, `FINDINGS`, `USAGE`, `UNTRUSTED`, `TOOL`, `ToolError` | The command line's exit status of a result and tool-failure exception ([usage.md#exit-codes](usage.md#exit-codes)) |
+| `airlean.errors.exit_code(findings, status=None, fail_on=FAIL_ON, *, checks=None, strict_complete=False)`, `incomplete_stages`, `FAIL_ON`, `OK`, `FINDINGS`, `USAGE`, `UNTRUSTED`, `TOOL`, `ToolError` | The command line's exit status of a result (`strict_complete=True` with `checks` returns `UNTRUSTED` (3) whenever any active stage is `"incomplete"` or `"not_run"`) and tool-failure exception ([usage.md#exit-codes](usage.md#exit-codes)) |
 | `airlean.client`: `running`, `seq`, `mark`, `region`, `paused`, `extent`, `rotate`, `END` | Marks, regions, pauses, range extents, and the `END` (`":end"`) region-suffix constant from inside a recorded program |
 | `airlean.record.recorder.record(cmd, out_path, ...)` | Run a command under the recorder (with keyword-only options) |
 

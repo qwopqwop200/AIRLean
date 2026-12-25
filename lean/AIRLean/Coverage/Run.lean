@@ -6,21 +6,20 @@ import Std.Data.HashSet
 # The facts of the coverage block from what a run gathered
 
 `AIRLean.Coverage.claims` counts the coverage block from one `Fact` per launch. Here the facts
-themselves are computed, from what the run collected without judging it (`analyze.coverage`
-sends it, `airlean/lean/covcheck.py`):
+themselves are computed from what `AIRLean.Native.Pipeline` / `lean/Cmd/CoverageCheck.lean`
+collected without judging it:
 
 * each recorded launch: its key (pid, epoch, seq), the number of its launch signature
-  (`pipeline.launch_signature`: the launches the interpreter runs once), its threadgroups, whether
-  the recorder kept its snapshots, whether its code is Apple's (`pipeline.apple_origin`);
+  (`AIRLean.Rec.Signature`: the launches Stage B runs once), its threadgroups, whether
+  the recorder kept its snapshots, whether its code is Apple's (`AIRLean.Rec.appleOf`);
 * the launches the filters chose (`only`, none: all) and those `--changed-since` left out;
-* each interpreter report: the key and signature of the launch it ran, and what it says;
+* each evaluator report: the key and signature of the launch it ran, and what it says;
 * each stage A result: the key of its launch, its status, whether its inputs were exact, why it
   could not replay.
 
-`runFacts` decides what Python once decided (`analyze.coverage`, replay_gap): what the
-filters did with a launch, which report stands for it and whether it is the launch's own run,
-why stage A's result does not count as a replay of an Apple launch, and which stage A replays
-failed. `runFacts_length` and `runFacts_sel` below are about these definitions.
+`runFacts` decides what the filters did with a launch, which report stands for it and whether it is
+the launch's own run, why stage A's result does not count as a replay of an Apple launch, and which
+stage A replays failed. `runFacts_length` and `runFacts_sel` below are about these definitions.
 -/
 
 namespace AIRLean.Coverage
@@ -38,11 +37,11 @@ structure LaunchIn where
   total : Nat
   /-- recorded without snapshots -/
   skipped : Bool
-  /-- Apple code (`pipeline.apple_origin`) -/
+  /-- Apple code (`AIRLean.Rec.appleOf`) -/
   apple : Bool
   deriving Repr
 
-/-- One interpreter report (`pipeline.DispatchReport`) of the launch `key`, signature `sig`. -/
+/-- One evaluator report (`AIRLean.Native.Pipeline`) of the launch `key`, signature `sig`. -/
 structure RepIn where
   key : Key
   sig : Nat
@@ -78,7 +77,7 @@ structure RunIn where
   repOf : List (Key × Key) := []
 
 /-- Why stage A's result does not count as a replay of an Apple launch in the coverage block;
-`""` when it does (formerly Python's replay_gap). A launch stage A skipped because it
+`""` when it does. A launch stage A skipped because it
 already replayed its signature is only a duplicate: neither validation nor the sentinel guards
 ran on its data. -/
 def replayGap (status : String) (exact : Bool) (why : String) : String :=
@@ -124,7 +123,7 @@ def runFacts (r : RunIn) : List Fact :=
       else none
     { sel := selOf r.only r.unchanged l.key, rep, skipped := l.skipped, replay }
 
-/-- The stage A replays that failed or timed out, by reason (Python's `replay_failed`). -/
+/-- The stage A replays that failed or timed out, by reason. -/
 def replayFailed (r : RunIn) : List (String × Nat) :=
   tally ((r.replays.filter fun x => x.status == "error" || x.status == "timeout").map
     fun x => replayGap x.status true x.why)

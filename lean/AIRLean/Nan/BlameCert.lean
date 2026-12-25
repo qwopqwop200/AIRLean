@@ -8,9 +8,9 @@ a set `S*` is a certified **1-minimal blame set** for tolerance `tol` iff:
 2. **1-Minimality (Necessity)**: for every single site `l ∈ S*`, promoting `S* \ {l}` still
    exceeds `tol` (`tol < err(S* \ {l})`).
 
-Python (`airlean/checks/auto_blame.py`) searches via Zeller's `ddmin` for a candidate `S*` and
-records counterfactual evaluations; this pure-Lean module verifies the certificate (`checkBlameCert`)
-and proves its mathematical guarantees.
+A caller (`Cmd.NanCheck` / `AIRLean.Native.Pipeline`) searches via Zeller's `ddmin` for a candidate
+`S*` and records counterfactual evaluations; this pure-Lean module verifies the certificate
+(`checkBlameCert`) and proves its mathematical guarantees.
 
 ## Headline theorems
 * `blameCert_sufficient` — verified certificate guarantees `errOf S* ≤ tol`

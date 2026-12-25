@@ -30,7 +30,7 @@ open AIRLean.Verdict (get get? int? truthy)
 /-! ## Verified MSL & Host Type Alignment Tables -/
 
 /-- Verified Metal Shading Language scalar, vector (`T2`/`T3`/`T4`), and packed (`packed_T3`)
-`(size, align)` table in bytes (mirrors `MSL_TYPE_LAYOUTS` in `airlean/checks/abi.py`).
+`(size, align)` table in bytes (`AIRLean.Verdict.ClangAbiParse`).
 In MSL, non-packed 3-element vectors have the same size and alignment as 4-element vectors
 (e.g., `float3` is 16/16, `half3` is 8/8), whereas `packed_float3` is 12/4 and `packed_half3` is 6/2. -/
 def mslVecSpec : String → Option (Nat × Nat)
@@ -66,7 +66,7 @@ def mslVecSpec : String → Option (Nat × Nat)
   | "packed_int3" | "packed_uint3" | "packed_float3" => some (12, 4)
   | _ => none
 
-/-- Extended host-side type `(size, align)` table (mirrors `HOST_TYPE_LAYOUTS` in `abi.py`). -/
+/-- Extended host-side type `(size, align)` table. -/
 def hostTypeSpec (tyName : String) : Option (Nat × Nat) :=
   match tyName with
   | "c_float3" | "rust_f32x3" | "c_int3" | "c_uint3" => some (12, 4)
@@ -92,8 +92,7 @@ def roundUp (offset align : Nat) : Nat :=
   let a := max 1 align
   ((offset + a - 1) / a) * a
 
-/-- Compute an `AirStructLayout` from MSL field `(name, type)` declarations
-(mirrors `compute_msl_struct_layout` in `airlean/checks/abi.py`). -/
+/-- Compute an `AirStructLayout` from MSL field `(name, type)` declarations. -/
 def computeMslStructLayout (name : String) (fields : List (String × String))
     (packed : Bool := false) : Except String AirStructLayout := do
   let mut cur : Nat := 0
@@ -119,7 +118,7 @@ private def jNat? (j : Json) : Option Nat :=
   | some i => if i ≥ 0 then some i.toNat else none
   | none => none
 
-/-- Extract a `HostStruct` from a declarative JSON schema (mirrors `extract_from_schema` in `abi.py`). -/
+/-- Extract a `HostStruct` from a declarative JSON schema. -/
 def extractHostFromSchema (schema : Json) : Except String HostStruct := do
   let name ← match get schema "name" with
     | .str s => if s.isEmpty then throw "host struct schema requires non-empty 'name'" else pure s
@@ -426,7 +425,7 @@ theorem checkClangVsAirAbi_sound (dumpText : String) (air : AirStructLayout) (in
       | cons y ys =>
         rw [hl] at h; cases h
 
-/-! ## JSON Serialization (100% compatible with `abi.py` and `wavecheck abi_layout`) -/
+/-! ## JSON Serialization (`Cmd.WaveCheck` `abi_layout`) -/
 
 def hostFieldToJson (f : HostField) : Json :=
   Json.mkObj [

@@ -285,8 +285,8 @@ private def callWaveCheck (op : String) (argsJson : Json) : IO (UInt32 × Json) 
 /-- Run built-in buggy/fixed Metal kernel check: compiles inline `.metal` via `xcrun metal`,
     runs `LeanEval.run` in-process, and verifies `oob-write` DEFINITE on buggy & 0 findings on fixed. -/
 def runDemoIO : IO (UInt32 × String) := do
-  let tag ← IO.monoMsNow
-  let baseDir := s!"/tmp/airlean-demo-{tag}"
+  let baseDirFp ← IO.FS.createTempDir
+  let baseDir := baseDirFp.toString
   let buggyDir := s!"{baseDir}/buggy"
   let fixedDir := s!"{baseDir}/fixed"
   try
@@ -991,6 +991,27 @@ def runCleanIO (argsJson : Json) : IO (UInt32 × Json) := do
     ("removed", .arr removed)
   ])
 
+private def locateRecorderDylib (explicit? : Option String := none) : IO String := do
+  match explicit? with
+  | some p => pure p
+  | none =>
+    match ← IO.getEnv "AIRLEAN_RECORDER_DYLIB" with
+    | some p => if !p.isEmpty then return p
+    | none => pure ()
+    let defaultPath : System.FilePath := "out/bin/libmtlrec.dylib"
+    if ← defaultPath.pathExists then
+      return defaultPath.toString
+    let sibling? : Option System.FilePath ← try
+        match (← IO.appPath).parent with
+        | some dir =>
+          let cand := dir / "libmtlrec.dylib"
+          if ← cand.pathExists then pure (some cand) else pure none
+        | none => pure none
+      catch _ => pure none
+    match sibling? with
+    | some p => pure p.toString
+    | none => pure "out/bin/libmtlrec.dylib"
+
 /-- Emit shell `export` lines setting `DYLD_INSERT_LIBRARIES` and `MTLREC_OUT`. -/
 def runEnvIO (outPath? : Option String := none) (dylibPath? : Option String := none) :
     IO (UInt32 × String) := do
@@ -1002,12 +1023,7 @@ def runEnvIO (outPath? : Option String := none) (dylibPath? : Option String := n
     | none =>
       let tag ← IO.monoMsNow
       pure s!"out/recordings/env-{tag}.jsonl"
-  let dylibPath ← match dylibPath? with
-    | some p => pure p
-    | none =>
-      match ← IO.getEnv "AIRLEAN_RECORDER_DYLIB" with
-      | some p => if p.isEmpty then pure "out/bin/libmtlrec.dylib" else pure p
-      | none => pure "out/bin/libmtlrec.dylib"
+  let dylibPath ← locateRecorderDylib dylibPath?
   pure (0, renderEnvScript dylibPath outPath)
 
 /-- Generate shell completion script (`bash`, `zsh`, or `fish`). -/
@@ -1021,7 +1037,7 @@ def runCompletionIO (shell : String) : IO (UInt32 × String) := do
 def runSetupIO (argsJson : Json := Json.mkObj []) : IO (UInt32 × Json) := do
   let appPath ← IO.appPath
   let host? ← locateMetalHost (jStr? argsJson "host_bin")
-  let dylibPath : System.FilePath := (jStr? argsJson "dylib").getD "out/bin/libmtlrec.dylib"
+  let dylibPath : System.FilePath := System.FilePath.mk (← locateRecorderDylib (jStr? argsJson "dylib"))
   let dylibExists ← dylibPath.pathExists
   let xcrunOk ← try
       let out ← IO.Process.output { cmd := "xcrun", args := #["-sdk", "macosx", "metal", "--version"] }

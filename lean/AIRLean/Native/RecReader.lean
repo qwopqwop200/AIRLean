@@ -1,12 +1,13 @@
 import Lean.Data.Json
 import AIRLean.Verdict.JsonLax
 import AIRLean.Rec.Blobs
+import AIRLean.Rec.Info
 
 /-!
 # Pure Lean 4 Recording-v2 Reader & Dispatch Filter (`AIRLean.Native.RecReader`)
 
 100% pure, total Lean 4 recording-v2 JSONL parser, schema-compatible `DispatchRec`
-serializer/deserializer, deterministic dispatch filter (exact kernel allow/deny,
+serializer/deserializer, deterministic dispatch filter (glob/pattern kernel allow/deny,
 mark window, per-kernel cap, deterministic shard partition), and IO helpers for
 reading recording files and resolving `.blobs` content-addressed byte ranges.
 
@@ -517,25 +518,25 @@ def parseRecordingLine (line : String) : Except String RecordEntry :=
                 | _ => .error "unrecognized recording JSONL entry"
       | _ => .error "recording line is not a JSON object"
 
-private def parseLinesAux (lineNo : Nat) :
+private def parseLinesAux (lineNo : Nat)
+    (ds : List DispatchRec) (ms : List MetaRec) (mks : List MarkRec) (ws : List String) :
     List String → (List DispatchRec × List MetaRec × List MarkRec × List String)
-  | [] => ([], [], [], [])
+  | [] => (ds.reverse, ms.reverse, mks.reverse, ws.reverse)
   | ln :: rest =>
-    let (ds, ms, mks, ws) := parseLinesAux (lineNo + 1) rest
     match parseRecordingLine ln with
-    | .ok .blank => (ds, ms, mks, ws)
-    | .ok (.dispatch d) => (d :: ds, ms, mks, ws)
-    | .ok (.metaRec m) => (ds, m :: ms, mks, ws)
-    | .ok (.mark mk) => (ds, ms, mk :: mks, ws)
-    | .ok (.blob _ _ _ _) => (ds, ms, mks, ws)
-    | .ok (.event _ _ _ _ _) => (ds, ms, mks, ws)
-    | .error msg => (ds, ms, mks, s!"line {lineNo}: {msg}" :: ws)
+    | .ok .blank => parseLinesAux (lineNo + 1) ds ms mks ws rest
+    | .ok (.dispatch d) => parseLinesAux (lineNo + 1) (d :: ds) ms mks ws rest
+    | .ok (.metaRec m) => parseLinesAux (lineNo + 1) ds (m :: ms) mks ws rest
+    | .ok (.mark mk) => parseLinesAux (lineNo + 1) ds ms (mk :: mks) ws rest
+    | .ok (.blob _ _ _ _) => parseLinesAux (lineNo + 1) ds ms mks ws rest
+    | .ok (.event _ _ _ _ _) => parseLinesAux (lineNo + 1) ds ms mks ws rest
+    | .error msg => parseLinesAux (lineNo + 1) ds ms mks (s!"line {lineNo}: {msg}" :: ws) rest
 
 /-- Parse recording-v2 JSONL text into `(dispatches, metas, marks, warnings)`. -/
 def parseRecordingText (jsonl : String) :
     (List DispatchRec × List MetaRec × List MarkRec × List String) :=
   if jsonl.isEmpty then ([], [], [], [])
-  else parseLinesAux 1 (jsonl.splitOn "\n")
+  else parseLinesAux 1 [] [] [] [] (jsonl.splitOn "\n")
 
 /-! ## Recording Summary -/
 
@@ -577,10 +578,11 @@ def findMarkSeq (marks : List MarkRec) (label : String) (pid epoch : Nat) : Opti
   | some m => some m.seq
   | none => none
 
-/-- Exact kernel allow/deny check. -/
+/-- Glob/pattern kernel allow/deny check via `AIRLean.Rec.Info.matchKernelPattern`. -/
 def matchesKernelFilter (opts : FilterOpts) (d : DispatchRec) : Bool :=
-  let allowOk := opts.kernels.isEmpty || opts.kernels.contains d.kernel
-  let denyOk := !opts.skipKernels.contains d.kernel
+  let allowOk := opts.kernels.isEmpty ||
+    opts.kernels.any (fun pat => AIRLean.Rec.Info.matchKernelPattern pat d.kernel)
+  let denyOk := !opts.skipKernels.any (fun pat => AIRLean.Rec.Info.matchKernelPattern pat d.kernel)
   allowOk && denyOk
 
 /-- Mark window check (`--after-mark` and `--before-mark` within the marking `(pid, epoch)`). -/
@@ -633,7 +635,7 @@ def matchesShard (shardIdx shardTotal : Option Nat) (d : DispatchRec) : Bool :=
     if total > 0 then shardBucket d total == idx else true
   | _, _ => true
 
-/-- Pure total dispatch filter: exact kernel allow/deny, mark window, max-per-kernel cap,
+/-- Pure total dispatch filter: glob/pattern kernel allow/deny, mark window, max-per-kernel cap,
 and deterministic shard partition. -/
 def filterDispatches (ds : List DispatchRec) (marks : List MarkRec) (opts : FilterOpts) :
     List DispatchRec :=
@@ -819,42 +821,48 @@ theorem filterDispatches_length_le (ds : List DispatchRec) (marks : List MarkRec
       ds.length := List.length_filter_le ..
   omega
 
-/-- Headline theorem 2: when `opts.kernels` is nonempty, every kept dispatch has its kernel in `opts.kernels`. -/
+/-- Headline theorem 2: when `opts.kernels` is nonempty, every kept dispatch matches at least one
+pattern in `opts.kernels`. -/
 theorem filterDispatches_respects_kernel_allow (ds : List DispatchRec) (marks : List MarkRec)
     (opts : FilterOpts) (hne : opts.kernels ≠ []) (d : DispatchRec)
     (h : d ∈ filterDispatches ds marks opts) :
-    d.kernel ∈ opts.kernels := by
+    ∃ pat ∈ opts.kernels, AIRLean.Rec.Info.matchKernelPattern pat d.kernel = true := by
   unfold filterDispatches at h
   have h1 := (List.mem_filter.mp h).1
   have h2 := applyMaxPerKernel_mem opts.maxPerKernel _ d h1
   have hpred := (List.mem_filter.mp h2).2
   have hkf : matchesKernelFilter opts d = true := (Bool.and_eq_true _ _ |>.mp hpred).1
   unfold matchesKernelFilter at hkf
-  have hallow : (opts.kernels.isEmpty || opts.kernels.contains d.kernel) = true :=
+  have hallow : (opts.kernels.isEmpty ||
+      opts.kernels.any (fun pat => AIRLean.Rec.Info.matchKernelPattern pat d.kernel)) = true :=
     (Bool.and_eq_true _ _ |>.mp hkf).1
   have hempty : opts.kernels.isEmpty = false := by
     cases hk : opts.kernels with
     | nil => exact absurd hk hne
     | cons _ _ => rfl
   simp only [hempty, Bool.false_or] at hallow
-  exact List.contains_iff_mem.mp hallow
+  exact List.any_eq_true.mp hallow
 
-/-- Headline theorem 3: no kept dispatch has its kernel in `opts.skipKernels`. -/
+/-- Headline theorem 3: no kept dispatch matches any pattern in `opts.skipKernels`. -/
 theorem filterDispatches_respects_skip (ds : List DispatchRec) (marks : List MarkRec)
     (opts : FilterOpts) (d : DispatchRec) (h : d ∈ filterDispatches ds marks opts) :
-    d.kernel ∉ opts.skipKernels := by
+    ∀ pat ∈ opts.skipKernels, AIRLean.Rec.Info.matchKernelPattern pat d.kernel = false := by
   unfold filterDispatches at h
   have h1 := (List.mem_filter.mp h).1
   have h2 := applyMaxPerKernel_mem opts.maxPerKernel _ d h1
   have hpred := (List.mem_filter.mp h2).2
   have hkf : matchesKernelFilter opts d = true := (Bool.and_eq_true _ _ |>.mp hpred).1
   unfold matchesKernelFilter at hkf
-  have hdeny : (!opts.skipKernels.contains d.kernel) = true :=
+  have hdeny : (!opts.skipKernels.any (fun pat => AIRLean.Rec.Info.matchKernelPattern pat d.kernel)) = true :=
     (Bool.and_eq_true _ _ |>.mp hkf).2
-  intro hmem
-  have hcont : opts.skipKernels.contains d.kernel = true := List.contains_iff_mem.mpr hmem
-  rw [hcont] at hdeny
-  cases hdeny
+  intro pat hmem
+  cases hm : AIRLean.Rec.Info.matchKernelPattern pat d.kernel with
+  | false => rfl
+  | true =>
+    have hany : opts.skipKernels.any (fun pat => AIRLean.Rec.Info.matchKernelPattern pat d.kernel) = true :=
+      List.any_eq_true.mpr ⟨pat, hmem, hm⟩
+    rw [hany] at hdeny
+    cases hdeny
 
 /-- Headline theorem 4: distinct shard indices produce disjoint dispatch sequence indices. -/
 theorem filterDispatches_shard_disjoint (ds : List DispatchRec) (marks : List MarkRec)

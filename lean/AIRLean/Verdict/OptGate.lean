@@ -12,10 +12,10 @@ namespace AIRLean.Verdict.OptGate
 # AI Kernel Auto-Optimization Verifier Gate (`AIRLean.Verdict.OptGate`)
 
 Lean-decided acceptance gate for automated kernel optimization loops (`airlean verify-opt`,
-`airlean.checks.opt.verify_opt`).
+`Cmd.NativeCli` / `AIRLean.Native.Pipeline`).
 
-Python compiles candidate kernels, collects Lean Stage B safety findings, differential outputs,
-and Lean `proveCheck --equiv` results, and sends the structured summary to `verdictcheck`
+The native driver compiles candidate kernels, collects Lean Stage B safety findings, differential
+outputs, and Lean `proveCheck --equiv` results, and sends the structured summary to `verdictcheck`
 (`op = "opt_gate"`). Only this Lean decider emits the final verdict (`accept` / `reject` /
 `unverified`) and rejection reasons.
 
