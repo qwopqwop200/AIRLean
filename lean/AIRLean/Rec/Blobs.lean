@@ -6,7 +6,7 @@ import AIRLean.Rec.Inflate
 /-!
 # The blob store `REC.blobs` (format 2)
 
-Native Lean 4 blob-store reader (`AIRLean.Rec.Blobs`, `docs/recording-format.md`): records consist
+Native Lean 4 blob-store reader (`AIRLean.Rec.Blobs`, `docs/architecture.md`): records consist
 of a 28-byte header (16-byte id, content length, stored length, kind, codec) followed by the stored
 bytes. Supported format-2 codecs are:
 - `0`: raw (uncompressed, `stored length == content length`)

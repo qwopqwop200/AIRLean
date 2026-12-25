@@ -3,7 +3,7 @@
 AIRLean's core engine, CLI, evaluator, inter-dispatch analyzer, Wave 1–9 checks, report
 formatters, and verdict deciders live in compiled Lean 4 (`lean/`). Python (`airlean/`) is
 restricted to the thin CLI/SDK launcher, `pytest --airlean` plugin, declarative hardware profiles
-(`airlean/hw/profiles/`), and `interpose.m` recorder launcher. For end-user commands (`check`,
+(`airlean/profiles/`), and `interpose.m` recorder launcher. For end-user commands (`check`,
 `record`, `analyze`, `kernel`, `prove`, CI integration, and environment variables), see
 [usage.md](usage.md).
 
@@ -21,7 +21,7 @@ restricted to the thin CLI/SDK launcher, `pytest --airlean` plugin, declarative 
 executables ([lean/README.md](../lean/README.md)):
 
 - **`airlean-bin`** (`lean/AirleanBin.lean`, `defaultTargets`): dispatches **`22` compiled
-  subcommands** matching `airlean.lean.exe.PROD_SUBCMDS` / `EXES`:
+  subcommands** matching `airlean.lean.PROD_SUBCMDS` / `EXES`:
   `cli`, `nativecli`, `verdictcheck`, `coveragecheck`, `hazardcheck`, `nancheck`, `apicheck`,
   `symbcheck`, `fuzzcheck`, `overflowcheck`, `airlean-check`, `monitorcheck`, `leaneval`,
   `proveCheck`, `metallibparse`, `wavecheck`, `reportcmd`, `enginecmd`, `reccmd`, `hazardextcmd`,
@@ -44,7 +44,7 @@ python3 scripts/lean_forbidden.py lean               # zero sorry/admit/native_d
 Set `AIRLEAN_DUMP_STATEMENT_CONTRACTS=1` when running `StatementsAudit.lean` to emit
 machine-readable `STATEMENT_CONTRACT_JSON`/`STATEMENT_POLICY_JSON` lines.
 
-`airlean/lean/exe.py` locates `airlean-bin` / `airlean-test`, generates POSIX shims under
+`airlean/lean.py` locates `airlean-bin` / `airlean-test`, generates POSIX shims under
 `lean/.lake/build/bin/`, and checks freshness via `.airlean` SHA-256 bundle stamps (`bundle_stamp`,
 hashing Lean sources, the executable, and `libleanshared.dylib`). The standalone Objective-C Metal
 host bridge (`lean/ffi/metal_host.m`) lives strictly outside Lean's TCB and is compiled by
@@ -66,14 +66,14 @@ The `12` scripts under [scripts/](../scripts/README.md) (plus `scripts/tsan_stre
 | `scripts/lean_interp_crosscheck.py` | Cross-checks 10 compiled `airlean-bin` deciders against `lake env lean --run` |
 | `scripts/lean_mutants.py` | Mutant testing harness across Lean deciders/checkers (`--proof-only` subset in CI, full campaign weekly) |
 | `scripts/prepublish_audit.py` | Audits tracked trees, archives/`.gz`, or `--git-ref` for forbidden paths, local paths, secrets, emails, and unreported leads (`--fail-on-leads`) |
-| `scripts/sanitize_recorder.sh` | Builds `airlean/record/interpose.m` with ASan/UBSan, TSan (`scripts/tsan_stress.m`), and `clang --analyze` |
-| `scripts/sync_hw_profiles.py` | Syncs or `--check`s `lean/AIRLean/Verdict/HwProfiles.lean` and `docs/compat.md` from `airlean/hw/profiles/*.json` |
+| `scripts/sanitize_recorder.sh` | Builds `airlean/interpose.m` with ASan/UBSan, TSan (`scripts/tsan_stress.m`), and `clang --analyze` |
+| `scripts/sync_hw_profiles.py` | Syncs or `--check`s `lean/AIRLean/Verdict/HwProfiles.lean` and `docs/compat.md` from `airlean/profiles/*.json` |
 
 ## Pre-flight and CI
 
 `scripts/preflight.sh` bundles all pre-merge checks:
 
-- `checks`: runs `ruff check`, `uv lock --check`, `scripts/lean_forbidden.py lean`,
+- `checks`: runs `ruff check`, `scripts/lean_forbidden.py lean`,
   `lean/AxiomAudit.lean` and `lean/StatementsAudit.lean` (when `AIRLEAN_SKIP_AXIOM_AUDIT != 1`),
   `scripts/prepublish_audit.py`, `scripts/arch_lint.py`, and `scripts/sync_hw_profiles.py --check`
   in parallel.
@@ -93,7 +93,7 @@ Repository CI workflows under `.github/workflows/`:
   - `Tests (py3.13)` is a lightweight `ubuntu-latest` status gate (`needs: checks`) preserving the
     required branch-protection check name without consuming a second macOS VM.
 - **`.github/workflows/lean.yml`** (`Lean proofs` on `ubuntu-latest`, triggered when `lean/**`,
-  `airlean/lean/exe.py`, `scripts/lean_*.py`, or `lean.yml` change): runs `lean_forbidden.py`,
+  `airlean/lean.py`, `scripts/lean_*.py`, or `lean.yml` change): runs `lean_forbidden.py`,
   `lake build --quiet AIRLean airlean-bin airlean-test`, and an in-runner parallel stage running
   `AxiomAudit.lean`, `StatementsAudit.lean`, `leanchecker AIRLean`, `leanchecker Cmd`,
   `airlean-test native-suite`, and `scripts/lean_interp_crosscheck.py` (with `::group::` log
@@ -123,17 +123,17 @@ The Python pytest suite consists of `8` root files under [tests/](../tests/READM
   and `airlean-test` (`13` subcommands) before the first test when missing or stale (or reuses
   prebuilt binaries when `AIRLEAN_PREBUILT_LEAN=1`); `pytest_collection_modifyitems` auto-skips
   `gpu` (`AIRLEAN_NO_GPU`) and `toolchain` (unless `AIRLEAN_REQUIRE_TOOLCHAIN=1`).
-- `tests/test_native_suite.py`: runs `airlean-test native-suite` (`37/37 passed`),
+- `tests/test_lean.py`: runs `airlean-test native-suite` (`37/37 passed`),
   `scripts/lean_forbidden.py`, binary stamp freshness checks, and `@pytest.mark.slow`
   `test_axiom_and_statements_audit` (`AxiomAudit.lean` + `StatementsAudit.lean`).
-- `tests/test_contracts.py`: validates `docs/schema/` and frozen contracts in `tests/contracts/`.
-- `tests/test_native_cli_e2e.py`: end-to-end CLI commands, exit codes, and output formats.
-- `tests/test_regression_bugs.py`: regression fixtures in `tests/fixtures/` and golden snapshots in
+- `tests/test_lean.py`: validates `docs/schema/` and frozen contracts in `tests/contracts/`.
+- `tests/test_cli_and_host.py`: end-to-end CLI commands, exit codes, and output formats.
+- `tests/test_lean.py`: regression fixtures in `tests/fixtures/` and golden snapshots in
   `tests/golden/`.
-- `tests/test_recorder_and_api.py`: `airlean.check()` / `airlean.capture()`, `pytest --airlean`,
+- `tests/test_sdk.py`: `airlean.check()` / `airlean.capture()`, `pytest --airlean`,
   and `interpose.m` recorder integration.
-- `tests/test_metal_host.py`: standalone Objective-C Metal host bridge (`lean/ffi/metal_host.m`).
-- `tests/test_docs_and_hygiene.py`: relative markdown link checks and repository hygiene checks.
+- `tests/test_cli_and_host.py`: standalone Objective-C Metal host bridge (`lean/ffi/metal_host.m`).
+- `tests/test_lean.py`: relative markdown link checks and repository hygiene checks.
 
 Markers: `gpu` (Metal device), `corpus` (uncommitted external data), `slow` (> ~30 s), `toolchain`
 (`xcrun metal`), `lean` (runs `lake` directly), `golden` (golden verdict snapshots), and `airlean`
@@ -145,7 +145,7 @@ Checklist before pushing a `vX.Y.Z` tag:
 
 1. **Version and changelog:** update `pyproject.toml` (`project.version`), `lean/lakefile.toml`
    (`version`), and release notes (version, date, and any intentional verdict changes), then run
-   `uv lock`.
+   `pyproject.toml` (dev/test extras live under `[project.optional-dependencies].test`).
 2. **Local hardware gates (Apple Silicon Mac):**
    ```bash
    python3 scripts/lean_forbidden.py lean
@@ -157,7 +157,7 @@ Checklist before pushing a `vX.Y.Z` tag:
    .venv/bin/python scripts/prepublish_audit.py --fail-on-leads
    ```
    Confirm zero failures and zero unexpected verdict moves (`scripts/preflight.sh` already runs
-   `ruff`, `uv lock --check`, `lean_forbidden.py`, `AxiomAudit.lean`, `StatementsAudit.lean`,
+   `ruff`, `lean_forbidden.py`, `AxiomAudit.lean`, `StatementsAudit.lean`,
    `scripts/arch_lint.py`, `scripts/sync_hw_profiles.py --check`, `prepublish_audit.py`, the
    Python 3.11 & 3.13 fast suites, and `sanitize_recorder.sh`; the standalone
    `prepublish_audit.py --fail-on-leads` run adds `--fail-on-leads`).
@@ -174,7 +174,7 @@ Checklist before pushing a `vX.Y.Z` tag:
    git push origin vX.Y.Z
    ```
    For stable `v1.Y.Z` releases, update the floating `@v1` tag for the in-repo composite action
-   (`action.yml`, [docs/ci.md](ci.md)) and in the separate `qwopqwop200/airlean-action` repository.
+   (`action.yml`, [docs/usage.md](usage.md)) and in the separate `qwopqwop200/airlean-action` repository.
    `release.yml` builds and verifies the reproducible `py3-none-macosx_15_0_arm64` wheel, checks it
    with `twine check --strict` and `prepublish_audit.py dist`, runs preflight + `leanchecker` +
    `lean_interp_crosscheck.py`, generates a CycloneDX 1.5 SBOM + `SHA256SUMS.txt`

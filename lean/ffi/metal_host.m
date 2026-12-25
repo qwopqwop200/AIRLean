@@ -283,10 +283,10 @@ static NSString *resolve_interpose_dylib(const char *explicitPath) {
     }
     NSArray<NSString *> *candidates = @[
         @"out/recorder/libairlean_interpose.dylib",
-        @"airlean/record/libairlean_interpose.dylib",
+        @"airlean/libairlean_interpose.dylib",
         @"out/cache/record/libmtlrec.dylib",
         @"../out/recorder/libairlean_interpose.dylib",
-        @"../airlean/record/libairlean_interpose.dylib",
+        @"../airlean/libairlean_interpose.dylib",
     ];
     for (NSString *cand in candidates) {
         if ([fm isReadableFileAtPath:cand]) {
@@ -311,7 +311,7 @@ static int cmd_record(const char *outDir, const char *dylibOpt,
     if (!dylibPath) {
         NSString *msg = dylibOpt
             ? [NSString stringWithFormat:@"interpose dylib not found: %s", dylibOpt]
-            : @"interpose dylib not found in default paths (out/recorder/libairlean_interpose.dylib, airlean/record/libairlean_interpose.dylib); pass --dylib <path>";
+            : @"interpose dylib not found in default paths (out/recorder/libairlean_interpose.dylib, airlean/libairlean_interpose.dylib); pass --dylib <path>";
         print_json(@{
             @"ok": @NO,
             @"out_dir": outDirStr,

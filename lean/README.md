@@ -17,7 +17,7 @@ cd lean && lake env lean AxiomAudit.lean          # axiom audit (2,082 listed th
 cd lean && lake env lean StatementsAudit.lean     # statement & Cmd TCB audit (77 headline theorems)
 ```
 
-A plain `lake build` builds `defaultTargets` (`AIRLean` and `airlean-bin`). `airlean/lean/exe.py`
+A plain `lake build` builds `defaultTargets` (`AIRLean` and `airlean-bin`). `airlean/lean.py`
 locates `airlean-bin` / `airlean-test` (and generates thin POSIX shims under `lean/.lake/build/bin/`
 for each subcommand) and verifies currency via `.airlean` SHA-256 bundle stamps (`bundle_stamp`,
 hashing the Lean sources, executable, and `libleanshared.dylib`); a run that needs a missing or
@@ -33,7 +33,7 @@ an installed AIRLean needs no Lean toolchain. The pytest session (`tests/conftes
 `moreLeancArgs = ["-O0"]` to cut C compile time ~8× for the native test suites) and two multicall
 `[[lean_exe]]` binaries:
 
-- **`airlean-bin`** (`AirleanBin.lean`, `22` subcommands matching `airlean.lean.exe.PROD_SUBCMDS` / `EXES`)
+- **`airlean-bin`** (`AirleanBin.lean`, `22` subcommands matching `airlean.lean.PROD_SUBCMDS` / `EXES`)
 - **`airlean-test`** (`AirleanTest.lean`, `13` test/generator subcommands)
 
 Each subcommand root lives under `lean/Cmd/<Root>.lean`, except `native-suite` which lives in
@@ -63,7 +63,7 @@ Each subcommand root lives under `lean/Cmd/<Root>.lean`, except `native-suite` w
 | `hazardextcmd` | `airlean-bin` | `Cmd.HazardExtCmd` | Extended hazard trace extraction, host-race, frame-ring, remanence, and launch-limit checks |
 | `explainperfcmd` | `airlean-bin` | `Cmd.ExplainPerfCmd` | Causal slicing (`airlean explain`), advisory patch generation, and performance diffing (`airlean perf`) |
 | `utilcmd` | `airlean-bin` | `Cmd.UtilCmd` | Clang ABI parsing, `--auto` harness synthesis, CPU-IR normalization, and CLI formatting utilities |
-| `native-suite` | `airlean-test` | `CmdTest.NativeSuite` | Runs all `37` compiled native Lean test suites (`lean/CmdTest/NativeSuite.lean` + `NativeSuiteWaves.lean`); invoked by `tests/test_native_suite.py` |
+| `native-suite` | `airlean-test` | `CmdTest.NativeSuite` | Runs all `37` compiled native Lean test suites (`lean/CmdTest/NativeSuite.lean` + `NativeSuiteWaves.lean`); invoked by `tests/test_lean.py` |
 | `accesscheck` | `airlean-test` | `Cmd.AccessCheck` | Access tables against `AccessSets.Safe` |
 | `evaltest` | `airlean-test` | `Cmd.EvalTest` | Single-thread evaluator on hand-built programs |
 | `memcheck` | `airlean-test` | `Cmd.MemCheck` | Layout, GEP, and memory encoding tests |

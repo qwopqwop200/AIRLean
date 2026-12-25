@@ -21,8 +21,8 @@ concurrency:
 #
 # Dynamic runner routing + single macOS runner budget:
 # - `route` runs on `ubuntu-latest` (~5 s) and inspects changed files. When a PR only touches
-#   non-Metal files (docs, CHANGELOG, release/SBOM scripts
-#   and their pure-Python CLI tests — never `airlean/**`, `lean/**`, `pyproject.toml`, `uv.lock`,
+#   non-Metal files (docs, release/SBOM scripts
+#   and their pure-Python CLI tests — never `airlean/**`, `lean/**`, `pyproject.toml`,
 #   `scripts/preflight.sh`, or `.github/workflows/ci.yml`), `checks` routes directly to
 #   `ubuntu-latest` (zero macOS queue wait, ~1 min end-to-end).
 # - Any code, Lean, recorder, schema, or CI-harness change routes `checks` to a single `macos-26`
@@ -32,7 +32,7 @@ concurrency:
 # - `tests` (`Tests (py3.13)`) is a lightweight `ubuntu-latest` status gate (`needs: checks`) that
 #   preserves both required branch-protection check names without requesting a second macos-26 VM.
 # - Full Lean proof builds, `AxiomAudit.lean`, and `leanchecker` run on `ubuntu-latest` in
-#   `.github/workflows/lean.yml` whenever `lean/**`, `airlean/lean/exe.py`,
+#   `.github/workflows/lean.yml` whenever `lean/**`, `airlean/lean.py`,
 #   `scripts/lean_{forbidden,interp_crosscheck,mutants}.py`, or `.github/workflows/lean.yml`
 #   changes (0 macOS slots); `mutants-weekly` runs on `macos-26` on schedule/workflow_dispatch.
 # - `.github/workflows/retry-macos-queue.yml` automatically retries `macos-26` runs cancelled by
@@ -115,18 +115,16 @@ jobs:
               raise SystemExit(0)
 
           NEVER_DOCS_PREFIXES = ("scripts/", "airlean/", "lean/", "tests/", ".github/", "docs/schema/")
-          NEVER_DOCS_FILES = {"pyproject.toml", "uv.lock"}
+          NEVER_DOCS_FILES = {"pyproject.toml"}
           DOCS_PREFIXES = ("docs/",)
-          DOCS_FILES = {"CHANGELOG.md"}
           LINUX_EXTRA_FILES = {
               "scripts/generate_sbom.py",
               ".github/workflows/release.yml",
               ".github/workflows/retry-macos-queue.yml",
-              "tests/test_docs_and_hygiene.py",
+              "tests/test_lean.py",
           }
           RECORDER_PATHS = {
-              "airlean/record/interpose.m",
-              "airlean/record/build.sh",
+              "airlean/interpose.m",
               "scripts/sanitize_recorder.sh",
               "scripts/tsan_stress.m",
               "scripts/preflight.sh",
@@ -136,7 +134,7 @@ jobs:
           def is_docs_only_file(path: str) -> bool:
               if path in NEVER_DOCS_FILES or path.startswith(NEVER_DOCS_PREFIXES):
                   return False
-              return path.endswith(".md") or path in DOCS_FILES or path.startswith(DOCS_PREFIXES)
+              return path.endswith(".md") or path.startswith(DOCS_PREFIXES)
 
           def is_linux_ok_file(path: str) -> bool:
               return is_docs_only_file(path) or path in LINUX_EXTRA_FILES
@@ -179,7 +177,7 @@ jobs:
           PYTHONPATH=. python3 - <<'PY'
           import os
           from pathlib import Path
-          from airlean.lean import exe
+          from airlean import lean as exe
 
           out_path = Path(os.environ["GITHUB_OUTPUT"])
           cache_hit = os.environ.get("CACHE_HIT") == "true"
@@ -209,7 +207,7 @@ jobs:
       - name: Install Lean toolchain
         # Kept on macOS runs even on cache hit: `tests/conftest.py` may invoke `lake` if stamps
         # differ, `cadical` lives in elan, and checkout-built `airlean-bin`/`airlean-test`
-        # (used by `tests/test_native_suite.py` and E2E tests) link against elan's `libleanshared.dylib`.
+        # (used by `tests/test_lean.py` and E2E tests) link against elan's `libleanshared.dylib`.
         if: needs.route.outputs.linux_ok != 'true'
         uses: leanprover/lean-action@ba3fdfe5c4476c925da13bf11a005ddb47e47aee  # v1.7.1
         with:
@@ -227,7 +225,7 @@ jobs:
         run: |
           t0=$SECONDS
           (cd lean && lake build --quiet airlean-bin airlean-test)
-          PYTHONPATH=. python3 -c 'from airlean.lean import exe; exe.stamp_prebuilt(); exe.ensure_shims()'
+          PYTHONPATH=. python3 -c 'from airlean import lean as exe; exe.stamp_prebuilt(); exe.ensure_shims()'
           echo "PASS lake build & stamp airlean-bin + airlean-test ($((SECONDS - t0))s)"
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
@@ -243,7 +241,7 @@ jobs:
             echo "- Metal: $(xcrun -sdk macosx metal --version 2>&1 | head -n 1)"
           } | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Pre-flight checks, recorder sanitizers, native-suite & Metal host (in-runner parallel)
-        # ruff, uv.lock, lean_forbidden, prepublish_audit, arch_lint, hw_profiles sync
+        # ruff, lean_forbidden, prepublish_audit, arch_lint, hw_profiles sync
         # + conditional ASan/UBSan/TSan/clang-analyze + airlean-test native-suite + metal_host
         # (Full Lean AxiomAudit + leanchecker run in .github/workflows/lean.yml on ubuntu-latest.)
         env:
@@ -306,7 +304,7 @@ jobs:
           uv venv -q --python 3.13 .venv-docs
           uv pip install -q --python .venv-docs/bin/python -e ".[test]"
           .venv-docs/bin/python -m pytest -q -m "not gpu and not corpus and not slow" \
-            tests/test_docs_and_hygiene.py
+            tests/test_lean.py -k "markdown or arch_lint or pyproject"
           rm -rf .venv-docs
       - name: Pre-flight fast suite
         if: needs.route.outputs.linux_ok != 'true'

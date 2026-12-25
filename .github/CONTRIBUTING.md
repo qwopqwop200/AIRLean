@@ -22,10 +22,10 @@ a non-system Python (Homebrew, uv, conda; `/usr/bin/python3` is SIP-protected an
 recorded), and elan (wheel users do not need elan; see the [README's quick start](../README.md#quick-start)). Lean decides every
 verdict: a run without a current Lean binary exits 4. The test session builds `airlean-bin`
 (`tests/conftest.py`), which dispatches 22 runtime subcommands (`cli`, `verdictcheck`, ...,
-`nativecli` in `lean/AirleanBin.lean`, listed in `airlean/lean/exe.py` `PROD_SUBCMDS` / `EXES`).
+`nativecli` in `lean/AirleanBin.lean`, listed in `airlean/lean.py` `PROD_SUBCMDS` / `EXES`).
 A test that needs one of the 13 test-only subcommands of `airlean-test` (dispatched in
 `lean/AirleanTest.lean`, including `native-suite` with 37 suites in `lean/CmdTest/NativeSuite*.lean`;
-`airlean/lean/exe.py` routes `TEST_SUBCMDS` to `airlean-test`) builds `airlean-test`. Optional:
+`airlean/lean.py` routes `TEST_SUBCMDS` to `airlean-test`) builds `airlean-test`. Optional:
 `airlean setup --mlx-air <installed version> --mlx-air head` for the workflows that need MLX
 kernel AIR.
 
@@ -42,7 +42,7 @@ automatically; without `lake` they fail, since every check needs the Lean execut
 markers are listed in [docs/developer.md](../docs/developer.md#tests).
 
 Before a change merges, `scripts/preflight.sh` must pass locally. Unless `AIRLEAN_PREBUILT_LEAN=1`
-is set, it stops at once without `lake`, then runs `ruff`, `uv lock --check`,
+is set, it stops at once without `lake`, then runs `ruff`,
 `scripts/arch_lint.py`, `scripts/sync_hw_profiles.py --check`, `scripts/lean_forbidden.py lean`,
 `cd lean && lake env lean AxiomAudit.lean && lake env lean StatementsAudit.lean`,
 `scripts/prepublish_audit.py`, and the fast suite on Python 3.11 and 3.13 (venvs under
@@ -67,7 +67,7 @@ retrying stalled macOS runner queues). The main job (`Checks, recorder & fuzzer 
 
 Do not commit or push directly to `main`; always work on a dedicated branch and keep it up to date
 with `main`. Required PR CI checks are `Checks, recorder & fuzzer (no GPU)` and `Tests (py3.13)`
-(plus `Lean proofs` from `.github/workflows/lean.yml` when `lean/**`, `airlean/lean/exe.py`,
+(plus `Lean proofs` from `.github/workflows/lean.yml` when `lean/**`, `airlean/lean.py`,
 `scripts/lean_forbidden.py`, `scripts/lean_interp_crosscheck.py`, `scripts/lean_mutants.py`, or
 `.github/workflows/lean.yml` change).
 
@@ -76,13 +76,13 @@ Before opening a pull request, verify:
 - [ ] The fast test suite passes: `.venv/bin/python -m pytest -m "not gpu and not corpus and not slow"`
 - [ ] `scripts/preflight.sh` passes (and GPU tests `.venv/bin/python -m pytest -m gpu` / `airlean selftest` pass if your change
   touches recording, replay, the Metal host, or verdicts)
-- [ ] `.venv/bin/python -m pytest tests/test_docs_and_hygiene.py` passes after any `.md` or hardware-profile change
+- [ ] `.venv/bin/python -m pytest tests/test_lean.py` passes after any `.md` or hardware-profile change
 - [ ] For any change under `lean/`, `cd lean && lake build && lake env lean AxiomAudit.lean && lake env lean StatementsAudit.lean`,
   `cd lean && lake build airlean-test && lake exe airlean-test native-suite`,
   `python3 scripts/lean_forbidden.py lean`, and `python3 scripts/arch_lint.py` all pass
-- [ ] For any change to `airlean/record/interpose.m`, `scripts/sanitize_recorder.sh` passes
-- [ ] For any change to hardware profiles (`airlean/hw/profiles/`), `scripts/sync_hw_profiles.py --check`
-  and `.venv/bin/python -m pytest tests/test_docs_and_hygiene.py` pass
+- [ ] For any change to `airlean/interpose.m`, `scripts/sanitize_recorder.sh` passes
+- [ ] For any change to hardware profiles (`airlean/profiles/`), `scripts/sync_hw_profiles.py --check`
+  and `.venv/bin/python -m pytest tests/test_lean.py` pass
 - [ ] Any intentional golden/contract/regression expectation move is updated and noted in the PR description (maintainers
   copy it into "Changes to findings" in [GitHub Releases](https://github.com/qwopqwop200/AIRLean/releases) once releases are published)
 - [ ] No unreleased upstream library bug is named or described in commits, tests, or `BUGS.md`
@@ -90,26 +90,26 @@ Before opening a pull request, verify:
 ## Changing the analyser
 
 - **A new bug class or evaluator feature** needs a buggy/fixed pair: a kernel that must
-  produce the finding and a twin that must not (`tests/test_regression_bugs.py` and
+  produce the finding and a twin that must not (`tests/test_lean.py` and
   `lean/CmdTest/NativeSuite*.lean`, executed via `lake exe airlean-test native-suite` and
-  `tests/test_native_suite.py`).
+  `tests/test_lean.py`).
 - **A new false-positive pattern** must be fixed in the evaluator or the Lean verdict rules
   (`lean/AIRLean/Verdict/`, the witness replay in `lean/AIRLean/Check/`), never
   by filtering one kernel name. Add a regression test in `lean/CmdTest/NativeSuite*.lean` and/or
-  `tests/test_regression_bugs.py`, a row to `BUGS.md` section C, and a row to
-  [docs/findings.md](../docs/findings.md#rules-that-prevent-false-positives).
+  `tests/test_lean.py`, a row to `BUGS.md` section C, and a row to
+  [docs/analyses.md](../docs/analyses.md#rules-that-prevent-false-positives).
 - **A newly found library bug** goes to `BUGS.md` only after the checks in
-  `docs/findings.md` ("Confirming a new finding"): user-visible repro in a fresh process,
+  `docs/analyses.md` ("Confirming a new finding"): user-visible repro in a fresh process,
   latest release, fixed-kernel comparison, upstream search, root cause. If the sanitizer stages
-  find it, add a fixture to `tests/test_regression_bugs.py` (keep fixtures small and add license
+  find it, add a fixture to `tests/test_lean.py` (keep fixtures small and add license
   notices to `NOTICE` for third-party code).
 - **A change that moves a verdict or contract** (tier, finding, not-analysed reason, exact-input
-  flag, or CLI/API signature) fails `tests/test_regression_bugs.py`, `tests/test_contracts.py`,
-  `tests/test_native_cli_e2e.py`, or `tests/test_native_suite.py`. If the change is intended,
+  flag, or CLI/API signature) fails `tests/test_lean.py`, `tests/test_lean.py`,
+  `tests/test_cli_and_host.py`, or `tests/test_lean.py`. If the change is intended,
   update the affected expectation and note the move in your PR description — the case, what moved,
   and why (maintainers record it under "Changes to findings" in
   [GitHub Releases](https://github.com/qwopqwop200/AIRLean/releases)).
-- Keep `tests/test_regression_bugs.py` and `lake exe airlean-test native-suite` green: bug
+- Keep `tests/test_lean.py` and `lake exe airlean-test native-suite` green: bug
   workloads must be found, controls must stay clean.
 - **A change under `lean/`** must keep the proofs free of shortcuts. From the repository root,
   `python3 scripts/lean_forbidden.py lean` prints one line per use of `sorry`, `sorryAx`,
@@ -126,7 +126,7 @@ Before opening a pull request, verify:
   `lake env leanchecker AIRLean`, `lake env leanchecker Cmd`,
   `scripts/lean_interp_crosscheck.py`, and `scripts/lean_mutants.py --proof-only` (8-mutant subset on
   PRs; a scheduled/manual `mutants-weekly` job runs the full 60-mutant campaign); the fast suite
-  runs `tests/test_native_suite.py` (37 compiled native Lean test suites) and `tests/test_docs_and_hygiene.py`.
+  runs `tests/test_lean.py` (37 compiled native Lean test suites) and `tests/test_lean.py`.
   Add each new theorem of [docs/lean.md](../docs/lean.md)'s table to the list in
   `lean/AxiomAudit.lean`.
 
@@ -146,7 +146,7 @@ Issues use the templates in `.github/ISSUE_TEMPLATE/`: false positive, bug repor
 validation report (`airlean doctor --probes` and `airlean selftest --share` from an untested chip
 or macOS build, see [docs/compat.md](../docs/compat.md#chips-and-macos)). Security
 problems go through [SECURITY.md](SECURITY.md), not issues. False positives are handled as in
-[docs/findings.md](../docs/findings.md#false-positive-reports); everything else is best effort.
+[docs/analyses.md](../docs/analyses.md#false-positive-reports); everything else is best effort.
 
 Repository labels:
 
@@ -157,7 +157,7 @@ Repository labels:
 | `missed-bug` | A real bug that AIRLean did not report |
 | `crash` | AIRLean itself crashed or reported a tool failure |
 | `platform` | A chip, macOS or Xcode version behaves differently |
-| `hardware-report` | Results from a chip or macOS build outside the committed profiles in `airlean/hw/profiles/*.json` |
+| `hardware-report` | Results from a chip or macOS build outside the committed profiles in `airlean/profiles/*.json` |
 | `library-compat` | A library version that AIRLean does not handle |
 | `upstream` | A bug in a library, not in AIRLean |
 | `needs-repro` | Cannot act on it without a reproduction |
@@ -172,8 +172,7 @@ Do not commit anything under `out/` (recordings, caches, results) or `corpus/`. 
 ## Style
 
 Python 3.11+ standard library only in the core package (`pyproject.toml` `dependencies = []`, zero
-PyObjC or numpy runtime dependencies); ruff line length 120 (`uv lock --check` must pass after
-dependency edits). Scripts must keep their work under `if __name__ == "__main__":`. Documentation
+PyObjC or numpy runtime dependencies); ruff line length 120. Scripts must keep their work under `if __name__ == "__main__":`. Documentation
 is in English.
 
 ## Maintainer workflow

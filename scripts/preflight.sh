@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Pre-flight: the checks a change must pass before it merges, locally and in CI.
-#   - ruff, `uv lock --check`, scripts/lean_forbidden.py, lean/AxiomAudit.lean,
+#   - ruff, scripts/lean_forbidden.py, lean/AxiomAudit.lean,
 #     lean/StatementsAudit.lean, scripts/prepublish_audit.py, scripts/arch_lint.py,
 #     and scripts/sync_hw_profiles.py --check;
 #   - the fast suite (not gpu, not corpus, not slow) on Python 3.11 and 3.13, each in its own
-#     venv under out/preflight/ (test installs stay under out/preflight/; `uv run --frozen`
-#     is used for ruff). It fails when the Metal
+#     venv under out/preflight/ (test installs stay under out/preflight/;
+#     `uv run --no-project --with ruff` is used for ruff). It fails when the Metal
 #     toolchain is missing (AIRLEAN_REQUIRE_TOOLCHAIN, tests/conftest.py) or when more tests
 #     are skipped than tests/skip_baseline.json allows. Every run needs the Lean executables
 #     (Lean decides every verdict): without `lake` (elan) pre-flight stops at once; the test
@@ -94,8 +94,7 @@ if want checks; then
     check_pids+=("$!")
   }
 
-  start_check ruff "ruff" uv run --frozen --extra test ruff check
-  start_check uv-lock "uv.lock" uv lock --check
+  start_check ruff "ruff" uv run --no-project --with ruff ruff check
   start_check lean-forbidden "lean forbidden constructs" python3 scripts/lean_forbidden.py lean
   if [ "${AIRLEAN_SKIP_AXIOM_AUDIT:-0}" != "1" ]; then
     start_check axiom-audit "Lean AxiomAudit" bash -c 'cd lean && lake env lean AxiomAudit.lean'
@@ -149,7 +148,20 @@ if want tests; then
         fi
       fi
       result="$(tail -n 1 "$LOGS/tests-$py.log" | sed 's/^=* *//; s/ *=*$//')"
-      if "$venv/bin/python" scripts/check_skips.py tests/skip_baseline.json "$py" "$skip_log"; then
+      if "$venv/bin/python" -c '
+import json, re, sys
+from pathlib import Path
+base = json.loads(Path(sys.argv[1]).read_text("utf-8"))
+allowed = base.get(sys.argv[2], base.get("default"))
+actual = json.loads(Path(sys.argv[3]).read_text("utf-8"))
+match = lambda nid, pat: nid == pat if "*" not in pat else re.fullmatch(re.escape(pat).replace(r"\*", ".*"), nid) is not None
+bad = [(k, v) for k, v in sorted(actual.items()) if not any(match(k, p) for p in allowed)]
+if bad:
+    print(f"unexpected skipped tests for {sys.argv[2]} ({len(bad)} of {len(actual)}):", file=sys.stderr)
+    for k, v in bad: print(f"  SKIPPED {k}: {v}", file=sys.stderr)
+    sys.exit(1)
+print(f"skips ok for {sys.argv[2]}: {len(actual)} skipped, all in baseline ({len(allowed)} allowed)")
+' tests/skip_baseline.json "$py" "$skip_log"; then
         pass "tests on Python $py: $result"
       else
         fail "tests on Python $py: unexpected skipped tests (tests/skip_baseline.json)"

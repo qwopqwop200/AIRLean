@@ -6,7 +6,7 @@ import AIRLean.Rec.Validate
 # Pure Lean 4 Recording Info, Kernel Census, Dispatch Filter & Stream Segment Tracker
 
 Pure-data query, info, kernel-census, dispatch-filtering, and rotated segment
-state-machine logic for `AIRLean.Rec.Info` (`Cmd.RecCmd`, `docs/recording-format.md`):
+state-machine logic for `AIRLean.Rec.Info` (`Cmd.RecCmd`, `docs/architecture.md`):
 
 - `RecordingInfo`: PIDs, `(pid, epoch)` images, launch count, unique kernels, sorted kernel
   frequency table (`kernelCensus`), event counts & event kind breakdown, recording gaps,

@@ -1,2 +1,0 @@
-[CONFIRMED] oob-read in custom_kernel_diff_float_float [your kernel (mx.fast.metal_kernel)] ... GPU shader validation: invalid load at device/constant offset 16384
-[DEFINITE] oob-read in custom_kernel_diff_float_float [your kernel (mx.fast.metal_kernel)] ... read of 4 bytes at offset 16384 of buffer(0) 'inp', size 16384

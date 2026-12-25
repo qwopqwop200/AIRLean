@@ -6,16 +6,17 @@ body:
     attributes:
       value: |
         Hardware-measured rules in AIRLean are validated on builds with a committed profile under
-        `airlean/hw/profiles/*.json` (listed in `docs/compat.md`). Reports or PRs from other Apple
+        `airlean/profiles/*.json` (listed in `docs/compat.md`). Reports or PRs from other Apple
         Silicon chips (M1–M3, M4 Max/Ultra, M5) or macOS versions help expand the tested matrix.
 
         **Option A — submit a PR directly** (from a source checkout):
         ```bash
-        .venv/bin/python scripts/hw_profile.py --write
+        # 1. Add airlean/profiles/<slug>.json matching docs/schema/hw-profile-v1.json
+        python3 scripts/sync_hw_profiles.py
         cd lean && lake build && lake env lean AxiomAudit.lean && cd ..
         python3 scripts/lean_forbidden.py lean
-        .venv/bin/python scripts/sync_hw_profiles.py --check
-        .venv/bin/python -m pytest tests/cli/test_hw_profiles.py tests/cli/test_doctor.py
+        python3 scripts/sync_hw_profiles.py --check
+        .venv/bin/python -m pytest tests/test_lean.py tests/test_cli_and_host.py
         ```
 
         **Option B — paste probe output in this issue** (neither command sends telemetry or

@@ -1,10 +1,10 @@
-"""Talk to AIRLean's recorder from inside a recorded program (docs/api.md).
+"""Talk to AIRLean's recorder from inside a recorded program (docs/usage.md).
 
 Every function here does nothing (or returns False / None) when the process is not recorded,
 so a program can call them unconditionally. The process is recorded when the recorder dylib
 was loaded at its start with MTLREC_OUT set: under `airlean check` / `record`, `airlean env`,
 or `pytest --airlean`. The functions call the recorder's exported C functions through ctypes
-(airlean/record/interpose.m, "in-process API"); this module imports nothing else of AIRLean.
+(airlean/interpose.m, "in-process API"); this module imports nothing else of AIRLean.
 
     from airlean import client
     with client.region("decode step"):          # marks "decode step" and "decode step:end"

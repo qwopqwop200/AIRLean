@@ -5,7 +5,7 @@ import AIRLean.Rec.DeciderCert
 /-!
 # Witness certificates, version 2
 
-A certificate (`AIRLean.Rec.Cert`, `AIRLean.Rec.DeciderCert`, `docs/findings.md`) names one DEFINITE finding: the launch
+A certificate (`AIRLean.Rec.Cert`, `AIRLean.Rec.DeciderCert`, `docs/analyses.md`) names one DEFINITE finding: the launch
 (the recording line by byte offset and SHA-256, process image and seq, kernel, kind, grid,
 threadgroup size, source hash, library path), the AIR the interpreter ran (path and SHA-256),
 every input byte range by hash with where the bytes came from, the witness threadgroups and

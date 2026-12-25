@@ -9,7 +9,7 @@ reads and drops the bytes in between and a backward one starts again from the st
 files reach gigabytes; nothing here holds more than one line or one record.
 
 `forLines` streams the lines of a JSONL file with the recording-format torn-line policy
-(`docs/recording-format.md`): blank lines are skipped; a line that is not a JSON object is
+(`docs/architecture.md`): blank lines are skipped; a line that is not a JSON object is
 corruption (an error naming the file and line) unless it is the last one, which a writer that died
 leaves torn: it is dropped with a note. Lines end at `\n` only (the recorder never writes bare `\r`
 outside a JSON string escape).
