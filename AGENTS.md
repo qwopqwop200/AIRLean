@@ -21,7 +21,7 @@ treat any false positive as a bug. Judge every change against that rule before a
 ## Setup
 
 Requires an Apple silicon Mac running macOS 15+ with Xcode and the Metal toolchain (hardware-measured
-rules are validated via declarative profiles in `profiles/` — see
+rules are validated via declarative profiles in `airlean/profiles/` — see
 [docs/compat.md](docs/compat.md#tested-hardware-profiles)), a non-system Python (uv,
 Homebrew or conda; `/usr/bin/python3` cannot be recorded) and elan.
 
@@ -52,8 +52,7 @@ replay, the Metal host, or verdicts.
 | Path | What it is |
 |---|---|
 | `lean/AIRLean/`, `lean/Cmd/`, `lean/CmdTest/`, `lean/ffi/` | Complete Lean 4 native engine (`483` `.lean` files total, `442` under `lean/AIRLean/`; `2,082` listed theorems and `105,405` library constants in `AxiomAudit.lean`; `77` headline theorems, `57` `Trust.citedTheorems`, `43,371` core theorems, and `1,786` `Cmd` constants in `StatementsAudit.lean`): IR (`Bitcode`, `BitcodeLift`, `Metallib`, `Reduce`, `WTO`, `CpuIrNorm`), semantics (`Sem/`), witness replay (`Check/`), verdicts (`Verdict/`), Waves 1–9 (`WaveCheck`, 57 ops), 6 Core Engines (`ReportCmd`/`EngineCmd`/`RecCmd`/`HazardExtCmd`/`ExplainPerfCmd`/`UtilCmd`, 61 ops), full native CLI & pipeline (`AIRLean/Native/{CliArgs,RecReader,MetalHost,MetalToolchain,Pipeline}`, `Cmd/{NativeCli,NativeChecks}`), multicall binaries (`airlean-bin`: 22 subcommands, `airlean-test`: 13 subcommands), 37 compiled native Lean test suites in `lean/CmdTest/NativeSuite.lean` and `lean/CmdTest/NativeSuiteWaves.lean` (`CmdTest` lib compiled with `-O0` -> `airlean-test native-suite`), and standalone ObjC Metal host `lean/ffi/metal_host.m` (strictly outside Lean's TCB) |
-| `airlean/` (flat Python boundary, ~3.1k lines, 12 `.py` files) | Frozen public entrypoints (`__init__.py`, `__main__.py`, `api.py`, `client.py`, `errors.py`, `analyze.py`, `pytest_plugin.py`, `lean.py`, `recorder.py`, `py.typed`), the recorder (`interpose.m`, `pyhook/` for PyTorch MPS / MLX tensor extents); zero PyObjC/numpy runtime deps |
-| `profiles/` | Declarative Apple Silicon hardware profiles (`profiles/*.json`, 8 profiles, synced into `Verdict/HwProfiles.lean` and `docs/compat.md` by `scripts/sync_hw_profiles.py`) |
+| `airlean/` (flat Python boundary, ~3.1k lines, 12 `.py` files) | Frozen public entrypoints (`__init__.py`, `__main__.py`, `api.py`, `client.py`, `errors.py`, `analyze.py`, `pytest_plugin.py`, `lean.py`, `recorder.py`, `py.typed`), the recorder (`interpose.m`, `pyhook/` for PyTorch MPS / MLX tensor extents), and declarative Apple Silicon hardware profiles (`airlean/profiles/*.json`, 8 profiles, synced into `Verdict/HwProfiles.lean` and `docs/compat.md` by `scripts/sync_hw_profiles.py`); zero PyObjC/numpy runtime deps |
 | `action.yml` | composite GitHub Action (`docs/usage.md`; excluded from Python wheels) |
 | `tests/` | Focused E2E & contract pytest suite (`conftest.py`, `test_lean.py`, `test_cli_and_host.py`, `test_sdk.py`; 31 fast tests, 0 skipped) plus `api-v1.json`, `skip_baseline.json`, and `fixtures/regress/` |
 | `scripts/`, `examples/` | 11 CI/release/verification scripts (`preflight.sh`, `build_native_host.sh`, `build_wheel.py`, `generate_sbom.py`, `lean_forbidden.py`, `lean_mutants.py`, `lean_interp_crosscheck.py`, `arch_lint.py`, `prepublish_audit.py`, `sync_hw_profiles.py`, `sanitize_recorder.sh`) & minimal examples (`demo.py`, `add.metal`, `add.spec`) |
@@ -120,6 +119,5 @@ replay, the Metal host, or verdicts.
 - Never commit anything under `out/` (recordings, caches, venvs) or `corpus/`, and never commit
   machine-local paths; `scripts/prepublish_audit.py` fails on them.
 - Committed text is in English.
-- Python 3.11+ standard library only in the core package (zero PyObjC/numpy runtime deps); ruff line length 120 (`uv lock --check` must
-  pass after dependency edits).
+- Python 3.11+ standard library only in the core package (zero PyObjC/numpy runtime deps); ruff line length 120.
 - Changes to `airlean/interpose.m` must pass `scripts/sanitize_recorder.sh`.

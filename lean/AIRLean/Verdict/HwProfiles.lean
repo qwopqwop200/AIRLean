@@ -1,11 +1,11 @@
 import AIRLean.Verdict.RuleIds
 
 /-!
-# Hardware validation profiles (generated from `profiles/*.json`)
+# Hardware validation profiles (generated from `airlean/profiles/*.json`)
 
-Do not hand-edit this file: add or update a JSON profile under `profiles/`
+Do not hand-edit this file: add or update a JSON profile under `airlean/profiles/`
 and run `scripts/sync_hw_profiles.py`.
-`tests/test_lean.py` fails if this file drifts from `profiles/*.json`.
+`tests/test_lean.py` fails if this file drifts from `airlean/profiles/*.json`.
 -/
 
 namespace AIRLean.Verdict
@@ -54,7 +54,7 @@ def normBuild (s : String) : String :=
 def normChip (s : String) : String :=
   s.trimAscii.toString
 
-/-- Generated from `profiles/*.json` by `scripts/sync_hw_profiles.py`. -/
+/-- Generated from `airlean/profiles/*.json` by `scripts/sync_hw_profiles.py`. -/
 def testedProfiles : List HardwareProfile := [
   { id := "apple-m5-pro-macos-27.3-26c62"
     family := "Apple10"

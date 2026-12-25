@@ -867,7 +867,7 @@ zero `lake env lean --stdin` in production; `lean/Cmd/WaveCheck.lean`):
 ## Finding tiers and false-positive rules
 
 AIRLean's first rule is a policy of **no false positives by design** (hardware-measured rules are
-unlocked per build via declarative profiles in `profiles/*.json` — currently 8 committed
+unlocked per build via declarative profiles in `airlean/profiles/*.json` — currently 8 committed
 profiles: 4 full 9/9 profiles on Apple M4 Pro / macOS 27.2, two Apple M5 Pro / macOS 27.3 builds
 `26c62`/`26c91`, and Apple M6 / macOS 27.2, plus 4 partial 7/9 profiles on Apple M1 and M2 /
 macOS 26.7 & 27.2, see
@@ -1009,7 +1009,7 @@ the end of every pipeline run and standalone command, `verdictcheck` verifies ev
 DEFINITE finding against the per-run Lean seal log (`AIRLEAN_SEAL_LOG`,
 `lean/AIRLean/Verdict/Seal.lean`, `lean/AIRLean/Rec/DeciderCert.lean`), exiting 4 if any lacks a
 matching seal record. On builds `(GPU family, macOS major.minor, OS build, chip)` without a
-matching hardware profile in `profiles/` (or on a partial profile that has not verified
+matching hardware profile in `airlean/profiles/` (or on a partial profile that has not verified
 that evidence), findings resting on `measuredRules`, `measuredSources` (`diffexec`, `fuzz`,
 `op-cpu-check`), or `measured` / `math_tables` tags are capped at SUSPECT by `hwGate`
 (`Verdict/HwProfiles.lean`; `details.untested_hardware`, `details.untested_tier`); specification-only
@@ -1200,7 +1200,7 @@ When you find a new false-positive pattern, fix the evaluator or the tiering rul
 by kernel name), and add it to this table, to [BUGS.md](../BUGS.md) section C, and to the
 tests. Throughout the tables below, hardware measurements labelled "M4 Pro" originate from the
 M4 Pro reference study and are gated per build by the 8 committed hardware profiles in
-`profiles/*.json` (4 full 9/9 profiles on Apple M4 Pro, M5 Pro `26c62`/`26c91`, and M6;
+`airlean/profiles/*.json` (4 full 9/9 profiles on Apple M4 Pro, M5 Pro `26c62`/`26c91`, and M6;
 4 partial 7/9 profiles on Apple M1 and M2 — see [compat.md](compat.md#tested-hardware-profiles));
 unverified rules or builds without a matching profile are capped at `SUSPECT` by `hwGate`.
 

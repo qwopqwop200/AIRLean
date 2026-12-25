@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Pre-flight: the checks a change must pass before it merges, locally and in CI.
-#   - ruff, `uv lock --check`, scripts/lean_forbidden.py, lean/AxiomAudit.lean,
+#   - ruff, scripts/lean_forbidden.py, lean/AxiomAudit.lean,
 #     lean/StatementsAudit.lean, scripts/prepublish_audit.py, scripts/arch_lint.py,
 #     and scripts/sync_hw_profiles.py --check;
 #   - the fast suite (not gpu, not corpus, not slow) on Python 3.11 and 3.13, each in its own
-#     venv under out/preflight/ (test installs stay under out/preflight/; `uv run --frozen`
-#     is used for ruff). It fails when the Metal
+#     venv under out/preflight/ (test installs stay under out/preflight/;
+#     `uv run --no-project --with ruff` is used for ruff). It fails when the Metal
 #     toolchain is missing (AIRLEAN_REQUIRE_TOOLCHAIN, tests/conftest.py) or when more tests
 #     are skipped than tests/skip_baseline.json allows. Every run needs the Lean executables
 #     (Lean decides every verdict): without `lake` (elan) pre-flight stops at once; the test
@@ -94,8 +94,7 @@ if want checks; then
     check_pids+=("$!")
   }
 
-  start_check ruff "ruff" uv run --frozen --extra test ruff check
-  start_check uv-lock "uv.lock" uv lock --check
+  start_check ruff "ruff" uv run --no-project --with ruff ruff check
   start_check lean-forbidden "lean forbidden constructs" python3 scripts/lean_forbidden.py lean
   if [ "${AIRLEAN_SKIP_AXIOM_AUDIT:-0}" != "1" ]; then
     start_check axiom-audit "Lean AxiomAudit" bash -c 'cd lean && lake env lean AxiomAudit.lean'

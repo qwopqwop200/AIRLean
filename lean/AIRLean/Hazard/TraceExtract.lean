@@ -1391,7 +1391,7 @@ def launchViolationToJson (v : LaunchViolation) : Json :=
 
 /-! ## 5. Recording-Level Hazard Assumptions Summary (`assumptions`) -/
 
-/-- Canonical hardware assumption constants (`docs/apple-gpu.md`, `profiles/`). -/
+/-- Canonical hardware assumption constants (`docs/apple-gpu.md`, `airlean/profiles/`). -/
 def hardwareAssumptionConstantsJson : Json :=
   Json.mkObj [
     ("SIMD_WIDTH", .num 32),

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Generate a deterministic CycloneDX 1.5 SBOM and SHA-256 checksums for AIRLean releases.
 
-Reads `pyproject.toml`, `uv.lock`, and `lean/lean-toolchain` using the Python standard library only.
+Reads `pyproject.toml`, `lean/lean-toolchain`, and built release artifacts using the Python
+standard library only (also consumes `uv.lock` if present).
 """
 from __future__ import annotations
 
@@ -51,7 +52,7 @@ def build_sbom(repo: Path = REPO, artifacts: Iterable[Path] = ()) -> dict:
     license_id = project.get("license")
 
     lock_path = repo / "uv.lock"
-    lock = tomllib.loads(lock_path.read_text(encoding="utf-8"))
+    lock = tomllib.loads(lock_path.read_text(encoding="utf-8")) if lock_path.is_file() else {}
     packages = lock.get("package", [])
 
     # Walk transitive runtime dependencies from uv.lock so any transitive runtime packages
@@ -121,7 +122,7 @@ def build_sbom(repo: Path = REPO, artifacts: Iterable[Path] = ()) -> dict:
         })
 
     recorder_src = repo / "airlean" / "interpose.m"
-    recorder_build = repo / "airlean" / "record" / "build.sh"
+    recorder_build = repo / "airlean" / "recorder.py"
     if recorder_src.is_file():
         h = hashlib.sha256()
         h.update(recorder_src.read_bytes())

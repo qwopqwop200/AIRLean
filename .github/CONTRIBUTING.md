@@ -42,7 +42,7 @@ automatically; without `lake` they fail, since every check needs the Lean execut
 markers are listed in [docs/developer.md](../docs/developer.md#tests).
 
 Before a change merges, `scripts/preflight.sh` must pass locally. Unless `AIRLEAN_PREBUILT_LEAN=1`
-is set, it stops at once without `lake`, then runs `ruff`, `uv lock --check`,
+is set, it stops at once without `lake`, then runs `ruff`,
 `scripts/arch_lint.py`, `scripts/sync_hw_profiles.py --check`, `scripts/lean_forbidden.py lean`,
 `cd lean && lake env lean AxiomAudit.lean && lake env lean StatementsAudit.lean`,
 `scripts/prepublish_audit.py`, and the fast suite on Python 3.11 and 3.13 (venvs under
@@ -81,7 +81,7 @@ Before opening a pull request, verify:
   `cd lean && lake build airlean-test && lake exe airlean-test native-suite`,
   `python3 scripts/lean_forbidden.py lean`, and `python3 scripts/arch_lint.py` all pass
 - [ ] For any change to `airlean/interpose.m`, `scripts/sanitize_recorder.sh` passes
-- [ ] For any change to hardware profiles (`profiles/`), `scripts/sync_hw_profiles.py --check`
+- [ ] For any change to hardware profiles (`airlean/profiles/`), `scripts/sync_hw_profiles.py --check`
   and `.venv/bin/python -m pytest tests/test_lean.py` pass
 - [ ] Any intentional golden/contract/regression expectation move is updated and noted in the PR description (maintainers
   copy it into "Changes to findings" in [GitHub Releases](https://github.com/qwopqwop200/AIRLean/releases) once releases are published)
@@ -157,7 +157,7 @@ Repository labels:
 | `missed-bug` | A real bug that AIRLean did not report |
 | `crash` | AIRLean itself crashed or reported a tool failure |
 | `platform` | A chip, macOS or Xcode version behaves differently |
-| `hardware-report` | Results from a chip or macOS build outside the committed profiles in `profiles/*.json` |
+| `hardware-report` | Results from a chip or macOS build outside the committed profiles in `airlean/profiles/*.json` |
 | `library-compat` | A library version that AIRLean does not handle |
 | `upstream` | A bug in a library, not in AIRLean |
 | `needs-repro` | Cannot act on it without a reproduction |
@@ -172,8 +172,7 @@ Do not commit anything under `out/` (recordings, caches, results) or `corpus/`. 
 ## Style
 
 Python 3.11+ standard library only in the core package (`pyproject.toml` `dependencies = []`, zero
-PyObjC or numpy runtime dependencies); ruff line length 120 (`uv lock --check` must pass after
-dependency edits). Scripts must keep their work under `if __name__ == "__main__":`. Documentation
+PyObjC or numpy runtime dependencies); ruff line length 120. Scripts must keep their work under `if __name__ == "__main__":`. Documentation
 is in English.
 
 ## Maintainer workflow

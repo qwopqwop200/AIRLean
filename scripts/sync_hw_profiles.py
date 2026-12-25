@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Sync `profiles/*.json` into Lean (`lean/AIRLean/Verdict/HwProfiles.lean`) and
+"""Sync `airlean/profiles/*.json` into Lean (`lean/AIRLean/Verdict/HwProfiles.lean`) and
 docs (`docs/compat.md`).
 
 Usage:
@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-PROFILES_DIR = ROOT / "profiles"
+PROFILES_DIR = ROOT / "airlean" / "profiles"
 
 MEASURED_RULES: tuple[str, ...] = (
     "race-relaxed-flag",
@@ -187,11 +187,11 @@ def render_lean(profiles: tuple[HardwareProfile, ...]) -> str:
         "import AIRLean.Verdict.RuleIds\n"
         "\n"
         "/-!\n"
-        "# Hardware validation profiles (generated from `profiles/*.json`)\n"
+        "# Hardware validation profiles (generated from `airlean/profiles/*.json`)\n"
         "\n"
-        "Do not hand-edit this file: add or update a JSON profile under `profiles/`\n"
+        "Do not hand-edit this file: add or update a JSON profile under `airlean/profiles/`\n"
         "and run `scripts/sync_hw_profiles.py`.\n"
-        "`tests/test_lean.py` fails if this file drifts from `profiles/*.json`.\n"
+        "`tests/test_lean.py` fails if this file drifts from `airlean/profiles/*.json`.\n"
         "-/\n"
         "\n"
         "namespace AIRLean.Verdict\n"
@@ -240,7 +240,7 @@ def render_lean(profiles: tuple[HardwareProfile, ...]) -> str:
         "def normChip (s : String) : String :=\n"
         "  s.trimAscii.toString\n"
         "\n"
-        "/-- Generated from `profiles/*.json` by `scripts/sync_hw_profiles.py`. -/\n"
+        "/-- Generated from `airlean/profiles/*.json` by `scripts/sync_hw_profiles.py`. -/\n"
         f"def testedProfiles : List HardwareProfile := {body}\n"
         "\n"
         "/-- Builds `(GPU family, macOS major.minor, OS build, chip)` with a committed hardware profile. -/\n"
@@ -293,7 +293,7 @@ def render_compat_block(profiles: tuple[HardwareProfile, ...]) -> str:
         mt = " + math tables" if p.mathtab_sha256 else ""
         lines.append(
             f"| {p.chip} | {p.family} GPU family | macOS {p.macos} ({p.os_build}) | "
-            f"{p.metal_toolchain} | {cov}{mt} | `profiles/{p.id}.json` |"
+            f"{p.metal_toolchain} | {cov}{mt} | `airlean/profiles/{p.id}.json` |"
         )
     lines.append(END_MARK)
     return "\n".join(lines)

@@ -3,7 +3,7 @@
 AIRLean's core engine, CLI, evaluator, inter-dispatch analyzer, Wave 1–9 checks, report
 formatters, and verdict deciders live in compiled Lean 4 (`lean/`). Python (`airlean/`) is
 restricted to the thin CLI/SDK launcher, `pytest --airlean` plugin, declarative hardware profiles
-(`profiles/`), and `interpose.m` recorder launcher. For end-user commands (`check`,
+(`airlean/profiles/`), and `interpose.m` recorder launcher. For end-user commands (`check`,
 `record`, `analyze`, `kernel`, `prove`, CI integration, and environment variables), see
 [usage.md](usage.md).
 
@@ -67,13 +67,13 @@ The `12` scripts under [scripts/](../scripts/README.md) (plus `scripts/tsan_stre
 | `scripts/lean_mutants.py` | Mutant testing harness across Lean deciders/checkers (`--proof-only` subset in CI, full campaign weekly) |
 | `scripts/prepublish_audit.py` | Audits tracked trees, archives/`.gz`, or `--git-ref` for forbidden paths, local paths, secrets, emails, and unreported leads (`--fail-on-leads`) |
 | `scripts/sanitize_recorder.sh` | Builds `airlean/interpose.m` with ASan/UBSan, TSan (`scripts/tsan_stress.m`), and `clang --analyze` |
-| `scripts/sync_hw_profiles.py` | Syncs or `--check`s `lean/AIRLean/Verdict/HwProfiles.lean` and `docs/compat.md` from `profiles/*.json` |
+| `scripts/sync_hw_profiles.py` | Syncs or `--check`s `lean/AIRLean/Verdict/HwProfiles.lean` and `docs/compat.md` from `airlean/profiles/*.json` |
 
 ## Pre-flight and CI
 
 `scripts/preflight.sh` bundles all pre-merge checks:
 
-- `checks`: runs `ruff check`, `uv lock --check`, `scripts/lean_forbidden.py lean`,
+- `checks`: runs `ruff check`, `scripts/lean_forbidden.py lean`,
   `lean/AxiomAudit.lean` and `lean/StatementsAudit.lean` (when `AIRLEAN_SKIP_AXIOM_AUDIT != 1`),
   `scripts/prepublish_audit.py`, `scripts/arch_lint.py`, and `scripts/sync_hw_profiles.py --check`
   in parallel.
@@ -145,7 +145,7 @@ Checklist before pushing a `vX.Y.Z` tag:
 
 1. **Version and changelog:** update `pyproject.toml` (`project.version`), `lean/lakefile.toml`
    (`version`), and release notes (version, date, and any intentional verdict changes), then run
-   `uv lock`.
+   `pyproject.toml` (dev/test extras live under `[project.optional-dependencies].test`).
 2. **Local hardware gates (Apple Silicon Mac):**
    ```bash
    python3 scripts/lean_forbidden.py lean
@@ -157,7 +157,7 @@ Checklist before pushing a `vX.Y.Z` tag:
    .venv/bin/python scripts/prepublish_audit.py --fail-on-leads
    ```
    Confirm zero failures and zero unexpected verdict moves (`scripts/preflight.sh` already runs
-   `ruff`, `uv lock --check`, `lean_forbidden.py`, `AxiomAudit.lean`, `StatementsAudit.lean`,
+   `ruff`, `lean_forbidden.py`, `AxiomAudit.lean`, `StatementsAudit.lean`,
    `scripts/arch_lint.py`, `scripts/sync_hw_profiles.py --check`, `prepublish_audit.py`, the
    Python 3.11 & 3.13 fast suites, and `sanitize_recorder.sh`; the standalone
    `prepublish_audit.py --fail-on-leads` run adds `--fail-on-leads`).

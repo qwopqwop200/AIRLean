@@ -26,7 +26,7 @@ Every fact carries a tag:
 
 | Tag | Meaning and evidence |
 |---|---|
-| MEASURED | Measured on Apple Silicon hardware (originally Apple M4 Pro / Apple9, macOS 27.2 `26B123`, Metal toolchain `32023.922`, and later extended across M1, M2, M5 Pro, and M6). The evidence column names the historical measurement probe group or GPU test case from the pre-migration `eval/research/` / `tests/sem/` campaigns; active hardware validation uses `airlean doctor --probes`, `profiles/*.json`, `lean/AIRLean/Verdict/HwProfiles.lean`, `airlean-test native-suite`, and the `8` root pytest files in `tests/`. |
+| MEASURED | Measured on Apple Silicon hardware (originally Apple M4 Pro / Apple9, macOS 27.2 `26B123`, Metal toolchain `32023.922`, and later extended across M1, M2, M5 Pro, and M6). The evidence column names the historical measurement probe group or GPU test case from the pre-migration `eval/research/` / `tests/sem/` campaigns; active hardware validation uses `airlean doctor --probes`, `airlean/profiles/*.json`, `lean/AIRLean/Verdict/HwProfiles.lean`, `airlean-test native-suite`, and the `3` root pytest files in `tests/`. |
 | MEASURED (one-off) | Measured once with a script that is not committed. Stated without the counts; treat it as weaker evidence. |
 | DOCUMENTED | Apple documentation: the MSL specification v4.1, the Metal Feature Set Tables, or a WWDC talk. |
 | REVERSE-ENGINEERED | Third-party work: Asahi Linux / Mesa `src/asahi`, dougallj's applegpu, Philip Turner's metal-benchmarks, or a paper. |
@@ -35,10 +35,10 @@ Every fact carries a tag:
 The `25` canonical trust-assumption IDs (`A-MEM`, `A-SIMD`, `A-CMD`, `A-MEASURED`, etc.) are
 registered in [lean/AIRLean/Verdict/Assumptions.lean](../lean/AIRLean/Verdict/Assumptions.lean),
 cited by `lean/AIRLean/Verdict/Trust.lean` and [docs/lean.md](lean.md), while per-chip hardware
-profiles live in `profiles/*.json` and are synced into
+profiles live in `airlean/profiles/*.json` and are synced into
 `lean/AIRLean/Verdict/HwProfiles.lean` via `scripts/sync_hw_profiles.py`.
 
-Measurements currently cover the builds with committed profiles under `profiles/*.json`
+Measurements currently cover the builds with committed profiles under `airlean/profiles/*.json`
 (synced into `lean/AIRLean/Verdict/HwProfiles.lean`: full 9/9 profiles on **Apple M4 Pro**
 (`Apple9`) and **Apple M6** (`Apple11`) on macOS 27.2 `26B123`, **Apple M5 Pro** (`Apple10`) on
 macOS 27.3 `26C62` and `26C91`, plus partial 7/9 profiles (with `AIRLMT02` tables and live
@@ -1208,7 +1208,7 @@ Useful flags:
 3. Run `airlean-test native-suite`, `tests/test_lean.py`, and GPU verification on the
    M5/M6 machine with 0 mismatches and 0 false positives.
 4. Set `nax_coop_tensor_layout_verified: true` and/or `nax_conv2d_layout_verified: true` only in
-   the measured `profiles/<slug>.json` profile(s) (never when `tensor_nax` is
+   the measured `airlean/profiles/<slug>.json` profile(s) (never when `tensor_nax` is
    `false`), then regenerate `lean/AIRLean/Verdict/HwProfiles.lean` and `docs/compat.md` via
    `.venv/bin/python scripts/sync_hw_profiles.py`.
 5. Rebuild Lean and verify all gates:
@@ -1289,7 +1289,7 @@ $2^{16}$ fp16 math-table checks across five Apple Silicon generations — AWS EC
 M1) and `mac2-m2.metal` (Apple M2) on both macOS 26.7.3 (`25G342`) and macOS 27.2.1 (`26B131`),
 Apple M4 Pro (`Apple9`) on macOS 27.2 (`26B123`), Apple M5 Pro (`Apple10`) on macOS 27.3 (`26C62` & `26C91`),
 and Apple M6 (`Apple11`) on macOS 27.2 (`26B123`) — surfaced concrete architectural differences now
-modelled directly in Lean and `profiles/*.json`:
+modelled directly in Lean and `airlean/profiles/*.json`:
 
 | Behaviour | M1/M2 (`Apple7`/`8`) / macOS 26.7 & 27.2 | M4 Pro (`Apple9`) / macOS 27.2 | M5 Pro (`Apple10`) / macOS 27.3 | M6 (`Apple11`) / macOS 27.2 | AIRLean rule |
 |---|---|---|---|---|---|

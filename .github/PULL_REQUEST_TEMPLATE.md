@@ -8,7 +8,7 @@
 - [ ] Pre-flight checks pass: `scripts/preflight.sh`
 - [ ] If `lean/` changed: `cd lean && lake build && lake env lean AxiomAudit.lean && lake env lean StatementsAudit.lean`, `cd lean && lake build airlean-test && lake exe airlean-test native-suite`, `python3 scripts/lean_forbidden.py lean`, and `python3 scripts/arch_lint.py` (`MAX_PARTIAL_DEFS = 0`) pass (and any new theorem listed in `docs/lean.md` is added to `lean/AxiomAudit.lean`)
 - [ ] If recording, replay, the Metal host, or verdicts changed: GPU tests (`.venv/bin/python -m pytest -m gpu`) and `airlean selftest` pass (and `scripts/sanitize_recorder.sh` passes if `airlean/interpose.m` changed)
-- [ ] If any `.md` file or hardware profile (`profiles/`) changed: `python3 scripts/sync_hw_profiles.py --check` and `.venv/bin/python -m pytest tests/test_lean.py` pass
+- [ ] If any `.md` file or hardware profile (`airlean/profiles/`) changed: `python3 scripts/sync_hw_profiles.py --check` and `.venv/bin/python -m pytest tests/test_lean.py` pass
 - [ ] If any verdict, contract, or golden expectation changed: updated in `tests/test_lean.py` / `tests/test_lean.py` / `lean/CmdTest/NativeSuite*.lean` and documented in the PR / GitHub Release notes
 
 ## Policy & Hygiene

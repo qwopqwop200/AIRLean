@@ -21,8 +21,8 @@ concurrency:
 #
 # Dynamic runner routing + single macOS runner budget:
 # - `route` runs on `ubuntu-latest` (~5 s) and inspects changed files. When a PR only touches
-#   non-Metal files (docs, CHANGELOG, release/SBOM scripts
-#   and their pure-Python CLI tests — never `airlean/**`, `lean/**`, `pyproject.toml`, `uv.lock`,
+#   non-Metal files (docs, release/SBOM scripts
+#   and their pure-Python CLI tests — never `airlean/**`, `lean/**`, `pyproject.toml`,
 #   `scripts/preflight.sh`, or `.github/workflows/ci.yml`), `checks` routes directly to
 #   `ubuntu-latest` (zero macOS queue wait, ~1 min end-to-end).
 # - Any code, Lean, recorder, schema, or CI-harness change routes `checks` to a single `macos-26`
@@ -115,9 +115,8 @@ jobs:
               raise SystemExit(0)
 
           NEVER_DOCS_PREFIXES = ("scripts/", "airlean/", "lean/", "tests/", ".github/", "docs/schema/")
-          NEVER_DOCS_FILES = {"pyproject.toml", "uv.lock"}
+          NEVER_DOCS_FILES = {"pyproject.toml"}
           DOCS_PREFIXES = ("docs/",)
-          DOCS_FILES = {"CHANGELOG.md"}
           LINUX_EXTRA_FILES = {
               "scripts/generate_sbom.py",
               ".github/workflows/release.yml",
@@ -135,7 +134,7 @@ jobs:
           def is_docs_only_file(path: str) -> bool:
               if path in NEVER_DOCS_FILES or path.startswith(NEVER_DOCS_PREFIXES):
                   return False
-              return path.endswith(".md") or path in DOCS_FILES or path.startswith(DOCS_PREFIXES)
+              return path.endswith(".md") or path.startswith(DOCS_PREFIXES)
 
           def is_linux_ok_file(path: str) -> bool:
               return is_docs_only_file(path) or path in LINUX_EXTRA_FILES
@@ -242,7 +241,7 @@ jobs:
             echo "- Metal: $(xcrun -sdk macosx metal --version 2>&1 | head -n 1)"
           } | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Pre-flight checks, recorder sanitizers, native-suite & Metal host (in-runner parallel)
-        # ruff, uv.lock, lean_forbidden, prepublish_audit, arch_lint, hw_profiles sync
+        # ruff, lean_forbidden, prepublish_audit, arch_lint, hw_profiles sync
         # + conditional ASan/UBSan/TSan/clang-analyze + airlean-test native-suite + metal_host
         # (Full Lean AxiomAudit + leanchecker run in .github/workflows/lean.yml on ubuntu-latest.)
         env:
