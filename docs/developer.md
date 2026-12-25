@@ -3,7 +3,7 @@
 AIRLean's core engine, CLI, evaluator, inter-dispatch analyzer, Wave 1–9 checks, report
 formatters, and verdict deciders live in compiled Lean 4 (`lean/`). Python (`airlean/`) is
 restricted to the thin CLI/SDK launcher, `pytest --airlean` plugin, declarative hardware profiles
-(`airlean/profiles/`), and `interpose.m` recorder launcher. For end-user commands (`check`,
+(`lean/profiles/`), and `interpose.m` recorder launcher. For end-user commands (`check`,
 `record`, `analyze`, `kernel`, `prove`, CI integration, and environment variables), see
 [usage.md](usage.md).
 
@@ -62,7 +62,7 @@ The `7` scripts under `scripts/` (plus `scripts/tsan_stress.m`):
 | `scripts/audit.py --forbidden` | Scans all `483` `.lean` files and `lean/lakefile.toml` for forbidden constructs |
 | `scripts/lean_verify.py crosscheck` | Cross-checks 10 compiled `airlean-bin` deciders against `lake env lean --run` |
 | `scripts/lean_verify.py mutants` | Mutant testing harness across Lean deciders/checkers (`--proof-only` 8-mutant subset in CI; full 60-mutant campaign runnable locally) |
-| `scripts/sync_hw_profiles.py` | Syncs or `--check`s `lean/AIRLean/Verdict/HwProfiles.lean` and `docs/compat.md` from `airlean/profiles/*.json` |
+| `scripts/sync_hw_profiles.py` | Syncs or `--check`s `lean/AIRLean/Verdict/HwProfiles.lean` and `docs/compat.md` from `lean/profiles/*.json` |
 
 ## Pre-flight and CI
 
