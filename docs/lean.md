@@ -117,10 +117,9 @@ at the build; it never runs lake.
 `StatementsAudit.lean`, `leanchecker AIRLean`, `leanchecker Cmd`, `airlean-test native-suite`, and
 `scripts/lean_interp_crosscheck.py` in parallel on `ubuntu-latest` (with `::group::` logs and a
 `$GITHUB_STEP_SUMMARY` table), followed by an 8-mutant `--proof-only` subset of
-`scripts/lean_mutants.py`, on every push to `main` or PR touching `lean/` or the Lean
-tooling/workflow files. The full mutant campaign (`scripts/lean_mutants.py --json` on `macos-26`)
-runs in the `mutants-weekly` job on a weekly Sunday schedule (`cron: "0 4 * * 0"`) or via
-`workflow_dispatch`. The pytest session (`tests/conftest.py`) builds both `airlean-bin` and
+`scripts/lean_mutants.py`, on every PR touching `lean/` or the Lean
+tooling/workflow files (and on `workflow_dispatch`). The full 60-mutant campaign can be run
+locally via `python3 scripts/lean_mutants.py --json`. The pytest session (`tests/conftest.py`) builds both `airlean-bin` and
 `airlean-test` once per session (or reuses prebuilt binaries when `AIRLEAN_PREBUILT_LEAN=1`);
 `tests/test_lean.py` runs `airlean-test native-suite` (`37/37 passed`),
 `scripts/lean_forbidden.py`, and `@pytest.mark.slow` `test_axiom_and_statements_audit`.
