@@ -21,65 +21,41 @@ value of each definition: the differential test of the translation (`tests/lean/
 
 open Lean AIRLean.Bounds AIRLean.Cmd.JsonRpc
 
-/-- The definitions emitted, in dependency order. -/
-def emitted : List Name := [
-  ``pos, ``atLeastOne, ``bmax, ``bmin, ``scaled, ``sqW, ``roundOut, ``roundRel, ``relStep,
-  ``totalCoef, ``sumBound, ``meanErr, ``meanBound, ``ovfBound, ``dotCoef, ``dotBound,
-  ``maskedCoef, ``maskedBound, ``qmmChunk, ``qmmCoef, ``addmmBound, ``addmmOvf, ``norm2Rel,
-  ``norm2Bound, ``rsqrtRel, ``varTwoPass, ``varBound, ``varUpdating, ``varOvf, ``rescaledBeta,
-  ``rescaledMax, ``softmaxBound, ``lseErr, ``lseBound, ``logSoftmaxBound, ``rmsG, ``rmsBound,
-  ``lnG, ``lnBound, ``normRel, ``normBound, ``fftBound, ``sdpaDs, ``sdpaBound, ``cuBound,
-  ``pertBound, ``complexExtra, ``igammaExtra]
+private abbrev Entry := Name × Nat × (Array Rat → Rat)
+private def e1 (n : Name) (f : Rat → Rat) : Entry := (n, 1, fun a => f a[0]!)
+private def e2 (n : Name) (f : Rat → Rat → Rat) : Entry := (n, 2, fun a => f a[0]! a[1]!)
+private def e3 (n : Name) (f : Rat → Rat → Rat → Rat) : Entry := (n, 3, fun a => f a[0]! a[1]! a[2]!)
+private def e4 (n : Name) (f : Rat → Rat → Rat → Rat → Rat) : Entry := (n, 4, fun a => f a[0]! a[1]! a[2]! a[3]!)
+private def e5 (n : Name) (f : Rat → Rat → Rat → Rat → Rat → Rat) : Entry := (n, 5, fun a => f a[0]! a[1]! a[2]! a[3]! a[4]!)
+private def e6 (n : Name) (f : Rat → Rat → Rat → Rat → Rat → Rat → Rat) : Entry := (n, 6, fun a => f a[0]! a[1]! a[2]! a[3]! a[4]! a[5]!)
 
-/-- The compiled definitions, for `eval`. -/
-def table : List (Name × Nat × (Array Rat → Rat)) := [
-  (``pos, 1, fun a => pos a[0]!), (``atLeastOne, 1, fun a => atLeastOne a[0]!),
-  (``bmax, 2, fun a => bmax a[0]! a[1]!), (``bmin, 2, fun a => bmin a[0]! a[1]!),
-  (``scaled, 2, fun a => scaled a[0]! a[1]!), (``sqW, 1, fun a => sqW a[0]!),
-  (``roundOut, 3, fun a => roundOut a[0]! a[1]! a[2]!), (``roundRel, 2, fun a => roundRel a[0]! a[1]!),
-  (``relStep, 2, fun a => relStep a[0]! a[1]!), (``totalCoef, 3, fun a => totalCoef a[0]! a[1]! a[2]!),
-  (``sumBound, 3, fun a => sumBound a[0]! a[1]! a[2]!), (``meanErr, 3, fun a => meanErr a[0]! a[1]! a[2]!),
-  (``meanBound, 3, fun a => meanBound a[0]! a[1]! a[2]!),
-  (``ovfBound, 4, fun a => ovfBound a[0]! a[1]! a[2]! a[3]!), (``dotCoef, 2, fun a => dotCoef a[0]! a[1]!),
-  (``dotBound, 3, fun a => dotBound a[0]! a[1]! a[2]!), (``maskedCoef, 2, fun a => maskedCoef a[0]! a[1]!),
-  (``maskedBound, 3, fun a => maskedBound a[0]! a[1]! a[2]!), (``qmmChunk, 2, fun a => qmmChunk a[0]! a[1]!),
-  (``qmmCoef, 3, fun a => qmmCoef a[0]! a[1]! a[2]!),
+/-- The compiled definitions in dependency order, for emission and `eval`. -/
+def table : List Entry := [
+  e1 ``pos pos, e1 ``atLeastOne atLeastOne, e2 ``bmax bmax, e2 ``bmin bmin, e2 ``scaled scaled, e1 ``sqW sqW,
+  e3 ``roundOut roundOut, e2 ``roundRel roundRel, e2 ``relStep relStep, e3 ``totalCoef totalCoef,
+  e3 ``sumBound sumBound, e3 ``meanErr meanErr, e3 ``meanBound meanBound, e4 ``ovfBound ovfBound,
+  e2 ``dotCoef dotCoef, e3 ``dotBound dotBound, e2 ``maskedCoef maskedCoef, e3 ``maskedBound maskedBound,
+  e2 ``qmmChunk qmmChunk, e3 ``qmmCoef qmmCoef,
   (``addmmBound, 8, fun a => addmmBound a[0]! a[1]! a[2]! a[3]! a[4]! a[5]! a[6]! a[7]!),
-  (``addmmOvf, 6, fun a => addmmOvf a[0]! a[1]! a[2]! a[3]! a[4]! a[5]!),
-  (``norm2Rel, 2, fun a => norm2Rel a[0]! a[1]!), (``norm2Bound, 3, fun a => norm2Bound a[0]! a[1]! a[2]!),
-  (``rsqrtRel, 2, fun a => rsqrtRel a[0]! a[1]!),
-  (``varTwoPass, 4, fun a => varTwoPass a[0]! a[1]! a[2]! a[3]!),
-  (``varBound, 6, fun a => varBound a[0]! a[1]! a[2]! a[3]! a[4]! a[5]!),
-  (``varUpdating, 6, fun a => varUpdating a[0]! a[1]! a[2]! a[3]! a[4]! a[5]!),
-  (``varOvf, 3, fun a => varOvf a[0]! a[1]! a[2]!),
-  (``rescaledBeta, 4, fun a => rescaledBeta a[0]! a[1]! a[2]! a[3]!),
-  (``rescaledMax, 3, fun a => rescaledMax a[0]! a[1]! a[2]!),
+  e6 ``addmmOvf addmmOvf, e2 ``norm2Rel norm2Rel, e3 ``norm2Bound norm2Bound, e2 ``rsqrtRel rsqrtRel,
+  e4 ``varTwoPass varTwoPass, e6 ``varBound varBound, e6 ``varUpdating varUpdating, e3 ``varOvf varOvf,
+  e4 ``rescaledBeta rescaledBeta, e3 ``rescaledMax rescaledMax,
   (``softmaxBound, 9, fun a => softmaxBound a[0]! a[1]! a[2]! a[3]! a[4]! a[5]! a[6]! a[7]! a[8]!),
-  (``lseErr, 6, fun a => lseErr a[0]! a[1]! a[2]! a[3]! a[4]! a[5]!),
-  (``lseBound, 7, fun a => lseBound a[0]! a[1]! a[2]! a[3]! a[4]! a[5]! a[6]!),
-  (``logSoftmaxBound, 9,
-    fun a => logSoftmaxBound a[0]! a[1]! a[2]! a[3]! a[4]! a[5]! a[6]! a[7]! a[8]!),
-  (``rmsG, 6, fun a => rmsG a[0]! a[1]! a[2]! a[3]! a[4]! a[5]!),
-  (``rmsBound, 8, fun a => rmsBound a[0]! a[1]! a[2]! a[3]! a[4]! a[5]! a[6]! a[7]!),
+  e6 ``lseErr lseErr, (``lseBound, 7, fun a => lseBound a[0]! a[1]! a[2]! a[3]! a[4]! a[5]! a[6]!),
+  (``logSoftmaxBound, 9, fun a => logSoftmaxBound a[0]! a[1]! a[2]! a[3]! a[4]! a[5]! a[6]! a[7]! a[8]!),
+  e6 ``rmsG rmsG, (``rmsBound, 8, fun a => rmsBound a[0]! a[1]! a[2]! a[3]! a[4]! a[5]! a[6]! a[7]!),
   (``lnG, 7, fun a => lnG a[0]! a[1]! a[2]! a[3]! a[4]! a[5]! a[6]!),
   (``lnBound, 12, fun a => lnBound a[0]! a[1]! a[2]! a[3]! a[4]! a[5]! a[6]! a[7]! a[8]! a[9]! a[10]! a[11]!),
-  (``normRel, 5, fun a => normRel a[0]! a[1]! a[2]! a[3]! a[4]!),
-  (``normBound, 6, fun a => normBound a[0]! a[1]! a[2]! a[3]! a[4]! a[5]!),
-  (``fftBound, 4, fun a => fftBound a[0]! a[1]! a[2]! a[3]!),
-  (``sdpaDs, 5, fun a => sdpaDs a[0]! a[1]! a[2]! a[3]! a[4]!),
-  (``sdpaBound, 5, fun a => sdpaBound a[0]! a[1]! a[2]! a[3]! a[4]!),
-  (``cuBound, 5, fun a => cuBound a[0]! a[1]! a[2]! a[3]! a[4]!),
-  (``pertBound, 4, fun a => pertBound a[0]! a[1]! a[2]! a[3]!),
-  (``complexExtra, 3, fun a => complexExtra a[0]! a[1]! a[2]!),
-  (``igammaExtra, 5, fun a => igammaExtra a[0]! a[1]! a[2]! a[3]! a[4]!)]
+  e5 ``normRel normRel, e6 ``normBound normBound, e4 ``fftBound fftBound, e5 ``sdpaDs sdpaDs,
+  e5 ``sdpaBound sdpaBound, e5 ``cuBound cuBound, e4 ``pertBound pertBound,
+  e3 ``complexExtra complexExtra, e5 ``igammaExtra igammaExtra]
 
-/-! ## Translation -/
+/-- The definitions emitted, in dependency order. -/
+def emitted : List Name := table.map (·.1)
 
-/-- `dotCoef` → `dot_coef`. -/
 def snake (s : String) : String :=
   s.foldl (fun acc c => if c.isUpper then acc ++ "_" ++ c.toLower.toString else acc.push c) ""
 
-/-- A Python identifier for a Lean binder name. -/
 def pyIdent (s : String) : Except String String := do
   let s := s.foldl (fun acc c => acc ++ match c with
     | 'α' => "alpha" | 'β' => "beta" | 'δ' => "delta" | c => c.toString) ""
@@ -93,31 +69,23 @@ structure St where
 
 abbrev M := StateT St (Except String)
 
-/-- A fresh local name based on `s`. -/
 def fresh (s : String) : M String := do
-  let b ← liftExcept (pyIdent s)
+  let b ← (liftM (pyIdent s) : M String)
   let st ← get
   let mut name := b
   let mut i := 1
   while st.used.contains name do
-    name := s!"{b}_{i}"
-    i := i + 1
+    name := s!"{b}_{i}"; i := i + 1
   set { st with used := name :: st.used }
   return name
-where liftExcept {α} (e : Except String α) : M α := match e with
-  | .ok a => pure a
-  | .error m => throw m
 
 def binop : Name → Option String
   | ``HAdd.hAdd => some "_add" | ``HSub.hSub => some "_sub"
   | ``HMul.hMul => some "_mul" | ``HDiv.hDiv => some "_div" | _ => none
 
-/-- The Python expression (an interval) of `e`; `ctx` names the bound variables. -/
 partial def go (ctx : List String) (e : Expr) : M String := do
   match e with
-  | .bvar i => match ctx[i]? with
-    | some v => return v
-    | none => throw s!"loose bound variable {i}"
+  | .bvar i => match ctx[i]? with | some v => return v | none => throw s!"loose bound variable {i}"
   | .mdata _ b => go ctx b
   | .letE n _ v b _ =>
     let v' ← go ctx v
@@ -125,34 +93,23 @@ partial def go (ctx : List String) (e : Expr) : M String := do
     modify fun st => { st with lines := st.lines.push s!"    {x} = {v'}" }
     go (x :: ctx) b
   | _ =>
-    let f := e.getAppFn
-    let args := e.getAppArgs
+    let (f, args) := (e.getAppFn, e.getAppArgs)
     let some c := f.constName? | throw s!"unsupported term {e}"
     if let some op := binop c then
-      if args.size == 6 then
-        return s!"{op}({← go ctx args[4]!}, {← go ctx args[5]!})"
-    if c == ``Neg.neg && args.size == 3 then
-      return s!"_neg({← go ctx args[2]!})"
+      if args.size == 6 then return s!"{op}({← go ctx args[4]!}, {← go ctx args[5]!})"
+    if c == ``Neg.neg && args.size == 3 then return s!"_neg({← go ctx args[2]!})"
     if c == ``OfNat.ofNat && args.size == 3 then
-      if let .lit (.natVal k) := args[1]! then
-        if k < 2 ^ 53 then return s!"_c({k})"
+      if let .lit (.natVal k) := args[1]! then if k < 2 ^ 53 then return s!"_c({k})"
     if c == ``ite && args.size == 5 then
-      let cond := args[1]!
-      let t ← go ctx args[3]!
-      let el ← go ctx args[4]!
-      let cf := cond.getAppFn.constName?
-      let ca := cond.getAppArgs
-      if cf == some ``LE.le && ca.size == 4 then
-        return s!"_ite_le({← go ctx ca[2]!}, {← go ctx ca[3]!}, {t}, {el})"
-      if cf == some ``LT.lt && ca.size == 4 then
-        return s!"_ite_lt({← go ctx ca[2]!}, {← go ctx ca[3]!}, {t}, {el})"
+      let (cond, t, el) := (args[1]!, ← go ctx args[3]!, ← go ctx args[4]!)
+      let (cf, ca) := (cond.getAppFn.constName?, cond.getAppArgs)
+      if cf == some ``LE.le && ca.size == 4 then return s!"_ite_le({← go ctx ca[2]!}, {← go ctx ca[3]!}, {t}, {el})"
+      if cf == some ``LT.lt && ca.size == 4 then return s!"_ite_lt({← go ctx ca[2]!}, {← go ctx ca[3]!}, {t}, {el})"
       throw s!"unsupported condition {cond}"
     if emitted.contains c then
-      let as ← args.toList.mapM (go ctx)
-      return s!"_{snake c.getString!}({", ".intercalate as})"
+      return s!"_{snake c.getString!}({", ".intercalate (← args.toList.mapM (go ctx))})"
     throw s!"unsupported constant {c}"
 
-/-- The Python functions of one definition. -/
 def emitDef (env : Environment) (n : Name) (doc : String) : Except String String := do
   let some ci := env.find? n | throw s!"unknown {n}"
   let some v := ci.value? | throw s!"{n} has no value"
@@ -160,17 +117,13 @@ def emitDef (env : Environment) (n : Name) (doc : String) : Except String String
   let mut params : Array String := #[]
   while body.isLambda do
     let .lam b _ bd _ := body | unreachable!
-    params := params.push (← pyIdent b.toString)
-    body := bd
-  let ctx := params.toList.reverse
-  let (r, st) ← (go ctx body).run { used := params.toList }
-  let py := snake n.getString!
-  let ps := ", ".intercalate params.toList
+    params := params.push (← pyIdent b.toString); body := bd
+  let (r, st) ← (go params.toList.reverse body).run { used := params.toList }
+  let (py, ps) := (snake n.getString!, ", ".intercalate params.toList)
   let pts := ", ".intercalate (params.toList.map fun p => s!"_pt({p})")
   let doc := (doc.trimAscii.toString.replace "\\" "\\\\").replace "\n" "\n    "
   return s!"def _{py}({ps}):\n" ++ "\n".intercalate (st.lines.toList ++ [s!"    return {r}"]) ++
-    s!"\n\n\ndef {py}({ps}):\n    \"\"\"{doc}\"\"\"\n    with np.errstate(all=\"ignore\"):\n" ++
-    s!"        return _{py}({pts})[1][()]\n"
+    s!"\n\n\ndef {py}({ps}):\n    \"\"\"{doc}\"\"\"\n    with np.errstate(all=\"ignore\"):\n        return _{py}({pts})[1][()]\n"
 
 def header : String := "\"\"\"Bound formulas of the fuzzer, generated by `lake exe airlean-test boundsgen` from
 lean/AIRLean/Bounds/Fuzz.lean. Do not edit: change the Lean definitions and
@@ -265,20 +218,17 @@ def main (args : List String) : IO UInt32 := do
     let env ← importModules #[{ module := `AIRLean.Bounds.Fuzz }] {}
     let mut out := header
     for n in emitted do
-      let doc := (← findDocString? env n).getD ""
-      match emitDef env n doc with
+      match emitDef env n ((← findDocString? env n).getD "") with
       | .ok s => out := out ++ "\n\n" ++ s
       | .error m => IO.eprintln s!"boundsgen: {n}: {m}"; return 1
-    IO.print out
-    return 0
+    IO.print out; return 0
   | ["eval"] =>
     runLinesExitIO fun line => do
-      match (line.splitOn " ").filter (· ≠ "") with
+      match splitWords line with
       | name :: qs =>
-        let some (_, k, f) := table.find? (fun t => t.1.getString! == name)
+        let some (_, k, f) := table.find? (·.1.getString! == name)
           | IO.eprintln s!"boundsgen: unknown {name}"; return .error 2
-        let some xs := qs.mapM parseRat
-          | IO.eprintln s!"boundsgen: bad number in {line}"; return .error 2
+        let some xs := qs.mapM parseRat | IO.eprintln s!"boundsgen: bad number in {line}"; return .error 2
         if xs.length != k then IO.eprintln s!"boundsgen: {name} takes {k}"; return .error 2
         return .ok (some (toString (f xs.toArray)))
       | [] => return .ok none
@@ -287,10 +237,7 @@ where
   parseRat (s : String) : Option Rat := do
     match s.splitOn "/" with
     | [p] => return ((← p.toInt?) : Rat)
-    | [p, q] =>
-      let pn ← p.toInt?
-      let qn ← q.toNat?
-      if qn == 0 then none else return (pn : Rat) / (qn : Rat)
+    | [p, q] => let pn ← p.toInt?; let qn ← q.toNat?; if qn == 0 then none else return (pn : Rat) / (qn : Rat)
     | _ => none
 
 end AIRLean.Cmd.BoundsGen

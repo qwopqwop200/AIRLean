@@ -6,158 +6,78 @@ import AIRLean.Engine.Sampling
 import AIRLean.Engine.FindingsCore
 import Cmd.JsonRpc
 
-/-!
-# Persistent Compiled Native JSON-RPC Engine Core (`Cmd.EngineCmd`)
-
-Dispatches pure Lean 4 Engine Core operations over a persistent newline-delimited JSON-RPC loop
-(one JSON request line in -> one JSON response line out):
-- `"ping"`
-- `"shard_merge"`
-- `"config_parse"`
-- `"config_validate"`
-- `"sample_tgs"`
-- `"group_findings"`
-- `"apply_suppressions"`
-- `"fingerprint_finding"`
-- `"telemetry_summary"`
-
-All definitions are total (zero `sorry`, zero `partial def`, standard 3 axioms only).
--/
+/-! Persistent compiled native JSON-RPC Engine Core (`Cmd.EngineCmd`). Total (zero `partial def`). -/
 
 namespace AIRLean.Cmd.EngineCmd
 
-open Lean
-open AIRLean.JsonUtil
-open AIRLean.Cmd.JsonRpc (errJson notJsonErr okJson pingJson runJsonLoopIO)
-open AIRLean.Engine.ShardMerge
-open AIRLean.Engine.ConfigParse
-open AIRLean.Engine.Sampling
-open AIRLean.Engine.FindingsCore
+open Lean AIRLean.JsonUtil
+open AIRLean.Cmd.JsonRpc (errJson liftEx jArrMap notJsonErr okJson pingJson runJsonLoopIO)
+open AIRLean.Engine.ShardMerge AIRLean.Engine.ConfigParse AIRLean.Engine.Sampling AIRLean.Engine.FindingsCore
 
-def supportedOps : List String := [
-  "ping",
-  "shard_merge",
-  "config_parse",
-  "config_validate",
-  "sample_tgs",
-  "group_findings",
-  "apply_suppressions",
-  "fingerprint_finding",
-  "telemetry_summary"
-]
-
-/-! ## Individual operation handlers -/
-
-private def handlePing : Json :=
-  pingJson "airlean-engine-core" supportedOps
+private def reqMap {α : Type} (j : Json) (k : String) (f : Json → α) : Except String (List α) :=
+  (·.map f) <$> reqArr j k
 
 private def handleShardMerge (j : Json) : Except String Json := do
-  let rawReports ← reqArr j "reports"
-  let reports := rawReports.map ShardReport.fromJson
-  let failOn : List Tier :=
-    match jArr? j "fail_on" with
-    | some xs => (xs.filterMap asStr?).map Tier.ofString
-    | none => [.confirmed, .definite]
-  let merged := mergeShards reports failOn
-  .ok (okJson [("report", merged.toJson)])
+  let reports ← reqMap j "reports" ShardReport.fromJson
+  let failOn := ((jArr? j "fail_on").map fun xs => (xs.filterMap asStr?).map Tier.ofString).getD [.confirmed, .definite]
+  .ok (okJson [("report", (mergeShards reports failOn).toJson)])
 
 private def handleConfigParse (j : Json) : Except String Json := do
-  let text ← reqStr j "text"
-  match parseToml text with
-  | .error e => .error s!"config_parse: {e}"
-  | .ok doc =>
-    let defaults ← configMapFromJson (jGet j "defaults")
-    let cli ← configMapFromJson (jGet j "cli")
-    let merged := configMerge defaults (docToConfigMap doc) cli
-    .ok (okJson [
-      ("doc", doc.toJson),
-      ("merged", configMapToJson merged)
-    ])
+  let doc ← (parseToml (← reqStr j "text")).mapError (s!"config_parse: {·}")
+  let merged := configMerge (← configMapFromJson (jGet j "defaults")) (docToConfigMap doc) (← configMapFromJson (jGet j "cli"))
+  .ok (okJson [("doc", doc.toJson), ("merged", configMapToJson merged)])
 
 private def handleConfigValidate (j : Json) : Except String Json := do
-  let text ← reqStr j "text"
-  match parseToml text with
-  | .error e =>
-    .ok (okJson [("valid", .bool false), ("errors", jStrArr [e])])
-  | .ok doc =>
-    match configValidate doc with
-    | .ok validDoc =>
-      .ok (okJson [("valid", .bool true), ("errors", .arr #[]), ("doc", validDoc.toJson)])
-    | .error errs =>
-      .ok (okJson [("valid", .bool false), ("errors", jStrArr errs)])
+  let bad (es : List String) := okJson [("valid", .bool false), ("errors", jStrArr es)]
+  match parseToml (← reqStr j "text") with
+  | .error e => .ok (bad [e])
+  | .ok doc => match configValidate doc with
+    | .ok validDoc => .ok (okJson [("valid", .bool true), ("errors", .arr #[]), ("doc", validDoc.toJson)])
+    | .error errs => .ok (bad errs)
 
 private def handleSampleTgs (j : Json) : Except String Json := do
   let grid ← Dim3.fromJson (jGet j "grid")
-  let tg ← match jGet? j "tg" with
-    | some v => Dim3.fromJson v
-    | none => .ok ⟨1, 1, 1⟩
-  let budget := jNat j "budget" 16
-  let structural := jBool j "structural"
-  let dims := gridTgDims grid tg
-  let sampled := if structural then sampleStructuralTgs grid tg budget else sampleTgs grid tg budget
-  .ok (okJson [
-    ("tg_dims", dims.toJson),
-    ("count", .num sampled.length),
-    ("tgs", .arr (sampled.map Dim3.toJson).toArray)
-  ])
+  let tg ← match jGet? j "tg" with | some v => Dim3.fromJson v | none => .ok ⟨1, 1, 1⟩
+  let (budget, structural) := (jNat j "budget" 16, jBool j "structural")
+  let sampled := (if structural then sampleStructuralTgs else sampleTgs) grid tg budget
+  .ok (okJson [("tg_dims", (gridTgDims grid tg).toJson), ("count", .num sampled.length),
+    ("tgs", jArrMap sampled Dim3.toJson)])
 
 private def handleGroupFindings (j : Json) : Except String Json := do
-  let rawFindings ← reqArr j "findings"
-  let findings := rawFindings.map EngineFinding.fromJson
+  let findings ← reqMap j "findings" EngineFinding.fromJson
   let ordered := if jBool j "sort" true then sortFindings findings else findings
   let groups := groupFindings ordered
-  .ok (okJson [
-    ("total", .num ordered.length),
-    ("group_count", .num groups.length),
-    ("groups", .arr (groups.map FindingGroup.toJson).toArray),
-    ("sorted", .arr (ordered.map EngineFinding.toJson).toArray)
-  ])
+  .ok (okJson [("total", .num ordered.length), ("group_count", .num groups.length),
+    ("groups", jArrMap groups FindingGroup.toJson), ("sorted", jArrMap ordered EngineFinding.toJson)])
 
 private def handleApplySuppressions (j : Json) : Except String Json := do
-  let findings := (← reqArr j "findings").map EngineFinding.fromJson
-  let rules := (← reqArr j "rules").map SuppressionRule.fromJson
-  let result := applySuppressions rules findings
-  let suppressedCount := (result.filter (·.suppressed)).length
-  .ok (okJson [
-    ("total", .num result.length),
-    ("suppressed_count", .num suppressedCount),
-    ("findings", .arr (result.map EngineFinding.toJson).toArray)
-  ])
+  let result := applySuppressions (← reqMap j "rules" SuppressionRule.fromJson) (← reqMap j "findings" EngineFinding.fromJson)
+  .ok (okJson [("total", .num result.length), ("suppressed_count", .num (result.filter (·.suppressed)).length),
+    ("findings", jArrMap result EngineFinding.toJson)])
 
 private def handleFingerprintFinding (j : Json) : Except String Json := do
   let f := EngineFinding.fromJson ((jGet? j "finding").getD j)
-  .ok (okJson [
-    ("fingerprint", .str (fingerprintFinding f)),
-    ("place", .str (canonicalPlace f.src f.line f.airAnchor))
-  ])
+  .ok (okJson [("fingerprint", .str (fingerprintFinding f)), ("place", .str (canonicalPlace f.src f.line f.airAnchor))])
 
 private def handleTelemetrySummary (j : Json) : Except String Json := do
-  let records := (← reqArr j "records").map StageTiming.fromJson
-  .ok (okJson [("summary", (summarizeTelemetry records).toJson)])
+  .ok (okJson [("summary", (summarizeTelemetry (← reqMap j "records" StageTiming.fromJson)).toJson)])
 
-/-! ## Top-level JSON-RPC dispatcher -/
+private def opTable : List (String × (Json → Except String Json)) := [
+  ("shard_merge", handleShardMerge), ("config_parse", handleConfigParse),
+  ("config_validate", handleConfigValidate), ("sample_tgs", handleSampleTgs),
+  ("group_findings", handleGroupFindings), ("apply_suppressions", handleApplySuppressions),
+  ("fingerprint_finding", handleFingerprintFinding), ("telemetry_summary", handleTelemetrySummary)]
 
-/-- Pure JSON-RPC request dispatcher. -/
+def supportedOps : List String := "ping" :: opTable.map Prod.fst
+
 def handleRequestPure (j : Json) : Except String Json :=
   match jGet j "op" with
-  | .str "ping" => .ok handlePing
-  | .str "shard_merge" => handleShardMerge j
-  | .str "config_parse" => handleConfigParse j
-  | .str "config_validate" => handleConfigValidate j
-  | .str "sample_tgs" => handleSampleTgs j
-  | .str "group_findings" => handleGroupFindings j
-  | .str "apply_suppressions" => handleApplySuppressions j
-  | .str "fingerprint_finding" => handleFingerprintFinding j
-  | .str "telemetry_summary" => handleTelemetrySummary j
-  | .str op => .error s!"enginecmd: unknown op '{op}'"
+  | .str "ping" => .ok (pingJson "airlean-engine-core" supportedOps)
+  | .str op => match opTable.lookup op with | some h => h j | none => .error s!"enginecmd: unknown op '{op}'"
   | other => .error s!"enginecmd: op must be a string, got {other.compress}"
 
-/-- IO JSON-RPC request handler returning structured `{ok: false, error: ...}` on failure. -/
-def handleRequest (j : Json) : IO Json :=
-  pure (match handleRequestPure j with | .ok res => res | .error e => errJson e)
+def handleRequest (j : Json) : IO Json := liftEx (handleRequestPure j)
 
-/-- Persistent newline-delimited JSON-RPC loop (zero `partial def`). -/
-def main : IO UInt32 :=
-  runJsonLoopIO handleRequest (onParseErr := notJsonErr)
+def main : IO UInt32 := runJsonLoopIO handleRequest (onParseErr := notJsonErr)
 
 end AIRLean.Cmd.EngineCmd

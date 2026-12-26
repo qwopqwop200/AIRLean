@@ -32,19 +32,15 @@ Covered by `CmdTest.NativeSuite` and contract tests.
 -/
 
 namespace AIRLean.Rec
-open Lean Std
+open Lean Std AIRLean.JsonUtil
 
 /-- `o` without key `k`. -/
-def dropKey (o : Json) (k : String) : Json :=
-  match o with
-  | .obj kv => .obj (kv.erase k)
-  | x => x
+def dropKey (o : Json) (k : String) : Json := match o with | .obj kv => .obj (kv.erase k) | x => x
 
 /-- Interned texts (sources, linked-function specs) and the signature numbers. -/
 structure SigTab where
   texts : HashMap String Nat := {}
   sigs : HashMap String Nat := {}
-  /-- linked-function specs by blob id, expanded -/
   linked : HashMap String Json := {}
 
 def SigTab.intern (t : SigTab) (s : String) : Nat × SigTab :=
@@ -65,36 +61,34 @@ def blobText (store : Option Store) (w : String) (v : Json) : IO String := do
   | some t => pure t
   | none => corrupt s!"{w}: a text in the blob store is not UTF-8"
 
-/-- Maximum nesting depth for linked-function expansion (`dag_functions` / `stitched.functions`). -/
+private def expandBlobField (store : Option Store) (w k : String) (e : Json) : IO Json := do
+  match get? e (k ++ "_blob") with
+  | some v => pure (dropKey (e.setObjVal! k (.str (← blobText store w v))) (k ++ "_blob"))
+  | none => pure e
+
 def maxLinkedDepth : Nat := 64
 
-/-- Expand a linked-function entry with the texts of its blob fields
-(`source_blob`, `dag_blob`) read in, through `dag_functions` and `stitched.functions`. -/
+/-- Expand a linked-function entry (`source_blob`, `dag_blob`, `dag_functions`, `stitched.functions`). -/
 def expandEntry (store : Option Store) (w : String) : Nat → Json → IO Json
   | 0, _ => corrupt s!"{w}: linked_functions nesting exceeds {maxLinkedDepth}"
   | fuel + 1, e => do
     let .obj _ := e | corrupt s!"{w}: a linked function is not an object"
-    let mut e := e
-    for k in ["source", "dag"] do
-      if let some v := get? e (k ++ "_blob") then
-        e := dropKey (e.setObjVal! k (.str (← blobText store w v))) (k ++ "_blob")
+    let mut e ← expandBlobField store w "dag" (← expandBlobField store w "source" e)
     match get? e "dag_functions" with
     | none | some .null => pure ()
-    | some (.arr xs) =>
-      e := e.setObjVal! "dag_functions" (.arr (← xs.mapM (expandEntry store w fuel)))
+    | some (.arr xs) => e := e.setObjVal! "dag_functions" (.arr (← xs.mapM (expandEntry store w fuel)))
     | some _ => corrupt s!"{w}: dag_functions is not a list"
     match get? e "stitched" with
     | none | some .null => pure ()
     | some st@(.obj _) =>
       match get? st "functions" with
       | none | some .null => pure ()
-      | some (.arr xs) =>
-        e := e.setObjVal! "stitched" (st.setObjVal! "functions" (.arr (← xs.mapM (expandEntry store w fuel))))
+      | some (.arr xs) => e := e.setObjVal! "stitched" (st.setObjVal! "functions" (.arr (← xs.mapM (expandEntry store w fuel))))
       | some _ => corrupt s!"{w}: stitched.functions is not a list"
     | some _ => corrupt s!"{w}: stitched is not an object"
     return e
 
-/-- Line `o` with the spec of its `linked_blob` merged in, expanded (`obj.update(_linked(...))`). -/
+/-- Line `o` with the spec of its `linked_blob` merged in, expanded. -/
 def withLinked (store : Option Store) (w : String) (t : SigTab) (o : Json) : IO (Json × SigTab) := do
   let some v := get? o "linked_blob" | return (o, t)
   let id ← lift (blobId w v)
@@ -103,20 +97,25 @@ def withLinked (store : Option Store) (w : String) (t : SigTab) (o : Json) : IO 
     | none => do
       let spec ← lift (Json.parse (← blobText store w v))
       let .obj _ := spec | corrupt s!"{w}: the linked-function spec is not an object"
-      let some (.arr fs) := get? spec "linked_functions"
-        | corrupt s!"{w}: linked_functions is not a list"
+      let some (.arr fs) := get? spec "linked_functions" | corrupt s!"{w}: linked_functions is not a list"
       let groups? ← match get? spec "linked_groups" with
-        | none => pure none
-        | some g@(.obj _) => pure (some g)
+        | none => pure none | some g@(.obj _) => pure (some g)
         | some _ => corrupt s!"{w}: linked_groups is not an object"
       let expanded ← fs.mapM (expandEntry store w maxLinkedDepth)
-      let filtered := Json.mkObj <|
-        [("linked_functions", .arr expanded)] ++
-        (match groups? with | some g => [("linked_groups", g)] | none => [])
+      let filtered := Json.mkObj ([("linked_functions", .arr expanded)] ++ jOptField "linked_groups" (fun x => x) groups?)
       pure (filtered, { t with linked := t.linked.insert id filtered })
   let .obj kv := spec | corrupt s!"{w}: the linked-function spec is not an object"
-  let o := kv.foldl (fun o k x => o.setObjVal! k x) (dropKey o "linked_blob")
-  return (o, t)
+  return (kv.foldl (fun o k x => o.setObjVal! k x) (dropKey o "linked_blob"), t)
+
+private def expandCompileOptsLibs (w : String) (expand : Json → IO Json) (o : Json) : IO Json := do
+  match get? o "compile_options" with
+  | some co@(.obj _) =>
+    match get? co "libraries" with
+    | some libs@(.arr _) => pure (o.setObjVal! "compile_options" (co.setObjVal! "libraries" (← expand libs)))
+    | some .null | none => pure o
+    | _ => corrupt s!"{w}: libraries is not a list"
+  | some .null | none => pure o
+  | _ => corrupt s!"{w}: compile_options is not an object"
 
 private def expandDynLibsAux (fuel : Nat) (store : Option Store) (w : String) (v : Json) : IO Json := do
   match fuel with
@@ -126,202 +125,112 @@ private def expandDynLibsAux (fuel : Nat) (store : Option Store) (w : String) (v
     | .arr xs =>
       pure (.arr (← xs.mapM fun e => do
         let .obj _ := e | corrupt s!"{w}: a dynamic library is not an object"
-        let mut e := e
-        if let some sb := get? e "source_blob" then
-          e := dropKey (e.setObjVal! "source" (.str (← blobText store w sb))) "source_blob"
-        match get? e "compile_options" with
-        | some co@(.obj _) =>
-          match get? co "libraries" with
-          | some libs@(.arr _) =>
-            e := e.setObjVal! "compile_options" (co.setObjVal! "libraries" (← expandDynLibsAux fuel store w libs))
-          | some .null | none => pure ()
-          | _ => corrupt s!"{w}: libraries is not a list"
-        | some .null | none => pure ()
-        | _ => corrupt s!"{w}: compile_options is not an object"
-        pure e))
+        let e ← expandBlobField store w "source" e
+        expandCompileOptsLibs w (expandDynLibsAux fuel store w) e))
     | .null => pure .null
     | _ => corrupt s!"{w}: dynamic libraries is not a list"
 
-/-- Expand `source_blob` inside dynamic library entries:
-`compile_options.libraries`, `preloaded_libraries`, and nested `compile_options.libraries`. -/
-def expandDynLibs (store : Option Store) (w : String) (v : Json) : IO Json :=
-  expandDynLibsAux 1000 store w v
+def expandDynLibs (store : Option Store) (w : String) (v : Json) : IO Json := expandDynLibsAux 1000 store w v
 
 def withDynLibs (store : Option Store) (w : String) (o : Json) : IO Json := do
-  let mut o := o
-  match get? o "compile_options" with
-  | some co@(.obj _) =>
-    match get? co "libraries" with
-    | some libs@(.arr _) =>
-      o := o.setObjVal! "compile_options" (co.setObjVal! "libraries" (← expandDynLibs store w libs))
-    | some .null | none => pure ()
-    | _ => corrupt s!"{w}: libraries is not a list"
-  | some .null | none => pure ()
-  | _ => corrupt s!"{w}: compile_options is not an object"
+  let o ← expandCompileOptsLibs w (expandDynLibs store w) o
   match get? o "preloaded_libraries" with
-  | some libs@(.arr _) =>
-    o := o.setObjVal! "preloaded_libraries" (← expandDynLibs store w libs)
-  | some .null | none => pure ()
+  | some libs@(.arr _) => pure (o.setObjVal! "preloaded_libraries" (← expandDynLibs store w libs))
+  | some .null | none => pure o
   | _ => corrupt s!"{w}: preloaded_libraries is not a list"
-  return o
 
-/-- Python's `str.split()`: the words of `s`. -/
 def pyWords (s : String) : List String :=
   let (ws, cur) := s.toList.foldl (fun (ws, cur) c =>
-    if pySpace c then (if cur.isEmpty then ws else String.ofList cur.reverse :: ws, [])
-    else (ws, c :: cur)) (([] : List String), ([] : List Char))
+    if pySpace c then (if cur.isEmpty then ws else String.ofList cur.reverse :: ws, []) else (ws, c :: cur)) ([], [])
   (if cur.isEmpty then ws else String.ofList cur.reverse :: ws).reverse
 
 def sortStr (xs : List String) : List String := xs.mergeSort (fun a b => decide (a ≤ b))
 
-/-- The recorder's texture signature keys, starting with `index`. -/
 def texKeys : List String := ["index", "type", "pixel_format", "width", "height", "depth",
   "mipmap_levels", "array_length", "buffer_offset", "bytes_per_row"]
 
 def hexBytes (b : ByteArray) : String :=
   b.foldl (fun s x => s ++ String.ofList ((Nat.toDigits 16 (x.toNat + 256)).drop 1)) ""
 
-/-- An object value of `o` (`{}` when missing or not an object). -/
-def objD (o : Json) (k : String) : Json :=
-  match get? o k with
-  | some x@(.obj _) => x
-  | _ => Json.mkObj []
+def objD (o : Json) (k : String) : Json := match get? o k with | some x@(.obj _) => x | _ => Json.mkObj []
 
-/-- The signature key of launch `d` read from line `o` (the spec of its linked functions merged
-in): a canonical JSON text, the source and linked spec interned. -/
+/-- The canonical signature key of launch `d` read from line `o`. -/
 def sigKey (t : SigTab) (o : Json) (d : Dispatch) : String × SigTab := Id.run do
   let mut t := t
-  let code : Json ← match d.source with
+  let internOpt (v : Json) (s : String) (tab : SigTab) : Json × SigTab :=
+    if truthy v then let (n, tab') := tab.intern s; (toJson n, tab') else (.null, tab)
+  let (code, t0) : Json × SigTab := match d.source with
     | some s =>
-      if s.isEmpty then pure (Json.arr #["lib", .str (d.libraryPath.getD "")]) else
-      let (n, t') := t.intern s
-      t := t'
-      pure (Json.arr #["src", toJson n])
-    | none => pure (Json.arr #["lib", .str (d.libraryPath.getD "")])
+      if s.isEmpty then (Json.arr #["lib", .str (d.libraryPath.getD "")], t)
+      else let (n, t') := t.intern s; (Json.arr #["src", toJson n], t')
+    | none => (Json.arr #["lib", .str (d.libraryPath.getD "")], t)
   let lf := field o "linked_functions"
-  let linked : Json ← if truthy lf then do
-      let (n, t') := t.intern (Json.arr #[lf, field o "linked_groups"]).compress
-      t := t'
-      pure (toJson n)
-    else pure .null
+  let (linked, t1) := internOpt lf (Json.arr #[lf, field o "linked_groups"]).compress t0
   let co := objD o "compile_options"
-  let copts : Json ← if truthy co then do
-      let (n, t') := t.intern co.compress
-      t := t'
-      pure (toJson n)
-    else pure .null
+  let (copts, t2) := internOpt co co.compress t1
   let pre := field o "preloaded_libraries"
-  let preloaded : Json ← if truthy pre then do
-      let (n, t') := t.intern pre.compress
-      t := t'
-      pure (toJson n)
-    else pure .null
+  let (preloaded, t3) := internOpt pre pre.compress t2
   let ft := field o "function_tables"
-  let ftables : Json ← if truthy ft then do
-      let (n, t') := t.intern ft.compress
-      t := t'
-      pure (toJson n)
-    else pure .null
+  let (ftables, t4) := internOpt ft ft.compress t3
+  t := t4
   let nats (a : Array Nat) : Json := .arr (a.map toJson)
   let byIdx {α} (f : α → Int) (xs : Array α) : List α := xs.toList.mergeSort fun a b => decide (f a ≤ f b)
-  let optNatJson : Option Nat → Json | some n => toJson n | none => .null
-  let optIntJson : Option Int → Json | some n => toJson n | none => .null
-  let bytesEntries : Array (Int × ByteArray × Option Nat) :=
-    (List.range d.bytesArgs.size).toArray.map fun idx =>
-      let (i, b) := d.bytesArgs[idx]!
-      (i, b, (d.bytesArgStrides[idx]?).getD none)
-  let bytes := (byIdx (·.1) bytesEntries).map fun (i, b, st) =>
-    Json.arr #[toJson i, .str (hexBytes b), optNatJson st]
+  let bytes := (byIdx (·.1) (d.bytesArgs.zipIdx.map fun ((i, b), idx) => (i, b, (d.bytesArgStrides[idx]?).getD none))).map
+    fun (i, b, st) => Json.arr #[toJson i, .str (hexBytes b), jOptNat st]
   let sortedBufs := byIdx (·.index) d.buffers
   let mut aliasMap : HashMap String Nat := {}
   let aliasId (m : HashMap String Nat) (bid : String) : Option Nat × HashMap String Nat :=
     if bid.isEmpty then (none, m)
-    else match m.get? bid with
-      | some n => (some n, m)
-      | none => (some m.size, m.insert bid m.size)
+    else match m.get? bid with | some n => (some n, m) | none => (some m.size, m.insert bid m.size)
   let mut bufs : Array Json := #[]
   for b in sortedBufs do
-    let (aid, m') := aliasId aliasMap b.bufferId
-    aliasMap := m'
-    bufs := bufs.push (Json.arr #[
-      toJson b.index, toJson b.length, toJson b.offset,
-      optNatJson b.allocLength, optIntJson b.logicalLength, optNatJson aid])
+    let (aid, m') := aliasId aliasMap b.bufferId; aliasMap := m'
+    bufs := bufs.push (Json.arr #[toJson b.index, toJson b.length, toJson b.offset,
+      jOptNat b.allocLength, jOptInt b.logicalLength, jOptNat aid])
   let nils := (d.nilBuffers.toList.mergeSort fun a b => decide (a ≤ b)).map toJson
-  let optNatLe (a b : Option Nat) : Bool := match a, b with
-    | none, _ => true
-    | some _, none => false
-    | some x, some y => decide (x ≤ y)
-  let optIntLe (a b : Option Int) : Bool := match a, b with
-    | none, _ => true
-    | some _, none => false
-    | some x, some y => decide (x ≤ y)
+  let optLe {α} [LE α] [DecidableRel (· ≤ · : α → α → Prop)] : Option α → Option α → Bool
+    | none, _ => true | some _, none => false | some x, some y => decide (x ≤ y)
   let resKeyLe (a b : Binding) : Bool :=
     decide (a.length < b.length) || (a.length == b.length &&
       (decide (a.offset < b.offset) || (a.offset == b.offset &&
-        ((a.allocLength != b.allocLength && optNatLe a.allocLength b.allocLength) ||
-          (a.allocLength == b.allocLength && optIntLe a.logicalLength b.logicalLength)))))
-  let sortedRes := d.resources.toList.mergeSort resKeyLe
+        ((a.allocLength != b.allocLength && optLe a.allocLength b.allocLength) ||
+          (a.allocLength == b.allocLength && optLe a.logicalLength b.logicalLength)))))
   let mut resEntries : List String := []
-  for r in sortedRes do
-    let (aid, m') := aliasId aliasMap r.bufferId
-    aliasMap := m'
-    resEntries := (Json.arr #[
-      toJson r.length, toJson r.offset, optNatJson r.allocLength,
-      optIntJson r.logicalLength, optNatJson aid]).compress :: resEntries
-  let res := sortStr resEntries
+  for r in d.resources.toList.mergeSort resKeyLe do
+    let (aid, m') := aliasId aliasMap r.bufferId; aliasMap := m'
+    resEntries := (Json.arr #[toJson r.length, toJson r.offset, jOptNat r.allocLength,
+      jOptInt r.logicalLength, jOptNat aid]).compress :: resEntries
   let mut fixEntries : List String := []
-  if let .arr fs := field o "pointer_fixups" then
-    for f in fs do
-      let fin := match field f "in" with | .str s => s | _ => ""
-      let fidx := match field f "index" with | .null => toJson (-1 : Int) | v => v
-      let bufStr := match field f "buffer" with | .str s => s | _ => ""
-      let (bufAid, m1) := aliasId aliasMap bufStr
-      aliasMap := m1
-      let tgtStr := match field f "target" with | .str s => s | _ => ""
-      let (tgtAid, m2) := aliasId aliasMap tgtStr
-      aliasMap := m2
-      let foff := match field f "offset" with | .null => toJson (0 : Int) | v => v
-      let ftoff := match field f "target_offset" with | .null => toJson (0 : Int) | v => v
-      fixEntries := (Json.arr #[
-        .str fin, fidx, optNatJson bufAid, foff, optNatJson tgtAid, ftoff]).compress :: fixEntries
-  let fix := sortStr fixEntries
+  for f in jArr o "pointer_fixups" do
+    let fDef (k : String) (dflt : Int) := match field f k with | .null => toJson dflt | v => v
+    let (bufAid, m1) := aliasId aliasMap (jStr f "buffer")
+    let (tgtAid, m2) := aliasId m1 (jStr f "target")
+    aliasMap := m2
+    fixEntries := (Json.arr #[.str (jStr f "in"), fDef "index" (-1), jOptNat bufAid,
+      fDef "offset" 0, jOptNat tgtAid, fDef "target_offset" 0]).compress :: fixEntries
   let ext := sortedBufs.filterMap fun b => b.extent.map fun (lo, hi) =>
-    Json.arr #[toJson b.index, .arr #[toJson lo, toJson hi], match b.extentSrc with
-      | some s => .str s
-      | none => .null]
-  let tex := match field o "textures" with
-    | .arr ts => ts.toList.map fun x => Json.arr (texKeys.map (field x ·)).toArray
-    | _ => []
+    Json.arr #[toJson b.index, .arr #[toJson lo, toJson hi], jOptStr b.extentSrc]
+  let tex := (jArr o "textures").map fun x => Json.arr (texKeys.map (field x ·)).toArray
   let uns := sortStr ((pyWords d.origin).filter (·.endsWith "(unsupported)"))
   let key := Json.arr #[.str d.kernel, code, copts, linked, preloaded, .str d.dispatchKind, nats d.grid, nats d.tpt,
     objD o "threadgroup_memory", .arr bytes.toArray, .arr bufs, .arr nils.toArray,
-    .arr (res.map Json.str).toArray, .arr (fix.map Json.str).toArray, .arr ext.toArray,
-    objD o "function_constants", .arr tex.toArray, ftables, .arr (uns.map Json.str).toArray]
+    jStrArr (sortStr resEntries), jStrArr (sortStr fixEntries), .arr ext.toArray,
+    objD o "function_constants", .arr tex.toArray, ftables, jStrArr uns]
   return (key.compress, t)
 
-/-- A path under `/System/` among `v` (a path or a list of paths). -/
 def underSystem (v : Json) : Bool :=
-  let sys : Json → Bool
-    | .str p => p.startsWith "/System/"
-    | _ => false
-  match v with
-  | .arr ps => ps.any sys
-  | p => sys p
+  let sys : Json → Bool | .str p => p.startsWith "/System/" | _ => false
+  match v with | .arr ps => ps.any sys | p => sys p
 
-/-- True when the launch originates from Apple system code under `/System/`. -/
 def appleOf (o : Json) (d : Dispatch) : Bool :=
-  d.libraryPath.any (·.startsWith "/System/") || underSystem (field o "caller_image") ||
-    underSystem (field o "linked_libraries")
+  d.libraryPath.any (·.startsWith "/System/") || underSystem (field o "caller_image") || underSystem (field o "linked_libraries")
 
-/-- The line without its bindings' snapshot bytes (not part of a signature). -/
 def bare (o : Json) : Json :=
   let strip (k : String) (o : Json) : Json := match get? o k with
-    | some (.arr bs) => o.setObjVal! k (.arr (bs.map fun b =>
-        dropKey (dropKey b "data") "data_before"))
+    | some (.arr bs) => o.setObjVal! k (.arr (bs.map fun b => dropKey (dropKey b "data") "data_before"))
     | _ => o
   strip "resources" (strip "buffers" o)
 
-/-- What the coverage block takes from one recorded launch. -/
 structure LaunchSig where
   key : Nat × Nat × Nat
   total : Nat
@@ -329,7 +238,6 @@ structure LaunchSig where
   sig : Nat
   apple : Bool
 
-/-- The launches of recording `rec` in file order with their signatures and Apple flags. -/
 def launchSigs (rec : String) : IO (Array LaunchSig × SigTab) := do
   let r ← Recording.open rec
   forLines rec r.notes (#[], {}) fun (ls, t) no _ _ o => do
@@ -338,19 +246,16 @@ def launchSigs (rec : String) : IO (Array LaunchSig × SigTab) := do
     let (o, t) ← withLinked r.store w t (bare o)
     let o ← withDynLibs r.store w o
     let d ← r.dispatch w o
-    let tablesKept := match d.tables with
-      | some ts =>
-        r.md.checked.contains (d.pid, d.epoch) &&
-          !ts.any (fun tidx => r.md.tableChanged.contains (d.pid, d.epoch, d.seq, tidx))
-      | none => false
-    let o := if tablesKept then o else dropKey o "function_tables"
-    let (k, t) := sigKey t o d
+    let tablesKept := d.tables.any fun ts =>
+      r.md.checked.contains (d.pid, d.epoch) && !ts.any fun tidx => r.md.tableChanged.contains (d.pid, d.epoch, d.seq, tidx)
+    let (k, t) := sigKey t (if tablesKept then o else dropKey o "function_tables") d
     let (n, t) := t.number k
-    return (ls.push { key := d.key, total := tgTotal d.dispatchKind d.grid d.tpt,
-                      skipped := truthy (field o "skipped"), sig := n, apple := appleOf o d }, t)
+    let entry : LaunchSig := {
+      key := d.key, total := tgTotal d.dispatchKind d.grid d.tpt,
+      skipped := truthy (field o "skipped"), sig := n, apple := appleOf o d
+    }
+    return (ls.push entry, t)
 
-/-- The signature of a report's dispatch line (`Dispatch.to_json`, its texts inline): the
-number of a recorded launch's signature, or a new one. -/
 def SigTab.ofLine (t : SigTab) (o : Json) : IO (Nat × SigTab) := do
   let d ← parseDispatch "a report's dispatch" none (bare o)
   let (k, t) := sigKey t o d

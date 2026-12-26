@@ -3,23 +3,7 @@ import AIRLean.JsonUtil
 import AIRLean.Verdict.Py
 import AIRLean.Hazard.HazardRules
 
-/-!
-# Pure-Lean Standalone Kernel `--auto` Launch-Spec & Function-Constant Matrix Synthesizer
-
-Given `AirInfo` kernel metadata (`args`, `function_constants`, `max_work_group_size`),
-deterministically synthesizes concrete launch specifications (grid, threadgroup clamped within
-device & pipeline limits, buffer shapes/dtypes/fills, constant buffer sizes, threadgroup memory,
-textures) and bounded `[[function_constant(N)]]` specialization matrices with exact little-endian
-Base64 encodings directly in Lean 4.
-
-Pure native Lean 4 specification (`Cmd.VerdictCheck` / `AIRLean.Native.Pipeline`) with zero
-`partial def`.
-
-Headline theorems:
-* `autoHarness_tg_within_max`
-* `autoHarness_grid_positive`
-* `fcMatrix_bounded_size`
--/
+/-! # Pure-Lean Standalone Kernel `--auto` Launch-Spec & Function-Constant Matrix Synthesizer -/
 
 namespace AIRLean.Verdict.AutoHarness
 
@@ -27,106 +11,90 @@ open Lean
 open AIRLean.JsonUtil (asInt? jArr jNat jNat? jNatArr jOptField jStr jStr?)
 open AIRLean.Verdict (get truthy)
 
-/-! ## Type normalization & buffer dtype inference -/
+/-! ## Unified scalar & function-constant type table -/
 
-/-- Map a normalized scalar type token to `(dtype_name, byte_size)`. -/
-def scalarDtype? : String → Option (String × Nat)
-  | "bool" | "i1" => some ("bool", 1)
-  | "char" | "signed char" | "int8" | "int8_t" | "i8" => some ("int8", 1)
-  | "uchar" | "unsigned char" | "uint8" | "uint8_t" | "u8" => some ("uint8", 1)
-  | "short" | "int16" | "int16_t" | "i16" => some ("int16", 2)
-  | "ushort" | "unsigned short" | "uint16" | "uint16_t" | "u16" => some ("uint16", 2)
-  | "half" | "float16" | "f16" => some ("float16", 2)
-  | "bfloat" | "bfloat16" | "bf16" => some ("bfloat16", 2)
-  | "int" | "int32" | "int32_t" | "i32" => some ("int32", 4)
-  | "uint" | "unsigned int" | "uint32" | "uint32_t" | "u32" => some ("uint32", 4)
-  | "float" | "float32" | "f32" => some ("float32", 4)
-  | "long" | "int64" | "int64_t" | "i64" => some ("int64", 8)
-  | "ulong" | "unsigned long" | "uint64" | "uint64_t" | "u64" => some ("uint64", 8)
-  | _ => none
+inductive FcVal where
+  | bool (b : Bool) | int (n : Int) | float (f : Float)
+  deriving Repr
 
-private def isQualifierWord : String → Bool
-  | "const" | "volatile" | "device" | "constant" | "threadgroup" | "thread" => true
-  | _ => false
+private structure ScalarSpec where
+  mtl : String
+  dtype : String
+  bytes : Nat
+  isInt : Bool
+  fcAliases : List String
+  extraDtypeAliases : List String := []
+  fcDom : List FcVal
 
-/-- Normalize an MSL/AIR type string by stripping address-space qualifiers, `metal::`, pointers,
-references, and extra whitespace. -/
+private def scalarSpecs : List ScalarSpec := [
+  { mtl := "bool",   dtype := "bool",     bytes := 1, isInt := false, fcAliases := ["bool", "i1"], fcDom := [.bool false, .bool true] },
+  { mtl := "char",   dtype := "int8",     bytes := 1, isInt := true,  fcAliases := ["char", "int8", "i8"], extraDtypeAliases := ["signed char", "int8_t"], fcDom := [.int (-1), .int 0, .int 1] },
+  { mtl := "uchar",  dtype := "uint8",    bytes := 1, isInt := true,  fcAliases := ["uchar", "uint8", "u8"], extraDtypeAliases := ["unsigned char", "uint8_t"], fcDom := [.int 0, .int 1] },
+  { mtl := "short",  dtype := "int16",    bytes := 2, isInt := true,  fcAliases := ["short", "int16", "i16"], extraDtypeAliases := ["int16_t"], fcDom := [.int (-1), .int 0, .int 1] },
+  { mtl := "ushort", dtype := "uint16",   bytes := 2, isInt := true,  fcAliases := ["ushort", "uint16", "u16"], extraDtypeAliases := ["unsigned short", "uint16_t"], fcDom := [.int 0, .int 1] },
+  { mtl := "half",   dtype := "float16",  bytes := 2, isInt := false, fcAliases := ["half", "float16", "f16"], fcDom := [.float 0.0, .float 1.0] },
+  { mtl := "bfloat", dtype := "bfloat16", bytes := 2, isInt := false, fcAliases := ["bfloat", "bfloat16", "bf16"], fcDom := [.float 0.0, .float 1.0] },
+  { mtl := "int",    dtype := "int32",    bytes := 4, isInt := true,  fcAliases := ["int", "int32", "i32"], extraDtypeAliases := ["int32_t"], fcDom := [.int 0, .int 1, .int 16] },
+  { mtl := "uint",   dtype := "uint32",   bytes := 4, isInt := true,  fcAliases := ["uint", "uint32", "u32"], extraDtypeAliases := ["unsigned int", "uint32_t"], fcDom := [.int 0, .int 1, .int 16] },
+  { mtl := "float",  dtype := "float32",  bytes := 4, isInt := false, fcAliases := ["float", "float32", "f32"], fcDom := [.float 0.0, .float 1.0] },
+  { mtl := "long",   dtype := "int64",    bytes := 8, isInt := true,  fcAliases := ["long", "int64", "i64"], extraDtypeAliases := ["int64_t"], fcDom := [.int 0, .int 1] },
+  { mtl := "ulong",  dtype := "uint64",   bytes := 8, isInt := true,  fcAliases := ["ulong", "uint64", "u64"], extraDtypeAliases := ["unsigned long", "uint64_t"], fcDom := [.int 0, .int 1] }
+]
+
+def scalarDtype? (s : String) : Option (String × Nat) :=
+  (scalarSpecs.find? fun sp => sp.fcAliases.contains s || sp.extraDtypeAliases.contains s).map fun sp =>
+    (sp.dtype, sp.bytes)
+
 def normalizeTypeToken (raw : String) : String :=
   let cleaned := raw.toLower.replace "metal::" "" |>.replace "*" "" |>.replace "&" ""
-  let words := (cleaned.splitOn " ").flatMap (·.splitOn "\t")
-    |>.map (fun w => w.trimAscii.toString)
-    |>.filter (fun w => !w.isEmpty && !isQualifierWord w)
-  String.intercalate " " words
+  let quals := ["const", "volatile", "device", "constant", "threadgroup", "thread"]
+  String.intercalate " " <| ((cleaned.splitOn " ").flatMap (·.splitOn "\t")).map (·.trimAscii.toString)
+    |>.filter fun w => !w.isEmpty && !quals.contains w
 
 private def parseVecSuffix? (raw : String) : Option (Bool × String × Nat) :=
-  let (isPacked, body) :=
-    if raw.startsWith "packed_" then (true, (raw.drop 7).toString) else (false, raw)
-  if body.length < 2 then none
-  else
-    let last := (body.toList.getLastD ' ')
-    let base := String.ofList body.toList.dropLast
-    let lanes? : Option Nat := match last with
-      | '2' => some 2
-      | '3' => some 3
-      | '4' => some 4
-      | _ => none
-    match lanes? with
-    | none => none
-    | some n =>
-      match base with
-      | "bool" | "char" | "uchar" | "short" | "ushort" | "int" | "uint"
-      | "long" | "ulong" | "half" | "bfloat" | "float" => some (isPacked, base, n)
-      | _ => none
+  let (isPacked, body) := if raw.startsWith "packed_" then (true, (raw.drop 7).toString) else (false, raw)
+  match body.toList.reverse with
+  | last :: revBase =>
+    let lanes? := match last with | '2' => some 2 | '3' => some 3 | '4' => some 4 | _ => none
+    lanes?.bind fun n =>
+      let base := String.ofList revBase.reverse
+      if scalarSpecs.any (·.mtl == base) then some (isPacked, base, n) else none
+  | [] => none
 
-/-- Infer `(dtype, elem_byte_size, lane_stride)` from an argument's `type_name` and `elem`.
-Non-packed 3-lane vectors get stride 4. -/
 def inferBufferDtype (typeName elem : String) : String × Nat × Nat :=
   let raw := normalizeTypeToken typeName
   match parseVecSuffix? raw with
   | some (isPacked, base, lanes) =>
     let (dtype, bsz) := (scalarDtype? base).getD ("float32", 4)
-    let stride := if lanes == 3 && !isPacked then 4 else lanes
-    (dtype, bsz, stride)
+    (dtype, bsz, if lanes == 3 && !isPacked then 4 else lanes)
   | none =>
-    match scalarDtype? raw with
+    match scalarDtype? raw <|> scalarDtype? (normalizeTypeToken elem) with
     | some (dtype, bsz) => (dtype, bsz, 1)
-    | none =>
-      let elemNorm := normalizeTypeToken elem
-      match scalarDtype? elemNorm with
-      | some (dtype, bsz) => (dtype, bsz, 1)
-      | none => ("uint8", 1, 1)
+    | none => ("uint8", 1, 1)
 
 /-! ## Pure-Lean Base64 & Little-Endian Binary Encoder for `[[function_constant]]` -/
 
 private def b64Alphabet : Array Char :=
   "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".toList.toArray
 
-private def b64Char (idx : Nat) : Char :=
-  b64Alphabet.getD idx '='
-
 private def b64EncodeLoop (b : ByteArray) (i : Nat) : Nat → String → String
   | 0, acc => acc
   | fuel + 1, acc =>
     if i ≥ b.size then acc
     else
-      let b0 := b.get! i |>.toNat
-      let has1 := i + 1 < b.size
-      let has2 := i + 2 < b.size
-      let b1 := if has1 then (b.get! (i + 1)).toNat else 0
-      let b2 := if has2 then (b.get! (i + 2)).toNat else 0
-      let triple := (b0 <<< 16) ||| (b1 <<< 8) ||| b2
-      let c0 := b64Char ((triple >>> 18) &&& 63)
-      let c1 := b64Char ((triple >>> 12) &&& 63)
-      let c2 := if has1 then b64Char ((triple >>> 6) &&& 63) else '='
-      let c3 := if has2 then b64Char (triple &&& 63) else '='
-      let acc' := acc.push c0 |>.push c1 |>.push c2 |>.push c3
+      let b0 := (b.get! i).toNat
+      let has1 := i + 1 < b.size; let has2 := i + 2 < b.size
+      let triple := (b0 <<< 16) ||| ((if has1 then (b.get! (i + 1)).toNat else 0) <<< 8) |||
+        (if has2 then (b.get! (i + 2)).toNat else 0)
+      let ch (k : Nat) := b64Alphabet.getD k '='
+      let acc' := acc.push (ch ((triple >>> 18) &&& 63)) |>.push (ch ((triple >>> 12) &&& 63))
+        |>.push (if has1 then ch ((triple >>> 6) &&& 63) else '=')
+        |>.push (if has2 then ch (triple &&& 63) else '=')
       b64EncodeLoop b (i + 3) fuel acc'
 
-/-- Standard RFC 4648 Base64 encoder (total, zero `partial def`). -/
-def base64Encode (b : ByteArray) : String :=
-  b64EncodeLoop b 0 ((b.size + 2) / 3 + 1) ""
+def base64Encode (b : ByteArray) : String := b64EncodeLoop b 0 ((b.size + 2) / 3 + 1) ""
 
-private def pushLeBytes (n : Nat) (width : Nat) : ByteArray :=
+private def pushLeBytes (n width : Nat) : ByteArray :=
   let rec go (v : Nat) : Nat → ByteArray → ByteArray
     | 0, acc => acc
     | k + 1, acc => go (v >>> 8) k (acc.push (UInt8.ofNat (v &&& 0xFF)))
@@ -135,55 +103,32 @@ private def pushLeBytes (n : Nat) (width : Nat) : ByteArray :=
 private def intToTwosComp (x : Int) (bits : Nat) : Nat :=
   let modulus : Nat := 1 <<< bits
   if x ≥ 0 then x.toNat % modulus
-  else
-    let m := x.natAbs % modulus
-    if m == 0 then 0 else modulus - m
+  else let m := x.natAbs % modulus; if m == 0 then 0 else modulus - m
 
-/-- Convert IEEE 754 binary32 bits to IEEE 754 binary16 (round-to-nearest-even). -/
 def float32ToHalfBits (bits : UInt32) : UInt16 :=
   let sign : UInt32 := (bits >>> 16) &&& 0x8000
   let exp : Nat := ((bits >>> 23) &&& 0xFF).toNat
   let frac : Nat := (bits &&& 0x7FFFFF).toNat
-  if exp == 255 then
-    if frac == 0 then (sign ||| 0x7C00).toUInt16
-    else (sign ||| 0x7E00).toUInt16
-  else if exp > 142 then
-    (sign ||| 0x7C00).toUInt16
+  if exp == 255 then (sign ||| if frac == 0 then 0x7C00 else 0x7E00).toUInt16
+  else if exp > 142 then (sign ||| 0x7C00).toUInt16
   else if exp < 113 then
     if exp < 102 then sign.toUInt16
     else
-      let mant := 0x800000 ||| frac
-      let shift := 126 - exp
-      let halfMant := mant >>> shift
-      let rem := mant &&& ((1 <<< shift) - 1)
-      let mid := 1 <<< (shift - 1)
-      let rounded := if rem > mid || (rem == mid && (halfMant &&& 1) == 1) then halfMant + 1 else halfMant
-      (sign ||| rounded.toUInt32).toUInt16
+      let mant := 0x800000 ||| frac; let shift := 126 - exp
+      let hm := mant >>> shift; let rem := mant &&& ((1 <<< shift) - 1); let mid := 1 <<< (shift - 1)
+      (sign ||| (if rem > mid || (rem == mid && (hm &&& 1) == 1) then hm + 1 else hm).toUInt32).toUInt16
   else
-    let hExp := (exp - 112) <<< 10
-    let hFrac := frac >>> 13
-    let rem := frac &&& 0x1FFF
+    let hExp := (exp - 112) <<< 10; let hFrac := frac >>> 13; let rem := frac &&& 0x1FFF
     let rounded := if rem > 0x1000 || (rem == 0x1000 && (hFrac &&& 1) == 1) then hFrac + 1 else hFrac
     (sign ||| (hExp + rounded).toUInt32).toUInt16
-
-/-- Typed scalar value for a `[[function_constant]]` specialization. -/
-inductive FcVal where
-  | bool (b : Bool)
-  | int (n : Int)
-  | float (f : Float)
-  deriving Repr
 
 private def fcValToJson : FcVal → Json
   | .bool b => .bool b
   | .int n => .num n
-  | .float f => match JsonNumber.fromFloat? f with
-    | .inr jn => .num jn
-    | .inl s => .str s
+  | .float f => match JsonNumber.fromFloat? f with | .inr jn => .num jn | .inl s => .str s
 
 private def fcValAsBool : FcVal → Bool
-  | .bool b => b
-  | .int n => n != 0
-  | .float f => f != 0.0
+  | .bool b => b | .int n => n != 0 | .float f => f != 0.0
 
 private def fcValAsInt : FcVal → Int
   | .bool b => if b then 1 else 0
@@ -195,75 +140,42 @@ private def fcValAsFloat : FcVal → Float
   | .int n => if n < 0 then -(Float.ofNat n.natAbs) else Float.ofNat n.toNat
   | .float f => f
 
-/-- Canonical Metal function-constant type name + default value domain (mirrors `_FC_SPEC_MAP`). -/
-def fcTypeSpec? (raw : String) : Option (String × List FcVal) :=
-  match normalizeTypeToken raw with
-  | "bool" | "i1" => some ("bool", [.bool false, .bool true])
-  | "char" | "int8" | "i8" => some ("char", [.int (-1), .int 0, .int 1])
-  | "uchar" | "uint8" | "u8" => some ("uchar", [.int 0, .int 1])
-  | "short" | "int16" | "i16" => some ("short", [.int (-1), .int 0, .int 1])
-  | "ushort" | "uint16" | "u16" => some ("ushort", [.int 0, .int 1])
-  | "int" | "int32" | "i32" => some ("int", [.int 0, .int 1, .int 16])
-  | "uint" | "uint32" | "u32" => some ("uint", [.int 0, .int 1, .int 16])
-  | "long" | "int64" | "i64" => some ("long", [.int 0, .int 1])
-  | "ulong" | "uint64" | "u64" => some ("ulong", [.int 0, .int 1])
-  | "half" | "float16" | "f16" => some ("half", [.float 0.0, .float 1.0])
-  | "bfloat" | "bfloat16" | "bf16" => some ("bfloat", [.float 0.0, .float 1.0])
-  | "float" | "float32" | "f32" => some ("float", [.float 0.0, .float 1.0])
-  | _ => none
+private def findFcSpec? (raw : String) : Option ScalarSpec :=
+  let tok := normalizeTypeToken raw
+  scalarSpecs.find? (·.fcAliases.contains tok)
 
-/-- Encoded `[[function_constant]]` assignment with Metal type tag and little-endian Base64 bytes. -/
+def fcTypeSpec? (raw : String) : Option (String × List FcVal) :=
+  (findFcSpec? raw).map fun sp => (sp.mtl, sp.fcDom)
+
 structure EncodedFc where
   mtlType : String
   value : FcVal
   rawB64 : String
   deriving Repr
 
-private def fcIntBits? : String → Option (Nat × Nat)
-  | "char" | "uchar" => some (8, 1)
-  | "short" | "ushort" => some (16, 2)
-  | "int" | "uint" => some (32, 4)
-  | "long" | "ulong" => some (64, 8)
-  | _ => none
-
-/-- Encode one function-constant value into its Metal type tag and little-endian Base64 bytes. -/
 def encodeFcValue (fcType : String) (v : FcVal) : Except String EncodedFc :=
-  match fcTypeSpec? fcType with
+  match findFcSpec? fcType with
   | none => .error s!"unsupported function_constant type '{fcType}'"
-  | some (mtlType, _) =>
+  | some sp =>
     let (normVal, rawBytes) : FcVal × ByteArray :=
-      if mtlType == "bool" then
-        let b := fcValAsBool v
-        (.bool b, pushLeBytes (if b then 1 else 0) 1)
-      else if let some (bits, width) := fcIntBits? mtlType then
-        let n := fcValAsInt v
-        (.int n, pushLeBytes (intToTwosComp n bits) width)
-      else match mtlType with
-        | "float" =>
-          let f := fcValAsFloat v
-          (.float f, pushLeBytes f.toFloat32.toBits.toNat 4)
-        | "bfloat" =>
-          let f := fcValAsFloat v
-          (.float f, pushLeBytes (f.toFloat32.toBits >>> 16).toNat 2)
-        | "half" =>
-          let f := fcValAsFloat v
-          (.float f, pushLeBytes (float32ToHalfBits f.toFloat32.toBits).toNat 2)
-        | _ =>
-          let n := fcValAsInt v
-          (.int n, pushLeBytes (intToTwosComp n 32) 4)
-    .ok { mtlType, value := normVal, rawB64 := base64Encode rawBytes }
+      if sp.mtl == "bool" then
+        let b := fcValAsBool v; (.bool b, pushLeBytes (if b then 1 else 0) 1)
+      else if sp.isInt then
+        let n := fcValAsInt v; (.int n, pushLeBytes (intToTwosComp n (sp.bytes * 8)) sp.bytes)
+      else
+        let f := fcValAsFloat v; let bits := f.toFloat32.toBits
+        let raw := match sp.mtl with
+          | "float" => pushLeBytes bits.toNat 4
+          | "bfloat" => pushLeBytes (bits >>> 16).toNat 2
+          | _ => pushLeBytes (float32ToHalfBits bits).toNat 2
+        (.float f, raw)
+    .ok { mtlType := sp.mtl, value := normVal, rawB64 := base64Encode rawBytes }
 
-/-- Serialize `EncodedFc` as `{"type", "value", "raw"}`. -/
 def encodedFcToJson (e : EncodedFc) : Json :=
-  Json.mkObj [
-    ("type", .str e.mtlType),
-    ("value", fcValToJson e.value),
-    ("raw", .str e.rawB64)
-  ]
+  Json.mkObj [("type", .str e.mtlType), ("value", fcValToJson e.value), ("raw", .str e.rawB64)]
 
 /-! ## Function-Constant Specialization Matrix -/
 
-/-- One declared `[[function_constant(index)]]` from `AirInfo`. -/
 structure FcDecl where
   index : Nat
   fcType : String := "bool"
@@ -281,38 +193,19 @@ private def takeBoundedProduct {α : Type} (cap : Nat) : List (List α) → List
   | [] => if cap == 0 then [] else [[]]
   | dom :: rest =>
     if cap == 0 then []
-    else
-      let tail := takeBoundedProduct cap rest
-      let expanded := dom.flatMap fun x => tail.map fun xs => x :: xs
-      expanded.take cap
+    else (dom.flatMap fun x => (takeBoundedProduct cap rest).map (x :: ·)).take cap
 
 private theorem takeBoundedProduct_length_le {α : Type} (cap : Nat) :
     ∀ (doms : List (List α)), (takeBoundedProduct cap doms).length ≤ cap
-  | [] => by
-    unfold takeBoundedProduct
-    cases cap with
-    | zero => simp
-    | succ n => simp
-  | dom :: rest => by
-    unfold takeBoundedProduct
-    cases cap with
-    | zero => simp
-    | succ n =>
-      have hne : ((n + 1) == 0) = false := by simp
-      simp only [hne, Bool.false_eq_true, ↓reduceIte]
-      exact List.length_take_le _ _
+  | [] => by cases cap <;> simp [takeBoundedProduct]
+  | _ :: _ => by cases cap <;> simp [takeBoundedProduct] <;> omega
 
 private def dedupSortedFcs (fcs : List FcDecl) : List FcDecl :=
-  let sorted := fcs.mergeSort fun a b => a.index ≤ b.index
   let rec go (seen : List Nat) : List FcDecl → List FcDecl
     | [] => []
-    | fc :: rest =>
-      if seen.contains fc.index then go seen rest
-      else fc :: go (fc.index :: seen) rest
-  go [] sorted
+    | fc :: rest => if seen.contains fc.index then go seen rest else fc :: go (fc.index :: seen) rest
+  go [] (fcs.mergeSort fun a b => a.index ≤ b.index)
 
-/-- Build a bounded Cartesian-product matrix of function-constant specializations.
-Returns at most `maxComb` entries. -/
 def buildFcMatrix (fcs : List FcDecl) (custom : List (Nat × List FcVal) := [])
     (maxComb : Nat := 64) : List (List (Nat × EncodedFc)) :=
   if maxComb == 0 then []
@@ -320,37 +213,26 @@ def buildFcMatrix (fcs : List FcDecl) (custom : List (Nat × List FcVal) := [])
     let ordered := dedupSortedFcs fcs
     if ordered.isEmpty then [[]]
     else
-      let domains : List (List (Nat × EncodedFc)) := ordered.map fun fc =>
+      let domains := ordered.map fun fc =>
         let tok := resolveFcType fc.fcType
-        let defaultVals := match fcTypeSpec? tok with
-          | some (_, vs) => vs
-          | none => [.bool false, .bool true]
-        let vals := match custom.lookup fc.index with
-          | some vs => if vs.isEmpty then defaultVals else vs
-          | none => defaultVals
-        vals.filterMap fun v =>
-          match encodeFcValue tok v with
-          | .ok enc => some (fc.index, enc)
-          | .error _ => none
+        let defVals := (fcTypeSpec? tok).map Prod.snd |>.getD [.bool false, .bool true]
+        let vals := match custom.lookup fc.index with | some vs => if vs.isEmpty then defVals else vs | none => defVals
+        vals.filterMap fun v => match encodeFcValue tok v with | .ok enc => some (fc.index, enc) | .error _ => none
       takeBoundedProduct maxComb domains
 
-/-- **Headline Theorem**: `buildFcMatrix` always returns at most `maxComb` specialization entries. -/
-theorem fcMatrix_bounded_size (fcs : List FcDecl) (custom : List (Nat × List FcVal))
-    (maxComb : Nat) :
+theorem fcMatrix_bounded_size (fcs : List FcDecl) (custom : List (Nat × List FcVal)) (maxComb : Nat) :
     (buildFcMatrix fcs custom maxComb).length ≤ maxComb := by
   unfold buildFcMatrix
   cases maxComb with
   | zero => simp
   | succ n =>
-    have hne : ((n + 1) == 0) = false := by simp
-    simp only [hne, Bool.false_eq_true, ↓reduceIte]
+    simp only [Nat.succ_ne_zero, beq_iff_eq, ↓reduceIte]
     split
     · simp
     · exact takeBoundedProduct_length_le (n + 1) _
 
 /-! ## Standalone Kernel `--auto` Launch-Spec Synthesizer -/
 
-/-- One kernel argument entry from `AirInfo.kernel`. -/
 structure KernelArgMeta where
   index : Nat := 0
   kind : String := "buffer"
@@ -363,14 +245,12 @@ structure KernelArgMeta where
   elem : String := ""
   deriving Repr, DecidableEq, Inhabited
 
-/-- Kernel metadata returned by `AirInfo` (`args`, `function_constants`, `max_work_group_size`). -/
 structure AirKernelMeta where
   args : List KernelArgMeta := []
   functionConstants : List FcDecl := []
   maxWorkGroupSize : Option Nat := none
   deriving Repr, DecidableEq, Inhabited
 
-/-- Configuration parameters for `--auto` harness synthesis. -/
 structure HarnessConfig where
   file : String := ""
   kernel : String := ""
@@ -383,7 +263,6 @@ structure HarnessConfig where
   std : Option String := none
   deriving Repr, DecidableEq, Inhabited
 
-/-- Synthesized buffer entry for a launch spec (`buffers`). -/
 structure SynthBuffer where
   name : String
   index : Nat
@@ -393,7 +272,6 @@ structure SynthBuffer where
   isConstant : Bool := false
   deriving Repr, DecidableEq
 
-/-- Synthesized texture entry for a launch spec (`textures`). -/
 structure SynthTexture where
   index : Nat
   texType : Nat := 2
@@ -403,7 +281,6 @@ structure SynthTexture where
   depth : Nat := 1
   deriving Repr, DecidableEq
 
-/-- Complete synthesized standalone launch specification. -/
 structure SynthLaunchSpec where
   file : String
   kernel : String
@@ -418,130 +295,76 @@ structure SynthLaunchSpec where
   functionConstants : List (Nat × EncodedFc) := []
   deriving Repr
 
-/-- Effective positive maximum total threads per threadgroup (bounded by Apple Silicon's 1024). -/
 def effectiveMaxTg (maxWg? : Option Nat) : Nat :=
   match maxWg? with
   | some m => if m > 0 then min m AIRLean.HazardRules.maxThreads else AIRLean.HazardRules.maxThreads
   | none => AIRLean.HazardRules.maxThreads
 
 theorem effectiveMaxTg_pos (maxWg? : Option Nat) : 0 < effectiveMaxTg maxWg? := by
-  unfold effectiveMaxTg AIRLean.HazardRules.maxThreads
-  cases maxWg? with
-  | none => dsimp only; omega
-  | some m => dsimp only; split <;> omega
+  cases maxWg? <;> simp [effectiveMaxTg, AIRLean.HazardRules.maxThreads] <;> (try split) <;> omega
 
 theorem effectiveMaxTg_le_device (maxWg? : Option Nat) :
     effectiveMaxTg maxWg? ≤ AIRLean.HazardRules.maxThreads := by
-  unfold effectiveMaxTg AIRLean.HazardRules.maxThreads
-  cases maxWg? with
-  | none => dsimp only; omega
-  | some m => dsimp only; split <;> omega
+  cases maxWg? <;> simp [effectiveMaxTg, AIRLean.HazardRules.maxThreads] <;> (try split) <;> omega
 
-/-- Clamp a single dimension to `[1, max 1 cap]`. -/
-def clampDim (v cap : Nat) : Nat :=
-  min (max 1 v) (max 1 cap)
+def clampDim (v cap : Nat) : Nat := min (max 1 v) (max 1 cap)
 
-/-- Clamp a 3D threadgroup `(tx, ty, tz)` so each axis is ≥ 1 and `tx * ty * tz ≤ max 1 cap`. -/
 def clampThreadgroup (tg : Nat × Nat × Nat) (cap : Nat) : Nat × Nat × Nat :=
   let c := max 1 cap
   let tx := clampDim tg.1 c
   let ty := clampDim tg.2.1 (c / tx)
-  let tz := clampDim tg.2.2 (c / (tx * ty))
-  (tx, ty, tz)
+  (tx, ty, clampDim tg.2.2 (c / (tx * ty)))
 
 private theorem clampDim_bounds (v cap : Nat) (hcap : 0 < cap) :
-    1 ≤ clampDim v cap ∧ clampDim v cap ≤ cap := by
-  unfold clampDim
-  omega
+    1 ≤ clampDim v cap ∧ clampDim v cap ≤ cap := by unfold clampDim; omega
 
 theorem clampThreadgroup_valid (tg : Nat × Nat × Nat) (cap : Nat) (hcap : 0 < cap) :
     let r := clampThreadgroup tg cap
     0 < r.1 ∧ 0 < r.2.1 ∧ 0 < r.2.2 ∧ r.1 * r.2.1 * r.2.2 ≤ cap := by
-  unfold clampThreadgroup
-  dsimp only
-  have hc : max 1 cap = cap := Nat.max_eq_right hcap
-  rw [hc]
+  unfold clampThreadgroup; dsimp only; rw [Nat.max_eq_right hcap]
+  let tx := clampDim tg.1 cap; let ty := clampDim tg.2.1 (cap / tx)
   obtain ⟨hx1, hx2⟩ := clampDim_bounds tg.1 cap hcap
-  have hdiv1 : 0 < cap / clampDim tg.1 cap := Nat.div_pos hx2 hx1
-  obtain ⟨hy1, hy2⟩ := clampDim_bounds tg.2.1 (cap / clampDim tg.1 cap) hdiv1
-  have hxy_le : clampDim tg.1 cap * clampDim tg.2.1 (cap / clampDim tg.1 cap) ≤ cap :=
-    Nat.le_trans (Nat.mul_le_mul_left _ hy2) (Nat.mul_div_le cap _)
-  have hxy_pos : 0 < clampDim tg.1 cap * clampDim tg.2.1 (cap / clampDim tg.1 cap) :=
-    Nat.mul_pos hx1 hy1
-  have hdiv2 : 0 < cap / (clampDim tg.1 cap * clampDim tg.2.1 (cap / clampDim tg.1 cap)) :=
-    Nat.div_pos hxy_le hxy_pos
-  obtain ⟨hz1, hz2⟩ := clampDim_bounds tg.2.2
-    (cap / (clampDim tg.1 cap * clampDim tg.2.1 (cap / clampDim tg.1 cap))) hdiv2
-  have hxyz_le : clampDim tg.1 cap * clampDim tg.2.1 (cap / clampDim tg.1 cap) *
-      clampDim tg.2.2 (cap / (clampDim tg.1 cap * clampDim tg.2.1 (cap / clampDim tg.1 cap))) ≤ cap :=
-    Nat.le_trans (Nat.mul_le_mul_left _ hz2) (Nat.mul_div_le cap _)
-  exact ⟨hx1, hy1, hz1, hxyz_le⟩
+  obtain ⟨hy1, hy2⟩ := clampDim_bounds tg.2.1 (cap / tx) (Nat.div_pos hx2 hx1)
+  have hxy_le : tx * ty ≤ cap := Nat.le_trans (Nat.mul_le_mul_left _ hy2) (Nat.mul_div_le cap _)
+  obtain ⟨hz1, hz2⟩ := clampDim_bounds tg.2.2 (cap / (tx * ty)) (Nat.div_pos hxy_le (Nat.mul_pos hx1 hy1))
+  exact ⟨hx1, hy1, hz1, Nat.le_trans (Nat.mul_le_mul_left _ hz2) (Nat.mul_div_le cap _)⟩
 
-/-- Clamp a 3D grid so every axis is strictly positive (`≥ 1`). -/
-def clampGrid (g : Nat × Nat × Nat) : Nat × Nat × Nat :=
-  (max 1 g.1, max 1 g.2.1, max 1 g.2.2)
+def clampGrid (g : Nat × Nat × Nat) : Nat × Nat × Nat := (max 1 g.1, max 1 g.2.1, max 1 g.2.2)
 
-/-- Synthesize a complete concrete launch spec from `HarnessConfig` and `AirKernelMeta`,
-clamping grid > 0 and threadgroup ≤ `effectiveMaxTg kmeta.maxWorkGroupSize`. -/
 def synthesizeAutoSpec (cfg : HarnessConfig) (kmeta : AirKernelMeta)
     (fcOverride : Option (List (Nat × EncodedFc)) := none) : SynthLaunchSpec :=
   let g := clampGrid cfg.grid
-  let maxTg := effectiveMaxTg kmeta.maxWorkGroupSize
-  let tg := clampThreadgroup cfg.threadgroup maxTg
-  let gridProd := g.1 * g.2.1 * g.2.2
-  let tgProd := tg.1 * tg.2.1 * tg.2.2
-  let totalThreads := if cfg.dispatchKind == "threads" then gridProd else gridProd * tgProd
-  let baseElems := max cfg.defaultElems totalThreads
-  let init : List SynthBuffer × List (Nat × Nat) × List SynthTexture × List Nat := ([], [], [], [])
-  let (bufs, tgMem, texs, _) := kmeta.args.foldl (fun (bs, tms, txs, seenBuf) arg =>
-    if arg.unused || arg.kind == "builtin" then (bs, tms, txs, seenBuf)
-    else
-      match arg.locationIndex with
-      | none => (bs, tms, txs, seenBuf)
+  let tg := clampThreadgroup cfg.threadgroup (effectiveMaxTg kmeta.maxWorkGroupSize)
+  let gridProd := g.1 * g.2.1 * g.2.2; let tgProd := tg.1 * tg.2.1 * tg.2.2
+  let baseElems := max cfg.defaultElems (if cfg.dispatchKind == "threads" then gridProd else gridProd * tgProd)
+  let (bufs, tgMem, texs, _) := kmeta.args.foldl
+    (fun (acc : List SynthBuffer × List (Nat × Nat) × List SynthTexture × List Nat) arg =>
+      let (bs, tms, txs, seenBuf) := acc
+      if arg.unused || arg.kind == "builtin" then acc
+      else match arg.locationIndex with
+      | none => acc
       | some loc =>
         if arg.kind == "buffer" && !seenBuf.contains loc then
           let (dtype, bsz, lanes) := inferBufferDtype arg.typeName arg.elem
-          let bszPos := max 1 bsz
-          let isConst := arg.addressSpace == some 2
+          let bszPos := max 1 bsz; let isConst := arg.addressSpace == some 2
           let accLow := (arg.access.getD "").toLower
           let nElems := if isConst then max 64 ((256 + bszPos - 1) / bszPos) else baseElems * lanes
-          let bufFill :=
-            if isConst then (if dtype == "uint8" then "0" else "1")
-            else if accLow == "write" || accLow == "write_only" then "0"
-            else cfg.fill
-          let bname := if arg.name.isEmpty then s!"buf{loc}" else arg.name
+          let bufFill := if isConst then (if dtype == "uint8" then "0" else "1")
+            else if accLow == "write" || accLow == "write_only" then "0" else cfg.fill
           let entry : SynthBuffer := {
-            name := bname, index := loc, shape := [nElems], dtype, fill := bufFill, isConstant := isConst
-          }
+            name := if arg.name.isEmpty then s!"buf{loc}" else arg.name,
+            index := loc, shape := [nElems], dtype, fill := bufFill, isConstant := isConst }
           (bs ++ [entry], tms, txs, loc :: seenBuf)
         else if arg.kind == "threadgroup" then
           let (_, bsz, lanes) := inferBufferDtype arg.typeName arg.elem
-          let bytes := max 256 (tgProd * bsz * lanes)
-          let tms' := (tms.filter (fun p => p.1 != loc)) ++ [(loc, bytes)]
-          (bs, tms', txs, seenBuf)
-        else if arg.kind == "texture" then
-          let entry : SynthTexture := { index := loc }
-          (bs, tms, txs ++ [entry], seenBuf)
-        else (bs, tms, txs, seenBuf)) init
-  let fcs := match fcOverride with
-    | some ov => ov
-    | none =>
-      if kmeta.functionConstants.isEmpty then []
-      else (buildFcMatrix kmeta.functionConstants [] 1).headD []
-  { file := cfg.file
-    kernel := cfg.kernel
-    grid := g
-    threadgroup := tg
-    dispatchKind := cfg.dispatchKind
-    fastMath := cfg.fastMath
-    std := cfg.std
-    buffers := bufs
-    threadgroupMemory := tgMem
-    textures := texs
-    functionConstants := fcs }
+          (bs, tms.filter (·.1 != loc) ++ [(loc, max 256 (tgProd * bsz * lanes))], txs, seenBuf)
+        else if arg.kind == "texture" then (bs, tms, txs ++ [{ index := loc }], seenBuf)
+        else acc) ([], [], [], [])
+  let fcs := fcOverride.getD (if kmeta.functionConstants.isEmpty then [] else (buildFcMatrix kmeta.functionConstants [] 1).headD [])
+  { file := cfg.file, kernel := cfg.kernel, grid := g, threadgroup := tg,
+    dispatchKind := cfg.dispatchKind, fastMath := cfg.fastMath, std := cfg.std,
+    buffers := bufs, threadgroupMemory := tgMem, textures := texs, functionConstants := fcs }
 
-/-- **Headline Theorem**: the synthesized threadgroup always has positive axes and total thread
-count within both `effectiveMaxTg kmeta.maxWorkGroupSize` and Apple Silicon's 1024-thread limit. -/
 theorem autoHarness_tg_within_max (cfg : HarnessConfig) (kmeta : AirKernelMeta)
     (fcOverride : Option (List (Nat × EncodedFc))) :
     let spec := synthesizeAutoSpec cfg kmeta fcOverride
@@ -550,90 +373,58 @@ theorem autoHarness_tg_within_max (cfg : HarnessConfig) (kmeta : AirKernelMeta)
       effectiveMaxTg kmeta.maxWorkGroupSize ∧
     spec.threadgroup.1 * spec.threadgroup.2.1 * spec.threadgroup.2.2 ≤
       AIRLean.HazardRules.maxThreads := by
-  unfold synthesizeAutoSpec
-  dsimp only
-  have hpos := effectiveMaxTg_pos kmeta.maxWorkGroupSize
-  have hv := clampThreadgroup_valid cfg.threadgroup (effectiveMaxTg kmeta.maxWorkGroupSize) hpos
-  exact ⟨hv.1, hv.2.1, hv.2.2.1, hv.2.2.2,
-    Nat.le_trans hv.2.2.2 (effectiveMaxTg_le_device kmeta.maxWorkGroupSize)⟩
+  have hv := clampThreadgroup_valid cfg.threadgroup _ (effectiveMaxTg_pos kmeta.maxWorkGroupSize)
+  exact ⟨hv.1, hv.2.1, hv.2.2.1, hv.2.2.2, Nat.le_trans hv.2.2.2 (effectiveMaxTg_le_device _)⟩
 
-/-- **Headline Theorem**: the synthesized launch grid always has strictly positive `(x, y, z)` axes. -/
 theorem autoHarness_grid_positive (cfg : HarnessConfig) (kmeta : AirKernelMeta)
     (fcOverride : Option (List (Nat × EncodedFc))) :
     let spec := synthesizeAutoSpec cfg kmeta fcOverride
     0 < spec.grid.1 ∧ 0 < spec.grid.2.1 ∧ 0 < spec.grid.2.2 := by
-  unfold synthesizeAutoSpec clampGrid
-  dsimp only
-  omega
+  unfold synthesizeAutoSpec clampGrid; dsimp only; omega
 
-/-! ## JSON Parsing & Serialization (`AirInfo` and launch-spec JSON schema) -/
+/-! ## JSON Parsing & Serialization -/
 
-/-- Parse one `KernelArgMeta` from an `AirInfo` arg JSON object. -/
 def parseKernelArgJson (j : Json) : KernelArgMeta :=
-  { index := jNat j "index"
-    kind := jStr j "kind" "buffer"
-    name := jStr j "name"
-    typeName := jStr j "type_name"
-    addressSpace := jNat? j "address_space"
-    locationIndex := jNat? j "location_index"
-    access := jStr? j "access"
-    unused := truthy (get j "unused")
-    elem := jStr j "elem" }
+  { index := jNat j "index", kind := jStr j "kind" "buffer", name := jStr j "name",
+    typeName := jStr j "type_name", addressSpace := jNat? j "address_space",
+    locationIndex := jNat? j "location_index", access := jStr? j "access",
+    unused := truthy (get j "unused"), elem := jStr j "elem" }
 
-/-- Parse one `FcDecl` from an `AirInfo` `function_constants` entry JSON object. -/
 def parseFcDeclJson? (j : Json) : Option FcDecl :=
-  (jNat? j "index").map fun index =>
-    { index, fcType := jStr j "type" "bool", name := jStr j "name" }
+  (jNat? j "index").map fun index => { index, fcType := jStr j "type" "bool", name := jStr j "name" }
 
-/-- Parse `AirKernelMeta` from an `AirInfo` JSON object. -/
 def parseAirKernelMetaJson (j : Json) : AirKernelMeta :=
-  { args := (jArr j "args").map parseKernelArgJson
-    functionConstants := (jArr j "function_constants").filterMap parseFcDeclJson?
+  { args := (jArr j "args").map parseKernelArgJson,
+    functionConstants := (jArr j "function_constants").filterMap parseFcDeclJson?,
     maxWorkGroupSize := jNat? j "max_work_group_size" }
 
-/-- Parse a JSON scalar into `FcVal`. -/
 def parseFcValJson? : Json → Option FcVal
   | .bool b => some (.bool b)
-  | .num n =>
-    match asInt? (.num n) with
-    | some i => some (.int i)
-    | none => some (.float n.toFloat)
-  | .str s =>
-    if s == "true" then some (.bool true)
-    else if s == "false" then some (.bool false)
-    else s.toInt?.map .int
+  | .num n => some ((asInt? (.num n)).map .int |>.getD (.float n.toFloat))
+  | .str "true" => some (.bool true)
+  | .str "false" => some (.bool false)
+  | .str s => s.toInt?.map .int
   | _ => none
 
-/-- Serialize a `function_constants` specialization map (`{"0": {...}, ...}`). -/
 def fcAssignToJson (assign : List (Nat × EncodedFc)) : Json :=
   Json.mkObj (assign.map fun (idx, enc) => (toString idx, encodedFcToJson enc))
 
-/-- Serialize `SynthLaunchSpec` to its canonical launch-spec JSON representation. -/
 def synthLaunchSpecToJson (s : SynthLaunchSpec) : Json :=
   let bufJsons := s.buffers.map fun b =>
-    Json.mkObj ([
-      ("name", .str b.name), ("index", .num b.index), ("shape", jNatArr b.shape),
-      ("dtype", .str b.dtype), ("fill", .str b.fill)
-    ] ++ if b.isConstant then [("constant", .bool true)] else [])
-  let optList {α : Type} (k : String) (xs : List α) (f : List α → Json) : List (String × Json) :=
-    if xs.isEmpty then [] else [(k, f xs)]
-  let stdField := jOptField "std" .str (s.std.filter (!·.isEmpty))
+    Json.mkObj ([("name", .str b.name), ("index", .num b.index), ("shape", jNatArr b.shape),
+      ("dtype", .str b.dtype), ("fill", .str b.fill)] ++ if b.isConstant then [("constant", .bool true)] else [])
+  let optList {α : Type} (k : String) (xs : List α) (f : List α → Json) := if xs.isEmpty then [] else [(k, f xs)]
   Json.mkObj ([
-    ("file", .str s.file),
-    ("kernel", .str s.kernel),
+    ("file", .str s.file), ("kernel", .str s.kernel),
     ("grid", jNatArr [s.grid.1, s.grid.2.1, s.grid.2.2]),
     ("threadgroup", jNatArr [s.threadgroup.1, s.threadgroup.2.1, s.threadgroup.2.2]),
-    ("dispatch_kind", .str s.dispatchKind),
-    ("fast_math", .bool s.fastMath),
-    ("buffers", .arr bufJsons.toArray)
-  ] ++ stdField
-    ++ optList "threadgroup_memory" s.threadgroupMemory (fun tms =>
-        Json.mkObj (tms.map fun (k, v) => (toString k, .num v)))
-    ++ optList "textures" s.textures (fun txs =>
-        .arr (txs.map fun t => Json.mkObj [
-          ("index", .num t.index), ("type", .num t.texType), ("pixel_format", .num t.pixelFormat),
-          ("width", .num t.width), ("height", .num t.height), ("depth", .num t.depth)
-        ]).toArray)
+    ("dispatch_kind", .str s.dispatchKind), ("fast_math", .bool s.fastMath),
+    ("buffers", .arr bufJsons.toArray)]
+    ++ jOptField "std" .str (s.std.filter (!·.isEmpty))
+    ++ optList "threadgroup_memory" s.threadgroupMemory (fun tms => Json.mkObj (tms.map fun (k, v) => (toString k, .num v)))
+    ++ optList "textures" s.textures (fun txs => .arr (txs.map fun t => Json.mkObj [
+        ("index", .num t.index), ("type", .num t.texType), ("pixel_format", .num t.pixelFormat),
+        ("width", .num t.width), ("height", .num t.height), ("depth", .num t.depth)]).toArray)
     ++ optList "function_constants" s.functionConstants fcAssignToJson)
 
 end AIRLean.Verdict.AutoHarness

@@ -563,11 +563,15 @@ private theorem prefix_push {α : Type} (a : Array α) (x : α) : a.toList <+: (
 private theorem prefix_append_arr {α : Type} (a b : Array α) : a.toList <+: (a ++ b).toList := by
   rw [Array.toList_append]; exact List.prefix_append _ _
 
+private theorem pushUse_prefix (out : Array Finding) (line : Nat) (pa : Path) (s : Sh) (u : Use) :
+    out.toList <+: (pushUse out line pa s u).toList := by
+  unfold pushUse; cases Finding.use? line pa s u <;> first | exact List.prefix_refl _ | exact prefix_push out _
+
 private theorem addrUse_prefix (w : Bool) (line : Nat) (pa : Path) (a : Sh) (out : Array Finding) :
     out.toList <+: (addrUse w line pa a out).1.toList := by
   unfold addrUse; cases a.bad with
   | none => exact List.prefix_refl _
-  | some _ => dsimp only; split; exact prefix_push out _; cases Finding.use? line pa a .address <;> first | exact List.prefix_refl _ | exact prefix_push out _
+  | some _ => dsimp only; split; exact prefix_push out _; exact pushUse_prefix out _ _ _ _
 
 private theorem mfast_findings_prefix {σ : Type} (env : Env σ) (ops : Ops σ) (p : Prog)
     (t : Thread) (m : σ) (ts : TSh) (ms : MemShs) (out : Array Finding) (ins : PI) (l : Lvl) :
@@ -577,16 +581,20 @@ private theorem mfast_findings_prefix {σ : Type} (env : Env σ) (ops : Ops σ) 
   | next _ _ _ => exact List.prefix_refl _
   | stop ev _ _ _ => cases ev with | fault _ _ => exact prefix_append_arr out _ | _ => exact List.prefix_refl _
 
+private theorem optElimPush_prefix (o : Option Finding) (a : Array Finding) :
+    a.toList <+: (o.elim a a.push).toList := by
+  cases o; exact List.prefix_refl _; exact prefix_push a _
+
 private theorem mslow_findings_prefix {σ : Type} (env : Env σ) (ops : Ops σ) (p : Prog)
     (ctl : Bool) (mf : MFn) (t : Thread) (m : σ) (ts : TSh) (ms : MemShs) (out : Array Finding)
     (ins : PI) :
     out.toList <+: (mslow env ops p ctl mf t m ts ms out ins).out.toList := by
   unfold mslow; cases ctl
   · dsimp only
-    repeat' (first | exact List.prefix_refl _ | exact prefix_push _ _ | exact prefix_append_arr _ _ | exact addrUse_prefix _ _ _ _ _ | exact (addrUse_prefix _ _ _ _ _).trans (prefix_push _ _) | split | dsimp only)
+    repeat' (first | exact List.prefix_refl _ | exact prefix_push _ _ | exact prefix_append_arr _ _ | exact pushUse_prefix _ _ _ _ _ | exact optElimPush_prefix _ _ | exact addrUse_prefix _ _ _ _ _ | exact (addrUse_prefix _ _ _ _ _).trans (prefix_push _ _) | exact (addrUse_prefix _ _ _ _ _).trans (optElimPush_prefix _ _) | split | dsimp only)
   · generalize mpre env ops p mf t m ins ts ms = pre
     obtain ⟨t', ms', pc, depth, dst, cs, pa', approx0, enter, mw⟩ := pre; dsimp only
-    repeat' (first | exact List.prefix_refl _ | exact prefix_push _ _ | exact prefix_append_arr _ _ | exact addrUse_prefix _ _ _ _ _ | exact (addrUse_prefix _ _ _ _ _).trans (prefix_push _ _) | split | dsimp only)
+    repeat' (first | exact List.prefix_refl _ | exact prefix_push _ _ | exact prefix_append_arr _ _ | exact pushUse_prefix _ _ _ _ _ | exact optElimPush_prefix _ _ | exact addrUse_prefix _ _ _ _ _ | exact (addrUse_prefix _ _ _ _ _).trans (prefix_push _ _) | exact (addrUse_prefix _ _ _ _ _).trans (optElimPush_prefix _ _) | split | dsimp only)
 
 /-- **Single-step finding monotonicity and soundness.** `mstep` never drops or modifies prior
 findings, and every DEFINITE finding in `(mstep ...).out` satisfies `Basis.Holds` and

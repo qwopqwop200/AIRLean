@@ -7,7 +7,6 @@ import AIRLean.Rec.Info
 import AIRLean.Rec.Recording
 import AIRLean.Rec.Sha256
 import AIRLean.Hazard.TraceExtract
-import AIRLean.Hazard.HazardRules
 import AIRLean.Sem.EvalDriver
 import AIRLean.Coverage.Rules
 import AIRLean.Engine.ShardMerge
@@ -16,6 +15,7 @@ import AIRLean.Engine.Sampling
 import AIRLean.Report.Formats
 import AIRLean.IR.Parse
 import AIRLean.IR.Metallib
+import AIRLean.Native.MetalHost
 
 /-!
 # Pure Lean 4 Native Analysis Pipeline (`AIRLean.Native.Pipeline`)
@@ -29,14 +29,6 @@ schema-v1 `findings-v1` JSON emission, and multi-format reporting (`AIRLean.Repo
 
 **TCB invariant**: 100% pure Lean 4 + standard `IO`/`IO.Process` (zero `sorry`, zero
 `partial def`, zero FFI, standard 3 axioms only).
-
-## Headline theorems
-* `decidePipelineExit_tool_precedence`
-* `decidePipelineExit_findings_precedence`
-* `decidePipelineExit_untrusted`
-* `decidePipelineExit_clean`
-* `findingsV1_schema_version`
-* `pipelineFinding_tier_closed`
 -/
 
 namespace AIRLean.Native.Pipeline
@@ -54,19 +46,12 @@ open AIRLean.Engine.FindingsCore
 def findingsV1SchemaVersion : String := "findings-v1"
 
 /-- Normalize a raw tier string into the closed `{confirmed, definite, suspect}` domain. -/
-def normalizeTier (s : String) : Tier :=
-  match s.trimAscii.toString.toLower with
-  | "confirmed" => .confirmed
-  | "definite" => .definite
-  | _ => .suspect
+def normalizeTier (s : String) : Tier := Tier.ofString s.trimAscii.toString
 
 /-- Headline theorem: tier normalization is closed over `confirmed | definite | suspect`. -/
 theorem pipelineFinding_tier_closed (s : String) :
     normalizeTier s = .confirmed ∨ normalizeTier s = .definite ∨ normalizeTier s = .suspect := by
-  cases h : normalizeTier s with
-  | confirmed => exact Or.inl rfl
-  | definite => exact Or.inr (Or.inl rfl)
-  | suspect => exact Or.inr (Or.inr rfl)
+  cases h : normalizeTier s <;> simp
 
 /-! ## Core pipeline data structures -/
 
@@ -114,17 +99,9 @@ structure PipelineFinding where
 
 /-- Convert a `PipelineFinding` into an `EngineFinding` for canonical fingerprinting & grouping. -/
 def PipelineFinding.toEngineFinding (f : PipelineFinding) : EngineFinding :=
-  { tier := f.tier
-    kind := f.kind
-    kernel := f.kernel
-    rule := f.rule
-    line := f.line
-    src := f.src
-    airAnchor := f.airAnchor
-    message := f.message
-    owner := f.owner
-    suppressed := f.suppressed
-    suppressedReason := f.suppressedReason }
+  { tier := f.tier, kind := f.kind, kernel := f.kernel, rule := f.rule, line := f.line,
+    src := f.src, airAnchor := f.airAnchor, message := f.message, owner := f.owner,
+    suppressed := f.suppressed, suppressedReason := f.suppressedReason }
 
 /-- Populate canonical 16-hex SHA-256 fingerprint if empty. -/
 def PipelineFinding.withFingerprint (f : PipelineFinding) : PipelineFinding :=
@@ -134,21 +111,12 @@ def PipelineFinding.withFingerprint (f : PipelineFinding) : PipelineFinding :=
 /-- Serialize `PipelineFinding` to `findings-v1` finding JSON. -/
 def PipelineFinding.toJson (f : PipelineFinding) : Json :=
   let fp := if f.fingerprint.isEmpty then fingerprintFinding f.toEngineFinding else f.fingerprint
-  let supField : Json := if f.suppressed then .str f.suppressedReason else .null
-  let seqField : Json := jOptNat f.seq
   Json.mkObj [
-    ("tier", .str f.tier.toString),
-    ("kind", .str f.kind),
-    ("kernel", .str f.kernel),
-    ("rule", .str f.rule),
-    ("line", .num f.line),
-    ("src", .str f.src),
-    ("air_anchor", .str f.airAnchor),
-    ("message", .str f.message),
-    ("source", .str f.source),
-    ("seq", seqField),
-    ("fingerprint", .str fp),
-    ("suppressed", supField),
+    ("tier", .str f.tier.toString), ("kind", .str f.kind), ("kernel", .str f.kernel),
+    ("rule", .str f.rule), ("line", .num f.line), ("src", .str f.src),
+    ("air_anchor", .str f.airAnchor), ("message", .str f.message), ("source", .str f.source),
+    ("seq", jOptNat f.seq), ("fingerprint", .str fp),
+    ("suppressed", if f.suppressed then .str f.suppressedReason else .null),
     ("suppressed_bool", .bool f.suppressed),
     ("owner", if f.owner.isEmpty then .null else .str f.owner),
     ("group", .num f.group)
@@ -169,56 +137,34 @@ structure PipelineCoverage where
 
 /-- Build `PipelineCoverage` from Lean's `AIRLean.Coverage.Claims`. -/
 def PipelineCoverage.ofClaims (c : AIRLean.Coverage.Claims) : PipelineCoverage :=
-  { launches := c.launches
-    full := c.full
-    sampled := c.sampled.length
-    timeLimited := c.timeLimited.length
-    generated := c.generated
-    represented := c.represented
-    appleReplayed := c.appleReplayed
-    notAnalysed := c.notAnalysed
-    appleNotReplayed := c.appleNotReplayed }
+  { launches := c.launches, full := c.full, sampled := c.sampled.length,
+    timeLimited := c.timeLimited.length, generated := c.generated,
+    represented := c.represented, appleReplayed := c.appleReplayed,
+    notAnalysed := c.notAnalysed, appleNotReplayed := c.appleNotReplayed }
 
 /-- Serialize `PipelineCoverage` to `findings-v1` JSON. -/
 def PipelineCoverage.toJson (c : PipelineCoverage) : Json :=
-  let mapObj (xs : List (String × Nat)) : Json :=
-    Json.mkObj (xs.map fun (k, v) => (k, .num v))
+  let mapObj (xs : List (String × Nat)) : Json := Json.mkObj (xs.map fun (k, v) => (k, .num v))
   Json.mkObj [
-    ("launches", .num c.launches),
-    ("full", .num c.full),
-    ("sampled", .num c.sampled),
-    ("time_limited", .num c.timeLimited),
-    ("generated", .num c.generated),
-    ("represented", .num c.represented),
-    ("apple_replayed", .num c.appleReplayed),
-    ("not_analysed", mapObj c.notAnalysed),
-    ("apple_not_replayed", mapObj c.appleNotReplayed)
+    ("launches", .num c.launches), ("full", .num c.full), ("sampled", .num c.sampled),
+    ("time_limited", .num c.timeLimited), ("generated", .num c.generated),
+    ("represented", .num c.represented), ("apple_replayed", .num c.appleReplayed),
+    ("not_analysed", mapObj c.notAnalysed), ("apple_not_replayed", mapObj c.appleNotReplayed)
   ]
 
 /-- Canonical terminal status of a pipeline run. -/
 inductive PipelineStatus where
-  | clean
-  | findings
-  | usage
-  | untrusted
-  | toolFailure
+  | clean | findings | usage | untrusted | toolFailure
   deriving DecidableEq, Repr, Inhabited
 
 /-- Canonical CLI exit code of a `PipelineStatus`: 0 clean, 1 findings, 2 usage, 3 untrusted, 4 tool. -/
 def PipelineStatus.toExitCode : PipelineStatus → Nat
-  | .clean => 0
-  | .findings => 1
-  | .usage => 2
-  | .untrusted => 3
-  | .toolFailure => 4
+  | .clean => 0 | .findings => 1 | .usage => 2 | .untrusted => 3 | .toolFailure => 4
 
 /-- Canonical lowercase wire name of a `PipelineStatus`. -/
 def PipelineStatus.toString : PipelineStatus → String
-  | .clean => "clean"
-  | .findings => "findings"
-  | .usage => "usage"
-  | .untrusted => "untrusted"
-  | .toolFailure => "tool_failure"
+  | .clean => "clean" | .findings => "findings" | .usage => "usage"
+  | .untrusted => "untrusted" | .toolFailure => "tool_failure"
 
 instance : ToString PipelineStatus := ⟨PipelineStatus.toString⟩
 
@@ -245,11 +191,7 @@ structure PipelineResult where
 def findingFailsGate (failOn : List Tier) (f : PipelineFinding) : Bool :=
   !f.suppressed && failOn.contains f.tier
 
-/-- Canonical pipeline status decision (matching frozen `airlean.errors` precedence `1 > 4 > 3 > 0`):
-    1. Any unsuppressed finding matching `failOn` → `.findings` (exit 1)
-    2. Else any non-fatal in-run tool failure → `.toolFailure` (exit 4)
-    3. Else any untrusted condition → `.untrusted` (exit 3)
-    4. Else → `.clean` (exit 0). -/
+/-- Canonical pipeline status decision (matching frozen `airlean.errors` precedence `1 > 4 > 3 > 0`). -/
 def decidePipelineStatus (findings : List PipelineFinding) (failOn : List Tier)
     (toolFailures untrusted : List String) : PipelineStatus :=
   if findings.any (findingFailsGate failOn) then .findings
@@ -265,14 +207,8 @@ def decidePipelineExit (findings : List PipelineFinding) (failOn : List Tier)
 /-- Sorted `"<stage>=<status>"` labels for every stage in `m` that reported `"incomplete"` or `"not_run"`,
     matching `airlean.errors.incomplete_stages`. -/
 def incompleteStageLabels (m : AIRLean.Verdict.StopReasons.ChecksMatrix) : List String :=
-  let entries : List (String × AIRLean.Verdict.StopReasons.CheckStatus) := [
-    ("inter_dispatch", m.interDispatch),
-    ("stage_a", m.stageA),
-    ("stage_b", m.stageB),
-    ("stage_c", m.stageC),
-    ("stage_d", m.stageD)
-  ]
-  entries.filterMap fun (name, st) =>
+  [("inter_dispatch", m.interDispatch), ("stage_a", m.stageA),
+   ("stage_b", m.stageB), ("stage_c", m.stageC), ("stage_d", m.stageD)].filterMap fun (name, st) =>
     if st == .incomplete || st == .notRun then some s!"{name}={st.toString}" else none
 
 /-- Headline theorem 1: with no failing findings, any non-empty `toolFailures` exits 4. -/
@@ -280,76 +216,55 @@ theorem decidePipelineExit_tool_precedence (findings : List PipelineFinding) (fa
     (toolFailures untrusted : List String)
     (hno : findings.any (findingFailsGate failOn) = false) (htf : toolFailures ≠ []) :
     decidePipelineExit findings failOn toolFailures untrusted = 4 := by
-  unfold decidePipelineExit decidePipelineStatus
   cases toolFailures with
   | nil => exact absurd rfl htf
-  | cons _ _ => simp [hno, PipelineStatus.toExitCode]
+  | cons _ _ => simp [decidePipelineExit, decidePipelineStatus, hno, PipelineStatus.toExitCode]
 
 /-- Headline theorem 2: any unsuppressed finding in `failOn` always exits 1 (even with in-run tool failures). -/
 theorem decidePipelineExit_findings_precedence (findings : List PipelineFinding)
     (failOn : List Tier) (toolFailures untrusted : List String) {f : PipelineFinding}
     (hmem : f ∈ findings) (hunsup : f.suppressed = false) (htier : failOn.contains f.tier = true) :
     decidePipelineExit findings failOn toolFailures untrusted = 1 := by
-  unfold decidePipelineExit decidePipelineStatus
-  have hany : findings.any (findingFailsGate failOn) = true := by
-    rw [List.any_eq_true]
-    refine ⟨f, hmem, ?_⟩
-    rw [findingFailsGate, hunsup, htier]
-    rfl
-  simp [hany, PipelineStatus.toExitCode]
+  have hany : findings.any (findingFailsGate failOn) = true :=
+    List.any_eq_true.mpr ⟨f, hmem, by simp only [findingFailsGate, hunsup, htier]; rfl⟩
+  simp [decidePipelineExit, decidePipelineStatus, hany, PipelineStatus.toExitCode]
 
 /-- Headline theorem 3: with no tool failures or failing findings, non-empty `untrusted` exits 3. -/
 theorem decidePipelineExit_untrusted (findings : List PipelineFinding) (failOn : List Tier)
     (untrusted : List String)
     (hno : findings.any (findingFailsGate failOn) = false) (hu : untrusted ≠ []) :
     decidePipelineExit findings failOn [] untrusted = 3 := by
-  unfold decidePipelineExit decidePipelineStatus
   cases untrusted with
   | nil => exact absurd rfl hu
-  | cons _ _ => simp [hno, PipelineStatus.toExitCode]
+  | cons _ _ => simp [decidePipelineExit, decidePipelineStatus, hno, PipelineStatus.toExitCode]
 
 /-- Headline theorem 4: with no tool failures, no failing findings, and no untrusted reasons, exit is 0. -/
 theorem decidePipelineExit_clean (findings : List PipelineFinding) (failOn : List Tier)
     (hno : findings.any (findingFailsGate failOn) = false) :
     decidePipelineExit findings failOn [] [] = 0 := by
-  unfold decidePipelineExit decidePipelineStatus
-  simp [hno, PipelineStatus.toExitCode]
+  simp [decidePipelineExit, decidePipelineStatus, hno, PipelineStatus.toExitCode]
 
 /-! ## Finding rollup, `findings-v1` JSON emission, and formatters -/
 
 private def countTierActive (t : Tier) (fs : List PipelineFinding) : Nat :=
   (fs.filter fun f => !f.suppressed && f.tier == t).length
 
-private def countSuppressed (fs : List PipelineFinding) : Nat :=
-  (fs.filter (·.suppressed)).length
-
 /-- Apply canonical SHA-256 fingerprinting, non-destructive suppressions, deterministic sorting,
     and deterministic grouping by `(tier, kind, kernel, rule)` via `AIRLean.Engine.FindingsCore`. -/
 def finalizeFindings (rules : List SuppressionRule) (fs : List PipelineFinding) :
     List PipelineFinding × List FindingGroup :=
   let fingerprinted := fs.map PipelineFinding.withFingerprint
-  let engineFs := fingerprinted.map PipelineFinding.toEngineFinding
-  let suppressedEng := applySuppressions rules engineFs
-  let merged := (fingerprinted.zip suppressedEng).map fun (pf, ef) =>
-    { pf with
-      suppressed := ef.suppressed
-      suppressedReason := ef.suppressedReason }
-  let sortedEng := sortFindings suppressedEng
-  let groups := groupFindings sortedEng
-  let groupIndexOf (pf : PipelineFinding) : Nat :=
-    let k := AIRLean.Engine.FindingsCore.findingGroupKey pf.toEngineFinding
-    match groups.findIdx? (fun g => g.key == k) with
-    | some idx => idx + 1
-    | none => 0
-  let assigned := merged.map fun pf => { pf with group := groupIndexOf pf }
+  let suppressedEng := applySuppressions rules (fingerprinted.map PipelineFinding.toEngineFinding)
+  let groups := groupFindings (sortFindings suppressedEng)
+  let assigned := (fingerprinted.zip suppressedEng).map fun (pf, ef) =>
+    let pf' := { pf with suppressed := ef.suppressed, suppressedReason := ef.suppressedReason }
+    let k := AIRLean.Engine.FindingsCore.findingGroupKey pf'.toEngineFinding
+    let grp := (groups.findIdx? (·.key == k)).elim 0 (· + 1)
+    { pf' with group := grp }
   (assigned, groups)
 
 /-- Emit a schema-valid `findings-v1` JSON document. -/
 def PipelineResult.toJson (r : PipelineResult) : Json :=
-  let activeConfirmed := countTierActive .confirmed r.findings
-  let activeDefinite := countTierActive .definite r.findings
-  let activeSuspect := countTierActive .suspect r.findings
-  let supCount := countSuppressed r.findings
   Json.mkObj [
     ("schema_version", .str findingsV1SchemaVersion),
     ("schema", .str "airlean-findings"),
@@ -357,10 +272,10 @@ def PipelineResult.toJson (r : PipelineResult) : Json :=
     ("status", .str r.status.toString),
     ("exit_code", .num r.exitCode),
     ("summary", Json.mkObj [
-      ("confirmed", .num activeConfirmed),
-      ("definite", .num activeDefinite),
-      ("suspect", .num activeSuspect),
-      ("suppressed", .num supCount),
+      ("confirmed", .num (countTierActive .confirmed r.findings)),
+      ("definite", .num (countTierActive .definite r.findings)),
+      ("suspect", .num (countTierActive .suspect r.findings)),
+      ("suppressed", .num (r.findings.filter (·.suppressed)).length),
       ("total", .num r.findings.length),
       ("groups", .num r.groups.length)
     ]),
@@ -392,21 +307,15 @@ def renderPipelineText (r : PipelineResult) : String :=
     (if r.coverage.sampled > 0 then s!", {r.coverage.sampled} sampled" else "") ++
     (if r.coverage.appleReplayed > 0 then s!", {r.coverage.appleReplayed} apple-replayed" else "")
   let findingLines :=
-    if r.findings.isEmpty then
-      ["Findings: 0"]
-    else
-      s!"Findings: {r.findings.length}" ::
-      r.findings.map fun f =>
-        let sup := if f.suppressed then s!" [suppressed: {f.suppressedReason}]" else ""
-        let loc := if !f.src.isEmpty then f.src else s!"line {f.line}"
-        s!"  [{f.tier.toString.toUpper}] {f.kind} in {f.kernel} ({loc}): {f.message}{sup}"
-  let failLines :=
-    if r.toolFailures.isEmpty then []
-    else "Tool failures:" :: r.toolFailures.map (s!"  - " ++ ·)
-  let untrustedLines :=
-    if r.untrusted.isEmpty then []
-    else "Untrusted:" :: r.untrusted.map (s!"  - " ++ ·)
-  String.intercalate "\n" ([header] ++ findingLines ++ failLines ++ untrustedLines) ++ "\n"
+    if r.findings.isEmpty then ["Findings: 0"]
+    else s!"Findings: {r.findings.length}" :: r.findings.map fun f =>
+      let sup := if f.suppressed then s!" [suppressed: {f.suppressedReason}]" else ""
+      let loc := if !f.src.isEmpty then f.src else s!"line {f.line}"
+      s!"  [{f.tier.toString.toUpper}] {f.kind} in {f.kernel} ({loc}): {f.message}{sup}"
+  let bulletSec (hdr : String) (xs : List String) :=
+    if xs.isEmpty then [] else hdr :: xs.map ("  - " ++ ·)
+  String.intercalate "\n" ([header] ++ findingLines ++
+    bulletSec "Tool failures:" r.toolFailures ++ bulletSec "Untrusted:" r.untrusted) ++ "\n"
 
 /-- Format `PipelineResult` into `text`, `json`, `sarif`, `junit`, `github`, `markdown`, `xcode`,
     `html`, or `suppress` directly via `AIRLean.Report.Formats`. -/
@@ -425,55 +334,20 @@ def formatPipelineResult (fmt : String) (r : PipelineResult) (cwd? : Option Stri
 
 /-! ## Pure IO helpers (Metal toolchain, metal-host, case synthesis, in-process Stage B/C) -/
 
-private def findExistingPath : List System.FilePath → IO (Option System.FilePath)
-  | [] => pure none
-  | p :: ps => do
-    if ← p.pathExists then pure (some p)
-    else findExistingPath ps
-
 /-- Locate the standalone `airlean-metal-host` binary (outside Lean's TCB). -/
-def locateMetalHost (explicit? : Option String := none) : IO (Option System.FilePath) := do
-  match explicit? with
-  | some p =>
-    let fp : System.FilePath := p
-    if ← fp.pathExists then pure (some fp) else pure none
-  | none =>
-    let envPath? ← IO.getEnv "AIRLEAN_METAL_HOST"
-    let envCandidates : List System.FilePath := match envPath? with
-      | some p => if p.isEmpty then [] else [p]
-      | none => []
-    let appCandidates : List System.FilePath ← try
-        match (← IO.appPath).parent with
-        | some dir => pure [dir / "airlean-metal-host"]
-        | none => pure []
-      catch _ => pure []
-    let defaultCandidates : List System.FilePath := [
-      System.FilePath.mk "out/bin/airlean-metal-host",
-      System.FilePath.mk "../out/bin/airlean-metal-host",
-      System.FilePath.mk ".build/airlean-metal-host"
-    ]
-    findExistingPath (envCandidates ++ appCandidates ++ defaultCandidates)
+def locateMetalHost (explicit? : Option String := none) : IO (Option System.FilePath) :=
+  AIRLean.Native.MetalHost.locateMetalHost explicit? [System.FilePath.mk ".build/airlean-metal-host"]
 
 /-- Query `airlean-metal-host --info` via `IO.Process`. -/
 def runMetalHostInfo (explicitBin? : Option String := none) : IO (Except String Json) := do
-  match ← locateMetalHost explicitBin? with
-  | none => pure (.error "airlean-metal-host binary not found")
-  | some hostBin =>
-    try
-      let out ← IO.Process.output { cmd := hostBin.toString, args := #["--info"] }
-      let trimmed := out.stdout.trimAscii.toString
-      if out.exitCode == 0 && !trimmed.isEmpty then
-        match AIRLean.Verdict.JsonLax.parse trimmed with
-        | .ok j => pure (.ok j)
-        | .error e => pure (.error s!"airlean-metal-host returned invalid JSON: {e}")
-      else
-        let errMsg :=
-          if !out.stderr.trimAscii.toString.isEmpty then out.stderr.trimAscii.toString
-          else if !trimmed.isEmpty then trimmed
-          else s!"airlean-metal-host exited with code {out.exitCode}"
-        pure (.error errMsg)
-    catch e =>
-      pure (.error s!"failed to execute airlean-metal-host: {e}")
+  match ← AIRLean.Native.MetalHost.runHostJson explicitBin? #["--info"] ""
+      [System.FilePath.mk ".build/airlean-metal-host"] with
+  | .error e => pure (.error e)
+  | .ok (j, stderr, exitCode) =>
+    if exitCode == 0 then pure (.ok j)
+    else
+      let err := stderr.trimAscii.toString
+      pure (.error (if !err.isEmpty then err else s!"airlean-metal-host exited with code {exitCode}"))
 
 /-- Compile a `.metal` file to LLVM/AIR textual IR (`.ll`) using `xcrun -sdk macosx metal`. -/
 def compileMetalToLl (metalPath llOutPath : String) (extraFlags : List String := []) :
@@ -483,15 +357,11 @@ def compileMetalToLl (metalPath llOutPath : String) (extraFlags : List String :=
       #["-sdk", "macosx", "metal", "-x", "metal", "-S", "-emit-llvm"] ++
       extraFlags.toArray ++ #["-o", llOutPath, "-c", metalPath]
     let out ← IO.Process.output { cmd := "xcrun", args }
-    if out.exitCode == 0 then
-      pure (.ok ())
+    if out.exitCode == 0 then pure (.ok ())
     else
-      let msg :=
-        if !out.stderr.trimAscii.toString.isEmpty then out.stderr.trimAscii.toString
-        else s!"xcrun metal exited with status {out.exitCode}"
-      pure (.error msg)
-  catch e =>
-    pure (.error s!"failed to invoke xcrun metal: {e}")
+      let err := out.stderr.trimAscii.toString
+      pure (.error (if !err.isEmpty then err else s!"xcrun metal exited with status {out.exitCode}"))
+  catch e => pure (.error s!"failed to invoke xcrun metal: {e}")
 
 /-- Disassemble a `.metallib` (or its sliced embedded bitcode) to `.ll` via `xcrun` / `llvm-dis`. -/
 def disassembleMetallibToLl (metallibPath llOutPath : String) (kernel? : Option String := none) :
@@ -504,33 +374,29 @@ def disassembleMetallibToLl (metallibPath llOutPath : String) (kernel? : Option 
       let fn? : Option AIRLean.IR.Metallib.MetallibFn := match kernel? with
         | some k => mlib.functions.find? (fun f : AIRLean.IR.Metallib.MetallibFn => f.name == k)
         | none => (mlib.functions.find? (fun f : AIRLean.IR.Metallib.MetallibFn => f.kind == .kernel)) <|> mlib.functions.head?
-      match fn? with
-      | none => pure (.error s!"no matching function in metallib '{metallibPath}'")
-      | some fn =>
-        let bcPath := llOutPath ++ ".bc"
-        IO.FS.writeBinFile bcPath fn.bitcode
-        let tryDis (cmd : String) (args : Array String) : IO (Except String Unit) := do
-          try
-            let out ← IO.Process.output { cmd, args }
-            if out.exitCode == 0 then pure (Except.ok ())
-            else pure (Except.error out.stderr.trimAscii.toString)
-          catch e => pure (Except.error (toString e))
-        let res1 ← tryDis "xcrun" #["-sdk", "macosx", "metal-opt", "-S", bcPath, "-o", llOutPath]
-        let res : Except String Unit ← match res1 with
-          | Except.ok () => pure (Except.ok ())
-          | Except.error _ =>
-            let res2 ← tryDis "llvm-dis" #["-o", llOutPath, bcPath]
-            match res2 with
-            | Except.ok () => pure (Except.ok ())
-            | Except.error e2 =>
-              let res3 ← tryDis "/opt/homebrew/opt/llvm/bin/llvm-dis" #["-o", llOutPath, bcPath]
-              match res3 with
-              | Except.ok () => pure (Except.ok ())
-              | Except.error _ => pure (Except.error s!"unable to disassemble metallib bitcode: {e2}")
-        try IO.FS.removeFile bcPath catch _ => pure ()
-        pure res
-  catch e =>
-    pure (.error s!"cannot read metallib '{metallibPath}': {e}")
+      let some fn := fn? | return .error s!"no matching function in metallib '{metallibPath}'"
+      let bcPath := llOutPath ++ ".bc"
+      IO.FS.writeBinFile bcPath fn.bitcode
+      let tryDis (cmd : String) (args : Array String) : IO (Except String Unit) := do
+        try
+          let out ← IO.Process.output { cmd, args }
+          pure (if out.exitCode == 0 then .ok () else .error out.stderr.trimAscii.toString)
+        catch e => pure (.error (toString e))
+      let candidates : List (String × Array String) := [
+        ("xcrun", #["-sdk", "macosx", "metal-opt", "-S", bcPath, "-o", llOutPath]),
+        ("llvm-dis", #["-o", llOutPath, bcPath]),
+        ("/opt/homebrew/opt/llvm/bin/llvm-dis", #["-o", llOutPath, bcPath])
+      ]
+      let mut res : Except String Unit := .error ""
+      let mut err2 : String := ""
+      for ((cmd, args), idx) in candidates.zipIdx do
+        match ← tryDis cmd args with
+        | .ok () => res := .ok (); break
+        | .error e => if idx == 1 then err2 := e
+      if !res.isOk then res := .error s!"unable to disassemble metallib bitcode: {err2}"
+      try IO.FS.removeFile bcPath catch _ => pure ()
+      pure res
+  catch e => pure (.error s!"cannot read metallib '{metallibPath}': {e}")
 
 /-- Produce a textual AIR `.ll` file inside `workDir` from a `.ll`, `.metal`, or `.metallib` path. -/
 def extractAirFromPath (inputPath workDir : String) (kernel? : Option String := none)
@@ -538,49 +404,32 @@ def extractAirFromPath (inputPath workDir : String) (kernel? : Option String := 
   let llPath := (System.FilePath.mk workDir / "kernel.ll").toString
   if inputPath.endsWith ".ll" then
     try
-      let content ← IO.FS.readFile inputPath
-      IO.FS.writeFile llPath content
+      IO.FS.writeFile llPath (← IO.FS.readFile inputPath)
       pure (.ok llPath)
-    catch e =>
-      pure (.error s!"cannot read AIR file '{inputPath}': {e}")
+    catch e => pure (.error s!"cannot read AIR file '{inputPath}': {e}")
   else if inputPath.endsWith ".metallib" then
-    match ← disassembleMetallibToLl inputPath llPath kernel? with
-    | .ok () => pure (.ok llPath)
-    | .error e => pure (.error e)
+    (·.map fun _ => llPath) <$> disassembleMetallibToLl inputPath llPath kernel?
   else
-    match ← compileMetalToLl inputPath llPath extraFlags with
-    | .ok () => pure (.ok llPath)
-    | .error e => pure (.error e)
+    (·.map fun _ => llPath) <$> compileMetalToLl inputPath llPath extraFlags
 
-/-- Run Stage B directly in-process via `LeanEval.run` (zero subprocess, zero JSON-RPC). -/
-def runStageBOnCaseDir (caseDir : System.FilePath) : IO (Except String Json) := do
-  let res ← try
-      (LeanEval.run caseDir false none none).run
-    catch e =>
-      pure (.error (Json.mkObj [("status", .str "error"), ("reason", .str (toString e))]).compress)
+private def runStageOnCaseDir (act : ExceptT String IO Json) : IO (Except String Json) := do
+  let res ← try act.run catch e =>
+    pure (.error (Json.mkObj [("status", .str "error"), ("reason", .str (toString e))]).compress)
   match res with
   | .ok j => pure (.ok j)
   | .error raw =>
-    match AIRLean.Verdict.JsonLax.parse raw with
-    | .ok j => pure (.ok j)
-    | .error _ => pure (.error raw)
+    pure <| match AIRLean.Verdict.JsonLax.parse raw with
+      | .ok j => .ok j | .error _ => .error raw
+
+/-- Run Stage B directly in-process via `LeanEval.run` (zero subprocess, zero JSON-RPC). -/
+def runStageBOnCaseDir (caseDir : System.FilePath) : IO (Except String Json) :=
+  runStageOnCaseDir (LeanEval.run caseDir false none none)
 
 /-- Run Stage C symbolic search directly in-process via `LeanEval.symb`. -/
 def runStageCOnCaseDir (caseDir : System.FilePath) (cadical? : Option String := none) :
     IO (Except String Json) := do
-  let cad ← match cadical? with
-    | some c => pure c
-    | none => LeanEval.cadicalPath
-  let res ← try
-      (LeanEval.symb caseDir cad false none none).run
-    catch e =>
-      pure (.error (Json.mkObj [("status", .str "error"), ("reason", .str (toString e))]).compress)
-  match res with
-  | .ok j => pure (.ok j)
-  | .error raw =>
-    match AIRLean.Verdict.JsonLax.parse raw with
-    | .ok j => pure (.ok j)
-    | .error _ => pure (.error raw)
+  let cad ← cadical?.getDM LeanEval.cadicalPath
+  runStageOnCaseDir (LeanEval.symb caseDir cad false none none)
 
 private def parseDim3List (xs : List Nat) (fallback : Nat × Nat × Nat := (1, 1, 1)) :
     Nat × Nat × Nat :=
@@ -596,38 +445,70 @@ private def ceilDiv (a b : Nat) : Nat :=
 /-- Parse findings emitted by `LeanEval.run` or `LeanEval.symb` into `PipelineFinding` records. -/
 def parseEvalFindings (evalJson : Json) (defaultKernel : String)
     (seq? : Option Nat := none) (source : String := "sem") : List PipelineFinding :=
-  let fromFindingsArr : List PipelineFinding :=
-    (jArr evalJson "findings").map fun fj =>
-      let rawTier := jStr fj "tier" "definite"
-      let kind := jStr fj "kind" "unknown"
-      let kernel := let k := jStr fj "kernel"; if k.isEmpty then defaultKernel else k
-      let rule := jStr fj "rule"
-      let line := jNat fj "line" 0
-      let src := jStr fj "src"
-      let anchor := jStr fj "air_anchor"
-      let msg :=
-        let m := jStr fj "message"
-        if !m.isEmpty then m else jStr fj "detail" kind
-      let pf : PipelineFinding :=
-        { tier := normalizeTier rawTier
-          kind, kernel, rule, line, src, airAnchor := anchor,
-          message := msg, source, seq := seq? }
-      pf.withFingerprint
-  if !fromFindingsArr.isEmpty then
-    fromFindingsArr
-  else
-    match jGet? evalJson "fault" with
+  let fromFindingsArr := (jArr evalJson "findings").map fun fj =>
+    let kind := jStr fj "kind" "unknown"
+    let pf : PipelineFinding := {
+      tier := normalizeTier (jStr fj "tier" "definite"), kind,
+      kernel := (jStrNE? fj "kernel").getD defaultKernel,
+      rule := jStr fj "rule", line := jNat fj "line" 0, src := jStr fj "src",
+      airAnchor := jStr fj "air_anchor",
+      message := (jStrNE? fj "message").getD (jStr fj "detail" kind),
+      source, seq := seq?
+    }
+    pf.withFingerprint
+  if !fromFindingsArr.isEmpty then fromFindingsArr
+  else match jGet? evalJson "fault" with
     | some faultObj =>
       let kind := jStr faultObj "kind"
       if kind.isEmpty then []
-      else
-        let line := jNat faultObj "line" 0
-        let msg := jStr evalJson "reason" kind
-        let pf : PipelineFinding :=
-          { tier := .definite
-            kind, kernel := defaultKernel, line, message := msg, source, seq := seq? }
-        [pf.withFingerprint]
+      else [{ tier := .definite, kind, kernel := defaultKernel, line := jNat faultObj "line" 0,
+              message := jStr evalJson "reason" kind, source, seq := seq? : PipelineFinding }.withFingerprint]
     | none => []
+
+private def mkAllocJson (allocId idx space sz : Nat) (kind fname : String)
+    (generated : Array Json := #[]) : Json :=
+  Json.mkObj [
+    ("id", .num allocId), ("name", .str s!"{kind}({idx})"), ("kind", .str kind),
+    ("space", .num space), ("size", .num sz), ("file", .str fname),
+    ("generated", .arr generated), ("stale", .arr #[])
+  ]
+
+private def mkBindingJson (idx allocId offset : Nat) (kind : String) : Json :=
+  Json.mkObj [("index", .num idx), ("kind", .str kind), ("alloc", .num allocId), ("offset", .num offset)]
+
+private def mkNilBindingJson (idx : Nat) : Json :=
+  Json.mkObj [("index", .num idx), ("kind", .str "nil")]
+
+private def prepareCaseAir (workDir llPath : String) :
+    IO (Except String (System.FilePath × AIRLean.IR.Module)) := do
+  let dir : System.FilePath := workDir
+  IO.FS.createDirAll dir
+  let airBytes ← IO.FS.readBinFile llPath
+  let localLl := dir / "kernel.ll"
+  if (System.FilePath.mk llPath).toString != localLl.toString then
+    IO.FS.writeBinFile localLl airBytes
+  match AIRLean.IR.Parse.parseModule airBytes with
+  | .ok m => pure (.ok (dir, m))
+  | .error e => pure (.error s!"AIR parse error at line {e.line}: {e.msg}")
+
+private def writeCaseJson (dir : System.FilePath) (mod : AIRLean.IR.Module)
+    (kernel dispatchKind : String) (grid tg tpg : Nat × Nat × Nat)
+    (maxTgs seed maxSteps : Nat) (allocs bindings : Array Json) : IO Unit := do
+  let sampled := AIRLean.Engine.Sampling.sampleTgs
+    { x := grid.1, y := grid.2.1, z := grid.2.2 } { x := tg.1, y := tg.2.1, z := tg.2.2 } maxTgs
+  let tgJson : Array Json := sampled.toArray.map fun d => Json.arr #[.num d.x, .num d.y, .num d.z]
+  let d3 (t : Nat × Nat × Nat) : Json := Json.arr #[.num t.1, .num t.2.1, .num t.2.2]
+  let caseObj := Json.mkObj [
+    ("format", .num 1), ("air", .str "kernel.ll"), ("kernel", .str kernel),
+    ("dispatch", .str dispatchKind), ("grid", d3 grid), ("threadgroup_size", d3 tg),
+    ("threadgroups_per_grid", d3 tpg), ("threadgroups", .arr tgJson),
+    ("tg_threads", .num (if sampled.length >= 2 then 4 else 1)),
+    ("seed", .num seed), ("max_steps_per_thread", .num maxSteps),
+    ("options", Json.mkObj [("ftz", .bool (mod.compileOptions.contains "air.compile.denorms_disable"))]),
+    ("function_constants", Json.mkObj []), ("threadgroup_memory", Json.mkObj []),
+    ("allocs", .arr allocs), ("bindings", .arr bindings), ("findings_only", .bool true)
+  ]
+  IO.FS.writeFile (dir / "case.json") caseObj.compress
 
 /-- Build a self-contained `case.json` directory for a standalone kernel `.ll` file with zero-initialized
     buffers for every buffer argument of `kernel`. -/
@@ -636,300 +517,112 @@ def buildSyntheticCaseDir (workDir llPath kernel : String)
     (maxTgs : Nat := 16) (maxSteps : Nat := 100000) (seed : Nat := 1) :
     IO (Except String System.FilePath) := do
   try
-    let dir : System.FilePath := workDir
-    IO.FS.createDirAll dir
-    let airBytes ← IO.FS.readBinFile llPath
-    let localLl := dir / "kernel.ll"
-    if (System.FilePath.mk llPath).toString != localLl.toString then
-      IO.FS.writeBinFile localLl airBytes
-    let mod ← match AIRLean.IR.Parse.parseModule airBytes with
-      | .ok m => pure m
-      | .error e => return .error s!"AIR parse error at line {e.line}: {e.msg}"
+    let (dir, mod) ← match ← prepareCaseAir workDir llPath with
+      | .ok p => pure p | .error e => return .error e
     let some ki := mod.kernels.find? (·.name == kernel)
       | return .error s!"kernel '{kernel}' not found in AIR module"
     let (gx, gy, gz) := parseDim3List grid (16, 1, 1)
     let (tx, ty, tz) := parseDim3List tg (min gx 16, 1, 1)
-    let tpgX := ceilDiv gx tx
-    let tpgY := ceilDiv gy ty
-    let tpgZ := ceilDiv gz tz
-    let sampled := AIRLean.Engine.Sampling.sampleTgs
-      { x := gx, y := gy, z := gz } { x := tx, y := ty, z := tz } maxTgs
-    let tgJson : Array Json := sampled.toArray.map fun d =>
-      Json.arr #[.num d.x, .num d.y, .num d.z]
     let mut allocs : Array Json := #[]
     let mut bindings : Array Json := #[]
     let mut allocId : Nat := 0
     for ka in ki.args do
       if ka.kind == .buffer && !ka.unused then
         let idx := ka.location.getD allocId
-        let sz := match bufSizes[allocId]? with
-          | some s => s
-          | none =>
-            let defaultElems := gx * gy * gz
-            max 64 (defaultElems * 4)
+        let sz := (bufSizes[allocId]?).getD (max 64 (gx * gy * gz * 4))
         let fname := s!"a{allocId}.bin"
         IO.FS.writeBinFile (dir / fname) (ByteArray.mk (Array.replicate sz 0))
-        allocs := allocs.push (Json.mkObj [
-          ("id", .num allocId),
-          ("name", .str s!"buffer({idx})"),
-          ("kind", .str "buffer"),
-          ("space", .num 1),
-          ("size", .num sz),
-          ("file", .str fname),
-          ("generated", .arr #[]),
-          ("stale", .arr #[])
-        ])
-        bindings := bindings.push (Json.mkObj [
-          ("index", .num idx),
-          ("kind", .str "buffer"),
-          ("alloc", .num allocId),
-          ("offset", .num 0)
-        ])
+        allocs := allocs.push (mkAllocJson allocId idx 1 sz "buffer" fname)
+        bindings := bindings.push (mkBindingJson idx allocId 0 "buffer")
         allocId := allocId + 1
-    let ftz := mod.compileOptions.contains "air.compile.denorms_disable"
-    let caseObj := Json.mkObj [
-      ("format", .num 1),
-      ("air", .str "kernel.ll"),
-      ("kernel", .str kernel),
-      ("dispatch", .str "threads"),
-      ("grid", Json.arr #[.num gx, .num gy, .num gz]),
-      ("threadgroup_size", Json.arr #[.num tx, .num ty, .num tz]),
-      ("threadgroups_per_grid", Json.arr #[.num tpgX, .num tpgY, .num tpgZ]),
-      ("threadgroups", .arr tgJson),
-      ("tg_threads", .num (if sampled.length >= 2 then 4 else 1)),
-      ("seed", .num seed),
-      ("max_steps_per_thread", .num maxSteps),
-      ("options", Json.mkObj [("ftz", .bool ftz)]),
-      ("function_constants", Json.mkObj []),
-      ("threadgroup_memory", Json.mkObj []),
-      ("allocs", .arr allocs),
-      ("bindings", .arr bindings),
-      ("findings_only", .bool true)
-    ]
-    IO.FS.writeFile (dir / "case.json") caseObj.compress
+    writeCaseJson dir mod kernel "threads" (gx, gy, gz) (tx, ty, tz)
+      (ceilDiv gx tx, ceilDiv gy ty, ceilDiv gz tz) maxTgs seed maxSteps allocs bindings
     pure (.ok dir)
-  catch e =>
-    pure (.error s!"failed to build case directory: {e}")
+  catch e => pure (.error s!"failed to build case directory: {e}")
 
 /-! ## Recording analysis pipeline (`analyzeRecordingIO`) -/
 
 private def readOptionalFile (path : String) : IO (Option String) := do
   let fp : System.FilePath := path
-  if ← fp.pathExists then
-    try
-      let txt ← IO.FS.readFile fp
-      pure (some txt)
-    catch _ => pure none
-  else
-    pure none
+  if ← fp.pathExists then try some <$> IO.FS.readFile fp catch _ => pure none
+  else pure none
 
 private def kernelMatchesFilter (opts : PipelineOpts) (kernel : String) : Bool :=
-  let incPats := opts.kernelFilter.filter (fun p => !p.isEmpty)
-  let skipPats := opts.skipKernel.filter (fun p => !p.isEmpty)
-  let passInclude :=
-    incPats.isEmpty || incPats.any (fun pat => AIRLean.Rec.Info.matchKernelPattern pat kernel)
-  let passSkip :=
-    !(skipPats.any (fun pat => AIRLean.Rec.Info.matchKernelPattern pat kernel))
-  passInclude && passSkip
+  let incPats := opts.kernelFilter.filter (!·.isEmpty)
+  let skipPats := opts.skipKernel.filter (!·.isEmpty)
+  (incPats.isEmpty || incPats.any (AIRLean.Rec.Info.matchKernelPattern · kernel)) &&
+  !skipPats.any (AIRLean.Rec.Info.matchKernelPattern · kernel)
+
+private def hazardTierToTier (t : AIRLean.HazardRules.Tier) : Tier :=
+  Tier.ofString (AIRLean.Hazard.TraceExtract.tierStr t)
 
 private def launchViolationToFinding (v : AIRLean.Hazard.TraceExtract.LaunchViolation) :
     PipelineFinding :=
-  let t : Tier := match v.tier with
-    | .confirmed => .confirmed
-    | .definite => .definite
-    | _ => .suspect
-  let pf : PipelineFinding :=
-    { tier := t
-      kind := "launch-limit"
-      kernel := v.kernel
-      rule := v.rule
-      message := s!"{v.what}: observed {v.observed} exceeds limit {v.limit}"
-      source := "launch"
-      seq := some v.seq }
-  pf.withFingerprint
+  ({ tier := hazardTierToTier v.tier, kind := "launch-limit", kernel := v.kernel, rule := v.rule,
+     message := s!"{v.what}: observed {v.observed} exceeds limit {v.limit}",
+     source := "launch", seq := some v.seq : PipelineFinding }).withFingerprint
 
-private def gpuErrorToFinding (r : AIRLean.Hazard.TraceExtract.GpuErrorRecord) :
-    PipelineFinding :=
-  let t : Tier := match r.classification.tier with
-    | .confirmed => .confirmed
-    | .definite => .definite
-    | _ => .suspect
-  let pf : PipelineFinding :=
-    { tier := t
-      kind := "gpu-error"
-      kernel := r.kernel
-      rule := r.classification.errorClass
-      message := if r.error.isEmpty then r.classification.errorClass else r.error
-      source := "hazard" }
-  pf.withFingerprint
+private def gpuErrorToFinding (r : AIRLean.Hazard.TraceExtract.GpuErrorRecord) : PipelineFinding :=
+  ({ tier := hazardTierToTier r.classification.tier, kind := "gpu-error", kernel := r.kernel,
+     rule := r.classification.errorClass,
+     message := if r.error.isEmpty then r.classification.errorClass else r.error,
+     source := "hazard" : PipelineFinding }).withFingerprint
 
 private def buildRecordedCaseDir (rec : AIRLean.Rec.Recording) (d : AIRLean.Rec.Dispatch)
     (workDir llPath : String) (opts : PipelineOpts) : IO (Except String System.FilePath) := do
   try
-    let dir : System.FilePath := workDir
-    IO.FS.createDirAll dir
-    let airBytes ← IO.FS.readBinFile llPath
-    let localLl := dir / "kernel.ll"
-    if (System.FilePath.mk llPath).toString != localLl.toString then
-      IO.FS.writeBinFile localLl airBytes
-    let mod ← match AIRLean.IR.Parse.parseModule airBytes with
-      | .ok m => pure m
-      | .error e => return .error s!"AIR parse error at line {e.line}: {e.msg}"
+    let (dir, mod) ← match ← prepareCaseAir workDir llPath with
+      | .ok p => pure p | .error e => return .error e
     let (gx, gy, gz) := parseDim3List d.grid.toList (1, 1, 1)
     let (tx, ty, tz) := parseDim3List d.tpt.toList (1, 1, 1)
-    let tpgArr := d.threadgroupsPerGrid
-    let (tpgX, tpgY, tpgZ) := parseDim3List tpgArr.toList (ceilDiv gx tx, ceilDiv gy ty, ceilDiv gz tz)
-    let sampled := AIRLean.Engine.Sampling.sampleTgs
-      { x := gx, y := gy, z := gz } { x := tx, y := ty, z := tz } opts.maxTgs
-    let tgJson : Array Json := sampled.toArray.map fun tg =>
-      Json.arr #[.num tg.x, .num tg.y, .num tg.z]
-    let mut allocs : Array Json := #[]
-    let mut bindings : Array Json := #[]
-    let mut allocId : Nat := 0
-    let mut seenIndices : List Nat := []
+    let tpg := parseDim3List d.threadgroupsPerGrid.toList (ceilDiv gx tx, ceilDiv gy ty, ceilDiv gz tz)
+    let writeAlloc (idx space offset : Nat) (kind : String) (bs : ByteArray)
+        (gen : Array Json) (st : Array Json × Array Json × Nat × List Nat) :
+        IO (Array Json × Array Json × Nat × List Nat) := do
+      let (curA, curB, curId, seen) := st
+      let fname := s!"a{curId}.bin"
+      IO.FS.writeBinFile (dir / fname) bs
+      pure (curA.push (mkAllocJson curId idx space bs.size kind fname gen),
+            curB.push (mkBindingJson idx curId offset kind), curId + 1, idx :: seen)
     let materializeBuffer (idx : Nat) (b : AIRLean.Rec.Binding) (space : Nat)
-        (curAllocs : Array Json) (curBindings : Array Json) (curAllocId : Nat) :
-        IO (Array Json × Array Json × Nat) := do
+        (st : Array Json × Array Json × Nat × List Nat) : IO (Array Json × Array Json × Nat × List Nat) := do
       let (rawBytes, wasReadOk) ← match b.data with
-        | some src =>
-          try
-            let bs ← rec.bytes src
-            pure (bs, true)
-          catch _ =>
-            pure (ByteArray.mk (Array.replicate (min b.length 65536) 0), false)
-        | none =>
-          pure (ByteArray.mk (Array.replicate (min b.length 65536) 0), false)
+        | some src => try pure (← rec.bytes src, true)
+          catch _ => pure (ByteArray.mk (Array.replicate (min b.length 65536) 0), false)
+        | none => pure (ByteArray.mk (Array.replicate (min b.length 65536) 0), false)
       let sz := max b.length rawBytes.size
-      let padded :=
-        if rawBytes.size < sz then
-          rawBytes ++ ByteArray.mk (Array.replicate (sz - rawBytes.size) 0)
-        else rawBytes
-      let fname := s!"a{curAllocId}.bin"
-      IO.FS.writeBinFile (dir / fname) padded
-      let generatedRanges : Array Json :=
+      let padded := if rawBytes.size < sz then rawBytes ++ ByteArray.mk (Array.replicate (sz - rawBytes.size) 0) else rawBytes
+      let gen : Array Json :=
         if wasReadOk && b.valid then
           if rawBytes.size < sz then #[Json.arr #[.num rawBytes.size, .num sz]] else #[]
         else if sz > 0 then #[Json.arr #[.num 0, .num sz]] else #[]
-      let allocs' := curAllocs.push (Json.mkObj [
-        ("id", .num curAllocId),
-        ("name", .str s!"buffer({idx})"),
-        ("kind", .str "buffer"),
-        ("space", .num space),
-        ("size", .num sz),
-        ("file", .str fname),
-        ("generated", .arr generatedRanges),
-        ("stale", .arr #[])
-      ])
-      let bindings' := curBindings.push (Json.mkObj [
-        ("index", .num idx),
-        ("kind", .str "buffer"),
-        ("alloc", .num curAllocId),
-        ("offset", .num b.offset)
-      ])
-      pure (allocs', bindings', curAllocId + 1)
-    let materializeBytes (idx : Nat) (bs : ByteArray) (space : Nat)
-        (curAllocs : Array Json) (curBindings : Array Json) (curAllocId : Nat) :
-        IO (Array Json × Array Json × Nat) := do
-      let fname := s!"a{curAllocId}.bin"
-      IO.FS.writeBinFile (dir / fname) bs
-      let allocs' := curAllocs.push (Json.mkObj [
-        ("id", .num curAllocId),
-        ("name", .str s!"bytes({idx})"),
-        ("kind", .str "bytes"),
-        ("space", .num space),
-        ("size", .num bs.size),
-        ("file", .str fname),
-        ("generated", .arr #[]),
-        ("stale", .arr #[])
-      ])
-      let bindings' := curBindings.push (Json.mkObj [
-        ("index", .num idx),
-        ("kind", .str "bytes"),
-        ("alloc", .num curAllocId),
-        ("offset", .num 0)
-      ])
-      pure (allocs', bindings', curAllocId + 1)
+      writeAlloc idx space b.offset "buffer" padded gen st
+    let mut st : Array Json × Array Json × Nat × List Nat := (#[], #[], 0, [])
     match mod.kernels.find? (·.name == d.kernel) with
     | some ki =>
       for ka in ki.args do
         if ka.kind != .buffer then continue
         let idx := ka.location.getD 0
-        if seenIndices.contains idx then continue
+        if st.2.2.2.contains idx then continue
         let idxInt : Int := Int.ofNat idx
-        match d.buffers.find? (fun b => b.index == idxInt) with
-        | some b =>
-          let (a', b', id') ← materializeBuffer idx b (ka.addressSpace.getD 1) allocs bindings allocId
-          allocs := a'
-          bindings := b'
-          allocId := id'
-          seenIndices := idx :: seenIndices
-        | none =>
-          match d.bytesArgs.find? (fun p => p.1 == idxInt) with
-          | some (_, bs) =>
-            let (a', b', id') ← materializeBytes idx bs (ka.addressSpace.getD 2) allocs bindings allocId
-            allocs := a'
-            bindings := b'
-            allocId := id'
-            seenIndices := idx :: seenIndices
-          | none =>
-            if d.nilBuffers.contains idxInt then
-              bindings := bindings.push (Json.mkObj [
-                ("index", .num idx),
-                ("kind", .str "nil")
-              ])
-              seenIndices := idx :: seenIndices
+        match d.buffers.find? (·.index == idxInt) with
+        | some b => st ← materializeBuffer idx b (ka.addressSpace.getD 1) st
+        | none => match d.bytesArgs.find? (·.1 == idxInt) with
+          | some (_, bs) => st ← writeAlloc idx (ka.addressSpace.getD 2) 0 "bytes" bs #[] st
+          | none => if d.nilBuffers.contains idxInt then
+              st := (st.1, st.2.1.push (mkNilBindingJson idx), st.2.2.1, idx :: st.2.2.2)
     | none =>
       for b in d.buffers do
-        if b.index < 0 then continue
-        let idx := b.index.toNat
-        if seenIndices.contains idx then continue
-        let (a', b', id') ← materializeBuffer idx b 1 allocs bindings allocId
-        allocs := a'
-        bindings := b'
-        allocId := id'
-        seenIndices := idx :: seenIndices
+        if b.index >= 0 && !st.2.2.2.contains b.index.toNat then st ← materializeBuffer b.index.toNat b 1 st
       for (bi, bs) in d.bytesArgs do
-        if bi < 0 then continue
-        let idx := bi.toNat
-        if seenIndices.contains idx then continue
-        let (a', b', id') ← materializeBytes idx bs 2 allocs bindings allocId
-        allocs := a'
-        bindings := b'
-        allocId := id'
-        seenIndices := idx :: seenIndices
+        if bi >= 0 && !st.2.2.2.contains bi.toNat then st ← writeAlloc bi.toNat 2 0 "bytes" bs #[] st
       for ni in d.nilBuffers do
-        if ni < 0 then continue
-        let idx := ni.toNat
-        if seenIndices.contains idx then continue
-        bindings := bindings.push (Json.mkObj [
-          ("index", .num idx),
-          ("kind", .str "nil")
-        ])
-        seenIndices := idx :: seenIndices
-    let ftz := mod.compileOptions.contains "air.compile.denorms_disable"
-    let caseObj := Json.mkObj [
-      ("format", .num 1),
-      ("air", .str "kernel.ll"),
-      ("kernel", .str d.kernel),
-      ("dispatch", .str d.dispatchKind),
-      ("grid", Json.arr #[.num gx, .num gy, .num gz]),
-      ("threadgroup_size", Json.arr #[.num tx, .num ty, .num tz]),
-      ("threadgroups_per_grid", Json.arr #[.num tpgX, .num tpgY, .num tpgZ]),
-      ("threadgroups", .arr tgJson),
-      ("tg_threads", .num (if sampled.length >= 2 then 4 else 1)),
-      ("seed", .num opts.seed),
-      ("max_steps_per_thread", .num opts.maxStepsPerThread),
-      ("options", Json.mkObj [("ftz", .bool ftz)]),
-      ("function_constants", Json.mkObj []),
-      ("threadgroup_memory", Json.mkObj []),
-      ("allocs", .arr allocs),
-      ("bindings", .arr bindings),
-      ("findings_only", .bool true)
-    ]
-    IO.FS.writeFile (dir / "case.json") caseObj.compress
+        if ni >= 0 && !st.2.2.2.contains ni.toNat then
+          st := (st.1, st.2.1.push (mkNilBindingJson ni.toNat), st.2.2.1, ni.toNat :: st.2.2.2)
+    writeCaseJson dir mod d.kernel d.dispatchKind (gx, gy, gz) (tx, ty, tz) tpg
+      opts.maxTgs opts.seed opts.maxStepsPerThread st.1 st.2.1
     pure (.ok dir)
-  catch e =>
-    pure (.error s!"failed to materialize recorded case: {e}")
+  catch e => pure (.error s!"failed to materialize recorded case: {e}")
 
 private def analyzeSingleDispatchIO (rec : AIRLean.Rec.Recording) (d : AIRLean.Rec.Dispatch)
     (llRes : Except String String) (workDir : String) (opts : PipelineOpts)
@@ -937,75 +630,40 @@ private def analyzeSingleDispatchIO (rec : AIRLean.Rec.Recording) (d : AIRLean.R
     IO (Array PipelineFinding × AIRLean.Coverage.Fact × Array String) := do
   let mut findings : Array PipelineFinding := #[]
   let mut notes : Array String := #[]
-  let fact : AIRLean.Coverage.Fact ← match llRes with
-    | .error e =>
-      let rep : AIRLean.Coverage.Rep := {
-        how := "compile", unsupported := "", error := e, ll := false, own := true,
-        run := 0, total := totalTgs, timeLimited := false, exact := allExact
-      }
-      pure { sel := .chosen, rep := some rep, skipped := !allExact, replay := none }
+  let mkFact (how unsup err : String) (ll : Bool) (run : Nat) : AIRLean.Coverage.Fact :=
+    { sel := .chosen, skipped := !allExact, replay := none,
+      rep := some { how, unsupported := unsup, error := err, ll, own := true,
+                    run, total := totalTgs, timeLimited := false, exact := allExact } }
+  let fact ← match llRes with
+    | .error e => pure (mkFact "compile" "" e false 0)
     | .ok llPath =>
       match ← buildRecordedCaseDir rec d workDir llPath opts with
-      | .error e =>
-        let rep : AIRLean.Coverage.Rep := {
-          how := "case", unsupported := "", error := e, ll := true, own := true,
-          run := 0, total := totalTgs, timeLimited := false, exact := allExact
-        }
-        pure { sel := .chosen, rep := some rep, skipped := !allExact, replay := none }
+      | .error e => pure (mkFact "case" "" e true 0)
       | .ok caseDir =>
         match ← runStageBOnCaseDir caseDir with
-        | .error e =>
-          let rep : AIRLean.Coverage.Rep := {
-            how := "stageb", unsupported := "", error := e, ll := true, own := true,
-            run := 0, total := totalTgs, timeLimited := false, exact := allExact
-          }
-          pure { sel := .chosen, rep := some rep, skipped := !allExact, replay := none }
+        | .error e => pure (mkFact "stageb" "" e true 0)
         | .ok evJson =>
           let statusStr := jStr evJson "status"
           let stageBFindings := parseEvalFindings evJson d.kernel (some d.seq) "sem"
-          for pf in stageBFindings do
-            findings := findings.push pf
-          let runTgs := match jArr? evJson "threadgroups" with
-            | some a => a.length
-            | none => if statusStr == "ok" then min totalTgs opts.maxTgs else 0
-          let unsup := if statusStr == "unsupported" && stageBFindings.isEmpty then
-            jStr evJson "reason" "unsupported" else ""
+          findings := findings ++ stageBFindings.toArray
+          let runTgs := (jArr? evJson "threadgroups").elim
+            (if statusStr == "ok" then min totalTgs opts.maxTgs else 0) (·.length)
+          let unsup := if statusStr == "unsupported" && stageBFindings.isEmpty then jStr evJson "reason" "unsupported" else ""
           let errStr := if statusStr == "error" then jStr evJson "reason" "error" else ""
-          let rep : AIRLean.Coverage.Rep := {
-            how := "stageb", unsupported := unsup, error := errStr, ll := true, own := true,
-            run := runTgs, total := totalTgs, timeLimited := false, exact := allExact
-          }
           if opts.symbolic then
             match ← runStageCOnCaseDir caseDir opts.cadical with
-            | .ok symJson =>
-              for pf in parseEvalFindings symJson d.kernel (some d.seq) "symb" do
-                findings := findings.push pf
-            | .error e =>
-              notes := notes.push s!"symbolic check skipped for {d.kernel}: {e}"
-          pure { sel := .chosen, rep := some rep, skipped := !allExact, replay := none }
+            | .ok symJson => findings := findings ++ (parseEvalFindings symJson d.kernel (some d.seq) "symb").toArray
+            | .error e => notes := notes.push s!"symbolic check skipped for {d.kernel}: {e}"
+          pure (mkFact "stageb" unsup errStr true runTgs)
   try IO.FS.removeDirAll workDir catch _ => pure ()
   pure (findings, fact, notes)
 
-/-- Direct in-process Lean 4 recording analysis pipeline.
-    1. Validates recording-v2 via `AIRLean.Rec.Validate` & summarizes via `AIRLean.Rec.Info`.
-    2. Extracts inter-dispatch hazard traces & launch-limit checks via `AIRLean.Hazard.TraceExtract`
-       + `AIRLean.HazardRules` (unless `opts.noHazard`).
-    3. Deduplicates AIR compilation/disassembly per unique kernel source/library, then runs
-       Stage B directly via `LeanEval.run` (+ optional Stage C `LeanEval.symb`) in parallel across
-       CPU cores via `IO.asTask` while preserving deterministic result order.
-    4. Optionally queries `airlean-metal-host` when `opts.gpu = true` and `AIRLEAN_NO_GPU != "1"`.
-    5. Runs coverage rollup (`AIRLean.Coverage`), canonical fingerprinting/grouping/suppression
-       (`AIRLean.Engine.FindingsCore`), and canonical exit code computation. -/
+/-- Direct in-process Lean 4 recording analysis pipeline. -/
 def analyzeRecordingIO (recPath : String) (opts : PipelineOpts := {}) :
     IO (Except String PipelineResult) := do
-  let text ← try
-      IO.FS.readFile recPath
-    catch e =>
-      return .error s!"cannot read recording '{recPath}': {e}"
+  let text ← try IO.FS.readFile recPath catch e => return .error s!"cannot read recording '{recPath}': {e}"
   let metaText? ← if opts.includeSidecars then readOptionalFile (recPath ++ ".meta.jsonl") else pure none
   let eventsText? ← if opts.includeSidecars then readOptionalFile (recPath ++ ".events.jsonl") else pure none
-
-  -- 1. Validate recording-v2 & compute recording info
   let valRep := AIRLean.Rec.Validate.validateJsonl text .dispatch
   let recInfo := AIRLean.Rec.Info.computeInfoFromJsonl text metaText? eventsText?
   let mut toolFailures : Array String := #[]
@@ -1013,136 +671,91 @@ def analyzeRecordingIO (recPath : String) (opts : PipelineOpts := {}) :
   let mut notes : Array String := #[]
   let mut rawFindings : Array PipelineFinding := #[]
   let mut hazardSummary? : Option Json := none
-
   if !valRep.isValid then
     for iss in valRep.errors.take 10 do
       toolFailures := toolFailures.push s!"recording validation line {iss.line}: {iss.message}"
   if !valRep.gaps.isEmpty then
     notes := notes.push s!"recording has {valRep.gaps.length} sequence gap(s)"
-
-  -- 2. Inter-dispatch hazards & launch limits
   if !opts.noHazard then
-    match eventsText? with
-    | some evTxt =>
+    if let some evTxt := eventsText? then
       match AIRLean.Hazard.TraceExtract.parseTraceJsonl evTxt with
-      | .error e =>
-        notes := notes.push s!"events trace parse warning: {e}"
+      | .error e => notes := notes.push s!"events trace parse warning: {e}"
       | .ok trace =>
         let launchViols := AIRLean.Hazard.TraceExtract.extractLaunchViolations trace
         let gpuErrs := AIRLean.Hazard.TraceExtract.extractGpuErrors trace
         let remObs := AIRLean.Hazard.TraceExtract.extractRemanence trace
         let ringObs := AIRLean.Hazard.TraceExtract.extractFrameRing trace trace.frameSlots
         let assumptions := AIRLean.Hazard.TraceExtract.buildHazardAssumptions trace
-        for v in launchViols do
-          rawFindings := rawFindings.push (launchViolationToFinding v)
-        for g in gpuErrs do
-          rawFindings := rawFindings.push (gpuErrorToFinding g)
+        rawFindings := rawFindings ++ (launchViols.map launchViolationToFinding).toArray ++
+          (gpuErrs.map gpuErrorToFinding).toArray
         hazardSummary? := some (Json.mkObj [
-          ("launch_violations", .num launchViols.length),
-          ("gpu_errors", .num gpuErrs.length),
-          ("remanence_obligations", .num remObs.length),
-          ("frame_ring_obligations", .num ringObs.length),
+          ("launch_violations", .num launchViols.length), ("gpu_errors", .num gpuErrs.length),
+          ("remanence_obligations", .num remObs.length), ("frame_ring_obligations", .num ringObs.length),
           ("assumptions", AIRLean.Hazard.TraceExtract.hazardAssumptionsToJson assumptions)
         ])
-    | none => pure ()
-
-  -- 3. Stage B (LeanEval.run) + optional Stage C (LeanEval.symb) over recorded dispatches
   let mut covFacts : Array AIRLean.Coverage.Fact := #[]
   let mut perKernelSeen : Std.HashMap String Nat := {}
   let runTmpDir ← IO.FS.createTempDir
   let cacheDir := (runTmpDir / "aircache").toString
   let mut airCache : Std.HashMap String (Except String String) := {}
-  let recOpenRes : Except String AIRLean.Rec.Recording ← try
-      let r ← AIRLean.Rec.Recording.open recPath
-      pure (Except.ok r)
-    catch e =>
-      pure (Except.error (toString e))
+  let recOpenRes : Except String AIRLean.Rec.Recording ←
+    try Except.ok <$> AIRLean.Rec.Recording.open recPath catch e => pure (.error (toString e))
   match recOpenRes with
-  | Except.error e =>
-    toolFailures := toolFailures.push s!"recording reader failed: {e}"
-  | Except.ok rec =>
-    let dispatches ← try
-        rec.forDispatches #[] fun acc _ _ d => pure (acc.push d)
-      catch e =>
-        toolFailures := toolFailures.push s!"failed iterating dispatches: {e}"
-        pure #[]
+  | .error e => toolFailures := toolFailures.push s!"recording reader failed: {e}"
+  | .ok rec =>
+    let dispatches ← try rec.forDispatches #[] fun acc _ _ d => pure (acc.push d)
+      catch e => toolFailures := toolFailures.push s!"failed iterating dispatches: {e}"; pure #[]
     let mut workItems : Array (Nat × AIRLean.Rec.Dispatch × Except String String × String × Nat × Bool) := #[]
     for d in dispatches do
-      -- Direct per-dispatch launch-limit check via HazardRules even without events sidecar
       if !opts.noHazard then
-        let (gx, gy, gz) := parseDim3List d.grid.toList (1, 1, 1)
-        let (tx, ty, tz) := parseDim3List d.tpt.toList (1, 1, 1)
+        let grid3 := parseDim3List d.grid.toList (1, 1, 1)
+        let tpt3 := parseDim3List d.tpt.toList (1, 1, 1)
         let directViols := AIRLean.Hazard.TraceExtract.checkLaunchLimits {
-          kernel := d.kernel, seq := d.seq, tpt := (tx, ty, tz),
-          grid := (gx, gy, gz), dispatchKind := d.dispatchKind
+          kernel := d.kernel, seq := d.seq, tpt := tpt3, grid := grid3, dispatchKind := d.dispatchKind
         }
-        for v in directViols do
-          rawFindings := rawFindings.push (launchViolationToFinding v)
+        rawFindings := rawFindings ++ (directViols.map launchViolationToFinding).toArray
       let seenCount := perKernelSeen.getD d.kernel 0
-      let withinCap := match opts.maxPerKernel with
-        | none => true
-        | some cap => seenCount < cap
-      if !kernelMatchesFilter opts d.kernel || !withinCap then
+      if !kernelMatchesFilter opts d.kernel || !(opts.maxPerKernel.elim true (seenCount < ·)) then
         covFacts := covFacts.push { sel := .filtered, rep := none, skipped := false, replay := none }
         continue
       perKernelSeen := perKernelSeen.insert d.kernel (seenCount + 1)
-      let tpgArr := d.threadgroupsPerGrid
-      let (tpgX, tpgY, tpgZ) := parseDim3List tpgArr.toList (1, 1, 1)
+      let (tpgX, tpgY, tpgZ) := parseDim3List d.threadgroupsPerGrid.toList (1, 1, 1)
       let totalTgs := max 1 (tpgX * tpgY * tpgZ)
       let allExact := d.buffers.all (·.valid)
       if !opts.sem then
         covFacts := covFacts.push { sel := .chosen, rep := none, skipped := !allExact, replay := none }
         continue
-      -- Compile or disassemble AIR once per unique (source / libraryPath+kernel) across the recording
-      let llRes : Except String String ← match d.source, d.libraryPath with
-        | some srcTxt, _ => do
-          let key := "src:" ++ AIRLean.Rec.Sha256.hex (AIRLean.Rec.Sha256.hash srcTxt.toUTF8)
-          match airCache[key]? with
-          | some cached => pure cached
-          | none =>
-            let itemDir := s!"{cacheDir}/k{airCache.size}"
-            try IO.FS.createDirAll itemDir catch _ => pure ()
-            let metalPath := s!"{itemDir}/kernel.metal"
-            let llPath := s!"{itemDir}/kernel.ll"
-            IO.FS.writeFile metalPath srcTxt
-            let res ← match ← compileMetalToLl metalPath llPath with
-              | .ok () => pure (.ok llPath)
-              | .error e => pure (.error e)
-            airCache := airCache.insert key res
-            pure res
+      let getOrBuildAir (key : String) (build : String → IO (Except String String))
+          (cache : Std.HashMap String (Except String String)) :
+          IO (Except String String × Std.HashMap String (Except String String)) := do
+        match cache[key]? with
+        | some cached => pure (cached, cache)
+        | none =>
+          let itemDir := s!"{cacheDir}/k{cache.size}"
+          try IO.FS.createDirAll itemDir catch _ => pure ()
+          let res ← build itemDir
+          pure (res, cache.insert key res)
+      let (llRes, airCache') ← match d.source, d.libraryPath with
+        | some srcTxt, _ =>
+          getOrBuildAir ("src:" ++ AIRLean.Rec.Sha256.hex (AIRLean.Rec.Sha256.hash srcTxt.toUTF8))
+            (fun itemDir => do
+              let mp := s!"{itemDir}/kernel.metal"; let lp := s!"{itemDir}/kernel.ll"
+              IO.FS.writeFile mp srcTxt; (·.map fun _ => lp) <$> compileMetalToLl mp lp) airCache
         | none, some libPath =>
-          let key := s!"lib:{libPath}:{d.kernel}"
-          match airCache[key]? with
-          | some cached => pure cached
-          | none =>
-            let itemDir := s!"{cacheDir}/k{airCache.size}"
-            try IO.FS.createDirAll itemDir catch _ => pure ()
-            let res ← extractAirFromPath libPath itemDir (some d.kernel)
-            airCache := airCache.insert key res
-            pure res
-        | none, none =>
-          pure (.error "no source or library path recorded")
+          getOrBuildAir s!"lib:{libPath}:{d.kernel}" (fun itemDir => extractAirFromPath libPath itemDir (some d.kernel)) airCache
+        | none, none => pure (.error "no source or library path recorded", airCache)
+      airCache := airCache'
       let factIdx := covFacts.size
       covFacts := covFacts.push { sel := .chosen, rep := none, skipped := !allExact, replay := none }
-      let workDir := (runTmpDir / s!"pipe-{factIdx}-{d.seq}").toString
-      workItems := workItems.push (factIdx, d, llRes, workDir, totalTgs, allExact)
-
-    -- Evaluate independent dispatches in bounded parallel batches (at most 4 concurrent dispatches
-    -- x 4 threadgroup workers = 16 threads) so peak RSS stays bounded on large recordings while
-    -- preserving deterministic result order.
+      workItems := workItems.push (factIdx, d, llRes, (runTmpDir / s!"pipe-{factIdx}-{d.seq}").toString, totalTgs, allExact)
     if h1 : workItems.size == 1 then
-      let (factIdx, d, llRes, workDir, totalTgs, allExact) := workItems[0]'(by
-        have heq : workItems.size = 1 := beq_iff_eq.mp h1
-        omega)
+      let (factIdx, d, llRes, workDir, totalTgs, allExact) := workItems[0]'(by have := beq_iff_eq.mp h1; omega)
       let (fs, fact, ns) ← analyzeSingleDispatchIO rec d llRes workDir opts totalTgs allExact
-      covFacts := covFacts.set! factIdx fact
-      rawFindings := rawFindings ++ fs
-      notes := notes ++ ns
+      covFacts := covFacts.set! factIdx fact; rawFindings := rawFindings ++ fs; notes := notes ++ ns
     else if workItems.size > 1 then
-      let batchSize : Nat := 4
       let mut start : Nat := 0
       while start < workItems.size do
-        let stop := min workItems.size (start + batchSize)
+        let stop := min workItems.size (start + 4)
         let mut tasks : Array (Nat × Task (Except IO.Error (Array PipelineFinding × AIRLean.Coverage.Fact × Array String))) := #[]
         for idx in [start:stop] do
           if hIdx : idx < workItems.size then
@@ -1152,94 +765,56 @@ def analyzeRecordingIO (recPath : String) (opts : PipelineOpts := {}) :
         for (factIdx, t) in tasks do
           match t.get with
           | .ok (fs, fact, ns) =>
-            covFacts := covFacts.set! factIdx fact
-            rawFindings := rawFindings ++ fs
-            notes := notes ++ ns
-          | .error e =>
-            toolFailures := toolFailures.push s!"parallel dispatch task failed: {e}"
+            covFacts := covFacts.set! factIdx fact; rawFindings := rawFindings ++ fs; notes := notes ++ ns
+          | .error e => toolFailures := toolFailures.push s!"parallel dispatch task failed: {e}"
         start := stop
   try IO.FS.removeDirAll runTmpDir catch _ => pure ()
-
-  -- 4. Optional Stage A GPU host query via `airlean-metal-host`
   let noGpuEnv ← IO.getEnv "AIRLEAN_NO_GPU"
   let gpuReplay? : Option Json ←
     if opts.gpu && noGpuEnv != some "1" then
       match ← runMetalHostInfo opts.hostBin with
       | .ok j => pure (some j)
-      | .error msg =>
-        notes := notes.push s!"GPU stage unavailable: {msg}"
-        pure none
-    else
-      pure none
-
-  -- 5. Coverage rollup, finding finalization, exit code
+      | .error msg => notes := notes.push s!"GPU stage unavailable: {msg}"; pure none
+    else pure none
   let claims := AIRLean.Coverage.claims opts.sem covFacts.toList
   let coverage := PipelineCoverage.ofClaims claims
-  if coverage.launches > 0 && claims.nothing then
-    untrusted := untrusted.push "no launches analysed"
-  match opts.requireCoverage with
-  | some (num, den) =>
+  if coverage.launches > 0 && claims.nothing then untrusted := untrusted.push "no launches analysed"
+  if let some (num, den) := opts.requireCoverage then
     if AIRLean.Coverage.below coverage.full coverage.launches num den then
       untrusted := untrusted.push s!"coverage {coverage.full}/{coverage.launches} below required {num}/{den}"
-  | none => pure ()
-
   let (finalFindings, groups) := finalizeFindings opts.suppressions rawFindings.toList
   let hasActiveFor (srcPred : String → Bool) : Bool :=
     finalFindings.any fun f => srcPred f.source && findingFailsGate opts.failOn f
-  let stageAStatus : AIRLean.Verdict.StopReasons.CheckStatus :=
-    if !opts.gpu then .notRequested
-    else if hasActiveFor (· == "gpu") then .failed
-    else if gpuReplay?.isSome then .passed
-    else .notRun
-  let stageBStatus : AIRLean.Verdict.StopReasons.CheckStatus :=
-    if !opts.sem then .notRequested
-    else if hasActiveFor (· == "sem") then .failed
+  let covIncomplete := coverage.sampled > 0 || coverage.timeLimited > 0 ||
+    !coverage.notAnalysed.isEmpty || coverage.full < coverage.launches
+  let stageEvalStatus (enabled : Bool) (src : String) (extraIncomplete : Bool := false) :
+      AIRLean.Verdict.StopReasons.CheckStatus :=
+    if !enabled then .notRequested
+    else if hasActiveFor (· == src) then .failed
     else if coverage.launches == 0 || claims.nothing then .notRun
-    else if coverage.sampled > 0 || coverage.timeLimited > 0 ||
-            !coverage.notAnalysed.isEmpty || coverage.full < coverage.launches then .incomplete
-    else .passed
-  let stageCStatus : AIRLean.Verdict.StopReasons.CheckStatus :=
-    if !opts.symbolic then .notRequested
-    else if hasActiveFor (· == "symb") then .failed
-    else if coverage.launches == 0 || claims.nothing then .notRun
-    else if notes.any (fun n => n.startsWith "symbolic check skipped") ||
-            coverage.sampled > 0 || coverage.timeLimited > 0 ||
-            !coverage.notAnalysed.isEmpty || coverage.full < coverage.launches then .incomplete
-    else .passed
-  let interDispatchStatus : AIRLean.Verdict.StopReasons.CheckStatus :=
-    if opts.noHazard then .notRequested
-    else if hasActiveFor (fun s => s == "launch" || s == "hazard") then .failed
+    else if extraIncomplete || covIncomplete then .incomplete
     else .passed
   let checks : AIRLean.Verdict.StopReasons.ChecksMatrix := {
-    stageA := stageAStatus
-    stageB := stageBStatus
-    stageC := stageCStatus
-    stageD := .notRequested
-    interDispatch := interDispatchStatus
+    stageA := if !opts.gpu then .notRequested else if hasActiveFor (· == "gpu") then .failed
+      else if gpuReplay?.isSome then .passed else .notRun,
+    stageB := stageEvalStatus opts.sem "sem",
+    stageC := stageEvalStatus opts.symbolic "symb" (notes.any (·.startsWith "symbolic check skipped")),
+    stageD := .notRequested,
+    interDispatch := if opts.noHazard then .notRequested
+      else if hasActiveFor (fun s => s == "launch" || s == "hazard") then .failed else .passed
   }
   if opts.strictComplete then
-    for lbl in incompleteStageLabels checks do
-      untrusted := untrusted.push s!"strict-complete: {lbl}"
-
+    for lbl in incompleteStageLabels checks do untrusted := untrusted.push s!"strict-complete: {lbl}"
   let toolFailuresL := toolFailures.toList
   let untrustedL := untrusted.toList
-  let notesL := notes.toList
-  let status := decidePipelineStatus finalFindings opts.failOn toolFailuresL untrustedL
-  let exitCode := decidePipelineExit finalFindings opts.failOn toolFailuresL untrustedL
   pure (.ok {
-    recording := recPath
-    status
-    exitCode
-    findings := finalFindings
-    groups
-    coverage
-    toolFailures := toolFailuresL
-    untrusted := untrustedL
-    notes := notesL
-    recordingInfo := some recInfo.toJson
-    hazardSummary := hazardSummary?
-    gpuReplay := gpuReplay?
-    checks
+    recording := recPath,
+    status := decidePipelineStatus finalFindings opts.failOn toolFailuresL untrustedL,
+    exitCode := decidePipelineExit finalFindings opts.failOn toolFailuresL untrustedL,
+    findings := finalFindings, groups, coverage, toolFailures := toolFailuresL,
+    untrusted := untrustedL, notes := notes.toList,
+    recordingInfo := some recInfo.toJson, hazardSummary := hazardSummary?,
+    gpuReplay := gpuReplay?, checks
   })
 
 end AIRLean.Native.Pipeline

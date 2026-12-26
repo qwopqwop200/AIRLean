@@ -8,26 +8,10 @@ import Cmd.JsonRpc
 
 namespace AIRLean.Cmd.AirCheck
 
-/-!
-`lake exe airlean-bin airlean-check CERT [--recording REC] [--math FILE] [--rcp FILE]`: re-check a
-witness certificate (`airlean verify` calls it, `AIRLean.Rec.Cert`); a fault finding of the
-interpreter is replayed by `AIRLean.Check.Replay` on `AIRLean.Check.Machine.concrete`.
-`--math FILE`: the running GPU's measured math tables (`AIRLean.Sem.MathTab`); with them the machine
-computes the tabled functions and `simdgroup_matrix` products (the machine's `measured`).
-`--rcp FILE`: the running GPU's measured fast fp32 reciprocal table (2^23 signed bytes,
-`AIRLean.Sem.FastDiv`); with it (under `ftz = true`) the machine computes computed-divisor
-index-path fast fp32 divisions (`measuredRcp`).
-Prints `VERDICT: REASON`; exit 0 verified, 1 refuted, 3 cannot check, 2 usage.
-
-Persistent server mode:
-`lake exe airlean-bin airlean-check --serve [--math FILE] [--rcp FILE] [--max-* N]`
-Reads one JSON request object per line on stdin:
-  `{"cert": "CERT.json", "recording": "REC.jsonl" (optional), "rcp": "RCP.raw" (optional), "max_bytes": N, ...}`
-  or `{"cert_json": {...}, "recording": ...}`
-and writes one compact JSON response line per request on stdout (flushed immediately):
-  `{"verdict": "verified"|"refuted"|"cannot check", "exit": 0|1|3, "reason": "..."}`
-Exits 0 cleanly on stdin EOF.
--/
+/-! `lake exe airlean-bin airlean-check CERT [--recording REC] [--math FILE] [--rcp FILE]`
+or `--serve [--math FILE] [--rcp FILE] [--max-* N]`: re-checks witness certificates via
+`AIRLean.Rec.Cert` / `AIRLean.Rec.DeciderCert` / `AIRLean.Check.Replay`.
+Exit 0 verified, 1 refuted, 3 cannot check, 2 usage. -/
 
 open Lean AIRLean.Rec.Cert AIRLean.Check AIRLean.JsonUtil AIRLean.Cmd.JsonRpc
 
@@ -39,7 +23,19 @@ structure CliOpts where
   rcp? : Option String := none
   lim : Replay.Limits := {}
 
-def parseArgs (args : List String) : Except String CliOpts := do
+private def strFlags : List (String × (CliOpts → String → CliOpts)) := [
+  ("--recording", fun o v => { o with rec? := some v }),
+  ("--math", fun o v => { o with math? := some v }),
+  ("--rcp", fun o v => { o with rcp? := some v })]
+
+private def limFlags : List (String × (Replay.Limits → Nat → Replay.Limits)) := [
+  ("--max-bytes", fun l n => { l with maxBytes := n }),
+  ("--max-steps", fun l n => { l with stepCap := n }),
+  ("--max-moves", fun l n => { l with moveCap := n }),
+  ("--max-trace", fun l n => { l with traceCap := n }),
+  ("--max-releases", fun l n => { l with releaseCap := n })]
+
+def parseArgs (args : List String) : Except String CliOpts :=
   let rec go (rest : List String) (o : CliOpts) : Except String CliOpts := do
     match rest with
     | [] =>
@@ -49,72 +45,48 @@ def parseArgs (args : List String) : Except String CliOpts := do
       else if o.cert?.isSome then pure o
       else throw "missing certificate path"
     | "--serve" :: xs => go xs { o with serve := true }
-    | "--recording" :: r :: xs =>
-      if r.isEmpty || r.startsWith "-" then throw "missing value for --recording"
-      else go xs { o with rec? := some r }
-    | "--math" :: m :: xs =>
-      if m.isEmpty || m.startsWith "-" then throw "missing value for --math"
-      else go xs { o with math? := some m }
-    | "--rcp" :: r :: xs =>
-      if r.isEmpty || r.startsWith "-" then throw "missing value for --rcp"
-      else go xs { o with rcp? := some r }
-    | "--max-bytes" :: v :: xs =>
-      let some n := v.toNat? | throw s!"invalid --max-bytes: {v}"
-      go xs { o with lim := { o.lim with maxBytes := n } }
-    | "--max-steps" :: v :: xs =>
-      let some n := v.toNat? | throw s!"invalid --max-steps: {v}"
-      go xs { o with lim := { o.lim with stepCap := n } }
-    | "--max-moves" :: v :: xs =>
-      let some n := v.toNat? | throw s!"invalid --max-moves: {v}"
-      go xs { o with lim := { o.lim with moveCap := n } }
-    | "--max-trace" :: v :: xs =>
-      let some n := v.toNat? | throw s!"invalid --max-trace: {v}"
-      go xs { o with lim := { o.lim with traceCap := n } }
-    | "--max-releases" :: v :: xs =>
-      let some n := v.toNat? | throw s!"invalid --max-releases: {v}"
-      go xs { o with lim := { o.lim with releaseCap := n } }
-    | flag :: xs =>
+    | flag :: v :: xs =>
+      if let some set := strFlags.lookup flag then
+        if v.isEmpty || v.startsWith "-" then throw s!"missing value for {flag}"
+        else go xs (set o v)
+      else if let some set := limFlags.lookup flag then
+        let some n := v.toNat? | throw s!"invalid {flag}: {v}"
+        go xs { o with lim := set o.lim n }
+      else if flag.startsWith "-" then throw s!"unknown option: {flag}"
+      else if o.cert?.isSome then throw s!"unexpected argument: {flag}"
+      else go (v :: xs) { o with cert? := some flag }
+    | [flag] =>
       if flag.startsWith "-" then throw s!"unknown option: {flag}"
       else if o.cert?.isSome then throw s!"unexpected argument: {flag}"
-      else go xs { o with cert? := some flag }
+      else go [] { o with cert? := some flag }
   go args {}
 
 private def loadRcpFile (f : String) : IO (Except String ByteArray) := do
   try
     let bytes ← IO.FS.readBinFile f
-    if bytes.size != 1 <<< 23 then
-      return .error s!"{f}: not a reciprocal table"
-    return .ok bytes
-  catch e =>
-    return .error s!"{f}: {e}"
+    return if bytes.size != 1 <<< 23 then .error s!"{f}: not a reciprocal table" else .ok bytes
+  catch e => return .error s!"{f}: {e}"
 
 def checkCertJson (tab? : Option AIRLean.Sem.MathTab.Tab) (rcp? : Option ByteArray) (cert : Json)
     (recArg : Option String) (lim : Replay.Limits) :
     IO (Verdict × String × Option AIRLean.Verdict.Seal.Record) := do
-  let certFtz? : Option Bool := jBool? cert "ftz"
-  let certNax : Bool := jBool cert "nax"
-  let certNaxCoop : Bool := certNax && jBool cert "nax_coop_verified"
-  let certNaxConv : Bool := certNax && jBool cert "nax_conv2d_verified"
+  let certNax := jBool cert "nax"
   let mach (mod : AIRLean.IR.Module) : Machine _ _ :=
-    let m := Machine.concrete mod certFtz? certNax certNaxCoop certNaxConv
+    let m := Machine.concrete mod (jBool? cert "ftz") certNax
+      (certNax && jBool cert "nax_coop_verified") (certNax && jBool cert "nax_conv2d_verified")
     let m := match tab? with
       | none => m
-      | some t =>
-        { m with ops := AIRLean.Sem.MathTab.ops t m.ftz m.ops, measured := true,
-                 measuredExp2 := t.hasExp2, measuredTableFtz := t.tableFtz }
+      | some t => { m with ops := AIRLean.Sem.MathTab.ops t m.ftz m.ops, measured := true,
+                           measuredExp2 := t.hasExp2, measuredTableFtz := t.tableFtz }
     match rcp? with
     | none => m
-    | some t =>
-      { m with ops := AIRLean.Sem.FastDiv.ops t m.ops, measuredRcp := true }
+    | some t => { m with ops := AIRLean.Sem.FastDiv.ops t m.ops, measuredRcp := true }
   let replay cert r d raw air := Replay.hook mach cert r d raw air lim
-  let version := (cert.getObjVal? "schema_version").toOption.bind AIRLean.Rec.Cert.intOf
-  let schemaOk := (cert.getObjVal? "schema").toOption == some (.str AIRLean.Rec.Cert.SCHEMA) &&
-    (version == some 1 || version == some 2)
-  let dec := jStr cert "decider"
-  if schemaOk && !dec.isEmpty then
+  let version := (jGet? cert "schema_version").bind AIRLean.Rec.Cert.intOf
+  let schemaOk := jStr? cert "schema" == some AIRLean.Rec.Cert.SCHEMA && (version == some 1 || version == some 2)
+  if schemaOk && !(jStr cert "decider").isEmpty then
     let ((st, why), s?) ← AIRLean.Rec.DeciderCert.checkWithSeal cert recArg
-    let v : Verdict := match st with
-      | .verified => .verified | .refuted => .refuted | .cannotCheck => .cannotCheck
+    let v : Verdict := match st with | .verified => .verified | .refuted => .refuted | .cannotCheck => .cannotCheck
     return (v, why, if v == .verified then s? else none)
   else
     let (v, why) ← run cert recArg replay
@@ -148,74 +120,61 @@ def checkCertPath (tab? : Option AIRLean.Sem.MathTab.Tab) (rcp? : Option ByteArr
   catch e => pure (Verdict.cannotCheck, s!"cannot read the certificate: {e}", none)
 
 private def reqOptNat (j : Json) (k : String) (d : Nat) : Except String Nat :=
-  match j.getObjVal? k with
-  | .error _ | .ok .null => .ok d
-  | .ok (.num n) =>
-    if n.exponent == 0 && n.mantissa ≥ 0 then .ok n.mantissa.toNat
-    else .error s!"invalid {k}: expected non-negative integer"
-  | .ok _ => .error s!"invalid {k}: expected non-negative integer"
+  match jGet? j k with
+  | none | some .null => .ok d
+  | some (.num n) => if n.exponent == 0 && n.mantissa ≥ 0 then .ok n.mantissa.toNat
+                     else .error s!"invalid {k}: expected non-negative integer"
+  | some _ => .error s!"invalid {k}: expected non-negative integer"
+
+private def reqOptStr (j : Json) (k : String) (d : Option String) : Except String (Option String) :=
+  match jGet? j k with
+  | none | some .null => .ok d
+  | some (.str s) => .ok (if s.isEmpty then d else some s)
+  | some _ => .error s!"invalid {k}: expected string or null"
 
 private def reqLimits (base : Replay.Limits) (j : Json) : Except String Replay.Limits := do
-  pure {
-    maxBytes := ← reqOptNat j "max_bytes" base.maxBytes,
-    stepCap := ← reqOptNat j "max_steps" base.stepCap,
-    moveCap := ← reqOptNat j "max_moves" base.moveCap,
-    traceCap := ← reqOptNat j "max_trace" base.traceCap,
-    releaseCap := ← reqOptNat j "max_releases" base.releaseCap }
+  pure { maxBytes := ← reqOptNat j "max_bytes" base.maxBytes,
+         stepCap := ← reqOptNat j "max_steps" base.stepCap,
+         moveCap := ← reqOptNat j "max_moves" base.moveCap,
+         traceCap := ← reqOptNat j "max_trace" base.traceCap,
+         releaseCap := ← reqOptNat j "max_releases" base.releaseCap }
+
+private def appendIfVerified (v : Verdict) (seal? : Option AIRLean.Verdict.Seal.Record) : IO Unit := do
+  if v == Verdict.verified then if let some rec := seal? then AIRLean.Verdict.Seal.appendRecord rec
 
 def handleServeLine (tab? : Option AIRLean.Sem.MathTab.Tab) (defaultRcp? : Option ByteArray)
     (defaultRec? : Option String) (defaultLim : Replay.Limits) (line : String) : IO Json := do
+  let runReq : ExceptT String IO (Verdict × String × Option AIRLean.Verdict.Seal.Record) := do
+    let parsed ← ExceptT.mk <| pure (Json.parse line |>.mapError (s!"invalid request JSON: {·}"))
+    let req@(.obj _) := parsed | throw "invalid request JSON: expected JSON object"
+    let recArg ← ExceptT.mk <| pure (reqOptStr req "recording" defaultRec?)
+    let rcpOverride? ← ExceptT.mk <| pure (reqOptStr req "rcp" none)
+    let lim ← ExceptT.mk <| pure (reqLimits defaultLim req)
+    let rcp? ← match rcpOverride? with
+      | none => pure defaultRcp?
+      | some f => some <$> ExceptT.mk (loadRcpFile f)
+    match jGet? req "cert_json" with
+    | some c@(.obj _) => liftM (checkCertJson tab? rcp? c recArg lim)
+    | none | some .null =>
+      match jGet? req "cert" with
+      | some (.str p) => if p.isEmpty then throw "invalid cert: empty path" else liftM (checkCertPath tab? rcp? p recArg lim)
+      | none | some .null => throw "missing cert or cert_json in request"
+      | some _ => throw "invalid cert: expected string"
+    | some _ => throw "invalid cert_json: expected JSON object"
   let (v, why, seal?) ← try
-      match Json.parse line with
-      | .error e => pure (Verdict.cannotCheck, s!"invalid request JSON: {e}", none)
-      | .ok req@(.obj _) =>
-        let recArg? : Except String (Option String) := match req.getObjVal? "recording" with
-          | .error _ | .ok .null => .ok defaultRec?
-          | .ok (.str s) => .ok (if s.isEmpty then defaultRec? else some s)
-          | .ok _ => .error "invalid recording: expected string or null"
-        let rcpPath? : Except String (Option String) := match req.getObjVal? "rcp" with
-          | .error _ | .ok .null => .ok none
-          | .ok (.str s) => .ok (if s.isEmpty then none else some s)
-          | .ok _ => .error "invalid rcp: expected string or null"
-        match recArg?, rcpPath?, reqLimits defaultLim req with
-        | .error e, _, _ => pure (Verdict.cannotCheck, e, none)
-        | _, .error e, _ => pure (Verdict.cannotCheck, e, none)
-        | _, _, .error e => pure (Verdict.cannotCheck, e, none)
-        | .ok recArg, .ok rcpOverride?, .ok lim =>
-          let reqRcp? : Except String (Option ByteArray) ← match rcpOverride? with
-            | none => pure (.ok defaultRcp?)
-            | some f => do
-              match ← loadRcpFile f with
-              | .ok bytes => pure (.ok (some bytes))
-              | .error e => pure (.error e)
-          match reqRcp? with
-          | .error e => pure (Verdict.cannotCheck, e, none)
-          | .ok rcp? =>
-            match req.getObjVal? "cert_json" with
-            | .ok c@(.obj _) => checkCertJson tab? rcp? c recArg lim
-            | .error _ | .ok .null =>
-              match req.getObjVal? "cert" with
-              | .ok (.str certPath) =>
-                if certPath.isEmpty then pure (Verdict.cannotCheck, "invalid cert: empty path", none)
-                else checkCertPath tab? rcp? certPath recArg lim
-              | .error _ | .ok .null => pure (Verdict.cannotCheck, "missing cert or cert_json in request", none)
-              | .ok _ => pure (Verdict.cannotCheck, "invalid cert: expected string", none)
-            | .ok _ => pure (Verdict.cannotCheck, "invalid cert_json: expected JSON object", none)
-      | .ok _ => pure (Verdict.cannotCheck, "invalid request JSON: expected JSON object", none)
+      match ← runReq.run with | .ok r => pure r | .error e => pure (Verdict.cannotCheck, e, none)
     catch e => pure (Verdict.cannotCheck, s!"request failed: {e}", none)
-  if v == Verdict.verified then
-    if let some rec := seal? then
-      AIRLean.Verdict.Seal.appendRecord rec
-  return Json.mkObj [
-    ("verdict", .str v.text),
-    ("exit", (v.exit.toNat : Json)),
-    ("reason", .str why)]
+  appendIfVerified v seal?
+  return Json.mkObj [("verdict", .str v.text), ("exit", (v.exit.toNat : Json)), ("reason", .str why)]
 
 def serveLoop (tab? : Option AIRLean.Sem.MathTab.Tab) (defaultRcp? : Option ByteArray)
     (defaultRec? : Option String) (defaultLim : Replay.Limits) : IO UInt32 :=
-  runLinesIO fun line => do
-    let resp ← handleServeLine tab? defaultRcp? defaultRec? defaultLim line
-    pure (some resp.compress)
+  runLinesIO fun line => (some ·.compress) <$> handleServeLine tab? defaultRcp? defaultRec? defaultLim line
+
+private def loadOpt {α} (p? : Option String) (load : String → IO (Except String α)) : IO (Option (Option α)) :=
+  match p? with
+  | none => pure (some none)
+  | some f => do match ← load f with | .ok v => pure (some (some v)) | .error e => IO.eprintln e; pure none
 
 def main (args : List String) : IO UInt32 := do
   let opts ← match parseArgs args with
@@ -223,27 +182,13 @@ def main (args : List String) : IO UInt32 := do
     | .error e =>
       IO.eprintln s!"usage: airlean-check CERT.json [--recording REC.jsonl] [--math FILE] [--rcp FILE] [--max-bytes N] [--max-steps N] [--max-moves N] [--max-trace N] [--max-releases N] | airlean-check --serve [--math FILE] [--rcp FILE] [--max-* N] ({e})"
       return 2
-  let tab? ← match opts.math? with
-    | none => pure none
-    | some f =>
-      let bytes ← try IO.FS.readBinFile f
-        catch e => IO.eprintln s!"{f}: {e}"; return 2
-      match AIRLean.Sem.MathTab.Tab.ofBytes bytes with
-      | .ok t => pure (some t)
-      | .error e => IO.eprintln s!"{f}: {e}"; return 2
-  let rcp? ← match opts.rcp? with
-    | none => pure none
-    | some f =>
-      match ← loadRcpFile f with
-      | .ok bytes => pure (some bytes)
-      | .error e => IO.eprintln e; return 2
-  if opts.serve then
-    return ← serveLoop tab? rcp? opts.rec? opts.lim
-  let certPath := opts.cert?.getD ""
-  let (v, why, seal?) ← checkCertPath tab? rcp? certPath opts.rec? opts.lim
-  if v == Verdict.verified then
-    if let some rec := seal? then
-      AIRLean.Verdict.Seal.appendRecord rec
+  let some tab? ← loadOpt opts.math? (fun f => do
+    try pure ((AIRLean.Sem.MathTab.Tab.ofBytes (← IO.FS.readBinFile f)).mapError (s!"{f}: {·}"))
+    catch e => pure (.error s!"{f}: {e}")) | return 2
+  let some rcp? ← loadOpt opts.rcp? loadRcpFile | return 2
+  if opts.serve then return ← serveLoop tab? rcp? opts.rec? opts.lim
+  let (v, why, seal?) ← checkCertPath tab? rcp? (opts.cert?.getD "") opts.rec? opts.lim
+  appendIfVerified v seal?
   IO.println s!"{v.text}: {why}"
   return v.exit
 

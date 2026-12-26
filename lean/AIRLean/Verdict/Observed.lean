@@ -5,49 +5,7 @@ import AIRLean.Verdict.Ggml
 import AIRLean.Verdict.FuzzGate
 import AIRLean.Verdict.CrossFrameworkGate
 
-/-!
-# CONFIRMED from GPU observations alone
-
-Some CONFIRMED verdicts rest on what the GPU did, with no model of the kernel: a library raises
-an internal error on the GPU and not on the CPU, an output is wrong past 2^31 and right below
-it, a ggml test case aborts again in a fresh process. The observations (error texts, which run
-was exact, the harness's comparison numbers) are trusted inputs: hashed and quoted, not
-checked. The reasoning from them is here, one rule per producer, each a list of named
-conditions: a finding is CONFIRMED exactly when every condition holds (`confirmed_all`), and
-`lake exe airlean-bin verdictcheck` answers `observed` requests with the conditions that fail.
-
-* `fuzz`: a wrong output, in `Verdict/FuzzGate.lean`.
-* `gpu-error`: the GPU run raised a library-internal error
-  (`classify`), three runs raised the
-  same exception type and class, the CPU backend ran the same inputs without raising, and a
-  standalone repro raised it again in a fresh process.
-* `worker-crash`: three GPU replays of the case each died from
-  the same library-internal signal (SIGSEGV, SIGBUS, SIGABRT), the CPU replay exited cleanly
-  (read here from its output: its last JSON line reports no error), and the worker did not hang.
-* `metamorphic`: an exact-class relation (not a shape difference)
-  violated 3/3 on the GPU with finite inputs; the CPU backend satisfies it, or cannot run it while
-  the float64 reference judges a GPU variant wrong; reproduced in a fresh process.
-* `boundary-rows`: replicated rows wrong (or a
-  library-internal error) at R rows, again in a fresh process at the same first row (the same
-  error), with the control at fewer rows and the CPU backend at R exact.
-* `large-stride`: the trigger layout's largest row offset
-  is past the 32-bit limit and its output is wrong; the control layout's stays at or below the
-  limit and its output is exact; the CPU stream or a contiguous copy is exact; a second fresh
-  process is wrong at the same positions; a landing layout's `same` run is exact.
-* `large-tensor`: the test fails on the GPU in three fresh processes and
-  passes on the CPU.
-* `ggml`: the outcome kind `ggmlKind` derives from the
-  harness record (a Metal-phase crash or abort, a compute error, NMSE
-  above test-backend-ops' tolerance with a self-consistent CPU, a guard overwrite) is a reported
-  one and the same in a re-run (at the same location unless a crash, `ggmlLoc`); a large-offset
-  case's control below 2^31 is `ok`. The locations and the large-offset flag are read from the
-  records and the case spec (`Verdict/Ggml.lean`).
-
-Model choices (fail closed to SUSPECT, never a false CONFIRMED): `pyLower`
-maps ASCII letters and the two other characters whose lower case holds an ASCII letter (U+0130,
-U+212A); `etype`'s alphanumeric check takes every non-ASCII character as alphanumeric; JSON numbers
-compare as exact decimals.
--/
+/-! # CONFIRMED from GPU observations alone (`AIRLean.Verdict.Observed`) -/
 
 namespace AIRLean.Verdict.Observed
 open Lean AIRLean.Verdict AIRLean.JsonUtil
@@ -57,244 +15,177 @@ def failing (cs : List (String × Bool)) : List String :=
   cs.filterMap fun p => if p.2 then none else some p.1
 
 theorem failing_nil {cs : List (String × Bool)} (h : failing cs = []) : ∀ p ∈ cs, p.2 = true := fun p hp => by
-  have := (List.filterMap_eq_nil_iff.mp h) p hp
-  cases hc : p.2 <;> simp_all
+  have := (List.filterMap_eq_nil_iff.mp h) p hp; cases hc : p.2 <;> simp_all
 
-/-! ## String helpers -/
+/-! ## String & GPU error helpers -/
 
-/-- `str.lower()` of one character, for matching ASCII tokens. -/
 def lowerChar (c : Char) : String :=
   if 'A' ≤ c && c ≤ 'Z' then c.toLower.toString
-  else if c.toNat == 0x130 then "i̇"
-  else if c.toNat == 0x212A then "k"
-  else c.toString
+  else if c.toNat == 0x130 then "i̇" else if c.toNat == 0x212A then "k" else c.toString
 
 def pyLower (s : String) : String := String.join (s.toList.map lowerChar)
 
-/-- `str.strip()`. -/
 def pyStrip (s : String) : String :=
   String.ofList ((s.toList.dropWhile pySpace).reverse.dropWhile pySpace).reverse
 
 def str (j : Json) : String := (asStr? j).getD ""
 
-/-! ## GPU error classes (`triage.classify_gpu_error`) -/
-
 def INTERNAL := "internal"
 def REJECTION := "rejection"
 def UNKNOWN := "unknown"
 
-/-- `triage.INTERNAL_ERR_ALLOW`: texts of library-internal failures. -/
 def internalAllow : List String :=
   ["unable to load kernel", "unable to load function", "failed to create pipeline",
    "failed to create function state object", "mtlcompiler", "program_source",
    "internal assert failed", "failed assertion"]
 
-/-- `triage.REJECTION_DENY`: intended rejections; checked first, always wins. -/
 def rejectionDeny : List String :=
   ["not supported on mps", "not implemented for", "not implemented", "notimplemented",
    "not supported", "unsupported", "not yet supported", "nyi:", "nyi ", "out of memory",
    "outofmemory", "insufficient memory", "bad_alloc", "failed to allocate", "memory allocation",
    "cannot allocate"]
 
-/-- `triage.REJECTION_TYPES`. -/
 def rejectionTypes : List String :=
   ["NotImplementedError", "ValueError", "TypeError", "MemoryError", "IndexError", "KeyError"]
 
-/-- `triage.INTERNAL_SIGNALS`. -/
 def internalSignal (s : Int) : Option String :=
   ([(11, "SIGSEGV"), (10, "SIGBUS"), (6, "SIGABRT")].find? (·.1 == s)).map (·.2)
 
-/-- The exception type an error text starts with, or "". A non-ASCII character counts as
-alphanumeric here, failing closed so unrelated heads are never conflated. -/
 def etype (err : String) : String :=
   let head := pyStrip ((err.splitOn ":").headD "")
   let core := head.toList.filter fun c => c != '_' && c != '.'
   if !core.isEmpty && core.all (fun c => c.isAlphanum || c.toNat ≥ 128) then head else ""
 
-/-- `triage.classify_gpu_error(err, kb, signal)`: (class, token). `kb`: the matched known bug's
-`internal_error` text ("" for none). -/
 def classify (err kb : String) (signal : Option Int) : String × String :=
   let text := pyLower err
   let et := etype err
   if signal.isNone && rejectionTypes.contains et then (REJECTION, et)
   else match rejectionDeny.find? (contains text ·) with
     | some t => (REJECTION, pyStrip t)
-    | none =>
-      match signal with
-      | some s => match internalSignal s.natAbs with
-        | some n => (INTERNAL, n)
-        | none => (UNKNOWN, "")
-      | none =>
-        match internalAllow.find? (contains text ·) with
+    | none => match signal with
+      | some s => (internalSignal s.natAbs).map (INTERNAL, ·) |>.getD (UNKNOWN, "")
+      | none => match internalAllow.find? (contains text ·) with
         | some t => (INTERNAL, t)
         | none => if kb != "" && contains text (pyLower kb) then (INTERNAL, pyLower kb) else (UNKNOWN, "")
 
 /-! ## The rules -/
 
-def arr (j : Json) (k : String) : List Json := jArr j k
-
+abbrev arr := jArr
 def isFalse (j : Json) : Bool := j == .bool false
 
 private def strictIntCmp (rel : Int → Int → Prop) [DecidableRel rel] (j : Json) (k : String) (lo : Int) : Bool :=
-  match strictInt (get j k) with | some r => decide (rel lo r) | none => false
+  (strictInt (get j k)).any fun r => decide (rel lo r)
 
 private abbrev strictIntGe := strictIntCmp (· ≤ ·)
 private abbrev strictIntGt := strictIntCmp (· < ·)
-
 private def isFreshRepro (j : Json) : Bool := pyEq (get j "fresh") (.str "REPRODUCED")
+private abbrev cTrue (l k : String) (j : Json) := (l, isTrue (get j k))
+private abbrev cNot (l k : String) (j : Json) := (l, !truthy (get j k))
+private abbrev cEq (l k v : String) (j : Json) := (l, pyEq (get j k) (.str v))
+private abbrev cReps3 (j : Json) := ("3/3", strictIntGe j "reps" 3)
+private abbrev cFresh (j : Json) := ("fresh", isFreshRepro j)
 
-/-- `triage._error_path`: `errors` the three GPU runs' error texts (null: did not raise),
-`kb_internal`, `cpu_error` (null: the CPU backend ran without raising), `fresh` the standalone
-repro's result in a fresh process. -/
 def gpuError (j : Json) : List (String × Bool) :=
-  let kb := str (get j "kb_internal")
-  let errs := arr j "errors"
-  let e1 := str (errs.headD .null)
-  let c := classify e1 kb none
+  let kb := str (get j "kb_internal"); let errs := arr j "errors"
+  let e1 := str (errs.headD .null); let c := classify e1 kb none
   [("internal", c.1 == INTERNAL),
-   ("3/3", errs.length == 3 && errs.all fun
-      | .str s => etype s == etype e1 && classify s kb none == c
-      | _ => false),
-   ("cpu", get? j "cpu_error" == some .null),
-   ("fresh", pyEq (get j "fresh") (.str "REPRODUCED"))]
+   ("3/3", errs.length == 3 && errs.all fun | .str s => etype s == etype e1 && classify s kb none == c | _ => false),
+   ("cpu", get? j "cpu_error" == some .null), cFresh j]
 
-/-- The class of one dead GPU replay `[rc, output tail]` (`crash_triage`: a signal, not the
-hang marker -999). -/
-def deathClass (g : Json) : String × String :=
-  match g with
-  | .arr #[rc, .str tail] => match strictInt rc with
+def deathClass : Json → String × String
+  | .arr #[rc, .str tail] =>
+    match strictInt rc with
     | some r => if r < 0 && r != -999 then classify tail "" (some (-r)) else (UNKNOWN, "")
     | none => (UNKNOWN, "")
   | _ => (UNKNOWN, "")
 
-/-- `str.splitlines()`'s line boundaries. -/
 def lineBreak (c : Char) : Bool :=
   let n := c.toNat
   (10 ≤ n && n ≤ 13) || (28 ≤ n && n ≤ 30) || n == 0x85 || n == 0x2028 || n == 0x2029
 
-/-- Check that a CPU replay exited with 0 and the last line of its output that
-starts with `{` (stripped) is a JSON object (`JsonLax.parse`) whose `error` is null or absent. -/
 def cpuReplayClean (rc tail : Json) : Bool :=
   strictInt rc == some (0 : Int) &&
-    match ((str tail).split lineBreak).toList.reverse.map (pyStrip ·.toString) |>.find? (startsWith · "{") with
-    | some l => match JsonLax.parse l with
-      | .ok (.obj o) => get (.obj o) "error" == .null
-      | _ => false
-    | none => false
+    (((str tail).split lineBreak).toList.reverse.map (pyStrip ·.toString) |>.find? (startsWith · "{")).any fun l =>
+      match JsonLax.parse l with | .ok (.obj o) => get (.obj o) "error" == .null | _ => false
 
-/-- `driver.crash_triage`: `gpu` the GPU replays `[rc, tail]`, `cpu` the CPU replay's exit code
-`rc` and output `tail` (`cpuReplayClean`), `hung`. -/
 def workerCrash (j : Json) : List (String × Bool) :=
-  let gpu := arr j "gpu"
-  let cls := gpu.map deathClass
-  let died := gpu.filter fun g => match g with
-    | .arr #[rc, _] => strictInt rc != some (0 : Int)
-    | _ => true
+  let gpu := arr j "gpu"; let cls := gpu.map deathClass
+  let died := gpu.filter fun | .arr #[rc, _] => strictInt rc != some (0 : Int) | _ => true
   let tok := (cls.headD (UNKNOWN, "")).2
   [("3/3", died.length == 3 && cls.all fun c => c.1 == INTERNAL && c.2 == tok),
    ("cpu", cpuReplayClean (get (get j "cpu") "rc") (get (get j "cpu") "tail")),
-   ("no hang", !truthy (get j "hung"))]
+   cNot "no hang" "hung" j]
 
-/-- `metamorphic.MetaTriage.run`: the relation class, the mismatch kind, the GPU repetitions,
-special inputs, the CPU backend's status, the variants the float64 reference judges wrong and
-the fresh-process repro's result. -/
 def metamorphic (j : Json) : List (String × Bool) :=
-  let cpu := str (get j "cpu")
-  [("exact relation", pyEq (get j "relation_class") (.str "exact")),
+  [cEq "exact relation" "relation_class" "exact" j,
    ("not a shape mismatch", !pyEq (get j "mismatch_kind") (.str "shape")),
-   ("3/3", strictIntGe j "reps" 3),
-   ("finite inputs", !truthy (get j "specials")),
-   ("cpu", pyEq (get j "cpu") (.str "holds") || (startsWith cpu "error" && truthy (get j "wrong"))),
-   ("fresh", isFreshRepro j)]
+   cReps3 j, cNot "finite inputs" "specials" j,
+   ("cpu", pyEq (get j "cpu") (.str "holds") || (startsWith (str (get j "cpu")) "error" && truthy (get j "wrong"))),
+   cFresh j]
 
-/-- `boundary.check_rows`: `fail` the first wrong or raising run of the R sweep, `again` the
-fresh trigger run, `control` the run at fewer rows, `cpu` the CPU backend's run at R. -/
 def boundaryRows (j : Json) : List (String × Bool) :=
-  let f := get j "fail"
-  let a := get j "again"
-  let raised := (get? f "error").isSome
-  let e := str (get f "error")
+  let f := get j "fail"; let a := get j "again"
+  let raised := (get? f "error").isSome; let e := str (get f "error")
   let cls (r : Json) := classify (str (get r "error")) "" none
   let fcls := if startsWith e "OverflowError" then REJECTION else (cls f).1
-  let same :=
-    if raised then
+  let same := if raised then
       ((str (get a "error")).splitOn ":").headD "" == (e.splitOn ":").headD "" && cls a == cls f
     else truthy (get a "wrong") && pyEq (get a "first_diff") (get f "first_diff")
   [("wrong or internal", if raised then fcls == INTERNAL else truthy (get f "wrong")),
-   ("again", same),
-   ("control exact", truthy (get (get j "control") "ok")),
+   ("again", same), ("control exact", truthy (get (get j "control") "ok")),
    ("cpu exact", truthy (get (get j "cpu") "ok"))]
 
-/-- The run's largest row offset is past (`true`) or at most (`false`) its limit. -/
 def pastLimit (r : Json) (past : Bool) : Bool :=
   match strictInt (get r "max_row_offset"), strictInt (get r "limit") with
   | some m, some l => if past then decide (l < m) else decide (m ≤ l)
   | _, _ => false
 
-/-- `large_stride.check_probe`: the fresh-process runs `trigger`, `control`, `again` (the trigger
-once more) and `same` (null without a landing layout; `landing`). -/
 def largeStride (j : Json) : List (String × Bool) :=
-  let t := get j "trigger"
-  let c := get j "control"
-  let a := get j "again"
+  let t := get j "trigger"; let c := get j "control"; let a := get j "again"
   [("trigger wrong", (get? t "error").isNone && isFalse (get t "gpu_ok")),
-   ("past the limit", pastLimit t true),
-   ("control below the limit", pastLimit c false),
-   ("control exact", isTrue (get c "gpu_ok")),
+   ("past the limit", pastLimit t true), ("control below the limit", pastLimit c false),
+   cTrue "control exact" "gpu_ok" c,
    ("cpu or copy exact", isTrue (get t "cpu_ok") || isTrue (get t "copy_ok")),
    ("wrong again", isFalse (get a "gpu_ok") && pyEq (get a "wrong_positions") (get t "wrong_positions")),
    ("landing", !isTrue (get j "landing") || isTrue (get (get j "same") "gpu_ok"))]
 
-/-- `bench.run_large`: the GPU results of three fresh processes, the CPU's. -/
 def largeTensor (j : Json) : List (String × Bool) :=
   let gpu := arr j "gpu"
-  [("3/3", gpu.length == 3 && gpu.all isFalse), ("cpu", isTrue (get j "cpu"))]
+  [("3/3", gpu.length == 3 && gpu.all isFalse), cTrue "cpu" "cpu" j]
 
 /-! ### ggml outcomes (`targets/ggml_audit/classify.py`) -/
 
-/-- `a < b` on JSON numbers, exactly. -/
-def numLt (a b : JsonNumber) : Bool :=
-  cmpJsonNumber a b == .lt
-
-/-- `classify._differs`: test-backend-ops' verdict on one comparison: a size, NaN or Inf
-mismatch, or an NMSE above the tolerance (a string NMSE is NaN or infinite). -/
 def differs (cmp tol : Json) : Bool :=
   if !truthy cmp then false
-  else if (get? cmp "size_mismatch").isSome then true
-  else if truthy (get cmp "nan_mismatch") || truthy (get cmp "inf_mismatch") then true
+  else if (get? cmp "size_mismatch").isSome || truthy (get cmp "nan_mismatch") || truthy (get cmp "inf_mismatch") then true
   else
-    let above (n : JsonNumber) := match tol with
-      | .num t => numLt t n
-      | _ => false
+    let above (n : JsonNumber) := match tol with | .num t => cmpJsonNumber t n == .lt | _ => false
     match get cmp "nmse" with
-    | .str _ => true
-    | .num n => above n
-    | .null => above 0
-    | .bool b => above (if b then 1 else 0)
-    | _ => false
+    | .str _ => true | .num n => above n | .null => above 0
+    | .bool b => above (if b then 1 else 0) | _ => false
 
-/-- `classify._cpu_consistent`. -/
+private def rsKey (base : String) (rowset : Bool) : String :=
+  if rowset then base ++ "_rowsorted" else base
+
+private def cpuGuardsOk (x : Json) : Bool :=
+  !truthy (get x "guard_cpu") && !truthy (get x "guard_cpuref")
+
 def cpuConsistent (chk tol : Json) (rowset : Bool) : Option Bool :=
   if !truthy chk then none
   else match tol with
-    | .num _ =>
-      some (!differs (get chk (if rowset then "cpu_vs_cpuref_rowsorted" else "cpu_vs_cpuref")) tol &&
-        !truthy (get chk "guard_cpu") && !truthy (get chk "guard_cpuref"))
+    | .num _ => some (!differs (get chk (rsKey "cpu_vs_cpuref" rowset)) tol && cpuGuardsOk chk)
     | _ => some false
 
 def positive : Json → Bool
-  | .num n => decide (0 < n.mantissa)
-  | .bool b => b
-  | _ => false
+  | .num n => decide (0 < n.mantissa) | .bool b => b | _ => false
 
-/-- `classify.classify(...).kind` of one harness record: `timed_out`, `phase` (the last one),
-`result`, `abort_msg` (the abort message), `crash_sig`, `returncode`, `cpu_check`, `tol`,
-`rowset`. -/
+private def ggmlStatusTable : List (String × String) :=
+  [("mtl_unsupported", "mtl-unsupported"), ("cpu_unsupported", "cpu-unsupported"),
+   ("cpu_fail", "cpu-failure"), ("cpuref_fail", "cpu-failure")]
+
 def ggmlKind (o : Json) : String :=
-  let tol := get o "tol"
-  let rowset := isTrue (get o "rowset")
-  let r := get o "result"
-  let phase := get o "phase"
+  let tol := get o "tol"; let rowset := isTrue (get o "rowset")
+  let r := get o "result"; let phase := get o "phase"
   let is (j : Json) (s : String) := pyEq j (.str s)
   if truthy (get o "timed_out") then "timeout"
   else if r == .null then
@@ -303,141 +194,75 @@ def ggmlKind (o : Json) : String :=
     else if is phase "mtl" || is phase "compare" then
       if truthy (get o "abort_msg") then "abort"
       else if cpuConsistent (get o "cpu_check") tol rowset == some false then "cpu-inconsistent"
-      else if !truthy (get o "crash_sig") &&
-          (pyEq (get o "returncode") (.num (-9)) || pyEq (get o "returncode") (.num (-15))) then "killed"
+      else if !truthy (get o "crash_sig") && pyIn (get o "returncode") [.num (-9), .num (-15)] then "killed"
       else "crash"
     else "no-result"
   else
     let st := get r "status"
-    if is st "mtl_unsupported" then "mtl-unsupported"
-    else if is st "cpu_unsupported" then "cpu-unsupported"
-    else if is st "cpu_fail" || is st "cpuref_fail" then "cpu-failure"
-    else if is st "mtl_fail" && startsWith (str (get r "why")) "buffer allocation failed" then "alloc-failure"
-    else if is st "mtl_fail" then "compute-error"
-    else if !is st "ran" then "no-result"
-    else
-      let tolOk := match tol with | .num _ => true | _ => false
-      let mc := get r (if rowset then "mtl_vs_cpu_rowsorted" else "mtl_vs_cpu")
-      let cc := get r (if rowset then "cpu_vs_cpuref_rowsorted" else "cpu_vs_cpuref")
-      let guards := !truthy (get r "guard_cpu") && !truthy (get r "guard_cpuref")
-      let wrong := differs mc tol
-      if !(tolOk && !differs cc tol && guards) then "cpu-inconsistent"
-      else if wrong && truthy (get r "cpu_unwritten") then "cpu-failure"
-      else if wrong then "wrong"
-      else if positive (get r "guard_mtl") && guards then "stray-write"
-      else "ok"
+    match ggmlStatusTable.find? fun (s, _) => is st s with
+    | some (_, k) => k
+    | none =>
+      if is st "mtl_fail" then
+        if startsWith (str (get r "why")) "buffer allocation failed" then "alloc-failure" else "compute-error"
+      else if !is st "ran" then "no-result"
+      else
+        let wrong := differs (get r (rsKey "mtl_vs_cpu" rowset)) tol
+        if cpuConsistent r tol rowset != some true then "cpu-inconsistent"
+        else if wrong && truthy (get r "cpu_unwritten") then "cpu-failure"
+        else if wrong then "wrong"
+        else if positive (get r "guard_mtl") && cpuGuardsOk r then "stray-write"
+        else "ok"
 
-/-- `classify.REPORTED`. -/
 def reported : List String := ["crash", "abort", "compute-error", "wrong", "stray-write"]
 
-/-- `classify.classify(...).location` of a record of kind `k` (`Ggml.abortLoc`, `Ggml.kernelLoc`;
-`logs` the harness's log lines), except a crash's, which the rule does not compare. -/
 def ggmlLoc (o : Json) (k : String) : Json :=
   let r := get o "result"
-  let stray := positive (get r "guard_mtl") && !truthy (get r "guard_cpu") && !truthy (get r "guard_cpuref")
+  let stray := positive (get r "guard_mtl") && cpuGuardsOk r
   if k == "abort" || ((k == "invalid" || k == "cpu-failure") && r == .null) then
     Ggml.abortLoc (str (get o "abort_msg"))
   else if k == "compute-error" then
-    match Ggml.kernelLoc ((arr o "logs").map str) with
-    | .str "" => .str "graph_compute"
-    | l => l
+    match Ggml.kernelLoc ((arr o "logs").map str) with | .str "" => .str "graph_compute" | l => l
   else if k == "wrong" then .str ("wrong-output" ++ if stray then "+stray-write" else "")
   else if k == "stray-write" then .str "stray-write"
   else .str ""
 
-/-- `runner.audit`: `main` the group representative's record (with its case `spec`), `kind` the
-group's, `again` the re-run's record and `control` the same case below 2^31. The locations and
-whether the case is a large-offset one are computed here from the records. -/
 def ggml (j : Json) : List (String × Bool) :=
-  let m := get j "main"
-  let a := get j "again"
-  let k := ggmlKind m
+  let m := get j "main"; let a := get j "again"; let k := ggmlKind m
   [("reported", reported.contains k && pyEq (get j "kind") (.str k)),
    ("same outcome again", ggmlKind a == k && (ggmlLoc a k == ggmlLoc m k || k == "crash")),
    ("control ok", !Ggml.largeOffset (str (get m "spec")) || ggmlKind (get j "control") == "ok")]
 
-/-- `targets/triage.py` (mismatch path): an exact-comparison harness mismatch (no float rounding
-ambiguity) on finite inputs, reproduced 3/3 on the GPU with the same detail, CPU exact, and
-reproduced in a fresh process. -/
 def harness (j : Json) : List (String × Bool) :=
-  [("exact comparison", isTrue (get j "exact")),
-   ("finite inputs", !truthy (get j "specials")),
-   ("3/3", strictIntGe j "reps" 3),
-   ("cpu", isTrue (get j "cpu_ok")),
-   ("fresh", isFreshRepro j)]
+  [cTrue "exact comparison" "exact" j, cNot "finite inputs" "specials" j, cReps3 j,
+   cTrue "cpu" "cpu_ok" j, cFresh j]
 
-/-- Call-order pollution: `op(pA)` followed by `op(pB)` gives a different output for `pB` than
-`op(pB)` alone in a fresh process: non-atomic op, finite inputs, differs from solo, 3/3 identical
-polluted outputs, 2/2 consistent solo outputs, CPU sequence matches CPU solo, and the standalone
-two-call repro reproduces in a fresh process. -/
 def callOrder (j : Json) : List (String × Bool) :=
-  [("non-atomic", !truthy (get j "atomic")),
-   ("finite inputs", !truthy (get j "specials")),
-   ("differs from solo", isTrue (get j "differs")),
-   ("3/3", strictIntGe j "reps" 3),
-   ("solo consistent", isTrue (get j "solo_consistent")),
-   ("cpu", isTrue (get j "cpu_ok")),
-   ("fresh", isFreshRepro j)]
+  [cNot "non-atomic" "atomic" j, cNot "finite inputs" "specials" j, cTrue "differs from solo" "differs" j,
+   cReps3 j, cTrue "solo consistent" "solo_consistent" j, cTrue "cpu" "cpu_ok" j, cFresh j]
 
-/-- Outside-view byte refill non-interference: refilling bytes strictly outside an input
-view (or past its storage extent) with sentinels A, B, A, B changes the output 3/3 on exact
-inputs while A1 == A2 and B1 == B2, and repeats in a fresh process. -/
 def nonInterference (j : Json) : List (String × Bool) :=
-  [("exact inputs", isTrue (get j "inputs_exact")),
-   ("differs", isTrue (get j "differs")),
-   ("3/3", strictIntGe j "reps" 3),
-   ("A/B/A/B stable", isTrue (get j "abab_stable")),
-   ("fresh", isFreshRepro j)]
+  [cTrue "exact inputs" "inputs_exact" j, cTrue "differs" "differs" j, cReps3 j,
+   cTrue "A/B/A/B stable" "abab_stable" j, cFresh j]
 
-/-- Contiguous-copy layout replay: re-running a recorded exact op on
-contiguous copies of its non-contiguous inputs differs 3/3 on finite inputs, passes A/B/A/B
-stability, and repeats in a fresh process. -/
 def layoutReplay (j : Json) : List (String × Bool) :=
-  [("exact op", isTrue (get j "exact_op")),
-   ("finite inputs", !truthy (get j "specials")),
-   ("differs", isTrue (get j "differs")),
-   ("3/3", strictIntGe j "reps" 3),
-   ("A/B/A/B stable", isTrue (get j "abab_stable")),
-   ("fresh", isFreshRepro j)]
+  [cTrue "exact op" "exact_op" j, cNot "finite inputs" "specials" j, cTrue "differs" "differs" j,
+   cReps3 j, cTrue "A/B/A/B stable" "abab_stable" j, cFresh j]
 
-/-- The exact, non-statistical random-op invariant kinds accepted for CONFIRMED. Distribution or
-statistical tests are never in this list. -/
-def exactRandomInvariants : List String :=
-  ["range", "permutation", "zero-support", "same-seed"]
+def exactRandomInvariants : List String := ["range", "permutation", "zero-support", "same-seed"]
 
-/-- Exact invariants on random ops (range bounds, exact permutations,
-zero-probability support exclusion, and same-seed bitwise determinism; no statistical tests). -/
 def randomInvariant (j : Json) : List (String × Bool) :=
   [("exact invariant", exactRandomInvariants.contains (str (get j "invariant"))),
-   ("violated", isTrue (get j "violated")),
-   ("3/3", strictIntGe j "reps" 3),
-   ("cpu", isTrue (get j "cpu_ok")),
-   ("fresh", isFreshRepro j)]
+   cTrue "violated" "violated" j, cReps3 j, cTrue "cpu" "cpu_ok" j, cFresh j]
 
-/-- Exact integer-fill and strided-vs-contiguous value check on ggml
-Metal: order-independent exact op with bounded integer fill (`< 2^p`), CPU strided/cont exact
-agreement, exact-diff > 0 on Metal (vs CPU or vs Metal contiguous), 3/3 reproduction, and
-fresh-process reproduction. -/
 def ggmlExact (j : Json) : List (String × Bool) :=
-  [("exact op", isTrue (get j "exact_op")),
-   ("exact fill", isTrue (get j "exact_fill")),
-   ("cpu consistent", isTrue (get j "cpu_consistent")),
-   ("exact diff", strictIntGt j "exact_diff" 0),
-   ("3/3", strictIntGe j "reps" 3),
-   ("fresh", isFreshRepro j)]
+  [cTrue "exact op" "exact_op" j, cTrue "exact fill" "exact_fill" j,
+   cTrue "cpu consistent" "cpu_consistent" j, ("exact diff", strictIntGt j "exact_diff" 0),
+   cReps3 j, cFresh j]
 
-/-- Fused compiled elementwise DAG (`mx.compile` / `torch.compile`) verified
-by Lean `fuzzcheck` (`kDag`) against the eager/CPU baseline: `fuzzcheck` confirmed the compiled
-output violates the proved interval bound, eager/CPU is within the bound, no NaN/Inf specials,
-3/3 reproduction, and fresh-process reproduction. -/
 def fusedDag (j : Json) : List (String × Bool) :=
-  [("fuzzcheck confirmed", pyEq (get j "fuzzcheck") (.str "confirmed")),
-   ("eager within", pyEq (get j "eager") (.str "within")),
-   ("no specials", !truthy (get j "specials")),
-   ("3/3", strictIntGe j "reps" 3),
-   ("fresh", isFreshRepro j)]
+  [cEq "fuzzcheck confirmed" "fuzzcheck" "confirmed" j, cEq "eager within" "eager" "within" j,
+   cNot "no specials" "specials" j, cReps3 j, cFresh j]
 
-/-- The rule of each path. -/
 def rules : List (String × (Json → List (String × Bool))) :=
   [("gpu-error", gpuError), ("worker-crash", workerCrash), ("metamorphic", metamorphic),
    ("boundary-rows", boundaryRows), ("large-stride", largeStride), ("large-tensor", largeTensor),
@@ -446,13 +271,11 @@ def rules : List (String × (Json → List (String × Bool))) :=
    ("random-invariant", randomInvariant), ("ggml-exact", ggmlExact), ("fused-dag", fusedDag),
    ("cross-framework", AIRLean.Verdict.CrossFrameworkGate.rule)]
 
-/-- The conditions of path `p` that fail on the observations `j`; `none` for an unknown path. -/
 def missing (p : String) (j : Json) : Option (List String) :=
   (rules.find? (·.1 == p)).map fun r => failing (r.2 j)
 
 /-! ## Theorems -/
 
-/-- A CONFIRMED answer (nothing missing) holds every condition of its path's rule. -/
 theorem confirmed_all {p : String} {j : Json} (h : missing p j = some []) :
     ∃ r ∈ rules, r.1 = p ∧ ∀ c ∈ r.2 j, c.2 = true := by
   obtain ⟨r, hf, hnil⟩ := Option.map_eq_some_iff.mp h
@@ -521,26 +344,21 @@ theorem layout_replay_confirmed {j : Json} (h : failing (layoutReplay j) = []) :
   prove_confirmed h [layoutReplay]
 
 theorem random_invariant_confirmed {j : Json} (h : failing (randomInvariant j) = []) :
-    str (get j "invariant") ∈ exactRandomInvariants ∧
-      isTrue (get j "violated") = true ∧
+    str (get j "invariant") ∈ exactRandomInvariants ∧ isTrue (get j "violated") = true ∧
       (∃ r, strictInt (get j "reps") = some r ∧ 3 ≤ r) ∧
-      isTrue (get j "cpu_ok") = true ∧
-      pyEq (get j "fresh") (.str "REPRODUCED") = true := by
+      isTrue (get j "cpu_ok") = true ∧ pyEq (get j "fresh") (.str "REPRODUCED") = true := by
   prove_confirmed h [randomInvariant]
 
 theorem ggml_exact_confirmed {j : Json} (h : failing (ggmlExact j) = []) :
     isTrue (get j "exact_op") = true ∧ isTrue (get j "exact_fill") = true ∧
-      isTrue (get j "cpu_consistent") = true ∧
-      (∃ d, strictInt (get j "exact_diff") = some d ∧ 0 < d) ∧
+      isTrue (get j "cpu_consistent") = true ∧ (∃ d, strictInt (get j "exact_diff") = some d ∧ 0 < d) ∧
       (∃ r, strictInt (get j "reps") = some r ∧ 3 ≤ r) ∧
       pyEq (get j "fresh") (.str "REPRODUCED") = true := by
   prove_confirmed h [ggmlExact]
 
 theorem fused_dag_confirmed {j : Json} (h : failing (fusedDag j) = []) :
-    pyEq (get j "fuzzcheck") (.str "confirmed") = true ∧
-      pyEq (get j "eager") (.str "within") = true ∧
-      (!truthy (get j "specials")) = true ∧
-      (∃ r, strictInt (get j "reps") = some r ∧ 3 ≤ r) ∧
+    pyEq (get j "fuzzcheck") (.str "confirmed") = true ∧ pyEq (get j "eager") (.str "within") = true ∧
+      (!truthy (get j "specials")) = true ∧ (∃ r, strictInt (get j "reps") = some r ∧ 3 ≤ r) ∧
       pyEq (get j "fresh") (.str "REPRODUCED") = true := by
   prove_confirmed h [fusedDag]
 

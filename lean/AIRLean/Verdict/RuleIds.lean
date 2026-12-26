@@ -1,17 +1,8 @@
-/-!
-# Rule ids (docs/findings.md "Rule ids")
-
-Every DEFINITE and CONFIRMED finding names the rule it rests on in `details.rule`; `ruleIds` is
-the table of those ids and their basis (LLVM LangRef, the Metal Shading Language, an M4
-measurement, a Lean theorem). `verdictcheck tables` gives it (`rule_ids`); docs/findings.md
-lists the same rows, and `CmdTest.NativeSuite` / `tests/test_contracts.py` check that every id a
-verdict can emit is here: the literals of the Lean finder and native producers, and, proved in
-`AIRLean.Sem.RuleIdsCited`, the ids the finder and stage D compute.
--/
+/-! # Rule ids (`AIRLean.Verdict.ruleIds`) -/
 
 namespace AIRLean.Verdict
 
-/-- (id, basis) of every rule a finding can name. -/
+/-- `(id, basis)` of every rule a finding can name. -/
 def ruleIds : List (String × String) := [
   ("out-of-bounds", "LangRef load/store/memcpy: an access outside the object it is based on is UB"),
   ("null-access", "LangRef: an access through a null or invalid pointer is UB"),
@@ -48,22 +39,11 @@ def ruleIds : List (String × String) := [
   ("format-signature", "MEASURED on M4 Pro: the stored bits are the other 16-bit float format's encoding of the expected value, as when a float to bfloat conversion stores half bits (docs/apple-gpu.md 4.8)"),
   ("misaligned-merged-load", "MEASURED on M4 Pro: the GPU output is what merged misaligned loads give (docs/apple-gpu.md 3.4)")]
 
-/-- The ids of `ruleIds`. -/
 def ruleIdList : List String := ruleIds.map (·.1)
 
-/-- Rules in `ruleIds` that rest on MEASURED hardware facts (`docs/apple-gpu.md`). On a build
-outside `testedBuilds`, `hwGate` caps CONFIRMED/DEFINITE findings with these rules at SUSPECT. -/
-def measuredRules : List String := [
-  "race-relaxed-flag",
-  "grid-axis-wrap",
-  "launch-threads",
-  "launch-tg-memory",
-  "dispatch-race",
-  "dispatch-race-war-waw",
-  "gpu-interp-mismatch",
-  "format-signature",
-  "misaligned-merged-load"
-]
+def measuredRules : List String :=
+  ["race-relaxed-flag", "grid-axis-wrap", "launch-threads", "launch-tg-memory", "dispatch-race",
+   "dispatch-race-war-waw", "gpu-interp-mismatch", "format-signature", "misaligned-merged-load"]
 
 theorem measuredRules_subset : ∀ r ∈ measuredRules, r ∈ ruleIdList := by decide
 

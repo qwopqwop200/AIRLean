@@ -1,68 +1,29 @@
-import Lean.Data.Json
 import AIRLean.Taint.TaintNI
 import AIRLean.Taint.ConstTimeCheckDefs
 
 /-!
 # `TaintNI`-Backed Constant-Time Checker with Lean-Verified 2-Run Relational Witnesses
 
-Strictly separates static secret-taint leads (`SUSPECT` ONLY — NEVER `DEFINITE`!) from
-Lean-verified concrete 2-run relational witnesses `(s1, s2)` that agree on ALL public inputs
-(`AIRLean.TaintNI.LowEq`) and differ ONLY on `--secret-buf` allocations, yet diverge on:
-
-1. **Branch target (`ct-branch-leak`)**: two public-agreeing runs execute different branch
-   outcomes `(pc, t1)` vs `(pc, t2)` with `t1 ≠ t2`.
-2. **Memory address (`ct-addr-leak`)**: two public-agreeing runs access different addresses
-   `(pc, a1, o1)` vs `(pc, a2, o2)` with `(a1, o1) ≠ (a2, o2)`.
-3. **Post-compiler `select`-to-branch regression (`ct-select-regression`)**: source shader used a
-   constant-time `select`, compiled AIR lowered it to a conditional branch on secret data, AND a
-   verified 2-run relational witness exhibits branch divergence.
-
-## Headline Theorems
-* `taintOnly_never_definite` -- a static secret-taint lead without a verified 2-run relational
-  witness NEVER emits `DEFINITE` (zero false positives by design!).
-* `twoRunWitness_branchLeak_sound` -- if `checkBranchLeakWitnessB w = some (pc, t1, t2)`, then
-  `TaintNI.LowEq (secretTaint w.secretBufs) w.state1 w.state2` holds (exact agreement on EVERY
-  public register and non-secret buffer byte) AND `w.obs1.branchTrace ≠ w.obs2.branchTrace` with
-  `t1 ≠ t2` at the exact same trace step.
-* `twoRunWitness_addrLeak_sound` -- if `checkAddrLeakWitnessB w = some (pc, a1, o1, a2, o2)`, then
-  `TaintNI.LowEq (secretTaint w.secretBufs) w.state1 w.state2` holds AND
-  `w.obs1.addrTrace ≠ w.obs2.addrTrace` with `(a1, o1) ≠ (a2, o2)` at the exact same trace step.
-* `selectRegression_sound` -- if `checkSelectRegressionB w = true`, then `sourceHasSelect = true`,
-  `airHasCondBrOnSecret = true`, `TaintNI.LowEq`, and `branchTrace` diverges.
-
-All definitions are total (0 `partial def`, 0 `sorry`, standard 3 axioms only).
+Soundness proofs separating static secret-taint leads (`SUSPECT` only) from Lean-verified 2-run
+relational witnesses exhibiting branch, address, or `select`-to-branch divergence under `LowEq`.
 -/
 
 namespace AIRLean.Taint.ConstTimeCheck
 
-open Lean (Json)
 open AIRLean.TaintNI
 
-
 /-- Materialize a `TaintNI.St` from finite initial register and memory tables. -/
-def toTaintState (rs : List (Nat × Int)) (ms : List (Nat × Int × Int)) : TaintNI.St where
-  reg := lookupReg rs
-  mem := lookupMem ms
+def toTaintState (rs : List (Nat × Int)) (ms : List (Nat × Int × Int)) : TaintNI.St :=
+  ⟨lookupReg rs, lookupMem ms⟩
 
-/-- Initial state of run 1 as `AIRLean.TaintNI.St`. -/
-def CtTwoRunWitness.state1 (w : CtTwoRunWitness) : TaintNI.St :=
-  toTaintState w.regs1 w.mem1
+def CtTwoRunWitness.state1 (w : CtTwoRunWitness) : TaintNI.St := toTaintState w.regs1 w.mem1
+def CtTwoRunWitness.state2 (w : CtTwoRunWitness) : TaintNI.St := toTaintState w.regs2 w.mem2
 
-/-- Initial state of run 2 as `AIRLean.TaintNI.St`. -/
-def CtTwoRunWitness.state2 (w : CtTwoRunWitness) : TaintNI.St :=
-  toTaintState w.regs2 w.mem2
+/-- `TaintNI.Tn` marking only allocations in `secretBufs` as tainted. -/
+def secretTaint (secretBufs : List Nat) : TaintNI.Tn :=
+  ⟨fun _ => false, fun b _ => secretBufs.contains b⟩
 
-/-- `TaintNI.Tn` marking ONLY allocations in `secretBufs` as tainted (high/secret); all initial
-registers and all non-secret allocations are public (`false`). -/
-def secretTaint (secretBufs : List Nat) : TaintNI.Tn where
-  reg _ := false
-  mem b _ := secretBufs.contains b
-
-
-/-! ## Headline Theorems -/
-
-/-- **Headline Theorem 1 (`taintOnly_never_definite`)**:
-a static secret-taint lead without a verified 2-run relational witness NEVER produces `DEFINITE`. -/
+/-- Static secret-taint lead without a verified 2-run witness never produces `DEFINITE`. -/
 theorem taintOnly_never_definite (lead : CtStaticLead) (k : CtKind) :
     classifyCtFinding (some lead) none ≠ some (.definite, k) := by
   simp [classifyCtFinding]
@@ -74,53 +35,36 @@ private theorem find?_public_eq_filter (secretBufs : List Nat) (b : Nat) (o : In
       (publicMemEntries secretBufs ms).find? (fun p => p.1 == b && p.2.1 == o)
   | [] => rfl
   | p :: rest => by
-    unfold publicMemEntries
-    simp only [List.filter_cons]
+    unfold publicMemEntries; simp only [List.filter_cons]
     by_cases hmatch : (p.1 == b && p.2.1 == o) = true
-    · have hp1 : p.1 = b := by
-        simp only [Bool.and_eq_true, beq_iff_eq] at hmatch
-        exact hmatch.1
-      have hnotSec : (!secretBufs.contains p.1) = true := by
-        rw [hp1, hpub]; rfl
-      simp only [hnotSec, ↓reduceIte, List.find?, hmatch]
-    · have hfalse : (p.1 == b && p.2.1 == o) = false := Bool.eq_false_iff.mpr hmatch
-      by_cases hnotSec : (!secretBufs.contains p.1) = true
-      · simp only [hnotSec, ↓reduceIte, List.find?, hfalse]
-        exact find?_public_eq_filter secretBufs b o hpub rest
-      · have hsec : (!secretBufs.contains p.1) = false := Bool.eq_false_iff.mpr hnotSec
-        simp only [hsec, Bool.false_eq_true, ↓reduceIte, List.find?, hfalse]
-        exact find?_public_eq_filter secretBufs b o hpub rest
+    · have hp1 : p.1 = b := by simp only [Bool.and_eq_true, beq_iff_eq] at hmatch; exact hmatch.1
+      have hns : (!secretBufs.contains p.1) = true := by rw [hp1, hpub]; rfl
+      simp only [hns, ↓reduceIte, List.find?, hmatch]
+    · have hf : (p.1 == b && p.2.1 == o) = false := Bool.eq_false_iff.mpr hmatch
+      cases hsec : !secretBufs.contains p.1 <;> simp only [Bool.false_eq_true, ↓reduceIte, List.find?, hf]
+      · exact find?_public_eq_filter secretBufs b o hpub rest
+      · exact find?_public_eq_filter secretBufs b o hpub rest
 
 private theorem checkPublicAgreeB_implies_lowEq (w : CtTwoRunWitness)
     (h : checkPublicAgreeB w = true) :
     TaintNI.LowEq (secretTaint w.secretBufs) w.state1 w.state2 := by
-  unfold checkPublicAgreeB at h
-  simp only [Bool.and_eq_true, beq_iff_eq] at h
-  obtain ⟨hregs, hpubMem⟩ := h
-  constructor
-  · intro r _
-    simp only [CtTwoRunWitness.state1, CtTwoRunWitness.state2, toTaintState, hregs]
-  · intro b o hpub
-    simp only [secretTaint] at hpub
-    simp only [CtTwoRunWitness.state1, CtTwoRunWitness.state2, toTaintState, lookupMem]
-    rw [find?_public_eq_filter w.secretBufs b o hpub w.mem1,
-      find?_public_eq_filter w.secretBufs b o hpub w.mem2, hpubMem]
+  simp only [checkPublicAgreeB, Bool.and_eq_true, beq_iff_eq] at h
+  refine ⟨fun r _ => by simp [CtTwoRunWitness.state1, CtTwoRunWitness.state2, toTaintState, h.1],
+    fun b o hpub => ?_⟩
+  simp only [secretTaint] at hpub
+  simp only [CtTwoRunWitness.state1, CtTwoRunWitness.state2, toTaintState, lookupMem]
+  rw [find?_public_eq_filter w.secretBufs b o hpub w.mem1,
+    find?_public_eq_filter w.secretBufs b o hpub w.mem2, h.2]
 
 private theorem findBranchDiv_sound :
     ∀ (b1 b2 : List (Nat × Bool)) {pc : Nat} {t1 t2 : Bool},
       findBranchDiv b1 b2 = some (pc, t1, t2) →
       t1 ≠ t2 ∧ ∃ idx : Nat, b1[idx]? = some (pc, t1) ∧ b2[idx]? = some (pc, t2)
-  | [], _, _, _, _, h => by simp [findBranchDiv] at h
-  | _ :: _, [], _, _, _, h => by simp [findBranchDiv] at h
+  | [], _, _, _, _, h | _ :: _, [], _, _, _, h => by simp [findBranchDiv] at h
   | (pc1, x1) :: r1, (pc2, x2) :: r2, pc, t1, t2, h => by
-    unfold findBranchDiv at h
-    split at h
-    · rename_i hcond
-      simp only [Option.some.injEq, Prod.mk.injEq] at h
-      obtain ⟨rfl, rfl, rfl⟩ := h
-      simp only [Bool.and_eq_true, beq_iff_eq, bne_iff_ne] at hcond
-      obtain ⟨rfl, hne⟩ := hcond
-      exact ⟨hne, 0, rfl, rfl⟩
+    unfold findBranchDiv at h; split at h
+    · rename_i hc; simp only [Option.some.injEq, Prod.mk.injEq] at h; obtain ⟨rfl, rfl, rfl⟩ := h
+      simp only [Bool.and_eq_true, beq_iff_eq, bne_iff_ne] at hc; obtain ⟨rfl, hne⟩ := hc; exact ⟨hne, 0, rfl, rfl⟩
     · obtain ⟨hne, idx, h1, h2⟩ := findBranchDiv_sound r1 r2 h
       exact ⟨hne, idx + 1, h1, h2⟩
 
@@ -129,27 +73,15 @@ private theorem findAddrDiv_sound :
       findAddrDiv a1 a2 = some (pc, al1, o1, al2, o2) →
       (al1 ≠ al2 ∨ o1 ≠ o2) ∧
       ∃ idx : Nat, a1[idx]? = some (pc, al1, o1) ∧ a2[idx]? = some (pc, al2, o2)
-  | [], _, _, _, _, _, _, h => by simp [findAddrDiv] at h
-  | _ :: _, [], _, _, _, _, _, h => by simp [findAddrDiv] at h
+  | [], _, _, _, _, _, _, h | _ :: _, [], _, _, _, _, _, h => by simp [findAddrDiv] at h
   | (pc1, b1, x1) :: r1, (pc2, b2, x2) :: r2, pc, al1, al2, o1, o2, h => by
-    unfold findAddrDiv at h
-    split at h
-    · rename_i hcond
-      simp only [Option.some.injEq, Prod.mk.injEq] at h
-      obtain ⟨rfl, rfl, rfl, rfl, rfl⟩ := h
-      simp only [Bool.and_eq_true, beq_iff_eq, Bool.or_eq_true, bne_iff_ne] at hcond
-      obtain ⟨rfl, hne⟩ := hcond
-      exact ⟨hne, 0, rfl, rfl⟩
+    unfold findAddrDiv at h; split at h
+    · rename_i hc; simp only [Option.some.injEq, Prod.mk.injEq] at h; obtain ⟨rfl, rfl, rfl, rfl, rfl⟩ := h
+      simp only [Bool.and_eq_true, beq_iff_eq, Bool.or_eq_true, bne_iff_ne] at hc; obtain ⟨rfl, hne⟩ := hc; exact ⟨hne, 0, rfl, rfl⟩
     · obtain ⟨hne, idx, h1, h2⟩ := findAddrDiv_sound r1 r2 h
       exact ⟨hne, idx + 1, h1, h2⟩
 
-/-- **Headline Theorem 2 (`twoRunWitness_branchLeak_sound`)**:
-if `checkBranchLeakWitnessB w = some (pc, t1, t2)`, then:
-1. `TaintNI.LowEq (secretTaint w.secretBufs) w.state1 w.state2` (exact agreement on ALL public
-   registers and ALL non-secret memory bytes),
-2. `t1 ≠ t2` and there exists a trace index `idx` where run 1 observes `(pc, t1)` and run 2
-   observes `(pc, t2)`,
-3. Therefore `w.obs1.branchTrace ≠ w.obs2.branchTrace` (verified `DEFINITE` `ct-branch-leak`). -/
+/-- Soundness of `checkBranchLeakWitnessB`: `LowEq` and concrete branch trace divergence. -/
 theorem twoRunWitness_branchLeak_sound (w : CtTwoRunWitness)
     {pc : Nat} {t1 t2 : Bool}
     (h : checkBranchLeakWitnessB w = some (pc, t1, t2)) :
@@ -158,26 +90,14 @@ theorem twoRunWitness_branchLeak_sound (w : CtTwoRunWitness)
     (∃ idx : Nat, w.obs1.branchTrace[idx]? = some (pc, t1) ∧
       w.obs2.branchTrace[idx]? = some (pc, t2)) ∧
     w.obs1.branchTrace ≠ w.obs2.branchTrace := by
-  unfold checkBranchLeakWitnessB at h
-  split at h
+  unfold checkBranchLeakWitnessB at h; split at h
   · rename_i hag
-    have hlow := checkPublicAgreeB_implies_lowEq w hag
     obtain ⟨hne, idx, h1, h2⟩ := findBranchDiv_sound w.obs1.branchTrace w.obs2.branchTrace h
-    refine ⟨hlow, hne, ⟨idx, h1, h2⟩, ?_⟩
-    intro heq
-    rw [heq] at h1
-    rw [h1] at h2
-    have hp := Option.some.inj h2
-    exact hne (congrArg Prod.snd hp)
+    exact ⟨checkPublicAgreeB_implies_lowEq w hag, hne, ⟨idx, h1, h2⟩, fun heq => by
+      rw [heq] at h1; rw [h1] at h2; simp_all⟩
   · cases h
 
-/-- **Headline Theorem 3 (`twoRunWitness_addrLeak_sound`)**:
-if `checkAddrLeakWitnessB w = some (pc, a1, o1, a2, o2)`, then:
-1. `TaintNI.LowEq (secretTaint w.secretBufs) w.state1 w.state2` (exact agreement on ALL public
-   registers and ALL non-secret memory bytes),
-2. `(a1 ≠ a2 ∨ o1 ≠ o2)` and there exists a trace index `idx` where run 1 accesses `(pc, a1, o1)`
-   and run 2 accesses `(pc, a2, o2)`,
-3. Therefore `w.obs1.addrTrace ≠ w.obs2.addrTrace` (verified `DEFINITE` `ct-addr-leak`). -/
+/-- Soundness of `checkAddrLeakWitnessB`: `LowEq` and concrete address trace divergence. -/
 theorem twoRunWitness_addrLeak_sound (w : CtTwoRunWitness)
     {pc a1 a2 : Nat} {o1 o2 : Int}
     (h : checkAddrLeakWitnessB w = some (pc, a1, o1, a2, o2)) :
@@ -186,38 +106,24 @@ theorem twoRunWitness_addrLeak_sound (w : CtTwoRunWitness)
     (∃ idx : Nat, w.obs1.addrTrace[idx]? = some (pc, a1, o1) ∧
       w.obs2.addrTrace[idx]? = some (pc, a2, o2)) ∧
     w.obs1.addrTrace ≠ w.obs2.addrTrace := by
-  unfold checkAddrLeakWitnessB at h
-  split at h
+  unfold checkAddrLeakWitnessB at h; split at h
   · rename_i hag
-    have hlow := checkPublicAgreeB_implies_lowEq w hag
     obtain ⟨hne, idx, h1, h2⟩ := findAddrDiv_sound w.obs1.addrTrace w.obs2.addrTrace h
-    refine ⟨hlow, hne, ⟨idx, h1, h2⟩, ?_⟩
-    intro heq
-    rw [heq] at h1
-    rw [h1] at h2
-    have hp := Option.some.inj h2
-    have hp2 : (a1, o1) = (a2, o2) := congrArg Prod.snd hp
-    rcases hne with ha | ho
-    · exact ha (congrArg Prod.fst hp2)
-    · exact ho (congrArg Prod.snd hp2)
+    exact ⟨checkPublicAgreeB_implies_lowEq w hag, hne, ⟨idx, h1, h2⟩, fun heq => by
+      rw [heq] at h1; rw [h1] at h2; simp_all⟩
   · cases h
 
-/-- **Post-Compiler `select`-to-Branch Regression Soundness (`selectRegression_sound`)**. -/
+/-- Soundness of `checkSelectRegressionB`. -/
 theorem selectRegression_sound (w : SelectRegressionWitness)
     (h : checkSelectRegressionB w = true) :
     w.sourceHasSelect = true ∧
     w.airHasCondBrOnSecret = true ∧
     TaintNI.LowEq (secretTaint w.twoRun.secretBufs) w.twoRun.state1 w.twoRun.state2 ∧
     w.twoRun.obs1.branchTrace ≠ w.twoRun.obs2.branchTrace := by
-  unfold checkSelectRegressionB at h
-  simp only [Bool.and_eq_true] at h
-  obtain ⟨⟨hsel, hbr⟩, hsome⟩ := h
-  cases hchk : checkBranchLeakWitnessB w.twoRun with
-  | none => rw [hchk] at hsome; cases hsome
-  | some triple =>
-    rcases triple with ⟨pc, t1, t2⟩
-    have ⟨hlow, _, _, hdiv⟩ := twoRunWitness_branchLeak_sound w.twoRun hchk
-    exact ⟨hsel, hbr, hlow, hdiv⟩
-
+  simp only [checkSelectRegressionB, Bool.and_eq_true] at h
+  rcases hchk : checkBranchLeakWitnessB w.twoRun with _ | ⟨pc, t1, t2⟩
+  · simp [hchk] at h
+  · have ⟨hlow, _, _, hdiv⟩ := twoRunWitness_branchLeak_sound w.twoRun hchk
+    exact ⟨h.1.1, h.1.2, hlow, hdiv⟩
 
 end AIRLean.Taint.ConstTimeCheck

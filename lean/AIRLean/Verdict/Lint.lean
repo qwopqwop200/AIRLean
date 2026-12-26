@@ -5,41 +5,11 @@ import AIRLean.JsonUtil
 import AIRLean.Verdict.Py
 import AIRLean.Verdict.Seal
 
-/-!
-# The float-CAS lint (`Cmd.VerdictCheck` / `Cmd.NativeChecks`, docs/bugs.md N11)
-
-A compare-and-swap loop on `atomic<float>` must decide whether the exchange succeeded by
-comparing bits. When it decides with an equality `fcmp` on the value the exchange returned, a
-location that holds a value equal to the expected one but with other bits (+0.0 / -0.0, a
-subnormal against 0 under flush-to-zero, NaN payloads) makes the exchange fail while the loop
-exits, so that thread's update is lost (with `oeq` a stored NaN never compares equal and the
-loop spins). The lint reports it DEFINITE: the AIR itself is the evidence.
-
-`findings` is the lint's rule over a parsed module (`AIRLean.IR.Parse.parseModule`), function by
-function in text order (contract fixtures in `tests/fixtures/lean_answers/air_lint.json`):
-
-* a CAS is a call to `@air.atomic.[\w.]*cmpxchg[\w.]*.f32` that returns `float`, its result a
-  plain name `%[\w.]+` (`_CAS`);
-* an equality test is an `fcmp oeq|ueq|one|une` on `float` operands, its result a plain name,
-  whose first or else second operand is the result of an earlier CAS of the function (`_FCMP`;
-  an ordering test of the returned value is the loop's own condition, not the success test);
-* a finding is a conditional branch on such a test (`_BR`): the test's line and predicate and
-  the line of the CAS it reads.
-
-Model choices: `\w` is ASCII (letters, digits, `_`); the parsed name of a quoted local
-(`%"x"`) loses its quotes, so such a CAS counts here where the reference's regexes miss it (the
-finding holds all the same: `findings_sound`). A module the Lean parser rejects gets no lint
-finding.
-
-Proved (`findings_sound`): every finding is an equality predicate of an `fcmp` at its line whose
-result a conditional branch of the same function tests and one of whose operands is the result
-of a CAS call at the finding's CAS line.
--/
+/-! # The float-CAS lint (`Cmd.VerdictCheck` / `Cmd.NativeChecks`, docs/bugs.md N11) -/
 
 namespace AIRLean.Verdict.Lint
 open AIRLean.IR
 
-/-- One finding: the function, the `fcmp`'s line and predicate, the CAS call's line. -/
 structure CasFinding where
   function : String
   line : Nat
@@ -47,72 +17,40 @@ structure CasFinding where
   cmpxchgLine : Nat
   deriving Repr, BEq
 
-/-- `[\w.]` with ASCII `\w`. -/
 def nameChar (c : Char) : Bool := c.isAlphanum || c == '_' || c == '.'
-
-/-- A local name the regex `%[\w.]+` matches whole. -/
 def plain (n : String) : Bool := !n.isEmpty && n.toList.all nameChar
 
-/-- `air\.atomic\.[\w.]*cmpxchg[\w.]*\.f32`, the whole callee name. -/
 def casCallee (s : String) : Bool :=
-  let cs := s.toList
-  let rest := cs.drop 11
+  let cs := s.toList; let rest := cs.drop 11
   "air.atomic.".toList.isPrefixOf cs && ".f32".toList.isSuffixOf rest && cs.all nameChar &&
     infixL "cmpxchg".toList (rest.take (rest.length - 4))
 
-/-- The predicates that test equality (the negated forms included). -/
-def eqPred : FCmp → Bool
-  | .oeq | .ueq | .one | .une => true
-  | _ => false
+def eqPred : FCmp → Bool | .oeq | .ueq | .one | .une => true | _ => false
 
-/-- The result name of a CAS call, `none` for any other instruction. -/
 def casRes (i : Instr) : Option String :=
   match i.op, i.res with
-  | .call callee _ _ _, some r =>
-    if casCallee callee && i.ty == .float .float && plain r then some r else none
+  | .call callee _ _ _, some r => if casCallee callee && i.ty == .float .float && plain r then some r else none
   | _, _ => none
 
-/-- Local name of a value, if it is a `.local`. -/
-def localName? : Value → Option String
-  | .local n _ => some n
-  | _ => none
+def localName? : Value → Option String | .local n _ => some n | _ => none
 
-/-- Bit pattern of an f32 float literal (including `zeroinitializer`). -/
 def floatBits? : Value → Option Nat
-  | .float (.float .float) b => some b
-  | .zero (.float .float) => some 0
-  | _ => none
+  | .float (.float .float) b => some b | .zero (.float .float) => some 0 | _ => none
 
-/-- True when f32 bit pattern `b` has a unique bit representation among all f32 values
-comparing equal to it (normal nonzero finite, or `±Inf` when `ninf` is absent). -/
 def uniqueF32Bits (flags : Flags) (b : Nat) : Bool :=
-  let exp := (b >>> 23) &&& 0xFF
-  let mant := b &&& 0x7FFFFF
+  let exp := (b >>> 23) &&& 0xFF; let mant := b &&& 0x7FFFFF
   0 < exp && (exp < 0xFF || (mant == 0 && !flags.contains "ninf"))
 
-/-- Match two simple float values (`local` by name, or `float` literal by bit pattern). -/
 def sameFloatVal (a b : Value) : Bool :=
   match a, b with
   | .local n1 _, .local n2 _ => n1 == n2
-  | _, _ =>
-    match floatBits? a, floatBits? b with
-    | some b1, some b2 => b1 == b2
-    | _, _ => false
+  | _, _ => match floatBits? a, floatBits? b with | some b1, some b2 => b1 == b2 | _, _ => false
 
-/-- The `expected*` thread-private f32 pointer local name of a float CAS call (`args[1]`). -/
 def casExpPtr (i : Instr) : Option String :=
-  match i.op with
-  | .call _ _ (_ :: .local n (.ptr (.float .float) 0) :: _) _ => some n
-  | _ => none
+  match i.op with | .call _ _ (_ :: .local n (.ptr (.float .float) 0) :: _) _ => some n | _ => none
 
-/-- The value of `n` in an association list, the latest binding first. -/
-def look {α : Type} (l : List (String × α)) (n : String) : Option α :=
-  (l.find? (·.1 == n)).map (·.2)
+def look {α : Type} (l : List (String × α)) (n : String) : Option α := (l.find? (·.1 == n)).map (·.2)
 
-/-- Metadata recorded for one float CAS call result: its line, optional `expected*` pointer local
-name, optional float value last stored into that pointer in the same block before the CAS, and
-local float values loaded from that pointer in the same block before the CAS (with no intervening
-aliasing write or non-pure call). -/
 structure CasInfo where
   line : Nat
   expPtr : Option String
@@ -120,109 +58,69 @@ structure CasInfo where
   expLoads : List String := []
   deriving Repr
 
-/-- Does `other` match the expected value of a CAS producing `c`?
-Never a self-comparison (`other` = `%c`, e.g. `fcmp une %r, %r` / `isnan`). Requires a proven
-link in the same basic block: `other` must either match the value stored into `expected*` before
-the CAS (`info.expVal`) or be a local loaded from `expected*` before the CAS (`info.expLoads`). -/
 def matchesExpected (c : String) (info : CasInfo) (other : Value) : Bool :=
   let eqExp := info.expVal.any (sameFloatVal other)
-  match other with
-  | .local m _ => m != c && (eqExp || info.expLoads.contains m)
-  | _ => eqExp
+  match other with | .local m _ => m != c && (eqExp || info.expLoads.contains m) | _ => eqExp
 
 structure St where
-  /-- Last value stored into each pointer local name (within the current basic block). -/
   stored : List (String × Value) := []
-  /-- Pointer local name each float `load` read from (within the current basic block). -/
   loadedFrom : List (String × String) := []
-  /-- CAS results: name, metadata. -/
   cas : List (String × CasInfo) := []
-  /-- Equality tests of a CAS result: name, (line, predicate, CAS line). -/
   fc : List (String × (Nat × FCmp × Nat)) := []
-  /-- The findings, the latest first. -/
   out : List CasFinding := []
 
-/-- True when `fcmp oeq`/`une` (without `nnan`/`fast`) compares against a unique-bit f32 literal
-stored into `expected*`, so float equality is exact bitwise equality on every f32 bit pattern. -/
 def safeUniqueCmp (p : FCmp) (flags : Flags) (info : CasInfo) : Bool :=
   (p == .oeq || p == .une) && !flags.contains "nnan" && !flags.contains "fast" &&
-    match info.expVal.bind floatBits? with
-    | some b => uniqueF32Bits flags b
-    | none => false
+    (info.expVal.bind floatBits?).any (uniqueF32Bits flags)
 
-/-- If `v` is a CAS result whose expected operand matches `other` (and the comparison is not an
-exact-bit `oeq`/`une` against a unique-bit f32 literal), return the CAS line. -/
 def casMatch (s : St) (p : FCmp) (flags : Flags) (v other : Value) : Option Nat :=
   match v with
   | .local n _ =>
-    match look s.cas n with
-    | some info =>
+    (look s.cas n).bind fun info =>
       if !safeUniqueCmp p flags info && matchesExpected n info other then some info.line else none
-    | none => none
   | _ => none
 
-/-- The instructions of a function in text order. -/
 def instrs (f : Function) : List Instr := f.blocks.toList.flatMap (·.instrs.toList)
 
-/-- Local names defined by `alloca` in `f` (distinct allocas do not alias each other or
-non-thread/non-generic address spaces). -/
 def fnAllocas (f : Function) : List String :=
-  (instrs f).filterMap fun i =>
-    match i.op, i.res with
-    | .alloca .., some r => some r
-    | _, _ => none
+  (instrs f).filterMap fun i => match i.op, i.res with | .alloca .., some r => some r | _, _ => none
 
 def isThreadOrGenericPtr (v : Value) : Bool :=
-  match Dump.valTy v with
-  | .ptr _ 0 | .ptr _ 4 => true
-  | _ => false
+  match Dump.valTy v with | .ptr _ 0 | .ptr _ 4 => true | _ => false
 
-/-- Pure scalar `air.`/`llvm.` intrinsic with no pointer arguments (cannot write local memory). -/
 def pureScalarIntrinsic (c : String) (args : List Value) : Bool :=
   (startsWith c "air." || startsWith c "llvm.") &&
     !["atomic", "store", "barrier", "fence", "write", "texture", "tensor",
       "memcpy", "memmove", "memset"].any (contains c) &&
     args.all fun a => match Dump.valTy a with | .ptr .. => false | _ => true
 
-/-- Per-block memory tracking update: updates `stored`/`loadedFrom` on loads and stores, clears
-entries for `p` on writes to `p`, and clears memory state on calls, atomics, or aliasing writes. -/
 def nextMem (allocas : List String) (stored : List (String × Value))
     (loadedFrom : List (String × String)) (i : Instr) :
     List (String × Value) × List (String × String) :=
+  let keepAllocas (drop? : Option String) :=
+    let ok (k : String) := drop?.all (k != ·) && allocas.contains k
+    (stored.filter (ok ·.1), loadedFrom.filter (ok ·.2))
   match i.op, i.res with
   | .store v (.local p ty) _, _ =>
     if allocas.contains p || !isThreadOrGenericPtr (.local p ty) then
-      ((p, v) :: stored.filter (fun e => e.1 != p && allocas.contains e.1),
-       loadedFrom.filter (fun e => e.2 != p && allocas.contains e.2))
-    else
-      ([(p, v)], [])
-  | .store _ ptr _, _ =>
-    if !isThreadOrGenericPtr ptr then
-      (stored.filter (fun e => allocas.contains e.1),
-       loadedFrom.filter (fun e => allocas.contains e.2))
-    else
-      ([], [])
-  | .load (.float .float) (.local p _) _, some r =>
-    (stored, (r, p) :: loadedFrom)
-  | .call c _ args _, _ =>
-    if pureScalarIntrinsic c args then (stored, loadedFrom) else ([], [])
+      let (s', l') := keepAllocas (some p); ((p, v) :: s', l')
+    else ([(p, v)], [])
+  | .store _ ptr _, _ => if !isThreadOrGenericPtr ptr then keepAllocas none else ([], [])
+  | .load (.float .float) (.local p _) _, some r => (stored, (r, p) :: loadedFrom)
+  | .call c _ args _, _ => if pureScalarIntrinsic c args then (stored, loadedFrom) else ([], [])
   | .atomicrmw .., _ | .cmpxchg .., _ | .fence .., _ => ([], [])
   | _, _ => (stored, loadedFrom)
 
-/-- Track stores into and float loads from pointer locals (never alters `cas`, `fc`, or `out`). -/
 def trackMem (allocas : List String) (s : St) (i : Instr) : St :=
-  let mem := nextMem allocas s.stored s.loadedFrom i
-  { s with stored := mem.1, loadedFrom := mem.2 }
+  let (stored, loadedFrom) := nextMem allocas s.stored s.loadedFrom i
+  { s with stored, loadedFrom }
 
 def step (fn : String) (allocas : List String) (s : St) (i : Instr) : St :=
   match casRes i with
   | some r =>
     let ep := casExpPtr i
-    let ev := ep.bind (look s.stored)
-    let expLoads := match ep with
-      | some p => (s.loadedFrom.filter (·.2 == p)).map (·.1)
-      | none => []
-    { s with stored := [], loadedFrom := [], cas := (r, ⟨i.line, ep, ev, expLoads⟩) :: s.cas }
+    let expLoads := match ep with | some p => (s.loadedFrom.filter (·.2 == p)).map (·.1) | none => []
+    { s with stored := [], loadedFrom := [], cas := (r, ⟨i.line, ep, ep.bind (look s.stored), expLoads⟩) :: s.cas }
   | none =>
     match i.op, i.res with
     | .fcmp p a b, some r =>
@@ -237,20 +135,16 @@ def step (fn : String) (allocas : List String) (s : St) (i : Instr) : St :=
       | none => s
     | _, _ => trackMem allocas s i
 
-/-- Scan one basic block with fresh per-block memory tracking (`stored`/`loadedFrom` cleared at
-block entry so values never leak across CFG merges). -/
 def stepBlock (fn : String) (allocas : List String) (s : St) (b : Block) : St :=
   b.instrs.toList.foldl (step fn allocas) { s with stored := [], loadedFrom := [] }
 
 def ofFunction (f : Function) : List CasFinding :=
   (f.blocks.toList.foldl (stepBlock f.name (fnAllocas f)) {}).out.reverse
 
-/-- The lint's findings in a module. -/
 def findings (m : Module) : List CasFinding := m.functions.flatMap ofFunction
 
 /-! ## Soundness -/
 
-/-- What a finding claims about function `f`'s instructions. -/
 def Holds (xs : List Instr) (x : CasFinding) : Prop :=
   eqPred x.pred = true ∧
   ∃ r a b c, (∃ i ∈ xs, i.line = x.line ∧ i.res = some r ∧ i.op = .fcmp x.pred a b) ∧
@@ -259,7 +153,6 @@ def Holds (xs : List Instr) (x : CasFinding) : Prop :=
     ((∃ ty, a = .local c ty ∧ localName? b ≠ some c) ∨
      (∃ ty, b = .local c ty ∧ localName? a ≠ some c))
 
-/-- The invariant of the scan over `xs`. -/
 def Inv (fn : String) (xs : List Instr) (s : St) : Prop :=
   (∀ e ∈ s.cas, ∃ k ∈ xs, k.line = e.2.line ∧ casRes k = some e.1) ∧
   (∀ e ∈ s.fc, eqPred e.2.2.1 = true ∧ ∃ a b c,
@@ -275,9 +168,8 @@ theorem look_mem {α : Type} {l : List (String × α)} {n : String} {v : α}
   have hp := List.find?_some hf; simp only [beq_iff_eq] at hp
   exact hp ▸ List.mem_of_find?_eq_some hf
 
-theorem matchesExpected_ne_self {c : String} {info : CasInfo}
-    {other : Value} (h : matchesExpected c info other = true) :
-    localName? other ≠ some c := by
+theorem matchesExpected_ne_self {c : String} {info : CasInfo} {other : Value}
+    (h : matchesExpected c info other = true) : localName? other ≠ some c := by
   cases other <;> simp_all [localName?, matchesExpected]
 
 theorem casMatch_mem {s : St} {p : FCmp} {flags : Flags} {v other : Value} {l : Nat}
@@ -286,21 +178,17 @@ theorem casMatch_mem {s : St} {p : FCmp} {flags : Flags} {v other : Value} {l : 
       localName? other ≠ some c := by
   cases v <;> simp only [casMatch] at h <;> try cases h
   rename_i n ty
-  cases hl : look s.cas n with
-  | none => simp [hl] at h
-  | some info =>
-    simp only [hl] at h
-    split at h
-    · rename_i hc; simp only [Bool.and_eq_true] at hc
-      exact ⟨n, ty, info, rfl, look_mem hl, Option.some.inj h, matchesExpected_ne_self hc.2⟩
-    · cases h
+  obtain ⟨info, hl, hc⟩ := Option.bind_eq_some_iff.mp h
+  split at hc
+  · rename_i hcond; simp only [Bool.and_eq_true] at hcond
+    exact ⟨n, ty, info, rfl, look_mem hl, Option.some.inj hc, matchesExpected_ne_self hcond.2⟩
+  · cases hc
 
 private theorem foldl_mem_inv {α β : Type} {P : β → Prop} {f : β → α → β} {ys : List α} {s : β}
     (hstep : ∀ y ∈ ys, ∀ acc, P acc → P (f acc y)) (h0 : P s) : P (ys.foldl f s) := by
   induction ys generalizing s with
   | nil => exact h0
-  | cons y rest ih =>
-    exact ih (fun z hz => hstep z (List.mem_cons_of_mem y hz)) (hstep y List.mem_cons_self s h0)
+  | cons y rest ih => exact ih (fun z hz => hstep z (List.mem_cons_of_mem y hz)) (hstep y List.mem_cons_self s h0)
 
 theorem step_inv {fn : String} {allocas : List String} {xs : List Instr} {s : St} {i : Instr}
     (h : Inv fn xs s) (hi : i ∈ xs) : Inv fn xs (step fn allocas s i) := by
@@ -308,10 +196,7 @@ theorem step_inv {fn : String} {allocas : List String} {xs : List Instr} {s : St
   unfold step
   cases hc : casRes i with
   | some r =>
-    refine ⟨fun e he => ?_, h2, h3⟩
-    rcases List.mem_cons.mp he with rfl | he
-    · exact ⟨i, hi, rfl, hc⟩
-    · exact h1 e he
+    refine ⟨fun e he => (List.mem_cons.mp he).elim (fun h => h ▸ ⟨i, hi, rfl, hc⟩) (h1 e), h2, h3⟩
   | none =>
     simp only
     split <;> try exact ⟨h1, h2, h3⟩
@@ -320,69 +205,51 @@ theorem step_inv {fn : String} {allocas : List String} {xs : List Instr} {s : St
       rename_i hcond; simp only [Bool.and_eq_true] at hcond
       split <;> try exact ⟨h1, h2, h3⟩
       rename_i cl hcl
-      refine ⟨h1, fun e he => ?_, h3⟩
-      rcases List.mem_cons.mp he with rfl | he
-      · refine ⟨hcond.1.1, a, b, ?_⟩
-        cases ha : casMatch s p i.flags a b with
-        | some l =>
-          simp only [ha, Option.orElse_some, Option.some.injEq] at hcl; subst hcl
-          obtain ⟨c, ty, _, rfl, hm, hline, hne⟩ := casMatch_mem ha
-          obtain ⟨k, hk, hkl, hkc⟩ := h1 _ hm
-          exact ⟨c, ⟨i, hi, rfl, hres, hop⟩, ⟨k, hk, hkl.trans hline, hkc⟩, .inl ⟨ty, rfl, hne⟩⟩
-        | none =>
-          simp only [ha, Option.orElse_none] at hcl
-          obtain ⟨c, ty, _, rfl, hm, hline, hne⟩ := casMatch_mem hcl
-          obtain ⟨k, hk, hkl, hkc⟩ := h1 _ hm
-          exact ⟨c, ⟨i, hi, rfl, hres, hop⟩, ⟨k, hk, hkl.trans hline, hkc⟩, .inr ⟨ty, rfl, hne⟩⟩
-      · exact h2 e he
+      refine ⟨h1, fun e he => (List.mem_cons.mp he).elim (fun he => ?_) (h2 e), h3⟩
+      subst he
+      refine ⟨hcond.1.1, a, b, ?_⟩
+      have mkWitness {u w : Value} (hm : casMatch s p i.flags u w = some cl)
+          (tag : ∀ c ty, u = .local c ty → localName? w ≠ some c →
+            (∃ ty, a = .local c ty ∧ localName? b ≠ some c) ∨ (∃ ty, b = .local c ty ∧ localName? a ≠ some c)) :
+          ∃ c, (∃ i' ∈ xs, i'.line = i.line ∧ i'.res = some r ∧ i'.op = .fcmp p a b) ∧
+            (∃ k ∈ xs, k.line = cl ∧ casRes k = some c) ∧
+            ((∃ ty, a = .local c ty ∧ localName? b ≠ some c) ∨ (∃ ty, b = .local c ty ∧ localName? a ≠ some c)) := by
+        obtain ⟨c, ty, _, hu, hcas, hline, hne⟩ := casMatch_mem hm
+        obtain ⟨k, hk, hkl, hkc⟩ := h1 _ hcas
+        exact ⟨c, ⟨i, hi, rfl, hres, hop⟩, ⟨k, hk, hkl.trans hline, hkc⟩, tag c ty hu hne⟩
+      cases ha : casMatch s p i.flags a b with
+      | some l =>
+        simp only [ha, Option.orElse_some, Option.some.injEq] at hcl; subst hcl
+        exact mkWitness ha fun _ ty hu hne => .inl ⟨ty, hu, hne⟩
+      | none =>
+        simp only [ha, Option.orElse_none] at hcl
+        exact mkWitness hcl fun _ ty hu hne => .inr ⟨ty, hu, hne⟩
     · rename_i n ty t e hop
       split <;> try exact ⟨h1, h2, h3⟩
       rename_i l p cl hl
-      refine ⟨h1, h2, fun x hx => ?_⟩
-      rcases List.mem_cons.mp hx with rfl | hx
-      · obtain ⟨hp, a, b, c, hfc, hk, hab⟩ := h2 _ (look_mem hl)
-        exact ⟨rfl, hp, n, a, b, c, hfc, ⟨i, hi, ty, t, e, hop⟩, hk, hab⟩
-      · exact h3 x hx
-
-theorem foldl_inv {fn : String} {allocas : List String} {xs : List Instr}
-    (ys : List Instr) (s : St) (sub : ∀ i ∈ ys, i ∈ xs) (h : Inv fn xs s) :
-    Inv fn xs (ys.foldl (step fn allocas) s) :=
-  foldl_mem_inv (fun y hy _ hs => step_inv hs (sub y hy)) h
-
-theorem stepBlock_inv {fn : String} {allocas : List String} {xs : List Instr} {s : St} {b : Block}
-    (sub : ∀ i ∈ b.instrs.toList, i ∈ xs) (h : Inv fn xs s) :
-    Inv fn xs (stepBlock fn allocas s b) :=
-  foldl_inv b.instrs.toList { s with stored := [], loadedFrom := [] } sub h
-
-theorem foldlBlocks_inv {fn : String} {allocas : List String} {xs : List Instr}
-    (bs : List Block) (s : St)
-    (sub : ∀ b ∈ bs, ∀ i ∈ b.instrs.toList, i ∈ xs) (h : Inv fn xs s) :
-    Inv fn xs (bs.foldl (stepBlock fn allocas) s) :=
-  foldl_mem_inv (fun b hb _ hs => stepBlock_inv (sub b hb) hs) h
+      refine ⟨h1, h2, fun x hx => (List.mem_cons.mp hx).elim (fun hx => ?_) (h3 x)⟩
+      subst hx; obtain ⟨hp, a, b, c, hfc, hk, hab⟩ := h2 _ (look_mem hl)
+      exact ⟨rfl, hp, n, a, b, c, hfc, ⟨i, hi, ty, t, e, hop⟩, hk, hab⟩
 
 theorem ofFunction_sound {f : Function} {x : CasFinding} (h : x ∈ ofFunction f) :
     x.function = f.name ∧ Holds (instrs f) x :=
-  (foldlBlocks_inv (fn := f.name) (allocas := fnAllocas f) (xs := instrs f)
-    f.blocks.toList {} (fun b hb i hi => List.mem_flatMap.mpr ⟨b, hb, hi⟩)
+  (foldl_mem_inv (P := Inv f.name (instrs f)) (f := stepBlock f.name (fnAllocas f)) (s := {})
+    (fun b hb acc hacc => foldl_mem_inv (P := Inv f.name (instrs f)) (f := step f.name (fnAllocas f))
+      (s := { acc with stored := [], loadedFrom := [] })
+      (fun i hi _ hs => step_inv hs (List.mem_flatMap.mpr ⟨b, hb, hi⟩)) hacc)
     ⟨by simp, by simp, by simp⟩).2.2 x (List.mem_reverse.mp h)
 
-/-- Every finding of the lint names a function of the module and holds there: an equality
-`fcmp` at its line, tested by a conditional branch, on the result of a CAS call at its CAS line. -/
 theorem findings_sound {m : Module} {x : CasFinding} (h : x ∈ findings m) :
     ∃ f ∈ m.functions, x.function = f.name ∧ Holds (instrs f) x := by
-  obtain ⟨f, hf, hx⟩ := List.mem_flatMap.mp h
-  exact ⟨f, hf, ofFunction_sound hx⟩
+  obtain ⟨f, hf, hx⟩ := List.mem_flatMap.mp h; exact ⟨f, hf, ofFunction_sound hx⟩
 
-/-- A finding's predicate is an equality test (`oeq`, `ueq`, `one`, `une`). -/
 theorem findings_eq_pred {m : Module} {x : CasFinding} (h : x ∈ findings m) :
     eqPred x.pred = true := (findings_sound h).choose_spec.2.2.1
 
 /-! ## `verdictcheck` -/
 
-def predName : FCmp → String
-  | .oeq => "oeq" | .ueq => "ueq" | .one => "one" | .une => "une" | _ => "?"
+def predName (p : FCmp) : String := if eqPred p then Dump.fcmp p else "?"
 
-/-- `lint` `{text, kernel?}` -> `(json, sealRecords)` (each DEFINITE: `findings_sound`). -/
 def answerWithSeals (j : Lean.Json) : Except String (Lean.Json × List Seal.Record) := do
   let .str text := AIRLean.JsonUtil.jGet j "text" | throw "text is not a string"
   match AIRLean.IR.Parse.parseModule text.toUTF8 with
@@ -398,9 +265,6 @@ def answerWithSeals (j : Lean.Json) : Except String (Lean.Json × List Seal.Reco
       ("cmpxchg_line", .num x.cmpxchgLine)]).toArray)]
     pure (out, seals)
 
-/-- `lint` `{text}` -> `{findings}` (each DEFINITE: `findings_sound`), or `{error}` when the
-module does not parse (fail closed: no finding then). -/
-def answer (j : Lean.Json) : Except String Lean.Json :=
-  (answerWithSeals j).map Prod.fst
+def answer (j : Lean.Json) : Except String Lean.Json := (answerWithSeals j).map Prod.fst
 
 end AIRLean.Verdict.Lint

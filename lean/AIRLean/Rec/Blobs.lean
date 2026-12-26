@@ -36,192 +36,42 @@ structure BlobRec where
 
 def cacheBytes : Nat := 64 <<< 20
 
-private def shuffle4Arr (a : Array UInt8) : Array UInt8 :=
-  let n := a.size
-  if hlt : n < 4 then a
+/-- Transpose the leading `stride * count` bytes of `a` (`count` blocks of `stride` -> `stride`
+planes of `count`), leaving trailing bytes unchanged. Shuffle uses `(k, n / k)` and unshuffle uses
+`(n / k, k)`. -/
+def permutePlanes (a : Array UInt8) (stride count : Nat) (h : stride * count ≤ a.size) : Array UInt8 :=
+  if h0 : stride * count == 0 then a
   else
-    let q := n / 4
-    Array.ofFn fun (i : Fin n) =>
-      if hi : i.val < 4 * q then
-        a[(i.val % q) * 4 + (i.val / q)]'(by
-          have hq : 0 < q := by omega
-          have hmod : i.val % q < q := Nat.mod_lt _ hq
-          have hdiv : i.val / q < 4 := Nat.div_lt_of_lt_mul (by omega)
+    Array.ofFn fun (i : Fin a.size) =>
+      if hi : i.val < stride * count then
+        a[(i.val % count) * stride + (i.val / count)]'(by
+          have hpos : 0 < stride * count := by
+            cases he : stride * count with
+            | zero => simp [he] at h0
+            | succ _ => omega
+          have hc : 0 < count := Nat.pos_of_mul_pos_left hpos
+          have hmod : i.val % count < count := Nat.mod_lt _ hc
+          have hdiv : i.val / count < stride := Nat.div_lt_of_lt_mul (by rwa [Nat.mul_comm])
+          have hmul : (i.val % count + 1) * stride ≤ count * stride := Nat.mul_le_mul_right stride hmod
+          rw [Nat.add_mul, Nat.one_mul, Nat.mul_comm count stride] at hmul
           omega)
       else a[i.val]
 
-private def unshuffle4Arr (a : Array UInt8) : Array UInt8 :=
-  let n := a.size
-  if hlt : n < 4 then a
-  else
-    let q := n / 4
-    Array.ofFn fun (i : Fin n) =>
-      if hi : i.val < 4 * q then
-        a[(i.val % 4) * q + (i.val / 4)]'(by
-          have hdiv : i.val / 4 < q := by omega
-          have hmod : i.val % 4 < 4 := Nat.mod_lt _ (by omega)
-          have hmul : (i.val % 4) * q ≤ 3 * q := Nat.mul_le_mul_right q (by omega)
-          omega)
-      else a[i.val]
-
-/-- 4-byte byte-plane shuffle (codec 2 pre-filter): groups byte lanes `0, 1, 2, 3` of every
-4-byte word into four contiguous planes, copying trailing `n % 4` bytes unchanged. -/
-def shuffle4 (bs : ByteArray) : ByteArray := ⟨shuffle4Arr bs.data⟩
+/-- 4-byte byte-plane shuffle (codec 2 pre-filter). -/
+def shuffle4 (bs : ByteArray) : ByteArray :=
+  ⟨permutePlanes bs.data 4 (bs.size / 4) (Nat.mul_div_le _ 4)⟩
 
 /-- Inverse of `shuffle4` (codec 2 post-filter). -/
-def unshuffle4 (bs : ByteArray) : ByteArray := ⟨unshuffle4Arr bs.data⟩
+def unshuffle4 (bs : ByteArray) : ByteArray :=
+  ⟨permutePlanes bs.data (bs.size / 4) 4 (Nat.div_mul_le_self _ 4)⟩
 
-theorem shuffle4Arr_size (a : Array UInt8) : (shuffle4Arr a).size = a.size := by
-  unfold shuffle4Arr
-  dsimp only
-  split <;> simp
-
-theorem unshuffle4Arr_size (a : Array UInt8) : (unshuffle4Arr a).size = a.size := by
-  unfold unshuffle4Arr
-  dsimp only
-  split <;> simp
-
-private theorem unshuffle4Arr_shuffle4Arr (a : Array UInt8) :
-    unshuffle4Arr (shuffle4Arr a) = a := by
-  apply Array.ext
-  · rw [unshuffle4Arr_size, shuffle4Arr_size]
-  · intro i hi1 hi2
-    have hsz : (shuffle4Arr a).size = a.size := shuffle4Arr_size a
-    unfold unshuffle4Arr
-    dsimp only
-    by_cases hlt : a.size < 4
-    · have hlt' : (shuffle4Arr a).size < 4 := by omega
-      simp only [hlt', ↓reduceDIte]
-      unfold shuffle4Arr; dsimp only; simp only [hlt, ↓reduceDIte]
-    · have hlt' : ¬(shuffle4Arr a).size < 4 := by omega
-      simp only [hlt', ↓reduceDIte, Array.getElem_ofFn]
-      have hq : 0 < a.size / 4 := by omega
-      by_cases hi : i < 4 * (a.size / 4)
-      · have hi' : i < 4 * ((shuffle4Arr a).size / 4) := by omega
-        simp only [hi', ↓reduceDIte]
-        have hdiv : i / 4 < a.size / 4 := by omega
-        have hmod : i % 4 < 4 := Nat.mod_lt _ (by omega)
-        have hmul : i % 4 * (a.size / 4) ≤ 3 * (a.size / 4) :=
-          Nat.mul_le_mul_right (a.size / 4) (by omega)
-        have hj : i % 4 * (a.size / 4) + i / 4 < 4 * (a.size / 4) := by omega
-        have hjEq : i % 4 * ((shuffle4Arr a).size / 4) + i / 4 = i % 4 * (a.size / 4) + i / 4 := by
-          rw [hsz]
-        simp only [hjEq]
-        unfold shuffle4Arr
-        dsimp only
-        simp only [hlt, ↓reduceDIte, Array.getElem_ofFn, hj]
-        have hjmod : (i % 4 * (a.size / 4) + i / 4) % (a.size / 4) = i / 4 := by
-          rw [Nat.add_comm, Nat.mul_comm, Nat.add_mul_mod_self_left, Nat.mod_eq_of_lt hdiv]
-        have hjdiv : (i % 4 * (a.size / 4) + i / 4) / (a.size / 4) = i % 4 := by
-          rw [Nat.add_comm, Nat.mul_comm, Nat.add_mul_div_left _ _ hq, Nat.div_eq_of_lt hdiv,
-              Nat.zero_add]
-        have hidx : (i % 4 * (a.size / 4) + i / 4) % (a.size / 4) * 4 +
-            (i % 4 * (a.size / 4) + i / 4) / (a.size / 4) = i := by
-          rw [hjmod, hjdiv]; omega
-        simp only [hidx]
-      · have hi' : ¬i < 4 * ((shuffle4Arr a).size / 4) := by omega
-        simp only [hi', ↓reduceDIte]
-        unfold shuffle4Arr
-        dsimp only
-        simp only [hlt, ↓reduceDIte, Array.getElem_ofFn, hi]
-
-theorem unshuffle4_shuffle4 (bs : ByteArray) : unshuffle4 (shuffle4 bs) = bs := by
-  cases bs with
-  | mk data => simp [unshuffle4, shuffle4, unshuffle4Arr_shuffle4Arr]
-
-private def shuffle2Arr (a : Array UInt8) : Array UInt8 :=
-  let n := a.size
-  if hlt : n < 2 then a
-  else
-    let h := n / 2
-    Array.ofFn fun (i : Fin n) =>
-      if hi : i.val < 2 * h then
-        a[(i.val % h) * 2 + (i.val / h)]'(by
-          have hh : 0 < h := by omega
-          have hmod : i.val % h < h := Nat.mod_lt _ hh
-          have hdiv : i.val / h < 2 := Nat.div_lt_of_lt_mul (by omega)
-          omega)
-      else a[i.val]
-
-private def unshuffle2Arr (a : Array UInt8) : Array UInt8 :=
-  let n := a.size
-  if hlt : n < 2 then a
-  else
-    let h := n / 2
-    Array.ofFn fun (i : Fin n) =>
-      if hi : i.val < 2 * h then
-        a[(i.val % 2) * h + (i.val / 2)]'(by
-          have hdiv : i.val / 2 < h := by omega
-          have hmod : i.val % 2 < 2 := Nat.mod_lt _ (by omega)
-          have hmul : (i.val % 2) * h ≤ 1 * h := Nat.mul_le_mul_right h (by omega)
-          omega)
-      else a[i.val]
-
-/-- 2-byte byte-plane shuffle (codec 4 pre-filter for FP16/BF16): groups byte lanes `0, 1` of
-every 2-byte word into two contiguous planes, copying any trailing byte unchanged. -/
-def shuffle2 (bs : ByteArray) : ByteArray := ⟨shuffle2Arr bs.data⟩
+/-- 2-byte byte-plane shuffle (codec 4 pre-filter for FP16/BF16). -/
+def shuffle2 (bs : ByteArray) : ByteArray :=
+  ⟨permutePlanes bs.data 2 (bs.size / 2) (Nat.mul_div_le _ 2)⟩
 
 /-- Inverse of `shuffle2` (codec 4 post-filter). -/
-def unshuffle2 (bs : ByteArray) : ByteArray := ⟨unshuffle2Arr bs.data⟩
-
-theorem shuffle2Arr_size (a : Array UInt8) : (shuffle2Arr a).size = a.size := by
-  unfold shuffle2Arr
-  dsimp only
-  split <;> simp
-
-theorem unshuffle2Arr_size (a : Array UInt8) : (unshuffle2Arr a).size = a.size := by
-  unfold unshuffle2Arr
-  dsimp only
-  split <;> simp
-
-private theorem unshuffle2Arr_shuffle2Arr (a : Array UInt8) :
-    unshuffle2Arr (shuffle2Arr a) = a := by
-  apply Array.ext
-  · rw [unshuffle2Arr_size, shuffle2Arr_size]
-  · intro i hi1 hi2
-    have hsz : (shuffle2Arr a).size = a.size := shuffle2Arr_size a
-    unfold unshuffle2Arr
-    dsimp only
-    by_cases hlt : a.size < 2
-    · have hlt' : (shuffle2Arr a).size < 2 := by omega
-      simp only [hlt', ↓reduceDIte]
-      unfold shuffle2Arr; dsimp only; simp only [hlt, ↓reduceDIte]
-    · have hlt' : ¬(shuffle2Arr a).size < 2 := by omega
-      simp only [hlt', ↓reduceDIte, Array.getElem_ofFn]
-      have hh : 0 < a.size / 2 := by omega
-      by_cases hi : i < 2 * (a.size / 2)
-      · have hi' : i < 2 * ((shuffle2Arr a).size / 2) := by omega
-        simp only [hi', ↓reduceDIte]
-        have hdiv : i / 2 < a.size / 2 := by omega
-        have hmod : i % 2 < 2 := Nat.mod_lt _ (by omega)
-        have hmul : i % 2 * (a.size / 2) ≤ a.size / 2 := by
-          have := Nat.mul_le_mul_right (a.size / 2) (show i % 2 ≤ 1 by omega)
-          simpa using this
-        have hj : i % 2 * (a.size / 2) + i / 2 < 2 * (a.size / 2) := by omega
-        have hjEq : i % 2 * ((shuffle2Arr a).size / 2) + i / 2 = i % 2 * (a.size / 2) + i / 2 := by
-          rw [hsz]
-        simp only [hjEq]
-        unfold shuffle2Arr
-        dsimp only
-        simp only [hlt, ↓reduceDIte, Array.getElem_ofFn, hj]
-        have hjmod : (i % 2 * (a.size / 2) + i / 2) % (a.size / 2) = i / 2 := by
-          rw [Nat.add_comm, Nat.mul_comm, Nat.add_mul_mod_self_left, Nat.mod_eq_of_lt hdiv]
-        have hjdiv : (i % 2 * (a.size / 2) + i / 2) / (a.size / 2) = i % 2 := by
-          rw [Nat.add_comm, Nat.mul_comm, Nat.add_mul_div_left _ _ hh, Nat.div_eq_of_lt hdiv,
-              Nat.zero_add]
-        have hidx : (i % 2 * (a.size / 2) + i / 2) % (a.size / 2) * 2 +
-            (i % 2 * (a.size / 2) + i / 2) / (a.size / 2) = i := by
-          rw [hjmod, hjdiv]; omega
-        simp only [hidx]
-      · have hi' : ¬i < 2 * ((shuffle2Arr a).size / 2) := by omega
-        simp only [hi', ↓reduceDIte]
-        unfold shuffle2Arr
-        dsimp only
-        simp only [hlt, ↓reduceDIte, Array.getElem_ofFn, hi]
-
-theorem unshuffle2_shuffle2 (bs : ByteArray) : unshuffle2 (shuffle2 bs) = bs := by
-  cases bs with
-  | mk data => simp [unshuffle2, shuffle2, unshuffle2Arr_shuffle2Arr]
+def unshuffle2 (bs : ByteArray) : ByteArray :=
+  ⟨permutePlanes bs.data (bs.size / 2) 2 (Nat.div_mul_le_self _ 2)⟩
 
 /-- Decode a uniform-fill blob record (codec 5): a single byte repeated `expected` times. -/
 def decodeUniform (raw : ByteArray) (expected : Nat) : Option ByteArray :=
@@ -234,6 +84,15 @@ def maxRecordBytes : Nat := 64 * 1024 * 1024
 def maxManifestDepth : Nat := 16
 def maxManifestNodes : Nat := 65536
 
+private def readLz4Ext (raw : ByteArray) (i len : Nat) : Option (Nat × Nat) := Id.run do
+  let mut i := i; let mut len := len; let mut cont := true
+  while cont do
+    if i >= raw.size then return none
+    let extra := raw[i]!.toNat
+    i := i + 1; len := len + extra
+    if extra != 255 then cont := false
+  return some (i, len)
+
 /-- Decode an LZ4 raw block (codec 3, Apple `COMPRESSION_LZ4_RAW`) with strict output cap
 `expected`. Returns `none` on truncated/corrupt input or if output would exceed `expected`. -/
 def decompressLz4Raw (raw : ByteArray) (expected : Nat) : Option ByteArray := Id.run do
@@ -243,39 +102,25 @@ def decompressLz4Raw (raw : ByteArray) (expected : Nat) : Option ByteArray := Id
   let mut i : Nat := 0
   let n := raw.size
   while i < n do
-    let token := raw[i]!.toNat
-    i := i + 1
+    let token := raw[i]!.toNat; i := i + 1
     let mut litLen := token >>> 4
     if litLen == 15 then
-      let mut cont := true
-      while cont do
-        if i >= n then return none
-        let extra := raw[i]!.toNat
-        i := i + 1
-        litLen := litLen + extra
-        if extra != 255 then cont := false
+      let some (i', l') := readLz4Ext raw i litLen | return none
+      i := i'; litLen := l'
     if i + litLen > n || out.size + litLen > expected then return none
     if litLen > 0 then
-      out := out ++ raw.extract i (i + litLen)
-      i := i + litLen
+      out := out ++ raw.extract i (i + litLen); i := i + litLen
     if i >= n then break
     if i + 2 > n then return none
-    let offset := raw[i]!.toNat ||| (raw[i + 1]!.toNat <<< 8)
-    i := i + 2
+    let offset := raw[i]!.toNat ||| (raw[i + 1]!.toNat <<< 8); i := i + 2
     if offset == 0 || offset > out.size then return none
     let mut matchLen := (token &&& 0x0f) + 4
     if (token &&& 0x0f) == 15 then
-      let mut cont := true
-      while cont do
-        if i >= n then return none
-        let extra := raw[i]!.toNat
-        i := i + 1
-        matchLen := matchLen + extra
-        if extra != 255 then cont := false
+      let some (i', l') := readLz4Ext raw i matchLen | return none
+      i := i'; matchLen := l'
     if out.size + matchLen > expected then return none
     let start := out.size - offset
-    for j in [:matchLen] do
-      out := out.push out[start + j]!
+    for j in [:matchLen] do out := out.push out[start + j]!
   return some out
 
 /-- Pure blob header validity check (`kind ∈ {0, 1}`, `codec ∈ {0..5}`). -/
@@ -340,13 +185,13 @@ def Store.record (s : Store) (id : String) : IO (UInt8 × ByteArray) := do
   if let some v := (← s.cache.get).1.get? id then return (e.kind, v)
   s.reader.seek e.ofs
   let raw ← s.reader.read e.sn
-  let v :=
-    if e.codec == 1 then (Inflate.zlib raw e.n).toOption.getD .empty
-    else if e.codec == 2 then ((Inflate.zlib raw e.n).toOption.map unshuffle4).getD .empty
-    else if e.codec == 3 then (decompressLz4Raw raw e.n).getD .empty
-    else if e.codec == 4 then ((Inflate.zlib raw e.n).toOption.map unshuffle2).getD .empty
-    else if e.codec == 5 then (decodeUniform raw e.n).getD .empty
-    else raw
+  let v := match e.codec with
+    | 1 => (Inflate.zlib raw e.n).toOption.getD .empty
+    | 2 => ((Inflate.zlib raw e.n).toOption.map unshuffle4).getD .empty
+    | 3 => (decompressLz4Raw raw e.n).getD .empty
+    | 4 => ((Inflate.zlib raw e.n).toOption.map unshuffle2).getD .empty
+    | 5 => (decodeUniform raw e.n).getD .empty
+    | _ => raw
   let ok := raw.size == e.sn && v.size == e.n &&
     Sha256.hex ((Sha256.hash ((ByteArray.mk #[e.kind]) ++ v)).extract 0 16) == id
   unless ok do corrupt s!"blob {id} of {s.path} does not match its id"

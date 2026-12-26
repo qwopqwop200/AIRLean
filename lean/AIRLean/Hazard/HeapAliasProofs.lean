@@ -7,9 +7,16 @@ import AIRLean.Hazard.CmdOrderFast
 namespace AIRLean.HeapAlias
 open Std AIRLean.CmdOrder AIRLean.CmdOrder.Exact AIRLean.HazardRules AIRLean.HazardPairs
 
-/-- **Aliased dispatch-race DEFINITE soundness**: a `DEFINITE` aliased race requires exact physical
-overlap (`ov.exact = true`), an unordered `CmdOrder.verdict` on at least one of the two buffers,
-a non-`unmeasured` relation, and a witness byte backing a measured direction with differing values. -/
+/-- **Disjoint sub-allocations never alias** (zero false positives). -/
+theorem aliasOverlap_disjoint_none {r1 r2 : BufRange} {b1 b2 : Nat}
+    (hb : pairBases? r1 r2 = some (b1, b2))
+    (hdisj : b1 + r1.len ≤ b2 ∨ b2 + r2.len ≤ b1) :
+    aliasOverlap r1 r2 = none := by
+  unfold aliasOverlap; split
+  · rfl
+  · rw [hb]; dsimp only; split <;> first | rfl | omega
+
+/-- **Aliased dispatch-race DEFINITE soundness**. -/
 theorem aliasRaceTier_sound (t : Trace) (mw : Op → Nat → Bool) (BothOrders : Rel → Dir → Prop)
     (hM4 : ∀ r d, measured r d = true → BothOrders r d) (hok : trackedOk t (index t) = true)
     {cx : HazardRules.Ctx} {ov : AliasOverlap} {ws : List Byte} {a b : Op} {v : Verdict} {r : Rel}
@@ -21,7 +28,7 @@ theorem aliasRaceTier_sound (t : Trace) (mw : Op → Nat → Bool) (BothOrders :
       ∃ x ∈ ws, ∃ d, x.backs = some d ∧ BothOrders r d ∧ x.seen d true ≠ x.seen d false := by
   unfold aliasRaceTier at h
   cases hav : aliasVerdict t (index t) (graph t mw (index t) true) (graph t mw (index t) false) a b ov.u1 ov.u2 with
-  | error e => simp [hav, bind, Except.bind] at h
+  | error _ => simp [hav, bind, Except.bind] at h
   | ok v' =>
     simp only [hav, bind, Except.bind, pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h
     obtain ⟨rfl, rfl, ht⟩ := h
@@ -40,16 +47,12 @@ theorem aliasRaceTier_sound (t : Trace) (mw : Op → Nat → Bool) (BothOrders :
         | error _ => simp [hv1, hv2, bind, Except.bind] at hav
         | ok v2 =>
           simp only [hv1, hv2, bind, Except.bind, pure, Except.pure] at hav
-          have h12 : v1 = Verdict.unordered ∨ v2 = Verdict.unordered := by grind
-          rcases h12 with rfl | rfl
+          rcases (show v1 = .unordered ∨ v2 = .unordered by grind) with rfl | rfl
           · exact Or.inl (verdictFast_sound t mw hok hv1)
           · exact Or.inr (verdictFast_sound t mw hok hv2)
     refine ⟨hex, rfl, hu, rfl, hm, x, hx, ?_⟩
     cases hd : x.backs with
-    | none => rw [hd] at hb; cases hb
-    | some d =>
-      rw [hd] at hb
-      refine ⟨d, rfl, hM4 _ _ hb, ?_⟩
-      unfold Byte.backs at hd; split at hd <;> grind
+    | none => simp [hd] at hb
+    | some d => exact ⟨d, rfl, hM4 _ _ (by simpa [hd] using hb), by unfold Byte.backs at hd; split at hd <;> grind⟩
 
 end AIRLean.HeapAlias

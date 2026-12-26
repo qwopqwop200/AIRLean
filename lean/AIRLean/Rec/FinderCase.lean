@@ -32,22 +32,22 @@ and contract tests.
 -/
 
 namespace AIRLean.Rec.FinderCase
-open Lean AIRLean.IR AIRLean.Sem AIRLean.Rec.Case
+open Lean AIRLean.IR AIRLean.Sem AIRLean.Rec.Case AIRLean.JsonUtil
 
-/-- Bytes of `gaps` (buffer id, mask over `MTLBuffer` offsets) that the
-setup made exact or generated (states 1, 2) become uninitialised (0), in each binding's dense
-store of address space 1 or 2. -/
+private def optPairJson : Option (Nat × Nat) → Json := jOpt fun (a, b) => Json.arr #[toJson a, toJson b]
+private def sliceFull (b : ByteArray) (lo n : Nat) : ByteArray :=
+  if lo == 0 && n == b.size then b else b.extract lo (lo + n)
+
+/-- Bytes of `gaps` (buffer id, mask) that setup made exact/generated become uninitialised (0). -/
 def seedGaps (s : Setup) (gaps : Array (String × ByteArray)) : Setup := Id.run do
   let mut s := s
   for v in s.views do
     let some (_, m) := gaps.find? (·.1 == v.b.bufferId) | continue
     let a := s.allocs[v.alloc]!
     if s.stores[a.store]!.sp.isSome || !(a.space == 1 || a.space == 2) then continue
-    -- store byte i is MTLBuffer byte i + shift
     let shift : Int := (a.abase : Int) - a.sbase
-    let n := s.stores[a.store]!.state.size
     let lo := (max 0 shift).toNat
-    let hi := (min (m.size : Int) (n + shift)).toNat
+    let hi := (min (m.size : Int) (s.stores[a.store]!.state.size + shift)).toNat
     s := s.modifyStore a.store fun x => Id.run do
       let mut st := x.state
       for j in [lo:hi] do
@@ -56,9 +56,7 @@ def seedGaps (s : Setup) (gaps : Array (String × ByteArray)) : Setup := Id.run 
       return { x with state := st }
   return s
 
-/-- For each allocation that is a view, its holder and its offset there; and
-the stores of views no single device view covers, each held by an allocation of the whole store
-made for it (`made`: store, views; holder `s.allocs.size + j` for the `j`th). -/
+/-- For each view allocation, its `(holder, offset)`; plus synthetic holders for uncovered stores. -/
 def views (s : Setup) (made : Bool := false) :
     Except String (Array (Option (Nat × Nat)) × Array (Nat × Array Nat)) := do
   let mut out : Array (Option (Nat × Nat)) := Array.replicate s.allocs.size none
@@ -66,35 +64,24 @@ def views (s : Setup) (made : Bool := false) :
   for st in [0:s.stores.size] do
     let ks := (List.range s.allocs.size).toArray.filter (s.allocs[·]!.store == st)
     if ks.size < 2 then continue
-    let size := s.stores[st]!.size
-    let dev := ks.filter (s.allocs[·]!.space == 1)
+    let size := s.stores[st]!.size; let dev := ks.filter (s.allocs[·]!.space == 1)
     let inside := ks.all fun k => let a := s.allocs[k]!; a.sbase + a.size ≤ size && !a.extAny && a.extIn.isNone
-    -- views of the whole MTLBuffer with its tensor extent: the interpreter gives each the
-    -- extent of the store (`_storage_extent` over its bindings), which `leaneval` unites over
-    -- the views and their holder
+    let a0 := s.allocs[ks[0]!]!
     let whole := ks.all fun k => let a := s.allocs[k]!; a.sbase == 0 && a.size == size &&
-      a.extIn == s.allocs[ks[0]!]!.extIn && a.extAny == s.allocs[ks[0]!]!.extAny &&
-      a.extSrc == s.allocs[ks[0]!]!.extSrc
-    let ok := dev.size == 1 && (let h := s.allocs[dev[0]!]!; h.sbase == 0 && h.size == size) &&
-      (inside || whole)
-    if ok then
-      for k in ks do
-        if k != dev[0]! then out := out.set! k (some (dev[0]!, s.allocs[k]!.sbase))
+      a.extIn == a0.extIn && a.extAny == a0.extAny && a.extSrc == a0.extSrc
+    if dev.size == 1 && (let h := s.allocs[dev[0]!]!; h.sbase == 0 && h.size == size) && (inside || whole) then
+      for k in ks do if k != dev[0]! then out := out.set! k (some (dev[0]!, s.allocs[k]!.sbase))
       continue
     if made && inside && (Views.holdable s st ks).isNone then
-      let h := s.allocs.size + holders.size
-      holders := holders.push (st, ks)
+      let h := s.allocs.size + holders.size; holders := holders.push (st, ks)
       for k in ks do out := out.set! k (some (h, s.allocs[k]!.sbase))
       continue
-    throw s!"{s.allocs[ks[0]!]!.name}: views of one MTLBuffer other than one device view of all of it and views inside it without a tensor extent"
+    throw s!"{a0.name}: views of one MTLBuffer other than one device view of all of it and views inside it without a tensor extent"
   return (out, holders)
 
-/-- The texture keys the finder reads. -/
 def texKeys : List String :=
   ["type", "pixel_format", "width", "height", "depth", "mipmap_levels", "array_length", "sample_count"]
 
-/-- Per texture argument its recorded entry and the allocation span a 2D
-texture is made from. -/
 def textureArgs (s : Setup) : Except String Json := do
   let mut out : Array Json := #[]
   for (arg, name, e?, back) in s.texs do
@@ -115,72 +102,47 @@ def textureArgs (s : Setup) : Except String Json := do
     out := out.push (Json.mkObj (t ++ [("back", bk)]))
   return .arr out
 
-/-- Sparse allocation `k` of the store `sp` as its page fill, its snapshot
-windows as files `a<k>w<j>.bin`; `limit`: the pages the evaluator may fill (`max_buffer_bytes`
-less the dense buffers, two bytes per byte). -/
 def sparseJson (s : Setup) (seed : Int) (maxBuf page k : Nat) (sp : SparseStore) : Json × Array (String × ByteArray) :=
   let ws := sp.windows.zipIdx.map fun ((off, snap, st), j) =>
-    (Json.mkObj [("offset", toJson off), ("state", toJson st.toNat), ("file", toJson s!"a{k}w{j}.bin")],
-     (s!"a{k}w{j}.bin", snap))
+    (Json.mkObj [("offset", toJson off), ("state", toJson st.toNat), ("file", toJson s!"a{k}w{j}.bin")], (s!"a{k}w{j}.bin", snap))
   (Json.mkObj [("page", toJson page), ("seed", toJson s!"{seed}:{sp.key}:"), ("type_name", toJson sp.typeName),
     ("type_size", toJson sp.typeSize), ("fill", toJson s.fillPat),
     ("gen", Json.arr (sp.gen.map fun (a, b) => Json.arr #[toJson a, toJson b])),
-    ("windows", Json.arr (ws.map (·.1))),
-    ("ext", match sp.ext with | some (a, b) => Json.arr #[toJson a, toJson b] | none => .null),
-    ("limit", toJson ((maxBuf - s.dense) / (2 * page)))],
-   ws.map (·.2))
+    ("windows", Json.arr (ws.map (·.1))), ("ext", optPairJson sp.ext),
+    ("limit", toJson ((maxBuf - s.dense) / (2 * page)))], ws.map (·.2))
 
-/-- The finder's case of launch `d` (stored mode; `uninit`: bytes of state 0
-allowed, an access-set run's), its files, and the setup summary (`setup`, module
-docstring); `run`: `launch.json`. -/
 def finderOf (mod : IR.Module) (kname : String) (d : Rec.Dispatch) (o : Json) (s : Setup) (run : Json)
     (uninit : Bool) : Except String (Json × Array (String × ByteArray) × Json) := do
-  let seed := runSeed run
-  let maxBuf := runMaxBuf run
-  let fixups := match Rec.get? o "pointer_fixups" with | some (.arr a) => a | _ => #[]
-  -- a sparse store is a page fill only alone in its store, whole, without stored pointers;
-  -- other sparse stores are not paged
+  let seed := runSeed run; let maxBuf := runMaxBuf run
+  let fixups := (jArr o "pointer_fixups").toArray
   let mut unpaged := 0
   for a in s.allocs do
     let some sp := s.stores[a.store]!.sp | continue
     let alone := (s.allocs.filter (·.store == a.store)).size == 1
-    if !(a.sbase == 0 && a.size == sp.size && sp.gen.contains (0, sp.size) && fixups.isEmpty &&
-        d.resources.isEmpty && alone) then
+    if !(a.sbase == 0 && a.size == sp.size && sp.gen.contains (0, sp.size) && fixups.isEmpty && d.resources.isEmpty && alone) then
       unpaged := unpaged + a.size
   if unpaged > 0 then throw s!"sparse buffers of {unpaged} bytes the case cannot page"
   let (vw, made) ← views s (made := !uninit)
-  let mut allocs : Array Json := #[]
-  let mut files : Array (String × ByteArray) := #[]
-  let mut table : Array Json := #[]
+  let mut allocs : Array Json := #[]; let mut files : Array (String × ByteArray) := #[]; let mut table : Array Json := #[]
   for (a, k) in s.allocs.zipIdx do
-    let st := s.stores[a.store]!
-    let view := vw[k]!
+    let st := s.stores[a.store]!; let view := vw[k]!
     let shared := a.storeId.any fun sid => (s.allocs.filter (·.storeId == some sid)).size > 1
     let base : List (String × Json) :=
-      [("id", toJson k), ("name", toJson a.name), ("kind", toJson a.kind), ("space", toJson a.space),
-       ("size", toJson a.size)] ++ (if a.abase != 0 then [("abase", toJson a.abase)] else [])
+      [("id", toJson k), ("name", toJson a.name), ("kind", toJson a.kind), ("space", toJson a.space), ("size", toJson a.size)] ++
+      (if a.abase != 0 then [("abase", toJson a.abase)] else [])
     table := table.push (Json.mkObj [("name", toJson a.name), ("size", toJson a.size), ("space", toJson a.space),
       ("kind", toJson a.kind), ("abase", toJson a.abase), ("store", toJson a.storeId),
-      ("ext_in", match a.extIn with | some (lo, hi) => Json.arr #[toJson lo, toJson hi] | none => .null),
-      ("ext_src", toJson a.extSrc), ("resource", toJson a.resource), ("sbase", toJson a.sbase),
-      ("view", match view with | some (h, at_) => Json.arr #[toJson h, toJson at_] | none => .null)])
-    let store : List (String × Json) := match a.storeId with
-      | some sid => if shared then [("store", toJson sid)] else []
-      | none => []
+      ("ext_in", optPairJson a.extIn), ("ext_src", toJson a.extSrc),
+      ("resource", toJson a.resource), ("sbase", toJson a.sbase), ("view", optPairJson view)])
+    let store := a.storeId.filter (fun _ => shared) |> jOptField "store" toJson
     if let some sp := st.sp then
       let (j, fs) := sparseJson s seed maxBuf (runPage run) k sp
-      allocs := allocs.push (Json.mkObj (base ++ [("generated", Json.arr #[]), ("stale", Json.arr #[]),
-        ("sparse", j)]))
-      files := files ++ fs
-      continue
-    -- a view's bytes are its holder's: its states are checked there
+      allocs := allocs.push (Json.mkObj (base ++ [("generated", Json.arr #[]), ("stale", Json.arr #[]), ("sparse", j)]))
+      files := files ++ fs; continue
     let (lo, n) := if view.isSome then (0, st.data.size) else (a.sbase, a.size)
-    if lo + n > st.data.size then
-      throw s!"{a.name}: a view of part of its bytes (logical length or offset)"
-    let stSlice := if lo == 0 && n == st.state.size then st.state else st.state.extract lo (lo + n)
-    let state := valueRuns stSlice
-    if state.any fun (c, _) => c != 1 && c != 2 && c != 4 && !(uninit && c == 0) then
-      throw s!"{a.name}: byte states after setup"
+    if lo + n > st.data.size then throw s!"{a.name}: a view of part of its bytes (logical length or offset)"
+    let state := valueRuns (sliceFull st.state lo n)
+    checkByteStates a.name state uninit
     let resource : List (String × Json) := if a.resource then [("resource", toJson true)] else []
     match view with
     | some (h, at_) =>
@@ -191,58 +153,40 @@ def finderOf (mod : IR.Module) (kname : String) (d : Rec.Dispatch) (o : Json) (s
       allocs := allocs.push (Json.mkObj (base ++ [("file", toJson s!"a{k}.bin"),
         ("generated", pairs (runs state 2)), ("stale", pairs (runs state 4))] ++
         (if unset.isEmpty then [] else [("uninit", pairs unset)]) ++ store ++ resource))
-      let dataSlice := if lo == 0 && n == st.data.size then st.data else st.data.extract lo (lo + n)
-      files := files.push (s!"a{k}.bin", dataSlice)
-  -- the holders made for views no device view covers (`Rec.Views`), after every allocation
+      files := files.push (s!"a{k}.bin", sliceFull st.data lo n)
   for ((st, ks), j) in made.zipIdx do
     let k := s.allocs.size + j
     let state := valueRuns s.stores[st]!.state
-    if state.any fun (c, _) => c != 1 && c != 2 && c != 4 then
-      throw s!"{s.allocs[ks[0]!]!.name}: byte states after setup"
+    checkByteStates s.allocs[ks[0]!]!.name state
     allocs := allocs.push (Views.holderJson s k st ks state)
     files := files.push (s!"a{k}.bin", s.stores[st]!.data)
     table := table.push (Views.holderInfo s st ks)
-  -- the pointers the host stored, in the holder's bytes (`leaneval` writes them)
   let slots : List (String × Json) := if fixups.isEmpty then [] else
     [("slots", Json.arr (s.slots.map fun (h, p, t, toff, _) =>
-      let (h, p) := match vw[h]! with
-        | some (hh, at_) => (hh, at_ + p)
-        | none => (h, p)
+      let (h, p) := (vw[h]!).elim (h, p) fun (hh, at_) => (hh, at_ + p)
       Json.arr #[toJson h, toJson p, toJson t, toJson toff]))]
   let texs : List (String × Json) ← if s.texs.isEmpty then pure [] else pure [("texture_args", ← textureArgs s)]
-  let binds := bindingsJson d s
-  let c := Json.mkObj <|
-    [("gpu_addresses", Json.arr (s.ga.map fun (lo, hi, k, st) => toJson #[lo, hi, (k : Int), (st : Int)])),
-     ("non_resident", Json.arr (s.nonres.map fun (lo, hi, _) => toJson #[lo, hi]))] ++
-    slots ++ texs ++ header mod kname d o run ++ [("allocs", Json.arr allocs), ("bindings", binds)]
+  let c := caseEnvelope mod kname d o s run (slots ++ texs) allocs
   let info := Json.mkObj [("allocs", Json.arr table),
-    ("bindings", Json.arr (s.views.map fun v =>
-      Json.arr #[toJson v.idx, toJson v.alloc, toJson v.start, toJson s.wflags[v.wflag]!])),
+    ("bindings", Json.arr (s.views.map fun v => Json.arr #[toJson v.idx, toJson v.alloc, toJson v.start, toJson s.wflags[v.wflag]!])),
     ("non_resident", Json.arr (s.nonres.map fun (lo, hi, bid) => Json.arr #[toJson lo, toJson hi, toJson bid])),
     ("notes", toJson s.notes), ("generated", toJson s.generated),
     ("paged", toJson (s.stores.any (·.sp.isSome))), ("views", toJson (vw.any (·.isSome)))]
   return (c, files, info)
 
-/-- The finder's case of the launch in directory `dir` (launch.json as `Case.build` reads it, and
-`case`: keys added to the case, `fill` among them, the multi-fill pattern; `gaps`: `[buffer id,
-file]` of the access-set run's gap masks), its files and the setup's facts (`finderOf`), or why
-the setup or the case cannot take it. -/
 def build (dir : System.FilePath) (mod : IR.Module) :
     IO (Except String (Json × Array (String × ByteArray) × Json)) := do
   let (run, o, d) ← readLaunch dir
-  let extra := match Rec.get? run "case" with | some (.obj kv) => kv.toArray | _ => #[]
+  let extra := (jObjEntries (jGet run "case")).toArray
   let fill := match extra.find? (·.1 == "fill") with | some (_, .str f) => f | _ => ""
   let mut gaps : Array (String × ByteArray) := #[]
-  for g in (match Rec.get? run "gaps" with | some (.arr a) => a | _ => #[]) do
-    let (some (Json.str bid), some (Json.str f)) := (g.getArrVal? 0 |>.toOption, g.getArrVal? 1 |>.toOption)
+  for g in jArr run "gaps" do
+    let (some (.str bid), some (.str f)) := ((g.getArrVal? 0).toOption, (g.getArrVal? 1).toOption)
       | throw (IO.userError "launch.json: a gap without its buffer and file")
-    let fpath ← Case.safeRelPath "gap" f
-    gaps := gaps.push (bid, ← IO.FS.readBinFile (dir / fpath))
+    gaps := gaps.push (bid, ← IO.FS.readBinFile (dir / (← Case.safeRelPath "gap" f)))
   return do
-    let s ← setup mod d.kernel d o (runSeed run) (runMaxBuf run) (sparse := true) (fill := fill)
-      (sparseMin := runSparseFrom run)
-    let s := seedGaps s gaps
-    let (c, files, info) ← finderOf mod d.kernel d o s run (extra.any (·.1 == "access"))
+    let s ← setup mod d.kernel d o (runSeed run) (runMaxBuf run) (sparse := true) (fill := fill) (sparseMin := runSparseFrom run)
+    let (c, files, info) ← finderOf mod d.kernel d o (seedGaps s gaps) run (extra.any (·.1 == "access"))
     return (extra.foldl (fun c (k, v) => c.setObjVal! k v) c, files, info)
 
 end AIRLean.Rec.FinderCase
