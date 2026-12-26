@@ -52,21 +52,22 @@ def keyBV (d : Dag) (k : FKind) (a : Arg) : Dag × Arg :=
   let (d, posK) := d.bin .add w (.imm sb) mag
   d.ite w isNeg negK posK
 
+/-- Shared wrapper for `fcmpRel`: compares `(x, y)` with `op`, optionally negates, and combines
+with `un` using `!un && r` (ordered) or `un || r` (unordered). -/
+def fcmpWrap (d : Dag) (w : Nat) (op : Symb.Op) (x y un : Arg) (neg isOrd : Bool) : Dag × Arg :=
+  let (d, r0) := d.cmp op w x y
+  let (d, r) := if neg then d.not1 r0 else (d, r0)
+  if isOrd then let (d, nu) := d.not1 un; d.and1 nu r else d.or1 un r
+
 /-- Helper for the 12 ordered/unordered key-comparison predicates of `fcmp`. -/
 def fcmpRel (d : Dag) (p : FCmp) (w : Nat) (un ka kb : Arg) : Dag × Arg :=
   match p with
-  | .oeq => let (d, r) := d.cmp .eq w ka kb; let (d, nu) := d.not1 un; d.and1 nu r
-  | .ogt => let (d, r) := d.cmp .ult w kb ka; let (d, nu) := d.not1 un; d.and1 nu r
-  | .oge => let (d, r) := d.cmp .ule w kb ka; let (d, nu) := d.not1 un; d.and1 nu r
-  | .olt => let (d, r) := d.cmp .ult w ka kb; let (d, nu) := d.not1 un; d.and1 nu r
-  | .ole => let (d, r) := d.cmp .ule w ka kb; let (d, nu) := d.not1 un; d.and1 nu r
-  | .one => let (d, eq) := d.cmp .eq w ka kb; let (d, r) := d.not1 eq; let (d, nu) := d.not1 un; d.and1 nu r
-  | .ueq => let (d, r) := d.cmp .eq w ka kb; d.or1 un r
-  | .ugt => let (d, r) := d.cmp .ult w kb ka; d.or1 un r
-  | .uge => let (d, r) := d.cmp .ule w kb ka; d.or1 un r
-  | .ult => let (d, r) := d.cmp .ult w ka kb; d.or1 un r
-  | .ule => let (d, r) := d.cmp .ule w ka kb; d.or1 un r
-  | .une => let (d, eq) := d.cmp .eq w ka kb; let (d, r) := d.not1 eq; d.or1 un r
+  | .oeq => fcmpWrap d w .eq  ka kb un false true  | .ueq => fcmpWrap d w .eq  ka kb un false false
+  | .ogt => fcmpWrap d w .ult kb ka un false true  | .ugt => fcmpWrap d w .ult kb ka un false false
+  | .oge => fcmpWrap d w .ule kb ka un false true  | .uge => fcmpWrap d w .ule kb ka un false false
+  | .olt => fcmpWrap d w .ult ka kb un false true  | .ult => fcmpWrap d w .ult ka kb un false false
+  | .ole => fcmpWrap d w .ule ka kb un false true  | .ule => fcmpWrap d w .ule ka kb un false false
+  | .one => fcmpWrap d w .eq  ka kb un true  true  | .une => fcmpWrap d w .eq  ka kb un true  false
   | _ => (d, .imm 0)
 
 /-- Exact `QF_BV` encoding of `Sem.Float.fcmp p k ftz a b` (all 16 `IR.FCmp` predicates). -/
@@ -202,13 +203,7 @@ def opq (d : Dag) (o : Opq) (a : Arg) (b : Arg := .imm 0) (c : Arg := .imm 0) : 
   | .fstep k ftz => fstep d k ftz a b
   | .fpext k ko ftz =>
     if k == .bfloat && ko == .float then bf16ToF32 d ftz a else d.opaque o a b c
-  | .fconvert k ko ftz =>
-    if k == .bfloat && ko == .float then
-      let (d, r) := bf16ToF32 d ftz a
-      fz32 d .float ftz r
-    else if k == .float && ko == .bfloat then f32ToBf16 d ftz a
-    else d.opaque o a b c
-  | .fptrunc k ko ftz =>
+  | .fconvert k ko ftz | .fptrunc k ko ftz =>
     if k == .bfloat && ko == .float then
       let (d, r) := bf16ToF32 d ftz a
       fz32 d .float ftz r

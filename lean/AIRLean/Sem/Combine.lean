@@ -124,9 +124,7 @@ def fop (op : RedOp) (k : FKind) (ftz : Bool) : Option ((UInt64 → UInt64 → F
   match op with
   | .sum => some (Float.binop .add k ftz, Float.signBit k)
   | .product => some (Float.binop .mul k ftz, Float.one k)
-  | .min => some (fun a b => ⟨fpick false fz k a b,
-      k == .double && Float.isNaN .double a && Float.isNaN .double b⟩, Float.qnan k)
-  | .max => some (fun a b => ⟨fpick true fz k a b,
+  | .min | .max => some (fun a b => ⟨fpick (op == .max) fz k a b,
       k == .double && Float.isNaN .double a && Float.isNaN .double b⟩, Float.qnan k)
   | _ => none
 
@@ -402,6 +400,22 @@ def index : Val → R Nat
   | .int _ b => pure b.toNat
   | _ => throw (.unsupported "SIMD shuffle with a poison or undef lane operand")
 
+/-- Source lane `(relativeLane, useFillOperand)` for 1-arg shuffle/broadcast/rotate and fill kinds. -/
+abbrev shuffleLaneTarget (k : CollKind) (W j d : Nat) : Option (Int × Bool) :=
+  match k with
+  | .shuffle | .broadcast => some ((d : Int), false)
+  | .shuffleDown => if j + d < W then some (((j + d : Nat) : Int), false) else none
+  | .shuffleUp => if d ≤ j then some (((j - d : Nat) : Int), false) else none
+  | .shuffleXor => some (((j ^^^ d : Nat) : Int), false)
+  | .rotateDown => some ((((j + d) % W : Nat) : Int), false)
+  | .rotateUp => some ((((j + W - d % W) % W : Nat) : Int), false)
+  | _ => none
+
+abbrev fillLaneTarget (isUp : Bool) (W j d mRaw : Nat) : Int × Bool :=
+  let m := if mRaw == 0 then W else mRaw; let base := j / m * m; let kk := j - base
+  if isUp then if kk ≥ d then (((base + kk - d : Nat) : Int), false) else ((base : Int) + kk - d + m, true)
+  else if kk + d < m then (((base + kk + d : Nat) : Int), false) else ((base : Int) + kk + d - m, true)
+
 /-- All results of a collective. `act[l]` holds lane `l`'s operands, `none` for an inactive lane
 (size `SIMD`). The result has one entry per lane; inactive lanes get `default`. -/
 def collAll (c : Coll) (act : Array (Option (Array Val))) : R (Array Out) := do
@@ -456,31 +470,16 @@ def collAll (c : Coll) (act : Array (Option (Array Val))) : R (Array Out) := do
         let j := l - g
         -- (source lane relative to the group, read the fill operand) or keep the own value
         let src : Option (Int × Bool) ← match k with
-          | .shuffle | .broadcast => do pure (some (((← index (← arg l 1)) : Int), false))
-          | .shuffleDown => do
+          | .shuffle | .broadcast | .shuffleDown | .shuffleUp
+          | .shuffleXor | .rotateDown | .rotateUp => do
             let d ← index (← arg l 1)
-            pure (if j + d < W then some (((j + d : Nat) : Int), false) else none)
-          | .shuffleUp => do
-            let d ← index (← arg l 1)
-            pure (if d ≤ j then some (((j - d : Nat) : Int), false) else none)
-          | .shuffleXor => do pure (some (((j ^^^ (← index (← arg l 1)) : Nat) : Int), false))
-          | .rotateDown => do pure (some ((((j + (← index (← arg l 1))) % W : Nat) : Int), false))
-          | .rotateUp => do
-            pure (some ((((j + W - (← index (← arg l 1)) % W) % W : Nat) : Int), false))
+            pure (shuffleLaneTarget k W j d)
           | .fillUp _ | .fillDown _ => do
             let d ← index (← arg l 2)
             let m ← match act[l]? with
               | some (some a) => if a.size > 3 then index (← arg l 3) else pure W
               | _ => pure W
-            let m := if m == 0 then W else m
-            let base := j / m * m
-            let kk := j - base
-            if k matches .fillUp _ then
-              pure (if kk ≥ d then some (((base + kk - d : Nat) : Int), false)
-                else some ((base : Int) + kk - d + m, true))
-            else
-              pure (if kk + d < m then some (((base + kk + d : Nat) : Int), false)
-                else some ((base : Int) + kk + d - m, true))
+            pure (some (fillLaneTarget (k matches .fillUp _) W j d m))
           | _ => throw (.unsupported "collective kind")
         match src with
         | none => outs := outs.set! l { val := own }

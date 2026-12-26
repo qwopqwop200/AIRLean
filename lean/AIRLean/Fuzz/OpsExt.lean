@@ -1,27 +1,12 @@
 import AIRLean.Fuzz.OpsExtDefs
 
 /-!
-# Extended op coverage for `fuzzcheck`
+# Soundness proofs for extended op coverage in `fuzzcheck` (`Fuzz/OpsExt`)
 
-Extends `fuzzcheck` with proved exact and interval-enclosure models built on `Fuzz.Num`,
-`Fuzz.Series`, `Fuzz.Check`, and `Fuzz.ValueMove`:
-
-* interval arithmetic soundness (`ivPlus_mem`, `ivNeg_mem`, `ivCmul_mem`, `ivDiv_mem`);
-* verified inverse-function enclosures via monotonic forward checks (`asinCheck_sound`,
-  `acosCheck_sound`, `atanCheck_sound`, `asinhCheck_sound`, `acoshCheck_sound`,
-  `atanhCheck_sound`), using the same certified-hint pattern as `Check.logCheck_sound`;
-* exact unary ops (`ceil`, `floor`, `round`, `trunc`, `sign`, `sgn`, `frac`, `isfinite`,
-  `signbit`) with half-to-even rounding theorem (`roundEven_near`);
-* unary & activation ops (trigonometric, hyperbolic, inverse trig/hyperbolic, logarithmic,
-  piecewise-linear, exponential activations, and PyTorch `special` elementary ops);
-* binary & ternary float ops (`floor_divide`, `fmod`, `hypot`, `arctan2`/`atan2`, `power`/
-  `float_power`, `lerp`, `addcmul`, `addcdiv`, `copysign`, `fmax`, `fmin`, `heaviside`,
-  `isclose`, `ldexp`, `true_divide_int`, `xlogy`, `xlog1py`, `glu`);
-* mixed-dtype promotion ops (`promote_add`, `promote_sub`, `promote_mul`, `promote_maximum`,
-  `promote_minimum`, `promote_where`);
-* reductions (`prod`, `cumprod`, `var`, `std`, `norm`), compiled graphs (`cg_*`), shape/quant/cast
-  (`kron`, `outer`, `fp_dequantize`, `astype`, `embedding`, `avg_pool*`, `adaptive_*_pool*`,
-  `conv_general3d`, `conv_transpose*`), and complex ops (`c_*`, `cu_*`, `polar`, `complex_abs`).
+Proves interval arithmetic soundness (`ivPlus_mem`, `ivNeg_mem`, `ivCmul_mem`, `ivSub_mem`,
+`ivInv_mem`, `ivDiv_mem`), inverse-monotone certified check soundness (`asinCheck_sound`..
+`atanhCheck_sound`), round-to-nearest-even soundness (`roundEven_near`), and algebraic DAG
+interval soundness (`evalDagNodeRaw_alg_mem`).
 -/
 
 namespace AIRLean.Fuzz
@@ -30,14 +15,13 @@ open AIRLean.ErrorBounds
 /-! ## Interval arithmetic lemmas -/
 
 theorem ivPlus_mem {I J : Iv} {a b : Rat} (ha : I.Mem a) (hb : J.Mem b) :
-    (I.plus J).Mem (a + b) := by
-  obtain ⟨h1, h2⟩ := ha; obtain ⟨h3, h4⟩ := hb
-  exact ⟨by simp only [Iv.plus]; grind, by simp only [Iv.plus]; grind⟩
+    (I.plus J).Mem (a + b) :=
+  ⟨by obtain ⟨_, _⟩ := ha; obtain ⟨_, _⟩ := hb; simp only [Iv.plus]; grind,
+   by obtain ⟨_, _⟩ := ha; obtain ⟨_, _⟩ := hb; simp only [Iv.plus]; grind⟩
 
-theorem ivNeg_mem {I : Iv} {a : Rat} (ha : I.Mem a) :
-    I.neg.Mem (-a) := by
-  obtain ⟨h1, h2⟩ := ha
-  exact ⟨by simp only [Iv.neg]; grind, by simp only [Iv.neg]; grind⟩
+theorem ivNeg_mem {I : Iv} {a : Rat} (ha : I.Mem a) : I.neg.Mem (-a) :=
+  ⟨by obtain ⟨_, _⟩ := ha; simp only [Iv.neg]; grind,
+   by obtain ⟨_, _⟩ := ha; simp only [Iv.neg]; grind⟩
 
 private theorem mul_between_endpoints {l u x c : Rat} (hl : l ≤ x) (hu : x ≤ u) :
     min (l * c) (u * c) ≤ x * c ∧ x * c ≤ max (l * c) (u * c) := by
@@ -47,10 +31,7 @@ private theorem mul_between_endpoints {l u x c : Rat} (hl : l ≤ x) (hu : x ≤
     have m1 := Rat.mul_le_mul_of_nonneg_right hl hc'; have m2 := Rat.mul_le_mul_of_nonneg_right hu hc'
     simp only [Rat.mul_neg] at m1 m2; grind
 
-theorem ivCmul_mem {I : Iv} {a : Rat} (c : Rat) (ha : I.Mem a) :
-    (I.cmul c).Mem (c * a) := by
-  have ⟨m1, m2⟩ := mul_between_endpoints (c := c) ha.1 ha.2
-  rw [Rat.mul_comm a c] at m1 m2
+theorem ivCmul_mem {I : Iv} {a : Rat} (c : Rat) (ha : I.Mem a) : (I.cmul c).Mem (c * a) := by
   unfold Iv.cmul; by_cases hc : 0 ≤ c <;> simp only [hc, ↓reduceIte]
   · exact ⟨Rat.mul_le_mul_of_nonneg_left ha.1 hc, Rat.mul_le_mul_of_nonneg_left ha.2 hc⟩
   · have hc' : 0 ≤ -c := by grind
@@ -104,67 +85,72 @@ theorem ivDiv_mem {I J K : Iv} {a b : Rat} (ha : I.Mem a) (hb : J.Mem b) (h : iv
     rw [show a / b = a * (1 / b) by rw [Rat.div_def, Rat.div_def, Rat.one_mul]]
     exact ivMul_mem_aux ha (ivInv_mem hb hR)
 
-/-! ## Certified inverse-monotone checks (same pattern as `Check.logCheck_sound`) -/
+/-! ## Certified inverse-monotone checks (unified via `invMonoCheck_sound`) -/
+
+private theorem invMonoCheck_sound {fn : Rat → Option Iv} {inc : Bool} {dom : Prop} [Decidable dom]
+    {y zl zh : Rat} {I : Iv} (h : invMonoCheck fn inc dom y zl zh = some I) :
+    I = ⟨zl, zh⟩ ∧ dom ∧
+    ∃ fl fh, fn zl = some fl ∧ fn zh = some fh ∧
+      (if inc then fl.hi ≤ y ∧ y ≤ fh.lo else fh.hi ≤ y ∧ y ≤ fl.lo) := by
+  cases inc <;> (unfold invMonoCheck at h; simp only [Bool.false_eq_true, ↓reduceIte] at h ⊢; repeat' (first | cases h | split at h))
+  · exact ⟨rfl, ‹_›, _, _, ‹_›, ‹_›, ‹_›⟩
+  · exact ⟨rfl, ‹_›, _, _, ‹_›, ‹_›, ‹_›⟩
 
 theorem asinCheck_sound {y zl zh : Rat} {I : Iv} (h : asinCheck y zl zh = some I) :
     I = ⟨zl, zh⟩ ∧ -(piIv.lo / 2) ≤ zl ∧ zl ≤ zh ∧ zh ≤ piIv.lo / 2 ∧
     ∃ sl sh, sinIv zl = some sl ∧ sinIv zh = some sh ∧ sl.hi ≤ y ∧ y ≤ sh.lo := by
-  unfold asinCheck at h; repeat' (first | cases h | split at h)
-  exact ⟨rfl, by grind, by grind, by grind, _, _, ‹_›, ‹_›, by grind, by grind⟩
+  obtain ⟨rfl, ⟨h1, h2, h3⟩, sl, sh, hs1, hs2, hb⟩ := invMonoCheck_sound h
+  exact ⟨rfl, h1, h2, h3, sl, sh, hs1, hs2, hb⟩
 
 theorem acosCheck_sound {y zl zh : Rat} {I : Iv} (h : acosCheck y zl zh = some I) :
     I = ⟨zl, zh⟩ ∧ 0 ≤ zl ∧ zl ≤ zh ∧ zh ≤ piIv.lo ∧
     ∃ cl ch, cosIv zl = some cl ∧ cosIv zh = some ch ∧ ch.hi ≤ y ∧ y ≤ cl.lo := by
-  unfold acosCheck at h; repeat' (first | cases h | split at h)
-  exact ⟨rfl, by grind, by grind, by grind, _, _, ‹_›, ‹_›, by grind, by grind⟩
+  obtain ⟨rfl, ⟨h1, h2, h3⟩, cl, ch, hc1, hc2, hb⟩ := invMonoCheck_sound h
+  exact ⟨rfl, h1, h2, h3, cl, ch, hc1, hc2, hb⟩
 
 theorem atanCheck_sound {y zl zh : Rat} {I : Iv} (h : atanCheck y zl zh = some I) :
     I = ⟨zl, zh⟩ ∧ -(piIv.lo / 2) < zl ∧ zl ≤ zh ∧ zh < piIv.lo / 2 ∧
     ∃ tl th, tanIv zl = some tl ∧ tanIv zh = some th ∧ tl.hi ≤ y ∧ y ≤ th.lo := by
-  unfold atanCheck at h; repeat' (first | cases h | split at h)
-  exact ⟨rfl, by grind, by grind, by grind, _, _, ‹_›, ‹_›, by grind, by grind⟩
+  obtain ⟨rfl, ⟨h1, h2, h3⟩, tl, th, ht1, ht2, hb⟩ := invMonoCheck_sound h
+  exact ⟨rfl, h1, h2, h3, tl, th, ht1, ht2, hb⟩
 
 theorem asinhCheck_sound {y zl zh : Rat} {I : Iv} (h : asinhCheck y zl zh = some I) :
     I = ⟨zl, zh⟩ ∧ zl ≤ zh ∧
     ∃ sl sh, sinhIv zl = some sl ∧ sinhIv zh = some sh ∧ sl.hi ≤ y ∧ y ≤ sh.lo := by
-  unfold asinhCheck at h; repeat' (first | cases h | split at h)
-  exact ⟨rfl, by grind, _, _, ‹_›, ‹_›, by grind, by grind⟩
+  obtain ⟨rfl, h1, sl, sh, hs1, hs2, hb⟩ := invMonoCheck_sound h
+  exact ⟨rfl, h1, sl, sh, hs1, hs2, hb⟩
 
 theorem acoshCheck_sound {y zl zh : Rat} {I : Iv} (h : acoshCheck y zl zh = some I) :
     I = ⟨zl, zh⟩ ∧ 0 ≤ zl ∧ zl ≤ zh ∧
     ∃ cl ch, coshIv zl = some cl ∧ coshIv zh = some ch ∧ cl.hi ≤ y ∧ y ≤ ch.lo := by
-  unfold acoshCheck at h; repeat' (first | cases h | split at h)
-  exact ⟨rfl, by grind, by grind, _, _, ‹_›, ‹_›, by grind, by grind⟩
+  obtain ⟨rfl, ⟨h1, h2⟩, cl, ch, hc1, hc2, hb⟩ := invMonoCheck_sound h
+  exact ⟨rfl, h1, h2, cl, ch, hc1, hc2, hb⟩
 
 theorem atanhCheck_sound {y zl zh : Rat} {I : Iv} (h : atanhCheck y zl zh = some I) :
     I = ⟨zl, zh⟩ ∧ zl ≤ zh ∧
     ∃ tl th, tanhIv zl = some tl ∧ tanhIv zh = some th ∧ tl.hi ≤ y ∧ y ≤ th.lo := by
-  unfold atanhCheck at h; repeat' (first | cases h | split at h)
-  exact ⟨rfl, by grind, _, _, ‹_›, ‹_›, by grind, by grind⟩
+  obtain ⟨rfl, h1, tl, th, ht1, ht2, hb⟩ := invMonoCheck_sound h
+  exact ⟨rfl, h1, tl, th, ht1, ht2, hb⟩
 
-/-! ## Exact rounding helpers & `roundEven_near` -/
+/-! ## Exact rounding (`roundEven_near`) & Fused DAG interval soundness -/
 
 /-- **Round-to-nearest-even soundness:** `|roundEven q - q| ≤ 1/2`. -/
 theorem roundEven_near (q : Rat) : 2 * ab ((roundEven q : Rat) - q) ≤ 1 := by
   have h1 := Rat.floor_le q; have h2 := Rat.lt_floor_add_one q
   push_cast at h2; unfold roundEven ab; dsimp only
-  by_cases hlt : q - ↑q.floor < 1 / 2
-  · simp only [hlt, ↓reduceIte]; split <;> grind
-  · by_cases hgt : 1 / 2 < q - ↑q.floor
-    · simp only [hlt, hgt, ↓reduceIte]; push_cast; split <;> grind
-    · simp only [hlt, hgt, ↓reduceIte]; split <;> (try push_cast) <;> split <;> grind
-
-/-! ## Fused elementwise DAG interval soundness (`evalDagNodeRaw_alg_mem`) -/
+  split
+  · split <;> grind
+  · split
+    · push_cast; split <;> grind
+    · split <;> (try push_cast) <;> split <;> grind
 
 theorem ivAbs_mem {I : Iv} {a : Rat} (ha : I.Mem a) : (ivAbs I).Mem (ab a) := by
   obtain ⟨_, _⟩ := ha; unfold ivAbs ab; repeat' split <;> exact ⟨by grind, by grind⟩
 
-theorem ivMax_mem {I J : Iv} {a b : Rat} (ha : I.Mem a) (hb : J.Mem b) :
-    (ivMax I J).Mem (max a b) := by
+theorem ivMax_mem {I J : Iv} {a b : Rat} (ha : I.Mem a) (hb : J.Mem b) : (ivMax I J).Mem (max a b) := by
   obtain ⟨_, _⟩ := ha; obtain ⟨_, _⟩ := hb; unfold ivMax; exact ⟨by grind, by grind⟩
 
-theorem ivMin_mem {I J : Iv} {a b : Rat} (ha : I.Mem a) (hb : J.Mem b) :
-    (ivMin I J).Mem (min a b) := by
+theorem ivMin_mem {I J : Iv} {a b : Rat} (ha : I.Mem a) (hb : J.Mem b) : (ivMin I J).Mem (min a b) := by
   obtain ⟨_, _⟩ := ha; obtain ⟨_, _⟩ := hb; unfold ivMin; exact ⟨by grind, by grind⟩
 
 theorem ivWhereGt0_mem {C A B : Iv} {c a b : Rat} (hc : C.Mem c) (ha : A.Mem a) (hb : B.Mem b) :
@@ -176,6 +162,11 @@ local macro "pop_arg" vals:ident v:ident hv:ident i:ident hok:ident : tactic =>
   `(tactic| (rcases $hv:ident : $vals:ident[$i:ident]? with _ | $v:ident
              focus simp [$hv:ident, pure, Except.pure, bind, Except.bind, throw, throwThe, MonadExceptOf.throw] at $hok:ident
              simp only [$hv:ident, pure, Except.pure, bind, Except.bind] at $hok:ident))
+
+local macro "dag_bin" nd:ident vals:ident hok:ident lookup:ident lem:ident : tactic =>
+  `(tactic| (intro i0 i1 r0 r1 ha0 ha1 hr0 hr1; simp only [‹DagNode.op $nd:ident = _›, ha0, ha1] at $hok:ident
+             pop_arg $vals v0 hv0 i0 $hok; pop_arg $vals v1 hv1 i1 $hok; cases $hok:ident
+             exact $lem ($lookup hv0 hr0) ($lookup hv1 hr1)))
 
 /-- Soundness of the exact-arithmetic step for the 8 core algebraic/order DAG ops. -/
 theorem evalDagNodeRaw_alg_mem {vals : Array Iv} {reals : Array Rat} {nd : DagNode} {I : Iv}
@@ -199,11 +190,9 @@ theorem evalDagNodeRaw_alg_mem {vals : Array Iv} {reals : Array Rat} {nd : DagNo
         reals[i2]? = some r2 → I.Mem (if 0 < r0 then r1 else r2)
     | _ => True := by
   have lookupMem : ∀ {idx : Nat} {v : Iv} {r : Rat},
-      vals[idx]? = some v → reals[idx]? = some r → v.Mem r := by
-    intro idx v r hv hr
+      vals[idx]? = some v → reals[idx]? = some r → v.Mem r := fun hv hr => by
     obtain ⟨hlt, rfl⟩ := Array.getElem?_eq_some_iff.mp hv
-    obtain ⟨r', hr', hm⟩ := hvals idx hlt
-    rw [hr] at hr'; cases hr'; exact hm
+    obtain ⟨r', hr', hm⟩ := hvals _ hlt; rw [hr] at hr'; cases hr'; exact hm
   unfold evalDagNodeRaw at hok; dsimp only at hok
   split
   all_goals try trivial
@@ -211,21 +200,11 @@ theorem evalDagNodeRaw_alg_mem {vals : Array Iv} {reals : Array Rat} {nd : DagNo
     pop_arg vals v0 hv0 i0 hok; cases hok; exact ivAbs_mem (lookupMem hv0 hr0)
   · intro i0 r0 ha0 hr0; simp only [‹nd.op = _›, ha0] at hok
     pop_arg vals v0 hv0 i0 hok; cases hok; exact ivNeg_mem (lookupMem hv0 hr0)
-  · intro i0 i1 r0 r1 ha0 ha1 hr0 hr1; simp only [‹nd.op = _›, ha0, ha1] at hok
-    pop_arg vals v0 hv0 i0 hok; pop_arg vals v1 hv1 i1 hok; cases hok
-    exact ivPlus_mem (lookupMem hv0 hr0) (lookupMem hv1 hr1)
-  · intro i0 i1 r0 r1 ha0 ha1 hr0 hr1; simp only [‹nd.op = _›, ha0, ha1] at hok
-    pop_arg vals v0 hv0 i0 hok; pop_arg vals v1 hv1 i1 hok; cases hok
-    exact ivSub_mem (lookupMem hv0 hr0) (lookupMem hv1 hr1)
-  · intro i0 i1 r0 r1 ha0 ha1 hr0 hr1; simp only [‹nd.op = _›, ha0, ha1] at hok
-    pop_arg vals v0 hv0 i0 hok; pop_arg vals v1 hv1 i1 hok; cases hok
-    exact ivMul_mem_aux (lookupMem hv0 hr0) (lookupMem hv1 hr1)
-  · intro i0 i1 r0 r1 ha0 ha1 hr0 hr1; simp only [‹nd.op = _›, ha0, ha1] at hok
-    pop_arg vals v0 hv0 i0 hok; pop_arg vals v1 hv1 i1 hok; cases hok
-    exact ivMax_mem (lookupMem hv0 hr0) (lookupMem hv1 hr1)
-  · intro i0 i1 r0 r1 ha0 ha1 hr0 hr1; simp only [‹nd.op = _›, ha0, ha1] at hok
-    pop_arg vals v0 hv0 i0 hok; pop_arg vals v1 hv1 i1 hok; cases hok
-    exact ivMin_mem (lookupMem hv0 hr0) (lookupMem hv1 hr1)
+  · dag_bin nd vals hok lookupMem ivPlus_mem
+  · dag_bin nd vals hok lookupMem ivSub_mem
+  · dag_bin nd vals hok lookupMem ivMul_mem_aux
+  · dag_bin nd vals hok lookupMem ivMax_mem
+  · dag_bin nd vals hok lookupMem ivMin_mem
   · intro i0 i1 i2 r0 r1 r2 ha0 ha1 ha2 hr0 hr1 hr2; simp only [‹nd.op = _›, ha0, ha1, ha2] at hok
     pop_arg vals v0 hv0 i0 hok; pop_arg vals v1 hv1 i1 hok; pop_arg vals v2 hv2 i2 hok; cases hok
     exact ivWhereGt0_mem (lookupMem hv0 hr0) (lookupMem hv1 hr1) (lookupMem hv2 hr2)

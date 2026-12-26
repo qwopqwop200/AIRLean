@@ -333,21 +333,22 @@ theorem chain_val {w : Nat} {cs vs : Array Arg} (hn : 0 < vs.size) {d d' : Dag} 
         (dm (·.ite w cs[vs.size - 1 - 1 - jj]! vs[vs.size - 1 - 1 - jj]! acc)).run s
       rw [show vs.size - 2 - jj = vs.size - 1 - 1 - jj by omega]
     rw [← hfn]; exact h
-  refine ⟨?_, fun V m0 mf hc i0 hi0 hh hlt => ?_⟩
-  · exact (iteChain_ok (α := Unit) (m0 := fun _ => 0) (fun V j => holds V cs[j]!) (fun _ _ => True)
-      (fun _ V j bv => bv = vs[j]!.val V w) (fun _ => True)
-      (fun _ _ _ _ _ _ e => by obtain ⟨rfl, rfl⟩ := DM.pure_ok e; exact ⟨Dag.Sub.refl _, fun _ _ _ => Iff.rfl⟩)
-      (fun _ _ _ _ _ _ e => by obtain ⟨rfl, rfl⟩ := DM.pure_ok e; exact ⟨Dag.Sub.refl _, trivial, fun _ _ _ _ _ => rfl⟩)
-      h').1
-  · obtain ⟨_, _, hv⟩ := iteChain_ok (α := Unit) (m0 := m0) (fun V j => holds V cs[j]!) (fun _ _ => True)
+  have run_ok : ∀ (m0 : Group.Loc → UInt8),
+      d.Sub d' ∧ ∀ V mf, d'.Cons V m0 mf →
+        (∀ j0 < vs.size - 1, holds V cs[j0]! → (∀ j < j0, ¬ holds V cs[j]!) → r.val V w = vs[j0]!.val V w) ∧
+        ((∀ j < vs.size - 1, ¬ holds V cs[j]!) → r.val V w = vs[vs.size - 1]!.val V w) := fun m0 => by
+    obtain ⟨s, _, hv⟩ := iteChain_ok (α := Unit) (m0 := m0) (fun V j => holds V cs[j]!) (fun _ _ => True)
       (fun _ V j bv => bv = vs[j]!.val V w) (fun _ => True)
       (fun _ _ _ _ _ _ e => by obtain ⟨rfl, rfl⟩ := DM.pure_ok e; exact ⟨Dag.Sub.refl _, fun _ _ _ => Iff.rfl⟩)
       (fun _ _ _ _ _ _ e => by obtain ⟨rfl, rfl⟩ := DM.pure_ok e; exact ⟨Dag.Sub.refl _, trivial, fun _ _ _ _ _ => rfl⟩)
       h'
-    by_cases hlt' : i0 < vs.size - 1
-    · exact (hv V mf hc () trivial).1 i0 hlt' (hh (by omega)) hlt
-    · have hi0' : i0 = vs.size - 1 := by omega
-      subst hi0'; exact (hv V mf hc () trivial).2 fun j hj => hlt j hj
+    exact ⟨s, fun V mf hc => hv V mf hc () trivial⟩
+  refine ⟨(run_ok (fun _ => 0)).1, fun V m0 mf hc i0 hi0 hh hlt => ?_⟩
+  obtain ⟨h1, h2⟩ := (run_ok m0).2 V mf hc
+  by_cases hlt' : i0 < vs.size - 1
+  · exact h1 i0 hlt' (hh (by omega)) hlt
+  · have hi0' : i0 = vs.size - 1 := by omega
+    subst hi0'; exact h2 hlt
 
 theorem runSM_ok {α : Type} {m : SM α} {obls obls' : Array (Arg × String)} {a : α} {d d' : Dag}
     (h : (runSM m obls).run d = .ok ((a, obls'), d')) :
@@ -359,14 +360,9 @@ theorem runSM_ok {α : Type} {m : SM α} {obls obls' : Array (Arg × String)} {a
   obtain ⟨rfl, rfl⟩ := h1
   split at h2
   · rename_i a' s' hm
-    obtain ⟨u, d2, h3, h4⟩ := DM.bind_ok h2
-    simp only [StateT.run, set, MonadStateOf.set, StateT.set, pure, Except.pure,
-      Except.ok.injEq, Prod.mk.injEq] at h3
-    obtain ⟨-, rfl⟩ := h3
-    obtain ⟨e1, rfl⟩ := DM.pure_ok h4
-    simp only [Prod.mk.injEq] at e1
-    obtain ⟨rfl, rfl⟩ := e1
-    exact hm
+    obtain ⟨_, _, h3, h4⟩ := DM.bind_ok h2
+    obtain rfl := DM.set_ok h3; obtain ⟨e1, rfl⟩ := DM.pure_ok h4
+    cases e1; exact hm
   · exact (DM.throw_ok h2).elim
 
 mutual
@@ -394,22 +390,13 @@ end
 theorem node_arg_val {d dZ : Dag} {V : Nat → PBV} {m0 mf : Group.Loc → UInt8} (hs : d.Sub dZ)
     (hV : dZ.Cons V m0 mf) {i : Nat} {m : Node} (hi : d.nodes[i]? = some m) (hop : m.op ≠ .var)
     (w : Nat) : (Arg.node i).val V w = (m.sem i (fun _ => 0) V).setWidth w := by
-  have hlt : i < d.nodes.size := by
-    rcases Nat.lt_or_ge i d.nodes.size with h | h
-    · exact h
-    · rw [Array.getElem?_eq_none h] at hi; cases hi
-  have hz := (hs.2 i hlt).1
-  rw [hi] at hz
-  have hlt' : i < dZ.nodes.size := by
-    rcases Nat.lt_or_ge i dZ.nodes.size with h | h
-    · exact h
-    · rw [Array.getElem?_eq_none h] at hz; cases hz
-  have hm : dZ.nodes[i] = m := by
-    rw [Array.getElem?_eq_getElem hlt'] at hz; exact Option.some.inj hz
-  obtain ⟨-, hv, -⟩ := hV i hlt'
-  rw [hm] at hv
-  simp only [Arg.val]
-  rw [hv hop]
+  have hlt : i < d.nodes.size :=
+    (Nat.lt_or_ge i d.nodes.size).elim id fun h => by rw [Array.getElem?_eq_none h] at hi; cases hi
+  have hz := (hs.2 i hlt).1; rw [hi] at hz
+  have hlt' : i < dZ.nodes.size :=
+    (Nat.lt_or_ge i dZ.nodes.size).elim id fun h => by rw [Array.getElem?_eq_none h] at hz; cases hz
+  have hm : dZ.nodes[i] = m := Option.some.inj (by rwa [Array.getElem?_eq_getElem hlt'] at hz)
+  obtain ⟨-, hv, -⟩ := hV i hlt'; rw [hm] at hv; simp only [Arg.val]; rw [hv hop]
 
 /-- A 64-bit extension node of an index: its value is the index's. -/
 theorem ext_val {d dZ : Dag} {V : Nat → PBV} {m0 mf : Group.Loc → UInt8} (hs : d.Sub dZ)
@@ -566,21 +553,27 @@ open AIRLean.Sem.Group (Loc)
 /-- Byte `i` of a store at offset `o` of allocation `(as, al)`. -/
 def sloc (as al o i : Nat) : Loc := { space := as, alloc := al, off := o + i }
 
-/-- One byte of `explore`'s constant-offset store into the path's writes and write guards. -/
-def storeStep (bs : Array Arg) (as al o : Nat) :
+/-- One byte of `explore`'s constant-offset store into the path's writes and write guards (parametric byte fn). -/
+def storeStepFn (byteAt : Nat → Arg) (as al o : Nat) :
     Std.HashMap Loc Arg × Array Loc × Std.HashMap Loc Arg → Nat →
       Std.HashMap Loc Arg × Array Loc × Std.HashMap Loc Arg :=
   fun (w, wo, wc) i =>
     let l : Loc := { space := as, alloc := al, off := o + i }
-    (w.insert l bs[i]!, if w.contains l then wo else wo.push l, wc.insert l (.imm 1))
+    (w.insert l (byteAt i), if w.contains l then wo else wo.push l, wc.insert l (.imm 1))
+
+/-- One byte of `explore`'s constant-offset store into the path's writes and write guards. -/
+def storeStep (bs : Array Arg) (as al o : Nat) :
+    Std.HashMap Loc Arg × Array Loc × Std.HashMap Loc Arg → Nat →
+      Std.HashMap Loc Arg × Array Loc × Std.HashMap Loc Arg :=
+  storeStepFn (fun i => bs[i]!) as al o
 
 theorem sloc_inj {as al o i j : Nat} (h : sloc as al o i = sloc as al o j) : i = j := by
   simp only [sloc, Loc.mk.injEq] at h; omega
 
-theorem storeFold_spec (bs : Array Arg) (as al o : Nat) (w0 : Std.HashMap Loc Arg)
+theorem storeFoldFn_spec (byteAt : Nat → Arg) (as al o : Nat) (w0 : Std.HashMap Loc Arg)
     (wo0 : Array Loc) (wc0 : Std.HashMap Loc Arg) :
-    ∀ k, let F := (List.range k).foldl (storeStep bs as al o) (w0, wo0, wc0)
-    (∀ i < k, F.1.get? (sloc as al o i) = some bs[i]!) ∧
+    ∀ k, let F := (List.range k).foldl (storeStepFn byteAt as al o) (w0, wo0, wc0)
+    (∀ i < k, F.1.get? (sloc as al o i) = some (byteAt i)) ∧
     (∀ l, (∀ i < k, l ≠ sloc as al o i) → F.1.get? l = w0.get? l) ∧
     (∀ l ∈ wo0, l ∈ F.2.1) ∧
     (∀ l ∈ F.2.1, l ∈ wo0 ∨ ∃ i < k, l = sloc as al o i) ∧
@@ -590,11 +583,10 @@ theorem storeFold_spec (bs : Array Arg) (as al o : Nat) (w0 : Std.HashMap Loc Ar
     (∀ l, (∀ i < k, l ≠ sloc as al o i) → F.2.2.get? l = wc0.get? l)
   | 0 => by simp
   | k + 1 => by
-    obtain ⟨h1, h2, h3, h4, h5, h6, h7⟩ := storeFold_spec bs as al o w0 wo0 wc0 k
+    obtain ⟨h1, h2, h3, h4, h5, h6, h7⟩ := storeFoldFn_spec byteAt as al o w0 wo0 wc0 k
     simp only [List.range_succ, List.foldl_append, List.foldl_cons, List.foldl_nil]
-    generalize (List.range k).foldl (storeStep bs as al o) (w0, wo0, wc0) = F at *
-    obtain ⟨w, wo, wc⟩ := F
-    simp only [storeStep] at *
+    generalize (List.range k).foldl (storeStepFn byteAt as al o) (w0, wo0, wc0) = F at *
+    obtain ⟨w, wo, wc⟩ := F; simp only [storeStepFn] at *
     have hl : ∀ i, { space := as, alloc := al, off := o + i : Loc } = sloc as al o i := fun _ => rfl
     simp only [hl]
     have hins : ∀ (m m0 : Std.HashMap Loc Arg) (v : Nat → Arg) (hA : ∀ i < k, m.get? (sloc as al o i) = some (v i))
@@ -608,18 +600,14 @@ theorem storeFold_spec (bs : Array Arg) (as al o : Nat) (w0 : Std.HashMap Loc Ar
        fun l hl' => by
         rw [ProofUtil.hashMap_get?_insert_ne _ _ (fun e => hl' k (by omega) e.symm)]
         exact hB l fun i hi => hl' i (by omega)⟩
-    have hw_ins := hins w w0 (fun i => bs[i]!) h1 h2
+    have hw_ins := hins w w0 byteAt h1 h2
     have hwc_ins := hins wc wc0 (fun _ => .imm 1) h6 h7
     refine ⟨hw_ins.1, hw_ins.2, fun l hl' => ?_, fun l hl' => ?_, fun hw => ?_, hwc_ins.1, hwc_ins.2⟩
     · split; exact h3 l hl'; exact Array.mem_push_of_mem _ (h3 l hl')
     · split at hl'
-      · rcases h4 l hl' with h | ⟨i, hi, e⟩
-        · exact .inl h
-        · exact .inr ⟨i, by omega, e⟩
+      · exact (h4 l hl').elim .inl fun ⟨i, hi, e⟩ => .inr ⟨i, by omega, e⟩
       · rcases Array.mem_push.mp hl' with hl' | rfl
-        · rcases h4 l hl' with h | ⟨i, hi, e⟩
-          · exact .inl h
-          · exact .inr ⟨i, by omega, e⟩
+        · exact (h4 l hl').elim .inl fun ⟨i, hi, e⟩ => .inr ⟨i, by omega, e⟩
         · exact .inr ⟨k, by omega, rfl⟩
     · obtain ⟨h5a, h5b⟩ := h5 hw
       refine ⟨fun i hi => ?_, fun l => ?_⟩
@@ -627,28 +615,18 @@ theorem storeFold_spec (bs : Array Arg) (as al o : Nat) (w0 : Std.HashMap Loc Ar
         · subst hik; split; exact (h5b _).mpr ‹_›; exact Array.mem_push_self
         · split; exact h5a i (by omega); exact Array.mem_push_of_mem _ (h5a i (by omega))
       · rw [Std.HashMap.contains_insert]; split
-        · rename_i hc; rw [h5b l]; by_cases e : sloc as al o k = l <;> simp_all
+        · rw [h5b l]; by_cases e : sloc as al o k = l <;> simp_all
         · rw [Array.mem_push, h5b l]; by_cases e : sloc as al o k = l <;> simp_all [Ne.symm]
 
 /-- Inserting the elements of an array into a hash set. -/
 theorem hs_foldl_insert {α : Type} [BEq α] [Hashable α] [LawfulBEq α] (xs : Array α)
     (s : Std.HashSet α) : ∀ a, a ∈ xs.foldl (·.insert ·) s ↔ a ∈ xs ∨ a ∈ s := by
-  rcases xs with ⟨l⟩
-  simp only [List.foldl_toArray', List.mem_toArray]
+  rcases xs with ⟨l⟩; simp only [List.foldl_toArray', List.mem_toArray]
   induction l generalizing s with
   | nil => simp
   | cons x l ih =>
-    intro a
-    simp only [List.foldl_cons, ih, Std.HashSet.mem_insert, List.mem_cons, beq_iff_eq]
-    constructor
-    · rintro (h | h | h)
-      · exact .inl (.inr h)
-      · exact .inl (.inl h.symm)
-      · exact .inr h
-    · rintro ((h | h) | h)
-      · exact .inr (.inl h.symm)
-      · exact .inl h
-      · exact .inr (.inr h)
+    intro a; simp only [List.foldl_cons, ih, Std.HashSet.mem_insert, List.mem_cons, beq_iff_eq]
+    constructor <;> grind
 
 end Writes
 

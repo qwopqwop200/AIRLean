@@ -1,5 +1,6 @@
 import AIRLean.Symb.Term
 import AIRLean.IR.Syntax
+import AIRLean.IR.LowerDefs
 
 /-!
 # Values of stage C's symbolic executor (the port of `tests/symb_ref/values.py`, formerly airlean/symb/)
@@ -80,9 +81,13 @@ def rng (v : SV) : Nat × Nat :=
   | .i n => (n, n)
   | _ => (0, 0)
 
-def sextInt (x w : Nat) : Int := if w > 0 && x >>> (w - 1) % 2 == 1 then (x : Int) - 2 ^ w else x
+def SV.dd : SV → Bool
+  | .s x => x.dd
+  | _ => false
 
-def toU (x : Int) (w : Nat) : Nat := (x % (2 ^ w : Int)).toNat
+abbrev sextInt := sx
+
+abbrev toU := toW
 
 private def ddOfAux (fuel : Nat) (vs : Array SV) : Bool :=
   match fuel with
@@ -99,23 +104,19 @@ def ddOf (vs : Array SV) : Bool := ddOfAux 10000 vs
 
 def np2m1 (x : Nat) : Nat := if x == 0 then 0 else 2 ^ (Nat.log2 x + 1) - 1
 
+/-- Map an integer `IR.BinOp` to its `Symb.Op`. -/
+def binOp? : IR.BinOp → Option Op
+  | .add => some .add | .sub => some .sub | .mul => some .mul
+  | .and => some .and | .or => some .or | .xor => some .xor
+  | .shl => some .shl | .lshr => some .lshr | .ashr => some .ashr
+  | .udiv => some .udiv | .urem => some .urem | .sdiv => some .sdiv | .srem => some .srem
+  | _ => none
+
 /-- `values._sym`. -/
 def sym (op : IR.BinOp) (a b : Tm) : TM Tm :=
-  match op with
-  | .add => bin .add a b
-  | .sub => bin .sub a b
-  | .mul => bin .mul a b
-  | .and => bin .and a b
-  | .or => bin .or a b
-  | .xor => bin .xor a b
-  | .shl => bin .shl a b
-  | .lshr => bin .lshr a b
-  | .ashr => bin .ashr a b
-  | .udiv => bin .udiv a b
-  | .urem => bin .urem a b
-  | .sdiv => bin .sdiv a b
-  | .srem => bin .srem a b
-  | _ => pure a
+  match binOp? op with
+  | some o => bin o a b
+  | none => pure a
 
 /-- `values._conc`: a wrapping operation on concrete values (division by 0 gives 0). -/
 def conc (op : IR.BinOp) (x y w : Nat) : Nat :=
@@ -145,85 +146,68 @@ def conc (op : IR.BinOp) (x y w : Nat) : Nat :=
 /-- `values.binop`: an integer operation without poison (wrapping). -/
 def binop (op : IR.BinOp) (a b : SV) (w : Nat) : TM SV := do
   let m := mask w
-  let ca := !a.isS
-  let cb := !b.isS
+  let (ca, cb) := (!a.isS, !b.isS)
   if ca && cb then return .i (conc op a.iv b.iv w)
-  let dd := (match a with | .s x => x.dd | _ => false) || (match b with | .s x => x.dd | _ => false)
+  let dd := a.dd || b.dd
+  let (ea, eb) := (z a w, z b w)
   if w == 1 then
-    let ea := z a 1
-    let eb := z b 1
     match op with
     | .and | .mul =>
-      if ca then return (if a.iv % 2 == 1 then b else .i 0)
-      if cb then return (if b.iv % 2 == 1 then a else .i 0)
+      if ca then return if a.iv % 2 == 1 then b else .i 0
+      if cb then return if b.iv % 2 == 1 then a else .i 0
       return .s ⟨← andT [ea, eb], 1, 0, 1, dd⟩
     | .or =>
-      if ca then return (if a.iv % 2 == 1 then .i 1 else b)
-      if cb then return (if b.iv % 2 == 1 then .i 1 else a)
+      if ca then return if a.iv % 2 == 1 then .i 1 else b
+      if cb then return if b.iv % 2 == 1 then .i 1 else a
       return .s ⟨← orT [ea, eb], 1, 0, 1, dd⟩
     | .xor | .add | .sub =>
       if ca && a.iv % 2 == 0 then return b
       if cb && b.iv % 2 == 0 then return a
       return .s ⟨← xorT ea eb, 1, 0, 1, dd⟩
-    | _ =>
-      let r ← sym op ea eb
-      return .s ⟨← eqT r (Tm.c 1 1), 1, 0, 1, dd⟩
-  let (alo, ahi) := rng a
-  let (blo, bhi) := rng b
-  let ea := z a w
-  let eb := z b w
+    | _ => return .s ⟨← eqT (← sym op ea eb) (Tm.c 1 1), 1, 0, 1, dd⟩
+  let ((alo, ahi), (blo, bhi)) := (rng a, rng b)
   let half := 2 ^ (w - 1)
-  let mut lo := 0
-  let mut hi := m
-  match op with
-  | .add =>
-    if cb && b.iv == 0 then return a
-    if ca && a.iv == 0 then return b
-    if ahi + bhi ≤ m then lo := alo + blo; hi := ahi + bhi
-  | .sub =>
-    if cb && b.iv == 0 then return a
-    if alo ≥ bhi then lo := alo - bhi; hi := ahi - blo
-  | .mul =>
-    if cb && b.iv == 1 then return a
-    if ca && a.iv == 1 then return b
-    if (ca && a.iv == 0) || (cb && b.iv == 0) then return .i 0
-    if ahi * bhi ≤ m then lo := alo * blo; hi := ahi * bhi
-  | .and =>
-    if cb && b.iv == m then return a
-    if ca && a.iv == m then return b
-    if (ca && a.iv == 0) || (cb && b.iv == 0) then return .i 0
-    lo := 0; hi := min ahi bhi
-  | .or =>
-    if cb && b.iv == 0 then return a
-    if ca && a.iv == 0 then return b
-    lo := max alo blo; hi := np2m1 (max ahi bhi)
-  | .xor =>
-    if cb && b.iv == 0 then return a
-    lo := 0; hi := np2m1 (max ahi bhi)
-  | .shl =>
-    if cb then
-      if b.iv ≥ w then return .i 0
-      if b.iv == 0 then return a
-      if ahi <<< b.iv ≤ m then lo := alo <<< b.iv; hi := ahi <<< b.iv
-  | .lshr =>
-    if cb then
-      if b.iv ≥ w then return .i 0
-      if b.iv == 0 then return a
-      lo := alo >>> b.iv; hi := ahi >>> b.iv
-    else lo := 0; hi := ahi
-  | .ashr =>
-    if cb && b.iv < w && ahi < half then lo := alo >>> b.iv; hi := ahi >>> b.iv
-    else if ahi < half then lo := 0; hi := ahi
-  | .udiv =>
-    if cb && b.iv == 1 then return a
-    if blo > 0 then lo := alo / bhi; hi := ahi / blo
-  | .urem =>
-    if blo > 0 then lo := 0; hi := min ahi (bhi - 1)
-  | .sdiv =>
-    if blo > 0 && ahi < half && bhi < half then lo := alo / bhi; hi := ahi / blo
-  | .srem =>
-    if blo > 0 && ahi < half && bhi < half then lo := 0; hi := min ahi (bhi - 1)
-  | _ => pure ()
+  let (lo, hi) ← match op with
+    | .add =>
+      if cb && b.iv == 0 then return a
+      if ca && a.iv == 0 then return b
+      pure (if ahi + bhi ≤ m then (alo + blo, ahi + bhi) else (0, m))
+    | .sub =>
+      if cb && b.iv == 0 then return a
+      pure (if alo ≥ bhi then (alo - bhi, ahi - blo) else (0, m))
+    | .mul =>
+      if cb && b.iv == 1 then return a
+      if ca && a.iv == 1 then return b
+      if (ca && a.iv == 0) || (cb && b.iv == 0) then return .i 0
+      pure (if ahi * bhi ≤ m then (alo * blo, ahi * bhi) else (0, m))
+    | .and =>
+      if cb && b.iv == m then return a
+      if ca && a.iv == m then return b
+      if (ca && a.iv == 0) || (cb && b.iv == 0) then return .i 0
+      pure (0, min ahi bhi)
+    | .or =>
+      if cb && b.iv == 0 then return a
+      if ca && a.iv == 0 then return b
+      pure (max alo blo, np2m1 (max ahi bhi))
+    | .xor =>
+      if cb && b.iv == 0 then return a
+      pure (0, np2m1 (max ahi bhi))
+    | .shl | .lshr =>
+      if cb then
+        if b.iv ≥ w then return .i 0
+        if b.iv == 0 then return a
+        if op == .shl then pure (if ahi <<< b.iv ≤ m then (alo <<< b.iv, ahi <<< b.iv) else (0, m))
+        else pure (alo >>> b.iv, ahi >>> b.iv)
+      else pure (0, if op == .lshr then ahi else m)
+    | .ashr =>
+      pure (if ahi < half then (if cb && b.iv < w then alo >>> b.iv else 0, if cb && b.iv < w then ahi >>> b.iv else ahi) else (0, m))
+    | .udiv =>
+      if cb && b.iv == 1 then return a
+      pure (if blo > 0 then (alo / bhi, ahi / blo) else (0, m))
+    | .urem => pure (if blo > 0 then (0, min ahi (bhi - 1)) else (0, m))
+    | .sdiv => pure (if blo > 0 && ahi < half && bhi < half then (alo / bhi, ahi / blo) else (0, m))
+    | .srem => pure (if blo > 0 && ahi < half && bhi < half then (0, min ahi (bhi - 1)) else (0, m))
+    | _ => pure (0, m)
   return mkS (← sym op ea eb) w lo hi dd
 
 /-- `values._conc_poison`. -/
@@ -340,16 +324,18 @@ def resize (a : SV) (w0 w1 : Nat) (signed : Bool := false) : TM SV :=
 /-! ## Comparisons -/
 
 def icmpC (pred : IR.ICmp) (x y w : Nat) : Nat :=
-  let s (v : Nat) : Int := sextInt v w
-  let r := match pred with
+  let (p, x, y) := IR.Lower.canonICmpPair pred x y
+  let r := match p with
     | .eq => x == y | .ne => x != y
-    | .ult => x < y | .ule => x ≤ y | .ugt => x > y | .uge => x ≥ y
-    | .slt => s x < s y | .sle => s x ≤ s y | .sgt => s x > s y | .sge => s x ≥ s y
+    | .ult => x < y | .ule => x ≤ y
+    | .slt => sx x w < sx y w | .sle => sx x w ≤ sx y w
+    | _ => false
   if r then 1 else 0
 
 def icmp (pred : IR.ICmp) (a b : SV) (w : Nat) : TM SV := do
+  let (pred, a, b) := IR.Lower.canonICmpPair pred a b
   if !a.isS && !b.isS then return .i (icmpC pred a.iv b.iv w)
-  let dd := (match a with | .s x => x.dd | _ => false) || (match b with | .s x => x.dd | _ => false)
+  let dd := a.dd || b.dd
   let ea := z a w
   let eb := z b w
   if w == 1 then
@@ -361,15 +347,13 @@ def icmp (pred : IR.ICmp) (a b : SV) (w : Nat) : TM SV := do
   let p : IR.ICmp :=
     if (ahi < half && bhi < half) || (alo ≥ half && blo ≥ half) then
       match pred with
-      | .slt => .ult | .sle => .ule | .sgt => .ugt | .sge => .uge | q => q
+      | .slt => .ult | .sle => .ule | q => q
     else pred
   let r : Option Nat := match p with
     | .eq => if ahi < blo || bhi < alo then some 0 else none
     | .ne => if ahi < blo || bhi < alo then some 1 else none
     | .ult => if ahi < blo then some 1 else if alo ≥ bhi then some 0 else none
     | .ule => if ahi ≤ blo then some 1 else if alo > bhi then some 0 else none
-    | .ugt => if alo > bhi then some 1 else if ahi ≤ blo then some 0 else none
-    | .uge => if alo ≥ bhi then some 1 else if ahi < blo then some 0 else none
     | _ => none
   if let some v := r then return .i v
   let e ← match pred with
@@ -377,12 +361,8 @@ def icmp (pred : IR.ICmp) (a b : SV) (w : Nat) : TM SV := do
     | .ne => neT ea eb
     | .ult => ultT ea eb
     | .ule => uleT ea eb
-    | .ugt => ugtT ea eb
-    | .uge => ugeT ea eb
     | .slt => sltT ea eb
-    | .sle => sleT ea eb
-    | .sgt => sltT eb ea
-    | .sge => sleT eb ea
+    | _ => sleT ea eb
   return .s ⟨e, 1, 0, 1, dd⟩
 
 /-- `select` on integers (`c` an i1 value). -/
@@ -392,7 +372,7 @@ def ite (c a b : SV) (w : Nat) : TM SV := do
     if !a.isS && !b.isS && a.iv == b.iv then return a
     let (alo, ahi) := rng a
     let (blo, bhi) := rng b
-    let dd := cx.dd || (match a with | .s x => x.dd | _ => false) || (match b with | .s x => x.dd | _ => false)
+    let dd := cx.dd || a.dd || b.dd
     return mkS (← iteT cx.e (z a w) (z b w)) w (min alo blo) (max ahi bhi) dd
   | _ => return if c.iv % 2 == 1 then a else b
 

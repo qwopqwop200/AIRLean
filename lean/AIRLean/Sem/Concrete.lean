@@ -5,6 +5,7 @@ import AIRLean.Sem.PackedFloat
 import AIRLean.Sem.MemDefs
 import AIRLean.Sem.GroupEval
 import AIRLean.Sem.Raytracing
+import AIRLean.IR.LowerDefs
 
 /-!
 # The concrete primitives of the evaluator
@@ -233,26 +234,27 @@ def icast (op : CastOp) (src dst : Ty) (x : Val) : R Val :=
     else unsup "integer cast widths"
   | _, _, _ => unsup "integer cast operands"
 
+@[inline] private def isPoison : Val → Bool
+  | .poison _ => true
+  | _ => false
+
 def fcast (ftz : Bool) (op : CastOp) (src dst : Ty) (x : Val) : R Val :=
   match op, src, dst, x with
   | .fpext, .float k, .float ko, .flt _ a => pure (.flt ko (Float.fpext k ko ftz a))
   | .fptrunc, .float k, .float ko, .flt _ a => pure (.flt ko (Float.fptrunc k ko ftz a))
-  | .fptosi, .float k, .int w, .flt _ a =>
-    if okW w then pure ((Float.fptoi true w k a).elim (.poison (.int w)) (.int w))
-    else if okWide w then pure ((Float.fptoiWide true w k a).getD (.poison (.int w)))
-    else unsup s!"fptosi to i{w}"
-  | .fptoui, .float k, .int w, .flt _ a =>
-    if okW w then pure ((Float.fptoi false w k a).elim (.poison (.int w)) (.int w))
-    else if okWide w then pure ((Float.fptoiWide false w k a).getD (.poison (.int w)))
-    else unsup s!"fptoui to i{w}"
-  | .sitofp, .int w, .float ko, .int _ a =>
-    if okW w then pure (.flt ko (Float.itof true w ko a).bits) else unsup s!"sitofp of i{w}"
-  | .uitofp, .int w, .float ko, .int _ a =>
-    if okW w then pure (.flt ko (Float.itof false w ko a).bits) else unsup s!"uitofp of i{w}"
-  | .sitofp, .int w, .float ko, .wide _ lo hi =>
-    if okWide w then pure (.flt ko (Float.itofWide true w ko lo hi).bits) else unsup s!"sitofp of i{w}"
-  | .uitofp, .int w, .float ko, .wide _ lo hi =>
-    if okWide w then pure (.flt ko (Float.itofWide false w ko lo hi).bits) else unsup s!"uitofp of i{w}"
+  | .fptosi, .float k, .int w, .flt _ a | .fptoui, .float k, .int w, .flt _ a =>
+    let sg := op == .fptosi
+    if okW w then pure ((Float.fptoi sg w k a).elim (.poison (.int w)) (.int w))
+    else if okWide w then pure ((Float.fptoiWide sg w k a).getD (.poison (.int w)))
+    else unsup s!"{if sg then "fptosi" else "fptoui"} to i{w}"
+  | .sitofp, .int w, .float ko, .int _ a | .uitofp, .int w, .float ko, .int _ a =>
+    let sg := op == .sitofp
+    if okW w then pure (.flt ko (Float.itof sg w ko a).bits)
+    else unsup s!"{if sg then "sitofp" else "uitofp"} of i{w}"
+  | .sitofp, .int w, .float ko, .wide _ lo hi | .uitofp, .int w, .float ko, .wide _ lo hi =>
+    let sg := op == .sitofp
+    if okWide w then pure (.flt ko (Float.itofWide sg w ko lo hi).bits)
+    else unsup s!"{if sg then "sitofp" else "uitofp"} of i{w}"
   | _, _, _, _ => unsup "float cast operands"
 
 def pcast (op : CastOp) (dst : Ty) (x : Val) : R Val :=
@@ -322,12 +324,8 @@ def gepWith (f : Ty → Val → Array Val → R Val) (src : Ty) (b : Val) (idx :
         let li := lane.extract 1 lane.size
         let v ← match lb with
           | .poison t => pure (.poison t)
-          | .undef t =>
-            if li.any (fun | .poison _ => true | _ => false) then pure (.poison t)
-            else pure (.undef t)
-          | .ptr as _ =>
-            if li.any (fun | .poison _ => true | _ => false) then pure (.poison (.ptr src as))
-            else f src lb li
+          | .undef t => pure (if li.any isPoison then .poison t else .undef t)
+          | .ptr as _ => if li.any isPoison then pure (.poison (.ptr src as)) else f src lb li
           | _ => f src lb li
         out := out.push v
       return .vec out
@@ -362,7 +360,7 @@ def fbits (k : FKind) : Val → Option UInt64
 /-- One lane of a float intrinsic: poison in, poison out. -/
 def floatLane (k : FKind) (f : Array UInt64 → Option Float.FRes) (what : String)
     (args : Array Val) : R Val :=
-  if args.any (fun | .poison _ => true | _ => false) then pure (.poison (.float k)) else
+  if args.any isPoison then pure (.poison (.float k)) else
   match args.mapM (fbits k) with
   | none => unsup s!"{what}: operands"
   | some xs => match f xs with
@@ -423,39 +421,33 @@ def convert (ftz : Bool) (p : List String) (x : Val) : R Val := do
     pure (.int w2 (Int.ofInt w2 v))
   | _, _, _ => unsup "air.convert operands"
 
-/-- `air.frexp` / `___metal_frexp_*` on scalar or vector float `x`: returns `(mantissa, expTy, expVal)`. -/
-def frexpVal (L : Layout) (name : String) (rty : Ty) (x : Val) : R (Val × Ty × Val) :=
-  match L.resolve rty, x with
-  | .float k, .flt k' b =>
-    if k != k' then unsup name else
-    let (mv, e) := frexp k b
-    pure (.flt k mv, .int 32, .int 32 e)
-  | .vec n (.float k), .vec xs =>
-    if xs.size != n then unsup s!"{name}: operands" else do
-    let pairs ← xs.mapM fun
-      | .flt k' b => if k == k' then pure (frexp k b) else unsup name
-      | _ => unsup s!"{name}: operands"
-    pure (.vec (pairs.map fun (mv, _) => .flt k mv), .vec n (.int 32), .vec (pairs.map fun (_, e) => .int 32 e))
-  | _, _ => unsup s!"{name}: operands"
-
-/-- `air.sincos` / `fast_sincos` / `precise_sincos` on scalar or vector float `x`: returns `(sinVal, cosTy, cosVal)`. -/
-def sincosVal (L : Layout) (ftz : Bool) (name : String) (rty : Ty) (x : Val) : R (Val × Ty × Val) :=
-  let one (k : FKind) (b : UInt64) : R (Val × Val) := do
-    let some rs := Float.airFloat "sin" k ftz #[b] | unsup name
-    let some rc := Float.airFloat "cos" k ftz #[b] | unsup name
-    pure (.flt k rs.bits, .flt k rc.bits)
+/-- Shared scalar/vector float pair evaluator for `frexp` and `sincos`. -/
+private def floatPairVal (L : Layout) (name : String) (rty : Ty) (outLane : FKind → Ty)
+    (one : FKind → UInt64 → R (Val × Val)) (x : Val) : R (Val × Ty × Val) :=
   match L.resolve rty, x with
   | .float k, .flt k' b =>
     if k != k' then unsup name else do
-    let (s, c) ← one k b
-    pure (s, .float k, c)
+    let (v1, v2) ← one k b
+    pure (v1, outLane k, v2)
   | .vec n (.float k), .vec xs =>
     if xs.size != n then unsup s!"{name}: operands" else do
     let pairs ← xs.mapM fun
       | .flt k' b => if k == k' then one k b else unsup name
       | _ => unsup s!"{name}: operands"
-    pure (.vec (pairs.map (·.1)), .vec n (.float k), .vec (pairs.map (·.2)))
+    pure (.vec (pairs.map (·.1)), .vec n (outLane k), .vec (pairs.map (·.2)))
   | _, _ => unsup s!"{name}: operands"
+
+/-- `air.frexp` / `___metal_frexp_*` on scalar or vector float `x`: returns `(mantissa, expTy, expVal)`. -/
+def frexpVal (L : Layout) (name : String) (rty : Ty) (x : Val) : R (Val × Ty × Val) :=
+  floatPairVal L name rty (fun _ => .int 32)
+    (fun k b => let (mv, e) := frexp k b; pure (.flt k mv, .int 32 e)) x
+
+/-- `air.sincos` / `fast_sincos` / `precise_sincos` on scalar or vector float `x`: returns `(sinVal, cosTy, cosVal)`. -/
+def sincosVal (L : Layout) (ftz : Bool) (name : String) (rty : Ty) (x : Val) : R (Val × Ty × Val) :=
+  floatPairVal L name rty .float (fun k b => do
+    let some rs := Float.airFloat "sin" k ftz #[b] | unsup name
+    let some rc := Float.airFloat "cos" k ftz #[b] | unsup name
+    pure (.flt k rs.bits, .flt k rc.bits)) x
 
 /-- `air.dot` of two float vectors of format `k` (`intrinsics._dot`): the forward chain
 `fma(x[n-1], y[n-1], ... fma(x[1], y[1], x[0] · y[0]))` in the element type, every step
@@ -467,7 +459,7 @@ def dot (ftz : Bool) (k : FKind) (x y : Val) : R Val := do
   let .vec ys := y | unsup "air.dot operands"
   unless xs.size == ys.size && 0 < xs.size do unsup "air.dot operands"
   let es := xs ++ ys
-  if es.any (fun | .poison _ => true | _ => false) then return .poison (.float k)
+  if es.any isPoison then return .poison (.float k)
   let some bs := es.mapM (fbits k) | unsup "air.dot operands"
   let n := xs.size
   -- `fz`: fp32 flushes; bfloat is computed in fp32 without flushing its inputs (`_dot`)
@@ -537,27 +529,24 @@ def isApproxGeomOrPack (name : String) : Bool :=
 private def anyPoisonVal (args : Array Val) : Bool :=
   args.any fun
     | .poison _ => true
-    | .vec xs => xs.any fun | .poison _ => true | _ => false
+    | .vec xs => xs.any isPoison
     | _ => false
 
 /-- Approximate result value of the exact AIR return type `rty` for APPROX-modelled geometry
 and packing intrinsics (poison-propagating). -/
-private def approxResultVal (L : Layout) (rty : Ty) (args : Array Val) : R Val := do
-  let ty := L.resolve rty
-  if anyPoisonVal args then
-    match ty with
-    | .float k => pure (.poison (.float k))
-    | .int w => pure (.poison (.int w))
-    | .vec n (.float k) => pure (.vec (Array.replicate n (.poison (.float k))))
-    | .vec n (.int w) => pure (.vec (Array.replicate n (.poison (.int w))))
-    | _ => unsup "approximate intrinsic return type"
-  else
-    match ty with
-    | .float k => pure (.flt k 0)
-    | .int w => pure (.int w 0)
-    | .vec n (.float k) => pure (.vec (Array.replicate n (.flt k 0)))
-    | .vec n (.int w) => pure (.vec (Array.replicate n (.int w 0)))
-    | _ => unsup "approximate intrinsic return type"
+private def approxResultVal (L : Layout) (rty : Ty) (args : Array Val) : R Val :=
+  let p := anyPoisonVal args
+  let mkLeaf : Ty → Option Val
+    | .float k => some (if p then .poison (.float k) else .flt k 0)
+    | .int w => some (if p then .poison (.int w) else .int w 0)
+    | _ => none
+  match L.resolve rty with
+  | .vec n e => match mkLeaf e with
+    | some v => pure (.vec (Array.replicate n v))
+    | none => unsup "approximate intrinsic return type"
+  | t => match mkLeaf t with
+    | some v => pure v
+    | none => unsup "approximate intrinsic return type"
 
 /-- The scalar (lane) type of a type. -/
 def laneTy : Ty → Ty
@@ -566,9 +555,9 @@ def laneTy : Ty → Ty
 
 /-- `llvm.powi`: float (scalar or vector) raised to a signed integer power. -/
 def llvmPowi (L : Layout) (ftz : Bool) (name : String) (rty : Ty) (args : Array Val) : R Val := do
-  let rt := L.resolve rty
   let some a0 := args[0]? | unsup s!"{name}: operands"
   let some e0 := args[1]? | unsup s!"{name}: operands"
+  let rt := L.resolve rty
   if anyPoisonVal #[a0, e0] then
     match rt with
     | .float k => return .poison (.float k)
@@ -578,71 +567,65 @@ def llvmPowi (L : Layout) (ftz : Bool) (name : String) (rty : Ty) (args : Array 
   let exp := Int.ival true ew eb
   let one (k : FKind) (x : UInt64) : Val :=
     .flt k (Float.ofF64 k ftz (Float.fpowi (Float.toF64 k (Float.fz32 k ftz x)) exp))
-  match rt, a0 with
-  | .float k, .flt k' x =>
-    if k == k' then pure (one k x) else unsup s!"{name}: operand"
-  | .vec n (.float k), .vec xs =>
-    if xs.size != n then unsup s!"{name}: operands" else do
-    let ys ← xs.mapM fun
-      | .flt k' x => if k == k' then pure (one k x) else unsup s!"{name}: operand"
-      | _ => unsup s!"{name}: operand"
-    pure (.vec ys)
-  | _, _ => unsup s!"{name}: operands"
+  let (v, _, _) ← floatPairVal L name rty (fun _ => .void)
+    (fun k x => pure (one k x, .int 1 0)) a0
+  pure v
 
 /-- `llvm.vector.reduce.<op>` on integer and float vectors. -/
 def vectorReduce (L : Layout) (ftz : Bool) (name op : String) (rty : Ty) (args : Array Val) : R Val := do
-  let rt := L.resolve rty
-  let intFold (w : Nat) (f : UInt64 → UInt64 → UInt64) (v : Val) : R Val := do
-    let .vec xs := v | unsup s!"{name}: operand"
+  let a0 := args.getD 0 default
+  let intFold (w : Nat) (f : UInt64 → UInt64 → UInt64) : R Val := do
+    let .vec xs := a0 | unsup s!"{name}: operand"
     if xs.isEmpty then unsup s!"{name}: empty vector"
-    if xs.any (fun | .poison _ => true | _ => false) then return .poison (.int w)
+    if xs.any isPoison then return .poison (.int w)
     let m := AIRLean.Sem.mask w
     let bs ← xs.mapM fun
       | .int w' x => if w' == w then pure (x &&& m) else unsup s!"{name}: lane"
       | _ => unsup s!"{name}: lane"
-    let acc := bs.extract 1 bs.size |>.foldl f bs[0]!
-    pure (.int w (acc &&& m))
+    pure (.int w ((bs.extract 1 bs.size |>.foldl f bs[0]!) &&& m))
   let fltFold (k : FKind) (start : Option Val) (f : UInt64 → UInt64 → UInt64) (v : Val) : R Val := do
     let .vec xs := v | unsup s!"{name}: operand"
     if xs.isEmpty then unsup s!"{name}: empty vector"
-    let sPoison := match start with | some (.poison _) => true | _ => false
-    if sPoison || xs.any (fun | .poison _ => true | _ => false) then return .poison (.float k)
+    if (start.map isPoison).getD false || xs.any isPoison then return .poison (.float k)
     let bs ← xs.mapM fun
       | .flt k' x => if k' == k then pure x else unsup s!"{name}: lane"
       | _ => unsup s!"{name}: lane"
     let acc ← match start with
-      | some (.flt k' s0) =>
-        if k' == k then pure (bs.foldl f s0) else unsup s!"{name}: start"
+      | some (.flt k' s0) => if k' == k then pure (bs.foldl f s0) else unsup s!"{name}: start"
       | some _ => unsup s!"{name}: start"
       | none => pure (bs.extract 1 bs.size |>.foldl f bs[0]!)
     pure (.flt k acc)
-  match rt, op with
-  | .int w, "add" => intFold w (Int.addE w) (args.getD 0 default)
-  | .int w, "mul" => intFold w (Int.mulE w) (args.getD 0 default)
-  | .int w, "and" => intFold w (· &&& ·) (args.getD 0 default)
-  | .int w, "or" => intFold w (· ||| ·) (args.getD 0 default)
-  | .int w, "xor" => intFold w (· ^^^ ·) (args.getD 0 default)
-  | .int w, "smin" => intFold w (fun a b => if Int.ival true w a ≤ Int.ival true w b then a else b) (args.getD 0 default)
-  | .int w, "smax" => intFold w (fun a b => if Int.ival true w a ≥ Int.ival true w b then a else b) (args.getD 0 default)
-  | .int w, "umin" => intFold w (fun a b => if a ≤ b then a else b) (args.getD 0 default)
-  | .int w, "umax" => intFold w (fun a b => if a ≥ b then a else b) (args.getD 0 default)
-  | .float k, "fadd" => fltFold k (some (args.getD 0 default)) (fun a b => (Float.binop .add k ftz a b).bits) (args.getD 1 default)
-  | .float k, "fmul" => fltFold k (some (args.getD 0 default)) (fun a b => (Float.binop .mul k ftz a b).bits) (args.getD 1 default)
-  | .float k, "fmin" => fltFold k none (Float.minmax false false k ftz) (args.getD 0 default)
-  | .float k, "fmax" => fltFold k none (Float.minmax true false k ftz) (args.getD 0 default)
-  | .float k, "fminimum" => fltFold k none (Float.minmaxNaN false k ftz) (args.getD 0 default)
-  | .float k, "fmaximum" => fltFold k none (Float.minmaxNaN true k ftz) (args.getD 0 default)
+  match L.resolve rty, op with
+  | .int w, "add" => intFold w (Int.addE w)
+  | .int w, "mul" => intFold w (Int.mulE w)
+  | .int w, "and" => intFold w (· &&& ·)
+  | .int w, "or" => intFold w (· ||| ·)
+  | .int w, "xor" => intFold w (· ^^^ ·)
+  | .int w, "smin" => intFold w (fun a b => if Int.ival true w a ≤ Int.ival true w b then a else b)
+  | .int w, "smax" => intFold w (fun a b => if Int.ival true w a ≥ Int.ival true w b then a else b)
+  | .int w, "umin" => intFold w (fun a b => if a ≤ b then a else b)
+  | .int w, "umax" => intFold w (fun a b => if a ≥ b then a else b)
+  | .float k, "fadd" => fltFold k (some a0) (fun a b => (Float.binop .add k ftz a b).bits) (args.getD 1 default)
+  | .float k, "fmul" => fltFold k (some a0) (fun a b => (Float.binop .mul k ftz a b).bits) (args.getD 1 default)
+  | .float k, "fmin" => fltFold k none (Float.minmax false false k ftz) a0
+  | .float k, "fmax" => fltFold k none (Float.minmax true false k ftz) a0
+  | .float k, "fminimum" => fltFold k none (Float.minmaxNaN false k ftz) a0
+  | .float k, "fmaximum" => fltFold k none (Float.minmaxNaN true k ftz) a0
   | _, _ => unsup name
 
 /-- Is `fam` a program-scope global built-in getter (`__METAL_GLOBAL_BUILTINS__`, e.g.,
 `air.get_global_id.i32`, `air.get_local_id.i16`, `air.get_group_id.i32`, ...)? -/
 def isGetBuiltinFam (fam : String) : Bool :=
-  fam ∈ ["get_global_id", "get_local_id", "get_group_id", "get_local_size",
-         "get_dispatch_local_size", "get_global_size", "get_num_groups",
-         "get_local_linear_id", "get_simdgroup_index_in_threadgroup",
-         "get_simdgroups_per_threadgroup", "get_dispatch_simdgroups_per_threadgroup",
-         "get_thread_index_in_quadgroup", "get_quadgroup_index_in_threadgroup",
-         "get_quadgroups_per_threadgroup", "get_dispatch_quadgroups_per_threadgroup"]
+  IR.Lower.isBuiltinGetterFam fam &&
+    !(fam ∈ ["get_simdgroup_size", "get_threads_per_simdgroup",
+             "get_thread_index_in_simdgroup", "is_uniform",
+             "normalize_function_constant_predicate"])
+
+/-- Pack an unsigned `Nat` result into an `iW` return value (`1 ≤ W ≤ 64`). -/
+@[inline] private def mkIntVal (what : String) (rty : Ty) (v : Nat) : R Val :=
+  match rty with
+  | .int bw => if okW bw then pure (.int bw (UInt64.ofNat v &&& mask bw)) else unsup what
+  | _ => unsup what
 
 /-- Evaluate a program-scope global built-in getter (`air.get_*`) from `ctx`. Axis getters take
 axis `0 | 1 | 2` as `args[0]` (returning 0 for out-of-range axis); scalar getters take 0 args. -/
@@ -650,12 +633,9 @@ def getBuiltin (ctx : ThreadCtx) (fam : String) (rty : Ty) (args : Array Val) : 
   let axisDim : Option Dim3 := match fam with
     | "get_global_id" => some ⟨ctx.tg.x * ctx.dispatchTsz.x + ctx.lid.x,
         ctx.tg.y * ctx.dispatchTsz.y + ctx.lid.y, ctx.tg.z * ctx.dispatchTsz.z + ctx.lid.z⟩
-    | "get_local_id" => some ctx.lid
-    | "get_group_id" => some ctx.tg
-    | "get_local_size" => some ctx.tsz
-    | "get_dispatch_local_size" => some ctx.dispatchTsz
-    | "get_global_size" => some ctx.grid
-    | "get_num_groups" => some ctx.tgs
+    | "get_local_id" => some ctx.lid | "get_group_id" => some ctx.tg
+    | "get_local_size" => some ctx.tsz | "get_dispatch_local_size" => some ctx.dispatchTsz
+    | "get_global_size" => some ctx.grid | "get_num_groups" => some ctx.tgs
     | _ => none
   let n := ctx.tsz.x * ctx.tsz.y * ctx.tsz.z
   let nd := ctx.dispatchTsz.x * ctx.dispatchTsz.y * ctx.dispatchTsz.z
@@ -668,8 +648,7 @@ def getBuiltin (ctx : ThreadCtx) (fam : String) (rty : Ty) (args : Array Val) : 
         | some (.poison _) => return .poison rty
         | _ => unsup s!"air.{fam}: axis operand"
       pure (match k with | 0 => d.x | 1 => d.y | 2 => d.z | _ => 0)
-    | none =>
-      match fam with
+    | none => match fam with
       | "get_local_linear_id" => pure ctx.tidx
       | "get_simdgroup_index_in_threadgroup" => pure (ctx.tidx / w)
       | "get_simdgroups_per_threadgroup" => pure (ceilDiv n w)
@@ -679,11 +658,7 @@ def getBuiltin (ctx : ThreadCtx) (fam : String) (rty : Ty) (args : Array Val) : 
       | "get_quadgroups_per_threadgroup" => pure (ceilDiv n 4)
       | "get_dispatch_quadgroups_per_threadgroup" => pure (ceilDiv nd 4)
       | _ => unsup s!"air.{fam}"
-  match rty with
-  | .int bw =>
-    if 1 ≤ bw ∧ bw ≤ 64 then pure (.int bw ((UInt64.ofNat val) &&& mask bw))
-    else unsup s!"air.{fam}: type"
-  | _ => unsup s!"air.{fam}: type"
+  mkIntVal s!"air.{fam}: type" rty val
 
 /-- Calls of declared functions (`Ops.call`). -/
 def call (L : Layout) (ftz : Bool) (ctx : ThreadCtx) (name : String) (rty : Ty)
@@ -696,6 +671,9 @@ def call (L : Layout) (ftz : Bool) (ctx : ThreadCtx) (name : String) (rty : Ty)
   let natArg (i : Nat) : R UInt64 := match args[i]? with
     | some (.int _ x) => pure x
     | _ => unsup s!"{name}: integer operand"
+  let storeOut (pair : R (Val × Ty × Val)) : R (Option Val × Mem) := do
+    let (v, oty, ov) ← pair
+    pure (some v, ← Mem.store L m oty ov (← ptrArg 1))
   match parts with
   | "llvm" :: "lifetime" :: dir :: _ =>
     return (none, ← lifetime m (dir == "start") (← natArg 0) (← ptrArg 1))
@@ -734,15 +712,9 @@ def call (L : Layout) (ftz : Bool) (ctx : ThreadCtx) (name : String) (rty : Ty)
     match fam with
     | "convert" => ret (← perLane (fun xs => convert ftz rest xs[0]!) (args.extract 0 1))
     | "get_simdgroup_size" | "get_threads_per_simdgroup" =>
-      match rty with
-      | .int w =>
-        if 1 ≤ w ∧ w ≤ 64 then ret (.int w (UInt64.ofNat ctx.simdWidth &&& mask w)) else unsup name
-      | _ => unsup name
+      ret (← mkIntVal name rty ctx.simdWidth)
     | "get_thread_index_in_simdgroup" =>
-      match rty with
-      | .int w =>
-        if 1 ≤ w ∧ w ≤ 64 then ret (.int w (UInt64.ofNat (ctx.tidx % ctx.simdWidth) &&& mask w)) else unsup name
-      | _ => unsup name
+      ret (← mkIntVal name rty (ctx.tidx % ctx.simdWidth))
     | "is_uniform" => ret (.int 1 1)
     | "any" | "all" =>
       -- of a bool vector (`intrinsics._make`: all / any)
@@ -760,15 +732,9 @@ def call (L : Layout) (ftz : Bool) (ctx : ThreadCtx) (name : String) (rty : Ty)
       | .int w, some (.int _ x) => ret (.int w (if x != 0 then 1 else 0))
       | .int w, some (.poison _) => ret (.poison (.int w))
       | _, _ => unsup name
-    | "frexp" =>
-      let (mv, ety, ev) ← frexpVal L name rty (args.getD 0 default)
-      let m' ← Mem.store L m ety ev (← ptrArg 1)
-      pure (some mv, m')
+    | "frexp" => storeOut (frexpVal L name rty (args.getD 0 default))
     | "sincos" | "fast_sincos" | "precise_sincos" =>
-      -- sin(x), cos(x) stored through the second operand (`intrinsics._sincos`)
-      let (sv, cty, cv) ← sincosVal L ftz name rty (args.getD 0 default)
-      let m' ← Mem.store L m cty cv (← ptrArg 1)
-      pure (some sv, m')
+      storeOut (sincosVal L ftz name rty (args.getD 0 default))
     | "dot" =>
       match laneTy (L.resolve rty) with
       | .float k => ret (← dot ftz k (args.getD 0 default) (args.getD 1 default))
@@ -792,10 +758,7 @@ def call (L : Layout) (ftz : Bool) (ctx : ThreadCtx) (name : String) (rty : Ty)
         else ret (← Int.V.intrinsic name args)
       | _ => unsup name
   | _ =>
-    if name.startsWith "___metal_frexp_" then
-      let (mv, ety, ev) ← frexpVal L name rty (args.getD 0 default)
-      let m' ← Mem.store L m ety ev (← ptrArg 1)
-      pure (some mv, m')
+    if name.startsWith "___metal_frexp_" then storeOut (frexpVal L name rty (args.getD 0 default))
     else unsup s!"call of @{name}"
 
 /-! ## Approximate results -/
@@ -810,9 +773,9 @@ def kindOf? (t : Ty) : Option FKind :=
 end then swaps them, and a tie (`+0`/`-0`, a flushed denormal and a zero) returns the other
 operand than `Float.minmax` (`intrinsics._hw_minmax`). -/
 def swapsTie (name : String) (args : List Value) : Bool :=
-  let nm := match name.splitOn "." with
-    | "air" :: fam :: _ => Float.stripPrec fam
-    | "llvm" :: b :: _ => b
+  let nm := match IR.Lower.classifyIntrinsic name with
+    | .airFlt fam => IR.Lower.stripPrec fam
+    | .llvmFlt b => b
     | _ => ""
   (nm == "fmin" || nm == "fmax" || nm == "fmedian3" || nm == "minnum" || nm == "maxnum") &&
     match args with
@@ -824,22 +787,25 @@ def callApprox (name : String) (rty : Ty) : Bool :=
   if Raytracing.isApproxCall name then true else
   if PackedFloat.isPackedNumeric name then false else
   if isApproxGeomOrPack name then true else
-  match name.splitOn ".", kindOf? rty with
-  | "air" :: "convert" :: rest, _ =>
+  match IR.Lower.classifyIntrinsic name, kindOf? rty with
+  | .simdMatrix8x8 _, _ => false
+  | .convert spec, _ =>
     -- to binary64 (NaN sign), signed 64-bit to half (Float.itof)
-    rest.any (·.endsWith "f64") || (rest.getLast?.any (·.endsWith "i64") && rest.any (·.endsWith "f16"))
-  | "air" :: "dot" :: ts, some k =>
+    spec.dt.endsWith "f64" || spec.st.endsWith "f64" ||
+      (spec.st.endsWith "i64" && spec.dt.endsWith "f16")
+  | .dot, some k =>
     -- exact for float and half vectors of 2 to 4 elements (`intrinsics._make`)
-    match (((ts.headD "").drop 1).takeWhile Char.isDigit |>.toString).toNat? with
+    let tok := (name.splitOn ".").drop 2 |>.headD ""
+    match ((tok.drop 1).takeWhile Char.isDigit |>.toString).toNat? with
     | some n => !((k == .float || k == .half) && 2 ≤ n && n ≤ 4)
     | none => true
-  | "air" :: fam :: _, some k =>
-    if fam.startsWith "simdgroup_matrix_8x8_" then false else
-    !Float.exactAir fam k || k == .double || Float.stripPrec fam == "copysign" ||
-      ((k == .half || k == .bfloat) && Float.stripPrec fam == "fract")
-  | "llvm" :: b :: _, some k => !Float.exactLlvm b || k == .double || b == "copysign"
-  | _, some k => name.startsWith "___metal_frexp_" && k == .double
-  | _, _ => false
+  | .airFlt fam, some k =>
+    !Float.exactAir fam k || k == .double || IR.Lower.stripPrec fam == "copysign" ||
+      ((k == .half || k == .bfloat) && IR.Lower.stripPrec fam == "fract")
+  | .llvmFlt b, some k => !Float.exactLlvm b || k == .double || b == "copysign"
+  | .frexp, some k => if name.startsWith "___metal_frexp_" then k == .double else true
+  | _, some _ => name.startsWith "air." || name.startsWith "llvm."
+  | _, none => false
 
 def approx (ins : Instr) : Bool :=
   match ins.op with

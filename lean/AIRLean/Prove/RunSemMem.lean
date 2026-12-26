@@ -210,17 +210,13 @@ theorem scatterStore_ok (hinit : InitOK init tg m0) {pa : Path} {bs : Array Arg}
           exact ⟨sB, sM.trans sB, scInv_congr_done (fun j i => by omega) hinvB⟩) hbytes
       exact ⟨sJ.trans sB, scInv_congr_done (fun j i => by omega) hinvB.2⟩) hs
 
-private theorem ex_scatter_aux (hc : ProgOK c p) (hcap : 0 < L.cap)
-    (hinit : InitOK init tg m0)
-    {pa : Path} {d d' d2 d3 d4 d1 : Dag} {ps : Array (Path × PEnd)} {ty : Ty} {v : SV} {offA : Arg}
-    {th1 : STh} {obls' more : Array (Arg × String)} {as al n S : Nat}
-    {bs : Array Arg} {hitOf : Nat → DM Arg} {w : Std.HashMap Loc Arg} {wo : Array Loc}
-    {wc : Std.HashMap Loc Arg} (Hit : (Nat → PBV) → Nat → Prop)
-    (hstep : (step c pa.th).run { dag := d, obls := pa.obls } =
-      .ok (.store ty v (.ptr as al offA) th1, { dag := d', obls := obls' }))
-    (hsteps : ¬ 2 * pa.th.steps > L.cap)
-    (has : 0 < as) (has3 : as ≤ 3) (hSz : L.sizes.get? (as, al) = some S)
-    (s2 : d'.Sub d2) (hs3 : d2.Sub d3)
+/-- Package `scatterStore_ok` + `selOf_ok` + encoding into the post-condition of `ex_store_gen` / `sharedStoreBytes_ok`. -/
+private theorem scatterStore_mem_ok (hinit : InitOK init tg m0)
+    {pa : Path} {d2 d3 d4 : Dag} {ty : Ty} {v : SV} {offA : Arg} {more : Array (Arg × String)}
+    {as al n S : Nat} {bs : Array Arg} {hitOf : Nat → DM Arg}
+    {w : Std.HashMap Loc Arg} {wo : Array Loc} {wc : Std.HashMap Loc Arg}
+    (Hit : (Nat → PBV) → Nat → Prop)
+    (hs3 : d2.Sub d3)
     (venc : ∀ V mf, d2.Cons V m0 mf → ∀ xv, SVOK V v xv →
       0 < n ∧ ∃ bsC, (Concrete.codec c.L c.ftz).enc ty xv = .ok bsC ∧ bsC.size = n ∧
         bsC.size ≤ (Concrete.codec c.L c.ftz).size ty ∧
@@ -230,78 +226,45 @@ private theorem ex_scatter_aux (hc : ProgOK c p) (hcap : 0 < L.cap)
     (hsel : ∀ V mf, d3.Cons V m0 mf → (∀ o ∈ more, holds V o.1) →
       ∃ j0 < S / n, Hit V j0 ∧ (∀ j < S / n, j ≠ j0 → ¬ Hit V j) ∧
         (offA.val V 64).toInt = ((j0 * n : Nat) : Int))
-    (hscat : (scatterStore shared init { pa with obls := obls' } bs as al n (S / n) hitOf).run d3 =
-      .ok ((w, wo, wc), d4))
-    (IH : ExOK M c p L shared tg m0 stop
-      { pa with th := th1, obls := obls' ++ more, writes := w, worder := wo, wcond := wc } d4 d1 ps) :
-    ExOK M c p L shared tg m0 stop pa d d1 ps := by
-  obtain ⟨hsub, hobl⟩ := step_ext hstep
+    (hscat : (scatterStore shared init pa bs as al n (S / n) hitOf).run d3 = .ok ((w, wo, wc), d4)) :
+    let ps0 : Path := { pa with obls := pa.obls ++ more, writes := w, worder := wo, wcond := wc }
+    d3.Sub d4 ∧ Ext pa ps0 ∧
+    (∀ V mf, d4.Cons V m0 mf → ∀ l, holds V (pa.wcond.getD l (.imm 0)) → holds V (ps0.wcond.getD l (.imm 0))) ∧
+    ∀ V mf, d4.Cons V m0 mf → (∀ o ∈ ps0.obls, holds V o.1) →
+      ∀ xv, SVOK V v xv → ∀ Mm, MemOK V m0 tg (PView pa shared) Mm → WInv pa →
+        ∃ (o0 : Nat) (bsC : ByteArray), (offA.val V 64).toInt = (o0 : Int) ∧ o0 + n ≤ S ∧
+          0 < bsC.size ∧ bsC.size = n ∧
+          (Concrete.codec c.L c.ftz).enc ty xv = .ok bsC ∧
+          bsC.size ≤ (Concrete.codec c.L c.ftz).size ty ∧
+          (∀ i < n, ({ space := as, alloc := al, off := o0 + i } : Loc) ∈ ps0.worder ∧
+            holds V (ps0.wcond.getD ⟨as, al, o0 + i⟩ (.imm 0))) ∧
+          MemOK V m0 tg (PView ps0 shared) (writeN Mm ⟨as, al, o0⟩ bsC bsC.size) ∧
+          (∀ a, a ∉ ps0.worder → writeN Mm ⟨as, al, o0⟩ bsC bsC.size a = Mm a) := by
   obtain ⟨s4, hsc1, hsc2, hsc3⟩ := scatterStore_ok hinit Hit hh hscat
-  have e0 : Ext pa { pa with th := th1, obls := obls' ++ more, writes := w, worder := wo, wcond := wc } :=
-    ⟨⟨#[], by simp⟩, fun o h => Array.mem_append.mpr (.inl (hobl o h)), hsc1, fun _ h => h,
-      fun _ h => h, fun hw => (hsc2 hw).2⟩
-  obtain ⟨s1, hext, hall⟩ := IH
-  refine ⟨hsub.trans (s2.trans (hs3.trans (s4.trans s1))),
-    fun q hq => ⟨e0.trans (hext q hq).1, (hext q hq).2⟩, fun V mf hV => ?_⟩
-  obtain ⟨cov, pw, hwm, fol⟩ := hall V mf hV
-  obtain ⟨hwm0, hscV⟩ := hsc3 V mf (hV.mono s1)
-  refine ⟨cov, pw, fun q hq l => ⟨fun hl => (hwm q hq l).1 (hwm0 l hl), (hwm q hq l).2⟩,
-    fun q hq hpc hob hnf th Mm hth hmem hw hcont => ?_⟩
-  have hob_all : ∀ o ∈ obls' ++ more, holds V o.1 := fun o ho => hob o ((hext q hq).1.obls o ho)
-  obtain ⟨⟨t', xv, ptrv, alg, line, he, hxv, hpv, hok⟩, hlt⟩ := step_follow hc hcap hstep hsteps
-    (s2.trans (hs3.trans (s4.trans s1))) hV (fun y hy => hob_all y (Array.mem_append.mpr (.inl hy))) hth
-  obtain ⟨j0, hj0, hhit0, huniq, hoff⟩ := hsel V mf (hV.mono (s4.trans s1))
-    (fun o ho => hob_all o (Array.mem_append.mpr (.inr ho)))
-  simp only [SVOK, hoff] at hpv; subst hpv
-  obtain ⟨hn0, bsC, henc, hsize, hsz, hbyte⟩ := venc V mf (hV.mono (hs3.trans (s4.trans s1))) xv hxv
-  have hj0n := div_mul_succ_le hj0
-  have hns := GroupLink.next_store (M := M) (Concrete.ops c.L c.ftz) p (Concrete.codec c.L c.ftz)
-    L.cap hth.stage hth.spin hth.cap hlt he has has3 (by omega) henc hsz
-  have hsr := GroupLink.store_run (nxOf M c p L.cap) (bs := bsC) (by omega)
-    ⟨as, al, (((j0 * n : Nat) : Int)).toNat⟩ line
-    (GroupEval.resumed { th with t := t', pm := th.pm } none) Mm
-  have hg2 := gth_resumed_none hth hok (lane_of_stop hth he (step_lane hstep))
-  obtain ⟨hwc_j0, hmem_j0⟩ := hscV j0 hj0 hhit0 huniq
+  refine ⟨s4, ⟨⟨#[], by simp⟩, fun o h => Array.mem_append.mpr (.inl h), hsc1, fun _ h => h,
+      fun _ h => h, fun hw => (hsc2 hw).2⟩, fun V mf hV => (hsc3 V mf hV).1,
+    fun V mf hV hob xv hxv Mm hmem hw => ?_⟩
+  obtain ⟨j0, hj0, hhit0, huniq, hoff⟩ := hsel V mf (hV.mono s4)
+    (fun o h => hob o (Array.mem_append.mpr (.inr h)))
+  obtain ⟨hn0, bsC, henc, hsize, hsz, hbyte⟩ := venc V mf (hV.mono (hs3.trans s4)) xv hxv
+  obtain ⟨hwc_j0, hmem_j0⟩ := (hsc3 V mf hV).2 j0 hj0 hhit0 huniq
   obtain ⟨hmHit, hmOff⟩ := hmem_j0 Mm hmem
-  have hmem2 : MemOK V m0 tg
-      (PView { pa with th := th1, obls := obls' ++ more, writes := w, worder := wo, wcond := wc } shared)
-      (writeN Mm ⟨as, al, (((j0 * n : Nat) : Int)).toNat⟩ bsC bsC.size) := by
-    intro a
+  have hadd_eq : ∀ i, (⟨as, al, j0 * n⟩ : Loc).add i = sloc as al (j0 * n) i := fun _ => rfl
+  refine ⟨j0 * n, bsC, hoff, div_mul_succ_le hj0, by omega, hsize, henc, hsz,
+    fun i hi => ⟨(hsc2 hw).1 j0 i ⟨hj0, hi⟩, hwc_j0 i hi ⟨hj0, hi⟩⟩, ?_, ?_⟩
+  · intro a
     by_cases ha : ∃ i < n, a = sloc as al (j0 * n) i
     · obtain ⟨i, hi, rfl⟩ := ha
       obtain ⟨b, hb, hbv⟩ := hmHit i hi ⟨hj0, hi⟩
-      have : PView { pa with th := th1, obls := obls' ++ more, writes := w, worder := wo, wcond := wc }
-          shared (sloc as al (j0 * n) i) = some b := by simp only [PView]; rw [hb]; rfl
-      rw [this]; simp only
-      rw [← loc_add_sloc, GroupLink.writeN_at _ _ _ (by omega), hbyte i hi, hbv]
+      have hpv : PView { pa with obls := pa.obls ++ more, writes := w, worder := wo, wcond := wc } shared
+          (sloc as al (j0 * n) i) = some b := by simp only [PView]; rw [hb]; rfl
+      rw [hpv]; simp only
+      rw [← hadd_eq, GroupLink.writeN_at _ _ _ (by omega), hbyte i hi, hbv]
     · have hne : ∀ i < n, a ≠ sloc as al (j0 * n) i := fun i hi e => ha ⟨i, hi, e⟩
-      rw [GroupLink.writeN_off _ _ _ fun i hi e => hne i (by omega) (e.trans (loc_add_sloc ..))]
+      rw [GroupLink.writeN_off _ _ _ fun i hi e => hne i (by omega) (e.trans (hadd_eq i))]
       exact hmOff a fun i hi _ => hne i hi
-  obtain ⟨_, k, x', M', W, R, hst, hW, hR, hB, hM, hun, hend⟩ :=
-    fol q hq hpc hob hnf _ _ hg2 hmem2 (hsc2 hw).2 hcont
-  have hwo : ∀ i < n, sloc as al (j0 * n) i ∈ q.1.worder := fun i hi =>
-    (hext q hq).1.worder _ ((hsc2 hw).1 j0 i ⟨hj0, hi⟩)
-  refine ⟨fun f hf => ?_, bsC.size + k, x', M',
-    fun a => (∃ i < bsC.size, a = (⟨as, al, (((j0 * n : Nat) : Int)).toNat⟩ : Loc).add i) ∨ W a,
-    fun a => False ∨ R a, ?_, ?_, ?_, ?_, hM, ?_, hend⟩
-  · cases f with
-    | zero => omega
-    | succ f' =>
-      dsimp only [yprog]
-      exact GroupLink.go_store (M := M) (Concrete.ops c.L c.ftz) p (Concrete.codec c.L c.ftz)
-        L.cap hth.stage hth.spin hth.cap hlt he has has3 (by omega) henc hsz f'
-  · unfold nxOf at hst ⊢; rw [hns]; exact GroupLink.Steps.trans _ hsr hst
-  · rintro a (⟨i, hi, rfl⟩ | h)
-    · rw [loc_add_sloc]; exact ⟨hwo i (by omega), (hwm q hq _).1 (hwc_j0 i (by omega) ⟨hj0, by omega⟩)⟩
-    · exact hW a h
-  · rintro a (h | h); exact h.elim; exact hR a h
-  · rintro a ((⟨i, hi, rfl⟩ | h) | (h | h))
-    · exact ⟨S, hSz, by simp [Loc.add]; omega⟩
-    · exact hB a (.inl h)
-    · exact h.elim
-    · exact hB a (.inr h)
-  · intro a ha; rw [hun a ha, GroupLink.writeN_off]
-    intro i hi e; exact ha (e ▸ (loc_add_sloc .. ▸ hwo i (by omega)))
+  · intro a ha; rw [GroupLink.writeN_off]
+    intro i hi e; exact ha (e ▸ (hadd_eq i ▸ (hsc2 hw).1 j0 i ⟨hj0, by omega⟩))
 
 /-- `explore` after a symbolic-offset store (scatter). -/
 theorem ex_scatter (hc : ProgOK c p) (hcap : 0 < L.cap)
@@ -329,38 +292,10 @@ theorem ex_scatter (hc : ProgOK c p) (hcap : 0 < L.cap)
       { pa with th := th1, obls := obls' ++ more, writes := w, worder := wo, wcond := wc } d4 d1 ps) :
     ExOK M c p L shared tg m0 stop pa d d1 ps := by
   obtain ⟨hbsz, s2, vbs⟩ := bytesOf_val hbs
-  exact ex_scatter_aux hc hcap hinit Hit hstep hsteps has has3 hSz s2 hs3
+  obtain ⟨s4, eS, hwc, hsem⟩ := scatterStore_mem_ok (c := c) hinit Hit hs3
     (fun V mf hV xv hxv => store_enc c.L c.ftz hty hbsz (fun i hi => vbs V m0 mf hV i hi) hxv)
-    hh hsel hscat IH
-
-/-- `explore` after a composite symbolic-offset store (scatter via `encodeBytes`). -/
-theorem ex_scatter_comp (hc : ProgOK c p) (hcap : 0 < L.cap)
-    (hinit : InitOK init tg m0)
-    {pa : Path} {d d' d2 d3 d4 d1 : Dag} {ps : Array (Path × PEnd)} {ty : Ty} {v : SV} {offA : Arg}
-    {th1 : STh} {obls' more : Array (Arg × String)} {as al n S : Nat}
-    {bs : Array Arg} {hitOf : Nat → DM Arg} {w : Std.HashMap Loc Arg} {wo : Array Loc}
-    {wc : Std.HashMap Loc Arg} (Hit : (Nat → PBV) → Nat → Prop)
-    (hstep : (step c pa.th).run { dag := d, obls := pa.obls } =
-      .ok (.store ty v (.ptr as al offA) th1, { dag := d', obls := obls' }))
-    (hsteps : ¬ 2 * pa.th.steps > L.cap)
-    (hcsz : codecSize c.L ty = some n)
-    (has : 0 < as) (has3 : as ≤ 3) (hSz : L.sizes.get? (as, al) = some S) (_hSn : ¬ S < n)
-    (hbs : (encodeBytes c.L ty v n).run d' = .ok (bs, d2))
-    (hs3 : d2.Sub d3)
-    (hh : ∀ j d a d', (hitOf j).run d = .ok (a, d') → d.Sub d' ∧
-      ∀ V m0 mf, d'.Cons V m0 mf → (holds V a ↔ Hit V j))
-    (hsel : ∀ V mf, d3.Cons V m0 mf → (∀ o ∈ more, holds V o.1) →
-      ∃ j0 < S / n, Hit V j0 ∧ (∀ j < S / n, j ≠ j0 → ¬ Hit V j) ∧
-        (offA.val V 64).toInt = ((j0 * n : Nat) : Int))
-    (hscat : (scatterStore shared init { pa with obls := obls' } bs as al n (S / n) hitOf).run d3 =
-      .ok ((w, wo, wc), d4))
-    (IH : ExOK M c p L shared tg m0 stop
-      { pa with th := th1, obls := obls' ++ more, writes := w, worder := wo, wcond := wc } d4 d1 ps) :
-    ExOK M c p L shared tg m0 stop pa d d1 ps := by
-  obtain ⟨hn0, -, hnsz⟩ := codecSize_ok c.L c.ftz hcsz
-  obtain ⟨_, s2, venc⟩ := encodeBytes_ok_codec c.L c.ftz hnsz.symm hbs
-  exact ex_scatter_aux hc hcap hinit Hit hstep hsteps has has3 hSz s2 hs3
-    (fun V mf hV xv hxv => ⟨hn0, venc V m0 mf hV xv hxv⟩) hh hsel hscat IH
+    hh hsel hscat
+  exact ex_store_gen hc hcap hstep hsteps has has3 hSz (s2.trans (hs3.trans s4)) eS rfl rfl hwc hsem IH
 
 theorem setBytes_eq_set! (sp : SPriv) (al : Nat) (bytes' : Std.HashMap Nat Arg)
     (init' : Std.HashSet Nat)
@@ -409,15 +344,6 @@ theorem priv_init_all_of_all {init : Std.HashSet Nat} {o n : Nat}
   have hall : (List.range n).all (fun i => init.contains (o + i)) = true := by simpa using h
   rw [List.all_eq_true] at hall
   exact fun i hi => Std.HashSet.contains_iff_mem.mp (hall i (List.mem_range.mpr hi))
-
-theorem storeStep_replicate (v : Arg) (as al o n : Nat)
-    (init0 : Std.HashMap Loc Arg × Array Loc × Std.HashMap Loc Arg) :
-    (List.range n).foldl (fun (x : Std.HashMap Loc Arg × Array Loc × Std.HashMap Loc Arg) i =>
-      let l : Loc := { space := as, alloc := al, off := o + i }
-      (x.1.insert l v, if x.1.contains l then x.2.1 else x.2.1.push l, x.2.2.insert l (.imm 1))) init0 =
-    (List.range n).foldl (storeStep (Array.replicate n v) as al o) init0 :=
-  ProofUtil.list_foldl_range_congr n init0 fun i hi _ => by
-    simp [storeStep, getElem!_pos (Array.replicate n v) i (by simp; omega)]
 
 theorem privInitObls_ok {init : Std.HashSet Nat} {n cnt : Nat} {hitOf : Nat → DM Arg}
     (Hit : (Nat → PBV) → Nat → Prop) {d d' : Dag} {obls : Array (Arg × String)}
@@ -628,76 +554,202 @@ private theorem ex_next_priv (hc : ProgOK c p) (hcap : 0 < L.cap)
   obtain ⟨hgo, hn⟩ := go_of_next hth'.stage hth'.spin hth'.cap hlt he hgo'
   exact ⟨hgo, by rw [hn]; exact hres⟩
 
-/-- `explore` after a private load (constant or symbolic offset). -/
-theorem ex_pload (hc : ProgOK c p) (hcap : 0 < L.cap)
-    {pa pl : Path} {d d' dA dB d1 : Dag} {ps : Array (Path × PEnd)} {ty : Ty} {al : Nat}
-    {offA : Arg} {dst : Nat} {th1 : STh} {obls' : Array (Arg × String)} {n : Nat}
-    {mk : Arg → DM SV} {acc : Arg} {sv : SV}
+/-- Unified `privLoadElem` error preservation (`d = d'`). -/
+theorem privLoadElem_err {a : SAlloc} {n : Nat} {decC : Array Arg → DM SV}
+    {decS : (Nat → DM Arg) → Nat → DM SV} {off : Arg} {pa : Path} {why : String} {d d' : Dag}
+    (h : (privLoadElem a n decC decS off pa).run d = .ok (.error why, d')) : d = d' := by
+  unfold privLoadElem at h; cases off <;> dsimp only at h
+  all_goals
+    repeat (split at h; · exact (DM.pure_ok h).2.symm)
+    try (split at h; · exact (DM.throw_ok h).elim)
+    repeat (obtain ⟨_, _, _, h⟩ := DM.bind_ok h)
+    cases (DM.pure_ok h).1
+
+/-- Unified `privStoreBytes` error preservation (`d = d'`). -/
+theorem privStoreBytes_err {priv : SPriv} {al n : Nat} {mkBytes : DM (Array Arg)}
+    {off : Arg} {pa : Path} {why : String} {d d' : Dag}
+    (h : (privStoreBytes priv al n mkBytes off pa).run d = .ok (.error why, d')) : d = d' := by
+  unfold privStoreBytes at h; cases off <;> dsimp only at h
+  all_goals
+    repeat (split at h; · exact (DM.pure_ok h).2.symm)
+    try (split at h; · exact (DM.throw_ok h).elim)
+    repeat (obtain ⟨_, _, _, h⟩ := DM.bind_ok h)
+    cases (DM.pure_ok h).1
+
+/-- Unified soundness for `privLoadElem` (constant or symbolic offset, scalar or composite). -/
+theorem privLoadElem_ok {sp : SPriv} {ty : Ty} {al n : Nat}
+    {decC : Array Arg → DM SV} {decS : (Nat → DM Arg) → Nat → DM SV}
+    {off : Arg} {pa pl : Path} {sv : SV} {d d' : Dag}
+    (hlo : sp.base ≤ al) (hhi : al < sp.base + sp.allocs.size)
+    (hlv : (sp.allocs[al - sp.base]'(by omega)).live = true) (hn0 : 0 < n)
+    (hdecC : ∀ (bs : Array Arg) d0 sv0 d1, bs.size = n → (decC bs).run d0 = .ok (sv0, d1) →
+      d0.Sub d1 ∧ ∀ V m0 mf, d1.Cons V m0 mf → ∀ pm, PrivOK V sp pm →
+        ∀ o, o + n ≤ (sp.allocs[al - sp.base]'(by omega)).size →
+          (∀ i < n, o + i ∈ (sp.allocs[al - sp.base]'(by omega)).init) →
+          (∀ i < n, (bs[i]!.val V 8).toNat = (((sp.allocs[al - sp.base]'(by omega)).bytes.getD (o + i) (.imm 0)).val V 8).toNat) →
+          ∃ v, (Concrete.ops c.L c.ftz).load pm ty (.ptr 0 ⟨al, (o : Int)⟩) none = .ok v ∧ SVOK V sv0 v)
+    (hdecS : ∀ (hitOf : Nat → DM Arg) (Hit : (Nat → PBV) → Nat → Prop) d0 sv0 d1,
+      (∀ j d a d', (hitOf j).run d = .ok (a, d') → d.Sub d' ∧
+        ∀ V m0 mf, d'.Cons V m0 mf → (holds V a ↔ Hit V j)) →
+      (decS hitOf ((sp.allocs[al - sp.base]'(by omega)).size / n)).run d0 = .ok (sv0, d1) →
+      d0.Sub d1 ∧ ∀ V mf, d1.Cons V m0 mf → ∀ pm, PrivOK V sp pm →
+        ∀ j0 < (sp.allocs[al - sp.base]'(by omega)).size / n, Hit V j0 → (∀ j < j0, ¬ Hit V j) →
+          (∀ i < n, j0 * n + i ∈ (sp.allocs[al - sp.base]'(by omega)).init) →
+          ∃ v, (Concrete.ops c.L c.ftz).load pm ty (.ptr 0 ⟨al, ((j0 * n : Nat) : Int)⟩) none = .ok v ∧ SVOK V sv0 v)
+    (hrun : (privLoadElem sp.allocs[al - sp.base]! n decC decS off pa).run d = .ok (.ok (sv, pl), d')) :
+    d.Sub d' ∧ (∀ o ∈ pa.obls, o ∈ pl.obls) ∧
+    pl.th = pa.th ∧ pl.conds = pa.conds ∧ pl.writes = pa.writes ∧ pl.worder = pa.worder ∧
+    pl.wcond = pa.wcond ∧ pl.rcond = pa.rcond ∧ pl.reads = pa.reads ∧ pl.regions = pa.regions ∧
+    ∀ V mf, d'.Cons V m0 mf → (∀ o ∈ pl.obls, holds V o.1) → ∀ pm, PrivOK V sp pm →
+      ∃ v, (Concrete.ops c.L c.ftz).load pm ty (.ptr 0 ⟨al, (off.val V 64).toInt⟩) none = .ok v ∧ SVOK V sv v := by
+  have ha_eq : sp.allocs[al - sp.base]! = sp.allocs[al - sp.base]'(by omega) := getElem!_pos sp.allocs _ (by omega)
+  rw [ha_eq] at hrun; unfold privLoadElem at hrun
+  cases off with
+  | imm o =>
+    dsimp only at hrun
+    split at hrun; · cases (DM.pure_ok hrun).1
+    split at hrun; · cases (DM.pure_ok hrun).1
+    split at hrun; · cases (DM.pure_ok hrun).1
+    rename_i ho63 hon hninit
+    obtain ⟨sv0, d1, hdec, hrun⟩ := DM.bind_ok hrun
+    obtain ⟨hpair, rfl⟩ := DM.pure_ok hrun; cases hpair
+    obtain ⟨sd, vd⟩ := hdecC _ _ _ _ (by simp) hdec
+    refine ⟨sd, fun _ h => h, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, fun V mf hV _ pm hpriv => ?_⟩
+    rw [imm_toInt (by omega)]
+    exact vd V m0 mf hV pm hpriv o (by omega) (priv_init_all_of_all hninit) fun i hi => by
+      rw [getElem!_pos _ i (by simp [hi]), Array.getElem_map, Array.getElem_range]
+  | node nid =>
+    dsimp only at hrun
+    split at hrun; · cases (DM.pure_ok hrun).1
+    split at hrun; · exact (DM.throw_ok hrun).elim
+    rename_i hSn hS63
+    obtain ⟨⟨hitOf, more⟩, d2, hgen, hrun⟩ := DM.bind_ok hrun
+    obtain ⟨uobls, d3, huobls, hrun⟩ := DM.bind_ok hrun
+    obtain ⟨sv0, d4, hdec, hrun⟩ := DM.bind_ok hrun
+    obtain ⟨hpair, rfl⟩ := DM.pure_ok hrun; cases hpair
+    let a := sp.allocs[al - sp.base]'(by omega)
+    obtain ⟨Hit, sg, hh, hsel⟩ := gatherSel_ok (Nat.le_trans (Nat.div_mul_le_self a.size n) (by dsimp [a]; omega))
+      hn0 (by dsimp [a]; omega) hgen
+    obtain ⟨su, vu⟩ := privInitObls_ok Hit hh huobls
+    obtain ⟨sd, vd⟩ := hdecS hitOf Hit d3 sv d' hh hdec
+    refine ⟨sg.trans (su.trans sd),
+      fun o h => Array.mem_append.mpr (.inl (Array.mem_append.mpr (.inl h))),
+      rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, fun V mf hV hob pm hpriv => ?_⟩
+    obtain ⟨j0, hj0, hhit0, hlt0, hoff⟩ := hsel V m0 mf (hV.mono (su.trans sd))
+      (fun o h => hob o (Array.mem_append.mpr (.inl (Array.mem_append.mpr (.inr h)))))
+    have hinit0 := vu V m0 mf (hV.mono sd) (fun o h => hob o (Array.mem_append.mpr (.inr h))) j0 hj0 hhit0
+    rw [hoff]; exact vd V mf hV pm hpriv j0 hj0 hhit0 hlt0 hinit0
+
+/-- `explore` after a private load whose `privLoadElem` returned `.ok (sv, pl)`. -/
+theorem ex_pload_of_res (hc : ProgOK c p) (hcap : 0 < L.cap)
+    {pa pl : Path} {d d' dB d1 : Dag} {ps : Array (Path × PEnd)} {ty : Ty} {al : Nat}
+    {offA : Arg} {dst : Nat} {th1 : STh} {obls' : Array (Arg × String)} {sv : SV}
     (hstep : (step c pa.th).run { dag := d, obls := pa.obls } =
       .ok (.pload ty (.ptr 0 al offA) dst th1, { dag := d', obls := obls' }))
     (hsteps : ¬ 2 * pa.th.steps > L.cap)
-    (hsc : scalarOf ty = some (n, mk))
-    (hlo : th1.priv.base ≤ al) (hhi : al < th1.priv.base + th1.priv.allocs.size)
-    (hlv : (th1.priv.allocs[al - th1.priv.base]'(by omega)).live = true)
-    (hdA : d'.Sub dA) (hmk : (mk acc).run dA = .ok (sv, dB))
-    (hth : pl.th = { th1 with regs := th1.regs.setIfInBounds dst sv })
-    (hcond : pl.conds = pa.conds) (hobl : ∀ o ∈ obls', o ∈ pl.obls)
-    (hwr : pl.writes = pa.writes) (hwo : pl.worder = pa.worder) (hwc : pl.wcond = pa.wcond)
-    (hrc : pl.rcond = pa.rcond)
-    (hrd : ∀ l ∈ pa.reads, l ∈ pl.reads) (hrg : ∀ r ∈ pa.regions, r ∈ pl.regions)
-    (hsem : ∀ V mf, d1.Cons V m0 mf → (∀ o ∈ pl.obls, holds V o.1) →
-      ∃ o0 : Nat, (offA.val V 64).toInt = o0 ∧
-        o0 + n ≤ (th1.priv.allocs[al - th1.priv.base]'(by omega)).size ∧
-        (∀ i < n, o0 + i ∈ (th1.priv.allocs[al - th1.priv.base]'(by omega)).init) ∧
-        (acc.val V (8 * n)).toNat = leL ((List.range n).map fun i =>
-          (((th1.priv.allocs[al - th1.priv.base]'(by omega)).bytes.getD (o0 + i) (.imm 0)).val V 8).toNat))
-    (IH : ExOK M c p L shared tg m0 stop pl dB d1 ps) :
-    ExOK M c p L shared tg m0 stop pa d d1 ps := by
-  obtain ⟨_, smk, vmk⟩ := priv_load_scalar c.L c.ftz hsc hmk
-  refine ex_next_priv hc hcap hstep hsteps (hdA.trans smk) hcond hobl hwr hwo hwc hrc hrd hrg IH
-    fun V mf hV hobq th _ ⟨ptr, hp, hpriv, hload⟩ => ?_
-  obtain ⟨o0, hoff, hoS, hinit0, hval⟩ := hsem V mf hV hobq
-  simp only [SVOK, hoff] at hp; subst hp
-  obtain ⟨v, hld, hsv⟩ := vmk V m0 mf (hV.mono IH.1) hpriv hlo hhi hlv hoS hinit0 hval
-  obtain ⟨t', he, hok⟩ := hload v sv hld hsv
-  exact ⟨t', th.pm, he, hth ▸ hok, by rw [hth]; exact step_lane hstep⟩
+    (hdB : d'.Sub dB) (hobl : ∀ o ∈ obls', o ∈ pl.obls)
+    (hcond : pl.conds = pa.conds) (hwr : pl.writes = pa.writes) (hwo : pl.worder = pa.worder)
+    (hwc : pl.wcond = pa.wcond) (hrc : pl.rcond = pa.rcond) (hrd : pl.reads = pa.reads) (hrg : pl.regions = pa.regions)
+    (hld : ∀ V mf, dB.Cons V m0 mf → (∀ o ∈ pl.obls, holds V o.1) → ∀ pm, PrivOK V th1.priv pm →
+      ∃ v, (Concrete.ops c.L c.ftz).load pm ty (.ptr 0 ⟨al, (offA.val V 64).toInt⟩) none = .ok v ∧ SVOK V sv v)
+    (IH : ExOK M c p L shared tg m0 stop { pl with th := { th1 with regs := th1.regs.setIfInBounds dst sv } } dB d1 ps) :
+    ExOK M c p L shared tg m0 stop pa d d1 ps :=
+  ex_next_priv (pl := { pl with th := { th1 with regs := th1.regs.setIfInBounds dst sv } })
+    hc hcap hstep hsteps hdB hcond hobl hwr hwo hwc hrc
+    (fun _ h => hrd.symm ▸ h) (fun _ h => hrg.symm ▸ h) IH
+    fun V mf hV hobq th _ ⟨ptr, hp, hpriv, hload⟩ => by
+      simp only [SVOK] at hp; subst hp
+      obtain ⟨v, hv, hsv⟩ := hld V mf (hV.mono IH.1) hobq th.pm hpriv
+      obtain ⟨t', he, hok⟩ := hload v sv hv hsv
+      exact ⟨t', th.pm, he, hok, step_lane hstep⟩
 
-/-- `explore` after a private store (constant or symbolic offset). -/
-theorem ex_pstore (hc : ProgOK c p) (hcap : 0 < L.cap)
+/-- Unified soundness for `privStoreBytes` (constant or symbolic offset, scalar or composite). -/
+theorem privStoreBytes_ok {sp sp' : SPriv} {ty : Ty} {v : SV} {al n : Nat}
+    {mkBytes : DM (Array Arg)} {off : Arg} {pa pl : Path} {d d' : Dag}
+    (hlo : sp.base ≤ al) (hhi : al < sp.base + sp.allocs.size)
+    (hlv : (sp.allocs[al - sp.base]'(by omega)).live = true)
+    (hmk : ∀ d0 bs d1, mkBytes.run d0 = .ok (bs, d1) →
+      0 < n ∧ d0.Sub d1 ∧ ∀ V mf, d1.Cons V m0 mf → ∀ pm, PrivOK V sp pm → ∀ xv, SVOK V v xv →
+        ∀ o, o + n ≤ (sp.allocs[al - sp.base]'(by omega)).size →
+          ∀ {bytes' : Std.HashMap Nat Arg} {init' : Std.HashSet Nat},
+          (∀ i < n, ((bytes'.getD (o + i) (.imm 0)).val V 8).toNat = (bs[i]!.val V 8).toNat) →
+          (∀ j < (sp.allocs[al - sp.base]'(by omega)).size, (j < o ∨ o + n ≤ j) →
+            ((bytes'.getD j (.imm 0)).val V 8).toNat = (((sp.allocs[al - sp.base]'(by omega)).bytes.getD j (.imm 0)).val V 8).toNat) →
+          (∀ j < (sp.allocs[al - sp.base]'(by omega)).size, (j < o ∨ o + n ≤ j) →
+            j ∈ init' → j ∈ (sp.allocs[al - sp.base]'(by omega)).init) →
+          ∃ pm', (Concrete.ops c.L c.ftz).store pm ty xv (.ptr 0 ⟨al, (o : Int)⟩) none = .ok pm' ∧
+            PrivOK V (sp.setBytes al bytes' init') pm')
+    (hrun : (privStoreBytes sp al n mkBytes off pa).run d = .ok (.ok (sp', pl), d')) :
+    d.Sub d' ∧ (∀ o ∈ pa.obls, o ∈ pl.obls) ∧
+    pl.th = pa.th ∧ pl.conds = pa.conds ∧ pl.writes = pa.writes ∧ pl.worder = pa.worder ∧
+    pl.wcond = pa.wcond ∧ pl.rcond = pa.rcond ∧ pl.reads = pa.reads ∧ pl.regions = pa.regions ∧
+    ∀ V mf, d'.Cons V m0 mf → (∀ o ∈ pl.obls, holds V o.1) → ∀ pm, PrivOK V sp pm →
+      ∀ xv, SVOK V v xv →
+        ∃ pm', (Concrete.ops c.L c.ftz).store pm ty xv (.ptr 0 ⟨al, (off.val V 64).toInt⟩) none = .ok pm' ∧
+          PrivOK V sp' pm' := by
+  have ha_eq : sp.allocs[al - sp.base]! = sp.allocs[al - sp.base]'(by omega) := getElem!_pos sp.allocs _ (by omega)
+  unfold privStoreBytes at hrun; dsimp only at hrun; rw [ha_eq] at hrun
+  cases off with
+  | imm o =>
+    dsimp only at hrun
+    split at hrun; · cases (DM.pure_ok hrun).1
+    split at hrun; · cases (DM.pure_ok hrun).1
+    rename_i ho63 hon
+    obtain ⟨bs, d1, hbs, hrun⟩ := DM.bind_ok hrun
+    obtain ⟨hpair, rfl⟩ := DM.pure_ok hrun; cases hpair
+    obtain ⟨_, s1, v1⟩ := hmk d bs d' hbs
+    refine ⟨s1, fun _ h => h, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, fun V mf hV _ pm hpriv xv hxv => ?_⟩
+    rw [imm_toInt (by omega)]; unfold writePrivConst; rw [ha_eq]
+    obtain ⟨hin, hout⟩ := priv_foldl_insert (sp.allocs[al - sp.base]'(by omega)).bytes o (fun i => bs[i]!) n
+    exact v1 V mf hV pm hpriv xv hxv o (by omega)
+      (fun i hi => by rw [hin i hi]) (fun j _ hj => by rw [hout j hj])
+      (fun j _ hj hmem => priv_foldl_init _ o n j hmem hj)
+  | node nid =>
+    dsimp only at hrun
+    split at hrun; · cases (DM.pure_ok hrun).1
+    split at hrun; · exact (DM.throw_ok hrun).elim
+    rename_i hSn hS63
+    obtain ⟨bs, d1, hbs, hrun⟩ := DM.bind_ok hrun
+    obtain ⟨⟨hitOf, more⟩, d2, hgen, hrun⟩ := DM.bind_ok hrun
+    obtain ⟨bytes', d3, hscat, hrun⟩ := DM.bind_ok hrun
+    obtain ⟨hpair, rfl⟩ := DM.pure_ok hrun; cases hpair
+    obtain ⟨hn0, s1, v1⟩ := hmk d bs d1 hbs
+    let a := sp.allocs[al - sp.base]'(by omega)
+    obtain ⟨Hit, sg, hh, hsel⟩ := selOf_ok (Nat.le_trans (Nat.div_mul_le_self a.size n) (by dsimp [a]; omega))
+      hn0 (by dsimp [a]; omega) hgen
+    obtain ⟨s3, vscat⟩ := privScatterStore_ok (m0 := m0) Hit hh hscat
+    refine ⟨s1.trans (sg.trans s3), fun o h => Array.mem_append.mpr (.inl h),
+      rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, fun V mf hV hob pm hpriv xv hxv => ?_⟩
+    obtain ⟨j0, hj0, hhit0, huniq, hoff⟩ := hsel V m0 mf (hV.mono s3) (fun o h => hob o (Array.mem_append.mpr (.inr h)))
+    obtain ⟨hin, hout⟩ := vscat V mf hV j0 hj0 hhit0 huniq
+    rw [hoff]
+    exact v1 V mf (hV.mono (sg.trans s3)) pm hpriv xv hxv (j0 * n) (div_mul_succ_le hj0)
+      hin (fun j _ hj => hout j hj) (fun _ _ _ h => h)
+
+/-- `explore` after a private store whose `privStoreBytes` returned `.ok (priv', pl)`. -/
+theorem ex_pstore_of_res (hc : ProgOK c p) (hcap : 0 < L.cap)
     {pa pl : Path} {d d' dB d1 : Dag} {ps : Array (Path × PEnd)} {ty : Ty} {v : SV} {al : Nat}
-    {offA : Arg} {th1 : STh} {obls' : Array (Arg × String)} {n aw : Nat} {x : Arg}
-    {bytes' : Std.HashMap Nat Arg} {init' : Std.HashSet Nat}
+    {offA : Arg} {th1 : STh} {obls' : Array (Arg × String)} {priv' : SPriv}
     (hstep : (step c pa.th).run { dag := d, obls := pa.obls } =
       .ok (.pstore ty v (.ptr 0 al offA) th1, { dag := d', obls := obls' }))
     (hsteps : ¬ 2 * pa.th.steps > L.cap)
-    (hty : (∃ w, ty = .int w ∧ v = .int w x ∧ aw = w ∧ 0 < w ∧ w ≤ 64 ∧ n = (w + 7) / 8) ∨
-      (∃ k, ty = .float k ∧ v = .flt k x ∧ aw = k.bits ∧ k ≠ .double ∧ n = k.bits / 8))
-    (hlo : th1.priv.base ≤ al) (hhi : al < th1.priv.base + th1.priv.allocs.size)
-    (hlv : (th1.priv.allocs[al - th1.priv.base]'(by omega)).live = true)
-    (hdB : d'.Sub dB)
-    (hth : pl.th = { th1 with priv := th1.priv.setBytes al bytes' init' })
-    (hcond : pl.conds = pa.conds) (hobl : ∀ o ∈ obls', o ∈ pl.obls)
-    (hwr : pl.writes = pa.writes) (hwo : pl.worder = pa.worder) (hwc : pl.wcond = pa.wcond)
-    (hrc : pl.rcond = pa.rcond)
-    (hrd : ∀ l ∈ pa.reads, l ∈ pl.reads) (hrg : ∀ r ∈ pa.regions, r ∈ pl.regions)
-    (hsem : ∀ V mf, d1.Cons V m0 mf → (∀ o ∈ pl.obls, holds V o.1) →
-      ∃ o0 : Nat, (offA.val V 64).toInt = o0 ∧
-        o0 + n ≤ (th1.priv.allocs[al - th1.priv.base]'(by omega)).size ∧
-        (∀ i < n, ((bytes'.getD (o0 + i) (.imm 0)).val V 8).toNat = (x.val V aw).toNat >>> (8 * i) % 2 ^ 8) ∧
-        (∀ j < (th1.priv.allocs[al - th1.priv.base]'(by omega)).size, (j < o0 ∨ o0 + n ≤ j) →
-          ((bytes'.getD j (.imm 0)).val V 8).toNat =
-          (((th1.priv.allocs[al - th1.priv.base]'(by omega)).bytes.getD j (.imm 0)).val V 8).toNat) ∧
-        (∀ j < (th1.priv.allocs[al - th1.priv.base]'(by omega)).size, (j < o0 ∨ o0 + n ≤ j) →
-          j ∈ init' → j ∈ (th1.priv.allocs[al - th1.priv.base]'(by omega)).init))
-    (IH : ExOK M c p L shared tg m0 stop pl dB d1 ps) :
+    (hdB : d'.Sub dB) (hobl : ∀ o ∈ obls', o ∈ pl.obls)
+    (hcond : pl.conds = pa.conds) (hwr : pl.writes = pa.writes) (hwo : pl.worder = pa.worder)
+    (hwc : pl.wcond = pa.wcond) (hrc : pl.rcond = pa.rcond) (hrd : pl.reads = pa.reads) (hrg : pl.regions = pa.regions)
+    (hst : ∀ V mf, dB.Cons V m0 mf → (∀ o ∈ pl.obls, holds V o.1) → ∀ pm, PrivOK V th1.priv pm →
+      ∀ xv, SVOK V v xv →
+        ∃ pm', (Concrete.ops c.L c.ftz).store pm ty xv (.ptr 0 ⟨al, (offA.val V 64).toInt⟩) none = .ok pm' ∧
+          PrivOK V priv' pm')
+    (IH : ExOK M c p L shared tg m0 stop { pl with th := { th1 with priv := priv' } } dB d1 ps) :
     ExOK M c p L shared tg m0 stop pa d d1 ps :=
-  ex_next_priv hc hcap hstep hsteps hdB hcond hobl hwr hwo hwc hrc hrd hrg IH
-    fun V mf hV hobq _ _ ⟨xv, ptr, hxv, hp, hpriv, hstore⟩ => by
-      obtain ⟨o0, hoff, hoS, hin, hout, hinit_out⟩ := hsem V mf hV hobq
-      simp only [SVOK, hoff] at hp; subst hp
-      obtain ⟨pm', hst', hpr'⟩ := priv_store_scalar c.L c.ftz hpriv hty hxv hlo hhi hlv hoS hin hout hinit_out
-      obtain ⟨t', he, hok⟩ := hstore pm' (th1.priv.setBytes al bytes' init') hst' hpr'
-      exact ⟨t', pm', he, hth ▸ hok, by rw [hth]; exact step_lane hstep⟩
+  ex_next_priv (pl := { pl with th := { th1 with priv := priv' } })
+    hc hcap hstep hsteps hdB hcond hobl hwr hwo hwc hrc
+    (fun _ h => hrd.symm ▸ h) (fun _ h => hrg.symm ▸ h) IH
+    fun V mf hV hobq th _ ⟨xv, ptr, hxv, hp, hpriv, hstore⟩ => by
+      simp only [SVOK] at hp; subst hp
+      obtain ⟨pm', hst', hpr'⟩ := hst V mf (hV.mono IH.1) hobq th.pm hpriv xv hxv
+      obtain ⟨t', he, hok⟩ := hstore pm' priv' hst' hpr'
+      exact ⟨t', pm', he, hok, step_lane hstep⟩
 
 /-- Private load of a composite type (`decodeBytes` simulates `Concrete.ops.load`). -/
 theorem priv_load_comp (L : Layout) (ftz : Bool) {ty : Ty} {n : Nat}
@@ -782,79 +834,6 @@ theorem priv_store_comp (L : Layout) (ftz : Bool) {V : Nat → PBV} {sp : SPriv}
     rw [ite_eq_right hnot1, ite_eq_right hnot2, getElem!_pos pm.mem.allocs (al - sp.base) hk2]
     exact ⟨by rw [(ha.2.2.2.2 j hj hmem0).1, ← hout j hj (by omega)], (ha.2.2.2.2 j hj hmem0).2⟩
 
-/-- `explore` after a composite private load (constant or symbolic offset). -/
-theorem ex_pload_comp (hc : ProgOK c p) (hcap : 0 < L.cap)
-    {pa pl : Path} {d d' dA dB d1 : Dag} {ps : Array (Path × PEnd)} {ty : Ty} {al : Nat}
-    {offA : Arg} {dst : Nat} {th1 : STh} {obls' : Array (Arg × String)} {n : Nat}
-    {bs : Array Arg} {sv : SV}
-    (hstep : (step c pa.th).run { dag := d, obls := pa.obls } =
-      .ok (.pload ty (.ptr 0 al offA) dst th1, { dag := d', obls := obls' }))
-    (hsteps : ¬ 2 * pa.th.steps > L.cap)
-    (hcsz : codecSize c.L ty = some n) (hbsz : bs.size = n)
-    (hlo : th1.priv.base ≤ al) (hhi : al < th1.priv.base + th1.priv.allocs.size)
-    (hlv : (th1.priv.allocs[al - th1.priv.base]'(by omega)).live = true)
-    (hdA : d'.Sub dA) (hdec : (decodeBytes c.L ty bs).run dA = .ok (sv, dB))
-    (hth : pl.th = { th1 with regs := th1.regs.setIfInBounds dst sv })
-    (hcond : pl.conds = pa.conds) (hobl : ∀ o ∈ obls', o ∈ pl.obls)
-    (hwr : pl.writes = pa.writes) (hwo : pl.worder = pa.worder) (hwc : pl.wcond = pa.wcond)
-    (hrc : pl.rcond = pa.rcond)
-    (hrd : ∀ l ∈ pa.reads, l ∈ pl.reads) (hrg : ∀ r ∈ pa.regions, r ∈ pl.regions)
-    (hsem : ∀ V mf, d1.Cons V m0 mf → (∀ o ∈ pl.obls, holds V o.1) →
-      ∃ o0 : Nat, (offA.val V 64).toInt = o0 ∧
-        o0 + n ≤ (th1.priv.allocs[al - th1.priv.base]'(by omega)).size ∧
-        (∀ i < n, o0 + i ∈ (th1.priv.allocs[al - th1.priv.base]'(by omega)).init) ∧
-        ∀ i < n, (((th1.priv.allocs[al - th1.priv.base]'(by omega)).bytes.getD (o0 + i) (.imm 0)).val V 8).toNat =
-          (bs[i]!.val V 8).toNat)
-    (IH : ExOK M c p L shared tg m0 stop pl dB d1 ps) :
-    ExOK M c p L shared tg m0 stop pa d d1 ps := by
-  obtain ⟨_, sdec, vdec⟩ := priv_load_comp c.L c.ftz hcsz hbsz hdec
-  refine ex_next_priv hc hcap hstep hsteps (hdA.trans sdec) hcond hobl hwr hwo hwc hrc hrd hrg IH
-    fun V mf hV hobq th _ ⟨ptr, hp, hpriv, hload⟩ => ?_
-  obtain ⟨o0, hoff, hoS, hinit0, hval⟩ := hsem V mf hV hobq
-  simp only [SVOK, hoff] at hp; subst hp
-  obtain ⟨v, hld, hsv⟩ := vdec V m0 mf (hV.mono IH.1) hpriv hlo hhi hlv hoS hinit0 hval
-  obtain ⟨t', he, hok⟩ := hload v sv hld hsv
-  exact ⟨t', th.pm, he, hth ▸ hok, by rw [hth]; exact step_lane hstep⟩
-
-/-- `explore` after a dense composite private store (constant or symbolic offset). -/
-theorem ex_pstore_comp (hc : ProgOK c p) (hcap : 0 < L.cap)
-    {pa pl : Path} {d d' dE dB d1 : Dag} {ps : Array (Path × PEnd)} {ty : Ty} {v : SV} {al : Nat}
-    {offA : Arg} {th1 : STh} {obls' : Array (Arg × String)} {n : Nat} {bs : Array Arg}
-    {bytes' : Std.HashMap Nat Arg} {init' : Std.HashSet Nat}
-    (hstep : (step c pa.th).run { dag := d, obls := pa.obls } =
-      .ok (.pstore ty v (.ptr 0 al offA) th1, { dag := d', obls := obls' }))
-    (hsteps : ¬ 2 * pa.th.steps > L.cap)
-    (hcsz : codecSize c.L ty = some n) (hdense : isDense c.L ty = true)
-    (hlo : th1.priv.base ≤ al) (hhi : al < th1.priv.base + th1.priv.allocs.size)
-    (hlv : (th1.priv.allocs[al - th1.priv.base]'(by omega)).live = true)
-    (henc : (encodeBytes c.L ty v n).run d' = .ok (bs, dE))
-    (hdB : dE.Sub dB)
-    (hth : pl.th = { th1 with priv := th1.priv.setBytes al bytes' init' })
-    (hcond : pl.conds = pa.conds) (hobl : ∀ o ∈ obls', o ∈ pl.obls)
-    (hwr : pl.writes = pa.writes) (hwo : pl.worder = pa.worder) (hwc : pl.wcond = pa.wcond)
-    (hrc : pl.rcond = pa.rcond)
-    (hrd : ∀ l ∈ pa.reads, l ∈ pl.reads) (hrg : ∀ r ∈ pa.regions, r ∈ pl.regions)
-    (hsem : ∀ V mf, d1.Cons V m0 mf → (∀ o ∈ pl.obls, holds V o.1) →
-      ∃ o0 : Nat, (offA.val V 64).toInt = o0 ∧
-        o0 + n ≤ (th1.priv.allocs[al - th1.priv.base]'(by omega)).size ∧
-        (∀ i < n, ((bytes'.getD (o0 + i) (.imm 0)).val V 8).toNat = (bs[i]!.val V 8).toNat) ∧
-        (∀ j < (th1.priv.allocs[al - th1.priv.base]'(by omega)).size, (j < o0 ∨ o0 + n ≤ j) →
-          ((bytes'.getD j (.imm 0)).val V 8).toNat =
-          (((th1.priv.allocs[al - th1.priv.base]'(by omega)).bytes.getD j (.imm 0)).val V 8).toNat) ∧
-        (∀ j < (th1.priv.allocs[al - th1.priv.base]'(by omega)).size, (j < o0 ∨ o0 + n ≤ j) →
-          j ∈ init' → j ∈ (th1.priv.allocs[al - th1.priv.base]'(by omega)).init))
-    (IH : ExOK M c p L shared tg m0 stop pl dB d1 ps) :
-    ExOK M c p L shared tg m0 stop pa d d1 ps := by
-  obtain ⟨-, senc, -⟩ := encodeBytes_ok_mem c.L henc
-  refine ex_next_priv hc hcap hstep hsteps (senc.trans hdB) hcond hobl hwr hwo hwc hrc hrd hrg IH
-    fun V mf hV hobq _ _ ⟨xv, ptr, hxv, hp, hpriv, hstore⟩ => ?_
-  obtain ⟨o0, hoff, hoS, hin, hout, hinit_out⟩ := hsem V mf hV hobq
-  simp only [SVOK, hoff] at hp; subst hp
-  obtain ⟨pm', hst', hpr'⟩ := priv_store_comp c.L c.ftz hpriv hcsz hdense henc
-    (hV.mono (hdB.trans IH.1)) hxv hlo hhi hlv hoS hin hout hinit_out
-  obtain ⟨t', he, hok⟩ := hstore pm' (th1.priv.setBytes al bytes' init') hst' hpr'
-  exact ⟨t', pm', he, hth ▸ hok, by rw [hth]; exact step_lane hstep⟩
-
 /-- `explore` after a private `llvm.memset`. -/
 theorem ex_memset_priv (hc : ProgOK c p) (hcap : 0 < L.cap)
     {pa : Path} {d d' d1 : Dag} {ps : Array (Path × PEnd)} {v : Arg} {al o n : Nat}
@@ -867,19 +846,12 @@ theorem ex_memset_priv (hc : ProgOK c p) (hcap : 0 < L.cap)
     (hlv : (th1.priv.allocs[al - th1.priv.base]'(by omega)).live = true)
     (hb : o + n ≤ (th1.priv.allocs[al - th1.priv.base]'(by omega)).size)
     (IH : ExOK M c p L shared tg m0 stop
-      ({ pa with obls := obls', th := { th1 with priv := (th1.priv.setBytes al
-          ((List.range n).foldl (fun m i => m.insert (o + i) v)
-            (th1.priv.allocs[al - th1.priv.base]'(by omega)).bytes)
-          ((List.range n).foldl (fun s i => s.insert (o + i))
-            (th1.priv.allocs[al - th1.priv.base]'(by omega)).init)) } } : Path) d' d1 ps) :
+      ({ pa with obls := obls', th := { th1 with priv := writePrivConst th1.priv al o n (fun _ => v) } } : Path) d' d1 ps) :
     ExOK M c p L shared tg m0 stop pa d d1 ps :=
-  ex_next_priv (pl := { pa with obls := obls', th := { th1 with priv := (th1.priv.setBytes al
-      ((List.range n).foldl (fun m i => m.insert (o + i) v)
-        (th1.priv.allocs[al - th1.priv.base]'(by omega)).bytes)
-      ((List.range n).foldl (fun s i => s.insert (o + i))
-        (th1.priv.allocs[al - th1.priv.base]'(by omega)).init)) } })
+  ex_next_priv (pl := { pa with obls := obls', th := { th1 with priv := writePrivConst th1.priv al o n (fun _ => v) } })
     hc hcap hstep hsteps (Dag.Sub.refl _) rfl (fun _ h => h) rfl rfl rfl rfl (fun _ h => h) (fun _ h => h) IH
     fun V _ _ _ th _ ⟨_, _, hpriv, hms⟩ => by
+      have ha_eq : th1.priv.allocs[al - th1.priv.base]! = th1.priv.allocs[al - th1.priv.base]'(by omega) := getElem!_pos _ _ (by omega)
       let a := th1.priv.allocs[al - th1.priv.base]'(by omega)
       obtain ⟨hin, hout⟩ := priv_foldl_insert a.bytes o (fun _ => v) n
       obtain ⟨m', hm', hpr'⟩ := priv_memset_ok hpriv (al := al) (o := o) (n := n) (v := v)
@@ -888,22 +860,25 @@ theorem ex_memset_priv (hc : ProgOK c p) (hcap : 0 < L.cap)
         (fun j _ hj hmem => priv_foldl_init a.init o n j hmem hj)
       have hloc := priv_loc_ok hpriv (off := (o : Int)) hlo hhi
       rw [← imm_toInt ho] at hloc hm'
-      obtain ⟨t', he, hok⟩ := hms { th.pm with mem := m' } _ ⟨_, hloc, m', hm', rfl⟩ hpr'
+      have hwp : writePrivConst th1.priv al o n (fun _ => v) =
+          th1.priv.setBytes al ((List.range n).foldl (fun m i => m.insert (o + i) v) a.bytes)
+            ((List.range n).foldl (fun s i => s.insert (o + i)) a.init) := by unfold writePrivConst; rw [ha_eq]
+      obtain ⟨t', he, hok⟩ := hms { th.pm with mem := m' } _ ⟨_, hloc, m', hm', rfl⟩ (hwp ▸ hpr')
       exact ⟨t', { th.pm with mem := m' }, he, hok, step_lane hstep⟩
 
 /-- Shared `ExOK` lifting combinator for `ex_memset_shared` and `ex_memcpy_ps`. -/
 private theorem ex_shared_store_run (hc : ProgOK c p) (hcap : 0 < L.cap)
     {pa : Path} {d d' d1 : Dag} {ps : Array (Path × PEnd)} {oS : SOut} {th1 : STh}
-    {obls' : Array (Arg × String)} {bs : Array Arg} {as al o n S : Nat}
+    {obls' : Array (Arg × String)} {byteAt : Nat → Arg} {as al o n S : Nat}
     (hstep : (step c pa.th).run { dag := d, obls := pa.obls } = .ok (oS, { dag := d', obls := obls' }))
     (hsteps : ¬ 2 * pa.th.steps > L.cap)
     (hSz : L.sizes.get? (as, al) = some S) (hon : o + n ≤ S)
-    (IH : ExOK M c p L shared tg m0 stop (pa.stored th1 obls' bs as al o n) d' d1 ps)
+    (IH : ExOK M c p L shared tg m0 stop { writeConstShared as al o n byteAt { pa with obls := obls' } with th := th1 } d' d1 ps)
     (hrun : ∀ V mf, d1.Cons V m0 mf → ∀ th : CTh, GThOK V pa.th th → th.t.steps < L.cap →
       StepSim V c th.pm oS (Eval.step (Concrete.ops c.L c.ftz) (yprog p) GroupEval.noHook th.t th.pm ()) →
       ∃ (bsC : ByteArray) (t' : Thread) (line : Nat),
         0 < bsC.size ∧ bsC.size = n ∧
-        (∀ i < n, (bsC.data[i]!).toNat = (bs[i]!.val V 8).toNat) ∧
+        (∀ i < n, (bsC.data[i]!).toNat = ((byteAt i).val V 8).toNat) ∧
         GThOK V th1 (GroupEval.resumed { th with t := t', pm := th.pm } none) ∧
         nxOf M c p L.cap th = .store ⟨as, al, ((o : Int)).toNat⟩ bsC line (GroupEval.resumed { th with t := t', pm := th.pm } none) ∧
         ∀ f', GroupEval.next.go (M := M) (Concrete.ops c.L c.ftz) (Concrete.codec c.L c.ftz)
@@ -911,9 +886,10 @@ private theorem ex_shared_store_run (hc : ProgOK c p) (hcap : 0 < L.cap)
     ExOK M c p L shared tg m0 stop pa d d1 ps := by
   obtain ⟨hsub, hobl⟩ := step_ext hstep
   obtain ⟨⟨F3, F5⟩, hwc_step, hwc_in, hmem_wr, hoff_wr⟩ :=
-    storeFold_writeN_ok pa th1 obls' bs as al o n shared tg m0
-  have e0 : Ext pa (pa.stored th1 obls' bs as al o n) :=
-    ⟨⟨#[], by simp [Path.stored]⟩, hobl, F3, fun _ h => h, fun _ h => h, fun hw => (F5 hw).2⟩
+    writeConstShared_writeN_ok { pa with obls := obls' } byteAt as al o n shared tg m0
+  let pS : Path := { writeConstShared as al o n byteAt { pa with obls := obls' } with th := th1 }
+  have e0 : Ext pa pS :=
+    ⟨⟨#[], by simp [pS, writeConstShared]⟩, hobl, F3, fun _ h => h, fun _ h => h, fun hw => (F5 hw).2⟩
   obtain ⟨s1, hext, hall⟩ := IH
   refine ⟨hsub.trans s1, fun q hq => ⟨e0.trans (hext q hq).1, (hext q hq).2⟩, fun V mf hV => ?_⟩
   obtain ⟨cov, pw, hwm, fol⟩ := hall V mf hV
@@ -924,8 +900,7 @@ private theorem ex_shared_store_run (hc : ProgOK c p) (hcap : 0 < L.cap)
   obtain ⟨bsC, t', line, hpos, hbsC_sz, hbyte, hg2, hns, hgo⟩ := hrun V mf hV th hth hlt hss
   have hsr := GroupLink.store_run (nxOf M c p L.cap) (bs := bsC) hpos
     ⟨as, al, ((o : Int)).toNat⟩ line (GroupEval.resumed { th with t := t', pm := th.pm } none) Mm
-  have hmem2 : MemOK V m0 tg (PView (pa.stored th1 obls' bs as al o n) shared)
-      (writeN Mm ⟨as, al, ((o : Int)).toNat⟩ bsC bsC.size) :=
+  have hmem2 : MemOK V m0 tg (PView pS shared) (writeN Mm ⟨as, al, ((o : Int)).toNat⟩ bsC bsC.size) :=
     hmem_wr V Mm bsC hbsC_sz hmem hbyte
   obtain ⟨_, k, x', M', W, R, hst, hW, hR, hB, hM, hun, hend⟩ :=
     fol q hq hpc hob hnf _ _ hg2 hmem2 (F5 hw).2 hcont
@@ -956,7 +931,7 @@ theorem ex_memset_shared (hc : ProgOK c p) (hcap : 0 < L.cap)
     (hsteps : ¬ 2 * pa.th.steps > L.cap)
     (has : 0 < as) (has3 : as ≤ 3) (hSz : L.sizes.get? (as, al) = some S)
     (ho : o < 2 ^ 63) (hon : o + n ≤ S)
-    (IH : ExOK M c p L shared tg m0 stop (pa.stored th1 obls' (Array.replicate n v) as al o n) d' d1 ps) :
+    (IH : ExOK M c p L shared tg m0 stop { writeConstShared as al o n (fun _ => v) { pa with obls := obls' } with th := th1 } d' d1 ps) :
     ExOK M c p L shared tg m0 stop pa d d1 ps :=
   ex_shared_store_run hc hcap hstep hsteps hSz hon IH fun V _ _ th hth hlt ⟨hn0, hn64, hrest⟩ => by
     have hsh_ex : ∃ t' name rty vs line w,
@@ -977,7 +952,7 @@ theorem ex_memset_shared (hc : ProgOK c p) (hcap : 0 < L.cap)
         L.cap hth.stage hth.spin hth.cap hlt he hms_sw hno h0 h1 h2 hn0 hn64 has has3 (by omega),
       fun f' => GroupLink.go_memset (M := M) (Concrete.ops c.L c.ftz) p (Concrete.codec c.L c.ftz)
         L.cap hth.stage hth.spin hth.cap hlt he hms_sw hno h0 h1 h2 hn0 hn64 has has3 (by omega) f'⟩
-    rw [getElem!_pos bsC.data i (by simp [bsC, hi]), getElem!_pos (Array.replicate n v) i (by simp [hi])]
+    rw [getElem!_pos bsC.data i (by simp [bsC, hi])]
     simpa [bsC] using u64_toUInt8_toNat (v.val V 8)
 
 /-- `explore` after private-to-private `llvm.memcpy`/`memmove`. -/
@@ -996,21 +971,15 @@ theorem ex_memcpy_pp (hc : ProgOK c p) (hcap : 0 < L.cap)
     (hlvD : (th1.priv.allocs[alD - th1.priv.base]'(by omega)).live = true)
     (hbD : oD + n ≤ (th1.priv.allocs[alD - th1.priv.base]'(by omega)).size)
     (IH : ExOK M c p L shared tg m0 stop
-      ({ pa with obls := obls', th := { th1 with priv := (th1.priv.setBytes alD
-          ((List.range n).foldl (fun m i => m.insert (oD + i)
-            (((Array.range n).map fun j => (th1.priv.allocs[alS - th1.priv.base]'(by omega)).bytes.getD (oS + j) (.imm 0))[i]!))
-            (th1.priv.allocs[alD - th1.priv.base]'(by omega)).bytes)
-          ((List.range n).foldl (fun s i => s.insert (oD + i))
-            (th1.priv.allocs[alD - th1.priv.base]'(by omega)).init)) } } : Path) d' d1 ps) :
+      ({ pa with obls := obls', th := { th1 with priv := (writePrivConst th1.priv alD oD n
+          (fun i => ((Array.range n).map fun j => (th1.priv.allocs[alS - th1.priv.base]!).bytes.getD (oS + j) (.imm 0))[i]!)) } } : Path) d' d1 ps) :
     ExOK M c p L shared tg m0 stop pa d d1 ps :=
-  ex_next_priv (pl := { pa with obls := obls', th := { th1 with priv := (th1.priv.setBytes alD
-      ((List.range n).foldl (fun m i => m.insert (oD + i)
-        (((Array.range n).map fun j => (th1.priv.allocs[alS - th1.priv.base]'(by omega)).bytes.getD (oS + j) (.imm 0))[i]!))
-        (th1.priv.allocs[alD - th1.priv.base]'(by omega)).bytes)
-      ((List.range n).foldl (fun s i => s.insert (oD + i))
-        (th1.priv.allocs[alD - th1.priv.base]'(by omega)).init)) } })
+  ex_next_priv (pl := { pa with obls := obls', th := { th1 with priv := (writePrivConst th1.priv alD oD n
+      (fun i => ((Array.range n).map fun j => (th1.priv.allocs[alS - th1.priv.base]!).bytes.getD (oS + j) (.imm 0))[i]!)) } })
     hc hcap hstep hsteps (Dag.Sub.refl _) rfl (fun _ h => h) rfl rfl rfl rfl (fun _ h => h) (fun _ h => h) IH
     fun V _ _ _ th _ ⟨_, _, hpriv, hmc⟩ => by
+      have haS_eq : th1.priv.allocs[alS - th1.priv.base]! = th1.priv.allocs[alS - th1.priv.base]'(by omega) := getElem!_pos _ _ (by omega)
+      have haD_eq : th1.priv.allocs[alD - th1.priv.base]! = th1.priv.allocs[alD - th1.priv.base]'(by omega) := getElem!_pos _ _ (by omega)
       let aS := th1.priv.allocs[alS - th1.priv.base]'(by omega)
       let aD := th1.priv.allocs[alD - th1.priv.base]'(by omega)
       let bs := (Array.range n).map fun j => aS.bytes.getD (oS + j) (.imm 0)
@@ -1022,7 +991,12 @@ theorem ex_memcpy_pp (hc : ProgOK c p) (hcap : 0 < L.cap)
       have hlocD := priv_loc_ok hpriv (off := (oD : Int)) hloD hhiD
       have hlocS := priv_loc_ok hpriv (off := (oS : Int)) hloS hhiS
       rw [← imm_toInt hoD] at hlocD hm'; rw [← imm_toInt hoS] at hlocS hm'
-      obtain ⟨t', he, hok⟩ := hmc { th.pm with mem := m' } _ ⟨_, _, hlocD, hlocS, m', hm', rfl⟩ hpr'
+      have hwp : writePrivConst th1.priv alD oD n
+          (fun i => ((Array.range n).map fun j => (th1.priv.allocs[alS - th1.priv.base]!).bytes.getD (oS + j) (.imm 0))[i]!) =
+          th1.priv.setBytes alD ((List.range n).foldl (fun m i => m.insert (oD + i) bs[i]!) aD.bytes)
+            ((List.range n).foldl (fun s i => s.insert (oD + i)) aD.init) := by
+        unfold writePrivConst; rw [haD_eq, haS_eq]
+      obtain ⟨t', he, hok⟩ := hmc { th.pm with mem := m' } _ ⟨_, _, hlocD, hlocS, m', hm', rfl⟩ (hwp ▸ hpr')
       exact ⟨t', { th.pm with mem := m' }, he, hok, step_lane hstep⟩
 
 /-- `explore` after private-to-shared `llvm.memcpy`/`memmove`. -/
@@ -1039,11 +1013,12 @@ theorem ex_memcpy_ps (hc : ProgOK c p) (hcap : 0 < L.cap)
     (hbS : oS + n ≤ (th1.priv.allocs[alS - th1.priv.base]'(by omega)).size)
     (hinitS : ∀ i < n, oS + i ∈ (th1.priv.allocs[alS - th1.priv.base]'(by omega)).init)
     (IH : ExOK M c p L shared tg m0 stop
-      (pa.stored th1 obls' ((Array.range n).map fun i =>
-        (th1.priv.allocs[alS - th1.priv.base]'(by omega)).bytes.getD (oS + i) (.imm 0))
-        asD alD oD n) d' d1 ps) :
+      { writeConstShared asD alD oD n
+          (fun i => ((Array.range n).map fun j => (th1.priv.allocs[alS - th1.priv.base]!).bytes.getD (oS + j) (.imm 0))[i]!)
+          { pa with obls := obls' } with th := th1 } d' d1 ps) :
     ExOK M c p L shared tg m0 stop pa d d1 ps :=
   ex_shared_store_run hc hcap hstep hsteps hSD hoDS IH fun V _ _ th hth hlt ⟨hn0, hn64, hrest⟩ => by
+    have haS_eq : th1.priv.allocs[alS - th1.priv.base]! = th1.priv.allocs[alS - th1.priv.base]'(by omega) := getElem!_pos _ _ (by omega)
     have hsh_ex : (c.L.info (.int 8)).toOption.map (·.alloc) = some 1 ∧
         ∃ t' name rty vs line w,
           Eval.step (Concrete.ops c.L c.ftz) (yprog p) GroupEval.noHook th.t th.pm () =
@@ -1065,7 +1040,7 @@ theorem ex_memcpy_ps (hc : ProgOK c p) (hcap : 0 < L.cap)
       fun f' => GroupLink.go_memcpy_ps (M := M) (Concrete.ops c.L c.ftz) p (Concrete.codec c.L c.ftz)
         L.cap hth.stage hth.spin hth.cap hlt he hmc_sw hnms hno (fun _ => rfl) (fun _ => rfl)
         h0 h1 h2 hn0 hn64 hasD hasD3 (by omega) hld henc hbsC_sz f'⟩
-    rw [hbyteC i hi, getElem!_pos _ i (by simp [hi])]; simp
+    rw [hbyteC i hi, haS_eq, getElem!_pos _ i (by simp [hi])]; simp
 
 private theorem readBytes_ok (hinit : InitOK init tg m0) {pa : Path} {obls' : Array (Arg × String)}
     {asS alS oS n : Nat} {d' d2 : Dag} {bl : List Arg}
@@ -1099,13 +1074,17 @@ theorem ex_memcpy_sp (hc : ProgOK c p) (hcap : 0 < L.cap) (hinit : InitOK init t
       ({ pa with obls := obls' }.byte shared init)).run d' = .ok (bl, d2))
     (IH : ExOK M c p L shared tg m0 stop
       (let (r, rc) := addConstReads ((Array.range n).map fun i => ({ space := asS, alloc := alS, off := oS + i } : Loc)) pa.reads pa.rcond
-       ({ pa with obls := obls', reads := r, rcond := rc, th := { th1 with priv := (th1.priv.setBytes alD ((List.range n).foldl (fun m i => m.insert (oD + i) bl.toArray[i]!) (th1.priv.allocs[alD - th1.priv.base]'(by omega)).bytes) ((List.range n).foldl (fun s i => s.insert (oD + i)) (th1.priv.allocs[alD - th1.priv.base]'(by omega)).init)) } } : Path)) d2 d1 ps) :
+       ({ pa with obls := obls', reads := r, rcond := rc, th := { th1 with priv := writePrivConst th1.priv alD oD n (fun i => bl.toArray[i]!) } } : Path)) d2 d1 ps) :
     ExOK M c p L shared tg m0 stop pa d d1 ps := by
   obtain ⟨hsub, hobl⟩ := step_ext hstep
+  have haD_eq : th1.priv.allocs[alD - th1.priv.base]! = th1.priv.allocs[alD - th1.priv.base]'(by omega) := getElem!_pos _ _ (by omega)
   let ls := (Array.range n).map fun i => ({ space := asS, alloc := alS, off := oS + i } : Loc)
   let aD := th1.priv.allocs[alD - th1.priv.base]'(by omega)
   let bytes' := (List.range n).foldl (fun m i => m.insert (oD + i) bl.toArray[i]!) aD.bytes
   let init' := (List.range n).foldl (fun s i => s.insert (oD + i)) aD.init
+  have hwp : writePrivConst th1.priv alD oD n (fun i => bl.toArray[i]!) = th1.priv.setBytes alD bytes' init' := by
+    unfold writePrivConst; rw [haD_eq]
+  rw [hwp] at IH
   obtain ⟨hcr1, hcr2, hcr3, hcr4⟩ := addConstReads_spec ls pa.reads pa.rcond
   obtain ⟨s2, hbl_n, vbl⟩ := readBytes_ok hinit hbl
   have e0 : Ext pa { pa with obls := obls', reads := (addConstReads ls pa.reads pa.rcond).1, rcond := (addConstReads ls pa.reads pa.rcond).2, th := { th1 with priv := th1.priv.setBytes alD bytes' init' } } :=
@@ -1205,18 +1184,17 @@ theorem ex_memcpy_ss (hc : ProgOK c p) (hcap : 0 < L.cap) (hinit : InitOK init t
       ({ pa with obls := obls' }.byte shared init)).run d' = .ok (bl, d2))
     (IH : ExOK M c p L shared tg m0 stop
       (let (r, rc) := addConstReads ((Array.range n).map fun i => ({ space := asS, alloc := alS, off := oS + i } : Loc)) pa.reads pa.rcond
-       Path.stored ({ pa with obls := obls', reads := r, rcond := rc } : Path)
-        th1 obls' bl.toArray asD alD oD n) d2 d1 ps) :
+       { writeConstShared asD alD oD n (fun i => bl.toArray[i]!) { pa with obls := obls', reads := r, rcond := rc } with th := th1 }) d2 d1 ps) :
     ExOK M c p L shared tg m0 stop pa d d1 ps := by
   obtain ⟨hsub, hobl⟩ := step_ext hstep
   let ls := (Array.range n).map fun i => ({ space := asS, alloc := alS, off := oS + i } : Loc)
   obtain ⟨hcr1, hcr2, hcr3, hcr4⟩ := addConstReads_spec ls pa.reads pa.rcond
   let p1 : Path := { pa with obls := obls', reads := (addConstReads ls pa.reads pa.rcond).1, rcond := (addConstReads ls pa.reads pa.rcond).2 }
-  let p2 : Path := p1.stored th1 obls' bl.toArray asD alD oD n
+  let p2 : Path := { writeConstShared asD alD oD n (fun i => bl.toArray[i]!) p1 with th := th1 }
   obtain ⟨s2, hbl_n, vbl⟩ := readBytes_ok hinit hbl
   obtain ⟨⟨F3, F5⟩, hwc_step, hwc_in, hmem_wr, hoff_wr⟩ :=
-    storeFold_writeN_ok p1 th1 obls' bl.toArray asD alD oD n shared tg m0
-  have e0 : Ext pa p2 := ⟨⟨#[], by simp [p2, p1, Path.stored]⟩, hobl, F3, hcr1, fun _ h => h, fun hw => (F5 hw).2⟩
+    writeConstShared_writeN_ok p1 (fun i => bl.toArray[i]!) asD alD oD n shared tg m0
+  have e0 : Ext pa p2 := ⟨⟨#[], by simp [p2, p1, writeConstShared]⟩, hobl, F3, hcr1, fun _ h => h, fun hw => (F5 hw).2⟩
   obtain ⟨s1, hext, hall⟩ := IH
   refine ⟨hsub.trans (s2.trans s1), fun q hq => ⟨e0.trans (hext q hq).1, (hext q hq).2⟩, fun V mf hV => ?_⟩
   obtain ⟨cov, pw, hwm, fol⟩ := hall V mf hV
@@ -1339,6 +1317,22 @@ theorem memcpyRead_err {L : Launch} {shared : Std.HashMap Loc Arg} {init : Loc �
     split at h; · exact (DM.pure_ok h).2
     obtain ⟨_, _, _, h⟩ := DM.bind_ok h; cases (DM.pure_ok h).1
 
+theorem writeMemConst_err {L : Launch} {tag : String} {as al o n : Nat} {byteAt : Nat → Arg}
+    {th : STh} {pa : Path} {why : String} {d d' : Dag}
+    (h : (writeMemConst L tag as al o n byteAt th pa).run d = .ok (.error why, d')) : d' = d := by
+  unfold writeMemConst at h; dsimp only at h
+  split at h
+  · split at h; · exact (DM.pure_ok h).2
+    split at h; rotate_left; · exact (DM.throw_ok (DM.bind_ok h).choose_spec.choose_spec.1).elim
+    split at h; · exact (DM.pure_ok h).2
+    split at h; · exact (DM.pure_ok h).2
+    cases (DM.pure_ok h).1
+  · split at h; rotate_left; · exact (DM.throw_ok (DM.bind_ok h).choose_spec.choose_spec.1).elim
+    split at h; · exact (DM.pure_ok h).2
+    split at h; rotate_left; · exact (DM.throw_ok h).elim
+    split at h; · exact (DM.pure_ok h).2
+    cases (DM.pure_ok h).1
+
 end Explore
 
 section Matrix
@@ -1351,25 +1345,109 @@ private theorem svsOK_rep_unset (V : Nat → PBV) :
   | k + 1, _ :: vs, h => ⟨trivial, svsOK_rep_unset V k vs (by simp at h; omega)⟩
   | 0, _ :: _, h | k + 1, [], h => by simp at h
 
-theorem matLoadElem_err {shared : Std.HashMap Loc Arg} {init : Loc → DM Arg}
-    {as al S n : Nat} {mk : Arg → DM SV} {off : Arg} {pa : Path} {why : String} {d d' : Dag}
-    (h : (matLoadElem shared init as al S n mk off pa).run d = .ok (.error why, d')) : d = d' := by
-  unfold matLoadElem at h; cases off <;> dsimp only at h
+theorem sharedLoadElem_err {shared : Std.HashMap Loc Arg} {init : Loc → DM Arg}
+    {as al S n : Nat} {decC : Array Arg → DM SV} {decS : (Nat → DM Arg) → Nat → DM SV}
+    {off : Arg} {pa : Path} {why : String} {d d' : Dag}
+    (h : (sharedLoadElem shared init as al S n decC decS off pa).run d = .ok (.error why, d')) : d = d' := by
+  unfold sharedLoadElem at h; cases off <;> dsimp only at h
   all_goals
     repeat (split at h; · exact (DM.pure_ok h).2.symm)
     repeat (obtain ⟨_, _, _, h⟩ := DM.bind_ok h)
     cases (DM.pure_ok h).1
+
+theorem sharedStoreBytes_err {shared : Std.HashMap Loc Arg} {init : Loc → DM Arg}
+    {as al S n : Nat} {mkBytes : DM (Array Arg)} {off : Arg} {pa : Path} {why : String} {d d' : Dag}
+    (h : (sharedStoreBytes shared init as al S n mkBytes off pa).run d = .ok (.error why, d')) : d = d' := by
+  unfold sharedStoreBytes at h; cases off <;> dsimp only at h
+  all_goals
+    repeat (split at h; · exact (DM.pure_ok h).2.symm)
+    repeat (obtain ⟨_, _, _, h⟩ := DM.bind_ok h)
+    cases (DM.pure_ok h).1
+
+theorem matLoadElem_err {shared : Std.HashMap Loc Arg} {init : Loc → DM Arg}
+    {as al S n : Nat} {mk : Arg → DM SV} {off : Arg} {pa : Path} {why : String} {d d' : Dag}
+    (h : (matLoadElem shared init as al S n mk off pa).run d = .ok (.error why, d')) : d = d' :=
+  sharedLoadElem_err h
 
 theorem matStoreElem_err {shared : Std.HashMap Loc Arg} {init : Loc → DM Arg}
     {as al S n : Nat} {ety : Ty} {v : SV} {off : Arg} {pa : Path} {why : String} {d d' : Dag}
-    (h : (matStoreElem shared init as al S n ety v off pa).run d = .ok (.error why, d')) : d = d' := by
-  unfold matStoreElem at h; cases off <;> dsimp only at h
-  all_goals
-    repeat (split at h; · exact (DM.pure_ok h).2.symm)
-    repeat (obtain ⟨_, _, _, h⟩ := DM.bind_ok h)
-    cases (DM.pure_ok h).1
+    (h : (matStoreElem shared init as al S n ety v off pa).run d = .ok (.error why, d')) : d = d' :=
+  sharedStoreBytes_err h
 
-/-- Soundness of one element load of `simdgroup_matrix_8x8_load` (`matLoadElem`). -/
+/-- Unified soundness of `sharedLoadElem` (constant or symbolic offset, scalar or composite). -/
+theorem sharedLoadElem_ok (hinit : InitOK init tg m0)
+    {pa pl : Path} {ty : Ty} {as al S n : Nat}
+    {decC : Array Arg → DM SV} {decS : (Nat → DM Arg) → Nat → DM SV}
+    {off : Arg} {sv : SV} {d d' : Dag}
+    (hS : S ≤ 2 ^ 63) (hn0 : 0 < n) (hnsz : (Concrete.codec c.L c.ftz).size ty = n)
+    (hdecC : ∀ (bl : List Arg) d0 sv0 d1, bl.length = n → (decC bl.toArray).run d0 = .ok (sv0, d1) →
+      d0.Sub d1 ∧ ∀ V mf, d1.Cons V m0 mf → ∀ (o : Nat) (Mm : Loc → UInt8),
+        (∀ i < n, (Mm ⟨as, al, o + i⟩).toNat = (bl.toArray[i]!.val V 8).toNat) →
+        ∃ val, (Concrete.codec c.L c.ftz).dec ty
+          ⟨((List.range n).map fun i => Mm ((⟨as, al, o⟩ : Loc).add i)).toArray⟩ = .ok val ∧ SVOK V sv0 val)
+    (hdecS : ∀ (hitOf : Nat → DM Arg) (Hit : (Nat → PBV) → Nat → Prop) d0 sv0 d1,
+      (∀ j d a d', (hitOf j).run d = .ok (a, d') → d.Sub d' ∧
+        ∀ V m0 mf, d'.Cons V m0 mf → (holds V a ↔ Hit V j)) →
+      (decS hitOf (S / n)).run d0 = .ok (sv0, d1) →
+      d0.Sub d1 ∧ ∀ V mf, d1.Cons V m0 mf → ∀ Mm, MemOK V m0 tg (PView pa shared) Mm →
+        ∀ j0 < S / n, Hit V j0 → (∀ j < j0, ¬ Hit V j) →
+          ∃ val, (Concrete.codec c.L c.ftz).dec ty
+            ⟨((List.range n).map fun i => Mm ((⟨as, al, j0 * n⟩ : Loc).add i)).toArray⟩ = .ok val ∧ SVOK V sv0 val)
+    (hrun : (sharedLoadElem shared init as al S n decC decS off pa).run d = .ok (.ok (sv, pl), d')) :
+    d.Sub d' ∧ Ext pa pl ∧
+    pl.th = pa.th ∧ pl.conds = pa.conds ∧ pl.writes = pa.writes ∧
+    pl.worder = pa.worder ∧ pl.wcond = pa.wcond ∧
+    (∀ V mf, d'.Cons V m0 mf → ∀ l, holds V (pa.rcond.getD l (.imm 0)) → holds V (pl.rcond.getD l (.imm 0))) ∧
+    ∀ V mf, d'.Cons V m0 mf → (∀ o ∈ pl.obls, holds V o.1) →
+      ∀ Mm, MemOK V m0 tg (PView pa shared) Mm →
+        ∃ (o0 : Nat) (val : Val), (off.val V 64).toInt = (o0 : Int) ∧ o0 + n ≤ S ∧
+          (∀ i < n, ({ space := as, alloc := al, off := o0 + i } : Loc) ∈ pl.reads ∧
+            holds V (pl.rcond.getD ⟨as, al, o0 + i⟩ (.imm 0))) ∧
+          0 < n ∧ (Concrete.codec c.L c.ftz).size ty = n ∧
+          (Concrete.codec c.L c.ftz).dec ty
+            ⟨((List.range n).map fun i => Mm ((⟨as, al, o0⟩ : Loc).add i)).toArray⟩ = .ok val ∧
+          SVOK V sv val := by
+  unfold sharedLoadElem at hrun
+  cases off with
+  | imm o =>
+    dsimp only at hrun
+    split at hrun; · cases (DM.pure_ok hrun).1
+    split at hrun; · cases (DM.pure_ok hrun).1
+    rename_i ho63 hon
+    obtain ⟨bl, d2, hbl, hrun⟩ := DM.bind_ok hrun
+    obtain ⟨sv0, d3, hdec, hrun⟩ := DM.bind_ok hrun
+    obtain ⟨hpair, rfl⟩ := DM.pure_ok hrun; cases hpair
+    obtain ⟨sbl, hlen, vbl⟩ := readBytes_ok (obls' := pa.obls) hinit hbl
+    obtain ⟨sd, vd⟩ := hdecC bl d2 sv d' hlen hdec
+    let lsL := (Array.range n).map fun i => ({ space := as, alloc := al, off := o + i } : Loc)
+    obtain ⟨hcr1, hcr2, hcr3, hcr4⟩ := addConstReads_spec lsL pa.reads pa.rcond
+    refine ⟨sbl.trans sd, ⟨⟨#[], by simp⟩, fun _ h => h, fun _ h => h, hcr1, fun _ h => h, id⟩,
+      rfl, rfl, rfl, rfl, rfl, fun V _ _ => hcr3 V, fun V mf hV _ Mm hm => ?_⟩
+    obtain ⟨val, hdecV, hsv⟩ := vd V mf hV o Mm (vbl V mf (hV.mono sd) Mm hm)
+    refine ⟨o, val, imm_toInt (by omega), by omega, fun i hi => ?_, hn0, hnsz, hdecV, hsv⟩
+    have hmem_ls : ({ space := as, alloc := al, off := o + i } : Loc) ∈ lsL := by simp [lsL]; omega
+    exact ⟨hcr2 _ hmem_ls, hcr4 V _ hmem_ls⟩
+  | node nid =>
+    dsimp only at hrun
+    split at hrun; · cases (DM.pure_ok hrun).1
+    rename_i hSn
+    obtain ⟨⟨hitOf, more⟩, d3, hgen, hrun⟩ := DM.bind_ok hrun
+    obtain ⟨sv0, d4, hdec, hrun⟩ := DM.bind_ok hrun
+    obtain ⟨⟨r', rc'⟩, d5, hgr, hrun⟩ := DM.bind_ok hrun
+    obtain ⟨hpair, rfl⟩ := DM.pure_ok hrun; cases hpair
+    obtain ⟨Hit, sg, hh, hsel⟩ := gatherSel_ok (Nat.le_trans (Nat.div_mul_le_self S n) hS) hn0 (by omega) hgen
+    obtain ⟨sd, vd⟩ := hdecS hitOf Hit d3 sv d4 hh hdec
+    obtain ⟨sgr, hgr1, hgr2, hgr3⟩ := gatherReads_ok (m0 := m0) Hit hh hgr
+    refine ⟨sg.trans (sd.trans sgr),
+      ⟨⟨#[], by simp⟩, fun o h => Array.mem_append.mpr (.inl h), fun _ h => h, hgr1, fun _ h => h, id⟩,
+      rfl, rfl, rfl, rfl, rfl, fun V mf hV => (hgr3 V mf hV).1, fun V mf hV hob Mm hm => ?_⟩
+    obtain ⟨j0, hj0, hhit0, hlt0, hoff⟩ := hsel V m0 mf (hV.mono (sd.trans sgr))
+      (fun o h => hob o (Array.mem_append.mpr (.inr h)))
+    obtain ⟨val, hdecV, hsv⟩ := vd V mf (hV.mono sgr) Mm hm j0 hj0 hhit0 hlt0
+    exact ⟨j0 * n, val, hoff, div_mul_succ_le hj0,
+      fun i hi => ⟨hgr2 j0 hj0 i hi, (hgr3 V mf hV).2 j0 hj0 hhit0 i hi⟩, hn0, hnsz, hdecV, hsv⟩
+
+/-- Soundness of one scalar shared load (`matLoadElem`, used by both `.load` and `simdgroup_matrix_8x8_load`). -/
 theorem matLoadElem_ok (hinit : InitOK init tg m0)
     {pa pl : Path} {ety : Ty} {mk : Arg → DM SV} {as al S n : Nat} {off : Arg}
     {sv : SV} {d d' : Dag}
@@ -1388,84 +1466,150 @@ theorem matLoadElem_ok (hinit : InitOK init tg m0)
           (Concrete.codec c.L c.ftz).dec ety
             ⟨((List.range n).map fun i => Mm ((⟨as, al, o0⟩ : Loc).add i)).toArray⟩ = .ok val ∧
           SVOK V sv val := by
-  unfold matLoadElem at hrun
+  have ⟨hn0, hnsz⟩ : 0 < n ∧ (Concrete.codec c.L c.ftz).size ety = n := by
+    unfold scalarOf at hsc; split at hsc
+    · split at hsc; rotate_left; · cases hsc
+      rename_i hokw; simp only [okW, Bool.and_eq_true, decide_eq_true_eq] at hokw
+      simp only [Option.some.injEq, Prod.mk.injEq] at hsc; obtain ⟨rfl, _⟩ := hsc
+      exact ⟨by omega, GroupLink.size_int c.L _⟩
+    · split at hsc; · cases hsc
+      rename_i k hkd; simp only [Option.some.injEq, Prod.mk.injEq] at hsc; obtain ⟨rfl, _⟩ := hsc
+      exact ⟨by cases k <;> simp_all [FKind.bits], GroupLink.size_float c.L k⟩
+    · cases hsc
+  exact sharedLoadElem_ok (c := c) hinit hS hn0 hnsz
+    (fun bl d0 sv0 d1 hlen hdec => by
+      obtain ⟨v0, d2, hcat, hmk⟩ := DM.bind_ok hdec
+      obtain ⟨s1, v1⟩ := concatBytes_val (by simp [hlen]; exact hn0) hcat
+      obtain ⟨_, _, smk, vmk⟩ := load_dec c.L c.ftz hsc hmk
+      refine ⟨s1.trans smk, fun V mf hV o Mm hMm => vmk V m0 mf hV _ (by simp [ByteArray.size]) ?_⟩
+      have hcatV := v1 V m0 mf (hV.mono smk)
+      have hsz : bl.toArray.size = n := by simp [hlen]
+      rw [hsz, List.toList_toArray] at hcatV
+      rw [leNat_read, hcatV]; congr 1
+      apply List.ext_getElem (by simp [vals8, hlen])
+      intro i h1 h2; simp only [vals8, List.getElem_map, List.getElem_range]
+      have hi : i < n := by simp at h1; exact h1
+      simpa [Loc.add, getElem!_pos bl.toArray i (by simp [hlen, hi])] using hMm i hi)
+    (fun hitOf Hit d0 sv0 d1 hh hdec => by
+      obtain ⟨acc, d2, hacc, hmk⟩ := DM.bind_ok hdec
+      obtain ⟨_, _, smk, vmk⟩ := load_dec c.L c.ftz hsc hmk
+      obtain ⟨sacc, hq, hv⟩ := gather_val (w := 8 * n) (m0 := m0) Hit
+        (fun V j => BitVec.ofNat (8 * n) (leL ((List.range n).map fun i => cb V m0 (PView pa shared) ⟨as, al, j * n + i⟩)))
+        (fun j => ∀ i < n, PView pa shared ⟨as, al, j * n + i⟩ = none → tg ⟨as, al, j * n + i⟩ = false)
+        (fun j d a d' e => let r := hh j d a d' e; ⟨r.1, fun V mf hc => r.2 V m0 mf hc⟩)
+        (fun j d a d' _ e => wordJ_val (loc := fun i => ⟨as, al, j * n + i⟩) hinit hn0 e) hacc
+      refine ⟨sacc.trans smk, fun V mf hV Mm hm j0 hj0 hhit0 hlt0 => vmk V m0 mf hV _ (by simp [ByteArray.size]) ?_⟩
+      have hle_eq : leL ((List.range n).map fun i => cb V m0 (PView pa shared) ⟨as, al, j0 * n + i⟩) =
+          leL ((List.range n).map fun i => (Mm ((⟨as, al, j0 * n⟩ : Loc).add i)).toNat) := by
+        congr 1; apply List.map_congr_left; intro i hi
+        exact (memOK_cb hm (hq j0 hj0 i (List.mem_range.mp hi))).symm
+      have hlt_pow : leL ((List.range n).map fun i => cb V m0 (PView pa shared) ⟨as, al, j0 * n + i⟩) < 2 ^ (8 * n) := by
+        simpa using leL_lt ((List.range n).map fun i => cb V m0 (PView pa shared) ⟨as, al, j0 * n + i⟩)
+          (by simp only [List.mem_map]; rintro _ ⟨i, -, rfl⟩; exact cb_lt _ _ _ _)
+      rw [leNat_read, hv V mf (hV.mono smk) j0 hj0 hhit0 hlt0, BitVec.toNat_ofNat, Nat.mod_eq_of_lt hlt_pow, hle_eq])
+    hrun
+
+/-- Soundness of one composite shared load (`sharedLoadElem` with `decodeBytes`). -/
+theorem sharedLoadComp_ok (hinit : InitOK init tg m0)
+    {pa pl : Path} {ty : Ty} {as al S n : Nat} {off : Arg} {sv : SV} {d d' : Dag}
+    (hS : S ≤ 2 ^ 63) (hcsz : codecSize c.L ty = some n)
+    (hrun : (sharedLoadElem shared init as al S n (decodeBytes c.L ty)
+      (fun hitOf cnt => do
+        let bs ← gatherBytes (fun off => pa.byte shared init { space := as, alloc := al, off }) n cnt hitOf
+        decodeBytes c.L ty bs) off pa).run d = .ok (.ok (sv, pl), d')) :
+    d.Sub d' ∧ Ext pa pl ∧
+    pl.th = pa.th ∧ pl.conds = pa.conds ∧ pl.writes = pa.writes ∧
+    pl.worder = pa.worder ∧ pl.wcond = pa.wcond ∧
+    (∀ V mf, d'.Cons V m0 mf → ∀ l, holds V (pa.rcond.getD l (.imm 0)) → holds V (pl.rcond.getD l (.imm 0))) ∧
+    ∀ V mf, d'.Cons V m0 mf → (∀ o ∈ pl.obls, holds V o.1) →
+      ∀ Mm, MemOK V m0 tg (PView pa shared) Mm →
+        ∃ (o0 : Nat) (val : Val), (off.val V 64).toInt = (o0 : Int) ∧ o0 + n ≤ S ∧
+          (∀ i < n, ({ space := as, alloc := al, off := o0 + i } : Loc) ∈ pl.reads ∧
+            holds V (pl.rcond.getD ⟨as, al, o0 + i⟩ (.imm 0))) ∧
+          0 < n ∧ (Concrete.codec c.L c.ftz).size ty = n ∧
+          (Concrete.codec c.L c.ftz).dec ty
+            ⟨((List.range n).map fun i => Mm ((⟨as, al, o0⟩ : Loc).add i)).toArray⟩ = .ok val ∧
+          SVOK V sv val := by
+  obtain ⟨hn0, -, hnsz⟩ := codecSize_ok c.L c.ftz hcsz
+  exact sharedLoadElem_ok (c := c) hinit hS hn0 hnsz
+    (fun bl d0 sv0 d1 hlen hdec => by
+      obtain ⟨sdec, vdec⟩ := decodeBytes_ok_codec c.L c.ftz (by rw [List.size_toArray, hlen, hnsz]) hdec
+      refine ⟨sdec, fun V mf hV o Mm hMm => vdec V m0 mf hV _ (by simp [ByteArray.size, hlen]) fun i hi => ?_⟩
+      have hi' : i < n := by simp [hlen] at hi; exact hi
+      rw [ByteArray.get!, getElem!_pos _ i (by simp [hi']), List.getElem_toArray, List.getElem_map, List.getElem_range]
+      exact hMm i hi')
+    (fun hitOf Hit d0 sv0 d1 hh hdec => by
+      obtain ⟨bs, d2, hgb, hdec⟩ := DM.bind_ok hdec
+      obtain ⟨hbsz, sgb, vgb⟩ := gatherBytes_ok (α := Loc → UInt8) (m0 := m0) Hit
+        (fun Mm V => MemOK V m0 tg (PView pa shared) Mm) (fun Mm _ off => (Mm ⟨as, al, off⟩).toNat)
+        (fun j d a' d' e => let r := hh j d a' d' e; ⟨r.1, fun V mf hc => r.2 V m0 mf hc⟩)
+        (fun off dd a' dd' e => let ⟨sb, vb⟩ := byte_val hinit e; ⟨sb, fun V mf hc Mm hm => (vb V mf hc Mm hm).symm⟩) hgb
+      obtain ⟨sdec, vdec⟩ := decodeBytes_ok_codec c.L c.ftz (by rw [hbsz, hnsz]) hdec
+      refine ⟨sgb.trans sdec, fun V mf hV Mm hm j0 hj0 hhit0 hlt0 =>
+        vdec V m0 mf hV _ (by simp [ByteArray.size, hbsz]) fun i hi => ?_⟩
+      have hi' : i < n := by omega
+      rw [ByteArray.get!, getElem!_pos _ i (by simp [hi']), List.getElem_toArray, List.getElem_map, List.getElem_range]
+      exact (vgb V mf (hV.mono sdec) Mm hm j0 hj0 hhit0 hlt0 i hi').symm)
+    hrun
+
+/-- Unified soundness of `sharedStoreBytes` (constant or scatter, scalar or composite). -/
+theorem sharedStoreBytes_ok (hinit : InitOK init tg m0)
+    {pa ps : Path} {ty : Ty} {sv : SV} {as al S n : Nat}
+    {mkBytes : DM (Array Arg)} {off : Arg} {d d' : Dag}
+    (hS : S ≤ 2 ^ 63)
+    (hmk : ∀ d0 bs d1, mkBytes.run d0 = .ok (bs, d1) →
+      0 < n ∧ d0.Sub d1 ∧ ∀ V mf, d1.Cons V m0 mf → ∀ vc, SVOK V sv vc →
+        ∃ bsC, (Concrete.codec c.L c.ftz).enc ty vc = .ok bsC ∧ bsC.size = n ∧
+          bsC.size ≤ (Concrete.codec c.L c.ftz).size ty ∧
+          ∀ i < n, (bsC.data[i]!).toNat = (bs[i]!.val V 8).toNat)
+    (hrun : (sharedStoreBytes shared init as al S n mkBytes off pa).run d = .ok (.ok ps, d')) :
+    d.Sub d' ∧ Ext pa ps ∧
+    ps.th = pa.th ∧ ps.conds = pa.conds ∧ ps.reads = pa.reads ∧
+    ps.rcond = pa.rcond ∧ ps.regions = pa.regions ∧
+    (∀ V mf, d'.Cons V m0 mf → ∀ l, holds V (pa.wcond.getD l (.imm 0)) → holds V (ps.wcond.getD l (.imm 0))) ∧
+    ∀ V mf, d'.Cons V m0 mf → (∀ o ∈ ps.obls, holds V o.1) →
+      ∀ vc, SVOK V sv vc → ∀ Mm, MemOK V m0 tg (PView pa shared) Mm → WInv pa →
+        ∃ (o0 : Nat) (bsC : ByteArray), (off.val V 64).toInt = (o0 : Int) ∧ o0 + n ≤ S ∧
+          0 < bsC.size ∧ bsC.size = n ∧
+          (Concrete.codec c.L c.ftz).enc ty vc = .ok bsC ∧
+          bsC.size ≤ (Concrete.codec c.L c.ftz).size ty ∧
+          (∀ i < n, ({ space := as, alloc := al, off := o0 + i } : Loc) ∈ ps.worder ∧
+            holds V (ps.wcond.getD ⟨as, al, o0 + i⟩ (.imm 0))) ∧
+          MemOK V m0 tg (PView ps shared) (writeN Mm ⟨as, al, o0⟩ bsC bsC.size) ∧
+          (∀ a, a ∉ ps.worder → writeN Mm ⟨as, al, o0⟩ bsC bsC.size a = Mm a) := by
+  unfold sharedStoreBytes at hrun
   cases off with
   | imm o =>
     dsimp only at hrun
-    split at hrun
-    · obtain ⟨h, _⟩ := DM.pure_ok hrun; cases h
-    split at hrun
-    · obtain ⟨h, _⟩ := DM.pure_ok hrun; cases h
+    split at hrun; · cases (DM.pure_ok hrun).1
+    split at hrun; · cases (DM.pure_ok hrun).1
     rename_i ho63 hon
-    obtain ⟨bl, d2, hbl, hrun⟩ := DM.bind_ok hrun
-    obtain ⟨v0, d3, hcat, hrun⟩ := DM.bind_ok hrun
-    obtain ⟨sv0, d4, hmk, hrun⟩ := DM.bind_ok hrun
-    obtain ⟨hpair, rfl⟩ := DM.pure_ok hrun
-    cases hpair
-    obtain ⟨hn0, hnsz, smk, vmk⟩ := load_dec c.L c.ftz hsc hmk
-    have hlen : ((Array.map (fun i => ({ space := as, alloc := al, off := o + i } : Loc))
-        (Array.range n)).toList).length = n := by simp
-    obtain ⟨sw, vw⟩ := word_val hinit (by omega) hbl hcat
-    let lsL := (Array.range n).map fun i => ({ space := as, alloc := al, off := o + i } : Loc)
-    obtain ⟨hcr1, hcr2, hcr3, hcr4⟩ := addConstReads_spec lsL pa.reads pa.rcond
-    refine ⟨sw.trans smk, ⟨⟨#[], by simp⟩, fun _ h => h, fun _ h => h, hcr1, fun _ h => h, id⟩,
-      rfl, rfl, rfl, rfl, rfl, fun V _ _ => hcr3 V, fun V mf hV _ Mm hm => ?_⟩
-    have hadd : ∀ i, (⟨as, al, o⟩ : Loc).add i = ⟨as, al, o + i⟩ := fun _ => rfl
-    have hval := vw V mf (hV.mono smk) Mm hm
-    rw [hlen] at hval
-    obtain ⟨val, hdec, hsv⟩ := vmk V m0 mf hV
-      ⟨((List.range n).map fun i => Mm ((⟨as, al, o⟩ : Loc).add i)).toArray⟩
-      (by simp [ByteArray.size]) (by rw [leNat_read]; simp only [hadd]; simpa [Function.comp_def] using hval.symm)
-    refine ⟨o, val, imm_toInt (by omega), by omega, fun i hi => ?_, hn0, hnsz.symm, hdec, hsv⟩
-    have hmem_ls : ({ space := as, alloc := al, off := o + i } : Loc) ∈ lsL := by simp [lsL]; omega
-    exact ⟨hcr2 _ hmem_ls, hcr4 V _ hmem_ls⟩
+    obtain ⟨bs, d2, hbs, hrun⟩ := DM.bind_ok hrun
+    obtain ⟨hpair, rfl⟩ := DM.pure_ok hrun; cases hpair
+    obtain ⟨hn0, s2, v2⟩ := hmk d bs d' hbs
+    obtain ⟨⟨F3, F5⟩, hwc_step, hwc_in, hmem_wr, hoff_wr⟩ :=
+      writeConstShared_writeN_ok pa (fun i => bs[i]!) as al o n shared tg m0
+    refine ⟨s2, ⟨⟨#[], by simp [writeConstShared]⟩, fun _ h => h, F3, fun _ h => h, fun _ h => h, fun hw => (F5 hw).2⟩,
+      rfl, rfl, rfl, rfl, rfl, fun V _ _ => hwc_step V, fun V mf hV _ vc hvc Mm hmem hw => ?_⟩
+    obtain ⟨bsC, henc, hsize, hsz, hbyte⟩ := v2 V mf hV vc hvc
+    exact ⟨o, bsC, imm_toInt (by omega), by omega, by omega, hsize, henc, hsz,
+      fun i hi => ⟨(F5 hw).1 i hi, hwc_in V i hi⟩,
+      hmem_wr V Mm bsC hsize hmem hbyte, hoff_wr Mm bsC _ hsize hw (fun _ h => h)⟩
   | node nid =>
     dsimp only at hrun
-    split at hrun
-    · obtain ⟨h, _⟩ := DM.pure_ok hrun; cases h
+    split at hrun; · cases (DM.pure_ok hrun).1
     rename_i hSn
+    obtain ⟨bs, d2, hbs, hrun⟩ := DM.bind_ok hrun
     obtain ⟨⟨hitOf, more⟩, d3, hgen, hrun⟩ := DM.bind_ok hrun
-    obtain ⟨acc, d5, hacc, hrun⟩ := DM.bind_ok hrun
-    obtain ⟨sv0, d6, hmk, hrun⟩ := DM.bind_ok hrun
-    obtain ⟨⟨r', rc'⟩, d7, hgr, hrun⟩ := DM.bind_ok hrun
-    obtain ⟨hpair, rfl⟩ := DM.pure_ok hrun
-    cases hpair
-    obtain ⟨hn0, hnsz, smk, vmk⟩ := load_dec c.L c.ftz hsc hmk
-    obtain ⟨Hit, sg, hh, hsel⟩ := gatherSel_ok (Nat.le_trans (Nat.div_mul_le_self S n) hS)
-      hn0 (by omega) hgen
-    have hh' : ∀ j d a d', (hitOf j).run d = .ok (a, d') → d.Sub d' ∧
-        ∀ V mf, d'.Cons V m0 mf → (holds V a ↔ Hit V j) :=
-      fun j d a d' e => let r := hh j d a d' e; ⟨r.1, fun V mf hc => r.2 V m0 mf hc⟩
-    obtain ⟨sacc, hq, hv⟩ := gather_val (w := 8 * n) (m0 := m0) Hit
-      (fun V j => BitVec.ofNat (8 * n) (leL ((List.range n).map fun i =>
-        cb V m0 (PView pa shared) ⟨as, al, j * n + i⟩)))
-      (fun j => ∀ i < n, PView pa shared ⟨as, al, j * n + i⟩ = none → tg ⟨as, al, j * n + i⟩ = false)
-      hh' (fun j d a d' _ e => wordJ_val (loc := fun i => ⟨as, al, j * n + i⟩) hinit hn0 e) hacc
-    obtain ⟨sgr, hgr1, hgr2, hgr3⟩ := gatherReads_ok (m0 := m0) Hit hh hgr
-    refine ⟨sg.trans (sacc.trans (smk.trans sgr)),
-      ⟨⟨#[], by simp⟩, fun o h => Array.mem_append.mpr (.inl h), fun _ h => h, hgr1, fun _ h => h, id⟩,
-      rfl, rfl, rfl, rfl, rfl, fun V mf hV => (hgr3 V mf hV).1, fun V mf hV hob Mm hm => ?_⟩
-    obtain ⟨j0, hj0, hhit0, hlt0, hoff⟩ := hsel V m0 mf (hV.mono (sacc.trans (smk.trans sgr)))
-      (fun o h => hob o (Array.mem_append.mpr (.inr h)))
-    have hval0 := hv V mf (hV.mono (smk.trans sgr)) j0 hj0 hhit0 hlt0
-    have hle_eq : leL ((List.range n).map fun i => cb V m0 (PView pa shared) ⟨as, al, j0 * n + i⟩) =
-        leL ((List.range n).map fun i => (Mm ((⟨as, al, j0 * n⟩ : Loc).add i)).toNat) := by
-      congr 1; apply List.map_congr_left; intro i hi
-      exact (memOK_cb hm (hq j0 hj0 i (List.mem_range.mp hi))).symm
-    have hlt_pow : leL ((List.range n).map fun i => cb V m0 (PView pa shared) ⟨as, al, j0 * n + i⟩) < 2 ^ (8 * n) := by
-      have := leL_lt ((List.range n).map fun i => cb V m0 (PView pa shared) ⟨as, al, j0 * n + i⟩)
-        (by simp only [List.mem_map]; rintro _ ⟨i, -, rfl⟩; exact cb_lt _ _ _ _)
-      simpa using this
-    have hacc_val : (acc.val V (8 * n)).toNat =
-        GroupLink.leNat ⟨((List.range n).map fun i => Mm ((⟨as, al, j0 * n⟩ : Loc).add i)).toArray⟩ := by
-      rw [leNat_read, hval0, BitVec.toNat_ofNat, Nat.mod_eq_of_lt hlt_pow, hle_eq]
-    obtain ⟨val, hdec, hsv⟩ := vmk V m0 mf (hV.mono sgr)
-      ⟨((List.range n).map fun i => Mm ((⟨as, al, j0 * n⟩ : Loc).add i)).toArray⟩
-      (by simp [ByteArray.size]) hacc_val.symm
-    refine ⟨j0 * n, val, hoff, div_mul_succ_le hj0, fun i hi => ⟨hgr2 j0 hj0 i hi, (hgr3 V mf hV).2 j0 hj0 hhit0 i hi⟩,
-      hn0, hnsz.symm, hdec, hsv⟩
+    obtain ⟨⟨w, wo, wc⟩, d4, hscat, hrun⟩ := DM.bind_ok hrun
+    obtain ⟨hpair, rfl⟩ := DM.pure_ok hrun; cases hpair
+    obtain ⟨hn0, s2, v2⟩ := hmk d bs d2 hbs
+    obtain ⟨Hit, sg, hh, hsel⟩ := selOf_ok (Nat.le_trans (Nat.div_mul_le_self S n) hS) hn0 (by omega) hgen
+    obtain ⟨s4, eS, hwc, hsem⟩ := scatterStore_mem_ok (c := c) hinit Hit sg
+      (fun V mf hV xv hxv => ⟨hn0, v2 V mf hV xv hxv⟩) hh (fun V mf hc hob => hsel V m0 mf hc hob) hscat
+    exact ⟨s2.trans (sg.trans s4), eS, rfl, rfl, rfl, rfl, rfl, hwc, hsem⟩
 
-/-- Soundness of one element store of `simdgroup_matrix_8x8_store` (`matStoreElem`). -/
+/-- Soundness of one scalar element store (`matStoreElem`, used by both `.store` and `simdgroup_matrix_8x8_store`). -/
 theorem matStoreElem_ok (hinit : InitOK init tg m0)
     {pa ps : Path} {ety : Ty} {mk : Arg → DM SV} {as al S n : Nat} {sv : SV} {off : Arg}
     {d d' : Dag}
@@ -1484,83 +1628,14 @@ theorem matStoreElem_ok (hinit : InitOK init tg m0)
           (∀ i < n, ({ space := as, alloc := al, off := o0 + i } : Loc) ∈ ps.worder ∧
             holds V (ps.wcond.getD ⟨as, al, o0 + i⟩ (.imm 0))) ∧
           MemOK V m0 tg (PView ps shared) (writeN Mm ⟨as, al, o0⟩ bsC bsC.size) ∧
-          (∀ a, a ∉ ps.worder → writeN Mm ⟨as, al, o0⟩ bsC bsC.size a = Mm a) := by
-  unfold matStoreElem at hrun
-  cases off with
-  | imm o =>
-    dsimp only at hrun
-    split at hrun
-    · obtain ⟨h, _⟩ := DM.pure_ok hrun; cases h
-    split at hrun
-    · obtain ⟨h, _⟩ := DM.pure_ok hrun; cases h
-    rename_i ho63 hon
-    obtain ⟨bs, d2, hbs, hrun⟩ := DM.bind_ok hrun
-    obtain ⟨hpair, rfl⟩ := DM.pure_ok hrun
-    cases hpair
-    obtain ⟨aw, x, hty, hby⟩ := storeBytes_ok hsc hbs
-    obtain ⟨hbsz, s2, vbs⟩ := bytesOf_val hby
-    obtain ⟨⟨F3, F5⟩, hwc_step, hwc_in, hmem_wr, hoff_wr⟩ :=
-      storeFold_writeN_ok pa pa.th pa.obls bs as al o n shared tg m0
-    refine ⟨s2, ⟨⟨#[], by simp⟩, fun _ h => h, F3, fun _ h => h, fun _ h => h, fun hw => (F5 hw).2⟩,
-      rfl, rfl, rfl, rfl, rfl, fun V _ _ => hwc_step V, fun V mf hV _ vc hvc Mm hmem hw => ?_⟩
-    obtain ⟨hn0, bsC, henc, hsize, hsz, hbyte⟩ := store_enc c.L c.ftz hty hbsz
-      (fun i hi => vbs V m0 mf hV i hi) hvc
-    exact ⟨o, bsC, imm_toInt (by omega), by omega, by omega, hsize, henc, hsz,
-      fun i hi => ⟨(F5 hw).1 i hi, hwc_in V i hi⟩,
-      hmem_wr V Mm bsC hsize hmem hbyte, hoff_wr Mm bsC _ hsize hw (fun _ h => h)⟩
-  | node nid =>
-    dsimp only at hrun
-    split at hrun
-    · obtain ⟨h, _⟩ := DM.pure_ok hrun; cases h
-    rename_i hSn
-    obtain ⟨bs, d2, hbs, hrun⟩ := DM.bind_ok hrun
-    obtain ⟨⟨hitOf, more⟩, d3, hgen, hrun⟩ := DM.bind_ok hrun
-    obtain ⟨⟨w, wo, wc⟩, d4, hscat, hrun⟩ := DM.bind_ok hrun
-    obtain ⟨hpair, rfl⟩ := DM.pure_ok hrun
-    cases hpair
-    obtain ⟨aw, x, hty, hby⟩ := storeBytes_ok hsc hbs
-    obtain ⟨hbsz, s2, vbs⟩ := bytesOf_val hby
-    have hn0 : 0 < n := by
-      rcases hty with ⟨w, _, _, _, hw0, _, rfl⟩ | ⟨k, _, _, _, _, rfl⟩
-      · omega
-      · cases k <;> simp [FKind.bits]
-    obtain ⟨Hit, sg, hh, hsel⟩ := selOf_ok (Nat.le_trans (Nat.div_mul_le_self S n) hS)
-      hn0 (by omega) hgen
-    obtain ⟨s4, hsc1, hsc2, hsc3⟩ := scatterStore_ok hinit Hit hh hscat
-    refine ⟨s2.trans (sg.trans s4),
-      ⟨⟨#[], by simp⟩, fun o h => Array.mem_append.mpr (.inl h), hsc1, fun _ h => h, fun _ h => h, fun hw => (hsc2 hw).2⟩,
-      rfl, rfl, rfl, rfl, rfl, fun V mf hV => (hsc3 V mf hV).1,
-      fun V mf hV hob vc hvc Mm hmem hw => ?_⟩
-    obtain ⟨j0, hj0, hhit0, huniq, hoff⟩ := hsel V m0 mf (hV.mono s4)
-      (fun o h => hob o (Array.mem_append.mpr (.inr h)))
-    have hj0n : j0 * n + n ≤ S := by
-      have := Nat.div_mul_le_self S n
-      have : (j0 + 1) * n ≤ S / n * n := Nat.mul_le_mul_right n hj0
-      rw [Nat.succ_mul] at this; omega
-    obtain ⟨_, bsC, henc, hsize, hsz, hbyte⟩ := store_enc c.L c.ftz hty hbsz
-      (fun i hi => vbs V m0 mf (hV.mono (sg.trans s4)) i hi) hvc
-    obtain ⟨hwc_j0, hmem_j0⟩ := (hsc3 V mf hV).2 j0 hj0 hhit0 huniq
-    obtain ⟨hmHit, hmOff⟩ := hmem_j0 Mm hmem
-    have hadd_eq : ∀ i, (⟨as, al, j0 * n⟩ : Loc).add i = sloc as al (j0 * n) i := fun _ => rfl
-    refine ⟨j0 * n, bsC, hoff, hj0n, by omega, hsize, henc, hsz,
-      fun i hi => ⟨(hsc2 hw).1 j0 i ⟨hj0, hi⟩, hwc_j0 i hi ⟨hj0, hi⟩⟩, ?_, ?_⟩
-    · intro a
-      by_cases ha : ∃ i < n, a = sloc as al (j0 * n) i
-      · obtain ⟨i, hi, rfl⟩ := ha
-        obtain ⟨b, hb, hbv⟩ := hmHit i hi ⟨hj0, hi⟩
-        have hpv : PView { pa with obls := pa.obls ++ more, writes := w, worder := wo, wcond := wc } shared
-            (sloc as al (j0 * n) i) = some b := by
-          simp only [PView]; rw [hb]; rfl
-        rw [hpv]; simp only
-        rw [← hadd_eq, GroupLink.writeN_at _ _ _ (by omega), hbyte i hi, hbv]
-      · have hne : ∀ i < n, a ≠ sloc as al (j0 * n) i := fun i hi e => ha ⟨i, hi, e⟩
-        have h1 := hmOff a fun i hi _ => hne i hi
-        rw [GroupLink.writeN_off _ _ _ fun i hi e => hne i (by omega) (e.trans (hadd_eq i))]
-        exact h1
-    · intro a ha
-      rw [GroupLink.writeN_off]
-      intro i hi e
-      exact ha (e ▸ (hadd_eq i ▸ (hsc2 hw).1 j0 i ⟨hj0, by omega⟩))
+          (∀ a, a ∉ ps.worder → writeN Mm ⟨as, al, o0⟩ bsC bsC.size a = Mm a) :=
+  sharedStoreBytes_ok (c := c) hinit hS
+    (fun _ _ _ hbs => by
+      obtain ⟨_, _, hty, hby⟩ := storeBytes_ok hsc hbs
+      obtain ⟨hbsz, s2, vbs⟩ := bytesOf_val hby
+      have hn0 : 0 < n := by rcases hty with ⟨_, _, _, _, _, _, rfl⟩ | ⟨k, _, _, _, _, rfl⟩; omega; cases k <;> simp [FKind.bits]
+      exact ⟨hn0, s2, fun V mf hV vc hvc => (store_enc c.L c.ftz hty hbsz (fun i hi => vbs V m0 mf hV i hi) hvc).2⟩)
+    hrun
 
 private theorem mload_step_ok {ety : Ty} {vn line n fuel : Nat} {l : Loc} {ls : List Loc}
     {acc : Array Val} {th thCur : CTh} {val : Val} {Mm : Loc → UInt8}

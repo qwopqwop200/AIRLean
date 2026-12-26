@@ -1,6 +1,7 @@
 import AIRLean.Sem.Finder
 import AIRLean.Sem.MonitorSound
 import AIRLean.Sem.Int
+import AIRLean.Sem.ProofUtil
 
 /-!
 # Soundness of the finder's shadow rules
@@ -21,12 +22,10 @@ plain load (`racySh`), the result of an atomic whose value the schedule chooses 
   only `Concrete.swapsTie` makes approximate is exact when no lane holds a NaN or a tie between
   different bits (`bitTie`). `untie_lane`: then `Float.minmax` gives the same bits with the
   operands in either order and either tie rule, so the back end's swap changes nothing.
-
-The rules are applied by the partial run loop (`fnext`), which is not proved.
 -/
 
 namespace AIRLean.Sem.FinderSoundSh
-open AIRLean.IR AIRLean.Sem AIRLean.Sem.Shadow AIRLean.Sem.Finder
+open AIRLean.IR AIRLean.Sem AIRLean.Sem.Shadow AIRLean.Sem.Finder AIRLean.Sem.ProofUtil
 
 /-! ## Bits of a `UInt64` -/
 
@@ -45,6 +44,7 @@ theorem bit_shr (x s : UInt64) (i : Nat) : bit (x >>> s) i = bit x (s.toNat % 64
 theorem bit_zero (i : Nat) : bit 0 i = false := by simp [bit]
 theorem bit_ge (x : UInt64) {i : Nat} (h : 64 ≤ i) : bit x i = false := by simp [bit, BitVec.getLsbD_of_ge _ _ h]
 theorem bit_one (i : Nat) : bit 1 i = decide (i = 0) := by simp [bit]
+theorem bit_toNat (x : UInt64) (j : Nat) : bit x j = x.toNat.testBit j := rfl
 
 theorem eq_zero_iff (x : UInt64) : x = 0 ↔ ∀ i, bit x i = false :=
   ⟨fun h i => h ▸ bit_zero i, fun h => ext_bits fun i => (h i).trans (bit_zero i).symm⟩
@@ -56,7 +56,7 @@ local macro_rules
 
 theorem shr_and_one (x s : UInt64) : ((x >>> s) &&& 1 == 1) = bit x (s.toNat % 64) := by
   apply Bool.eq_iff_iff.2; simp only [beq_iff_eq]
-  refine ⟨fun e => by have := congrArg (bit · 0) e; bit_simp at this; simpa using this,
+  exact ⟨fun e => by have := congrArg (bit · 0) e; bit_simp at this; simpa using this,
     fun hb => ext_bits fun i => by bit_simp; by_cases hi : i = 0 <;> simp [hi, hb]⟩
 
 /-- Bits of `x` and `y` agree outside `a`. -/
@@ -81,8 +81,7 @@ theorem narrow_zero {a keep shift fill sign : UInt64}
   split at h
   · next hc =>
     simp only [Bool.and_eq_true, bne_iff_ne, ne_eq] at hc
-    exact absurd ((eq_zero_iff _).2 fun i => by
-      have := (eq_zero_iff _).1 h i; rw [bit_or, Bool.or_eq_false_iff] at this; exact this.2) hc.1
+    exact absurd ((eq_zero_iff _).2 fun i => ((Bool.or_eq_false_iff.1 (bit_or _ _ i ▸ (eq_zero_iff _).1 h i)).2)) hc.1
   · next hc =>
     simp only [Bool.and_eq_true, bne_iff_ne, ne_eq, not_and, shr_and_one] at hc
     exact ⟨h, fun hf => by simpa using hc hf⟩
@@ -94,8 +93,7 @@ theorem partVal_agree {u t keep shift fill sign v w : UInt64}
       else (t &&& keep) >>> shift) = 0)
     (h : (v ^^^ w) &&& ~~~(u ||| t) = 0) :
     partVal keep shift fill sign v = partVal keep shift fill sign w := by
-  obtain ⟨hu1, hu2⟩ := narrow_zero hu; obtain ⟨ht1, ht2⟩ := narrow_zero ht
-  unfold partVal
+  obtain ⟨hu1, hu2⟩ := narrow_zero hu; obtain ⟨ht1, ht2⟩ := narrow_zero ht; unfold partVal
   have hcond : (fill != 0 && (v >>> sign) &&& 1 == 1) = (fill != 0 && (w >>> sign) &&& 1 == 1) := by
     cases hf : (fill != 0)
     · rfl
@@ -118,33 +116,27 @@ theorem partShadow_bitsExact {x : Sh} {b : Bad} {keep shift fill sign u t : UInt
     b.taint = false ∧ ∀ v w : UInt64, (v ^^^ w) &&& ~~~(u ||| t) = 0 →
       partVal keep shift fill sign v = partVal keep shift fill sign w := by
   unfold partShadow at h; rw [hp] at h; dsimp only at h
-  generalize hnu : (if (fill != 0 && (u >>> sign) &&& 1 == 1) = true then
-    ((u &&& keep) >>> shift) ||| fill else (u &&& keep) >>> shift) = nu at h
-  generalize hnt : (if (fill != 0 && (t >>> sign) &&& 1 == 1) = true then
-    ((t &&& keep) >>> shift) ||| fill else (t &&& keep) >>> shift) = nt at h
+  generalize hnu : (if (fill != 0 && (u >>> sign) &&& 1 == 1) = true then ((u &&& keep) >>> shift) ||| fill else (u &&& keep) >>> shift) = nu at h
+  generalize hnt : (if (fill != 0 && (t >>> sign) &&& 1 == 1) = true then ((t &&& keep) >>> shift) ||| fill else (t &&& keep) >>> shift) = nt at h
   by_cases h0 : nu = 0
-  · subst h0
-    by_cases h1 : b.taint = false ∧ nt = 0
+  · subst h0; by_cases h1 : b.taint = false ∧ nt = 0
     · exact ⟨h1.1, fun v w hvw => partVal_agree hnu (h1.2 ▸ hnt) hvw⟩
     · have hc : (b.taint || nt != 0) = true := by cases hb : b.taint <;> simp_all
       simp only [beq_self_eq_true, ↓reduceIte, hc, Sh.bitsExact, Bool.and_eq_true, beq_iff_eq] at h
       cases hl : x.lvl <;> simp [hl, Lvl.join] at h
-  · simp only [beq_iff_eq, h0, ↓reduceIte] at h
-    split at h <;> simp [Sh.bitsExact, hx, hv] at h
+  · simp only [beq_iff_eq, h0, ↓reduceIte] at h; split at h <;> simp [Sh.bitsExact, hx, hv] at h
 
 /-! ## Rules that only taint -/
 
 theorem taintOne_not_bitsExact (x : Sh) : (taintOne x).bitsExact = false := by simp [taintOne, Sh.bitsExact]
 
 theorem ptrSh_not_bitsExact (x : Sh) : (ptrSh x).bitsExact = false := by
-  unfold ptrSh; split
-  · simp [Sh.bitsExact]
-  · cases x.lvl <;> simp [Sh.bitsExact, Lvl.join]
+  unfold ptrSh; split; simp [Sh.bitsExact]; cases x.lvl <;> simp [Sh.bitsExact, Lvl.join]
 
 theorem racySh_not_bitsExact {b : Bad} (hb : b.kind = .race) (x : Sh) :
     (racySh b x).bitsExact = false := by simp [racySh, Sh.bitsExact, hb, Kind.varies]
 
-theorem raise_not_bitsExact (s : Sh) : s.raise.bitsExact = false := by simp [Sh.raise, Sh.bitsExact]
+theorem raise_not_bitsExact (s : Sh) : s.raise.bitsExact = false := rfl
 
 /-- A read-modify-write atomic's returned value is always the schedule's choice (`atomicDone`
 raises its shadow). -/
@@ -178,10 +170,8 @@ theorem noTie {ftz : Bool} {k : FKind} {a b : UInt64} (ht : DiffExec.bitTie ftz 
     simp only [hfa, hfb, Bool.or_self, Bool.not_false, Bool.true_eq_false, false_or, beq_eq_false_iff_ne] at ht
     exact ht
 
-theorem key_lt_or_gt {x y : UInt64} (h : x ≠ y) : x < y ∨ y < x := by
-  rcases Nat.lt_or_gt_of_ne (fun e => h (UInt64.toNat_inj.1 e)) with h | h
-  · exact .inl (UInt64.lt_iff_toNat_lt.2 h)
-  · exact .inr (UInt64.lt_iff_toNat_lt.2 h)
+theorem key_lt_or_gt {x y : UInt64} (h : x ≠ y) : x < y ∨ y < x :=
+  (Nat.lt_or_gt_of_ne fun e => h (UInt64.toNat_inj.1 e)).imp UInt64.lt_iff_toNat_lt.2 UInt64.lt_iff_toNat_lt.2
 
 /-- `Float.minmax` of operands that are not NaN and do not tie gives the same bits in either
 order, whatever the tie rule: `untie`'s exact result is the back end's with or without the
@@ -195,10 +185,8 @@ theorem untie_lane {ftz : Bool} {k : FKind} {a b : UInt64}
   · simp only [Float.minmax, ha, hb, Bool.false_eq_true, ↓reduceIte]
     have hlt : ∀ {x y : UInt64}, x < y → ¬ y < x ∧ x ≠ y ∧ y ≠ x := fun h =>
       ⟨fun h2 => absurd (UInt64.lt_trans h h2) (UInt64.lt_irrefl _),
-        fun he => absurd (he ▸ h) (UInt64.lt_irrefl _),
-        fun he => absurd (he ▸ h) (UInt64.lt_irrefl _)⟩
-    rcases key_lt_or_gt e with h | h <;>
-      obtain ⟨h', hne, hne'⟩ := hlt h <;>
+        fun he => absurd (he ▸ h) (UInt64.lt_irrefl _), fun he => absurd (he ▸ h) (UInt64.lt_irrefl _)⟩
+    rcases key_lt_or_gt e with h | h <;> obtain ⟨h', hne, hne'⟩ := hlt h <;>
       cases isMax <;> cases tf <;> cases tf' <;> simp [h, h', hne, hne', GT.gt]
 
 /-- `untie` changes a shadow only to exact, and only for a two-operand call at a line of
@@ -214,41 +202,29 @@ theorem untie_spec (o : DiffExec.Opts) (ins : Eval.PI) (regs : Array Val) (shOf 
       DiffExec.untie o ins regs shOf s = .exact := by
   unfold DiffExec.untie; split
   · next name fl args hop =>
-    split
-    · exact .inl rfl
-    · next hc =>
+    split; exact .inl rfl
+    next hc =>
       simp only [Bool.or_eq_true, Bool.not_eq_true', bne_iff_ne, ne_eq, not_or,
         Bool.not_eq_false, Decidable.not_not, Array.all_eq_true'] at hc
-      dsimp only; split
-      · exact .inl rfl
-      · next hc2 =>
+      dsimp only; split; exact .inl rfl
+      next hc2 =>
         simp only [Bool.or_eq_true, not_or, Bool.not_eq_true, Option.isSome_iff_ne_none,
           Decidable.not_not, bne_iff_ne, ne_eq] at hc2
         refine .inr ⟨name, fl, args, hop, hc.1.2, hc.1.1, hc.2, hc2.1.1.1, fun v hv => ?_, rfl⟩
-        have h := Array.any_eq_false'.1 hc2.1.1.2 v hv
-        split at h
-        · next k b => exact ⟨k, b, rfl, by simpa using h⟩
+        have h := Array.any_eq_false'.1 hc2.1.1.2 v hv; split at h
+        · exact ⟨_, _, rfl, by simpa using h⟩
         · simp at h
   · exact .inl rfl
 
-/-! ## `partVal` is the evaluator's narrowing
-
-For the `trunc`, `and`, `lshr` and `ashr` that `partOp` takes, `partVal` of its `(keep, shift,
-fill, sign)` computes what `Sem.Int` computes from a `w`-bit operand (`and`: the operand `x &&& k`,
-`lshr`: `x >>> k`, `ashr`: `Int.ashrE w x k`, `trunc`: `x &&& mask w`). -/
-
-theorem bit_toNat (x : UInt64) (j : Nat) : bit x j = x.toNat.testBit j := rfl
+/-! ## `partVal` is the evaluator's narrowing -/
 
 theorem bit_low {s : UInt64} (hs : s.toNat < 64) (j : Nat) :
     bit (((1 : UInt64) <<< s) - 1) j = decide (j < s.toNat) := by
   rw [bit_toNat]
   have h1 : ((1 : UInt64) <<< s).toNat = 2 ^ s.toNat := by
-    rw [UInt64.toNat_shiftLeft]; simp only [UInt64.toNat_one, Nat.mod_eq_of_lt hs, Nat.one_shiftLeft]
-    exact Nat.mod_eq_of_lt (Nat.pow_lt_pow_right (by omega) hs)
-  have h2 : (((1 : UInt64) <<< s) - 1).toNat = 2 ^ s.toNat - 1 := by
-    rw [UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.2 (by rw [h1, UInt64.toNat_one]; exact Nat.one_le_two_pow)),
-      h1, UInt64.toNat_one]
-  rw [h2, Nat.testBit_two_pow_sub_one]
+    rw [show s = s.toNat.toUInt64 from (UInt64.ofNat_toNat).symm]
+    simpa using u64_shl_toNat 1 s.toNat hs (by simp; exact Nat.pow_lt_pow_right (by omega) hs)
+  rw [u64_sub_toNat (by rw [h1, UInt64.toNat_one]; exact Nat.one_le_two_pow), h1, UInt64.toNat_one, Nat.testBit_two_pow_sub_one]
 
 theorem bit_mask {w : Nat} (hw : w ≤ 64) (j : Nat) : bit (mask w) j = decide (j < w) := by
   unfold mask; split
@@ -266,8 +242,7 @@ theorem partVal_nofill (keep shift sign x : UInt64) :
 theorem bit_width {w : Nat} (hw : w ≤ 64) {x : UInt64} (hx : x &&& ~~~mask w = 0) {j : Nat}
     (h : bit x j = true) : j < w := by
   have := congrArg (bit · j) hx; bit_simp at this; rw [bit_mask hw, h, Bool.true_and] at this
-  by_cases hj : j < 64
-  · simpa [hj] using this
+  by_cases hj : j < 64; · simpa [hj] using this
   · rw [bit_ge x (by omega)] at h; cases h
 
 private theorem bit_eq_false_of_ge {w : Nat} (hw : w ≤ 64) {x : UInt64} (hx : x &&& ~~~mask w = 0)
@@ -308,21 +283,16 @@ theorem partVal_and {w : Nat} (hw : w ≤ 64) {x : UInt64} (k : UInt64) (hx : x 
   cases h : bit x i with | false => simp | true => simp [bit_width hw hx h]
 
 /-- `lshr` by `k < w` of a `w`-bit operand: `x >>> k` (`Int.lshr` without flags). -/
-theorem partVal_lshr {w : Nat} (hw : w ≤ 64) {x k : UInt64} (hk : k.toNat < w)
-    (hx : x &&& ~~~mask w = 0) :
+theorem partVal_lshr {w : Nat} (hw : w ≤ 64) {x k : UInt64} (hk : k.toNat < w) (hx : x &&& ~~~mask w = 0) :
     partVal (mask w &&& ~~~((1 <<< k) - 1)) k 0 0 x = x >>> k := by
   rw [partVal_nofill]; refine ext_bits fun i => ?_
   have hk64 : k.toNat < 64 := by omega
   bit_simp; simp only [bit_mask hw, bit_low hk64, Nat.mod_eq_of_lt hk64]
-  cases h : bit x (k.toNat + i)
-  · simp
-  · have := bit_width hw hx h; simp [this]; omega
+  cases h : bit x (k.toNat + i); simp; have := bit_width hw hx h; simp [this]; omega
 
 private theorem bit_ite_fill (f : UInt64) (b : Bool) (i : Nat) :
     bit (if f != 0 && b then f else 0) i = (bit f i && b) := by
-  by_cases hf : f = 0
-  · subst hf; simp [bit_zero]
-  · cases b <;> simp [hf, bit_zero]
+  by_cases hf : f = 0; subst hf; simp [bit_zero]; cases b <;> simp [hf, bit_zero]
 
 /-- `ashr` by `k < w` of a `w`-bit operand: `Int.ashrE w x k` (`Int.ashr` without flags). -/
 theorem partVal_ashr {w : Nat} (h0 : 0 < w) (hw : w ≤ 64) {x k : UInt64} (hk : k.toNat < w)
@@ -359,8 +329,7 @@ theorem partVal_ashr {w : Nat} (h0 : 0 < w) (hw : w ≤ 64) {x k : UInt64} (hk :
   have hrhs : bit (Int.ashrE w x k) i = (X.sshiftRight k.toNat).getLsbD i := by rw [bit_toNat, hash]; rfl
   rw [hrhs, BitVec.getLsbD_sshiftRight, BitVec.msb_eq_getLsbD_last, hbit_x, hbit_x]
   change bit (partVal _ k fill _ x) i = _
-  unfold partVal; rw [hlow, hsign, bit_or, bit_shr, Nat.mod_eq_of_lt (by omega : k.toNat < 64),
-    bit_ite_fill, hfill]
+  unfold partVal; rw [hlow, hsign, bit_or, bit_shr, Nat.mod_eq_of_lt (by omega : k.toNat < 64), bit_ite_fill, hfill]
   by_cases hi : i < w
   · by_cases hki : k.toNat + i < w
     · simp only [show ¬ w ≤ i by omega, decide_false, Bool.not_false, Bool.true_and,

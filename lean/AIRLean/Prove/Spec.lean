@@ -1,4 +1,6 @@
 import AIRLean.Prove.Run
+import AIRLean.IR.LowerDefs
+import AIRLean.IR.EvalDomainDefs
 import Lean.Data.Json
 
 /-!
@@ -203,14 +205,12 @@ private def tokenizeGo : Nat → List Char → Array Tok → Except String (Arra
             match v with
             | some v => tokenizeGo fuel rest' (acc.push (.num v))
             | none => .error s!"bad number {t}"
-        else
-          match tokenizeDec (c :: cs) with
-          | .ok (tok, rest') => tokenizeGo fuel rest' (acc.push tok)
-          | .error e => .error e
-      | _ =>
-        match tokenizeDec (c :: cs) with
-        | .ok (tok, rest') => tokenizeGo fuel rest' (acc.push tok)
-        | .error e => .error e
+        else do
+          let (tok, rest') ← tokenizeDec (c :: cs)
+          tokenizeGo fuel rest' (acc.push tok)
+      | _ => do
+        let (tok, rest') ← tokenizeDec (c :: cs)
+        tokenizeGo fuel rest' (acc.push tok)
     else if c.isAlpha || c == '_' then
       let (ds, rest) := (c :: cs).span fun d => d.isAlphanum || d == '_'
       tokenizeGo fuel rest (acc.push (.id (String.ofList ds)))
@@ -374,30 +374,34 @@ private def isValidBufName (s : String) : Bool :=
   | [] => false
   | c :: cs => (c.isAlpha || c == '_') && cs.all fun d => d.isAlphanum || d == '_'
 
+private def parsePropNat (buf kind label s : String) : Except String Nat :=
+  match s.toNat? with
+  | some n => pure n
+  | none => throw s!"property {buf} {kind}: bad {label} '{s}'"
+
 def parseProperty (ws : List String) : Except String (String × BufProp) := do
   match ws with
   | buf :: kind :: args =>
-    unless isValidBufName buf do
-      throw s!"property: invalid buffer name '{buf}'"
+    unless isValidBufName buf do throw s!"property: invalid buffer name '{buf}'"
     match kind, args with
     | "injective", [] => pure (buf, .injective)
     | "identity", [] => pure (buf, .identity)
     | "range", [loS, hiS] =>
-      let some lo := loS.toNat? | throw s!"property {buf} range: bad lower bound '{loS}'"
-      let some hi := hiS.toNat? | throw s!"property {buf} range: bad upper bound '{hiS}'"
+      let lo ← parsePropNat buf kind "lower bound" loS
+      let hi ← parsePropNat buf kind "upper bound" hiS
       unless lo ≤ hi do throw s!"property {buf} range: lower bound {lo} > upper bound {hi}"
       pure (buf, .range lo hi)
     | "injective_within_rows", [rS, dS] =>
-      let some rowElems := rS.toNat? | throw s!"property {buf} injective_within_rows: bad row size '{rS}'"
-      let some distinctElems := dS.toNat? | throw s!"property {buf} injective_within_rows: bad distinct count '{dS}'"
+      let rowElems ← parsePropNat buf kind "row size" rS
+      let distinctElems ← parsePropNat buf kind "distinct count" dS
       unless rowElems > 0 do throw s!"property {buf} injective_within_rows: row size must be > 0"
       unless distinctElems > 0 && distinctElems ≤ rowElems do
         throw s!"property {buf} injective_within_rows: distinct count {distinctElems} must be in 1..{rowElems}"
       pure (buf, .injectiveWithinRows rowElems distinctElems)
     | "paged_digits", [sS, eS, pS] =>
-      let some slotsPerPage := sS.toNat? | throw s!"property {buf} paged_digits: bad slots_per_page '{sS}'"
-      let some elemBytes := eS.toNat? | throw s!"property {buf} paged_digits: bad elem_bytes '{eS}'"
-      let some pageStride := pS.toNat? | throw s!"property {buf} paged_digits: bad page_stride '{pS}'"
+      let slotsPerPage ← parsePropNat buf kind "slots_per_page" sS
+      let elemBytes ← parsePropNat buf kind "elem_bytes" eS
+      let pageStride ← parsePropNat buf kind "page_stride" pS
       unless slotsPerPage > 0 do throw s!"property {buf} paged_digits: slots_per_page must be > 0"
       unless elemBytes > 0 do throw s!"property {buf} paged_digits: elem_bytes must be > 0"
       unless slotsPerPage * elemBytes ≤ pageStride do
@@ -468,16 +472,13 @@ def parseLine (s : Spec) (line : String) : Except String Spec := do
     pure { s with properties := s.properties.push prop }
   | "alias" :: _ =>
     let toks ← tokenize rest
-    match toks.toList with
-    | [.id viewBuf, .sym "=", .id baseBuf, .sym "+", .num off] =>
-      unless isValidBufName viewBuf && isValidBufName baseBuf do
-        throw "alias VIEW = BASE + BYTE_OFFSET: invalid buffer name"
-      pure { s with aliases := s.aliases ++ [(viewBuf, baseBuf, off)] }
-    | [.id viewBuf, .sym "=", .id baseBuf] =>
-      unless isValidBufName viewBuf && isValidBufName baseBuf do
-        throw "alias VIEW = BASE + BYTE_OFFSET: invalid buffer name"
-      pure { s with aliases := s.aliases ++ [(viewBuf, baseBuf, 0)] }
-    | _ => throw "alias VIEW = BASE + BYTE_OFFSET"
+    let (viewBuf, baseBuf, off) ← match toks.toList with
+      | [.id v, .sym "=", .id b, .sym "+", .num o] => pure (v, b, o)
+      | [.id v, .sym "=", .id b] => pure (v, b, 0)
+      | _ => throw "alias VIEW = BASE + BYTE_OFFSET"
+    unless isValidBufName viewBuf && isValidBufName baseBuf do
+      throw "alias VIEW = BASE + BYTE_OFFSET: invalid buffer name"
+    pure { s with aliases := s.aliases ++ [(viewBuf, baseBuf, off)] }
   | ["allow_noop"] => pure { s with allowNoop := true }
   | "allow_noop" :: _ => throw "allow_noop takes no arguments"
   | "ensure_written" :: _ =>
@@ -492,24 +493,14 @@ def parseLine (s : Spec) (line : String) : Except String Spec := do
     | _ => throw "ensure_written BUF[LO..HI]"
   | "witness" :: _ =>
     let toks ← tokenize rest
-    match toks.toList with
-    | [.id buf, .sym "[", .num idx, .sym "]", .sym "=", .num val] =>
-      unless isValidBufName buf do
-        throw s!"witness: invalid buffer name '{buf}'"
-      pure { s with witnesses := s.witnesses ++ [(buf, idx, Int.ofNat val)] }
-    | [.id buf, .sym "[", .num idx, .sym "]", .sym "=", .sym "-", .num val] =>
-      unless isValidBufName buf do
-        throw s!"witness: invalid buffer name '{buf}'"
-      pure { s with witnesses := s.witnesses ++ [(buf, idx, -(Int.ofNat val))] }
-    | [.id buf, .sym "=", .num val] =>
-      unless isValidBufName buf do
-        throw s!"witness: invalid buffer name '{buf}'"
-      pure { s with witnesses := s.witnesses ++ [(buf, 0, Int.ofNat val)] }
-    | [.id buf, .sym "=", .sym "-", .num val] =>
-      unless isValidBufName buf do
-        throw s!"witness: invalid buffer name '{buf}'"
-      pure { s with witnesses := s.witnesses ++ [(buf, 0, -(Int.ofNat val))] }
-    | _ => throw "witness BUF[IDX] = VAL"
+    let (buf, idx, val) ← match toks.toList with
+      | [.id b, .sym "[", .num i, .sym "]", .sym "=", .num v] => pure (b, i, Int.ofNat v)
+      | [.id b, .sym "[", .num i, .sym "]", .sym "=", .sym "-", .num v] => pure (b, i, -(Int.ofNat v))
+      | [.id b, .sym "=", .num v] => pure (b, 0, Int.ofNat v)
+      | [.id b, .sym "=", .sym "-", .num v] => pure (b, 0, -(Int.ofNat v))
+      | _ => throw "witness BUF[IDX] = VAL"
+    unless isValidBufName buf do throw s!"witness: invalid buffer name '{buf}'"
+    pure { s with witnesses := s.witnesses ++ [(buf, idx, val)] }
   | w :: _ => throw s!"unknown statement {w}"
   | [] => pure s
 
@@ -667,16 +658,43 @@ def fltOp : String → Option Float.FBin
   | "+" => some .add | "-" => some .sub | "*" => some .mul | "/" => some .div
   | _ => none
 
+private def dmIntDomain : IR.EvalDomain.IntDomain Arg DM where
+  constInt w v := pure (.imm (v % 2 ^ w))
+  bin _ _ _ _ := fail "int binop"
+  icmp p w a b :=
+    match IR.Lower.canonICmpPair p a b with
+    | (.eq, x, y) => dm (·.eq w x y)
+    | (.ne, x, y) => do dm (·.not1 (← dm (·.eq w x y)))
+    | (.ult, x, y) => dm (·.cmp .ult w x y)
+    | (.ule, x, y) => dm (·.cmp .ule w x y)
+    | (.slt, x, y) => dm (·.cmp .slt w x y)
+    | (.sle, x, y) => dm (·.cmp .sle w x y)
+    | _ => fail "comparison"
+  ite w c t f := dm (·.ite w c t f)
+  resize w1 w2 signed x :=
+    if w1 == w2 then pure x
+    else if w1 < w2 then dm (if signed then (·.sext w1 w2 x) else (·.zext w1 w2 x))
+    else dm (·.extract w1 0 w2 x)
+  extractBit w i x := dm (·.extract w i 1 x)
+
+private def loopIdxTy (j : Nat) : STy :=
+  if j < 2 ^ 32 then .int 32 false else .int 64 false
+
+private def specFltUnOp (f : String) (k : FKind) (ftz : Bool) : Option Opq :=
+  match f with
+  | "fabs" => some (.fabs k)
+  | "floor" | "ceil" | "trunc" | "rint" | "round" => some (.fround (Float.rmodeOf f) false k ftz)
+  | "saturate" => some (.fsat k ftz)
+  | "sqrt" => some (.fsqrt k ftz)
+  | _ => none
+
 def fltCmp : String → Option FCmp
   | "<" => some .olt | "<=" => some .ole | ">" => some .ogt | ">=" => some .oge
   | _ => none
 
 def castTo (E : Env) (to : STy) (x : TV) : DM TV := do
   match x.ty, to with
-  | .int w s, .int v _ =>
-    if w == v then pure ⟨to, x.a⟩
-    else if w < v then pure ⟨to, ← dm (if s then (·.sext w v x.a) else (·.zext w v x.a))⟩
-    else pure ⟨to, ← dm (·.extract w 0 v x.a)⟩
+  | .int w s, .int v _ => pure ⟨to, ← dmIntDomain.resize w v s x.a⟩
   | .bool, .int v _ => pure ⟨to, ← dm (·.zext 1 v x.a)⟩
   | .int w s, .flt k => pure ⟨to, ← dm (·.opaque (.itof s w k) x.a)⟩
   | .flt k, .int w s => pure ⟨to, ← dm (·.opaque (.ftoi s w k) x.a)⟩
@@ -770,13 +788,13 @@ private def elabEAux (fuel : Nat) (E : Env) (e : Ex) : DM TV := do
       | "<" | "<=" | ">" | ">=" =>
         match a.ty with
         | .int w s =>
-          let (o, l, r) := match op with
-            | "<" => (if s then Symb.Op.slt else .ult, a.a, b.a)
-            | "<=" => (if s then Symb.Op.sle else .ule, a.a, b.a)
-            | ">" => (if s then Symb.Op.slt else .ult, b.a, a.a)
-            | _ => (if s then Symb.Op.sle else .ule, b.a, a.a)
-          pure ⟨.bool, ← dm (·.cmp o w l r)⟩
-        | .flt k => pure ⟨.bool, ← dm (FloatBV.opq · (.fcmp (fltCmp op).get! k E.ftz) a.a b.a)⟩
+          let p : ICmp := match op with
+            | "<" => if s then .slt else .ult | "<=" => if s then .sle else .ule
+            | ">" => if s then .sgt else .ugt | _ => if s then .sge else .uge
+          pure ⟨.bool, ← dmIntDomain.icmp p w a.a b.a⟩
+        | .flt k =>
+          let (p, l, r) := IR.Lower.canonFCmpPair (fltCmp op).get! a.a b.a
+          pure ⟨.bool, ← dm (FloatBV.opq · (.fcmp p k E.ftz) l r)⟩
         | .bool => fail s!"{op} on truth values"
       | _ =>
         match a.ty with
@@ -794,67 +812,39 @@ private def elabEAux (fuel : Nat) (E : Env) (e : Ex) : DM TV := do
       pure ⟨a.ty, ← dm (·.ite a.ty.width cv.a a.a b.a)⟩
     | .call f args =>
       match f, args with
-      | "sum", [.var k, lo, hi, body] =>
-        let lo ← elabENatOfAux fuel E lo
-        let hi ← elabENatOfAux fuel E hi
-        let mut acc : Option TV := none
-        for j in [lo:hi] do
-          let jty : STy := if j < 2 ^ 32 then .int 32 false else .int 64 false
-          let v ← elabEAux fuel { E with vars := (k, jty, j) :: E.vars } body
-          acc ← match acc, v.ty with
-            | _, .bool => fail "sum of truth values"
-            | none, _ => pure (some v)
-            | some s, .int w _ =>
-              unless s.ty == v.ty do fail s!"sum terms have different types: {s.ty.name} and {v.ty.name}"
-              pure (some ⟨s.ty, ← dm (·.bin .add w s.a v.a)⟩)
-            | some s, .flt k =>
-              unless s.ty == v.ty do fail s!"sum terms have different types: {s.ty.name} and {v.ty.name}"
-              pure (some ⟨s.ty, ← dm (·.opaque (.fbin .add k E.ftz) s.a v.a)⟩)
-        match acc with
-        | some s => pure s
-        | none => pure (constTV (.int 32 false) 0)
-      | "prod", [.var k, lo, hi, body] =>
-        let lo ← elabENatOfAux fuel E lo
-        let hi ← elabENatOfAux fuel E hi
-        let mut acc : Option TV := none
-        for j in [lo:hi] do
-          let jty : STy := if j < 2 ^ 32 then .int 32 false else .int 64 false
-          let v ← elabEAux fuel { E with vars := (k, jty, j) :: E.vars } body
-          let .int w _ := v.ty | fail "prod of non-integers"
-          acc ← match acc with
-            | none => pure (some v)
-            | some s =>
-              unless s.ty == v.ty do fail s!"prod terms have different types: {s.ty.name} and {v.ty.name}"
-              pure (some ⟨s.ty, ← dm (·.bin .mul w s.a v.a)⟩)
-        match acc with
-        | some s => pure s
-        | none =>
-          let jty : STy := if lo < 2 ^ 32 then .int 32 false else .int 64 false
-          match (elabEAux fuel { E with vars := (k, jty, lo) :: E.vars } body).run default with
-          | .ok (v, _) =>
-            match v.ty with
-            | .int _ _ => pure (constTV v.ty 1)
-            | _ => fail "prod of non-integers"
-          | .error _ => pure (constTV (.int 32 false) 1)
+      | "sum", [.var k, lo, hi, body] | "prod", [.var k, lo, hi, body]
       | "min_over", [.var k, lo, hi, body] | "max_over", [.var k, lo, hi, body] =>
         let lo ← elabENatOfAux fuel E lo
         let hi ← elabENatOfAux fuel E hi
-        unless lo < hi do fail s!"{f} requires a non-empty range"
-        let isMin := f == "min_over"
+        let isExt := f == "min_over" || f == "max_over"
+        if isExt then unless lo < hi do fail s!"{f} requires a non-empty range"
         let mut acc : Option TV := none
         for j in [lo:hi] do
-          let jty : STy := if j < 2 ^ 32 then .int 32 false else .int 64 false
-          let v ← elabEAux fuel { E with vars := (k, jty, j) :: E.vars } body
-          let .int w s := v.ty | fail s!"{f} of non-integers"
+          let v ← elabEAux fuel { E with vars := (k, loopIdxTy j, j) :: E.vars } body
+          if f == "sum" then
+            if v.ty == .bool then fail "sum of truth values"
+          else
+            unless (v.ty matches .int _ _) do fail s!"{f} of non-integers"
           acc ← match acc with
             | none => pure (some v)
             | some cur =>
               unless cur.ty == v.ty do fail s!"{f} terms have different types: {cur.ty.name} and {v.ty.name}"
-              let lt ← dm (·.cmp (if s then .slt else .ult) w cur.a v.a)
-              pure (some ⟨cur.ty, ← dm (if isMin then (·.ite w lt cur.a v.a) else (·.ite w lt v.a cur.a))⟩)
+              let res ← match f, cur.ty with
+                | "sum", .int w _ => dm (·.bin .add w cur.a v.a)
+                | "sum", .flt fk => dm (·.opaque (.fbin .add fk E.ftz) cur.a v.a)
+                | "prod", .int w _ => dm (·.bin .mul w cur.a v.a)
+                | _, .int w s => IR.EvalDomain.evalMinMax dmIntDomain s (f == "max_over") w cur.a v.a
+                | _, _ => fail s!"{f} of non-integers"
+              pure (some ⟨cur.ty, res⟩)
         match acc with
-        | some r => pure r
-        | none => fail s!"{f} requires a non-empty range"
+        | some s => pure s
+        | none =>
+          if f == "sum" then pure (constTV (.int 32 false) 0)
+          else if f == "prod" then
+            match (elabEAux fuel { E with vars := (k, loopIdxTy lo, lo) :: E.vars } body).run default with
+            | .ok (v, _) => if v.ty matches .int _ _ then pure (constTV v.ty 1) else fail "prod of non-integers"
+            | .error _ => pure (constTV (.int 32 false) 1)
+          else fail s!"{f} requires a non-empty range"
       | "fma", [x, y, z] =>
         let a ← elabEAux fuel E x
         let .flt k := a.ty | fail "fma of non-floats"
@@ -864,13 +854,8 @@ private def elabEAux (fuel : Nat) (E : Env) (e : Ex) : DM TV := do
       | "min", [x, y] | "max", [x, y] =>
         let (a, b) ← elabEPairAux fuel E x y
         let .int w s := a.ty | fail s!"{f} of non-integers"
-        let lt ← dm (·.cmp (if s then .slt else .ult) w a.a b.a)
-        pure ⟨a.ty, ← dm (if f == "min" then (·.ite w lt a.a b.a) else (·.ite w lt b.a a.a))⟩
+        pure ⟨a.ty, ← IR.EvalDomain.evalMinMax dmIntDomain s (f == "max") w a.a b.a⟩
       | "select", [c, x, y] => elabEAux fuel E (.cond c x y)
-      | "fabs", [x] =>
-        let a ← elabEAux fuel E x
-        let .flt k := a.ty | fail "fabs of a non-float"
-        pure ⟨a.ty, ← dm (FloatBV.opq · (.fabs k) a.a)⟩
       | "fmin", [x, y] | "fmax", [x, y] =>
         let (a, b) ← elabEPairAux fuel E x y
         let .flt k := a.ty | fail s!"{f} of non-floats"
@@ -879,18 +864,6 @@ private def elabEAux (fuel : Nat) (E : Env) (e : Ex) : DM TV := do
         let (a, b) ← elabEPairAux fuel E x y
         let .flt k := a.ty | fail s!"{f} of non-floats"
         pure ⟨a.ty, ← dm (fminmaxNaNDag · (f == "fmax_nan") k E.ftz a.a b.a)⟩
-      | "floor", [x] | "ceil", [x] | "trunc", [x] | "rint", [x] | "round", [x] =>
-        let a ← elabEAux fuel E x
-        let .flt k := a.ty | fail s!"{f} of a non-float"
-        pure ⟨a.ty, ← dm (·.opaque (.fround (Float.rmodeOf f) false k E.ftz) a.a)⟩
-      | "saturate", [x] =>
-        let a ← elabEAux fuel E x
-        let .flt k := a.ty | fail "saturate of a non-float"
-        pure ⟨a.ty, ← dm (FloatBV.opq · (.fsat k E.ftz) a.a)⟩
-      | "sqrt", [x] =>
-        let a ← elabEAux fuel E x
-        let .flt k := a.ty | fail "sqrt of a non-float"
-        pure ⟨a.ty, ← dm (·.opaque (.fsqrt k E.ftz) a.a)⟩
       | "bits", [x] =>
         let a ← elabEAux fuel E x
         let .flt k := a.ty | fail "bits of a non-float"
@@ -907,14 +880,21 @@ private def elabEAux (fuel : Nat) (E : Env) (e : Ex) : DM TV := do
         pure ⟨to, a.a⟩
       | "bitcast", [_, _] => fail "bitcast: first argument must be a type name"
       | t, [x] =>
-        match STy.parse t with
-        | some to =>
-          if isLit x then
-            match literalAs to x with
-            | some v => return v
-            | none => pure ()
-          castTo E to (← elabEAux fuel E x)
-        | none => fail s!"unknown function {f}"
+        match specFltUnOp t .float E.ftz with
+        | some _ =>
+          let a ← elabEAux fuel E x
+          let .flt k := a.ty | fail s!"{t} of a non-float"
+          let some o := specFltUnOp t k E.ftz | fail s!"unknown function {t}"
+          pure ⟨a.ty, ← dm (FloatBV.opq · o a.a)⟩
+        | none =>
+          match STy.parse t with
+          | some to =>
+            if isLit x then
+              match literalAs to x with
+              | some v => return v
+              | none => pure ()
+            castTo E to (← elabEAux fuel E x)
+          | none => fail s!"unknown function {f}"
       | _, _ => fail s!"unknown function {f} with {args.length} arguments"
 
 /-- Two operands of one type: a literal takes the other's type. -/
@@ -996,8 +976,7 @@ where
       let hi ← elabE.natOf E hi
       let mut acc : Arg := .imm 1
       for j in [lo:hi] do
-        let jty : STy := if j < 2 ^ 32 then .int 32 false else .int 64 false
-        let v ← go { E with vars := (x, jty, j) :: E.vars } rest
+        let v ← go { E with vars := (x, loopIdxTy j, j) :: E.vars } rest
         acc ← dm (·.and1 acc v)
       pure acc
 

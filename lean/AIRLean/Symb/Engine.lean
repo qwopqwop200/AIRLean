@@ -3,6 +3,8 @@ import AIRLean.Symb.SVal
 import AIRLean.Symb.Enum
 import AIRLean.Sem.Concrete
 import AIRLean.Sem.Eval
+import AIRLean.IR.CFG
+import AIRLean.IR.EvalDomainDefs
 
 /-!
 # Stage C's symbolic executor: state, solver, checks and memory (the port of `tests/symb_ref/engine.py`, formerly airlean/symb/)
@@ -557,17 +559,12 @@ def buildFn (f : Function) : FnInfo := Id.run do
   for b in f.blocks do
     for i in b.instrs do
       if let some r := i.res then defs := defs.insert r i
-  let mut labels : Std.HashMap String Nat := {}
-  for (b, k) in f.blocks.zipIdx do labels := labels.insert b.label k
+  let labels := AIRLean.IR.CFG.labelIndex f
   let mut succ : Array (Array Nat) := #[]
   let mut nphi : Array Nat := #[]
   for b in f.blocks do
     nphi := nphi.push (b.instrs.toList.takeWhile fun i => i.op matches IR.Op.phi _).length
-    let ls : List String := match b.instrs.back?.map (·.op) with
-      | some (IR.Op.br t) => [t]
-      | some (IR.Op.condbr _ t e) => [t, e]
-      | some (IR.Op.switch _ d cs) => d :: cs.map (·.2)
-      | _ => []
+    let ls := (b.instrs.back?.map fun i => AIRLean.IR.CFG.termTargets i.op).getD []
     succ := succ.push (ls.filterMap labels.get?).toArray
   let n := f.blocks.size
   let mut preds : Array (Array Nat) := Array.replicate n #[]
@@ -617,52 +614,9 @@ def buildFn (f : Function) : FnInfo := Id.run do
   for (h, body) in bodies do bodyMap := bodyMap.insert h body
   return { fn := f, labels, nphi, succ, preds, body := bodyMap, headerOf, defs }
 
-/-- Blocks from which a path reaches a block without successors (`compile.reaches_exit`). -/
-def reachesExit (fi : FnInfo) : Array Bool := Id.run do
-  let n := fi.succ.size
-  let mut seen := Array.replicate n false
-  let mut wl : Array Nat := #[]
-  for b in [0:n] do
-    if fi.succ[b]!.isEmpty then seen := seen.set! b true; wl := wl.push b
-  while !wl.isEmpty do
-    let x := wl.back!
-    wl := wl.pop
-    for p in fi.preds[x]! do
-      if !seen[p]! then seen := seen.set! p true; wl := wl.push p
-  return seen
-
-/-- Immediate post-dominators (`FnInfo.ipdom`): none for a block that only reaches the exit or
-cannot reach it. -/
-def ipdoms (fi : FnInfo) : Array (Option Nat) := Id.run do
-  let n := fi.succ.size
-  let exit := n
-  let all : Array Bool := Array.replicate (n + 1) true
-  let mut pdom : Array (Array Bool) := Array.replicate n all
-  pdom := pdom.push ((Array.replicate (n + 1) false).set! exit true)
-  let mut changed := true
-  while changed do
-    changed := false
-    for i in [0:n] do
-      let l := n - 1 - i
-      let ss := if fi.succ[l]!.isEmpty then #[exit] else fi.succ[l]!
-      let mut new := pdom[ss[0]!]!
-      for x in ss.extract 1 ss.size do
-        let px := pdom[x]!
-        new := (new.zip px).map fun (a, b) => a && b
-      new := new.set! l true
-      if new != pdom[l]! then
-        pdom := pdom.set! l new
-        changed := true
-  let live := reachesExit fi
-  let mut out : Array (Option Nat) := #[]
-  for l in [0:n] do
-    let cands := if live[l]! then
-        (List.range (n + 1)).filter fun c => c != l && pdom[l]![c]! else []
-    let best := cands.find? fun c => cands.all fun o => o == c || pdom[c]![o]!
-    out := out.push (match best with
-      | some b => if b == exit then none else some b
-      | none => none)
-  return out
+/-- Immediate post-dominators (`FnInfo.ipdom`) via `AIRLean.IR.CFG.ipdoms`: `none` for a block
+that only reaches the exit or cannot reach it. -/
+def ipdoms (fi : FnInfo) : Array (Option Nat) := AIRLean.IR.CFG.ipdoms fi.succ
 
 def ipdom (fi : Nat) (blk : Nat) : EM (Option Nat) := do
   match (← get).ipdoms.get? fi with
@@ -876,6 +830,29 @@ def addBound (tab : Tab) (m : Std.HashMap Tm (Nat × Nat)) (t : Tm) (lo hi : Nat
         | _, _ => m
       | _ => m
 
+private def addCmpBound (tab : Tab) (m : Std.HashMap Tm (Nat × Nat)) (aw : Nat)
+    (signed upper strict : Bool) (x : Tm) (k : Nat) : Std.HashMap Tm (Nat × Nat) :=
+  if signed then
+    if aw == 0 then m else
+    let half := 2 ^ (aw - 1)
+    if upper then
+      if strict then
+        if 0 < k && k < half && isNonNegHint tab m x then addBound tab m x 0 (k - 1) else m
+      else
+        if k < half && isNonNegHint tab m x then addBound tab m x 0 k else m
+    else if strict then
+      if k + 1 < half then addBound tab m x (k + 1) (half - 1) else m
+    else
+      if k < half then addBound tab m x k (half - 1) else m
+  else
+    let top := mask aw
+    if upper then
+      if strict then (if k > 0 then addBound tab m x 0 (k - 1) else m) else addBound tab m x 0 k
+    else if strict then
+      if k < top then addBound tab m x (k + 1) top else m
+    else
+      addBound tab m x k top
+
 def learnBounds (tab : Tab) (m : Std.HashMap Tm (Nat × Nat)) (c : Tm) (pos : Bool := true)
     (fuel : Nat := 16) : Std.HashMap Tm (Nat × Nat) :=
   match fuel with
@@ -885,100 +862,40 @@ def learnBounds (tab : Tab) (m : Std.HashMap Tm (Nat × Nat)) (c : Tm) (pos : Bo
     | none => m
     | some i =>
       let n := tab.node! i
+      let learnPair (p : Bool) :=
+        let m1 := learnBounds tab m (argTm 1 n.a) p fuel
+        let m2 := learnBounds tab m1 (argTm 1 n.b) p fuel
+        learnBounds tab m2 (argTm 1 n.a) p fuel
+      let cmpOne (signed isStrict : Bool) :=
+        let a := argTm n.aw n.a
+        let b := argTm n.aw n.b
+        match a.cv?, b.cv? with
+        | none, some k =>
+          addCmpBound tab m n.aw signed pos (if pos then isStrict else !isStrict) a k
+        | some k, none =>
+          addCmpBound tab m n.aw signed (!pos) (if pos then isStrict else !isStrict) b k
+        | _, _ => m
       match n.op with
       | .not => learnBounds tab m (argTm 1 n.a) (!pos) fuel
-      | .and =>
-        if pos then
-          let m1 := learnBounds tab m (argTm 1 n.a) true fuel
-          let m2 := learnBounds tab m1 (argTm 1 n.b) true fuel
-          learnBounds tab m2 (argTm 1 n.a) true fuel
-        else m
-      | .or =>
-        if !pos then
-          let m1 := learnBounds tab m (argTm 1 n.a) false fuel
-          let m2 := learnBounds tab m1 (argTm 1 n.b) false fuel
-          learnBounds tab m2 (argTm 1 n.a) false fuel
-        else m
+      | .and => if pos then learnPair true else m
+      | .or => if !pos then learnPair false else m
       | .eq =>
         let a := argTm n.aw n.a
         let b := argTm n.aw n.b
         let top := mask n.aw
-        match a.cv?, b.cv? with
-        | none, some k =>
-          if pos then addBound tab m a k k
-          else if k == 0 && top > 0 then addBound tab m a 1 top
-          else if k == top && top > 0 then addBound tab m a 0 (top - 1)
+        let applyEq (x : Tm) (k : Nat) :=
+          if pos then addBound tab m x k k
+          else if k == 0 && top > 0 then addBound tab m x 1 top
+          else if k == top && top > 0 then addBound tab m x 0 (top - 1)
           else m
-        | some k, none =>
-          if pos then addBound tab m b k k
-          else if k == 0 && top > 0 then addBound tab m b 1 top
-          else if k == top && top > 0 then addBound tab m b 0 (top - 1)
-          else m
-        | _, _ => m
-      | .ult =>
-        let a := argTm n.aw n.a
-        let b := argTm n.aw n.b
-        let top := mask n.aw
         match a.cv?, b.cv? with
-        | none, some k =>
-          if pos then (if k > 0 then addBound tab m a 0 (k - 1) else m)
-          else addBound tab m a k top
-        | some k, none =>
-          if pos then (if k < top then addBound tab m b (k + 1) top else m)
-          else addBound tab m b 0 k
+        | none, some k => applyEq a k
+        | some k, none => applyEq b k
         | _, _ => m
-      | .ule =>
-        let a := argTm n.aw n.a
-        let b := argTm n.aw n.b
-        let top := mask n.aw
-        match a.cv?, b.cv? with
-        | none, some k =>
-          if pos then addBound tab m a 0 k
-          else if k < top then addBound tab m a (k + 1) top else m
-        | some k, none =>
-          if pos then addBound tab m b k top
-          else if k > 0 then addBound tab m b 0 (k - 1) else m
-        | _, _ => m
-      | .slt =>
-        if n.aw == 0 then m else
-        let a := argTm n.aw n.a
-        let b := argTm n.aw n.b
-        let half := 2 ^ (n.aw - 1)
-        match a.cv?, b.cv? with
-        | none, some k =>
-          if pos then
-            if 0 < k && k < half && isNonNegHint tab m a then addBound tab m a 0 (k - 1) else m
-          else
-            -- !(a <s k) <-> k <=s a
-            if k < half then addBound tab m a k (half - 1) else m
-        | some k, none =>
-          if pos then
-            -- k <s b
-            if k + 1 < half then addBound tab m b (k + 1) (half - 1) else m
-          else
-            -- !(k <s b) <-> b <=s k
-            if k < half && isNonNegHint tab m b then addBound tab m b 0 k else m
-        | _, _ => m
-      | .sle =>
-        if n.aw == 0 then m else
-        let a := argTm n.aw n.a
-        let b := argTm n.aw n.b
-        let half := 2 ^ (n.aw - 1)
-        match a.cv?, b.cv? with
-        | none, some k =>
-          if pos then
-            if k < half && isNonNegHint tab m a then addBound tab m a 0 k else m
-          else
-            -- !(a <=s k) <-> k <s a
-            if k + 1 < half then addBound tab m a (k + 1) (half - 1) else m
-        | some k, none =>
-          if pos then
-            -- k <=s b
-            if k < half then addBound tab m b k (half - 1) else m
-          else
-            -- !(k <=s b) <-> b <s k
-            if 0 < k && k < half && isNonNegHint tab m b then addBound tab m b 0 (k - 1) else m
-        | _, _ => m
+      | .ult => cmpOne false true
+      | .ule => cmpOne false false
+      | .slt => cmpOne true true
+      | .sle => cmpOne true false
       | _ => m
 
 /-- Evaluate a sound unsigned interval for term `e` using learned path-condition bounds. -/
@@ -997,6 +914,10 @@ def evalInterval (tab : Tab) (bounds : Std.HashMap Tm (Nat × Nat)) (e : Tm) : N
         let n := tab.node! i
         let m := mask n.w
         let half := if n.w > 0 then 2 ^ (n.w - 1) else 0
+        let goBin (f : Nat → Nat → Nat → Nat → Nat × Nat) :=
+          let ((alo, ahi), memo) := go fuel (argTm n.w n.a) memo
+          let ((blo, bhi), memo) := go fuel (argTm n.w n.b) memo
+          (f alo ahi blo bhi, memo)
         let ((rlo, rhi), memo) := match n.op with
           | .const v => ((v, v), memo)
           | .var => ((0, min (tab.varHi i) m), memo)
@@ -1007,53 +928,20 @@ def evalInterval (tab : Tab) (bounds : Std.HashMap Tm (Nat × Nat)) (e : Tm) : N
           | .extract lo0 =>
             let ((alo, ahi), memo) := go fuel (argTm n.aw n.a) memo
             if lo0 == 0 && ahi ≤ m then ((alo, ahi), memo) else ((0, m), memo)
-          | .add =>
-            let ((alo, ahi), memo) := go fuel (argTm n.w n.a) memo
-            let ((blo, bhi), memo) := go fuel (argTm n.w n.b) memo
-            if ahi + bhi ≤ m then ((alo + blo, ahi + bhi), memo) else ((0, m), memo)
-          | .sub =>
-            let ((alo, ahi), memo) := go fuel (argTm n.w n.a) memo
-            let ((blo, bhi), memo) := go fuel (argTm n.w n.b) memo
-            if alo ≥ bhi then ((alo - bhi, ahi - blo), memo) else ((0, m), memo)
-          | .mul =>
-            let ((alo, ahi), memo) := go fuel (argTm n.w n.a) memo
-            let ((blo, bhi), memo) := go fuel (argTm n.w n.b) memo
-            if ahi * bhi ≤ m then ((alo * blo, ahi * bhi), memo) else ((0, m), memo)
-          | .shl =>
-            let ((alo, ahi), memo) := go fuel (argTm n.w n.a) memo
-            let ((blo, bhi), memo) := go fuel (argTm n.w n.b) memo
-            if blo == bhi && blo < n.w && ahi <<< blo ≤ m then ((alo <<< blo, ahi <<< blo), memo)
-            else ((0, m), memo)
-          | .lshr =>
-            let ((alo, ahi), memo) := go fuel (argTm n.w n.a) memo
-            let ((blo, bhi), memo) := go fuel (argTm n.w n.b) memo
-            if blo == bhi && blo < n.w then ((alo >>> blo, ahi >>> blo), memo) else ((0, ahi), memo)
-          | .ashr =>
-            let ((alo, ahi), memo) := go fuel (argTm n.w n.a) memo
-            let ((blo, bhi), memo) := go fuel (argTm n.w n.b) memo
-            if ahi < half then
-              if blo == bhi && blo < n.w then ((alo >>> blo, ahi >>> blo), memo) else ((0, ahi), memo)
-            else ((0, m), memo)
-          | .and =>
-            let ((_, ahi), memo) := go fuel (argTm n.w n.a) memo
-            let ((_, bhi), memo) := go fuel (argTm n.w n.b) memo
-            ((0, min ahi bhi), memo)
-          | .or =>
-            let ((alo, ahi), memo) := go fuel (argTm n.w n.a) memo
-            let ((blo, bhi), memo) := go fuel (argTm n.w n.b) memo
-            ((max alo blo, min m (np2m1 (max ahi bhi))), memo)
-          | .udiv =>
-            let ((alo, ahi), memo) := go fuel (argTm n.w n.a) memo
-            let ((blo, bhi), memo) := go fuel (argTm n.w n.b) memo
-            if blo > 0 then ((alo / bhi, ahi / blo), memo) else ((0, m), memo)
-          | .urem =>
-            let ((_, ahi), memo) := go fuel (argTm n.w n.a) memo
-            let ((blo, bhi), memo) := go fuel (argTm n.w n.b) memo
-            if blo > 0 then ((0, min ahi (bhi - 1)), memo) else ((0, m), memo)
-          | .ite =>
-            let ((alo, ahi), memo) := go fuel (argTm n.w n.a) memo
-            let ((blo, bhi), memo) := go fuel (argTm n.w n.b) memo
-            ((min alo blo, max ahi bhi), memo)
+          | .add => goBin fun alo ahi blo bhi => if ahi + bhi ≤ m then (alo + blo, ahi + bhi) else (0, m)
+          | .sub => goBin fun alo ahi blo bhi => if alo ≥ bhi then (alo - bhi, ahi - blo) else (0, m)
+          | .mul => goBin fun alo ahi blo bhi => if ahi * bhi ≤ m then (alo * blo, ahi * bhi) else (0, m)
+          | .shl => goBin fun alo ahi blo bhi =>
+            if blo == bhi && blo < n.w && ahi <<< blo ≤ m then (alo <<< blo, ahi <<< blo) else (0, m)
+          | .lshr => goBin fun alo ahi blo bhi =>
+            if blo == bhi && blo < n.w then (alo >>> blo, ahi >>> blo) else (0, ahi)
+          | .ashr => goBin fun alo ahi blo bhi =>
+            if ahi < half then (if blo == bhi && blo < n.w then (alo >>> blo, ahi >>> blo) else (0, ahi)) else (0, m)
+          | .and => goBin fun _ ahi _ bhi => (0, min ahi bhi)
+          | .or => goBin fun alo ahi blo bhi => (max alo blo, min m (np2m1 (max ahi bhi)))
+          | .udiv => goBin fun alo ahi blo bhi => if blo > 0 then (alo / bhi, ahi / blo) else (0, m)
+          | .urem => goBin fun _ ahi blo bhi => if blo > 0 then (0, min ahi (bhi - 1)) else (0, m)
+          | .ite => goBin fun alo ahi blo bhi => (min alo blo, max ahi bhi)
           | _ => ((0, m), memo)
         let (blo, bhi) := bounds.getD t (0, m)
         let fl := max rlo blo
@@ -1090,16 +978,11 @@ def assume (c : Tm) (m : Option Model) : EM Unit := do
 /-! ## Poison -/
 
 def pmerge (a b : Poi) : EM Poi := do
-  if a.isEmpty then
-    if b.size > POISON_CAP then
-      mark "poison-cap-truncated"
-      return b.extract 0 POISON_CAP
-    return b
-  if b.isEmpty then
-    if a.size > POISON_CAP then
-      mark "poison-cap-truncated"
-      return a.extract 0 POISON_CAP
-    return a
+  let cap (xs : Poi) : EM Poi :=
+    if xs.size > POISON_CAP then do mark "poison-cap-truncated"; return xs.extract 0 POISON_CAP
+    else return xs
+  if a.isEmpty then return ← cap b
+  if b.isEmpty then return ← cap a
   let mut out := a
   for (ln, c, m) in b do
     match out.findIdx? (·.1 == ln) with
@@ -1109,10 +992,7 @@ def pmerge (a b : Poi) : EM Poi := do
       match oc, c with
       | .t, _ | _, .t => out := out.set! i (ln, .t, om)
       | .c x, .c y => if x != y then out := out.set! i (ln, .c (← tm (orT [x, y])), om)
-  if out.size > POISON_CAP then
-    mark "poison-cap-truncated"
-    out := out.extract 0 POISON_CAP
-  return out
+  cap out
 
 def pguard (p : Poi) (c : Tm) : EM Poi :=
   p.mapM fun (ln, cond, m) => do
@@ -1509,35 +1389,31 @@ def ptrToInt (p : SV) : EM SV := do
 
 def gepValue (base : SV) (srcTy : Ty) (idx : Array (Ty × SV × Poi)) : EM (SV × Poi) := do
   let L ← ctxL
-  let mut poi : Poi := #[]
   let .p uid off0 := base | match base with
     | .pu _ => return (base, #[])
     | _ => abort "vector GEP"
-  let mut off := off0
-  let mut t := srcTy
-  let mut k := 0
-  for (ity, iv, ip) in idx do
+  let mut poi : Poi := #[]
+  for (_, _, ip) in idx do
     if !ip.isEmpty then poi ← pmerge poi ip
-    let mut scale := 0
-    if k == 0 then scale := tyAlloc L t
-    else
-      match L.resolve t with
-      | .struct fs p =>
-        if iv.isS then abort "non-constant struct index"
-        let offs := (L.fieldOffsets fs p).toOption.getD []
-        off ← tm (binop .add off (.i (offs.getD iv.iv 0)) 64)
-        t := fs.getD iv.iv .void
-        k := k + 1
-        continue
-      | .arr _ e => t := e; scale := tyAlloc L e
-      | .vec _ e => t := e; scale := tySize L e
-      | cur => abort s!"GEP into {repr cur}"
-    k := k + 1
-    match L.resolve ity with
-    | .int bits =>
-      let x ← tm (resize iv bits 64 true)
-      off ← tm do binop .add off (← binop .mul x (.i (scale % 2 ^ 64)) 64) 64
-    | _ => abort "vector GEP index"
+  let constIdx (pos : Nat) : Option Int :=
+    match idx[pos]? with
+    | some (_, .i v, _) => some (v : Int)
+    | _ => none
+  let steps ← match AIRLean.IR.EvalDomain.planGep L srcTy idx.size constIdx with
+    | .ok (steps, _) => pure steps
+    | .error msg => abort msg
+  let dom : AIRLean.IR.EvalDomain.GepDomain (Ty × SV) SV EM :=
+    { zero := pure (.i 0)
+      addConst := fun off c => tm (binop .add off (.i c) 64)
+      addScaled := fun off (ity, iv) sz =>
+        match L.resolve ity with
+        | .int bits => tm do
+          let x ← resize iv bits 64 true
+          binop .add off (← binop .mul x (.i (sz % 2 ^ 64)) 64) 64
+        | _ => abort "vector GEP index" }
+  let off ← AIRLean.IR.EvalDomain.evalGepFromM dom (fun pos =>
+    let (ity, iv, _) := idx.getD pos (.void, .none, #[])
+    pure (ity, iv)) off0 steps
   return (.p uid off, poi)
 
 def fz (k : FKind) (b : UInt64) : EM UInt64 := do
@@ -1619,17 +1495,16 @@ private def castAux (fuel : Nat) (op : CastOp) (x : SV) (st dt : Ty) (line : Nat
       | _ => return (.fs true, #[])
     | .fptosi | .fptoui =>
       let w := bits dt
+      let nm := if op == .fptosi then "fptosi" else "fptoui"
       match x, st with
       | .f _ b, .float k =>
-        let v := AIRLean.Sem.Float.truncI k (← fz k b)
         let (lo, hi) : Int × Int := if op == .fptosi then (-(2 ^ (w - 1) : Int), 2 ^ (w - 1) - 1)
           else (0, 2 ^ w - 1)
-        match v with
+        match AIRLean.Sem.Float.truncI k (← fz k b) with
         | some v =>
-          if v < lo || v > hi then
-            return (.i (toU v w), #[(line, .t, s!"{if op == .fptosi then "fptosi" else "fptoui"} out of range")])
-          return (.i (toU v w), #[])
-        | none => return (.i 0, #[(line, .t, s!"{if op == .fptosi then "fptosi" else "fptoui"} out of range")])
+          let p : Poi := if v < lo || v > hi then #[(line, .t, s!"{nm} out of range")] else #[]
+          return (.i (toU v w), p)
+        | none => return (.i 0, #[(line, .t, s!"{nm} out of range")])
       | .fs dd, _ => return (← freshInt w "f" dd, #[])
       | _, _ => return (← freshInt w "f" true, #[])
 
@@ -1706,14 +1581,15 @@ def setupThreads : EM Unit := do
     tg := tg.push tgk; lid := lid.push lidk; tsz := tsz.push tszk
     tpg := tpg.push tpgk; gsz := gsz.push gk
   let tidx ← b .add lid[0]! (← b .mul tsz[0]! (← b .add lid[1]! (← b .mul tsz[1]! lid[2]!)))
-  let tsz0_64 ← tm (resize tsz[0]! 32 64)
-  let tsz1_64 ← tm (resize tsz[1]! 32 64)
-  let tsz2_64 ← tm (resize tsz[2]! 32 64)
-  let nthr64 ← b .mul (← b .mul tsz0_64 tsz1_64 64) tsz2_64 64
-  let tv0_64 ← tm (resize Tv[0]! 32 64)
-  let tv1_64 ← tm (resize Tv[1]! 32 64)
-  let tv2_64 ← tm (resize Tv[2]! 32 64)
-  let dthr64 ← b .mul (← b .mul tv0_64 tv1_64 64) tv2_64 64
+  let mul3_64 (xs : Array SV) : EM SV := do
+    let a ← tm (resize xs[0]! 32 64)
+    let c0 ← tm (resize xs[1]! 32 64)
+    let d ← tm (resize xs[2]! 32 64)
+    b .mul (← b .mul a c0 64) d 64
+  let ceilDiv32 (x : SV) (d : Nat) : EM SV := do
+    tm (truncV (← b .udiv (← b .add x (.i (d - 1)) 64) (.i d) 64) 64 32)
+  let nthr64 ← mul3_64 tsz
+  let dthr64 ← mul3_64 Tv
   let lane ← b .urem tidx (.i SIMD)
   let mut pos := #[]
   for k in [0:3] do pos := pos.push (← b .add (← b .mul tg[k]! Tv[k]!) lid[k]!)
@@ -1722,20 +1598,16 @@ def setupThreads : EM Unit := do
     ("threadgroup_position_in_grid", tg), ("threads_per_threadgroup", tsz),
     ("dispatch_threads_per_threadgroup", Tv), ("threadgroups_per_grid", tpg),
     ("threads_per_grid", gsz), ("grid_origin", #[.i 0, .i 0, .i 0]), ("grid_size", gsz)]
-  let sgi ← b .udiv tidx (.i SIMD)
-  let sgn ← tm (truncV (← b .udiv (← b .add nthr64 (.i (SIMD - 1)) 64) (.i SIMD) 64) 64 32)
-  let dsgn ← tm (truncV (← b .udiv (← b .add dthr64 (.i (SIMD - 1)) 64) (.i SIMD) 64) 64 32)
-  let qi ← b .urem tidx (.i 4)
-  let qgi ← b .udiv tidx (.i 4)
-  let qgn ← tm (truncV (← b .udiv (← b .add nthr64 (.i 3) 64) (.i 4) 64) 64 32)
-  let dqgn ← tm (truncV (← b .udiv (← b .add dthr64 (.i 3) 64) (.i 4) 64) 64 32)
   let bi1 : Std.HashMap String SV := Std.HashMap.ofList [
     ("thread_index_in_threadgroup", tidx), ("thread_index_in_simdgroup", lane),
-    ("simdgroup_index_in_threadgroup", sgi), ("simdgroups_per_threadgroup", sgn),
-    ("dispatch_simdgroups_per_threadgroup", dsgn), ("threads_per_simdgroup", .i SIMD),
-    ("thread_execution_width", .i SIMD), ("thread_index_in_quadgroup", qi),
-    ("quadgroup_index_in_threadgroup", qgi), ("quadgroups_per_threadgroup", qgn),
-    ("dispatch_quadgroups_per_threadgroup", dqgn)]
+    ("simdgroup_index_in_threadgroup", ← b .udiv tidx (.i SIMD)),
+    ("simdgroups_per_threadgroup", ← ceilDiv32 nthr64 SIMD),
+    ("dispatch_simdgroups_per_threadgroup", ← ceilDiv32 dthr64 SIMD),
+    ("threads_per_simdgroup", .i SIMD), ("thread_execution_width", .i SIMD),
+    ("thread_index_in_quadgroup", ← b .urem tidx (.i 4)),
+    ("quadgroup_index_in_threadgroup", ← b .udiv tidx (.i 4)),
+    ("quadgroups_per_threadgroup", ← ceilDiv32 nthr64 4),
+    ("dispatch_quadgroups_per_threadgroup", ← ceilDiv32 dthr64 4)]
   modify fun en => { en with bi3, bi1, lane }
   if let some sp := sym then
     let cs ← tm sp.constraints

@@ -211,15 +211,11 @@ theorem frag_bounds : ∀ a : Fin 32,
 /-- `Tensor.index` is injective for any transpose flag. -/
 theorem index_injective (trans : Bool) {a b : Nat × Nat}
     (h : Tensor.index a trans = Tensor.index b trans) : a = b := by
-  cases a with | mk a1 a2 =>
-  cases b with | mk b1 b2 =>
+  cases a; cases b
   cases trans <;> simp only [Tensor.index, Bool.false_eq_true, ↓reduceIte] at h
-  · have hlist := congrArg Array.toList h
-    simp only [List.cons.injEq, and_true] at hlist
-    exact Prod.ext (Int.ofNat.inj hlist.2) (Int.ofNat.inj hlist.1)
-  · have hlist := congrArg Array.toList h
-    simp only [List.cons.injEq, and_true] at hlist
-    exact Prod.ext (Int.ofNat.inj hlist.1) (Int.ofNat.inj hlist.2)
+  all_goals (have hl := congrArg Array.toList h; simp only [List.cons.injEq, and_true] at hl)
+  · exact Prod.ext (Int.ofNat.inj hl.2) (Int.ofNat.inj hl.1)
+  · exact Prod.ext (Int.ofNat.inj hl.1) (Int.ofNat.inj hl.2)
 
 /-- The cooperative tile coordinate formula used in `Tensor.layout`: thread `t` (in `0 .. 32*gr*gc-1`),
 block-row index `kr`, block-col index `kc`, and pair offset `p ∈ {0, 1}` map to `(row, col)`. -/
@@ -522,10 +518,10 @@ theorem elemPtrAddr_injective {L : TensorLayout} {dt : DT} {base : Nat}
     (hi₁ : InBounds idx₁ L.ext) (hi₂ : InBounds idx₂ L.ext)
     (heq : elemPtrAddr base dt L.strides idx₁ = elemPtrAddr base dt L.strides idx₂) :
     idx₁ = idx₂ := by
-  have hbits := dt_bits_eq_eight_mul_size hbyte
-  refine elemPtrAddr_aligned_injective hstr hi₁ hi₂ ?_ ?_ heq
-  · rw [hbits, ← Nat.mul_assoc, Nat.mul_comm _ 8, Nat.mul_assoc]; exact Nat.mul_mod_right 8 _
-  · rw [hbits, ← Nat.mul_assoc, Nat.mul_comm _ 8, Nat.mul_assoc]; exact Nat.mul_mod_right 8 _
+  have hal : ∀ idx, elemOff idx L.strides * dt.bits % 8 = 0 := fun idx => by
+    rw [dt_bits_eq_eight_mul_size hbyte, ← Nat.mul_assoc, Nat.mul_comm _ 8, Nat.mul_assoc]
+    exact Nat.mul_mod_right 8 _
+  exact elemPtrAddr_aligned_injective hstr hi₁ hi₂ (hal idx₁) (hal idx₂) heq
 
 /-- **Sliced element-pointer equivalence**: taking an element pointer at `idx` from a sliced tensor
 descriptor (`base + elemByteOff dt (elemOff offs strides)`) yields the exact same backing byte

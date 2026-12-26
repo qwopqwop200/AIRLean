@@ -42,16 +42,16 @@ theorem PEnd.sameStop_refl {e : PEnd} (hnf : ∀ why, e ≠ .fault why)
   | fault why => exact (hnf why rfl).elim
   | join fn pc dp => exact (hnj fn pc dp rfl).elim
 
-/-- Shared obligation-guarding fold (`all` + `imp` over `q.obls`) used by `mergeOne_ok` and `mergeJoinOne_ok`. -/
+/-- Shared obligation-guarding fold (`all` + `mergePathObls`) used by `mergeOne_ok` and `mergeJoinOne_ok`. -/
 private theorem mergeObls_ok {conds : List Arg} {obls0 obls : Array (Arg × String)}
     {qObls : Array (Arg × String)} {pc : Arg} {d d2 d3 : Dag}
     (h1 : (dm (·.all conds)).run d = .ok (pc, d2))
-    (h2 : (qObls.toList.foldlM (fun (obls : Array (Arg × String)) (o, why) => do
-        pure (obls.push (← dm (·.imp pc o), why))) obls0).run d2 = .ok (obls, d3)) :
+    (h2 : (mergePathObls pc qObls obls0).run d2 = .ok (obls, d3)) :
     d.Sub d3 ∧ (∀ o ∈ obls0, o ∈ obls) ∧
     (∀ V mf, d3.Cons V m0 mf → (holds V pc ↔ ∀ x ∈ conds, holds V x)) ∧
     (∀ V mf, d3.Cons V m0 mf → (∀ o ∈ obls, holds V o.1) →
       (∀ o ∈ obls0, holds V o.1) ∧ ((∀ x ∈ conds, holds V x) → ∀ o ∈ qObls, holds V o.1)) := by
+  unfold mergePathObls at h2
   obtain ⟨s1, v1⟩ := all_val (DM.dm_ok h1)
   obtain ⟨s2, hsubO, v2⟩ := DM.foldlM_ok qObls.toList (fun xs obls d =>
       (∀ o ∈ obls0, o ∈ obls) ∧
@@ -345,17 +345,17 @@ theorem mergeSVAux_ok {cs : Array Arg} : ∀ (v0 : SV) {vs : Array SV} {d d' : D
     d.Sub d' ∧ ∀ V m0 mf, d'.Cons V m0 mf → ∀ i0, Pick V cs vs.size i0 →
       ∀ v, SVOK V vs[i0]! v → SVOK V r v
   | .int w _, vs, d, d', r, h => by
-    unfold mergeSVAux at h; dsimp only at h
+    unfold mergeSVAux mergeScalarSV at h; dsimp only at h
     exact mergeSVScalar_ok (mk := SV.int w)
       (fun v x e => by cases v <;> simp [intOf] at e; obtain ⟨rfl, rfl⟩ := e; rfl)
       (fun V x y v e hv => by simp only [SVOK] at hv ⊢; rw [hv, e]) h
   | .flt k _, vs, d, d', r, h => by
-    unfold mergeSVAux at h; dsimp only at h
+    unfold mergeSVAux mergeScalarSV at h; dsimp only at h
     exact mergeSVScalar_ok (mk := SV.flt k)
       (fun v x e => by cases v <;> simp [fltOf] at e; obtain ⟨rfl, rfl⟩ := e; rfl)
       (fun V x y v e hv => by simp only [SVOK] at hv ⊢; rw [hv, e]) h
   | .ptr as al _, vs, d, d', r, h => by
-    unfold mergeSVAux at h; dsimp only at h
+    unfold mergeSVAux mergeScalarSV at h; dsimp only at h
     exact mergeSVScalar_ok (mk := SV.ptr as al)
       (fun v x e => by cases v <;> simp [ptrOf] at e; obtain ⟨⟨rfl, rfl⟩, rfl⟩ := e; rfl)
       (fun V x y v e hv => by simp only [SVOK] at hv ⊢; rw [hv, e]) h
@@ -653,14 +653,20 @@ private theorem map_fold_pick_ok {K : Type} [BEq K] [Hashable K] [LawfulBEq K]
     · have hne : k ≠ k' := fun e => hk' (e ▸ List.mem_cons_self)
       rw [hout k' (fun h' => hk' (List.mem_cons_of_mem _ h')), ProofUtil.hashMap_get?_insert_ne _ _ hne]
 
-/-- The merged per-byte guards (`wcond` or `rcond`) match the picked path's guards on every byte in `ls`. -/
+/-- The merged written bytes (`mergeWrites`) satisfy `WrP` for every location in `worder`. -/
+theorem mergeWrites_ok (hinit : InitOK init tg m0) {live : Array (Path × Arg)} {worder : Array Loc}
+    {writes : List (Loc × Arg)} {d d' : Dag}
+    (h : (mergeWrites shared init (live.map (·.2)) live worder).run d = .ok (writes, d')) :
+    d.Sub d' ∧ writes.length = worder.toList.length ∧
+    ∀ i (h1 : i < writes.length) (h2 : i < worder.toList.length),
+      WrP m0 tg shared live worder.toList[i] writes[i] d' :=
+  DM.mapM_ok (WrP m0 tg shared live) (fun _ _ _ _ e => write_entry hinit e)
+    (fun _ _ _ _ hp hs => wrP_mono hp hs) _ _ _ _ h
+
+/-- The merged per-byte guards (`mergeConds`) match the picked path's guards on every byte in `ls`. -/
 theorem cond_fold_ok {live : Array (Path × Arg)} (getC : Path → Std.HashMap Loc Arg) :
     ∀ (ls : List Loc) (wc0 wc : Std.HashMap Loc Arg) (d d' : Dag),
-    (ls.foldlM (fun (wc : Std.HashMap Loc Arg) l => do
-        let wcs := live.map fun (pe : Path × Arg) => (getC pe.1).getD l (Arg.imm 0)
-        let g ← if wcs.all (· == Arg.imm 1) then pure (Arg.imm 1)
-                else chain 1 (live.map fun (pe : Path × Arg) => pe.2) wcs
-        pure (wc.insert l g)) wc0).run d = .ok (wc, d') →
+    (mergeConds (live.map (·.2)) live getC ls wc0).run d = .ok (wc, d') →
     d.Sub d' ∧ ∀ V mf, d'.Cons V m0 mf → ∀ i0, Pick V (live.map (·.2)) live.size i0 →
       (∀ l ∈ ls, holds V (wc.getD l (.imm 0)) ↔ holds V ((getC live[i0]!.1).getD l (.imm 0))) ∧
       (∀ l, l ∉ ls → wc.get? l = wc0.get? l) := fun ls wc0 wc d d' h =>
@@ -1136,18 +1142,16 @@ theorem tryMergeJoin_ok {p0 : Path} {arms : Array (Path × PEnd)} {fn jpc depth 
 theorem wmap_fold_contains (ws : List (Loc × Arg)) (l : Loc) :
     (ws.foldl (fun (m : Std.HashMap Loc Arg) (k, v) => m.insert k v) {}).contains l = true ↔
       ∃ e ∈ ws, e.1 = l := by
-  suffices ∀ (xs : List (Loc × Arg)) (m : Std.HashMap Loc Arg),
-      (xs.foldl (fun m (k, v) => m.insert k v) m).contains l = true ↔ (∃ e ∈ xs, e.1 = l) ∨ m.contains l = true by
-    simpa [Std.HashMap.contains_empty] using this ws {}
-  intro xs; induction xs with
+  suffices ∀ m : Std.HashMap Loc Arg,
+      (ws.foldl (fun m (k, v) => m.insert k v) m).contains l = true ↔ m.contains l = true ∨ ∃ e ∈ ws, e.1 = l by
+    simpa [Std.HashMap.contains_empty] using this {}
+  induction ws with
   | nil => intro m; simp
-  | cons kv rest ih =>
-    intro m; rcases kv with ⟨k, v⟩
-    rw [List.foldl_cons, ih, Std.HashMap.contains_insert]
+  | cons x xs ih =>
+    intro m; rw [List.foldl_cons, ih, Std.HashMap.contains_insert]
     simp only [Bool.or_eq_true, beq_iff_eq, List.mem_cons]
-    constructor
-    · rintro (⟨e, he, hel⟩ | hkl | hm); exact .inl ⟨e, .inr he, hel⟩; exact .inl ⟨(k, v), .inl rfl, hkl⟩; exact .inr hm
-    · rintro (⟨e, rfl | he, hel⟩ | hm); exact .inr (.inl hel); exact .inl ⟨e, he, hel⟩; exact .inr (.inr hm)
+    exact ⟨fun | .inl (.inl h) => .inr ⟨x, .inl rfl, h⟩ | .inl (.inr h) => .inl h | .inr ⟨e, he, hl⟩ => .inr ⟨e, .inr he, hl⟩,
+      fun | .inl h => .inl (.inr h) | .inr ⟨_, .inl rfl, h⟩ => .inl (.inl h) | .inr ⟨e, .inr he, hl⟩ => .inr ⟨e, he, hl⟩⟩
 
 theorem PEnd.beq_join_iff {e : PEnd} {fn pc dp : Nat} :
     (e == PEnd.join fn pc dp) = true ↔ e = PEnd.join fn pc dp := by

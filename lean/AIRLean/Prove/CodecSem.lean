@@ -18,9 +18,6 @@ open AIRLean.Symb AIRLean.IR AIRLean.Sem
 local macro "elim_ne_i1_at " h:ident hne:term : tactic =>
   `(tactic| (split at $h:ident <;> first | exact absurd ‹_› $hne | skip))
 
-local macro "elim_ne_i1 " hne:term : tactic =>
-  `(tactic| (split <;> first | exact absurd ‹_› $hne | skip))
-
 private theorem dm_ite_throw_ok {P : Prop} [Decidable P] {e : String} {α : Type} {m rest : DM α}
     {d d' : Dag} {r : α} (h : (if P then m else (throw e >>= fun (_ : PUnit) => rest)).run d = .ok (r, d')) :
     P ∧ m.run d = .ok (r, d') := by
@@ -72,8 +69,7 @@ theorem infoF_det (L : Layout) {f1 f2 : Nat} {ty : Ty} {i1 i2 : Info}
   · have := infoF_mono L (Nat.le_of_not_le hle) h2; rw [this] at h1; exact (Except.ok.inj h1).symm
 
 theorem infoF_resolve_eq (L : Layout) {f : Nat} {ty : Ty} {i : Info}
-    (h : L.infoF (f + 1) ty = .ok i) :
-    ∃ f', L.infoF f' (L.resolve ty) = .ok i := by
+    (h : L.infoF (f + 1) ty = .ok i) : ∃ f', L.infoF f' (L.resolve ty) = .ok i := by
   cases ty with
   | named nm =>
     unfold Layout.infoF at h; dsimp only at h
@@ -83,56 +79,41 @@ theorem infoF_resolve_eq (L : Layout) {f : Nat} {ty : Ty} {i : Info}
   | _ => exact ⟨f + 1, by simpa [Layout.resolve] using h⟩
 
 theorem info_size_int (L : Layout) {ty : Ty} {w : Nat} {ti : Info}
-    (hres : L.resolve ty = .int w) (hinfo : L.info ty = .ok ti) :
-    ti.size = (w + 7) / 8 := by
-  obtain ⟨f', hf'⟩ := infoF_resolve_eq L hinfo
-  rw [hres] at hf'
-  cases f' with
-  | zero => simp [Layout.infoF] at hf'
-  | succ f' => simp [Layout.infoF] at hf'; cases hf'; rfl
+    (hres : L.resolve ty = .int w) (hinfo : L.info ty = .ok ti) : ti.size = (w + 7) / 8 := by
+  obtain ⟨f', hf'⟩ := infoF_resolve_eq L hinfo; rw [hres] at hf'
+  cases f' with | zero => simp [Layout.infoF] at hf' | succ _ => simp [Layout.infoF] at hf'; cases hf'; rfl
 
 theorem info_size_float (L : Layout) {ty : Ty} {k : FKind} {ti : Info}
-    (hres : L.resolve ty = .float k) (hinfo : L.info ty = .ok ti) :
-    ti.size = k.bits / 8 := by
-  obtain ⟨f', hf'⟩ := infoF_resolve_eq L hinfo
-  rw [hres] at hf'
-  cases f' with
-  | zero => simp [Layout.infoF] at hf'
-  | succ f' => simp [Layout.infoF] at hf'; cases hf'; rfl
+    (hres : L.resolve ty = .float k) (hinfo : L.info ty = .ok ti) : ti.size = k.bits / 8 := by
+  obtain ⟨f', hf'⟩ := infoF_resolve_eq L hinfo; rw [hres] at hf'
+  cases f' with | zero => simp [Layout.infoF] at hf' | succ _ => simp [Layout.infoF] at hf'; cases hf'; rfl
 
 theorem info_size_vec (L : Layout) {ty e : Ty} {n : Nat} {ti ei : Info}
     (hres : L.resolve ty = .vec n e) (hne : L.resolve e ≠ .int 1)
-    (hinfo : L.info ty = .ok ti) (hei : L.info e = .ok ei) :
-    ti.size = ei.size * n := by
-  obtain ⟨f', hf'⟩ := infoF_resolve_eq L hinfo
-  rw [hres] at hf'
+    (hinfo : L.info ty = .ok ti) (hei : L.info e = .ok ei) : ti.size = ei.size * n := by
+  obtain ⟨f', hf'⟩ := infoF_resolve_eq L hinfo; rw [hres] at hf'
   cases f' with
   | zero => simp [Layout.infoF] at hf'
-  | succ f' =>
-    unfold Layout.infoF at hf'; dsimp only at hf'
-    elim_ne_i1_at hf' hne
+  | succ _ =>
+    unfold Layout.infoF at hf'; dsimp only at hf'; elim_ne_i1_at hf' hne
     obtain ⟨sub, hsub, hret⟩ := ProofUtil.except_bind_ok hf'
-    obtain ⟨fe, hfe⟩ := infoF_resolve_eq L hei
-    have := infoF_det L hsub hfe; subst this
-    cases hret; rfl
+    obtain ⟨_, hfe⟩ := infoF_resolve_eq L hei
+    cases infoF_det L hsub hfe; cases hret; rfl
 
 theorem info_size_arr (L : Layout) {ty e : Ty} {n : Nat} {ti ei : Info}
     (hres : L.resolve ty = .arr n e) (hinfo : L.info ty = .ok ti) (hei : L.info e = .ok ei) :
     ti.size = ei.alloc * n := by
-  obtain ⟨f', hf'⟩ := infoF_resolve_eq L hinfo
-  rw [hres] at hf'
+  obtain ⟨f', hf'⟩ := infoF_resolve_eq L hinfo; rw [hres] at hf'
   cases f' with
   | zero => simp [Layout.infoF] at hf'
-  | succ f' =>
+  | succ _ =>
     unfold Layout.infoF at hf'
     obtain ⟨sub, hsub, hret⟩ := ProofUtil.except_bind_ok hf'
-    have := infoF_det L hsub hei; subst this
-    cases hret; rfl
+    cases infoF_det L hsub hei; cases hret; rfl
 
 theorem codecSize_ok (L : Layout) (ftz : Bool) {ty : Ty} {n : Nat}
     (h : codecSize L ty = some n) :
-    0 < n ∧ (∃ ti, L.info ty = .ok ti ∧ ti.size = n) ∧
-    (Concrete.codec L ftz).size ty = n := by
+    0 < n ∧ (∃ ti, L.info ty = .ok ti ∧ ti.size = n) ∧ (Concrete.codec L ftz).size ty = n := by
   unfold codecSize at h
   split at h
   · cases hi : L.info ty with
@@ -145,7 +126,7 @@ theorem codecSize_ok (L : Layout) (ftz : Bool) {ty : Ty} {n : Nat}
       · cases h
   · cases h
 
-/-! ## Byte array helpers -/
+/-! ## Byte array & little-endian helpers -/
 
 private theorem nat_foldM_of_range {α : Type} {n : Nat} {f : (i : Nat) → i < n → α → R α}
     {g : α → Nat → R α} (hfg : ∀ i (hi : i < n) a, f i hi a = g a i) (a0 : α) :
@@ -153,20 +134,16 @@ private theorem nat_foldM_of_range {α : Type} {n : Nat} {f : (i : Nat) → i < 
   have helper : ∀ (L : (j : Nat) → j ≤ n → α → R α),
       (∀ h a, L 0 h a = .ok a) →
       (∀ j (h : j + 1 ≤ n) a, L (j + 1) h a = f (n - j - 1) (by omega) a >>= L j (by omega)) →
-      ∀ j (hj : j ≤ n) (a : α),
-        L j hj a = ((List.range n).drop (n - j)).foldlM g a := by
-    intro L hL0 hLs j
-    induction j with
+      ∀ j (hj : j ≤ n) (a : α), L j hj a = ((List.range n).drop (n - j)).foldlM g a := by
+    intro L hL0 hLs j; induction j with
     | zero => intro hj a; rw [hL0 hj a, Nat.sub_zero, List.drop_of_length_le (by simp)]; rfl
     | succ j ih =>
       intro hj a
       have hdrop : (List.range n).drop (n - (j + 1)) = (n - j - 1) :: (List.range n).drop (n - j) := by
-        rw [List.drop_eq_getElem_cons (by simp; omega), List.getElem_range]
-        rw [show n - (j + 1) = n - j - 1 by omega, show n - j - 1 + 1 = n - j by omega]
+        rw [List.drop_eq_getElem_cons (by simp; omega), List.getElem_range,
+          show n - (j + 1) = n - j - 1 by omega, show n - j - 1 + 1 = n - j by omega]
       rw [hLs j hj a, hdrop, List.foldlM_cons, hfg]
-      cases hga : g a (n - j - 1) with
-      | error _ => rfl
-      | ok a' => exact ih (by omega) a'
+      cases g a (n - j - 1) with | error _ => rfl | ok a' => exact ih (by omega) a'
   unfold Nat.foldM
   simpa using helper _ (fun _ _ => rfl) (fun _ _ _ => rfl) n (Nat.le_refl n) a0
 
@@ -184,7 +161,7 @@ theorem copyArgs_getElem! (dst src : Array Arg) (off : Nat) :
       (copyArgs dst src off)[j]! =
         if off ≤ j ∧ j < off + src.size then src[j - off]! else dst[j]! := by
   unfold copyArgs
-  have hgen : ∀ (m : Nat) (j : Nat), j < dst.size →
+  have hgen : ∀ (m j : Nat), j < dst.size →
       ((List.range m).foldl (fun a i => a.set! (off + i) src[i]!) dst)[j]! =
         if off ≤ j ∧ j < off + m then src[j - off]! else dst[j]! := by
     intro m; induction m with
@@ -219,11 +196,9 @@ theorem anyEq_ne_of_all (s : ByteArray) (o n : Nat) (c : UInt8) (hc0 : c ≠ 0)
 private theorem leL_lt : ∀ (l : List Nat), (∀ x ∈ l, x < 256) → leL l < 2 ^ (8 * l.length)
   | [], _ => by simp [leL]
   | x :: l, hx => by
-    have h1 := hx x (.head _)
-    have h2 := leL_lt l (fun y hy => hx y (.tail _ hy))
+    have h1 := hx x (.head _); have h2 := leL_lt l (fun y hy => hx y (.tail _ hy))
     simp only [leL, List.length_cons, Nat.mul_add, Nat.mul_one, Nat.pow_add]
-    have h256 : (2 : Nat) ^ 8 = 256 := rfl
-    omega
+    have h256 : (2 : Nat) ^ 8 = 256 := rfl; omega
 
 private theorem getLE_eq_leL_aux (d : ByteArray) :
     ∀ (n o : Nat), n ≤ 8 →
@@ -242,9 +217,7 @@ private theorem getLE_eq_leL_aux (d : ByteArray) :
     rw [UInt64.toNat_add, UInt64.toNat_mul, UInt8.toNat_toUInt64, show (256 : UInt64).toNat = 256 from rfl,
       Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt (by omega), hih, List.range_succ_eq_map,
       List.map_cons, List.map_map, Nat.add_zero, leL, Nat.mul_comm 256]
-    congr 2; congr 1
-    apply List.ext_getElem (by simp)
-    intro i _ _
+    congr 2; congr 1; apply List.ext_getElem (by simp); intro i _ _
     simp only [List.getElem_map, List.getElem_range, Function.comp, Nat.add_assoc, Nat.add_comm 1]
 
 private theorem putLE_get!_in (d : ByteArray) (o : Nat) (x : UInt64) (n j : Nat)
@@ -265,16 +238,50 @@ private theorem putLE_get!_in (d : ByteArray) (o : Nat) (x : UInt64) (n j : Nat)
         Nat.shiftRight_eq_div_pow, Nat.shiftRight_eq_div_pow, Nat.div_div_eq_div_mul]
       congr 2; rw [Nat.mul_succ, Nat.pow_add, Nat.mul_comm]
 
+/-! ## Shared codec simulation predicates -/
+
+private abbrev BytesMatch (V : Nat → PBV) (bs : Array Arg) (base : Nat) (dB : ByteArray) : Prop :=
+  ∀ i < bs.size, (dB.get! (base + i)).toNat = (bs[i]!.val V 8).toNat
+
+private abbrev BytesClean (n base : Nat) (sB : ByteArray) : Prop :=
+  ∀ i < n, sB.get! (base + i) ≠ stPoison ∧ sB.get! (base + i) ≠ stUndef
+
+private abbrev BytesNoPoison (n : Nat) (sB : ByteArray) : Prop :=
+  ∀ i < n, sB.get! i ≠ stPoison
+
+private abbrev DenseSpan (n off len : Nat) (sB sB' : ByteArray) : Prop :=
+  (∀ j < n, off ≤ j → j < off + len → sB'.get! j = stInit) ∧
+  (∀ j < n, (j < off ∨ off + len ≤ j) → sB'.get! j = sB.get! j)
+
+private abbrev DecPost (L : Layout) (fuel : Nat) (ty : Ty) (bs : Array Arg) (off : Nat)
+    (sv : SV) (d' : Dag) : Prop :=
+  ∀ (V : Nat → PBV) (m0 mf : Group.Loc → UInt8), d'.Cons V m0 mf →
+    ∀ (base : Nat) (dB sB : ByteArray),
+      BytesMatch V bs base dB → BytesClean bs.size base sB →
+      ∃ v, L.readF fuel ty dB sB (base + off) = .ok v ∧ SVOK V sv v
+
+private abbrev EncPost (L : Layout) (fuel : Nat) (ty : Ty) (sv : SV) (dst dst' : Array Arg)
+    (off : Nat) (d' : Dag) : Prop :=
+  ∀ (V : Nat → PBV) (m0 mf : Group.Loc → UInt8), d'.Cons V m0 mf →
+    ∀ (v : Val), SVOK V sv v →
+    ∀ (dB sB : ByteArray), dB.size = dst.size → sB.size = dst.size →
+      (∀ i < dst.size, (dB.get! i).toNat = (dst[i]!.val V 8).toNat) →
+      BytesNoPoison dst.size sB →
+      ∃ dB' sB', L.writeF fuel ty v dB sB off = .ok (dB', sB') ∧
+        dB'.size = dst.size ∧ sB'.size = dst.size ∧
+        (∀ i < dst.size, (dB'.get! i).toNat = (dst'[i]!.val V 8).toNat) ∧
+        BytesNoPoison dst.size sB' ∧
+        (∀ (ti : Info), isDenseF L fuel ty = true → L.info ty = .ok ti →
+          DenseSpan dst.size off ti.size sB sB')
+
 /-! ## `decodeBytesF` / `decodeBytes` soundness -/
 
 private theorem decodeLeafBytes_ok {bs : Array Arg} {off n : Nat} (hn_pos : 0 < n) (hn8 : n ≤ 8)
-    {d d1 : Dag} {raw : Arg}
-    (hfit : off + n ≤ bs.size)
+    {d d1 : Dag} {raw : Arg} (hfit : off + n ≤ bs.size)
     (h1 : (concatBytes ((Array.range n).map fun i => bs.getD (off + i) (.imm 0))).run d = .ok (raw, d1)) :
     d.Sub d1 ∧ ∀ (V : Nat → PBV) (m0 mf : Group.Loc → UInt8), d1.Cons V m0 mf →
       ∀ (base : Nat) (dB sB : ByteArray),
-        (∀ i < bs.size, (dB.get! (base + i)).toNat = (bs[i]!.val V 8).toNat) →
-        (∀ i < bs.size, sB.get! (base + i) ≠ stPoison ∧ sB.get! (base + i) ≠ stUndef) →
+        BytesMatch V bs base dB → BytesClean bs.size base sB →
         (getLE dB (base + off) n).toNat = (raw.val V (8 * n)).toNat ∧
         anyEq sB (base + off) stPoison n = false ∧
         anyEq sB (base + off) stUndef n = false := by
@@ -283,10 +290,8 @@ private theorem decodeLeafBytes_ok {bs : Array Arg} {off n : Nat} (hn_pos : 0 < 
   · have e1 := v1 V m0 mf hc
     rw [Array.size_map, Array.size_range] at e1
     rw [getLE_eq_leL_aux dB n (base + off) hn8, e1, vals8]
-    congr 1
-    rw [Array.toList_map, Array.toList_range, List.map_map]
-    apply List.ext_getElem (by simp)
-    intro i _ h2'
+    congr 1; rw [Array.toList_map, Array.toList_range, List.map_map]
+    apply List.ext_getElem (by simp); intro i _ h2'
     simp only [List.getElem_map, List.getElem_range, Function.comp]
     have hi : i < n := by simp at h2'; exact h2'
     have hlt : off + i < bs.size := by omega
@@ -297,50 +302,38 @@ private theorem decodeLeafBytes_ok {bs : Array Arg} {off n : Nat} (hn_pos : 0 < 
   · exact anyEq_ne_of_range sB (base + off) n stUndef fun j hj1 hj2 => by
       have := (hst (j - base) (by omega)).2; rwa [show base + (j - base) = j by omega] at this
 
-private theorem decodeSeq_ok (L : Layout) {fuel n stride : Nat} {e : Ty} {bs : Array Arg} {off : Nat}
-    {d d' : Dag} {es : List SV}
-    (he_ok : ∀ i {d0 d1 : Dag} {sv : SV}, (decodeBytesF L fuel e bs (off + i * stride)).run d0 = .ok (sv, d1) →
-      d0.Sub d1 ∧ ∀ (V : Nat → PBV) (m0 mf : Group.Loc → UInt8), d1.Cons V m0 mf →
-        ∀ (base : Nat) (dB sB : ByteArray),
-          (∀ j < bs.size, (dB.get! (base + j)).toNat = (bs[j]!.val V 8).toNat) →
-          (∀ j < bs.size, sB.get! (base + j) ≠ stPoison ∧ sB.get! (base + j) ≠ stUndef) →
-          ∃ v, L.readF fuel e dB sB (base + (off + i * stride)) = .ok v ∧ SVOK V sv v)
-    (h1 : ((List.range n).mapM fun i => decodeBytesF L fuel e bs (off + i * stride)).run d = .ok (es, d')) :
+/-- Parametric composite decode simulation covering `.vec`, `.arr`, and `.struct`. -/
+private theorem decodeItems_ok {α : Type} (L : Layout) (fuel : Nat) (bs : Array Arg) (off : Nat)
+    (tyOf : α → Ty) (offOf : α → Nat) (xs : List α) {d d' : Dag} {es : List SV}
+    (hitem : ∀ x {d0 d1 : Dag} {sv : SV},
+      (decodeBytesF L fuel (tyOf x) bs (off + offOf x)).run d0 = .ok (sv, d1) →
+      d0.Sub d1 ∧ DecPost L fuel (tyOf x) bs (off + offOf x) sv d1)
+    (h1 : (xs.mapM fun x => decodeBytesF L fuel (tyOf x) bs (off + offOf x)).run d = .ok (es, d')) :
     d.Sub d' ∧ ∀ (V : Nat → PBV) (m0 mf : Group.Loc → UInt8), d'.Cons V m0 mf →
       ∀ (base : Nat) (dB sB : ByteArray),
-        (∀ j < bs.size, (dB.get! (base + j)).toNat = (bs[j]!.val V 8).toNat) →
-        (∀ j < bs.size, sB.get! (base + j) ≠ stPoison ∧ sB.get! (base + j) ≠ stUndef) →
+        BytesMatch V bs base dB → BytesClean bs.size base sB →
         ∃ vs : List Val,
-          ((List.range n).mapM fun i => L.readF fuel e dB sB (base + off + i * stride)) = .ok vs ∧
+          (xs.mapM fun x => L.readF fuel (tyOf x) dB sB (base + off + offOf x)) = .ok vs ∧
           SVsOK V es vs := by
   obtain ⟨s1, hlen, hall⟩ := DM.mapM_ok
-    (fun i ev dd => ∀ (V : Nat → PBV) (m0 mf : Group.Loc → UInt8), dd.Cons V m0 mf →
-      ∀ (base : Nat) (dB sB : ByteArray),
-        (∀ j < bs.size, (dB.get! (base + j)).toNat = (bs[j]!.val V 8).toNat) →
-        (∀ j < bs.size, sB.get! (base + j) ≠ stPoison ∧ sB.get! (base + j) ≠ stUndef) →
-        ∃ v, L.readF fuel e dB sB (base + (off + i * stride)) = .ok v ∧ SVOK V ev v)
-    (fun i _ _ _ hm => he_ok i hm)
+    (fun x ev dd => DecPost L fuel (tyOf x) bs (off + offOf x) ev dd)
+    (fun x _ _ _ hm => hitem x hm)
     (fun _ _ _ _ hp hsub V m0 mf hc => hp V m0 mf (hc.mono hsub))
-    (List.range n) d es d' h1
+    xs d es d' h1
   refine ⟨s1, fun V m0 mf hc base dB sB hbytes hst => ?_⟩
-  have hlen' : es.length = n := by simpa using hlen
-  obtain ⟨vs, hml, hvlen, hrest⟩ := ProofUtil.list_mapM_range_except_ok (n := n)
-    (P := fun i v => ∀ (hi : i < es.length), SVOK V es[i] v)
-    (fun i hi => by
-      obtain ⟨v, hrv, hokv⟩ := hall i (by omega) (by simp; exact hi) V m0 mf hc base dB sB hbytes hst
-      simp only [List.getElem_range, ← Nat.add_assoc] at hrv
-      exact ⟨v, hrv, fun _ => hokv⟩)
-  exact ⟨vs, hml, svsOK_of_getElem (by omega) fun i h1 h2 => hrest i h2 h1⟩
+  obtain ⟨vs, hml, hvlen, hrest⟩ := ProofUtil.list_mapM_except_ok_of_forall
+    (f := fun x => L.readF fuel (tyOf x) dB sB (base + off + offOf x))
+    (P := fun k _ v => ∀ (hk : k < es.length), SVOK V es[k] v)
+    (fun k hk => by
+      obtain ⟨v, hrv, hokv⟩ := hall k (by omega) hk V m0 mf hc base dB sB hbytes hst
+      exact ⟨v, by rwa [Nat.add_assoc], fun _ => hokv⟩)
+  exact ⟨vs, hml, svsOK_of_getElem (by omega) fun i h1 h2 => hrest i h2 (by omega) h1⟩
 
 /-- Symbolic byte decoding simulates `Layout.readF` at arbitrary offset `off`. -/
 theorem decodeBytesF_ok (L : Layout) : ∀ (fuel : Nat) (ty : Ty) (bs : Array Arg) (off : Nat)
     {d d' : Dag} {sv : SV},
     (decodeBytesF L fuel ty bs off).run d = .ok (sv, d') →
-    d.Sub d' ∧ ∀ (V : Nat → PBV) (m0 mf : Group.Loc → UInt8), d'.Cons V m0 mf →
-      ∀ (base : Nat) (dB sB : ByteArray),
-        (∀ i < bs.size, (dB.get! (base + i)).toNat = (bs[i]!.val V 8).toNat) →
-        (∀ i < bs.size, sB.get! (base + i) ≠ stPoison ∧ sB.get! (base + i) ≠ stUndef) →
-        ∃ v, L.readF fuel ty dB sB (base + off) = .ok v ∧ SVOK V sv v
+    d.Sub d' ∧ DecPost L fuel ty bs off sv d'
   | 0, _, _, _, _, _, _, h => (DM.throw_ok h).elim
   | fuel + 1, ty, bs, off, d, d', sv, h => by
     unfold decodeBytesF at h
@@ -384,8 +377,7 @@ theorem decodeBytesF_ok (L : Layout) : ∀ (fuel : Nat) (ty : Ty) (bs : Array Ar
         simp only [hres, leafSize, show k.bits / 8 = n from rfl, hpo, hud,
           Bool.false_eq_true, ↓reduceIte, readLeaf]; rfl
       · show Val.flt k (getLE dB (base + off) n) = Val.flt k (Int.u64 (raw.val V k.bits))
-        congr 1; apply UInt64.toNat_inj.mp
-        rw [← hk8, hle_eq, hk8, u64_toNat hk64]
+        congr 1; apply UInt64.toNat_inj.mp; rw [← hk8, hle_eq, hk8, u64_toNat hk64]
     | vec n e =>
       rw [hres] at h; dsimp only at h
       have hne1 : L.resolve e ≠ .int 1 := fun he1 => by rw [he1] at h; exact DM.throw_ok h
@@ -394,9 +386,9 @@ theorem decodeBytesF_ok (L : Layout) : ∀ (fuel : Nat) (ty : Ty) (bs : Array Ar
       | error _ => rw [hei] at h; exact (DM.throw_ok h).elim
       | ok ei =>
         rw [hei] at h; dsimp only at h
-        obtain ⟨es, d1, h1, h2⟩ := DM.bind_ok h
-        obtain ⟨rfl, rfl⟩ := DM.pure_ok h2
-        obtain ⟨s1, hseq⟩ := decodeSeq_ok L (fun i _ _ _ hm => decodeBytesF_ok L fuel e bs (off + i * ei.size) hm) h1
+        obtain ⟨es, d1, h1, h2⟩ := DM.bind_ok h; obtain ⟨rfl, rfl⟩ := DM.pure_ok h2
+        obtain ⟨s1, hseq⟩ := decodeItems_ok L fuel bs off (fun _ => e) (· * ei.size) (List.range n)
+          (fun i _ _ _ hm => decodeBytesF_ok L fuel e bs (off + i * ei.size) hm) h1
         refine ⟨s1, fun V m0 mf hc base dB sB hbytes hst => ?_⟩
         obtain ⟨vs, hml, hvsok⟩ := hseq V m0 mf hc base dB sB hbytes hst
         refine ⟨.vec vs.toArray, ?_, by show SVsOK V es vs.toArray.toList; rwa [List.toList_toArray]⟩
@@ -408,45 +400,28 @@ theorem decodeBytesF_ok (L : Layout) : ∀ (fuel : Nat) (ty : Ty) (bs : Array Ar
       | error _ => rw [hei] at h; exact (DM.throw_ok h).elim
       | ok ei =>
         rw [hei] at h; dsimp only at h
-        obtain ⟨es, d1, h1, h2⟩ := DM.bind_ok h
-        obtain ⟨rfl, rfl⟩ := DM.pure_ok h2
-        obtain ⟨s1, hseq⟩ := decodeSeq_ok L (fun i _ _ _ hm => decodeBytesF_ok L fuel e bs (off + i * ei.alloc) hm) h1
+        obtain ⟨es, d1, h1, h2⟩ := DM.bind_ok h; obtain ⟨rfl, rfl⟩ := DM.pure_ok h2
+        obtain ⟨s1, hseq⟩ := decodeItems_ok L fuel bs off (fun _ => e) (· * ei.alloc) (List.range n)
+          (fun i _ _ _ hm => decodeBytesF_ok L fuel e bs (off + i * ei.alloc) hm) h1
         refine ⟨s1, fun V m0 mf hc base dB sB hbytes hst => ?_⟩
         obtain ⟨vs, hml, hvsok⟩ := hseq V m0 mf hc base dB sB hbytes hst
         refine ⟨.agg vs.toArray, ?_, by show SVsOK V es vs.toArray.toList; rwa [List.toList_toArray]⟩
         conv => lhs; unfold Layout.readF
-        simp only [hres, hei, bind, Except.bind,
-          Array.mapM_eq_mapM_toList, Array.toList_range, hml, pure, Except.pure]; rfl
+        simp only [hres, hei, bind, Except.bind, Array.mapM_eq_mapM_toList, Array.toList_range, hml, pure, Except.pure]; rfl
     | struct fs packed =>
       rw [hres] at h; dsimp only at h
       cases hoffs : L.fieldOffsets fs packed with
       | error _ => rw [hoffs] at h; exact (DM.throw_ok h).elim
       | ok offs =>
         rw [hoffs] at h; dsimp only at h
-        obtain ⟨es, d1, h1, h2⟩ := DM.bind_ok h
-        obtain ⟨rfl, rfl⟩ := DM.pure_ok h2
-        obtain ⟨s1, hlen, hall⟩ := DM.mapM_ok
-          (fun (p : Ty × Nat) ev dd => ∀ (V : Nat → PBV) (m0 mf : Group.Loc → UInt8), dd.Cons V m0 mf →
-            ∀ (base : Nat) (dB sB : ByteArray),
-              (∀ j < bs.size, (dB.get! (base + j)).toNat = (bs[j]!.val V 8).toNat) →
-              (∀ j < bs.size, sB.get! (base + j) ≠ stPoison ∧ sB.get! (base + j) ≠ stUndef) →
-              ∃ v, L.readF fuel p.1 dB sB (base + (off + p.2)) = .ok v ∧ SVOK V ev v)
-          (fun p _ _ _ hm => decodeBytesF_ok L fuel p.1 bs (off + p.2) hm)
-          (fun _ _ _ _ hp hsub V m0 mf hc => hp V m0 mf (hc.mono hsub))
-          (fs.zip offs) d es d' h1
+        obtain ⟨es, d1, h1, h2⟩ := DM.bind_ok h; obtain ⟨rfl, rfl⟩ := DM.pure_ok h2
+        obtain ⟨s1, hseq⟩ := decodeItems_ok L fuel bs off Prod.fst Prod.snd (fs.zip offs)
+          (fun p _ _ _ hm => decodeBytesF_ok L fuel p.1 bs (off + p.2) hm) h1
         refine ⟨s1, fun V m0 mf hc base dB sB hbytes hst => ?_⟩
-        obtain ⟨vs, hml, hvlen, hrest⟩ := ProofUtil.list_mapM_except_ok_of_forall
-          (f := fun (p : Ty × Nat) => L.readF fuel p.1 dB sB (base + off + p.2))
-          (P := fun k _ v => ∀ (hk : k < es.length), SVOK V es[k] v)
-          (fun k hk => by
-            obtain ⟨v, hrv, hokv⟩ := hall k (by omega) hk V m0 mf hc base dB sB hbytes hst
-            exact ⟨v, by rwa [Nat.add_assoc], fun _ => hokv⟩)
-        refine ⟨.agg vs.toArray, ?_, ?_⟩
-        · conv => lhs; unfold Layout.readF
-          simp only [hres, hoffs, bind, Except.bind, hml, pure, Except.pure]
-        · show SVsOK V es vs.toArray.toList
-          rw [List.toList_toArray]
-          exact svsOK_of_getElem (by omega) fun i h1 h2 => hrest i h2 (by omega) h1
+        obtain ⟨vs, hml, hvsok⟩ := hseq V m0 mf hc base dB sB hbytes hst
+        refine ⟨.agg vs.toArray, ?_, by show SVsOK V es vs.toArray.toList; rwa [List.toList_toArray]⟩
+        conv => lhs; unfold Layout.readF
+        simp only [hres, hoffs, bind, Except.bind, hml, pure, Except.pure]
     | void | ptr _ _ | label | metadata | named _ | func _ _ =>
       rw [hres] at h; exact (DM.throw_ok h).elim
 
@@ -455,8 +430,7 @@ theorem decodeBytes_ok_mem_at (L : Layout) {ty : Ty} {bs : Array Arg} {d d' : Da
     (h : (decodeBytes L ty bs).run d = .ok (sv, d')) :
     d.Sub d' ∧ ∀ (V : Nat → PBV) (m0 mf : Group.Loc → UInt8), d'.Cons V m0 mf →
       ∀ (base : Nat) (dB sB : ByteArray),
-        (∀ i < bs.size, (dB.get! (base + i)).toNat = (bs[i]!.val V 8).toNat) →
-        (∀ i < bs.size, sB.get! (base + i) ≠ stPoison ∧ sB.get! (base + i) ≠ stUndef) →
+        BytesMatch V bs base dB → BytesClean bs.size base sB →
         ∃ v, L.decode ty dB sB base = .ok v ∧ SVOK V sv v := by
   obtain ⟨hsub, hok⟩ := decodeBytesF_ok L layoutFuel ty bs 0 h
   exact ⟨hsub, fun V m0 mf hc base dB sB hb hs => by simpa [Layout.decode] using hok V m0 mf hc base dB sB hb hs⟩
@@ -492,8 +466,7 @@ theorem decodeBytes_ok_codec (L : Layout) (ftz : Bool) {ty : Ty} {bs : Array Arg
   refine ⟨v, ?_, hsv⟩
   simp only [Concrete.codec, Concrete.size] at hsz ⊢
   have hnotlt : ¬ (Concrete.size L ty < dB.size) := by simp only [Concrete.size] at hsz ⊢; omega
-  simp only [Concrete.size] at hnotlt
-  simp only [hnotlt, ↓reduceIte]; exact hdv
+  simp only [Concrete.size] at hnotlt; simp only [hnotlt, ↓reduceIte]; exact hdv
 
 /-! ## `encodeBytesF` / `encodeBytes` soundness -/
 
@@ -504,13 +477,11 @@ private theorem encodeLeafBytes_ok {aw n : Nat} {x : Arg} {dst bs : Array Arg} {
       ∀ (u : UInt64), u.toNat = (x.val V aw).toNat →
       ∀ (dB sB : ByteArray), dB.size = dst.size → sB.size = dst.size →
         (∀ i < dst.size, (dB.get! i).toNat = (dst[i]!.val V 8).toNat) →
-        (∀ i < dst.size, sB.get! i ≠ stPoison) →
+        BytesNoPoison dst.size sB →
         (putLE dB off u n).size = dst.size ∧ (fill sB off stInit n).size = dst.size ∧
         (∀ i < dst.size, ((putLE dB off u n).get! i).toNat = ((copyArgs dst bs off)[i]!.val V 8).toNat) ∧
-        (∀ i < dst.size, (fill sB off stInit n).get! i ≠ stPoison) ∧
-        ∀ (sz : Nat), sz = n →
-          (∀ j < dst.size, off ≤ j → j < off + sz → (fill sB off stInit n).get! j = stInit) ∧
-          (∀ j < dst.size, (j < off ∨ off + sz ≤ j) → (fill sB off stInit n).get! j = sB.get! j) := by
+        BytesNoPoison dst.size (fill sB off stInit n) ∧
+        ∀ (sz : Nat), sz = n → DenseSpan dst.size off sz sB (fill sB off stInit n) := by
   obtain ⟨hbsz, hs1, hv1⟩ := bytesOf_val h1
   refine ⟨copyArgs_size dst bs off, hs1, fun V m0 mf hc u hu dB sB hdSz hsSz hbytes hnp =>
     ⟨by rw [size_putLE, hdSz], by rw [size_fill, hsSz], ?_, ?_, ?_⟩⟩
@@ -530,149 +501,191 @@ private theorem encodeLeafBytes_ok {aw n : Nat} {x : Arg} {dst bs : Array Arg} {
   · intro sz hsz; exact ⟨fun j _ h1 h2 => by rw [get!_fill, ite_eq_left (by omega)],
       fun j _ hout => by rw [get!_fill, ite_eq_right (by omega)]⟩
 
+/-- Contiguous dense coverage of `[cur, target)` by a list of `(ty, relOffset)` fields. -/
+private def DenseItems (L : Layout) (fuel : Nat) : Nat → Nat → List (Ty × Nat) → Prop
+  | cur, target, [] => cur = target
+  | cur, target, (f, fo) :: rest =>
+    ∃ fi, L.info f = .ok fi ∧ fo = cur ∧ isDenseF L fuel f = true ∧
+      DenseItems L fuel (cur + fi.size) target rest
+
+private theorem denseItems_le (L : Layout) (fuel : Nat) :
+    ∀ {cur target : Nat} {lst : List (Ty × Nat)}, DenseItems L fuel cur target lst → cur ≤ target
+  | _, _, [], h => by simp only [DenseItems] at h; omega
+  | _, _, (_, _) :: _, ⟨_, _, _, _, hrest⟩ => by have := denseItems_le L fuel hrest; omega
+
+private theorem denseItems_of_go (L : Layout) (fuel : Nat) (ti : Info) :
+    ∀ (lst : List (Ty × Nat)) (cur : Nat),
+      isDenseF.go L fuel ti cur lst = true → DenseItems L fuel cur ti.size lst
+  | [], cur, hg => by simp only [isDenseF.go, beq_iff_eq] at hg; exact hg
+  | (f, fo) :: rest, cur, hg => by
+    unfold isDenseF.go at hg
+    cases hfi : L.info f with
+    | error _ => rw [hfi] at hg; cases hg
+    | ok fi =>
+      rw [hfi] at hg; dsimp only at hg; simp only [Bool.and_eq_true, beq_iff_eq] at hg
+      exact ⟨fi, hfi, hg.1.1, hg.1.2, denseItems_of_go L fuel ti rest (cur + fi.size) hg.2⟩
+
+private theorem denseItems_of_seq (L : Layout) (fuel : Nat) {e : Ty} {ei : Info} {stride : Nat}
+    (hei : L.info e = .ok ei) (heq : ei.size = stride) (hde : isDenseF L fuel e = true) :
+    ∀ (k cur : Nat),
+      DenseItems L fuel cur (cur + k * stride) ((List.range k).map fun i => (e, cur + i * stride))
+  | 0, cur => by simp [DenseItems]
+  | k + 1, cur => by
+    rw [List.range_succ_eq_map, List.map_cons, List.map_map]
+    refine ⟨ei, hei, by simp, hde, ?_⟩
+    have hih := denseItems_of_seq L fuel hei heq hde k (cur + stride)
+    rw [show cur + ei.size = cur + stride by omega,
+      show cur + (k + 1) * stride = cur + stride + k * stride by rw [Nat.succ_mul]; omega]
+    have hmap : ((List.range k).map ((fun i => (e, cur + i * stride)) ∘ Nat.succ)) =
+        ((List.range k).map fun i => (e, cur + stride + i * stride)) :=
+      List.map_congr_left fun i _ => by simp only [Function.comp, Prod.mk.injEq, true_and, Nat.succ_mul]; omega
+    rw [hmap]; exact hih
+
+/-- Parametric composite encode simulation covering `.vec`, `.arr`, and `.struct`. -/
+private theorem encodeItems_ok (L : Layout) (fuel off : Nat)
+    (he_ok : ∀ f ev acc fo {d0 d1 : Dag} {acc' : Array Arg},
+      (encodeBytesF L fuel f ev acc (off + fo)).run d0 = .ok (acc', d1) →
+      acc'.size = acc.size ∧ d0.Sub d1 ∧ EncPost L fuel f ev acc acc' (off + fo) d1) :
+    ∀ (l : List (Ty × Nat × SV)) (acc : Array Arg) (dd : Dag) (r : Array Arg) (dd' : Dag),
+      (l.foldlM (fun acc (f, fo, ev) => encodeBytesF L fuel f ev acc (off + fo)) acc).run dd = .ok (r, dd') →
+      r.size = acc.size ∧ dd.Sub dd' ∧
+      ∀ (V : Nat → PBV) (m0 mf : Group.Loc → UInt8), dd'.Cons V m0 mf →
+      ∀ (vs : List Val), SVsOK V (l.map fun x => x.2.2) vs →
+      ∀ (dB sB : ByteArray), dB.size = acc.size → sB.size = acc.size →
+        (∀ i < acc.size, (dB.get! i).toNat = (acc[i]!.val V 8).toNat) →
+        BytesNoPoison acc.size sB →
+        ∃ dB' sB',
+          ((l.map fun x => x.1).zip ((l.map fun x => x.2.1).zip vs)).foldlM
+            (fun ds (f, fo, e) => L.writeF fuel f e ds.1 ds.2 (off + fo)) (dB, sB) = .ok (dB', sB') ∧
+          dB'.size = acc.size ∧ sB'.size = acc.size ∧
+          (∀ i < acc.size, (dB'.get! i).toNat = (r[i]!.val V 8).toNat) ∧
+          BytesNoPoison acc.size sB' ∧
+          ∀ (cur target : Nat),
+            DenseItems L fuel cur target (l.map fun x => (x.1, x.2.1)) →
+            (∀ j < acc.size, off ≤ j → j < off + cur → sB.get! j = stInit) →
+            (∀ j < acc.size, off ≤ j → j < off + target → sB'.get! j = stInit) ∧
+            (∀ j < acc.size, (j < off + cur ∨ off + target ≤ j) → sB'.get! j = sB.get! j)
+  | [], acc, dd, r, dd', hm => by
+    simp only [List.foldlM_nil] at hm; obtain ⟨rfl, rfl⟩ := DM.pure_ok hm
+    refine ⟨rfl, Dag.Sub.refl _, fun _ _ _ _ vs hvs dB sB hdSz hsSz hbytes hnp => ?_⟩
+    cases vs with
+    | nil =>
+      refine ⟨dB, sB, rfl, hdSz, hsSz, hbytes, hnp, fun cur target hdi hcur => ?_⟩
+      simp only [List.map_nil, DenseItems] at hdi; subst hdi; exact ⟨hcur, fun _ _ _ => rfl⟩
+    | cons _ _ => exact hvs.elim
+  | (f, fo, ev) :: l, acc, dd, r, dd', hm => by
+    simp only [List.foldlM_cons] at hm
+    obtain ⟨acc1, d1, h1, h2⟩ := DM.bind_ok hm
+    obtain ⟨hsz1, hsub1, hok1⟩ := he_ok f ev acc fo h1
+    obtain ⟨hsz2, hsub2, hok2⟩ := encodeItems_ok L fuel off he_ok l acc1 d1 r dd' h2
+    refine ⟨hsz2.trans hsz1, hsub1.trans hsub2, fun V m0 mf hc vs hvs dB sB hdSz hsSz hbytes hnp => ?_⟩
+    cases vs with
+    | nil => exact hvs.elim
+    | cons v1 vs =>
+      obtain ⟨dB1, sB1, hw1, hd1, hs1, hby1, hnp1, hdn1⟩ :=
+        hok1 V m0 mf (hc.mono hsub2) v1 hvs.1 dB sB hdSz hsSz hbytes hnp
+      obtain ⟨dB2, sB2, hw2, hd2, hs2, hby2, hnp2, hdn2⟩ :=
+        hok2 V m0 mf hc vs hvs.2 dB1 sB1
+          (hd1.trans hsz1.symm) (hs1.trans hsz1.symm)
+          (fun j hj => hby1 j (by omega)) (fun j hj => hnp1 j (by omega))
+      refine ⟨dB2, sB2, ?_, hd2.trans hsz1, hs2.trans hsz1,
+        fun j hj => hby2 j (by omega), fun j hj => hnp2 j (by omega), fun cur target hdi hcur => ?_⟩
+      · simp only [List.map_cons, List.zip_cons_cons, List.foldlM_cons, hw1, bind, Except.bind]; exact hw2
+      · rcases hdi with ⟨fi, hfi, hfo, hdf, hrest⟩
+        dsimp only at hfo
+        obtain ⟨hin1, hout1⟩ := hdn1 fi hdf hfi; rw [hfo] at hin1 hout1
+        have hcur1 : ∀ j < acc1.size, off ≤ j → j < off + (cur + fi.size) → sB1.get! j = stInit := fun j hj h1 h2 => by
+          by_cases hlt : j < off + cur
+          · rw [hout1 j (by omega) (.inl hlt)]; exact hcur j (by omega) h1 hlt
+          · exact hin1 j (by omega) (by omega) (by omega)
+        obtain ⟨hin2, hout2⟩ := hdn2 (cur + fi.size) target hrest hcur1
+        have hleEnd := denseItems_le L fuel hrest
+        refine ⟨fun j hj => hin2 j (by omega), fun j hj hout => ?_⟩
+        rcases hout with hlt | hge
+        · rw [hout2 j (by omega) (.inl (by omega)), hout1 j hj (.inl hlt)]
+        · rw [hout2 j (by omega) (.inr hge), hout1 j hj (.inr (by omega))]
+
+private theorem list_foldlM_map_eq {M : Type → Type} [Monad M] {α β γ : Type}
+    (f : β → γ → M β) (g : α → γ) :
+    ∀ (l : List α) (init : β), (l.map g).foldlM f init = l.foldlM (fun acc a => f acc (g a)) init
+  | [], _ => rfl
+  | _ :: l, init => by simp only [List.map_cons, List.foldlM_cons]; congr; funext b; exact list_foldlM_map_eq f g l b
+
+private theorem range_zip3_eq {e : Ty} {stride : Nat} (svOf : Nat → SV) (vs : Array Val) :
+    let l := (List.range vs.size).map fun i => (e, i * stride, svOf i)
+    ((l.map fun x => x.1).zip ((l.map fun x => x.2.1).zip vs.toList)) =
+      (List.range vs.size).map fun i => (e, i * stride, vs[i]!) := by
+  apply List.ext_getElem (by simp)
+  intro i h1 h2
+  have hi : i < vs.size := by simp at h2; exact h2
+  simp [Array.getElem_toList, getElem!_pos vs i hi]
+
 private theorem encodeSeq_ok (L : Layout) {fuel n stride : Nat} {e : Ty} {ei : Info}
     {es : List SV} {dst dst' : Array Arg} {off : Nat} {d d' : Dag}
     (hesLen : es.length = n) (hei : L.info e = .ok ei)
-    (he_ok : ∀ i {acc acc' : Array Arg} {d0 d1 : Dag},
-      (encodeBytesF L fuel e es[i]! acc (off + i * stride)).run d0 = .ok (acc', d1) →
-      acc'.size = acc.size ∧ d0.Sub d1 ∧
-      ∀ (V : Nat → PBV) (m0 mf : Group.Loc → UInt8), d1.Cons V m0 mf →
-        ∀ (v : Val), SVOK V es[i]! v →
-        ∀ (dB sB : ByteArray), dB.size = acc.size → sB.size = acc.size →
-          (∀ j < acc.size, (dB.get! j).toNat = (acc[j]!.val V 8).toNat) →
-          (∀ j < acc.size, sB.get! j ≠ stPoison) →
-          ∃ dB' sB', L.writeF fuel e v dB sB (off + i * stride) = .ok (dB', sB') ∧
-            dB'.size = acc.size ∧ sB'.size = acc.size ∧
-            (∀ j < acc.size, (dB'.get! j).toNat = (acc'[j]!.val V 8).toNat) ∧
-            (∀ j < acc.size, sB'.get! j ≠ stPoison) ∧
-            (∀ (ti : Info), isDenseF L fuel e = true → L.info e = .ok ti →
-              (∀ j < acc.size, off + i * stride ≤ j → j < off + i * stride + ti.size → sB'.get! j = stInit) ∧
-              (∀ j < acc.size, (j < off + i * stride ∨ off + i * stride + ti.size ≤ j) → sB'.get! j = sB.get! j)))
+    (he_ok : ∀ f ev acc fo {d0 d1 : Dag} {acc' : Array Arg},
+      (encodeBytesF L fuel f ev acc (off + fo)).run d0 = .ok (acc', d1) →
+      acc'.size = acc.size ∧ d0.Sub d1 ∧ EncPost L fuel f ev acc acc' (off + fo) d1)
     (h : ((List.range n).foldlM (fun acc i => encodeBytesF L fuel e es[i]! acc (off + i * stride)) dst).run d = .ok (dst', d')) :
     dst'.size = dst.size ∧ d.Sub d' ∧
     ∀ (V : Nat → PBV) (m0 mf : Group.Loc → UInt8), d'.Cons V m0 mf →
       ∀ (vs : Array Val), SVsOK V es vs.toList →
       ∀ (dB sB : ByteArray), dB.size = dst.size → sB.size = dst.size →
         (∀ i < dst.size, (dB.get! i).toNat = (dst[i]!.val V 8).toNat) →
-        (∀ i < dst.size, sB.get! i ≠ stPoison) →
+        BytesNoPoison dst.size sB →
         ∃ dB' sB',
           vs.size.foldM (init := (dB, sB)) (fun i _ ds => L.writeF fuel e vs[i] ds.1 ds.2 (off + i * stride)) = .ok (dB', sB') ∧
           dB'.size = dst.size ∧ sB'.size = dst.size ∧
           (∀ i < dst.size, (dB'.get! i).toNat = (dst'[i]!.val V 8).toNat) ∧
-          (∀ i < dst.size, sB'.get! i ≠ stPoison) ∧
-          (ei.size = stride → isDenseF L fuel e = true →
-            (∀ j < dst.size, off ≤ j → j < off + stride * n → sB'.get! j = stInit) ∧
-            (∀ j < dst.size, (j < off ∨ off + stride * n ≤ j) → sB'.get! j = sB.get! j)) := by
-  have hfold := DM.foldlM_ok (List.range n)
-    (fun xs acc dd => acc.size = dst.size ∧
-      ∀ (V : Nat → PBV) (m0 mf : Group.Loc → UInt8), dd.Cons V m0 mf →
-      ∀ (vs : Array Val), SVsOK V es vs.toList →
-      ∀ (dB sB : ByteArray), dB.size = dst.size → sB.size = dst.size →
-        (∀ i < dst.size, (dB.get! i).toNat = (dst[i]!.val V 8).toNat) →
-        (∀ i < dst.size, sB.get! i ≠ stPoison) →
-        ∃ dB' sB',
-          (List.range xs.length).foldlM
-            (fun ds i => L.writeF fuel e vs[i]! ds.1 ds.2 (off + i * stride)) (dB, sB) = .ok (dB', sB') ∧
-          dB'.size = dst.size ∧ sB'.size = dst.size ∧
-          (∀ i < dst.size, (dB'.get! i).toNat = (acc[i]!.val V 8).toNat) ∧
-          (∀ i < dst.size, sB'.get! i ≠ stPoison) ∧
-          (ei.size = stride → isDenseF L fuel e = true →
-            (∀ j < dst.size, off ≤ j → j < off + xs.length * stride → sB'.get! j = stInit) ∧
-            (∀ j < dst.size, (j < off ∨ off + xs.length * stride ≤ j) → sB'.get! j = sB.get! j)))
-    (fun xs i rest acc dd acc1 dd1 hxs hinv hstep => by
-      have hi_eq := range_elem hxs
-      have hi_lt : xs.length < n := by have := congrArg List.length hxs; simp at this; omega
-      obtain ⟨hszAcc, hprev⟩ := hinv
-      obtain ⟨hsz1, hsub1, hok1⟩ := he_ok i hstep
-      refine ⟨hsub1, hsz1.trans hszAcc, fun V m0 mf hc vs hvs dB sB hdSz hsSz hbytes hnp => ?_⟩
-      have hvsSz : vs.size = n := by have := SVsOK.length hvs; simp at this; omega
-      obtain ⟨dB1, sB1, hf1, hd1, hs1, hby1, hnp1, hdn1⟩ :=
-        hprev V m0 mf (hc.mono hsub1) vs hvs dB sB hdSz hsSz hbytes hnp
-      subst hi_eq
-      have hok_i : SVOK V es[xs.length]! vs[xs.length]! := by
-        rw [getElem!_pos es xs.length (by omega), getElem!_pos vs xs.length (by omega)]
-        have hge := SVsOK.getElem hvs xs.length (by omega) (by simp; omega)
-        simpa [Array.getElem_toList] using hge
-      obtain ⟨dB2, sB2, hw2, hd2, hs2, hby2, hnp2, hdn2⟩ :=
-        hok1 V m0 mf hc vs[xs.length]! hok_i dB1 sB1
-          (hd1.trans hszAcc.symm) (hs1.trans hszAcc.symm)
-          (fun j hj => hby1 j (by omega)) (fun j hj => hnp1 j (by omega))
-      refine ⟨dB2, sB2, ?_, hd2.trans hszAcc, hs2.trans hszAcc,
-        fun j hj => hby2 j (by omega), fun j hj => hnp2 j (by omega), fun heqS hde => ?_⟩
-      · simp only [List.length_append, List.length_cons, List.length_nil]
-        rw [List.range_succ, List.foldlM_append, hf1]
-        simp only [bind, Except.bind, List.foldlM_cons, List.foldlM_nil, hw2]; rfl
-      · simp only [List.length_append, List.length_cons, List.length_nil, Nat.succ_mul]
-        obtain ⟨hin1, hout1⟩ := hdn1 heqS hde
-        obtain ⟨hin2, hout2⟩ := hdn2 ei hde hei
-        refine ⟨fun j hj h1 h2 => ?_, fun j hj hout => ?_⟩
-        · by_cases hlt : j < off + xs.length * stride
-          · rw [hout2 j (by omega) (.inl hlt)]; exact hin1 j hj h1 hlt
-          · exact hin2 j (by omega) (by omega) (by omega)
-        · rw [hout2 j (by omega) (by omega)]; exact hout1 j hj (by omega))
-    (List.range n) [] dst d dst' d' rfl
-    ⟨rfl, fun _ _ _ _ _ _ dB sB hdSz hsSz hbytes hnp =>
-      ⟨dB, sB, rfl, hdSz, hsSz, hbytes, hnp, fun _ _ =>
-        ⟨fun _ _ h1 h2 => by simp at h2; omega, fun _ _ _ => rfl⟩⟩⟩
-    h
-  obtain ⟨hsub, hsz', hresF⟩ := hfold
+          BytesNoPoison dst.size sB' ∧
+          (ei.size = stride → isDenseF L fuel e = true → DenseSpan dst.size off (stride * n) sB sB') := by
+  let items := (List.range n).map fun i => (e, i * stride, es[i]!)
+  have h' : (items.foldlM (fun acc (f, fo, ev) => encodeBytesF L fuel f ev acc (off + fo)) dst).run d = .ok (dst', d') := by
+    simpa only [items, list_foldlM_map_eq] using h
+  obtain ⟨hsz', hsub, hresF⟩ := encodeItems_ok L fuel off he_ok items dst d dst' d' h'
+  have hmap_es : (items.map fun x => x.2.2) = es := by
+    apply List.ext_getElem (by simp [items, hesLen])
+    intro i h1 h2; simp only [items, List.map_map, List.getElem_map, List.getElem_range, Function.comp]
+    rw [getElem!_pos es i h2]
   refine ⟨hsz', hsub, fun V m0 mf hc vs hv dB sB hdSz hsSz hbytes hnp => ?_⟩
   have hvsSz : vs.size = n := by have := SVsOK.length hv; simp at this; omega
-  obtain ⟨dB', sB', hfm, hd', hs', hby', hnp', hdn'⟩ := hresF V m0 mf hc vs hv dB sB hdSz hsSz hbytes hnp
+  obtain ⟨dB', sB', hfm, hd', hs', hby', hnp', hdn'⟩ :=
+    hresF V m0 mf hc vs.toList (by rwa [hmap_es]) dB sB hdSz hsSz hbytes hnp
   refine ⟨dB', sB', ?_, hd', hs', hby', hnp', fun heqS hde => ?_⟩
   · rw [nat_foldM_of_range (g := fun ds i => L.writeF fuel e vs[i]! ds.1 ds.2 (off + i * stride))
       (fun i hi _ => by rw [getElem!_pos vs i (by omega)])]
-    simpa [hvsSz, List.length_range] using hfm
-  · obtain ⟨hin, hout⟩ := hdn' heqS hde
-    simp only [List.nil_append, List.length_range, Nat.mul_comm n stride] at hin hout
-    exact ⟨hin, hout⟩
-
-private theorem isDenseF_go_le (L : Layout) (fuel : Nat) (ti : Info) :
-    ∀ (lst : List (Ty × Nat)) (c : Nat), isDenseF.go L fuel ti c lst = true → c ≤ ti.size
-  | [], c, hg => by simp only [isDenseF.go, beq_iff_eq] at hg; omega
-  | (qf, _) :: lst, c, hg => by
-    unfold isDenseF.go at hg
-    cases hq : L.info qf with
-    | error _ => rw [hq] at hg; cases hg
-    | ok qi =>
-      rw [hq] at hg; dsimp only at hg; simp only [Bool.and_eq_true] at hg
-      have := isDenseF_go_le L fuel ti lst (c + qi.size) hg.2; omega
+    have hzip : ((items.map fun x => x.1).zip ((items.map fun x => x.2.1).zip vs.toList)) =
+        (List.range vs.size).map fun i => (e, i * stride, vs[i]!) := by
+      have hr := range_zip3_eq (e := e) (stride := stride) (fun i => es[i]!) vs
+      simpa only [items, hvsSz] using hr
+    rw [hzip, list_foldlM_map_eq] at hfm; exact hfm
+  · have hdi : DenseItems L fuel 0 (n * stride) (items.map fun x => (x.1, x.2.1)) := by
+      simpa only [items, List.map_map, Function.comp_def, Nat.zero_add]
+        using denseItems_of_seq L fuel hei heqS hde n 0
+    obtain ⟨hin, hout⟩ := hdn' 0 (n * stride) hdi (fun _ _ h1 h2 => by omega)
+    rw [Nat.mul_comm stride n]
+    exact ⟨hin, fun j hj ho => hout j hj (by simpa using ho)⟩
 
 private theorem zip3_map_snd2 {α β γ : Type} :
     ∀ (l1 : List α) (l2 : List β) (l3 : List γ), l1.length = l3.length → l2.length = l3.length →
       ((l1.zip (l2.zip l3)).map fun x => x.2.2) = l3
   | [], _, [], _, _ => rfl
   | _ :: l1, _ :: l2, _ :: l3, h1, h2 => by simp [zip3_map_snd2 l1 l2 l3 (by simpa using h1) (by simpa using h2)]
-  | [], _, _ :: _, h1, _ => by simp at h1
-  | _ :: _, [], _ :: _, _, h2 => by simp at h2
-  | _ :: _, _, [], h1, _ => by simp at h1
+  | [], _, _ :: _, h1, _ | _ :: _, [], _ :: _, _, h2 | _ :: _, _, [], h1, _ => by simp at *
 
 private theorem zip3_map_fst12 {α β γ : Type} :
     ∀ (l1 : List α) (l2 : List β) (l3 : List γ), l1.length = l3.length → l2.length = l3.length →
       ((l1.zip (l2.zip l3)).map fun x => (x.1, x.2.1)) = l1.zip l2
   | [], l2, _, _, _ => by cases l2 <;> rfl
   | _ :: l1, _ :: l2, _ :: l3, h1, h2 => by simp [zip3_map_fst12 l1 l2 l3 (by simpa using h1) (by simpa using h2)]
-  | _ :: _, [], _ :: _, _, h2 => by simp at h2
-  | _ :: _, _, [], h1, _ => by simp at h1
+  | _ :: _, [], _ :: _, _, h2 | _ :: _, _, [], h1, _ => by simp at *
 
 /-- Symbolic byte encoding simulates `Layout.writeF`, never introduces `stPoison`, and when
 `isDenseF` holds marks every byte of `[off, off + ti.size)` as `stInit`. -/
 theorem encodeBytesF_ok (L : Layout) : ∀ (fuel : Nat) (ty : Ty) (sv : SV) (dst : Array Arg) (off : Nat)
     {d d' : Dag} {dst' : Array Arg},
     (encodeBytesF L fuel ty sv dst off).run d = .ok (dst', d') →
-    dst'.size = dst.size ∧ d.Sub d' ∧
-    ∀ (V : Nat → PBV) (m0 mf : Group.Loc → UInt8), d'.Cons V m0 mf →
-      ∀ (v : Val), SVOK V sv v →
-      ∀ (dB sB : ByteArray), dB.size = dst.size → sB.size = dst.size →
-        (∀ i < dst.size, (dB.get! i).toNat = (dst[i]!.val V 8).toNat) →
-        (∀ i < dst.size, sB.get! i ≠ stPoison) →
-        ∃ dB' sB', L.writeF fuel ty v dB sB off = .ok (dB', sB') ∧
-          dB'.size = dst.size ∧ sB'.size = dst.size ∧
-          (∀ i < dst.size, (dB'.get! i).toNat = (dst'[i]!.val V 8).toNat) ∧
-          (∀ i < dst.size, sB'.get! i ≠ stPoison) ∧
-          (∀ (ti : Info), isDenseF L fuel ty = true → L.info ty = .ok ti →
-            (∀ j < dst.size, off ≤ j → j < off + ti.size → sB'.get! j = stInit) ∧
-            (∀ j < dst.size, (j < off ∨ off + ti.size ≤ j) → sB'.get! j = sB.get! j))
+    dst'.size = dst.size ∧ d.Sub d' ∧ EncPost L fuel ty sv dst dst' off d'
   | 0, _, _, _, _, _, _, _, h => (DM.throw_ok h).elim
   | fuel + 1, ty, sv, dst, off, d, d', dst', h => by
     unfold encodeBytesF at h
@@ -685,8 +698,7 @@ theorem encodeBytesF_ok (L : Layout) : ∀ (fuel : Nat) (ty : Ty) (sv : SV) (dst
         obtain ⟨hcond, h'⟩ := dm_ite_throw_ok h
         simp only [Bool.and_eq_true, beq_iff_eq, okW, decide_eq_true_eq] at hcond
         obtain ⟨rfl, hw0, hw64⟩ := hcond
-        obtain ⟨bs, d1, h1, h2⟩ := DM.bind_ok h'
-        obtain ⟨rfl, rfl⟩ := DM.pure_ok h2
+        obtain ⟨bs, d1, h1, h2⟩ := DM.bind_ok h'; obtain ⟨rfl, rfl⟩ := DM.pure_ok h2
         obtain ⟨hsz, hs1, hleaf⟩ := encodeLeafBytes_ok h1
         refine ⟨hsz, hs1, fun V m0 mf hc v hv dB sB hdSz hsSz hbytes hnp => ?_⟩
         have hv : v = .int w (Int.u64 (x.val V w)) := hv; subst hv
@@ -706,8 +718,7 @@ theorem encodeBytesF_ok (L : Layout) : ∀ (fuel : Nat) (ty : Ty) (sv : SV) (dst
         obtain ⟨hcond, h'⟩ := dm_ite_throw_ok h
         simp only [Bool.and_eq_true, bne_iff_ne, ne_eq] at hcond
         cases fkind_beq hcond.1
-        obtain ⟨bs, d1, h1, h2⟩ := DM.bind_ok h'
-        obtain ⟨rfl, rfl⟩ := DM.pure_ok h2
+        obtain ⟨bs, d1, h1, h2⟩ := DM.bind_ok h'; obtain ⟨rfl, rfl⟩ := DM.pure_ok h2
         obtain ⟨hsz, hs1, hleaf⟩ := encodeLeafBytes_ok h1
         refine ⟨hsz, hs1, fun V m0 mf hc v hv dB sB hdSz hsSz hbytes hnp => ?_⟩
         have hv : v = .flt k (Int.u64 (x.val V k.bits)) := hv; subst hv
@@ -731,7 +742,8 @@ theorem encodeBytesF_ok (L : Layout) : ∀ (fuel : Nat) (ty : Ty) (sv : SV) (dst
         | error _ => rw [hei] at h; exact (DM.throw_ok h).elim
         | ok ei =>
           rw [hei] at h; dsimp only at h
-          obtain ⟨hsz', hsub, hseq⟩ := encodeSeq_ok L hesLen hei (fun i _ _ _ _ hm => encodeBytesF_ok L fuel e es[i]! _ _ hm) h
+          obtain ⟨hsz', hsub, hseq⟩ := encodeSeq_ok L hesLen hei
+            (fun f ev acc fo _ _ _ hm => encodeBytesF_ok L fuel f ev acc (off + fo) hm) h
           refine ⟨hsz', hsub, fun V m0 mf hc v hv dB sB hdSz hsSz hbytes hnp => ?_⟩
           cases v with
           | vec vs =>
@@ -739,8 +751,7 @@ theorem encodeBytesF_ok (L : Layout) : ∀ (fuel : Nat) (ty : Ty) (sv : SV) (dst
             obtain ⟨dB', sB', hfm, hd', hs', hby', hnp', hdn'⟩ := hseq V m0 mf hc vs hv dB sB hdSz hsSz hbytes hnp
             refine ⟨dB', sB', ?_, hd', hs', hby', hnp', fun ti hdense hinfo => ?_⟩
             · conv => lhs; unfold Layout.writeF
-              simp only [hres, hvsSz, ne_eq, not_true_eq_false, ↓reduceIte, hei, bind, Except.bind]
-              exact hfm
+              simp only [hres, hvsSz, ne_eq, not_true_eq_false, ↓reduceIte, hei, bind, Except.bind]; exact hfm
             · unfold isDenseF at hdense; rw [hres] at hdense; dsimp only at hdense; elim_ne_i1_at hdense hne1
               simp only [Bool.and_eq_true] at hdense
               rw [info_size_vec L hres hne1 hinfo hei]; exact hdn' rfl hdense.2
@@ -757,7 +768,8 @@ theorem encodeBytesF_ok (L : Layout) : ∀ (fuel : Nat) (ty : Ty) (sv : SV) (dst
         | error _ => rw [hei] at h; exact (DM.throw_ok h).elim
         | ok ei =>
           rw [hei] at h; dsimp only at h
-          obtain ⟨hsz', hsub, hseq⟩ := encodeSeq_ok L hesLen hei (fun i _ _ _ _ hm => encodeBytesF_ok L fuel e es[i]! _ _ hm) h
+          obtain ⟨hsz', hsub, hseq⟩ := encodeSeq_ok L hesLen hei
+            (fun f ev acc fo _ _ _ hm => encodeBytesF_ok L fuel f ev acc (off + fo) hm) h
           refine ⟨hsz', hsub, fun V m0 mf hc v hv dB sB hdSz hsSz hbytes hnp => ?_⟩
           cases v with
           | agg vs =>
@@ -765,8 +777,7 @@ theorem encodeBytesF_ok (L : Layout) : ∀ (fuel : Nat) (ty : Ty) (sv : SV) (dst
             obtain ⟨dB', sB', hfm, hd', hs', hby', hnp', hdn'⟩ := hseq V m0 mf hc vs hv dB sB hdSz hsSz hbytes hnp
             refine ⟨dB', sB', ?_, hd', hs', hby', hnp', fun ti hdense hinfo => ?_⟩
             · conv => lhs; unfold Layout.writeF
-              simp only [hres, hvsSz, ne_eq, not_true_eq_false, ↓reduceIte, hei, bind, Except.bind]
-              exact hfm
+              simp only [hres, hvsSz, ne_eq, not_true_eq_false, ↓reduceIte, hei, bind, Except.bind]; exact hfm
             · unfold isDenseF at hdense; simp only [hres, hei, Bool.and_eq_true, beq_iff_eq] at hdense
               rw [info_size_arr L hres hinfo hei]; exact hdn' hdense.1.2 hdense.2
           | _ => exact hv.elim
@@ -782,82 +793,16 @@ theorem encodeBytesF_ok (L : Layout) : ∀ (fuel : Nat) (ty : Ty) (sv : SV) (dst
         | error _ => rw [hoffs] at h; exact (DM.throw_ok h).elim
         | ok offs =>
           rw [hoffs] at h; dsimp only at h
-          have hfold : ∀ (l : List (Ty × Nat × SV)) (acc : Array Arg) (dd : Dag) (r : Array Arg) (dd' : Dag),
-              (l.foldlM (fun acc (f, fo, ev) => encodeBytesF L fuel f ev acc (off + fo)) acc).run dd = .ok (r, dd') →
-              r.size = acc.size ∧ dd.Sub dd' ∧
-              ∀ (V : Nat → PBV) (m0 mf : Group.Loc → UInt8), dd'.Cons V m0 mf →
-              ∀ (vs : List Val), SVsOK V (l.map fun x => x.2.2) vs →
-              ∀ (dB sB : ByteArray), dB.size = acc.size → sB.size = acc.size →
-                (∀ i < acc.size, (dB.get! i).toNat = (acc[i]!.val V 8).toNat) →
-                (∀ i < acc.size, sB.get! i ≠ stPoison) →
-                ∃ dB' sB',
-                  ((l.map fun x => x.1).zip ((l.map fun x => x.2.1).zip vs)).foldlM
-                    (fun ds (f, fo, e) => L.writeF fuel f e ds.1 ds.2 (off + fo)) (dB, sB) = .ok (dB', sB') ∧
-                  dB'.size = acc.size ∧ sB'.size = acc.size ∧
-                  (∀ i < acc.size, (dB'.get! i).toNat = (r[i]!.val V 8).toNat) ∧
-                  (∀ i < acc.size, sB'.get! i ≠ stPoison) ∧
-                  ∀ (cur : Nat) (ti : Info),
-                    isDenseF.go L fuel ti cur (l.map fun x => (x.1, x.2.1)) = true →
-                    (∀ j < acc.size, off ≤ j → j < off + cur → sB.get! j = stInit) →
-                    (∀ j < acc.size, off ≤ j → j < off + ti.size → sB'.get! j = stInit) ∧
-                    (∀ j < acc.size, (j < off + cur ∨ off + ti.size ≤ j) → sB'.get! j = sB.get! j) := by
-            intro l; induction l with
-            | nil =>
-              intro acc dd r dd' hm
-              simp only [List.foldlM_nil] at hm
-              obtain ⟨rfl, rfl⟩ := DM.pure_ok hm
-              refine ⟨rfl, Dag.Sub.refl _, fun _ _ _ _ vs hvs dB sB hdSz hsSz hbytes hnp => ?_⟩
-              cases vs with
-              | nil =>
-                refine ⟨dB, sB, rfl, hdSz, hsSz, hbytes, hnp, fun cur ti hgo hcur => ?_⟩
-                simp only [List.map_nil, isDenseF.go, beq_iff_eq] at hgo
-                rw [← hgo]; exact ⟨hcur, fun _ _ _ => rfl⟩
-              | cons _ _ => exact hvs.elim
-            | cons p l ihl =>
-              intro acc dd r dd' hm; rcases p with ⟨f, fo, ev⟩
-              simp only [List.foldlM_cons] at hm
-              obtain ⟨acc1, d1, h1, h2⟩ := DM.bind_ok hm
-              obtain ⟨hsz1, hsub1, hok1⟩ := encodeBytesF_ok L fuel f ev acc (off + fo) h1
-              obtain ⟨hsz2, hsub2, hok2⟩ := ihl acc1 d1 r dd' h2
-              refine ⟨hsz2.trans hsz1, hsub1.trans hsub2, fun V m0 mf hc vs hvs dB sB hdSz hsSz hbytes hnp => ?_⟩
-              cases vs with
-              | nil => exact hvs.elim
-              | cons v1 vs =>
-                obtain ⟨dB1, sB1, hw1, hd1, hs1, hby1, hnp1, hdn1⟩ :=
-                  hok1 V m0 mf (hc.mono hsub2) v1 hvs.1 dB sB hdSz hsSz hbytes hnp
-                obtain ⟨dB2, sB2, hw2, hd2, hs2, hby2, hnp2, hdn2⟩ :=
-                  hok2 V m0 mf hc vs hvs.2 dB1 sB1
-                    (hd1.trans hsz1.symm) (hs1.trans hsz1.symm)
-                    (fun j hj => hby1 j (by omega)) (fun j hj => hnp1 j (by omega))
-                refine ⟨dB2, sB2, ?_, hd2.trans hsz1, hs2.trans hsz1,
-                  fun j hj => hby2 j (by omega), fun j hj => hnp2 j (by omega), fun cur ti hgo hcur => ?_⟩
-                · simp only [List.map_cons, List.zip_cons_cons, List.foldlM_cons, hw1, bind, Except.bind]; exact hw2
-                · simp only [List.map_cons, isDenseF.go] at hgo
-                  cases hfi : L.info f with
-                  | error _ => rw [hfi] at hgo; cases hgo
-                  | ok fi =>
-                    rw [hfi] at hgo; dsimp only at hgo; simp only [Bool.and_eq_true, beq_iff_eq] at hgo
-                    obtain ⟨⟨hfo, hdf⟩, hgo'⟩ := hgo
-                    obtain ⟨hin1, hout1⟩ := hdn1 fi hdf hfi; rw [hfo] at hin1 hout1
-                    have hcur1 : ∀ j < acc1.size, off ≤ j → j < off + (cur + fi.size) → sB1.get! j = stInit := fun j hj h1 h2 => by
-                      by_cases hlt : j < off + cur
-                      · rw [hout1 j (by omega) (.inl hlt)]; exact hcur j (by omega) h1 hlt
-                      · exact hin1 j (by omega) (by omega) (by omega)
-                    obtain ⟨hin2, hout2⟩ := hdn2 (cur + fi.size) ti hgo' hcur1
-                    have hleEnd := isDenseF_go_le L fuel ti _ _ hgo'
-                    refine ⟨fun j hj => hin2 j (by omega), fun j hj hout => ?_⟩
-                    rcases hout with hlt | hge
-                    · rw [hout2 j (by omega) (.inl (by omega)), hout1 j hj (.inl hlt)]
-                    · rw [hout2 j (by omega) (.inr hge), hout1 j hj (.inr (by omega))]
-          obtain ⟨hsz', hsub, hresF⟩ := hfold (fs.zip (offs.zip es)) dst d dst' d' h
+          obtain ⟨hsz', hsub, hresF⟩ := encodeItems_ok L fuel off
+            (fun f ev acc fo _ _ _ hm => encodeBytesF_ok L fuel f ev acc (off + fo) hm)
+            (fs.zip (offs.zip es)) dst d dst' d' h
           refine ⟨hsz', hsub, fun V m0 mf hc v hv dB sB hdSz hsSz hbytes hnp => ?_⟩
           cases v with
           | agg vs =>
             have hvsSz : vs.size = fs.length := by have := SVsOK.length hv; simp at this; omega
             have hoffs_len : offs.length = fs.length := by
               unfold Layout.fieldOffsets at hoffs
-              obtain ⟨is, hm, hret⟩ := ProofUtil.except_bind_ok hoffs
-              cases hret
+              obtain ⟨is, hm, hret⟩ := ProofUtil.except_bind_ok hoffs; cases hret
               simpa [structLayout, ProofUtil.list_mapM_except_length hm] using (structGo_spec packed is 0 1).2.2.1
             have hmap_es := zip3_map_snd2 fs offs es hesLen.symm (by omega)
             have hmap_fo := zip3_map_fst12 fs offs es hesLen.symm (by omega)
@@ -874,7 +819,8 @@ theorem encodeBytesF_ok (L : Layout) : ∀ (fuel : Nat) (ty : Ty) (sv : SV) (dst
             · conv => lhs; unfold Layout.writeF
               simp only [hres, hvsSz, ne_eq, not_true_eq_false, ↓reduceIte, hoffs, bind, Except.bind]; exact hfm
             · unfold isDenseF at hdense; simp only [hres, hinfo, hoffs, Bool.and_eq_true] at hdense
-              obtain ⟨hin, hout⟩ := hdn' 0 ti (hmap_fo.symm ▸ hdense.2) (fun _ _ h1 h2 => by omega)
+              obtain ⟨hin, hout⟩ := hdn' 0 ti.size
+                (hmap_fo.symm ▸ denseItems_of_go L fuel ti (fs.zip offs) 0 hdense.2) (fun _ _ h1 h2 => by omega)
               exact ⟨hin, fun j hj ho => hout j hj (by simpa using ho)⟩
           | _ => exact hv.elim
       | _ => exact (DM.throw_ok h).elim
@@ -927,8 +873,7 @@ theorem encodeBytes_ok_codec (L : Layout) (ftz : Bool) {ty : Ty} {sv : SV} {n : 
   have hpo : anyEq sB 0 stPoison n = false :=
     anyEq_ne_of_all sB 0 n stPoison (by decide) fun j hj => hnp j (by omega)
   refine ⟨dB, ?_, hdSz, by omega, fun i hi => by simpa [ByteArray.get!] using hbytes i hi⟩
-  simp only [Concrete.codec] at hn ⊢
-  rw [← hn]
+  simp only [Concrete.codec] at hn ⊢; rw [← hn]
   simp only [henc, bind, Except.bind, hpo, Bool.false_eq_true, ↓reduceIte]; rfl
 
 end AIRLean.Prove

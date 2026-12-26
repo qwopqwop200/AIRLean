@@ -138,16 +138,12 @@ theorem rel_not (hw : w ≤ 64) (hx : Rel w x X) : Rel w (notE w x) (~~~X) := by
 
 theorem rel_and (hx : Rel w x X) (hy : Rel w y Y) : Rel w (x &&& y) (X &&& Y) := by
   unfold Rel at *; rw [UInt64.toNat_and, BitVec.toNat_and, hx, hy]
-
 theorem rel_or (hx : Rel w x X) (hy : Rel w y Y) : Rel w (x ||| y) (X ||| Y) := by
   unfold Rel at *; rw [UInt64.toNat_or, BitVec.toNat_or, hx, hy]
-
 theorem rel_xor (hx : Rel w x X) (hy : Rel w y Y) : Rel w (x ^^^ y) (X ^^^ Y) := by
   unfold Rel at *; rw [UInt64.toNat_xor, BitVec.toNat_xor, hx, hy]
-
 theorem rel_udiv (hx : Rel w x X) (hy : Rel w y Y) : Rel w (x / y) (X / Y) := by
   unfold Rel at *; rw [UInt64.toNat_div, BitVec.toNat_udiv, hx, hy]
-
 theorem rel_umod (hx : Rel w x X) (hy : Rel w y Y) : Rel w (x % y) (X % Y) := by
   unfold Rel at *; rw [UInt64.toNat_mod, BitVec.toNat_umod, hx, hy]
 
@@ -263,6 +259,24 @@ theorem smul_ovf (h0 : 0 < w) (hw : w ≤ 64) (hx : Rel w x X) (hy : Rel w y Y) 
       ite_true, ite_false, Bool.false_eq_true, Bool.true_beq, Bool.false_beq, Bool.not_true]  <;>
     rw [Bool.eq_iff_iff] <;> simp only [Bool.or_eq_true, decide_eq_true_eq] <;> omega
 
+private theorem saddOvf_eq (h0 : 0 < w) (hw : w ≤ 64) (hx : Rel w x X) (hy : Rel w y Y) :
+    saddOvf w x y (addE w x y) = X.saddOverflow Y := by
+  simp only [saddOvf, hx.msb h0 hw, hy.msb h0 hw, (rel_add hw hx hy).msb h0 hw, BitVec.saddOverflow_eq]
+
+private theorem ssubOvf_eq (h0 : 0 < w) (hw : w ≤ 64) (hx : Rel w x X) (hy : Rel w y Y) :
+    ssubOvf w x y (subE w x y) = X.ssubOverflow Y := by
+  simp only [ssubOvf, hx.msb h0 hw, hy.msb h0 hw, (rel_sub hw hx hy).msb h0 hw, BitVec.ssubOverflow_eq]
+
+private theorem usubOvf_eq (hx : Rel w x X) (hy : Rel w y Y) :
+    decide (x < y) = X.usubOverflow Y := by
+  rw [hx.ult hy, BitVec.usubOverflow_eq, BitVec.ult_eq_decide_lt]
+
+private theorem umulOvf_eq (hw : w ≤ 64) (hx : Rel w x X) (hy : Rel w y Y) :
+    mulGt x y (mask w) = X.umulOverflow Y := by
+  unfold Rel at hx hy
+  rw [mulGt_eq, toNat_mask hw, hx, hy, BitVec.umulOverflow]
+  have := Nat.one_le_two_pow (n := w); simp only [decide_eq_decide]; omega
+
 end Lemmas
 
 /-! ## Binary operation proofs -/
@@ -270,49 +284,41 @@ end Lemmas
 section Proofs
 variable {w : Nat}
 
-theorem add_eq (h0 : 0 < w) (hw : w ≤ 64) (f : IntFlags) (X Y : BitVec w) :
-    add f w (u64 X) (u64 Y) = .ok (ofW w (IntSpec.add f X Y)) := by
-  have hx := rel_u64 hw X; have hy := rel_u64 hw Y
-  have hr := rel_add hw hx hy
-  simp only [add, IntSpec.add, hx.msb h0 hw, hy.msb h0 hw, hr.msb h0 hw, uadd_ovf hw hx hy,
-    BitVec.saddOverflow_eq]
-  split <;> simp [pois, ok, ofW, hr.eq_u64]
-
-theorem sub_eq (h0 : 0 < w) (hw : w ≤ 64) (f : IntFlags) (X Y : BitVec w) :
-    sub f w (u64 X) (u64 Y) = .ok (ofW w (IntSpec.sub f X Y)) := by
-  have hx := rel_u64 hw X; have hy := rel_u64 hw Y
-  have hr := rel_sub hw hx hy
-  simp only [sub, IntSpec.sub, hx.msb h0 hw, hy.msb h0 hw, hr.msb h0 hw, hx.ult hy,
-    BitVec.ssubOverflow_eq, BitVec.usubOverflow_eq, ← BitVec.ult_eq_decide_lt]
-  split <;> simp [pois, ok, ofW, hr.eq_u64]
-
-theorem mul_eq (h0 : 0 < w) (hw : w ≤ 64) (f : IntFlags) (X Y : BitVec w) :
-    mul f w (u64 X) (u64 Y) = .ok (ofW w (IntSpec.mul f X Y)) := by
-  have hx := rel_u64 hw X; have hy := rel_u64 hw Y
-  have hr := rel_mul hw hx hy
-  have hu : mulGt (u64 X) (u64 Y) (mask w) = X.umulOverflow Y := by
-    unfold Rel at hx hy
-    rw [mulGt_eq, toNat_mask hw, hx, hy, BitVec.umulOverflow]
-    have := Nat.one_le_two_pow (n := w)
-    simp only [decide_eq_decide]; omega
-  simp only [mul, smul_ovf h0 hw hx hy, hu, IntSpec.mul]
-  split <;> simp [pois, ok, ofW, hr.eq_u64]
-
-theorem and_eq (hw : w ≤ 64) (X Y : BitVec w) :
-    and w (u64 X) (u64 Y) = .ok (ofW w (IntSpec.and X Y)) := by
-  simp [and, IntSpec.and, ok, ofW, (rel_and (rel_u64 hw X) (rel_u64 hw Y)).eq_u64]
-
-theorem or_eq (hw : w ≤ 64) (X Y : BitVec w) :
-    or w (u64 X) (u64 Y) = .ok (ofW w (IntSpec.or X Y)) := by
-  simp [or, IntSpec.or, ok, ofW, (rel_or (rel_u64 hw X) (rel_u64 hw Y)).eq_u64]
-
-theorem xor_eq (hw : w ≤ 64) (X Y : BitVec w) :
-    xor w (u64 X) (u64 Y) = .ok (ofW w (IntSpec.xor X Y)) := by
-  simp [xor, IntSpec.xor, ok, ofW, (rel_xor (rel_u64 hw X) (rel_u64 hw Y)).eq_u64]
-
 private theorem pois_ite_eq {w : Nat} (c : Bool) {r : UInt64} {R : BitVec w} (hr : Rel w r R) :
     (if c then pois w else ok w r) = .ok (ofW w (if c then poison else value R)) := by
   cases c <;> simp [pois, ok, ofW, hr.eq_u64]
+
+private theorem arith_eq_of {w : Nat} (f : IntFlags) {so SO uo UO : Bool}
+    {r : UInt64} {R : BitVec w} (hs : so = SO) (hu : uo = UO) (hr : Rel w r R) :
+    (if f.nsw && so || f.nuw && uo then pois w else ok w r) =
+      .ok (ofW w (if f.nsw && SO || f.nuw && UO then poison else value R)) := by
+  rw [hs, hu]; exact pois_ite_eq _ hr
+
+theorem add_eq (h0 : 0 < w) (hw : w ≤ 64) (f : IntFlags) (X Y : BitVec w) :
+    add f w (u64 X) (u64 Y) = .ok (ofW w (IntSpec.add f X Y)) :=
+  arith_eq_of f (saddOvf_eq h0 hw (rel_u64 hw X) (rel_u64 hw Y))
+    (uadd_ovf hw (rel_u64 hw X) (rel_u64 hw Y)) (rel_add hw (rel_u64 hw X) (rel_u64 hw Y))
+theorem sub_eq (h0 : 0 < w) (hw : w ≤ 64) (f : IntFlags) (X Y : BitVec w) :
+    sub f w (u64 X) (u64 Y) = .ok (ofW w (IntSpec.sub f X Y)) :=
+  arith_eq_of f (ssubOvf_eq h0 hw (rel_u64 hw X) (rel_u64 hw Y))
+    (usubOvf_eq (rel_u64 hw X) (rel_u64 hw Y)) (rel_sub hw (rel_u64 hw X) (rel_u64 hw Y))
+theorem mul_eq (h0 : 0 < w) (hw : w ≤ 64) (f : IntFlags) (X Y : BitVec w) :
+    mul f w (u64 X) (u64 Y) = .ok (ofW w (IntSpec.mul f X Y)) :=
+  arith_eq_of f (smul_ovf h0 hw (rel_u64 hw X) (rel_u64 hw Y))
+    (umulOvf_eq hw (rel_u64 hw X) (rel_u64 hw Y)) (rel_mul hw (rel_u64 hw X) (rel_u64 hw Y))
+
+private theorem bitop_eq_of {w : Nat} {r : UInt64} {R : BitVec w} (hr : Rel w r R) :
+    ok w r = .ok (ofW w (value R)) := by simp [ok, ofW, hr.eq_u64]
+
+theorem and_eq (hw : w ≤ 64) (X Y : BitVec w) :
+    and w (u64 X) (u64 Y) = .ok (ofW w (IntSpec.and X Y)) :=
+  bitop_eq_of (rel_and (rel_u64 hw X) (rel_u64 hw Y))
+theorem or_eq (hw : w ≤ 64) (X Y : BitVec w) :
+    or w (u64 X) (u64 Y) = .ok (ofW w (IntSpec.or X Y)) :=
+  bitop_eq_of (rel_or (rel_u64 hw X) (rel_u64 hw Y))
+theorem xor_eq (hw : w ≤ 64) (X Y : BitVec w) :
+    xor w (u64 X) (u64 Y) = .ok (ofW w (IntSpec.xor X Y)) :=
+  bitop_eq_of (rel_xor (rel_u64 hw X) (rel_u64 hw Y))
 
 private theorem shift_eq_of {w : Nat} (hw : w ≤ 64) (Y : BitVec w)
     {c C : Bool} {r : UInt64} {R : BitVec w}
@@ -365,39 +371,35 @@ private theorem div_eq_of {w : Nat} (hw : w ≤ 64) (Y : BitVec w)
     · rw [ite_eq_left (hovf.mpr h2), ite_eq_left h2]; rfl
     · rw [ite_eq_right (fun e => h2 (hovf.mp e)), ite_eq_right h2, map_pure]; exact hb h0 h2
 
+private theorem udiv_eq_of {w : Nat} (hw : w ≤ 64) (Y : BitVec w) {body : R Val} {spec : IntW w}
+    (hb : Y ≠ 0 → body = .ok (ofW w spec)) :
+    (if u64 Y = 0 then .error .divByZero else body) =
+      ((if Y = 0 then throw Fault.divByZero else pure spec : Except Fault (IntW w))).map (ofW w) := by
+  simpa using div_eq_of hw Y (ovf := False) (Ovf := False) Iff.rfl (body := body) (spec := spec) (fun h _ => hb h)
+
 theorem udiv_eq (hw : w ≤ 64) (f : IntFlags) (X Y : BitVec w) :
-    udiv f w (u64 X) (u64 Y) = (IntSpec.udiv f X Y).map (ofW w) := by
-  have hx := rel_u64 hw X; have hy := rel_u64 hw Y
-  have h := div_eq_of hw Y (ovf := False) (Ovf := False) Iff.rfl
-    (body := if f.exact && u64 X % u64 Y != 0 then pois w else ok w (u64 X / u64 Y))
-    (spec := if f.exact && X % Y != 0 then poison else value (X / Y))
-    (fun _ _ => by rw [(rel_umod hx hy).bne rel_zero]; exact pois_ite_eq _ (rel_udiv hx hy))
-  simpa [udiv, IntSpec.udiv] using h
+    udiv f w (u64 X) (u64 Y) = (IntSpec.udiv f X Y).map (ofW w) :=
+  let hx := rel_u64 hw X; let hy := rel_u64 hw Y
+  udiv_eq_of hw Y fun _ => by rw [(rel_umod hx hy).bne rel_zero]; exact pois_ite_eq _ (rel_udiv hx hy)
 
 theorem urem_eq (hw : w ≤ 64) (X Y : BitVec w) :
-    urem w (u64 X) (u64 Y) = (IntSpec.urem X Y).map (ofW w) := by
-  have h := div_eq_of hw Y (ovf := False) (Ovf := False) Iff.rfl
-    (body := ok w (u64 X % u64 Y)) (spec := value (X % Y))
-    (fun _ _ => by simp [ok, ofW, (rel_umod (rel_u64 hw X) (rel_u64 hw Y)).eq_u64])
-  simpa [urem, IntSpec.urem] using h
+    urem w (u64 X) (u64 Y) = (IntSpec.urem X Y).map (ofW w) :=
+  udiv_eq_of hw Y fun _ => bitop_eq_of (rel_umod (rel_u64 hw X) (rel_u64 hw Y))
+
+private theorem sdiv_ovf_iff {w : Nat} (h0 : 0 < w) (hw : w ≤ 64) (X Y : BitVec w) :
+    (u64 X = top w ∧ u64 Y = mask w) ↔ (X = BitVec.intMin w ∧ Y = BitVec.allOnes w) := by
+  rw [(rel_u64 hw X).eq_iff (rel_top h0 hw), (rel_u64 hw Y).eq_iff (rel_mask hw)]
 
 theorem sdiv_eq (h0 : 0 < w) (hw : w ≤ 64) (f : IntFlags) (X Y : BitVec w) :
     sdiv f w (u64 X) (u64 Y) = (IntSpec.sdiv f X Y).map (ofW w) := by
   have hx := rel_u64 hw X; have hy := rel_u64 hw Y
-  have ho : (u64 X = top w ∧ u64 Y = mask w) ↔ (X = BitVec.intMin w ∧ Y = BitVec.allOnes w) := by
-    rw [hx.eq_iff (rel_top h0 hw), hy.eq_iff (rel_mask hw)]
-  unfold sdiv IntSpec.sdiv
-  exact div_eq_of hw Y ho fun _ _ => by
+  exact div_eq_of hw Y (sdiv_ovf_iff h0 hw X Y) fun _ _ => by
     rw [(rel_srem h0 hw hx hy).bne rel_zero]; exact pois_ite_eq _ (rel_sdiv h0 hw hx hy)
 
 theorem srem_eq (h0 : 0 < w) (hw : w ≤ 64) (X Y : BitVec w) :
-    srem w (u64 X) (u64 Y) = (IntSpec.srem X Y).map (ofW w) := by
-  have hx := rel_u64 hw X; have hy := rel_u64 hw Y
-  have ho : (u64 X = top w ∧ u64 Y = mask w) ↔ (X = BitVec.intMin w ∧ Y = BitVec.allOnes w) := by
-    rw [hx.eq_iff (rel_top h0 hw), hy.eq_iff (rel_mask hw)]
-  unfold srem IntSpec.srem
-  exact div_eq_of hw Y ho fun _ _ => by
-    simp [ok, ofW, (rel_srem h0 hw hx hy).eq_u64]
+    srem w (u64 X) (u64 Y) = (IntSpec.srem X Y).map (ofW w) :=
+  div_eq_of hw Y (sdiv_ovf_iff h0 hw X Y) fun _ _ =>
+    bitop_eq_of (rel_srem h0 hw (rel_u64 hw X) (rel_u64 hw Y))
 
 end Proofs
 
@@ -470,23 +472,24 @@ theorem rel_ite' {c d : Prop} [Decidable c] [Decidable d] (hcd : c ↔ d) (h1 : 
 
 theorem rel_umax (hx : Rel w x X) (hy : Rel w y Y) : Rel w (umax x y) (IntSpec.umax X Y) :=
   rel_ite (by rw [← hy.ule hx, decide_eq_true_iff]) hx hy
-
 theorem rel_umin (hx : Rel w x X) (hy : Rel w y Y) : Rel w (umin x y) (IntSpec.umin X Y) :=
   rel_ite (by rw [← hx.ule hy, decide_eq_true_iff]) hx hy
-
 theorem rel_smax (h0 : 0 < w) (hw : w ≤ 64) (hx : Rel w x X) (hy : Rel w y Y) :
     Rel w (smax w x y) (IntSpec.smax X Y) :=
   rel_ite (by rw [hx.slt h0 hw hy, BitVec.sle_eq_not_slt]) hx hy
-
 theorem rel_smin (h0 : 0 < w) (hw : w ≤ 64) (hx : Rel w x X) (hy : Rel w y Y) :
     Rel w (smin w x y) (IntSpec.smin X Y) :=
   rel_ite (by rw [hy.slt h0 hw hx, BitVec.sle_eq_not_slt]) hx hy
 
+private theorem cond_pois_eq {w : Nat} (p : Bool) {x t r : UInt64} {X T R : BitVec w}
+    (hx : Rel w x X) (ht : Rel w t T) (hr : Rel w r R) :
+    (if p && x == t then pois w else ok w r) =
+      .ok (ofW w (if p && X == T then poison else value R)) := by
+  rw [hx.beq ht]; exact pois_ite_eq _ hr
+
 theorem abs_eq (h0 : 0 < w) (hw : w ≤ 64) (p : Bool) (X : BitVec w) :
-    abs p w (u64 X) = .ok (ofW w (IntSpec.abs p X)) := by
-  have hx := rel_u64 hw X
-  simp only [abs, IntSpec.abs, hx.beq (rel_top h0 hw)]
-  split <;> simp [pois, ok, ofW, (rel_abs h0 hw hx).eq_u64]
+    abs p w (u64 X) = .ok (ofW w (IntSpec.abs p X)) :=
+  cond_pois_eq p (rel_u64 hw X) (rel_top h0 hw) (rel_abs h0 hw (rel_u64 hw X))
 
 theorem toNat_bit (hx : Rel w x X) (hn : n < 64) :
     ((x >>> n.toUInt64) &&& 1).toNat = (X.getLsbD n).toNat := by
@@ -532,79 +535,55 @@ theorem rel_natw (hw : w ≤ 64) (k : Nat) (hk : k ≤ w) : Rel w k.toUInt64 (Bi
   have := Nat.lt_two_pow_self (n := w)
   rw [Rel, BitVec.toNat_ofNat, Nat.mod_eq_of_lt (by omega)]; simp; omega
 
+private theorem rel_clzAux (hw : w ≤ 64) {Y : BitVec w} {f : Nat → UInt64}
+    (h0 : f 0 = if Y.getLsbD 0 then (w - 1).toUInt64 else w.toUInt64)
+    (hs : ∀ n, n + 1 < w → f (n + 1) = if Y.getLsbD (n + 1) then (w - 1 - (n + 1)).toUInt64 else f n) :
+    ∀ n, n < w → Rel w (f n) (BitVec.clzAuxRec Y n)
+  | 0, hn => by rw [h0, BitVec.clzAuxRec]; exact rel_ite Iff.rfl (rel_natw hw _ (by omega)) (rel_natw hw _ (by omega))
+  | n + 1, hn => by rw [hs n hn, BitVec.clzAuxRec]; exact rel_ite Iff.rfl (rel_natw hw _ (by omega)) (rel_clzAux hw h0 hs n (by omega))
+
 theorem rel_clzE (hw : w ≤ 64) (hx : Rel w x X) (n : Nat) (hn : n < w) :
-    Rel w (clzE w x n) (BitVec.clzAuxRec X n) := by
-  induction n with
-  | zero =>
-    simp only [clzE, BitVec.clzAuxRec, bit_eq hx (show 0 < 64 by omega)]
-    exact rel_ite Iff.rfl (rel_natw hw _ (by omega)) (rel_natw hw _ (by omega))
-  | succ n ih =>
-    simp only [clzE, BitVec.clzAuxRec, bit_eq hx (show n + 1 < 64 by omega)]
-    exact rel_ite Iff.rfl (rel_natw hw _ (by omega)) (ih (by omega))
+    Rel w (clzE w x n) (BitVec.clzAuxRec X n) :=
+  rel_clzAux hw
+    (by simp only [clzE, bit_eq hx (show 0 < 64 by omega)])
+    (fun m hm => by simp only [clzE, bit_eq hx (show m + 1 < 64 by omega)]) n hn
 
 theorem rel_ctzE (hw : w ≤ 64) (hx : Rel w x X) (n : Nat) (hn : n < w) :
-    Rel w (ctzE w x n) (BitVec.clzAuxRec X.reverse n) := by
-  induction n with
-  | zero =>
-    rw [ctzE, BitVec.clzAuxRec, BitVec.getLsbD_reverse, BitVec.getMsbD_eq_getLsbD]
-    simp only [show 0 < w by omega, decide_true, Bool.true_and, Nat.sub_zero]
-    exact rel_ite (by rw [bit_eq hx (by omega)]) (rel_natw hw _ (by omega))
-      (rel_natw hw _ (by omega))
-  | succ n ih =>
-    rw [ctzE, BitVec.clzAuxRec, BitVec.getLsbD_reverse, BitVec.getMsbD_eq_getLsbD]
-    simp only [show n + 1 < w by omega, decide_true, Bool.true_and]
-    exact rel_ite (by rw [bit_eq hx (by omega)]) (rel_natw hw _ (by omega)) (ih (by omega))
+    Rel w (ctzE w x n) (BitVec.clzAuxRec X.reverse n) :=
+  have hbit : ∀ k, k < w → bit x (w - 1 - k) = X.reverse.getLsbD k := fun k hk => by
+    rw [BitVec.getLsbD_reverse, BitVec.getMsbD_eq_getLsbD, bit_eq hx (by omega)]; simp [hk]
+  rel_clzAux hw
+    (by rw [ctzE, ← hbit 0 (by omega)]; simp)
+    (fun m hm => by rw [ctzE, hbit (m + 1) hm]) n hn
 
 theorem ctlz_eq (h0 : 0 < w) (hw : w ≤ 64) (p : Bool) (X : BitVec w) :
-    ctlz p w (u64 X) = .ok (ofW w (IntSpec.ctlz p X)) := by
-  have hx := rel_u64 hw X
-  simp only [ctlz, IntSpec.ctlz, hx.beq rel_zero]
-  split <;> rename_i hc <;> simp [hc, pois, ok, ofW, BitVec.clz, (rel_clzE hw hx (w - 1) (by omega)).eq_u64]
-
+    ctlz p w (u64 X) = .ok (ofW w (IntSpec.ctlz p X)) :=
+  cond_pois_eq p (rel_u64 hw X) rel_zero (rel_clzE hw (rel_u64 hw X) (w - 1) (by omega))
 theorem cttz_eq (h0 : 0 < w) (hw : w ≤ 64) (p : Bool) (X : BitVec w) :
-    cttz p w (u64 X) = .ok (ofW w (IntSpec.cttz p X)) := by
-  have hx := rel_u64 hw X
-  simp only [cttz, IntSpec.cttz, hx.beq rel_zero]
-  split <;> rename_i hc <;> simp [hc, pois, ok, ofW, BitVec.ctz, BitVec.clz, (rel_ctzE hw hx (w - 1) (by omega)).eq_u64]
+    cttz p w (u64 X) = .ok (ofW w (IntSpec.cttz p X)) :=
+  cond_pois_eq p (rel_u64 hw X) rel_zero (rel_ctzE hw (rel_u64 hw X) (w - 1) (by omega))
+
+private theorem ovf_pair_eq {w : Nat} {r : UInt64} {R : BitVec w} {o O : Bool}
+    (hr : Rel w r R) (ho : o = O) : pair w r o = ofPair w (R, O) := by simp [ofPair, hr.eq_u64, ho]
 
 theorem saddo_eq (h0 : 0 < w) (hw : w ≤ 64) (X Y : BitVec w) :
-    saddo w (u64 X) (u64 Y) = ofPair w (IntSpec.saddo X Y) := by
-  have hx := rel_u64 hw X; have hy := rel_u64 hw Y; have hr := rel_add hw hx hy
-  simp [saddo, IntSpec.saddo, ofPair, hx.msb h0 hw, hy.msb h0 hw, hr.eq_u64,
-    (rel_u64 hw (X + Y)).msb h0 hw, BitVec.saddOverflow_eq]
-
+    saddo w (u64 X) (u64 Y) = ofPair w (IntSpec.saddo X Y) :=
+  ovf_pair_eq (rel_add hw (rel_u64 hw X) (rel_u64 hw Y)) (saddOvf_eq h0 hw (rel_u64 hw X) (rel_u64 hw Y))
 theorem uaddo_eq (hw : w ≤ 64) (X Y : BitVec w) :
-    uaddo w (u64 X) (u64 Y) = ofPair w (IntSpec.uaddo X Y) := by
-  have hx := rel_u64 hw X; have hy := rel_u64 hw Y; have hr := rel_add hw hx hy
-  have ho := uadd_ovf hw hx hy
-  simp only [uaddo, IntSpec.uaddo, ofPair, hr.eq_u64, ← ho]
-
+    uaddo w (u64 X) (u64 Y) = ofPair w (IntSpec.uaddo X Y) :=
+  ovf_pair_eq (rel_add hw (rel_u64 hw X) (rel_u64 hw Y)) (uadd_ovf hw (rel_u64 hw X) (rel_u64 hw Y))
 theorem ssubo_eq (h0 : 0 < w) (hw : w ≤ 64) (X Y : BitVec w) :
-    ssubo w (u64 X) (u64 Y) = ofPair w (IntSpec.ssubo X Y) := by
-  have hx := rel_u64 hw X; have hy := rel_u64 hw Y; have hr := rel_sub hw hx hy
-  simp only [ssubo, IntSpec.ssubo, ofPair, hx.msb h0 hw, hy.msb h0 hw, hr.eq_u64,
-    (rel_u64 hw (X - Y)).msb h0 hw, BitVec.ssubOverflow_eq]
-
+    ssubo w (u64 X) (u64 Y) = ofPair w (IntSpec.ssubo X Y) :=
+  ovf_pair_eq (rel_sub hw (rel_u64 hw X) (rel_u64 hw Y)) (ssubOvf_eq h0 hw (rel_u64 hw X) (rel_u64 hw Y))
 theorem usubo_eq (hw : w ≤ 64) (X Y : BitVec w) :
-    usubo w (u64 X) (u64 Y) = ofPair w (IntSpec.usubo X Y) := by
-  have hx := rel_u64 hw X; have hy := rel_u64 hw Y; have hr := rel_sub hw hx hy
-  simp only [usubo, IntSpec.usubo, ofPair, hr.eq_u64, BitVec.usubOverflow_eq,
-    ← BitVec.ult_eq_decide_lt, ← hx.ult hy]
-
+    usubo w (u64 X) (u64 Y) = ofPair w (IntSpec.usubo X Y) :=
+  ovf_pair_eq (rel_sub hw (rel_u64 hw X) (rel_u64 hw Y)) (usubOvf_eq (rel_u64 hw X) (rel_u64 hw Y))
 theorem smulo_eq (h0 : 0 < w) (hw : w ≤ 64) (X Y : BitVec w) :
-    smulo w (u64 X) (u64 Y) = ofPair w (IntSpec.smulo X Y) := by
-  have hx := rel_u64 hw X; have hy := rel_u64 hw Y
-  simp only [smulo, IntSpec.smulo, ofPair, (rel_mul hw hx hy).eq_u64, smul_ovf h0 hw hx hy]
-
+    smulo w (u64 X) (u64 Y) = ofPair w (IntSpec.smulo X Y) :=
+  ovf_pair_eq (rel_mul hw (rel_u64 hw X) (rel_u64 hw Y)) (smul_ovf h0 hw (rel_u64 hw X) (rel_u64 hw Y))
 theorem umulo_eq (hw : w ≤ 64) (X Y : BitVec w) :
-    umulo w (u64 X) (u64 Y) = ofPair w (IntSpec.umulo X Y) := by
-  have hx := rel_u64 hw X; have hy := rel_u64 hw Y
-  have hu : mulGt (u64 X) (u64 Y) (mask w) = X.umulOverflow Y := by
-    unfold Rel at hx hy
-    rw [mulGt_eq, toNat_mask hw, hx, hy, BitVec.umulOverflow]
-    have := Nat.one_le_two_pow (n := w)
-    simp only [decide_eq_decide]; omega
-  simp only [umulo, IntSpec.umulo, ofPair, (rel_mul hw hx hy).eq_u64, hu]
+    umulo w (u64 X) (u64 Y) = ofPair w (IntSpec.umulo X Y) :=
+  ovf_pair_eq (rel_mul hw (rel_u64 hw X) (rel_u64 hw Y)) (umulOvf_eq hw (rel_u64 hw X) (rel_u64 hw Y))
 
 theorem toNat_modw (h0 : 0 < w) (hw : w ≤ 64) (z : UInt64) :
     (z % w.toUInt64).toNat = z.toNat % w := by
@@ -747,72 +726,60 @@ theorem rel_bswap (hw : w ≤ 64) (hx : Rel w x X) : Rel w (bswap w x) (IntSpec.
   rw [Rel, bswap, toNat_bswapE _ (by omega), hx, IntSpec.bswap, BitVec.toNat_ofNat,
     Nat.mod_eq_of_lt (by omega)]
 
+private theorem rel_ival2 (h0 : 0 < w) (hw : w ≤ 64) (s : Bool) (f : Int → Int → Int)
+    (hx : Rel w x X) (hy : Rel w y Y) :
+    Rel w (ofInt w (f (ival s w x) (ival s w y))) (BitVec.ofInt w (f (IntSpec.ival s X) (IntSpec.ival s Y))) := by
+  rw [hx.ival h0 hw, hy.ival h0 hw]; exact rel_ofInt hw _
+
 theorem rel_addSat (h0 : 0 < w) (hw : w ≤ 64) (s : Bool) (hx : Rel w x X) (hy : Rel w y Y) :
-    Rel w (addSat s w x y) (IntSpec.addSat s X Y) := by
-  rw [addSat, IntSpec.addSat, IntSpec.sat, hx.ival h0 hw, hy.ival h0 hw]; exact rel_ofInt hw _
-
+    Rel w (addSat s w x y) (IntSpec.addSat s X Y) :=
+  rel_ival2 h0 hw s (fun a b => clampI s w (a + b)) hx hy
 theorem rel_subSat (h0 : 0 < w) (hw : w ≤ 64) (s : Bool) (hx : Rel w x X) (hy : Rel w y Y) :
-    Rel w (subSat s w x y) (IntSpec.subSat s X Y) := by
-  rw [subSat, IntSpec.subSat, IntSpec.sat, hx.ival h0 hw, hy.ival h0 hw]; exact rel_ofInt hw _
-
+    Rel w (subSat s w x y) (IntSpec.subSat s X Y) :=
+  rel_ival2 h0 hw s (fun a b => clampI s w (a - b)) hx hy
 theorem rel_max (h0 : 0 < w) (hw : w ≤ 64) (s : Bool) (hx : Rel w x X) (hy : Rel w y Y) :
     Rel w (max s w x y) (IntSpec.max s X Y) := by
-  cases s
-  · exact rel_umax hx hy
+  cases s; · exact rel_umax hx hy
   · exact rel_smax h0 hw hx hy
-
 theorem rel_min (h0 : 0 < w) (hw : w ≤ 64) (s : Bool) (hx : Rel w x X) (hy : Rel w y Y) :
     Rel w (min s w x y) (IntSpec.min s X Y) := by
-  cases s
-  · exact rel_umin hx hy
+  cases s; · exact rel_umin hx hy
   · exact rel_smin h0 hw hx hy
-
 theorem rel_max3 (h0 : 0 < w) (hw : w ≤ 64) (s : Bool) (hx : Rel w x X) (hy : Rel w y Y)
     (hz : Rel w z Z) : Rel w (max3 s w x y z) (IntSpec.max3 s X Y Z) :=
   rel_max h0 hw s (rel_max h0 hw s hx hy) hz
-
 theorem rel_min3 (h0 : 0 < w) (hw : w ≤ 64) (s : Bool) (hx : Rel w x X) (hy : Rel w y Y)
     (hz : Rel w z Z) : Rel w (min3 s w x y z) (IntSpec.min3 s X Y Z) :=
   rel_min h0 hw s (rel_min h0 hw s hx hy) hz
-
 theorem rel_median3 (h0 : 0 < w) (hw : w ≤ 64) (s : Bool) (hx : Rel w x X) (hy : Rel w y Y)
     (hz : Rel w z Z) : Rel w (median3 s w x y z) (IntSpec.median3 s X Y Z) :=
   rel_max h0 hw s (rel_min h0 hw s hx hy) (rel_min h0 hw s (rel_max h0 hw s hx hy) hz)
-
 theorem rel_clamp (h0 : 0 < w) (hw : w ≤ 64) (s : Bool) (hx : Rel w x X) (hy : Rel w y Y)
     (hz : Rel w z Z) : Rel w (clamp s w x y z) (IntSpec.clamp s X Y Z) :=
   rel_min h0 hw s (rel_max h0 hw s hx hy) hz
-
 theorem rel_airAbs (h0 : 0 < w) (hw : w ≤ 64) (s : Bool) (hx : Rel w x X) :
     Rel w (airAbs s w x) (IntSpec.airAbs s X) := by
-  cases s
-  · exact hx
+  cases s; · exact hx
   · exact rel_abs h0 hw hx
-
 theorem rel_absDiff (h0 : 0 < w) (hw : w ≤ 64) (s : Bool) (hx : Rel w x X) (hy : Rel w y Y) :
-    Rel w (absDiff s w x y) (IntSpec.absDiff s X Y) := by
-  rw [absDiff, IntSpec.absDiff, hx.ival h0 hw, hy.ival h0 hw]; exact rel_ofInt hw _
-
+    Rel w (absDiff s w x y) (IntSpec.absDiff s X Y) :=
+  rel_ival2 h0 hw s (fun a b => (a - b).natAbs) hx hy
 theorem rel_mulHi (h0 : 0 < w) (hw : w ≤ 64) (s : Bool) (hx : Rel w x X) (hy : Rel w y Y) :
-    Rel w (mulHi s w x y) (IntSpec.mulHi s X Y) := by
-  rw [mulHi, IntSpec.mulHi, hx.ival h0 hw, hy.ival h0 hw]; exact rel_ofInt hw _
-
+    Rel w (mulHi s w x y) (IntSpec.mulHi s X Y) :=
+  rel_ival2 h0 hw s (fun a b => (a * b) >>> w) hx hy
 theorem rel_madHi (h0 : 0 < w) (hw : w ≤ 64) (s : Bool) (hx : Rel w x X) (hy : Rel w y Y)
     (hz : Rel w z Z) : Rel w (madHi s w x y z) (IntSpec.madHi s X Y Z) :=
   rel_add hw (rel_mulHi h0 hw s hx hy) hz
-
 theorem rel_madSat (h0 : 0 < w) (hw : w ≤ 64) (s : Bool) (hx : Rel w x X) (hy : Rel w y Y)
     (hz : Rel w z Z) : Rel w (madSat s w x y z) (IntSpec.madSat s X Y Z) := by
   rw [madSat, IntSpec.madSat, IntSpec.sat, hx.ival h0 hw, hy.ival h0 hw, hz.ival h0 hw]
   exact rel_ofInt hw _
-
 theorem rel_hadd (h0 : 0 < w) (hw : w ≤ 64) (s : Bool) (hx : Rel w x X) (hy : Rel w y Y) :
-    Rel w (hadd s w x y) (IntSpec.hadd s X Y) := by
-  rw [hadd, IntSpec.hadd, hx.ival h0 hw, hy.ival h0 hw]; exact rel_ofInt hw _
-
+    Rel w (hadd s w x y) (IntSpec.hadd s X Y) :=
+  rel_ival2 h0 hw s (fun a b => (a + b) >>> 1) hx hy
 theorem rel_rhadd (h0 : 0 < w) (hw : w ≤ 64) (s : Bool) (hx : Rel w x X) (hy : Rel w y Y) :
-    Rel w (rhadd s w x y) (IntSpec.rhadd s X Y) := by
-  rw [rhadd, IntSpec.rhadd, hx.ival h0 hw, hy.ival h0 hw]; exact rel_ofInt hw _
+    Rel w (rhadd s w x y) (IntSpec.rhadd s X Y) :=
+  rel_ival2 h0 hw s (fun a b => (a + b + 1) >>> 1) hx hy
 
 theorem low24_eq (hx : Rel w x X) (s : Bool) : low24 s x = IntSpec.low24 s X := by
   have h : (x &&& 0xFFFFFF).toNat = X.toNat % 2 ^ 24 := by

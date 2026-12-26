@@ -71,9 +71,7 @@ into its backing buffer (`aliasPtr al p n = p`), so `Mem.access` faults on it as
 aliasing into an earlier offset of the backing buffer. -/
 theorem aliasLoc_neg_off {al : Array Alias} {p : Ptr} {n : Nat} (hneg : p.off < 0) :
     aliasPtr al p n = p := by
-  unfold aliasPtr; cases al.find? (·.view == p.alloc) with
-  | none => rfl
-  | some a => simp [show ¬ (0 ≤ p.off ∧ p.off + (n : Int) ≤ (a.size : Int)) by omega]
+  unfold aliasPtr; cases al.find? (·.view == p.alloc) <;> simp; omega
 
 /-- Corollary: `Mem.access` on a live view pointer with negative offset always faults `.oob` on the
 view's own bounds even after `aliasPtr`. -/
@@ -149,6 +147,11 @@ theorem mmaUnknown_elems (k k' : FKind) (a b : UInt64) (rest : Array Val) (ia ap
 local macro "peel_outcome" h:ident : tactic =>
   `(tactic| repeat' (first | contradiction | (split at $h:ident)))
 
+private theorem withWitnessThread_confirmed {P : Type} {wit : Nat} {ths : Array (RTh P)}
+    {k : RTh P → Outcome} {w : String} (h : withWitnessThread wit ths k = .confirmed w) :
+    knownValues ths = none ∧ ∃ r, ths[wit]? = some r ∧ k r = .confirmed w := by
+  unfold withWitnessThread at h; peel_outcome h; exact ⟨‹_›, _, ‹_›, h⟩
+
 theorem judgeBarrier_confirmed {P : Type} {c : Claim} {ths : Array (RTh P)}
     {notes : Array Group.Note} {finished : Bool} {w : String}
     (h : judgeBarrier c ths notes finished = .confirmed w) :
@@ -160,8 +163,8 @@ theorem judgeBarrier_confirmed {P : Type} {c : Claim} {ths : Array (RTh P)}
 theorem judgeSimdBarrier_confirmed {P : Type} {c : Claim} {wit : Nat} {ths : Array (RTh P)}
     {finished : Bool} {w : String} (h : judgeSimdBarrier c wit ths finished = .confirmed w) :
     knownValues ths = none ∧ ∃ r, ths[wit]? = some r ∧ r.sgbar.contains c.line = true := by
-  unfold judgeSimdBarrier at h; peel_outcome h
-  exact ⟨‹_›, _, ‹_›, ‹_›⟩
+  obtain ⟨hk, r, hr, h⟩ := withWitnessThread_confirmed h
+  peel_outcome h; exact ⟨hk, r, hr, ‹_›⟩
 
 theorem judgeTexRace_confirmed {P : Type} {c : Claim} {wit texIdx : Nat} {coord : Array Nat}
     {lod slice : Nat} {ths : Array (RTh P)} {notes : Array Group.Note} {syncs : Nat}
@@ -193,25 +196,21 @@ theorem judgeTexRace_confirmed {P : Type} {c : Claim} {wit texIdx : Nat} {coord 
 theorem judgeMisaligned_confirmed {P : Type} {c : Claim} {wit : Nat} {ths : Array (RTh P)}
     {finished : Bool} {w : String} (h : judgeMisaligned c wit ths finished = .confirmed w) :
     knownValues ths = none ∧ ∃ r, ths[wit]? = some r ∧ 0 < r.hits := by
-  unfold judgeMisaligned at h; peel_outcome h
-  exact ⟨‹_›, _, ‹_›, ‹_›⟩
+  obtain ⟨hk, r, hr, h⟩ := withWitnessThread_confirmed h
+  peel_outcome h; exact ⟨hk, r, hr, ‹_›⟩
 
 theorem judgeTensorScope_confirmed {P : Type} {c : Claim} {wit ss ls : Nat} {ths : Array (RTh P)}
     {finished : Bool} {w : String} (h : judgeTensorScope c wit ss ls ths finished = .confirmed w) :
     knownValues ths = none ∧ ∃ r, ths[wit]? = some r ∧ r.tscope = some (c.line, ss, ls) := by
-  unfold judgeTensorScope at h; peel_outcome h
-  rename_i heq
-  simp only [Bool.and_eq_true, beq_iff_eq] at heq
-  obtain ⟨⟨rfl, rfl⟩, rfl⟩ := heq
-  exact ⟨‹_›, _, ‹_›, ‹_›⟩
+  obtain ⟨hk, r, hr, h⟩ := withWitnessThread_confirmed h
+  peel_outcome h; rename_i heq; simp only [Bool.and_eq_true, beq_iff_eq] at heq
+  obtain ⟨⟨rfl, rfl⟩, rfl⟩ := heq; exact ⟨hk, r, hr, ‹_›⟩
 
 theorem judgeTensorUniform_confirmed {P : Type} {c : Claim} {wit : Nat} {ths : Array (RTh P)}
     {finished : Bool} {w : String} (h : judgeTensorUniform c wit ths finished = .confirmed w) :
     knownValues ths = none ∧ ∃ r, ths[wit]? = some r ∧ r.tuniform = some (c.line, true) := by
-  unfold judgeTensorUniform at h; peel_outcome h
-  rename_i heq
-  simp only [beq_iff_eq] at heq; subst heq
-  exact ⟨‹_›, _, ‹_›, ‹_›⟩
+  obtain ⟨hk, r, hr, h⟩ := withWitnessThread_confirmed h
+  peel_outcome h; rename_i heq; simp only [beq_iff_eq] at heq; subst heq; exact ⟨hk, r, hr, ‹_›⟩
 
 theorem judgeDiffWith_confirmed {what values w : String} {a b : Except String (Array (Array UInt8))}
     (h : judgeDiffWith what values a b = .confirmed w) : ∃ x y, a = .ok x ∧ b = .ok y ∧ x ≠ y := by
@@ -222,25 +221,39 @@ theorem judgeDiff_confirmed {what w : String} {a b : Except String (Array (Array
     (h : judgeDiff what a b = .confirmed w) : ∃ x y, a = .ok x ∧ b = .ok y ∧ x ≠ y :=
   judgeDiffWith_confirmed h
 
+private theorem judgeRaceWith_confirmed {t : Array Race.Item} {res : Race.Outcome}
+    {syncNote : String} {exact : Option String} {complete : Bool}
+    {every : Unit → Option String} {w : String}
+    (h : judgeRaceWith t res syncNote exact complete every = .confirmed w) :
+    exact = none ∧ ∃ p, res = .confirmed p := by
+  unfold judgeRaceWith at h; peel_outcome h; exact ⟨rfl, _, rfl⟩
+
+private theorem judgeRaceWith_refuted {t : Array Race.Item} {res : Race.Outcome}
+    {syncNote : String} {exact : Option String} {complete : Bool}
+    {every : Unit → Option String} {w : String}
+    (h : judgeRaceWith t res syncNote exact complete every = .refuted w) :
+    exact = none ∧ complete = true ∧ every () = none ∧ res = .none w := by
+  unfold judgeRaceWith at h; peel_outcome h
+  cases h; exact ⟨rfl, by cases complete <;> simp_all, ‹_›, rfl⟩
+
 theorem judgeRaceScoped_confirmed {t : Array Race.Item} {orders devOrders : Nat} {rc : Race.Claim}
     {exact : Option String} {complete : Bool} {every : Unit → Option String} {w : String}
     (h : judgeRaceScoped t orders devOrders rc exact complete every = .confirmed w) :
-    exact = none ∧ ∃ p, Race.judgeScoped t orders devOrders complete rc = .confirmed p := by
-  unfold judgeRaceScoped at h; peel_outcome h; exact ⟨rfl, _, ‹_›⟩
+    exact = none ∧ ∃ p, Race.judgeScoped t orders devOrders complete rc = .confirmed p :=
+  judgeRaceWith_confirmed h
 
 theorem judgeRaceScoped_refuted {t : Array Race.Item} {orders devOrders : Nat} {rc : Race.Claim}
     {exact : Option String} {complete : Bool} {every : Unit → Option String} {w : String}
     (h : judgeRaceScoped t orders devOrders rc exact complete every = .refuted w) :
     exact = none ∧ complete = true ∧ every () = none ∧
-      Race.judgeScoped t orders devOrders complete rc = .none w := by
-  unfold judgeRaceScoped at h; peel_outcome h
-  cases h; rename_i hnc _ _ _; exact ⟨rfl, by cases complete <;> simp_all, ‹_›, ‹_›⟩
+      Race.judgeScoped t orders devOrders complete rc = .none w :=
+  judgeRaceWith_refuted h
 
 theorem judgeRace_confirmed {t : Array Race.Item} {orders : Nat} {rc : Race.Claim}
     {exact : Option String} {complete : Bool} {every : Unit → Option String} {w : String}
     (h : judgeRace t orders rc exact complete every = .confirmed w) :
-    exact = none ∧ ∃ p, Race.judge t orders complete rc = .confirmed p := by
-  unfold judgeRace at h; peel_outcome h; exact ⟨rfl, _, ‹_›⟩
+    exact = none ∧ ∃ p, Race.judge t orders complete rc = .confirmed p :=
+  judgeRaceWith_confirmed h
 
 /-- **What a refutation means.** The run is exact and complete, it is evidence for every schedule
 (`every` gives none: `Group.loop_raceFree_all` applies), and the judge found no access
@@ -248,9 +261,8 @@ conflicting with the claimed one unordered. -/
 theorem judgeRace_refuted {t : Array Race.Item} {orders : Nat} {rc : Race.Claim}
     {exact : Option String} {complete : Bool} {every : Unit → Option String} {w : String}
     (h : judgeRace t orders rc exact complete every = .refuted w) :
-    exact = none ∧ complete = true ∧ every () = none ∧ Race.judge t orders complete rc = .none w := by
-  unfold judgeRace at h; peel_outcome h
-  cases h; rename_i hnc _ _ _; exact ⟨rfl, by cases complete <;> simp_all, ‹_›, ‹_›⟩
+    exact = none ∧ complete = true ∧ every () = none ∧ Race.judge t orders complete rc = .none w :=
+  judgeRaceWith_refuted h
 
 theorem judgeRaceSync_confirmed {t : Array Race.Item} {u : Array SyncRace.SyncItem}
     {orders : Nat} {rc : Race.Claim} {exact : Option String}
@@ -291,39 +303,12 @@ theorem judgeStale_confirmed {a b : Except String (Array (Array UInt8) × Nat ×
   rename_i x seen hits y s' h' h0 hne
   exact ⟨x, y, seen, hits, s', h', rfl, rfl, by simp at h0; omega, by simpa using hne⟩
 
-private theorem judgeNonResident_pre {P : Type} {c : Claim} {wit : Nat} {ths : Array (RTh P)}
-    {notes : Array Group.Note} {fin : Bool} {out : Outcome}
-    (h : judgeNonResident c wit ths notes fin = out)
-    (hns : ∀ s, out ≠ .unsupported s) :
-    choices ths notes = none ∧ (∀ r ∈ ths, r.past = #[]) ∧
-      ∃ r, ths[wit]? = some r ∧
-        ((0 < r.hits ∧ out = .confirmed s!"thread {wit} accesses a non-resident GPU address at line {c.line}") ∨
-         (r.hits = 0 ∧ fin = true ∧ out = .refuted s!"thread {wit} completed without accessing a non-resident GPU address at line {c.line}")) := by
-  unfold judgeNonResident at h
-  split at h
-  · exact absurd h.symm (hns _)
-  · next hch =>
-    have hch' : choices ths notes = none := by
-      cases hc : choices ths notes with
-      | none => rfl
-      | some why => exact absurd hc (hch why)
-    split at h
-    · exact absurd h.symm (hns _)
-    · next hp =>
-      have hp' : ∀ r ∈ ths, r.past = #[] := fun r hr => by
-        cases hpe : r.past.isEmpty with
-        | true => exact Array.isEmpty_iff.mp hpe
-        | false =>
-          obtain ⟨i, hi, rfl⟩ := Array.mem_iff_getElem.mp hr
-          exact absurd (Array.any_eq_true.mpr ⟨i, hi, by simp [hpe]⟩) hp
-      split at h
-      · exact absurd h.symm (hns _)
-      · next r hr =>
-        split at h
-        · exact ⟨hch', hp', r, hr, .inl ⟨‹_›, h.symm⟩⟩
-        · split at h
-          · exact ⟨hch', hp', r, hr, .inr ⟨by omega, ‹_›, h.symm⟩⟩
-          · exact absurd h.symm (hns _)
+private theorem past_empty_of_not_any {P : Type} {ths : Array (RTh P)}
+    (hp : ¬ (ths.any (!·.past.isEmpty) = true)) : ∀ r ∈ ths, r.past = #[] := fun r hr => by
+  obtain ⟨i, hi, rfl⟩ := Array.mem_iff_getElem.mp hr
+  cases hpe : ths[i].past.isEmpty with
+  | true => exact Array.isEmpty_iff.mp hpe
+  | false => exact absurd (Array.any_eq_true.mpr ⟨i, hi, by simp [hpe]⟩) hp
 
 /-- `judgeNonResident` confirms only when there are no choices or earlier faults gone past and
 the witness thread hit a non-resident GPU address at the claimed line. -/
@@ -332,9 +317,8 @@ theorem judgeNonResident_confirmed {P : Type} (c : Claim) (wit : Nat) (ths : Arr
     (h : judgeNonResident c wit ths notes fin = .confirmed w) :
     choices ths notes = none ∧ (∀ r ∈ ths, r.past = #[]) ∧
       ∃ r, ths[wit]? = some r ∧ 0 < r.hits := by
-  obtain ⟨hch, hp, r, hr, ⟨hh, _⟩ | ⟨_, _, hc⟩⟩ := judgeNonResident_pre h (fun _ hc => by cases hc)
-  · exact ⟨hch, hp, r, hr, hh⟩
-  · cases hc
+  unfold judgeNonResident at h; peel_outcome h
+  exact ⟨Option.eq_none_iff_forall_ne_some.mpr ‹_›, past_empty_of_not_any ‹_›, _, ‹_›, ‹_›⟩
 
 /-- `judgeNonResident` refutes only when there are no choices or earlier faults gone past, the
 threadgroup completed cleanly (`fin = true`), and the witness thread had zero non-resident hits. -/
@@ -343,9 +327,8 @@ theorem judgeNonResident_refuted {P : Type} (c : Claim) (wit : Nat) (ths : Array
     (h : judgeNonResident c wit ths notes fin = .refuted w) :
     choices ths notes = none ∧ (∀ r ∈ ths, r.past = #[]) ∧
       fin = true ∧ ∃ r, ths[wit]? = some r ∧ r.hits = 0 := by
-  obtain ⟨hch, hp, r, hr, ⟨_, hc⟩ | ⟨h0, hfin, _⟩⟩ := judgeNonResident_pre h (fun _ hc => by cases hc)
-  · cases hc
-  · exact ⟨hch, hp, hfin, r, hr, h0⟩
+  unfold judgeNonResident at h; peel_outcome h
+  exact ⟨Option.eq_none_iff_forall_ne_some.mpr ‹_›, past_empty_of_not_any ‹_›, ‹_›, _, ‹_›, by omega⟩
 
 /-- `proveCycleLoop` confirms only when it observes a block entry whose `(pc, regs)` matches the
 active Brent snapshot under `replayValEq` and whose private loads are disjoint from its private
@@ -389,12 +372,8 @@ theorem proveCycleReplay_confirmed {P M : Type} (ops : Ops P) (q : Eval.Prog)
         (∀ a ∈ loaded.toList, stored.contains a = false) := by
   unfold proveCycleReplay at h; split at h
   · cases h
-  · rename_i hne
-    have hstack : t0.stack = [] := by
-      cases hs : t0.stack with
-      | nil => rfl
-      | cons _ _ => simp [hs] at hne
-    exact ⟨hstack, proveCycleLoop_confirmed ops q bytes cd ga al (replayVolatileLines f) wkeys mem0 line wit _ _ _ w h⟩
+  · exact ⟨by cases hs : t0.stack <;> simp_all,
+      proveCycleLoop_confirmed ops q bytes cd ga al (replayVolatileLines f) wkeys mem0 line wit _ _ _ w h⟩
 
 /-! ## What a confirmation means -/
 

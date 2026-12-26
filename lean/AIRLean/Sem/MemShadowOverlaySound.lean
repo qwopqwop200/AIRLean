@@ -245,35 +245,14 @@ theorem ovScan_spec {st : ByteArray} {ov : ShOverlay} (hwf : ov.WF st)
       simp only [hhi, hmin, show ¬ lo ≥ hi by omega, ↓reduceIte]
       have hs := hscan_stop acc (by omega); simp only [hmin] at hs; exact hs
     · simp only [hhi, ↓reduceIte]
-      have htail : ∀ (res : UInt32),
-          (∀ m : UInt8, (res.toUInt8 &&& m = 0) ↔
-            (acc.toUInt8 &&& m = 0) ∧ ∀ j, lo ≤ j → j < min hi st.size → (ovByte st ov j &&& m = 0)) →
-          (∀ m : UInt8, ((res >>> 8).toUInt8 &&& m = m) ↔ m = 0) →
-          (∀ m : UInt8, (res.toUInt8 &&& m = 0) ↔
-            (acc.toUInt8 &&& m = 0) ∧ ∀ j, lo ≤ j → j < hi → (ovByte st ov j &&& m = 0)) ∧
-          (∀ m : UInt8, ((res >>> 8).toUInt8 &&& m = m) ↔
-            ((acc >>> 8).toUInt8 &&& m = m) ∧ ∀ j, lo ≤ j → j < hi → (ovByte st ov j &&& m = m)) := fun res hlo' hhi' =>
-        ⟨fun m => (hlo' m).trans ⟨fun ⟨ha, hrest⟩ => ⟨ha, fun j hj1 hj2 => by
-            by_cases hjs : j < st.size
-            · exact hrest j hj1 (by omega)
-            · rw [ovByte_past_size hwf (by omega)]; simp⟩,
-          fun ⟨ha, hall⟩ => ⟨ha, fun j hj1 hj2 => hall j hj1 (by omega)⟩⟩,
-         fun m => (hhi' m).trans ⟨fun h => by subst h; exact ⟨UInt8.and_zero, fun _ _ _ => UInt8.and_zero⟩, fun ⟨_, hall⟩ => by
-            have h0 := hall (max lo st.size) (Nat.le_max_left _ _) (by omega)
-            rw [ovByte_past_size hwf (Nat.le_max_right _ _)] at h0; simpa using h0.symm⟩⟩
+      apply scanSpec_extend_past_size hlt hhi (fun _ hj => ovByte_past_size hwf hj)
       by_cases hge : lo ≥ min hi st.size
       · simp only [hge, ↓reduceIte]
-        exact htail (acc &&& 0xFF)
-          (fun m => by rw [and_ff_low]; exact ⟨fun h => ⟨h, fun _ h1 h2 => (by omega)⟩, fun h => h.1⟩)
-          (fun m => by rw [and_ff_high]; exact ⟨fun h => by simpa using h.symm, fun h => by subst h; exact UInt8.and_zero⟩)
+        exact scanSpec_empty (by omega)
       · simp only [hge, ↓reduceIte]
-        have hs := hscan_stop (acc &&& 0xFF) (by omega)
-        apply htail
-        · intro m; exact (hs.1 m).trans (by rw [and_ff_low])
-        · intro m; exact (hs.2 m).trans (by rw [and_ff_high]; exact ⟨fun ⟨h, _⟩ => by simpa using h.symm, fun h => by subst h; exact ⟨UInt8.and_zero, fun _ _ _ => UInt8.and_zero⟩⟩)
+        exact hscan_stop (acc &&& 0xFF) (by omega)
   · simp only [hlt, ↓reduceIte]
-    exact ⟨fun _ => ⟨fun ha => ⟨ha, fun _ h1 h2 => by omega⟩, fun ha => ha.1⟩,
-           fun _ => ⟨fun ha => ⟨ha, fun _ h1 h2 => by omega⟩, fun ha => ha.1⟩⟩
+    exact scanSpec_empty hlt
 
 private theorem array_mem_setBang {α : Type} [Inhabited α] (a : Array α) (i : Nat) (v : α)
     (hi : i < a.size) :
@@ -474,36 +453,31 @@ private theorem u8_singleBit_getLsbD (k i : Nat) (hk : k < 8) (hi : i < 8) :
     ((1 : UInt8) <<< k.toUInt8).toBitVec.getLsbD i = decide (i = k) :=
   (show ∀ (a b : Fin 8), ((1 : UInt8) <<< a.val.toUInt8).toBitVec.getLsbD b.val = decide (b.val = a.val) by decide) ⟨k, hk⟩ ⟨i, hi⟩
 
-private theorem u8_eq_of_and_zero_iff {a b : UInt8}
-    (h : ∀ m : UInt8, (a &&& m = 0) ↔ (b &&& m = 0)) : a = b := by
+private theorem u8_eq_of_bit_iff {a b : UInt8} (target : Bool)
+    (P : UInt8 → UInt8 → Prop)
+    (hchar : ∀ (x : UInt8) (k : Nat), k < 8 → (P x ((1 : UInt8) <<< k.toUInt8) ↔ x.toBitVec.getLsbD k = target))
+    (h : ∀ m : UInt8, P a m ↔ P b m) : a = b := by
   apply UInt8.toBitVec_inj.1; apply BitVec.eq_of_getLsbD_eq; intro k hk
-  have hbit : ∀ x : UInt8, (x &&& ((1 : UInt8) <<< k.toUInt8) = 0) ↔ x.toBitVec.getLsbD k = false := fun x => by
-    simp only [← UInt8.toBitVec_inj, UInt8.toBitVec_and, UInt8.toBitVec_zero,
-      BitVec.eq_of_getLsbD_eq_iff, BitVec.getLsbD_and, BitVec.getLsbD_zero]
-    exact ⟨fun hz => by have := hz k hk; rwa [u8_singleBit_getLsbD k k hk hk, decide_eq_true rfl, Bool.and_true] at this,
-      fun hf i hi => by rw [u8_singleBit_getLsbD k i hk hi]; by_cases e : i = k <;> simp [e, hf]⟩
-  have heq := (hbit a).symm.trans ((h _).trans (hbit b))
-  cases ha : a.toBitVec.getLsbD k <;> cases hb : b.toBitVec.getLsbD k <;> simp_all
-
-private theorem u8_eq_of_and_self_iff {a b : UInt8}
-    (h : ∀ m : UInt8, (a &&& m = m) ↔ (b &&& m = m)) : a = b := by
-  apply UInt8.toBitVec_inj.1; apply BitVec.eq_of_getLsbD_eq; intro k hk
-  have hbit : ∀ x : UInt8, (x &&& ((1 : UInt8) <<< k.toUInt8) = ((1 : UInt8) <<< k.toUInt8)) ↔ x.toBitVec.getLsbD k = true := fun x => by
-    simp only [← UInt8.toBitVec_inj, UInt8.toBitVec_and, BitVec.eq_of_getLsbD_eq_iff, BitVec.getLsbD_and]
-    exact ⟨fun hz => by have := hz k hk; rwa [u8_singleBit_getLsbD k k hk hk, decide_eq_true rfl, Bool.and_true] at this,
-      fun ht i hi => by rw [u8_singleBit_getLsbD k i hk hi]; by_cases e : i = k <;> simp [e, ht]⟩
-  have heq := (hbit a).symm.trans ((h _).trans (hbit b))
-  cases ha : a.toBitVec.getLsbD k <;> cases hb : b.toBitVec.getLsbD k <;> simp_all
+  have heq := (hchar a k hk).symm.trans ((h _).trans (hchar b k hk))
+  cases ha : a.toBitVec.getLsbD k <;> cases hb : b.toBitVec.getLsbD k <;> cases target <;> simp_all
 
 private theorem scan_bytes_eq_of_spec {r1 r2 acc : UInt32} {lo hi : Nat} {f1 f2 : Nat → UInt8}
-    (h1 : (∀ m : UInt8, (r1.toUInt8 &&& m = 0) ↔ (acc.toUInt8 &&& m = 0) ∧ ∀ j, lo ≤ j → j < hi → (f1 j &&& m = 0)) ∧
-          (∀ m : UInt8, ((r1 >>> 8).toUInt8 &&& m = m) ↔ ((acc >>> 8).toUInt8 &&& m = m) ∧ ∀ j, lo ≤ j → j < hi → (f1 j &&& m = m)))
-    (h2 : (∀ m : UInt8, (r2.toUInt8 &&& m = 0) ↔ (acc.toUInt8 &&& m = 0) ∧ ∀ j, lo ≤ j → j < hi → (f2 j &&& m = 0)) ∧
-          (∀ m : UInt8, ((r2 >>> 8).toUInt8 &&& m = m) ↔ ((acc >>> 8).toUInt8 &&& m = m) ∧ ∀ j, lo ≤ j → j < hi → (f2 j &&& m = m)))
+    (h1 : ScanSpec r1 acc lo hi f1) (h2 : ScanSpec r2 acc lo hi f2)
     (hfeq : ∀ j, f1 j = f2 j) :
-    r1.toUInt8 = r2.toUInt8 ∧ (r1 >>> 8).toUInt8 = (r2 >>> 8).toUInt8 :=
-  ⟨u8_eq_of_and_zero_iff fun mask => by rw [h1.1 mask, h2.1 mask]; simp only [hfeq],
-   u8_eq_of_and_self_iff fun mask => by rw [h1.2 mask, h2.2 mask]; simp only [hfeq]⟩
+    r1.toUInt8 = r2.toUInt8 ∧ (r1 >>> 8).toUInt8 = (r2 >>> 8).toUInt8 := by
+  have hbit : ∀ (x : UInt8) (k : Nat) (hk : k < 8),
+      ((x &&& ((1 : UInt8) <<< k.toUInt8) = 0) ↔ x.toBitVec.getLsbD k = false) ∧
+      ((x &&& ((1 : UInt8) <<< k.toUInt8) = ((1 : UInt8) <<< k.toUInt8)) ↔ x.toBitVec.getLsbD k = true) := fun x k hk => by
+    simp only [← UInt8.toBitVec_inj, UInt8.toBitVec_and, UInt8.toBitVec_zero,
+      BitVec.eq_of_getLsbD_eq_iff, BitVec.getLsbD_and, BitVec.getLsbD_zero]
+    exact ⟨⟨fun hz => by have := hz k hk; rwa [u8_singleBit_getLsbD k k hk hk, decide_eq_true rfl, Bool.and_true] at this,
+        fun hf i hi => by rw [u8_singleBit_getLsbD k i hk hi]; by_cases e : i = k <;> simp [e, hf]⟩,
+      ⟨fun hz => by have := hz k hk; rwa [u8_singleBit_getLsbD k k hk hk, decide_eq_true rfl, Bool.and_true] at this,
+        fun ht i hi => by rw [u8_singleBit_getLsbD k i hk hi]; by_cases e : i = k <;> simp [e, ht]⟩⟩
+  exact ⟨u8_eq_of_bit_iff false (fun x m => x &&& m = 0) (fun x k hk => (hbit x k hk).1)
+      fun mask => by rw [h1.1 mask, h2.1 mask]; simp only [hfeq],
+    u8_eq_of_bit_iff true (fun x m => x &&& m = m) (fun x k hk => (hbit x k hk).2)
+      fun mask => by rw [h1.2 mask, h2.2 mask]; simp only [hfeq]⟩
 
 /-- Both the low byte (OR) and high byte (AND) of `m.scan` in overlay mode equal those of
 `m.flatten ov`. -/
@@ -687,6 +661,14 @@ theorem memSh_ov_taint_inexact {m : MemSh} (hov : m.Overlay) {off n lo len line 
     have hbit := congrArg (fun x : UInt8 => x.toBitVec.getLsbD 1) hga
     simp [fGen, fApx, fInit, fBad] at hbit
 
+private theorem memSh_load_eq_of_flat_eq {m1 m2 : MemSh} (hf1 : m1.Flat) (hf2 : m2.Flat)
+    (hb : ∀ j, m1.byte j = m2.byte j) (hbads : m1.bads = m2.bads) (off n line : Nat) (int : Bool) :
+    m1.load off n line int = m2.load off n line int := by
+  have hsc := scan_bytes_eq_of_spec (scanBytes_spec m1.st off (off + n) 0xFF00 hf1.2.2)
+    (scanBytes_spec m2.st off (off + n) 0xFF00 hf2.2.2)
+    (fun j => by rw [← memSh_byte_flat hf1, ← memSh_byte_flat hf2]; exact hb j)
+  unfold MemSh.load; rw [memSh_scan_flat hf1, memSh_scan_flat hf2]; simp only [hsc.1, hsc.2, hb, hbads]
+
 /-- Loading back `n > 0` bytes stored with `s` in overlay mode inside `m.st.size` yields exact
 bits only when `s` itself had exact bits. -/
 theorem memSh_ov_store_load_bitsExact {m : MemSh} (hov : m.Overlay) {off n line : Nat} {int : Bool}
@@ -695,33 +677,21 @@ theorem memSh_ov_store_load_bitsExact {m : MemSh} (hov : m.Overlay) {off n line 
     s.bitsExact = true := by
   obtain ⟨hpg, ov, hmov, hwf⟩ := hov
   obtain ⟨⟨hpg', ov', hmov', hwf'⟩, _, _, hsb⟩ := memSh_ov_store_byte ⟨hpg, ov, hmov, hwf⟩ off n s
+  have hfl := memSh_flatten_flat hpg hwf
+  have hst_flat := memSh_store_byte hfl off n s
   have hload_flat : ((m.flatten ov).store off n s).load off n line int =
       (m.store off n s).load off n line int := by
-    have hfl := memSh_flatten_flat hpg hwf
-    have hst_flat := memSh_store_byte hfl off n s
-    have hfl' := memSh_flatten_flat hpg' hwf'
-    have hbyte_eq : ∀ j, ((m.flatten ov).store off n s).byte j = ((m.store off n s).flatten ov').byte j := fun j => by
+    rw [memSh_ov_load_eq_flat hpg' hmov' hwf']
+    refine memSh_load_eq_of_flat_eq hst_flat.1 (memSh_flatten_flat hpg' hwf') (fun j => by
       rw [← memSh_ov_byte_eq_flatten hpg' hmov' hwf', hsb j, hst_flat.2.2.2 j,
-        show (m.flatten ov).st.size = m.st.size from size_ovFlatten m.st ov, memSh_ov_byte_eq_flatten hpg hmov hwf]
-    have hscan_eq :
-        (((m.flatten ov).store off n s).scan off (off + n) 0xFF00).toUInt8 =
-          (((m.store off n s).flatten ov').scan off (off + n) 0xFF00).toUInt8 ∧
-        ((((m.flatten ov).store off n s).scan off (off + n) 0xFF00) >>> 8).toUInt8 =
-          ((((m.store off n s).flatten ov').scan off (off + n) 0xFF00) >>> 8).toUInt8 := by
-      rw [memSh_scan_flat hst_flat.1, memSh_scan_flat hfl']
-      exact scan_bytes_eq_of_spec
-        (scanBytes_spec ((m.flatten ov).store off n s).st off (off + n) 0xFF00 hst_flat.1.2.2)
-        (scanBytes_spec ((m.store off n s).flatten ov').st off (off + n) 0xFF00 hfl'.2.2)
-        (fun j => by rw [← memSh_byte_flat hst_flat.1, ← memSh_byte_flat hfl']; exact hbyte_eq j)
-    have hbads_eq : ((m.flatten ov).store off n s).bads = ((m.store off n s).flatten ov').bads := by
-      have hsc_e : (({ m with bads := {} } : MemSh).scan off (off + n) 0xFF00).toUInt8 =
-          (({ m.flatten ov with bads := {} } : MemSh).scan off (off + n) 0xFF00).toUInt8 :=
-        (memSh_ov_scan_bytes_eq_flatten hpg hmov hwf off (off + n) 0xFF00).1
-      unfold MemSh.store MemSh.flatten; dsimp only; rw [hsc_e]; rfl
-    rw [memSh_ov_load_eq_flat hpg' hmov' hwf']; unfold MemSh.load
-    simp only [hscan_eq.1, hscan_eq.2, hbyte_eq, hbads_eq]
+        show (m.flatten ov).st.size = m.st.size from size_ovFlatten m.st ov,
+        memSh_ov_byte_eq_flatten hpg hmov hwf]) ?_ off n line int
+    have hsc_e : (({ m with bads := {} } : MemSh).scan off (off + n) 0xFF00).toUInt8 =
+        (({ m.flatten ov with bads := {} } : MemSh).scan off (off + n) 0xFF00).toUInt8 :=
+      (memSh_ov_scan_bytes_eq_flatten hpg hmov hwf off (off + n) 0xFF00).1
+    unfold MemSh.store MemSh.flatten; dsimp only; rw [hsc_e]; rfl
   rw [← hload_flat] at h
-  exact memSh_store_load_bitsExact (memSh_flatten_flat hpg hwf) hn
+  exact memSh_store_load_bitsExact hfl hn
     (by dsimp only [MemSh.flatten]; rw [size_ovFlatten]; exact hbound) h
 
 /-- `Monitor.leafFast` returns the exact same shadow as `MemSh.load` in overlay mode. -/
@@ -808,25 +778,22 @@ private theorem materializeRange_spec {st0 : ByteArray} {ov : ShOverlay} (hwf : 
       | succ k ih =>
         intro hk; rw [range'_succ_right, List.foldl_append, List.foldl_cons, List.foldl_nil]
         obtain ⟨hsz_p, hbyte_p⟩ := ih (by omega)
-        have hkeep : ∀ j, (¬ (lo ≤ j ∧ j < min hi ((p0 + k) * ovPage + ovPage) ∧ (ov.pages.get? (j / ovPage)).isSome) ∨
-            (lo ≤ j ∧ j < min hi ((p0 + k) * ovPage) ∧ (ov.pages.get? (j / ovPage)).isSome)) →
+        have hkeep : ∀ j,
+            (∀ hn : lo ≤ j ∧ j < min hi ((p0 + k) * ovPage + ovPage) ∧ (ov.pages.get? (j / ovPage)).isSome,
+              j < (p0 + k) * ovPage) →
             (if lo ≤ j ∧ j < min hi ((p0 + k) * ovPage) ∧ (ov.pages.get? (j / ovPage)).isSome then ovByte st0 ov j else byteAt st j) =
             (if lo ≤ j ∧ j < min hi ((p0 + k) * ovPage + ovPage) ∧ (ov.pages.get? (j / ovPage)).isSome then ovByte st0 ov j else byteAt st j) := by
-          intro j hcase
-          rcases hcase with hnot | hprev
-          · rw [ite_eq_right hnot, ite_eq_right (fun h => hnot ⟨h.1, by omega, h.2.2⟩)]
+          intro j hlt'
+          by_cases hprev : lo ≤ j ∧ j < min hi ((p0 + k) * ovPage) ∧ (ov.pages.get? (j / ovPage)).isSome
           · rw [ite_eq_left hprev, ite_eq_left ⟨hprev.1, by omega, hprev.2.2⟩]
+          · rw [ite_eq_right hprev, ite_eq_right fun hn => hprev ⟨hn.1, by have := hlt' hn; omega, hn.2.2⟩]
         dsimp only [step]
         cases hpg : ov.pages.get? (p0 + k) with
         | none =>
           refine ⟨hsz_p, fun j => by
-            rw [hbyte_p j, ovPage_mul_succ]; apply hkeep
-            by_cases hprev : lo ≤ j ∧ j < min hi ((p0 + k) * ovPage) ∧ (ov.pages.get? (j / ovPage)).isSome
-            · exact .inr hprev
-            · left; intro hn
-              by_cases hlt' : j < (p0 + k) * ovPage
-              · exact hprev ⟨hn.1, by omega, hn.2.2⟩
-              · rw [(ovPage_div_mod (by omega : (p0 + k) * ovPage ≤ j) (by omega)).1, hpg] at hn; cases hn.2.2⟩
+            rw [hbyte_p j, ovPage_mul_succ]; apply hkeep; intro hn
+            exact Classical.byContradiction fun hge => by
+              rw [(ovPage_div_mod (by omega : (p0 + k) * ovPage ≤ j) (by omega)).1, hpg] at hn; cases hn.2.2⟩
         | some pgData =>
           obtain ⟨hp_lt, hpg_sz⟩ := hwf.2 (p0 + k) pgData hpg
           have hsegHi_eq : min hi ((p0 + k) * ovPage + pgData.size) = min hi ((p0 + k) * ovPage + ovPage) := by
@@ -850,16 +817,9 @@ private theorem materializeRange_spec {st0 : ByteArray} {ov : ShOverlay} (hwf : 
               rw [ite_eq_left hin, ite_eq_left hnew]
               unfold ovByte; rw [hd, hpg, hm]
               exact congrArg (byteAt pgData) (by have := Nat.le_max_right lo ((p0 + k) * ovPage); omega)
-            · simp only [hin, ↓reduceIte]; apply hkeep
-              by_cases hprev : lo ≤ j ∧ j < min hi ((p0 + k) * ovPage) ∧ (ov.pages.get? (j / ovPage)).isSome
-              · exact .inr hprev
-              · left; intro hn; have hnp : ¬ (lo ≤ j ∧ j < min hi ((p0 + k) * ovPage)) := fun h => hprev ⟨h.1, h.2, hn.2.2⟩; omega
+            · simp only [hin, ↓reduceIte]; exact hkeep j fun hn => by omega
           · simp only [hseg, ↓reduceIte]
-            refine ⟨hsz_p, fun j => by
-              rw [hbyte_p j, ovPage_mul_succ]; apply hkeep
-              by_cases hprev : lo ≤ j ∧ j < min hi ((p0 + k) * ovPage) ∧ (ov.pages.get? (j / ovPage)).isSome
-              · exact .inr hprev
-              · left; intro hn; have hnp : ¬ (lo ≤ j ∧ j < min hi ((p0 + k) * ovPage)) := fun h => hprev ⟨h.1, h.2, hn.2.2⟩; omega⟩
+            exact ⟨hsz_p, fun j => by rw [hbyte_p j, ovPage_mul_succ]; exact hkeep j fun hn => by omega⟩
     have hfin := hfold (p1 + 1 - p0) (by omega)
     have hmin_eq : min hi ((p0 + (p1 + 1 - p0)) * ovPage) = hi := by rw [show p0 + (p1 + 1 - p0) = p1 + 1 by omega]; omega
     simpa only [hmin_eq] using hfin
@@ -1021,17 +981,15 @@ theorem hzRec_log_replay_equiv {rLog rDir : Run}
 
 private theorem u8_or_two_and_one (a b : UInt8) (hb : b &&& 1 = 0) :
     (a ||| b) &&& 1 = a &&& 1 := by
-  apply UInt8.eq_of_toBitVec_eq; apply BitVec.eq_of_getLsbD_eq; intro i _
-  have hbi := congrArg (fun x : UInt8 => x.toBitVec.getLsbD i) hb
-  simp only [UInt8.toBitVec_and, UInt8.toBitVec_or, UInt8.toBitVec_zero, BitVec.getLsbD_and,
-    BitVec.getLsbD_or, BitVec.getLsbD_zero] at hbi ⊢
-  grind
+  have := fun i => congrArg (fun x : UInt8 => x.toBitVec.getLsbD i) hb
+  simp only [UInt8.toBitVec_and, UInt8.toBitVec_ofNat, BitVec.getLsbD_and, BitVec.getLsbD_ofNat] at this
+  sem_u8_ext
 
 private theorem u8_and_mono {a b c : UInt8} (hab : a &&& b = a) (hac : a &&& c = c) : b &&& c = c := by
-  apply UInt8.eq_of_toBitVec_eq; apply BitVec.eq_of_getLsbD_eq; intro i _
-  have h1 := congrArg (fun x : UInt8 => x.toBitVec.getLsbD i) hab
-  have h2 := congrArg (fun x : UInt8 => x.toBitVec.getLsbD i) hac
-  simp only [UInt8.toBitVec_and, BitVec.getLsbD_and] at h1 h2 ⊢; grind
+  have h1 := fun i => congrArg (fun x : UInt8 => x.toBitVec.getLsbD i) hab
+  have h2 := fun i => congrArg (fun x : UInt8 => x.toBitVec.getLsbD i) hac
+  simp only [UInt8.toBitVec_and, BitVec.getLsbD_and] at h1 h2
+  sem_u8_ext
 
 private theorem replayHzStep_spec {hz : Hz} (hv : HzValid hz) (e : Nat × Nat × Nat × Nat × UInt8) :
     let hz' : Hz := { hz with masks := replayHzStep hz.track hz.masks e }
@@ -1172,6 +1130,22 @@ private theorem addAll_hz_log_eq {r r' : Run} {fs : Array Fnd} {defer drop : Boo
   have h1 : let r1 := if uses.isEmpty then r else { r with hz := { r.hz with uses := r.hz.uses ++ uses } }
       r1.hz.masks = r.hz.masks ∧ r1.hz.track = r.hz.track ∧ r1.hz.log = r.hz.log := by split <;> exact ⟨rfl, rfl, rfl⟩
   generalize (if uses.isEmpty then r else { r with hz := { r.hz with uses := r.hz.uses ++ uses } }) = r1 at h1 ⊢
+  have hunb : ∀ (rx : Run) (ln : Nat), (rx.unbenign ln).hz = rx.hz := fun rx ln => by
+    unfold Run.unbenign; cases rx.found.get? ("race", ln) <;> dsimp only <;> first | rfl | (split <;> rfl)
+  have hadd1 : ∀ (ra : Run) (fa : Fnd), (ra.add1 fa).hz = ra.hz := fun ra fa => by
+    unfold Run.add1; dsimp only
+    have ha : (if fa.kind == "race" && !(fa.race.any (·.benign)) then ra.unbenign fa.line else ra).hz = ra.hz := by
+      split; exact hunb _ _; rfl
+    generalize (if fa.kind == "race" && !(fa.race.any (·.benign)) then ra.unbenign fa.line else ra) = r2 at ha ⊢
+    split
+    · exact ha
+    · have hb : (if fa.kind == "oob-write" then { r2 with oobw := true } else r2).hz = ra.hz := by split <;> exact ha
+      generalize (if fa.kind == "oob-write" then { r2 with oobw := true } else r2) = r3 at hb ⊢
+      split <;> exact hb
+  have hadd : ∀ (ra : Run) (fa : Fnd), (ra.add fa).hz = ra.hz := fun ra fa => by
+    unfold Run.add; repeat' (first | rfl | exact hadd1 _ _ | split)
+  have htr : ∀ (ra : Run) (fa : Fnd), (ra.traced fa drop).hz = ra.hz := fun ra fa => by
+    unfold Run.traced; cases ra.tr <;> dsimp only <;> first | rfl | (split <;> rfl)
   rw [← Array.foldl_toList]
   have aux : ∀ (l : List Fnd) (r0 : Run),
       r0.hz.masks = r.hz.masks ∧ r0.hz.track = r.hz.track ∧ r0.hz.log = r.hz.log →
@@ -1183,32 +1157,7 @@ private theorem addAll_hz_log_eq {r r' : Run} {fs : Array Fnd} {defer drop : Boo
     | cons f rest ih =>
       intro r0 h0; simp only [List.foldl_cons]; apply ih; split
       · exact h0
-      · have hunb : ∀ (rx : Run) (ln : Nat), (rx.unbenign ln).hz = rx.hz := fun rx ln => by
-          unfold Run.unbenign; cases rx.found.get? ("race", ln) with | none => rfl | some _ => dsimp only; split <;> rfl
-        have hadd1 : ∀ (ra : Run) (fa : Fnd), (ra.add1 fa).hz = ra.hz := fun ra fa => by
-          unfold Run.add1; dsimp only
-          have ha : (if fa.kind == "race" && !(fa.race.any (·.benign)) then ra.unbenign fa.line else ra).hz = ra.hz := by
-            split
-            · exact hunb _ _
-            · rfl
-          generalize (if fa.kind == "race" && !(fa.race.any (·.benign)) then ra.unbenign fa.line else ra) = r2 at ha ⊢
-          split
-          · exact ha
-          · have hb : (if fa.kind == "oob-write" then { r2 with oobw := true } else r2).hz = ra.hz := by split <;> exact ha
-            generalize (if fa.kind == "oob-write" then { r2 with oobw := true } else r2) = r3 at hb ⊢
-            split <;> exact hb
-        have hadd : (r0.add f).hz = r0.hz := by
-          unfold Run.add
-          split
-          · split
-            · rfl
-            · split
-              · exact hadd1 _ _
-              · rfl
-          · exact hadd1 _ _
-        have htr : ((r0.add f).traced f drop).hz = (r0.add f).hz := by
-          unfold Run.traced; cases (r0.add f).tr with | none => rfl | some _ => dsimp only; split <;> rfl
-        rw [htr, hadd]; exact h0
+      · rw [htr, hadd]; exact h0
   exact aux fs'.toList r1 h1
 
 /-- **Soundness of `Run.access` in parallel-TG log mode.** `Run.access` preserves `HzLogValid`,

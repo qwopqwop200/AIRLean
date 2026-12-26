@@ -46,17 +46,20 @@ structure SOpts where
   /-- the directory every query is written to (`engine.DUMP_DIR`, `AIRLEAN_SYMB_DUMP`) -/
   dump : Option String := none
 
+def jnat (j : Json) (k : String) : Option Nat := (j.getObjValAs? Nat k).toOption
+def jstr (j : Json) (k : String) : Option String := (j.getObjValAs? String k).toOption
+def jarr (j : Json) (k : String) : Array Json := (j.getObjValAs? (Array Json) k).toOption.getD #[]
+
 def SOpts.ofJson (j : Json) : SOpts :=
   let num (k : String) : Option Float := match j.getObjVal? k with
     | .ok (.num n) => some n.toFloat
     | _ => none
-  let nat (k : String) : Option Nat := (j.getObjValAs? Nat k).toOption
-  { budgetS := (num "budget_s").getD 30, unroll := (nat "unroll").getD 64,
-    conflicts := (nat "conflicts").getD CONFLICTS,
+  { budgetS := (num "budget_s").getD 30, unroll := (jnat j "unroll").getD 64,
+    conflicts := (jnat j "conflicts").getD CONFLICTS,
     confirm := (j.getObjValAs? Bool "confirm").toOption.getD true,
-    confirmBudgetS := num "confirm_budget_s", attempts := (nat "attempts").getD 3,
+    confirmBudgetS := num "confirm_budget_s", attempts := (jnat j "attempts").getD 3,
     wallCap := (num "wall_cap").getD WALL_CAP.toFloat,
-    dump := (j.getObjValAs? String "dump").toOption.filter (!·.isEmpty) }
+    dump := (jstr j "dump").filter (!·.isEmpty) }
 
 /-- Maximal runs `[lo, hi)` of bytes whose state is 1 (`ranges` of tests/trim_ref.py). -/
 def knownRanges (state : ByteArray) (lo n : Nat) : Array (Nat × Nat) := Id.run do
@@ -76,10 +79,9 @@ def knownRanges (state : ByteArray) (lo n : Nat) : Array (Nat × Nat) := Id.run 
 its holder's). -/
 def allocInfos (inp : Input) : Std.HashMap Nat AInfo := Id.run do
   -- views: their bytes are their holder's
-  let caseAllocs := (inp.case.getObjValAs? (Array Json) "allocs").toOption.getD #[]
   let mut views : Std.HashMap Nat (Nat × Nat) := {}
-  for a in caseAllocs do
-    let some k := (a.getObjValAs? Nat "id").toOption | continue
+  for a in jarr inp.case "allocs" do
+    let some k := jnat a "id" | continue
     let some v := (a.getObjValAs? (Array Nat) "view").toOption | continue
     if let (some h, some at_) := (v[0]?, v[1]?) then
       views := views.insert (inp.caseIds.getD k 0) (inp.caseIds.getD h 0, at_)
@@ -113,18 +115,17 @@ def buildCtx (inp : Input) (o : SOpts) (t0 : Nat) (dump : Option String := none)
     if g.as == 3 then continue
     if let some (.ptr _ p) := inp.gv g.name then
       concOk := concOk.insert p.alloc (g.isConst || g.as == 2)
-  for b in (inp.info.getObjValAs? (Array Json) "bindings").toOption.getD #[] do
+  for b in jarr inp.info "bindings" do
     let some arr := b.getArr?.toOption | continue
     let k := (arr[1]?.bind (·.getNat?.toOption)).getD 0
     let w := (arr[3]?.bind (·.getBool?.toOption)).getD true
     concOk := concOk.insert (inp.caseIds.getD k 0) (!w && !sizeMode)
-  let table := (inp.info.getObjValAs? (Array Json) "allocs").toOption.getD #[]
   let mut bytesIdx : Std.HashMap Nat Nat := {}
-  for (a, k) in table.zipIdx do
-    if (a.getObjValAs? String "kind").toOption == some "bytes" then
+  for (a, k) in (jarr inp.info "allocs").zipIdx do
+    if jstr a "kind" == some "bytes" then
       concOk := concOk.insert (inp.caseIds.getD k 0) true
       -- `setBytes(IDX) 'name'` (`Rec.Case`)
-      let name := (a.getObjValAs? String "name").toOption.getD ""
+      let name := (jstr a "name").getD ""
       if let some i := ((name.drop "setBytes(".length).takeWhile Char.isDigit).toString.toNat? then
         bytesIdx := bytesIdx.insert (inp.caseIds.getD k 0) i
   for (id, _) in inp.sparse.toList do concOk := concOk.insert id false
@@ -377,11 +378,9 @@ def b64enc (b : ByteArray) : String := Id.run do
     out := out.push cs[n >>> 18]! |>.push cs[(n >>> 12) % 64]! |>.push cs[(n >>> 6) % 64]! |>.push '='
   return out
 
-def jnat (j : Json) (k : String) : Option Nat := (j.getObjValAs? Nat k).toOption
-
 /-- `check._replay_bytes`: the buffers' bytes a concrete replay of the dispatch allocates. -/
 def replayBytes (d : Json) : Nat :=
-  ((d.getObjValAs? (Array Json) "buffers").toOption.getD #[]).foldl (fun s b =>
+  (jarr d "buffers").foldl (fun s b =>
     s + max ((jnat b "alloc_length").getD 0) ((jnat b "offset").getD 0 + (jnat b "length").getD 0)) 0
 
 /-- `check.concretize`: the dispatch with the parameters' values (`setBytes` fields patched, grid
@@ -398,10 +397,9 @@ def concretize (d : Json) (sp : Spec) (vals : Array (String × Nat)) : Json × A
     let v := ((vals.find? (·.1 == n)).map (·.2)).getD 0
     match desc with
     | .bytes idx off bits =>
-      let bas := (d.getObjValAs? (Array Json) "bytes_args").toOption.getD #[]
-      let bas := bas.map fun bb => Id.run do
+      let bas := (jarr d "bytes_args").map fun bb => Id.run do
         if jnat bb "index" != some idx then return bb
-        let raw := ((bb.getObjValAs? String "data").toOption.bind (AIRLean.Rec.Codec.base64 · |>.toOption)).getD .empty
+        let raw := ((jstr bb "data").bind (AIRLean.Rec.Codec.base64 · |>.toOption)).getD .empty
         let nb := bits / 8
         let mut raw := raw
         while raw.size < off + nb do raw := raw.push 0
@@ -418,9 +416,8 @@ def concretize (d : Json) (sp : Spec) (vals : Array (String × Nat)) : Json × A
       d := d.setObjVal! "threadgroup_memory" (tm.setObjVal! (toString idx) (v : Json))
     | .bufLen idx =>
       touchedBufIdx := touchedBufIdx.push idx
-      let bs := (d.getObjValAs? (Array Json) "buffers").toOption.getD #[]
       let mut out := #[]
-      for (b, i) in bs.zipIdx do
+      for (b, i) in (jarr d "buffers").zipIdx do
         if jnat b "index" == some idx then
           let off := (jnat b "offset").getD 0
           out := out.push ((((b.setObjVal! "length" (v : Json)).setObjVal! "alloc_length" ((off + v : Nat) : Json)).setObjVal!
@@ -430,8 +427,8 @@ def concretize (d : Json) (sp : Spec) (vals : Array (String × Nat)) : Json × A
       d := d.setObjVal! "buffers" (Json.arr out)
   -- Synchronize aliased buffer bindings that share a non-empty `buffer_id`.
   if !touchedBufIdx.isEmpty then
-    let bs := (d.getObjValAs? (Array Json) "buffers").toOption.getD #[]
-    let bid (b : Json) : String := (b.getObjValAs? String "buffer_id").toOption.getD ""
+    let bs := jarr d "buffers"
+    let bid (b : Json) : String := (jstr b "buffer_id").getD ""
     let mut groupMax : Std.HashMap String Nat := {}
     for b in bs do
       let id := bid b
@@ -480,16 +477,15 @@ structure Confirmer where
   loaded : Std.HashMap (List (String × Nat)) (Except String Input) := {}
   concreteRuns : Nat := 0
 
-def findingsOf (j : Json) : Array Json := (j.getObjValAs? (Array Json) "findings").toOption.getD #[]
+def findingsOf (j : Json) : Array Json := jarr j "findings"
 
 def symJson (vals : Array (String × Nat)) : Json :=
   Json.mkObj (vals.toList.map fun (n, v) => (n, (v : Json)))
 
 def matchesFinder (kind : String) (line : Nat) (f : Json) : Bool :=
-  (f.getObjValAs? Nat "line").toOption == some line &&
-  ((f.getObjValAs? String "kind").toOption == some kind ||
-    (kind == "dead-object" &&
-      ((f.getObjValD "fact").getObjValAs? String "rule").toOption == some "dead-object"))
+  jnat f "line" == some line &&
+  (jstr f "kind" == some kind ||
+    (kind == "dead-object" && jstr (f.getObjValD "fact") "rule" == some "dead-object"))
 
 def confirm (attempts : Nat) (confRef : IO.Ref Confirmer) (reload : Option Reload := none) :
     EM (Array Json) := do

@@ -45,25 +45,21 @@ private theorem neg_iff_ge_signBit (k : FKind) {x : Nat} (hx : x < 2 ^ k.bits) :
     Sem.Float.neg k (UInt64.ofNat x) = decide ((Sem.Float.signBit k).toNat ≤ x) := by
   have hx64 := bv_ofNat_u64 (fkind_bits_le k) hx
   have h2k : 2 ^ k.bits = 2 * 2 ^ (k.bits - 1) := by cases k <;> decide
+  have hand : x &&& 2 ^ (k.bits - 1) = if x.testBit (k.bits - 1) then 2 ^ (k.bits - 1) else 0 :=
+    Nat.eq_of_testBit_eq fun j => by
+      rw [Nat.testBit_and, Nat.testBit_two_pow]
+      by_cases hj : k.bits - 1 = j
+      · subst hj; cases x.testBit (k.bits - 1) <;> simp
+      · cases x.testBit (k.bits - 1) <;> simp [hj]
   unfold Sem.Float.neg
-  rw [bne, u64_beq_eq_decide, u64_and_toNat, hx64, half_pow k]
-  have hband : x &&& 2 ^ (k.bits - 1) = (x / 2 ^ (k.bits - 1) % 2) * 2 ^ (k.bits - 1) := by
-    apply Nat.eq_of_testBit_eq; intro i
-    rw [Nat.testBit_and, Nat.testBit_two_pow, ← Nat.shiftLeft_eq, Nat.testBit_shiftLeft]
-    by_cases hi : k.bits - 1 = i
-    · subst hi; simp [Nat.testBit_eq_decide_div_mod_eq]
-    · by_cases hle : k.bits - 1 ≤ i
-      · have hgt : i - (k.bits - 1) ≥ 1 := by omega
-        have hlt2 : x / 2 ^ (k.bits - 1) % 2 < 2 := Nat.mod_lt _ (by omega)
-        simp [hi, hle, Nat.testBit_lt_two_pow (show x / 2 ^ (k.bits - 1) % 2 < 2 ^ (i - (k.bits - 1)) by
-          have : 2 ≤ 2 ^ (i - (k.bits - 1)) := Nat.le_trans (by decide) (Nat.pow_le_pow_right (by omega) hgt); omega)]
-      · simp [hi, hle]
-  rw [hband]; change (!decide _) = _
-  by_cases hle : 2 ^ (k.bits - 1) ≤ x
-  · have hdiv : x / 2 ^ (k.bits - 1) = 1 := Nat.div_eq_of_lt_le (by omega) (by omega)
-    simp [hle, hdiv]
-  · have hdiv : x / 2 ^ (k.bits - 1) = 0 := Nat.div_eq_of_lt (by omega)
-    simp [hle, hdiv]
+  rw [bne, u64_beq_eq_decide, u64_and_toNat, hx64, half_pow k, hand]
+  have htb : x.testBit (k.bits - 1) = decide (2 ^ (k.bits - 1) ≤ x) := by
+    rw [Nat.testBit_eq_decide_div_mod_eq]
+    by_cases hle : 2 ^ (k.bits - 1) ≤ x
+    · rw [show x / 2 ^ (k.bits - 1) = 1 from Nat.div_eq_of_lt_le (by omega) (by omega)]; simp [hle]
+    · rw [Nat.div_eq_of_lt (by omega)]; simp [hle]
+  rw [htb]
+  by_cases hle : 2 ^ (k.bits - 1) ≤ x <;> simp [hle, Nat.ne_of_gt (Nat.two_pow_pos _)]
 
 private theorem ite_val_toNat {d d' : Dag} {w : Nat} {c a b r : Arg} (h : d.ite w c a b = (d', r)) :
     d.Sub d' ∧ ∀ V m0 mf, d'.Cons V m0 mf →
@@ -99,17 +95,20 @@ private theorem cmp_ule_holds {d d' : Dag} {w : Nat} {a b r : Arg} (h : d.cmp .u
   simp only [holds, v V m0 mf hc, Node.sem, BitVec.ule]
   by_cases hle : (a.val V w).toNat ≤ (b.val V w).toNat <;> simp [hle]
 
+private theorem holds_iff_toNat_eq_one (V : Nat → PBV) (r : Arg) :
+    holds V r ↔ (r.val V 1).toNat = 1 := by
+  have hlt : (r.val V 1).toNat < 2 := BitVec.isLt _
+  unfold holds; rw [BitVec.getLsbD]
+  rcases (by omega : (r.val V 1).toNat = 0 ∨ (r.val V 1).toNat = 1) with h' | h' <;> rw [h'] <;> decide
+
 private theorem holds_iff_bit1 {V : Nat → PBV} {r : Arg} {b : Bool} (h : holds V r ↔ b = true) :
     (r.val V 1).toNat = (if b then (1 : UInt64) else 0).toNat % 2 ^ 1 := by
   have hlt : (r.val V 1).toNat < 2 := BitVec.isLt _
-  have htb : (r.val V 1).getLsbD 0 = decide ((r.val V 1).toNat = 1) := by
-    rw [BitVec.getLsbD]; rcases (by omega : (r.val V 1).toNat = 0 ∨ (r.val V 1).toNat = 1) with h' | h' <;> rw [h'] <;> decide
+  have h1 := (holds_iff_toNat_eq_one V r).symm.trans h
   cases b
-  · have hh : ¬ holds V r := fun h' => by cases h.mp h'
-    unfold holds at hh; rw [htb] at hh; simp only [decide_eq_true_eq] at hh
+  · have : (r.val V 1).toNat ≠ 1 := fun e => by cases h1.mp e
     rw [show (r.val V 1).toNat = 0 by omega]; rfl
-  · have hh : holds V r := h.mpr rfl
-    unfold holds at hh; rw [htb] at hh; rw [decide_eq_true_eq.mp hh]; rfl
+  · rw [h1.mpr rfl]; rfl
 
 /-! ## `fneg` and `fabs` soundness -/
 
@@ -318,6 +317,37 @@ private theorem fcmp_eq_core (p : FCmp) (k : FKind) (ftz : Bool) (a b : UInt64) 
       let bf := Sem.Float.fz32 k ftz b
       fcmpCore p (Sem.Float.isNaN k af || Sem.Float.isNaN k bf) (Sem.Float.key k af) (Sem.Float.key k bf) := rfl
 
+private theorem fcmpWrap_val {d d' : Dag} {w : Nat} {op : Symb.Op} {x y un r : Arg}
+    {neg isOrd : Bool} {relP : Nat → Nat → Prop}
+    (hop : ∀ {da db : Dag} {res : Arg}, da.cmp op w x y = (db, res) →
+      da.Sub db ∧ ∀ V m0 mf, db.Cons V m0 mf → (holds V res ↔ relP (x.val V w).toNat (y.val V w).toNat))
+    (h : fcmpWrap d w op x y un neg isOrd = (d', r)) :
+    d.Sub d' ∧ ∀ V m0 mf, d'.Cons V m0 mf →
+      (holds V r ↔
+        let base := if neg then ¬ relP (x.val V w).toNat (y.val V w).toNat
+                    else relP (x.val V w).toNat (y.val V w).toNat
+        if isOrd then ¬ holds V un ∧ base else holds V un ∨ base) := by
+  unfold fcmpWrap at h; dsimp only at h
+  rcases h1 : d.cmp op w x y with ⟨d1, r0⟩; rw [h1] at h; dsimp only at h
+  obtain ⟨s1, v1⟩ := hop h1
+  rcases h2 : (if neg then d1.not1 r0 else (d1, r0)) with ⟨d2, r1⟩; rw [h2] at h; dsimp only at h
+  have ⟨s2, v2⟩ : d1.Sub d2 ∧ ∀ V m0 mf, d2.Cons V m0 mf →
+      (holds V r1 ↔ if neg then ¬ holds V r0 else holds V r0) := by
+    cases neg
+    · obtain ⟨rfl, rfl⟩ := Prod.mk.inj h2; exact ⟨Dag.Sub.refl _, fun _ _ _ _ => Iff.rfl⟩
+    · exact not1_val h2
+  cases isOrd
+  · simp only [Bool.false_eq_true, ↓reduceIte] at h ⊢
+    obtain ⟨s3, v3⟩ := or1_val h
+    refine ⟨s1.trans (s2.trans s3), fun V m0 mf hc => ?_⟩
+    rw [v3 V m0 mf hc, v2 V m0 mf (hc.mono s3), v1 V m0 mf ((hc.mono s3).mono s2)]
+  · simp only [↓reduceIte] at h ⊢
+    rcases h3 : d2.not1 un with ⟨d3, nu⟩; rw [h3] at h; dsimp only at h
+    obtain ⟨s3, v3⟩ := not1_val h3; obtain ⟨s4, v4⟩ := and1_val h
+    refine ⟨s1.trans (s2.trans (s3.trans s4)), fun V m0 mf hc => ?_⟩
+    rw [v4 V m0 mf hc, v3 V m0 mf (hc.mono s4), v2 V m0 mf ((hc.mono s4).mono s3),
+      v1 V m0 mf (((hc.mono s4).mono s3).mono s2)]
+
 private theorem fcmpRel_val {d d' : Dag} {p : FCmp} {k : FKind} {un ka kb r : Arg}
     (hp : p ≠ .false ∧ p ≠ .true ∧ p ≠ .uno ∧ p ≠ .ord)
     (h : fcmpRel d p k.bits un ka kb = (d', r)) :
@@ -331,50 +361,21 @@ private theorem fcmpRel_val {d d' : Dag} {p : FCmp} {k : FKind} {un ka kb r : Ar
   | «true» => exact (hp.2.1 rfl).elim
   | uno => exact (hp.2.2.1 rfl).elim
   | ord => exact (hp.2.2.2 rfl).elim
-  | oeq | ogt | oge | olt | ole =>
-    unfold fcmpRel at h; dsimp only at h
-    first
-      | (rcases h1 : d.cmp .eq k.bits ka kb with ⟨d1, rel⟩; rw [h1] at h; dsimp only at h; obtain ⟨s1, v1⟩ := cmp_eq_holds h1)
-      | (rcases h1 : d.cmp .ult k.bits kb ka with ⟨d1, rel⟩; rw [h1] at h; dsimp only at h; obtain ⟨s1, v1⟩ := cmp_ult_holds h1)
-      | (rcases h1 : d.cmp .ule k.bits kb ka with ⟨d1, rel⟩; rw [h1] at h; dsimp only at h; obtain ⟨s1, v1⟩ := cmp_ule_holds h1)
-      | (rcases h1 : d.cmp .ult k.bits ka kb with ⟨d1, rel⟩; rw [h1] at h; dsimp only at h; obtain ⟨s1, v1⟩ := cmp_ult_holds h1)
-      | (rcases h1 : d.cmp .ule k.bits ka kb with ⟨d1, rel⟩; rw [h1] at h; dsimp only at h; obtain ⟨s1, v1⟩ := cmp_ule_holds h1)
-    rcases h2 : d1.not1 un with ⟨d2, nu⟩; rw [h2] at h; dsimp only at h
-    obtain ⟨s2, v2⟩ := not1_val h2; obtain ⟨s3, v3⟩ := and1_val h
-    refine ⟨s1.trans (s2.trans s3), fun V m0 mf hc a b hun hka hkb => ?_⟩
-    rw [v3 V m0 mf hc, v2 V m0 mf (hc.mono s3), v1 V m0 mf (hc.mono (s2.trans s3)), hun, hka, hkb]
-    simp [fcmpCore, gt_iff_lt, ge_iff_le, key_eq_iff, key_lt_iff, key_le_iff]
-  | one =>
-    unfold fcmpRel at h; dsimp only at h
-    rcases h1 : d.cmp .eq k.bits ka kb with ⟨d1, eq⟩; rw [h1] at h; dsimp only at h
-    rcases h2 : d1.not1 eq with ⟨d2, rel⟩; rw [h2] at h; dsimp only at h
-    rcases h3 : d2.not1 un with ⟨d3, nu⟩; rw [h3] at h; dsimp only at h
-    obtain ⟨s1, v1⟩ := cmp_eq_holds h1; obtain ⟨s2, v2⟩ := not1_val h2
-    obtain ⟨s3, v3⟩ := not1_val h3; obtain ⟨s4, v4⟩ := and1_val h
-    refine ⟨s1.trans (s2.trans (s3.trans s4)), fun V m0 mf hc a b hun hka hkb => ?_⟩
-    have hc3 := hc.mono s4; have hc2 := hc3.mono s3; have hc1 := hc2.mono s2
-    rw [v4 V m0 mf hc, v3 V m0 mf hc3, v2 V m0 mf hc2, v1 V m0 mf hc1, hun, hka, hkb]
-    simp [fcmpCore, bne, key_eq_iff]
-  | ueq | ugt | uge | ult | ule =>
-    unfold fcmpRel at h; dsimp only at h
-    first
-      | (rcases h1 : d.cmp .eq k.bits ka kb with ⟨d1, rel⟩; rw [h1] at h; dsimp only at h; obtain ⟨s1, v1⟩ := cmp_eq_holds h1)
-      | (rcases h1 : d.cmp .ult k.bits kb ka with ⟨d1, rel⟩; rw [h1] at h; dsimp only at h; obtain ⟨s1, v1⟩ := cmp_ult_holds h1)
-      | (rcases h1 : d.cmp .ule k.bits kb ka with ⟨d1, rel⟩; rw [h1] at h; dsimp only at h; obtain ⟨s1, v1⟩ := cmp_ule_holds h1)
-      | (rcases h1 : d.cmp .ult k.bits ka kb with ⟨d1, rel⟩; rw [h1] at h; dsimp only at h; obtain ⟨s1, v1⟩ := cmp_ult_holds h1)
-      | (rcases h1 : d.cmp .ule k.bits ka kb with ⟨d1, rel⟩; rw [h1] at h; dsimp only at h; obtain ⟨s1, v1⟩ := cmp_ule_holds h1)
-    obtain ⟨s2, v2⟩ := or1_val h
-    refine ⟨s1.trans s2, fun V m0 mf hc a b hun hka hkb => ?_⟩
-    rw [v2 V m0 mf hc, hun, v1 V m0 mf (hc.mono s2), hka, hkb]
-    simp [fcmpCore, gt_iff_lt, ge_iff_le, key_eq_iff, key_lt_iff, key_le_iff]
-  | une =>
-    unfold fcmpRel at h; dsimp only at h
-    rcases h1 : d.cmp .eq k.bits ka kb with ⟨d1, eq⟩; rw [h1] at h; dsimp only at h
-    rcases h2 : d1.not1 eq with ⟨d2, rel⟩; rw [h2] at h; dsimp only at h
-    obtain ⟨s1, v1⟩ := cmp_eq_holds h1; obtain ⟨s2, v2⟩ := not1_val h2; obtain ⟨s3, v3⟩ := or1_val h
-    refine ⟨s1.trans (s2.trans s3), fun V m0 mf hc a b hun hka hkb => ?_⟩
-    rw [v3 V m0 mf hc, hun, v2 V m0 mf (hc.mono s3), v1 V m0 mf (hc.mono (s2.trans s3)), hka, hkb]
-    simp [fcmpCore, bne, key_eq_iff]
+  | oeq | ueq | one | une =>
+    dsimp only [fcmpRel] at h
+    obtain ⟨hs, hv⟩ := fcmpWrap_val cmp_eq_holds h
+    exact ⟨hs, fun V m0 mf hc a b hun hka hkb => by
+      rw [hv V m0 mf hc, hun, hka, hkb]; simp [fcmpCore, bne, key_eq_iff]⟩
+  | ogt | ugt | olt | ult =>
+    dsimp only [fcmpRel] at h
+    obtain ⟨hs, hv⟩ := fcmpWrap_val cmp_ult_holds h
+    exact ⟨hs, fun V m0 mf hc a b hun hka hkb => by
+      rw [hv V m0 mf hc, hun, hka, hkb]; simp [fcmpCore, gt_iff_lt, key_lt_iff]⟩
+  | oge | uge | ole | ule =>
+    dsimp only [fcmpRel] at h
+    obtain ⟨hs, hv⟩ := fcmpWrap_val cmp_ule_holds h
+    exact ⟨hs, fun V m0 mf hc a b hun hka hkb => by
+      rw [hv V m0 mf hc, hun, hka, hkb]; simp [fcmpCore, ge_iff_le, key_le_iff]⟩
 
 private theorem fcmp_rel_branch {d d5 d6 d7 d' : Dag} {p : FCmp} {k : FKind} {ftz : Bool}
     {a b af bf un ka kb r : Arg}
@@ -787,10 +788,7 @@ theorem fstep_val {d d' : Dag} {k : FKind} {ftz : Bool} {edge x r : Arg}
   have hholds : holds V lt ↔
       Sem.Float.fcmp .olt k ftz (UInt64.ofNat (x.val V k.bits).toNat)
         (UInt64.ofNat (edge.val V k.bits).toNat) = true := by
-    have hlt_lt : (lt.val V 1).toNat < 2 := BitVec.isLt _
-    have htb : (lt.val V 1).getLsbD 0 = decide ((lt.val V 1).toNat = 1) := by
-      rw [BitVec.getLsbD]; rcases (by omega : (lt.val V 1).toNat = 0 ∨ (lt.val V 1).toNat = 1) with h' | h' <;> rw [h'] <;> decide
-    unfold holds; rw [htb, hv1]
+    rw [holds_iff_toNat_eq_one, hv1]
     cases Sem.Float.fcmp .olt k ftz (UInt64.ofNat (x.val V k.bits).toNat)
         (UInt64.ofNat (edge.val V k.bits).toNat) <;> decide
   rw [iff_ite_eq hholds]
@@ -866,6 +864,49 @@ private theorem ieee8_fields (k : FKind) (p s : Nat)
       show (Sem.Float.prec k - 1).toUInt64.toNat % 64 = p by rcases hk with ⟨rfl, rfl, rfl⟩ | ⟨rfl, rfl, rfl⟩ <;> decide,
       Nat.shiftRight_eq_div_pow, Nat.mul_div_cancel _ h2p]
 
+/-- Shared non-NaN / non-Inf upper bound and `mant`/`expo` extraction for `.bfloat` and `.float`. -/
+private theorem ieee8_fin_mant_expo (k : FKind) (p s : Nat) (em : Int)
+    (hk : (k = .bfloat ∧ p = 7 ∧ s = 15 ∧ em = -133) ∨ (k = .float ∧ p = 23 ∧ s = 31 ∧ em = -149))
+    (x : UInt64) (hx : x.toNat < 2 ^ k.bits)
+    (hna : Sem.Float.isNaN k x = false) (hinf : Sem.Float.isInf k x = false) :
+    let exp : Nat := (x.toNat / 2 ^ p) % 2 ^ 8
+    let fr : Nat := x.toNat % 2 ^ p
+    exp ≤ 254 ∧
+    (Sem.Float.mant k x).toNat = (if exp = 0 then fr else fr + 2 ^ p) ∧
+    Sem.Float.expo k x = (if exp = 0 then em else (exp : Int) + em - 1) := by
+  have hk0 : (k = .bfloat ∧ p = 7 ∧ s = 15) ∨ (k = .float ∧ p = 23 ∧ s = 31) := by
+    rcases hk with ⟨rfl, rfl, rfl, rfl⟩ | ⟨rfl, rfl, rfl, rfl⟩ <;> simp
+  obtain ⟨hdecomp, _, _, hfr_lt, _, _, hfr_and, habs_and, _, hm_cond, hf_val⟩ := ieee8_fields k p s hk0 x hx
+  have hna_le : x.toNat % 2 ^ s ≤ (Sem.Float.infBits k).toNat := by
+    unfold Sem.Float.isNaN at hna
+    have : ¬ Sem.Float.infBits k < (x &&& Sem.Float.absMask k) := by simpa using hna
+    rw [UInt64.lt_iff_toNat_lt, habs_and] at this; exact Nat.le_of_not_lt this
+  have hinf_ne : x.toNat % 2 ^ s ≠ (Sem.Float.infBits k).toNat := by
+    unfold Sem.Float.isInf at hinf; rw [u64_beq_eq_decide, habs_and] at hinf; simpa using hinf
+  have hexp_le : (x.toNat / 2 ^ p) % 2 ^ 8 ≤ 254 := by
+    rcases hk with ⟨rfl, rfl, rfl, rfl⟩ | ⟨rfl, rfl, rfl, rfl⟩
+    · have hi : (Sem.Float.infBits .bfloat).toNat = 0x7F80 := by decide
+      rw [hi] at hna_le hinf_ne; omega
+    · have hi : (Sem.Float.infBits .float).toNat = 0x7F800000 := by decide
+      rw [hi] at hna_le hinf_ne; omega
+  refine ⟨hexp_le, ?_, ?_⟩
+  · unfold Sem.Float.mant; rw [hm_cond]
+    by_cases he0 : (x.toNat / 2 ^ p) % 2 ^ 8 = 0
+    · simp only [he0, decide_true, ↓reduceIte]; exact hfr_and
+    · simp only [he0, decide_false, Bool.false_eq_true, ↓reduceIte]
+      rw [UInt64.toNat_add, UInt64.toNat_add, hfr_and]
+      rcases hk with ⟨rfl, rfl, rfl, rfl⟩ | ⟨rfl, rfl, rfl, rfl⟩
+      · rw [show (Sem.Float.fracMask .bfloat).toNat = 2 ^ 7 - 1 by decide, show (1 : UInt64).toNat = 1 from rfl,
+          Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt (by omega)]
+      · rw [show (Sem.Float.fracMask .float).toNat = 2 ^ 23 - 1 by decide, show (1 : UInt64).toNat = 1 from rfl,
+          Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt (by omega)]
+  · unfold Sem.Float.expo; rw [hf_val]
+    by_cases he0 : (x.toNat / 2 ^ p) % 2 ^ 8 = 0
+    · simp only [he0, beq_self_eq_true, ↓reduceIte]
+      rcases hk with ⟨rfl, rfl, rfl, rfl⟩ | ⟨rfl, rfl, rfl, rfl⟩ <;> rfl
+    · simp only [he0, beq_false_of_ne he0, Bool.false_eq_true, ↓reduceIte]
+      rcases hk with ⟨rfl, rfl, rfl, rfl⟩ | ⟨rfl, rfl, rfl, rfl⟩ <;> (dsimp only [Sem.Float.emin]; omega)
+
 private theorem cvtR_bf16_f32_eq (x : UInt64) (hx : x.toNat < 2 ^ 16) :
     Sem.Float.cvtR .bfloat .float (Sem.Float.roundE .float) x =
       if Sem.Float.isNaN .bfloat x then Sem.Float.qnan .float else x <<< 16 := by
@@ -874,53 +915,37 @@ private theorem cvtR_bf16_f32_eq (x : UInt64) (hx : x.toNat < 2 ^ 16) :
   · simp [hna]
   simp only [Bool.not_eq_true] at hna; simp only [hna, Bool.false_eq_true, ↓reduceIte]
   let sg := x.toNat / 2 ^ 15; let exp := (x.toNat / 2 ^ 7) % 2 ^ 8; let fr := x.toNat % 2 ^ 7
-  obtain ⟨hdecomp, hsg_lt, hexp_lt, hfr_lt, hsg_and, hexp_and, hfr_and, habs_and, hneg, hm_cond, hf_val⟩ :=
+  obtain ⟨hdecomp, hsg_lt, _, hfr_lt, _, _, _, habs_and, hneg, _, _⟩ :=
     ieee8_fields .bfloat 7 15 (Or.inl ⟨rfl, rfl, rfl⟩) x hx
-  dsimp only [Sem.Float.prec, Sem.Float.signBit, Sem.Float.infBits, Sem.Float.fracMask, Sem.Float.absMask] at hsg_and hexp_and hfr_and habs_and hm_cond hf_val
-  change Sem.Float.neg .bfloat x = decide (sg = 1) at hneg
-  change (x &&& 0x7F80 == 0) = decide (exp = 0) at hm_cond
-  change (((x &&& 0x7F80) >>> (8 - 1 : Nat).toUInt64)).toNat = exp at hf_val
-  have hna_le : x.toNat % 2 ^ 15 ≤ 0x7F80 := by
-    unfold Sem.Float.isNaN Sem.Float.absMask Sem.Float.infBits at hna; dsimp only at hna
-    have : ¬ (0x7F80 : UInt64) < (x &&& 0x7FFF) := by simpa using hna
-    rw [UInt64.lt_iff_toNat_lt, habs_and] at this; exact Nat.le_of_not_lt this
   have hshl : (x <<< 16).toNat = x.toNat * 2 ^ 16 := by
     rw [UInt64.toNat_shiftLeft, show (16 : UInt64).toNat % 64 = 16 from rfl, Nat.shiftLeft_eq, Nat.mod_eq_of_lt (by omega)]
   by_cases hinf : Sem.Float.isInf .bfloat x = true
   · simp only [hinf, ↓reduceIte]
-    unfold Sem.Float.isInf Sem.Float.absMask Sem.Float.infBits at hinf; dsimp only at hinf
-    rw [u64_beq_eq_decide, habs_and] at hinf; have hmod : x.toNat % 2 ^ 15 = 0x7F80 := by simpa using hinf
+    unfold Sem.Float.isInf at hinf; rw [u64_beq_eq_decide, habs_and] at hinf
+    have hmod : x.toNat % 2 ^ 15 = 0x7F80 := by
+      have h' := of_decide_eq_true hinf; simpa [Sem.Float.infBits] using h'
     by_cases hs : sg = 1
     · have hxeq : x = 0xFF80 := u64_eq_of_toNat_eq (by change x.toNat = 0xFF80; omega); subst hxeq; rfl
     · have hxeq : x = 0x7F80 := u64_eq_of_toNat_eq (by change x.toNat = 0x7F80; omega); subst hxeq; rfl
   · simp only [Bool.not_eq_true] at hinf; simp only [hinf, Bool.false_eq_true, ↓reduceIte]
-    have hinf_ne : x.toNat % 2 ^ 15 ≠ 0x7F80 := by
-      unfold Sem.Float.isInf Sem.Float.absMask Sem.Float.infBits at hinf; dsimp only at hinf
-      rw [u64_beq_eq_decide, habs_and] at hinf; simpa using hinf
-    have hexp_le : exp ≤ 254 := by omega
+    obtain ⟨hexp_le, hmant_all, hexpo_all⟩ :=
+      ieee8_fin_mant_expo .bfloat 7 15 (-133) (Or.inl ⟨rfl, rfl, rfl, rfl⟩) x hx hna hinf
     have hsgn_toNat : (if Sem.Float.neg .bfloat x then (0x80000000 : UInt64) else 0).toNat = sg * 2 ^ 31 := by
-      rw [hneg]; by_cases hs : sg = 1 <;> (simp [hs]; try omega)
+      rw [hneg]; by_cases hs : sg = 1 <;> (dsimp only [sg] at hs ⊢; simp [hs]; try omega)
     by_cases he0 : exp = 0
-    · by_cases hfr0 : fr = 0
-      · have hmant0 : Sem.Float.mant .bfloat x = 0 := by
-          unfold Sem.Float.mant Sem.Float.infBits Sem.Float.fracMask; dsimp only
-          rw [hm_cond]; simp only [he0, decide_true, ↓reduceIte]; exact u64_eq_of_toNat_eq (by rw [hfr_and]; exact hfr0)
+    · dsimp only [exp] at he0; simp only [he0, ↓reduceIte] at hmant_all hexpo_all
+      by_cases hfr0 : fr = 0
+      · have hmant0 : Sem.Float.mant .bfloat x = 0 := u64_eq_of_toNat_eq (hmant_all.trans hfr0)
         apply u64_eq_of_toNat_eq; rw [hshl]
         unfold Sem.Float.roundE Sem.Float.prec Sem.Float.emin Sem.Float.infBits Sem.Float.signBit; dsimp only
         rw [hmant0, roundG_zero, hsgn_toNat]; omega
-      · have hmant_eq : (Sem.Float.mant .bfloat x).toNat = fr := by
-          unfold Sem.Float.mant Sem.Float.infBits Sem.Float.fracMask; dsimp only
-          rw [hm_cond]; simp only [he0, decide_true, ↓reduceIte]; exact hfr_and
-        have hexpo_eq : Sem.Float.expo .bfloat x = -133 := by
-          unfold Sem.Float.expo Sem.Float.infBits Sem.Float.prec Sem.Float.emin; dsimp only
-          rw [hf_val, he0]; rfl
-        have hm_ne0 : Sem.Float.mant .bfloat x ≠ 0 := fun h => hfr0 (by simpa [hmant_eq] using congrArg UInt64.toNat h)
+      · have hm_ne0 : Sem.Float.mant .bfloat x ≠ 0 := fun h => hfr0 (by simpa [hmant_all] using congrArg UInt64.toNat h)
         have hlog_lt : (Sem.Float.mant .bfloat x).log2.toNat < 7 := by
-          change (Sem.Float.mant .bfloat x).toNat.log2 < 7; rw [hmant_eq, Nat.log2_lt hfr0]; omega
+          change (Sem.Float.mant .bfloat x).toNat.log2 < 7; rw [hmant_all, Nat.log2_lt hfr0]; omega
         have hr_eq : Sem.Float.roundSig (Sem.Float.mant .bfloat x) (-133) (-149) false = Sem.Float.mant .bfloat x <<< 16 := by
           unfold Sem.Float.roundSig; simp only [show (-149 : Int) ≤ -133 by omega, ↓reduceIte]; rfl
         have hr_toNat : (Sem.Float.mant .bfloat x <<< 16).toNat = fr * 2 ^ 16 := by
-          rw [UInt64.toNat_shiftLeft, hmant_eq, show (16 : UInt64).toNat % 64 = 16 from rfl, Nat.shiftLeft_eq, Nat.mod_eq_of_lt (by omega)]
+          rw [UInt64.toNat_shiftLeft, hmant_all, show (16 : UInt64).toNat % 64 = 16 from rfl, Nat.shiftLeft_eq, Nat.mod_eq_of_lt (by omega)]
         have hr_ne0 : Sem.Float.mant .bfloat x <<< 16 ≠ 0 := fun h => by
           have := congrArg UInt64.toNat h; rw [hr_toNat] at this; change fr * 2 ^ 16 = 0 at this; omega
         have hbits_eq : ((0 : Nat).toUInt64 <<< (24 - 1 : Nat).toUInt64) + (Sem.Float.mant .bfloat x <<< 16) =
@@ -931,29 +956,22 @@ private theorem cvtR_bf16_f32_eq (x : UInt64) (hx : x.toNat < 2 ^ 16) :
           rw [ge_iff_le, UInt64.le_iff_toNat_le, hr_toNat]; change ¬ 0x7F800000 ≤ fr * 2 ^ 16; omega
         apply u64_eq_of_toNat_eq; rw [hshl]
         unfold Sem.Float.roundE Sem.Float.prec Sem.Float.emin Sem.Float.infBits Sem.Float.signBit; dsimp only
-        rw [hexpo_eq, roundG_eval 24 (-149) 0x7F800000 0x80000000 _ _ _ _ (-149)
+        rw [hexpo_all, roundG_eval 24 (-149) 0x7F800000 0x80000000 _ _ _ _ (-149)
           (Sem.Float.mant .bfloat x <<< 16) 0 (Sem.Float.mant .bfloat x <<< 16)
           hm_ne0 (by omega) hr_eq hr_ne0 rfl (by omega) hbits_eq]
         simp only [hge, ↓reduceIte]; rw [UInt64.toNat_add, hsgn_toNat, hr_toNat, Nat.mod_eq_of_lt (by omega)]; omega
-    · have hmant_eq : (Sem.Float.mant .bfloat x).toNat = fr + 128 := by
-        unfold Sem.Float.mant Sem.Float.infBits Sem.Float.fracMask; dsimp only
-        rw [hm_cond]; simp only [he0, decide_false, Bool.false_eq_true, ↓reduceIte]
-        rw [UInt64.toNat_add, UInt64.toNat_add, hfr_and, show (0x7F : UInt64).toNat = 127 from rfl,
-          show (1 : UInt64).toNat = 1 from rfl, Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt (by omega)]
-      have hexpo_eq : Sem.Float.expo .bfloat x = (exp : Int) - 134 := by
-        unfold Sem.Float.expo Sem.Float.infBits Sem.Float.prec Sem.Float.emin; dsimp only
-        rw [hf_val]; simp only [he0, beq_iff_eq, ↓reduceIte]; omega
+    · dsimp only [exp] at he0; simp only [he0, ↓reduceIte] at hmant_all hexpo_all
       have hm_ne0 : Sem.Float.mant .bfloat x ≠ 0 := fun h => by
-        have := congrArg UInt64.toNat h; rw [hmant_eq] at this; change fr + 128 = 0 at this; omega
+        have := congrArg UInt64.toNat h; rw [hmant_all] at this; change fr + 2 ^ 7 = 0 at this; omega
       have hlog_eq : (Sem.Float.mant .bfloat x).log2.toNat = 7 := by
-        change (Sem.Float.mant .bfloat x).toNat.log2 = 7; rw [hmant_eq, Nat.log2_eq_iff (by omega)]; omega
-      have hr_eq : Sem.Float.roundSig (Sem.Float.mant .bfloat x) ((exp : Int) - 134) ((exp : Int) - 150) false =
+        change (Sem.Float.mant .bfloat x).toNat.log2 = 7; rw [hmant_all, Nat.log2_eq_iff (by omega)]; omega
+      have hr_eq : Sem.Float.roundSig (Sem.Float.mant .bfloat x) ((exp : Int) + (-133) - 1) ((exp : Int) - 150) false =
           Sem.Float.mant .bfloat x <<< 16 := by
         unfold Sem.Float.roundSig
-        simp only [show (exp : Int) - 150 ≤ (exp : Int) - 134 by omega, ↓reduceIte]
-        rw [show (((exp : Int) - 134) - ((exp : Int) - 150)).toNat = 16 by omega]; rfl
+        simp only [show (exp : Int) - 150 ≤ (exp : Int) + (-133) - 1 by omega, ↓reduceIte]
+        rw [show (((exp : Int) + (-133) - 1) - ((exp : Int) - 150)).toNat = 16 by omega]; rfl
       have hr_toNat : (Sem.Float.mant .bfloat x <<< 16).toNat = (fr + 128) * 2 ^ 16 := by
-        rw [UInt64.toNat_shiftLeft, hmant_eq, show (16 : UInt64).toNat % 64 = 16 from rfl, Nat.shiftLeft_eq, Nat.mod_eq_of_lt (by omega)]
+        rw [UInt64.toNat_shiftLeft, hmant_all, show (16 : UInt64).toNat % 64 = 16 from rfl, Nat.shiftLeft_eq, Nat.mod_eq_of_lt (by omega)]
       have hr_ne0 : Sem.Float.mant .bfloat x <<< 16 ≠ 0 := fun h => by
         have := congrArg UInt64.toNat h; rw [hr_toNat] at this; change (fr + 128) * 2 ^ 16 = 0 at this; omega
       let bits := ((exp - 1 : Nat).toUInt64 <<< (24 - 1 : Nat).toUInt64) + (Sem.Float.mant .bfloat x <<< 16)
@@ -965,7 +983,7 @@ private theorem cvtR_bf16_f32_eq (x : UInt64) (hx : x.toNat < 2 ^ 16) :
         rw [ge_iff_le, UInt64.le_iff_toNat_le, hbits_toNat]; change ¬ 0x7F800000 ≤ exp * 2 ^ 23 + fr * 2 ^ 16; omega
       apply u64_eq_of_toNat_eq; rw [hshl]
       unfold Sem.Float.roundE Sem.Float.prec Sem.Float.emin Sem.Float.infBits Sem.Float.signBit; dsimp only
-      rw [hexpo_eq, roundG_eval 24 (-149) 0x7F800000 0x80000000 _ _ _ _ ((exp : Int) - 150)
+      rw [hexpo_all, roundG_eval 24 (-149) 0x7F800000 0x80000000 _ _ _ _ ((exp : Int) - 150)
         (Sem.Float.mant .bfloat x <<< 16) (exp - 1) bits
         hm_ne0 (by rw [hlog_eq]; omega) hr_eq hr_ne0 (by omega) (by omega) rfl]
       simp only [hge, ↓reduceIte]; rw [UInt64.toNat_add, hsgn_toNat, hbits_toNat, Nat.mod_eq_of_lt (by omega)]; omega
@@ -1158,43 +1176,19 @@ private theorem cvtR_f32_bf16_fin (x : UInt64) (hx : x.toNat < 2 ^ 32)
       if (x &&& 0x7F800000) == 0 then Sem.Float.zeroOf .bfloat (Sem.Float.neg .float x)
       else ((x + (if x.toNat.testBit 16 then 0x8000 else 0x7FFF)) >>> 16) &&& 0xFFFF := by
   let sg := x.toNat / 2 ^ 31; let exp := (x.toNat / 2 ^ 23) % 2 ^ 8; let fr := x.toNat % 2 ^ 23
-  obtain ⟨hdecomp, hsg_lt, _, hfr_lt, _, _, hfr_and, habs_and, hneg, hexp_cond, hf_val⟩ :=
+  obtain ⟨hdecomp, hsg_lt, _, hfr_lt, _, _, _, _, hneg, hexp_cond, _⟩ :=
     ieee8_fields .float 23 31 (Or.inr ⟨rfl, rfl, rfl⟩) x hx
-  dsimp only [Sem.Float.prec, Sem.Float.signBit, Sem.Float.infBits, Sem.Float.fracMask, Sem.Float.absMask] at hfr_and habs_and hexp_cond hf_val
-  change Sem.Float.neg .float x = decide (sg = 1) at hneg
+  obtain ⟨hexp_le, hmant_all, hexpo_all⟩ :=
+    ieee8_fin_mant_expo .float 23 31 (-149) (Or.inr ⟨rfl, rfl, rfl, rfl⟩) x hx hna hinf
   change (x &&& 0x7F800000 == 0) = decide (exp = 0) at hexp_cond
-  change (((x &&& 0x7F800000) >>> (24 - 1 : Nat).toUInt64)).toNat = exp at hf_val
-  have hna_le : x.toNat % 2 ^ 31 ≤ 0x7F800000 := by
-    unfold Sem.Float.isNaN Sem.Float.absMask Sem.Float.infBits at hna; dsimp only at hna
-    have : ¬ (0x7F800000 : UInt64) < (x &&& 0x7FFFFFFF) := by simpa using hna
-    rw [UInt64.lt_iff_toNat_lt, habs_and] at this; exact Nat.le_of_not_lt this
-  have hinf_ne : x.toNat % 2 ^ 31 ≠ 0x7F800000 := by
-    unfold Sem.Float.isInf Sem.Float.absMask Sem.Float.infBits at hinf; dsimp only at hinf
-    rw [u64_beq_eq_decide, habs_and] at hinf; simpa using hinf
-  have hexp_le : exp ≤ 254 := by omega
   rw [hexp_cond]
   by_cases he0 : exp = 0
-  · simp only [he0, decide_true, ↓reduceIte]
-    have hmant_eq : (Sem.Float.mant .float x).toNat = fr := by
-      unfold Sem.Float.mant Sem.Float.infBits Sem.Float.fracMask; dsimp only
-      rw [hexp_cond]; simp only [he0, decide_true, ↓reduceIte]; exact hfr_and
-    have hexpo_eq : Sem.Float.expo .float x = -149 := by
-      unfold Sem.Float.expo Sem.Float.infBits Sem.Float.prec Sem.Float.emin; dsimp only
-      rw [hf_val, he0]; rfl
+  · dsimp only [exp] at he0 ⊢; simp only [he0, decide_true, ↓reduceIte] at hmant_all hexpo_all ⊢
     unfold Sem.Float.roundBf
-    rw [hexpo_eq, roundE_float_exp0_eq0 (by rw [hmant_eq]; exact hfr_lt)]; simp
-  · simp only [he0, decide_false, Bool.false_eq_true, ↓reduceIte]
-    have hmant_eq : (Sem.Float.mant .float x).toNat = fr + 2 ^ 23 := by
-      unfold Sem.Float.mant Sem.Float.infBits Sem.Float.fracMask; dsimp only
-      rw [hexp_cond]; simp only [he0, decide_false, Bool.false_eq_true, ↓reduceIte]
-      rw [UInt64.toNat_add, UInt64.toNat_add, hfr_and,
-        show (0x7FFFFF : UInt64).toNat = 2 ^ 23 - 1 from rfl, show (1 : UInt64).toNat = 1 from rfl,
-        Nat.mod_eq_of_lt (by omega : fr + (2 ^ 23 - 1) < 2 ^ 64),
-        Nat.mod_eq_of_lt (by omega : fr + (2 ^ 23 - 1) + 1 < 2 ^ 64)]
-    have hexpo_eq : Sem.Float.expo .float x = (exp : Int) - 150 := by
-      unfold Sem.Float.expo Sem.Float.infBits Sem.Float.prec Sem.Float.emin; dsimp only
-      rw [hf_val]; simp only [he0, beq_iff_eq, ↓reduceIte]; omega
-    exact cvtR_f32_bf16_norm x sg exp fr hdecomp hsg_lt (Nat.pos_of_ne_zero he0) hexp_le hfr_lt hneg hmant_eq hexpo_eq
+    rw [hexpo_all, roundE_float_exp0_eq0 (by rw [hmant_all]; exact hfr_lt)]; simp
+  · dsimp only [exp] at he0 ⊢; simp only [he0, decide_false, Bool.false_eq_true, ↓reduceIte] at hmant_all hexpo_all ⊢
+    exact cvtR_f32_bf16_norm x sg exp fr hdecomp hsg_lt (Nat.pos_of_ne_zero he0) hexp_le hfr_lt hneg hmant_all
+      (by omega)
 
 private theorem cvtR_f32_bf16_eq (x : UInt64) (hx : x.toNat < 2 ^ 32) :
     Sem.Float.cvtR .float .bfloat Sem.Float.roundBf x =

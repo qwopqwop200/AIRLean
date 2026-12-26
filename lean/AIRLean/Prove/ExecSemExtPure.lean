@@ -7,16 +7,6 @@ open AIRLean.Sem.Group (Loc)
 
 section Sim
 
-theorem wp_cond_unsup {cond p : Bool} {msg : String} {α : Type} {body : SM α} {s : SS}
-    {Q : α → SS → Prop}
-    (k : (cond = true → p = true) → Wp body s Q) :
-    Wp (if cond = true then (if p = true then body else (unsup msg : SM Unit) >>= fun _ => body) else body) s Q := by
-  cases cond
-  · simp only [Bool.false_eq_true, ↓reduceIte]; exact k fun h => nomatch h
-  · cases p
-    · simp only [↓reduceIte, Bool.false_eq_true]; exact wp_bind wp_unsup
-    · simp only [↓reduceIte]; exact k fun _ => rfl
-
 private theorem array_extract_full {α : Type} (a : Array α) : a.extract 0 a.size = a := by
   apply Array.ext <;> simp
 
@@ -37,12 +27,9 @@ theorem svVecLen_none_toVal {V : Nat → PBV} : ∀ {svs : List SV},
       intro x hx; cases a with
       | vec => simp [svVecLen] at h
       | _ => simp only [svVecLen] at h; cases hx with | head => simp | tail _ hx => exact ih h x hx
-  unfold Int.V.vecLen
-  rw [Array.findSome?_eq_none_iff]
-  intro v hv
+  unfold Int.V.vecLen; rw [Array.findSome?_eq_none_iff]; intro v hv
   obtain ⟨sv, hsv, rfl⟩ := List.mem_map.mp (by simpa using hv)
-  have h1 := hno sv hsv
-  cases sv <;> simp [SV.toVal] at h1 ⊢
+  have h1 := hno sv hsv; cases sv <;> simp [SV.toVal] at h1 ⊢
 
 private theorem svVecLen_some_toVal {V : Nat → PBV} {svs : List SV} {n : Nat}
     (h : svVecLen svs = some n) : Int.V.vecLen (svs.map (SV.toVal V)).toArray = some n := by
@@ -101,13 +88,9 @@ private theorem perLane_of_lanes {f : Array Val → R Val} {args : Array Val} {n
     Concrete.perLane f args = .ok (.vec rs.toArray) := by
   simp only [Concrete.perLane, Concrete.lanesOf, hv, hl, Option.map_some, Functor.map, Except.map,
     Array.mapM_eq_mapM_toList, Array.toList_map, Array.toList_range]
-  have hm := range_mapM_eq_ok (f := fun i => f (ls.map (·[i]!))) hlen hstep
-  have hcomp : ((List.range n).map fun i => ls.map (·[i]!)).mapM f =
-      (List.range n).mapM (fun i => f (ls.map (·[i]!))) := by
-    have : ∀ l : List Nat, (l.map fun i => ls.map (·[i]!)).mapM f = l.mapM (fun i => f (ls.map (·[i]!))) := fun l => by
-      induction l with | nil => rfl | cons a t ih => simp [List.mapM_cons, ih]
-    exact this _
-  rw [hcomp, hm]
+  have hcomp : ∀ l : List Nat, (l.map fun i => ls.map (·[i]!)).mapM f = l.mapM (fun i => f (ls.map (·[i]!))) := fun l => by
+    induction l with | nil => rfl | cons a t ih => simp [List.mapM_cons, ih]
+  rw [hcomp, range_mapM_eq_ok (f := fun i => f (ls.map (·[i]!))) hlen hstep]
 
 private theorem intV_lift_of_lanes {f : Array Val → R Val} {args : Array Val} {n : Nat}
     {ls : Array (Array Val)} {rs : List Val}
@@ -124,13 +107,12 @@ private theorem intV_lift_of_lanes {f : Array Val → R Val} {args : Array Val} 
     | cons a l ih =>
       intro acc; simp only [List.forIn_cons, List.mapM_cons, bind_assoc, pure_bind, ih, map_bind]
       congr 1; funext v; simp only [← bind_pure_comp]; congr 1; funext vs; simp
-  have hmap := range_mapM_eq_ok (f := fun i => f (ls.map fun l => l[i]!)) hlen hstep
   have hforIn_eq : forIn [:n] (#[] : Array Val)
-      (fun i out => do let v ← f (ls.map fun l => l[i]!); pure (ForInStep.yield (out.push v))) =
-      .ok rs.toArray := by
+      (fun i out => do let v ← f (ls.map fun l => l[i]!); pure (ForInStep.yield (out.push v))) = .ok rs.toArray := by
     rw [Std.Legacy.Range.forIn_eq_forIn_range']
     simp only [Std.Legacy.Range.size, Nat.sub_zero, Nat.add_sub_cancel, Nat.div_one,
-      ← List.range_eq_range', hforIn_push, hmap, Functor.map, Except.map, Array.empty_append]
+      ← List.range_eq_range', hforIn_push, range_mapM_eq_ok (f := fun i => f (ls.map fun l => l[i]!)) hlen hstep,
+      Functor.map, Except.map, Array.empty_append]
   change (do
     let out ← forIn [:n] (#[] : Array Val)
       (fun i out => do let v ← f (ls.map fun l => l[i]!); pure (ForInStep.yield (out.push v)))
@@ -150,10 +132,8 @@ private theorem svLane_setup {n : Nat} {svs : List SV} {cols : List (List SV)}
   obtain ⟨hclen, hcsz, hlanesM⟩ := svLane_mapM_toVal (V := V) hcols
   refine ⟨hclen, svVecLen_some_toVal (V := V) hvl, hlanesM,
     by rw [Array.mapM_eq_mapM_toList, List.toList_toArray, mapM_val_self pm V hnp]; rfl, fun i hi => ?_⟩
-  apply Array.toList_inj.mp
-  simp only [Array.toList_map, List.toList_toArray, List.map_map]
-  apply List.ext_getElem (by simp)
-  intro j hj1 _
+  apply Array.toList_inj.mp; simp only [Array.toList_map, List.toList_toArray, List.map_map]
+  apply List.ext_getElem (by simp); intro j hj1 _
   simp only [List.getElem_map, Function.comp]
   have hj : j < cols.length := by simpa using hj1
   have hcj : cols[j].length = n := hcsz cols[j] (List.getElem_mem hj)
@@ -161,12 +141,10 @@ private theorem svLane_setup {n : Nat} {svs : List SV} {cols : List (List SV)}
   simp only [List.getElem_toArray, List.getElem_map, List.getD_eq_getElem?_getD,
     List.getElem?_eq_getElem (by omega : i < cols[j].length), Option.getD_some]
 
-/-- Lift a `Concrete.perLane` call across `n > 0` scalar lanes. -/
 private theorem lift_perLane_call {L : Layout} {ftz : Bool} {ctx : ThreadCtx} {name : String}
     {rty ety : Ty} {n : Nat} {svs : List SV} {cols : List (List SV)} {rs : List Val}
     {pm : Concrete.Priv} {V : Nat → PBV} {f : Array Val → R Val}
-    (hlen : rs.length = n)
-    (hvl : svVecLen svs = some n) (hcols : svs.mapM (svLane n) = some cols)
+    (hlen : rs.length = n) (hvl : svVecLen svs = some n) (hcols : svs.mapM (svLane n) = some cols)
     (hnp : svs.all notPtr = true)
     (hnovec : ∀ i (hi : i < n), Int.V.vecLen ((cols.map (·.getD i .unset)).map (SV.toVal V)).toArray = none)
     (hcall_r : ∀ args, args.size = svs.length →
@@ -189,12 +167,10 @@ private theorem lift_perLane_call {L : Layout} {ftz : Bool} {ctx : ThreadCtx} {n
     | ok v => rw [hf0] at hc; simp only [Except.map, Except.ok.injEq, Prod.mk.injEq, Option.some.injEq] at hc; rw [hc.1]]
   rfl
 
-/-- Lift an `Int.V.lift` call across `n > 0` scalar lanes (restricting `hcall_e` to `SV`-backed lists). -/
 private theorem lift_intV_call' {L : Layout} {ftz : Bool} {ctx : ThreadCtx} {name : String}
     {rty ety : Ty} {n : Nat} {svs : List SV} {cols : List (List SV)} {rs : List Val}
     {pm : Concrete.Priv} {V : Nat → PBV} {f : Array Val → R Val}
-    (hlen : rs.length = n)
-    (hvl : svVecLen svs = some n) (hcols : svs.mapM (svLane n) = some cols)
+    (hlen : rs.length = n) (hvl : svVecLen svs = some n) (hcols : svs.mapM (svLane n) = some cols)
     (hnp : svs.all notPtr = true)
     (hnovec : ∀ i (hi : i < n), Int.V.vecLen ((cols.map (·.getD i .unset)).map (SV.toVal V)).toArray = none)
     (hcall_r : ∀ args v, args.size = svs.length → Int.V.lift f args = .ok v →
@@ -230,16 +206,63 @@ def VecCallLift (L : Layout) (ftz : Bool) (ctx : ThreadCtx) (name : String) (ety
     (Concrete.ops L ftz).call ctx name rty (svs.map (SV.toVal V)).toArray pm =
       .ok (some (.vec rs.toArray), pm)
 
+private abbrev LlvmPlain (b : String) (rest : List String) : Prop :=
+  b ≠ "lifetime" ∧ b ≠ "memcpy" ∧ b ≠ "memmove" ∧ b ≠ "memset" ∧ b ≠ "assume" ∧
+  b ≠ "dbg" ∧ b ≠ "powi" ∧ ¬ (b = "vector" ∧ rest.head? = some "reduce")
+
+private abbrev AirPlainFlt (fam : String) : Prop :=
+  (fam ≠ "convert" ∧ fam ≠ "get_simdgroup_size" ∧ fam ≠ "get_threads_per_simdgroup" ∧
+   fam ≠ "get_thread_index_in_simdgroup" ∧ fam ≠ "is_uniform" ∧ fam ≠ "any" ∧ fam ≠ "all" ∧
+   fam ≠ "normalize_function_constant_predicate" ∧ fam ≠ "frexp" ∧ fam ≠ "sincos" ∧
+   fam ≠ "fast_sincos" ∧ fam ≠ "precise_sincos" ∧ fam ≠ "dot") ∧
+  (fam.startsWith "simdgroup_matrix_8x8_" = false ∧ fam.startsWith "simdgroup_matrix" = false ∧
+   Concrete.isGeomOrPackFam fam = false)
+
+private abbrev AirPlain (fam : String) : Prop :=
+  AirPlainFlt fam ∧ Concrete.isGetBuiltinFam fam = false
+
+private def isLlvmSpecial (b : String) : Bool :=
+  b == "lifetime" || b == "memcpy" || b == "memmove" || b == "memset" ||
+  b == "assume" || b == "dbg" || b == "powi" || b == "vector"
+
+private theorem llvm_plain_of_check {b : String} {rest : List String}
+    (h : isLlvmSpecial b = false) : LlvmPlain b rest := by
+  simp only [isLlvmSpecial, Bool.or_eq_false_iff, beq_eq_false_iff_ne] at h
+  obtain ⟨⟨⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩, h7⟩, h8⟩ := h
+  exact ⟨h1, h2, h3, h4, h5, h6, h7, fun hc => h8 hc.1⟩
+
+private def isAirSpecial (fam : String) : Bool :=
+  fam == "convert" || fam == "get_simdgroup_size" || fam == "get_threads_per_simdgroup" ||
+  fam == "get_thread_index_in_simdgroup" || fam == "is_uniform" || fam == "any" || fam == "all" ||
+  fam == "normalize_function_constant_predicate" || fam == "frexp" || fam == "sincos" ||
+  fam == "fast_sincos" || fam == "precise_sincos" || fam == "dot" ||
+  fam.startsWith "simdgroup_matrix_8x8_" || fam.startsWith "simdgroup_matrix" ||
+  Concrete.isGetBuiltinFam fam
+
+private theorem stripPrec_eq_self {s : String}
+    (hf : ¬ ("fast_".toList <+: s.toList)) (hp : ¬ ("precise_".toList <+: s.toList)) :
+    Float.stripPrec s = s := by
+  have hnone : ∀ (p : String), ¬ (p.toList <+: s.toList) → (s.dropPrefix? p) = none := fun p hnp => by
+    have hs : s.toSlice.startsWith p = false := by
+      cases h : s.toSlice.startsWith p
+      · rfl
+      · exact (hnp (by simpa [String.copy_toSlice] using String.Slice.startsWith_string_iff.mp h)).elim
+    simp [String.dropPrefix?, String.Slice.dropPrefix?, String.Slice.skipPrefix?_eq_none_iff.mpr hs]
+  simp [Float.stripPrec, hnone "fast_" hf, hnone "precise_" hp]
+
+private theorem air_plain_of_check {fam : String}
+    (h1 : isAirSpecial fam = false) (h2 : Concrete.isGeomOrPackFam fam = false) : AirPlain fam := by
+  simp only [isAirSpecial, Bool.or_eq_false_iff, beq_eq_false_iff_ne] at h1
+  obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨a1, a2⟩, a3⟩, a4⟩, a5⟩, a6⟩, a7⟩, a8⟩, a9⟩, a10⟩, a11⟩, a12⟩, a13⟩, a14⟩, a15⟩, a16⟩ := h1
+  exact ⟨⟨⟨a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13⟩, a14, a15, h2⟩, a16⟩
+
 private theorem concrete_call_llvm {L : Layout} {ftz : Bool} {ctx : ThreadCtx} {name b : String}
     {rest : List String} {ty : Ty} {args : Array Val} {m : Mem}
-    (hsp : name.splitOn "." = "llvm" :: b :: rest)
-    (hb : b ≠ "lifetime" ∧ b ≠ "memcpy" ∧ b ≠ "memmove" ∧ b ≠ "memset" ∧ b ≠ "assume" ∧
-          b ≠ "dbg" ∧ b ≠ "powi" ∧ ¬ (b = "vector" ∧ rest.head? = some "reduce")) :
+    (hsp : name.splitOn "." = "llvm" :: b :: rest) (hb : LlvmPlain b rest) :
     Concrete.call L ftz ctx name ty args m =
       match Concrete.laneTy (L.resolve ty) with
       | .float k =>
-        (Concrete.perLane (Concrete.floatLane k (Float.llvmFloat b k ftz) name) args).map
-          (fun v => (some v, m))
+        (Concrete.perLane (Concrete.floatLane k (Float.llvmFloat b k ftz) name) args).map (fun v => (some v, m))
       | _ =>
         match Int.V.intrinsic name args with
         | .ok v => .ok (some v, m)
@@ -250,7 +273,7 @@ private theorem concrete_call_llvm {L : Layout} {ftz : Bool} {ctx : ThreadCtx} {
   have hnb4 : (b == "assume" || b == "dbg") = false := by simp [hb.2.2.2.2.1, hb.2.2.2.2.2.1]
   have hnb5 : (b == "powi") = false := by simp [hb.2.2.2.2.2.2.1]
   have hnb6 : (b == "vector" && rest.head? == some "reduce") = false := by
-    cases h1 : (b == "vector") <;> cases h2 : (rest.head? == some "reduce") <;> simp_all
+    cases h1 : (b == "vector") <;> cases h2 : (rest.head? == some "reduce") <;> simp_all [LlvmPlain]
   unfold Concrete.call; dsimp only
   generalize hparts : name.splitOn "." = parts; rw [hsp] at hparts
   split
@@ -268,9 +291,7 @@ private theorem concrete_call_llvm {L : Layout} {ftz : Bool} {ctx : ThreadCtx} {
 
 private theorem llvm_perLane_lift {L : Layout} {ftz : Bool} {ctx : ThreadCtx} {name b : String}
     {rest : List String} {kf : FKind} {svs0 : List SV} {pm : Concrete.Priv}
-    (hsp : name.splitOn "." = "llvm" :: b :: rest)
-    (hb : b ≠ "lifetime" ∧ b ≠ "memcpy" ∧ b ≠ "memmove" ∧ b ≠ "memset" ∧ b ≠ "assume" ∧
-          b ≠ "dbg" ∧ b ≠ "powi" ∧ ¬ (b = "vector" ∧ rest.head? = some "reduce"))
+    (hsp : name.splitOn "." = "llvm" :: b :: rest) (hb : LlvmPlain b rest)
     (hnv : ∀ x ∈ svs0, ¬ (x matches .vec _)) :
     VecCallLift L ftz ctx name (.float kf) svs0 pm :=
   ⟨hnv, fun _ _ _ _ _ _ hrty _ hlen _ hnp hvl hcols _ _ hnovec hlanes =>
@@ -280,24 +301,16 @@ private theorem llvm_perLane_lift {L : Layout} {ftz : Bool} {ctx : ThreadCtx} {n
 
 private theorem air_perLane_lift {L : Layout} {ftz : Bool} {ctx : ThreadCtx} {name fam : String}
     {rest : List String} {kf : FKind} {svs0 : List SV} {pm : Concrete.Priv}
-    (hsp : name.splitOn "." = "air" :: fam :: rest)
-    (hfam : (fam ≠ "convert" ∧ fam ≠ "get_simdgroup_size" ∧ fam ≠ "get_threads_per_simdgroup" ∧
-            fam ≠ "get_thread_index_in_simdgroup" ∧ fam ≠ "is_uniform" ∧ fam ≠ "any" ∧ fam ≠ "all" ∧
-            fam ≠ "normalize_function_constant_predicate" ∧ fam ≠ "frexp" ∧ fam ≠ "sincos" ∧
-            fam ≠ "fast_sincos" ∧ fam ≠ "precise_sincos" ∧ fam ≠ "dot") ∧
-            (fam.startsWith "simdgroup_matrix_8x8_" = false ∧ fam.startsWith "simdgroup_matrix" = false ∧
-            Concrete.isGeomOrPackFam fam = false))
+    (hsp : name.splitOn "." = "air" :: fam :: rest) (hfam : AirPlainFlt fam)
     (hnv : ∀ x ∈ svs0, ¬ (x matches .vec _)) :
     VecCallLift L ftz ctx name (.float kf) svs0 pm := by
   refine ⟨hnv, fun n rty svs cols rs V hrty hn hlen hsz hnp hvl hcols _ _ hnovec hlanes => ?_⟩
   have hcall_eq : ∀ ty args, Concrete.laneTy (L.resolve ty) = .float kf →
       Concrete.call L ftz ctx name ty args pm.mem =
-        (Concrete.perLane (Concrete.floatLane kf (Float.airFloat fam kf ftz) name) args).map
-          (fun v => (some v, pm.mem)) := fun ty args hlt => by
+        (Concrete.perLane (Concrete.floatLane kf (Float.airFloat fam kf ftz) name) args).map (fun v => (some v, pm.mem)) := fun ty args hlt => by
     obtain ⟨⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13⟩, h14, h15, h16⟩ := hfam
     unfold Concrete.call; rw [hsp]
-    simp only [h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, h15, h16, hlt,
-      Bool.false_eq_true, ↓reduceIte]
+    simp only [h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, h15, h16, hlt, Bool.false_eq_true, ↓reduceIte]
     cases Concrete.perLane (Concrete.floatLane kf (Float.airFloat fam kf ftz) name) args <;> rfl
   exact lift_perLane_call hlen hvl hcols hnp hnovec
     (fun args _ => hcall_eq rty args (by rw [hrty]; rfl))
@@ -311,8 +324,7 @@ private theorem air_convert_lift {L : Layout} {ftz : Bool} {ctx : ThreadCtx} {na
   refine ⟨hnv, fun n rty svs cols rs V hrty hn hlen hsz hnp hvl hcols _ _ hnovec hlanes => ?_⟩
   have hcall_eq : ∀ ty (args : Array Val), args.size = svs.length →
       Concrete.call L ftz ctx name ty args pm.mem =
-        (Concrete.perLane (fun xs => Concrete.convert ftz rest xs[0]!) args).map
-          (fun v => (some v, pm.mem)) := fun ty args hasz => by
+        (Concrete.perLane (fun xs => Concrete.convert ftz rest xs[0]!) args).map (fun v => (some v, pm.mem)) := fun ty args hasz => by
     have hex : args.extract 0 1 = args := by rw [← show args.size = 1 by omega]; exact array_extract_full args
     unfold Concrete.call; rw [hsp]; simp only [hex]
     cases Concrete.perLane (fun xs => Concrete.convert ftz rest xs[0]!) args <;> rfl
@@ -320,9 +332,7 @@ private theorem air_convert_lift {L : Layout} {ftz : Bool} {ctx : ThreadCtx} {na
 
 private theorem int_call_of_llvm {L : Layout} {ftz : Bool} {ctx : ThreadCtx} {name b : String}
     {rest : List String} {w : Nat} {ty : Ty} {args : Array Val} {m : Mem}
-    (hsp : name.splitOn "." = "llvm" :: b :: rest)
-    (hb : b ≠ "lifetime" ∧ b ≠ "memcpy" ∧ b ≠ "memmove" ∧ b ≠ "memset" ∧ b ≠ "assume" ∧
-          b ≠ "dbg" ∧ b ≠ "powi" ∧ ¬ (b = "vector" ∧ rest.head? = some "reduce"))
+    (hsp : name.splitOn "." = "llvm" :: b :: rest) (hb : LlvmPlain b rest)
     (hlt : Concrete.laneTy (L.resolve ty) = .int w) :
     Concrete.call L ftz ctx name ty args m =
       match Int.V.llvmIntr b rest args with
@@ -333,17 +343,11 @@ private theorem int_call_of_llvm {L : Layout} {ftz : Bool} {ctx : ThreadCtx} {na
 
 private theorem int_call_of_air {L : Layout} {ftz : Bool} {ctx : ThreadCtx} {name fam : String}
     {rest : List String} {w : Nat} {ty : Ty} {args : Array Val} {m : Mem}
-    (hsp : name.splitOn "." = "air" :: fam :: rest)
-    (hfam : (fam ≠ "convert" ∧ fam ≠ "get_simdgroup_size" ∧ fam ≠ "get_threads_per_simdgroup" ∧
-            fam ≠ "get_thread_index_in_simdgroup" ∧ fam ≠ "is_uniform" ∧ fam ≠ "any" ∧ fam ≠ "all" ∧
-            fam ≠ "normalize_function_constant_predicate" ∧ fam ≠ "frexp" ∧ fam ≠ "sincos" ∧
-            fam ≠ "fast_sincos" ∧ fam ≠ "precise_sincos" ∧ fam ≠ "dot") ∧
-            (fam.startsWith "simdgroup_matrix_8x8_" = false ∧ fam.startsWith "simdgroup_matrix" = false ∧
-            Concrete.isGeomOrPackFam fam = false ∧ Concrete.isGetBuiltinFam fam = false))
+    (hsp : name.splitOn "." = "air" :: fam :: rest) (hfam : AirPlain fam)
     (hlt : Concrete.laneTy (L.resolve ty) = .int w) :
     Concrete.call L ftz ctx name ty args m =
       (Int.V.airIntr fam (rest.dropLast.contains "s") args).map (fun v => (some v, m)) := by
-  obtain ⟨⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13⟩, h14, h15, h16, h17⟩ := hfam
+  obtain ⟨⟨⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13⟩, h14, h15, h16⟩, h17⟩ := hfam
   unfold Concrete.call; rw [hsp]
   simp only [h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, h15, h16, h17, hlt,
     Bool.false_eq_true, ↓reduceIte, Int.V.intrinsic, hsp]
@@ -368,15 +372,8 @@ private theorem no_wide_of_svs {V : Nat → PBV} : ∀ {svs : List SV},
 private theorem vec_call_of_pure_air {L : Layout} {ftz : Bool} {ctx : ThreadCtx} {name fam : String}
     {rest : List String} {w : Nat} {svs0 : List SV} {pm : Concrete.Priv}
     {g : Nat → Array UInt64 → R Val}
-    (hsp : name.splitOn "." = "air" :: fam :: rest)
-    (hfam : (fam ≠ "convert" ∧ fam ≠ "get_simdgroup_size" ∧ fam ≠ "get_threads_per_simdgroup" ∧
-            fam ≠ "get_thread_index_in_simdgroup" ∧ fam ≠ "is_uniform" ∧ fam ≠ "any" ∧ fam ≠ "all" ∧
-            fam ≠ "normalize_function_constant_predicate" ∧ fam ≠ "frexp" ∧ fam ≠ "sincos" ∧
-            fam ≠ "fast_sincos" ∧ fam ≠ "precise_sincos" ∧ fam ≠ "dot") ∧
-            (fam.startsWith "simdgroup_matrix_8x8_" = false ∧ fam.startsWith "simdgroup_matrix" = false ∧
-            Concrete.isGeomOrPackFam fam = false ∧ Concrete.isGetBuiltinFam fam = false))
-    (hair : ∀ args : Array Val, args.size = svs0.length →
-      Int.V.airIntr fam (rest.dropLast.contains "s") args = Int.V.pure1 g args)
+    (hsp : name.splitOn "." = "air" :: fam :: rest) (hfam : AirPlain fam)
+    (hair : ∀ args : Array Val, args.size = svs0.length → Int.V.airIntr fam (rest.dropLast.contains "s") args = Int.V.pure1 g args)
     (hnv : ∀ x ∈ svs0, ¬ (x matches .vec _)) :
     VecCallLift L ftz ctx name (.int w) svs0 pm :=
   ⟨hnv, fun _ _ _ _ _ V hrty _ hlen hsz hnp hvl hcols _ _ hnovec hlanes =>
@@ -393,13 +390,7 @@ private theorem vec_call_of_pure_air {L : Layout} {ftz : Bool} {ctx : ThreadCtx}
 private theorem vec_call_of_pure_air_sg {L : Layout} {ftz : Bool} {ctx : ThreadCtx} {name fam : String}
     {rest : List String} {w : Nat} {svs0 : List SV} {pm : Concrete.Priv}
     {gT gF : Nat → Array UInt64 → R Val}
-    (hsp : name.splitOn "." = "air" :: fam :: rest)
-    (hfam : (fam ≠ "convert" ∧ fam ≠ "get_simdgroup_size" ∧ fam ≠ "get_threads_per_simdgroup" ∧
-            fam ≠ "get_thread_index_in_simdgroup" ∧ fam ≠ "is_uniform" ∧ fam ≠ "any" ∧ fam ≠ "all" ∧
-            fam ≠ "normalize_function_constant_predicate" ∧ fam ≠ "frexp" ∧ fam ≠ "sincos" ∧
-            fam ≠ "fast_sincos" ∧ fam ≠ "precise_sincos" ∧ fam ≠ "dot") ∧
-            (fam.startsWith "simdgroup_matrix_8x8_" = false ∧ fam.startsWith "simdgroup_matrix" = false ∧
-            Concrete.isGeomOrPackFam fam = false ∧ Concrete.isGetBuiltinFam fam = false))
+    (hsp : name.splitOn "." = "air" :: fam :: rest) (hfam : AirPlain fam)
     (hT : ∀ args : Array Val, args.size = svs0.length → Int.V.airIntr fam true args = Int.V.pure1 gT args)
     (hF : ∀ args : Array Val, args.size = svs0.length → Int.V.airIntr fam false args = Int.V.pure1 gF args)
     (hnv : ∀ x ∈ svs0, ¬ (x matches .vec _)) :
@@ -411,11 +402,8 @@ private theorem vec_call_of_pure_air_sg {L : Layout} {ftz : Bool} {ctx : ThreadC
 private theorem vec_call_of_pure_llvm {L : Layout} {ftz : Bool} {ctx : ThreadCtx} {name b : String}
     {rest : List String} {w : Nat} {svs0 : List SV} {pm : Concrete.Priv}
     {g : Nat → Array UInt64 → R Val}
-    (hsp : name.splitOn "." = "llvm" :: b :: rest)
-    (hb : b ≠ "lifetime" ∧ b ≠ "memcpy" ∧ b ≠ "memmove" ∧ b ≠ "memset" ∧ b ≠ "assume" ∧
-          b ≠ "dbg" ∧ b ≠ "powi" ∧ ¬ (b = "vector" ∧ rest.head? = some "reduce"))
-    (hllvm : ∀ args : Array Val, args.size = svs0.length →
-      Int.V.llvmIntr b rest args = Int.V.pure1 g args)
+    (hsp : name.splitOn "." = "llvm" :: b :: rest) (hb : LlvmPlain b rest)
+    (hllvm : ∀ args : Array Val, args.size = svs0.length → Int.V.llvmIntr b rest args = Int.V.pure1 g args)
     (hnv : ∀ x ∈ svs0, ¬ (x matches .vec _)) :
     VecCallLift L ftz ctx name (.int w) svs0 pm :=
   ⟨hnv, fun _ _ _ _ _ V hrty _ hlen hsz hnp hvl hcols _ _ hnovec hlanes =>
@@ -429,20 +417,6 @@ private theorem vec_call_of_pure_llvm {L : Layout} {ftz : Bool} {ctx : ThreadCtx
         | ok _ => rw [hp] at h; cases h; exact hp
         | error _ => rw [hp, no_wide_of_svs] at h; cases h) hlanes⟩
 
-private theorem llvm_b_ok {b : String} {rest : List String}
-    (h : b ∈ ["fma", "fmuladd", "fshl", "fshr", "sadd", "uadd", "ssub", "usub",
-              "smin", "smax", "umin", "umax", "fabs", "floor", "ceil", "trunc",
-              "round", "roundeven", "rint", "nearbyint", "sqrt", "minnum", "maxnum",
-              "minimum", "maximum", "expect", "abs"]) :
-    b ≠ "lifetime" ∧ b ≠ "memcpy" ∧ b ≠ "memmove" ∧ b ≠ "memset" ∧ b ≠ "assume" ∧
-      b ≠ "dbg" ∧ b ≠ "powi" ∧ ¬ (b = "vector" ∧ rest.head? = some "reduce") := by
-  simp only [List.mem_cons, List.not_mem_nil, or_false] at h
-  rcases h with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
-    rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
-  all_goals
-    exact ⟨by decide, by decide, by decide, by decide, by decide, by decide, by decide,
-      fun hc => absurd hc.1 (by decide)⟩
-
 private theorem vec_call_of_expect {L : Layout} {ftz : Bool} {ctx : ThreadCtx} {name : String}
     {rest : List String} {w : Nat} {svs0 : List SV} {pm : Concrete.Priv}
     (hsp : name.splitOn "." = "llvm" :: "expect" :: rest) (hsz0 : svs0.length = 2)
@@ -450,7 +424,7 @@ private theorem vec_call_of_expect {L : Layout} {ftz : Bool} {ctx : ThreadCtx} {
     VecCallLift L ftz ctx name (.int w) svs0 pm := by
   refine ⟨hnv, fun n rty svs cols rs V hrty hn hlen hsz hnp hvl hcols _ hexp _ hlanes => ?_⟩
   have hsv0_vec := hexp (by unfold isExpect; rw [hsp]; rfl)
-  have hb_ok := llvm_b_ok (b := "expect") (rest := rest) (by decide)
+  have hb_ok : LlvmPlain "expect" rest := llvm_plain_of_check (by decide)
   match svs with
   | [a, b] =>
     cases a with
@@ -460,14 +434,11 @@ private theorem vec_call_of_expect {L : Layout} {ftz : Bool} {ctx : ThreadCtx} {
       by_cases hes : es.length = n
       · simp only [hes, beq_self_eq_true, ↓reduceIte, Option.bind_some] at hcols
         obtain ⟨cb, hcb, hcols'⟩ := ProofUtil.option_bind_some hcols; cases hcols'
-        have hpm : ([SV.vec es, b].map (SV.toVal V)).toArray.mapM pm.val =
-            .ok ([SV.vec es, b].map (SV.toVal V)).toArray := by
+        have hpm : ([SV.vec es, b].map (SV.toVal V)).toArray.mapM pm.val = .ok ([SV.vec es, b].map (SV.toVal V)).toArray := by
           rw [Array.mapM_eq_mapM_toList, List.toList_toArray, mapM_val_self pm V hnp]; rfl
         have hrs : rs = es.map (SV.toVal V) := by
-          apply List.ext_getElem (by simp [hlen, hes])
-          intro i hi1 _
-          have hc := hlanes i (by omega) hi1
-          rw [int_call_of_llvm hsp hb_ok rfl] at hc
+          apply List.ext_getElem (by simp [hlen, hes]); intro i hi1 _
+          have hc := hlanes i (by omega) hi1; rw [int_call_of_llvm hsp hb_ok rfl] at hc
           simp only [Int.V.llvmIntr, List.map_cons, List.map_nil, List.getD_eq_getElem?_getD,
             List.getElem?_eq_getElem (by omega : i < es.length), Option.getD_some,
             Array.getElem?_eq_getElem (by simp : 0 < (es[i].toVal V :: (cb.map fun x => x[i]?.getD SV.unset).map (SV.toVal V)).toArray.size),
@@ -490,7 +461,7 @@ private theorem vec_call_of_llvm_abs {L : Layout} {ftz : Bool} {ctx : ThreadCtx}
     VecCallLift L ftz ctx name (.int w) svs0 pm := by
   refine ⟨hnv, fun n rty svs cols rs V hrty hn hlen hsz hnp hvl hcols habs _ hnovec hlanes => ?_⟩
   have hnotvec1 := habs (by unfold isLlvmAbs; rw [hsp]; rfl)
-  have hb_ok := llvm_b_ok (b := "abs") (rest := [sfx]) (by decide)
+  have hb_ok : LlvmPlain "abs" [sfx] := llvm_plain_of_check (by decide)
   match svs with
   | [a, b] =>
     cases a with
@@ -502,13 +473,11 @@ private theorem vec_call_of_llvm_abs {L : Layout} {ftz : Bool} {ctx : ThreadCtx}
       by_cases hes : es.length = n
       · simp only [hes, beq_self_eq_true, ↓reduceIte, Option.bind_some, pure, Option.some.injEq] at hcols
         subst hcols
-        have hpm : ([SV.vec es, b].map (SV.toVal V)).toArray.mapM pm.val =
-            .ok ([SV.vec es, b].map (SV.toVal V)).toArray := by
+        have hpm : ([SV.vec es, b].map (SV.toVal V)).toArray.mapM pm.val = .ok ([SV.vec es, b].map (SV.toVal V)).toArray := by
           rw [Array.mapM_eq_mapM_toList, List.toList_toArray, mapM_val_self pm V hnp]; rfl
         have hnw : ∀ x : SV, Int.Wide.hasWide #[x.toVal V, b.toVal V] = false := fun x => by
           simpa using (no_wide_of_svs (V := V) (svs := [x, b]))
-        have h0 := hlanes 0 hn (by omega)
-        rw [int_call_of_llvm hsp hb_ok rfl] at h0
+        have h0 := hlanes 0 hn (by omega); rw [int_call_of_llvm hsp hb_ok rfl] at h0
         simp only [Int.V.llvmIntr, List.map_cons, List.map_nil, List.getD_eq_getElem?_getD,
           List.getElem?_eq_getElem (by omega : 0 < es.length), List.getElem?_replicate, hn, ↓reduceIte,
           Option.getD_some, Array.getElem?_eq_getElem (by simp : 1 < #[es[0].toVal V, b.toVal V].size),
@@ -516,12 +485,9 @@ private theorem vec_call_of_llvm_abs {L : Layout} {ftz : Bool} {ctx : ThreadCtx}
         cases hfl : Int.V.flag (some (b.toVal V)) with
         | error _ => rw [hfl] at h0; simp [bind, Except.bind, hnw] at h0
         | ok p =>
-          have hlift : Int.V.pure1 (fun w xs => Int.abs p w xs[0]!) #[(SV.vec es).toVal V] =
-              .ok (.vec rs.toArray) := by
-            have hvl1 : Int.V.vecLen #[(SV.vec es).toVal V] = some n := by
-              simp [SV.toVal, toValList_eq_map, Int.V.vecLen, hes]
-            have hl1 : (#[(SV.vec es).toVal V]).mapM (Int.V.lanes n) =
-                some #[(es.map (SV.toVal V)).toArray] := by
+          have hlift : Int.V.pure1 (fun w xs => Int.abs p w xs[0]!) #[(SV.vec es).toVal V] = .ok (.vec rs.toArray) := by
+            have hvl1 : Int.V.vecLen #[(SV.vec es).toVal V] = some n := by simp [SV.toVal, toValList_eq_map, Int.V.vecLen, hes]
+            have hl1 : (#[(SV.vec es).toVal V]).mapM (Int.V.lanes n) = some #[(es.map (SV.toVal V)).toArray] := by
               rw [Array.mapM_eq_mapM_toList]; simp [SV.toVal, toValList_eq_map, Int.V.lanes, hes]
             refine intV_lift_of_lanes hvl1 hl1 hlen fun i hi hi2 => ?_
             have hci := hlanes i hi hi2; rw [int_call_of_llvm hsp hb_ok rfl] at hci
@@ -531,7 +497,7 @@ private theorem vec_call_of_llvm_abs {L : Layout} {ftz : Bool} {ctx : ThreadCtx}
                 List.getElem?_eq_getElem (by omega : i < es.length), List.getElem?_replicate, hi,
                 ↓reduceIte, Option.getD_some] at hni
               unfold Int.V.vecLen at hni ⊢; rw [Array.findSome?_eq_none_iff] at hni ⊢
-              intro v hv; exact hni v (by simp at hv ⊢; exact Or.inl hv)
+              exact fun v hv => hni v (by simp at hv ⊢; exact Or.inl hv)
             simp only [Int.V.llvmIntr, List.map_cons, List.map_nil, List.getD_eq_getElem?_getD,
               List.getElem?_eq_getElem (by omega : i < es.length), List.getElem?_replicate, hi,
               ↓reduceIte, Option.getD_some,
@@ -541,8 +507,7 @@ private theorem vec_call_of_llvm_abs {L : Layout} {ftz : Bool} {ctx : ThreadCtx}
               bind, Except.bind, Int.V.pure1, Int.V.lift, hnovi] at hci
             have heqi : (#[(es.map (SV.toVal V)).toArray]).map (·[i]!) = #[es[i].toVal V] := by
               apply Array.toList_inj.mp
-              have hget : (es.map (SV.toVal V)).toArray[i]! = es[i].toVal V := by
-                rw [getElem!_pos _ i (by simp [hes]; omega)]; simp
+              have hget : (es.map (SV.toVal V)).toArray[i]! = es[i].toVal V := by rw [getElem!_pos _ i (by simp [hes]; omega)]; simp
               simp [hget]
             rw [heqi]
             cases hi0 : Int.V.ints #[es[i].toVal V] with
@@ -570,34 +535,6 @@ private theorem vec_call_of_llvm_abs {L : Layout} {ftz : Bool} {ctx : ThreadCtx}
     | _ => cases b with | vec _ => exact absurd (by simp) hnotvec1 | _ => simp [svVecLen] at hvl
   | [] | [_] | _ :: _ :: _ :: _ => simp at hsz hsz0; omega
 
-private theorem stripPrec_eq_self {s : String}
-    (hf : ¬ ("fast_".toList <+: s.toList)) (hp : ¬ ("precise_".toList <+: s.toList)) :
-    Float.stripPrec s = s := by
-  have hnone : ∀ (p : String), ¬ (p.toList <+: s.toList) → (s.dropPrefix? p) = none := fun p hnp => by
-    have hs : s.toSlice.startsWith p = false := by
-      cases h : s.toSlice.startsWith p
-      · rfl
-      · exact (hnp (by simpa [String.copy_toSlice] using String.Slice.startsWith_string_iff.mp h)).elim
-    simp [String.dropPrefix?, String.Slice.dropPrefix?, String.Slice.skipPrefix?_eq_none_iff.mpr hs]
-  simp [Float.stripPrec, hnone "fast_" hf, hnone "precise_" hp]
-
-private theorem air_fam_plain {fam : String}
-    (h : fam ∈ ["clamp", "max3", "min3", "abs", "abs_diff", "median3", "rotate",
-                "add_sat", "sub_sat", "hadd", "rhadd", "mul_hi", "mad_hi", "max", "min", "fma"]) :
-    (fam ≠ "convert" ∧ fam ≠ "get_simdgroup_size" ∧ fam ≠ "get_threads_per_simdgroup" ∧
-      fam ≠ "get_thread_index_in_simdgroup" ∧ fam ≠ "is_uniform" ∧ fam ≠ "any" ∧ fam ≠ "all" ∧
-      fam ≠ "normalize_function_constant_predicate" ∧ fam ≠ "frexp" ∧ fam ≠ "sincos" ∧
-      fam ≠ "fast_sincos" ∧ fam ≠ "precise_sincos" ∧ fam ≠ "dot") ∧
-    (fam.startsWith "simdgroup_matrix_8x8_" = false ∧ fam.startsWith "simdgroup_matrix" = false ∧
-      Concrete.isGeomOrPackFam fam = false ∧ Concrete.isGetBuiltinFam fam = false) := by
-  simp only [List.mem_cons, List.not_mem_nil, or_false] at h
-  rcases h with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
-  all_goals
-    refine ⟨⟨by decide, by decide, by decide, by decide, by decide, by decide, by decide, by decide,
-      by decide, by decide, by decide, by decide, by decide⟩,
-      by decide, by decide, ?_, by decide⟩
-    rw [Concrete.isGeomOrPackFam, stripPrec_eq_self (by decide) (by decide)]; decide
-
 private theorem extract_eq_self {α : Type} (a : Array α) {n : Nat} (h : a.size = n) :
     a.extract 0 n = a := by subst h; exact array_extract_full a
 
@@ -607,41 +544,46 @@ private def fltAirFams : List String :=
 
 private theorem fltIntr1_ok {name : String} {kf : FKind} {ftz : Bool} {o : Opq}
     (ho : fltIntr1 name kf ftz = some o) :
-    (∃ b sfx, name.splitOn "." = ["llvm", b, sfx] ∧
-      b ≠ "lifetime" ∧ b ≠ "memcpy" ∧ b ≠ "memmove" ∧ b ≠ "memset" ∧
-      b ≠ "assume" ∧ b ≠ "dbg" ∧ b ≠ "powi" ∧ ¬ (b = "vector" ∧ ([sfx] : List String).head? = some "reduce")) ∨
+    (∃ b sfx, name.splitOn "." = ["llvm", b, sfx] ∧ LlvmPlain b [sfx]) ∨
     (∃ fam sfx, name.splitOn "." = ["air", fam, sfx] ∧ Float.stripPrec fam ∈ fltAirFams) := by
-  unfold fltIntr1 at ho; split at ho
+  unfold fltIntr1 at ho; split at ho <;> try dsimp only at ho
   · rename_i b sfx hsp; refine Or.inl ⟨b, sfx, hsp, ?_⟩
-    repeat (split at ho; rotate_left)
-    all_goals first | (cases ho; done) | (rename_i hb; exact llvm_b_ok (by simp only [Bool.or_eq_true, beq_iff_eq] at hb; simp [List.mem_cons]; grind))
-  · rename_i fam sfx hsp; refine Or.inr ⟨fam, sfx, hsp, ?_⟩; dsimp only at ho
-    repeat (split at ho; rotate_left)
-    all_goals first | (cases ho; done) | (rename_i h1; simp only [Bool.or_eq_true, beq_iff_eq] at h1; simp [fltAirFams]; grind)
+    split at ho
+    · rename_i hb; rw [beq_iff_eq.mp hb]; exact llvm_plain_of_check (by decide)
+    · split at ho
+      · rename_i hb; simp only [Bool.or_eq_true, beq_iff_eq] at hb
+        rcases hb with (((rfl | rfl) | rfl) | rfl) | rfl <;> exact llvm_plain_of_check (by decide)
+      · split at ho
+        · rename_i hb; simp only [Bool.or_eq_true, beq_iff_eq] at hb
+          rcases hb with rfl | rfl <;> exact llvm_plain_of_check (by decide)
+        · cases ho
+  · rename_i fam sfx hsp; refine Or.inr ⟨fam, sfx, hsp, ?_⟩
+    repeat (split at ho; · rename_i h1; simp only [Bool.or_eq_true, beq_iff_eq] at h1
+                           repeat (any_goals rcases h1 with h1 | h1)
+                           all_goals (rw [h1]; decide))
+    cases ho
   · cases ho
 
 private theorem fltIntr2_ok {name : String} {kf : FKind} {ftz : Bool} {o : Opq}
     (ho : fltIntr2 name kf ftz = some o) :
-    (∃ b sfx, name.splitOn "." = ["llvm", b, sfx] ∧
-      b ≠ "lifetime" ∧ b ≠ "memcpy" ∧ b ≠ "memmove" ∧ b ≠ "memset" ∧
-      b ≠ "assume" ∧ b ≠ "dbg" ∧ b ≠ "powi" ∧ ¬ (b = "vector" ∧ ([sfx] : List String).head? = some "reduce")) ∨
+    (∃ b sfx, name.splitOn "." = ["llvm", b, sfx] ∧ LlvmPlain b [sfx]) ∨
     (∃ fam sfx, name.splitOn "." = ["air", fam, sfx] ∧ Float.stripPrec fam ∈ fltAirFams) := by
-  unfold fltIntr2 at ho; split at ho
+  unfold fltIntr2 at ho; split at ho <;> try dsimp only at ho
   · rename_i b sfx hsp; refine Or.inl ⟨b, sfx, hsp, ?_⟩
-    repeat (split at ho; rotate_left)
-    all_goals first | (cases ho; done) | (rename_i hb; exact llvm_b_ok (by simp only [Bool.or_eq_true, beq_iff_eq] at hb; simp_all))
-  · rename_i fam sfx hsp; refine Or.inr ⟨fam, sfx, hsp, ?_⟩; dsimp only at ho
-    repeat (split at ho; rotate_left)
-    all_goals first | (cases ho; done) | (rename_i h1; rw [beq_iff_eq.mp h1]; decide)
+    repeat (split at ho; · rename_i hb; rw [beq_iff_eq.mp hb]; exact llvm_plain_of_check (by decide))
+    cases ho
+  · rename_i fam sfx hsp; refine Or.inr ⟨fam, sfx, hsp, ?_⟩
+    repeat (split at ho; · rename_i h1; rw [beq_iff_eq.mp h1]; decide)
+    cases ho
   · cases ho
 
 private theorem fltIntr3_ok {name : String} {kf : FKind} {ftz : Bool} {o : Opq}
     (ho : fltIntr3 name kf ftz = some o) :
     ∃ fam sfx, name.splitOn "." = ["air", fam, sfx] ∧ Float.stripPrec fam ∈ fltAirFams := by
-  unfold fltIntr3 at ho; split at ho
-  · rename_i fam sfx hsp; refine ⟨fam, sfx, hsp, ?_⟩; dsimp only at ho
-    repeat (split at ho; rotate_left)
-    all_goals first | (cases ho; done) | (rename_i h1; rw [beq_iff_eq.mp h1]; decide)
+  unfold fltIntr3 at ho; split at ho <;> try dsimp only at ho
+  · rename_i fam sfx hsp; refine ⟨fam, sfx, hsp, ?_⟩
+    repeat (split at ho; · rename_i h1; rw [beq_iff_eq.mp h1]; decide)
+    cases ho
   · cases ho
 
 local syntax "guard_ok " ident term : tactic
@@ -650,6 +592,16 @@ local macro_rules
     let hk := Lean.mkIdent `hk
     `(tactic| (have $hk : ($c) = true := by cases h0 : ($c) <;> first | rfl | (rw [h0] at $h:ident; cases $h:ident)
                try simp only [Bool.and_eq_true] at $hk:ident))
+
+local macro "air_sg_lift " hnv:term : tactic =>
+  `(tactic| exact vec_call_of_pure_air_sg ‹_›
+      (air_plain_of_check (by decide) (by rw [Concrete.isGeomOrPackFam, stripPrec_eq_self (by decide) (by decide)]; decide))
+      (fun args hasz => by simp [Int.V.airIntr, extract_eq_self args (by simpa using hasz)]; rfl)
+      (fun args hasz => by simp [Int.V.airIntr, extract_eq_self args (by simpa using hasz)]; rfl) $hnv)
+
+local macro "llvm_int_lift " hsp:term "," hnv:term : tactic =>
+  `(tactic| exact vec_call_of_pure_llvm $hsp (llvm_plain_of_check (by decide))
+      (fun args hasz => by simp [Int.V.llvmIntr, extract_eq_self args (by simpa using hasz)]; rfl) $hnv)
 
 theorem extPureScalar_vecCallLift {c : Code} {ctx : ThreadCtx} {ety : Ty} {name : String}
     {svs0 : List SV} {pm : Concrete.Priv} {s s' : SS} {sv : SV}
@@ -670,15 +622,15 @@ theorem extPureScalar_vecCallLift {c : Code} {ctx : ThreadCtx} {ety : Ty} {name 
   have hnv3 : ∀ {x y z : SV}, ¬ (x matches .vec _) → ¬ (y matches .vec _) → ¬ (z matches .vec _) →
       ∀ u ∈ [x, y, z], ¬ (u matches .vec _) := fun hx hy hz u hu => by
     simp at hu; rcases hu with rfl | rfl | rfl <;> assumption
-  unfold extPureScalar at h
-  split at h
+  unfold extPureScalar at h; split at h
   · rename_i hfma; split at h
     · rename_i kf x k' y k'' z
       guard_ok h (kf == k' && kf == k'' && isFloatTy (c.L.resolve ety) kf)
       have heq := hfloat hk.2; subst heq; unfold isFma at hfma; split at hfma
-      · exact llvm_perLane_lift ‹_› (llvm_b_ok (by decide)) (hnv3 (by simp) (by simp) (by simp))
-      · exact llvm_perLane_lift ‹_› (llvm_b_ok (by decide)) (hnv3 (by simp) (by simp) (by simp))
-      · exact air_perLane_lift ‹_› (let ⟨a, b, c, d, _⟩ := air_fam_plain (fam := "fma") (by decide); ⟨a, b, c, d⟩) (hnv3 (by simp) (by simp) (by simp))
+      · exact llvm_perLane_lift ‹_› (llvm_plain_of_check (by decide)) (hnv3 (by simp) (by simp) (by simp))
+      · exact llvm_perLane_lift ‹_› (llvm_plain_of_check (by decide)) (hnv3 (by simp) (by simp) (by simp))
+      · exact air_perLane_lift ‹_› (air_plain_of_check (fam := "fma") (by decide)
+          (by rw [Concrete.isGeomOrPackFam, stripPrec_eq_self (by decide) (by decide)]; decide)).1 (hnv3 (by simp) (by simp) (by simp))
       · cases hfma
     · cases h
   · split at h
@@ -686,11 +638,7 @@ theorem extPureScalar_vecCallLift {c : Code} {ctx : ThreadCtx} {ety : Ty} {name 
       · rename_i w x w' y w'' z
         guard_ok h (w == w' && w == w'' && okW w && isIntTy (c.L.resolve ety) w)
         have heq := hint hk.2; subst heq; obtain ⟨_, hsp⟩ := funnel_split hfun
-        cases left <;>
-          (simp only [Bool.false_eq_true, ↓reduceIte] at hsp;
-           exact vec_call_of_pure_llvm hsp (llvm_b_ok (by decide))
-             (fun args hasz => by simp [Int.V.llvmIntr, extract_eq_self args (by simpa using hasz)]; rfl)
-             (hnv3 (by simp) (by simp) (by simp)))
+        cases left <;> (simp only [Bool.false_eq_true, ↓reduceIte] at hsp; llvm_int_lift hsp, (hnv3 (by simp) (by simp) (by simp)))
       · cases h
     · split at h
       · rename_i hexp; split at h
@@ -704,30 +652,23 @@ theorem extPureScalar_vecCallLift {c : Code} {ctx : ThreadCtx} {ety : Ty} {name 
         · rename_i sg hcl; split at h
           · rename_i w x w1 lo w2 hi
             guard_ok h (w == w1 && w == w2 && okW w && isIntTy (c.L.resolve ety) w)
-            have heq := hint hk.2; subst heq; unfold clampOf at hcl; split at hcl
-            · exact vec_call_of_pure_air_sg ‹_› (air_fam_plain (by decide))
-                (fun args hasz => by simp [Int.V.airIntr, extract_eq_self args (by simpa using hasz)]; rfl)
-                (fun args hasz => by simp [Int.V.airIntr, extract_eq_self args (by simpa using hasz)]; rfl)
-                (hnv3 (by simp) (by simp) (by simp))
-            · cases hcl
+            have heq := hint hk.2; subst heq; unfold clampOf at hcl
+            split at hcl <;> first | (cases hcl; done) | air_sg_lift (hnv3 (by simp) (by simp) (by simp))
           · cases h
         · split at h
           · rename_i sg mx hmm3; split at h
             · rename_i w x w1 y w2 z
               guard_ok h (w == w1 && w == w2 && okW w && isIntTy (c.L.resolve ety) w)
               have heq := hint hk.2; subst heq; unfold minmax3Of at hmm3
-              split at hmm3 <;> first | (cases hmm3; done) |
-                exact vec_call_of_pure_air_sg ‹_› (air_fam_plain (by decide))
-                  (fun args hasz => by simp [Int.V.airIntr, extract_eq_self args (by simpa using hasz)]; rfl)
-                  (fun args hasz => by simp [Int.V.airIntr, extract_eq_self args (by simpa using hasz)]; rfl)
-                  (hnv3 (by simp) (by simp) (by simp))
+              split at hmm3 <;> first | (cases hmm3; done) | air_sg_lift (hnv3 (by simp) (by simp) (by simp))
             · cases h
           · split at h
             · rename_i sg habs; split at h
               · rename_i w x
                 guard_ok h (okW w && isIntTy (c.L.resolve ety) w)
                 have heq := hint hk.2; subst heq; unfold airAbsOf at habs; split at habs
-                · exact vec_call_of_pure_air_sg ‹_› (air_fam_plain (by decide))
+                · exact vec_call_of_pure_air_sg ‹_›
+                    (air_plain_of_check (by decide) (by rw [Concrete.isGeomOrPackFam, stripPrec_eq_self (by decide) (by decide)]; decide))
                     (fun args hasz => by rw [← array_singleton_eq (a := args) (by simpa using hasz)]; simp [Int.V.airIntr]; rfl)
                     (fun args hasz => by rw [← array_singleton_eq (a := args) (by simpa using hasz)]; simp [Int.V.airIntr]; rfl)
                     (hnv1 (by simp))
@@ -737,12 +678,8 @@ theorem extPureScalar_vecCallLift {c : Code} {ctx : ThreadCtx} {ety : Ty} {name 
               · rename_i sg had; split at h
                 · rename_i w x w' y
                   guard_ok h (w == w' && okW w && isIntTy (c.L.resolve ety) w)
-                  have heq := hint hk.2; subst heq; unfold absDiffOf at had; split at had
-                  · exact vec_call_of_pure_air_sg ‹_› (air_fam_plain (by decide))
-                      (fun args hasz => by simp [Int.V.airIntr, extract_eq_self args (by simpa using hasz)]; rfl)
-                      (fun args hasz => by simp [Int.V.airIntr, extract_eq_self args (by simpa using hasz)]; rfl)
-                      (hnv2 (by simp) (by simp))
-                  · cases had
+                  have heq := hint hk.2; subst heq; unfold absDiffOf at had
+                  split at had <;> first | (cases had; done) | air_sg_lift (hnv2 (by simp) (by simp))
                 · cases h
               · split at h
                 · rename_i _ _ _ _ hconv
@@ -753,23 +690,15 @@ theorem extPureScalar_vecCallLift {c : Code} {ctx : ThreadCtx} {ety : Ty} {name 
                   · rename_i sg hmed; split at h
                     · rename_i w x w1 y w2 z
                       guard_ok h (w == w1 && w == w2 && okW w && isIntTy (c.L.resolve ety) w)
-                      have heq := hint hk.2; subst heq; unfold median3Of at hmed; split at hmed
-                      · exact vec_call_of_pure_air_sg ‹_› (air_fam_plain (by decide))
-                          (fun args hasz => by simp [Int.V.airIntr, extract_eq_self args (by simpa using hasz)]; rfl)
-                          (fun args hasz => by simp [Int.V.airIntr, extract_eq_self args (by simpa using hasz)]; rfl)
-                          (hnv3 (by simp) (by simp) (by simp))
-                      · cases hmed
+                      have heq := hint hk.2; subst heq; unfold median3Of at hmed
+                      split at hmed <;> first | (cases hmed; done) | air_sg_lift (hnv3 (by simp) (by simp) (by simp))
                     · cases h
                   · split at h
                     · rename_i hrot; split at h
                       · rename_i w x w' y
                         guard_ok h (w == w' && okW w && isIntTy (c.L.resolve ety) w)
-                        have heq := hint hk.2; subst heq; unfold isRotate at hrot; split at hrot
-                        · exact vec_call_of_pure_air_sg ‹_› (air_fam_plain (by decide))
-                            (fun args hasz => by simp [Int.V.airIntr, extract_eq_self args (by simpa using hasz)]; rfl)
-                            (fun args hasz => by simp [Int.V.airIntr, extract_eq_self args (by simpa using hasz)]; rfl)
-                            (hnv2 (by simp) (by simp))
-                        · cases hrot
+                        have heq := hint hk.2; subst heq; unfold isRotate at hrot
+                        split at hrot <;> first | (cases hrot; done) | air_sg_lift (hnv2 (by simp) (by simp))
                       · cases h
                     · split at h
                       · rename_i hlabs; split at h
@@ -784,44 +713,25 @@ theorem extPureScalar_vecCallLift {c : Code} {ctx : ThreadCtx} {ety : Ty} {name 
                           · rename_i w x w' y
                             guard_ok h (w == w' && okW w && isIntTy (c.L.resolve ety) w)
                             have heq := hint hk.2; subst heq; unfold satArithOf at hsat
-                            split at hsat <;> first | (cases hsat; done) |
-                              exact vec_call_of_pure_llvm ‹_› (llvm_b_ok (by decide))
-                                (fun args hasz => by simp [Int.V.llvmIntr, extract_eq_self args (by simpa using hasz)]; rfl)
-                                (hnv2 (by simp) (by simp)) |
-                              exact vec_call_of_pure_air_sg ‹_› (air_fam_plain (by decide))
-                                (fun args hasz => by simp [Int.V.airIntr, extract_eq_self args (by simpa using hasz)]; rfl)
-                                (fun args hasz => by simp [Int.V.airIntr, extract_eq_self args (by simpa using hasz)]; rfl)
-                                (hnv2 (by simp) (by simp))
+                            split at hsat <;> first | (cases hsat; done) | llvm_int_lift ‹_›, (hnv2 (by simp) (by simp)) | air_sg_lift (hnv2 (by simp) (by simp))
                           · cases h
                         · split at h
                           · rename_i sg rnd hha; split at h
                             · rename_i w x w' y
                               guard_ok h (w == w' && okW w && isIntTy (c.L.resolve ety) w)
                               have heq := hint hk.2; subst heq; unfold haddOf at hha
-                              split at hha <;> first | (cases hha; done) |
-                                exact vec_call_of_pure_air_sg ‹_› (air_fam_plain (by decide))
-                                  (fun args hasz => by simp [Int.V.airIntr, extract_eq_self args (by simpa using hasz)]; rfl)
-                                  (fun args hasz => by simp [Int.V.airIntr, extract_eq_self args (by simpa using hasz)]; rfl)
-                                  (hnv2 (by simp) (by simp))
+                              split at hha <;> first | (cases hha; done) | air_sg_lift (hnv2 (by simp) (by simp))
                             · cases h
                           · split at h
                             · rename_i sg isMad hmh; split at h
                               · rename_i w x w' y
                                 guard_ok h (w == w' && okW w && isIntTy (c.L.resolve ety) w)
                                 have heq := hint hk.2; subst heq; unfold mulHiOf at hmh
-                                split at hmh <;> first | (cases hmh; done) |
-                                  exact vec_call_of_pure_air_sg ‹_› (air_fam_plain (by decide))
-                                    (fun args hasz => by simp [Int.V.airIntr, extract_eq_self args (by simpa using hasz)]; rfl)
-                                    (fun args hasz => by simp [Int.V.airIntr, extract_eq_self args (by simpa using hasz)]; rfl)
-                                    (hnv2 (by simp) (by simp))
+                                split at hmh <;> first | (cases hmh; done) | air_sg_lift (hnv2 (by simp) (by simp))
                               · rename_i w x w1 y w2 z
                                 guard_ok h (w == w1 && w == w2 && okW w && isIntTy (c.L.resolve ety) w)
                                 have heq := hint hk.2; subst heq; unfold mulHiOf at hmh
-                                split at hmh <;> first | (cases hmh; done) |
-                                  exact vec_call_of_pure_air_sg ‹_› (air_fam_plain (by decide))
-                                    (fun args hasz => by simp [Int.V.airIntr, extract_eq_self args (by simpa using hasz)]; rfl)
-                                    (fun args hasz => by simp [Int.V.airIntr, extract_eq_self args (by simpa using hasz)]; rfl)
-                                    (hnv3 (by simp) (by simp) (by simp))
+                                split at hmh <;> first | (cases hmh; done) | air_sg_lift (hnv3 (by simp) (by simp) (by simp))
                               · cases h
                             · split at h
                               · rename_i hnf; rw [hnorm] at hnf; cases hnf
@@ -829,14 +739,7 @@ theorem extPureScalar_vecCallLift {c : Code} {ctx : ThreadCtx} {ety : Ty} {name 
                                 · rename_i sg mx w x w' y hmm
                                   guard_ok h (w == w' && okW w && isIntTy (c.L.resolve ety) w)
                                   have heq := hint hk.2; subst heq; unfold minmaxOf at hmm
-                                  split at hmm <;> first | (cases hmm; done) |
-                                    exact vec_call_of_pure_llvm ‹_› (llvm_b_ok (by decide))
-                                      (fun args hasz => by simp [Int.V.llvmIntr, extract_eq_self args (by simpa using hasz)]; rfl)
-                                      (hnv2 (by simp) (by simp)) |
-                                    exact vec_call_of_pure_air_sg ‹_› (air_fam_plain (by decide))
-                                      (fun args hasz => by simp [Int.V.airIntr, extract_eq_self args (by simpa using hasz)]; rfl)
-                                      (fun args hasz => by simp [Int.V.airIntr, extract_eq_self args (by simpa using hasz)]; rfl)
-                                      (hnv2 (by simp) (by simp))
+                                  split at hmm <;> first | (cases hmm; done) | llvm_int_lift ‹_›, (hnv2 (by simp) (by simp)) | air_sg_lift (hnv2 (by simp) (by simp))
                                 · rename_i kf x
                                   cases ho : fltIntr1 name kf c.ftz with
                                   | none => rw [ho] at h; cases h

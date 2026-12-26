@@ -44,9 +44,9 @@ theorem ensures_of_dev_eq {c : Ctx} {s : Sym} {m0 mf1 mf2 : Loc → UInt8}
     (hdev : ∀ l, c.isTg l = false → mf2 l = mf1 l)
     (h : Ensures s m0 mf1) : Ensures s m0 mf2 := by
   have harr : s.specDag.evalArr m0 mf2 = s.specDag.evalArr m0 mf1 := by
-    unfold Dag.evalArr
+    unfold Dag.evalArr Dag.valAt Dag.valN
     refine ProofUtil.list_foldl_range_congr _ #[] fun k _ vals => ?_
-    dsimp only; congr 1
+    congr 1
     cases (s.specDag.nodes[k]!).op <;> try rfl
     cases s.specDag.inputs.get? k with
     | some _ => rfl
@@ -133,6 +133,117 @@ theorem crossRaceCheckSweep_disjoint {m0 : Loc → UInt8} {c : Ctx} {fps : Array
       rw [hall] at this; cases this
   · exact crossRaceCheck_disjoint (m0 := m0) h
 
+/-- Shared single-TG relabeling helper for `launch_runs_fp` (`Sound`) and `launchWith_runs_fp`
+(`EquivSound`). -/
+theorem launchSingle_relabel_fp (M : Type) [Inhabited M] {c : Ctx} {th0 : Array STh} {res : GRes}
+    {V : Nat → PBV} {m0 : Loc → UInt8}
+    (hG : c.groups.size = 1) (hth : c.symThreads = .ok th0)
+    (hrun : ∀ (cths : Nat → CTh) (Mm : Loc → UInt8), (∀ j (hj : j < th0.size), GThOK V th0[j] (cths j)) →
+      MemOK V m0 c.isTg (fun _ => none) Mm →
+      ∃ fin, RunFp (InB { sizes := c.sizes, cap := c.cap, maxVisits := c.maxUnroll })
+          (FpR V res.fp) (FpW V res.fp) (kernel (nxOf M c.code c.prog c.cap) th0.size)
+          (fun j => ⟨nxOf M c.code c.prog c.cap (cths j), 0, #[]⟩) Mm fin ∧
+        (∀ j < th0.size, ∃ th', fin.1 j = ⟨.done th', 0, #[]⟩) ∧
+        MemOK V m0 c.isTg res.mem.get? fin.2)
+    (m : Loc → UInt8) (hm : ∀ l, c.isTg l = false → m l = m0 l) :
+    ∃ fin', MemOK V m0 c.isTg res.mem.get? fin'.2 ∧
+      RunFp (InB { sizes := c.sizes, cap := c.cap }) (FpR V res.fp) (FpW V res.fp)
+        (c.kernelOf M 0) (c.start M 0) m fin' ∧
+      ∀ j < groupSize c.groups[0]!, ∃ th', fin'.1 j = ⟨.done th', 0, #[]⟩ := by
+  obtain ⟨hsz, hthok⟩ := symThreads_ok hth; rw [pairs_length] at hsz
+  have hn : th0.size = groupSize c.groups[0]! := by
+    rw [hsz, sum_one groupSize (by simpa using hG), getElem!_pos c.groups 0 (by omega)]; rfl
+  have hInB : InB { sizes := c.sizes, cap := c.cap, maxVisits := c.maxUnroll } =
+      InB { sizes := c.sizes, cap := c.cap } := funext fun _ => rfl
+  obtain ⟨fin, hr, hdone, hmem⟩ := hrun c.thAt m (fun j hj => hthok V j hj) (fun l => hm l)
+  rw [hn, hInB] at hr; rw [hn] at hdone
+  obtain ⟨fin', h2', hr', hdone'⟩ := thAt_relabel_fp M (g := 0) (by omega) (by simpa using hr) hdone
+  exact ⟨fin', h2' ▸ hmem, hr', hdone'⟩
+
+/-- Shared multi-TG barrier-free block relabeling helper for `launch_runs_fp` (`Sound`) and
+`launchWith_runs_fp` (`EquivSound`). -/
+theorem launchBlocks_relabel_fp (M : Type) [Inhabited M] {c : Ctx} {th0 : Array STh} {res : GRes}
+    {V : Nat → PBV} {m0 : Loc → UInt8}
+    (hth : c.symThreads = .ok th0)
+    (hsim : ∀ (ths : Nat → CTh) (Mm : Loc → UInt8), (∀ j (hj : j < th0.size), GThOK V th0[j] (ths j)) →
+      MemOK V m0 c.isTg (fun _ => none) Mm →
+      ∀ sizes : List Nat, sizes.sum = th0.size →
+      ∃ (ms : Nat → Loc → UInt8) (Rg Wg : Nat → Loc → Prop),
+        ms 0 = Mm ∧ MemOK V m0 c.isTg res.mem.get? (ms sizes.length) ∧
+        (∀ g h, g < sizes.length → h < sizes.length → g ≠ h → ∀ a, Wg g a → ¬ Rg h a ∧ ¬ Wg h a) ∧
+        ∀ g (hg : g < sizes.length), ∃ fin, fin.2 = ms (g + 1) ∧
+          RunFp (InB { sizes := c.sizes, cap := c.cap, maxVisits := c.maxUnroll }) (Rg g) (Wg g)
+            (kernel (nxOf M c.code c.prog c.cap) sizes[g])
+            (fun j => ⟨nxOf M c.code c.prog c.cap (ths ((sizes.take g).sum + j)), 0, #[]⟩) (ms g) fin ∧
+          (∀ j < sizes[g], ∃ th', fin.1 j = ⟨.done th', 0, #[]⟩)) :
+    ∃ (ms' : Nat → Loc → UInt8) (Rg Wg : Nat → Loc → Prop),
+      ms' 0 = m0 ∧ MemOK V m0 c.isTg res.mem.get? (ms' c.groups.size) ∧
+      (∀ g h, g < c.groups.size → h < c.groups.size → g ≠ h → ∀ a, Wg g a → ¬ Rg h a ∧ ¬ Wg h a) ∧
+      ∀ g < c.groups.size, ∃ fin, fin.2 = ms' (g + 1) ∧
+        RunFp (InB { sizes := c.sizes, cap := c.cap }) (Rg g) (Wg g)
+          (c.kernelOf M g) (c.start M g) (ms' g) fin ∧
+        ∀ j < groupSize c.groups[g]!, ∃ th', fin.1 j = ⟨.done th', 0, #[]⟩ := by
+  obtain ⟨hsz, hthok⟩ := symThreads_ok hth; rw [pairs_length] at hsz
+  obtain ⟨ms', Rg, Wg, h0, hmem, hdisj, hblk⟩ := hsim c.thAt m0
+    (fun j hj => hthok V j hj) (memOK_init V m0 c.isTg) (c.groups.toList.map groupSize) hsz.symm
+  simp only [List.length_map, Array.length_toList] at hmem hdisj
+  refine ⟨ms', Rg, Wg, h0, hmem, hdisj, fun g hg => ?_⟩
+  obtain ⟨fin, h2, hr, hdone⟩ := hblk g (by simpa using hg)
+  have hn : (c.groups.toList.map groupSize)[g]'(by simpa using hg) = groupSize c.groups[g]! := by
+    simp [getElem!_pos c.groups g hg]
+  rw [hn] at hr hdone
+  obtain ⟨fin', h2', hr', hdone'⟩ := thAt_relabel_fp M hg hr hdone
+  exact ⟨fin', h2'.trans h2, hr', hdone'⟩
+
+/-- Framing `RunFp` over a location predicate `P` containing `B` (exact preservation outside `P`). -/
+theorem runFp_pred_frame_exact {σ T C R' : Type} {B R W P : Loc → Prop}
+    {K : Kernel σ Loc UInt8 Nat T C R' Nat} {S0 : Nat → σ} {m1 m2 : Loc → UInt8}
+    {fin1 : Epoch.Config σ Loc UInt8 Nat} (h : RunFp B R W K S0 m1 fin1)
+    (hBP : ∀ a, B a → P a) (hag : ∀ a, P a → m2 a = m1 a) :
+    ∃ m2', RunFp B R W K S0 m2 (fin1.1, m2') ∧
+      (∀ a, P a → m2' a = fin1.2 a) ∧ (∀ a, ¬ P a → m2' a = m2 a) := by
+  obtain ⟨m2', hr, hp, hnp⟩ := runFp_frame_gen h (fun a hb _ => hBP a hb) (fun a hb _ => hBP a hb) hag
+  exact ⟨m2', hr, hp, fun a hn => (hnp a hn).1⟩
+
+/-- Sequential threadgroup framing and determinacy induction over a predicate `P` containing `InB`,
+shared by `prove_sound_of_core` (`P := fun _ => True`) and `EquivSound` (`P := (·.alloc < base)`). -/
+theorem launch_frame_det {c : Ctx} {M : Type} [Inhabited M] {P : Loc → Prop}
+    {ms ms' : Nat → Loc → UInt8} {Rg Wg : Nat → Loc → Prop}
+    (hBP : ∀ a, InB { sizes := c.sizes, cap := c.cap } a → P a)
+    (h0eq : ∀ a, P a → ms 0 a = ms' 0 a)
+    (hgr : ∀ g < c.groups.size, ∃ fin, fin.2 = ms' (g + 1) ∧
+      RunFp (InB { sizes := c.sizes, cap := c.cap }) (Rg g) (Wg g)
+        (c.kernelOf M g) (c.start M g) (ms' g) fin ∧
+      ∀ j < groupSize c.groups[g]!, ∃ th', fin.1 j = ⟨.done th', 0, #[]⟩)
+    (hrun : ∀ g < c.groups.size, ∃ d, Star (PStep (c.kernelOf M g)) (c.start M g, ms g) d ∧
+      (∀ j ∈ (c.kernelOf M g).ids, (c.kernelOf M g).step (d.1 j) = .halt) ∧ d.2 = ms (g + 1)) :
+    ∀ g ≤ c.groups.size,
+      (∀ a, P a → ms g a = ms' g a) ∧
+      (g < c.groups.size →
+        (∃ fin, RunIn (InB { sizes := c.sizes, cap := c.cap }) (c.kernelOf M g) (c.start M g) (ms g) fin) ∧
+        ∀ d, Star (PStep (c.kernelOf M g)) (c.start M g, ms g) d →
+          (∀ j ∈ (c.kernelOf M g).ids, (c.kernelOf M g).step (d.1 j) = .halt) →
+          (∀ j < groupSize c.groups[g]!, ∃ th, d.1 j = ⟨.done th, 0, #[]⟩) ∧ d.2 = ms (g + 1)) := by
+  have hstep : ∀ g ≤ c.groups.size, ∀ a, P a → ms g a = ms' g a := by
+    intro g; induction g with
+    | zero => intro _; exact h0eq
+    | succ g ih =>
+      intro _ a ha
+      obtain ⟨fin, hf2, hsr, hdone⟩ := hgr g (by omega)
+      obtain ⟨m2', hsr', hm2', _⟩ := runFp_pred_frame_exact hsr hBP (ih (by omega))
+      obtain ⟨d, hd, hh, hd2⟩ := hrun g (by omega)
+      rw [← hd2, (group_end hsr'.toRunIn hdone hd hh).2]
+      exact (hm2' a ha).trans (congrFun hf2 a)
+  intro g hg
+  refine ⟨hstep g hg, fun hglt => ?_⟩
+  obtain ⟨fin, _, hsr, hdone⟩ := hgr g hglt
+  obtain ⟨m2', hsr', _, _⟩ := runFp_pred_frame_exact hsr hBP (hstep g hg)
+  obtain ⟨d0, hd0, hh0, hd02⟩ := hrun g hglt
+  have hend0 := group_end hsr'.toRunIn hdone hd0 hh0
+  refine ⟨⟨(fin.1, m2'), hsr'.toRunIn⟩, fun d hd hh => ?_⟩
+  obtain ⟨ha, hb⟩ := group_end hsr'.toRunIn hdone hd hh
+  exact ⟨ha, by rw [hb, ← hend0.2, hd02]⟩
+
 /-- The threadgroups' phased runs with pairwise disjoint device footprints and arbitrary initial
 threadgroup memory, from the symbolic launch. -/
 theorem launch_runs_fp {c : Ctx} {res : GRes} {d d' : Dag} (M : Type) [Inhabited M]
@@ -167,53 +278,28 @@ theorem launch_runs_fp {c : Ctx} {res : GRes} {d d' : Dag} (M : Type) [Inhabited
       fun g h hg hh hne a hnt hw => hdisj g h (by omega) (by omega) hne a hnt hw,
       fun g hg => by simpa using hgr g (Nat.zero_le _) (by omega),
       fun g hg tm => by simpa using hgrTm g (Nat.zero_le _) (by omega) tm⟩
-  · obtain ⟨hsz, hthok⟩ := symThreads_ok hth
-    rw [pairs_length] at hsz
-    by_cases hG : c.groups.size = 1
+  · by_cases hG : c.groups.size = 1
     · obtain ⟨hsub, -, hsem⟩ := runFromFlags_sim (M := M) (p := c.prog) ⟨rfl, rfl, rfl⟩ hcap hS hinit
         _ _ _ _ _ _ _ _ _ _ _ hrg
-      have hn : th0.size = groupSize c.groups[0]! := by
-        rw [hsz, sum_one groupSize (by simpa using hG), getElem!_pos c.groups 0 (by omega)]; rfl
-      have hInB : InB { sizes := c.sizes, cap := c.cap, maxVisits := c.maxUnroll } =
-          InB { sizes := c.sizes, cap := c.cap } := funext fun _ => rfl
       refine ⟨hsub, fun V mf hV hobl => ?_⟩
-      have hrun_m : ∀ (m : Loc → UInt8), (∀ l, c.isTg l = false → m l = m0 l) →
-          ∃ fin', MemOK V m0 c.isTg res.mem.get? fin'.2 ∧
-            RunFp (InB { sizes := c.sizes, cap := c.cap }) (FpR V res.fp) (FpW V res.fp)
-              (c.kernelOf M 0) (c.start M 0) m fin' ∧
-            ∀ j < groupSize c.groups[0]!, ∃ th', fin'.1 j = ⟨.done th', 0, #[]⟩ := by
-        intro m hm
-        obtain ⟨fin, hr, hdone, hmem⟩ := (hsem V mf hV).2 hobl c.thAt m (fun j hj => hthok V j hj)
-          (fun l => by simp only [Std.HashMap.get?_eq_getElem?, Std.HashMap.getElem?_empty]; exact hm l)
-        rw [hn, hInB] at hr; rw [hn] at hdone
-        obtain ⟨fin', h2', hr', hdone'⟩ := thAt_relabel_fp M (g := 0) (by omega) (by simpa using hr) hdone
-        exact ⟨fin', h2' ▸ hmem, hr', hdone'⟩
+      have hrun_m := launchSingle_relabel_fp M hG hth (fun cths Mm h1 h2 =>
+        (hsem V mf hV).2 hobl cths Mm h1 (fun l => by simp only [Std.HashMap.get?_eq_getElem?, Std.HashMap.getElem?_empty]; exact h2 l))
       obtain ⟨fin0', hmem0, hr0', hdone0'⟩ := hrun_m m0 (fun _ _ => rfl)
       refine ⟨fun g => if g = 0 then m0 else fin0'.2, fun _ => FpR V res.fp, fun _ => FpW V res.fp,
-        rfl, by simpa [hG] using hmem0, fun g h hg hh hne => by omega, fun g hg => ?_, fun g hg tm => ?_⟩
-      · have hg0 : g = 0 := by omega
-        subst hg0; exact ⟨fin0', by simp, hr0', hdone0'⟩
-      · have hg0 : g = 0 := by omega
-        subst hg0
-        obtain ⟨fin', hmem', hr', hdone'⟩ := hrun_m (fun l => if c.isTg l then tm l else m0 l) (fun l hnt => by simp [hnt])
-        exact ⟨fin', fun a hnt => by simp; exact memOK_dev_eq hmem' hmem0 hnt, hr', hdone'⟩
+        rfl, by simpa [hG] using hmem0, fun g h hg hh hne => by omega,
+        fun g hg => by
+          have hg0 : g = 0 := by omega
+          subst hg0
+          exact ⟨fin0', by simp, hr0', hdone0'⟩,
+        fun g hg tm => by
+          have hg0 : g = 0 := by omega
+          subst hg0
+          obtain ⟨fin', hmem', hr', hdone'⟩ := hrun_m (fun l => if c.isTg l then tm l else m0 l) (fun l hnt => by simp [hnt])
+          exact ⟨fin', fun a hnt => by simp; exact memOK_dev_eq hmem' hmem0 hnt, hr', hdone'⟩⟩
     · obtain ⟨hsub, hsim⟩ := runGroupFlags_blocks (M := M) (p := c.prog) ⟨rfl, rfl, rfl⟩ hcap hS hinit hrg
         (hint hG).1 (hint hG).2
       refine ⟨hsub, fun V mf hV hobl => ?_⟩
-      obtain ⟨ms', Rg, Wg, h0, hmem, hdisj, hblk⟩ := hsim V mf hV hobl c.thAt m0
-        (fun j hj => hthok V j hj) (memOK_init V m0 c.isTg) (c.groups.toList.map groupSize) hsz.symm
-      simp only [List.length_map, Array.length_toList] at hmem hdisj
-      have hgr_all : ∀ g < c.groups.size, ∃ fin, fin.2 = ms' (g + 1) ∧
-          RunFp (InB { sizes := c.sizes, cap := c.cap }) (Rg g) (Wg g)
-            (c.kernelOf M g) (c.start M g) (ms' g) fin ∧
-          ∀ j < groupSize c.groups[g]!, ∃ th', fin.1 j = ⟨.done th', 0, #[]⟩ := by
-        intro g hg
-        obtain ⟨fin, h2, hr, hdone⟩ := hblk g (by simpa using hg)
-        have hn : (c.groups.toList.map groupSize)[g]'(by simpa using hg) = groupSize c.groups[g]! := by
-          simp [getElem!_pos c.groups g hg]
-        rw [hn] at hr hdone
-        obtain ⟨fin', h2', hr', hdone'⟩ := thAt_relabel_fp M hg hr hdone
-        exact ⟨fin', h2'.trans h2, hr', hdone'⟩
+      obtain ⟨ms', Rg, Wg, h0, hmem, hdisj, hgr_all⟩ := launchBlocks_relabel_fp M hth (hsim V mf hV hobl)
       refine ⟨ms', Rg, Wg, h0, hmem, fun g h hg hh hne a _ hw => hdisj g h hg hh hne a hw, hgr_all,
         fun g hg tm => ?_⟩
       have hemp : c.setup.tgAllocs = #[] :=
@@ -258,19 +344,9 @@ theorem prove_sound_core {c : Ctx} {s : Sym}
   have hinit := initByte_ok hfix
   have hFs : ∀ (mFin : Loc → UInt8) l d r d', (finalByte c s.res l).run d = .ok (r, d') → d.Sub d' ∧
       (MemOK V m0 c.isTg s.res.mem.get? mFin → d'.Sub s.dag →
-        (r.val V 8).toNat = (mFin l).toNat) := by
-    intro mFin l d r d' h
-    unfold finalByte at h
-    split at h
-    · rename_i a ha
-      obtain ⟨rfl, rfl⟩ := pure_ok h
-      refine ⟨Dag.Sub.refl _, fun hmem _ => ?_⟩
-      have := hmem l; rw [ha] at this; exact this.symm
-    · rename_i ha
-      obtain ⟨hs', htg, hval⟩ := hinit l d r d' h
-      refine ⟨hs', fun hmem hsub => ?_⟩
-      have := hmem l; rw [ha] at this
-      rw [hval V (fun _ => 0) (hV.mono hsub), this htg]
+        (r.val V 8).toNat = (mFin l).toNat) := fun mFin l d r d' h =>
+    let ⟨hs, hv⟩ := finalByte_val_of_get? hinit h
+    ⟨hs, fun hmem hsub => (hv V (fun _ => 0) (hV.mono hsub) mFin hmem).2⟩
   have hsub23 : d2.Sub d3 :=
     (copySpec_val (Dfin := s.dag) (E := s.specDag.evalV m0 (fun _ => 0)) (V := V) (m0 := m0)
       (mfV := fun _ => 0) (hFs (fun _ => 0)) hcp).1
@@ -402,22 +478,10 @@ private theorem prove_sound_of_core {c : Ctx} {s : Sym}
     Ensures s m0 (ms c.groups.size) := by
   obtain ⟨ms', _, _, h0', hens', -, -, hgr, -⟩ :=
     prove_sound_core hs hwf hty hvalid M m0 hfix hreq
-  have hms : ∀ g ≤ c.groups.size, ms g = ms' g := by
-    intro g
-    induction g with
-    | zero => intro _; rw [h0, h0']
-    | succ g ih =>
-      intro hg
-      obtain ⟨fin, hf2, hsr, hdone⟩ := hgr g (by omega)
-      obtain ⟨d, hd, hh, hd2⟩ := hrun g (by omega)
-      rw [ih (by omega)] at hd
-      rw [← hd2, (group_end hsr.toRunIn hdone hd hh).2, hf2]
-  refine ⟨fun g hg => ?_, by rw [hms c.groups.size (Nat.le_refl _)]; exact hens'⟩
-  obtain ⟨fin, hf2, hsr, hdone⟩ := hgr g hg
-  rw [hms g (by omega)]
-  refine ⟨⟨fin, hsr.toRunIn⟩, fun d hd hh => ?_⟩
-  obtain ⟨h1, h2⟩ := group_end hsr.toRunIn hdone hd hh
-  exact ⟨h1, by rw [h2, hf2, hms (g + 1) hg]⟩
+  have hdet := launch_frame_det (P := fun _ => True) (fun _ _ => trivial)
+    (fun a _ => by rw [h0, h0']) hgr hrun
+  exact ⟨fun g hg => (hdet g (Nat.le_of_lt hg)).2 hg,
+    by rw [funext fun a => (hdet c.groups.size (Nat.le_refl _)).1 a trivial]; exact hens'⟩
 
 /-- **Prove mode is sound (monolithic LRAT certificate).** -/
 theorem prove_sound {c : Ctx} {s : Sym} {proof : Array Std.Tactic.BVDecide.LRAT.IntAction}

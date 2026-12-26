@@ -23,10 +23,13 @@ def eqE {w : Nat} (x y : BVExpr w) : L := .literal (.bin x .eq y)
 
 def msbE {w : Nat} (x : BVExpr w) : L := .literal (.getLsbD x (w - 1))
 
+def negE {w : Nat} (x : BVExpr w) : BVExpr w :=
+  .bin (.un .not x) .add (.const 1#w)
+
 /-- `q` negated when `s` is negative. -/
 def condNegE {w : Nat} (s q : BVExpr w) : BVExpr w :=
   let t : BVExpr w := .un (.arithShiftRightConst (w - 1)) s
-  .bin (.bin q .xor t) .add (.bin (.un .not t) .add (.const 1#w))
+  .bin (.bin q .xor t) .add (negE t)
 
 /-- `v = smtUDiv a b` -/
 def udivEq {w : Nat} (v a b : BVExpr w) : L :=
@@ -47,7 +50,7 @@ def Node.constraint (n : Node) (k : Nat) : L :=
   | .var => .const true
   | .const c => eqE v (.const (BitVec.ofNat n.w c))
   | .add => eqE v (.bin x .add y)
-  | .sub => eqE v (.bin x .add (.bin (.un .not y) .add (.const 1#n.w)))
+  | .sub => eqE v (.bin x .add (negE y))
   | .mul => eqE v (.bin x .mul y)
   | .udiv => udivEq v x y
   | .urem => eqE v (.bin x .umod y)
@@ -57,11 +60,11 @@ def Node.constraint (n : Node) (k : Nat) : L :=
   | .srem => eqE v (condNegE x (.bin (condNegE x x) .umod (condNegE y y)))
   | .smod =>
     let u := .bin (condNegE x x) .umod (condNegE y y)
-    let negU := .bin (.un .not u) .add (.const 1#n.w)
+    let negU := negE u
     .ite (msbE x)
       (.ite (msbE y) (eqE v negU) (.ite (eqE u (.const 0#n.w)) (eqE v u) (eqE v (.bin y .add negU))))
       (.ite (msbE y) (.ite (eqE u (.const 0#n.w)) (eqE v u) (eqE v (.bin u .add y))) (eqE v u))
-  | .neg => eqE v (.bin (.un .not x) .add (.const 1#n.w))
+  | .neg => eqE v (negE x)
   | .and => eqE v (.bin x .and y)
   | .or => eqE v (.bin x .or y)
   | .xor => eqE v (.bin x .xor y)
@@ -104,19 +107,15 @@ def checkArgFlavor (nodes : Array Node) (k expectedW : Nat) : Arg → Bool
 rejects zero-width nodes, out-of-range extracts, width-mismatched operands, non-1-bit comparison /
 ITE condition operands, and non-DAG node references fail-closed before CNF encoding. -/
 def checkNodeFlavor (nodes : Array Node) (k : Nat) (n : Node) : Bool :=
-  decide (0 < n.w) &&
-  n.a.before k && n.b.before k && n.c.before k &&
+  decide (0 < n.w) && n.a.before k && n.b.before k && n.c.before k && n.shapeOK &&
   match n.op with
   | .var | .const _ => true
-  | .neg | .not =>
-    checkArgFlavor nodes k n.w n.a
+  | .neg | .not => checkArgFlavor nodes k n.w n.a
   | .add | .sub | .mul | .udiv | .urem | .sdiv | .srem | .smod
   | .and | .or | .xor | .shl | .lshr | .ashr =>
     checkArgFlavor nodes k n.w n.a && checkArgFlavor nodes k n.w n.b
-  | .zext | .sext =>
-    decide (0 < n.aw) && decide (n.aw ≤ n.w) && checkArgFlavor nodes k n.aw n.a
-  | .extract lo =>
-    decide (lo + n.w ≤ n.aw) && checkArgFlavor nodes k n.aw n.a
+  | .zext | .sext => decide (0 < n.aw) && checkArgFlavor nodes k n.aw n.a
+  | .extract lo => decide (lo + n.w ≤ n.aw) && checkArgFlavor nodes k n.aw n.a
   | .concat =>
     decide (0 < n.aw) && decide (n.aw < n.w) &&
     checkArgFlavor nodes k n.aw n.a && checkArgFlavor nodes k (n.w - n.aw) n.b
@@ -124,8 +123,7 @@ def checkNodeFlavor (nodes : Array Node) (k : Nat) (n : Node) : Bool :=
     checkArgFlavor nodes k 1 n.c &&
     checkArgFlavor nodes k n.w n.a && checkArgFlavor nodes k n.w n.b
   | .eq | .ult | .ule | .slt | .sle =>
-    n.w == 1 && decide (0 < n.aw) &&
-    checkArgFlavor nodes k n.aw n.a && checkArgFlavor nodes k n.aw n.b
+    decide (0 < n.aw) && checkArgFlavor nodes k n.aw n.a && checkArgFlavor nodes k n.aw n.b
 
 /-- Decidable post-lowering IR flavor gate for a `Prog` (Verus `check_ast_flavor` pattern):
 every node passes `checkNodeFlavor` and the goal is a valid 1-bit argument in range. -/

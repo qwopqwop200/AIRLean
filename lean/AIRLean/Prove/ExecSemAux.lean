@@ -2,15 +2,15 @@ import AIRLean.Prove.FloatBVSem
 import AIRLean.Prove.Exec
 import AIRLean.Prove.IntObl
 import AIRLean.Prove.ProofUtil
+import AIRLean.IR.EvalDomain
 
 /-!
 # Reasoning about prove mode's step monad
 
-`Wp V m0 mf m s Q`: every successful run of `m : SM α` from `s` extends the state (`SLe`), and,
-when the state after it is good under `V` (`Good`: its DAG's values are `V`, its obligations
-hold), the result satisfies `Q`. Weakest-precondition rules for `bind`, `pure`, the DAG
-constructors (from `DagSem`'s value lemmas) and `oblige`, and for `intBin`, `icmpN` and
-`noOvf` against `IntSpec`.
+`Wp m s Q`: every successful run of `m : SM α` from `s` extends the state (`SLe`) and satisfies `Q`.
+`WpG e m P`: `Good e`-guarded weakest precondition (`∀ s, Wp m s fun a s' => Good e s' → P a`),
+composing without manual `SLe.trans` / `Good.mono` threading, and bridging directly to
+`AIRLean.IR.EvalDomain.RelEnv.ofBackwardStateExcept`.
 -/
 
 namespace AIRLean.Prove
@@ -77,6 +77,15 @@ theorem wp_if_unsup {α β : Type} {b : Bool} {m : String} {A : SM α} {f : β �
     {Q : α → SS → Prop} (h : b = true → Wp A s Q) :
     Wp (if b = true then A else (unsup m >>= f)) s Q := wp_if_unsupP h
 
+theorem wp_cond_unsup {cond p : Bool} {msg : String} {α : Type} {body : SM α} {s : SS}
+    {Q : α → SS → Prop} (k : (cond = true → p = true) → Wp body s Q) :
+    Wp (if cond = true then (if p = true then body else (unsup msg : SM Unit) >>= fun _ => body) else body) s Q := by
+  cases cond
+  · simp only [Bool.false_eq_true, ↓reduceIte]; exact k fun h => nomatch h
+  · cases p
+    · simp only [↓reduceIte, Bool.false_eq_true]; exact wp_bind wp_unsup
+    · simp only [↓reduceIte]; exact k fun _ => rfl
+
 theorem wp_mono {α : Type} {m : SM α} {s : SS} {Q Q' : α → SS → Prop} (h : Wp m s Q)
     (hq : ∀ a s', SLe s s' → Q a s' → Q' a s') : Wp m s Q' := fun a s' hr =>
   let ⟨h1, h2⟩ := h a s' hr; ⟨h1, hq a s' h1 h2⟩
@@ -92,6 +101,57 @@ theorem wp_discard {α : Type} {x : SM α} {s : SS} {Q : Unit → SS → Prop}
 theorem liftD_run (f : Dag → Dag × Arg) (s : SS) :
     (liftD f).run s = .ok ((f s.dag).2, { s with dag := (f s.dag).1 }) := rfl
 
+/-! ## `Good`-guarded weakest precondition (`WpG`) & `EvalDomain` bridge -/
+
+/-- State-independent `Good e`-guarded weakest precondition over `SM`: composes without
+manual `SLe.trans` / `Good.mono` threading. -/
+def WpG (e : SEnv) {α : Type} (m : SM α) (P : α → Prop) : Prop :=
+  ∀ s, Wp m s fun a s' => Good e s' → P a
+
+namespace WpG
+variable {e : SEnv}
+
+theorem toWp {α : Type} {m : SM α} {P : α → Prop} (h : WpG e m P) {s : SS} {Q : α → SS → Prop}
+    (k : ∀ a s', SLe s s' → (Good e s' → P a) → Q a s') : Wp m s Q :=
+  wp_mono (h s) k
+
+theorem ofWp {α : Type} {m : SM α} {P : α → Prop}
+    (h : ∀ s, Wp m s fun a s' => Good e s' → P a) : WpG e m P := h
+
+theorem pure {α : Type} {a : α} {P : α → Prop} (h : P a) : WpG e (Pure.pure a : SM α) P :=
+  fun _ => wp_pure fun _ => h
+
+theorem unsup {α : Type} {msg : String} {P : α → Prop} : WpG e (Prove.unsup msg : SM α) P :=
+  fun _ => wp_unsup
+
+theorem mono {α : Type} {m : SM α} {P Q : α → Prop} (h : WpG e m P) (hpq : ∀ a, P a → Q a) :
+    WpG e m Q := fun s => wp_mono (h s) fun a _ _ hp g => hpq a (hp g)
+
+theorem seq {α β : Type} {m : SM α} {f : α → SM β} {P : α → Prop} {Q : β → Prop}
+    (hm : WpG e m P) (hf : ∀ a, WpG e (f a) fun b => P a → Q b) : WpG e (m >>= f) Q :=
+  fun s => wp_bind (wp_mono (hm s) fun a s1 _ hp =>
+    wp_mono (hf a s1) fun b _ h2 hq g => hq g (hp (g.mono h2)))
+
+theorem bind {α β : Type} {m : SM α} {f : α → SM β} {P : α → Prop} {R : α → β → Prop} {Q : β → Prop}
+    (hm : WpG e m P) (hf : ∀ a, WpG e (f a) (R a)) (himpl : ∀ a b, P a → R a b → Q b) :
+    WpG e (m >>= f) Q :=
+  hm.seq fun a => (hf a).mono fun b hr hp => himpl a b hp hr
+
+theorem if_unsupP {α β : Type} {c : Prop} [Decidable c] {msg : String} {A : SM α}
+    {f : β → SM α} {P : α → Prop} (h : c → WpG e A P) :
+    WpG e (if c then A else (Prove.unsup msg >>= f)) P :=
+  fun s => wp_if_unsupP fun hc => h hc s
+
+theorem if_unsup {α β : Type} {b : Bool} {msg : String} {A : SM α}
+    {f : β → SM α} {P : α → Prop} (h : b = true → WpG e A P) :
+    WpG e (if b = true then A else (Prove.unsup msg >>= f)) P :=
+  if_unsupP h
+
+instance : Monad (AIRLean.IR.EvalDomain.MonoStateT SLe String) :=
+  AIRLean.IR.EvalDomain.MonoStateT.instMonad SLe.refl (fun _ _ _ => SLe.trans)
+
+end WpG
+
 section
 variable (e : SEnv)
 
@@ -104,73 +164,66 @@ theorem wp_dag {f : Dag → Dag × Arg} {P : Arg → Prop} {s : SS} {Q : Arg →
   have hle : SLe s { s with dag := (f s.dag).1 } := ⟨h1, fun _ h => h⟩
   exact ⟨hle, k _ _ hle fun g => h2 g.1⟩
 
-variable {s : SS} {Q : Arg → SS → Prop}
+theorem wpg_dag_val {f : Dag → Dag × Arg} {P : (Nat → PBV) → Arg → Prop}
+    (hf : ∀ {d d' r}, f d = (d', r) → d.Sub d' ∧ ∀ V m0 mf, d'.Cons V m0 mf → P V r) :
+    WpG e (liftD f) (P e.V) :=
+  fun _ => wp_dag e (fun _ _ h => let ⟨h1, h2⟩ := hf h; ⟨h1, h2 e.V e.m0 e.mf⟩) fun _ _ _ hp => hp
 
-private theorem wp_dag_val {f : Dag → Dag × Arg} {P : (Nat → PBV) → Arg → Prop}
-    (hf : ∀ {d' r}, f s.dag = (d', r) → s.dag.Sub d' ∧ ∀ V m0 mf, d'.Cons V m0 mf → P V r)
-    (k : ∀ r s', SLe s s' → (Good e s' → P e.V r) → Q r s') : Wp (liftD f) s Q :=
-  wp_dag e (fun _ _ h => let ⟨h1, h2⟩ := hf h; ⟨h1, h2 e.V e.m0 e.mf⟩) k
+theorem wpg_bin {op : Symb.Op} {w : Nat} {a b : Arg} (hn : op ≠ .var) :
+    WpG e (bin op w a b) fun r => r.val e.V w = ({ op, w, a, b } : Node).sem 0 (fun _ => 0) e.V :=
+  wpg_dag_val e (bin_val hn)
 
-theorem wp_bin {op : Symb.Op} {w : Nat} {a b : Arg} (hn : op ≠ .var)
-    (k : ∀ r s', SLe s s' →
-      (Good e s' → r.val e.V w = ({ op, w, a, b } : Node).sem 0 (fun _ => 0) e.V) → Q r s') :
-    Wp (bin op w a b) s Q := wp_dag_val e (bin_val hn) k
+theorem wpg_cmp {op : Symb.Op} {aw : Nat} {a b : Arg} (hn : op ≠ .var) :
+    WpG e (cmp op aw a b) fun r =>
+      r.val e.V 1 = ({ op, w := 1, aw, a, b } : Node).sem 0 (fun _ => 0) e.V :=
+  wpg_dag_val e (cmp_val hn)
 
-theorem wp_cmp {op : Symb.Op} {aw : Nat} {a b : Arg} (hn : op ≠ .var)
-    (k : ∀ r s', SLe s s' →
-      (Good e s' → r.val e.V 1 = ({ op, w := 1, aw, a, b } : Node).sem 0 (fun _ => 0) e.V) →
-      Q r s') :
-    Wp (cmp op aw a b) s Q := wp_dag_val e (cmp_val hn) k
+theorem wpg_zext {aw w : Nat} {a : Arg} :
+    WpG e (zext aw w a) fun r => r.val e.V w = (a.val e.V aw).setWidth w :=
+  wpg_dag_val e zext_val
 
-theorem wp_zext {aw w : Nat} {a : Arg}
-    (k : ∀ r s', SLe s s' → (Good e s' → r.val e.V w = (a.val e.V aw).setWidth w) → Q r s') :
-    Wp (zext aw w a) s Q := wp_dag_val e zext_val k
+theorem wpg_sext {aw w : Nat} {a : Arg} :
+    WpG e (sext aw w a) fun r => r.val e.V w = (a.val e.V aw).signExtend w :=
+  wpg_dag_val e sext_val
 
-theorem wp_sext {aw w : Nat} {a : Arg}
-    (k : ∀ r s', SLe s s' → (Good e s' → r.val e.V w = (a.val e.V aw).signExtend w) → Q r s') :
-    Wp (sext aw w a) s Q := wp_dag_val e sext_val k
+theorem wpg_extract {aw lo w : Nat} {a : Arg} :
+    WpG e (extract aw lo w a) fun r => r.val e.V w = (a.val e.V aw).extractLsb' lo w :=
+  wpg_dag_val e extract_val
 
-theorem wp_extract {aw lo w : Nat} {a : Arg}
-    (k : ∀ r s', SLe s s' → (Good e s' → r.val e.V w = (a.val e.V aw).extractLsb' lo w) →
-      Q r s') :
-    Wp (extract aw lo w a) s Q := wp_dag_val e extract_val k
+theorem wpg_ite {w : Nat} {c a b : Arg} :
+    WpG e (ite w c a b) fun r =>
+      r.val e.V w = bif (c.val e.V 1).getLsbD 0 then a.val e.V w else b.val e.V w :=
+  wpg_dag_val e ite_val
 
-theorem wp_ite {w : Nat} {c a b : Arg}
-    (k : ∀ r s', SLe s s' →
-      (Good e s' → r.val e.V w = bif (c.val e.V 1).getLsbD 0 then a.val e.V w else b.val e.V w) →
-      Q r s') :
-    Wp (ite w c a b) s Q := wp_dag_val e ite_val k
+theorem wpg_not1 {a : Arg} :
+    WpG e (not1 a) fun r => holds e.V r ↔ ¬ holds e.V a :=
+  wpg_dag_val e not1_val
 
-theorem wp_not1 {a : Arg}
-    (k : ∀ r s', SLe s s' → (Good e s' → (holds e.V r ↔ ¬ holds e.V a)) → Q r s') :
-    Wp (not1 a) s Q := wp_dag_val e not1_val k
+theorem wpg_and1 {a b : Arg} :
+    WpG e (and1 a b) fun r => holds e.V r ↔ holds e.V a ∧ holds e.V b :=
+  wpg_dag_val e and1_val
 
-theorem wp_and1 {a b : Arg}
-    (k : ∀ r s', SLe s s' → (Good e s' → (holds e.V r ↔ holds e.V a ∧ holds e.V b)) → Q r s') :
-    Wp (and1 a b) s Q := wp_dag_val e and1_val k
+theorem wpg_eqN {w : Nat} {a b : Arg} :
+    WpG e (eqN w a b) fun r => holds e.V r ↔ a.val e.V w = b.val e.V w :=
+  wpg_dag_val e eq_val
 
-theorem wp_eqN {w : Nat} {a b : Arg}
-    (k : ∀ r s', SLe s s' → (Good e s' → (holds e.V r ↔ a.val e.V w = b.val e.V w)) → Q r s') :
-    Wp (eqN w a b) s Q := wp_dag_val e eq_val k
-
-theorem wp_opq {o : Opq} {a b c : Arg}
-    (k : ∀ r s', SLe s s' →
-      (Good e s' → (r.val e.V o.width).toNat = (o.evalA e.V a b c).toNat % 2 ^ o.width) →
-      Q r s') :
-    Wp (opq o a b c) s Q := wp_dag_val e FloatBV.opq_val k
+theorem wpg_opq {o : Opq} {a b c : Arg} :
+    WpG e (opq o a b c) fun r =>
+      (r.val e.V o.width).toNat = (o.evalA e.V a b c).toNat % 2 ^ o.width :=
+  wpg_dag_val e FloatBV.opq_val
 
 theorem holds_imm1 : holds e.V (.imm 1) := by simp [holds, Arg.val]
 
-theorem wp_oblige {a : Arg} {why : String} {Q : Unit → SS → Prop}
-    (k : ∀ s', SLe s s' → (Good e s' → holds e.V a) → Q () s') : Wp (oblige a why) s Q := by
-  unfold oblige
-  split
-  · exact wp_pure (k s (SLe.refl s) fun _ => holds_imm1 e)
-  · intro _ _ hr
-    obtain rfl := stateExcept_modify_ok hr
-    have hle : SLe s { s with obls := s.obls.push (a, why) } :=
-      ⟨Dag.Sub.refl _, fun _ hx => Array.mem_push_of_mem _ hx⟩
-    exact ⟨hle, k _ hle fun g => g.2 (a, why) (Array.mem_push_self ..)⟩
+theorem wpg_oblige {a : Arg} {why : String} : WpG e (oblige a why) fun _ => holds e.V a := by
+  intro s; unfold oblige; split
+  · exact wp_pure fun _ => holds_imm1 e
+  · intro _ _ hr; obtain rfl := stateExcept_modify_ok hr
+    exact ⟨⟨Dag.Sub.refl _, fun _ hx => Array.mem_push_of_mem _ hx⟩,
+      fun g => g.2 (a, why) (Array.mem_push_self ..)⟩
+
+theorem wp_oblige {a : Arg} {why : String} {s : SS} {Q : Unit → SS → Prop}
+    (k : ∀ s', SLe s s' → (Good e s' → holds e.V a) → Q () s') : Wp (oblige a why) s Q :=
+  (wpg_oblige e).toWp fun _ => k
 
 end
 
@@ -248,7 +301,7 @@ theorem usub_ovf (X Y : BitVec w)
 
 end Ovf
 
-/-! ## Integer operations -/
+/-! ## Integer operations & shared `WpG` arithmetic combinators -/
 
 section IntOps
 open AIRLean.Sem.Int (u64)
@@ -277,46 +330,24 @@ theorem val1_of_holds {c : Arg} {b : Bool} (h : holds e.V c ↔ b = true) :
   rw [BitVec.getLsbD_ofBool]; simp only [decide_true, Bool.true_and]
   cases b <;> simp_all
 
-theorem wp_noOvf {ext : Nat → Nat → Arg → SM Arg} {w v : Nat} {E : BitVec w → BitVec v}
-    (hext : ∀ (a : Arg) (s : SS) (Q : Arg → SS → Prop),
-      (∀ r s', SLe s s' → (Good e s' → r.val e.V v = E (a.val e.V w)) → Q r s') →
-      Wp (ext w v a) s Q)
+theorem setWidth1 (b : Bool) : (BitVec.ofBool b).setWidth 1 = BitVec.ofBool b := by
+  cases b <;> rfl
+
+theorem wpg_noOvf {ext : Nat → Nat → Arg → SM Arg} {w v : Nat} {E : BitVec w → BitVec v}
+    (hext : ∀ a, WpG e (ext w v a) fun r => r.val e.V v = E (a.val e.V w))
     {op : Symb.Op} (hn : op ≠ .var) {F : BitVec v → BitVec v → BitVec v}
     (hop : ∀ a b, ({ op, w := v, a, b } : Node).sem 0 (fun _ => 0) e.V = F (a.val e.V v) (b.val e.V v))
-    {x y r : Arg} {s : SS} {Q : Arg → SS → Prop}
-    (k : ∀ c s', SLe s s' →
-      (Good e s' → (holds e.V c ↔ F (E (x.val e.V w)) (E (y.val e.V w)) = E (r.val e.V w))) →
-      Q c s') :
-    Wp (noOvf ext op w v x y r) s Q := by
-  unfold noOvf
-  refine wp_bind (hext _ _ _ fun xe s1 h1 v1 => wp_bind (hext _ _ _ fun ye s2 h2 v2 =>
-    wp_bind (hext _ _ _ fun re s3 h3 v3 => wp_bind (wp_bin e hn fun we s4 h4 v4 =>
-      wp_eqN e fun c s5 h5 v5 => k c s5 (h1.trans (h2.trans (h3.trans (h4.trans h5)))) fun g => ?_))))
-  have g4 := g.mono h5; have g3 := g4.mono h4; have g2 := g3.mono h3; have g1 := g2.mono h2
-  rw [v5 g, v4 g4, hop, v1 g1, v2 g2, v3 g3]
-
-theorem wp_sextE {w v : Nat} (a : Arg) (s : SS) (Q : Arg → SS → Prop)
-    (k : ∀ r s', SLe s s' → (Good e s' → r.val e.V v = (a.val e.V w).signExtend v) → Q r s') :
-    Wp (sext w v a) s Q := wp_sext e k
-theorem wp_zextE {w v : Nat} (a : Arg) (s : SS) (Q : Arg → SS → Prop)
-    (k : ∀ r s', SLe s s' → (Good e s' → r.val e.V v = (a.val e.V w).setWidth v) → Q r s') :
-    Wp (zext w v a) s Q := wp_zext e k
+    (x y r : Arg) :
+    WpG e (noOvf ext op w v x y r) fun c =>
+      holds e.V c ↔ F (E (x.val e.V w)) (E (y.val e.V w)) = E (r.val e.V w) :=
+  (hext x).seq fun _ => (hext y).seq fun _ => (hext r).seq fun _ =>
+    (wpg_bin e hn).seq fun _ => (wpg_eqN e).mono fun _ h5 h4 h3 h2 h1 => by
+      rw [h5, h4, hop, h1, h2, h3]
 
 theorem binS_ok {w : Nat} (h0 : 0 < w) (hw : w ≤ 64) {op : BinOp} {f : IntSpec.IntFlags}
     {X Y Z : BitVec w} (h : binSpec op f (.value X) (.value Y) = .ok (.value Z)) :
     Int.V.binS op f w (u64 X) (u64 Y) = .ok (.int w (u64 Z)) := by
   rw [binS_eq h0 hw, h]; rfl
-
-theorem wp_if_obl {α : Type} {b : Bool} {m : SM Arg} {why : String} {K : SM α} {P : Prop}
-    {s : SS} {Q : α → SS → Prop}
-    (hm : ∀ s (Q : Arg → SS → Prop),
-      (∀ c s', SLe s s' → (Good e s' → (holds e.V c ↔ P)) → Q c s') → Wp m s Q)
-    (hK : ∀ s', SLe s s' → (Good e s' → b = true → P) → Wp K s' Q) :
-    Wp (if b = true then (m >>= fun c => oblige c why >>= fun _ => K) else K) s Q := by
-  split
-  · exact wp_bind (hm _ _ fun c s1 h1 v1 => wp_bind (wp_oblige e fun s2 h2 o2 =>
-      hK s2 (h1.trans h2) fun g _ => (v1 (g.mono h2)).mp (o2 g)))
-  · exact hK s (SLe.refl s) fun _ hb => absurd hb ‹_›
 
 open AIRLean.Sem.IntSpec in
 theorem add_spec {w : Nat} (f : IntSpec.IntFlags) (X Y : BitVec w)
@@ -332,43 +363,6 @@ theorem sub_spec {w : Nat} (f : IntSpec.IntFlags) (X Y : BitVec w)
   show Except.ok (IntSpec.sub f X Y) = _
   unfold IntSpec.sub; cases hn : f.nsw <;> cases hu' : f.nuw <;> simp_all
 
-theorem wp_if_obl2 {α : Type} {b : Bool} {m1 : SM Arg} {m2 : Arg → SM Arg} {why : String}
-    {K : SM α} {P : Prop} {s : SS} {Q : α → SS → Prop}
-    (hm : ∀ s (Q : Arg → SS → Prop),
-      (∀ c s', SLe s s' → (Good e s' → (holds e.V c ↔ P)) → Q c s') →
-        Wp m1 s fun t s1 => Wp (m2 t) s1 Q)
-    (hK : ∀ s', SLe s s' → (Good e s' → b = true → P) → Wp K s' Q) :
-    Wp (if b = true then (m1 >>= fun t => m2 t >>= fun c => oblige c why >>= fun _ => K)
-      else K) s Q := by
-  split
-  · exact wp_bind (wp_mono (hm _ _ fun c s1 h1 v1 => wp_bind (wp_oblige e fun s2 h2 o2 =>
-      hK s2 (h1.trans h2) fun g _ => (v1 (g.mono h2)).mp (o2 g))) fun _ _ _ h => wp_bind h)
-  · exact hK s (SLe.refl s) fun _ hb => absurd hb ‹_›
-
-theorem wp_shiftOk {w : Nat} {y : Arg} {why : String} {s : SS} {Q : Unit → SS → Prop}
-    (k : ∀ s', SLe s s' → (Good e s' → (y.val e.V w).ult (BitVec.ofNat w w) = true) → Q () s') :
-    Wp (cmp .ult w y (.imm w) >>= fun c => oblige c why) s Q :=
-  wp_bind (wp_cmp e (by decide) fun _ _ h1 v1 => wp_oblige e fun s2 h2 o2 =>
-    k s2 (h1.trans h2) fun g => (holds_ofBool e (v1 (g.mono h2))).mp (o2 g))
-
-theorem wp_nonzero {w : Nat} {y : Arg} {why : String} {s : SS} {Q : Unit → SS → Prop}
-    (k : ∀ s', SLe s s' → (Good e s' → y.val e.V w ≠ 0#w) → Q () s') :
-    Wp (eqN w y (.imm 0) >>= fun a => not1 a >>= fun c => oblige c why) s Q :=
-  wp_bind (wp_eqN e fun _ _ h1 v1 => wp_bind (wp_not1 e fun _ _ h2 v2 =>
-    wp_oblige e fun s3 h3 o3 => k s3 (h1.trans (h2.trans h3)) fun g =>
-      (not_congr (v1 ((g.mono h3).mono h2))).mp ((v2 (g.mono h3)).mp (o3 g))))
-
-theorem wp_noSOvf {w : Nat} {x y : Arg} {why : String} {s : SS} {Q : Unit → SS → Prop}
-    (k : ∀ s', SLe s s' → (Good e s' → ¬ (x.val e.V w = BitVec.ofNat w (2 ^ (w - 1)) ∧
-      y.val e.V w = BitVec.ofNat w (2 ^ w - 1))) → Q () s') :
-    Wp (eqN w x (.imm (2 ^ (w - 1))) >>= fun a => eqN w y (.imm (2 ^ w - 1)) >>= fun b =>
-      and1 a b >>= fun c1 => not1 c1 >>= fun c => oblige c why) s Q :=
-  wp_bind (wp_eqN e fun _ _ h1 v1 => wp_bind (wp_eqN e fun _ _ h2 v2 =>
-    wp_bind (wp_and1 e fun _ _ h3 v3 => wp_bind (wp_not1 e fun _ _ h4 v4 =>
-      wp_oblige e fun s5 h5 o5 => k s5 (h1.trans (h2.trans (h3.trans (h4.trans h5)))) fun g => by
-        have g4 := g.mono h5; have g3 := g4.mono h4; have g2 := g3.mono h3; have g1 := g2.mono h2
-        have := (v4 g4).mp (o5 g); rw [v3 g3, v1 g1, v2 g2] at this; exact this))))
-
 open AIRLean.Sem.IntSpec in
 theorem mul_spec {w : Nat} (f : IntSpec.IntFlags) (X Y : BitVec w)
     (hs : f.nsw → X.signExtend (2 * w) * Y.signExtend (2 * w) = (X * Y).signExtend (2 * w))
@@ -377,17 +371,47 @@ theorem mul_spec {w : Nat} (f : IntSpec.IntFlags) (X Y : BitVec w)
   show Except.ok (IntSpec.mul f X Y) = _
   rw [IntObl.mul_value f X Y hs hu]
 
-private theorem wp_binEqCheck {α : Type} {b : Bool} {op : Symb.Op} (hn : op ≠ .var)
-    {w : Nat} {a1 a2 rhs : Arg} {why : String} {K : SM α} {s : SS} {Q : α → SS → Prop}
+private theorem wpg_if_obl {α : Type} {b : Bool} {m : SM Arg} {why : String} {K : SM α}
+    {P : Prop} {Q : α → Prop}
+    (hm : WpG e m fun c => holds e.V c ↔ P)
+    (hK : WpG e K fun a => (b = true → P) → Q a) :
+    WpG e (if b = true then (m >>= fun c => oblige c why >>= fun _ => K) else K) Q := by
+  split
+  · exact hm.seq fun _ => (wpg_oblige e).seq fun _ => hK.mono fun _ hq ho hc => hq fun _ => hc.mp ho
+  · exact hK.mono fun _ hq => hq fun hb => absurd hb ‹_›
+
+private theorem wpg_binEqCheck {α : Type} {b : Bool} {op : Symb.Op} (hn : op ≠ .var)
+    {w : Nat} {a1 a2 rhs : Arg} {why : String} {K : SM α} {Q : α → Prop}
     {F : BitVec w → BitVec w → BitVec w}
     (hop : ∀ u v, ({ op, w, a := u, b := v } : Node).sem 0 (fun _ => 0) e.V = F (u.val e.V w) (v.val e.V w))
-    (hK : ∀ s', SLe s s' → (Good e s' → b = true → F (a1.val e.V w) (a2.val e.V w) = rhs.val e.V w) → Wp K s' Q) :
-    Wp (if b = true then (bin op w a1 a2 >>= fun t => eqN w t rhs >>= fun c => oblige c why >>= fun _ => K)
-      else K) s Q :=
-  wp_if_obl2 e (fun _ _ k => wp_bin e hn fun _ _ h3 v3 =>
-    wp_eqN e fun c s4 h4 v4 => k c s4 (h3.trans h4) fun g => by rw [v4 g, v3 (g.mono h4), hop]) hK
+    (hK : WpG e K fun a => (b = true → F (a1.val e.V w) (a2.val e.V w) = rhs.val e.V w) → Q a) :
+    WpG e (if b = true then (bin op w a1 a2 >>= fun t => eqN w t rhs >>= fun c => oblige c why >>= fun _ => K)
+      else K) Q := by
+  split
+  · exact (wpg_bin e hn).seq fun _ => (wpg_eqN e).seq fun _ => (wpg_oblige e).seq fun _ =>
+      hK.mono fun _ hq ho heq ht => hq fun _ => by rw [← hop, ← ht]; exact heq.mp ho
+  · exact hK.mono fun _ hq => hq fun hb => absurd hb ‹_›
 
-private theorem wp_intBin_ovf {op : BinOp} {sop : Symb.Op} (hn : sop ≠ .var) {fl : Flags}
+private theorem wpg_shiftOk {w : Nat} {y : Arg} {why : String} :
+    WpG e (cmp .ult w y (.imm w) >>= fun c => oblige c why) fun _ =>
+      (y.val e.V w).ult (BitVec.ofNat w w) = true :=
+  (wpg_cmp e (by decide)).seq fun _ => (wpg_oblige e).mono fun _ ho hc => (holds_ofBool e hc).mp ho
+
+private theorem wpg_nonzero {w : Nat} {y : Arg} {why : String} :
+    WpG e (eqN w y (.imm 0) >>= fun a => not1 a >>= fun c => oblige c why) fun _ =>
+      y.val e.V w ≠ 0#w :=
+  (wpg_eqN e).seq fun _ => (wpg_not1 e).seq fun _ => (wpg_oblige e).mono fun _ ho hn heq =>
+    (not_congr heq).mp (hn.mp ho)
+
+private theorem wpg_noSOvf {w : Nat} {x y : Arg} {why : String} :
+    WpG e (eqN w x (.imm (2 ^ (w - 1))) >>= fun a => eqN w y (.imm (2 ^ w - 1)) >>= fun b =>
+      and1 a b >>= fun c1 => not1 c1 >>= fun c => oblige c why) fun _ =>
+      ¬ (x.val e.V w = BitVec.ofNat w (2 ^ (w - 1)) ∧ y.val e.V w = BitVec.ofNat w (2 ^ w - 1)) :=
+  (wpg_eqN e).seq fun _ => (wpg_eqN e).seq fun _ => (wpg_and1 e).seq fun _ =>
+    (wpg_not1 e).seq fun _ => (wpg_oblige e).mono fun _ ho hn hand hb ha => by
+      have := hn.mp ho; rw [hand, ha, hb] at this; exact this
+
+private theorem wpg_intBin_ovf {op : BinOp} {sop : Symb.Op} (hn : sop ≠ .var) {fl : Flags}
     {w v : Nat} {x y : Arg} {whyS whyU : String} (h0 : 0 < w) (hw : w ≤ 64)
     {F : BitVec w → BitVec w → BitVec w} {Fv : BitVec v → BitVec v → BitVec v}
     (hopW : ∀ a b, ({ op := sop, w, a, b } : Node).sem 0 (fun _ => 0) e.V = F (a.val e.V w) (b.val e.V w))
@@ -395,150 +419,113 @@ private theorem wp_intBin_ovf {op : BinOp} {sop : Symb.Op} (hn : sop ≠ .var) {
     (hspec : ∀ X Y : BitVec w,
       ((Concrete.intFlags fl).nsw = true → Fv (X.signExtend v) (Y.signExtend v) = (F X Y).signExtend v) →
       ((Concrete.intFlags fl).nuw = true → Fv (X.setWidth v) (Y.setWidth v) = (F X Y).setWidth v) →
-      binSpec op (Concrete.intFlags fl) (.value X) (.value Y) = .ok (.value (F X Y)))
-    {s : SS} {Q : Arg → SS → Prop}
-    (k : ∀ r s', SLe s s' → (Good e s' → Int.V.binS op (Concrete.intFlags fl) w
-      (u64 (x.val e.V w)) (u64 (y.val e.V w)) = .ok (.int w (u64 (r.val e.V w)))) → Q r s') :
-    Wp (do
+      binSpec op (Concrete.intFlags fl) (.value X) (.value Y) = .ok (.value (F X Y))) :
+    WpG e (do
       let r ← bin sop w x y
       if fl.contains "nsw" = true then do let c ← noOvf sext sop w v x y r; oblige c whyS
       if fl.contains "nuw" = true then do let c ← noOvf zext sop w v x y r; oblige c whyU
-      pure r) s Q :=
-  wp_bind (wp_bin e hn fun r _ h1 v1 =>
-    wp_if_obl e (fun _ _ k => wp_noOvf e (wp_sextE e) hn hopV k) fun _ h2 p2 =>
-      wp_if_obl e (fun _ _ k => wp_noOvf e (wp_zextE e) hn hopV k) fun s3 h3 p3 =>
-        wp_pure (k r s3 (h1.trans (h2.trans h3)) fun g => by
-          have q2 := p2 (g.mono h3); have q3 := p3 g; have e1 := (v1 ((g.mono h3).mono h2)).trans (hopW _ _)
-          rw [e1] at q2 q3 ⊢
-          exact binS_ok h0 hw (hspec _ _ (fun h => q2 (flags_nsw fl ▸ h)) (fun h => q3 (flags_nuw fl ▸ h)))))
+      pure r) fun r =>
+      Int.V.binS op (Concrete.intFlags fl) w (u64 (x.val e.V w)) (u64 (y.val e.V w)) =
+        .ok (.int w (u64 (r.val e.V w))) :=
+  (wpg_bin e hn).seq fun r =>
+    wpg_if_obl e (wpg_noOvf e (fun a => wpg_sext e (a := a)) hn hopV x y r) <|
+    wpg_if_obl e (wpg_noOvf e (fun a => wpg_zext e (a := a)) hn hopV x y r) <|
+    WpG.pure fun hu hs hr => by
+      have e1 := hr.trans (hopW _ _); rw [e1] at hs hu ⊢
+      exact binS_ok h0 hw (hspec _ _ (fun h => hs (flags_nsw fl ▸ h)) (fun h => hu (flags_nuw fl ▸ h)))
 
-private theorem wp_intShift_exact {op : BinOp} {sop : Symb.Op} (hn : sop ≠ .var) {fl : Flags}
+private theorem wpg_intShift_exact {op : BinOp} {sop : Symb.Op} (hn : sop ≠ .var) {fl : Flags}
     {w : Nat} {x y : Arg} {whyS whyE : String} (h0 : 0 < w) (hw : w ≤ 64)
     {F : BitVec w → BitVec w → BitVec w}
     (hop : ∀ a b, ({ op := sop, w, a, b } : Node).sem 0 (fun _ => 0) e.V = F (a.val e.V w) (b.val e.V w))
     (hspec : ∀ X Y : BitVec w, Y.ult (BitVec.ofNat w w) = true →
       ((Concrete.intFlags fl).exact = true → F X Y <<< Y = X) →
-      binSpec op (Concrete.intFlags fl) (.value X) (.value Y) = .ok (.value (F X Y)))
-    {s : SS} {Q : Arg → SS → Prop}
-    (k : ∀ r s', SLe s s' → (Good e s' → Int.V.binS op (Concrete.intFlags fl) w
-      (u64 (x.val e.V w)) (u64 (y.val e.V w)) = .ok (.int w (u64 (r.val e.V w)))) → Q r s') :
-    Wp (do
+      binSpec op (Concrete.intFlags fl) (.value X) (.value Y) = .ok (.value (F X Y))) :
+    WpG e (do
       let c ← cmp .ult w y (.imm w); oblige c whyS
       let r ← bin sop w x y
       if fl.contains "exact" = true then do let t ← bin .shl w r y; let c ← eqN w t x; oblige c whyE
-      pure r) s Q :=
-  wp_bind (wp_cmp e (by decide) fun _ _ hc0 v0 =>
-    wp_bind (wp_oblige e fun _ h1 o1 =>
-      wp_bind (wp_bin e hn fun r _ h2 v2 =>
-        wp_binEqCheck e (by decide) (F := (· <<< ·)) (fun _ _ => rfl) fun s3 h3 p3 =>
-          wp_pure (k r s3 (hc0.trans (h1.trans (h2.trans h3))) fun g => by
-            have q3 := p3 g; have e2 := (v2 (g.mono h3)).trans (hop _ _)
-            have hlt : (y.val e.V w).ult (BitVec.ofNat w w) = true :=
-              (holds_ofBool e (v0 (((g.mono h3).mono h2).mono h1))).mp (o1 ((g.mono h3).mono h2))
-            rw [e2] at q3 ⊢
-            exact binS_ok h0 hw (hspec _ _ hlt (fun h => q3 (flags_exact fl ▸ h)))))))
+      pure r) fun r =>
+      Int.V.binS op (Concrete.intFlags fl) w (u64 (x.val e.V w)) (u64 (y.val e.V w)) =
+        .ok (.int w (u64 (r.val e.V w))) :=
+  (wpg_cmp e (by decide)).seq fun _ => (wpg_oblige e).seq fun _ => (wpg_bin e hn).seq fun _ =>
+    wpg_binEqCheck e (by decide) (F := (· <<< ·)) (fun _ _ => rfl) <|
+    WpG.pure fun hex hr ho hc => by
+      have e2 := hr.trans (hop _ _); rw [e2] at hex ⊢
+      exact binS_ok h0 hw (hspec _ _ ((holds_ofBool e hc).mp ho) (fun h => hex (flags_exact fl ▸ h)))
 
-theorem wp_intBin {op : BinOp} {fl : Flags} {w : Nat} {x y : Arg} (h0 : 0 < w) (hw : w ≤ 64)
-    {s : SS} {Q : Arg → SS → Prop}
-    (k : ∀ r s', SLe s s' → (Good e s' → Int.V.binS op (Concrete.intFlags fl) w
-      (u64 (x.val e.V w)) (u64 (y.val e.V w)) = .ok (.int w (u64 (r.val e.V w)))) → Q r s') :
-    Wp (intBin op fl w x y) s Q := by
-  have nsw : ∀ {P : Prop}, ((Concrete.intFlags fl).nsw → P) ↔ (fl.contains "nsw" = true → P) := by
-    intro P; rw [flags_nsw]
-  have nuw : ∀ {P : Prop}, ((Concrete.intFlags fl).nuw → P) ↔ (fl.contains "nuw" = true → P) := by
-    intro P; rw [flags_nuw]
-  have exact : ∀ {P : Prop}, ((Concrete.intFlags fl).exact → P) ↔
-      (fl.contains "exact" = true → P) := by
-    intro P; rw [flags_exact]
+theorem wpg_intBin {op : BinOp} {fl : Flags} {w : Nat} {x y : Arg} (h0 : 0 < w) (hw : w ≤ 64) :
+    WpG e (intBin op fl w x y) fun r =>
+      Int.V.binS op (Concrete.intFlags fl) w (u64 (x.val e.V w)) (u64 (y.val e.V w)) =
+        .ok (.int w (u64 (r.val e.V w))) := by
   cases op
   case add =>
     simp only [intBin, show (BinOp.add == BinOp.mul) = false from rfl, Bool.false_eq_true, ite_false]
-    exact wp_intBin_ovf e (by decide) h0 hw (fun _ _ => rfl) (fun _ _ => rfl)
-      (fun _ _ hs hu => add_spec _ _ _ (fun h => sadd_ovf _ _ (hs h)) (fun h => uadd_ovf _ _ (hu h))) k
+    exact wpg_intBin_ovf e (by decide) h0 hw (fun _ _ => rfl) (fun _ _ => rfl)
+      fun _ _ hs hu => add_spec _ _ _ (fun h => sadd_ovf _ _ (hs h)) (fun h => uadd_ovf _ _ (hu h))
   case sub =>
     simp only [intBin, show (BinOp.sub == BinOp.mul) = false from rfl, Bool.false_eq_true, ite_false]
-    exact wp_intBin_ovf e (by decide) h0 hw (fun _ _ => rfl) (fun _ _ => rfl)
-      (fun _ _ hs hu => sub_spec _ _ _ (fun h => ssub_ovf _ _ (hs h)) (fun h => usub_ovf _ _ (hu h))) k
+    exact wpg_intBin_ovf e (by decide) h0 hw (fun _ _ => rfl) (fun _ _ => rfl)
+      fun _ _ hs hu => sub_spec _ _ _ (fun h => ssub_ovf _ _ (hs h)) (fun h => usub_ovf _ _ (hu h))
   case mul =>
     simp only [intBin, show (BinOp.mul == BinOp.mul) = true from rfl, ite_true]
-    exact wp_intBin_ovf e (by decide) h0 hw (fun _ _ => rfl) (fun _ _ => rfl)
-      (fun _ _ hs hu => mul_spec _ _ _ hs hu) k
+    exact wpg_intBin_ovf e (by decide) h0 hw (fun _ _ => rfl) (fun _ _ => rfl) fun _ _ => mul_spec _ _ _
   case and | or | xor =>
     simp only [intBin]
-    exact wp_bin e (by decide) fun r s1 h1 v1 => k r s1 h1 fun g => by rw [v1 g]; exact binS_ok h0 hw rfl
+    exact (wpg_bin e (by decide)).mono fun _ hr => by rw [hr]; exact binS_ok h0 hw rfl
   case shl =>
     simp only [intBin]
-    refine wp_bind (wp_shiftOk e fun _ h1 o1 => wp_bind (wp_bin e (by decide) fun r _ h2 v2 =>
-      wp_binEqCheck e (by decide) (F := BitVec.sshiftRight') (fun _ _ => rfl) fun _ h3 p3 =>
-        wp_binEqCheck e (by decide) (F := (· >>> ·)) (fun _ _ => rfl) fun s4 h4 p4 =>
-          wp_pure (k r s4 (h1.trans (h2.trans (h3.trans h4))) fun g => ?_)))
-    have q3 := p3 (g.mono h4); have q4 := p4 g
-    have e2 : r.val e.V w = x.val e.V w <<< y.val e.V w := v2 ((g.mono h4).mono h3)
-    rw [e2] at q3 q4 ⊢
-    exact binS_ok h0 hw (by
-      show Except.ok (IntSpec.shl _ _ _) = _
-      rw [IntObl.shl_value _ _ _ (o1 (((g.mono h4).mono h3).mono h2)) (nsw.mpr q3) (nuw.mpr q4)])
+    exact (wpg_shiftOk e).seq fun _ => (wpg_bin e (by decide)).seq fun _ =>
+      wpg_binEqCheck e (by decide) (F := BitVec.sshiftRight') (fun _ _ => rfl) <|
+      wpg_binEqCheck e (by decide) (F := (· >>> ·)) (fun _ _ => rfl) <|
+      WpG.pure fun hnu hns hr hlt => by
+        have e2 : _ = x.val e.V w <<< y.val e.V w := hr; rw [e2] at hns hnu ⊢
+        exact binS_ok h0 hw (by show Except.ok (IntSpec.shl _ _ _) = _
+                                rw [IntObl.shl_value _ _ _ hlt (fun h => hns (flags_nsw fl ▸ h))
+                                  (fun h => hnu (flags_nuw fl ▸ h))])
   case lshr =>
     simp only [intBin, show (BinOp.lshr == BinOp.lshr) = true from rfl, ite_true]
-    exact wp_intShift_exact e (by decide) h0 hw (F := (· >>> ·)) (fun _ _ => rfl)
-      (fun _ _ ho hex => by show Except.ok (IntSpec.lshr _ _ _) = _; rw [IntObl.lshr_value _ _ _ ho hex]) k
+    exact wpg_intShift_exact e (by decide) h0 hw (F := (· >>> ·)) (fun _ _ => rfl)
+      fun _ _ ho hex => by show Except.ok (IntSpec.lshr _ _ _) = _; rw [IntObl.lshr_value _ _ _ ho hex]
   case ashr =>
     simp only [intBin, show (BinOp.ashr == BinOp.lshr) = false from rfl, Bool.false_eq_true, ite_false]
-    exact wp_intShift_exact e (by decide) h0 hw (F := BitVec.sshiftRight') (fun _ _ => rfl)
-      (fun _ _ ho hex => by show Except.ok (IntSpec.ashr _ _ _) = _; rw [IntObl.ashr_value _ _ _ ho hex]) k
+    exact wpg_intShift_exact e (by decide) h0 hw (F := BitVec.sshiftRight') (fun _ _ => rfl)
+      fun _ _ ho hex => by show Except.ok (IntSpec.ashr _ _ _) = _; rw [IntObl.ashr_value _ _ _ ho hex]
   case udiv =>
     simp only [intBin, show (BinOp.udiv == BinOp.udiv) = true from rfl, ite_true]
-    refine wp_bind (wp_nonzero e fun _ h1 o1 =>
-      wp_binEqCheck e (by decide) (F := BitVec.umod) (fun _ _ => rfl) fun _ h2 p2 =>
-        wp_bin e (by decide) fun r s3 h3 v3 => k r s3 (h1.trans (h2.trans h3)) fun g => ?_)
-    rw [v3 g]
-    exact binS_ok h0 hw (by
-      simp only [binSpec]; rw [Int.V.liftDiv_val (fun _ => by simp [IntSpec.udiv])]
-      exact IntObl.udiv_value _ _ _ (o1 ((g.mono h3).mono h2)) (exact.mpr (p2 (g.mono h3))))
+    exact (wpg_nonzero e).seq fun _ => wpg_binEqCheck e (by decide) (F := BitVec.umod) (fun _ _ => rfl) <|
+      (wpg_bin e (by decide)).mono fun _ hr hex hnz => by
+        rw [hr]; exact binS_ok h0 hw (by simp only [binSpec]; rw [Int.V.liftDiv_val (fun _ => by simp [IntSpec.udiv])]
+                                         exact IntObl.udiv_value _ _ _ hnz (fun h => hex (flags_exact fl ▸ h)))
   case urem =>
     simp only [intBin, show (BinOp.urem == BinOp.udiv) = false from rfl, Bool.false_eq_true, ite_false]
-    refine wp_bind (wp_nonzero e fun _ h1 o1 => wp_bin e (by decide) fun r s3 h3 v3 =>
-      k r s3 (h1.trans h3) fun g => ?_)
-    rw [v3 g]
-    exact binS_ok h0 hw (by
-      simp only [binSpec]; rw [Int.V.liftDiv_val (fun _ => by simp [IntSpec.urem])]
-      exact IntObl.urem_value _ _ (o1 (g.mono h3)))
+    exact (wpg_nonzero e).seq fun _ => (wpg_bin e (by decide)).mono fun _ hr hnz => by
+      rw [hr]; exact binS_ok h0 hw (by simp only [binSpec]; rw [Int.V.liftDiv_val (fun _ => by simp [IntSpec.urem])]
+                                       exact IntObl.urem_value _ _ hnz)
   case sdiv =>
     simp only [intBin, show (BinOp.sdiv == BinOp.sdiv) = true from rfl, ite_true]
-    refine wp_bind (wp_nonzero e fun _ h1 o1 => wp_bind (wp_noSOvf e fun _ h5 o5 =>
-      wp_binEqCheck e (by decide) (F := BitVec.srem) (fun _ _ => rfl) fun _ h2 p2 =>
-        wp_bin e (by decide) fun r s3 h3 v3 => k r s3 (h1.trans (h5.trans (h2.trans h3))) fun g => ?_))
-    have g2 := g.mono h3; have g5 := g2.mono h2
-    rw [v3 g]
-    exact binS_ok h0 hw (by
-      simp only [binSpec]; rw [Int.V.liftDiv_val (fun _ => by simp [IntSpec.sdiv])]
-      exact IntObl.sdiv_value _ _ _ (o1 (g5.mono h5)) (o5 g5) (exact.mpr (p2 g2)))
+    exact (wpg_nonzero e).seq fun _ => (wpg_noSOvf e).seq fun _ =>
+      wpg_binEqCheck e (by decide) (F := BitVec.srem) (fun _ _ => rfl) <|
+      (wpg_bin e (by decide)).mono fun _ hr hex hov hnz => by
+        rw [hr]; exact binS_ok h0 hw (by simp only [binSpec]; rw [Int.V.liftDiv_val (fun _ => by simp [IntSpec.sdiv])]
+                                         exact IntObl.sdiv_value _ _ _ hnz hov (fun h => hex (flags_exact fl ▸ h)))
   case srem =>
     simp only [intBin, show (BinOp.srem == BinOp.sdiv) = false from rfl, Bool.false_eq_true, ite_false]
-    refine wp_bind (wp_nonzero e fun _ h1 o1 => wp_bind (wp_noSOvf e fun _ h5 o5 =>
-      wp_bin e (by decide) fun r s3 h3 v3 => k r s3 (h1.trans (h5.trans h3)) fun g => ?_))
-    have g5 := g.mono h3
-    rw [v3 g]
-    exact binS_ok h0 hw (by
-      simp only [binSpec]; rw [Int.V.liftDiv_val (fun _ => by simp [IntSpec.srem])]
-      exact IntObl.srem_value _ _ (o1 (g5.mono h5)) (o5 g5))
-  all_goals exact wp_unsup
+    exact (wpg_nonzero e).seq fun _ => (wpg_noSOvf e).seq fun _ =>
+      (wpg_bin e (by decide)).mono fun _ hr hov hnz => by
+        rw [hr]; exact binS_ok h0 hw (by simp only [binSpec]; rw [Int.V.liftDiv_val (fun _ => by simp [IntSpec.srem])]
+                                         exact IntObl.srem_value _ _ hnz hov)
+  all_goals exact WpG.unsup
 
-theorem setWidth1 (b : Bool) : (BitVec.ofBool b).setWidth 1 = BitVec.ofBool b := by
-  cases b <;> rfl
-
-theorem wp_icmpN {p : ICmp} {w : Nat} {x y : Arg} {s : SS} {Q : Arg → SS → Prop}
-    (k : ∀ r s', SLe s s' → (Good e s' →
-      r.val e.V 1 = BitVec.ofBool (IntSpec.icmp p (x.val e.V w) (y.val e.V w))) → Q r s') :
-    Wp (icmpN p w x y) s Q := by
+theorem wpg_icmpN {p : ICmp} {w : Nat} {x y : Arg} :
+    WpG e (icmpN p w x y) fun r =>
+      r.val e.V 1 = BitVec.ofBool (IntSpec.icmp p (x.val e.V w) (y.val e.V w)) := by
   cases p <;> simp only [icmpN]
-  case eq =>
-    exact wp_eqN e fun r s1 h1 v1 => k r s1 h1 fun g => val1_of_holds e (by rw [v1 g]; simp [IntSpec.icmp])
+  case eq => exact (wpg_eqN e).mono fun _ h => val1_of_holds e (by rw [h]; simp [IntSpec.icmp])
   case ne =>
-    exact wp_bind (wp_eqN e fun _ _ h1 v1 => wp_not1 e fun r s2 h2 v2 =>
-      k r s2 (h1.trans h2) fun g => val1_of_holds e (by rw [v2 g, v1 (g.mono h2)]; simp [IntSpec.icmp]))
-  all_goals exact wp_cmp e (by decide) fun r s1 h1 v1 => k r s1 h1 fun g =>
-    (v1 g).trans (setWidth1 _)
+    exact (wpg_eqN e).seq fun _ => (wpg_not1 e).mono fun _ h2 h1 =>
+      val1_of_holds e (by rw [h2, h1]; simp [IntSpec.icmp])
+  all_goals exact (wpg_cmp e (by decide)).mono fun _ h => h.trans (setWidth1 _)
 
 end IntOps
 
