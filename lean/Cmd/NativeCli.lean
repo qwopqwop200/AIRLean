@@ -328,14 +328,17 @@ private def parseFailOnArg (raw : Option String) : List AIRLean.Engine.ShardMerg
     if ts.isEmpty then [.confirmed, .definite] else ts
 
 private def parsedFlagsToJson (c : AIRLean.Native.CliArgs.ParsedCmd) : Json :=
+  let normKey (k : String) : String :=
+    (AIRLean.Native.CliArgs.normalizeFlagKey k).replace "-" "_"
   let singles := c.flags.map fun (k, v) =>
-    if v == "true" then (k, .bool true)
-    else if v == "false" then (k, .bool false)
+    let nk := normKey k
+    if v == "true" then (nk, .bool true)
+    else if v == "false" then (nk, .bool false)
     else match v.toNat? with
-      | some n => (k, .num n)
-      | none => (k, .str v)
+      | some n => (nk, .num n)
+      | none => (nk, .str v)
   let multis := c.multiFlags.map fun (k, vs) =>
-    (k, .arr (vs.map Json.str).toArray)
+    (normKey k, .arr (vs.map Json.str).toArray)
   Json.mkObj (singles ++ multis ++ [("positionals", .arr (c.positionals.map Json.str).toArray)])
 
 private def jsonStdoutMode (cmd : AIRLean.Native.CliArgs.ParsedCmd) : Bool :=
@@ -494,10 +497,11 @@ def mainCli (args : List String) : IO UInt32 := do
               noHazard := cmd.hasFlag "no-hazard"
               failOn := parseFailOnArg (cmd.getFlag? "fail-on")
               format := fmt
-              kernelFilter := cmd.getFlag? "kernel"
-              skipKernel := cmd.getFlag? "skip-kernel"
+              kernelFilter := cmd.getMultiFlag "kernel"
+              skipKernel := cmd.getMultiFlag "skip-kernel"
               maxPerKernel := cmd.getFlagNat? "max-per-kernel"
               maxTgs := if cmd.hasFlag "quick" then 4 else 16
+              strictComplete := cmd.hasFlag "strict-complete"
               suppressions := suppressions
             }
             match ← AIRLean.Native.Pipeline.analyzeRecordingIO recPath opts with
@@ -526,7 +530,12 @@ def mainCli (args : List String) : IO UInt32 := do
           pure 2
         else
           match ← AIRLean.Native.MetalHost.runRecord outPath none targetCmd with
-          | .ok j => emitJson j; pure 0
+          | .ok j =>
+            match j.getObjValAs? Bool "ok" with
+            | .ok true => emitJson j; pure 0
+            | _ =>
+              let errMsg := (j.getObjValAs? String "error").toOption.getD "recording failed"
+              IO.eprintln s!"airlean record: {errMsg}"; pure 4
           | .error e => IO.eprintln s!"airlean record: {e}"; pure 4
       | ["check"] =>
         let outPath := (cmd.getFlag? "out").getD "out/recordings/check.jsonl"
@@ -547,25 +556,31 @@ def mainCli (args : List String) : IO UInt32 := do
           | .ok suppressions =>
             match ← AIRLean.Native.MetalHost.runRecord outPath none targetCmd with
             | .error e => IO.eprintln s!"airlean check: {e}"; pure 4
-            | .ok _ =>
-              let opts : AIRLean.Native.Pipeline.PipelineOpts := {
-                gpu := !cmd.hasFlag "no-gpu"
-                sem := !cmd.hasFlag "no-sem"
-                symbolic := cmd.hasFlag "symbolic"
-                noHazard := cmd.hasFlag "no-hazard"
-                failOn := parseFailOnArg (cmd.getFlag? "fail-on")
-                format := fmt
-                kernelFilter := cmd.getFlag? "kernel"
-                skipKernel := cmd.getFlag? "skip-kernel"
-                maxPerKernel := cmd.getFlagNat? "max-per-kernel"
-                maxTgs := if cmd.hasFlag "quick" then 4 else 16
-                suppressions := suppressions
-              }
-              match ← AIRLean.Native.Pipeline.analyzeRecordingIO outPath opts with
-              | .error e => IO.eprintln s!"airlean: tool failure: {e}"; pure 4
-              | .ok res =>
-                emitPipelineOutputs cmd res
-                pure res.exitCode.toUInt32
+            | .ok j =>
+              match j.getObjValAs? Bool "ok" with
+              | .ok true =>
+                let opts : AIRLean.Native.Pipeline.PipelineOpts := {
+                  gpu := !cmd.hasFlag "no-gpu"
+                  sem := !cmd.hasFlag "no-sem"
+                  symbolic := cmd.hasFlag "symbolic"
+                  noHazard := cmd.hasFlag "no-hazard"
+                  failOn := parseFailOnArg (cmd.getFlag? "fail-on")
+                  format := fmt
+                  kernelFilter := cmd.getMultiFlag "kernel"
+                  skipKernel := cmd.getMultiFlag "skip-kernel"
+                  maxPerKernel := cmd.getFlagNat? "max-per-kernel"
+                  maxTgs := if cmd.hasFlag "quick" then 4 else 16
+                  strictComplete := cmd.hasFlag "strict-complete"
+                  suppressions := suppressions
+                }
+                match ← AIRLean.Native.Pipeline.analyzeRecordingIO outPath opts with
+                | .error e => IO.eprintln s!"airlean: tool failure: {e}"; pure 4
+                | .ok res =>
+                  emitPipelineOutputs cmd res
+                  pure res.exitCode.toUInt32
+              | _ =>
+                let errMsg := (j.getObjValAs? String "error").toOption.getD "recording failed"
+                IO.eprintln s!"airlean check: {errMsg}"; pure 4
       | ["kernel"] =>
         match cmd.positionals.head? with
         | none => IO.eprintln "airlean kernel: missing .metal or .metallib path"; pure 2

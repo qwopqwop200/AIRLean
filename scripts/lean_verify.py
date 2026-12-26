@@ -13,6 +13,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -106,16 +107,34 @@ ensure for i in 0..4: out[i] == in[i]
 """
 
 
+def _elan_bin(env: dict[str, str]) -> Path:
+    return Path(env["ELAN_HOME"]).expanduser() / "bin" if env.get("ELAN_HOME") else Path.home() / ".elan" / "bin"
+
+
+def _lean_env() -> dict[str, str]:
+    env = dict(os.environ)
+    eb = str(_elan_bin(env))
+    cur = [env["PATH"]] if env.get("PATH") else []
+    pre, suf = ([eb], []) if env.get("ELAN_HOME") else ([], [eb])
+    env["PATH"] = ":".join([*pre, *cur, *suf, "/opt/homebrew/bin", "/usr/local/bin"])
+    return env
+
+
+def _find_tool(name: str, env: dict[str, str]) -> str:
+    return shutil.which(name, path=env["PATH"]) or str(_elan_bin(env) / name)
+
+
 def _find_cadical() -> str | None:
     """Locate Lean's bundled cadical (or system cadical) without importing airlean."""
-    elan = shutil.which("elan") or str(Path.home() / ".elan" / "bin" / "elan")
+    env = _lean_env()
+    elan = _find_tool("elan", env)
     try:
-        r = subprocess.run([elan, "which", "cadical"], cwd=LEAN_DIR, capture_output=True, text=True, timeout=10)
+        r = subprocess.run([elan, "which", "cadical"], cwd=LEAN_DIR, env=env, capture_output=True, text=True, timeout=10)
         if r.returncode == 0 and r.stdout.strip():
             return r.stdout.strip()
     except (OSError, subprocess.SubprocessError):
         pass
-    return shutil.which("cadical")
+    return shutil.which("cadical", path=env["PATH"])
 
 
 def golden_cases() -> list[tuple[str, str, list[str]]]:
@@ -169,11 +188,12 @@ def golden_cases() -> list[tuple[str, str, list[str]]]:
                 }),
                 json.dumps({
                     "op": "kernel-identity",
-                    "matched": False,
+                    "expected_source": "kernel void k() { return; }",
+                    "pipeline_source": "kernel void other() { return; }",
                     "lazy": False,
                     "ambiguous": False,
                     "dispatches_in_call": 1,
-                    "apple_code": False,
+                    "apple": False,
                 }),
             ],
         ),
@@ -255,6 +275,8 @@ def golden_cases() -> list[tuple[str, str, list[str]]]:
                         "encs": [[2, 1, 1, True, True]],
                         "ops": [[2, 2, 1, [7]], [3, 2, 1, [7]]],
                         "may_write": [[2, 7]],
+                        **dict.fromkeys(("untracked", "barriers", "fence_updates", "fence_waits",
+                                         "signals", "waits", "host_events", "host_signals", "mlx"), []),
                     },
                     "order": [[2, 3, 7]],
                 }),
@@ -291,10 +313,13 @@ def _run_compiled(exe: str, payload: str, timeout: float,
 
 def _run_interpreted_rc(exe: str, payload: str, timeout: float,
                         *, extra_args: list[str] | None = None, allow_nonzero: bool = False) -> tuple[int, list[str]]:
-    argv = ["lake", "env", "lean", "--run", "AirleanBin.lean", exe, *(extra_args or ())]
+    env = _lean_env()
+    lake = _find_tool("lake", env)
+    argv = [lake, "env", "lean", "--run", "AirleanBin.lean", exe, *(extra_args or ())]
     p = subprocess.run(
         argv,
         cwd=LEAN_DIR,
+        env=env,
         input=payload,
         capture_output=True,
         text=True,
@@ -356,37 +381,37 @@ def _compare_cli_deciders(timeout: float) -> tuple[int, list[str]]:
         else:
             for i, (c_line, i_line) in enumerate(zip(comp, interp)):
                 total += 1
-                if not _equal_line(c_line, i_line):
+                if c_line.startswith(("error ", "unsupported ")) or not _equal_line(c_line, i_line):
                     mismatches.append(f"symbcheck(formula)[{i}] mismatch:\n  compiled:    {c_line}\n  interpreted: {i_line}")
 
-        # 2. symbcheck --air mode
+        # 2. symbcheck --air mode (alloc IDs >= 256, pointers biased by +2^39)
         air_req = json.dumps({
-            "air": str(clean_ll), "kernel": "k", "ftz": False,
+            "air": str(buggy_ll), "kernel": "k", "ftz": False,
             "allocs": [
-                {"id": 1, "size": 16, "file": None, "known": []},
-                {"id": 2, "size": 16, "file": None, "known": []},
+                {"id": 256, "size": 16, "file": None, "known": []},
+                {"id": 257, "size": 16, "file": None, "known": []},
             ],
             "globals": {},
-            "args": [1 << 40, 2 << 40, "thread_position_in_grid"],
+            "args": [(256 << 40) + (1 << 39), (257 << 40) + (1 << 39), "thread_position_in_grid"],
             "dispatch": "threads", "grid": [4, 1, 1], "threadgroup_size": [4, 1, 1],
             "threadgroups_per_grid": [1, 1, 1], "tg": [0, 0, 0], "lid": [0, 0, 0],
-            "kind": "oob-write", "line": 9, "fuel": 200,
+            "kind": "oob-write", "line": 8, "fuel": 200,
         }) + "\n"
         comp = _run_compiled("symbcheck", air_req, timeout=timeout, extra_args=["--air", *cargs, "--timeout", "5"])
         interp = _run_interpreted("symbcheck", air_req, timeout=timeout, extra_args=["--air", *cargs, "--timeout", "5"])
         total += 1
-        if len(comp) != 1 or len(interp) != 1 or not _equal_line(comp[0], interp[0]):
+        if len(comp) != 1 or len(interp) != 1 or comp[0].startswith(("error ", "unsupported ")) or not _equal_line(comp[0], interp[0]):
             mismatches.append(f"symbcheck(--air) mismatch:\n  compiled:    {comp}\n  interpreted: {interp}")
 
         # 3. airlean-check (verified & refuted decider certs)
         certs = [
-            ("verified-fuzz", {
-                "schema": "airlean-witness", "version": 2, "decider": "fuzzcheck",
+            ("verified-fuzz", 0, {
+                "schema": "airlean-witness", "schema_version": 2, "decider": "fuzzcheck",
                 "finding": {"kind": "numeric", "tier": "confirmed", "kernel": "k", "source": "fuzz"},
                 "payload": {"request": "id=0 op=torch.right_shift dt=int32 odt=int32 gpu=-12 ref=-1 x=-12 y=32"},
             }),
-            ("refuted-observed", {
-                "schema": "airlean-witness", "version": 2, "decider": "observed",
+            ("refuted-observed", 1, {
+                "schema": "airlean-witness", "schema_version": 2, "decider": "observed",
                 "finding": {"kind": "ggml-exact", "tier": "confirmed", "kernel": "k", "source": "observed"},
                 "payload": {"op": "observed", "request": {
                     "path": "ggml-exact", "kernel": "k", "exact_op": True, "exact_fill": True,
@@ -394,15 +419,15 @@ def _compare_cli_deciders(timeout: float) -> tuple[int, list[str]]:
                 }},
             }),
         ]
-        for label, cert in certs:
+        for label, want_rc, cert in certs:
             cp = tmp / f"{label}.cert.json"
             cp.write_text(json.dumps(cert))
             comp_rc, comp = _run_compiled_rc("airlean-check", "", timeout=timeout, extra_args=[str(cp)], allow_nonzero=True)
             interp_rc, interp = _run_interpreted_rc("airlean-check", "", timeout=timeout, extra_args=[str(cp)], allow_nonzero=True)
             total += 1
-            if comp_rc != interp_rc or comp != interp or not comp:
+            if comp_rc != want_rc or comp_rc != interp_rc or comp != interp or not comp:
                 mismatches.append(
-                    f"airlean-check({label}) mismatch:\n"
+                    f"airlean-check({label}) mismatch (expected rc={want_rc}):\n"
                     f"  compiled (rc={comp_rc}):    {comp}\n"
                     f"  interpreted (rc={interp_rc}): {interp}"
                 )
@@ -449,6 +474,12 @@ def compare_deciders(
                 mismatches.append(
                     f"{exe}[{i}] mismatch:\n  compiled:    {c_line}\n  interpreted: {i_line}"
                 )
+                continue
+            try:
+                if isinstance((parsed := json.loads(c_line)), dict) and parsed.get("error"):
+                    mismatches.append(f"{exe}[{i}] returned unexpected parse/runtime error: {c_line}")
+            except json.JSONDecodeError:
+                pass
     if run_cli:
         cli_total, cli_bad = _compare_cli_deciders(timeout=timeout)
         total += cli_total
@@ -485,6 +516,7 @@ class Mutant:
     new: str                # mutated replacement
     why: str                # what false positive or unsoundness the mutant introduces
     tests: tuple[str, ...] = ("tests/test_airlean.py::test_airlean_test_native_suite_passes",)
+    proof_modules: tuple[str, ...] = ()
 
 
 
@@ -536,13 +568,15 @@ MUTANTS: tuple[Mutant, ...] = (
     Mutant('shadow-lvl-join-drop-gen', 'shadow', 'lean/AIRLean/Sem/Shadow.lean', 'monitorcheck',
            'def Lvl.join : Lvl → Lvl → Lvl\n  | .exact, b => b\n  | a, .exact => a', 'def Lvl.join : Lvl → Lvl → Lvl\n  | .exact, _ => .exact\n  | a, .exact => a', 'drops taint when joining exact with generated/approx value'),
     Mutant('shadow-bits-exact-ignore-varies', 'shadow', 'lean/AIRLean/Sem/Shadow.lean', 'monitorcheck',
-           'def Sh.bitsExact (s : Sh) : Bool := s.lvl == .exact && s.bad.all fun b => !b.kind.varies && !b.taint', 'def Sh.bitsExact (s : Sh) : Bool := s.lvl == .exact', 'treats varying undef/uninit bits as exact for sdiv-overflow'),
+           'def Sh.bitsExact (s : Sh) : Bool := s.lvl == .exact && s.bad.all fun b => !b.kind.varies && !b.taint', 'def Sh.bitsExact (s : Sh) : Bool := s.lvl == .exact', 'treats varying undef/uninit bits as exact for sdiv-overflow',
+           proof_modules=('AIRLean.Sem.ShadowSound', 'AIRLean.Sem.MonitorSound')),
     Mutant('shadow-raise-path-taint', 'shadow', 'lean/AIRLean/Sem/Shadow.lean', 'monitorcheck',
            'def Sh.raise (s : Sh) : Sh := { lvl := .both, bad := s.bad.map ({ · with taint := true }) }', 'def Sh.raise (s : Sh) : Sh := s', 'drops path taint when storing/assigning under a tainted branch'),
     Mutant('shadow-approx-op', 'shadow', 'lean/AIRLean/Sem/Shadow.lean', 'monitorcheck',
            'def Sh.approx (s : Sh) : Sh := { lvl := s.lvl.join .apx, bad := s.bad.map ({ · with taint := true }) }', 'def Sh.approx (s : Sh) : Sh := s', 'drops approximate-operation taint'),
     Mutant('shadow-freeze-drop-stale', 'shadow', 'lean/AIRLean/Sem/Shadow.lean', 'leaneval',
-           'def Kind.keptByFreeze : Kind → Bool\n  | .inactive | .stale | .race => true', 'def Kind.keptByFreeze : Kind → Bool\n  | .race => true', 'lets LLVM freeze erase hardware inactive-lane or stale values'),
+           'def Kind.keptByFreeze : Kind → Bool\n  | .inactive | .stale | .race => true', 'def Kind.keptByFreeze : Kind → Bool\n  | .race => true', 'lets LLVM freeze erase hardware inactive-lane or stale values',
+           proof_modules=('AIRLean.Sem.ShadowSound', 'AIRLean.Sem.MonitorSound')),
     Mutant('rules-tier-ignore-path', 'shadow', 'lean/AIRLean/Sem/RulesDefs.lean', 'monitorcheck',
            'def tierOf (p : Path) (s : Sh) : Tier := if !p.high && s.isExact then .definite else .suspect', 'def tierOf (p : Path) (s : Sh) : Tier := if s.isExact then .definite else .suspect', 'ignores path taint when deciding DEFINITE fault tier'),
     Mutant('rules-oob-ignore-roundtrip', 'shadow', 'lean/AIRLean/Sem/RulesDefs.lean', 'monitorcheck',
@@ -556,11 +590,14 @@ MUTANTS: tuple[Mutant, ...] = (
     Mutant('finder-simdbar-drop-check', 'shadow', 'lean/AIRLean/Sem/Finder.lean', 'leaneval',
            '  if syncs.isEmpty then pure r', '  if true then pure r', 'skips intra-SIMD-group barrier divergence checking'),
     Mutant('coverage-sampled-as-full', 'deciders', 'lean/AIRLean/Coverage/Rules.lean', 'coveragecheck',
-           '  else if r.run < r.total then (if r.timeLimited then .timeLimited else .sampled)', '  else if false then (if r.timeLimited then .timeLimited else .sampled)', 'counts sampled/time-limited launches as full 100% coverage'),
+           '  else if r.run < r.total then (if r.timeLimited then .timeLimited else .sampled)', '  else if false then (if r.timeLimited then .timeLimited else .sampled)', 'counts sampled/time-limited launches as full 100% coverage',
+           proof_modules=('AIRLean.Coverage.Proofs',)),
     Mutant('coverage-inexact-as-full', 'deciders', 'lean/AIRLean/Coverage/Rules.lean', 'coveragecheck',
-           '  else if !r.exact || skipped then .generated', '  else if false then .generated', 'counts generated/inexact-input launches as full exact coverage'),
+           '  else if !r.exact || skipped then .generated', '  else if false then .generated', 'counts generated/inexact-input launches as full exact coverage',
+           proof_modules=('AIRLean.Coverage.Proofs',)),
     Mutant('coverage-represented-as-own', 'deciders', 'lean/AIRLean/Coverage/Rules.lean', 'coveragecheck',
-           '  if !r.own then .represented', '  if false then .represented', 'counts represented deduplicated launches as directly analysed'),
+           '  if !r.own then .represented', '  if false then .represented', 'counts represented deduplicated launches as directly analysed',
+           proof_modules=('AIRLean.Coverage.Proofs',)),
     Mutant('hazard-backs-drop-diff', 'deciders', 'lean/AIRLean/Hazard/HazardRules.lean', 'hazardcheck',
            '  if x.hit && x.writes && x.known && x.seen x.dir true != x.seen x.dir false then some x.dir else none', '  if x.hit && x.writes && x.known then some x.dir else none', 'marks benign identical-value inter-dispatch overlap as DEFINITE race'),
     Mutant('hazard-known-ignore-aiV', 'deciders', 'lean/AIRLean/Hazard/HazardRules.lean', 'hazardcheck',
@@ -648,6 +685,10 @@ def validate_mutants(mutants: tuple[Mutant, ...] = MUTANTS) -> list[str]:
         for t in m.tests:
             if not (REPO / t.split("::", 1)[0]).is_file():
                 problems.append(f"{m.name}: missing test file {t}")
+        for pm in m.proof_modules:
+            pm_path = LEAN / (pm.replace(".", "/") + ".lean")
+            if not pm_path.is_file():
+                problems.append(f"{m.name}: missing proof module {pm} ({pm_path})")
     return problems
 
 
@@ -691,6 +732,7 @@ NON_KILL_ERROR_MARKERS: tuple[str, ...] = (
     "unknown module",
     "unknown namespace",
     "unknown tactic",
+    "invalid field",
     "import failed",
     "invalid import",
     "bad import",
@@ -726,6 +768,12 @@ EXPECTED_PROOF_FAILURE_MARKERS: tuple[str, ...] = (
     "failed to show",
     "is expected to have type",
     "no goals to be solved",
+    "dependent elimination failed",
+    "failed to solve equation",
+    "`grind` failed",
+    "missing cases:",
+    "not a definitional equality",
+    "invalid projection",
 )
 
 _LAKE_DIAG_RE = re.compile(r"^\s*error:\s+([^\s:]+\.lean):(\d+):\d+:\s*(.*)$")
@@ -774,9 +822,11 @@ def classify_proof_kill(
         )
         return ("error", f"lake build exit {returncode} (expected 1): {fallback}"[:200])
 
+    lower_out = output.lower()
     for marker in NON_KILL_ERROR_MARKERS:
-        if marker in output:
-            first_line = next((ln.strip() for ln in output.splitlines() if marker in ln), marker)
+        hit = (lambda s, m=marker: m in s) if marker.isupper() else (lambda s, m=marker.lower(): m in s.lower())
+        if (marker in output) if marker.isupper() else (marker.lower() in lower_out):
+            first_line = next((ln.strip() for ln in output.splitlines() if hit(ln)), marker)
             return ("error", f"non-proof error marker {marker!r}: {first_line}"[:200])
 
     diags = _parse_lean_diagnostics(output)
@@ -787,7 +837,6 @@ def classify_proof_kill(
         )
         return ("error", f"lake build exit 1 without Lean file diagnostic: {fallback}"[:200])
 
-    lower_out = output.lower()
     if not any(m in lower_out for m in EXPECTED_PROOF_FAILURE_MARKERS):
         return (
             "error",
@@ -806,20 +855,43 @@ def classify_proof_kill(
         return ("killed-proof", matching[0][2][:200])
 
     if mutated_file is not None and mutated_lines is not None:
-        mut_norm = _norm_lean_path(mutated_file)
-        lo, hi = mutated_lines
-        outside = [
-            d for d in diags
-            if _norm_lean_path(d[0]) != mut_norm or not (lo <= d[1] <= hi)
-        ]
-        if not outside:
-            return (
-                "error",
-                f"diagnostic only inside mutated definition span {mut_norm}:{lo}-{hi}: {diags[0][2]}"[:200],
-            )
-        return ("killed-proof", outside[0][2][:200])
+        mut_norm, (lo, hi) = _norm_lean_path(mutated_file), mutated_lines
+        inside = [d for d in diags if _norm_lean_path(d[0]) == mut_norm and lo <= d[1] <= hi]
+        if inside:
+            return ("error", f"diagnostic inside mutated definition span {mut_norm}:{lo}-{hi}: {inside[0][2]}"[:200])
+        return ("killed-proof", diags[0][2][:200])
 
     return ("killed-proof", diags[0][2][:200])
+
+
+def _companion_proof_mods(m: Mutant) -> list[str]:
+    mods: list[str] = []
+    if m.rel_path.startswith("lean/") and m.rel_path.endswith("Defs.lean"):
+        companion = m.rel_path.removesuffix("Defs.lean") + ".lean"
+        if (REPO / companion).is_file():
+            mods.append(companion.removeprefix("lean/").removesuffix(".lean").replace("/", "."))
+    return list(dict.fromkeys([*mods, *m.proof_modules]))
+
+
+def _stamp_hosts(lx, targets: list[str] | set[str]) -> None:
+    hosts = tuple(h for h in (lx.PROD_BIN, lx.TEST_BIN) if h in targets)
+    if hosts:
+        lx.stamp_prebuilt(hosts=hosts)
+        lx.ensure_shims(names=tuple(n for n in lx.EXES if lx.host_bin(n) in hosts))
+
+
+def _restore_lake_targets(lake: str, env: dict[str, str], targets: list[str], *, timeout: float, lx) -> None:
+    if not targets:
+        return
+    try:
+        r = subprocess.run([lake, "build", *targets], cwd=LEAN, env=env, check=False, capture_output=True, text=True, timeout=timeout)
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        print(f"lean_verify: restore `lake build {' '.join(targets)}` failed: {exc}", file=sys.stderr)
+        return
+    if r.returncode != 0:
+        print(f"lean_verify: restore `lake build {' '.join(targets)}` exited {r.returncode}: {r.stderr[-300:]}", file=sys.stderr)
+        return
+    _stamp_hosts(lx, targets)
 
 
 def run_mutant(m: Mutant, *, py: str = sys.executable, build_timeout: float = 180.0,
@@ -832,7 +904,8 @@ def run_mutant(m: Mutant, *, py: str = sys.executable, build_timeout: float = 18
     mut_pos = orig.index(m.old)
     mut_start = orig[:mut_pos].count("\n") + 1
     mutated_lines = (mut_start, mut_start + m.new.count("\n"))
-    lake = shutil.which("lake") or str(Path.home() / ".elan" / "bin" / "lake")
+    lean_env = _lean_env()
+    lake = _find_tool("lake", lean_env)
     sys.path.insert(0, str(REPO))
     from airlean import lean as _lx
     build_target = _lx.host_bin(m.target_exe)
@@ -841,57 +914,43 @@ def run_mutant(m: Mutant, *, py: str = sys.executable, build_timeout: float = 18
         if m.rel_path.startswith("lean/") and m.rel_path.endswith(".lean")
         else None
     )
-    comp_mod = None
-    if m.rel_path.startswith("lean/") and m.rel_path.endswith("Defs.lean"):
-        companion = m.rel_path.removesuffix("Defs.lean") + ".lean"
-        if (REPO / companion).is_file():
-            comp_mod = companion.removeprefix("lean/").removesuffix(".lean").replace("/", ".")
+    comp_mods = _companion_proof_mods(m)
     if proof_only and mod_name is not None:
         # Proof kills fail during Lean elaboration of the mutated module (or its companion proof
-        # module) — avoid relinking the entire executable unless the module-level check survives.
-        build_targets = [mod_name] + ([comp_mod] if comp_mod else [])
+        # modules) — avoid relinking the entire executable unless the module-level check survives.
+        build_targets = [mod_name, *comp_mods]
     else:
         build_targets = [build_target]
         if not proof_only and _lx.TEST_BIN not in build_targets:
             build_targets.append(_lx.TEST_BIN)
-        if comp_mod is not None:
-            build_targets.append(comp_mod)
+        build_targets.extend(cm for cm in comp_mods if cm not in build_targets)
     t0 = time.monotonic()
-    built_mutated = False
+    dirty_targets: set[str] = set()
     try:
         p.write_text(orig.replace(m.old, m.new, 1))
+        dirty_targets.update(build_targets)
         try:
-            b = subprocess.run(
-                [lake, "build", *build_targets],
-                cwd=LEAN, capture_output=True, text=True, timeout=build_timeout,
-            )
-            # If proof-only module build succeeded, fall back to full build_target in case a
-            # downstream proof module catches the mutation.
+            b = subprocess.run([lake, "build", *build_targets], cwd=LEAN, env=lean_env, capture_output=True, text=True, timeout=build_timeout)
             if proof_only and b.returncode == 0 and build_target not in build_targets:
-                built_mutated = True
-                b = subprocess.run(
-                    [lake, "build", build_target],
-                    cwd=LEAN, capture_output=True, text=True, timeout=build_timeout,
-                )
+                dirty_targets.add(build_target)
+                b = subprocess.run([lake, "build", build_target], cwd=LEAN, env=lean_env, capture_output=True, text=True, timeout=build_timeout)
         except subprocess.TimeoutExpired:
             return MutantResult(m.name, m.group, "error", time.monotonic() - t0,
                                 f"lake build {m.target_exe} timed out after {build_timeout}s")
         if b.returncode != 0:
-            combined = b.stdout + "\n" + b.stderr
             status, detail = classify_proof_kill(
-                b.returncode,
-                combined,
-                mutated_file=m.rel_path,
-                mutated_lines=mutated_lines,
+                b.returncode, b.stdout + "\n" + b.stderr, mutated_file=m.rel_path, mutated_lines=mutated_lines,
             )
             return MutantResult(m.name, m.group, status, time.monotonic() - t0, detail)
 
-        built_mutated = True
         if proof_only:
             return MutantResult(m.name, m.group, "survived", time.monotonic() - t0,
                                 f"built {m.target_exe} cleanly (proof-only mode)")
 
-        env = {**os.environ, "AIRLEAN_MUTANT_TARGET": m.target_exe, "AIRLEAN_NO_GPU": "1"}
+        _stamp_hosts(_lx, build_targets)
+        env = {k: v for k, v in os.environ.items()
+               if not k.startswith(("DYLD_", "MTLREC_")) and k not in ("AIRLEAN_SKIP_LOG", "PYTEST_XDIST_WORKER")}
+        env.update(AIRLEAN_PREBUILT_LEAN="1", AIRLEAN_NO_GPU="1")
         try:
             t = subprocess.run(
                 [py, "-m", "pytest", "-q", "-x", "--tb=short", "-m", "not gpu and not corpus and not slow", *m.tests],
@@ -900,28 +959,21 @@ def run_mutant(m: Mutant, *, py: str = sys.executable, build_timeout: float = 18
         except subprocess.TimeoutExpired:
             return MutantResult(m.name, m.group, "error", time.monotonic() - t0,
                                 f"pytest timed out after {test_timeout}s")
-        if t.returncode == 1:
-            fail_line = next(
-                (ln.strip() for ln in (t.stdout + "\n" + t.stderr).splitlines() if ln.startswith("FAILED ")),
-                f"pytest exit {t.returncode}",
-            )
-            return MutantResult(m.name, m.group, "killed-test", time.monotonic() - t0, fail_line[:200])
         if t.returncode != 0:
-            err_line = next(
-                (ln.strip() for ln in (t.stderr + "\n" + t.stdout).splitlines() if ln.strip()),
-                f"pytest exit {t.returncode}",
-            )
-            return MutantResult(m.name, m.group, "error", time.monotonic() - t0,
-                                f"pytest exit {t.returncode}: {err_line}"[:200])
+            if t.returncode == 1:
+                fail_line = next((ln.strip() for ln in (t.stdout + "\n" + t.stderr).splitlines() if ln.startswith("FAILED ")), None)
+                if fail_line is not None:
+                    return MutantResult(m.name, m.group, "killed-test", time.monotonic() - t0, fail_line[:200])
+            err_line = next((ln.strip() for ln in (t.stderr + "\n" + t.stdout).splitlines() if ln.strip()), f"pytest exit {t.returncode}")
+            prefix = "pytest exit 1 without FAILED test" if t.returncode == 1 else f"pytest exit {t.returncode}"
+            return MutantResult(m.name, m.group, "error", time.monotonic() - t0, f"{prefix}: {err_line}"[:200])
 
         return MutantResult(m.name, m.group, "survived", time.monotonic() - t0,
                             f"passed {m.target_exe} + {' '.join(m.tests)}")
     finally:
         p.write_text(orig)
-        if built_mutated:
-            restore_targets = [build_target] if proof_only else sorted({build_target, _lx.TEST_BIN})
-            subprocess.run([lake, "build", *restore_targets], cwd=LEAN, check=False,
-                           capture_output=True, text=True, timeout=build_timeout)
+        if dirty_targets:
+            _restore_lake_targets(lake, lean_env, sorted(dirty_targets), timeout=build_timeout, lx=_lx)
 
 
 def run_mutants(selected: list[Mutant], *, py: str = sys.executable,
@@ -929,29 +981,31 @@ def run_mutants(selected: list[Mutant], *, py: str = sys.executable,
     """Run all `selected` mutants and restore clean Lean executables/oleans afterwards."""
     results: list[MutantResult] = []
     touched_targets: set[str] = set()
-    lake = shutil.which("lake") or str(Path.home() / ".elan" / "bin" / "lake")
+    lean_env = _lean_env()
+    lake = _find_tool("lake", lean_env)
     sys.path.insert(0, str(REPO))
     from airlean import lean as _lx
+
+    def _on_sigterm(_signum, _frame):
+        raise SystemExit(143)
+    prev_sigterm = signal.signal(signal.SIGTERM, _on_sigterm)
     try:
         for m in selected:
-            r = run_mutant(m, py=py, proof_only=proof_only)
-            if r.status != "killed-proof":
-                touched_targets.add(_lx.host_bin(m.target_exe))
-            elif m.rel_path.startswith("lean/") and m.rel_path.endswith(".lean"):
-                # Failed lake build removes the mutated module's .olean; restore it cleanly in batch.
+            touched_targets.add(_lx.host_bin(m.target_exe))
+            if not proof_only:
+                touched_targets.add(_lx.TEST_BIN)
+            if m.rel_path.startswith("lean/") and m.rel_path.endswith(".lean"):
                 touched_targets.add(m.rel_path.removeprefix("lean/").removesuffix(".lean").replace("/", "."))
-                if m.rel_path.endswith("Defs.lean"):
-                    comp = m.rel_path.removesuffix("Defs.lean") + ".lean"
-                    if (REPO / comp).is_file():
-                        touched_targets.add(comp.removeprefix("lean/").removesuffix(".lean").replace("/", "."))
+            touched_targets.update(_companion_proof_mods(m))
+            r = run_mutant(m, py=py, proof_only=proof_only)
             results.append(r)
             if progress:
                 print(f"  [{len(results):2d}/{len(selected)}] {r.status:12s} {r.name:34s} ({r.seconds:5.1f}s)",
                       file=sys.stderr, flush=True)
     finally:
+        signal.signal(signal.SIGTERM, prev_sigterm)
         if touched_targets:
-            subprocess.run([lake, "build", *sorted(touched_targets)], cwd=LEAN, check=False,
-                           capture_output=True, text=True, timeout=300)
+            _restore_lake_targets(lake, lean_env, sorted(touched_targets), timeout=300.0, lx=_lx)
     return results
 
 

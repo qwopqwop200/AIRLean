@@ -1892,7 +1892,8 @@ def check (_ : Unit) : Bool :=
   -- Pipeline exit precedence & Checks env/completion
   let fDef : PipelineFinding := { tier := .definite, kind := "oob-write", kernel := "k", message := "oob" }
   let pipeOk :=
-    decidePipelineExit [fDef] [.definite] ["boom"] [] == 4 &&
+    decidePipelineExit [fDef] [.definite] ["boom"] [] == 1 &&
+    decidePipelineExit [] [.definite] ["boom"] [] == 4 &&
     decidePipelineExit [fDef] [.definite] [] [] == 1 &&
     decidePipelineExit [] [.definite] [] ["untrusted"] == 3 &&
     decidePipelineExit [] [.definite] [] [] == 0 &&

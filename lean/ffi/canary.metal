@@ -14,6 +14,7 @@ kernel void canary_oob_read(device const uint* a [[buffer(0)]], device uint* out
 kernel void canary_tg_oob(device uint* out [[buffer(0)]], uint i [[thread_position_in_grid]],
                           uint tid [[thread_index_in_threadgroup]]) {
     threadgroup uint tg[16];
+    if (tid < 16) tg[tid] = 0u;
     tg[tid + 16] = tid + 1u;
     threadgroup_barrier(mem_flags::mem_threadgroup);
     out[i] = tg[tid % 16];

@@ -1,5 +1,6 @@
 import Lean.Data.Json
 import AIRLean.Verdict.JsonLax
+import AIRLean.Verdict.StopReasons
 import AIRLean.Rec.Validate
 import AIRLean.Rec.Info
 import AIRLean.Rec.Recording
@@ -75,8 +76,8 @@ structure PipelineOpts where
   noHazard : Bool := false
   failOn : List Tier := [.confirmed, .definite]
   format : String := "text"
-  kernelFilter : Option String := none
-  skipKernel : Option String := none
+  kernelFilter : List String := []
+  skipKernel : List String := []
   maxPerKernel : Option Nat := none
   maxTgs : Nat := 16
   maxStepsPerThread : Nat := 100000
@@ -85,6 +86,7 @@ structure PipelineOpts where
   hostBin : Option String := none
   cadical : Option String := none
   requireCoverage : Option (Nat × Nat) := none
+  strictComplete : Bool := false
   includeSidecars : Bool := true
   cwd : Option String := none
   deriving Repr, Inhabited
@@ -232,6 +234,7 @@ structure PipelineResult where
   recordingInfo : Option Json := none
   hazardSummary : Option Json := none
   gpuReplay : Option Json := none
+  checks : AIRLean.Verdict.StopReasons.ChecksMatrix := {}
   deriving Inhabited
 
 /-! ## Pure exit-code & status decision rules + formal proofs -/
@@ -240,15 +243,15 @@ structure PipelineResult where
 def findingFailsGate (failOn : List Tier) (f : PipelineFinding) : Bool :=
   !f.suppressed && failOn.contains f.tier
 
-/-- Canonical pipeline status decision:
-    1. Any tool failure → `.toolFailure` (exit 4)
-    2. Else any unsuppressed finding matching `failOn` → `.findings` (exit 1)
+/-- Canonical pipeline status decision (matching frozen `airlean.errors` precedence `1 > 4 > 3 > 0`):
+    1. Any unsuppressed finding matching `failOn` → `.findings` (exit 1)
+    2. Else any non-fatal in-run tool failure → `.toolFailure` (exit 4)
     3. Else any untrusted condition → `.untrusted` (exit 3)
     4. Else → `.clean` (exit 0). -/
 def decidePipelineStatus (findings : List PipelineFinding) (failOn : List Tier)
     (toolFailures untrusted : List String) : PipelineStatus :=
-  if !toolFailures.isEmpty then .toolFailure
-  else if findings.any (findingFailsGate failOn) then .findings
+  if findings.any (findingFailsGate failOn) then .findings
+  else if !toolFailures.isEmpty then .toolFailure
   else if !untrusted.isEmpty then .untrusted
   else .clean
 
@@ -257,20 +260,34 @@ def decidePipelineExit (findings : List PipelineFinding) (failOn : List Tier)
     (toolFailures untrusted : List String) : Nat :=
   (decidePipelineStatus findings failOn toolFailures untrusted).toExitCode
 
-/-- Headline theorem 1: any non-empty `toolFailures` always exits 4. -/
+/-- Sorted `"<stage>=<status>"` labels for every stage in `m` that reported `"incomplete"` or `"not_run"`,
+    matching `airlean.errors.incomplete_stages`. -/
+def incompleteStageLabels (m : AIRLean.Verdict.StopReasons.ChecksMatrix) : List String :=
+  let entries : List (String × AIRLean.Verdict.StopReasons.CheckStatus) := [
+    ("inter_dispatch", m.interDispatch),
+    ("stage_a", m.stageA),
+    ("stage_b", m.stageB),
+    ("stage_c", m.stageC),
+    ("stage_d", m.stageD)
+  ]
+  entries.filterMap fun (name, st) =>
+    if st == .incomplete || st == .notRun then some s!"{name}={st.toString}" else none
+
+/-- Headline theorem 1: with no failing findings, any non-empty `toolFailures` exits 4. -/
 theorem decidePipelineExit_tool_precedence (findings : List PipelineFinding) (failOn : List Tier)
-    (toolFailures untrusted : List String) (htf : toolFailures ≠ []) :
+    (toolFailures untrusted : List String)
+    (hno : findings.any (findingFailsGate failOn) = false) (htf : toolFailures ≠ []) :
     decidePipelineExit findings failOn toolFailures untrusted = 4 := by
   unfold decidePipelineExit decidePipelineStatus
   cases toolFailures with
   | nil => exact absurd rfl htf
-  | cons _ _ => rfl
+  | cons _ _ => simp [hno, PipelineStatus.toExitCode]
 
-/-- Headline theorem 2: with no tool failures, any unsuppressed finding in `failOn` exits 1. -/
+/-- Headline theorem 2: any unsuppressed finding in `failOn` always exits 1 (even with in-run tool failures). -/
 theorem decidePipelineExit_findings_precedence (findings : List PipelineFinding)
-    (failOn : List Tier) (untrusted : List String) {f : PipelineFinding}
+    (failOn : List Tier) (toolFailures untrusted : List String) {f : PipelineFinding}
     (hmem : f ∈ findings) (hunsup : f.suppressed = false) (htier : failOn.contains f.tier = true) :
-    decidePipelineExit findings failOn [] untrusted = 1 := by
+    decidePipelineExit findings failOn toolFailures untrusted = 1 := by
   unfold decidePipelineExit decidePipelineStatus
   have hany : findings.any (findingFailsGate failOn) = true := by
     rw [List.any_eq_true]
@@ -353,9 +370,11 @@ def PipelineResult.toJson (r : PipelineResult) : Json :=
     ("notes", .arr (r.notes.map .str).toArray),
     ("recording_info", r.recordingInfo.getD .null),
     ("hazard_summary", r.hazardSummary.getD .null),
-    ("gpu_replay", r.gpuReplay.getD .null)
+    ("gpu_replay", r.gpuReplay.getD .null),
+    ("checks", r.checks.toJson)
   ]
 
+set_option maxHeartbeats 400000 in
 /-- Headline theorem 5: emitted `findings-v1` JSON always carries `"schema_version": "findings-v1"`. -/
 theorem findingsV1_schema_version (r : PipelineResult) :
     (r.toJson).getObjVal? "schema_version" = .ok (.str "findings-v1") := by
@@ -716,12 +735,12 @@ private def readOptionalFile (path : String) : IO (Option String) := do
     pure none
 
 private def kernelMatchesFilter (opts : PipelineOpts) (kernel : String) : Bool :=
-  let passInclude := match opts.kernelFilter with
-    | none => true
-    | some pat => pat.isEmpty || AIRLean.Rec.Info.matchKernelPattern pat kernel
-  let passSkip := match opts.skipKernel with
-    | none => true
-    | some pat => pat.isEmpty || !AIRLean.Rec.Info.matchKernelPattern pat kernel
+  let incPats := opts.kernelFilter.filter (fun p => !p.isEmpty)
+  let skipPats := opts.skipKernel.filter (fun p => !p.isEmpty)
+  let passInclude :=
+    incPats.isEmpty || incPats.any (fun pat => AIRLean.Rec.Info.matchKernelPattern pat kernel)
+  let passSkip :=
+    !(skipPats.any (fun pat => AIRLean.Rec.Info.matchKernelPattern pat kernel))
   passInclude && passSkip
 
 private def launchViolationToFinding (v : AIRLean.Hazard.TraceExtract.LaunchViolation) :
@@ -1175,10 +1194,47 @@ def analyzeRecordingIO (recPath : String) (opts : PipelineOpts := {}) :
       untrusted := untrusted.push s!"coverage {coverage.full}/{coverage.launches} below required {num}/{den}"
   | none => pure ()
 
+  let (finalFindings, groups) := finalizeFindings opts.suppressions rawFindings.toList
+  let hasActiveFor (srcPred : String → Bool) : Bool :=
+    finalFindings.any fun f => srcPred f.source && findingFailsGate opts.failOn f
+  let stageAStatus : AIRLean.Verdict.StopReasons.CheckStatus :=
+    if !opts.gpu then .notRequested
+    else if hasActiveFor (· == "gpu") then .failed
+    else if gpuReplay?.isSome then .passed
+    else .notRun
+  let stageBStatus : AIRLean.Verdict.StopReasons.CheckStatus :=
+    if !opts.sem then .notRequested
+    else if hasActiveFor (· == "sem") then .failed
+    else if coverage.launches == 0 || claims.nothing then .notRun
+    else if coverage.sampled > 0 || coverage.timeLimited > 0 ||
+            !coverage.notAnalysed.isEmpty || coverage.full < coverage.launches then .incomplete
+    else .passed
+  let stageCStatus : AIRLean.Verdict.StopReasons.CheckStatus :=
+    if !opts.symbolic then .notRequested
+    else if hasActiveFor (· == "symb") then .failed
+    else if coverage.launches == 0 || claims.nothing then .notRun
+    else if notes.any (fun n => n.startsWith "symbolic check skipped") ||
+            coverage.sampled > 0 || coverage.timeLimited > 0 ||
+            !coverage.notAnalysed.isEmpty || coverage.full < coverage.launches then .incomplete
+    else .passed
+  let interDispatchStatus : AIRLean.Verdict.StopReasons.CheckStatus :=
+    if opts.noHazard then .notRequested
+    else if hasActiveFor (fun s => s == "launch" || s == "hazard") then .failed
+    else .passed
+  let checks : AIRLean.Verdict.StopReasons.ChecksMatrix := {
+    stageA := stageAStatus
+    stageB := stageBStatus
+    stageC := stageCStatus
+    stageD := .notRequested
+    interDispatch := interDispatchStatus
+  }
+  if opts.strictComplete then
+    for lbl in incompleteStageLabels checks do
+      untrusted := untrusted.push s!"strict-complete: {lbl}"
+
   let toolFailuresL := toolFailures.toList
   let untrustedL := untrusted.toList
   let notesL := notes.toList
-  let (finalFindings, groups) := finalizeFindings opts.suppressions rawFindings.toList
   let status := decidePipelineStatus finalFindings opts.failOn toolFailuresL untrustedL
   let exitCode := decidePipelineExit finalFindings opts.failOn toolFailuresL untrustedL
   pure (.ok {
@@ -1194,6 +1250,7 @@ def analyzeRecordingIO (recPath : String) (opts : PipelineOpts := {}) :
     recordingInfo := some recInfo.toJson
     hazardSummary := hazardSummary?
     gpuReplay := gpuReplay?
+    checks
   })
 
 end AIRLean.Native.Pipeline

@@ -27,7 +27,7 @@ def _mlx_oob(*, fixed: bool) -> None:
     x = mx.arange(4096, dtype=mx.float32)
     (y,) = kernel(
         inputs=[x], grid=(4096, 1, 1), threadgroup=(256, 1, 1),
-        output_shapes=[(4096,)], output_dtypes=[mx.float32],
+        output_shapes=[(4095 if fixed else 4096,)], output_dtypes=[mx.float32],
     )
     mx.eval(y)
 

@@ -68,6 +68,7 @@ import ctypes
 import functools
 import hashlib
 import json
+import math
 import os
 import sys
 import threading
@@ -76,6 +77,7 @@ import weakref
 import zipfile
 
 _installed = None
+_install_lock = threading.Lock()
 _mode_cls = None
 _thread_hook_installed = False
 _tls = threading.local()
@@ -89,27 +91,66 @@ def _op_enter() -> tuple[int, bool]:
     cannot attribute another thread's dispatches to this call."""
     global _op_active, _op_overlap_gen
     depth = getattr(_tls, "op_depth", 0)
-    _tls.op_depth = depth + 1
     with _op_lock:
         if depth == 0:
             _op_active += 1
             if _op_active > 1:
                 _op_overlap_gen += 1
+        _tls.op_depth = depth + 1
         return _op_overlap_gen, _op_active > 1
+
+
+def _op_is_overlapped(gen0: int, was_concurrent: bool) -> bool:
+    with _op_lock:
+        return was_concurrent or (_op_overlap_gen != gen0) or (_op_active > 1)
 
 
 def _op_exit(gen0: int, was_concurrent: bool) -> bool:
     global _op_active
-    depth = getattr(_tls, "op_depth", 1) - 1
-    _tls.op_depth = max(0, depth)
     with _op_lock:
+        depth = getattr(_tls, "op_depth", 1) - 1
+        _tls.op_depth = max(0, depth)
         overlapped = was_concurrent or (_op_overlap_gen != gen0) or (_op_active > 1)
         if depth == 0 and _op_active > 0:
             _op_active -= 1
         return overlapped
-_MAX_SOURCE_BYTES = 1 << 18      # 256 KiB inline; larger sources emit hash + prefix metadata
-_MAX_MARK_STR = 1 << 19          # max serialized mark string length
-_PREFIX_BYTES = 4096
+
+
+def _pause_resume():
+    try:
+        lib = ctypes.CDLL(None)
+        for fn in (lib.mtlrec_pause, lib.mtlrec_resume):
+            fn.argtypes, fn.restype = [], None
+        return lib.mtlrec_pause, lib.mtlrec_resume
+    except (OSError, AttributeError):
+        return (lambda: None), (lambda: None)
+
+
+def _pop_all(pop, pushed) -> None:
+    with contextlib.suppress(Exception):
+        for p in pushed:
+            pop(p)
+
+
+def _unwind_mode(pd, tm, *, use_pop: bool = True) -> bool:
+    get_m, pop_m = pd._get_current_dispatch_mode, getattr(pd, "_pop_mode", None)
+    push_m = getattr(pd, "_push_mode", None)
+    saved, found = [], False
+    try:
+        while (cur := get_m()) is not None:
+            if cur is tm:
+                pop_m() if (pop_m is not None and use_pop) else cur.__exit__(None, None, None)
+                found = True
+                break
+            pop_m() if pop_m is not None else cur.__exit__(None, None, None)
+            saved.append(cur)
+    finally:
+        for cur in reversed(saved):
+            push_m(cur) if push_m is not None else cur.__enter__()
+    return found
+
+
+_MAX_SOURCE_BYTES, _MAX_MARK_STR, _PREFIX_BYTES = 1 << 18, 1 << 19, 4096
 
 
 def _lib():
@@ -153,7 +194,10 @@ def _module_path(torch):
 
     def path():
         mods = []
-        f = sys._getframe(2)
+        try:
+            f = sys._getframe(2)
+        except ValueError:
+            return None
         while f is not None:
             if f.f_code is call:
                 m = f.f_locals.get("self")
@@ -169,7 +213,7 @@ def _module_path(torch):
 
 def _storage(torch, t):
     """(MTLBuffer pointer, nbytes) of an MPS tensor's storage, or None."""
-    if type(t) is not torch.Tensor and not isinstance(t, torch.nn.Parameter):
+    if type(t) not in (torch.Tensor, torch.nn.Parameter):
         return None             # subclasses: FakeTensor, FunctionalTensor, DTensor, ...
     try:
         if t.device.type != "mps" or t.is_sparse or t.is_nested:
@@ -263,180 +307,175 @@ def _view_keys(torch):
 def install() -> bool:
     """Push the extent-reporting dispatch mode (once). Returns False if unavailable or turned
     off (MTLREC_TORCH_MODE=0); the `compile_shader` wrappers are installed either way."""
-    global _installed
-    if _installed is not None:
-        return True
-    import torch
-    from torch.utils._python_dispatch import TorchDispatchMode
-    try:
-        push, pop, seq, out = _lib()
-    except (OSError, AttributeError):
-        return False            # recorder dylib not loaded
+    global _installed, _mode_cls, _thread_hook_installed
+    with _install_lock:
+        if _installed is not None:
+            return bool(_installed)
+        import torch
+        from torch.utils._python_dispatch import TorchDispatchMode
+        if (prev := getattr(torch, "_airlean_torch_installed", None)) is not None:
+            _installed = prev
+            return bool(prev)
+        try:
+            push, pop, seq, out = _lib()
+        except (OSError, AttributeError):
+            return False            # recorder dylib not loaded
 
-    site = sys.modules.get("_airlean_site")
-    mark = _mark() if site is not None else None
+        site = sys.modules.get("_airlean_site")
+        mark = _mark() if site is not None else None
 
-    def lib_mark(mode: bool) -> bool:
-        # the reader gives aten op sites this version (the owner of PyTorch's kernels), and the
-        # coverage block says whether PyTorch ran under the mode
-        if mark is not None:
-            try:
-                mark(b"airlean:lib " + json.dumps({"torch": str(torch.__version__), "mode": mode}).encode())
-            except Exception:  # noqa: BLE001 - only the labels are lost
-                pass
-        return mode
+        def lib_mark(mode: bool) -> bool:
+            if mark is not None:
+                with contextlib.suppress(Exception):
+                    mark(b"airlean:lib " + json.dumps({"torch": str(torch.__version__), "mode": mode}).encode())
+            return mode
 
-    if site is not None:
-        site.skip(os.path.dirname(os.path.abspath(torch.__file__)))
-        module_path = _module_path(torch)
-    _wrap_shader_kernels(torch, push, pop, seq, mark, site)
-    try:
-        _wrap_compile_shader(torch)
-    except Exception:  # noqa: BLE001 - only the source lines are lost
-        pass
-    if os.environ.get("MTLREC_TORCH_MODE") == "0":
-        return lib_mark(False)  # `--no-torch-mode`: aten ops get no extents and no lines
-    has_ignore_compile = hasattr(TorchDispatchMode, "ignore_compile_internals")
+        if site is not None:
+            site.skip(os.path.dirname(os.path.abspath(torch.__file__)))
+            module_path = _module_path(torch)
+        _wrap_shader_kernels(torch, push, pop, seq, mark, site)
+        with contextlib.suppress(Exception):
+            _wrap_compile_shader(torch)
+        if os.environ.get("MTLREC_TORCH_MODE") == "0":
+            _installed = False
+            with contextlib.suppress(Exception):
+                torch._airlean_torch_installed = False
+            return lib_mark(False)
+        has_ignore_compile = hasattr(TorchDispatchMode, "ignore_compile_internals")
+        HOP = getattr(getattr(torch, "_ops", None), "HigherOrderOperator", None)
+        tls_keys = _view_keys(torch)
+        cpu_chk = (
+            _CpuCrossCheck(torch, mark)
+            if mark is not None and os.environ.get("MTLREC_CPU_CHECK", "1") != "0" else None
+        )
 
-    HOP = getattr(getattr(torch, "_ops", None), "HigherOrderOperator", None)
-    tls_keys = _view_keys(torch)
-    cpu_chk = (_CpuCrossCheck(torch, mark)
-               if mark is not None and os.environ.get("MTLREC_CPU_CHECK", "1") != "0"
-               else None)
+        class _ExtentMode(TorchDispatchMode):
+            supports_higher_order_operators = True
 
-    class _ExtentMode(TorchDispatchMode):
-        # Higher-order operators (flex_attention, cond, while_loop, ...) reach a mode only if
-        # it says it supports them; otherwise calling one eagerly under the recorder raises
-        # NotImplementedError ("no rule registered for HigherOrderOperator ..."), so the
-        # recorder would change the program. They pass through unchanged (the mode is popped
-        # while __torch_dispatch__ runs, so the aten ops inside get no extents).
-        supports_higher_order_operators = True
+            @classmethod
+            def ignore_compile_internals(cls) -> bool:
+                return True
 
-        @classmethod
-        def ignore_compile_internals(cls) -> bool:
-            # off while torch.compile traces and compiles, on while the compiled code runs:
-            # an ordinary mode on the stack makes Dynamo skip every frame (eager fallback),
-            # which would change what Inductor programs dispatch
-            return True
-
-        def __torch_dispatch__(self, func, types, args=(), kwargs=None):
-            kwargs = kwargs or {}
-            if getattr(_tls, "in_cpu_check", False) or (HOP is not None and isinstance(func, HOP)) or not hasattr(func, "_schema"):
-                return func(*args, **kwargs)
-            pushed = []
-            read_views: dict = {}
-            writes: set = set()
-            s0 = -1
-            gen0, was_conc = _op_enter()
-            try:
-                schema = func._schema
-                reads = []
-                for i, a in enumerate(schema.arguments):
-                    if i < len(args) and not a.kwarg_only:
-                        v = args[i]
-                    elif a.name in kwargs:
-                        v = kwargs[a.name]
-                    else:
-                        continue
-                    w = a.alias_info is not None and a.alias_info.is_write
-                    for t in _tensors(torch, v):
-                        s = _storage(torch, t)
-                        if s is None:
-                            continue
-                        if w:
-                            writes.add(s[0])
-                        else:
-                            reads.append(s)
-                            vd = _view_desc(t, s[1])
-                            # Always record None for full-storage reads regardless of arg order
-                            # so a full-storage arg before a partial view cancels view emission.
-                            read_views.setdefault(s[0], []).append(vd)
-                seen = set()
-                for p, n in reads:
-                    if p in writes or p in seen:
-                        continue
-                    seen.add(p)
-                    push(p, n)
-                    pushed.append(p)
-                s0 = seq()
-            except Exception:  # noqa: BLE001 - never change the program's behaviour:
-                # no extents for this op
+            def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+                kwargs = kwargs or {}
+                if (
+                    getattr(_tls, "in_cpu_check", False)
+                    or (HOP is not None and isinstance(func, HOP))
+                    or not hasattr(func, "_schema")
+                ):
+                    gen0, was_conc = _op_enter()
+                    try:
+                        with tls_keys():
+                            return func(*args, **kwargs)
+                    finally:
+                        _op_exit(gen0, was_conc)
+                pushed, read_views, writes = [], {}, set()
+                has_write, s0, s1, ok, overlapped, res = False, -1, -1, False, True, None
+                gen0, was_conc = _op_enter()
                 try:
-                    for p in pushed:
-                        pop(p)
-                except Exception:  # noqa: BLE001
-                    pass
-                pushed = []
-                s0 = -1
-            try:
-                with tls_keys():
-                    res = func(*args, **kwargs)
-            finally:
-                try:
-                    for p in pushed:
-                        pop(p)
-                except Exception:  # noqa: BLE001
-                    pass
-                overlapped = _op_exit(gen0, was_conc)
-            if s0 >= 0 and not overlapped:
-                s1 = -1
-                try:
-                    s1 = seq()
-                    if mark is not None and s1 > s0:
+                    try:
+                        reads = []
+                        for i, a in enumerate(func._schema.arguments):
+                            if i < len(args) and not a.kwarg_only:
+                                v = args[i]
+                            elif a.name in kwargs:
+                                v = kwargs[a.name]
+                            else:
+                                continue
+                            w = a.alias_info is not None and a.alias_info.is_write
+                            has_write |= w
+                            for t in _tensors(torch, v):
+                                if (s := _storage(torch, t)) is None:
+                                    continue
+                                if w:
+                                    writes.add(s[0])
+                                else:
+                                    reads.append(s)
+                                    read_views.setdefault(s[0], []).append(_view_desc(t, s[1]))
+                        max_reads: dict[int, int] = {}
+                        for p, n in reads:
+                            if p not in writes and n > max_reads.get(p, -1):
+                                max_reads[p] = n
+                        for p, n in max_reads.items():
+                            push(p, n)
+                            pushed.append(p)
+                        s0 = seq()
+                    except Exception:  # noqa: BLE001
+                        _pop_all(pop, pushed)
+                        pushed, read_views, s0 = [], {}, -1
+                    with tls_keys():
+                        res = func(*args, **kwargs)
+                        ok = True
+                finally:
+                    _pop_all(pop, pushed)
+                    if ok and s0 >= 0:
+                        with contextlib.suppress(Exception):
+                            s1 = seq()
+                            if s1 > s0 and not _op_is_overlapped(gen0, was_conc):
+                                max_out: dict[int, int] = {}
+                                for t in (res if isinstance(res, (list, tuple)) else (res,)):
+                                    for x in _tensors(torch, t):
+                                        if (s := _storage(torch, x)) is not None and s[1] > max_out.get(s[0], -1):
+                                            max_out[s[0]] = s[1]
+                                for p, n in max_out.items():
+                                    out(p, n, s0)
+                    overlapped = _op_exit(gen0, was_conc)
+                if ok and s1 > s0 >= 0 and not overlapped and mark is not None:
+                    with contextlib.suppress(Exception):
                         site.write(mark, s0, s1, op=str(func), module=module_path())
                         _emit_views(mark, s0, s1, read_views, writes)
-                except Exception:  # noqa: BLE001
-                    pass
-                try:
-                    flat = res if isinstance(res, (list, tuple)) else (res,)
-                    done = set()
-                    for t in flat:
-                        for x in _tensors(torch, t):
-                            s = _storage(torch, x)
-                            if s is not None and s[0] not in done:
-                                done.add(s[0])
-                                out(s[0], s[1], s0)
-                except Exception:  # noqa: BLE001
-                    pass
-                try:
-                    if mark is not None and s1 > s0 and cpu_chk is not None and not writes:
-                        cpu_chk.maybe_check(func, args, kwargs, res, s0, s1)
-                except Exception:  # noqa: BLE001
-                    pass
-            return res
+                    if cpu_chk is not None and not has_write and not writes:
+                        with contextlib.suppress(Exception):
+                            cpu_chk.maybe_check(func, args, kwargs, res, s0, s1)
+                return res
 
-    global _mode_cls, _thread_hook_installed
-    _mode_cls = _ExtentMode
-    m = _ExtentMode()
-    m.__enter__()
-    _installed = m
-    if not _thread_hook_installed:
-        _orig_bootstrap = threading.Thread._bootstrap_inner
+        _mode_cls = _ExtentMode
+        m = _ExtentMode()
+        m.__enter__()
+        _tls.mode = _installed = m
+        with contextlib.suppress(Exception):
+            torch._airlean_torch_installed = m
+        if not _thread_hook_installed:
+            import torch.utils._python_dispatch as _pd
 
-        def _bootstrap_with_mode(self):
-            cls = _mode_cls
-            if cls is not None and _installed is not False:
-                with cls():
-                    return _orig_bootstrap(self)
-            return _orig_bootstrap(self)
+            _push_mode, _pop_mode = getattr(_pd, "_push_mode", None), getattr(_pd, "_pop_mode", None)
+            _use_tls = None not in (_push_mode, _pop_mode, getattr(_pd, "_get_current_dispatch_mode", None))
+            _orig_bootstrap = threading.Thread._bootstrap_inner
 
-        threading.Thread._bootstrap_inner = _bootstrap_with_mode
-        _thread_hook_installed = True
-    if not has_ignore_compile and hasattr(torch, "compile"):
-        # On PyTorch < 2.9, exit the dispatch mode before torch.compile so Dynamo still compiles.
-        _orig_compile = torch.compile
+            def _bootstrap_with_mode(self):
+                cls = _mode_cls
+                with _install_lock:
+                    active = _installed is not False
+                if cls is not None and active:
+                    tm = cls()
+                    _push_mode(tm) if _use_tls else tm.__enter__()
+                    _tls.mode = tm
+                    try:
+                        return _orig_bootstrap(self)
+                    finally:
+                        if getattr(_tls, "mode", None) is tm:
+                            _tls.mode = None
+                            with contextlib.suppress(Exception):
+                                _unwind_mode(_pd, tm, use_pop=True) if _use_tls else tm.__exit__(None, None, None)
+                return _orig_bootstrap(self)
 
-        def _compile_no_mode(*cargs, **ckwargs):
-            global _installed
-            if _installed is m:
-                try:
-                    m.__exit__(None, None, None)
-                except Exception:  # noqa: BLE001
-                    pass
-                _installed = False
-            return _orig_compile(*cargs, **ckwargs)
-        torch.compile = functools.wraps(_orig_compile)(_compile_no_mode)
-    return lib_mark(True)
+            threading.Thread._bootstrap_inner = _bootstrap_with_mode
+            _thread_hook_installed = True
+        if not has_ignore_compile and hasattr(torch, "compile"):
+            _orig_compile = torch.compile
+
+            def _compile_no_mode(*cargs, **ckwargs):
+                global _installed
+                with _install_lock:
+                    _installed = False
+                if (tm := getattr(_tls, "mode", None)) is not None:
+                    with contextlib.suppress(Exception):
+                        import torch.utils._python_dispatch as _pd
+                        if _unwind_mode(_pd, tm, use_pop=threading.current_thread() is not threading.main_thread()):
+                            _tls.mode = None
+                return _orig_compile(*cargs, **ckwargs)
+            torch.compile = functools.wraps(_orig_compile)(_compile_no_mode)
+        return lib_mark(True)
 
 
 _shader_lib_src: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
@@ -449,7 +488,7 @@ def _wrap_compile_shader(torch) -> None:
     source of each returned `_mps_ShaderLibrary` / `_mps_MetalKernel` for `airlean:kcall`."""
     global _shader_getattr_wrapped
     compile_shader = getattr(getattr(torch, "mps", None), "compile_shader", None)
-    if compile_shader is None:
+    if compile_shader is None or getattr(compile_shader, "_airlean_wrapped", False):
         return
     mark = _mark()
 
@@ -508,7 +547,9 @@ def _wrap_compile_shader(torch) -> None:
         except Exception:  # noqa: BLE001
             pass
         return lib
-    torch.mps.compile_shader = functools.wraps(compile_shader)(wrapped)
+    wrapped_fn = functools.wraps(compile_shader)(wrapped)
+    wrapped_fn._airlean_wrapped = True  # type: ignore[attr-defined]
+    torch.mps.compile_shader = wrapped_fn
 
 
 def _wrap_shader_kernels(torch, push, pop, seq, mark, site) -> None:
@@ -518,60 +559,49 @@ def _wrap_shader_kernels(torch, push, pop, seq, mark, site) -> None:
     if cls is None:
         return
     call = cls.__call__
+    if getattr(call, "_airlean_wrapped", False):
+        return
 
     def __call__(self, *args, **kwargs):
-        pushed = []
-        arg_views: dict = {}
-        dup_ptrs: set = set()
-        s0 = -1
+        pushed, arg_views, dup_ptrs, s0, s1, overlapped = [], {}, set(), -1, -1, True
         gen0, was_conc = _op_enter()
         try:
-            s0 = seq()
-            for v in (*args, *kwargs.values()):
-                for t in _tensors(torch, v):
-                    s = _storage(torch, t)
-                    if s is not None:
-                        push(*s)
-                        if s[0] in pushed:
-                            dup_ptrs.add(s[0])
-                        pushed.append(s[0])
-                        vd = _view_desc(t, s[1])
-                        arg_views.setdefault(s[0], []).append(vd)
-        except Exception:  # noqa: BLE001 - no extents for this call; what was pushed is popped
-            pass
-        try:
+            try:
+                s0 = seq()
+                for v in (*args, *kwargs.values()):
+                    for t in _tensors(torch, v):
+                        if (s := _storage(torch, t)) is not None:
+                            push(*s)
+                            if s[0] in pushed:
+                                dup_ptrs.add(s[0])
+                            pushed.append(s[0])
+                            arg_views.setdefault(s[0], []).append(_view_desc(t, s[1]))
+            except Exception:  # noqa: BLE001
+                _pop_all(pop, pushed)
+                pushed, arg_views, dup_ptrs, s0 = [], {}, set(), -1
             return call(self, *args, **kwargs)
         finally:
-            overlapped = _op_exit(gen0, was_conc)
+            _pop_all(pop, pushed)
             try:
-                for p in pushed:
-                    pop(p)
                 s1 = seq() if mark is not None and s0 >= 0 else s0
-                if s1 > s0:
+            except Exception:  # noqa: BLE001
+                s1 = s0
+            overlapped = _op_exit(gen0, was_conc)
+            with contextlib.suppress(Exception):
+                if s1 > s0 >= 0:
                     if not overlapped:
                         if site is not None:
                             site.write(mark, s0, s1, op="compile_shader")
                         _emit_views(mark, s0, s1, arg_views, dup_ptrs)
-                    kinfo = _shader_kern_info.get(self)
-                    if kinfo is not None and mark is not None:
-                        kname, ksrc_meta = kinfo
-                        if isinstance(ksrc_meta, dict):
-                            ksrc = ksrc_meta.get("source")
-                            k_trunc = bool(ksrc_meta.get("truncated"))
-                            k_sha = ksrc_meta.get("source_sha256")
-                            k_len = ksrc_meta.get("source_len")
-                        else:
-                            ksrc = ksrc_meta
-                            k_trunc = False
-                            k_sha = None
-                            k_len = len(ksrc) if isinstance(ksrc, str) else 0
+                    if (kinfo := _shader_kern_info.get(self)) is not None and mark is not None:
+                        kname, km = kinfo
+                        is_d = isinstance(km, dict)
+                        ksrc, k_trunc = (km.get("source"), bool(km.get("truncated"))) if is_d else (km, False)
+                        k_sha = km.get("source_sha256") if is_d else None
+                        k_len = km.get("source_len") if is_d else (len(ksrc) if isinstance(ksrc, str) else 0)
                         kpayload = {
-                            "api": "compile_shader",
-                            "name": kname,
-                            "source": ksrc,
-                            "s0": int(s0),
-                            "s1": int(s1),
-                            "lazy": False,
+                            "api": "compile_shader", "name": kname, "source": ksrc,
+                            "s0": int(s0), "s1": int(s1), "lazy": False,
                             **({"concurrent": True} if overlapped else {}),
                         }
                         if k_trunc:
@@ -582,20 +612,20 @@ def _wrap_shader_kernels(torch, push, pop, seq, mark, site) -> None:
                                 kpayload["source_len"] = k_len
                         krec = json.dumps(kpayload, separators=(",", ":"))
                         if len("airlean:kcall ") + len(krec) > _MAX_MARK_STR and isinstance(ksrc, str):
-                            kpayload["source"] = ksrc[:_PREFIX_BYTES]
-                            kpayload["truncated"] = True
-                            kpayload["source_sha256"] = k_sha or hashlib.sha256(
-                                ksrc.encode("utf-8", errors="replace")
-                            ).hexdigest()
-                            kpayload["source_len"] = k_len or len(ksrc)
+                            sha = k_sha or hashlib.sha256(ksrc.encode("utf-8", errors="replace")).hexdigest()
+                            kpayload.update(
+                                source=ksrc[:_PREFIX_BYTES], truncated=True,
+                                source_sha256=sha, source_len=k_len or len(ksrc),
+                            )
                             krec = json.dumps(kpayload, separators=(",", ":"))
                         mark(b"airlean:kcall " + krec.encode())
-            except Exception:  # noqa: BLE001
-                pass
+    __call__._airlean_wrapped = True  # type: ignore[attr-defined]
     cls.__call__ = __call__
 
 
 def _json_scalar(v):
+    if isinstance(v, float) and not math.isfinite(v):
+        return "nan" if math.isnan(v) else ("inf" if v > 0 else "-inf")
     if v is None or isinstance(v, (bool, int, float, str)):
         return v
     if isinstance(v, (list, tuple)):
@@ -629,12 +659,18 @@ class _CpuCrossCheck:
         "aten.slice", "aten.select", "aten.expand", "aten.squeeze", "aten.unsqueeze",
         "aten.as_strided", "aten.contiguous", "aten.resize", "aten.set_", "aten.fill_",
         "aten.zero_", "aten.lift_fresh", "aten.pin_memory", "aten._local_scalar_dense",
-        "aten.item", "aten.is_same_size",
+        "aten.item", "aten.is_same_size", "aten.scatter.", "aten.scatter_reduce.",
+    )
+    TIE_INDEX_PREFIXES = (
+        "aten.topk.", "aten.kthvalue.", "aten.mode.", "aten.median.", "aten.nanmedian.",
     )
 
     def __init__(self, torch, mark):
         self.torch = torch
         self.mark = mark
+        self._pause, self._resume = _pause_resume()
+        self.tls_keys = _view_keys(torch)
+        self._lock = threading.Lock()
         self.seen: set = set()
         self.checked = 0
         self.diff_n = 0
@@ -643,12 +679,37 @@ class _CpuCrossCheck:
         self.bundle_dir = os.path.join(os.path.dirname(os.path.abspath(out)), "opcheck") if out else None
         self.run_id = f"{os.getpid()}-{time.time_ns()}"
 
-    def _skip_op(self, name: str) -> bool:
-        if any(name.startswith(p) for p in self.SKIP_PREFIXES):
-            return True
-        # Skip in-place ops ending with '_' before overload dot
+    @staticmethod
+    def _arg_val(func, args, kwargs, arg_name: str, default=None):
+        if arg_name in kwargs:
+            return kwargs[arg_name]
+        with contextlib.suppress(Exception):
+            for i, a in enumerate(func._schema.arguments):
+                if a.name == arg_name:
+                    return args[i] if i < len(args) and not a.kwarg_only else default
+        return default
+
+    def _skip_op(self, name: str, func=None, args=(), kwargs=None) -> bool:
         base = name.split(".")[1] if "." in name else name
-        return base.endswith("_")
+        if any(name.startswith(p) for p in self.SKIP_PREFIXES) or base.endswith("_"):
+            return True
+        if func is None:
+            return False
+        kw = kwargs or {}
+        return (
+            (name.startswith("aten.index_put.") and not bool(self._arg_val(func, args, kw, "accumulate", False)))
+            or (
+                name.startswith(("aten._unique", "aten.unique_consecutive"))
+                and not bool(self._arg_val(func, args, kw, "sorted", True))
+            )
+            or (name.startswith("aten.argsort.") and not bool(self._arg_val(func, args, kw, "stable", False)))
+        )
+
+    def _skip_output_idx(self, name: str, func, args, kwargs, out_idx: int) -> bool:
+        return out_idx == 1 and (
+            name.startswith(self.TIE_INDEX_PREFIXES)
+            or (name.startswith("aten.sort.") and not bool(self._arg_val(func, args, kwargs, "stable", False)))
+        )
 
     def _to_cpu_arg(self, v, total: list):
         torch = self.torch
@@ -707,6 +768,12 @@ class _CpuCrossCheck:
                 "n_total": int(c_cpu.numel()),
                 "g_cpu": g_cpu,
                 "c_cpu": c_cpu,
+            }
+        if g_cpu.dtype != c_cpu.dtype:
+            return {
+                "kind": "dtype", "where": [], "gpu_val": str(g_cpu.dtype).replace("torch.", ""),
+                "cpu_val": str(c_cpu.dtype).replace("torch.", ""), "n_bad": int(g_cpu.numel()),
+                "n_total": int(c_cpu.numel()), "g_cpu": g_cpu, "c_cpu": c_cpu,
             }
         if g_cpu.numel() == 0 or g_cpu.numel() > self.MAX_ELEMS:
             return None
@@ -781,170 +848,192 @@ class _CpuCrossCheck:
             flat //= s
         return tuple(reversed(out))
 
-    def _save_bundle(self, name: str, c_args, c_kwargs, cmp_info: dict, out_idx: int, reps: int) -> str | None:
-        if not self.bundle_dir:
+    @staticmethod
+    def _storage_bytes(st) -> bytes:
+        return ctypes.string_at(st.data_ptr(), n) if (n := int(st.nbytes())) else b""
+
+    def _save_bundle(self, name: str, raw_args, raw_kwargs, cmp_info: dict, out_idx: int, reps: int) -> str | None:
+        out = os.environ.get("MTLREC_OUT", "")
+        bdir = os.path.join(os.path.dirname(os.path.abspath(out)), "opcheck") if out else self.bundle_dir
+        if not bdir:
             return None
-        torch = self.torch
+        torch, tmp_path = self.torch, None
         try:
-            os.makedirs(self.bundle_dir, exist_ok=True)
-            self.diff_n += 1
-            path = os.path.join(self.bundle_dir, f"op-{self.run_id}-{self.diff_n}.zip")
-            tensors: dict = {}
+            os.makedirs(bdir, exist_ok=True)
+            with self._lock:
+                self.diff_n += 1
+                diff_idx = self.diff_n
+            pid = os.getpid()
+            path = os.path.join(bdir, f"op-{pid}-{self.run_id}-{diff_idx}.zip")
+            tmp_path = f"{path}.{pid}.{threading.get_ident()}.tmp"
+            tensors: dict[str, bytes] = {}
+            t_counter = [0]
 
-            def pack_tensor(key: str, t):
-                tc = t.detach().to("cpu")
-                st = tc.untyped_storage()
-                # Copy only storage bytes if reasonable; else materialize contiguous
-                if st.nbytes() <= 16 * 1024 * 1024:
-                    raw = bytes(st)
-                    desc = {
-                        "__tensor__": key,
-                        "dtype": str(tc.dtype).replace("torch.", ""),
-                        "shape": [int(s) for s in tc.shape],
-                        "strides": [int(s) for s in tc.stride()],
-                        "offset": int(tc.storage_offset()),
-                    }
+            def pack_tensor(key: str | None, t):
+                if key is None:
+                    key, t_counter[0] = f"t{t_counter[0]}", t_counter[0] + 1
+                td = t.detach()
+                if getattr(td, "_is_zerotensor", lambda: False)():
+                    td = td.clone()
+                st, isz = td.untyped_storage(), int(td.element_size())
+                nbytes = int(st.nbytes())
+                can_raw = (
+                    nbytes <= 16 * 1024 * 1024 and not td.is_neg() and not td.is_conj()
+                    and (isz <= 1 or nbytes % isz == 0)
+                )
+                if can_raw:
+                    src, raw = td, self._storage_bytes(st.cpu())
                 else:
-                    cc = tc.contiguous()
-                    raw = bytes(cc.untyped_storage())
-                    desc = {
-                        "__tensor__": key,
-                        "dtype": str(cc.dtype).replace("torch.", ""),
-                        "shape": [int(s) for s in cc.shape],
-                        "strides": [int(s) for s in cc.stride()],
-                        "offset": 0,
-                    }
+                    src = td.to("cpu").clone(memory_format=torch.contiguous_format)
+                    raw = self._storage_bytes(src.untyped_storage())
                 tensors[key] = raw
-                return desc
+                return {
+                    "__tensor__": key, "dtype": str(src.dtype).replace("torch.", ""),
+                    "shape": [int(s) for s in src.shape], "strides": [int(s) for s in src.stride()],
+                    "offset": int(src.storage_offset()),
+                }
 
-            def encode(v, prefix: str):
+            def encode(v):
                 if isinstance(v, torch.Tensor):
-                    return pack_tensor(prefix, v)
+                    return pack_tensor(None, v)
+                for cls, tag, strip in (
+                    (torch.dtype, "__dtype__", True), (torch.device, "__device__", False),
+                    (torch.memory_format, "__memory_format__", True), (torch.layout, "__layout__", True),
+                ):
+                    if isinstance(v, cls):
+                        return {tag: str(v).replace("torch.", "") if strip else str(v)}
+                if isinstance(v, float) and not math.isfinite(v):
+                    return {"__float__": "nan" if math.isnan(v) else ("inf" if v > 0 else "-inf")}
                 if isinstance(v, (list, tuple)):
-                    return {"__seq__": [encode(x, f"{prefix}_{j}") for j, x in enumerate(v)]}
-                s = _json_scalar(v)
-                return None if s is _UNSER else s
+                    xs = [encode(x) for x in v]
+                    return _UNSER if any(x is _UNSER for x in xs) else {"__seq__": xs}
+                return _json_scalar(v)
 
-            args_enc = [encode(a, f"a{i}") for i, a in enumerate(c_args)]
-            kw_enc = {k: encode(v, f"k_{k}") for k, v in c_kwargs.items()}
-            g_desc = pack_tensor("gpu_out", cmp_info["g_cpu"])
-            c_desc = pack_tensor("cpu_out", cmp_info["c_cpu"])
+            args_enc = [encode(a) for a in raw_args]
+            kw_enc = {k: encode(v) for k, v in raw_kwargs.items()}
+            if any(a is _UNSER for a in args_enc) or any(v is _UNSER for v in kw_enc.values()):
+                return None
             meta = {
-                "op": name,
-                "args": args_enc,
-                "kwargs": kw_enc,
-                "out_idx": out_idx,
-                "kind": cmp_info["kind"],
-                "where": cmp_info["where"],
-                "gpu_out": g_desc,
-                "cpu_out": c_desc,
-                "reps": reps,
-                "python": sys.executable,
+                "op": name, "args": args_enc, "kwargs": kw_enc, "out_idx": out_idx,
+                "kind": cmp_info["kind"], "where": cmp_info["where"],
+                "gpu_out": pack_tensor("gpu_out", cmp_info["g_cpu"]),
+                "cpu_out": pack_tensor("cpu_out", cmp_info["c_cpu"]),
+                "reps": reps, "python": sys.executable,
             }
-            with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_STORED) as zf:
-                zf.writestr("meta.json", json.dumps(meta))
+            with zipfile.ZipFile(tmp_path, "w", compression=zipfile.ZIP_STORED) as zf:
+                zf.writestr("meta.json", json.dumps(meta, allow_nan=False))
                 for k, raw in tensors.items():
                     zf.writestr(f"{k}.bin", raw)
+            os.replace(tmp_path, path)
+            tmp_path = None
             return path
         except Exception:  # noqa: BLE001
+            if tmp_path is not None:
+                with contextlib.suppress(OSError):
+                    os.unlink(tmp_path)
             return None
 
     def maybe_check(self, func, args, kwargs, res, s0: int, s1: int) -> None:
-        if self.checked >= self.MAX_OPS or self.spent >= self.MAX_TIME_S:
-            return
-        name = str(func)
-        if self._skip_op(name):
-            return
-        try:
-            if any("Generator" in str(a.type) for a in func._schema.arguments):
+        with self._lock:
+            if self.checked >= self.MAX_OPS or self.spent >= self.MAX_TIME_S:
                 return
-        except Exception:  # noqa: BLE001
-            pass
+        name = str(func)
+        if self._skip_op(name, func, args, kwargs):
+            return
+        with contextlib.suppress(Exception):
+            if any(
+                "Generator" in str(a.type) or (a.alias_info is not None and a.alias_info.is_write)
+                for a in func._schema.arguments
+            ):
+                return
         torch = self.torch
-        # Build signature from op name and tensor shapes/dtypes (including nested lists/tuples and kwargs)
-        sig_parts = [name]
-        has_mps = False
+        sig_parts, has_mps = [name], False
         for t in _tensors(torch, args):
-            if t.device.type == "mps":
-                has_mps = True
+            has_mps |= t.device.type == "mps"
             sig_parts.append(f"{tuple(t.shape)}:{t.dtype}:{t.is_contiguous()}")
         for k in sorted(kwargs):
             for t in _tensors(torch, kwargs[k]):
-                if t.device.type == "mps":
-                    has_mps = True
+                has_mps |= t.device.type == "mps"
                 sig_parts.append(f"{k}={tuple(t.shape)}:{t.dtype}:{t.is_contiguous()}")
         if not has_mps:
             return
         sig = tuple(sig_parts)
-        if sig in self.seen:
-            return
-        self.seen.add(sig)
-        t0 = time.monotonic()
+        with self._lock:
+            if self.checked >= self.MAX_OPS or self.spent >= self.MAX_TIME_S or sig in self.seen:
+                return
+            self.seen.add(sig)
+        t0, pending_mark = time.monotonic(), None
         _tls.in_cpu_check = True
         try:
-            total = [0]
-            c_args = tuple(self._to_cpu_arg(a, total) for a in args)
-            if any(a is _UNSER for a in c_args):
-                return
-            c_kwargs = {k: self._to_cpu_arg(v, total) for k, v in kwargs.items()}
-            if any(v is _UNSER for v in c_kwargs.values()):
-                return
-            self.checked += 1
-            with torch.no_grad():
-                c_res = self._run_cpu(name, func, c_args, c_kwargs)
-            if c_res is None:
-                return
-            g_list = res if isinstance(res, (list, tuple)) else (res,)
-            c_list = c_res if isinstance(c_res, (list, tuple)) else (c_res,)
-            for out_idx, (gt, ct) in enumerate(zip(g_list, c_list)):
-                cmp_info = self._compare(gt, ct)
-                if cmp_info is None:
-                    continue
-                # Determinism check: 2 extra GPU runs (total 3/3) only when mismatch seen
-                reps = 1
-                g0_cpu = cmp_info["g_cpu"]
-                for _ in range(2):
+            with contextlib.suppress(Exception):
+                torch.mps.synchronize()
+            g_chk, c_chk = _op_enter()
+            self._pause()
+            try:
+                with self.tls_keys():
+                    total = [0]
+                    c_args = tuple(self._to_cpu_arg(a, total) for a in args)
+                    c_kwargs = {k: self._to_cpu_arg(v, total) for k, v in kwargs.items()}
+                    if any(a is _UNSER for a in c_args) or any(v is _UNSER for v in c_kwargs.values()):
+                        return
+                    with self._lock:
+                        if self.checked >= self.MAX_OPS:
+                            return
+                        self.checked += 1
                     with torch.no_grad():
-                        r_rep = func(*args, **kwargs)
-                    rl = r_rep if isinstance(r_rep, (list, tuple)) else (r_rep,)
-                    if out_idx < len(rl) and isinstance(rl[out_idx], torch.Tensor):
-                        gr = rl[out_idx].detach().to("cpu")
-                        if tuple(gr.shape) == tuple(g0_cpu.shape):
-                            if gr.dtype.is_floating_point:
-                                eq = bool(((gr == g0_cpu) | (torch.isnan(gr) & torch.isnan(g0_cpu))).all())
-                            else:
-                                eq = bool(torch.equal(gr, g0_cpu))
-                            if eq:
-                                reps += 1
-                in_dt = next((str(a.dtype).replace("torch.", "") for a in args
-                              if isinstance(a, torch.Tensor) and a.device.type == "mps"), "")
-                out_dt = str(g0_cpu.dtype).replace("torch.", "")
-                bundle = self._save_bundle(name, c_args, c_kwargs, cmp_info, out_idx, reps)
-                rec = {
-                    "op": name,
-                    "lo": s0,
-                    "hi": s1,
-                    "out_idx": out_idx,
-                    "kind": cmp_info["kind"],
-                    "dtype": in_dt,
-                    "out_dtype": out_dt,
-                    "where": cmp_info["where"],
-                    "gpu_val": cmp_info["gpu_val"],
-                    "cpu_val": cmp_info["cpu_val"],
-                    "n_bad": cmp_info["n_bad"],
-                    "n_total": cmp_info["n_total"],
-                    "reps": reps,
-                    "bundle": bundle,
-                }
-                if "max_abs" in cmp_info:
-                    rec["max_abs"] = cmp_info["max_abs"]
-                self.mark(b"airlean:opdiff " + json.dumps(rec, separators=(",", ":")).encode())
-                break
-        except Exception:  # noqa: BLE001 - CPU unsupported or error: never affect program
+                        c_res = self._run_cpu(name, func, c_args, c_kwargs)
+                    if c_res is None:
+                        return
+                    g_list = res if isinstance(res, (list, tuple)) else (res,)
+                    c_list = c_res if isinstance(c_res, (list, tuple)) else (c_res,)
+                    for out_idx, (gt, ct) in enumerate(zip(g_list, c_list)):
+                        if self._skip_output_idx(name, func, args, kwargs, out_idx):
+                            continue
+                        if (cmp_info := self._compare(gt, ct)) is None:
+                            continue
+                        reps, g0_cpu = 1, cmp_info["g_cpu"]
+                        for _ in range(2):
+                            with torch.no_grad():
+                                r_rep = func(*args, **kwargs)
+                            rl = r_rep if isinstance(r_rep, (list, tuple)) else (r_rep,)
+                            if out_idx < len(rl) and isinstance(rl[out_idx], torch.Tensor):
+                                gr = rl[out_idx].detach().to("cpu")
+                                if tuple(gr.shape) == tuple(g0_cpu.shape) and gr.dtype == g0_cpu.dtype:
+                                    eq = (
+                                        ((gr == g0_cpu) | (torch.isnan(gr) & torch.isnan(g0_cpu))).all()
+                                        if gr.dtype.is_floating_point else torch.equal(gr, g0_cpu)
+                                    )
+                                    reps += int(bool(eq))
+                        in_dt = next(
+                            (str(t.dtype).replace("torch.", "") for t in _tensors(torch, (args, kwargs))
+                             if t.device.type == "mps"),
+                            "",
+                        )
+                        rec = {
+                            "op": name, "lo": s0, "hi": s1, "out_idx": out_idx, "kind": cmp_info["kind"],
+                            "dtype": in_dt, "out_dtype": str(g0_cpu.dtype).replace("torch.", ""),
+                            "where": cmp_info["where"], "gpu_val": _json_scalar(cmp_info["gpu_val"]),
+                            "cpu_val": _json_scalar(cmp_info["cpu_val"]), "n_bad": cmp_info["n_bad"],
+                            "n_total": cmp_info["n_total"], "reps": reps,
+                            "bundle": self._save_bundle(name, args, kwargs, cmp_info, out_idx, reps),
+                            **({"max_abs": _json_scalar(cmp_info["max_abs"])} if "max_abs" in cmp_info else {}),
+                        }
+                        payload = json.dumps(rec, separators=(",", ":"), allow_nan=False).encode()
+                        pending_mark = b"airlean:opdiff " + payload
+                        break
+            finally:
+                with contextlib.suppress(Exception):
+                    torch.mps.synchronize()
+                self._resume()
+                _op_exit(g_chk, c_chk)
+            if pending_mark is not None:
+                self.mark(pending_mark)
+        except Exception:  # noqa: BLE001
             pass
         finally:
             _tls.in_cpu_check = False
-            self.spent += time.monotonic() - t0
+            with self._lock:
+                self.spent += time.monotonic() - t0
 
 
 def install_safely() -> None:

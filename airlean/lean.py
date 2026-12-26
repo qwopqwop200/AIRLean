@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import subprocess
+from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
@@ -26,6 +27,7 @@ TEST_SUBCMDS = (
     "grouptest", "floatcheck", "shadowcheck", "symbenum", "drtest", "native-suite",
 )
 EXES = PROD_SUBCMDS
+ALL_SUBCMDS = (*PROD_SUBCMDS, *TEST_SUBCMDS)
 _BUNDLED = REPO / "airlean" / "_lean"
 LEAN = (REPO / "lean") if CHECKOUT else (_BUNDLED / "src")
 BIN = (LEAN / ".lake" / "build" / "bin") if CHECKOUT else (_BUNDLED / "bin")
@@ -93,13 +95,13 @@ def bundle_stamp(exe_path: Path) -> str:
     return "\n".join(parts) + "\n"
 
 
-def stamp_prebuilt(bin_dir: Path = BIN) -> None:
-    for host in (PROD_BIN, TEST_BIN):
+def stamp_prebuilt(bin_dir: Path = BIN, hosts: tuple[str, ...] = (PROD_BIN, TEST_BIN)) -> None:
+    for host in hosts:
         if (p := bin_dir / host).is_file():
             (bin_dir / f"{host}.airlean").write_text(bundle_stamp(p), encoding="utf-8")
 
 
-def ensure_shims(bin_dir: Path = BIN, names: tuple[str, ...] = EXES) -> None:
+def ensure_shims(bin_dir: Path = BIN, names: tuple[str, ...] = ALL_SUBCMDS) -> None:
     bin_dir.mkdir(parents=True, exist_ok=True)
     for name in names:
         h = host_bin(name)
@@ -108,6 +110,7 @@ def ensure_shims(bin_dir: Path = BIN, names: tuple[str, ...] = EXES) -> None:
         shim, body = bin_dir / name, f'#!/bin/sh\nexec "$(dirname "$0")/{h}" {name} "$@"\n'
         if not shim.is_file() or shim.read_text(encoding="utf-8", errors="replace") != body:
             shim.write_text(body, encoding="utf-8")
+        if not os.access(shim, os.X_OK):
             shim.chmod(0o755)
 
 
@@ -128,36 +131,80 @@ def stale(name: str) -> str:
 def require(name: str, what: str) -> Path:
     if why := stale(name):
         raise ToolError(f"{what} needs `lake exe {name}`: {why} (run `airlean setup --lean`)")
-    return path(name)
+    p = path(name)
+    if host_bin(name) != name and (not p.is_file() or not os.access(p, os.X_OK)):
+        raise ToolError(f"{what} needs shim {p} (run `airlean setup --lean`)")
+    return p
 
 
 def build(names: tuple[str, ...] = (PROD_BIN, TEST_BIN)) -> subprocess.CompletedProcess[str]:
+    if not CHECKOUT:
+        raise ToolError("cannot run `lake build` outside a source checkout")
+    hosts = tuple(sorted({host_bin(n) for n in names}))
+    if not hosts:
+        raise ValueError("build() requires at least one Lean target")
     env = {**os.environ, "PATH": f"{Path.home() / '.elan' / 'bin'}:/opt/homebrew/bin:/usr/local/bin:{os.environ.get('PATH', '')}"}
-    r = subprocess.run(["lake", "build", *sorted({host_bin(n) for n in names})], cwd=LEAN, env=env, capture_output=True, text=True)
+    r = subprocess.run(["lake", "build", *hosts], cwd=LEAN, env=env, capture_output=True, text=True)
     if r.returncode == 0:
-        stamp_prebuilt()
-        ensure_shims()
+        stamp_prebuilt(hosts=hosts)
+        ensure_shims(names=tuple(n for n in ALL_SUBCMDS if host_bin(n) in hosts))
     return r
 
 
+def _is_exec(p: Path) -> bool:
+    return p.is_file() and os.access(p, os.X_OK)
+
+
 def cadical() -> str | None:
-    bundled = BIN / "cadical"
-    return str(bundled) if bundled.is_file() and os.access(bundled, os.X_OK) else shutil.which("cadical")
+    if (env_cad := os.environ.get("AIRLEAN_CADICAL")) and _is_exec(p := Path(env_cad).expanduser()):
+        return str(p)
+    bundled, stamp = BIN / "cadical", BIN / "cadical.airlean"
+    if _is_exec(bundled):
+        if not stamp.is_file():
+            return str(bundled)
+        with suppress(OSError, UnicodeDecodeError):
+            if stamp.read_text(encoding="utf-8").strip() == file_sha256(bundled):
+                return str(bundled)
+    elan_home = Path(os.environ.get("ELAN_HOME") or (Path.home() / ".elan")).expanduser()
+    cands = [Path(s).expanduser() / "bin" / "cadical"] if (s := os.environ.get("LEAN_SYSROOT")) else []
+    with suppress(OSError, UnicodeDecodeError):
+        if (tc := LEAN / "lean-toolchain").is_file():
+            if spec := tc.read_text(encoding="utf-8").strip().replace("/", "--").replace(":", "---"):
+                cands.append(elan_home / "toolchains" / spec / "bin" / "cadical")
+    if (hit := next((str(p) for p in cands if _is_exec(p)), None)) is not None:
+        return hit
+    elan_bin = shutil.which("elan") or (str(p) if _is_exec(p := elan_home / "bin" / "elan") else None)
+    if elan_bin and LEAN.is_dir():
+        with suppress(OSError, subprocess.SubprocessError):
+            r = subprocess.run([elan_bin, "which", "cadical"], cwd=LEAN, capture_output=True, text=True, timeout=10)
+            if r.returncode == 0 and (cand := r.stdout.strip()) and _is_exec(Path(cand)):
+                return cand
+    return shutil.which("cadical")
 
 
 def ask_json(exe_name: str, what: str, requests: list[dict[str, Any]], *, timeout: float = 120.0) -> list[dict[str, Any]]:
     if not requests:
         return []
-    require(exe_name, what)
+    if why := stale(exe_name):
+        raise ToolError(f"{what} needs `lake exe {exe_name}`: {why} (run `airlean setup --lean`)")
     payload = "".join(json.dumps(r, separators=(",", ":")) + "\n" for r in requests)
     env = {k: v for k, v in os.environ.items() if not k.startswith(("DYLD_", "MTLREC_"))} | {"LEAN_ABORT_ON_PANIC": "1"}
     try:
-        proc = subprocess.run(cmd(exe_name), input=payload, capture_output=True, text=True, timeout=timeout, env=env)
+        proc = subprocess.run(cmd(exe_name), input=payload.encode(), capture_output=True, timeout=timeout, env=env)
     except subprocess.TimeoutExpired as exc:
         raise ToolError(f"{exe_name} timed out after {timeout}s") from exc
+    except OSError as exc:
+        raise ToolError(f"failed to run {exe_name}: {exc}") from exc
     if proc.returncode != 0:
-        raise ToolError(f"{exe_name} failed (exit {proc.returncode}): {proc.stderr[-500:]}")
-    lines = [ln for ln in proc.stdout.splitlines() if ln.strip()]
+        err = proc.stderr.decode("utf-8", errors="replace")[-500:]
+        raise ToolError(f"{exe_name} failed (exit {proc.returncode}): {err}")
+    try:
+        lines = [ln for ln in proc.stdout.decode("utf-8").split("\n") if ln.strip()]
+    except UnicodeDecodeError as exc:
+        raise ToolError(f"{exe_name} returned invalid UTF-8: {exc}") from exc
     if len(lines) != len(requests):
         raise ToolError(f"{exe_name} returned {len(lines)} lines for {len(requests)} requests")
-    return [json.loads(ln) for ln in lines]
+    try:
+        return [json.loads(ln) for ln in lines]
+    except json.JSONDecodeError as exc:
+        raise ToolError(f"{exe_name} returned invalid JSON: {exc}") from exc

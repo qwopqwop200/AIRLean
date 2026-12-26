@@ -10,8 +10,8 @@ are unpacked and scanned (up to MAX_ARCHIVE_DEPTH / WHL_MAX_BYTES), so the conte
 the names alone. It fails (exit 1) on:
 
   upstream    a path under upstream/ (the private drafts repository's checkout)
-  local-path  a machine-local path: /Users/<name>/, /home/<name>/, /private/tmp/,
-              /private/var/folders/, or the home directory of whoever runs the audit
+  local-path  a machine-local path: /Users/<name>/, /home/<name>/, macOS private
+              temp/var-folders paths, or the home directory of whoever runs the audit
   private     the name of a private repository (PRIVATE_REPOS below); the public
               address, qwopqwop200/AIRLean, is allowed
   secret      a token or key: GitHub (ghp_, gho_, github_pat_), OpenAI-style sk-, Hugging Face
@@ -35,8 +35,10 @@ As a pre-push check of the public repository, save as .git/hooks/pre-push (execu
 from __future__ import annotations
 
 import argparse
+import bz2
 import gzip
 import io
+import lzma
 import os
 import re
 import subprocess
@@ -54,8 +56,15 @@ FORBIDDEN_TOP_DIRS = frozenset({"upstream", "out", "corpus"})
 MAX_BYTES = 32 << 20        # read at most this much of a file (decompressed)
 WHL_MAX_BYTES = 256 << 20   # cumulative archive budget for macOS platform wheels
 MAX_ARCHIVE_DEPTH = 4
+MAX_ARCHIVE_MEMBERS = 20_000
 STREAM_CHUNK_BYTES = 4 << 20
 STREAM_OVERLAP_BYTES = 4096
+_PRIV = "/pri" + "vate"
+_PRIV_B = _PRIV.encode("ascii")
+_ARCHIVE_ERRORS = (
+    OSError, tarfile.TarError, zipfile.BadZipFile, zipfile.LargeZipFile, EOFError,
+    zlib.error, lzma.LZMAError, RuntimeError, NotImplementedError, ValueError, OverflowError, UnicodeDecodeError,
+)
 
 SECRET = re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_\w{60,}|sk-(?:proj-|ant-)?[A-Za-z0-9_-]{32,}"
                     r"|sk_live_[A-Za-z0-9]{24,}|npm_[A-Za-z0-9]{36}"
@@ -65,18 +74,17 @@ SECRET = re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_\w{60,}|sk-(?:p
 # not after "/": a message id in a URL path (lore.kernel.org/x/<id>@host/) is not an address;
 # not after a backslash: "\n@pytest.mark.x" in a string literal is a newline and a decorator
 EMAIL = re.compile(r"(?<![\w.+/\\-])[\w.+-]{1,64}@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}\b")
-EMAIL_OK = re.compile(r"(?:^|[.@])(?:noreply\.github\.com|example\.(?:com|org))$|^noreply@|^git@github\.com$")
+EMAIL_OK = re.compile(r"(?:^|[.@])(?:noreply\.github\.com|example\.(?:com|org))$|^noreply@|^git@github\.com$", re.I)
 CI_HOMES = ("/Users/runner/",)      # paths of hosted CI runners quoted from library output
 
 
 @lru_cache(maxsize=4)
 def _local_path_re_for(home_str: str) -> re.Pattern:
-    home = re.escape(home_str)
     others = (
-        r"/Users/(?!Shared(?:/|$|\s)|runner(?:/|$|\s))[\w.-]+(?:/|\b)"
-        r"|/home/[\w.-]+/|/private/tmp/|/private/var/folders/|/var/folders/[A-Za-z0-9_.-]+/"
+        r"/Users/(?!Shared(?![\w.-])|runner(?![\w.-]))[\w.-]+(?:/|\b)"
+        rf"|/home/[\w.-]+/|{_PRIV}/tmp/|{_PRIV}/var/folders/|/var/folders/[A-Za-z0-9_.-]+/"
     )
-    return re.compile(rf"{home}(?![\w.-])|{others}")
+    return re.compile(rf"{re.escape(home_str)}(?![\w.-])|{others}" if home_str.strip("/") else others)
 
 
 def local_path_re() -> re.Pattern:
@@ -85,12 +93,11 @@ def local_path_re() -> re.Pattern:
 
 @lru_cache(maxsize=4)
 def _local_path_bytes_re_for(home_str: str) -> re.Pattern[bytes]:
-    home = re.escape(home_str.encode("utf-8"))
     others = (
-        rb"/Users/(?!Shared(?:/|$|\s)|runner(?:/|$|\s))[\w.-]+(?:/|\b)"
-        rb"|/home/[\w.-]+/|/private/tmp/|/private/var/folders/|/var/folders/[A-Za-z0-9_.-]+/"
+        rb"/Users/(?!Shared(?![\w.-])|runner(?![\w.-]))[\w.-]+(?:/|\b)|/home/[\w.-]+/|"
+        + _PRIV_B + rb"/tmp/|" + _PRIV_B + rb"/var/folders/|/var/folders/[A-Za-z0-9_.-]+/"
     )
-    return re.compile(rb"%b(?![\w.-])|%b" % (home, others))
+    return re.compile(rb"%b(?![\w.-])|%b" % (re.escape(home_str.encode("utf-8")), others) if home_str.strip("/") else others)
 
 
 def local_path_bytes_re() -> re.Pattern[bytes]:
@@ -98,26 +105,26 @@ def local_path_bytes_re() -> re.Pattern[bytes]:
 
 
 SECRET_BYTES = re.compile(SECRET.pattern.encode("ascii"))
-PRIVATE_STR = re.compile("|".join(PRIVATE_REPOS))
-PRIVATE_BYTES = re.compile("|".join(PRIVATE_REPOS).encode("ascii"))
+PRIVATE_STR = re.compile("|".join(PRIVATE_REPOS), re.IGNORECASE)
+PRIVATE_BYTES = re.compile("|".join(PRIVATE_REPOS).encode("ascii"), re.IGNORECASE)
 CI_HOMES_BYTES = tuple(h.encode("ascii") for h in CI_HOMES)
 _SECRET_FAST_RE = re.compile(
     r"gh[pousr]_|github_pat_|sk-|sk_live_|npm_|hf_|AKIA|ASIA|xox|pypi-AgEI|AIza|glpat-|PRIVATE KEY"
 )
 _SECRET_FAST_BYTES_RE = re.compile(_SECRET_FAST_RE.pattern.encode("ascii"))
-_EMAIL_FAST_RE = re.compile(r"[A-Za-z0-9_.+-]@[A-Za-z0-9-]+\.[A-Za-z]")
-_LOCAL_STATIC_HINTS = ("/Users/", "/home/", "/private/tmp/", "/private/var/folders/", "/var/folders/")
+_EMAIL_FAST_RE = re.compile(r"[\w.+-]@[A-Za-z0-9-]+\.")
+_LOCAL_STATIC_HINTS = ("/Users/", "/home/", _PRIV + "/tmp/", _PRIV + "/var/folders/", "/var/folders/")
 _LOCAL_STATIC_HINTS_BYTES = tuple(s.encode("ascii") for s in _LOCAL_STATIC_HINTS)
 
 
 @lru_cache(maxsize=4)
 def _local_hints_for(home_str: str) -> tuple[str, ...]:
-    return (home_str, *_LOCAL_STATIC_HINTS)
+    return (home_str, *_LOCAL_STATIC_HINTS) if home_str.strip("/") else _LOCAL_STATIC_HINTS
 
 
 @lru_cache(maxsize=4)
 def _local_hints_bytes_for(home_str: str) -> tuple[bytes, ...]:
-    return (home_str.encode("utf-8"), *_LOCAL_STATIC_HINTS_BYTES)
+    return (home_str.encode("utf-8"), *_LOCAL_STATIC_HINTS_BYTES) if home_str.strip("/") else _LOCAL_STATIC_HINTS_BYTES
 
 
 ARCHIVE_SUFFIXES = (".tar.gz", ".tgz", ".tar.bz2", ".tar.xz", ".zip", ".npz", ".whl")
@@ -155,26 +162,25 @@ def _is_ci_home_bytes(hit: bytes) -> bool:
     return any(hit == h.rstrip(b"/") or hit.startswith(h) for h in CI_HOMES_BYTES)
 
 
-def _scan_bytes_range(rel: str, data: bytes, *, max_start: int | None = None) -> list:
+def _scan_bytes_range(rel: str, data: bytes, *, min_start: int = 0, max_start: int | None = None) -> list:
     """Scan binary payload bytes for machine-local paths, private repo names, and secrets."""
     home_str = str(Path.home())
     out = []
     if any(h in data for h in _local_hints_bytes_for(home_str)):
         local = _local_path_bytes_re_for(home_str)
         for m in local.finditer(data):
-            if max_start is not None and m.start() >= max_start:
+            if m.start() < min_start or (max_start is not None and m.start() >= max_start):
                 continue
             hit = m.group(0)
             if not _is_ci_home_bytes(hit):
                 out.append(("local-path", f"{rel} (binary): {hit.decode('utf-8', 'replace')}"))
-    if b"AIRLean-" in data:
-        for m in PRIVATE_BYTES.finditer(data):
-            if max_start is not None and m.start() >= max_start:
-                continue
-            out.append(("private", f"{rel} (binary): {m.group(0).decode('utf-8', 'replace')}"))
+    for m in PRIVATE_BYTES.finditer(data):
+        if m.start() < min_start or (max_start is not None and m.start() >= max_start):
+            continue
+        out.append(("private", f"{rel} (binary): {m.group(0).decode('utf-8', 'replace')}"))
     if _SECRET_FAST_BYTES_RE.search(data) is not None:
         for m in SECRET_BYTES.finditer(data):
-            if max_start is not None and m.start() >= max_start:
+            if m.start() < min_start or (max_start is not None and m.start() >= max_start):
                 continue
             out.append(("secret", f"{rel} (binary): {m.group(0)[:12].decode('utf-8', 'replace')}..."))
     return out
@@ -210,6 +216,7 @@ def _scan_stream_chunked(
     pending = first[cs:]
     total_read = len(chunk)
     prev_tail = b""
+    min_start = 0
     exceeded = False
 
     while True:
@@ -217,17 +224,19 @@ def _scan_stream_chunked(
         remaining = max_bytes - total_read
         if remaining <= 0:
             exceeded = bool(pending or stream.read(1))
-            out.extend(_scan_bytes_range(rel, buf))
+            out.extend(_scan_bytes_range(rel, buf, min_start=min_start))
             break
         want = min(cs, remaining) + 1
         raw_next = pending + stream.read(max(0, want - len(pending)))
         pending = b""
         if not raw_next:
-            out.extend(_scan_bytes_range(rel, buf))
+            out.extend(_scan_bytes_range(rel, buf, min_start=min_start))
             break
-        cutoff = max(0, len(buf) - ov)
-        out.extend(_scan_bytes_range(rel, buf, max_start=cutoff))
-        prev_tail = buf[cutoff:]
+        cutoff = max(min_start, len(buf) - ov)
+        out.extend(_scan_bytes_range(rel, buf, min_start=min_start, max_start=cutoff))
+        keep_from = max(0, cutoff - 1)
+        prev_tail = buf[keep_from:]
+        min_start = cutoff - keep_from
         if len(raw_next) > remaining:
             chunk = raw_next[:remaining]
             pending = raw_next[remaining:remaining + 1]
@@ -279,10 +288,9 @@ def scan_text(rel: str, text: str) -> list:
             if not _is_ci_home_str(m.group(0)):
                 ln = text.count("\n", 0, m.start()) + 1
                 out.append(("local-path", f"{rel}:{ln}: {m.group(0)}"))
-    if "AIRLean-" in text:
-        for m in PRIVATE_STR.finditer(text):
-            ln = text.count("\n", 0, m.start()) + 1
-            out.append(("private", f"{rel}:{ln}: {m.group(0)}"))
+    for m in PRIVATE_STR.finditer(text):
+        ln = text.count("\n", 0, m.start()) + 1
+        out.append(("private", f"{rel}:{ln}: {m.group(0)}"))
     if _SECRET_FAST_RE.search(text) is not None:
         for m in SECRET.finditer(text):
             ln = text.count("\n", 0, m.start()) + 1
@@ -334,85 +342,149 @@ def untriaged_leads(text: str) -> list:
 def leads(files: list) -> list:
     out = []
     for rel, p in files:
-        if rel == "docs/bugs.md" and (t := read_text(p)):
-            ids = unreported_bugs(t)
-            if ids:
-                out.append(f"docs/bugs.md section A: {len(ids)} rows with no filed report: {', '.join(ids)}")
-        elif rel.endswith(".md") and (t := read_text(p)):
+        if rel.endswith(".md") and (t := read_text(p)):
+            if rel == "docs/bugs.md":
+                ids = unreported_bugs(t)
+                if ids:
+                    out.append(f"docs/bugs.md section A: {len(ids)} rows with no filed report: {', '.join(ids)}")
             out += [f"{rel}: untriaged lead: {x[:100]}" for x in untriaged_leads(t)]
     return out
 
 
+class _ArchiveBudgetError(Exception):
+    pass
+
+
+class _BoundedStream:
+    """Byte-counting stream wrapper capping total decompressed tar bytes (headers + payloads)."""
+
+    def __init__(self, stream, limit: int) -> None:
+        self._stream, self._remaining = stream, max(limit, 0)
+
+    def read(self, size: int = -1) -> bytes:
+        if self._remaining <= 0:
+            if self._stream.read(1):
+                raise _ArchiveBudgetError()
+            return b""
+        chunk = self._stream.read(self._remaining + 1 if (size is None or size < 0) else min(size, self._remaining + 1))
+        if len(chunk) > self._remaining:
+            raise _ArchiveBudgetError()
+        self._remaining -= len(chunk)
+        return chunk
+
+
+_TAR_OPENERS = {
+    "gz": lambda f: gzip.GzipFile(fileobj=f, mode="rb"),
+    "bz2": lambda f: bz2.BZ2File(f, mode="rb"),
+    "xz": lambda f: lzma.LZMAFile(f, mode="rb"),
+}
+
+
 def _tar_mode(low: str) -> str | None:
-    if low.endswith((".tar.gz", ".tgz")):
-        return "r:gz"
-    if low.endswith(".tar.bz2"):
-        return "r:bz2"
-    if low.endswith(".tar.xz"):
-        return "r:xz"
+    for ext, mode in ((".tar.gz", "gz"), (".tgz", "gz"), (".tar.bz2", "bz2"), (".tar.xz", "xz")):
+        if low.endswith(ext):
+            return mode
     return None
 
 
+def _walk_tar_stream(
+    rel: str, tcomp: str, *, path: Path | None, blob: bytes | None,
+    budget_box: list[int], total_budget: int, errs: list[tuple[str, str]], on_link, on_file,
+) -> None:
+    if budget_box[0] <= 0:
+        errs.append(("archive", f"{rel}: exceeded cumulative {total_budget}-byte archive budget"))
+        return
+    raw_src = open(path, "rb") if path is not None else io.BytesIO(blob or b"")
+    decomp = None
+    try:
+        decomp = _TAR_OPENERS[tcomp](raw_src)
+        bounded = _BoundedStream(decomp, budget_box[0] + min(budget_box[0], 1 << 20) + 65536)
+        with tarfile.open(fileobj=bounded, mode="r|") as tf:
+            for seen, m in enumerate(tf, 1):
+                tf.members.clear()
+                if seen > MAX_ARCHIVE_MEMBERS:
+                    errs.append(("archive", f"{rel}: exceeded {MAX_ARCHIVE_MEMBERS} archive member limit"))
+                    break
+                if m.issym() or m.islnk():
+                    if m.linkname and on_link(m) is False:
+                        break
+                    continue
+                if not m.isfile():
+                    continue
+                if budget_box[0] <= 0:
+                    errs.append(("archive", f"{rel}: exceeded cumulative {total_budget}-byte archive budget"))
+                    break
+                f = tf.extractfile(m)
+                if f is None:
+                    continue
+                cap = min(budget_box[0], 4 << 20)
+                data = f.read(cap + 1)
+                truncated = len(data) > cap
+                if truncated:
+                    errs.append(("archive", f"{rel}!{m.name}: truncated at {cap} bytes"))
+                    data = data[:cap]
+                budget_box[0] -= len(data)
+                on_file(m.name, data)
+                if truncated and m.size > cap + (1 << 20):
+                    break
+    except _ArchiveBudgetError:
+        errs.append(("archive", f"{rel}: exceeded cumulative {total_budget}-byte archive budget"))
+    finally:
+        if decomp is not None:
+            decomp.close()
+        raw_src.close()
+
+
 def _read_archive_checked(
-    rel: str,
-    *,
-    path: Path | None = None,
-    blob: bytes | None = None,
-    max_bytes: int | None = None,
+    rel: str, *, path: Path | None = None, blob: bytes | None = None, max_bytes: int | None = None,
 ) -> tuple[list[tuple[str, bytes]], list[tuple[str, str]]]:
     """Return `(entries, errors)` for `.tar.{gz,bz2,xz}`/`.tgz`/`.zip`/`.npz`/`.whl`."""
     out: list[tuple[str, bytes]] = []
     errs: list[tuple[str, str]] = []
     total_budget = MAX_BYTES if max_bytes is None else max_bytes
-    budget = total_budget
+    budget_box = [total_budget]
     low = (path.name if path is not None else rel).lower()
-    tmode = _tar_mode(low)
+    tcomp = _tar_mode(low)
     try:
-        if tmode is not None:
-            opener = (
-                tarfile.open(path, tmode)
-                if path is not None
-                else tarfile.open(fileobj=io.BytesIO(blob or b""), mode=tmode)
+        if tcomp is not None:
+            def _on_link(m: tarfile.TarInfo) -> bool | None:
+                if budget_box[0] <= 0:
+                    errs.append(("archive", f"{rel}: exceeded cumulative {total_budget}-byte archive budget"))
+                    return False
+                lb = m.linkname.encode("utf-8", "replace")
+                budget_box[0] -= min(budget_box[0], len(lb))
+                out.append((m.name, lb))
+                return None
+
+            _walk_tar_stream(
+                rel, tcomp, path=path, blob=blob, budget_box=budget_box, total_budget=total_budget,
+                errs=errs, on_link=_on_link, on_file=lambda n, d: out.append((n, d)),
             )
-            with opener as tf:
-                for m in tf.getmembers():
-                    if not m.isfile():
-                        continue
-                    if budget <= 0:
-                        errs.append(("archive", f"{rel}: exceeded cumulative {total_budget}-byte archive budget"))
-                        break
-                    f = tf.extractfile(m)
-                    if f is None:
-                        continue
-                    cap = min(budget, 4 << 20)
-                    data = f.read(cap + 1)
-                    if len(data) > cap:
-                        errs.append(("archive", f"{rel}!{m.name}: truncated at {cap} bytes"))
-                        data = data[:cap]
-                    budget -= len(data)
-                    out.append((m.name, data))
         elif low.endswith((".zip", ".npz", ".whl")):
             is_whl = low.endswith(".whl")
             if is_whl and max_bytes is None:
-                total_budget = WHL_MAX_BYTES
-                budget = total_budget
+                total_budget = budget_box[0] = WHL_MAX_BYTES
             zsrc = path if path is not None else io.BytesIO(blob or b"")
             with zipfile.ZipFile(zsrc, "r") as zf:
                 for info in zf.infolist():
-                    if info.is_dir():
+                    if info.is_dir() and info.file_size == 0 and info.compress_size == 0:
                         continue
-                    if budget <= 0:
+                    if budget_box[0] <= 0:
                         errs.append(("archive", f"{rel}: exceeded cumulative {total_budget}-byte archive budget"))
                         break
-                    cap = min(budget, (4 << 20) if not is_whl else (64 << 20))
-                    with zf.open(info, "r") as f:
-                        data = f.read(cap + 1)
+                    cap = min(budget_box[0], (4 << 20) if not is_whl else (64 << 20))
+                    try:
+                        with zf.open(info, "r") as f:
+                            data = f.read(cap + 1)
+                    except _ARCHIVE_ERRORS as exc:
+                        errs.append(("archive", f"{rel}!{info.filename}: corrupt archive member: {exc}"))
+                        continue
                     if len(data) > cap:
                         errs.append(("archive", f"{rel}!{info.filename}: truncated at {cap} bytes"))
                         data = data[:cap]
-                    budget -= len(data)
+                    budget_box[0] -= len(data)
                     out.append((info.filename, data))
-    except (OSError, tarfile.TarError, zipfile.BadZipFile, EOFError, zlib.error) as exc:
+    except _ARCHIVE_ERRORS as exc:
         errs.append(("archive", f"{rel}: corrupt archive: {exc}"))
     return out, errs
 
@@ -473,35 +545,45 @@ def _audit_archive(
     is_whl = low.endswith(".whl")
     total_budget = WHL_MAX_BYTES if is_whl else MAX_BYTES
     budget_box = [total_budget] if _budget_box is None else _budget_box
-    tmode = _tar_mode(low)
-    if tmode is not None:
-        cap_budget = max(budget_box[0], 0)
-        entries, aerrs = _read_archive_checked(rel, path=path, blob=blob, max_bytes=cap_budget)
-        fails += aerrs
-        for member, data in entries:
-            budget_box[0] -= len(data)
-            fails += _audit_archive_member(
-                f"{rel}!{member}", member, data, depth=_depth, max_depth=_max_depth, budget_box=budget_box
+    tcomp = _tar_mode(low)
+    if tcomp is not None:
+        try:
+            _walk_tar_stream(
+                rel, tcomp, path=path, blob=blob, budget_box=budget_box, total_budget=total_budget, errs=fails,
+                on_link=lambda m: fails.extend(scan_text(f"{rel}!{m.name}", m.linkname)),
+                on_file=lambda n, d: fails.extend(
+                    _audit_archive_member(f"{rel}!{n}", n, d, depth=_depth, max_depth=_max_depth, budget_box=budget_box)
+                ),
             )
+        except _ARCHIVE_ERRORS as exc:
+            fails.append(("archive", f"{rel}: corrupt archive: {exc}"))
         return fails
     if not low.endswith((".zip", ".npz", ".whl")):
+        return fails
+    if budget_box[0] <= 0:
+        fails.append(("archive", f"{rel}: exceeded cumulative {total_budget}-byte archive budget"))
         return fails
 
     zsrc = path if path is not None else io.BytesIO(blob or b"")
     try:
         with zipfile.ZipFile(zsrc, "r") as zf:
             for info in zf.infolist():
-                if info.is_dir():
+                if info.is_dir() and info.file_size == 0 and info.compress_size == 0:
                     continue
                 if budget_box[0] <= 0:
                     fails.append(("archive", f"{rel}: exceeded cumulative {total_budget}-byte archive budget"))
                     break
-                is_bundled_bin = is_whl and info.filename.startswith(("airlean/_lean/bin/", "airlean/_lean/lib/"))
+                is_bundled_bin = (is_whl and info.filename.startswith(("airlean/_lean/bin/", "airlean/_lean/lib/"))
+                                  and not info.filename.lower().endswith((*ARCHIVE_SUFFIXES, ".gz")))
                 if is_bundled_bin:
-                    with zf.open(info, "r") as f:
-                        m_fails, read_bytes, exceeded = _scan_stream_chunked(
-                            f"{rel}!{info.filename}", f, max_bytes=budget_box[0],
-                        )
+                    try:
+                        with zf.open(info, "r") as f:
+                            m_fails, read_bytes, exceeded = _scan_stream_chunked(
+                                f"{rel}!{info.filename}", f, max_bytes=budget_box[0],
+                            )
+                    except _ARCHIVE_ERRORS as exc:
+                        fails.append(("archive", f"{rel}!{info.filename}: corrupt archive member: {exc}"))
+                        continue
                     fails.extend(m_fails)
                     budget_box[0] -= read_bytes
                     if exceeded:
@@ -509,21 +591,21 @@ def _audit_archive(
                         break
                     continue
                 cap = min(budget_box[0], (4 << 20) if not is_whl else (64 << 20))
-                with zf.open(info, "r") as f:
-                    data = f.read(cap + 1)
+                try:
+                    with zf.open(info, "r") as f:
+                        data = f.read(cap + 1)
+                except _ARCHIVE_ERRORS as exc:
+                    fails.append(("archive", f"{rel}!{info.filename}: corrupt archive member: {exc}"))
+                    continue
                 if len(data) > cap:
                     fails.append(("archive", f"{rel}!{info.filename}: truncated at {cap} bytes"))
                     data = data[:cap]
                 budget_box[0] -= len(data)
                 fails += _audit_archive_member(
-                    f"{rel}!{info.filename}",
-                    info.filename,
-                    data,
-                    depth=_depth,
-                    max_depth=_max_depth,
-                    budget_box=budget_box,
+                    f"{rel}!{info.filename}", info.filename, data,
+                    depth=_depth, max_depth=_max_depth, budget_box=budget_box,
                 )
-    except (OSError, zipfile.BadZipFile, EOFError, zlib.error) as exc:
+    except _ARCHIVE_ERRORS as exc:
         fails.append(("archive", f"{rel}: corrupt archive: {exc}"))
     return fails
 
@@ -581,7 +663,7 @@ def audit_git_ref(ref: str) -> tuple[int, list, list]:
                 ids = unreported_bugs(text)
                 if ids:
                     lead_out.append(f"docs/bugs.md section A: {len(ids)} rows with no filed report: {', '.join(ids)}")
-            elif rel.endswith(".md"):
+            if rel.endswith(".md"):
                 lead_out += [f"{rel}: untriaged lead: {x[:100]}" for x in untriaged_leads(text)]
     return len(rels), fails, lead_out
 
@@ -651,7 +733,7 @@ def _check_partial_def_ratchet(root: Path) -> list[str]:
 
 
 def _lean_inductive_ctors(cleaned: str, name: str) -> list[str] | None:
-    m = re.search(rf"^inductive\s+{re.escape(name)}\b.*?\bwhere\b\n(.*?){_DECL_BOUNDARY}", cleaned, re.M | re.S)
+    m = re.search(rf"^inductive\s+{re.escape(name)}\b.*?\bwhere\b[ \t]*\n?(.*?){_DECL_BOUNDARY}", cleaned, re.M | re.S)
     if not m:
         return None
     ctors: list[str] = []
@@ -659,8 +741,8 @@ def _lean_inductive_ctors(cleaned: str, name: str) -> list[str] | None:
         s = line.strip()
         if s.startswith("deriving "):
             break
-        if cm := re.match(r"^\|\s*([A-Za-z_][A-Za-z0-9_']*)\b", s):
-            ctors.append(cm.group(1))
+        if s.startswith("|"):
+            ctors.extend(re.findall(r"(?:^|\s)\|(?!\|)\s*([A-Za-z_][A-Za-z0-9_']*)\b", s))
     return ctors
 
 
@@ -676,14 +758,21 @@ def _lean_def_body(cleaned: str, name: str) -> str | None:
 def _lean_match_arms(body: str) -> list[tuple[str, str]]:
     flat = re.sub(r"\s+", " ", body).strip()
     arms: list[tuple[str, str]] = []
-    for chunk in re.split(r"(?:^|\s)\|\s+", flat)[1:]:
+    for chunk in re.split(r"(?:^|\s)\|(?!\||>)", flat)[1:]:
         lhs, rhs = chunk.split("=>", 1) if "=>" in chunk else (chunk, "")
         arms.append((lhs.strip(), rhs.strip()))
     return arms
 
 
 def _is_wildcard(pat: str) -> bool:
-    return any(f.strip() == "_" for alt in re.split(r"\s+\|\s+", pat) for f in alt.split(","))
+    for alt in re.split(r"(?<!\|)\|(?!\|)", pat):
+        for f in alt.split(","):
+            s = f.strip()
+            while len(s) >= 2 and s[0] == "(" and s[-1] == ")":
+                s = s[1:-1].strip()
+            if s == "_":
+                return True
+    return False
 
 
 def _check_no_wildcard_classifiers(root: Path) -> list[str]:
@@ -807,19 +896,33 @@ def _forbidden_reason(w: str) -> str | None:
     return None
 
 
+def _is_raw_string_prefix_before(text: str, quote_pos: int) -> int | None:
+    """If `text[:quote_pos]` ends with a Lean raw-string prefix `r#*`, return `#` count."""
+    k = quote_pos - 1
+    while k >= 0 and text[k] == "#":
+        k -= 1
+    if k < 0 or text[k] != "r":
+        return None
+    if k > 0:
+        p = k - 1
+        if text[p].isalnum() or text[p] in "_'.`":
+            return None
+        if text[p] in "!?":
+            while p >= 0 and text[p] in "!?":
+                p -= 1
+            if p >= 0 and (text[p].isalnum() or text[p] in "_'"):
+                return None
+    return quote_pos - 1 - k
+
+
 def _is_raw_string_start(text: str, i: int) -> int | None:
     """If `text[i:]` starts a Lean raw string `r"..."` or `r#*"..."#*`, return the number of `#`s."""
     if text[i] != "r":
         return None
-    if i > 0 and (text[i - 1].isalnum() or text[i - 1] in "_'"):
-        return None
-    j = i + 1
-    n = len(text)
+    j, n = i + 1, len(text)
     while j < n and text[j] == "#":
         j += 1
-    if j < n and text[j] == '"':
-        return j - (i + 1)
-    return None
+    return _is_raw_string_prefix_before(text, j) if j < n and text[j] == '"' else None
 
 
 def _char_literal_end(text: str, i: int) -> int | None:
@@ -840,27 +943,39 @@ def _char_literal_end(text: str, i: int) -> int | None:
     return None
 
 
+_DELIM_PAIRS = {")": "(", "]": "[", "}": "{", "\u27e9": "\u27e8"}
+
+
 def _peel_lean_arg(s: str) -> str | None:
-    """Peel one trailing Lean expression argument (parenthesized/bracketed or atomic token) from `s`."""
+    """Peel one trailing Lean `term:max` argument (atoms, `.field`, postfix `!`/`?`, balanced groups)."""
     s = s.rstrip()
-    if not s:
-        return None
-    if s[-1] in (")", "]"):
-        close_ch = s[-1]
-        open_ch = "(" if close_ch == ")" else "["
-        depth = 0
-        for pos in range(len(s) - 1, -1, -1):
-            if s[pos] == close_ch:
-                depth += 1
-            elif s[pos] == open_ch:
-                depth -= 1
+    pos, peeled = len(s), False
+    while pos > 0:
+        ch = s[pos - 1]
+        if ch in "!?":
+            pos -= 1
+        elif ch in _DELIM_PAIRS:
+            open_ch, depth = _DELIM_PAIRS[ch], 0
+            for idx in range(pos - 1, -1, -1):
+                depth += (s[idx] == ch) - (s[idx] == open_ch)
                 if depth == 0:
-                    return s[:pos].rstrip()
-        return None
-    m = _TRAILING_ATOM_RE.search(s)
-    if m:
-        return s[: m.start()].rstrip()
-    return None
+                    pos = idx
+                    break
+            else:
+                return None
+        elif (m := _TRAILING_ATOM_RE.search(s[:pos])) is not None:
+            pos, peeled = m.start(), True
+            break
+        else:
+            seg_end = pos
+            while pos > 0 and (s[pos - 1].isalnum() or s[pos - 1] in "_'.«»`#"):
+                pos -= 1
+            if pos == seg_end:
+                break
+        peeled = True
+        if pos > 0 and s[pos - 1].isspace():
+            break
+    return s[:pos].rstrip() if peeled else None
 
 
 def _trailing_macro_name(s: str) -> str | None:
@@ -878,7 +993,7 @@ def _preceded_by_interp_prefix(out: list[str]) -> bool:
     if idx < 0:
         return False
 
-    limit = 4096 if out[idx].rstrip().endswith("]") else 512
+    limit = 4096 if out[idx].rstrip().endswith(("]", ")", "}", "\u27e9", "!", "?")) else 512
     chunks: list[str] = []
     non_ws = 0
     while idx >= 0 and non_ws < limit:
@@ -955,7 +1070,7 @@ def _strip_code(text: str, i: int, out: list[str], *, stop_at_close_brace: bool 
         if tok == "/-":
             depth = 1
             start = i
-            i += 2
+            i = min(n, i + 3)
             while i < n and depth:
                 cm = _COMMENT_JUMP.search(text, i)
                 if cm is None:
@@ -976,13 +1091,9 @@ def _strip_code(text: str, i: int, out: list[str], *, stop_at_close_brace: bool 
             i = j
         elif tok == '"':
             # Check if preceded immediately by a raw-string opener `r#*` (e.g. `r"`, `r#"`)
-            raw_hashes: int | None = None
-            k = i - 1
-            while k >= 0 and text[k] == "#":
-                k -= 1
-            if k >= 0 and text[k] == "r" and (k == 0 or not (text[k - 1].isalnum() or text[k - 1] in "_'")):
-                raw_hashes = i - 1 - k
+            raw_hashes = _is_raw_string_prefix_before(text, i)
             if raw_hashes is not None:
+                k = i - 1 - raw_hashes
                 # Trim the `r#*` already appended to `out[-1]` and blank the full raw string.
                 prefix_len = 1 + raw_hashes
                 if out and len(out[-1]) >= prefix_len:
@@ -1039,7 +1150,7 @@ def strip(text: str) -> str:
     return "".join(out)
 
 
-def _scan_text(text: str, rel: Path, lineno: int | None = None) -> list[str]:
+def _scan_text(text: str, rel: Path, lineno: int | None = None, *, toml_raw: bool = False) -> list[str]:
     if not any(tok in text for tok in _FAST_NEEDLES):
         return []
     bad: list[str] = []
@@ -1050,7 +1161,12 @@ def _scan_text(text: str, rel: Path, lineno: int | None = None) -> list[str]:
             pos = m.end()
             while pos < len(text) and text[pos] == "»":
                 pos += 1
-            if pos >= len(text) or text[pos] != ".":
+            if toml_raw:
+                while pos < len(text) and text[pos] in " \t\"'":
+                    pos += 1
+                if pos >= len(text) or text[pos] not in ".]=":
+                    continue
+            elif pos >= len(text) or text[pos] != ".":
                 continue
         reason = _forbidden_reason(w)
         if reason is not None:
@@ -1211,7 +1327,7 @@ def scan_forbidden(root: Path) -> list[str]:
                     hits = _scan_text(_normalize_lake_arg(s), rel, lineno=_find_toml_lineno(raw_toml, s, hint))
                     bad.extend(hits)
         else:
-            bad.extend(_scan_text(_normalize_lake_arg(_strip_toml_comments(raw_toml)), rel))
+            bad.extend(_scan_text(_normalize_lake_arg(_strip_toml_comments(raw_toml)), rel, toml_raw=True))
     return bad
 
 
@@ -1220,17 +1336,23 @@ def main(argv: list[str] | None = None) -> int:
         description="Audit repository trees/archives, Lean architecture invariants, and Lean forbidden constructs.",
     )
     ap.add_argument("tree", nargs="?", type=Path, help="directory to audit (default: git ls-files + Lean checks)")
-    ap.add_argument("--git-ref", default=None,
-                    help="audit committed blob contents of a git ref (e.g. HEAD) instead of the working tree")
     ap.add_argument("--fail-on-leads", action="store_true",
                     help="also fail on unreported bugs and untriaged leads")
-    ap.add_argument("--arch-only", action="store_true",
-                    help="run only the Lean architecture lint (partial def ratchet + closed classifiers)")
-    ap.add_argument("--no-wildcard", action="store_true",
-                    help="run only the Lean closed-classifier wildcard check")
-    ap.add_argument("--forbidden", nargs="?", const="lean", default=None, metavar="LEAN_DIR",
-                    help="run only the Lean forbidden-construct scan on LEAN_DIR (default: lean)")
+    mode_group = ap.add_mutually_exclusive_group()
+    mode_group.add_argument("--git-ref", default=None,
+                            help="audit committed blob contents of a git ref (e.g. HEAD) instead of the working tree")
+    mode_group.add_argument("--arch-only", action="store_true",
+                            help="run only the Lean architecture lint (partial def ratchet + closed classifiers)")
+    mode_group.add_argument("--no-wildcard", action="store_true",
+                            help="run only the Lean closed-classifier wildcard check")
+    mode_group.add_argument("--forbidden", nargs="?", const=str(ROOT / "lean"), default=None, metavar="LEAN_DIR",
+                            help="run only the Lean forbidden-construct scan on LEAN_DIR (default: lean)")
     a = ap.parse_args(argv)
+
+    if a.forbidden is not None or a.no_wildcard or a.arch_only:
+        if a.tree is not None or a.fail_on_leads:
+            bad_opt = "TREE" if a.tree is not None else "--fail-on-leads"
+            ap.error(f"{bad_opt} cannot be combined with --forbidden, --no-wildcard, or --arch-only")
 
     if a.forbidden is not None:
         lean_root = Path(a.forbidden)
@@ -1268,7 +1390,12 @@ def main(argv: list[str] | None = None) -> int:
     if a.git_ref is not None:
         if a.tree is not None:
             ap.error("--git-ref cannot be combined with a TREE directory")
-        nfiles, fails, report = audit_git_ref(a.git_ref)
+        try:
+            nfiles, fails, report = audit_git_ref(a.git_ref)
+        except subprocess.CalledProcessError as exc:
+            detail = (exc.stderr or b"").decode("utf-8", "replace").strip() if isinstance(exc.stderr, bytes) else (exc.stderr or "").strip()
+            print(f"audit: invalid --git-ref {a.git_ref!r}: {detail or exc}", file=sys.stderr)
+            return 2
     else:
         if a.tree is not None and not a.tree.is_dir():
             ap.error(f"{a.tree}: not a directory")
