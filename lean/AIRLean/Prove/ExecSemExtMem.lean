@@ -44,8 +44,7 @@ theorem c_memset_priv {L : Layout} {ftz : Bool} {ctx : ThreadCtx} {name : String
     {pm : Concrete.Priv} {V : Nat → PBV} {al w n : Nat} {off : Int} {bv : UInt64}
     {rest : List SV} {q : Ptr} {m' : Mem}
     (hms : isMemset name = true) (hrest : rest.all notPtr = true) (hn64 : n < 2 ^ 64)
-    (hloc : pm.loc ⟨al, off⟩ = .ok q)
-    (hm : Concrete.memset pm.mem q bv.toUInt8 n = .ok m') :
+    (hloc : pm.loc ⟨al, off⟩ = .ok q) (hm : Concrete.memset pm.mem q bv.toUInt8 n = .ok m') :
     (Concrete.ops L ftz).call ctx name rty
       ((Val.ptr 0 ⟨al, off⟩ :: .int 8 bv :: .int w (UInt64.ofNat n) :: rest.map (SV.toVal V)).toArray) pm =
       .ok (none, { pm with mem := m' }) := by
@@ -71,17 +70,14 @@ theorem privMemcpyDisjoint_no_overlap {pm : Concrete.Priv} {V : Nat → PBV}
     Concrete.rangesOverlap qD.alloc qD.off qS.alloc qS.off n = false := by
   have hloc_spec : ∀ (al : Nat) (off : Int) (q : Ptr), pm.loc ⟨al, off⟩ = .ok q →
       q.off = off ∧ ((al < firstId ∧ q.alloc = al) ∨
-        (firstId ≤ al ∧ pm.base ≤ al ∧ al < pm.base + pm.mem.allocs.size ∧ q.alloc = al - pm.base + firstId)) := by
-    intro al off q h; unfold Concrete.Priv.loc at h
-    split at h
+        (firstId ≤ al ∧ pm.base ≤ al ∧ al < pm.base + pm.mem.allocs.size ∧ q.alloc = al - pm.base + firstId)) := fun al off q h => by
+    unfold Concrete.Priv.loc at h; split at h
     · cases h; exact ⟨rfl, Or.inl ⟨‹_›, rfl⟩⟩
     · split at h
       · rename_i hge hrg; cases h; simp only at hge hrg; exact ⟨rfl, Or.inr ⟨by omega, hrg.1, hrg.2, rfl⟩⟩
       · simp [Concrete.unsup] at h
-  obtain ⟨hqDo, hqDa⟩ := hloc_spec alD _ qD hlocD
-  obtain ⟨hqSo, hqSa⟩ := hloc_spec alS _ qS hlocS
-  unfold privMemcpyDisjoint at hdisj
-  simp only [Bool.or_eq_true, bne_iff_ne] at hdisj
+  obtain ⟨hqDo, hqDa⟩ := hloc_spec alD _ qD hlocD; obtain ⟨hqSo, hqSa⟩ := hloc_spec alS _ qS hlocS
+  unfold privMemcpyDisjoint at hdisj; simp only [Bool.or_eq_true, bne_iff_ne] at hdisj
   rcases hdisj with hne | hoffs
   · have hqne : qD.alloc ≠ qS.alloc := by
       rcases hqDa with ⟨_, _⟩ | ⟨_, _, _, _⟩ <;> rcases hqSa with ⟨_, _⟩ | ⟨_, _, _, _⟩ <;> omega
@@ -105,8 +101,7 @@ theorem c_memcpy_priv {L : Layout} {ftz : Bool} {ctx : ThreadCtx} {name : String
     {rest : List SV} {qD qS : Ptr} {m' : Mem}
     (hmc : isMemcpy name = true) (hrest : rest.all notPtr = true) (hn64 : n < 2 ^ 64)
     (hlocD : pm.loc ⟨alD, offD⟩ = .ok qD) (hlocS : pm.loc ⟨alS, offS⟩ = .ok qS)
-    (hdisj : isMemcpyStrict name = true → n > 0 →
-      Concrete.rangesOverlap qD.alloc qD.off qS.alloc qS.off n = false)
+    (hdisj : isMemcpyStrict name = true → n > 0 → Concrete.rangesOverlap qD.alloc qD.off qS.alloc qS.off n = false)
     (hm : Concrete.memcpy pm.mem qD qS n = .ok m') :
     (Concrete.ops L ftz).call ctx name rty
       ((Val.ptr 0 ⟨alD, offD⟩ :: Val.ptr 0 ⟨alS, offS⟩ :: .int w (UInt64.ofNat n) :: rest.map (SV.toVal V)).toArray) pm =
@@ -145,8 +140,7 @@ private theorem u64_imm_eq {w n : Nat} (hw : okW w = true) (hn : n < 2 ^ w) (V :
     u64 ((Arg.imm n).val V w) = UInt64.ofNat n := by
   have hw64 : w ≤ 64 := by simp [okW] at hw; omega
   apply UInt64.toNat_inj.mp
-  simp only [u64, Arg.val, BitVec.toNat_ofNat, Nat.mod_eq_of_lt hn,
-    ProofUtil.u64_ofNat_toNat_of_lt hw64 hn]
+  simp only [u64, Arg.val, BitVec.toNat_ofNat, Nat.mod_eq_of_lt hn, ProofUtil.u64_ofNat_toNat_of_lt hw64 hn]
 
 private theorem matPairS_ok {V : Nat → PBV} {sv : SV} {vc : Val} {p : Int × Int} {ss ss' : SS}
     (hsv : SVOK V sv vc) (h : (matPairS sv).run ss = .ok (p, ss')) :
@@ -155,8 +149,7 @@ private theorem matPairS_ok {V : Nat → PBV} {sv : SV} {vc : Val} {p : Int × I
        (if b ≥ (0x8000000000000000 : UInt64) then (b.toNat : Int) - 2 ^ 64 else (b.toNat : Int))) = p := by
   unfold matPairS at h; split at h
   · rename_i w1 a w2 b; dsimp only at h; split at h
-    · rename_i hcond
-      simp only [Bool.and_eq_true, decide_eq_true_eq] at hcond
+    · rename_i hcond; simp only [Bool.and_eq_true, decide_eq_true_eq] at hcond
       obtain ⟨⟨⟨hw1, ha⟩, hw2⟩, hb⟩ := hcond
       obtain ⟨rfl, rfl⟩ := ProofUtil.stateExcept_pure_ok h
       cases vc with
@@ -198,39 +191,31 @@ private theorem matOffsets_transpose_nz {lane esz w wt : Nat} {a : UInt64} {ow1 
 
 theorem wp_matOffsetsS (e : SEnv) {lane esz : Nat} {rest : List SV} {restC : Array Val}
     (hrest : SVsOK e.V rest restC.toList) {s : SS} {Q : (Int × Int) → SS → Prop}
-    (k : ∀ d0 d1 s', SLe s s' →
-      Group.matOffsets lane esz restC = .ok (d0, d1) → Q (d0, d1) s') :
+    (k : ∀ d0 d1 s', SLe s s' → Group.matOffsets lane esz restC = .ok (d0, d1) → Q (d0, d1) s') :
     Wp (matOffsetsS lane esz rest) s Q := by
-  intro ⟨d0, d1⟩ s' h
-  unfold matOffsetsS at h
+  intro ⟨d0, d1⟩ s' h; unfold matOffsetsS at h
   obtain ⟨⟨st, org⟩, s1, hstorg, hret⟩ := ProofUtil.stateExcept_bind_ok h
-  obtain ⟨hpair, rfl⟩ := ProofUtil.stateExcept_pure_ok hret
-  cases hpair
-  unfold matStOrgS at hstorg; dsimp only at hstorg
-  split at hstorg
-  · rename_i w ev o wt tv rs3
-    rcases restC with ⟨vcs⟩
+  obtain ⟨hpair, rfl⟩ := ProofUtil.stateExcept_pure_ok hret; cases hpair
+  unfold matStOrgS at hstorg; dsimp only at hstorg; split at hstorg
+  · rename_i w ev o wt tv rs3; rcases restC with ⟨vcs⟩
     match vcs, hrest with
     | vc0 :: vc1 :: vc2 :: vcs3, ⟨h0, h1, h2, _⟩ =>
       have hget0 : (⟨vc0 :: vc1 :: vc2 :: vcs3⟩ : Array Val)[0]? = some vc0 := rfl
       have hget1 : (⟨vc0 :: vc1 :: vc2 :: vcs3⟩ : Array Val).getD 1 default = vc1 := getD_of_toList rfl
       have hget2 : (⟨vc0 :: vc1 :: vc2 :: vcs3⟩ : Array Val)[2]? = some vc2 := rfl
       split at hstorg
-      · rename_i hcond
-        simp only [Bool.and_eq_true, decide_eq_true_eq] at hcond
+      · rename_i hcond; simp only [Bool.and_eq_true, decide_eq_true_eq] at hcond
         obtain ⟨⟨⟨hw, hev⟩, hwt⟩, htv⟩ := hcond
         obtain ⟨org0, s1', hp1, htail⟩ := ProofUtil.stateExcept_bind_ok hstorg
         obtain ⟨rfl, ow1, ow2, oa, ob, hvc1, horg⟩ := matPairS_ok h1 hp1
-        simp only [SVOK] at h0 h2
-        split at htail
+        simp only [SVOK] at h0 h2; split at htail
         · rename_i ht0; have ht0' : tv = 0 := beq_iff_eq.mp ht0; subst ht0'
           obtain ⟨hpr, rfl⟩ := ProofUtil.stateExcept_pure_ok htail; cases hpr
           refine ⟨SLe.refl _, k _ _ _ (SLe.refl _) ?_⟩
           unfold Group.matOffsets
           rw [hget0, hget1, hget2, h0, hvc1, h2, u64_imm_eq hw hev, u64_imm_eq hwt htv]
           dsimp only [bind, Except.bind, pure, Except.pure]; rw [← horg, s64_ofNat_eq hw hev]; rfl
-        · rename_i htn0
-          obtain ⟨hpr, rfl⟩ := ProofUtil.stateExcept_pure_ok htail; cases hpr
+        · rename_i htn0; obtain ⟨hpr, rfl⟩ := ProofUtil.stateExcept_pure_ok htail; cases hpr
           refine ⟨SLe.refl _, k _ _ _ (SLe.refl _) ?_⟩
           have hne0 : UInt64.ofNat tv ≠ 0 := fun hz => by
             have := congrArg UInt64.toNat hz
@@ -240,8 +225,7 @@ theorem wp_matOffsetsS (e : SEnv) {lane esz : Nat} {rest : List SV} {restC : Arr
             (by rw [hget2, h2, u64_imm_eq hwt htv]) hne0, ← horg, s64_ofNat_eq hw hev]; rfl
       · exact (ProofUtil.stateExcept_throw_ok hstorg).elim
     | [], h | [_], h | [_, _], h => exact False.elim (by simpa [SVsOK] using h)
-  · rename_i _ svS svO rs3
-    rcases restC with ⟨vcs⟩
+  · rename_i _ svS svO rs3; rcases restC with ⟨vcs⟩
     match vcs, hrest with
     | vc0 :: vc1 :: vc2 :: vcs3, ⟨h0, h1, h2, _⟩ =>
       cases vc0 with
@@ -261,21 +245,18 @@ theorem wp_matOffsetsS (e : SEnv) {lane esz : Nat} {rest : List SV} {restC : Arr
     | [], h | [_], h | [_, _], h => exact False.elim (by simpa [SVsOK] using h)
   · exact (ProofUtil.stateExcept_throw_ok hstorg).elim
 
-theorem wp_shiftOffS (e : SEnv) (off : Arg) (d : Int) {s : SS} {Q : Arg → SS → Prop}
-    (k : ∀ r s', SLe s s' →
-      (Good e s' → (off.val e.V 64).toInt + d = (r.val e.V 64).toInt) → Q r s') :
-    Wp (shiftOffS off d) s Q := by
-  unfold shiftOffS
-  cases hdi : offImm d with
-  | none => exact wp_unsup
+theorem wpg_shiftOffS (e : SEnv) (off : Arg) (d : Int) :
+    WpG e (shiftOffS off d) fun r => (off.val e.V 64).toInt + d = (r.val e.V 64).toInt := by
+  unfold shiftOffS; cases hdi : offImm d with
+  | none => exact WpG.unsup
   | some di =>
     simp only [offImm] at hdi; split at hdi
     · rename_i hrange; simp only [Option.some.injEq] at hdi; subst hdi
-      refine wp_bind (wp_bin e (by decide) fun r _ h1 v1 =>
-        wp_bind (wp_noOvf e (wp_sextE e) (by decide) (F := (· + ·)) (fun _ _ => rfl)
-          fun _ _ h2 v2 => wp_bind (wp_oblige e fun s3 h3 v3 => wp_pure (k r s3 (h1.trans (h2.trans h3)) fun g => ?_))))
-      have hr : r.val e.V 64 = off.val e.V 64 + (Arg.imm (d % (2 ^ 64 : Int)).toNat).val e.V 64 := v1 ((g.mono h3).mono h2)
-      have hov := (v2 (g.mono h3)).mp (v3 g); rw [hr] at hov
+      refine (wpg_bin e (by decide)).seq fun r =>
+        (wpg_noOvf e (fun _ => wpg_sext e) (by decide) (F := (· + ·)) (fun _ _ => rfl) off _ r).seq fun _ =>
+        (wpg_oblige e).seq fun _ => WpG.pure fun v3 v2 v1 => ?_
+      have hr : r.val e.V 64 = off.val e.V 64 + (Arg.imm (d % (2 ^ 64 : Int)).toNat).val e.V 64 := v1
+      have hov := v2.mp v3; rw [hr] at hov
       have hd : (Arg.imm (d % (2 ^ 64 : Int)).toNat).val e.V 64 = BitVec.ofInt 64 d :=
         BitVec.eq_of_toNat_eq (by simp only [Arg.val, BitVec.toNat_ofNat, BitVec.toNat_ofInt]; omega)
       have htoInt := ptr_add_toInt hd hov; rw [← hr] at htoInt
@@ -283,13 +264,17 @@ theorem wp_shiftOffS (e : SEnv) (off : Arg) (d : Int) {s : SS} {Q : Arg → SS �
       rw [hwrap] at htoInt; exact htoInt.symm
     · cases hdi
 
+theorem wp_shiftOffS (e : SEnv) (off : Arg) (d : Int) {s : SS} {Q : Arg → SS → Prop}
+    (k : ∀ r s', SLe s s' → (Good e s' → (off.val e.V 64).toInt + d = (r.val e.V 64).toInt) → Q r s') :
+    Wp (shiftOffS off d) s Q :=
+  (wpg_shiftOffS e off d).toWp k
+
 private theorem matInitOf_split {name : String} {b : Bool} (h : matInitOf name = some b) :
     ∃ fam r, name.splitOn "." = "air" :: fam :: r ∧ fam.startsWith "simdgroup_matrix_8x8_" = true ∧
       if b then fam = "simdgroup_matrix_8x8_init_filled" ∧ (fam.drop 21).toString = "init_filled"
       else (fam = "simdgroup_matrix_8x8_init_diag" ∧ (fam.drop 21).toString = "init_diag") ∨
            (fam = "simdgroup_matrix_8x8_init_diagonal" ∧ (fam.drop 21).toString = "init_diagonal") := by
-  unfold matInitOf at h
-  split at h
+  unfold matInitOf at h; split at h
   · rename_i fam r heq; split at h
     · rename_i hsw; dsimp only at h; split at h
       · rename_i hc; cases h; simp only [Bool.and_eq_true, beq_iff_eq] at hc; exact ⟨fam, r, heq, hsw, hc⟩
@@ -303,8 +288,7 @@ theorem c_matInit_filled {L : Layout} {ftz : Bool} {ctx : ThreadCtx} {name : Str
     {rty : Ty} {n : Nat} {e : Ty} {v : Val} {rest : List Val} {vs : Array Val} {pm : Concrete.Priv}
     (hname : matInitOf name = some true) (hrty : L.resolve rty = .vec n e)
     (hvs : vs.toList = v :: rest) (hm : vs.mapM pm.val = .ok vs) :
-    (Concrete.ops L ftz).call ctx name rty vs pm =
-      .ok (some (.vec (Array.replicate n v)), pm) := by
+    (Concrete.ops L ftz).call ctx name rty vs pm = .ok (some (.vec (Array.replicate n v)), pm) := by
   obtain ⟨_, r, heq, hsw, rfl, hop⟩ := matInitOf_split hname
   have hget0 : vs[0]? = some v := by rw [← Array.getElem?_toList, hvs]; rfl
   simp only [Concrete.ops, hm, bind, Except.bind, AIRLean.Sem.Concrete.call, heq, hsw, ↓reduceIte,
@@ -312,8 +296,7 @@ theorem c_matInit_filled {L : Layout} {ftz : Bool} {ctx : ThreadCtx} {name : Str
 
 theorem c_matInit_diag {L : Layout} {ftz : Bool} {ctx : ThreadCtx} {name : String}
     {rty : Ty} {n : Nat} {e : Ty} {k : FKind} {v : Val} {rest : List Val} {vs : Array Val} {pm : Concrete.Priv}
-    (hname : matInitOf name = some false)
-    (hrty : L.resolve rty = .vec n e) (he : L.resolve e = .float k)
+    (hname : matInitOf name = some false) (hrty : L.resolve rty = .vec n e) (he : L.resolve e = .float k)
     (hvs : vs.toList = v :: rest) (hm : vs.mapM pm.val = .ok vs) :
     (Concrete.ops L ftz).call ctx name rty vs pm =
       .ok (some (.vec (#[if (Group.fragCoords (ctx.tidx % ctx.simdWidth)).1 == (Group.fragCoords (ctx.tidx % ctx.simdWidth)).2 then v else .flt k 0,

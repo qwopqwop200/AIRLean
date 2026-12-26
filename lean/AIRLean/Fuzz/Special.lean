@@ -4,19 +4,7 @@ import AIRLean.Fuzz.Check
 /-!
 # Special functions for the fuzz check: log-gamma, the regularized incomplete gamma, ψ'' (W4-C)
 
-Enclosures, each from a fact of analysis named here (not proved: Lean core has no real numbers):
-
-* `lnGammaIv z` (`z > 0`): Stirling's series with 8 terms at `w = z + N ≥ 16`, and the
-  recurrence `ln Γ(z) = ln Γ(z + N) - ln (z (z + 1) ··· (z + N - 1))`. For real `w > 0` the
-  remainder after the term in `B_16` is at most the first omitted term, `|B_18| / (18 · 17 w^17)`
-  in magnitude (DLMF 5.11.10-5.11.11).
-* `gincIv a x` (`a > 0`, `x ≥ 0`): `P(a, x) = x^a e^-x / Γ(a + 1) · Σ_k x^k / ((a+1)···(a+k))`
-  (DLMF 8.7.1 with 8.2.4). The series is the `gt`/`gs` series of `Series.lean` with ratio
-  `x / (a + k + 1)`; `gincOk_sound` certifies its ratios, so `gEncl_sound` gives its enclosure.
-* `psi2Iv x` (`x > 0`): `ψ''(x) = -2 Σ_{k ≥ 0} (x + k)^-3` (DLMF 5.15.1). The first `N` terms are
-  summed (rounded outward); `f(t) = (x + t)^-3` is convex and decreasing, so the rest, with
-  `y = x + N`, lies between `∫_N^∞ f + f(N) / 2 = 1 / (2 y²) + 1 / (2 y³)` (trapezoids) and
-  `∫_{N - 1/2}^∞ f = 1 / (2 (y - 1/2)²)` (midpoints).
+Enclosures for `lnGammaIv`, `gincIv` (with `gincOk_sound` and `gincS_sound`), and `psi2Iv`.
 -/
 
 namespace AIRLean.Fuzz
@@ -33,15 +21,11 @@ def dnR (p : Nat) (q : Rat) : Rat := -upR p (-q)
 
 /-- `log` of an interval of positive values (`log` is increasing). -/
 def logIvI (I : Iv) : Option Iv := do
-  let a ← logIv I.lo
-  let b ← logIv I.hi
-  return ⟨a.lo, b.hi⟩
+  return ⟨(← logIv I.lo).lo, (← logIv I.hi).hi⟩
 
 /-- `exp` of an interval (`exp` is increasing; `|x| ≤ 2^20`). -/
 def expIvI (I : Iv) : Option Iv := do
-  let a ← expHalve prec I.lo
-  let b ← expHalve prec I.hi
-  return ⟨max 0 a.lo, b.hi⟩
+  return ⟨max 0 (← expHalve prec I.lo).lo, (← expHalve prec I.hi).hi⟩
 
 /-! ## log-gamma -/
 
@@ -72,20 +56,14 @@ def gincOk (a x : Rat) (k : Nat) : Bool := decide (0 ≤ x ∧ 0 ≤ a ∧ 2 * x
 theorem gincOk_sound {a x : Rat} {k : Nat} (h : gincOk a x k = true) :
     ∀ j, k ≤ j → 2 * ab (gincR a x j) ≤ 1 := by
   intro j hj
-  have h' : 0 ≤ x ∧ 0 ≤ a ∧ 2 * x ≤ a + k + 1 := by simpa [gincOk] using h
-  obtain ⟨hx, ha, h2⟩ := h'
-  have hkj : (k : Rat) ≤ (j : Rat) := by
-    obtain ⟨e, rfl⟩ := Nat.exists_eq_add_of_le hj
-    push_cast; have := Rat.natCast_nonneg (a := e); grind
-  have hk0 := Rat.natCast_nonneg (a := k)
-  have hpos : (0 : Rat) < a + j + 1 := by grind
+  obtain ⟨hx, ha, h2⟩ : 0 ≤ x ∧ 0 ≤ a ∧ 2 * x ≤ a + k + 1 := by simpa [gincOk] using h
+  have hkj : (k : Rat) ≤ (j : Rat) := by exact_mod_cast hj
+  have hpos : (0 : Rat) < a + j + 1 := by have := Rat.natCast_nonneg (a := j); grind
   have e : ab (gincR a x j) = x / (a + j + 1) := by
-    unfold gincR; apply ab_of_nonneg; rw [Rat.div_def]
-    exact Rat.mul_nonneg hx (Rat.le_of_lt (Rat.inv_pos.mpr hpos))
-  rw [e]
-  exact half_le hpos (by grind)
+    unfold gincR; rw [ab_of_nonneg (by rw [Rat.div_def]; exact Rat.mul_nonneg hx (Rat.le_of_lt (Rat.inv_pos.mpr hpos)))]
+  rw [e]; exact half_le hpos (by grind)
 
-/-- `Σ_k x^k / ((a+1)···(a+k))`: `gEncl` with a tail below `2^-88` (the sum is at least 1). -/
+/-- `Σ_k x^k / ((a+1)···(a+k))`: `gEncl` with a tail below `2^-88`. -/
 def gincS (a x : Rat) : Option Iv :=
   gEncl prec 1 (gincR a x) (gincOk a x) (pow2 (-88)) 100000
 
@@ -97,11 +75,8 @@ theorem gincS_sound {a x : Rat} {I : Iv} (h : gincS a x = some I) :
 def gincIv (a x : Rat) : Option Iv := do
   if a ≤ 0 ∨ x < 0 then none
   if x = 0 then return Iv.pt 0
-  let S ← gincS a x
-  let lx ← logIv x
-  let lg ← lnGammaIv (a + 1)
-  let E := ((lx.cmul a).plus (Iv.pt (-x))).plus lg.neg
-  let e ← expIvI E
+  let S ← gincS a x; let lx ← logIv x; let lg ← lnGammaIv (a + 1)
+  let e ← expIvI (((lx.cmul a).plus (Iv.pt (-x))).plus lg.neg)
   return ⟨max 0 (e.lo * S.lo), min 1 (e.hi * S.hi)⟩
 
 /-! ## ψ'' -/
@@ -114,8 +89,6 @@ def psi2Iv (x : Rat) : Option Iv := do
     let t := 1 / ((x + k) ^ 3)
     (dnR prec (lo + t), upR prec (hi + t))) ((0 : Rat), (0 : Rat))
   let y := x + N
-  let tlo := 1 / (2 * y ^ 2) + 1 / (2 * y ^ 3)
-  let thi := 1 / (2 * (y - 1/2) ^ 2)
-  return ⟨-2 * (hi + thi), -2 * (lo + tlo)⟩
+  return ⟨-2 * (hi + 1 / (2 * (y - 1/2) ^ 2)), -2 * (lo + 1 / (2 * y ^ 2) + 1 / (2 * y ^ 3))⟩
 
 end AIRLean.Fuzz

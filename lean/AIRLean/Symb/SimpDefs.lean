@@ -117,6 +117,13 @@ def kbMulRange {w : Nat} (x y : AIRLean.KnownBits w) : AIRLean.KnownBits w :=
   if prodMax < 2 ^ w then AIRLean.KnownBits.ofRange w 0 prodMax
   else AIRLean.KnownBits.top w
 
+/-- `KnownBits` multiplication when the right operand `y` is a known constant. -/
+def kbMulConst {w : Nat} (x y fallback : AIRLean.KnownBits w) : AIRLean.KnownBits w :=
+  if y.oneMask == 0#w then AIRLean.KnownBits.const 0#w
+  else match exactPow2? w y.oneMask.toNat with
+    | some k => AIRLean.KnownBits.mulPow2 x k
+    | none => fallback
+
 /-- `KnownBits` transfer function for a `Symb.Node` using `SState.kbs`. -/
 def simpNodeKB (kbs : Array (Σ w, AIRLean.KnownBits w)) (m : Node) : AIRLean.KnownBits m.w :=
   let x := simpArgKB kbs m.w m.a
@@ -128,16 +135,8 @@ def simpNodeKB (kbs : Array (Σ w, AIRLean.KnownBits w)) (m : Node) : AIRLean.Kn
   | .sub => AIRLean.KnownBits.sub x y
   | .mul =>
     if x.isConst && y.isConst then AIRLean.KnownBits.const (x.oneMask * y.oneMask)
-    else if y.isConst then
-      if y.oneMask == 0#m.w then AIRLean.KnownBits.const 0#m.w
-      else match exactPow2? m.w y.oneMask.toNat with
-        | some k => AIRLean.KnownBits.mulPow2 x k
-        | none => kbMulRange x y
-    else if x.isConst then
-      if x.oneMask == 0#m.w then AIRLean.KnownBits.const 0#m.w
-      else match exactPow2? m.w x.oneMask.toNat with
-        | some k => AIRLean.KnownBits.mulPow2 y k
-        | none => kbMulRange x y
+    else if y.isConst then kbMulConst x y (kbMulRange x y)
+    else if x.isConst then kbMulConst y x (kbMulRange x y)
     else kbMulRange x y
   | .neg => AIRLean.KnownBits.sub (AIRLean.KnownBits.const 0#m.w) x
   | .and => AIRLean.KnownBits.and x y
@@ -197,6 +196,18 @@ def SState.polyRep (st : SState) (wOf : Nat → Nat) (k w : Nat) (P : Poly) : Op
       some (.node (st.polyCand k w P))
     else none
 
+/-- Lookup the mapped node of an `Arg`, if it is a `.node` in bounds of `st.mapped`. -/
+def SState.mappedNode (st : SState) : Arg → Option Node
+  | .node i => st.mapped[i]?
+  | .imm _ => none
+
+/-- Verified CSE index lookup: returns `some idx` iff `st.cse[target]? = some idx` and
+`st.mapped[idx]? = some target`. -/
+def SState.cseIdx (st : SState) (target : Node) : Option Nat :=
+  match st.cse[target]? with
+  | some idx => if st.mapped[idx]? == some target then some idx else none
+  | none => none
+
 /-- Candidate 32-bit divisor `ceil(2^(32 + s) / m)` for inverse reciprocal canonicalization. -/
 def candDiv32 (m s : Nat) : Option Nat :=
   if m == 0 || decide (32 ≤ s) then none
@@ -204,168 +215,124 @@ def candDiv32 (m s : Nat) : Option Nat :=
     let d := (2 ^ (32 + s) + m - 1) / m
     if decide (0 < d) && decide (d < 2 ^ 32) then some d else none
 
-/-- Canonical 32-bit unsigned division node by verified constant `d`: power-of-2 divisors
-canonicalize directly to `lshr`, all others to `udiv` (matching `Dag.bin` field layout for CSE). -/
-def mkUDiv32Node (x : Arg) (d : Nat) : Node :=
+/-- Recover and validate a 32-bit divisor `d` from Granlund-Montgomery `(mv, s)`. -/
+def verifyDiv32 (mv s : Nat) : Option Nat :=
+  (candDiv32 mv s).bind fun d =>
+    if AIRLean.Prove.FastDivmod.fastDivBV32CheckB d mv s then some d else none
+
+/-- Canonical unsigned division node of width `w` by verified 32-bit constant `d`: power-of-2
+divisors canonicalize directly to `lshr`, all others to `udiv`. -/
+def mkUDivNode (w : Nat) (x : Arg) (d : Nat) : Node :=
   match exactPow2? 32 d with
-  | some j => { op := .lshr, w := 32, a := x, b := .imm j }
-  | none => { op := .udiv, w := 32, a := x, b := .imm d }
+  | some j => { op := .lshr, w, a := x, b := .imm j }
+  | none => { op := .udiv, w, a := x, b := .imm d }
+
+/-- Canonical 32-bit unsigned division node by verified constant `d`. -/
+def mkUDiv32Node (x : Arg) (d : Nat) : Node := mkUDivNode 32 x d
+
+/-- Canonical 64-bit unsigned division node for a 32-bit zero-extended dividend `zArg`. -/
+def mkUDiv64Node (zArg : Arg) (d : Nat) : Node := mkUDivNode 64 zArg d
 
 /-- Match one operand orientation `(zArg, mArg)` of `(zext 32->64 x) * (imm m)` with `m < 2^32`. -/
 def SState.matchWideMulPairU32 (st : SState) (zArg mArg : Arg) : Option (Arg × Nat) :=
-  match zArg, mArg with
-  | .node zIdx, .imm mv =>
+  match mArg with
+  | .imm mv =>
     let m := mv % 2 ^ 64
     if m < 2 ^ 32 then
-      match st.mapped[zIdx]? with
-      | some zN =>
-        if zN.op == Op.zext && zN.w == 64 && zN.aw == 32 then some (zN.a, m)
-        else none
-      | none => none
+      (st.mappedNode zArg).bind fun zN =>
+        if zN.op == Op.zext && zN.w == 64 && zN.aw == 32 then some (zN.a, m) else none
     else none
-  | _, _ => none
+  | .node _ => none
 
 /-- Match a 64-bit widening multiply `(zext 32->64 x) * (imm m)` with `m < 2^32`. -/
 def SState.matchWideMulU32 (st : SState) (a : Arg) : Option (Arg × Nat) :=
-  match a with
-  | .node mulIdx =>
-    match st.mapped[mulIdx]? with
-    | some mulN =>
-      if mulN.op == Op.mul && mulN.w == 64 then
-        match st.matchWideMulPairU32 mulN.a mulN.b with
-        | some xm => some xm
-        | none => st.matchWideMulPairU32 mulN.b mulN.a
-      else none
-    | none => none
-  | .imm _ => none
+  (st.mappedNode a).bind fun mulN =>
+    if mulN.op == Op.mul && mulN.w == 64 then
+      (st.matchWideMulPairU32 mulN.a mulN.b).orElse fun _ => st.matchWideMulPairU32 mulN.b mulN.a
+    else none
 
 /-- Match a 64-bit direct shift `((zext 32->64 x) * m) >>> (32 + s)` with `32 ≤ sh < 64`. -/
 def SState.matchWideShiftDirectU32 (st : SState) (sha : Arg) (sh : Nat) : Option (Arg × Nat × Nat) :=
   if 32 ≤ sh && sh < 64 then
-    match st.matchWideMulU32 sha with
-    | some (x, m) => some (x, m, sh - 32)
-    | none => none
+    (st.matchWideMulU32 sha).map fun (x, m) => (x, m, sh - 32)
   else none
+
+/-- Match the operand and shift of a 64-bit `lshr` node computing
+`((zext 32->64 x) * mv) >>> (32 + s)` (single or chained 64-bit `lshr`). -/
+def SState.matchWideShiftArgsU32 (st : SState) (sha : Arg) (sh : Nat) : Option (Arg × Nat × Nat) :=
+  (st.matchWideShiftDirectU32 sha sh).orElse fun _ =>
+    if sh < 64 then
+      (st.mappedNode sha).bind fun sh1N =>
+        if sh1N.op == Op.lshr && sh1N.w == 64 then
+          match sh1N.b with
+          | .imm sh1v =>
+            let sh1 := sh1v % 2 ^ 64
+            if sh1 < 64 && 32 ≤ sh1 + sh && sh1 + sh < 64 then
+              (st.matchWideMulU32 sh1N.a).map fun (x, mv) => (x, mv, sh1 + sh - 32)
+            else none
+          | .node _ => none
+        else none
+    else none
 
 /-- Match a 64-bit shifted widening multiply `((zext 32->64 x) * m) >>> (32 + s)` (including
 chained `lshr (lshr (mul (zext x) m) sh1) sh2`), returning `(x, m, s)` with `m < 2^32, s < 32`. -/
 def SState.matchWideShiftMulU32 (st : SState) (a : Arg) : Option (Arg × Nat × Nat) :=
-  match a with
-  | .node shIdx =>
-    match st.mapped[shIdx]? with
-    | some shN =>
-      if shN.op == Op.lshr && shN.w == 64 then
-        match shN.b with
-        | .imm shv =>
-          let sh := shv % 2 ^ 64
-          match st.matchWideShiftDirectU32 shN.a sh with
-          | some res => some res
-          | none =>
-            if sh < 64 then
-              match shN.a with
-              | .node sh1Idx =>
-                match st.mapped[sh1Idx]? with
-                | some sh1N =>
-                  if sh1N.op == Op.lshr && sh1N.w == 64 then
-                    match sh1N.b with
-                    | .imm sh1v =>
-                      let sh1 := sh1v % 2 ^ 64
-                      if sh1 < 64 && 32 ≤ sh1 + sh && sh1 + sh < 64 then
-                        match st.matchWideMulU32 sh1N.a with
-                        | some (x, m) => some (x, m, sh1 + sh - 32)
-                        | none => none
-                      else none
-                    | .node _ => none
-                  else none
-                | none => none
-              | .imm _ => none
-            else none
-        | .node _ => none
-      else none
-    | none => none
-  | .imm _ => none
+  (st.mappedNode a).bind fun shN =>
+    if shN.op == Op.lshr && shN.w == 64 then
+      match shN.b with
+      | .imm shv => st.matchWideShiftArgsU32 shN.a (shv % 2 ^ 64)
+      | .node _ => none
+    else none
 
-/-- Match a 32-bit high-multiply result `(((zext 32->64 x) * m) >>> (32 + s0)).trunc32` from
+/-- Match a 32-bit high-multiply node `(((zext 32->64 x) * m) >>> (32 + s0)).trunc32` from
 either `extract 32` (`air.mul_hi.u.i32`) or `extract 0` of a shifted widening multiply. -/
+def SState.matchMulHiNodeU32 (st : SState) (hN : Node) : Option (Arg × Nat × Nat) :=
+  if hN.w == 32 && hN.aw == 64 then
+    match hN.op with
+    | .extract 32 => (st.matchWideMulU32 hN.a).map fun (x, m) => (x, m, 0)
+    | .extract 0 => st.matchWideShiftMulU32 hN.a
+    | _ => none
+  else none
+
+/-- Match a 32-bit high-multiply `Arg` via `matchMulHiNodeU32`. -/
 def SState.matchMulHiU32 (st : SState) (a : Arg) : Option (Arg × Nat × Nat) :=
-  match a with
-  | .node hIdx =>
-    match st.mapped[hIdx]? with
-    | some hN =>
-      if hN.w == 32 && hN.aw == 64 then
-        match hN.op with
-        | .extract 32 =>
-          match st.matchWideMulU32 hN.a with
-          | some (x, m) => some (x, m, 0)
-          | none => none
-        | .extract 0 => st.matchWideShiftMulU32 hN.a
-        | _ => none
-      else none
-    | none => none
-  | .imm _ => none
+  (st.mappedNode a).bind st.matchMulHiNodeU32
 
 /-- Match one operand orientation `(q0Arg, halfArg)` of the 33-bit Granlund-Montgomery add-shift
 pattern `(q0 + ((x - q0) >>> 1)) >>> sShift` (`s = sShift + 1`, `m = 2^32 + mLow`). -/
 def SState.matchFastDivAddPairU32 (st : SState) (q0Arg halfArg : Arg) (sShift : Nat) :
     Option (Arg × Nat) :=
-  match st.matchMulHiU32 q0Arg with
-  | some (x, mLow, s0) =>
+  (st.matchMulHiU32 q0Arg).bind fun (x, mLow, s0) =>
     if s0 == 0 then
-      match halfArg with
-      | .node halfIdx =>
-        match st.mapped[halfIdx]? with
-        | some halfN =>
-          if halfN.op == Op.lshr && halfN.w == 32 && halfN.b.immIs 32 1 then
-            match halfN.a with
-            | .node subIdx =>
-              match st.mapped[subIdx]? with
-              | some subN =>
-                if subN.op == Op.sub && subN.w == 32 && subN.a == x && subN.b == q0Arg then
-                  let s := sShift + 1
-                  match candDiv32 (2 ^ 32 + mLow) s with
-                  | some d =>
-                    if AIRLean.Prove.FastDivmod.fastDivBV32AddCheckB d mLow s then some (x, d)
-                    else none
-                  | none => none
+      (st.mappedNode halfArg).bind fun halfN =>
+        if halfN.op == Op.lshr && halfN.w == 32 && halfN.b.immIs 32 1 then
+          (st.mappedNode halfN.a).bind fun subN =>
+            if subN.op == Op.sub && subN.w == 32 && subN.a == x && subN.b == q0Arg then
+              let s := sShift + 1
+              (candDiv32 (2 ^ 32 + mLow) s).bind fun d =>
+                if AIRLean.Prove.FastDivmod.fastDivBV32AddCheckB d mLow s then some (x, d)
                 else none
-              | none => none
-            | .imm _ => none
-          else none
-        | none => none
-      | .imm _ => none
+            else none
+        else none
     else none
-  | none => none
 
 /-- Match the 33-bit Granlund-Montgomery add-shift pattern `((q0 + ((x - q0) >>> 1)) >>> sShift)`
 validated by `FastDivmod.fastDivBV32AddCheckB`. -/
 def SState.matchFastDivAddU32 (st : SState) (a : Arg) (sShift : Nat) : Option (Arg × Nat) :=
   if sShift < 31 then
-    match a with
-    | .node addIdx =>
-      match st.mapped[addIdx]? with
-      | some addN =>
-        if addN.op == Op.add && addN.w == 32 then
-          match st.matchFastDivAddPairU32 addN.a addN.b sShift with
-          | some xd => some xd
-          | none => st.matchFastDivAddPairU32 addN.b addN.a sShift
-        else none
-      | none => none
-    | .imm _ => none
+    (st.mappedNode a).bind fun addN =>
+      if addN.op == Op.add && addN.w == 32 then
+        (st.matchFastDivAddPairU32 addN.a addN.b sShift).orElse fun _ =>
+          st.matchFastDivAddPairU32 addN.b addN.a sShift
+      else none
   else none
 
 /-- Match the standard shifted `mulhi` pattern `mulhi(x, m) >>> s2` validated by
 `FastDivmod.fastDivBV32CheckB`. -/
 def SState.matchRecipLshrStdU32 (st : SState) (a : Arg) (s2 : Nat) : Option (Arg × Nat) :=
-  match st.matchMulHiU32 a with
-  | some (x, mv, s0) =>
+  (st.matchMulHiU32 a).bind fun (x, mv, s0) =>
     let s := s0 + s2
-    if s < 32 then
-      match candDiv32 mv s with
-      | some d =>
-        if AIRLean.Prove.FastDivmod.fastDivBV32CheckB d mv s then some (x, d) else none
-      | none => none
-    else none
-  | none => none
+    if s < 32 then (verifyDiv32 mv s).map (x, ·) else none
 
 /-- Match any 32-bit unsigned Granlund-Montgomery reciprocal division node (`extract 0`,
 `extract 32`, or `lshr` over `mulhi` / widened multiply-shift / 33-bit add-shift) and
@@ -375,105 +342,31 @@ def SState.matchRecipDivU32 (st : SState) (m : Node) : Option (Arg × Nat) :=
   if m.w != 32 then none
   else
     match m.op with
-    | .extract lo =>
-      if m.aw != 64 then none
-      else if lo == 0 then
-        match st.matchWideShiftMulU32 m.a with
-        | some (x, mv, s) =>
-          match candDiv32 mv s with
-          | some d =>
-            if AIRLean.Prove.FastDivmod.fastDivBV32CheckB d mv s then some (x, d) else none
-          | none => none
-        | none => none
-      else if lo == 32 then
-        match st.matchWideMulU32 m.a with
-        | some (x, mv) =>
-          match candDiv32 mv 0 with
-          | some d =>
-            if AIRLean.Prove.FastDivmod.fastDivBV32CheckB d mv 0 then some (x, d) else none
-          | none => none
-        | none => none
-      else none
+    | .extract _ =>
+      (st.matchMulHiNodeU32 m).bind fun (x, mv, s) => (verifyDiv32 mv s).map (x, ·)
     | .lshr =>
       match m.b with
       | .imm sv =>
         let s2 := sv % 2 ^ 32
-        match st.matchRecipLshrStdU32 m.a s2 with
-        | some xd => some xd
-        | none => st.matchFastDivAddU32 m.a s2
+        (st.matchRecipLshrStdU32 m.a s2).orElse fun _ => st.matchFastDivAddU32 m.a s2
       | .node _ => none
     | _ => none
 
-/-- Canonical 64-bit unsigned division node for a 32-bit zero-extended dividend `zArg`. -/
-def mkUDiv64Node (zArg : Arg) (d : Nat) : Node :=
-  match exactPow2? 32 d with
-  | some j => { op := .lshr, w := 64, a := zArg, b := .imm j }
-  | none => { op := .udiv, w := 64, a := zArg, b := .imm d }
-
-/-- Match the operand and shift of a 64-bit `lshr` node computing
-`((zext 32->64 x) * mv) >>> (32 + s)` (single or chained 64-bit `lshr`). -/
-def SState.matchWideShiftArgsU32 (st : SState) (sha : Arg) (sh : Nat) : Option (Arg × Nat × Nat) :=
-  match st.matchWideShiftDirectU32 sha sh with
-  | some res => some res
-  | none =>
-    if sh < 64 then
-      match sha with
-      | .node sh1Idx =>
-        match st.mapped[sh1Idx]? with
-        | some sh1N =>
-          if sh1N.op == Op.lshr && sh1N.w == 64 then
-            match sh1N.b with
-            | .imm sh1v =>
-              let sh1 := sh1v % 2 ^ 64
-              if sh1 < 64 && 32 ≤ sh1 + sh && sh1 + sh < 64 then
-                match st.matchWideMulU32 sh1N.a with
-                | some (x, mv) => some (x, mv, sh1 + sh - 32)
-                | none => none
-              else none
-            | .node _ => none
-          else none
-        | none => none
-      | .imm _ => none
-    else none
-
 /-- Match a 64-bit `lshr` node `m` computing `((zext 32->64 x) * mv) >>> (32 + s)` (including
 chained 64-bit `lshr`), validated by `FastDivmod.fastDivBV32CheckB d mv s`. Rewrites to
-`zext 32->64 (.node uIdx)` when `mkUDiv32Node x d` already exists in `st.cse` (so downstream
-byte-split `extract lo 8` folds directly via `extract_zext`), or to `mkUDiv64Node (.node zIdx) d`
-otherwise. -/
+`zext 32->64 (.node uIdx)` when `mkUDiv32Node x d` already exists in `st.cse`, or to
+`mkUDiv64Node (.node zIdx) d` otherwise. -/
 def SState.matchRecipDiv64 (st : SState) (m : Node) : Option Node :=
   if m.op != Op.lshr || m.w != 64 then none
   else
     match m.b with
     | .imm shv =>
-      let sh := shv % 2 ^ 64
-      match st.matchWideShiftArgsU32 m.a sh with
-      | some (x, mv, s) =>
-        match candDiv32 mv s with
-        | some d =>
-          if AIRLean.Prove.FastDivmod.fastDivBV32CheckB d mv s then
-            let uNode := (mkUDiv32Node x d).canon
-            match st.cse[uNode]? with
-            | some uIdx =>
-              if st.mapped[uIdx]? == some uNode then
-                some { op := .zext, w := 64, aw := 32, a := .node uIdx }
-              else
-                let zNode : Node := { op := .zext, w := 64, aw := 32, a := x }
-                match st.cse[zNode]? with
-                | some zIdx =>
-                  if st.mapped[zIdx]? == some zNode then some (mkUDiv64Node (.node zIdx) d)
-                  else none
-                | none => none
-            | none =>
-              let zNode : Node := { op := .zext, w := 64, aw := 32, a := x }
-              match st.cse[zNode]? with
-              | some zIdx =>
-                if st.mapped[zIdx]? == some zNode then some (mkUDiv64Node (.node zIdx) d)
-                else none
-              | none => none
-          else none
-        | none => none
-      | none => none
+      (st.matchWideShiftArgsU32 m.a (shv % 2 ^ 64)).bind fun (x, mv, s) =>
+        (verifyDiv32 mv s).bind fun d =>
+          ((st.cseIdx (mkUDiv32Node x d).canon).map fun uIdx =>
+            { op := .zext, w := 64, aw := 32, a := .node uIdx }).orElse fun _ =>
+            (st.cseIdx { op := .zext, w := 64, aw := 32, a := x }).map fun zIdx =>
+              mkUDiv64Node (.node zIdx) d
     | .node _ => none
 
 /-- Match a 32-bit `udiv` node `x / d` when `udiv 64 (zext 32->64 x) d` is already present in
@@ -485,19 +378,9 @@ def SState.matchUDiv32From64 (st : SState) (m : Node) : Option Node :=
     | .imm v =>
       let d := v % 2 ^ 32
       if 0 < d then
-        let zNode : Node := { op := .zext, w := 64, aw := 32, a := m.a }
-        match st.cse[zNode]? with
-        | some zIdx =>
-          if st.mapped[zIdx]? == some zNode then
-            let u64Node : Node := { op := .udiv, w := 64, a := .node zIdx, b := .imm d }
-            match st.cse[u64Node]? with
-            | some u64Idx =>
-              if st.mapped[u64Idx]? == some u64Node then
-                some { op := .extract 0, w := 32, aw := 64, a := .node u64Idx }
-              else none
-            | none => none
-          else none
-        | none => none
+        (st.cseIdx { op := .zext, w := 64, aw := 32, a := m.a }).bind fun zIdx =>
+          (st.cseIdx { op := .udiv, w := 64, a := .node zIdx, b := .imm d }).map fun u64Idx =>
+            { op := .extract 0, w := 32, aw := 64, a := .node u64Idx }
       else none
     | .node _ => none
 
@@ -540,87 +423,63 @@ def SState.rewriteNode (st : SState) (m : Node) : Node :=
       { m with op := .add }
     else m
   | .extract lo =>
-    match m.a with
-    | .node j =>
-      match st.mapped[j]? with
-      | some d =>
-        if d.w == m.aw then
-          match d.op with
-          | .extract lo0 =>
-            if lo + m.w ≤ d.w && lo0 + lo + m.w ≤ d.aw then
-              { m with op := .extract (lo0 + lo), aw := d.aw, a := d.a }
+    match st.mappedNode m.a with
+    | some d =>
+      if d.w == m.aw then
+        match d.op with
+        | .extract lo0 =>
+          if lo + m.w ≤ d.w && lo0 + lo + m.w ≤ d.aw then
+            { m with op := .extract (lo0 + lo), aw := d.aw, a := d.a }
+          else m
+        | .zext =>
+          if d.aw ≤ d.w && lo + m.w ≤ d.aw then
+            { m with op := .extract lo, aw := d.aw, a := d.a }
+          else m
+        | .concat =>
+          if d.aw ≤ d.w then
+            let loW := d.w - d.aw
+            if lo + m.w ≤ loW then { m with op := .extract lo, aw := loW, a := d.b }
+            else if loW ≤ lo && (lo - loW) + m.w ≤ d.aw then
+              { m with op := .extract (lo - loW), aw := d.aw, a := d.a }
             else m
-          | .zext =>
-            if d.aw ≤ d.w && lo + m.w ≤ d.aw then
-              { m with op := .extract lo, aw := d.aw, a := d.a }
-            else m
-          | .concat =>
-            if d.aw ≤ d.w then
-              let loW := d.w - d.aw
-              if lo + m.w ≤ loW then
-                { m with op := .extract lo, aw := loW, a := d.b }
-              else if loW ≤ lo && (lo - loW) + m.w ≤ d.aw then
-                { m with op := .extract (lo - loW), aw := d.aw, a := d.a }
-              else m
-            else m
-          | _ => m
-        else m
-      | none => m
-    | .imm _ => m
+          else m
+        | _ => m
+      else m
+    | none => m
   | .concat =>
     if m.aw ≤ m.w then
-      match m.a, m.b with
-      | .node j1, .node j2 =>
-        match st.mapped[j1]?, st.mapped[j2]? with
-        | some d1, some d2 =>
-          match d1.op, d2.op with
-          | .extract lo1, .extract lo2 =>
-            if d1.a == d2.a && d1.aw == d2.aw && d1.w == m.aw && d2.w == m.w - m.aw &&
-                lo1 == lo2 + d2.w && lo2 + m.w ≤ d2.aw then
-              { m with op := .extract lo2, aw := d2.aw, a := d2.a, b := .imm 0 }
-            else m
-          | _, _ => m
+      match st.mappedNode m.a, st.mappedNode m.b with
+      | some d1, some d2 =>
+        match d1.op, d2.op with
+        | .extract lo1, .extract lo2 =>
+          if d1.a == d2.a && d1.aw == d2.aw && d1.w == m.aw && d2.w == m.w - m.aw &&
+              lo1 == lo2 + d2.w && lo2 + m.w ≤ d2.aw then
+            { m with op := .extract lo2, aw := d2.aw, a := d2.a, b := .imm 0 }
+          else m
         | _, _ => m
       | _, _ => m
     else m
   | _ => m
 
-/-- Tiling recombination: `((x >>> k) <<< k) +/||| (x &&& (2^k - 1)) = x`. -/
-def SState.checkTileShl (st : SState) (w : Nat) (hiNode loNode : Node) : Option Arg :=
-  if loNode.op == .and && loNode.w == w && hiNode.op == .shl && hiNode.w == w then
-    match loNode.b, hiNode.a, hiNode.b with
-    | .imm maskV, .node qIdx, .imm k1 =>
-      match st.mapped[qIdx]? with
-      | some qNode =>
-        match qNode.b with
-        | .imm k2 =>
-          let k := k1 % 2 ^ w
-          if qNode.op == .lshr && qNode.w == w && qNode.a == loNode.a &&
-              k2 % 2 ^ w == k && k < w && maskV % 2 ^ w == 2 ^ k - 1 then
-            some loNode.a
-          else none
-        | .node _ => none
-      | none => none
-    | _, _, _ => none
-  else none
-
-/-- Tiling recombination: `((x >>> k) * 2^k) +/||| (x &&& (2^k - 1)) = x`. -/
-def SState.checkTileMul (st : SState) (w : Nat) (hiNode loNode : Node) : Option Arg :=
-  if loNode.op == .and && loNode.w == w && hiNode.op == .mul && hiNode.w == w then
-    match loNode.b, hiNode.a, hiNode.b with
-    | .imm maskV, .node qIdx, .imm mulV =>
-      match st.mapped[qIdx]? with
-      | some qNode =>
+/-- Tiling recombination for shift (`isMul = false`: `((x >>> k) <<< k) +/||| (x &&& (2^k - 1))`)
+and power-of-2 multiply (`isMul = true`: `((x >>> k) * 2^k) +/||| (x &&& (2^k - 1))`). -/
+def SState.checkTileShift (st : SState) (isMul : Bool) (w : Nat) (hiNode loNode : Node) :
+    Option Arg :=
+  let hiOp := if isMul then Op.mul else Op.shl
+  if loNode.op == .and && loNode.w == w && hiNode.op == hiOp && hiNode.w == w then
+    match loNode.b, hiNode.b with
+    | .imm maskV, .imm hiV =>
+      (st.mappedNode hiNode.a).bind fun qNode =>
         match qNode.b with
         | .imm k1 =>
           let k := k1 % 2 ^ w
+          let hiOk := if isMul then hiV % 2 ^ w == 2 ^ k else k == hiV % 2 ^ w
           if qNode.op == .lshr && qNode.w == w && qNode.a == loNode.a &&
-              k < w && mulV % 2 ^ w == 2 ^ k && maskV % 2 ^ w == 2 ^ k - 1 then
+              hiOk && k < w && maskV % 2 ^ w == 2 ^ k - 1 then
             some loNode.a
           else none
         | .node _ => none
-      | none => none
-    | _, _, _ => none
+    | _, _ => none
   else none
 
 /-- Tiling recombination: `(x / d) * d + (x % d) = x` for any divisor `d`. -/
@@ -630,14 +489,8 @@ def SState.checkTileDiv (st : SState) (w : Nat) (hiNode loNode : Node) : Option 
     let d := loNode.b
     let checkQ (qArg otherArg : Arg) : Option Arg :=
       if otherArg == d then
-        match qArg with
-        | .node qIdx =>
-          match st.mapped[qIdx]? with
-          | some qNode =>
-            if qNode.op == .udiv && qNode.w == w && qNode.a == x && qNode.b == d then some x
-            else none
-          | none => none
-        | .imm _ => none
+        (st.mappedNode qArg).bind fun qNode =>
+          if qNode.op == .udiv && qNode.w == w && qNode.a == x && qNode.b == d then some x else none
       else none
     (checkQ hiNode.a hiNode.b).orElse fun _ => checkQ hiNode.b hiNode.a
   else none
@@ -645,97 +498,65 @@ def SState.checkTileDiv (st : SState) (w : Nat) (hiNode loNode : Node) : Option 
 /-- Tiling recombination helper over `hiNode` and `loNode`. -/
 def SState.checkTilePair (st : SState) (w : Nat) (isAdd : Bool) (hiNode loNode : Node) :
     Option Arg :=
-  ((st.checkTileShl w hiNode loNode).orElse fun _ =>
-    st.checkTileMul w hiNode loNode).orElse fun _ =>
+  ((st.checkTileShift false w hiNode loNode).orElse fun _ =>
+    st.checkTileShift true w hiNode loNode).orElse fun _ =>
     if isAdd then st.checkTileDiv w hiNode loNode else none
 
 /-- Tiling recombination rule for `.add` and `.or` over already-mapped earlier nodes. -/
 def SState.tileRule (st : SState) (m : Node) : Option Arg :=
-  match m.op, m.a, m.b with
-  | .add, .node i, .node j =>
-    match st.mapped[i]?, st.mapped[j]? with
+  if m.op == .add || m.op == .or then
+    match st.mappedNode m.a, st.mappedNode m.b with
     | some ni, some nj =>
-      (st.checkTilePair m.w true ni nj).orElse fun _ => st.checkTilePair m.w true nj ni
+      let isAdd := m.op == .add
+      (st.checkTilePair m.w isAdd ni nj).orElse fun _ => st.checkTilePair m.w isAdd nj ni
     | _, _ => none
-  | .or, .node i, .node j =>
-    match st.mapped[i]?, st.mapped[j]? with
-    | some ni, some nj =>
-      (st.checkTilePair m.w false ni nj).orElse fun _ => st.checkTilePair m.w false nj ni
-    | _, _ => none
-  | _, _, _ => none
+  else none
 
-/-- Check whether `wideArg` (at width `v`) is the zero-extension of `narrowArg` (at width `w`). -/
-def SState.argIsZext (st : SState) (w v : Nat) (wideArg narrowArg : Arg) : Bool :=
+/-- Check whether `wideArg` (at width `v`) is the zero-extension (`isSext = false`) or
+non-negative sign-extension (`isSext = true`) of `narrowArg` (at width `w`). -/
+def SState.argIsExt (st : SState) (isSext : Bool) (w v : Nat) (wideArg narrowArg : Arg) : Bool :=
   match wideArg with
   | .node i =>
     match st.mapped[i]? with
-    | some n => n.op == Op.zext && n.w == v && n.aw == w && n.a == narrowArg
+    | some n =>
+      n.op == (if isSext then Op.sext else Op.zext) && n.w == v && n.aw == w && n.a == narrowArg
     | none => false
   | .imm mv =>
     match narrowArg with
-    | .imm nv => mv % 2 ^ v == nv % 2 ^ w
-    | .node _ => false
-
-/-- Check whether `wideArg` (at width `v`) is the sign-extension of a non-negative `narrowArg`
-(at width `w`). -/
-def SState.argIsSextNonNeg (st : SState) (w v : Nat) (wideArg narrowArg : Arg) : Bool :=
-  match wideArg with
-  | .node i =>
-    match st.mapped[i]? with
-    | some n => n.op == Op.sext && n.w == v && n.aw == w && n.a == narrowArg
-    | none => false
-  | .imm mv =>
-    match narrowArg with
-    | .imm nv => decide (0 < w) && decide (nv % 2 ^ w < 2 ^ (w - 1)) && (mv % 2 ^ v == nv % 2 ^ w)
+    | .imm nv =>
+      (!isSext || (decide (0 < w) && decide (nv % 2 ^ w < 2 ^ (w - 1)))) &&
+      (mv % 2 ^ v == nv % 2 ^ w)
     | .node _ => false
 
 /-- Check one orientation `(weArg, reArg)` of a `noOvf` equality obligation:
 `ext (w -> v) (op w a b) == op v (ext (w -> v) a) (ext (w -> v) b)` where `op ∈ {mul, add}`
 and `st.kbs` proves the narrow operation cannot overflow. -/
 def SState.checkNoOvfEqPair (st : SState) (v : Nat) (weArg reArg : Arg) : Bool :=
-  match weArg, reArg with
-  | .node weIdx, .node reIdx =>
-    match st.mapped[weIdx]?, st.mapped[reIdx]? with
-    | some weN, some reN =>
-      if weN.w == v && reN.w == v && decide (reN.aw ≤ v) &&
-          (weN.op == Op.mul || weN.op == Op.add) then
-        let w := reN.aw
-        match reN.a with
-        | .node rIdx =>
-          match st.mapped[rIdx]? with
-          | some rN =>
-            if rN.op == weN.op && rN.w == w then
-              let kbA := simpArgKB st.kbs w rN.a
-              let kbB := simpArgKB st.kbs w rN.b
-              match reN.op with
-              | .zext =>
-                let argsOk :=
-                  (st.argIsZext w v weN.a rN.a && st.argIsZext w v weN.b rN.b) ||
-                  (st.argIsZext w v weN.a rN.b && st.argIsZext w v weN.b rN.a)
-                let noOvf :=
-                  if weN.op == Op.mul then decide (kbA.uMax * kbB.uMax < 2 ^ w)
-                  else decide (kbA.uMax + kbB.uMax < 2 ^ w)
-                argsOk && noOvf
-              | .sext =>
-                if decide (0 < w) then
-                  let argsOk :=
-                    (st.argIsSextNonNeg w v weN.a rN.a && st.argIsSextNonNeg w v weN.b rN.b) ||
-                    (st.argIsSextNonNeg w v weN.a rN.b && st.argIsSextNonNeg w v weN.b rN.a)
-                  let noOvf :=
-                    if weN.op == Op.mul then
-                      decide (kbA.uMax < 2 ^ (w - 1)) &&
-                      decide (kbB.uMax < 2 ^ (w - 1)) &&
-                      decide (kbA.uMax * kbB.uMax < 2 ^ (w - 1))
-                    else
-                      decide (kbA.uMax + kbB.uMax < 2 ^ (w - 1))
-                  argsOk && noOvf
-                else false
-              | _ => false
-            else false
-          | none => false
-        | .imm _ => false
-      else false
-    | _, _ => false
+  match st.mappedNode weArg, st.mappedNode reArg with
+  | some weN, some reN =>
+    if weN.w == v && reN.w == v && decide (reN.aw ≤ v) &&
+        (weN.op == Op.mul || weN.op == Op.add) &&
+        (reN.op == Op.zext || (reN.op == Op.sext && decide (0 < reN.aw))) then
+      let w := reN.aw
+      let isSext := reN.op == Op.sext
+      match st.mappedNode reN.a with
+      | some rN =>
+        if rN.op == weN.op && rN.w == w then
+          let kbA := simpArgKB st.kbs w rN.a
+          let kbB := simpArgKB st.kbs w rN.b
+          let argsOk :=
+            (st.argIsExt isSext w v weN.a rN.a && st.argIsExt isSext w v weN.b rN.b) ||
+            (st.argIsExt isSext w v weN.a rN.b && st.argIsExt isSext w v weN.b rN.a)
+          let lim := if isSext then 2 ^ (w - 1) else 2 ^ w
+          let noOvf :=
+            if weN.op == Op.mul then
+              (!isSext || (decide (kbA.uMax < lim) && decide (kbB.uMax < lim))) &&
+              decide (kbA.uMax * kbB.uMax < lim)
+            else decide (kbA.uMax + kbB.uMax < lim)
+          argsOk && noOvf
+        else false
+      | none => false
+    else false
   | _, _ => false
 
 /-- Known-bits simplification rules over `st.kbs` (redundant AND mask elimination and `noOvf`

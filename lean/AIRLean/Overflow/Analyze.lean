@@ -22,49 +22,38 @@ def thresholds : Array Int :=
   #[-(2 ^ 63), -(2 ^ 40), -(2 ^ 32), -(2 ^ 31), -(2 ^ 16), -(2 ^ 15), -256, -1, 0, 1, 255,
     2 ^ 15 - 1, 2 ^ 16 - 1, 2 ^ 31 - 1, 2 ^ 32 - 1, 2 ^ 40 - 1, 2 ^ 63 - 1, 2 ^ 64 - 1]
 
-private def collectCondConsts (c : Cond) (acc : Array Int) : Array Int :=
-  match c with
-  | .cmp _ _ a b =>
-    let acc := match a with | .k v => acc.push (v - 1) |>.push v |>.push (v + 1) | .r _ => acc
-    match b with | .k v => acc.push (v - 1) |>.push v |>.push (v + 1) | .r _ => acc
-  | .and c d | .or c d => collectCondConsts d (collectCondConsts c acc)
-  | .not c => collectCondConsts c acc
-  | .lit _ => acc
-  | .rng _ lo hi => (acc.push lo).push hi
+private def collectCondConsts : Cond → Array Int → Array Int
+  | .cmp _ _ a b, acc =>
+    let pushK (acc : Array Int) : Opnd → Array Int
+      | .k v => ((acc.push (v - 1)).push v).push (v + 1)
+      | .r _ => acc
+    pushK (pushK acc a) b
+  | .and c d, acc | .or c d, acc => collectCondConsts d (collectCondConsts c acc)
+  | .not c, acc => collectCondConsts c acc
+  | .lit _, acc => acc
+  | .rng _ lo hi, acc => (acc.push lo).push hi
 
 /-- Collect program integer constants (bounded to 256 extra thresholds) merged with base
 thresholds, sorted ascending and deduplicated, for sharper loop widening. -/
 def progThresholds (p : Prog) : Array Int := Id.run do
   let mut extra : Std.HashSet Int := {}
-  let add (s : Std.HashSet Int) (v : Int) : Std.HashSet Int :=
-    if s.size < 256 then s.insert v else s
-  let addOpnd (s : Std.HashSet Int) : Opnd → Std.HashSet Int
-    | .k v => add s v
-    | .r _ => s
+  let add (s : Std.HashSet Int) (v : Int) := if s.size < 256 then s.insert v else s
+  let addOpnd (s : Std.HashSet Int) : Opnd → Std.HashSet Int | .k v => add s v | .r _ => s
+  let addCond (s : Std.HashSet Int) (c : Cond) := (collectCondConsts c #[]).foldl add s
   for b in p.blocks do
     for i in b.ins do
       if extra.size ≥ 256 then break
-      match i with
-      | .ring _ _ a b | .anch _ _ _ a b => extra := addOpnd (addOpnd extra a) b
-      | .sext _ _ a | .zext _ _ a | .copy _ a | .acc _ a => extra := addOpnd extra a
-      | .setc _ c | .assume c =>
-        for v in collectCondConsts c #[] do extra := add extra v
-      | .select _ c a b =>
-        extra := addOpnd (addOpnd extra a) b
-        for v in collectCondConsts c #[] do extra := add extra v
-      | .havoc _ lo hi => extra := add (add extra lo) hi
+      extra := match i with
+        | .ring _ _ a b | .anch _ _ _ a b => addOpnd (addOpnd extra a) b
+        | .sext _ _ a | .zext _ _ a | .copy _ a | .acc _ a => addOpnd extra a
+        | .setc _ c | .assume c => addCond extra c
+        | .select _ c a b => addCond (addOpnd (addOpnd extra a) b) c
+        | .havoc _ lo hi => add (add extra lo) hi
     for (c, e) in b.term do
       if extra.size ≥ 256 then break
-      for v in collectCondConsts c #[] do extra := add extra v
-      for (_, a) in e.moves do extra := addOpnd extra a
-  let mut all := thresholds
-  for v in extra do all := all.push v
-  all := all.qsort (· < ·)
-  let mut dedup : Array Int := #[]
-  for v in all do
-    if dedup.isEmpty || dedup.back! != v then
-      dedup := dedup.push v
-  return dedup
+      extra := e.moves.foldl (fun s (_, a) => addOpnd s a) (addCond extra c)
+  let all := (extra.fold (·.push ·) thresholds).qsort (· < ·)
+  return all.foldl (init := #[]) fun acc v => if acc.isEmpty || acc.back! != v then acc.push v else acc
 
 def widenAV (ts : Array Int) (old new : AV) : AV :=
   match old, new with
@@ -89,8 +78,7 @@ structure Fix where
 def edgeStates (p : Prog) (inv : Array AS) (b : Nat) : List (Nat × AS) :=
   let ins := p.insOf b
   let A := absAt (inv.getD b #[]) ins ins.size
-  (p.termOf b).filterMap fun (c, e) =>
-    (refine A c true).map fun A' => (e.tgt, moveAbs A' e.moves)
+  (p.termOf b).filterMap fun (c, e) => (refine A c true).map fun A' => (e.tgt, moveAbs A' e.moves)
 
 /-- Worklist iteration with widening after two visits of a block. -/
 def fixpoint (p : Prog) (maxIter : Nat := 200000) : Fix := Id.run do
@@ -111,17 +99,14 @@ def fixpoint (p : Prog) (maxIter : Nat := 200000) : Fix := Id.run do
     for (t, Y) in edgeStates p inv b do
       if t ≥ n then continue
       if !reached[t]! then
-        inv := inv.setIfInBounds t Y
-        reached := reached.setIfInBounds t true
+        inv := inv.setIfInBounds t Y; reached := reached.setIfInBounds t true
       else
         let old := inv[t]!
         if leqAS old Y then continue
         let J := joinAS old Y
         inv := inv.setIfInBounds t (if visits[t]! > 2 then widenAS ts old J else J)
       visits := visits.modify t (· + 1)
-      if !queued[t]! then
-        work := work.push t
-        queued := queued.setIfInBounds t true
+      if !queued[t]! then work := work.push t; queued := queued.setIfInBounds t true
   return ⟨inv, reached, iters, true⟩
 
 /-- One narrowing round: each block's state is the join of what its edges bring. -/
@@ -131,10 +116,7 @@ def narrow (p : Prog) (f : Fix) : Array AS := Id.run do
   for b in [0:n] do
     if !f.reached[b]! then continue
     for (t, Y) in edgeStates p f.inv b do
-      if t ≥ n then continue
-      acc := acc.setIfInBounds t (some (match acc[t]! with
-        | some X => joinAS X Y
-        | none => Y))
+      if t < n then acc := acc.setIfInBounds t (some (match acc[t]! with | some X => joinAS X Y | none => Y))
   return (acc.zip f.inv).map fun (a, old) => a.getD old
 
 /-! ### Clean registers and verdicts -/
@@ -157,18 +139,16 @@ def Ins.srcs : Ins → List Opnd
   | _ => []
 
 def Ins.sliceSrcs : Ins → List Opnd
-  | .ring _ _ a b | .anch _ _ _ a b => [a, b]
-  | .sext _ _ a | .zext _ _ a | .copy _ a => [a]
   | .setc _ c => c.srcs
   | .select _ c a b => a :: b :: c.srcs
-  | _ => []
+  | i => i.srcs
 
 def Opnd.reg? : Opnd → Option Nat
   | .r i => some i
   | .k _ => none
 
 /-- Per instruction of a block: whether its `sext`/`zext`/anchored operands fit, and the abstract
-state at each access (as `(id, offset interval, fits in 64 signed bits)`). -/
+state at each access. -/
 def scanBlock (A0 : AS) (ins : Array Ins) : Array Bool × Array (Nat × AV) := Id.run do
   let mut A := A0
   let mut fits := #[]
@@ -194,9 +174,7 @@ def cleanSet (p : Prog) (fits : Array (Array Bool)) : Array Bool := Id.run do
   for b in [0:p.blocks.size] do
     let ins := p.insOf b
     for pc in [0:ins.size] do
-      let i := ins[pc]!
-      if let some d := i.dst then
-        defs := defs.push (d, i.srcs, (fits[b]!).getD pc true)
+      if let some d := ins[pc]!.dst then defs := defs.push (d, ins[pc]!.srcs, (fits[b]!).getD pc true)
     for (_, e) in p.termOf b do
       for (d, a) in e.moves do defs := defs.push (d, [a], true)
   let mut C := Array.replicate p.nregs true
@@ -205,32 +183,38 @@ def cleanSet (p : Prog) (fits : Array (Array Bool)) : Array Bool := Id.run do
     changed := false
     for (d, srcs, ok) in defs do
       if C.getD d false && !(ok && srcs.all (inC C)) then
-        C := C.setIfInBounds d false
-        changed := true
+        C := C.setIfInBounds d false; changed := true
   return C
 
 structure AccVerdict where
   info : AccInfo
-  /-- The offset register is in the checked clean set (`clean_sound`): no narrow value on its
-  computation wrapped, so the IR offset is the exact one modulo 2^64. -/
+  /-- The offset register is in the checked clean set (`clean_sound`). -/
   clean : Bool
-  /-- Also inside 64 signed bits (`acc_exact`: the IR offset is the exact one). -/
+  /-- Also inside 64 signed bits (`acc_exact`). -/
   fits64 : Bool
   off : AV
-  /-- IR lines of `sext`/`zext` and anchored operations in the offset's computation whose
-  operands may not fit. -/
+  /-- IR lines of `sext`/`zext` and anchored ops in the offset's computation that may not fit. -/
   points : List Nat
-  /-- `nsw`/`nuw` flags of ring operations in the offset's computation (or `"slice-truncated"`
-  when the backward slice hit its step limit, failing closed on `DEFINITE`). -/
+  /-- `nsw`/`nuw` flags of ring operations in the offset's computation (or `"slice-truncated"`). -/
   flags : List String
   /-- Whether the backward dependency slice hit its step limit and was truncated. -/
   truncated : Bool := false
   deriving Inhabited
 
-/-- What the offset register of an access is computed from (backwards through definitions
-and phi moves), together with whether the traversal was truncated at the step budget. -/
-def slice (p : Prog) (sites : Std.HashMap Nat (List (Option Site × List Opnd))) (r : Nat) :
-    List Site × Bool := Id.run do
+private abbrev DefSiteMap := Std.HashMap Nat (List (Option Site × List Opnd))
+
+private def buildDefSites (p : Prog) : DefSiteMap := Id.run do
+  let mut sites : DefSiteMap := {}
+  for b in [0:p.blocks.size] do
+    let ins := p.insOf b
+    for pc in [0:ins.size] do
+      if let some d := ins[pc]!.dst then
+        sites := sites.insert d ((some ⟨b, pc⟩, ins[pc]!.sliceSrcs) :: sites.getD d [])
+    for (_, e) in p.termOf b do
+      for (d, a) in e.moves do sites := sites.insert d ((none, [a]) :: sites.getD d [])
+  return sites
+
+private def sliceWork (sites : DefSiteMap) (r : Nat) : List Site × Std.HashSet Nat × Bool := Id.run do
   let mut seen : Std.HashSet Nat := ({} : Std.HashSet Nat).insert r
   let mut work := [r]
   let mut out := []
@@ -245,11 +229,15 @@ def slice (p : Prog) (sites : Std.HashMap Nat (List (Option Site × List Opnd)))
         if let some s := site then out := s :: out
         for a in srcs do
           if let some y := a.reg? then
-            if !seen.contains y then
-              seen := seen.insert y
-              work := y :: work
-  let _ := p
-  return (out, !work.isEmpty)
+            if !seen.contains y then seen := seen.insert y; work := y :: work
+  return (out, seen, !work.isEmpty)
+
+/-- What the offset register of an access is computed from (backwards through definitions
+and phi moves), together with whether the traversal was truncated at the step budget. -/
+def slice (_p : Prog) (sites : Std.HashMap Nat (List (Option Site × List Opnd))) (r : Nat) :
+    List Site × Bool :=
+  let (out, _, trunc) := sliceWork sites r
+  (out, trunc)
 
 structure Result where
   checked : Bool
@@ -265,10 +253,7 @@ def verdicts (l : Lowered) : Result := Id.run do
     let mut cur := f
     for _ in [0:2] do
       let nv := narrow p cur
-      if checkProg p nv then
-        inv := nv
-        cur := { cur with inv := nv }
-      else break
+      if checkProg p nv then inv := nv; cur := { cur with inv := nv } else break
   let mut fits := #[]
   let mut accAt : Std.HashMap Nat AV := {}
   for b in [0:p.blocks.size] do
@@ -277,67 +262,26 @@ def verdicts (l : Lowered) : Result := Id.run do
     for (id, v) in ab do accAt := accAt.insert id v
   let C := cleanSet p fits
   checked := checked && cleanOK p inv C
-  let mut sites : Std.HashMap Nat (List (Option Site × List Opnd)) := {}
-  for b in [0:p.blocks.size] do
-    let ins := p.insOf b
-    for pc in [0:ins.size] do
-      if let some d := ins[pc]!.dst then
-        sites := sites.insert d ((some ⟨b, pc⟩, ins[pc]!.sliceSrcs) :: sites.getD d [])
-    for (_, e) in p.termOf b do
-      for (d, a) in e.moves do sites := sites.insert d ((none, [a]) :: sites.getD d [])
-  let mut out := #[]
-  for a in l.accs do
+  let sites := buildDefSites p
+  let out := l.accs.map fun a =>
     let off := accAt.getD a.id none
-    -- `accClean` at the access is `clean && fits64`: `off` is `a.off.av` of the state there
     let clean := checked && inC C a.off
-    let (ss, truncated) := match a.off with
-      | .r r => slice p sites r
-      | .k _ => ([], false)
+    let (ss, truncated) := match a.off with | .r r => slice p sites r | .k _ => ([], false)
     let points := ss.filterMap fun s =>
-      if (fits.getD s.blk #[]).getD s.pc true then none
-      else some ((l.lines.getD s.blk #[]).getD s.pc 0)
+      if (fits.getD s.blk #[]).getD s.pc true then none else some ((l.lines.getD s.blk #[]).getD s.pc 0)
     let flags := ss.foldl (fun acc s =>
       match (p.insOf s.blk)[s.pc]? with
       | some (.ring _ _ _ _) | some (.anch .shl _ _ _ _) => acc ++ ((l.flags.getD s.blk #[]).getD s.pc [])
       | _ => acc) []
     let flags := if truncated then "slice-truncated" :: flags else flags
-    out := out.push ⟨a, clean, clean && fitsS 64 off, off, points.eraseDups, flags.eraseDups, truncated⟩
+    ⟨a, clean, clean && fitsS 64 off, off, points.eraseDups, flags.eraseDups, truncated⟩
   return ⟨checked, f.iters, out⟩
 
 /-- Backward register dependency slice per access id (used to match non-rematted DemandedBits
 guard sites to the accesses that actually depend on them). -/
-def accSliceRegs (l : Lowered) : Std.HashMap Nat (Std.HashSet Nat) := Id.run do
-  let p := l.prog
-  let mut sites : Std.HashMap Nat (List (List Opnd)) := {}
-  for b in [0:p.blocks.size] do
-    let ins := p.insOf b
-    for pc in [0:ins.size] do
-      if let some d := ins[pc]!.dst then
-        sites := sites.insert d (ins[pc]!.sliceSrcs :: sites.getD d [])
-    for (_, e) in p.termOf b do
-      for (d, a) in e.moves do sites := sites.insert d ([a] :: sites.getD d [])
-  let mut out : Std.HashMap Nat (Std.HashSet Nat) := {}
-  for a in l.accs do
-    let regs : Std.HashSet Nat := match a.off with
-      | .k _ => {}
-      | .r r => Id.run do
-        let mut seen : Std.HashSet Nat := ({} : Std.HashSet Nat).insert r
-        let mut work := [r]
-        let mut steps := 0
-        while !work.isEmpty && steps < 200000 do
-          steps := steps + 1
-          match work with
-          | [] => break
-          | x :: rest =>
-            work := rest
-            for srcs in sites.getD x [] do
-              for src in srcs do
-                if let some y := src.reg? then
-                  if !seen.contains y then
-                    seen := seen.insert y
-                    work := y :: work
-        return seen
-    out := out.insert a.id regs
-  return out
+def accSliceRegs (l : Lowered) : Std.HashMap Nat (Std.HashSet Nat) :=
+  let sites := buildDefSites l.prog
+  l.accs.foldl (init := {}) fun out a =>
+    out.insert a.id (match a.off with | .k _ => {} | .r r => (sliceWork sites r).2.1)
 
 end AIRLean.Overflow

@@ -1,26 +1,12 @@
 /-!
 # The integer model of the 32-bit index overflow analysis
 
-`Cmd.OverflowCheck` (`airlean-bin overflowcheck`) asks, for every buffer access of a kernel, whether the byte offset the IR
-computes in wrapping 32-bit (or 16-bit) arithmetic can differ from the exact offset. This file
-is the model that question is asked in: a small register program (`Prog`) that
-`Overflow.Lower` produces from the AIR AST, with a nondeterministic step relation.
-
-Every register holds a pair `(ir, ex)` of integers:
-* `ir` is the value the IR computes. It is a representative: the IR's `w`-bit value is
-  `ir mod 2^w`. Ring operations (`add`, `sub`, `mul`, constant `shl`) act on representatives,
-  which is exact modulo `2^w`; every operation that reads a value as a number (an extension, a
-  comparison, a division, a shift right, a bitwise operation, `min`/`max`) reads the canonical
-  signed or unsigned value of its low `w` bits.
-* `ex` is the exact value of the same expression on unbounded integers: `sext`/`zext` keep the
-  source value, and the other operations that read numbers act on the values themselves
-  (`AOp.fx`). So a narrow value that left its type's range and was then read as a number makes
-  `ir` and `ex` differ: the wrap the overflow analysis hunts.
-
-Sources (kernel arguments, thread ids, loaded values, results of calls) are `havoc`s: any value
-in a range. The ranges are the assumptions of the analysis (types, the realism assumptions of
-`docs/analyses.md`, or the recorded sizes of a launch). Poison results (division by zero, an
-over-wide shift) are also chosen freely.
+`Cmd.OverflowCheck` (`airlean-bin overflowcheck`) asks, for every buffer access of a kernel,
+whether the byte offset the IR computes in wrapping arithmetic can differ from the exact offset.
+Every register holds `(ir, ex)`:
+* `ir` is a representative of the IR's `w`-bit value (`ir mod 2^w`); ring ops act on
+  representatives and anchored/comparison/extension ops read canonical signed/unsigned bits.
+* `ex` is the exact value on unbounded integers so upstream wraps stay visible.
 -/
 
 namespace AIRLean.Overflow
@@ -49,21 +35,15 @@ theorem canonU_eq {w : Nat} {x : Int} (h0 : 0 ≤ x) (h1 : x < pw w) : canonU w 
 theorem canonS_range (w : Nat) (hw : 0 < w) (x : Int) :
     -pw (w - 1) ≤ canonS w x ∧ canonS w x < pw (w - 1) := by
   obtain ⟨v, rfl⟩ : ∃ v, w = v + 1 := ⟨w - 1, by omega⟩
-  have hs := pw_succ v
-  have := canonU_range (v + 1) x
-  unfold canonU at this
-  unfold canonS
-  simp only [Nat.add_sub_cancel]
-  split <;> omega
+  have hs := pw_succ v; have hr := canonU_range (v + 1) x
+  unfold canonU at hr; unfold canonS; simp only [Nat.add_sub_cancel]; split <;> omega
 
 theorem canonS_eq {w : Nat} {x : Int} (hw : 0 < w) (h0 : -pw (w - 1) ≤ x)
     (h1 : x < pw (w - 1)) : canonS w x = x := by
   obtain ⟨v, rfl⟩ : ∃ v, w = v + 1 := ⟨w - 1, by omega⟩
   simp only [Nat.add_sub_cancel] at h0 h1 ⊢
-  have hs := pw_succ v
-  have hp := pw_pos v
-  unfold canonS
-  simp only [Nat.add_sub_cancel]
+  have hs := pw_succ v; have hp := pw_pos v
+  unfold canonS; simp only [Nat.add_sub_cancel]
   by_cases hx : 0 ≤ x
   · rw [Int.emod_eq_of_lt hx (by omega)]; simp [h1]
   · have e : x % pw (v + 1) = x + pw (v + 1) := by
@@ -71,8 +51,7 @@ theorem canonS_eq {w : Nat} {x : Int} (hw : 0 < w) (h0 : -pw (w - 1) ≤ x)
     rw [e]; split <;> omega
 
 inductive Opnd where
-  | r (i : Nat)
-  | k (v : Int)
+  | r (i : Nat) | k (v : Int)
   deriving Repr, Inhabited, BEq
 
 /-- Registers: `(ir, ex)` pairs. Registers past the end read `(0, 0)`. -/
@@ -81,21 +60,14 @@ abbrev Regs := Array (Int × Int)
 def Regs.get (s : Regs) (i : Nat) : Int × Int := s[i]?.getD (0, 0)
 def Regs.put (s : Regs) (i : Nat) (v : Int × Int) : Regs := s.setIfInBounds i v
 
-def Opnd.ir (s : Regs) : Opnd → Int
-  | .r i => (s.get i).1
-  | .k v => v
-
-def Opnd.ex (s : Regs) : Opnd → Int
-  | .r i => (s.get i).2
-  | .k v => v
+def Opnd.ir (s : Regs) : Opnd → Int | .r i => (s.get i).1 | .k v => v
+def Opnd.ex (s : Regs) : Opnd → Int | .r i => (s.get i).2 | .k v => v
 
 inductive Pred where
   | eq | ne | ult | ule | ugt | uge | slt | sle | sgt | sge
   deriving Repr, Inhabited, BEq, DecidableEq
 
-def Pred.signed : Pred → Bool
-  | .slt | .sle | .sgt | .sge => true
-  | _ => false
+def Pred.signed : Pred → Bool | .slt | .sle | .sgt | .sge => true | _ => false
 
 def Pred.holds : Pred → Int → Int → Bool
   | .eq, x, y => x == y
@@ -115,8 +87,7 @@ inductive Cond where
   | or (c d : Cond)
   | not (c : Cond)
   | lit (b : Bool)
-  /-- The representative itself lies in `[lo, hi]`: an assumption that a value never left its
-  type's range (a loop counter that does not wrap), not something the IR tests. -/
+  /-- Representative range assumption (`lo ≤ a.ir ≤ hi`). -/
   | rng (a : Opnd) (lo hi : Int)
   deriving Repr, Inhabited
 
@@ -134,21 +105,16 @@ inductive ROp where
   deriving Repr, Inhabited, BEq
 
 def ROp.f : ROp → Int → Int → Int
-  | .add, x, y => x + y
-  | .sub, x, y => x - y
-  | .mul, x, y => x * y
+  | .add, x, y => x + y | .sub, x, y => x - y | .mul, x, y => x * y
 
 /-- Operations that read their operands as numbers. Their result is canonical. -/
 inductive AOp where
   | udiv | urem | sdiv | srem | lshr | ashr | shl | and | or | xor | umin | umax | smin | smax
   deriving Repr, Inhabited, BEq
 
-/-- `h` is the value a poison/UB result takes (division by zero, signed division overflow, a shift by `w` or more). -/
+/-- `h` is the value a poison/UB result takes (div-by-zero, signed div overflow, over-wide shift). -/
 def AOp.f (op : AOp) (w : Nat) (x y h : Int) : Int :=
-  let a := canonU w x
-  let b := canonU w y
-  let sa := canonS w x
-  let sb := canonS w y
+  let a := canonU w x; let b := canonU w y; let sa := canonS w x; let sb := canonS w y
   match op with
   | .udiv => canonU w (if b = 0 then h else a / b)
   | .urem => canonU w (if b = 0 then h else a % b)
@@ -165,17 +131,14 @@ def AOp.f (op : AOp) (w : Nat) (x y h : Int) : Int :=
   | .smin => canonS w (min sa sb)
   | .smax => canonS w (max sa sb)
 
-/-- The exact value: the same operation on the unbounded values, with no canonical reads (so a
-wrap upstream stays visible); a poison result is the IR's. -/
+/-- Exact unbounded value (no canonical reads, so upstream wraps stay visible); poison uses `h`. -/
 def AOp.fx (op : AOp) (w : Nat) (x y h : Int) : Int :=
   match op with
   | .udiv =>
-    let a := if x < 0 then canonU w x else x
-    let b := if y < 0 then canonU w y else y
+    let a := if x < 0 then canonU w x else x; let b := if y < 0 then canonU w y else y
     if b = 0 then canonU w h else a / b
   | .urem =>
-    let a := if x < 0 then canonU w x else x
-    let b := if y < 0 then canonU w y else y
+    let a := if x < 0 then canonU w x else x; let b := if y < 0 then canonU w y else y
     if b = 0 then canonU w h else a % b
   | .sdiv => if y = 0 ∨ (0 < w ∧ x = -pw (w - 1) ∧ y = -1) then canonS w h else x.tdiv y
   | .srem => if y = 0 ∨ (0 < w ∧ x = -pw (w - 1) ∧ y = -1) then canonS w h else x.tmod y
@@ -198,23 +161,18 @@ def AOp.fx (op : AOp) (w : Nat) (x y h : Int) : Int :=
   | .umin | .smin => min x y
   | .umax | .smax => max x y
 
-def AOp.signedRes : AOp → Bool
-  | .sdiv | .srem | .ashr | .smin | .smax => true
-  | _ => false
+def AOp.signedRes : AOp → Bool | .sdiv | .srem | .ashr | .smin | .smax => true | _ => false
 
 inductive Ins where
   | ring (op : ROp) (d : Nat) (a b : Opnd)
-  /-- Sign-extend the low `w` bits (also a GEP index narrower than 64 bits). -/
   | sext (d w : Nat) (a : Opnd)
   | zext (d w : Nat) (a : Opnd)
   | anch (op : AOp) (d w : Nat) (a b : Opnd)
-  /-- `trunc`, `freeze`, an integer `bitcast`: the representative is kept. -/
   | copy (d : Nat) (a : Opnd)
   | setc (d : Nat) (c : Cond)
   | select (d : Nat) (c : Cond) (a b : Opnd)
   | havoc (d : Nat) (lo hi : Int)
   | assume (c : Cond)
-  /-- A buffer access at byte offset `a`: no effect, a point where the claims are made. -/
   | acc (id : Nat) (a : Opnd)
   deriving Repr, Inhabited
 
@@ -234,13 +192,11 @@ def execIns (s : Regs) (h : Int) : Ins → Option Regs
 
 structure Edge where
   tgt : Nat
-  /-- Phi moves, done in parallel. -/
   moves : List (Nat × Opnd)
   deriving Repr, Inhabited
 
 structure Blk where
   ins : Array Ins
-  /-- The edges a terminator may take: one whose condition holds (none for `ret`). -/
   term : List (Cond × Edge)
   deriving Repr, Inhabited
 
@@ -259,7 +215,6 @@ structure St where
   deriving Inhabited
 
 def Prog.init (p : Prog) : St := ⟨0, 0, Array.replicate p.nregs (0, 0)⟩
-
 def Prog.insOf (p : Prog) (b : Nat) : Array Ins := (p.blocks[b]?.map (·.ins)).getD #[]
 
 /-- One step with havoc choice `h` and edge choice `k`. -/

@@ -851,13 +851,7 @@ def narrow (code : Array PI) (ft : FT) (ins : PI) : FT :=
 
 /-- Does the value hold a float NaN (`fp.arith_nan` of a stored value)? -/
 def hasNaN : Val → Bool
-  | .flt k b =>
-    let e := match k with
-      | .half => (b >>> 10) &&& 0x1F == 0x1F && b &&& 0x3FF != 0
-      | .bfloat => (b >>> 7) &&& 0xFF == 0xFF && b &&& 0x7F != 0
-      | .float => (b >>> 23) &&& 0xFF == 0xFF && b &&& 0x7FFFFF != 0
-      | .double => (b >>> 52) &&& 0x7FF == 0x7FF && b &&& 0xFFFFFFFFFFFFF != 0
-    e
+  | .flt k b => AIRLean.Sem.Float.isNaN k b
   | .vec es | .agg es => es.attach.any fun ⟨e, _⟩ => hasNaN e
   | _ => false
 
@@ -928,10 +922,16 @@ def nanStore (fs : Acc) (v ptr : Val) : Acc :=
   | .ptr _ q => if hasNaN v then { fs with nan := fs.nan.insert q.alloc } else fs
   | _ => fs
 
+@[inline] def isMemCopy (name : String) : Bool :=
+  name.startsWith "llvm.memcpy" || name.startsWith "llvm.memmove"
+
+@[inline] def saOf (regs : Array Shd) (opnds : Array Opnd) (i : Nat) : Sh :=
+  (shOf regs (opnds.getD i (.const unset))).summary
+
 def nanCopy (fs : Acc) (ins : PI) (args : Array Val) : Acc :=
   match ins.op, args[0]?, args[1]? with
   | .ext name .., some (Val.ptr _ d), some (Val.ptr _ s) =>
-    if (name.startsWith "llvm.memcpy" || name.startsWith "llvm.memmove") && fs.nan.contains s.alloc
+    if isMemCopy name && fs.nan.contains s.alloc
     then { fs with nan := fs.nan.insert d.alloc } else fs
   | _, _, _ => fs
 
@@ -1063,14 +1063,14 @@ line's may-write set; a poison-like memset value to device memory is reported. -
 def memWrites (ft : FT) (ins : PI) (args : Array Val) (ms : MemShs) (apply : Bool) :
     Except String MemShs := do
   let .ext name _ opnds := ins.op | return ms
-  let mem := name.startsWith "llvm.memcpy" || name.startsWith "llvm.memmove"
+  let mem := isMemCopy name
   let set := name.startsWith "llvm.memset"
   let frexp := isFrexp name
   let sc := isSincos name
   if !(mem || set || frexp || sc) then return ms
   if args.any fun | .ptr _ q => (c.view q.alloc).isSome | _ => false then
     throw s!"{name} on a view of an MTLBuffer at line {ins.line}"
-  let sa (i : Nat) : Sh := (shOf ft.sh.regs (opnds.getD i (.const unset))).summary
+  let sa := saOf ft.sh.regs opnds
   let exact (i : Nat) : Bool := (sa i).isExact && (sa i).bad.isNone
   let addrs := if frexp || sc then [1] else if mem then [0, 1, 2] else [0, 2]
   -- (a tainted copy of thread memory: `taintCopy`; `llvm.memset` with non-poison address/length
@@ -1232,10 +1232,8 @@ covers the other ones. -/
 def taintedCopy (ft : FT) (ins : PI) : Bool :=
   match ins.op with
   | .ext name _ opnds =>
-    (name.startsWith "llvm.memcpy" || name.startsWith "llvm.memmove") &&
-      (ft.sh.path.high || [0, 1, 2].any fun i =>
-        let s := (shOf ft.sh.regs (opnds.getD i (.const unset))).summary
-        !(s.isExact && s.bad.isNone))
+    isMemCopy name && (ft.sh.path.high || [0, 1, 2].any fun i =>
+      let s := saOf ft.sh.regs opnds i; !(s.isExact && s.bad.isNone))
   | _ => false
 
 /-- The byte shadows after a tainted `memcpy`/`memmove` of thread memory (`taintedCopy`), from
@@ -1306,6 +1304,100 @@ def matAddrs (ft : FT) (esz : Nat) (opnds : Array Opnd) (args : Array Val) (pi :
   let p := args.getD pi default
   pure (sh, GroupEval.offsetPtr p d0, GroupEval.offsetPtr p d1)
 
+/-- Address-use findings emitted before an OOB or constant-write finding (excluding `gep-oob`). -/
+def preAddrUse (line : Nat) (pa : Path) (a : Sh) : Array Monitor.Finding :=
+  match a.bad with
+  | some b => if b.kind == Shadow.Kind.gepOob then #[] else match Finding.use? line pa a .address with
+    | some x => #[x] | none => #[]
+  | none => #[]
+
+/-- Convert `preAddrUse` findings and append the primary access/const-write finding `mk`. -/
+def convPreFnd (ft : FT) (line : Nat) (pa : Path) (a : Sh) (mk : Except String Fnd) :
+    Except String (Array Fnd) := do
+  let pre ← convAll c.annotated ft line (preAddrUse line pa a)
+  pure (pre.push (← mk))
+
+/-- Append a `misaligned` finding to `fs` when `al > 1` and `(q.off + abase) % al ≠ 0`. -/
+def pushMis (ft : FT) (line : Nat) (pa : Path) (a : Sh) (ty : Ty) (q : Ptr) (n abase al : Nat)
+    (fs : Array Fnd) : Array Fnd :=
+  if al > 1 && (q.off.toNat + abase) % al != 0 then
+    fs.push (misFnd c.env.layout ft.g.t.ctx line pa a ty q.alloc q.off n abase al)
+  else fs
+
+/-- Load the shadow of `ety` at `q`, update `fs.rt`, and note origin lines in `ft`. -/
+def loadMemSh (ft : FT) (ety : Ty) (q : Ptr) (n line : Nat) (ms : MemShs) (fs : Acc) :
+    FT × Acc × Shd :=
+  let s : Shd := match ltree c.env.layout 64 ety 0, ms.get? q.alloc with
+    | some lt, some (cell, _) => loadSh cell q.alloc q.off.toNat line lt
+    | _, _ => .one { lvl := .both }
+  let fs := if fs.rt then fs else { fs with rt := readsTainted ms q.alloc q.off n }
+  (noteOrigin ft line s, fs, s)
+
+/-- Taint may-write targets of store address `aop` (`a`), record NaN store, and stamp/count `mw`. -/
+def addrTaintStore (ft : FT) (mf? : Option MFn) (aop : Opnd) (a : Sh) (v p : Val)
+    (ms : MemShs) (fs : Acc) (checkLvl : Bool := false) : MemShs × Acc :=
+  let (ms, mw) := match mf? with
+    | some mf => addrTaint c.env mf ft.g.t.regs ft.sh.regs ft.sh.path aop a ms
+    | none => (taintEverything ms, 2)
+  let fs := (nanStore fs v (c.home p)).stamp mw
+  (ms, if exactSh (.one a) || (checkLvl && fs.lvl == 0) then fs else { fs with mw := fs.mw + 1 })
+
+/-- Report a poison-like value stored to device or constant memory (`store_value`), returning the
+converted findings (with slack note) and the shadow to store. -/
+def reportStoreBad (ft : FT) (line : Nat) (pa : Path) (alloc space : Nat) (off : Int) (n : Nat)
+    (sv : Shd) (lt? : Option LTree) : Except String (Array Fnd × Shd) := do
+  let rep := if (space == 1 || space == 2) && sv.summary.bad.isSome then
+      match lt? with
+      | some lt => reportable (c.env.extent? alloc) space off n sv lt
+      | none => some (sv.summary, sv.summary.bad.any fun (b : Bad) => b.kind == Kind.stale)
+    else none
+  let (out, sv', note) := match rep with
+    | some (s, unknown) =>
+      let f := (Finding.use? line pa s .store).map fun (f : Monitor.Finding) => if unknown then f.weaken else f
+      ((match f with | some f => #[f] | none => #[]), Shd.one { lvl := .both },
+       if unknown then "; SUSPECT: the destination tensor's extent is unknown, so the value may land in allocator slack only" else "")
+    | none => (#[], sv, "")
+  let fnds ← convAll c.annotated ft line out (some alloc)
+  pure (fnds.map fun (f : Fnd) => { f with note }, sv')
+
+/-- Byte size of a thread-private `alloca` `id` in `pm`. -/
+@[inline] def privAllocSize (pm : Concrete.Priv) (id : Nat) : Nat :=
+  ((pm.mem.get? (id - pm.base + firstId)).map (·.size)).getD 0
+
+/-- Append a thread-private `misaligned` finding to `fs` when `al > 1` and `q.off % al ≠ 0`. -/
+def privMisPush (ft : FT) (pm : Concrete.Priv) (line : Nat) (pa : Path) (a : Sh) (ty : Ty)
+    (q : Ptr) (al : Nat) (alLine : Option Nat) (fs : Array Fnd) : Array Fnd :=
+  if al > 1 && q.off % al != 0 then
+    let f := misFnd c.env.layout ft.g.t.ctx line pa a ty q.alloc q.off (c.cd.size ty) 0 al
+    fs.push { f with allocaLine := alLine, allocaSize := privAllocSize pm q.alloc }
+  else fs
+
+/-- Finding for an out-of-bounds access of a thread-private `alloca`. -/
+def privOobFnd (ctx : ThreadCtx) (w : Bool) (line : Nat) (pa : Path) (a : Sh)
+    (id : Nat) (off : Int) (msz al size : Nat) : Fnd :=
+  { kind := if w then "oob-write" else "oob-read", line, tg := ctx.tg, lid := ctx.lid,
+    rule := "out-of-bounds", alloc := some id, offset := off, bytes := msz,
+    allocaLine := some al, allocaSize := size,
+    definite := !pa.high && a.isExact && a.bad.isNone,
+    gepLine := (gepOf a).getD 0,
+    approx := a.bad.isNone && a.lvl == .apx }
+
+/-- Freed `alloca`s the interpreter keeps dead before reusing their ids
+(`machine.REUSE_AFTER`). -/
+def reuseAfter : Nat := 64
+
+/-- Check and build the finding for an access of a dead thread-private `alloca`. -/
+def privDeadFnd (ft : FT) (pm : Concrete.Priv) (w : Bool) (line : Nat) (pa : Path) (a : Sh)
+    (id al n : Nat) (off : Int) (frees : Nat) (defFlag : Bool) : Option Fnd :=
+  let t := ft.g.t
+  let mine := t.allocs ++ t.stack.foldr (fun fr l => fr.allocs ++ l) []
+  let ret := !mine.any (fun | .ptr _ q' => q'.alloc == id | _ => false)
+  if !(a.isExact && a.bad.isNone) || (ret && frees > reuseAfter) then none
+  else some { kind := if w then "oob-write" else "oob-read", line, tg := t.ctx.tg, lid := t.ctx.lid,
+              rule := "dead-object", alloc := some id, offset := off, bytes := n,
+              allocaLine := some al, allocaSize := privAllocSize pm id,
+              definite := defFlag, afterReturn := ret }
+
 /-- One element of a `simdgroup_matrix` load: of type `ety` at `p`, through an address with
 shadow `a` (as `fnext.load`): the findings, the element's shadow, and where it is read (none:
 out of bounds, the value is zero). -/
@@ -1319,25 +1411,14 @@ def elemLoad (ft : FT) (a : Sh) (ety : Ty) (p : Val) (line : Nat) (ms : MemShs) 
     throw s!"access of null, unknown or wild memory at line {line}"
   match sharedAcc c q n with
   | none =>
-    let pre := match a.bad with
-      | some b => if b.kind == Shadow.Kind.gepOob then #[] else match Finding.use? line pa a .address with
-        | some x => #[x]
-        | none => #[]
-      | none => #[]
-    let pre ← convAll c.annotated ft line pre
-    let x ← accessFnd ft.g.t.ctx "oob-read" line pa a q n
-    pure (ft, { fs with fs := fs.fs ++ pre.push x }, taintedSh, none)
+    let new ← convPreFnd c ft line pa a (accessFnd ft.g.t.ctx "oob-read" line pa a q n)
+    pure (ft, { fs with fs := fs.fs ++ new }, taintedSh, none)
   | some i =>
     let (out, taint) := addrUse false line pa a #[]
-    let new ← convAll c.annotated ft line out (gep := gepOf a) (acc := some (q, n))
-    let new := if n > 1 && (q.off.toNat + i.abase) % n != 0 then
-        new.push (misFnd c.env.layout ft.g.t.ctx line pa a ety q.alloc q.off n i.abase n)
-      else new
-    let s : Shd := match ltree c.env.layout 64 ety 0, ms.get? q.alloc with
-      | some lt, some (cell, _) => loadSh cell q.alloc q.off.toNat line lt
-      | _, _ => .one { lvl := .both }
-    let fs := if fs.rt then fs else { fs with rt := readsTainted ms q.alloc q.off n }
-    let ft := { noteOrigin ft line s with rtaint := pa.high || taint }
+    let new := pushMis c ft line pa a ety q n i.abase n
+      (← convAll c.annotated ft line out (gep := gepOf a) (acc := some (q, n)))
+    let (ft, fs, s) := loadMemSh c ft ety q n line ms fs
+    let ft := { ft with rtaint := pa.high || taint }
     let l ← match GroupEval.locOf p with
       | .ok l => pure l
       | .error f => throw (faultText f)
@@ -1350,63 +1431,33 @@ def elemStore (ft : FT) (a : Sh) (aop : Opnd) (ety : Ty) (v : Val) (sv : Shd) (p
     (line : Nat) (ms : MemShs) (fs : Acc) :
     Except String (MemShs × Acc × Option (List (Loc × ByteArray))) := do
   let pa := ft.sh.path
-  let (ms, mw) := match (c.mp.fns[ft.g.t.fn]?).getD none with
-    | some mf => addrTaint c.env mf ft.g.t.regs ft.sh.regs pa aop a ms
-    | none => (taintEverything ms, 2)
-  let fs := (nanStore fs v (c.home p)).stamp mw
-  -- a write through a non-exact address (`fnext.go`'s may-write count)
-  let fs := if exactSh (.one a) then fs else { fs with mw := fs.mw + 1 }
+  let (ms, fs) := addrTaintStore c ft ((c.mp.fns[ft.g.t.fn]?).getD none) aop a v p ms fs
   let n := c.cd.size ety
   let .ptr _ q := p | throw "store address"
   if !c.shared.contains q.alloc || q.off.natAbs ≥ wildOff || (c.view q.alloc).isSome then
     throw s!"access of null, unknown or wild memory at line {line}"
   match sharedAcc c q n with
   | none =>
-    let pre := match a.bad with
-      | some b => if b.kind == Shadow.Kind.gepOob then #[] else match Finding.use? line pa a .address with
-        | some x => #[x]
-        | none => #[]
-      | none => #[]
-    let pre ← convAll c.annotated ft line pre
-    let x ← accessFnd ft.g.t.ctx "oob-write" line pa a q n
-    pure (ms, { fs with fs := fs.fs ++ pre.push x }, none)
+    let new ← convPreFnd c ft line pa a (accessFnd ft.g.t.ctx "oob-write" line pa a q n)
+    pure (ms, { fs with fs := fs.fs ++ new }, none)
   | some i =>
     if !c.inInit && i.space == 2 then
-      let pre := match a.bad with
-        | some b => if b.kind == Shadow.Kind.gepOob then #[] else match Finding.use? line pa a .address with
-          | some x => #[x]
-          | none => #[]
-        | none => #[]
-      let pre ← convAll c.annotated ft line pre
-      let x ← constWriteFnd ft.g.t.ctx line pa a q n
-      pure (ms, { fs with fs := fs.fs ++ pre.push x }, none)
+      let new ← convPreFnd c ft line pa a (constWriteFnd ft.g.t.ctx line pa a q n)
+      pure (ms, { fs with fs := fs.fs ++ new }, none)
     else
     let (out, taint) := addrUse true line pa a #[]
-    let new ← convAll c.annotated ft line out (gep := gepOf a) (acc := some (q, n))
-    let new := if n > 1 && (q.off.toNat + i.abase) % n != 0 then
-        new.push (misFnd c.env.layout ft.g.t.ctx line pa a ety q.alloc q.off n i.abase n)
-      else new
+    let new := pushMis c ft line pa a ety q n i.abase n
+      (← convAll c.annotated ft line out (gep := gepOf a) (acc := some (q, n)))
     let sv := if taint || pa.high then sv.raise else sv
     let some lt := ltree c.env.layout 64 ety 0 | throw s!"simdgroup_matrix element type at line {line}"
-    -- a poison-like value stored to device or constant memory (`store_value`)
-    let rep := if (i.space == 1 || i.space == 2) && sv.summary.bad.isSome then
-        reportable (c.env.extent? q.alloc) i.space q.off n sv lt else none
-    let (out, sv, note) := match rep with
-      | some (s, unknown) =>
-        let f := (Finding.use? line pa s .store).map fun (f : Monitor.Finding) =>
-          if unknown then f.weaken else f
-        ((match f with | some f => #[f] | none => #[]), Shd.one { lvl := .both },
-         if unknown then "; SUSPECT: the destination tensor's extent is unknown, so the value may land in allocator slack only" else "")
-      | none => (#[], sv, "")
-    let new' ← convAll c.annotated ft line out (some q.alloc)
-    let new := new ++ new'.map fun (f : Fnd) => { f with note }
+    let (new', sv) ← reportStoreBad c ft line pa q.alloc i.space q.off n sv (some lt)
     let ms := match ms.get? q.alloc with
       | some _ => ms.modify q.alloc fun (cell, sp) => (storeSh sv q.off.toNat cell lt, sp)
       | none => taintEverything ms
     let ss ← match GroupEval.locAt c.cd p n true >>= fun l => c.cd.enc ety v >>= GroupEval.storeOf l n with
       | .ok ss => pure ss
       | .error f => throw s!"{faultText f} at line {line}"
-    pure (ms, { fs with fs := fs.fs ++ new }, some ss)
+    pure (ms, { fs with fs := fs.fs ++ (new ++ new') }, some ss)
 
 /-- Does the value hold a poison lane? -/
 def hasPoison : Val → Bool
@@ -1511,10 +1562,6 @@ def tagOvf (line : Nat) (msgs : Array String) (tab : Array String) (s : Shd) :
       | .one x => let (y, tab) := one tab x (msgs.getD i ""); (ys.push (.one y), tab)
       | y => (ys.push y, tab)) (#[], tab)
     (.many ys, tab)
-
-/-- Freed `alloca`s the interpreter keeps dead before reusing their ids
-(`machine.REUSE_AFTER`). -/
-def reuseAfter : Nat := 64
 
 /-- Did a jump take the thread past its spin budget `cap` (`run_thread`'s `steps > limit` at a
 `CBlock`)? -/
@@ -1665,31 +1712,21 @@ def fnextFaulted (go : FT → MemShs → Acc → Res) (ft : FT) (ins : PI) (f : 
         | _, _, _ => if okWide w then .wide w 0 0 else .int w 0
       go (skip ft ins (some r) taintedSh) ms fs
   | .dead id w, .load ty a _ | .dead id w, .store ty _ a _ =>
-    -- an access of an `alloca` after its `llvm.lifetime.end` (`check_access`, rule
-    -- dead-object): a load gives zero, tainted, a store is dropped. One after its function
-    -- returned is renamed (`free_alloca`); the interpreter reuses its id once more than
-    -- `reuseAfter` are free: then the run falls back.
     let t := ft.g.t
-    let mine := t.allocs ++ t.stack.foldr (fun fr l => fr.allocs ++ l) []
-    let ret := !mine.any (fun | .ptr _ p => p.alloc == id | _ => false)
     let s := (shOf ft.sh.regs a).summary
     match ft.allocas.get? id, fetch t.regs a with
     | some al, .ptr 0 q =>
-      if acc.size != 1 || !(s.isExact && s.bad.isNone) || q.off.natAbs ≥ wildOff
-          || (ret && fs.frees > reuseAfter) then
+      if acc.size != 1 || q.off.natAbs ≥ wildOff then
         fail s!"stopped at a fault (line {line}): {faultText f}" ms fs
-      else
-        let pm := ft.g.pm
-        let x : Fnd := { kind := if w then "oob-write" else "oob-read", line, tg := t.ctx.tg,
-                         lid := t.ctx.lid, rule := "dead-object", alloc := some id,
-                         offset := q.off, bytes := c.cd.size ty, allocaLine := some al,
-                         allocaSize := ((pm.mem.get? (id - pm.base + firstId)).map (·.size)).getD 0,
-                         definite := acc.all (·.tier == .definite), afterReturn := ret }
-        let fs := { fs with fs := fs.fs.push x }
-        if w then go (skip ft ins none .exact) ms fs
-        else match c.zero ty with
-          | .ok z => go (skip ft ins (some z) taintedSh) ms fs
-          | .error _ => fail "zero value" ms fs
+      else match privDeadFnd ft ft.g.pm w line ft.sh.path s id al (c.cd.size ty) q.off fs.frees
+          (acc.all (·.tier == .definite)) with
+        | none => fail s!"stopped at a fault (line {line}): {faultText f}" ms fs
+        | some x =>
+          let fs := { fs with fs := fs.fs.push x }
+          if w then go (skip ft ins none .exact) ms fs
+          else match c.zero ty with
+            | .ok z => go (skip ft ins (some z) taintedSh) ms fs
+            | .error _ => fail "zero value" ms fs
     | _, _ => fail s!"stopped at a fault (line {line}): {faultText f}" ms fs
   | .unreachable, _ => ⟨.done ft, ms, fs, ft⟩
   | .nullDeref false, .ext name _ args =>
@@ -1738,171 +1775,232 @@ def fnextFaulted (go : FT → MemShs → Acc → Res) (ft : FT) (ins : PI) (f : 
     else fail s!"stopped at a fault (line {line}): {faultText f}" ms fs
   | _, _ => fail s!"stopped at a fault (line {line}): {faultText f}" ms fs
 
+/-- Answer a dropped/OOB load or atomic with zero (tainted) or void, then continue via `go`. -/
+def zeroGo (go : FT → MemShs → Acc → Res) (ft : FT) (ty : Ty) (ms : MemShs) (fs : Acc) : Res :=
+  if ty matches .void then go (answer ft none) ms fs
+  else match c.zero ty with
+    | .ok z => go (answer (setDst ft taintedSh) (some z)) ms fs
+    | .error _ => fail "zero value" ms fs
+
 def fnextLoad (nextF go : FT → MemShs → Acc → Res) (ft : FT) (ins : PI) (ty : Ty) (ptr : Val) (al : Option Nat) (line : Nat) (ms : MemShs)
     (fs : Acc) : Res :=
   let pa := ft.sh.path
-  let a := match ins.op with
-    | .load _ x _ => (shOf ft.sh.regs x).summary
-    | _ => { lvl := .both }
+  let a := match ins.op with | .load _ x _ => (shOf ft.sh.regs x).summary | _ => { lvl := .both }
   let n := c.cd.size ty
   match ptr with
-  | .int .. | .wide .. | .flt .. | .poison _ | .undef _ | .vec _ | .agg _ => fail "load address" ms fs
   | .ptr as q =>
-  let (q, raw) := match rawAcc c ft.g.t.ctx false line pa a q n with
-    | some (.inr q') => (q', none)
-    | some (.inl x) => (q, some x)
-    | none => (q, none)
-  if let some x := raw then
-    match c.zero ty with
-    | .ok z => go (answer (setDst ft taintedSh) (some z)) ms ({ fs with fs := fs.fs.push x })
-    | .error _ => fail "zero value" ms fs
-  else
-  let nl := nanLoad c.env.layout fs ty (c.home ptr)
-  if let some x := nullFnd? ft.g.t.ctx "oob-read" line pa a q n then
-    let x := unboundFnd c ft.g.t.fn (match ins.op with | .load _ o _ => some o | _ => none) x
-    match c.zero ty with
-    | .ok z => go (answer (setDst ft taintedSh) (some z)) ms ({ fs with fs := fs.fs.push x })
-    | .error _ => fail "zero value" ms fs
-  else
-  -- an offset of 2^39 or more leaves the interpreter's window of the allocation (`state.WILD`)
-  if !c.shared.contains q.alloc || q.off.natAbs ≥ wildOff then
-    fail s!"access of null, unknown or wild memory at line {line}" ms fs else
-  match sharedAcc c q n with
-  | none =>
-    let pre := match a.bad with
-      | some b => if b.kind == Shadow.Kind.gepOob then #[] else match Finding.use? line pa a .address with
-        | some x => #[x]
-        | none => #[]
-      | none => #[]
-    match convAll c.annotated ft line pre, accessFnd ft.g.t.ctx "oob-read" line pa a q n with
-    | .error why, _ | _, .error why => fail why ms fs
-    | .ok pre, .ok x =>
-      let new := pre.push x
-      match c.zero ty with
-      | .ok z => go (answer (setDst ft taintedSh) (some z)) ms ({ fs with fs := fs.fs ++ new })
-      | .error _ => fail "zero value" ms fs
-  | some i =>
-    let (out, taint) := addrUse false line pa a #[]
-    match convAll c.annotated ft line out (gep := gepOf a) (acc := some (q, n)) with
-    | .error why => fail why ms fs
-    | .ok new =>
-    -- stage D's merged-load model (`DiffExec.roundShift`)
-    let (q, fs) := match c.dx, al with
-      | some dx, some al =>
-        let elem := ((ltree c.env.layout 64 ty 0).map maxLeaf).getD n
-        let (sh, p) := DiffExec.roundShift dx fs.dx (a.isExact && a.bad.isNone) q.off i.abase n i.size elem al
-        ({ q with off := q.off - sh }, { fs with dx := p })
-      | _, _ => (q, fs)
-    let new := match al with
-      | some al => if al > 1 && (q.off.toNat + i.abase) % al != 0 then
-          new.push (misFnd c.env.layout ft.g.t.ctx line pa a ty q.alloc q.off n i.abase al)
-        else new
-      | none => new
-    -- a view reads the bytes of its holder (`Cfg.view`)
-    let via := (c.view q.alloc).map fun (h, at_) => (q.alloc, h, at_)
-    let q := c.viewOf q
-    let ft := { ft with via }
-    let s : Shd := match ltree c.env.layout 64 ty 0, ms.get? q.alloc with
-      | some lt, some (cell, _) => loadSh cell q.alloc q.off.toNat line lt
-      | _, _ => .one { lvl := .both }
-    let fs := if fs.rt then fs else { fs with rt := readsTainted ms q.alloc q.off n }
-    let ft := noteOrigin ft line s
-    let s := if taint then s.raise else s
-    fnextRequest c nextF (setDst { ft with rtaint := pa.high || taint, plain := true,
-                                           nanLd := if nl then some ty else none } s)
-      (.load ty (.ptr as q) al line) ms ({ fs with fs := fs.fs ++ new })
+    let (q, raw) := match rawAcc c ft.g.t.ctx false line pa a q n with
+      | some (.inr q') => (q', none) | some (.inl x) => (q, some x) | none => (q, none)
+    if let some x := raw then zeroGo c go ft ty ms { fs with fs := fs.fs.push x } else
+    let nl := nanLoad c.env.layout fs ty (c.home ptr)
+    if let some x := nullFnd? ft.g.t.ctx "oob-read" line pa a q n then
+      let x := unboundFnd c ft.g.t.fn (match ins.op with | .load _ o _ => some o | _ => none) x
+      zeroGo c go ft ty ms { fs with fs := fs.fs.push x }
+    else if !c.shared.contains q.alloc || q.off.natAbs ≥ wildOff then
+      fail s!"access of null, unknown or wild memory at line {line}" ms fs else
+    match sharedAcc c q n with
+    | none =>
+      match convPreFnd c ft line pa a (accessFnd ft.g.t.ctx "oob-read" line pa a q n) with
+      | .error why => fail why ms fs
+      | .ok new => zeroGo c go ft ty ms { fs with fs := fs.fs ++ new }
+    | some i =>
+      let (out, taint) := addrUse false line pa a #[]
+      match convAll c.annotated ft line out (gep := gepOf a) (acc := some (q, n)) with
+      | .error why => fail why ms fs
+      | .ok new =>
+      let (q, fs) := match c.dx, al with
+        | some dx, some al =>
+          let elem := ((ltree c.env.layout 64 ty 0).map maxLeaf).getD n
+          let (sh, p) := DiffExec.roundShift dx fs.dx (a.isExact && a.bad.isNone) q.off i.abase n i.size elem al
+          ({ q with off := q.off - sh }, { fs with dx := p })
+        | _, _ => (q, fs)
+      let new := match al with | some al => pushMis c ft line pa a ty q n i.abase al new | none => new
+      let via := (c.view q.alloc).map fun (h, at_) => (q.alloc, h, at_)
+      let q := c.viewOf q
+      let (ft, fs, s) := loadMemSh c { ft with via } ty q n line ms fs
+      let s := if taint then s.raise else s
+      fnextRequest c nextF (setDst { ft with rtaint := pa.high || taint, plain := true,
+                                             nanLd := if nl then some ty else none } s)
+        (.load ty (.ptr as q) al line) ms { fs with fs := fs.fs ++ new }
+  | _ => fail "load address" ms fs
 
 def fnextStore (nextF go : FT → MemShs → Acc → Res) (ft : FT) (ins : PI) (ty : Ty) (v ptr : Val) (al : Option Nat) (line : Nat) (ms : MemShs)
     (fs : Acc) (mf? : Option MFn) : Res :=
   let pa := ft.sh.path
-  let (vo, po) := match ins.op with
-    | .store _ x p _ => (x, p)
-    | _ => (Opnd.const unset, Opnd.const unset)
+  let (vo, po) := match ins.op with | .store _ x p _ => (x, p) | _ => (Opnd.const unset, Opnd.const unset)
   let a := (shOf ft.sh.regs po).summary
-  let (ms, mw) := match mf? with
-    | some mf => addrTaint c.env mf ft.g.t.regs ft.sh.regs pa po a ms
-    | none => (taintEverything ms, 2)
-  let fs := (nanStore fs v (c.home ptr)).stamp mw
-  let fs := if exactSh (.one a) || fs.lvl == 0 then fs else { fs with mw := fs.mw + 1 }
+  let (ms, fs) := addrTaintStore c ft mf? po a v ptr ms fs (checkLvl := true)
   let n := c.cd.size ty
   match ptr with
-  | .int .. | .wide .. | .flt .. | .poison _ | .undef _ | .vec _ | .agg _ => fail "store address" ms fs
   | .ptr as q =>
-  let (q, raw) := match rawAcc c ft.g.t.ctx true line pa a q n with
-    | some (.inr q') => (q', none)
-    | some (.inl x) => (q, some x)
-    | none => (q, none)
-  if let some x := raw then go (answer ft none) ms ({ fs with fs := fs.fs.push x }) else
-  if let some x := nullFnd? ft.g.t.ctx "oob-write" line pa a q n then
-    let x := unboundFnd c ft.g.t.fn (match ins.op with | .store .. => some po | _ => none) x
-    go (answer ft none) ms ({ fs with fs := fs.fs.push x })
-  else
-  -- an offset of 2^39 or more leaves the interpreter's window of the allocation (`state.WILD`)
-  if !c.shared.contains q.alloc || q.off.natAbs ≥ wildOff then
-    fail s!"access of null, unknown or wild memory at line {line}" ms fs else
-  match sharedAcc c q n with
-  | none =>
-    let pre := match a.bad with
-      | some b => if b.kind == Shadow.Kind.gepOob then #[] else match Finding.use? line pa a .address with
-        | some x => #[x]
-        | none => #[]
-      | none => #[]
-    match convAll c.annotated ft line pre, accessFnd ft.g.t.ctx "oob-write" line pa a q n with
-    | .error why, _ | _, .error why => fail why ms fs
-    | .ok pre, .ok x =>
-      let new := pre.push x
-      go (answer ft none) ms ({ fs with fs := fs.fs ++ new })
-  | some i =>
-    if !c.inInit && i.space == 2 then
-      let pre := match a.bad with
-        | some b => if b.kind == Shadow.Kind.gepOob then #[] else match Finding.use? line pa a .address with
-          | some x => #[x]
-          | none => #[]
-        | none => #[]
-      match convAll c.annotated ft line pre, constWriteFnd ft.g.t.ctx line pa a q n with
-      | .error why, _ | _, .error why => fail why ms fs
-      | .ok pre, .ok x =>
-        let new := pre.push x
-        go (answer ft none) ms ({ fs with fs := fs.fs ++ new })
-    else
-    let (out, taint) := addrUse true line pa a #[]
-    match convAll c.annotated ft line out (gep := gepOf a) (acc := some (q, n)) with
-    | .error why => fail why ms fs
-    | .ok new =>
-    let new := match al with
-      | some al => if al > 1 && (q.off.toNat + i.abase) % al != 0 then
-          new.push (misFnd c.env.layout ft.g.t.ctx line pa a ty q.alloc q.off n i.abase al)
-        else new
-      | none => new
-    let sv := shOf ft.sh.regs vo
-    let sv := if taint || pa.high then sv.raise else sv
-    let lt? := ltree c.env.layout 64 ty 0
-    -- a poison-like value stored to device or constant memory (`store_value`): stale bytes
-    -- count where they land in a tensor's storage or where its extent is unknown
-    let rep := match lt? with
-      | some lt => if (i.space == 1 || i.space == 2) && sv.summary.bad.isSome then
-          reportable (c.env.extent? q.alloc) i.space q.off n sv lt else none
-      | none => if (i.space == 1 || i.space == 2) && sv.summary.bad.isSome then
-          some (sv.summary, sv.summary.bad.any fun (b : Bad) => b.kind == Kind.stale) else none
-    let (out, sv, note) := match rep with
-      | some (s, unknown) =>
-        let f := (Finding.use? line pa s .store).map fun (f : Monitor.Finding) =>
-          if unknown then f.weaken else f
-        ((match f with | some f => #[f] | none => #[]), Shd.one { lvl := .both },
-         if unknown then "; SUSPECT: the destination tensor's extent is unknown, so the value may land in allocator slack only" else "")
-      | none => (#[], sv, "")
-    match convAll c.annotated ft line out (some q.alloc) with
-    | .error why => fail why ms fs
-    | .ok new' =>
-    let new := new ++ new'.map fun (f : Fnd) => { f with note }
-    -- a view writes the bytes of its holder (`Cfg.view`)
-    let via := (c.view q.alloc).map fun (h, at_) => (q.alloc, h, at_)
-    let q := c.viewOf q
-    let ms := match lt?, ms.get? q.alloc with
-      | some lt, some _ => ms.modify q.alloc fun (cell, sp) => (storeSh sv q.off.toNat cell lt, sp)
-      | _, _ => taintEverything ms
-    fnextRequest c nextF { ft with via, rtaint := pa.high || taint, plain := false } (.store ty v (.ptr as q) al line) ms
-      ({ fs with fs := fs.fs ++ new })
+    let (q, raw) := match rawAcc c ft.g.t.ctx true line pa a q n with
+      | some (.inr q') => (q', none) | some (.inl x) => (q, some x) | none => (q, none)
+    if let some x := raw then go (answer ft none) ms { fs with fs := fs.fs.push x } else
+    if let some x := nullFnd? ft.g.t.ctx "oob-write" line pa a q n then
+      let x := unboundFnd c ft.g.t.fn (match ins.op with | .store .. => some po | _ => none) x
+      go (answer ft none) ms { fs with fs := fs.fs.push x }
+    else if !c.shared.contains q.alloc || q.off.natAbs ≥ wildOff then
+      fail s!"access of null, unknown or wild memory at line {line}" ms fs else
+    match sharedAcc c q n with
+    | none =>
+      match convPreFnd c ft line pa a (accessFnd ft.g.t.ctx "oob-write" line pa a q n) with
+      | .error why => fail why ms fs
+      | .ok new => go (answer ft none) ms { fs with fs := fs.fs ++ new }
+    | some i =>
+      if !c.inInit && i.space == 2 then
+        match convPreFnd c ft line pa a (constWriteFnd ft.g.t.ctx line pa a q n) with
+        | .error why => fail why ms fs
+        | .ok new => go (answer ft none) ms { fs with fs := fs.fs ++ new }
+      else
+      let (out, taint) := addrUse true line pa a #[]
+      match convAll c.annotated ft line out (gep := gepOf a) (acc := some (q, n)) with
+      | .error why => fail why ms fs
+      | .ok new =>
+      let new := match al with | some al => pushMis c ft line pa a ty q n i.abase al new | none => new
+      let sv := let s := shOf ft.sh.regs vo; if taint || pa.high then s.raise else s
+      let lt? := ltree c.env.layout 64 ty 0
+      match reportStoreBad c ft line pa q.alloc i.space q.off n sv lt? with
+      | .error why => fail why ms fs
+      | .ok (new', sv) =>
+      let via := (c.view q.alloc).map fun (h, at_) => (q.alloc, h, at_)
+      let q := c.viewOf q
+      let ms := match lt?, ms.get? q.alloc with
+        | some lt, some _ => ms.modify q.alloc fun (cell, sp) => (storeSh sv q.off.toNat cell lt, sp)
+        | _, _ => taintEverything ms
+      fnextRequest c nextF { ft with via, rtaint := pa.high || taint, plain := false } (.store ty v (.ptr as q) al line) ms
+        { fs with fs := fs.fs ++ (new ++ new') }
+  | _ => fail "store address" ms fs
+
+/-- PyTorch two-word 64-bit atomic add emulation detector (`note_add32`). -/
+def fnextAtomicNoteAdd32 (ft : FT) (fs : Acc) (op : AtomicOp) (airOp : String) (fk : Option FKind)
+    (w line : Nat) (i : AInfo) (q : Ptr) : FT × Acc :=
+  let l : Loc := ⟨i.space, q.alloc, q.off.toNat⟩
+  let add32 := match op with
+    | .air name => airOp == "add" && fk.isNone && w == 32 && (name.splitOn ".")[2]? == some "global"
+    | _ => false
+  if !add32 then (ft, fs) else
+  let last := ft.lastAdd
+  let ft := { ft with lastAdd := some (l, line) }
+  match last with
+  | some (l0, line0) =>
+    if !(l0.alloc == l.alloc && l0.off + 4 == l.off) || (l0.off + i.abase) % 8 != 0 || i.space != 1 then (ft, fs) else
+    let key := (l.alloc, l0.off)
+    let me := (ft.g.t.ctx.tg, ft.g.t.ctx.lid)
+    let seen := (fs.emu64.get? key).getD #[]
+    if seen.contains me then (ft, fs) else
+    let seen := seen.push me
+    let fs := { fs with emu64 := fs.emu64.insert key seen }
+    if seen.size != 2 then (ft, fs) else
+    let f : Fnd := { kind := "atomic64-emulation", line, tg := me.1, lid := me.2,
+                     rule := "", definite := false, other := some seen[0]!,
+                     alloc := some l.alloc, offset := l0.off, bytes := 8, lowLine := line0 }
+    (ft, { fs with fs := fs.fs.push f })
+  | none => (ft, fs)
+
+/-- Check and load the expected-value shadow for an `air.atomic` compare-exchange. -/
+def fnextAtomicExp (eO : Option Opnd) (vals : Array Val) (ms : MemShs) (n line : Nat)
+    (leaf : LTree) : Except String (Option (Nat × Nat × Sh)) :=
+  match eO, vals[0]? with
+  | none, _ => .ok none
+  | some _, some (Val.ptr _ e) => match ms.get? e.alloc with
+    | some (ec, esp) =>
+      if e.off < 0 || e.off.toNat + n > ec.size || esp == 1 || esp == 2 then
+        .error s!"compare-exchange's expected value at line {line}"
+      else
+        let es := (loadSh ec e.alloc e.off.toNat line leaf).summary
+        if es.bad.isSome then .error s!"compare-exchange of a poison-like value at line {line}"
+        else .ok (some (e.alloc, e.off.toNat, es))
+    | none => .error s!"compare-exchange's expected value at line {line}"
+  | _, _ => .error s!"compare-exchange's expected value at line {line}"
+
+/-- Out-of-bounds atomic handler (`sharedAcc = none` on a known shared allocation). -/
+def fnextAtomicOob (go : FT → MemShs → Acc → Res) (ft : FT) (op : AtomicOp) (vals : Array Val)
+    (line : Nat) (ms : MemShs) (fs : Acc) (pa : Path) (a : Sh) (q : Ptr) (writes : Bool)
+    (airOp : String) (eO : Option Opnd) (ret : Option Ty) (fk : Option FKind) (n : Nat)
+    (leaf : LTree) : Res :=
+  let add32 := n == 4 && fk.isNone && match op with
+    | .air name => airOp == "add" && (name.splitOn ".")[2]? == some "global"
+    | _ => false
+  let ft := if add32 then { ft with lastAdd := none } else ft
+  match ret, eO, accessFnd ft.g.t.ctx (if writes then "oob-write" else "oob-read") line pa a q n with
+  | some rt, none, .ok x => zeroGo c go ft rt ms { fs with fs := fs.fs.push x }
+  | some rt@(.int _), some _, .ok x | some rt@(.float _), some _, .ok x =>
+    match vals[0]?, c.zero rt with
+    | some (Val.ptr 0 e), .ok z =>
+      match ms.get? e.alloc, c.ops.load ft.g.pm rt (.ptr 0 e) none with
+      | some (ec, _), .ok ev =>
+        let okExp := (ft.g.pm.base ≤ e.alloc && e.alloc < ft.g.pm.base + Concrete.privMax) &&
+          !(e.off < 0) && !(e.off.toNat + n > ec.size) &&
+          (loadSh ec e.alloc e.off.toNat line leaf).summary.bad.isNone
+        if !okExp then fail s!"compare-exchange's expected value at line {line}" ms fs else
+        let fs := { fs with fs := fs.fs.push x }
+        let fs := if fs.rt then fs else { fs with rt := readsTainted ms e.alloc e.off n }
+        if (match ev with | .int _ v => v == 0 | .flt _ v => v == 0 | _ => false) then
+          go (answer (setDst ft taintedSh) (some z)) ms fs
+        else match c.ops.store ft.g.pm rt z (.ptr 0 e) none with
+          | .ok pm =>
+            let ms := ms.modify e.alloc fun (ec, esp) =>
+              (storeSh (writeSh ft.sh.path taintedSh) e.off.toNat ec leaf, esp)
+            go (answer (setDst { ft with g := { ft.g with pm } } taintedSh) (some z)) ms fs
+          | .error _ => fail s!"compare-exchange's expected value at line {line}" ms fs
+      | _, _ => fail s!"compare-exchange's expected value at line {line}" ms fs
+    | _, _ => fail s!"atomic out of bounds at line {line}" ms fs
+  | _, _, _ => fail s!"atomic out of bounds at line {line}" ms fs
+
+/-- In-bounds, writable atomic request builder (`fnextAtomicPtr` tail). -/
+def fnextAtomicTail (nextF : FT → MemShs → Acc → Res) (ft : FT) (ins : PI) (op : AtomicOp)
+    (ty : Ty) (as : Nat) (q : Ptr) (vals : Array Val) (line : Nat) (ms : MemShs) (fs : Acc)
+    (pa : Path) (a sv sc : Sh) (aout : Array Monitor.Finding) (taint isCoh : Bool)
+    (airOp : String) (cO eO : Option Opnd) (cohTy : Option Ty) (fk : Option FKind)
+    (w n cohScope : Nat) (leaf : LTree) (i : AInfo) (cell : MemSh) : Res :=
+  let (ft, fs) := fnextAtomicNoteAdd32 ft fs op airOp fk w line i q
+  match fnextAtomicExp eO vals ms n line leaf with
+  | .error why => fail why ms fs
+  | .ok exp =>
+  let rt (a : Nat) (o : Int) (fs : Acc) := if fs.rt then fs else { fs with rt := readsTainted ms a o n }
+  let fs := rt q.alloc q.off (match exp with | some (a, o, _) => rt a o fs | none => fs)
+  match convAll c.annotated ft line aout (gep := gepOf a) with
+  | .error why => fail why ms fs
+  | .ok gfs =>
+  let fs := { fs with fs := pushMis c ft line pa a (cohTy.getD (.int w)) q n i.abase n (fs.fs ++ gfs) }
+  let osh := (loadSh cell q.alloc q.off.toNat line leaf).summary
+  let ft := noteOrigin ft line (.one osh) false
+  let nv := match exp with | some (_, _, es) => comb sv es | none => if cO.isSome then comb sv sc else sv
+  let storeOnly := airOp == "store"
+  let ns := let s := if storeOnly then nv else comb nv osh; if taint then s.raise else s
+  match reportStoreBad c ft line pa q.alloc i.space q.off n (.one ns) (some leaf) with
+  | .error why => fail why ms fs
+  | .ok (fnds, ns') =>
+  let sem : RaceDet.Sem := match ins.op with
+    | .atomicrmw _ o .. => (llvmOrd o, 3, 3, true)
+    | .cmpxchg o .. => (llvmOrd o, 3, 3, true)
+    | .sync _ _ as _ =>
+      if isCoh then (0, cohScope, 0, false)
+      else match airOp with | "load" => airSem as 1 2 3 | "cmpxchg" => airSem as 3 5 6 | _ => airSem as 2 3 4
+    | _ => (4, 1, 0, true)
+  let p : PendAt := { alloc := q.alloc, off := q.off.toNat, n, space := i.space, osh, ns := ns'.summary,
+                      fnds, storeOnly, dst := ft.g.t.pending, fk, back := exp.map fun (a, o, _) => (a, o),
+                      taint, sem,
+                      cmpTaint := (cO.isSome || exp.isSome) && !(exactSh (.one osh) &&
+                        exactSh (.one ((exp.map (·.2.2)).getD sc))) }
+  fnextRequest c nextF { ft with pendAt := some p, rtaint := false, plain := false } (.atomic op ty (.ptr as q) vals line) ms fs
+
+/-- Pointer-resolved dispatch for `fnextAtomic`. -/
+def fnextAtomicPtr (nextF go : FT → MemShs → Acc → Res) (ft : FT) (ins : PI) (op : AtomicOp)
+    (ty : Ty) (as : Nat) (q : Ptr) (vals : Array Val) (line : Nat) (ms : MemShs) (fs : Acc)
+    (pa : Path) (a sv sc : Sh) (aout : Array Monitor.Finding) (taint writes isCoh : Bool)
+    (airOp : String) (cO eO : Option Opnd) (cohTy ret : Option Ty) (fk : Option FKind)
+    (w n cohScope : Nat) (leaf : LTree) : Res :=
+  if (c.view q.alloc).isSome then fail s!"atomic on a view of an MTLBuffer at line {line}" ms fs else
+  match sharedAcc c q (max n 1), ms.get? q.alloc with
+  | none, some _ => fnextAtomicOob c go ft op vals line ms fs pa a q writes airOp eO ret fk n leaf
+  | none, _ | _, none => fail s!"atomic out of bounds at line {line}" ms fs
+  | some i, some (cell, _) =>
+    if !c.inInit && writes && i.space == 2 then
+      match ret, constWriteFnd ft.g.t.ctx line pa a q n with
+      | some rt, .ok x => zeroGo c go ft rt ms { fs with fs := fs.fs.push x }
+      | _, _ => fail s!"atomic write to constant memory at line {line}" ms fs
+    else fnextAtomicTail c nextF ft ins op ty as q vals line ms fs pa a sv sc aout taint isCoh airOp cO eO cohTy fk w n cohScope leaf i cell
 
 def fnextAtomic (nextF go : FT → MemShs → Acc → Res) (ft : FT) (ins : PI) (op : AtomicOp) (ty : Ty) (ptr : Val) (vals : Array Val) (line : Nat)
     (ms : MemShs) (fs : Acc) : Res :=
@@ -1917,11 +2015,7 @@ def fnextAtomic (nextF go : FT → MemShs → Acc → Res) (ft : FT) (ins : PI) 
   let isCoh := match op with
     | .air name => GroupEval.isCoherentLoad name || GroupEval.isCoherentStore name
     | _ => false
-  let cohScope := match op with
-    | .air name => GroupEval.coherentScope name
-    | _ => 2
-  -- the address, the value stored (the new one of a compare-exchange), the value compared,
-  -- the address of the expected value (`air.atomic` compare-exchange)
+  let cohScope := match op with | .air name => GroupEval.coherentScope name | _ => 2
   let none' : Option Opnd := none
   let (pO, vO, cO, eO) := match ins.op with
     | .atomicrmw _ _ _ p v => (p, some v, none', none')
@@ -1935,12 +2029,8 @@ def fnextAtomic (nextF go : FT → MemShs → Acc → Res) (ft : FT) (ins : PI) 
         | _ => (as.getD 0 (.const unset), as[1]?, none', none')
     | _ => (.const unset, none', none', none')
   let sh (o : Option Opnd) : Sh := (o.map fun o => (shOf regs o).summary).getD {}
-  -- a non-exact address taints the access and what it may write (`check_access`,
-  -- `taint_line_writes`); a poison-like one other than `gep-oob` is not modelled
   let a := sh (some pO)
-  let gepOob := match a.bad with
-    | some b => b.kind == Shadow.Kind.gepOob
-    | none => false
+  let gepOob := match a.bad with | some b => b.kind == Shadow.Kind.gepOob | none => false
   if (a.bad.isSome && !gepOob) || !exactSh (.one (sh eO)) then
     fail s!"atomic through a poison-like or non-exact address at line {line}" ms fs else
   let writes := airOp != "load"
@@ -1949,203 +2039,36 @@ def fnextAtomic (nextF go : FT → MemShs → Acc → Res) (ft : FT) (ins : PI) 
       | some mf => addrTaint c.env mf ft.g.t.regs regs pa pO a ms
       | none => (taintEverything ms, 2)
     (ms, { fs with mw := fs.mw + 1 }.stamp mw)
-  -- an address that left its object and came back is reported (`gep-roundtrip`) and taints
   let (aout, ataint) := addrUse writes line pa a #[]
   let taint := pa.high || ataint
   let (sv, sc) := (sh vO, sh cO)
-  -- a poison-like operand: the evaluator has no value for it
   if sv.bad.isSome || sc.bad.isSome then fail s!"atomic on a poison-like value at line {line}" ms fs else
-  let width (v : Option Val) : Nat := match v with
-    | some (.int w _) => w
-    | some (.flt k _) => k.bits
-    | _ => 0
+  let width : Option Val → Nat | some (.int w _) => w | some (.flt k _) => k.bits | _ => 0
   let cohTy : Option Ty := match op with
     | .air name =>
       if GroupEval.isCoherentLoad name then some ty
       else if GroupEval.isCoherentStore name then GroupEval.valTyOf (vals[0]?.getD default)
-      else match GroupEval.vecAtomicTy? ((name.splitOn ".").getLastD "") with
-        | some (vn, ety) => some (.vec vn ety)
-        | none => none
+      else (GroupEval.vecAtomicTy? ((name.splitOn ".").getLastD "")).map fun (vn, ety) => .vec vn ety
     | _ => none
   let fk : Option FKind := match cohTy, op, ty with
-    | some (.float k), _, _ => some k
-    | some _, _, _ => none
+    | some (.float k), _, _ => some k | some _, _, _ => none
     | none, .rmw .., .float k => some k
     | none, .cmpxchg .., _ => match (vals[0]? : Option Val) with | some (.flt k _) => some k | _ => none
     | none, .air name, _ => GroupEval.fkindOf ((name.splitOn ".").getLastD "")
     | _, _, _ => none
   let w := match cohTy, op with
     | some ct, _ => c.cd.size ct * 8
-    | none, .rmw .. => match ty with
-      | .int w => w
-      | .float k => k.bits
-      | _ => 0
+    | none, .rmw .. => match ty with | .int w => w | .float k => k.bits | _ => 0
     | none, .cmpxchg .. => width vals[0]?
-    | none, .air name => match fk with
-      | some k => k.bits
-      | none => (((name.splitOn ".").getLastD "").drop 1).toString.toNat?.getD 0
+    | none, .air name => match fk with | some k => k.bits | none => (((name.splitOn ".").getLastD "").drop 1).toString.toNat?.getD 0
   let n := w / 8
   let leaf : LTree := (cohTy.bind fun ct => ltree c.env.layout 64 ct 0).getD (.leaf 0 n fk.isNone)
   match ptr with
-  | .int .. | .wide .. | .flt .. | .poison _ | .undef _ | .vec _ | .agg _ => fail "atomic address" ms fs
-  | .ptr _ q =>
-  let ret : Option Ty := match ins.op with
-    | .atomicrmw _ _ ty _ _ => some ty
-    | .cmpxchg _ _ _ ty _ _ _ => some ty
-    | .sync _ ret _ _ => some ret
-    | _ => none
-  if (c.view q.alloc).isSome then fail s!"atomic on a view of an MTLBuffer at line {line}" ms fs else
-  match sharedAcc c q (max n 1), ms.get? q.alloc with
-  | none, some _ =>
-    -- out of bounds (`check_access` in `atomic_access`): no access, the result zero and
-    -- tainted. An integer add still notes its address for the two-word emulation
-    -- (`note_add32`): the next add pairs with it only if it is 4 bytes on in the
-    -- interpreter's flat memory, where an address past an allocation may be in the next one;
-    -- the finder forgets it, which can only miss a SUSPECT `atomic64-emulation`.
-    let add32 := n == 4 && fk.isNone && match op with
-      | .air name => airOp == "add" && (name.splitOn ".")[2]? == some "global"
-      | _ => false
-    let ft := if add32 then { ft with lastAdd := none } else ft
-    match ret, eO, accessFnd ft.g.t.ctx (if writes then "oob-write" else "oob-read") line pa a q n with
-    | some rt, none, .ok x =>
-      let fs := { fs with fs := fs.fs.push x }
-      if rt matches .void then go (answer ft none) ms fs
-      else match c.zero rt with
-        | .ok z => go (answer (setDst ft taintedSh) (some z)) ms fs
-        | .error _ => fail "zero value" ms fs
-    | some rt@(.int _), some _, .ok x | some rt@(.float _), some _, .ok x =>
-      -- an `air.atomic` compare-exchange: the old value (zero, tainted) differs from an
-      -- expected value in thread memory unless that is zero; then it is written back there
-      -- (`intrinsics` cmpxchg, `store_slow`)
-      match vals[0]?, c.zero rt with
-      | some (Val.ptr 0 e), .ok z =>
-        match ms.get? e.alloc, c.ops.load ft.g.pm rt (.ptr 0 e) none with
-        | some (ec, _), .ok ev =>
-          let okExp := (ft.g.pm.base ≤ e.alloc && e.alloc < ft.g.pm.base + Concrete.privMax) &&
-            !(e.off < 0) && !(e.off.toNat + n > ec.size) &&
-            (loadSh ec e.alloc e.off.toNat line leaf).summary.bad.isNone
-          if !okExp then
-            fail s!"compare-exchange's expected value at line {line}" ms fs else
-          let fs := { fs with fs := fs.fs.push x }
-          let fs := if fs.rt then fs else { fs with rt := readsTainted ms e.alloc e.off n }
-          if (match ev with | .int _ v => v == 0 | .flt _ v => v == 0 | _ => false) then go (answer (setDst ft taintedSh) (some z)) ms fs else
-          match c.ops.store ft.g.pm rt z (.ptr 0 e) none with
-          | .ok pm =>
-            let ms := ms.modify e.alloc fun (ec, esp) =>
-              (storeSh (writeSh ft.sh.path taintedSh) e.off.toNat ec leaf, esp)
-            go (answer (setDst { ft with g := { ft.g with pm } } taintedSh) (some z)) ms fs
-          | .error _ => fail s!"compare-exchange's expected value at line {line}" ms fs
-        | _, _ => fail s!"compare-exchange's expected value at line {line}" ms fs
-      | _, _ => fail s!"atomic out of bounds at line {line}" ms fs
-    | _, _, _ => fail s!"atomic out of bounds at line {line}" ms fs
-  | none, _ | _, none => fail s!"atomic out of bounds at line {line}" ms fs
-  | some i, some (cell, _) =>
-    if !c.inInit && writes && i.space == 2 then
-      match ret, constWriteFnd ft.g.t.ctx line pa a q n with
-      | some rt, .ok x =>
-        let fs := { fs with fs := fs.fs.push x }
-        if rt matches .void then go (answer ft none) ms fs
-        else match c.zero rt with
-          | .ok z => go (answer (setDst ft taintedSh) (some z)) ms fs
-          | .error _ => fail "zero value" ms fs
-      | _, _ => fail s!"atomic write to constant memory at line {line}" ms fs
-    else
-    -- PyTorch's two-word 64-bit atomic add emulation (`note_add32`): an add on the high word
-    -- right after one on the low word of an 8-byte aligned device slot; SUSPECT when a
-    -- second thread does it
-    let l : Loc := ⟨i.space, q.alloc, q.off.toNat⟩
-    let add32 := match op with
-      | .air name => airOp == "add" && fk.isNone && w == 32 && (name.splitOn ".")[2]? == some "global"
-      | _ => false
-    let (ft, fs) := if !add32 then (ft, fs) else
-      let last := ft.lastAdd
-      let ft := { ft with lastAdd := some (l, line) }
-      match last with
-      | some (l0, line0) =>
-        if !(l0.alloc == l.alloc && l0.off + 4 == l.off) || (l0.off + i.abase) % 8 != 0
-            || i.space != 1 then (ft, fs) else
-        let key := (l.alloc, l0.off)
-        let me := (ft.g.t.ctx.tg, ft.g.t.ctx.lid)
-        let seen := (fs.emu64.get? key).getD #[]
-        if seen.contains me then (ft, fs) else
-        let seen := seen.push me
-        let fs := { fs with emu64 := fs.emu64.insert key seen }
-        if seen.size != 2 then (ft, fs) else
-        let f : Fnd := { kind := "atomic64-emulation", line, tg := me.1, lid := me.2,
-                         rule := "", definite := false, other := some seen[0]!,
-                         alloc := some l.alloc, offset := l0.off, bytes := 8, lowLine := line0 }
-        (ft, { fs with fs := fs.fs.push f })
-      | none => (ft, fs)
-    -- the expected value of an `air.atomic` compare-exchange, read first (`load_slow`)
-    let exp : Except String (Option (Nat × Nat × Sh)) := match eO, vals[0]? with
-      | none, _ => .ok none
-      | some _, some (Val.ptr _ e) => match ms.get? e.alloc with
-        | some (ec, esp) =>
-          if e.off < 0 || e.off.toNat + n > ec.size || esp == 1 || esp == 2 then
-            .error s!"compare-exchange's expected value at line {line}"
-          else
-            let es := (loadSh ec e.alloc e.off.toNat line leaf).summary
-            if es.bad.isSome then .error s!"compare-exchange of a poison-like value at line {line}"
-            else .ok (some (e.alloc, e.off.toNat, es))
-        | none => .error s!"compare-exchange's expected value at line {line}"
-      | _, _ => .error s!"compare-exchange's expected value at line {line}"
-    match exp with
-    | .error why => fail why ms fs
-    | .ok exp =>
-    let rt (a : Nat) (o : Int) (fs : Acc) := if fs.rt then fs else { fs with rt := readsTainted ms a o n }
-    let fs := match exp with
-      | some (a, o, _) => rt a o fs
-      | none => fs
-    let fs := rt q.alloc q.off fs
-    match convAll c.annotated ft line aout (gep := gepOf a) with
-    | .error why => fail why ms fs
-    | .ok gfs =>
-    let fs := { fs with fs := fs.fs ++ gfs }
-    -- a misaligned atomic (`check_access` with the access size as alignment)
-    let misTy := cohTy.getD (.int w)
-    let fs := if n > 1 && (q.off.toNat + i.abase) % n != 0 then
-        { fs with fs := fs.fs.push (misFnd c.env.layout ft.g.t.ctx line pa a misTy q.alloc q.off n i.abase n) }
-      else fs
-    let osh := (loadSh cell q.alloc q.off.toNat line leaf).summary
-    let ft := noteOrigin ft line (.one osh) false
-    -- the new value: the operand's shadow, of a compare-exchange's success with the expected
-    -- value's, of a read-modify-write with the old value's; raised on a tainted path
-    let nv := match exp with
-      | some (_, _, es) => comb sv es
-      | none => if cO.isSome then comb sv sc else sv
-    let storeOnly := airOp == "store"
-    let ns := if storeOnly then nv else comb nv osh
-    let ns := if taint then ns.raise else ns
-    -- a poison-like value stored to device or constant memory (`store_value`)
-    let rep := if (i.space == 1 || i.space == 2) && ns.bad.isSome then
-        reportable (c.env.extent? q.alloc) i.space q.off n (.one ns) leaf else none
-    let (out, ns, note) := match rep with
-      | some (s, unknown) =>
-        let f := (Finding.use? line pa s .store).map fun (f : Monitor.Finding) =>
-          if unknown then f.weaken else f
-        ((match f with | some f => #[f] | none => #[]), ({ lvl := .both } : Sh),
-         if unknown then "; SUSPECT: the destination tensor's extent is unknown, so the value may land in allocator slack only" else "")
-      | none => (#[], ns, "")
-    match convAll c.annotated ft line out (some q.alloc) with
-    | .error why => fail why ms fs
-    | .ok fnds =>
-    let sem : RaceDet.Sem := match ins.op with
-      | .atomicrmw _ o .. => (llvmOrd o, 3, 3, true)
-      | .cmpxchg o .. => (llvmOrd o, 3, 3, true)
-      | .sync _ _ as _ =>
-        if isCoh then (0, cohScope, 0, false)
-        else match airOp with
-          | "load" => airSem as 1 2 3
-          | "cmpxchg" => airSem as 3 5 6
-          | _ => airSem as 2 3 4
-      | _ => (4, 1, 0, true)
-    let p : PendAt := { alloc := q.alloc, off := q.off.toNat, n, space := i.space, osh, ns,
-                        fnds := fnds.map fun (f : Fnd) => { f with note }, storeOnly,
-                        dst := ft.g.t.pending, fk, back := exp.map fun (a, o, _) => (a, o),
-                        taint, sem,
-                        cmpTaint := (cO.isSome || exp.isSome) && !(exactSh (.one osh) &&
-                          exactSh (.one ((exp.map (·.2.2)).getD sc))) }
-    fnextRequest c nextF { ft with pendAt := some p, rtaint := false, plain := false } (.atomic op ty ptr vals line) ms fs
+  | .ptr as q =>
+    let ret : Option Ty := match ins.op with
+      | .atomicrmw _ _ ty _ _ => some ty | .cmpxchg _ _ _ ty _ _ _ => some ty | .sync _ ret _ _ => some ret | _ => none
+    fnextAtomicPtr c nextF go ft ins op ty as q vals line ms fs pa a sv sc aout taint writes isCoh airOp cO eO cohTy ret fk w n cohScope leaf
+  | _ => fail "atomic address" ms fs
 
 def fnextTexCall (go : FT → MemShs → Acc → Res) (ft : FT) (ins : PI) (name : String) (ty : Ty) (args : Array Val) (line : Nat)
     (ms : MemShs) (fs : Acc) : Res :=
@@ -2318,57 +2241,25 @@ lifetime, misalignment, and address/data shadows just like `elemLoad`, returning
 element and its shadow (zero and tainted on OOB/dead). -/
 def elemPrivLoad (ft : FT) (a : Sh) (ety : Ty) (p : Val) (line : Nat) (ms : MemShs) (fs : Acc) :
     Except String (FT × Acc × Val × Shd) := do
-  let pa := ft.sh.path
-  let n := c.cd.size ety
-  let pm := ft.g.pm
+  let pa := ft.sh.path; let n := c.cd.size ety; let pm := ft.g.pm
   let .ptr 0 q := p | throw s!"access of null, unknown or wild memory at line {line}"
   if nanLoad c.env.layout fs ety (c.home p) then throw s!"load of NaN bits at line {line}"
-  let some al := ft.allocas.get? q.alloc
-    | throw s!"access of null, unknown or wild memory at line {line}"
+  let some al := ft.allocas.get? q.alloc | throw s!"access of null, unknown or wild memory at line {line}"
   if q.off.natAbs ≥ wildOff then throw s!"wild access at line {line}"
-  let z ← match c.zero ety with
-    | .ok z => pure z
-    | .error _ => throw "zero value"
+  let z ← match c.zero ety with | .ok z => pure z | .error _ => throw "zero value"
   match c.ops.load pm ety p none with
   | .ok v =>
     let (out, taint) := addrUse false line pa a #[]
-    let new ← convAll c.annotated ft line out (gep := gepOf a) (acc := some (q, n))
-    let size := ((pm.mem.get? (q.alloc - pm.base + firstId)).map (·.size)).getD 0
-    let new := if n > 1 && q.off % n != 0 then
-        let f := misFnd c.env.layout ft.g.t.ctx line pa a ety q.alloc q.off n 0 n
-        new.push { f with allocaLine := some al, allocaSize := size }
-      else new
-    let s : Shd := match ltree c.env.layout 64 ety 0, ms.get? q.alloc with
-      | some lt, some (cell, _) => loadSh cell q.alloc q.off.toNat line lt
-      | _, _ => .one { lvl := .both }
-    let fs := if fs.rt then fs else { fs with rt := readsTainted ms q.alloc q.off n }
-    let ft := { noteOrigin ft line s with rtaint := pa.high || taint }
-    pure (ft, { fs with fs := fs.fs ++ new }, v, if taint then s.raise else s)
+    let new := privMisPush c ft pm line pa a ety q n (some al)
+      (← convAll c.annotated ft line out (gep := gepOf a) (acc := some (q, n)))
+    let (ft, fs, s) := loadMemSh c ft ety q n line ms fs
+    pure ({ ft with rtaint := pa.high || taint }, { fs with fs := fs.fs ++ new }, v, if taint then s.raise else s)
   | .error (.oob id off msz size false) =>
-    let pre := match a.bad with
-      | some b => if b.kind == Shadow.Kind.gepOob then #[] else match Finding.use? line pa a .address with
-        | some x => #[x]
-        | none => #[]
-      | none => #[]
-    let pre ← convAll c.annotated ft line pre
-    let x : Fnd := { kind := "oob-read", line, tg := ft.g.t.ctx.tg, lid := ft.g.t.ctx.lid,
-                     rule := "out-of-bounds", alloc := some id, offset := off, bytes := msz,
-                     allocaLine := some al, allocaSize := size,
-                     definite := !pa.high && a.isExact && a.bad.isNone,
-                     gepLine := (gepOf a).getD 0,
-                     approx := a.bad.isNone && a.lvl == .apx }
-    pure (ft, { fs with fs := fs.fs ++ pre.push x }, z, taintedSh)
+    let new ← convPreFnd c ft line pa a (.ok (privOobFnd ft.g.t.ctx false line pa a id off msz al size))
+    pure (ft, { fs with fs := fs.fs ++ new }, z, taintedSh)
   | .error (.dead id false) =>
-    let t := ft.g.t
-    let mine := t.allocs ++ t.stack.foldr (fun fr l => fr.allocs ++ l) []
-    let ret := !mine.any (fun | .ptr _ q' => q'.alloc == id | _ => false)
-    if !(a.isExact && a.bad.isNone) || (ret && fs.frees > reuseAfter) then
-      throw s!"stopped at a fault (line {line}): {faultText (.dead id false)}"
-    let size := ((pm.mem.get? (id - pm.base + firstId)).map (·.size)).getD 0
-    let x : Fnd := { kind := "oob-read", line, tg := t.ctx.tg, lid := t.ctx.lid,
-                     rule := "dead-object", alloc := some id, offset := q.off, bytes := n,
-                     allocaLine := some al, allocaSize := size,
-                     definite := !pa.high, afterReturn := ret }
+    let some x := privDeadFnd ft pm false line pa a id al n q.off fs.frees (!pa.high)
+      | throw s!"stopped at a fault (line {line}): {faultText (.dead id false)}"
     pure (ft, { fs with fs := fs.fs.push x }, z, taintedSh)
   | .error f => throw s!"stopped at a fault (line {line}): {faultText f}"
 
@@ -2378,25 +2269,16 @@ def elemPrivStore (ft : FT) (a : Sh) (aop : Opnd) (ety : Ty) (v : Val) (sv : Shd
     (pm : Concrete.Priv) (line : Nat) (ms : MemShs) (fs : Acc) :
     Except String (Concrete.Priv × MemShs × Acc) := do
   let pa := ft.sh.path
-  let (ms, mw) := match (c.mp.fns[ft.g.t.fn]?).getD none with
-    | some mf => addrTaint c.env mf ft.g.t.regs ft.sh.regs pa aop a ms
-    | none => (taintEverything ms, 2)
-  let fs := (nanStore fs v (c.home p)).stamp mw
-  let fs := if exactSh (.one a) then fs else { fs with mw := fs.mw + 1 }
+  let (ms, fs) := addrTaintStore c ft ((c.mp.fns[ft.g.t.fn]?).getD none) aop a v p ms fs
   let n := c.cd.size ety
   let .ptr 0 q := p | throw s!"access of null, unknown or wild memory at line {line}"
-  let some al := ft.allocas.get? q.alloc
-    | throw s!"access of null, unknown or wild memory at line {line}"
+  let some al := ft.allocas.get? q.alloc | throw s!"access of null, unknown or wild memory at line {line}"
   if q.off.natAbs ≥ wildOff then throw s!"wild access at line {line}"
   match c.ops.store pm ety v p none with
   | .ok pm' =>
     let (out, taint) := addrUse true line pa a #[]
-    let new ← convAll c.annotated ft line out (gep := gepOf a) (acc := some (q, n))
-    let size := ((pm'.mem.get? (q.alloc - pm'.base + firstId)).map (·.size)).getD 0
-    let new := if n > 1 && q.off % n != 0 then
-        let f := misFnd c.env.layout ft.g.t.ctx line pa a ety q.alloc q.off n 0 n
-        new.push { f with allocaLine := some al, allocaSize := size }
-      else new
+    let new := privMisPush c ft pm' line pa a ety q n (some al)
+      (← convAll c.annotated ft line out (gep := gepOf a) (acc := some (q, n)))
     let sv := if taint || pa.high then sv.raise else sv
     let some lt := ltree c.env.layout 64 ety 0 | throw s!"simdgroup_matrix element type at line {line}"
     let ms := match ms.get? q.alloc with
@@ -2404,30 +2286,11 @@ def elemPrivStore (ft : FT) (a : Sh) (aop : Opnd) (ety : Ty) (v : Val) (sv : Shd
       | none => taintEverything ms
     pure (pm', ms, { fs with fs := fs.fs ++ new })
   | .error (.oob id off msz size true) =>
-    let pre := match a.bad with
-      | some b => if b.kind == Shadow.Kind.gepOob then #[] else match Finding.use? line pa a .address with
-        | some x => #[x]
-        | none => #[]
-      | none => #[]
-    let pre ← convAll c.annotated ft line pre
-    let x : Fnd := { kind := "oob-write", line, tg := ft.g.t.ctx.tg, lid := ft.g.t.ctx.lid,
-                     rule := "out-of-bounds", alloc := some id, offset := off, bytes := msz,
-                     allocaLine := some al, allocaSize := size,
-                     definite := !pa.high && a.isExact && a.bad.isNone,
-                     gepLine := (gepOf a).getD 0,
-                     approx := a.bad.isNone && a.lvl == .apx }
-    pure (pm, ms, { fs with fs := fs.fs ++ pre.push x })
+    let new ← convPreFnd c ft line pa a (.ok (privOobFnd ft.g.t.ctx true line pa a id off msz al size))
+    pure (pm, ms, { fs with fs := fs.fs ++ new })
   | .error (.dead id true) =>
-    let t := ft.g.t
-    let mine := t.allocs ++ t.stack.foldr (fun fr l => fr.allocs ++ l) []
-    let ret := !mine.any (fun | .ptr _ q' => q'.alloc == id | _ => false)
-    if !(a.isExact && a.bad.isNone) || (ret && fs.frees > reuseAfter) then
-      throw s!"stopped at a fault (line {line}): {faultText (.dead id true)}"
-    let size := ((pm.mem.get? (id - pm.base + firstId)).map (·.size)).getD 0
-    let x : Fnd := { kind := "oob-write", line, tg := t.ctx.tg, lid := t.ctx.lid,
-                     rule := "dead-object", alloc := some id, offset := q.off, bytes := n,
-                     allocaLine := some al, allocaSize := size,
-                     definite := !pa.high, afterReturn := ret }
+    let some x := privDeadFnd ft pm true line pa a id al n q.off fs.frees (!pa.high)
+      | throw s!"stopped at a fault (line {line}): {faultText (.dead id true)}"
     pure (pm, ms, { fs with fs := fs.fs.push x })
   | .error f => throw s!"stopped at a fault (line {line}): {faultText f}"
 
@@ -2467,8 +2330,7 @@ def fnextGoUlp (ft : FT) (ins : PI) (high : Bool) (o : Eval.Out Concrete.Priv Un
   if c.dx.isSome then (o, sh', {}) else
   let fm := ins.note &&& Eval.noteFastMath != 0
   let needUlp := !ft.ivs.isEmpty || (match ins.op with
-    | .ext name (.float k) _ => (SpecUlp.specUlp name k fm).isSome
-    | _ => false)
+    | .ext name (.float k) _ => (SpecUlp.specUlp name k fm).isSome | _ => false)
   if !needUlp then (o, sh', ft.ivs)
   else match o with
   | .next t' pm a =>
@@ -2479,102 +2341,118 @@ def fnextGoUlp (ft : FT) (ins : PI) (high : Bool) (o : Eval.Out Concrete.Priv Un
         ({} : Std.HashMap Nat SpecUlp.Interval)
       else
         let m1 := if ins.dst != 0 then ivs0.erase ins.dst else ivs0
+        let kill (e : Edge) (m : Std.HashMap Nat SpecUlp.Interval) := e.moves.foldl (fun m (d, _) => m.erase d) m
         match ins.op with
-        | .br e => e.moves.foldl (fun m (d, _) => m.erase d) m1
-        | .condbr _ et ef =>
-          ef.moves.foldl (fun m (d, _) => m.erase d) (et.moves.foldl (fun m (d, _) => m.erase d) m1)
-        | .switch _ ed cs =>
-          let m2 := ed.moves.foldl (fun m (d, _) => m.erase d) m1
-          cs.foldl (fun m (_, e) => e.moves.foldl (fun m' (d, _) => m'.erase d) m) m2
+        | .br e => kill e m1
+        | .condbr _ et ef => kill ef (kill et m1)
+        | .switch _ ed cs => cs.foldl (fun m (_, e) => kill e m) (kill ed m1)
         | _ => m1
-    let hasIv : Opnd → Bool
-      | .reg r => ivs0.contains r
-      | .const _ => false
-    let ivOf (op : Opnd) : Option SpecUlp.Interval :=
-      match op with
-      | .reg r =>
-        match ivs0.get? r with
+    if ins.dst == 0 || high then (o, sh', ivs1) else
+    let hasIv : Opnd → Bool | .reg r => ivs0.contains r | .const _ => false
+    let ivOf : Opnd → Option SpecUlp.Interval
+      | op@(.reg r) => match ivs0.get? r with
         | some iv => some iv
-        | none =>
-          if exactSh (shOf sh'.regs op) then
-            match fetch t'.regs op with
-            | .flt k b => SpecUlp.point k b
-            | _ => none
-          else none
+        | none => if exactSh (shOf sh'.regs op) then match fetch t'.regs op with | .flt k b => SpecUlp.point k b | _ => none else none
       | .const (.flt k b) => SpecUlp.point k b
       | _ => none
+    let insIv : Option SpecUlp.Interval → _
+      | some iv => (o, sh', ivs1.insert ins.dst iv) | none => (o, sh', ivs1)
+    let setExact : Option Val → _
+      | some v => (.next { t' with regs := t'.regs.setIfInBounds ins.dst v } pm a,
+                   { sh' with regs := sh'.regs.setIfInBounds ins.dst .exact }, ivs1)
+      | none => (o, sh', ivs1)
     let ftz := c.cd.ftz
+    let evalExt (name : String) (rty : Ty) (args : Array Opnd) :=
+      if args.all (fun x => exactSh (shOf sh'.regs x)) then
+        insIv (SpecUlp.evalCall name ftz rty (args.map (fetch t'.regs)) fm)
+      else (o, sh', ivs1)
     match ins.op with
     | .ext name rty args =>
-      if ins.dst != 0 && !high then
-        match SpecUlp.airConvertInt? name, rty, args.toList with
-        | some (signed, w), .int w', [x] =>
-          if w == w' && hasIv x then
-            match (ivOf x).bind (SpecUlp.fptoiIv signed w) with
-            | some bits =>
-              let v := Val.int w bits
-              (.next { t' with regs := t'.regs.setIfInBounds ins.dst v } pm a,
-               { sh' with regs := sh'.regs.setIfInBounds ins.dst .exact }, ivs1)
-            | none => (o, sh', ivs1)
-          else (o, sh', ivs1)
-        | _, _, [xa, xb, xc] =>
-          if SpecUlp.isFmaName name && (hasIv xa || hasIv xb || hasIv xc) then
-            match ivOf xa, ivOf xb, ivOf xc with
-            | some ia, some ib, some ic =>
-              match SpecUlp.fmaIv ftz ia ib ic with
-              | some iv => (o, sh', ivs1.insert ins.dst iv)
-              | none => (o, sh', ivs1)
-            | _, _, _ => (o, sh', ivs1)
-          else if args.all (fun x => exactSh (shOf sh'.regs x)) then
-            match SpecUlp.evalCall name ftz rty (args.map (fetch t'.regs)) fm with
-            | some iv => (o, sh', ivs1.insert ins.dst iv)
-            | none => (o, sh', ivs1)
-          else (o, sh', ivs1)
-        | _, _, _ =>
-          if args.all (fun x => exactSh (shOf sh'.regs x)) then
-            match SpecUlp.evalCall name ftz rty (args.map (fetch t'.regs)) fm with
-            | some iv => (o, sh', ivs1.insert ins.dst iv)
-            | none => (o, sh', ivs1)
-          else (o, sh', ivs1)
-      else (o, sh', ivs1)
-    | .fneg _ _ x =>
-      if ins.dst != 0 && !high && hasIv x then
-        match (ivOf x).bind SpecUlp.fnegIv with
-        | some iv => (o, sh', ivs1.insert ins.dst iv)
-        | none => (o, sh', ivs1)
-      else (o, sh', ivs1)
+      match SpecUlp.airConvertInt? name, rty, args.toList with
+      | some (signed, w), .int w', [x] =>
+        if w == w' && hasIv x then setExact (((ivOf x).bind (SpecUlp.fptoiIv signed w)).map (Val.int w)) else (o, sh', ivs1)
+      | _, _, [xa, xb, xc] =>
+        if SpecUlp.isFmaName name && (hasIv xa || hasIv xb || hasIv xc) then
+          insIv (do SpecUlp.fmaIv ftz (← ivOf xa) (← ivOf xb) (← ivOf xc) |> Option.join)
+        else evalExt name rty args
+      | _, _, _ => evalExt name rty args
+    | .fneg _ _ x => if hasIv x then insIv ((ivOf x).bind SpecUlp.fnegIv) else (o, sh', ivs1)
     | .fbin op fl _ x y =>
-      if ins.dst != 0 && !high && (hasIv x || hasIv y) then
-        match ivOf x, ivOf y with
-        | some ix, some iy =>
-          match SpecUlp.fbinIv op ftz ix iy fl with
-          | some iv => (o, sh', ivs1.insert ins.dst iv)
-          | none => (o, sh', ivs1)
-        | _, _ => (o, sh', ivs1)
-      else (o, sh', ivs1)
+      if hasIv x || hasIv y then insIv (do SpecUlp.fbinIv op ftz (← ivOf x) (← ivOf y) fl |> Option.join) else (o, sh', ivs1)
     | .fcmp pred _ _ x y =>
-      if ins.dst != 0 && !high && (hasIv x || hasIv y) then
-        match ivOf x, ivOf y with
-        | some ix, some iy =>
-          match SpecUlp.fcmpIv pred ix iy with
-          | some bres =>
-            let v := Val.int 1 (if bres then 1 else 0)
-            (.next { t' with regs := t'.regs.setIfInBounds ins.dst v } pm a,
-             { sh' with regs := sh'.regs.setIfInBounds ins.dst .exact }, ivs1)
-          | none => (o, sh', ivs1)
-        | _, _ => (o, sh', ivs1)
-      else (o, sh', ivs1)
+      if hasIv x || hasIv y then setExact (do let b ← SpecUlp.fcmpIv pred (← ivOf x) (← ivOf y); pure (Val.int 1 (if b then 1 else 0))) else (o, sh', ivs1)
     | .cast op _ (.float _) (.int w) x _ =>
-      if ins.dst != 0 && !high && (op == .fptosi || op == .fptoui) && hasIv x then
-        match (ivOf x).bind (SpecUlp.fptoiIv (op == .fptosi) w) with
-        | some bits =>
-          let v := Val.int w bits
-          (.next { t' with regs := t'.regs.setIfInBounds ins.dst v } pm a,
-           { sh' with regs := sh'.regs.setIfInBounds ins.dst .exact }, ivs1)
-        | none => (o, sh', ivs1)
+      if (op == .fptosi || op == .fptoui) && hasIv x then
+        setExact (((ivOf x).bind (SpecUlp.fptoiIv (op == .fptosi) w)).map (Val.int w))
       else (o, sh', ivs1)
     | _ => (o, sh', ivs1)
   | .stop .. => (o, sh', if ins.dst != 0 then ft.ivs.erase ins.dst else ft.ivs)
+
+/-- Post-proof-gate dispatch for `fnextGoTail`. -/
+def fnextGoTailMain (nextF go : FT → MemShs → Acc → Res) (ft : FT) (ins : PI)
+    (o : Eval.Out Concrete.Priv Unit) (sh' : TSh) (acc divs : Array Monitor.Finding)
+    (ms : MemShs) (fs : Acc) : Res :=
+  if spunOut ft.g.stepCap ins.op o then
+    let ft := match o with
+      | .next t' pm _ | .stop _ t' pm _ => { ft with g := { ft.g with t := t', pm }, sh := sh' }
+    ⟨.fault .budget ins.line ft, ms, fs, ft⟩ else
+  match o with
+  | .next t' pm _ =>
+    let ft1 := { ft with g := { ft.g with t := t', pm }, sh := sh' }
+    let fs := match ins.op with
+      | .load ty a (some al) | .store ty _ a (some al) => match fetch t'.regs a with
+        | .ptr 0 q => { fs with fs := privMisPush c ft1 pm ins.line sh'.path (shOf sh'.regs a).summary ty q al (ft.allocas.get? q.alloc) fs.fs }
+        | _ => fs
+      | _ => fs
+    match ins.op with
+    | .store _ v a _ => go ft1 ms (nanStore fs (fetch t'.regs v) (fetch t'.regs a))
+    | .ext name _ as =>
+      if name == "airlean.indirect_call" then go ft1 ms fs else
+      let assumeFalse := name.startsWith "llvm.assume" &&
+        (as[0]?.map (fetch t'.regs) matches some (.int _ 0)) &&
+        (as[0]?.map fun x => (shOf sh'.regs x).summary.bad.isNone).getD false
+      let fs := if !assumeFalse then fs else
+        { fs with fs := fs.fs.push { kind := "undef-use", line := ins.line, tg := t'.ctx.tg,
+                                     lid := t'.ctx.lid, rule := "", definite := false } }
+      let args := as.map (fetch t'.regs)
+      let fs := if !isOverlappingMemcpy c name args then fs else
+        let sa := saOf sh'.regs as
+        { fs with fs := fs.fs.push (memcpyOverlapFnd t'.ctx ins.line sh'.path (sa 0) (sa 1) (sa 2)) }
+      match memWrites c ft1 ins args ms false with
+      | .ok ms => go ft1 ms (nanCopy fs ins args)
+      | .error why => fail why ms fs
+    | .load ty a _ =>
+      let fs := if fs.rt then fs else match fetch t'.regs a with
+        | .ptr _ q => { fs with rt := readsTainted ms q.alloc q.off (c.cd.size ty) }
+        | _ => { fs with rt := true }
+      go (noteOrigin ft1 ins.line (sh'.regs.getD ins.dst .exact)) ms fs
+    | .ibin .. | .cast .. =>
+      go (if ft1.partRead && !c.ptrLines.contains ins.line then narrow (insFn c t').code ft1 ins else ft1) ms fs
+    | .alloca .. =>
+      let ft1 := match t'.regs[ins.dst]? with
+        | some (.ptr _ q) => { ft1 with allocas := ft1.allocas.insert q.alloc ins.line }
+        | _ => ft1
+      go ft1 ms fs
+    | _ => go ft1 ms fs
+  | .stop e t' pm _ =>
+    let ft := { ft with g := { ft.g with t := t', pm }, sh := sh' }
+    match e with
+    | .fault f line => fnextFaulted c go ft ins f line acc divs ms fs
+    | .done _ => ⟨.done ft, ms, fs, ft⟩
+    | .load ty ptr al line => fnextLoad c nextF go ft ins ty ptr al line ms fs
+    | .store ty v ptr al line => fnextStore c nextF go ft ins ty v ptr al line ms fs ((c.mp.fns[t'.fn]?).getD none)
+    | .barrier simd args prio l =>
+      let e := match ins.op with
+        | .sync _ _ as _ => if as[0]? matches some (Opnd.reg _) then .barrier simd (args.set! 0 (.int 32 3)) prio l else e
+        | _ => e
+      fnextRequest c nextF { ft with barTaint := sh'.path.high } e ms fs
+    | .simd .. =>
+      let args := match ins.op with | .sync _ _ as _ => as | _ => #[]
+      let shs := args.map (shOf ft.sh.regs)
+      fnextRequest c nextF { ft with collIn := if shs.all exactSh then #[] else shs } e ms fs
+    | .atomic op ty ptr vals line => fnextAtomic c nextF go ft ins op ty ptr vals line ms fs
+    | .call _ _ args _ => fnextCall c nextF go ft ins e args ms fs
+    | .fence .. => fnextRequest c nextF { ft with fence := some (fenceSem ins.op) } e ms fs
 
 def fnextGoTail (nextF go : FT → MemShs → Acc → Res) (ft : FT) (ins : PI)
     (o : Eval.Out Concrete.Priv Unit) (sh' : TSh) (acc divs : Array Monitor.Finding)
@@ -2593,87 +2471,7 @@ def fnextGoTail (nextF go : FT → MemShs → Acc → Res) (ft : FT) (ins : PI)
     | _, _ => none
   match early with
   | some res => res
-  | none =>
-  if spunOut ft.g.stepCap ins.op o then
-    let ft := match o with
-      | .next t' pm _ | .stop _ t' pm _ => { ft with g := { ft.g with t := t', pm }, sh := sh' }
-    ⟨.fault .budget ins.line ft, ms, fs, ft⟩ else
-  match o with
-  | .next t' pm _ =>
-    -- a misaligned access of thread memory (`check_access`): reported when it is in bounds
-    let fs := match ins.op with
-      | .load ty a (some al) | .store ty _ a (some al) => match fetch t'.regs a with
-        | .ptr 0 q =>
-          if al > 1 && q.off % al != 0 then
-            let size := ((pm.mem.get? (q.alloc - pm.base + firstId)).map (·.size)).getD 0
-            let f := misFnd c.env.layout t'.ctx ins.line sh'.path (shOf sh'.regs a).summary ty
-              q.alloc q.off (c.cd.size ty) 0 al
-            let f := { f with allocaLine := ft.allocas.get? q.alloc, allocaSize := size }
-            { fs with fs := fs.fs.push f }
-          else fs
-        | _ => fs
-      | _ => fs
-    match ins.op with
-    | .store _ v a _ =>
-      go { ft with g := { ft.g with t := t', pm }, sh := sh' } ms (nanStore fs (fetch t'.regs v) (fetch t'.regs a))
-    | .ext name _ as =>
-      if name == "airlean.indirect_call" then
-        go { ft with g := { ft.g with t := t', pm }, sh := sh' } ms fs
-      else
-      -- `llvm.assume(false)`: a SUSPECT undef-use without a rule in the interpreter, none
-      -- when the condition is poison-like (`intrinsics`, assume)
-      let assumeFalse := name.startsWith "llvm.assume" &&
-        (as[0]?.map (fetch t'.regs) matches some (.int _ 0)) &&
-        (as[0]?.map fun x => (shOf sh'.regs x).summary.bad.isNone).getD false
-      let fs := if !assumeFalse then fs else
-        { fs with fs := fs.fs.push { kind := "undef-use", line := ins.line, tg := t'.ctx.tg,
-                                     lid := t'.ctx.lid, rule := "", definite := false } }
-      let ft := { ft with g := { ft.g with t := t', pm }, sh := sh' }
-      let args := as.map (fetch t'.regs)
-      let fs := if !isOverlappingMemcpy c name args then fs else
-        let sa (i : Nat) : Sh := (shOf sh'.regs (as.getD i (.const unset))).summary
-        { fs with fs := fs.fs.push (memcpyOverlapFnd t'.ctx ins.line sh'.path (sa 0) (sa 1) (sa 2)) }
-      match memWrites c ft ins args ms false with
-      | .ok ms => go ft ms (nanCopy fs ins args)
-      | .error why => fail why ms fs
-    | .load ty a _ =>
-      let fs := if fs.rt then fs else match fetch t'.regs a with
-        | .ptr _ q => { fs with rt := readsTainted ms q.alloc q.off (c.cd.size ty) }
-        | _ => { fs with rt := true }
-      let ft := { ft with g := { ft.g with t := t', pm }, sh := sh' }
-      go (noteOrigin ft ins.line (sh'.regs.getD ins.dst .exact)) ms fs
-    | .ibin .. | .cast .. =>
-      let ft := { ft with g := { ft.g with t := t', pm }, sh := sh' }
-      go (if ft.partRead && !c.ptrLines.contains ins.line then narrow (insFn c t').code ft ins else ft) ms fs
-    | .alloca .. =>
-      let ft := match t'.regs[ins.dst]? with
-        | some (.ptr _ q) => { ft with allocas := ft.allocas.insert q.alloc ins.line }
-        | _ => ft
-      go { ft with g := { ft.g with t := t', pm }, sh := sh' } ms fs
-    | _ => go { ft with g := { ft.g with t := t', pm }, sh := sh' } ms fs
-  | .stop e t' pm _ =>
-    let ft := { ft with g := { ft.g with t := t', pm }, sh := sh' }
-    match e with
-    | .fault f line => fnextFaulted c go ft ins f line acc divs ms fs
-    | .done _ => ⟨.done ft, ms, fs, ft⟩
-    | .load ty ptr al line => fnextLoad c nextF go ft ins ty ptr al line ms fs
-    | .store ty v ptr al line => fnextStore c nextF go ft ins ty v ptr al line ms fs ((c.mp.fns[t'.fn]?).getD none)
-    | .barrier simd args prio l =>
-      -- the interpreter takes flags that are not a constant as 3 (`intrinsics._barrier`)
-      let e := match ins.op with
-        | .sync _ _ as _ =>
-          if as[0]? matches some (Opnd.reg _) then .barrier simd (args.set! 0 (.int 32 3)) prio l else e
-        | _ => e
-      fnextRequest c nextF { ft with barTaint := sh'.path.high } e ms fs
-    | .simd .. =>
-      let args := match ins.op with
-        | .sync _ _ as _ => as
-        | _ => #[]
-      let shs := args.map (shOf ft.sh.regs)
-      fnextRequest c nextF { ft with collIn := if shs.all exactSh then #[] else shs } e ms fs
-    | .atomic op ty ptr vals line => fnextAtomic c nextF go ft ins op ty ptr vals line ms fs
-    | .call _ _ args _ => fnextCall c nextF go ft ins e args ms fs
-    | .fence .. => fnextRequest c nextF { ft with fence := some (fenceSem ins.op) } e ms fs
+  | none => fnextGoTailMain c nextF go ft ins o sh' acc divs ms fs
 
 def fnextGoPost (nextF go : FT → MemShs → Acc → Res) (ft : FT) (ins : PI) (high : Bool)
     (o : Eval.Out Concrete.Priv Unit) (sh' : TSh) (ivs' : Std.HashMap Nat SpecUlp.Interval)
@@ -2712,33 +2510,61 @@ def fnextGoPost (nextF go : FT → MemShs → Acc → Res) (ft : FT) (ins : PI) 
   | .ok proof =>
   fnextGoTail c nextF go ft ins o sh' acc divs ms fs tracked proof
 
+/-- Record pending trace state for the witness thread (`WitTrace.pend`). -/
+def fnextGoStepTrace (ins : PI) (o : Eval.Out Concrete.Priv Unit) (fs : Acc) : Acc :=
+  match fs.tr with
+  | some w =>
+    if w.hit || !w.cur then fs else
+    let reg := match o with
+      | .next .. =>
+        if ins.op matches .ret .. ||
+            (match ins.op with | .ext name _ _ => name == "airlean.indirect_call" | _ => false)
+        then 0 else ins.dst
+      | .stop e .. => match e with | .load .. | .atomic .. => ins.dst | _ => 0
+    { fs with tr := some { w with pend := some (ins.line, reg, w.n0) } }
+  | none => fs
+
+/-- Stamp findings and update the may-write count after a step. -/
+def fnextGoStepStamp (o : Eval.Out Concrete.Priv Unit) (mw : Nat) (mw' : UInt8) (fs : Acc) : Acc :=
+  let fs := if mw' > fs.lvl || fs.stamped != fs.fs.size then fs.stamp mw' else fs
+  if mw == 0 || fs.lvl == 0 || o matches .stop (.store ..) _ _ _ then fs else { fs with mw := fs.mw + mw }
+
+/-- Apply post-step poison recovery (`pyBits`/`tagOvf`), private NaN-bit approximation, and `gepFar`. -/
+def fnextGoStepOvf (ins : PI) (nanPriv : Option Bool) (o : Eval.Out Concrete.Priv Unit)
+    (sh' : TSh) (fs : Acc) : Eval.Out Concrete.Priv Unit × TSh × Acc :=
+  match o, ins.op with
+  | .next t' pm a, .ibin .. | .next t' pm a, .cast .fptosi .. | .next t' pm a, .cast .fptoui ..
+  | .next t' pm a, .ext .. =>
+    let v := t'.regs.getD ins.dst default
+    if !hasPoison v then (o, sh', fs) else
+    match pyBits c.ops t'.regs ins.op v with
+    | some (x, msgs) =>
+      let (s, ovf) := tagOvf ins.line msgs fs.ovf (sh'.regs.getD ins.dst .exact)
+      (.next { t' with regs := t'.regs.setIfInBounds ins.dst x } pm a,
+       { sh' with regs := sh'.regs.setIfInBounds ins.dst s }, { fs with ovf })
+    | none => (o, sh', fs)
+  | .next .., .load .. =>
+    if nanPriv != some true then (o, sh', fs) else
+    (o, { sh' with regs := sh'.regs.modify ins.dst Shd.approx }, fs)
+  | .next t' pm a, .gep _ _ b _ _ =>
+    match fetch t'.regs b, t'.regs.getD ins.dst default with
+    | .ptr _ pb, .ptr as q =>
+      if !gepFar pb q then (o, sh', fs) else
+      (.next { t' with regs := t'.regs.setIfInBounds ins.dst (.ptr as ⟨0, wild⟩) } pm a,
+       { sh' with regs := sh'.regs.setIfInBounds ins.dst (taintSh (sh'.regs.getD ins.dst .exact)) }, fs)
+    | _, _ => (o, sh', fs)
+  | _, _ => (o, sh', fs)
+
 def fnextGoStep (nextF go : FT → MemShs → Acc → Res) (ft : FT) (ins : PI)
     (nanPriv : Option Bool) (mw : Nat) (ms : MemShs) (fs : Acc) : Res :=
   let t := ft.g.t
-  -- the step updates the registers, shadows and memory in place when nothing else holds
-  -- them: after it, an operand's value and shadow are read from the new ones (SSA)
-  -- (only a tainted copy of thread memory keeps the state before the step: `taintCopy`)
   let pre := if taintedCopy ft ins then some (ft, ms) else none
   let (tsh, pm) := (ft.sh, ft.g.pm)
   let (mw0, high) := (tsh.mw, tsh.path.high)
   let ft := { ft with g := { ft.g with t := default, pm := default }, sh := default }
   let fs := if ins.op matches .ret .. then { fs with frees := fs.frees + t.allocs.length } else fs
   let ⟨o, sh', ms, out⟩ := mstep c.env c.ops c.prog c.mp t pm tsh ms #[]
-  -- the traced thread's step waits for its next one (`WitTrace.pend`)
-  let fs := match fs.tr with
-    | some w =>
-      if w.hit || !w.cur then fs else
-      let reg := match o with
-        | .next .. =>
-          if ins.op matches .ret .. ||
-              (match ins.op with | .ext name _ _ => name == "airlean.indirect_call" | _ => false)
-          then 0 else ins.dst
-        | .stop e .. => match e with
-          | .load .. | .atomic .. => ins.dst
-          | _ => 0
-      { fs with tr := some { w with pend := some (ins.line, reg, w.n0) } }
-    | none => fs
-  -- a tainted copy of thread memory: the interpreter's shadows, not `callWrites`'
+  let fs := fnextGoStepTrace ins o fs
   match (match o, pre with
       | .next .., some (ft0, ms0) => (taintCopy c ft0 ins ms0).map some
       | _, _ => .ok none) with
@@ -2747,55 +2573,19 @@ def fnextGoStep (nextF go : FT → MemShs → Acc → Res) (ft : FT) (ins : PI)
   let (sh', ms) := match cp with
     | some (ms, l) => ({ sh' with mw := max mw0 l }, ms)
     | none => (sh', ms)
-  let fs := if sh'.mw > fs.lvl || fs.stamped != fs.fs.size then fs.stamp sh'.mw else fs
-  -- the interpreter counts only whole allocations (`_taint_whole`), which raise the may-write
-  -- fallback: while it is none, every write tainted exact bytes only (`Run.mw`). A store
-  -- of shared memory is counted where its address taints (`store`).
-  let fs := if mw == 0 || fs.lvl == 0 || o matches .stop (.store ..) _ _ _ then fs
-    else { fs with mw := fs.mw + mw }
-  -- poison an instruction made: the interpreter's bits instead, its messages on the shadow
-  -- (`pyBits`, `tagOvf`)
-  let (o, sh', fs) := match o, ins.op with
-    | .next t' pm a, .ibin .. | .next t' pm a, .cast .fptosi .. | .next t' pm a, .cast .fptoui ..
-    | .next t' pm a, .ext .. =>
-      let v := t'.regs.getD ins.dst default
-      if !hasPoison v then (o, sh', fs) else
-      match pyBits c.ops t'.regs ins.op v with
-      | some (x, msgs) =>
-        let (s, ovf) := tagOvf ins.line msgs fs.ovf (sh'.regs.getD ins.dst .exact)
-        (.next { t' with regs := t'.regs.setIfInBounds ins.dst x } pm a,
-         { sh' with regs := sh'.regs.setIfInBounds ins.dst s }, { fs with ovf })
-      | none => (o, sh', fs)
-    | .next .., .load .. =>
-      if nanPriv != some true then (o, sh', fs) else
-      (o, { sh' with regs := sh'.regs.modify ins.dst Shd.approx }, fs)
-    | .next t' pm a, .gep _ _ b _ _ =>
-      -- a GEP far out of its base's window: the interpreter's `WILD`, tainted (`gepFar`)
-      match fetch t'.regs b, t'.regs.getD ins.dst default with
-      | .ptr _ pb, .ptr as q =>
-        if !gepFar pb q then (o, sh', fs) else
-        (.next { t' with regs := t'.regs.setIfInBounds ins.dst (.ptr as ⟨0, wild⟩) } pm a,
-         { sh' with regs := sh'.regs.setIfInBounds ins.dst (taintSh (sh'.regs.getD ins.dst .exact)) },
-         fs)
-      | _, _ => (o, sh', fs)
-    | _, _ => (o, sh', fs)
-  -- stage D's approximations and Monte-Carlo perturbation (`DiffExec.untie`, `post`)
+  let fs := fnextGoStepStamp o mw sh'.mw fs
+  let (o, sh', fs) := fnextGoStepOvf c ins nanPriv o sh' fs
   let (o, sh') := match c.dx, o with
     | some dx, .next t' pm a =>
       if ins.dst == 0 || !DiffExec.applies ins.op then (o, sh') else
       let s := DiffExec.untie dx ins t'.regs (shOf sh'.regs) (sh'.regs.getD ins.dst .exact)
       let (s, v?) := DiffExec.post dx ins t'.regs s t'.ctx t'.steps
       let sh' := { sh' with regs := sh'.regs.setIfInBounds ins.dst s }
-      match v? with
-      | some v => (.next { t' with regs := t'.regs.setIfInBounds ins.dst v } pm a, sh')
-      | none => (o, sh')
+      match v? with | some v => (.next { t' with regs := t'.regs.setIfInBounds ins.dst v } pm a, sh') | none => (o, sh')
     | _, _ => (o, sh')
-  -- a `ptrtoint` constant operand: the result joins its taint (`ptrLines`)
   let isIndCall : Bool := match ins.op with | .ext name _ _ => name == "airlean.indirect_call" | _ => false
   let sh' := if c.ptrLines.isEmpty || ins.dst == 0 || isIndCall || !c.ptrLines.contains ins.line then sh' else
     { sh' with regs := sh'.regs.modify ins.dst fun s => s.map ptrSh }
-  -- Spec-ULP interval tracking (`Sem.SpecUlp`): enclose approximate math calls and collapse
-  -- comparisons / integer conversions to exact only when every float in [lo, hi] agrees.
   let (o, sh', ivs') := fnextGoUlp c ft ins high o sh'
   fnextGoPost c nextF go ft ins high o sh' ivs' ms fs out
 

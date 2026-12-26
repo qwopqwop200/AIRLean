@@ -772,25 +772,6 @@ theorem interval_sim (hc : ProgOK c p) (hcap : 0 < L.cap)
 
 /-! ## Combining sub-rounds and firing SIMD-group collectives -/
 
-private theorem hset_foldl_insert (s : Std.HashSet Loc) (l : Loc) :
-    ∀ (xs : List Loc) (acc : Std.HashSet Loc),
-      (l ∈ acc ∨ l ∈ xs) → l ∈ xs.foldl (·.insert ·) acc
-  | [], acc, h => h.elim id (fun hm => by simp at hm)
-  | x :: xs, acc, h => by
-    simp only [List.foldl_cons]
-    apply hset_foldl_insert s l xs (acc.insert x)
-    rcases h with ha | hm
-    · exact .inl (Std.HashSet.mem_insert.mpr (.inr ha))
-    · rcases List.mem_cons.mp hm with rfl | hm'
-      · exact .inl (Std.HashSet.mem_insert.mpr (.inl (beq_self_eq_true l)))
-      · exact .inr hm'
-
-private theorem hset_fold_mem (s1 s2 : Std.HashSet Loc) (l : Loc) :
-    (l ∈ s1 ∨ l ∈ s2) → l ∈ s2.fold (·.insert ·) s1 := by
-  intro h
-  rw [Std.HashSet.fold_eq_foldl_toList]
-  exact hset_foldl_insert s1 l s2.toList s1 (h.imp id Std.HashSet.mem_toList.mpr)
-
 theorem mergeCondMap_ok {src : Std.HashMap Loc Arg} :
     ∀ (ls : List Loc) (wc0 wc : Std.HashMap Loc Arg) (d d' : Dag),
     (mergeCondMap ls src wc0).run d = .ok (wc, d') →
@@ -857,7 +838,7 @@ private theorem mergeSetCond_ok {s0 s1 : Std.HashSet Loc} {c0 c1 c' : Std.HashMa
       ((a ∈ s0 ∧ holds V (c0.getD a (.imm 0))) ∨ (a ∈ s1 ∧ holds V (c1.getD a (.imm 0)))) →
       a ∈ s1.fold (·.insert ·) s0 ∧ holds V (c'.getD a (.imm 0)) := by
   obtain ⟨sc, vc⟩ := mergeCondMap_ok (m0 := m0) (src := c1) s1.toList c0 c' d d' h
-  exact ⟨sc, fun V mf hc a ha => ⟨hset_fold_mem s0 s1 a (ha.imp (·.1) (·.1)),
+  exact ⟨sc, fun V mf hc a ha => ⟨(hs_fold_insert s1 s0 a).mpr (ha.imp (·.1) (·.1)).symm,
     vc V mf hc a (ha.imp (·.2) fun ⟨h1, h2⟩ => ⟨Std.HashSet.mem_toList.mpr h1, h2⟩)⟩⟩
 
 theorem fp_addM_ok {fp fp' : Fp} {sums : Array TSum} {d d' : Dag}
@@ -933,8 +914,8 @@ theorem combineTSum_ok {prev cur s' : TSum} {d d' : Dag}
   obtain ⟨swc, vwc⟩ := mergeSetCond_ok (m0 := m0) (s0 := prev.wset) hwc
   obtain ⟨src, vrc⟩ := mergeSetCond_ok (m0 := m0) (s0 := prev.reads) hrc
   exact ⟨swc.trans src, rfl, rfl, rfl,
-    fun a ha => hset_fold_mem prev.reads cur.reads a ha,
-    fun a ha => hset_fold_mem prev.wset cur.wset a ha,
+    fun a ha => (hs_fold_insert cur.reads prev.reads a).mpr ha.symm,
+    fun a ha => (hs_fold_insert cur.wset prev.wset a).mpr ha.symm,
     fun r hr => Array.mem_append.mpr hr,
     fun V mf hc => ⟨fun a ha => vwc V mf (hc.mono src) a ha, fun a ha => vrc V mf hc a ha⟩⟩
 
@@ -1741,6 +1722,24 @@ theorem pend_eq_barrier {a : PEnd} {prio line pc : Nat}
     (h : (a == .barrier prio line pc) = true) : a = .barrier prio line pc := by
   cases a <;> simp_all [BEq.beq, instBEqPEnd.beq]
 
+omit [Inhabited M] in
+private theorem no_fault_of_gend {sums : Array TSum} {V : Nat → PBV} {S : Nat → MTh CTh M}
+    (hany : sums.any (·.endAt matches .fault _) = true)
+    (hend : ∀ i < sums.size, GEndOK V sums[i]!.endAt sums[i]!.th (S i)) : False := by
+  obtain ⟨i, hi, hfi⟩ := Array.any_eq_true.mp hany
+  have := hend i hi; rw [getElem!_pos sums i hi] at this
+  revert this hfi; cases sums[i].endAt <;> simp [GEndOK]
+
+omit [Inhabited M] in
+private theorem all_done_of_gend {sums : Array TSum} {V : Nat → PBV} {S : Nat → MTh CTh M} {base n : Nat}
+    (hbound : base + n ≤ sums.size) (hall : sums.all (·.endAt == .done) = true)
+    (hend : ∀ i < n, GEndOK V sums[base + i]!.endAt sums[base + i]!.th (S i)) :
+    ∀ i < n, ∃ th', S i = ⟨.done th', 0, #[]⟩ := fun i hi => by
+  have := hend i hi
+  have he : sums[base + i]!.endAt = .done := by
+    rw [getElem!_pos sums _ (by omega)]; exact pend_eq_done (Array.all_eq_true.mp hall _ (by omega))
+  rwa [he] at this
+
 /-- `runFrom` succeeds: a `RunIn` that ends with every thread returned. -/
 theorem runFrom_sim (hc : ProgOK c p) (hcap : 0 < L.cap)
     (hS : ∀ k S, L.sizes.get? k = some S → S ≤ 2 ^ 63) (hinit : InitOK init tg m0) :
@@ -1780,11 +1779,7 @@ theorem runFrom_sim (hc : ProgOK c p) (hcap : 0 < L.cap)
         hsem1 V mf ((hcons.mono hsubFp).mono hsubL) (fun o ho => hobl o (hobL o ho)) cths Mm hth hmem
       rw [← hsz0] at hst0 hH0 hend0
       obtain ⟨cfg, -, -, -, -, hend⟩ := hsemL V mf (hcons.mono hsubFp) hobl _ _ cfg0 hst0 hmem0 hH0 hend0
-      obtain ⟨i, hi, hfi⟩ := Array.any_eq_true.mp hany
-      have := hend i (by omega)
-      rw [getElem!_pos sums i hi] at this
-      revert this hfi
-      cases sums[i].endAt <;> simp [GEndOK]
+      exact no_fault_of_gend hany (fun i hi => hend i (by omega))
     obtain ⟨robs, d2, hrc, h2⟩ := run_bind_ok h2
     obtain ⟨hsubRc, hrf⟩ := raceCheck_ok (m0 := m0) hrc
     obtain ⟨fp1, dFp, hfp, h2⟩ := run_bind_ok h2
@@ -1806,12 +1801,7 @@ theorem runFrom_sim (hc : ProgOK c p) (hcap : 0 < L.cap)
         hsemL V mf (hconsRc.mono hsubRc)
           (fun o ho => hobl o (Array.mem_append.mpr (.inl ho))) _ _ cfg0 hst0 hmem0 hH0 hend0
       rw [hsz0] at hst0 hstL hH' hend
-      have hd : ∀ i < ths.size, ∃ th', cfg.S i = ⟨.done th', 0, #[]⟩ := by
-        intro i hi
-        have := hend i hi
-        have he : sums[i]!.endAt = .done := by
-          rw [getElem!_pos sums i (by omega)]; exact pend_eq_done (Array.all_eq_true.mp hall i (by omega))
-        rw [he] at this; exact this
+      have hd := all_done_of_gend (base := 0) (n := ths.size) (by omega) hall (by simpa using hend)
       have hrfH := raceFree_of_histOK (K := kernel (nxOf M c p L.cap) ths.size) (L := L)
         rfl (hrf V mf hconsRc (fun o ho => hobl o (Array.mem_append.mpr (.inr ho))))
         (n := ths.size) (base := 0) (by omega) (by simpa using hH')
@@ -2091,11 +2081,7 @@ theorem runGroup_blocks (hc : ProgOK c p) (hcap : 0 < L.cap)
     refine ⟨hsub1.trans hsubFp, fun V mf hcons hobl cths Mm hth hmem => ?_⟩
     exfalso
     obtain ⟨_, _, _, -, -, hend⟩ := hsem1 V mf (hcons.mono hsubFp) hobl cths Mm hth (hemp hmem)
-    obtain ⟨i, hi, hfi⟩ := Array.any_eq_true.mp hany
-    have := hend i (by omega)
-    rw [getElem!_pos sums i hi] at this
-    revert this hfi
-    cases sums[i].endAt <;> simp [GEndOK]
+    exact no_fault_of_gend hany (fun i hi => hend i (by omega))
   obtain ⟨robs, d2, hrc, h2⟩ := run_bind_ok h2
   obtain ⟨hsubRc, hrf⟩ := raceCheck_ok (m0 := m0) hrc
   obtain ⟨fp1, dFp, hfp, h2⟩ := run_bind_ok h2
@@ -2164,13 +2150,7 @@ theorem runGroup_blocks (hc : ProgOK c p) (hcap : 0 < L.cap)
       simp only [List.size_toArray, List.length_nil, Nat.zero_add] at hstar hH hend
       have hbound : (sizes.take g).sum + sizes[g] ≤ sums.size := by
         rw [← take_sum_succ sizes g hg, hsz0, ← hsum]; exact take_sum_le _ _
-      have hd : ∀ i < sizes[g], ∃ th', cfg.S i = ⟨.done th', 0, #[]⟩ := by
-        intro i hi
-        have := hend i hi
-        have he : sums[(sizes.take g).sum + i]!.endAt = .done := by
-          rw [getElem!_pos sums _ (by omega)]
-          exact pend_eq_done (Array.all_eq_true.mp hall _ (by omega))
-        rw [he] at this; exact this
+      have hd := all_done_of_gend hbound hall hend
       have hrfH := raceFree_of_histOK (K := kernel (nxOf M c p L.cap) sizes[g]) (L := L)
         rfl hrfV hbound hH
       refine ⟨(cfg.S, cfg.m), hcm, .last cfg hstar ?_ hrfH.1 hrfH.2 ?_ ?_, hd⟩

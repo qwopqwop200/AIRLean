@@ -42,7 +42,15 @@ def symFop (op : RedOp) (k : FKind) (ftz : Bool) : Option ((Arg → Arg → SM A
   | .max => some (fun a b => opq (.fpick true fz k) a b, Float.qnan k)
   | _ => none
 
-/-- `Combine.sklansky` on `Arg` arrays (explicit step count for clean structural induction). -/
+/-- Shared power-of-two doubling loop (`d = 1, 2, 4, ...`) for Sklansky and butterfly collectives. -/
+def symDoubleLoop (step : Nat → Array Arg → SM (Array Arg)) :
+    Nat → Nat → Array Arg → SM (Array Arg)
+  | 0, _, v => pure v
+  | fuel + 1, d, v =>
+    if d ≥ v.size then pure v
+    else do symDoubleLoop step fuel (2 * d) (← step d v)
+
+/-- `Combine.sklansky` step on `Arg` arrays. -/
 def symSklanskyStep (g : Arg → Arg → SM Arg) (d : Nat) (v : Array Arg) : SM (Array Arg) :=
   (List.range v.size).foldlM (fun acc i => do
     if (i / d) % 2 == 1 then
@@ -50,29 +58,17 @@ def symSklanskyStep (g : Arg → Arg → SM Arg) (d : Nat) (v : Array Arg) : SM 
       pure (acc.set! i r)
     else pure acc) v
 
-def symSklanskyLoop (g : Arg → Arg → SM Arg) : Nat → Nat → Array Arg → SM (Array Arg)
-  | 0, _, v => pure v
-  | fuel + 1, d, v => do
-    if d ≥ v.size then pure v
-    else symSklanskyLoop g fuel (2 * d) (← symSklanskyStep g d v)
-
 def symSklansky (g : Arg → Arg → SM Arg) (xs : Array Arg) : SM (Array Arg) :=
-  symSklanskyLoop g xs.size 1 xs
+  symDoubleLoop (symSklanskyStep g) xs.size 1 xs
 
-/-- `Combine.butterfly` on `Arg` arrays. -/
+/-- `Combine.butterfly` step on `Arg` arrays. -/
 def symButterflyStep (g : Arg → Arg → SM Arg) (d : Nat) (v : Array Arg) : SM (Array Arg) :=
   (List.range v.size).foldlM (fun w i => do
     let r ← g v[i]! v[i ^^^ d]!
     pure (w.set! i r)) v
 
-def symButterflyLoop (g : Arg → Arg → SM Arg) : Nat → Nat → Array Arg → SM Arg
-  | 0, _, v => pure v[0]!
-  | fuel + 1, d, v => do
-    if d ≥ v.size then pure v[0]!
-    else symButterflyLoop g fuel (2 * d) (← symButterflyStep g d v)
-
-def symButterfly (g : Arg → Arg → SM Arg) (xs : Array Arg) : SM Arg :=
-  symButterflyLoop g xs.size 1 xs
+def symButterfly (g : Arg → Arg → SM Arg) (xs : Array Arg) : SM Arg := do
+  pure (← symDoubleLoop (symButterflyStep g) xs.size 1 xs)[0]!
 
 /-- Symbolic `Combine.floatCol` over `W` slots (`k ≠ .double`). -/
 def symFloatCol (op : RedOp) (k : FKind) (ftz : Bool) (scan : Option Bool) (xs : Array Arg) :
@@ -168,6 +164,25 @@ def symReduceGroup (op : RedOp) (s ftz : Bool) (scan : Option Bool) (xs : Array 
     let some t := svLeafTy v | unsup "SIMD reduction operand"
     symColumn op s ftz scan t xs
 
+/-! ## Lane environment & unified shuffle/broadcast/rotate/fill helpers -/
+
+/-- Whether lane `l` is active in symbolic collective operand table `act`. -/
+def symLaneOn (act : Array (Option (Array SV))) (l : Nat) : Bool :=
+  (act[l]?.getD none).isSome
+
+/-- Fetch operand `k` of active lane `l`, throwing `missingMsg` if missing. -/
+def symArgMsg (act : Array (Option (Array SV))) (l k : Nat) (missingMsg : String) : SM SV :=
+  match act[l]? with
+  | some (some a) =>
+    match a[k]? with
+    | some v => pure v
+    | none => unsup missingMsg
+  | _ => unsup "operand of an inactive lane"
+
+/-- Fetch operand `k` of active lane `l` with the default collective error message. -/
+def symArg (act : Array (Option (Array SV))) (l k : Nat) : SM SV :=
+  symArgMsg act l k "missing collective operand"
+
 /-- Select the value for relative lane `target` (64-bit) from `alanes` (non-empty list of active
 absolute lane indices in group `g`), given `valOf`. Also returns a 1-bit predicate asserting
 `target` hits one of `alanes`. -/
@@ -200,178 +215,119 @@ def fillModulo (act : Array (Option (Array SV))) (W l : Nat) : SM Nat :=
     else pure W
   | _ => pure W
 
+/-- Unified lane-index specification for the 7 non-fill shuffle/rotate/broadcast collectives. -/
+inductive ShuffleSpec where
+  /-- Unconditional target lane: reading an inactive or out-of-range lane is unsupported/obliged. -/
+  | uncond (fImm : Nat → Nat) (fSym : Arg → SM Arg) (tag : String) (checkBound : Bool)
+  /-- Conditional target lane: out-of-range returns `own` without triggering an obligation. -/
+  | cond (inRange : Nat → Bool) (fImm : Nat → Nat) (fInR : Arg → SM Arg)
+      (fSym : Arg → SM Arg) (tag : String)
+
+/-- Classify the 7 non-fill shuffle/rotate/broadcast `CollKind`s into a single `ShuffleSpec`. -/
+def shuffleSpec? (kind : CollKind) (j W : Nat) : Option ShuffleSpec :=
+  match kind with
+  | .shuffle | .broadcast =>
+    some (.uncond id pure "SIMD shuffle" true)
+  | .shuffleXor =>
+    some (.uncond (j ^^^ ·) (bin .xor 64 (.imm j)) "SIMD shuffle_xor" true)
+  | .rotateDown =>
+    some (.uncond (fun d => (j + d) % W) (fun idx64 => do
+      let rem ← bin .urem 64 idx64 (.imm W)
+      let sum ← bin .add 64 (.imm j) rem
+      bin .urem 64 sum (.imm W)) "SIMD rotate_down" false)
+  | .rotateUp =>
+    some (.uncond (fun d => (j + W - d % W) % W) (fun idx64 => do
+      let rem ← bin .urem 64 idx64 (.imm W)
+      let diff ← bin .sub 64 (.imm (j + W)) rem
+      bin .urem 64 diff (.imm W)) "SIMD rotate_up" false)
+  | .shuffleDown =>
+    some (.cond (fun d => j + d < W) (fun d => j + d)
+      (cmp .ult 64 · (.imm (W - j))) (bin .add 64 (.imm j)) "SIMD shuffle_down")
+  | .shuffleUp =>
+    some (.cond (fun d => d ≤ j) (fun d => j - d)
+      (cmp .ule 64 · (.imm j)) (bin .sub 64 (.imm j)) "SIMD shuffle_up")
+  | _ => none
+
+/-- Execute one lane of any of the 7 non-fill shuffle/rotate/broadcast collectives. -/
+def symShuffleBySpec (spec : ShuffleSpec) (act : Array (Option (Array SV))) (g W : Nat)
+    (alanes : List Nat) (own : SV) (l : Nat) : SM SV := do
+  let .int iw ia ← symArg act l 1 | unsup "SIMD shuffle operand"
+  unless okW iw do unsup "SIMD shuffle width"
+  match spec with
+  | .uncond fImm fSym tag checkBound =>
+    match ia with
+    | .imm d =>
+      unless d < 2 ^ iw do unsup s!"{tag} imm"
+      let si := fImm d
+      if (!checkBound || si < W) && symLaneOn act (g + si) then symArg act (g + si) 0
+      else unsup s!"{tag} reads inactive or out-of-range lane"
+    | _ =>
+      let idx64 ← zextTo64 iw ia
+      let target ← fSym idx64
+      let (v, hit) ← selectActiveLane g target alanes (symArg act · 0)
+      oblige hit s!"{tag} reads inactive or out-of-range lane"
+      pure v
+  | .cond inRange fImm fInR fSym tag =>
+    match ia with
+    | .imm d =>
+      unless d < 2 ^ iw do unsup s!"{tag} imm"
+      if inRange d then
+        if symLaneOn act (g + fImm d) then symArg act (g + fImm d) 0
+        else unsup s!"{tag} reads inactive lane"
+      else pure own
+    | _ =>
+      let idx64 ← zextTo64 iw ia
+      let inR ← fInR idx64
+      let target ← fSym idx64
+      let (v, hit) ← selectActiveLane g target alanes (symArg act · 0)
+      oblige (← liftD (·.imp inR hit)) s!"{tag} reads inactive lane"
+      iteSV inR v own
+
 /-- Result value for one lane of a symbolic shuffle/broadcast/rotate/fill collective. -/
 def symCollShuffleLane (c : Coll) (act : Array (Option (Array SV))) (g W : Nat)
-    (alanes : List Nat) (own : SV) (l : Nat) : SM SV := do
-  let on (l : Nat) : Bool := (act[l]?.getD none).isSome
-  let arg (l k : Nat) : SM SV :=
-    match act[l]? with
-    | some (some a) =>
-      match a[k]? with
-      | some v => pure v
-      | none => unsup "missing collective operand"
-    | _ => unsup "operand of an inactive lane"
+    (alanes : List Nat) (own : SV) (l : Nat) : SM SV :=
   let j := l - g
-  match c.kind with
-    | .shuffle | .broadcast => do
-      let .int iw ia ← arg l 1 | unsup "SIMD shuffle lane operand"
-      unless okW iw do unsup "SIMD shuffle lane width"
-      match ia with
-      | .imm d =>
-        unless d < 2 ^ iw do unsup "SIMD shuffle lane imm"
-        if d < W && on (g + d) then arg (g + d) 0
-        else unsup "SIMD shuffle reads inactive or out-of-range lane"
-      | _ =>
-        let idx64 ← zextTo64 iw ia
-        let (v, hit) ← selectActiveLane g idx64 alanes (fun sl => arg sl 0)
-        oblige hit "SIMD shuffle reads inactive or out-of-range lane"
-        pure v
-    | .shuffleXor => do
-      let .int iw ia ← arg l 1 | unsup "SIMD shuffle_xor mask operand"
-      unless okW iw do unsup "SIMD shuffle_xor mask width"
-      match ia with
-      | .imm d =>
-        unless d < 2 ^ iw do unsup "SIMD shuffle_xor mask imm"
-        let si := j ^^^ d
-        if si < W && on (g + si) then arg (g + si) 0
-        else unsup "SIMD shuffle_xor reads inactive or out-of-range lane"
-      | _ =>
-        let idx64 ← zextTo64 iw ia
-        let target ← bin .xor 64 (.imm j) idx64
-        let (v, hit) ← selectActiveLane g target alanes (fun sl => arg sl 0)
-        oblige hit "SIMD shuffle_xor reads inactive or out-of-range lane"
-        pure v
-    | .shuffleDown => do
-      let .int iw ia ← arg l 1 | unsup "SIMD shuffle_down delta operand"
-      unless okW iw do unsup "SIMD shuffle_down delta width"
-      match ia with
-      | .imm d =>
-        unless d < 2 ^ iw do unsup "SIMD shuffle_down delta imm"
-        if j + d < W then
-          if on (g + j + d) then arg (g + j + d) 0
-          else unsup "SIMD shuffle_down reads inactive lane"
-        else pure own
-      | _ =>
-        let idx64 ← zextTo64 iw ia
-        let inR ← cmp .ult 64 idx64 (.imm (W - j))
-        let target ← bin .add 64 (.imm j) idx64
-        let (v, hit) ← selectActiveLane g target alanes (fun sl => arg sl 0)
-        oblige (← liftD (·.imp inR hit)) "SIMD shuffle_down reads inactive lane"
-        iteSV inR v own
-    | .shuffleUp => do
-      let .int iw ia ← arg l 1 | unsup "SIMD shuffle_up delta operand"
-      unless okW iw do unsup "SIMD shuffle_up delta width"
-      match ia with
-      | .imm d =>
-        unless d < 2 ^ iw do unsup "SIMD shuffle_up delta imm"
-        if d ≤ j then
-          if on (g + (j - d)) then arg (g + (j - d)) 0
-          else unsup "SIMD shuffle_up reads inactive lane"
-        else pure own
-      | _ =>
-        let idx64 ← zextTo64 iw ia
-        let inR ← cmp .ule 64 idx64 (.imm j)
-        let target ← bin .sub 64 (.imm j) idx64
-        let (v, hit) ← selectActiveLane g target alanes (fun sl => arg sl 0)
-        oblige (← liftD (·.imp inR hit)) "SIMD shuffle_up reads inactive lane"
-        iteSV inR v own
-    | .rotateDown => do
-      let .int iw ia ← arg l 1 | unsup "SIMD rotate_down delta operand"
-      unless okW iw do unsup "SIMD rotate_down delta width"
-      match ia with
-      | .imm d =>
-        unless d < 2 ^ iw do unsup "SIMD rotate_down delta imm"
-        let si := (j + d) % W
-        if on (g + si) then arg (g + si) 0
-        else unsup "SIMD rotate_down reads inactive lane"
-      | _ =>
-        let idx64 ← zextTo64 iw ia
-        let rem ← bin .urem 64 idx64 (.imm W)
-        let sum ← bin .add 64 (.imm j) rem
-        let target ← bin .urem 64 sum (.imm W)
-        let (v, hit) ← selectActiveLane g target alanes (fun sl => arg sl 0)
-        oblige hit "SIMD rotate_down reads inactive lane"
-        pure v
-    | .rotateUp => do
-      let .int iw ia ← arg l 1 | unsup "SIMD rotate_up delta operand"
-      unless okW iw do unsup "SIMD rotate_up delta width"
-      match ia with
-      | .imm d =>
-        unless d < 2 ^ iw do unsup "SIMD rotate_up delta imm"
-        let si := (j + W - d % W) % W
-        if on (g + si) then arg (g + si) 0
-        else unsup "SIMD rotate_up reads inactive lane"
-      | _ =>
-        let idx64 ← zextTo64 iw ia
-        let rem ← bin .urem 64 idx64 (.imm W)
-        let diff ← bin .sub 64 (.imm (j + W)) rem
-        let target ← bin .urem 64 diff (.imm W)
-        let (v, hit) ← selectActiveLane g target alanes (fun sl => arg sl 0)
-        oblige hit "SIMD rotate_up reads inactive lane"
-        pure v
+  match shuffleSpec? c.kind j W with
+  | some spec => symShuffleBySpec spec act g W alanes own l
+  | none =>
+    match c.kind with
     | .fillUp _ | .fillDown _ => do
-      let .int iw (.imm d) ← arg l 2 | unsup "SIMD shuffle_and_fill non-constant delta"
+      let .int iw (.imm d) ← symArg act l 2 | unsup "SIMD shuffle_and_fill non-constant delta"
       unless okW iw && d < 2 ^ iw do unsup "SIMD shuffle_and_fill delta"
-      let m ← fillModulo act W l
-      let m := if m == 0 then W else m
-      let base := j / m * m
-      let kk := j - base
-      let (si, fill) : Int × Bool :=
-        if c.kind matches .fillUp _ then
-          if kk ≥ d then (((base + kk - d : Nat) : Int), false)
-          else ((base : Int) + kk - d + m, true)
-        else
-          if kk + d < m then (((base + kk + d : Nat) : Int), false)
-          else ((base : Int) + kk + d - m, true)
-      if 0 ≤ si && si < W && on (g + si.toNat) then
-        arg (g + si.toNat) (if fill then 1 else 0)
+      let m0 ← fillModulo act W l
+      let (si, fill) := fillLaneTarget (c.kind matches .fillUp _) W j d m0
+      if 0 ≤ si && si < W && symLaneOn act (g + si.toNat) then
+        symArg act (g + si.toNat) (if fill then 1 else 0)
       else unsup "SIMD shuffle_and_fill reads inactive or out-of-range lane"
     | _ => unsup "collective kind"
 
 /-- One lane step of a symbolic shuffle/broadcast/rotate/fill collective. -/
 def symCollShuffleStep (c : Coll) (act : Array (Option (Array SV))) (g W : Nat)
     (alanes : List Nat) (outs : Array SV) (l : Nat) : SM (Array SV) := do
-  let arg (l k : Nat) : SM SV :=
-    match act[l]? with
-    | some (some a) =>
-      match a[k]? with
-      | some v => pure v
-      | none => unsup "missing collective operand"
-    | _ => unsup "operand of an inactive lane"
-  let own ← arg l 0
+  let own ← symArg act l 0
   let res ← symCollShuffleLane c act g W alanes own l
   pure (outs.set! l res)
 
 /-- Symbolic `Combine.collAll` on one sub-group starting at lane `g` of width `W`. -/
 def symCollSubgroup (c : Coll) (act : Array (Option (Array SV))) (g W : Nat)
     (outs : Array SV) : SM (Array SV) := do
-  let on (l : Nat) : Bool := (act[l]?.getD none).isSome
-  let arg (l k : Nat) : SM SV :=
-    match act[l]? with
-    | some (some a) =>
-      match a[k]? with
-      | some v => pure v
-      | none => unsup "missing collective operand"
-    | _ => unsup "operand of an inactive lane"
-  let alanes := (List.range' g W).filter on
+  let alanes := (List.range' g W).filter (symLaneOn act)
   match alanes with
   | [] => pure outs
   | l0 :: _ =>
     match c.kind with
     | .sync => pure outs
     | .mma _ => unsup "simdgroup_matrix multiply_accumulate"
-    | .reduce op s =>
-      let xs ← (List.range W).mapM fun j => if on (g + j) then some <$> arg (g + j) 0 else pure none
-      let rs ← symReduceGroup op s c.ftz none xs.toArray
-      pure (alanes.foldl (fun o l => o.set! l rs[l - g]!) outs)
-    | .scan op s incl =>
-      let xs ← (List.range W).mapM fun j => if on (g + j) then some <$> arg (g + j) 0 else pure none
-      let rs ← symReduceGroup op s c.ftz (some incl) xs.toArray
+    | .reduce op s | .scan op s _ =>
+      let scan := match c.kind with | .scan _ _ incl => some incl | _ => none
+      let xs ← (List.range W).mapM fun j =>
+        if symLaneOn act (g + j) then some <$> symArg act (g + j) 0 else pure none
+      let rs ← symReduceGroup op s c.ftz scan xs.toArray
       pure (alanes.foldl (fun o l => o.set! l rs[l - g]!) outs)
     | .any | .all =>
       let isAll := c.kind == .all
       let r ← alanes.foldlM (fun acc l => do
-        let .int w x ← arg l 0 | unsup "SIMD vote operand"
+        let .int w x ← symArg act l 0 | unsup "SIMD vote operand"
         unless okW w do unsup "SIMD vote width"
         let b ← not1 (← eqN w x (.imm 0))
         if isAll then and1 acc b else liftD (·.or1 acc b)) (.imm (if isAll then 1 else 0))
@@ -384,7 +340,7 @@ def symCollSubgroup (c : Coll) (act : Array (Option (Array SV))) (g W : Nat)
         if isMask then
           bin .or w acc (.imm bit)
         else
-          let .int aw x ← arg l 0 | unsup "SIMD ballot operand"
+          let .int aw x ← symArg act l 0 | unsup "SIMD ballot operand"
           unless okW aw do unsup "SIMD ballot operand width"
           let b ← not1 (← eqN aw x (.imm 0))
           let withBit ← bin .or w acc (.imm bit)
@@ -393,13 +349,11 @@ def symCollSubgroup (c : Coll) (act : Array (Option (Array SV))) (g W : Nat)
     | .isFirst =>
       pure (alanes.foldl (fun o l => o.set! l (.int 1 (.imm (if l == l0 then 1 else 0)))) outs)
     | .broadcastFirst =>
-      let v ← arg l0 0
+      let v ← symArg act l0 0
       pure (alanes.foldl (fun o l => o.set! l v) outs)
     | _ => alanes.foldlM (symCollShuffleStep c act g W alanes) outs
 
-/-- One FMA step of `Combine.mma8` on `Arg`s in accumulation format `ak` (`half` or `float`).
-Passes the module's `ftz` flag to `Opq.fma` (which is a no-op on `half` in `Sem.Float.fma`) so
-`simdgroup_half8x8` MMA builds the exact same DAG nodes as scalar `fma(half, half, half)`. -/
+/-- One FMA step of `Combine.mma8` on `Arg`s in accumulation format `ak` (`half` or `float`). -/
 def symMmaFma (ak : FKind) (ftz : Bool) (a b c : Arg) : SM Arg :=
   if ak == .float then opq (.mmaFma32 ftz) a b c
   else opq (.fma ak ftz) a b c
@@ -424,13 +378,8 @@ def symMmaAll (rk : FKind) (ftz : Bool) (act : Array (Option (Array SV))) : SM (
   let (m, n) ← (List.range SIMD).foldlM (fun (m, n) l => do
     let p0 := fragAt l
     ([0, 1, 2] : List Nat).foldlM (fun (m, n) i => do
-      let v ← match act[l]? with
-        | some (some a) =>
-          match a[i]? with
-          | some v => pure v
-          | none => unsup "simdgroup_matrix multiply_accumulate operands"
-        | _ => unsup "operand of an inactive lane"
-      let .vec es := v | unsup "simdgroup_matrix operand"
+      let .vec es ← symArgMsg act l i "simdgroup_matrix multiply_accumulate operands"
+        | unsup "simdgroup_matrix operand"
       let n := if i == 2 then es.length else n
       let m ← ([0, 1] : List Nat).foldlM (fun m e => do
         match es[e]? with

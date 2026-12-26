@@ -586,23 +586,18 @@ theorem select_vec {n : Nat} {t : IR.Ty} {c a b : Val} (hc : ¬ Scalar c)
         | .poison _ => pure (.poison t)
         | .undef _ => unsupported "undef select condition"
         | _ => unsupported "select condition" : R Val) =
-      select t (laneAt i c) (laneAt i a) (laneAt i b) := by
-    intro i hi
+      select t (laneAt i c) (laneAt i a) (laneAt i b) := fun i hi => by
     have hi := List.mem_range.mp hi
     rw [select_scalar t (hs i hi), lanes_get hcs hi, lanes_get has hi, lanes_get hbs hi]
   rcases c with _ | _ | _ | _ | ty' | _ | xs | _
   case vec =>
-    rw [← list_mapM_congr body]
-    unfold select; simp only [hcs, has, hbs]
-    rw [forIn_range, map_eq_pure_bind, bind_assoc]
-    simp only [pure_bind]; rfl
+    rw [← list_mapM_congr body]; unfold select; simp only [hcs, has, hbs]
+    rw [forIn_range, map_eq_pure_bind, bind_assoc]; simp only [pure_bind]; rfl
   case poison =>
     cases ty'
-    case vec m t' =>
-      rw [← list_mapM_congr body]
-      unfold select; simp only [hcs, has, hbs]
-      rw [forIn_range, map_eq_pure_bind, bind_assoc]
-      simp only [pure_bind]; rfl
+    case vec =>
+      rw [← list_mapM_congr body]; unfold select; simp only [hcs, has, hbs]
+      rw [forIn_range, map_eq_pure_bind, bind_assoc]; simp only [pure_bind]; rfl
     all_goals exact absurd rfl hc
   all_goals exact absurd rfl hc
 
@@ -690,47 +685,37 @@ include h0 hw
 theorem llvm_smax (A B : IntW w) : llvmIntr "smax" rest #[ofW w A, ofW w B] =
     .ok (ofW w (lift2 (fun X Y => .value (IntSpec.smax X Y)) A B)) := by
   simp only [llvmIntr, extract2]; exact pure1_rel2 h0 hw (rel_smax h0 hw) A B
-
 theorem llvm_smin (A B : IntW w) : llvmIntr "smin" rest #[ofW w A, ofW w B] =
     .ok (ofW w (lift2 (fun X Y => .value (IntSpec.smin X Y)) A B)) := by
   simp only [llvmIntr, extract2]; exact pure1_rel2 h0 hw (rel_smin h0 hw) A B
-
 theorem llvm_umax (A B : IntW w) : llvmIntr "umax" rest #[ofW w A, ofW w B] =
     .ok (ofW w (lift2 (fun X Y => .value (IntSpec.umax X Y)) A B)) := by
   simp only [llvmIntr, extract2]; exact pure1_rel2 h0 hw (g := fun _ => umax) rel_umax A B
-
 theorem llvm_umin (A B : IntW w) : llvmIntr "umin" rest #[ofW w A, ofW w B] =
     .ok (ofW w (lift2 (fun X Y => .value (IntSpec.umin X Y)) A B)) := by
   simp only [llvmIntr, extract2]; exact pure1_rel2 h0 hw (g := fun _ => umin) rel_umin A B
-
 theorem llvm_abs (p : Bool) (A : IntW w) :
     llvmIntr "abs" rest #[ofW w A, ofBool p] = .ok (ofW w (A >>= IntSpec.abs p)) := by
   simp only [llvmIntr, ofBool]
   exact pure1_eq1 (okW_of h0 hw) (fun X => by cases p <;> exact abs_eq h0 hw _ X) A
-
 theorem llvm_fshl (A B C : IntW w) : llvmIntr "fshl" rest #[ofW w A, ofW w B, ofW w C] =
     .ok (ofW w (do let X ← A; let Y ← B; let Z ← C; .value (IntSpec.fshl X Y Z))) := by
   simp only [llvmIntr, extract3]; exact pure1_rel3 h0 hw (rel_fshl h0 hw) A B C
-
 theorem llvm_fshr (A B C : IntW w) : llvmIntr "fshr" rest #[ofW w A, ofW w B, ofW w C] =
     .ok (ofW w (do let X ← A; let Y ← B; let Z ← C; .value (IntSpec.fshr X Y Z))) := by
   simp only [llvmIntr, extract3]; exact pure1_rel3 h0 hw (rel_fshr h0 hw) A B C
-
 theorem llvm_sadd_sat (r : List String) (A B : IntW w) :
     llvmIntr "sadd" ("sat" :: r) #[ofW w A, ofW w B] =
       .ok (ofW w (lift2 (fun X Y => .value (IntSpec.addSat true X Y)) A B)) := by
   simp only [llvmIntr, extract2]; exact pure1_rel2 h0 hw (rel_addSat h0 hw true) A B
-
 theorem llvm_uadd_sat (r : List String) (A B : IntW w) :
     llvmIntr "uadd" ("sat" :: r) #[ofW w A, ofW w B] =
       .ok (ofW w (lift2 (fun X Y => .value (IntSpec.addSat false X Y)) A B)) := by
   simp only [llvmIntr, extract2]; exact pure1_rel2 h0 hw (rel_addSat h0 hw false) A B
-
 theorem llvm_ssub_sat (r : List String) (A B : IntW w) :
     llvmIntr "ssub" ("sat" :: r) #[ofW w A, ofW w B] =
       .ok (ofW w (lift2 (fun X Y => .value (IntSpec.subSat true X Y)) A B)) := by
   simp only [llvmIntr, extract2]; exact pure1_rel2 h0 hw (rel_subSat h0 hw true) A B
-
 theorem llvm_usub_sat (r : List String) (A B : IntW w) :
     llvmIntr "usub" ("sat" :: r) #[ofW w A, ofW w B] =
       .ok (ofW w (lift2 (fun X Y => .value (IntSpec.subSat false X Y)) A B)) := by
@@ -752,27 +737,23 @@ section Overflow
 variable {w : Nat} (h0 : 0 < w) (hw : w ≤ 64) (r : List String)
 include h0 hw
 
-private theorem withOverflow_eq (b : String) {o : BitVec w → BitVec w → BitVec w × Bool}
-    (hb : (b == "sadd" || b == "uadd" || b == "ssub" || b == "usub" || b == "smul" || b == "umul") = true)
-    (hg : ∀ X Y, (match b with
-      | "sadd" => (pure (saddo w (u64 X) (u64 Y)) : R Val) | "uadd" => pure (uaddo w (u64 X) (u64 Y))
-      | "ssub" => pure (ssubo w (u64 X) (u64 Y)) | "usub" => pure (usubo w (u64 X) (u64 Y))
-      | "smul" => pure (smulo w (u64 X) (u64 Y)) | "umul" => pure (umulo w (u64 X) (u64 Y))
-      | _ => unsupported s!"llvm.{b}.with.overflow") = .ok (ofPair w (o X Y)))
-    {A B : IntW w}
-    (hdisp : llvmIntr b ("with" :: "overflow" :: r) #[ofW w A, ofW w B] = withOverflow1 b #[ofW w A, ofW w B]) :
-    llvmIntr b ("with" :: "overflow" :: r) #[ofW w A, ofW w B] = .ok (ovfSpec o A B) := by
-  rw [hdisp]; unfold withOverflow1
-  simp only [hb, Bool.not_true, Bool.false_eq_true, ↓reduceIte, ints_ofW2 (okW_of h0 hw)]
+private theorem withOverflow1_eq (b : String) {fn : Nat → UInt64 → UInt64 → Val}
+    {o : BitVec w → BitVec w → BitVec w × Bool}
+    (hb : ovfOp? b = some fn)
+    (hg : ∀ X Y, fn w (u64 X) (u64 Y) = ofPair w (o X Y)) (A B : IntW w) :
+    withOverflow1 b #[ofW w A, ofW w B] = .ok (ovfSpec o A B) := by
+  unfold withOverflow1
+  simp only [hb, ints_ofW2 (okW_of h0 hw)]
   obtain ⟨_ | X⟩ := A <;> obtain ⟨_ | Y⟩ := B
   any_goals rfl
-  exact hg X Y
+  exact congrArg Except.ok (hg X Y)
 
 theorem llvm_sadd_with_overflow (A B : IntW w) :
     llvmIntr "sadd" ("with" :: "overflow" :: r) #[ofW w A, ofW w B] =
-      .ok (ovfSpec IntSpec.saddo A B) :=
-  withOverflow_eq h0 hw r "sadd" rfl (fun X Y => congrArg Except.ok (saddo_eq h0 hw X Y))
-    (by simp (config := { decide := true }) only [llvmIntr, withOverflow1, extract2, vecLen_ofW2])
+      .ok (ovfSpec IntSpec.saddo A B) := by
+  simp only [llvmIntr, ovfOp?, Option.isNone_some, Bool.false_eq_true, ↓reduceIte,
+    extract2, vecLen_ofW2]
+  exact withOverflow1_eq h0 hw "sadd" rfl (saddo_eq h0 hw) A B
 
 end Overflow
 
@@ -783,59 +764,45 @@ include h0 hw
 theorem air_max (A B : IntW w) : airIntr "max" s #[ofW w A, ofW w B] =
     .ok (ofW w (lift2 (fun X Y => .value (IntSpec.max s X Y)) A B)) := by
   simp only [airIntr, extract2]; exact pure1_rel2 h0 hw (rel_max h0 hw s) A B
-
 theorem air_min (A B : IntW w) : airIntr "min" s #[ofW w A, ofW w B] =
     .ok (ofW w (lift2 (fun X Y => .value (IntSpec.min s X Y)) A B)) := by
   simp only [airIntr, extract2]; exact pure1_rel2 h0 hw (rel_min h0 hw s) A B
-
 theorem air_abs_diff (A B : IntW w) : airIntr "abs_diff" s #[ofW w A, ofW w B] =
     .ok (ofW w (lift2 (fun X Y => .value (IntSpec.absDiff s X Y)) A B)) := by
   simp only [airIntr, extract2]; exact pure1_rel2 h0 hw (rel_absDiff h0 hw s) A B
-
 theorem air_mul_hi (A B : IntW w) : airIntr "mul_hi" s #[ofW w A, ofW w B] =
     .ok (ofW w (lift2 (fun X Y => .value (IntSpec.mulHi s X Y)) A B)) := by
   simp only [airIntr, extract2]; exact pure1_rel2 h0 hw (rel_mulHi h0 hw s) A B
-
 theorem air_add_sat (A B : IntW w) : airIntr "add_sat" s #[ofW w A, ofW w B] =
     .ok (ofW w (lift2 (fun X Y => .value (IntSpec.addSat s X Y)) A B)) := by
   simp only [airIntr, extract2]; exact pure1_rel2 h0 hw (rel_addSat h0 hw s) A B
-
 theorem air_sub_sat (A B : IntW w) : airIntr "sub_sat" s #[ofW w A, ofW w B] =
     .ok (ofW w (lift2 (fun X Y => .value (IntSpec.subSat s X Y)) A B)) := by
   simp only [airIntr, extract2]; exact pure1_rel2 h0 hw (rel_subSat h0 hw s) A B
-
 theorem air_hadd (A B : IntW w) : airIntr "hadd" s #[ofW w A, ofW w B] =
     .ok (ofW w (lift2 (fun X Y => .value (IntSpec.hadd s X Y)) A B)) := by
   simp only [airIntr, extract2]; exact pure1_rel2 h0 hw (rel_hadd h0 hw s) A B
-
 theorem air_rhadd (A B : IntW w) : airIntr "rhadd" s #[ofW w A, ofW w B] =
     .ok (ofW w (lift2 (fun X Y => .value (IntSpec.rhadd s X Y)) A B)) := by
   simp only [airIntr, extract2]; exact pure1_rel2 h0 hw (rel_rhadd h0 hw s) A B
-
 theorem air_rotate (A B : IntW w) : airIntr "rotate" s #[ofW w A, ofW w B] =
     .ok (ofW w (lift2 (fun X Y => .value (IntSpec.rotate X Y)) A B)) := by
   simp only [airIntr, extract2]; exact pure1_rel2 h0 hw (g := fun w x y => fshl w x x y) (rel_rotate h0 hw) A B
-
 theorem air_max3 (A B C : IntW w) : airIntr "max3" s #[ofW w A, ofW w B, ofW w C] =
     .ok (ofW w (do let X ← A; let Y ← B; let Z ← C; .value (IntSpec.max3 s X Y Z))) := by
   simp only [airIntr, extract3]; exact pure1_rel3 h0 hw (rel_max3 h0 hw s) A B C
-
 theorem air_min3 (A B C : IntW w) : airIntr "min3" s #[ofW w A, ofW w B, ofW w C] =
     .ok (ofW w (do let X ← A; let Y ← B; let Z ← C; .value (IntSpec.min3 s X Y Z))) := by
   simp only [airIntr, extract3]; exact pure1_rel3 h0 hw (rel_min3 h0 hw s) A B C
-
 theorem air_median3 (A B C : IntW w) : airIntr "median3" s #[ofW w A, ofW w B, ofW w C] =
     .ok (ofW w (do let X ← A; let Y ← B; let Z ← C; .value (IntSpec.median3 s X Y Z))) := by
   simp only [airIntr, extract3]; exact pure1_rel3 h0 hw (rel_median3 h0 hw s) A B C
-
 theorem air_clamp (A B C : IntW w) : airIntr "clamp" s #[ofW w A, ofW w B, ofW w C] =
     .ok (ofW w (do let X ← A; let Y ← B; let Z ← C; .value (IntSpec.clamp s X Y Z))) := by
   simp only [airIntr, extract3]; exact pure1_rel3 h0 hw (rel_clamp h0 hw s) A B C
-
 theorem air_mad_hi (A B C : IntW w) : airIntr "mad_hi" s #[ofW w A, ofW w B, ofW w C] =
     .ok (ofW w (do let X ← A; let Y ← B; let Z ← C; .value (IntSpec.madHi s X Y Z))) := by
   simp only [airIntr, extract3]; exact pure1_rel3 h0 hw (rel_madHi h0 hw s) A B C
-
 theorem air_abs (A : IntW w) :
     airIntr "abs" s #[ofW w A] =
       .ok (ofW w (A >>= fun X => .value (IntSpec.airAbs s X))) := by

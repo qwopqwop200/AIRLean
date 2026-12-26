@@ -4,16 +4,10 @@ import Std.Data.HashSet
 /-!
 # Terms of the overflow search
 
-The bit-vector terms the MAYWRAP search of `Overflow/Search.lean` builds: one node per distinct
-term (hash-consed), simplified as it is built (constants folded, local identities, narrow
-arithmetic under zero extensions). Their meaning is SMT-LIB QF_BV's, as for the nodes of
-`AIRLean.Symb.Formula`, into which `Overflow/Solve.lean` turns them.
-
-Term builders and simplifications are deterministic (`Cmd.OverflowCheck` / `Cmd.SymbCheck`),
-and a term's number is its creation order: commutative operands are ordered by it so CaDiCaL
-queries remain reproducible (tested against `tests/fixtures/lean_answers/overflow.json` by
-`CmdTest.NativeSuite` and `tests/test_contracts.py`). Nothing here is trusted: a `valid` answer is
-checked by Lean's LRAT checker on the CNF of the term itself, and a model is evaluated on it.
+Hash-consed, deterministically simplified QF_BV bit-vector terms used by `Overflow/Search.lean`
+and translated to `AIRLean.Symb.Formula` by `Overflow/Solve.lean`. Constant evaluation delegates
+to Lean's core `BitVec` QF_BV operations (`smtUDiv`, `smtSDiv`, `srem`, `smod`, `sshiftRight'`,
+`signExtend`, `slt`, `sle`) matching `AIRLean.Symb.Node.sem`.
 -/
 
 namespace AIRLean.OvfSearch
@@ -31,18 +25,9 @@ def TOp.str : TOp → String
   | .extract => "extract" | .concat => "concat" | .ite => "ite" | .eq => "eq" | .ult => "ult"
   | .ule => "ule" | .slt => "slt" | .sle => "sle"
 
-def TOp.isCmp : TOp → Bool
-  | .eq | .ult | .ule | .slt | .sle => true
-  | _ => false
-
-def TOp.comm : TOp → Bool
-  | .add | .mul | .and | .or | .xor | .eq => true
-  | _ => false
-
-/-- The operations computed at a narrower width under a zero extension (`bv._NARROW`). -/
-def TOp.narrows : TOp → Bool
-  | .add | .mul | .shl | .udiv | .urem | .eq | .ult | .ule => true
-  | _ => false
+def TOp.isCmp : TOp → Bool | .eq | .ult | .ule | .slt | .sle => true | _ => false
+def TOp.comm : TOp → Bool | .add | .mul | .and | .or | .xor | .eq => true | _ => false
+def TOp.narrows : TOp → Bool | .add | .mul | .shl | .udiv | .urem | .eq | .ult | .ule => true | _ => false
 
 /-- A term: `p` is a constant's value or an extract's low bit, `name` a var's name. -/
 structure TNode where
@@ -66,76 +51,38 @@ structure TS where
   nodes : Array TNode := #[]
   tbl : Std.HashMap TKey Nat := {}
 
-/-- What stops the evaluation of a value or an access: `bail` (the search cannot model it),
-`unsup` (a type without a layout), `type` (terms of other widths), `tool` (a tool failure). -/
 inductive Err where
-  | bail (m : String)
-  | unsup (m : String)
-  | type (m : String)
-  | tool (m : String)
+  | bail (m : String) | unsup (m : String) | type (m : String) | tool (m : String)
   deriving Inhabited
 
-def Err.msg : Err → String
-  | .bail m | .unsup m | .type m | .tool m => m
+def Err.msg : Err → String | .bail m | .unsup m | .type m | .tool m => m
 
-/-- The search's monad: the term table and the analysis state `σ` are preserved when an error is thrown. -/
 abbrev BM (σ : Type) := ExceptT Err (StateT TS (StateT σ IO))
 
 def mask (w : Nat) : Nat := 2 ^ w - 1
-
-/-- The signed value of a `w`-bit pattern. -/
 def sx (v w : Nat) : Int := if w > 0 && (v >>> (w - 1)) % 2 == 1 then (v : Int) - 2 ^ w else v
-
-/-- An integer's `w`-bit pattern. -/
 def modW (v : Int) (w : Nat) : Nat := (v % (2 ^ w : Nat)).toNat
 
-def sdivrem (op : TOp) (x y w : Nat) : Nat :=
-  let sxb := (x >>> (w - 1)) % 2 == 1
-  let syb := (y >>> (w - 1)) % 2 == 1
-  let neg (v : Nat) : Nat := modW (-(v : Int)) w
-  let ax := if sxb then neg x else x
-  let ay := if syb then neg y else y
-  match op with
-  | .sdiv =>
-    let q := if ay != 0 then ax / ay else mask w
-    if sxb != syb then neg q else q
-  | _ =>
-    let u := if ay != 0 then ax % ay else ax
-    if op == .srem then (if sxb then neg u else u)
-    else if u == 0 || sxb == syb then (if sxb then neg u else u)
-    else if sxb then modW (-(u : Int) + y) w else (u + y) % 2 ^ w
-
-/-- A node's value from its arguments' values `v` (widths `ws`), as `bv.apply`. -/
+/-- Evaluate a node from its arguments' values `v` (widths `ws`), matching `AIRLean.Symb.Node.sem`. -/
 def applyOp (op : TOp) (w p : Nat) (ws v : Array Nat) : Nat :=
-  let m := mask w
-  let v0 := v.getD 0 0
-  let v1 := v.getD 1 0
+  let v0 := v.getD 0 0; let v1 := v.getD 1 0
+  let x := BitVec.ofNat w v0; let y := BitVec.ofNat w v1
+  let aw := ws.getD 0 0
+  let xa := BitVec.ofNat aw v0; let ya := BitVec.ofNat aw v1
   match op with
-  | .add => (v0 + v1) % 2 ^ w
-  | .sub => modW ((v0 : Int) - v1) w
-  | .mul => v0 * v1 % 2 ^ w
-  | .and => v0 &&& v1
-  | .or => v0 ||| v1
-  | .xor => v0 ^^^ v1
-  | .not => v0 ^^^ m
-  | .udiv => if v1 != 0 then v0 / v1 else m
-  | .urem => if v1 != 0 then v0 % v1 else v0
-  | .sdiv | .srem | .smod => sdivrem op v0 v1 w
-  | .shl => if v1 < w then (v0 <<< v1) % 2 ^ w else 0
-  | .lshr => if v1 < w then v0 >>> v1 else 0
-  | .ashr => modW (sx v0 w >>> (min v1 w)) w
+  | .add => (x + y).toNat | .sub => (x - y).toNat | .mul => (x * y).toNat
+  | .and => v0 &&& v1 | .or => v0 ||| v1 | .xor => v0 ^^^ v1 | .not => (~~~x).toNat
+  | .udiv => (x.smtUDiv y).toNat | .urem => (x.umod y).toNat
+  | .sdiv => (x.smtSDiv y).toNat | .srem => (x.srem y).toNat | .smod => (x.smod y).toNat
+  | .shl => (x <<< y).toNat | .lshr => (x >>> y).toNat | .ashr => (x.sshiftRight' y).toNat
   | .ite => if v0 != 0 then v1 else v.getD 2 0
-  | .zext => v0
-  | .sext => modW (sx v0 (ws.getD 0 0)) w
-  | .extract => (v0 >>> p) &&& m
+  | .zext => v0 | .sext => (xa.signExtend w).toNat
+  | .extract => (v0 >>> p) &&& mask w
   | .concat => (v0 <<< ws.getD 1 0) ||| v1
   | .eq => if v0 == v1 then 1 else 0
-  | .ult => if v0 < v1 then 1 else 0
-  | .ule => if v0 ≤ v1 then 1 else 0
-  | .slt => if sx v0 (ws.getD 0 0) < sx v1 (ws.getD 0 0) then 1 else 0
-  | .sle => if sx v0 (ws.getD 0 0) ≤ sx v1 (ws.getD 0 0) then 1 else 0
-  | .const => p
-  | .var => 0
+  | .ult => if v0 < v1 then 1 else 0 | .ule => if v0 ≤ v1 then 1 else 0
+  | .slt => if xa.slt ya then 1 else 0 | .sle => if xa.sle ya then 1 else 0
+  | .const => p | .var => 0
 
 /-- The nodes of the terms `es`, each after its arguments (`bv.topo`). -/
 def topo (ts : TS) (es : Array Nat) : Array Nat := Id.run do
@@ -147,9 +94,7 @@ def topo (ts : TS) (es : Array Nat) : Array Nat := Id.run do
     while !stack.isEmpty do
       let (t, done) := stack.back!
       stack := stack.pop
-      if done then
-        out := out.push t
-        continue
+      if done then out := out.push t; continue
       if seen.contains t then continue
       seen := seen.insert t
       stack := stack.push (t, true)
@@ -173,7 +118,6 @@ def value (ts : TS) (env : Std.HashMap Nat Nat) (e : Nat) : Nat := Id.run do
     vals := vals.insert t r
   return vals.getD e 0
 
-/-- The signed value of `e` (`_signed(bv.value(e, model), e.w)`). -/
 def svalue (ts : TS) (env : Std.HashMap Nat Nat) (e : Nat) : Int :=
   sx (value ts env e) ts.nodes[e]!.w
 
@@ -183,8 +127,7 @@ variable {m : Type → Type} [Monad m] [MonadStateOf TS m] [MonadExceptOf Err m]
 @[inline] def nd (i : Nat) : m TNode := return (← getThe TS).nodes[i]!
 @[inline] def wd (i : Nat) : m Nat := return (← getThe TS).nodes[i]!.w
 
-def mk (op : TOp) (w : Nat) (a : Array Nat := #[]) (p : Nat := 0) (name : String := "") :
-    m Nat :=
+def mk (op : TOp) (w : Nat) (a : Array Nat := #[]) (p : Nat := 0) (name : String := "") : m Nat :=
   modifyGetThe TS fun s =>
     let k : TKey := { op, w, p, name, a }
     match s.tbl.get? k with
@@ -194,47 +137,34 @@ def mk (op : TOp) (w : Nat) (a : Array Nat := #[]) (p : Nat := 0) (name : String
       (i, { nodes := s.nodes.push { op, w, a, p, name }, tbl := s.tbl.insert k i })
 
 def const (v : Int) (w : Nat) : m Nat := mk .const w #[] (modW v w)
-
-/-- An input of width `w` (`bv.BitVec`, `bv.Bool`). -/
 def var (name : String) (w : Nat) : m Nat := mk .var w #[] 0 name
-
 def isConst (i : Nat) : m Bool := return (← nd i).op == .const
 
-/-- An operand of `bin`: a term or an integer (coerced to the other operand's width). -/
-inductive X where
-  | t (i : Nat)
-  | n (v : Int)
-
-/-- A term operand. -/
+inductive X where | t (i : Nat) | n (v : Int)
 abbrev T (i : Nat) : X := .t i
-/-- An integer operand. -/
 abbrev I (v : Int) : X := .n v
 
-def coerce (x : X) (w : Nat) : m Nat :=
-  match x with
-  | .t i => pure i
-  | .n v => const v w
-
+def coerce (x : X) (w : Nat) : m Nat := match x with | .t i => pure i | .n v => const v w
 def bool (b : Bool) : m Nat := const (if b then 1 else 0) 1
 
 def notT (x : Nat) : m Nat := do
   let n ← nd x
-  if n.op == .const then return ← const ((n.p ^^^ 1 : Nat) : Int) 1
-  if n.op == .not then return n.a[0]!
-  mk .not 1 #[x]
+  if n.op == .const then const ((n.p ^^^ 1 : Nat) : Int) 1
+  else if n.op == .not then pure n.a[0]!
+  else mk .not 1 #[x]
 
 def zeroExt (k x : Nat) : m Nat := do
   if k == 0 then return x
   let n ← nd x
-  if n.op == .const then return ← const n.p (n.w + k)
-  if n.op == .zext then return ← mk .zext (n.w + k) n.a
-  mk .zext (n.w + k) #[x]
+  if n.op == .const then const n.p (n.w + k)
+  else if n.op == .zext then mk .zext (n.w + k) n.a
+  else mk .zext (n.w + k) #[x]
 
 def signExt (k x : Nat) : m Nat := do
   if k == 0 then return x
   let n ← nd x
-  if n.op == .const then return ← const (sx n.p n.w) (n.w + k)
-  mk .sext (n.w + k) #[x]
+  if n.op == .const then const (sx n.p n.w) (n.w + k)
+  else mk .sext (n.w + k) #[x]
 
 private def extractAux (fuel : Nat) (hi lo x : Nat) : m Nat := do
   let w := hi - lo + 1
@@ -249,57 +179,45 @@ private def extractAux (fuel : Nat) (hi lo x : Nat) : m Nat := do
       let aw ← wd n.a[0]!
       if hi < aw then return ← extractAux fuel hi lo n.a[0]!
     if n.op == .zext then
-      let a := n.a[0]!
-      let aw ← wd a
+      let a := n.a[0]!; let aw ← wd a
       if lo ≥ aw then return ← const 0 w
       return ← zeroExt (hi + 1 - aw) (← extractAux fuel (aw - 1) lo a)
     if n.op == .concat then
-      let h := n.a[0]!
-      let l := n.a[1]!
-      let lw ← wd l
+      let h := n.a[0]!; let l := n.a[1]!; let lw ← wd l
       if hi < lw then return ← extractAux fuel hi lo l
       if lo ≥ lw then return ← extractAux fuel (hi - lw) (lo - lw) h
     mk .extract w #[x] lo
 
-def extract (hi lo x : Nat) : m Nat := do
-  extractAux ((← getThe TS).nodes.size + 1) hi lo x
+def extract (hi lo x : Nat) : m Nat := do extractAux ((← getThe TS).nodes.size + 1) hi lo x
 
-/-- `bv._ew`: the bits `t`'s value needs (a zero extension or a constant: fewer than its width). -/
 def ew (t : Nat) : m Nat := do
   let n ← nd t
-  if n.op == .zext then return ← wd n.a[0]!
-  if n.op == .const then return max 1 n.p.log2.succ
-  return n.w
+  if n.op == .zext then wd n.a[0]!
+  else if n.op == .const then pure (max 1 n.p.log2.succ)
+  else pure n.w
 
-/-- `bv._low`: `t` (with `ew t ≤ k`) as a `k`-bit term. -/
 def low (t k : Nat) : m Nat := do
   let n ← nd t
-  if n.op == .const then return ← const n.p k
-  let a := if n.op == .zext then n.a[0]! else t
-  zeroExt (k - (← wd a)) a
+  if n.op == .const then const n.p k
+  else let a := if n.op == .zext then n.a[0]! else t; zeroExt (k - (← wd a)) a
 
 private def binAux (fuel : Nat) (op : TOp) (x y : X) : m Nat := do
   let w ← match x, y with
-    | .t i, _ => wd i
-    | _, .t j => wd j
+    | .t i, _ => wd i | _, .t j => wd j
     | _, _ => throwThe Err (.type s!"{op.str} of two integers")
-  let x ← coerce x w
-  let y ← coerce y w
-  let nx ← nd x
-  let ny ← nd y
+  let x ← coerce x w; let y ← coerce y w
+  let nx ← nd x; let ny ← nd y
   if nx.w != ny.w then throwThe Err (.type s!"{op.str} of widths {nx.w} and {ny.w}")
   let rw := if op.isCmp then 1 else w
   match fuel with
   | 0 => mk op rw #[x, y]
   | fuel + 1 =>
-    let cx := nx.op == .const
-    let cy := ny.op == .const
+    let cx := nx.op == .const; let cy := ny.op == .const
     if cx && cy then return ← const (applyOp op rw 0 #[w, w] #[nx.p, ny.p] : Nat) rw
     let swap := op.comm && (cx || (!cy && x > y))
     let (x, y, nx, ny, cx, cy) := if swap then (y, x, ny, nx, cy, cx) else (x, y, nx, ny, cx, cy)
     if op.narrows && (nx.op == .zext || ny.op == .zext) then
-      let ex ← ew x
-      let ey ← ew y
+      let ex ← ew x; let ey ← ew y
       if op == .eq || op == .ult || op == .ule then
         if nx.op == .const || ny.op == .const then
           if ny.op == .const && ny.p > mask ex then return ← bool (op != .eq)
@@ -312,11 +230,8 @@ private def binAux (fuel : Nat) (op : TOp) (x y : X) : m Nat := do
         | _ => some (max ex ey)
       if let some k := k? then
         if k < w then
-          let lx ← low x k
-          let ly ← low y k
-          let r ← binAux fuel op (.t lx) (.t ly)
-          if op.isCmp then return r
-          return ← zeroExt (w - k) r
+          let r ← binAux fuel op (.t (← low x k)) (.t (← low y k))
+          return ← if op.isCmp then pure r else zeroExt (w - k) r
     let m := mask w
     let yv : Option Nat := if cy then some ny.p else none
     match op with
@@ -361,22 +276,12 @@ private def binAux (fuel : Nat) (op : TOp) (x y : X) : m Nat := do
     | _ => pure ()
     mk op rw #[x, y]
 
-/-- A binary operation (`bv._bin`), simplified; `x` gives the width, else `y`. -/
 def bin (op : TOp) (x y : X) : m Nat := binAux 256 op x y
 
-def andT (xs : Array Nat) : m Nat := do
-  let mut r ← const 1 1
-  for x in xs do r ← bin .and (.t r) (.t x)
-  return r
-
-def orT (xs : Array Nat) : m Nat := do
-  let mut r ← const 0 1
-  for x in xs do r ← bin .or (.t r) (.t x)
-  return r
-
+def andT (xs : Array Nat) : m Nat := do xs.foldlM (fun r x => bin .and (.t r) (.t x)) (← const 1 1)
+def orT (xs : Array Nat) : m Nat := do xs.foldlM (fun r x => bin .or (.t r) (.t x)) (← const 0 1)
 def implies (x y : Nat) : m Nat := do orT #[← notT x, y]
 
-/-! Bit-vector term operators: `lt`/`le`/`gt` are signed comparisons. -/
 def add (x y : X) : m Nat := bin .add x y
 def sub (x y : X) : m Nat := bin .sub x y
 def mul (x y : X) : m Nat := bin .mul x y
@@ -391,20 +296,16 @@ def ule (x y : X) : m Nat := bin .ule x y
 def ugt (x y : X) : m Nat := bin .ult y x
 def uge (x y : X) : m Nat := bin .ule y x
 
-/-- `bv.If`. -/
 def ite (c x y : Nat) : m Nat := do
-  let nc ← nd c
-  let w ← wd x
+  let nc ← nd c; let w ← wd x
   if nc.op == .const then return if nc.p != 0 then x else y
   if x == y then return x
   if w == 1 then
-    let nx ← nd x
-    let ny ← nd y
+    let nx ← nd x; let ny ← nd y
     if nx.op == .const && ny.op == .const then return ← if nx.p != 0 then pure c else notT c
-  if nc.op == .not then return ← mk .ite w #[nc.a[0]!, y, x]
-  mk .ite w #[c, x, y]
+  if nc.op == .not then mk .ite w #[nc.a[0]!, y, x]
+  else mk .ite w #[c, x, y]
 
-/-- A node like `t` over the arguments `a`, simplified (`bv.rebuild`). -/
 def rebuild (t : TNode) (a : Array Nat) : m Nat := do
   match t.op with
   | .not => notT a[0]!
@@ -413,17 +314,14 @@ def rebuild (t : TNode) (a : Array Nat) : m Nat := do
   | .zext => zeroExt (t.w - (← wd a[0]!)) a[0]!
   | .sext => signExt (t.w - (← wd a[0]!)) a[0]!
   | .concat =>
-    let na ← nd a[0]!
-    let nb ← nd a[1]!
+    let na ← nd a[0]!; let nb ← nd a[1]!
     if na.op == .const && nb.op == .const then const ((na.p <<< nb.w) ||| nb.p : Nat) (na.w + nb.w)
     else mk .concat (na.w + nb.w) a
   | op => bin op (.t a[0]!) (.t a[1]!)
 
-/-- `e` with each var of `sub` replaced, rebuilt (so simplified again): `bv.substitute`. -/
 def substitute (e : Nat) (sub : Std.HashMap Nat Nat) : m Nat := do
-  let order := topo (← getThe TS) #[e]
   let mut done : Std.HashMap Nat Nat := {}
-  for t in order do
+  for t in topo (← getThe TS) #[e] do
     let r ← match sub.get? t with
       | some r => pure r
       | none => do
@@ -436,5 +334,4 @@ def substitute (e : Nat) (sub : Std.HashMap Nat Nat) : m Nat := do
   return done.getD e e
 
 end
-
 end AIRLean.OvfSearch

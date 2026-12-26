@@ -213,6 +213,21 @@ def scatterStore (shared : Std.HashMap Loc Arg) (init : Loc → DM Arg) (p : Pat
     (List.range n).foldlM (scatterByte shared init p bs as al j n hj) st)
     (p.writes, p.worder, p.wcond)
 
+/-- Record `n` unconditional shared-memory writes starting at `(as, al, o)` with byte `byteAt i`. -/
+def writeConstShared (as al o n : Nat) (byteAt : Nat → Arg) (p : Path) : Path :=
+  let (w, wo, wc) := (List.range n).foldl (fun (w, wo, wc) i =>
+    let l : Loc := { space := as, alloc := al, off := o + i }
+    (w.insert l (byteAt i), if w.contains l then wo else wo.push l, wc.insert l (.imm 1)))
+    (p.writes, p.worder, p.wcond)
+  { p with writes := w, worder := wo, wcond := wc }
+
+/-- Write `n` initialised bytes (`byteAt i`) starting at offset `o` of private allocation `al`. -/
+def writePrivConst (priv : SPriv) (al o n : Nat) (byteAt : Nat → Arg) : SPriv :=
+  let a := priv.allocs[al - priv.base]!
+  let bytes' := (List.range n).foldl (fun m i => m.insert (o + i) (byteAt i)) a.bytes
+  let init' := (List.range n).foldl (fun s i => s.insert (o + i)) a.init
+  priv.setBytes al bytes' init'
+
 /-- Record unconditional reads of `ls` into `(reads, rcond)`. -/
 def addConstReads (ls : Array Loc) (r : Std.HashSet Loc) (rc : Std.HashMap Loc Arg) :
     Std.HashSet Loc × Std.HashMap Loc Arg :=
@@ -339,17 +354,16 @@ def aggOf (n : Nat) : SV → Option (List SV)
   | .agg fs => if fs.length == n then some fs else none
   | _ => none
 
+def mergeScalarSV (cs : Array Arg) (vs : Array SV) (w : Nat)
+    (proj : SV → Option Arg) (mk : Arg → SV) : DM SV := do
+  let xs := vs.filterMap proj
+  if xs.size == vs.size then return mk (← chain w cs xs) else return .unset
+
 mutual
 def mergeSVAux (cs : Array Arg) : SV → Array SV → DM SV
-  | .int w _, vs => do
-    let xs := vs.filterMap (intOf w)
-    if xs.size == vs.size then return .int w (← chain w cs xs) else return .unset
-  | .flt k _, vs => do
-    let xs := vs.filterMap (fltOf k)
-    if xs.size == vs.size then return .flt k (← chain k.bits cs xs) else return .unset
-  | .ptr as al _, vs => do
-    let xs := vs.filterMap (ptrOf as al)
-    if xs.size == vs.size then return .ptr as al (← chain 64 cs xs) else return .unset
+  | .int w _, vs => mergeScalarSV cs vs w (intOf w) (.int w)
+  | .flt k _, vs => mergeScalarSV cs vs k.bits (fltOf k) (.flt k)
+  | .ptr as al _, vs => mergeScalarSV cs vs 64 (ptrOf as al) (.ptr as al)
   | .vec es0, vs => do
     let ess := vs.filterMap (vecOf es0.length)
     if ess.size == vs.size then return .vec (← mergeSVList cs es0 0 ess) else return .unset
@@ -493,14 +507,33 @@ structure JAcc where
   regions : Array (Nat × Nat) := #[]
   live : Array (Path × Arg) := #[]
 
+/-- Guard each obligation in `obls` by `pc` and append to `acc`. -/
+def mergePathObls (pc : Arg) (obls acc : Array (Arg × String)) : DM (Array (Arg × String)) :=
+  obls.toList.foldlM (fun acc (o, why) => do pure (acc.push (← dm (·.imp pc o), why))) acc
+
+/-- Merge written bytes across `live` paths in `worder` order. -/
+def mergeWrites (shared : Std.HashMap Loc Arg) (init : Loc → DM Arg)
+    (cs : Array Arg) (live : Array (Path × Arg)) (worder : Array Loc) : DM (List (Loc × Arg)) :=
+  worder.toList.mapM fun l => do
+    let vs ← live.toList.mapM fun (p, _) => p.byte shared init l
+    pure (l, ← chain 8 cs vs.toArray)
+
+/-- Merge a per-byte condition map (`wcond` or `rcond`) across `live` paths for keys `ls`. -/
+def mergeConds (cs : Array Arg) (live : Array (Path × Arg))
+    (getMap : Path → Std.HashMap Loc Arg) (ls : List Loc)
+    (base : Std.HashMap Loc Arg) : DM (Std.HashMap Loc Arg) :=
+  ls.foldlM (fun (acc : Std.HashMap Loc Arg) l => do
+    let gs := live.map fun (p, _) => (getMap p).getD l (.imm 0)
+    let g ← if gs.all (· == .imm 1) then pure (.imm 1) else chain 1 cs gs
+    pure (acc.insert l g)) base
+
 /-- Fold one diamond arm path `(q, e)` into `JAcc`, using only the path conditions added after
 `nCond` (the base path's condition prefix) so sequential diamonds stay O(N). -/
 def mergeJoinOne (nCond : Nat) (acc : JAcc) (pe : Path × PEnd) : DM JAcc := do
   let (q, e) := pe
   let relConds := q.conds.extract nCond q.conds.size
   let pc ← dm (·.all relConds.toList)
-  let obls ← q.obls.toList.foldlM (fun obls (o, why) => do
-    pure (obls.push (← dm (·.imp pc o), why))) acc.obls
+  let obls ← mergePathObls pc q.obls acc.obls
   let reads := q.reads.fold (·.insert ·) acc.reads
   let regions := acc.regions ++ q.regions
   match e with
@@ -521,18 +554,10 @@ def mergeJoinBuild (shared : Std.HashMap Loc Arg) (init : Loc → DM Arg)
   let cs := live.map (·.2)
   let th ← mergeTh want cs live
   let worder := writeOrder live
-  let writes ← worder.toList.mapM fun l => do
-    let vs ← live.toList.mapM fun (p, _) => p.byte shared init l
-    pure (l, ← chain 8 cs vs.toArray)
+  let writes ← mergeWrites shared init cs live worder
   let wmap := writes.foldl (fun (m : Std.HashMap Loc Arg) (l, v) => m.insert l v) {}
-  let wcond ← worder.toList.foldlM (fun (wc : Std.HashMap Loc Arg) l => do
-    let wcs := live.map fun (p, _) => p.wcond.getD l (.imm 0)
-    let g ← if wcs.all (· == .imm 1) then pure (.imm 1) else chain 1 cs wcs
-    pure (wc.insert l g)) base.wcond
-  let rcond ← a.reads.toList.foldlM (fun (rc : Std.HashMap Loc Arg) l => do
-    let rcs := live.map fun (p, _) => p.rcond.getD l (.imm 0)
-    let g ← if rcs.all (· == .imm 1) then pure (.imm 1) else chain 1 cs rcs
-    pure (rc.insert l g)) base.rcond
+  let wcond ← mergeConds cs live (·.wcond) worder.toList base.wcond
+  let rcond ← mergeConds cs live (·.rcond) a.reads.toList base.rcond
   let visits := live.foldl (fun (acc : Std.HashMap (Nat × Nat) Nat) (q, _) =>
     q.visits.fold (fun m k v => m.insert k (max (m.getD k 0) v)) acc) base.visits
   pure { th, conds := base.conds, obls := a.obls, writes := wmap, worder, wcond,
@@ -562,53 +587,125 @@ def hitStop (stop : Option (Nat × Nat × Nat)) (th : STh) : Option PEnd :=
     if th.fn == sfn && th.pc == spc && th.stack.length == sdp then some (.join sfn spc sdp) else none
   | none => none
 
-/-- Load one scalar element of `simdgroup_matrix_8x8_load` from shared memory. -/
-def matLoadElem (shared : Std.HashMap Loc Arg) (init : Loc → DM Arg) (as al S n : Nat)
-    (mk : Arg → DM SV) (off : Arg) (p : Path) : DM (Except String (SV × Path)) := do
+/-- Load one value of `n` bytes from shared allocation `(as, al)` of size `S` at offset `off`,
+using `decConst` on constant offsets and `decSym` on symbolic offsets. -/
+def sharedLoadElem (shared : Std.HashMap Loc Arg) (init : Loc → DM Arg) (as al S n : Nat)
+    (decConst : Array Arg → DM SV) (decSym : (Nat → DM Arg) → Nat → DM SV)
+    (off : Arg) (p : Path) : DM (Except String (SV × Path)) := do
   match off with
   | .imm o =>
     if o ≥ 2 ^ 63 then return .error "load at a negative offset"
     if o + n > S then return .error "load out of bounds"
     let ls := (Array.range n).map fun i => ({ space := as, alloc := al, off := o + i } : Loc)
     let bs := (← ls.toList.mapM (p.byte shared init)).toArray
-    let v ← mk (← concatBytes bs)
+    let v ← decConst bs
     let (r, rc) := addConstReads ls p.reads p.rcond
     pure (.ok (v, { p with reads := r, rcond := rc }))
   | x =>
     if S < n then return .error "load out of bounds"
     let cnt := S / n
-    let word (j : Nat) : DM Arg := do
-      let bs := (← (List.range n).mapM fun i =>
-        p.byte shared init { space := as, alloc := al, off := j * n + i }).toArray
-      concatBytes bs
     let (hitOf, more) ← gatherSel n cnt x
-    let acc ← (List.range cnt).foldlM (fun acc jj => do
-      let j := cnt - 1 - jj
-      dm (·.ite (8 * n) (← hitOf j) (← word j) acc)) (Arg.imm 0)
-    let v ← mk acc
+    let v ← decSym hitOf cnt
     let (r, rc) ← gatherReads p as al n cnt hitOf
     pure (.ok (v, { p with obls := p.obls ++ more, reads := r, rcond := rc }))
 
-/-- Store one scalar element of `simdgroup_matrix_8x8_store` to shared memory. -/
-def matStoreElem (shared : Std.HashMap Loc Arg) (init : Loc → DM Arg) (as al S n : Nat)
-    (ty : Ty) (v : SV) (off : Arg) (p : Path) : DM (Except String Path) := do
+/-- Load one scalar element from shared memory (shared by `.load` and `simdgroup_matrix_8x8_load`). -/
+def matLoadElem (shared : Std.HashMap Loc Arg) (init : Loc → DM Arg) (as al S n : Nat)
+    (mk : Arg → DM SV) (off : Arg) (p : Path) : DM (Except String (SV × Path)) :=
+  sharedLoadElem shared init as al S n
+    (fun bs => do mk (← concatBytes bs))
+    (fun hitOf cnt => do
+      let word (j : Nat) : DM Arg := do
+        let bs := (← (List.range n).mapM fun i =>
+          p.byte shared init { space := as, alloc := al, off := j * n + i }).toArray
+        concatBytes bs
+      let acc ← (List.range cnt).foldlM (fun acc jj => do
+        let j := cnt - 1 - jj
+        dm (·.ite (8 * n) (← hitOf j) (← word j) acc)) (Arg.imm 0)
+      mk acc)
+    off p
+
+/-- Store `n` bytes `mkBytes` to shared allocation `(as, al)` of size `S` at offset `off`. -/
+def sharedStoreBytes (shared : Std.HashMap Loc Arg) (init : Loc → DM Arg) (as al S n : Nat)
+    (mkBytes : DM (Array Arg)) (off : Arg) (p : Path) : DM (Except String Path) := do
   match off with
   | .imm o =>
     if o ≥ 2 ^ 63 then return .error "store at a negative offset"
     if o + n > S then return .error "store out of bounds"
-    let bs ← storeBytes ty v n
-    let (w, wo, wc) := (List.range n).foldl (fun (w, wo, wc) i =>
-      let l : Loc := { space := as, alloc := al, off := o + i }
-      (w.insert l bs[i]!, if w.contains l then wo else wo.push l, wc.insert l (.imm 1)))
-      (p.writes, p.worder, p.wcond)
-    pure (.ok { p with writes := w, worder := wo, wcond := wc })
+    let bs ← mkBytes
+    pure (.ok (writeConstShared as al o n (fun i => bs[i]!) p))
   | x =>
     if S < n then return .error "store out of bounds"
-    let bs ← storeBytes ty v n
+    let bs ← mkBytes
     let cnt := S / n
     let (hitOf, more) ← selOf "store" n cnt x
     let (w, wo, wc) ← scatterStore shared init p bs as al n cnt hitOf
     pure (.ok { p with obls := p.obls ++ more, writes := w, worder := wo, wcond := wc })
+
+/-- Store one scalar element of `simdgroup_matrix_8x8_store` to shared memory. -/
+def matStoreElem (shared : Std.HashMap Loc Arg) (init : Loc → DM Arg) (as al S n : Nat)
+    (ty : Ty) (v : SV) (off : Arg) (p : Path) : DM (Except String Path) :=
+  sharedStoreBytes shared init as al S n (storeBytes ty v n) off p
+
+/-- Load one value of `n` bytes from private allocation `a` at offset `off`. -/
+def privLoadElem (a : SAlloc) (n : Nat)
+    (decConst : Array Arg → DM SV) (decSym : (Nat → DM Arg) → Nat → DM SV)
+    (off : Arg) (p : Path) : DM (Except String (SV × Path)) := do
+  match off with
+  | .imm o =>
+    if o ≥ 2 ^ 63 then return .error "load at a negative offset"
+    if o + n > a.size then return .error "load out of bounds"
+    if !(List.range n).all (fun i => a.init.contains (o + i)) then
+      return .error "load of uninitialised private memory"
+    let bs := (Array.range n).map fun i => a.bytes.getD (o + i) (.imm 0)
+    pure (.ok (← decConst bs, p))
+  | x =>
+    if a.size < n then return .error "load out of bounds"
+    if a.size > 2 ^ 63 then throw "private allocation too large"
+    let cnt := a.size / n
+    let (hitOf, more) ← gatherSel n cnt x
+    let uobls ← privInitObls a.init n cnt hitOf
+    let v ← decSym hitOf cnt
+    pure (.ok (v, { p with obls := p.obls ++ more ++ uobls }))
+
+/-- Store `n` bytes `mkBytes` into private allocation `al` of `priv` at offset `off`. -/
+def privStoreBytes (priv : SPriv) (al n : Nat) (mkBytes : DM (Array Arg))
+    (off : Arg) (p : Path) : DM (Except String (SPriv × Path)) := do
+  let a := priv.allocs[al - priv.base]!
+  match off with
+  | .imm o =>
+    if o ≥ 2 ^ 63 then return .error "store at a negative offset"
+    if o + n > a.size then return .error "store out of bounds"
+    let bs ← mkBytes
+    pure (.ok (writePrivConst priv al o n (fun i => bs[i]!), p))
+  | x =>
+    if a.size < n then return .error "store out of bounds"
+    if a.size > 2 ^ 63 then throw "private allocation too large"
+    let bs ← mkBytes
+    let cnt := a.size / n
+    let (hitOf, more) ← selOf "store" n cnt x
+    let bytes' ← privScatterStore a.bytes bs n cnt hitOf
+    pure (.ok (priv.setBytes al bytes' a.init, { p with obls := p.obls ++ more }))
+
+/-- Write `n` bytes (`byteAt i`) at constant offset `o` into private (`as = 0`) or shared
+(`0 < as ≤ 3`) memory, used by `llvm.memset` and `llvm.memcpy`/`memmove`. -/
+def writeMemConst (L : Launch) (tag : String) (as al o n : Nat) (byteAt : Nat → Arg)
+    (th : STh) (p : Path) : DM (Except String (STh × Path)) := do
+  if as == 0 then
+    if al == 0 then return .error s!"{tag} through null"
+    unless th.priv.base ≤ al && al < th.priv.base + th.priv.allocs.size do
+      throw s!"private {tag} to an unknown allocation"
+    let a := th.priv.allocs[al - th.priv.base]!
+    if !a.live then return .error s!"{tag} of a dead allocation"
+    if o + n > a.size then return .error s!"{tag} out of bounds"
+    pure (.ok ({ th with priv := writePrivConst th.priv al o n byteAt }, p))
+  else
+    unless 0 < as && as ≤ 3 do
+      throw (if tag == "memset" then "memset address space" else "memcpy dst address space")
+    if as == 2 then return .error "write to read-only constant memory"
+    let some S := L.sizes.get? (as, al) | throw s!"{tag} to an unknown allocation"
+    if o + n > S then return .error s!"{tag} out of bounds"
+    pure (.ok (th, writeConstShared as al o n byteAt p))
 
 /-- Explore thread state `p` until the end of the interval (or until `stop = some (fn, pc, depth)`
 for local acyclic diamond merging). -/
@@ -709,131 +806,49 @@ def exploreUntil (c : Code) (L : Launch) (shared : Std.HashMap Loc Arg)
       if al == 0 then return #[pathFault p "load through null"]
       unless th.priv.base ≤ al && al < th.priv.base + th.priv.allocs.size do
         throw "private load from an unknown allocation"
-      let idx := al - th.priv.base
-      let a := th.priv.allocs[idx]!
+      let a := th.priv.allocs[al - th.priv.base]!
       if !a.live then return #[pathFault p "load of a dead allocation"]
-      match scalarOf ty with
-      | some (n, mk) =>
-        match off with
-        | .imm o =>
-          if o ≥ 2 ^ 63 then return #[pathFault p "load at a negative offset"]
-          if o + n > a.size then return #[pathFault p "load out of bounds"]
-          if !(List.range n).all (fun i => a.init.contains (o + i)) then
-            return #[pathFault p "load of uninitialised private memory"]
-          let bs := (Array.range n).map fun i => a.bytes.getD (o + i) (.imm 0)
-          let v ← mk (← concatBytes bs)
-          exploreUntil c L shared init stop fuel { p with th := { th with regs := th.regs.setIfInBounds dst v } }
-        | x =>
-          if a.size < n then return #[pathFault p "load out of bounds"]
-          if a.size > 2 ^ 63 then throw "private allocation too large"
-          let cnt := a.size / n
-          let (hitOf, more) ← gatherSel n cnt x
-          let uobls ← privInitObls a.init n cnt hitOf
-          let acc ← (List.range cnt).foldlM (fun acc jj => do
-            let j := cnt - 1 - jj
-            let bs := (Array.range n).map fun i => a.bytes.getD (j * n + i) (.imm 0)
-            dm (·.ite (8 * n) (← hitOf j) (← concatBytes bs) acc)) (Arg.imm 0)
-          let v ← mk acc
-          exploreUntil c L shared init stop fuel
-            { p with obls := p.obls ++ more ++ uobls, th := { th with regs := th.regs.setIfInBounds dst v } }
-      | none =>
-        let some n := codecSize c.L ty | throw "load of an unsupported type"
-        match off with
-        | .imm o =>
-          if o ≥ 2 ^ 63 then return #[pathFault p "load at a negative offset"]
-          if o + n > a.size then return #[pathFault p "load out of bounds"]
-          if !(List.range n).all (fun i => a.init.contains (o + i)) then
-            return #[pathFault p "load of uninitialised private memory"]
-          let bs := (Array.range n).map fun i => a.bytes.getD (o + i) (.imm 0)
-          let v ← decodeBytes c.L ty bs
-          exploreUntil c L shared init stop fuel { p with th := { th with regs := th.regs.setIfInBounds dst v } }
-        | x =>
-          if a.size < n then return #[pathFault p "load out of bounds"]
-          if a.size > 2 ^ 63 then throw "private allocation too large"
-          let cnt := a.size / n
-          let (hitOf, more) ← gatherSel n cnt x
-          let uobls ← privInitObls a.init n cnt hitOf
-          let bs ← gatherBytes (fun off => pure (a.bytes.getD off (.imm 0))) n cnt hitOf
-          let v ← decodeBytes c.L ty bs
-          exploreUntil c L shared init stop fuel
-            { p with obls := p.obls ++ more ++ uobls, th := { th with regs := th.regs.setIfInBounds dst v } }
+      let res ← match scalarOf ty with
+        | some (n, mk) =>
+          privLoadElem a n (fun bs => do mk (← concatBytes bs))
+            (fun hitOf cnt => do
+              let acc ← (List.range cnt).foldlM (fun acc jj => do
+                let j := cnt - 1 - jj
+                let bs := (Array.range n).map fun i => a.bytes.getD (j * n + i) (.imm 0)
+                dm (·.ite (8 * n) (← hitOf j) (← concatBytes bs) acc)) (Arg.imm 0)
+              mk acc) off p
+        | none =>
+          let some n := codecSize c.L ty | throw "load of an unsupported type"
+          privLoadElem a n (decodeBytes c.L ty)
+            (fun hitOf cnt => do
+              let bs ← gatherBytes (fun off => pure (a.bytes.getD off (.imm 0))) n cnt hitOf
+              decodeBytes c.L ty bs) off p
+      match res with
+      | .error why => pure #[pathFault p why]
+      | .ok (v, p') =>
+        exploreUntil c L shared init stop fuel { p' with th := { th with regs := th.regs.setIfInBounds dst v } }
     | .pstore ty v ptr th =>
       let .ptr 0 al off := ptr | throw "private store address"
       if al == 0 then return #[pathFault p "store through null"]
       unless th.priv.base ≤ al && al < th.priv.base + th.priv.allocs.size do
         throw "private store to an unknown allocation"
-      let idx := al - th.priv.base
-      let a := th.priv.allocs[idx]!
-      if !a.live then return #[pathFault p "store of a dead allocation"]
-      match scalarOf ty with
-      | some (n, _) =>
-        match off with
-        | .imm o =>
-          if o ≥ 2 ^ 63 then return #[pathFault p "store at a negative offset"]
-          if o + n > a.size then return #[pathFault p "store out of bounds"]
-          let bs ← storeBytes ty v n
-          let bytes' := (List.range n).foldl (fun m i => m.insert (o + i) bs[i]!) a.bytes
-          let init' := (List.range n).foldl (fun s i => s.insert (o + i)) a.init
-          let priv' := { th.priv with allocs := th.priv.allocs.set! idx { a with bytes := bytes', init := init' } }
-          exploreUntil c L shared init stop fuel { p with th := { th with priv := priv' } }
-        | x =>
-          if a.size < n then return #[pathFault p "store out of bounds"]
-          if a.size > 2 ^ 63 then throw "private allocation too large"
-          let bs ← storeBytes ty v n
-          let cnt := a.size / n
-          let (hitOf, more) ← selOf "store" n cnt x
-          let bytes' ← privScatterStore a.bytes bs n cnt hitOf
-          let priv' := { th.priv with allocs := th.priv.allocs.set! idx { a with bytes := bytes' } }
-          exploreUntil c L shared init stop fuel
-            { p with obls := p.obls ++ more, th := { th with priv := priv' } }
-      | none =>
-        let some n := codecSize c.L ty | throw "store of an unsupported type"
-        unless isDense c.L ty do throw "private store of a padded composite type"
-        match off with
-        | .imm o =>
-          if o ≥ 2 ^ 63 then return #[pathFault p "store at a negative offset"]
-          if o + n > a.size then return #[pathFault p "store out of bounds"]
-          let bs ← encodeBytes c.L ty v n
-          let bytes' := (List.range n).foldl (fun m i => m.insert (o + i) bs[i]!) a.bytes
-          let init' := (List.range n).foldl (fun s i => s.insert (o + i)) a.init
-          let priv' := { th.priv with allocs := th.priv.allocs.set! idx { a with bytes := bytes', init := init' } }
-          exploreUntil c L shared init stop fuel { p with th := { th with priv := priv' } }
-        | x =>
-          if a.size < n then return #[pathFault p "store out of bounds"]
-          if a.size > 2 ^ 63 then throw "private allocation too large"
-          let bs ← encodeBytes c.L ty v n
-          let cnt := a.size / n
-          let (hitOf, more) ← selOf "store" n cnt x
-          let bytes' ← privScatterStore a.bytes bs n cnt hitOf
-          let priv' := { th.priv with allocs := th.priv.allocs.set! idx { a with bytes := bytes' } }
-          exploreUntil c L shared init stop fuel
-            { p with obls := p.obls ++ more, th := { th with priv := priv' } }
+      if !(th.priv.allocs[al - th.priv.base]!).live then return #[pathFault p "store of a dead allocation"]
+      let res ← match scalarOf ty with
+        | some (n, _) => privStoreBytes th.priv al n (storeBytes ty v n) off p
+        | none =>
+          let some n := codecSize c.L ty | throw "store of an unsupported type"
+          unless isDense c.L ty do throw "private store of a padded composite type"
+          privStoreBytes th.priv al n (encodeBytes c.L ty v n) off p
+      match res with
+      | .error why => pure #[pathFault p why]
+      | .ok (priv', p') => exploreUntil c L shared init stop fuel { p' with th := { th with priv := priv' } }
     | .memset v ptr n th =>
       let .ptr as al off := ptr | throw "memset address"
       let .imm o := off | throw "memset at a non-constant offset"
       if o ≥ 2 ^ 63 then return #[pathFault p "memset at a negative offset"]
-      if as == 0 then
-        if al == 0 then return #[pathFault p "memset through null"]
-        unless th.priv.base ≤ al && al < th.priv.base + th.priv.allocs.size do
-          throw "private memset to an unknown allocation"
-        let idx := al - th.priv.base
-        let a := th.priv.allocs[idx]!
-        if !a.live then return #[pathFault p "memset of a dead allocation"]
-        if o + n > a.size then return #[pathFault p "memset out of bounds"]
-        let bytes' := (List.range n).foldl (fun m i => m.insert (o + i) v) a.bytes
-        let init' := (List.range n).foldl (fun s i => s.insert (o + i)) a.init
-        let priv' := { th.priv with allocs := th.priv.allocs.set! idx { a with bytes := bytes', init := init' } }
-        exploreUntil c L shared init stop fuel { p with th := { th with priv := priv' } }
-      else
-        unless 0 < as && as ≤ 3 do throw "memset address space"
-        if as == 2 then return #[pathFault p "write to read-only constant memory"]
-        let some S := L.sizes.get? (as, al) | throw "memset to an unknown allocation"
-        if o + n > S then return #[pathFault p "memset out of bounds"]
-        let (w, wo, wc) := (List.range n).foldl (fun (w, wo, wc) i =>
-          let l : Loc := { space := as, alloc := al, off := o + i }
-          (w.insert l v, if w.contains l then wo else wo.push l, wc.insert l (.imm 1)))
-          (p.writes, p.worder, p.wcond)
-        exploreUntil c L shared init stop fuel { p with th, writes := w, worder := wo, wcond := wc }
+      match ← writeMemConst L "memset" as al o n (fun _ => v) th p with
+      | .error why => pure #[pathFault p why]
+      | .ok (th', p') => exploreUntil c L shared init stop fuel { p' with th := th' }
     | .memcpy dst src n th =>
       let .ptr asD alD offD := dst | throw "memcpy dst address"
       let .ptr asS alS offS := src | throw "memcpy src address"
@@ -843,128 +858,38 @@ def exploreUntil (c : Code) (L : Launch) (shared : Std.HashMap Loc Arg)
       match ← memcpyRead L shared init p th asS alS oS n with
       | .error why => return #[pathFault p why]
       | .ok (bs, p) =>
-        if asD == 0 then
-          if alD == 0 then return #[pathFault p "memcpy write through null"]
-          unless th.priv.base ≤ alD && alD < th.priv.base + th.priv.allocs.size do
-            throw "private memcpy write to an unknown allocation"
-          let idx := alD - th.priv.base
-          let a := th.priv.allocs[idx]!
-          if !a.live then return #[pathFault p "memcpy write of a dead allocation"]
-          if oD + n > a.size then return #[pathFault p "memcpy write out of bounds"]
-          let bytes' := (List.range n).foldl (fun m i => m.insert (oD + i) bs[i]!) a.bytes
-          let init' := (List.range n).foldl (fun s i => s.insert (oD + i)) a.init
-          let priv' := { th.priv with allocs := th.priv.allocs.set! idx { a with bytes := bytes', init := init' } }
-          exploreUntil c L shared init stop fuel { p with th := { th with priv := priv' } }
-        else
-          unless 0 < asD && asD ≤ 3 do throw "memcpy dst address space"
-          if asD == 2 then return #[pathFault p "write to read-only constant memory"]
-          let some S := L.sizes.get? (asD, alD) | throw "memcpy write to an unknown allocation"
-          if oD + n > S then return #[pathFault p "memcpy write out of bounds"]
-          let (w, wo, wc) := (List.range n).foldl (fun (w, wo, wc) i =>
-            let l : Loc := { space := asD, alloc := alD, off := oD + i }
-            (w.insert l bs[i]!, if w.contains l then wo else wo.push l, wc.insert l (.imm 1)))
-            (p.writes, p.worder, p.wcond)
-          exploreUntil c L shared init stop fuel { p with th, writes := w, worder := wo, wcond := wc }
+        match ← writeMemConst L "memcpy write" asD alD oD n (fun i => bs[i]!) th p with
+        | .error why => pure #[pathFault p why]
+        | .ok (th', p') => exploreUntil c L shared init stop fuel { p' with th := th' }
     | .load ty ptr dst th =>
       let .ptr as al off := ptr | throw "load address"
       unless 0 < as && as ≤ 3 do throw "load address space"
       let some S := L.sizes.get? (as, al) | throw "load from an unknown allocation"
-      match scalarOf ty with
-      | some (n, mk) =>
-        match off with
-        | .imm o =>
-          if o ≥ 2 ^ 63 then return #[pathFault p "load at a negative offset"]
-          if o + n > S then return #[pathFault p "load out of bounds"]
-          let ls := (Array.range n).map fun i => ({ space := as, alloc := al, off := o + i } : Loc)
-          let bs := (← ls.toList.mapM (p.byte shared init)).toArray
-          let v ← mk (← concatBytes bs)
-          let (r, rc) := addConstReads ls p.reads p.rcond
-          exploreUntil c L shared init stop fuel
-            { p with reads := r, rcond := rc, th := { th with regs := th.regs.setIfInBounds dst v } }
-        | x =>
-          if S < n then return #[pathFault p "load out of bounds"]
-          let cnt := S / n
-          let word (j : Nat) : DM Arg := do
-            concatBytes (← (List.range n).mapM fun i =>
-              p.byte shared init { space := as, alloc := al, off := j * n + i }).toArray
-          -- the element at each index (an `ite` chain, 0 when none matches: the obligation
-          -- excludes it)
-          let (hitOf, more) ← gatherSel n cnt x
-          let acc ← (List.range cnt).foldlM (fun acc jj => do
-            let j := cnt - 1 - jj
-            dm (·.ite (8 * n) (← hitOf j) (← word j) acc)) (Arg.imm 0)
-          let v ← mk acc
-          let (r, rc) ← gatherReads p as al n cnt hitOf
-          exploreUntil c L shared init stop fuel
-            { p with obls := p.obls ++ more, reads := r, rcond := rc,
-                     th := { th with regs := th.regs.setIfInBounds dst v } }
-      | none =>
-        let some n := codecSize c.L ty | throw "load of an unsupported type"
-        match off with
-        | .imm o =>
-          if o ≥ 2 ^ 63 then return #[pathFault p "load at a negative offset"]
-          if o + n > S then return #[pathFault p "load out of bounds"]
-          let ls := (Array.range n).map fun i => ({ space := as, alloc := al, off := o + i } : Loc)
-          let bs := (← ls.toList.mapM (p.byte shared init)).toArray
-          let v ← decodeBytes c.L ty bs
-          let (r, rc) := addConstReads ls p.reads p.rcond
-          exploreUntil c L shared init stop fuel
-            { p with reads := r, rcond := rc, th := { th with regs := th.regs.setIfInBounds dst v } }
-        | x =>
-          if S < n then return #[pathFault p "load out of bounds"]
-          let cnt := S / n
-          let (hitOf, more) ← gatherSel n cnt x
-          let bs ← gatherBytes (fun off => p.byte shared init { space := as, alloc := al, off }) n cnt hitOf
-          let v ← decodeBytes c.L ty bs
-          let (r, rc) ← gatherReads p as al n cnt hitOf
-          exploreUntil c L shared init stop fuel
-            { p with obls := p.obls ++ more, reads := r, rcond := rc,
-                     th := { th with regs := th.regs.setIfInBounds dst v } }
+      let res ← match scalarOf ty with
+        | some (n, mk) => matLoadElem shared init as al S n mk off p
+        | none =>
+          let some n := codecSize c.L ty | throw "load of an unsupported type"
+          sharedLoadElem shared init as al S n (decodeBytes c.L ty)
+            (fun hitOf cnt => do
+              let bs ← gatherBytes (fun off => p.byte shared init { space := as, alloc := al, off }) n cnt hitOf
+              decodeBytes c.L ty bs) off p
+      match res with
+      | .error why => pure #[pathFault p why]
+      | .ok (v, p') =>
+        exploreUntil c L shared init stop fuel { p' with th := { th with regs := th.regs.setIfInBounds dst v } }
     | .store ty v ptr th =>
       let .ptr as al off := ptr | throw "store address"
       unless 0 < as && as ≤ 3 do throw "store address space"
       if as == 2 then return #[pathFault p "write to read-only constant memory"]
       let some S := L.sizes.get? (as, al) | throw "store to an unknown allocation"
-      match scalarOf ty with
-      | some (n, _) =>
-        match off with
-        | .imm o =>
-          if o ≥ 2 ^ 63 then return #[pathFault p "store at a negative offset"]
-          if o + n > S then return #[pathFault p "store out of bounds"]
-          let bs ← storeBytes ty v n
-          let (w, wo, wc) := (List.range n).foldl (fun (w, wo, wc) i =>
-            let l : Loc := { space := as, alloc := al, off := o + i }
-            (w.insert l bs[i]!, if w.contains l then wo else wo.push l, wc.insert l (.imm 1)))
-            (p.writes, p.worder, p.wcond)
-          exploreUntil c L shared init stop fuel { p with th, writes := w, worder := wo, wcond := wc }
-        | x =>
-          if S < n then return #[pathFault p "store out of bounds"]
-          let bs ← storeBytes ty v n
-          let cnt := S / n
-          let (hitOf, more) ← selOf "store" n cnt x
-          let (w, wo, wc) ← scatterStore shared init p bs as al n cnt hitOf
-          exploreUntil c L shared init stop fuel
-            { p with th, obls := p.obls ++ more, writes := w, worder := wo, wcond := wc }
-      | none =>
-        let some n := codecSize c.L ty | throw "store of an unsupported type"
-        match off with
-        | .imm o =>
-          if o ≥ 2 ^ 63 then return #[pathFault p "store at a negative offset"]
-          if o + n > S then return #[pathFault p "store out of bounds"]
-          let bs ← encodeBytes c.L ty v n
-          let (w, wo, wc) := (List.range n).foldl (fun (w, wo, wc) i =>
-            let l : Loc := { space := as, alloc := al, off := o + i }
-            (w.insert l bs[i]!, if w.contains l then wo else wo.push l, wc.insert l (.imm 1)))
-            (p.writes, p.worder, p.wcond)
-          exploreUntil c L shared init stop fuel { p with th, writes := w, worder := wo, wcond := wc }
-        | x =>
-          if S < n then return #[pathFault p "store out of bounds"]
-          let bs ← encodeBytes c.L ty v n
-          let cnt := S / n
-          let (hitOf, more) ← selOf "store" n cnt x
-          let (w, wo, wc) ← scatterStore shared init p bs as al n cnt hitOf
-          exploreUntil c L shared init stop fuel
-            { p with th, obls := p.obls ++ more, writes := w, worder := wo, wcond := wc }
+      let res ← match scalarOf ty with
+        | some (n, _) => sharedStoreBytes shared init as al S n (storeBytes ty v n) off p
+        | none =>
+          let some n := codecSize c.L ty | throw "store of an unsupported type"
+          sharedStoreBytes shared init as al S n (encodeBytes c.L ty v n) off p
+      match res with
+      | .error why => pure #[pathFault p why]
+      | .ok p' => exploreUntil c L shared init stop fuel { p' with th }
 
 /-- Explore thread state `p` to the end of the interval. -/
 def explore (c : Code) (L : Launch) (shared : Std.HashMap Loc Arg)
@@ -1005,8 +930,7 @@ structure MAcc where
 def mergeOne (acc : MAcc) (pe : Path × PEnd) : DM MAcc := do
   let (p, e) := pe
   let pc ← dm (·.all p.conds.toList)
-  let obls ← p.obls.toList.foldlM (fun obls (o, why) => do
-    pure (obls.push (← dm (·.imp pc o), why))) acc.obls
+  let obls ← mergePathObls pc p.obls acc.obls
   let reads := p.reads.fold (·.insert ·) acc.reads
   let wset := p.worder.foldl (·.insert ·) acc.wset
   let regions := acc.regions ++ p.regions
@@ -1038,17 +962,9 @@ def merge (shared : Std.HashMap Loc Arg) (init : Loc → DM Arg) (ps : Array (Pa
     | e => pure e
   -- written bytes: each live path's value, or the byte as it was
   let worder := writeOrder live
-  let writes ← worder.toList.mapM fun l => do
-    let vs ← live.toList.mapM fun (p, _) => p.byte shared init l
-    pure (l, ← chain 8 cs vs.toArray)
-  let wcond ← worder.toList.foldlM (fun (wc : Std.HashMap Loc Arg) l => do
-    let wcs := live.map fun (p, _) => p.wcond.getD l (.imm 0)
-    let g ← if wcs.all (· == .imm 1) then pure (.imm 1) else chain 1 cs wcs
-    pure (wc.insert l g)) {}
-  let rcond ← a.reads.toList.foldlM (fun (rc : Std.HashMap Loc Arg) l => do
-    let rcs := live.map fun (p, _) => p.rcond.getD l (.imm 0)
-    let g ← if rcs.all (· == .imm 1) then pure (.imm 1) else chain 1 cs rcs
-    pure (rc.insert l g)) {}
+  let writes ← mergeWrites shared init cs live worder
+  let wcond ← mergeConds cs live (·.wcond) worder.toList {}
+  let rcond ← mergeConds cs live (·.rcond) a.reads.toList {}
   let barFlags := live.foldl (fun acc (p, _) => acc &&& p.barFlags) 3
   pure { endAt, th, writes := writes.toArray
          reads := a.reads, wset := a.wset, wcond, rcond, regions := a.regions, obls := a.obls,

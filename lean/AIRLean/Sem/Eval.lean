@@ -1,4 +1,5 @@
 import Std.Data.HashMap
+import AIRLean.IR.LowerDefs
 import AIRLean.Sem.Ops
 import AIRLean.Sem.Events
 
@@ -766,10 +767,7 @@ end
 
 /-! ## Preparing a module -/
 
-def valTy : Value → Ty
-  | .local _ t | .global _ t | .int t _ | .float t _ | .null t | .undef t | .poison t
-  | .zero t | .agg t _ | .cexpr t _ => t
-  | .md _ => .metadata
+abbrev valTy : Value → Ty := AIRLean.IR.Lower.valueTy
 
 def isScalar : Ty → Bool
   | .int _ | .float _ | .ptr .. => true
@@ -789,6 +787,10 @@ def isPhi : Op → Bool
   | .phi _ => true
   | _ => false
 
+private def isFloatBinOp : BinOp → Bool
+  | .fadd | .fsub | .fmul | .fdiv | .frem => true
+  | _ => false
+
 /-- How a call of a declared function with arguments `args` is executed. -/
 def syncOf (callee : String) (args : Array Opnd) : Option Sync :=
   if callee.startsWith "air.wg.barrier" then some (.barrier false)
@@ -798,10 +800,9 @@ def syncOf (callee : String) (args : Array Opnd) : Option Sync :=
     some (.simd callee (args.map fun | .const _ => true | .reg _ => false))
   else if callee.startsWith "air.atomic.fence" then some .fence
   else if callee.startsWith "air.atomic." ||
-      callee.startsWith "air.load.system_coherent." ||
-      callee.startsWith "air.store.system_coherent." ||
-      callee.startsWith "air.load.device_coherent." ||
-      callee.startsWith "air.store.device_coherent." then some (.atomic callee)
+      callee.startsWith "air.load.system_coherent." || callee.startsWith "air.store.system_coherent." ||
+      callee.startsWith "air.load.device_coherent." || callee.startsWith "air.store.device_coherent." then
+    some (.atomic callee)
   else none
 
 /-- The scheduling key of a call site in a block with reverse-post-order index `rpo` at `line`:
@@ -889,24 +890,17 @@ def constVal : Nat → Value → R Val
       | some p => pure p
       | none => throw (.unsupported s!"global @{g}")
     | .cexpr _ (.gep src ib base idx) => do
-      let b ← constVal n base
-      let is ← idx.mapM (constVal n)
-      ops.gep (mod.resolve src) (if ib then ["inbounds"] else []) b is.toArray
+      ops.gep (mod.resolve src) (if ib then ["inbounds"] else []) (← constVal n base) (← idx.mapM (constVal n)).toArray
     | .cexpr ty (.cast op x) => do
-      let some c := castop? op | throw (.unsupported s!"constant expression {op}")
-      let xv ← constVal n x
-      castVal ops c [] (mod.resolve (valTy x)) (mod.resolve ty) (← poisonOf mod ty) xv
-    -- binary, compare and select constant expressions: through the same lane functions as the
-    -- instructions
+      let some c := IR.Lower.parseCastOp? op | throw (.unsupported s!"constant expression {op}")
+      castVal ops c [] (mod.resolve (valTy x)) (mod.resolve ty) (← poisonOf mod ty) (← constVal n x)
     | .cexpr _ (.bin op fl a b) => do
-      let x ← constVal n a
-      let y ← constVal n b
-      match op, laneOf (mod.resolve (valTy a)) with
-      | .fadd, .float k | .fsub, .float k | .fmul, .float k | .fdiv, .float k | .frem, .float k =>
-        lift2 (fbinLane ops op fl k) x y
-      | .fadd, _ | .fsub, _ | .fmul, _ | .fdiv, _ | .frem, _ =>
-        throw (.unsupported "float constant expression on a non-float type")
-      | _, lane => lift2 (ibinLane ops op fl lane) x y
+      let x ← constVal n a; let y ← constVal n b
+      let lane := laneOf (mod.resolve (valTy a))
+      if isFloatBinOp op then match lane with
+        | .float k => lift2 (fbinLane ops op fl k) x y
+        | _ => throw (.unsupported "float constant expression on a non-float type")
+      else lift2 (ibinLane ops op fl lane) x y
     | .cexpr _ (.icmp p a b) => do
       lift2 (icmpLane ops p (laneOf (mod.resolve (valTy a)))) (← constVal n a) (← constVal n b)
     | .cexpr _ (.fcmp p a b) => do
@@ -968,11 +962,11 @@ def prepFn (fns : Std.HashMap String (Nat × Nat)) (f : Function) : PFn := Id.ru
   let prepOp (lbl : String) (ins : Instr) : R POp := do
     let rty := mod.resolve ins.ty
     match ins.op with
-    | .bin op a b => match op with
-      | .fadd | .fsub | .fmul | .fdiv | .frem => match lane a with
+    | .bin op a b =>
+      if isFloatBinOp op then match lane a with
         | .float k => pure (.fbin op ins.flags k (← opnd a) (← opnd b))
         | _ => throw (.unsupported "float operation on a non-float type")
-      | _ => pure (.ibin op ins.flags (lane a) (← opnd a) (← opnd b))
+      else pure (.ibin op ins.flags (lane a) (← opnd a) (← opnd b))
     | .fneg a => match lane a with
       | .float k => pure (.fneg ins.flags k (← opnd a))
       | _ => throw (.unsupported "fneg on a non-float type")
@@ -983,12 +977,10 @@ def prepFn (fns : Std.HashMap String (Nat × Nat)) (f : Function) : PFn := Id.ru
       | _ => throw (.unsupported "fcmp on a non-float type")
     | .select c t e => pure (.select (← opnd c) (← opnd t) (← opnd e) (← poisonOf mod rty))
     | .cast op v dst =>
-      pure (.cast op ins.flags (mod.resolve (valTy v)) (mod.resolve dst) (← opnd v)
-        (← poisonOf mod dst))
+      pure (.cast op ins.flags (mod.resolve (valTy v)) (mod.resolve dst) (← opnd v) (← poisonOf mod dst))
     | .phi _ => throw (.unsupported "phi after a non-phi instruction")
     | .gep src base idx =>
-      pure (.gep (mod.resolve src) ins.flags (← opnd base) (← idx.mapM opnd).toArray
-        (← poisonOf mod rty))
+      pure (.gep (mod.resolve src) ins.flags (← opnd base) (← idx.mapM opnd).toArray (← poisonOf mod rty))
     | .load ty ptr al => pure (.load (mod.resolve ty) (← opnd ptr) al)
     | .store v ptr al => pure (.store (mod.resolve (valTy v)) (← opnd v) (← opnd ptr) al)
     | .alloca ty cnt al => pure (.alloca (mod.resolve ty) (← cnt.mapM opnd) al)
@@ -1005,27 +997,19 @@ def prepFn (fns : Std.HashMap String (Nat × Nat)) (f : Function) : PFn := Id.ru
     | .condbr c t e => pure (.condbr (← opnd c) (← edge lbl t) (← edge lbl e))
     | .switch c d cases =>
       let w := match lane c with | .int w => w | _ => 64
-      if w > 64 then
-        if cases.any (fun kl => kl.1 < 0 || kl.1 ≥ 2 ^ 64) then
-          throw (.unsupported s!"switch on i{w} case outside 64 bits")
-        else
-          pure (.switch (← opnd c) (← edge lbl d)
-            (← cases.mapM fun kl => do pure (UInt64.ofNat kl.1.toNat, ← edge lbl kl.2)).toArray)
+      if w > 64 && cases.any (fun kl => kl.1 < 0 || kl.1 ≥ 2 ^ 64) then
+        throw (.unsupported s!"switch on i{w} case outside 64 bits")
       else
+        let keyOf (k : Int) := if w > 64 then UInt64.ofNat k.toNat else intBits w k
         pure (.switch (← opnd c) (← edge lbl d)
-          (← cases.mapM fun kl => do pure (intBits w kl.1, ← edge lbl kl.2)).toArray)
+          (← cases.mapM fun kl => do pure (keyOf kl.1, ← edge lbl kl.2)).toArray)
     | .ret v => pure (.ret (← v.mapM opnd))
     | .unreachable => pure (.fault .unreachable)
     | .extractelement v i => pure (.extractelement (← opnd v) (← opnd i) (← poisonOf mod rty))
-    | .insertelement v e i =>
-      pure (.insertelement (← opnd v) (← opnd e) (← opnd i) (← poisonOf mod rty))
+    | .insertelement v e i => pure (.insertelement (← opnd v) (← opnd e) (← opnd i) (← poisonOf mod rty))
     | .shufflevector a b mask =>
-      let ud := match undefLeaf (laneOf rty) with
-        | some u => u
-        | none => unset
-      let lanes (v : Value) : Nat := match mod.resolve (valTy v) with
-        | .vec n _ => n
-        | _ => 0
+      let ud := (undefLeaf (laneOf rty)).getD unset
+      let lanes (v : Value) : Nat := match mod.resolve (valTy v) with | .vec n _ => n | _ => 0
       pure (.shufflevector (← opnd a) (← opnd b) (Shuf.make mask.toArray (lanes a) (lanes b)) ud)
     | .extractvalue a idx => pure (.extractvalue (← opnd a) idx)
     | .insertvalue a e idx => pure (.insertvalue (← opnd a) (← opnd e) idx)
@@ -1035,17 +1019,13 @@ def prepFn (fns : Std.HashMap String (Nat × Nat)) (f : Function) : PFn := Id.ru
   let mut code : Array PI := #[]
   for b in f.blocks do
     for ins in b.instrs.extract (nphis b) b.instrs.size do
-      let op := match prepOp b.label ins with
-        | .ok o => o
-        | .error e => .fault e
+      let op := match prepOp b.label ins with | .ok o => o | .error e => .fault e
       let isFastLlvm : Bool := match ins.op with
-        | .call callee _ _ _ =>
-          callee.startsWith "llvm." && (ins.flags.contains "fast" || ins.flags.contains "afn")
+        | .call callee _ _ _ => callee.startsWith "llvm." && (ins.flags.contains "fast" || ins.flags.contains "afn")
         | _ => false
       let approxNote : UInt8 := if ops.approx ins then noteApprox else 0
       let fmNote : UInt8 := if approxNote != 0 && isFastLlvm then noteFastMath else 0
-      code := code.push { op, dst := regOf ins.res, line := ins.line,
-                          note := approxNote ||| fmNote }
+      code := code.push { op, dst := regOf ins.res, line := ins.line, note := approxNote ||| fmNote }
     if !(b.instrs.back?.any (isTerm ·.op)) then
       code := code.push { op := .fault (.unsupported s!"block %{b.label} without a terminator"),
                           line := (b.instrs.back?.map (·.line)).getD f.line }
@@ -1098,16 +1078,14 @@ def resume (t : Thread) (v : Option Val) : Thread :=
 /-! ## Theorems -/
 
 /-- Splitting a budget: running `n + k` steps is running `n`, then `k` more if no event came. -/
-theorem run_add {σ α} (ops : Ops σ) (p : Prog) (hook : Hook α) (n k : Nat) (t : Thread) (m : σ)
-    (acc : α) :
+theorem run_add {σ α} (ops : Ops σ) (p : Prog) (hook : Hook α) (n k : Nat) (t : Thread) (m : σ) (acc : α) :
     run ops p hook (n + k) t m acc = match run ops p hook n t m acc with
       | .next t m acc => run ops p hook k t m acc
       | o => o := by
   induction n generalizing t m acc with
   | zero => simp [run]
   | succ n ih =>
-    rw [Nat.succ_add]
-    simp only [run]
+    rw [Nat.succ_add]; simp only [run]
     cases step ops p hook t m acc with
     | next t m acc => exact ih t m acc
     | stop => rfl
@@ -1116,8 +1094,7 @@ theorem run_add {σ α} (ops : Ops σ) (p : Prog) (hook : Hook α) (n k : Nat) (
 theorem run_mono {σ α} (ops : Ops σ) (p : Prog) (hook : Hook α) {n : Nat} (k : Nat)
     {t : Thread} {m : σ} {acc : α} {e : ThreadEvent} {t' : Thread} {m' : σ} {acc' : α}
     (h : run ops p hook n t m acc = .stop e t' m' acc') :
-    run ops p hook (n + k) t m acc = .stop e t' m' acc' := by
-  rw [run_add, h]
+    run ops p hook (n + k) t m acc = .stop e t' m' acc' := by rw [run_add, h]
 
 /-- The trace hook only observes: with any hook, a run ends with the same event, thread and
 memory as with any other. -/
@@ -1128,9 +1105,7 @@ def Out.forget {σ α} : Out σ α → Option ThreadEvent × Thread × σ
 theorem step_hook_irrelevant {σ α β} (ops : Ops σ) (p : Prog) (h₁ : Hook α) (h₂ : Hook β)
     (t : Thread) (m : σ) (a : α) (b : β) :
     (step ops p h₁ t m a).forget = (step ops p h₂ t m b).forget := by
-  unfold step
-  dsimp only
-  repeat' (first | rfl | split)
+  unfold step; dsimp only; repeat' (first | rfl | split)
 
 /-- The trace hook only observes: whatever the hook, a run ends with the same event, thread and
 memory. -/
@@ -1141,14 +1116,11 @@ theorem run_hook_irrelevant {σ α β} (ops : Ops σ) (p : Prog) (h₁ : Hook α
   | zero => rfl
   | succ n ih =>
     have hs := step_hook_irrelevant ops p h₁ h₂ t m a b
-    simp only [run]
-    revert hs
+    simp only [run]; revert hs
     cases step ops p h₁ t m a <;> cases step ops p h₂ t m b <;>
       simp only [Out.forget, Prod.mk.injEq, reduceCtorEq, false_and, false_implies]
-    · rintro ⟨-, rfl, rfl⟩
-      exact ih _ _ _ _
-    · rintro ⟨h, rfl, rfl⟩
-      simp_all
+    · rintro ⟨-, rfl, rfl⟩; exact ih _ _ _ _
+    · rintro ⟨h, rfl, rfl⟩; simp_all
 
 theorem writeAll_other (r : Array Val) (vs : List (Nat × Val)) (d : Nat)
     (h : d ∉ vs.map Prod.fst) : (writeAll r vs)[d]? = r[d]? := by
@@ -1156,8 +1128,7 @@ theorem writeAll_other (r : Array Val) (vs : List (Nat × Val)) (d : Nat)
   | nil => rfl
   | cons dv vs ih =>
     simp only [List.map_cons, List.mem_cons, not_or] at h
-    show (writeAll (r.setIfInBounds dv.1 dv.2) vs)[d]? = r[d]?
-    rw [ih _ h.2, Array.getElem?_setIfInBounds_ne (Ne.symm h.1)]
+    exact (ih _ h.2).trans (Array.getElem?_setIfInBounds_ne (Ne.symm h.1))
 
 theorem writeAll_get (r : Array Val) (vs : List (Nat × Val)) (d : Nat) (v : Val)
     (hnd : (vs.map Prod.fst).Nodup) (hm : (d, v) ∈ vs) (hd : d < r.size) :
@@ -1166,39 +1137,28 @@ theorem writeAll_get (r : Array Val) (vs : List (Nat × Val)) (d : Nat) (v : Val
   | nil => simp at hm
   | cons dv vs ih =>
     simp only [List.map_cons, List.nodup_cons] at hnd
-    show (writeAll (r.setIfInBounds dv.1 dv.2) vs)[d]? = some v
-    rcases List.mem_cons.mp hm with he | hm
-    · subst he
-      rw [writeAll_other _ _ _ hnd.1, Array.getElem?_setIfInBounds_self_of_lt hd]
+    rcases List.mem_cons.mp hm with rfl | hm
+    · exact (writeAll_other _ _ _ hnd.1).trans (Array.getElem?_setIfInBounds_self_of_lt hd)
     · exact ih _ hnd.2 hm (by simpa using hd)
 
 theorem applyMoves_eq (regs : Array Val) (ms : List (Nat × Opnd)) :
     applyMoves regs ms = writeAll regs (ms.map fun ds => (ds.1, fetch regs ds.2)) := by
-  match ms with
-  | [] => rfl
-  | [_] => rfl
-  | [_, _] => rfl
-  | _ :: _ :: _ :: _ => rfl
+  match ms with | [] | [_] | [_, _] | _ :: _ :: _ :: _ => rfl
 
 /-- Phi moves are parallel: with distinct destinations, each destination receives the value its
 source had *before* the edge, whatever the order of the phis. -/
 theorem applyMoves_get (regs : Array Val) (ms : List (Nat × Opnd)) (d : Nat) (s : Opnd)
     (hnd : (ms.map Prod.fst).Nodup) (hm : (d, s) ∈ ms) (hd : d < regs.size) :
-    (applyMoves regs ms)[d]? = some (fetch regs s) := by
-  rw [applyMoves_eq]
-  apply writeAll_get _ _ _ _ _ _ hd
-  · simpa [List.map_map, Function.comp_def] using hnd
-  · exact List.mem_map.mpr ⟨(d, s), hm, rfl⟩
+    (applyMoves regs ms)[d]? = some (fetch regs s) :=
+  applyMoves_eq regs ms ▸ writeAll_get _ _ _ _ (by simpa [List.map_map, Function.comp_def] using hnd)
+    (List.mem_map.mpr ⟨(d, s), hm, rfl⟩) hd
 
 /-- Registers that are no phi destination keep their value. -/
 theorem applyMoves_other (regs : Array Val) (ms : List (Nat × Opnd)) (d : Nat)
-    (h : d ∉ ms.map Prod.fst) : (applyMoves regs ms)[d]? = regs[d]? := by
-  rw [applyMoves_eq]
-  apply writeAll_other
-  simpa [List.map_map, Function.comp_def] using h
+    (h : d ∉ ms.map Prod.fst) : (applyMoves regs ms)[d]? = regs[d]? :=
+  applyMoves_eq regs ms ▸ writeAll_other _ _ _ (by simpa [List.map_map, Function.comp_def] using h)
 
-/-- `%a = phi [%b, ...]; %b = phi [%a, ...]` swaps `a` and `b` (sequential assignment would
-copy one into the other). -/
+/-- `%a = phi [%b, ...]; %b = phi [%a, ...]` swaps `a` and `b`. -/
 theorem phi_swap (x a b : Val) :
     applyMoves #[x, a, b] [(1, .reg 2), (2, .reg 1)] = #[x, b, a] := rfl
 

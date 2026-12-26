@@ -39,19 +39,23 @@ def Dag.Cons (d : Dag) (V : Nat → PBV) (m0 mf : Loc → UInt8) : Prop :=
     (∀ o, d.opq.get? k = some o →
       (V k).bv.toNat = (o.evalA V d.nodes[k].a d.nodes[k].b d.nodes[k].c).toNat % 2 ^ o.width)
 
+/-- The value `evalArr` gives node `k`, which is `n`, from the values `get` of the earlier nodes. -/
+def Dag.valN (d : Dag) (m0 mf : Loc → UInt8) (get : Nat → PBV) (k : Nat) (n : Node) : PBV :=
+  match n.op with
+  | .var =>
+    match d.inputs.get? k, d.outputs.get? k, d.opq.get? k with
+    | some l, _, _ => ⟨BitVec.ofNat n.w (m0 l).toNat⟩
+    | none, some l, _ => ⟨BitVec.ofNat n.w (mf l).toNat⟩
+    | none, none, some o => ⟨BitVec.ofNat n.w (o.evalA get n.a n.b n.c).toNat⟩
+    | none, none, none => ⟨BitVec.ofNat n.w 0⟩
+  | _ => ⟨n.sem k (fun _ => 0) get⟩
+
+def Dag.valAt (d : Dag) (m0 mf : Loc → UInt8) (get : Nat → PBV) (k : Nat) : PBV :=
+  d.valN m0 mf get k d.nodes[k]!
+
 /-- The node values for memories `m0`, `mf` (`Launch.Dag.evalC` with outputs). -/
 def Dag.evalArr (d : Dag) (m0 mf : Loc → UInt8) : Array PBV :=
-  (List.range d.nodes.size).foldl (fun vals k =>
-    let n := d.nodes[k]!
-    let get := getA vals
-    vals.push <| match n.op with
-      | .var =>
-        match d.inputs.get? k, d.outputs.get? k, d.opq.get? k with
-        | some l, _, _ => ⟨BitVec.ofNat n.w (m0 l).toNat⟩
-        | none, some l, _ => ⟨BitVec.ofNat n.w (mf l).toNat⟩
-        | none, none, some o => ⟨BitVec.ofNat n.w (o.evalA get n.a n.b n.c).toNat⟩
-        | none, none, none => ⟨BitVec.ofNat n.w 0⟩
-      | _ => ⟨n.sem k (fun _ => 0) get⟩) #[]
+  (List.range d.nodes.size).foldl (fun vals k => vals.push (d.valAt m0 mf (getA vals) k)) #[]
 
 def Dag.evalV (d : Dag) (m0 mf : Loc → UInt8) : Nat → PBV := getA (d.evalArr m0 mf)
 
@@ -88,20 +92,6 @@ theorem Dag.Cons.mono (h : d.Sub d') (hc : d'.Cons V m0 mf) : d.Cons V m0 mf := 
   exact ⟨c1, c2, fun l hl => c3 l (hi ▸ hl), fun l hl => c4 l (ho ▸ hl), fun o ho' => c5 o (hq ▸ ho')⟩
 
 /-! ## The values of the nodes -/
-
-/-- The value `evalArr` gives node `k`, which is `n`, from the values `get` of the earlier nodes. -/
-def Dag.valN (d : Dag) (m0 mf : Loc → UInt8) (get : Nat → PBV) (k : Nat) (n : Node) : PBV :=
-  match n.op with
-  | .var =>
-    match d.inputs.get? k, d.outputs.get? k, d.opq.get? k with
-    | some l, _, _ => ⟨BitVec.ofNat n.w (m0 l).toNat⟩
-    | none, some l, _ => ⟨BitVec.ofNat n.w (mf l).toNat⟩
-    | none, none, some o => ⟨BitVec.ofNat n.w (o.evalA get n.a n.b n.c).toNat⟩
-    | none, none, none => ⟨BitVec.ofNat n.w 0⟩
-  | _ => ⟨n.sem k (fun _ => 0) get⟩
-
-def Dag.valAt (d : Dag) (m0 mf : Loc → UInt8) (get : Nat → PBV) (k : Nat) : PBV :=
-  d.valN m0 mf get k d.nodes[k]!
 
 /-- The first `n` values of a table filled in order by `F`. -/
 def preVals (F : (Nat → PBV) → Nat → PBV) (n : Nat) : Array PBV :=
@@ -331,20 +321,14 @@ theorem cmp_val {op : Op} {aw : Nat} {a b r : Arg} (hn : op ≠ .var) (h : d.cmp
 
 theorem zext_val {aw w : Nat} {a r : Arg} (h : d.zext aw w a = (d', r)) :
     d.Sub d' ∧ ∀ V m0 mf, d'.Cons V m0 mf → r.val V w = (a.val V aw).setWidth w := by
-  unfold Dag.zext at h
-  split at h
-  · simp only [Prod.mk.injEq] at h; obtain ⟨rfl, rfl⟩ := h
-    subst aw
-    exact ⟨Dag.Sub.refl _, fun V _ _ _ => (BitVec.setWidth_eq _).symm⟩
+  unfold Dag.zext at h; split at h
+  · obtain ⟨rfl, rfl⟩ := Prod.mk.inj h; subst aw; exact ⟨Dag.Sub.refl _, fun _ _ _ _ => (BitVec.setWidth_eq _).symm⟩
   · exact node_val (by simp) h
 
 theorem sext_val {aw w : Nat} {a r : Arg} (h : d.sext aw w a = (d', r)) :
     d.Sub d' ∧ ∀ V m0 mf, d'.Cons V m0 mf → r.val V w = (a.val V aw).signExtend w := by
-  unfold Dag.sext at h
-  split at h
-  · simp only [Prod.mk.injEq] at h; obtain ⟨rfl, rfl⟩ := h
-    subst aw
-    exact ⟨Dag.Sub.refl _, fun V _ _ _ => (BitVec.signExtend_eq _).symm⟩
+  unfold Dag.sext at h; split at h
+  · obtain ⟨rfl, rfl⟩ := Prod.mk.inj h; subst aw; exact ⟨Dag.Sub.refl _, fun _ _ _ _ => (BitVec.signExtend_eq _).symm⟩
   · exact node_val (by simp) h
 
 theorem ite_val {w : Nat} {c a b r : Arg} (h : d.ite w c a b = (d', r)) :
@@ -702,25 +686,19 @@ theorem and1_val {a b r : Arg} (h : d.and1 a b = (d', r)) :
     d.Sub d' ∧ ∀ V m0 mf, d'.Cons V m0 mf → (holds V r ↔ holds V a ∧ holds V b) := by
   unfold Dag.and1 at h
   split at h
-  · simp only [Prod.mk.injEq] at h; obtain ⟨rfl, rfl⟩ := h
-    exact ⟨Dag.Sub.refl _, fun V _ _ _ => by simp [holds_imm]⟩
-  · simp only [Prod.mk.injEq] at h; obtain ⟨rfl, rfl⟩ := h
-    exact ⟨Dag.Sub.refl _, fun V _ _ _ => by simp [holds_imm]⟩
+  · obtain ⟨rfl, rfl⟩ := Prod.mk.inj h; exact ⟨Dag.Sub.refl _, fun V _ _ _ => by simp [holds_imm]⟩
+  · obtain ⟨rfl, rfl⟩ := Prod.mk.inj h; exact ⟨Dag.Sub.refl _, fun V _ _ _ => by simp [holds_imm]⟩
   · obtain ⟨hs, hv⟩ := bin_val (by simp) h
-    refine ⟨hs, fun V m0 mf hc => ?_⟩
-    simp only [holds, hv V m0 mf hc, Node.sem, BitVec.getLsbD_and, Bool.and_eq_true]
+    exact ⟨hs, fun V m0 mf hc => by simp only [holds, hv V m0 mf hc, Node.sem, BitVec.getLsbD_and, Bool.and_eq_true]⟩
 
 theorem or1_val {a b r : Arg} (h : d.or1 a b = (d', r)) :
     d.Sub d' ∧ ∀ V m0 mf, d'.Cons V m0 mf → (holds V r ↔ holds V a ∨ holds V b) := by
   unfold Dag.or1 at h
   split at h
-  · simp only [Prod.mk.injEq] at h; obtain ⟨rfl, rfl⟩ := h
-    exact ⟨Dag.Sub.refl _, fun V _ _ _ => by simp [holds_imm]⟩
-  · simp only [Prod.mk.injEq] at h; obtain ⟨rfl, rfl⟩ := h
-    exact ⟨Dag.Sub.refl _, fun V _ _ _ => by simp [holds_imm]⟩
+  · obtain ⟨rfl, rfl⟩ := Prod.mk.inj h; exact ⟨Dag.Sub.refl _, fun V _ _ _ => by simp [holds_imm]⟩
+  · obtain ⟨rfl, rfl⟩ := Prod.mk.inj h; exact ⟨Dag.Sub.refl _, fun V _ _ _ => by simp [holds_imm]⟩
   · obtain ⟨hs, hv⟩ := bin_val (by simp) h
-    refine ⟨hs, fun V m0 mf hc => ?_⟩
-    simp only [holds, hv V m0 mf hc, Node.sem, BitVec.getLsbD_or, Bool.or_eq_true]
+    exact ⟨hs, fun V m0 mf hc => by simp only [holds, hv V m0 mf hc, Node.sem, BitVec.getLsbD_or, Bool.or_eq_true]⟩
 
 theorem imp_val {a b r : Arg} (h : d.imp a b = (d', r)) :
     d.Sub d' ∧ ∀ V m0 mf, d'.Cons V m0 mf → (holds V r ↔ (holds V a → holds V b)) := by
@@ -899,55 +877,42 @@ private theorem mant_log2_le (k : IR.FKind) (hk : k ≠ .double) (x : UInt64) :
     · exact (Nat.log2_lt (Nat.ne_of_gt hpos)).2 hlt
   omega
 
-private theorem inf_eq_of_lt (k : IR.FKind) (hk : k ≠ .double) {a b : UInt64}
+private theorem inf_eq_of_lt (k : IR.FKind) (_hk : k ≠ .double) {a b : UInt64}
     (ha : a.toNat < 2 ^ k.bits) (hb : b.toNat < 2 ^ k.bits)
     (hia : Sem.Float.isInf k a = true) (hib : Sem.Float.isInf k b = true)
     (hneg : Sem.Float.neg k a = Sem.Float.neg k b) : a = b := by
-  have hbits : ∀ (m : Nat) (sb am : UInt64),
-      m + 1 ≤ 64 → sb.toNat = 2 ^ m → am.toNat = 2 ^ m - 1 →
-      a.toNat < 2 ^ (m + 1) → b.toNat < 2 ^ (m + 1) →
-      a &&& am = b &&& am → (a &&& sb != 0) = (b &&& sb != 0) → a = b := by
-    intro m sb am hm hsb ham ha' hb' hlow hsgn
-    have hmod : a.toNat % 2 ^ m = b.toNat % 2 ^ m := by
-      have := congrArg UInt64.toNat hlow
-      simpa only [UInt64.toNat_and, ham, Nat.and_two_pow_sub_one_eq_mod] using this
-    have hdiv_val : ∀ x : UInt64, x.toNat < 2 ^ (m + 1) →
-        x.toNat / 2 ^ m = if 2 ^ m ≤ x.toNat then 1 else 0 := fun x hx => by
-      have hpow : 2 ^ (m + 1) = 2 * 2 ^ m := by rw [Nat.pow_succ]; omega
-      have hpos : 0 < 2 ^ m := Nat.two_pow_pos m
-      by_cases hle : 2 ^ m ≤ x.toNat
-      · simp only [hle, ↓reduceIte]; exact Nat.div_eq_of_lt_le (by omega) (by omega)
-      · simp only [hle, ↓reduceIte]; exact Nat.div_eq_of_lt (by omega)
-    have hmsb : ∀ x : UInt64, x.toNat < 2 ^ (m + 1) → ((x &&& sb != 0) = true ↔ 2 ^ m ≤ x.toNat) := fun x hx => by
-      have hpos : 0 < 2 ^ m := Nat.two_pow_pos m
-      have hand : x.toNat &&& 2 ^ m = if 2 ^ m ≤ x.toNat then 2 ^ m else 0 := by
-        apply Nat.eq_of_testBit_eq; intro j
-        rw [Nat.testBit_and, Nat.testBit_two_pow]
-        by_cases hjm : m = j
-        · subst hjm; rw [Nat.testBit_eq_decide_div_mod_eq, hdiv_val x hx]
-          by_cases hle : 2 ^ m ≤ x.toNat <;> simp [hle, Nat.testBit_two_pow]
-        · by_cases hle : 2 ^ m ≤ x.toNat <;> simp [hle, hjm]
-      have hne0 : (x &&& sb != 0) = true ↔ (x &&& sb).toNat ≠ 0 := by
-        simp [bne_iff_ne, ← UInt64.toNat_inj]
-      rw [hne0, UInt64.toNat_and, hsb, hand]; split <;> omega
-    have hge : 2 ^ m ≤ a.toNat ↔ 2 ^ m ≤ b.toNat := by
-      rw [← hmsb a ha', ← hmsb b hb', hsgn]
-    have hda := Nat.div_add_mod a.toNat (2 ^ m); have hdb := Nat.div_add_mod b.toNat (2 ^ m)
-    rw [hdiv_val a ha'] at hda; rw [hdiv_val b hb'] at hdb
-    apply UInt64.toNat_inj.mp
-    by_cases ha_ge : 2 ^ m ≤ a.toNat
-    · have hb_ge := hge.mp ha_ge; simp only [ha_ge, hb_ge, ↓reduceIte, Nat.mul_one] at hda hdb; omega
-    · have hb_ge := mt hge.mpr ha_ge; simp only [ha_ge, hb_ge, ↓reduceIte, Nat.mul_zero, Nat.zero_add] at hda hdb; omega
-  cases k with
-  | half | bfloat =>
-    simp only [Sem.Float.isInf, Sem.Float.absMask, Sem.Float.infBits, beq_iff_eq] at hia hib
-    simp only [Sem.Float.neg, Sem.Float.signBit] at hneg
-    exact hbits 15 0x8000 0x7FFF (by omega) rfl rfl ha hb (hia.trans hib.symm) hneg
-  | float =>
-    simp only [Sem.Float.isInf, Sem.Float.absMask, Sem.Float.infBits, beq_iff_eq] at hia hib
-    simp only [Sem.Float.neg, Sem.Float.signBit] at hneg
-    exact hbits 31 0x80000000 0x7FFFFFFF (by omega) rfl rfl ha hb (hia.trans hib.symm) hneg
-  | double => exact absurd rfl hk
+  have hm : k.bits = (k.bits - 1) + 1 := by cases k <;> decide
+  have hsb : (Sem.Float.signBit k).toNat = 2 ^ (k.bits - 1) := by cases k <;> decide
+  have ham : (Sem.Float.absMask k).toNat = 2 ^ (k.bits - 1) - 1 := by cases k <;> decide
+  have hlow : a.toNat % 2 ^ (k.bits - 1) = b.toNat % 2 ^ (k.bits - 1) := by
+    simp only [Sem.Float.isInf, beq_iff_eq] at hia hib
+    have h := congrArg UInt64.toNat (hia.trans hib.symm)
+    simpa only [UInt64.toNat_and, ham, Nat.and_two_pow_sub_one_eq_mod] using h
+  have hbitm : ∀ x : UInt64, (x &&& Sem.Float.signBit k != 0) = x.toNat.testBit (k.bits - 1) := fun x => by
+    have hne : (x &&& Sem.Float.signBit k != 0) = true ↔ (x &&& Sem.Float.signBit k).toNat ≠ 0 := by
+      simp [bne_iff_ne, ← UInt64.toNat_inj]
+    refine Bool.eq_iff_iff.mpr (hne.trans ?_)
+    rw [UInt64.toNat_and, hsb]
+    cases htb : x.toNat.testBit (k.bits - 1)
+    · simp only [Bool.false_eq_true, iff_false, Classical.not_not]
+      apply Nat.eq_of_testBit_eq; intro j
+      rw [Nat.testBit_and, Nat.testBit_two_pow, Nat.zero_testBit]
+      by_cases hj : k.bits - 1 = j
+      · subst hj; simp [htb]
+      · simp [hj]
+    · simp only [iff_true]; intro h0
+      have := congrArg (fun v => v.testBit (k.bits - 1)) h0
+      simp [Nat.testBit_and, Nat.testBit_two_pow, htb] at this
+  have htbM : a.toNat.testBit (k.bits - 1) = b.toNat.testBit (k.bits - 1) := by
+    simpa only [Sem.Float.neg, hbitm] using hneg
+  apply UInt64.toNat_inj.mp; apply Nat.eq_of_testBit_eq; intro i
+  rcases Nat.lt_trichotomy i (k.bits - 1) with hlt | rfl | hgt
+  · have := congrArg (fun n => n.testBit i) hlow
+    simpa only [Nat.testBit_mod_two_pow, hlt, decide_true, Bool.true_and] using this
+  · exact htbM
+  · have hge : k.bits ≤ i := by omega
+    have hpow : 2 ^ k.bits ≤ 2 ^ i := Nat.pow_le_pow_right (by omega) hge
+    rw [Nat.testBit_lt_two_pow (Nat.lt_of_lt_of_le ha hpow), Nat.testBit_lt_two_pow (Nat.lt_of_lt_of_le hb hpow)]
 
 private theorem flush_toNat_lt (k : IR.FKind) (x : UInt64) (hx : x.toNat < 2 ^ k.bits) :
     (Sem.Float.flush k x).toNat < 2 ^ k.bits := by

@@ -2214,3 +2214,23 @@ end AxiomAudit
   AIRLean.Cmd.NativeChecks.checkExitCode_valid
   AIRLean.Cmd.NativeChecks.envScript_sets_dyld
   AIRLean.Cmd.NativeChecks.completionScript_supported_shells
+  -- PR-3 Core AIR Lowering & Shared EvalDomain
+  AIRLean.IR.Lower.canonICmp_concrete_eq
+  AIRLean.IR.Lower.canonFCmp_concrete_eq
+  AIRLean.IR.Lower.lowerIntMinMax_sem
+  AIRLean.IR.Lower.lowerIntClamp_sem
+  AIRLean.IR.Lower.lowerAirAbs_sem
+  AIRLean.IR.Lower.lowerExpect_sem
+  AIRLean.IR.EvalDomain.liftVec1M_rel
+  AIRLean.IR.EvalDomain.liftVec2M_rel
+  AIRLean.IR.EvalDomain.evalShuffleM_rel
+  AIRLean.IR.EvalDomain.extractAggAt_rel
+  AIRLean.IR.EvalDomain.insertAggAt_rel
+  AIRLean.IR.EvalDomain.selectValM_rel
+  AIRLean.IR.EvalDomain.evalGepM_rel
+  AIRLean.IR.EvalDomain.planGep_gepOffset
+  AIRLean.IR.EvalDomain.evalMinMax_rel
+  AIRLean.IR.EvalDomain.evalClamp_rel
+  AIRLean.IR.EvalDomain.evalIntConvert_rel
+  AIRLean.IR.EvalDomain.applyMoves_rel
+  AIRLean.IR.EvalDomain.evalSwitchChainM_rel

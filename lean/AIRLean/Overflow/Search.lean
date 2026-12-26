@@ -1,5 +1,8 @@
 import AIRLean.Overflow.Solve
 import AIRLean.Overflow.Lower
+import AIRLean.IR.LowerDefs
+import AIRLean.IR.EvalDomainDefs
+import AIRLean.IR.CFG
 import Lean.Data.Json
 
 /-!
@@ -12,11 +15,9 @@ address stays inside a buffer of at most `cap` bytes, under the kernel's own pat
 conditions and the realism assumptions of docs/analyses.md; then the smallest such buffer found
 by coordinate descent, the operation that wrapped first and the other products that can wrap.
 
-Invoked natively by `Cmd.OverflowCheck` (contract fixtures in
-`tests/fixtures/lean_answers/overflow.json`, tested by `CmdTest.NativeSuite` and
-`tests/test_contracts.py`): terms are constructed deterministically (`Overflow/Term.lean`) and
-dispatched to CaDiCaL (`Overflow/Solve.lean`). Its results are SUSPECT leads, never verdicts: a
-wrap at recorded sizes is DEFINITE only through `definite_sound` (`lean/Cmd/OverflowCheck.lean`).
+Invoked natively by `Cmd.OverflowCheck`: terms are constructed deterministically
+(`Overflow/Term.lean`) and dispatched to CaDiCaL (`Overflow/Solve.lean`). Its results are SUSPECT
+leads, never verdicts: a wrap at recorded sizes is DEFINITE only through `definite_sound`.
 -/
 
 namespace AIRLean.OvfSearch
@@ -51,13 +52,10 @@ def unionA {α} [Inhabited α] (cmp : α → α → _root_.Ordering) (xs ys : Ar
   if ys.isEmpty then return xs
   if xs.isEmpty then return ys
   let mut out := Array.mkEmpty (xs.size + ys.size)
-  let mut i := 0
-  let mut j := 0
+  let mut i := 0; let mut j := 0
   while i < xs.size || j < ys.size do
-    if i ≥ xs.size then
-      out := out.push ys[j]!; j := j + 1
-    else if j ≥ ys.size then
-      out := out.push xs[i]!; i := i + 1
+    if i ≥ xs.size then out := out.push ys[j]!; j := j + 1
+    else if j ≥ ys.size then out := out.push xs[i]!; i := i + 1
     else match cmp xs[i]! ys[j]! with
       | .lt => out := out.push xs[i]!; i := i + 1
       | .gt => out := out.push ys[j]!; j := j + 1
@@ -84,8 +82,7 @@ structure Meta where
   under : Bool := false
   deriving Inhabited
 
-def Meta.merge (ms : List Meta) : Meta :=
-  match ms with
+def Meta.merge : List Meta → Meta
   | [] => {}
   | [m] => m
   | m :: rest => rest.foldl (init := m) fun a b =>
@@ -186,9 +183,7 @@ abbrev EnvL := List (String × String)
 def envSet (env : EnvL) (k v : String) : EnvL :=
   ((env.filter (·.1 != k)) ++ [(k, v)]).mergeSort fun a b => a.1 ≤ b.1
 
-inductive MemoE where
-  | prog
-  | done (v : Option Val)
+inductive MemoE where | prog | done (v : Option Val)
 
 /-! ## The analysis of one kernel -/
 
@@ -223,8 +218,6 @@ structure Ctx where
   trace : Option IO.FS.Handle
   allocaStores : Std.HashMap (String × Int) (Nat × Array Value) := {}
   escapingAllocas : Std.HashSet String := {}
-  /-- definitions being lowered, outermost first: past `MAX_DEPTH` the access is undecided
-  (bounds recursion depth to avoid stack overflow) -/
   depth : Nat := 0
 
 structure St where
@@ -244,7 +237,6 @@ structure St where
   loopcond : Std.HashMap String (Option BoolV) := {}
   work : Nat := 0
   typeErr : Option String := none
-  /-- the LRAT checks of the `unsat` answers so far (`solveProg`) -/
   proofs : Array (Task Bool) := #[]
 
 abbrev M := ReaderT Ctx (BM St)
@@ -257,38 +249,31 @@ def bail {α} (msg : String) : M α := throw (.bail msg)
 `pat` does not follow a word character (a regex's `\b`). -/
 def occurrences (s pat : String) (wordStart : Bool := false) : List String := Id.run do
   let parts := (s.splitOn pat).toArray
-  let mut out := #[]
-  let mut pre := ""
+  let mut out := #[]; let mut pre := ""
   for i in [1:parts.size] do
     pre := if i == 1 then parts[0]! else pre ++ pat ++ parts[i - 1]!
-    let ok := !wordStart || match pre.toList.getLast? with
-      | some c => !(c.isAlphanum || c == '_')
-      | none => true
+    let ok := !wordStart || match pre.toList.getLast? with | some c => !(c.isAlphanum || c == '_') | none => true
     if ok then out := out.push (pat.intercalate (parts.toList.drop i))
   return out.toList
 
 def digits (s : String) : String := String.ofList (s.toList.takeWhile Char.isDigit)
-
 def dropS (s : String) (n : Nat) : String := String.ofList (s.toList.drop n)
 
 /-- `!N` at the start of `s`. -/
 def mdRef? (s : String) : Option String :=
-  if s.startsWith "!" && !(digits (dropS s 1)).isEmpty then some ("!" ++ digits (dropS s 1)) else none
+  let d := digits (dropS s 1)
+  if s.startsWith "!" && !d.isEmpty then some ("!" ++ d) else none
 
-/-- `file:line` of a `!dbg` attachment: the innermost location's line and the file of its
-scope chain (`DbgResolver.loc`). -/
+/-- `file:line` of a `!dbg` attachment: innermost line and file of its scope chain. -/
 def dbgLoc (md : Std.HashMap String String) (ref : Option String) : Option String := do
-  let ref ← ref
-  let t ← md.get? ref
-  -- DILocation\(line: (\d+)(?:, column: \d+)?, scope: (!\d+)
-  let m? := (occurrences t "DILocation(line: ").findSome? fun post =>
+  let t ← md.get? (← ref)
+  let (line, scope0) ← (occurrences t "DILocation(line: ").findSome? fun post =>
     let line := digits post
     if line.isEmpty then none else
     let rest := dropS post line.length
-    let rest := if rest.startsWith ", column: " && !(digits (dropS rest 10)).isEmpty then
-        dropS rest (10 + (digits (dropS rest 10)).length) else rest
+    let colD := digits (dropS rest 10)
+    let rest := if rest.startsWith ", column: " && !colD.isEmpty then dropS rest (10 + colD.length) else rest
     if rest.startsWith ", scope: " then (mdRef? (dropS rest 9)).map (line, ·) else none
-  let (line, scope0) ← m?
   let mut scope := scope0
   for _ in [0:32] do
     let st ← md.get? scope
@@ -313,61 +298,57 @@ def zxE (x w : Nat) : M Nat := if w < EXW then zeroExt (EXW - w) x else pure x
 def isConstIV (iv : IntV) : M Bool := do
   return iv.mt.leaves.isEmpty && iv.mt.loops.isEmpty && (← isConst iv.W)
 
-def constValW (t : Nat) : M Int := do
-  let n ← nd t
-  return sx n.p n.w
-
+def constValW (t : Nat) : M Int := do let n ← nd t; return sx n.p n.w
 def constVal (iv : IntV) : M Int := constValW iv.W
-
-def isZero (iv : IntV) : M Bool := do
-  return (← isConstIV iv) && (← constVal iv) == 0
+def isZero (iv : IntV) : M Bool := do return (← isConstIV iv) && (← constVal iv) == 0
 
 def cint (v : Int) (w : Nat) : M IntV := do
-  let W ← const v w
-  let E ← const v EXW
-  return IntV.mk' W E w {} (bitLen v.natAbs + 1) true (some 's')
+  return IntV.mk' (← const v w) (← const v EXW) w {} (bitLen v.natAbs + 1) true (some 's')
 
-def side (e : Nat) : M Nat :=
-  modifyGetThe St fun s => (s.side.size, { s with side := s.side.push e })
-
-def guard (e : Nat) : M Nat :=
-  modifyGetThe St fun s => (s.guards.size, { s with guards := s.guards.push e })
+def side (e : Nat) : M Nat := modifyGetThe St fun s => (s.side.size, { s with side := s.side.push e })
+def guard (e : Nat) : M Nat := modifyGetThe St fun s => (s.guards.size, { s with guards := s.guards.push e })
+def freshN : M Nat := modifyGetThe St fun s => (s.fresh + 1, { s with fresh := s.fresh + 1 })
 
 def guardExpr (gids : List Nat) : M (Option Nat) := do
   if gids.isEmpty then return none
   let gs := (← getThe St).guards
   return some (← andT (gids.toArray.map (gs[·]!)))
 
-def freshN : M Nat :=
-  modifyGetThe St fun s => (s.fresh + 1, { s with fresh := s.fresh + 1 })
-
 def opRec (ins : Instr) (E W w : Nat) (what : String) (operands : List IntV) : M Nat := do
   let mut opnds := #[]
-  for o in operands do
-    if !(← isConstIV o) then opnds := opnds.push (o.E, o.W)
+  for o in operands do if !(← isConstIV o) then opnds := opnds.push (o.E, o.W)
   let flags := (ins.flags.filter fun f => f == "nsw" || f == "nuw").mergeSort
   modifyGetThe St fun s => (s.ops.size,
     { s with ops := s.ops.push { line := ins.line, dbg := ins.md.lookup "dbg", what, E, W, w, opnds },
              opFlags := s.opFlags.push flags })
 
-def layoutR {α} (r : R α) : M α :=
-  match r with
+def layoutR {α} : R α → M α
   | .ok a => pure a
   | .error f => throw (.unsup s!"layout: {repr f}")
 
 def allocSize (t : Ty) : M Nat := do return (← layoutR ((← read).L.info t)).alloc
-def storeSize (t : Ty) : M Nat := do return (← layoutR ((← read).L.info t)).size
-
 def unsignedType (tn : String) : Bool :=
   ["u", "unsigned", "size_t", "bool"].any fun p => tn.startsWith p
+
+private def mkVecM (n : Nat) (f : Nat → M (Option Val)) : M (Option Val) := do
+  return some (.vec (← EvalDomain.mapRangeM n fun i _ => f i))
+
+private def isSkipIntrinsic (nm : String) : Bool :=
+  match IR.Lower.classifyIntrinsic nm with
+  | .nop | .lifetime _ | .builtinGetter "is_uniform" => true
+  | _ => false
+
+private def argInfo (root : Nat) (dft : String) : M (Option KernelArg × String × Bool) := do
+  let ka := (← read).k.args[root]?
+  let nm := match ka with | some a => if a.name.isEmpty then dft else a.name | none => dft
+  return (ka, nm, !unsignedType ((ka.map (·.typeName)).getD ""))
 
 def leaf (key desc kind : String) (w : Nat) (signed : Bool) (data : Bool := false)
     (recorded : Option Int := none) : M IntV := do
   let lf ← match (← getThe St).leaves.get? key with
     | some lf => pure lf
     | none => do
-      let x ← var key w
-      let lf : Leaf := { key, desc, kind, w, signed, var := x, recorded }
+      let lf : Leaf := { key, desc, kind, w, signed, var := ← var key w, recorded }
       modifyThe St fun s => { s with leaves := s.leaves.insert key lf }
       pure lf
   let E ← if signed then sxE lf.var w else zxE lf.var w
@@ -378,25 +359,20 @@ def leaf (key desc kind : String) (w : Nat) (signed : Bool) (data : Bool := fals
       if signed && (kind == "const" || kind == "fc") || (kind == "free" && key.startsWith "p:") then
         sides := sides.push (← side (← ge (T E) (I 0)))
       if w > 40 then
-        let a ← ge (T E) (I (-(2 ^ 40)))
-        let b ← lt (T E) (I (2 ^ 40))
-        sides := sides.push (← side (← andT #[a, b]))
+        sides := sides.push (← side (← andT #[← ge (T E) (I (-(2 ^ 40))), ← lt (T E) (I (2 ^ 40))]))
       modifyThe St fun s => { s with leafside := s.leafside.insert key sides }
       pure sides
   let mt := ({ leaves := #[key], data } : Meta).plus (side := sides)
   let ext := some (if signed then 's' else 'z')
-  if w > 40 then return IntV.mk' lf.var E w mt 41 true ext
-  return IntV.mk' lf.var E w mt (if signed then w else w + 1) true ext
+  return IntV.mk' lf.var E w mt (if w > 40 then 41 else if signed then w else w + 1) true ext
 
 def freshLeaf (pre : String) (w : Nat) (signed : Bool := true) (data : Bool := false)
     (kind : String := "free") (desc : Option String := none) : M IntV := do
-  let n ← freshN
-  let key := s!"{pre}#{n}"
+  let key := s!"{pre}#{← freshN}"
   leaf key (desc.getD key) kind w signed data
 
 def freshBool (data : Bool := false) : M Val := do
-  let n ← freshN
-  let b ← var s!"b#{n}" 1
+  let b ← var s!"b#{← freshN}" 1
   return .bool { B := b, mt := { data }, X := b }
 
 def opaqueV (ty : Ty) (data : Bool := false) : M (Option Val) := do
@@ -404,15 +380,11 @@ def opaqueV (ty : Ty) (data : Bool := false) : M (Option Val) := do
   | .int bits =>
     if bits == 1 then return some (← freshBool data)
     return some (.int (← freshLeaf "v" bits (data := data) (kind := if data then "data" else "call")))
-  | .vec n (.int bits) =>
-    let mut lanes := #[]
-    for _ in [0:n] do lanes := lanes.push (← opaqueV (.int bits) data)
-    return some (.vec lanes)
+  | .vec n (.int bits) => mkVecM n fun _ => opaqueV (.int bits) data
   | .ptr _ as => return some (.ptr { root := none, off := ← cint 0 64, space := as, terms := #[] })
   | _ => return none
 
-def mkPtr (root : Option Root) (off : IntV) (space : Nat) (terms : Option (Array IntV) := none) :
-    PtrV :=
+def mkPtr (root : Option Root) (off : IntV) (space : Nat) (terms : Option (Array IntV) := none) : PtrV :=
   { root, off, space, terms := terms.getD #[off] }
 
 def nullPtr (space : Nat) : M Val := do return .ptr (mkPtr none (← cint 0 64) space)
@@ -423,18 +395,13 @@ def mulExact (aE aeb bE beb : Nat) : M (Nat × Nat) := do
     if m > EXW then bail "exact product too wide"
     return (← mul (T aE) (T bE), m)
   let m := max m 2
-  let x ← extract (m - 1) 0 aE
-  let y ← extract (m - 1) 0 bE
-  let p ← mul (T x) (T y)
+  let p ← mul (T (← extract (m - 1) 0 aE)) (T (← extract (m - 1) 0 bE))
   return (← signExt (EXW - m) p, m)
 
 def scaleExact (a : IntV) (c : Int) : M (Nat × Nat) := do
   return (← mul (T a.E) (I c), a.eb + bitLen c.natAbs)
 
-def range64 (E : Nat) : M Nat := do
-  let a ← ge (T E) (I (-(2 ^ 63)))
-  let b ← lt (T E) (I (2 ^ 63))
-  andT #[a, b]
+def range64 (E : Nat) : M Nat := do andT #[← ge (T E) (I (-(2 ^ 63))), ← lt (T E) (I (2 ^ 63))]
 
 /-! ### CFG (`FnAnalysis._cfg`) -/
 
@@ -453,15 +420,10 @@ def dominates (a b : String) : M Bool := return dominatesIn (← read).idom a b
 def edgeDominates (d t a : String) : M Bool := do
   if !(← dominates t a) then return false
   let c ← read
-  return ((c.pred.getD t #[]).all fun p => p == d || dominatesIn c.idom t p)
+  return (c.pred.getD t #[]).all fun p => p == d || dominatesIn c.idom t p
 
 def succOf (b : Block) : Array String :=
-  let s := match b.instrs.back?.map (·.op) with
-    | some (.br t) => #[t]
-    | some (.condbr _ t f) => #[t, f]
-    | some (.switch _ d cs) => #[d] ++ cs.toArray.map (fun (x : Int × String) => x.2)
-    | _ => #[]
-  s.foldl (fun acc x => if acc.contains x then acc else acc.push x) #[]
+  ((b.instrs.back?.map (fun i => IR.CFG.termTargets i.op)).getD []).eraseDups.toArray
 
 structure Cfg where
   succ : Std.HashMap String (Array String)
@@ -473,12 +435,9 @@ structure Cfg where
 
 def buildCfg (f : Function) : Cfg := Id.run do
   let mut succ : Std.HashMap String (Array String) := {}
-  let mut keys : Array String := #[]
-  for b in f.blocks do
-    succ := succ.insert b.label (succOf b)
-    keys := keys.push b.label
-  let mut pred : Std.HashMap String (Array String) := {}
-  for k in keys do pred := pred.insert k #[]
+  let keys := f.blocks.map (·.label)
+  for b in f.blocks do succ := succ.insert b.label (succOf b)
+  let mut pred : Std.HashMap String (Array String) := keys.foldl (fun m k => m.insert k #[]) {}
   for a in keys do
     for x in succ.getD a #[] do pred := pred.insert x ((pred.getD x #[]).push a)
   let entry := keys[0]!
@@ -488,20 +447,14 @@ def buildCfg (f : Function) : Cfg := Id.run do
   while !stack.isEmpty do
     let (n, i) := stack.back!
     let ss := succ.getD n #[]
-    let mut j := i
-    let mut pushed := false
+    let mut j := i; let mut pushed := false
     while j < ss.size do
-      let x := ss[j]!
-      j := j + 1
+      let x := ss[j]!; j := j + 1
       if !seen.contains x then
         seen := seen.insert x
-        stack := stack.set! (stack.size - 1) (n, j)
-        stack := stack.push (x, 0)
-        pushed := true
-        break
-    if !pushed then
-      post := post.push n
-      stack := stack.pop
+        stack := (stack.set! (stack.size - 1) (n, j)).push (x, 0)
+        pushed := true; break
+    if !pushed then post := post.push n; stack := stack.pop
   let rpo := post.reverse
   let reach : Std.HashSet String := rpo.foldl (·.insert ·) {}
   let mut num : Std.HashMap String Nat := {}
@@ -515,29 +468,23 @@ def buildCfg (f : Function) : Cfg := Id.run do
       if ps.isEmpty then continue
       let mut new := ps[0]!
       for p in ps.extract 1 ps.size do
-        let mut a := p
-        let mut b := new
+        let mut a := p; let mut b := new
         while a != b do
           while num.getD a 0 > num.getD b 0 do a := idom.getD a a
           while num.getD b 0 > num.getD a 0 do b := idom.getD b b
         new := a
-      if idom.get? n != some new then
-        idom := idom.insert n new
-        changed := true
+      if idom.get? n != some new then idom := idom.insert n new; changed := true
   let mut loops : Std.HashMap String Loop := {}
   for b in rpo do
     for h in succ.getD b #[] do
       if idom.contains h && dominatesIn idom h b then
         let lp := (loops.get? h).getD { header := h, body := ({} : Std.HashSet String).insert h, latches := #[] }
-        let mut body := lp.body
-        let mut work := #[b]
+        let mut body := lp.body; let mut work := #[b]
         while !work.isEmpty do
-          let x := work.back!
-          work := work.pop
+          let x := work.back!; work := work.pop
           if body.contains x then continue
           body := body.insert x
-          for p in pred.getD x #[] do
-            if reach.contains p then work := work.push p
+          for p in pred.getD x #[] do if reach.contains p then work := work.push p
         loops := loops.insert h { lp with body, latches := lp.latches.push b }
   let mut loopsOf : Std.HashMap String (Array String) := {}
   for (h, lp) in loops.toList do
@@ -547,9 +494,7 @@ def buildCfg (f : Function) : Cfg := Id.run do
 /-! ### Values (`FnAnalysis.v` and the instructions) -/
 
 def safeE {α} (x : M (Option α)) : M (Option α) :=
-  tryCatch x fun e => match e with
-    | .tool _ => throw e
-    | _ => pure none
+  tryCatch x fun | .tool m => throw (.tool m) | _ => pure none
 
 def bopStr : BinOp → String
   | .add => "add" | .sub => "sub" | .mul => "mul" | .sdiv => "sdiv" | .udiv => "udiv"
@@ -557,28 +502,20 @@ def bopStr : BinOp → String
   | .and => "and" | .or => "or" | .xor => "xor" | .fadd => "fadd" | .fsub => "fsub"
   | .fmul => "fmul" | .fdiv => "fdiv" | .frem => "frem"
 
-def isLocal (v : Value) (n : String) : Bool :=
-  match v with
-  | .local x _ => x == n
-  | _ => false
-
+def isLocal (v : Value) (n : String) : Bool := match v with | .local x _ => x == n | _ => false
 def valStr (v : Value) : String := reprStr v
 
 /-- The operand values of a cast or `icmp` instruction inspected by signedness inference. -/
 def userArgs (i : Instr) : List Value :=
-  match i.op with
-  | .cast _ v _ => [v]
-  | .icmp _ a b => [a, b]
-  | _ => []
+  match i.op with | .cast _ v _ => [v] | .icmp _ a b => [a, b] | _ => []
 
 private def trailingZerosAux (defs : Std.HashMap String Instr) : Nat → Value → Nat
   | _, .int _ v =>
     if v == 0 then 64 else Id.run do
       let mut n := 0
-      let x := v
-      while (x >>> n) % 2 == 0 do n := n + 1
+      while (v >>> n) % 2 == 0 do n := n + 1
       return n
-  | 0, .local _ _ => 0
+  | 0, _ => 0
   | fuel + 1, .local name _ =>
     match defs.get? name with
     | some ins => match ins.op with
@@ -592,10 +529,7 @@ private def trailingZerosAux (defs : Std.HashMap String Instr) : Nat → Value �
 
 /-- `_trailing_zeros`. -/
 def trailingZeros (defs : Std.HashMap String Instr) (val : Value) (depth : Nat := 0) : Nat :=
-  if depth > 4 then
-    match val with
-    | .int _ _ => trailingZerosAux defs 0 val
-    | _ => 0
+  if depth > 4 then match val with | .int _ _ => trailingZerosAux defs 0 val | _ => 0
   else trailingZerosAux defs (5 - depth) val
 
 def invariant (val : Value) (lp : Loop) : M Bool := do
@@ -604,9 +538,7 @@ def invariant (val : Value) (lp : Loop) : M Bool := do
   | .local name _ =>
     let c ← read
     if c.params.contains name then return true
-    match c.blockOf.get? name with
-    | some b => return !lp.body.contains b
-    | none => return false
+    return match c.blockOf.get? name with | some b => !lp.body.contains b | none => false
   | _ => return false
 
 /-- A loop-invariant element step of a pointer induction variable (`_GepStep`), or a value. -/
@@ -626,7 +558,7 @@ def ivSigned (phiRes : String) (inc : List (Value × String)) (lp : Loop) : M Bo
           names := names.insert n
   for b in lp.body.toList do
     for i in ((c.blocks.get? b).map (·.instrs)).getD #[] do
-      if (userArgs i).any fun a => match a with | .local n _ => names.contains n | _ => false then
+      if (userArgs i).any fun | .local n _ => names.contains n | _ => false then
         match i.op with
         | .cast .sext _ _ => return true
         | .icmp p _ _ => if p == .slt || p == .sle || p == .sgt || p == .sge then return true
@@ -641,35 +573,28 @@ def ivStep (phiRes : String) (back : List (Value × String)) (lp : Loop) : M (Op
     let some d := c.defs.get? n | return none
     match d.op with
     | .bin bop a b =>
-      if bop == .add || bop == .sub then
-        if isLocal a phiRes && (← invariant b lp) then
-          steps := steps.push (some (b, bop == .sub), none); continue
-        if bop == .add && isLocal b phiRes && (← invariant a lp) then
-          steps := steps.push (some (a, false), none); continue
-        return none
-      return none
+      if (bop == .add || bop == .sub) && isLocal a phiRes && (← invariant b lp) then
+        steps := steps.push (some (b, bop == .sub), none)
+      else if bop == .add && isLocal b phiRes && (← invariant a lp) then
+        steps := steps.push (some (a, false), none)
+      else return none
     | .gep _ base [idx] =>
-      if isLocal base phiRes && (← invariant idx lp) then
-        steps := steps.push (none, some d); continue
-      return none
+      if isLocal base phiRes && (← invariant idx lp) then steps := steps.push (none, some d)
+      else return none
     | _ => return none
   if steps.isEmpty then return none
   match steps[0]! with
   | (none, some d) =>
     let .gep src _ [idx] := d.op | return none
-    for s in steps do
-      match s with
-      | (none, some d2) =>
-        let .gep _ _ [idx2] := d2.op | return none
-        if valStr idx2 != valStr idx then return none
-      | _ => return none
-    return some (.gep idx (← allocSize src))
+    if steps.all (fun
+        | (none, some d2) => (match d2.op with | .gep _ _ [idx2] => valStr idx2 == valStr idx | _ => false)
+        | _ => false) then
+      return some (.gep idx (← allocSize src))
+    return none
   | (some (fv, fneg), _) =>
-    for s in steps do
-      match s with
-      | (some (v, neg), _) => if valStr v != valStr fv || neg != fneg then return none
-      | _ => return none
-    return some (.val fv fneg)
+    if steps.all fun | (some (v, neg), _) => valStr v == valStr fv && neg == fneg | _ => false then
+      return some (.val fv fneg)
+    return none
   | _ => return none
 
 def kvar (h : String) (env : EnvL) : M (Nat × Array Nat) := do
@@ -679,69 +604,53 @@ def kvar (h : String) (env : EnvL) : M (Nat × Array Nat) := do
     | none => do
       let k ← var s!"k_{h}" EXW
       modifyThe St fun s => { s with kvars := s.kvars.insert h k }
-      let a ← ge (T k) (I 0)
-      let b ← lt (T k) (I TWO32)
-      let sid ← side (← andT #[a, b])
+      let sid ← side (← andT #[← ge (T k) (I 0), ← lt (T k) (I TWO32)])
       modifyThe St fun s => { s with ksid := s.ksid.insert h sid }
       pure k
   let sid := (← getThe St).ksid.getD h 0
   if env.lookup h == some "prev" then return (← sub (T k) (I 1), #[sid])
   return (k, #[sid])
 
+private def foldSelPairs (sels : Array Nat) (pairs : Array (Nat × Nat)) : M (Nat × Nat) := do
+  let (a0, b0) := pairs.back!
+  let mut a := a0; let mut b := b0
+  for k in [0:sels.size] do
+    let i := sels.size - 1 - k
+    let (xa, xb) := pairs[i]!
+    a ← ite sels[i]! xa a; b ← ite sels[i]! xb b
+  return (a, b)
+
 def choiceIntBool (vals : Array Val) : M (Option Val) := do
   let n ← freshN
-  let mut sels := #[]
-  for i in [0:vals.size - 1] do sels := sels.push (← var s!"sel#{n}_{i}" 1)
+  let sels ← EvalDomain.mapRangeM (vals.size - 1) fun i _ => var s!"sel#{n}_{i}" 1
   modifyThe St fun s => { s with selectors := s.selectors ++ sels }
-  let mut gids := #[]
-  for i in [0:vals.size] do
-    let mut lits := #[]
-    for x in sels.extract 0 i do lits := lits.push (← notT x)
+  let gids ← EvalDomain.mapRangeM vals.size fun i _ => do
+    let mut lits ← (sels.extract 0 i).mapM notT
     if i < sels.size then lits := lits.push sels[i]!
-    gids := gids.push (← guard (← andT lits))
-  let metaOf : Val → Meta
-    | .int x => x.mt | .bool x => x.mt | _ => {}
-  let metas := (vals.zip gids).toList.map fun (x, g) => (metaOf x).guarded g
+    guard (← andT lits)
+  let metaOf : Val → Meta | .int x => x.mt | .bool x => x.mt | _ => {}
+  let mt := Meta.merge ((vals.zip gids).toList.map fun (x, g) => (metaOf x).guarded g)
   match vals.back! with
-  | .int last =>
-    let mut W := last.W
-    let mut E := last.E
-    for k in [0:sels.size] do
-      let i := sels.size - 1 - k
-      let .int x := vals[i]! | return none
-      W ← ite sels[i]! x.W W
-      E ← ite sels[i]! x.E E
+  | .int _ =>
+    let some pairs := vals.mapM (fun | .int x => some (x.W, x.E) | _ => none) | return none
+    let (W, E) ← foldSelPairs sels pairs
     let w := match vals[0]! with | .int x => x.w | _ => 0
     let eb := vals.foldl (fun m x => match x with | .int x => max m x.eb | _ => m) 0
-    return some (.int (IntV.mk' W E w (Meta.merge metas) eb))
-  | .bool last =>
-    let mut B := last.B
-    let mut X := last.X
-    for k in [0:sels.size] do
-      let i := sels.size - 1 - k
-      let .bool x := vals[i]! | return none
-      B ← ite sels[i]! x.B B
-      X ← ite sels[i]! x.X X
-    return some (.bool { B, mt := Meta.merge metas, X })
+    return some (.int (IntV.mk' W E w mt eb))
+  | .bool _ =>
+    let some pairs := vals.mapM (fun | .bool x => some (x.B, x.X) | _ => none) | return none
+    let (B, X) ← foldSelPairs sels pairs
+    return some (.bool { B, mt, X })
   | _ => return none
 
 def icmpV (pred : ICmp) (a b : IntV) : M BoolV := do
-  let ex := T a.E
-  let ey := T b.E
-  let X ← match pred with
-    | .eq => eq ex ey
-    | .ne => ne ex ey
-    | .slt | .ult => lt ex ey
-    | .sgt | .ugt => gt ex ey
-    | .sle | .ule => le ex ey
-    | .sge | .uge => ge ex ey
-  let x := T a.W
-  let y := T b.W
-  let B ← match pred with
-    | .eq => eq x y | .ne => ne x y | .slt => lt x y | .sle => le x y | .sgt => gt x y
-    | .sge => ge x y | .ult => ult x y | .ule => ule x y | .ugt => ugt x y | .uge => uge x y
-  let X := if a.mt.ops.isEmpty && b.mt.ops.isEmpty then B else X
-  return { B, mt := Meta.merge [a.mt, b.mt], X }
+  let (p, a, b) := IR.Lower.canonICmpPair pred a b
+  let ex := T a.E; let ey := T b.E; let x := T a.W; let y := T b.W
+  let X ← match p with
+    | .eq => eq ex ey | .ne => ne ex ey | .slt | .ult => lt ex ey | _ => le ex ey
+  let B ← match p with
+    | .eq => eq x y | .ne => ne x y | .slt => lt x y | .sle => le x y | .ult => ult x y | _ => ule x y
+  return { B, mt := Meta.merge [a.mt, b.mt], X := if a.mt.ops.isEmpty && b.mt.ops.isEmpty then B else X }
 
 def BoolV.both (b : BoolV) : M Nat := if b.X == b.B then pure b.B else andT #[b.B, b.X]
 
@@ -754,49 +663,36 @@ def lanewise (a b : Option Val) (fn : Val → Val → M (Option Val)) : M (Optio
   match a, b with
   | some (.vec la), some (.vec lb) =>
     if la.size != lb.size then return none
-    let mut out := #[]
-    for (x, y) in la.zip lb do
-      match x, y with
-      | some x, some y => out := out.push (← fn x y)
-      | _, _ => out := out.push none
-    return some (.vec out)
+    return some (.vec (← (la.zip lb).mapM fun | (some x, some y) => fn x y | _ => pure none))
   | some (.vec _), _ | _, some (.vec _) => return none
   | some a, some b => fn a b
   | _, _ => return none
 
 def binopInt (op : String) (a b : IntV) (w : Nat) (ins : Instr) : M IntV := do
   let mt := Meta.merge [a.mt, b.mt]
-  let narrow := w ≤ 32
   let mut eb := max a.eb b.eb + 1
-  let mut W := 0
-  let mut E := 0
-  if op == "add" then
-    W ← add (T a.W) (T b.W); E ← add (T a.E) (T b.E)
-  else if op == "sub" then
-    W ← sub (T a.W) (T b.W); E ← sub (T a.E) (T b.E)
-  else if op == "mul" then
+  let mut W := 0; let mut E := 0
+  match op with
+  | "add" => W ← add (T a.W) (T b.W); E ← add (T a.E) (T b.E)
+  | "sub" => W ← sub (T a.W) (T b.W); E ← sub (T a.E) (T b.E)
+  | "mul" =>
     W ← mul (T a.W) (T b.W)
     let (e, eb') ← if ← isConstIV b then scaleExact a (← constVal b)
       else if ← isConstIV a then scaleExact b (← constVal a)
       else mulExact a.E a.eb b.E b.eb
     E := e; eb := eb'
-  else if op == "shl" then
+  | "shl" =>
     W ← bin .shl (T a.W) (T b.W)
     if ← isConstIV b then
       let c ← constVal b
       if !(0 ≤ c && c < w) then bail "shift amount"
-      let (e, eb') ← scaleExact a (2 ^ c.toNat)
-      E := e; eb := eb'
-    else
-      let z ← zxE b.W w
-      E ← bin .shl (T a.E) (T z); eb := EXW
-  else if op == "udiv" || op == "urem" || op == "sdiv" || op == "srem" then
-    let top : TOp := if op == "udiv" then .udiv else if op == "urem" then .urem
-      else if op == "sdiv" then .sdiv else .srem
+      let (e, eb') ← scaleExact a (2 ^ c.toNat); E := e; eb := eb'
+    else E ← bin .shl (T a.E) (T (← zxE b.W w)); eb := EXW
+  | "udiv" | "urem" | "sdiv" | "srem" =>
+    let top : TOp := match op with | "udiv" => .udiv | "urem" => .urem | "sdiv" => .sdiv | _ => .srem
     let unsigned := op == "udiv" || op == "urem"
     W ← bin top (T a.W) (T b.W)
     if mt.ops.isEmpty then
-      -- no wrap upstream: the exact result is the IR result
       let E' ← if unsigned then zxE W w else sxE W w
       return IntV.mk' W E' w mt (w + 1) true (some (if unsigned then 'z' else 's'))
     let mut c ← eq (T b.E) (I 0)
@@ -805,196 +701,131 @@ def binopInt (op : String) (a b : IntV) (w : Nat) (ins : Instr) : M IntV := do
       let minW : Int := -(2 ^ (w - 1) : Int)
       let ovfW ← andT #[← eq (T a.W) (I minW), ← eq (T b.W) (I (-1))]
       let ovf ← if w ≤ EXW then do
-        let ovfE ← andT #[← eq (T a.E) (I minW), ← eq (T b.E) (I (-1))]
-        orT #[ovfW, ovfE]
-      else pure ovfW
-      ovf? := some ovf
-      c ← orT #[c, ovf]
-    let z ← const 0 EXW
-    let q ← bin top (T a.E) (T b.E)
-    E ← ite c z q
-    if let some ovf := ovf? then
-      let sw ← sxE W w
-      E ← ite ovf sw E
-    if unsigned then
-      let n1 ← lt (T a.E) (I 0)
-      let n2 ← lt (T b.E) (I 0)
-      let o ← orT #[n1, n2]
-      let zw ← zxE W w
-      E ← ite o zw E
+        orT #[ovfW, ← andT #[← eq (T a.E) (I minW), ← eq (T b.E) (I (-1))]] else pure ovfW
+      ovf? := some ovf; c ← orT #[c, ovf]
+    E ← ite c (← const 0 EXW) (← bin top (T a.E) (T b.E))
+    if let some ovf := ovf? then E ← ite ovf (← sxE W w) E
+    if unsigned then E ← ite (← orT #[← lt (T a.E) (I 0), ← lt (T b.E) (I 0)]) (← zxE W w) E
     return IntV.mk' W E w mt (max a.eb (w + 1) + 1)
-  else if op == "lshr" || op == "ashr" then
+  | "lshr" | "ashr" =>
     let l := op == "lshr"
     W ← bin (if l then .lshr else .ashr) (T a.W) (T b.W)
     if mt.ops.isEmpty then
-      return IntV.mk' W (← if l then zxE W w else sxE W w) w mt (w + 1) true
-        (some (if l then 'z' else 's'))
-    let z ← zxE b.W w
-    E ← bin .ashr (T a.E) (T z)
-    if l then
-      let n ← lt (T a.E) (I 0)
-      let zw ← zxE W w
-      E ← ite n zw E
+      return IntV.mk' W (← if l then zxE W w else sxE W w) w mt (w + 1) true (some (if l then 'z' else 's'))
+    E ← bin .ashr (T a.E) (T (← zxE b.W w))
+    if l then E ← ite (← lt (T a.E) (I 0)) (← zxE W w) E
     return IntV.mk' W E w mt (max a.eb (w + 1))
-  else if op == "and" || op == "or" || op == "xor" then
-    let top : TOp := if op == "and" then .and else if op == "or" then .or else .xor
-    W ← bin top (T a.W) (T b.W)
-    E ← bin top (T a.E) (T b.E)
-    return IntV.mk' W E w mt (max a.eb b.eb)
-  else bail s!"binop {op}"
+  | "and" | "or" | "xor" =>
+    let top : TOp := match op with | "and" => .and | "or" => .or | _ => .xor
+    return IntV.mk' (← bin top (T a.W) (T b.W)) (← bin top (T a.E) (T b.E)) w mt (max a.eb b.eb)
+  | _ => bail s!"binop {op}"
   let lw := a.lw && b.lw
-  if lw then
-    -- the IR value is the low w bits of the exact value: one multiplier for the solver
-    W ← extract (w - 1) 0 E
+  if lw then W ← extract (w - 1) 0 E
   if w ≥ 64 then
     let sid ← side (← range64 E)
     let wide := !((← isConstIV a) || (← isConstIV b)) || mt.wide
     return IntV.mk' W E w (mt.plus (side := #[sid]) (wide := wide)) (min eb 65) lw
   let mut mt := mt
-  if narrow && (!mt.leaves.isEmpty || !mt.loops.isEmpty) then
-    let oid ← opRec ins E W w op [a, b]
-    mt := mt.plus (ops := #[oid])
+  if w ≤ 32 && (!mt.leaves.isEmpty || !mt.loops.isEmpty) then
+    mt := mt.plus (ops := #[← opRec ins E W w op [a, b]])
     if op == "mul" || op == "shl" then
-      let mut negc := false
-      for x in (if op == "mul" then [a, b] else [a]) do
-        if (← isConstIV x) && (← constVal x) < 0 then negc := true
-      -- realism: a scaled index is non-negative (not a negative constant's own product)
-      if !negc then mt := mt.plus (side := #[← side (← ge (T E) (I 0))])
+      let xs := if op == "mul" then [a, b] else [a]
+      if !(← xs.anyM fun x => return (← isConstIV x) && (← constVal x) < 0) then
+        mt := mt.plus (side := #[← side (← ge (T E) (I 0))])
   return IntV.mk' W E w mt eb lw
 
 def castV (op : CastOp) (a : Option Val) (dt : Ty) (ins : Instr) : M (Option Val) := do
-  let some a := a | return none
-  let .int dbits := dt | return none
+  let (some a, .int dbits) := (a, dt) | return none
   match a with
   | .bool a =>
     let one : Int := if op == .zext then 1 else -1
-    let c1 ← const one dbits
-    let c0 ← const 0 dbits
-    let W ← ite a.B c1 c0
-    let e1 ← const one EXW
-    let e0 ← const 0 EXW
-    let E ← ite a.B e1 e0
+    let W ← ite a.B (← const one dbits) (← const 0 dbits)
+    let E ← ite a.B (← const one EXW) (← const 0 EXW)
     return some (.int (IntV.mk' W E dbits a.mt 2))
   | .int a =>
-    if op == .trunc then
+    match op with
+    | .trunc =>
       if dbits == 1 then
-        let x ← extract 0 0 a.W
-        let B ← eq (T x) (I 1)
+        let B ← eq (T (← extract 0 0 a.W)) (I 1)
         return some (.bool { B, mt := a.mt, X := B })
       let W ← extract (dbits - 1) 0 a.W
-      let mut mt := a.mt
-      if !a.mt.leaves.isEmpty || !a.mt.loops.isEmpty then
-        mt := mt.plus (ops := #[← opRec ins a.E W dbits "trunc" [a]])
+      let mt ← if !a.mt.leaves.isEmpty || !a.mt.loops.isEmpty then do
+        pure (a.mt.plus (ops := #[← opRec ins a.E W dbits "trunc" [a]])) else pure a.mt
       return some (.int (IntV.mk' W a.E dbits mt a.eb a.lw))
-    if op == .zext then
+    | .zext =>
       let W ← zeroExt (dbits - a.w) a.W
-      let mut mt := a.mt
-      if a.w ≤ 32 && (!a.mt.ops.isEmpty || !a.mt.loops.isEmpty) then
-        -- a zero-extended exact value is meant to be non-negative
-        mt := mt.plus (side := #[← side (← ge (T a.E) (I 0))])
-      let ok := a.ext == some 'z' ||
-        (a.ext == some 's' && (← isConst a.W) && (← constValW a.W) ≥ 0)
+      let mt ← if a.w ≤ 32 && (!a.mt.ops.isEmpty || !a.mt.loops.isEmpty) then do
+        pure (a.mt.plus (side := #[← side (← ge (T a.E) (I 0))])) else pure a.mt
+      let ok := a.ext == some 'z' || (a.ext == some 's' && (← isConst a.W) && (← constValW a.W) ≥ 0)
       return some (.int (IntV.mk' W a.E dbits mt a.eb ok (if ok then some 'z' else none)))
-    let W ← signExt (dbits - a.w) a.W
-    let ok := a.ext == some 's'
-    return some (.int (IntV.mk' W a.E dbits a.mt a.eb ok (if ok then some 's' else none)))
+    | _ =>
+      let ok := a.ext == some 's'
+      return some (.int (IntV.mk' (← signExt (dbits - a.w) a.W) a.E dbits a.mt a.eb ok (if ok then some 's' else none)))
   | _ => return none
 
 def paramValue (idx : Nat) (ty : Ty) : M (Option Val) := do
-  let c ← read
-  let ka := c.k.args[idx]?
   if let .ptr _ as := ty then return some (.ptr (mkPtr (some (.param idx)) (← cint 0 64) as))
+  let (ka, nm, signed) ← argInfo idx s!"arg{idx}"
   if let some a := ka then
     if a.kind == .builtin then
       let short := AIRLean.Overflow.builtinShort (a.builtin.getD "")
       match ty with
       | .vec n (.int bits) =>
-        let mut lanes := #[]
-        for i in [0:n] do
+        return ← mkVecM n fun i => do
           let ax := (["x", "y", "z"][i]?).getD "?"
-          lanes := lanes.push (some (.int (← leaf s!"{short}.{ax}" s!"{short}.{ax}" "builtin" bits false)))
-        return some (.vec lanes)
+          return some (.int (← leaf s!"{short}.{ax}" s!"{short}.{ax}" "builtin" bits false))
       | .int bits =>
         let d := if ["tid", "tgid", "lid", "tptg", "tgpg", "tpg"].contains short then s!"{short}.x" else short
         return some (.int (← leaf s!"{short}.x" d "builtin" bits false))
       | _ => pure ()
-  if let .int bits := ty then
-    let nm := match ka with
-      | some a => if a.name.isEmpty then s!"arg{idx}" else a.name
-      | none => s!"arg{idx}"
-    let tn := (ka.map (·.typeName)).getD ""
-    return some (.int (← leaf s!"p:{nm}" nm "free" bits (!unsignedType tn)))
+  if let .int bits := ty then return some (.int (← leaf s!"p:{nm}" nm "free" bits signed))
   return none
 
 def constLoad (root : Nat) (off : Int) (ty : Ty) : M (Option Val) := do
-  let c ← read
-  let ka := c.k.args[root]?
-  let nm := match ka with
-    | some a => if a.name.isEmpty then s!"buffer{root}" else a.name
-    | none => s!"buffer{root}"
-  let signed := !unsignedType ((ka.map (·.typeName)).getD "")
+  let (ka, nm, signed) ← argInfo root s!"buffer{root}"
   let tsz := ka.bind (·.typeSize) |>.filter (· != 0)
   match ty with
   | .int bits =>
-    if bits == 1 then
-      let b ← var s!"c:{nm}+{off}" 1
-      return some (.bool { B := b, X := b })
+    if bits == 1 then let b ← var s!"c:{nm}+{off}" 1; return some (.bool { B := b, X := b })
     let esz := max 1 (bits / 8)
-    let desc := if tsz == some esz && off % esz == 0 then
-        (if off != 0 then s!"{nm}[{off / esz}]" else nm)
-      else if off == 0 && tsz == some esz then nm
-      else s!"{nm}+{off}B"
+    let desc := if tsz == some esz && off % esz == 0 then (if off != 0 then s!"{nm}[{off / esz}]" else nm)
+      else if off == 0 && tsz == some esz then nm else s!"{nm}+{off}B"
+    let c ← read
     let rec_ := if off ≥ 0 then c.recorded.get? (root, off.toNat, bits) else none
     return some (.int (← leaf s!"c:{nm}+{off}:{bits}" desc "const" bits signed (recorded := rec_)))
-  | .vec n (.int bits) =>
-    let esz := max 1 (bits / 8)
-    let mut lanes := #[]
-    for i in [0:n] do lanes := lanes.push (← constLoad root (off + i * esz) (.int bits))
-    return some (.vec lanes)
+  | .vec n (.int bits) => mkVecM n fun i => constLoad root (off + i * max 1 (bits / 8)) (.int bits)
   | _ => return none
 
-/-- A dynamic-offset read from constant buffer `root` (e.g. `shape[dim]` / `strides[dim]`).
-Uses `kind := "const"` and the parameter's name/signedness so realism (`E ≥ 0`) applies. -/
+/-- A dynamic-offset read from constant buffer `root` (e.g. `shape[dim]` / `strides[dim]`). -/
 def dynConstLoad (root : Nat) (ty : Ty) : M (Option Val) := do
-  let c ← read
-  let ka := c.k.args[root]?
-  let nm := match ka with
-    | some a => if a.name.isEmpty then s!"buffer{root}" else a.name
-    | none => s!"buffer{root}"
-  let signed := !unsignedType ((ka.map (·.typeName)).getD "")
+  let (_, nm, signed) ← argInfo root s!"buffer{root}"
   match ty with
   | .int bits =>
     if bits == 1 then return some (← freshBool false)
-    let v ← freshLeaf s!"c:{nm}[dim]" bits (signed := signed) (data := false) (kind := "const")
-      (desc := some s!"{nm}[dim]")
-    return some (.int v)
-  | .vec n (.int bits) =>
-    let mut lanes := #[]
-    for _ in [0:n] do lanes := lanes.push (← dynConstLoad root (.int bits))
-    return some (.vec lanes)
+    return some (.int (← freshLeaf s!"c:{nm}[dim]" bits (signed := signed) (data := false) (kind := "const")
+      (desc := some s!"{nm}[dim]")))
+  | .vec n (.int bits) => mkVecM n fun _ => dynConstLoad root (.int bits)
   | _ => return none
 
 def minmax? (name : String) : Option (Bool × Bool) :=
-  let pre := [("llvm.smin.", true, true), ("llvm.smax.", true, false), ("llvm.umin.", false, true),
-              ("llvm.umax.", false, false), ("air.min.s.", true, true), ("air.max.s.", true, false),
-              ("air.min.u.", false, true), ("air.max.u.", false, false)]
-  (pre.find? fun (p, _, _) => name.startsWith p).map fun (_, s, mn) => (s, mn)
+  match IR.Lower.classifyIntrinsic name with
+  | .intBin .smin => some (true, true)
+  | .intBin .smax => some (true, false)
+  | .intBin .umin => some (false, true)
+  | .intBin .umax => some (false, false)
+  | _ => none
 
 def termOf (b : Block) : Option Instr := b.instrs.back?
 
 def disjointOr (ins : Instr) (a b : IntV) : M Bool := do
   let (a0, b0) := match ins.op with | .bin _ x y => (x, y) | _ => (.md "", .md "")
   let constExact (x : IntV) : M Bool := do
-    if !(← isConstIV x) then return false
-    if !(← isConst x.E) then return false
-    return (← constValW x.E) == (← constVal x)
-  let cb ← constExact b
-  let ca ← constExact a
+    return (← isConstIV x) && (← isConst x.E) && (← constValW x.E) == (← constVal x)
+  let cb ← constExact b; let ca ← constExact a
   if !cb && !ca then return false
   let c ← constVal (if cb then b else a)
   if c < 0 then return false
-  let tz := trailingZeros (← read).defs (if cb then a0 else b0)
-  return c < 2 ^ tz
+  return c < 2 ^ trailingZeros (← read).defs (if cb then a0 else b0)
 
 private def choiceAux (fuel : Nat) (vals : Array (Option Val)) : M (Option Val) := do
   match fuel with
@@ -1003,29 +834,20 @@ private def choiceAux (fuel : Nat) (vals : Array (Option Val)) : M (Option Val) 
     if vals.isEmpty || vals.any (·.isNone) then return none
     let vals := vals.map (·.get!)
     if vals.size == 1 then return some vals[0]!
-    let tag := vals[0]!.tag
-    if vals.any (·.tag != tag) then return none
+    if vals.any (·.tag != vals[0]!.tag) then return none
+    let choiceSeq (n : Nat) (ls : Array (Array (Option Val))) (wrap : Array (Option Val) → Val) : M (Option Val) := do
+      if ls.any (·.size != n) then return none
+      return some (wrap (← EvalDomain.mapRangeM n fun i _ => choiceAux fuel (ls.map (·[i]!))))
     match vals[0]! with
     | .int _ | .bool _ => choiceIntBool vals
     | .ptr p0 =>
       let ps := vals.filterMap fun | .ptr p => some p | _ => none
       if ps.any (·.root != p0.root) then return some (← nullPtr p0.space)
-      let off ← choiceAux fuel (ps.map fun p => some (.int p.off))
-      match off with
+      match ← choiceAux fuel (ps.map fun p => some (.int p.off)) with
       | some (.int o) => return some (.ptr (mkPtr p0.root o p0.space))
       | _ => bail "pointer choice"
-    | .vec l0 =>
-      let ls := vals.filterMap fun | .vec l => some l | _ => none
-      if ls.any (·.size != l0.size) then return none
-      let mut out := #[]
-      for i in [0:l0.size] do out := out.push (← choiceAux fuel (ls.map (·[i]!)))
-      return some (.vec out)
-    | .agg l0 =>
-      let ls := vals.filterMap fun | .agg l => some l | _ => none
-      if ls.any (·.size != l0.size) then return none
-      let mut out := #[]
-      for i in [0:l0.size] do out := out.push (← choiceAux fuel (ls.map (·[i]!)))
-      return some (.agg out)
+    | .vec l0 => choiceSeq l0.size (vals.filterMap fun | .vec l => some l | _ => none) .vec
+    | .agg l0 => choiceSeq l0.size (vals.filterMap fun | .agg l => some l | _ => none) .agg
 
 def choice (vals : Array (Option Val)) : M (Option Val) := choiceAux 1024 vals
 
@@ -1033,70 +855,43 @@ private def selectAux (fuel : Nat) (c t f : Option Val) : M (Option Val) := do
   match fuel with
   | 0 => return none
   | fuel + 1 =>
-    let isVec : Option Val → Bool := fun | some (.vec _) => true | _ => false
+    let isVec : Option Val → Bool | some (.vec _) => true | _ => false
     if isVec c || isVec t || isVec f then
       let (some (.vec tl), some (.vec fl)) := (t, f) | return none
-      let cl : Array (Option Val) := match c with
-        | some (.vec l) => l
-        | _ => Array.replicate tl.size c
-      let n := min cl.size (min tl.size fl.size)
-      let mut out := #[]
-      for i in [0:n] do out := out.push (← selectAux fuel cl[i]! tl[i]! fl[i]!)
-      return some (.vec out)
+      let cl := match c with | some (.vec l) => l | _ => Array.replicate tl.size c
+      return ← mkVecM (min cl.size (min tl.size fl.size)) fun i => selectAux fuel cl[i]! tl[i]! fl[i]!
     match c, t, f with
-    | some (.bool cb), some t, some f =>
-      match t, f with
-      | .int ti, .int fi =>
-        let gt ← guard cb.B
-        let gf ← guard (← notT cb.B)
-        let W ← ite cb.B ti.W fi.W
-        let E ← ite cb.B ti.E fi.E
-        return some (.int (IntV.mk' W E ti.w
-          (Meta.merge [cb.mt, ti.mt.guarded gt, fi.mt.guarded gf]) (max ti.eb fi.eb)))
-      | .bool tb, .bool fb =>
-        let B ← ite cb.B tb.B fb.B
-        let X ← ite cb.X tb.X fb.X
-        return some (.bool { B, mt := Meta.merge [cb.mt, tb.mt, fb.mt], X })
-      | .ptr tp, .ptr fp =>
-        if tp.root != fp.root then return some (← nullPtr tp.space)
-        let off ← selectAux fuel c (some (.int tp.off)) (some (.int fp.off))
-        match off with
-        | some (.int o) => return some (.ptr (mkPtr tp.root o tp.space))
-        | _ => bail "pointer select"
-      | _, _ => return none
+    | some (.bool cb), some (.int ti), some (.int fi) =>
+      let gt ← guard cb.B; let gf ← guard (← notT cb.B)
+      return some (.int (IntV.mk' (← ite cb.B ti.W fi.W) (← ite cb.B ti.E fi.E) ti.w
+        (Meta.merge [cb.mt, ti.mt.guarded gt, fi.mt.guarded gf]) (max ti.eb fi.eb)))
+    | some (.bool cb), some (.bool tb), some (.bool fb) =>
+      return some (.bool { B := ← ite cb.B tb.B fb.B, mt := Meta.merge [cb.mt, tb.mt, fb.mt], X := ← ite cb.X tb.X fb.X })
+    | some (.bool _), some (.ptr tp), some (.ptr fp) =>
+      if tp.root != fp.root then return some (← nullPtr tp.space)
+      match ← selectAux fuel c (some (.int tp.off)) (some (.int fp.off)) with
+      | some (.int o) => return some (.ptr (mkPtr tp.root o tp.space))
+      | _ => bail "pointer select"
+    | some (.bool _), some _, some _ => return none
     | _, _, _ => choice #[t, f]
 
 def select (c t f : Option Val) : M (Option Val) := selectAux 1024 c t f
 
-private def getAtAux : Option Val → List Nat → Option Val
-  | v, [] => v
-  | some (.agg elems), idx :: rest =>
-    if idx < elems.size then getAtAux elems[idx]! rest else none
-  | _, _ => none
+private def ovfAggDom : EvalDomain.AggDomain (Option Val) Option where
+  asAgg? | some (.agg es) => some es | _ => none
+  mkAgg es := some (.agg es)
+  fail _ := none
 
-private def initAggAux : Nat → Ty → M (Option Val)
-  | 0, _ => return none
-  | fuel + 1, t => do
-    match (← read).m.resolve t with
-    | .struct fs _ =>
-      let mut elems := #[]
-      for ft in fs do elems := elems.push (← initAggAux fuel ft)
-      return some (.agg elems)
+private def mkAggOf (fuel : Nat) (ty : Ty) (onLeaf : Ty → M (Option Val)) : M (Option Val) := do
+  match fuel with
+  | 0 => return none
+  | fuel + 1 =>
+    match (← read).m.resolve ty with
+    | .struct fs _ => return some (.agg (← fs.toArray.mapM fun ft => mkAggOf fuel ft onLeaf))
     | .arr n et =>
-      if n ≤ 32 then
-        let mut elems := #[]
-        for _ in [0:n] do elems := elems.push (← initAggAux fuel et)
-        return some (.agg elems)
+      if n ≤ 32 then return some (.agg (← EvalDomain.mapRangeM n fun _ _ => mkAggOf fuel et onLeaf))
       else return none
-    | _ => return none
-
-private def setAtAux : Option Val → List Nat → Option Val → Option Val
-  | _, [], val => val
-  | some (.agg elems), idx :: rest, val =>
-    if h : idx < elems.size then
-      some (.agg (elems.set idx (setAtAux elems[idx] rest val) h))
-    else none
-  | _, _, _ => none
+    | rt => onLeaf rt
 
 mutual
 
@@ -1106,9 +901,7 @@ private def vAux (fuel : Nat) (val : Value) (env : EnvL) : M (Option Val) := do
   | fuel + 1 =>
     match val with
     | .int (.int bits) value =>
-      if bits == 1 then
-        let b ← bool (value != 0)
-        return some (.bool { B := b, X := b })
+      if bits == 1 then let b ← bool (value != 0); return some (.bool { B := b, X := b })
       return some (.int (← cint value bits))
     | .int _ _ => return none
     | .local name ty =>
@@ -1127,67 +920,28 @@ private def vAux (fuel : Nat) (val : Value) (env : EnvL) : M (Option Val) := do
         if c.depth ≥ MAX_DEPTH then bail "definition chain too deep"
         modifyThe St fun s => { s with memo := s.memo.insert key .prog }
         let r ← tryCatch (withReader (fun c => { c with depth := c.depth + 1 }) (instrAux fuel ins env)) fun e => do
-          modifyThe St fun s => { s with memo := s.memo.erase key }
-          throw e
+          modifyThe St fun s => { s with memo := s.memo.erase key }; throw e
         modifyThe St fun s => { s with memo := s.memo.insert key (.done r) }
         return r
     | .undef ty | .poison ty =>
-      let m := (← read).m
-      match m.resolve ty with
-      | .int bits => return some (.int (← freshLeaf "undef" bits))
-      | .struct fs _ =>
-        let mut elems := #[]
-        for ft in fs do elems := elems.push (← vAux fuel (.undef ft) env)
-        return some (.agg elems)
-      | .arr n et =>
-        if n ≤ 32 then
-          let mut elems := #[]
-          for _ in [0:n] do elems := elems.push (← vAux fuel (.undef et) env)
-          return some (.agg elems)
-        else return none
-      | _ => return none
+      mkAggOf (fuel + 1) ty fun | .int bits => return some (.int (← freshLeaf "undef" bits)) | _ => pure none
     | .zero ty =>
-      let m := (← read).m
-      match m.resolve ty with
-      | .vec n (.int bits) =>
-        let z ← cint 0 bits
-        return some (.vec (Array.replicate n (some (.int z))))
-      | .int bits => return some (.int (← cint 0 bits))
-      | .struct fs _ =>
-        let mut elems := #[]
-        for ft in fs do elems := elems.push (← vAux fuel (.zero ft) env)
-        return some (.agg elems)
-      | .arr n et =>
-        if n ≤ 32 then
-          let mut elems := #[]
-          for _ in [0:n] do elems := elems.push (← vAux fuel (.zero et) env)
-          return some (.agg elems)
-        else return none
-      | _ => return none
+      mkAggOf (fuel + 1) ty fun
+        | .vec n (.int bits) => do return some (.vec (Array.replicate n (some (.int (← cint 0 bits)))))
+        | .int bits => do return some (.int (← cint 0 bits))
+        | _ => pure none
     | .agg ty elems =>
-      let m := (← read).m
-      match m.resolve ty with
-      | .vec _ _ =>
-        let mut lanes := #[]
-        for e in elems do lanes := lanes.push (← vAux fuel e env)
-        return some (.vec lanes)
-      | .struct _ _ | .arr _ _ =>
-        let mut out := #[]
-        for e in elems do out := out.push (← vAux fuel e env)
-        return some (.agg out)
+      match (← read).m.resolve ty with
+      | .vec _ _ => return some (.vec (← elems.toArray.mapM fun e => vAux fuel e env))
+      | .struct _ _ | .arr _ _ => return some (.agg (← elems.toArray.mapM fun e => vAux fuel e env))
       | _ => return none
-    | .null ty =>
-      let sp := match ty with | .ptr _ a => a | _ => 0
-      return some (← nullPtr sp)
+    | .null ty => return some (← nullPtr (match ty with | .ptr _ a => a | _ => 0))
     | .global name ty =>
-      let sp := match ty with | .ptr _ a => a | _ => 0
-      return some (.ptr (mkPtr (some (.glob name)) (← cint 0 64) sp))
+      return some (.ptr (mkPtr (some (.glob name)) (← cint 0 64) (match ty with | .ptr _ a => a | _ => 0)))
     | .cexpr ty (.cast op a) =>
       if op == "bitcast" || op == "addrspacecast" then
         let b ← vAux fuel a env
-        match b, ty with
-        | some (.ptr p), .ptr _ as => return some (.ptr { p with space := as })
-        | _, _ => return b
+        return match b, ty with | some (.ptr p), .ptr _ as => some (.ptr { p with space := as }) | _, _ => b
       return none
     | .cexpr _ (.gep src _ base idx) => gepAux fuel base idx src env none
     | _ => return none
@@ -1200,13 +954,9 @@ private def vStepAux (fuel : Nat) (s : Step) (env : EnvL) : M (Option Val) := do
     | .val x _ => vAux fuel x env
     | .gep idx size =>
       let some (.int x) ← vAux fuel idx env | return none
-      let x ← if x.w < 64 then do
-          let W ← signExt (64 - x.w) x.W
-          pure (IntV.mk' W x.E 64 x.mt x.eb)
-        else pure x
+      let x ← if x.w < 64 then pure (IntV.mk' (← signExt (64 - x.w) x.W) x.E 64 x.mt x.eb) else pure x
       let (E, eb) ← scaleExact x size
-      let W ← mul (T x.W) (I size)
-      return some (.int (IntV.mk' W E 64 x.mt eb))
+      return some (.int (IntV.mk' (← mul (T x.W) (I size)) E 64 x.mt eb))
 
 private def instrAux (fuel : Nat) (ins : Instr) (env : EnvL) : M (Option Val) := do
   match fuel with
@@ -1217,60 +967,37 @@ private def instrAux (fuel : Nat) (ins : Instr) (env : EnvL) : M (Option Val) :=
     | .bin bop a0 b0 =>
       let op := bopStr bop
       if op.startsWith "f" then return ← opaqueV ty
-      let a ← vAux fuel a0 env
-      let b ← vAux fuel b0 env
-      let et := match ty with | .vec _ e => e | t => t
-      let .int bits := et | return none
+      let a ← vAux fuel a0 env; let b ← vAux fuel b0 env
+      let .int bits := (match ty with | .vec _ e => e | t => t) | return none
       if bits == 1 then
-        let fb : Option TOp := match bop with
-          | .and => some .and | .or => some .or | .xor => some .xor | _ => none
-        let some fb := fb | return none
-        return ← lanewise a b fun x y => do
-          match x, y with
-          | .bool x, .bool y =>
-            let B ← bin fb (T x.B) (T y.B)
-            let X ← bin fb (T x.X) (T y.X)
-            return some (.bool { B, mt := Meta.merge [x.mt, y.mt], X })
+        let some fb := (match bop with | .and => some TOp.and | .or => some .or | .xor => some .xor | _ => none)
+          | return none
+        return ← lanewise a b fun
+          | .bool x, .bool y => return some (.bool { B := ← bin fb (T x.B) (T y.B), mt := Meta.merge [x.mt, y.mt], X := ← bin fb (T x.X) (T y.X) })
           | _, _ => return none
       let mut op := op
       if op == "or" then
-        if let (some (.int ia), some (.int ib)) := (a, b) then
-          if ← disjointOr ins ia ib then op := "add"
+        if let (some (.int ia), some (.int ib)) := (a, b) then if ← disjointOr ins ia ib then op := "add"
       if op == "ashr" || op == "lshr" then
         if let some (.int ib) := b then
           if ← isConstIV ib then
             if let some r ← shiftPairAux fuel ins env (← constVal ib) bits then return some (.int r)
       let op' := op
-      lanewise a b fun x y => do
-        match x, y with
-        | .int x, .int y => return some (.int (← binopInt op' x y bits ins))
-        | _, _ => bail "binop of non-integers"
+      lanewise a b fun | .int x, .int y => return some (.int (← binopInt op' x y bits ins)) | _, _ => bail "binop of non-integers"
     | .icmp pred a0 b0 =>
-      let a ← vAux fuel a0 env
-      let b ← vAux fuel b0 env
+      let a ← vAux fuel a0 env; let b ← vAux fuel b0 env
       match a, b with
       | some (.ptr _), _ | _, some (.ptr _) => return some (← freshBool)
-      | _, _ =>
-        lanewise a b fun x y => do
-          match x, y with
-          | .int x, .int y => return some (.bool (← icmpV pred x y))
-          | _, _ => return none
+      | _, _ => lanewise a b fun | .int x, .int y => return some (.bool (← icmpV pred x y)) | _, _ => return none
     | .fcmp _ _ _ => return some (← freshBool true)
-    | .select c0 t0 f0 =>
-      let c ← vAux fuel c0 env
-      let t ← vAux fuel t0 env
-      let f ← vAux fuel f0 env
-      select c t f
+    | .select c0 t0 f0 => select (← vAux fuel c0 env) (← vAux fuel t0 env) (← vAux fuel f0 env)
     | .cast op a0 dst =>
       match op with
       | .zext | .sext | .trunc =>
         let a ← vAux fuel a0 env
         let dt := match dst with | .vec _ e => e | t => t
         match a with
-        | some (.vec lanes) =>
-          let mut out := #[]
-          for x in lanes do out := out.push (← castV op x dt ins)
-          return some (.vec out)
+        | some (.vec lanes) => return some (.vec (← lanes.mapM fun x => castV op x dt ins))
         | _ => castV op a dt ins
       | .bitcast | .addrspacecast =>
         let a ← vAux fuel a0 env
@@ -1282,9 +1009,7 @@ private def instrAux (fuel : Nat) (ins : Instr) (env : EnvL) : M (Option Val) :=
         | .int bits => return some (.int (← freshLeaf "bitcast" bits (data := true) (kind := "data")))
         | _ => return none
       | .fptosi | .fptoui => opaqueV ty true
-      | .inttoptr =>
-        let sp := match ty with | .ptr _ a => a | _ => 0
-        return some (← nullPtr sp)
+      | .inttoptr => return some (← nullPtr (match ty with | .ptr _ a => a | _ => 0))
       | _ => opaqueV ty
     | .freeze a => vAux fuel a env
     | .phi inc => phiAux fuel ins inc env
@@ -1292,59 +1017,41 @@ private def instrAux (fuel : Nat) (ins : Instr) (env : EnvL) : M (Option Val) :=
     | .load lty p _ => loadAux fuel ins lty p env
     | .call callee _ args _ => callAux fuel ins callee args env
     | .extractelement vec0 idx0 =>
-      let vec ← vAux fuel vec0 env
-      let idx ← vAux fuel idx0 env
-      if let (some (.vec lanes), some (.int i)) := (vec, idx) then
+      if let (some (.vec lanes), some (.int i)) := (← vAux fuel vec0 env, ← vAux fuel idx0 env) then
         if ← isConstIV i then
           let k ← constVal i
           if 0 ≤ k && k < lanes.size then return lanes[k.toNat]!
       opaqueV ty
     | .insertelement vec0 elt0 idx0 =>
-      let vec ← vAux fuel vec0 env
-      let elt ← vAux fuel elt0 env
-      let idx ← vAux fuel idx0 env
+      let vec ← vAux fuel vec0 env; let elt ← vAux fuel elt0 env; let idx ← vAux fuel idx0 env
       if let (some (.vec lanes), some (.int i)) := (vec, idx) then
         if ← isConstIV i then
           let k ← constVal i
           if 0 ≤ k && k < lanes.size then return some (.vec (lanes.set! k.toNat elt))
       opaqueV ty
     | .shufflevector a0 b0 mask =>
-      let a ← vAux fuel a0 env
-      let b ← vAux fuel b0 env
-      if let (some (.vec la), some (.vec lb)) := (a, b) then
+      if let (some (.vec la), some (.vec lb)) := (← vAux fuel a0 env, ← vAux fuel b0 env) then
         let both := la ++ lb
-        return some (.vec (mask.toArray.map fun i => match i with
-          | some i => if i < both.size then both[i]! else none
-          | none => none))
+        return some (.vec (mask.toArray.map fun | some i => both.getD i none | none => none))
       opaqueV ty
-    | .alloca _ _ _ =>
-      let r := ins.res.getD ""
-      return some (.ptr (mkPtr (some (.alloca r)) (← cint 0 64) 0))
+    | .alloca _ _ _ => return some (.ptr (mkPtr (some (.alloca (ins.res.getD ""))) (← cint 0 64) 0))
     | .extractvalue agg0 idxs =>
-      match getAtAux (← vAux fuel agg0 env) idxs with
-      | some r => return some r
-      | none => opaqueV ty
+      match (EvalDomain.extractAggAt ovfAggDom (← vAux fuel agg0 env) idxs).join with
+      | some r => return some r | none => opaqueV ty
     | .insertvalue agg0 elt0 idxs =>
       let a0 ← vAux fuel agg0 env
-      let a ← match a0 with
-        | some (.agg _) => pure a0
-        | _ => initAggAux 6 ty
+      let a ← match a0 with | some (.agg _) => pure a0 | _ => mkAggOf 6 ty fun _ => pure none
       let ev ← vAux fuel elt0 env
-      match setAtAux a idxs ev with
-      | some r => return some r
-      | none => opaqueV ty
+      match (EvalDomain.insertAggAt ovfAggDom a idxs ev).join with
+      | some r => return some r | none => opaqueV ty
     | _ => opaqueV ty
 
 private def shiftPairAux (fuel : Nat) (ins : Instr) (env : EnvL) (k : Int) (w : Nat) : M (Option IntV) := do
   match fuel with
   | 0 => bail "definition chain too deep"
   | fuel + 1 =>
-    let src := match ins.op with | .bin _ a _ => a | _ => .md ""
-    let defs := (← read).defs
-    let d := match src with
-      | .local n _ => defs.get? n
-      | _ => none
-    let some d := d | return none
+    let .bin _ (.local n _) _ := ins.op | return none
+    let some d := (← read).defs.get? n | return none
     let .bin .shl x0 k0 := d.op | return none
     if !(0 < k && k < w) then return none
     let some (.int kb) ← vAux fuel k0 env | return none
@@ -1355,87 +1062,60 @@ private def shiftPairAux (fuel : Nat) (ins : Instr) (env : EnvL) (k : Int) (w : 
     let Tm ← extract (nb - 1) 0 x.W
     let signed := match ins.op with | .bin .ashr _ _ => true | _ => false
     let W ← if signed then signExt k.toNat Tm else zeroExt k.toNat Tm
-    let mut mt := x.mt
-    if !x.mt.leaves.isEmpty || !x.mt.loops.isEmpty then
-      mt := mt.plus (ops := #[← opRec ins x.E Tm nb "trunc" [x]])
+    let mt ← if !x.mt.leaves.isEmpty || !x.mt.loops.isEmpty then do
+      pure (x.mt.plus (ops := #[← opRec ins x.E Tm nb "trunc" [x]])) else pure x.mt
     return some (IntV.mk' W x.E w mt x.eb false)
 
 private def phiAux (fuel : Nat) (ins : Instr) (inc : List (Value × String)) (env : EnvL) : M (Option Val) := do
   match fuel with
   | 0 => bail "definition chain too deep"
   | fuel + 1 =>
-    let c ← read
-    let res := ins.res.getD ""
-    let lbl := c.blockOf.getD res ""
-    let some lp := c.loops.get? lbl | do
-      let mut vs := #[]
-      for (x, _) in inc do vs := vs.push (← vAux fuel x env)
-      choice vs
-    let outside := inc.filter fun (_, p) => !lp.body.contains p
-    let back := inc.filter fun (_, p) => lp.body.contains p
-    let outsideVals : M (Array (Option Val)) := do
-      let mut vs := #[]
-      for (x, _) in outside do vs := vs.push (← vAux fuel x env)
-      return vs
-    if env.lookup lbl == some "init" || back.isEmpty then return ← choice (← outsideVals)
+    let c ← read; let res := ins.res.getD ""; let lbl := c.blockOf.getD res ""
+    let evalList (xs : List (Value × String)) (e : EnvL) := xs.toArray.mapM fun (x, _) => vAux fuel x e
+    let some lp := c.loops.get? lbl | return ← choice (← evalList inc env)
+    let (back, outside) := inc.partition fun (_, p) => lp.body.contains p
+    if env.lookup lbl == some "init" || back.isEmpty then return ← choice (← evalList outside env)
     if let some step ← ivStep res back lp then
       let neg := match step with | .val _ n => n | .gep _ _ => false
-      let init ← choice (← outsideVals)
+      let init ← choice (← evalList outside env)
       let st ← vStepAux fuel step env
       let (k, sids) ← kvar lbl env
       match init, st with
       | some (.int init), some (.int st) =>
         let w := init.w
-        let kw ← extract (w - 1) 0 k
         let (kE, keb) ← mulExact k 34 st.E st.eb
-        let prod ← mul (T kw) (T st.W)
+        let prod ← mul (T (← extract (w - 1) 0 k)) (T st.W)
         let mut W ← if neg then sub (T init.W) (T prod) else add (T init.W) (T prod)
         let E ← if neg then sub (T init.E) (T kE) else add (T init.E) (T kE)
         if init.lw && st.lw then W ← extract (w - 1) 0 E
-        -- the induction variable itself is assumed not to wrap
-        let rng ← if ← ivSigned res inc lp then do
-            let a ← ge (T E) (I (-(2 ^ (w - 1))))
-            let b ← lt (T E) (I (2 ^ (w - 1)))
-            andT #[a, b]
-          else do
-            let a ← ge (T E) (I 0)
-            let b ← lt (T E) (I (2 ^ w))
-            andT #[a, b]
-        let sid ← side rng
+        let (lo, hi) := if ← ivSigned res inc lp then (-(2 ^ (w - 1) : Int), (2 ^ (w - 1) : Int)) else (0, (2 ^ w : Int))
+        let sid ← side (← andT #[← ge (T E) (I lo), ← lt (T E) (I hi)])
         let mt := (Meta.merge [init.mt, st.mt]).plus (loops := #[lbl]) (side := sids.push sid)
         return some (.int (IntV.mk' W E w mt (max init.eb keb + 1) (init.lw && st.lw)))
       | some (.ptr ip), some (.int st) =>
         let o := ip.off
         let (kE, keb) ← mulExact k 34 st.E st.eb
-        let k64 ← extract 63 0 k
-        let prod ← mul (T k64) (T st.W)
-        let W ← add (T o.W) (T prod)
+        let W ← add (T o.W) (T (← mul (T (← extract 63 0 k)) (T st.W)))
         let E ← add (T o.E) (T kE)
         let sid ← side (← range64 E)
-        let mt := (Meta.merge [o.mt, st.mt]).plus (loops := #[lbl]) (side := sids.push sid)
-          (wide := true)
+        let mt := (Meta.merge [o.mt, st.mt]).plus (loops := #[lbl]) (side := sids.push sid) (wide := true)
         return some (.ptr (mkPtr ip.root (IntV.mk' W E 64 mt (max o.eb keb + 1)) ip.space))
       | _, _ => return ← opaqueV ins.ty
-    -- an accumulator: opaque in branch conditions (an under-approximation there could make a
-    -- reachable access look unreachable)
     if (env.lookup "#cond").isSome then return ← opaqueV ins.ty
     if let some acc ← accSelectAux fuel ins back outside lp lbl env then return some acc
-    -- other accumulators: the value on loop entry or after one iteration (Meta.under)
     let r ← if (env.filter fun (h, _) => !h.startsWith "#").length ≥ 3 then opaqueV ins.ty
       else do
-        let first ← choice (← outsideVals)
-        let env1 := envSet env lbl "init"
-        let mut bs := #[]
-        for (x, _) in back do bs := bs.push (← vAux fuel x env1)
-        let second ← choice bs
+        let first ← choice (← evalList outside env)
+        let second ← choice (← evalList back (envSet env lbl "init"))
         choice #[first, second]
     if let some (.int r) := r then
-      if r.w ≤ 32 && back.any (fun (x, _) => match x with
-          | .local n _ => match c.defs.get? n with
+      if r.w ≤ 32 && back.any (fun
+          | (.local n _, _) =>
+            (match c.defs.get? n with
             | some i => match i.op with
               | .bin .add _ _ | .bin .sub _ _ | .bin .mul _ _ | .bin .shl _ _ => true
               | _ => false
-            | none => false
+            | none => false)
           | _ => false) then
         return some (.int { r with mt := r.mt.plus (under := true) })
     return r
@@ -1445,56 +1125,34 @@ private def accSelectAux (fuel : Nat) (phiI : Instr) (back outside : List (Value
   match fuel with
   | 0 => bail "definition chain too deep"
   | fuel + 1 =>
-    let c ← read
-    let res := phiI.res.getD ""
-    let strs := back.map fun (x, _) => valStr x
-    if strs.eraseDups.length != 1 then return none
+    let c ← read; let res := phiI.res.getD ""
+    if (back.map fun (x, _) => valStr x).eraseDups.length != 1 then return none
     let .local bn _ := back.head!.1 | return none
     let some d := c.defs.get? bn | return none
     let (dop, x, y) ← match d.op with
-      | .bin .add x y => pure ("add", x, y)
-      | .bin .sub x y => pure ("sub", x, y)
-      | _ => return none
+      | .bin .add x y => pure ("add", x, y) | .bin .sub x y => pure ("sub", x, y) | _ => return none
     let (x, y) := if dop == "add" && isLocal y res then (y, x) else (x, y)
-    let sel := match y with
-      | .local n _ => c.defs.get? n
-      | _ => none
-    let some sel := sel | return none
+    let some sel := (match y with | .local n _ => c.defs.get? n | _ => none) | return none
     let .select _ sa sb := sel.op | return none
-    if !isLocal x res then return none
-    if !(← invariant sa lp) || !(← invariant sb lp) then return none
-    let mut ivs := #[]
-    for (o, _) in outside do ivs := ivs.push (← vAux fuel o env)
-    let init ← choice ivs
-    let a ← vAux fuel sa env
-    let b ← vAux fuel sb env
-    let some (.int init) := init | return none
-    let (some (.int a), some (.int b)) := (a, b) | return none
+    if !isLocal x res || !(← invariant sa lp) || !(← invariant sb lp) then return none
+    let some (.int init) ← choice (← outside.toArray.mapM fun (o, _) => vAux fuel o env) | return none
+    let (some (.int a), some (.int b)) := (← vAux fuel sa env, ← vAux fuel sb env) | return none
     if a.w != init.w || b.w != init.w then return none
     let w := init.w
     let (k, sids) ← kvar lbl env
-    let j ← freshLeaf "acc" 32 (signed := false) (kind := "acc")
-      (desc := some s!"steps taken by accumulator %{res}")
+    let j ← freshLeaf "acc" 32 (signed := false) (kind := "acc") (desc := some s!"steps taken by accumulator %{res}")
     let (ja, eba) ← mulExact j.E 34 a.E a.eb
-    let kmj ← sub (T k) (T j.E)
-    let (kb, ebb) ← mulExact kmj 34 b.E b.eb
-    let jw ← extract (w - 1) 0 j.E
-    let kw ← extract (w - 1) 0 k
+    let (kb, ebb) ← mulExact (← sub (T k) (T j.E)) 34 b.E b.eb
+    let jw ← extract (w - 1) 0 j.E; let kw ← extract (w - 1) 0 k
     modifyThe St fun s => { s with accSteps := s.accSteps.push (j.E, k) }
-    let p1 ← mul (T jw) (T a.W)
-    let km ← sub (T kw) (T jw)
-    let p2 ← mul (T km) (T b.W)
-    let sW ← add (T p1) (T p2)
+    let sW ← add (T (← mul (T jw) (T a.W))) (T (← mul (T (← sub (T kw) (T jw))) (T b.W)))
     let sE ← add (T ja) (T kb)
     let (W, E) ← if dop == "sub" then do pure (← sub (T init.W) (T sW), ← sub (T init.E) (T sE))
       else do pure (← add (T init.W) (T sW), ← add (T init.E) (T sE))
     let sid ← side (← le (T j.E) (T k))
-    let mut mt := (Meta.merge [init.mt, a.mt, b.mt, j.mt]).plus (loops := #[lbl])
-      (side := sids.push sid)
-    if w ≥ 64 then
-      mt := mt.plus (side := #[← side (← range64 E)]) (wide := true)
-    else
-      mt := mt.plus (ops := #[← opRec d E W w dop [init, a, b]])
+    let mt := (Meta.merge [init.mt, a.mt, b.mt, j.mt]).plus (loops := #[lbl]) (side := sids.push sid)
+    let mt ← if w ≥ 64 then do pure (mt.plus (side := #[← side (← range64 E)]) (wide := true))
+      else do pure (mt.plus (ops := #[← opRec d E W w dop [init, a, b]]))
     return some (.int (IntV.mk' W E w mt (max init.eb (max eba ebb) + 2)))
 
 private def gepAux (fuel : Nat) (base0 : Value) (idxs : List Value) (src : Ty) (env : EnvL) (_ins : Option Instr) :
@@ -1503,122 +1161,81 @@ private def gepAux (fuel : Nat) (base0 : Value) (idxs : List Value) (src : Ty) (
   | 0 => bail "definition chain too deep"
   | fuel + 1 =>
     let some (.ptr base) ← vAux fuel base0 env | return none
+    let constAt (i : Nat) : Option Int := match idxs[i]? with | some (.int _ k) => some k | _ => none
+    let (steps, _) ← match EvalDomain.planGep (← read).L src idxs.length constAt with
+      | .ok r => pure r
+      | .error msg => bail msg
     let mut off := base.off
-    let mut t := src
-    let mut terms : Array IntV := #[]
     let mut baseTerms := #[]
-    for x in base.terms do
-      if !(← isZero x) then baseTerms := baseTerms.push x
-    let mut size := 0
-    let mut n := 0
-    for iv in idxs do
-      if n == 0 then size ← allocSize t
-      else
-        let rt := (← read).L.resolve t
-        match rt with
-        | .struct fs packed =>
-          let .int _ k := iv | bail "struct gep"
-          let offs ← layoutR ((← read).L.fieldOffsets fs packed)
-          terms := terms.push (← cint (offs[k.toNat]?.getD 0) 64)
-          t := fs[k.toNat]?.getD .void
-          n := n + 1
-          continue
-        | .arr _ e => t := e; size ← allocSize e
-        | .vec _ e => t := e; size ← storeSize e
-        | _ => bail "gep type"
-      n := n + 1
-      let x ← vAux fuel iv env
-      let mut x ← match x with
-        | some (.int x) => pure x
-        | _ => bail "vector gep"
-      if x.w < 64 then
-        let W ← signExt (64 - x.w) x.W
-        x := IntV.mk' W x.E 64 x.mt x.eb (x.ext == some 's')
-      if size != 1 then
-        let _c ← cint size 64
-        let (E, eb) ← scaleExact x size
-        let W ← if x.lw then extract 63 0 E else mul (T x.W) (T _c.W)
-        let sid ← side (← range64 E)
-        x := IntV.mk' W E 64 (x.mt.plus (side := #[sid])) (min eb 65) x.lw
-      terms := terms.push x
+    for x in base.terms do if !(← isZero x) then baseTerms := baseTerms.push x
+    let mut terms : Array IntV := #[]
+    for (pos, step) in steps do
+      match step with
+      | .structField fo => terms := terms.push (← cint fo 64)
+      | .baseStride size | .seqStride size =>
+        let some (.int x0) ← vAux fuel (idxs[pos]!) env | bail "vector gep"
+        let mut x := x0
+        if x.w < 64 then x := IntV.mk' (← signExt (64 - x.w) x.W) x.E 64 x.mt x.eb (x.ext == some 's')
+        if size != 1 then
+          let _c ← cint size 64
+          let (E, eb) ← scaleExact x size
+          let W ← if x.lw then extract 63 0 E else mul (T x.W) (T _c.W)
+          let sid ← side (← range64 E)
+          x := IntV.mk' W E 64 (x.mt.plus (side := #[sid])) (min eb 65) x.lw
+        terms := terms.push x
     for x in terms do
       let lw := off.lw && x.lw
       let E ← add (T off.E) (T x.E)
       let W ← if lw then extract 63 0 E else add (T off.W) (T x.W)
       let wide := !((← isConstIV off) || (← isConstIV x)) || off.mt.wide || x.mt.wide
-      off := IntV.mk' W E 64 ((Meta.merge [off.mt, x.mt]).plus (wide := wide))
-        (min (max off.eb x.eb + 1) 66) lw
+      off := IntV.mk' W E 64 ((Meta.merge [off.mt, x.mt]).plus (wide := wide)) (min (max off.eb x.eb + 1) 66) lw
     let mut all := baseTerms
-    for x in terms do
-      if !(← isZero x) then all := all.push x
+    for x in terms do if !(← isZero x) then all := all.push x
     return some (.ptr (mkPtr base.root off base.space (some (if all.isEmpty then #[off] else all))))
 
 private def loadAux (fuel : Nat) (_ins : Instr) (ty : Ty) (p0 : Value) (env : EnvL) : M (Option Val) := do
   match fuel with
   | 0 => bail "definition chain too deep"
   | fuel + 1 =>
-    let c ← read
-    let p ← vAux fuel p0 env
+    let c ← read; let p ← vAux fuel p0 env
     if let .ptr _ as := ty then return some (← nullPtr as)
     if let some (.ptr pv) := p then
-      if let some (.alloca name) := pv.root then
+      match pv.root with
+      | some (.alloca name) =>
         if !c.escapingAllocas.contains name && (← isConstIV pv.off) then
-          let off ← constVal pv.off
-          if let some (sz, stored) := c.allocaStores.get? (name, off) then
+          if let some (sz, stored) := c.allocaStores.get? (name, ← constVal pv.off) then
             let loadSz := match c.L.info ty with | .ok ti => ti.size | .error _ => 0
             let rty := c.m.resolve ty
             if loadSz == sz && stored.all (fun sv => c.m.resolve sv.ty == rty) then
-              if stored.size == 1 then
-                return ← vAux fuel stored[0]! env
-              else if !stored.isEmpty then
-                let mut vals := #[]
-                for sv in stored do vals := vals.push (← vAux fuel sv env)
-                return ← choice vals
-      if let some (.param root) := pv.root then
+              if stored.size == 1 then return ← vAux fuel stored[0]! env
+              else if !stored.isEmpty then return ← choice (← stored.mapM fun sv => vAux fuel sv env)
+      | some (.param root) =>
         if pv.space == 2 then
-          if ← isConstIV pv.off then
-            return ← constLoad root (← constVal pv.off) ty
-          else
-            return ← dynConstLoad root ty
-      if let some (.glob g) := pv.root then
-        let gv := c.m.globals.find? (·.name == g)
-        if let some gv := gv then
-          if (c.fcSet.contains g || gv.externallyInitialized) then
+          return ← if ← isConstIV pv.off then constLoad root (← constVal pv.off) ty else dynConstLoad root ty
+      | some (.glob g) =>
+        if let some gv := c.m.globals.find? (·.name == g) then
+          if c.fcSet.contains g || gv.externallyInitialized then
             if let .int bits := ty then
               if bits == 1 then
-                if let some rv := c.fcValues.get? g then
-                  let b ← bool (rv != 0)
-                  return some (.bool { B := b, X := b })
-                let b ← var s!"fc:{g}" 1
+                let b ← match c.fcValues.get? g with | some rv => bool (rv != 0) | none => var s!"fc:{g}" 1
                 return some (.bool { B := b, X := b })
               if let some rv := c.fcValues.get? g then return some (.int (← cint rv bits))
               return some (.int (← leaf s!"fc:{g}" s!"function constant {g}" "fc" bits true))
-    let data := match p with
-      | some (.ptr pv) => pv.space != 2
-      | _ => true
-    opaqueV ty data
+      | none => pure ()
+    opaqueV ty (match p with | some (.ptr pv) => pv.space != 2 | _ => true)
 
-private def callAux (fuel : Nat) (ins : Instr) (callee : String) (args : List Value) (env : EnvL) :
-    M (Option Val) := do
+private def callAux (fuel : Nat) (ins : Instr) (callee : String) (args : List Value) (env : EnvL) : M (Option Val) := do
   match fuel with
   | 0 => bail "definition chain too deep"
   | fuel + 1 =>
     if let some (signed, ismin) := minmax? callee then
       if let ([a0, b0], .int _) := (args, ins.ty) then
-        let a ← vAux fuel a0 env
-        let b ← vAux fuel b0 env
-        if let (some (.int a), some (.int b)) := (a, b) then
+        if let (some (.int a), some (.int b)) := (← vAux fuel a0 env, ← vAux fuel b0 env) then
           let cw ← if signed then lt (T a.W) (T b.W) else ult (T a.W) (T b.W)
           let ce ← lt (T a.E) (T b.E)
-          let mt := Meta.merge [a.mt, b.mt]
-          let eb := max a.eb b.eb
-          if ismin then
-            let W ← ite cw a.W b.W
-            let E ← ite ce a.E b.E
-            return some (.int (IntV.mk' W E a.w mt eb))
-          let W ← ite cw b.W a.W
-          let E ← ite ce b.E a.E
-          return some (.int (IntV.mk' W E a.w mt eb))
+          let (W, E) ← if ismin then do pure (← ite cw a.W b.W, ← ite ce a.E b.E)
+            else do pure (← ite cw b.W a.W, ← ite ce b.E a.E)
+          return some (.int (IntV.mk' W E a.w (Meta.merge [a.mt, b.mt]) (max a.eb b.eb)))
     if ins.ty matches .void then return none
     opaqueV ins.ty
 
@@ -1627,24 +1244,18 @@ end
 def v (val : Value) (env : EnvL) : M (Option Val) := vAux 10000 val env
 def instr (ins : Instr) (env : EnvL) : M (Option Val) := instrAux 10000 ins env
 def phi (ins : Instr) (inc : List (Value × String)) (env : EnvL) : M (Option Val) := phiAux 10000 ins inc env
-def gep (base0 : Value) (idxs : List Value) (src : Ty) (env : EnvL) (ins : Option Instr) :
-    M (Option Val) := gepAux 10000 base0 idxs src env ins
+def gep (base0 : Value) (idxs : List Value) (src : Ty) (env : EnvL) (ins : Option Instr) : M (Option Val) :=
+  gepAux 10000 base0 idxs src env ins
 def load (ins : Instr) (ty : Ty) (p0 : Value) (env : EnvL) : M (Option Val) := loadAux 10000 ins ty p0 env
-def call (ins : Instr) (callee : String) (args : List Value) (env : EnvL) :
-    M (Option Val) := callAux 10000 ins callee args env
+def call (ins : Instr) (callee : String) (args : List Value) (env : EnvL) : M (Option Val) :=
+  callAux 10000 ins callee args env
 
 def cond (val : Value) (env : EnvL) : M (Option BoolV) := do
-  let env := envSet env "#cond" "1"
-  match ← safeE (v val env) with
-  | some (.bool b) => return some b
-  | _ => return none
+  match ← safeE (v val (envSet env "#cond" "1")) with | some (.bool b) => return some b | _ => return none
 
-def pathConds (lbl : String) (env : EnvL := []) (within : Option (Std.HashSet String) := none) :
-    M (Array BoolV) := do
+def pathConds (lbl : String) (env : EnvL := []) (within : Option (Std.HashSet String) := none) : M (Array BoolV) := do
   let c ← read
-  let mut out := #[]
-  let mut d := c.idom.get? lbl
-  let mut a := lbl
+  let mut out := #[]; let mut d := c.idom.get? lbl; let mut a := lbl
   for _ in [0:c.idom.size + 1] do
     let some dd := d | break
     if dd == a then break
@@ -1658,51 +1269,29 @@ def pathConds (lbl : String) (env : EnvL := []) (within : Option (Std.HashSet St
             else if ← edgeDominates dd fl lbl then
               if let some x ← cond cv env then out := out.push (← x.neg)
         | .switch sv dflt cases =>
-          let x ← safeE (v sv (envSet env "#cond" "1"))
-          if let some (.int x) := x then
+          if let some (.int x) ← safeE (v sv (envSet env "#cond" "1")) then
             for (cv, cl) in cases do
-              if (cases.filter (·.2 == cl)).length == 1 && cl != dflt then
-                if ← edgeDominates dd cl lbl then
-                  let k ← const cv x.w
-                  let B ← eq (T x.W) (T k)
-                  let X ← eq (T x.E) (I cv)
-                  out := out.push { B, mt := x.mt, X }
+              if (cases.filter (·.2 == cl)).length == 1 && cl != dflt && (← edgeDominates dd cl lbl) then
+                out := out.push { B := ← eq (T x.W) (T (← const cv x.w)), mt := x.mt, X := ← eq (T x.E) (I cv) }
         | _ => pure ()
-    a := dd
-    d := c.idom.get? dd
+    a := dd; d := c.idom.get? dd
   return out
 
-def orderedExit (cv : Value) (h : String) (env : EnvL) (contIfTrue : Bool) :
-    M (Option BoolV) := do
+def orderedExit (cv : Value) (h : String) (env : EnvL) (contIfTrue : Bool) : M (Option BoolV) := do
   let .local cn _ := cv | return none
   let some ins := (← read).defs.get? cn | return none
   let .icmp pred a0 b0 := ins.op | return none
-  if pred != .eq && pred != .ne then return none
-  if (pred == .ne) != contIfTrue then return none
+  if (pred != .eq && pred != .ne) || (pred == .ne) != contIfTrue then return none
   let envc := envSet env "#cond" "1"
-  let vals ← tryCatch (do
-      let xp ← v a0 envc
-      let yp ← v b0 envc
-      let xn ← v a0 [("#cond", "1")]
-      let yn ← v b0 [("#cond", "1")]
-      pure (some (xp, yp, xn, yn)))
-    fun e => match e with | .tool _ => throw e | _ => pure none
-  let some (some (.int xp), some (.int yp), some (.int xn), some (.int yn)) := vals | return none
-  let dx := xp.mt.loops.contains h
-  let dy := yp.mt.loops.contains h
-  let (X, Y, Xn) ← if dx && !dy then pure (xp, yp, xn)
-    else if dy && !dx then pure (yp, xp, yn)
-    else return none
-  let up ← gt (T Xn.E) (T X.E)
-  let down ← lt (T Xn.E) (T X.E)
-  let l1 ← lt (T X.E) (T Y.E)
-  let a1 ← andT #[up, l1]
-  let g1 ← gt (T X.E) (T Y.E)
-  let a2 ← andT #[down, g1]
-  let nu ← notT up
-  let nd' ← notT down
-  let ne' ← ne (T X.W) (T Y.W)
-  let a3 ← andT #[nu, nd', ne']
+  let some (some (.int xp), some (.int yp), some (.int xn), some (.int yn)) ← safeE (do
+      return some (← v a0 envc, ← v b0 envc, ← v a0 [("#cond", "1")], ← v b0 [("#cond", "1")]))
+    | return none
+  let dx := xp.mt.loops.contains h; let dy := yp.mt.loops.contains h
+  let (X, Y, Xn) ← if dx && !dy then pure (xp, yp, xn) else if dy && !dx then pure (yp, xp, yn) else return none
+  let up ← gt (T Xn.E) (T X.E); let down ← lt (T Xn.E) (T X.E)
+  let a1 ← andT #[up, ← lt (T X.E) (T Y.E)]
+  let a2 ← andT #[down, ← gt (T X.E) (T Y.E)]
+  let a3 ← andT #[← notT up, ← notT down, ← ne (T X.W) (T Y.W)]
   let o ← orT #[a1, a2, a3]
   return some { B := o, mt := Meta.merge [X.mt, Y.mt, Xn.mt], X := o }
 
@@ -1713,27 +1302,20 @@ def loopCond (h : String) : M (Option BoolV) := do
   let some lp := c.loops.get? h | return none
   let (k, _) ← kvar h []
   let env : EnvL := [(h, "prev")]
-  let mut alts := #[]
-  let mut metas := #[]
+  let mut alts := #[]; let mut metas := #[]
   for latch in lp.latches do
-    let mut conds := (← pathConds latch env (some lp.body))
+    let mut conds ← pathConds latch env (some lp.body)
     if let some t := (c.blocks.get? latch).bind termOf then
       if let .condbr cv tl _ := t.op then
         let contIfTrue := tl == h
         let mut x ← orderedExit cv h env contIfTrue
         if x.isNone then
           x ← cond cv env
-          if let some y := x then
-            if !contIfTrue then x := some (← y.neg)
+          if let some y := x then if !contIfTrue then x := some (← y.neg)
         if let some y := x then conds := conds.push y
-    if conds.isEmpty then alts := alts.push (← bool true)
-    else
-      let mut bs := #[]
-      for x in conds do bs := bs.push (← x.both)
-      alts := alts.push (← andT bs)
+    alts := alts.push (← if conds.isEmpty then bool true else do andT (← conds.mapM BoolV.both))
     metas := metas ++ conds.map (·.mt)
-  let k0 ← eq (T k) (I 0)
-  let o ← orT (#[k0] ++ alts)
+  let o ← orT (#[← eq (T k) (I 0)] ++ alts)
   let r : BoolV := { B := o, mt := (Meta.merge metas.toList).plus (loops := #[h]), X := o }
   modifyThe St fun s => { s with loopcond := s.loopcond.insert h (some r) }
   return some r
@@ -1748,13 +1330,10 @@ structure Access where
   lbl : String
 
 def sizeOf (t : Ty) : M Nat := do
-  match (← read).L.info t with
-  | .ok i => return max 1 i.size
-  | .error _ => return 1
+  match (← read).L.info t with | .ok i => return max 1 i.size | .error _ => return 1
 
 def accesses : M (Array Access) := do
-  let c ← read
-  let mut out := #[]
+  let c ← read; let mut out := #[]
   for b in c.fn.blocks do
     if !c.reach.contains b.label then continue
     for ins in b.instrs do
@@ -1764,8 +1343,7 @@ def accesses : M (Array Access) := do
       | .atomicrmw _ p x _ => out := out.push ⟨ins, p, ← sizeOf x.ty, "atomicrmw", b.label⟩
       | .cmpxchg p _ x _ _ _ => out := out.push ⟨ins, p, ← sizeOf x.ty, "cmpxchg", b.label⟩
       | .call nm _ args _ =>
-        if ["llvm.lifetime", "llvm.dbg", "llvm.assume", "air.is_uniform"].any fun p => nm.startsWith p then
-          continue
+        if isSkipIntrinsic nm then continue
         for a in args do
           if let .ptr pt as := a.ty then
             if as == 1 || as == 2 then out := out.push ⟨ins, a, ← sizeOf pt, s!"call {nm}", b.label⟩
@@ -1773,79 +1351,53 @@ def accesses : M (Array Access) := do
   return out
 
 def builtinConstraints (keys : Array String) : M (Array Nat) := do
-  let c ← read
+  let c ← read; let lv := (← getThe St).leaves
   let mut cs := #[]
-  let lv := (← getThe St).leaves
-  let var' (nm : String) : M (Option Nat) := do
-    match lv.get? nm with
-    | some lf => return some (← zxE lf.var lf.w)
-    | none => return none
+  let var' (nm : String) : M (Option Nat) := match lv.get? nm with
+    | some lf => some <$> zxE lf.var lf.w | none => pure none
   for key in keys do
     let some lf := lv.get? key | continue
     if lf.kind != "builtin" then continue
-    let x ← zxE lf.var lf.w
-    let base := (key.splitOn ".").head!
-    if base == "lane" || base == "qlane" then
-      cs := cs.push (← lt (T x) (I (if base == "lane" then 32 else 4)))
-    else if base == "sgid" || base == "qgid" then
-      cs := cs.push (← lt (T x) (I (if base == "sgid" then 32 else 256)))
-    else if base == "lindex" then
-      cs := cs.push (← lt (T x) (I 1024))
+    let x ← zxE lf.var lf.w; let base := (key.splitOn ".").head!
+    if base == "lane" || base == "qlane" then cs := cs.push (← lt (T x) (I (if base == "lane" then 32 else 4)))
+    else if base == "sgid" || base == "qgid" then cs := cs.push (← lt (T x) (I (if base == "sgid" then 32 else 256)))
+    else if base == "lindex" then cs := cs.push (← lt (T x) (I 1024))
     else if ["tpsg", "tew", "sgptg", "dsgptg", "qgptg", "dqgptg", "tptg", "dtptg"].contains base then
-      let a ← ge (T x) (I 1)
-      let b ← le (T x) (I 1024)
-      cs := cs.push (← andT #[a, b])
-    else if ["tgpg", "tpg", "dtgpg", "gsize"].contains base then
-      cs := cs.push (← ge (T x) (I 1))
-  for ax in ["x", "y", "z"] do
-    let tid ← var' s!"tid.{ax}"
-    let tgid ← var' s!"tgid.{ax}"
-    let lid ← var' s!"lid.{ax}"
-    let tptg ← var' s!"tptg.{ax}"
-    let tgpg ← var' s!"tgpg.{ax}"
-    let tpg ← var' s!"tpg.{ax}"
+      cs := cs.push (← andT #[← ge (T x) (I 1), ← le (T x) (I 1024)])
+    else if ["tgpg", "tpg", "dtgpg", "gsize"].contains base then cs := cs.push (← ge (T x) (I 1))
+  let mut axVars := #[]
+  for ax in AIRLean.Overflow.axes do
+    let (tid, tgid, lid, tptg, tgpg, tpg) :=
+      (← var' s!"tid.{ax}", ← var' s!"tgid.{ax}", ← var' s!"lid.{ax}",
+       ← var' s!"tptg.{ax}", ← var' s!"tgpg.{ax}", ← var' s!"tpg.{ax}")
+    axVars := axVars.push (tid, tgid, tptg, tgpg, tpg)
     if let some l := lid then
       cs := cs.push (← lt (T l) (I 1024))
       if let some t := tptg then cs := cs.push (← lt (T l) (T t))
-    for g in [tid, tgid, tpg, tgpg] do
-      if let some g := g then cs := cs.push (← lt (T g) (I (2 ^ 31)))
+    for g in [tid, tgid, tpg, tgpg] do if let some g := g then cs := cs.push (← lt (T g) (I (2 ^ 31)))
     if let (some a, some b) := (tgid, tgpg) then cs := cs.push (← lt (T a) (T b))
     if let (some a, some b) := (tid, tpg) then cs := cs.push (← lt (T a) (T b))
     if let (some t, some g, some l, some p) := (tid, tgid, lid, tptg) then
-      let m ← mul (T g) (T p)
-      let s ← add (T m) (T l)
-      cs := cs.push (← eq (T t) (T s))
-    if let (some g, some p) := (tgid, tptg) then
-      let m ← mul (T g) (T p)
-      cs := cs.push (← lt (T m) (I TWO32))
-  let tps ← ["x", "y", "z"].mapM fun a => var' s!"tptg.{a}"
-  if let [some a, some b, some d] := tps then
-    let m1 ← mul (T a) (T b)
-    let m2 ← mul (T m1) (T d)
-    cs := cs.push (← le (T m2) (I 1024))
+      cs := cs.push (← eq (T t) (T (← add (T (← mul (T g) (T p))) (T l))))
+    if let (some g, some p) := (tgid, tptg) then cs := cs.push (← lt (T (← mul (T g) (T p))) (I TWO32))
+  if let #[(_, _, some a, _, _), (_, _, some b, _, _), (_, _, some d, _, _)] := axVars then
+    cs := cs.push (← le (T (← mul (T (← mul (T a) (T b))) (T d))) (I 1024))
   -- realism: at most `cap` threads in all
   let mut perAxis := #[]
-  for ax in ["x", "y", "z"] do
-    let tid ← var' s!"tid.{ax}"
-    let tgid ← var' s!"tgid.{ax}"
-    let _lid ← var' s!"lid.{ax}"
-    let tptg ← var' s!"tptg.{ax}"
-    let tgpg ← var' s!"tgpg.{ax}"
-    let tpg ← var' s!"tpg.{ax}"
-    let mut n ← match tpg, tid with
+  for (tid, tgid, tptg, tgpg, tpg) in axVars do
+    let n? ← match tpg, tid with
       | some p, _ => pure (some p)
-      | none, some t => pure (some (← add (T t) (I 1)))
-      | none, none => pure none
-    if n.isNone then
-      let g ← match tgpg, tgid with
-        | some p, _ => pure (some p)
-        | none, some t => pure (some (← add (T t) (I 1)))
-        | none, none => pure none
-      if let some g := g then
-        n ← match tptg with
-          | some p => pure (some (← mul (T g) (T p)))
-          | none => pure (some g)
-    if let some nn := n then perAxis := perAxis.push nn
+      | none, some t => some <$> add (T t) (I 1)
+      | none, none =>
+        let g? ← match tgpg, tgid with
+          | some p, _ => pure (some p)
+          | none, some t => some <$> add (T t) (I 1)
+          | none, none => pure none
+        match g?, tptg with
+        | some g, some p => some <$> mul (T g) (T p)
+        | some g, none => pure (some g)
+        | none, _ => pure none
+    if let some nn := n? then perAxis := perAxis.push nn
   if perAxis.size ≥ 2 then
     let mut prod := perAxis[0]!
     for n in perAxis.extract 1 perAxis.size do prod ← mul (T prod) (T n)
@@ -1853,20 +1405,14 @@ def builtinConstraints (keys : Array String) : M (Array Nat) := do
   return cs
 
 def sides (m : Meta) : M (Array Nat) := do
-  let st ← getThe St
-  let mut out := #[]
-  for (sid, g) in m.side do
-    match ← guardExpr g with
-    | none => out := out.push st.side[sid]!
-    | some ge => out := out.push (← implies ge st.side[sid]!)
-  return out
+  let st := (← getThe St).side
+  m.side.mapM fun (sid, g) => do
+    match ← guardExpr g with | none => pure st[sid]! | some ge => implies ge st[sid]!
 
 /-- What `query` takes from block `lbl`: its path conditions and its loops. -/
 def pathKey (lbl : String) : M (List Nat × List String) := do
-  let mut ids := #[]
-  for x in ← pathConds lbl do ids := ids.push (← x.both)
-  let loops := ((← read).loopsOf.getD lbl #[]).toList.mergeSort
-  return (ids.toList.mergeSort, loops)
+  let ids ← (← pathConds lbl).mapM BoolV.both
+  return (ids.toList.mergeSort, ((← read).loopsOf.getD lbl #[]).toList.mergeSort)
 
 structure Query where
   ka : KernelArg
@@ -1876,10 +1422,7 @@ structure Query where
   rest : Option (Nat × IntV)
   under : Bool
 
-inductive QR where
-  | none
-  | unknown
-  | query (q : Query)
+inductive QR where | none | unknown | query (q : Query)
 
 def query (ptr : Value) (size : Nat) (lbl : String) : M QR := do
   let c ← read
@@ -1890,80 +1433,48 @@ def query (ptr : Value) (size : Nat) (lbl : String) : M QR := do
   if let some bs := ka.bufferSize then if bs < 2 ^ 20 then return .none
   let under := p.terms.any (·.mt.under)
   if p.off.mt.ops.isEmpty then return if under then .unknown else .none
-  -- summands of the offset that cannot wrap only shift the address: one non-negative R
   let narrow := p.terms.filter (!·.mt.ops.isEmpty)
   let pure_ := p.terms.filter (·.mt.ops.isEmpty)
-  let mut sideC := #[]
-  let mut rest := none
-  let mut R := 0
+  let mut sideC := #[]; let mut rest := none; let mut R := 0
   if !pure_.isEmpty then
-    let n ← freshN
-    R ← var s!"rest#{n}" EXW
-    let a ← ge (T R) (I 0)
-    let b ← lt (T R) (I c.cap)
-    sideC := sideC.push (← andT #[a, b])
-    let mut sw := X.n 0
-    for t in pure_ do sw := T (← add sw (T t.W))
-    let mut se := X.n 0
-    for t in pure_ do se := T (← add se (T t.E))
+    R ← var s!"rest#{← freshN}" EXW
+    sideC := sideC.push (← andT #[← ge (T R) (I 0), ← lt (T R) (I c.cap)])
+    let sw ← pure_.foldlM (init := X.n 0) fun acc t => T <$> add acc (T t.W)
+    let se ← pure_.foldlM (init := X.n 0) fun acc t => T <$> add acc (T t.E)
     let (.t sw', .t se') := (sw, se) | bail "rest"
     rest := some (R, IntV.mk' sw' se' 64 (Meta.merge (pure_.toList.map (·.mt))))
-  let mut E0 : Option Nat := none
-  let mut W0 : Option Nat := none
-  let mut eb := 2
+  let mut E0 : Option Nat := none; let mut W0 : Option Nat := none; let mut eb := 2
   for t in narrow do
     sideC := sideC.push (← ge (T t.E) (I 0))
-    match E0 with
-    | none => E0 := some t.E
-    | some e => E0 := some (← add (T e) (T t.E))
-    match W0 with
-    | none => W0 := some t.W
-    | some w => W0 := some (← add (T w) (T t.W))
+    E0 ← match E0 with | none => pure (some t.E) | some e => some <$> add (T e) (T t.E)
+    W0 ← match W0 with | none => pure (some t.W) | some w => some <$> add (T w) (T t.W)
     eb := max eb t.eb + 1
-  let mut E := E0.getD 0
-  let mut W := W0.getD 0
-  if !pure_.isEmpty then
-    E ← add (T E) (T R)
-    W ← add (T W) (T (← extract 63 0 R))
+  let mut E := E0.getD 0; let mut W := W0.getD 0
+  if !pure_.isEmpty then E ← add (T E) (T R); W ← add (T W) (T (← extract 63 0 R))
   let off := IntV.mk' W E 64 (Meta.merge (narrow.toList.map (·.mt))) eb
   let conds ← pathConds lbl
   let mut metas := #[off.mt] ++ conds.map (·.mt)
-  let mut loopsDone : Std.HashSet String := {}
-  let mut loopcs := #[]
+  let mut loopsDone : Std.HashSet String := {}; let mut loopcs := #[]
   for _ in [0:8] do
     let mut lps : Array String := #[]
-    for m in metas do
-      for h in m.loops do if !loopsDone.contains h then lps := lps.push h
+    for m in metas do for h in m.loops do if !loopsDone.contains h then lps := lps.push h
     for h in c.loopsOf.getD lbl #[] do if !loopsDone.contains h then lps := lps.push h
     let loops := sortDedup cmpStr lps
     if loops.isEmpty then break
     for h in loops do
       loopsDone := loopsDone.insert h
-      if let some lc ← loopCond h then
-        loopcs := loopcs.push lc
-        metas := metas.push lc.mt
+      if let some lc ← loopCond h then loopcs := loopcs.push lc; metas := metas.push lc.mt
   let allm := Meta.merge metas.toList
-  let mut base := (← sides allm) ++ sideC
-  for x in conds ++ loopcs do base := base.push (← x.both)
-  base := base ++ (← builtinConstraints allm.leaves)
-  let Eoff := off.E
-  let Wext ← signExt 64 off.W
+  let mut base := (← sides allm) ++ sideC ++ (← (conds ++ loopcs).mapM BoolV.both) ++ (← builtinConstraints allm.leaves)
+  let Eoff := off.E; let Wext ← signExt 64 off.W
   base := base.push (← ge (T Eoff) (I 0))
-  let sum ← add (T Eoff) (I size)
-  base := base.push (← le (T sum) (I c.cap))
+  base := base.push (← le (T (← add (T Eoff) (I size))) (I c.cap))
   base := base.push (← ne (T Wext) (T Eoff))
-  -- an index that grows past 2^(w-1) with non-negative scales lands at >= 2^(w-1) bytes
   let ops := (← getThe St).ops
-  let wmax := off.mt.ops.foldl (fun m (i, _) => max m ops[i]!.w) 0
-  let wmax := if off.mt.ops.isEmpty then 32 else wmax
-  let sum2 ← add (T Eoff) (I size)
-  base := base.push (← gt (T sum2) (I (2 ^ (min wmax 32 - 1))))
-  let mut seen : Std.HashSet Nat := {}
-  let mut uniq := #[]
-  for b in base do
-    if !seen.contains b then
-      seen := seen.insert b
-      uniq := uniq.push b
+  let wmax := if off.mt.ops.isEmpty then 32 else off.mt.ops.foldl (fun m (i, _) => max m ops[i]!.w) 0
+  base := base.push (← gt (T (← add (T Eoff) (I size))) (I (2 ^ (min wmax 32 - 1))))
+  let mut seen : Std.HashSet Nat := {}; let mut uniq := #[]
+  for b in base do if !seen.contains b then seen := seen.insert b; uniq := uniq.push b
   return .query { ka, off, allm, base := uniq, rest, under }
 
 /-! ### The search of one access -/
@@ -1973,65 +1484,51 @@ abbrev Model := Std.HashMap Nat Nat
 def valM (m : Model) (e : Nat) : M Int := return svalue (← getThe TS) m e
 def evM (m : Model) (e : Nat) : M Nat := return value (← getThe TS) m e
 
-/-- `Cmd.SymbCheck` / `Overflow.Solve` answer to the conjunction of `cs`: `sat` with a model,
-`unsat` or `unknown`, with deterministic solver work accounting. -/
+/-- `Cmd.SymbCheck` / `Overflow.Solve` answer to the conjunction of `cs`. -/
 def symbcheck (cs : Array Nat) (conflicts : Nat) : M (String × Option Model) := do
   let c ← read
-  let conj ← andT cs
-  let goal ← notT conj
+  let goal ← notT (← andT cs)
   let ts ← getThe TS
-  if let some h := c.trace then
-    h.putStr (queryText ts goal ++ "=====\n")
-    h.putStr s!"# at={← IO.monoMsNow}\n"
+  if let some h := c.trace then h.putStr (queryText ts goal ++ s!"=====\n# at={← IO.monoMsNow}\n")
   let (p, vars) := toProg ts goal
   let (ans, times, check) ← solveProg c.cadical 60 conflicts p
   if let some t := check then modifyThe St fun s => { s with proofs := s.proofs.push t }
-  let addWork (n : Nat) : M Unit := modifyThe St fun s => { s with work := s.work + n }
+  let finish (tag : String) (work : Nat) (res : Option Model) : M (String × Option Model) := do
+    modifyThe St fun s => { s with work := s.work + work }
+    if let some h := c.trace then h.putStr s!"-> {tag}\n# {times}\n"
+    return (tag, res)
   match ans with
-  | .valid cl =>
-    addWork (QUERY_WORK + CLAUSE_WORK * cl)
-    if let some h := c.trace then h.putStr s!"-> unsat\n# {times}\n"
-    return ("unsat", none)
+  | .valid cl => finish "unsat" (QUERY_WORK + CLAUSE_WORK * cl) none
   | .invalid env cl =>
-    addWork (QUERY_WORK + CLAUSE_WORK * cl)
     let m : Model := vars.foldl (fun m (k, t) => m.insert t (env k)) {}
     let conj' ← andT cs
     if value (← getThe TS) m conj' != 1 then
       throw (.tool "tool bug, please report: symbcheck's model does not satisfy the query")
-    if let some h := c.trace then h.putStr s!"-> sat\n# {times}\n"
-    return ("sat", some m)
-  | .unknown cl _ =>
-    addWork (QUERY_WORK + CLAUSE_WORK * cl + CONFLICT_WORK * conflicts)
-    if let some h := c.trace then h.putStr s!"-> unknown\n# {times}\n"
-    return ("unknown", none)
-  | .error e =>
-    throw (.tool s!"tool bug, please report: symbcheck rejects a query of the overflow search: {e}")
+    finish "sat" (QUERY_WORK + CLAUSE_WORK * cl) (some m)
+  | .unknown cl _ => finish "unknown" (QUERY_WORK + CLAUSE_WORK * cl + CONFLICT_WORK * conflicts) none
+  | .error e => throw (.tool s!"tool bug, please report: symbcheck rejects a query of the overflow search: {e}")
 
-/-- `base` and `extra` with the inputs of `fixed` set to their values (substituted, not
-asserted); `seed`: the conjuncts shuffled (CaDiCaL's search depends on their order). -/
+/-- `base` and `extra` with the inputs of `fixed` substituted; `seed`: conjunct shuffle seed. -/
 def solve (base extra : Array Nat) (conflicts : Nat := STEP_CONFLICTS) (seed : Nat := 0)
     (fixed : Array (Nat × Nat) := #[]) : M (String × Option Model) := do
   let mut cs := base ++ extra
   if seed != 0 then cs := shuffle seed.toUInt32 cs
+  let fixedMap := fixed.foldl (fun m (x, v) => m.insert x v) {}
   if !fixed.isEmpty then
     let conj ← andT cs
     let mut sub : Std.HashMap Nat Nat := {}
     for (x, val) in fixed do sub := sub.insert x (← const val (← wd x))
     let c ← substitute conj sub
     let nc ← nd c
-    if nc.op == .const then
-      return if nc.p != 0 then ("sat", some (fixed.foldl (fun m (x, v) => m.insert x v) {}))
-        else ("unsat", none)
+    if nc.op == .const then return if nc.p != 0 then ("sat", some fixedMap) else ("unsat", none)
     cs := #[c]
   let (r, m) ← symbcheck cs conflicts
-  return (r, m.map fun m => m.fold (fun acc k v => acc.insert k v)
-    (fixed.foldl (fun acc (x, v) => acc.insert x v) {}))
+  return (r, m.map fun m => m.fold (fun acc k v => acc.insert k v) fixedMap)
 
 def sortedOps (ops : Array GP) : M (Array GP) := do
   let st ← getThe St
   return ops.qsort fun a b =>
-    let la := st.ops[a.1]!.line
-    let lb := st.ops[b.1]!.line
+    let la := st.ops[a.1]!.line; let lb := st.ops[b.1]!.line
     la < lb || la == lb && (a.1 < b.1 || a.1 == b.1 && cmpList a.2 b.2 == .lt)
 
 structure Culprit where
@@ -2044,39 +1541,26 @@ structure Culprit where
   wraps : String
 
 def culpritOf (off : IntV) (model : Model) : M (Option Culprit × Bool) := do
-  let mut cands : Array (Nat × Nat × Nat × Nat) := #[]   -- (pr, grow, line, oid) ; then e
-  let mut es : Array Int := #[]
+  let mut cands : Array (Nat × Nat × Nat × Nat) := #[]; let mut es : Array Int := #[]
   for (oid, g) in ← sortedOps off.mt.ops do
-    if let some ge ← guardExpr g then
-      if (← evM model ge) == 0 then continue
+    if let some ge ← guardExpr g then if (← evM model ge) == 0 then continue
     let o := (← getThe St).ops[oid]!
-    let e ← valM model o.E
-    let ws ← valM model o.W
-    let wu := ((← evM model o.W) : Int)
-    let mut upstream := false
-    for (oE, oW) in o.opnds do
-      let x ← valM model oE
-      if x != (← valM model oW) && x != ((← evM model oW) : Int) then upstream := true
+    let e ← valM model o.E; let ws ← valM model o.W; let wu := ((← evM model o.W) : Int)
+    let upstream ← o.opnds.anyM fun (oE, oW) => do
+      let x ← valM model oE; return x != (← valM model oW) && x != ((← evM model oW) : Int)
     if upstream then continue
     let grow := if growOps.contains o.what then 0 else 1
-    if e != ws && e != wu then
-      cands := cands.push (0, grow, o.line, oid); es := es.push e
-    else if e != ws then
-      cands := cands.push (1, grow, o.line, oid); es := es.push e
+    if e != ws && e != wu then cands := cands.push (0, grow, o.line, oid); es := es.push e
+    else if e != ws then cands := cands.push (1, grow, o.line, oid); es := es.push e
   let st ← getThe St
   let narrowOnly := !cands.isEmpty && cands.all fun (_, _, _, oid) => st.ops[oid]!.w < 32
   if cands.isEmpty then return (none, narrowOnly)
-  -- stable sort by (pr, grow, line)
   let idx := (Array.range cands.size).toList.mergeSort fun i j =>
-    let a := cands[i]!
-    let b := cands[j]!
+    let a := cands[i]!; let b := cands[j]!
     a.1 < b.1 || a.1 == b.1 && (a.2.1 < b.2.1 || a.2.1 == b.2.1 && a.2.2.1 ≤ b.2.2.1)
-  let i := idx.head!
-  let (pr, _, line, oid) := cands[i]!
-  let o := st.ops[oid]!
+  let i := idx.head!; let (pr, _, line, oid) := cands[i]!; let o := st.ops[oid]!
   return (some { line, what := o.what, bits := o.w, exact := es[i]!, flags := st.opFlags[oid]!,
-                 src := dbgLoc (← read).md o.dbg, wraps := if pr == 0 then "both" else "signed" },
-          narrowOnly)
+                 src := dbgLoc (← read).md o.dbg, wraps := if pr == 0 then "both" else "signed" }, narrowOnly)
 
 structure Also where
   line : Nat
@@ -2105,181 +1589,115 @@ structure Report where
 
 def report (a : Access) (ka : KernelArg) (off : IntV) (model : Model) (best : Int) (allm : Meta)
     (lo : Int) : M (Option Report) := do
-  let (culprit, narrowOnly) ← culpritOf off model
-  let some culprit := culprit | return none
+  let (some culprit, narrowOnly) ← culpritOf off model | return none
   let st ← getThe St
-  let mut trig : Array (String × Int × Option Int) := #[]
-  let mut leaves := #[]
+  let upsert (trig : Array (String × Int × Option Int)) (k : String) (v : Int) (rc : Option Int) :=
+    match trig.findIdx? (·.1 == k) with | some i => trig.set! i (k, v, rc) | none => trig.push (k, v, rc)
+  let mut trig := #[]; let mut leaves := #[]
   for key in allm.leaves do
     let some lf := st.leaves.get? key | continue
-    if lf.kind == "data" || key.startsWith "v#" || key.startsWith "undef#" || key.startsWith "bitcast#" then
-      continue
+    if lf.kind == "data" || key.startsWith "v#" || key.startsWith "undef#" || key.startsWith "bitcast#" then continue
     let val ← if lf.signed then valM model lf.var else pure ((← evM model lf.var) : Int)
     if lf.kind != "acc" then leaves := leaves.push (key, val)
-    -- a later leaf of the same description replaces the value in place (a dict)
-    match trig.findIdx? (·.1 == lf.desc) with
-    | some i => trig := trig.set! i (lf.desc, val, lf.recorded)
-    | none => trig := trig.push (lf.desc, val, lf.recorded)
+    trig := upsert trig lf.desc val lf.recorded
   for h in allm.loops do
-    if let some k := st.kvars.get? h then
-      let d := s!"iteration of loop %{h}"
-      let val ← valM model k
-      match trig.findIdx? (·.1 == d) with
-      | some i => trig := trig.set! i (d, val, none)
-      | none => trig := trig.push (d, val, none)
-  let c ← read
+    if let some k := st.kvars.get? h then trig := upsert trig s!"iteration of loop %{h}" (← valM model k) none
   return some {
     access := a.kind, arg := if ka.name.isEmpty then s!"buffer{ka.index}" else ka.name,
     argIndex := ka.location, elemSize := a.size, line := a.ins.line,
-    src := dbgLoc c.md (a.ins.md.lookup "dbg"), minBytes := best, minBytesLower := lo,
+    src := dbgLoc (← read).md (a.ins.md.lookup "dbg"), minBytes := best, minBytesLower := lo,
     exactOffset := ← valM model off.E, wrappedOffset := ← valM model off.W, culprit,
-    trigger := trig, model := leaves, dataDependent := allm.data, narrowOnly,
-    mixedWidth := off.mt.wide }
+    trigger := trig, model := leaves, dataDependent := allm.data, narrowOnly, mixedWidth := off.mt.wide }
 
-inductive AR where
-  | none
-  | unknown
-  | report (r : Report)
+inductive AR where | none | unknown | report (r : Report)
 
 def solveAccess (a : Access) (q : Query) : M AR := do
-  let c ← read
-  let off := q.off
-  let base := q.base
+  let c ← read; let off := q.off; let base := q.base
   let Eend ← add (T off.E) (I a.size)
   let (r0, m0) ← solve base #[] c.conflicts
-  let mut r := r0
-  let mut model0 := m0
+  let mut r := r0; let mut model0 := m0
   for seed in [1:c.retries + 1] do
     if r != "unknown" then break
     let (r', m') ← solve base #[] (max 5000 (c.conflicts / 3)) seed
     r := r'; model0 := m'
   if r != "sat" then return if r == "unknown" then .unknown else .none
-  let mut model := model0.getD {}
-  let mut best ← valM model Eend
-  -- smallest buffer: coordinate descent (one source value free at a time) and bisection
+  let mut model := model0.getD {}; let mut best ← valM model Eend
   let st ← getThe St
-  let mut coords := #[]
-  for k in q.allm.leaves do
-    if let some lf := st.leaves.get? k then coords := coords.push lf.var
-  for h in q.allm.loops do
-    if let some k := st.kvars.get? h then coords := coords.push k
+  let coords := q.allm.leaves.filterMap (fun k => (st.leaves.get? k).map (·.var)) ++
+    q.allm.loops.filterMap (fun h => st.kvars.get? h)
+  let mkFix (model : Model) (skip : Option Nat) : M (Array (Nat × Nat)) := do
+    let mut fix := #[]
+    for y in coords ++ (← getThe St).selectors do
+      if some y != skip && !(fix.any (·.1 == y)) then fix := fix.push (y, ← evM model y)
+    return fix
+  let opWrap (o : OpRec) (g : List Nat) (both : Bool) : M Nat := do
+    let ge ← guardExpr g
+    let bcs ← if both then do pure #[← ne (T o.E) (T (← zxE o.W o.w))] else pure #[]
+    andT (#[← ne (T o.E) (T (← sxE o.W o.w))] ++ bcs ++ (ge.map (#[·])).getD #[])
   let budget := (← getThe St).work + c.minWork
   for _restart in [0:2] do
     for _round in [0:3] do
       let mut improved := false
       for x in coords do
         if (← getThe St).work > budget then break
-        let sels := (← getThe St).selectors
-        let mut fix := #[]
-        for y in coords ++ sels do
-          if y != x && !(fix.any (·.1 == y)) then fix := fix.push (y, ← evM model y)
-        let mut lo : Int := 1
-        let mut hi := best
-        let mut steps := 0
+        let fix ← mkFix model (some x)
+        let mut lo : Int := 1; let mut hi := best; let mut steps := 0
         while hi - lo > max (1 : Int) (hi >>> 12) && steps < 40 && (← getThe St).work ≤ budget do
           steps := steps + 1
           let mid := (lo + hi) / 2
-          let bound ← le (T Eend) (I mid)
-          let (rr, m2) ← solve base #[bound] (fixed := fix)
-          if rr == "sat" then
-            model := m2.getD {}
-            hi ← valM model Eend
+          let (rr, m2) ← solve base #[← le (T Eend) (I mid)] (fixed := fix)
+          if rr == "sat" then model := m2.getD {}; hi ← valM model Eend
           else if rr == "unsat" then lo := mid + 1
           else break
-        if hi < best then
-          best := hi; improved := true
+        if hi < best then best := hi; improved := true
       if !improved then break
     if (← getThe St).work > budget then break
-    -- another combination of choices (phi incomings) with a smaller buffer?
     let sels := (← getThe St).selectors
-    let mut fixedEqs := #[]
-    for x in sels do fixedEqs := fixedEqs.push (← eq (T x) (I (← evM model x)))
-    if fixedEqs.isEmpty then break
-    let l ← lt (T Eend) (I best)
-    let other ← notT (← andT fixedEqs)
-    let (rr, m2) ← solve base #[l, other]
+    if sels.isEmpty then break
+    let fixedEqs ← sels.mapM fun x => do eq (T x) (I (← evM model x))
+    let (rr, m2) ← solve base #[← lt (T Eend) (I best), ← notT (← andT fixedEqs)]
     if rr != "sat" then break
-    model := m2.getD {}
-    best ← valM model Eend
-  let l ← lt (T Eend) (I best)
-  let (rr, _) ← solve base #[l]
+    model := m2.getD {}; best ← valM model Eend
+  let (rr, _) ← solve base #[← lt (T Eend) (I best)]
   let lo := if rr == "unsat" then best else 1
   let st ← getThe St
   let grow := (← sortedOps off.mt.ops).filter fun (oid, _) => growOps.contains st.ops[oid]!.what
   let (culprit, _) ← culpritOf off model
   if let some cul := culprit then
     if !grow.isEmpty && !growOps.contains cul.what then
-      -- name first a product or narrowing cast that wraps as the culprit does
-      let mut wraps := #[]
-      for (oid, g) in grow do
-        let o := (← getThe St).ops[oid]!
-        let ge ← guardExpr g
-        let both ← if cul.wraps == "both" then do pure #[← ne (T o.E) (T (← zxE o.W o.w))]
-          else pure #[]
-        let s ← ne (T o.E) (T (← sxE o.W o.w))
-        wraps := wraps.push (← andT (#[s] ++ both ++ (ge.map (#[·])).getD #[]))
-      let le' ← le (T Eend) (I best)
-      let (rr, m2) ← solve base #[le', ← orT wraps]
-      if rr == "sat" then
-        model := m2.getD {}
-        best ← valM model Eend
-  -- j steps of `acc += c ? a : b` in k iterations: ask for few steps in many iterations
-  let mut taken := #[]
-  for (j, k) in (← getThe St).accSteps do
-    if (← evM model j) > 0 then taken := taken.push (j, k)
+      let wraps ← grow.mapM fun (oid, g) => opWrap st.ops[oid]! g (cul.wraps == "both")
+      let (rr, m2) ← solve base #[← le (T Eend) (I best), ← orT wraps]
+      if rr == "sat" then model := m2.getD {}; best ← valM model Eend
+  let taken ← (← getThe St).accSteps.filterM fun (j, _) => return (← evM model j) > 0
   if !taken.isEmpty then
     for (cap, f) in [(some 16, 1024), (none, 1024), (none, 2)] do
-      let mut few := #[]
-      if let some cp := cap then
-        for (j, _) in taken do few := few.push (← le (T j) (I cp))
-      let mut extra := #[← le (T Eend) (I best)] ++ few
-      for (j, k) in taken do
-        let jf ← mul (T j) (I f)
-        extra := extra.push (← ge (T k) (T jf))
-      let (rr, m2) ← solve base extra
-      if rr == "sat" then
-        model := m2.getD {}
-        best ← valM model Eend
-        break
+      let few ← match cap with | some cp => taken.mapM fun (j, _) => le (T j) (I cp) | none => pure #[]
+      let ks ← taken.mapM fun (j, k) => do ge (T k) (T (← mul (T j) (I f)))
+      let (rr, m2) ← solve base (#[← le (T Eend) (I best)] ++ few ++ ks)
+      if rr == "sat" then model := m2.getD {}; best ← valM model Eend; break
   let mut allm := q.allm
   if let some (R, P) := q.rest then
-    -- R stands for the summands that cannot wrap: give them values a thread has
     let mut loopcs := #[]
     for h in P.mt.loops do
-      if !allm.loops.contains h then
-        if let some lc ← loopCond h then loopcs := loopcs.push lc
+      if !allm.loops.contains h then if let some lc ← loopCond h then loopcs := loopcs.push lc
     let pm := Meta.merge ([allm, P.mt] ++ (loopcs.map (·.mt)).toList)
-    let sels := (← getThe St).selectors
-    let mut fix := #[]
-    for y in coords ++ sels do
-      if !(fix.any (·.1 == y)) then fix := fix.push (y, ← evM model y)
-    let mut cs := #[← eq (T R) (T P.E)]
-    cs := cs ++ (← sides pm)
-    cs := cs ++ (← builtinConstraints pm.leaves)
-    for x in loopcs do cs := cs.push (← x.both)
-    let le' ← le (T Eend) (I best)
-    let (rr, m2) ← solve base (cs.push le') (fixed := fix)
+    let fix ← mkFix model none
+    let cs := #[← eq (T R) (T P.E)] ++ (← sides pm) ++ (← builtinConstraints pm.leaves) ++ (← loopcs.mapM BoolV.both)
+    let (rr, m2) ← solve base (cs.push (← le (T Eend) (I best))) (fixed := fix)
     let (rr, m2) ← if rr != "sat" then solve base cs (fixed := fix) else pure (rr, m2)
     if rr != "sat" then return .unknown
-    model := m2.getD {}
-    allm := pm
-    best := max best (← valM model Eend)
+    model := m2.getD {}; allm := pm; best := max best (← valM model Eend)
   let some rep ← report a q.ka off model best allm lo | return .none
-  -- other products on this address that can wrap too (each its own witness)
-  let mut seen : Array Nat := #[rep.culprit.line]
-  let mut also := #[]
+  let mut seen : Array Nat := #[rep.culprit.line]; let mut also := #[]
   for (oid, g) in ← sortedOps off.mt.ops do
     let o := (← getThe St).ops[oid]!
     if !growOps.contains o.what || seen.contains o.line || seen.size > 6 then continue
     seen := seen.push o.line
     let ge ← guardExpr g
-    let s ← ne (T o.E) (T (← sxE o.W o.w))
-    let z ← ne (T o.E) (T (← zxE o.W o.w))
-    let wrap ← andT #[s, z]
+    let wrap ← andT #[← ne (T o.E) (T (← sxE o.W o.w)), ← ne (T o.E) (T (← zxE o.W o.w))]
     let (rr, m3) ← solve q.base (#[wrap] ++ (ge.map (#[·])).getD #[])
     if rr == "sat" then
-      also := also.push { line := o.line, op := o.what, src := dbgLoc c.md o.dbg,
-                          bytes := ← valM (m3.getD {}) Eend }
+      also := also.push { line := o.line, op := o.what, src := dbgLoc c.md o.dbg, bytes := ← valM (m3.getD {}) Eend }
   return .report { rep with also }
 
 def checkAccess (a : Access) : M AR := do
@@ -2288,7 +1706,6 @@ def checkAccess (a : Access) : M AR := do
   | .unknown => return .unknown
   | .query q =>
     let r ← solveAccess a q
-    -- an accumulator followed for one iteration only: no report proves nothing
     if let .none := r then if q.under then return .unknown
     return r
 
@@ -2296,8 +1713,7 @@ def checkAccess (a : Access) : M AR := do
 
 def Culprit.json (c : Culprit) : Json :=
   Json.mkObj [("air_line", toJson c.line), ("op", Json.str c.what), ("bits", toJson c.bits),
-    ("exact", toJson c.exact), ("flags", toJson c.flags), ("src", toJson c.src),
-    ("wraps", Json.str c.wraps)]
+    ("exact", toJson c.exact), ("flags", toJson c.flags), ("src", toJson c.src), ("wraps", Json.str c.wraps)]
 
 def Report.json (r : Report) (kernel : String) : Json :=
   Json.mkObj [("status", Json.str "sat"), ("access", Json.str r.access), ("arg", Json.str r.arg),
@@ -2305,8 +1721,7 @@ def Report.json (r : Report) (kernel : String) : Json :=
     ("air_line", toJson r.line), ("src", toJson r.src), ("min_bytes", toJson r.minBytes),
     ("min_bytes_lower", toJson r.minBytesLower), ("exact_offset", toJson r.exactOffset),
     ("wrapped_offset", toJson r.wrappedOffset), ("culprit", r.culprit.json),
-    ("trigger", Json.arr (r.trigger.map fun (d, v, rc) =>
-      Json.arr #[Json.str d, toJson v, toJson rc])),
+    ("trigger", Json.arr (r.trigger.map fun (d, v, rc) => Json.arr #[Json.str d, toJson v, toJson rc])),
     ("model", Json.mkObj (r.model.toList.map fun (k, v) => (k, toJson v))),
     ("data_dependent", Json.bool r.dataDependent), ("narrow_only", Json.bool r.narrowOnly),
     ("mixed_width", Json.bool r.mixedWidth),
@@ -2327,18 +1742,75 @@ structure Cfg' where
   fcValues : Std.HashMap String Int := {}
 
 /-- What the driver does with one access. -/
-inductive Step' where
-  | skip
-  | clean
-  | stop (msg : String)
-  | check
-  | res (r : AR)
+inductive Step' where | skip | clean | stop (msg : String) | check | res (r : AR)
 
-/-- The search of one kernel: every access through a buffer argument, except those in `skip`
-(Lean proved them clean, or a recorded launch wraps there: DEFINITE), in block order. No access
-is started once the kernel's queries did `kernelWork` units of work, or after `budgetMs` (a
-safety cap). The answer: `reports`, `accesses`, `narrow_accesses`, `unknown`, `undecided`
-(`[line, kind]`), `lean_clean` (accesses of `clean` skipped), `error`. -/
+private def collectAllocaStores (L : Layout) (fn : Function) :
+    Std.HashMap (String × Int) (Nat × Array Value) × Std.HashSet String := Id.run do
+  let mut slotOf : Std.HashMap String (String × Option Int) := {}
+  for b in fn.blocks do
+    for i in b.instrs do
+      if let (some r, .alloca _ _ _) := (i.res, i.op) then slotOf := slotOf.insert r (r, some 0)
+  let gepConstOff (src : Ty) (idx : List Value) : Option Int :=
+    let constAt (i : Nat) : Option Int := match idx[i]? with | some (.int _ k) => some k | _ => none
+    match EvalDomain.planGep L src idx.length constAt with
+    | .ok (steps, _) =>
+      steps.foldlM (init := (0 : Int)) fun off (pos, step) => match step with
+        | .baseStride sz | .seqStride sz => (constAt pos).map (off + · * sz)
+        | .structField fo => some (off + fo)
+    | .error _ => none
+  let totalIns : Nat := fn.blocks.foldl (fun acc b => acc + b.instrs.size) 0
+  for _ in [0:totalIns + 1] do
+    let mut changed := false
+    for b in fn.blocks do
+      for i in b.instrs do
+        if let some r := i.res then
+          let derived : Option (String × Option Int) := match i.op with
+            | .gep src (.local bn _) idx =>
+              (slotOf.get? bn).map fun (s, bo) =>
+                match bo, gepConstOff src idx with | some b0, some d0 => (s, some (b0 + d0)) | _, _ => (s, none)
+            | .cast .bitcast (.local bn _) _ | .cast .addrspacecast (.local bn _) _ | .freeze (.local bn _) =>
+              slotOf.get? bn
+            | _ => none
+          if let some x := derived then
+            if slotOf.get? r != some x then slotOf := slotOf.insert r x; changed := true
+    if !changed then break
+  let mut esc : Std.HashSet String := {}
+  let mut slotStores : Std.HashMap String (Array (Int × Nat × Value)) := {}
+  let markEsc (esc : Std.HashSet String) (v : Value) : Std.HashSet String :=
+    match v with
+    | .local vn _ => (match slotOf.get? vn with | some (s, _) => esc.insert s | none => esc)
+    | _ => esc
+  for b in fn.blocks do
+    for i in b.instrs do
+      match i.op with
+      | .select _ a b' => esc := markEsc (markEsc esc a) b'
+      | .phi inc => for (v, _) in inc do esc := markEsc esc v
+      | .store val p _ =>
+        esc := markEsc esc val
+        if let .local pn _ := p then
+          if let some (s, off?) := slotOf.get? pn then
+            match off?, L.info val.ty with
+            | some off, .ok ti =>
+              if ti.size > 0 then slotStores := slotStores.insert s ((slotStores.getD s #[]).push (off, ti.size, val))
+              else esc := esc.insert s
+            | _, _ => esc := esc.insert s
+      | .atomicrmw _ p _ _ | .cmpxchg p _ _ _ _ _ => esc := markEsc esc p
+      | .call callee _ args _ => if !isSkipIntrinsic callee then for a in args do esc := markEsc esc a
+      | _ => pure ()
+  let mut stores : Std.HashMap (String × Int) (Nat × Array Value) := {}
+  for (s, stArr) in slotStores.toList do
+    if esc.contains s then continue
+    for hi : i in [0:stArr.size] do
+      let (off, sz, val) := stArr[i]
+      let badOverlap := (Array.range stArr.size).any fun j =>
+        if i == j then false else
+          let (off2, sz2, _) := stArr[j]!
+          off < off2 + sz2 && off2 < off + sz && (off != off2 || sz != sz2)
+      if !badOverlap then
+        stores := stores.insert (s, off) (sz, (((stores.get? (s, off)).map (·.2)).getD #[]).push val)
+  return (stores, esc)
+
+/-- The search of one kernel: every access through a buffer argument except `clean` / `definite`. -/
 def analyzeKernel (m : Module) (kname : String) (cfg : Cfg') (clean definite : Std.HashSet (Nat × String))
     (t0 : Nat) : IO Json := do
   let err (e : String) := Json.mkObj [("kernel", Json.str kname), ("error", Json.str e),
@@ -2352,175 +1824,33 @@ def analyzeKernel (m : Module) (kname : String) (cfg : Cfg') (clean definite : S
   let mut blocks : Std.HashMap String Block := {}
   for b in fn.blocks do
     blocks := blocks.insert b.label b
-    for i in b.instrs do
-      if let some r := i.res then
-        defs := defs.insert r i
-        blockOf := blockOf.insert r b.label
+    for i in b.instrs do if let some r := i.res then defs := defs.insert r i; blockOf := blockOf.insert r b.label
   let mut params : Std.HashMap String Nat := {}
   for h : i in [0:fn.params.length] do params := params.insert fn.params[i].name i
   let g := buildCfg fn
   let fcSet : Std.HashSet String := m.functionConstants.foldl
     (fun s e => match e.global with | some x => s.insert x | none => s) {}
   let L := Layout.ofModule m
-  -- Collect constant-offset stores to non-escaping stack allocas for load forwarding.
-  let (allocaStores, escapingAllocas) :
-      Std.HashMap (String × Int) (Nat × Array Value) × Std.HashSet String := Id.run do
-    let mut slotOf : Std.HashMap String (String × Option Int) := {}
-    for b in fn.blocks do
-      for i in b.instrs do
-        if let some r := i.res then
-          if let .alloca _ _ _ := i.op then
-            slotOf := slotOf.insert r (r, some 0)
-    let gepConstOff (src : Ty) (idx : List Value) : Option Int := Id.run do
-      match idx with
-      | [] => return some 0
-      | iv :: rest =>
-        let .int _ k0 := iv | return none
-        let .ok i0 := L.info src | return none
-        let mut off : Int := k0 * i0.alloc
-        let mut curTy := src
-        for iv' in rest do
-          match m.resolve curTy with
-          | .struct fs packed =>
-            let .int _ k := iv' | return none
-            let .ok offs := L.fieldOffsets fs packed | return none
-            let some fo := offs[k.toNat]? | return none
-            let some ft := fs[k.toNat]? | return none
-            off := off + fo
-            curTy := ft
-          | .arr _ et =>
-            let .int _ k := iv' | return none
-            let .ok ei := L.info et | return none
-            off := off + k * ei.alloc
-            curTy := et
-          | .vec _ et =>
-            let .int _ k := iv' | return none
-            let .ok ei := L.info et | return none
-            off := off + k * ei.size
-            curTy := et
-          | _ => return none
-        return some off
-    let totalIns : Nat := fn.blocks.foldl (fun acc b => acc + b.instrs.size) 0
-    for _ in [0:totalIns + 1] do
-      let mut changed := false
-      for b in fn.blocks do
-        for i in b.instrs do
-          if let some r := i.res then
-            let derived : Option (String × Option Int) := match i.op with
-              | .gep src (.local bn _) idx =>
-                (slotOf.get? bn).map fun (s, bo) =>
-                  match bo, gepConstOff src idx with
-                  | some b0, some d0 => (s, some (b0 + d0))
-                  | _, _ => (s, none)
-              | .cast .bitcast (.local bn _) _ | .cast .addrspacecast (.local bn _) _
-              | .freeze (.local bn _) =>
-                slotOf.get? bn
-              | _ => none
-            if let some x := derived then
-              if slotOf.get? r != some x then
-                slotOf := slotOf.insert r x
-                changed := true
-      if !changed then break
-    let mut esc : Std.HashSet String := {}
-    let mut slotStores : Std.HashMap String (Array (Int × Nat × Value)) := {}
-    for b in fn.blocks do
-      for i in b.instrs do
-        match i.op with
-        | .select _ a b' =>
-          for v in [a, b'] do
-            if let .local vn _ := v then
-              if let some (s, _) := slotOf.get? vn then esc := esc.insert s
-        | .phi inc =>
-          for (v, _) in inc do
-            if let .local vn _ := v then
-              if let some (s, _) := slotOf.get? vn then esc := esc.insert s
-        | .store val p _ =>
-          if let .local vn _ := val then
-            if let some (s, _) := slotOf.get? vn then esc := esc.insert s
-          if let .local pn _ := p then
-            if let some (s, off?) := slotOf.get? pn then
-              match off?, L.info val.ty with
-              | some off, .ok ti =>
-                if ti.size > 0 then
-                  slotStores := slotStores.insert s ((slotStores.getD s #[]).push (off, ti.size, val))
-                else esc := esc.insert s
-              | _, _ => esc := esc.insert s
-        | .atomicrmw _ p _ _ | .cmpxchg p _ _ _ _ _ =>
-          if let .local pn _ := p then
-            if let some (s, _) := slotOf.get? pn then esc := esc.insert s
-        | .call callee _ args _ =>
-          let skip := ["llvm.lifetime", "llvm.dbg", "llvm.assume", "air.is_uniform"].any
-            (fun q => callee.startsWith q)
-          if !skip then
-            for a in args do
-              if let .local an _ := a then
-                if let some (s, _) := slotOf.get? an then esc := esc.insert s
-        | _ => pure ()
-    let mut stores : Std.HashMap (String × Int) (Nat × Array Value) := {}
-    for (s, stArr) in slotStores.toList do
-      if esc.contains s then continue
-      for hi : i in [0:stArr.size] do
-        let (off, sz, val) := stArr[i]
-        let mut badOverlap := false
-        for hj : j in [0:stArr.size] do
-          if i != j then
-            let (off2, sz2, _) := stArr[j]
-            if off < off2 + sz2 && off2 < off + sz && (off != off2 || sz != sz2) then
-              badOverlap := true
-              break
-        if !badOverlap then
-          let cur := ((stores.get? (s, off)).map (·.2)).getD #[]
-          stores := stores.insert (s, off) (sz, cur.push val)
-    return (stores, esc)
+  let (allocaStores, escapingAllocas) := collectAllocaStores L fn
   let ctx : Ctx := {
-    m := m
-    fn := fn
-    k := ki
-    L := L
-    cap := cfg.cap
-    conflicts := cfg.conflicts
-    minWork := cfg.minWork
-    retries := cfg.retries
-    recorded := cfg.recorded
-    fcValues := cfg.fcValues
-    fcSet := fcSet
-    blocks := blocks
-    order := fn.blocks.map (·.label)
-    defs := defs
-    blockOf := blockOf
-    params := params
-    succ := g.succ
-    pred := g.pred
-    reach := g.reach
-    idom := g.idom
-    loops := g.loops
-    loopsOf := g.loopsOf
-    md := m.metadata.foldl (fun h (k, v) => h.insert k v) {}
-    cadical := cfg.cadical
-    trace := cfg.trace
-    allocaStores := allocaStores
-    escapingAllocas := escapingAllocas }
+    m, fn, k := ki, L, cap := cfg.cap, conflicts := cfg.conflicts, minWork := cfg.minWork,
+    retries := cfg.retries, recorded := cfg.recorded, fcValues := cfg.fcValues, fcSet,
+    blocks, order := fn.blocks.map (·.label), defs, blockOf, params,
+    succ := g.succ, pred := g.pred, reach := g.reach, idom := g.idom, loops := g.loops, loopsOf := g.loopsOf,
+    md := m.metadata.foldl (fun h (k, v) => h.insert k v) {}, cadical := cfg.cadical, trace := cfg.trace,
+    allocaStores, escapingAllocas }
   let body : M Json := do
-    let mut reports := #[]
-    let mut nacc := 0
-    let mut narrowAcc := 0
-    let mut unknown := 0
-    let mut undecided : Array Json := #[]
-    let mut leanClean := 0
-    let mut searched : Array Json := #[]
+    let mut reports := #[]; let mut nacc := 0; let mut narrowAcc := 0; let mut unknown := 0
+    let mut undecided : Array Json := #[]; let mut leanClean := 0; let mut searched : Array Json := #[]
     let mut error : Option String := none
     let mut seen : Std.HashSet (String × Nat × List Nat × List String) := {}
+    let onErr : Err → M Step'
+      | .tool m => throw (.tool m)
+      | .type m => do modifyThe St fun s => { s with typeErr := some s!"terms: {m}" }; pure (.res .unknown)
+      | _ => pure (.res .unknown)
     for a in ← accesses do
       nacc := nacc + 1
-      let pname := match a.ptr with
-        | .local n _ | .global n _ => n
-        | x => reprStr x
-      let onErr (e : Err) : M Step' := match e with
-        | .tool _ => throw e
-        | .type m => do modifyThe St (fun s => { s with typeErr := some s!"terms: {m}" }); pure (.res .unknown)
-        | _ => pure (.res .unknown)
-      -- one SSA pointer is one offset expression; what else the query depends on is the
-      -- access's block (its path conditions and loops)
+      let pname := match a.ptr with | .local n _ | .global n _ => n | x => reprStr x
       let key? ← tryCatch (do pure (Except.ok (pname, a.size, ← pathKey a.lbl)))
         fun e => do pure (Except.error (← onErr e))
       let r ← match key? with
@@ -2531,31 +1861,21 @@ def analyzeKernel (m : Module) (kname : String) (cfg : Cfg') (clean definite : S
           let pre : Step' ←
             if definite.contains (a.ins.line, a.kind) then pure .skip
             else if clean.contains (a.ins.line, a.kind) then pure .clean
-            else if (← getThe St).work > cfg.kernelWork then
-              pure (.stop s!"kernel work {cfg.kernelWork} exceeded")
-            else if (← IO.monoMsNow) - t0 > cfg.budgetMs then
-              pure (.stop s!"wall-clock cap {cfg.budgetMs / 1000}s exceeded")
+            else if (← getThe St).work > cfg.kernelWork then pure (.stop s!"kernel work {cfg.kernelWork} exceeded")
+            else if (← IO.monoMsNow) - t0 > cfg.budgetMs then pure (.stop s!"wall-clock cap {cfg.budgetMs / 1000}s exceeded")
             else pure .check
           if let .check := pre then
             searched := searched.push (Json.arr #[toJson a.ins.line, Json.str a.kind])
             tryCatch (Step'.res <$> checkAccess a) onErr
           else pure pre
       if let some m := (← getThe St).typeErr then
-        error := some m
-        modifyThe St fun s => { s with typeErr := none }
+        error := some m; modifyThe St fun s => { s with typeErr := none }
       match r with
-      | .skip => pure ()
+      | .skip | .res .none | .check => pure ()
       | .clean => leanClean := leanClean + 1
       | .stop msg => error := some msg; break
-      | .res .none | .check => pure ()
-      | .res .unknown =>
-        unknown := unknown + 1
-        undecided := undecided.push (Json.arr #[toJson a.ins.line, Json.str a.kind])
-      | .res (.report rep) =>
-        narrowAcc := narrowAcc + 1
-        reports := reports.push (rep.json kname)
-    -- the search went on from each `unsat` answer while its proof was checked: no answer
-    -- stands unless every proof is accepted
+      | .res .unknown => unknown := unknown + 1; undecided := undecided.push (Json.arr #[toJson a.ins.line, Json.str a.kind])
+      | .res (.report rep) => narrowAcc := narrowAcc + 1; reports := reports.push (rep.json kname)
     for t in (← getThe St).proofs do
       unless ← IO.wait t do
         throw (.tool "tool bug, please report: Lean's LRAT checker rejects CaDiCaL's proof of a query of the overflow search")
@@ -2563,11 +1883,8 @@ def analyzeKernel (m : Module) (kname : String) (cfg : Cfg') (clean definite : S
       ("reports", Json.arr reports), ("accesses", toJson nacc),
       ("narrow_accesses", toJson narrowAcc), ("unknown", toJson unknown),
       ("undecided", Json.arr undecided), ("searched", Json.arr searched),
-      ("lean_clean", toJson leanClean),
-      ("work", toJson (← getThe St).work)]
+      ("lean_clean", toJson leanClean), ("work", toJson (← getThe St).work)]
   let ((r, _), _) ← ((body.run ctx).run {}).run {}
-  match r with
-  | .ok j => return j
-  | .error e => throw (IO.userError e.msg)
+  match r with | .ok j => return j | .error e => throw (IO.userError e.msg)
 
 end AIRLean.OvfSearch

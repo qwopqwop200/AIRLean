@@ -1,4 +1,6 @@
 import AIRLean.Symb.Intr
+import AIRLean.IR.Dump
+import AIRLean.IR.EvalDomainDefs
 
 /-!
 # Instruction semantics of the stage C executor (the port of `tests/symb_ref/ops.py`, formerly airlean/symb/)
@@ -16,33 +18,12 @@ open AIRLean.IR AIRLean.Sem AIRLean.Sem.Eval
 def MERGE_MAX_STATES : Nat := 16
 def MERGE_MAX_BLOCKS : Nat := 64
 
-private def tyStrAux (fuel : Nat) (t : Ty) : String :=
-  match fuel with
-  | 0 => "..."
-  | fuel + 1 =>
-    match t with
-    | .int w => s!"i{w}"
-    | .float k => match k with
-      | .half => "half" | .bfloat => "bfloat" | .float => "float" | .double => "double"
-    | .void => "void"
-    | .label => "label"
-    | .metadata => "metadata"
-    | .ptr t as => s!"{tyStrAux fuel t}{if as != 0 then s!" addrspace({as})" else ""}*"
-    | .vec n e => s!"<{n} x {tyStrAux fuel e}>"
-    | .arr n e => s!"[{n} x {tyStrAux fuel e}]"
-    | .struct fs p =>
-      let inner := ", ".intercalate (fs.map (tyStrAux fuel))
-      if p then s!"<\{ {inner} }>" else s!"\{ {inner} }"
-    | .named n => s!"%{n}"
-    | .func r ps _ => s!"{tyStrAux fuel r} ({", ".intercalate (ps.map (tyStrAux fuel))})"
+def tyStr (t : Ty) : String := AIRLean.IR.Dump.ty t
 
-def tyStr (t : Ty) : String := tyStrAux 10000 t
+def binName : IR.BinOp → String := AIRLean.IR.Dump.binop
 
-def binName : IR.BinOp → String
-  | .add => "add" | .sub => "sub" | .mul => "mul" | .sdiv => "sdiv" | .udiv => "udiv"
-  | .srem => "srem" | .urem => "urem" | .shl => "shl" | .lshr => "lshr" | .ashr => "ashr"
-  | .and => "and" | .or => "or" | .xor => "xor" | .fadd => "fadd" | .fsub => "fsub"
-  | .fmul => "fmul" | .fdiv => "fdiv" | .frem => "frem"
+private def pmerge2 (pa pb : Poi) : EM Poi :=
+  if pa.isEmpty && pb.isEmpty then pure #[] else pmerge pa pb
 
 /-! ## Operands -/
 
@@ -67,11 +48,7 @@ def evIn (fr : Frame) (v : Value) : EM (SV × Poi) := do
   | v => return (← constOf v, #[])
 
 def ev (v : Value) : EM (SV × Poi) := do
-  match v with
-  | .local n _ => match (← getSt).frames.back!.regs.get? n with
-    | some x => return x
-    | none => abort s!"undefined local %{n}"
-  | v => return (← constOf v, #[])
+  evIn (← topFrame) v
 
 def pushState (s : St) : EM Unit := do
   if (← get).noFork then throw .noMerge
@@ -286,7 +263,7 @@ def hBinop (ins : Instr) (op : IR.BinOp) (av bv : Value) : EM Unit := do
   let (b, pb) ← ev bv
   let L ← ctxL
   let t := L.resolve ins.ty
-  let mut p ← if pa.isEmpty && pb.isEmpty then pure #[] else pmerge pa pb
+  let mut p ← pmerge2 pa pb
   let res := ins.res.getD ""
   if let some f := Concrete.fbinOf op then
     let k := match elemTy L t with | .float k => k | _ => .float
@@ -855,39 +832,30 @@ private def hCondbrAux (fuel : Nat) (ins : Instr) (cv : Value) (t f : String) : 
         let exits := [t, f].filter (!inBody ·)
         if exits.length == 1 then some (h, exits[0]!) else none
       | none => none
+    let tryLoopHit (tgt : String) (ce : Tm) (okT okF : Bool) (mt mf : Option Model) (dd : Bool) :
+        EM Bool := do
+      let some (h, ex) := loopExit? | return false
+      if ex == tgt || ctx.unroll < 64 then return false
+      let key := (h, fr.blk)
+      let cnt := fr.iters.getD key 0 + 1
+      modFrame fun fr => { fr with iters := fr.iters.insert key cnt }
+      if cnt > ctx.unroll then
+        trySummarizeAffineLoopAux fuel h cv t f ce okT okF mt mf dd
+      else return false
     let .s cx := c | do
       let goT := c.iv % 2 == 1
       let tgt := if goT then t else f
-      if let some (h, ex) := loopExit? then
-        if ex != tgt && ctx.unroll ≥ 64 then
-          let key := (h, fr.blk)
-          let cnt := fr.iters.getD key 0 + 1
-          modFrame fun fr => { fr with iters := fr.iters.insert key cnt }
-          if cnt > ctx.unroll then
-            let ce := if goT then Tm.tt else Tm.ff
-            if ← trySummarizeAffineLoopAux fuel h cv t f ce goT (!goT) none none false then return false
+      if ← tryLoopHit tgt (if goT then Tm.tt else Tm.ff) goT (!goT) none none false then return false
       goto tgt
       return false
     let ce := cx.e
     let (okT, okF, mt, mf) ← split ce
     if !okT then
-      if let some (h, ex) := loopExit? then
-        if ex != f && ctx.unroll ≥ 64 then
-          let key := (h, fr.blk)
-          let cnt := fr.iters.getD key 0 + 1
-          modFrame fun fr => { fr with iters := fr.iters.insert key cnt }
-          if cnt > ctx.unroll then
-            if ← trySummarizeAffineLoopAux fuel h cv t f ce okT okF mt mf cx.dd then return false
+      if ← tryLoopHit f ce okT okF mt mf cx.dd then return false
       goto f
       return false
     if !okF then
-      if let some (h, ex) := loopExit? then
-        if ex != t && ctx.unroll ≥ 64 then
-          let key := (h, fr.blk)
-          let cnt := fr.iters.getD key 0 + 1
-          modFrame fun fr => { fr with iters := fr.iters.insert key cnt }
-          if cnt > ctx.unroll then
-            if ← trySummarizeAffineLoopAux fuel h cv t f ce okT okF mt mf cx.dd then return false
+      if ← tryLoopHit t ce okT okF mt mf cx.dd then return false
       goto t
       return false
     if cx.dd || loopExit?.isNone then
@@ -1000,34 +968,22 @@ private def stepAux (fuel : Nat) (ins : Instr) : EM Bool := do
     | .bin op a b => hBinop ins op a b; return false
     | .fneg a =>
       let (x, p) ← ev a
-      let neg (v : SV) : SV := match v with
-        | .f k b => .f k (b ^^^ Sem.Float.signBit k)
-        | v => v
-      setReg res (match x with | .t es => .t (es.map neg) | x => neg x, p)
+      let neg (v : SV) : EM SV := pure (match v with | .f k b => .f k (b ^^^ Sem.Float.signBit k) | v => v)
+      setReg res (← AIRLean.IR.EvalDomain.liftVec1M svVecDom neg x, p)
       return false
     | .icmp pr a b =>
       let (x, pa) ← ev a
       let (y, pb) ← ev b
-      let t := L.resolve (valTy a)
-      let p ← if pa.isEmpty && pb.isEmpty then pure #[] else pmerge pa pb
-      match t, x, y with
-      | .vec _ e, .t xs, .t ys =>
-        let mut out := #[]
-        for (u, v) in xs.zip ys do out := out.push (← icmp1 pr u v (L.resolve e))
-        setReg res (.t out, p)
-      | _, _, _ => setReg res (← icmp1 pr x y t, p)
+      let et := elemTy L (valTy a)
+      let r ← AIRLean.IR.EvalDomain.liftVec2M svVecDom (fun u v => icmp1 pr u v et) x y
+      setReg res (r, ← pmerge2 pa pb)
       return false
     | .fcmp pr a b =>
       let (x, pa) ← ev a
       let (y, pb) ← ev b
-      let p ← if pa.isEmpty && pb.isEmpty then pure #[] else pmerge pa pb
       let k := match elemTy L (valTy a) with | .float k => k | _ => .float
-      match x, y with
-      | .t xs, .t ys =>
-        let mut out := #[]
-        for (u, v) in xs.zip ys do out := out.push (← fcmp1 pr k u v)
-        setReg res (.t out, p)
-      | _, _ => setReg res (← fcmp1 pr k x y, p)
+      let r ← AIRLean.IR.EvalDomain.liftVec2M svVecDom (fcmp1 pr k) x y
+      setReg res (r, ← pmerge2 pa pb)
       return false
     | .select cv tv fv =>
       let (c, pc') ← ev cv
@@ -1123,31 +1079,22 @@ private def stepAux (fuel : Nat) (ins : Instr) : EM Bool := do
       modFrame fun fr => { fr with allocs := fr.allocs.push uid }
       setReg res (.p uid (.i 0), #[])
       return false
-    | .atomicrmw _ ptr v _ =>
+    | .atomicrmw _ ptr v _ | .cmpxchg ptr v _ _ _ _ =>
       let (pv, pp) ← ev ptr
       ptrOrAbort pv line
       let t := L.resolve (valTy v)
       access pv pp (.i (tySize L t)) true line
       if let .p uid _ := pv then
         if (← getSt).mem.contains uid then storeValue pv t (← fresh t) #[] none
-      setReg res (← fresh t, #[])
-      return false
-    | .cmpxchg ptr cmp _ _ _ _ =>
-      let (pv, pp) ← ev ptr
-      ptrOrAbort pv line
-      let t := L.resolve (valTy cmp)
-      access pv pp (.i (tySize L t)) true line
-      if let .p uid _ := pv then
-        if (← getSt).mem.contains uid then storeValue pv t (← fresh t) #[] none
       let a ← fresh t
-      let b ← freshInt 1 "cx"
-      setReg res (.t #[a, b], #[])
+      let out ← if ins.op matches .cmpxchg .. then do pure (.t #[a, ← freshInt 1 "cx"]) else pure a
+      setReg res (out, #[])
       return false
     | .fence _ => return false
     | .extractelement vv iv =>
       let (vec, pv) ← ev vv
       let (i, pi) ← ev iv
-      let p ← if pv.isEmpty && pi.isEmpty then pure #[] else pmerge pv pi
+      let p ← pmerge2 pv pi
       let t := L.resolve ins.ty
       let es := match vec with | .t es => es | _ => #[]
       let v ← match i, t with
@@ -1187,15 +1134,15 @@ private def stepAux (fuel : Nat) (ins : Instr) : EM Bool := do
       return false
     | .shufflevector av bv mask =>
       let (a, pa) ← ev av
-      let aLen := match a with | .t es => es.size | _ => 0
-      let needB := mask.any fun | some k => k ≥ aLen | none => false
+      let as := match a with | .t es => es | _ => #[]
+      let needB := mask.any fun | some k => k ≥ as.size | none => false
       let (b, pb) ← if needB then ev bv else pure (.t #[], #[])
-      let allv := (match a with | .t es => es | _ => #[]) ++ (match b with | .t es => es | _ => #[])
-      let et := elemTy L ins.ty
-      let out := mask.toArray.map fun m => match m with
-        | some k => if k < allv.size then allv[k]! else zeroOf L et
-        | none => zeroOf L et
-      setReg res (.t out, ← if pa.isEmpty && pb.isEmpty then pure #[] else pmerge pa pb)
+      let bs := match b with | .t es => es | _ => #[]
+      let z0 := zeroOf L (elemTy L ins.ty)
+      let out ← AIRLean.IR.EvalDomain.evalShuffleM as bs mask (pure z0) fun _ =>
+        let allv := as ++ bs
+        pure (mask.toArray.map fun | some k => allv.getD k z0 | none => z0)
+      setReg res (.t out, ← pmerge2 pa pb)
       return false
     | .extractvalue av idx =>
       let (a, pa) ← ev av
@@ -1209,7 +1156,7 @@ private def stepAux (fuel : Nat) (ins : Instr) : EM Bool := do
         | .undef t => pure (← fresh t true "undef", #[])
         | _ => ev av
       let (e, pe) ← ev evv
-      setReg res (insPath a idx e, ← if pa.isEmpty && pe.isEmpty then pure #[] else pmerge pa pe)
+      setReg res (insPath a idx e, ← pmerge2 pa pe)
       return false
     | .call callee _ args _ =>
       if callee.startsWith "airlean." || callee.isEmpty then abort "indirect call"

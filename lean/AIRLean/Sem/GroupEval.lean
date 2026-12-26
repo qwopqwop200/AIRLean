@@ -205,18 +205,15 @@ def redOf : String → Option RedOp
 `consts[i]`: argument `i` is a constant; `ftz`: the module flushes fp32 denormals. Also
 `air.simdgroup_matrix_8x8_multiply_accumulate` (`intrinsics._simdgroup_matrix`). -/
 def collOf (name : String) (ty : Ty) (consts : Array Bool) (ftz : Bool) : R Coll := do
+  let mmaRes : R Coll := match ty with
+    | .vec _ (.float k) => pure { kind := .mma k, ftz }
+    | _ => throw (.unsupported s!"{name}: result type")
   -- the multiply-accumulate (every `simdgroup_matrix` step) without splitting its name
   let mma := "air.simdgroup_matrix_8x8_multiply_accumulate"
-  if name == mma || name.startsWith (mma ++ ".") then
-    match ty with
-    | .vec _ (.float k) => return { kind := .mma k, ftz }
-    | _ => throw (.unsupported s!"{name}: result type")
+  if name == mma || name.startsWith (mma ++ ".") then return ← mmaRes
   let parts := name.splitOn "."
   let fam := parts[1]?.getD ""
-  if fam == "simdgroup_matrix_8x8_multiply_accumulate" then
-    match ty with
-    | .vec _ (.float k) => return { kind := .mma k, ftz }
-    | _ => throw (.unsupported s!"{name}: result type")
+  if fam == "simdgroup_matrix_8x8_multiply_accumulate" then return ← mmaRes
   let quad := fam.startsWith "quad_"
   unless quad || fam.startsWith "simd_" do throw (.unsupported s!"collective {name}")
   let op := (fam.drop 5).toString
@@ -257,8 +254,6 @@ def collOf (name : String) (ty : Ty) (consts : Array Bool) (ftz : Bool) : R Coll
 /-- `intrinsics._RMW` on `w`-bit patterns. -/
 def rmw (op : RmwOp) (w : Nat) (o v : UInt64) : R UInt64 :=
   let m := mask w
-  let sb : UInt64 := (1 : UInt64) <<< (w - 1).toUInt64
-  let sle (a b : UInt64) := (a ^^^ sb) ≤ (b ^^^ sb)
   match op with
   | .xchg => pure v
   | .add => pure ((o + v) &&& m)
@@ -267,8 +262,8 @@ def rmw (op : RmwOp) (w : Nat) (o v : UInt64) : R UInt64 :=
   | .nand => pure ((~~~(o &&& v)) &&& m)
   | .or => pure (o ||| v)
   | .xor => pure (o ^^^ v)
-  | .max => pure (if sle v o then o else v)
-  | .min => pure (if sle o v then o else v)
+  | .max => pure (if Group.le true w v o then o else v)
+  | .min => pure (if Group.le true w o v then o else v)
   | .umax => pure (if v ≤ o then o else v)
   | .umin => pure (if o ≤ v then o else v)
   | .fadd | .fsub | .fmax | .fmin => throw (.unsupported "float atomic on integers")
@@ -475,37 +470,40 @@ def locAt (p : Val) (n : Nat) (w : Bool) : R Loc :=
     else locOf (.ptr sp ⟨a, off⟩)
   | _ => locOf p
 
-/-- A failed compare-exchange writes the value it found to the expected value's place. -/
-def writeBack (th : Th P) (expAt : Val) (old : ByteArray) (w : Nat) (line : Nat) : Th P :=
+private abbrev writeBackVal (th : Th P) (expAt : Val) (old : ByteArray) (n : Nat) (ty : Ty)
+    (mkVal : UInt64 → Val) (mkStage : Loc → Stage) (line : Nat) : Th P :=
   if sharedPtr cd expAt then
-    match locAt cd expAt (w / 8) true with
-    | .ok l => { th with stage := .back l old w line }
+    match locAt cd expAt n true with
+    | .ok l => { th with stage := mkStage l }
     | .error f => failed th f line
   else
-    match ops.store th.pm (.int w) (.int w (leWord old)) expAt none with
-    | .ok pm => resumed { th with pm } (some (.int w (leWord old)))
+    let v := mkVal (leWord old)
+    match ops.store th.pm ty v expAt none with
+    | .ok pm => resumed { th with pm } (some v)
     | .error f => failed th f line
+
+private abbrev casValY (th : Th P) (l : Loc) (n : Nat) (same : ByteArray → Bool) (newBytes : ByteArray)
+    (ord : IR.Ordering) (sc line : Nat) (mkVal : UInt64 → Val)
+    (onFail : Th P → ByteArray → Th P) : Yield (Th P) M :=
+  .atomic l n (fun old => if same old then some newBytes else none) ord sc line th
+    fun th old => if same old then resumed th (some (mkVal (word n old)))
+      else onFail th (dataOf n old)
+
+/-- A failed compare-exchange writes the value it found to the expected value's place. -/
+def writeBack (th : Th P) (expAt : Val) (old : ByteArray) (w : Nat) (line : Nat) : Th P :=
+  writeBackVal ops cd th expAt old (w / 8) (.int w) (.int w) (fun l => .back l old w line) line
 
 /-- The compare-exchange of the `w`-bit `exp` by `new` at `l`, the expected value read through
 `expAt`. -/
 def casY (th : Th P) (l : Loc) (w : Nat) (exp new : ByteArray) (expAt : Val) (ord : IR.Ordering)
     (sc line : Nat) : Yield (Th P) M :=
-  let same (old : ByteArray) := (dataOf (w / 8) old).data == (dataOf (w / 8) exp).data
-  .atomic l (w / 8) (fun old => if same old then some new else none) ord sc line th
-    fun th old => if same old then resumed th (some (.int w (word (w / 8) old)))
-      else writeBack ops cd th expAt (dataOf (w / 8) old) w line
+  let n := w / 8
+  casValY th l n (fun old => (dataOf n old).data == (dataOf n exp).data) new ord sc line (.int w)
+    fun th d => writeBack ops cd th expAt d w line
 
 /-- A failed float compare-exchange writes the value it found to the expected value's place. -/
 def writeBackF (th : Th P) (expAt : Val) (old : ByteArray) (k : FKind) (line : Nat) : Th P :=
-  if sharedPtr cd expAt then
-    match locAt cd expAt (k.bits / 8) true with
-    | .ok l => { th with stage := .backF l old k line }
-    | .error f => failed th f line
-  else
-    let o := leWord old
-    match ops.store th.pm (.float k) (.flt k o) expAt none with
-    | .ok pm => resumed { th with pm } (some (.flt k o))
-    | .error f => failed th f line
+  writeBackVal ops cd th expAt old (k.bits / 8) (.float k) (.flt k) (fun l => .backF l old k line) line
 
 /-- A float compare-exchange (`air.atomic.*.cmpxchg.*.f<w>`) whose expected value `e` was read
 from private or shared memory at `expAt`: it writes `nv` when the old value's bits equal `e`
@@ -515,11 +513,8 @@ failure the old value is written back to `expAt`. -/
 def casFY (th : Th P) (k : FKind) (l : Loc) (e nv : UInt64) (expAt : Val) (ord : IR.Ordering)
     (sc line : Nat) : Yield (Th P) M :=
   let n := k.bits / 8
-  .atomic l n (fun old => if word n old == e then some (leBytes n nv) else none) ord sc line th
-    fun th old =>
-      let o := word n old
-      if o == e then resumed th (some (.flt k o))
-      else writeBackF ops cd th expAt (dataOf n old) k line
+  casValY th l n (fun old => word n old == e) (leBytes n nv) ord sc line (.flt k)
+    fun th d => writeBackF ops cd th expAt d k line
 
 /-- Count a poll of `l` at `line` that read `old` (`machine.note_poll`): an atomic that is not a
 plain store and left the bytes as they were. -/
@@ -543,46 +538,78 @@ def pollY : Yield (Th P) M → Yield (Th P) M
       k (if same then polled th l old line else th) old
   | y => y
 
+private abbrev scalarRmwY (th : Th P) (ptr : Val) (bitW : Nat) (getBits : Val → R UInt64)
+    (mkVal : UInt64 → Val) (step : UInt64 → UInt64 → R UInt64) (ord : IR.Ordering)
+    (vals : Array Val) (line : Nat) : R (Yield (Th P) M) := do
+  let n ← atomicBytes bitW
+  let l ← locAt cd ptr n true
+  let v ← getBits (vals[0]?.getD default)
+  discard <| step 0 v
+  pure (.atomic l n (fun old => (step (word n old) v).toOption.map (leBytes n)) ord 3
+    line th fun th old => resumed th (some (mkVal (word n old))))
+
+private abbrev scalarCmpxchgY (th : Th P) (ptr : Val) (bitW : Nat) (getBits : Val → R UInt64)
+    (mkVal : UInt64 → Val) (succ : IR.Ordering) (cv nvVal : Val) (line : Nat) :
+    R (Yield (Th P) M) := do
+  let n ← atomicBytes bitW
+  let l ← locAt cd ptr n true
+  let c ← getBits cv
+  let nv ← getBits nvVal
+  pure (.atomic l n (fun old => if word n old == c then some (leBytes n nv) else none) succ 3
+    line th fun th old => resumed th (some (.agg #[mkVal (word n old),
+      .int 1 (if word n old == c then 1 else 0)])))
+
+private abbrev airScalarAtomicY (th : Th P) (name op : String) (ty elemTy : Ty) (ptr : Val)
+    (vals : Array Val) (bitW : Nat) (getBits : Val → R UInt64) (mkVal : UInt64 → Val)
+    (rmwOp : Option RmwOp) (step : RmwOp → UInt64 → UInt64 → R UInt64)
+    (mkStage : Loc → ByteArray → ByteArray → Val → IR.Ordering → Nat → Stage)
+    (mkPrivCas : Loc → UInt64 → UInt64 → Val → IR.Ordering → Nat → Yield (Th P) M)
+    (line : Nat) : R (Yield (Th P) M) := do
+  let n ← atomicBytes bitW
+  let l ← locAt cd ptr n (op != "load")
+  let ordAt (i : Nat) := ordOf (natArg vals[i]?)
+  let scopeAt (i : Nat) := (natArg vals[i]?).getD 2
+  match op with
+  | "load" => pure (.atomic l n (fun _ => none) (ordAt 0) (scopeAt 1) line th
+      fun th old => resumed th (some (mkVal (word n old))))
+  | "store" =>
+    let v ← getBits (vals[0]?.getD default)
+    pure (.atomic l n (fun _ => some (leBytes n v)) (ordAt 1) (scopeAt 2) line th
+      fun th _ => resumed th none)
+  | "cmpxchg" =>
+    let expAt := vals[0]?.getD default
+    let nv ← getBits (vals[1]?.getD default)
+    if sharedPtr cd expAt then
+      pure (.load (← locAt cd expAt n false) n line th fun th exp =>
+        let th := GroupEval.got cd th line n exp
+        { th with stage := mkStage l exp (leBytes n nv) expAt (ordAt 2) (scopeAt 4) })
+    else
+      let e ← getBits (← ops.load th.pm elemTy expAt none)
+      pure (mkPrivCas l e nv expAt (ordAt 2) (scopeAt 4))
+  | _ =>
+    let some o := rmwOp | throw (.unsupported s!"{name}")
+    let v ← getBits (vals[0]?.getD default)
+    pure (.atomic l n (fun old => (step o (word n old) v).toOption.map (leBytes n))
+      (ordAt 1) (scopeAt 2) line th fun th old =>
+        resumed th (if ty matches .void then none else some (mkVal (word n old))))
+
 /-- The request for atomic event `(op, ty, ptr, vals)`. -/
 def atomicY (th : Th P) (op : AtomicOp) (ty : Ty) (ptr : Val) (vals : Array Val) (line : Nat) :
     R (Yield (Th P) M) := do
   let locN (n : Nat) (w : Bool) : R Loc := locAt cd ptr n w
   match op with
   | .rmw o ord =>
-    if let .float k := ty then
-      let n ← atomicBytes k.bits
-      let l ← locN n true
-      let v ← fbits k (vals[0]?.getD default)
-      discard <| rmwF o k 0 v
-      return (.atomic l n (fun old => (rmwF o k (word n old) v).toOption.map (leBytes n)) ord 3
-        line th fun th old => resumed th (some (.flt k (word n old))))
-    let .int w := ty | throw (.unsupported "atomicrmw type")
-    let n ← atomicBytes w
-    let l ← locN n true
-    let v ← bits w (vals[0]?.getD default)
-    discard <| rmw o w 0 v
-    pure (.atomic l n (fun old => (rmw o w (word n old) v).toOption.map (leBytes n)) ord 3
-      line th fun th old => resumed th (some (.int w (word n old))))
+    match ty with
+    | .float k => scalarRmwY cd th ptr k.bits (fbits k) (.flt k) (rmwF o k) ord vals line
+    | .int w => scalarRmwY cd th ptr w (bits w) (.int w) (rmw o w) ord vals line
+    | _ => throw (.unsupported "atomicrmw type")
   | .cmpxchg succ _ _ =>
     let some cv := vals[0]? | throw (.unsupported "cmpxchg operands")
+    let nvVal := vals[1]?.getD default
     match cv with
     | .poison _ => throw (.poisonUse "cmpxchg compare operand")
-    | .int w _ =>
-      let n ← atomicBytes w
-      let l ← locN n true
-      let c ← bits w cv
-      let nv ← bits w (vals[1]?.getD default)
-      pure (.atomic l n (fun old => if word n old == c then some (leBytes n nv) else none) succ 3
-        line th fun th old => resumed th (some (.agg #[.int w (word n old),
-          .int 1 (if word n old == c then 1 else 0)])))
-    | .flt k _ =>
-      let n ← atomicBytes k.bits
-      let l ← locN n true
-      let c ← fbits k cv
-      let nv ← fbits k (vals[1]?.getD default)
-      pure (.atomic l n (fun old => if word n old == c then some (leBytes n nv) else none) succ 3
-        line th fun th old => resumed th (some (.agg #[.flt k (word n old),
-          .int 1 (if word n old == c then 1 else 0)])))
+    | .int w _ => scalarCmpxchgY cd th ptr w (bits w) (.int w) succ cv nvVal line
+    | .flt k _ => scalarCmpxchgY cd th ptr k.bits (fbits k) (.flt k) succ cv nvVal line
     | _ => throw (.unsupported "cmpxchg operand")
   | .air name =>
     if isCoherentLoad name then
@@ -605,31 +632,9 @@ def atomicY (th : Th P) (op : AtomicOp) (ty : Ty) (ptr : Val) (vals : Array Val)
     let ordAt (i : Nat) := ordOf (natArg vals[i]?)
     let scopeAt (i : Nat) := (natArg vals[i]?).getD 2
     if let some k := fkindOf tyS then
-      let n ← atomicBytes k.bits
-      let l ← locN n (op != "load")
-      match op with
-      | "load" => return (.atomic l n (fun _ => none) (ordAt 0) (scopeAt 1) line th
-          fun th old => resumed th (some (.flt k (word n old))))
-      | "store" =>
-        let v ← fbits k (vals[0]?.getD default)
-        return (.atomic l n (fun _ => some (leBytes n v)) (ordAt 1) (scopeAt 2) line th
-          fun th _ => resumed th none)
-      | "cmpxchg" =>
-        let expAt := vals[0]?.getD default
-        let nv ← fbits k (vals[1]?.getD default)
-        if sharedPtr cd expAt then
-          return (.load (← locAt cd expAt n false) n line th fun th exp =>
-            let th := GroupEval.got cd th line n exp
-            { th with stage := .casF l k exp (leBytes n nv) expAt (ordAt 2) (scopeAt 4) line })
-        else
-          let e ← fbits k (← ops.load th.pm (.float k) expAt none)
-          return casFY ops cd th k l e nv expAt (ordAt 2) (scopeAt 4) line
-      | _ =>
-        let some o := airRmwF op | throw (.unsupported s!"{name}")
-        let v ← fbits k (vals[0]?.getD default)
-        return (.atomic l n (fun old => (rmwF o k (word n old) v).toOption.map (leBytes n))
-          (ordAt 1) (scopeAt 2) line th fun th old =>
-            resumed th (if ty matches .void then none else some (.flt k (word n old))))
+      return ← airScalarAtomicY ops cd th name op ty (.float k) ptr vals k.bits (fbits k) (.flt k)
+        (airRmwF op) (fun o => rmwF o k) (fun l exp nv expAt ord sc => .casF l k exp nv expAt ord sc line)
+        (fun l e nv expAt ord sc => casFY ops cd th k l e nv expAt ord sc line) line
     if let some (vn, ety) := vecAtomicTy? tyS then
       let eb := match ety with | .float k => k.bits / 8 | .int w => w / 8 | _ => 0
       let n := vn * eb
@@ -640,20 +645,21 @@ def atomicY (th : Th P) (op : AtomicOp) (ty : Ty) (ptr : Val) (vals : Array Val)
           match ety with | .float k => .flt k lane | .int w => .int w lane | _ => .undef ety)
       let encVec (es : Array UInt64) : ByteArray :=
         es.foldl (fun acc x => acc ++ leBytes eb x) ByteArray.empty
+      let readVecBits : R (Array UInt64) := do
+        let .vec xs := vals[0]?.getD default | throw (.unsupported s!"{name}: vector operand")
+        if xs.size != vn then throw (.unsupported s!"{name}: vector length")
+        xs.mapM fun x => match ety with
+          | .float k => fbits k x | .int w => bits w x | _ => throw (.unsupported s!"{name}")
       let signed := (parts.drop 4).dropLast.contains "s"
       match op with
       | "load" => return (.atomic l n (fun _ => none) (ordAt 0) (scopeAt 1) line th
           fun th old => resumed th (some (decVec (dataOf n old))))
       | "store" =>
-        let .vec xs := vals[0]?.getD default | throw (.unsupported s!"{name}: vector operand")
-        if xs.size != vn then throw (.unsupported s!"{name}: vector length")
-        let bs ← xs.mapM fun x => match ety with | .float k => fbits k x | .int w => bits w x | _ => throw (.unsupported s!"{name}")
+        let bs ← readVecBits
         return (.atomic l n (fun _ => some (encVec bs)) (ordAt 1) (scopeAt 2) line th
           fun th _ => resumed th none)
       | _ =>
-        let .vec xs := vals[0]?.getD default | throw (.unsupported s!"{name}: vector operand")
-        if xs.size != vn then throw (.unsupported s!"{name}: vector length")
-        let bs ← xs.mapM fun x => match ety with | .float k => fbits k x | .int w => bits w x | _ => throw (.unsupported s!"{name}")
+        let bs ← readVecBits
         let updLane (o v : UInt64) : Option UInt64 := match ety with
           | .float k => (airRmwF op).bind fun ro => (rmwF ro k o v).toOption
           | .int w => (airRmw op signed).bind fun ro => (rmw ro w o v).toOption
@@ -669,33 +675,10 @@ def atomicY (th : Th P) (op : AtomicOp) (ty : Ty) (ptr : Val) (vals : Array Val)
             resumed th (if ty matches .void then none else some (decVec (dataOf n old))))
     unless tyS.startsWith "i" do throw (.unsupported s!"{name}")
     let some w := (tyS.drop 1).toString.toNat? | throw (.unsupported s!"{name}")
-    let n ← atomicBytes w
-    let l ← locN n (op != "load")
     let signed := (parts.drop 4).dropLast.contains "s"
-    match op with
-    | "load" => pure (.atomic l n (fun _ => none) (ordAt 0) (scopeAt 1) line th
-        fun th old => resumed th (some (.int w (word n old))))
-    | "store" =>
-      let v ← bits w (vals[0]?.getD default)
-      pure (.atomic l n (fun _ => some (leBytes n v)) (ordAt 1) (scopeAt 2) line th
-        fun th _ => resumed th none)
-    | "cmpxchg" =>
-      let expAt := vals[0]?.getD default
-      let nv ← bits w (vals[1]?.getD default)
-      if sharedPtr cd expAt then
-        pure (.load (← locAt cd expAt n false) n line th fun th exp =>
-          let th := GroupEval.got cd th line n exp
-          { th with stage := .cas l w exp (leBytes n nv) expAt (ordAt 2) (scopeAt 4) line })
-      else
-        -- a private expected value is read now: the scheduler sees only the atomic
-        let e ← bits w (← ops.load th.pm (.int w) expAt none)
-        pure (casY ops cd th l w (leBytes n e) (leBytes n nv) expAt (ordAt 2) (scopeAt 4) line)
-    | _ =>
-      let some o := airRmw op signed | throw (.unsupported s!"{name}")
-      let v ← bits w (vals[0]?.getD default)
-      pure (.atomic l n (fun old => (rmw o w (word n old) v).toOption.map (leBytes n))
-        (ordAt 1) (scopeAt 2) line th fun th old =>
-          resumed th (if ty matches .void then none else some (.int w (word n old))))
+    airScalarAtomicY ops cd th name op ty (.int w) ptr vals w (bits w) (.int w)
+      (airRmw op signed) (fun o => rmw o w) (fun l exp nv expAt ord sc => .cas l w exp nv expAt ord sc line)
+      (fun l e nv expAt ord sc => casY ops cd th l w (leBytes (w / 8) e) (leBytes (w / 8) nv) expAt ord sc line) line
 
 /-- `air.frexp.f*(x, i32* e)` on one scalar: the mantissa in `[0.5, 1)` and the exponent. -/
 def frexpScalar (k : FKind) (x : UInt64) : UInt64 × UInt64 :=
@@ -705,39 +688,40 @@ def frexpScalar (k : FKind) (x : UInt64) : UInt64 × UInt64 :=
   let e := Float.expo k x + t
   (Float.roundE k (Float.neg k x) m (-t) false, Float.intBits 32 e)
 
-/-- `air.frexp` / `___metal_frexp_*` on scalar or vector float `x`: returns `(mantissa, expTy, expVal)`. -/
-def frexpVal (name : String) (rty : Ty) (x : Val) : R (Val × Ty × Val) :=
-  match rty, x with
-  | .float k, .flt k' b =>
-    if k != k' then throw (.unsupported name) else
-    let (mv, e) := frexpScalar k b
-    pure (.flt k mv, .int 32, .int 32 e)
-  | .vec n (.float k), .vec xs =>
-    if xs.size != n then throw (.unsupported s!"{name}: operands") else do
-    let pairs ← xs.mapM fun
-      | .flt k' b => if k == k' then pure (frexpScalar k b) else throw (.unsupported name)
-      | _ => throw (.unsupported s!"{name}: operands")
-    pure (.vec (pairs.map fun (mv, _) => .flt k mv), .vec n (.int 32), .vec (pairs.map fun (_, e) => .int 32 e))
-  | _, _ => throw (.unsupported s!"{name}: operands")
-
-/-- `air.sincos` / `fast_sincos` / `precise_sincos` on scalar or vector float `x`: returns `(sinVal, cosTy, cosVal)`. -/
-def sincosVal (ftz : Bool) (name : String) (rty : Ty) (x : Val) : R (Val × Ty × Val) :=
-  let one (k : FKind) (b : UInt64) : R (Val × Val) := do
-    let some rs := Float.airFloat "sin" k ftz #[b] | throw (.unsupported name)
-    let some rc := Float.airFloat "cos" k ftz #[b] | throw (.unsupported name)
-    pure (.flt k rs.bits, .flt k rc.bits)
+private abbrev evalFloatOutPair (name : String) (rty : Ty) (x : Val)
+    (outElemTy : FKind → Ty) (one : FKind → UInt64 → R (Val × Val)) : R (Val × Ty × Val) :=
   match rty, x with
   | .float k, .flt k' b =>
     if k != k' then throw (.unsupported name) else do
-    let (s, c) ← one k b
-    pure (s, .float k, c)
+    let (a, c) ← one k b
+    pure (a, outElemTy k, c)
   | .vec n (.float k), .vec xs =>
     if xs.size != n then throw (.unsupported s!"{name}: operands") else do
     let pairs ← xs.mapM fun
       | .flt k' b => if k == k' then one k b else throw (.unsupported name)
       | _ => throw (.unsupported s!"{name}: operands")
-    pure (.vec (pairs.map (·.1)), .vec n (.float k), .vec (pairs.map (·.2)))
+    pure (.vec (pairs.map (·.1)), .vec n (outElemTy k), .vec (pairs.map (·.2)))
   | _, _ => throw (.unsupported s!"{name}: operands")
+
+/-- `air.frexp` / `___metal_frexp_*` on scalar or vector float `x`: returns `(mantissa, expTy, expVal)`. -/
+def frexpVal (name : String) (rty : Ty) (x : Val) : R (Val × Ty × Val) :=
+  evalFloatOutPair name rty x (fun _ => .int 32) fun k b =>
+    let (mv, e) := frexpScalar k b; pure (.flt k mv, .int 32 e)
+
+/-- `air.sincos` / `fast_sincos` / `precise_sincos` on scalar or vector float `x`: returns `(sinVal, cosTy, cosVal)`. -/
+def sincosVal (ftz : Bool) (name : String) (rty : Ty) (x : Val) : R (Val × Ty × Val) :=
+  evalFloatOutPair name rty x Ty.float fun k b => do
+    let some rs := Float.airFloat "sin" k ftz #[b] | throw (.unsupported name)
+    let some rc := Float.airFloat "cos" k ftz #[b] | throw (.unsupported name)
+    pure (.flt k rs.bits, .flt k rc.bits)
+
+private abbrev memIntrLoc (cd : Codec) (v : Val) : R Loc :=
+  match v with
+  | .ptr as ⟨a, off⟩ =>
+    let sp := if as == 0 || 3 < as then (cd.allocSpace a).getD as else as
+    if sp == 0 && cd.generic a && 0 ≤ off then pure ⟨0, a, off.toNat⟩
+    else locOf (.ptr sp ⟨a, off⟩)
+  | _ => locOf v
 
 /-- A call at `line` of `name` with result type `ty` and a shared pointer among `args`: its
 request, or the thread answered at once (`.inr`). `simdgroup_matrix_8x8_load`/`_store` access
@@ -763,14 +747,14 @@ def callY (th : Th P) (name : String) (ty : Ty) (args : Array Val) (line : Nat) 
       ss := ss ++ (← storeOf (← locAt cd (offsetPtr p d) (cd.size ety) true) (cd.size ety)
         (← cd.enc ety (es.getD k default)))
     return storesY th line ss
+  let storeOut (res : Val × Ty × Val) : R (Yield (Th P) M ⊕ Th P) := do
+    let (rv, oty, ov) := res
+    let l ← locAt cd (args.getD 1 default) (cd.size oty) true
+    pure (storesYRet th line (some rv) (← storeOf l (cd.size oty) (← cd.enc oty ov)))
   if pre "air.frexp" || pre "___metal_frexp_" then
-    let (mv, ety, ev) ← frexpVal name ty (args.getD 0 default)
-    let l ← locAt cd (args.getD 1 default) (cd.size ety) true
-    return storesYRet th line (some mv) (← storeOf l (cd.size ety) (← cd.enc ety ev))
+    return ← storeOut (← frexpVal name ty (args.getD 0 default))
   if pre "air.sincos." || pre "air.fast_sincos." || pre "air.precise_sincos." then
-    let (sv, cty, cv) ← sincosVal cd.ftz name ty (args.getD 0 default)
-    let l ← locAt cd (args.getD 1 default) (cd.size cty) true
-    return storesYRet th line (some sv) (← storeOf l (cd.size cty) (← cd.enc cty cv))
+    return ← storeOut (← sincosVal cd.ftz name ty (args.getD 0 default))
   unless pre "llvm.memcpy" || pre "llvm.memmove" || pre "llvm.memset" do
     throw (.unsupported s!"{name} with a shared pointer")
   let n ← match (args[2]? : Option Val) with
@@ -783,12 +767,7 @@ def callY (th : Th P) (name : String) (ty : Ty) (args : Array Val) (line : Nat) 
   if dst matches .poison _ then
     throw (.poisonUse "memory intrinsic pointer")
   -- a copy at a negative offset is not modelled (`locOf`)
-  let loc (v : Val) : R Loc := match v with
-    | .ptr as ⟨a, off⟩ =>
-      let sp := if as == 0 || 3 < as then (cd.allocSpace a).getD as else as
-      if sp == 0 && cd.generic a && 0 ≤ off then pure ⟨0, a, off.toNat⟩
-      else locOf (.ptr sp ⟨a, off⟩)
-    | _ => locOf v
+  let loc := memIntrLoc cd
   if pre "llvm.memset" then
     match src with
     | .int 8 c =>
@@ -830,13 +809,7 @@ def checkMemcpyOverlap (canon : Loc → Nat → Loc) (cd : Codec) (name : String
   let dst := args[0]?.getD default
   let src := args[1]?.getD default
   if !(sharedPtr cd dst && sharedPtr cd src) then return ()
-  let loc (v : Val) : Option Loc := match v with
-    | .ptr as ⟨a, off⟩ =>
-      let sp := if as == 0 || 3 < as then (cd.allocSpace a).getD as else as
-      if sp == 0 && cd.generic a && 0 ≤ off then some ⟨0, a, off.toNat⟩
-      else (locOf (.ptr sp ⟨a, off⟩)).toOption
-    | _ => none
-  match loc dst, loc src with
+  match (memIntrLoc cd dst).toOption, (memIntrLoc cd src).toOption with
   | some ld, some ls =>
     let cd' := canon ld n
     let cs' := canon ls n

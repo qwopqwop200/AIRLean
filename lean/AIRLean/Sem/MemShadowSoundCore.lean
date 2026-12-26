@@ -395,6 +395,38 @@ theorem and_ff_high (acc : UInt32) : ((acc &&& 0xFF) >>> 8).toUInt8 = 0 := by
 private theorem u8_zero_and_eq_self {m : UInt8} (h : (0 : UInt8) &&& m = m) : m = 0 := by
   simpa using h.symm
 
+/-- Dual bitwise OR-zero / AND-self range-scan specification shared by flat (`scanBytes`),
+paged (`pagedScan`), and overlay (`ovScan`) byte stores. -/
+def ScanSpec (res acc : UInt32) (lo hi : Nat) (byte : Nat → UInt8) : Prop :=
+  (∀ m : UInt8, (res.toUInt8 &&& m = 0) ↔
+    (acc.toUInt8 &&& m = 0) ∧ ∀ j, lo ≤ j → j < hi → (byte j &&& m = 0)) ∧
+  (∀ m : UInt8, ((res >>> 8).toUInt8 &&& m = m) ↔
+    ((acc >>> 8).toUInt8 &&& m = m) ∧ ∀ j, lo ≤ j → j < hi → (byte j &&& m = m))
+
+theorem scanSpec_empty {acc : UInt32} {lo hi : Nat} {byte : Nat → UInt8} (hle : ¬ lo < hi) :
+    ScanSpec acc acc lo hi byte :=
+  ⟨fun _ => ⟨fun ha => ⟨ha, fun _ h1 h2 => by omega⟩, fun ha => ha.1⟩,
+   fun _ => ⟨fun ha => ⟨ha, fun _ h1 h2 => by omega⟩, fun ha => ha.1⟩⟩
+
+theorem scanSpec_extend_past_size {res acc : UInt32} {lo hi sz : Nat} {byte : Nat → UInt8}
+    (hlt : lo < hi) (hhi : ¬ hi ≤ sz)
+    (hzero : ∀ j, sz ≤ j → byte j = 0)
+    (hres : ScanSpec res (acc &&& 0xFF) lo (min hi sz) byte) :
+    ScanSpec res acc lo hi byte := by
+  refine ⟨fun m => (hres.1 m).trans ?_, fun m => (hres.2 m).trans ?_⟩
+  · rw [and_ff_low]
+    exact ⟨fun ⟨ha, hrest⟩ => ⟨ha, fun j hj1 hj2 => by
+        by_cases hjs : j < sz
+        · exact hrest j hj1 (by omega)
+        · rw [hzero j (by omega)]; simp⟩,
+      fun ⟨ha, hall⟩ => ⟨ha, fun j hj1 hj2 => hall j hj1 (by omega)⟩⟩
+  · rw [and_ff_high]
+    exact ⟨fun ⟨hm0, _⟩ => by obtain rfl := u8_zero_and_eq_self hm0; exact ⟨by simp, fun _ _ _ => by simp⟩,
+      fun ⟨_, hall⟩ => by
+        have h0 := hall (max lo sz) (Nat.le_max_left _ _) (by omega)
+        rw [hzero (max lo sz) (Nat.le_max_right _ _)] at h0
+        obtain rfl := u8_zero_and_eq_self h0; exact ⟨by simp, fun _ _ _ => by simp⟩⟩
+
 /-- Bitwise specification of `scanBytes`: low byte accumulates OR over `[lo, hi)`, high byte
 accumulates AND over `[lo, hi)` (with 0 past `st.size`). -/
 theorem scanBytes_spec (st : ByteArray) (lo hi : Nat) (acc : UInt32)
@@ -412,37 +444,17 @@ theorem scanBytes_spec (st : ByteArray) (lo hi : Nat) (acc : UInt32)
       rwa [toUSize_toNat (by omega), toUSize_toNat (by omega)] at hsg
     · simp only [hhi, ite_false]
       have hmin : min hi st.size = st.size := by omega
+      have hz : ∀ j, st.size ≤ j → byteAt st j = 0 := fun j hj => by rw [byteAt_eq]; simp [show ¬ j < st.size by omega]
+      apply scanSpec_extend_past_size hlt hhi hz
       by_cases hlo : lo < st.size
       · simp only [hlo, ite_true, hmin]
         have hsg := scanGo_spec st lo.toUSize st.size.toUSize (acc &&& 0xFF)
           (by rw [toUSize_toNat hus]; exact Nat.le_refl _)
-        rw [toUSize_toNat (by omega), toUSize_toNat hus] at hsg
-        refine ⟨fun m => ?_, fun m => ?_⟩
-        · rw [hsg.1 m, and_ff_low]
-          exact ⟨fun ⟨ha, hrest⟩ => ⟨ha, fun j hj1 hj2 => by
-              by_cases hjs : j < st.size
-              · exact hrest j hj1 hjs
-              · rw [byteAt_eq]; simp [hjs]⟩,
-            fun ⟨ha, hall⟩ => ⟨ha, fun j hj1 hj2 => hall j hj1 (by omega)⟩⟩
-        · rw [hsg.2 m, and_ff_high]
-          exact ⟨fun ⟨hm0, _⟩ => by obtain rfl := u8_zero_and_eq_self hm0; exact ⟨by simp, fun _ _ _ => by simp⟩,
-            fun ⟨_, hall⟩ => by
-              have h0 := hall st.size (by omega) (by omega)
-              rw [byteAt_eq] at h0; simp only [Nat.lt_irrefl, dite_false] at h0
-              obtain rfl := u8_zero_and_eq_self h0; exact ⟨by simp, fun _ _ _ => by simp⟩⟩
+        rwa [toUSize_toNat (by omega), toUSize_toNat hus] at hsg
       · simp only [hlo, ite_false]
-        refine ⟨fun m => ?_, fun m => ?_⟩
-        · rw [and_ff_low]
-          exact ⟨fun ha => ⟨ha, fun j hj1 _ => by rw [byteAt_eq]; simp [show ¬ j < st.size by omega]⟩, fun h => h.1⟩
-        · rw [and_ff_high]
-          exact ⟨fun hm0 => by obtain rfl := u8_zero_and_eq_self hm0; exact ⟨by simp, fun _ _ _ => by simp⟩,
-            fun ⟨_, hall⟩ => by
-              have h0 := hall lo (Nat.le_refl _) hlt
-              rw [byteAt_eq] at h0; simp only [hlo, dite_false] at h0
-              obtain rfl := u8_zero_and_eq_self h0; simp⟩
+        exact scanSpec_empty (by omega)
   · simp only [hlt, ite_false]
-    exact ⟨fun _ => ⟨fun ha => ⟨ha, fun _ h1 h2 => by omega⟩, fun ha => ha.1⟩,
-           fun _ => ⟨fun ha => ⟨ha, fun _ h1 h2 => by omega⟩, fun ha => ha.1⟩⟩
+    exact scanSpec_empty hlt
 
 /-! ## Paged byte-store scan and set -/
 
@@ -507,30 +519,19 @@ theorem pagedScan_spec (p : Paged) (lo hi : Nat) (acc : UInt32)
       fun hall k a b hm o ho1 ho2 => by
         have hseg := Paged.mem_segs p.page lo (min hi p.size) k a b hm
         rw [hbyte_cur k a b o hm ho1 ho2]; exact hall (k * p.page + o) (by omega) (by omega)⟩
-    refine ⟨fun m => ?_, fun m => ?_⟩
-    · rw [hfold.1 m, hsegs_iff (· &&& m = 0),
-        show (if hi ≤ p.size then acc else acc &&& 0xFF).toUInt8 = acc.toUInt8 by
-          split
-          · rfl
-          · exact and_ff_low acc]
-      exact ⟨fun ⟨ha, hrest⟩ => ⟨ha, fun j hj1 hj2 => by
-          by_cases hjp : j < p.size
-          · exact hrest j hj1 (by omega)
-          · simp [Paged.get, hjp]⟩,
-        fun ⟨ha, hall⟩ => ⟨ha, fun j hj1 hj2 => hall j hj1 (by omega)⟩⟩
-    · rw [hfold.2 m]
-      by_cases hhi : hi ≤ p.size
-      · simp only [hhi, ite_true, hsegs_iff (· &&& m = m)]
-        simp only [show min hi p.size = hi by omega]
-      · simp only [hhi, ite_false, and_ff_high]
-        exact ⟨fun ⟨hm0, _⟩ => by obtain rfl := u8_zero_and_eq_self hm0; exact ⟨by simp, fun _ _ _ => by simp⟩,
-          fun ⟨_, hall⟩ => by
-            have h0 := hall (max lo p.size) (Nat.le_max_left _ _) (by omega)
-            simp only [Paged.get, show ¬ max lo p.size < p.size by omega, ite_false] at h0
-            obtain rfl := u8_zero_and_eq_self h0; exact ⟨by simp, fun _ _ _ _ _ _ _ => by simp⟩⟩
+    have hfold_min : ScanSpec
+        ((Paged.segs p.page lo (min hi p.size)).foldl (fun acc (k, a, b) => scanBytes (p.cur k) a b acc)
+          (if hi ≤ p.size then acc else acc &&& 0xFF))
+        (if hi ≤ p.size then acc else acc &&& 0xFF) lo (min hi p.size) p.get :=
+      ⟨fun m => (hfold.1 m).trans (by rw [hsegs_iff (· &&& m = 0)]),
+       fun m => (hfold.2 m).trans (by rw [hsegs_iff (· &&& m = m)])⟩
+    by_cases hhi : hi ≤ p.size
+    · simp only [hhi, ite_true, show min hi p.size = hi by omega] at hfold_min ⊢
+      exact hfold_min
+    · simp only [hhi, ite_false] at hfold_min ⊢
+      exact scanSpec_extend_past_size hlt hhi (fun j hj => by simp [Paged.get, show ¬ j < p.size by omega]) hfold_min
   · simp only [hlt, ite_false]
-    exact ⟨fun _ => ⟨fun ha => ⟨ha, fun _ h1 h2 => by omega⟩, fun ha => ha.1⟩,
-           fun _ => ⟨fun ha => ⟨ha, fun _ h1 h2 => by omega⟩, fun ha => ha.1⟩⟩
+    exact scanSpec_empty hlt
 
 private theorem segs_nodup_aux (page hi : Nat) (hp : 0 < page) :
     ∀ n lo, hi - lo ≤ n →
@@ -1469,6 +1470,33 @@ private theorem storeSh_one_sound {ms : MemSh} {lt : LTree} {base : Nat} {x : Sh
     · simp only [hpart, Bool.false_eq_true, ite_false]
       exact ⟨hfb, fun x' _ _ hx _ hpart' => absurd (Shd.one.inj hx ▸ hpart') hpart⟩
 
+private theorem storeSh_many_if_sound {base : Nat} {ms : MemSh} {lt : LTree}
+    {xs : Array LTree} {ys : Array Shd} {fallback : MemSh} (hf : ms.Flat)
+    (hfb : PreservesOut (fun j => ∀ o' n' i', lt.HasLeaf o' n' i' → ¬ (base + o' ≤ j ∧ j < base + o' + n')) ms fallback)
+    (hruns : ys.size = xs.size → (xs.all fun | .leaf _ _ _ => true | _ => false) = true →
+      (∀ (i : Nat) (hi : i < xs.size), ∃ o n int, xs[i] = .leaf o n int) ∧
+      (∀ (i : Nat) (hi : i + 1 < xs.size) o1 n1 i1 o2 n2 i2,
+        xs[i] = .leaf o1 n1 i1 → xs[i + 1] = .leaf o2 n2 i2 → o1 + n1 = o2) ∧
+      (∀ j, (∀ o' n' i', lt.HasLeaf o' n' i' → ¬ (base + o' ≤ j ∧ j < base + o' + n')) →
+        ∀ (i : Nat) (hi : i < xs.size) o' n' i', xs[i] = .leaf o' n' i' → ¬ (base + o' ≤ j ∧ j < base + o' + n'))) :
+    PreservesOut (fun j => ∀ o' n' i', lt.HasLeaf o' n' i' → ¬ (base + o' ≤ j ∧ j < base + o' + n')) ms
+      (if ys.size == xs.size && xs.all (fun | .leaf _ _ _ => true | _ => false) then storeLeafRuns base ms xs ys else fallback) := by
+  split
+  · next hcond =>
+    simp only [Bool.and_eq_true, beq_iff_eq] at hcond
+    obtain ⟨hleaves, hcont, hmono⟩ := hruns hcond.1 hcond.2
+    exact (storeLeafRuns_sound base ms xs ys hf hcond.1 hleaves hcont).mono hmono
+  · exact hfb
+
+private theorem storeSh_post_many {base : Nat} {ms res : MemSh} {lt : LTree} {ys : Array Shd}
+    {sp : Option (Nat × Nat)}
+    (hpo : PreservesOut (fun j => ∀ o' n' i', lt.HasLeaf o' n' i' → ¬ (base + o' ≤ j ∧ j < base + o' + n')) ms res) :
+    res.Flat ∧ res.size = ms.size ∧ res.st.size = ms.st.size ∧
+    (∀ j, (∀ o n int, lt.HasLeaf o n int → ¬ (base + o ≤ j ∧ j < base + o + n)) → res.byte j = ms.byte j) ∧
+    (∀ x lo hi, Shd.many ys = .one x → sp = some (lo, hi) → x.bad.all (·.part.isNone) = true →
+      res = storeLeaf ms (base + lo) (hi - lo) x) :=
+  ⟨hpo.1, hpo.2.1, hpo.2.2.1, hpo.2.2.2, fun _ _ _ hx _ _ => by cases hx⟩
+
 /-- Soundness of `storeSh`: preserves `MemSh.Flat` and backing size, leaves every byte outside the
 layout tree untouched, and for a uniform shadow `.one x` without a partial-init byte mask on a
 tiled tree equals a single `storeLeaf`. -/
@@ -1510,36 +1538,22 @@ theorem storeSh_sound (s : Shd) (base : Nat) :
     cases s with
     | one x =>
       obtain ⟨hpo, hsp⟩ := storeSh_one_sound (lt := .run o m st sz int) (x := x) hf (hfold_run (.one x))
-      cases hsp0 : (LTree.run o m st sz int).span <;> simp only [hsp0] at hpo hsp ⊢
-      · exact ⟨hpo.1, hpo.2.1, hpo.2.2.1, hpo.2.2.2, hsp⟩
-      · exact ⟨hpo.1, hpo.2.1, hpo.2.2.1, hpo.2.2.2, hsp⟩
+      cases hsp0 : (LTree.run o m st sz int).span <;> simp only [hsp0] at hpo hsp ⊢ <;> exact ⟨hpo.1, hpo.2.1, hpo.2.2.1, hpo.2.2.2, hsp⟩
     | many ys =>
       cases hsp : (LTree.run o m st sz int).span with
-      | none =>
-        have hpo := hfold_run (.many ys); dsimp only
-        exact ⟨hpo.1, hpo.2.1, hpo.2.2.1, hpo.2.2.2, fun _ _ _ hx _ _ => by cases hx⟩
-      | some seg =>
-        dsimp only; split
-        · next hcond =>
-          simp only [Bool.and_eq_true, beq_iff_eq] at hcond
-          have hst_eq : st = sz := by
-            unfold LTree.span at hsp
-            split at hsp
-            · exact beq_iff_eq.1 ‹_›
-            · cases hsp
-          have hpo := (storeLeafRuns_sound base ms (LTree.run o m st sz int).elems ys hf hcond.1
-            (fun i _ => ⟨o + i * st, sz, int, by simp [LTree.elems]⟩)
-            (fun i _ o1 n1 i1 o2 n2 i2 h1 h2 => by
-              simp only [LTree.elems, Array.getElem_ofFn, LTree.leaf.injEq] at h1 h2
-              rw [← h1.1, ← h1.2.1, ← h2.1, hst_eq, Nat.succ_mul]; omega)).mono
-            (Q := fun j => ∀ o' n' i', (LTree.run o m st sz int).HasLeaf o' n' i' → ¬ (base + o' ≤ j ∧ j < base + o' + n'))
-            fun j hj i hi o' n' i' hli => by
-              simp only [LTree.elems, Array.size_ofFn] at hi
-              simp only [LTree.elems, Array.getElem_ofFn, LTree.leaf.injEq] at hli
-              exact hj o' n' i' (by rw [LTree.HasLeaf]; exact ⟨i, hi, hli.1.symm, hli.2.1.symm, hli.2.2.symm⟩)
-          exact ⟨hpo.1, hpo.2.1, hpo.2.2.1, hpo.2.2.2, fun _ _ _ hx _ _ => by cases hx⟩
-        · have hpo := hfold_run (.many ys)
-          exact ⟨hpo.1, hpo.2.1, hpo.2.2.1, hpo.2.2.2, fun _ _ _ hx _ _ => by cases hx⟩
+      | none => dsimp only; exact storeSh_post_many (hfold_run (.many ys))
+      | some _ =>
+        dsimp only
+        refine storeSh_post_many (storeSh_many_if_sound (lt := .run o m st sz int) hf (hfold_run (.many ys)) fun _ _ => ?_)
+        have hst_eq : st = sz := by unfold LTree.span at hsp; split at hsp <;> first | exact beq_iff_eq.1 ‹_› | cases hsp
+        exact ⟨fun i _ => ⟨o + i * st, sz, int, by simp [LTree.elems]⟩,
+          fun i _ o1 n1 i1 o2 n2 i2 h1 h2 => by
+            simp only [LTree.elems, Array.getElem_ofFn, LTree.leaf.injEq] at h1 h2
+            rw [← h1.1, ← h1.2.1, ← h2.1, hst_eq, Nat.succ_mul]; omega,
+          fun j hj i hi o' n' i' hli => by
+            simp only [LTree.elems, Array.size_ofFn] at hi
+            simp only [LTree.elems, Array.getElem_ofFn, LTree.leaf.injEq] at hli
+            exact hj o' n' i' (by rw [LTree.HasLeaf]; exact ⟨i, hi, hli.1.symm, hli.2.1.symm, hli.2.2.symm⟩)⟩
   | node xs =>
     unfold storeSh
     have hfold_node : ∀ (s0 : Shd),
@@ -1554,30 +1568,21 @@ theorem storeSh_sound (s : Shd) (base : Nat) :
     cases s with
     | one x =>
       obtain ⟨hpo, hsp⟩ := storeSh_one_sound (lt := .node xs) (x := x) hf (hfold_node (.one x))
-      cases hsp0 : (LTree.node xs).span <;> simp only [hsp0] at hpo hsp ⊢
-      · exact ⟨hpo.1, hpo.2.1, hpo.2.2.1, hpo.2.2.2, hsp⟩
-      · exact ⟨hpo.1, hpo.2.1, hpo.2.2.1, hpo.2.2.2, hsp⟩
+      cases hsp0 : (LTree.node xs).span <;> simp only [hsp0] at hpo hsp ⊢ <;> exact ⟨hpo.1, hpo.2.1, hpo.2.2.1, hpo.2.2.2, hsp⟩
     | many ys =>
       cases hsp : (LTree.node xs).span with
-      | none =>
-        have hpo := hfold_node (.many ys); dsimp only
-        exact ⟨hpo.1, hpo.2.1, hpo.2.2.1, hpo.2.2.2, fun _ _ _ hx _ _ => by cases hx⟩
-      | some seg =>
-        dsimp only; split
-        · next hcond =>
-          simp only [Bool.and_eq_true, beq_iff_eq, Array.all_eq_true] at hcond
-          have hleaves : ∀ (i : Nat) (hi : i < xs.size), ∃ o n int, xs[i] = .leaf o n int := fun i hi => by
-            have := hcond.2 i hi; cases hx : xs[i] with
+      | none => dsimp only; exact storeSh_post_many (hfold_node (.many ys))
+      | some _ =>
+        dsimp only
+        refine storeSh_post_many (storeSh_many_if_sound (lt := .node xs) hf (hfold_node (.many ys)) fun _ hall => ?_)
+        rw [Array.all_eq_true] at hall
+        exact ⟨fun i hi => by
+            have := hall i hi; cases hx : xs[i] with
             | leaf o n int => exact ⟨o, n, int, rfl⟩
-            | _ => simp [hx] at this
-          have hpo := (storeLeafRuns_sound base ms xs ys hf hcond.1 hleaves
-            (fun i hi _ _ _ _ _ _ h1 h2 => ltree_node_span_cont hsp hi h1 h2)).mono
-            (Q := fun j => ∀ o' n' i', (LTree.node xs).HasLeaf o' n' i' → ¬ (base + o' ≤ j ∧ j < base + o' + n'))
-            fun j hj i hi o' n' i' hli =>
-              hj o' n' i' (by rw [LTree.HasLeaf]; exact ⟨i, hi, by rw [hli]; simp [LTree.HasLeaf]⟩)
-          exact ⟨hpo.1, hpo.2.1, hpo.2.2.1, hpo.2.2.2, fun _ _ _ hx _ _ => by cases hx⟩
-        · have hpo := hfold_node (.many ys)
-          exact ⟨hpo.1, hpo.2.1, hpo.2.2.1, hpo.2.2.2, fun _ _ _ hx _ _ => by cases hx⟩
+            | _ => simp [hx] at this,
+          fun i hi _ _ _ _ _ _ h1 h2 => ltree_node_span_cont hsp hi h1 h2,
+          fun j hj i hi o' n' i' hli =>
+            hj o' n' i' (by rw [LTree.HasLeaf]; exact ⟨i, hi, by rw [hli]; simp [LTree.HasLeaf]⟩)⟩
 termination_by _ lt => sizeOf lt
 
 

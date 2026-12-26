@@ -1,6 +1,8 @@
 import AIRLean.Prove.FloatBV
 import AIRLean.Sem.Concrete
 import AIRLean.Sem.GroupEval
+import AIRLean.IR.LowerDefs
+import AIRLean.IR.EvalDomainDefs
 import Std.Data.HashSet
 
 /-!
@@ -498,7 +500,7 @@ def decodeFlatSM (L : Layout) (ty : Ty) (bs : List Arg) : SM SV :=
 /-- Phi moves in parallel (`Eval.applyMoves`). -/
 def movesS (regs : Array SV) (ms : List (Nat × Opnd)) : SM (Array SV) := do
   let vs ← ms.mapM fun (d, s) => do pure (d, ← fetchS regs s)
-  pure (vs.foldl (fun r dv => r.setIfInBounds dv.1 dv.2) regs)
+  pure (IR.EvalDomain.writeMoves regs vs)
 
 /-- The signed 64-bit offset `getelementptr src, _, idx` adds (`Layout.gepOffset`): each index
 sign-extended to 64 bits and scaled; struct indices must be constants. -/
@@ -664,25 +666,14 @@ def isNormFC (name : String) : Bool :=
 
 /-- `air.convert[.sat].<dk>.<dt>.<sk>.<st>`: `some (sat, dk, dt, sk)`. -/
 def convertOf (name : String) : Option (Bool × String × String × String) :=
-  match name.splitOn "." with
-  | "air" :: "convert" :: rest =>
-    let (sat, p) := match rest with
-      | "sat" :: r => (true, r)
-      | r => (false, r)
-    match p with
-    | [dk, dt, sk, _] => some (sat, dk, dt, sk)
-    | _ => none
+  match IR.Lower.classifyIntrinsic name with
+  | .convert s => some (s.sat, s.dk, s.dt, s.sk)
   | _ => none
 
-def convFKind (t : String) : Option FKind :=
-  match (t.dropWhile fun c => c == 'v' || c.isDigit).toString with
-  | "f32" => some .float | "f16" => some .half | "bf16" => some .bfloat | "f64" => some .double
-  | _ => none
+def convFKind (t : String) : Option FKind := IR.Lower.fkindOfTok t
 
 /-- Total width parser for `air.convert` integer target suffixes (avoids panicking on malformed names). -/
-def convWidth? (t : String) : Option Nat :=
-  let s := (t.dropWhile fun c => c == 'v' || c.isDigit).toString
-  if s.startsWith "i" then (s.drop 1).toString.toNat? else none
+def convWidth? (t : String) : Option Nat := IR.Lower.tokBits t
 
 def convWidth (t : String) : Nat := (convWidth? t).getD 0
 

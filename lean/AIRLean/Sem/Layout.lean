@@ -60,11 +60,11 @@ def Layout.parse (dl : String) (types : List (String × Ty) := []) : Layout :=
     | c :: rest =>
       if (c == 'i' || c == 'v') && rest.contains ':' then
         match (String.ofList rest).splitOn ":" with
-        | b :: a :: _ =>
-          match b.toNat?, a.toNat? with
+        | b :: a :: _ => match b.toNat?, a.toNat? with
           | some b, some a =>
-            if c == 'i' then { L with intAlign := setAlign L.intAlign b (max 1 (a / 8)) }
-            else { L with vecAlign := setAlign L.vecAlign b (max 1 (a / 8)) }
+            let abi := max 1 (a / 8)
+            if c == 'i' then { L with intAlign := setAlign L.intAlign b abi }
+            else { L with vecAlign := setAlign L.vecAlign b abi }
           | _, _ => L
         | _ => L
       else L
@@ -76,8 +76,7 @@ def Layout.ofModule (m : Module) : Layout := Layout.parse m.datalayout m.types
 def alignFor (tbl : List (Nat × Nat)) (bits : Nat) : Nat :=
   match tbl.filter (·.1 ≥ bits) with
   | e :: es => (es.foldl (fun m x => if x.1 < m.1 then x else m) e).2
-  | [] =>
-    match tbl with
+  | [] => match tbl with
     | e :: es => (es.foldl (fun m x => if x.1 > m.1 then x else m) e).2
     | [] => 1
 
@@ -207,10 +206,8 @@ field's offset is a multiple of its alignment (at least 1). -/
 
 theorem roundUp_ge (o a : Nat) (ha : 1 ≤ a) : o ≤ roundUp o a := by
   unfold roundUp
-  have h := Nat.lt_mul_div_succ (o + a - 1) (show 0 < a by omega)
-  rw [Nat.mul_comm] at h
-  have : (o + a - 1) / a * a + a = ((o + a - 1) / a + 1) * a := by rw [Nat.succ_mul]
-  omega
+  have h := Nat.lt_mul_div_succ (o + a - 1) (by omega : 0 < a)
+  rw [Nat.mul_comm, Nat.succ_mul] at h; omega
 
 theorem dvd_roundUp (o a : Nat) : a ∣ roundUp o a := Nat.dvd_mul_left a _
 
@@ -234,25 +231,21 @@ theorem structGo_spec (packed : Bool) :
       (max m (fieldAlign packed f))
     have hr := roundUp_ge o _ (fieldAlign_pos packed f)
     simp only [structGo, List.length_cons]
-    refine ⟨by omega, by omega, by simp [ih.2.2.1], ?_⟩
-    intro i hi
+    refine ⟨by omega, by omega, by simp [ih.2.2.1], fun i hi => ?_⟩
     cases i with
-    | zero =>
-      refine ⟨_, rfl, by simp; omega, by simp; omega, dvd_roundUp _ _⟩
+    | zero => exact ⟨_, rfl, by simp; omega, by simp; omega, dvd_roundUp _ _⟩
     | succ j =>
       obtain ⟨off, h1, h2, h3, h4⟩ := ih.2.2.2 j (by simpa using hi)
       exact ⟨off, by simpa using h1, by simpa using h2, by simpa using h3, by simpa using h4⟩
 
-/-- Field `i` of a struct fits: its offset plus its allocation size is at most the struct's
-size. -/
+/-- Field `i` of a struct fits: its offset plus its allocation size is at most the struct's size. -/
 theorem struct_field_fits (packed : Bool) (fs : List Info) (i : Nat) (hi : i < fs.length) :
     ∃ off, (structLayout packed fs).2[i]? = some off ∧
       off + fs[i].alloc ≤ (structLayout packed fs).1.size := by
-  obtain ⟨off, h1, h2, _, _⟩ := (structGo_spec packed fs 0 1).2.2.2 i hi
-  have hm := (structGo_spec packed fs 0 1).2.1
-  refine ⟨off, h1, ?_⟩
-  have := roundUp_ge (structGo packed 0 1 fs).2.1 _ (by omega)
-  simp only [structLayout]; omega
+  have hs := structGo_spec packed fs 0 1
+  obtain ⟨off, h1, h2, _, _⟩ := hs.2.2.2 i hi
+  have := roundUp_ge (structGo packed 0 1 fs).2.1 _ (by omega : 1 ≤ (structGo packed 0 1 fs).2.2)
+  exact ⟨off, h1, by simp only [structLayout]; omega⟩
 
 /-- In a non-packed struct every field offset is a multiple of the field's alignment, which is
 at most the struct's alignment. -/
@@ -262,10 +255,8 @@ theorem struct_field_aligned (fs : List Info) (i : Nat) (hi : i < fs.length) :
   obtain ⟨off, h1, _, h3, h4⟩ := (structGo_spec false fs 0 1).2.2.2 i hi
   exact ⟨off, h1, by simpa [fieldAlign] using h4, by simpa [fieldAlign, structLayout] using h3⟩
 
-/-- The struct's size is a multiple of its alignment (so arrays of it keep every field
-aligned). -/
+/-- The struct's size is a multiple of its alignment (so arrays of it keep every field aligned). -/
 theorem struct_size_aligned (packed : Bool) (fs : List Info) :
-    (structLayout packed fs).1.align ∣ (structLayout packed fs).1.size := by
-  simp only [structLayout]; exact dvd_roundUp _ _
+    (structLayout packed fs).1.align ∣ (structLayout packed fs).1.size := dvd_roundUp _ _
 
 end AIRLean.Sem

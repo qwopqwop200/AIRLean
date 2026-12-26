@@ -17,6 +17,7 @@ import AIRLean.Sem.SpecUlpDefs
 import AIRLean.Sem.Raytracing
 import AIRLean.Sem.Render
 import AIRLean.Hazard.HeapAlias
+import AIRLean.JsonUtil
 
 /-!
 # Replaying a stage-B witness
@@ -88,7 +89,7 @@ its `lax` memory reads them as the race and never-written modes need).
 -/
 
 namespace AIRLean.Check.Replay
-open Lean AIRLean.IR AIRLean.Sem AIRLean.Rec AIRLean.Rec.Cert
+open Lean AIRLean.IR AIRLean.Sem AIRLean.Rec AIRLean.Rec.Cert AIRLean.JsonUtil
 
 /-! ## The claim -/
 
@@ -146,92 +147,72 @@ structure Claim where
 /-- What finding `f` (the certificate's `finding`) says the witness thread does, or why the
 replay does not decide it. -/
 def claimOf (f : Json) : Except String Claim := do
-  let s k : Option String := match get? f k with | some (.str x) => some x | _ => none
-  let fact := (get? f "fact").getD (.obj {})
-  let fs k : Option String := match get? fact k with | some (.str x) => some x | _ => none
-  let fn k : Option Nat := (get? fact k).bind natOf
-  let natsOf (j : Json) : Option (Array Nat) := match j with
-    | .arr a => a.mapM natOf
-    | _ => none
-  let some kind := s "kind" | throw "the finding has no kind"
-  let some line := (get? f "line").bind natOf | throw "the finding has no line"
-  let some #[tgJ, lidJ] := (match get? f "thread" with | some (.arr a) => some a | _ => none)
-    | throw "the finding has no witness thread"
+  let fact := jGet f "fact"
+  let fs k := jStr? fact k
+  let fn k := (jGet? fact k).bind natOf
+  let natsOf (j : Json) : Option (Array Nat) := (asArr? j).bind (·.toArray.mapM natOf)
+  let some kind := jStr? f "kind" | throw "the finding has no kind"
+  let some line := (jGet? f "line").bind natOf | throw "the finding has no line"
+  let some [tgJ, lidJ] := jArr? f "thread" | throw "the finding has no witness thread"
   let (some tg, some lid) := (natsOf tgJ, natsOf lidJ) | throw "the witness thread is malformed"
-  let tg := pad3 tg
-  let lid := pad3 lid
+  let (tg, lid) := (pad3 tg, pad3 lid)
   let rule := (fs "rule").getD ""
   let oob := kind == "oob-read" || kind == "oob-write"
   let write := kind == "oob-write"
   let mk (e : Expect) (l : Nat := line) : Except String Claim := pure ⟨e, l, tg, lid⟩
+  let need (ok : Bool) (c : Except String Claim) : Except String Claim :=
+    if ok then c else throw s!"{kind} with rule {rule}"
   match rule with
-  | "out-of-bounds" =>
-    if !oob then throw s!"{kind} with rule {rule}"
-    match (get? fact "offset").bind intOf, fn "bytes", fn "size", fs "alloc" with
+  | "out-of-bounds" => need oob do
+    match (jGet? fact "offset").bind intOf, fn "bytes", fn "size", fs "alloc" with
     | some o, some n, some size, some a => mk (.oob write o n size a)
     | _, _, _, _ => throw "the out-of-bounds fact is incomplete"
-  | "null-access" => if oob then mk (.null write) else throw s!"{kind} with rule {rule}"
-  | "dead-object" => if oob then mk (.dead write) else throw s!"{kind} with rule {rule}"
-  | "constant-write" => if kind == "oob-write" then mk .constWrite else throw s!"{kind} with rule {rule}"
-  | "div-by-zero" =>
-    if kind == "div-by-zero" then mk .divZero else throw s!"{kind} with rule {rule}"
-  | "sdiv-overflow" =>
-    if kind == "div-by-zero" then mk .divOverflow else throw s!"{kind} with rule {rule}"
-  | "unreachable" =>
-    if kind == "undef-use" then mk .unreachable else throw s!"{kind} with rule {rule}"
+  | "null-access" => need oob (mk (.null write))
+  | "dead-object" => need oob (mk (.dead write))
+  | "constant-write" => need (kind == "oob-write") (mk .constWrite)
+  | "div-by-zero" => need (kind == "div-by-zero") (mk .divZero)
+  | "sdiv-overflow" => need (kind == "div-by-zero") (mk .divOverflow)
+  | "unreachable" => need (kind == "undef-use") (mk .unreachable)
   | "poison-use" =>
     let use := (fs "use").getD ""
     let some at_ := fn "use_line" | throw "the poison-use fact names no use line"
-    if use == "memory address" then mk (.poison "address") at_
-    else if use == "divisor" then mk (.poison "divisor") at_
-    else if use.startsWith "branch condition" then mk (.poison "branch") at_
-    else if use == "overlapping llvm.memcpy" then mk (.poison "overlapping llvm.memcpy") at_
-    else if use == "cmpxchg compare operand" then mk (.poison "cmpxchg compare operand") at_
-    else if use == "memory intrinsic length" then mk (.poison "memory intrinsic length") at_
-    else if use == "memory intrinsic pointer" then mk (.poison "memory intrinsic pointer") at_
-    else if kind == "undef-use" && use.startsWith "value stored" then mk .undefStore at_
-    else throw s!"poison used as {use}: not a fault of the evaluator"
-  | "race-threadgroup" | "race-device" | "race-relaxed-flag" =>
-    if kind != "race" then throw s!"{kind} with rule {rule}"
-    let some addr := s "address" | throw "the race names no address"
+    match use with
+    | "memory address" => mk (.poison "address") at_
+    | "divisor" | "overlapping llvm.memcpy" | "cmpxchg compare operand"
+    | "memory intrinsic length" | "memory intrinsic pointer" => mk (.poison use) at_
+    | _ =>
+      if use.startsWith "branch condition" then mk (.poison "branch") at_
+      else if kind == "undef-use" && use.startsWith "value stored" then mk .undefStore at_
+      else throw s!"poison used as {use}: not a fault of the evaluator"
+  | "race-threadgroup" | "race-device" | "race-relaxed-flag" => need (kind == "race") do
+    let some addr := jStr? f "address" | throw "the race names no address"
     let alloc := ((addr.splitOn " (size ").head?).getD addr
-    let other ← match get? f "other_thread", fn "other_line" with
-      | some (.arr #[g, l]), some ol => match natsOf g, natsOf l with
+    let other ← match jArr? f "other_thread", fn "other_line" with
+      | some [g, l], some ol => match natsOf g, natsOf l with
         | some g, some l => pure (some (pad3 g, pad3 l, ol))
         | _, _ => throw "the other thread is malformed"
       | _, _ => pure none
     mk (.race alloc other)
-  | "race-texture" =>
-    if kind != "race" then throw s!"{kind} with rule {rule}"
-    match fn "texture", (get? fact "coord").bind natsOf, fn "lod", fn "slice" with
+  | "race-texture" => need (kind == "race") do
+    match fn "texture", (jGet? fact "coord").bind natsOf, fn "lod", fn "slice" with
     | some idx, some cs, some lod, some sl => mk (.texRace idx cs lod sl)
     | _, _, _, _ => throw "the race-texture fact is incomplete"
-  | "barrier-divergence" =>
-    if kind == "barrier-divergence" then mk .barrier else throw s!"{kind} with rule {rule}"
-  | "simdgroup-barrier-divergence" =>
-    if kind == "barrier-divergence" then mk .simdBarrier else throw s!"{kind} with rule {rule}"
-  | "misaligned" =>
-    if kind != "misaligned" then throw s!"{kind} with rule {rule}"
+  | "barrier-divergence" => need (kind == "barrier-divergence") (mk .barrier)
+  | "simdgroup-barrier-divergence" => need (kind == "barrier-divergence") (mk .simdBarrier)
+  | "misaligned" => need (kind == "misaligned") do
     match fn "align" with
     | some a => if a == 0 then throw "align 0" else mk (.misaligned a)
     | none => throw "the misaligned fact names no align"
-  | "inactive-lane-use" =>
-    if kind == "inactive-lane-read" then mk .inactive else throw s!"{kind} with rule {rule}"
-  | "uninit-use" =>
-    if kind == "uninit-read" then mk .uninit else throw s!"{kind} with rule {rule}"
-  | "stale-tensor-use" =>
-    if kind == "oob-tensor" || kind == "oob-annotated" then mk .stale else throw s!"{kind} with rule {rule}"
-  | "tensor-op-scope" =>
-    if kind != "launch-limit" then throw s!"{kind} with rule {rule}"
+  | "inactive-lane-use" => need (kind == "inactive-lane-read") (mk .inactive)
+  | "uninit-use" => need (kind == "uninit-read") (mk .uninit)
+  | "stale-tensor-use" => need (kind == "oob-tensor" || kind == "oob-annotated") (mk .stale)
+  | "tensor-op-scope" => need (kind == "launch-limit") do
     match fn "scope_simdgroups", fn "launch_simdgroups" with
     | some ss, some ls => mk (.tensorScope ss ls)
     | _, _ => throw "the tensor-op-scope fact is incomplete"
-  | "tensor-op-uniform" =>
-    if kind == "barrier-divergence" then mk .tensorUniform else throw s!"{kind} with rule {rule}"
-  | "non-resident" =>
-    if kind == "non-resident" then mk .nonResident else throw s!"{kind} with rule {rule}"
-  | "infinite-loop" =>
-    if kind == "infinite-loop" then mk .infiniteLoop else throw s!"{kind} with rule {rule}"
+  | "tensor-op-uniform" => need (kind == "barrier-divergence") (mk .tensorUniform)
+  | "non-resident" => need (kind == "non-resident") (mk .nonResident)
+  | "infinite-loop" => need (kind == "infinite-loop") (mk .infiniteLoop)
   | _ => throw s!"Lean does not replay {kind} findings (rule {rule})"
 
 /-! ## The launch -/
@@ -453,6 +434,30 @@ def derefSize (attrs : List String) : Option Nat :=
   (attrs.find? fun a => a.startsWith "dereferenceable(" && a.endsWith ")").bind fun a =>
     ((a.drop "dereferenceable(".length).dropEnd 1).toNat?
 
+private def checkByteCap (total sz byteCap : Nat) : Except String Nat :=
+  let total' := total + sz
+  if total' > byteCap then throw s!"more than {byteCap} bytes of memory" else pure total'
+
+private def bindingSpan (b : Binding) (dataSz : Nat := 0) : Nat :=
+  max (b.allocLength.getD 0) (b.offset + max b.length dataSz)
+
+private def fillSnapshots (fill tn : String) (es size : Nat) (views : List (Nat × Bytes)) :
+    ByteArray × Bool := Id.run do
+  let mut data := fillBytes fill tn es size
+  let mut known : List (Nat × Nat) := []
+  let mut gen := false
+  for (off, x) in views do
+    if !x.exact then gen := true
+    if !x.exact && fill != "zero" then continue
+    if let some bf := x.before then
+      if off > 0 then
+        data := copyAt data 0 (bf.extract 0 off)
+        if x.exact then known := (0, min bf.size off) :: known
+    if let some dd := x.data then
+      data := copyAt data off dd
+      if x.exact then known := (off, off + dd.size) :: known
+  return (data, gen || !covers known size)
+
 section
 variable {P M : Type} (mach : Machine P M) (mod : IR.Module) (L : Layout)
 
@@ -493,21 +498,11 @@ def storedPointers (fill : String) (d : Dispatch) (bytesOf : Binding → Bytes) 
               | throw "a stored pointer into a buffer the recording does not give"
             if r.resident == some "none" then throw "a stored pointer into a buffer not made resident"
             let x := bytesOf r
-            let size := max (r.allocLength.getD 0) (r.offset + max r.length ((x.data.map (·.size)).getD 0))
-            let total := total + size
-            if total > byteCap then throw s!"more than {byteCap} bytes of memory"
-            let mut data := fillBytes fill "" 4 size
-            let mut known : List (Nat × Nat) := []
-            if x.exact || fill == "zero" then
-              if let some bf := x.before then
-                if r.offset > 0 then
-                  data := copyAt data 0 (bf.extract 0 r.offset)
-                  known := (0, min bf.size r.offset) :: known
-              if let some dd := x.data then
-                data := copyAt data r.offset dd
-                known := (r.offset, r.offset + dd.size) :: known
+            let size := bindingSpan r ((x.data.map (·.size)).getD 0)
+            let total ← checkByteCap total size byteCap
+            let (data, g) := fillSnapshots fill "" 4 size [(r.offset, x)]
             let (m', p) := mach.alloc la.mem 1 size (some data)
-            let la := { la with mem := m', gen := la.gen || !x.exact || !covers known size,
+            let la := { la with mem := m', gen := la.gen || g,
                                 names := la.names.push (p.alloc, s!"resource {r.bufferId}"),
                                 allocs := la.allocs.push (1, p.alloc, size) }
             pure ((p, (1 : AddrSpace)), la, total)
@@ -589,13 +584,12 @@ def jsonHeapMeta (line : Json) (bid : String) : Nat × Nat × Nat × Bool := Id.
   let mut htype : Nat := 0
   let mut hoff : Nat := 0
   let mut aliasable : Bool := false
-  let arr (k : String) : Array Json := match get? line k with | some (.arr a) => a | _ => #[]
-  for e in arr "buffers" ++ arr "resources" do
-    if get? e "buffer_id" == some (.str bid) then
-      if huid == 0 then huid := ((get? e "heap_uid").bind natOf).getD 0
-      if htype == 0 then htype := ((get? e "heap_type").bind natOf).getD 0
-      if hoff == 0 then hoff := ((get? e "heap_offset").bind natOf).getD 0
-      match get? e "aliasable" with
+  for e in jArr line "buffers" ++ jArr line "resources" do
+    if jStr? e "buffer_id" == some bid then
+      if huid == 0 then huid := ((jGet? e "heap_uid").bind natOf).getD 0
+      if htype == 0 then htype := ((jGet? e "heap_type").bind natOf).getD 0
+      if hoff == 0 then hoff := ((jGet? e "heap_offset").bind natOf).getD 0
+      match jGet? e "aliasable" with
       | some (.bool true) => aliasable := true
       | some (.num n) => if n.exponent == 0 && n.mantissa != 0 then aliasable := true
       | _ => pure ()
@@ -689,8 +683,7 @@ def linkHeapAliases (d : Dispatch) (line : Json) (binds : Array Bound) (total : 
     let lo := members.foldl (fun acc k => min acc (baseOf k)) (baseOf members[0]!)
     let hi := members.foldl (fun acc k => max acc (baseOf k + ranges[k]!.2.len)) lo
     let span := hi - lo
-    total := total + span
-    if total > byteCap then throw s!"more than {byteCap} bytes of memory"
+    total ← checkByteCap total span byteCap
     -- Gather all allocations `(aid, sp, sz, physOffInSpan)` belonging to buffers in this component.
     let mut compAllocs : Array (Nat × AddrSpace × Nat × Nat) := #[]
     for k in members do
@@ -765,8 +758,7 @@ def setup (fill : String) (d : Dispatch) (line : Json) (bytesOf : Binding → By
     if g.name.startsWith "llvm." then continue
     if let .func .. := mod.resolve g.ty then continue
     let .ok i := L.info g.ty | continue
-    total := total + i.alloc
-    if total > byteCap then throw s!"more than {byteCap} bytes of memory"
+    total ← checkByteCap total i.alloc byteCap
     let (m', p) := mach.alloc m g.as i.alloc none
     m := m'
     allocs := allocs.push (g.as, p.alloc, i.alloc)
@@ -850,8 +842,7 @@ def setup (fill : String) (d : Dispatch) (line : Json) (bytesOf : Binding → By
         args := args.set! ka.index (some (← zero))
       else
         let size := len.getD 0
-        total := total + size
-        if total > byteCap then throw s!"more than {byteCap} bytes of memory"
+        total ← checkByteCap total size byteCap
         let (m', ptr) := mach.alloc m 3 size none
         m := m'
         allocs := allocs.push (3, ptr.alloc, size)
@@ -864,8 +855,7 @@ def setup (fill : String) (d : Dispatch) (line : Json) (bytesOf : Binding → By
       | none =>
         match if off then none else d.bytesArgs.find? (·.1 == Int.ofNat idx) with
         | some (_, bs) =>
-          total := total + bs.size
-          if total > byteCap then throw s!"more than {byteCap} bytes of memory"
+          total ← checkByteCap total bs.size byteCap
           let (m', ptr) := mach.alloc m 2 bs.size (some bs)
           m := m'
           allocs := allocs.push (2, ptr.alloc, bs.size)
@@ -878,8 +868,7 @@ def setup (fill : String) (d : Dispatch) (line : Json) (bytesOf : Binding → By
             -- absent: the compiler may still load from it, so it is there with generated bytes
             -- `_deref_size(...) or ka.buffer_size or 4096`
             let size := [derefSize p.attrs, ka.bufferSize].findSome? (·.filter (· != 0)) |>.getD 4096
-            total := total + size
-            if total > byteCap then throw s!"more than {byteCap} bytes of memory"
+            total ← checkByteCap total size byteCap
             gen := true
             let (m', ptr) := mach.alloc m as size (some (fillBytes fill ka.typeName (ka.typeSize.getD 4) size))
             m := m'
@@ -903,58 +892,39 @@ def setup (fill : String) (d : Dispatch) (line : Json) (bytesOf : Binding → By
         let views := if b.bufferId == "" then [b] else bound.filter (·.bufferId == b.bufferId)
         if views.all (·.logicalLength.isNone) && b.bufferId != "" then
           -- the whole MTLBuffer, one allocation per address space (Machine._setup_args)
-          match shared.lookup (b.bufferId, as) with
-          | some ptr =>
-            names := names.push (ptr.alloc, s!"buffer({idx})")
-            args := args.set! ka.index (some (.ptr as ⟨ptr.alloc, b.offset⟩))
-            binds := binds.push ⟨b.index, false, b.bufferId, true, ⟨ptr.alloc, b.offset⟩, as⟩
-          | none =>
-            let hi := views.foldl (fun h v =>
-              let n := ((bytesOf v).data.map (·.size)).getD 0
-              max h (max (v.allocLength.getD 0) (v.offset + max v.length n))) 0
-            total := total + hi
-            if total > byteCap then throw s!"more than {byteCap} bytes of memory"
-            match shared.find? (·.1.1 == b.bufferId) with
-            | some ((_, sp0), p0) =>
-              -- bound in another address space too: an allocation of its own (pointers of this
-              -- space) whose bytes are the first one's, as the interpreter's share one store
-              let (m', ptr) := mach.alloc m as hi none
-              m := m'
-              alias := alias.push ⟨ptr.alloc, hi, p0.alloc, 0, sp0⟩
-              allocs := allocs.push (as, ptr.alloc, hi)
-              shared := ((b.bufferId, as), ptr) :: shared
-              names := names.push (ptr.alloc, s!"buffer({idx})")
-              args := args.set! ka.index (some (.ptr as ⟨ptr.alloc, b.offset⟩))
-              binds := binds.push ⟨b.index, false, b.bufferId, true, ⟨ptr.alloc, b.offset⟩, as⟩
+          let ptr ← match shared.lookup (b.bufferId, as) with
+            | some ptr => pure ptr
             | none =>
-              let mut data := fillBytes fill ka.typeName (ka.typeSize.getD 4) hi
-              let mut known : List (Nat × Nat) := []
-              for v in views do
-                let x := bytesOf v
-                if !x.exact then gen := true
-                if !x.exact && fill != "zero" then continue
-                if let some bf := x.before then
-                  if v.offset > 0 then
-                    data := copyAt data 0 (bf.extract 0 v.offset)
-                    if x.exact then known := (0, min bf.size v.offset) :: known
-                if let some dd := x.data then
-                  data := copyAt data v.offset dd
-                  if x.exact then known := (v.offset, v.offset + dd.size) :: known
-              if !covers known hi then gen := true
-              let (m', ptr) := mach.alloc m as hi (some data)
-              m := m'
+              let hi := views.foldl (fun h v => max h (bindingSpan v (((bytesOf v).data.map (·.size)).getD 0))) 0
+              total ← checkByteCap total hi byteCap
+              let ptr ← match shared.find? (·.1.1 == b.bufferId) with
+                | some ((_, sp0), p0) =>
+                  -- bound in another address space too: an allocation of its own (pointers of this
+                  -- space) whose bytes are the first one's, as the interpreter's share one store
+                  let (m', ptr) := mach.alloc m as hi none
+                  m := m'
+                  alias := alias.push ⟨ptr.alloc, hi, p0.alloc, 0, sp0⟩
+                  pure ptr
+                | none =>
+                  let (data, g) := fillSnapshots fill ka.typeName (ka.typeSize.getD 4) hi
+                    (views.map fun v => (v.offset, bytesOf v))
+                  if g then gen := true
+                  let (m', ptr) := mach.alloc m as hi (some data)
+                  m := m'
+                  pure ptr
               allocs := allocs.push (as, ptr.alloc, hi)
               shared := ((b.bufferId, as), ptr) :: shared
-              names := names.push (ptr.alloc, s!"buffer({idx})")
-              args := args.set! ka.index (some (.ptr as ⟨ptr.alloc, b.offset⟩))
-              binds := binds.push ⟨b.index, false, b.bufferId, true, ⟨ptr.alloc, b.offset⟩, as⟩
+              pure ptr
+          let p : Ptr := ⟨ptr.alloc, b.offset⟩
+          names := names.push (ptr.alloc, s!"buffer({idx})")
+          args := args.set! ka.index (some (.ptr as p))
+          binds := binds.push ⟨b.index, false, b.bufferId, true, p, as⟩
         else
           let size ← match b.logicalLength with
             | none => pure b.length
             | some l => if l < 0 then throw s!"buffer({idx}): a negative logical length" else pure l.toNat
           if size > max b.length dsize then throw s!"buffer({idx}): a logical length past its bytes"
-          total := total + size
-          if total > byteCap then throw s!"more than {byteCap} bytes of memory"
+          total ← checkByteCap total size byteCap
           let given := (mine.data.getD .empty).extract 0 size
           if !mine.exact || given.size < size then gen := true
           let mut ptr : Ptr := default
@@ -1006,34 +976,30 @@ def setup (fill : String) (d : Dispatch) (line : Json) (bytesOf : Binding → By
   -- while sharing one backing allocation when the same MTLBuffer has views across multiple spaces.
   let mut viewBase : List (String × Nat × AddrSpace × Nat) := []
   for (bid, sp, tn, es) in viewBufs do
-    match viewBase.lookup bid with
-    | some (baseAlloc, baseSp, lo0) =>
-      for (a, size, b, vsp, o) in pending do
-        if b == bid && vsp == sp then alias := alias.push ⟨a, size, baseAlloc, o - lo0, baseSp⟩
-    | none =>
-      let vs := bound.filter (·.bufferId == bid)
-      let lo := vs.foldl (fun l v => min l v.offset) ((vs.head?.map (·.offset)).getD 0)
-      let hi := vs.foldl (fun h v => max h (v.offset + max v.length (((bytesOf v).data.map (·.size)).getD 0))) lo
-      total := total + (hi - lo)
-      if total > byteCap then throw s!"more than {byteCap} bytes of memory"
-      let put (data : ByteArray) (v : Binding) : ByteArray :=
-        let x := bytesOf v
-        match x.data with
-        | some dd => if x.exact || fill == "zero" then copyAt data (v.offset - lo) dd else data
-        | none => data
-      let mut data := fillBytes fill tn es (hi - lo)
-      for v in vs do
-        data := put data v
-      for v in vs do
-        if (bytesOf v).exact then data := put data v
-      let baseSp : AddrSpace :=
-        if pending.any (fun x => x.2.2.1 == bid && x.2.2.2.1 == 1) then 1 else sp
-      let (m', base) := mach.alloc m baseSp (hi - lo) (some data)
-      m := m'
-      allocs := allocs.push (baseSp, base.alloc, hi - lo)
-      viewBase := (bid, (base.alloc, baseSp, lo)) :: viewBase
-      for (a, size, b, vsp, o) in pending do
-        if b == bid && vsp == sp then alias := alias.push ⟨a, size, base.alloc, o - lo, baseSp⟩
+    let (baseAlloc, baseSp, lo0) ← match viewBase.lookup bid with
+      | some info => pure info
+      | none =>
+        let vs := bound.filter (·.bufferId == bid)
+        let lo := vs.foldl (fun l v => min l v.offset) ((vs.head?.map (·.offset)).getD 0)
+        let hi := vs.foldl (fun h v => max h (v.offset + max v.length (((bytesOf v).data.map (·.size)).getD 0))) lo
+        total ← checkByteCap total (hi - lo) byteCap
+        let put (data : ByteArray) (v : Binding) : ByteArray :=
+          let x := bytesOf v
+          match x.data with
+          | some dd => if x.exact || fill == "zero" then copyAt data (v.offset - lo) dd else data
+          | none => data
+        let mut data := fillBytes fill tn es (hi - lo)
+        for v in vs do data := put data v
+        for v in vs do if (bytesOf v).exact then data := put data v
+        let baseSp : AddrSpace :=
+          if pending.any (fun x => x.2.2.1 == bid && x.2.2.2.1 == 1) then 1 else sp
+        let (m', base) := mach.alloc m baseSp (hi - lo) (some data)
+        m := m'
+        allocs := allocs.push (baseSp, base.alloc, hi - lo)
+        viewBase := (bid, (base.alloc, baseSp, lo)) :: viewBase
+        pure (base.alloc, baseSp, lo)
+    for (a, size, b, vsp, o) in pending do
+      if b == bid && vsp == sp then alias := alias.push ⟨a, size, baseAlloc, o - lo0, baseSp⟩
   -- the textures, placed in the allocations of the bound MTLBuffers they are made from
   let views := binds.filterMap fun bd => if bd.bytes then none else do
     let (_, _, size) ← allocs.find? (·.2.1 == bd.ptr.alloc)
@@ -1059,17 +1025,22 @@ def evLine : ThreadEvent → Nat
   | .atomic _ _ _ _ l | .fence _ _ l | .fault _ l => l
   | .done _ => 0
 
+/-- Does any leaf of `v` (vector lanes and aggregate elements included) satisfy `p`? -/
+def anyValLeaf (p : Val → Bool) : Val → Bool
+  | .vec es | .agg es => es.attach.any fun ⟨e, _⟩ => anyValLeaf p e
+  | v => p v
+
+/-- Map `f` over every leaf of `v`, preserving `.vec` and `.agg` structure. -/
+def mapValLeaves (f : Val → Val) : Val → Val
+  | .vec es => .vec (es.attach.map fun ⟨e, _⟩ => mapValLeaves f e)
+  | .agg es => .agg (es.attach.map fun ⟨e, _⟩ => mapValLeaves f e)
+  | v => f v
+
 /-- Does `v` hold undef anywhere (vector lanes and aggregate elements included)? -/
-def deepUndef : Val → Bool
-  | .undef _ => true
-  | .vec es | .agg es => es.attach.any fun ⟨e, _⟩ => deepUndef e
-  | _ => false
+def deepUndef : Val → Bool := anyValLeaf (· matches .undef _)
 
 /-- Does `v` hold poison anywhere? -/
-def deepPoison : Val → Bool
-  | .poison _ => true
-  | .vec es | .agg es => es.attach.any fun ⟨e, _⟩ => deepPoison e
-  | _ => false
+def deepPoison : Val → Bool := anyValLeaf (· matches .poison _)
 
 /-! ## Unknown values: `freeze` and approximate results
 
@@ -1110,6 +1081,13 @@ def resultOnly (i : Instr) : Bool :=
 def unknowns (mod : IR.Module) (p : Eval.Prog) : Eval.Prog :=
   let byLine := instrsByLine mod
   let pz1 : Eval.Opnd := .const (.poison (.int 1))
+  let rewriteApprox (i : Eval.PI) : Eval.PI :=
+    match byLine.get? i.line with
+    | some ins =>
+      match resultOnly ins, Eval.poisonOf mod ins.ty with
+      | true, .ok pz => { i with op := .select pz1 pz1 pz1 pz, note := noteUnknown }
+      | _, _ => i
+    | none => i
   { p with fns := p.fns.map fun f => { f with code := f.code.map fun i =>
     match i.op with
     | .freeze a => { i with op := .select (.const (.int 1 1)) a a (.poison .void), note := noteUnknown }
@@ -1127,22 +1105,9 @@ def unknowns (mod : IR.Module) (p : Eval.Prog) : Eval.Prog :=
         let fm := i.note &&& Eval.noteFastMath != 0
         if (SpecUlp.specUlp name k fm).isSome then
           { i with note := (i.note &&& ~~~Eval.noteApprox) ||| noteSpecUlp }
-        else
-        match byLine.get? i.line with
-        | some ins =>
-          match resultOnly ins, Eval.poisonOf mod ins.ty with
-          | true, .ok pz => { i with op := .select pz1 pz1 pz1 pz, note := noteUnknown }
-          | _, _ => i
-        | none => i
+        else rewriteApprox i
       | _ => i
-    | _ =>
-      if i.note &&& Eval.noteApprox == 0 then i else
-      match byLine.get? i.line with
-      | some ins =>
-        match resultOnly ins, Eval.poisonOf mod ins.ty with
-        | true, .ok pz => { i with op := .select pz1 pz1 pz1 pz, note := noteUnknown }
-        | _, _ => i
-      | none => i } }
+    | _ => if i.note &&& Eval.noteApprox == 0 then i else rewriteApprox i } }
 
 /-- The replay's evaluator hook: did an instruction `unknowns` rewrote give poison? -/
 def unknownHook : Eval.Hook Bool := fun acc _ v n => acc || (n &&& noteUnknown != 0 && deepPoison v)
@@ -1182,7 +1147,7 @@ def laneOf : Ty → Ty
   | t => t
 
 /-- Does `name` contain `sub`? -/
-def hasSub (name sub : String) : Bool := (name.splitOn sub).length > 1
+def hasSub (name sub : String) : Bool := Monitor.hasSub name sub
 
 /-- A conversion to half or bfloat, a `sqrt` / `rsqrt` or a float min / max / clamp: unknown in
 the replay, whatever its operands (see above). -/
@@ -1263,11 +1228,10 @@ def arithNaN : Val → Bool
   | _ => false
 
 /-- `v` with its lanes `arithNaN` poison. -/
-def nanPoison : Val → Val
-  | .flt k b => if arithNaN (.flt k b) then .poison (.float k) else .flt k b
-  | .vec es => .vec (es.attach.map fun ⟨e, _⟩ => nanPoison e)
-  | .agg es => .agg (es.attach.map fun ⟨e, _⟩ => nanPoison e)
-  | v => v
+def nanPoison : Val → Val :=
+  mapValLeaves fun v => match v with
+    | .flt k b => if arithNaN (.flt k b) then .poison (.float k) else v
+    | _ => v
 
 /-- Primitives `o` with the value-dependent approximate results poison (see above). -/
 def approxOps {P : Type} (o : Ops P) (poisonOf : Ty → Option Val) (nanStores : Bool := true) : Ops P :=
@@ -1464,6 +1428,10 @@ structure RTh (P : Type) where
 
 instance {P : Type} [Inhabited P] : Inhabited (RTh P) := ⟨{ th := default, idx := 0 }⟩
 
+/-- Mark a thread as having observed a non-`tex.read` unknown choice (`chose` and `texChose`). -/
+def RTh.markChose {P : Type} (rt : RTh P) (c : Bool := true) : RTh P :=
+  if c then { rt with chose := true, texChose := true } else rt
+
 /-- Why a run's result is no evidence for every choice the evaluator made, if it is not
 (`ths`: the threads' states, `notes`: the scheduler's; a barrier some threads reach after
 others returned is no choice). -/
@@ -1512,11 +1480,8 @@ of a dead allocation (`atomicAccess`) is gone past as the interpreter does
 (`Machine.atomic_access`): it writes nothing and its result is poison (`pastAtomic`). -/
 
 /-- `v` with its undef leaves poison. -/
-def undefPoison : Val → Val
-  | .undef t => .poison t
-  | .vec es => .vec (es.attach.map fun ⟨e, _⟩ => undefPoison e)
-  | .agg es => .agg (es.attach.map fun ⟨e, _⟩ => undefPoison e)
-  | v => v
+def undefPoison : Val → Val :=
+  mapValLeaves fun | .undef t => .poison t | v => v
 
 /-- Event `e` with the undef of a store's value poison, and whether it had any. -/
 def storeUndefPoison (e : ThreadEvent) : ThreadEvent × Bool :=
@@ -1850,7 +1815,7 @@ def liftY {P M : Type} (hk : Hooks) (rt : RTh P) : Group.Yield (GroupEval.Th P) 
     let bs := hk.load r.idx line n bs
     let u := hk.uninitUnknown && n < bs.size && anyEq bs n stUninit n
     let bs := if u then uninitPoison n bs else bs
-    { r with th := k r.th (hk.loadAt r.idx line l n bs), chose := r.chose || u, texChose := r.texChose || u }
+    { r.markChose u with th := k r.th (hk.loadAt r.idx line l n bs) }
   | .store l b line s => .store l b line { rt with th := s }
   | .atomic l n u o sc line s k =>
     let rt :=
@@ -1863,7 +1828,7 @@ def liftY {P M : Type} (hk : Hooks) (rt : RTh P) : Group.Yield (GroupEval.Th P) 
                              devOrders := if sc ≤ 1 then rt.devOrders else rt.devOrders + 1 }
   | .coll site prio c args s k =>
     .coll site prio c args { rt with th := s } fun r o =>
-      if hk.unknownAt site then { r with th := k r.th (hk.coll r.idx site (mmaUnknown o)), chose := true, texChose := true }
+      if hk.unknownAt site then { r.markChose with th := k r.th (hk.coll r.idx site (mmaUnknown o)) }
       else { r with th := k r.th (hk.coll r.idx site o) }
   | .barrier site prio fl s => .barrier site prio fl { rt with th := s }
   | .spin l v line s => .spin l v line { rt with th := s }
@@ -1946,6 +1911,18 @@ def sharedAfter (th : GroupEval.Th P) (e : ThreadEvent) : Option (Fault × After
     (f, if accessFault f then .cont (GroupEval.resumed th none) false else .stop)
   | _ => none
 
+private def privCopyBytes (th : GroupEval.Th P) (name : String) (args : Array Val) :
+    Option (Nat × Val × Val) :=
+  let dst := args[0]?.getD default
+  let src := args[1]?.getD default
+  if (name.startsWith "llvm.memcpy" || name.startsWith "llvm.memmove") &&
+      GroupEval.isShared dst && !GroupEval.isShared src then
+    (GroupEval.natArg args[2]?).bind fun n =>
+      match ops.load th.pm (GroupEval.bytesTy n) src none with
+      | .ok v => some (n, dst, v)
+      | .error _ => none
+  else none
+
 /-- Does event `e` hand undef to the scheduler, which keeps no undef: a store of it to shared or
 device memory, an atomic, barrier, fence or call with an undef operand, or a copy from private
 memory holding it? (A collective decides its undef operands itself: `Combine` marks a result
@@ -1953,17 +1930,10 @@ that depends on one approximate, which `choices` sees.) -/
 def storesUndef (th : GroupEval.Th P) (e : ThreadEvent) : Bool :=
   match e with
   | .store _ v _ _ _ => deepUndef v
-  | .atomic _ _ _ vals _ | .barrier _ vals _ _ | .fence _ vals _ =>
-    vals.any deepUndef
+  | .atomic _ _ _ vals _ | .barrier _ vals _ _ | .fence _ vals _ => vals.any deepUndef
   | .call name _ args _ =>
     (if name.startsWith matrixStore then matrixUndef args else args.any deepUndef) ||
-    (name.startsWith "llvm.memcpy" || name.startsWith "llvm.memmove") &&
-      GroupEval.isShared (args[0]?.getD default) && !GroupEval.isShared (args[1]?.getD default) &&
-      match GroupEval.natArg args[2]? with
-      | some n => match ops.load th.pm (GroupEval.bytesTy n) (args[1]?.getD default) none with
-        | .ok v => deepUndef v
-        | .error _ => false
-      | none => false
+    (privCopyBytes ops th name args).any fun (_, _, v) => deepUndef v
   | _ => false
 
 /-- A copy (`llvm.memcpy`, `memmove`) from private memory holding undef (bytes never written,
@@ -1976,17 +1946,11 @@ too. The store makes the copy's accesses (`storesOf`, the data and the byte stat
 def copyUndefPoison (th : GroupEval.Th P) (e : ThreadEvent) : ThreadEvent × Bool :=
   match e with
   | .call name _ args line =>
-    let dst := args[0]?.getD default
-    let src := args[1]?.getD default
-    if (name.startsWith "llvm.memcpy" || name.startsWith "llvm.memmove") &&
-        GroupEval.isShared dst && !GroupEval.isShared src then
-      match GroupEval.natArg args[2]? with
-      | some n => match ops.load th.pm (GroupEval.bytesTy n) src none with
-        | .ok v => if deepUndef v then (.store (GroupEval.bytesTy n) (undefPoison v) dst none line, true)
-          else (e, false)
-        | .error _ => (e, false)
-      | none => (e, false)
-    else (e, false)
+    match privCopyBytes ops th name args with
+    | some (n, dst, v) =>
+      if deepUndef v then (.store (GroupEval.bytesTy n) (undefPoison v) dst none line, true)
+      else (e, false)
+    | none => (e, false)
   | _ => (e, false)
 
 /-- A store of a value holding poison to device or constant memory, which `GroupEval.storeOf`
@@ -2047,6 +2011,19 @@ def watchRTh {P : Type} (hk : Hooks) (rt : RTh P) (e : ThreadEvent) : RTh P :=
   | 3 => { rt with marks := rt.marks + 1 }
   | _ => { rt with seen := rt.seen + 1, hits := rt.hits + 1 }
 
+/-- Outgoing CFG edges of a terminator `POp`. -/
+def edgeList : Eval.POp → List Eval.Edge
+  | .br e => [e]
+  | .condbr _ t f => [t, f]
+  | .switch _ d cs => d :: cs.toList.map (·.2)
+  | _ => []
+
+/-- Whether byte address `addr` for an access of type `ty` violates alignment `align` (a vector
+access whose elements are naturally aligned is not counted). -/
+def isMisalignedAddr (cd : GroupEval.Codec) (ty : Ty) (addr : Int) (align : Nat) : Bool :=
+  let elem : Int := match ty with | .vec _ e => cd.size e | _ => 0
+  addr % align != 0 && !(0 < elem && elem < align && addr % elem == 0)
+
 /-- Single-thread run loop with Spec-ULP interval tracking (`Sem.SpecUlp`): identical to
 `Eval.runEvent`, except `noteSpecUlp` math intrinsics store `.poison` in `t.regs[dst]` and their
 enclosing `[lo, hi]` interval in `ivs[dst]`; affine float ops propagate intervals soundly while
@@ -2068,105 +2045,64 @@ def runEventSpecUlp {P : Type} (ops : Ops P) (q : Eval.Prog) (ftz : Bool) (fuel 
       | .reg r =>
         match ivs.get? r with
         | some iv => some iv
-        | none => match Eval.fetch regs (.reg r) with
-          | .flt fk b => SpecUlp.point fk b
-          | _ => none
+        | none => match Eval.fetch regs (.reg r) with | .flt fk b => SpecUlp.point fk b | _ => none
       | .const (.flt fk b) => SpecUlp.point fk b
       | _ => none
     let hasIv (ivs : Std.HashMap Nat SpecUlp.Interval) : Eval.Opnd → Bool
       | .reg r => ivs.contains r
       | .const _ => false
+    let commit (v : Val) (iv? : Option SpecUlp.Interval) (u' : Bool := false) :=
+      let regs' := if ins.dst != 0 then t.regs.setIfInBounds ins.dst v else t.regs
+      let ivs' := if ins.dst != 0 then
+          match iv? with | some iv => ivs.insert ins.dst iv | none => ivs.erase ins.dst
+        else ivs
+      ({ t with pc := t.pc + 1, regs := regs', steps := t.steps + 1 }, u', ivs')
+    let evalFptoi (signed : Bool) (w : Nat) (x : Eval.Opnd) :=
+      if !hasIv ivs x then none else
+      (ivOf ivs t.regs x).bind (SpecUlp.fptoiIv signed w) |>.map fun bits => commit (.int w bits) none
     if ins.note &&& noteSpecUlp != 0 then
       match ins.op with
       | .ext name rty args =>
         let vals := args.map (Eval.fetch t.regs)
         let okOps := !vals.any (fun v => deepPoison v || deepUndef v)
-        let pz := Val.poison rty
         let fm := ins.note &&& Eval.noteFastMath != 0
-        match (if okOps then SpecUlp.evalCall name ftz rty vals fm else none) with
-        | some iv =>
-          let regs' := if ins.dst != 0 then t.regs.setIfInBounds ins.dst pz else t.regs
-          t := { t with pc := t.pc + 1, regs := regs', steps := t.steps + 1 }
-          ivs := if ins.dst != 0 then ivs.insert ins.dst iv else ivs
-          continue
-        | none =>
-          let regs' := if ins.dst != 0 then t.regs.setIfInBounds ins.dst pz else t.regs
-          t := { t with pc := t.pc + 1, regs := regs', steps := t.steps + 1 }
-          ivs := if ins.dst != 0 then ivs.erase ins.dst else ivs
-          u := true
-          continue
+        let iv? := if okOps then SpecUlp.evalCall name ftz rty vals fm else none
+        let (t', u', ivs') := commit (Val.poison rty) iv? iv?.isNone
+        t := t'; u := u || u'; ivs := ivs'
+        continue
       | _ => pure ()
     let handled : Option (Eval.Thread × Bool × Std.HashMap Nat SpecUlp.Interval) :=
       if ivs.isEmpty then none else
       match ins.op with
       | .fneg _ fk x =>
         if !hasIv ivs x then none else
-        match (ivOf ivs t.regs x).bind SpecUlp.fnegIv with
-        | some iv =>
-          let regs' := if ins.dst != 0 then t.regs.setIfInBounds ins.dst (.poison (.float fk)) else t.regs
-          some ({ t with pc := t.pc + 1, regs := regs', steps := t.steps + 1 }, false,
-                if ins.dst != 0 then ivs.insert ins.dst iv else ivs)
-        | none => none
+        (ivOf ivs t.regs x).bind SpecUlp.fnegIv |>.map fun iv => commit (.poison (.float fk)) (some iv)
       | .fbin op fl fk x y =>
         if !(hasIv ivs x || hasIv ivs y) then none else
         match ivOf ivs t.regs x, ivOf ivs t.regs y with
-        | some ix, some iy =>
-          match SpecUlp.fbinIv op ftz ix iy fl with
-          | some iv =>
-            let regs' := if ins.dst != 0 then t.regs.setIfInBounds ins.dst (.poison (.float fk)) else t.regs
-            some ({ t with pc := t.pc + 1, regs := regs', steps := t.steps + 1 }, false,
-                  if ins.dst != 0 then ivs.insert ins.dst iv else ivs)
-          | none => none
+        | some ix, some iy => (SpecUlp.fbinIv op ftz ix iy fl).map fun iv => commit (.poison (.float fk)) (some iv)
         | _, _ => none
       | .fcmp pred _ _ x y =>
         if !(hasIv ivs x || hasIv ivs y) then none else
         match ivOf ivs t.regs x, ivOf ivs t.regs y with
         | some ix, some iy =>
-          match SpecUlp.fcmpIv pred ix iy with
-          | some bres =>
-            let v := Val.int 1 (if bres then 1 else 0)
-            let regs' := if ins.dst != 0 then t.regs.setIfInBounds ins.dst v else t.regs
-            some ({ t with pc := t.pc + 1, regs := regs', steps := t.steps + 1 }, false,
-                  if ins.dst != 0 then ivs.erase ins.dst else ivs)
-          | none => none
+          (SpecUlp.fcmpIv pred ix iy).map fun bres => commit (.int 1 (if bres then 1 else 0)) none
         | _, _ => none
       | .cast op _ (.float _) (.int w) x _ =>
-        if !(op == .fptosi || op == .fptoui) || !hasIv ivs x then none else
-        match (ivOf ivs t.regs x).bind (SpecUlp.fptoiIv (op == .fptosi) w) with
-        | some bits =>
-          let v := Val.int w bits
-          let regs' := if ins.dst != 0 then t.regs.setIfInBounds ins.dst v else t.regs
-          some ({ t with pc := t.pc + 1, regs := regs', steps := t.steps + 1 }, false,
-                if ins.dst != 0 then ivs.erase ins.dst else ivs)
-        | none => none
+        if !(op == .fptosi || op == .fptoui) then none else evalFptoi (op == .fptosi) w x
       | .ext name rty args =>
         match SpecUlp.airConvertInt? name, rty, args.toList with
-        | some (signed, w), .int w', [x] =>
-          if w != w' || !hasIv ivs x then none else
-          match (ivOf ivs t.regs x).bind (SpecUlp.fptoiIv signed w) with
-          | some bits =>
-            let v := Val.int w bits
-            let regs' := if ins.dst != 0 then t.regs.setIfInBounds ins.dst v else t.regs
-            some ({ t with pc := t.pc + 1, regs := regs', steps := t.steps + 1 }, false,
-                  if ins.dst != 0 then ivs.erase ins.dst else ivs)
-          | none => none
+        | some (signed, w), .int w', [x] => if w != w' then none else evalFptoi signed w x
         | _, .float fk, [xa, xb, xc] =>
           if !SpecUlp.isFmaName name || !(hasIv ivs xa || hasIv ivs xb || hasIv ivs xc) then none else
           match ivOf ivs t.regs xa, ivOf ivs t.regs xb, ivOf ivs t.regs xc with
           | some ia, some ib, some ic =>
-            match SpecUlp.fmaIv ftz ia ib ic with
-            | some iv =>
-              let regs' := if ins.dst != 0 then t.regs.setIfInBounds ins.dst (.poison (.float fk)) else t.regs
-              some ({ t with pc := t.pc + 1, regs := regs', steps := t.steps + 1 }, false,
-                    if ins.dst != 0 then ivs.insert ins.dst iv else ivs)
-            | none => none
+            (SpecUlp.fmaIv ftz ia ib ic).map fun iv => commit (.poison (.float fk)) (some iv)
           | _, _, _ => none
         | _, _, _ => none
       | _ => none
     if let some (t', u', ivs') := handled then
-      t := t'
-      u := u || u'
-      ivs := ivs'
+      t := t'; u := u || u'; ivs := ivs'
       continue
     let clearIvs (m : Std.HashMap Nat SpecUlp.Interval) : Std.HashMap Nat SpecUlp.Interval :=
       if m.isEmpty then m
@@ -2174,21 +2110,11 @@ def runEventSpecUlp {P : Type} (ops : Ops P) (q : Eval.Prog) (ftz : Bool) (fuel 
           (match ins.op with | .ext name _ _ => name == "airlean.indirect_call" | _ => false) then {}
       else
         let m1 := if ins.dst != 0 then m.erase ins.dst else m
-        match ins.op with
-        | .br e => e.moves.foldl (fun acc (d, _) => acc.erase d) m1
-        | .condbr _ et ef =>
-          ef.moves.foldl (fun acc (d, _) => acc.erase d) (et.moves.foldl (fun acc (d, _) => acc.erase d) m1)
-        | .switch _ ed cs =>
-          let m2 := ed.moves.foldl (fun acc (d, _) => acc.erase d) m1
-          cs.foldl (fun acc (_, e) => e.moves.foldl (fun a (d, _) => a.erase d) acc) m2
-        | _ => m1
+        (edgeList ins.op).foldl (fun acc e => e.moves.foldl (fun a (d, _) => a.erase d) acc) m1
     match Eval.step ops q unknownHook t pm u with
     | .next t' pm' u' =>
       let fellBack := !ivs.isEmpty && ins.dst != 0 && (t'.regs[ins.dst]?.any deepPoison)
-      t := t'
-      pm := pm'
-      u := u' || fellBack
-      ivs := clearIvs ivs
+      t := t'; pm := pm'; u := u' || fellBack; ivs := clearIvs ivs
     | .stop e t' pm' u' =>
       return (e, t', pm', u', clearIvs ivs)
   return (.fault .budget 0, t, pm, u, ivs)
@@ -2220,15 +2146,9 @@ def runEventPrivMis {P : Type} (ops : Ops P) (q : Eval.Prog) (cd : GroupEval.Cod
     match Eval.step ops q unknownHook t pm u with
     | .next t' pm' u' =>
       if let some (ty, off, al) := privAccess then
-        let elem : Int := match ty with
-          | .vec _ e => cd.size e
-          | _ => 0
         seen := seen + 1
-        if off % al != 0 && !(0 < elem && elem < al && off % elem == 0) then
-          hits := hits + 1
-      t := t'
-      pm := pm'
-      u := u'
+        if isMisalignedAddr cd ty off al then hits := hits + 1
+      t := t'; pm := pm'; u := u'
     | .stop e t' pm' u' =>
       return (e, t', pm', u', seen, hits)
   return (.fault .budget 0, t, pm, u, seen, hits)
@@ -2239,34 +2159,36 @@ the evaluator runs. -/
 def rgo (q : Eval.Prog) (hasSpecUlp : Bool := false) : Nat → RTh P → Group.Yield (RTh P) M
   | 0, rt => .fault .budget 0 rt
   | k + 1, rt =>
+    let handleAtomic (rt : RTh P) (e : ThreadEvent) (line : Nat) (y : Group.Yield (GroupEval.Th P) M) :
+        Group.Yield (RTh P) M :=
+      match atomicAccess probe e y, pastAtomic p poisonOf rt.th with
+      | some f, some th =>
+        if want rt.idx line f then .fault f line rt
+        else rgo q hasSpecUlp k { rt.markChose with th, past := rt.past.push (f, line), dropped := true }
+      | none, some th =>
+        if unknownAtomic unknownMem e then rgo q hasSpecUlp k { rt.markChose with th }
+        else liftY hk rt (if atomicStore e then y else notedAtomic y)
+      | _, _ => liftY hk rt (if atomicStore e then y else notedAtomic y)
     if rt.th.spinning then liftY hk rt (notedAtomic (GroupEval.next (M := M) ops p cd cap rt.th)) else
     match rt.th.stage with
     | .run =>
-      let lim := match rt.th.stepCap with
-        | some c => min c cap
-        | none => cap
+      let lim := match rt.th.stepCap with | some c => min c cap | none => cap
+      let budget := lim - rt.th.t.steps
       let (e, t, pm, u, ivs', pSeen, pHits) :=
-        match hk.privMisaligned with
-        | some (witIdx, wLine, wAlign) =>
-          if rt.idx == witIdx && !hasSpecUlp then
-            let (e, t, pm, u, ps, ph) := runEventPrivMis ops q cd wLine wAlign (lim - rt.th.t.steps) rt.th.t rt.th.pm
-            (e, t, pm, u, rt.ivs, ps, ph)
-          else if hasSpecUlp then
-            let (e, t, pm, u, ivs') := runEventSpecUlp ops q cd.ftz (lim - rt.th.t.steps) rt.th.t rt.th.pm rt.ivs
-            (e, t, pm, u, ivs', 0, 0)
-          else
-            let (e, t, pm, u) := Eval.runEvent ops q unknownHook (lim - rt.th.t.steps) rt.th.t rt.th.pm false
-            (e, t, pm, u, rt.ivs, 0, 0)
+        match hk.privMisaligned.filter (fun (witIdx, _, _) => rt.idx == witIdx && !hasSpecUlp) with
+        | some (_, wLine, wAlign) =>
+          let (e, t, pm, u, ps, ph) := runEventPrivMis ops q cd wLine wAlign budget rt.th.t rt.th.pm
+          (e, t, pm, u, rt.ivs, ps, ph)
         | none =>
           if hasSpecUlp then
-            let (e, t, pm, u, ivs') := runEventSpecUlp ops q cd.ftz (lim - rt.th.t.steps) rt.th.t rt.th.pm rt.ivs
+            let (e, t, pm, u, ivs') := runEventSpecUlp ops q cd.ftz budget rt.th.t rt.th.pm rt.ivs
             (e, t, pm, u, ivs', 0, 0)
           else
-            let (e, t, pm, u) := Eval.runEvent ops q unknownHook (lim - rt.th.t.steps) rt.th.t rt.th.pm false
+            let (e, t, pm, u) := Eval.runEvent ops q unknownHook budget rt.th.t rt.th.pm false
             (e, t, pm, u, rt.ivs, 0, 0)
       let e := gaEvent ga e
-      let rt := { rt with th := { rt.th with t, pm }, chose := rt.chose || u, texChose := rt.texChose || u, ivs := ivs',
-                          seen := rt.seen + pSeen, hits := rt.hits + pHits }
+      let rt := { rt.markChose u with th := { rt.th with t, pm }, ivs := ivs',
+                                      seen := rt.seen + pSeen, hits := rt.hits + pHits }
       let rt := watchRTh hk rt e
       let line := evLine e
       if let some (name, rty, args, tline, th) := tensorCallOf p ga rt.th e then
@@ -2311,9 +2233,9 @@ def rgo (q : Eval.Prog) (hasSpecUlp : Bool := false) : Nat → RTh P → Group.Y
         match a with
         | .cont th c =>
           let dropped := rt.dropped || droppedAt p rt.th e
-          rgo q hasSpecUlp k { rt with th, past := gone, chose := rt.chose || c, texChose := rt.texChose || c, dropped }
+          rgo q hasSpecUlp k { rt.markChose c with th, past := gone, dropped }
         | .exit => .done { rt with past := gone }
-        | .select th => rgo q hasSpecUlp k { rt with th, chose := true, texChose := true, ivs := {} }
+        | .select th => rgo q hasSpecUlp k { rt.markChose with th, ivs := {} }
         | .stop => .fault f line rt
       | none =>
         let fcDefAns : Option (Except String Bool) := match e with
@@ -2354,7 +2276,7 @@ def rgo (q : Eval.Prog) (hasSpecUlp : Bool := false) : Nat → RTh P → Group.Y
                 | none => throw s!"{name}: result type without poison")
           | _ => none
         match rtAns with
-        | some (.ok (v, ch)) => rgo q hasSpecUlp k { rt with th := GroupEval.resumed rt.th v, chose := rt.chose || ch, texChose := rt.texChose || ch }
+        | some (.ok (v, ch)) => rgo q hasSpecUlp k { rt.markChose ch with th := GroupEval.resumed rt.th v }
         | some (.error w) => .fault (.unsupported w) line rt
         | none =>
         match hk.tex e with
@@ -2378,14 +2300,12 @@ def rgo (q : Eval.Prog) (hasSpecUlp : Bool := false) : Nat → RTh P → Group.Y
         | none =>
         if let some r := (unknownMemAt unknownMem poisonOf e).orElse fun _ => slotAt cd poisonOf slots e then
           match r with
-          | .ok u => rgo q hasSpecUlp k { rt with th := GroupEval.resumed rt.th (some u), chose := rt.chose || deepPoison u, texChose := rt.texChose || deepPoison u }
+          | .ok u => rgo q hasSpecUlp k { rt.markChose (deepPoison u) with th := GroupEval.resumed rt.th (some u) }
           | .error w => .fault (.unsupported w) line rt
         else
         let (e, uk) := storeUndefPoison e
         let (e, ck) := copyUndefPoison ops rt.th e
-        let rt := if uk || ck then { rt with chose := true, texChose := true } else rt
         let (e, nk) := if rt.nanExact then (e, false) else storeNanPoison e
-        let rt := if nk then { rt with chose := true, texChose := true } else rt
         let rt := if storesUndef ops rt.th e then { rt with undefShared := true } else rt
         let (e, fk) := match e with
           | .call name _ args line =>
@@ -2393,7 +2313,7 @@ def rgo (q : Eval.Prog) (hasSpecUlp : Bool := false) : Nat → RTh P → Group.Y
               (ThreadEvent.fault (.unsupported "frexp of an infinity, NaN or denormal") line, true)
             else (e, false)
           | _ => (e, false)
-        let rt := if fk then { rt with chose := true, texChose := true } else rt
+        let rt := rt.markChose (uk || ck || nk || fk)
         let sincosRes : Option (Except Fault (List (Group.Loc × ByteArray) × Val)) :=
           match e with
           | .call name rty args _ =>
@@ -2411,8 +2331,8 @@ def rgo (q : Eval.Prog) (hasSpecUlp : Bool := false) : Nat → RTh P → Group.Y
         | some (.error f) => .fault f line rt
         | some (.ok (ss, pz)) =>
           match GroupEval.storesYRet (M := M) rt.th line (some pz) ss with
-          | .inl y => liftY hk { rt with chose := true, texChose := true } y
-          | .inr th => rgo q hasSpecUlp k { rt with th, chose := true, texChose := true }
+          | .inl y => liftY hk rt.markChose y
+          | .inr th => rgo q hasSpecUlp k { rt.markChose with th }
         | none =>
         match (poisonStore cd e).orElse fun _ => matrixPoisonStore cd rt.th e with
         | some ss =>
@@ -2432,13 +2352,7 @@ def rgo (q : Eval.Prog) (hasSpecUlp : Bool := false) : Nat → RTh P → Group.Y
             let y := match e, y with
               | .barrier true args _ _, .coll site prio c _ s k => .coll site prio c args s k
               | _, y => y
-            match atomicAccess probe e y, pastAtomic p poisonOf rt.th with
-            | some f, some th =>
-              if want rt.idx line f then .fault f line rt
-              else rgo q hasSpecUlp k { rt with th, past := rt.past.push (f, line), chose := true, texChose := true, dropped := true }
-            | none, some th => if unknownAtomic unknownMem e then rgo q hasSpecUlp k { rt with th, chose := true, texChose := true }
-              else liftY hk rt (if atomicStore e then y else notedAtomic y)
-            | _, _ => liftY hk rt (if atomicStore e then y else notedAtomic y)
+            handleAtomic rt e line y
           | .inr th => rgo q hasSpecUlp k { rt with th }
     | .mload ety n _ [] got =>
       -- the last element read: answer the vector and run on (as `GroupEval.next`)
@@ -2446,26 +2360,10 @@ def rgo (q : Eval.Prog) (hasSpecUlp : Bool := false) : Nat → RTh P → Group.Y
       rgo q hasSpecUlp k { rt with th := GroupEval.resumed rt.th (some v) }
     | .cas l w _ _ _ _ _ line =>
       let y := GroupEval.next (M := M) ops p cd cap rt.th
-      let e := ThreadEvent.atomic (.air "air.atomic.cas") (.int w) (.ptr l.space ⟨l.alloc, (l.off : Int)⟩) #[] line
-      match atomicAccess probe e y, pastAtomic p poisonOf rt.th with
-      | some f, some th =>
-        if want rt.idx line f then .fault f line rt
-        else rgo q hasSpecUlp k { rt with th, past := rt.past.push (f, line), chose := true, texChose := true, dropped := true }
-      | none, some th =>
-        if unknownAtomic unknownMem e then rgo q hasSpecUlp k { rt with th, chose := true, texChose := true }
-        else liftY hk rt (notedAtomic y)
-      | _, _ => liftY hk rt (notedAtomic y)
+      handleAtomic rt (.atomic (.air "air.atomic.cas") (.int w) (.ptr l.space ⟨l.alloc, (l.off : Int)⟩) #[] line) line y
     | .casF l fk _ _ _ _ _ line =>
       let y := GroupEval.next (M := M) ops p cd cap rt.th
-      let e := ThreadEvent.atomic (.air "air.atomic.cas") (.float fk) (.ptr l.space ⟨l.alloc, (l.off : Int)⟩) #[] line
-      match atomicAccess probe e y, pastAtomic p poisonOf rt.th with
-      | some f, some th =>
-        if want rt.idx line f then .fault f line rt
-        else rgo q hasSpecUlp k { rt with th, past := rt.past.push (f, line), chose := true, texChose := true, dropped := true }
-      | none, some th =>
-        if unknownAtomic unknownMem e then rgo q hasSpecUlp k { rt with th, chose := true, texChose := true }
-        else liftY hk rt (notedAtomic y)
-      | _, _ => liftY hk rt (notedAtomic y)
+      handleAtomic rt (.atomic (.air "air.atomic.cas") (.float fk) (.ptr l.space ⟨l.alloc, (l.off : Int)⟩) #[] line) line y
     | _ => liftY hk rt (notedAtomic (GroupEval.next (M := M) ops p cd cap rt.th))
 
 end
@@ -2635,6 +2533,14 @@ def judgeBarrier {P : Type} (c : Claim) (ths : Array (RTh P)) (notes : Array Gro
       .refuted "the threads of the witness threadgroup reach every barrier at one site"
     else .unsupported s!"no barrier divergence at line {c.line} in the part of the run replayed"
 
+/-- Shared prefix for witness-thread judges: fails closed if `knownValues ths` reports an unknown
+choice or `ths[wit]?` is absent, otherwise delegates to `k`. -/
+def withWitnessThread {P : Type} (wit : Nat) (ths : Array (RTh P)) (k : RTh P → Outcome) : Outcome :=
+  match knownValues ths, ths[wit]? with
+  | some why, _ => .unsupported s!"{why} in the witness threadgroup"
+  | none, none => .unsupported "the witness thread is not in its threadgroup"
+  | none, some r => k r
+
 /-- SIMD-group barrier divergence (`simdgroup-barrier-divergence`): confirmed when the witness
 lane waited at a `simdgroup_barrier` at `c.line` while another lane of its SIMD group was at a
 different collective site, a threadgroup barrier, or already returned, in a run that made no
@@ -2642,10 +2548,7 @@ choice; refuted when the threadgroup ran to its end with no unknown choices and 
 `c.line` for the witness lane. -/
 def judgeSimdBarrier {P : Type} (c : Claim) (wit : Nat) (ths : Array (RTh P))
     (finished : Bool) : Outcome :=
-  match knownValues ths, ths[wit]? with
-  | some why, _ => .unsupported s!"{why} in the witness threadgroup"
-  | none, none => .unsupported "the witness thread is not in its threadgroup"
-  | none, some r =>
+  withWitnessThread wit ths fun r =>
     if r.sgbar.contains c.line then
       .confirmed s!"lanes of thread {c.lid.toList}'s SIMD group in threadgroup {c.tg.toList} diverge at simdgroup_barrier at line {c.line}"
     else if finished && !ths.any (·.chose) && !ths.any (!·.sgbar.isEmpty) then
@@ -2732,10 +2635,7 @@ size). Confirmed when there is one in a run that made no choice; refuted when th
 to its end and the witness's accesses there were all aligned. -/
 def judgeMisaligned {P : Type} (c : Claim) (wit : Nat) (ths : Array (RTh P)) (finished : Bool) :
     Outcome :=
-  match knownValues ths, ths[wit]? with
-  | some why, _ => .unsupported s!"{why} in the witness threadgroup"
-  | none, none => .unsupported "the witness thread is not in its threadgroup"
-  | none, some r =>
+  withWitnessThread wit ths fun r =>
     if 0 < r.hits then
       .confirmed s!"thread {c.lid.toList} of threadgroup {c.tg.toList} accesses memory at line {c.line} at an address that is not a multiple of its align"
     else if finished && 0 < r.seen then
@@ -2746,10 +2646,7 @@ def judgeMisaligned {P : Type} (c : Claim) (wit : Nat) (ths : Array (RTh P)) (fi
 reaches the claimed `run` line with the claimed `(scopeSgs, launchSgs)` mismatch and no choice. -/
 def judgeTensorScope {P : Type} (c : Claim) (wit ss ls : Nat) (ths : Array (RTh P))
     (finished : Bool) : Outcome :=
-  match knownValues ths, ths[wit]? with
-  | some why, _ => .unsupported s!"{why} in the witness threadgroup"
-  | none, none => .unsupported "the witness thread is not in its threadgroup"
-  | none, some r =>
+  withWitnessThread wit ths fun r =>
     match r.tscope with
     | some (line, gotSs, gotLs) =>
       if line == c.line && gotSs == ss && gotLs == ls then
@@ -2767,10 +2664,7 @@ tensor `run` at the claimed line while another live thread of its execution scop
 (returned lanes do not confirm). -/
 def judgeTensorUniform {P : Type} (c : Claim) (wit : Nat) (ths : Array (RTh P))
     (finished : Bool) : Outcome :=
-  match knownValues ths, ths[wit]? with
-  | some why, _ => .unsupported s!"{why} in the witness threadgroup"
-  | none, none => .unsupported "the witness thread is not in its threadgroup"
-  | none, some r =>
+  withWitnessThread wit ths fun r =>
     match r.tuniform with
     | some (site, true) =>
       if site == c.line then
@@ -2846,35 +2740,38 @@ def intraHiddenBar (t : Array Race.Item) (p : Race.Pair) : Bool :=
   | some (.acc a), some (.acc b) => a.tg == b.tg && Race.hasAnyBarBetween t a.tg p.i p.k
   | _, _ => false
 
-/-- Scoped race verdict on the items of the replayed run (`Race.judgeScoped`): extends `judgeRace`
-by confirming cross-threadgroup device races even when threadgroup-scoped fences or ordered atomics
-ran (`devOrders = 0`, `Relaxed.judgeScoped_relaxed`). -/
-def judgeRaceScoped (t : Array Race.Item) (orders devOrders : Nat) (rc : Race.Claim)
+private def fmtRaceAcc (a : Race.Acc) : String :=
+  s!"thread {a.th} of threadgroup {a.tg} {if a.write then "writes" else "reads"} at line {a.line}"
+
+/-- Shared race verdict combinator for `judgeRaceScoped` and `judgeRace`. -/
+def judgeRaceWith (t : Array Race.Item) (res : Race.Outcome) (syncNote : String)
     (exact : Option String) (complete : Bool) (every : Unit → Option String) : Outcome :=
   match exact with
   | some why => .unsupported s!"{why} in a replayed threadgroup"
   | none =>
-    match Race.judgeScoped t orders devOrders complete rc with
+    match res with
     | .confirmed p =>
       if intraHiddenBar t p then
         .unsupported "separated by a threadgroup barrier whose mem_flags do not cover the accessed address space (hardware-dependent visibility; not confirmed, not refuted)"
-      else .confirmed (raceText t orders p)
+      else
+        let one (i : Nat) := match t[i]? with | some (.acc a) => fmtRaceAcc a | _ => "?"
+        .confirmed s!"{one p.i} and {one p.k}, byte {p.x.off} of allocation {p.x.alloc}, with no barrier between ({syncNote})"
     | .none why =>
       if !complete then .unsupported s!"{why} in the part of the run replayed" else
       match every () with
       | some w => .unsupported s!"{why} in the schedule replayed; other schedules are not covered: {w}"
       | none => .refuted why
     | .noAccess why | .benign why | .unsupported why => .unsupported why
-where
-  raceText (t : Array Race.Item) (orders : Nat) (p : Race.Pair) : String :=
-    let one (i : Nat) : String := match t[i]? with
-      | some (.acc a) =>
-        s!"thread {a.th} of threadgroup {a.tg} {if a.write then "writes" else "reads"} at line {a.line}"
-      | _ => "?"
-    let syncNote :=
-      if orders == 0 then "the run has no fence and relaxed atomics only"
-      else "the run has threadgroup-scoped sync only, which cannot order distinct threadgroups"
-    s!"{one p.i} and {one p.k}, byte {p.x.off} of allocation {p.x.alloc}, with no barrier between ({syncNote})"
+
+/-- Scoped race verdict on the items of the replayed run (`Race.judgeScoped`): extends `judgeRace`
+by confirming cross-threadgroup device races even when threadgroup-scoped fences or ordered atomics
+ran (`devOrders = 0`, `Relaxed.judgeScoped_relaxed`). -/
+def judgeRaceScoped (t : Array Race.Item) (orders devOrders : Nat) (rc : Race.Claim)
+    (exact : Option String) (complete : Bool) (every : Unit → Option String) : Outcome :=
+  let syncNote :=
+    if orders == 0 then "the run has no fence and relaxed atomics only"
+    else "the run has threadgroup-scoped sync only, which cannot order distinct threadgroups"
+  judgeRaceWith t (Race.judgeScoped t orders devOrders complete rc) syncNote exact complete every
 
 /-- Deterministic PCT / ICB priority-inversion thread schedules (`k = 1, 2`) for `n` threads.
 Used as supplemental race-witness schedules when a threadgroup has synchronization (`syncs > 0`)
@@ -2905,27 +2802,8 @@ exact run that is evidence for every schedule, in which the claimed access happe
 access of the replayed threadgroups conflicts with it unordered. -/
 def judgeRace (t : Array Race.Item) (orders : Nat) (rc : Race.Claim) (exact : Option String)
     (complete : Bool) (every : Unit → Option String) : Outcome :=
-  match exact with
-  | some why => .unsupported s!"{why} in a replayed threadgroup"
-  | none =>
-    match Race.judge t orders complete rc with
-    | .confirmed p =>
-      if intraHiddenBar t p then
-        .unsupported "separated by a threadgroup barrier whose mem_flags do not cover the accessed address space (hardware-dependent visibility; not confirmed, not refuted)"
-      else .confirmed (raceText t p)
-    | .none why =>
-      if !complete then .unsupported s!"{why} in the part of the run replayed" else
-      match every () with
-      | some w => .unsupported s!"{why} in the schedule replayed; other schedules are not covered: {w}"
-      | none => .refuted why
-    | .noAccess why | .benign why | .unsupported why => .unsupported why
-where
-  raceText (t : Array Race.Item) (p : Race.Pair) : String :=
-    let one (i : Nat) : String := match t[i]? with
-      | some (.acc a) =>
-        s!"thread {a.th} of threadgroup {a.tg} {if a.write then "writes" else "reads"} at line {a.line}"
-      | _ => "?"
-    s!"{one p.i} and {one p.k}, byte {p.x.off} of allocation {p.x.alloc}, with no barrier between (the run has no fence and relaxed atomics only)"
+  judgeRaceWith t (Race.judge t orders complete rc)
+    "the run has no fence and relaxed atomics only" exact complete every
 
 /-- Relax `mem_flags` on barriers and fences to `3` (`mem_device | mem_threadgroup`) while
 preserving `isMemBarrier` and `laneMask` on `sgBar`. Used in `judgeRaceSync` to keep M4-unobserved
@@ -2959,19 +2837,14 @@ def judgeRaceSync (t : Array Race.Item) (u : Array SyncRace.SyncItem) (orders : 
         match SyncRace.judgeSync u complete rc with
         | .confirmed p =>
           match SyncRace.judgeSync (relaxMemFlags u) complete rc with
-          | .confirmed _ => .confirmed (syncRaceText u p)
+          | .confirmed _ =>
+            let one (i : Nat) := match u[i]? with | some (.acc a _ _ _) => fmtRaceAcc a | _ => "?"
+            .confirmed s!"{one p.i} and {one p.k}, byte {p.x.off} of allocation {p.x.alloc}, unordered by barriers, fences and ordered atomics across all valid reads-from relations"
           | _ =>
             .unsupported s!"the conflicting accesses at line {rc.line} are ordered by barriers, fences or atomics if mem_flags are relaxed (hardware-unverified mem_flags mismatch)"
         | .ordered why => .unsupported why
         | .noAccess why | .benign why | .none why =>
           .unsupported s!"{why} (the run has fences or atomics that are not relaxed)"
-where
-  syncRaceText (u : Array SyncRace.SyncItem) (p : Race.Pair) : String :=
-    let one (i : Nat) : String := match u[i]? with
-      | some (.acc a _ _ _) =>
-        s!"thread {a.th} of threadgroup {a.tg} {if a.write then "writes" else "reads"} at line {a.line}"
-      | _ => "?"
-    s!"{one p.i} and {one p.k}, byte {p.x.off} of allocation {p.x.alloc}, unordered by barriers, fences and ordered atomics across all valid reads-from relations"
 
 /-! ## Tensor extents
 
@@ -3135,21 +3008,13 @@ def altLeaf : Ty → Option Val
   | .float .double => some (.flt .double 0x3f3f3f3f3f3f3f3f)
   | _ => none
 
-mutual
 /-- Concretize literal scalar `.undef` / `.poison` constants in an IR constant `Val` to either
 all-zero (`alt = false`) or finite non-zero (`alt = true`), leaving non-scalar/pointer/metadata
 constants unchanged. -/
-def concretizeVal (alt : Bool) : Val → Val
-  | v@(.undef t) => (if alt then altLeaf t else Eval.zeroLeaf t).getD v
-  | v@(.poison t) => (if alt then altLeaf t else Eval.zeroLeaf t).getD v
-  | .vec es => .vec (concretizeValList alt es.toList).toArray
-  | .agg es => .agg (concretizeValList alt es.toList).toArray
-  | v => v
-
-def concretizeValList (alt : Bool) : List Val → List Val
-  | [] => []
-  | v :: vs => concretizeVal alt v :: concretizeValList alt vs
-end
+def concretizeVal (alt : Bool) : Val → Val :=
+  mapValLeaves fun
+    | v@(.undef t) | v@(.poison t) => (if alt then altLeaf t else Eval.zeroLeaf t).getD v
+    | v => v
 
 def concretizeOpnd (alt : Bool) : Eval.Opnd → Eval.Opnd
   | .const v => .const (concretizeVal alt v)
@@ -3160,38 +3025,37 @@ def concretizeEdge (alt : Bool) (e : Eval.Edge) : Eval.Edge :=
 
 /-- Replace literal IR `undef` / `poison` constant operands in `op` before `unknowns` runs,
 preserving `.freeze` (handled by `unknowns`) and instruction fallback `pz`/`ud` values. -/
-def concretizePOp (alt : Bool) : Eval.POp → Eval.POp
-  | .ibin op fl lane a b => .ibin op fl lane (concretizeOpnd alt a) (concretizeOpnd alt b)
-  | .fbin op fl k a b => .fbin op fl k (concretizeOpnd alt a) (concretizeOpnd alt b)
-  | .fneg fl k a => .fneg fl k (concretizeOpnd alt a)
-  | .icmp p lane a b => .icmp p lane (concretizeOpnd alt a) (concretizeOpnd alt b)
-  | .fcmp p fl k a b => .fcmp p fl k (concretizeOpnd alt a) (concretizeOpnd alt b)
+def concretizePOp (alt : Bool) (op : Eval.POp) : Eval.POp :=
+  let f := concretizeOpnd alt
+  let fe := concretizeEdge alt
+  match op with
+  | .ibin op fl lane a b => .ibin op fl lane (f a) (f b)
+  | .fbin op fl k a b => .fbin op fl k (f a) (f b)
+  | .fneg fl k a => .fneg fl k (f a)
+  | .icmp p lane a b => .icmp p lane (f a) (f b)
+  | .fcmp p fl k a b => .fcmp p fl k (f a) (f b)
   | .freeze a => .freeze a
-  | .select c t f pz => .select (concretizeOpnd alt c) (concretizeOpnd alt t) (concretizeOpnd alt f) pz
-  | .cast op fl src dst a pz => .cast op fl src dst (concretizeOpnd alt a) pz
-  | .gep srcTy fl base idx pz => .gep srcTy fl (concretizeOpnd alt base) (idx.map (concretizeOpnd alt)) pz
-  | .load ty p align => .load ty (concretizeOpnd alt p) align
-  | .store ty v p align => .store ty (concretizeOpnd alt v) (concretizeOpnd alt p) align
-  | .alloca ty cnt align => .alloca ty (cnt.map (concretizeOpnd alt)) align
-  | .call fn args => .call fn (args.map (concretizeOpnd alt))
-  | .ext nm ret args => .ext nm ret (args.map (concretizeOpnd alt))
-  | .sync k ret args prio => .sync k ret (args.map (concretizeOpnd alt)) prio
-  | .br e => .br (concretizeEdge alt e)
-  | .condbr c t f => .condbr (concretizeOpnd alt c) (concretizeEdge alt t) (concretizeEdge alt f)
-  | .switch c d cs =>
-    .switch (concretizeOpnd alt c) (concretizeEdge alt d) (cs.map fun (k, e) => (k, concretizeEdge alt e))
-  | .ret v => .ret (v.map (concretizeOpnd alt))
-  | .extractelement v i pz => .extractelement (concretizeOpnd alt v) (concretizeOpnd alt i) pz
-  | .insertelement v e i pz =>
-    .insertelement (concretizeOpnd alt v) (concretizeOpnd alt e) (concretizeOpnd alt i) pz
-  | .shufflevector a b mask ud => .shufflevector (concretizeOpnd alt a) (concretizeOpnd alt b) mask ud
-  | .extractvalue a idx => .extractvalue (concretizeOpnd alt a) idx
-  | .insertvalue a e idx => .insertvalue (concretizeOpnd alt a) (concretizeOpnd alt e) idx
-  | .atomicrmw op ord ty p v => .atomicrmw op ord ty (concretizeOpnd alt p) (concretizeOpnd alt v)
-  | .cmpxchg succ fail weak ty p c n =>
-    .cmpxchg succ fail weak ty (concretizeOpnd alt p) (concretizeOpnd alt c) (concretizeOpnd alt n)
-  | op@(.fence _) => op
-  | op@(.fault _) => op
+  | .select c t fr pz => .select (f c) (f t) (f fr) pz
+  | .cast op fl src dst a pz => .cast op fl src dst (f a) pz
+  | .gep srcTy fl base idx pz => .gep srcTy fl (f base) (idx.map f) pz
+  | .load ty p align => .load ty (f p) align
+  | .store ty v p align => .store ty (f v) (f p) align
+  | .alloca ty cnt align => .alloca ty (cnt.map f) align
+  | .call fn args => .call fn (args.map f)
+  | .ext nm ret args => .ext nm ret (args.map f)
+  | .sync k ret args prio => .sync k ret (args.map f) prio
+  | .br e => .br (fe e)
+  | .condbr c t fr => .condbr (f c) (fe t) (fe fr)
+  | .switch c d cs => .switch (f c) (fe d) (cs.map fun (k, e) => (k, fe e))
+  | .ret v => .ret (v.map f)
+  | .extractelement v i pz => .extractelement (f v) (f i) pz
+  | .insertelement v e i pz => .insertelement (f v) (f e) (f i) pz
+  | .shufflevector a b mask ud => .shufflevector (f a) (f b) mask ud
+  | .extractvalue a idx => .extractvalue (f a) idx
+  | .insertvalue a e idx => .insertvalue (f a) (f e) idx
+  | .atomicrmw op ord ty p v => .atomicrmw op ord ty (f p) (f v)
+  | .cmpxchg succ fail weak ty p c n => .cmpxchg succ fail weak ty (f p) (f c) (f n)
+  | .fence _ | .fault _ => op
 
 def concretizeUndef (alt : Bool) (p : Eval.Prog) : Eval.Prog :=
   { p with fns := p.fns.map fun f => { f with code := f.code.map fun i => { i with op := concretizePOp alt i.op } } }
@@ -3224,25 +3088,17 @@ def atomicAlignInfo (cd : GroupEval.Codec) (op : AtomicOp) (ty : Ty) (vals : Arr
 access of that align): its address is its offset plus its allocation's offset in its `MTLBuffer`
 (`abase`), whose base is assumed aligned to 16 bytes, as `Machine.check_access` assumes; a vector
 access whose elements are all naturally aligned is not counted (the interpreter's SUSPECT). -/
-def misalignedAt (cd : GroupEval.Codec) (abase : Array (Nat × Nat)) (align : Nat) :
-    ThreadEvent → Option Bool
-  | .load ty (.ptr _ q) (some a) _ | .store ty _ (.ptr _ q) (some a) _ =>
-    if a != align || 16 < a then none else
+def misalignedAt (cd : GroupEval.Codec) (abase : Array (Nat × Nat)) (align : Nat)
+    (e : ThreadEvent) : Option Bool :=
+  let check (q : Ptr) (ty : Ty) (a : Nat) : Option Bool :=
     let base : Int := ((abase.find? (·.1 == q.alloc)).map (·.2)).getD 0
-    let addr := base + q.off
-    let elem : Int := match ty with
-      | .vec _ e => cd.size e
-      | _ => 0
-    some (addr % a != 0 && !(0 < elem && elem < a && addr % elem == 0))
+    some (isMisalignedAddr cd ty (base + q.off) a)
+  match e with
+  | .load ty (.ptr _ q) (some a) _ | .store ty _ (.ptr _ q) (some a) _ =>
+    if a != align || 16 < a then none else check q ty a
   | .atomic op ty (.ptr _ q) vals _ =>
     let (n, misTy) := atomicAlignInfo cd op ty vals
-    if n != align || n ≤ 1 || 16 < n then none else
-    let base : Int := ((abase.find? (·.1 == q.alloc)).map (·.2)).getD 0
-    let addr := base + q.off
-    let elem : Int := match misTy with
-      | .vec _ e => cd.size e
-      | _ => 0
-    some (addr % n != 0 && !(0 < elem && elem < n && addr % elem == 0))
+    if n != align || n ≤ 1 || 16 < n then none else check q misTy n
   | _ => none
 
 /-! ## Non-resident GPU address accesses and proven infinite loops -/
@@ -3333,13 +3189,7 @@ def replayWrittenAllocs (mod : IR.Module) (f : Function) (fn : Eval.PFn) (regs :
     ms.foldl (fun acc (d, s) => acc.insert d ((acc.getD d #[]).push s)) m
   for ins in fn.code do
     if ins.dst != 0 then defOf := defOf.insert ins.dst ins
-    match ins.op with
-    | .br e => phiIn := addMoves e.moves phiIn
-    | .condbr _ t f => phiIn := addMoves f.moves (addMoves t.moves phiIn)
-    | .switch _ d cs =>
-      phiIn := addMoves d.moves phiIn
-      for (_, e) in cs do phiIn := addMoves e.moves phiIn
-    | _ => pure ()
+    for e in edgeList ins.op do phiIn := addMoves e.moves phiIn
   let traceRoots (start : Eval.Opnd) : Option (Array Nat) := Id.run do
     let mut out : Array Nat := #[]
     let mut seen : Std.HashSet Nat := {}
@@ -3425,7 +3275,6 @@ def replayWrittenAllocs (mod : IR.Module) (f : Function) (fn : Eval.PFn) (regs :
             | none => !args.isEmpty) ||
           args.any (fun a => Eval.fetch regs a matches .ptr ..)
         if hasPtrArg then
-          let hasSub (s sub : String) : Bool := (s.splitOn sub).length > 1
           let isTexRead := name.startsWith "air.read_texture" || name.startsWith "air.sample_texture" ||
             name.startsWith "air.gather_texture" || name.startsWith "air.is_null_texture" ||
             (name.startsWith "air.get_" && hasSub name "_texture")
@@ -3453,7 +3302,6 @@ structure CycleSt (P : Type) where
 def proveCyclePure (ga : Array GA) (al : Array Alias) (vol wkeys : Std.HashSet Nat)
     (t : Eval.Thread) (ins : Eval.PI) (loaded stored : Std.HashSet Nat) :
     Except String (Std.HashSet Nat × Std.HashSet Nat) :=
-  let hasSub (s sub : String) : Bool := (s.splitOn sub).length > 1
   match ins.op with
   | .atomicrmw .. | .cmpxchg .. | .fence _ | .alloca .. | .sync .. | .call .. | .ret _ | .fault _ =>
     .error s!"infinite-loop replay: impure or control instruction at line {ins.line}"
@@ -3624,143 +3472,114 @@ def replayPort {P M : Type} (ops : Ops P) (cd : GroupEval.Codec) (bytes : Group.
     (want : Nat → Nat → Fault → Bool) (unknownMem : Nat → Bool)
     (slots : Array (Nat × Nat × ByteArray)) (isPrivate : Nat → Bool)
     (allocs : Array (AddrSpace × Nat × Nat)) (hk : Hooks) (nax : Bool := false)
-    (naxCoopVerified : Bool := false) (naxConvVerified : Bool := false) : Tensor.Port (TensorSt P M) where
-  nax := nax
-  naxCoopVerified := naxCoopVerified
-  naxConvVerified := naxConvVerified
-  ld j line p sp ty := do
-    let s ← get
-    let some rt := s.rts.get? j | Tensor.fb "a tensor operation's thread"
-    let .ptr _ q := p | Tensor.fb s!"a tensor address at line {line}"
-    if Tensor.isSet sp then
-      Tensor.fb s!"a tensor read with an unknown address or unmeasured layout at line {line}"
-    let n := cd.size ty
-    let apx : Shadow.Sh := { lvl := .apx }
-    if isPrivate q.alloc then
-      match ops.load rt.th.pm ty (.ptr 0 q) none with
-      | .error f =>
-        if want j line f then
-          set { s with hit := some (j, line, f) }
-          Tensor.fb "hit"
-        else Tensor.fb s!"a tensor read of thread memory at line {line}: {faultText f}"
-      | .ok v =>
-        if deepUndef v then Tensor.fb s!"a tensor read of uninitialised thread memory at line {line}"
-        else if deepPoison v then
-          match ty, Eval.zeroLeaf ty with
-          | .float _, some z =>
-            set { s with rts := s.rts.insert j { rt with chose := true, texChose := true } }
-            pure (z, apx)
-          | _, _ => Tensor.fb s!"a tensor read of an unknown value at line {line}"
-        else pure (v, {})
-    else
-      let as : AddrSpace := ((allocs.find? (·.2.1 == q.alloc)).map (·.1)).getD 1
-      if unknownMem q.alloc then
-        match ty, Eval.zeroLeaf ty with
-        | .float _, some z =>
-          set { s with rts := s.rts.insert j { rt with chose := true } }
-          pure (z, apx)
-        | _, _ => Tensor.fb s!"a tensor load of memory a dropped store may have written at line {line}"
-      else if slotOver slots q n then
-        Tensor.fb s!"a tensor load of a pointer the host stored at line {line}"
-      else
-        let rt := watchRTh hk rt (.load ty (.ptr as q) (some 1) line)
-        match probe q n false with
-        | some f =>
-          if want j line f then
-            set { s with rts := s.rts.insert j rt, hit := some (j, line, f) }
-            Tensor.fb "hit"
-          else if accessFault f && (as != 2 || (ty matches .float _)) then
-            match Eval.zeroLeaf ty with
-            | some z =>
-              let rt := { rt with past := rt.past.push (f, line), chose := true, texChose := true }
-              set { s with rts := s.rts.insert j rt }
-              pure (z, apx)
-            | none => Tensor.fb s!"a tensor read fault at line {line}: {faultText f}"
-          else Tensor.fb s!"a tensor read fault at line {line}: {faultText f}"
-        | none =>
-          let loc : Group.Loc := ⟨as, q.alloc, q.off.toNat⟩
-          match bytes.load s.st.mem loc n with
-          | .error f =>
-            if want j line f then
-              set { s with rts := s.rts.insert j rt, hit := some (j, line, f) }
-              Tensor.fb "hit"
-            else Tensor.fb s!"a tensor load fault at line {line}: {faultText f}"
-          | .ok bs =>
-            let bs := hk.load j line n bs
-            let u := hk.uninitUnknown && n < bs.size && anyEq bs n stUninit n
-            let bs := if u then uninitPoison n bs else bs
-            let bs := hk.loadAt j line loc n bs
-            let st := ((s.st.row j loc n .r .empty).sev (.acc s.st.tg j line loc n false false .empty .notatomic 0)).ev (some j) .load loc bs .empty line
-            match cd.dec ty bs with
-            | .error f => Tensor.fb s!"a tensor decode error at line {line}: {faultText f}"
-            | .ok v =>
-              if deepUndef v then Tensor.fb s!"a tensor load of undef at line {line}"
-              else if deepPoison v then
-                match ty, Eval.zeroLeaf ty with
-                | .float _, some z =>
-                  set { s with st, rts := s.rts.insert j { rt with chose := true, texChose := true } }
-                  pure (z, apx)
-                | _, _ => Tensor.fb s!"a tensor load of an unknown value at line {line}"
-              else
-                let rt := if u then { rt with chose := true, texChose := true } else rt
-                set { s with st, rts := s.rts.insert j rt }
-                pure (v, if u then apx else {})
-  st j line p sp ty v sv := do
-    let s ← get
-    let some rt := s.rts.get? j | Tensor.fb "a tensor operation's thread"
-    let .ptr _ q := p | Tensor.fb s!"a tensor address at line {line}"
-    if Tensor.isSet sp then
-      Tensor.fb s!"a tensor store with an unknown address or unmeasured layout at line {line}"
-    let (v', ch) ←
-      if Tensor.isSet sv then
-        match poisonOf ty with
-        | some pz => pure (pz, true)
-        | none => Tensor.fb s!"an approximate tensor value of a type without poison at line {line}"
-      else if !rt.nanExact && anyLane arithNaN v then
-        pure (nanPoison v, true)
-      else pure (v, false)
-    let rt := { rt with chose := rt.chose || ch, texChose := rt.texChose || ch }
-    if isPrivate q.alloc then
-      match ops.store rt.th.pm ty v' (.ptr 0 q) none with
-      | .ok pm =>
-        set { s with rts := s.rts.insert j { rt with th := { rt.th with pm } } }
-      | .error f =>
-        if want j line f then
-          set { s with rts := s.rts.insert j rt, hit := some (j, line, f) }
-          Tensor.fb "hit"
-        else Tensor.fb s!"a tensor store to thread memory at line {line}: {faultText f}"
-    else
-      let as : AddrSpace := ((allocs.find? (·.2.1 == q.alloc)).map (·.1)).getD 1
+    (naxCoopVerified : Bool := false) (naxConvVerified : Bool := false) : Tensor.Port (TensorSt P M) :=
+  let failOrHit {α : Type} (s : TensorSt P M) (rt : RTh P) (j line : Nat) (f : Fault) (msg : String) :
+      Tensor.TM (TensorSt P M) α := do
+    if want j line f then
+      set { s with rts := s.rts.insert j rt, hit := some (j, line, f) }
+      Tensor.fb "hit"
+    else Tensor.fb s!"{msg} at line {line}: {faultText f}"
+  let apxZeroOrFail (s : TensorSt P M) (rt : RTh P) (j : Nat) (ty : Ty) (msg : String) :
+      Tensor.TM (TensorSt P M) (Val × Shadow.Sh) :=
+    match ty, Eval.zeroLeaf ty with
+    | .float _, some z => do
+      set { s with rts := s.rts.insert j rt.markChose }
+      pure (z, { lvl := .apx })
+    | _, _ => Tensor.fb msg
+  { nax, naxCoopVerified, naxConvVerified
+    ld := fun j line p sp ty => do
+      let s ← get
+      let some rt := s.rts.get? j | Tensor.fb "a tensor operation's thread"
+      let .ptr _ q := p | Tensor.fb s!"a tensor address at line {line}"
+      if Tensor.isSet sp then
+        Tensor.fb s!"a tensor read with an unknown address or unmeasured layout at line {line}"
       let n := cd.size ty
-      if slotOver slots q n then
-        Tensor.fb s!"a tensor store to a pointer the host stored at line {line}"
+      if isPrivate q.alloc then
+        match ops.load rt.th.pm ty (.ptr 0 q) none with
+        | .error f => failOrHit s rt j line f "a tensor read of thread memory"
+        | .ok v =>
+          if deepUndef v then Tensor.fb s!"a tensor read of uninitialised thread memory at line {line}"
+          else if deepPoison v then apxZeroOrFail s rt j ty s!"a tensor read of an unknown value at line {line}"
+          else pure (v, {})
       else
-        let rt := watchRTh hk rt (.store ty v' (.ptr as q) (some 1) line)
-        match probe q n true with
-        | some f =>
-          if want j line f then
-            set { s with rts := s.rts.insert j rt, hit := some (j, line, f) }
-            Tensor.fb "hit"
-          else if accessFault f then
-            let rt := { rt with past := rt.past.push (f, line), dropped := true }
-            set { s with rts := s.rts.insert j rt }
-          else Tensor.fb s!"a tensor store fault at line {line}: {faultText f}"
-        | none =>
-          match cd.enc ty v' with
-          | .error f => Tensor.fb s!"a tensor encode error at line {line}: {faultText f}"
-          | .ok bs =>
+        let as : AddrSpace := ((allocs.find? (·.2.1 == q.alloc)).map (·.1)).getD 1
+        if unknownMem q.alloc then
+          apxZeroOrFail s rt j ty s!"a tensor load of memory a dropped store may have written at line {line}"
+        else if slotOver slots q n then
+          Tensor.fb s!"a tensor load of a pointer the host stored at line {line}"
+        else
+          let rt := watchRTh hk rt (.load ty (.ptr as q) (some 1) line)
+          match probe q n false with
+          | some f =>
+            if want j line f then failOrHit s rt j line f "a tensor read fault"
+            else if accessFault f && (as != 2 || (ty matches .float _)) then
+              match Eval.zeroLeaf ty with
+              | some z =>
+                set { s with rts := s.rts.insert j { rt.markChose with past := rt.past.push (f, line) } }
+                pure (z, { lvl := .apx })
+              | none => Tensor.fb s!"a tensor read fault at line {line}: {faultText f}"
+            else Tensor.fb s!"a tensor read fault at line {line}: {faultText f}"
+          | none =>
             let loc : Group.Loc := ⟨as, q.alloc, q.off.toNat⟩
-            let mut st := s.st
-            for (l, b) in GroupEval.storesOf loc n bs do
-              match bytes.store st.mem l b with
-              | .ok m' => st := (({ st with mem := m' }.row j l b.size .w b).sev (.acc st.tg j line l b.size true false b .notatomic 0)).ev (some j) .store l .empty b line
-              | .error f =>
-                if want j line f then
-                  set { s with st, rts := s.rts.insert j rt, hit := some (j, line, f) }
-                  Tensor.fb "hit"
-                else Tensor.fb s!"a tensor store fault at line {line}: {faultText f}"
-            set { s with st, rts := s.rts.insert j rt }
-  edge _ _ _ := pure ()
+            match bytes.load s.st.mem loc n with
+            | .error f => failOrHit s rt j line f "a tensor load fault"
+            | .ok bs =>
+              let bs := hk.load j line n bs
+              let u := hk.uninitUnknown && n < bs.size && anyEq bs n stUninit n
+              let bs := hk.loadAt j line loc n (if u then uninitPoison n bs else bs)
+              let st := ((s.st.row j loc n .r .empty).sev (.acc s.st.tg j line loc n false false .empty .notatomic 0)).ev (some j) .load loc bs .empty line
+              match cd.dec ty bs with
+              | .error f => Tensor.fb s!"a tensor decode error at line {line}: {faultText f}"
+              | .ok v =>
+                if deepUndef v then Tensor.fb s!"a tensor load of undef at line {line}"
+                else if deepPoison v then
+                  apxZeroOrFail { s with st } rt j ty s!"a tensor load of an unknown value at line {line}"
+                else
+                  set { s with st, rts := s.rts.insert j (rt.markChose u) }
+                  pure (v, if u then { lvl := .apx } else {})
+    st := fun j line p sp ty v sv => do
+      let s ← get
+      let some rt := s.rts.get? j | Tensor.fb "a tensor operation's thread"
+      let .ptr _ q := p | Tensor.fb s!"a tensor address at line {line}"
+      if Tensor.isSet sp then
+        Tensor.fb s!"a tensor store with an unknown address or unmeasured layout at line {line}"
+      let (v', ch) ←
+        if Tensor.isSet sv then
+          match poisonOf ty with
+          | some pz => pure (pz, true)
+          | none => Tensor.fb s!"an approximate tensor value of a type without poison at line {line}"
+        else if !rt.nanExact && anyLane arithNaN v then pure (nanPoison v, true)
+        else pure (v, false)
+      let rt := rt.markChose ch
+      if isPrivate q.alloc then
+        match ops.store rt.th.pm ty v' (.ptr 0 q) none with
+        | .ok pm => set { s with rts := s.rts.insert j { rt with th := { rt.th with pm } } }
+        | .error f => failOrHit s rt j line f "a tensor store to thread memory"
+      else
+        let as : AddrSpace := ((allocs.find? (·.2.1 == q.alloc)).map (·.1)).getD 1
+        let n := cd.size ty
+        if slotOver slots q n then
+          Tensor.fb s!"a tensor store to a pointer the host stored at line {line}"
+        else
+          let rt := watchRTh hk rt (.store ty v' (.ptr as q) (some 1) line)
+          match probe q n true with
+          | some f =>
+            if want j line f then failOrHit s rt j line f "a tensor store fault"
+            else if accessFault f then
+              set { s with rts := s.rts.insert j { rt with past := rt.past.push (f, line), dropped := true } }
+            else Tensor.fb s!"a tensor store fault at line {line}: {faultText f}"
+          | none =>
+            match cd.enc ty v' with
+            | .error f => Tensor.fb s!"a tensor encode error at line {line}: {faultText f}"
+            | .ok bs =>
+              let loc : Group.Loc := ⟨as, q.alloc, q.off.toNat⟩
+              let mut st := s.st
+              for (l, b) in GroupEval.storesOf loc n bs do
+                match bytes.store st.mem l b with
+                | .ok m' => st := (({ st with mem := m' }.row j l b.size .w b).sev (.acc st.tg j line l b.size true false b .notatomic 0)).ev (some j) .store l .empty b line
+                | .error f => failOrHit { s with st } rt j line f "a tensor store fault"
+              set { s with st, rts := s.rts.insert j rt }
+    edge := fun _ _ _ => pure () }
 
 /-- Record per-SIMD-group `simdgroup_barrier` divergence on lanes waiting at `air.simdgroup.barrier`
 (non-tensor `.sync` collectives) right before `Group.fireRound` fires. -/
@@ -3819,6 +3638,30 @@ def replayLoop {P M : Type} [Inhabited P] [Inhabited M] (next : RTh P → Group.
       else match Group.move next bytes st sch with
         | .error (.badChoice .., st') => Group.move next bytes st' []
         | r => r
+    let liftTensorErr (j line : Nat) (e : Tensor.Err) (ts : TensorSt P M) :
+        Except (Group.Stopped (RTh P) M) (Group.St (RTh P) M) :=
+      let st' := putRts ts.st ts.rts
+      match ts.hit with
+      | some (fj, fline, f) => .error (.fault st'.tg (some fj) fline f, st')
+      | none => match e with
+        | .fallback w => .error (.fault st'.tg (some j) line (.unsupported w), st')
+        | .stop w => .error (.fault st'.tg (some j) line (.unsupported s!"tensor operation: {w}"), st')
+    let stepOnce (st : Group.St (RTh P) M) :
+        Except (Group.Stopped (RTh P) M) (Group.St (RTh P) M × Bool) :=
+      match stepWith st sch with
+      | .error e => .error e
+      | .ok (.stop st' b) => .ok (st', b)
+      | .ok (.step st' sch') => replayLoop next bytes port poisonOf fuel st' sch' maxEpoch
+    let stepNonTensor (st : Group.St (RTh P) M) :
+        Except (Group.Stopped (RTh P) M) (Group.St (RTh P) M × Bool) :=
+      let hasColl := st.ths.any (·.isColl)
+      if !hasColl && !st.ths.any (·.isSpin) && !st.ths.all (·.isDone) &&
+          maxEpoch.any (st.epoch ≥ ·) then
+        .ok (st, false)
+      else
+        let st := if hasColl then { st with ths := checkSimdBar st.ths }
+          else { st with ths := stepTexBar st.ths }
+        stepOnce st
     let runCall (st : Group.St (RTh P) M) (j : Nat) (rt : RTh P) (tw : TensorWait) :
         Except (Group.Stopped (RTh P) M) (Group.St (RTh P) M) :=
       let ctx := rt.th.t.ctx
@@ -3837,7 +3680,7 @@ def replayLoop {P M : Type} [Inhabited P] [Inhabited M] (next : RTh P → Group.
           if Tensor.isSet sv then
             match poisonOf tw.rty with
             | some pz =>
-              let rt' := { rt' with th := GroupEval.resumed rt'.th (some pz), tens := none, chose := true, texChose := true }
+              let rt' := { rt'.markChose with th := GroupEval.resumed rt'.th (some pz), tens := none }
               .ok { ts.st with ths := ts.st.ths.set! j (next rt'), cur := j }
             | none =>
               .error (.fault ts.st.tg (some j) tw.line (.unsupported "an approximate tensor result of a type without poison"),
@@ -3845,13 +3688,7 @@ def replayLoop {P M : Type} [Inhabited P] [Inhabited M] (next : RTh P → Group.
           else
             let rt' := { rt' with th := GroupEval.resumed rt'.th (some v), tens := none }
             .ok { ts.st with ths := ts.st.ths.set! j (next rt'), cur := j }
-      | .error e ts =>
-        let st' := putRts ts.st ts.rts
-        match ts.hit with
-        | some (fj, fline, f) => .error (.fault st'.tg (some fj) fline f, st')
-        | none => match e with
-          | .fallback w => .error (.fault st'.tg (some j) tw.line (.unsupported w), st')
-          | .stop w => .error (.fault st'.tg (some j) tw.line (.unsupported s!"tensor operation: {w}"), st')
+      | .error e ts => liftTensorErr j tw.line e ts
     let checkUniform (st : Group.St (RTh P) M) (js scope : List Nat) (site : Nat) :
         Option (Group.Stopped (RTh P) M) :=
       let out := scope.filter (!js.contains ·)
@@ -3887,13 +3724,7 @@ def replayLoop {P M : Type} [Inhabited P] [Inhabited M] (next : RTh P → Group.
             let rt := ts.rts.getD j default
             a.set! j (next { rt with th := GroupEval.resumed rt.th none, tens := none })) ts.st.ths
           .ok { ts.st with ths, syncs := ts.st.syncs + 1, cur := 0 }
-        | .error e ts =>
-          let st' := putRts ts.st ts.rts
-          match ts.hit with
-          | some (fj, fline, f) => .error (.fault st'.tg (some fj) fline f, st')
-          | none => match e with
-            | .fallback w => .error (.fault st'.tg (some js.head!) site (.unsupported w), st')
-            | .stop w => .error (.fault st'.tg (some js.head!) site (.unsupported s!"tensor operation: {w}"), st')
+        | .error e ts => liftTensorErr js.head! site e ts
     match Group.firstFrom st.ths st.cur with
     | some j =>
       match st.ths[j]! with
@@ -3903,16 +3734,8 @@ def replayLoop {P M : Type} [Inhabited P] [Inhabited M] (next : RTh P → Group.
           match runCall st j rt tw with
           | .ok st' => replayLoop next bytes port poisonOf fuel st' sch maxEpoch
           | .error e => .error e
-        | none =>
-          match stepWith st sch with
-          | .error e => .error e
-          | .ok (.stop st' b) => .ok (st', b)
-          | .ok (.step st' sch') => replayLoop next bytes port poisonOf fuel st' sch' maxEpoch
-      | _ =>
-        match stepWith st sch with
-        | .error e => .error e
-        | .ok (.stop st' b) => .ok (st', b)
-        | .ok (.step st' sch') => replayLoop next bytes port poisonOf fuel st' sch' maxEpoch
+        | none => stepOnce st
+      | _ => stepOnce st
     | none =>
       match Group.wake next bytes st with
       | some st' => replayLoop next bytes port poisonOf fuel st' sch maxEpoch
@@ -3958,30 +3781,8 @@ def replayLoop {P M : Type} [Inhabited P] [Inhabited M] (next : RTh P → Group.
           match stepSgs with
           | .error e => .error e
           | .ok (some st') => replayLoop next bytes port poisonOf fuel st' sch maxEpoch
-          | .ok none =>
-            let hasColl := st.ths.any (·.isColl)
-            if !hasColl && !st.ths.any (·.isSpin) && !st.ths.all (·.isDone) &&
-                maxEpoch.any (st.epoch ≥ ·) then
-              .ok (st, false)
-            else
-              let st := if hasColl then { st with ths := checkSimdBar st.ths }
-                else { st with ths := stepTexBar st.ths }
-              match stepWith st sch with
-              | .error e => .error e
-              | .ok (.stop st' b) => .ok (st', b)
-              | .ok (.step st' sch') => replayLoop next bytes port poisonOf fuel st' sch' maxEpoch
-      else
-        let hasColl := st.ths.any (·.isColl)
-        if !hasColl && !st.ths.any (·.isSpin) && !st.ths.all (·.isDone) &&
-            maxEpoch.any (st.epoch ≥ ·) then
-          .ok (st, false)
-        else
-          let st := if hasColl then { st with ths := checkSimdBar st.ths }
-            else { st with ths := stepTexBar st.ths }
-          match stepWith st sch with
-          | .error e => .error e
-          | .ok (.stop st' b) => .ok (st', b)
-          | .ok (.step st' sch') => replayLoop next bytes port poisonOf fuel st' sch' maxEpoch
+          | .ok none => stepNonTensor st
+      else stepNonTensor st
 
 section
 variable {P M : Type} [Inhabited P] [Inhabited M] (mach : Machine P M) (mod : IR.Module)
@@ -4044,13 +3845,14 @@ def replay (fill : String) (d : Dispatch) (line : Json) (bytesOf : Binding → B
   let mma := if mach.measured then {} else mmaLines mod
   let tprios := tensorPrios mod
   let hasSpecUlp := q.fns.any fun fn => fn.code.any fun ins => ins.note &&& noteSpecUlp != 0
-  let go (ops : Ops P) (prb : Ptr → Nat → Bool → Option Fault) (want : Nat → Nat → Fault → Bool)
-      (unk : Nat → Bool) (hk : Hooks) (rt : RTh P) : Group.Yield (RTh P) M :=
-    rgo (M := M) ops prog cd lim.stepCap poisonOf prb want unk la.slots la.ga
+  let goOn (p0 q0 : Eval.Prog) (hsu : Bool) (ops : Ops P) (prb : Ptr → Nat → Bool → Option Fault)
+      (want : Nat → Nat → Fault → Bool) (unk : Nat → Bool) (hk : Hooks) (rt : RTh P) : Group.Yield (RTh P) M :=
+    rgo (M := M) ops p0 cd lim.stepCap poisonOf prb want unk la.slots la.ga
       { hk with unknownAt := mma.contains, tex := Texture.answer texs poisonOf,
                 texEv := Texture.event? texs, tprios, fcDefined := la.fcDefined,
                 rtHandles := la.rtHandles, alias := la.alias }
-      q hasSpecUlp (lim.stepCap + 1) rt
+      q0 hsu (lim.stepCap + 1) rt
+  let go := goOn prog q hasSpecUlp
   -- static initialisers: one thread each, to their end (Machine.run_static_inits)
   let mut mem := la.mem
   for name in mod.staticInits do
@@ -4080,7 +3882,7 @@ def replay (fill : String) (d : Dispatch) (line : Json) (bytesOf : Binding → B
     lid[0]! + tsz[0]! * (lid[1]! + tsz[1]! * lid[2]!)
   let tgLinOf (tg : Array Nat) : Nat := tg[0]! + tpg[0]! * (tg[1]! + tpg[1]! * tg[2]!)
   let d3 (a : Array Nat) : Dim3 := ⟨a[0]!, a[1]!, a[2]!⟩
-  let threadsOf (tg : Array Nat) : Except String (Array (RTh P)) := do
+  let threadsOf (p0 : Eval.Prog) (tg : Array Nat) : Except String (Array (RTh P)) := do
     let tsz := tszOf tg
     let n := tsz[0]! * tsz[1]! * tsz[2]!
     if n == 0 then throw "the witness threadgroup has no threads"
@@ -4089,42 +3891,45 @@ def replay (fill : String) (d : Dispatch) (line : Json) (bytesOf : Binding → B
       let lid : Dim3 := ⟨j % tsz[0]!, (j / tsz[0]!) % tsz[1]!, j / (tsz[0]! * tsz[1]!)⟩
       let ctx : ThreadCtx :=
         { tg := d3 tg, lid, tsz := d3 tsz, dispatchTsz := d3 T, tgs := d3 tpg, grid := d3 G, tidx := j }
-      let mut args : Array Val := #[]
-      for a in la.args do
-        args := args.push (a.getD default)
+      let mut args : Array Val := la.args.map (·.getD default)
       for (i, nm, ty) in la.builtins do
-        let r := match Render.replayBuiltinVal (Eval.poisonOf mod) ctx nm ty with
-          | some r => r
-          | none => ctx.builtin nm ty
+        let r := (Render.replayBuiltinVal (Eval.poisonOf mod) ctx nm ty).getD (ctx.builtin nm ty)
         match r with
         | .ok v => args := args.set! i v
         | .error e => throw s!"builtin {nm}: {faultText e}"
-      match Eval.start prog ctx fi args with
+      match Eval.start p0 ctx fi args with
       | .ok t => ths := ths.push { th := { t, pm := mach.priv j }, idx := j }
       | .error e => throw s!"the kernel cannot start: {faultText e}"
     pure ths
   -- threadgroup `tg` from memory `m`, under schedule `sch` (default `[]`: thread-index order)
-  let runOnce (ops : Ops P) (nanExact : Bool) (bytes : Group.Mem M) (want : Nat → Nat → Fault → Bool)
-      (unk : Nat → Bool) (hk : Hooks) (cap : Nat) (tg : Array Nat) (m : M)
-      (sch : List Group.Choice := []) :
+  let runOnceOn (p0 : Eval.Prog) (ops : Ops P) (nanExact : Bool) (bytes : Group.Mem M)
+      (want : Nat → Nat → Fault → Bool) (unk : Nat → Bool) (hk : Hooks) (cap : Nat)
+      (tg : Array Nat) (m : M) (sch : List Group.Choice := []) :
       Except String (Except (Group.Stopped (RTh P) M) (Group.St (RTh P) M × Bool)) := do
+    let q0 : Eval.Prog := { p0 with yieldShared := true, sharedAlloc := sharedSet.contains }
+    let hsu := q0.fns.any fun fn => fn.code.any fun ins => ins.note &&& noteSpecUlp != 0
     let bytes := roCheck bytes
-    let ths := (← threadsOf tg).map ({ · with nanExact })
-    let nx := go ops probe want unk hk
+    let ths := (← threadsOf p0 tg).map ({ · with nanExact })
+    let nx := goOn p0 q0 hsu ops probe want unk hk
     let port := replayPort ops cd bytes poisonOf probe want unk la.slots mach.isPrivate la.allocs hk
       mach.nax mach.naxCoopVerified mach.naxConvVerified
     let st := Group.start nx (fun j => ths.getD j default) ths.size (tgLinOf tg) m
     pure (replayLoop nx bytes port poisonOf lim.moveCap { st with traceCap := cap } sch)
+  let runOnce (ops : Ops P) (nanExact : Bool) (bytes : Group.Mem M)
+      (want : Nat → Nat → Fault → Bool) (unk : Nat → Bool) (hk : Hooks) (cap : Nat)
+      (tg : Array Nat) (m : M) (sch : List Group.Choice := []) :=
+    runOnceOn prog ops nanExact bytes want unk hk cap tg m sch
   -- a threadgroup that parks on a spin-wait runs again after the threadgroups launched before
   -- it, each alone to its end (`releaseCap`, "Spin-waits on other threadgroups")
   let tgAllocs := (la.allocs.filter (·.1 == 3)).map (·.2.1)
   let freshTg (m : M) : M := tgAllocs.foldl mach.fresh m
   let coordOf (lin : Nat) : Array Nat :=
     #[lin % tpg[0]!, lin / tpg[0]! % tpg[1]!, lin / (tpg[0]! * tpg[1]!)]
-  let runTgWith (ops : Ops P) (nanExact : Bool) (bytes : Group.Mem M) (want : Nat → Nat → Fault → Bool)
-      (unk : Nat → Bool) (hk : Hooks) (cap : Nat) (tg : Array Nat) (m : M) :
+  let runTgOn (p0 : Eval.Prog) (ops : Ops P) (nanExact : Bool) (bytes : Group.Mem M)
+      (want : Nat → Nat → Fault → Bool) (unk : Nat → Bool) (hk relHk : Hooks) (cap : Nat)
+      (tg : Array Nat) (m : M) :
       Except String (Except (Group.Stopped (RTh P) M) (Group.St (RTh P) M × Bool)) := do
-    let r ← runOnce ops nanExact bytes want unk hk cap tg m
+    let r ← runOnceOn p0 ops nanExact bytes want unk hk cap tg m
     let .ok (_, false) := r | pure r
     if tgLinOf tg == 0 then return r
     if tgLinOf tg > lim.releaseCap then
@@ -4132,14 +3937,17 @@ def replay (fill : String) (d : Dispatch) (line : Json) (bytesOf : Binding → B
     let mut m := m
     for lin in [0:tgLinOf tg] do
       let other := coordOf lin
-      let rs ← match ← runOnce ops nanExact bytes (fun _ _ _ => false) unk {} 0 other m with
+      let rs ← match ← runOnceOn p0 ops nanExact bytes (fun _ _ _ => false) unk relHk 0 other m with
         | .ok (rs, true) => pure rs
         | _ => throw s!"threadgroup {other.toList}, launched before the spin-waiting threadgroup {tg.toList}, does not run to its end alone"
       let fin := rs.ths.map (·.state)
       if (choices fin rs.notes).isSome || fin.any (fun r => r.chose || r.dropped || !r.past.isEmpty) then
         throw s!"threadgroup {other.toList}, launched before the spin-waiting threadgroup {tg.toList}, makes a choice, computes a value the replay does not know or goes past a fault"
       m := freshTg rs.mem
-    runOnce ops nanExact bytes want unk hk cap tg m
+    runOnceOn p0 ops nanExact bytes want unk hk cap tg m
+  let runTgWith (ops : Ops P) (nanExact : Bool) (bytes : Group.Mem M) (want : Nat → Nat → Fault → Bool)
+      (unk : Nat → Bool) (hk : Hooks) (cap : Nat) (tg : Array Nat) (m : M) :=
+    runTgOn prog ops nanExact bytes want unk hk {} cap tg m
   let runTg := runTgWith ops false
   let wit := idxOf c.tg c.lid
   let never (_ _ : Nat) (_ : Fault) : Bool := false
@@ -4151,76 +3959,33 @@ def replay (fill : String) (d : Dispatch) (line : Json) (bytesOf : Binding → B
       match mach.lax.load m ⟨sp, a, 0⟩ n with
       | .ok bs => bs.data
       | .error _ => #[]
+  let checkCleanFin (r : Except (Group.Stopped (RTh P) M) (Group.St (RTh P) M × Bool)) :
+      Except String (Group.St (RTh P) M × Array (RTh P)) :=
+    match r with
+    | .ok (st, true) => do
+      let fin := st.ths.map (·.state)
+      if let some why := valueChoices fin then throw s!"{why} in the witness threadgroup"
+      if fin.any (!·.past.isEmpty) then throw "a thread went past a fault in the witness threadgroup"
+      pure (st, fin)
+    | .ok (_, false) => throw parkedText
+    | .error (e, _) => throw s!"the witness threadgroup stops: {stopText e}"
   -- the witness threadgroup with its answers changed by `hk`, to its end, with no choice and
   -- no fault gone past: the device memory it leaves
   -- a NaN stored as computed: one that differs between the runs rests on the undefined value,
   -- so it is computed at run time, where the GPU gives the canonical NaN as the evaluator does;
   -- one the compiler folds keeps other bits but is the same in both runs (`arithNaN`)
   let diffRunOn (p0 : Eval.Prog) (bytes : Group.Mem M) (hk : Hooks) : Except String (Array (Array UInt8)) := do
-    let q0 : Eval.Prog := { p0 with yieldShared := true, sharedAlloc := sharedSet.contains }
-    let hasSpecUlp0 := q0.fns.any fun fn => fn.code.any fun ins => ins.note &&& noteSpecUlp != 0
     let ops0 := approxOps mach.ops poisonOf (nanStores := false)
-    let bytes0 := roCheck bytes
-    let runOne0 (tg : Array Nat) (m : M) :
-        Except String (Except (Group.Stopped (RTh P) M) (Group.St (RTh P) M × Bool)) := do
-      let tsz := tszOf tg
-      let n := tsz[0]! * tsz[1]! * tsz[2]!
-      if n == 0 then throw "the witness threadgroup has no threads"
-      let mut ths : Array (RTh P) := #[]
-      for j in [0:n] do
-        let lid : Dim3 := ⟨j % tsz[0]!, (j / tsz[0]!) % tsz[1]!, j / (tsz[0]! * tsz[1]!)⟩
-        let ctx : ThreadCtx :=
-          { tg := d3 tg, lid, tsz := d3 tsz, dispatchTsz := d3 T, tgs := d3 tpg, grid := d3 G, tidx := j }
-        let mut args : Array Val := #[]
-        for a in la.args do
-          args := args.push (a.getD default)
-        for (i, nm, ty) in la.builtins do
-          let r := match Render.replayBuiltinVal (Eval.poisonOf mod) ctx nm ty with
-            | some r => r
-            | none => ctx.builtin nm ty
-          match r with
-          | .ok v => args := args.set! i v
-          | .error e => throw s!"builtin {nm}: {faultText e}"
-        match Eval.start p0 ctx fi args with
-        | .ok t => ths := ths.push { th := { t, pm := mach.priv j }, idx := j, nanExact := true }
-        | .error e => throw s!"the kernel cannot start: {faultText e}"
-      let nx := fun rt => rgo (M := M) ops0 p0 cd lim.stepCap poisonOf probe never known la.slots la.ga
-        { hk with unknownAt := mma.contains, tex := Texture.answer texs poisonOf,
-                  texEv := Texture.event? texs, tprios, fcDefined := la.fcDefined,
-                  rtHandles := la.rtHandles, alias := la.alias }
-        q0 hasSpecUlp0 (lim.stepCap + 1) rt
-      let port := replayPort ops0 cd bytes0 poisonOf probe never known la.slots mach.isPrivate la.allocs hk
-        mach.nax mach.naxCoopVerified mach.naxConvVerified
-      let st := Group.start nx (fun j => ths.getD j default) ths.size (tgLinOf tg) m
-      pure (replayLoop nx bytes0 port poisonOf lim.moveCap { st with traceCap := 0 } [])
-    let r ← match ← runOne0 c.tg mem with
-      | .ok (_, false) =>
-        if tgLinOf c.tg == 0 then pure (.ok (Group.start (go ops0 probe never known hk) (fun _ => default) 0 0 mem, false))
-        else if tgLinOf c.tg > lim.releaseCap then
-          throw s!"cannot check (limit): the threadgroup spin-waits, and the {tgLinOf c.tg} threadgroups launched before it are more than the replay runs to release it ({lim.releaseCap})"
-        else do
-          let mut m := mem
-          for lin in [0:tgLinOf c.tg] do
-            let other := coordOf lin
-            let rs ← match ← runOne0 other m with
-              | .ok (rs, true) => pure rs
-              | _ => throw s!"threadgroup {other.toList}, launched before the spin-waiting threadgroup {c.tg.toList}, does not run to its end alone"
-            let fin := rs.ths.map (·.state)
-            if (choices fin rs.notes).isSome || fin.any (fun r => r.chose || r.dropped || !r.past.isEmpty) then
-              throw s!"threadgroup {other.toList}, launched before the spin-waiting threadgroup {c.tg.toList}, makes a choice, computes a value the replay does not know or goes past a fault"
-            m := freshTg rs.mem
-          runOne0 c.tg m
-      | other => pure other
-    match r with
-    | .ok (st, true) =>
-      let fin := st.ths.map (·.state)
-      if let some why := valueChoices fin then throw s!"{why} in the witness threadgroup"
-      if fin.any (!·.past.isEmpty) then throw "a thread went past a fault in the witness threadgroup"
-      pure (outs st.mem)
-    | .ok (_, false) => throw parkedText
-    | .error (e, _) => throw s!"the witness threadgroup stops: {stopText e}"
+    let (st, _) ← checkCleanFin (← runTgOn p0 ops0 true bytes never known hk hk 0 c.tg mem)
+    pure (outs st.mem)
   let diffRun (bytes : Group.Mem M) (hk : Hooks) : Except String (Array (Array UInt8)) :=
     diffRunOn prog bytes hk
+  let runSimple (bytes : Group.Mem M) (hk : Hooks) (parkErr : Bool := true)
+      (judgeFn : Group.St (RTh P) M → Bool → Outcome) : Outcome × Bool :=
+    match runTg bytes never known hk 0 c.tg mem with
+    | .error w => un w
+    | .ok (.ok (st, fin)) => if parkErr && !fin then un parkedText else (judgeFn st fin, la.gen)
+    | .ok (.error (_, st)) => (judgeFn st false, la.gen)
   match c.expect with
   | .race alloc other =>
     -- the other access's threadgroup first (as the interpreter ran them), then the witness's;
@@ -4234,6 +3999,7 @@ def replay (fill : String) (d : Dispatch) (line : Json) (bytesOf : Binding → B
         other := other.map fun (g, l, ol) => (idxOf g l, tgLinOf g, ol) }
     -- a read of bytes never written gives poison: no address or branch depends on it
     let hk : Hooks := { load := fun _ _ n bs => uninitPoison n bs }
+    let rmwLines := rmwLinesOf q
     let evalOrder (ord : List (Array Nat)) (sch : List Group.Choice) :
         Except String (Outcome × Nat × Nat) := do
       let mut m := mem
@@ -4249,8 +4015,7 @@ def replay (fill : String) (d : Dispatch) (line : Json) (bytesOf : Binding → B
       let mut syncTrunc := false
       let mut first := true
       for tg in ord do
-        if !first then
-          m := (la.allocs.filter (·.1 == 3)).foldl (fun m (_, a, _) => mach.fresh m a) m
+        if !first then m := freshTg m
         first := false
         let r ← runOnce ops false mach.lax never known hk lim.traceCap tg m sch
         let (st, done) := match r with
@@ -4276,7 +4041,6 @@ def replay (fill : String) (d : Dispatch) (line : Json) (bytesOf : Binding → B
           | throw "the trace and the access log of the run differ"
         let its := attachScopes its st.syncTrace (st.syncTrace.size ≥ lim.traceCap)
         items := items ++ its.map (aliasItem la.alias)
-        let rmwLines := rmwLinesOf q
         syncItems := syncItems ++ st.syncTrace.map (syncItemOf la.alias rmwLines)
         match r with
         | .ok (_, true) => m := st.mem
@@ -4303,27 +4067,12 @@ def replay (fill : String) (d : Dispatch) (line : Json) (bytesOf : Binding → B
             return (altRes, la.gen)
     return (primary, la.gen)
   | .texRace texIdx coord lod slice =>
-    match runTg mach.lax never known { uninitUnknown := true } 0 c.tg mem with
-    | .error w => return un w
-    | .ok (.ok (st, fin)) =>
-      if !fin then return un parkedText
-      return (judgeTexRace c wit texIdx coord lod slice (st.ths.map (·.state)) st.notes st.syncs true, la.gen)
-    | .ok (.error (_, st)) =>
-      return (judgeTexRace c wit texIdx coord lod slice (st.ths.map (·.state)) st.notes st.syncs false, la.gen)
+    return runSimple mach.lax { uninitUnknown := true } true fun st fin =>
+      judgeTexRace c wit texIdx coord lod slice (st.ths.map (·.state)) st.notes st.syncs fin
   | .barrier =>
-    match runTg mach.bytes never known {} 0 c.tg mem with
-    | .error w => return un w
-    | .ok (.ok (st, fin)) =>
-      if !fin then return un parkedText
-      return (judgeBarrier c (st.ths.map (·.state)) st.notes true, la.gen)
-    | .ok (.error (_, st)) => return (judgeBarrier c (st.ths.map (·.state)) st.notes false, la.gen)
+    return runSimple mach.bytes {} true fun st fin => judgeBarrier c (st.ths.map (·.state)) st.notes fin
   | .simdBarrier =>
-    match runTg mach.bytes never known {} 0 c.tg mem with
-    | .error w => return un w
-    | .ok (.ok (st, fin)) =>
-      if !fin then return un parkedText
-      return (judgeSimdBarrier c wit (st.ths.map (·.state)) true, la.gen)
-    | .ok (.error (_, st)) => return (judgeSimdBarrier c wit (st.ths.map (·.state)) false, la.gen)
+    return runSimple mach.bytes {} true fun st fin => judgeSimdBarrier c wit (st.ths.map (·.state)) fin
   | .misaligned align =>
     let accessOk (e : ThreadEvent) : Bool := match e with
       | .load ty (.ptr _ q) _ _ => (probe q (cd.size ty) false).isNone
@@ -4338,10 +4087,8 @@ def replay (fill : String) (d : Dispatch) (line : Json) (bytesOf : Binding → B
       | some true => 2
       | some false => 1
       | none => 0
-    match runTg mach.bytes never known { watch, privMisaligned := some (wit, c.line, align) } 0 c.tg mem with
-    | .error w => return un w
-    | .ok (.ok (st, fin)) => return (judgeMisaligned c wit (st.ths.map (·.state)) fin, la.gen)
-    | .ok (.error (_, st)) => return (judgeMisaligned c wit (st.ths.map (·.state)) false, la.gen)
+    return runSimple mach.bytes { watch, privMisaligned := some (wit, c.line, align) } false fun st fin =>
+      judgeMisaligned c wit (st.ths.map (·.state)) fin
   | .undefStore =>
     let p0 := unknowns mod (concretizeUndef false rawProg)
     let p1 := unknowns mod (concretizeUndef true rawProg)
@@ -4377,40 +4124,20 @@ def replay (fill : String) (d : Dispatch) (line : Json) (bytesOf : Binding → B
       let hk : Hooks :=
         { loadAt := fun _ l at_ n bs => if l == c.line then staleFill exts b at_ n bs else bs
           watch := fun _ e => staleWatch cd exts c.line e }
-      match ← runOnce (approxOps mach.ops poisonOf (nanStores := false)) true mach.bytes never known hk 0 c.tg mem with
-      | .ok (st, true) =>
-        let fin := st.ths.map (·.state)
-        if let some why := valueChoices fin then throw s!"{why} in the witness threadgroup"
-        if fin.any (!·.past.isEmpty) then throw "a thread went past a fault in the witness threadgroup"
-        if fin.any (0 < ·.marks) then
-          throw s!"a thread of the witness threadgroup may write past a bound tensor's storage, or line {c.line} reads a buffer with no known input tensor extent"
-        pure (tensorOuts st.mem, fin.foldl (· + ·.seen) 0, fin.foldl (· + ·.hits) 0)
-      | .ok (_, false) => throw parkedText
-      | .error (e, _) => throw s!"the witness threadgroup stops: {stopText e}"
+      let (st, fin) ← checkCleanFin (← runOnce (approxOps mach.ops poisonOf (nanStores := false)) true mach.bytes never known hk 0 c.tg mem)
+      if fin.any (0 < ·.marks) then
+        throw s!"a thread of the witness threadgroup may write past a bound tensor's storage, or line {c.line} reads a buffer with no known input tensor extent"
+      pure (tensorOuts st.mem, fin.foldl (· + ·.seen) 0, fin.foldl (· + ·.hits) 0)
     return (judgeStale (staleRun 0) (staleRun 0xff), la.gen)
   | .tensorScope ss ls =>
-    match runTg mach.lax never known { uninitUnknown := true } 0 c.tg mem with
-    | .error w => return un w
-    | .ok (.ok (st, fin)) =>
-      if !fin then return un parkedText
-      return (judgeTensorScope c wit ss ls (st.ths.map (·.state)) true, la.gen)
-    | .ok (.error (_, st)) => return (judgeTensorScope c wit ss ls (st.ths.map (·.state)) false, la.gen)
+    return runSimple mach.lax { uninitUnknown := true } true fun st fin =>
+      judgeTensorScope c wit ss ls (st.ths.map (·.state)) fin
   | .tensorUniform =>
-    match runTg mach.lax never known { uninitUnknown := true } 0 c.tg mem with
-    | .error w => return un w
-    | .ok (.ok (st, fin)) =>
-      if !fin then return un parkedText
-      return (judgeTensorUniform c wit (st.ths.map (·.state)) true, la.gen)
-    | .ok (.error (_, st)) => return (judgeTensorUniform c wit (st.ths.map (·.state)) false, la.gen)
+    return runSimple mach.lax { uninitUnknown := true } true fun st fin =>
+      judgeTensorUniform c wit (st.ths.map (·.state)) fin
   | .nonResident =>
-    let watch := nonresWatch la.nonres wit c.line
-    match runTg mach.lax never known { watch, uninitUnknown := true } 0 c.tg mem with
-    | .error w => return un w
-    | .ok (.ok (st, fin)) =>
-      if !fin then return un parkedText
-      return (judgeNonResident c wit (st.ths.map (·.state)) st.notes true, la.gen)
-    | .ok (.error (_, st)) =>
-      return (judgeNonResident c wit (st.ths.map (·.state)) st.notes false, la.gen)
+    return runSimple mach.lax { watch := nonresWatch la.nonres wit c.line, uninitUnknown := true } true fun st fin =>
+      judgeNonResident c wit (st.ths.map (·.state)) st.notes fin
   | .infiniteLoop =>
     match runTg mach.bytes never known {} 0 c.tg mem with
     | .error w => return un w
@@ -4485,11 +4212,11 @@ with machine `mach` (built for the parsed module) under each fill the certificat
 when one refutes. -/
 def hook {P M : Type} [Inhabited P] [Inhabited M] (mach : IR.Module → Machine P M) (cert : Json) (r : Recording) (d : Dispatch)
     (raw : ByteArray) (air : String) (lim : Limits := {}) : CheckM Unit := do
-  if (get? cert "schema_version").bind intOf != some 2 then
+  if (jGet? cert "schema_version").bind intOf != some 2 then
     unchecked "replay: needs a version-2 certificate"
   -- a kernel the target driver renamed (`uniquify_kernel_names`: `name__` and 10 hex digits of
   -- the source's sha1) is that name in the AIR
-  let d ← match ((get? cert "dispatch").bind (get? · "renamed_to")) with
+  let d ← match (jGet? cert "dispatch").bind (jGet? · "renamed_to") with
     | none | some .null => pure d
     | some (.str k) =>
       let h := (k.drop (d.kernel.length + 2)).toString
@@ -4497,21 +4224,20 @@ def hook {P M : Type} [Inhabited P] [Inhabited M] (mach : IR.Module → Machine 
       then pure { d with kernel := k }
       else unchecked "replay: the certificate renames the kernel otherwise than the target driver"
     | some _ => unchecked "the certificate is malformed"
-  let f := (get? cert "finding").getD .null
-  let c ← match claimOf f with
+  let c ← match claimOf (jGet cert "finding") with
     | .ok c => pure c
     | .error w => unchecked s!"replay: {w}"
-  let fs : List String ← match (get? cert "witness").bind (get? · "fill") with
+  let fs : List String ← match (jGet? cert "witness").bind (jGet? · "fill") with
     | some (.str s) => pure [s]
     | some (.arr a) =>
-      match a.toList.mapM (fun | .str s => some s | _ => none) with
+      match a.toList.mapM asStr? with
       | some ss => pure ss
       | none => unchecked s!"replay: the certificate's fill of the generated bytes is not one of {fills}"
     | _ => pure []
   if fs.isEmpty || fs.any (!fills.contains ·) then
     unchecked s!"replay: the certificate's fill of the generated bytes is not one of {fills}"
   let text ← (IO.FS.readBinFile air : IO _)
-  if some (.str (Sha256.hex (Sha256.hash text))) != get? cert "air_sha256" then
+  if some (Sha256.hex (Sha256.hash text)) != jStr? cert "air_sha256" then
     unchecked "the AIR differs from the certificate's"
   let mod ← match Parse.parseModule text with
     | .ok m => pure m
@@ -4520,11 +4246,11 @@ def hook {P M : Type} [Inhabited P] [Inhabited M] (mach : IR.Module → Machine 
     | .ok j => pure j
     | .error e => unchecked s!"replay: the recording line does not parse: {e}"
   -- the bytes the interpreter got, per binding (Cert.checkInput checked their hashes)
-  let inputs := ((get? cert "inputs").bind fun | .arr a => some a | _ => none).getD #[]
+  let inputs := (jArr cert "inputs").toArray
   let mut got : Array ((Int × String) × Bytes) := #[]
   for (x, b) in inputs.zip (bindings d) do
-    let n := ((get? x "bytes").bind natOf)
-    let data ← if get? x "from" == some (.str "unknown") then
+    let n := (jGet? x "bytes").bind natOf
+    let data ← if jStr? x "from" == some "unknown" then
       if (b.data.isSome || b.before.isSome) && b.valid then
         unchecked s!"input buffer({b.index}) {b.bufferId}: the certificate marks recorded snapshot bytes as unknown"
       pure none
@@ -4532,8 +4258,8 @@ def hook {P M : Type} [Inhabited P] [Inhabited M] (mach : IR.Module → Machine 
       match b.data with
       | some s => do pure (some ((← (r.bytes s : IO _)).extract 0 (n.getD s.size)))
       | none => pure none
-    let before ← match get? x "before_sha256", b.before with
-      | some (.str _), some s => do pure (some (← (r.bytes s : IO _)))
+    let before ← match jStr? x "before_sha256", b.before with
+      | some _, some s => do pure (some (← (r.bytes s : IO _)))
       | _, _ => pure none
     got := got.push ((b.index, b.bufferId), ⟨data, before, b.valid⟩)
   let bytesOf (b : Binding) : Bytes :=

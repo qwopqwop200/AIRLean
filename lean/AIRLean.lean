@@ -540,3 +540,10 @@ import AIRLean.Prove.ProofUtil
 import AIRLean.Rec.RedactProofs
 import AIRLean.Sem.ProofUtil
 import AIRLean.Symb.ProofUtil
+
+-- Added in PR-3 (Core AIR Lowering, shared EvalDomain, SparseProofs split)
+import AIRLean.IR.EvalDomain
+import AIRLean.IR.EvalDomainDefs
+import AIRLean.IR.Lower
+import AIRLean.IR.LowerDefs
+import AIRLean.Sem.SparseProofs

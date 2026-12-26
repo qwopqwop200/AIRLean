@@ -4,17 +4,8 @@ import AIRLean.Prove.SimdSemMma
 namespace AIRLean.Prove
 open AIRLean.Symb AIRLean.IR AIRLean.Sem AIRLean.Sem.Group
 
-/-- Shared lane-active check for concrete collectives. -/
-private def cOn (act : Array (Option (Array Val))) (l : Nat) : Bool :=
-  match act[l]? with | some (some _) => true | _ => false
-
-/-- Shared lane-operand lookup for concrete collectives. -/
-private def cArg (act : Array (Option (Array Val))) (l k : Nat) : R Val :=
-  match act[l]? with
-  | some (some a) => match a[k]? with
-    | some v => pure v
-    | none => throw (.unsupported "missing collective operand")
-  | _ => throw (.unsupported "operand of an inactive lane")
+private abbrev cArg (act : Array (Option (Array Val))) (l k : Nat) : R Val :=
+  cArgMsg act l k "missing collective operand"
 
 /-- Shared modulo lookup for concrete `fillUp`/`fillDown` collectives. -/
 private def cFillMod (act : Array (Option (Array Val))) (W l : Nat) : R Nat :=
@@ -27,35 +18,19 @@ private def collShuffleLaneC (c : Coll) (act : Array (Option (Array Val))) (g W 
   let own ← cArg act l 0
   let j := l - g
   let src : Option (Int × Bool) ← match c.kind with
-    | .shuffle | .broadcast => do pure (some (((← index (← cArg act l 1)) : Int), false))
-    | .shuffleDown => do
+    | .shuffle | .broadcast | .shuffleDown | .shuffleUp | .shuffleXor | .rotateDown | .rotateUp => do
       let d ← index (← cArg act l 1)
-      pure (if j + d < W then some (((j + d : Nat) : Int), false) else none)
-    | .shuffleUp => do
-      let d ← index (← cArg act l 1)
-      pure (if d ≤ j then some (((j - d : Nat) : Int), false) else none)
-    | .shuffleXor => do pure (some (((j ^^^ (← index (← cArg act l 1)) : Nat) : Int), false))
-    | .rotateDown => do pure (some ((((j + (← index (← cArg act l 1))) % W : Nat) : Int), false))
-    | .rotateUp => do
-      pure (some ((((j + W - (← index (← cArg act l 1)) % W) % W : Nat) : Int), false))
+      pure (shuffleLaneTarget c.kind W j d)
     | .fillUp _ | .fillDown _ => do
       let d ← index (← cArg act l 2)
-      let m ← cFillMod act W l
-      let m := if m == 0 then W else m
-      let base := j / m * m
-      let kk := j - base
-      if c.kind matches .fillUp _ then
-        pure (if kk ≥ d then some (((base + kk - d : Nat) : Int), false)
-          else some ((base : Int) + kk - d + m, true))
-      else
-        pure (if kk + d < m then some (((base + kk + d : Nat) : Int), false)
-          else some ((base : Int) + kk + d - m, true))
+      let m0 ← cFillMod act W l
+      pure (some (fillLaneTarget (c.kind matches .fillUp _) W j d m0))
     | _ => throw (.unsupported "collective kind")
   match src with
   | none => pure { val := own }
   | some (si, fill) =>
     let sl := g + si.toNat
-    if 0 ≤ si ∧ si < W ∧ cOn act sl = true then
+    if 0 ≤ si ∧ si < W ∧ cLaneOn act sl = true then
       pure { val := ← cArg act sl (if fill then 1 else 0) }
     else
       let constFill := match c.kind with | .fillUp cf | .fillDown cf => cf | _ => false
@@ -64,12 +39,12 @@ private def collShuffleLaneC (c : Coll) (act : Array (Option (Array Val))) (g W 
 /-- One subgroup iteration of `Sem.Group.collAll`, written with `foldlM`/`foldl`. -/
 private def collSubgroupC (c : Coll) (act : Array (Option (Array Val))) (g W : Nat)
     (outs : Array Out) : R (Array Out) := do
-  let lanes := (List.range' g W).filter (cOn act)
+  let lanes := (List.range' g W).filter (cLaneOn act)
   match lanes with
   | [] => pure outs
   | l0 :: _ =>
     let red (op : RedOp) (s : Bool) (scan : Option Bool) : R (Array Out) := do
-      let xs ← (Array.range W).mapM fun j => if cOn act (g + j) then some <$> cArg act (g + j) 0 else pure none
+      let xs ← (Array.range W).mapM fun j => if cLaneOn act (g + j) then some <$> cArg act (g + j) 0 else pure none
       reduceGroup op s c.ftz scan xs
     match c.kind with
     | .sync | .mma _ => pure outs
@@ -87,9 +62,7 @@ private def collSubgroupC (c : Coll) (act : Array (Option (Array Val))) (g W : N
     | .ballot w | .activeMask w =>
       let bits ← lanes.foldlM (fun (bits : UInt64) l => do
         let onBit ← if c.kind == .activeMask w then pure true else truthy (← cArg act l 0)
-        if onBit then
-          pure (bits ||| ((1 : UInt64) <<< (l - g).toUInt64))
-        else pure bits) (0 : UInt64)
+        if onBit then pure (bits ||| ((1 : UInt64) <<< (l - g).toUInt64)) else pure bits) (0 : UInt64)
       pure (lanes.foldl (fun o l => o.set! l { val := .int w (bits &&& mask w) }) outs)
     | .isFirst =>
       pure (lanes.foldl (fun o l => o.set! l { val := .int 1 (if l == l0 then 1 else 0) }) outs)
@@ -99,38 +72,7 @@ private def collSubgroupC (c : Coll) (act : Array (Option (Array Val))) (g W : N
     | _ =>
       lanes.foldlM (fun outs l => do pure (outs.set! l (← collShuffleLaneC c act g W l))) outs
 
-def symArg (act : Array (Option (Array SV))) (l k : Nat) : SM SV :=
-  match act[l]? with
-  | some (some a) => match a[k]? with | some v => pure v | none => unsup "missing collective operand"
-  | _ => unsup "operand of an inactive lane"
-
 /-! ## `iteSV`, `selectActiveLane`, and `collAll` structural helpers -/
-
-private theorem actOK_on {V : Nat → PBV} {act : Array (Option (Array SV))}
-    {actC : Array (Option (Array Val))} (ha : ActOK V act actC) (l : Nat) :
-    (act[l]?.getD none).isSome = (match actC[l]? with | some (some _) => true | _ => false) := by
-  obtain ⟨hsz1, hsz2, hlanes⟩ := ha
-  by_cases hl : l < SIMD
-  · have h := hlanes l hl
-    rw [Array.getElem?_eq_getElem (by omega), Array.getElem?_eq_getElem (by omega)]
-    rw [getElem!_pos act l (by omega), getElem!_pos actC l (by omega)] at h
-    cases h1 : act[l]'(by omega) <;> cases h2 : actC[l]'(by omega) <;> rw [h1, h2] at h <;> first | rfl | exact h.elim
-  · rw [Array.getElem?_eq_none (by omega), Array.getElem?_eq_none (by omega)]; rfl
-
-private theorem actOK_lane_some {V : Nat → PBV} {act : Array (Option (Array SV))}
-    {actC : Array (Option (Array Val))} (ha : ActOK V act actC) {l : Nat} {a : Array SV}
-    (hactl : act[l]? = some (some a)) :
-    l < SIMD ∧ ∃ ac : Array Val, actC[l]? = some (some ac) ∧ a.size = ac.size ∧ SVsOK V a.toList ac.toList := by
-  obtain ⟨hsz1, hsz2, hlanes⟩ := ha
-  have hl : l < SIMD := by cases Nat.lt_or_ge l SIMD with | inl h => exact h | inr h => simp [Array.getElem?_eq_none (by omega : act.size ≤ l)] at hactl
-  have hok := hlanes l hl
-  rw [Array.getElem?_eq_getElem (by omega)] at hactl
-  rw [getElem!_pos act l (by omega), Option.some.inj hactl, getElem!_pos actC l (by omega)] at hok
-  cases h2 : actC[l]'(by omega) with
-  | none => rw [h2] at hok; exact hok.elim
-  | some ac =>
-    rw [h2] at hok
-    exact ⟨hl, ac, by rw [Array.getElem?_eq_getElem (by omega), h2], by simpa using SVsOK.length hok, hok⟩
 
 private theorem sm_ite_wrap_ok {e : SEnv} {c a b : Arg} {w : Nat} (side : Bool)
     {r : SV} {s0 s1 : SS} (ctor : Arg → SV)
@@ -138,7 +80,7 @@ private theorem sm_ite_wrap_ok {e : SEnv} {c a b : Arg} {w : Nat} (side : Bool)
     (hSV : ∀ x y v, x.val e.V w = y.val e.V w → SVOK e.V (ctor x) v → SVOK e.V (ctor y) v) :
     SLe s0 s1 ∧ (Good e s1 → ((c.val e.V 1).getLsbD 0 = side) →
       ∀ v, SVOK e.V (if side then ctor a else ctor b) v → SVOK e.V r v) := by
-  obtain ⟨res, s', h1, h2⟩ := sm_bind_ok h; obtain ⟨rfl, rfl⟩ := sm_pure_ok h2
+  obtain ⟨res, _, h1, h2⟩ := sm_bind_ok h; obtain ⟨rfl, rfl⟩ := sm_pure_ok h2
   obtain ⟨hle, hv⟩ := sm_ite_ok h1
   refine ⟨hle, fun hg hside v hv0 => ?_⟩
   have hv' := hv e hg; rw [hside] at hv'
@@ -150,48 +92,54 @@ private theorem iteSV_ok_side {e : SEnv} {c : Arg} (side : Bool) :
       (iteSV c x y).run s0 = .ok (r, s1) →
       SLe s0 s1 ∧ (Good e s1 → ((c.val e.V 1).getLsbD 0 = side) →
         ∀ v, SVOK e.V (if side then x else y) v → SVOK e.V r v)
-  | .int w a, .int w' b, r, s0, s1, h => by
-    unfold iteSV at h; dsimp only at h
-    obtain ⟨hw, h'⟩ := sm_ite_unsup_ok h; obtain rfl := beq_iff_eq.mp hw
-    exact sm_ite_wrap_ok side (.int w) h' (fun _ _ _ hEq hv => by simpa [SVOK, hEq] using hv)
-  | .flt k a, .flt k' b, r, s0, s1, h => by
-    unfold iteSV at h; dsimp only at h
-    obtain ⟨hk, h'⟩ := sm_ite_unsup_ok h; cases fkind_beq hk
-    exact sm_ite_wrap_ok side (.flt k) h' (fun _ _ _ hEq hv => by simpa [SVOK, hEq] using hv)
-  | .ptr as al a, .ptr as' al' b, r, s0, s1, h => by
-    unfold iteSV at h
-    by_cases hsame : (as == as' && al == al') = true
-    · simp only [hsame, ↓reduceIte] at h
-      simp only [Bool.and_eq_true, beq_iff_eq] at hsame; obtain ⟨rfl, rfl⟩ := hsame
-      exact sm_ite_wrap_ok side (.ptr as al) h (fun _ _ _ hEq hv => by simpa [SVOK, hEq] using hv)
-    · simp only [Bool.eq_false_iff.mpr hsame, Bool.false_eq_true, ↓reduceIte] at h
-      cases c with
-      | node _ => exact (sm_unsup_ok h).elim
-      | imm n =>
-        obtain ⟨rfl, rfl⟩ := sm_pure_ok h
-        refine ⟨SLe.refl _, fun _ hside v hv0 => ?_⟩
-        simp only [Arg.val, BitVec.getLsbD, BitVec.toNat_ofNat, Nat.testBit_zero, Nat.pow_one, Nat.mod_mod] at hside
-        cases side <;> simp_all
-  | .vec xs, .vec ys, r, s0, s1, h => by
-    unfold iteSV at h; dsimp only at h
-    obtain ⟨_, h⟩ := sm_ite_unsup_ok h
-    obtain ⟨zs, _, h1, h2⟩ := sm_bind_ok h; obtain ⟨rfl, rfl⟩ := sm_pure_ok h2
-    obtain ⟨hle, hok⟩ := iteSVList_ok_side side h1
-    refine ⟨hle, fun hg hside v hv0 => ?_⟩
-    cases side <;> (cases v with | vec vs => exact hok hg hside vs.toList hv0 | _ => exact hv0.elim)
-  | .agg xs, .agg ys, r, s0, s1, h => by
-    unfold iteSV at h; dsimp only at h
-    obtain ⟨_, h⟩ := sm_ite_unsup_ok h
-    obtain ⟨zs, _, h1, h2⟩ := sm_bind_ok h; obtain ⟨rfl, rfl⟩ := sm_pure_ok h2
-    obtain ⟨hle, hok⟩ := iteSVList_ok_side side h1
-    refine ⟨hle, fun hg hside v hv0 => ?_⟩
-    cases side <;> (cases v with | agg vs => exact hok hg hside vs.toList hv0 | _ => exact hv0.elim)
-  | .int _ _, .flt _ _, _, _, _, h | .int _ _, .ptr _ _ _, _, _, _, h | .int _ _, .vec _, _, _, _, h | .int _ _, .agg _, _, _, _, h | .int _ _, .unset, _, _, _, h
-  | .flt _ _, .int _ _, _, _, _, h | .flt _ _, .ptr _ _ _, _, _, _, h | .flt _ _, .vec _, _, _, _, h | .flt _ _, .agg _, _, _, _, h | .flt _ _, .unset, _, _, _, h
-  | .ptr _ _ _, .int _ _, _, _, _, h | .ptr _ _ _, .flt _ _, _, _, _, h | .ptr _ _ _, .vec _, _, _, _, h | .ptr _ _ _, .agg _, _, _, _, h | .ptr _ _ _, .unset, _, _, _, h
-  | .vec _, .int _ _, _, _, _, h | .vec _, .flt _ _, _, _, _, h | .vec _, .ptr _ _ _, _, _, _, h | .vec _, .agg _, _, _, _, h | .vec _, .unset, _, _, _, h
-  | .agg _, .int _ _, _, _, _, h | .agg _, .flt _ _, _, _, _, h | .agg _, .ptr _ _ _, _, _, _, h | .agg _, .vec _, _, _, _, h | .agg _, .unset, _, _, _, h
-  | .unset, _, _, _, _, h => (sm_unsup_ok h).elim
+  | .int w a, y, r, s0, s1, h => by
+    cases y with
+    | int w' b =>
+      unfold iteSV at h; dsimp only at h
+      obtain ⟨hw, h'⟩ := sm_ite_unsup_ok h; obtain rfl := beq_iff_eq.mp hw
+      exact sm_ite_wrap_ok side (.int w) h' (fun _ _ _ hEq hv => by simpa [SVOK, hEq] using hv)
+    | _ => unfold iteSV at h; exact (sm_unsup_ok h).elim
+  | .flt k a, y, r, s0, s1, h => by
+    cases y with
+    | flt k' b =>
+      unfold iteSV at h; dsimp only at h
+      obtain ⟨hk, h'⟩ := sm_ite_unsup_ok h; cases fkind_beq hk
+      exact sm_ite_wrap_ok side (.flt k) h' (fun _ _ _ hEq hv => by simpa [SVOK, hEq] using hv)
+    | _ => unfold iteSV at h; exact (sm_unsup_ok h).elim
+  | .ptr as al a, y, r, s0, s1, h => by
+    cases y with
+    | ptr as' al' b =>
+      unfold iteSV at h
+      by_cases hsame : (as == as' && al == al') = true
+      · simp only [hsame, ↓reduceIte] at h
+        simp only [Bool.and_eq_true, beq_iff_eq] at hsame; obtain ⟨rfl, rfl⟩ := hsame
+        exact sm_ite_wrap_ok side (.ptr as al) h (fun _ _ _ hEq hv => by simpa [SVOK, hEq] using hv)
+      · simp only [Bool.eq_false_iff.mpr hsame, Bool.false_eq_true, ↓reduceIte] at h
+        cases c with
+        | node _ => exact (sm_unsup_ok h).elim
+        | imm n =>
+          obtain ⟨rfl, rfl⟩ := sm_pure_ok h
+          refine ⟨SLe.refl _, fun _ hside v hv0 => ?_⟩
+          simp only [Arg.val, BitVec.getLsbD, BitVec.toNat_ofNat, Nat.testBit_zero, Nat.pow_one, Nat.mod_mod] at hside
+          cases side <;> simp_all
+    | _ => unfold iteSV at h; exact (sm_unsup_ok h).elim
+  | .vec xs, y, r, s0, s1, h => by
+    cases y with
+    | vec ys =>
+      unfold iteSV at h; dsimp only at h; obtain ⟨_, h⟩ := sm_ite_unsup_ok h
+      obtain ⟨zs, _, h1, h2⟩ := sm_bind_ok h; obtain ⟨rfl, rfl⟩ := sm_pure_ok h2
+      obtain ⟨hle, hok⟩ := iteSVList_ok_side side h1
+      exact ⟨hle, fun hg hside v hv0 => by cases side <;> (cases v with | vec vs => exact hok hg hside vs.toList hv0 | _ => exact hv0.elim)⟩
+    | _ => unfold iteSV at h; exact (sm_unsup_ok h).elim
+  | .agg xs, y, r, s0, s1, h => by
+    cases y with
+    | agg ys =>
+      unfold iteSV at h; dsimp only at h; obtain ⟨_, h⟩ := sm_ite_unsup_ok h
+      obtain ⟨zs, _, h1, h2⟩ := sm_bind_ok h; obtain ⟨rfl, rfl⟩ := sm_pure_ok h2
+      obtain ⟨hle, hok⟩ := iteSVList_ok_side side h1
+      exact ⟨hle, fun hg hside v hv0 => by cases side <;> (cases v with | agg vs => exact hok hg hside vs.toList hv0 | _ => exact hv0.elim)⟩
+    | _ => unfold iteSV at h; exact (sm_unsup_ok h).elim
+  | .unset, _, _, _, _, h => by unfold iteSV at h; exact (sm_unsup_ok h).elim
 
 private theorem iteSVList_ok_side {e : SEnv} {c : Arg} (side : Bool) :
     ∀ {xs ys zs : List SV} {s0 s1 : SS},
@@ -265,8 +213,7 @@ private theorem selectActiveLane_ok {e : SEnv} {g W : Nat} (hW : W ≤ 32) {targ
         refine ⟨leA.trans (leB.trans (leC.trans leD)), fun hge => ?_⟩
         have hgeC := hge.mono leD; have hgeB := hgeC.mono leC
         have hgeA := hgeB.mono leB; have hge0 := hgeA.mono leA
-        obtain ⟨hhit0, hacc0'⟩ := hinv hge0
-        have heq_iff := hvA e hgeA
+        obtain ⟨hhit0, hacc0'⟩ := hinv hge0; have heq_iff := hvA e hgeA
         refine ⟨?_, ?_⟩
         · rw [hvOr e hgeB, hhit0, heq_iff]
           constructor
@@ -308,29 +255,6 @@ private theorem bind_ite_eq {α β : Type} (p : Prop) [Decidable p] (t e : R α)
 private theorem r_bind_congr {α β : Type} (m : R α) {f g : α → R β} (h : ∀ a, f a = g a) :
     (m >>= f) = (m >>= g) := congrArg (Bind.bind m) (funext h)
 
-private theorem match_src_yield_eq {g W l : Nat} {o : Array Out} {own : Val} {cf : Bool}
-    (onF : Nat → Bool) (argAt : Nat → Nat → R Val) (argOwn : R Val) (src : Option (Int × Bool)) :
-    (match src with
-      | none => pure (ForInStep.yield (o.set! l { val := own }))
-      | some (si, fill) =>
-        if (0 : Int) ≤ si ∧ si < (W : Int) ∧ onF (g + si.toNat) = true then
-          argAt (g + si.toNat) (if fill = true then 1 else 0) >>= fun v =>
-            pure (ForInStep.yield (o.set! l { val := v }))
-        else
-          (if (fill && cf) = true then argOwn else pure own) >>= fun v =>
-            pure (ForInStep.yield (o.set! l { val := v, inactive := true }))) =
-    ((match src with
-      | none => pure ({ val := own } : Out)
-      | some (si, fill) =>
-        if (0 : Int) ≤ si ∧ si < (W : Int) ∧ onF (g + si.toNat) = true then
-          argAt (g + si.toNat) (if fill = true then 1 else 0) >>= fun v => pure ({ val := v } : Out)
-        else
-          (if (fill && cf) = true then argOwn else pure own) >>= fun v =>
-            pure ({ val := v, inactive := true } : Out)) >>= fun x => pure (ForInStep.yield (o.set! l x))) := by
-  cases src with
-  | none => rfl
-  | some p => cases p; simp only [bind_assoc, pure_bind, bind_ite_eq]
-
 private theorem collAll_eq_foldlM (c : Coll) (hmma : ∀ rk, c.kind ≠ .mma rk)
     (act : Array (Option (Array Val))) :
     let W := if c.quad then 4 else SIMD
@@ -342,8 +266,8 @@ private theorem collAll_eq_foldlM (c : Coll) (hmma : ∀ rk, c.kind ≠ .mma rk)
   dsimp only
   rw [bind_pure, forIn_range_except_eq (f := fun gi outs => collSubgroupC c act (gi * W) W outs)]
   intro gi outs; unfold collSubgroupC; dsimp only [W]
-  rw [List.filter_congr (q := cOn act) fun l _ => by unfold cOn; cases act[l]? with | none => rfl | some o => cases o <;> rfl]
-  cases (List.range' (gi * (if c.quad = true then 4 else SIMD)) (if c.quad = true then 4 else SIMD)).filter (cOn act) with
+  rw [List.filter_congr (q := cLaneOn act) fun l _ => by unfold cLaneOn; cases act[l]? with | none => rfl | some o => cases o <;> rfl]
+  cases (List.range' (gi * (if c.quad = true then 4 else SIMD)) (if c.quad = true then 4 else SIMD)).filter (cLaneOn act) with
   | nil => rfl
   | cons l0 ls =>
     have hfor_set : ∀ (lanes : List Nat) (f : Nat → Out) (o : Array Out),
@@ -357,39 +281,44 @@ private theorem collAll_eq_foldlM (c : Coll) (hmma : ∀ rk, c.kind ≠ .mma rk)
     | mma rk => exact absurd hck (hmma rk)
     | sync => rfl
     | reduce _ _ | scan _ _ _ =>
-      unfold cOn cArg; simp only [bind_assoc, pure_bind]
+      simp only [bind_assoc, pure_bind]
       exact r_bind_congr _ fun _ => r_bind_congr _ fun _ => by rw [hfor_set, pure_bind]
     | any | all =>
-      unfold cArg; simp only [bind_assoc, pure_bind]; congr 1
+      simp only [bind_assoc, pure_bind]; congr 1
       · rw [← forIn_list_except]; congr 1; funext l r; simp only [bind_assoc, pure_bind]; rfl
       · funext _; rw [hfor_set, pure_bind]
     | ballot _ | activeMask _ =>
-      unfold cArg; simp only [bind_assoc, pure_bind]; congr 1
+      simp only [bind_assoc, pure_bind]; congr 1
       · rw [← forIn_list_except]; congr 1; funext l b; simp only [bind_assoc, pure_bind, bind_ite_eq]; rfl
       · funext _; rw [hfor_set, pure_bind]
     | isFirst => simp only [pure_bind, hfor_set]
     | broadcastFirst =>
-      unfold cArg; simp only [bind_assoc, pure_bind]
+      simp only [bind_assoc, pure_bind]
       exact r_bind_congr _ fun _ => by rw [hfor_set, pure_bind]
     | shuffle | broadcast | shuffleXor | rotateDown | rotateUp =>
       dsimp only; rw [← forIn_list_except]; congr 1; congr 1; funext l o
-      unfold collShuffleLaneC cArg cOn; simp only [hck, bind_assoc, pure_bind, bind_ite_eq]; rfl
+      unfold collShuffleLaneC; dsimp only; rw [hck]; simp only [bind_assoc, pure_bind, bind_ite_eq]; rfl
     | shuffleDown | shuffleUp =>
       dsimp only; rw [← forIn_list_except]; congr 1; congr 1; funext l o
-      unfold collShuffleLaneC; simp only [hck, bind_assoc, pure_bind]
-      exact r_bind_congr _ fun _ => r_bind_congr _ fun _ => r_bind_congr _ fun _ =>
-        match_src_yield_eq (cf := false) (cOn act) (cArg act) (cArg act l 1) _
+      unfold collShuffleLaneC; dsimp only; rw [hck]; simp only [bind_assoc, pure_bind]
+      have hopt : ∀ (s : Option (Int × Bool)) (f : R Out) (g : Int → Bool → R Out) (k : Out → R (ForInStep (Array Out))),
+          ((match s with | none => f | some (a, b) => g a b) >>= k) =
+          match s with | none => f >>= k | some (a, b) => g a b >>= k :=
+        fun s _ _ _ => by cases s with | none => rfl | some p => cases p; rfl
+      exact r_bind_congr _ fun _ => r_bind_congr _ fun _ => r_bind_congr _ fun _ => by
+        simp only [hopt, bind_assoc, pure_bind, bind_ite_eq]; rfl
     | fillUp cf | fillDown cf =>
       dsimp only; rw [← forIn_list_except]; congr 1; congr 1; funext l o
-      unfold collShuffleLaneC cFillMod cArg cOn; simp only [hck, bind_assoc, pure_bind, ↓reduceIte]
+      unfold collShuffleLaneC cFillMod; dsimp only [cArg]; unfold cArgMsg cLaneOn
+      rw [hck]; simp only [bind_assoc, pure_bind]
       refine r_bind_congr _ fun _ => r_bind_congr _ fun _ => r_bind_congr _ fun _ => ?_
       rcases act[l]? with _ | (_ | a)
-      · simp only [pure_bind]; exact match_src_yield_eq (cf := cf) (cOn act) (cArg act) _ _
-      · simp only [pure_bind]; exact match_src_yield_eq (cf := cf) (cOn act) (cArg act) _ _
+      · simp only [pure_bind, bind_ite_eq, bind_assoc]; rfl
+      · simp only [pure_bind, bind_ite_eq, bind_assoc]; rfl
       · by_cases hgt : a.size > 3
         · simp only [hgt, ↓reduceIte, bind_assoc]
-          exact r_bind_congr _ fun _ => r_bind_congr _ fun _ => match_src_yield_eq (cf := cf) (cOn act) (cArg act) _ _
-        · simp only [hgt, ↓reduceIte, pure_bind]; exact match_src_yield_eq (cf := cf) (cOn act) (cArg act) _ _
+          exact r_bind_congr _ fun _ => r_bind_congr _ fun _ => by simp only [bind_ite_eq, bind_assoc, pure_bind]; rfl
+        · simp only [hgt, ↓reduceIte, pure_bind, bind_ite_eq, bind_assoc]; rfl
 
 private theorem foldl_set!_size {α : Type} [Inhabited α] (lanes : List Nat) (f : Nat → α) (o : Array α) :
     (lanes.foldl (fun a l => a.set! l (f l)) o).size = o.size := by
@@ -412,45 +341,6 @@ private theorem foldl_set!_get! {α : Type} [Inhabited α] (lanes : List Nat) (f
       · subst hjl; simp only [↓reduceIte, ProofUtil.array_getElem!_set!_self hj]
       · simp only [hjl, ↓reduceIte, ProofUtil.array_getElem!_set!_ne _ hjl]
 
-private theorem mem_range'_iff {g W l : Nat} : l ∈ List.range' g W ↔ g ≤ l ∧ l < g + W := by
-  rw [List.mem_range'_1]
-
-private theorem symArg_ok_iff {act : Array (Option (Array SV))} {l k : Nat} {sv : SV} {s s' : SS} :
-    (symArg act l k).run s = .ok (sv, s') ↔ s' = s ∧ ∃ a, act[l]? = some (some a) ∧ a[k]? = some sv := by
-  unfold symArg
-  constructor
-  · intro h
-    cases h1 : act[l]? with
-    | none => rw [h1] at h; exact (sm_unsup_ok h).elim
-    | some o =>
-      cases o with
-      | none => rw [h1] at h; exact (sm_unsup_ok h).elim
-      | some a =>
-        rw [h1] at h; dsimp only at h
-        cases h2 : a[k]? with
-        | none => rw [h2] at h; exact (sm_unsup_ok h).elim
-        | some v => rw [h2] at h; obtain ⟨rfl, rfl⟩ := sm_pure_ok h; exact ⟨rfl, a, rfl, h2⟩
-  · rintro ⟨rfl, a, h1, h2⟩; rw [h1]; dsimp only; rw [h2]; rfl
-
-private theorem arg_pure_state {act : Array (Option (Array SV))} {l k : Nat} {sv : SV} {s s' : SS}
-    (h : (symArg act l k).run s = .ok (sv, s')) : s' = s := (symArg_ok_iff.mp h).1
-
-private theorem sm_arg_ok {act : Array (Option (Array SV))} {actC : Array (Option (Array Val))}
-    {V : Nat → PBV} (ha : ActOK V act actC) {l k : Nat} {sv : SV} {s s' : SS}
-    (h : (symArg act l k).run s = .ok (sv, s')) :
-    s' = s ∧ l < SIMD ∧ (act[l]!).isSome = true ∧
-    ∃ vc : Val, cArg actC l k = .ok vc ∧ SVOK V sv vc := by
-  obtain ⟨rfl, as, h1, h2⟩ := symArg_ok_iff.mp h
-  obtain ⟨hl, ac, h1C, hlen, hok⟩ := actOK_lane_some ha h1
-  have hk : k < as.size := by cases Nat.lt_or_ge k as.size with | inl h => exact h | inr h => simp [Array.getElem?_eq_none h] at h2
-  have hsv : as[k] = sv := by simpa [Array.getElem?_eq_getElem hk] using h2
-  have hactl : (act[l]!).isSome = true := by
-    rw [getElem!_pos act l (by rw [ha.1]; exact hl)]
-    rw [Array.getElem?_eq_getElem (by rw [ha.1]; exact hl)] at h1; rw [Option.some.inj h1]; rfl
-  refine ⟨rfl, hl, hactl, ac[k]'(by omega), by unfold cArg; rw [h1C]; dsimp only; rw [Array.getElem?_eq_getElem (by omega)]; rfl, ?_⟩
-  have := SVsOK.getElem hok k (by simpa using hk) (by simp; omega)
-  simpa [Array.getElem_toList, hsv] using this
-
 private theorem zext_toNat_u64 {iw : Nat} (hiw0 : 0 < iw) (hiw64 : iw ≤ 64) {ia idx64 : Arg}
     {s s' : SS} (h : (zextTo64 iw ia).run s = .ok (idx64, s')) :
     SLe s s' ∧ ∀ e, Good e s' → (idx64.val e.V 64).toNat = (ia.val e.V iw).toNat := by
@@ -460,12 +350,11 @@ private theorem zext_toNat_u64 {iw : Nat} (hiw0 : 0 < iw) (hiw64 : iw ≤ 64) {i
     obtain ⟨hf, hob⟩ := sm_liftD_ok h; obtain ⟨hs, hv⟩ := zext_val hf
     exact ⟨⟨hs, fun _ hx => hob ▸ hx⟩, fun e hg => by rw [hv e.V e.m0 e.mf hg.1, BitVec.toNat_setWidth_of_le hiw64]⟩
   · simp only [hlt, ↓reduceIte] at h; obtain ⟨rfl, rfl⟩ := sm_pure_ok h
-    obtain rfl : iw = 64 := by omega
-    exact ⟨SLe.refl _, fun _ _ => rfl⟩
+    have : iw = 64 := by omega
+    subst this; exact ⟨SLe.refl _, fun _ _ => rfl⟩
 
-private theorem selectActiveLane_arg0_ok {act : Array (Option (Array SV))} (_hactSz : act.size = SIMD)
-    {g W : Nat} (hW32 : W ≤ SIMD) (_hgW : g + W ≤ SIMD)
-    {alanes : List Nat}
+private theorem selectActiveLane_arg0_ok {act : Array (Option (Array SV))}
+    {g W : Nat} (hW32 : W ≤ SIMD) {alanes : List Nat}
     (hal : ∀ sl, sl ∈ alanes ↔ g ≤ sl ∧ sl < g + W ∧ (act[sl]!).isSome = true)
     {target : Arg} {s0 s1 : SS} {v : SV} {hit : Arg}
     (h : (selectActiveLane g target alanes (symArg act · 0)).run s0 = .ok ((v, hit), s1)) :
@@ -481,51 +370,225 @@ private theorem selectActiveLane_arg0_ok {act : Array (Option (Array SV))} (_hac
   refine ⟨hle, fun e hge actC ha => (selectActiveLane_ok (e := e) (hW := hW32) (hmem := hmem)
     (P := fun sl sv => ∃ vc, cArg actC sl 0 = .ok vc ∧ SVOK e.V sv vc)
     (fun _ _ _ himp ⟨vc, hvc, hok⟩ => ⟨vc, hvc, himp vc hok⟩)
-    (fun _ _ _ _ _ hm => by obtain ⟨rfl, _, _, vc, hvc, hok⟩ := sm_arg_ok ha hm; exact ⟨SLe.refl _, fun _ => ⟨vc, hvc, hok⟩⟩)
+    (fun _ _ _ _ _ hm => by obtain ⟨rfl, _, _, vc, hvc, hok⟩ := sm_argMsg_ok ha hm; exact ⟨SLe.refl _, fun _ => ⟨vc, hvc, hok⟩⟩)
     h).2 hge⟩
 
-/-! ## Shuffle, rotate, and fill-lane soundness -/
+/-! ## Unified shuffle, rotate, broadcast, and fill-lane soundness -/
 
 private theorem collShuffleLaneC_tail_ok {actC : Array (Option (Array Val))} {g W : Nat}
-    {vC : Val} {si : Int} {fill : Bool} {fallback : R Val}
-    (hlo : 0 ≤ si) (hhi : si < W) (hon : cOn actC (g + si.toNat) = true)
+    {vC : Val} {si : Int} {fill : Bool} {elseBranch : R Out}
+    (hlo : 0 ≤ si) (hhi : si < W) (hon : cLaneOn actC (g + si.toNat) = true)
     (hv : cArg actC (g + si.toNat) (if fill then 1 else 0) = .ok vC) :
-    (if 0 ≤ si ∧ si < W ∧ cOn actC (g + si.toNat) = true then do
+    (if 0 ≤ si ∧ si < W ∧ cLaneOn actC (g + si.toNat) = true then do
        pure { val := ← cArg actC (g + si.toNat) (if fill then 1 else 0) }
-     else do
-       pure { val := ← fallback, inactive := true } : R Out) =
+     else elseBranch : R Out) =
       .ok { val := vC } := by
   simp only [hlo, hhi, hon, and_self, ↓reduceIte]
   change (cArg actC (g + si.toNat) (if fill then 1 else 0) >>= _) = _; rw [hv]; rfl
-
-private theorem collShuffleLaneC_nat_ok {actC : Array (Option (Array Val))} {g W : Nat}
-    {vC : Val} {si : Nat} {fallback : R Val} (hsiW : si < W) (hon : cOn actC (g + si) = true)
-    (hv : cArg actC (g + si) 0 = .ok vC) :
-    (if (0 : Int) ≤ (si : Int) ∧ (si : Int) < W ∧ cOn actC (g + ((si : Int)).toNat) = true then do
-       pure { val := ← cArg actC (g + ((si : Int)).toNat) (if false then 1 else 0) }
-     else do
-       pure { val := ← fallback, inactive := true } : R Out) =
-      .ok { val := vC } :=
-  collShuffleLaneC_tail_ok (fill := false) (fallback := fallback) (Int.natCast_nonneg si) (Int.ofNat_lt.mpr hsiW) (by simpa using hon) (by simpa using hv)
 
 private theorem u64_imm_toNat {iw d : Nat} (hiw64 : iw ≤ 64) (hd_lt : d < 2 ^ iw) (V : Nat → PBV) :
     (Int.u64 ((Arg.imm d).val V iw)).toNat = d := by
   rw [u64_toNat hiw64]; simp only [Arg.val, BitVec.toNat_ofNat]; exact Nat.mod_eq_of_lt hd_lt
 
-private theorem fillModulo_ok {act : Array (Option (Array SV))} (hactSz : act.size = SIMD)
-    {W l m0 : Nat} (hl_lt : l < SIMD) {s s2 : SS}
-    (hM0 : (fillModulo act W l).run s = .ok (m0, s2)) :
+private theorem cOn_cArg_of_mem {act : Array (Option (Array SV))} (hactSz : act.size = SIMD)
+    {actC : Array (Option (Array Val))} {V : Nat → PBV} (ha : ActOK V act actC)
+    {g W sl : Nat} (hgW : g + W ≤ SIMD) {vC : Val}
+    (hsl : g ≤ sl ∧ sl < g + W ∧ (act[sl]!).isSome = true) (hvC : cArg actC sl 0 = .ok vC) :
+    cLaneOn actC (g + (sl - g)) = true ∧ cArg actC (g + (sl - g)) 0 = .ok vC := by
+  have hsl_eq : g + (sl - g) = sl := by omega
+  rw [hsl_eq]; refine ⟨?_, hvC⟩
+  rw [← actOK_on ha]; unfold symLaneOn
+  simp only [Array.getElem?_eq_getElem (by omega : sl < act.size), Option.getD_some]
+  rw [← getElem!_pos act sl (by omega)]; exact hsl.2.2
+
+/-- Single concrete bridge for all 7 non-fill shuffle/broadcast/rotate kinds. -/
+private theorem collShuffleLaneC_of_target {c : Coll} {actC : Array (Option (Array Val))}
+    {g W l iw : Nat} {ownC : Val} {u : UInt64}
+    (hnonFill : (match c.kind with
+      | .shuffle | .broadcast | .shuffleDown | .shuffleUp | .shuffleXor | .rotateDown | .rotateUp => true
+      | _ => false) = true)
+    (hown : cArg actC l 0 = .ok ownC) (ha1 : cArg actC l 1 = .ok (.int iw u)) :
+    collShuffleLaneC c actC g W l =
+      match shuffleLaneTarget c.kind W (l - g) u.toNat with
+      | none => .ok { val := ownC }
+      | some (si, fill) =>
+        if 0 ≤ si ∧ si < W ∧ cLaneOn actC (g + si.toNat) = true then
+          cArg actC (g + si.toNat) (if fill then 1 else 0) >>= fun v => pure { val := v }
+        else pure { val := ownC, inactive := true } := by
+  unfold collShuffleLaneC
+  cases hck : c.kind <;> rw [hck] at hnonFill <;> try cases hnonFill
+  all_goals
+    simp only [hown, r_bind_ok, ha1, index, pure_bind, Bool.and_false, Bool.false_eq_true, ↓reduceIte]
+    try split <;> simp only [Bool.and_false, Bool.false_eq_true, ↓reduceIte, pure_bind]
+    all_goals rfl
+
+/-- Single parametric soundness theorem for all 7 non-fill shuffle/rotate/broadcast collectives. -/
+private theorem symShuffleBySpec_ok {c : Coll} {spec : ShuffleSpec}
+    {act : Array (Option (Array SV))} (hactSz : act.size = SIMD)
+    {g W : Nat} (hW32 : W ≤ SIMD) (hgW : g + W ≤ SIMD)
+    {l0 : Nat} {rest : List Nat}
+    (hal_mem : ∀ l, l ∈ l0 :: rest ↔ g ≤ l ∧ l < g + W ∧ (act[l]!).isSome = true)
+    {l : Nat} {own res : SV} {s s' : SS}
+    (hnonFill : (match c.kind with
+      | .shuffle | .broadcast | .shuffleDown | .shuffleUp | .shuffleXor | .rotateDown | .rotateUp => true
+      | _ => false) = true)
+    (hOwn : (symArg act l 0).run s = .ok (own, s))
+    (hRun : (symShuffleBySpec spec act g W (l0 :: rest) own l).run s = .ok (res, s'))
+    (hSpec : match spec with
+      | .uncond fImm fSym _ checkBound =>
+        (∀ d, shuffleLaneTarget c.kind W (l - g) d = some ((fImm d : Int), false)) ∧
+        (checkBound = false → ∀ d, fImm d < W) ∧
+        (∀ idx64 tg s0 s1, (fSym idx64).run s0 = .ok (tg, s1) →
+          SLe s0 s1 ∧ ∀ e, Good e s1 → (tg.val e.V 64).toNat = fImm (idx64.val e.V 64).toNat)
+      | .cond inRange fImm fInR fSym _ =>
+        (∀ d, shuffleLaneTarget c.kind W (l - g) d = if inRange d then some ((fImm d : Int), false) else none) ∧
+        (∀ d, inRange d = true → fImm d < W) ∧
+        (∀ idx64 inR s0 s1, (fInR idx64).run s0 = .ok (inR, s1) →
+          SLe s0 s1 ∧ ∀ e, Good e s1 → (holds e.V inR ↔ inRange (idx64.val e.V 64).toNat = true)) ∧
+        (∀ idx64 tg s0 s1, (fSym idx64).run s0 = .ok (tg, s1) →
+          SLe s0 s1 ∧ ∀ e, Good e s1 → inRange (idx64.val e.V 64).toNat = true →
+            (tg.val e.V 64).toNat = fImm (idx64.val e.V 64).toNat)) :
+    SLe s s' ∧
+    ∀ e, Good e s' → ∀ actC : Array (Option (Array Val)), ActOK e.V act actC →
+      ∃ vC : Val, collShuffleLaneC c actC g W l = .ok { val := vC } ∧ SVOK e.V res vC := by
+  unfold symShuffleBySpec at hRun
+  obtain ⟨sv1, s1, hA1, hB1⟩ := sm_bind_ok hRun
+  have hs1 := arg_pure_state hA1; subst hs1
+  cases sv1 with
+  | int iw ia =>
+    dsimp only at hB1
+    obtain ⟨hokw, hB1'⟩ := sm_ite_unsup_ok hB1
+    simp only [okW, Bool.and_eq_true, decide_eq_true_eq] at hokw; obtain ⟨hiw0, hiw64⟩ := hokw
+    cases spec with
+    | uncond fImm fSym tag checkBound =>
+      obtain ⟨hTgt, hBnd, hSym⟩ := hSpec
+      cases ia with
+      | imm d =>
+        dsimp only at hB1'; obtain ⟨hd_lt, hB1''⟩ := sm_ite_unsup_ok hB1'
+        by_cases hok : ((!checkBound || decide (fImm d < W)) && symLaneOn act (g + fImm d)) = true
+        · simp only [hok, ↓reduceIte] at hB1''
+          have hsR := arg_pure_state hB1''; subst hsR
+          simp only [Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', decide_eq_true_eq] at hok
+          have hltW : fImm d < W := by
+            rcases hok.1 with hc | hlt
+            · exact hBnd hc d
+            · exact hlt
+          refine ⟨SLe.refl _, fun e _ actC ha => ?_⟩
+          obtain ⟨-, -, -, ownC, hownC, _⟩ := sm_argMsg_ok ha hOwn
+          obtain ⟨-, -, -, a1C, ha1C, hok1⟩ := sm_argMsg_ok ha hA1
+          obtain ⟨-, -, -, vC, hvC, hokv⟩ := sm_argMsg_ok ha hB1''
+          have ha1_eq : a1C = .int iw (Int.u64 ((Arg.imm d).val e.V iw)) := hok1
+          have honC : cLaneOn actC (g + fImm d) = true := by rw [← actOK_on ha]; exact hok.2
+          refine ⟨vC, ?_, hokv⟩
+          rw [collShuffleLaneC_of_target hnonFill hownC (ha1_eq ▸ ha1C), u64_imm_toNat hiw64 hd_lt, hTgt]
+          exact collShuffleLaneC_tail_ok (fill := false) (Int.natCast_nonneg _) (Int.ofNat_lt.mpr hltW) (by simpa using honC) (by simpa using hvC)
+        · simp only [Bool.eq_false_iff.mpr hok, Bool.false_eq_true, ↓reduceIte] at hB1''; exact (sm_unsup_ok hB1'').elim
+      | node ni =>
+        dsimp only at hB1'
+        obtain ⟨idx64, s2, hZ, hC⟩ := sm_bind_ok hB1'
+        obtain ⟨tg, s3, hF, hD⟩ := sm_bind_ok hC
+        obtain ⟨p, s4, hSel, hE⟩ := sm_bind_ok hD
+        obtain ⟨_, s5, hOb, hPut⟩ := sm_bind_ok hE; obtain ⟨rfl, rfl⟩ := sm_pure_ok hPut
+        obtain ⟨leZ, hvZ⟩ := zext_toNat_u64 hiw0 hiw64 hZ
+        obtain ⟨leF, hvF⟩ := hSym idx64 tg s2 s3 hF
+        obtain ⟨leSel, hSelOK⟩ := selectActiveLane_arg0_ok hW32 hal_mem hSel
+        obtain ⟨leOb, hObOK⟩ := sm_oblige_ok hOb
+        refine ⟨leZ.trans (leF.trans (leSel.trans leOb)), fun e hge actC ha => ?_⟩
+        obtain ⟨-, -, -, ownC, hownC, _⟩ := sm_argMsg_ok ha hOwn
+        obtain ⟨-, -, -, a1C, ha1C, hok1⟩ := sm_argMsg_ok ha hA1
+        have ha1_eq : a1C = .int iw (Int.u64 ((Arg.node ni).val e.V iw)) := hok1
+        have hgeSel := hge.mono leOb; have hgeF := hgeSel.mono leSel; have hgeZ := hgeF.mono leF
+        obtain ⟨hhit, hval⟩ := hSelOK e hgeSel actC ha
+        obtain ⟨sl, hsl, htg⟩ := hhit.mp (hObOK e hge)
+        obtain ⟨vC, hvC, hokv⟩ := hval sl hsl htg
+        have hsl_bd := (hal_mem sl).mp hsl
+        obtain ⟨honC, hvC'⟩ := cOn_cArg_of_mem hactSz ha hgW hsl_bd hvC
+        have htg_eq : fImm (Int.u64 ((Arg.node ni).val e.V iw)).toNat = sl - g := by
+          rw [u64_toNat hiw64, ← hvZ e hgeZ, ← hvF e hgeF, htg]
+        refine ⟨vC, ?_, hokv⟩
+        rw [collShuffleLaneC_of_target hnonFill hownC (ha1_eq ▸ ha1C), hTgt, htg_eq]
+        exact collShuffleLaneC_tail_ok (fill := false) (Int.natCast_nonneg _) (Int.ofNat_lt.mpr (by omega)) (by simpa using honC) (by simpa using hvC')
+    | cond inRange fImm fInR fSym tag =>
+      obtain ⟨hTgt, hLt, hInR, hSym⟩ := hSpec
+      cases ia with
+      | imm d =>
+        dsimp only at hB1'; obtain ⟨hd_lt, hB1''⟩ := sm_ite_unsup_ok hB1'
+        by_cases hin : inRange d = true
+        · simp only [hin, ↓reduceIte] at hB1''
+          by_cases hon' : symLaneOn act (g + fImm d) = true
+          · simp only [hon', ↓reduceIte] at hB1''
+            have hsR := arg_pure_state hB1''; subst hsR
+            refine ⟨SLe.refl _, fun e _ actC ha => ?_⟩
+            obtain ⟨-, -, -, ownC, hownC, _⟩ := sm_argMsg_ok ha hOwn
+            obtain ⟨-, -, -, a1C, ha1C, hok1⟩ := sm_argMsg_ok ha hA1
+            obtain ⟨-, -, -, vC, hvC, hokv⟩ := sm_argMsg_ok ha hB1''
+            have ha1_eq : a1C = .int iw (Int.u64 ((Arg.imm d).val e.V iw)) := hok1
+            have honC : cLaneOn actC (g + fImm d) = true := by rw [← actOK_on ha]; exact hon'
+            refine ⟨vC, ?_, hokv⟩
+            rw [collShuffleLaneC_of_target hnonFill hownC (ha1_eq ▸ ha1C), u64_imm_toNat hiw64 hd_lt, hTgt, hin]
+            exact collShuffleLaneC_tail_ok (fill := false) (Int.natCast_nonneg _) (Int.ofNat_lt.mpr (hLt d hin)) (by simpa using honC) (by simpa using hvC)
+          · simp only [Bool.eq_false_iff.mpr hon', Bool.false_eq_true, ↓reduceIte] at hB1''; exact (sm_unsup_ok hB1'').elim
+        · have hinf := Bool.eq_false_iff.mpr hin
+          simp only [hinf, Bool.false_eq_true, ↓reduceIte] at hB1''; obtain ⟨rfl, rfl⟩ := sm_pure_ok hB1''
+          refine ⟨SLe.refl _, fun e _ actC ha => ?_⟩
+          obtain ⟨-, -, -, ownC, hownC, hokOwn⟩ := sm_argMsg_ok ha hOwn
+          obtain ⟨-, -, -, a1C, ha1C, hok1⟩ := sm_argMsg_ok ha hA1
+          have ha1_eq : a1C = .int iw (Int.u64 ((Arg.imm d).val e.V iw)) := hok1
+          refine ⟨ownC, ?_, hokOwn⟩
+          rw [collShuffleLaneC_of_target hnonFill hownC (ha1_eq ▸ ha1C), u64_imm_toNat hiw64 hd_lt, hTgt, hinf]; rfl
+      | node ni =>
+        dsimp only at hB1'
+        obtain ⟨idx64, s2, hZ, hC⟩ := sm_bind_ok hB1'
+        obtain ⟨inR, s3, hCmp, hD⟩ := sm_bind_ok hC
+        obtain ⟨tg, s4, hBin, hE⟩ := sm_bind_ok hD
+        obtain ⟨p, s5, hSel, hF⟩ := sm_bind_ok hE
+        obtain ⟨impA, s6, hImp, hG⟩ := sm_bind_ok hF
+        obtain ⟨_, s7, hOb, hIte⟩ := sm_bind_ok hG
+        obtain ⟨leZ, hvZ⟩ := zext_toNat_u64 hiw0 hiw64 hZ
+        obtain ⟨leC, hvC'⟩ := hInR idx64 inR s2 s3 hCmp
+        obtain ⟨leA, hvA⟩ := hSym idx64 tg s3 s4 hBin
+        obtain ⟨leSel, hSelOK⟩ := selectActiveLane_arg0_ok hW32 hal_mem hSel
+        obtain ⟨leImp, hImpOK⟩ := sm_imp_ok hImp
+        obtain ⟨leOb, hObOK⟩ := sm_oblige_ok hOb
+        have leIte : SLe s7 s' := (iteSV_ok_side (e := ⟨fun _ => { w := 1, bv := 0#1 }, fun _ => 0, fun _ => 0⟩) true hIte).1
+        refine ⟨leZ.trans (leC.trans (leA.trans (leSel.trans (leImp.trans (leOb.trans leIte))))), fun e hge actC ha => ?_⟩
+        obtain ⟨-, -, -, ownC, hownC, hokOwn⟩ := sm_argMsg_ok ha hOwn
+        obtain ⟨-, -, -, a1C, ha1C, hok1⟩ := sm_argMsg_ok ha hA1
+        have ha1_eq : a1C = .int iw (Int.u64 ((Arg.node ni).val e.V iw)) := hok1
+        have hgeOb := hge.mono leIte; have hgeImp := hgeOb.mono leOb; have hgeSel := hgeImp.mono leImp
+        have hgeBin := hgeSel.mono leSel; have hgeCmp := hgeBin.mono leA; have hgeZ := hgeCmp.mono leC
+        have hd_eq : (Int.u64 ((Arg.node ni).val e.V iw)).toNat = (idx64.val e.V 64).toNat := by
+          rw [u64_toNat hiw64, hvZ e hgeZ]
+        have hinR_iff := hvC' e hgeCmp
+        by_cases hin : inRange (idx64.val e.V 64).toNat = true
+        · have htrue : holds e.V inR := hinR_iff.mpr hin
+          obtain ⟨hhit, hval⟩ := hSelOK e hgeSel actC ha
+          obtain ⟨sl, hsl, htg⟩ := hhit.mp ((hImpOK e hgeImp).mp (hObOK e hgeOb) htrue)
+          obtain ⟨vC, hvC, hokv⟩ := hval sl hsl htg
+          have hsl_bd := (hal_mem sl).mp hsl
+          obtain ⟨honC, hvC'⟩ := cOn_cArg_of_mem hactSz ha hgW hsl_bd hvC
+          have htg_eq : fImm (idx64.val e.V 64).toNat = sl - g := (hvA e hgeBin hin).symm.trans htg
+          refine ⟨vC, ?_, iteSV_ok_left hIte hge htrue hokv⟩
+          rw [collShuffleLaneC_of_target hnonFill hownC (ha1_eq ▸ ha1C), hd_eq, hTgt, hin, htg_eq]
+          exact collShuffleLaneC_tail_ok (fill := false) (Int.natCast_nonneg _) (Int.ofNat_lt.mpr (by omega)) (by simpa using honC) (by simpa using hvC')
+        · have hinf := Bool.eq_false_iff.mpr hin
+          refine ⟨ownC, ?_, iteSV_ok_right hIte hge (fun h => hin (hinR_iff.mp h)) hokOwn⟩
+          rw [collShuffleLaneC_of_target hnonFill hownC (ha1_eq ▸ ha1C), hd_eq, hTgt, hinf]; rfl
+  | _ => exact (sm_unsup_ok hB1).elim
+
+private theorem fillModulo_ok {act : Array (Option (Array SV))} {W l m0 : Nat}
+    {s s2 : SS} (hM0 : (fillModulo act W l).run s = .ok (m0, s2)) :
     s2 = s ∧ ∀ (e : SEnv) (actC : Array (Option (Array Val))), ActOK e.V act actC →
       cFillMod actC W l = .ok m0 := by
   unfold fillModulo at hM0
   rcases hactl : act[l]? with _ | (_ | a)
   · rw [hactl] at hM0; obtain ⟨rfl, rfl⟩ := sm_pure_ok hM0
     refine ⟨rfl, fun e actC ha => ?_⟩
-    unfold cFillMod; have h1' := actOK_on ha l; rw [hactl] at h1'
+    unfold cFillMod; have h1' := actOK_on ha l; unfold symLaneOn cLaneOn at h1'; rw [hactl] at h1'
     split at h1' <;> simp_all <;> rfl
   · rw [hactl] at hM0; obtain ⟨rfl, rfl⟩ := sm_pure_ok hM0
     refine ⟨rfl, fun e actC ha => ?_⟩
-    unfold cFillMod; have h1' := actOK_on ha l; rw [hactl] at h1'
+    unfold cFillMod; have h1' := actOK_on ha l; unfold symLaneOn cLaneOn at h1'; rw [hactl] at h1'
     split at h1' <;> simp_all <;> rfl
   · rw [hactl] at hM0; dsimp only at hM0
     by_cases hgt3 : a.size > 3
@@ -548,7 +611,7 @@ private theorem fillModulo_ok {act : Array (Option (Array SV))} (hactSz : act.si
             have hok3 := SVsOK.getElem hok 3 (by simp; omega) (by simp; omega)
             rw [getElem!_pos a 3 (by omega)] at ha3; simp only [Array.getElem_toList, ha3] at hok3
             have hcarg3 : cArg actC l 3 = .ok (.int mw (Int.u64 ((Arg.imm m0).val e.V mw))) := by
-              unfold cArg; rw [h2']; dsimp only; rw [Array.getElem?_eq_getElem (by omega), hok3]; rfl
+              unfold cArg cArgMsg; rw [h2']; dsimp only; rw [Array.getElem?_eq_getElem (by omega), hok3]; rfl
             rw [hcarg3, r_bind_ok, index, u64_imm_toNat hmw64 hmv_lt]; rfl
       | _ => rw [ha3] at hM0; exact (sm_unsup_ok hM0).elim
     · simp only [hgt3, ↓reduceIte] at hM0; obtain ⟨rfl, rfl⟩ := sm_pure_ok hM0
@@ -556,55 +619,27 @@ private theorem fillModulo_ok {act : Array (Option (Array SV))} (hactSz : act.si
       obtain ⟨_, ac, h2', hlen, _⟩ := actOK_lane_some ha hactl
       unfold cFillMod; rw [h2']; dsimp only; simp only [show ¬ ac.size > 3 by omega, ↓reduceIte]; rfl
 
-private theorem fillRead_ok {act : Array (Option (Array SV))} {g W : Nat} {si : Int} {fill : Bool}
-    {res : SV} {s s' : SS}
-    (hB2' : (if (0 ≤ si && si < W && (act[g + si.toNat]?.getD none).isSome) = true then
-      symArg act (g + si.toNat) (if fill then 1 else 0)
-    else unsup "SIMD shuffle_and_fill reads inactive or out-of-range lane" : SM SV).run s = .ok (res, s')) :
-    s' = s ∧ 0 ≤ si ∧ si < (W : Int) ∧
-    ∀ (e : SEnv) (actC : Array (Option (Array Val))), ActOK e.V act actC →
-      cOn actC (g + si.toNat) = true ∧
-      ∃ vC : Val, cArg actC (g + si.toNat) (if fill then 1 else 0) = .ok vC ∧ SVOK e.V res vC := by
-  by_cases hsf : (0 ≤ si && si < W && (act[g + si.toNat]?.getD none).isSome) = true
-  · simp only [hsf, ↓reduceIte] at hB2'
-    have hsR := arg_pure_state hB2'; subst hsR
-    simp only [Bool.and_eq_true, decide_eq_true_eq] at hsf
-    refine ⟨rfl, hsf.1.1, hsf.1.2, fun e actC ha => ?_⟩
-    obtain ⟨-, -, -, vC, hvC, hokv⟩ := sm_arg_ok ha hB2'
-    exact ⟨by unfold cOn; rw [← actOK_on ha]; exact hsf.2, vC, hvC, hokv⟩
-  · simp only [hsf] at hB2'; exact (sm_unsup_ok hB2').elim
-
 private theorem symCollFillLane_ok {c : Coll} {act : Array (Option (Array SV))}
-    (hactSz : act.size = SIMD)
-    {g W : Nat} (_hW32 : W ≤ SIMD) (_hgW : g + W ≤ SIMD)
-    {alanes : List Nat} {l : Nat} (hl_lt : l < SIMD)
-    {own res : SV} {s s' : SS}
+    {g W : Nat} {alanes : List Nat} {l : Nat} {own res : SV} {s s' : SS}
     (hOwn : (symArg act l 0).run s = .ok (own, s))
     (hck_f : (match c.kind with | .fillUp _ | .fillDown _ => true | _ => false) = true)
     (hRes : (symCollShuffleLane c act g W alanes own l).run s = .ok (res, s')) :
     SLe s s' ∧
     ∀ e, Good e s' → ∀ actC : Array (Option (Array Val)), ActOK e.V act actC →
       ∃ vC : Val, collShuffleLaneC c actC g W l = .ok { val := vC } ∧ SVOK e.V res vC := by
-  have hbody : ∀ (isUp : Bool) (cf : Bool), c.kind = (if isUp then .fillUp cf else .fillDown cf) →
+  have hbody : ∀ (isUp cf : Bool), c.kind = (if isUp then .fillUp cf else .fillDown cf) →
       SLe s s' ∧ ∀ e, Good e s' → ∀ actC : Array (Option (Array Val)), ActOK e.V act actC →
         ∃ vC : Val, collShuffleLaneC c actC g W l = .ok { val := vC } ∧ SVOK e.V res vC := by
     intro isUp cf hck
-    unfold symCollShuffleLane at hRes
     have hck_body : (do
         let .int iw (.imm d) ← symArg act l 2 | unsup "SIMD shuffle_and_fill non-constant delta"
         unless okW iw && d < 2 ^ iw do unsup "SIMD shuffle_and_fill delta"
         let m0 ← fillModulo act W l
-        let m := if m0 == 0 then W else m0
-        let base := (l - g) / m * m
-        let kk := (l - g) - base
-        let (si, fill) : Int × Bool :=
-          if isUp then
-            if kk ≥ d then (((base + kk - d : Nat) : Int), false) else ((base : Int) + kk - d + m, true)
-          else
-            if kk + d < m then (((base + kk + d : Nat) : Int), false) else ((base : Int) + kk + d - m, true)
-        if 0 ≤ si && si < W && (act[g + si.toNat]?.getD none).isSome then
+        let (si, fill) := fillLaneTarget isUp W (l - g) d m0
+        if 0 ≤ si && si < W && symLaneOn act (g + si.toNat) then
           symArg act (g + si.toNat) (if fill then 1 else 0)
         else unsup "SIMD shuffle_and_fill reads inactive or out-of-range lane").run s = .ok (res, s') := by
+      unfold symCollShuffleLane at hRes
       cases isUp <;> simp only [↓reduceIte, Bool.false_eq_true] at hck ⊢ <;> rw [hck] at hRes <;> exact hRes
     obtain ⟨sv2, s1, hA2, hB1⟩ := sm_bind_ok hck_body
     have hs1 := arg_pure_state hA2; subst s1
@@ -613,284 +648,45 @@ private theorem symCollFillLane_ok {c : Coll} {act : Array (Option (Array SV))}
       cases ia with
       | node _ => exact (sm_unsup_ok hB1).elim
       | imm d =>
-        dsimp only at hB1
-        obtain ⟨hdcond, hB1'⟩ := sm_ite_unsup_ok hB1
+        dsimp only at hB1; obtain ⟨hdcond, hB1'⟩ := sm_ite_unsup_ok hB1
         simp only [Bool.and_eq_true, okW, decide_eq_true_eq] at hdcond
         obtain ⟨⟨_, hiw64⟩, hd_lt⟩ := hdcond
         obtain ⟨m0, s2, hM0, hB2⟩ := sm_bind_ok hB1'
-        obtain ⟨hs2, hm0C⟩ := fillModulo_ok hactSz hl_lt hM0; subst s2
-        let m := if m0 == 0 then W else m0
-        let base := (l - g) / m * m
-        let kk := (l - g) - base
-        let sf : Int × Bool :=
-          if isUp then
-            if kk ≥ d then (((base + kk - d : Nat) : Int), false) else ((base : Int) + kk - d + m, true)
-          else
-            if kk + d < m then (((base + kk + d : Nat) : Int), false) else ((base : Int) + kk + d - m, true)
-        obtain ⟨hsR, hlo, hhi, hread⟩ := fillRead_ok (si := sf.1) (fill := sf.2) hB2; subst hsR
-        refine ⟨SLe.refl _, fun e _ actC ha => ?_⟩
-        obtain ⟨-, -, -, ownC, hownC, _⟩ := sm_arg_ok ha hOwn
-        obtain ⟨-, -, -, a2C, ha2C, hok2⟩ := sm_arg_ok ha hA2
-        obtain ⟨honC, vC, hvC, hokv⟩ := hread e actC ha
-        have ha2_eq : a2C = .int iw (Int.u64 ((Arg.imm d).val e.V iw)) := hok2
-        have hd_u64 := u64_imm_toNat hiw64 hd_lt e.V
-        refine ⟨vC, ?_, hokv⟩
-        unfold collShuffleLaneC
-        cases isUp with
-        | true =>
-          simp only [↓reduceIte] at hck
-          rw [hck]; dsimp only
-          rw [hownC, r_bind_ok, ha2C, ha2_eq, r_bind_ok]
+        obtain ⟨hs2, hm0C⟩ := fillModulo_ok hM0; subst s2
+        let sf := fillLaneTarget isUp W (l - g) d m0
+        by_cases hsf : (0 ≤ sf.1 && sf.1 < W && symLaneOn act (g + sf.1.toNat)) = true
+        · simp only [sf, hsf, ↓reduceIte] at hB2
+          have hsR := arg_pure_state hB2; subst hsR
+          simp only [Bool.and_eq_true, decide_eq_true_eq] at hsf
+          refine ⟨SLe.refl _, fun e _ actC ha => ?_⟩
+          obtain ⟨-, -, -, ownC, hownC, _⟩ := sm_argMsg_ok ha hOwn
+          obtain ⟨-, -, -, a2C, ha2C, hok2⟩ := sm_argMsg_ok ha hA2
+          obtain ⟨-, -, -, vC, hvC, hokv⟩ := sm_argMsg_ok ha hB2
+          have ha2_eq : a2C = .int iw (Int.u64 ((Arg.imm d).val e.V iw)) := hok2
+          have honC : cLaneOn actC (g + sf.1.toNat) = true := by rw [← actOK_on ha]; exact hsf.2
+          refine ⟨vC, ?_, hokv⟩
+          have hlaneC : collShuffleLaneC c actC g W l = (do
+              let own ← cArg actC l 0
+              let d' ← index (← cArg actC l 2)
+              let m' ← cFillMod actC W l
+              let (si, fill) := fillLaneTarget isUp W (l - g) d' m'
+              if 0 ≤ si ∧ si < W ∧ cLaneOn actC (g + si.toNat) = true then
+                pure { val := ← cArg actC (g + si.toNat) (if fill then 1 else 0) }
+              else pure { val := ← (if fill && cf then cArg actC l 1 else pure own), inactive := true }) := by
+            unfold collShuffleLaneC
+            cases isUp <;> simp only [↓reduceIte, Bool.false_eq_true] at hck ⊢ <;>
+              rw [hck] <;> simp only [pure_bind] <;> rfl
+          rw [hlaneC]; dsimp only [cArg]; rw [hownC, r_bind_ok, ha2C, ha2_eq, r_bind_ok]
           change (Except.ok (Int.u64 ((Arg.imm d).val e.V iw)).toNat >>= _) = _
-          rw [hd_u64, r_bind_ok, hm0C e actC ha, r_bind_ok]
-          change (pure (if kk ≥ d then some _ else some _) >>= _) = _
-          rw [pure_bind]
-          by_cases hcond : kk ≥ d
-          · simp only [sf, hcond, ↓reduceIte] at hlo hhi honC hvC ⊢
-            exact collShuffleLaneC_tail_ok (fill := false) hlo hhi honC hvC
-          · simp only [sf, hcond, ↓reduceIte] at hlo hhi honC hvC ⊢
-            exact collShuffleLaneC_tail_ok (fill := true) hlo hhi honC hvC
-        | false =>
-          simp only [Bool.false_eq_true, ↓reduceIte] at hck
-          rw [hck]; dsimp only
-          rw [hownC, r_bind_ok, ha2C, ha2_eq, r_bind_ok]
-          change (Except.ok (Int.u64 ((Arg.imm d).val e.V iw)).toNat >>= _) = _
-          rw [hd_u64, r_bind_ok, hm0C e actC ha, r_bind_ok]
-          change (pure (if kk + d < m then some _ else some _) >>= _) = _
-          rw [pure_bind]
-          by_cases hcond : kk + d < m
-          · simp only [sf, hcond, Bool.false_eq_true, ↓reduceIte] at hlo hhi honC hvC ⊢
-            exact collShuffleLaneC_tail_ok (fill := false) hlo hhi honC hvC
-          · simp only [sf, hcond, Bool.false_eq_true, ↓reduceIte] at hlo hhi honC hvC ⊢
-            exact collShuffleLaneC_tail_ok (fill := true) hlo hhi honC hvC
-    | flt _ _ | ptr _ _ _ | vec _ | agg _ | unset => exact (sm_unsup_ok hB1).elim
+          rw [u64_imm_toNat hiw64 hd_lt, r_bind_ok, hm0C e actC ha, r_bind_ok]
+          exact collShuffleLaneC_tail_ok (si := sf.1) (fill := sf.2) hsf.1.1 hsf.1.2 honC hvC
+        · simp only [sf, Bool.eq_false_iff.mpr hsf, Bool.false_eq_true, ↓reduceIte] at hB2
+          exact (sm_unsup_ok hB2).elim
+    | _ => exact (sm_unsup_ok hB1).elim
   cases hck : c.kind with
   | fillUp cf => exact hbody true cf hck
   | fillDown cf => exact hbody false cf hck
   | _ => rw [hck] at hck_f; cases hck_f
-
-private theorem cOn_cArg_of_mem {act : Array (Option (Array SV))} (hactSz : act.size = SIMD)
-    {actC : Array (Option (Array Val))} {V : Nat → PBV} (ha : ActOK V act actC)
-    {g W sl : Nat} (hgW : g + W ≤ SIMD) {vC : Val}
-    (hsl : g ≤ sl ∧ sl < g + W ∧ (act[sl]!).isSome = true) (hvC : cArg actC sl 0 = .ok vC) :
-    cOn actC (g + (sl - g)) = true ∧ cArg actC (g + (sl - g)) 0 = .ok vC := by
-  have hsl_eq : g + (sl - g) = sl := by omega
-  rw [hsl_eq]; refine ⟨?_, hvC⟩
-  unfold cOn; rw [← actOK_on ha]
-  simp only [Array.getElem?_eq_getElem (by omega : sl < act.size), Option.getD_some]
-  rw [← getElem!_pos act sl (by omega)]; exact hsl.2.2
-
-private theorem symCollShuffleNode_ok {c : Coll} {act : Array (Option (Array SV))}
-    (hactSz : act.size = SIMD)
-    {g W : Nat} (hW32 : W ≤ SIMD) (hgW : g + W ≤ SIMD)
-    {l0 : Nat} {rest : List Nat}
-    (hal_mem : ∀ l, l ∈ l0 :: rest ↔ g ≤ l ∧ l < g + W ∧ (act[l]!).isSome = true)
-    {l iw ni : Nat} (hiw0 : 0 < iw) (hiw64 : iw ≤ 64) {own res : SV} {s s2 s3 s' : SS}
-    (hOwn : (symArg act l 0).run s = .ok (own, s))
-    (hA1 : (symArg act l 1).run s = .ok (.int iw (.node ni), s))
-    {fImm : Nat → Nat} {idx64 tg : Arg} {eOut : String}
-    (hfImm_ok : ∀ (iw d : Nat) (_e : SEnv) (actC : Array (Option (Array Val))) (ownC vC : Val) (u : UInt64),
-      u.toNat = d → fImm d < W → cArg actC l 0 = .ok ownC → cArg actC l 1 = .ok (.int iw u) →
-      cOn actC (g + fImm d) = true → cArg actC (g + fImm d) 0 = .ok vC →
-      collShuffleLaneC c actC g W l = .ok { val := vC })
-    (hZ : (zextTo64 iw (.node ni)).run s = .ok (idx64, s2))
-    (leF : SLe s2 s3)
-    (hvF : ∀ (e : SEnv), Good e s3 → (tg.val e.V 64).toNat = fImm (idx64.val e.V 64).toNat)
-    (hRest : (do
-      let (v, hit) ← selectActiveLane g tg (l0 :: rest) (symArg act · 0)
-      oblige hit eOut
-      pure v).run s3 = .ok (res, s')) :
-    SLe s s' ∧
-    ∀ e, Good e s' → ∀ actC : Array (Option (Array Val)), ActOK e.V act actC →
-      ∃ vC : Val, collShuffleLaneC c actC g W l = .ok { val := vC } ∧ SVOK e.V res vC := by
-  obtain ⟨p, s4, hSel, hE⟩ := sm_bind_ok hRest
-  obtain ⟨u, s5, hOb, hPut⟩ := sm_bind_ok hE
-  obtain ⟨rfl, rfl⟩ := sm_pure_ok hPut
-  obtain ⟨leZ, hvZ⟩ := zext_toNat_u64 hiw0 hiw64 hZ
-  obtain ⟨leSel, hSelOK⟩ := selectActiveLane_arg0_ok hactSz hW32 hgW hal_mem hSel
-  obtain ⟨leOb, hObOK⟩ := sm_oblige_ok hOb
-  refine ⟨leZ.trans (leF.trans (leSel.trans leOb)), fun e hge actC ha => ?_⟩
-  obtain ⟨-, -, -, ownC, hownC, _⟩ := sm_arg_ok ha hOwn
-  obtain ⟨-, -, -, a1C, ha1C, hok1⟩ := sm_arg_ok ha hA1
-  have ha1_eq : a1C = .int iw (Int.u64 ((Arg.node ni).val e.V iw)) := hok1
-  have hgeSel := hge.mono leOb; have hgeF := hgeSel.mono leSel; have hgeZ := hgeF.mono leF
-  obtain ⟨hhit, hval⟩ := hSelOK e hgeSel actC ha
-  obtain ⟨sl, hsl, htg⟩ := hhit.mp (hObOK e hge)
-  obtain ⟨vC, hvC, hokv⟩ := hval sl hsl htg
-  have hsl_bd := (hal_mem sl).mp hsl
-  obtain ⟨honC, hvC'⟩ := cOn_cArg_of_mem hactSz ha hgW hsl_bd hvC
-  have htg_eq : fImm (Int.u64 ((Arg.node ni).val e.V iw)).toNat = sl - g := by
-    rw [u64_toNat hiw64, ← hvZ e hgeZ, ← hvF e hgeF, htg]
-  rw [← htg_eq] at honC hvC'
-  exact ⟨vC, hfImm_ok iw _ e actC ownC vC _ rfl (by omega) hownC (ha1_eq ▸ ha1C) honC hvC', hokv⟩
-
-private theorem symCollShuffleUncond_ok {c : Coll} {act : Array (Option (Array SV))}
-    {g W : Nat} {l : Nat} {own res : SV} {s s' : SS}
-    (hOwn : (symArg act l 0).run s = .ok (own, s))
-    {fImm : Nat → Nat} {condImm : Nat → Bool} {nodeBody : Nat → Arg → SM SV}
-    {eOp eW eImm eOut : String}
-    (hcondImm : ∀ d, condImm d = true → fImm d < W ∧ (act[g + fImm d]?.getD none).isSome = true)
-    (hfImm_ok : ∀ (iw d : Nat) (_e : SEnv) (actC : Array (Option (Array Val))) (ownC vC : Val) (u : UInt64),
-      u.toNat = d → fImm d < W → cArg actC l 0 = .ok ownC → cArg actC l 1 = .ok (.int iw u) →
-      cOn actC (g + fImm d) = true → cArg actC (g + fImm d) 0 = .ok vC →
-      collShuffleLaneC c actC g W l = .ok { val := vC })
-    (hNode : ∀ iw ni, 0 < iw → iw ≤ 64 →
-      (symArg act l 1).run s = .ok (.int iw (.node ni), s) →
-      (nodeBody iw (.node ni)).run s = .ok (res, s') →
-      SLe s s' ∧ ∀ e, Good e s' → ∀ actC : Array (Option (Array Val)), ActOK e.V act actC →
-        ∃ vC : Val, collShuffleLaneC c actC g W l = .ok { val := vC } ∧ SVOK e.V res vC)
-    (hRun : (do
-      let .int iw ia ← symArg act l 1 | unsup eOp
-      unless okW iw do unsup eW
-      match ia with
-      | .imm d =>
-        unless d < 2 ^ iw do unsup eImm
-        if condImm d then symArg act (g + fImm d) 0
-        else unsup eOut
-      | _ => nodeBody iw ia).run s = .ok (res, s')) :
-    SLe s s' ∧
-    ∀ e, Good e s' → ∀ actC : Array (Option (Array Val)), ActOK e.V act actC →
-      ∃ vC : Val, collShuffleLaneC c actC g W l = .ok { val := vC } ∧ SVOK e.V res vC := by
-  obtain ⟨sv1, s1, hA1, hB1⟩ := sm_bind_ok hRun
-  have hs1 := arg_pure_state hA1; subst hs1
-  cases sv1 with
-  | int iw ia =>
-    dsimp only at hB1
-    obtain ⟨hokw, hB1'⟩ := sm_ite_unsup_ok hB1
-    simp only [okW, Bool.and_eq_true, decide_eq_true_eq] at hokw; obtain ⟨hiw0, hiw64⟩ := hokw
-    cases ia with
-    | imm d =>
-      dsimp only at hB1'
-      obtain ⟨hd_lt, hB1''⟩ := sm_ite_unsup_ok hB1'
-      by_cases hin : condImm d = true
-      · simp only [hin, ↓reduceIte] at hB1''
-        have hsR := arg_pure_state hB1''; subst hsR
-        obtain ⟨hflt, hon'⟩ := hcondImm d hin
-        refine ⟨SLe.refl _, fun e _ actC ha => ?_⟩
-        obtain ⟨-, -, -, ownC, hownC, _⟩ := sm_arg_ok ha hOwn
-        obtain ⟨-, -, -, a1C, ha1C, hok1⟩ := sm_arg_ok ha hA1
-        obtain ⟨-, -, -, vC, hvC, hokv⟩ := sm_arg_ok ha hB1''
-        have ha1_eq : a1C = .int iw (Int.u64 ((Arg.imm d).val e.V iw)) := hok1
-        have honC : cOn actC (g + fImm d) = true := by unfold cOn; rw [← actOK_on ha]; exact hon'
-        exact ⟨vC, hfImm_ok iw d e actC ownC vC _ (u64_imm_toNat hiw64 hd_lt e.V) hflt hownC (ha1_eq ▸ ha1C) honC hvC, hokv⟩
-      · simp only [Bool.eq_false_iff.mpr hin, Bool.false_eq_true, ↓reduceIte] at hB1''; exact (sm_unsup_ok hB1'').elim
-    | node ni => exact hNode iw ni hiw0 hiw64 hA1 hB1'
-  | _ => exact (sm_unsup_ok hB1).elim
-
-private theorem symCollShuffleCond_ok {c : Coll} {act : Array (Option (Array SV))}
-    (hactSz : act.size = SIMD)
-    {g W : Nat} (hW32 : W ≤ SIMD) (hgW : g + W ≤ SIMD)
-    {l0 : Nat} {rest : List Nat}
-    (hal_mem : ∀ l, l ∈ l0 :: rest ↔ g ≤ l ∧ l < g + W ∧ (act[l]!).isSome = true)
-    {l : Nat} {own res : SV} {s s' : SS}
-    (hOwn : (symArg act l 0).run s = .ok (own, s))
-    {inRange : Nat → Prop} [DecidablePred inRange]
-    {fImm gSrc : Nat → Nat} {cmpOp : Symb.Op} {cmpRhs : Nat} {binOp : Symb.Op}
-    {eOp eW eImm eOut : String}
-    (hgSrc : ∀ d, gSrc d = g + fImm d)
-    (hcmp_op : cmpOp ≠ .var) (hbin_op : binOp ≠ .var)
-    (hcmp_spec : ∀ (idx64 : Arg) (e : SEnv) (inR : Arg),
-      inR.val e.V 1 = ({ op := cmpOp, w := 1, aw := 64, a := idx64, b := .imm cmpRhs } : Node).sem 0 (fun _ => 0) e.V →
-      (holds e.V inR ↔ inRange (idx64.val e.V 64).toNat))
-    (hbin_spec : ∀ (idx64 tg : Arg) (e : SEnv), inRange (idx64.val e.V 64).toNat →
-      tg.val e.V 64 = ({ op := binOp, w := 64, a := .imm (l - g), b := idx64 } : Node).sem 0 (fun _ => 0) e.V →
-      (tg.val e.V 64).toNat = fImm (idx64.val e.V 64).toNat)
-    (hfIn_ok : ∀ (iw d : Nat) (actC : Array (Option (Array Val))) (ownC vC : Val) (u : UInt64),
-      u.toNat = d → inRange d → fImm d < W → cArg actC l 0 = .ok ownC → cArg actC l 1 = .ok (.int iw u) →
-      cOn actC (g + fImm d) = true → cArg actC (g + fImm d) 0 = .ok vC →
-      collShuffleLaneC c actC g W l = .ok { val := vC })
-    (hfOut_ok : ∀ (iw d : Nat) (actC : Array (Option (Array Val))) (ownC : Val) (u : UInt64),
-      u.toNat = d → ¬ inRange d → cArg actC l 0 = .ok ownC → cArg actC l 1 = .ok (.int iw u) →
-      collShuffleLaneC c actC g W l = .ok { val := ownC })
-    (hfImm_lt : ∀ d, inRange d → fImm d < W)
-    (hRun : (do
-      let .int iw ia ← symArg act l 1 | unsup eOp
-      unless okW iw do unsup eW
-      match ia with
-      | .imm d =>
-        unless d < 2 ^ iw do unsup eImm
-        if inRange d then
-          if (act[gSrc d]?.getD none).isSome then symArg act (gSrc d) 0
-          else unsup eOut
-        else pure own
-      | _ =>
-        let idx64 ← zextTo64 iw ia
-        let inR ← cmp cmpOp 64 idx64 (.imm cmpRhs)
-        let tg ← bin binOp 64 (.imm (l - g)) idx64
-        let (v, hit) ← selectActiveLane g tg (l0 :: rest) (symArg act · 0)
-        oblige (← liftD (·.imp inR hit)) eOut
-        iteSV inR v own).run s = .ok (res, s')) :
-    SLe s s' ∧
-    ∀ e, Good e s' → ∀ actC : Array (Option (Array Val)), ActOK e.V act actC →
-      ∃ vC : Val, collShuffleLaneC c actC g W l = .ok { val := vC } ∧ SVOK e.V res vC := by
-  obtain ⟨sv1, s1, hA1, hB1⟩ := sm_bind_ok hRun
-  have hs1 := arg_pure_state hA1; subst hs1
-  cases sv1 with
-  | int iw ia =>
-    dsimp only at hB1
-    obtain ⟨hokw, hB1'⟩ := sm_ite_unsup_ok hB1
-    simp only [okW, Bool.and_eq_true, decide_eq_true_eq] at hokw; obtain ⟨hiw0, hiw64⟩ := hokw
-    cases ia with
-    | imm d =>
-      dsimp only at hB1'
-      obtain ⟨hd_lt, hB1''⟩ := sm_ite_unsup_ok hB1'
-      by_cases hin : inRange d
-      · simp only [hin, ↓reduceIte, hgSrc d] at hB1''
-        by_cases hon' : (act[g + fImm d]?.getD none).isSome = true
-        · simp only [hon', ↓reduceIte] at hB1''
-          have hsR := arg_pure_state hB1''; subst hsR
-          refine ⟨SLe.refl _, fun e _ actC ha => ?_⟩
-          obtain ⟨-, -, -, ownC, hownC, _⟩ := sm_arg_ok ha hOwn
-          obtain ⟨-, -, -, a1C, ha1C, hok1⟩ := sm_arg_ok ha hA1
-          obtain ⟨-, -, -, vC, hvC, hokv⟩ := sm_arg_ok ha hB1''
-          have ha1_eq : a1C = .int iw (Int.u64 ((Arg.imm d).val e.V iw)) := hok1
-          have honC : cOn actC (g + fImm d) = true := by unfold cOn; rw [← actOK_on ha]; exact hon'
-          exact ⟨vC, hfIn_ok iw d actC ownC vC _ (u64_imm_toNat hiw64 hd_lt e.V) hin (hfImm_lt d hin) hownC (ha1_eq ▸ ha1C) honC hvC, hokv⟩
-        · simp only [hon'] at hB1''; exact (sm_unsup_ok hB1'').elim
-      · simp only [hin, ↓reduceIte] at hB1''; obtain ⟨rfl, rfl⟩ := sm_pure_ok hB1''
-        refine ⟨SLe.refl _, fun e _ actC ha => ?_⟩
-        obtain ⟨-, -, -, ownC, hownC, hokOwn⟩ := sm_arg_ok ha hOwn
-        obtain ⟨-, -, -, a1C, ha1C, hok1⟩ := sm_arg_ok ha hA1
-        have ha1_eq : a1C = .int iw (Int.u64 ((Arg.imm d).val e.V iw)) := hok1
-        exact ⟨ownC, hfOut_ok iw d actC ownC _ (u64_imm_toNat hiw64 hd_lt e.V) hin hownC (ha1_eq ▸ ha1C), hokOwn⟩
-    | node ni =>
-      dsimp only at hB1'
-      obtain ⟨idx64, s2, hZ, hC⟩ := sm_bind_ok hB1'
-      obtain ⟨inR, s3, hCmp, hD⟩ := sm_bind_ok hC
-      obtain ⟨tg, s4, hBin, hE⟩ := sm_bind_ok hD
-      obtain ⟨p, s5, hSel, hF⟩ := sm_bind_ok hE
-      obtain ⟨impA, s6, hImp, hG⟩ := sm_bind_ok hF
-      obtain ⟨u, s7, hOb, hIte⟩ := sm_bind_ok hG
-      obtain ⟨leZ, hvZ⟩ := zext_toNat_u64 hiw0 hiw64 hZ
-      obtain ⟨leC, hvC'⟩ := sm_cmp_ok hcmp_op hCmp
-      obtain ⟨leA, hvA⟩ := sm_bin_ok hbin_op hBin
-      obtain ⟨leSel, hSelOK⟩ := selectActiveLane_arg0_ok hactSz hW32 hgW hal_mem hSel
-      obtain ⟨leImp, hImpOK⟩ := sm_imp_ok hImp
-      obtain ⟨leOb, hObOK⟩ := sm_oblige_ok hOb
-      have leIte : SLe s7 s' := (iteSV_ok_side (e := ⟨fun _ => { w := 1, bv := 0#1 }, fun _ => 0, fun _ => 0⟩) true hIte).1
-      refine ⟨leZ.trans (leC.trans (leA.trans (leSel.trans (leImp.trans (leOb.trans leIte))))), fun e hge actC ha => ?_⟩
-      obtain ⟨-, -, -, ownC, hownC, hokOwn⟩ := sm_arg_ok ha hOwn
-      obtain ⟨-, -, -, a1C, ha1C, hok1⟩ := sm_arg_ok ha hA1
-      have ha1_eq : a1C = .int iw (Int.u64 ((Arg.node ni).val e.V iw)) := hok1
-      have hgeOb := hge.mono leIte; have hgeImp := hgeOb.mono leOb; have hgeSel := hgeImp.mono leImp
-      have hgeBin := hgeSel.mono leSel; have hgeCmp := hgeBin.mono leA; have hgeZ := hgeCmp.mono leC
-      have hd_eq : (Int.u64 ((Arg.node ni).val e.V iw)).toNat = (idx64.val e.V 64).toNat := by
-        rw [u64_toNat hiw64, hvZ e hgeZ]
-      have hinR_iff := hcmp_spec idx64 e inR (hvC' e hgeCmp)
-      by_cases hin : inRange (idx64.val e.V 64).toNat
-      · have htrue : holds e.V inR := hinR_iff.mpr hin
-        obtain ⟨hhit, hval⟩ := hSelOK e hgeSel actC ha
-        obtain ⟨sl, hsl, htg⟩ := hhit.mp ((hImpOK e hgeImp).mp (hObOK e hgeOb) htrue)
-        obtain ⟨vC, hvC, hokv⟩ := hval sl hsl htg
-        have hsl_bd := (hal_mem sl).mp hsl
-        obtain ⟨honC, hvC'⟩ := cOn_cArg_of_mem hactSz ha hgW hsl_bd hvC
-        have htg_eq : fImm (idx64.val e.V 64).toNat = sl - g := (hbin_spec idx64 tg e hin (hvA e hgeBin)).symm.trans htg
-        rw [← htg_eq] at honC hvC'
-        exact ⟨vC, hfIn_ok iw _ actC ownC vC _ hd_eq hin (hfImm_lt _ hin) hownC (ha1_eq ▸ ha1C) honC hvC',
-          iteSV_ok_left hIte hge htrue hokv⟩
-      · exact ⟨ownC, hfOut_ok iw _ actC ownC _ hd_eq hin hownC (ha1_eq ▸ ha1C),
-          iteSV_ok_right hIte hge (fun h => hin (hinR_iff.mp h)) hokOwn⟩
-  | _ => exact (sm_unsup_ok hB1).elim
 
 private theorem symCollShuffleLane_ok {c : Coll} {act : Array (Option (Array SV))}
     (hactSz : act.size = SIMD)
@@ -901,7 +697,7 @@ private theorem symCollShuffleLane_ok {c : Coll} {act : Array (Option (Array SV)
       | .sync | .mma _ | .reduce _ _ | .scan _ _ _ | .any | .all
       | .ballot _ | .activeMask _ | .isFirst | .broadcastFirst => false
       | _ => true) = true)
-    {l : Nat} (hl_lt : l < SIMD) (hj_lt : l - g < W)
+    {l : Nat} (hj_lt : l - g < W)
     {own res : SV} {s s' : SS}
     (hOwn : (symArg act l 0).run s = .ok (own, s))
     (hRes : (symCollShuffleLane c act g W (l0 :: rest) own l).run s = .ok (res, s')) :
@@ -914,193 +710,136 @@ private theorem symCollShuffleLane_ok {c : Coll} {act : Array (Option (Array SV)
   cases hck : c.kind with
   | sync | mma _ | reduce _ _ | scan _ _ _ | any | all
   | ballot _ | activeMask _ | isFirst | broadcastFirst => rw [hck] at hshuf_true; cases hshuf_true
+  | fillUp _ | fillDown _ => exact symCollFillLane_ok hOwn (by rw [hck]) hRes
   | shuffle | broadcast =>
-    unfold symCollShuffleLane at hRes; rw [hck] at hRes
-    have hfImm : ∀ (iw d : Nat) (e : SEnv) (actC : Array (Option (Array Val))) (ownC vC : Val) (u : UInt64),
-        u.toNat = d → d < W → cArg actC l 0 = .ok ownC → cArg actC l 1 = .ok (.int iw u) →
-        cOn actC (g + d) = true → cArg actC (g + d) 0 = .ok vC →
-        collShuffleLaneC c actC g W l = .ok { val := vC } := fun _ _ _ actC ownC vC u hd hdW hown ha1 hon hv => by
-      unfold collShuffleLaneC; rw [hck]; dsimp only
-      rw [hown, r_bind_ok, ha1, r_bind_ok]; change (Except.ok u.toNat >>= _) = _
-      rw [hd, r_bind_ok, pure_bind]; exact collShuffleLaneC_nat_ok hdW hon hv
-    exact symCollShuffleUncond_ok hOwn (fImm := id)
-      (condImm := fun d => decide (d < W) && (act[g + d]?.getD none).isSome)
-      (fun _ h => by simpa [Bool.and_eq_true, decide_eq_true_eq] using h) hfImm
-      (fun iw ni hiw0 hiw64 hA1 hB => by
-        obtain ⟨idx64, s2, hZ, hRest⟩ := sm_bind_ok hB
-        exact symCollShuffleNode_ok hactSz hW32 hgW hal_mem hiw0 hiw64 hOwn hA1 hfImm hZ (SLe.refl _) (fun _ _ => rfl) hRest)
-      hRes
+    unfold symCollShuffleLane at hRes; simp only [hck, shuffleSpec?] at hRes
+    refine symShuffleBySpec_ok hactSz hW32 hgW hal_mem (by rw [hck]) hOwn hRes ⟨?_, ?_, ?_⟩
+    · intro _; simp [shuffleLaneTarget, hck]
+    · intro h; cases h
+    · intro _ _ _ _ hm; obtain ⟨rfl, rfl⟩ := sm_pure_ok hm; exact ⟨SLe.refl _, fun _ _ => rfl⟩
   | shuffleXor =>
-    unfold symCollShuffleLane at hRes; rw [hck] at hRes
-    have hfImm : ∀ (iw d : Nat) (e : SEnv) (actC : Array (Option (Array Val))) (ownC vC : Val) (u : UInt64),
-        u.toNat = d → (l - g) ^^^ d < W → cArg actC l 0 = .ok ownC → cArg actC l 1 = .ok (.int iw u) →
-        cOn actC (g + ((l - g) ^^^ d)) = true → cArg actC (g + ((l - g) ^^^ d)) 0 = .ok vC →
-        collShuffleLaneC c actC g W l = .ok { val := vC } := fun _ _ _ actC ownC vC u hd hdW hown ha1 hon hv => by
-      unfold collShuffleLaneC; rw [hck]; dsimp only
-      rw [hown, r_bind_ok, ha1, r_bind_ok]; change (Except.ok u.toNat >>= _) = _
-      rw [hd, r_bind_ok, pure_bind]; exact collShuffleLaneC_nat_ok hdW hon hv
-    exact symCollShuffleUncond_ok hOwn (fImm := fun d => (l - g) ^^^ d)
-      (condImm := fun d => decide ((l - g) ^^^ d < W) && (act[g + ((l - g) ^^^ d)]?.getD none).isSome)
-      (fun _ h => by simpa [Bool.and_eq_true, decide_eq_true_eq] using h) hfImm
-      (fun iw ni hiw0 hiw64 hA1 hB => by
-        obtain ⟨idx64, s2, hZ, hC⟩ := sm_bind_ok hB; obtain ⟨tg, s3, hXor, hRest⟩ := sm_bind_ok hC
-        obtain ⟨leF, hvF⟩ := sm_bin_ok (by simp) hXor
-        exact symCollShuffleNode_ok hactSz hW32 hgW hal_mem hiw0 hiw64 hOwn hA1 hfImm hZ leF
-          (fun e hg => by rw [hvF e hg, Node.sem, BitVec.toNat_xor, himm64 (n := l - g) (by omega)]) hRest)
-      hRes
+    unfold symCollShuffleLane at hRes; simp only [hck, shuffleSpec?] at hRes
+    refine symShuffleBySpec_ok hactSz hW32 hgW hal_mem (by rw [hck]) hOwn hRes ⟨?_, ?_, ?_⟩
+    · intro _; simp [shuffleLaneTarget, hck]
+    · intro h; cases h
+    · intro idx64 tg _ _ hm
+      obtain ⟨leF, hvF⟩ := sm_bin_ok (by simp) hm
+      exact ⟨leF, fun e hg => by rw [hvF e hg, Node.sem, BitVec.toNat_xor, himm64 (n := l - g) (by omega)]⟩
   | rotateDown =>
-    unfold symCollShuffleLane at hRes; rw [hck] at hRes
-    have hfImm : ∀ (iw d : Nat) (e : SEnv) (actC : Array (Option (Array Val))) (ownC vC : Val) (u : UInt64),
-        u.toNat = d → (l - g + d) % W < W → cArg actC l 0 = .ok ownC → cArg actC l 1 = .ok (.int iw u) →
-        cOn actC (g + (l - g + d) % W) = true → cArg actC (g + (l - g + d) % W) 0 = .ok vC →
-        collShuffleLaneC c actC g W l = .ok { val := vC } := fun _ _ _ actC ownC vC u hd hdW hown ha1 hon hv => by
-      unfold collShuffleLaneC; rw [hck]; dsimp only
-      rw [hown, r_bind_ok, ha1, r_bind_ok]; change (Except.ok u.toNat >>= _) = _
-      rw [hd, r_bind_ok, pure_bind]; exact collShuffleLaneC_nat_ok hdW hon hv
-    exact symCollShuffleUncond_ok hOwn (fImm := fun d => (l - g + d) % W)
-      (condImm := fun d => (act[g + (l - g + d) % W]?.getD none).isSome)
-      (fun _ h => ⟨Nat.mod_lt _ hW0, h⟩) hfImm
-      (fun iw ni hiw0 hiw64 hA1 hB => by
-        obtain ⟨idx64, s2, hZ, hC⟩ := sm_bind_ok hB; obtain ⟨rem, s3, hRem, hD⟩ := sm_bind_ok hC
-        obtain ⟨sum, s4, hSum, hE⟩ := sm_bind_ok hD; obtain ⟨tg, s5, hTg, hRest⟩ := sm_bind_ok hE
-        obtain ⟨leR, hvR⟩ := sm_bin_ok (by simp) hRem; obtain ⟨leS, hvS⟩ := sm_bin_ok (by simp) hSum
-        obtain ⟨leT, hvT⟩ := sm_bin_ok (by simp) hTg
-        exact symCollShuffleNode_ok hactSz hW32 hgW hal_mem hiw0 hiw64 hOwn hA1 hfImm hZ (leR.trans (leS.trans leT))
-          (fun e hg => by
-            have hlt1 : (idx64.val e.V 64).toNat % W < W := Nat.mod_lt _ hW0
-            have hrem : (rem.val e.V 64).toNat = (idx64.val e.V 64).toNat % W := by
-              rw [hvR e (hg.mono (leS.trans leT))]; dsimp only [Node.sem]
-              change ((idx64.val e.V 64) % ((Arg.imm W).val e.V 64)).toNat = _; rw [BitVec.toNat_umod, himm64 (n := W) (by omega)]
-            have hsum : (sum.val e.V 64).toNat = (l - g) + (idx64.val e.V 64).toNat % W := by
-              rw [hvS e (hg.mono leT)]; dsimp only [Node.sem]
-              rw [BitVec.toNat_add, hrem, himm64 (n := l - g) (by omega)]; exact Nat.mod_eq_of_lt (by omega)
-            rw [hvT e hg]; dsimp only [Node.sem]
-            change ((sum.val e.V 64) % ((Arg.imm W).val e.V 64)).toNat = _
-            rw [BitVec.toNat_umod, himm64 (n := W) (by omega), hsum, Nat.add_mod, Nat.mod_mod, ← Nat.add_mod]) hRest)
-      hRes
+    unfold symCollShuffleLane at hRes; simp only [hck, shuffleSpec?] at hRes
+    refine symShuffleBySpec_ok hactSz hW32 hgW hal_mem (by rw [hck]) hOwn hRes ⟨?_, ?_, ?_⟩
+    · intro _; simp [shuffleLaneTarget, hck]
+    · intro _ _; exact Nat.mod_lt _ hW0
+    · intro idx64 tg _ _ hm
+      obtain ⟨rem, _, hRem, hD⟩ := sm_bind_ok hm; obtain ⟨sum, _, hSum, hTg⟩ := sm_bind_ok hD
+      obtain ⟨leR, hvR⟩ := sm_bin_ok (by simp) hRem; obtain ⟨leS, hvS⟩ := sm_bin_ok (by simp) hSum
+      obtain ⟨leT, hvT⟩ := sm_bin_ok (by simp) hTg
+      refine ⟨leR.trans (leS.trans leT), fun e hg => ?_⟩
+      have hlt1 : (idx64.val e.V 64).toNat % W < W := Nat.mod_lt _ hW0
+      have hrem : (rem.val e.V 64).toNat = (idx64.val e.V 64).toNat % W := by
+        rw [hvR e (hg.mono (leS.trans leT))]; dsimp only [Node.sem]
+        change ((idx64.val e.V 64) % ((Arg.imm W).val e.V 64)).toNat = _; rw [BitVec.toNat_umod, himm64 (n := W) (by omega)]
+      have hsum : (sum.val e.V 64).toNat = (l - g) + (idx64.val e.V 64).toNat % W := by
+        rw [hvS e (hg.mono leT)]; dsimp only [Node.sem]
+        rw [BitVec.toNat_add, hrem, himm64 (n := l - g) (by omega)]; exact Nat.mod_eq_of_lt (by omega)
+      rw [hvT e hg]; dsimp only [Node.sem]
+      change ((sum.val e.V 64) % ((Arg.imm W).val e.V 64)).toNat = _
+      rw [BitVec.toNat_umod, himm64 (n := W) (by omega), hsum, Nat.add_mod, Nat.mod_mod, ← Nat.add_mod]
   | rotateUp =>
-    unfold symCollShuffleLane at hRes; rw [hck] at hRes
-    have hfImm : ∀ (iw d : Nat) (e : SEnv) (actC : Array (Option (Array Val))) (ownC vC : Val) (u : UInt64),
-        u.toNat = d → (l - g + W - d % W) % W < W → cArg actC l 0 = .ok ownC → cArg actC l 1 = .ok (.int iw u) →
-        cOn actC (g + (l - g + W - d % W) % W) = true → cArg actC (g + (l - g + W - d % W) % W) 0 = .ok vC →
-        collShuffleLaneC c actC g W l = .ok { val := vC } := fun _ _ _ actC ownC vC u hd hdW hown ha1 hon hv => by
-      unfold collShuffleLaneC; rw [hck]; dsimp only
-      rw [hown, r_bind_ok, ha1, r_bind_ok]; change (Except.ok u.toNat >>= _) = _
-      rw [hd, r_bind_ok, pure_bind]; exact collShuffleLaneC_nat_ok hdW hon hv
-    exact symCollShuffleUncond_ok hOwn (fImm := fun d => (l - g + W - d % W) % W)
-      (condImm := fun d => (act[g + (l - g + W - d % W) % W]?.getD none).isSome)
-      (fun _ h => ⟨Nat.mod_lt _ hW0, h⟩) hfImm
-      (fun iw ni hiw0 hiw64 hA1 hB => by
-        obtain ⟨idx64, s2, hZ, hC⟩ := sm_bind_ok hB; obtain ⟨rem, s3, hRem, hD⟩ := sm_bind_ok hC
-        obtain ⟨diff, s4, hDiff, hE⟩ := sm_bind_ok hD; obtain ⟨tg, s5, hTg, hRest⟩ := sm_bind_ok hE
-        obtain ⟨leR, hvR⟩ := sm_bin_ok (by simp) hRem; obtain ⟨leD, hvD⟩ := sm_bin_ok (by simp) hDiff
-        obtain ⟨leT, hvT⟩ := sm_bin_ok (by simp) hTg
-        exact symCollShuffleNode_ok hactSz hW32 hgW hal_mem hiw0 hiw64 hOwn hA1 hfImm hZ (leR.trans (leD.trans leT))
-          (fun e hg => by
-            have hlt1 : (idx64.val e.V 64).toNat % W < W := Nat.mod_lt _ hW0
-            have hrem : (rem.val e.V 64).toNat = (idx64.val e.V 64).toNat % W := by
-              rw [hvR e (hg.mono (leD.trans leT))]; dsimp only [Node.sem]
-              change ((idx64.val e.V 64) % ((Arg.imm W).val e.V 64)).toNat = _; rw [BitVec.toNat_umod, himm64 (n := W) (by omega)]
-            have hdiff : (diff.val e.V 64).toNat = l - g + W - (idx64.val e.V 64).toNat % W := by
-              rw [hvD e (hg.mono leT)]; dsimp only [Node.sem]
-              rw [BitVec.toNat_sub, hrem, himm64 (n := l - g + W) (by omega),
-                show 2 ^ 64 - (idx64.val e.V 64).toNat % W + (l - g + W) = 2 ^ 64 + (l - g + W - (idx64.val e.V 64).toNat % W) by omega,
-                Nat.add_mod_left, Nat.mod_eq_of_lt (by omega)]
-            rw [hvT e hg]; dsimp only [Node.sem]
-            change ((diff.val e.V 64) % ((Arg.imm W).val e.V 64)).toNat = _
-            rw [BitVec.toNat_umod, himm64 (n := W) (by omega), hdiff]) hRest)
-      hRes
+    unfold symCollShuffleLane at hRes; simp only [hck, shuffleSpec?] at hRes
+    refine symShuffleBySpec_ok hactSz hW32 hgW hal_mem (by rw [hck]) hOwn hRes ⟨?_, ?_, ?_⟩
+    · intro _; simp [shuffleLaneTarget, hck]
+    · intro _ _; exact Nat.mod_lt _ hW0
+    · intro idx64 tg _ _ hm
+      obtain ⟨rem, _, hRem, hD⟩ := sm_bind_ok hm; obtain ⟨diff, _, hDiff, hTg⟩ := sm_bind_ok hD
+      obtain ⟨leR, hvR⟩ := sm_bin_ok (by simp) hRem; obtain ⟨leD, hvD⟩ := sm_bin_ok (by simp) hDiff
+      obtain ⟨leT, hvT⟩ := sm_bin_ok (by simp) hTg
+      refine ⟨leR.trans (leD.trans leT), fun e hg => ?_⟩
+      have hlt1 : (idx64.val e.V 64).toNat % W < W := Nat.mod_lt _ hW0
+      have hrem : (rem.val e.V 64).toNat = (idx64.val e.V 64).toNat % W := by
+        rw [hvR e (hg.mono (leD.trans leT))]; dsimp only [Node.sem]
+        change ((idx64.val e.V 64) % ((Arg.imm W).val e.V 64)).toNat = _; rw [BitVec.toNat_umod, himm64 (n := W) (by omega)]
+      have hdiff : (diff.val e.V 64).toNat = l - g + W - (idx64.val e.V 64).toNat % W := by
+        rw [hvD e (hg.mono leT)]; dsimp only [Node.sem]
+        rw [BitVec.toNat_sub, hrem, himm64 (n := l - g + W) (by omega),
+          show 2 ^ 64 - (idx64.val e.V 64).toNat % W + (l - g + W) = 2 ^ 64 + (l - g + W - (idx64.val e.V 64).toNat % W) by omega,
+          Nat.add_mod_left, Nat.mod_eq_of_lt (by omega)]
+      rw [hvT e hg]; dsimp only [Node.sem]
+      change ((diff.val e.V 64) % ((Arg.imm W).val e.V 64)).toNat = _
+      rw [BitVec.toNat_umod, himm64 (n := W) (by omega), hdiff]
   | shuffleDown =>
-    unfold symCollShuffleLane at hRes; rw [hck] at hRes
-    exact symCollShuffleCond_ok hactSz hW32 hgW hal_mem hOwn
-      (inRange := fun d => l - g + d < W) (fImm := fun d => l - g + d) (gSrc := fun d => g + (l - g) + d)
-      (cmpOp := .ult) (cmpRhs := W - (l - g)) (binOp := .add)
-      (fun d => Nat.add_assoc g (l - g) d) (by simp) (by simp)
-      (fun idx64 e inR hval => by
-        simp only [holds, hval, Node.sem, BitVec.ult, himm64 (n := W - (l - g)) (by omega)]
-        cases hdec : decide ((idx64.val e.V 64).toNat < W - (l - g))
-        · change false = true ↔ _; simp only [Bool.false_eq_true, false_iff]
-          have hlt := of_decide_eq_false hdec; omega
-        · change true = true ↔ _; simp only [true_iff]
-          have hlt := of_decide_eq_true hdec; omega)
-      (fun idx64 tg e hin hval => by
-        rw [hval, Node.sem]; dsimp only; rw [BitVec.toNat_add, himm64 (n := l - g) (by omega)]; exact Nat.mod_eq_of_lt (by omega))
-      (fun _ d actC ownC vC u hd hin hdW hown ha1 hon hv => by
-        unfold collShuffleLaneC; rw [hck]; dsimp only
-        rw [hown, r_bind_ok, ha1, r_bind_ok]; change (Except.ok u.toNat >>= _) = _
-        rw [hd, r_bind_ok, ite_eq_left_of_eq_true _ _ (eq_true hin), pure_bind]; exact collShuffleLaneC_nat_ok hdW hon hv)
-      (fun _ d actC ownC u hd hout hown ha1 => by
-        unfold collShuffleLaneC; rw [hck]; dsimp only
-        rw [hown, r_bind_ok, ha1, r_bind_ok]; change (Except.ok u.toNat >>= _) = _
-        rw [hd, r_bind_ok, ite_eq_right_of_eq_false _ _ (eq_false hout)]; rfl)
-      (fun _ h => h) hRes
+    unfold symCollShuffleLane at hRes; simp only [hck, shuffleSpec?] at hRes
+    refine symShuffleBySpec_ok hactSz hW32 hgW hal_mem (by rw [hck]) hOwn hRes ⟨?_, ?_, ?_, ?_⟩
+    · intro _; simp [shuffleLaneTarget, hck]
+    · intro _ h; exact of_decide_eq_true h
+    · intro idx64 inR _ _ hm
+      obtain ⟨leC, hvC⟩ := sm_cmp_ok (by simp) hm
+      refine ⟨leC, fun e hg => ?_⟩
+      simp only [holds, hvC e hg, Node.sem, BitVec.ult, himm64 (n := W - (l - g)) (by omega), decide_eq_true_eq]
+      cases hdec : decide ((idx64.val e.V 64).toNat < W - (l - g))
+      · change false = true ↔ _; simp only [Bool.false_eq_true, false_iff]; have := of_decide_eq_false hdec; omega
+      · change true = true ↔ _; simp only [true_iff]; have := of_decide_eq_true hdec; omega
+    · intro idx64 tg _ _ hm
+      obtain ⟨leA, hvA⟩ := sm_bin_ok (by simp) hm
+      refine ⟨leA, fun e hg hin => ?_⟩
+      have hin' := of_decide_eq_true hin
+      rw [hvA e hg, Node.sem]; dsimp only; rw [BitVec.toNat_add, himm64 (n := l - g) (by omega)]; exact Nat.mod_eq_of_lt (by omega)
   | shuffleUp =>
-    unfold symCollShuffleLane at hRes; rw [hck] at hRes
-    exact symCollShuffleCond_ok hactSz hW32 hgW hal_mem hOwn
-      (inRange := fun d => d ≤ l - g) (fImm := fun d => l - g - d) (gSrc := fun d => g + (l - g - d))
-      (cmpOp := .ule) (cmpRhs := l - g) (binOp := .sub)
-      (fun _ => rfl) (by simp) (by simp)
-      (fun idx64 e inR hval => by
-        simp only [holds, hval, Node.sem, BitVec.ule, himm64 (n := l - g) (by omega)]
-        cases hdec : decide ((idx64.val e.V 64).toNat ≤ l - g)
-        · change false = true ↔ _; simp only [Bool.false_eq_true, false_iff]
-          exact of_decide_eq_false hdec
-        · change true = true ↔ _; simp only [true_iff]
-          exact of_decide_eq_true hdec)
-      (fun idx64 tg e hin hval => by
-        rw [hval, Node.sem]; dsimp only; rw [BitVec.toNat_sub, himm64 (n := l - g) (by omega)]
-        have hlt := (idx64.val e.V 64).isLt
-        rw [show 2 ^ 64 - (idx64.val e.V 64).toNat + (l - g) = (l - g - (idx64.val e.V 64).toNat) + 2 ^ 64 by omega,
-          Nat.add_mod_right, Nat.mod_eq_of_lt (by omega)])
-      (fun _ d actC ownC vC u hd hin hdW hown ha1 hon hv => by
-        unfold collShuffleLaneC; rw [hck]; dsimp only
-        rw [hown, r_bind_ok, ha1, r_bind_ok]; change (Except.ok u.toNat >>= _) = _
-        rw [hd, r_bind_ok, ite_eq_left_of_eq_true _ _ (eq_true hin), pure_bind]; exact collShuffleLaneC_nat_ok hdW hon hv)
-      (fun _ d actC ownC u hd hout hown ha1 => by
-        unfold collShuffleLaneC; rw [hck]; dsimp only
-        rw [hown, r_bind_ok, ha1, r_bind_ok]; change (Except.ok u.toNat >>= _) = _
-        rw [hd, r_bind_ok, ite_eq_right_of_eq_false _ _ (eq_false hout)]; rfl)
-      (fun _ _ => by omega) hRes
-  | fillUp _ | fillDown _ => exact symCollFillLane_ok hactSz hW32 hgW hl_lt hOwn (by rw [hck]) hRes
+    unfold symCollShuffleLane at hRes; simp only [hck, shuffleSpec?] at hRes
+    refine symShuffleBySpec_ok hactSz hW32 hgW hal_mem (by rw [hck]) hOwn hRes ⟨?_, ?_, ?_, ?_⟩
+    · intro _; simp [shuffleLaneTarget, hck]
+    · intro _ _; dsimp only; omega
+    · intro idx64 inR _ _ hm
+      obtain ⟨leC, hvC⟩ := sm_cmp_ok (by simp) hm
+      refine ⟨leC, fun e hg => ?_⟩
+      simp only [holds, hvC e hg, Node.sem, BitVec.ule, himm64 (n := l - g) (by omega), decide_eq_true_eq]
+      cases hdec : decide ((idx64.val e.V 64).toNat ≤ l - g)
+      · change false = true ↔ _; simp only [Bool.false_eq_true, false_iff]; exact of_decide_eq_false hdec
+      · change true = true ↔ _; simp only [true_iff]; exact of_decide_eq_true hdec
+    · intro idx64 tg _ _ hm
+      obtain ⟨leA, hvA⟩ := sm_bin_ok (by simp) hm
+      refine ⟨leA, fun e hg hin => ?_⟩
+      have hin' := of_decide_eq_true hin; have hlt := (idx64.val e.V 64).isLt
+      rw [hvA e hg, Node.sem]; dsimp only; rw [BitVec.toNat_sub, himm64 (n := l - g) (by omega),
+        show 2 ^ 64 - (idx64.val e.V 64).toNat + (l - g) = (l - g - (idx64.val e.V 64).toNat) + 2 ^ 64 by omega,
+        Nat.add_mod_right, Nat.mod_eq_of_lt (by omega)]
 
 /-! ## Subgroup operations & `symCombine_ok` -/
 
 private theorem symCollXsBuild_ok {act : Array (Option (Array SV))} {g W : Nat}
     {xs : List (Option SV)} {ss s1 : SS}
     (hm : ((List.range W).mapM fun j =>
-      if (act[g + j]?.getD none).isSome then some <$> symArg act (g + j) 0 else pure none).run ss = .ok (xs, s1)) :
+      if symLaneOn act (g + j) then some <$> symArg act (g + j) 0 else pure none).run ss = .ok (xs, s1)) :
     SLe ss s1 ∧ xs.length = W ∧
     ∀ (e : SEnv) (actC : Array (Option (Array Val))), ActOK e.V act actC →
       ∃ xsC : Array (Option Val),
         ((Array.range W).mapM (m := R) fun j =>
-          if cOn actC (g + j) then some <$> cArg actC (g + j) 0 else pure none) = Except.ok xsC ∧
+          if cLaneOn actC (g + j) then some <$> cArg actC (g + j) 0 else pure none) = Except.ok xsC ∧
         xsC.size = W ∧
         ∀ j < W, OptSVOK e.V xs.toArray[j]! xsC[j]! := by
   let fC (actC : Array (Option (Array Val))) (j : Nat) : R (Option Val) :=
-    if cOn actC (g + j) then some <$> cArg actC (g + j) 0 else pure none
+    if cLaneOn actC (g + j) then some <$> cArg actC (g + j) 0 else pure none
   obtain ⟨le1, hxLen, hxMap⟩ := sm_mapM_ok hm
     (fun j res _ => ∀ (e : SEnv) (actC : Array (Option (Array Val))), ActOK e.V act actC →
       ∃ rC : Option Val, fC actC j = Except.ok rC ∧ OptSVOK e.V res rC)
     (fun _ _ _ _ hp _ => hp)
     (fun j _ s0 res _ _ hstep => by
-      by_cases honj : (act[g + j]?.getD none).isSome = true
+      by_cases honj : symLaneOn act (g + j) = true
       · simp only [honj, ↓reduceIte, Functor.map] at hstep
-        unfold StateT.map StateT.run at hstep
-        simp only [bind, Except.bind, pure, Except.pure] at hstep
+        unfold StateT.map StateT.run at hstep; simp only [bind, Except.bind, pure, Except.pure] at hstep
         cases harg : symArg act (g + j) 0 s0 with
         | error _ => rw [harg] at hstep; cases hstep
         | ok p =>
           rw [harg] at hstep; obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Except.ok.inj hstep)
           have harg' : (symArg act (g + j) 0).run s0 = .ok p := harg
           refine ⟨by rw [arg_pure_state harg']; exact SLe.refl _, fun e actC ha => ?_⟩
-          obtain ⟨-, -, -, vc, hvc, hokv⟩ := sm_arg_ok ha harg'
-          have honC : cOn actC (g + j) = true := by unfold cOn; rw [← actOK_on ha]; exact honj
+          obtain ⟨-, -, -, vc, hvc, hokv⟩ := sm_argMsg_ok ha harg'
+          have honC : cLaneOn actC (g + j) = true := by rw [← actOK_on ha]; exact honj
           exact ⟨some vc, by dsimp only [fC]; simp only [honC, ↓reduceIte, Functor.map, Except.map, hvc], hokv⟩
       · have honf := Bool.eq_false_iff.mpr honj
-        simp only [honf, Bool.false_eq_true, ↓reduceIte] at hstep
-        obtain ⟨rfl, rfl⟩ := sm_pure_ok hstep
+        simp only [honf, Bool.false_eq_true, ↓reduceIte] at hstep; obtain ⟨rfl, rfl⟩ := sm_pure_ok hstep
         refine ⟨SLe.refl _, fun e actC ha => ?_⟩
-        have honC : cOn actC (g + j) = false := by unfold cOn; rw [← actOK_on ha]; exact honf
+        have honC : cLaneOn actC (g + j) = false := by rw [← actOK_on ha]; exact honf
         exact ⟨none, by dsimp only [fC]; simp only [honC, Bool.false_eq_true, ↓reduceIte]; rfl, trivial⟩)
   have hxLen' : xs.length = W := by simpa using hxLen
   refine ⟨le1, hxLen', fun e actC ha => ?_⟩
@@ -1124,26 +863,21 @@ private theorem symArg_truthy_bind_ok {α : Type} {act : Array (Option (Array SV
     ∃ bA s1, SLe s s1 ∧ (k bA).run s1 = .ok (res, s') ∧
       ∀ e, Good e s1 → ∀ actC : Array (Option (Array Val)), ActOK e.V act actC →
         ∃ bC : Bool, (cArg actC l 0 >>= truthy) = .ok bC ∧ (holds e.V bA ↔ bC = true) := by
-  obtain ⟨sv, sA, hA, hB⟩ := sm_bind_ok h
-  have hsA := arg_pure_state hA; subst sA
+  obtain ⟨sv, sA, hA, hB⟩ := sm_bind_ok h; have hsA := arg_pure_state hA; subst sA
   cases sv with
   | int w x =>
-    dsimp only at hB
-    obtain ⟨hokw, hB'⟩ := sm_ite_unsup_ok hB
+    dsimp only at hB; obtain ⟨hokw, hB'⟩ := sm_ite_unsup_ok hB
     simp only [okW, Bool.and_eq_true, decide_eq_true_eq] at hokw; obtain ⟨_, hw64⟩ := hokw
-    obtain ⟨eq0, sB, hEq, hC⟩ := sm_bind_ok hB'
-    obtain ⟨bA, s1, hNot, hK⟩ := sm_bind_ok hC
+    obtain ⟨eq0, sB, hEq, hC⟩ := sm_bind_ok hB'; obtain ⟨bA, s1, hNot, hK⟩ := sm_bind_ok hC
     obtain ⟨leEq, hvEq⟩ := sm_eq_ok hEq; obtain ⟨leNot, hvNot⟩ := sm_not1_ok hNot
     refine ⟨bA, s1, leEq.trans leNot, hK, fun e hge actC ha => ?_⟩
-    obtain ⟨-, -, -, vc, hvc, hokv⟩ := sm_arg_ok ha hA
+    obtain ⟨-, -, -, vc, hvc, hokv⟩ := sm_argMsg_ok ha hA
     have hvc_eq : vc = .int w (Int.u64 (x.val e.V w)) := hokv
-    refine ⟨Int.u64 (x.val e.V w) != 0, by rw [hvc, hvc_eq, r_bind_ok]; rfl, ?_⟩
+    refine ⟨Int.u64 (x.val e.V w) != 0, by dsimp only [cArg]; rw [hvc, hvc_eq, r_bind_ok]; rfl, ?_⟩
     rw [hvNot e hge, hvEq e (hge.mono leNot)]
-    have h0 : ((Arg.imm 0).val e.V w) = 0#w := rfl; rw [h0]
-    simp only [bne_iff_ne, ne_eq]
+    have h0 : ((Arg.imm 0).val e.V w) = 0#w := rfl; rw [h0]; simp only [bne_iff_ne, ne_eq]
     constructor
-    · intro hne he; apply hne; apply BitVec.eq_of_toNat_eq
-      have := congrArg UInt64.toNat he; rwa [u64_toNat hw64] at this
+    · intro hne he; apply hne; apply BitVec.eq_of_toNat_eq; have := congrArg UInt64.toNat he; rwa [u64_toNat hw64] at this
     · intro hne he; rw [he] at hne; exact hne (UInt64.toNat_inj.mp (by rw [u64_toNat hw64]; rfl))
   | _ => exact (sm_unsup_ok hB).elim
 
@@ -1161,33 +895,27 @@ private theorem symCollSubgroup_anyAll_loop_ok {act : Array (Option (Array SV))}
           let b ← truthy (← cArg actC l 0)
           pure (if isAll = true then accC && b else accC || b)) isAll) = Except.ok rC ∧
         (holds e.V r ↔ rC = true) := by
-  have hfold := sm_foldlM_ok lanes
-    (fun done acc s => ∀ (e : SEnv), Good e s → ∀ actC : Array (Option (Array Val)), ActOK e.V act actC →
-      ∃ rC : Bool,
-        (done.foldlM (m := R) (fun accC l => do
-          let b ← truthy (← cArg actC l 0)
-          pure (if isAll = true then accC && b else accC || b)) isAll) = Except.ok rC ∧
-        (holds e.V acc ↔ rC = true))
-    (fun done l _ acc s acc1 s' _ hinv hst => by
+  have hsim := sm_foldlM_sim_R lanes
+    (Valid := fun e (actC : Array (Option (Array Val))) => ActOK e.V act actC)
+    (Shape := fun _ => True)
+    (fC := fun actC accC l => do let b ← truthy (← cArg actC l 0); pure (if isAll = true then accC && b else accC || b))
+    (Rel := fun _ e _ accS accC => holds e.V accS ↔ accC = true)
+    trivial h1 fun _ l _ acc s acc1 s' _ _ hst => by
       obtain ⟨bA, sC, leAB, hD, hTrOK⟩ := symArg_truthy_bind_ok hst
       have hcomb : SLe sC s' ∧ ∀ e, Good e s' →
           (holds e.V acc1 ↔ if isAll = true then holds e.V acc ∧ holds e.V bA else holds e.V acc ∨ holds e.V bA) := by
-        cases isAll with
-        | false => simp only [Bool.false_eq_true, ↓reduceIte] at hD ⊢; exact sm_or1_ok hD
-        | true => simp only [↓reduceIte] at hD ⊢; exact sm_and1_ok hD
+        cases isAll <;> simp only [Bool.false_eq_true, ↓reduceIte] at hD ⊢
+        · exact sm_or1_ok hD
+        · exact sm_and1_ok hD
       obtain ⟨leC, hvComb⟩ := hcomb
-      refine ⟨leAB.trans leC, fun e hge actC ha => ?_⟩
+      refine ⟨leAB.trans leC, trivial, fun e actC hge ha rC hrIff => ?_⟩
       obtain ⟨bC, hbC, hbIff⟩ := hTrOK e (hge.mono leC) actC ha
-      obtain ⟨rC, hrC, hrIff⟩ := hinv e (hge.mono (leAB.trans leC)) actC ha
       refine ⟨if isAll = true then rC && bC else rC || bC, ?_, ?_⟩
-      · rw [List.foldlM_append, hrC, r_bind_ok, List.foldlM_cons]
-        have hstep : (cArg actC l 0 >>= truthy) >>= (fun b => pure (if isAll = true then rC && b else rC || b)) =
-            Except.ok (if isAll = true then rC && bC else rC || bC) := by rw [hbC]; rfl
-        simpa only [bind_assoc, List.foldlM_nil, bind_pure] using hstep
-      · rw [hvComb e hge, hrIff, hbIff]; cases isAll <;> simp)
-    lanes [] _ ss r ss' rfl
-    (fun _ _ _ _ => ⟨isAll, rfl, by cases isAll <;> simp [holds, Arg.val]⟩) h1
-  simpa only [List.nil_append] using hfold
+      · have : (cArg actC l 0 >>= truthy) >>= (fun b => pure (if isAll = true then rC && b else rC || b)) =
+            .ok (if isAll = true then rC && bC else rC || bC) := by rw [hbC]; rfl
+        simpa only [bind_assoc] using this
+      · rw [hvComb e hge, hrIff, hbIff]; cases isAll <;> simp
+  exact ⟨hsim.1, fun e hge actC ha => hsim.2.2 e actC hge ha isAll (by cases isAll <;> simp [holds, Arg.val])⟩
 
 private theorem symCollSubgroup_bitmask_loop_ok {act : Array (Option (Array SV))}
     {g W w : Nat} (isActive : Bool) (hW32 : W ≤ SIMD) (hw64 : w ≤ 64)
@@ -1214,8 +942,7 @@ private theorem symCollSubgroup_bitmask_loop_ok {act : Array (Option (Array SV))
   have hor_step : ∀ (e : SEnv) (acc wb : Arg) (bC : UInt64) (l : Nat),
       l - g < 32 → Int.u64 (acc.val e.V w) = bC &&& mask w →
       wb.val e.V w = ({ op := .or, w, a := acc, b := .imm (((1 : Nat) <<< (l - g)) % 2 ^ w) } : Node).sem 0 (fun _ => 0) e.V →
-      Int.u64 (wb.val e.V w) = (bC ||| ((1 : UInt64) <<< (l - g).toUInt64)) &&& mask w := by
-    intro e acc wb bC l hl_bd hbEq hwb
+      Int.u64 (wb.val e.V w) = (bC ||| ((1 : UInt64) <<< (l - g).toUInt64)) &&& mask w := fun e acc wb bC l hl_bd hbEq hwb => by
     have hbit_eq : ((((1 : UInt64) <<< (l - g).toUInt64) &&& mask w)).toNat = ((1 : Nat) <<< (l - g)) % 2 ^ w := by
       rw [Sem.toNat_and_mask _ _ hw64, UInt64.toNat_shiftLeft, show (1 : UInt64).toNat = 1 from rfl,
         UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega : l - g < 2 ^ 64),
@@ -1229,55 +956,41 @@ private theorem symCollSubgroup_bitmask_loop_ok {act : Array (Option (Array SV))
     apply UInt64.toNat_inj.mp
     rw [u64_toNat hw64, hwb, Node.sem, BitVec.toNat_or, hdist, UInt64.toNat_or, ← u64_toNat hw64, hbEq, hbit_eq]
     simp only [Arg.val, BitVec.toNat_ofNat, Nat.mod_mod]
-  have hfold := sm_foldlM_ok lanes
-    (fun done (acc : Arg) s => ∀ (e : SEnv), Good e s → ∀ actC : Array (Option (Array Val)), ActOK e.V act actC →
-      ∃ bC : UInt64,
-        (done.foldlM (m := R) (fun (b : UInt64) l => do
-          let onBit ← if isActive = true then pure true else truthy (← cArg actC l 0)
-          if onBit then pure (b ||| ((1 : UInt64) <<< (l - g).toUInt64))
-          else pure b) (0 : UInt64)) = Except.ok bC ∧
-        Int.u64 (acc.val e.V w) = bC &&& mask w)
-    (fun done l _ acc s acc1 s' hdone hinv hst => by
+  have hsim := sm_foldlM_sim_R lanes
+    (Valid := fun e (actC : Array (Option (Array Val))) => ActOK e.V act actC)
+    (Shape := fun _ => True)
+    (fC := fun actC (b : UInt64) l => do
+      let onBit ← if isActive = true then pure true else truthy (← cArg actC l 0)
+      if onBit then pure (b ||| ((1 : UInt64) <<< (l - g).toUInt64)) else pure b)
+    (Rel := fun _ e _ accS bC => Int.u64 (accS.val e.V w) = bC &&& mask w)
+    trivial h1 fun done l _ acc s acc1 s' hdone _ hst => by
       have hl_bd : l - g < 32 := by have := hl_sub l (hdone ▸ List.mem_append_right _ (.head _)); omega
       cases isActive with
       | true =>
-        simp only [↓reduceIte] at hst
-        obtain ⟨hle, hv⟩ := sm_bin_ok (by simp) hst
-        refine ⟨hle, fun e hge actC ha => ?_⟩
-        obtain ⟨bC, hbC, hbEq⟩ := hinv e (hge.mono hle) actC ha
-        refine ⟨bC ||| ((1 : UInt64) <<< (l - g).toUInt64), ?_, hor_step e acc acc1 bC l hl_bd hbEq (hv e hge)⟩
-        rw [List.foldlM_append, hbC, r_bind_ok, List.foldlM_cons]; rfl
+        simp only [↓reduceIte] at hst; obtain ⟨hle, hv⟩ := sm_bin_ok (by simp) hst
+        exact ⟨hle, trivial, fun e actC hge _ bC hbEq =>
+          ⟨bC ||| ((1 : UInt64) <<< (l - g).toUInt64), rfl, hor_step e acc acc1 bC l hl_bd hbEq (hv e hge)⟩⟩
       | false =>
         simp only [Bool.false_eq_true, ↓reduceIte] at hst
-        obtain ⟨bA, sC, leTr, hD, hTrOK⟩ := symArg_truthy_bind_ok hst
-        obtain ⟨wb, sD, hOr, hIte⟩ := sm_bind_ok hD
-        obtain ⟨leOr, hvOr⟩ := sm_bin_ok (by simp) hOr
-        obtain ⟨leIte, hvIte⟩ := sm_ite_ok hIte
-        refine ⟨leTr.trans (leOr.trans leIte), fun e hge actC ha => ?_⟩
+        obtain ⟨bA, _, leTr, hD, hTrOK⟩ := symArg_truthy_bind_ok hst
+        obtain ⟨wb, _, hOr, hIte⟩ := sm_bind_ok hD
+        obtain ⟨leOr, hvOr⟩ := sm_bin_ok (by simp) hOr; obtain ⟨leIte, hvIte⟩ := sm_ite_ok hIte
+        refine ⟨leTr.trans (leOr.trans leIte), trivial, fun e actC hge ha bC hbEq => ?_⟩
         obtain ⟨onBit, honBit, hnz⟩ := hTrOK e (hge.mono (leOr.trans leIte)) actC ha
-        obtain ⟨bC, hbC, hbEq⟩ := hinv e (hge.mono (leTr.trans (leOr.trans leIte))) actC ha
-        have hstepC : (done ++ [l]).foldlM (m := R) (fun (b : UInt64) l => do
-            let onBit ← if false = true then pure true else truthy (← cArg actC l 0)
-            if onBit then pure (b ||| ((1 : UInt64) <<< (l - g).toUInt64)) else pure b) (0 : UInt64) =
-          .ok (if onBit then bC ||| ((1 : UInt64) <<< (l - g).toUInt64) else bC) := by
-          rw [List.foldlM_append, hbC, r_bind_ok, List.foldlM_cons]
-          have h1' : ((cArg actC l 0 >>= truthy) >>= fun ob =>
-              (if ob = true then pure (bC ||| ((1 : UInt64) <<< (l - g).toUInt64)) else pure bC) >>=
-                fun x => pure x) = .ok (if onBit then bC ||| ((1 : UInt64) <<< (l - g).toUInt64) else bC) := by
+        refine ⟨if onBit then bC ||| ((1 : UInt64) <<< (l - g).toUInt64) else bC, ?_, ?_⟩
+        · have : (cArg actC l 0 >>= truthy) >>= (fun ob =>
+              if ob = true then pure (bC ||| ((1 : UInt64) <<< (l - g).toUInt64)) else pure bC) =
+              .ok (if onBit then bC ||| ((1 : UInt64) <<< (l - g).toUInt64) else bC) := by
             rw [honBit, r_bind_ok]; cases onBit <;> rfl
-          simpa only [Bool.false_eq_true, ↓reduceIte, bind_assoc, List.foldlM_nil] using h1'
-        refine ⟨if onBit then bC ||| ((1 : UInt64) <<< (l - g).toUInt64) else bC, hstepC, ?_⟩
-        rw [hvIte e hge]
-        cases hon : onBit with
-        | true =>
-          have hba : (bA.val e.V 1).getLsbD 0 = true := hnz.mpr hon
-          rw [hba, Bool.cond_true]; exact hor_step e acc wb bC l hl_bd hbEq (hvOr e (hge.mono leIte))
-        | false =>
-          have hba : (bA.val e.V 1).getLsbD 0 = false := Bool.eq_false_iff.mpr fun h => by have := hnz.mp h; rw [hon] at this; cases this
-          rw [hba, Bool.cond_false]; exact hbEq)
-    lanes [] (.imm 0) ss bits ss' rfl
-    (fun _ _ _ _ => ⟨0, rfl, UInt64.toNat_inj.mp (by rw [u64_toNat hw64]; simp [Arg.val])⟩) h1
-  simpa only [List.nil_append] using hfold
+          simpa only [Bool.false_eq_true, ↓reduceIte, bind_assoc] using this
+        · rw [hvIte e hge]
+          cases hon : onBit with
+          | true => rw [hnz.mpr hon, Bool.cond_true]; exact hor_step e acc wb bC l hl_bd hbEq (hvOr e (hge.mono leIte))
+          | false =>
+            have hba : (bA.val e.V 1).getLsbD 0 = false := Bool.eq_false_iff.mpr fun h => by have := hnz.mp h; rw [hon] at this; cases this
+            rw [hba, Bool.cond_false]; exact hbEq
+  exact ⟨hsim.1, fun e hge actC ha => hsim.2.2 e actC hge ha 0
+    (UInt64.toNat_inj.mp (by rw [u64_toNat hw64]; simp [Arg.val]))⟩
 
 private theorem symCollSubgroup_shuffle_loop_ok {c : Coll} {act : Array (Option (Array SV))}
     (hactSz : act.size = SIMD)
@@ -1300,41 +1013,34 @@ private theorem symCollSubgroup_shuffle_loop_ok {c : Coll} {act : Array (Option 
             if l ∈ l0 :: rest then
               outsC1[l]!.inactive = false ∧ outsC1[l]!.approx = false ∧ SVOK e.V outs'[l]! outsC1[l]!.val
             else outs'[l]! = outs[l]! ∧ outsC1[l]! = outsC[l]! := by
-  have hfold := sm_foldlM_ok (l0 :: rest)
-    (fun done acc s => acc.size = SIMD ∧
-      ∀ e, Good e s → ∀ actC : Array (Option (Array Val)), ActOK e.V act actC →
-        ∀ outsC : Array Out, outsC.size = SIMD →
-          ∃ outsC1 : Array Out,
-            (done.foldlM (fun oC l => do pure (oC.set! l (← collShuffleLaneC c actC g W l))) outsC) = .ok outsC1 ∧
-            outsC1.size = SIMD ∧
-            ∀ l < SIMD,
-              if l ∈ done then
-                outsC1[l]!.inactive = false ∧ outsC1[l]!.approx = false ∧ SVOK e.V acc[l]! outsC1[l]!.val
-              else acc[l]! = outs[l]! ∧ outsC1[l]! = outsC[l]!)
-    (fun done l _ acc s acc1 s' hdone ⟨haccSz, hprev⟩ hst => by
+  have hsim := sm_foldlM_sim_R (l0 :: rest)
+    (Valid := fun e (ctx : Array (Option (Array Val)) × Array Out) => ActOK e.V act ctx.1 ∧ ctx.2.size = SIMD)
+    (Shape := fun acc : Array SV => acc.size = SIMD)
+    (fC := fun ctx (oC : Array Out) l => do pure (oC.set! l (← collShuffleLaneC c ctx.1 g W l)))
+    (Rel := fun done e ctx acc (oC1 : Array Out) => oC1.size = SIMD ∧ ∀ l < SIMD,
+      if l ∈ done then oC1[l]!.inactive = false ∧ oC1[l]!.approx = false ∧ SVOK e.V acc[l]! oC1[l]!.val
+      else acc[l]! = outs[l]! ∧ oC1[l]! = ctx.2[l]!)
+    hoSz hfold_shuf fun done l _ acc s acc1 s' hdone haccSz hst => by
       unfold symCollShuffleStep at hst
       have hl_bd := (hal_mem l).mp (hdone ▸ List.mem_append_right _ (.head _))
       obtain ⟨own, sA, hOwn, hB⟩ := sm_bind_ok hst; have hsA := arg_pure_state hOwn; subst sA
-      obtain ⟨res, sR, hRes, hPut⟩ := sm_bind_ok hB; obtain ⟨rfl, rfl⟩ := sm_pure_ok hPut
-      obtain ⟨leR, hLaneOK⟩ := symCollShuffleLane_ok hactSz hW0 hW32 hgW hal_mem hshuf_true (by omega) (by omega) hOwn hRes
-      refine ⟨leR, by simp [haccSz], fun e hge actC ha outsC hoCSz => ?_⟩
-      obtain ⟨oC1, hoC1, hoC1Sz, hoC1OK⟩ := hprev e (hge.mono leR) actC ha outsC hoCSz
+      obtain ⟨res, _, hRes, hPut⟩ := sm_bind_ok hB; obtain ⟨rfl, rfl⟩ := sm_pure_ok hPut
+      obtain ⟨leR, hLaneOK⟩ := symCollShuffleLane_ok hactSz hW0 hW32 hgW hal_mem hshuf_true (by omega) hOwn hRes
+      refine ⟨leR, by simp [haccSz], fun e ⟨actC, outsC⟩ hge ⟨ha, _⟩ oC1 ⟨hoC1Sz, hoC1OK⟩ => ?_⟩
       obtain ⟨vC, hvC, hokv⟩ := hLaneOK e hge actC ha
-      refine ⟨oC1.set! l { val := vC }, ?_, by simp [hoC1Sz], fun lx hlx => ?_⟩
-      · rw [List.foldlM_append, hoC1, r_bind_ok, List.foldlM_cons, hvC, r_bind_ok, pure_bind]; rfl
-      · by_cases hlxl : lx = l
-        · subst hlxl
-          simp only [List.mem_append_right _ (.head _), ↓reduceIte,
-            ProofUtil.array_getElem!_set!_self (by omega : lx < acc.size),
-            ProofUtil.array_getElem!_set!_self (by omega : lx < oC1.size)]
-          exact ⟨trivial, trivial, hokv⟩
-        · rw [ProofUtil.array_getElem!_set!_ne _ hlxl, ProofUtil.array_getElem!_set!_ne _ hlxl]
-          have hprev_lx := hoC1OK lx hlx
-          have hin_iff : (lx ∈ done ++ [l]) ↔ lx ∈ done := by simp [hlxl]
-          by_cases hdin : lx ∈ done <;> simp_all)
-    (l0 :: rest) [] outs ss outs' ss' rfl
-    ⟨hoSz, fun _ _ _ _ outsC hoCSz => ⟨outsC, rfl, hoCSz, fun _ _ => by simp⟩⟩ hfold_shuf
-  simpa only [List.nil_append] using hfold
+      refine ⟨oC1.set! l { val := vC }, by rw [hvC, r_bind_ok]; rfl, by simp [hoC1Sz], fun lx hlx => ?_⟩
+      by_cases hlxl : lx = l
+      · subst hlxl
+        simp only [List.mem_append_right _ (.head _), ↓reduceIte,
+          ProofUtil.array_getElem!_set!_self (by omega : lx < acc.size),
+          ProofUtil.array_getElem!_set!_self (by omega : lx < oC1.size)]
+        exact ⟨trivial, trivial, hokv⟩
+      · rw [ProofUtil.array_getElem!_set!_ne _ hlxl, ProofUtil.array_getElem!_set!_ne _ hlxl]
+        have hprev_lx := hoC1OK lx hlx
+        have hin_iff : (lx ∈ done ++ [l]) ↔ lx ∈ done := by simp [hlxl]
+        by_cases hdin : lx ∈ done <;> simp_all
+  exact ⟨hsim.1, hsim.2.1, fun e hge actC ha outsC hoCSz =>
+    hsim.2.2 e (actC, outsC) hge ⟨ha, hoCSz⟩ outsC ⟨hoCSz, fun _ _ => by simp⟩⟩
 
 private theorem symCollSubgroup_foldl_set!_ok {P : Prop} {act : Array (Option (Array SV))}
     {g W : Nat} (hgW : g + W ≤ SIMD) {lanes : List Nat}
@@ -1359,8 +1065,7 @@ private theorem symCollSubgroup_foldl_set!_ok {P : Prop} {act : Array (Option (A
   by_cases hcond : g ≤ l ∧ l < g + W ∧ (act[l]!).isSome = true
   · have hmem : l ∈ lanes := (hal_mem l).mpr hcond
     simp only [hcond, hmem, ↓reduceIte]; exact .inr (hLane l hmem)
-  · have hnot : l ∉ lanes := fun hm => hcond ((hal_mem l).mp hm)
-    simp [hcond, hnot]
+  · have hnot : l ∉ lanes := fun hm => hcond ((hal_mem l).mp hm); simp [hcond, hnot]
 
 private theorem symCollSubgroup_ok {c : Coll} {act : Array (Option (Array SV))}
     (hactSz : act.size = SIMD)
@@ -1379,16 +1084,16 @@ private theorem symCollSubgroup_ok {c : Coll} {act : Array (Option (Array SV))}
           else outs'[l]! = outs[l]! ∧ outsC'[l]! = outsC[l]! := by
   have hW0 : 0 < W := by obtain ⟨m, hm⟩ := hpowW; rw [hm]; exact Nat.two_pow_pos m
   unfold symCollSubgroup at h; dsimp only at h
-  let alanes := (List.range' g W).filter fun l => (act[l]?.getD none).isSome
+  let alanes := (List.range' g W).filter (symLaneOn act)
   have hal_mem : ∀ l, l ∈ alanes ↔ g ≤ l ∧ l < g + W ∧ (act[l]!).isSome = true := fun l => by
-    simp only [alanes, List.mem_filter, mem_range'_iff, and_assoc]
+    simp only [alanes, List.mem_filter, List.mem_range'_1, symLaneOn, and_assoc]
     constructor <;> rintro ⟨h1, h2, h3⟩ <;> refine ⟨h1, h2, ?_⟩
     · simpa only [Array.getElem?_eq_getElem (by omega : l < act.size), Option.getD_some, getElem!_pos act l (by omega)] using h3
     · simpa only [Array.getElem?_eq_getElem (by omega : l < act.size), Option.getD_some, getElem!_pos act l (by omega)] using h3
   have hal_eq_on : ∀ (e : SEnv) (actC : Array (Option (Array Val))), ActOK e.V act actC →
-      (List.range' g W).filter (cOn actC) = alanes :=
+      (List.range' g W).filter (cLaneOn actC) = alanes :=
     fun _ _ ha => List.filter_congr fun l _ => (actOK_on ha l).symm
-  cases hal : (List.range' g W).filter (fun l => (act[l]?.getD none).isSome) with
+  cases hal : (List.range' g W).filter (symLaneOn act) with
   | nil =>
     rw [hal] at h; dsimp only at h; change alanes = [] at hal
     obtain ⟨rfl, rfl⟩ := sm_pure_ok h
@@ -1425,7 +1130,7 @@ private theorem symCollSubgroup_ok {c : Coll} {act : Array (Option (Array SV))}
         exact ⟨hok.2.1, hok.2.2, hok.1⟩
     | any | all =>
       rw [hck] at h; dsimp only at h
-      obtain ⟨r, s1, h1, h2⟩ := sm_bind_ok h; obtain ⟨rfl, rfl⟩ := sm_pure_ok h2
+      obtain ⟨r, _, h1, h2⟩ := sm_bind_ok h; obtain ⟨rfl, rfl⟩ := sm_pure_ok h2
       obtain ⟨le1, hres⟩ := symCollSubgroup_anyAll_loop_ok (isAll := c.kind == .all) (by rw [hck]; exact h1)
       refine ⟨le1, by rw [foldl_set!_size, hoSz], fun e hge actC ha outsC hoCSz => ?_⟩
       obtain ⟨rC, hrC, hrIff⟩ := hres e hge actC ha
@@ -1433,8 +1138,7 @@ private theorem symCollSubgroup_ok {c : Coll} {act : Array (Option (Array SV))}
         by rw [foldl_set!_size, hoCSz],
         symCollSubgroup_foldl_set!_ok (fS := fun _ => .int 1 r)
           (fC := fun _ => { val := .int 1 (if rC then 1 else 0) }) hgW hal_mem' hoSz hoCSz fun _ _ => ?_⟩
-      · unfold collSubgroupC; dsimp only; rw [hal_eq_on e actC ha, hal, hck]; dsimp only
-        rw [hck] at hrC; rw [hrC]; rfl
+      · unfold collSubgroupC; dsimp only; rw [hal_eq_on e actC ha, hal, hck]; dsimp only; rw [hck] at hrC; rw [hrC]; rfl
       · refine ⟨rfl, rfl, ?_⟩
         show Val.int 1 (if rC then 1 else 0) = Val.int 1 (Int.u64 (r.val e.V 1))
         congr 1; apply UInt64.toNat_inj.mp; rw [u64_toNat (by omega)]
@@ -1450,7 +1154,7 @@ private theorem symCollSubgroup_ok {c : Coll} {act : Array (Option (Array SV))}
       rw [hck] at h; dsimp only at h
       obtain ⟨hokw, h'⟩ := sm_ite_unsup_ok h
       simp only [okW, Bool.and_eq_true, decide_eq_true_eq] at hokw; obtain ⟨_, hw64⟩ := hokw
-      obtain ⟨bits, s1, h1, h2⟩ := sm_bind_ok h'; obtain ⟨rfl, rfl⟩ := sm_pure_ok h2
+      obtain ⟨bits, _, h1, h2⟩ := sm_bind_ok h'; obtain ⟨rfl, rfl⟩ := sm_pure_ok h2
       obtain ⟨le1, hres⟩ := symCollSubgroup_bitmask_loop_ok (c.kind == .activeMask w) hW32 hw64
         (fun l hl => by have := (hal_mem' l).mp hl; exact ⟨this.1, this.2.1⟩) (by rw [hck]; exact h1)
       refine ⟨le1, by rw [foldl_set!_size, hoSz], fun e hge actC ha outsC hoCSz => ?_⟩
@@ -1460,8 +1164,7 @@ private theorem symCollSubgroup_ok {c : Coll} {act : Array (Option (Array SV))}
         symCollSubgroup_foldl_set!_ok (fS := fun _ => .int w bits)
           (fC := fun _ => { val := .int w (bC &&& mask w) }) hgW hal_mem' hoSz hoCSz fun _ _ =>
           ⟨rfl, rfl, congrArg (Val.int w) hbEq.symm⟩⟩
-      unfold collSubgroupC; dsimp only; rw [hal_eq_on e actC ha, hal, hck]; dsimp only
-      rw [hck] at hbC; rw [hbC]; rfl
+      unfold collSubgroupC; dsimp only; rw [hal_eq_on e actC ha, hal, hck]; dsimp only; rw [hck] at hbC; rw [hbC]; rfl
     | isFirst =>
       rw [hck] at h; dsimp only at h; obtain ⟨rfl, rfl⟩ := sm_pure_ok h
       exact ⟨SLe.refl _, by rw [foldl_set!_size, hoSz], fun e _ actC ha outsC hoCSz =>
@@ -1476,9 +1179,9 @@ private theorem symCollSubgroup_ok {c : Coll} {act : Array (Option (Array SV))}
       obtain ⟨v, s1, h1, h2⟩ := sm_bind_ok h; obtain ⟨rfl, rfl⟩ := sm_pure_ok h2
       have hs1 := arg_pure_state h1; subst hs1
       refine ⟨SLe.refl _, by rw [foldl_set!_size, hoSz], fun e _ actC ha outsC hoCSz => ?_⟩
-      obtain ⟨-, -, -, vc, hvc, hokv⟩ := sm_arg_ok ha h1
+      obtain ⟨-, -, -, vc, hvc, hokv⟩ := sm_argMsg_ok ha h1
       exact ⟨(l0 :: rest).foldl (fun o l => o.set! l { val := vc }) outsC,
-        by unfold collSubgroupC; dsimp only; rw [hal_eq_on e actC ha, hal, hck]; dsimp only; rw [hvc]; rfl,
+        by unfold collSubgroupC; dsimp only; rw [hal_eq_on e actC ha, hal, hck]; dsimp only [cArg]; rw [hvc]; rfl,
         by rw [foldl_set!_size, hoCSz],
         symCollSubgroup_foldl_set!_ok (fS := fun _ => v) (fC := fun _ => { val := vc })
           hgW hal_mem' hoSz hoCSz fun _ _ => ⟨rfl, rfl, hokv⟩⟩
@@ -1521,27 +1224,23 @@ theorem symCombine_ok {c : Coll} {act : Array (Option (Array SV))} {outs : Array
   have hpowW : ∃ m, W = 2 ^ m := by cases hc : c.quad with | true => exact ⟨2, by simp [W, hc]⟩ | false => exact ⟨5, by simp [W, hc]; rfl⟩
   have hW32 : W ≤ SIMD := by cases hc : c.quad <;> simp [W, hc, SIMD]
   have hWdiv : SIMD / W * W = SIMD := by cases hc : c.quad <;> simp [W, hc, SIMD]
-  obtain ⟨hle, hoSz, hres⟩ := sm_foldlM_ok (List.range (SIMD / W))
-    (fun done acc s => acc.size = SIMD ∧
-      ∀ e, Good e s → ∀ actC : Array (Option (Array Val)), ActOK e.V act actC →
-        ∃ outsC : Array Out,
-          (done.foldlM (fun o gi => collSubgroupC c actC (gi * W) W o) (Array.replicate SIMD default)) = .ok outsC ∧
-          outsC.size = SIMD ∧
-          ∀ l < done.length * W, (act[l]!).isSome = true →
-            c.kind = .sync ∨ (outsC[l]!.inactive = false ∧ outsC[l]!.approx = false ∧
-              SVOK e.V acc[l]! outsC[l]!.val))
-    (fun done gi _ acc s acc1 s1 hdone ⟨haccSz, hprev⟩ hst => by
+  have hsim := sm_foldlM_sim_R (List.range (SIMD / W))
+    (Valid := fun e (actC : Array (Option (Array Val))) => ActOK e.V act actC)
+    (Shape := fun acc : Array SV => acc.size = SIMD)
+    (fC := fun actC o gi => collSubgroupC c actC (gi * W) W o)
+    (Rel := fun done e _ acc outsC => outsC.size = SIMD ∧
+      ∀ l < done.length * W, (act[l]!).isSome = true →
+        c.kind = .sync ∨ (outsC[l]!.inactive = false ∧ outsC[l]!.approx = false ∧ SVOK e.V acc[l]! outsC[l]!.val))
+    (by simp) h' fun done gi _ acc s acc1 s1 hdone haccSz hst => by
       have hgi := range_elem hdone
       have hgi_lt : gi < SIMD / W := by have := congrArg List.length hdone; simp at this; omega
       have hbound : gi * W + W ≤ SIMD := by
         have := Nat.mul_le_mul_right W (show gi + 1 ≤ SIMD / W by omega)
         rw [Nat.add_mul, Nat.one_mul, hWdiv] at this; exact this
       obtain ⟨hle, hacc1Sz, hsub⟩ := symCollSubgroup_ok hactSz hpowW hW32 hbound haccSz hst
-      refine ⟨hle, hacc1Sz, fun e hge actC ha => ?_⟩
-      obtain ⟨oC0, hoC0, hoC0Sz, hoC0OK⟩ := hprev e (hge.mono hle) actC ha
+      refine ⟨hle, hacc1Sz, fun e actC hge ha oC0 ⟨hoC0Sz, hoC0OK⟩ => ?_⟩
       obtain ⟨oC1, hoC1, hoC1Sz, hoC1OK⟩ := hsub e hge actC ha oC0 hoC0Sz
-      refine ⟨oC1, by rw [List.foldlM_append, hoC0]; simp only [bind, Except.bind, List.foldlM_cons, List.foldlM_nil, hoC1]; rfl,
-        hoC1Sz, fun l hl hon => ?_⟩
+      refine ⟨oC1, hoC1, hoC1Sz, fun l hl hon => ?_⟩
       simp only [List.length_append, List.length_cons, List.length_nil] at hl
       have hl_lt : l < SIMD := by rw [Nat.add_mul, Nat.one_mul, ← hgi] at hl; omega
       have h1' := hoC1OK l hl_lt
@@ -1553,11 +1252,10 @@ theorem symCombine_ok {c : Coll} {act : Array (Option (Array SV))} {outs : Array
         simp only [hin] at h1'
         rcases h1' with ⟨hsync, _, _⟩ | hok
         · exact .inl hsync
-        · exact .inr hok)
-    (List.range (SIMD / W)) [] (Array.replicate SIMD .unset) ss outs ss' rfl
-    ⟨by simp, fun _ _ _ _ => ⟨Array.replicate SIMD default, rfl, by simp, fun _ h => by simp at h⟩⟩ h'
-  refine ⟨hle, hoSz, fun e hge actC ha => ?_⟩
-  obtain ⟨outsC, hoC, hoCSz, hoCOK⟩ := hres e hge actC ha
+        · exact .inr hok
+  refine ⟨hsim.1, hsim.2.1, fun e hge actC ha => ?_⟩
+  obtain ⟨outsC, hoC, hoCSz, hoCOK⟩ := hsim.2.2 e actC hge ha (Array.replicate SIMD default)
+    ⟨by simp, fun _ h => by simp at h⟩
   exact ⟨outsC, by rw [collAll_eq_foldlM c hnm actC]; exact hoC, hoCSz,
     fun l hl hon => hoCOK l (by simpa [hWdiv] using hl) hon⟩
 

@@ -192,11 +192,10 @@ def markNew (line : Nat) : Shd → Val → Shd
   | .one x, v => match x.bad, kindOf v with
     | none, some k => .one { x with bad := some { kind := k, line, taint := x.lvl != .exact } }
     | _, _ => match v with
-      | .vec es => if es.any (kindOf · |>.isSome) then .many (es.attach.map fun ⟨e, _⟩ => markNew line (.one x) e) else .one x
-      | .agg es => if es.any (kindOf · |>.isSome) then .many (es.attach.map fun ⟨e, _⟩ => markNew line (.one x) e) else .one x
+      | .vec es | .agg es =>
+        if es.any (kindOf · |>.isSome) then .many (es.attach.map fun ⟨e, _⟩ => markNew line (.one x) e) else .one x
       | _ => .one x
-  | .many xs, .vec es => .many ((xs.attach.zip es).map fun (⟨x, _⟩, e) => markNew line x e)
-  | .many xs, .agg es => .many ((xs.attach.zip es).map fun (⟨x, _⟩, e) => markNew line x e)
+  | .many xs, .vec es | .many xs, .agg es => .many ((xs.attach.zip es).map fun (⟨x, _⟩, e) => markNew line x e)
   | s, _ => s
 termination_by s v => (sizeOf s, sizeOf v)
 
@@ -219,15 +218,14 @@ def selectSh (c t f : Shd) (cv : Val) : Shd :=
       if !bd.kind.varies && !bd.taint then (Shd.one sc).join (if b then st else sf)
       else .one sc
     | none => (if b then st else sf).join (.one { sc with bad := none })
-  match c, cv with
-  | .one sc, .int _ x => pick sc (x != 0) t f
-  | .one sc, .vec es => .many ((es.mapIdx fun i e => match e with
+  match cv, c with
+  | .int _ x, .one sc => pick sc (x != 0) t f
+  | .vec es, c => .many (es.mapIdx fun i e =>
+      let sc := (c.get i).summary
+      match e with
       | .int _ x => pick sc (x != 0) (t.get i) (f.get i)
-      | _ => .one sc.raise))
-  | .many cs, .vec es => .many ((es.mapIdx fun i e => match e with
-      | .int _ x => pick (cs[i]?.getD .exact).summary (x != 0) (t.get i) (f.get i)
-      | _ => .one ((cs[i]?.getD .exact).summary.raise)))
-  | c, _ => (t.join f).join (.one c.summary)
+      | _ => .one sc.raise)
+  | _, c => (t.join f).join (.one c.summary)
 
 /-- `freeze`: LLVM poison and undef become an arbitrary fixed value, so not exact (`both`, the
 proof's undetermined result); garbage the hardware returned stays (`_freeze_shadow`). -/
@@ -279,50 +277,24 @@ def insertElementSh (line : Nat) (v e i : Shd) (n : Nat) (iv : Val) : Shd :=
       (.one { lvl := si.lvl, bad := some { kind := .undef, line, taint := !si.bitsExact } }))
   | _ => .one (si.join (v.join e).summary)
 
-/-- Lanes `i, …` of `shuffleSh` set in `out` (`keep`: as `Eval.shuffleVal`'s). -/
-def shuffleShFill (a b u : Shd) (n : Nat) (mask : Array (Option Nat)) (keep : Nat) (i : Nat)
-    (out : Array Shd) : Array Shd :=
-  if h : i < mask.size then
-    match mask[i] with
-    | some j =>
-      if (keep == 1 && j == n + i) || (keep == 2 && j == i) then
-        shuffleShFill a b u n mask keep (i + 1) out
-      else shuffleShFill a b u n mask keep (i + 1) (out.set! i (if j < n then a.get j else b.get (j - n)))
-    | none => shuffleShFill a b u n mask keep (i + 1) (if keep != 0 then out.set! i u else out)
-  else out
-termination_by mask.size - i
+/-- Whether every lane selected by `mask` from `a` (`n` lanes) and `b` is clean. -/
+def shuffleLaneClean (a b : Shd) (n : Nat) (mask : Array (Option Nat)) : Bool :=
+  let (ca, cb) := (a.clean, b.clean)
+  mask.all fun
+    | some j => if j < n then ca || (a.get j).clean else cb || (b.get (j - n)).clean
+    | none => false
 
 /-- `shufflevector a, b, mask` with `a` of `n` lanes; an undef mask lane is undef. -/
 def shuffleShGen (line : Nat) (a b : Shd) (n : Nat) (mask : Array (Option Nat)) : Shd :=
-  -- a clean result (no undef lane, every lane taken clean) is the shared exact shadow
-  let ca := a.clean
-  let cb := b.clean
-  let laneClean (m : Option Nat) : Bool := match m with
-    | some j => if j < n then ca || (a.get j).clean else cb || (b.get (j - n)).clean
-    | none => false
-  if mask.all laneClean then .exact else
+  if shuffleLaneClean a b n mask then .exact else
   let u : Shd := .one { bad := some { kind := .undef, line } }
-  -- as `Eval.shuffleVal`: start from the operand whose lanes stay in place, or from undef lanes
-  let sz := mask.size
-  let last := mask[sz - 1]?.getD none
-  let (keep, base) : Nat × Array Shd := match a, b with
-    | _, .many ys => if sz > 0 && sz == ys.size && last == some (n + sz - 1) then (1, ys)
-      else (0, Array.replicate sz u)
-    | .many xs, _ => if sz > 0 && sz == n && sz == xs.size && last == some (sz - 1) then (2, xs)
-      else (0, Array.replicate sz u)
-    | _, _ => (0, Array.replicate sz u)
-  .many (shuffleShFill a b u n mask keep 0 base)
+  .many (mask.map fun | some j => if j < n then a.get j else b.get (j - n) | none => u)
 
 /-- `shuffleShGen` with the mask prepared for operands of `n1` and `n2` lanes (`Sem.Shuf`):
 the base and the lanes to set are known when `a` has `n1` lanes. -/
 def shuffleSh (line : Nat) (a b : Shd) (n : Nat) (sh : Shuf) : Shd :=
   let mask := sh.mask
-  let ca := a.clean
-  let cb := b.clean
-  let laneClean (m : Option Nat) : Bool := match m with
-    | some j => if j < n then ca || (a.get j).clean else cb || (b.get (j - n)).clean
-    | none => false
-  if mask.all laneClean then .exact else
+  if shuffleLaneClean a b n mask then .exact else
   let u : Shd := .one { bad := some { kind := .undef, line } }
   let sz := mask.size
   let base : Option (Array Shd) :=
@@ -339,6 +311,7 @@ def shuffleSh (line : Nat) (a b : Shd) (n : Nat) (sh : Shuf) : Shd :=
       | some j => if j < n then a.get j else b.get (j - n)
       | none => u)) base)
   | none => shuffleShGen line a b n mask
+
 def extractValueSh (agg : Shd) : List Nat → Shd
   | [] => agg
   | i :: is => extractValueSh (agg.get i) is
@@ -346,17 +319,9 @@ def extractValueSh (agg : Shd) : List Nat → Shd
 def insertValueSh (agg elt : Shd) (v : Val) : List Nat → Shd
   | [] => elt
   | i :: is =>
-    match v with
-    | .agg es =>
-      let xs := match agg with
-        | .many xs => xs
-        | .one _ => Array.replicate es.size agg
-      .many (xs.modify i fun x => insertValueSh x elt (es.getD i default) is)
-    | _ =>
-      let xs := match agg with
-        | .many xs => xs
-        | .one _ => #[]
-      .many (xs.modify i fun x => insertValueSh x elt default is)
+    let es := match v with | .agg es => es | _ => #[]
+    let xs := match agg with | .many xs => xs | .one _ => Array.replicate es.size agg
+    .many (xs.modify i fun x => insertValueSh x elt (es.getD i default) is)
 
 /-! ## Memory -/
 
@@ -762,18 +727,21 @@ def FnInfo.reg? (fi : FnInfo) (v : Value) : Option Nat := match v with
   | .local n _ => fi.regs.get? n
   | _ => none
 
-/-- Roots of an operand: a parameter's or a global's own, a defined register's from the table. -/
-def FnInfo.rootsOf (fi : FnInfo) (nparams : Nat) (v : Value) : Option (Array Root) :=
+/-- Roots of an operand from register map `regs` and root table `roots` (`nparams` parameters). -/
+def rootsOfAt (regs : Std.HashMap String Nat) (roots : Array (Option (Array Root)))
+    (nparams : Nat) (v : Value) : Option (Array Root) :=
   match v with
-  | .global n _ => some #[.global n]
-  | .local n _ => match fi.regs.get? n with
-    | some r => if r < nparams then some #[.param r] else (fi.roots[r]?).getD none
+  | .global n _ | .cexpr _ (.gep _ _ (.global n _) _) | .cexpr _ (.cast _ (.global n _)) =>
+    some #[.global n]
+  | .local n _ => match regs.get? n with
+    | some r => if r < nparams then some #[.param r] else (roots[r]?).getD none
     | none => none
-  | .cexpr _ (.gep _ _ b _) | .cexpr _ (.cast _ b) => match b with
-    | .global n _ => some #[.global n]
-    | _ => none
   | .null _ => some #[]
   | _ => none
+
+/-- Roots of an operand: a parameter's or a global's own, a defined register's from the table. -/
+def FnInfo.rootsOf (fi : FnInfo) (nparams : Nat) (v : Value) : Option (Array Root) :=
+  rootsOfAt fi.regs fi.roots nparams v
 
 def unionRoots (a b : Option (Array Root)) : Option (Array Root) := do
   let a ← a
@@ -799,15 +767,7 @@ def computeRoots (f : Function) (regs : Std.HashMap String Nat) (nregs : Nat) :
           | .gep .. | .cast .bitcast .. | .cast .addrspacecast .. | .select .. | .phi .. =>
             rt := rt.set! r (some #[]); defs := defs.push (r, i.op)
           | _ => pure ()
-  let get := fun (rt : Array (Option (Array Root))) (v : Value) =>
-    match v with
-    | .global n _ => some #[Root.global n]
-    | .local n _ => match regs.get? n with
-      | some r => if r < np then some #[Root.param r] else (rt[r]?).getD none
-      | none => none
-    | .null _ => some #[]
-    | .cexpr _ (.gep _ _ (.global n _) _) | .cexpr _ (.cast _ (.global n _)) => some #[Root.global n]
-    | _ => none
+  let get := fun (rt : Array (Option (Array Root))) (v : Value) => rootsOfAt regs rt np v
   let mut changed := true
   let mut fuel := nregs + 2
   while changed && fuel > 0 do

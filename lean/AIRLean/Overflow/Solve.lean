@@ -1,35 +1,32 @@
 import AIRLean.Overflow.Term
-import AIRLean.Symb.DivFactDefs
-import Std.Tactic.BVDecide.LRAT.Parser
-import Std.Sat.CNF.Dimacs
-import Lean.Meta.Tactic.BVDecide.LRAT.Trim
+import AIRLean.Symb.Solve
 
 /-!
 # The overflow search's queries
 
-A query is a conjunction of Boolean terms (`Overflow/Term.lean`). It becomes a formula of
-`AIRLean.Symb.Formula` whose goal is its negation, decided as `lake exe airlean-bin symbcheck` decides one
-(lean/Cmd/SymbCheck.lean): the facts about quotients of products are added
-(`Prog.withDivFacts`), the formula is simplified and bit-blasted (`Prog.cnfS`), CaDiCaL solves
-the CNF under a conflict limit, an unsatisfiable answer counts only when Lean's verified LRAT
-checker accepts CaDiCaL's proof (`Prog.holds_of_check_divFacts`), and a model only when the
-formula, evaluated in Lean, is false on it.
-
-`shuffle` is Python's `random.Random(seed).shuffle` (MT19937): the search's retries reorder the
-conjuncts as the Python search did.
+Translates hash-consed `OvfSearch.TS` terms (`Overflow/Term.lean`) into `AIRLean.Symb.Prog`
+formulas, runs CaDiCaL under a conflict limit, and checks UNSAT proofs via `AIRLean.Symb.checkProof`
+(Lean's verified LRAT checker) in a dedicated task. Also implements Python's MT19937 `shuffle` for
+reproducible query-conjunct retries.
 -/
 
 namespace AIRLean.OvfSearch
 open AIRLean.Symb Std.Sat Std.Tactic.BVDecide
 
+private def binSymbOp : TOp → Op
+  | .add => .add | .sub => .sub | .mul => .mul | .udiv => .udiv | .urem => .urem
+  | .sdiv => .sdiv | .srem => .srem | .smod => .smod | .and => .and | .or => .or
+  | .xor => .xor | .shl => .shl | .lshr => .lshr | .ashr => .ashr
+  | .eq => .eq | .ult => .ult | .ule => .ule | .slt => .slt | .sle => .sle
+  | _ => .ashr
+
 /-- The formula "not (conjunction of `cs`)" of the terms `cs`: its nodes in `bv.topo` order and
 the var term of each `var` node. -/
 def toProg (ts : TS) (goal : Nat) : Prog × Array (Nat × Nat) := Id.run do
-  let order := topo ts #[goal]
   let mut num : Std.HashMap Nat Nat := {}
   let mut nodes : Array Node := #[]
   let mut vars := #[]
-  for t in order do
+  for t in topo ts #[goal] do
     let n := ts.nodes[t]!
     let arg (i : Nat) : Arg := .node (num.getD n.a[i]! 0)
     let aw := if n.a.isEmpty then 0 else ts.nodes[n.a[0]!]!.w
@@ -42,41 +39,31 @@ def toProg (ts : TS) (goal : Nat) : Prog × Array (Nat × Nat) := Id.run do
       | .extract => { op := .extract n.p, w := n.w, aw, a := arg 0 }
       | .concat => { op := .concat, w := n.w, aw, a := arg 0, b := arg 1 }
       | .ite => { op := .ite, w := n.w, a := arg 1, b := arg 2, c := arg 0 }
-      | .eq => { op := .eq, w := 1, aw, a := arg 0, b := arg 1 }
-      | .ult => { op := .ult, w := 1, aw, a := arg 0, b := arg 1 }
-      | .ule => { op := .ule, w := 1, aw, a := arg 0, b := arg 1 }
-      | .slt => { op := .slt, w := 1, aw, a := arg 0, b := arg 1 }
-      | .sle => { op := .sle, w := 1, aw, a := arg 0, b := arg 1 }
       | op =>
-        let o : Op := match op with
-          | .add => .add | .sub => .sub | .mul => .mul | .udiv => .udiv | .urem => .urem
-          | .sdiv => .sdiv | .srem => .srem | .smod => .smod | .and => .and | .or => .or
-          | .xor => .xor | .shl => .shl | .lshr => .lshr | _ => .ashr
-        { op := o, w := n.w, a := arg 0, b := arg 1 }
+        if op.isCmp then { op := binSymbOp op, w := 1, aw, a := arg 0, b := arg 1 }
+        else { op := binSymbOp op, w := n.w, a := arg 0, b := arg 1 }
     if n.op == .var then vars := vars.push (nodes.size, t)
     num := num.insert t nodes.size
     nodes := nodes.push node
   return ({ nodes, goal := .node (num.getD goal 0) }, vars)
 
-/-- The text `bv.to_query` sends to symbcheck for the same formula (the trace of a search, for
-comparing two searches). -/
+/-- The text `bv.to_query` sends to symbcheck for the same formula (search trace). -/
 def queryText (ts : TS) (goal : Nat) : String := Id.run do
   let mut names : Std.HashSet String := {}
   let mut num : Std.HashMap Nat Nat := {}
   let mut lines : Array String := #[]
   for t in topo ts #[goal] do
     let n := ts.nodes[t]!
-    let mut nm := ""
-    if n.op == .var then
-      let s := String.ofList (n.name.toList.map fun c => if c.isAlphanum || c == '_' || c == '.' then c else '_')
-      nm := if s.isEmpty then "v" else s
-      while names.contains nm do nm := nm ++ "_"
-      names := names.insert nm
-    let line := match n.op with
-      | .const => s!"const {n.w} {n.p}"
-      | .var => s!"var {n.w} {nm}"
-      | .extract => s!"extract {n.w} {n.p} {num.getD n.a[0]! 0}"
-      | op => s!"{op.str} {n.w} " ++ " ".intercalate (n.a.toList.map fun x => toString (num.getD x 0))
+    let line ← match n.op with
+      | .const => pure s!"const {n.w} {n.p}"
+      | .var =>
+        let s := String.ofList (n.name.toList.map fun c => if c.isAlphanum || c == '_' || c == '.' then c else '_')
+        let mut nm := if s.isEmpty then "v" else s
+        while names.contains nm do nm := nm ++ "_"
+        names := names.insert nm
+        pure s!"var {n.w} {nm}"
+      | .extract => pure s!"extract {n.w} {n.p} {num.getD n.a[0]! 0}"
+      | op => pure (s!"{op.str} {n.w} " ++ " ".intercalate (n.a.toList.map fun x => toString (num.getD x 0)))
     num := num.insert t lines.size
     lines := lines.push line
   return "\n".intercalate lines.toList ++ s!"\ngoal {num.getD goal 0}\n"
@@ -89,18 +76,11 @@ inductive Answer where
   | unknown (clauses : Nat) (why : String)
   | error (msg : String)
 
-/-- Lean's LRAT checker on CaDiCaL's proof, trimmed first (as `symbcheck`). -/
+/-- Lean's LRAT checker on CaDiCaL's proof, trimmed first (delegated to `AIRLean.Symb.checkProof`). -/
 def checkProof (cnf : CNF Nat) (proof : ByteArray) : Bool :=
-  match LRAT.parseLRATProof proof with
-  | .ok steps =>
-    let steps := (Lean.Meta.Tactic.BVDecide.LRAT.trim steps).toOption.getD steps
-    LRAT.check steps cnf
-  | .error _ => false
+  AIRLean.Symb.checkProof cnf proof true
 
-/-- `symbcheck`'s `solve` on a formula, in this process; with the milliseconds of its phases
-(bit-blasting, CaDiCaL), for traces. An `unsat` answer comes with the check of its LRAT proof,
-running in a task of its own: `valid` stands only once the task says `true` (the search waits
-for every such task before it answers, `analyzeKernel`). -/
+/-- `symbcheck`'s `solve` on a formula in-process, returning timing info and an async LRAT task. -/
 def solveProg (cadical : String) (timeout conflicts : Nat) (p : Prog) :
     IO (Answer × String × Option (Task Bool)) := do
   unless p.wf do return (.error "not well formed", "", none)
@@ -108,12 +88,10 @@ def solveProg (cadical : String) (timeout conflicts : Nat) (p : Prog) :
   let pd := p.withDivFacts
   let ent := (pd.encodeS pd.simp).bitblast
   let cnf := AIG.toCNF ent.relabelNat
-  let rmQuiet (path : System.FilePath) : IO Unit :=
-    try IO.FS.removeFile path catch _ => pure ()
+  let rmQuiet (path : System.FilePath) : IO Unit := try IO.FS.removeFile path catch _ => pure ()
   let (h, cnfPath) ← IO.FS.createTempFile
   try
-    h.putStr cnf.dimacs
-    h.flush
+    h.putStr cnf.dimacs; h.flush
     let t1 ← IO.monoMsNow
     let (h2, lratPath) ← IO.FS.createTempFile
     try
@@ -126,18 +104,15 @@ def solveProg (cadical : String) (timeout conflicts : Nat) (p : Prog) :
       match out.exitCode with
       | 20 =>
         let proof ← IO.FS.readBinFile lratPath
-        let check := Task.spawn (prio := .dedicated) fun _ => checkProof cnf proof
-        return (.valid cnf.clauses.size, times, some check)
+        return (.valid cnf.clauses.size, times, some (Task.spawn (prio := .dedicated) fun _ => checkProof cnf proof))
       | 10 =>
         let env := modelVars p.nodes ent (parseModel out.stdout)
         if p.goalBit env then return (.unknown 0 "model does not falsify the goal", times, none)
         return (.invalid env cnf.clauses.size, times, none)
       | 0 => return (.unknown cnf.clauses.size "limit", times, none)
       | c => return (.error s!"cadical exit {c}: {out.stderr.take 200}", times, none)
-    finally
-      rmQuiet lratPath
-  finally
-    rmQuiet cnfPath
+    finally rmQuiet lratPath
+  finally rmQuiet cnfPath
 
 /-! ## Python's `random.Random(seed).shuffle` -/
 
@@ -146,8 +121,7 @@ structure MT where
   i : Nat
 
 def MT.initGenrand (s : UInt32) : Array UInt32 := Id.run do
-  let mut mt := Array.replicate 624 (0 : UInt32)
-  mt := mt.set! 0 s
+  let mut mt := (Array.replicate 624 (0 : UInt32)).set! 0 s
   for i in [1:624] do
     let p := mt[i - 1]!
     mt := mt.set! i ((1812433253 : UInt32) * (p ^^^ (p >>> 30)) + i.toUInt32)
@@ -157,22 +131,14 @@ def MT.initGenrand (s : UInt32) : Array UInt32 := Id.run do
 def MT.seed (n : UInt32) : MT := Id.run do
   let mut mt := MT.initGenrand 19650218
   let mut i := 1
-  for _ in [0:624] do
-    let p := mt[i - 1]!
-    mt := mt.set! i ((mt[i]! ^^^ ((p ^^^ (p >>> 30)) * (1664525 : UInt32))) + n)
-    i := i + 1
-    if i ≥ 624 then
-      mt := mt.set! 0 mt[623]!
-      i := 1
-  for _ in [0:623] do
-    let p := mt[i - 1]!
-    mt := mt.set! i ((mt[i]! ^^^ ((p ^^^ (p >>> 30)) * (1566083941 : UInt32))) - i.toUInt32)
-    i := i + 1
-    if i ≥ 624 then
-      mt := mt.set! 0 mt[623]!
-      i := 1
-  mt := mt.set! 0 0x80000000
-  return { mt, i := 624 }
+  for (iters, mulC, isAdd) in [(624, (1664525 : UInt32), true), (623, (1566083941 : UInt32), false)] do
+    for _ in [0:iters] do
+      let p := mt[i - 1]!
+      let mixed := mt[i]! ^^^ ((p ^^^ (p >>> 30)) * mulC)
+      mt := mt.set! i (if isAdd then mixed + n else mixed - i.toUInt32)
+      i := i + 1
+      if i ≥ 624 then mt := mt.set! 0 mt[623]!; i := 1
+  return { mt := mt.set! 0 0x80000000, i := 624 }
 
 def MT.next (g : MT) : UInt32 × MT := Id.run do
   let mut mt := g.mt
@@ -187,22 +153,19 @@ def MT.next (g : MT) : UInt32 × MT := Id.run do
   y := y ^^^ (y >>> 11)
   y := y ^^^ ((y <<< 7) &&& 0x9d2c5680)
   y := y ^^^ ((y <<< 15) &&& 0xefc60000)
-  y := y ^^^ (y >>> 18)
-  return (y, { mt, i := i + 1 })
+  return (y ^^^ (y >>> 18), { mt, i := i + 1 })
 
 /-- `random.Random(seed).shuffle(xs)` (lists shorter than 2^32). -/
 def shuffle {α} (seed : UInt32) (xs : Array α) : Array α := Id.run do
   let mut g := MT.seed seed
   let mut xs := xs
-  let n := xs.size
-  for k in [0:n - 1] do
-    let i := n - 1 - k
+  for k in [0:xs.size - 1] do
+    let i := xs.size - 1 - k
     let bound := i + 1
     let bits := bound.log2 + 1
     let mut r := bound
     while r ≥ bound do
-      let (v, g') := g.next
-      g := g'
+      let (v, g') := g.next; g := g'
       r := (v >>> (32 - bits).toUInt32).toNat
     xs := xs.swapIfInBounds i r
   return xs

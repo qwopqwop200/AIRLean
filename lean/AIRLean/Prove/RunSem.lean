@@ -51,7 +51,6 @@ theorem ex_join_stop {sfn spc sdp : Nat} {pa : Path} {d : Dag} :
       GroupLink.Steps.refl _ _ _ _, fun _ h => h.elim, fun _ h => h.elim,
       fun _ h => by simp at h, hmem, fun _ _ => rfl, ⟨th, rfl, hth⟩⟩
 
-set_option maxHeartbeats 600000 in
 /-- Merging an acyclic diamond `(pT, pF)` at join point `(pa.th.fn, jpc, pa.th.stack.length)` and
 continuing symbolically from the merged path `pm`. -/
 theorem ex_diamond (hc : ProgOK c p) (hcap : 0 < L.cap) (hinit : InitOK init tg m0)
@@ -88,9 +87,7 @@ theorem ex_diamond (hc : ProgOK c p) (hcap : 0 < L.cap) (hinit : InitOK init tg 
   obtain ⟨rcond, d4e, hrcs, hpure⟩ := DM.bind_ok hbuild
   obtain ⟨rfl, rfl⟩ := DM.pure_ok hpure
   obtain ⟨s4b, vthM⟩ := mergeTh_ok (m0 := m0) hthM
-  obtain ⟨s4c, hwl, vw⟩ := DM.mapM_ok (WrP m0 tg shared acc.live)
-    (fun l d e d' h => write_entry hinit h)
-    (fun _ _ _ _ hp hs => wrP_mono hp hs) _ _ _ _ hwrs
+  obtain ⟨s4c, hwl, vw⟩ := mergeWrites_ok (m0 := m0) hinit hwrs
   obtain ⟨s4d, vwc⟩ := cond_fold_ok (m0 := m0) (·.wcond) _ p0.wcond _ _ _ hwcs
   obtain ⟨s4e, vrc⟩ := cond_fold_ok (m0 := m0) (·.rcond) _ p0.rcond _ _ _ hrcs
   have sm : d4.Sub dM := sfold.trans (s4b.trans (s4c.trans (s4d.trans s4e)))
@@ -575,6 +572,49 @@ private theorem ex_matStore_arm (hc : ProgOK c p) (hcap : 0 < L.cap)
     | ok p'' =>
       exact ex_matStore hc hcap hinit hS hstep hsteps has has3 hSz hsc hr0 hr1 (IH _ _ _ _ hx)
 
+private theorem scalarOf_pos {ty : Ty} {n : Nat} {mk : Arg → DM SV}
+    (hsc : scalarOf ty = some (n, mk)) : 0 < n := by
+  unfold scalarOf at hsc; split at hsc
+  · split at hsc; rotate_left; · cases hsc
+    rename_i hokw; simp only [okW, Bool.and_eq_true, decide_eq_true_eq] at hokw
+    simp only [Option.some.injEq, Prod.mk.injEq] at hsc; omega
+  · split at hsc; · cases hsc
+    rename_i k hkd; simp only [Option.some.injEq, Prod.mk.injEq] at hsc
+    obtain ⟨rfl, _⟩ := hsc; cases k <;> simp_all [FKind.bits]
+  · cases hsc
+
+private theorem writeMemConst_ok {L : Launch} {tag : String} {as al o n : Nat}
+    {byteAt : Nat → Arg} {th th' : STh} {pa p' : Path} {d d' : Dag}
+    (h : (writeMemConst L tag as al o n byteAt th pa).run d = .ok (.ok (th', p'), d')) :
+    d' = d ∧
+    ((as = 0 ∧ ∃ (hlo : th.priv.base ≤ al) (hhi : al < th.priv.base + th.priv.allocs.size),
+        (th.priv.allocs[al - th.priv.base]'(by omega)).live = true ∧
+        o + n ≤ (th.priv.allocs[al - th.priv.base]'(by omega)).size ∧
+        th' = { th with priv := writePrivConst th.priv al o n byteAt } ∧ p' = pa) ∨
+     (0 < as ∧ as ≤ 3 ∧ ∃ S, L.sizes.get? (as, al) = some S ∧ o + n ≤ S ∧
+        th' = th ∧ p' = writeConstShared as al o n byteAt pa)) := by
+  unfold writeMemConst at h; dsimp only at h
+  by_cases has0 : as = 0
+  · subst has0; simp only [beq_self_eq_true, ↓reduceIte] at h
+    split at h; · cases (DM.pure_ok h).1
+    priv_alloc h th al hlo hhi ha_eq
+    split at h; · cases (DM.pure_ok h).1
+    rename_i hnlv; have hlv : (th.priv.allocs[al - th.priv.base]'(by omega)).live = true := by rw [ha_eq] at hnlv; simpa using hnlv
+    split at h; · cases (DM.pure_ok h).1
+    rename_i hon; rw [ha_eq] at hon
+    obtain ⟨hpair, rfl⟩ := DM.pure_ok h
+    simp only [Except.ok.injEq, Prod.mk.injEq] at hpair; obtain ⟨rfl, rfl⟩ := hpair
+    exact ⟨rfl, .inl ⟨rfl, hlo, hhi, hlv, by omega, rfl, rfl⟩⟩
+  · simp only [beq_false_of_ne has0, Bool.false_eq_true, ↓reduceIte] at h
+    dm_throw h; rename_i has; have has' : 0 < as ∧ as ≤ 3 := by simpa using has
+    split at h; · cases (DM.pure_ok h).1
+    dm_throw h; rename_i S hSz
+    split at h; · cases (DM.pure_ok h).1
+    rename_i hon
+    obtain ⟨hpair, rfl⟩ := DM.pure_ok h
+    simp only [Except.ok.injEq, Prod.mk.injEq] at hpair; obtain ⟨rfl, rfl⟩ := hpair
+    exact ⟨rfl, .inr ⟨has'.1, has'.2, S, hSz, by omega, rfl, rfl⟩⟩
+
 private theorem ex_pload_arm (hc : ProgOK c p) (hcap : 0 < L.cap)
     {fuel : Nat} {stop : Option (Nat × Nat × Nat)} {pa : Path} {d d' d1 : Dag}
     {ps : Array (Path × PEnd)} {ty : Ty} {ptr : SV} {dst : Nat} {th1 : STh}
@@ -591,54 +631,27 @@ private theorem ex_pload_arm (hc : ProgOK c p) (hcap : 0 < L.cap)
         if al == 0 then return #[pathFault pa' "load through null"]
         unless th1.priv.base ≤ al && al < th1.priv.base + th1.priv.allocs.size do
           throw "private load from an unknown allocation"
-        let idx := al - th1.priv.base
-        let a := th1.priv.allocs[idx]!
+        let a := th1.priv.allocs[al - th1.priv.base]!
         if !a.live then return #[pathFault pa' "load of a dead allocation"]
-        match scalarOf ty with
-        | some (n, mk) =>
-          match off with
-          | .imm o =>
-            if o ≥ 2 ^ 63 then return #[pathFault pa' "load at a negative offset"]
-            if o + n > a.size then return #[pathFault pa' "load out of bounds"]
-            if !(List.range n).all (fun i => a.init.contains (o + i)) then
-              return #[pathFault pa' "load of uninitialised private memory"]
-            let bs := (Array.range n).map fun i => a.bytes.getD (o + i) (.imm 0)
-            let v ← mk (← concatBytes bs)
-            exploreUntil c L shared init stop fuel { pa' with th := { th1 with regs := th1.regs.setIfInBounds dst v } }
-          | x =>
-            if a.size < n then return #[pathFault pa' "load out of bounds"]
-            if a.size > 2 ^ 63 then throw "private allocation too large"
-            let cnt := a.size / n
-            let (hitOf, more) ← gatherSel n cnt x
-            let uobls ← privInitObls a.init n cnt hitOf
-            let acc ← (List.range cnt).foldlM (fun acc jj => do
-              let j := cnt - 1 - jj
-              let bs := (Array.range n).map fun i => a.bytes.getD (j * n + i) (.imm 0)
-              dm (·.ite (8 * n) (← hitOf j) (← concatBytes bs) acc)) (Arg.imm 0)
-            let v ← mk acc
-            exploreUntil c L shared init stop fuel
-              { pa' with obls := pa'.obls ++ more ++ uobls, th := { th1 with regs := th1.regs.setIfInBounds dst v } }
-        | none =>
-          let some n := codecSize c.L ty | throw "load of an unsupported type"
-          match off with
-          | .imm o =>
-            if o ≥ 2 ^ 63 then return #[pathFault pa' "load at a negative offset"]
-            if o + n > a.size then return #[pathFault pa' "load out of bounds"]
-            if !(List.range n).all (fun i => a.init.contains (o + i)) then
-              return #[pathFault pa' "load of uninitialised private memory"]
-            let bs := (Array.range n).map fun i => a.bytes.getD (o + i) (.imm 0)
-            let v ← decodeBytes c.L ty bs
-            exploreUntil c L shared init stop fuel { pa' with th := { th1 with regs := th1.regs.setIfInBounds dst v } }
-          | x =>
-            if a.size < n then return #[pathFault pa' "load out of bounds"]
-            if a.size > 2 ^ 63 then throw "private allocation too large"
-            let cnt := a.size / n
-            let (hitOf, more) ← gatherSel n cnt x
-            let uobls ← privInitObls a.init n cnt hitOf
-            let bs ← gatherBytes (fun off => pure (a.bytes.getD off (.imm 0))) n cnt hitOf
-            let v ← decodeBytes c.L ty bs
-            exploreUntil c L shared init stop fuel
-              { pa' with obls := pa'.obls ++ more ++ uobls, th := { th1 with regs := th1.regs.setIfInBounds dst v } })).run d' = .ok (ps, d1)) :
+        let res ← match scalarOf ty with
+          | some (n, mk) =>
+            privLoadElem a n (fun bs => do mk (← concatBytes bs))
+              (fun hitOf cnt => do
+                let acc ← (List.range cnt).foldlM (fun acc jj => do
+                  let j := cnt - 1 - jj
+                  let bs := (Array.range n).map fun i => a.bytes.getD (j * n + i) (.imm 0)
+                  dm (·.ite (8 * n) (← hitOf j) (← concatBytes bs) acc)) (Arg.imm 0)
+                mk acc) off pa'
+          | none =>
+            let some n := codecSize c.L ty | throw "load of an unsupported type"
+            privLoadElem a n (decodeBytes c.L ty)
+              (fun hitOf cnt => do
+                let bs ← gatherBytes (fun off => pure (a.bytes.getD off (.imm 0))) n cnt hitOf
+                decodeBytes c.L ty bs) off pa'
+        match res with
+        | .error why => pure #[pathFault pa' why]
+        | .ok (v, p') =>
+          exploreUntil c L shared init stop fuel { p' with th := { th1 with regs := th1.regs.setIfInBounds dst v } })).run d' = .ok (ps, d1)) :
     ExOK M c p L shared tg m0 stop pa d d1 ps := by
   dsimp only at hx
   dm_throw hx; rename_i al off
@@ -647,113 +660,80 @@ private theorem ex_pload_arm (hc : ProgOK c p) (hcap : 0 < L.cap)
   simp only [hal, Bool.false_eq_true, ↓reduceIte] at hx
   priv_alloc hx th1 al hlo hhi ha_eq
   step_fault hx; rename_i hnlv
-  have hlv : (th1.priv.allocs[al - th1.priv.base]).live = true := by rw [ha_eq] at hnlv; simpa using hnlv
+  have hlv : (th1.priv.allocs[al - th1.priv.base]'(by omega)).live = true := by rw [ha_eq] at hnlv; simpa using hnlv
   split at hx
   · rename_i n mk hsc
-    cases off with
-    | imm o =>
-      dsimp only at hx; step_fault hx; step_fault hx; step_fault hx
-      rename_i ho63 hon hninit
-      rw [ha_eq] at hon hninit hx
-      obtain ⟨acc, d2, hcat, hx⟩ := DM.bind_ok hx
-      obtain ⟨sv, d3, hmk, hx⟩ := DM.bind_ok hx
-      have hn0 := (priv_load_scalar c.L c.ftz hsc hmk).1
-      have hsmk := (priv_load_scalar c.L c.ftz hsc hmk).2.1
-      obtain ⟨scat, vcat⟩ := concatBytes_val (by simp; exact hn0) hcat
-      have hI := IH _ _ _ _ hx
-      refine ex_pload (pl := { pa with obls := obls', th := { th1 with regs := th1.regs.setIfInBounds dst sv } })
-        hc hcap hstep hsteps hsc hlo hhi hlv scat hmk rfl rfl (fun _ h => h)
-        rfl rfl rfl rfl (fun _ h => h) (fun _ h => h) (fun V mf hV _ => ?_) hI
-      refine ⟨o, imm_toInt (by omega), by omega, priv_init_all_of_all hninit, ?_⟩
-      have hv := vcat V m0 mf (hV.mono (hsmk.trans hI.1))
-      rw [Array.size_map, Array.size_range] at hv; rw [hv]; congr 1; simp [vals8]
-    | node id =>
-      dsimp only at hx; step_fault hx
-      split at hx; · exact (DM.throw_ok hx).elim
-      rename_i hSn hS63
-      rw [ha_eq] at hSn hS63 hx
-      obtain ⟨⟨hitOf, more⟩, d2, hgen, hx⟩ := DM.bind_ok hx
-      obtain ⟨uobls, d2u, huobls, hx⟩ := DM.bind_ok hx
-      obtain ⟨acc, d3, hacc, hx⟩ := DM.bind_ok hx
-      obtain ⟨sv, d4, hmk, hx⟩ := DM.bind_ok hx
-      have hn0 := (priv_load_scalar c.L c.ftz hsc hmk).1
-      have hsmk := (priv_load_scalar c.L c.ftz hsc hmk).2.1
-      have hI := IH _ _ _ _ hx
-      let a := th1.priv.allocs[al - th1.priv.base]
-      obtain ⟨Hit, sg, hh, hsel⟩ := gatherSel_ok (Nat.le_trans (Nat.div_mul_le_self a.size n) (by dsimp [a]; omega))
-        hn0 (by dsimp [a]; omega) hgen
-      obtain ⟨su, vu⟩ := privInitObls_ok Hit hh huobls
-      obtain ⟨sg2, _, hgv⟩ := gather_val (w := 8 * n) (m0 := m0)
-        (word := fun j => concatBytes ((Array.range n).map fun i => a.bytes.getD (j * n + i) (.imm 0)))
-        Hit
-        (fun V j => BitVec.ofNat (8 * n) (leL ((List.range n).map fun i =>
-          ((a.bytes.getD (j * n + i) (.imm 0)).val V 8).toNat)))
-        (fun _ => True) (fun j d a' d' e => let r := hh j d a' d' e; ⟨r.1, fun V mf hc => r.2 V m0 mf hc⟩)
-        (fun j d a' d' _ e => by
-          obtain ⟨sc, vc⟩ := concatBytes_val (by simp; exact hn0) e
-          refine ⟨sc, trivial, fun V mf hc => BitVec.eq_of_toNat_eq ?_⟩
-          have hv := vc V m0 mf hc; rw [Array.size_map, Array.size_range] at hv
-          rw [hv, BitVec.toNat_ofNat, Nat.mod_eq_of_lt]
-          · congr 1; simp [vals8]
-          · simpa using leL_lt ((List.range n).map fun i => ((a.bytes.getD (j * n + i) (.imm 0)).val V 8).toNat)
-              (by simp only [List.mem_map]; rintro _ ⟨i, -, rfl⟩; exact BitVec.isLt _)) hacc
-      refine ex_pload (pl := { pa with obls := obls' ++ more ++ uobls, th := { th1 with regs := th1.regs.setIfInBounds dst sv } })
-        hc hcap hstep hsteps hsc hlo hhi hlv (sg.trans (su.trans sg2)) hmk rfl rfl
-        (fun o h => Array.mem_append.mpr (.inl (Array.mem_append.mpr (.inl h)))) rfl rfl rfl rfl (fun _ h => h) (fun _ h => h)
-        (fun V mf hV hob => ?_) hI
-      obtain ⟨j0, hj0, hhit0, hlt0, hoff⟩ := hsel V m0 mf (hV.mono (su.trans (sg2.trans (hsmk.trans hI.1))))
-        (fun o h => hob o (Array.mem_append.mpr (.inl (Array.mem_append.mpr (.inr h)))))
-      have hinit0 := vu V m0 mf (hV.mono (sg2.trans (hsmk.trans hI.1)))
-        (fun o h => hob o (Array.mem_append.mpr (.inr h))) j0 hj0 hhit0
-      refine ⟨j0 * n, hoff, div_mul_succ_le hj0, hinit0, ?_⟩
-      rw [hgv V mf (hV.mono (hsmk.trans hI.1)) j0 hj0 hhit0 hlt0, BitVec.toNat_ofNat, Nat.mod_eq_of_lt]
-      simpa using leL_lt ((List.range n).map fun i => ((a.bytes.getD (j0 * n + i) (.imm 0)).val V 8).toNat)
-        (by simp only [List.mem_map]; rintro _ ⟨i, -, rfl⟩; exact BitVec.isLt _)
+    obtain ⟨res, d2, hres, hx⟩ := DM.bind_ok hx
+    cases res with
+    | error why =>
+      obtain ⟨rfl, rfl⟩ := DM.pure_ok hx; rw [← privLoadElem_err hres]; exact ex_step_fault hc hcap hstep hsteps
+    | ok vp =>
+      rcases vp with ⟨sv, pl⟩
+      have hn0 := scalarOf_pos hsc
+      obtain ⟨sL, hobl, _, hcond, hwr, hwo, hwc, hrc, hrd, hrg, hld⟩ :=
+        privLoadElem_ok (c := c) (m0 := m0) hlo hhi hlv hn0
+          (fun bs d0 sv0 d1' hbsz hdec => by
+            obtain ⟨acc, d2', hcat, hmk⟩ := DM.bind_ok hdec
+            obtain ⟨scat, vcat⟩ := concatBytes_val (hbsz ▸ hn0) hcat
+            obtain ⟨_, smk, vmk⟩ := priv_load_scalar c.L c.ftz hsc hmk
+            refine ⟨scat.trans smk, fun V m0' mf hV pm hpriv o hb hinit hbs =>
+              vmk V m0' mf hV hpriv hlo hhi hlv hb hinit ?_⟩
+            have hv := vcat V m0' mf (hV.mono smk); rw [hbsz] at hv; rw [hv]; congr 1
+            apply List.ext_getElem (by simp [vals8, hbsz])
+            intro i h1 h2; simp only [vals8, List.getElem_map, List.getElem_range]
+            have hi : i < n := by simp [vals8, hbsz] at h1; exact h1
+            simpa [getElem!_pos bs i (by omega)] using hbs i hi)
+          (fun hitOf Hit d0 sv0 d1' hh hdec => by
+            obtain ⟨acc, d2', hacc, hmk⟩ := DM.bind_ok hdec
+            obtain ⟨_, smk, vmk⟩ := priv_load_scalar c.L c.ftz hsc hmk
+            let a := th1.priv.allocs[al - th1.priv.base]'(by omega)
+            rw [ha_eq] at hacc
+            obtain ⟨sg2, _, hgv⟩ := gather_val (w := 8 * n) (m0 := m0)
+              (word := fun j => concatBytes ((Array.range n).map fun i => a.bytes.getD (j * n + i) (.imm 0))) Hit
+              (fun V j => BitVec.ofNat (8 * n) (leL ((List.range n).map fun i =>
+                ((a.bytes.getD (j * n + i) (.imm 0)).val V 8).toNat)))
+              (fun _ => True) (fun j d a' d' e => let r := hh j d a' d' e; ⟨r.1, fun V mf hc => r.2 V m0 mf hc⟩)
+              (fun j d a' d' _ e => by
+                obtain ⟨sc, vc⟩ := concatBytes_val (by simp; exact hn0) e
+                refine ⟨sc, trivial, fun V mf hc => BitVec.eq_of_toNat_eq ?_⟩
+                have hv := vc V m0 mf hc; rw [Array.size_map, Array.size_range] at hv
+                rw [hv, BitVec.toNat_ofNat, Nat.mod_eq_of_lt]
+                · congr 1; simp [vals8]
+                · simpa using leL_lt ((List.range n).map fun i => ((a.bytes.getD (j * n + i) (.imm 0)).val V 8).toNat)
+                    (by simp only [List.mem_map]; rintro _ ⟨i, -, rfl⟩; exact BitVec.isLt _)) hacc
+            refine ⟨sg2.trans smk, fun V mf hV pm hpriv j0 hj0 hhit0 hlt0 hinit0 =>
+              vmk V m0 mf hV hpriv hlo hhi hlv (div_mul_succ_le hj0) hinit0 ?_⟩
+            rw [hgv V mf (hV.mono smk) j0 hj0 hhit0 hlt0, BitVec.toNat_ofNat, Nat.mod_eq_of_lt]
+            simpa using leL_lt ((List.range n).map fun i => ((a.bytes.getD (j0 * n + i) (.imm 0)).val V 8).toNat)
+              (by simp only [List.mem_map]; rintro _ ⟨i, -, rfl⟩; exact BitVec.isLt _)) hres
+      exact ex_pload_of_res hc hcap hstep hsteps sL hobl hcond hwr hwo hwc hrc hrd hrg hld (IH _ _ _ _ hx)
   · dm_throw hx; rename_i n hcsz
-    cases off with
-    | imm o =>
-      dsimp only at hx; step_fault hx; step_fault hx; step_fault hx
-      rename_i ho63 hon hninit
-      rw [ha_eq] at hon hninit hx
-      obtain ⟨sv, d2, hdec, hx⟩ := DM.bind_ok hx
-      refine ex_pload_comp
-        (pl := { pa with obls := obls', th := { th1 with regs := th1.regs.setIfInBounds dst sv } })
-        hc hcap hstep hsteps hcsz (by simp) hlo hhi hlv (Dag.Sub.refl _) hdec
-        rfl rfl (fun _ h => h) rfl rfl rfl rfl (fun _ h => h) (fun _ h => h)
-        (fun _ _ _ _ => ⟨o, imm_toInt (by omega), by omega, priv_init_all_of_all hninit, fun i hi => by
-          rw [getElem!_pos _ i (by rw [Array.size_map, Array.size_range]; exact hi),
-            Array.getElem_map, Array.getElem_range]⟩) (IH _ _ _ _ hx)
-    | node id =>
-      dsimp only at hx; step_fault hx
-      split at hx; · exact (DM.throw_ok hx).elim
-      rename_i hSn hS63
-      rw [ha_eq] at hSn hS63 hx
-      obtain ⟨⟨hitOf, more⟩, d2, hgen, hx⟩ := DM.bind_ok hx
-      obtain ⟨uobls, d2u, huobls, hx⟩ := DM.bind_ok hx
-      obtain ⟨bs, d3, hgb, hx⟩ := DM.bind_ok hx
-      obtain ⟨sv, d4, hdec, hx⟩ := DM.bind_ok hx
+    obtain ⟨res, d2, hres, hx⟩ := DM.bind_ok hx
+    cases res with
+    | error why =>
+      obtain ⟨rfl, rfl⟩ := DM.pure_ok hx; rw [← privLoadElem_err hres]; exact ex_step_fault hc hcap hstep hsteps
+    | ok vp =>
+      rcases vp with ⟨sv, pl⟩
       have hn0 := (codecSize_ok c.L c.ftz hcsz).1
-      have hI := IH _ _ _ _ hx
-      let a := th1.priv.allocs[al - th1.priv.base]
-      obtain ⟨Hit, sg, hh, hsel⟩ := gatherSel_ok (Nat.le_trans (Nat.div_mul_le_self a.size n) (by dsimp [a]; omega))
-        hn0 (by dsimp [a]; omega) hgen
-      obtain ⟨su, vu⟩ := privInitObls_ok Hit hh huobls
-      obtain ⟨hbsz, sgb, vgb⟩ := gatherBytes_ok (α := Unit) (m0 := m0) Hit
-        (fun _ _ => True) (fun _ V off => ((a.bytes.getD off (.imm 0)).val V 8).toNat)
-        (fun j d a' d' e => let r := hh j d a' d' e; ⟨r.1, fun V mf hc => r.2 V m0 mf hc⟩)
-        (fun off d a' d' e => by obtain ⟨rfl, rfl⟩ := DM.pure_ok e; exact ⟨Dag.Sub.refl _, fun _ _ _ _ _ => rfl⟩) hgb
-      have hsdec := (decodeBytes_ok_mem_at c.L hdec).1
-      refine ex_pload_comp
-        (pl := { pa with obls := obls' ++ more ++ uobls, th := { th1 with regs := th1.regs.setIfInBounds dst sv } })
-        hc hcap hstep hsteps hcsz hbsz hlo hhi hlv (sg.trans (su.trans sgb)) hdec
-        rfl rfl (fun o h => Array.mem_append.mpr (.inl (Array.mem_append.mpr (.inl h)))) rfl rfl rfl rfl (fun _ h => h) (fun _ h => h)
-        (fun V mf hV hob => ?_) hI
-      obtain ⟨j0, hj0, hhit0, hlt0, hoff⟩ := hsel V m0 mf (hV.mono (su.trans (sgb.trans (hsdec.trans hI.1))))
-        (fun o h => hob o (Array.mem_append.mpr (.inl (Array.mem_append.mpr (.inr h)))))
-      have hinit0 := vu V m0 mf (hV.mono (sgb.trans (hsdec.trans hI.1)))
-        (fun o h => hob o (Array.mem_append.mpr (.inr h))) j0 hj0 hhit0
-      exact ⟨j0 * n, hoff, div_mul_succ_le hj0, hinit0, fun i hi =>
-        (vgb V mf (hV.mono (hsdec.trans hI.1)) () trivial j0 hj0 hhit0 hlt0 i hi).symm⟩
+      obtain ⟨sL, hobl, _, hcond, hwr, hwo, hwc, hrc, hrd, hrg, hld⟩ :=
+        privLoadElem_ok (c := c) (m0 := m0) hlo hhi hlv hn0
+          (fun bs d0 sv0 d1' hbsz hdec => by
+            obtain ⟨_, sdec, vdec⟩ := priv_load_comp c.L c.ftz hcsz hbsz hdec
+            exact ⟨sdec, fun V m0' mf hV pm hpriv o hb hinit hbs =>
+              vdec V m0' mf hV hpriv hlo hhi hlv hb hinit fun i hi => (hbs i hi).symm⟩)
+          (fun hitOf Hit d0 sv0 d1' hh hdec => by
+            let a := th1.priv.allocs[al - th1.priv.base]'(by omega)
+            rw [ha_eq] at hdec
+            obtain ⟨bs, d2', hgb, hdec⟩ := DM.bind_ok hdec
+            obtain ⟨hbsz, sgb, vgb⟩ := gatherBytes_ok (α := Unit) (m0 := m0) Hit
+              (fun _ _ => True) (fun _ V off => ((a.bytes.getD off (.imm 0)).val V 8).toNat)
+              (fun j d a' d' e => let r := hh j d a' d' e; ⟨r.1, fun V mf hc => r.2 V m0 mf hc⟩)
+              (fun off d a' d' e => by obtain ⟨rfl, rfl⟩ := DM.pure_ok e; exact ⟨Dag.Sub.refl _, fun _ _ _ _ _ => rfl⟩) hgb
+            obtain ⟨_, sdec, vdec⟩ := priv_load_comp c.L c.ftz hcsz hbsz hdec
+            exact ⟨sgb.trans sdec, fun V mf hV pm hpriv j0 hj0 hhit0 hlt0 hinit0 =>
+              vdec V m0 mf hV hpriv hlo hhi hlv (div_mul_succ_le hj0) hinit0 fun i hi =>
+                (vgb V mf (hV.mono sdec) () trivial j0 hj0 hhit0 hlt0 i hi).symm⟩) hres
+      exact ex_pload_of_res hc hcap hstep hsteps sL hobl hcond hwr hwo hwc hrc hrd hrg hld (IH _ _ _ _ hx)
 
 private theorem ex_pstore_arm (hc : ProgOK c p) (hcap : 0 < L.cap)
     {fuel : Nat} {stop : Option (Nat × Nat × Nat)} {pa : Path} {d d' d1 : Dag}
@@ -771,52 +751,16 @@ private theorem ex_pstore_arm (hc : ProgOK c p) (hcap : 0 < L.cap)
         if al == 0 then return #[pathFault pa' "store through null"]
         unless th1.priv.base ≤ al && al < th1.priv.base + th1.priv.allocs.size do
           throw "private store to an unknown allocation"
-        let idx := al - th1.priv.base
-        let a := th1.priv.allocs[idx]!
-        if !a.live then return #[pathFault pa' "store of a dead allocation"]
-        match scalarOf ty with
-        | some (n, _) =>
-          match off with
-          | .imm o =>
-            if o ≥ 2 ^ 63 then return #[pathFault pa' "store at a negative offset"]
-            if o + n > a.size then return #[pathFault pa' "store out of bounds"]
-            let bs ← storeBytes ty v n
-            let bytes' := (List.range n).foldl (fun (m : Std.HashMap Nat Arg) i => m.insert (o + i) bs[i]!) a.bytes
-            let init' := (List.range n).foldl (fun (s : Std.HashSet Nat) i => s.insert (o + i)) a.init
-            let priv' := { th1.priv with allocs := th1.priv.allocs.set! idx { a with bytes := bytes', init := init' } }
-            exploreUntil c L shared init stop fuel { pa' with th := { th1 with priv := priv' } }
-          | x =>
-            if a.size < n then return #[pathFault pa' "store out of bounds"]
-            if a.size > 2 ^ 63 then throw "private allocation too large"
-            let bs ← storeBytes ty v n
-            let cnt := a.size / n
-            let (hitOf, more) ← selOf "store" n cnt x
-            let bytes' ← privScatterStore a.bytes bs n cnt hitOf
-            let priv' := { th1.priv with allocs := th1.priv.allocs.set! idx { a with bytes := bytes' } }
-            exploreUntil c L shared init stop fuel
-              { pa' with obls := pa'.obls ++ more, th := { th1 with priv := priv' } }
-        | none =>
-          let some n := codecSize c.L ty | throw "store of an unsupported type"
-          unless isDense c.L ty do throw "private store of a padded composite type"
-          match off with
-          | .imm o =>
-            if o ≥ 2 ^ 63 then return #[pathFault pa' "store at a negative offset"]
-            if o + n > a.size then return #[pathFault pa' "store out of bounds"]
-            let bs ← encodeBytes c.L ty v n
-            let bytes' := (List.range n).foldl (fun (m : Std.HashMap Nat Arg) i => m.insert (o + i) bs[i]!) a.bytes
-            let init' := (List.range n).foldl (fun (s : Std.HashSet Nat) i => s.insert (o + i)) a.init
-            let priv' := { th1.priv with allocs := th1.priv.allocs.set! idx { a with bytes := bytes', init := init' } }
-            exploreUntil c L shared init stop fuel { pa' with th := { th1 with priv := priv' } }
-          | x =>
-            if a.size < n then return #[pathFault pa' "store out of bounds"]
-            if a.size > 2 ^ 63 then throw "private allocation too large"
-            let bs ← encodeBytes c.L ty v n
-            let cnt := a.size / n
-            let (hitOf, more) ← selOf "store" n cnt x
-            let bytes' ← privScatterStore a.bytes bs n cnt hitOf
-            let priv' := { th1.priv with allocs := th1.priv.allocs.set! idx { a with bytes := bytes' } }
-            exploreUntil c L shared init stop fuel
-              { pa' with obls := pa'.obls ++ more, th := { th1 with priv := priv' } })).run d' = .ok (ps, d1)) :
+        if !(th1.priv.allocs[al - th1.priv.base]!).live then return #[pathFault pa' "store of a dead allocation"]
+        let res ← match scalarOf ty with
+          | some (n, _) => privStoreBytes th1.priv al n (storeBytes ty v n) off pa'
+          | none =>
+            let some n := codecSize c.L ty | throw "store of an unsupported type"
+            unless isDense c.L ty do throw "private store of a padded composite type"
+            privStoreBytes th1.priv al n (encodeBytes c.L ty v n) off pa'
+        match res with
+        | .error why => pure #[pathFault pa' why]
+        | .ok (priv', p') => exploreUntil c L shared init stop fuel { p' with th := { th1 with priv := priv' } })).run d' = .ok (ps, d1)) :
     ExOK M c p L shared tg m0 stop pa d d1 ps := by
   dsimp only at hx
   dm_throw hx; rename_i al off
@@ -825,96 +769,40 @@ private theorem ex_pstore_arm (hc : ProgOK c p) (hcap : 0 < L.cap)
   simp only [hal, Bool.false_eq_true, ↓reduceIte] at hx
   priv_alloc hx th1 al hlo hhi ha_eq
   step_fault hx; rename_i hnlv
-  have hlv : (th1.priv.allocs[al - th1.priv.base]).live = true := by rw [ha_eq] at hnlv; simpa using hnlv
+  have hlv : (th1.priv.allocs[al - th1.priv.base]'(by omega)).live = true := by rw [ha_eq] at hnlv; simpa using hnlv
   split at hx
   · rename_i n mk hsc
-    cases off with
-    | imm o =>
-      dsimp only at hx; step_fault hx; step_fault hx
-      rename_i ho63 hon; rw [ha_eq] at hon
-      obtain ⟨bs, d2, hbs, hx⟩ := DM.bind_ok hx
-      obtain ⟨aw, x, hty, hby⟩ := storeBytes_ok hsc hbs
-      obtain ⟨hbsz, s2, vbs⟩ := bytesOf_val hby
-      rw [setBytes_eq_set! th1.priv al _ _ hlo hhi, ha_eq] at hx
-      have hI := IH _ _ _ _ hx
-      let bytes' := (List.range n).foldl (fun m i => m.insert (o + i) bs[i]!) (th1.priv.allocs[al - th1.priv.base]).bytes
-      let init' := (List.range n).foldl (fun s i => s.insert (o + i)) (th1.priv.allocs[al - th1.priv.base]).init
-      obtain ⟨hin, hout⟩ := priv_foldl_insert (th1.priv.allocs[al - th1.priv.base]).bytes o (fun i => bs[i]!) n
-      refine ex_pstore (pl := { pa with obls := obls', th := { th1 with priv := th1.priv.setBytes al bytes' init' } })
-        hc hcap hstep hsteps hty hlo hhi hlv s2 rfl rfl (fun _ h => h)
-        rfl rfl rfl rfl (fun _ h => h) (fun _ h => h) (fun V mf hV _ => ?_) hI
-      exact ⟨o, imm_toInt (by omega), by omega,
-        fun i hi => by rw [hin i hi, getElem!_pos bs i (by omega)]; exact vbs V m0 mf (hV.mono hI.1) i (by omega),
-        fun j _ hj => by rw [hout j hj], fun j _ hj hmem => priv_foldl_init _ o n j hmem hj⟩
-    | node id =>
-      dsimp only at hx; step_fault hx
-      split at hx; · exact (DM.throw_ok hx).elim
-      rename_i hSn hS63; rw [ha_eq] at hSn hS63
-      obtain ⟨bs, d2, hbs, hx⟩ := DM.bind_ok hx
-      obtain ⟨aw, x, hty, hby⟩ := storeBytes_ok hsc hbs
-      obtain ⟨hbsz, s2, vbs⟩ := bytesOf_val hby
-      obtain ⟨⟨hitOf, more⟩, d3, hgen, hx⟩ := DM.bind_ok hx
-      obtain ⟨bytes', d4, hscat, hx⟩ := DM.bind_ok hx
-      have hn0 : 0 < n := by
-        rcases hty with ⟨_, _, _, _, _, _, rfl⟩ | ⟨k, _, _, _, _, rfl⟩
-        · omega
-        · cases k <;> simp [FKind.bits]
-      let a := th1.priv.allocs[al - th1.priv.base]
-      obtain ⟨Hit, sg, hh, hsel⟩ := selOf_ok (Nat.le_trans (Nat.div_mul_le_self a.size n) (by dsimp [a]; omega))
-        hn0 (by dsimp [a]; omega) (by simpa [ha_eq] using hgen)
-      obtain ⟨s4, vscat⟩ := privScatterStore_ok (m0 := m0) Hit hh (by simpa [ha_eq] using hscat)
-      rw [setBytes_eq_set! th1.priv al bytes' th1.priv.allocs[al - th1.priv.base]!.init hlo hhi, ha_eq] at hx
-      have hI := IH _ _ _ _ hx
-      refine ex_pstore (pl := { pa with obls := obls' ++ more, th := { th1 with priv := th1.priv.setBytes al bytes' a.init } })
-        hc hcap hstep hsteps hty hlo hhi hlv (s2.trans (sg.trans s4)) rfl rfl
-        (fun o h => Array.mem_append.mpr (.inl h)) rfl rfl rfl rfl (fun _ h => h) (fun _ h => h)
-        (fun V mf hV hob => ?_) hI
-      obtain ⟨j0, hj0, hhit0, huniq, hoff⟩ := hsel V m0 mf (hV.mono (s4.trans hI.1))
-        (fun o h => hob o (Array.mem_append.mpr (.inr h)))
-      obtain ⟨hin, hout⟩ := vscat V mf (hV.mono hI.1) j0 hj0 hhit0 huniq
-      exact ⟨j0 * n, hoff, div_mul_succ_le hj0,
-        fun i hi => by rw [hin i hi, getElem!_pos bs i (by omega)]; exact vbs V m0 mf (hV.mono (sg.trans (s4.trans hI.1))) i (by omega),
-        fun j _ hj => hout j hj, fun _ _ _ h => h⟩
+    obtain ⟨res, d2, hres, hx⟩ := DM.bind_ok hx
+    cases res with
+    | error why =>
+      obtain ⟨rfl, rfl⟩ := DM.pure_ok hx; rw [← privStoreBytes_err hres]; exact ex_step_fault hc hcap hstep hsteps
+    | ok pp =>
+      rcases pp with ⟨priv', pl⟩
+      obtain ⟨sS, hobl, _, hcond, hwr, hwo, hwc, hrc, hrd, hrg, hst⟩ :=
+        privStoreBytes_ok (c := c) (m0 := m0) (ty := ty) (v := v) hlo hhi hlv
+          (fun d0 bs d1' hbs => by
+            obtain ⟨aw, x, hty, hby⟩ := storeBytes_ok hsc hbs
+            obtain ⟨hbsz, s2, vbs⟩ := bytesOf_val hby
+            exact ⟨scalarOf_pos hsc, s2, fun V mf hV pm hpriv xv hxv o hb _ _ hin hout hinit =>
+              priv_store_scalar c.L c.ftz hpriv hty hxv hlo hhi hlv hb
+                (fun i hi => by rw [hin i hi, getElem!_pos bs i (by omega)]; exact vbs V m0 mf hV i (by omega))
+                hout hinit⟩) hres
+      exact ex_pstore_of_res hc hcap hstep hsteps sS hobl hcond hwr hwo hwc hrc hrd hrg hst (IH _ _ _ _ hx)
   · dm_throw hx; rename_i n hcsz
     dm_throw hx; rename_i hdense
-    cases off with
-    | imm o =>
-      dsimp only at hx; step_fault hx; step_fault hx
-      rename_i ho63 hon; rw [ha_eq] at hon
-      obtain ⟨bs, d2, hbs, hx⟩ := DM.bind_ok hx
-      rw [setBytes_eq_set! th1.priv al _ _ hlo hhi, ha_eq] at hx
-      let bytes' := (List.range n).foldl (fun m i => m.insert (o + i) bs[i]!) (th1.priv.allocs[al - th1.priv.base]).bytes
-      let init' := (List.range n).foldl (fun s i => s.insert (o + i)) (th1.priv.allocs[al - th1.priv.base]).init
-      obtain ⟨hin, hout⟩ := priv_foldl_insert (th1.priv.allocs[al - th1.priv.base]).bytes o (fun i => bs[i]!) n
-      exact ex_pstore_comp
-        (pl := { pa with obls := obls', th := { th1 with priv := th1.priv.setBytes al bytes' init' } })
-        hc hcap hstep hsteps hcsz hdense hlo hhi hlv hbs (Dag.Sub.refl _) rfl rfl (fun _ h => h)
-        rfl rfl rfl rfl (fun _ h => h) (fun _ h => h)
-        (fun _ _ _ _ => ⟨o, imm_toInt (by omega), by omega, fun i hi => by rw [hin i hi], fun j _ hj => by rw [hout j hj],
-          fun j _ hj hmem => priv_foldl_init _ o n j hmem hj⟩) (IH _ _ _ _ hx)
-    | node id =>
-      dsimp only at hx; step_fault hx
-      split at hx; · exact (DM.throw_ok hx).elim
-      rename_i hSn hS63; rw [ha_eq] at hSn hS63
-      obtain ⟨bs, d2, hbs, hx⟩ := DM.bind_ok hx
-      obtain ⟨⟨hitOf, more⟩, d3, hgen, hx⟩ := DM.bind_ok hx
-      obtain ⟨bytes', d4, hscat, hx⟩ := DM.bind_ok hx
-      have hn0 := (codecSize_ok c.L c.ftz hcsz).1
-      let a := th1.priv.allocs[al - th1.priv.base]
-      obtain ⟨Hit, sg, hh, hsel⟩ := selOf_ok (Nat.le_trans (Nat.div_mul_le_self a.size n) (by dsimp [a]; omega))
-        hn0 (by dsimp [a]; omega) (by simpa [ha_eq] using hgen)
-      obtain ⟨s4, vscat⟩ := privScatterStore_ok (m0 := m0) Hit hh (by simpa [ha_eq] using hscat)
-      rw [setBytes_eq_set! th1.priv al bytes' th1.priv.allocs[al - th1.priv.base]!.init hlo hhi, ha_eq] at hx
-      have hI := IH _ _ _ _ hx
-      refine ex_pstore_comp
-        (pl := { pa with obls := obls' ++ more, th := { th1 with priv := th1.priv.setBytes al bytes' a.init } })
-        hc hcap hstep hsteps hcsz hdense hlo hhi hlv hbs (sg.trans s4) rfl rfl
-        (fun o h => Array.mem_append.mpr (.inl h)) rfl rfl rfl rfl (fun _ h => h) (fun _ h => h)
-        (fun V mf hV hob => ?_) hI
-      obtain ⟨j0, hj0, hhit0, huniq, hoff⟩ := hsel V m0 mf (hV.mono (s4.trans hI.1))
-        (fun o h => hob o (Array.mem_append.mpr (.inr h)))
-      obtain ⟨hin, hout⟩ := vscat V mf (hV.mono hI.1) j0 hj0 hhit0 huniq
-      exact ⟨j0 * n, hoff, div_mul_succ_le hj0, hin, fun j _ hj => hout j hj, fun _ _ _ h => h⟩
+    obtain ⟨res, d2, hres, hx⟩ := DM.bind_ok hx
+    cases res with
+    | error why =>
+      obtain ⟨rfl, rfl⟩ := DM.pure_ok hx; rw [← privStoreBytes_err hres]; exact ex_step_fault hc hcap hstep hsteps
+    | ok pp =>
+      rcases pp with ⟨priv', pl⟩
+      obtain ⟨sS, hobl, _, hcond, hwr, hwo, hwc, hrc, hrd, hrg, hst⟩ :=
+        privStoreBytes_ok (c := c) (m0 := m0) (ty := ty) (v := v) hlo hhi hlv
+          (fun d0 bs d1' hbs =>
+            ⟨(codecSize_ok c.L c.ftz hcsz).1, (encodeBytes_ok_mem c.L hbs).2.1,
+              fun V mf hV pm hpriv xv hxv o hb _ _ hin hout hinit =>
+                priv_store_comp c.L c.ftz hpriv hcsz hdense hbs hV hxv hlo hhi hlv hb hin hout hinit⟩) hres
+      exact ex_pstore_of_res hc hcap hstep hsteps sS hobl hcond hwr hwo hwc hrc hrd hrg hst (IH _ _ _ _ hx)
 
 private theorem ex_memset_arm (hc : ProgOK c p) (hcap : 0 < L.cap)
     {fuel : Nat} {stop : Option (Nat × Nat × Nat)} {pa : Path} {d d' d1 : Dag}
@@ -931,51 +819,25 @@ private theorem ex_memset_arm (hc : ProgOK c p) (hcap : 0 < L.cap)
         let .ptr as al off := ptr | throw "memset address"
         let .imm o := off | throw "memset at a non-constant offset"
         if o ≥ 2 ^ 63 then return #[pathFault pa' "memset at a negative offset"]
-        if as == 0 then
-          if al == 0 then return #[pathFault pa' "memset through null"]
-          unless th1.priv.base ≤ al && al < th1.priv.base + th1.priv.allocs.size do
-            throw "private memset to an unknown allocation"
-          let idx := al - th1.priv.base
-          let a := th1.priv.allocs[idx]!
-          if !a.live then return #[pathFault pa' "memset of a dead allocation"]
-          if o + n > a.size then return #[pathFault pa' "memset out of bounds"]
-          let bytes' := (List.range n).foldl (fun (m : Std.HashMap Nat Arg) i => m.insert (o + i) v) a.bytes
-          let init' := (List.range n).foldl (fun (s : Std.HashSet Nat) i => s.insert (o + i)) a.init
-          let priv' := { th1.priv with allocs := th1.priv.allocs.set! idx { a with bytes := bytes', init := init' } }
-          exploreUntil c L shared init stop fuel { pa' with th := { th1 with priv := priv' } }
-        else
-          unless 0 < as && as ≤ 3 do throw "memset address space"
-          if as == 2 then return #[pathFault pa' "write to read-only constant memory"]
-          let some S := L.sizes.get? (as, al) | throw "memset to an unknown allocation"
-          if o + n > S then return #[pathFault pa' "memset out of bounds"]
-          let (w, wo, wc) := (List.range n).foldl (fun ((w, wo, wc) : Std.HashMap Loc Arg × Array Loc × Std.HashMap Loc Arg) i =>
-            let l : Loc := { space := as, alloc := al, off := o + i }
-            (w.insert l v, if w.contains l then wo else wo.push l, wc.insert l (.imm 1)))
-            (pa'.writes, pa'.worder, pa'.wcond)
-          exploreUntil c L shared init stop fuel { pa' with th := th1, writes := w, worder := wo, wcond := wc })).run d' = .ok (ps, d1)) :
+        match ← writeMemConst L "memset" as al o n (fun _ => v) th1 pa' with
+        | .error why => pure #[pathFault pa' why]
+        | .ok (th', p') => exploreUntil c L shared init stop fuel { p' with th := th' })).run d' = .ok (ps, d1)) :
     ExOK M c p L shared tg m0 stop pa d d1 ps := by
   dsimp only at hx
   dm_throw hx; rename_i as al off
   dm_throw hx; rename_i o
   step_fault hx; rename_i ho63
-  split at hx
-  · rename_i has0; have has0' : as = 0 := by simpa using has0
-    subst has0'
-    step_fault hx
-    priv_alloc hx th1 al hlo hhi ha_eq
-    step_fault hx; rename_i hnlv
-    have hlv : (th1.priv.allocs[al - th1.priv.base]).live = true := by rw [ha_eq] at hnlv; simpa using hnlv
-    step_fault hx; rename_i hon
-    rw [ha_eq] at hon
-    rw [setBytes_eq_set! th1.priv al _ _ hlo hhi, ha_eq] at hx
-    exact ex_memset_priv hc hcap hstep hsteps (by omega) hlo hhi hlv (by omega) (IH _ _ _ _ hx)
-  · dm_throw hx; rename_i has
-    have has' : 0 < as ∧ as ≤ 3 := by simpa using has
-    step_fault hx
-    dm_throw hx; rename_i S hSz
-    step_fault hx; rename_i hon
-    rw [storeStep_replicate v as al o n] at hx
-    exact ex_memset_shared hc hcap hstep hsteps has'.1 has'.2 hSz (by omega) (by omega) (IH _ _ _ _ hx)
+  obtain ⟨res, d2, hres, hx⟩ := DM.bind_ok hx
+  cases res with
+  | error why =>
+    obtain ⟨rfl, rfl⟩ := DM.pure_ok hx; have := writeMemConst_err hres; subst this
+    exact ex_step_fault hc hcap hstep hsteps
+  | ok tp =>
+    rcases tp with ⟨th', p'⟩
+    obtain ⟨rfl, hcases⟩ := writeMemConst_ok hres
+    rcases hcases with ⟨rfl, hlo, hhi, hlv, hon, rfl, rfl⟩ | ⟨has, has3, S, hSz, hon, rfl, rfl⟩
+    · exact ex_memset_priv hc hcap hstep hsteps (by omega) hlo hhi hlv hon (IH _ _ _ _ hx)
+    · exact ex_memset_shared hc hcap hstep hsteps has has3 hSz (by omega) hon (IH _ _ _ _ hx)
 
 private theorem ex_memcpy_arm (hc : ProgOK c p) (hcap : 0 < L.cap) (hinit : InitOK init tg m0)
     {fuel : Nat} {stop : Option (Nat × Nat × Nat)} {pa : Path} {d d' d1 : Dag}
@@ -997,28 +859,9 @@ private theorem ex_memcpy_arm (hc : ProgOK c p) (hcap : 0 < L.cap) (hinit : Init
         match ← memcpyRead L shared init pa' th1 asS alS oS n with
         | .error why => return #[pathFault pa' why]
         | .ok (bs, p1) =>
-          if asD == 0 then
-            if alD == 0 then return #[pathFault p1 "memcpy write through null"]
-            unless th1.priv.base ≤ alD && alD < th1.priv.base + th1.priv.allocs.size do
-              throw "private memcpy write to an unknown allocation"
-            let idx := alD - th1.priv.base
-            let a := th1.priv.allocs[idx]!
-            if !a.live then return #[pathFault p1 "memcpy write of a dead allocation"]
-            if oD + n > a.size then return #[pathFault p1 "memcpy write out of bounds"]
-            let bytes' := (List.range n).foldl (fun (m : Std.HashMap Nat Arg) i => m.insert (oD + i) bs[i]!) a.bytes
-            let init' := (List.range n).foldl (fun (s : Std.HashSet Nat) i => s.insert (oD + i)) a.init
-            let priv' := { th1.priv with allocs := th1.priv.allocs.set! idx { a with bytes := bytes', init := init' } }
-            exploreUntil c L shared init stop fuel { p1 with th := { th1 with priv := priv' } }
-          else
-            unless 0 < asD && asD ≤ 3 do throw "memcpy dst address space"
-            if asD == 2 then return #[pathFault p1 "write to read-only constant memory"]
-            let some S := L.sizes.get? (asD, alD) | throw "memcpy write to an unknown allocation"
-            if oD + n > S then return #[pathFault p1 "memcpy write out of bounds"]
-            let (w, wo, wc) := (List.range n).foldl (fun ((w, wo, wc) : Std.HashMap Loc Arg × Array Loc × Std.HashMap Loc Arg) i =>
-              let l : Loc := { space := asD, alloc := alD, off := oD + i }
-              (w.insert l bs[i]!, if w.contains l then wo else wo.push l, wc.insert l (.imm 1)))
-              (p1.writes, p1.worder, p1.wcond)
-            exploreUntil c L shared init stop fuel { p1 with th := th1, writes := w, worder := wo, wcond := wc })).run d' = .ok (ps, d1)) :
+          match ← writeMemConst L "memcpy write" asD alD oD n (fun i => bs[i]!) th1 p1 with
+          | .error why => pure #[pathFault p1 why]
+          | .ok (th', p') => exploreUntil c L shared init stop fuel { p' with th := th' })).run d' = .ok (ps, d1)) :
     ExOK M c p L shared tg m0 stop pa d d1 ps := by
   dsimp only at hx
   dm_throw hx; rename_i asD alD offD
@@ -1032,88 +875,59 @@ private theorem ex_memcpy_arm (hc : ProgOK c p) (hcap : 0 < L.cap) (hinit : Init
   obtain ⟨srcRes, d2, hsrc, hx⟩ := DM.bind_ok hx
   cases srcRes with
   | error why =>
-    obtain ⟨rfl, rfl⟩ := DM.pure_ok hx
-    have hd1 := memcpyRead_err hsrc; subst hd1
+    obtain ⟨rfl, rfl⟩ := DM.pure_ok hx; have := memcpyRead_err hsrc; subst this
     exact ex_step_fault hc hcap hstep hsteps
   | ok bsp =>
     obtain ⟨bs, p1⟩ := bsp
+    obtain ⟨dstRes, d3, hdst, hx⟩ := DM.bind_ok hx
     unfold memcpyRead at hsrc
     by_cases hasS0 : asS = 0
-    · subst hasS0
-      simp only [beq_self_eq_true, ↓reduceIte] at hsrc
+    · subst hasS0; simp only [beq_self_eq_true, ↓reduceIte] at hsrc
       split at hsrc; · cases (DM.pure_ok hsrc).1
       priv_alloc hsrc th1 alS hloS hhiS haS_eq
       split at hsrc; · cases (DM.pure_ok hsrc).1
-      rename_i hnlvS
-      have hlvS : (th1.priv.allocs[alS - th1.priv.base]).live = true := by rw [haS_eq] at hnlvS; simpa using hnlvS
+      rename_i hnlvS; have hlvS : (th1.priv.allocs[alS - th1.priv.base]'(by omega)).live = true := by rw [haS_eq] at hnlvS; simpa using hnlvS
       split at hsrc; · cases (DM.pure_ok hsrc).1
       split at hsrc; · cases (DM.pure_ok hsrc).1
-      rename_i hbS hninitS
-      rw [haS_eq] at hbS hninitS
+      rename_i hbS hninitS; rw [haS_eq] at hbS hninitS
       have hinitS := priv_init_all_of_all hninitS
       obtain ⟨hpair, rfl⟩ := DM.pure_ok hsrc
       simp only [Except.ok.injEq, Prod.mk.injEq] at hpair; obtain ⟨rfl, rfl⟩ := hpair
-      by_cases hasD0 : asD = 0
-      · subst hasD0
-        simp only [beq_self_eq_true, ↓reduceIte] at hx
-        step_fault hx
-        priv_alloc hx th1 alD hloD hhiD haD_eq
-        step_fault hx; rename_i hnlvD
-        have hlvD : (th1.priv.allocs[alD - th1.priv.base]).live = true := by rw [haD_eq] at hnlvD; simpa using hnlvD
-        step_fault hx; rename_i hbD
-        rw [haD_eq] at hbD
-        rw [setBytes_eq_set! th1.priv alD _ _ hloD hhiD, haD_eq, haS_eq] at hx
-        exact ex_memcpy_pp hc hcap hstep hsteps hoD63 hoS63 hloS hhiS hlvS (by omega) hinitS
-          hloD hhiD hlvD (by omega) (IH _ _ _ _ hx)
-      · simp only [beq_false_of_ne hasD0, Bool.false_eq_true, ↓reduceIte] at hx
-        dm_throw hx; rename_i hasD
-        have hasD' : 0 < asD ∧ asD ≤ 3 := by simpa using hasD
-        step_fault hx
-        dm_throw hx; rename_i SD hSD
-        step_fault hx; rename_i hoDS
-        rw [haS_eq] at hx
-        exact ex_memcpy_ps hc hcap hstep hsteps hasD'.1 hasD'.2 hSD hoD63 hoS63 (by omega)
-          hloS hhiS hlvS (by omega) hinitS (IH _ _ _ _ hx)
+      cases dstRes with
+      | error why =>
+        obtain ⟨rfl, rfl⟩ := DM.pure_ok hx; have := writeMemConst_err hdst; subst this
+        exact ex_step_fault hc hcap hstep hsteps
+      | ok tp =>
+        rcases tp with ⟨th', p'⟩; obtain ⟨rfl, hcases⟩ := writeMemConst_ok hdst
+        rcases hcases with ⟨rfl, hloD, hhiD, hlvD, hbD, rfl, rfl⟩ | ⟨hasD, hasD3, SD, hSD, hoDS, rfl, rfl⟩
+        · exact ex_memcpy_pp hc hcap hstep hsteps hoD63 hoS63 hloS hhiS hlvS (by omega) hinitS
+            hloD hhiD hlvD hbD (IH _ _ _ _ hx)
+        · exact ex_memcpy_ps hc hcap hstep hsteps hasD hasD3 hSD hoD63 hoS63 hoDS
+            hloS hhiS hlvS (by omega) hinitS (IH _ _ _ _ hx)
     · simp only [beq_false_of_ne hasS0, Bool.false_eq_true, ↓reduceIte] at hsrc
-      dm_throw hsrc; rename_i hasS
-      have hasS' : 0 < asS ∧ asS ≤ 3 := by simpa using hasS
+      dm_throw hsrc; rename_i hasS; have hasS' : 0 < asS ∧ asS ≤ 3 := by simpa using hasS
       dm_throw hsrc; rename_i SS hSS
       split at hsrc; · cases (DM.pure_ok hsrc).1
       rename_i hoSS
       obtain ⟨bl, d2', hbl, hsrc2⟩ := DM.bind_ok hsrc
       obtain ⟨hpair, rfl⟩ := DM.pure_ok hsrc2
       simp only [Except.ok.injEq, Prod.mk.injEq] at hpair; obtain ⟨rfl, rfl⟩ := hpair
-      obtain ⟨hsub0, hobl0⟩ := step_ext hstep
-      have hs_bl : d'.Sub d2 := (DM.mapM_ok (fun _ _ _ => True)
-        (fun l d a d' e => ⟨(byte_val hinit e).1, trivial⟩) (fun _ _ _ _ _ _ => trivial) _ _ _ _ hbl).1
-      let lsS := (Array.range n).map fun i => ({ space := asS, alloc := alS, off := oS + i } : Loc)
-      obtain ⟨hcrS1, _, hcrS3, _⟩ := addConstReads_spec lsS pa.reads pa.rcond
-      let p1' : Path := { pa with obls := obls', reads := (addConstReads lsS pa.reads pa.rcond).1, rcond := (addConstReads lsS pa.reads pa.rcond).2 }
-      have hflt_p1 : ∀ why, ExOK M c p L shared tg m0 stop pa d d2 #[pathFault p1' why] := fun _ =>
-        ex_fault (hsub0.trans hs_bl) ⟨⟨#[], by simp [p1']⟩, hobl0, fun _ h => h, hcrS1, fun _ h => h, id⟩ rfl rfl hcrS3
-      by_cases hasD0 : asD = 0
-      · subst hasD0
-        simp only [beq_self_eq_true, ↓reduceIte] at hx
-        split at hx; · obtain ⟨rfl, rfl⟩ := DM.pure_ok hx; exact hflt_p1 _
-        priv_alloc hx th1 alD hloD hhiD haD_eq
-        split at hx; · obtain ⟨rfl, rfl⟩ := DM.pure_ok hx; exact hflt_p1 _
-        rename_i hnlvD
-        have hlvD : (th1.priv.allocs[alD - th1.priv.base]).live = true := by rw [haD_eq] at hnlvD; simpa using hnlvD
-        split at hx; · obtain ⟨rfl, rfl⟩ := DM.pure_ok hx; exact hflt_p1 _
-        rename_i hbD
-        rw [haD_eq] at hbD
-        rw [setBytes_eq_set! th1.priv alD _ _ hloD hhiD, haD_eq] at hx
-        exact ex_memcpy_sp hc hcap hinit hstep hsteps hasS'.1 hasS'.2 hSS hoD63 hoS63 (by omega)
-          hloD hhiD hlvD (by omega) hbl (IH _ _ _ _ hx)
-      · simp only [beq_false_of_ne hasD0, Bool.false_eq_true, ↓reduceIte] at hx
-        dm_throw hx; rename_i hasD
-        have hasD' : 0 < asD ∧ asD ≤ 3 := by simpa using hasD
-        split at hx; · obtain ⟨rfl, rfl⟩ := DM.pure_ok hx; exact hflt_p1 _
-        dm_throw hx; rename_i SD hSD
-        split at hx; · obtain ⟨rfl, rfl⟩ := DM.pure_ok hx; exact hflt_p1 _
-        rename_i hoDS
-        exact ex_memcpy_ss hc hcap hinit hstep hsteps hasS'.1 hasS'.2 hSS hasD'.1 hasD'.2 hSD
-          hoD63 hoS63 (by omega) (by omega) hbl (IH _ _ _ _ hx)
+      cases dstRes with
+      | error why =>
+        obtain ⟨rfl, rfl⟩ := DM.pure_ok hx; have := writeMemConst_err hdst; subst this
+        obtain ⟨hsub0, hobl0⟩ := step_ext hstep
+        obtain ⟨hs_bl, _, _⟩ := DM.mapM_ok (fun _ _ _ => True)
+          (fun _ _ _ _ e => ⟨(byte_val hinit e).1, trivial⟩) (fun _ _ _ _ _ _ => trivial) _ _ _ _ hbl
+        let lsS := (Array.range n).map fun i => ({ space := asS, alloc := alS, off := oS + i } : Loc)
+        obtain ⟨hcrS1, _, hcrS3, _⟩ := addConstReads_spec lsS pa.reads pa.rcond
+        exact ex_fault (hsub0.trans hs_bl) ⟨⟨#[], by simp⟩, hobl0, fun _ h => h, hcrS1, fun _ h => h, id⟩ rfl rfl hcrS3
+      | ok tp =>
+        rcases tp with ⟨th', p'⟩; obtain ⟨rfl, hcases⟩ := writeMemConst_ok hdst
+        rcases hcases with ⟨rfl, hloD, hhiD, hlvD, hbD, rfl, rfl⟩ | ⟨hasD, hasD3, SD, hSD, hoDS, rfl, rfl⟩
+        · exact ex_memcpy_sp hc hcap hinit hstep hsteps hasS'.1 hasS'.2 hSS hoD63 hoS63 (by omega)
+            hloD hhiD hlvD hbD hbl (IH _ _ _ _ hx)
+        · exact ex_memcpy_ss hc hcap hinit hstep hsteps hasS'.1 hasS'.2 hSS hasD hasD3 hSD
+            hoD63 hoS63 (by omega) hoDS hbl (IH _ _ _ _ hx)
 
 private theorem ex_load_arm (hc : ProgOK c p) (hcap : 0 < L.cap)
     (hinit : InitOK init tg m0) (hS : ∀ k S, L.sizes.get? k = some S → S ≤ 2 ^ 63)
@@ -1131,55 +945,18 @@ private theorem ex_load_arm (hc : ProgOK c p) (hcap : 0 < L.cap)
         let .ptr as al off := ptr | throw "load address"
         unless 0 < as && as ≤ 3 do throw "load address space"
         let some S := L.sizes.get? (as, al) | throw "load from an unknown allocation"
-        match scalarOf ty with
-        | some (n, mk) =>
-          match off with
-          | .imm o =>
-            if o ≥ 2 ^ 63 then return #[pathFault pa' "load at a negative offset"]
-            if o + n > S then return #[pathFault pa' "load out of bounds"]
-            let ls := (Array.range n).map fun i => ({ space := as, alloc := al, off := o + i } : Loc)
-            let bs := (← ls.toList.mapM (pa'.byte shared init)).toArray
-            let v ← mk (← concatBytes bs)
-            let (r, rc) := addConstReads ls pa'.reads pa'.rcond
-            exploreUntil c L shared init stop fuel
-              { pa' with reads := r, rcond := rc, th := { th1 with regs := th1.regs.setIfInBounds dst v } }
-          | x =>
-            if S < n then return #[pathFault pa' "load out of bounds"]
-            let cnt := S / n
-            let word (j : Nat) : DM Arg := do
-              concatBytes (← (List.range n).mapM fun i =>
-                pa'.byte shared init { space := as, alloc := al, off := j * n + i }).toArray
-            let (hitOf, more) ← gatherSel n cnt x
-            let acc ← (List.range cnt).foldlM (fun acc jj => do
-              let j := cnt - 1 - jj
-              dm (·.ite (8 * n) (← hitOf j) (← word j) acc)) (Arg.imm 0)
-            let v ← mk acc
-            let (r, rc) ← gatherReads pa' as al n cnt hitOf
-            exploreUntil c L shared init stop fuel
-              { pa' with obls := pa'.obls ++ more, reads := r, rcond := rc,
-                         th := { th1 with regs := th1.regs.setIfInBounds dst v } }
-        | none =>
-          let some n := codecSize c.L ty | throw "load of an unsupported type"
-          match off with
-          | .imm o =>
-            if o ≥ 2 ^ 63 then return #[pathFault pa' "load at a negative offset"]
-            if o + n > S then return #[pathFault pa' "load out of bounds"]
-            let ls := (Array.range n).map fun i => ({ space := as, alloc := al, off := o + i } : Loc)
-            let bs := (← ls.toList.mapM (pa'.byte shared init)).toArray
-            let v ← decodeBytes c.L ty bs
-            let (r, rc) := addConstReads ls pa'.reads pa'.rcond
-            exploreUntil c L shared init stop fuel
-              { pa' with reads := r, rcond := rc, th := { th1 with regs := th1.regs.setIfInBounds dst v } }
-          | x =>
-            if S < n then return #[pathFault pa' "load out of bounds"]
-            let cnt := S / n
-            let (hitOf, more) ← gatherSel n cnt x
-            let bs ← gatherBytes (fun off => pa'.byte shared init { space := as, alloc := al, off }) n cnt hitOf
-            let v ← decodeBytes c.L ty bs
-            let (r, rc) ← gatherReads pa' as al n cnt hitOf
-            exploreUntil c L shared init stop fuel
-              { pa' with obls := pa'.obls ++ more, reads := r, rcond := rc,
-                         th := { th1 with regs := th1.regs.setIfInBounds dst v } })).run d' = .ok (ps, d1)) :
+        let res ← match scalarOf ty with
+          | some (n, mk) => matLoadElem shared init as al S n mk off pa'
+          | none =>
+            let some n := codecSize c.L ty | throw "load of an unsupported type"
+            sharedLoadElem shared init as al S n (decodeBytes c.L ty)
+              (fun hitOf cnt => do
+                let bs ← gatherBytes (fun off => pa'.byte shared init { space := as, alloc := al, off }) n cnt hitOf
+                decodeBytes c.L ty bs) off pa'
+        match res with
+        | .error why => pure #[pathFault pa' why]
+        | .ok (v, p') =>
+          exploreUntil c L shared init stop fuel { p' with th := { th1 with regs := th1.regs.setIfInBounds dst v } })).run d' = .ok (ps, d1)) :
     ExOK M c p L shared tg m0 stop pa d d1 ps := by
   dsimp only at hx
   dm_throw hx; rename_i as al off
@@ -1188,98 +965,23 @@ private theorem ex_load_arm (hc : ProgOK c p) (hcap : 0 < L.cap)
   dm_throw hx; rename_i S hSz
   split at hx
   · rename_i n mk hsc
-    split at hx
-    · rename_i o
-      step_fault hx; step_fault hx; rename_i ho63 hon
-      obtain ⟨bl, d2, hbl, hx⟩ := DM.bind_ok hx
-      obtain ⟨v0, d3, hcat, hx⟩ := DM.bind_ok hx
-      obtain ⟨sv, d4, hmk, hx⟩ := DM.bind_ok hx
-      have hn0 := (load_dec c.L c.ftz hsc hmk).1
-      have hlen : ((Array.map (fun i => ({ space := as, alloc := al, off := o + i } : Loc))
-          (Array.range n)).toList).length = n := by simp
-      obtain ⟨sw, vw⟩ := word_val hinit (by omega) hbl hcat
-      let lsL := (Array.range n).map fun i => ({ space := as, alloc := al, off := o + i } : Loc)
-      obtain ⟨hcr1, hcr2, hcr3, hcr4⟩ := addConstReads_spec lsL pa.reads pa.rcond
-      have hI := IH _ _ _ _ hx
-      let plL : Path := { pa with obls := obls', reads := (addConstReads lsL pa.reads pa.rcond).1, rcond := (addConstReads lsL pa.reads pa.rcond).2, th := { th1 with regs := th1.regs.setIfInBounds dst sv } }
-      refine ex_load (pl := plL) hc hcap hstep hsteps hsc has'.1 has'.2 hSz sw hmk (Dag.Sub.refl _)
-        rfl rfl (fun _ h => h) rfl rfl rfl hcr1 (fun _ h => h) (fun V _ _ => hcr3 V) ?_ hI
-      refine fun V mf hV _ Mm hm => ⟨o, imm_toInt (by omega), by omega, fun i hi => .inl ?_, ?_⟩
-      · have hmem_ls : ({ space := as, alloc := al, off := o + i } : Loc) ∈ lsL := by simp [lsL]; omega
-        exact ⟨hcr2 _ hmem_ls, hcr4 V _ hmem_ls⟩
-      · have := vw V mf (hV.mono ((load_dec c.L c.ftz hsc hmk).2.2.1.trans hI.1)) Mm hm
-        rw [hlen] at this; rw [this]; congr 1; simp
-    · rename_i x hxi
-      step_fault hx; rename_i hSn
-      obtain ⟨⟨hitOf, more⟩, d3, hgen, hx⟩ := DM.bind_ok hx
-      obtain ⟨acc, d5, hacc, hx⟩ := DM.bind_ok hx
-      obtain ⟨sv, d6, hmk, hx⟩ := DM.bind_ok hx
-      obtain ⟨⟨r', rc'⟩, d7, hgr, hx⟩ := DM.bind_ok hx
-      have hn0 := (load_dec c.L c.ftz hsc hmk).1
-      have hS' := hS _ _ hSz
-      obtain ⟨Hit, sg, hh, hsel⟩ := gatherSel_ok (Nat.le_trans (Nat.div_mul_le_self S n) hS')
-        hn0 (by omega) hgen
-      obtain ⟨sgr, hgr1, hgr2, hgr3⟩ := gatherReads_ok (m0 := m0) Hit hh hgr
-      exact ex_gather2 hc hcap hinit Hit hstep hsteps hsc has'.1 has'.2 hSz sg hh hacc hmk rfl sgr (IH _ _ _ _ hx)
-        (fun V mf hV hob => hsel V m0 mf hV hob)
-        rfl rfl (fun o h => Array.mem_append.mpr (.inl h))
-        (fun o h => Array.mem_append.mpr (.inr h)) rfl rfl rfl hgr1 (fun _ h => h)
-        (fun V mf hc => (hgr3 V mf hc).1) hgr2 (fun V mf hc => (hgr3 V mf hc).2)
+    obtain ⟨res, d2, hres, hx⟩ := DM.bind_ok hx
+    cases res with
+    | error why =>
+      obtain ⟨rfl, rfl⟩ := DM.pure_ok hx; rw [← matLoadElem_err hres]; exact ex_step_fault hc hcap hstep hsteps
+    | ok vp =>
+      rcases vp with ⟨sv, pl⟩
+      obtain ⟨sL, eL, _, hcond, hwr, hwo, hwc, hrc, hsem⟩ := matLoadElem_ok (c := c) hinit (hS _ _ hSz) hsc hres
+      exact ex_load_gen hc hcap hstep hsteps has'.1 has'.2 hSz sL eL hcond hwr hwo hwc hrc hsem (IH _ _ _ _ hx)
   · dm_throw hx; rename_i n hcsz
-    split at hx
-    · rename_i o
-      step_fault hx; step_fault hx; rename_i ho63 hon
-      obtain ⟨bl, d2, hbl, hx⟩ := DM.bind_ok hx
-      obtain ⟨sv, d3, hdec, hx⟩ := DM.bind_ok hx
-      obtain ⟨sbl, hlen, vbl⟩ := DM.mapM_ok
-        (fun (l : Loc) (a : Arg) (dd : Dag) => ∀ (V : Nat → PBV) (mf : Loc → UInt8), dd.Cons V m0 mf →
-          ∀ Mm, MemOK V m0 tg (PView { pa with obls := obls' } shared) Mm → (Mm l).toNat = (a.val V 8).toNat)
-        (fun l dd a dd' e => byte_val hinit e)
-        (fun _ _ _ _ hp hs V mf hc Mm hm => hp V mf (hc.mono hs) Mm hm) _ _ _ _ hbl
-      have hsdec := (decodeBytes_ok_mem_at c.L hdec).1
-      let lsL := (Array.range n).map fun i => ({ space := as, alloc := al, off := o + i } : Loc)
-      obtain ⟨hcr1, hcr2, hcr3, hcr4⟩ := addConstReads_spec lsL pa.reads pa.rcond
-      have hI := IH _ _ _ _ hx
-      let plC : Path := { pa with obls := obls', reads := (addConstReads lsL pa.reads pa.rcond).1, rcond := (addConstReads lsL pa.reads pa.rcond).2, th := { th1 with regs := th1.regs.setIfInBounds dst sv } }
-      refine ex_load_comp (pl := plC)
-        hc hcap hstep hsteps hcsz (by simp [hlen]) has'.1 has'.2 hSz sbl hdec (Dag.Sub.refl _)
-        rfl rfl (fun _ h => h) rfl rfl rfl hcr1 (fun _ h => h) (fun V _ _ => hcr3 V) ?_ hI
-      refine fun V mf hV _ Mm hm => ⟨o, imm_toInt (by omega), by omega, fun i hi => .inl ?_, fun i hi => ?_⟩
-      · have hmem_ls : ({ space := as, alloc := al, off := o + i } : Loc) ∈ lsL := by simp [lsL]; omega
-        exact ⟨hcr2 _ hmem_ls, hcr4 V _ hmem_ls⟩
-      · have hv := vbl i (by rw [hlen]; simp [hi]) (by simp [hi]) V mf (hV.mono (hsdec.trans hI.1)) Mm hm
-        rw [getElem!_pos bl.toArray i (by simp [hlen, hi])]; simpa [List.getElem_toArray] using hv
-    · rename_i x hxi
-      step_fault hx; rename_i hSn
-      obtain ⟨⟨hitOf, more⟩, d3, hgen, hx⟩ := DM.bind_ok hx
-      obtain ⟨bs, d4, hgb, hx⟩ := DM.bind_ok hx
-      obtain ⟨sv, d5, hdec, hx⟩ := DM.bind_ok hx
-      obtain ⟨⟨r', rc'⟩, d6, hgr, hx⟩ := DM.bind_ok hx
-      have hn0 := (codecSize_ok c.L c.ftz hcsz).1
-      have hS' := hS _ _ hSz
-      obtain ⟨Hit, sg, hh, hsel⟩ := gatherSel_ok (Nat.le_trans (Nat.div_mul_le_self S n) hS')
-        hn0 (by omega) hgen
-      obtain ⟨hbsz, sgb, vgb⟩ := gatherBytes_ok (α := Loc → UInt8) (m0 := m0) Hit
-        (fun Mm V => MemOK V m0 tg (PView pa shared) Mm)
-        (fun Mm _ off => (Mm ⟨as, al, off⟩).toNat)
-        (fun j d a' d' e => let r := hh j d a' d' e; ⟨r.1, fun V mf hc => r.2 V m0 mf hc⟩)
-        (fun off dd a' dd' e => by
-          obtain ⟨sb, vb⟩ := byte_val hinit e
-          exact ⟨sb, fun V mf hc Mm hm => (vb V mf hc Mm hm).symm⟩) hgb
-      have hsdec := (decodeBytes_ok_mem_at c.L hdec).1
-      obtain ⟨sgr, hgr1, hgr2, hgr3⟩ := gatherReads_ok (m0 := m0) Hit hh hgr
-      have hI := IH _ _ _ _ hx
-      let plG : Path := { pa with obls := obls' ++ more, reads := r', rcond := rc', th := { th1 with regs := th1.regs.setIfInBounds dst sv } }
-      refine ex_load_comp (pl := plG)
-        hc hcap hstep hsteps hcsz hbsz has'.1 has'.2 hSz (sg.trans sgb) hdec sgr
-        rfl rfl (fun o h => Array.mem_append.mpr (.inl h)) rfl rfl rfl
-        hgr1 (fun _ h => h) (fun V mf hc => (hgr3 V mf hc).1) ?_ hI
-      refine fun V mf hV hob Mm hm => ?_
-      obtain ⟨j0, hj0, hhit0, hlt0, hoff⟩ := hsel V m0 mf (hV.mono (sgb.trans (hsdec.trans (sgr.trans hI.1))))
-        (fun o h => hob o (Array.mem_append.mpr (.inr h)))
-      exact ⟨j0 * n, hoff, div_mul_succ_le hj0,
-        fun i hi => .inl ⟨hgr2 j0 hj0 i hi, (hgr3 V mf (hV.mono hI.1)).2 j0 hj0 hhit0 i hi⟩,
-        fun i hi => (vgb V mf (hV.mono (hsdec.trans (sgr.trans hI.1))) Mm hm j0 hj0 hhit0 hlt0 i hi).symm⟩
+    obtain ⟨res, d2, hres, hx⟩ := DM.bind_ok hx
+    cases res with
+    | error why =>
+      obtain ⟨rfl, rfl⟩ := DM.pure_ok hx; rw [← sharedLoadElem_err hres]; exact ex_step_fault hc hcap hstep hsteps
+    | ok vp =>
+      rcases vp with ⟨sv, pl⟩
+      obtain ⟨sL, eL, _, hcond, hwr, hwo, hwc, hrc, hsem⟩ := sharedLoadComp_ok (c := c) hinit (hS _ _ hSz) hcsz hres
+      exact ex_load_gen hc hcap hstep hsteps has'.1 has'.2 hSz sL eL hcond hwr hwo hwc hrc hsem (IH _ _ _ _ hx)
 
 private theorem ex_store_arm (hc : ProgOK c p) (hcap : 0 < L.cap)
     (hinit : InitOK init tg m0) (hS : ∀ k S, L.sizes.get? k = some S → S ≤ 2 ^ 63)
@@ -1298,46 +1000,14 @@ private theorem ex_store_arm (hc : ProgOK c p) (hcap : 0 < L.cap)
         unless 0 < as && as ≤ 3 do throw "store address space"
         if as == 2 then return #[pathFault pa' "write to read-only constant memory"]
         let some S := L.sizes.get? (as, al) | throw "store to an unknown allocation"
-        match scalarOf ty with
-        | some (n, _) =>
-          match off with
-          | .imm o =>
-            if o ≥ 2 ^ 63 then return #[pathFault pa' "store at a negative offset"]
-            if o + n > S then return #[pathFault pa' "store out of bounds"]
-            let bs ← storeBytes ty v n
-            let (w, wo, wc) := (List.range n).foldl (fun ((w, wo, wc) : Std.HashMap Loc Arg × Array Loc × Std.HashMap Loc Arg) i =>
-              let l : Loc := { space := as, alloc := al, off := o + i }
-              (w.insert l bs[i]!, if w.contains l then wo else wo.push l, wc.insert l (.imm 1)))
-              (pa'.writes, pa'.worder, pa'.wcond)
-            exploreUntil c L shared init stop fuel { pa' with th := th1, writes := w, worder := wo, wcond := wc }
-          | x =>
-            if S < n then return #[pathFault pa' "store out of bounds"]
-            let bs ← storeBytes ty v n
-            let cnt := S / n
-            let (hitOf, more) ← selOf "store" n cnt x
-            let (w, wo, wc) ← scatterStore shared init pa' bs as al n cnt hitOf
-            exploreUntil c L shared init stop fuel
-              { pa' with th := th1, obls := pa'.obls ++ more, writes := w, worder := wo, wcond := wc }
-        | none =>
-          let some n := codecSize c.L ty | throw "store of an unsupported type"
-          match off with
-          | .imm o =>
-            if o ≥ 2 ^ 63 then return #[pathFault pa' "store at a negative offset"]
-            if o + n > S then return #[pathFault pa' "store out of bounds"]
-            let bs ← encodeBytes c.L ty v n
-            let (w, wo, wc) := (List.range n).foldl (fun ((w, wo, wc) : Std.HashMap Loc Arg × Array Loc × Std.HashMap Loc Arg) i =>
-              let l : Loc := { space := as, alloc := al, off := o + i }
-              (w.insert l bs[i]!, if w.contains l then wo else wo.push l, wc.insert l (.imm 1)))
-              (pa'.writes, pa'.worder, pa'.wcond)
-            exploreUntil c L shared init stop fuel { pa' with th := th1, writes := w, worder := wo, wcond := wc }
-          | x =>
-            if S < n then return #[pathFault pa' "store out of bounds"]
-            let bs ← encodeBytes c.L ty v n
-            let cnt := S / n
-            let (hitOf, more) ← selOf "store" n cnt x
-            let (w, wo, wc) ← scatterStore shared init pa' bs as al n cnt hitOf
-            exploreUntil c L shared init stop fuel
-              { pa' with th := th1, obls := pa'.obls ++ more, writes := w, worder := wo, wcond := wc })).run d' = .ok (ps, d1)) :
+        let res ← match scalarOf ty with
+          | some (n, _) => sharedStoreBytes shared init as al S n (storeBytes ty v n) off pa'
+          | none =>
+            let some n := codecSize c.L ty | throw "store of an unsupported type"
+            sharedStoreBytes shared init as al S n (encodeBytes c.L ty v n) off pa'
+        match res with
+        | .error why => pure #[pathFault pa' why]
+        | .ok p' => exploreUntil c L shared init stop fuel { p' with th := th1 })).run d' = .ok (ps, d1)) :
     ExOK M c p L shared tg m0 stop pa d d1 ps := by
   dsimp only at hx
   dm_throw hx; rename_i as al off
@@ -1347,44 +1017,27 @@ private theorem ex_store_arm (hc : ProgOK c p) (hcap : 0 < L.cap)
   dm_throw hx; rename_i S hSz
   split at hx
   · rename_i n mk hsc
-    split at hx
-    · rename_i o
-      step_fault hx; step_fault hx
-      obtain ⟨bs, d2, hbs, hx⟩ := DM.bind_ok hx
-      obtain ⟨aw, x, hty, hby⟩ := storeBytes_ok hsc hbs
-      exact ex_store hc hcap hstep hsteps hty has'.1 has'.2 hSz (by omega) (by omega) hby (IH _ _ _ _ hx)
-    · rename_i offA hoffA
-      step_fault hx; rename_i hSn
-      obtain ⟨bs, d2, hbs, hx⟩ := DM.bind_ok hx
-      obtain ⟨aw, x, hty, hby⟩ := storeBytes_ok hsc hbs
-      obtain ⟨⟨hitOf, more⟩, d3, hgen, hx⟩ := DM.bind_ok hx
-      obtain ⟨⟨w, wo, wc⟩, d4, hscat, hx⟩ := DM.bind_ok hx
-      have hn0 : 0 < n := by
-        rcases hty with ⟨_, _, _, _, _, _, rfl⟩ | ⟨k, _, _, _, _, rfl⟩
-        · omega
-        · cases k <;> simp [FKind.bits]
-      have hS' := hS _ _ hSz
-      obtain ⟨Hit, sg, hh, hsel⟩ := selOf_ok (Nat.le_trans (Nat.div_mul_le_self S n) hS')
-        hn0 (by omega) hgen
-      exact ex_scatter hc hcap hinit Hit hstep hsteps hty has'.1 has'.2 hSz hSn hby sg hh
-        (fun V mf hV hob => hsel V m0 mf hV hob) hscat (IH _ _ _ _ hx)
+    obtain ⟨res, d2, hres, hx⟩ := DM.bind_ok hx
+    cases res with
+    | error why =>
+      obtain ⟨rfl, rfl⟩ := DM.pure_ok hx; rw [← sharedStoreBytes_err hres]; exact ex_step_fault hc hcap hstep hsteps
+    | ok ps0 =>
+      obtain ⟨sS, eS, _, hcond, _, hrc, _, hwc, hsem⟩ := matStoreElem_ok (c := c) hinit (hS _ _ hSz) hsc hres
+      exact ex_store_gen hc hcap hstep hsteps has'.1 has'.2 hSz sS eS hcond hrc hwc hsem (IH _ _ _ _ hx)
   · dm_throw hx; rename_i n hcsz
-    split at hx
-    · rename_i o
-      step_fault hx; step_fault hx
-      obtain ⟨bs, d2, hbs, hx⟩ := DM.bind_ok hx
-      exact ex_store_comp hc hcap hstep hsteps hcsz has'.1 has'.2 hSz (by omega) (by omega) hbs (IH _ _ _ _ hx)
-    · rename_i offA hoffA
-      step_fault hx; rename_i hSn
-      obtain ⟨bs, d2, hbs, hx⟩ := DM.bind_ok hx
-      obtain ⟨⟨hitOf, more⟩, d3, hgen, hx⟩ := DM.bind_ok hx
-      obtain ⟨⟨w, wo, wc⟩, d4, hscat, hx⟩ := DM.bind_ok hx
-      have hn0 := (codecSize_ok c.L c.ftz hcsz).1
-      have hS' := hS _ _ hSz
-      obtain ⟨Hit, sg, hh, hsel⟩ := selOf_ok (Nat.le_trans (Nat.div_mul_le_self S n) hS')
-        hn0 (by omega) hgen
-      exact ex_scatter_comp hc hcap hinit Hit hstep hsteps hcsz has'.1 has'.2 hSz hSn hbs sg hh
-        (fun V mf hV hob => hsel V m0 mf hV hob) hscat (IH _ _ _ _ hx)
+    obtain ⟨res, d2, hres, hx⟩ := DM.bind_ok hx
+    cases res with
+    | error why =>
+      obtain ⟨rfl, rfl⟩ := DM.pure_ok hx; rw [← sharedStoreBytes_err hres]; exact ex_step_fault hc hcap hstep hsteps
+    | ok ps0 =>
+      obtain ⟨hn0, _, hnsz⟩ := codecSize_ok c.L c.ftz hcsz
+      obtain ⟨sS, eS, _, hcond, _, hrc, _, hwc, hsem⟩ := sharedStoreBytes_ok (c := c) hinit (hS _ _ hSz)
+        (fun d0 bs d1' hbs => by
+          obtain ⟨hbsz, s2, venc⟩ := encodeBytes_ok_codec c.L c.ftz hnsz.symm hbs
+          exact ⟨hn0, s2, fun V mf hV vc hvc => by
+            obtain ⟨bsC, henc, hsz, hle, hbytes⟩ := venc V m0 mf hV vc hvc
+            exact ⟨bsC, henc, by omega, hle, hbytes⟩⟩) hres
+      exact ex_store_gen hc hcap hstep hsteps has'.1 has'.2 hSz sS eS hcond hrc hwc hsem (IH _ _ _ _ hx)
 
 /-- **`exploreUntil`** (soundness with acyclic diamond IPDOM merging and bounded loop unrolling). -/
 theorem exploreUntil_sim (hc : ProgOK c p) (hcap : 0 < L.cap)
@@ -1474,7 +1127,6 @@ private def EndSplitRel (m0 : Loc → UInt8) (a : MAcc) (d4' : Dag) (endAt0 endA
         SVsOK V a2.toList argsC.toList
   | _, _, _ => False
 
-set_option maxHeartbeats 600000 in
 /-- **One thread, one interval.** -/
 theorem thread_sim {M : Type} [Inhabited M] {c : Code} {p : Eval.Prog}
     (hc : ProgOK c p) {L : Launch} (hcap : 0 < L.cap)
@@ -1538,17 +1190,9 @@ theorem thread_sim {M : Type} [Inhabited M] {c : Code} {p : Eval.Prog}
       (∀ e : PEnd, endAt0.sameStop e = true → EndSplitRel m0 a d4' endAt0 endAt e) ∧
       (do
         let worder := writeOrder a.live
-        let writes ← worder.toList.mapM fun l => do
-          let vs ← a.live.toList.mapM fun (p, _) => p.byte shared init l
-          pure (l, ← chain 8 (a.live.map (·.2)) vs.toArray)
-        let wcond ← worder.toList.foldlM (fun (wc : Std.HashMap Loc Arg) l => do
-          let wcs := a.live.map fun (p, _) => p.wcond.getD l (.imm 0)
-          let g ← if wcs.all (· == .imm 1) then pure (.imm 1) else chain 1 (a.live.map (·.2)) wcs
-          pure (wc.insert l g)) {}
-        let rcond ← a.reads.toList.foldlM (fun (rc : Std.HashMap Loc Arg) l => do
-          let rcs := a.live.map fun (p, _) => p.rcond.getD l (.imm 0)
-          let g ← if rcs.all (· == .imm 1) then pure (.imm 1) else chain 1 (a.live.map (·.2)) rcs
-          pure (rc.insert l g)) {}
+        let writes ← mergeWrites shared init (a.live.map (·.2)) a.live worder
+        let wcond ← mergeConds (a.live.map (·.2)) a.live (·.wcond) worder.toList {}
+        let rcond ← mergeConds (a.live.map (·.2)) a.live (·.rcond) a.reads.toList {}
         let barFlags := a.live.foldl (fun acc (p, _) => acc &&& p.barFlags) 3
         pure ({ endAt, th := thM, writes := writes.toArray
                 reads := a.reads, wset := a.wset, wcond, rcond, regions := a.regions, obls := a.obls,
@@ -1582,9 +1226,7 @@ theorem thread_sim {M : Type} [Inhabited M] {c : Code} {p : Eval.Prog}
   obtain ⟨wcond, d6, hwcs, hm4⟩ := DM.bind_ok hm3
   obtain ⟨rcond, d7, hrcs, hm5⟩ := DM.bind_ok hm4
   obtain ⟨rfl, rfl⟩ := DM.pure_ok hm5
-  obtain ⟨s5, hwl, vw⟩ := DM.mapM_ok (WrP m0 tg shared a.live)
-    (fun l d e d' h => write_entry hinit h)
-    (fun _ _ _ _ hp hs => wrP_mono hp hs) _ _ _ _ hwrs
+  obtain ⟨s5, hwl, vw⟩ := mergeWrites_ok (m0 := m0) hinit hwrs
   obtain ⟨s6, vwc⟩ := cond_fold_ok (m0 := m0) (·.wcond) _ {} _ _ _ hwcs
   obtain ⟨s7, vrc⟩ := cond_fold_ok (m0 := m0) (·.rcond) _ {} _ _ _ hrcs
   refine ⟨sx.trans (sf.trans (s4.trans (s4'.trans (s5.trans (s6.trans s7))))),

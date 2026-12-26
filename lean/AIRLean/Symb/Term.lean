@@ -203,18 +203,20 @@ def argVal (vals : Std.HashMap Nat Nat) (w : Nat) : Arg → Nat
   | .node i => (vals.getD i 0) % 2 ^ w
   | .imm v => v % 2 ^ w
 
+def valueStep (t : Tab) (env : Nat → Nat) (vals : Std.HashMap Nat Nat) (i : Nat) :
+    Std.HashMap Nat Nat :=
+  let n := t.nodes[i]!
+  let r := if n.op == .var then env i % 2 ^ n.w
+    else apply n (argVal vals (wa n) n.a) (argVal vals (wb n) n.b) (argVal vals 1 n.c)
+  vals.insert i r
+
 /-- The value of `e` when input node `i` has value `env i` (masked to its width). -/
-def Tab.value (t : Tab) (env : Nat → Nat) (e : Tm) : Nat := Id.run do
+def Tab.value (t : Tab) (env : Nat → Nat) (e : Tm) : Nat :=
   match e.a with
-  | .imm v => return v
+  | .imm v => v
   | .node _ =>
-    let mut vals : Std.HashMap Nat Nat := {}
-    for i in t.cone #[e] do
-      let n := t.nodes[i]!
-      let r := if n.op == .var then env i % 2 ^ n.w
-        else apply n (argVal vals (wa n) n.a) (argVal vals (wb n) n.b) (argVal vals 1 n.c)
-      vals := vals.insert i r
-    return argVal vals e.w e.a
+    let vals := (t.cone #[e]).foldl (valueStep t env) {}
+    argVal vals e.w e.a
 
 /-! ## Builders (`airlean/symb/bv.py`) -/
 
@@ -458,28 +460,21 @@ def Tab.conjuncts (t : Tab) (c : Tm) : Array Tm := Id.run do
     let mut seen : Std.HashSet Nat := ({} : Std.HashSet Nat).insert root
     let mut stack : List Tm := [c]
     for _ in [0:t.nodes.size + 1] do
-      match stack with
-      | [] => break
-      | x :: rest =>
-        stack := rest
-        match x.node? with
-        | some i =>
-          let n := t.nodes[i]!
-          if n.op == .and && n.w == 1 then
-            match n.b with
+      let x :: rest := stack | break
+      stack := rest
+      match x.node? with
+      | some i =>
+        let n := t.nodes[i]!
+        if n.op == .and && n.w == 1 then
+          for arg in [n.b, n.a] do
+            match arg with
             | .node j =>
               if !seen.contains j then
                 seen := seen.insert j
-                stack := ⟨1, n.b⟩ :: stack
-            | .imm _ => out := out.push ⟨1, n.b⟩
-            match n.a with
-            | .node j =>
-              if !seen.contains j then
-                seen := seen.insert j
-                stack := ⟨1, n.a⟩ :: stack
-            | .imm _ => out := out.push ⟨1, n.a⟩
-          else out := out.push x
-        | none => out := out.push x
+                stack := ⟨1, arg⟩ :: stack
+            | .imm _ => out := out.push ⟨1, arg⟩
+        else out := out.push x
+      | none => out := out.push x
     return out
 
 /-- The input nodes `e` reads. -/
@@ -528,31 +523,36 @@ def substitute (e : Tm) (sub : Std.HashMap Nat Tm) : TM Tm := do
 
 /-! ## Queries -/
 
+def reArg (num : Std.HashMap Nat Nat) : Arg → Arg
+  | .node i => .node (num.getD i 0)
+  | a => a
+
+structure QAcc where
+  num : Std.HashMap Nat Nat
+  nodes : Array Node
+  ins : Array (Nat × Nat)
+
+def qStep (t : Tab) (s : QAcc) (i : Nat) : QAcc :=
+  let n := t.nodes[i]!
+  let ins := if n.op == .var then s.ins.push (s.nodes.size, i) else s.ins
+  let num := s.num.insert i s.nodes.size
+  let nodes := s.nodes.push
+    { n with a := if n.op == .var then .imm 0 else reArg num n.a, b := reArg num n.b, c := reArg num n.c }
+  { num, nodes, ins }
+
+def conjStep (num : Std.HashMap Nat Nat) (st : Array Node × Arg) (c : Tm) : Array Node × Arg :=
+  let a := reArg num c.a
+  if st.2 == .imm 1 then (st.1, a)
+  else
+    let nodes := st.1.push { op := .and, w := 1, a := st.2, b := a }
+    (nodes, .node (nodes.size - 1))
+
 /-- The formula "the conjunction of `cs` is false" over the nodes it reads, numbered from 0, and
 the input node of the table of each of its `var` nodes. -/
-def Tab.query (t : Tab) (cs : Array Tm) : Prog × Array (Nat × Nat) := Id.run do
-  let cone := t.cone cs
-  let mut num : Std.HashMap Nat Nat := {}
-  let mut nodes : Array Node := #[]
-  let mut ins : Array (Nat × Nat) := #[]
-  let re (num : Std.HashMap Nat Nat) : Arg → Arg
-    | .node i => .node (num.getD i 0)
-    | a => a
-  for i in cone do
-    let n := t.nodes[i]!
-    if n.op == .var then ins := ins.push (nodes.size, i)
-    num := num.insert i nodes.size
-    nodes := nodes.push { n with a := if n.op == .var then .imm 0 else re num n.a, b := re num n.b, c := re num n.c }
-  -- the conjunction, then its negation
-  let mut acc : Arg := .imm 1
-  for c in cs do
-    let a := re num c.a
-    match acc with
-    | .imm 1 => acc := a
-    | _ =>
-      nodes := nodes.push { op := .and, w := 1, a := acc, b := a }
-      acc := .node (nodes.size - 1)
-  nodes := nodes.push { op := .not, w := 1, a := acc }
-  return ({ nodes, goal := .node (nodes.size - 1) }, ins)
+def Tab.query (t : Tab) (cs : Array Tm) : Prog × Array (Nat × Nat) :=
+  let s := (t.cone cs).foldl (qStep t) { num := {}, nodes := #[], ins := #[] }
+  let (nodes1, acc) := cs.foldl (conjStep s.num) (s.nodes, .imm 1)
+  let nodes2 := nodes1.push { op := .not, w := 1, a := acc }
+  ({ nodes := nodes2, goal := .node (nodes2.size - 1) }, s.ins)
 
 end AIRLean.Symb.Search

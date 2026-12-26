@@ -18,7 +18,6 @@ structure Itv where
   deriving Repr, Inhabited, BEq
 
 abbrev AV := Option Itv
-
 abbrev AS := Array AV
 
 def AS.get (A : AS) (i : Nat) : AV := A[i]?.getD none
@@ -75,37 +74,48 @@ def avToKB (w : Nat) : AV → AIRLean.KnownBits w
 def kbToAV {w : Nat} (kb : AIRLean.KnownBits w) : AV :=
   some ⟨Int.ofNat kb.uMin, Int.ofNat kb.uMax⟩
 
+/-- Guard for exact `shl` without wrap (`0 ≤ I.lo`, `0 ≤ J.lo`, `J.hi < w`, `I.hi * 2^J.hi < 2^w`). -/
+def shlFits (w : Nat) (I J : Itv) : Bool :=
+  decide (0 ≤ I.lo) && decide (0 ≤ J.lo) && decide (J.hi < (w : Int)) &&
+    decide (I.hi < pw w) && decide (I.hi * pw J.hi.toNat < pw w)
+
+/-- Parametric interval transfer for signed/unsigned integer `min`/`max`. -/
+def minmaxAV (signed isMax : Bool) (w : Nat) (op : AOp) (a b : AV) : AV :=
+  match a, b with
+  | some I, some J =>
+    if (if signed then fitsS w (some I) && fitsS w (some J)
+        else fitsU w (some I) && fitsU w (some J)) then
+      some (if isMax then ⟨max I.lo J.lo, max I.hi J.hi⟩ else ⟨min I.lo J.lo, min I.hi J.hi⟩)
+    else abase op w
+  | _, _ => abase op w
+
 def aav (op : AOp) (w : Nat) (a b : AV) : AV :=
-  match op, a, b with
-  | .urem, _, some J =>
-    if J.lo = J.hi ∧ 0 < J.lo ∧ J.lo < pw w then some ⟨0, J.lo - 1⟩ else abase .urem w
-  | .udiv, some I, some J =>
-    if J.lo = J.hi ∧ 0 < J.lo ∧ J.lo < pw w ∧ fitsU w (some I) = true
-    then some ⟨I.lo / J.lo, I.hi / J.lo⟩ else abase .udiv w
-  | .and, a, b => kbToAV (AIRLean.KnownBits.and (avToKB w a) (avToKB w b))
-  | .or, a, b => kbToAV (AIRLean.KnownBits.or (avToKB w a) (avToKB w b))
-  | .xor, a, b => kbToAV (AIRLean.KnownBits.xor (avToKB w a) (avToKB w b))
-  | .lshr, a, some J =>
-    if J.lo = J.hi ∧ 0 ≤ J.lo ∧ J.lo < (w : Int)
-    then kbToAV (AIRLean.KnownBits.lshr (avToKB w a) J.lo.toNat)
-    else abase .lshr w
-  | .umin, some I, some J =>
-    if fitsU w (some I) = true ∧ fitsU w (some J) = true
-    then some ⟨min I.lo J.lo, min I.hi J.hi⟩ else abase .umin w
-  | .umax, some I, some J =>
-    if fitsU w (some I) = true ∧ fitsU w (some J) = true
-    then some ⟨max I.lo J.lo, max I.hi J.hi⟩ else abase .umax w
-  | .smin, some I, some J =>
-    if fitsS w (some I) = true ∧ fitsS w (some J) = true
-    then some ⟨min I.lo J.lo, min I.hi J.hi⟩ else abase .smin w
-  | .smax, some I, some J =>
-    if fitsS w (some I) = true ∧ fitsS w (some J) = true
-    then some ⟨max I.lo J.lo, max I.hi J.hi⟩ else abase .smax w
-  | .shl, some I, some J =>
-    if 0 ≤ I.lo ∧ 0 ≤ J.lo ∧ J.hi < (w : Int) ∧ I.hi < pw w ∧
-       I.hi * pw J.hi.toNat < pw w
-    then some ⟨I.lo * pw J.lo.toNat, I.hi * pw J.hi.toNat⟩ else abase .shl w
-  | op, _, _ => abase op w
+  match op with
+  | .urem => match b with
+    | some J => if J.lo = J.hi ∧ 0 < J.lo ∧ J.lo < pw w then some ⟨0, J.lo - 1⟩ else abase .urem w
+    | none => abase .urem w
+  | .udiv => match a, b with
+    | some I, some J =>
+      if J.lo = J.hi ∧ 0 < J.lo ∧ J.lo < pw w ∧ fitsU w (some I) = true
+      then some ⟨I.lo / J.lo, I.hi / J.lo⟩ else abase .udiv w
+    | _, _ => abase .udiv w
+  | .and => kbToAV (AIRLean.KnownBits.and (avToKB w a) (avToKB w b))
+  | .or => kbToAV (AIRLean.KnownBits.or (avToKB w a) (avToKB w b))
+  | .xor => kbToAV (AIRLean.KnownBits.xor (avToKB w a) (avToKB w b))
+  | .lshr => match b with
+    | some J =>
+      if J.lo = J.hi ∧ 0 ≤ J.lo ∧ J.lo < (w : Int)
+      then kbToAV (AIRLean.KnownBits.lshr (avToKB w a) J.lo.toNat) else abase .lshr w
+    | none => abase .lshr w
+  | .umin => minmaxAV false false w .umin a b
+  | .umax => minmaxAV false true w .umax a b
+  | .smin => minmaxAV true false w .smin a b
+  | .smax => minmaxAV true true w .smax a b
+  | .shl => match a, b with
+    | some I, some J =>
+      if shlFits w I J then some ⟨I.lo * pw J.lo.toNat, I.hi * pw J.hi.toNat⟩ else abase .shl w
+    | _, _ => abase .shl w
+  | op => abase op w
 
 /-! ### Conditions -/
 
@@ -116,7 +126,7 @@ def Pred.neg : Pred → Pred
 /-- What `x p y` says about intervals of `x` and `y`. -/
 def box (p : Pred) (I J : Itv) : Itv × Itv :=
   match p with
-  | .eq => (⟨max I.lo J.lo, min I.hi J.hi⟩, ⟨max I.lo J.lo, min I.hi J.hi⟩)
+  | .eq => let K : Itv := ⟨max I.lo J.lo, min I.hi J.hi⟩; (K, K)
   | .ne =>
     if J.lo = J.hi then
       (⟨if I.lo = J.lo then I.lo + 1 else I.lo, if I.hi = J.lo then I.hi - 1 else I.hi⟩, J)
@@ -148,15 +158,13 @@ def refineCmp (A : AS) (p : Pred) (w : Nat) (a b : Opnd) : Option AS :=
 def refine (A : AS) : Cond → Bool → Option AS
   | .cmp p w a b, pos => refineCmp A (if pos then p else p.neg) w a b
   | .and c d, true => (refine A c true).bind fun A1 => refine A1 d true
-  | .and _ _, false => some A
   | .or c d, false => (refine A c false).bind fun A1 => refine A1 d false
-  | .or _ _, true => some A
   | .not c, pos => refine A c !pos
   | .lit b, pos => if b == pos then some A else none
   | .rng a lo hi, true => match a.av A with
     | some I => upd A a ⟨max I.lo lo, min I.hi hi⟩
     | none => upd A a ⟨lo, hi⟩
-  | .rng _ _ _, false => some A
+  | _, _ => some A
 
 /-! ### Instructions, blocks, edges -/
 
@@ -215,25 +223,15 @@ def checkProg (p : Prog) (inv : Array AS) : Bool :=
 def invAt (p : Prog) (inv : Array AS) (s : St) : AS :=
   absAt (inv.getD s.blk #[]) (p.insOf s.blk) s.pc
 
-/-! ### Exact anchored operations -/
+/-! ### Exact anchored operations and clean registers -/
 
-/-- When an anchored operation computes its exact value: its operands are read without a wrap
-(in the range of the operation's reading) and the operation itself cannot wrap (`shl` when both
-operands are non-negative, the shift amount is below `w`, and `I.hi * 2^J.hi < 2^w`; `sdiv`, `srem`
-and `ashr` only on non-negative operands). -/
+/-- When an anchored operation computes its exact value without wrapping. -/
 def anchFits (op : AOp) (w : Nat) (X Y : AV) : Bool :=
   match op with
-  | .shl =>
-    match X, Y with
-    | some I, some J =>
-      decide (0 ≤ I.lo) && decide (0 ≤ J.lo) && decide (J.hi < (w : Int)) &&
-        decide (I.hi < pw w) && decide (I.hi * pw J.hi.toNat < pw w)
-    | _, _ => false
+  | .shl => match X, Y with | some I, some J => shlFits w I J | _, _ => false
   | .smin | .smax => fitsS w X && fitsS w Y
   | .ashr | .sdiv | .srem => decide (0 < w) && fitsU (w - 1) X && fitsU (w - 1) Y
   | _ => fitsU w X && fitsU w Y
-
-/-! ### Exact registers -/
 
 def inC (C : Array Bool) : Opnd → Bool
   | .r i => C.getD i false

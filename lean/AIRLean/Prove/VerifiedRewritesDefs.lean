@@ -116,98 +116,42 @@ inductive OptStmt where
   | block (stmts : List OptStmt)
   deriving Repr, Inhabited
 
-
 mutual
-private def OptStmt.decEq : (a b : OptStmt) → Decidable (a = b)
-  | .nop, .nop => isTrue rfl
-  | .bvAssign d1 w1 e1, .bvAssign d2 w2 e2 =>
-    if h : d1 = d2 ∧ w1 = w2 ∧ e1 = e2 then
-      isTrue (by rcases h with ⟨rfl, rfl, rfl⟩; rfl)
-    else
-      isFalse (by intro he; cases he; exact h ⟨rfl, rfl, rfl⟩)
-  | .fpAssign d1 e1, .fpAssign d2 e2 =>
-    if h : d1 = d2 ∧ e1 = e2 then
-      isTrue (by rcases h with ⟨rfl, rfl⟩; rfl)
-    else
-      isFalse (by intro he; cases he; exact h ⟨rfl, rfl⟩)
-  | .store p1 v1, .store p2 v2 =>
-    if h : p1 = p2 ∧ v1 = v2 then
-      isTrue (by rcases h with ⟨rfl, rfl⟩; rfl)
-    else
-      isFalse (by intro he; cases he; exact h ⟨rfl, rfl⟩)
-  | .load d1 p1, .load d2 p2 =>
-    if h : d1 = d2 ∧ p1 = p2 then
-      isTrue (by rcases h with ⟨rfl, rfl⟩; rfl)
-    else
-      isFalse (by intro he; cases he; exact h ⟨rfl, rfl⟩)
+private def OptStmt.beq : OptStmt → OptStmt → Bool
+  | .nop, .nop => true
+  | .bvAssign d1 w1 e1, .bvAssign d2 w2 e2 => d1 == d2 && w1 == w2 && e1 == e2
+  | .fpAssign d1 e1, .fpAssign d2 e2 => d1 == d2 && e1 == e2
+  | .store p1 v1, .store p2 v2 => p1 == p2 && v1 == v2
+  | .load d1 p1, .load d2 p2 => d1 == d2 && p1 == p2
   | .reduceAssign d1 o1 i1 xs1 m1, .reduceAssign d2 o2 i2 xs2 m2 =>
-    if h : d1 = d2 ∧ o1 = o2 ∧ i1 = i2 ∧ xs1 = xs2 ∧ m1 = m2 then
-      isTrue (by rcases h with ⟨rfl, rfl, rfl, rfl, rfl⟩; rfl)
-    else
-      isFalse (by intro he; cases he; exact h ⟨rfl, rfl, rfl, rfl, rfl⟩)
+    d1 == d2 && o1 == o2 && i1 == i2 && xs1 == xs2 && m1 == m2
   | .barrierRegion e1 b1 f1, .barrierRegion e2 b2 f2 =>
-    if h : e1 = e2 ∧ b1 = b2 ∧ f1 = f2 then
-      isTrue (by rcases h with ⟨rfl, rfl, rfl⟩; rfl)
-    else
-      isFalse (by intro he; cases he; exact h ⟨rfl, rfl, rfl⟩)
-  | .affineLoop d1 i1 s1 k1, .affineLoop d2 i2 s2 k2 =>
-    if h : d1 = d2 ∧ i1 = i2 ∧ s1 = s2 ∧ k1 = k2 then
-      isTrue (by rcases h with ⟨rfl, rfl, rfl, rfl⟩; rfl)
-    else
-      isFalse (by intro he; cases he; exact h ⟨rfl, rfl, rfl, rfl⟩)
-  | .block ss1, .block ss2 =>
-    match optStmtListDecEq ss1 ss2 with
-    | isTrue h => isTrue (by rw [h])
-    | isFalse h => isFalse (by intro he; cases he; exact h rfl)
-  | .nop, .bvAssign _ _ _ | .nop, .fpAssign _ _ | .nop, .store _ _ | .nop, .load _ _
-  | .nop, .reduceAssign _ _ _ _ _ | .nop, .barrierRegion _ _ _ | .nop, .affineLoop _ _ _ _
-  | .nop, .block _
-  | .bvAssign _ _ _, .nop | .bvAssign _ _ _, .fpAssign _ _ | .bvAssign _ _ _, .store _ _
-  | .bvAssign _ _ _, .load _ _ | .bvAssign _ _ _, .reduceAssign _ _ _ _ _
-  | .bvAssign _ _ _, .barrierRegion _ _ _ | .bvAssign _ _ _, .affineLoop _ _ _ _
-  | .bvAssign _ _ _, .block _
-  | .fpAssign _ _, .nop | .fpAssign _ _, .bvAssign _ _ _ | .fpAssign _ _, .store _ _
-  | .fpAssign _ _, .load _ _ | .fpAssign _ _, .reduceAssign _ _ _ _ _
-  | .fpAssign _ _, .barrierRegion _ _ _ | .fpAssign _ _, .affineLoop _ _ _ _
-  | .fpAssign _ _, .block _
-  | .store _ _, .nop | .store _ _, .bvAssign _ _ _ | .store _ _, .fpAssign _ _
-  | .store _ _, .load _ _ | .store _ _, .reduceAssign _ _ _ _ _
-  | .store _ _, .barrierRegion _ _ _ | .store _ _, .affineLoop _ _ _ _ | .store _ _, .block _
-  | .load _ _, .nop | .load _ _, .bvAssign _ _ _ | .load _ _, .fpAssign _ _
-  | .load _ _, .store _ _ | .load _ _, .reduceAssign _ _ _ _ _
-  | .load _ _, .barrierRegion _ _ _ | .load _ _, .affineLoop _ _ _ _ | .load _ _, .block _
-  | .reduceAssign _ _ _ _ _, .nop | .reduceAssign _ _ _ _ _, .bvAssign _ _ _
-  | .reduceAssign _ _ _ _ _, .fpAssign _ _ | .reduceAssign _ _ _ _ _, .store _ _
-  | .reduceAssign _ _ _ _ _, .load _ _ | .reduceAssign _ _ _ _ _, .barrierRegion _ _ _
-  | .reduceAssign _ _ _ _ _, .affineLoop _ _ _ _ | .reduceAssign _ _ _ _ _, .block _
-  | .barrierRegion _ _ _, .nop | .barrierRegion _ _ _, .bvAssign _ _ _
-  | .barrierRegion _ _ _, .fpAssign _ _ | .barrierRegion _ _ _, .store _ _
-  | .barrierRegion _ _ _, .load _ _ | .barrierRegion _ _ _, .reduceAssign _ _ _ _ _
-  | .barrierRegion _ _ _, .affineLoop _ _ _ _ | .barrierRegion _ _ _, .block _
-  | .affineLoop _ _ _ _, .nop | .affineLoop _ _ _ _, .bvAssign _ _ _
-  | .affineLoop _ _ _ _, .fpAssign _ _ | .affineLoop _ _ _ _, .store _ _
-  | .affineLoop _ _ _ _, .load _ _ | .affineLoop _ _ _ _, .reduceAssign _ _ _ _ _
-  | .affineLoop _ _ _ _, .barrierRegion _ _ _ | .affineLoop _ _ _ _, .block _
-  | .block _, .nop | .block _, .bvAssign _ _ _ | .block _, .fpAssign _ _
-  | .block _, .store _ _ | .block _, .load _ _ | .block _, .reduceAssign _ _ _ _ _
-  | .block _, .barrierRegion _ _ _ | .block _, .affineLoop _ _ _ _ =>
-    isFalse (by intro h; cases h)
+    decide (e1 = e2) && b1 == b2 && decide (f1 = f2)
+  | .affineLoop d1 i1 s1 k1, .affineLoop d2 i2 s2 k2 => d1 == d2 && i1 == i2 && s1 == s2 && k1 == k2
+  | .block ss1, .block ss2 => optStmtListBeq ss1 ss2
+  | _, _ => false
 
-private def optStmtListDecEq : (a b : List OptStmt) → Decidable (a = b)
-  | [], [] => isTrue rfl
-  | [], _ :: _ => isFalse (by intro h; cases h)
-  | _ :: _, [] => isFalse (by intro h; cases h)
-  | s1 :: r1, s2 :: r2 =>
-    match OptStmt.decEq s1 s2 with
-    | isFalse h => isFalse (by intro he; cases he; exact h rfl)
-    | isTrue hs =>
-      match optStmtListDecEq r1 r2 with
-      | isTrue hr => isTrue (by rw [hs, hr])
-      | isFalse h => isFalse (by intro he; cases he; exact h rfl)
+private def optStmtListBeq : List OptStmt → List OptStmt → Bool
+  | [], [] => true
+  | s1 :: r1, s2 :: r2 => s1.beq s2 && optStmtListBeq r1 r2
+  | _, _ => false
 end
 
+mutual
+private theorem OptStmt.beq_iff : ∀ a b : OptStmt, a.beq b = true ↔ a = b
+  | .block ss1, .block ss2 => by
+    simp only [OptStmt.beq, optStmtListBeq_iff, OptStmt.block.injEq]
+  | a, b => by
+    cases a <;> cases b <;> simp [OptStmt.beq, optStmtListBeq_iff, and_assoc]
 
-instance : DecidableEq OptStmt := OptStmt.decEq
+private theorem optStmtListBeq_iff : ∀ a b : List OptStmt, optStmtListBeq a b = true ↔ a = b
+  | [], [] => by simp [optStmtListBeq]
+  | s1 :: r1, s2 :: r2 => by
+    simp only [optStmtListBeq, Bool.and_eq_true, OptStmt.beq_iff, optStmtListBeq_iff, List.cons.injEq]
+  | [], _ :: _ | _ :: _, [] => by simp [optStmtListBeq]
+end
+
+instance : DecidableEq OptStmt := fun a b => decidable_of_iff (a.beq b = true) (OptStmt.beq_iff a b)
 
 
 /-- Input interval bounds `[lo, hi]` for floating-point variables used in `fmaContraction`. -/
@@ -294,123 +238,78 @@ def checkFmaContractionExprB (bounds : FpVarBounds) (eps : Dy) (src dst : OptFpE
   | _, _ => false
 
 
+/-- Symmetric boolean relation combinator: `p x y || p y x`. -/
+def checkSymB {α : Type} (p : α → α → Bool) (x y : α) : Bool := p x y || p y x
+
+/-- Rewrite-one-of-two combinator: `(p a1 a2 && b1 == b2) || (a1 == a2 && p b1 b2)`. -/
+abbrev checkPairB {α : Type} [BEq α] (p : α → α → Bool) (a1 b1 a2 b2 : α) : Bool :=
+  (p a1 a2 && b1 == b2) || (a1 == a2 && p b1 b2)
+
+/-- Check whether two lists differ in exactly one element satisfying `p`. -/
+def checkOneListB {α : Type} [BEq α] (p : α → α → Bool) : List α → List α → Bool
+  | [], [] => false
+  | x1 :: r1, x2 :: r2 => (p x1 x2 && r1 == r2) || (x1 == x2 && checkOneListB p r1 r2)
+  | _, _ => false
+
+/-- Forward-direction check for a root-level bitvector optimization rule. -/
+def checkBvRewriteRootFwdB (rule : RewriteRuleId) (wit : RewriteWitness)
+    (src dst : OptBvExpr) : Bool :=
+  match rule, wit, src, dst with
+  | .mulPow2ToShl, .shiftPow2 k, .mul w1 x (.const w2 c), .shl w3 x' k' =>
+    w1 == w2 && w1 == w3 && x == x' && k == k' && decide (k < w1) && c == 2 ^ k
+  | .udivPow2ToLshr, .shiftPow2 k, .udiv w1 x (.const w2 c), .lshr w3 x' k' =>
+    w1 == w2 && w1 == w3 && x == x' && k == k' && decide (k < w1) && c == 2 ^ k
+  | .uremPow2ToAnd, .shiftPow2 k, .urem w1 x (.const w2 c), .band w3 x' (.const w4 mask) =>
+    w1 == w2 && w1 == w3 && w1 == w4 && x == x' &&
+    decide (k < w1) && c == 2 ^ k && mask == 2 ^ k - 1
+  | .fastDivmod32, .fastDiv32 d m s, .udiv w1 x (.const w2 d'),
+    .trunc sw dw (.lshr lw (.mul mw (.zext zsw zdw x') (.const mcw m')) sh) =>
+    w1 == 32 && w2 == 32 && sw == 64 && dw == 32 && lw == 64 && mw == 64 &&
+    zsw == 32 && zdw == 64 && mcw == 64 &&
+    x == x' && d == d' && m == m' && sh == 32 + s && fastDivBV32CheckB d m s
+  | _, _, _, _ => false
+
 /-- Decidable check for a root-level bitvector optimization rule (bidirectional `↔` for exact
 BV strength reductions). -/
 def checkBvRewriteRootB (rule : RewriteRuleId) (wit : RewriteWitness)
     (src dst : OptBvExpr) : Bool :=
-  match rule, wit with
-  | .mulPow2ToShl, .shiftPow2 k =>
-    match src, dst with
-    | .mul w1 x (.const w2 c), .shl w3 x' k' =>
-      w1 == w2 && w1 == w3 && x == x' && k == k' && decide (k < w1) && c == 2 ^ k
-    | .shl w3 x' k', .mul w1 x (.const w2 c) =>
-      w1 == w2 && w1 == w3 && x == x' && k == k' && decide (k < w1) && c == 2 ^ k
-    | _, _ => false
-  | .udivPow2ToLshr, .shiftPow2 k =>
-    match src, dst with
-    | .udiv w1 x (.const w2 c), .lshr w3 x' k' =>
-      w1 == w2 && w1 == w3 && x == x' && k == k' && decide (k < w1) && c == 2 ^ k
-    | .lshr w3 x' k', .udiv w1 x (.const w2 c) =>
-      w1 == w2 && w1 == w3 && x == x' && k == k' && decide (k < w1) && c == 2 ^ k
-    | _, _ => false
-  | .uremPow2ToAnd, .shiftPow2 k =>
-    match src, dst with
-    | .urem w1 x (.const w2 c), .band w3 x' (.const w4 mask) =>
-      w1 == w2 && w1 == w3 && w1 == w4 && x == x' &&
-      decide (k < w1) && c == 2 ^ k && mask == 2 ^ k - 1
-    | .band w3 x' (.const w4 mask), .urem w1 x (.const w2 c) =>
-      w1 == w2 && w1 == w3 && w1 == w4 && x == x' &&
-      decide (k < w1) && c == 2 ^ k && mask == 2 ^ k - 1
-    | _, _ => false
-  | .fastDivmod32, .fastDiv32 d m s =>
-    match src, dst with
-    | .udiv w1 x (.const w2 d'),
-      .trunc sw dw (.lshr lw (.mul mw (.zext zsw zdw x') (.const mcw m')) sh) =>
-      w1 == 32 && w2 == 32 && sw == 64 && dw == 32 && lw == 64 && mw == 64 &&
-      zsw == 32 && zdw == 64 && mcw == 64 &&
-      x == x' && d == d' && m == m' && sh == 32 + s && fastDivBV32CheckB d m s
-    | .trunc sw dw (.lshr lw (.mul mw (.zext zsw zdw x') (.const mcw m')) sh),
-      .udiv w1 x (.const w2 d') =>
-      w1 == 32 && w2 == 32 && sw == 64 && dw == 32 && lw == 64 && mw == 64 &&
-      zsw == 32 && zdw == 64 && mcw == 64 &&
-      x == x' && d == d' && m == m' && sh == 32 + s && fastDivBV32CheckB d m s
-    | _, _ => false
-  | _, _ => false
-
+  checkSymB (checkBvRewriteRootFwdB rule wit) src dst
 
 /-- Check a bitvector rewrite at the root OR congruently inside a single subexpression. -/
 def checkBvRewriteB (rule : RewriteRuleId) (wit : RewriteWitness)
     (src dst : OptBvExpr) : Bool :=
   checkBvRewriteRootB rule wit src dst ||
   match src, dst with
-  | .add w1 a1 b1, .add w2 a2 b2 =>
+  | .add w1 a1 b1, .add w2 a2 b2 | .sub w1 a1 b1, .sub w2 a2 b2
+  | .mul w1 a1 b1, .mul w2 a2 b2 | .udiv w1 a1 b1, .udiv w2 a2 b2
+  | .urem w1 a1 b1, .urem w2 a2 b2 | .band w1 a1 b1, .band w2 a2 b2 =>
     w1 == w2 &&
-    ((checkBvRewriteB rule wit a1 a2 && b1 == b2) ||
-     (a1 == a2 && checkBvRewriteB rule wit b1 b2))
-  | .sub w1 a1 b1, .sub w2 a2 b2 =>
-    w1 == w2 &&
-    ((checkBvRewriteB rule wit a1 a2 && b1 == b2) ||
-     (a1 == a2 && checkBvRewriteB rule wit b1 b2))
-  | .mul w1 a1 b1, .mul w2 a2 b2 =>
-    w1 == w2 &&
-    ((checkBvRewriteB rule wit a1 a2 && b1 == b2) ||
-     (a1 == a2 && checkBvRewriteB rule wit b1 b2))
-  | .udiv w1 a1 b1, .udiv w2 a2 b2 =>
-    w1 == w2 &&
-    ((checkBvRewriteB rule wit a1 a2 && b1 == b2) ||
-     (a1 == a2 && checkBvRewriteB rule wit b1 b2))
-  | .urem w1 a1 b1, .urem w2 a2 b2 =>
-    w1 == w2 &&
-    ((checkBvRewriteB rule wit a1 a2 && b1 == b2) ||
-     (a1 == a2 && checkBvRewriteB rule wit b1 b2))
-  | .shl w1 a1 k1, .shl w2 a2 k2 =>
+    ((checkBvRewriteB rule wit a1 a2 && b1 == b2) || (a1 == a2 && checkBvRewriteB rule wit b1 b2))
+  | .shl w1 a1 k1, .shl w2 a2 k2 | .lshr w1 a1 k1, .lshr w2 a2 k2 =>
     w1 == w2 && k1 == k2 && checkBvRewriteB rule wit a1 a2
-  | .lshr w1 a1 k1, .lshr w2 a2 k2 =>
-    w1 == w2 && k1 == k2 && checkBvRewriteB rule wit a1 a2
-  | .band w1 a1 b1, .band w2 a2 b2 =>
-    w1 == w2 &&
-    ((checkBvRewriteB rule wit a1 a2 && b1 == b2) ||
-     (a1 == a2 && checkBvRewriteB rule wit b1 b2))
-  | .zext sw1 dw1 a1, .zext sw2 dw2 a2 =>
-    sw1 == sw2 && dw1 == dw2 && checkBvRewriteB rule wit a1 a2
-  | .trunc sw1 dw1 a1, .trunc sw2 dw2 a2 =>
+  | .zext sw1 dw1 a1, .zext sw2 dw2 a2 | .trunc sw1 dw1 a1, .trunc sw2 dw2 a2 =>
     sw1 == sw2 && dw1 == dw2 && checkBvRewriteB rule wit a1 a2
   | _, _ => false
-
 
 /-- Check whether two lists of `OptBvExpr` differ in exactly one element satisfying
 `checkBvRewriteB`. -/
 def checkBvListRewriteB (rule : RewriteRuleId) (wit : RewriteWitness) :
-    List OptBvExpr → List OptBvExpr → Bool
-  | [], [] => false
-  | x1 :: r1, x2 :: r2 =>
-    (checkBvRewriteB rule wit x1 x2 && r1 == r2) ||
-    (x1 == x2 && checkBvListRewriteB rule wit r1 r2)
-  | _, _ => false
-
+    List OptBvExpr → List OptBvExpr → Bool :=
+  checkOneListB (checkBvRewriteB rule wit)
 
 /-- Check whether two lists of affine step pairs `(a, b)` differ in exactly one expression
 satisfying `checkBvRewriteB`. -/
 def checkBvPairListRewriteB (rule : RewriteRuleId) (wit : RewriteWitness) :
-    List (OptBvExpr × OptBvExpr) → List (OptBvExpr × OptBvExpr) → Bool
-  | [], [] => false
-  | (a1, b1) :: r1, (a2, b2) :: r2 =>
-    (((checkBvRewriteB rule wit a1 a2 && b1 == b2) ||
-      (a1 == a2 && checkBvRewriteB rule wit b1 b2)) && r1 == r2) ||
-    (a1 == a2 && b1 == b2 && checkBvPairListRewriteB rule wit r1 r2)
-  | _, _ => false
-
+    List (OptBvExpr × OptBvExpr) → List (OptBvExpr × OptBvExpr) → Bool :=
+  checkOneListB fun (a1, b1) (a2, b2) => checkPairB (checkBvRewriteB rule wit) a1 b1 a2 b2
 
 /-- Must-disjointness check between two memory addresses:
 different buffer slots never alias; same buffer with distinct constant offsets never alias;
 a dynamic index in the same buffer conservatively may alias any offset in that buffer. -/
-def addrDisjointB (a1 a2 : AddrExpr) : Bool :=
-  match a1, a2 with
+def addrDisjointB : AddrExpr → AddrExpr → Bool
   | .base b1 o1, .base b2 o2 => b1 != b2 || o1 != o2
-  | .base b1 _, .dynamic b2 _ => b1 != b2
-  | .dynamic b1 _, .base b2 _ => b1 != b2
-  | .dynamic b1 _, .dynamic b2 _ => b1 != b2
-
+  | .base b1 _, .dynamic b2 _ | .dynamic b1 _, .base b2 _ | .dynamic b1 _, .dynamic b2 _ =>
+    b1 != b2
 
 /-- True when `ptr` depends on register `regName` (only possible for `.dynamic _ idxVar`). -/
 def addrUsesRegB (ptr : AddrExpr) (regName : String) : Bool :=
@@ -418,20 +317,16 @@ def addrUsesRegB (ptr : AddrExpr) (regName : String) : Bool :=
   | .base _ _ => false
   | .dynamic _ idxVar => idxVar == regName
 
-
 mutual
 /-- Conservative interference predicate for dead-store elimination: returns `true` if `s` may
 read `ptr`, alias-store to `ptr`, execute a threadgroup barrier, or overwrite `ptr`'s dynamic
 index register. -/
 def stmtInterferesWithAddrB (ptr : AddrExpr) : OptStmt → Bool
-  | .nop => false
-  | .bvAssign dst _ _ => addrUsesRegB ptr dst
-  | .fpAssign _ _ => false
+  | .nop | .fpAssign _ _ => false
+  | .bvAssign dst _ _ | .reduceAssign dst _ _ _ _ | .affineLoop dst _ _ _ => addrUsesRegB ptr dst
   | .store p _ => !addrDisjointB ptr p
   | .load dst p => !addrDisjointB ptr p || addrUsesRegB ptr dst
-  | .reduceAssign dst _ _ _ _ => addrUsesRegB ptr dst
   | .barrierRegion _ _ _ => true
-  | .affineLoop dst _ _ _ => addrUsesRegB ptr dst
   | .block ss => stmtListInterferesWithAddrB ptr ss
 
 def stmtListInterferesWithAddrB (ptr : AddrExpr) : List OptStmt → Bool
@@ -439,18 +334,13 @@ def stmtListInterferesWithAddrB (ptr : AddrExpr) : List OptStmt → Bool
   | s :: ss => stmtInterferesWithAddrB ptr s || stmtListInterferesWithAddrB ptr ss
 end
 
-
 /-- True when `ss` begins with zero or more statements that do not interfere with `ptr`,
 followed by an overwriting store to the exact same `ptr`. -/
 def hasOverwritingStoreB (ptr : AddrExpr) : List OptStmt → Bool
   | [] => false
   | s :: ss =>
-    match s with
-    | .store ptr2 _ =>
-      if ptr == ptr2 then true
-      else !stmtInterferesWithAddrB ptr s && hasOverwritingStoreB ptr ss
-    | _ =>
-      !stmtInterferesWithAddrB ptr s && hasOverwritingStoreB ptr ss
+    (match s with | .store ptr2 _ => ptr == ptr2 | _ => false) ||
+    (!stmtInterferesWithAddrB ptr s && hasOverwritingStoreB ptr ss)
 
 
 /-- Check whether `dstStmts` is obtained from `srcStmts` by dropping a single dead store
@@ -567,392 +457,253 @@ def checkRewriteCertB (cert : RewriteCert) : Bool :=
   checkStepChainB cert.fpBounds cert.src cert.steps cert.dst
 
 
+private def jStr (j : Json) (k : String) : Except String String := j.getObjVal? k >>= Json.getStr?
+private def jNat (j : Json) (k : String) : Except String Nat := j.getObjVal? k >>= Json.getNat?
+private def jInt (j : Json) (k : String) : Except String Int := j.getObjVal? k >>= Json.getInt?
+private def jBool (j : Json) (k : String) : Except String Bool := j.getObjVal? k >>= Json.getBool?
+private def jListM {α : Type} (j : Json) (k : String) (f : Json → Except String α) : Except String (List α) := do
+  (← (← j.getObjVal? k).getArr?).toList.mapM f
+private def jPairM {α : Type} (j : Json) (f : Json → Except String α) (msg : String) : Except String (α × α) := do
+  let arr ← j.getArr?
+  if h : arr.size = 2 then pure (← f arr[0], ← f arr[1]) else throw msg
+private def jEnumOf {α : Type} (tbl : List (String × α)) (ty : String) (j : Json) : Except String α := do
+  let s ← j.getStr?
+  match tbl.find? (·.1 == s) with
+  | some (_, v) => pure v
+  | none => throw s!"unknown {ty}: {s}"
+
+private def fkindTbl : List (String × FKind) :=
+  [("half", .half), ("bfloat", .bfloat), ("float", .float), ("double", .double)]
 private def fkindToJson : FKind → Json
-  | .half => Json.str "half"
-  | .bfloat => Json.str "bfloat"
-  | .float => Json.str "float"
-  | .double => Json.str "double"
+  | .half => .str "half" | .bfloat => .str "bfloat" | .float => .str "float" | .double => .str "double"
+private def fkindOfJson? := jEnumOf fkindTbl "FKind"
 
+private def dyToJson (d : Dy) : Json := Json.mkObj [("m", Json.num d.m), ("e", Json.num d.e)]
+private def dyOfJson? (j : Json) : Except String Dy := do pure ⟨← jInt j "m", ← jInt j "e"⟩
 
-private def fkindOfJson? (j : Json) : Except String FKind := do
-  match ← j.getStr? with
-  | "half" => pure .half
-  | "bfloat" => pure .bfloat
-  | "float" => pure .float
-  | "double" => pure .double
-  | s => throw s!"unknown FKind: {s}"
-
-
-private def dyToJson (d : Dy) : Json :=
-  Json.mkObj [("m", Json.num d.m), ("e", Json.num d.e)]
-
-
-private def dyOfJson? (j : Json) : Except String Dy := do
-  let m ← (← j.getObjVal? "m").getInt?
-  let e ← (← j.getObjVal? "e").getInt?
-  pure ⟨m, e⟩
-
+private def ruleTbl : List (String × RewriteRuleId) :=
+  [ ("mulPow2ToShl", .mulPow2ToShl), ("udivPow2ToLshr", .udivPow2ToLshr)
+  , ("uremPow2ToAnd", .uremPow2ToAnd), ("fastDivmod32", .fastDivmod32)
+  , ("fmaContraction", .fmaContraction), ("treeReductionReassoc", .treeReductionReassoc)
+  , ("redundantBarrierElim", .redundantBarrierElim), ("deadStoreElim", .deadStoreElim)
+  , ("loopUnrollK", .loopUnrollK) ]
 
 /-- Serialize a `RewriteRuleId` to JSON. -/
 def RewriteRuleId.toJson : RewriteRuleId → Json
-  | .mulPow2ToShl => Json.str "mulPow2ToShl"
-  | .udivPow2ToLshr => Json.str "udivPow2ToLshr"
-  | .uremPow2ToAnd => Json.str "uremPow2ToAnd"
-  | .fastDivmod32 => Json.str "fastDivmod32"
-  | .fmaContraction => Json.str "fmaContraction"
-  | .treeReductionReassoc => Json.str "treeReductionReassoc"
-  | .redundantBarrierElim => Json.str "redundantBarrierElim"
-  | .deadStoreElim => Json.str "deadStoreElim"
-  | .loopUnrollK => Json.str "loopUnrollK"
-
+  | .mulPow2ToShl => .str "mulPow2ToShl" | .udivPow2ToLshr => .str "udivPow2ToLshr"
+  | .uremPow2ToAnd => .str "uremPow2ToAnd" | .fastDivmod32 => .str "fastDivmod32"
+  | .fmaContraction => .str "fmaContraction" | .treeReductionReassoc => .str "treeReductionReassoc"
+  | .redundantBarrierElim => .str "redundantBarrierElim" | .deadStoreElim => .str "deadStoreElim"
+  | .loopUnrollK => .str "loopUnrollK"
 
 /-- Parse a `RewriteRuleId` from JSON. -/
-def RewriteRuleId.ofJson? (j : Json) : Except String RewriteRuleId := do
-  match ← j.getStr? with
-  | "mulPow2ToShl" => pure .mulPow2ToShl
-  | "udivPow2ToLshr" => pure .udivPow2ToLshr
-  | "uremPow2ToAnd" => pure .uremPow2ToAnd
-  | "fastDivmod32" => pure .fastDivmod32
-  | "fmaContraction" => pure .fmaContraction
-  | "treeReductionReassoc" => pure .treeReductionReassoc
-  | "redundantBarrierElim" => pure .redundantBarrierElim
-  | "deadStoreElim" => pure .deadStoreElim
-  | "loopUnrollK" => pure .loopUnrollK
-  | s => throw s!"unknown RewriteRuleId: {s}"
-
+def RewriteRuleId.ofJson? (j : Json) : Except String RewriteRuleId :=
+  jEnumOf ruleTbl "RewriteRuleId" j
 
 /-- Serialize a `RewriteWitness` to JSON. -/
 def RewriteWitness.toJson : RewriteWitness → Json
-  | .none => Json.mkObj [("kind", Json.str "none")]
-  | .shiftPow2 k => Json.mkObj [("kind", Json.str "shiftPow2"), ("k", Json.num k)]
+  | .none => Json.mkObj [("kind", .str "none")]
+  | .shiftPow2 k => Json.mkObj [("kind", .str "shiftPow2"), ("k", .num k)]
   | .fastDiv32 d m s =>
-    Json.mkObj [("kind", Json.str "fastDiv32"), ("d", Json.num d), ("m", Json.num m), ("s", Json.num s)]
-  | .fmaEps eps => Json.mkObj [("kind", Json.str "fmaEps"), ("eps", dyToJson eps)]
-  | .unrollFactor k => Json.mkObj [("kind", Json.str "unrollFactor"), ("k", Json.num k)]
-
+    Json.mkObj [("kind", .str "fastDiv32"), ("d", .num d), ("m", .num m), ("s", .num s)]
+  | .fmaEps eps => Json.mkObj [("kind", .str "fmaEps"), ("eps", dyToJson eps)]
+  | .unrollFactor k => Json.mkObj [("kind", .str "unrollFactor"), ("k", .num k)]
 
 /-- Parse a `RewriteWitness` from JSON. -/
 def RewriteWitness.ofJson? (j : Json) : Except String RewriteWitness := do
-  match ← (← j.getObjVal? "kind").getStr? with
+  match ← jStr j "kind" with
   | "none" => pure .none
-  | "shiftPow2" => pure (.shiftPow2 (← (← j.getObjVal? "k").getNat?))
-  | "fastDiv32" =>
-    let d ← (← j.getObjVal? "d").getNat?
-    let m ← (← j.getObjVal? "m").getNat?
-    let s ← (← j.getObjVal? "s").getNat?
-    pure (.fastDiv32 d m s)
+  | "shiftPow2" => pure (.shiftPow2 (← jNat j "k"))
+  | "fastDiv32" => pure (.fastDiv32 (← jNat j "d") (← jNat j "m") (← jNat j "s"))
   | "fmaEps" => pure (.fmaEps (← dyOfJson? (← j.getObjVal? "eps")))
-  | "unrollFactor" => pure (.unrollFactor (← (← j.getObjVal? "k").getNat?))
+  | "unrollFactor" => pure (.unrollFactor (← jNat j "k"))
   | s => throw s!"unknown RewriteWitness kind: {s}"
 
+private def jBvBin (op : String) (w : Nat) (a b : Json) : Json :=
+  Json.mkObj [("op", .str op), ("w", .num w), ("a", a), ("b", b)]
+private def jBvShift (op : String) (w k : Nat) (a : Json) : Json :=
+  Json.mkObj [("op", .str op), ("w", .num w), ("a", a), ("shift", .num k)]
+private def jBvCast (op : String) (sw dw : Nat) (a : Json) : Json :=
+  Json.mkObj [("op", .str op), ("srcW", .num sw), ("dstW", .num dw), ("a", a)]
 
 /-- Serialize an `OptBvExpr` to JSON. -/
 def OptBvExpr.toJson : OptBvExpr → Json
-  | .var name w => Json.mkObj [("op", Json.str "var"), ("name", Json.str name), ("w", Json.num w)]
-  | .const w v => Json.mkObj [("op", Json.str "const"), ("w", Json.num w), ("val", Json.num v)]
-  | .add w a b => Json.mkObj [("op", Json.str "add"), ("w", Json.num w), ("a", a.toJson), ("b", b.toJson)]
-  | .sub w a b => Json.mkObj [("op", Json.str "sub"), ("w", Json.num w), ("a", a.toJson), ("b", b.toJson)]
-  | .mul w a b => Json.mkObj [("op", Json.str "mul"), ("w", Json.num w), ("a", a.toJson), ("b", b.toJson)]
-  | .udiv w a b => Json.mkObj [("op", Json.str "udiv"), ("w", Json.num w), ("a", a.toJson), ("b", b.toJson)]
-  | .urem w a b => Json.mkObj [("op", Json.str "urem"), ("w", Json.num w), ("a", a.toJson), ("b", b.toJson)]
-  | .shl w a k => Json.mkObj [("op", Json.str "shl"), ("w", Json.num w), ("a", a.toJson), ("shift", Json.num k)]
-  | .lshr w a k => Json.mkObj [("op", Json.str "lshr"), ("w", Json.num w), ("a", a.toJson), ("shift", Json.num k)]
-  | .band w a b => Json.mkObj [("op", Json.str "band"), ("w", Json.num w), ("a", a.toJson), ("b", b.toJson)]
-  | .zext sw dw a => Json.mkObj [("op", Json.str "zext"), ("srcW", Json.num sw), ("dstW", Json.num dw), ("a", a.toJson)]
-  | .trunc sw dw a => Json.mkObj [("op", Json.str "trunc"), ("srcW", Json.num sw), ("dstW", Json.num dw), ("a", a.toJson)]
-
+  | .var name w => Json.mkObj [("op", .str "var"), ("name", .str name), ("w", .num w)]
+  | .const w v => Json.mkObj [("op", .str "const"), ("w", .num w), ("val", .num v)]
+  | .add w a b => jBvBin "add" w a.toJson b.toJson | .sub w a b => jBvBin "sub" w a.toJson b.toJson
+  | .mul w a b => jBvBin "mul" w a.toJson b.toJson | .udiv w a b => jBvBin "udiv" w a.toJson b.toJson
+  | .urem w a b => jBvBin "urem" w a.toJson b.toJson | .band w a b => jBvBin "band" w a.toJson b.toJson
+  | .shl w a k => jBvShift "shl" w k a.toJson | .lshr w a k => jBvShift "lshr" w k a.toJson
+  | .zext sw dw a => jBvCast "zext" sw dw a.toJson | .trunc sw dw a => jBvCast "trunc" sw dw a.toJson
 
 private def optBvExprOfJsonFuel : Nat → Json → Except String OptBvExpr
   | 0, _ => throw "OptBvExpr JSON nesting depth exceeded"
   | fuel + 1, j => do
-    match ← (← j.getObjVal? "op").getStr? with
-    | "var" => pure (.var (← (← j.getObjVal? "name").getStr?) (← (← j.getObjVal? "w").getNat?))
-    | "const" => pure (.const (← (← j.getObjVal? "w").getNat?) (← (← j.getObjVal? "val").getNat?))
-    | "add" => pure (.add (← (← j.getObjVal? "w").getNat?) (← optBvExprOfJsonFuel fuel (← j.getObjVal? "a")) (← optBvExprOfJsonFuel fuel (← j.getObjVal? "b")))
-    | "sub" => pure (.sub (← (← j.getObjVal? "w").getNat?) (← optBvExprOfJsonFuel fuel (← j.getObjVal? "a")) (← optBvExprOfJsonFuel fuel (← j.getObjVal? "b")))
-    | "mul" => pure (.mul (← (← j.getObjVal? "w").getNat?) (← optBvExprOfJsonFuel fuel (← j.getObjVal? "a")) (← optBvExprOfJsonFuel fuel (← j.getObjVal? "b")))
-    | "udiv" => pure (.udiv (← (← j.getObjVal? "w").getNat?) (← optBvExprOfJsonFuel fuel (← j.getObjVal? "a")) (← optBvExprOfJsonFuel fuel (← j.getObjVal? "b")))
-    | "urem" => pure (.urem (← (← j.getObjVal? "w").getNat?) (← optBvExprOfJsonFuel fuel (← j.getObjVal? "a")) (← optBvExprOfJsonFuel fuel (← j.getObjVal? "b")))
-    | "shl" => pure (.shl (← (← j.getObjVal? "w").getNat?) (← optBvExprOfJsonFuel fuel (← j.getObjVal? "a")) (← (← j.getObjVal? "shift").getNat?))
-    | "lshr" => pure (.lshr (← (← j.getObjVal? "w").getNat?) (← optBvExprOfJsonFuel fuel (← j.getObjVal? "a")) (← (← j.getObjVal? "shift").getNat?))
-    | "band" => pure (.band (← (← j.getObjVal? "w").getNat?) (← optBvExprOfJsonFuel fuel (← j.getObjVal? "a")) (← optBvExprOfJsonFuel fuel (← j.getObjVal? "b")))
-    | "zext" => pure (.zext (← (← j.getObjVal? "srcW").getNat?) (← (← j.getObjVal? "dstW").getNat?) (← optBvExprOfJsonFuel fuel (← j.getObjVal? "a")))
-    | "trunc" => pure (.trunc (← (← j.getObjVal? "srcW").getNat?) (← (← j.getObjVal? "dstW").getNat?) (← optBvExprOfJsonFuel fuel (← j.getObjVal? "a")))
+    let sub k := j.getObjVal? k >>= optBvExprOfJsonFuel fuel
+    let mkBin (f : Nat → OptBvExpr → OptBvExpr → OptBvExpr) := do pure (f (← jNat j "w") (← sub "a") (← sub "b"))
+    let mkShift (f : Nat → OptBvExpr → Nat → OptBvExpr) := do pure (f (← jNat j "w") (← sub "a") (← jNat j "shift"))
+    let mkCast (f : Nat → Nat → OptBvExpr → OptBvExpr) := do pure (f (← jNat j "srcW") (← jNat j "dstW") (← sub "a"))
+    match ← jStr j "op" with
+    | "var" => pure (.var (← jStr j "name") (← jNat j "w"))
+    | "const" => pure (.const (← jNat j "w") (← jNat j "val"))
+    | "add" => mkBin .add | "sub" => mkBin .sub | "mul" => mkBin .mul
+    | "udiv" => mkBin .udiv | "urem" => mkBin .urem | "band" => mkBin .band
+    | "shl" => mkShift .shl | "lshr" => mkShift .lshr
+    | "zext" => mkCast .zext | "trunc" => mkCast .trunc
     | s => throw s!"unknown OptBvExpr op: {s}"
 
-
 /-- Parse an `OptBvExpr` from JSON. -/
-def OptBvExpr.ofJson? (j : Json) : Except String OptBvExpr :=
-  optBvExprOfJsonFuel 256 j
-
+def OptBvExpr.ofJson? (j : Json) : Except String OptBvExpr := optBvExprOfJsonFuel 256 j
 
 /-- Serialize an `OptFpExpr` to JSON. -/
 def OptFpExpr.toJson : OptFpExpr → Json
-  | .fvar name => Json.mkObj [("op", Json.str "fvar"), ("name", Json.str name)]
-  | .fconst val => Json.mkObj [("op", Json.str "fconst"), ("val", dyToJson val)]
+  | .fvar name => Json.mkObj [("op", .str "fvar"), ("name", .str name)]
+  | .fconst val => Json.mkObj [("op", .str "fconst"), ("val", dyToJson val)]
   | .fadd fk ftz a b =>
-    Json.mkObj [("op", Json.str "fadd"), ("fk", fkindToJson fk), ("ftz", Json.bool ftz),
-      ("a", a.toJson), ("b", b.toJson)]
+    Json.mkObj [("op", .str "fadd"), ("fk", fkindToJson fk), ("ftz", .bool ftz), ("a", a.toJson), ("b", b.toJson)]
   | .fmul fk ftz a b =>
-    Json.mkObj [("op", Json.str "fmul"), ("fk", fkindToJson fk), ("ftz", Json.bool ftz),
-      ("a", a.toJson), ("b", b.toJson)]
+    Json.mkObj [("op", .str "fmul"), ("fk", fkindToJson fk), ("ftz", .bool ftz), ("a", a.toJson), ("b", b.toJson)]
   | .ffma fk ftz a b c =>
-    Json.mkObj [("op", Json.str "ffma"), ("fk", fkindToJson fk), ("ftz", Json.bool ftz),
+    Json.mkObj [("op", .str "ffma"), ("fk", fkindToJson fk), ("ftz", .bool ftz),
       ("a", a.toJson), ("b", b.toJson), ("c", c.toJson)]
-
 
 private def optFpExprOfJsonFuel : Nat → Json → Except String OptFpExpr
   | 0, _ => throw "OptFpExpr JSON nesting depth exceeded"
   | fuel + 1, j => do
-    match ← (← j.getObjVal? "op").getStr? with
-    | "fvar" => pure (.fvar (← (← j.getObjVal? "name").getStr?))
+    let sub k := j.getObjVal? k >>= optFpExprOfJsonFuel fuel
+    match ← jStr j "op" with
+    | "fvar" => pure (.fvar (← jStr j "name"))
     | "fconst" => pure (.fconst (← dyOfJson? (← j.getObjVal? "val")))
-    | "fadd" =>
-      pure (.fadd (← fkindOfJson? (← j.getObjVal? "fk")) (← (← j.getObjVal? "ftz").getBool?)
-        (← optFpExprOfJsonFuel fuel (← j.getObjVal? "a"))
-        (← optFpExprOfJsonFuel fuel (← j.getObjVal? "b")))
-    | "fmul" =>
-      pure (.fmul (← fkindOfJson? (← j.getObjVal? "fk")) (← (← j.getObjVal? "ftz").getBool?)
-        (← optFpExprOfJsonFuel fuel (← j.getObjVal? "a"))
-        (← optFpExprOfJsonFuel fuel (← j.getObjVal? "b")))
-    | "ffma" =>
-      pure (.ffma (← fkindOfJson? (← j.getObjVal? "fk")) (← (← j.getObjVal? "ftz").getBool?)
-        (← optFpExprOfJsonFuel fuel (← j.getObjVal? "a"))
-        (← optFpExprOfJsonFuel fuel (← j.getObjVal? "b"))
-        (← optFpExprOfJsonFuel fuel (← j.getObjVal? "c")))
+    | "fadd" => pure (.fadd (← j.getObjVal? "fk" >>= fkindOfJson?) (← jBool j "ftz") (← sub "a") (← sub "b"))
+    | "fmul" => pure (.fmul (← j.getObjVal? "fk" >>= fkindOfJson?) (← jBool j "ftz") (← sub "a") (← sub "b"))
+    | "ffma" => pure (.ffma (← j.getObjVal? "fk" >>= fkindOfJson?) (← jBool j "ftz") (← sub "a") (← sub "b") (← sub "c"))
     | s => throw s!"unknown OptFpExpr op: {s}"
 
-
 /-- Parse an `OptFpExpr` from JSON. -/
-def OptFpExpr.ofJson? (j : Json) : Except String OptFpExpr :=
-  optFpExprOfJsonFuel 256 j
+def OptFpExpr.ofJson? (j : Json) : Except String OptFpExpr := optFpExprOfJsonFuel 256 j
 
-
-private def reduceOpToJson : ReduceOp → Json
-  | .bvAdd => Json.str "bvAdd"
-  | .bvSub => Json.str "bvSub"
-
-
-private def reduceOpOfJson? (j : Json) : Except String ReduceOp := do
-  match ← j.getStr? with
-  | "bvAdd" => pure .bvAdd
-  | "bvSub" => pure .bvSub
-  | s => throw s!"unknown ReduceOp: {s}"
-
-
+private def reduceOpToJson : ReduceOp → Json | .bvAdd => .str "bvAdd" | .bvSub => .str "bvSub"
+private def reduceOpOfJson? := jEnumOf [("bvAdd", ReduceOp.bvAdd), ("bvSub", .bvSub)] "ReduceOp"
 private def reduceModeToJson : ReduceMode → Json
-  | .seq => Json.str "seq"
-  | .tree => Json.str "tree"
-  | .simdShuffle => Json.str "simdShuffle"
-
-
-private def reduceModeOfJson? (j : Json) : Except String ReduceMode := do
-  match ← j.getStr? with
-  | "seq" => pure .seq
-  | "tree" => pure .tree
-  | "simdShuffle" => pure .simdShuffle
-  | s => throw s!"unknown ReduceMode: {s}"
-
+  | .seq => .str "seq" | .tree => .str "tree" | .simdShuffle => .str "simdShuffle"
+private def reduceModeOfJson? :=
+  jEnumOf [("seq", ReduceMode.seq), ("tree", .tree), ("simdShuffle", .simdShuffle)] "ReduceMode"
 
 private def addrExprToJson : AddrExpr → Json
-  | .base buf off => Json.mkObj [("kind", Json.str "base"), ("buf", Json.num buf), ("offset", Json.num off)]
-  | .dynamic buf idx => Json.mkObj [("kind", Json.str "dynamic"), ("buf", Json.num buf), ("idxVar", Json.str idx)]
-
-
+  | .base buf off => Json.mkObj [("kind", .str "base"), ("buf", .num buf), ("offset", .num off)]
+  | .dynamic buf idx => Json.mkObj [("kind", .str "dynamic"), ("buf", .num buf), ("idxVar", .str idx)]
 private def addrExprOfJson? (j : Json) : Except String AddrExpr := do
-  match ← (← j.getObjVal? "kind").getStr? with
-  | "base" => pure (.base (← (← j.getObjVal? "buf").getNat?) (← (← j.getObjVal? "offset").getNat?))
-  | "dynamic" => pure (.dynamic (← (← j.getObjVal? "buf").getNat?) (← (← j.getObjVal? "idxVar").getStr?))
+  match ← jStr j "kind" with
+  | "base" => pure (.base (← jNat j "buf") (← jNat j "offset"))
+  | "dynamic" => pure (.dynamic (← jNat j "buf") (← jStr j "idxVar"))
   | s => throw s!"unknown AddrExpr kind: {s}"
 
-
 private def locToJson (l : Loc) : Json :=
-  Json.mkObj [("space", Json.num l.space), ("alloc", Json.num l.alloc), ("off", Json.num l.off)]
-
-
+  Json.mkObj [("space", .num l.space), ("alloc", .num l.alloc), ("off", .num l.off)]
 private def locOfJson? (j : Json) : Except String Loc := do
-  pure { space := ← (← j.getObjVal? "space").getNat?
-         alloc := ← (← j.getObjVal? "alloc").getNat?
-         off := ← (← j.getObjVal? "off").getNat? }
+  pure { space := ← jNat j "space", alloc := ← jNat j "alloc", off := ← jNat j "off" }
 
-
-private def pairNatToJson (p : Nat × Nat) : Json :=
-  Json.arr #[Json.num p.1, Json.num p.2]
-
-
-private def pairNatOfJson? (j : Json) : Except String (Nat × Nat) := do
-  let arr ← j.getArr?
-  if h : arr.size = 2 then
-    pure (← arr[0].getNat?, ← arr[1].getNat?)
-  else
-    throw "expected 2-element array for (space, alloc)"
-
+private def pairNatToJson (p : Nat × Nat) : Json := Json.arr #[.num p.1, .num p.2]
+private def pairNatOfJson? (j : Json) : Except String (Nat × Nat) :=
+  jPairM j Json.getNat? "expected 2-element array for (space, alloc)"
 
 private def threadFpToJson (fp : ThreadFp) : Json :=
   Json.mkObj
-    [ ("reads", Json.arr (fp.reads.map locToJson).toArray)
-    , ("writes", Json.arr (fp.writes.map locToJson).toArray)
-    , ("regions", Json.arr (fp.regions.map pairNatToJson).toArray)
-    , ("writeRegions", Json.arr (fp.writeRegions.map pairNatToJson).toArray) ]
-
-
+    [ ("reads", .arr (fp.reads.map locToJson).toArray)
+    , ("writes", .arr (fp.writes.map locToJson).toArray)
+    , ("regions", .arr (fp.regions.map pairNatToJson).toArray)
+    , ("writeRegions", .arr (fp.writeRegions.map pairNatToJson).toArray) ]
 private def threadFpOfJson? (j : Json) : Except String ThreadFp := do
-  let rs ← (← (← j.getObjVal? "reads").getArr?).toList.mapM locOfJson?
-  let ws ← (← (← j.getObjVal? "writes").getArr?).toList.mapM locOfJson?
-  let regs ← (← (← j.getObjVal? "regions").getArr?).toList.mapM pairNatOfJson?
-  let wregs ← (← (← j.getObjVal? "writeRegions").getArr?).toList.mapM pairNatOfJson?
-  pure { reads := rs, writes := ws, regions := regs, writeRegions := wregs }
+  pure { reads := ← jListM j "reads" locOfJson?, writes := ← jListM j "writes" locOfJson?
+       , regions := ← jListM j "regions" pairNatOfJson?
+       , writeRegions := ← jListM j "writeRegions" pairNatOfJson? }
 
-
-private def intervalFpToJson (e : IntervalFp) : Json :=
-  Json.arr (e.map threadFpToJson)
-
-
+private def intervalFpToJson (e : IntervalFp) : Json := .arr (e.map threadFpToJson)
 private def intervalFpOfJson? (j : Json) : Except String IntervalFp := do
-  let arr ← j.getArr?
-  let xs ← arr.toList.mapM threadFpOfJson?
-  pure xs.toArray
-
+  pure ((← (← j.getArr?).toList.mapM threadFpOfJson?).toArray)
 
 mutual
 /-- Serialize an `OptStmt` to JSON. -/
 def OptStmt.toJson : OptStmt → Json
-  | .nop => Json.mkObj [("op", Json.str "nop")]
+  | .nop => Json.mkObj [("op", .str "nop")]
   | .bvAssign dst w expr =>
-    Json.mkObj [("op", Json.str "bvAssign"), ("dst", Json.str dst), ("w", Json.num w), ("expr", expr.toJson)]
-  | .fpAssign dst expr =>
-    Json.mkObj [("op", Json.str "fpAssign"), ("dst", Json.str dst), ("expr", expr.toJson)]
-  | .store ptr val =>
-    Json.mkObj [("op", Json.str "store"), ("ptr", addrExprToJson ptr), ("val", val.toJson)]
-  | .load dst ptr =>
-    Json.mkObj [("op", Json.str "load"), ("dst", Json.str dst), ("ptr", addrExprToJson ptr)]
+    Json.mkObj [("op", .str "bvAssign"), ("dst", .str dst), ("w", .num w), ("expr", expr.toJson)]
+  | .fpAssign dst expr => Json.mkObj [("op", .str "fpAssign"), ("dst", .str dst), ("expr", expr.toJson)]
+  | .store ptr val => Json.mkObj [("op", .str "store"), ("ptr", addrExprToJson ptr), ("val", val.toJson)]
+  | .load dst ptr => Json.mkObj [("op", .str "load"), ("dst", .str dst), ("ptr", addrExprToJson ptr)]
   | .reduceAssign dst op init elems mode =>
-    Json.mkObj
-      [ ("op", Json.str "reduceAssign")
-      , ("dst", Json.str dst)
-      , ("reduceOp", reduceOpToJson op)
-      , ("init", init.toJson)
-      , ("elems", Json.arr (elems.map OptBvExpr.toJson).toArray)
-      , ("mode", reduceModeToJson mode) ]
+    Json.mkObj [("op", .str "reduceAssign"), ("dst", .str dst), ("reduceOp", reduceOpToJson op),
+      ("init", init.toJson), ("elems", .arr (elems.map OptBvExpr.toJson).toArray),
+      ("mode", reduceModeToJson mode)]
   | .barrierRegion e1 hasBarrier e2 =>
-    Json.mkObj
-      [ ("op", Json.str "barrierRegion")
-      , ("e1", intervalFpToJson e1)
-      , ("hasBarrier", Json.bool hasBarrier)
-      , ("e2", intervalFpToJson e2) ]
+    Json.mkObj [("op", .str "barrierRegion"), ("e1", intervalFpToJson e1),
+      ("hasBarrier", .bool hasBarrier), ("e2", intervalFpToJson e2)]
   | .affineLoop dst init steps unrollK =>
-    Json.mkObj
-      [ ("op", Json.str "affineLoop")
-      , ("dst", Json.str dst)
-      , ("init", init.toJson)
-      , ("steps", Json.arr (steps.map fun (a, b) => Json.arr #[a.toJson, b.toJson]).toArray)
-      , ("unrollK", Json.num unrollK) ]
-  | .block stmts =>
-    Json.mkObj [("op", Json.str "block"), ("stmts", Json.arr (optStmtListToJson stmts).toArray)]
+    Json.mkObj [("op", .str "affineLoop"), ("dst", .str dst), ("init", init.toJson),
+      ("steps", .arr (steps.map fun (a, b) => .arr #[a.toJson, b.toJson]).toArray),
+      ("unrollK", .num unrollK)]
+  | .block stmts => Json.mkObj [("op", .str "block"), ("stmts", .arr (optStmtListToJson stmts).toArray)]
 
 private def optStmtListToJson : List OptStmt → List Json
   | [] => []
   | s :: ss => s.toJson :: optStmtListToJson ss
 end
 
-
 private def optStmtOfJsonFuel : Nat → Json → Except String OptStmt
   | 0, _ => throw "OptStmt JSON nesting depth exceeded"
   | fuel + 1, j => do
-    match ← (← j.getObjVal? "op").getStr? with
+    match ← jStr j "op" with
     | "nop" => pure .nop
     | "bvAssign" =>
-      pure (.bvAssign (← (← j.getObjVal? "dst").getStr?) (← (← j.getObjVal? "w").getNat?)
-        (← OptBvExpr.ofJson? (← j.getObjVal? "expr")))
+      pure (.bvAssign (← jStr j "dst") (← jNat j "w") (← OptBvExpr.ofJson? (← j.getObjVal? "expr")))
     | "fpAssign" =>
-      pure (.fpAssign (← (← j.getObjVal? "dst").getStr?)
-        (← OptFpExpr.ofJson? (← j.getObjVal? "expr")))
+      pure (.fpAssign (← jStr j "dst") (← OptFpExpr.ofJson? (← j.getObjVal? "expr")))
     | "store" =>
-      pure (.store (← addrExprOfJson? (← j.getObjVal? "ptr"))
-        (← OptBvExpr.ofJson? (← j.getObjVal? "val")))
-    | "load" =>
-      pure (.load (← (← j.getObjVal? "dst").getStr?)
-        (← addrExprOfJson? (← j.getObjVal? "ptr")))
+      pure (.store (← addrExprOfJson? (← j.getObjVal? "ptr")) (← OptBvExpr.ofJson? (← j.getObjVal? "val")))
+    | "load" => pure (.load (← jStr j "dst") (← addrExprOfJson? (← j.getObjVal? "ptr")))
     | "reduceAssign" =>
-      let dst ← (← j.getObjVal? "dst").getStr?
-      let op ← reduceOpOfJson? (← j.getObjVal? "reduceOp")
-      let init ← OptBvExpr.ofJson? (← j.getObjVal? "init")
-      let elems ← (← (← j.getObjVal? "elems").getArr?).toList.mapM OptBvExpr.ofJson?
-      let mode ← reduceModeOfJson? (← j.getObjVal? "mode")
-      pure (.reduceAssign dst op init elems mode)
+      pure (.reduceAssign (← jStr j "dst") (← reduceOpOfJson? (← j.getObjVal? "reduceOp"))
+        (← OptBvExpr.ofJson? (← j.getObjVal? "init")) (← jListM j "elems" OptBvExpr.ofJson?)
+        (← reduceModeOfJson? (← j.getObjVal? "mode")))
     | "barrierRegion" =>
-      let e1 ← intervalFpOfJson? (← j.getObjVal? "e1")
-      let hasBarrier ← (← j.getObjVal? "hasBarrier").getBool?
-      let e2 ← intervalFpOfJson? (← j.getObjVal? "e2")
-      pure (.barrierRegion e1 hasBarrier e2)
+      pure (.barrierRegion (← intervalFpOfJson? (← j.getObjVal? "e1")) (← jBool j "hasBarrier")
+        (← intervalFpOfJson? (← j.getObjVal? "e2")))
     | "affineLoop" =>
-      let dst ← (← j.getObjVal? "dst").getStr?
-      let init ← OptBvExpr.ofJson? (← j.getObjVal? "init")
-      let rawSteps ← (← j.getObjVal? "steps").getArr?
-      let steps ← rawSteps.toList.mapM fun item => do
-        let arr ← item.getArr?
-        if h : arr.size = 2 then
-          pure (← OptBvExpr.ofJson? arr[0], ← OptBvExpr.ofJson? arr[1])
-        else
-          throw "expected 2-element [a, b] array in affineLoop steps"
-      let unrollK ← (← j.getObjVal? "unrollK").getNat?
-      pure (.affineLoop dst init steps unrollK)
-    | "block" =>
-      let arr ← (← j.getObjVal? "stmts").getArr?
-      let ss ← arr.toList.mapM (optStmtOfJsonFuel fuel)
-      pure (.block ss)
+      let steps ← jListM j "steps" (jPairM · OptBvExpr.ofJson? "expected 2-element [a, b] array in affineLoop steps")
+      pure (.affineLoop (← jStr j "dst") (← OptBvExpr.ofJson? (← j.getObjVal? "init"))
+        steps (← jNat j "unrollK"))
+    | "block" => pure (.block (← jListM j "stmts" (optStmtOfJsonFuel fuel)))
     | s => throw s!"unknown OptStmt op: {s}"
 
-
 /-- Parse an `OptStmt` from JSON. -/
-def OptStmt.ofJson? (j : Json) : Except String OptStmt :=
-  optStmtOfJsonFuel 256 j
-
+def OptStmt.ofJson? (j : Json) : Except String OptStmt := optStmtOfJsonFuel 256 j
 
 /-- Serialize a `RewriteStep` to JSON. -/
 def RewriteStep.toJson (s : RewriteStep) : Json :=
-  Json.mkObj
-    [ ("rule", s.rule.toJson)
-    , ("witness", s.witness.toJson)
-    , ("src", s.src.toJson)
-    , ("dst", s.dst.toJson) ]
-
+  Json.mkObj [("rule", s.rule.toJson), ("witness", s.witness.toJson), ("src", s.src.toJson), ("dst", s.dst.toJson)]
 
 /-- Parse a `RewriteStep` from JSON. -/
 def RewriteStep.ofJson? (j : Json) : Except String RewriteStep := do
-  pure
-    { rule := ← RewriteRuleId.ofJson? (← j.getObjVal? "rule")
-      witness := ← RewriteWitness.ofJson? (← j.getObjVal? "witness")
-      src := ← OptStmt.ofJson? (← j.getObjVal? "src")
-      dst := ← OptStmt.ofJson? (← j.getObjVal? "dst") }
-
+  pure { rule := ← RewriteRuleId.ofJson? (← j.getObjVal? "rule")
+       , witness := ← RewriteWitness.ofJson? (← j.getObjVal? "witness")
+       , src := ← OptStmt.ofJson? (← j.getObjVal? "src")
+       , dst := ← OptStmt.ofJson? (← j.getObjVal? "dst") }
 
 private def fpBoundToJson (b : String × Dy × Dy) : Json :=
-  Json.mkObj [("name", Json.str b.1), ("lo", dyToJson b.2.1), ("hi", dyToJson b.2.2)]
-
-
+  Json.mkObj [("name", .str b.1), ("lo", dyToJson b.2.1), ("hi", dyToJson b.2.2)]
 private def fpBoundOfJson? (j : Json) : Except String (String × Dy × Dy) := do
-  let name ← (← j.getObjVal? "name").getStr?
-  let lo ← dyOfJson? (← j.getObjVal? "lo")
-  let hi ← dyOfJson? (← j.getObjVal? "hi")
-  pure (name, lo, hi)
-
+  pure (← jStr j "name", ← dyOfJson? (← j.getObjVal? "lo"), ← dyOfJson? (← j.getObjVal? "hi"))
 
 /-- Serialize a `RewriteCert` to JSON. -/
 def RewriteCert.toJson (c : RewriteCert) : Json :=
-  Json.mkObj
-    [ ("fpBounds", Json.arr (c.fpBounds.map fpBoundToJson).toArray)
-    , ("src", c.src.toJson)
-    , ("dst", c.dst.toJson)
-    , ("steps", Json.arr (c.steps.map RewriteStep.toJson).toArray) ]
-
+  Json.mkObj [("fpBounds", .arr (c.fpBounds.map fpBoundToJson).toArray), ("src", c.src.toJson),
+    ("dst", c.dst.toJson), ("steps", .arr (c.steps.map RewriteStep.toJson).toArray)]
 
 /-- Parse a `RewriteCert` from JSON. -/
 def RewriteCert.ofJson? (j : Json) : Except String RewriteCert := do
-  let fpBounds ← (← (← j.getObjVal? "fpBounds").getArr?).toList.mapM fpBoundOfJson?
-  let src ← OptStmt.ofJson? (← j.getObjVal? "src")
-  let dst ← OptStmt.ofJson? (← j.getObjVal? "dst")
-  let steps ← (← (← j.getObjVal? "steps").getArr?).toList.mapM RewriteStep.ofJson?
-  pure { fpBounds, src, dst, steps }
+  pure { fpBounds := ← jListM j "fpBounds" fpBoundOfJson?
+       , src := ← OptStmt.ofJson? (← j.getObjVal? "src")
+       , dst := ← OptStmt.ofJson? (← j.getObjVal? "dst")
+       , steps := ← jListM j "steps" RewriteStep.ofJson? }
 
 end AIRLean.Prove.VerifiedRewrites

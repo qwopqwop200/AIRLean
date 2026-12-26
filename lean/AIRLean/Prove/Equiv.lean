@@ -84,25 +84,23 @@ def equivCanonIdx (c1 c : Ctx) (al : Nat) : Option Nat := do
   let (b, _, _) ← findBufByAlloc c al
   findBufIdxByName c1 b.name
 
+def comparedPairOf (ca cb : Ctx) (uncompared : List String) (la : Loc) : Option (Loc × Loc) := do
+  if ca.isTg la then none
+  let (ba, asa, _) ← findBufByAlloc ca la.alloc
+  if !comparedBuf uncompared ba || la.space != asa then none
+  let (_, asb, alb) ← findBufByName cb ba.name
+  if cb.setup.tgAllocs.contains alb || asa != asb then none
+  some (la, { la with alloc := alb })
+
 /-- If `l1` lies in a compared spec buffer of `c1`, return the matching `(l1, l2)` pair where `l2`
 has `c2`'s allocation ID for the same spec buffer and the same `space` and `off`. -/
-def comparedPairOf1 (c1 c2 : Ctx) (uncompared : List String) (l1 : Loc) : Option (Loc × Loc) := do
-  if c1.isTg l1 then none
-  let (b1, as1, _) ← findBufByAlloc c1 l1.alloc
-  if !comparedBuf uncompared b1 || l1.space != as1 then none
-  let (_, as2, al2) ← findBufByName c2 b1.name
-  if c2.setup.tgAllocs.contains al2 || as1 != as2 then none
-  some (l1, { l1 with alloc := al2 })
+def comparedPairOf1 (c1 c2 : Ctx) (uncompared : List String) (l1 : Loc) : Option (Loc × Loc) :=
+  comparedPairOf c1 c2 uncompared l1
 
 /-- If `l2` lies in a compared spec buffer of `c2`, return the matching `(l1, l2)` pair where `l1`
 has `c1`'s allocation ID for the same spec buffer and the same `space` and `off`. -/
-def comparedPairOf2 (c1 c2 : Ctx) (uncompared : List String) (l2 : Loc) : Option (Loc × Loc) := do
-  if c2.isTg l2 then none
-  let (b2, as2, _) ← findBufByAlloc c2 l2.alloc
-  if !comparedBuf uncompared b2 || l2.space != as2 then none
-  let (_, as1, al1) ← findBufByName c1 b2.name
-  if c1.setup.tgAllocs.contains al1 || as1 != as2 then none
-  some ({ l2 with alloc := al1 }, l2)
+def comparedPairOf2 (c1 c2 : Ctx) (uncompared : List String) (l2 : Loc) : Option (Loc × Loc) :=
+  (comparedPairOf c2 c1 uncompared l2).map Prod.swap
 
 /-- Collect all compared spec-buffer `(l1, l2)` location pairs present in either `res1.mem` or
 `res2.mem`, deduplicated in deterministic order. -/

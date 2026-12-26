@@ -71,16 +71,14 @@ def run (a : A) (p : Char → Bool) (i : Nat) : Nat := Id.run do
     if p a[k] then k := k + 1 else break
   return k
 
-def strip (a : A) : A := Id.run do
-  let i := run a isWs 0
-  let mut j := a.size
-  while j > i && isWs a[j - 1]! do j := j - 1
-  return sub a i j
-
 def rstrip (a : A) : A := Id.run do
   let mut j := a.size
   while j > 0 && isWs a[j - 1]! do j := j - 1
   return sub a 0 j
+
+def strip (a : A) : A :=
+  let r := rstrip a
+  sub r (run r isWs 0) r.size
 
 /-- Python's `s.split()`: the runs of non-space characters. -/
 def words (a : A) : List A := Id.run do
@@ -456,14 +454,6 @@ def checkCalled (text : String) (called : List (String × String × List String)
 /-- The switch sends index `k` to entry `e` exactly when the recording set entry `k` to `e`. -/
 theorem cases_iff (entries : List (Option String)) (k : Nat) (e : String) :
     (k, e) ∈ cases entries ↔ entries[k]? = some (some e) := by
-  unfold cases
-  simp only [List.mem_filterMap, Option.map_eq_some_iff, Prod.mk.injEq]
-  constructor
-  · rintro ⟨⟨o, j⟩, hm, e', he, rfl, rfl⟩
-    rw [List.mem_zipIdx_iff_getElem?] at hm
-    subst he
-    simpa using hm
-  · intro h
-    exact ⟨(some e, k), List.mem_zipIdx_iff_getElem?.mpr (by simpa using h), e, rfl, rfl, rfl⟩
+  simp [cases, List.mem_zipIdx_iff_getElem?]
 
 end AIRLean.IR.Devirt

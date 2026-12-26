@@ -1,6 +1,7 @@
 import AIRLean.Symb.Formula
 import AIRLean.Sem.Concrete
 import AIRLean.Sem.MonitorCore
+import AIRLean.IR.LowerDefs
 
 /-!
 # Symbolic evaluation of one thread
@@ -821,17 +822,14 @@ def sibin (ins : PI) (s : SThread) (m : σ) (b : B) (op : BinOp) (fl : Flags) (l
 /-- A comparison on `w`-bit formula operands. -/
 def sicmpWLane (b : B) (pr : ICmp) (w : Nat) (xa ya : Arg) : LaneOut :=
   let cmp (o : Symb.Op) (u v : Arg) : B × Arg := b.node { op := o, w := 1, aw := w, a := u, b := v }
-  let br := match pr with
-    | .eq => cmp .eq xa ya
-    | .ne => (cmp .eq xa ya).1.node { op := .not, w := 1, a := (cmp .eq xa ya).2 }
-    | .ult => cmp .ult xa ya
-    | .ugt => cmp .ult ya xa
-    | .ule => cmp .ule xa ya
-    | .uge => cmp .ule ya xa
-    | .slt => cmp .slt xa ya
-    | .sgt => cmp .slt ya xa
-    | .sle => cmp .sle xa ya
-    | .sge => cmp .sle ya xa
+  let (pr', u, v) := AIRLean.IR.Lower.canonICmpPair pr xa ya
+  let br := match pr' with
+    | .eq => cmp .eq u v
+    | .ne => let r := cmp .eq u v; r.1.node { op := .not, w := 1, a := r.2 }
+    | .ult => cmp .ult u v
+    | .ule => cmp .ule u v
+    | .slt => cmp .slt u v
+    | _ => cmp .sle u v
   .ok br.1 (.int 1 br.2)
 
 /-- Scalar lane of an integer comparison (handles concrete, symbolic and poison). -/

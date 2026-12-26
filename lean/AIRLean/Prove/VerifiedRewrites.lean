@@ -319,6 +319,18 @@ theorem fastDivmod32_sound {d m s : Nat} (hchk : fastDivBV32CheckB d m s = true)
     x / BitVec.ofNat 32 d = fastDivBV32 m s x :=
   (fastDivBV32_sound hchk x).symm
 
+private theorem dyEst_diff_le {eSrc eDst : DyEst} {vSrc vDst exact : Rat} {eps : Dy}
+    (hSrc : eSrc.Holds vSrc exact) (hDst : eDst.Holds vDst exact)
+    (hle : (eDst.totalErr.add eSrc.totalErr).leB eps = true) :
+    (vDst - vSrc).abs ≤ eps.toRat := by
+  have hErrSrc := DyEst.err_le_totalErr hSrc
+  have hErrDst := DyEst.err_le_totalErr hDst
+  have hBound := Dy.leB_sound hle
+  rw [Dy.add_toRat] at hBound
+  have htri := rat_abs_sub_le vDst exact vSrc
+  rw [rat_abs_sub_comm exact vSrc] at htri
+  grind
+
 /-- **Rule 5 (`fmaContraction_sound`)**: contracting `round(round(a * b) + c)` into hardware
 `fma(a, b, c)` changes the result by at most `eps.toRat` whenever `fmaContractionCheckB` holds,
 directly backed by `Roundoff`'s `DyEst.mul_sound`, `DyEst.add_sound`, `DyEst.fma_sound`,
@@ -337,7 +349,6 @@ theorem fmaContraction_sound {fk : FKind} {ftz : Bool}
     (hdst : DyEst.AppleFmaRoundStep fk ftz (a * b + c) dstVal) :
     (dstVal - srcVal).abs ≤ eps.toRat := by
   simp only [fmaContractionCheckB, Bool.and_eq_true] at hchk
-  obtain ⟨⟨⟨_, _⟩, _⟩, hle⟩ := hchk
   have hA := DyEst.var_sound haLo haHi
   have hB := DyEst.var_sound hbLo hbHi
   have hC := DyEst.var_sound hcLo hcHi
@@ -345,13 +356,7 @@ theorem fmaContraction_sound {fk : FKind} {ftz : Bool}
     (DyEst.add_sound (DyEst.round_sound (DyEst.mul_sound hA hB) (Dy.unitRoundoff_nonneg fk) (Dy.appleRoundEta_nonneg fk ftz) hmulR) hC)
     (Dy.unitRoundoff_nonneg fk) (Dy.appleRoundEta_nonneg fk ftz) hsrc
   have hDst := DyEst.fmaRoundFmt_sound (DyEst.fma_sound hA hB hC) hdst
-  have hErrSrc := DyEst.err_le_totalErr hSrc
-  have hErrDst := DyEst.err_le_totalErr hDst
-  have hBound := Dy.leB_sound hle
-  simp only [fmaContractionBound, Dy.add_toRat, DyEst.appleRoundFmt] at hBound
-  have htri := rat_abs_sub_le dstVal (a * b + c) srcVal
-  rw [rat_abs_sub_comm (a * b + c) srcVal] at htri
-  grind
+  exact dyEst_diff_le hSrc hDst hchk.2
 
 /-! ### Rule 6: Tree & Simdgroup-Shuffle Reduction Reassociation -/
 
@@ -639,15 +644,12 @@ private theorem hasOverwritingStoreB_sound (o : FpOracle) (fpIn : String → Rat
       evalStmtList o fpIn s1 ss = evalStmtList o fpIn s2 ss
   | [], _, _, _, _, h => by simp [hasOverwritingStoreB] at h
   | s :: rest, s1, s2, hag, haddr, h => by
-    have hstep : stmtInterferesWithAddrB ptr s = false → hasOverwritingStoreB ptr rest = true →
-        evalStmtList o fpIn s1 (s :: rest) = evalStmtList o fpIn s2 (s :: rest) := fun hni hrest => by
-      obtain ⟨h1, h2⟩ := evalStmt_preserve_agreeExcept o fpIn ptr addr s s1 s2 hag haddr hni
-      exact hasOverwritingStoreB_sound o fpIn ptr addr rest _ _ h1 h2 hrest
-    cases s with
-    | store ptr2 val2 =>
-      unfold hasOverwritingStoreB at h; dsimp only at h
-      split at h
-      · rename_i heq; obtain rfl : ptr = ptr2 := beq_iff_eq.mp heq
+    unfold hasOverwritingStoreB at h
+    rw [Bool.or_eq_true] at h
+    rcases h with hHit | hStep
+    · cases s with
+      | store ptr2 val2 =>
+        obtain rfl : ptr = ptr2 := beq_iff_eq.mp hHit
         rcases hag with ⟨hbv, hfp, hdrf, hep, hmem⟩
         have hst : evalStmt o fpIn s1 (.store ptr val2) = evalStmt o fpIn s2 (.store ptr val2) := by
           simp only [evalStmt]
@@ -656,10 +658,10 @@ private theorem hasOverwritingStoreB_sound (o : FpOracle) (fpIn : String → Rat
           have hm := setMem_eq_of_agreeExcept hmem ((evalBv s2 val2).setWidth 32)
           cases s1; cases s2; simp only at hbv hfp hdrf hep hm ⊢; subst hbv hfp hdrf hep; rw [hm]
         simp only [evalStmtList, hst]
-      · rw [Bool.and_eq_true, Bool.not_eq_true'] at h; exact hstep h.1 h.2
-    | nop | bvAssign _ _ _ | fpAssign _ _ | load _ _ | reduceAssign _ _ _ _ _ | barrierRegion _ _ _ | affineLoop _ _ _ _ | block _ =>
-      simp only [hasOverwritingStoreB, Bool.and_eq_true, Bool.not_eq_true'] at h
-      exact hstep h.1 h.2
+      | _ => simp at hHit
+    · rw [Bool.and_eq_true, Bool.not_eq_true'] at hStep
+      obtain ⟨h1, h2⟩ := evalStmt_preserve_agreeExcept o fpIn ptr addr s s1 s2 hag haddr hStep.1
+      exact hasOverwritingStoreB_sound o fpIn ptr addr rest _ _ h1 h2 hStep.2
 
 /-- **Rule 8 (`deadStoreElim_sound`)**: whenever `checkDeadStoreListB ss1 ss2 = true`, dropping
 the dead store preserves exact `OptState` (memory, registers, float outputs, DRF status, and
@@ -782,27 +784,18 @@ theorem StatesWithinErr.eq_of_zero {s1 s2 : OptState} (h : StatesWithinErr 0 s1 
 private theorem evalBv_setWidth_self {w : Nat} (v : BitVec w) : v.setWidth w = v := by
   apply BitVec.eq_of_toNat_eq; simp
 
-private theorem checkBvRewriteRootB_sound {rule : RewriteRuleId} {wit : RewriteWitness}
-    {src dst : OptBvExpr} (h : checkBvRewriteRootB rule wit src dst = true) :
+private theorem checkBvRewriteRootFwdB_sound {rule : RewriteRuleId} {wit : RewriteWitness}
+    {src dst : OptBvExpr} (h : checkBvRewriteRootFwdB rule wit src dst = true) :
     ∀ (st : OptState) (w : Nat), (evalBv st src).setWidth w = (evalBv st dst).setWidth w := by
   intro st wOut
-  unfold checkBvRewriteRootB at h
-  split at h <;> (try cases h) <;> split at h <;> (try cases h)
-  · simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at h
-    obtain ⟨⟨⟨⟨⟨rfl, rfl⟩, rfl⟩, rfl⟩, _⟩, rfl⟩ := h
-    simp only [evalBv, OptBvExpr.width, evalBv_setWidth_self]; rw [mulPow2ToShl_sound]
+  unfold checkBvRewriteRootFwdB at h
+  split at h
   · simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at h
     obtain ⟨⟨⟨⟨⟨rfl, rfl⟩, rfl⟩, rfl⟩, _⟩, rfl⟩ := h
     simp only [evalBv, OptBvExpr.width, evalBv_setWidth_self]; rw [mulPow2ToShl_sound]
   · simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at h
     obtain ⟨⟨⟨⟨⟨rfl, rfl⟩, rfl⟩, rfl⟩, hk⟩, rfl⟩ := h
     simp only [evalBv, OptBvExpr.width, evalBv_setWidth_self]; rw [udivPow2ToLshr_sound hk]
-  · simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at h
-    obtain ⟨⟨⟨⟨⟨rfl, rfl⟩, rfl⟩, rfl⟩, hk⟩, rfl⟩ := h
-    simp only [evalBv, OptBvExpr.width, evalBv_setWidth_self]; rw [udivPow2ToLshr_sound hk]
-  · simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at h
-    obtain ⟨⟨⟨⟨⟨⟨rfl, rfl⟩, rfl⟩, rfl⟩, hk⟩, rfl⟩, rfl⟩ := h
-    simp only [evalBv, OptBvExpr.width, evalBv_setWidth_self]; rw [uremPow2ToAnd_sound hk]
   · simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at h
     obtain ⟨⟨⟨⟨⟨⟨rfl, rfl⟩, rfl⟩, rfl⟩, hk⟩, rfl⟩, rfl⟩ := h
     simp only [evalBv, OptBvExpr.width, evalBv_setWidth_self]; rw [uremPow2ToAnd_sound hk]
@@ -810,22 +803,16 @@ private theorem checkBvRewriteRootB_sound {rule : RewriteRuleId} {wit : RewriteW
     obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨rfl, rfl⟩, rfl⟩, rfl⟩, rfl⟩, rfl⟩, rfl⟩, rfl⟩, rfl⟩, rfl⟩, rfl⟩, rfl⟩, rfl⟩, hchk⟩ := h
     have hfd := fastDivmod32_sound hchk; unfold fastDivBV32 at hfd
     simp only [evalBv, OptBvExpr.width, evalBv_setWidth_self]; exact congrArg (BitVec.setWidth wOut) (hfd _)
-  · simp only [Bool.and_eq_true, beq_iff_eq] at h
-    obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨rfl, rfl⟩, rfl⟩, rfl⟩, rfl⟩, rfl⟩, rfl⟩, rfl⟩, rfl⟩, rfl⟩, rfl⟩, rfl⟩, rfl⟩, hchk⟩ := h
-    have hfd := fastDivmod32_sound hchk; unfold fastDivBV32 at hfd
-    simp only [evalBv, OptBvExpr.width, evalBv_setWidth_self]; exact congrArg (BitVec.setWidth wOut) (hfd _).symm
+  · cases h
 
-private theorem bvBinCongr_sound {w1 w2 wOut : Nat} {a1 a2 b1 b2 : OptBvExpr}
-    {pa pb : Bool} (op : ∀ w, BitVec w → BitVec w → BitVec w) (st : OptState)
-    (iha : pa = true → (evalBv st a1).setWidth w1 = (evalBv st a2).setWidth w1)
-    (ihb : pb = true → (evalBv st b1).setWidth w1 = (evalBv st b2).setWidth w1)
-    (hc : ((w1 == w2) && ((pa && (b1 == b2)) || ((a1 == a2) && pb))) = true) :
-    (op w1 ((evalBv st a1).setWidth w1) ((evalBv st b1).setWidth w1)).setWidth wOut =
-      (op w2 ((evalBv st a2).setWidth w2) ((evalBv st b2).setWidth w2)).setWidth wOut := by
-  simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at hc
-  obtain ⟨rfl, ⟨ha, rfl⟩ | ⟨rfl, hb⟩⟩ := hc
-  · rw [iha ha]
-  · rw [ihb hb]
+private theorem checkBvRewriteRootB_sound {rule : RewriteRuleId} {wit : RewriteWitness}
+    {src dst : OptBvExpr} (h : checkBvRewriteRootB rule wit src dst = true) :
+    ∀ (st : OptState) (w : Nat), (evalBv st src).setWidth w = (evalBv st dst).setWidth w := by
+  intro st wOut
+  unfold checkBvRewriteRootB checkSymB at h
+  rcases Bool.or_eq_true _ _ |>.mp h with hf | hb
+  · exact checkBvRewriteRootFwdB_sound hf st wOut
+  · exact (checkBvRewriteRootFwdB_sound hb st wOut).symm
 
 private theorem checkBvRewriteB_sound {rule : RewriteRuleId} {wit : RewriteWitness} :
     ∀ {src dst : OptBvExpr},
@@ -834,119 +821,66 @@ private theorem checkBvRewriteB_sound {rule : RewriteRuleId} {wit : RewriteWitne
   intro src
   induction src with
   | var _ _ | const _ _ =>
-    intro dst h st wOut; unfold checkBvRewriteB at h; rw [Bool.or_eq_true] at h
-    rcases h with hr | hc
+    intro dst h st wOut; unfold checkBvRewriteB at h
+    rcases Bool.or_eq_true _ _ |>.mp h with hr | hc
     · exact checkBvRewriteRootB_sound hr st wOut
     · cases dst <;> simp at hc
-  | add w1 a1 b1 iha ihb =>
-    intro dst h st wOut; unfold checkBvRewriteB at h; rw [Bool.or_eq_true] at h
-    rcases h with hr | hc
+  | add w1 a1 b1 iha ihb | sub w1 a1 b1 iha ihb | mul w1 a1 b1 iha ihb
+  | udiv w1 a1 b1 iha ihb | urem w1 a1 b1 iha ihb | band w1 a1 b1 iha ihb =>
+    intro dst h st wOut; unfold checkBvRewriteB at h
+    rcases Bool.or_eq_true _ _ |>.mp h with hr | hc
     · exact checkBvRewriteRootB_sound hr st wOut
-    · cases dst with
-      | add w2 a2 b2 => exact bvBinCongr_sound (fun _ x y => x + y) st (fun h => iha h st w1) (fun h => ihb h st w1) hc
-      | _ => simp at hc
-  | sub w1 a1 b1 iha ihb =>
-    intro dst h st wOut; unfold checkBvRewriteB at h; rw [Bool.or_eq_true] at h
-    rcases h with hr | hc
+    · cases dst <;> first
+      | (simp at hc; done)
+      | (simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at hc
+         obtain ⟨rfl, ⟨ha, rfl⟩ | ⟨rfl, hb⟩⟩ := hc
+         · simp only [evalBv, iha ha st w1]; rfl
+         · simp only [evalBv, ihb hb st w1]; rfl)
+  | shl w1 a1 k1 iha | lshr w1 a1 k1 iha =>
+    intro dst h st wOut; unfold checkBvRewriteB at h
+    rcases Bool.or_eq_true _ _ |>.mp h with hr | hc
     · exact checkBvRewriteRootB_sound hr st wOut
-    · cases dst with
-      | sub w2 a2 b2 => exact bvBinCongr_sound (fun _ x y => x - y) st (fun h => iha h st w1) (fun h => ihb h st w1) hc
-      | _ => simp at hc
-  | mul w1 a1 b1 iha ihb =>
-    intro dst h st wOut; unfold checkBvRewriteB at h; rw [Bool.or_eq_true] at h
-    rcases h with hr | hc
+    · cases dst <;> first
+      | (simp at hc; done)
+      | (simp only [Bool.and_eq_true, beq_iff_eq] at hc
+         obtain ⟨⟨rfl, rfl⟩, ha⟩ := hc; simp only [evalBv, iha ha st w1]; rfl)
+  | zext sw1 dw1 a1 iha | trunc sw1 dw1 a1 iha =>
+    intro dst h st wOut; unfold checkBvRewriteB at h
+    rcases Bool.or_eq_true _ _ |>.mp h with hr | hc
     · exact checkBvRewriteRootB_sound hr st wOut
-    · cases dst with
-      | mul w2 a2 b2 => exact bvBinCongr_sound (fun _ x y => x * y) st (fun h => iha h st w1) (fun h => ihb h st w1) hc
-      | _ => simp at hc
-  | udiv w1 a1 b1 iha ihb =>
-    intro dst h st wOut; unfold checkBvRewriteB at h; rw [Bool.or_eq_true] at h
-    rcases h with hr | hc
-    · exact checkBvRewriteRootB_sound hr st wOut
-    · cases dst with
-      | udiv w2 a2 b2 => exact bvBinCongr_sound (fun _ x y => x / y) st (fun h => iha h st w1) (fun h => ihb h st w1) hc
-      | _ => simp at hc
-  | urem w1 a1 b1 iha ihb =>
-    intro dst h st wOut; unfold checkBvRewriteB at h; rw [Bool.or_eq_true] at h
-    rcases h with hr | hc
-    · exact checkBvRewriteRootB_sound hr st wOut
-    · cases dst with
-      | urem w2 a2 b2 => exact bvBinCongr_sound (fun _ x y => x % y) st (fun h => iha h st w1) (fun h => ihb h st w1) hc
-      | _ => simp at hc
-  | band w1 a1 b1 iha ihb =>
-    intro dst h st wOut; unfold checkBvRewriteB at h; rw [Bool.or_eq_true] at h
-    rcases h with hr | hc
-    · exact checkBvRewriteRootB_sound hr st wOut
-    · cases dst with
-      | band w2 a2 b2 => exact bvBinCongr_sound (fun _ x y => x &&& y) st (fun h => iha h st w1) (fun h => ihb h st w1) hc
-      | _ => simp at hc
-  | shl w1 a1 k1 iha =>
-    intro dst h st wOut; unfold checkBvRewriteB at h; rw [Bool.or_eq_true] at h
-    rcases h with hr | hc
-    · exact checkBvRewriteRootB_sound hr st wOut
-    · cases dst with
-      | shl w2 a2 k2 =>
-        simp only [Bool.and_eq_true, beq_iff_eq] at hc; obtain ⟨⟨rfl, rfl⟩, ha⟩ := hc
-        simp only [evalBv, iha ha st w1]; rfl
-      | _ => simp at hc
-  | lshr w1 a1 k1 iha =>
-    intro dst h st wOut; unfold checkBvRewriteB at h; rw [Bool.or_eq_true] at h
-    rcases h with hr | hc
-    · exact checkBvRewriteRootB_sound hr st wOut
-    · cases dst with
-      | lshr w2 a2 k2 =>
-        simp only [Bool.and_eq_true, beq_iff_eq] at hc; obtain ⟨⟨rfl, rfl⟩, ha⟩ := hc
-        simp only [evalBv, iha ha st w1]; rfl
-      | _ => simp at hc
-  | zext sw1 dw1 a1 iha =>
-    intro dst h st wOut; unfold checkBvRewriteB at h; rw [Bool.or_eq_true] at h
-    rcases h with hr | hc
-    · exact checkBvRewriteRootB_sound hr st wOut
-    · cases dst with
-      | zext sw2 dw2 a2 =>
-        simp only [Bool.and_eq_true, beq_iff_eq] at hc; obtain ⟨⟨rfl, rfl⟩, ha⟩ := hc
-        simp only [evalBv, iha ha st sw1]; rfl
-      | _ => simp at hc
-  | trunc sw1 dw1 a1 iha =>
-    intro dst h st wOut; unfold checkBvRewriteB at h; rw [Bool.or_eq_true] at h
-    rcases h with hr | hc
-    · exact checkBvRewriteRootB_sound hr st wOut
-    · cases dst with
-      | trunc sw2 dw2 a2 =>
-        simp only [Bool.and_eq_true, beq_iff_eq] at hc; obtain ⟨⟨rfl, rfl⟩, ha⟩ := hc
-        simp only [evalBv, iha ha st sw1]; rfl
-      | _ => simp at hc
+    · cases dst <;> first
+      | (simp at hc; done)
+      | (simp only [Bool.and_eq_true, beq_iff_eq] at hc
+         obtain ⟨⟨rfl, rfl⟩, ha⟩ := hc; simp only [evalBv, iha ha st sw1]; rfl)
 
-private theorem checkBvListRewriteB_sound {rule : RewriteRuleId} {wit : RewriteWitness} :
-    ∀ {xs1 xs2 : List OptBvExpr} (st : OptState),
-      checkBvListRewriteB rule wit xs1 xs2 = true →
-      xs1.map (fun e => (evalBv st e).setWidth 32) =
-        xs2.map (fun e => (evalBv st e).setWidth 32)
-  | [], [], _, h => by simp [checkBvListRewriteB] at h
-  | x1 :: r1, x2 :: r2, st, h => by
-    unfold checkBvListRewriteB at h
+private theorem checkOneListB_sound {α β : Type} [BEq α] [LawfulBEq α] {p : α → α → Bool} {f : α → β}
+    (hp : ∀ x y, p x y = true → f x = f y) :
+    ∀ {xs ys : List α}, checkOneListB p xs ys = true → xs.map f = ys.map f
+  | [], [], h | [], _ :: _, h | _ :: _, [], h => by simp [checkOneListB] at h
+  | x1 :: r1, x2 :: r2, h => by
+    unfold checkOneListB at h
     simp only [Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq] at h
     rcases h with ⟨hx, rfl⟩ | ⟨rfl, hr⟩
-    · simp only [List.map_cons, checkBvRewriteB_sound hx st 32]
-    · simp only [List.map_cons, checkBvListRewriteB_sound st hr]
-  | [], _ :: _, _, h => by simp [checkBvListRewriteB] at h
-  | _ :: _, [], _, h => by simp [checkBvListRewriteB] at h
+    · simp only [List.map_cons, hp x1 x2 hx]
+    · simp only [List.map_cons, checkOneListB_sound hp hr]
 
-private theorem checkBvPairListRewriteB_sound {rule : RewriteRuleId} {wit : RewriteWitness} :
-    ∀ {xs1 xs2 : List (OptBvExpr × OptBvExpr)} (st : OptState),
-      checkBvPairListRewriteB rule wit xs1 xs2 = true →
-      xs1.map (fun (a, b) => ((evalBv st a).setWidth 32, (evalBv st b).setWidth 32)) =
-        xs2.map (fun (a, b) => ((evalBv st a).setWidth 32, (evalBv st b).setWidth 32))
-  | [], [], _, h => by simp [checkBvPairListRewriteB] at h
-  | (a1, b1) :: r1, (a2, b2) :: r2, st, h => by
-    unfold checkBvPairListRewriteB at h
-    simp only [Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq] at h
-    rcases h with ⟨⟨ha, rfl⟩ | ⟨rfl, hb⟩, rfl⟩ | ⟨⟨rfl, rfl⟩, hr⟩
-    · simp only [List.map_cons, checkBvRewriteB_sound ha st 32]
-    · simp only [List.map_cons, checkBvRewriteB_sound hb st 32]
-    · simp only [List.map_cons, checkBvPairListRewriteB_sound st hr]
-  | [], _ :: _, _, h => by simp [checkBvPairListRewriteB] at h
-  | _ :: _, [], _, h => by simp [checkBvPairListRewriteB] at h
+private theorem checkBvListRewriteB_sound {rule : RewriteRuleId} {wit : RewriteWitness}
+    {xs1 xs2 : List OptBvExpr} (st : OptState) (h : checkBvListRewriteB rule wit xs1 xs2 = true) :
+    xs1.map (fun e => (evalBv st e).setWidth 32) = xs2.map (fun e => (evalBv st e).setWidth 32) :=
+  checkOneListB_sound (p := checkBvRewriteB rule wit) (fun _ _ hx => checkBvRewriteB_sound hx st 32) h
+
+private theorem checkBvPairListRewriteB_sound {rule : RewriteRuleId} {wit : RewriteWitness}
+    {xs1 xs2 : List (OptBvExpr × OptBvExpr)} (st : OptState)
+    (h : checkBvPairListRewriteB rule wit xs1 xs2 = true) :
+    xs1.map (fun (a, b) => ((evalBv st a).setWidth 32, (evalBv st b).setWidth 32)) =
+      xs2.map (fun (a, b) => ((evalBv st a).setWidth 32, (evalBv st b).setWidth 32)) := by
+  unfold checkBvPairListRewriteB at h
+  refine checkOneListB_sound ?_ h
+  rintro ⟨a1, b1⟩ ⟨a2, b2⟩ hp
+  simp only [checkPairB, Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq] at hp
+  rcases hp with ⟨ha, rfl⟩ | ⟨rfl, hb⟩
+  · simp only [checkBvRewriteB_sound ha st 32]
+  · simp only [checkBvRewriteB_sound hb st 32]
 
 private theorem evalFpEst_sound {o : FpOracle} {bounds : FpVarBounds} {fpIn : String → Rat}
     (ho : o.Sound) (hb : FpBoundsHold bounds fpIn) :
@@ -997,17 +931,9 @@ private theorem checkFmaContractionExprB_sound {o : FpOracle} {bounds : FpVarBou
     obtain ⟨⟨⟨⟨⟨⟨⟨rfl, rfl⟩, rfl⟩, rfl⟩, rfl⟩, rfl⟩, rfl⟩, hEst⟩ := h
     split at hEst
     · rename_i eSrc eDst hS hD
-      have hErrS := DyEst.err_le_totalErr (evalFpEst_sound ho hb hS)
-      have hErrD := DyEst.err_le_totalErr (evalFpEst_sound ho hb hD)
-      have hLe := Dy.leB_sound hEst; rw [Dy.add_toRat] at hLe
-      have htri := rat_abs_sub_le (evalFp o fpIn (.ffma fk1 ftz1 a b c))
-        (evalFpExact fpIn (.ffma fk1 ftz1 a b c)) (evalFp o fpIn (.fadd fk1 ftz1 (.fmul fk1 ftz1 a b) c))
-      rw [rat_abs_sub_comm (evalFpExact fpIn (.ffma fk1 ftz1 a b c))] at htri
-      have hDiff : (evalFp o fpIn (.ffma fk1 ftz1 a b c) -
-          evalFp o fpIn (.fadd fk1 ftz1 (.fmul fk1 ftz1 a b) c)).abs ≤ eps.toRat := by
-        change (evalFp o fpIn (.fadd fk1 ftz1 (.fmul fk1 ftz1 a b) c) -
-          evalFpExact fpIn (.ffma fk1 ftz1 a b c)).abs ≤ eSrc.totalErr.toRat at hErrS
-        grind
+      have hSS : eSrc.Holds (evalFp o fpIn (.fadd fk1 ftz1 (.fmul fk1 ftz1 a b) c))
+          (evalFpExact fpIn (.ffma fk1 ftz1 a b c)) := evalFpEst_sound ho hb hS
+      have hDiff := dyEst_diff_le hSS (evalFpEst_sound ho hb hD) hEst
       exact ⟨Rat.le_trans Rat.abs_nonneg hDiff, hDiff⟩
     · cases hEst
   · cases h
