@@ -827,6 +827,17 @@ def runRecord (outPath : String) (dylib? : Option String) (cmd : List String)
     let args : Array String := (["--record", outPath] ++ dylibArgs ++ ["--"] ++ cmd).toArray
     match ← runHostJson explicitBin? args with
     | .error e => pure (.error e)
-    | .ok (j, _, _) => pure (.ok j)
+    | .ok (j, stderr, exitCode) =>
+      let isOk := match j.getObjValAs? Bool "ok" with
+        | .ok true => true
+        | _ => false
+      if exitCode == 0 && isOk then
+        pure (.ok j)
+      else
+        let errMsg := (getOptNonEmptyStr j "error").getD <|
+          let s := stderr.trimAscii.toString
+          if !s.isEmpty then s
+          else s!"airlean-metal-host --record exited with status {exitCode}"
+        pure (.error errMsg)
 
 end AIRLean.Native.MetalHost

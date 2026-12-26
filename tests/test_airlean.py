@@ -37,14 +37,15 @@ LEAN_DIR = ROOT / "lean"
 CONTRACT = json.loads((ROOT / "tests" / "api-v1.json").read_text(encoding="utf-8"))
 FX = Path(__file__).resolve().parent / "fixtures" / "regress"
 MANIFEST = json.loads((FX / "manifest.json").read_text(encoding="utf-8"))
-SEM_CASES = [c for c in MANIFEST if "buggy_ll" in c]
 LINK_RE = re.compile(r"\[[^\]]+\]\(([^)]+)\)")
 
 
 def _lean_env() -> dict[str, str]:
     env = dict(os.environ)
-    extra = f"{Path.home() / '.elan' / 'bin'}:/opt/homebrew/bin:/usr/local/bin"
-    env["PATH"] = f"{extra}:{env.get('PATH', '')}"
+    eb = str(Path(env["ELAN_HOME"]).expanduser() / "bin" if env.get("ELAN_HOME") else Path.home() / ".elan" / "bin")
+    cur = [env["PATH"]] if env.get("PATH") else []
+    pre, suf = ([eb], []) if env.get("ELAN_HOME") else ([], [eb])
+    env["PATH"] = ":".join([*pre, *cur, *suf, "/opt/homebrew/bin", "/usr/local/bin"])
     return env
 
 
@@ -82,17 +83,15 @@ def test_lean_binaries_are_fresh_and_stamped() -> None:
     assert not leanexe.stale(leanexe.TEST_BIN)
 
 
+@pytest.mark.lean
 @pytest.mark.slow
 def test_axiom_and_statements_audit() -> None:
+    env = _lean_env()
+    kw = dict(cwd=LEAN_DIR, env=env, capture_output=True, text=True, timeout=300)
+    build = subprocess.run(["lake", "build", "AIRLean", "airlean-bin"], **kw)
+    assert build.returncode == 0, f"lake build AIRLean failed:\n{build.stdout}\n{build.stderr}"
     for script in ("AxiomAudit.lean", "StatementsAudit.lean"):
-        proc = subprocess.run(
-            ["lake", "env", "lean", script],
-            cwd=LEAN_DIR,
-            env=_lean_env(),
-            capture_output=True,
-            text=True,
-            timeout=300,
-        )
+        proc = subprocess.run(["lake", "env", "lean", script], **kw)
         assert proc.returncode == 0, f"{script} failed:\n{proc.stdout}\n{proc.stderr}"
 
 
@@ -114,6 +113,9 @@ def test_python_public_api_contract() -> None:
         obj = _resolve_python_symbol(dotted)
         if "value" in spec:
             assert obj == spec["value"], f"{dotted}: got {obj!r}, want {spec['value']!r}"
+        if "bases" in spec:
+            actual_bases = [b.__name__ for b in obj.__mro__[1:] if b is not object]
+            assert actual_bases == spec["bases"], f"{dotted}: bases got={actual_bases} want={spec['bases']}"
         if "members" in spec:
             if isinstance(obj, (set, frozenset)):
                 missing = set(spec["members"]) - set(obj)
@@ -123,21 +125,36 @@ def test_python_public_api_contract() -> None:
                 for member in spec["members"]:
                     assert hasattr(obj, member) or member in dc_fields, f"{dotted}: missing member {member}"
         if "params" in spec:
-            sig = inspect.signature(obj)
-            params = list(sig.parameters.values())
-            got = [p.name for p in params]
-            want = [p[0] for p in spec["params"]]
-            assert got[: len(want)] == want, f"{dotted}: params mismatch got={got} want={want}"
-            for extra in params[len(want) :]:
-                assert extra.default is not inspect.Parameter.empty, f"{dotted}: extra required param {extra.name}"
+            params = list(inspect.signature(obj).parameters.values())
+            by_name = {p.name: p for p in params}
+            pos_kinds = (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+            pos_got = [p.name for p in params if p.kind in pos_kinds]
+            pos_want = [p[0] for p in spec["params"] if p[1] in ("positional_only", "positional_or_keyword")]
+            assert pos_got[: len(pos_want)] == pos_want, f"{dotted}: positional params got={pos_got} want={pos_want}"
+            for name, kind, default in spec["params"]:
+                assert name in by_name, f"{dotted}: missing param {name}"
+                p, actual_kind = by_name[name], by_name[name].kind.name.lower()
+                ok_kinds = ("keyword_only", "positional_or_keyword") if kind == "keyword_only" else (kind,)
+                assert actual_kind in ok_kinds, f"{dotted}.{name}: kind got={actual_kind} want={kind}"
+                if default is not None:
+                    assert p.default is not inspect.Parameter.empty, f"{dotted}.{name}: lost default"
+                    if default in ("None", "True", "False"):
+                        assert repr(p.default) == default, f"{dotted}.{name}: default got={p.default!r} want={default}"
+            want_names = {p[0] for p in spec["params"]}
+            var_kinds = (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD)
+            for p in params:
+                if p.name not in want_names:
+                    assert p.default is not inspect.Parameter.empty or p.kind in var_kinds, (
+                        f"{dotted}: extra required param {p.name}"
+                    )
 
 
 def test_c_recorder_exports_contract() -> None:
     src = (ROOT / "airlean" / "interpose.m").read_text(encoding="utf-8")
+    norm = " ".join(src.split())
     for decl in CONTRACT["c"]:
-        fn_name = re.search(r"\b(mtlrec_\w+)\s*\(", decl)
-        assert fn_name is not None, f"bad C decl in contract: {decl}"
-        assert fn_name.group(1) in src, f"missing C export {fn_name.group(1)} in interpose.m"
+        want = f'__attribute__((visibility("default"))) {" ".join(decl.split())}'
+        assert want in norm, f"missing exported C ABI declaration in interpose.m: {want}"
 
 
 def test_native_lean_cli_flags_contract() -> None:
@@ -148,15 +165,21 @@ def test_native_lean_cli_flags_contract() -> None:
         parts = cmd_str.split()[1:]
         proc = subprocess.run([str(bin_path), "cli", *parts, "--help"], capture_output=True, text=True, timeout=30)
         assert proc.returncode == 0, f"{cmd_str} --help failed (rc={proc.returncode}): {proc.stderr}"
-        found = set(flag_re.findall(proc.stdout))
+        assert proc.stdout.startswith(f"usage: {cmd_str} "), (
+            f"{cmd_str} --help returned wrong usage banner:\n{proc.stdout[:200]}"
+        )
+        opts_section = proc.stdout.split("\noptions:\n", 1)[1] if "\noptions:\n" in proc.stdout else proc.stdout
+        found = set(flag_re.findall(opts_section))
         missing = sorted(set(expected_flags) - found)
         assert not missing, f"{cmd_str} --help missing contract flags: {missing}\n{proc.stdout}"
 
 
 def test_pytest_plugin_options_contract() -> None:
-    src = (ROOT / "airlean" / "pytest_plugin.py").read_text(encoding="utf-8")
-    for opt in CONTRACT["pytest"]:
-        assert f'"{opt}"' in src, f"missing pytest option {opt} in airlean/pytest_plugin.py"
+    registered: set[str] = set()
+    group = type("_G", (), {"addoption": staticmethod(lambda *names, **_kw: registered.update(names))})()
+    pytest_plugin.pytest_addoption(type("_P", (), {"getgroup": staticmethod(lambda *_a, **_kw: group)})())
+    missing = sorted(set(CONTRACT["pytest"]) - registered)
+    assert not missing, f"missing pytest options registered by pytest_addoption: {missing}"
 
 
 def test_manifest_covers_section_b_upstream_bugs() -> None:
@@ -174,17 +197,19 @@ def test_manifest_covers_section_b_upstream_bugs() -> None:
         assert ref in refs
 
 
-@pytest.mark.parametrize("case", [pytest.param(c, id=c["id"]) for c in SEM_CASES])
+@pytest.mark.parametrize("case", [pytest.param(c, id=c["id"]) for c in MANIFEST])
 def test_regression_fixture_manifest_integrity(case: dict) -> None:
     """Every committed known-bug regression fixture decompresses cleanly and parses as a valid Dispatch."""
     with gzip.open(FX / case["dispatch"], "rt", encoding="utf-8") as fh:
         ds = [Dispatch.from_json(line) for line in fh if line.strip()]
     assert len(ds) >= 1 and ds[0].kernel == case["kernel"]
-    buggy_ll = gzip.decompress((FX / case["buggy_ll"]).read_bytes())
-    assert b"define " in buggy_ll
-    if "fixed_ll" in case:
-        fixed_ll = gzip.decompress((FX / case["fixed_ll"]).read_bytes())
-        assert b"define " in fixed_ll
+    for key in ("buggy_ll", "fixed_ll"):
+        if key in case:
+            assert b"define " in gzip.decompress((FX / case[key]).read_bytes())
+    if "fixed_dispatches" in case:
+        with gzip.open(FX / case["fixed_dispatches"], "rt", encoding="utf-8") as fh:
+            fixed_ds = [Dispatch.from_json(line) for line in fh if line.strip()]
+        assert len(fixed_ds) >= 1 and all(d.kernel == case["kernel"] for d in fixed_ds)
 
 
 def test_markdown_relative_links_resolve() -> None:
@@ -286,10 +311,18 @@ def test_native_analyze_formats_and_diff(tmp_path: Path) -> None:
     rec = tmp_path / "empty.jsonl"
     rec.write_text("", encoding="utf-8")
     (tmp_path / "empty.jsonl.meta.jsonl").write_text('{"phase":"start","pid":1,"epoch":0}\n', encoding="utf-8")
-    for fmt in ("json", "sarif", "junit", "markdown", "html"):
+    fmt_checks = {
+        "json": lambda s: "findings" in (d := json.loads(s)) and "summary" in d,
+        "sarif": lambda s: (d := json.loads(s)).get("version") == "2.1.0" and isinstance(d.get("runs"), list),
+        "junit": lambda s: "<testsuites" in s,
+        "markdown": lambda s: s.startswith("# AIRLean Report"),
+        "html": lambda s: s.startswith("<!DOCTYPE html>"),
+    }
+    for fmt, check in fmt_checks.items():
         r = _run_cli("analyze", str(rec), "--no-gpu", "--no-hazard", "--format", fmt)
         assert r.returncode in (0, 3), f"format={fmt} rc={r.returncode} stderr={r.stderr}\nstdout={r.stdout}"
-        assert r.stdout.strip()
+        out = r.stdout.strip()
+        assert out and check(out), f"format={fmt} unexpected output: {out[:200]}"
 
     old_f = tmp_path / "old.json"
     new_f = tmp_path / "new.json"
@@ -307,15 +340,15 @@ def test_native_wave_and_utility_commands(tmp_path: Path) -> None:
     doc_j = json.loads(doc_r.stdout.strip().splitlines()[-1])
     assert isinstance(doc_j.get("checks"), dict) and "metal_host" in doc_j["checks"], doc_j
 
-    osv_r = _run_cli("osv", "check", "--version", "0.32.4", "--json")
+    osv_r = _run_cli("osv", "check", "--version", "mlx=0.32.4", "--json")
     assert osv_r.returncode in (0, 1), osv_r.stderr
     osv_j = json.loads(osv_r.stdout.strip().splitlines()[-1])
-    assert "ok" in osv_j, osv_j
+    assert osv_j.get("ok") is True, osv_j
 
-    lit_r = _run_cli("hw-litmus", "--profile", "m4-pro-macos26", "--kinds", "mp", "--json")
-    assert lit_r.returncode in (0, 1), lit_r.stderr
+    lit_r = _run_cli("hw-litmus", "--profile", "m4-pro-macos26", "--kinds", "MP", "--json")
+    assert lit_r.returncode == 0, f"rc={lit_r.returncode} stdout={lit_r.stdout} stderr={lit_r.stderr}"
     lit_j = json.loads(lit_r.stdout.strip().splitlines()[-1])
-    assert isinstance(lit_j, dict), lit_j
+    assert lit_j.get("ok") is True and "litmus_mp_" in str(lit_j.get("kernel_name", "")), lit_j
 
     init_dir = tmp_path / "proj"
     init_dir.mkdir()
@@ -324,9 +357,8 @@ def test_native_wave_and_utility_commands(tmp_path: Path) -> None:
     assert _run_cli("wavecheck", "ping").returncode == 0
 
 
-def test_metal_host_builds_and_reports_info() -> None:
-    host_bin = ROOT / "out" / "bin" / "airlean-metal-host"
-    host_bin.parent.mkdir(parents=True, exist_ok=True)
+def test_metal_host_builds_and_reports_info(tmp_path: Path) -> None:
+    host_bin = tmp_path / "airlean-metal-host"
     build = subprocess.run(
         [
             "clang", "-fobjc-arc", "-O2", "-Wall", "-Wextra", "-Werror",
@@ -362,8 +394,7 @@ def test_metal_host_builds_and_reports_info() -> None:
     assert cli_info.stdout.strip(), cli_info.stderr
     cli_data = json.loads(cli_info.stdout.strip())
     assert cli_info.returncode == info.returncode, f"cli rc={cli_info.returncode} host rc={info.returncode}"
-    assert cli_data["ok"] == data["ok"]
-    assert cli_data["available"] == data["available"]
+    assert cli_data == data
 
 
 # --- Python SDK, recorder (`interpose.m`) & pytest plugin ---
@@ -513,10 +544,12 @@ def test_pytest_plugin_terminal_summary_reads_output_and_xdist_results(
 
 def test_run_pipeline_via_native_lean(tmp_path: Path) -> None:
     rec = tmp_path / "rec.jsonl"
-    rec.write_text(json.dumps({"phase": "start", "pid": 1, "epoch": 0}) + "\n", encoding="utf-8")
+    rec.write_text("", encoding="utf-8")
+    (tmp_path / "rec.jsonl.meta.jsonl").write_text('{"phase":"start","pid":1,"epoch":0}\n', encoding="utf-8")
     res = airlean.run_pipeline([], str(rec), Options(gpu=False, hazard=False))
-    assert isinstance(res, airlean.Analysis)
-    assert res.bugs() == []
+    assert isinstance(res, airlean.Analysis) and res.bugs() == []
+    assert res.status.tool_failures == [] and res.status.untrusted == []
+    assert errors.exit_code(res.findings, res.status) == errors.OK
 
 
 def test_recorder_dylib_builds_and_records_subprocess(tmp_path: Path) -> None:

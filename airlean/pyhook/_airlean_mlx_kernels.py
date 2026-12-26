@@ -37,6 +37,7 @@ never imports airlean. Any failure leaves the program unchanged.
 """
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import functools
 import hashlib
@@ -48,9 +49,28 @@ import threading
 PREFIX = b"airlean:"
 _tracing = threading.local()
 _installed = False
-_MAX_SOURCE_BYTES = 1 << 18      # 256 KiB inline; larger sources emit hash + prefix metadata
-_MAX_MARK_STR = 1 << 19          # max serialized mark string length
-_PREFIX_BYTES = 4096
+_install_lock = threading.Lock()
+_MAX_SOURCE_BYTES, _MAX_MARK_STR, _PREFIX_BYTES = 1 << 18, 1 << 19, 4096
+
+
+class _CallableWrapper:
+    """Non-descriptor callable wrapper matching nanobind.nb_func."""
+
+    def __init__(self, wrapped, orig=None):
+        self._wrapped = wrapped
+        for attr in ("__name__", "__qualname__", "__doc__", "__module__"):
+            if (val := getattr(orig, attr, None)) is not None:
+                with contextlib.suppress(Exception):
+                    setattr(self, attr, val)
+
+    def __call__(self, *args, **kwargs):
+        return self._wrapped(*args, **kwargs)
+
+
+def _mark_wrapped(orig, fn):
+    w = functools.wraps(orig)(fn)
+    w._airlean_wrapped = True  # type: ignore[attr-defined]
+    return w
 
 _FACTORY_ARGS = ("name", "input_names", "output_names", "source", "header", "ensure_row_contiguous")
 _CALL_ARGS = ("inputs", "output_shapes", "output_dtypes", "grid", "threadgroup")
@@ -118,7 +138,7 @@ def _wrap_tracer(mx, attr: str, pos: int) -> None:
     """Make mx.<attr>, which traces its function argument at position `pos`, trace it through
     _traced."""
     orig = getattr(mx, attr, None)
-    if orig is None:
+    if orig is None or getattr(orig, "_airlean_wrapped", False):
         return
 
     def api(*args, **kwargs):
@@ -127,14 +147,14 @@ def _wrap_tracer(mx, attr: str, pos: int) -> None:
         elif callable(kwargs.get("fun")):
             kwargs["fun"] = _traced(kwargs["fun"])
         return orig(*args, **kwargs)
-    setattr(mx, attr, functools.wraps(orig)(api))
+    setattr(mx, attr, _mark_wrapped(orig, api))
 
 
 def _wrap_import(mx, mark) -> None:
     """Make each call of a function mx.import_function loaded write an `airlean:args` mark
     without extents. With return_metadata=True it returns (function, metadata)."""
     load = getattr(mx, "import_function", None)
-    if load is None:
+    if load is None or getattr(load, "_airlean_wrapped", False):
         return
 
     def import_function(*args, **kwargs):
@@ -144,8 +164,9 @@ def _wrap_import(mx, mark) -> None:
         def imported(*a, **kw):
             _write(mark, "args", {"name": None, "grid": None, "args": None})
             return fun(*a, **kw)
-        return (imported, *got[1:]) if isinstance(got, tuple) else imported
-    mx.import_function = functools.wraps(load)(import_function)
+        wrapped_fun = _CallableWrapper(imported, fun)
+        return (wrapped_fun, *got[1:]) if isinstance(got, tuple) else wrapped_fun
+    mx.import_function = _mark_wrapped(load, import_function)
 
 
 def _call_record(mx, info, args, kwargs) -> dict:
@@ -175,7 +196,7 @@ def _wrap_evals(mx, mark, site) -> None:
 
     def wrap(owner, attr: str, via: str) -> None:
         orig = getattr(owner, attr, None)
-        if orig is None:
+        if orig is None or getattr(orig, "_airlean_wrapped", False):
             return
 
         def evaluated(*args, **kwargs):
@@ -186,7 +207,7 @@ def _wrap_evals(mx, mark, site) -> None:
                 s1 = seq()
                 if s1 > s0 >= 0:
                     site.write(mark, s0, s1, via=via)
-        setattr(owner, attr, functools.wraps(orig)(evaluated))
+        setattr(owner, attr, _mark_wrapped(orig, evaluated))
 
     for owner, attr, via in (
         (mx, "eval", "mx.eval"),
@@ -208,68 +229,76 @@ def _wrap_evals(mx, mark, site) -> None:
 
 def install() -> bool:
     global _installed
-    if _installed:
-        return True
-    import mlx.core as mx
-    mark = _mark()                       # AttributeError: the recorder dylib is not loaded
-    make = mx.fast.metal_kernel
+    with _install_lock:
+        if _installed:
+            return True
+        import mlx.core as mx
+        if getattr(mx, "_airlean_mlx_installed", False):
+            _installed = True
+            return True
+        mark, make = _mark(), mx.fast.metal_kernel
+        if getattr(make, "_airlean_wrapped", False):
+            _installed = True
+            return True
 
-    def metal_kernel(*args, **kwargs):
-        kernel = make(*args, **kwargs)
-        try:
-            a = _bound(_FACTORY_ARGS, args, kwargs)
-            src = a.get("source")
-            src_trunc = isinstance(src, str) and len(src) > _MAX_SOURCE_BYTES
-            info = {"name": str(a["name"]), "inputs": [str(x) for x in a["input_names"]],
+        def metal_kernel(*args, **kwargs):
+            kernel = make(*args, **kwargs)
+            try:
+                a = _bound(_FACTORY_ARGS, args, kwargs)
+                src = a.get("source")
+                src_trunc = isinstance(src, str) and len(src) > _MAX_SOURCE_BYTES
+                info = {
+                    "name": str(a["name"]), "inputs": [str(x) for x in a["input_names"]],
                     "outputs": [str(x) for x in a["output_names"]],
                     "contiguous": bool(a.get("ensure_row_contiguous", True)),
                     "source": (src[:_PREFIX_BYTES] if src_trunc else src) if isinstance(src, str) and src else None,
-                    "source_sha256": hashlib.sha256(src.encode("utf-8", errors="replace")).hexdigest() if src_trunc else None,
-                    "source_len": len(src) if isinstance(src, str) else 0,
-                    "truncated": src_trunc}
-        except Exception:  # noqa: BLE001 - unknown kernel: its calls stop every extent
-            info = None
-        else:
-            made(mark, a.get("source"))
-
-        def call(*args, **kwargs):
-            try:
-                rec = _call_record(mx, info, args, kwargs)
-            except Exception:  # noqa: BLE001
-                rec = {"name": info and info["name"], "grid": None, "args": None}
-            _write(mark, "args", rec)
-            if info is not None and info.get("source"):
-                kcall = {
-                    "api": "metal_kernel",
-                    "name": info["name"],
-                    "source": info["source"],
-                    "lazy": True,
-                    "traced": bool(getattr(_tracing, "depth", 0)),
+                    "source_sha256": (
+                        hashlib.sha256(src.encode("utf-8", errors="replace")).hexdigest() if src_trunc else None
+                    ),
+                    "source_len": len(src) if isinstance(src, str) else 0, "truncated": src_trunc,
                 }
-                if info.get("truncated") or not _serialized_fits("kcall", kcall):
-                    src_full = info["source"]
-                    kcall["source"] = src_full[:_PREFIX_BYTES]
-                    kcall["truncated"] = True
-                    kcall["source_sha256"] = info.get("source_sha256") or hashlib.sha256(
-                        src_full.encode("utf-8", errors="replace")
-                    ).hexdigest()
-                    kcall["source_len"] = info.get("source_len") or len(src_full)
-                _write(mark, "kcall", kcall)
-            return kernel(*args, **kwargs)
-        return call
+            except Exception:  # noqa: BLE001
+                info = None
+            else:
+                made(mark, a.get("source"))
 
-    for attr, pos in (("compile", 0), ("export_function", 1), ("exporter", 1)):
-        _wrap_tracer(mx, attr, pos)
-    _wrap_import(mx, mark)
-    mx.fast.metal_kernel = functools.wraps(make)(metal_kernel)
-    site = sys.modules.get("_airlean_site")
-    if site is not None:
-        try:
-            _wrap_evals(mx, mark, site)
-        except Exception as e:  # noqa: BLE001 - only the lines are lost
-            sys.stderr.write(f"[mtlrec] mlx evaluation lines disabled: {type(e).__name__}: {e}\n")
-    _installed = True
-    return True
+            def call(*args, **kwargs):
+                try:
+                    rec = _call_record(mx, info, args, kwargs)
+                except Exception:  # noqa: BLE001
+                    rec = {"name": info and info["name"], "grid": None, "args": None}
+                _write(mark, "args", rec)
+                if info is not None and (src_full := info.get("source")):
+                    kcall = {
+                        "api": "metal_kernel", "name": info["name"], "source": src_full,
+                        "lazy": True, "traced": bool(getattr(_tracing, "depth", 0)),
+                    }
+                    if info.get("truncated") or not _serialized_fits("kcall", kcall):
+                        sha = info.get("source_sha256") or hashlib.sha256(
+                            src_full.encode("utf-8", errors="replace")
+                        ).hexdigest()
+                        kcall.update(
+                            source=src_full[:_PREFIX_BYTES], truncated=True, source_sha256=sha,
+                            source_len=info.get("source_len") or len(src_full),
+                        )
+                    _write(mark, "kcall", kcall)
+                return kernel(*args, **kwargs)
+            return _CallableWrapper(call, kernel)
+
+        with contextlib.suppress(Exception):
+            mx._airlean_mlx_installed = True
+        for attr, pos in (("compile", 0), ("export_function", 1), ("exporter", 1)):
+            _wrap_tracer(mx, attr, pos)
+        _wrap_import(mx, mark)
+        mx.fast.metal_kernel = _mark_wrapped(make, metal_kernel)
+        site = sys.modules.get("_airlean_site")
+        if site is not None:
+            try:
+                _wrap_evals(mx, mark, site)
+            except Exception as e:  # noqa: BLE001 - only the lines are lost
+                sys.stderr.write(f"[mtlrec] mlx evaluation lines disabled: {type(e).__name__}: {e}\n")
+        _installed = True
+        return True
 
 
 def install_safely() -> None:

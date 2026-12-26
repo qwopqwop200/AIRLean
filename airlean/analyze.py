@@ -40,7 +40,16 @@ RECORDER_VARS = ("DYLD_INSERT_LIBRARIES", "MTLREC_OUT", "MTLREC_TORCH_EXTENTS")
 
 
 def _b64_decode(val: Any) -> bytes | None:
-    return val if isinstance(val, bytes) else (base64.b64decode(val) if isinstance(val, str) and val else None)
+    if isinstance(val, (bytes, bytearray)):
+        return bytes(val)
+    return base64.b64decode(val, validate=True) if isinstance(val, str) else None
+
+
+def _pid_of_origin(origin: str) -> int:
+    return next(
+        (int(w[8:]) for w in origin.split(" ") if w.startswith("rec:pid=") and w[8:].isascii() and w[8:].isdigit()),
+        0,
+    )
 
 
 def _b64_encode(val: bytes | None) -> str | None:
@@ -49,6 +58,18 @@ def _b64_encode(val: bytes | None) -> str | None:
 
 def _opt_int(val: Any) -> int | None:
     return None if val is None else int(val)
+
+
+_BUF_KEYS = frozenset(
+    "index length offset buffer_id alloc_length data data_b64 data_valid logical_length gpu_address "
+    "data_before data_before_b64 extent extent_src".split()
+)
+_BYTES_KEYS = frozenset(("index", "data", "attribute_stride"))
+_DISPATCH_KEYS = frozenset(
+    "kernel library_kind library_path source compile_options function_constants dispatch_kind grid "
+    "threads_per_threadgroup threadgroup_memory buffers bytes_args origin seq command_buffer pid "
+    "epoch resources pointer_fixups nil_buffers".split()
+)
 
 
 @dataclass
@@ -78,9 +99,9 @@ class BufferBinding:
             "gpu_address": self.gpu_address,
         }
         if self.data is not None:
-            d["data_b64"] = _b64_encode(self.data)
+            d["data"] = _b64_encode(self.data)
         if self.data_before is not None:
-            d["data_before_b64"] = _b64_encode(self.data_before)
+            d["data_before"] = _b64_encode(self.data_before)
         if self.extent is not None:
             d["extent"] = list(self.extent)
         if self.extent_src is not None:
@@ -90,14 +111,17 @@ class BufferBinding:
     @classmethod
     def _from_dict(cls, b: dict[str, Any]) -> BufferBinding:
         ext = b.get("extent")
+        raw_data = b["data_b64"] if b.get("data_b64") is not None else b.get("data")
+        raw_before = b["data_before_b64"] if b.get("data_before_b64") is not None else b.get("data_before")
         return cls(
             index=int(b.get("index", 0)), length=int(b.get("length", 0)), offset=int(b.get("offset", 0)),
             buffer_id=str(b.get("buffer_id") or ""), alloc_length=_opt_int(b.get("alloc_length")),
-            data=_b64_decode(b.get("data_b64") or b.get("data")), data_valid=bool(b.get("data_valid", False)),
+            data=_b64_decode(raw_data), data_valid=bool(b.get("data_valid", False)),
             logical_length=_opt_int(b.get("logical_length")), gpu_address=_opt_int(b.get("gpu_address")),
-            data_before=_b64_decode(b.get("data_before_b64")),
+            data_before=_b64_decode(raw_before),
             extent=(int(ext[0]), int(ext[1])) if isinstance(ext, list) and len(ext) == 2 else None,
             extent_src=b.get("extent_src"),
+            extra={k: v for k, v in b.items() if k not in _BUF_KEYS},
         )
 
 
@@ -105,6 +129,8 @@ class BufferBinding:
 class BytesBinding:
     index: int
     data: bytes
+    attribute_stride: int | None = None
+    extra: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
@@ -162,7 +188,11 @@ class Dispatch:
             "threads_per_threadgroup": list(self.threads_per_threadgroup),
             "threadgroup_memory": self.threadgroup_memory,
             "buffers": [b._to_dict() for b in self.buffers],
-            "bytes_args": [{"index": b.index, "data": _b64_encode(b.data) or ""} for b in self.bytes_args],
+            "bytes_args": [
+                {**b.extra, "index": b.index, "data": _b64_encode(b.data) or "",
+                 **({"attribute_stride": b.attribute_stride} if b.attribute_stride is not None else {})}
+                for b in self.bytes_args
+            ],
             "origin": self.origin, "seq": self.seq, "command_buffer": self.command_buffer,
             "pid": self.pid, "epoch": self.epoch, "resources": [r._to_dict() for r in self.resources],
             "pointer_fixups": self.pointer_fixups, "nil_buffers": self.nil_buffers,
@@ -176,6 +206,11 @@ class Dispatch:
         if "kernel" not in raw:
             raise ValueError("dispatch JSON must be an object with 'kernel'")
         dim3 = lambda v: tuple(([int(x) for x in (v or [1, 1, 1])][:3] + [1, 1, 1])[:3])
+        tgm = raw.get("threadgroup_memory")
+        if tgm is not None and not isinstance(tgm, dict):
+            raise TypeError("threadgroup_memory must be a dict")
+        origin = str(raw.get("origin") or "")
+        pid = int(raw["pid"]) if raw.get("pid") is not None else _pid_of_origin(origin)
         return cls(
             kernel=str(raw["kernel"]), library_kind=str(raw.get("library_kind") or "source"),
             library_path=raw.get("library_path"), source=raw.get("source"),
@@ -183,18 +218,20 @@ class Dispatch:
             function_constants=dict(raw.get("function_constants") or {}),
             dispatch_kind=str(raw.get("dispatch_kind") or "threads"),
             grid=dim3(raw.get("grid")), threads_per_threadgroup=dim3(raw.get("threads_per_threadgroup")),
-            threadgroup_memory={str(k): int(v) for k, v in (raw.get("threadgroup_memory") or {}).items()},
+            threadgroup_memory={str(k): int(v) for k, v in (tgm or {}).items()},
             buffers=[BufferBinding._from_dict(b) for b in (raw.get("buffers") or []) if isinstance(b, dict)],
             bytes_args=[
-                BytesBinding(int(x["index"]), _b64_decode(x.get("data")) or b"")
-                for x in (raw.get("bytes_args") or []) if isinstance(x, dict)
+                BytesBinding(int(x["index"]), _b64_decode(x.get("data")) or b"", _opt_int(x.get("attribute_stride")),
+                             {k: v for k, v in x.items() if k not in _BYTES_KEYS})
+                for x in (raw.get("bytes_args") or []) if isinstance(x, dict) and "index" in x
             ],
-            origin=str(raw.get("origin") or ""), seq=int(raw.get("seq") or 0),
-            command_buffer=int(raw.get("command_buffer") or 0), pid=int(raw.get("pid") or 0),
+            origin=origin, seq=int(raw.get("seq") or 0),
+            command_buffer=int(raw.get("command_buffer") or 0), pid=pid,
             epoch=int(raw.get("epoch") or 0),
             resources=[BufferBinding._from_dict(r) for r in (raw.get("resources") or []) if isinstance(r, dict)],
             pointer_fixups=list(raw.get("pointer_fixups") or []),
             nil_buffers=[int(x) for x in (raw.get("nil_buffers") or [])],
+            extra={k: v for k, v in raw.items() if k not in _DISPATCH_KEYS},
         )
 
     @classmethod
@@ -210,16 +247,17 @@ def load_jsonl(path: str, notes: list | None = None) -> list[Dispatch]:
     if not p.is_file():
         return []
     out: list[Dispatch] = []
-    for lineno, line in enumerate(p.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
-        if not (s := line.strip()):
-            continue
-        try:
-            raw = json.loads(s)
-            if isinstance(raw, dict) and "kernel" in raw:
-                out.append(Dispatch._from_dict(raw))
-        except (TypeError, ValueError) as exc:
-            if notes is not None:
-                notes.append(f"{p.name}:{lineno}: skipped ({exc})")
+    with p.open("r", encoding="utf-8", errors="replace") as fh:
+        for lineno, line in enumerate(fh, 1):
+            if not (s := line.strip()):
+                continue
+            try:
+                raw = json.loads(s)
+                if isinstance(raw, dict) and "kernel" in raw:
+                    out.append(Dispatch._from_dict(raw))
+            except (TypeError, ValueError) as exc:
+                if notes is not None:
+                    notes.append(f"{p.name}:{lineno}: skipped ({exc})")
     return out
 
 
@@ -278,7 +316,9 @@ class Coverage:
         return (self.full / self.launches) if self.launches else 1.0
 
     def none_analysed(self) -> bool:
-        return self.launches > 0 and self.full == 0 and not self.sampled and not self.time_limited
+        return self.launches > 0 and not (
+            self.full or self.sampled or self.time_limited or self.generated or self.represented
+        )
 
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)
@@ -352,6 +392,14 @@ def _coverage_list(val: Any, prefix: str) -> list[str]:
     return [str(x) for x in val] if isinstance(val, (list, tuple)) else []
 
 
+def _parse_thread(v: Any) -> tuple[Any, ...] | None:
+    if not isinstance(v, (list, tuple)) or not v:
+        return None
+    if len(v) == 2 and all(isinstance(x, (list, tuple)) for x in v):
+        return tuple(tuple(x) for x in v)
+    return tuple(v) if all(not isinstance(x, (list, tuple, dict)) for x in v) else None
+
+
 def _parse_finding(raw: dict[str, Any]) -> Finding:
     details = dict(raw["details"]) if isinstance(raw.get("details"), dict) else {}
     for k in ("fingerprint", "rule", "air_anchor", "source", "seq", "owner", "group", "suppressed_bool"):
@@ -361,37 +409,46 @@ def _parse_finding(raw: dict[str, Any]) -> Finding:
         sup_val, sup_bool = raw.get("suppressed"), bool(raw.get("suppressed_bool"))
         if sup_val or sup_bool or "suppressed" in raw:
             details["suppressed"] = sup_val if sup_val else (True if sup_bool else sup_val)
-    pair = lambda v: tuple(tuple(x) for x in v) if isinstance(v, list) and len(v) == 2 else None
     return Finding(
-        kind=str(raw.get("kind", "")), tier=str(raw.get("tier", "suspect")),
-        kernel=str(raw.get("kernel", "")), message=str(raw.get("message", "")),
+        kind=str(raw.get("kind") or ""), tier=str(raw.get("tier") or "suspect"),
+        kernel=str(raw.get("kernel") or ""), message=str(raw.get("message") or ""),
         line=int(raw.get("line") or 0), src=str(raw.get("src") or ""),
-        thread=pair(raw.get("thread")), other_thread=pair(raw.get("other_thread")),
+        thread=_parse_thread(raw.get("thread")), other_thread=_parse_thread(raw.get("other_thread")),
         address=raw.get("address"), dispatch_origin=str(raw.get("dispatch_origin") or ""), details=details,
     )
 
 
 def _analysis_from_json(doc: dict[str, Any], ds: list[Dispatch], o: Options) -> Analysis:
     c = doc.get("coverage") or {}
+    inter = c.get("inter_dispatch")
+    gpu_val = c.get("gpu_validation")
     cov = Coverage(
-        launches=int(c.get("launches", len(ds)) or 0), full=int(c.get("full") or 0),
+        launches=int(c["launches"]) if c.get("launches") is not None else len(ds), full=int(c.get("full") or 0),
         sampled=_coverage_list(c.get("sampled"), "sampled"),
         time_limited=_coverage_list(c.get("time_limited"), "time_limited"),
-        generated=int(c.get("generated_inputs", c.get("generated")) or 0),
-        represented=int(c.get("represented") or 0), from_cache=int(c.get("from_cache") or 0),
-        apple_replayed=int(c.get("apple_replayed") or 0),
+        generated=int(c.get("generated_inputs", c.get("generated")) or 0), represented=int(c.get("represented") or 0),
+        from_cache=int(c.get("from_cache") or 0), apple_replayed=int(c.get("apple_replayed") or 0),
         not_analysed=dict(c.get("not_analysed") or {}), apple_not_replayed=dict(c.get("apple_not_replayed") or {}),
-        inter_dispatch=str(c.get("inter_dispatch", "off" if not o.hazard else "checked")),
-        gpu_validation=str(c.get("gpu_validation", "off" if not o.gpu else "on")),
+        replay_failed=dict(c.get("replay_failed") or {}), lean_cannot_check=dict(c.get("lean_cannot_check") or {}),
+        lean_no_checker=dict(c.get("lean_no_checker") or {}),
+        inter_dispatch=str(inter) if inter is not None else ("off" if not o.hazard else "checked"),
+        gpu_validation=(
+            str(gpu_val) if gpu_val is not None else ("off" if not o.gpu or os.environ.get("AIRLEAN_NO_GPU") else "on")
+        ),
         recording=list(c.get("recording") or []), recorder=list(c.get("recorder") or []),
         recorder_counts=dict(c.get("recorder_counts") or {}), crashed=bool(c.get("crashed", False)),
+    )
+    rec_info = doc.get("recording_info")
+    kset = {d.kernel for d in ds if d.kernel} or (
+        {str(k["kernel"]) for k in rec_info["kernels"] if isinstance(k, dict) and k.get("kernel")}
+        if isinstance(rec_info, dict) and isinstance(rec_info.get("kernels"), list) else set()
     )
     return Analysis(
         findings=[_parse_finding(f) for f in (doc.get("findings") or []) if isinstance(f, dict)],
         stats=dict(doc.get("stats") or {}),
         not_analysed=[(str(x[0]), str(x[1])) for x in (doc.get("not_analysed") or []) if isinstance(x, (list, tuple)) and len(x) == 2],
         status=RunStatus(tool_failures=list(doc.get("tool_failures") or []), untrusted=list(doc.get("untrusted") or [])),
-        coverage=cov, kernels=sorted({d.kernel for d in ds if d.kernel}),
+        coverage=cov, kernels=sorted(kset),
     )
 
 
@@ -401,12 +458,20 @@ def run_pipeline(ds: list[Dispatch], rec: str | Path | None = None, opts: Option
     bin_path = leanexe.require(leanexe.PROD_BIN, "the native analysis pipeline")
     tmp_ctx: tempfile.TemporaryDirectory[str] | None = None
     if rec is not None and Path(rec).is_file():
-        rec_path = Path(rec)
+        rec_path = Path(rec).resolve()
+    elif rec is not None and not ds:
+        raise ToolError(f"recording file not found: {rec}")
     else:
         tmp_ctx = tempfile.TemporaryDirectory(prefix="airlean-pipe-")
         rec_path = Path(tmp_ctx.name) / "dispatches.jsonl"
         rec_path.write_text("".join(d.to_json() + "\n" for d in ds), encoding="utf-8")
-        rec_path.with_name(rec_path.name + ".meta.jsonl").write_text('{"phase":"start","pid":0,"epoch":0}\n', encoding="utf-8")
+        images = sorted({(d.pid, d.epoch) for d in ds}) or [(0, 0)]
+        meta_lines = "".join(
+            f'{{"phase":"start","pid":{pid},"epoch":{ep},"requires":["snapshot-validity"]}}\n'
+            f'{{"phase":"exit","pid":{pid},"epoch":{ep}}}\n'
+            for pid, ep in images
+        )
+        rec_path.with_name(rec_path.name + ".meta.jsonl").write_text(meta_lines, encoding="utf-8")
     try:
         argv = [str(bin_path), "cli", "analyze", str(rec_path), "--json"]
         if not o.gpu or os.environ.get("AIRLEAN_NO_GPU"):
@@ -420,21 +485,21 @@ def run_pipeline(ds: list[Dispatch], rec: str | Path | None = None, opts: Option
         if o.max_per_kernel:
             argv.extend(["--max-per-kernel", str(o.max_per_kernel)])
         if o.suppress:
-            argv.extend(["--suppress", str(o.suppress)])
-        for k in o.kernels:
-            argv.extend(["--kernel", str(k)])
-        for k in o.skip_kernels:
-            argv.extend(["--skip-kernel", str(k)])
+            argv.extend(["--suppress", str(Path(o.suppress).resolve())])
+        if ks := [str(k) for k in o.kernels if str(k)]:
+            argv.extend(["--kernel", "|".join(ks)])
+        if sks := [str(k) for k in o.skip_kernels if str(k)]:
+            argv.extend(["--skip-kernel", "|".join(sks)])
         env = {k: v for k, v in os.environ.items() if not k.startswith(("DYLD_", "MTLREC_"))}
         env.setdefault("LEAN_ABORT_ON_PANIC", "1")
-        proc = subprocess.run(argv, capture_output=True, text=True, env=env)
+        proc = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8", errors="replace", env=env)
         raw = proc.stdout.strip()
-        if proc.returncode not in (0, 1, 3, 4) or (proc.returncode == 4 and not raw):
+        if proc.returncode not in (0, 1, 3, 4) or (proc.returncode != 0 and not raw):
             raise ToolError(proc.stderr.strip() or raw or f"native Lean pipeline failed (exit {proc.returncode})")
         if not raw:
             return Analysis(coverage=Coverage(launches=len(ds)))
         try:
-            doc = json.loads(raw.splitlines()[-1])
+            doc = json.loads(raw.split("\n")[-1])
         except json.JSONDecodeError as exc:
             raise ToolError(f"native Lean pipeline returned invalid JSON: {exc}") from exc
         if not isinstance(doc, dict):

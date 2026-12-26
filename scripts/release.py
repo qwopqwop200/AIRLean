@@ -57,7 +57,10 @@ STATIC = {"-lleancpp", "-lInit", "-lStd", "-lLean", "-lleanrt", "-lLake", "-lgmp
 def lake_link(name: str) -> tuple[Path, list]:
     """(the Lean toolchain, the arguments) of lake's link of executable `name` (NAME.rsp)."""
     rsp = leanexe.BIN / f"{name}.rsp"
-    args = shlex.split(rsp.read_text(encoding="utf-8"))
+    try:
+        args = shlex.split(rsp.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        raise ToolError(f"failed reading {rsp}: {e}") from e
     try:
         idx = args.index("--sysroot")
     except ValueError as e:
@@ -65,6 +68,17 @@ def lake_link(name: str) -> tuple[Path, list]:
     if idx + 1 >= len(args):
         raise ToolError(f"{rsp} has --sysroot without a value")
     return Path(args[idx + 1]), args
+
+
+def _run_build_tool(cmd: list[str], out: Path, label: str, *, cwd: Path | None = None) -> None:
+    try:
+        r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True)
+    except OSError as e:
+        out.unlink(missing_ok=True)
+        raise ToolError(f"invoking {cmd[0]} for {label} failed: {e}") from e
+    if r.returncode:
+        out.unlink(missing_ok=True)
+        raise ToolError(f"{label} failed: {r.stderr[-1000:]}")
 
 
 def relink(name: str, out: Path) -> None:
@@ -75,14 +89,12 @@ def relink(name: str, out: Path) -> None:
     if not any(a.startswith("-mmacosx-version-min=") for a in args):
         extra.append("-mmacosx-version-min=15.0")
     args = [a for a in args if a not in STATIC] + extra
-    r = subprocess.run([str(toolchain / "bin" / "clang"), "-o", str(out), *args], capture_output=True,
-                       text=True)
-    if r.returncode:
-        raise ToolError(f"linking {name} against {leanexe.SHARED} failed: {r.stderr[-1000:]}")
+    _run_build_tool([str(toolchain / "bin" / "clang"), "-o", str(out), *args], out, f"linking {name} against {leanexe.SHARED}")
     if (toolchain / "bin" / "lean").is_file() and platform.system() == "Darwin":
-        st = subprocess.run(["strip", "-x", str(out)], capture_output=True, text=True)
-        if st.returncode:
-            raise ToolError(f"stripping {name} failed: {st.stderr[-1000:]}")
+        if not Path("/usr/bin/strip").is_file():
+            out.unlink(missing_ok=True)
+            raise ToolError("Apple system strip not found at /usr/bin/strip")
+        _run_build_tool(["/usr/bin/strip", "-x", str(out)], out, f"stripping {name}")
 
 
 def _verify_arm64_macho(path: Path) -> None:
@@ -166,13 +178,18 @@ def bundle(dest: Path, names: tuple[str, ...] | None = None) -> None:
         h = leanexe.host_bin(name)
         if h not in hosts:
             hosts.append(h)
+    if not hosts:
+        raise ToolError("no Lean executables to bundle")
+    toolchain, _ = lake_link(hosts[0])
+    shared_src = toolchain / "lib" / "lean" / leanexe.SHARED
+    if not shared_src.is_file():
+        raise ToolError(f"missing Lean shared library: {shared_src}")
     for p in leanexe._sources(leanexe.LEAN):
         q = dest / "src" / p.relative_to(leanexe.LEAN)
         q.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(p, q)
     (dest / "lib").mkdir(parents=True, exist_ok=True)
-    toolchain, _ = lake_link(hosts[0])
-    shutil.copyfile(toolchain / "lib" / "lean" / leanexe.SHARED, dest / "lib" / leanexe.SHARED)
+    shutil.copyfile(shared_src, dest / "lib" / leanexe.SHARED)
     (dest / "bin").mkdir(parents=True, exist_ok=True)
     for host in hosts:
         exe = dest / "bin" / host
@@ -191,6 +208,18 @@ def bundle(dest: Path, names: tuple[str, ...] | None = None) -> None:
     if not cad_sha:
         raise ToolError(f"failed to compute SHA-256 for {cad_dst}")
     (dest / "bin" / "cadical.airlean").write_text(cad_sha + "\n")
+    metal_src = REPO / "lean" / "ffi" / "metal_host.m"
+    if real_toolchain and platform.system() == "Darwin" and metal_src.is_file():
+        if not Path("/usr/bin/clang").is_file():
+            raise ToolError("Apple system clang not found at /usr/bin/clang")
+        mh_dst = dest / "bin" / "airlean-metal-host"
+        _run_build_tool(
+            ["/usr/bin/clang", "-fobjc-arc", "-O2", "-Wall", "-Wextra", "-Werror", "-mmacosx-version-min=15.0",
+             "-framework", "Foundation", "-framework", "Metal", "lean/ffi/metal_host.m", "-o", str(mh_dst)],
+            mh_dst, "compiling airlean-metal-host", cwd=REPO,
+        )
+        _verify_arm64_macho(mh_dst)
+        mh_dst.chmod(0o755)
     # Bundle third-party license notices for the shipped Lean runtime (Apache-2.0 / LGPL-3.0 GMP /
     # MIT libuv) and CaDiCaL (MIT) inside the macOS arm64 platform wheel.
     lic_dst = dest / "licenses"
@@ -226,29 +255,23 @@ def verify_reproducible(names: tuple[str, ...] | None = None) -> dict[str, str]:
         })
         rels = (
             [f"lib/{leanexe.SHARED}", "bin/cadical", "bin/cadical.airlean"]
+            + (["bin/airlean-metal-host"] if any((d / "bin" / "airlean-metal-host").is_file() for d in (d1, d2)) else [])
             + [f"bin/{h}" for h in hosts]
             + [f"bin/{h}.airlean" for h in hosts]
             + [f"bin/{s}" for s in shims]
             + lic_rels
         )
+
+        src_rels = sorted({str(p.relative_to(d)) for d in (d1, d2) for p in (d / "src").rglob("*") if p.is_file()})
         diffs = []
-        for rel in rels:
-            h1 = leanexe.file_sha256(d1 / rel)
-            h2 = leanexe.file_sha256(d2 / rel)
-            hashes[rel] = h1
-            if not h1 or h1 != h2:
-                diffs.append(f"{rel}: {h1[:16]} != {h2[:16]}")
-        src_rels = sorted({
-            str(p.relative_to(d))
-            for d in (d1, d2)
-            for p in (d / "src").rglob("*")
-            if p.is_file()
-        })
-        for rel in src_rels:
-            h1 = leanexe.file_sha256(d1 / rel)
-            h2 = leanexe.file_sha256(d2 / rel)
-            if not h1 or h1 != h2:
-                diffs.append(f"{rel}: {h1[:16]} != {h2[:16]}")
+        for idx, group in enumerate((rels, src_rels)):
+            for rel in group:
+                h1 = leanexe.file_sha256(d1 / rel) if (d1 / rel).is_file() else ""
+                h2 = leanexe.file_sha256(d2 / rel) if (d2 / rel).is_file() else ""
+                if idx == 0:
+                    hashes[rel] = h1
+                if not h1 or not h2 or h1 != h2:
+                    diffs.append(f"{rel}: {h1[:16] or '<missing>'} != {h2[:16] or '<missing>'}")
         if diffs:
             raise ToolError("reproducibility check failed: " + "; ".join(diffs))
         return hashes
@@ -371,7 +394,7 @@ def canonicalize_wheel(wheel_path: Path, source_date_epoch: int) -> Path:
     """Rewrite `wheel_path` with sorted entries, deterministic DOS timestamp from
     `SOURCE_DATE_EPOCH`, normalized UNIX permissions, and fresh RECORD digests so repeated
     builds from the same commit are byte-identical."""
-    dt = datetime.datetime.fromtimestamp(max(source_date_epoch, 315532800), tz=datetime.UTC)
+    dt = datetime.datetime.fromtimestamp(min(max(source_date_epoch, 315532800), 4354819198), tz=datetime.UTC)
     dos_time = (dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second - (dt.second % 2))
     tmp_out = wheel_path.with_suffix(".whl.repro.tmp")
     with zipfile.ZipFile(wheel_path, "r") as zin:
@@ -389,40 +412,43 @@ def canonicalize_wheel(wheel_path: Path, source_date_epoch: int) -> Path:
             )
             entries.append((info.filename, data, 0o100755 if is_exec else 0o100644))
     record_rows = []
-    with zipfile.ZipFile(tmp_out, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zout:
-        for fname, data, attr in entries:
-            zi = zipfile.ZipInfo(fname, date_time=dos_time)
-            zi.compress_type = zipfile.ZIP_DEFLATED
-            zi.create_system = 3  # UNIX
-            zi.external_attr = attr << 16
-            zout.writestr(zi, data)
-            digest = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).rstrip(b"=").decode("ascii")
-            record_rows.append(f"{fname},sha256={digest},{len(data)}")
-        if record_name:
-            record_rows.append(f"{record_name},,")
-            rec_data = ("\n".join(record_rows) + "\n").encode("utf-8")
-            zi = zipfile.ZipInfo(record_name, date_time=dos_time)
-            zi.compress_type = zipfile.ZIP_DEFLATED
-            zi.create_system = 3
-            zi.external_attr = 0o100644 << 16
-            zout.writestr(zi, rec_data)
-    os.replace(tmp_out, wheel_path)
+    try:
+        with zipfile.ZipFile(tmp_out, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zout:
+            for fname, data, attr in entries:
+                zi = zipfile.ZipInfo(fname, date_time=dos_time)
+                zi.compress_type = zipfile.ZIP_DEFLATED
+                zi.create_system = 3  # UNIX
+                zi.external_attr = attr << 16
+                zout.writestr(zi, data, compresslevel=9)
+                digest = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).rstrip(b"=").decode("ascii")
+                record_rows.append(f"{fname},sha256={digest},{len(data)}")
+            if record_name:
+                record_rows.append(f"{record_name},,")
+                rec_data = ("\n".join(record_rows) + "\n").encode("utf-8")
+                zi = zipfile.ZipInfo(record_name, date_time=dos_time)
+                zi.compress_type = zipfile.ZIP_DEFLATED
+                zi.create_system = 3
+                zi.external_attr = 0o100644 << 16
+                zout.writestr(zi, rec_data, compresslevel=9)
+        os.replace(tmp_out, wheel_path)
+    except BaseException:
+        tmp_out.unlink(missing_ok=True)
+        raise
     return wheel_path
 
 
 def _resolve_readme_ref(repo: Path, ver: str, explicit_ref: str | None = None) -> str:
-    """Pick the git ref used for PyPI README absolute links (v{ver} if tagged, else HEAD SHA)."""
+    """Pick the git ref used for PyPI README absolute links (v{ver} if tagged at HEAD, else HEAD SHA)."""
     if explicit_ref:
         return explicit_ref
     tag = f"v{ver}"
-    r = subprocess.run(["git", "-C", str(repo), "rev-parse", "-q", "--verify", f"refs/tags/{tag}"],
-                       capture_output=True, text=True)
-    if r.returncode == 0:
-        return tag
     r2 = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True)
-    if r2.returncode == 0 and r2.stdout.strip():
-        return r2.stdout.strip()
-    return tag
+    head_sha = r2.stdout.strip() if r2.returncode == 0 else ""
+    r = subprocess.run(["git", "-C", str(repo), "rev-parse", "-q", "--verify", f"refs/tags/{tag}^{{commit}}"],
+                       capture_output=True, text=True)
+    if r.returncode == 0 and head_sha and r.stdout.strip() == head_sha:
+        return tag
+    return head_sha or tag
 
 
 def main_wheel(argv: list) -> int:
@@ -454,7 +480,10 @@ def main_wheel(argv: list) -> int:
             ["git", "-C", str(REPO), "ls-files", "--others", "--exclude-standard", "-z", "lean"],
             capture_output=True, check=True,
         ).stdout
-        untracked_lean = []
+        tracked_lean = set(filter(None, subprocess.run(
+            ["git", "-C", str(REPO), "ls-files", "-z", "lean"], capture_output=True, check=True,
+        ).stdout.decode("utf-8", errors="replace").split("\0")))
+        untracked_lean: set[str] = set()
         for rel in untracked_raw.decode("utf-8", errors="replace").split("\0"):
             if not rel:
                 continue
@@ -462,10 +491,14 @@ def main_wheel(argv: list) -> int:
             if any(part.startswith(".") for part in rel_parts):
                 continue
             if rel.endswith(".lean") or (len(rel_parts) == 1 and rel_parts[0] in leanexe.LAKE_FILES):
-                untracked_lean.append(rel)
+                untracked_lean.add(rel)
+        for p in leanexe._sources(leanexe.LEAN):
+            rel = p.relative_to(REPO).as_posix()
+            if rel not in tracked_lean:
+                untracked_lean.add(rel)
         if untracked_lean:
             print(
-                "build_wheel: untracked Lean/lake files under lean/ (commit/remove them or pass --allow-dirty):\n"
+                "build_wheel: untracked/gitignored Lean/lake files under lean/ (commit/remove them or pass --allow-dirty):\n"
                 + "\n".join(sorted(untracked_lean)),
                 file=sys.stderr,
             )
@@ -524,6 +557,16 @@ def main_wheel(argv: list) -> int:
 
 # --- CycloneDX 1.5 SBOM & SHA-256 checksums (formerly scripts/generate_sbom.py) ---
 
+def _unique_named_files(files: Iterable[Path], ctx: str) -> list[Path]:
+    items = [p for p in sorted((Path(f) for f in files), key=lambda x: (x.name, str(x))) if p.is_file()]
+    seen: set[str] = set()
+    for p in items:
+        if p.name in seen:
+            raise ValueError(f"duplicate {ctx}: {p.name}")
+        seen.add(p.name)
+    return items
+
+
 def build_sbom(repo: Path = REPO, artifacts: Iterable[Path] = ()) -> dict:
     """Build a deterministic CycloneDX 1.5 JSON document for AIRLean (zero third-party runtime deps)."""
     project = tomllib.loads((repo / "pyproject.toml").read_text(encoding="utf-8"))["project"]
@@ -552,7 +595,7 @@ def build_sbom(repo: Path = REPO, artifacts: Iterable[Path] = ()) -> dict:
             "hashes": [{"alg": "SHA-256", "content": h.hexdigest()}],
         })
 
-    art_list = [a for a in sorted((Path(a) for a in artifacts), key=lambda p: p.name) if a.is_file()]
+    art_list = _unique_named_files(artifacts, "artifact basename in SBOM")
     multi_wheel = sum(1 for a in art_list if a.suffix == ".whl" and zipfile.is_zipfile(a)) > 1
     for art in art_list:
         components.append({
@@ -571,8 +614,11 @@ def build_sbom(repo: Path = REPO, artifacts: Iterable[Path] = ()) -> dict:
                     desc = (
                         "Bundled CaDiCaL SAT solver from Lean toolchain (proofs verified by Lean LRAT checker)"
                         if bname == "cadical" else (
-                            f"POSIX wrapper shim invoking bundled Lean 4 multicall binary ({bname})"
-                            if raw_member.startswith(b"#!/bin/sh\n") else f"Bundled Lean 4 multicall executable ({bname})"
+                            "Bundled Objective-C Metal host executable (airlean-metal-host)"
+                            if bname == "airlean-metal-host" else (
+                                f"POSIX wrapper shim invoking bundled Lean 4 multicall binary ({bname})"
+                                if raw_member.startswith(b"#!/bin/sh\n") else f"Bundled Lean 4 multicall executable ({bname})"
+                            )
                         )
                     )
                     entry: dict = {
@@ -598,18 +644,19 @@ def build_sbom(repo: Path = REPO, artifacts: Iterable[Path] = ()) -> dict:
     main_component: dict = {"type": "application", "bom-ref": main_ref, "name": name, "version": version, "purl": main_ref}
     if isinstance(license_id, str):
         main_component["licenses"] = [{"license": {"id": license_id}}]
+    required_refs = [c["bom-ref"] for c in components if c.get("scope") == "required" and "bom-ref" in c]
 
     body = {
         "bomFormat": "CycloneDX", "specVersion": "1.5", "version": 1,
         "metadata": {"component": main_component, "tools": {"components": [{"type": "application", "name": "scripts/release.py", "version": version}]}},
-        "components": components, "dependencies": [{"ref": main_ref, "dependsOn": []}],
+        "components": components, "dependencies": [{"ref": main_ref, "dependsOn": required_refs}],
     }
     digest = hashlib.sha256(json.dumps(body, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
     return {"bomFormat": body["bomFormat"], "specVersion": body["specVersion"], "serialNumber": f"urn:uuid:{uuid.uuid5(uuid.NAMESPACE_URL, digest)}", **{k: body[k] for k in ("version", "metadata", "components", "dependencies")}}
 
 
 def write_checksums(files: Iterable[Path], out: Path) -> str:
-    rows = [f"{leanexe.file_sha256(p)}  {p.name}" for p in sorted((Path(f) for f in files), key=lambda x: x.name) if p.is_file()]
+    rows = [f"{leanexe.file_sha256(p)}  {p.name}" for p in _unique_named_files(files, "filename in checksums")]
     text = ("\n".join(rows) + "\n") if rows else ""
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(text, encoding="utf-8")
@@ -637,11 +684,16 @@ def main_sbom(argv: list[str] | None = None) -> int:
     )
     args = ap.parse_args(argv)
 
-    exclude = {args.output.resolve()}
-    if args.checksums is not None:
-        exclude.add(args.checksums.resolve())
+    out_resolved = args.output.resolve()
+    cs_resolved = args.checksums.resolve() if args.checksums is not None else None
+    if cs_resolved == out_resolved:
+        print("error: --checksums cannot point to the same path as --output", file=sys.stderr)
+        return 2
+    seen_resolved = {out_resolved} | ({cs_resolved} if cs_resolved else set())
+    seen_names: dict[str, Path] = {args.output.name: out_resolved}
+    if cs_resolved is not None:
+        seen_names.setdefault(args.checksums.name, cs_resolved)
     arts: list[Path] = []
-    seen_resolved = set(exclude)
     for art_dir in args.artifacts_dir or ():
         if not art_dir.is_dir():
             print(f"error: artifacts directory not found: {art_dir}", file=sys.stderr)
@@ -652,9 +704,13 @@ def main_sbom(argv: list[str] | None = None) -> int:
             resolved = p.resolve()
             if resolved in seen_resolved:
                 continue
+            if p.name in seen_names:
+                print(f"error: duplicate artifact basename {p.name!r}: {seen_names[p.name]} vs {resolved}", file=sys.stderr)
+                return 2
             seen_resolved.add(resolved)
+            seen_names[p.name] = resolved
             arts.append(p)
-    arts.sort(key=lambda p: p.name)
+    arts.sort(key=lambda p: (p.name, str(p)))
 
     sbom = build_sbom(REPO, artifacts=arts)
     args.output.parent.mkdir(parents=True, exist_ok=True)

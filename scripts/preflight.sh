@@ -32,21 +32,36 @@ while [ "$#" -gt 0 ]; do
     *) echo "preflight: unknown argument: $1" >&2; exit 2 ;;
   esac
 done
-if [ -z "$ONLY" ] || [[ "$ONLY" == ,* ]] || [[ "$ONLY" == *, ]] || [[ "$ONLY" == *,,* ]]; then
+if [ -z "$ONLY" ] || [[ "$ONLY" == *$'\n'* ]] || [[ "$ONLY" == ,* ]] || [[ "$ONLY" == *, ]] || [[ "$ONLY" == *,,* ]]; then
   echo "preflight: --only must be a non-empty comma-separated list of checks, tests, recorder (got '$ONLY')" >&2
   exit 2
 fi
 IFS=',' read -r -a only_tokens <<< "$ONLY"
-for tok in "${only_tokens[@]}"; do
+for tok in ${only_tokens[@]+"${only_tokens[@]}"}; do
   case "$tok" in
     checks|tests|recorder) ;;
     *) echo "preflight: unknown --only section: '$tok' (expected checks, tests, recorder)" >&2; exit 2 ;;
   esac
 done
+if [ -z "$PYS" ] || [[ "$PYS" == *$'\n'* ]] || [[ "$PYS" == ,* ]] || [[ "$PYS" == *, ]] || [[ "$PYS" == *,,* ]] || [[ ! "$PYS" =~ ^[A-Za-z0-9._+-]+(,[A-Za-z0-9._+-]+)*$ ]]; then
+  echo "preflight: --py must be a non-empty comma-separated list of Python versions (got '$PYS')" >&2
+  exit 2
+fi
 want() { [[ ",$ONLY," == *",$1,"* ]]; }
 
 LOGS="$(mktemp -d)"
-trap 'rm -rf "$LOGS"' EXIT
+bg_pids=()
+RECORDER_TMP=""
+cleanup() {
+  local pid
+  for pid in ${bg_pids[@]+"${bg_pids[@]}"}; do
+    pkill -P "$pid" 2>/dev/null || true; kill "$pid" 2>/dev/null || true
+  done
+  bg_pids=()
+  rm -rf "$LOGS" ${RECORDER_TMP:+"$RECORDER_TMP"}
+  RECORDER_TMP=""
+}
+trap cleanup EXIT; trap 'cleanup; exit 130' INT; trap 'cleanup; exit 143' TERM
 failed=0
 
 # run NAME CMD...: run a check, print its failure lines and log tail on failure.
@@ -62,23 +77,17 @@ run() {
 pass() { echo "preflight: PASS $*"; }
 fail() { echo "preflight: FAIL $*"; failed=1; }
 
-need_lake=0
-if want tests; then
-  need_lake=1
-elif want checks && [ "${AIRLEAN_SKIP_AXIOM_AUDIT:-0}" != "1" ]; then
-  need_lake=1
+elan_bin="${ELAN_HOME:-$HOME/.elan}/bin"
+if ! command -v lake >/dev/null && [ -x "$elan_bin/lake" ]; then export PATH="$elan_bin:$PATH"; fi
+has_prebuilt=0
+if [ "${AIRLEAN_PREBUILT_LEAN:-0}" = "1" ] \
+    && [ -x "$ROOT/lean/.lake/build/bin/airlean-bin" ] && [ -f "$ROOT/lean/.lake/build/bin/airlean-bin.airlean" ] \
+    && [ -x "$ROOT/lean/.lake/build/bin/airlean-test" ] && [ -f "$ROOT/lean/.lake/build/bin/airlean-test.airlean" ]; then
+  has_prebuilt=1
 fi
-if [ "$need_lake" = "1" ]; then
-  if [ "${AIRLEAN_PREBUILT_LEAN:-0}" = "1" ] \
-      && [ -x "$ROOT/lean/.lake/build/bin/airlean-bin" ] \
-      && [ -f "$ROOT/lean/.lake/build/bin/airlean-bin.airlean" ] \
-      && [ -x "$ROOT/lean/.lake/build/bin/airlean-test" ] \
-      && [ -f "$ROOT/lean/.lake/build/bin/airlean-test.airlean" ]; then
-    :
-  elif ! command -v lake >/dev/null && [ ! -x "${ELAN_HOME:-$HOME/.elan}/bin/lake" ]; then
-    echo "preflight: FAIL no lake: install elan (https://github.com/leanprover/elan), then \`airlean setup --lean\`"
-    exit 1
-  fi
+if ! command -v lake >/dev/null && { { want checks && [ "${AIRLEAN_SKIP_AXIOM_AUDIT:-0}" != "1" ]; } || { want tests && [ "$has_prebuilt" = "0" ]; }; }; then
+  echo "preflight: FAIL no lake: install elan (https://github.com/leanprover/elan), then \`airlean setup --lean\`"
+  exit 1
 fi
 
 if want checks; then
@@ -90,13 +99,13 @@ if want checks; then
     check_names+=("$name")
     check_labels+=("$label")
     ("$@" >"$LOGS/$name.log" 2>&1) &
-    check_pids+=("$!")
+    check_pids+=("$!"); bg_pids+=("$!")
   }
 
   start_check ruff "ruff" uv run --no-project --with ruff ruff check
   if [ "${AIRLEAN_SKIP_AXIOM_AUDIT:-0}" != "1" ]; then
-    start_check axiom-audit "Lean AxiomAudit" bash -c 'cd lean && lake env lean AxiomAudit.lean'
-    start_check statements-audit "Lean StatementsAudit" bash -c 'cd lean && lake env lean StatementsAudit.lean'
+    start_check axiom-audit "Lean AxiomAudit" bash -c 'cd lean && exec lake env lean AxiomAudit.lean'
+    start_check statements-audit "Lean StatementsAudit" bash -c 'cd lean && exec lake env lean StatementsAudit.lean'
   fi
   start_check audit "audit, arch lint & forbidden" python3 scripts/audit.py
   start_check hw-profiles "hw profiles sync" python3 scripts/sync_hw_profiles.py --check
@@ -112,6 +121,7 @@ if want checks; then
       fail "$label"
     fi
   done
+  bg_pids=()
 fi
 
 markers="not gpu and not corpus and not slow"
@@ -122,9 +132,12 @@ if want tests; then
   if [ -n "$TEST_PATHS" ]; then
     read -r -a path_args <<< "$TEST_PATHS"
   fi
-  for py in "${py_list[@]}"; do
+  for py in ${py_list[@]+"${py_list[@]}"}; do
     venv="$ROOT/out/preflight/py$py"
-    [ -x "$venv/bin/python" ] || uv venv -q --python "$py" "$venv"
+    if [ ! -x "$venv/bin/python" ] && ! run "venv-$py" uv venv -q --clear --python "$py" "$venv"; then
+      fail "tests on Python $py: venv creation failed"
+      continue
+    fi
     if ! run "install-$py" uv pip install -q --python "$venv/bin/python" -e ".[test]"; then
       fail "tests on Python $py: install failed"
       continue
@@ -134,6 +147,7 @@ if want tests; then
     if "$venv/bin/python" -c "import xdist" >/dev/null 2>&1; then
       xdist_args=(-n auto --dist loadscope)
     fi
+    py_failed=0
     if AIRLEAN_REQUIRE_TOOLCHAIN=1 AIRLEAN_SKIP_LOG="$skip_log" \
          run "tests-$py" "$venv/bin/python" -m pytest -q -rsfE ${xdist_args[@]+"${xdist_args[@]}"} \
          --durations=25 -p no:cacheprovider -m "$markers" ${path_args[@]+"${path_args[@]}"}; then
@@ -142,6 +156,7 @@ if want tests; then
         printf '%s\n' "$slow_lines" | sed 's/^/preflight: WARN over 30 s, mark it slow: /'
         if [ "${AIRLEAN_STRICT_SLOW:-0}" = "1" ]; then
           fail "tests on Python $py: fast-suite test exceeded 30 s"
+          py_failed=1
         fi
       fi
       result="$(tail -n 1 "$LOGS/tests-$py.log" | sed 's/^=* *//; s/ *=*$//')"
@@ -155,7 +170,7 @@ if actual:
     sys.exit(1)
 print(f"skips ok for {sys.argv[1]}: 0 skipped")
 ' "$py" "$skip_log"; then
-        pass "tests on Python $py: $result"
+        if [ "$py_failed" -eq 0 ]; then pass "tests on Python $py: $result"; fi
       else
         fail "tests on Python $py: unexpected skipped tests"
       fi
@@ -170,48 +185,41 @@ fi
 
 run_recorder_sanitizers() {
   local src="$ROOT/airlean/interpose.m"
-  local tmp
-  tmp="$(mktemp -d)"
+  RECORDER_TMP="$(mktemp -d)"
+  local tmp="$RECORDER_TMP"
   local out="$tmp/libmtlrec-asan.dylib"
   local tsan_dylib="$tmp/libmtlrec-tsan.dylib"
 
   clang -dynamiclib -fobjc-arc -O1 -g -Wall -Wno-unused-variable -fsanitize=address,undefined \
     -framework Metal -framework Foundation -lz -lcompression -o "$out" "$src" &
   local pid_asan=$!
-
   clang --analyze -fobjc-arc -o /dev/null "$src" 2>"$tmp/analyze.txt" &
   local pid_analyze=$!
-
   clang -dynamiclib -fobjc-arc -O1 -g -Wall -Wno-unused-variable -fsanitize=thread \
     -framework Metal -framework Foundation -lz -lcompression -o "$tsan_dylib" "$src" &
   local pid_tsan_lib=$!
-
   clang -fobjc-arc -O1 -g -fsanitize=thread -framework Metal -framework Foundation \
     "$ROOT/scripts/tsan_stress.m" -o "$tmp/tsan_stress" &
   local pid_tsan_bin=$!
+  bg_pids+=("$pid_asan" "$pid_analyze" "$pid_tsan_lib" "$pid_tsan_bin")
 
   local rc=0
   wait "$pid_asan" || rc=1
   if ! wait "$pid_analyze"; then
-    cat "$tmp/analyze.txt" >&2
-    echo "clang --analyze failed on interpose.m" >&2
-    rc=1
+    cat "$tmp/analyze.txt" >&2; echo "clang --analyze failed on interpose.m" >&2; rc=1
   elif grep -q "warning:" "$tmp/analyze.txt"; then
     cat "$tmp/analyze.txt" >&2
-    echo "clang --analyze: $(grep -c "warning:" "$tmp/analyze.txt") warning(s) in interpose.m" >&2
-    rc=1
+    echo "clang --analyze: $(grep -c "warning:" "$tmp/analyze.txt") warning(s) in interpose.m" >&2; rc=1
   fi
   wait "$pid_tsan_lib" || rc=1
   wait "$pid_tsan_bin" || rc=1
-  if [ "$rc" -ne 0 ]; then
-    rm -rf "$tmp"
-    return "$rc"
-  fi
+  bg_pids=()
+  if [ "$rc" -ne 0 ]; then rm -rf "$tmp"; RECORDER_TMP=""; return "$rc"; fi
 
-  MTLREC_OUT="$tmp/tsan.jsonl" MTLREC_EVENTS=1 MTLREC_GPU_SNAPSHOT=1 MTLREC_AFTER=1 \
+  MTLREC_OUT="$tmp/tsan.jsonl" MTLREC_SNAPSHOT=1 MTLREC_EVENTS=1 MTLREC_GPU_SNAPSHOT=1 MTLREC_AFTER=1 \
     TSAN_OPTIONS="halt_on_error=1:exitcode=66" \
     DYLD_INSERT_LIBRARIES="$tsan_dylib" "$tmp/tsan_stress" || rc=$?
-  rm -rf "$tmp"
+  rm -rf "$tmp"; RECORDER_TMP=""
   return "$rc"
 }
 

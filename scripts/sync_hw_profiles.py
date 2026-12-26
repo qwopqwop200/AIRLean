@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import functools
 import json
+import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -70,54 +71,113 @@ class HardwareProfile:
         )
 
 
+_STR_FIELDS: dict[str, re.Pattern[str] | None] = {
+    "id": re.compile(r"^[a-z0-9]+(?:-[a-z0-9.]+)*$"),
+    "chip": re.compile(r"^\S(?:.*\S)?$", re.S),
+    "family": re.compile(r"^Apple[1-9][0-9]*$"),
+    "macos": re.compile(r"^[0-9]+\.[0-9]+$"),
+    "os_build": re.compile(r"^[A-Z0-9]+$"),
+    "metal_toolchain": None,
+}
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+_REQUIRED_LIMIT_KEYS = frozenset({
+    "simd_width", "max_threads_per_threadgroup", "tg_memory_api_limit", "tg_memory_works", "grid_axis_wrap",
+})
+_OPT_BOOLS: dict[str, bool] = {
+    "fp32_ftz": True,
+    "tensor_nax": False,
+    "nax_coop_tensor_layout_verified": False,
+    "nax_conv2d_layout_verified": False,
+}
+_ALLOWED_TOP_KEYS = frozenset({
+    "schema_version", *_STR_FIELDS, "limits", "mathtab_sha256", "verified_rules", "verified_sources",
+    "allows_measured_tags", *_OPT_BOOLS, "mma_block_width", "notes",
+})
+
+
+def _check(cond: bool, msg: str) -> None:
+    if not cond:
+        raise ValueError(msg)
+
+
+def _req_str_list(raw: dict, key: str, known: set[str], p: Path) -> tuple[str, ...]:
+    vals = raw.get(key)
+    _check(isinstance(vals, list), f"{p}: {key!r} must be a list of strings")
+    seen: set[str] = set()
+    for item in vals:
+        _check(isinstance(item, str) and bool(item), f"{p}: {key!r} elements must be non-empty strings")
+        _check(item not in seen, f"{p}: duplicate entry {item!r} in {key!r}")
+        _check(item in known, f"unknown {key} in {p}: [{item!r}]")
+        seen.add(item)
+    return tuple(vals)
+
+
 @functools.lru_cache(maxsize=8)
 def load_profiles(profiles_dir: Path = PROFILES_DIR) -> tuple[HardwareProfile, ...]:
     out: list[HardwareProfile] = []
     seen_ids: set[str] = set()
-    known_rules = set(MEASURED_RULES)
-    known_sources = set(MEASURED_SOURCES)
+    seen_builds: set[tuple[str, str, str, str]] = set()
+    known_rules, known_sources = set(MEASURED_RULES), set(MEASURED_SOURCES)
     for p in sorted(profiles_dir.glob("*.json")):
         raw = json.loads(p.read_text(encoding="utf-8"))
-        pid = str(raw["id"])
-        if pid in seen_ids:
-            raise ValueError(f"duplicate hardware profile id {pid!r} in {p}")
+        _check(isinstance(raw, dict), f"{p}: hardware profile root must be a JSON object")
+        _check(type(raw.get("schema_version")) is int and raw["schema_version"] == 1,
+               f"{p}: schema_version must be integer 1")
+        unknown_keys = sorted(set(raw) - _ALLOWED_TOP_KEYS)
+        _check(not unknown_keys, f"{p}: unknown top-level key(s): {unknown_keys}")
+
+        svals: dict[str, str] = {}
+        for k, pat in _STR_FIELDS.items():
+            v = raw.get(k)
+            _check(isinstance(v, str) and bool(v) and (pat is None or bool(pat.fullmatch(v))),
+                   f"{p}: {k!r} invalid value {v!r}")
+            svals[k] = v
+        pid = svals["id"]
+        _check(p.stem == pid, f"{p}: filename stem {p.stem!r} does not match profile id {pid!r}")
+        _check(pid not in seen_ids, f"duplicate hardware profile id {pid!r} in {p}")
         seen_ids.add(pid)
-        verified_rules = tuple(raw.get("verified_rules") or ())
-        bad_rules = [r for r in verified_rules if r not in known_rules]
-        if bad_rules:
-            raise ValueError(f"unknown verified_rules in {p}: {bad_rules}")
-        verified_sources = tuple(raw.get("verified_sources") or ())
-        bad_sources = [s for s in verified_sources if s not in known_sources]
-        if bad_sources:
-            raise ValueError(f"unknown verified_sources in {p}: {bad_sources}")
-        lim = raw.get("limits") or {}
-        out.append(
-            HardwareProfile(
-                id=pid,
-                chip=str(raw["chip"]),
-                family=str(raw["family"]),
-                macos=str(raw["macos"]),
-                os_build=str(raw["os_build"]),
-                metal_toolchain=str(raw["metal_toolchain"]),
-                limits=HardwareLimits(
-                    simd_width=int(lim.get("simd_width", 32)),
-                    max_threads_per_threadgroup=int(lim.get("max_threads_per_threadgroup", 1024)),
-                    tg_memory_api_limit=int(lim.get("tg_memory_api_limit", 32768)),
-                    tg_memory_works=int(lim.get("tg_memory_works", 65536)),
-                    grid_axis_wrap=int(lim.get("grid_axis_wrap", 1 << 32)),
-                ),
-                mathtab_sha256=raw.get("mathtab_sha256"),
-                verified_rules=verified_rules,
-                verified_sources=verified_sources,
-                allows_measured_tags=bool(raw.get("allows_measured_tags", False)),
-                fp32_ftz=bool(raw.get("fp32_ftz", True)),
-                tensor_nax=bool(raw.get("tensor_nax", False)),
-                nax_coop_tensor_layout_verified=bool(raw.get("nax_coop_tensor_layout_verified", False)),
-                nax_conv2d_layout_verified=bool(raw.get("nax_conv2d_layout_verified", False)),
-                mma_block_width=(int(raw["mma_block_width"]) if raw.get("mma_block_width") is not None else None),
-                notes=str(raw.get("notes", "")),
-            )
-        )
+        build_key = (svals["family"], svals["macos"], svals["os_build"], svals["chip"])
+        _check(build_key not in seen_builds, f"{p}: duplicate hardware build identity {build_key!r}")
+        seen_builds.add(build_key)
+
+        verified_rules = _req_str_list(raw, "verified_rules", known_rules, p)
+        verified_sources = _req_str_list(raw, "verified_sources", known_sources, p)
+
+        lim = raw.get("limits")
+        _check(isinstance(lim, dict), f"{p}: 'limits' must be a JSON object")
+        _check(set(lim) == _REQUIRED_LIMIT_KEYS,
+               f"{p}: invalid limits keys (missing={sorted(_REQUIRED_LIMIT_KEYS - set(lim))}, "
+               f"extra={sorted(set(lim) - _REQUIRED_LIMIT_KEYS)})")
+        for k in _REQUIRED_LIMIT_KEYS:
+            _check(type(lim[k]) is int and lim[k] >= 1, f"{p}: limits.{k} must be a positive integer")
+        _check(lim["tg_memory_api_limit"] <= lim["tg_memory_works"],
+               f"{p}: limits.tg_memory_api_limit exceeds limits.tg_memory_works")
+
+        _check("mathtab_sha256" in raw, f"{p}: missing required field 'mathtab_sha256'")
+        mathtab_sha = raw["mathtab_sha256"]
+        _check(mathtab_sha is None or (isinstance(mathtab_sha, str) and bool(_SHA256_RE.fullmatch(mathtab_sha))),
+               f"{p}: mathtab_sha256 must be null or 64 lowercase hex characters")
+        _check("allows_measured_tags" in raw and type(raw["allows_measured_tags"]) is bool,
+               f"{p}: 'allows_measured_tags' must be a boolean")
+        bvals = {k: raw.get(k, default) for k, default in _OPT_BOOLS.items()}
+        for k, v in bvals.items():
+            _check(type(v) is bool, f"{p}: {k!r} must be a boolean")
+        _check(not ((bvals["nax_coop_tensor_layout_verified"] or bvals["nax_conv2d_layout_verified"])
+                    and not bvals["tensor_nax"]),
+               f"{p}: NAX layout verification flags require tensor_nax=true")
+
+        mma_raw = raw.get("mma_block_width")
+        _check(mma_raw is None or (type(mma_raw) is int and mma_raw >= 1),
+               f"{p}: 'mma_block_width' must be null or a positive integer")
+        notes_raw = raw.get("notes", "")
+        _check(isinstance(notes_raw, str), f"{p}: 'notes' must be a string")
+
+        out.append(HardwareProfile(
+            **svals, limits=HardwareLimits(**lim), mathtab_sha256=mathtab_sha,
+            verified_rules=verified_rules, verified_sources=verified_sources,
+            allows_measured_tags=raw["allows_measured_tags"], **bvals,
+            mma_block_width=mma_raw, notes=notes_raw,
+        ))
     out.sort(key=lambda p: (p.family, p.chip, p.macos, p.os_build, p.id))
     return tuple(out)
 
